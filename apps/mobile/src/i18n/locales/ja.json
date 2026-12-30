@@ -885,7 +885,9 @@
       "cancelReasonBitbucketPullRequestChanged": "Bitbucketのプルリクエストが変更されたため、このレビューは置き換えられました。",
       "cancelReasonCancelled": "このレビューはキャンセルされました。",
       "cancelReasonInterrupted": "このレビューは中断されました。",
-      "gitlabCredentialRejected": "このレビューの準備中に、接続された認証情報がGitLabによって拒否されました。"
+      "gitlabCredentialRejected": "このレビューの準備中に、接続された認証情報がGitLabによって拒否されました。",
+      "selectAttempt": "試行を選択",
+      "attemptNumber": "試行 {{number}}"
     },
     "reviewList": {
       "configureProvider": "プロバイダーを設定",

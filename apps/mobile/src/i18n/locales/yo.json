@@ -1364,7 +1364,9 @@
       "cancelReasonBitbucketPullRequestChanged": "Ìbéèrè àgbékalẹ̀ Bitbucket yí padà, nitorí náà wọ́n fi rọ́pò àtúnyẹ̀wò yìí.",
       "cancelReasonCancelled": "Wọ́n fagilé àtúnyẹ̀wò yìí.",
       "cancelReasonInterrupted": "Wọ́n dá àtúnyẹ̀wò yìí lọ́nà.",
-      "gitlabCredentialRejected": "GitLab kọ̀ ẹ̀rí tó so pọ̀ nígbà tí a ń mú àtúnyẹ̀wò yìí sílẹ̀."
+      "gitlabCredentialRejected": "GitLab kọ̀ ẹ̀rí tó so pọ̀ nígbà tí a ń mú àtúnyẹ̀wò yìí sílẹ̀.",
+      "selectAttempt": "Yan ìgbìyànjú",
+      "attemptNumber": "Ìgbìyànjú {{number}}"
     },
     "reviewMemory": {
       "title": "Ìrántí àtúnyẹ̀wò",

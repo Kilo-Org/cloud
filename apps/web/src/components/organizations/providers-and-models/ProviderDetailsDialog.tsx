@@ -6,6 +6,7 @@ import {
   DialogTitle,
 } from '@/components/ui/dialog';
 import { Button } from '@/components/ui/button';
+import type { OrganizationDataRegion } from '@kilocode/db/schema-types';
 import { PendingModelNotice } from '@/components/organizations/providers-and-models/PendingModelNotice';
 import { Checkbox } from '@/components/ui/checkbox';
 import {
@@ -23,6 +24,7 @@ import {
   RouteRequirements,
   DataPrivacyCells,
   DataPrivacyLegend,
+  RegionalPricingLegend,
   ProviderPolicyTags,
 } from '@/components/organizations/providers-and-models/PolicyPills';
 import { KILO_BYOK_ONLY_OFFERING_DESCRIPTION } from '@/components/organizations/providers-and-models/kilo-byok-only-offerings';
@@ -51,6 +53,7 @@ const ProviderModelTableRow = memo(function ProviderModelTableRow({
   isAllowed,
   canEdit,
   showGatewayAvailability,
+  dataRegion,
   providerByokOnly,
   isPendingAutoEnable,
   onToggleModelAllowed,
@@ -60,6 +63,7 @@ const ProviderModelTableRow = memo(function ProviderModelTableRow({
   isAllowed: boolean;
   canEdit: boolean;
   showGatewayAvailability: boolean;
+  dataRegion: OrganizationDataRegion | null;
   providerByokOnly: boolean;
   isPendingAutoEnable: boolean;
   onToggleModelAllowed: (modelId: string, nextAllowed: boolean) => void;
@@ -87,18 +91,31 @@ const ProviderModelTableRow = memo(function ProviderModelTableRow({
           />
         </div>
         <div className="text-muted-foreground mt-0.5 text-xs wrap-anywhere">{model.variantId}</div>
-        <OfferingSummary offering={model} byok={byokOnly} showRegions={showGatewayAvailability} />
+        <OfferingSummary
+          offering={model}
+          byok={byokOnly}
+          region={dataRegion}
+          showRegions={showGatewayAvailability}
+        />
         {isPendingAutoEnable && (
           <PendingModelNotice
             onKeepDisabled={canEdit ? () => onToggleModelAllowed(model.modelId, false) : undefined}
           />
         )}
       </TableCell>
-      <OfferingPriceCells pricing={model} byok={byokOnly} className="max-md:hidden" />
+      <OfferingPriceCells
+        offering={model}
+        byok={byokOnly}
+        region={dataRegion}
+        className="max-md:hidden"
+      />
       <DataPrivacyCells policy={model} className="max-md:hidden" />
       {showGatewayAvailability ? (
         <TableCell className="text-center max-md:hidden">
-          <InferenceRegionFlags regions={model.inferenceRegions} />
+          <InferenceRegionFlags
+            regions={model.inferenceRegions}
+            prices={byokOnly ? undefined : model.regionalPrices}
+          />
         </TableCell>
       ) : null}
     </TableRow>
@@ -108,6 +125,7 @@ const ProviderModelTableRow = memo(function ProviderModelTableRow({
 export function ProviderDetailsDialog({
   open,
   showGatewayAvailability,
+  dataRegion,
   canEdit,
   infoProvider,
   enabledProviderSlugs,
@@ -122,6 +140,7 @@ export function ProviderDetailsDialog({
 }: {
   open: boolean;
   showGatewayAvailability: boolean;
+  dataRegion: OrganizationDataRegion | null;
   canEdit: boolean;
   infoProvider: ProviderRow | null;
   enabledProviderSlugs: ReadonlySet<string>;
@@ -151,6 +170,7 @@ export function ProviderDetailsDialog({
     providerSlug,
     showGatewayAvailability ? '1' : '0',
     providerByokOnly ? '1' : '0',
+    dataRegion ?? '',
   ].join('|');
 
   if (heightCacheRef.current.key !== cacheKey) {
@@ -364,6 +384,7 @@ export function ProviderDetailsDialog({
           </div>
 
           <DataPrivacyLegend />
+          {(showGatewayAvailability || dataRegion) && <RegionalPricingLegend region={dataRegion} />}
 
           <div className="relative overflow-x-auto">
             <Table
@@ -410,6 +431,7 @@ export function ProviderDetailsDialog({
                       isAllowed={allowedModelIds.has(model.modelId)}
                       canEdit={canEdit}
                       showGatewayAvailability={showGatewayAvailability}
+                      dataRegion={dataRegion}
                       providerByokOnly={providerByokOnly}
                       isPendingAutoEnable={Boolean(pendingAutoEnable?.has(model.modelId))}
                       onToggleModelAllowed={onToggleModelAllowed}

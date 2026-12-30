@@ -137,7 +137,9 @@ let queryClient: QueryClient;
 let root: Root | null = null;
 let container: HTMLElement | null = null;
 
-function renderPanel(): void {
+type PanelProps = { organizationId?: string; currentUserId?: string };
+
+function renderPanel(props: PanelProps = {}): void {
   container = domDocument.createElement('div');
   domDocument.body.appendChild(container);
   act(() => {
@@ -145,15 +147,23 @@ function renderPanel(): void {
   });
   act(() => {
     root?.render(
-      createElement(QueryClientProvider, { client: queryClient }, createElement(AwsComputeSettings))
+      createElement(
+        QueryClientProvider,
+        { client: queryClient },
+        createElement(AwsComputeSettings, props)
+      )
     );
   });
 }
 
-function rerenderPanel(): void {
+function rerenderPanel(props: PanelProps = {}): void {
   act(() => {
     root?.render(
-      createElement(QueryClientProvider, { client: queryClient }, createElement(AwsComputeSettings))
+      createElement(
+        QueryClientProvider,
+        { client: queryClient },
+        createElement(AwsComputeSettings, props)
+      )
     );
   });
 }
@@ -296,6 +306,48 @@ describe('AWS compute settings remount', () => {
     renderPanel();
 
     expect(activeStep()).toContain('2. Sign-in');
+  });
+});
+
+describe('AWS compute settings scope key', () => {
+  it.each<[PanelProps, PanelProps]>([
+    [
+      { currentUserId: 'a:b', organizationId: 'c' },
+      { currentUserId: 'a', organizationId: 'b:c' },
+    ],
+    [
+      { currentUserId: 'user-a', organizationId: undefined },
+      { currentUserId: 'user-a', organizationId: 'personal' },
+    ],
+  ])('remounts the form between scopes that a concatenated key would collide', (first, second) => {
+    mockData.mockReturnValue(
+      data({
+        status: {
+          isPending: false,
+          isError: false,
+          isSuccess: true,
+          data: undefined,
+          refetch: jest.fn(),
+        },
+      })
+    );
+    renderPanel(first);
+    const input = domDocument.querySelector<HTMLInputElement>('form input');
+    if (!input) throw new Error('Missing AWS account input');
+    const setter = Object.getOwnPropertyDescriptor(
+      domWindow.HTMLInputElement.prototype,
+      'value'
+    )?.set;
+    if (!setter) throw new Error('Missing input value setter');
+    act(() => {
+      setter.call(input, '123456789012');
+      input.dispatchEvent(new domWindow.Event('input', { bubbles: true }));
+    });
+    expect(input.value).toBe('123456789012');
+
+    rerenderPanel(second);
+    const nextInput = domDocument.querySelector<HTMLInputElement>('form input');
+    expect(nextInput?.value).toBe('');
   });
 });
 

@@ -104,6 +104,21 @@ jest.mock('@kilocode/web-shared/lib/organizations/organizations', () => {
   };
 });
 
+jest.mock('@/lib/organizations/default-modes', () => {
+  const actual = jest.requireActual('@/lib/organizations/default-modes');
+  return {
+    ...actual,
+    DEFAULT_MODES: [
+      ...actual.DEFAULT_MODES,
+      {
+        slug: 'canary-built-in',
+        name: 'Canary Built-in',
+        config: {},
+      },
+    ],
+  };
+});
+
 jest.mock('@/lib/organizations/organization-modes', () => {
   const actual = jest.requireActual<typeof organizationModesLib>(
     '@/lib/organizations/organization-modes'
@@ -1077,6 +1092,39 @@ describe('organization modes tRPC router', () => {
 
       const updatedOrganization = await getOrganizationById(freshOrg.id);
       expect(updatedOrganization?.settings.org_auto_model?.routes.code).toBe('kilo-auto/balanced');
+    });
+
+    it('updates a preserved route when reverting a built-in mode from DEFAULT_MODES', async () => {
+      const caller = await createCallerForUser(owner.id);
+      const freshOrg = await createTestOrganization(
+        'Revert Canary Built-in Route Org',
+        owner.id,
+        0,
+        {},
+        false
+      );
+      const created = await caller.organizations.modes.create({
+        organizationId: freshOrg.id,
+        name: 'Canary Override',
+        slug: 'canary-built-in',
+      });
+      await caller.organizations.settings.setOrganizationAutoRoute({
+        organizationId: freshOrg.id,
+        mode_slug: 'canary-built-in',
+        model_id: 'kilo-auto/frontier',
+      });
+
+      await caller.organizations.modes.delete({
+        organizationId: freshOrg.id,
+        modeId: created.mode.id,
+        preserve_route: true,
+        route_model: 'kilo-auto/balanced',
+      });
+
+      const updatedOrganization = await getOrganizationById(freshOrg.id);
+      expect(updatedOrganization?.settings.org_auto_model?.routes['canary-built-in']).toBe(
+        'kilo-auto/balanced'
+      );
     });
 
     it('rejects route_model when deleting a custom mode', async () => {

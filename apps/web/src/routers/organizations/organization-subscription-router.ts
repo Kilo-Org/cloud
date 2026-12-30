@@ -58,12 +58,12 @@ import {
   mapStripeInvoiceToBillingHistoryEntry,
 } from '@/lib/subscriptions/subscription-center';
 import {
-  MAX_ORGANIZATION_SEATS,
   MIN_ORGANIZATION_SEATS,
+  SubscriptionsSeatQuantitySchema,
 } from '@kilocode/web-shared/lib/organizations/constants';
 
 const SubscriptionRequestSchema = OrganizationIdInputSchema.extend({
-  seats: z.number().int().min(MIN_ORGANIZATION_SEATS).max(MAX_ORGANIZATION_SEATS),
+  seats: SubscriptionsSeatQuantitySchema,
   cancelUrl: z.url(),
   plan: z.enum(['teams', 'enterprise']).optional(),
   billingCycle: BillingCycleSchema,
@@ -164,7 +164,11 @@ const BillingCycleChangeResponseSchema = z.object({
 });
 
 const ResubscribeDefaultsResponseSchema = z.object({
-  defaultSeatCount: z.number(),
+  // Legacy enterprise subscriptions may exceed the self-serve maximum; the
+  // purchase UIs surface MAX_ORGANIZATION_SEATS_MESSAGE instead of silently
+  // lowering the prefilled quantity. Keep integer/minimum validation so legacy
+  // rows and Stripe quantities still reject non-whole or non-positive values.
+  defaultSeatCount: z.number().int('Quantity must be a whole number').min(MIN_ORGANIZATION_SEATS),
   billingCycle: BillingCycleSchema,
 });
 

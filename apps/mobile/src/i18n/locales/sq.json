@@ -1386,7 +1386,9 @@
       "cancelReasonBitbucketPullRequestChanged": "Pull request-i i Bitbucket-it ndryshoi, kështu që ky shqyrtim u zëvendësua.",
       "cancelReasonCancelled": "Ky shqyrtim u anulua.",
       "cancelReasonInterrupted": "Ky shqyrtim u ndërpre.",
-      "gitlabCredentialRejected": "GitLab refuzoi kredencialin e lidhur gjatë përgatitjes së këtij shqyrtimi."
+      "gitlabCredentialRejected": "GitLab refuzoi kredencialin e lidhur gjatë përgatitjes së këtij shqyrtimi.",
+      "selectAttempt": "Zgjidh përpjekjen",
+      "attemptNumber": "Përpjekja {{number}}"
     },
     "reviewMemory": {
       "title": "Kujtesa e shqyrtimit",

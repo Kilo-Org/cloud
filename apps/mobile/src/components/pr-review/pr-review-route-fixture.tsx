@@ -1,6 +1,7 @@
 import { useLocalSearchParams, useRouter } from 'expo-router';
 import { type ReactNode, useEffect, useMemo, useState } from 'react';
 
+import { COMMENT_KINDS } from '@kilocode/app-shared/pr-review';
 import { providerPrScopedKey } from '@kilocode/app-shared/provider-review';
 
 import { InvalidRouteState } from '@/components/invalid-route-state';
@@ -185,7 +186,7 @@ export function PrReviewRouteFixture({ surface }: Readonly<{ surface: PrReviewRo
     );
   } else if (surface === 'screen-comment-edit') {
     const commentId = parsePositiveIntParam(params.commentId);
-    const kind = parseParam(params.kind, ['review', 'conversation'] as const);
+    const kind = parseParam(params.kind, COMMENT_KINDS);
     if (commentId === null || !kind) {
       return <InvalidRouteState backTo="/(app)/pr-review" />;
     }

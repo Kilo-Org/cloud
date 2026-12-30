@@ -3220,6 +3220,62 @@ describe('getCommandStatuses', () => {
   });
 });
 
+describe('getAnalysisCapacity', () => {
+  it('returns only the capacity counters from canStartAnalysis', async () => {
+    const getIntegration = jest.fn(async () => null);
+    const handlers = createSecurityAgentHandlers({
+      resolveOwner: () => ({
+        type: 'org',
+        id: 'aaaaaaaa-aaaa-4aaa-8aaa-aaaaaaaaaaaa',
+        userId: 'user-123',
+      }),
+      resolveSecurityOwner: () => ({ organizationId: 'aaaaaaaa-aaaa-4aaa-8aaa-aaaaaaaaaaaa' }),
+      resolveResourceId: () => 'aaaaaaaa-aaaa-4aaa-8aaa-aaaaaaaaaaaa',
+      verifyFindingOwnership: () => true,
+      getIntegration,
+      trackingExtras: () => ({}),
+    });
+    mockCanStartAnalysis.mockResolvedValue({
+      allowed: false,
+      currentCount: 2,
+      limit: 2,
+      activeAnalysisFindingIds: ['finding-1'],
+    });
+
+    const result = await handlers.getAnalysisCapacity({ ctx: context, input: {} });
+
+    expect(result).toEqual({
+      runningCount: 2,
+      concurrencyLimit: 2,
+      canStartAnalysis: false,
+      activeAnalysisFindingIds: ['finding-1'],
+    });
+    expect(mockCanStartAnalysis).toHaveBeenCalledWith({
+      organizationId: 'aaaaaaaa-aaaa-4aaa-8aaa-aaaaaaaaaaaa',
+    });
+    expect(mockListSecurityFindings).not.toHaveBeenCalled();
+    expect(mockGetSecurityAgentConfigWithStatus).not.toHaveBeenCalled();
+    expect(mockDecorateFindingsWithRemediation).not.toHaveBeenCalled();
+    expect(getIntegration).not.toHaveBeenCalled();
+  });
+
+  it('defaults active analysis finding ids when the owner has none', async () => {
+    mockCanStartAnalysis.mockResolvedValue({ allowed: true, currentCount: 0, limit: 3 });
+
+    const result = await createHandlers().getAnalysisCapacity({
+      ctx: context,
+      input: {},
+    });
+
+    expect(result).toEqual({
+      runningCount: 0,
+      concurrencyLimit: 3,
+      canStartAnalysis: true,
+      activeAnalysisFindingIds: [],
+    });
+  });
+});
+
 describe('findings list DTO narrowing', () => {
   function makeFullDecoratedFinding(): SecurityFindingWithRemediation {
     return {

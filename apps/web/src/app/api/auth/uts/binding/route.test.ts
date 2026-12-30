@@ -462,8 +462,20 @@ test.each([
       expect(logged).not.toContain('secret');
       expect(logged).not.toContain('b'.repeat(43));
       expect(captureException).toHaveBeenCalledTimes(1);
-      expect(captureException).toHaveBeenCalledWith(expect.any(Error), {
-        tags: { route: '/api/auth/uts/binding', operation },
+      const [reportedError, options] = jest.mocked(captureException).mock.calls[0] as [
+        Error,
+        { tags: Record<string, string> },
+      ];
+      expect(reportedError).toBeInstanceOf(Error);
+      expect(reportedError.message).toBe('UTS browser binding request failed');
+      expect(reportedError.name).toBe('Error');
+      expect(reportedError.cause).toBeUndefined();
+      expect(options).toEqual({
+        tags: {
+          route: '/api/auth/uts/binding',
+          operation,
+          errorName: 'Error',
+        },
       });
     } finally {
       errorSpy.mockRestore();
@@ -494,8 +506,21 @@ test('create_binding failure reports PostgreSQL SQLSTATE without leaking error m
     const logged = errorSpy.mock.calls.map(call => String(call[0])).join('\n');
     expect(logged).not.toContain('database secret failure');
     expect(logged).not.toContain('b'.repeat(43));
-    expect(captureException).toHaveBeenCalledWith(failure, {
-      tags: { route: '/api/auth/uts/binding', operation: 'create_binding' },
+    const [reportedError, options] = jest.mocked(captureException).mock.calls[0] as [
+      Error,
+      { tags: Record<string, string> },
+    ];
+    expect(reportedError).not.toBe(failure);
+    expect(reportedError.message).toBe('UTS browser binding request failed');
+    expect(reportedError.name).toBe('Error');
+    expect(reportedError.cause).toBeUndefined();
+    expect(options).toEqual({
+      tags: {
+        route: '/api/auth/uts/binding',
+        operation: 'create_binding',
+        errorName: 'Error',
+        errorCode: '23505',
+      },
     });
   } finally {
     errorSpy.mockRestore();
@@ -519,9 +544,67 @@ test.each([
     const events = errorEvents(errorSpy);
     expect(events).toHaveLength(1);
     expect(events[0]?.errorName).toBe(expectedName);
-    expect(captureException).toHaveBeenCalledWith(thrown, {
-      tags: { route: '/api/auth/uts/binding', operation: 'read_authority' },
+    const [reportedError, options] = jest.mocked(captureException).mock.calls[0] as [
+      Error,
+      { tags: Record<string, string> },
+    ];
+    expect(reportedError).not.toBe(thrown);
+    expect(reportedError.message).toBe('UTS browser binding request failed');
+    expect(reportedError.name).toBe(expectedName);
+    expect(reportedError.cause).toBeUndefined();
+    expect(options).toEqual({
+      tags: {
+        route: '/api/auth/uts/binding',
+        operation: 'read_authority',
+        errorName: expectedName,
+      },
     });
+  } finally {
+    errorSpy.mockRestore();
+  }
+});
+
+test('canary binding and proof markers in thrown errors never reach console.error or captureException', async () => {
+  const errorSpy = jest.spyOn(console, 'error').mockImplementation(() => undefined);
+  const bindingCanary = 'CANARY_BINDING_MARKER_7f3a';
+  const proofCanary = 'CANARY_PROOF_MARKER_2b9c';
+  const marker = `${bindingCanary}:${proofCanary}`;
+  const thrown = Object.assign(new Error(`message ${marker}`), {
+    name: 'Error',
+    cause: new Error(`cause ${marker}`),
+    stack: `Error: ${marker}\n    at canary (${marker}:1:1)`,
+    extra: marker,
+  });
+  try {
+    jest.mocked(readBrowserAuthority).mockRejectedValueOnce(thrown);
+    expect((await bind({ origin, cookie: scoped })).status).toBe(503);
+
+    jest.mocked(readBrowserAuthority).mockRejectedValueOnce(marker);
+    expect((await bind({ origin, cookie: scoped })).status).toBe(503);
+
+    const logged = errorSpy.mock.calls.map(call => String(call[0])).join('\n');
+    expect(logged).not.toContain(bindingCanary);
+    expect(logged).not.toContain(proofCanary);
+
+    const captured = jest.mocked(captureException).mock.calls;
+    expect(captured).toHaveLength(2);
+    for (const [reportedError, options] of captured as Array<
+      [Error, { tags: Record<string, string> }]
+    >) {
+      expect(reportedError.message).toBe('UTS browser binding request failed');
+      expect(reportedError.message).not.toContain(bindingCanary);
+      expect(reportedError.message).not.toContain(proofCanary);
+      expect(reportedError.stack ?? '').not.toContain(bindingCanary);
+      expect(reportedError.stack ?? '').not.toContain(proofCanary);
+      expect(reportedError.cause).toBeUndefined();
+      expect(JSON.stringify(options)).not.toContain(bindingCanary);
+      expect(JSON.stringify(options)).not.toContain(proofCanary);
+      expect(Object.getOwnPropertyNames(reportedError).sort()).toEqual([
+        'message',
+        'name',
+        'stack',
+      ]);
+    }
   } finally {
     errorSpy.mockRestore();
   }

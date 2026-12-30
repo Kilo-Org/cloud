@@ -50,6 +50,7 @@ const mockTrpc = {
     getStats: makeProcedure('getStats'),
     getLastSyncTime: makeProcedure('getLastSyncTime'),
     listFindings: makeProcedure('listFindings'),
+    getAnalysisCapacity: makeProcedure('getAnalysisCapacity'),
   },
   organizations: {
     securityAgent: {
@@ -58,12 +59,13 @@ const mockTrpc = {
       getStats: makeProcedure('getStats'),
       getLastSyncTime: makeProcedure('getLastSyncTime'),
       listFindings: makeProcedure('listFindings'),
+      getAnalysisCapacity: makeProcedure('getAnalysisCapacity'),
     },
   },
 };
 
 const mockSecurityAgentState = {
-  organizationId: undefined,
+  organizationId: undefined as string | undefined,
   isOrg: false,
   configData: { slaEnabled: true } as { slaEnabled: boolean } | undefined,
   configError: null as unknown,
@@ -130,15 +132,7 @@ jest.mock('@tanstack/react-query', () => ({
     const label =
       queryKey[0] === 'mock-trpc' ? String(queryKey[1]) : String(queryKey[0] ?? 'unknown');
     mockCapturedQueries.push({ label, options });
-    const input = queryKey[2];
-    const isCapacityRead =
-      label === 'listFindings' &&
-      typeof input === 'object' &&
-      input !== null &&
-      (input as { limit?: unknown }).limit === 1;
-    const data = isCapacityRead
-      ? (mockQueryDataByLabel.listFindingsCapacity ?? mockQueryDataByLabel[label])
-      : mockQueryDataByLabel[label];
+    const data = mockQueryDataByLabel[label];
     return {
       data,
       isLoading: false,
@@ -219,14 +213,7 @@ function enabledStatusQueries(): CapturedQuery[] {
 }
 
 function mainListFindingsInput(): Record<string, unknown> {
-  const query = capturedQueries('listFindings')
-    .filter(captured => {
-      const input = (captured.options.queryKey as unknown[] | undefined)?.[2] as
-        | { limit?: number }
-        | undefined;
-      return input?.limit !== 1;
-    })
-    .at(-1);
+  const query = capturedQueries('listFindings').at(-1);
   return ((query?.options.queryKey as unknown[] | undefined)?.[2] ?? {}) as Record<string, unknown>;
 }
 
@@ -577,14 +564,7 @@ describe('SecurityFindingsPage summary fallback', () => {
 
 describe('SecurityFindingsPage findings query gating', () => {
   function mainListFindingsQuery(): CapturedQuery | undefined {
-    return capturedQueries('listFindings')
-      .filter(captured => {
-        const input = (captured.options.queryKey as unknown[] | undefined)?.[2] as
-          | { limit?: number }
-          | undefined;
-        return input?.limit !== 1;
-      })
-      .at(-1);
+    return capturedQueries('listFindings').at(-1);
   }
 
   it('starts findings queries immediately when config has not loaded yet', () => {
@@ -719,9 +699,9 @@ describe('SecurityFindingsPage scoped status polling', () => {
 
     renderPage();
 
-    const listFindingsQuery = capturedQueries('listFindings')[0];
-    expect(listFindingsQuery).toBeDefined();
-    expect(listFindingsQuery.options.refetchInterval).toBeUndefined();
+    const listFindingsQueries = capturedQueries('listFindings');
+    expect(listFindingsQueries).toHaveLength(1);
+    expect(listFindingsQueries[0].options.refetchInterval).toBeUndefined();
 
     const statusQueries = enabledStatusQueries();
     expect(statusQueries).toHaveLength(1);
@@ -748,21 +728,18 @@ describe('SecurityFindingsPage scoped status polling', () => {
     renderPage();
 
     const listFindingsQueries = capturedQueries('listFindings');
+    expect(listFindingsQueries).toHaveLength(1);
     expect(listFindingsQueries[0].options.refetchInterval).toBeUndefined();
     expect(enabledStatusQueries()).toHaveLength(0);
 
-    const capacityQuery = listFindingsQueries.find(query => {
-      const input = (query.options.queryKey as unknown[] | undefined)?.[2] as
-        | { limit?: number; offset?: number }
-        | undefined;
-      return input?.limit === 1 && input?.offset === 0;
-    });
+    const capacityQuery = capturedQueries('getAnalysisCapacity').at(-1);
     expect(capacityQuery).toBeDefined();
     expect(capacityQuery?.options.enabled).toBe(true);
+    expect(capacityQuery?.options.staleTime).toBe(0);
     expect(capacityQuery?.options.queryKey).toEqual([
       'mock-trpc',
-      'listFindings',
-      { status: 'open', limit: 1, offset: 0 },
+      'getAnalysisCapacity',
+      undefined,
     ]);
     const refetchInterval = capacityQuery?.options.refetchInterval as (query: {
       state: { data?: { runningCount?: number; concurrencyLimit?: number } };
@@ -800,21 +777,19 @@ describe('SecurityFindingsPage scoped status polling', () => {
     startAnalysis(FINDING_ID);
     expect(mockSecurityAgentState.handleStartAnalysis).toHaveBeenCalledWith(FINDING_ID, undefined);
 
-    mockQueryDataByLabel.listFindingsCapacity = {
-      findings: [],
-      totalCount: 0,
+    mockQueryDataByLabel.getAnalysisCapacity = {
       runningCount: 1,
       concurrencyLimit: 3,
+      canStartAnalysis: true,
       activeAnalysisFindingIds: [SECOND_FINDING_ID],
     };
     renderPage();
     expect(mockFindingsCardProps.value.runningCount).toBe(2);
 
-    mockQueryDataByLabel.listFindingsCapacity = {
-      findings: [],
-      totalCount: 0,
+    mockQueryDataByLabel.getAnalysisCapacity = {
       runningCount: 2,
       concurrencyLimit: 3,
+      canStartAnalysis: false,
       activeAnalysisFindingIds: [FINDING_ID, SECOND_FINDING_ID],
     };
     renderPage();
@@ -833,11 +808,10 @@ describe('SecurityFindingsPage scoped status polling', () => {
       runningCount: 3,
       concurrencyLimit: 3,
     };
-    mockQueryDataByLabel.listFindingsCapacity = {
-      findings: [],
-      totalCount: 0,
+    mockQueryDataByLabel.getAnalysisCapacity = {
       runningCount: 0,
       concurrencyLimit: 3,
+      canStartAnalysis: true,
       activeAnalysisFindingIds: [],
     };
 
@@ -874,7 +848,7 @@ describe('SecurityFindingsPage scoped status polling', () => {
       });
       expect(mockInvalidateQueries).toHaveBeenCalledTimes(1);
       expect(mockInvalidateQueries).toHaveBeenCalledWith({
-        queryKey: ['mock-trpc', 'listFindings', { status: 'open', limit: 1, offset: 0 }],
+        queryKey: ['mock-trpc', 'getAnalysisCapacity', undefined],
         exact: true,
       });
       const cached = mockQueryDataByLabel.listFindings as {
@@ -893,9 +867,7 @@ describe('SecurityFindingsPage scoped status polling', () => {
       runningCount: 1,
       concurrencyLimit: 3,
     };
-    mockQueryDataByLabel.listFindingsCapacity = {
-      findings: [],
-      totalCount: 0,
+    mockQueryDataByLabel.getAnalysisCapacity = {
       runningCount: 1,
       concurrencyLimit: 3,
       activeAnalysisFindingIds: [FINDING_ID],
@@ -916,6 +888,10 @@ describe('SecurityFindingsPage scoped status polling', () => {
       });
       expect(mockInvalidateQueries).toHaveBeenCalledWith({
         queryKey: ['mock-trpc', 'listFindings', undefined],
+      });
+      expect(mockInvalidateQueries).toHaveBeenCalledWith({
+        queryKey: ['mock-trpc', 'getAnalysisCapacity', undefined],
+        exact: true,
       });
       const cached = mockQueryDataByLabel.listFindings as {
         findings: SecurityFindingWithRemediation[];
@@ -949,6 +925,10 @@ describe('SecurityFindingsPage scoped status polling', () => {
       expect(mockSetQueriesData).not.toHaveBeenCalled();
       expect(mockInvalidateQueries).toHaveBeenCalledWith({
         queryKey: ['mock-trpc', 'listFindings', undefined],
+      });
+      expect(mockInvalidateQueries).toHaveBeenCalledWith({
+        queryKey: ['mock-trpc', 'getAnalysisCapacity', undefined],
+        exact: true,
       });
       expect(mockInvalidateQueries).toHaveBeenCalledWith({
         queryKey: ['mock-trpc', 'getStats', undefined],
@@ -996,9 +976,13 @@ describe('SecurityFindingsPage scoped status polling', () => {
         rerender();
       });
       expect(mockSetQueriesData).toHaveBeenCalledTimes(1);
-      expect(mockInvalidateQueries).toHaveBeenCalledTimes(1);
+      expect(mockInvalidateQueries).toHaveBeenCalledTimes(2);
       expect(mockInvalidateQueries).toHaveBeenCalledWith({
         queryKey: ['mock-trpc', 'listFindings', undefined],
+      });
+      expect(mockInvalidateQueries).toHaveBeenCalledWith({
+        queryKey: ['mock-trpc', 'getAnalysisCapacity', undefined],
+        exact: true,
       });
       const cached = mockQueryDataByLabel.listFindings as {
         findings: SecurityFindingWithRemediation[];
@@ -1028,7 +1012,73 @@ describe('SecurityFindingsPage scoped status polling', () => {
         queryKey: ['mock-trpc', 'listFindings', undefined],
       });
       expect(mockInvalidateQueries).toHaveBeenCalledWith({
+        queryKey: ['mock-trpc', 'getAnalysisCapacity', undefined],
+        exact: true,
+      });
+      expect(mockInvalidateQueries).toHaveBeenCalledWith({
         queryKey: ['mock-trpc', 'getStats', undefined],
+      });
+    } finally {
+      cleanup();
+    }
+  });
+
+  it('keeps the capacity query disabled when no analysis is running', () => {
+    mockQueryDataByLabel.listFindings = {
+      findings: [makeFinding({ analysis_status: 'completed' })],
+      totalCount: 1,
+      runningCount: 0,
+      concurrencyLimit: 3,
+    };
+
+    renderPage();
+
+    const capacityQuery = capturedQueries('getAnalysisCapacity').at(-1);
+    expect(capacityQuery?.options.enabled).toBe(false);
+  });
+
+  it('scopes capacity queries and invalidation to the organization owner', () => {
+    mockSecurityAgentState.isOrg = true;
+    mockSecurityAgentState.organizationId = 'org-1';
+    mockQueryDataByLabel.listFindings = {
+      findings: [makeFinding({ analysis_status: 'running' })],
+      totalCount: 1,
+      runningCount: 1,
+      concurrencyLimit: 3,
+    };
+    const { rerender, cleanup } = mountPage();
+    try {
+      const listFindingsQuery = capturedQueries('listFindings').at(-1);
+      expect(listFindingsQuery?.options.queryKey).toEqual([
+        'mock-trpc',
+        'listFindings',
+        expect.objectContaining({ organizationId: 'org-1' }),
+      ]);
+      const capacityQuery = capturedQueries('getAnalysisCapacity').at(-1);
+      expect(capacityQuery?.options.enabled).toBe(true);
+      expect(capacityQuery?.options.queryKey).toEqual([
+        'mock-trpc',
+        'getAnalysisCapacity',
+        { organizationId: 'org-1' },
+      ]);
+
+      act(() => {
+        mockQueryDataByLabel.getFindingStatuses = [
+          {
+            id: FINDING_ID,
+            status: 'open',
+            analysisStatus: 'completed',
+            remediationStatus: null,
+          },
+        ];
+        rerender();
+      });
+      expect(mockInvalidateQueries).toHaveBeenCalledWith({
+        queryKey: ['mock-trpc', 'listFindings', { organizationId: 'org-1' }],
+      });
+      expect(mockInvalidateQueries).toHaveBeenCalledWith({
+        queryKey: ['mock-trpc', 'getAnalysisCapacity', { organizationId: 'org-1' }],
+        exact: true,
       });
     } finally {
       cleanup();

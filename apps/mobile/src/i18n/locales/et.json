@@ -1386,7 +1386,9 @@
       "cancelReasonBitbucketPullRequestChanged": "Bitbucketi tõmbetaotlus muutus, seega see ülevaatus asendati.",
       "cancelReasonCancelled": "See ülevaatus tühistati.",
       "cancelReasonInterrupted": "See ülevaatus katkestati.",
-      "gitlabCredentialRejected": "GitLab lükkas ülevaatuse ettevalmistamisel ühendatud mandaadi tagasi."
+      "gitlabCredentialRejected": "GitLab lükkas ülevaatuse ettevalmistamisel ühendatud mandaadi tagasi.",
+      "selectAttempt": "Vali katse",
+      "attemptNumber": "Katse {{number}}"
     },
     "reviewMemory": {
       "title": "Ülevaatuste mälu",

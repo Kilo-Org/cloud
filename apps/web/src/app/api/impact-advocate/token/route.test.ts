@@ -188,6 +188,82 @@ describe('GET /api/impact-advocate/token', () => {
     expect(mockPrepareReferralSharing).not.toHaveBeenCalled();
   });
 
+  it('redacts bound query params and canary emails from a Drizzle failure', async () => {
+    const consoleErrorSpy = jest.spyOn(console, 'error').mockImplementation(() => undefined);
+    const canaryEmail = 'canary.drizzle@example.com';
+    const otherBoundValue = 'canary-bound-value-9f2c';
+    const queryError = Object.assign(new Error('Failed query'), {
+      query: 'insert into impact_advocate_participants values ($1, $2, $3)',
+      params: [canaryEmail, otherBoundValue, canaryEmail],
+      cause: new Error(`duplicate key for ${canaryEmail}`),
+    });
+    mockPrepareReferralSharing.mockRejectedValueOnce(queryError);
+
+    const response = await GET(
+      new NextRequest(TOKEN_URL, {
+        headers: { cookie: 'kilocode-session=session-cookie' },
+      })
+    );
+
+    expect(response.status).toBe(503);
+    expect(await response.json()).toEqual({
+      error: 'Referral sharing is temporarily unavailable',
+    });
+    expect(consoleErrorSpy).toHaveBeenCalledTimes(1);
+    const logged = JSON.stringify(consoleErrorSpy.mock.calls[0]);
+    expect(logged).toContain('params: [redacted]');
+    expect(logged).not.toContain(canaryEmail);
+    expect(logged).not.toContain(otherBoundValue);
+    consoleErrorSpy.mockRestore();
+  });
+
+  it('redacts the user email, differently cased variants, and unrelated emails from plain errors', async () => {
+    const consoleErrorSpy = jest.spyOn(console, 'error').mockImplementation(() => undefined);
+    const unrelatedEmail = 'unrelated.person@example.com';
+    mockSession.mockResolvedValueOnce(
+      authenticated({ google_user_email: 'Canary.User@Example.COM' })
+    );
+    mockPrepareReferralSharing.mockRejectedValueOnce(
+      new Error(
+        `failed for canary.user@example.com and CANARY.USER@EXAMPLE.COM and ${unrelatedEmail}`
+      )
+    );
+
+    const response = await GET(
+      new NextRequest(TOKEN_URL, {
+        headers: { cookie: 'kilocode-session=session-cookie' },
+      })
+    );
+
+    expect(response.status).toBe(503);
+    expect(consoleErrorSpy).toHaveBeenCalledTimes(1);
+    const logged = JSON.stringify(consoleErrorSpy.mock.calls[0]);
+    expect(logged).not.toContain('canary.user@example.com');
+    expect(logged).not.toContain('CANARY.USER@EXAMPLE.COM');
+    expect(logged).not.toContain(unrelatedEmail);
+    expect(logged).toContain('[redacted-email]');
+    consoleErrorSpy.mockRestore();
+  });
+
+  it('redacts canary emails from thrown non-Error strings', async () => {
+    const consoleErrorSpy = jest.spyOn(console, 'error').mockImplementation(() => undefined);
+    const canaryEmail = 'canary.string@example.com';
+    mockPrepareReferralSharing.mockRejectedValueOnce(`${canaryEmail} rejected`);
+
+    const response = await GET(
+      new NextRequest(TOKEN_URL, {
+        headers: { cookie: 'kilocode-session=session-cookie' },
+      })
+    );
+
+    expect(response.status).toBe(503);
+    expect(consoleErrorSpy).toHaveBeenCalledTimes(1);
+    const logged = JSON.stringify(consoleErrorSpy.mock.calls[0]);
+    expect(logged).not.toContain(canaryEmail);
+    expect(logged).toContain('[redacted-email]');
+    consoleErrorSpy.mockRestore();
+  });
+
   it('returns 503 when referral preparation fails', async () => {
     const consoleErrorSpy = jest.spyOn(console, 'error').mockImplementation(() => undefined);
     mockPrepareReferralSharing.mockRejectedValueOnce(new Error('queue unavailable'));

@@ -33,6 +33,7 @@ import {
 } from '@/lib/admin/admin-permission-fields';
 import { isEligibleForPlatformAdmin } from '@/lib/admin/platform-admin';
 import { escapeLikePattern } from '@/lib/sql-like';
+import { buildAdminUserSearchCondition } from '@/lib/admin/user-search';
 import { CORPORATE_EMAIL_DOMAINS } from '@kilocode/web-shared/lib/auth/constants';
 import { db, type DrizzleTransaction } from '@kilocode/web-shared/lib/drizzle';
 import { adminSessionViewAuditRedisKey } from '@kilocode/web-shared/lib/redis-keys';
@@ -2564,7 +2565,8 @@ export const adminRouter = createTRPCRouter({
     searchPlatformAdminCandidates: superadminProcedure
       .input(SearchPlatformAdminCandidatesSchema)
       .query(async ({ input }) => {
-        const escaped = input.query.replace(/[%_\\]/g, '\\$&');
+        const searchCondition = buildAdminUserSearchCondition(input.query);
+        if (!searchCondition) return [];
 
         const candidates = await db
           .select(platformAdminUserColumns)
@@ -2582,11 +2584,7 @@ export const adminRouter = createTRPCRouter({
                   )
                 )
               ),
-              or(
-                ilike(kilocode_users.google_user_email, `%${escaped}%`),
-                ilike(kilocode_users.google_user_name, `%${escaped}%`),
-                eq(kilocode_users.id, input.query)
-              )
+              searchCondition
             )
           )
           // Deterministic ordering so the truncated top-20 is stable across
@@ -2600,17 +2598,13 @@ export const adminRouter = createTRPCRouter({
     searchKFactoryCandidates: superadminProcedure
       .input(SearchKFactoryCandidatesSchema)
       .query(async ({ input }) => {
-        const escaped = input.query.replace(/[%_\\]/g, '\\$&');
+        const searchCondition = buildAdminUserSearchCondition(input.query);
+        if (!searchCondition) return [];
+
         return db
           .select(platformAdminUserColumns)
           .from(kilocode_users)
-          .where(
-            or(
-              ilike(kilocode_users.google_user_email, `%${escaped}%`),
-              ilike(kilocode_users.google_user_name, `%${escaped}%`),
-              eq(kilocode_users.id, input.query)
-            )
-          )
+          .where(searchCondition)
           .orderBy(asc(kilocode_users.google_user_email), asc(kilocode_users.id))
           .limit(20);
       }),

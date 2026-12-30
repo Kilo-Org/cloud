@@ -1386,7 +1386,9 @@
       "cancelReasonBitbucketPullRequestChanged": "Барањето за повлекување во Bitbucket беше променето, па овој преглед беше заменет.",
       "cancelReasonCancelled": "Овој преглед беше откажан.",
       "cancelReasonInterrupted": "Овој преглед беше прекинат.",
-      "gitlabCredentialRejected": "GitLab ги одби поврзаните акредитиви додека го подготвуваше овој преглед."
+      "gitlabCredentialRejected": "GitLab ги одби поврзаните акредитиви додека го подготвуваше овој преглед.",
+      "selectAttempt": "Избери обид",
+      "attemptNumber": "Обид {{number}}"
     },
     "reviewMemory": {
       "title": "Меморија од прегледи",

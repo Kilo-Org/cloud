@@ -10,10 +10,7 @@ import {
 import { isBlockedAccount } from '@kilocode/web-shared/lib/user/account-status';
 import { isUserBlacklistedByDomain } from '@kilocode/web-shared/lib/user/domain-gates';
 import { findUserById } from '@kilocode/web-shared/lib/user/find-user-by-id';
-import {
-  assertOrganizationSso,
-  type InteractiveOrganizationSsoContext,
-} from '@kilocode/web-shared/lib/organizations/organization-sso-policy';
+import { assertOrganizationSso } from '@kilocode/web-shared/lib/organizations/organization-sso-policy';
 import { BoundedJsonTooLargeError, readBoundedJson } from '@/lib/auth/bounded-json';
 import {
   checkFirewallRateLimit,
@@ -27,7 +24,10 @@ import {
 } from '@/lib/organizations/organization-member-search';
 import { PAGES_AUTH_MEMBERS_SCOPE, pagesAuthCaller } from '@/lib/pages-auth/pages-auth-caller';
 import { isPagesMemberSearchEnabled } from '@/lib/pages-auth/pages-directory';
-import { verifyPagesMemberSearchProof } from '@/lib/pages-auth/pages-member-search-proof';
+import {
+  pagesMemberSearchSsoContext,
+  verifyPagesMemberSearchProof,
+} from '@/lib/pages-auth/pages-member-search-proof';
 
 /**
  * Vercel Firewall rules this route counts against. Both must exist in the
@@ -159,19 +159,7 @@ export const POST = withRestTiming(
     if (deploymentRefusal) return deploymentRefusal;
 
     const organizationId = input.organization_id.toLowerCase();
-    const browserSso = verifiedProof.browserSso;
-    const ssoContext: InteractiveOrganizationSsoContext =
-      browserSso.amr === undefined
-        ? { browserSso }
-        : {
-            userBearerFamily: 'uts',
-            utsInteractiveSso: {
-              amr: browserSso.amr,
-              ...(browserSso.workosOrganizationId === undefined
-                ? {}
-                : { ssoOrganizationId: browserSso.workosOrganizationId }),
-            },
-          };
+    const ssoContext = pagesMemberSearchSsoContext(verifiedProof.browserSso);
 
     const searcherUnavailable = (async () => {
       const searcher = await findUserById(searcherId);

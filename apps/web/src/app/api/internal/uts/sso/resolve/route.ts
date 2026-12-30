@@ -30,6 +30,7 @@ import {
 } from '@/lib/organizations/workos-authority';
 import { BoundedJsonTooLargeError, readBoundedJson } from '@/lib/auth/bounded-json';
 import { getWorkOsClient } from '@/lib/workos';
+import { errorDetails } from '@/lib/auth/uts-error-details';
 
 /**
  * The live organization SSO authority, read by UTS on a cold login, a grant binding or a consent
@@ -313,43 +314,6 @@ async function resolve(
   if (input.kind === 'connection')
     return resolveConnection(input.workosConnectionId, includeAuthorityVersion);
   return resolveOrganization(input.appOrganizationId, undefined, includeAuthorityVersion);
-}
-
-const SAFE_ERROR_CODE = /^[A-Za-z0-9_.-]{1,64}$/;
-
-function errorDetails(error: unknown): {
-  name: string;
-  status?: number;
-  code?: string;
-} {
-  const record =
-    error !== null && typeof error === 'object' ? (error as Record<string, unknown>) : undefined;
-  const rawName =
-    error instanceof Error
-      ? error.name
-      : typeof record?.name === 'string'
-        ? record.name
-        : typeof error;
-  const details: { name: string; status?: number; code?: string } = {
-    name: SAFE_ERROR_CODE.test(rawName) ? rawName : 'Error',
-  };
-  if (typeof record?.status === 'number' && Number.isInteger(record.status)) {
-    details.status = record.status;
-  }
-  const cause =
-    record?.cause !== null && typeof record?.cause === 'object'
-      ? (record.cause as Record<string, unknown>)
-      : undefined;
-  const rawCode =
-    typeof record?.code === 'string'
-      ? record.code
-      : typeof cause?.code === 'string'
-        ? cause.code
-        : undefined;
-  if (rawCode !== undefined && SAFE_ERROR_CODE.test(rawCode)) {
-    details.code = rawCode;
-  }
-  return details;
 }
 
 export async function POST(request: Request): Promise<Response> {

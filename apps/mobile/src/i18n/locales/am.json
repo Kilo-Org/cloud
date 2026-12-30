@@ -1386,7 +1386,9 @@
       "cancelReasonBitbucketPullRequestChanged": "የBitbucket pull request ስለተለወጠ፣ ይህ ግምገማ ተተካ።",
       "cancelReasonCancelled": "ይህ ግምገማ ተሰርዟል።",
       "cancelReasonInterrupted": "ይህ ግምገማ ተቋርጧል።",
-      "gitlabCredentialRejected": "GitLab ይህን ግምገማ በሚያዘጋጅበት ጊዜ የተገናኘውን ምስክር ወረቀት ውድቅ አድርጓል።"
+      "gitlabCredentialRejected": "GitLab ይህን ግምገማ በሚያዘጋጅበት ጊዜ የተገናኘውን ምስክር ወረቀት ውድቅ አድርጓል።",
+      "selectAttempt": "ሙከራ ይምረጡ",
+      "attemptNumber": "ሙከራ {{number}}"
     },
     "reviewMemory": {
       "title": "የግምገማ ትውስታ",

@@ -114,6 +114,7 @@ describe('UTS issuer', () => {
     const response = await post(JSON.stringify({ scope: 'x'.repeat(5_000) }));
 
     expect(response.status).toBe(413);
+    expect(await response.json()).toEqual({ error: 'payload_too_large' });
     expect(mockGetAuthorizedOrgContext).not.toHaveBeenCalled();
     expect(mintFromRequestSession).not.toHaveBeenCalled();
   });

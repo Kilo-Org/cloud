@@ -885,7 +885,9 @@
       "cancelReasonBitbucketPullRequestChanged": "Pull request Bitbucket berubah, sehingga tinjauan ini digantikan.",
       "cancelReasonCancelled": "Tinjauan ini dibatalkan.",
       "cancelReasonInterrupted": "Tinjauan ini terputus.",
-      "gitlabCredentialRejected": "GitLab menolak kredensial yang terhubung saat menyiapkan tinjauan ini."
+      "gitlabCredentialRejected": "GitLab menolak kredensial yang terhubung saat menyiapkan tinjauan ini.",
+      "selectAttempt": "Pilih percobaan",
+      "attemptNumber": "Percobaan {{number}}"
     },
     "reviewList": {
       "configureProvider": "Atur penyedia",

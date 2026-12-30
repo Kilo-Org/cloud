@@ -7,6 +7,7 @@ import { eq, and, isNull, or, sql } from 'drizzle-orm';
 import { TRPCError } from '@trpc/server';
 import type { Owner } from '@/lib/integrations/core/types';
 import { INTEGRATION_STATUS, PLATFORM } from '@/lib/integrations/core/constants';
+import { isPlatformIntegrationActive } from '@/lib/integrations/core/health';
 import { getPlatformOAuthCallbackUrl } from '@/lib/integrations/oauth/urls';
 import { SLACK_CLIENT_ID } from '@kilocode/web-shared/lib/config.server';
 import { readServerSecret } from '@kilocode/web-shared/lib/server-secret';
@@ -640,13 +641,6 @@ export type SlackAdapterInstallationStore = {
 };
 
 export type SlackAdapterSyncResult = 'synced' | 'removed' | 'unchanged';
-
-function isActiveSlackIntegration(integration: PlatformIntegration): boolean {
-  return (
-    integration.integration_status === INTEGRATION_STATUS.ACTIVE &&
-    integration.suspended_at === null
-  );
-}
 
 function activeSlackWorkspaceCondition(teamId: string) {
   return and(
@@ -1371,7 +1365,7 @@ export async function uninstallApp(owner: Owner, options: SlackUninstallOptions 
     });
   }
 
-  const shouldDeleteSlackInstallation = isActiveSlackIntegration(integration);
+  const shouldDeleteSlackInstallation = isPlatformIntegrationActive(integration);
 
   if (shouldDeleteSlackInstallation) {
     const tokenRead = await readSlackBotToken(integration).catch((error: unknown) => {
@@ -1416,7 +1410,7 @@ export async function uninstallApp(owner: Owner, options: SlackUninstallOptions 
     initialTeamId,
     async (database, current, teamId) => {
       const removeChatSdkState =
-        isActiveSlackIntegration(current) &&
+        isPlatformIntegrationActive(current) &&
         (options.deleteChatSdkInstallation || options.deleteChatSdkIdentityCache);
       if (removeChatSdkState && !teamId) {
         throw new TRPCError({
@@ -1514,7 +1508,7 @@ export async function removeDbRowOnly(
       // belongs to the canonical owner, so only an active non-detached row may remove it.
       const removeChatSdkInstallation =
         !!options.deleteChatSdkInstallation &&
-        isActiveSlackIntegration(current) &&
+        isPlatformIntegrationActive(current) &&
         !isDetachedDuplicateSlackInstallation(current);
       if (removeChatSdkInstallation && !teamId) {
         throw new TRPCError({

@@ -19,6 +19,14 @@ import {
   CUSTOM_ROUTER_EVAL_PLAN_PATH,
   CUSTOM_ROUTER_EVAL_RESULT_PATH,
 } from '@kilocode/auto-routing-contracts';
+import {
+  ACTIVE_SESSIONS_PATH,
+  ACTIVE_SESSIONS_ROUTE,
+  INSTANCES_ACTIVE_PATH,
+  INSTANCES_ACTIVE_ROUTE,
+  SCOPED_ACTIVE_SESSIONS_PATH,
+  SCOPED_ACTIVE_SESSIONS_ROUTE,
+} from '@kilocode/session-ingest-contracts';
 import { isGuardedMcpTarget } from '@kilocode/uts-contracts';
 import { isDenylistedPath } from '@/lib/trpc/mcp-catalog-policy';
 import {
@@ -41,11 +49,17 @@ const PREBUILT_EXTERNAL_WORKERS: Readonly<Record<string, true>> = {
   'pages-output': true,
 };
 
-const AUTO_ROUTING_CONSTANTS: Readonly<Record<string, string>> = {
+const STATIC_ROUTE_CONSTANTS: Readonly<Record<string, string>> = {
   CUSTOM_ROUTER_DECIDE_PATH,
   CUSTOM_ROUTER_EVAL_CASE_PATH,
   CUSTOM_ROUTER_EVAL_PLAN_PATH,
   CUSTOM_ROUTER_EVAL_RESULT_PATH,
+  ACTIVE_SESSIONS_PATH,
+  ACTIVE_SESSIONS_ROUTE,
+  INSTANCES_ACTIVE_PATH,
+  INSTANCES_ACTIVE_ROUTE,
+  SCOPED_ACTIVE_SESSIONS_PATH,
+  SCOPED_ACTIVE_SESSIONS_ROUTE,
 };
 
 /**
@@ -599,8 +613,8 @@ function resolveAstPathExpression(
   }
   if (unwrapped.type === 'Identifier') {
     if (shadowed.has(unwrapped.name)) return null;
-    return Object.hasOwn(AUTO_ROUTING_CONSTANTS, unwrapped.name)
-      ? (AUTO_ROUTING_CONSTANTS[unwrapped.name] ?? null)
+    return Object.hasOwn(STATIC_ROUTE_CONSTANTS, unwrapped.name)
+      ? (STATIC_ROUTE_CONSTANTS[unwrapped.name] ?? null)
       : null;
   }
   const dotted = readDottedAccessPath(unwrapped);
@@ -1075,7 +1089,7 @@ function extractFileRouteInfo(
     const receiver = match[1];
     const method = match[2]?.toUpperCase();
     const constName = match[3];
-    const resolved = constName ? AUTO_ROUTING_CONSTANTS[constName] : undefined;
+    const resolved = constName ? STATIC_ROUTE_CONSTANTS[constName] : undefined;
     if (receiver && method && resolved) {
       addReceiverRoute(byReceiver, receiver, `${method} ${resolved}`);
     }

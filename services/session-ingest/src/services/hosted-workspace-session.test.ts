@@ -1,5 +1,5 @@
 import type { WorkerDb } from '@kilocode/db/client';
-import { cli_sessions_v2 } from '@kilocode/db/schema';
+import { cli_sessions_v2, shared_cloud_agent_sessions } from '@kilocode/db/schema';
 import type * as WorkerUtils from '@kilocode/worker-utils';
 import { beforeEach, describe, expect, it, vi } from 'vitest';
 
@@ -251,8 +251,10 @@ describe('hosted workspace session delete lock order', () => {
     });
 
     expect(tabUpdates()).toHaveLength(1);
-    expect(deleteCalls).toHaveLength(1);
-    expect(deleteCalls[0]?.table).toBe(cli_sessions_v2);
+    expect(deleteCalls.map(call => call.table)).toEqual([
+      cli_sessions_v2,
+      shared_cloud_agent_sessions,
+    ]);
   });
 
   it('rejects a descendant from another organization when requirePersonalSubtree is unset', async () => {
@@ -351,6 +353,9 @@ describe('hosted workspace session delete lock order', () => {
     });
 
     expect(tabUpdates()).toHaveLength(2);
-    expect(deleteCalls).toHaveLength(1);
+    expect(deleteCalls.map(call => call.table)).toEqual([
+      cli_sessions_v2,
+      shared_cloud_agent_sessions,
+    ]);
   });
 });

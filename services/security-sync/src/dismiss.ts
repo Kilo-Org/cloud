@@ -1,6 +1,9 @@
 import type { WorkerDb } from '@kilocode/db/client';
 import type { GitHubEgressFetch } from '@kilocode/github-egress-client';
-import { organizationWorkflowGitHubConnectionSql } from '@kilocode/db';
+import {
+  canonicalOrLegacyGitHubInstallationSql,
+  organizationWorkflowGitHubConnectionSql,
+} from '@kilocode/db';
 import {
   github_app_installations,
   kilocode_users,
@@ -21,7 +24,7 @@ import {
   toSecurityFindingAuditOwner,
   type SecurityFindingAuditHumanActor,
 } from '@kilocode/worker-utils/security-finding-audit';
-import { and, asc, eq, isNotNull, isNull, notExists, or, sql } from 'drizzle-orm';
+import { and, asc, eq, isNotNull, isNull, sql } from 'drizzle-orm';
 import type { SecurityDismissMessage } from './index.js';
 import { hasSecurityReviewDismissPermissionSql } from './github-permissions.js';
 
@@ -356,42 +359,7 @@ export async function processSecurityFindingDismissal(params: {
             isNull(platform_integrations.github_disconnected_at),
             isNotNull(platform_integrations.platform_installation_id),
             sql`${platform_integrations.platform_installation_id} <> ''`,
-            or(
-              and(
-                isNull(platform_integrations.github_installation_id),
-                notExists(
-                  params.db
-                    .select({ id: github_app_installations.id })
-                    .from(github_app_installations)
-                    .where(
-                      and(
-                        eq(
-                          github_app_installations.installation_id,
-                          platform_integrations.platform_installation_id
-                        ),
-                        eq(
-                          github_app_installations.github_app_type,
-                          sql`COALESCE(${platform_integrations.github_app_type}, 'standard')`
-                        )
-                      )
-                    )
-                )
-              ),
-              and(
-                eq(github_app_installations.lifecycle_state, 'active'),
-                eq(
-                  github_app_installations.installation_id,
-                  platform_integrations.platform_installation_id
-                ),
-                eq(
-                  github_app_installations.github_app_type,
-                  sql`COALESCE(${platform_integrations.github_app_type}, 'standard')`
-                ),
-                isNull(github_app_installations.suspended_at),
-                isNull(github_app_installations.deleted_at),
-                isNull(github_app_installations.auth_invalid_at)
-              )
-            ),
+            canonicalOrLegacyGitHubInstallationSql(),
             params.message.owner.organizationId
               ? and(
                   eq(

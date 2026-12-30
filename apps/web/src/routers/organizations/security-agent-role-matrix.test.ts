@@ -139,6 +139,7 @@ const memberProcedures: Array<{ name: string; input: Record<string, unknown> }> 
   { name: 'getRepositories', input: {} },
   { name: 'getRepositoryCount', input: {} },
   { name: 'listFindings', input: {} },
+  { name: 'getAnalysisCapacity', input: {} },
   { name: 'getFinding', input: { id: crypto.randomUUID() } },
   { name: 'getFindingStatuses', input: { findingIds: [crypto.randomUUID()] } },
   { name: 'getStats', input: {} },

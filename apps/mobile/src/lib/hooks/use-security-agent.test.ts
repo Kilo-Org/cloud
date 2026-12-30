@@ -20,7 +20,7 @@ vi.mock('@/lib/hooks/use-security-agent-mutations', () => ({
 
 type OrgListEntry = { organizationId: string; role: string };
 
-/** The `listFindings` counters the analysis-capacity hook reads. */
+/** The capacity counters the analysis-capacity hook reads. */
 type CapacityCounts = {
   runningCount?: number;
   concurrencyLimit?: number;
@@ -53,7 +53,10 @@ vi.mock('@/lib/trpc', () => ({
     organizations: {
       list: { queryOptions: () => ({}) },
       securityAgent: {
-        listFindings: { queryOptions: () => ({}) },
+        listFindings: { queryOptions: () => ({ queryName: 'listFindings' }) },
+        getAnalysisCapacity: {
+          queryOptions: () => ({ queryName: 'orgAnalysisCapacity' }),
+        },
         getRepositories: {
           queryOptions: (input: { organizationId: string; includeDependabotAlerts?: boolean }) => ({
             procedure: 'orgRepositories',
@@ -66,7 +69,10 @@ vi.mock('@/lib/trpc', () => ({
       },
     },
     securityAgent: {
-      listFindings: { queryOptions: () => ({}) },
+      listFindings: { queryOptions: () => ({ queryName: 'listFindings' }) },
+      getAnalysisCapacity: {
+        queryOptions: () => ({ queryName: 'personalAnalysisCapacity' }),
+      },
       getRepositories: {
         queryOptions: (input: { includeDependabotAlerts?: boolean }) => ({
           procedure: 'personalRepositories',
@@ -347,6 +353,43 @@ describe('useSecurityAnalysisCapacity', () => {
       state: { data, error: failed ? new Error('read') : null },
     });
   }
+
+  it('queries the lightweight capacity procedure for personal and organization scopes', () => {
+    capacityFor('personal');
+    expect(queryState.options).toEqual([
+      {
+        queryName: 'personalAnalysisCapacity',
+        enabled: true,
+        refetchInterval: expect.any(Function),
+      },
+      {
+        queryName: 'orgAnalysisCapacity',
+        enabled: false,
+        refetchInterval: expect.any(Function),
+      },
+    ]);
+
+    queryState.options.length = 0;
+    const organizationId = '00000000-0000-4000-8000-000000000001';
+    capacityFor(organizationId);
+    expect(queryState.options).toEqual([
+      {
+        queryName: 'personalAnalysisCapacity',
+        enabled: false,
+        refetchInterval: expect.any(Function),
+      },
+      {
+        queryName: 'orgAnalysisCapacity',
+        enabled: true,
+        refetchInterval: expect.any(Function),
+      },
+    ]);
+    expect(
+      queryState.options.some(
+        option => (option as { queryName?: string }).queryName === 'listFindings'
+      )
+    ).toBe(false);
+  });
 
   it('exposes the derived state next to the raw counters', () => {
     queryState.data = { runningCount: 1, concurrencyLimit: 3 };

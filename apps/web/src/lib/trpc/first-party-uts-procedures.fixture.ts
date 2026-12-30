@@ -441,6 +441,7 @@ export const FIRST_PARTY_UTS_PROCEDURES: Readonly<
     ],
     'kilo-api:security-agent.read': [
       'organizations.securityAgent.getAnalysis',
+      'organizations.securityAgent.getAnalysisCapacity',
       'organizations.securityAgent.getAuditReport',
       'organizations.securityAgent.getCommandStatus',
       'organizations.securityAgent.getCommandStatuses',
@@ -457,6 +458,7 @@ export const FIRST_PARTY_UTS_PROCEDURES: Readonly<
       'organizations.securityAgent.listActiveCommands',
       'organizations.securityAgent.listFindings',
       'securityAgent.getAnalysis',
+      'securityAgent.getAnalysisCapacity',
       'securityAgent.getAuditReport',
       'securityAgent.getCommandStatus',
       'securityAgent.getCommandStatuses',

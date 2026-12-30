@@ -74,6 +74,7 @@ import { useStackSafeReplace } from '@/lib/navigation/stack-safe-replace';
 import { parseParam } from '@/lib/route-params';
 import { useNewSessionDiscardGuard } from '@/components/agents/use-new-session-discard-guard';
 import { AGENT_ATTACHMENT_MAX_FILES } from '@/lib/agent-attachments/constants';
+import { AttachmentProgressProvider } from '@/lib/agent-attachments/attachment-progress';
 import {
   type AgentAttachmentCandidate,
   useAgentAttachmentUpload,
@@ -1555,105 +1556,107 @@ export function NewSessionScreenBody() {
           ) : null}
         </View>
       ) : null}
-      <NewSessionConfigureForm
-        key={promptSeed === 'restore' ? 'draft' : 'empty'}
-        attachments={attachments.attachments}
-        attachmentMax={AGENT_ATTACHMENT_MAX_FILES}
-        isCreating={isCreating}
-        isModelsError={isModelsError}
-        isLoadingModels={isLoadingModels || (isRemoteTargetSelected && instanceCatalog.isLoading)}
-        mode={mode}
-        model={isRemoteTargetSelected ? modelView.selectedValue : displayModel}
-        variant={isRemoteTargetSelected ? modelView.selectedVariant : displayVariant}
-        modelOptions={isRemoteTargetSelected ? modelView.options : modelOptionsForToolbar}
-        modelSelectionFailure={
-          // A pinned agent locks the row to its own model, and a remote target
-          // lists its computer's catalog, so the organization default cannot
-          // decide either row: the failure would sit under a chip that already
-          // names a model, with a Retry that cannot change it.
-          isRemoteTargetSelected || pinned.model ? null : modelSelectionFailure
-        }
-        customOptions={isRemoteTargetSelected ? remoteCustomOptions : customOptions}
-        modelLocked={isRemoteTargetSelected ? false : Boolean(pinned.model)}
-        modelLockLabel={isRemoteTargetSelected ? undefined : pinned.agentName}
-        initialPrompt={initialPrompt}
-        onChangeText={handlePromptChange}
-        onModeChange={handleModeChange}
-        onModelSelect={handleModelSelect}
-        onAddAttachment={() => void handleAddAttachment()}
-        onRemoveAttachment={handleRemoveAttachment}
-        onRetryAttachment={handleRetryAttachment}
-        onMoveAttachment={moveAttachment}
-        onReorderAttachments={reorderAttachments}
-        onRefetchModels={() => void refetchModels()}
-        onPrefillAttachments={addCandidates}
-        shareId={shareId}
-        voiceInputSettlerRef={voiceInputSettlerRef}
-        showRunOnSelector
-        runOnInstance={runOnInstance}
-        instanceList={instanceList}
-        isLoadingInstances={isLoadingInstances}
-        isFetchingInstances={isFetchingInstances}
-        onRefreshInstances={() => void refetchInstances()}
-        onChangeRunOnInstance={handleRunOnChange}
-        pendingComputer={computerTargetSelected && runOnInstance === null}
-        showInstanceDisconnectedNote={remoteSpawn.showInstanceDisconnectedNote}
-        folderPath={folderPath}
-        onChangeFolderPath={setFolderPath}
-        runOnInlineNote={runOnInlineNote}
-        isCloneEntry={isCloneEntry}
-        autoFocusPrompt={autoFocusPrompt}
-        groups={groups}
-        isRetrying={isRetrying}
-        repositoryRegionSettled={repositoryRegionSettled}
-        onChangeRepo={handleRepoChange}
-        onConnectProvider={openIntegration}
-        connectingProvider={connectingProvider}
-        onRefreshRepos={() => void refreshReposForceFresh()}
-        repositories={repositories}
-        recents={recents}
-        selectedRepo={selectedRepo}
-        organizationId={organizationId}
-        profile={profile}
-        isProfileLoading={isProfileLoading}
-        isProfileError={isProfileError}
-        profileOverrideNeedsAttention={profileOverrideNeedsAttention}
-        onRetryProfile={() => void refetchProfile()}
-        onOpenProfilePicker={handleOpenProfilePicker}
-        selectedProfileId={resolvedOverrideProfileId}
-        onSelectProfile={setOverrideProfileId}
-        manualVars={manualVars}
-        manualCommands={manualCommands}
-        onManualVarsChange={setManualVars}
-        onManualCommandsChange={setManualCommands}
-        onOpenRepoDefaults={handleOpenRepoDefaults}
-        accountSection={accountSection}
-        environmentSection={environmentSection}
-        autoCommit={autoCommit}
-        onAutoCommitChange={setAutoCommit}
-        isStartDisabled={isStartDisabled}
-        isSpawningRemote={remoteSpawn.isSpawningRemote}
-        startBlockedReason={footerStartBlockedReason}
-        startBlockedAction={footerStartBlockedAction}
-        onStartSession={handleStartSession}
-        cloudCreateError={cloudCreateError}
-        onRetryCloudCreate={handleStartSession}
-        planRefusal={planRefusal}
-        planRefusalAction={planRefusalAction}
-        eligibilityNotice={
-          eligibility.status === 'limited' && eligibility.balance !== null
-            ? {
-                balance: eligibility.balance,
-                minimumBalance: eligibility.minimumBalanceDollars,
-                onAddCredits: () => {
-                  router.push('/(app)/credits' as Href);
-                },
-              }
-            : null
-        }
-        remoteSpawnFailure={remoteSpawn.remoteSpawnFailure}
-        onRetryRemoteSpawn={handleStartSession}
-      />
+      <AttachmentProgressProvider store={attachments.attachmentProgress}>
+        <NewSessionConfigureForm
+          key={promptSeed === 'restore' ? 'draft' : 'empty'}
+          attachments={attachments.attachments}
+          attachmentMax={AGENT_ATTACHMENT_MAX_FILES}
+          isCreating={isCreating}
+          isModelsError={isModelsError}
+          isLoadingModels={isLoadingModels || (isRemoteTargetSelected && instanceCatalog.isLoading)}
+          mode={mode}
+          model={isRemoteTargetSelected ? modelView.selectedValue : displayModel}
+          variant={isRemoteTargetSelected ? modelView.selectedVariant : displayVariant}
+          modelOptions={isRemoteTargetSelected ? modelView.options : modelOptionsForToolbar}
+          modelSelectionFailure={
+            // A pinned agent locks the row to its own model, and a remote target
+            // lists its computer's catalog, so the organization default cannot
+            // decide either row: the failure would sit under a chip that already
+            // names a model, with a Retry that cannot change it.
+            isRemoteTargetSelected || pinned.model ? null : modelSelectionFailure
+          }
+          customOptions={isRemoteTargetSelected ? remoteCustomOptions : customOptions}
+          modelLocked={isRemoteTargetSelected ? false : Boolean(pinned.model)}
+          modelLockLabel={isRemoteTargetSelected ? undefined : pinned.agentName}
+          initialPrompt={initialPrompt}
+          onChangeText={handlePromptChange}
+          onModeChange={handleModeChange}
+          onModelSelect={handleModelSelect}
+          onAddAttachment={() => void handleAddAttachment()}
+          onRemoveAttachment={handleRemoveAttachment}
+          onRetryAttachment={handleRetryAttachment}
+          onMoveAttachment={moveAttachment}
+          onReorderAttachments={reorderAttachments}
+          onRefetchModels={() => void refetchModels()}
+          onPrefillAttachments={addCandidates}
+          shareId={shareId}
+          voiceInputSettlerRef={voiceInputSettlerRef}
+          showRunOnSelector
+          runOnInstance={runOnInstance}
+          instanceList={instanceList}
+          isLoadingInstances={isLoadingInstances}
+          isFetchingInstances={isFetchingInstances}
+          onRefreshInstances={() => void refetchInstances()}
+          onChangeRunOnInstance={handleRunOnChange}
+          pendingComputer={computerTargetSelected && runOnInstance === null}
+          showInstanceDisconnectedNote={remoteSpawn.showInstanceDisconnectedNote}
+          folderPath={folderPath}
+          onChangeFolderPath={setFolderPath}
+          runOnInlineNote={runOnInlineNote}
+          isCloneEntry={isCloneEntry}
+          autoFocusPrompt={autoFocusPrompt}
+          groups={groups}
+          isRetrying={isRetrying}
+          repositoryRegionSettled={repositoryRegionSettled}
+          onChangeRepo={handleRepoChange}
+          onConnectProvider={openIntegration}
+          connectingProvider={connectingProvider}
+          onRefreshRepos={() => void refreshReposForceFresh()}
+          repositories={repositories}
+          recents={recents}
+          selectedRepo={selectedRepo}
+          organizationId={organizationId}
+          profile={profile}
+          isProfileLoading={isProfileLoading}
+          isProfileError={isProfileError}
+          profileOverrideNeedsAttention={profileOverrideNeedsAttention}
+          onRetryProfile={() => void refetchProfile()}
+          onOpenProfilePicker={handleOpenProfilePicker}
+          selectedProfileId={resolvedOverrideProfileId}
+          onSelectProfile={setOverrideProfileId}
+          manualVars={manualVars}
+          manualCommands={manualCommands}
+          onManualVarsChange={setManualVars}
+          onManualCommandsChange={setManualCommands}
+          onOpenRepoDefaults={handleOpenRepoDefaults}
+          accountSection={accountSection}
+          environmentSection={environmentSection}
+          autoCommit={autoCommit}
+          onAutoCommitChange={setAutoCommit}
+          isStartDisabled={isStartDisabled}
+          isSpawningRemote={remoteSpawn.isSpawningRemote}
+          startBlockedReason={footerStartBlockedReason}
+          startBlockedAction={footerStartBlockedAction}
+          onStartSession={handleStartSession}
+          cloudCreateError={cloudCreateError}
+          onRetryCloudCreate={handleStartSession}
+          planRefusal={planRefusal}
+          planRefusalAction={planRefusalAction}
+          eligibilityNotice={
+            eligibility.status === 'limited' && eligibility.balance !== null
+              ? {
+                  balance: eligibility.balance,
+                  minimumBalance: eligibility.minimumBalanceDollars,
+                  onAddCredits: () => {
+                    router.push('/(app)/credits' as Href);
+                  },
+                }
+              : null
+          }
+          remoteSpawnFailure={remoteSpawn.remoteSpawnFailure}
+          onRetryRemoteSpawn={handleStartSession}
+        />
+      </AttachmentProgressProvider>
       {/* The discard confirm: a Modal overlay, so the composer behind it keeps
           its layout while the destructive choice keeps its red fill. */}
       {discardConfirm}

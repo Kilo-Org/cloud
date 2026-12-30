@@ -94,6 +94,24 @@ describe('dolthubRouter', () => {
       const result = await caller.dolthub.getInstallation();
       expect(result).toEqual({ installed: false, installation: null });
     });
+
+    test('returns installed: false for an active row with suspended_at set', async () => {
+      await db.insert(platform_integrations).values({
+        owned_by_user_id: user.id,
+        owned_by_organization_id: null,
+        platform: PLATFORM.DOLTHUB,
+        integration_type: 'oauth',
+        integration_status: INTEGRATION_STATUS.ACTIVE,
+        suspended_at: '2026-09-04T00:00:00.000Z',
+        metadata: { access_token: 'suspended-token' },
+        installed_at: new Date().toISOString(),
+      });
+
+      const caller = await createCallerForUser(user.id);
+      const result = await caller.dolthub.getInstallation();
+      expect(result.installed).toBe(false);
+      expect(result.installation).toMatchObject({ status: 'active' });
+    });
   });
 
   describe('disconnect', () => {
@@ -168,6 +186,23 @@ describe('dolthubRouter', () => {
       const caller = await createCallerForUser(user.id);
       const result = await caller.dolthub.getInstallationCredentials();
       expect(result).toEqual({ token: 'tok', dolthubUsername: 'me-on-dolthub' });
+    });
+
+    test('returns null for an active row with suspended_at set', async () => {
+      await db.insert(platform_integrations).values({
+        owned_by_user_id: user.id,
+        owned_by_organization_id: null,
+        platform: PLATFORM.DOLTHUB,
+        integration_type: 'oauth',
+        integration_status: INTEGRATION_STATUS.ACTIVE,
+        suspended_at: '2026-09-04T00:00:00.000Z',
+        metadata: { access_token: 'suspended-token' },
+        installed_at: new Date().toISOString(),
+      });
+
+      const caller = await createCallerForUser(user.id);
+      const result = await caller.dolthub.getInstallationCredentials();
+      expect(result).toBeNull();
     });
 
     test('returns null when the integration is not active', async () => {
@@ -261,6 +296,24 @@ describe('dolthubRouter', () => {
       });
     });
 
+    test('rejects an active row with suspended_at set', async () => {
+      await db.insert(platform_integrations).values({
+        owned_by_user_id: user.id,
+        owned_by_organization_id: null,
+        platform: PLATFORM.DOLTHUB,
+        integration_type: 'oauth',
+        integration_status: INTEGRATION_STATUS.ACTIVE,
+        suspended_at: '2026-09-04T00:00:00.000Z',
+        metadata: { access_token: 'suspended-token' },
+        installed_at: new Date().toISOString(),
+      });
+
+      const caller = await createCallerForUser(user.id);
+      await expect(caller.dolthub.rememberUsername({ username: 'me' })).rejects.toMatchObject({
+        code: 'PRECONDITION_FAILED',
+      });
+    });
+
     test('persists the username on the integration metadata', async () => {
       const [inserted] = await db
         .insert(platform_integrations)
@@ -314,6 +367,23 @@ describe('dolthubRouter', () => {
 
   describe('resolveUsername', () => {
     test('returns null when no integration exists', async () => {
+      const caller = await createCallerForUser(user.id);
+      const result = await caller.dolthub.resolveUsername();
+      expect(result).toBeNull();
+    });
+
+    test('returns null for an active row with suspended_at set', async () => {
+      await db.insert(platform_integrations).values({
+        owned_by_user_id: user.id,
+        owned_by_organization_id: null,
+        platform: PLATFORM.DOLTHUB,
+        integration_type: 'oauth',
+        integration_status: INTEGRATION_STATUS.ACTIVE,
+        suspended_at: '2026-09-04T00:00:00.000Z',
+        metadata: { access_token: 'suspended-token', dolthub_username: 'cached-user' },
+        installed_at: new Date().toISOString(),
+      });
+
       const caller = await createCallerForUser(user.id);
       const result = await caller.dolthub.resolveUsername();
       expect(result).toBeNull();
@@ -428,6 +498,36 @@ describe('dolthubRouter', () => {
       expect(seen[0]?.auth).toBeNull();
       expect(seen[1]?.auth).toBe('token oauth-token-1');
       expect(seen[1]?.url).toContain('/me/private/main?');
+    });
+
+    test('does not authenticate with a suspended active row', async () => {
+      await db.insert(platform_integrations).values({
+        owned_by_user_id: user.id,
+        owned_by_organization_id: null,
+        platform: PLATFORM.DOLTHUB,
+        integration_type: 'oauth',
+        integration_status: INTEGRATION_STATUS.ACTIVE,
+        suspended_at: '2026-09-04T00:00:00.000Z',
+        metadata: { access_token: 'suspended-token' },
+        installed_at: new Date().toISOString(),
+      });
+
+      const seenAuth: (string | null)[] = [];
+      globalThis.fetch = jest.fn(async (_input: RequestInfo | URL, init?: RequestInit) => {
+        seenAuth.push(new Headers(init?.headers).get('authorization'));
+        return new Response(
+          JSON.stringify({
+            query_execution_status: 'Error',
+            query_execution_message: 'no such repository: synthetic-dolthub-router-marker',
+          }),
+          { status: 400 }
+        );
+      }) as unknown as typeof fetch;
+
+      const caller = await createCallerForUser(user.id);
+      const result = await caller.dolthub.verifyUpstream({ upstream: 'never/exists' });
+      expect(result).toEqual({ exists: false, reason: 'Repository not found (HTTP 400)' });
+      expect(seenAuth).toEqual([null]);
     });
 
     test('still works without an installation (public-repo probe with no token)', async () => {

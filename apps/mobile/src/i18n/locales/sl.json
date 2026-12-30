@@ -1442,7 +1442,9 @@
       "cancelReasonBitbucketPullRequestChanged": "Pull request v Bitbucku se je spremenil, zato je bil ta pregled zamenjan.",
       "cancelReasonCancelled": "Ta pregled je bil preklican.",
       "cancelReasonInterrupted": "Ta pregled je bil prekinjen.",
-      "gitlabCredentialRejected": "GitLab je med pripravo tega pregleda zavrnil povezane poverilnice."
+      "gitlabCredentialRejected": "GitLab je med pripravo tega pregleda zavrnil povezane poverilnice.",
+      "selectAttempt": "Izberi poskus",
+      "attemptNumber": "Poskus {{number}}"
     },
     "reviewMemory": {
       "title": "Spomin pregledovalca",

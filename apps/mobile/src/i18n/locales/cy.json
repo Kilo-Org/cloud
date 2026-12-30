@@ -1498,7 +1498,9 @@
       "cancelReasonBitbucketPullRequestChanged": "Cafodd ceisiad tynnu Bitbucket ei newid, felly disodlwyd yr adolygiad hwn.",
       "cancelReasonCancelled": "Cafodd yr adolygiad hwn ei ganslo.",
       "cancelReasonInterrupted": "Cafodd yr adolygiad hwn ei darfu arno.",
-      "gitlabCredentialRejected": "Gwrthododd GitLab y tystlythyr cysylltiedig wrth baratoi'r adolygiad hwn."
+      "gitlabCredentialRejected": "Gwrthododd GitLab y tystlythyr cysylltiedig wrth baratoi'r adolygiad hwn.",
+      "selectAttempt": "Dewis ymgais",
+      "attemptNumber": "Ymgais {{number}}"
     },
     "reviewMemory": {
       "title": "Cof adolygu",

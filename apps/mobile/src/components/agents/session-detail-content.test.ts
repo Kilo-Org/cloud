@@ -32,6 +32,7 @@ import {
   type SessionManager,
   type SessionSnapshotPageOutcome,
   type SessionStatusIndicator,
+  type SlashCommandInfo,
   type StandalonePermission,
   type StandaloneQuestion,
   type StoredMessage,
@@ -423,7 +424,16 @@ vi.mock('@/components/agents/runtime-continuation-card', () => ({
 vi.mock('@/components/agents/message-details-sheet', () => ({
   MessageDetailsSheet: 'MessageDetailsSheet',
 }));
-vi.mock('@/components/agents/chat-composer', () => ({ ChatComposer: 'ChatComposer' }));
+const composerRenderCount = vi.hoisted(() => ({ value: 0 }));
+vi.mock('@/components/agents/chat-composer', async () => {
+  const React = await import('react');
+  return {
+    ChatComposer: (props: Record<string, unknown>) => {
+      composerRenderCount.value += 1;
+      return React.createElement('ChatComposer', props as never);
+    },
+  };
+});
 vi.mock('@/components/agents/model-selector', () => ({
   ModelPickerSelectionScopeProvider: 'ModelPickerSelectionScopeProvider',
 }));
@@ -4064,7 +4074,10 @@ describe('session detail per-session auto-approve', () => {
   // The composer's own wrapper is the only node that carries the
   // `hidden` + `accessibilityElementsHidden` gating in the detail body.
   function composerWrapper(renderer: ReactTestRenderer): ReactTestInstance {
-    const wrapper = composerNode(renderer).parent?.parent;
+    let wrapper = composerNode(renderer).parent;
+    while (wrapper && !Object.hasOwn(wrapper.props, 'accessibilityElementsHidden')) {
+      wrapper = wrapper.parent;
+    }
     if (!wrapper) {
       throw new Error('composer wrapper was not rendered');
     }
@@ -4330,10 +4343,16 @@ describe('session detail unreadable permission notice', () => {
       'waiting on a permission request this app cannot show'
     );
 
-    const composer = view.renderer.root.findAll(node => Object.is(node.type, 'ChatComposer'));
-    expect(composer).toHaveLength(1);
-    expect(composer[0]?.parent?.parent?.props.className ?? '').not.toContain('hidden');
-    expect(composer[0]?.parent?.parent?.props.accessibilityElementsHidden).toBe(false);
+    const composer = view.renderer.root.find(node => Object.is(node.type, 'ChatComposer'));
+    let wrapper: ReactTestInstance | null = composer.parent;
+    while (wrapper && !Object.hasOwn(wrapper.props, 'accessibilityElementsHidden')) {
+      wrapper = wrapper.parent;
+    }
+    if (!wrapper) {
+      throw new Error('composer wrapper was not rendered');
+    }
+    expect(wrapper.props.className ?? '').not.toContain('hidden');
+    expect(wrapper.props.accessibilityElementsHidden).toBe(false);
   });
 
   it('renders nothing once the request is answered', async () => {
@@ -7265,6 +7284,54 @@ function composerPropsWithInset(view: { renderer: ReactTestRenderer }) {
     onInputBottomInsetChange?: (dp: number) => void;
   };
 }
+
+describe('session detail composer render isolation', () => {
+  function composerNode(view: { renderer: ReactTestRenderer }) {
+    const node = view.renderer.root
+      .findAll(candidate => Object.is(candidate.type, 'ChatComposer'))
+      .find(candidate => candidate.parent !== null);
+    if (!node) {
+      throw new Error('the composer was expected');
+    }
+    return node;
+  }
+
+  it('skips transcript-only rerenders while propagating real control changes', async () => {
+    goalMountOptions = { resolvedType: 'remote' };
+    rootPageNextCursor = 'older-cursor';
+    const view = await mountDetails([taskMessage(ROOT_ID, [SELECTED_ID])]);
+    const before = composerNode(view).props;
+    composerRenderCount.value = 0;
+
+    await act(async () => {
+      void view.manager.loadOlderMessages();
+      await Promise.resolve();
+    });
+    await view.respond(ROOT_ID, [childMessage(ROOT_ID, 'older answer')]);
+
+    expect(composerRenderCount.value).toBe(0);
+    const afterTranscript = composerNode(view).props;
+    expect(afterTranscript.modeControl).toBe(before.modeControl);
+    expect(afterTranscript.onAcceptSuggestion).toBe(before.onAcceptSuggestion);
+    expect(afterTranscript.onDismissSuggestion).toBe(before.onDismissSuggestion);
+
+    act(() => {
+      view.store.set<boolean, [boolean], unknown>(view.manager.atoms.isStreaming, true);
+    });
+    expect(composerRenderCount.value).toBeGreaterThan(0);
+    expect(composerNode(view).props.isStreaming).toBe(true);
+
+    composerRenderCount.value = 0;
+    const nextCommands: SlashCommandInfo[] = [
+      { name: 'compact', description: 'Compact', hints: [] },
+    ];
+    act(() => {
+      view.store.set(view.manager.atoms.availableCommands, nextCommands);
+    });
+    expect(composerRenderCount.value).toBeGreaterThan(0);
+    expect(composerNode(view).props.commands).toBe(nextCommands);
+  });
+});
 describe('session detail compute polling', () => {
   it('polls the compute read only while the screen is focused and the app is active', async () => {
     computeReadArgs.calls.length = 0;

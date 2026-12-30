@@ -1,9 +1,7 @@
 import 'server-only';
 import { NextResponse } from 'next/server';
-import * as z from 'zod';
 import { BoundedJsonTooLargeError, readBoundedJson } from '@/lib/auth/bounded-json';
-
-const bodyOrganizationIdSchema = z.uuid().nullable().optional();
+import { CodeIndexingOrganizationIdSchema } from '@/lib/code-indexing/types';
 
 export type CodeIndexingRequestBody =
   | { ok: true; body: unknown; organizationId: string | null }
@@ -41,7 +39,7 @@ export async function readCodeIndexingRequestBody(
     };
   }
 
-  const organizationId = bodyOrganizationIdSchema.safeParse(
+  const organizationId = CodeIndexingOrganizationIdSchema.safeParse(
     typeof body === 'object' && body !== null && 'organizationId' in body
       ? body.organizationId
       : undefined

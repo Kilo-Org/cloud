@@ -33,6 +33,10 @@ import {
   hasAnyUnclaimedAttachment,
   isAnyAttachmentUploading,
 } from '@/lib/agent-attachments/agent-attachment-types';
+import {
+  type AttachmentProgressStore,
+  createAttachmentProgressStore,
+} from '@/lib/agent-attachments/attachment-progress';
 import { stripImageMetadata } from '@/lib/agent-attachments/strip-image-metadata';
 import {
   describeTerminalReason,
@@ -424,6 +428,8 @@ export type UploadPendingResult =
 
 type UseAgentAttachmentUploadReturn = {
   attachments: AgentAttachment[];
+  /** Per-chip intermediate upload progress channel; mount its provider around the strip. */
+  attachmentProgress: AttachmentProgressStore;
   addCandidates: (candidates: AgentAttachmentCandidate[]) => Promise<void>;
   removeAttachment: (id: string) => void;
   retryAttachment: (id: string) => void;
@@ -492,6 +498,9 @@ export function useAgentAttachmentUpload(
   // Latest unpublished progress for every live attempt, flushed once per frame.
   const pendingProgressRef = useRef(new Map<ProgressUploadAttempt, number | null>());
   const progressFrameRef = useRef<ScheduledFrame | null>(null);
+  const progressStoreRef = useRef<AttachmentProgressStore | null>(null);
+  const progressStore =
+    progressStoreRef.current ?? (progressStoreRef.current = createAttachmentProgressStore());
 
   const cancelUpload = useCallback((id: string) => {
     const handle = cancelHandlesRef.current.get(id);
@@ -512,6 +521,7 @@ export function useAgentAttachmentUpload(
     const liveIds = liveIdsRef.current;
     const pendingProgress = pendingProgressRef.current;
     const activeAttempts = activeAttemptsRef.current;
+    const store = progressStore;
     return () => {
       isMountedRef.current = false;
       // Invalidate the live ids before cancelling so a cancel-triggered
@@ -525,8 +535,9 @@ export function useAgentAttachmentUpload(
       progressFrameRef.current?.cancel();
       progressFrameRef.current = null;
       activeAttempts.clear();
+      store.clear();
     };
-  }, [cancelUpload]);
+  }, [cancelUpload, progressStore]);
 
   // Single commit point and the synchronous source of truth: the ref advances
   // here, before React renders, so a caller that reads the live list and then
@@ -590,32 +601,18 @@ export function useAgentAttachmentUpload(
     if (pending.size === 0) {
       return;
     }
-    const updates = new Map<string, { attempt: ProgressUploadAttempt; progress: number | null }>();
+    const updates = new Map<string, number | null>();
     for (const [attempt, progress] of pending) {
       if (attempt.active && activeAttemptsRef.current.get(attempt.id) === attempt) {
-        updates.set(attempt.id, { attempt, progress });
+        updates.set(attempt.id, progress);
       }
     }
     pending.clear();
     if (updates.size === 0 || !isMountedRef.current) {
       return;
     }
-    commitAttachments(current => {
-      const change = { found: false };
-      const next = current.map(item => {
-        const update = updates.get(item.id);
-        if (!update || activeAttemptsRef.current.get(item.id) !== update.attempt) {
-          return item;
-        }
-        if (item.progress === update.progress) {
-          return item;
-        }
-        change.found = true;
-        return { ...item, progress: update.progress };
-      });
-      return change.found ? next : current;
-    });
-  }, [commitAttachments]);
+    progressStore.publishBatch(updates);
+  }, [progressStore]);
 
   const queueProgress = useCallback(
     (attempt: ProgressUploadAttempt, progress: number | null) => {
@@ -651,9 +648,9 @@ export function useAgentAttachmentUpload(
           }
         }
         if (previousAttempt) {
-          previousAttempt.active = false;
-          pendingProgressRef.current.delete(previousAttempt);
+          retireAttempt(previousAttempt);
         }
+        progressStore.delete(attachment.id);
         activeAttemptsRef.current.set(attachment.id, attempt);
         updateAttachment(attachment.id, {
           status: 'uploading',
@@ -671,6 +668,7 @@ export function useAgentAttachmentUpload(
         const cancelTask = () => {
           cancelled = true;
           retireAttempt(attempt);
+          progressStore.delete(attachment.id);
           task?.cancel();
         };
         cancelHandlesRef.current.set(attachment.id, {
@@ -745,6 +743,7 @@ export function useAgentAttachmentUpload(
             remoteKey,
             progress: 1,
           });
+          progressStore.delete(attachment.id);
           // Hook-owned success announcement (D19): the flip to terminal
           // success announces exactly once, and only while the composer is
           // still mounted. The chip is presentational and never announces.
@@ -771,6 +770,7 @@ export function useAgentAttachmentUpload(
             terminal: !retryable,
             progress: null,
           });
+          progressStore.delete(attachment.id);
           // Single announced toast per failed chip (D19). Terminal surfaces
           // its own chip copy so the toast only needs to echo the same intent.
           announcingToast.error(retryable ? reason : describeTerminalReason(reason));
@@ -788,7 +788,7 @@ export function useAgentAttachmentUpload(
       };
       return run();
     },
-    [organizationId, queueProgress, retireAttempt, updateAttachment]
+    [organizationId, progressStore, queueProgress, retireAttempt, updateAttachment]
   );
 
   // Adds the candidates whose capacity the caller already claimed. Split from
@@ -1034,6 +1034,7 @@ export function useAgentAttachmentUpload(
   const removeAttachment = useCallback(
     (id: string) => {
       cancelUpload(id);
+      progressStore.delete(id);
       liveIdsRef.current.delete(id);
       const chip = attachmentsRef.current.find(item => item.id === id);
       if (chip?.localFileOwned) {
@@ -1049,7 +1050,7 @@ export function useAgentAttachmentUpload(
       }
       commitAttachments(current => current.filter(item => item.id !== id));
     },
-    [cancelUpload, commitAttachments, organizationId]
+    [cancelUpload, commitAttachments, organizationId, progressStore]
   );
 
   const reorderAttachments = useCallback(
@@ -1142,10 +1143,11 @@ export function useAgentAttachmentUpload(
         deleteCacheOwnedFile(chip.localUri);
       }
     }
+    progressStore.clear();
     commitAttachments(() => []);
     pathRef.current = Crypto.randomUUID();
     messageUuidRef.current = Crypto.randomUUID();
-  }, [cancelUpload, commitAttachments]);
+  }, [cancelUpload, commitAttachments, progressStore]);
 
   // Release every admitted-but-unsent key on leave/abandon. Fire-and-forget:
   // a failed release just leaves the row for the 24-hour reaper. Deliberately
@@ -1357,6 +1359,7 @@ export function useAgentAttachmentUpload(
         cancelUpload(id);
       }
       liveIdsRef.current.clear();
+      progressStore.clear();
       commitAttachments(() => additions);
       // Release the displaced pending rows in one best-effort batch so they
       // stop consuming the account bound before their leases expire. A failed
@@ -1367,7 +1370,7 @@ export function useAgentAttachmentUpload(
         });
       }
     },
-    [cancelUpload, commitAttachments, organizationId]
+    [cancelUpload, commitAttachments, organizationId, progressStore]
   );
 
   // Optimistic-send chip clear: like `reset` but keeps the local cache files
@@ -1384,8 +1387,9 @@ export function useAgentAttachmentUpload(
       cancelUpload(id);
     }
     liveIdsRef.current.clear();
+    progressStore.clear();
     commitAttachments(() => []);
-  }, [cancelUpload, commitAttachments]);
+  }, [cancelUpload, commitAttachments, progressStore]);
 
   // Re-add chips after a failed optimistic send (restore recoverable attachments).
   // Clamped to the composer's capacity like `addCandidates`: the restored set
@@ -1418,6 +1422,7 @@ export function useAgentAttachmentUpload(
   return useMemo(
     () => ({
       attachments,
+      attachmentProgress: progressStore,
       addCandidates,
       removeAttachment,
       retryAttachment,
@@ -1436,6 +1441,7 @@ export function useAgentAttachmentUpload(
     }),
     [
       attachments,
+      progressStore,
       addCandidates,
       removeAttachment,
       retryAttachment,

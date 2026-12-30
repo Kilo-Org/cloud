@@ -887,7 +887,9 @@
       "cancelReasonBitbucketPullRequestChanged": "Bitbucket çekme isteği değişti, bu yüzden bu inceleme değiştirildi.",
       "cancelReasonCancelled": "Bu inceleme iptal edildi.",
       "cancelReasonInterrupted": "Bu inceleme kesintiye uğradı.",
-      "gitlabCredentialRejected": "GitLab, bu incelemeyi hazırlarken bağlı kimlik bilgisini reddetti."
+      "gitlabCredentialRejected": "GitLab, bu incelemeyi hazırlarken bağlı kimlik bilgisini reddetti.",
+      "selectAttempt": "Denemeyi seç",
+      "attemptNumber": "Deneme {{number}}"
     },
     "reviewList": {
       "configureProvider": "Sağlayıcıyı yapılandır",

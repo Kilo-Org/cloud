@@ -2416,12 +2416,12 @@ export const organizationAdminRouter = createTRPCRouter({
         // has_multiple_users HAVING clause needs the excluded member count.
         // Join the subscription lateral before the membership joins when the
         // status filter needs it, and skip it entirely otherwise.
-        const countBase = db.select({ count: count() }).from(organizations).$dynamic();
+        const countBase = db.select({ id: organizations.id }).from(organizations).$dynamic();
         const countBaseWithSubscription = stripe_status
           ? countBase.leftJoinLateral(latestSubscriptions, sql`true`)
           : countBase;
 
-        const countQuery = countBaseWithSubscription
+        const matchingOrganizations = countBaseWithSubscription
           .leftJoin(
             organization_memberships,
             and(
@@ -2438,9 +2438,11 @@ export const organizationAdminRouter = createTRPCRouter({
           )
           .where(finalWhereCondition)
           .groupBy(organizations.id)
-          .having(havingCondition);
+          .having(havingCondition)
+          .as('matching_organizations');
 
-        totalOrganizationCount = (await countQuery).length;
+        const [countResult] = await db.select({ count: count() }).from(matchingOrganizations);
+        totalOrganizationCount = countResult?.count ?? 0;
       } else {
         const countBase = db.select({ count: count() }).from(organizations).$dynamic();
 

@@ -567,16 +567,46 @@ function keySegment(target) {
 }
 
 // One repository scan shared by a batch of key computations (a packed bin
-// asks for up to nine keys against one unchanged tree). The scan precomputes
-// the workspace manifests and the repo-wide relative-reference list once;
-// each key then filters that list to its own unscanned dirs, which yields
-// the same key as the unshared computation (pinned by test).
+// asks for up to nine keys against one unchanged tree). The scan loads the
+// workspace manifests once and resolves relative references lazily per
+// directory, so a key only greps the directories it reaches and each
+// directory is scanned at most once across the batch; the result yields the
+// same key as the unshared computation (pinned by test).
 export function createCheckCacheKeyScan(cwd = process.cwd()) {
   try {
     const workspaces = loadWorkspaces(cwd);
     if (!workspaces) return null;
-    const references = relativeReferences(workspaces.allDirs);
-    return { workspaces, references, hashes: new Map() };
+    const referencesByDir = new Map();
+    const referencesFor = dirs => {
+      const uncached = [];
+      for (const dir of dirs) {
+        if (referencesByDir.has(dir) || uncached.includes(dir)) continue;
+        uncached.push(dir);
+      }
+      if (uncached.length > 0) {
+        const scanned = relativeReferences(uncached);
+        for (const dir of uncached) referencesByDir.set(dir, []);
+        for (const reference of scanned) {
+          const [reader] = reference;
+          for (const dir of uncached) {
+            if (dir === '.' || reader === dir || reader.startsWith(`${dir}/`)) {
+              referencesByDir.get(dir).push(reference);
+            }
+          }
+        }
+      }
+      const seen = new Set();
+      const references = [];
+      for (const dir of dirs) {
+        for (const reference of referencesByDir.get(dir) ?? []) {
+          if (seen.has(reference)) continue;
+          seen.add(reference);
+          references.push(reference);
+        }
+      }
+      return references;
+    };
+    return { workspaces, referencesFor, hashes: new Map() };
   } catch {
     return null;
   }
@@ -640,11 +670,7 @@ export function computeCheckCacheKey({
 
       let references;
       try {
-        references = scan
-          ? scan.references.filter(([reader]) =>
-              unscanned.some(dir => reader === dir || reader.startsWith(`${dir}/`))
-            )
-          : relativeReferences(unscanned);
+        references = scan ? scan.referencesFor(unscanned) : relativeReferences(unscanned);
       } catch {
         return uncacheable;
       }
@@ -807,13 +833,14 @@ export function computeCheckCacheKeys({
   shard = '',
   cwd = process.cwd(),
 }) {
+  const scan = createCheckCacheKeyScan(cwd);
   let list = targets;
   if (!list) {
-    const workspaces = loadWorkspaces(cwd);
+    const workspaces = scan?.workspaces ?? loadWorkspaces(cwd);
     list = workspaces ? workspaces.allDirs : [];
   }
   return list.map(target => {
-    const result = computeCheckCacheKey({ kind, target, os, arch, shard, cwd });
+    const result = computeCheckCacheKey({ kind, target, os, arch, shard, cwd, scan });
     return { target, key: result.key, cacheable: result.cacheable };
   });
 }

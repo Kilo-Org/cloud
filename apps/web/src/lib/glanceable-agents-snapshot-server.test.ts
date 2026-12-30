@@ -171,12 +171,12 @@ describe('buildHomeWidgetResponseForUser', () => {
         title: 'Oldest approval',
         connectionId: 'cloud-agent',
         statusUpdatedAt: '2026-10-09T08:00:00.000Z',
+        cloudAgentSessionId: CLOUD_SESSION,
       },
     ];
 
     it('binds only the oldest approvable cloud permission and ranks it first', async () => {
       mockedListActiveSessions.mockResolvedValue({ sessions: permissionRows });
-      limit.mockResolvedValue([{ cloudAgentSessionId: CLOUD_SESSION }]);
       mockedReadApprovalKey.mockResolvedValue({ approvalKey: KEY, command: 'npm test' });
 
       const response = await buildHomeWidgetResponseForUser({
@@ -200,6 +200,7 @@ describe('buildHomeWidgetResponseForUser', () => {
         canApprove: true,
         primaryTitle: 'Oldest approval',
       });
+      expect(db.select).not.toHaveBeenCalled();
       expect(JSON.stringify(response.snapshot)).not.toContain(KEY);
       const json = JSON.stringify(response);
       for (const raw of ['ses_oldest_permission', 'ses_newer_permission', CLOUD_SESSION]) {
@@ -210,7 +211,6 @@ describe('buildHomeWidgetResponseForUser', () => {
     it('keeps valid counts and omits approval when the identity read fails', async () => {
       const warn = jest.spyOn(console, 'warn').mockImplementation(() => undefined);
       mockedListActiveSessions.mockResolvedValue({ sessions: permissionRows });
-      limit.mockResolvedValue([{ cloudAgentSessionId: CLOUD_SESSION }]);
       mockedReadApprovalKey.mockRejectedValue(new Error(`upstream ${CLOUD_SESSION} perm_secret`));
 
       const response = await buildHomeWidgetResponseForUser({
@@ -256,14 +256,19 @@ describe('buildHomeWidgetResponseForUser', () => {
     });
 
     it('asks for no identity when the approvable row is a remote CLI session', async () => {
-      mockedListActiveSessions.mockResolvedValue({ sessions: permissionRows });
-      limit.mockResolvedValue([{ cloudAgentSessionId: null }]);
+      mockedListActiveSessions.mockResolvedValue({
+        sessions: permissionRows.map(row => ({
+          ...row,
+          cloudAgentSessionId: row.status === 'permission' ? undefined : row.cloudAgentSessionId,
+        })),
+      });
 
       const response = await buildHomeWidgetResponseForUser({
         userId: 'oauth/user-1',
         organizationId: null,
       });
 
+      expect(db.select).not.toHaveBeenCalled();
       expect(mockedReadApprovalKey).not.toHaveBeenCalled();
       expect(response.details.approvalKey).toBeNull();
     });
@@ -301,10 +306,10 @@ describe('buildHomeWidgetResponseForUser', () => {
             title: 'New cloud approval',
             connectionId: 'cloud-agent',
             statusUpdatedAt: '2026-10-09 08:00:00+00',
+            cloudAgentSessionId: CLOUD_SESSION,
           },
         ],
       });
-      limit.mockResolvedValue([{ cloudAgentSessionId: CLOUD_SESSION }]);
       mockedReadApprovalKey.mockResolvedValue({ approvalKey: KEY, command: 'npm test' });
 
       const response = await buildHomeWidgetResponseForUser({
@@ -344,10 +349,10 @@ describe('buildHomeWidgetResponseForUser', () => {
             title: 'Dated',
             connectionId: 'cloud-agent',
             statusUpdatedAt: '2026-03-05T00:00:00.000Z',
+            cloudAgentSessionId: CLOUD_SESSION,
           },
         ],
       });
-      limit.mockResolvedValue([{ cloudAgentSessionId: CLOUD_SESSION }]);
       mockedReadApprovalKey.mockResolvedValue({ approvalKey: KEY, command: 'npm test' });
 
       const response = await buildHomeWidgetResponseForUser({
@@ -483,6 +488,7 @@ describe('buildGlanceableDeliveryForUser', () => {
     title: 'Followed approval',
     connectionId: 'cloud-agent',
     statusUpdatedAt: '2026-10-12T09:30:00.000Z',
+    cloudAgentSessionId: CLOUD_SESSION,
   };
 
   it('counts only the sessions no session card follows on the aggregate card', async () => {
@@ -810,8 +816,8 @@ describe('buildGlanceableDeliveryForUser', () => {
     });
 
     expect(tokenSelectCalls).toBe(1);
-    // The front card resolves its cloud session id through the scoped lookup.
-    expect(identitySelectCalls).toBe(1);
+    // The front card reuses the listed runtime id without a scoped lookup.
+    expect(identitySelectCalls).toBe(0);
     expect(storedSelectCalls).toBe(1);
     expect(mockedReadApprovalKey).toHaveBeenCalledTimes(1);
     expect(mockedReadApprovalKey).toHaveBeenCalledWith(

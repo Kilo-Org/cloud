@@ -269,17 +269,11 @@ describe('githubPrReviewRouter.mergePullRequest', () => {
     expect(firstOctokit.git.deleteRef).not.toHaveBeenCalled();
   });
 
-  it('skips the branch delete when deleteBranch=false', async () => {
+  it('skips the pre-merge PR read and branch delete when deleteBranch=false', async () => {
     getGitHubUserAccessToken.mockResolvedValueOnce(connected('t1', 'auth_1', 1));
     const caller = createCaller({ user: { id: 'user-1' } as User });
 
     const firstOctokit = buildOctokit('t1');
-    mockPrGet(firstOctokit, {
-      headRef: 'feature/x',
-      headSha: 'a'.repeat(40),
-      headRepoId: SAME_REPO_ID,
-      baseRepoId: SAME_REPO_ID,
-    });
     firstOctokit.pulls.merge.mockResolvedValueOnce({
       data: { merged: true, sha: 'mergedsha', message: 'PR merged' },
     });
@@ -287,6 +281,8 @@ describe('githubPrReviewRouter.mergePullRequest', () => {
     const result = await caller.mergePullRequest({ ...baseMergeInput, deleteBranch: false });
 
     expect(result).toEqual({ merged: true, sha: 'mergedsha', branchDeleted: false });
+    expect(firstOctokit.pulls.get).not.toHaveBeenCalled();
+    expect(firstOctokit.pulls.merge).toHaveBeenCalledTimes(1);
     expect(firstOctokit.git.deleteRef).not.toHaveBeenCalled();
   });
 
@@ -308,6 +304,7 @@ describe('githubPrReviewRouter.mergePullRequest', () => {
     const result = await caller.mergePullRequest({ ...baseMergeInput, deleteBranch: true });
 
     expect(result).toEqual({ merged: false, sha: 'mergedsha', branchDeleted: false });
+    expect(firstOctokit.pulls.get).toHaveBeenCalledTimes(1);
     expect(firstOctokit.git.deleteRef).not.toHaveBeenCalled();
   });
 
@@ -3392,10 +3389,16 @@ const ledgerMergeInput = {
   operationKey: 'key-merge-1',
 };
 
+const noDeleteLedgerMergeInput = {
+  ...ledgerMergeInput,
+  deleteBranch: false,
+};
+
 // The stored ledger identity embeds the deterministic request fingerprint;
 // tests build the exact value so the post-admission row comparison matches.
 const commentResourceKey = prLedgerResourceKey('create_review_comment', ledgerCommentInput);
 const mergeResourceKey = prLedgerResourceKey('merge', ledgerMergeInput);
+const noDeleteMergeResourceKey = prLedgerResourceKey('merge', noDeleteLedgerMergeInput);
 const replyResourceKey = prLedgerResourceKey('reply_comment', {
   owner: 'octocat',
   repo: 'hello',
@@ -4143,6 +4146,108 @@ describe('githubPrReviewRouter PR operation ledger (P1-A-08c)', () => {
       expect.objectContaining({
         status: 'completed',
         canonicalResult: { merged: true, sha: 'm1', branchDeleted: true },
+      })
+    );
+  });
+
+  it('skips the pre-merge PR read and settles a no-delete ledger merge', async () => {
+    getGitHubUserAccessToken.mockResolvedValueOnce(connected('t1', 'auth_1', 1));
+    mockAdmitOperation.mockResolvedValueOnce({
+      admission: 'admitted',
+      row: ledgerRow({ intent: 'merge', resource_key: noDeleteMergeResourceKey }),
+    });
+    const caller = createCaller({ user: { id: 'user-1' } as User });
+    const t1Octokit = buildOctokit('t1');
+    t1Octokit.pulls.merge.mockResolvedValueOnce({ data: { merged: true, sha: 'm1' } });
+
+    const result = await caller.mergePullRequest(noDeleteLedgerMergeInput);
+
+    expect(result).toEqual({ merged: true, sha: 'm1', branchDeleted: false });
+    expect(t1Octokit.pulls.get).not.toHaveBeenCalled();
+    expect(t1Octokit.pulls.merge).toHaveBeenCalledTimes(1);
+    expect(t1Octokit.git.deleteRef).not.toHaveBeenCalled();
+    expect(mockSettleOperation).toHaveBeenCalledWith(
+      expect.anything(),
+      expect.objectContaining({
+        status: 'completed',
+        canonicalResult: { merged: true, sha: 'm1', branchDeleted: false },
+      })
+    );
+  });
+
+  it('leaves a declined no-delete ledger merge un-settled without a pre-merge PR read', async () => {
+    getGitHubUserAccessToken.mockResolvedValueOnce(connected('t1', 'auth_1', 1));
+    mockAdmitOperation.mockResolvedValueOnce({
+      admission: 'admitted',
+      row: ledgerRow({ intent: 'merge', resource_key: noDeleteMergeResourceKey }),
+    });
+    const caller = createCaller({ user: { id: 'user-1' } as User });
+    const t1Octokit = buildOctokit('t1');
+    t1Octokit.pulls.merge.mockResolvedValueOnce({ data: { merged: false, sha: 's1' } });
+
+    const result = await caller.mergePullRequest(noDeleteLedgerMergeInput);
+
+    expect(result).toEqual({ merged: false, sha: 's1', branchDeleted: false });
+    expect(t1Octokit.pulls.get).not.toHaveBeenCalled();
+    expect(t1Octokit.pulls.merge).toHaveBeenCalledTimes(1);
+    expect(mockSettleOperation).not.toHaveBeenCalled();
+    expect(mockMarkReconcilePending).not.toHaveBeenCalled();
+  });
+
+  it('settles a rejected no-delete ledger merge as failed without a pre-merge PR read', async () => {
+    getGitHubUserAccessToken.mockResolvedValueOnce(connected('t1', 'auth_1', 1));
+    mockAdmitOperation.mockResolvedValueOnce({
+      admission: 'admitted',
+      row: ledgerRow({ intent: 'merge', resource_key: noDeleteMergeResourceKey }),
+    });
+    const caller = createCaller({ user: { id: 'user-1' } as User });
+    const t1Octokit = buildOctokit('t1');
+    t1Octokit.pulls.merge.mockRejectedValueOnce({
+      status: 409,
+      message: 'Head branch was modified',
+    });
+
+    await expect(caller.mergePullRequest(noDeleteLedgerMergeInput)).rejects.toMatchObject({
+      code: 'CONFLICT',
+    });
+    expect(t1Octokit.pulls.get).not.toHaveBeenCalled();
+    expect(t1Octokit.pulls.merge).toHaveBeenCalledTimes(1);
+    expect(mockSettleOperation).toHaveBeenCalledWith(
+      expect.anything(),
+      expect.objectContaining({ status: 'failed' })
+    );
+  });
+
+  it('re-executes a no-delete ledger merge takeover with only the reconcile PR read', async () => {
+    getGitHubUserAccessToken
+      .mockResolvedValueOnce(connected('t1', 'auth_1', 1))
+      .mockResolvedValueOnce(connected('t1', 'auth_1', 1));
+    mockAdmitOperation.mockResolvedValueOnce({
+      admission: 'takeover',
+      row: ledgerRow({ intent: 'merge', resource_key: noDeleteMergeResourceKey }),
+    });
+    const caller = createCaller({ user: { id: 'user-1' } as User });
+    const t1Octokit = buildOctokit('t1');
+    t1Octokit.pulls.get.mockResolvedValueOnce({
+      data: {
+        state: 'open',
+        head: { ref: 'feature/x', sha: 'a'.repeat(40), repo: { id: SAME_REPO_ID } },
+        base: { ref: 'main', repo: { id: SAME_REPO_ID } },
+      },
+    });
+    t1Octokit.pulls.merge.mockResolvedValueOnce({ data: { merged: true, sha: 'm1' } });
+
+    const result = await caller.mergePullRequest(noDeleteLedgerMergeInput);
+
+    expect(result).toEqual({ merged: true, sha: 'm1', branchDeleted: false });
+    expect(t1Octokit.pulls.get).toHaveBeenCalledTimes(1);
+    expect(t1Octokit.pulls.merge).toHaveBeenCalledTimes(1);
+    expect(t1Octokit.git.deleteRef).not.toHaveBeenCalled();
+    expect(mockSettleOperation).toHaveBeenCalledWith(
+      expect.anything(),
+      expect.objectContaining({
+        status: 'completed',
+        canonicalResult: { merged: true, sha: 'm1', branchDeleted: false },
       })
     );
   });

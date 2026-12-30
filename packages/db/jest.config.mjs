@@ -1,23 +1,18 @@
+import databaseBackedSuitePaths from './database-backed-suites.json' with { type: 'json' };
+
 /**
- * The database-backed suites in this package — `schema.test.ts`, the
- * commit-switch repository test, and the webhook-events partitioning test —
- * connect to `POSTGRES_URL` (or `POSTGRES_URL_PRODUCTION` when
- * `USE_PRODUCTION_DB=true`) and need a migrated
- * database to run against. The `workspace-tests` matrix that runs this package's
- * `test` script provides no database, so `test` covers the suites that need
- * none, including the migration-journal guard (which reads generated files
- * only) and the spend-alert schema guard. The web suite runs the database-backed
- * ones in CI; keep the list in `apps/web/jest.config.ts` in sync.
+ * The database-backed suites in `database-backed-suites.json` connect to
+ * `POSTGRES_URL` (or `POSTGRES_URL_PRODUCTION` when `USE_PRODUCTION_DB=true`)
+ * and need a migrated database to run against. The `workspace-tests` matrix
+ * that runs this package's `test` script provides no database, so `test` covers
+ * the suites that need none, including the migration-journal guard (which reads
+ * generated files only) and the spend-alert schema guard. The web suite runs
+ * the database-backed ones in CI from the same manifest.
  *
  * To run the database-backed suites, point the selected URL variable at a
  * migrated database and run `jest --testPathIgnorePatterns /node_modules/`.
  */
-const databaseBackedSuites = [
-  '<rootDir>/src/schema.test.ts',
-  '<rootDir>/src/kiloclaw-commit-switch-qualification-repository.test.ts',
-  '<rootDir>/src/webhook-events-partitioning.test.ts',
-  '<rootDir>/src/device-session-realtime-outbox.test.ts',
-];
+const databaseBackedSuites = databaseBackedSuitePaths.map(suite => `<rootDir>/${suite}`);
 
 // Mirror `selectedPostgresUrlVariable()` in `src/database-url.ts`, which
 // `schema.test.ts` uses through `computeDatabaseUrl()`.

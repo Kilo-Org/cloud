@@ -4,6 +4,8 @@ import { isUniqueViolation } from '@/lib/db-errors';
 import {
   BILLING_HEALTH_WINDOW_MS,
   cloudBillingSkuIdSchema,
+  MAX_USAGE_SEARCH_ID_LENGTH,
+  MAX_USAGE_SUBJECT_ID_LENGTH,
   cloudBillingAmountMicrodollars,
   createCloudBillingSkuInputSchema,
   normalizeCloudBillingSkuRate,
@@ -53,17 +55,20 @@ const usageSearchSchema = z
   .object({
     search: z.discriminatedUnion('kind', [
       z.object({ kind: z.literal('recent') }),
-      z.object({ kind: z.literal('interval'), id: z.string().trim().min(1).max(512) }),
+      z.object({
+        kind: z.literal('interval'),
+        id: z.string().trim().min(1).max(MAX_USAGE_SEARCH_ID_LENGTH),
+      }),
       z.object({
         kind: z.literal('session'),
-        id: z.string().trim().min(1).max(512),
+        id: z.string().trim().min(1).max(MAX_USAGE_SEARCH_ID_LENGTH),
         start: z.iso.datetime(),
         end: z.iso.datetime(),
       }),
       z.object({
         kind: z.literal('subject'),
         subjectType: z.enum(CONTAINER_USAGE_SUBJECT_TYPES),
-        subjectId: z.string().trim().min(1).max(256),
+        subjectId: z.string().trim().min(1).max(MAX_USAGE_SUBJECT_ID_LENGTH),
         start: z.iso.datetime(),
         end: z.iso.datetime(),
       }),
@@ -72,7 +77,10 @@ const usageSearchSchema = z
     closeReason: z.enum(CONTAINER_USAGE_CLOSE_REASONS).optional(),
     skuId: cloudBillingSkuIdSchema.optional(),
     cursor: z
-      .object({ startedAt: z.iso.datetime(), id: z.string().min(1).max(512) })
+      .object({
+        startedAt: z.iso.datetime(),
+        id: z.string().min(1).max(MAX_USAGE_SEARCH_ID_LENGTH),
+      })
       .strict()
       .optional(),
     limit: z.number().int().min(1).max(100).default(25),
@@ -86,10 +94,10 @@ const usageSearchSchema = z
 
 const chargeSearchSchema = z
   .object({
-    userId: z.string().trim().min(1).max(256).optional(),
+    userId: z.string().trim().min(1).max(MAX_USAGE_SUBJECT_ID_LENGTH).optional(),
     organizationId: z.string().uuid().optional(),
-    intervalId: z.string().trim().min(1).max(512).optional(),
-    sessionId: z.string().trim().min(1).max(512).optional(),
+    intervalId: z.string().trim().min(1).max(MAX_USAGE_SEARCH_ID_LENGTH).optional(),
+    sessionId: z.string().trim().min(1).max(MAX_USAGE_SEARCH_ID_LENGTH).optional(),
     skuId: cloudBillingSkuIdSchema.optional(),
     start: z.iso.datetime(),
     end: z.iso.datetime(),
@@ -117,7 +125,7 @@ const chargeSearchSchema = z
 
 const segmentSearchSchema = z
   .object({
-    intervalId: z.string().trim().min(1).max(512),
+    intervalId: z.string().trim().min(1).max(MAX_USAGE_SEARCH_ID_LENGTH),
     afterSeq: z.number().int().positive().optional(),
     limit: z.number().int().min(1).max(500).default(200),
   })
@@ -128,7 +136,7 @@ const MAX_RECONCILIATION_RUNS = 15;
 const usageSummarySchema = z
   .object({
     subjectType: z.enum(CONTAINER_USAGE_SUBJECT_TYPES),
-    subjectId: z.string().trim().min(1).max(256),
+    subjectId: z.string().trim().min(1).max(MAX_USAGE_SUBJECT_ID_LENGTH),
     start: z.iso.datetime(),
     end: z.iso.datetime(),
   })
@@ -140,10 +148,13 @@ const usageSummarySchema = z
 const usageReconciliationSchema = z
   .object({
     subjectType: z.enum(CONTAINER_USAGE_SUBJECT_TYPES),
-    subjectId: z.string().trim().min(1).max(256),
+    subjectId: z.string().trim().min(1).max(MAX_USAGE_SUBJECT_ID_LENGTH),
     start: z.iso.datetime(),
     end: z.iso.datetime(),
-    intervalIds: z.array(z.string().trim().min(1).max(512)).min(1).max(MAX_RECONCILIATION_RUNS),
+    intervalIds: z
+      .array(z.string().trim().min(1).max(MAX_USAGE_SEARCH_ID_LENGTH))
+      .min(1)
+      .max(MAX_RECONCILIATION_RUNS),
   })
   .strict()
   .superRefine((input, context) => {

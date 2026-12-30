@@ -726,6 +726,34 @@ describe('adminCodeReviewsRouter', () => {
     expect(segmentation.ownershipBreakdown[0]).toMatchObject({ failed: 1 });
   });
 
+  it('classifies whitespace-variant model-not-found messages consistently in cancellation analysis and dashboard stats', async () => {
+    const owner = { type: 'user', id: adminUser.id } satisfies ReviewOwner;
+
+    await db.insert(cloud_agent_code_reviews).values([
+      reviewValues({
+        owner,
+        status: 'failed',
+        createdAt: timestamp(735),
+        errorMessage: 'Model   not found: kilo/retired-model',
+      }),
+    ]);
+
+    const caller = await createSessionCallerForUser(adminUser.id);
+    const cancellations = await caller.admin.codeReviews.getCancellationAnalysis(filterInput());
+    const dashboard = await caller.admin.codeReviews.getDashboardStats(filterInput());
+
+    expect(cancellations).toEqual(
+      expect.arrayContaining([
+        expect.objectContaining({ reason: 'Model no longer available', count: 1 }),
+      ])
+    );
+    expect(dashboard.cancellations).toEqual(
+      expect.arrayContaining([
+        expect.objectContaining({ reason: 'Model no longer available', count: 1 }),
+      ])
+    );
+  });
+
   it('buckets selected-model-unavailable terminal reasons as action required', async () => {
     const owner = { type: 'user', id: adminUser.id } satisfies ReviewOwner;
     const [review] = await db

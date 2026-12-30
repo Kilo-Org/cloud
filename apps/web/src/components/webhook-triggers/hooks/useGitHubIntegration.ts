@@ -1,4 +1,5 @@
 import { useQuery } from '@tanstack/react-query';
+import { MISSING_GITHUB_INTEGRATION_MESSAGES } from '@/lib/integrations/core/constants';
 import { useTRPC } from '@/lib/trpc/utils';
 
 /**
@@ -15,13 +16,13 @@ export function useGitHubIntegration(organizationId?: string) {
   );
 
   const githubStatus = query.data?.find(status => status.platform === 'github');
-  const isIntegrationMissing =
-    !query.isLoading &&
-    query.data !== undefined &&
-    (!githubStatus?.installed || githubStatus?.errorMessage !== undefined);
+  const workflowAvailable =
+    githubStatus?.workflowAvailable ??
+    Boolean(githubStatus?.installed && githubStatus?.errorMessage === undefined);
+  const isIntegrationMissing = !query.isLoading && query.data !== undefined && !workflowAvailable;
   const missingMessage = organizationId
-    ? 'No GitHub integration found for this organization'
-    : 'No GitHub integration found for this user';
+    ? MISSING_GITHUB_INTEGRATION_MESSAGES.org
+    : MISSING_GITHUB_INTEGRATION_MESSAGES.user;
   const errorMessage = isIntegrationMissing
     ? (githubStatus?.errorMessage ?? missingMessage)
     : undefined;

@@ -16,6 +16,11 @@ import {
   organizationSsoAuthorityRowsSql,
   organizationSsoDomainsSql,
 } from '@kilocode/worker-utils/organization-sso';
+import {
+  organizationFamily,
+  organizationPayerFamily,
+  type OrganizationPayerFamily,
+} from '@kilocode/worker-utils/account-access';
 
 /** Matches the caller's organizations by id, used by {@link selectCallerRoleRows}. */
 type OrganizationIdFilter = (column: AnyPgColumn) => SQL;
@@ -41,6 +46,9 @@ export type CallerRoleRow = {
 export type CallerRoleRowWithOrganization = CallerRoleRow & {
   organization: Organization;
   membershipOrganizationId: Organization['id'];
+};
+export type CallerRoleRowWithOrganizationAndPayerFamily = CallerRoleRowWithOrganization & {
+  payerFamily: OrganizationPayerFamily;
 };
 
 type CallerRoleRowWithName = CallerRoleRow & { name: Organization['name'] };
@@ -191,6 +199,79 @@ export async function loadEffectiveMembershipRowsWithOrganization(
     column => eq(column, organizationId),
     callerRoleWithOrganizationFields,
     fromDb
+  );
+}
+
+/**
+ * The caller's effective membership with the organization and its folded payer family, read in
+ * one `UNION ALL` query. The canonical family lateral is correlated on each branch's live
+ * `organizations` row, so it evaluates only for rows the membership predicate already matched.
+ */
+export async function loadEffectiveMembershipRowsWithOrganizationAndPayerFamily(
+  userId: string,
+  organizationId: Organization['id'],
+  fromDb: MembershipReader = db
+): Promise<CallerRoleRowWithOrganizationAndPayerFamily[]> {
+  // Spread inside the function so tests that automock the account-access module do not read the
+  // canonical projection at import time.
+  const payerFamilyFields = organizationPayerFamily;
+  const direct = fromDb
+    .select({
+      ...callerRoleWithOrganizationFields,
+      ...payerFamilyFields,
+      sourceOrder: sql<number>`0`.as('sourceOrder'),
+    })
+    .from(organization_memberships)
+    .innerJoin(
+      organizations,
+      activeOrganizationJoinCondition(organization_memberships.organization_id)
+    )
+    .innerJoinLateral(organizationFamily, sql`true`)
+    .where(
+      and(
+        eq(organization_memberships.kilo_user_id, userId),
+        eq(organization_memberships.organization_id, organizationId),
+        activeMembershipAccountCondition(organization_memberships)
+      )
+    );
+  const inherited = fromDb
+    .select({
+      ...callerRoleWithOrganizationFields,
+      ...payerFamilyFields,
+      sourceOrder: sql<number>`1`.as('sourceOrder'),
+    })
+    .from(organizations)
+    .innerJoin(parentOrganizationsTable, parentOrganizationJoinCondition())
+    .innerJoin(
+      organization_memberships,
+      inheritedParentMembershipJoinCondition(organization_memberships, organizations, userId)
+    )
+    .innerJoinLateral(organizationFamily, sql`true`)
+    .where(and(eq(organizations.id, organizationId), isNull(organizations.deleted_at)));
+  const rows = await direct.unionAll(inherited).orderBy(sql`"sourceOrder"`);
+  return rows.map(
+    ({
+      sourceOrder: _sourceOrder,
+      payerRootOrganizationId,
+      payerRootCreatedAt,
+      payerRootFreeTrialEndAt,
+      payerRootSsoDomain,
+      payerMicrodollarsUsed,
+      payerTotalMicrodollarsAcquired,
+      payerTrustedOrganization,
+      ...rest
+    }) => ({
+      ...rest,
+      payerFamily: {
+        payerRootOrganizationId,
+        payerRootCreatedAt,
+        payerRootFreeTrialEndAt,
+        payerRootSsoDomain,
+        payerMicrodollarsUsed,
+        payerTotalMicrodollarsAcquired,
+        payerTrustedOrganization,
+      },
+    })
   );
 }
 

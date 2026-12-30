@@ -5525,7 +5525,14 @@
     "billingDateRenewsAt": "Wordt verlengd op",
     "attentionPastDue": "Betaling moet vóór {{date}} worden hersteld.",
     "attentionPendingCancellation": "Toegang blijft actief tot en met {{date}}.",
-    "staleRefresh": "Kon je Codingplannen niet vernieuwen."
+    "staleRefresh": "Kon je Codingplannen niet vernieuwen.",
+    "cancelDialogTitle": "{{plan}} annuleren?",
+    "cancelDialogMessage": "Je abonnement op {{plan}} blijft actief tot en met {{date}}. Daarna stopt de facturering, verwijdert Kilo de geïnstalleerde {{provider}}-sleutel als je die niet hebt vervangen, en trekt de referentie in die voor dit abonnement is uitgegeven.",
+    "cancelAtPeriodEnd": "Annuleren aan het einde van de periode",
+    "keepSubscription": "Abonnement behouden",
+    "cancelled": "Abonnement op Codingplan wordt aan het einde van de periode geannuleerd",
+    "detailEmptyTitle": "Abonnement niet gevonden",
+    "detailEmptyDescription": "Dit Codingplan-abonnement is niet meer beschikbaar."
   },
   "ssh": {
     "title": "SSH",

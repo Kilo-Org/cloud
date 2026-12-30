@@ -6,6 +6,7 @@ import type {
   ByokPrivateProviderType,
 } from '@kilocode/db/schema-types';
 import { appendByokPrivateProviderApiPath } from '@kilocode/web-shared/lib/ai-gateway/byok-private-provider/api-path';
+import { CHAT_API_PATHS } from '@kilocode/web-shared/lib/ai-gateway/providers/chat-api-paths';
 import { getByokPrivateProviderBaseUrls } from '@kilocode/web-shared/lib/ai-gateway/byok-private-provider/route';
 import { Input } from '@/components/ui/input';
 import { Label } from '@/components/ui/label';
@@ -20,9 +21,7 @@ import {
 import { ApiKindCheckboxes, FieldHint, FieldWarning, OptionSelect } from './fields';
 
 const API_PATHS = {
-  chat_completions: '/chat/completions',
-  messages: '/messages',
-  responses: '/responses',
+  ...CHAT_API_PATHS,
   generate_content: '/models/<model ID>:generateContent',
 } as const satisfies Record<CustomLlmApiKind, string>;
 

@@ -193,6 +193,8 @@ export function SupportAccessContent() {
       ? parsedDuration.minutes * 60
       : undefined;
   const maxDurationMinutes = maxSupportDurationMinutes(actionClass);
+  const readMaxDurationMinutes = maxSupportDurationMinutes('support_read');
+  const writeMaxDurationMinutes = maxSupportDurationMinutes('support_write');
   const missingRequirements = missingSupportRequestRequirements({
     organizationId,
     reason,
@@ -209,8 +211,8 @@ export function SupportAccessContent() {
         <CardHeader>
           <CardTitle>Request access</CardTitle>
           <CardDescription>
-            Read access activates immediately for up to 60 minutes. Write access needs a second
-            approver and lasts at most 15 minutes.
+            Read access activates immediately for up to {readMaxDurationMinutes} minutes. Write
+            access needs a second approver and lasts at most {writeMaxDurationMinutes} minutes.
           </CardDescription>
         </CardHeader>
         <CardContent className="grid gap-4 md:grid-cols-2">
@@ -223,8 +225,10 @@ export function SupportAccessContent() {
               value={actionClass}
               onChange={event => setActionClass(event.target.value as ActionClass)}
             >
-              <option value="support_read">Read (up to 60 minutes)</option>
-              <option value="support_write">Write (up to 15 minutes, approval required)</option>
+              <option value="support_read">Read (up to {readMaxDurationMinutes} minutes)</option>
+              <option value="support_write">
+                Write (up to {writeMaxDurationMinutes} minutes, approval required)
+              </option>
             </select>
           </div>
           <div className="flex flex-col gap-2">
@@ -236,7 +240,7 @@ export function SupportAccessContent() {
               aria-describedby="support-duration-help"
               value={durationMinutes}
               onChange={event => setDurationMinutes(event.target.value)}
-              placeholder={actionClass === 'support_read' ? '60' : '15'}
+              placeholder={String(maxDurationMinutes)}
             />
             <p
               id="support-duration-help"
@@ -533,8 +537,8 @@ export function SupportAccessContent() {
         <CardHeader>
           <CardTitle>Emergency access (superadmin)</CardTitle>
           <CardDescription>
-            Issues a 15-minute write grant immediately. Every emergency grant requires a later
-            review by a different superadmin.
+            Issues a {writeMaxDurationMinutes}-minute write grant immediately. Every emergency grant
+            requires a later review by a different superadmin.
           </CardDescription>
         </CardHeader>
         <CardContent className="flex flex-col gap-4">

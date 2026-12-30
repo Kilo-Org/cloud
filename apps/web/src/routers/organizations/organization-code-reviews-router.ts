@@ -22,6 +22,7 @@ import { db } from '@kilocode/web-shared/lib/drizzle';
 import { inputFieldTarget } from '@kilocode/web-shared/lib/admin/admin-action-audit';
 import {
   getGitHubConnectionStatusForOwner,
+  getGitLabConnectionStatusRowForOwner,
   getIntegrationForOrganization,
 } from '@/lib/integrations/db/platform-integrations';
 import {
@@ -478,10 +479,10 @@ export const organizationReviewAgentRouter = createTRPCRouter({
   getGitLabStatus: organizationMemberProcedure
     .meta({ uts: KILO_API_UTS_SCOPES.codeReviewsRead })
     .query(async ({ input, ctx }) => {
-      const integration = await getIntegrationForOrganization(
-        input.organizationId,
-        PLATFORM.GITLAB
-      );
+      const integration = await getGitLabConnectionStatusRowForOwner({
+        type: 'org',
+        id: input.organizationId,
+      });
 
       // An existing row that cannot serve a review is a different state from
       // "never connected": the organization already authorized this integration,
@@ -541,7 +542,9 @@ export const organizationReviewAgentRouter = createTRPCRouter({
           accountLogin: integration.platform_account_login,
           repositorySelection: integration.repository_access,
           installedAt: integration.installed_at,
-          instanceUrl: parseGitLabWebhookMetadata(integration.metadata).instanceUrl,
+          instanceUrl: parseGitLabWebhookMetadata({
+            gitlab_instance_url: integration.gitlab_instance_url,
+          }).instanceUrl,
         },
       };
     }),

@@ -123,81 +123,81 @@ internal class BoundedOutputQueue(
   }
 
   private fun drain(token: Long) {
-    var first: Segment? = null
-    var firstOffset = 0
-    var firstCount = 0
-    var second: Segment? = null
-    var secondOffset = 0
-    var secondCount = 0
-    val closeToDeliver: CloseSignal?
-    val reschedule: Boolean
-    synchronized(lock) {
-      if (token != generation) {
+    var budget = maxDrainBytes
+    var deliveredAny = false
+    while (true) {
+      var segment: Segment? = null
+      var offset = 0
+      var count = 0
+      var stale = false
+      var drained = false
+      synchronized(lock) {
+        if (token != generation) {
+          stale = true
+        } else if (pendingBytes <= 0) {
+          drained = true
+        } else {
+          val head = chunks.peekFirst()
+          if (head == null) {
+            drained = true
+          } else {
+            val available = head.length - head.offset
+            val take = minOf(available, budget)
+            segment = head
+            offset = head.offset
+            count = take
+            if (take == available) {
+              chunks.removeFirst()
+            } else {
+              head.offset += take
+            }
+            pendingBytes -= take
+            budget -= take
+            drained = pendingBytes <= 0
+          }
+        }
+      }
+      if (stale) return
+      val toDeliver = segment
+      if (toDeliver != null) {
+        if (deliveredAny) {
+          val continuation = deliverContinuation
+          if (continuation != null) {
+            // Additional owned segments in the same logical drain keep
+            // per-drain state (such as the REP emission budget) shared.
+            continuation(toDeliver.data, offset, count)
+          } else {
+            deliverData(toDeliver.data, offset, count)
+          }
+        } else {
+          deliverData(toDeliver.data, offset, count)
+          deliveredAny = true
+        }
+      }
+      if (drained || budget <= 0) {
+        finishDrain(token)
         return
       }
-      var remaining = minOf(pendingBytes, maxDrainBytes)
-      if (remaining > 0) {
-        val head = chunks.peekFirst()
-        if (head != null) {
-          val available = head.length - head.offset
-          val take = minOf(available, remaining)
-          first = head
-          firstOffset = head.offset
-          firstCount = take
-          if (take == available) {
-            chunks.removeFirst()
-          } else {
-            head.offset += take
-          }
-          pendingBytes -= take
-          remaining -= take
-        }
-      }
-      if (remaining > 0) {
-        val next = chunks.peekFirst()
-        if (next != null) {
-          val available = next.length - next.offset
-          val take = minOf(available, remaining)
-          second = next
-          secondOffset = next.offset
-          secondCount = take
-          if (take == available) {
-            chunks.removeFirst()
-          } else {
-            next.offset += take
-          }
-          pendingBytes -= take
-          remaining -= take
-        }
-      }
-      if (pendingBytes > 0) {
-        closeToDeliver = null
-        reschedule = true
-      } else {
-        closeToDeliver = pendingClose
-        pendingClose = null
-        drainScheduled = false
-        reschedule = false
-      }
     }
+  }
 
-    val firstToDeliver = first
-    val secondToDeliver = second
-    if (firstToDeliver != null) {
-      deliverData(firstToDeliver.data, firstOffset, firstCount)
-    }
-    if (secondToDeliver != null) {
-      val continuation = deliverContinuation
-      if (continuation != null) {
-        // A logical drain can span two owned segments; continuation keeps
-        // per-drain state (such as the REP emission budget) shared.
-        continuation(secondToDeliver.data, secondOffset, secondCount)
-      } else {
-        deliverData(secondToDeliver.data, secondOffset, secondCount)
+  private fun finishDrain(token: Long) {
+    var closeToDeliver: CloseSignal? = null
+    var reschedule = false
+    synchronized(lock) {
+      if (token == generation) {
+        if (pendingBytes > 0) {
+          reschedule = true
+        } else {
+          closeToDeliver = pendingClose
+          pendingClose = null
+          drainScheduled = false
+        }
       }
     }
-    if (closeToDeliver != null) {
-      deliverClosed(closeToDeliver.exitStatus, closeToDeliver.error)
+    val close = closeToDeliver
+    if (close != null) {
+      deliverClosed(close.exitStatus, close.error)
     }
     if (reschedule) {
       scheduleDrain { drain(token) }

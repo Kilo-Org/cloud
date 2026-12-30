@@ -1348,6 +1348,75 @@ function deliveredBytes(delivered) {
   );
 }
 
+// A fragmented burst spanning many owned segments drains within one callback.
+{
+  const { queue, scheduled, delivered } = createQueue({
+    maxPendingBytes: 1024 * 1024,
+    maxDrainBytes: 64 * 1024,
+  });
+  const chunkSize = 4096;
+  for (let i = 0; i < 16; i += 1) {
+    queue.enqueue(Uint8Array.from({ length: chunkSize }, (_, j) => (i + j) & 0xff));
+  }
+  assert.equal(scheduled.length, 1);
+  scheduled.shift()();
+  assert.equal(scheduled.length, 0);
+  assert.equal(delivered.length, 16);
+  assert.equal(delivered[0].continuation, false);
+  assert.ok(delivered.slice(1).every(entry => entry.continuation));
+  assert.equal(
+    delivered.reduce((sum, entry) => sum + entry.count, 0),
+    16 * chunkSize
+  );
+}
+
+// Reset during the first segment of a multi-segment drain drops the second segment.
+{
+  let resetOnce = false;
+  const { queue, scheduled, delivered, closes } = createQueue({
+    maxPendingBytes: 128,
+    maxDrainBytes: 64,
+    onData: q => {
+      if (!resetOnce) {
+        resetOnce = true;
+        q.reset();
+      }
+    },
+  });
+  queue.enqueue(Uint8Array.from({ length: 64 }, () => 1));
+  queue.enqueue(Uint8Array.from({ length: 64 }, () => 2));
+  queue.enqueue(Uint8Array.from([3]));
+  assert.equal(queue.currentPendingBytes(), 128);
+  scheduled.shift()();
+  drainAll(scheduled);
+  assert.equal(delivered.length, 1);
+  assert.equal(delivered[0].continuation, false);
+  assert.equal(delivered[0].count, 63);
+  assert.equal(closes.length, 0);
+  assert.equal(queue.currentPendingBytes(), 0);
+}
+
+// Reset during delivery drops an already captured close signal.
+{
+  let resetOnce = false;
+  const { queue, scheduled, delivered, closes } = createQueue({
+    maxPendingBytes: 64,
+    maxDrainBytes: 64,
+    onData: q => {
+      if (!resetOnce) {
+        resetOnce = true;
+        q.reset();
+      }
+    },
+  });
+  queue.enqueue(bytesOf('abcd'));
+  queue.enqueueClose(0, null);
+  scheduled.shift()();
+  drainAll(scheduled);
+  assert.equal(String.fromCharCode(...deliveredBytes(delivered)), 'abcd');
+  assert.equal(closes.length, 0);
+}
+
 // Reset during delivery invalidates the remaining queued output.
 {
   let resetOnce = false;

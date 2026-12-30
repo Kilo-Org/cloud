@@ -178,6 +178,90 @@ private fun checkLogicalDrainContinuationUsesSingleBudget() {
   expect(deliveries == listOf(false to 63, true to 1, false to 63, true to 1), "logical drains must use one primary and one continuation callback")
 }
 
+private fun checkFragmentedDrainUsesSingleCallback() {
+  val scheduled = ArrayDeque<() -> Unit>()
+  val deliveries = ArrayList<Pair<Boolean, Int>>()
+  val delivered = ByteArrayOutputStream()
+  val queue =
+    BoundedOutputQueue(
+      maxPendingBytes = 1024 * 1024,
+      maxDrainBytes = 64 * 1024,
+      scheduleDrain = { scheduled.addLast(it) },
+      deliverData = { bytes, offset, count ->
+        deliveries.add(false to count)
+        delivered.write(bytes, offset, count)
+      },
+      deliverClosed = { _, _ -> },
+      deliverContinuation = { bytes, offset, count ->
+        deliveries.add(true to count)
+        delivered.write(bytes, offset, count)
+      },
+    )
+  val chunkSize = 4096
+  val expected = ByteArrayOutputStream()
+  for (i in 0 until 16) {
+    val chunk = ByteArray(chunkSize) { j -> ((i + j) and 0xFF).toByte() }
+    expected.write(chunk)
+    queue.enqueue(chunk)
+  }
+  expect(scheduled.size == 1, "fragmented burst must schedule one drain")
+  scheduled.removeFirst().invoke()
+  expect(scheduled.isEmpty(), "one drain slice must finish the fragmented burst")
+  expect(deliveries.size == 16, "each owned segment must be delivered once")
+  expect(deliveries.first().first.not(), "first segment must use the primary callback")
+  expect(deliveries.drop(1).all { it.first }, "later segments must use continuation callbacks")
+  expect(
+    delivered.toByteArray().contentEquals(expected.toByteArray()),
+    "fragmented drain must preserve all bytes",
+  )
+}
+
+private fun checkResetDropsSecondSegment() {
+  val scheduled = ArrayDeque<() -> Unit>()
+  val delivered = ArrayList<Pair<Boolean, Int>>()
+  val closeEvents = ArrayList<Pair<Int?, String?>>()
+  lateinit var queue: BoundedOutputQueue
+  queue =
+    BoundedOutputQueue(
+      maxPendingBytes = 128,
+      maxDrainBytes = 64,
+      scheduleDrain = { scheduled.addLast(it) },
+      deliverData = { _, _, count ->
+        delivered.add(false to count)
+        if (delivered.size == 1) queue.reset()
+      },
+      deliverClosed = { status, error -> closeEvents.add(status to error) },
+      deliverContinuation = { _, _, count -> delivered.add(true to count) },
+    )
+  queue.enqueue(ByteArray(64) { 1 })
+  queue.enqueue(ByteArray(64) { 2 })
+  queue.enqueue(byteArrayOf(3))
+  scheduled.removeFirst().invoke()
+  drainAll(scheduled)
+  expect(delivered == listOf(false to 63), "reset during delivery must drop the second segment")
+  expect(closeEvents.isEmpty(), "reset during delivery must drop pending close")
+  expect(queue.currentPendingBytes() == 0, "reset must clear pending bytes")
+}
+
+private fun checkResetDropsClose() {
+  val scheduled = ArrayDeque<() -> Unit>()
+  val closeEvents = ArrayList<Pair<Int?, String?>>()
+  lateinit var queue: BoundedOutputQueue
+  queue =
+    BoundedOutputQueue(
+      maxPendingBytes = 64,
+      maxDrainBytes = 64,
+      scheduleDrain = { scheduled.addLast(it) },
+      deliverData = { _, _, _ -> queue.reset() },
+      deliverClosed = { status, error -> closeEvents.add(status to error) },
+    )
+  queue.enqueue(bytesOf("abcd"))
+  queue.enqueueClose(0, null)
+  scheduled.removeFirst().invoke()
+  drainAll(scheduled)
+  expect(closeEvents.isEmpty(), "reset during final delivery must drop pending close")
+}
+
 private fun checkResetGenerationAndReentrancy() {
   val scheduled = ArrayDeque<() -> Unit>()
   val delivered = ByteArrayOutputStream()
@@ -238,6 +322,9 @@ fun main() {
   checkBurstCapDroppedBytesAndTail()
   checkOversizedTailAndCloseOrdering()
   checkLogicalDrainContinuationUsesSingleBudget()
+  checkFragmentedDrainUsesSingleCallback()
+  checkResetDropsSecondSegment()
+  checkResetDropsClose()
   checkResetGenerationAndReentrancy()
   println("BoundedOutputQueue checks: all checks passed")
 }

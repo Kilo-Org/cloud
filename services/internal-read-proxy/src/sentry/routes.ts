@@ -241,6 +241,7 @@ export function sentryRoutes(
   ) =>
     defineRoute({
       service: 'sentry',
+      allowWorkload: true,
       operation,
       bodySchema,
       invalidBodyMessage: `invalid Sentry ${operation} body`,

@@ -337,6 +337,7 @@ function describeInvalidAxiomBody(_value: unknown, error: z.ZodError): string | 
 
 export const axiomAplRoute: ProxyRouteDefinition<'axiom', PreparedRequest> = {
   service: 'axiom',
+  allowWorkload: true,
   operation: 'apl',
   bodySchema: PreparedRequestSchema,
   invalidBodyMessage: 'invalid or unsupported Axiom APL query body or time range (maximum 7 days)',

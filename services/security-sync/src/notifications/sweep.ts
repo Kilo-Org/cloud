@@ -11,13 +11,14 @@ import {
 import { supersedeDuplicateFindingsInRepositories } from '../security-finding-supersession';
 import {
   SecurityNotificationDispatchResponseSchema,
-  SecurityNotificationPolicySchema,
   calculateSlaWarningBoundary,
-  getEligibleSlaNotificationKind,
+  classifySecurityNotificationEligibility,
   getSecurityNotificationDispatchStatus,
-  meetsSecurityNotificationSeverityMinimum,
+  parseSecurityNotificationConfigState,
+  type SecurityNotificationConfigState,
+  type SecurityNotificationDispatchCancelledReason,
   type SecurityNotificationDispatchResponse,
-  type SecurityNotificationPolicy,
+  type SecurityNotificationEligibilityDecision,
   type SlaNotificationKind,
 } from '@kilocode/worker-utils/security-notification-policy';
 import {
@@ -25,10 +26,7 @@ import {
   getSecurityNotificationSeverityRankSql,
 } from '@kilocode/worker-utils';
 import { SECURITY_SEVERITY_RANKS } from '@kilocode/worker-utils/security-severity';
-import {
-  SECURITY_FINDING_SUPERSEDED_REASON_LIKE_PATTERN,
-  hasSupersededFindingIgnoredReason,
-} from '@kilocode/worker-utils/security-finding-audit';
+import { SECURITY_FINDING_SUPERSEDED_REASON_LIKE_PATTERN } from '@kilocode/worker-utils/security-finding-audit';
 import { and, eq, inArray, lte, or, sql } from 'drizzle-orm';
 import { STS_WEB_SECURITY_NOTIFICATIONS_DISPATCH } from '@kilocode/sts-contracts';
 import {
@@ -98,10 +96,7 @@ type DispatchCredential = Extract<WebInternalCredential, { kind: 'ready' }>;
 
 type OwnerKey = SecurityNotificationOwnerKey;
 
-type OwnerConfigState =
-  | { state: 'enabled'; owner: SecurityNotificationOwner; policy: SecurityNotificationPolicy }
-  | { state: 'disabled'; owner: SecurityNotificationOwner }
-  | { state: 'malformed'; owner: SecurityNotificationOwner };
+type OwnerConfigState = { owner: SecurityNotificationOwner } & SecurityNotificationConfigState;
 
 type NotificationFindingRow = {
   notificationId: string;
@@ -156,10 +151,6 @@ function rowOwner(row: {
   if (row.ownedByOrganizationId) return { organizationId: row.ownedByOrganizationId };
   if (row.ownedByUserId) return { userId: row.ownedByUserId };
   return null;
-}
-
-function isSuperseded(row: { ignoredReason: string | null }): boolean {
-  return hasSupersededFindingIgnoredReason(row.ignoredReason);
 }
 
 function getAgeMs(now: Date, value: string | Date | null): number | null {
@@ -276,20 +267,17 @@ async function loadOwnerConfigStates(db: WorkerDb): Promise<Map<OwnerKey, OwnerC
     const owner = rowOwner(row);
     if (!owner) continue;
     const key = ownerKey(owner);
-    if (!row.isEnabled) {
-      states.set(key, { state: 'disabled', owner });
-      continue;
-    }
-    const parsed = SecurityNotificationPolicySchema.safeParse(row.config ?? {});
-    if (!parsed.success) {
+    const configState = parseSecurityNotificationConfigState({
+      configIsEnabled: row.isEnabled,
+      configConfig: row.config,
+    });
+    if (configState.state === 'malformed') {
       console.warn('[security-notifications] malformed owner policy', {
         ownerType: isOrganizationNotificationOwner(owner) ? 'org' : 'user',
-        error: parsed.error.message,
+        error: configState.error,
       });
-      states.set(key, { state: 'malformed', owner });
-      continue;
     }
-    states.set(key, { state: 'enabled', owner, policy: parsed.data });
+    states.set(key, { owner, ...configState });
   }
   return states;
 }
@@ -304,73 +292,33 @@ async function resolveRecipientsForEnabledOwners(
   return resolveNotificationRecipientUserIdsForOwners(db, enabledOwners);
 }
 
-function recipientIsAuthorized(
-  row: NotificationFindingRow,
-  recipients: Map<OwnerKey, Set<string>>
-) {
-  const owner = rowOwner(row);
-  if (!owner) return false;
-  return recipients.get(ownerKey(owner))?.has(row.recipientUserId) ?? false;
-}
-
-function notificationStillEligible(
-  row: NotificationFindingRow,
-  policy: SecurityNotificationPolicy,
-  recipients: Map<OwnerKey, Set<string>>,
-  now: Date
-): boolean {
-  if (!recipientIsAuthorized(row, recipients)) return false;
-  if (row.findingStatus !== 'open' || isSuperseded(row)) return false;
-
-  if (row.kind === 'new_finding') {
-    return (
-      policy.new_finding_notifications_enabled &&
-      meetsSecurityNotificationSeverityMinimum(
-        row.severity,
-        policy.new_finding_notification_min_severity
-      )
-    );
-  }
-
-  const eligibleKind = getEligibleSlaNotificationKind({
-    status: row.findingStatus,
-    isAgentEnabled: true,
-    slaEnabled: policy.sla_enabled,
-    slaNotificationsEnabled: policy.sla_notifications_enabled,
-    severity: row.severity,
-    minimumSeverity: policy.sla_notification_min_severity,
-    slaDueAt: row.slaDueAt,
-    warningDays: policy.sla_notification_warning_days,
-    now,
-    isSuperseded: isSuperseded(row),
-  });
-
-  return eligibleKind === row.kind;
-}
-
-type NotificationCancellationReason = 'security_agent_disabled' | 'finding_ineligible';
-
-type NotificationEligibilityDecision =
-  | { outcome: 'eligible' }
-  | { outcome: 'skip' }
-  | { outcome: 'cancel'; reason: NotificationCancellationReason };
+type NotificationCancellationReason = Extract<
+  SecurityNotificationDispatchCancelledReason,
+  'security_agent_disabled' | 'recipient_not_authorized' | 'finding_ineligible'
+>;
 
 function classifyNotificationEligibility(
   row: NotificationFindingRow,
   states: Map<OwnerKey, OwnerConfigState>,
   recipients: Map<OwnerKey, Set<string>>,
   now: Date
-): NotificationEligibilityDecision {
+): SecurityNotificationEligibilityDecision {
   const owner = rowOwner(row);
-  if (!owner) return { outcome: 'cancel', reason: 'finding_ineligible' };
-  const state = states.get(ownerKey(owner));
-  if (!state || state.state === 'disabled') {
-    return { outcome: 'cancel', reason: 'security_agent_disabled' };
-  }
-  if (state.state === 'malformed') return { outcome: 'skip' };
-  return notificationStillEligible(row, state.policy, recipients, now)
-    ? { outcome: 'eligible' }
-    : { outcome: 'cancel', reason: 'finding_ineligible' };
+  const state = owner ? states.get(ownerKey(owner)) : undefined;
+  const recipientAuthorized =
+    owner !== null &&
+    state?.state === 'enabled' &&
+    (recipients.get(ownerKey(owner))?.has(row.recipientUserId) ?? false);
+  return classifySecurityNotificationEligibility({
+    configState: state ?? { state: 'disabled' },
+    recipientAuthorized,
+    kind: row.kind,
+    findingStatus: row.findingStatus,
+    severity: row.severity,
+    slaDueAt: row.slaDueAt,
+    ignoredReason: row.ignoredReason,
+    now,
+  });
 }
 
 async function recoverStuckClaims(db: WorkerDb): Promise<number> {
@@ -410,13 +358,14 @@ async function recoverStagedRows(
 
   for (const row of rows) {
     const decision = classifyNotificationEligibility(row, states, recipients, now);
-    if (decision.outcome === 'skip') continue;
-    if (decision.outcome === 'cancel') {
-      const ids = cancellations.get(decision.reason);
-      if (ids) {
-        ids.push(row.notificationId);
-      } else {
-        cancellations.set(decision.reason, [row.notificationId]);
+    if (decision.outcome !== 'eligible') {
+      if (decision.outcome === 'cancelled') {
+        const ids = cancellations.get(decision.reason);
+        if (ids) {
+          ids.push(row.notificationId);
+        } else {
+          cancellations.set(decision.reason, [row.notificationId]);
+        }
       }
       continue;
     }
@@ -528,7 +477,7 @@ async function cancelIneligibleRows(
   const cancellations = new Map<NotificationCancellationReason, string[]>();
   for (const row of rows) {
     const decision = classifyNotificationEligibility(row, states, recipients, now);
-    if (decision.outcome !== 'cancel') continue;
+    if (decision.outcome !== 'cancelled') continue;
     const ids = cancellations.get(decision.reason);
     if (ids) {
       ids.push(row.notificationId);
@@ -1170,8 +1119,8 @@ async function dispatchPendingRows(
       break;
     }
     const decision = classifyNotificationEligibility(row, states, recipients, now);
-    if (decision.outcome === 'skip') continue;
-    if (decision.outcome === 'cancel') {
+    if (decision.outcome === 'deferred') continue;
+    if (decision.outcome === 'cancelled') {
       cancelled += await cancelNotification(db, row.notificationId, decision.reason);
       continue;
     }

@@ -15,6 +15,7 @@ import { after, test } from 'node:test';
 import { fileURLToPath } from 'node:url';
 import { Writable } from 'node:stream';
 import { decodeExecutionRecordLines } from './execution-record.mjs';
+import { isLiveProcess } from './process-liveness.mjs';
 import { workspaceDirs } from '../affected-workspaces.mjs';
 import { WORKSPACE_EXCLUDES } from './full-inventory.mjs';
 import {
@@ -326,7 +327,7 @@ test('a timeout terminates descendants and continues the lane', async () => {
   assert.equal(results[1].status, 'passed');
   const childPid = Number(readFileSync(s.order + '.childpid', 'utf8'));
   await new Promise(r => setTimeout(r, 300));
-  assert.throws(() => process.kill(childPid, 0), /ESRCH/);
+  assert.equal(isLiveProcess(childPid), false, 'timed-out descendant must not survive');
 });
 
 test('cancellation terminates both process groups without starting pending work', async () => {
@@ -398,7 +399,7 @@ test('a helper holding stdout does not stall a passed member', async () => {
   assert.ok(elapsed < 5000, `member must finish on exit, took ${elapsed}ms`);
   const childPid = Number(readFileSync(s.order + '.childpid', 'utf8'));
   await new Promise(r => setTimeout(r, 300));
-  assert.throws(() => process.kill(childPid, 0), /ESRCH/);
+  assert.equal(isLiveProcess(childPid), false, 'exited member descendant must not survive');
 });
 
 test('members do not receive runner command-file variables', async () => {

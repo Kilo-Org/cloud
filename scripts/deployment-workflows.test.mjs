@@ -5833,6 +5833,8 @@ test('env validation workflows sparse-checkout only the manifests and engine fil
         "${{ inputs.docs_path != '' && format('/{0}', inputs.docs_path) || '' }}",
         '/**/wrangler*.jsonc',
         '/wrangler*.jsonc',
+        '/**/wrangler*.json',
+        '/wrangler*.json',
         '/**/wrangler*.toml',
         '/wrangler*.toml',
       ].join('\n') + '\n',

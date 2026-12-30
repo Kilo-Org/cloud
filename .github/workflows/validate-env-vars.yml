@@ -95,6 +95,8 @@ jobs:
             ${{ inputs.docs_path != '' && format('/{0}', inputs.docs_path) || '' }}
             /**/wrangler*.jsonc
             /wrangler*.jsonc
+            /**/wrangler*.json
+            /wrangler*.json
             /**/wrangler*.toml
             /wrangler*.toml
 

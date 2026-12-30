@@ -8,6 +8,15 @@ export type ReviewComputeCapabilities =
 
 type ReviewComputeOption = ReviewComputeCapabilities['options'][number];
 
+type ReviewComputeOptionReasonInput = Readonly<{
+  allocation: {
+    provider: { id: string; account: string };
+    instanceType: string;
+  };
+  unavailableReason?: string;
+  repositoryUnavailableReason?: string;
+}>;
+
 const REVIEW_COMPUTE_ALLOCATIONS = [
   'aws-ec2-4g',
   'aws-ec2-8g',
@@ -80,12 +89,14 @@ type ReviewComputeChoice = Readonly<{
   unavailableReason?: ReviewComputeUnavailableReason;
 }>;
 
-function optionAllocationKey(option: ReviewComputeOption): string {
+function optionAllocationKey(option: ReviewComputeOptionReasonInput): string {
   const { provider, instanceType } = option.allocation;
   return `${provider.id}:${provider.account}:${instanceType}`;
 }
 
-function allocationForOption(option: ReviewComputeOption): SandboxAllocation | undefined {
+function allocationForOption(
+  option: ReviewComputeOptionReasonInput
+): SandboxAllocation | undefined {
   const key = optionAllocationKey(option);
   return Object.hasOwn(ALLOCATION_BY_REQUEST_KEY, key)
     ? ALLOCATION_BY_REQUEST_KEY[key as keyof typeof ALLOCATION_BY_REQUEST_KEY]
@@ -133,19 +144,20 @@ function findReviewComputeOption(
 }
 
 /**
- * Why an offer cannot be used for reviews. The offer's own reason wins; a
- * review-ineligible allocation otherwise reports the shared eligibility reason
- * instead of appearing offered.
+ * Why an offer cannot be used for reviews. Review-ineligible allocations report
+ * the shared eligibility reason instead of appearing offered, even when the
+ * server reports a reason; review-eligible offers otherwise report the server's
+ * reason.
  */
 export function reviewComputeOptionReason(
-  option: ReviewComputeOption
+  option: ReviewComputeOptionReasonInput
 ): ReviewComputeUnavailableReason | undefined {
   const allocation = allocationForOption(option);
   if (!isReviewComputeAllocation(allocation)) {
-    if (allocation === undefined || option.allocation.provider.id !== 'cloudflare-containers') {
-      return { kind: 'unsupported-provider' };
+    if (option.allocation.provider.id === 'cloudflare-containers') {
+      return { kind: 'kilo-hosted' };
     }
-    return { kind: 'kilo-hosted' };
+    return { kind: 'unsupported-provider' };
   }
   const reportedReason = option.unavailableReason ?? option.repositoryUnavailableReason;
   if (reportedReason !== undefined) {

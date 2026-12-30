@@ -143,8 +143,25 @@ describe('labels and reasons', () => {
         option('cloudflare-containers-standard-3', {
           unavailableReason:
             'Kilo-hosted containers cannot publish pull request reviews. Choose a BYOC allocation.',
+          repositoryUnavailableReason: 'Repository-only reason',
         })
       )
+    ).toEqual({ kind: 'kilo-hosted' });
+    expect(
+      reviewComputeOptionReason(
+        option('cloudflare-containers-standard-3', {
+          repositoryUnavailableReason: 'Repository-only reason',
+        })
+      )
+    ).toEqual({ kind: 'kilo-hosted' });
+    expect(
+      reviewComputeOptionReason({
+        allocation: {
+          provider: { id: 'cloudflare-containers', account: 'kilo' },
+          instanceType: 'standard-9',
+        },
+        unavailableReason: 'Server reason',
+      })
     ).toEqual({ kind: 'kilo-hosted' });
   });
 

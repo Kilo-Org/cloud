@@ -1,3 +1,9 @@
+import {
+  QueryClient,
+  QueryClientProvider,
+  type QueryKey,
+  QueryObserver,
+} from '@tanstack/react-query';
 import * as React from 'react';
 import { beforeEach, describe, expect, it, vi } from 'vitest';
 
@@ -17,6 +23,32 @@ const route = vi.hoisted((): { local: RouteParams; query: RouteParams } => ({
 }));
 const captured = vi.hoisted((): { scope: ProviderPrScope | null } => ({ scope: null }));
 
+const appState = vi.hoisted(() => {
+  const listeners = new Set<(state: string) => void>();
+  return {
+    addEventListener: (_event: string, listener: (state: string) => void) => {
+      listeners.add(listener);
+      return {
+        remove: () => {
+          listeners.delete(listener);
+        },
+      };
+    },
+    emit: (state: string) => {
+      for (const listener of listeners) {
+        listener(state);
+      }
+    },
+    clear: () => {
+      listeners.clear();
+    },
+  };
+});
+const navigation = vi.hoisted(() => ({
+  isFocused: () => true,
+  getParent: () => undefined,
+}));
+
 vi.mock('expo-router', () => ({
   Redirect: 'Redirect',
   Stack: Object.assign(
@@ -25,6 +57,8 @@ vi.mock('expo-router', () => ({
   ),
   useLocalSearchParams: () => route.local,
   useGlobalSearchParams: () => route.query,
+  useNavigation: () => navigation,
+  useFocusEffect: () => undefined,
 }));
 vi.mock('@/components/app-screen-layout', () => ({
   appScreenLayout: ({ children }: { children: React.ReactNode }) =>
@@ -54,9 +88,6 @@ vi.mock('@/lib/form-sheet', () => ({
 vi.mock('@/lib/hooks/use-current-user-id', () => ({
   useCurrentUserId: () => ({ userId: 'user-1' }),
 }));
-vi.mock('@/lib/hooks/use-route-foreground-refresh', () => ({
-  useRouteForegroundRefresh: () => undefined,
-}));
 vi.mock('@/lib/organization-context', () => ({
   useOrganization: () => ({ organizationId: 'org-1' }),
 }));
@@ -65,12 +96,20 @@ vi.mock('@/lib/pr-review/pending-review-provider', () => ({
   PendingReviewProvider: ({ children }: { children: React.ReactNode }) =>
     React.createElement('PendingReviewProvider', null, children),
 }));
-vi.mock('react-native', () => ({ Platform: { OS: 'android' }, View: 'View' }));
+vi.mock('react-native', () => ({
+  AppState: { addEventListener: appState.addEventListener },
+  Platform: { OS: 'android' },
+  View: 'View',
+}));
 
-function render(): TestRenderer.ReactTestRenderer {
+function render(queryClient = new QueryClient()): TestRenderer.ReactTestRenderer {
   const rendered: { current: TestRenderer.ReactTestRenderer | null } = { current: null };
   act(() => {
-    rendered.current = TestRenderer.create(<ProviderPrReviewLayout />);
+    rendered.current = TestRenderer.create(
+      <QueryClientProvider client={queryClient}>
+        <ProviderPrReviewLayout />
+      </QueryClientProvider>
+    );
   });
   if (!rendered.current) {
     throw new Error('layout did not render');
@@ -98,6 +137,7 @@ function detentsOf(renderer: TestRenderer.ReactTestRenderer, name: string): unkn
 beforeEach(() => {
   route.local = { platform: 'gitlab', identity: ['group', 'repo', '3'] };
   route.query = { instance: 'https://gitlab.example.com' };
+  appState.clear();
   captured.scope = null;
 });
 
@@ -125,5 +165,119 @@ describe('provider PR-review sheet detents', () => {
     const renderer = render();
     expect(detentsOf(renderer, 'merge')).toEqual([0.94]);
     expect(detentsOf(renderer, 'review-submit')).toEqual([0.5, 0.94]);
+  });
+});
+
+describe('provider PR-review foreground refresh', () => {
+  it('refreshes single-page reads on foreground without invalidating retained diff pages and context', async () => {
+    const queryClient = new QueryClient({
+      defaultOptions: { queries: { retry: false, gcTime: Infinity } },
+    });
+    const procedures = {
+      getPullRequest: 'query',
+      listChecks: 'query',
+      getMergeState: 'query',
+      listFiles: 'infinite',
+      listDiscussions: 'infinite',
+      getFileLines: 'query',
+      listInbox: 'infinite',
+    } as const;
+    const queryKeys: Record<keyof typeof procedures, QueryKey> = {
+      getPullRequest: [
+        ['providerReview', 'getPullRequest'],
+        {
+          input: { platform: 'gitlab', projectPath: 'group/repo', mrIid: 3 },
+          type: 'query',
+        },
+      ],
+      listChecks: [
+        ['providerReview', 'listChecks'],
+        {
+          input: { platform: 'gitlab', projectPath: 'group/repo', mrIid: 3 },
+          type: 'query',
+        },
+      ],
+      getMergeState: [
+        ['providerReview', 'getMergeState'],
+        {
+          input: { platform: 'gitlab', projectPath: 'group/repo', mrIid: 3 },
+          type: 'query',
+        },
+      ],
+      listFiles: [
+        ['providerReview', 'listFiles'],
+        {
+          input: { platform: 'gitlab', projectPath: 'group/repo', mrIid: 3 },
+          type: 'infinite',
+        },
+      ],
+      listDiscussions: [
+        ['providerReview', 'listDiscussions'],
+        {
+          input: { platform: 'gitlab', projectPath: 'group/repo', mrIid: 3 },
+          type: 'infinite',
+        },
+      ],
+      getFileLines: [
+        ['providerReview', 'getFileLines'],
+        {
+          input: { platform: 'gitlab', projectPath: 'group/repo', mrIid: 3 },
+          type: 'query',
+        },
+      ],
+      listInbox: [
+        ['providerReview', 'listInbox'],
+        {
+          input: { platform: 'gitlab', projectPath: 'group/repo', mrIid: 3 },
+          type: 'infinite',
+        },
+      ],
+    };
+    const fetchers: Record<string, ReturnType<typeof vi.fn>> = {};
+    const unsubscribes: (() => void)[] = [];
+    for (const [procedure, queryKey] of Object.entries(queryKeys)) {
+      const fetcher = vi.fn().mockResolvedValue('fresh');
+      fetchers[procedure] = fetcher;
+      queryClient.setQueryData(queryKey, 'cached', { updatedAt: Date.now() });
+      const observer = new QueryObserver(queryClient, {
+        queryKey,
+        queryFn: fetcher,
+        staleTime: Infinity,
+      });
+      unsubscribes.push(observer.subscribe(() => undefined));
+    }
+    let renderer: TestRenderer.ReactTestRenderer | undefined = undefined;
+    try {
+      renderer = render(queryClient);
+      await act(async () => {
+        appState.emit('active');
+        await new Promise(resolve => {
+          setTimeout(resolve, 0);
+        });
+      });
+
+      expect(fetchers.getPullRequest).toHaveBeenCalledTimes(1);
+      expect(fetchers.listChecks).toHaveBeenCalledTimes(1);
+      expect(fetchers.getMergeState).toHaveBeenCalledTimes(1);
+
+      for (const procedure of [
+        'listFiles',
+        'listDiscussions',
+        'getFileLines',
+        'listInbox',
+      ] as const) {
+        expect(fetchers[procedure]).not.toHaveBeenCalled();
+        expect(queryClient.getQueryState(queryKeys[procedure])?.isInvalidated).not.toBe(true);
+        expect(queryClient.getQueryState(queryKeys[procedure])?.data).toBe('cached');
+      }
+    } finally {
+      act(() => {
+        renderer?.unmount();
+      });
+      for (const unsubscribe of unsubscribes) {
+        unsubscribe();
+      }
+      queryClient.clear();
+    }
   });
 });

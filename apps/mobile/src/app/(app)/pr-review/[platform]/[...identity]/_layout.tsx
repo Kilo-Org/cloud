@@ -35,6 +35,18 @@ type Params = {
 };
 
 /**
+ * Retained infinite pages, expanded diff context, and the inbox stay in this
+ * layout's render-recovery scope but are kept out of foreground prefix
+ * invalidation so a regain honors their `staleTime` windows.
+ */
+const PROVIDER_PR_DETAIL_FOREGROUND_REFRESH_EXCLUDE: readonly (readonly unknown[])[] = [
+  [['providerReview', 'listFiles']],
+  [['providerReview', 'listDiscussions']],
+  [['providerReview', 'getFileLines']],
+  [['providerReview', 'listInbox']],
+];
+
+/**
  * Param guard + scope hoist for the provider PR-review surface.
  *
  * The route is `[platform]/[...identity]`, where the LAST identity segment is
@@ -74,7 +86,9 @@ export default function ProviderPrReviewLayout() {
   const sheetOptions = { ...useFormSheetScreenOptions(), sheetInitialDetentIndex: 'last' as const };
   const mergeSheetOptions = prMergeSheetOptions(sheetOptions, Platform.OS);
   const { userId } = useCurrentUserId();
-  useRouteForegroundRefresh([[['providerReview']]]);
+  useRouteForegroundRefresh([[['providerReview']]], {
+    excludeQueryKeys: PROVIDER_PR_DETAIL_FOREGROUND_REFRESH_EXCLUDE,
+  });
 
   const ref = useMemo(
     () =>

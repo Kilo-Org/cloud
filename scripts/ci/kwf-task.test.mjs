@@ -168,6 +168,16 @@ function writeExecutable(path, body) {
   chmodSync(path, 0o755);
 }
 
+function writeValidSeed(dir) {
+  const storeDir = join(dir, 'store');
+  const versionDir = join(storeDir, 'v11');
+  mkdirSync(join(versionDir, 'files'), { recursive: true });
+  writeFileSync(join(versionDir, 'index.db'), '');
+  const manifestPath = join(dir, 'manifest.json');
+  writeFileSync(manifestPath, JSON.stringify({ available: true, storeVersion: 'v11' }));
+  return { manifestPath, storeDir, versionDir };
+}
+
 function withSeedEnv(manifestPath, storeDir, callback) {
   const previousManifest = process.env.KWF_SEED_MANIFEST_PATH;
   const previousStore = process.env.KWF_SEED_STORE_DIR;
@@ -1634,7 +1644,11 @@ test('repo-guards stays zero-install while node task kinds install first', () =>
   const webLint = resolveTaskCommand(
     installTask({ kind: 'lint-group', group: 'web-1', affected: affectedFixture })
   );
-  assert.deepEqual(filterPairs(webLint.steps[0]), ['web...', 'kilocode-monorepo']);
+  assert.deepEqual(
+    filterPairs(webLint.steps[0]),
+    [],
+    'web lint uses a full root install for type-aware sibling imports'
+  );
   const webTypecheck = resolveTaskCommand(
     installTask({ kind: 'typecheck-group', group: 'web', affected: affectedFixture })
   );
@@ -1700,14 +1714,23 @@ test('repo-guards stays zero-install while node task kinds install first', () =>
   }
 });
 
-test('seed manifest selects offline store with an online fallback and prefer-offline alone', () => {
+test('seed manifest and store layout are validated before selecting the seed', () => {
   const seedRoot = join(rootDir, 'resolve-seed');
-  const storeDir = join(seedRoot, 'store');
-  const manifestPath = join(seedRoot, 'manifest.json');
-  mkdirSync(storeDir, { recursive: true });
+  const { manifestPath, storeDir, versionDir } = writeValidSeed(seedRoot);
   const resolveInstall = () => resolveTaskCommand(installTask({ kind: 'format-check' })).steps[0];
+  const expectUnavailable = () => {
+    const step = resolveInstall();
+    assert.deepEqual(step.args, [
+      'install',
+      '--frozen-lockfile',
+      '--ignore-scripts',
+      '--filter',
+      'kilocode-monorepo',
+      '--prefer-offline',
+    ]);
+    assert.equal(step.fallback, undefined);
+  };
 
-  writeFileSync(manifestPath, JSON.stringify({ available: true }));
   withSeedEnv(manifestPath, storeDir, () => {
     const step = resolveInstall();
     assert.deepEqual(step.args, [
@@ -1728,7 +1751,6 @@ test('seed manifest selects offline store with an online fallback and prefer-off
         '--ignore-scripts',
         '--filter',
         'kilocode-monorepo',
-        `--config.store-dir=${storeDir}`,
         '--prefer-offline',
       ],
     });
@@ -1741,27 +1763,35 @@ test('seed manifest selects offline store with an online fallback and prefer-off
     assert.ok(step.fallback, 'usable seed has an online fallback');
   });
 
-  writeFileSync(manifestPath, JSON.stringify({ available: false }));
-  withSeedEnv(manifestPath, storeDir, () => {
-    const step = resolveInstall();
-    assert.deepEqual(step.args, [
-      'install',
-      '--frozen-lockfile',
-      '--ignore-scripts',
-      '--filter',
-      'kilocode-monorepo',
-      '--prefer-offline',
-    ]);
-    assert.equal(step.fallback, undefined);
-  });
+  writeFileSync(manifestPath, JSON.stringify({ available: false, storeVersion: 'v11' }));
+  withSeedEnv(manifestPath, storeDir, () => expectUnavailable());
+
+  writeFileSync(manifestPath, JSON.stringify({ available: true }));
+  withSeedEnv(manifestPath, storeDir, () => expectUnavailable());
+
+  writeFileSync(manifestPath, JSON.stringify({ available: true, storeVersion: '../escape' }));
+  withSeedEnv(manifestPath, storeDir, () => expectUnavailable());
+
+  writeFileSync(manifestPath, JSON.stringify({ available: true, storeVersion: 'v11' }));
+  rmSync(join(versionDir, 'index.db'));
+  withSeedEnv(manifestPath, storeDir, () => expectUnavailable());
+  writeFileSync(join(versionDir, 'index.db'), '');
+
+  rmSync(join(versionDir, 'files'), { recursive: true, force: true });
+  withSeedEnv(manifestPath, storeDir, () => expectUnavailable());
+  mkdirSync(join(versionDir, 'files'), { recursive: true });
+
+  if (typeof process.getuid === 'function' && process.getuid() !== 0) {
+    chmodSync(versionDir, 0o500);
+    try {
+      withSeedEnv(manifestPath, storeDir, () => expectUnavailable());
+    } finally {
+      chmodSync(versionDir, 0o755);
+    }
+  }
 
   rmSync(storeDir, { recursive: true, force: true });
-  writeFileSync(manifestPath, JSON.stringify({ available: true }));
-  withSeedEnv(manifestPath, storeDir, () => {
-    const step = resolveInstall();
-    assert.ok(!step.args.includes('--offline'), 'missing store falls back to prefer-offline');
-    assert.equal(step.fallback, undefined);
-  });
+  withSeedEnv(manifestPath, storeDir, () => expectUnavailable());
 });
 
 test('executeTask prepends workspace node_modules/.bin and sets CI env', async () => {
@@ -1816,7 +1846,13 @@ test('executeTask prepends workspace node_modules/.bin and sets CI env', async (
 });
 
 test('executeTask uses seed offline installs, retries online once, and works without a seed', async () => {
-  const runInstallScenario = async ({ name, seed, failOffline }) => {
+  const runInstallScenario = async ({
+    name,
+    seed,
+    failOffline,
+    signalOffline = false,
+    expectedStatus = 'success',
+  }) => {
     const workDir = join(rootDir, name);
     mkdirSync(workDir, { recursive: true });
     writeFileSync(
@@ -1839,9 +1875,11 @@ test('executeTask uses seed offline installs, retries online once, and works wit
 const { appendFileSync, readFileSync } = require('node:fs');
 const { spawnSync } = require('node:child_process');
 const args = process.argv.slice(2);
-if (args[0] === 'install') {
+ if (args[0] === 'install') {
   appendFileSync(${JSON.stringify(logPath)}, JSON.stringify(args) + '\\n');
-  if (${failOffline ? 'true' : 'false'} && args.includes('--offline')) process.exit(1);
+  if (${failOffline ? 'true' : 'false'} && args.includes('--offline')) {
+    ${signalOffline ? "process.kill(process.pid, 'SIGKILL');" : 'process.exit(1);'}
+  }
   process.exit(0);
 }
 const runIndex = args.indexOf('run');
@@ -1864,19 +1902,15 @@ process.exit(0);
           join(rootDir, 'absent-seed', 'store'),
           execute
         );
-    assert.equal(result.status, 'success', `${name} succeeds`);
+    assert.equal(result.status, expectedStatus, `${name} finishes as ${expectedStatus}`);
     const invocations = readFileSync(logPath, 'utf8')
       .trim()
       .split('\n')
       .map(line => JSON.parse(line));
-    return { invocations, seed };
+    return { invocations, result, seed };
   };
 
-  const seedRoot = join(rootDir, 'execute-seed');
-  const storeDir = join(seedRoot, 'store');
-  const manifestPath = join(seedRoot, 'manifest.json');
-  mkdirSync(storeDir, { recursive: true });
-  writeFileSync(manifestPath, JSON.stringify({ available: true }));
+  const { manifestPath, storeDir } = writeValidSeed(join(rootDir, 'execute-seed'));
 
   const fast = await runInstallScenario({
     name: 'seed-offline-fast',
@@ -1896,8 +1930,21 @@ process.exit(0);
   assert.equal(fallback.invocations.length, 2, 'offline failure retries online once');
   assert.ok(fallback.invocations[0].includes('--offline'));
   assert.ok(!fallback.invocations[1].includes('--offline'));
-  assert.ok(fallback.invocations[1].includes(`--config.store-dir=${storeDir}`));
+  assert.ok(
+    !fallback.invocations[1].some(arg => arg.startsWith('--config.store-dir=')),
+    'online fallback never reuses the seed store view'
+  );
   assert.ok(fallback.invocations[1].includes('--prefer-offline'));
+
+  const killed = await runInstallScenario({
+    name: 'seed-offline-signal',
+    seed: { manifestPath, storeDir },
+    failOffline: true,
+    signalOffline: true,
+    expectedStatus: 'failure',
+  });
+  assert.equal(killed.invocations.length, 1, 'signal-killed offline install does not retry');
+  assert.ok(killed.invocations[0].includes('--offline'));
 
   const absent = await runInstallScenario({
     name: 'seed-absent',

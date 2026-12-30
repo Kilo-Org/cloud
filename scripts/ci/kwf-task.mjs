@@ -3,7 +3,7 @@
 // an allowlisted task kind and validated scalar fields; every command is built
 // here as an explicit argv array and spawned with shell: false.
 import { spawn } from 'node:child_process';
-import { readFileSync, statSync, writeFileSync } from 'node:fs';
+import { accessSync, constants, readFileSync, statSync, writeFileSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { relative, resolve } from 'node:path';
 import { StringDecoder } from 'node:string_decoder';
@@ -99,16 +99,28 @@ function seedStatus(options = {}) {
   const storeDir = options.seedStoreDir ?? process.env[SEED_STORE_ENV] ?? DEFAULT_SEED_STORE_DIR;
   try {
     if (!statSync(storeDir).isDirectory()) return { available: false };
+    accessSync(storeDir, constants.R_OK | constants.W_OK | constants.X_OK);
     const manifest = JSON.parse(readFileSync(manifestPath, 'utf8'));
     if (typeof manifest !== 'object' || manifest === null || Array.isArray(manifest)) {
       return { available: false };
     }
-    if (Object.hasOwn(manifest, 'available')) {
-      return manifest.available === true ? { available: true, storeDir } : { available: false };
+    if (Object.hasOwn(manifest, 'available') && manifest.available !== true) {
+      return { available: false };
     }
-    const hasSeedIdentity =
-      typeof manifest.key === 'string' || typeof manifest.storeVersion === 'string';
-    return hasSeedIdentity ? { available: true, storeDir } : { available: false };
+    const storeVersion = manifest.storeVersion;
+    if (
+      typeof storeVersion !== 'string' ||
+      !/^[A-Za-z0-9._-]+$/.test(storeVersion) ||
+      storeVersion === '.' ||
+      storeVersion === '..'
+    ) {
+      return { available: false };
+    }
+    const versionDir = resolve(storeDir, storeVersion);
+    accessSync(versionDir, constants.R_OK | constants.W_OK | constants.X_OK);
+    if (!statSync(resolve(versionDir, 'files')).isDirectory()) return { available: false };
+    if (!statSync(resolve(versionDir, 'index.db')).isFile()) return { available: false };
+    return { available: true, storeDir };
   } catch {
     return { available: false };
   }
@@ -145,7 +157,7 @@ function installPlanFor(kind, input) {
       return { filters: WEB_INSTALL_FILTERS, ignoreScripts: false };
     case 'lint-group':
       if (input.group === 'web' || input.group === 'web-1' || input.group === 'web-2') {
-        return { filters: WEB_INSTALL_FILTERS, ignoreScripts: true };
+        return { filters: [], ignoreScripts: true };
       }
       if (input.group === 'trpc') {
         return { filters: trpcInstallFilters(kind, input), ignoreScripts: true };
@@ -262,12 +274,9 @@ function installStepFor(kind, input, options = {}) {
     '--offline',
     '--prefer-offline',
   ];
-  const onlineArgs = [
-    ...args.slice(0, -1),
-    `--config.store-dir=${seed.storeDir}`,
-    '--prefer-offline',
-  ];
-  return step('pnpm', offlineArgs, { fallback: { command: 'pnpm', args: onlineArgs } });
+  return step('pnpm', offlineArgs, {
+    fallback: { command: 'pnpm', args: [...args] },
+  });
 }
 
 function fail(message) {
@@ -1649,6 +1658,7 @@ export async function executeTask(
     if (
       current.fallback &&
       externalTerminationSignal === null &&
+      outcome.signal === null &&
       !outcome.timedOut &&
       !outcome.error &&
       outcome.code !== 0

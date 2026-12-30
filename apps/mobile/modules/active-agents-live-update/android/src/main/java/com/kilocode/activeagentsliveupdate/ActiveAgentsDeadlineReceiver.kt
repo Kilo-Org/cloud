@@ -55,8 +55,22 @@ class ActiveAgentsDeadlineReceiver : BroadcastReceiver() {
     }
 
     private fun replace(context: Context, action: String, deadline: Long, snapshot: String? = null) {
-      val generation = UUID.randomUUID().toString()
       val preferences = context.getSharedPreferences(STORE, Context.MODE_PRIVATE)
+      // Snapshot-only updates that keep the same live deadline reuse the armed alarm and
+      // its generation, avoiding UUID minting and alarm system-service IPC. Snapshot-less
+      // callers must take the full path so boot restore still re-arms a lost alarm.
+      val storedGeneration = preferences.getString("$action-$GENERATION", null)
+      val storedDeadline = preferences.getLong(action, 0)
+      if (snapshot != null && storedGeneration != null && storedDeadline == deadline &&
+        (deadline == 0L || deadline > System.currentTimeMillis())
+      ) {
+        if (!preferences.edit().putString(SNAPSHOT, snapshot).commit()) {
+          Log.e(ACTIVE_AGENTS_TAG, "Cannot persist the active agents deadline")
+        }
+        return
+      }
+
+      val generation = UUID.randomUUID().toString()
       val editor = preferences.edit()
         .putLong(action, deadline)
         .putString("$action-$GENERATION", generation)

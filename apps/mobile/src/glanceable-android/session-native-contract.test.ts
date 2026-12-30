@@ -690,4 +690,33 @@ describe('ActiveAgentsDeadlineReceiver', () => {
     expect(replace.indexOf('if (!editor.commit())')).toBeLessThan(replace.indexOf('AlarmManager'));
     expect(replace).toContain('if (deadline <= System.currentTimeMillis())');
   });
+
+  it('reuses the alarm and generation for snapshot-only updates with the same deadline', () => {
+    const replace = body(DEADLINE, 'private fun replace(');
+    const guard = replace.indexOf('if (snapshot != null && storedGeneration != null');
+    expect(guard).toBeGreaterThan(-1);
+    expect(replace.slice(guard, replace.indexOf('val generation = UUID.randomUUID()'))).toMatch(
+      /snapshot != null && storedGeneration != null && storedDeadline == deadline &&\s+\(deadline == 0L \|\| deadline > System\.currentTimeMillis\(\)\)/
+    );
+    expect(replace.slice(guard)).toMatch(
+      /if \(!preferences\.edit\(\)\.putString\(SNAPSHOT, snapshot\)\.commit\(\)\) \{\s+Log\.e\([\s\S]*?\n\s+\}\s+return/
+    );
+
+    const reuse = replace.indexOf('if (snapshot != null && storedGeneration != null');
+    expect(reuse).toBeLessThan(replace.indexOf('val generation = UUID.randomUUID()'));
+    expect(reuse).toBeLessThan(replace.indexOf('PendingIntent.getBroadcast'));
+    expect(reuse).toBeLessThan(replace.indexOf('AlarmManager'));
+    expect(replace.match(/UUID\.randomUUID\(\)/g)).toHaveLength(1);
+    expect(replace.match(/PendingIntent\.getBroadcast/g)).toHaveLength(1);
+    expect(replace.match(/alarms\.cancel/g)).toHaveLength(1);
+  });
+
+  it('bypasses the reuse guard for snapshot-less callers so boot restore re-arms', () => {
+    const replace = body(DEADLINE, 'private fun replace(');
+    expect(replace).toContain('snapshot: String? = null');
+    expect(replace).toContain('snapshot != null && storedGeneration != null');
+    const restore = body(DEADLINE, 'private fun restoreWidgetDeadline(');
+    expect(restore).toContain('replace(context, WIDGET, deadline)');
+    expect(DEADLINE).toContain('replace(context, NOTIFICATION, deadline)');
+  });
 });

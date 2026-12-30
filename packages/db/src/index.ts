@@ -122,4 +122,15 @@ export {
   activeOrganizationOwnerSql,
   unblockedOrganizationOwnerRecipientSql,
 } from './organization-owner-recipient';
+export {
+  buildOrganizationServiceAccountUserValues,
+  computeOpenRouterDownstreamSafetyIdentifier,
+  computeOpenRouterUpstreamSafetyIdentifier,
+  computeProviderSpecificHash,
+  computeVercelDownstreamSafetyIdentifier,
+  OPENROUTER_PROVIDER_HASH_PEPPER,
+  organizationServiceAccountsLockKey,
+  VERCEL_PROVIDER_HASH_PEPPER,
+  type OrganizationServiceAccountUserValues,
+} from './organization-service-account';
 export { and, eq, inArray, like, lt, ne, or, sql } from 'drizzle-orm';

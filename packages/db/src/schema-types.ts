@@ -3476,7 +3476,7 @@ export function toCatalogProviderDataPolicy({
 const RegionalPricingSchema = z.object({
   prompt: z.string(),
   completion: z.string(),
-  /** How much more the region costs than Vercel's global price for the same endpoint, in percent. */
+  /** How much more the region costs than the provider's highest global price on Vercel, in percent. */
   surcharge_percent: z.number(),
 });
 export type RegionalPricing = z.infer<typeof RegionalPricingSchema>;

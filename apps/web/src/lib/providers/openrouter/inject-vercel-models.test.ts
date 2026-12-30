@@ -1377,7 +1377,7 @@ describe('injectVercelModels inference regions', () => {
     ]);
   });
 
-  test('records the highest regional price and its surcharge over Vercel’s global price', async () => {
+  test('records the highest regional price and its surcharge over the provider’s highest global price', async () => {
     const standard = nvidiaModel();
     const free = nvidiaModel();
     if (!standard.endpoint || !free.endpoint) throw new Error('Expected endpoints');
@@ -1412,9 +1412,13 @@ describe('injectVercelModels inference regions', () => {
             },
             {
               provider_name: 'vertexAnthropic',
-              pricing,
+              pricing: surcharged,
               inference_regions: [
-                { scope: 'zone', geo_region: 'us', pricing: surcharged },
+                {
+                  scope: 'zone',
+                  geo_region: 'us',
+                  pricing: { prompt: '0.00000495', completion: '0.00002475' },
+                },
                 { scope: 'zone', geo_region: 'eu', pricing },
               ],
             },
@@ -1431,8 +1435,8 @@ describe('injectVercelModels inference regions', () => {
 
     expect(standard.endpoint.vercel_inference_regions).toEqual(['us', 'eu', 'jp']);
     expect(standard.endpoint.vercel_regional_pricing).toEqual({
-      us: { ...surcharged, surcharge_percent: 10 },
-      eu: { ...surcharged, surcharge_percent: 10 },
+      us: { prompt: '0.00000495', completion: '0.00002475', surcharge_percent: 50 },
+      eu: { ...surcharged, surcharge_percent: 0 },
     });
     expect(free.endpoint.vercel_inference_regions).toEqual(['us']);
     expect(free.endpoint.vercel_regional_pricing).toBeUndefined();

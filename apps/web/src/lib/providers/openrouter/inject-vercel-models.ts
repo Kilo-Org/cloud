@@ -185,24 +185,32 @@ function addVercelEndpointModel(
   addToProviderSlugIndex(modelIndex, model);
 }
 
-function regionalSurchargePercent(
-  regional: { prompt: string; completion: string },
-  global: Endpoint['pricing']
-): number {
-  const percents = (['prompt', 'completion'] as const).map(key => {
-    const base = Number(global?.[key]);
-    return base > 0 ? Math.round((Number(regional[key]) / base - 1) * 100) : 0;
-  });
-  return Math.max(...percents);
+function maxPrice(prices: readonly (string | undefined)[]): string {
+  return prices.reduce<string>(
+    (max, price) => (price !== undefined && Number(price) > Number(max) ? price : max),
+    '0'
+  );
 }
 
-/** The highest price of each kind, so the listing never shows less than Vercel can charge. */
-function maxRegionalPricing(a: RegionalPricing | undefined, b: RegionalPricing): RegionalPricing {
-  if (!a) return b;
+/**
+ * The highest price for the region, so the listing never shows less than Vercel can charge. The
+ * surcharge compares it with the provider's highest global price, which the listing shows.
+ */
+function mergeRegionalPricing(
+  prices: readonly { prompt: string; completion?: string }[],
+  providerEndpoints: readonly Endpoint[]
+): RegionalPricing {
+  const prompt = maxPrice(prices.map(price => price.prompt));
+  const completion = maxPrice(prices.map(price => price.completion));
+  const surcharge = (regional: string, global: string) =>
+    Number(global) > 0 ? Math.round((Number(regional) / Number(global) - 1) * 100) : 0;
   return {
-    prompt: Number(b.prompt) > Number(a.prompt) ? b.prompt : a.prompt,
-    completion: Number(b.completion) > Number(a.completion) ? b.completion : a.completion,
-    surcharge_percent: Math.max(a.surcharge_percent, b.surcharge_percent),
+    prompt,
+    completion,
+    surcharge_percent: Math.max(
+      surcharge(prompt, maxPrice(providerEndpoints.map(({ pricing }) => pricing?.prompt))),
+      surcharge(completion, maxPrice(providerEndpoints.map(({ pricing }) => pricing?.completion)))
+    ),
   };
 }
 
@@ -213,7 +221,7 @@ function maxRegionalPricing(a: RegionalPricing | undefined, b: RegionalPricing):
  */
 function addVercelInferenceRegions(
   modelIndex: ProviderSlugIndex,
-  slug: string,
+  { model: { slug }, endpoints }: VercelOffering,
   endpoint: Endpoint
 ) {
   const pinnable = getPinnableInferenceRegions(endpoint);
@@ -226,16 +234,17 @@ function addVercelInferenceRegions(
 
   if (listed.is_free || (listed.variant && listed.variant !== 'standard')) return;
   const prices = { ...listed.vercel_regional_pricing };
+  const providerId = getVercelEndpointProviderId(endpoint);
+  const providerEndpoints = endpoints.filter(
+    other => getVercelEndpointProviderId(other) === providerId
+  );
   for (const [region, entries] of pinnable) {
-    for (const { pricing } of entries) {
-      if (!pricing) continue;
-      const { prompt, completion = '0' } = pricing;
-      prices[region] = maxRegionalPricing(prices[region], {
-        prompt,
-        completion,
-        surcharge_percent: regionalSurchargePercent({ prompt, completion }, endpoint.pricing),
-      });
-    }
+    const reported = entries.flatMap(({ pricing }) => pricing ?? []);
+    if (reported.length === 0) continue;
+    prices[region] = mergeRegionalPricing(
+      [...reported, ...(prices[region] ? [prices[region]] : [])],
+      providerEndpoints
+    );
   }
   if (Object.keys(prices).length > 0) listed.vercel_regional_pricing = prices;
 }
@@ -475,7 +484,7 @@ export async function injectVercelModels({
       if (openRouterProviders) {
         for (const { providerData, modelIndex } of openRouterProviders) {
           addToOpenRouterProvider(providerData, modelIndex, offering, endpoint);
-          addVercelInferenceRegions(modelIndex, offering.model.slug, endpoint);
+          addVercelInferenceRegions(modelIndex, offering, endpoint);
         }
         continue;
       }
@@ -505,7 +514,7 @@ export async function injectVercelModels({
         offering,
         endpoint
       );
-      addVercelInferenceRegions(indexedProvider.modelIndex, offering.model.slug, endpoint);
+      addVercelInferenceRegions(indexedProvider.modelIndex, offering, endpoint);
     }
   }
 

@@ -29,7 +29,7 @@ jobs:
   # the installed trees to the migrate job, which installs nothing.
   build:
     if: github.repository == 'Kilo-Org/cloud' && github.ref == 'refs/heads/main'
-    runs-on: ${{ vars.RUNNER_LARGE_LABEL || 'blacksmith-8vcpu-ubuntu-2404' }}
+    runs-on: ${{ vars.RUNNER_LARGE_LABEL || 'ubuntu-latest' }}
     timeout-minutes: 15
     permissions:
       contents: read
@@ -91,7 +91,7 @@ jobs:
   migrate:
     needs: [build]
     if: github.repository == 'Kilo-Org/cloud' && github.ref == 'refs/heads/main'
-    runs-on: ${{ vars.RUNNER_MEDIUM_LABEL || 'blacksmith-4vcpu-ubuntu-2404' }}
+    runs-on: ${{ vars.RUNNER_MEDIUM_LABEL || 'ubuntu-latest' }}
     timeout-minutes: 15
     environment:
       name: uts-production-migrations

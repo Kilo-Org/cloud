@@ -754,6 +754,91 @@ test('dependency cache keeps only the content store on the mounted filesystem', 
   const configureIndex = action.runs.steps.findIndex(step => step.name === 'Configure pnpm store');
   assert.ok(mountIndex < cleanupIndex && cleanupIndex < configureIndex);
 
+  const restore = action.runs.steps.find(step =>
+    step.name?.startsWith('Cache pnpm store (non-Blacksmith, read-only restore')
+  );
+  const coldSteps = {
+    warm_store: { outputs: { path: '', populated: 'false' } },
+    pnpm_seed: { outputs: { source: 'legacy', reason: 'absent', path: '' } },
+  };
+  const hosted = ciJobContext({
+    runner: 'GitHub Actions 42',
+    event: 'pull_request',
+    steps: coldSteps,
+  });
+  assert.equal(
+    evaluateStepCondition(mount.if, hosted),
+    false,
+    'GitHub-hosted runners never call the Blacksmith sticky disk'
+  );
+  assert.equal(
+    evaluateStepCondition(restore.if, hosted),
+    true,
+    'GitHub-hosted runners restore the pnpm archive cache'
+  );
+  const blacksmithVm = ciJobContext({
+    runner: 'blacksmith-4vcpu-ubuntu-2404',
+    event: 'pull_request',
+    steps: coldSteps,
+  });
+  assert.equal(
+    evaluateStepCondition(mount.if, blacksmithVm),
+    true,
+    'real Blacksmith VMs keep the sticky disk'
+  );
+  assert.equal(
+    evaluateStepCondition(restore.if, blacksmithVm),
+    false,
+    'real Blacksmith VMs skip the GitHub archive restore'
+  );
+  const warmSpot = ciJobContext({
+    runner: 'kwf-spot-abc',
+    event: 'pull_request',
+    steps: coldSteps,
+  });
+  assert.equal(
+    evaluateStepCondition(mount.if, warmSpot),
+    false,
+    'KWF Spot runners never call the Blacksmith sticky disk'
+  );
+  assert.equal(
+    evaluateStepCondition(restore.if, warmSpot),
+    true,
+    'KWF Spot runners keep the archive restore on a warm-store miss'
+  );
+  const hostedMainBuild = ciJobContext({
+    runner: 'GitHub Actions 42',
+    event: 'push',
+    github: {
+      event_name: 'push',
+      repository: 'Kilo-Org/cloud',
+      ref: 'refs/heads/main',
+      job: 'build',
+    },
+    steps: coldSteps,
+  });
+  assert.equal(
+    evaluateStepCondition(restore.if, hostedMainBuild),
+    true,
+    'GitHub-hosted main build restores the archive cache because only kwf-spot refreshes it'
+  );
+  const warmMainBuild = ciJobContext({
+    runner: 'kwf-spot-abc',
+    event: 'push',
+    github: {
+      event_name: 'push',
+      repository: 'Kilo-Org/cloud',
+      ref: 'refs/heads/main',
+      job: 'build',
+    },
+    steps: coldSteps,
+  });
+  assert.equal(
+    evaluateStepCondition(restore.if, warmMainBuild),
+    false,
+    'the kwf-spot main build never restores the archive cache'
+  );
+
   const workspace = mkdtempSync(join(tmpdir(), 'pnpm-cache-cleanup-'));
   t.after(() => rmSync(workspace, { recursive: true, force: true }));
   const modules = join(workspace, 'node_modules');
@@ -1164,9 +1249,9 @@ test('lightweight sidecar-free jobs prefer the fast-lane runners', () => {
   const lane = fallback =>
     `\${{ (github.event_name == 'merge_group' || (github.event_name == 'push' && github.ref == 'refs/heads/main')) && github.repository == 'Kilo-Org/cloud' && ((startsWith(vars.KWF_FAST_RUNNER_LABEL, 'kwf-') && vars.KWF_FAST_RUNNER_LABEL) || (startsWith(vars.KWF_WARM_RUNNER_LABEL, 'kwf-') && vars.KWF_WARM_RUNNER_LABEL)) || (github.event_name == 'pull_request' && github.repository == 'Kilo-Org/cloud' && github.event.pull_request.head.repo.full_name == 'Kilo-Org/cloud' && ((startsWith(vars.KWF_PR_FAST_RUNNER_LABEL, 'kwf-') && vars.KWF_PR_FAST_RUNNER_LABEL) || (startsWith(vars.KWF_PR_WARM_RUNNER_LABEL, 'kwf-') && vars.KWF_PR_WARM_RUNNER_LABEL))) || (${fallback}) }}`;
   for (const [id, fallback] of [
-    ['dependency-cycle-check', "vars.RUNNER_MEDIUM_LABEL || 'blacksmith-4vcpu-ubuntu-2404'"],
-    ['drizzle-check', "vars.RUNNER_DEFAULT_LABEL || 'blacksmith-2vcpu-ubuntu-2404'"],
-    ['webhook-execution-callbacks', "vars.RUNNER_MEDIUM_LABEL || 'blacksmith-4vcpu-ubuntu-2404'"],
+    ['dependency-cycle-check', "vars.RUNNER_MEDIUM_LABEL || 'ubuntu-latest'"],
+    ['drizzle-check', "vars.RUNNER_DEFAULT_LABEL || 'ubuntu-latest'"],
+    ['webhook-execution-callbacks', "vars.RUNNER_MEDIUM_LABEL || 'ubuntu-latest'"],
   ]) {
     assert.equal(ciJobs[id].services, undefined, `${id}: no service containers on the fast lane`);
     assert.equal(ciJobs[id]['runs-on'], lane(fallback), `${id} prefers the fast lane`);
@@ -1198,7 +1283,7 @@ test('cloudflare-latency-ingest is a fast workspace-tests row with no service co
   assert.match(runsOn, /startsWith\(vars\.KWF_PR_WARM_RUNNER_LABEL/);
   assert.match(
     runsOn,
-    /matrix\.workspace\.runner \|\| vars\.RUNNER_DEFAULT_LABEL \|\| 'blacksmith-2vcpu-ubuntu-2404'/
+    /matrix\.workspace\.runner \|\| vars\.RUNNER_DEFAULT_LABEL \|\| 'ubuntu-latest'/
   );
 });
 
@@ -2521,7 +2606,7 @@ test('one trpc-checks job builds the declarations once and runs typecheck and li
   );
   assert.equal(
     job['runs-on'],
-    "${{ (github.event_name == 'merge_group' || (github.event_name == 'push' && github.ref == 'refs/heads/main')) && github.repository == 'Kilo-Org/cloud' && startsWith(vars.KWF_WARM_RUNNER_LABEL, 'kwf-') && vars.KWF_WARM_RUNNER_LABEL || (github.event_name == 'pull_request' && github.repository == 'Kilo-Org/cloud' && github.event.pull_request.head.repo.full_name == 'Kilo-Org/cloud' && startsWith(vars.KWF_PR_WARM_RUNNER_LABEL, 'kwf-') && vars.KWF_PR_WARM_RUNNER_LABEL) || (vars.RUNNER_LARGE_LABEL || 'blacksmith-8vcpu-ubuntu-2404') }}"
+    "${{ (github.event_name == 'merge_group' || (github.event_name == 'push' && github.ref == 'refs/heads/main')) && github.repository == 'Kilo-Org/cloud' && startsWith(vars.KWF_WARM_RUNNER_LABEL, 'kwf-') && vars.KWF_WARM_RUNNER_LABEL || (github.event_name == 'pull_request' && github.repository == 'Kilo-Org/cloud' && github.event.pull_request.head.repo.full_name == 'Kilo-Org/cloud' && startsWith(vars.KWF_PR_WARM_RUNNER_LABEL, 'kwf-') && vars.KWF_PR_WARM_RUNNER_LABEL) || (vars.RUNNER_LARGE_LABEL || 'ubuntu-latest') }}"
   );
   assert.equal(
     job.steps.filter(step => String(step.uses).startsWith('useblacksmith/checkout@')).length,
@@ -3049,7 +3134,7 @@ test('the cloud-agent-next parts install the closures their suites read', () => 
   );
   assert.equal(
     job['runs-on'],
-    "${{ (github.event_name == 'merge_group' || (github.event_name == 'push' && github.ref == 'refs/heads/main')) && github.repository == 'Kilo-Org/cloud' && startsWith(vars.KWF_WARM_RUNNER_LABEL, 'kwf-') && vars.KWF_WARM_RUNNER_LABEL || (github.event_name == 'pull_request' && github.repository == 'Kilo-Org/cloud' && github.event.pull_request.head.repo.full_name == 'Kilo-Org/cloud' && startsWith(vars.KWF_PR_WARM_RUNNER_LABEL, 'kwf-') && vars.KWF_PR_WARM_RUNNER_LABEL) || (vars.RUNNER_LARGE_LABEL || 'blacksmith-8vcpu-ubuntu-2404') }}"
+    "${{ (github.event_name == 'merge_group' || (github.event_name == 'push' && github.ref == 'refs/heads/main')) && github.repository == 'Kilo-Org/cloud' && startsWith(vars.KWF_WARM_RUNNER_LABEL, 'kwf-') && vars.KWF_WARM_RUNNER_LABEL || (github.event_name == 'pull_request' && github.repository == 'Kilo-Org/cloud' && github.event.pull_request.head.repo.full_name == 'Kilo-Org/cloud' && startsWith(vars.KWF_PR_WARM_RUNNER_LABEL, 'kwf-') && vars.KWF_PR_WARM_RUNNER_LABEL) || (vars.RUNNER_LARGE_LABEL || 'ubuntu-latest') }}"
   );
 });
 
@@ -3100,7 +3185,7 @@ test('test installs skip lifecycle scripts while kilo-extension keeps its postin
       name: 'kilo-extension',
       dir: 'apps/extension',
       suite: 'shard-1',
-      runner: 'blacksmith-4vcpu-ubuntu-2404',
+      runner: 'ubuntu-latest',
     }),
     false,
     'kilo-extension is never packed, so packed installs never need its postinstall'
@@ -3737,14 +3822,8 @@ test('packed cloud-agent-next rows keep wrapper files unique and singleton PG se
 
 test('workspace-tests sizes heavy rows on medium and the rest on default', () => {
   const step = ciJobs.changes.steps.find(candidate => candidate.id === 'workspaces');
-  assert.equal(
-    step.env.RUNNER_DEFAULT,
-    "${{ vars.RUNNER_DEFAULT_LABEL || 'blacksmith-2vcpu-ubuntu-2404' }}"
-  );
-  assert.equal(
-    step.env.RUNNER_MEDIUM,
-    "${{ vars.RUNNER_MEDIUM_LABEL || 'blacksmith-4vcpu-ubuntu-2404' }}"
-  );
+  assert.equal(step.env.RUNNER_DEFAULT, "${{ vars.RUNNER_DEFAULT_LABEL || 'ubuntu-latest' }}");
+  assert.equal(step.env.RUNNER_MEDIUM, "${{ vars.RUNNER_MEDIUM_LABEL || 'ubuntu-latest' }}");
   assert.match(
     step.run,
     /elif \(\$heavy \| index\(\$n\)\) != null then\s+\(\. \+ \{runner:\$med\}\)/,
@@ -3757,7 +3836,7 @@ test('workspace-tests sizes heavy rows on medium and the rest on default', () =>
   );
   assert.equal(
     ciJobs['workspace-tests']['runs-on'],
-    "${{ (github.event_name == 'merge_group' || (github.event_name == 'push' && github.ref == 'refs/heads/main')) && github.repository == 'Kilo-Org/cloud' && matrix.workspace.suite != 'python' && ((matrix.workspace.fast == true && startsWith(vars.KWF_FAST_RUNNER_LABEL, 'kwf-') && vars.KWF_FAST_RUNNER_LABEL) || (startsWith(vars.KWF_WARM_RUNNER_LABEL, 'kwf-') && vars.KWF_WARM_RUNNER_LABEL)) || (github.event_name == 'pull_request' && github.repository == 'Kilo-Org/cloud' && github.event.pull_request.head.repo.full_name == 'Kilo-Org/cloud' && matrix.workspace.suite != 'python' && ((matrix.workspace.fast == true && startsWith(vars.KWF_PR_FAST_RUNNER_LABEL, 'kwf-') && vars.KWF_PR_FAST_RUNNER_LABEL) || (startsWith(vars.KWF_PR_WARM_RUNNER_LABEL, 'kwf-') && vars.KWF_PR_WARM_RUNNER_LABEL))) || (matrix.workspace.runner || vars.RUNNER_DEFAULT_LABEL || 'blacksmith-2vcpu-ubuntu-2404') }}"
+    "${{ (github.event_name == 'merge_group' || (github.event_name == 'push' && github.ref == 'refs/heads/main')) && github.repository == 'Kilo-Org/cloud' && matrix.workspace.suite != 'python' && ((matrix.workspace.fast == true && startsWith(vars.KWF_FAST_RUNNER_LABEL, 'kwf-') && vars.KWF_FAST_RUNNER_LABEL) || (startsWith(vars.KWF_WARM_RUNNER_LABEL, 'kwf-') && vars.KWF_WARM_RUNNER_LABEL)) || (github.event_name == 'pull_request' && github.repository == 'Kilo-Org/cloud' && github.event.pull_request.head.repo.full_name == 'Kilo-Org/cloud' && matrix.workspace.suite != 'python' && ((matrix.workspace.fast == true && startsWith(vars.KWF_PR_FAST_RUNNER_LABEL, 'kwf-') && vars.KWF_PR_FAST_RUNNER_LABEL) || (startsWith(vars.KWF_PR_WARM_RUNNER_LABEL, 'kwf-') && vars.KWF_PR_WARM_RUNNER_LABEL))) || (matrix.workspace.runner || vars.RUNNER_DEFAULT_LABEL || 'ubuntu-latest') }}"
   );
 });
 
@@ -3972,7 +4051,7 @@ test('test-scripts and test-scripts-db start only for the inputs their suites re
   assert.equal(scriptJob.name, 'test-scripts (${{ matrix.shard }}/4)');
   assert.equal(
     scriptJob['runs-on'],
-    "${{ (github.event_name == 'merge_group' || (github.event_name == 'push' && github.ref == 'refs/heads/main')) && github.repository == 'Kilo-Org/cloud' && startsWith(vars.KWF_WARM_RUNNER_LABEL, 'kwf-') && vars.KWF_WARM_RUNNER_LABEL || (github.event_name == 'pull_request' && github.repository == 'Kilo-Org/cloud' && github.event.pull_request.head.repo.full_name == 'Kilo-Org/cloud' && startsWith(vars.KWF_PR_WARM_RUNNER_LABEL, 'kwf-') && vars.KWF_PR_WARM_RUNNER_LABEL) || (vars.RUNNER_LARGE_LABEL || 'blacksmith-8vcpu-ubuntu-2404') }}"
+    "${{ (github.event_name == 'merge_group' || (github.event_name == 'push' && github.ref == 'refs/heads/main')) && github.repository == 'Kilo-Org/cloud' && startsWith(vars.KWF_WARM_RUNNER_LABEL, 'kwf-') && vars.KWF_WARM_RUNNER_LABEL || (github.event_name == 'pull_request' && github.repository == 'Kilo-Org/cloud' && github.event.pull_request.head.repo.full_name == 'Kilo-Org/cloud' && startsWith(vars.KWF_PR_WARM_RUNNER_LABEL, 'kwf-') && vars.KWF_PR_WARM_RUNNER_LABEL) || (vars.RUNNER_LARGE_LABEL || 'ubuntu-latest') }}"
   );
   assert.equal(dbJob.if, "needs.changes.outputs.test_scripts_db_suites != '[]'");
   assert.equal(dbJob.strategy['fail-fast'], false);
@@ -4044,7 +4123,7 @@ test('test-scripts and test-scripts-db start only for the inputs their suites re
   );
   assert.equal(
     dbJob['runs-on'],
-    "${{ (github.event_name == 'merge_group' || (github.event_name == 'push' && github.ref == 'refs/heads/main')) && github.repository == 'Kilo-Org/cloud' && startsWith(vars.KWF_WARM_RUNNER_LABEL, 'kwf-') && vars.KWF_WARM_RUNNER_LABEL || (github.event_name == 'pull_request' && github.repository == 'Kilo-Org/cloud' && github.event.pull_request.head.repo.full_name == 'Kilo-Org/cloud' && startsWith(vars.KWF_PR_WARM_RUNNER_LABEL, 'kwf-') && vars.KWF_PR_WARM_RUNNER_LABEL) || (vars.RUNNER_LARGE_LABEL || 'blacksmith-8vcpu-ubuntu-2404') }}"
+    "${{ (github.event_name == 'merge_group' || (github.event_name == 'push' && github.ref == 'refs/heads/main')) && github.repository == 'Kilo-Org/cloud' && startsWith(vars.KWF_WARM_RUNNER_LABEL, 'kwf-') && vars.KWF_WARM_RUNNER_LABEL || (github.event_name == 'pull_request' && github.repository == 'Kilo-Org/cloud' && github.event.pull_request.head.repo.full_name == 'Kilo-Org/cloud' && startsWith(vars.KWF_PR_WARM_RUNNER_LABEL, 'kwf-') && vars.KWF_PR_WARM_RUNNER_LABEL) || (vars.RUNNER_LARGE_LABEL || 'ubuntu-latest') }}"
   );
   for (const service of ['postgres', 'redis', 'redis-http']) {
     assert.match(
@@ -4724,7 +4803,7 @@ test('the Chrome e2e shards install the extension closure and run four shards', 
   );
   assert.deepEqual(job.strategy.matrix.shard, [1, 2, 3, 4], 'four shards run');
   assert.equal(job.name, 'e2e-chrome (${{ matrix.shard }}/4)');
-  assert.equal(job['runs-on'], "${{ vars.RUNNER_MEDIUM_LABEL || 'blacksmith-4vcpu-ubuntu-2404' }}");
+  assert.equal(job['runs-on'], "${{ vars.RUNNER_MEDIUM_LABEL || 'ubuntu-latest' }}");
   const run = job.steps.find(step => step.name === 'Run Chrome e2e shard');
   assert.equal(run.env.SHARD, '${{ matrix.shard }}');
   assert.equal(run.env.PWTEST_SHARD_WEIGHTS, '9:12:9:11');
@@ -4789,7 +4868,7 @@ test('the shared Postgres job selects each suite from its own paths and database
   );
   assert.equal(
     job['runs-on'],
-    "${{ (github.event_name == 'merge_group' || (github.event_name == 'push' && github.ref == 'refs/heads/main')) && github.repository == 'Kilo-Org/cloud' && startsWith(vars.KWF_WARM_RUNNER_LABEL, 'kwf-') && vars.KWF_WARM_RUNNER_LABEL || (github.event_name == 'pull_request' && github.repository == 'Kilo-Org/cloud' && github.event.pull_request.head.repo.full_name == 'Kilo-Org/cloud' && startsWith(vars.KWF_PR_WARM_RUNNER_LABEL, 'kwf-') && vars.KWF_PR_WARM_RUNNER_LABEL) || (vars.RUNNER_MEDIUM_LABEL || 'blacksmith-4vcpu-ubuntu-2404') }}",
+    "${{ (github.event_name == 'merge_group' || (github.event_name == 'push' && github.ref == 'refs/heads/main')) && github.repository == 'Kilo-Org/cloud' && startsWith(vars.KWF_WARM_RUNNER_LABEL, 'kwf-') && vars.KWF_WARM_RUNNER_LABEL || (github.event_name == 'pull_request' && github.repository == 'Kilo-Org/cloud' && github.event.pull_request.head.repo.full_name == 'Kilo-Org/cloud' && startsWith(vars.KWF_PR_WARM_RUNNER_LABEL, 'kwf-') && vars.KWF_PR_WARM_RUNNER_LABEL) || (vars.RUNNER_MEDIUM_LABEL || 'ubuntu-latest') }}",
     'both suites share the canonical warm pool with the medium Blacksmith fallback'
   );
   const postgresImage = String(job.services.postgres.image);
@@ -5034,7 +5113,7 @@ test('the shared Postgres job selects each suite from its own paths and database
     postgresScenario({
       sessionSync: 'true',
       autoRouting: 'false',
-      runner: 'blacksmith-4vcpu-ubuntu-2404',
+      runner: 'ubuntu-latest',
       warmLabels: false,
     }),
     {
@@ -5055,7 +5134,7 @@ test('the shared Postgres job selects each suite from its own paths and database
     postgresScenario({
       sessionSync: 'false',
       autoRouting: 'true',
-      runner: 'blacksmith-4vcpu-ubuntu-2404',
+      runner: 'ubuntu-latest',
       warmLabels: false,
     }),
     {
@@ -6815,7 +6894,7 @@ const wiringInstall =
 test('the ci-wiring job installs its closure in one pass', () => {
   assert.equal(
     ciJobs['ci-wiring']['runs-on'],
-    "${{ (github.event_name == 'merge_group' || (github.event_name == 'push' && github.ref == 'refs/heads/main')) && github.repository == 'Kilo-Org/cloud' && startsWith(vars.KWF_WARM_RUNNER_LABEL, 'kwf-') && vars.KWF_WARM_RUNNER_LABEL || (github.event_name == 'pull_request' && github.repository == 'Kilo-Org/cloud' && github.event.pull_request.head.repo.full_name == 'Kilo-Org/cloud' && startsWith(vars.KWF_PR_WARM_RUNNER_LABEL, 'kwf-') && vars.KWF_PR_WARM_RUNNER_LABEL) || (vars.RUNNER_MEDIUM_LABEL || 'blacksmith-4vcpu-ubuntu-2404') }}",
+    "${{ (github.event_name == 'merge_group' || (github.event_name == 'push' && github.ref == 'refs/heads/main')) && github.repository == 'Kilo-Org/cloud' && startsWith(vars.KWF_WARM_RUNNER_LABEL, 'kwf-') && vars.KWF_WARM_RUNNER_LABEL || (github.event_name == 'pull_request' && github.repository == 'Kilo-Org/cloud' && github.event.pull_request.head.repo.full_name == 'Kilo-Org/cloud' && startsWith(vars.KWF_PR_WARM_RUNNER_LABEL, 'kwf-') && vars.KWF_PR_WARM_RUNNER_LABEL) || (vars.RUNNER_MEDIUM_LABEL || 'ubuntu-latest') }}",
     'ci-wiring runs on the 21 GiB warm pool with the medium Blacksmith fallback'
   );
   const steps = ciJobs['ci-wiring'].steps;
@@ -8104,7 +8183,7 @@ test('a run step before checkout does not inherit a working directory inside the
 
 test('mobile-ssh-rust runs on the large runner and caches its cargo target tree', () => {
   const job = ciJobs['mobile-ssh-rust'];
-  assert.equal(job['runs-on'], "${{ vars.RUNNER_LARGE_LABEL || 'blacksmith-8vcpu-ubuntu-2404' }}");
+  assert.equal(job['runs-on'], "${{ vars.RUNNER_LARGE_LABEL || 'ubuntu-latest' }}");
   const targetCache = job.steps.find(
     step =>
       String(step.uses).startsWith('actions/cache@') &&
@@ -8988,7 +9067,7 @@ test('Blacksmith keeps its Node cache before setup', () => {
     [
       'workspace-tests',
       ciJobContext({
-        runner: 'blacksmith-4vcpu-ubuntu-2404',
+        runner: 'ubuntu-latest',
         event: 'pull_request',
         workspace: { name: 'cloudflare-sts', suite: 'mint' },
         steps: {
@@ -9001,7 +9080,7 @@ test('Blacksmith keeps its Node cache before setup', () => {
     [
       'typecheck-groups',
       ciJobContext({
-        runner: 'blacksmith-8vcpu-ubuntu-2404',
+        runner: 'ubuntu-latest',
         event: 'pull_request',
         group: 'packages',
         steps: {
@@ -9014,7 +9093,7 @@ test('Blacksmith keeps its Node cache before setup', () => {
     [
       'lint-groups',
       ciJobContext({
-        runner: 'blacksmith-4vcpu-ubuntu-2404',
+        runner: 'ubuntu-latest',
         event: 'pull_request',
         group: 'packages',
         steps: {
@@ -9027,7 +9106,7 @@ test('Blacksmith keeps its Node cache before setup', () => {
     [
       'trpc-checks',
       ciJobContext({
-        runner: 'blacksmith-8vcpu-ubuntu-2404',
+        runner: 'ubuntu-latest',
         event: 'pull_request',
         needsChanges: { typecheck_groups: '["trpc"]', lint_groups: '["trpc"]' },
         steps: {
@@ -9072,7 +9151,7 @@ test('Blacksmith keeps its Node cache before setup', () => {
 test('Blacksmith keeps the pnpm setup for the delegated extension row', () => {
   const job = ciJobs['workspace-tests'];
   const context = ciJobContext({
-    runner: 'blacksmith-4vcpu-ubuntu-2404',
+    runner: 'ubuntu-latest',
     event: 'pull_request',
     workspace: { name: 'kilo-extension', suite: 'shard-1' },
     steps: { check_cache: { outputs: { 'cache-hit': '' } } },
@@ -9088,7 +9167,7 @@ test('Blacksmith keeps the pnpm setup for the delegated extension row', () => {
 });
 
 test('Blacksmith executes the base step order for every job on hit and miss', () => {
-  const runner = 'blacksmith-8vcpu-ubuntu-2404';
+  const runner = 'ubuntu-latest';
   const trpcNeeds = { typecheck_groups: '["trpc"]', lint_groups: '["trpc"]' };
   const cases = [
     {
@@ -10260,10 +10339,10 @@ test('packed commands and install filters match the legacy workflow steps', () =
     assert.ok(
       SPECIAL_SUITES[name] !== undefined ||
         !isPackable(
-          { name, dir: 'x/x', runner: 'blacksmith-4vcpu-ubuntu-2404' },
+          { name, dir: 'x/x', runner: 'ubuntu-latest' },
           {
-            runnerMedium: 'blacksmith-4vcpu-ubuntu-2404',
-            runnerDefault: 'blacksmith-2vcpu-ubuntu-2404',
+            runnerMedium: 'ubuntu-latest',
+            runnerDefault: 'ubuntu-latest',
             // The heartbeat step belongs to this job in this mode, and its
             // owner is unpackable then (it packs only when the step is
             // delegated to the script DB job).

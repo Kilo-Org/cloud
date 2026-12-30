@@ -24,9 +24,9 @@ jobs:
     if: >-
       (github.event_name == 'workflow_run' && github.event.workflow_run.conclusion == 'success') ||
       github.event_name == 'workflow_dispatch'
-    # Match publish-sts's x86_64 architecture so both jobs share the same Blacksmith cache partition
-    # for cloud-agent-runtime-published-v1-* markers (ARM64 and x86_64 caches are isolated).
-    runs-on: blacksmith-2vcpu-ubuntu-2404
+    # Both jobs run on GitHub-hosted x86_64 ubuntu-latest so they share the same GitHub Actions
+    # cache partition for cloud-agent-runtime-published-v1-* markers (ARM64 and x86_64 caches are isolated).
+    runs-on: ubuntu-latest
     timeout-minutes: 10
     outputs:
       source_sha: ${{ steps.admit.outputs.source_sha || steps.manual.outputs.source_sha }}
@@ -118,9 +118,8 @@ jobs:
       cancel-in-progress: false
     environment: cloud-agent-runtime-publication
     # publish-runtime.ts builds and verifies linux/amd64 containers (`docker run --platform
-    # linux/amd64`) without QEMU emulation, so this job must run on an x86_64 runner even when
-    # org-level RUNNER_LARGE_LABEL points to an ARM64 Blacksmith pool.
-    runs-on: blacksmith-8vcpu-ubuntu-2404
+    # linux/amd64`) without QEMU emulation; GitHub-hosted ubuntu-latest is x86_64.
+    runs-on: ubuntu-latest
     timeout-minutes: 45
     permissions:
       actions: read

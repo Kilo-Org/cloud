@@ -35,7 +35,7 @@ jobs:
   bundle:
     # Only main of the canonical repository: both AWS roles also require refs/heads/main.
     if: github.repository == 'Kilo-Org/cloud' && github.ref == 'refs/heads/main'
-    runs-on: ${{ vars.RUNNER_DEFAULT_LABEL || 'blacksmith-2vcpu-ubuntu-2404' }}
+    runs-on: ${{ vars.RUNNER_DEFAULT_LABEL || 'ubuntu-latest' }}
     timeout-minutes: 20
     permissions:
       contents: read
@@ -90,7 +90,7 @@ jobs:
   bake:
     needs: bundle
     if: github.repository == 'Kilo-Org/cloud' && github.ref == 'refs/heads/main'
-    runs-on: ${{ vars.RUNNER_DEFAULT_LABEL || 'blacksmith-2vcpu-ubuntu-2404' }}
+    runs-on: ${{ vars.RUNNER_DEFAULT_LABEL || 'ubuntu-latest' }}
     # Two builders of at most 30 minutes each, and two images of at most 20 minutes each.
     timeout-minutes: 110
     environment: byoc-image-bake
@@ -280,7 +280,7 @@ jobs:
       github.ref == 'refs/heads/main' &&
       inputs.publish &&
       needs.bake.result == 'success'
-    runs-on: ${{ vars.RUNNER_DEFAULT_LABEL || 'blacksmith-2vcpu-ubuntu-2404' }}
+    runs-on: ${{ vars.RUNNER_DEFAULT_LABEL || 'ubuntu-latest' }}
     timeout-minutes: 20
     # Requires a reviewer: approval makes the image public to every AWS account.
     environment: byoc-image-publication

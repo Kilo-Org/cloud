@@ -46,7 +46,7 @@ jobs:
   # Gate, install, bundle and SBOM. No id-token and no release key: the job that
   # runs the deployed candidate's build never holds the App key.
   prepare:
-    runs-on: blacksmith-2vcpu-ubuntu-2404
+    runs-on: ubuntu-latest
     timeout-minutes: 15
     permissions:
       contents: read
@@ -189,7 +189,7 @@ jobs:
   tag:
     needs: prepare
     if: ${{ needs.prepare.outputs.release == 'true' }}
-    runs-on: blacksmith-2vcpu-ubuntu-2404
+    runs-on: ubuntu-latest
     timeout-minutes: 15
     environment: release-kilo-mcp
     permissions:
@@ -315,7 +315,7 @@ jobs:
   publish:
     needs: [prepare, tag]
     if: ${{ needs.prepare.outputs.release == 'true' }}
-    runs-on: blacksmith-2vcpu-ubuntu-2404
+    runs-on: ubuntu-latest
     timeout-minutes: 15
     permissions:
       actions: read
@@ -476,7 +476,7 @@ jobs:
     needs: [prepare, tag, publish]
     if: ${{ needs.prepare.outputs.release == 'true' }}
     environment: release-kilo-mcp
-    runs-on: blacksmith-2vcpu-ubuntu-2404
+    runs-on: ubuntu-latest
     timeout-minutes: 5
     permissions:
       contents: read # check out the workflow commit for the local action and gh

@@ -66,7 +66,7 @@ jobs:
     needs: check-changes
     # Guard: privileged workflow — only the canonical repo may run it.
     if: github.repository == 'Kilo-Org/cloud' && needs.check-changes.outputs.should_deploy == 'true'
-    runs-on: ${{ vars.RUNNER_MEDIUM_LABEL || 'blacksmith-4vcpu-ubuntu-2404' }}
+    runs-on: ${{ vars.RUNNER_MEDIUM_LABEL || 'ubuntu-latest' }}
     timeout-minutes: 45
     environment: production
     permissions:
@@ -460,7 +460,7 @@ jobs:
       github.ref == 'refs/heads/main' &&
       needs.check-changes.outputs.should_deploy == 'true' &&
       needs.check-changes.outputs.github_app_relay_changed == 'true'
-    runs-on: ${{ vars.RUNNER_DEFAULT_LABEL || 'blacksmith-2vcpu-ubuntu-2404' }}
+    runs-on: ${{ vars.RUNNER_DEFAULT_LABEL || 'ubuntu-latest' }}
     timeout-minutes: 15
     environment: production-github-app-relay
     permissions:
@@ -682,7 +682,7 @@ jobs:
         (needs.deploy-github-egress.result == 'success' || needs.deploy-github-egress.result == 'skipped') &&
         needs.deploy-workers.result == 'success'
       }}
-    runs-on: ${{ vars.RUNNER_DEFAULT_LABEL || 'blacksmith-2vcpu-ubuntu-2404' }}
+    runs-on: ${{ vars.RUNNER_DEFAULT_LABEL || 'ubuntu-latest' }}
     timeout-minutes: 5
     permissions:
       contents: read
@@ -762,7 +762,7 @@ jobs:
         needs.check-changes.outputs.should_deploy == 'true' &&
         needs.check-changes.outputs.target_sha != ''
       }}
-    runs-on: ${{ vars.RUNNER_DEFAULT_LABEL || 'blacksmith-2vcpu-ubuntu-2404' }}
+    runs-on: ${{ vars.RUNNER_DEFAULT_LABEL || 'ubuntu-latest' }}
     timeout-minutes: 5
     permissions: {}
     steps:

@@ -1127,10 +1127,10 @@ Cloud Agent Next uses binding identity for its scoped Session Ingest proxy and h
 | `REAPER_INTERVAL_MS` | `worker:cloud-agent-next`, `worker:cloud-agent-next-dev` | — | `300000` | Cloudflare Worker Wrangler non-secret variable `REAPER_INTERVAL_MS`. |
 | `RELEASE_SMOKE_PAYER_ORGANIZATION_ID` | `vercel:kilocode-app` | — | `94947e28-8963-4217-9d15-da7c0531023a` | Production non-secret Vercel configuration variable `RELEASE_SMOKE_PAYER_ORGANIZATION_ID` for kilocode-app. |
 | `REQUIRE_PROXY_TOKEN` | `worker:kiloclaw` | — | `true` | Boolean flag enabling proxy token enforcement on the Worker (not a secret token value). |
-| `RUNNER_DEFAULT_LABEL` | `github:repo` | — | `blacksmith-2vcpu-ubuntu-2404-arm` | Default GitHub Actions runner label. |
-| `RUNNER_LARGE_LABEL` | `github:repo` | — | `blacksmith-8vcpu-ubuntu-2404-arm` | Large GitHub Actions runner label. |
-| `RUNNER_MEDIUM_LABEL` | `github:repo` | — | `blacksmith-4vcpu-ubuntu-2404-arm` | Medium GitHub Actions runner label. |
-| `RUNNER_X64_LABEL` | `github:repo` | — | `blacksmith-4vcpu-ubuntu-2404` | Linux x64 runner label for jobs that must build x86_64 artifacts such as pnpm seed preparation; production must stay an x64 Blacksmith label. Run the variable sync after merge. |
+| `RUNNER_DEFAULT_LABEL` | `github:repo` | — | `ubuntu-latest` | Default GitHub Actions runner label. |
+| `RUNNER_LARGE_LABEL` | `github:repo` | — | `ubuntu-latest` | Large GitHub Actions runner label. |
+| `RUNNER_MEDIUM_LABEL` | `github:repo` | — | `ubuntu-latest` | Medium GitHub Actions runner label. |
+| `RUNNER_X64_LABEL` | `github:repo` | — | `ubuntu-latest` | Linux x86_64 runner label for jobs that must build x86_64 artifacts such as pnpm seed preparation; ubuntu-latest is GitHub-hosted Linux x86_64 (4 vCPU, 16 GiB RAM, $0/min on the public Kilo-Org/cloud repository). Run the variable sync after merge. |
 | `RUNTIME_HANDLE_ISSUER` | `worker:cloud-agent-next` | — | `legacy` | Cloudflare Worker Wrangler non-secret variable `RUNTIME_HANDLE_ISSUER`. |
 | `SANDBOX_GRANT_ISSUER` | `worker:cloud-agent-next` | — | `legacy` | Cloudflare Worker Wrangler non-secret variable `SANDBOX_GRANT_ISSUER`. |
 | `SANDBOX_SELECTION_IDS` | `worker:cloud-agent-next-dev` | — | `*` | Cloudflare Worker Wrangler non-secret variable `SANDBOX_SELECTION_IDS`. |

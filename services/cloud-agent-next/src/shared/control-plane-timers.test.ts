@@ -31,6 +31,15 @@ describe('control-plane idle timers', () => {
     expect(timers.sandbox.reconnectMs).toBe(9_000);
   });
 
+  it('keeps the status proxy deadline and reopen delay at production defaults and scales them', () => {
+    expect(CONTROL_PLANE_TIMERS.session.sandboxStatusOpenDeadlineMs).toBe(5_000);
+    expect(CONTROL_PLANE_TIMERS.session.sandboxStatusReopenDelayMs).toBe(2_000);
+    const scaled = resolveControlPlaneTimers({ CONTROL_PLANE_TIMER_DIVISOR: '10' }).session;
+    expect(scaled.sandboxStatusOpenDeadlineMs).toBe(500);
+    expect(scaled.sandboxStatusReopenDelayMs).toBe(200);
+    expect(scaled.sandboxStatusReopenDelayMs).toBeLessThan(scaled.sandboxStatusOpenDeadlineMs);
+  });
+
   it.each(['0', '1', '-1', 'invalid'])('preserves production timers for divisor %s', divisor => {
     expect(resolveControlPlaneTimers({ CONTROL_PLANE_TIMER_DIVISOR: divisor })).toEqual(
       CONTROL_PLANE_TIMERS

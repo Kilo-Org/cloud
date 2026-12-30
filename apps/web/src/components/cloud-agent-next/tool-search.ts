@@ -1,7 +1,8 @@
-import LinkifyIt from 'linkify-it';
+import { LinkifyIt } from 'linkify-it';
 import { toSafeHttpUrl } from '@/lib/safe-http-url';
 
-const httpValidator = new LinkifyIt();
+const MAX_LINK_LENGTH = Number.MAX_SAFE_INTEGER;
+const httpValidator = new LinkifyIt({ urlAuth: true, maxLength: MAX_LINK_LENGTH });
 const WHITESPACE_CHAR = /\s/;
 const UNICODE_PUNCTUATION = /\p{P}/u;
 
@@ -160,11 +161,40 @@ function findPathStart(text: string, pos: number): { pathStart: number; end: num
 
   const scanHost = (hostStart: number, startDepth: number) => {
     const state = { depth: startDepth };
+    let startIndex = hostStart;
     let hostCharacters = 0;
     let labelStarted = false;
     let labelEnded = false;
 
-    for (let index = hostStart; index < text.length; index++) {
+    if (text[hostStart] === '[') {
+      let close = hostStart + 1;
+      while (close < text.length && text[close] !== ']') {
+        const char = text[close];
+        if (
+          isWhitespaceOrControlCharacter(char) ||
+          char === '/' ||
+          char === '?' ||
+          char === '#' ||
+          char === '['
+        ) {
+          return { pathStart: -1, end: close, validHost: false };
+        }
+        close += 1;
+      }
+      if (close === hostStart + 1 || close >= text.length) {
+        return { pathStart: -1, end: close, validHost: false };
+      }
+      const host = text.slice(hostStart, close + 1);
+      if (httpValidator.testSchemaAt(`//${host}/`, 'http:', 0) !== host.length + 3) {
+        return { pathStart: -1, end: close + 1, validHost: false };
+      }
+      startIndex = close + 1;
+      hostCharacters = 1;
+      labelStarted = true;
+      labelEnded = true;
+    }
+
+    for (let index = startIndex; index < text.length; index++) {
       const raw = text[index];
       if (isWhitespaceOrControlCharacter(raw)) {
         return { pathStart: -1, end: index, validHost: hostCharacters > 0 && labelEnded };
@@ -477,9 +507,10 @@ function walkPath(text: string, pos: number, context: SearchContext): string {
         index += 1;
         break;
       }
-      for (let runIndex = index + 1; runIndex < runEnd; runIndex++) {
-        appendCharacter(char, runIndex, null);
-      }
+      // Linkify-it 6 bounds punctuation runs in its path regex; walkPath has
+      // already validated this run, so mask it for the length validator.
+      const runLength = runEnd - index;
+      normalized = `${normalized}${'x'.repeat(runLength - 1)}`;
       index = runEnd;
       continue;
     }
@@ -506,25 +537,34 @@ function trimTrailingPunctuation(url: string): string {
   return end === url.length ? url : url.slice(0, end);
 }
 
-const linkify = new LinkifyIt({ fuzzyLink: false, fuzzyEmail: false, fuzzyIP: false })
+const httpSchema = {
+  validate(text: string, pos: number) {
+    const context = activeContext ?? createSearchContext(text);
+    const urlStart = text[pos - 2]?.toLowerCase() === 's' ? pos - 6 : pos - 5;
+    if (urlStart < context.coveredUntil) return 0;
+
+    const normalized = walkPath(text, pos, context);
+    const length = httpValidator.testSchemaAt(normalized, 'http:', 0);
+    const matchEnd = pos + length;
+    if (length > 0 && matchEnd > context.coveredUntil) {
+      context.coveredUntil = matchEnd;
+    }
+    return length;
+  },
+};
+
+const linkify = new LinkifyIt({
+  fuzzyLink: false,
+  fuzzyEmail: false,
+  fuzzyIP: false,
+  urlAuth: true,
+  maxLength: MAX_LINK_LENGTH,
+})
   .add('ftp:', null)
   .add('mailto:', null)
   .add('//', null)
-  .add('http:', {
-    validate(text, pos) {
-      const context = activeContext ?? createSearchContext(text);
-      const urlStart = text[pos - 2]?.toLowerCase() === 's' ? pos - 6 : pos - 5;
-      if (urlStart < context.coveredUntil) return 0;
-
-      const normalized = walkPath(text, pos, context);
-      const length = httpValidator.testSchemaAt(normalized, 'http:', 0);
-      const matchEnd = pos + length;
-      if (length > 0 && matchEnd > context.coveredUntil) {
-        context.coveredUntil = matchEnd;
-      }
-      return length;
-    },
-  });
+  .add('http:', httpSchema)
+  .add('https:', httpSchema);
 
 export function extractSearchUrls(output?: string): string[] {
   if (!output) return [];

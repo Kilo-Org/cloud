@@ -17018,39 +17018,6 @@
           "concurrently": true,
           "method": "btree",
           "with": {}
-        },
-        "IDX_credit_transactions_category_stats_cover": {
-          "name": "IDX_credit_transactions_category_stats_cover",
-          "columns": [
-            {
-              "expression": "credit_category",
-              "isExpression": false,
-              "asc": true,
-              "nulls": "last"
-            },
-            {
-              "expression": "kilo_user_id",
-              "isExpression": false,
-              "asc": true,
-              "nulls": "last"
-            },
-            {
-              "expression": "created_at",
-              "isExpression": false,
-              "asc": true,
-              "nulls": "last"
-            },
-            {
-              "expression": "amount_microdollars",
-              "isExpression": false,
-              "asc": true,
-              "nulls": "last"
-            }
-          ],
-          "isUnique": false,
-          "concurrently": true,
-          "method": "btree",
-          "with": {}
         }
       },
       "foreignKeys": {
@@ -18975,6 +18942,22 @@
           "columns": [
             {
               "expression": "created_at",
+              "isExpression": false,
+              "asc": true,
+              "nulls": "last"
+            }
+          ],
+          "isUnique": false,
+          "where": "\"external_side_effect_outbox\".\"status\" = 'failed'",
+          "concurrently": true,
+          "method": "btree",
+          "with": {}
+        },
+        "IDX_external_side_effect_outbox_failed_operation": {
+          "name": "IDX_external_side_effect_outbox_failed_operation",
+          "columns": [
+            {
+              "expression": "operation",
               "isExpression": false,
               "asc": true,
               "nulls": "last"

@@ -600,6 +600,11 @@ describe('saved settings vs the never-configured empty state', () => {
     expect(hasSettingsRow(savedButOff)).toBe(true);
   });
 
+  it('uses the server hasSettings flag when present, even over nullable rule fields', () => {
+    expect(hasSettingsRow({ ...neverConfigured, hasSettings: true })).toBe(true);
+    expect(hasSettingsRow({ ...savedButOff, hasSettings: false })).toBe(false);
+  });
+
   it('marks the ready view with whether the scope has saved settings', () => {
     const empty = derivePanelView(
       { isLoading: false, isError: false, data: neverConfigured },

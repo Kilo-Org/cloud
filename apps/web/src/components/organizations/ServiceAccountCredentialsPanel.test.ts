@@ -176,6 +176,80 @@ describe('ServiceAccountCredentialsPanel', () => {
     });
   });
 
+  it('requests bot keys and OIDC policies filtered by the panel bot user', async () => {
+    mount();
+    act(() => button('API Keys (kilo_bot_)')?.click());
+    await flush();
+    act(() => button('OIDC Trust Policies')?.click());
+    await flush();
+
+    const urls = requests('GET').map(request => request.url);
+    expect(urls).toContain('/api/organizations/org_123/bot-keys?bot_user_id=bot_123');
+    expect(urls).toContain('/api/organizations/org_123/oidc-policies?bot_user_id=bot_123');
+  });
+
+  it('filters unfiltered legacy responses to the panel bot user', async () => {
+    mockFetch.mockImplementation(async _url => ({
+      ok: true,
+      status: 200,
+      json: async () => ({
+        keys: [
+          {
+            id: 'key-own',
+            name: 'own-key',
+            last_four: 'aaaa',
+            expires_at: '2027-01-01T00:00:00Z',
+            last_used_at: null,
+            bot_user_id: 'bot_123',
+          },
+          {
+            id: 'key-other',
+            name: 'other-key',
+            last_four: 'bbbb',
+            expires_at: '2027-01-01T00:00:00Z',
+            last_used_at: null,
+            bot_user_id: 'bot_other',
+          },
+        ],
+        policies: [
+          {
+            id: 'policy-own',
+            name: 'own-policy',
+            bot_user_id: 'bot_123',
+            issuer: 'https://idp.example.test',
+            audience: null,
+            subject_pattern: 'repo:acme/app:*',
+            max_ttl_seconds: UTS_OIDC_DEFAULT_TTL_SECONDS,
+            created_at: '2026-01-01T00:00:00Z',
+            last_used_at: null,
+          },
+          {
+            id: 'policy-other',
+            name: 'other-policy',
+            bot_user_id: 'bot_other',
+            issuer: 'https://idp.example.test',
+            audience: null,
+            subject_pattern: 'repo:acme/app:*',
+            max_ttl_seconds: UTS_OIDC_DEFAULT_TTL_SECONDS,
+            created_at: '2026-01-01T00:00:00Z',
+            last_used_at: null,
+          },
+        ],
+      }),
+    }));
+
+    mount();
+    act(() => button('API Keys (kilo_bot_)')?.click());
+    await flush();
+    expect(mounted!.container.textContent).toContain('own-key');
+    expect(mounted!.container.textContent).not.toContain('other-key');
+
+    act(() => button('OIDC Trust Policies')?.click());
+    await flush();
+    expect(mounted!.container.textContent).toContain('own-policy');
+    expect(mounted!.container.textContent).not.toContain('other-policy');
+  });
+
   it('uses canonical OIDC TTL bounds and accepts policies up to the shared maximum', async () => {
     mount();
     act(() => button('OIDC Trust Policies')?.click());

@@ -349,9 +349,8 @@ const config: ExpoConfig = {
           // (KILO-APP-6H; react/react-native#58299).
           // Compile the registration and mounting guards in patches/react-native@0.88.1.patch.
           buildReactNativeFromSource: true,
-          // Keep modular_headers on GoogleUtilities/RecaptchaInterop (originally added for
-          // Swift static pods pulled alongside AppCheckCore) until a remote iOS pod install
-          // confirms neither pod is still required transitively.
+          // Keep modular_headers on GoogleUtilities/RecaptchaInterop for the local
+          // KiloGoogleSignIn Swift static framework (GoogleSignIn ~> 10.1.0) and AppCheckCore.
           extraPods: [
             { name: 'GoogleUtilities', modular_headers: true },
             { name: 'RecaptchaInterop', modular_headers: true },
@@ -607,6 +606,16 @@ const config: ExpoConfig = {
     ],
     // No-op until slice `and` writes src/glanceable-android/widget-config.json.
     './plugins/withActiveAgentsAndroidWidget',
+    // Registers the reversed GOOGLE_IOS_CLIENT_ID URL scheme in Info.plist so
+    // GoogleSignIn-iOS receives OAuth callbacks via KiloGoogleSignInAppDelegateSubscriber.
+    ...(process.env[OPTIONAL_ENV_KEYS.googleIosClientId]
+      ? [
+          [
+            './plugins/withGoogleIosUrlScheme',
+            { iosClientId: process.env[OPTIONAL_ENV_KEYS.googleIosClientId] },
+          ] as [string, { iosClientId: string }],
+        ]
+      : []),
   ],
   experiments: {
     typedRoutes: true,

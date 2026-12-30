@@ -15256,6 +15256,12 @@ export const external_side_effect_outbox = pgTable(
       .on(table.created_at)
       .where(sql`${table.status} = 'failed'`)
       .concurrently(),
+    // Per-minute erasure re-arm updates target one operation's failed rows;
+    // this partial index avoids scanning failed rows from every operation.
+    index('IDX_external_side_effect_outbox_failed_operation')
+      .on(table.operation)
+      .where(sql`${table.status} = 'failed'`)
+      .concurrently(),
   ]
 );
 

@@ -31,6 +31,7 @@ final class BoundedOutputQueue {
   private var pendingClose: CloseSignal?
   private var generation: UInt64 = 0
   private(set) var droppedBytes: UInt64 = 0
+  private(set) var compactionMovedChunks: UInt64 = 0
 
   init(
     maxPendingBytes: Int = BoundedOutputQueue.defaultMaxPendingBytes,
@@ -219,7 +220,8 @@ final class BoundedOutputQueue {
       chunks.removeAll(keepingCapacity: false)
       headChunkIndex = 0
       headOffset = 0
-    } else if headChunkIndex >= 32 {
+    } else if headChunkIndex >= 32, headChunkIndex >= chunks.count - headChunkIndex {
+      compactionMovedChunks += UInt64(chunks.count - headChunkIndex)
       chunks.removeFirst(headChunkIndex)
       headChunkIndex = 0
     }

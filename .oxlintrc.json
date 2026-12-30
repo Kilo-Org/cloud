@@ -110,6 +110,10 @@
       "specifier": "./tools/oxlint/http-status-408/index.ts"
     },
     {
+      "name": "credential-response-cache-control",
+      "specifier": "./tools/oxlint/credential-response-cache-control/index.ts"
+    },
+    {
       "name": "test-hygiene",
       "specifier": "./tools/oxlint/test-hygiene/index.ts"
     }
@@ -400,6 +404,32 @@
       ],
       "rules": {
         "guarded-request-json/require-guarded-request-json": "error"
+      }
+    },
+    {
+      // Credential-returning JSON API responses must send Cache-Control: no-store
+      // so intermediaries and browsers cannot cache tokens, tickets, or secrets.
+      // Tests and fixtures exercise invalid shapes and stay outside this rule.
+      // The end-of-life kiloclaw access-code route is excluded because repository
+      // tooling may not edit it.
+      "files": ["apps/web/src/app/api/**/route.ts"],
+      "excludeFiles": [
+        "apps/web/src/app/api/kiloclaw/access-code/route.ts",
+        "**/*.test.ts",
+        "**/*.test.tsx",
+        "**/__tests__/**/*.ts",
+        "**/__tests__/**/*.tsx",
+        "**/test/**/*.ts",
+        "**/test/**/*.tsx",
+        "**/tests/**/*.ts",
+        "**/tests/**/*.tsx",
+        "**/fixtures/**/*.ts",
+        "**/fixtures/**/*.tsx",
+        "**/*-fixture.ts",
+        "**/*-fixture.tsx"
+      ],
+      "rules": {
+        "credential-response-cache-control/require-no-store-header": "error"
       }
     },
     {

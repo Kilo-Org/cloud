@@ -1711,6 +1711,23 @@
         "disabled": "Konputazio-hautaketa ez dago gaituta erakunde honetan.",
         "notOffered": "Konputazio-esleipen hau jada ez da eskaintzen."
       }
+    },
+    "computeNotice": {
+      "fallbackTitle": "Hautatutako konputazioa ez dago erabilgarri",
+      "fallbackDefaultReason": "Hautatutako konputazio-esleipena ez dago erabilgarri.",
+      "fallbackRunsOnDefault": "Kode-berrikuspenak Kilo lehenetsiko konputazioan exekutatzen dira.",
+      "byocTitle": "Kode-berrikuspenek zure hodeiko konputazioa erabiltzen dute",
+      "byocDescription": "Kode-berrikuspen bakoitza {{compute}} gainean exekutatzen da. Zure hodei-hornitzaileak zure kontuari fakturatzen dio konputazio hori; Kilo kredituak modeloen erabilerarako soilik dira.",
+      "errorTitle": "Cloud Agent-en prezioak ez daude erabilgarri",
+      "errorDescription": "Kode-berrikuspenek Cloud Agents erabiltzen dituzte. Ezin izan dugu kontu honen konputazio-fakturazioa egiaztatu.",
+      "policyTitle": "Kode-berrikuspenaren konputazioa",
+      "policyIncluded": "Barne",
+      "policyRollout": "Kargurik gabe (hedapena)",
+      "policyUnavailable": "Ez dago erabilgarri kode-berrikuspenetarako",
+      "paidTitle": "Kode-berrikuspenek Cloud Agent ordainduak erabiltzen dituzte",
+      "paidDescription": "Kode-berrikuspen bakoitzak Cloud Agent konputazioa erabiltzen du, ordaindutako baliabidea.",
+      "paidUsage": "Konputazio-erabilera: {{rate}}. Konputazio-kostuak zure Kilo kredituei kargatzen zaizkie, modeloen erabileratik bereizita.",
+      "priceUnavailable": "Prezioa ez dago erabilgarri"
     }
   },
   "securityAgent": {
@@ -5272,6 +5289,7 @@
     "triggers": {
       "title": "Abiarazleak eta webhookak",
       "subtitle": "Automatizatu Cloud Agent exekuzioak webhook dei batetik edo ordutegi baten arabera.",
+      "capped": "Azken abiarazleak erakusten dira.",
       "new": "Abiarazle berria",
       "create": "Sortu abiarazlea",
       "emptyTitle": "Oraindik ez dago abiarazlerik",

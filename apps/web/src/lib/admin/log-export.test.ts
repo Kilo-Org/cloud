@@ -456,6 +456,55 @@ describe('streamBatchedZipExport', () => {
     expect(unhandled).toEqual([]);
   });
 
+  it('re-checks authorization before each batch and aborts without writing on refusal', async () => {
+    const fetchBatch = jest.fn(async (_after: Row | null): Promise<Row[]> => [row('2')]);
+    const writeRows = jest.fn(async () => {});
+    const writeSummary = jest.fn();
+    const assertAuthorized = jest.fn(async () => {
+      throw new Error('export authorization revoked');
+    });
+
+    const stream = streamBatchedZipExport<Row>({
+      startedAt: Date.now(),
+      maxDurationSeconds: 1800,
+      order: 'creation time',
+      firstBatch: [row('1')],
+      fetchBatch,
+      remainingRows: async () => 0,
+      writeRows,
+      writeSummary,
+      assertAuthorized,
+    });
+
+    await expect(drain(stream)).rejects.toThrow('export authorization revoked');
+    expect(assertAuthorized).toHaveBeenCalledTimes(1);
+    expect(fetchBatch).not.toHaveBeenCalled();
+    expect(writeRows).not.toHaveBeenCalled();
+    expect(writeSummary).not.toHaveBeenCalled();
+  });
+
+  it('checks authorization on every batch when access remains valid', async () => {
+    const assertAuthorized = jest.fn(async () => {});
+    const written: string[] = [];
+
+    const stream = streamBatchedZipExport<Row>({
+      startedAt: Date.now(),
+      maxDurationSeconds: 1800,
+      order: 'creation time',
+      firstBatch: [row('1')],
+      fetchBatch: async after => (after?.id === '1' ? [row('2')] : []),
+      remainingRows: async () => 0,
+      writeRows: async rows => {
+        for (const current of rows) written.push(current.id);
+      },
+      assertAuthorized,
+    });
+
+    await drain(stream);
+    expect(assertAuthorized).toHaveBeenCalledTimes(2);
+    expect(written).toEqual(['1', '2']);
+  });
+
   it('propagates fetchBatch failures when the stream is consumed', async () => {
     const failure = new Error('database unavailable');
     const stream = streamBatchedZipExport<Row>({

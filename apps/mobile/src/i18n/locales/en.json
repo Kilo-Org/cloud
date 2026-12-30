@@ -1397,6 +1397,23 @@
     }
   },
   "codeReviewer": {
+    "computeNotice": {
+      "fallbackTitle": "Selected compute is unavailable",
+      "fallbackDefaultReason": "The selected compute allocation is unavailable.",
+      "fallbackRunsOnDefault": "Code reviews run on the Kilo default compute.",
+      "byocTitle": "Code reviews use your cloud compute",
+      "byocDescription": "Each code review runs on {{compute}}. Your cloud provider bills that compute to your account; Kilo credits cover model usage only.",
+      "errorTitle": "Cloud Agent pricing is unavailable",
+      "errorDescription": "Code reviews use Cloud Agents. We could not verify compute billing for this account.",
+      "policyTitle": "Code review compute",
+      "policyIncluded": "Included",
+      "policyRollout": "No charge (rollout)",
+      "policyUnavailable": "Unavailable for code reviews",
+      "paidTitle": "Code reviews use paid Cloud Agents",
+      "paidDescription": "Each code review uses Cloud Agent compute, a paid resource.",
+      "paidUsage": "Compute usage: {{rate}}. Compute costs are charged to your Kilo credits, separately from model usage.",
+      "priceUnavailable": "Price not available"
+    },
     "focusAreas": {
       "title": "Focus areas",
       "hint": "Leave all unselected to review everything."
@@ -5298,6 +5315,7 @@
     "triggers": {
       "title": "Triggers & webhooks",
       "subtitle": "Automate Cloud Agent runs from a webhook call or a schedule.",
+      "capped": "Showing the most recent triggers.",
       "new": "New trigger",
       "create": "Create trigger",
       "emptyTitle": "No triggers yet",

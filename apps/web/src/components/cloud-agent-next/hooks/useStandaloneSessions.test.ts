@@ -893,7 +893,7 @@ describe('useStandaloneSessions PR verification', () => {
     }
   });
 
-  it('keeps processing a long queue while refreshing at most once per bounded window', async () => {
+  it('keeps processing a long queue and refreshes once after the queue drains', async () => {
     jest.useFakeTimers();
     try {
       const sessions = Array.from({ length: 45 }, (_, index) => prSession(`ses_${index}`));
@@ -950,14 +950,16 @@ describe('useStandaloneSessions PR verification', () => {
 
       expect(onPrChanged).not.toHaveBeenCalled();
       await advanceFakeTimers(1);
-      expect(onPrChanged).toHaveBeenCalledTimes(1);
+      expect(onPrChanged).not.toHaveBeenCalled();
 
       await resolveBatch(2);
       await settle();
+      expect(onPrChanged).not.toHaveBeenCalled();
       await advanceFakeTimers(PR_LINK_REFRESH_COALESCE_MS - 1);
-      expect(onPrChanged).toHaveBeenCalledTimes(1);
+      expect(onPrChanged).not.toHaveBeenCalled();
       await advanceFakeTimers(1);
-      expect(onPrChanged).toHaveBeenCalledTimes(2);
+      expect(onPrChanged).toHaveBeenCalledTimes(1);
+      expect(mockRefreshAssociatedPullRequests).toHaveBeenCalledTimes(3);
       expect([0, 1, 2].flatMap(requestedSessionIds)).toHaveLength(45);
     } finally {
       jest.useRealTimers();

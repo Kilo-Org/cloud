@@ -1123,6 +1123,23 @@
         "disabled": "La selezione del calcolo non è abilitata per questa organizzazione.",
         "notOffered": "Questa allocazione di calcolo non è più disponibile."
       }
+    },
+    "computeNotice": {
+      "fallbackTitle": "Il compute selezionato non è disponibile",
+      "fallbackDefaultReason": "L'allocazione di calcolo selezionata non è disponibile.",
+      "fallbackRunsOnDefault": "Le revisioni del codice vengono eseguite sul compute predefinito di Kilo.",
+      "byocTitle": "Le revisioni del codice usano il tuo compute cloud",
+      "byocDescription": "Ogni revisione del codice viene eseguita su {{compute}}. Il tuo provider cloud addebita quel compute al tuo account; i crediti Kilo coprono solo l'utilizzo dei modelli.",
+      "errorTitle": "Il prezzo di Cloud Agents non è disponibile",
+      "errorDescription": "Le revisioni del codice usano Cloud Agents. Non è stato possibile verificare la fatturazione del compute per questo account.",
+      "policyTitle": "Compute per la revisione del codice",
+      "policyIncluded": "Incluso",
+      "policyRollout": "Nessun addebito (rilascio graduale)",
+      "policyUnavailable": "Non disponibile per le revisioni del codice",
+      "paidTitle": "Le revisioni del codice usano Cloud Agents a pagamento",
+      "paidDescription": "Ogni revisione del codice usa il compute di Cloud Agent, una risorsa a pagamento.",
+      "paidUsage": "Utilizzo del compute: {{rate}}. I costi del compute vengono addebitati sui tuoi crediti Kilo, separatamente dall'utilizzo dei modelli.",
+      "priceUnavailable": "Prezzo non disponibile"
     }
   },
   "securityAgent": {
@@ -5371,6 +5388,7 @@
     "triggers": {
       "title": "Attivatori e webhook",
       "subtitle": "Automatizza le esecuzioni di Cloud Agent da una chiamata webhook o da una pianificazione.",
+      "capped": "Vengono mostrati gli attivatori più recenti.",
       "new": "Nuovo attivatore",
       "create": "Crea attivatore",
       "emptyTitle": "Nessun attivatore per ora",

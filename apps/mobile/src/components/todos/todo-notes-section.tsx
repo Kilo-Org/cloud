@@ -6,7 +6,7 @@ import { MarkdownText } from '@/components/agents/markdown-text';
 import { SectionHeader } from '@/components/ui/section-header';
 import { Text } from '@/components/ui/text';
 import { ROW_TARGET_CLASS } from '@/lib/a11y/tap-target';
-import { useTodoItemMutations } from '@/lib/hooks/use-todos';
+import { type TodoItemMutations } from '@/lib/hooks/use-todos';
 import { useThemeColors } from '@/lib/hooks/use-theme-colors';
 import { TODO_NOTES_MAX_LENGTH } from '@/lib/todos/todo-model';
 import { type TodoItemDetail } from '@/lib/todos/todo-types';
@@ -69,9 +69,11 @@ function TodoNotesBody({
 }
 
 /** The Markdown notes under the task title: purpose-focused when empty, Edit when present. */
-export function TodoNotesSection({ todo }: Readonly<{ todo: TodoItemDetail }>) {
+export function TodoNotesSection({
+  todo,
+  update,
+}: Readonly<{ todo: TodoItemDetail; update: TodoItemMutations['update'] }>) {
   const { t } = useTranslation();
-  const { update } = useTodoItemMutations(todo.listId);
   const notesRef = useRef(todo.notes ?? '');
   const [editing, setEditing] = useState(false);
   const savedNotes = (todo.notes ?? '').trim();

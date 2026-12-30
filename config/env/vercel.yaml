@@ -51,6 +51,11 @@ vars:
     targets:
       - vercel:kilocode-ai-gateway
       - vercel:kilocode-app
+  AUTO_ROUTING_TURN_COMPARISON_ENABLED:
+    description: Enable the organization turn comparison tRPC procedure.
+    production: 'false'
+    targets:
+      - vercel:kilocode-app
   AUTO_ROUTING_WORKER_URL:
     description: Production Auto-Routing Cloudflare Worker base URL.
     production: 'https://auto-routing.kiloapps.io'

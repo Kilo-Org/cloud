@@ -322,6 +322,9 @@ vi.mock('@rn-primitives/slot', () => ({}));
 vi.mock('@/components/agents/user-web-connection-provider', () => ({
   UserWebConnectionProvider: 'UserWebConnectionProvider',
 }));
+vi.mock('@/lib/live-session-attention-context', () => ({
+  LiveSessionAttentionProvider: 'LiveSessionAttentionProvider',
+}));
 vi.mock('@/components/event-service-provider', () => ({
   EventServiceProvider: 'EventServiceProvider',
 }));

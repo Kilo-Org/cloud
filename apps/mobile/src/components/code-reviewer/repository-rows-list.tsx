@@ -20,11 +20,16 @@ import { EmptyState } from '@/components/empty-state';
 import { RepoToggleRow } from '@/components/repo-toggle-row';
 import { SearchX } from '@/components/ui/icons';
 import { SEARCHABLE_PICKER_LIST_PROPS } from '@/lib/picker-list';
-import { filterRepoPickerOptions } from '@/lib/repo-picker-filter';
+import { filterRepoPickerOptions, prefoldRepoPickerOptions } from '@/lib/repo-picker-filter';
 import { cn } from '@/lib/utils';
 
 /** A repository as the three providers' cached snapshots describe it. */
-export type RepositoryRow = { id: number | string; fullName: string; private?: boolean };
+export type RepositoryRow = {
+  id: number | string;
+  fullName: string;
+  private?: boolean;
+  foldedFullName?: string;
+};
 
 type RepositoryId = RepositoryRow['id'];
 type SelectionListener = () => void;
@@ -200,9 +205,13 @@ export function RepositoryRowsList({
   // The field stays urgent; the filtered rows trail behind so a typing burst on
   // a several-hundred-row snapshot does not re-filter on every key.
   const deferredSearch = useDeferredValue(search);
+  // Folding a name is Unicode normalization, diacritic stripping and casing; a
+  // snapshot is unchanged while the reader types, so fold each name once and
+  // let search updates fold only the query.
+  const foldedRepositories = useMemo(() => prefoldRepoPickerOptions(repositories), [repositories]);
   const visibleRows = useMemo(
-    () => filterRepoPickerOptions({ repositories, search: deferredSearch }),
-    [repositories, deferredSearch]
+    () => filterRepoPickerOptions({ repositories: foldedRepositories, search: deferredSearch }),
+    [foldedRepositories, deferredSearch]
   );
   const [selectionStore] = useState(() => createRepositorySelectionStore(selectedIds, onToggle));
   const syncedSelectedIdsRef = useRef(selectedIds);

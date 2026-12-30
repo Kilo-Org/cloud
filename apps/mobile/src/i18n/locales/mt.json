@@ -1813,6 +1813,23 @@
         "disabled": "L-għażla tal-compute mhijiex attivata għal din l-organizzazzjoni.",
         "notOffered": "Din l-allokazzjoni tal-compute m'għadhiex offruta."
       }
+    },
+    "computeNotice": {
+      "fallbackTitle": "Il-compute magħżul mhux disponibbli",
+      "fallbackDefaultReason": "L-allokazzjoni magħżula tal-compute mhix disponibbli.",
+      "fallbackRunsOnDefault": "Ir-reviżjonijiet tal-kodiċi jaħdmu fuq il-compute default ta' Kilo.",
+      "byocTitle": "Ir-reviżjonijiet tal-kodiċi jużaw il-compute tal-cloud tiegħek",
+      "byocDescription": "Kull reviżjoni tal-kodiċi taħdem fuq {{compute}}. Il-fornitur tal-cloud tiegħek jiffattura dak il-compute lill-kont tiegħek; il-krediti ta' Kilo ikopru biss l-użu tal-mudell.",
+      "errorTitle": "Il-prezzijiet ta' Cloud Agent mhumiex disponibbli",
+      "errorDescription": "Ir-reviżjonijiet tal-kodiċi jużaw Cloud Agents. Ma stajniex nivverifikaw il-fatturazzjoni tal-compute għal dan il-kont.",
+      "policyTitle": "Compute tar-reviżjoni tal-kodiċi",
+      "policyIncluded": "Inkluż",
+      "policyRollout": "Mingħajr ħlas (rollout)",
+      "policyUnavailable": "Mhux disponibbli għar-reviżjonijiet tal-kodiċi",
+      "paidTitle": "Ir-reviżjonijiet tal-kodiċi jużaw Cloud Agents imħallsa",
+      "paidDescription": "Kull reviżjoni tal-kodiċi tuża compute ta' Cloud Agent, riżorsa mħallsa.",
+      "paidUsage": "Użu tal-compute: {{rate}}. L-ispejjeż tal-compute jiġu ċċarġjati mill-krediti ta' Kilo tiegħek, separatament mill-użu tal-mudell.",
+      "priceUnavailable": "Il-prezz mhux disponibbli"
     }
   },
   "securityAgent": {
@@ -5569,6 +5586,7 @@
     "triggers": {
       "title": "Skattaturi u webhooks",
       "subtitle": "Awtomatizza l-eżekuzzjonijiet tal-Cloud Agent minn sejħa webhook jew skeda.",
+      "capped": "Qed jintwerew l-iskattaturi l-aktar reċenti.",
       "new": "Skattatur ġdid",
       "create": "Oħloq skattatur",
       "emptyTitle": "Għadhom ma hemmx skattaturi",

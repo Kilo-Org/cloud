@@ -115,11 +115,28 @@ describe('timing-sequencer', () => {
     expect(Math.max(...loads) - Math.min(...loads)).toBeLessThanOrEqual(8);
   });
 
-  it('weights kfactory DB suites alongside other heavy DB lib suites', () => {
-    expect(sequencerModule.testWeight('/repo/apps/web/src/lib/kfactory/storage.test.ts')).toBe(8);
-    expect(
-      sequencerModule.testWeight('/repo/apps/web/src/lib/kfactory/m0-smoke/m0-smoke.unit.test.ts')
-    ).toBe(8);
+  it('weights only KFactory suites that touch PostgreSQL and leaves pure KFactory suites light', () => {
+    const fixtureRoot = mkdtempSync(join(tmpdir(), 'timing-sequencer-kfactory-'));
+    try {
+      const kfactoryDir = join(fixtureRoot, 'apps', 'web', 'src', 'lib', 'kfactory');
+      mkdirSync(kfactoryDir, { recursive: true });
+      const workerDbSuite = join(kfactoryDir, 'storage.test.ts');
+      const ownPostgresSuite = join(kfactoryDir, 'configurations.test.ts');
+      const pureSuite = join(kfactoryDir, 'workflows.test.ts');
+      writeFileSync(
+        workerDbSuite,
+        "import { db } from '@kilocode/web-shared/lib/drizzle';\nexport { db };\n"
+      );
+      writeFileSync(ownPostgresSuite, '// @jest-own-postgres\nexport const x = 1;\n');
+      writeFileSync(pureSuite, 'export const x = 1;\n');
+
+      expect(sequencerModule.testWeight(workerDbSuite)).toBe(8);
+      expect(sequencerModule.testWeight(ownPostgresSuite)).toBe(8);
+      expect(sequencerModule.testWeight(pureSuite)).toBe(1);
+      expect(sequencerModule.testWeight('/repo/apps/web/src/lib/kfactory/pure.test.ts')).toBe(1);
+    } finally {
+      rmSync(fixtureRoot, { recursive: true, force: true });
+    }
   });
 
   it('scales weight by real file size while keeping synthetic and small paths at base weight', () => {

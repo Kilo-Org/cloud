@@ -1,5 +1,5 @@
 import { useQueryClient } from '@tanstack/react-query';
-import { useEffect, useRef } from 'react';
+import { useCallback, useEffect, useRef, useState } from 'react';
 import { type AccessibilityActionEvent, Pressable, View, type ViewInstance } from 'react-native';
 import { useTranslation } from 'react-i18next';
 
@@ -9,8 +9,9 @@ import { SessionRow } from '@/components/ui/session-row';
 import { requestA11yFocus } from '@/lib/a11y/announce';
 import { prefetchSessionTranscript } from '@/lib/agent-session-cache';
 import { type AgentSessionSortBy, getAgentSessionTimestamp } from '@/lib/agent-session-sort';
-import { useRelativeTimeNow } from '@/lib/hooks/use-now-ticker';
+import { useRelativeTimeBucketNow } from '@/lib/hooks/use-now-ticker';
 import { useThemeColors } from '@/lib/hooks/use-theme-colors';
+import { deviceTimeZone } from '@/lib/intl-cache';
 import {
   isAttentionAcked,
   reconcileSessionAttention,
@@ -32,6 +33,7 @@ import {
 import { composeSessionProvenanceSubtitle } from './session-provenance-subtitle';
 import { sectionAwareTimeMeta } from './session-row-time-meta';
 import { sessionTranscriptQueryOptions } from './session-transcript-page';
+import { createPreviewPrefetchIntent } from './session-preview-prefetch-intent';
 import { selectRowPlatformPresentation, SessionPlatformIcon } from './session-platform-icon';
 import { openSessionPreviewStore } from './session-preview-state';
 import { formatSpokenCost, sessionRowAccessibilityLabel } from './session-row-accessibility-label';
@@ -124,13 +126,39 @@ export function StoredSessionRow({
   const { t } = useTranslation();
   const queryClient = useQueryClient();
   const rowRef = useRef<ViewInstance>(null);
+  const timestamp = getAgentSessionTimestamp(session, sortBy);
+  // The scheduled branch keys off the status, not the `live` flag: a stored
+  // history row with status `scheduled` reads SCHEDULED (label only) rather
+  // than Idle. A stored row has no wake time today, so `scheduledWake` is null
+  // and the label carries no clock time.
+  const isScheduled = session.status === 'scheduled';
   // The row's time label is derived from the clock this row reads, not from a
   // `Date.now()` hidden behind the render: React Compiler memoizes the label
   // against its traced inputs, so a mounted row kept the instant it first
-  // painted. The shared minute ticker re-derives the relative label as it ages
-  // and the clock time as the device time zone changes, so the list agrees
-  // with the session detail while both stay open.
-  const now = useRelativeTimeNow();
+  // painted. Snap the shared 10-second ticker to this row's active relative-time
+  // unit so an unchanged label does not re-render the row or re-run the `Intl`
+  // and accessibility derivations; a missing timestamp does not subscribe. A
+  // scheduled row also draws a clock time from the device time zone and
+  // 12/24-hour setting, so keep its clock live on every tick to re-derive the
+  // wake label when either device setting changes. A sectioned row counts
+  // calendar days in its section's zone, so quantize against that day's local
+  // midnight, and keep its clock live too while it renders a section-aware
+  // clock time, which follows the device 12/24-hour setting.
+  const refreshScheduledWake = isScheduled && Boolean(session.scheduledAt);
+  const sectionTimeZone = sectionTitle ? (timeZone ?? deviceTimeZone()) : undefined;
+  const rendersSectionClock = useCallback(
+    (quantizedNowMs: number) =>
+      sectionAwareTimeMeta(timestamp, sectionTitle, {
+        nowMs: quantizedNowMs,
+        timeZone: sectionTimeZone,
+      }).clock !== null,
+    [timestamp, sectionTitle, sectionTimeZone]
+  );
+  const now = useRelativeTimeBucketNow(timestamp, {
+    refreshOnTick: refreshScheduledWake,
+    calendarDayTimeZone: sectionTimeZone,
+    needsLiveClock: sectionTitle ? rendersSectionClock : undefined,
+  });
   // The backend names an unnamed session with a raw ISO placeholder
   // ("New session - 2026-09-22T02:05:22.778Z"); it is not a name the user
   // should see. `namedSessionTitle` uses the shared display helper and keeps
@@ -151,13 +179,7 @@ export function StoredSessionRow({
   // origin and the agent type label the row's context, so each takes the muted
   // pair and the session title leads.
   const agentState = storedSessionEyebrowState(session);
-  const timestamp = getAgentSessionTimestamp(session, sortBy);
   const canManage = interactive && Boolean(onDelete) && Boolean(onRename);
-  // The scheduled branch keys off the status, not the `live` flag: a stored
-  // history row with status `scheduled` reads SCHEDULED (label only) rather
-  // than Idle. A stored row has no wake time today, so `scheduledWake` is null
-  // and the label carries no clock time.
-  const isScheduled = session.status === 'scheduled';
   const scheduledWake =
     isScheduled && session.scheduledAt ? formatScheduledWake(session.scheduledAt) : null;
 
@@ -178,8 +200,24 @@ export function StoredSessionRow({
 
   const statusKind = session.status === null ? null : glanceableStatusKind(session.status);
 
-  const handleLongPress = () => {
+  const [prefetchIntent] = useState(createPreviewPrefetchIntent);
+  const prefetchTranscript = () => {
+    if (!canManage) {
+      return;
+    }
     void prefetchSessionTranscript(queryClient, sessionTranscriptQueryOptions(session.session_id));
+  };
+  // Cancel pending hold intent whenever the row loses its interactive actions,
+  // switches session, or unmounts, so an abandoned gesture cannot fetch later.
+  useEffect(() => {
+    function resetPreviewPrefetchIntent() {
+      prefetchIntent.reset();
+    }
+    return resetPreviewPrefetchIntent;
+  }, [canManage, prefetchIntent, session.session_id]);
+
+  const handleLongPress = () => {
+    prefetchIntent.fireNow(prefetchTranscript);
     openSessionPreviewStore({
       sessionId: session.session_id,
       title,
@@ -212,8 +250,14 @@ export function StoredSessionRow({
 
   const handleAccessibilityAction = (event: AccessibilityActionEvent) => {
     if (event.nativeEvent.actionName === 'manage') {
+      prefetchIntent.reset();
       handleLongPress();
     }
+  };
+
+  const handlePress = () => {
+    prefetchIntent.reset();
+    onPress();
   };
 
   // Visible and spoken meta mirror `formatMeta(timestamp)`. When `needsInput`
@@ -228,7 +272,7 @@ export function StoredSessionRow({
   // calendar-day label it draws, so the two can never name different days.
   const timeMeta = sectionAwareTimeMeta(timestamp, sectionTitle, {
     nowMs: now,
-    timeZone,
+    timeZone: sectionTimeZone ?? timeZone,
     todayIndex,
   });
   const visibleMeta = composeStoredSessionVisibleMeta(
@@ -281,10 +325,28 @@ export function StoredSessionRow({
       </View>
     ) : undefined;
 
+  const handlePressIn = canManage
+    ? () => {
+        // A fresh press starts a new gesture even if the previous one ended
+        // through the rotor manage action without an onPressOut.
+        prefetchIntent.reset();
+        prefetchIntent.start(prefetchTranscript);
+      }
+    : undefined;
+  const handlePressOut = canManage
+    ? () => {
+        // Ending the press completes this gesture, so the next press starts
+        // with a fresh one-shot prefetch budget.
+        prefetchIntent.reset();
+      }
+    : undefined;
+
   return (
     <Pressable
       ref={rowRef}
-      onPress={onPress}
+      onPress={handlePress}
+      onPressIn={handlePressIn}
+      onPressOut={handlePressOut}
       onLongPress={canManage ? handleLongPress : undefined}
       accessibilityRole="button"
       accessibilityLabel={sessionRowAccessibilityLabel({

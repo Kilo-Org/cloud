@@ -1,0 +1,157 @@
+import { DAY_MS, timeZoneOffsetMs, zonedDateTimeParts } from './device-calendar-day-parts';
+
+type DayStartBounds = {
+  dayStartMs: number;
+  nextDayStartMs: number;
+};
+
+type DayStartCacheEntry = DayStartBounds & {
+  timeZone: string;
+  expiresAtMs: number;
+};
+
+/** Enough local days for every device and test locale without growing unbounded. */
+const DAY_START_CACHE_MAX_ENTRIES = 64;
+/** Safety net for zone-rule changes; a local day still invalidates on its own. */
+const DAY_START_CACHE_TTL_MS = 24 * 60 * 60 * 1000;
+const dayStartCache = new Map<string, DayStartCacheEntry>();
+
+function dayStartCacheKey(timeZone: string, dayStartMs: number): string {
+  return `${timeZone}\u0000${dayStartMs}`;
+}
+
+/**
+ * Resolve `midnightAsUtc` (a local calendar date at 00:00 expressed as if it
+ * were UTC) to the first instant of that local day in `timeZone`.
+ *
+ * The offset can change at or near midnight itself, so both sides of any
+ * transition around the date are sampled instead of iterating one guess to a
+ * fixpoint, which can oscillate when local midnight does not exist (for
+ * example a zone that springs forward from 00:00 to 01:00). If midnight exists
+ * (including twice during a fall-back), the earliest matching instant wins;
+ * if it is skipped, the earliest instant that has crossed into the new local
+ * day wins.
+ */
+function localMidnightMs(midnightAsUtc: number, offsetMs: number, timeZone: string): number {
+  const offsets = new Set<number>();
+  if (Number.isFinite(offsetMs)) {
+    offsets.add(offsetMs);
+  }
+  for (const delta of [-DAY_MS, DAY_MS]) {
+    const sampleOffset = timeZoneOffsetMs(midnightAsUtc + delta, timeZone);
+    if (Number.isFinite(sampleOffset)) {
+      offsets.add(sampleOffset);
+    }
+  }
+  if (offsets.size === 0) {
+    return Number.NaN;
+  }
+  let earliestExactMs: number | undefined = undefined;
+  let earliestAfterMs: number | undefined = undefined;
+  for (const candidateOffset of offsets) {
+    const candidateMs = midnightAsUtc - candidateOffset;
+    const parts = zonedDateTimeParts(new Date(candidateMs), timeZone);
+    if (parts !== null) {
+      const localAsUtcMs = Date.UTC(
+        parts.year,
+        parts.month - 1,
+        parts.day,
+        parts.hour,
+        parts.minute,
+        parts.second
+      );
+      if (localAsUtcMs === midnightAsUtc) {
+        if (earliestExactMs === undefined || candidateMs < earliestExactMs) {
+          earliestExactMs = candidateMs;
+        }
+      } else if (
+        localAsUtcMs > midnightAsUtc &&
+        (earliestAfterMs === undefined || candidateMs < earliestAfterMs)
+      ) {
+        earliestAfterMs = candidateMs;
+      }
+    }
+  }
+  if (earliestExactMs !== undefined) {
+    return earliestExactMs;
+  }
+  if (earliestAfterMs !== undefined) {
+    return earliestAfterMs;
+  }
+  return Number.isFinite(offsetMs) ? midnightAsUtc - offsetMs : Number.NaN;
+}
+
+function computeDayStartBounds(instantMs: number, timeZone: string): DayStartBounds | null {
+  const parts = zonedDateTimeParts(new Date(instantMs), timeZone);
+  if (parts === null) {
+    return null;
+  }
+  const offsetAtInstant =
+    Date.UTC(parts.year, parts.month - 1, parts.day, parts.hour, parts.minute, parts.second) -
+    Math.floor(instantMs / 1000) * 1000;
+  const dayStartMs = localMidnightMs(
+    Date.UTC(parts.year, parts.month - 1, parts.day),
+    offsetAtInstant,
+    timeZone
+  );
+  const nextDay = new Date(Date.UTC(parts.year, parts.month - 1, parts.day + 1));
+  const nextDayStartMs = localMidnightMs(
+    Date.UTC(nextDay.getUTCFullYear(), nextDay.getUTCMonth(), nextDay.getUTCDate()),
+    offsetAtInstant,
+    timeZone
+  );
+  return { dayStartMs, nextDayStartMs };
+}
+
+/**
+ * The instant `date`'s local calendar day starts in `timeZone`, or `NaN` when
+ * the date or the formatter cannot answer.
+ *
+ * The zone's offsets on both sides of the date are sampled, so a day on which
+ * the zone changed its offset still starts at its own local midnight rather
+ * than an hour into or before the date; a skipped local midnight resolves to
+ * the first instant of the new day.
+ *
+ * The day bounds are cached per zone and local day so repeated calls inside
+ * the same local day (one per ticker tick per row, including rows showing
+ * different dates in the same zone) compare timestamps instead of formatting
+ * with `Intl` again. Entries are evicted on TTL expiry or when the bounded
+ * cache is full.
+ */
+export function calendarDayStartMs(date: Date, timeZone: string): number {
+  const instantMs = date.getTime();
+  if (Number.isNaN(instantMs)) {
+    return Number.NaN;
+  }
+  const nowMs = Date.now();
+  for (const [key, cached] of dayStartCache) {
+    if (nowMs >= cached.expiresAtMs) {
+      dayStartCache.delete(key);
+    } else if (
+      cached.timeZone === timeZone &&
+      instantMs >= cached.dayStartMs &&
+      instantMs < cached.nextDayStartMs
+    ) {
+      // Touch for LRU eviction order.
+      dayStartCache.delete(key);
+      dayStartCache.set(key, cached);
+      return cached.dayStartMs;
+    }
+  }
+  const bounds = computeDayStartBounds(instantMs, timeZone);
+  if (bounds === null) {
+    return Number.NaN;
+  }
+  if (dayStartCache.size >= DAY_START_CACHE_MAX_ENTRIES) {
+    const oldest = dayStartCache.keys().next().value;
+    if (oldest !== undefined) {
+      dayStartCache.delete(oldest);
+    }
+  }
+  dayStartCache.set(dayStartCacheKey(timeZone, bounds.dayStartMs), {
+    ...bounds,
+    timeZone,
+    expiresAtMs: nowMs + DAY_START_CACHE_TTL_MS,
+  });
+  return bounds.dayStartMs;
+}

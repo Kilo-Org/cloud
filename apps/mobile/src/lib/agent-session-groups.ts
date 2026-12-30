@@ -1,5 +1,9 @@
 import { i18n } from '@/i18n';
-import { calendarDayIndex } from '@/lib/device-calendar-day';
+import {
+  calendarDayCandidate,
+  calendarDayIndex,
+  isCalendarDayStartInDay,
+} from '@/lib/device-calendar-day';
 import { dateTimeFormat, deviceTimeZone } from '@/lib/intl-cache';
 import {
   type AgentSessionSortBy,
@@ -115,11 +119,60 @@ export function computeInWindowDayIndices<T extends SessionTimestamps>(
 ): number[] {
   const count = Math.max(0, Math.min(inWindowCount, prepared.length));
   const indices: number[] = [];
-  for (const entry of prepared) {
-    if (indices.length >= count) {
+  // Newest-first rows usually share a local day, so keep one call-scoped
+  // candidate for the current day and only verify it once a following row
+  // actually claims to be inside it. A single-row day never pays for the
+  // verification, and no state survives this call.
+  let active: { index: number; startMs: number; sampleMs: number; verified: boolean } | undefined =
+    undefined;
+  let fallbackToPerRow = false;
+  for (let position = 0; position < count; position += 1) {
+    const entry = prepared[position];
+    if (entry === undefined) {
       break;
     }
-    indices.push(calendarDayIndex(new Date(entry.ms), timeZone));
+    const { ms } = entry;
+    let dayIndex: number | undefined = undefined;
+    if (
+      !fallbackToPerRow &&
+      active !== undefined &&
+      Number.isFinite(ms) &&
+      ms >= active.startMs &&
+      ms <= active.sampleMs
+    ) {
+      if (active.verified) {
+        dayIndex = active.index;
+      } else if (isCalendarDayStartInDay(active, timeZone)) {
+        active.verified = true;
+        dayIndex = active.index;
+      } else {
+        // The local day's start moved across the sampled row's offset: stop
+        // trusting guards for the rest of this call and format each row.
+        fallbackToPerRow = true;
+        active = undefined;
+      }
+    }
+
+    if (dayIndex === undefined) {
+      if (!fallbackToPerRow && Number.isFinite(ms)) {
+        const candidate = calendarDayCandidate(new Date(ms), timeZone);
+        if (candidate !== undefined) {
+          active = {
+            index: candidate.index,
+            startMs: candidate.startMs,
+            sampleMs: ms,
+            verified: false,
+          };
+          dayIndex = candidate.index;
+        }
+      }
+      if (dayIndex === undefined) {
+        active = undefined;
+        dayIndex = calendarDayIndex(new Date(ms), timeZone);
+      }
+    }
+
+    indices.push(dayIndex);
   }
   return indices;
 }

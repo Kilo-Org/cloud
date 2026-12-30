@@ -1,5 +1,5 @@
 import { beforeEach, describe, expect, it, jest } from '@jest/globals';
-import { cleanupDbForTest, db } from '@kilocode/web-shared/lib/drizzle';
+import { cleanupDbForTest, db, pool } from '@kilocode/web-shared/lib/drizzle';
 import type {
   ContainerUsageAnalyticsInput,
   ContainerUsageAnalyticsResult,
@@ -215,6 +215,91 @@ describe('admin.cloudBillingSkus usage records', () => {
       limit: 10,
     });
     expect(bounded.items).toEqual([]);
+  });
+
+  it('keeps the filtered recent interval path single-status without a union', async () => {
+    const caller = await createSessionCallerForRouter(testRouter, admin.id);
+    const originalQuery = pool.query.bind(pool);
+    const captured: string[] = [];
+    const querySpy = jest.spyOn(pool, 'query').mockImplementation(((...args: unknown[]) => {
+      const [config] = args;
+      const text =
+        typeof config === 'string'
+          ? config
+          : ((config as { text?: string } | undefined)?.text ?? '');
+      if (text.includes('container_usage_interval')) captured.push(text);
+      return (originalQuery as unknown as (...a: unknown[]) => unknown)(...args);
+    }) as unknown as typeof pool.query);
+
+    try {
+      await caller.admin.cloudBillingSkus.searchUsageIntervals({
+        search: { kind: 'recent' },
+        status: 'closed',
+        limit: 10,
+      });
+    } finally {
+      querySpy.mockRestore();
+    }
+
+    const query = captured.find(text => text.includes('"container_usage_interval"'));
+    if (!query) throw new Error('filtered recent usage interval query was not captured');
+    const normalized = query.replace(/\s+/g, ' ').trim();
+    expect(normalized.toLowerCase()).not.toContain('union all');
+    expect(normalized).toMatch(/"container_usage_interval"\."status" = \$\d+/i);
+  });
+
+  it('breaks recent interval ties by id across both statuses before applying the limit', async () => {
+    const lastSeenAt = '2026-07-22T10:00:00.000Z';
+    await insertUsageInterval({ id: 'tie-zz-open', startedAt: lastSeenAt, lastSeenAt });
+    await insertUsageInterval({ id: 'tie-aa-closed', startedAt: lastSeenAt, lastSeenAt });
+    await db
+      .update(container_usage_interval)
+      .set({ status: 'closed', close_reason: 'exit', stopped_at: lastSeenAt })
+      .where(eq(container_usage_interval.id, 'tie-aa-closed'));
+    const caller = await createSessionCallerForRouter(testRouter, admin.id);
+
+    const merged = await caller.admin.cloudBillingSkus.searchUsageIntervals({
+      search: { kind: 'recent' },
+      limit: 10,
+    });
+    expect(merged.items.map(item => item.id)).toEqual(['tie-zz-open', 'tie-aa-closed']);
+
+    const topOne = await caller.admin.cloudBillingSkus.searchUsageIntervals({
+      search: { kind: 'recent' },
+      limit: 1,
+    });
+    expect(topOne.items.map(item => item.id)).toEqual(['tie-zz-open']);
+  });
+
+  it('streams unfiltered recent intervals as an ordered union of per-status top-N queries', async () => {
+    const caller = await createSessionCallerForRouter(testRouter, admin.id);
+    const originalQuery = pool.query.bind(pool);
+    const captured: string[] = [];
+    const querySpy = jest.spyOn(pool, 'query').mockImplementation(((...args: unknown[]) => {
+      const [config] = args;
+      const text =
+        typeof config === 'string'
+          ? config
+          : ((config as { text?: string } | undefined)?.text ?? '');
+      if (text.includes('container_usage_interval')) captured.push(text);
+      return (originalQuery as unknown as (...a: unknown[]) => unknown)(...args);
+    }) as unknown as typeof pool.query);
+
+    try {
+      await caller.admin.cloudBillingSkus.searchUsageIntervals({
+        search: { kind: 'recent' },
+        limit: 10,
+      });
+    } finally {
+      querySpy.mockRestore();
+    }
+
+    const query = captured.find(text => text.includes('union all'));
+    if (!query) throw new Error('recent usage interval union query was not captured');
+    const normalized = query.replace(/\s+/g, ' ').trim();
+    expect(normalized.match(/"container_usage_interval"\."status" = \$\d+/g)).toHaveLength(2);
+    expect(normalized).not.toMatch(/"container_usage_interval"\."status" in \(/i);
+    expect(normalized).toMatch(/order by "last_seen_at" desc, "id" desc limit \$\d+$/i);
   });
 
   it('normalizes production-shaped interval and segment timestamps', () => {

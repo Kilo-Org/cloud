@@ -214,8 +214,10 @@ Do not clear the block until credits are restored. After top-up, clear the block
 ### Rollback and kill-switch
 
 **Runtime secrets:** Production reads its runtime secrets from the STS bundle over the `STS`
-binding (caller `security-auto-analysis`); `CALLBACK_TOKEN_SECRET` and `NEXTAUTH_SECRET` resolve
-from production `/shared`. `ENVIRONMENT` fixes the source: `production` reads the bundle only and
+binding (caller `security-auto-analysis`); `NEXTAUTH_SECRET` resolves from production `/shared`.
+Production authenticates callbacks over the service binding, so `CALLBACK_TOKEN_SECRET` is not
+granted to the bundle and only the development `_DEV` binding serves the legacy callback HMAC.
+`ENVIRONMENT` fixes the source: `production` reads the bundle only and
 never falls back to the Secrets Store, `development` reads its own `_DEV` bindings, and any other
 value refuses every read. `INTERNAL_API_SECRET` is not in the bundle: production pins the
 lifecycle push to STS, and only the development binding serves the legacy push.

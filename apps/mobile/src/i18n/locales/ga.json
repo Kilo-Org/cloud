@@ -1813,6 +1813,23 @@
         "disabled": "Níl roghnú ríomhaireachta cumasaithe don eagraíocht seo.",
         "notOffered": "Ní thairgtear an leithdháileadh ríomhaireachta seo a thuilleadh."
       }
+    },
+    "computeNotice": {
+      "fallbackTitle": "Níl an ríomhaireacht roghnaithe ar fáil",
+      "fallbackDefaultReason": "Níl an leithdháileadh ríomhaireachta roghnaithe ar fáil.",
+      "fallbackRunsOnDefault": "Ritheann athbhreithnithe cóid ar ríomhaireacht réamhshocraithe Kilo.",
+      "byocTitle": "Úsáideann athbhreithnithe cóid do ríomhaireacht scamall",
+      "byocDescription": "Ritheann gach athbhreithniú cóid ar {{compute}}. Déanann do sholáthraí scamall an ríomhaireacht sin a bhilleáil chuig do chuntas; ní chlúdaíonn creidmheasanna Kilo ach úsáid mhúnla.",
+      "errorTitle": "Níl praghsáil Cloud Agent ar fáil",
+      "errorDescription": "Úsáideann athbhreithnithe cóid Cloud Agents. Níorbh fhéidir linn billeáil ríomhaireachta a fhíorú don chuntas seo.",
+      "policyTitle": "Ríomhaireacht athbhreithnithe cóid",
+      "policyIncluded": "San áireamh",
+      "policyRollout": "Gan táille (scaoileadh)",
+      "policyUnavailable": "Níl ar fáil le haghaidh athbhreithnithe cóid",
+      "paidTitle": "Úsáideann athbhreithnithe cóid Cloud Agents íoctha",
+      "paidDescription": "Úsáideann gach athbhreithniú cóid ríomhaireacht Cloud Agent, acmhainn íoctha.",
+      "paidUsage": "Úsáid ríomhaireachta: {{rate}}. Gearrtar costais ríomhaireachta ar do chreidmheasanna Kilo, ar leithligh ó úsáid mhúnla.",
+      "priceUnavailable": "Níl an praghas ar fáil"
     }
   },
   "securityAgent": {
@@ -5569,6 +5586,7 @@
     "triggers": {
       "title": "Truicir agus crúcaí gréasáin",
       "subtitle": "Uathoibrigh ritheanna Cloud Agent ó ghlao crúca gréasáin nó ó sceideal.",
+      "capped": "Taispeántar na truicir is déanaí.",
       "new": "Truicear nua",
       "create": "Cruthaigh truicear",
       "emptyTitle": "Níl truicir ar bith ann fós",

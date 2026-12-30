@@ -6,6 +6,8 @@ import { i18n } from '@/i18n';
 
 import {
   balanceCodeFences,
+  buildMarkdownBody,
+  buildReadCodeBody,
   invalidateReadDisplayCache,
   isMarkdownPath,
   parseReadFileDisplay,
@@ -14,6 +16,7 @@ import {
   READ_DISPLAY_CACHE_TTL_MS,
   resolveMarkdownBody,
   resolveReadCodeBody,
+  resolveReadFileDisplay,
 } from './read-tool-markdown';
 
 // F1 complete 3-line read (note the trailing space on line 2)
@@ -236,6 +239,50 @@ describe('balanceCodeFences', () => {
     const text = '  ```\ncode';
     expect(balanceCodeFences(text)).toBe('  ```\ncode\n```');
   });
+
+  it('handles tabs, CRLF, first-line fences, and missing trailing newlines', () => {
+    expect(balanceCodeFences('\t```ts\r\ncode')).toBe('\t```ts\r\ncode\n```');
+    expect(balanceCodeFences('```ts\ncode\n```\r\n')).toBe('```ts\ncode\n```\r\n');
+    expect(balanceCodeFences('```ts\ncode\n```')).toBe('```ts\ncode\n```');
+    expect(balanceCodeFences('```ts\r\ncode\r\n```')).toBe('```ts\r\ncode\r\n```');
+  });
+
+  it('treats only newline as a line boundary for fence matching', () => {
+    expect(balanceCodeFences('```\r```')).toBe('```\r```\n```');
+    expect(balanceCodeFences('foo\r```')).toBe('foo\r```');
+    expect(balanceCodeFences('```\u2028```')).toBe('```\u2028```\n```');
+    expect(balanceCodeFences('foo\u2028```')).toBe('foo\u2028```');
+  });
+
+  it('leaves the empty string unchanged', () => {
+    expect(balanceCodeFences('')).toBe('');
+  });
+
+  it('ignores backticks after non-whitespace content and counts a line once', () => {
+    expect(balanceCodeFences('text ```\nmore ```')).toBe('text ```\nmore ```');
+    expect(balanceCodeFences('````js\ncode')).toBe('````js\ncode\n```');
+    expect(balanceCodeFences('   \n```')).toBe('   \n```\n```');
+  });
+
+  it('does not allocate split or filtered line arrays on large inputs', () => {
+    const text = `${Array.from({ length: 5000 }, (_, i) => `line ${i}`).join('\n')}\n\`\`\`js`;
+    const splitSpy = vi.spyOn(String.prototype, 'split');
+    const filterSpy = vi.spyOn(Array.prototype, 'filter');
+    let result = '';
+    let splitCalls = 0;
+    let filterCalls = 0;
+    try {
+      result = balanceCodeFences(text);
+    } finally {
+      splitCalls = splitSpy.mock.calls.length;
+      filterCalls = filterSpy.mock.calls.length;
+      splitSpy.mockRestore();
+      filterSpy.mockRestore();
+    }
+    expect(splitCalls).toBe(0);
+    expect(filterCalls).toBe(0);
+    expect(result).toBe(`${text}\n\`\`\``);
+  });
 });
 
 describe('resolveMarkdownBody', () => {
@@ -268,6 +315,44 @@ describe('resolveMarkdownBody', () => {
     expect(body?.text).toBe('# Title\n\n- item');
   });
 
+  it('returns the raw display text unflagged for balancing on the capped visible text', () => {
+    const text = `\`\`\`ts\n${'const x = 1;\n'.repeat(1000)}`;
+    const part = makeCompletedPart({
+      metadata: {
+        display: {
+          type: 'file',
+          path: '/repo/README.md',
+          text,
+          lineStart: 1,
+          lineEnd: 1001,
+          totalLines: 1001,
+        },
+      },
+    });
+    const body = resolveMarkdownBody(part);
+    expect(body?.text).toBe(text);
+    expect(body?.balanceFences).toBe(true);
+    expect(body?.text).not.toBe(balanceCodeFences(text));
+  });
+
+  it('builds markdown and code bodies from one resolved display', () => {
+    const part = makeCompletedPart({ output: COMPLETE, metadata: {} });
+    const display = resolveReadFileDisplay(part);
+    expect(display).toBeDefined();
+    if (!display) {
+      throw new Error('display not found');
+    }
+    expect(buildMarkdownBody(display)).toMatchObject({
+      text: '# Title\n\n- item',
+      balanceFences: true,
+    });
+    expect(buildReadCodeBody(display)).toEqual({
+      text: '# Title\n\n- item',
+      path: '/repo/README.md',
+      footer: undefined,
+    });
+  });
+
   it('returns undefined for a non-completed state', () => {
     const part: ToolPart = {
       id: 'part-1',
@@ -283,6 +368,7 @@ describe('resolveMarkdownBody', () => {
       },
     };
     expect(resolveMarkdownBody(part)).toBeUndefined();
+    expect(resolveReadFileDisplay(part)).toBeUndefined();
   });
 
   it('omits the footer for a complete untruncated read', () => {

@@ -180,6 +180,58 @@ describe('entryRoutingStatus', () => {
     expect(pinned.detail).toContain('vendor/model-3');
   });
 
+  it('prefers the status-resolved alias target over the catalog map without scanning the map', () => {
+    const aliasTargets = {
+      get() {
+        throw new Error('catalog alias map must not be consulted');
+      },
+    } as unknown as ReadonlyMap<string, string>;
+    const pinned = entryRoutingStatus(
+      aliasEntry({
+        aliasTarget: 'vendor/model-4',
+        servingPin: { model: 'vendor/model-2', pinnedAt: '2026-11-19T00:00:00.000Z' },
+        variants: [
+          {
+            variant: null,
+            status: 'ready',
+            failureReason: null,
+            linked: false,
+            servingModel: 'vendor/model-2',
+          },
+        ],
+      }),
+      { aliasTargets }
+    );
+    expect(pinned.kind).toBe('active-old-target');
+    expect(pinned.detail).toContain('vendor/model-4');
+  });
+
+  it('treats an explicit null alias target as resolved and skips the catalog map', () => {
+    const aliasTargets = {
+      get() {
+        throw new Error('catalog alias map must not be consulted');
+      },
+    } as unknown as ReadonlyMap<string, string>;
+    const pinned = entryRoutingStatus(
+      aliasEntry({
+        aliasTarget: null,
+        servingPin: { model: 'vendor/model-2', pinnedAt: '2026-11-19T00:00:00.000Z' },
+        variants: [
+          {
+            variant: null,
+            status: 'ready',
+            failureReason: null,
+            linked: false,
+            servingModel: 'vendor/model-2',
+          },
+        ],
+      }),
+      { aliasTargets }
+    );
+    expect(pinned.kind).toBe('active');
+    expect(pinned.detail).not.toContain('vendor/model-4');
+  });
+
   it('shows a pinned target that is gone with an unmeasured fallback as unavailable', () => {
     const status = entryRoutingStatus(
       aliasEntry({
@@ -370,7 +422,7 @@ describe('hasUnsettledEntries', () => {
     expect(hasUnsettledEntries([router])).toBe(false);
   });
 
-  it('polls while an entry has no status rows so a failed status fetch recovers', () => {
+  it('does not poll when an entry has no status rows', () => {
     const router = {
       entries: [
         entry({
@@ -379,6 +431,67 @@ describe('hasUnsettledEntries', () => {
           variants: [],
         }),
       ],
+    } as Parameters<typeof hasUnsettledEntries>[0][number];
+    expect(hasUnsettledEntries([router])).toBe(false);
+  });
+
+  it('does not poll a paused pool for pending rows covered by its paused request', () => {
+    const router = {
+      entries: [
+        entry({
+          variants: [{ variant: null, status: 'pending', failureReason: null, linked: false }],
+        }),
+      ],
+      pausedBenchmark: { reason: 'insufficient funds', pausedModels: ['vendor/a'] },
+    } as Parameters<typeof hasUnsettledEntries>[0][number];
+    expect(hasUnsettledEntries([router])).toBe(false);
+  });
+
+  it('keeps polling a paused pool for pending rows outside its paused request', () => {
+    const router = {
+      entries: [
+        entry({
+          variants: [{ variant: null, status: 'pending', failureReason: null, linked: false }],
+        }),
+        entry({
+          key: 'gateway:vendor/b',
+          entry: { kind: 'gateway', model: 'vendor/b' },
+          variants: [{ variant: null, status: 'running', failureReason: null, linked: false }],
+        }),
+      ],
+      pausedBenchmark: { reason: 'insufficient funds', pausedModels: ['vendor/a'] },
+    } as Parameters<typeof hasUnsettledEntries>[0][number];
+    expect(hasUnsettledEntries([router])).toBe(true);
+  });
+
+  it('does not poll a paused unpinned alias pool whose alias target is paused', () => {
+    const router = {
+      entries: [
+        aliasEntry({
+          aliasTarget: 'vendor/paused',
+          variants: [
+            { variant: null, status: 'pending', failureReason: null, linked: false },
+            { variant: 'high', status: 'running', failureReason: null, linked: false },
+          ],
+        }),
+      ],
+      pausedBenchmark: { reason: 'insufficient funds', pausedModels: ['vendor/paused'] },
+    } as Parameters<typeof hasUnsettledEntries>[0][number];
+    expect(hasUnsettledEntries([router])).toBe(false);
+  });
+
+  it('keeps polling a paused unpinned alias pool whose alias target is unpaused', () => {
+    const router = {
+      entries: [
+        aliasEntry({
+          aliasTarget: 'vendor/unpaused',
+          variants: [
+            { variant: null, status: 'pending', failureReason: null, linked: false },
+            { variant: 'high', status: 'running', failureReason: null, linked: false },
+          ],
+        }),
+      ],
+      pausedBenchmark: { reason: 'insufficient funds', pausedModels: ['vendor/paused'] },
     } as Parameters<typeof hasUnsettledEntries>[0][number];
     expect(hasUnsettledEntries([router])).toBe(true);
   });

@@ -326,6 +326,11 @@ jest.mock('@kilocode/web-shared/lib/r2/client', () => ({
   r2CloudAgentAttachmentsBucketName: 'attachment-bucket',
 }));
 
+const mockIsCodeIndexingEnabled = jest.fn<boolean, []>(() => false);
+jest.mock('@/lib/code-indexing/availability.server', () => ({
+  isCodeIndexingEnabled: () => mockIsCodeIndexingEnabled(),
+}));
+
 const mockDeleteOrganizationIndex = jest.fn<Promise<void>, [string]>();
 jest.mock('@/lib/code-indexing/storage', () => ({
   getIndexStorage: () => ({ deleteOrganizationIndex: mockDeleteOrganizationIndex }),
@@ -427,6 +432,7 @@ describe('User', () => {
   beforeEach(() => {
     mockCapture.mockReset();
     mockSendNewSignInMethodEmail.mockClear();
+    mockIsCodeIndexingEnabled.mockReset().mockReturnValue(false);
     mockDeleteOrganizationIndex.mockReset().mockResolvedValue(undefined);
   });
 
@@ -4981,6 +4987,7 @@ describe('User', () => {
     ])(
       'purges the personal code-index vectors and manifest for %s without touching organizations',
       async (_label, accountId) => {
+        mockIsCodeIndexingEnabled.mockReturnValue(true);
         const user = await insertTestUser({
           id: accountId,
           google_user_email: `code-index-delete-${randomUUID()}@example.com`,
@@ -5090,6 +5097,7 @@ describe('User', () => {
     );
 
     it('does not require vector storage when an account has no personal code-index metadata', async () => {
+      mockIsCodeIndexingEnabled.mockReturnValue(true);
       const user = await insertTestUser({
         google_user_email: `no-code-index-${randomUUID()}@example.com`,
       });
@@ -5099,7 +5107,90 @@ describe('User', () => {
       expect(mockDeleteOrganizationIndex).not.toHaveBeenCalled();
     });
 
+    it('skips vector storage and still deletes historical personal code-index rows when managed code indexing is disabled', async () => {
+      mockIsCodeIndexingEnabled.mockReturnValue(false);
+      mockDeleteOrganizationIndex.mockRejectedValue(new Error('Milvus API request failed'));
+      const user = await insertTestUser({
+        google_user_email: `code-index-disabled-${randomUUID()}@example.com`,
+      });
+      const other = await insertTestUser({
+        google_user_email: `code-index-disabled-other-${randomUUID()}@example.com`,
+      });
+      const organization = await createTestOrganization(
+        `Code index disabled ${randomUUID()}`,
+        user.id,
+        0
+      );
+      const personalIndexId = getUserUUID(user);
+      const otherPersonalIndexId = getUserUUID(other);
+      await db.insert(code_indexing_manifest).values([
+        {
+          organization_id: personalIndexId,
+          kilo_user_id: user.id,
+          project_id: 'acme/historical',
+          git_branch: 'main',
+          file_hash: randomUUID(),
+          file_path: 'src/historical.ts',
+          chunk_count: 2,
+        },
+        {
+          organization_id: organization.id,
+          kilo_user_id: null,
+          project_id: 'acme/org',
+          git_branch: 'main',
+          file_hash: randomUUID(),
+          file_path: 'src/org-owned.ts',
+          chunk_count: 4,
+        },
+        {
+          organization_id: otherPersonalIndexId,
+          kilo_user_id: other.id,
+          project_id: 'acme/other',
+          git_branch: 'main',
+          file_hash: randomUUID(),
+          file_path: 'src/other.ts',
+          chunk_count: 1,
+        },
+      ]);
+      await db.insert(code_indexing_search).values({
+        organization_id: personalIndexId,
+        kilo_user_id: user.id,
+        query: 'historical search query',
+        project_id: 'acme/historical',
+        metadata: { historical: true },
+      });
+
+      await withWebAuthorityWriter(tx => anonymizeCloudUserData(tx, user.id));
+
+      expect(mockDeleteOrganizationIndex).not.toHaveBeenCalled();
+      expect(
+        await db
+          .select()
+          .from(code_indexing_manifest)
+          .where(eq(code_indexing_manifest.organization_id, personalIndexId))
+      ).toEqual([]);
+      expect(
+        await db
+          .select()
+          .from(code_indexing_search)
+          .where(eq(code_indexing_search.organization_id, personalIndexId))
+      ).toEqual([]);
+      expect(
+        await db
+          .select()
+          .from(code_indexing_manifest)
+          .where(eq(code_indexing_manifest.organization_id, organization.id))
+      ).toHaveLength(1);
+      expect(
+        await db
+          .select()
+          .from(code_indexing_manifest)
+          .where(eq(code_indexing_manifest.organization_id, otherPersonalIndexId))
+      ).toHaveLength(1);
+    });
+
     it('rolls back and retries when personal vector purge fails', async () => {
+      mockIsCodeIndexingEnabled.mockReturnValue(true);
       const user = await insertTestUser({
         google_user_email: `code-index-retry-${randomUUID()}@example.com`,
       });

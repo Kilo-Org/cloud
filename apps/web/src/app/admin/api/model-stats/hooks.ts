@@ -14,7 +14,11 @@ type ModelStatsListParams = {
 
 export function useModelStatsList(params: ModelStatsListParams) {
   const trpc = useTRPC();
-  return useQuery(trpc.admin.modelStats.list.queryOptions(params));
+  return useQuery({
+    ...trpc.admin.modelStats.list.queryOptions(params),
+    refetchOnWindowFocus: false,
+    staleTime: 60 * 1000,
+  });
 }
 
 type CreateModelInput = {

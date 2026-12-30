@@ -80,6 +80,50 @@ export function stoppedAtRetentionBound(
 const FIRST_PAGE_ONLY = { pages: 1 };
 
 /**
+ * Queries with a page-one fetch started by this module still in flight.
+ *
+ * `query.fetch` takes the one-page override as a per-fetch argument, so callers
+ * that later inspect an in-flight fetch cannot recover that intent from
+ * `query.options`. Counting active fetches per query tells them a reconcile is
+ * fetching page one even while retained pages remain cached.
+ */
+const firstPageFetchCounts = new WeakMap<Query, number>();
+
+function beginFirstPageFetch(query: Query): () => void {
+  const count = (firstPageFetchCounts.get(query) ?? 0) + 1;
+  firstPageFetchCounts.set(query, count);
+  return () => {
+    const remaining = (firstPageFetchCounts.get(query) ?? 1) - 1;
+    if (remaining > 0) {
+      firstPageFetchCounts.set(query, remaining);
+    } else {
+      firstPageFetchCounts.delete(query);
+    }
+  };
+}
+
+/**
+ * Track a page-one fetch only when `query.fetch` will actually start one, or
+ * will join a fetch this module already tracks as page one.
+ *
+ * `query.fetch` joins any in-flight fetch when `cancelRefetch` is not set, so
+ * an existing focus/stale refetch over retained pages is not a page-one fetch.
+ * Marking it as one would tell callers to cancel it and replay a page-one
+ * reconcile, replacing the retained pages with page one.
+ */
+function beginStartedFirstPageFetch(query: Query): (() => void) | null {
+  if (query.state.fetchStatus !== 'idle' && !hasInFlightFirstPageFetch(query)) {
+    return null;
+  }
+  return beginFirstPageFetch(query);
+}
+
+/** Whether a page-one fetch started by this module is in flight for `query`. */
+export function hasInFlightFirstPageFetch(query: Query): boolean {
+  return (firstPageFetchCounts.get(query) ?? 0) > 0;
+}
+
+/**
  * Which page param produced a rejected infinite-query fetch.
  *
  * `infiniteQueryBehavior` refetches every retained page and rejects the whole
@@ -160,12 +204,15 @@ export function isReconcilableInfiniteQuery(query: Query): boolean {
 }
 
 async function refetchFirstPage(query: Query): Promise<void> {
+  const endFirstPageFetch = beginStartedFirstPageFetch(query);
   try {
     await query.fetch({ ...query.options, ...FIRST_PAGE_ONLY });
   } catch {
     // A failed page-one refetch keeps the retained pages in place. A reconcile
     // is a refresh, and pull-to-refresh or Retry reports the failure; clearing
     // the rows here would make a failed refresh look like an empty list.
+  } finally {
+    endFirstPageFetch?.();
   }
 }
 
@@ -177,10 +224,13 @@ async function refetchFirstPage(query: Query): Promise<void> {
  * or Retry asks again.
  */
 export async function retryFailedInfiniteFirstPage(query: Query): Promise<void> {
+  const endFirstPageFetch = beginStartedFirstPageFetch(query);
   try {
     await query.fetch({ ...query.options, ...FIRST_PAGE_ONLY }, { cancelRefetch: false });
   } catch {
     // The next reconnect or Retry asks again.
+  } finally {
+    endFirstPageFetch?.();
   }
 }
 

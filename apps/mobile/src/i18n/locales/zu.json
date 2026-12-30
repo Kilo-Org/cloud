@@ -1711,6 +1711,23 @@
         "disabled": "Ukukhetha ikhompiyutha akunikwe amandla kule nhlangano.",
         "notOffered": "Lesi sabelo sekhompiyutha asisanikezwa."
       }
+    },
+    "computeNotice": {
+      "fallbackTitle": "Ikhompyutha ekhethiwe ayitholakali",
+      "fallbackDefaultReason": "Isabelo sekhompyutha esikhethiwe asitholakali.",
+      "fallbackRunsOnDefault": "Ukuhlolwa kwekhodi kusebenza kukhompyutha okuzenzakalelayo kwe-Kilo.",
+      "byocTitle": "Ukuhlolwa kwekhodi kusebenzisa ikhompyutha yakho yefu",
+      "byocDescription": "Ukuhlolwa kwekhodi ngakunye kusebenza ku-{{compute}}. Umhlinzeki wakho wefu ukhokhisa leyo khompyutha kwi-akhawunti yakho; amakhredithi e-Kilo amboza ukusetshenziswa kwemodeli kuphela.",
+      "errorTitle": "Intengo ye-Cloud Agent ayitholakali",
+      "errorDescription": "Ukuhlolwa kwekhodi kusebenzisa ama-Cloud Agent. Asikwazanga ukuqinisekisa ukukhokhiswa kwekhompyutha kule akhawunti.",
+      "policyTitle": "Ikhompyutha yokuhlolwa kwekhodi",
+      "policyIncluded": "Kufakiwe",
+      "policyRollout": "Akukho mali ekhokhwayo (ukusatshalaliswa)",
+      "policyUnavailable": "Akutholakali ekuhlolweni kwekhodi",
+      "paidTitle": "Ukuhlolwa kwekhodi kusebenzisa ama-Cloud Agent akhokhwayo",
+      "paidDescription": "Ukuhlolwa kwekhodi ngakunye kusebenzisa ikhompyutha ye-Cloud Agent, insiza ekhokhwayo.",
+      "paidUsage": "Ukusetshenziswa kwekhompyutha: {{rate}}. Izindleko zekhompyutha zikhokhiswa kumakhredithi akho e-Kilo, ngokuhlukene nokusetshenziswa kwemodeli.",
+      "priceUnavailable": "Intengo ayitholakali"
     }
   },
   "securityAgent": {
@@ -5272,6 +5289,7 @@
     "triggers": {
       "title": "Izibangeli nama-webhook",
       "subtitle": "Yenza kuzenzekele ukusebenza kwe-Cloud Agent kusuka ocingweni lwe-webhook noma ohlelweni lwesikhathi.",
+      "capped": "Kuboniswa izibangeli zakamuva.",
       "new": "Isibangeli esisha",
       "create": "Dala isibangeli",
       "emptyTitle": "Azikho izibangeli okwamanje",

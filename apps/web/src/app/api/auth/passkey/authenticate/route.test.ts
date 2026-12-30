@@ -258,6 +258,7 @@ describe('POST /api/auth/passkey/authenticate', () => {
     );
 
     expect(response.status).toBe(200);
+    expect(response.headers.get('cache-control')).toBe('no-store');
     expect(await response.json()).toEqual({ ticket: 'one-time-ticket' });
     expect(mockVerifyAuthentication).toHaveBeenCalledWith(
       challengeId,

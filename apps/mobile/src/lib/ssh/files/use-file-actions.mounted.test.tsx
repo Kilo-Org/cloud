@@ -66,7 +66,8 @@ const transferStore = vi.hoisted(() => ({
 vi.mock('./transfers', () => ({
   subscribeTransfers: transferStore.subscribe,
   transfersSnapshot: () => transferStore.snapshot,
-  transfersForSession: () => transferStore.snapshot,
+  subscribeSessionTransfers: () => vi.fn<() => void>(),
+  sessionTransfersSnapshot: () => [],
   transferLocalUri: (id: string) => `file://${id}`,
   downloadedFileUri: vi.fn(),
   startDownload: vi.fn(),

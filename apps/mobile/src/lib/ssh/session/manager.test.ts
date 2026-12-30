@@ -14,7 +14,7 @@ import {
   submitPassword,
   submitPrompts,
 } from './manager';
-import { clearSshSessionOwner, setActiveSshAccountUserId } from './owner';
+import { clearSshSessionOwner, recordSshSessionOwner, setActiveSshAccountUserId } from './owner';
 import { handleDisconnect } from './server-requests';
 import { clearSessions, patchSession, sessionById, writeSession } from './session-store';
 import { type LiveSession } from './live';
@@ -218,7 +218,7 @@ describe('account boundary guards in SSH session manager', () => {
   });
 
   it('clears credentials, disconnects jump hops when target disconnect rejects, and drops owner on last close', async () => {
-    state.secureStore.set(SSH_SESSION_OWNER_KEY, 'user-a');
+    await recordSshSessionOwner('user-a');
     const abortController = new AbortController();
     const entry = sessionEntry();
     entry.jumpSessionIds = ['hop-outer', 'hop-inner'];

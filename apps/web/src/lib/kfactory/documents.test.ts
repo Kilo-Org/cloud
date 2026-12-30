@@ -1,7 +1,8 @@
+// @jest-own-postgres
 import { randomUUID } from 'node:crypto';
 import { eq } from 'drizzle-orm';
-import pg from 'pg';
 import { drizzle } from 'drizzle-orm/node-postgres';
+import type pg from 'pg';
 import { createKFactoryConfiguration } from './configurations';
 import type { KFactoryBlobStore } from './blob-store';
 import type { KFactoryDatabase } from './database';
@@ -22,7 +23,7 @@ import {
 } from './documents';
 import { hashKFactoryRequest } from './idempotency';
 import { readKFactoryJournalPage } from './journal';
-import { applyKFactoryMigrations } from './migrate';
+import { createKFactoryTestDatabase, type KFactoryTestDatabase } from '@/tests/helpers/kfactory-db';
 import { contentVersions, documentRevisions, documents, idempotencyRecords } from './schema';
 import { createKFactoryTask, reviseKFactoryTask } from './tasks';
 import type { KFactoryWorkflowDefinition } from './workflows';
@@ -194,45 +195,18 @@ function errorMessage(error: unknown) {
 }
 
 describe('KFactory task documents with real PostgreSQL', () => {
-  const databaseName = `factory_documents_test_${randomUUID().replaceAll('-', '')}`;
-  let admin: pg.Client | undefined;
-  let client: pg.Client | undefined;
+  let testDatabase: KFactoryTestDatabase | undefined;
   let pool: pg.Pool | undefined;
   let db: KFactoryDatabase;
-  let created = false;
 
   beforeAll(async () => {
-    const url = new URL(process.env.POSTGRES_URL ?? '');
-    if (!['localhost', '127.0.0.1', '[::1]'].includes(url.hostname)) {
-      throw new Error('KFactory document tests require loopback PostgreSQL');
-    }
-    const config = {
-      host: url.hostname,
-      port: url.port ? Number(url.port) : 5432,
-      user: decodeURIComponent(url.username),
-      password: decodeURIComponent(url.password),
-    };
-    admin = new pg.Client({ ...config, database: 'postgres', query_timeout: 0 });
-    await admin.connect();
-    await admin.query(`CREATE DATABASE "${databaseName}"`);
-    created = true;
-    client = new pg.Client({ ...config, database: databaseName });
-    await client.connect();
-    await applyKFactoryMigrations(client);
-    await applyKFactoryMigrations(client);
-    pool = new pg.Pool({ ...config, database: databaseName });
-    pool.on('error', () => console.error('Idle KFactory test connection failed'));
-    db = drizzle(pool);
+    testDatabase = await createKFactoryTestDatabase('factory_documents_test');
+    pool = testDatabase.pool;
+    db = testDatabase.db;
   });
 
   afterAll(async () => {
-    await pool?.end();
-    await client?.end();
-    try {
-      if (created) await admin?.query(`DROP DATABASE "${databaseName}"`);
-    } finally {
-      await admin?.end();
-    }
+    await testDatabase?.cleanup();
   });
 
   it('saves, lists and revises Markdown, YAML, JSON and free text documents with roles and scopes', async () => {
@@ -1602,7 +1576,7 @@ describe('KFactory task documents with real PostgreSQL', () => {
     const input = { name: 'plan.md', content: 'Plan v1.', milestoneId: 'M.1' };
     const original = await appliedCreate(db, store, ownerId, taskId, input, 'plan');
     await expect(
-      client!.query("update factory.documents set unit_id = 'A' where id = $1", [original.id])
+      pool!.query("update factory.documents set unit_id = 'A' where id = $1", [original.id])
     ).rejects.toThrow(/factory_document_milestone/);
     const raced = await createKFactoryDocument(
       db,
@@ -1718,5 +1692,191 @@ describe('KFactory task documents with real PostgreSQL', () => {
     if (listed.status !== 'ok') throw new Error('Expected listed documents');
     expect(listed.documents).toHaveLength(100);
     expect(listed.nextCursor).not.toBeNull();
+  });
+
+  it('optimized document revise bounds reads and replays with a non-null role', async () => {
+    const { store } = memoryStore();
+    const ownerId = `doc-opt-owner-${randomUUID()}`;
+    const otherOwnerId = `doc-opt-other-${randomUUID()}`;
+    const { task } = await createTask(db, store, ownerId, prdDrivenWorkflow, ['A', 'B']);
+    const document = await appliedCreate(db, store, ownerId, task.id, {
+      name: 'docs/optimized-contract.md',
+      role: 'contract',
+      mediaType: 'text/markdown',
+      content: 'contract v1',
+    });
+    const queries: string[] = [];
+    const loggedDb = drizzle(pool!, {
+      logger: {
+        logQuery(query) {
+          queries.push(query);
+        },
+      },
+    });
+    const reviseKey = `doc-opt-revise-${randomUUID()}`;
+    const reviseInput = { expectedVersion: 1, content: 'contract v2' };
+    const applied = await reviseKFactoryDocument(loggedDb, store, {
+      ownerId,
+      taskId: task.id,
+      documentId: document.id,
+      idempotencyKey: reviseKey,
+      input: reviseInput,
+    });
+    expect(applied.status).toBe('applied');
+    if (applied.status !== 'applied') throw new Error('Expected applied document revise');
+    expect(applied.response).toMatchObject({
+      id: document.id,
+      taskId: task.id,
+      version: 2,
+      currentRevision: {
+        version: 2,
+        role: 'contract',
+        mediaType: 'text/markdown',
+      },
+    });
+    expect(queries.some(query => query.includes('task_revision_units'))).toBe(false);
+    expect(queries.some(query => query.includes('task_revision_milestones'))).toBe(false);
+    expect(queries.filter(query => query.includes('task_revisions')).length).toBeLessThanOrEqual(1);
+    expect(
+      queries.filter(query => query.includes('configuration_revisions')).length
+    ).toBeLessThanOrEqual(1);
+
+    expect(
+      (
+        await readDownloadText(
+          db,
+          store,
+          ownerId,
+          task.id,
+          document.id,
+          applied.response.currentRevision.id
+        )
+      ).text
+    ).toBe('contract v2');
+    expect(
+      await reviseKFactoryDocument(db, store, {
+        ownerId,
+        taskId: task.id,
+        documentId: document.id,
+        idempotencyKey: reviseKey,
+        input: reviseInput,
+      })
+    ).toEqual({ status: 'replayed', response: applied.response });
+    expect(
+      await reviseKFactoryDocument(db, store, {
+        ownerId,
+        taskId: task.id,
+        documentId: document.id,
+        idempotencyKey: reviseKey,
+        input: { expectedVersion: 1, content: 'different contract v2' },
+      })
+    ).toEqual({ status: 'conflict' });
+    expect(
+      await reviseKFactoryDocument(db, store, {
+        ownerId: otherOwnerId,
+        taskId: task.id,
+        documentId: document.id,
+        idempotencyKey: `doc-opt-foreign-${randomUUID()}`,
+        input: { expectedVersion: 2, content: 'foreign contract' },
+      })
+    ).toEqual({ status: 'not_found' });
+    expect(
+      await reviseKFactoryDocument(db, store, {
+        ownerId,
+        taskId: task.id,
+        documentId: randomUUID(),
+        idempotencyKey: `doc-opt-missing-${randomUUID()}`,
+        input: { expectedVersion: 2, content: 'missing contract' },
+      })
+    ).toEqual({ status: 'not_found' });
+    expect(
+      await reviseKFactoryDocument(db, store, {
+        ownerId,
+        taskId: task.id,
+        documentId: document.id,
+        idempotencyKey: `doc-opt-stale-${randomUUID()}`,
+        input: { expectedVersion: 1, content: 'stale contract' },
+      })
+    ).toEqual({ status: 'stale_version' });
+
+    const roleDocument = await appliedCreate(db, store, ownerId, task.id, {
+      name: 'docs/role-check.md',
+      role: 'contract',
+      content: 'role v1',
+    });
+    expect(
+      await reviseKFactoryDocument(db, store, {
+        ownerId,
+        taskId: task.id,
+        documentId: roleDocument.id,
+        idempotencyKey: `doc-opt-role-${randomUUID()}`,
+        input: { expectedVersion: 1, content: 'role v2', role: 'unknown-role' },
+      })
+    ).toEqual({ status: 'invalid_request' });
+
+    const retired = await retireKFactoryDocument(db, {
+      ownerId,
+      taskId: task.id,
+      documentId: document.id,
+      idempotencyKey: `doc-opt-retire-${randomUUID()}`,
+      input: { expectedVersion: 2 },
+    });
+    expect(retired.status).toBe('applied');
+    expect(
+      await reviseKFactoryDocument(db, store, {
+        ownerId,
+        taskId: task.id,
+        documentId: document.id,
+        idempotencyKey: `doc-opt-retired-${randomUUID()}`,
+        input: { expectedVersion: 3, content: 'retired contract' },
+      })
+    ).toEqual({ status: 'document_retired' });
+    expect((await contentStates(db, ownerId)).filter(row => row.state !== 'ready')).toEqual([]);
+  });
+
+  it('optimized document revise revalidates a changed workflow pin under the lock and cleans staged content', async () => {
+    const { store, objects } = memoryStore();
+    const ownerId = `doc-opt-race-${randomUUID()}`;
+    const { task } = await createTask(db, store, ownerId, prdDrivenWorkflow, ['A']);
+    const document = await appliedCreate(db, store, ownerId, task.id, {
+      name: 'docs/raced-role.md',
+      role: 'prd',
+      content: 'original prd content',
+    });
+    const quickPin = await createConfigurationPin(db, store, ownerId, quickFixWorkflow);
+    const hookedStore: KFactoryBlobStore = {
+      ...store,
+      put: async (key, text) => {
+        const result = await reviseKFactoryTask(db, store, {
+          ownerId,
+          taskId: task.id,
+          idempotencyKey: `doc-opt-race-pin-${randomUUID()}`,
+          input: {
+            expectedVersion: 1,
+            configurationId: quickPin.configurationId,
+            configurationRevisionId: quickPin.configurationRevisionId,
+          },
+        });
+        expect(result.status).toBe('applied');
+        await store.put(key, text);
+      },
+    };
+    const raced = await reviseKFactoryDocument(db, hookedStore, {
+      ownerId,
+      taskId: task.id,
+      documentId: document.id,
+      idempotencyKey: `doc-opt-race-${randomUUID()}`,
+      input: { expectedVersion: 1, content: 'staged under a changed workflow pin' },
+    });
+    expect(raced).toEqual({ status: 'invalid_request' });
+    const unchanged = await getKFactoryDocument(db, store, ownerId, task.id, document.id);
+    expect(unchanged).toMatchObject({
+      version: 1,
+      currentRevision: { role: 'prd', version: 1 },
+      content: 'original prd content',
+    });
+    expect(unchanged?.revisions).toHaveLength(1);
+    expect([...objects.values()]).not.toContain('staged under a changed workflow pin');
+    expect((await contentStates(db, ownerId)).filter(row => row.state !== 'ready')).toEqual([]);
   });
 });

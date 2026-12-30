@@ -1,5 +1,5 @@
 import { pg } from '@kilocode/db/pg';
-import { resetDbTouched, wasDbTouched } from '@kilocode/web-shared/lib/db-touch';
+import { getTouchedDbNames, resetDbTouched, wasDbTouched } from '@kilocode/web-shared/lib/db-touch';
 import type * as DbTouchModule from '@kilocode/web-shared/lib/db-touch';
 
 const DB_TOUCHED = Symbol.for('kilocode.test.dbTouched');
@@ -41,6 +41,7 @@ describe('workerSetup pure-suite isolation', () => {
     await client.end();
     await expect(client.query('SELECT 1')).rejects.toThrow(/not queryable/);
     expect(wasDbTouched()).toBe(true);
+    expect([...getTouchedDbNames()]).toContain('unreachable');
 
     jest.resetModules();
     const freshTouch = jest.requireActual<typeof DbTouchModule>(
@@ -48,6 +49,7 @@ describe('workerSetup pure-suite isolation', () => {
     );
     expect(freshTouch.wasDbTouched()).toBe(true);
     freshTouch.resetDbTouched();
+    expect([...getTouchedDbNames()]).toEqual([]);
     freshTouch.markDbTouched();
     expect(wasDbTouched()).toBe(true);
     expect((globalThis as unknown as Record<symbol, unknown>)[DB_TOUCHED]).toBe(true);

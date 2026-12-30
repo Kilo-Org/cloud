@@ -112,8 +112,11 @@ vi.mock('@/components/ui/form-field', async () => {
       h.fieldRenders.set(label, (h.fieldRenders.get(label) ?? 0) + 1);
       // Native uncontrolled text only accepts defaultValue when mounted.
       const nativeText = useRef(props.defaultValue);
+      // A stable identity per mounted field instance; a remount gets a new one.
+      const fieldInstance = useRef<object>({});
       return createElement('FormField', {
         ...props,
+        fieldInstance: fieldInstance.current,
         nativeText: nativeText.current,
         onChangeText: (value: string) => {
           nativeText.current = value;
@@ -349,6 +352,135 @@ describe('ProfileCommandsScreen', () => {
     expect(h.fieldRenders.get('Command 1')).toBe(before.get('Command 1'));
     expect(h.fieldRenders.get('Command 3')).toBe(before.get('Command 3'));
     expect(h.fieldRenders.get('Command 2')).toBeGreaterThan(before.get('Command 2') ?? 0);
+
+    unmount();
+  });
+
+  it('add mounts only the appended row while untouched rows keep their instances', async () => {
+    h.query.data = testCommands(['alpha', 'beta']);
+    h.query.isPending = false;
+
+    const { renderer, unmount } = await mountScreen();
+    const before = findFields(renderer.root);
+    const untouched = before.map(field => field.props.fieldInstance);
+    const rowOneRenders = h.fieldRenders.get('Command 1');
+    const rowTwoRenders = h.fieldRenders.get('Command 2');
+
+    pressButton(renderer.root);
+
+    const after = findFields(renderer.root);
+    expect(after).toHaveLength(3);
+    expect(after[0]?.props.fieldInstance).toBe(untouched[0]);
+    expect(after[1]?.props.fieldInstance).toBe(untouched[1]);
+    expect(after[2]?.props.fieldInstance).not.toBe(untouched[0]);
+    expect(after[2]?.props.fieldInstance).not.toBe(untouched[1]);
+    expect(after.map(field => field.props.nativeText)).toEqual(['alpha', 'beta', '']);
+    // The added row changes the row count prop, so surviving rows reconcile,
+    // but they never remount (their field instances above stay identical).
+    expect(h.fieldRenders.get('Command 1')).toBeGreaterThan(rowOneRenders ?? 0);
+    expect(h.fieldRenders.get('Command 2')).toBeGreaterThan(rowTwoRenders ?? 0);
+
+    unmount();
+  });
+
+  it('move carries each row instance and its native text to the new position', async () => {
+    h.query.data = testCommands(['alpha', 'beta', 'gamma']);
+    h.query.isPending = false;
+
+    const { renderer, unmount } = await mountScreen();
+    const before = findFields(renderer.root);
+    const first = before[0]?.props.fieldInstance;
+    const second = before[1]?.props.fieldInstance;
+    const third = before[2]?.props.fieldInstance;
+    const rowOneRenders = h.fieldRenders.get('Command 1');
+
+    pressMove(renderer.root, 'down', 2);
+
+    expect(findFields(renderer.root).map(field => field.props.nativeText)).toEqual([
+      'alpha',
+      'gamma',
+      'beta',
+    ]);
+    const after = findFields(renderer.root);
+    expect(after[0]?.props.fieldInstance).toBe(first);
+    expect(after[1]?.props.fieldInstance).toBe(third);
+    expect(after[2]?.props.fieldInstance).toBe(second);
+    expect(h.fieldRenders.get('Command 1')).toBe(rowOneRenders);
+
+    unmount();
+  });
+
+  it('remove keeps each surviving row instance and native text aligned with its command', async () => {
+    h.query.data = testCommands(['alpha', 'beta', 'gamma']);
+    h.query.isPending = false;
+
+    const { renderer, unmount } = await mountScreen();
+    const before = findFields(renderer.root);
+    const second = before[1]?.props.fieldInstance;
+    const third = before[2]?.props.fieldInstance;
+
+    pressPressable(renderer.root, 'Delete command 1', 0);
+
+    expect(findFields(renderer.root).map(field => field.props.nativeText)).toEqual([
+      'beta',
+      'gamma',
+    ]);
+    const after = findFields(renderer.root);
+    expect(after[0]?.props.fieldInstance).toBe(second);
+    expect(after[1]?.props.fieldInstance).toBe(third);
+
+    const rowTwoRenders = h.fieldRenders.get('Command 2');
+    pressPressable(renderer.root, 'Delete command 2', 0);
+    expect(findFields(renderer.root).map(field => field.props.nativeText)).toEqual(['beta']);
+    expect(findFields(renderer.root)[0]?.props.fieldInstance).toBe(second);
+    // The removed row leaves the tree instead of reconciling in place.
+    expect(h.fieldRenders.get('Command 2')).toBe(rowTwoRenders);
+
+    unmount();
+  });
+
+  it('duplicate command text keeps distinct row identities through removal', async () => {
+    h.query.data = testCommands(['same', 'same']);
+    h.query.isPending = false;
+
+    const { renderer, unmount } = await mountScreen();
+    const before = findFields(renderer.root);
+    expect(before[0]?.props.fieldInstance).not.toBe(before[1]?.props.fieldInstance);
+    const second = before[1]?.props.fieldInstance;
+
+    pressPressable(renderer.root, 'Delete command 1', 0);
+
+    const after = findFields(renderer.root);
+    expect(after).toHaveLength(1);
+    expect(after[0]?.props.fieldInstance).toBe(second);
+    expect(after[0]?.props.nativeText).toBe('same');
+
+    unmount();
+  });
+
+  it('reseeds clean fields only when the refreshed server list changes', async () => {
+    h.query.data = testCommands(['old']);
+    h.query.isPending = false;
+    h.query.dataUpdatedAt = 1;
+
+    const { renderer, queryClient, unmount } = await mountScreen();
+    const initial = findFields(renderer.root)[0]?.props.fieldInstance;
+
+    h.query.data = testCommands(['old']);
+    h.query.dataUpdatedAt = 2;
+    act(() => {
+      rerenderScreen(renderer, queryClient);
+    });
+    expect(findFields(renderer.root)[0]?.props.fieldInstance).toBe(initial);
+
+    h.query.data = testCommands(['remote edit']);
+    h.query.dataUpdatedAt = 3;
+    act(() => {
+      rerenderScreen(renderer, queryClient);
+    });
+    const reseeded = findFields(renderer.root)[0];
+    expect(reseeded?.props.fieldInstance).not.toBe(initial);
+    expect(reseeded?.props.nativeText).toBe('remote edit');
 
     unmount();
   });

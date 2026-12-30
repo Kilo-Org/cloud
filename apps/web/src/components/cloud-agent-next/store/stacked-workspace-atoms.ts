@@ -2,9 +2,6 @@ import { atom } from 'jotai';
 
 export type StackedWorkspaceTarget = {
   worktreeId: string;
-  branch: string;
-  repository: string;
-  prNumber: number | null;
   organizationId: string | null;
 };
 

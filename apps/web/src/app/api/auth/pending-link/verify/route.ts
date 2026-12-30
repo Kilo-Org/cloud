@@ -43,15 +43,14 @@ const bodySchema = z.object({
 });
 const MAX_VERIFY_BODY_BYTES = 16 * 1024;
 
-async function attemptsLeft(challengeId: string | null): Promise<number | undefined> {
-  if (!challengeId) return undefined;
+async function attemptsLeft(challengeId: string): Promise<number | undefined> {
   const [row] = await db
-    .select({ attempts: magic_link_tokens.attempts, legacy: magic_link_tokens.legacy_attempts })
+    .select({ attempts: magic_link_tokens.attempts })
     .from(magic_link_tokens)
     .where(eq(magic_link_tokens.challenge_id, challengeId))
     .limit(1);
   if (!row) return undefined;
-  return Math.max(0, SIGN_IN_CODE_MAX_ATTEMPTS - row.attempts - row.legacy);
+  return Math.max(0, SIGN_IN_CODE_MAX_ATTEMPTS - row.attempts);
 }
 
 export const POST = withRestTiming('/api/auth/pending-link/verify', async (request: Request) => {
@@ -176,7 +175,7 @@ async function verifyPendingLinkCode(
     return NextResponse.json<PendingLinkErrorResponse>(
       {
         error: PENDING_LINK_ERROR_CODES.invalidCode,
-        attemptsLeft: await attemptsLeft(row.email_code_challenge_id),
+        attemptsLeft: await attemptsLeft(challengeId),
       },
       { status: 401 }
     );
@@ -228,7 +227,7 @@ async function verifyPendingLinkCode(
     return NextResponse.json<PendingLinkErrorResponse>(
       {
         error: PENDING_LINK_ERROR_CODES.invalidCode,
-        attemptsLeft: await attemptsLeft(row.email_code_challenge_id),
+        attemptsLeft: await attemptsLeft(challengeId),
       },
       { status: 401 }
     );

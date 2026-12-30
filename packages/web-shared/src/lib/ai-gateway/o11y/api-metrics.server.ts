@@ -428,6 +428,8 @@ async function postMetricBody(
   }
 }
 
+const API_METRICS_LEGACY_FALLBACK_CONCURRENCY = 4;
+
 async function sendMetricBatch(authorization: string, batch: MetricBatch): Promise<void> {
   const sender = apiMetricsSender;
   if (sender.kind !== 'sts') return;
@@ -441,10 +443,21 @@ async function sendMetricBatch(authorization: string, batch: MetricBatch): Promi
   if (outcome !== 'legacy_rejected') return;
 
   // An older receiver validates the legacy single-object contract and rejects an array before
-  // writing anything. Send the same metrics as singletons; never retry ambiguous failures.
+  // writing anything. Send the same metrics as singletons; never retry ambiguous failures. Bound
+  // the fallback concurrency so a large batch cannot burst requests at a degraded receiver.
   console.error('o11y api metrics: ingest rejected metric', { status: 400 });
+  let nextIndex = 0;
+  const worker = async () => {
+    while (nextIndex < batch.items.length) {
+      const item = batch.items[nextIndex++];
+      await postMetricBody(sender, authorization, item.body, false);
+    }
+  };
   await Promise.all(
-    batch.items.map(item => postMetricBody(sender, authorization, item.body, false))
+    Array.from(
+      { length: Math.min(API_METRICS_LEGACY_FALLBACK_CONCURRENCY, batch.items.length) },
+      () => worker()
+    )
   );
 }
 

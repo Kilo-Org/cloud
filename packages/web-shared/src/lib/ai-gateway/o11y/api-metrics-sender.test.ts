@@ -770,6 +770,51 @@ describe('api metrics sender, sts', () => {
     });
   });
 
+  test('bounds legacy fallback concurrency when an older receiver rejects a batch', async () => {
+    const legacyRejection = new Response(
+      JSON.stringify({
+        success: false,
+        error: 'Invalid request body',
+        issues: [
+          {
+            code: 'invalid_type',
+            expected: 'object',
+            path: [],
+            message: 'Invalid input: expected object, received array',
+          },
+        ],
+      }),
+      { status: 400, headers: { 'content-type': 'application/json' } }
+    );
+    const pending: Array<() => void> = [];
+    mockFetch.mockImplementation((_input, init) => {
+      const body = typeof init?.body === 'string' ? init.body : '';
+      if (body.startsWith('[')) return Promise.resolve(legacyRejection);
+      return new Promise<Response>(resolve => {
+        pending.push(() => resolve(new Response(null, { status: 204 })));
+      });
+    });
+    mockTokenGetHeld.mockReturnValue({ status: 'token', token: TOKEN });
+    const { sender } = await loadSender({});
+    for (let i = 0; i < 12; i++) {
+      sender.emitApiMetrics({ ...params, kiloUserId: `user-${i}` });
+    }
+
+    const done = runDeferred();
+    // The sender imports its token module lazily, so let the event loop reach the fallback sends.
+    for (let i = 0; i < 100 && pending.length < 4; i++) {
+      await new Promise(resolve => setImmediate(resolve));
+    }
+    expect(mockFetch).toHaveBeenCalledTimes(5);
+
+    while (pending.length > 0) {
+      for (const resolve of pending.splice(0)) resolve();
+      await new Promise(resolve => setImmediate(resolve));
+    }
+    await done;
+    expect(mockFetch).toHaveBeenCalledTimes(13);
+  });
+
   test.each([
     [
       'a non-legacy validation rejection',

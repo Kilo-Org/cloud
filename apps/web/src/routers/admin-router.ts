@@ -65,6 +65,7 @@ import {
 import {
   isGoneOrDeletingBlockedReason,
   isRetiredInternalBotBlockedReason,
+  SERVICE_ACCOUNT_DELETED_REASON,
 } from '@kilocode/db/user-soft-delete';
 import { isNewSession } from '@/lib/cloud-agent/session-type';
 import {
@@ -1447,7 +1448,7 @@ export const adminRouter = createTRPCRouter({
                 message: 'Block reason prefix is reserved for internal bot retirement',
               });
             }
-            if (input.blocked_reason.trim() === 'service-account-deleted') {
+            if (input.blocked_reason.trim() === SERVICE_ACCOUNT_DELETED_REASON) {
               throw new TRPCError({
                 code: 'BAD_REQUEST',
                 message: 'Block reason is reserved for service account deletion',
@@ -1474,7 +1475,7 @@ export const adminRouter = createTRPCRouter({
                 message: 'Cannot unblock a retired internal bot user',
               });
             }
-            if (current?.blocked_reason === 'service-account-deleted') {
+            if (current?.blocked_reason === SERVICE_ACCOUNT_DELETED_REASON) {
               throw new TRPCError({
                 code: 'FORBIDDEN',
                 message: 'Cannot unblock a deleted service account',

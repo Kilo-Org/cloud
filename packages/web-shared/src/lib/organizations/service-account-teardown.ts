@@ -5,6 +5,7 @@ import {
   organization_service_accounts,
   organizations,
 } from '@kilocode/db/schema';
+import { SERVICE_ACCOUNT_DELETED_REASON } from '@kilocode/db/user-soft-delete-reasons';
 import type { DrizzleTransaction } from '@kilocode/web-shared/lib/drizzle';
 import { and, asc, eq, inArray, isNull, sql } from 'drizzle-orm';
 import {
@@ -14,7 +15,7 @@ import {
 } from '@kilocode/web-shared/lib/uts-bff/web-authority-outbox';
 
 export const SERVICE_ACCOUNT_SUSPENDED_REASON = 'service-account-suspended';
-export const SERVICE_ACCOUNT_DELETED_REASON = 'service-account-deleted';
+export { SERVICE_ACCOUNT_DELETED_REASON };
 
 const SERVICE_ACCOUNT_TEARDOWN_ACTOR = 'system:service-account-deletion';
 

@@ -45,6 +45,7 @@ jest.mock('@tanstack/react-query', () => ({
 jest.mock('@kilocode/db/user-soft-delete-reasons', () => ({
   isGoneOrDeletingBlockedReason: () => false,
   isRetiredInternalBotBlockedReason: () => false,
+  SERVICE_ACCOUNT_DELETED_REASON: 'service-account-deleted',
 }));
 jest.mock('@/lib/admin-utils', () => ({
   formatDate: () => '2026-01-01',

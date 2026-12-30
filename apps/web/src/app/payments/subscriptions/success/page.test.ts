@@ -47,7 +47,7 @@ jest.mock('@/components/payment/StripeSessionStatusChecker', () => ({
 
 const pagePromise = import('./page');
 
-const organizationId = '00000000-0000-4000-8000-000000000001';
+const organizationId = '00000000-0000-4000-8000-00000000000a';
 const sessionId = 'cs_test_1';
 const resolvedAuth = { user: { id: 'user-1' }, authFailedResponse: null };
 
@@ -144,9 +144,12 @@ describe('SubscriptionSuccessPage', () => {
   });
 
   test('canonicalizes an uppercase organizationId before lookup and redirect', async () => {
-    await expect(
-      renderPage({ organizationId: organizationId.toUpperCase() })
-    ).rejects.toBeInstanceOf(RedirectSignal);
+    const uppercaseOrganizationId = organizationId.toUpperCase();
+    expect(uppercaseOrganizationId).not.toBe(organizationId);
+
+    await expect(renderPage({ organizationId: uppercaseOrganizationId })).rejects.toBeInstanceOf(
+      RedirectSignal
+    );
 
     expect(mockGetByStripeSessionId).toHaveBeenCalledWith({ organizationId, sessionId });
     expect(mockRedirect).toHaveBeenCalledWith(`/organizations/${organizationId}`);

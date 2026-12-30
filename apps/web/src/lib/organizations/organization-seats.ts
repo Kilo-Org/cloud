@@ -52,8 +52,39 @@ import { bumpOrganizationGroupPolicyRevision } from '@kilocode/web-shared/lib/or
 import { invalidateOrganizationEntitlementCache } from '@kilocode/web-shared/lib/organizations/organization-entitlement-cache';
 import { syncOrganizationSeatCount } from '@kilocode/web-shared/lib/organizations/organization-seat-purchases';
 import { invalidateActiveKiloPassSeatSubscriptionCache } from '@/lib/kilo-pass-org/seat-subscription';
+import { sanitizeErrorForTelemetry } from '@/lib/sanitize-error-for-telemetry';
+import { redactEmailAddressesInAuditText } from '@kilocode/web-shared/lib/redact-email-addresses-in-text';
 
 const sentryError = sentryLogger('organization_seats', 'error');
+
+function redactEmailAddressesInErrorChain(error: unknown): void {
+  let current: unknown = error;
+  const seen = new Set<unknown>();
+  while (current instanceof Error && !seen.has(current)) {
+    seen.add(current);
+    current.name = redactEmailAddressesInAuditText(current.name);
+    current.message = redactEmailAddressesInAuditText(current.message);
+    if (typeof current.stack === 'string') {
+      current.stack = current.stack
+        .split('\n')
+        .map(line => redactEmailAddressesInAuditText(line))
+        .join('\n');
+    }
+    const errorWithCode = current as Error & { code?: unknown };
+    if (typeof errorWithCode.code === 'string') {
+      errorWithCode.code = redactEmailAddressesInAuditText(errorWithCode.code);
+    }
+    current = (current as Error & { cause?: unknown }).cause;
+  }
+}
+
+function sanitizeSubscriptionEmailError(error: unknown, recipientEmail: string): unknown {
+  const secrets =
+    recipientEmail.length > 0 ? [recipientEmail, encodeURIComponent(recipientEmail)] : [];
+  const sanitized = sanitizeErrorForTelemetry(error, secrets);
+  redactEmailAddressesInErrorChain(sanitized);
+  return sanitized;
+}
 
 const SubscriptionMetadataSchema = z.object({
   type: z.string(),
@@ -515,7 +546,7 @@ export function handleSubscriptionUpdatedNonEssential(meta: SubscriptionMetadata
           organizationId: meta.organizationId,
         });
       } catch (emailError) {
-        captureException(emailError, {
+        captureException(sanitizeSubscriptionEmailError(emailError, email), {
           tags: { source: 'subscription_renewed_email' },
           extra: { organizationId: meta.organizationId },
         });
@@ -548,7 +579,7 @@ export function handleSubscriptionEndedNonEssential(meta: SubscriptionMetadata) 
           organizationId: meta.organizationId,
         });
       } catch (emailError) {
-        captureException(emailError, {
+        captureException(sanitizeSubscriptionEmailError(emailError, email), {
           tags: { source: 'subscription_cancelled_email' },
           extra: { organizationId: meta.organizationId },
         });
@@ -581,7 +612,7 @@ export function handleSubscriptionCreatedNonEssential(meta: SubscriptionMetadata
         organizationId: meta.organizationId,
       });
     } catch (emailError) {
-      captureException(emailError, {
+      captureException(sanitizeSubscriptionEmailError(emailError, user.google_user_email), {
         tags: { source: 'subscription_created_email' },
         extra: { organizationId: meta.organizationId },
       });

@@ -301,6 +301,7 @@ describe('WorktreeChangesButton', () => {
   let root: Root;
   let dom: ReturnType<typeof installDom>;
   let queryClient: QueryClient;
+  let restoreMatchMedia: (() => void) | null = null;
   const queryKey = getWorktreeChangesQueryKey({ userId, cloudAgentSessionId });
   const baseButtonProps = {
     userId,
@@ -369,6 +370,7 @@ describe('WorktreeChangesButton', () => {
   beforeEach(() => {
     mockRefreshSignal = null;
     mockFilePaneRenders.length = 0;
+    restoreMatchMedia = null;
     dom = installDom();
     root = createRoot(dom.container);
     queryClient = new QueryClient({
@@ -385,7 +387,119 @@ describe('WorktreeChangesButton', () => {
     queryClient.clear();
     focusManager.setFocused(true);
     onlineManager.setOnline(true);
+    restoreMatchMedia?.();
+    restoreMatchMedia = null;
     dom.cleanup();
+  });
+
+  function installMatchMedia(initialMatches: boolean) {
+    let matches = initialMatches;
+    const listeners = new Set<(event: MediaQueryListEvent) => void>();
+    const mediaQueryList = {
+      media: '(min-width: 640px)',
+      get matches() {
+        return matches;
+      },
+      onchange: null,
+      addEventListener: (_type: string, listener: (event: MediaQueryListEvent) => void) => {
+        listeners.add(listener);
+      },
+      removeEventListener: (_type: string, listener: (event: MediaQueryListEvent) => void) => {
+        listeners.delete(listener);
+      },
+      addListener: (listener: (event: MediaQueryListEvent) => void) => {
+        listeners.add(listener);
+      },
+      removeListener: (listener: (event: MediaQueryListEvent) => void) => {
+        listeners.delete(listener);
+      },
+      dispatchEvent: () => true,
+    };
+    const previousMatchMedia = Object.getOwnPropertyDescriptor(dom.window, 'matchMedia');
+    Object.defineProperty(dom.window, 'matchMedia', {
+      value: () => mediaQueryList,
+      configurable: true,
+      writable: true,
+    });
+    restoreMatchMedia = () => {
+      if (previousMatchMedia) {
+        Object.defineProperty(dom.window, 'matchMedia', previousMatchMedia);
+      } else {
+        Reflect.deleteProperty(dom.window, 'matchMedia');
+      }
+    };
+    return {
+      listenerCount: () => listeners.size,
+      setMatches: (next: boolean) => {
+        matches = next;
+        act(() => {
+          for (const listener of listeners) {
+            listener({ matches: next } as MediaQueryListEvent);
+          }
+        });
+      },
+    };
+  }
+
+  it('does not mount the hidden diff pane on a mobile list until a file is selected', async () => {
+    const media = installMatchMedia(false);
+    mockReadChanges.mockResolvedValue(
+      savedFiles(['src/a.ts', 'src/b.ts'], 1, new Date().toISOString())
+    );
+    renderView(true);
+    await settle();
+
+    expect(dom.container.querySelector('[data-file-pane-path]')).toBeNull();
+    expect(mockFilePaneRenders).toHaveLength(0);
+
+    const fileButton = Array.from(dom.container.querySelectorAll<HTMLButtonElement>('button')).find(
+      button => button.textContent?.includes('src/b.ts')
+    );
+    act(() => fileButton?.click());
+
+    expect(
+      dom.container.querySelector('[data-file-pane-path]')?.getAttribute('data-file-pane-path')
+    ).toBe('src/b.ts');
+    expect(mockFilePaneRenders.map(render => render.path)).toContain('src/b.ts');
+
+    const rendersBeforeBack = mockFilePaneRenders.length;
+    const backButton = dom.container.querySelector<HTMLButtonElement>(
+      'button[aria-label="Back to changed files"]'
+    );
+    act(() => backButton?.click());
+
+    expect(dom.container.querySelector('[data-file-pane-path]')).toBeNull();
+    expect(mockFilePaneRenders).toHaveLength(rendersBeforeBack);
+    expect(media.listenerCount()).toBe(1);
+  });
+
+  it('mounts the diff pane immediately on desktop without selecting a file', async () => {
+    installMatchMedia(true);
+    mockReadChanges.mockResolvedValue(savedFiles(['src/a.ts'], 1, new Date().toISOString()));
+    renderView(true);
+    await settle();
+
+    expect(
+      dom.container.querySelector('[data-file-pane-path]')?.getAttribute('data-file-pane-path')
+    ).toBe('src/a.ts');
+    expect(mockFilePaneRenders.map(render => render.path)).toEqual(['src/a.ts']);
+  });
+
+  it('mounts and unmounts the diff pane when crossing the desktop breakpoint', async () => {
+    const media = installMatchMedia(false);
+    mockReadChanges.mockResolvedValue(savedFiles(['src/a.ts'], 1, new Date().toISOString()));
+    renderView(true);
+    await settle();
+
+    expect(dom.container.querySelector('[data-file-pane-path]')).toBeNull();
+
+    media.setMatches(true);
+    expect(
+      dom.container.querySelector('[data-file-pane-path]')?.getAttribute('data-file-pane-path')
+    ).toBe('src/a.ts');
+
+    media.setMatches(false);
+    expect(dom.container.querySelector('[data-file-pane-path]')).toBeNull();
   });
 
   it('does not fetch when mounted closed without cached changes', async () => {
@@ -576,6 +690,16 @@ describe('WorktreeChangesButton', () => {
 
     expect(mockReadChanges).toHaveBeenCalledTimes(2);
     expect(queryClient.getQueryData<GetWorktreeChangesOutput>(queryKey)).toEqual(saved(2));
+  });
+
+  it('renders the no-changes message when the desktop pane has no files', async () => {
+    installMatchMedia(true);
+    mockReadChanges.mockResolvedValue(savedFiles([], 1));
+    renderView(true);
+    await settle();
+
+    expect(dom.container.querySelector('[data-file-pane-path]')).toBeNull();
+    expect(dom.container.textContent).toContain('No changed files.');
   });
 
   it('previews sidebar drag width via CSS variable without re-rendering memoized subtrees', async () => {

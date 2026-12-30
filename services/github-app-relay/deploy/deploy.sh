@@ -146,6 +146,140 @@ RELAY_PORT="${CONFIG_VALUES[4]}"
 RELAY_HEALTH_URL="${RELAY_HEALTH_URL:-${RELAY_PUBLIC_URL%/}/healthz}"
 RELAY_REFUSAL_URL="${RELAY_REFUSAL_URL:-${RELAY_PUBLIC_URL%/}/sts-github-app/orgs/Other-Org/installation}"
 
+# startup.sh must remain self-contained for GCP instance metadata boot, so its
+# Node.js pins are duplicated from .nvmrc and the shared tarball checksums.
+# Fail closed before building or contacting the VM if any pin drifts.
+NVMrc_FILE="$REPO_ROOT/.nvmrc"
+CHECKSUMS_FILE="$REPO_ROOT/.github/actions/pnpm-store/node-cache/checksums.json"
+STARTUP_FILE="$RELAY_DIR/deploy/startup.sh"
+RELAY_PACKAGE_FILE="$RELAY_DIR/package.json"
+if ! "$NODE_BIN" - "$NVMrc_FILE" "$CHECKSUMS_FILE" "$STARTUP_FILE" "$RELAY_PACKAGE_FILE" <<'NODE'
+const fs = require('node:fs');
+const [nvmrcPath, checksumsPath, startupPath, packagePath] = process.argv.slice(2);
+const fail = message => {
+  console.error(`::error::${message}`);
+  process.exit(1);
+};
+const readRequired = (path, label) => {
+  try {
+    return fs.readFileSync(path, 'utf8');
+  } catch (error) {
+    fail(`Unable to read ${label} (${path}): ${error.message}`);
+  }
+};
+const nodeVersion = readRequired(nvmrcPath, '.nvmrc').trim();
+if (!/^[0-9]+\.[0-9]+\.[0-9]+$/.test(nodeVersion)) {
+  fail(`.nvmrc must contain a strict X.Y.Z Node.js version, got: ${JSON.stringify(nodeVersion)}`);
+}
+let checksums;
+try {
+  checksums = JSON.parse(readRequired(checksumsPath, 'node-cache checksums.json'));
+} catch (error) {
+  fail(`Invalid JSON in ${checksumsPath}: ${error.message}`);
+}
+if (checksums === null || typeof checksums !== 'object' || Array.isArray(checksums)) {
+  fail(`${checksumsPath} must contain a JSON object`);
+}
+const expectedTarball = `node-v${nodeVersion}-linux-x64.tar.xz`;
+const expectedSha256 = checksums[expectedTarball];
+if (typeof expectedSha256 !== 'string' || !/^[0-9a-f]{64}$/.test(expectedSha256)) {
+  fail(`${checksumsPath} must contain a lowercase 64-hex SHA-256 for ${expectedTarball}`);
+}
+const startupLines = readRequired(startupPath, 'startup.sh').split(/\r?\n/);
+const readAssignment = (name, expand, version) => {
+  const candidates = startupLines.filter(line =>
+    new RegExp(`^\\s*(?:export\\s+)?${name}(?:=|\\s)`).test(line)
+  );
+  if (candidates.length !== 1) {
+    fail(`startup.sh must contain exactly one ${name} assignment (found ${candidates.length})`);
+  }
+  const match = candidates[0].match(new RegExp(`^\\s*(?:export\\s+)?${name}=(.*)$`));
+  if (!match) {
+    fail(`startup.sh ${name} assignment is malformed: ${candidates[0]}`);
+  }
+  let raw = match[1].trim();
+  if (raw.length === 0) {
+    fail(`startup.sh ${name} must not be empty`);
+  }
+  const expandVersion = value => {
+    const expanded = value
+      .replace(/\$\{NODE_VERSION\}/g, version)
+      .replace(/\$NODE_VERSION(?![A-Za-z0-9_])/g, version);
+    if (expanded.includes('$')) {
+      fail(`startup.sh ${name} contains an unsupported or unexpanded variable reference`);
+    }
+    return expanded;
+  };
+  if (raw.startsWith("'") || raw.startsWith('"')) {
+    const quote = raw[0];
+    if (raw.length < 2 || !raw.endsWith(quote)) {
+      fail(`startup.sh ${name} has unterminated quoting`);
+    }
+    raw = raw.slice(1, -1);
+    if (quote === "'") {
+      if (raw.includes('$')) {
+        fail(`startup.sh ${name} must not single-quote an unexpanded shell variable reference`);
+      }
+      return raw;
+    }
+  } else if (raw.includes('$') && !expand) {
+    fail(`startup.sh ${name} must be a literal value`);
+  }
+  return expand ? expandVersion(raw) : raw;
+};
+const startupVersion = readAssignment('NODE_VERSION', false, nodeVersion);
+if (!/^[0-9]+\.[0-9]+\.[0-9]+$/.test(startupVersion)) {
+  fail(`startup.sh NODE_VERSION must be a strict X.Y.Z version, got: ${JSON.stringify(startupVersion)}`);
+}
+if (startupVersion !== nodeVersion) {
+  fail(`startup.sh NODE_VERSION (${startupVersion}) does not match .nvmrc (${nodeVersion})`);
+}
+const startupSha256 = readAssignment('NODE_SHA256', false, nodeVersion);
+if (!/^[0-9a-f]{64}$/.test(startupSha256)) {
+  fail(`startup.sh NODE_SHA256 must be a lowercase 64-hex SHA-256, got: ${JSON.stringify(startupSha256)}`);
+}
+if (startupSha256 !== expectedSha256) {
+  fail(`startup.sh NODE_SHA256 (${startupSha256}) does not match checksums.json for ${expectedTarball}`);
+}
+const startupTarball = readAssignment('NODE_TARBALL', true, startupVersion);
+if (startupTarball !== expectedTarball) {
+  fail(`startup.sh NODE_TARBALL (${startupTarball}) does not match ${expectedTarball}`);
+}
+let relayPackage;
+try {
+  relayPackage = JSON.parse(readRequired(packagePath, 'services/github-app-relay/package.json'));
+} catch (error) {
+  fail(`Invalid JSON in ${packagePath}: ${error.message}`);
+}
+if (
+  relayPackage === null ||
+  typeof relayPackage !== 'object' ||
+  Array.isArray(relayPackage) ||
+  relayPackage.scripts === null ||
+  typeof relayPackage.scripts !== 'object' ||
+  typeof relayPackage.scripts.build !== 'string'
+) {
+  fail('services/github-app-relay/package.json must define a string scripts.build');
+}
+const targetFlags = [...relayPackage.scripts.build.matchAll(/(?:^|\s)--target=(\S+)/g)].map(
+  match => match[1]
+);
+if (targetFlags.length !== 1) {
+  fail(
+    `services/github-app-relay/package.json scripts.build must contain exactly one --target flag (found ${targetFlags.length})`
+  );
+}
+const expectedMajor = nodeVersion.split('.')[0];
+if (targetFlags[0] !== `node${expectedMajor}`) {
+  fail(
+    `services/github-app-relay/package.json scripts.build --target=${targetFlags[0]} does not match .nvmrc major node${expectedMajor}`
+  );
+}
+NODE
+then
+  exit 1
+fi
+
 SSH_KEY_ARGS=()
 if [[ -n "${RELAY_SSH_KEY_FILE:-}" ]]; then
   SSH_KEY_ARGS=(--ssh-key-file="$RELAY_SSH_KEY_FILE" --ssh-key-expire-after="$RELAY_SSH_KEY_EXPIRE_AFTER")
@@ -286,7 +420,6 @@ fi
 SERVER_FILE="$RELAY_DIR/dist/server.mjs"
 CADDY_TEMPLATE="$RELAY_DIR/deploy/Caddyfile"
 UNIT_TEMPLATE="$RELAY_DIR/deploy/github-app-relay.service"
-STARTUP_FILE="$RELAY_DIR/deploy/startup.sh"
 
 mkdir -p "$TMP_DIR/artifacts"
 CADDY_FILE="$TMP_DIR/artifacts/Caddyfile"

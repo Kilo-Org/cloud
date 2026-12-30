@@ -1,6 +1,7 @@
 import {
   INTERNAL_READ_PROXY_PATHS as PATHS,
   InternalReadProxyPosthogResultSchema,
+  POSTHOG_MAX_PROJECTED_TEXT_CHARS,
   isInternalReadProxyAuditEvent,
   type BundleResult,
 } from '@kilocode/sts-contracts';
@@ -528,7 +529,7 @@ describe('PostHog internal read proxy', () => {
       ...RAW_FLAG,
       id: 2,
       key: 'gamma',
-      name: `${'a'.repeat(120)}hidden-tail-secret`,
+      name: `${'a'.repeat(POSTHOG_MAX_PROJECTED_TEXT_CHARS)}hidden-tail-secret`,
       tags: ['ui'],
     };
     const fetchUpstream = vi.fn<typeof fetch>(async () =>
@@ -588,7 +589,7 @@ describe('PostHog internal read proxy', () => {
     expect(result.text).not.toContain(fakeKey);
     expect(result.body).toMatchObject({
       flag: {
-        tags: ['owner [email]', 'key [secret]', 'y'.repeat(120)],
+        tags: ['owner [email]', 'key [secret]', 'y'.repeat(POSTHOG_MAX_PROJECTED_TEXT_CHARS)],
         evaluationContexts: ['ctx [email]'],
         payloadKeys: ['payload [email]'],
         groups: [{ rolloutPercentage: 10, propertyCount: 0, variant: 'v [email]' }],
@@ -789,7 +790,13 @@ describe('PostHog internal read proxy', () => {
     });
     expect(list.text).not.toContain('alice@example.com');
     expect(list.body).toMatchObject({
-      flags: [{ name: expect.stringMatching(/^.{1,120}$/s) }],
+      flags: [
+        {
+          name: expect.stringMatching(
+            new RegExp(`^.{1,${POSTHOG_MAX_PROJECTED_TEXT_CHARS}}$`, 's')
+          ),
+        },
+      ],
     });
 
     const activeStatus = await proxy.post(PATHS.posthogFlagsStatus, { flagId: 1 });

@@ -18,7 +18,6 @@ import {
   waitOnExecutionContext,
 } from 'cloudflare:test';
 import { beforeEach, describe, expect, it, vi } from 'vitest';
-import type { AuthDeps } from '../../src/auth';
 import { invalidateAxiomIngestBillingCache } from '../../src/billing/axiom';
 import { executeAwsCostExplorer } from '../../src/billing/aws';
 import { BillingResultCache, BILLING_RESULT_CACHE_TTL_MS } from '../../src/billing/cache';
@@ -33,12 +32,10 @@ import {
 } from '../../src/env';
 import { handleRequest } from '../../src/index';
 import type { RouteExecutionOutput } from '../../src/routes';
-import {
-  invalidateSentryStatsProjectIdCache,
-  SentryStatsProjectIdCache,
-} from '../../src/sentry/routes';
+import { invalidateSentryProjectIdCache, SentryProjectIdCache } from '../../src/sentry/client';
 import type * as UpstreamModule from '../../src/upstream';
 import { fakeAuthDeps } from './fake-auth';
+import { createStsVerifier } from './workload-harness';
 import wrangler from '../../wrangler.jsonc?raw';
 
 const mockContractState = vi.hoisted(() => ({ maxBillingRows: 7 }));
@@ -113,36 +110,6 @@ function requestBodyTextOf(init?: RequestInit): string {
   return typeof init?.body === 'string' ? init.body : '{}';
 }
 
-function stsVerifier(workload = 'kwf-scanner') {
-  const verify = vi.fn(async (_input: string, route: { scope: string }) => {
-    const now = Math.floor(Date.now() / 1000);
-    return {
-      ok: true as const,
-      issuerKind: 'sts',
-      credential: 'access_token',
-      caller: { kind: 'service' as const, workload },
-      claims: {
-        iss: 'http://localhost:8825',
-        aud: 'internal-read-proxy',
-        sub: `service:${workload}`,
-        client_id: workload,
-        jti: crypto.randomUUID(),
-        iat: now,
-        exp: now + 300,
-        env: 'development' as const,
-        scope: route.scope,
-      },
-    };
-  });
-  return {
-    verify,
-    warm: vi.fn(),
-    checkBrowserSession: vi.fn(async () => ({ ok: true as const })),
-    checkUtsTokenRecord: vi.fn(async () => ({ ok: true as const })),
-    checkUtsPatRecord: vi.fn(async () => ({ ok: true as const })),
-  } as unknown as AuthDeps['verifier'];
-}
-
 function makeEnv(secrets: Record<string, string>): Env {
   const bundle: BundleResult = {
     status: 'ok',
@@ -199,7 +166,7 @@ async function callRoute(
   workload = 'kwf-scanner'
 ) {
   const testEnv = makeEnv(secrets);
-  const verifier = stsVerifier(workload);
+  const verifier = createStsVerifier({ workload });
   const authDeps = fakeAuthDeps({ verifier });
   const ctx = createExecutionContext();
   const response = await handleRequest(
@@ -224,7 +191,7 @@ describe('billing & sentry stats IRP routes for kwf-scanner', () => {
     invalidateVercelBillingCache();
     invalidateCloudflareBillingCache();
     invalidateAxiomIngestBillingCache();
-    invalidateSentryStatsProjectIdCache();
+    invalidateSentryProjectIdCache();
   });
 
   it('keeps CF_ACCOUNT_ID in parity with wrangler.jsonc account_id', () => {
@@ -1263,7 +1230,7 @@ describe('billing & sentry stats IRP routes for kwf-scanner', () => {
       secrets
     );
     expect(projectCalls).toHaveLength(3);
-    invalidateSentryStatsProjectIdCache('kilocode-web');
+    invalidateSentryProjectIdCache('kilocode-web');
     await callRoute(
       PATHS.sentryStatsGet,
       { statsPeriod: '30d', category: 'error' },
@@ -1272,7 +1239,7 @@ describe('billing & sentry stats IRP routes for kwf-scanner', () => {
     );
     expect(projectCalls).toHaveLength(4);
     expect(projectCalls.at(-1)).toContain('/projects/anaconda-nq/kilocode-web/');
-    invalidateSentryStatsProjectIdCache();
+    invalidateSentryProjectIdCache();
     await callRoute(
       PATHS.sentryStatsGet,
       { statsPeriod: '30d', category: 'error' },
@@ -1342,7 +1309,7 @@ describe('billing & sentry stats IRP routes for kwf-scanner', () => {
       secrets
     );
     expect(projectCalls).toHaveLength(3);
-    invalidateSentryStatsProjectIdCache('kilocode-web');
+    invalidateSentryProjectIdCache('kilocode-web');
     failWeb = true;
     const failed = await callRoute(
       PATHS.sentryStatsGet,
@@ -1391,40 +1358,119 @@ describe('billing & sentry stats IRP routes for kwf-scanner', () => {
     expect(fetchMock).toHaveBeenCalledTimes(callsAfterWarm);
   });
 
-  it('bounds Sentry project ID cache entries by LRU order and TTL', () => {
-    let now = 0;
-    const cache = new SentryStatsProjectIdCache(2, 1000, () => now);
-    const generation = cache.snapshotGeneration();
-    cache.set('org', 'a', { id: '1', slug: 'a' }, generation);
-    cache.set('org', 'b', { id: '2', slug: 'b' }, generation);
-    expect(cache.get('org', 'a')).toEqual({ id: '1', slug: 'a' });
-    cache.set('org', 'c', { id: '3', slug: 'c' }, generation);
-    expect(cache.get('org', 'b')).toBeUndefined();
-    expect(cache.get('org', 'a')).toEqual({ id: '1', slug: 'a' });
-    expect(cache.get('org', 'c')).toEqual({ id: '3', slug: 'c' });
-    now = 1000;
-    expect(cache.get('org', 'a')).toBeUndefined();
-    expect(cache.get('org', 'c')).toBeUndefined();
+  it('bounds Sentry project ID cache entries by LRU order and TTL', async () => {
+    const startedAt = Date.now();
+    let now = startedAt;
+    let calls = 0;
+    const fetchImpl = vi.fn<typeof fetch>(async input => {
+      calls += 1;
+      const slug = requestUrlOf(input).split('/').at(-2) ?? '';
+      return Response.json({ id: { a: '1', b: '2', c: '3' }[slug] ?? '9', slug });
+    });
+    const cache = new SentryProjectIdCache({ maxEntries: 2, now: () => now, ttlMs: 1000 });
+    const args = (allowed: string[]) => ({
+      allowedProjects: new Set(allowed),
+      deadlineMs: now + 10_000,
+      fetchImpl,
+      outerSignal: new AbortController().signal,
+      token: 'synthetic-token',
+    });
+    await cache.resolve(args(['a']));
+    await cache.resolve(args(['b']));
+    expect(calls).toBe(2);
+    const hit = await cache.resolve(args(['a']));
+    expect(hit.ok && hit.idsBySlug.get('a')).toBe('1');
+    expect(calls).toBe(2);
+    await cache.resolve(args(['c']));
+    expect(calls).toBe(3);
+    const stillCached = await cache.resolve(args(['a', 'c']));
+    expect(stillCached.ok && stillCached.idsBySlug.get('c')).toBe('3');
+    expect(calls).toBe(3);
+    await cache.resolve(args(['b']));
+    expect(calls).toBe(4);
+    now = startedAt + 999;
+    const hitAtTtlEdge = await cache.resolve(args(['c']));
+    expect(hitAtTtlEdge.ok && hitAtTtlEdge.idsBySlug.get('c')).toBe('3');
+    expect(calls).toBe(4);
+    now = startedAt + 1000;
+    const expired = await cache.resolve(args(['c']));
+    expect(expired.ok && expired.idsBySlug.get('c')).toBe('3');
+    expect(calls).toBe(5);
   });
 
-  it('invalidates Sentry project ID cache entries with generation-guarded writes', () => {
-    const cache = new SentryStatsProjectIdCache();
-    const staleGeneration = cache.snapshotGeneration();
-    cache.set('org-a', 'a', { id: '1', slug: 'a' }, staleGeneration);
-    cache.set('org-b', 'b', { id: null, slug: null }, staleGeneration);
+  it('invalidates only the requested Sentry project ID cache entries', async () => {
+    const lookedUp: string[] = [];
+    const fetchImpl = vi.fn<typeof fetch>(async input => {
+      const url = requestUrlOf(input);
+      lookedUp.push(url);
+      const slug = url.split('/').at(-2) ?? '';
+      return Response.json({ id: slug === 'a' ? '1' : '2', slug });
+    });
+    const cache = new SentryProjectIdCache();
+    const args = (allowed: string[]) => ({
+      allowedProjects: new Set(allowed),
+      deadlineMs: Date.now() + 10_000,
+      fetchImpl,
+      outerSignal: new AbortController().signal,
+      token: 'synthetic-token',
+    });
+    await cache.resolve(args(['a', 'b']));
+    expect(lookedUp).toHaveLength(2);
     cache.invalidate('a');
-    expect(cache.get('org-a', 'a')).toBeUndefined();
-    expect(cache.get('org-b', 'b')).toEqual({ id: null, slug: null });
-    cache.set('org-a', 'a', { id: '9', slug: 'a' }, staleGeneration);
-    expect(cache.get('org-a', 'a')).toBeUndefined();
-    cache.invalidate(undefined, 'org-b');
-    expect(cache.get('org-b', 'b')).toBeUndefined();
-    const current = cache.snapshotGeneration();
-    cache.set('org-a', 'a', { id: '2', slug: 'a' }, current);
+    await cache.resolve(args(['a', 'b']));
+    expect(lookedUp).toHaveLength(3);
+    expect(lookedUp.at(-1)).toContain('/projects/anaconda-nq/a/');
     cache.invalidate();
-    expect(cache.get('org-a', 'a')).toBeUndefined();
-    cache.set('org-a', 'a', { id: '3', slug: 'a' }, current);
-    expect(cache.get('org-a', 'a')).toBeUndefined();
+    await cache.resolve(args(['a', 'b']));
+    expect(lookedUp).toHaveLength(5);
+  });
+
+  it('shares Sentry project-ID invalidation between stats.get and traces.waterfall', async () => {
+    const projectCalls: string[] = [];
+    const fetchMock = vi.fn(async (input: RequestInfo | URL) => {
+      const url = requestUrlOf(input);
+      if (url.includes('/stats_v2/')) return new Response(JSON.stringify({ groups: [] }));
+      if (url.includes('/organizations/anaconda-nq/events/')) {
+        const project = new URL(url).searchParams.get('project');
+        if (project === '101') return new Response(null, { status: 404 });
+        return Response.json({ data: [] });
+      }
+      projectCalls.push(url);
+      const slug = url.split('/').at(-2);
+      return Response.json({
+        id: slug === 'kilocode-web' ? '101' : slug === 'kilo-app' ? '102' : '103',
+        slug,
+      });
+    });
+    const secrets = { IRP_SENTRY_READ_TOKEN: ['sntrys', 'synthetic-only'].join('_') };
+    await callRoute(
+      PATHS.sentryStatsGet,
+      { statsPeriod: '30d', category: 'error' },
+      fetchMock,
+      secrets
+    );
+    expect(projectCalls).toHaveLength(3);
+    const waterfall = await callRoute(
+      PATHS.tracesWaterfall,
+      {
+        repo: 'Kilo-Org/cloud',
+        surfaceId: 'perf-profile-cloud',
+        window: '7d',
+        timeoutMs: 25_000,
+      },
+      fetchMock,
+      secrets
+    );
+    expect(waterfall.response.status).toBe(404);
+    expect(projectCalls).toHaveLength(3);
+    await callRoute(
+      PATHS.sentryStatsGet,
+      { statsPeriod: '30d', category: 'error' },
+      fetchMock,
+      secrets
+    );
+    expect(projectCalls).toHaveLength(4);
+    expect(projectCalls.at(-1)).toContain('/projects/anaconda-nq/kilocode-web/');
   });
 
   it('rejects malformed, negative, fractional, oversized, or empty project IDs', async () => {
@@ -1516,7 +1562,7 @@ describe('billing result cache', () => {
     invalidateVercelBillingCache();
     invalidateCloudflareBillingCache();
     invalidateAxiomIngestBillingCache();
-    invalidateSentryStatsProjectIdCache();
+    invalidateSentryProjectIdCache();
   });
 
   it('reuses successful Vercel, Cloudflare, and Axiom outputs for repeated date windows', async () => {

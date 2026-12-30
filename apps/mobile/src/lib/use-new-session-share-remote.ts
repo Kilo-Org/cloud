@@ -18,6 +18,11 @@ type UseNewSessionShareRemoteArgs = {
   setRunOnInstance: (next: InstancePickerInstance | null) => void;
   refetchInstances: InstancesRefetch;
   instanceList: InstancePickerInstance[];
+  /**
+   * When the cached `instanceList` was last fetched, forwarded to
+   * `useRemoteSpawnDispatch` so a fresh list can skip the pre-spawn refetch.
+   */
+  instancesDataUpdatedAt?: number;
   /** Relative launch folder from the folder picker (`""` = launch directory). */
   folderPath: string;
   /** Live composer draft owned by `useNewSessionCreator`. */
@@ -75,6 +80,7 @@ export function useNewSessionShareRemote({
   setRunOnInstance,
   refetchInstances,
   instanceList,
+  instancesDataUpdatedAt,
   folderPath,
   promptRef,
   attachments,
@@ -116,6 +122,7 @@ export function useNewSessionShareRemote({
     setRunOnInstance,
     refetchInstances,
     instanceList,
+    instancesDataUpdatedAt,
     directory: folderPath || undefined,
     getSubmitPayload,
     onSpawnAdmitted,

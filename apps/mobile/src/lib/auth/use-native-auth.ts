@@ -6,7 +6,9 @@ import { toast } from 'sonner-native';
 import { z } from 'zod';
 
 import { i18n } from '@/i18n';
+import { hasAttestationCapability } from '@/lib/auth/admission';
 import { useAuth } from '@/lib/auth/auth-context';
+import { signInWithNativeGoogle } from '@/lib/auth/google-signin-client';
 import {
   type AuthErrorMessageKey,
   mapErrorKey,
@@ -245,23 +247,97 @@ export function useNativeAuth(binding?: PendingLinkBinding): NativeAuthResult {
     }
     const controller = new AbortController();
     activeNativeController = controller;
-    try {
-      /* The issuer requires the OpenID Connect nonce on Google's ID token, and the pinned native
-         Google SDK cannot inject one. The browser sign-in page runs the authorization-code flow
-         (PKCE, nonce, related-origin passkeys) for this provider instead. */
-      await signInWithUts(controller.signal, { kind: 'provider', provider: 'google' });
-    } catch (error) {
-      // A sheet the person closed aborts the attempt; only a real failure is reported.
-      if (!controller.signal.aborted) {
-        reportFailure(refusalMessage(error));
+    const isAborted = () => controller.signal.aborted;
+    const fallBackToBrowser = async () => {
+      if (isAborted()) {
+        return;
       }
+      try {
+        await signInWithUts(controller.signal, { kind: 'provider', provider: 'google' });
+      } catch (fallbackError) {
+        if (!isAborted()) {
+          reportFailure(refusalMessage(fallbackError));
+        }
+      }
+    };
+    try {
+      // Unsupported iOS lacks App Attest, so native settlement cannot succeed there; use the
+      // Turnstile-verified browser Google flow directly.
+      if (!googleConfigured || (Platform.OS === 'ios' && !hasAttestationCapability())) {
+        await fallBackToBrowser();
+        return;
+      }
+      const challenge = await requestNativeChallenge('google');
+      if (isAborted()) {
+        return;
+      }
+      if (challenge.method !== 'google') {
+        throw new MobileUtsError('invalid_response');
+      }
+      const nativeResult = await signInWithNativeGoogle({
+        webClientId: GOOGLE_WEB_CLIENT_ID,
+        iosClientId: GOOGLE_IOS_CLIENT_ID,
+        nonce: challenge.nonce,
+      });
+      if (isAborted() || nativeResult.kind === 'canceled') {
+        return;
+      }
+      if (nativeResult.kind === 'unavailable') {
+        await fallBackToBrowser();
+        return;
+      }
+      if (nativeResult.kind === 'failed') {
+        reportFailure(i18n.t('login.couldNotCompleteSignIn'));
+        return;
+      }
+      const session = await completeNativeSignIn(
+        { method: 'google', idToken: nativeResult.idToken },
+        challenge,
+        controller.signal
+      );
+      if (!session) {
+        return;
+      }
+      await signInWithUtsSession(session, controller.signal);
+      announceSignedIn();
+    } catch (error) {
+      if (isAborted()) {
+        return;
+      }
+      if (error instanceof MobileUtsError && error.code === 'sso_required') {
+        handleSsoError('', undefined);
+        return;
+      }
+      // On Android devices without certified Play Integrity (e.g., GrapheneOS with Sandboxed Play
+      // Services) or when a Google account is not yet linked (`link_required`), fall back to the
+      // Turnstile-verified UTS browser Google flow. Supported iOS never downgrades on App Attest
+      // refusal.
+      if (
+        isLinkRequired(error) ||
+        (Platform.OS === 'android' &&
+          error instanceof MobileUtsError &&
+          (error.code === 'attestation_unavailable' || error.code === 'device_attestation_refused'))
+      ) {
+        await fallBackToBrowser();
+        return;
+      }
+      reportFailure(refusalMessage(error));
     } finally {
       if (activeNativeController === controller) {
         activeNativeController = undefined;
       }
       finishAction('google');
     }
-  }, [finishAction, reportFailure, signInWithUts, startAction]);
+  }, [
+    announceSignedIn,
+    finishAction,
+    googleConfigured,
+    handleSsoError,
+    reportFailure,
+    signInWithUts,
+    signInWithUtsSession,
+    startAction,
+  ]);
 
   const signInWithPasskey = useCallback(async () => {
     if (!startAction('passkey')) {

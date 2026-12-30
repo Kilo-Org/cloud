@@ -1745,6 +1745,23 @@
         "disabled": "Selectarea resurselor de calcul nu este activată pentru această organizație.",
         "notOffered": "Această alocare de resurse de calcul nu mai este oferită."
       }
+    },
+    "computeNotice": {
+      "fallbackTitle": "Resursele de calcul selectate nu sunt disponibile",
+      "fallbackDefaultReason": "Alocarea de calcul selectată nu este disponibilă.",
+      "fallbackRunsOnDefault": "Revizuirile codului rulează pe resursele de calcul implicite Kilo.",
+      "byocTitle": "Revizuirile codului folosesc resursele tale de calcul din cloud",
+      "byocDescription": "Fiecare revizuire a codului rulează pe {{compute}}. Furnizorul tău cloud facturează acele resurse de calcul în contul tău; creditele Kilo acoperă doar utilizarea modelelor.",
+      "errorTitle": "Tarifarea agenților Cloud nu este disponibilă",
+      "errorDescription": "Revizuirile codului folosesc agenți Cloud. Nu am putut verifica facturarea resurselor de calcul pentru acest cont.",
+      "policyTitle": "Resurse de calcul pentru revizuirea codului",
+      "policyIncluded": "Inclus",
+      "policyRollout": "Fără cost (lansare)",
+      "policyUnavailable": "Indisponibil pentru revizuirile de cod",
+      "paidTitle": "Revizuirile codului folosesc agenți Cloud cu plată",
+      "paidDescription": "Fiecare revizuire a codului folosește resursele de calcul ale agenților Cloud, o resursă cu plată.",
+      "paidUsage": "Utilizarea resurselor de calcul: {{rate}}. Costurile resurselor de calcul sunt debitate din creditele tale Kilo, separat de utilizarea modelelor.",
+      "priceUnavailable": "Prețul nu este disponibil"
     }
   },
   "securityAgent": {
@@ -5203,7 +5220,8 @@
     "metadataFailureProvider": "eroare de furnizor",
     "metadataFailureTool": "eroare de instrument",
     "metadataStopped": "Ultima rundă a fost oprită",
-    "metadataFailureOther": "eroare nespecificată"
+    "metadataFailureOther": "eroare nespecificată",
+    "capped": "Se afișează cele mai recente rapoarte."
   },
   "systemSearch": {
     "couldNotOpenResult": "Nu s-a putut deschide acest rezultat de căutare"
@@ -5370,6 +5388,7 @@
     "triggers": {
       "title": "Declanșatoare și webhook-uri",
       "subtitle": "Automatizează rulările Cloud Agent dintr-un apel webhook sau conform unui program.",
+      "capped": "Se afișează cele mai recente declanșatoare.",
       "new": "Declanșator nou",
       "create": "Creează declanșator",
       "emptyTitle": "Nu există declanșatoare încă",
@@ -5591,7 +5610,24 @@
     "enableNewModels": "Activați noile modele implicit",
     "enableNewModelsNote": "Membrii pot folosi noile modele de îndată ce un furnizor activat le oferă.",
     "disableNewModelsNote": "Noile modele rămân dezactivate până când un administrator le activează în fila Modele. Fiecare model nou este listat în jurnalul de audit.",
-    "newModelsAutoTierRefusal": "Înainte de a dezactiva noile modele implicit, înlocuiți orice nivel Organization Auto folosit ca rută sau alternativă."
+    "newModelsAutoTierRefusal": "Înainte de a dezactiva noile modele implicit, înlocuiți orice nivel Organization Auto folosit ca rută sau alternativă.",
+    "providersFilteredEmpty": "Niciun furnizor nu corespunde acestor filtre.",
+    "providerFiltersTitle": "Filtre pentru furnizori",
+    "providerFiltersOpen": "Filtre",
+    "providerFilterNoTraining": "Fără antrenare",
+    "providerFilterZdr": "Retenție zero a datelor (ZDR)",
+    "providerFilterReported": "Raportat",
+    "providerFilterNotGuaranteed": "Nu este garantat",
+    "providerFilterLocation": "Sediul central",
+    "providerFilterLocationEmpty": "Nu sunt disponibile informații despre sediul central.",
+    "providerFilterChipNoTraining": "Fără antrenare: {{value}}",
+    "providerFilterChipZdr": "ZDR: {{value}}",
+    "providerFilterChipLocation": "Locație: {{value}}",
+    "providerFilterRemove": "Eliminați {{filter}}",
+    "providerMetadataError": "Detaliile furnizorului nu s-au putut încărca.",
+    "providerMetadataErrorDescription": "Reîncercați pentru a vedea insignele privind politicile și filtrele pentru sediul central.",
+    "providerBadgeSafetyOnly": "Doar siguranță",
+    "providerBadgeByokRequired": "BYOK obligatoriu"
   },
   "settingsSearch": {
     "placeholder": "Căutare preferințe",
@@ -5624,7 +5660,14 @@
     "billingDateRenewsAt": "Se reînnoiește pe",
     "attentionPastDue": "Este necesară recuperarea plății înainte de {{date}}.",
     "attentionPendingCancellation": "Accesul rămâne activ până la {{date}}.",
-    "staleRefresh": "Nu am putut actualiza planurile de codare."
+    "staleRefresh": "Nu am putut actualiza planurile de codare.",
+    "cancelDialogTitle": "Anulați {{plan}}?",
+    "cancelDialogMessage": "Abonamentul dumneavoastră {{plan}} rămâne activ până la {{date}}. În acel moment, facturarea se oprește, Kilo șterge cheia {{provider}} instalată dacă nu ați înlocuit-o și revocă credențiala emisă pentru acest abonament.",
+    "cancelAtPeriodEnd": "Anulați la sfârșitul perioadei",
+    "keepSubscription": "Păstrați abonamentul",
+    "cancelled": "Abonamentul la planul de codare se va anula la sfârșitul perioadei",
+    "detailEmptyTitle": "Abonamentul nu a fost găsit",
+    "detailEmptyDescription": "Acest abonament la planul de codare nu mai este disponibil."
   },
   "ssh": {
     "title": "SSH",

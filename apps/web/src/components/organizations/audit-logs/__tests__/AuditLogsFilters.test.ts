@@ -100,15 +100,7 @@ function installDom() {
   };
 }
 
-async function advanceTime(milliseconds: number) {
-  await act(async () => {
-    await jest.advanceTimersByTimeAsync(milliseconds);
-  });
-}
-
-const WAIT_MS = 300;
-
-describe('AuditLogsFilters text filter debouncing', () => {
+describe('AuditLogsFilters controlled text filters', () => {
   let dom: ReturnType<typeof installDom>;
   let root: Root;
   let createRoot: typeof createReactRoot;
@@ -161,7 +153,6 @@ describe('AuditLogsFilters text filter debouncing', () => {
   }
 
   beforeEach(async () => {
-    jest.useFakeTimers();
     jest.clearAllMocks();
     dom = installDom();
     ({ createRoot } = await import('react-dom/client'));
@@ -173,15 +164,11 @@ describe('AuditLogsFilters text filter debouncing', () => {
     try {
       act(() => root?.unmount());
     } finally {
-      try {
-        dom?.cleanup();
-      } finally {
-        jest.useRealTimers();
-      }
+      dom?.cleanup();
     }
   });
 
-  it('updates fuzzySearch input immediately and commits once after the debounce window', async () => {
+  it('delegates fuzzySearch input changes immediately without component debouncing', () => {
     renderFilters();
     const input = searchInput();
 
@@ -189,59 +176,40 @@ describe('AuditLogsFilters text filter debouncing', () => {
     editInput(input, 'ab');
     editInput(input, 'abc');
 
-    expect(input.value).toBe('abc');
-    expect(onFilterChange).not.toHaveBeenCalled();
-
-    await advanceTime(WAIT_MS - 1);
-    expect(onFilterChange).not.toHaveBeenCalled();
-
-    await advanceTime(1);
-    expect(onFilterChange).toHaveBeenCalledTimes(1);
-    expect(onFilterChange).toHaveBeenCalledWith('fuzzySearch', 'abc');
-    expect(input.value).toBe('abc');
+    expect(onFilterChange.mock.calls).toEqual([
+      ['fuzzySearch', 'a'],
+      ['fuzzySearch', 'ab'],
+      ['fuzzySearch', 'abc'],
+    ]);
   });
 
-  it('debounces actorEmail typing and commits undefined when cleared', async () => {
-    renderFilters();
+  it('renders fuzzySearch and actorEmail directly from the controlled filters prop', () => {
+    renderFilters({ fuzzySearch: 'initial', actorEmail: 'initial@example.com' });
+    expandFilters();
+
+    expect(searchInput().value).toBe('initial');
+    expect(actorEmailInput().value).toBe('initial@example.com');
+
+    renderFilters({ fuzzySearch: 'from-url', actorEmail: 'updated@example.com' });
+    expect(searchInput().value).toBe('from-url');
+    expect(actorEmailInput().value).toBe('updated@example.com');
+  });
+
+  it('delegates actorEmail changes immediately and normalizes empty strings to undefined', () => {
+    renderFilters({ actorEmail: 'user@example.com' });
     expandFilters();
     const input = actorEmailInput();
 
-    editInput(input, 'u');
-    editInput(input, 'user@example.com');
-    expect(input.value).toBe('user@example.com');
-    expect(onFilterChange).not.toHaveBeenCalled();
-
-    await advanceTime(WAIT_MS);
-    expect(onFilterChange).toHaveBeenCalledTimes(1);
-    expect(onFilterChange).toHaveBeenLastCalledWith('actorEmail', 'user@example.com');
-
-    // Simulate the parent applying the committed filter before the next edit.
-    renderFilters({ actorEmail: 'user@example.com' });
     editInput(input, '');
-    expect(input.value).toBe('');
-    expect(onFilterChange).toHaveBeenCalledTimes(1);
-
-    await advanceTime(WAIT_MS);
-    expect(onFilterChange).toHaveBeenCalledTimes(2);
     expect(onFilterChange).toHaveBeenLastCalledWith('actorEmail', undefined);
+
+    editInput(input, 'next@example.com');
+    expect(onFilterChange).toHaveBeenLastCalledWith('actorEmail', 'next@example.com');
   });
 
-  it('does not commit when a text input reverts to the committed filter before the timer fires', async () => {
-    renderFilters({ fuzzySearch: 'existing' });
-
-    editInput(searchInput(), 'existingx');
-    editInput(searchInput(), 'existing');
-
-    await advanceTime(WAIT_MS * 2);
-    expect(onFilterChange).not.toHaveBeenCalled();
-  });
-
-  it('cancels pending timers and resets text inputs when clearing filters', async () => {
-    renderFilters({ actorEmail: 'old@example.com' });
+  it('clears filters by delegating to onClearFilters and reflects the parent reset', () => {
+    renderFilters({ fuzzySearch: 'search', actorEmail: 'user@example.com' });
     expandFilters();
-
-    editInput(searchInput(), 'pending search');
-    editInput(actorEmailInput(), 'pending@example.com');
 
     const clearButton = Array.from(dom.container.querySelectorAll('button')).find(candidate =>
       candidate.textContent?.includes('Clear filters')
@@ -253,37 +221,11 @@ describe('AuditLogsFilters text filter debouncing', () => {
     });
 
     expect(onClearFilters).toHaveBeenCalledTimes(1);
+    expect(onFilterChange).not.toHaveBeenCalled();
+
+    renderFilters({});
     expect(searchInput().value).toBe('');
     expect(actorEmailInput().value).toBe('');
-
-    await advanceTime(WAIT_MS * 2);
-    expect(onFilterChange).not.toHaveBeenCalled();
-  });
-
-  it('clears pending timers on unmount', async () => {
-    renderFilters();
-
-    editInput(searchInput(), 'typing');
-    act(() => root.unmount());
-    await advanceTime(WAIT_MS * 2);
-
-    expect(onFilterChange).not.toHaveBeenCalled();
-  });
-
-  it('synchronizes external filter updates without clobbering in-progress typing', async () => {
-    renderFilters({ fuzzySearch: 'initial' });
-    expect(searchInput().value).toBe('initial');
-
-    renderFilters({ fuzzySearch: 'from-url' });
-    expect(searchInput().value).toBe('from-url');
-
-    editInput(searchInput(), 'typing');
-    renderFilters({ fuzzySearch: 'from-url', actorEmail: 'other@example.com' });
-    expect(searchInput().value).toBe('typing');
-
-    await advanceTime(WAIT_MS);
-    expect(onFilterChange).toHaveBeenCalledTimes(1);
-    expect(onFilterChange).toHaveBeenCalledWith('fuzzySearch', 'typing');
   });
 
   it('falls back to the canonical AuditLogAction options when availableActions is omitted', () => {

@@ -10,7 +10,7 @@ import { cli_sessions_v2, cloud_agent_worktrees, github_branch_pull_requests } f
 export function compactPrObservationsSql(
   column: SQLWrapper = github_branch_pull_requests.pr_observations
 ): SQL {
-  return sql`CASE WHEN ${column} ? 'summary' THEN ${column} - 'checks' - 'threads' ELSE ${column} END`;
+  return sql`CASE WHEN ${column} ? 'summary' THEN ${column} - ARRAY['checks', 'threads'] ELSE ${column} END`;
 }
 
 /** SQL boolean: true for an open or draft PR state, false for null/other states. */
@@ -78,18 +78,9 @@ export function workspacePullRequestScopeSql(
  * workspace shares one checkout, so this PR belongs to all of them without any
  * chat reporting it.
  *
- * The correlated lookup remains for callers that do not join
- * `cloud_agent_worktrees`. Callers that do select one tenant and join the live
- * worktree once, so their lateral query compares the outer join directly and
- * keeps the tenant-scoped partial index usable.
+ * Callers join the live worktree once, so the lateral query compares the outer
+ * join directly and keeps the tenant-scoped partial index usable.
  */
-const workspacePrFromCorrelatedWorktree = sql<boolean>`(${github_branch_pull_requests.git_url}, ${github_branch_pull_requests.git_branch}) = (
-  SELECT ${cloud_agent_worktrees.git_url}, ${cloud_agent_worktrees.git_branch}
-  FROM ${cloud_agent_worktrees}
-  WHERE ${cloud_agent_worktrees.worktree_id} = ${cli_sessions_v2.cloud_agent_worktree_id}
-    AND ${cloud_agent_worktrees.deletion_started_at} IS NULL
-)`;
-
 const workspacePrFromJoinedWorktree = sql<boolean>`(${github_branch_pull_requests.git_url}, ${github_branch_pull_requests.git_branch}) = (
   ${cloud_agent_worktrees.git_url}, ${cloud_agent_worktrees.git_branch}
 )`;
@@ -126,13 +117,11 @@ const sessionAssociatedPrColumns = {
   stack_size: github_branch_pull_requests.stack_size,
 } as const;
 
-export type SessionAssociatedPrQueryOptions =
-  | { workspaceMatch: 'correlated'; tenant: 'mixed'; rawObservations?: boolean }
-  | {
-      workspaceMatch: 'joined';
-      tenant: 'mixed' | 'organization' | 'user';
-      rawObservations?: boolean;
-    };
+export type SessionAssociatedPrQueryOptions = {
+  workspaceMatch: 'joined';
+  tenant: 'mixed' | 'organization' | 'user';
+  rawObservations?: boolean;
+};
 
 function tenantOwnershipPredicate(tenant: 'mixed' | 'organization' | 'user') {
   if (tenant === 'organization') {
@@ -171,10 +160,6 @@ function tenantOwnershipPredicate(tenant: 'mixed' | 'organization' | 'user') {
  * the session's tenant.
  */
 export function createSessionAssociatedPr(options: SessionAssociatedPrQueryOptions) {
-  const isWorkspacePr =
-    options.workspaceMatch === 'joined'
-      ? workspacePrFromJoinedWorktree
-      : workspacePrFromCorrelatedWorktree;
   return new QueryBuilder()
     .select({
       ...sessionAssociatedPrColumns,
@@ -184,14 +169,16 @@ export function createSessionAssociatedPr(options: SessionAssociatedPrQueryOptio
       updated_at: github_branch_pull_requests.updated_at,
       git_url: github_branch_pull_requests.git_url,
       git_branch: github_branch_pull_requests.git_branch,
-      pr_from_workspace: sql<boolean>`coalesce(${isWorkspacePr}, false)`.as('pr_from_workspace'),
+      pr_from_workspace: sql<boolean>`coalesce(${workspacePrFromJoinedWorktree}, false)`.as(
+        'pr_from_workspace'
+      ),
     })
     .from(github_branch_pull_requests)
     .where(
       and(
         isNotNull(github_branch_pull_requests.pr_number),
         tenantOwnershipPredicate(options.tenant),
-        or(isWorkspacePr, sessionLinkPr)
+        or(workspacePrFromJoinedWorktree, sessionLinkPr)
       )
     )
     .orderBy(
@@ -202,25 +189,6 @@ export function createSessionAssociatedPr(options: SessionAssociatedPrQueryOptio
     .limit(1)
     .as('session_pr');
 }
-
-/**
- * The mixed-tenant, correlated-workspace query kept for callers that do not
- * join `cloud_agent_worktrees`.
- */
-export const sessionAssociatedPr = createSessionAssociatedPr({
-  workspaceMatch: 'correlated',
-  tenant: 'mixed',
-});
-
-/**
- * The same correlated session PR lookup with the full raw observations payload
- * for incremental refresh merging.
- */
-export const sessionAssociatedPrRefresh = createSessionAssociatedPr({
-  workspaceMatch: 'correlated',
-  tenant: 'mixed',
-  rawObservations: true,
-});
 
 type SessionAssociatedPrAlias = ReturnType<typeof createSessionAssociatedPr>;
 

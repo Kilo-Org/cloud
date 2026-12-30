@@ -3,14 +3,17 @@ import {
   isBitbucketCodeReviewSummaryBody,
   parseBitbucketCodeReviewWebhookCallbackPath,
 } from '@kilocode/worker-utils';
-import { BitbucketWorkspaceSlugSchema } from '@kilocode/worker-utils/bitbucket-workspace-access-token';
+import {
+  BitbucketWorkspaceSlugSchema,
+  CanonicalBitbucketUuidSchema,
+  normalizeBitbucketUuid,
+} from '@kilocode/worker-utils/bitbucket-workspace-access-token';
 import { z } from 'zod';
 import {
   BitbucketWorkspaceAccessTokenAuthorizationService,
   type BitbucketWorkspaceAccessTokenAuthorization,
   type BitbucketWorkspaceAccessTokenAuthorizationResult,
 } from './bitbucket-workspace-access-token-authorization-service.js';
-import { normalizeBitbucketUuid } from './bitbucket-url.js';
 import {
   BitbucketApiError,
   cancelBitbucketResponseBody,
@@ -46,10 +49,6 @@ export const BITBUCKET_CODE_REVIEW_WEBHOOK_EVENTS = [
   'pullrequest:rejected',
 ] as const;
 
-const CanonicalBitbucketUuidSchema = z
-  .string()
-  .uuid()
-  .refine(value => normalizeBitbucketUuid(value) === value);
 const BitbucketPathSegmentSchema = BitbucketWorkspaceSlugSchema;
 const BitbucketRepositoryFullNameSchema = z
   .string()
@@ -911,7 +910,9 @@ export class BitbucketCodeReviewService {
       return { success: false, reason: 'invalid_request' };
     }
 
-    const authorized = await this.authorizeWorkspace(parsed.data);
+    const authorized = await this.authorizeWorkspace(parsed.data, {
+      allowDisconnectingWebhookCleanup: true,
+    });
     if (!authorized.success) return authorized;
 
     try {
@@ -963,14 +964,19 @@ export class BitbucketCodeReviewService {
   }
 
   private async authorizeWorkspace(
-    target: BitbucketWorkspaceTarget
+    target: BitbucketWorkspaceTarget,
+    options: { allowDisconnectingWebhookCleanup?: boolean } = {}
   ): Promise<
     | { success: true; workspace: AuthorizedWorkspace }
     | { success: false; reason: BitbucketCodeReviewFailureReason }
   > {
     let authorization: BitbucketWorkspaceAccessTokenAuthorizationResult;
     try {
-      authorization = await this.authorizationService.getAuthorization(target.owner);
+      authorization = await this.authorizationService.getAuthorization(
+        options.allowDisconnectingWebhookCleanup === true
+          ? { ...target.owner, allowDisconnectingWebhookCleanup: true }
+          : target.owner
+      );
     } catch {
       return { success: false, reason: 'temporarily_unavailable' };
     }

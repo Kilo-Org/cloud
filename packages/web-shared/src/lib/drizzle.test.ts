@@ -19,6 +19,7 @@ import {
 } from '@kilocode/web-shared/lib/drizzle';
 import type { DrizzleDatabase } from '@kilocode/web-shared/lib/drizzle';
 import type { Client as PgClient, Pool as PgPool, PoolClient } from 'pg';
+import { MissingDatabaseConfigError } from '@kilocode/db';
 import { exa_usage_log, http_ip, http_user_agent } from '@kilocode/db/schema';
 import { insertTestUser } from '@kilocode/web-shared/tests/helpers/user.helper';
 import { createTestOrganization } from '@kilocode/web-shared/tests/helpers/organization.helper';
@@ -1023,6 +1024,12 @@ describe('requireIntegerEnv', () => {
     expect(() => requireIntegerEnv('POSTGRES_CONNECT_TIMEOUT', undefined)).toThrow(
       'Missing required environment variable POSTGRES_CONNECT_TIMEOUT'
     );
+    try {
+      requireIntegerEnv('POSTGRES_CONNECT_TIMEOUT', undefined);
+    } catch (error) {
+      expect(error).toBeInstanceOf(MissingDatabaseConfigError);
+      expect((error as MissingDatabaseConfigError).variable).toBe('POSTGRES_CONNECT_TIMEOUT');
+    }
   });
 
   it('throws when the variable is empty', () => {

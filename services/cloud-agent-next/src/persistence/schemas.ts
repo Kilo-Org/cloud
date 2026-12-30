@@ -24,6 +24,7 @@ import {
 import { webSearchProviderSchema } from '@kilocode/app-shared/cloud-agent';
 import { MAX_SESSION_ENV_VAR_VALUE_LENGTH } from '@kilocode/app-shared/agent-profile';
 import { networkSecretsSchema } from '@kilocode/worker-utils/network-secrets';
+import { GitHubAppTypeSchema } from '@kilocode/worker-utils/github-authorization';
 import { MESSAGE_ID_FORMAT_DESCRIPTION, MESSAGE_ID_PATTERN } from '../session/message-id.js';
 import { AgentVariantSchema, Limits } from '../schema.js';
 import { isValidSandboxId } from '../sandbox-id.js';
@@ -225,7 +226,7 @@ export const MetadataSchema = z.object({
   githubRepo: z.string().optional(),
   githubToken: z.string().optional(),
   githubInstallationId: z.string().optional(),
-  githubAppType: z.enum(['standard', 'lite']).optional(),
+  githubAppType: GitHubAppTypeSchema.optional(),
   gitUrl: z.string().optional(),
   gitToken: z.string().optional(),
   platform: z.enum(['github', 'gitlab']).optional(),

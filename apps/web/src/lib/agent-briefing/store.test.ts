@@ -9,7 +9,8 @@ import {
 } from '@kilocode/db/schema';
 import { insertTestUser } from '@kilocode/web-shared/tests/helpers/user.helper';
 import { createTestOrganization } from '@kilocode/web-shared/tests/helpers/organization.helper';
-import { buildBriefingSnapshot } from './evidence';
+import { briefingReportSchema } from '@kilocode/app-shared/agent-briefing';
+import { briefingFactsSchema, buildBriefingSnapshot } from './evidence';
 import {
   briefingContextSettings,
   emptySummary,
@@ -166,9 +167,77 @@ it('authorizes a bounded report page with one context query and one batched sour
     expect(select).toHaveBeenCalledTimes(3);
     select.mockClear();
     await getBriefingReport(user.id, row.id);
-    expect(select).toHaveBeenCalledTimes(3);
+    expect(select).toHaveBeenCalledTimes(2);
   } finally {
     select.mockRestore();
+  }
+});
+
+it('keeps server-derived report fields authoritative over extra stored facts keys', async () => {
+  const { user, row } = await fixture();
+  await db
+    .update(agent_briefing_snapshots)
+    .set({
+      facts: {
+        ...row.facts,
+        id: 'forged-id',
+        timezone: 'Pacific/Kiritimati',
+        context: { id: 'forged-context', organizationId: null, name: 'Forged' },
+        createdAt: '2000-01-01T00:00:00.000Z',
+        summary: { ...emptySummary, status: 'disabled', text: 'Forged summary' },
+      } as unknown as typeof row.facts,
+    })
+    .where(eq(agent_briefing_snapshots.id, row.id));
+  const [report] = (await listBriefings(user.id)).reports;
+  expect(report).toMatchObject({
+    id: row.id,
+    timezone: row.timezone,
+    context: { id: 'personal', organizationId: null, name: 'Personal' },
+    createdAt: new Date(row.created_at).toISOString(),
+    summary: { status: 'ready', text: 'Captured private summary' },
+  });
+  const fetched = await getBriefingReport(user.id, row.id);
+  expect(fetched).toMatchObject({
+    id: row.id,
+    timezone: row.timezone,
+    context: { id: 'personal', organizationId: null, name: 'Personal' },
+    createdAt: new Date(row.created_at).toISOString(),
+    summary: { status: 'ready', text: 'Captured private summary' },
+  });
+});
+
+it('validates each returned report once and skips malformed stored facts row by row', async () => {
+  const { user, row } = await fixture();
+  await db.insert(agent_briefing_snapshots).values({
+    ...row,
+    id: crypto.randomUUID(),
+    local_date: 'malformed-validation-occurrence',
+    cutoff_at: new Date(Date.parse(row.cutoff_at) + 1000).toISOString(),
+    facts: { scorecard: 'unparseable' } as unknown as typeof row.facts,
+  });
+  const reportParse = jest.spyOn(briefingReportSchema, 'parse');
+  const reportSafeParse = jest.spyOn(briefingReportSchema, 'safeParse');
+  const factsParse = jest.spyOn(briefingFactsSchema, 'parse');
+  const factsSafeParse = jest.spyOn(briefingFactsSchema, 'safeParse');
+  try {
+    const listed = await listBriefings(user.id);
+    expect(listed.reports.map(report => report.id)).toEqual([row.id]);
+    expect(reportSafeParse).toHaveBeenCalledTimes(2);
+    expect(reportParse).not.toHaveBeenCalled();
+    expect(factsParse).not.toHaveBeenCalled();
+    expect(factsSafeParse).not.toHaveBeenCalled();
+
+    reportSafeParse.mockClear();
+    reportParse.mockClear();
+    await getBriefingReport(user.id, row.id);
+    expect(reportParse).toHaveBeenCalledTimes(1);
+    expect(factsParse).not.toHaveBeenCalled();
+    expect(factsSafeParse).not.toHaveBeenCalled();
+  } finally {
+    reportParse.mockRestore();
+    reportSafeParse.mockRestore();
+    factsParse.mockRestore();
+    factsSafeParse.mockRestore();
   }
 });
 

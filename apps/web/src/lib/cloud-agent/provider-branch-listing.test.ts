@@ -8,7 +8,12 @@ import {
   GITHUB_LISTING_BUDGET_MESSAGE,
   GitHubListingBudgetExceededError,
 } from '@/lib/integrations/platforms/github/listing-budget';
-import { getProviderBranchHead, listProviderRepositoryBranches } from './provider-branch-listing';
+import {
+  getProviderBranchHead,
+  listProviderRepositoryBranches,
+  providerBranchPlatformForGitUrl,
+  repositoryFullNameFromGitUrl,
+} from './provider-branch-listing';
 
 const mockGetIntegrationForOwner = jest.fn();
 const mockGetIntegrationsByOrganization = jest.fn();
@@ -971,5 +976,35 @@ describe('getProviderBranchHead (organization github installations)', () => {
         branch: 'feat',
       })
     ).rejects.toMatchObject({ code: 'FORBIDDEN', cause: { upstreamCode: 'github_ip_allow_list' } });
+  });
+});
+
+describe('provider branch repository identity helpers', () => {
+  it('classifies clone URLs with the shared platform detection', () => {
+    expect(providerBranchPlatformForGitUrl('https://github.com/Org/Repo.git')).toBe('github');
+    expect(providerBranchPlatformForGitUrl('git@bitbucket.org:ws/repo.git')).toBe('bitbucket');
+    expect(providerBranchPlatformForGitUrl('https://gitlab.com/group/project.git')).toBe('gitlab');
+    expect(providerBranchPlatformForGitUrl('https://sub.gitlab.com/group/project.git')).toBe(
+      'gitlab'
+    );
+    expect(providerBranchPlatformForGitUrl('https://gitlab.example.com/group/project.git')).toBe(
+      'gitlab'
+    );
+    expect(providerBranchPlatformForGitUrl('https://example.com/group/project.git')).toBe('git');
+  });
+
+  it('extracts repository full names while handling suffixes and nested paths', () => {
+    expect(repositoryFullNameFromGitUrl('https://github.com/Org/Repo.GIT/')).toBe('org/repo');
+    expect(repositoryFullNameFromGitUrl('git@github.com:org/repo.git?ref=main')).toBe('org/repo');
+    expect(repositoryFullNameFromGitUrl('https://gitlab.com/group/sub/project/-/tree/main')).toBe(
+      'group/sub/project'
+    );
+    expect(repositoryFullNameFromGitUrl('https://gitlab.example.com/group/sub/project.git')).toBe(
+      'group/sub/project'
+    );
+    expect(repositoryFullNameFromGitUrl('https://github.com/org/%E5%B1%B1%E7%94%B0.git')).toBe(
+      'org/山田'
+    );
+    expect(repositoryFullNameFromGitUrl('not a url')).toBeNull();
   });
 });

@@ -29,6 +29,7 @@ describe('getBalanceForUser (migrated users)', () => {
       balance: expectedBalance,
       microdollars_used,
       total_microdollars_acquired,
+      next_credit_expiration_at: null,
     });
   });
 });

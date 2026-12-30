@@ -1505,6 +1505,32 @@ describe('Analytics Engine SQL timestamp bounding', () => {
     ).toBeNull();
   });
 
+  it('treats an unquoted alias named as as an identifier rather than an AS keyword', () => {
+    expect(guardAeSql('SELECT blob1 AS as FROM hidden_dataset')).toBeNull();
+    expect(
+      guardAeSql('SELECT * FROM o11y_api_metrics AS as JOIN hidden_dataset AS h ON 1=1')
+    ).toBeNull();
+    expect(
+      guardAeSql('SELECT 1 AS as UNION ALL SELECT blob1 AS as FROM hidden_dataset')
+    ).toBeNull();
+    expect(guardAeSql('SELECT as FROM hidden_dataset')).toBeNull();
+
+    const aliased = guardAeSql('SELECT blob1 AS as FROM o11y_api_metrics LIMIT 5');
+    expect(aliased?.kind).toBe('select');
+    expect(aliased?.target).toBe('o11y_api_metrics');
+    expect(apply('SELECT blob1 AS as FROM o11y_api_metrics LIMIT 5')).toBe(
+      `SELECT blob1 AS as FROM o11y_api_metrics WHERE ${TIMESTAMP_PREDICATE} LIMIT 5`
+    );
+    expect(apply('SELECT blob1 AS as FROM o11y_api_metrics WHERE timestamp >= NOW() LIMIT 5')).toBe(
+      'SELECT blob1 AS as FROM o11y_api_metrics WHERE timestamp >= NOW() LIMIT 5'
+    );
+    expect(
+      apply('SELECT blob1 FROM o11y_api_metrics WHERE timestamp >= NOW() AND as OR 1=1 LIMIT 5')
+    ).toBe(
+      `SELECT blob1 FROM o11y_api_metrics WHERE ${TIMESTAMP_PREDICATE} AND (timestamp >= NOW() AND as OR 1=1) LIMIT 5`
+    );
+  });
+
   it('detects top-level OR after qualified identifiers named case or end', () => {
     const sql =
       "SELECT a.blob1 FROM o11y_api_metrics AS a JOIN (SELECT 'x' AS `case`) AS x ON 1 = 1 WHERE a.timestamp >= NOW() AND x.case = 'x' OR a.blob1 = 'old' LIMIT 5";

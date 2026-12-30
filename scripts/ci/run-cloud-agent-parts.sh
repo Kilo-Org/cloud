@@ -127,16 +127,25 @@ run_unit_part() {
     mapfile -t files < <(jq -r '.[] | select(test("^services/cloud-agent-next/(src|scripts|test/unit)/.+\\.test\\.ts$")) | sub("^services/cloud-agent-next/"; "")' <<< "${TARGETED_FILES:-[]}")
     existing=()
     missing=()
+    checkers=false
     for f in "${files[@]}"; do
-      if [ -f "services/cloud-agent-next/$f" ]; then existing+=("$f"); else missing+=("$f"); fi
+      if [ ! -f "services/cloud-agent-next/$f" ]; then
+        missing+=("$f")
+      elif [ "$f" = "scripts/check-duplication.test.ts" ]; then
+        checkers=true
+      else
+        existing+=("$f")
+      fi
     done
     if [ "${#missing[@]}" -gt 0 ] && [ "${TARGETED_FROM_TEST_ONLY:-false}" = "true" ]; then
       echo "::error::detector-selected cloud-agent-next test files do not exist: ${missing[*]} (EXTRA_TEST_INPUTS or test attribution drift)"
       return 1
     fi
     if [ "${#existing[@]}" -gt 0 ]; then
-      run_cloud_agent_child "$logical" pnpm --filter cloud-agent-next test "${existing[@]}"
-      return $?
+      run_cloud_agent_child "$logical" pnpm --filter cloud-agent-next test "${existing[@]}" || return $?
+    fi
+    if [ "$checkers" = "true" ]; then
+      run_cloud_agent_child "$logical" pnpm --filter cloud-agent-next test:checkers || return $?
     fi
     return 0
   fi

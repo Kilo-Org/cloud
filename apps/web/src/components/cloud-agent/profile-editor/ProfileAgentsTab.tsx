@@ -46,20 +46,19 @@ type Props = {
 };
 
 export function ProfileAgentsTab({ profileId, organizationId, agents, readOnly = false }: Props) {
-  const [isAdding, setIsAdding] = useState(false);
-  const [editingId, setEditingId] = useState<string | null>(null);
+  const [activeForm, setActiveForm] = useState<true | string | null>(null);
   const { deleteAgent } = useProfileMutations({ organizationId });
 
   return (
     <div className="space-y-2 p-4">
       {agents.map(agent =>
-        editingId === agent.id ? (
+        activeForm === agent.id ? (
           <AgentForm
             key={agent.id}
             profileId={profileId}
             organizationId={organizationId}
             agent={agent}
-            onDone={() => setEditingId(null)}
+            onDone={() => setActiveForm(null)}
           />
         ) : (
           <AgentRow
@@ -69,23 +68,24 @@ export function ProfileAgentsTab({ profileId, organizationId, agents, readOnly =
             organizationId={organizationId}
             deleteAgent={deleteAgent}
             readOnly={readOnly}
-            onEdit={() => setEditingId(agent.id)}
+            onEdit={() => setActiveForm(agent.id)}
           />
         )
       )}
 
-      {isAdding ? (
+      {activeForm === true ? (
         <AgentForm
           profileId={profileId}
           organizationId={organizationId}
-          onDone={() => setIsAdding(false)}
+          onDone={() => setActiveForm(null)}
         />
       ) : (
-        !readOnly && (
+        !readOnly &&
+        activeForm === null && (
           <Button
             variant="outline"
             className="h-11 w-full border-dashed"
-            onClick={() => setIsAdding(true)}
+            onClick={() => setActiveForm(true)}
           >
             <Plus className="mr-2 h-4 w-4" />
             Add agent
@@ -93,7 +93,7 @@ export function ProfileAgentsTab({ profileId, organizationId, agents, readOnly =
         )
       )}
 
-      {agents.length === 0 && !isAdding && (
+      {agents.length === 0 && activeForm === null && (
         <p className="text-muted-foreground py-2 text-center text-sm">No agents yet.</p>
       )}
     </div>

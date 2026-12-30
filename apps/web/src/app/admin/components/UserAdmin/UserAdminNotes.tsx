@@ -17,30 +17,28 @@ import { useState, useMemo } from 'react';
 import { useMutation } from '@tanstack/react-query';
 import { useRouter } from 'next/navigation';
 import { useTRPC } from '@/lib/trpc/utils';
-import type { UserAdminNote } from '@kilocode/db/schema';
 import {
   isGoneOrDeletingBlockedReason,
   isRetiredInternalBotBlockedReason,
 } from '@kilocode/db/user-soft-delete-reasons';
 import { formatDate } from '@/lib/admin-utils';
-import type { NoteWithAdminUser, UserDetailProps } from '@/types/admin';
+import type { UserDetailProps } from '@/types/admin';
 
 export function UserAdminNotes(user: UserDetailProps) {
   const isBlockLocked =
     isGoneOrDeletingBlockedReason(user.blocked_reason) ||
     isRetiredInternalBotBlockedReason(user.blocked_reason) ||
     user.blocked_reason === 'service-account-deleted';
-  const [notes, setNotes] = useState<NoteWithAdminUser[]>(user.admin_notes || []);
-  const [noteToDelete, setNoteToDelete] = useState<UserAdminNote | null>(null);
+  const [noteToDeleteId, setNoteToDeleteId] = useState<string | null>(null);
   const [noteContent, setNoteContent] = useState('');
   const router = useRouter();
 
   const trpc = useTRPC();
   const addNoteMutation = useMutation(
     trpc.admin.users.addNote.mutationOptions({
-      onSuccess: (newNote: NoteWithAdminUser) => {
-        setNotes(prevNotes => [newNote, ...prevNotes]);
+      onSuccess: () => {
         setNoteContent('');
+        router.refresh();
       },
       onError: (error: unknown) => {
         console.error('Error adding note:', error);
@@ -51,10 +49,8 @@ export function UserAdminNotes(user: UserDetailProps) {
   const deleteNoteMutation = useMutation(
     trpc.admin.users.deleteNote.mutationOptions({
       onSuccess: () => {
-        if (noteToDelete) {
-          setNotes(prevNotes => prevNotes.filter(note => note.id !== noteToDelete.id));
-          setNoteToDelete(null);
-        }
+        setNoteToDeleteId(null);
+        router.refresh();
       },
       onError: (error: unknown) => {
         console.error('Error deleting note:', error);
@@ -112,11 +108,14 @@ export function UserAdminNotes(user: UserDetailProps) {
 
   const sortedNotes = useMemo(
     () =>
-      [...notes].sort(
+      [...(user.admin_notes || [])].sort(
         (a, b) => new Date(b.created_at).getTime() - new Date(a.created_at).getTime()
       ),
-    [notes]
+    [user.admin_notes]
   );
+  const noteToDelete = noteToDeleteId
+    ? (sortedNotes.find(note => note.id === noteToDeleteId) ?? null)
+    : null;
 
   return (
     <>
@@ -229,7 +228,7 @@ export function UserAdminNotes(user: UserDetailProps) {
                       variant="ghost"
                       size="sm"
                       aria-label="Delete note"
-                      onClick={() => setNoteToDelete(note)}
+                      onClick={() => setNoteToDeleteId(note.id)}
                     >
                       <Trash2 className="h-4 w-4" />
                     </Button>
@@ -242,7 +241,7 @@ export function UserAdminNotes(user: UserDetailProps) {
       </Card>
 
       {/* Delete Note Confirmation Dialog */}
-      <Dialog open={!!noteToDelete} onOpenChange={() => setNoteToDelete(null)}>
+      <Dialog open={!!noteToDelete} onOpenChange={() => setNoteToDeleteId(null)}>
         <DialogContent>
           <DialogHeader>
             <DialogTitle>Are you sure?</DialogTitle>
@@ -251,7 +250,7 @@ export function UserAdminNotes(user: UserDetailProps) {
             </DialogDescription>
           </DialogHeader>
           <DialogFooter>
-            <Button variant="outline" onClick={() => setNoteToDelete(null)}>
+            <Button variant="outline" onClick={() => setNoteToDeleteId(null)}>
               Cancel
             </Button>
             {noteToDelete && (

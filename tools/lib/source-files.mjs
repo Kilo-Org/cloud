@@ -112,7 +112,11 @@ export function parseSourceEntry(dir, root, file, text) {
   const path = (fromRoot.startsWith('..') ? relativePath(base, target) : fromRoot)
     .split(sep)
     .join('/');
-  const lineOf = lineIndex(text);
+  let lines = null;
+  const lineOf = offset => {
+    lines ??= lineIndex(text);
+    return lines(offset);
+  };
   return {
     file: target,
     path,

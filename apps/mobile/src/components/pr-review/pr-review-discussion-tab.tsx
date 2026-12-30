@@ -245,11 +245,12 @@ export function PrReviewDiscussionTab({
   );
 
   // Single write path: the ref is the tap-time source of truth (render-closure
-  // state can lag a queued update on rapid taps).
-  const applyExpansion = (next: Record<string, boolean>) => {
+  // state can lag a queued update on rapid taps). Stable identity so the row
+  // memos are not invalidated by a tab re-render.
+  const applyExpansion = useCallback((next: Record<string, boolean>) => {
     expansionRef.current = next;
     setExpansion(next);
-  };
+  }, []);
 
   // First-sight seeding: a resolve/unresolve must NOT change expansion (see
   // thread-expansion.ts). No-op on the loading branch (threads is []).
@@ -258,7 +259,7 @@ export function PrReviewDiscussionTab({
     if (seeded !== expansionRef.current) {
       applyExpansion(seeded);
     }
-  }, [threads]);
+  }, [applyExpansion, threads]);
 
   // A data change mid-settle (load-more re-sort, optimistic mutation) cancels the
   // settle: the captured scroll index can point at a different row after a re-sort.
@@ -277,68 +278,73 @@ export function PrReviewDiscussionTab({
     []
   );
 
-  const invalidateSettle = () => {
+  const invalidateSettle = useCallback(() => {
     settleGenerationRef.current += 1;
     settleThreadIdRef.current = null;
-  };
+  }, []);
 
-  const handleToggleExpand = (thread: ReviewThread, index: number) => {
-    // Same-thread retap during an in-flight settle: cancel that settle, then run
-    // THIS tap's path below (cancel + supersede — never two concurrent settles,
-    // and exactly one expand results, which E2E flow 7a asserts).
-    if (settleThreadIdRef.current === thread.threadId) {
-      invalidateSettle();
-    }
-    const expanded = expandedForThread(expansionRef.current, thread.threadId, thread.isResolved);
-    if (!expanded) {
-      const layout = listRef.current?.getLayout(index);
-      const rowTop = layout ? layout.y + (listRef.current?.getFirstItemOffset() ?? 0) : null;
-      const offset = listRef.current?.getAbsoluteLastScrollOffset() ?? 0;
-      if (shouldDeferExpand(rowTop, offset)) {
-        settleGenerationRef.current += 1;
-        const generation = settleGenerationRef.current;
-        settleThreadIdRef.current = thread.threadId;
-        void (async () => {
-          // Settle target, verified on-device (iOS, calibrated ±1.3pt — E2E r3):
-          // maintainVisibleContentPosition anchors the first FULLY visible row, and a
-          // row parked at the visible top edge still loses the anchor to the next row —
-          // the expansion then scrolls the list by the full expansion height and the
-          // tapped header flies off screen. viewOffset: +firstItemOffset parks the row
-          // ~|firstItemOffset| below the viewport top (fully inside the visible region,
-          // with rows above it visible), so a row above stays the anchor and the
-          // post-expand adjustment measures ≈ 0; the header never leaves the screen.
-          const firstItemOffset = listRef.current?.getFirstItemOffset() ?? 0;
-          await listRef.current?.scrollToIndex({
-            index,
-            viewPosition: 0,
-            viewOffset: firstItemOffset,
-            animated: scrollAnimated,
-          });
-          if (settleGenerationRef.current === generation) {
-            settleThreadIdRef.current = null;
-            // Android only: suppress maintainVisibleContentPosition for exactly
-            // the expand commit. Measured across E2E rounds r1-r5: every
-            // top-clipped flight equals the expansion height — the post-expand
-            // native mVCP adjustment, not a settle-target error. Android's
-            // shallower park loses the anchor without this (r4); with it the
-            // adjustment cannot fire (r5: all Android flows pass). iOS must
-            // NOT cycle the prop: removing and re-adding native mVCP blanks
-            // the whole list (r5, deterministic -997949 offset), and iOS's
-            // deeper park is anchor-safe without suppression (r4: 3/3 pass).
-            if (Platform.OS === 'android') {
-              setSuppressContentPosition(true);
-            }
-            applyExpansion(expandThread(expansionRef.current, thread.threadId));
-            setTimeout(() => {
-              setSuppressContentPosition(false);
-            }, 150);
-          }
-        })();
-        return;
+  const handleToggleExpand = useCallback(
+    (thread: ReviewThread, index: number) => {
+      // Same-thread retap during an in-flight settle: cancel that settle, then run
+      // THIS tap's path below (cancel + supersede — never two concurrent settles,
+      // and exactly one expand results, which E2E flow 7a asserts).
+      if (settleThreadIdRef.current === thread.threadId) {
+        invalidateSettle();
       }
-    }
-    applyExpansion(toggleThreadExpanded(expansionRef.current, thread.threadId, thread.isResolved));
-  };
+      const expanded = expandedForThread(expansionRef.current, thread.threadId, thread.isResolved);
+      if (!expanded) {
+        const layout = listRef.current?.getLayout(index);
+        const rowTop = layout ? layout.y + (listRef.current?.getFirstItemOffset() ?? 0) : null;
+        const offset = listRef.current?.getAbsoluteLastScrollOffset() ?? 0;
+        if (shouldDeferExpand(rowTop, offset)) {
+          settleGenerationRef.current += 1;
+          const generation = settleGenerationRef.current;
+          settleThreadIdRef.current = thread.threadId;
+          void (async () => {
+            // Settle target, verified on-device (iOS, calibrated ±1.3pt — E2E r3):
+            // maintainVisibleContentPosition anchors the first FULLY visible row, and a
+            // row parked at the visible top edge still loses the anchor to the next row —
+            // the expansion then scrolls the list by the full expansion height and the
+            // tapped header flies off screen. viewOffset: +firstItemOffset parks the row
+            // ~|firstItemOffset| below the viewport top (fully inside the visible region,
+            // with rows above it visible), so a row above stays the anchor and the
+            // post-expand adjustment measures ≈ 0; the header never leaves the screen.
+            const firstItemOffset = listRef.current?.getFirstItemOffset() ?? 0;
+            await listRef.current?.scrollToIndex({
+              index,
+              viewPosition: 0,
+              viewOffset: firstItemOffset,
+              animated: scrollAnimated,
+            });
+            if (settleGenerationRef.current === generation) {
+              settleThreadIdRef.current = null;
+              // Android only: suppress maintainVisibleContentPosition for exactly
+              // the expand commit. Measured across E2E rounds r1-r5: every
+              // top-clipped flight equals the expansion height — the post-expand
+              // native mVCP adjustment, not a settle-target error. Android's
+              // shallower park loses the anchor without this (r4); with it the
+              // adjustment cannot fire (r5: all Android flows pass). iOS must
+              // NOT cycle the prop: removing and re-adding native mVCP blanks
+              // the whole list (r5, deterministic -997949 offset), and iOS's
+              // deeper park is anchor-safe without suppression (r4: 3/3 pass).
+              if (Platform.OS === 'android') {
+                setSuppressContentPosition(true);
+              }
+              applyExpansion(expandThread(expansionRef.current, thread.threadId));
+              setTimeout(() => {
+                setSuppressContentPosition(false);
+              }, 150);
+            }
+          })();
+          return;
+        }
+      }
+      applyExpansion(
+        toggleThreadExpanded(expansionRef.current, thread.threadId, thread.isResolved)
+      );
+    },
+    [applyExpansion, invalidateSettle, scrollAnimated]
+  );
 
   // ── First-page error / terminal states ─────────────────────────────
   const isEmpty = isDiscussionEmpty(threads, conversation);

@@ -34,5 +34,8 @@ export const SESSION_RENAME_NOTIFY_PATH = new RegExp(
 );
 
 export function sessionRenameNotifyPath(sessionId: string): `/api/${string}` {
-  return `${API_PREFIX}/session/${encodeURIComponent(sessionId)}/rename-notify`;
+  return `${API_PREFIX}${SESSION_RENAME_NOTIFY_ROUTE.replace(
+    ':sessionId',
+    encodeURIComponent(sessionId)
+  )}` as `/api/${string}`;
 }

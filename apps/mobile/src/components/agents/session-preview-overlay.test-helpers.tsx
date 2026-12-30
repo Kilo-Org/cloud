@@ -20,6 +20,8 @@ type TestMessage = { info: { id: string }; parts: readonly never[] };
 type TranscriptState = {
   data: readonly TestMessage[] | undefined;
   isLoading: boolean;
+  isFetching: boolean;
+  isSuccess: boolean;
   isError: boolean;
   error: { data: { code: string } } | null;
   refetch: Mock<() => void>;
@@ -72,6 +74,8 @@ const holder = vi.hoisted(
       transcript: {
         data: undefined,
         isLoading: false,
+        isFetching: false,
+        isSuccess: true,
         isError: false,
         error: null,
         refetch: vi.fn<() => void>(),
@@ -109,6 +113,11 @@ vi.mock('@tanstack/react-query', () => ({
     holder.transcriptOptions = options;
     return holder.transcript;
   },
+  useQueryClient: () => ({
+    getQueryState: () => ({
+      fetchStatus: holder.transcript.isFetching ? 'fetching' : 'idle',
+    }),
+  }),
 }));
 
 vi.mock('@/lib/trpc', () => ({
@@ -385,6 +394,8 @@ export function resetPreviewHolder(): void {
   attentionPhase.acked = false;
   holder.transcript.data = undefined;
   holder.transcript.isLoading = false;
+  holder.transcript.isFetching = false;
+  holder.transcript.isSuccess = true;
   holder.transcript.isError = false;
   holder.transcript.error = null;
   holder.transcript.refetch.mockClear();

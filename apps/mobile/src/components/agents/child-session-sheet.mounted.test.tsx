@@ -487,6 +487,77 @@ describe('deriveChildSessionSheetMessageSnapshot', () => {
 });
 
 describe('ChildSessionSheet mounted', () => {
+  it('updates the model row when the source message routed model changes or is removed', async () => {
+    const catalog: SessionModelOption[] = [
+      modelOption('Catalog Model'),
+      {
+        ...modelOption('Anthropic Model'),
+        id: 'anthropic/claude',
+        name: 'Anthropic Model',
+        modelRef: { providerID: 'anthropic', modelID: 'claude' },
+        provider: { id: 'anthropic', name: 'Anthropic' },
+      },
+      {
+        ...modelOption('OpenAI Model'),
+        id: 'openai/gpt',
+        name: 'OpenAI Model',
+        modelRef: { providerID: 'openai', modelID: 'gpt' },
+        provider: { id: 'openai', name: 'OpenAI' },
+      },
+    ];
+    const textPart = {
+      id: 'text-m1',
+      sessionID: 'child-1',
+      messageID: 'm1',
+      type: 'text' as const,
+      text: 'child text',
+    };
+    const info = {
+      ...makeAssistantMessage().info,
+      providerID: 'anthropic',
+      modelID: 'claude',
+    };
+    const messageWith = (routed: { providerID: string; modelID: string } | null) => ({
+      info,
+      parts: [
+        textPart,
+        ...(routed
+          ? [
+              {
+                id: `finish-${routed.modelID}`,
+                sessionID: 'child-1',
+                messageID: 'm1',
+                type: 'step-finish' as const,
+                reason: 'stop' as const,
+                cost: 0,
+                tokens: { input: 0, output: 0, reasoning: 0, cache: { read: 0, write: 0 } },
+                model: routed,
+              } as unknown as StoredMessage['parts'][number],
+            ]
+          : []),
+      ],
+    });
+    let messages: StoredMessage[] = [messageWith({ providerID: 'kilo', modelID: 'model' })];
+    const props = {
+      ...buildProps({
+        getChildMessages: () => messages,
+        hydrationState: readyState,
+      }),
+      modelOptions: catalog,
+    };
+    const renderer = await renderSheet(props);
+    const label = () => renderer.root.findAllByType(ChildSessionModelLabel)[0];
+
+    expect(label()?.props.modelLabel).toBe('Catalog Model');
+
+    messages = [messageWith({ providerID: 'openai', modelID: 'gpt' })];
+    await updateSheet(renderer, props);
+    expect(label()?.props.modelLabel).toBe('OpenAI Model');
+
+    messages = [messageWith(null)];
+    await updateSheet(renderer, props);
+    expect(label()?.props.modelLabel).toBe('Anthropic Model');
+  });
   it.each([true, false])(
     'passes the child live state %s to its message parts',
     async isStreaming => {

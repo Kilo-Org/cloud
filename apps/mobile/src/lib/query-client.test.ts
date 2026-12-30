@@ -803,6 +803,35 @@ describe('accepted active-session outcomes', () => {
     expect(otherPublished).toEqual([]);
     expect(getActiveSessionsQueryMetadata(otherQuery).acceptedRevision).toBe(0);
   });
+
+  it('does not inspect the query key for cache events that cannot change provenance', () => {
+    const client = makeClient();
+    const path = ['activeSessions', 'list'];
+    const key = [path, { type: 'query' }];
+    const query = client.getQueryCache().build(client, { queryKey: key });
+    let reads = 0;
+    const countingPath = new Proxy(path, {
+      get(target, property, receiver) {
+        reads += 1;
+        return Reflect.get(target, property, receiver);
+      },
+    });
+    const countingKey = new Proxy([countingPath, { type: 'query' }], {
+      get(target, property, receiver) {
+        // The available-models catalog observer reads only the path segment
+        // (`queryKey[0]`) of every event; count accesses beyond that shape.
+        if (property !== '0') {
+          reads += 1;
+        }
+        return Reflect.get(target, property, receiver);
+      },
+    });
+    Object.defineProperty(query, 'queryKey', { value: countingKey, configurable: true });
+    reads = 0;
+    client.setQueryData(key, emptyResult);
+    query.setState({});
+    expect(reads).toBe(0);
+  });
 });
 
 describe('app error reporting', () => {

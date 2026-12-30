@@ -20,7 +20,6 @@ import { IconButton } from '@/components/ui/icon-button';
 import { Skeleton } from '@/components/ui/skeleton';
 import { Text } from '@/components/ui/text';
 import { selectableRowA11y } from '@/lib/a11y/selectable-row';
-import { useNowTicker } from '@/lib/hooks/use-now-ticker';
 import { useThemeColors } from '@/lib/hooks/use-theme-colors';
 import { type TodoItemMutations, useTodoItem, useTodoItemMutations } from '@/lib/hooks/use-todos';
 import { useDetailScreenBottomPadding } from '@/lib/screen-insets';
@@ -91,7 +90,6 @@ function TodoDetailBody({ todo }: Readonly<{ todo: TodoItemDetail }>) {
   const { t } = useTranslation();
   const bottomClearance = useDetailScreenBottomPadding();
   const { update, unlinkSession, linkSession } = useTodoItemMutations(todo.listId);
-  const now = useNowTicker(60_000);
   const [renaming, setRenaming] = useState(false);
   const listLabel = [todo.list.emoji, todo.list.name].filter(Boolean).join(' ');
 
@@ -129,7 +127,6 @@ function TodoDetailBody({ todo }: Readonly<{ todo: TodoItemDetail }>) {
                 key={session.sessionId}
                 todo={todo}
                 session={session}
-                now={now}
                 onUnlink={sessionId => {
                   unlinkSession.mutate({ id: todo.id, sessionId });
                 }}

@@ -336,7 +336,7 @@ it('keeps Android mutable widget state only in dedicated preferences', () => {
     [...mutableKeys.matchAll(/"([^"]+)"/g)]
       .map(match => match[1] ?? '')
       .sort((a, b) => a.localeCompare(b))
-  ).toEqual(['data', 'refreshAt', 'refreshDelay']);
+  ).toEqual(['data', 'home', 'presentationTimeline', 'refreshAt', 'refreshDelay']);
 
   const readBody = swiftBlock(ANDROID_STORE_SOURCE, 'private fun readProtected(');
   expect(readBody).toContain(

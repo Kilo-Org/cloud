@@ -1,10 +1,21 @@
 import { createElement, type ReactNode, type Ref, useState } from 'react';
 import { beforeEach, describe, expect, it, vi } from 'vitest';
 
+import { foldForSearch } from '@/i18n/fold-for-search';
 import { act } from '@/test/renderer';
 import { renderWithProviders, type RenderWithProvidersResult } from '@/test/render-with-providers';
 
 import { type RepositoryRow, RepositoryRowsList } from './repository-rows-list';
+
+vi.mock('@/i18n/fold-for-search', async importOriginal => {
+  const actual = await importOriginal<{ foldForSearch: typeof foldForSearch }>();
+  return {
+    ...actual,
+    foldForSearch: vi.fn(actual.foldForSearch),
+  };
+});
+
+const foldForSearchSpy = vi.mocked(foldForSearch);
 
 const ROWS: RepositoryRow[] = [
   { id: 1, fullName: 'kilo-org/cloud' },
@@ -188,6 +199,18 @@ describe('RepositoryRowsList search', () => {
       controls.setSearchable(true);
     });
     expect(rowNames(renderer)).toEqual(['kilo-org/cloud', 'kilo-org/cloud-tools', 'acme/widgets']);
+    unmount();
+  });
+
+  it('folds each repository once per snapshot and only the query on search updates', async () => {
+    const { renderer, unmount } = await renderWithProviders(createElement(Harness));
+    foldForSearchSpy.mockClear();
+
+    typeQuery(renderer, 'CLÖUD');
+
+    expect(rowNames(renderer)).toEqual(['kilo-org/cloud', 'kilo-org/cloud-tools']);
+    expect(foldForSearchSpy).toHaveBeenCalledTimes(1);
+    expect(foldForSearchSpy).toHaveBeenCalledWith('CLÖUD');
     unmount();
   });
 });

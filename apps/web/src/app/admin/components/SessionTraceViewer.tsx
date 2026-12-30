@@ -214,7 +214,7 @@ export function SessionTraceViewer() {
     : null;
   const containerTelemetryQuery = useAdminSessionContainerTelemetry(
     effectiveSessionId,
-    canViewSessions && !!cloudAgentSessionIdentity
+    canViewSessions
   );
   const messagesQuery = useAdminSessionMessages(effectiveSessionId, canViewSessions);
   // The raw history is only downloaded on demand; fetching it on every trace view
@@ -320,6 +320,15 @@ export function SessionTraceViewer() {
     return null;
   }, [v2Messages]);
   const latestContainerInterval = containerTelemetryQuery.data?.info?.intervals.at(-1);
+  const containerTelemetryMetrics = containerTelemetryQuery.data?.metrics;
+  const containerTelemetryMetricsQuery = useMemo(
+    () => ({
+      isLoading: false,
+      isError: false,
+      data: containerTelemetryMetrics,
+    }),
+    [containerTelemetryMetrics]
+  );
 
   const breadcrumbs = (
     <BreadcrumbItem>
@@ -530,11 +539,7 @@ export function SessionTraceViewer() {
           containerTelemetryQuery.data.info.intervals.length > 0 && (
             <SessionContainerTelemetryContent
               info={containerTelemetryQuery.data.info}
-              metricsQuery={{
-                isLoading: false,
-                isError: false,
-                data: containerTelemetryQuery.data.metrics,
-              }}
+              metricsQuery={containerTelemetryMetricsQuery}
             />
           )}
 

@@ -1617,7 +1617,7 @@ function lanedRunnerFixture(t) {
       'if [ "${STUB_IGNORE_TERM:-}" = "1" ]; then trap \'echo tick >> "$STUB_DIR/term-seen-$shard"\' TERM; fi',
       'echo $$ > "$STUB_DIR/pid-$shard"',
       'echo "start $(date +%s%N) suffix=$CLOUD_AGENT_VITE_CACHE_SUFFIX tmpdir=$TMPDIR" >> "$STUB_DIR/log-$shard"',
-      'if [ -n "$shard" ]; then other=$((3 - shard)); n=0; while [ ! -f "$STUB_DIR/pid-$other" ] && [ "$n" -lt 200 ]; do sleep 0.05; n=$((n + 1)); done; fi',
+      'if [ -n "$shard" ] && [ "${STUB_NO_PEER_WAIT:-}" != "1" ]; then other=$((3 - shard)); n=0; while [ ! -f "$STUB_DIR/pid-$other" ] && [ "$n" -lt 200 ]; do sleep 0.05; n=$((n + 1)); done; fi',
       'if [ "${STUB_IGNORE_TERM:-}" = "1" ]; then while :; do sleep 5; done; else sleep "${STUB_SLEEP:-1}"; fi',
       'if [ "$shard" = "${STUB_VANISH_SHARD:-}" ]; then rm -f "$GITHUB_STEP_SUMMARY"; mkdir "$GITHUB_STEP_SUMMARY"; fi',
       'echo "end $(date +%s%N)" >> "$STUB_DIR/log-$shard"',
@@ -1697,6 +1697,55 @@ test('laned runner runs both lanes at once with separate caches and scratch dirs
   );
   const summary = readFileSync(f.summary, 'utf8');
   assert.match(summary, /`workers-1` \| passed/);
+  assert.match(summary, /`workers-2` \| passed/);
+  assert.match(summary, /\(workers-1\\\|workers-2\)/, 'row name pipe is escaped for the table');
+});
+
+test('runner falls back to sequential parts when worker lanes are inactive', async t => {
+  const f = lanedRunnerFixture(t);
+  const result = spawnSync('bash', [f.script], {
+    cwd: f.repoRoot,
+    encoding: 'utf8',
+    env: f.env({ CLOUD_AGENT_LANES_ACTIVE: 'false', STUB_NO_PEER_WAIT: '1' }),
+    timeout: 15000,
+  });
+  assert.equal(result.status, 0, result.stderr);
+  const logs = [1, 2].map(shard => readFileSync(join(f.dir, `log-${shard}`), 'utf8'));
+  const span = logs.map(log => {
+    const start = Number(/start (\d+)/.exec(log)[1]);
+    const end = Number(/end (\d+)/.exec(log)[1]);
+    return { start, end, log };
+  });
+  assert.ok(span[0].end <= span[1].start, 'shard 1 finished before shard 2 started');
+  for (const log of logs) assert.equal(/suffix=(\S*)/.exec(log)[1], '', 'no per-lane cache suffix');
+  assert.deepEqual(
+    readdirSync(f.dir).filter(name => name.startsWith('cloud-agent-lane-')),
+    [],
+    'no lane scratch files or directories'
+  );
+  const summary = readFileSync(f.summary, 'utf8');
+  assert.match(summary, /`workers-1` \| passed/);
+  assert.match(summary, /`workers-2` \| passed/);
+  assert.match(summary, /\(workers-1\\\|workers-2\)/, 'row name pipe is escaped for the table');
+});
+
+test('sequential fallback runs later parts and records both results on failure', async t => {
+  const f = lanedRunnerFixture(t);
+  const result = spawnSync('bash', [f.script], {
+    cwd: f.repoRoot,
+    encoding: 'utf8',
+    env: f.env({
+      CLOUD_AGENT_LANES_ACTIVE: 'false',
+      STUB_NO_PEER_WAIT: '1',
+      STUB_FAIL_SHARD: '1',
+      STUB_SLEEP: '0.2',
+    }),
+    timeout: 15000,
+  });
+  assert.notEqual(result.status, 0);
+  assert.ok(existsSync(join(f.dir, 'log-2')), 'workers-2 still ran');
+  const summary = readFileSync(f.summary, 'utf8');
+  assert.match(summary, /`workers-1` \| failed \(exit 3\)/);
   assert.match(summary, /`workers-2` \| passed/);
   assert.match(summary, /\(workers-1\\\|workers-2\)/, 'row name pipe is escaped for the table');
 });

@@ -61,9 +61,10 @@ const mockTrpc = {
 const mockSecurityAgentState = {
   organizationId: undefined,
   isOrg: false,
-  configData: { slaEnabled: true },
+  configData: { slaEnabled: true } as { slaEnabled: boolean } | undefined,
+  configError: null as unknown,
   hasIntegration: true,
-  isEnabled: true,
+  isEnabled: true as boolean | undefined,
   filteredRepositories: [],
   trackUiInteraction: jest.fn(),
   handleSync: jest.fn(),
@@ -315,6 +316,11 @@ beforeEach(() => {
   mockRouterReplace.mockClear();
   mockRouterPush.mockClear();
   mockSearchParams = new URLSearchParams();
+  mockSecurityAgentState.organizationId = undefined;
+  mockSecurityAgentState.isOrg = false;
+  mockSecurityAgentState.configData = { slaEnabled: true };
+  mockSecurityAgentState.configError = null;
+  mockSecurityAgentState.isEnabled = true;
   mockSecurityAgentState.startingAnalysisIds = new Set<string>();
   mockSecurityAgentState.handleStartAnalysis = jest.fn();
   mockQueryDataByLabel.getFinding = undefined;
@@ -481,6 +487,139 @@ describe('SecurityFindingsPage summary fallback', () => {
       fixed: 0,
       ignored: 0,
     });
+  });
+});
+
+describe('SecurityFindingsPage findings query gating', () => {
+  function mainListFindingsQuery(): CapturedQuery | undefined {
+    return capturedQueries('listFindings')
+      .filter(captured => {
+        const input = (captured.options.queryKey as unknown[] | undefined)?.[2] as
+          | { limit?: number }
+          | undefined;
+        return input?.limit !== 1;
+      })
+      .at(-1);
+  }
+
+  it('starts findings queries immediately when config has not loaded yet', () => {
+    mockSecurityAgentState.isEnabled = undefined;
+    mockSecurityAgentState.configData = undefined;
+    mockSearchParams = new URLSearchParams(`findingId=${FINDING_ID}`);
+
+    renderPage();
+
+    expect(mainListFindingsQuery()?.options.enabled).toBe(true);
+    expect(capturedQueries('getStats').at(-1)?.options.enabled).toBe(true);
+    expect(capturedQueries('getLastSyncTime').at(-1)?.options.enabled).toBe(true);
+    expect(capturedQueries('getFinding').at(-1)?.options.enabled).toBe(true);
+    expect(mainListFindingsInput()).toMatchObject({
+      sortBy: 'severity_desc',
+      limit: 10,
+      offset: 0,
+    });
+  });
+
+  it('keeps all findings queries disabled when the agent is off', () => {
+    mockSecurityAgentState.isEnabled = false;
+    mockSecurityAgentState.configData = undefined;
+    mockSearchParams = new URLSearchParams(`findingId=${FINDING_ID}`);
+
+    renderPage();
+
+    for (const label of ['listFindings', 'getStats', 'getLastSyncTime', 'getFinding']) {
+      const queries = capturedQueries(label);
+      expect(queries.length).toBeGreaterThan(0);
+      expect(queries.every(query => query.options.enabled === false)).toBe(true);
+    }
+  });
+
+  it('keeps findings queries and hydrated findings disabled when config loading fails', () => {
+    mockSecurityAgentState.isEnabled = undefined;
+    mockSecurityAgentState.configData = undefined;
+    mockSecurityAgentState.configError = new Error('config unavailable');
+    mockQueryDataByLabel.listFindings = {
+      findings: [makeFinding()],
+      totalCount: 1,
+      runningCount: 0,
+      concurrencyLimit: 3,
+    };
+    mockSearchParams = new URLSearchParams(`findingId=${FINDING_ID}`);
+
+    renderPage();
+
+    for (const label of ['listFindings', 'getStats', 'getLastSyncTime', 'getFinding']) {
+      const queries = capturedQueries(label);
+      expect(queries.length).toBeGreaterThan(0);
+      expect(queries.every(query => query.options.enabled === false)).toBe(true);
+    }
+    expect(mockFindingsCardProps.value.findings).toEqual([]);
+    expect(mockFindingsCardProps.value.totalCount).toBe(0);
+  });
+
+  it('keeps severity_asc ungated and preserves its direction when SLA tracking is off', () => {
+    mockSecurityAgentState.isEnabled = undefined;
+    mockSecurityAgentState.configData = undefined;
+    mockSecurityAgentState.configError = null;
+    mockSearchParams = new URLSearchParams('sortBy=severity_asc');
+
+    renderPage();
+    expect(mainListFindingsQuery()?.options.enabled).toBe(true);
+    expect(mainListFindingsInput()).toMatchObject({ sortBy: 'severity_asc' });
+
+    mockSecurityAgentState.isEnabled = true;
+    mockSecurityAgentState.configData = { slaEnabled: false };
+    renderPage();
+    expect(mainListFindingsQuery()?.options.enabled).toBe(true);
+    expect(mainListFindingsInput()).toMatchObject({ sortBy: 'severity_asc' });
+    expect(mockFindingsCardProps.value.sortBy).toBe('severity_asc');
+  });
+
+  it('waits for config only for SLA-only lists and applies the resolved SLA setting', () => {
+    mockSecurityAgentState.isEnabled = undefined;
+    mockSecurityAgentState.configData = undefined;
+    mockSearchParams = new URLSearchParams('overdue=true');
+
+    const { rerender, cleanup } = mountPage();
+    try {
+      expect(mainListFindingsQuery()?.options.enabled).toBe(false);
+      expect(mainListFindingsInput()).toMatchObject({
+        sortBy: 'sla_due_at_asc',
+        overdue: true,
+      });
+      expect(capturedQueries('getStats').at(-1)?.options.enabled).toBe(true);
+      expect(capturedQueries('getLastSyncTime').at(-1)?.options.enabled).toBe(true);
+      expect(mockFindingsCardProps.value.sortBy).toBe('sla_due_at_asc');
+
+      mockSecurityAgentState.configData = { slaEnabled: false };
+      act(() => {
+        rerender();
+      });
+
+      expect(mainListFindingsQuery()?.options.enabled).toBe(true);
+      expect(mainListFindingsInput()).toMatchObject({
+        sortBy: 'severity_desc',
+        overdue: undefined,
+      });
+      expect(mockFindingsCardProps.value.sortBy).toBe('severity_desc');
+    } finally {
+      cleanup();
+    }
+  });
+
+  it('gates SLA sort requests on config while leaving non-SLA lists ungated', () => {
+    mockSecurityAgentState.isEnabled = undefined;
+    mockSecurityAgentState.configData = undefined;
+    mockSearchParams = new URLSearchParams('sortBy=sla_due_at_asc');
+
+    renderPage();
+    expect(mainListFindingsQuery()?.options.enabled).toBe(false);
+    expect(mainListFindingsInput()).toMatchObject({ sortBy: 'sla_due_at_asc' });
+
+    mockSearchParams = new URLSearchParams('sortBy=severity_desc');
+    renderPage();
+    expect(mainListFindingsQuery()?.options.enabled).toBe(true);
+    expect(mainListFindingsInput()).toMatchObject({ sortBy: 'severity_desc' });
   });
 });
 

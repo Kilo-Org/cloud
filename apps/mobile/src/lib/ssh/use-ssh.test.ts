@@ -1,5 +1,7 @@
 import { beforeEach, describe, expect, it, vi } from 'vitest';
 
+import { deleteForward } from './forwards';
+import { stopForwardEverywhere } from './forwards-runtime';
 import { useSshBackupImport } from './use-backup-import';
 import { useSshForwardMutations } from './use-forwards';
 import {
@@ -12,6 +14,7 @@ import {
 } from './use-ssh';
 
 type MutationOptions = {
+  mutationFn?: (variables: string) => Promise<unknown>;
   onSuccess?: (data: unknown, variables: unknown, context: unknown) => unknown;
 };
 
@@ -159,6 +162,8 @@ function triggerMutation(index: number): void {
 }
 
 beforeEach(() => {
+  vi.mocked(stopForwardEverywhere).mockReset();
+  vi.mocked(deleteForward).mockReset();
   state.mutations.length = 0;
   state.invalidationKeys.length = 0;
   state.pendingInvalidations.length = 0;
@@ -209,6 +214,20 @@ describe('SSH query invalidation scope', () => {
     useSshConfigImport();
     triggerMutation(0);
     expectOnlyDomains('hosts', 'editor', 'forwards', 'backup');
+  });
+
+  it('deletes a forward and resolves while its native stop is still pending', async () => {
+    vi.mocked(stopForwardEverywhere).mockReturnValue(new Promise<void>(() => undefined));
+    useSshForwardMutations();
+    const remove = state.mutations[1];
+    if (remove?.mutationFn === undefined) {
+      throw new Error('remove mutation was not registered');
+    }
+
+    await remove.mutationFn('forward-1');
+
+    expect(stopForwardEverywhere).toHaveBeenCalledWith('forward-1');
+    expect(deleteForward).toHaveBeenCalledWith(expect.anything(), 'forward-1');
   });
 
   it('invalidates forwards and backup on every forward write', () => {

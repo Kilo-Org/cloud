@@ -20,8 +20,10 @@ import {
 
 type UseVoiceInputOptions = {
   disabled: boolean;
+  /** Returns the draft at session start and prepares the surface's insertion. */
   getDraft: () => string;
-  onDraftChange: (draft: string) => void;
+  /** Receives the cumulative session transcript for each non-empty result. */
+  onTranscript: (transcript: string) => void;
 };
 
 type UseVoiceInputResult = {
@@ -62,7 +64,7 @@ const getSnapshot = (): VoiceInputControllerSnapshot => voiceInputController.get
 const getServerSnapshot = getSnapshot;
 
 export function useVoiceInput(options: UseVoiceInputOptions): UseVoiceInputResult {
-  const { disabled, getDraft, onDraftChange } = options;
+  const { disabled, getDraft, onTranscript } = options;
   const { userId } = useCurrentUserId();
   // The router of the root that renders this surface, not the module-level one
   // that the navigation container rebinds and unbinds across a recreation.
@@ -75,8 +77,8 @@ export function useVoiceInput(options: UseVoiceInputOptions): UseVoiceInputResul
   const getDraftRef = useRef(getDraft);
   getDraftRef.current = getDraft;
 
-  const getOnDraftChangeRef = useRef(onDraftChange);
-  getOnDraftChangeRef.current = onDraftChange;
+  const getOnTranscriptRef = useRef(onTranscript);
+  getOnTranscriptRef.current = onTranscript;
 
   const getDisabledRef = useRef(disabled);
   getDisabledRef.current = disabled;
@@ -128,7 +130,7 @@ export function useVoiceInput(options: UseVoiceInputOptions): UseVoiceInputResul
     getDisabled: () => getDisabledRef.current,
     getDraft: () => getDraftRef.current(),
     getLanguageTag: () => voiceLanguageRef.current,
-    getOnDraftChange: () => getOnDraftChangeRef.current,
+    getOnTranscript: () => getOnTranscriptRef.current,
     getOwner: () => owner,
     getUserId: () => getUserIdRef.current,
     isOwnerAlive: () => ownerAliveRef.current,

@@ -356,6 +356,37 @@ describe('KiloPassActiveSubscriptionCard.logic', () => {
 
       expect(row.bonusUsd).toBe(1.9);
     });
+
+    test('uses server-projected next bonus credits when there is a scheduled change', () => {
+      const rows = computeRenewInfoRowModel({
+        subscription: buildSubscription({
+          cadence: KiloPassCadence.Monthly,
+          tier: KiloPassTier.Tier19,
+          currentStreakMonths: 1,
+          isFirstTimeSubscriberEver: true,
+          startedAt: '2026-10-15T00:00:00Z',
+          refillAt: '2026-02-01T00:00:00Z',
+          nextBonusCreditsUsd: 7.35,
+        }),
+        isPendingCancellation: false,
+        scheduledChange: buildScheduledChange({
+          effectiveAt: '2026-02-01T00:00:00Z',
+          fromTier: KiloPassTier.Tier19,
+          fromCadence: KiloPassCadence.Monthly,
+          toTier: KiloPassTier.Tier49,
+          toCadence: KiloPassCadence.Monthly,
+        }),
+        nowIso: '2026-01-31T00:00:00Z',
+      });
+
+      const row = rows[0];
+      if (row?.kind !== 'renews_and_adds_bonus') {
+        throw new Error('expected renews_and_adds_bonus');
+      }
+
+      expect(row.baseUsd).toBe(getMonthlyPriceUsd(KiloPassTier.Tier49));
+      expect(row.bonusUsd).toBe(7.35);
+    });
   });
 
   describe('computeUsageProgressModel()', () => {

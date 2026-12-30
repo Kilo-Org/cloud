@@ -49,8 +49,11 @@ import {
 } from '@kilocode/db/credit-expiration';
 import {
   confirmProceed,
+  EXPIRE_FREE_CREDITS_MUTATION_LOG_PREFIX,
+  EXPIRE_FREE_CREDITS_MUTATION_LOG_SUFFIX,
   formatMicrodollars,
   parseExpiryScriptArgs,
+  serializeExpireFreeCreditsMutation,
 } from './lib/expire-credits-script-utils';
 
 // ── Constants ────────────────────────────────────────────────────────────────
@@ -412,7 +415,7 @@ async function processUser(
         credit.description
       );
       mutationLog.write(
-        JSON.stringify({
+        serializeExpireFreeCreditsMutation({
           type: 'credit_transaction',
           id: credit.id,
           user_id: userId,
@@ -428,7 +431,7 @@ async function processUser(
       );
     }
     mutationLog.write(
-      JSON.stringify({
+      serializeExpireFreeCreditsMutation({
         type: 'kilocode_user',
         id: userId,
         old: {
@@ -491,7 +494,7 @@ async function main() {
   const timestamp = new Date().toISOString().replace(/:/g, '-');
   const outputFile = `expire-free-credits-${timestamp}.jsonl`;
   const errorsFile = `expire-free-credits-${timestamp}.errors.jsonl`;
-  const mutationsFile = `expire-free-credits-${timestamp}.mutations.jsonl`;
+  const mutationsFile = `${EXPIRE_FREE_CREDITS_MUTATION_LOG_PREFIX}${timestamp}${EXPIRE_FREE_CREDITS_MUTATION_LOG_SUFFIX}`;
   const output = createWriteStream(path.join(outputDir, outputFile));
   const errorLog = createWriteStream(path.join(outputDir, errorsFile));
   const mutationLog = createWriteStream(path.join(outputDir, mutationsFile));

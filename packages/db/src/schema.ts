@@ -2480,6 +2480,18 @@ export const impact_referral_rewards = pgTable(
     unique('UQ_impact_referral_rewards_decision_id').on(table.decision_id),
     index('IDX_impact_referral_rewards_beneficiary_user_id').on(table.beneficiary_user_id),
     index('IDX_impact_referral_rewards_status').on(table.status),
+    index('IDX_impact_referral_rewards_kilo_pass_expirable')
+      .on(table.product, table.reward_kind, table.status, table.expires_at)
+      .where(
+        sql`${table.status} IN ('pending', 'earned') AND ${table.applied_at} IS NULL AND ${table.consumed_kilo_pass_issuance_id} IS NULL AND ${table.expires_at} IS NOT NULL`
+      )
+      .concurrently(),
+    index('IDX_impact_referral_rewards_kilo_pass_redeemable_order')
+      .on(table.earned_at, table.created_at)
+      .where(
+        sql`${table.product} = 'kilo_pass' AND ${table.reward_kind} = 'kilo_pass_bonus' AND ${table.status} IN ('pending', 'earned', 'applied') AND ${table.reward_amount_usd} > 0`
+      )
+      .concurrently(),
     enumCheck('impact_referral_rewards_product_check', table.product, ImpactReferralProduct),
     enumCheck(
       'impact_referral_rewards_beneficiary_role_check',
@@ -7287,6 +7299,9 @@ export const magic_link_tokens = pgTable(
   table => [
     index('idx_magic_link_tokens_email').on(table.email),
     index('idx_magic_link_tokens_expires_at').on(table.expires_at),
+    index('idx_magic_link_tokens_email_purpose_expires_at')
+      .on(table.email, table.purpose, table.expires_at)
+      .concurrently(),
     uniqueIndex('UQ_magic_link_tokens_challenge_id')
       .on(table.challenge_id)
       .concurrently()

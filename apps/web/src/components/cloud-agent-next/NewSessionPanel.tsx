@@ -22,9 +22,8 @@ import {
   Paperclip,
   Upload,
 } from 'lucide-react';
-import { startOfDay, subDays } from 'date-fns';
 import { useTRPC } from '@/lib/trpc/utils';
-import { sidebarUserQueryKey } from './hooks/sidebar-queries';
+import { sidebarUpdatedSince, sidebarUserQueryKey } from './hooks/sidebar-queries';
 import { useStackedWorkspaceSource } from './hooks/useStackedWorkspaceSource';
 import { SetPageTitle } from '@/components/SetPageTitle';
 import { Badge } from '@/components/ui/badge';
@@ -528,7 +527,7 @@ export function NewSessionPanel({ organizationId, userId }: NewSessionPanelProps
     gcTime: CLOUD_AGENT_METADATA_STALE_TIME,
   });
 
-  const repoUpdatedSince = useMemo(() => startOfDay(subDays(new Date(), 5)).toISOString(), []);
+  const repoUpdatedSince = useMemo(() => sidebarUpdatedSince(new Date()), []);
   const recentRepositoriesOptions = trpc.cliSessionsV2.recentRepositories.queryOptions({
     organizationId: organizationId ?? null,
     updatedSince: repoUpdatedSince,

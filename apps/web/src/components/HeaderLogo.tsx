@@ -45,7 +45,7 @@ export default function HeaderLogo({ className, href }: HeaderLogoProps) {
                 opacity: isHovered ? 1 : 0,
                 rotate: isHovered ? +270 : 0,
               }}
-              exit={{ opacity: isHovered ? 1 : 0 }}
+              exit={{ opacity: 0 }}
               transition={{ duration: 0.2 }}
               className="absolute top-0 left-0 size-12"
               // style={{ transform: 'rotateY(360deg)' }}

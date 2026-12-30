@@ -204,7 +204,12 @@ describe('user router - updateProfile', () => {
       linkedin_url: 'https://linkedin.com/in/testuser',
     });
 
-    expect(result).toEqual({ success: true });
+    expect(result).toEqual({
+      success: true,
+      display_name: testUser.google_user_name,
+      linkedin_url: 'https://linkedin.com/in/testuser',
+      github_url: null,
+    });
 
     const updated = await db.query.kilocode_users.findFirst({
       where: eq(kilocode_users.id, testUser.id),
@@ -219,7 +224,12 @@ describe('user router - updateProfile', () => {
       github_url: 'https://github.com/testuser',
     });
 
-    expect(result).toEqual({ success: true });
+    expect(result).toEqual({
+      success: true,
+      display_name: testUser.google_user_name,
+      linkedin_url: null,
+      github_url: 'https://github.com/testuser',
+    });
 
     const updated = await db.query.kilocode_users.findFirst({
       where: eq(kilocode_users.id, testUser.id),
@@ -235,7 +245,12 @@ describe('user router - updateProfile', () => {
       github_url: 'https://github.com/testuser',
     });
 
-    expect(result).toEqual({ success: true });
+    expect(result).toEqual({
+      success: true,
+      display_name: testUser.google_user_name,
+      linkedin_url: 'https://linkedin.com/in/testuser',
+      github_url: 'https://github.com/testuser',
+    });
 
     const updated = await db.query.kilocode_users.findFirst({
       where: eq(kilocode_users.id, testUser.id),
@@ -256,7 +271,12 @@ describe('user router - updateProfile', () => {
       linkedin_url: null,
     });
 
-    expect(result).toEqual({ success: true });
+    expect(result).toEqual({
+      success: true,
+      display_name: testUser.google_user_name,
+      linkedin_url: null,
+      github_url: null,
+    });
 
     const updated = await db.query.kilocode_users.findFirst({
       where: eq(kilocode_users.id, testUser.id),
@@ -296,11 +316,48 @@ describe('user router - updateProfile', () => {
     ).rejects.toThrow();
   });
 
-  it('returns success when no fields are provided', async () => {
+  it('returns success with the current fields when no fields are provided', async () => {
+    await db
+      .update(kilocode_users)
+      .set({
+        linkedin_url: 'https://linkedin.com/in/current',
+        github_url: 'https://github.com/current',
+      })
+      .where(eq(kilocode_users.id, testUser.id));
+
     const caller = await createCallerForUser(testUser.id);
     const result = await caller.user.updateProfile({});
 
-    expect(result).toEqual({ success: true });
+    expect(result).toEqual({
+      success: true,
+      display_name: testUser.google_user_name,
+      linkedin_url: 'https://linkedin.com/in/current',
+      github_url: 'https://github.com/current',
+    });
+  });
+
+  it('returns the updated display name and preserves untouched fields', async () => {
+    await db
+      .update(kilocode_users)
+      .set({ linkedin_url: 'https://linkedin.com/in/kept' })
+      .where(eq(kilocode_users.id, testUser.id));
+
+    const caller = await createCallerForUser(testUser.id);
+    const result = await caller.user.updateProfile({
+      display_name: 'Renamed Profile User',
+    });
+
+    expect(result).toEqual({
+      success: true,
+      display_name: 'Renamed Profile User',
+      linkedin_url: 'https://linkedin.com/in/kept',
+      github_url: null,
+    });
+
+    await db
+      .update(kilocode_users)
+      .set({ google_user_name: testUser.google_user_name })
+      .where(eq(kilocode_users.id, testUser.id));
   });
 });
 

@@ -4562,8 +4562,22 @@
     {
       "idx": 651,
       "version": "7",
-      "when": 1798683001000,
-      "tag": "0651_harden_public_schema_default_and_post_0549_privileges",
+      "when": 1798684000000,
+      "tag": "0651_magic_link_tokens_email_purpose_expires_at_index",
+      "breakpoints": true
+    },
+    {
+      "idx": 652,
+      "version": "7",
+      "when": 1798685000000,
+      "tag": "0652_impact_referral_rewards_kilo_pass_indexes",
+      "breakpoints": true
+    },
+    {
+      "idx": 653,
+      "version": "7",
+      "when": 1798686000000,
+      "tag": "0653_harden_public_schema_default_and_post_0549_privileges",
       "breakpoints": true
     }
   ]

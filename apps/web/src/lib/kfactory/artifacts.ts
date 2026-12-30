@@ -36,6 +36,7 @@ import {
   loadKFactoryTaskContext,
   loadKFactoryTaskRevisionContext,
   lockKFactoryTaskContext,
+  lockKFactoryTaskRow,
 } from './task-context';
 
 export const MAX_KFACTORY_ARTIFACT_REQUEST_BYTES = 2 * 1024 * 1024;
@@ -1435,78 +1436,13 @@ export async function acknowledgeKFactoryArtifactConsumption(
   const preflight = await checkKFactoryIdempotentWrite(idempotency);
   if (preflight.status === 'replayed' || preflight.status === 'conflict') return preflight;
 
-  const [consumption] = await db
-    .select({
-      id: artifactConsumptions.id,
-      consumerUnitId: artifactConsumptions.consumerUnitId,
-      documentId: artifactConsumptions.documentId,
-      version: artifactConsumptions.version,
-      pinnedPublicationVersion: artifactPublications.version,
-    })
-    .from(artifactConsumptions)
-    .innerJoin(artifactPublications, consumptionPublicationJoin)
-    .where(
-      and(
-        eq(artifactConsumptions.id, input.consumptionId),
-        eq(artifactConsumptions.ownerId, input.ownerId),
-        eq(artifactConsumptions.taskId, input.taskId)
-      )
-    )
-    .limit(1);
-  if (!consumption) return { status: 'not_found' };
-  const [currentConsumption] = await db
-    .select({ version: artifactConsumptions.version })
-    .from(artifactConsumptions)
-    .where(
-      and(
-        eq(artifactConsumptions.ownerId, input.ownerId),
-        eq(artifactConsumptions.taskId, input.taskId),
-        eq(artifactConsumptions.consumerUnitId, consumption.consumerUnitId),
-        eq(artifactConsumptions.documentId, consumption.documentId)
-      )
-    )
-    .orderBy(desc(artifactConsumptions.version))
-    .limit(1);
-  if (
-    input.input.expectedConsumptionVersion !== consumption.version ||
-    (currentConsumption?.version ?? 0) !== consumption.version
-  ) {
-    const recheck = await checkKFactoryIdempotentWrite(idempotency);
-    if (recheck.status === 'replayed' || recheck.status === 'conflict') return recheck;
-    return { status: 'stale_version' };
-  }
-  const [target] = await db
-    .select({
-      id: artifactPublications.id,
-      version: artifactPublications.version,
-      documentId: artifactPublications.documentId,
-      documentRevisionId: artifactPublications.documentRevisionId,
-    })
-    .from(artifactPublications)
-    .where(
-      and(
-        eq(artifactPublications.id, input.input.publicationId),
-        eq(artifactPublications.ownerId, input.ownerId),
-        eq(artifactPublications.taskId, input.taskId)
-      )
-    )
-    .limit(1);
-  if (!target) return { status: 'not_found' };
-  if (target.documentId !== consumption.documentId) return { status: 'invalid_request' };
-  if (target.version === consumption.pinnedPublicationVersion) {
-    return { status: 'already_current' };
-  }
-  if (target.version < consumption.pinnedPublicationVersion) {
-    return { status: 'invalid_request' };
-  }
-
   try {
     return await runKFactoryIdempotentWrite({
       ...idempotency,
       responseSchema: kfactoryArtifactAcknowledgmentSchema,
       write: async tx => {
-        const lockedContext = await lockKFactoryTaskContext(tx, input.ownerId, input.taskId);
-        if (!lockedContext) throw new KFactoryArtifactNotFoundError();
+        const lockedTask = await lockKFactoryTaskRow(tx, input.ownerId, input.taskId);
+        if (!lockedTask) throw new KFactoryArtifactNotFoundError();
         const [lockedConsumption] = await tx
           .select({
             id: artifactConsumptions.id,

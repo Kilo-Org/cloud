@@ -2021,6 +2021,230 @@ describe('KFactory artifacts, handoffs and context links with real PostgreSQL', 
     }
   });
 
+  it('optimized acknowledgment supersedes duplicate reads with bounded locked validation and preserves conflicts', async () => {
+    const { store } = memoryStore();
+    const ownerId = `ack-opt-owner-${randomUUID()}`;
+    const otherOwnerId = `ack-opt-other-${randomUUID()}`;
+    const task = await createTask(db, store, ownerId, prdDrivenWorkflow);
+    const document = await createDocument(db, store, ownerId, task.id, {
+      name: 'contracts/ack-contract.md',
+      role: 'contract',
+      content: 'ack contract v1',
+    });
+    const publish = async (documentRevisionId: string) => {
+      const result = await publishKFactoryArtifact(db, {
+        ownerId,
+        taskId: task.id,
+        idempotencyKey: `ack-publish-${randomUUID()}`,
+        input: { producerUnitId: 'A', documentRevisionId },
+      });
+      if (result.status !== 'applied') {
+        throw new Error(`Expected applied publication (${result.status})`);
+      }
+      return result.response;
+    };
+    const publicationV1 = await publish(document.currentRevision.id);
+    const pinB = await recordKFactoryArtifactConsumption(db, {
+      ownerId,
+      taskId: task.id,
+      publicationId: publicationV1.id,
+      idempotencyKey: `ack-consume-${randomUUID()}`,
+      input: { consumerUnitId: 'B', expectedConsumptionVersion: 0 },
+    });
+    if (pinB.status !== 'applied') throw new Error('Expected applied consumption');
+    const revised = await reviseDocument(
+      db,
+      store,
+      ownerId,
+      task.id,
+      document.id,
+      1,
+      'ack contract v2'
+    );
+    const publicationV2 = await publish(revised.currentRevision.id);
+    const otherDocument = await createDocument(db, store, ownerId, task.id, {
+      name: 'contracts/ack-other.md',
+      role: 'contract',
+      content: 'other contract v1',
+    });
+    const otherPublication = await publish(otherDocument.currentRevision.id);
+
+    const queries: string[] = [];
+    const loggedDb = drizzle(pool!, {
+      logger: {
+        logQuery(query) {
+          queries.push(query);
+        },
+      },
+    });
+    const ackKey = `ack-opt-${randomUUID()}`;
+    const ackInput = {
+      publicationId: publicationV2.id,
+      expectedConsumptionVersion: 1,
+    };
+    const ack = await acknowledgeKFactoryArtifactConsumption(loggedDb, {
+      ownerId,
+      taskId: task.id,
+      consumptionId: pinB.response.id,
+      idempotencyKey: ackKey,
+      input: ackInput,
+    });
+    expect(ack.status).toBe('applied');
+    if (ack.status !== 'applied') throw new Error('Expected applied acknowledgment');
+    expect(ack.response).toMatchObject({
+      taskId: task.id,
+      consumptionId: pinB.response.id,
+      consumerUnitId: 'B',
+      publicationId: publicationV2.id,
+      publicationVersion: 2,
+      documentId: document.id,
+      documentRevisionId: revised.currentRevision.id,
+      actor: ownerId,
+    });
+    expect(queries.some(query => query.includes('task_revision_units'))).toBe(false);
+    expect(queries.some(query => query.includes('task_revisions'))).toBe(false);
+    expect(queries.some(query => query.includes('configuration_revisions'))).toBe(false);
+    expect(
+      queries.filter(query => query.includes('artifact_consumptions')).length
+    ).toBeLessThanOrEqual(2);
+    expect(
+      queries.filter(query => query.includes('artifact_publications')).length
+    ).toBeLessThanOrEqual(2);
+
+    const journal = await readKFactoryJournalPage(db, {
+      ownerId,
+      taskId: task.id,
+      limit: 100,
+    });
+    expect(journal.entries.find(entry => entry.action === 'acknowledge_consumption')).toMatchObject(
+      {
+        target: `artifact_consumption:${pinB.response.id}`,
+        outcome: 'accepted',
+        documentId: document.id,
+        documentRevisionId: revised.currentRevision.id,
+        version: 2,
+      }
+    );
+
+    expect(
+      await acknowledgeKFactoryArtifactConsumption(db, {
+        ownerId: otherOwnerId,
+        taskId: task.id,
+        consumptionId: pinB.response.id,
+        idempotencyKey: `ack-foreign-${randomUUID()}`,
+        input: ackInput,
+      })
+    ).toEqual({ status: 'not_found' });
+    expect(
+      await acknowledgeKFactoryArtifactConsumption(db, {
+        ownerId,
+        taskId: task.id,
+        consumptionId: pinB.response.id,
+        idempotencyKey: ackKey,
+        input: ackInput,
+      })
+    ).toEqual({ status: 'replayed', response: ack.response });
+    expect(
+      await acknowledgeKFactoryArtifactConsumption(db, {
+        ownerId,
+        taskId: task.id,
+        consumptionId: pinB.response.id,
+        idempotencyKey: ackKey,
+        input: { publicationId: publicationV1.id, expectedConsumptionVersion: 1 },
+      })
+    ).toEqual({ status: 'conflict' });
+    expect(
+      await acknowledgeKFactoryArtifactConsumption(db, {
+        ownerId,
+        taskId: task.id,
+        consumptionId: pinB.response.id,
+        idempotencyKey: `ack-duplicate-${randomUUID()}`,
+        input: ackInput,
+      })
+    ).toEqual({ status: 'already_acknowledged' });
+    expect(
+      await acknowledgeKFactoryArtifactConsumption(db, {
+        ownerId,
+        taskId: task.id,
+        consumptionId: pinB.response.id,
+        idempotencyKey: `ack-stale-${randomUUID()}`,
+        input: { publicationId: publicationV2.id, expectedConsumptionVersion: 0 },
+      })
+    ).toEqual({ status: 'stale_version' });
+    expect(
+      await acknowledgeKFactoryArtifactConsumption(db, {
+        ownerId,
+        taskId: task.id,
+        consumptionId: randomUUID(),
+        idempotencyKey: `ack-missing-consumption-${randomUUID()}`,
+        input: ackInput,
+      })
+    ).toEqual({ status: 'not_found' });
+
+    const pinC = await recordKFactoryArtifactConsumption(db, {
+      ownerId,
+      taskId: task.id,
+      publicationId: publicationV1.id,
+      idempotencyKey: `ack-consume-c-${randomUUID()}`,
+      input: { consumerUnitId: 'C', expectedConsumptionVersion: 0 },
+    });
+    if (pinC.status !== 'applied') throw new Error('Expected applied consumption for C');
+    expect(
+      await acknowledgeKFactoryArtifactConsumption(db, {
+        ownerId,
+        taskId: task.id,
+        consumptionId: pinC.response.id,
+        idempotencyKey: `ack-missing-publication-${randomUUID()}`,
+        input: { publicationId: randomUUID(), expectedConsumptionVersion: 1 },
+      })
+    ).toEqual({ status: 'not_found' });
+    expect(
+      await acknowledgeKFactoryArtifactConsumption(db, {
+        ownerId,
+        taskId: task.id,
+        consumptionId: pinC.response.id,
+        idempotencyKey: `ack-other-document-${randomUUID()}`,
+        input: { publicationId: otherPublication.id, expectedConsumptionVersion: 1 },
+      })
+    ).toEqual({ status: 'invalid_request' });
+
+    const pinB2 = await recordKFactoryArtifactConsumption(db, {
+      ownerId,
+      taskId: task.id,
+      publicationId: publicationV2.id,
+      idempotencyKey: `ack-consume-b2-${randomUUID()}`,
+      input: { consumerUnitId: 'B', expectedConsumptionVersion: 1 },
+    });
+    if (pinB2.status !== 'applied') throw new Error('Expected applied consumption B2');
+    expect(
+      await acknowledgeKFactoryArtifactConsumption(db, {
+        ownerId,
+        taskId: task.id,
+        consumptionId: pinB2.response.id,
+        idempotencyKey: `ack-already-current-${randomUUID()}`,
+        input: { publicationId: publicationV2.id, expectedConsumptionVersion: 2 },
+      })
+    ).toEqual({ status: 'already_current' });
+
+    const pinC2 = await recordKFactoryArtifactConsumption(db, {
+      ownerId,
+      taskId: task.id,
+      publicationId: publicationV2.id,
+      idempotencyKey: `ack-consume-c2-${randomUUID()}`,
+      input: { consumerUnitId: 'C', expectedConsumptionVersion: 1 },
+    });
+    if (pinC2.status !== 'applied') throw new Error('Expected applied consumption C2');
+    expect(
+      await acknowledgeKFactoryArtifactConsumption(db, {
+        ownerId,
+        taskId: task.id,
+        consumptionId: pinC2.response.id,
+        idempotencyKey: `ack-older-publication-${randomUUID()}`,
+        input: { publicationId: publicationV1.id, expectedConsumptionVersion: 2 },
+      })
+    ).toEqual({ status: 'invalid_request' });
+  });
+
   it('discovers units with one unit scan, no workflow read and concurrent independent queries', async () => {
     const { store } = memoryStore();
     const ownerId = `discovery-plan-owner-${randomUUID()}`;

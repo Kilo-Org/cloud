@@ -15,6 +15,8 @@ DECLARE
 	view_owner oid;
 	view_reloptions text[];
 	view_hardened boolean;
+	view_exposed boolean;
+	column_relation record;
 	prev_lock_timeout text;
 	attempt integer;
 BEGIN
@@ -45,11 +47,48 @@ BEGIN
 		AND c.relkind = 'v';
 
 	IF view_oid IS NOT NULL THEN
-		IF view_owner = (SELECT oid FROM pg_catalog.pg_roles WHERE rolname = current_user) THEN
-			SELECT COALESCE(bool_or(lower(value) IN ('security_invoker=true', 'security_invoker=on', 'security_invoker=1')), false)
-			INTO view_hardened
-			FROM pg_catalog.unnest(COALESCE(view_reloptions, ARRAY[]::text[])) AS opt(value);
+		SELECT COALESCE(bool_or(lower(value) IN ('security_invoker=true', 'security_invoker=on', 'security_invoker=1')), false)
+		INTO view_hardened
+		FROM pg_catalog.unnest(COALESCE(view_reloptions, ARRAY[]::text[])) AS opt(value);
 
+		SELECT
+			EXISTS (
+				SELECT 1
+				FROM pg_catalog.aclexplode(
+					COALESCE(c.relacl, pg_catalog.acldefault('r'::"char", c.relowner))
+				) AS acl
+				WHERE acl.grantee = 0
+					OR EXISTS (
+						SELECT 1
+						FROM pg_catalog.pg_roles api_role_row
+						WHERE api_role_row.oid = acl.grantee
+							AND api_role_row.rolname = ANY (api_roles)
+					)
+			)
+			OR EXISTS (
+				SELECT 1
+				FROM pg_catalog.pg_attribute a
+				WHERE a.attrelid = c.oid
+					AND a.attnum > 0
+					AND NOT a.attisdropped
+					AND a.attacl IS NOT NULL
+					AND EXISTS (
+						SELECT 1
+						FROM pg_catalog.aclexplode(a.attacl) AS acl
+						WHERE acl.grantee = 0
+							OR EXISTS (
+								SELECT 1
+								FROM pg_catalog.pg_roles api_role_row
+								WHERE api_role_row.oid = acl.grantee
+									AND api_role_row.rolname = ANY (api_roles)
+							)
+					)
+			)
+		INTO view_exposed
+		FROM pg_catalog.pg_class c
+		WHERE c.oid = view_oid;
+
+		IF view_owner = (SELECT oid FROM pg_catalog.pg_roles WHERE rolname = current_user) THEN
 			IF NOT view_hardened THEN
 				SELECT pg_catalog.current_setting('lock_timeout') INTO prev_lock_timeout;
 				SET LOCAL lock_timeout = '500ms';
@@ -71,14 +110,15 @@ BEGIN
 					EXECUTE pg_catalog.format('REVOKE ALL ON TABLE %I.%I FROM %I RESTRICT', 'public', 'microdollar_usage_with_metadata', api_role);
 				END IF;
 			END LOOP;
-		ELSE
-			RAISE WARNING 'public view microdollar_usage_with_metadata is owned by %; set security_invoker = true and revoke PUBLIC/API role access as %',
+		ELSIF NOT view_hardened OR view_exposed THEN
+			RAISE EXCEPTION 'public view microdollar_usage_with_metadata is owned by %; have the owner run services/sts/sql/restrict-usage-view.sql as % before applying this migration',
 				pg_catalog.pg_get_userbyid(view_owner), pg_catalog.pg_get_userbyid(view_owner);
 		END IF;
 	END IF;
 
 	FOR relation IN
 		SELECT
+			c.oid AS rel_oid,
 			c.relkind,
 			pg_catalog.format('%I.%I', n.nspname, c.relname) AS qualified_name
 		FROM pg_catalog.pg_class c
@@ -103,6 +143,37 @@ BEGIN
 				END IF;
 			END IF;
 		END LOOP;
+
+		IF relation.relkind <> 'S' THEN
+			FOR column_relation IN
+				SELECT pg_catalog.string_agg(pg_catalog.quote_ident(a.attname), ', ' ORDER BY a.attnum) AS column_list
+				FROM pg_catalog.pg_attribute a
+				WHERE a.attrelid = relation.rel_oid
+					AND a.attnum > 0
+					AND NOT a.attisdropped
+					AND a.attacl IS NOT NULL
+					AND EXISTS (
+						SELECT 1
+						FROM pg_catalog.aclexplode(a.attacl) AS acl
+						WHERE acl.grantee = 0
+							OR EXISTS (
+								SELECT 1
+								FROM pg_catalog.pg_roles api_role_row
+								WHERE api_role_row.oid = acl.grantee
+									AND api_role_row.rolname = ANY (api_roles)
+							)
+					)
+			LOOP
+				IF column_relation.column_list IS NOT NULL THEN
+					EXECUTE pg_catalog.format('REVOKE ALL (%s) ON TABLE %s FROM PUBLIC RESTRICT', column_relation.column_list, relation.qualified_name);
+					FOREACH api_role IN ARRAY api_roles LOOP
+						IF pg_catalog.to_regrole(api_role) IS NOT NULL THEN
+							EXECUTE pg_catalog.format('REVOKE ALL (%s) ON TABLE %s FROM %I RESTRICT', column_relation.column_list, relation.qualified_name, api_role);
+						END IF;
+					END LOOP;
+				END IF;
+			END LOOP;
+		END IF;
 	END LOOP;
 
 	FOR routine IN

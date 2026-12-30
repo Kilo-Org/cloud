@@ -19,10 +19,15 @@ const TEST_API_ROLES = ['anon', 'authenticated', 'service_role'] as const;
 const TEST_RUNTIME_ROLES = ['kilocode_web', 'kilocode_worker'] as const;
 const API_ROLE_FILTER =
   "SELECT oid FROM pg_catalog.pg_roles WHERE rolname IN ('anon', 'authenticated', 'service_role')";
-const MIGRATION_0651_SQL_PATH = join(
+const MIGRATION_0653_SQL_PATH = join(
   __dirname,
-  '../../../../packages/db/src/migrations/0651_harden_public_schema_default_and_post_0549_privileges.sql'
+  '../../../../packages/db/src/migrations/0653_harden_public_schema_default_and_post_0549_privileges.sql'
 );
+const RESTRICT_USAGE_VIEW_SQL_PATH = join(
+  __dirname,
+  '../../../../services/sts/sql/restrict-usage-view.sql'
+);
+const VIEW_OWNER_ROLE = 'privilege_regression_view_owner';
 
 type SqlExecutor = { execute: (query: SQL) => Promise<unknown> };
 
@@ -42,6 +47,17 @@ async function ensureTestRoles(tx: SqlExecutor, roles: readonly string[]): Promi
 async function exposeTableToTestPrincipals(executor: SqlExecutor, relation: string) {
   for (const target of ['PUBLIC', ...TEST_API_ROLES]) {
     await executor.execute(sql.raw(`GRANT ALL ON TABLE ${relation} TO ${target}`));
+  }
+}
+
+async function revokeViewGrants(executor: SqlExecutor): Promise<void> {
+  for (const target of ['PUBLIC', ...TEST_API_ROLES]) {
+    await executor.execute(
+      sql.raw(`REVOKE ALL ON TABLE public.microdollar_usage_with_metadata FROM ${target}`)
+    );
+    await executor.execute(
+      sql.raw(`REVOKE ALL (id) ON TABLE public.microdollar_usage_with_metadata FROM ${target}`)
+    );
   }
 }
 
@@ -814,8 +830,8 @@ describe('daily usage partitions', () => {
 
 describe('public schema privilege hardening migration', () => {
   test('revokes global defaults and post-0549 object privileges while preserving runtime routine access', async () => {
-    const migrationSql = readFileSync(MIGRATION_0651_SQL_PATH, 'utf-8');
-    const rollback = new Error('rollback 0651 privilege regression test');
+    const migrationSql = readFileSync(MIGRATION_0653_SQL_PATH, 'utf-8');
+    const rollback = new Error('rollback 0653 privilege regression test');
     await expect(
       db.transaction(async tx => {
         await ensureTestRoles(tx, [...TEST_API_ROLES, ...TEST_RUNTIME_ROLES]);
@@ -841,6 +857,14 @@ describe('public schema privilege hardening migration', () => {
         await exposeTableToTestPrincipals(tx, 'public.microdollar_usage_v2_2025_03');
         await exposeTableToTestPrincipals(tx, 'public.usage_machine');
         for (const target of ['PUBLIC', ...TEST_API_ROLES]) {
+          await tx.execute(
+            sql.raw(`GRANT SELECT (machine_id) ON TABLE public.usage_machine TO ${target}`)
+          );
+          await tx.execute(
+            sql.raw(
+              `GRANT SELECT (id) ON TABLE public.microdollar_usage_with_metadata TO ${target}`
+            )
+          );
           await tx.execute(
             sql.raw(
               `GRANT ALL ON SEQUENCE public.usage_machine_machine_numeric_id_seq TO ${target}`
@@ -962,6 +986,26 @@ describe('public schema privilege hardening migration', () => {
         );
         expect(post0549Rows).toEqual([{ exposed: false }]);
 
+        const { rows: columnRows } = await tx.execute<{ exposed: boolean }>(
+          sql.raw(`
+            SELECT EXISTS (
+              SELECT 1
+              FROM pg_catalog.pg_class c
+              JOIN pg_catalog.pg_namespace n ON n.oid = c.relnamespace
+              JOIN pg_catalog.pg_attribute a ON a.attrelid = c.oid
+              CROSS JOIN LATERAL pg_catalog.aclexplode(a.attacl) AS acl
+              WHERE n.nspname = 'public'
+                AND (
+                  (c.relname = 'usage_machine' AND a.attname = 'machine_id')
+                  OR (c.relname = 'microdollar_usage_with_metadata' AND a.attname = 'id')
+                )
+                AND a.attacl IS NOT NULL
+                AND (acl.grantee = 0 OR acl.grantee IN (${API_ROLE_FILTER}))
+            ) AS exposed
+          `)
+        );
+        expect(columnRows).toEqual([{ exposed: false }]);
+
         const { rows: routineRows } = await tx.execute<{
           web_grant: boolean;
           worker_grant: boolean;
@@ -1001,6 +1045,134 @@ describe('public schema privilege hardening migration', () => {
         expect(routineRows).toEqual([
           { web_grant: true, worker_grant: true, public_grant: false, api_grant: false },
         ]);
+        throw rollback;
+      })
+    ).rejects.toBe(rollback);
+  });
+
+  test('fails closed for another owner and passes after the owner remediates the view', async () => {
+    const migrationSql = readFileSync(MIGRATION_0653_SQL_PATH, 'utf-8');
+    const restrictViewSql = readFileSync(RESTRICT_USAGE_VIEW_SQL_PATH, 'utf-8');
+    const rollback = new Error('rollback 0653 non-owner view regression test');
+    await expect(
+      db.transaction(async tx => {
+        await ensureTestRoles(tx, [...TEST_API_ROLES, VIEW_OWNER_ROLE]);
+        await tx.execute(sql.raw(`GRANT ${VIEW_OWNER_ROLE} TO CURRENT_USER`));
+        await tx.execute(
+          sql.raw('ALTER VIEW public.microdollar_usage_with_metadata RESET (security_invoker)')
+        );
+        await revokeViewGrants(tx);
+        await tx.execute(
+          sql.raw(`ALTER VIEW public.microdollar_usage_with_metadata OWNER TO ${VIEW_OWNER_ROLE}`)
+        );
+
+        await expect(
+          tx.transaction(savepoint => savepoint.execute(sql.raw(restrictViewSql)))
+        ).rejects.toMatchObject({
+          cause: {
+            code: 'P0001',
+            message: expect.stringContaining(
+              'public.microdollar_usage_with_metadata must be altered by its owner'
+            ),
+          },
+        });
+
+        await expect(
+          tx.transaction(savepoint => savepoint.execute(sql.raw(migrationSql)))
+        ).rejects.toMatchObject({
+          cause: {
+            code: 'P0001',
+            message: expect.stringContaining(
+              'public view microdollar_usage_with_metadata is owned by'
+            ),
+          },
+        });
+
+        await tx.execute(sql.raw(`SET ROLE ${VIEW_OWNER_ROLE}`));
+        try {
+          await tx.execute(
+            sql.raw(
+              'ALTER VIEW public.microdollar_usage_with_metadata SET (security_invoker = true)'
+            )
+          );
+          for (const target of ['PUBLIC', ...TEST_API_ROLES]) {
+            await tx.execute(
+              sql.raw(`GRANT SELECT ON TABLE public.microdollar_usage_with_metadata TO ${target}`)
+            );
+            await tx.execute(
+              sql.raw(
+                `GRANT SELECT (id) ON TABLE public.microdollar_usage_with_metadata TO ${target}`
+              )
+            );
+          }
+        } finally {
+          await tx.execute(sql.raw('RESET ROLE'));
+        }
+
+        await expect(
+          tx.transaction(savepoint => savepoint.execute(sql.raw(migrationSql)))
+        ).rejects.toMatchObject({
+          cause: {
+            code: 'P0001',
+            message: expect.stringContaining(
+              'public view microdollar_usage_with_metadata is owned by'
+            ),
+          },
+        });
+
+        await tx.execute(sql.raw(`SET ROLE ${VIEW_OWNER_ROLE}`));
+        try {
+          await tx.execute(sql.raw(restrictViewSql));
+        } finally {
+          await tx.execute(sql.raw('RESET ROLE'));
+        }
+
+        const { rows: remediatedRows } = await tx.execute<{
+          hardened: boolean;
+          table_exposed: boolean;
+          column_exposed: boolean;
+        }>(
+          sql.raw(`
+            SELECT
+              EXISTS (
+                SELECT 1
+                FROM pg_catalog.unnest(COALESCE(c.reloptions, ARRAY[]::text[])) AS opt(value)
+                WHERE lower(opt.value) IN (
+                  'security_invoker=true', 'security_invoker=on', 'security_invoker=1'
+                )
+              ) AS hardened,
+              EXISTS (
+                SELECT 1
+                FROM pg_catalog.aclexplode(
+                  COALESCE(c.relacl, pg_catalog.acldefault('r', c.relowner))
+                ) AS acl
+                WHERE acl.grantee = 0 OR acl.grantee IN (${API_ROLE_FILTER})
+              ) AS table_exposed,
+              EXISTS (
+                SELECT 1
+                FROM pg_catalog.pg_attribute a
+                WHERE a.attrelid = c.oid
+                  AND a.attnum > 0
+                  AND NOT a.attisdropped
+                  AND a.attacl IS NOT NULL
+                  AND EXISTS (
+                    SELECT 1
+                    FROM pg_catalog.aclexplode(a.attacl) AS acl
+                    WHERE acl.grantee = 0 OR acl.grantee IN (${API_ROLE_FILTER})
+                  )
+              ) AS column_exposed
+            FROM pg_catalog.pg_class c
+            WHERE c.oid = 'public.microdollar_usage_with_metadata'::regclass
+          `)
+        );
+        expect(remediatedRows).toEqual([
+          { hardened: true, table_exposed: false, column_exposed: false },
+        ]);
+
+        await expect(
+          tx.transaction(savepoint => savepoint.execute(sql.raw(migrationSql)))
+        ).resolves.toBeDefined();
+
         throw rollback;
       })
     ).rejects.toBe(rollback);

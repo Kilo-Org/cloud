@@ -214,12 +214,18 @@ describe('reconcileFirstPage', () => {
     unsubscribe();
   });
 
-  it('re-anchors a trimmed start cursor so the refetch is page one, not the oldest retained page', async () => {
+  it('fetches page one from the start cursor without rewriting cached params', async () => {
     const queryClient = new QueryClient({ defaultOptions: { queries: { retry: false } } });
+    const gate: { release?: () => void } = {};
+    let hold = false;
     const calls: number[] = [];
-    // eslint-disable-next-line require-await -- the recipe pins an async queryFn; the body needs no await.
     const queryFn = async ({ pageParam }: { pageParam: number }): Promise<Page> => {
       calls.push(pageParam);
+      if (hold) {
+        await new Promise<void>(resolve => {
+          gate.release = resolve;
+        });
+      }
       return page([{ id: `p${pageParam}`, title: `p${pageParam}` }]);
     };
     const observer = new InfiniteQueryObserver(queryClient, {
@@ -242,13 +248,140 @@ describe('reconcileFirstPage', () => {
     expect(retained && isReconcilableInfiniteQuery(retained)).toBe(true);
 
     calls.length = 0;
-    await reconcileFirstPage(queryClient, prefix);
+    hold = true;
+    const reconcile = reconcileFirstPage(queryClient, prefix);
+    await vi.waitFor(() => {
+      expect(gate.release).toBeTypeOf('function');
+    });
+
+    // While page one is in flight, the cache keeps the retained pages and their
+    // trimmed cursors: no page-one cursor is exposed beside stale pages.
+    expect(observer.getCurrentResult().data).toEqual({
+      pages: [page([{ id: 'p1', title: 'p1' }]), page([{ id: 'p2', title: 'p2' }])],
+      pageParams: [1, 2],
+    });
+
+    gate.release?.();
+    await reconcile;
 
     expect(calls).toEqual([0]);
     expect(observer.getCurrentResult().data).toEqual({
       pages: [page([{ id: 'p0', title: 'p0' }])],
       pageParams: [0],
     });
+
+    unsubscribe();
+  });
+
+  it('keeps the one-page behavior through a retried page-one refresh', async () => {
+    const queryClient = new QueryClient({ defaultOptions: { queries: { retry: false } } });
+    const calls: number[] = [];
+    const optionsDuringRetry: { pages?: unknown; type?: string }[] = [];
+    let failFirstPage = false;
+    // eslint-disable-next-line require-await -- the recipe pins an async queryFn that fails on demand.
+    const queryFn = async ({ pageParam }: { pageParam: number }): Promise<Page> => {
+      calls.push(pageParam);
+      if (failFirstPage && pageParam === 0) {
+        failFirstPage = false;
+        throw new Error('transient');
+      }
+      return page([{ id: `p${pageParam}`, title: `p${pageParam}` }]);
+    };
+    const observer = new InfiniteQueryObserver(queryClient, {
+      queryKey: fullKey,
+      queryFn,
+      initialPageParam: 0,
+      getNextPageParam: (_lastPage: Page, _pages: Page[], lastPageParam: number) =>
+        lastPageParam + 1,
+      maxPages: 2,
+      retry: 1,
+      retryDelay: () => {
+        const retained = queryClient.getQueryCache().find({ queryKey: fullKey, exact: true });
+        const options = retained?.options as { pages?: unknown; _type?: string } | undefined;
+        optionsDuringRetry.push({ pages: options?.pages, type: options?._type });
+        return 0;
+      },
+    });
+    // eslint-disable-next-line no-empty-function -- a real listener is required to activate the observer; the body is intentionally empty.
+    const unsubscribe = observer.subscribe(() => {});
+
+    await observer.refetch();
+    await observer.fetchNextPage();
+    await observer.fetchNextPage();
+    expect(observer.getCurrentResult().data?.pageParams).toEqual([1, 2]);
+
+    calls.length = 0;
+    failFirstPage = true;
+    await reconcileFirstPage(queryClient, prefix);
+
+    // The one-page override stays active through the retry delay rather than
+    // reverting to the infinite behavior mid-fetch, and the original options
+    // are restored only once the refresh settles.
+    expect(optionsDuringRetry).toEqual([{ pages: 1, type: 'finite' }]);
+    expect(calls).toEqual([0, 0]);
+    expect(observer.getCurrentResult().data).toEqual({
+      pages: [page([{ id: 'p0', title: 'p0' }])],
+      pageParams: [0],
+    });
+    const restored = queryClient.getQueryCache().find({ queryKey: fullKey, exact: true })
+      ?.options as { _type?: string } | undefined;
+    expect(restored?._type).toBe('infinite');
+
+    unsubscribe();
+  });
+
+  it('restores the original options when a second reconcile joins the page-one refresh', async () => {
+    const queryClient = new QueryClient({ defaultOptions: { queries: { retry: false } } });
+    const gate: { release?: () => void } = {};
+    let hold = false;
+    const calls: number[] = [];
+    const queryFn = async ({ pageParam }: { pageParam: number }): Promise<Page> => {
+      calls.push(pageParam);
+      if (hold) {
+        await new Promise<void>(resolve => {
+          gate.release = resolve;
+        });
+      }
+      return page([{ id: `p${pageParam}`, title: `p${pageParam}` }]);
+    };
+    const observer = new InfiniteQueryObserver(queryClient, {
+      queryKey: fullKey,
+      queryFn,
+      initialPageParam: 0,
+      getNextPageParam: (_lastPage: Page, _pages: Page[], lastPageParam: number) =>
+        lastPageParam + 1,
+      maxPages: 2,
+    });
+    // eslint-disable-next-line no-empty-function -- a real listener is required to activate the observer; the body is intentionally empty.
+    const unsubscribe = observer.subscribe(() => {});
+
+    await observer.refetch();
+    await observer.fetchNextPage();
+    await observer.fetchNextPage();
+    expect(observer.getCurrentResult().data?.pageParams).toEqual([1, 2]);
+
+    calls.length = 0;
+    hold = true;
+    const first = reconcileFirstPage(queryClient, prefix);
+    await vi.waitFor(() => {
+      expect(gate.release).toBeTypeOf('function');
+    });
+    // A second reconcile joins the in-flight page-one fetch. It must not
+    // capture the temporary finite options as the ones to restore.
+    const second = reconcileFirstPage(queryClient, prefix);
+
+    gate.release?.();
+    await Promise.all([first, second]);
+
+    expect(calls).toEqual([0]);
+    expect(observer.getCurrentResult().data).toEqual({
+      pages: [page([{ id: 'p0', title: 'p0' }])],
+      pageParams: [0],
+    });
+    const restored = queryClient.getQueryCache().find({ queryKey: fullKey, exact: true })
+      ?.options as { pages?: unknown; _type?: string } | undefined;
+    expect(restored?._type).toBe('infinite');
+    expect(restored?.pages).toBeUndefined();
 
     unsubscribe();
   });
@@ -297,7 +430,7 @@ describe('reconcileFirstPage', () => {
     unsubscribe();
   });
 
-  it('keeps the rows when the page-one refetch fails', async () => {
+  it('keeps the rows and trimmed cursors when the page-one refetch fails', async () => {
     const queryClient = new QueryClient({ defaultOptions: { queries: { retry: false } } });
     let fail = false;
     // eslint-disable-next-line require-await -- the recipe pins an async queryFn that fails on demand.
@@ -313,13 +446,16 @@ describe('reconcileFirstPage', () => {
       initialPageParam: 0,
       getNextPageParam: (_lastPage: Page, _pages: Page[], lastPageParam: number) =>
         lastPageParam + 1,
+      maxPages: 2,
     });
     // eslint-disable-next-line no-empty-function -- a real listener is required to activate the observer; the body is intentionally empty.
     const unsubscribe = observer.subscribe(() => {});
 
     await observer.refetch();
     await observer.fetchNextPage();
+    await observer.fetchNextPage();
     const before = observer.getCurrentResult().data;
+    expect(before?.pageParams).toEqual([1, 2]);
 
     fail = true;
     await reconcileFirstPage(queryClient, prefix);
@@ -327,6 +463,73 @@ describe('reconcileFirstPage', () => {
     // A failed refresh is not an empty list: the rows and their cursors stay.
     expect(observer.getCurrentResult().data).toEqual(before);
     expect(queryClient.getQueryState(fullKey)?.isInvalidated).toBe(true);
+
+    unsubscribe();
+  });
+
+  it('refreshes page one when a later-page fetch is in flight', async () => {
+    const queryClient = new QueryClient({ defaultOptions: { queries: { retry: false } } });
+    const gate: { release?: () => void } = {};
+    let holdNext = false;
+    const calls: number[] = [];
+    const queryFn = ({
+      pageParam,
+      signal,
+    }: {
+      pageParam: number;
+      signal: AbortSignal;
+    }): Promise<Page> => {
+      calls.push(pageParam);
+      if (holdNext && pageParam === 2) {
+        return new Promise<Page>((resolve, reject) => {
+          gate.release = () => {
+            resolve(page([{ id: 'p2', title: 'p2' }]));
+          };
+          signal.addEventListener('abort', () => {
+            reject(new Error('aborted'));
+          });
+        });
+      }
+      return Promise.resolve(page([{ id: `p${pageParam}`, title: `p${pageParam}` }]));
+    };
+    const observer = new InfiniteQueryObserver(queryClient, {
+      queryKey: fullKey,
+      queryFn,
+      initialPageParam: 0,
+      getNextPageParam: (_lastPage: Page, _pages: Page[], lastPageParam: number) =>
+        lastPageParam + 1,
+    });
+    // eslint-disable-next-line no-empty-function -- a real listener is required to activate the observer; the body is intentionally empty.
+    const unsubscribe = observer.subscribe(() => {});
+
+    await observer.refetch();
+    await observer.fetchNextPage();
+    expect(observer.getCurrentResult().data?.pageParams).toEqual([0, 1]);
+    calls.length = 0;
+    holdNext = true;
+    const nextPage = (async () => {
+      try {
+        await observer.fetchNextPage();
+      } catch {
+        // The later-page fetch was cancelled for the page-one refresh.
+      }
+    })();
+    await vi.waitFor(() => {
+      expect(gate.release).toBeTypeOf('function');
+    });
+    expect(calls).toEqual([2]);
+
+    await reconcileFirstPage(queryClient, prefix);
+
+    // The in-flight next-page request was cancelled so page one refreshed with
+    // its own one-page options instead of joining the later-page fetch.
+    expect(calls).toEqual([2, 0]);
+    expect(observer.getCurrentResult().data).toEqual({
+      pages: [page([{ id: 'p0', title: 'p0' }])],
+      pageParams: [0],
+    });
+    expect(queryClient.getQueryState(fullKey)?.isInvalidated).toBe(false);
+    await nextPage;
 
     unsubscribe();
   });

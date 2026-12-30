@@ -889,7 +889,9 @@
       "cancelReasonBitbucketPullRequestChanged": "El pull request de Bitbucket cambió, así que esta revisión fue reemplazada.",
       "cancelReasonCancelled": "Esta revisión fue cancelada.",
       "cancelReasonInterrupted": "Esta revisión fue interrumpida.",
-      "gitlabCredentialRejected": "GitLab rechazó la credencial conectada al preparar esta revisión."
+      "gitlabCredentialRejected": "GitLab rechazó la credencial conectada al preparar esta revisión.",
+      "selectAttempt": "Seleccionar intento",
+      "attemptNumber": "Intento {{number}}"
     },
     "reviewList": {
       "configureProvider": "Configurar proveedor",
@@ -1146,7 +1148,7 @@
       "title_one": "Se desactivó {{count}} repositorio al activar el Revisor de código"
     },
     "compute": {
-      "description": "Elige la máquina en la que se ejecuta cada revisión de código. La opción predeterminada de Kilo usa el cómputo dedicado a revisiones.",
+      "description": "Elige la máquina en la que se ejecuta cada revisión de código. $t(organization.auditLog.detail.dataCollection.followSetting) usa el cómputo dedicado de revisión.",
       "kiloDefaultDescription": "Cómputo dedicado a revisiones",
       "rowTitle": "Asignación",
       "rowLabel": "Cómputo: {{value}}",

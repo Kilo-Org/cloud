@@ -137,11 +137,13 @@ vi.mock('./kilo-mcp', () => ({
   moveMcpEnabled: () => Promise.resolve(),
   kiloMcpTools: () => [],
   kiloMcpToolNames: () => [],
+  watchKiloMcp: () => () => undefined,
 }));
 vi.mock('./remote-mcp', () => ({
   ensureRemoteMcp: () => Promise.resolve([]),
   remoteServerTools: () => [],
   remoteServerToolNames: () => [],
+  subscribeRemoteMcp: () => () => undefined,
 }));
 vi.mock('./backend-store', () => ({
   listChatBackends: () => [],
@@ -155,6 +157,7 @@ vi.mock('./backend-store', () => ({
 }));
 vi.mock('./local-models', () => ({ localModelProvider: () => undefined }));
 vi.mock('@/lib/config', () => ({ KILO_MCP_URL: undefined }));
+vi.mock('./settings-tools-switch', () => ({ isSettingsToolsEnabled: () => false }));
 
 const place = { chatScope: 'me:personal', org: { kind: 'personal' } } as const;
 

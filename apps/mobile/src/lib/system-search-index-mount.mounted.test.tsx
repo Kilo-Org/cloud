@@ -49,6 +49,14 @@ vi.mock('expo-secure-store', () => ({
   deleteItemAsync: async () => undefined,
 }));
 
+// The recents reader reads the encrypted KV store, which has no native chain
+// in the node test environment.
+vi.mock('@/lib/persist/encrypted-kv', () => ({
+  getItem: async () => null,
+  setItem: async () => undefined,
+  clearScope: async () => undefined,
+}));
+
 const appState = vi.hoisted(() => ({
   listeners: [] as ((state: string) => void)[],
 }));

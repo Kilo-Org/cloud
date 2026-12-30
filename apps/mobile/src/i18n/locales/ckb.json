@@ -1386,7 +1386,9 @@
       "cancelReasonBitbucketPullRequestChanged": "pull requestی Bitbucket گۆڕا، بۆیە ئەم پێداچوونەوەیە گۆڕدرا.",
       "cancelReasonCancelled": "ئەم پێداچوونەوەیە هەڵوەشێنرایەوە.",
       "cancelReasonInterrupted": "ئەم پێداچوونەوەیە پچڕێندرا.",
-      "gitlabCredentialRejected": "GitLab بڕوانامەی پەیوەستکراوی ڕەتکردەوە لە کاتی ئامادەکردنی ئەم پێداچوونەوەیە."
+      "gitlabCredentialRejected": "GitLab بڕوانامەی پەیوەستکراوی ڕەتکردەوە لە کاتی ئامادەکردنی ئەم پێداچوونەوەیە.",
+      "selectAttempt": "هەوڵ هەڵبژێرە",
+      "attemptNumber": "هەوڵی {{number}}"
     },
     "reviewMemory": {
       "title": "بیرگەی پێداچوونەوە",
@@ -1700,7 +1702,7 @@
       "title_one": "{{count}} کۆگا لە کاتی چالاککردنی پشکنەری کۆد ناچالاک کرا"
     },
     "compute": {
-      "description": "ئەو ئامێرە هەڵبژێرە کە هەر پێداچوونەوەیەکی کۆد لەسەری ئەنجام دەدرێت. بنەڕەتی Kilo کۆمپیوتی تایبەت بە پێداچوونەوە بەکاردەهێنێت.",
+      "description": "ئەو ئامێرە هەڵبژێرە کە هەر پێداچوونەوەیەکی کۆد لەسەری ئەنجام دەدرێت. $t(organization.auditLog.detail.dataCollection.followSetting) ژمێرکاری تایبەت بە پێداچوونەوە بەکاردەهێنێت.",
       "kiloDefaultDescription": "کۆمپیوتی تایبەت بە پێداچوونەوە",
       "rowTitle": "تەرخانکردن",
       "rowLabel": "کۆمپیوت: {{value}}",

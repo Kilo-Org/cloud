@@ -1386,7 +1386,9 @@
       "cancelReasonBitbucketPullRequestChanged": "د Bitbucket د پولې غوښتنه بدله شوه، نو دا بیاکتنه بدله شوه.",
       "cancelReasonCancelled": "دا بیاکتنه لغوه شوه.",
       "cancelReasonInterrupted": "دا بیاکتنه وخته پریښودل شوه.",
-      "gitlabCredentialRejected": "GitLab د دې بیاکتنې د چمتو کولو پر مهال نښلول شوې اعتبارنامه رد کړه."
+      "gitlabCredentialRejected": "GitLab د دې بیاکتنې د چمتو کولو پر مهال نښلول شوې اعتبارنامه رد کړه.",
+      "selectAttempt": "هڅه غوره کړئ",
+      "attemptNumber": "هڅه {{number}}"
     },
     "reviewMemory": {
       "title": "د بیاکتنې حافظه",
@@ -1700,7 +1702,7 @@
       "title_one": "د کوډ بیاکتونکي د فعالولو پر مهال {{count}} زېرمتون بند شو"
     },
     "compute": {
-      "description": "هغه ماشین وټاکئ چې هر کوډ بیاکتنه پرې چلیږي. د Kilo ډیفالټ ځانګړې بیاکتنې کمپیوټ کاروي.",
+      "description": "هغه ماشین وټاکئ چې هره د کوډ بیاکتنه پرې ترسره کېږي. $t(organization.auditLog.detail.dataCollection.followSetting) د بیاکتنې ځانګړی کمپیوټ کاروي.",
       "kiloDefaultDescription": "ځانګړې بیاکتنې کمپیوټ",
       "rowTitle": "ځانګړنه",
       "rowLabel": "کمپیوټ: {{value}}",

@@ -1386,7 +1386,9 @@
       "cancelReasonBitbucketPullRequestChanged": "Bitbucket पुल रिक्वेस्ट परिवर्तन भएकाले यो समीक्षा प्रतिस्थापन गरियो।",
       "cancelReasonCancelled": "यो समीक्षा रद्द गरियो।",
       "cancelReasonInterrupted": "यो समीक्षा अवरुद्ध भयो।",
-      "gitlabCredentialRejected": "यो समीक्षा तयार पार्दा GitLab ले जडान गरिएको प्रमाण अस्वीकार गर्‍यो।"
+      "gitlabCredentialRejected": "यो समीक्षा तयार पार्दा GitLab ले जडान गरिएको प्रमाण अस्वीकार गर्‍यो।",
+      "selectAttempt": "प्रयास छान्नुहोस्",
+      "attemptNumber": "प्रयास {{number}}"
     },
     "reviewMemory": {
       "title": "समीक्षा मेमोरी",
@@ -1700,7 +1702,7 @@
       "title_one": "कोड समीक्षक सक्षम गर्दा {{count}} रिपोजिटरी बन्द गरियो"
     },
     "compute": {
-      "description": "हरेक कोड समीक्षा कुन मेसिनमा चल्ने हो, त्यो छान्नुहोस्। Kilo पूर्वनिर्धारितले समीक्षाका लागि समर्पित कम्प्युट प्रयोग गर्छ।",
+      "description": "प्रत्येक कोड समीक्षा कुन मेसिनमा चल्ने हो छान्नुहोस्। $t(organization.auditLog.detail.dataCollection.followSetting) ले समर्पित समीक्षा कम्प्युट प्रयोग गर्छ।",
       "kiloDefaultDescription": "समीक्षाका लागि समर्पित कम्प्युट",
       "rowTitle": "आवंटन",
       "rowLabel": "कम्प्युट: {{value}}",

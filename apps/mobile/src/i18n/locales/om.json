@@ -1386,7 +1386,9 @@
       "cancelReasonBitbucketPullRequestChanged": "Pull request Bitbucket jijjirame, kanaafuu sakatta'i kun bakka bu'e.",
       "cancelReasonCancelled": "Sakatta'i kun haqame.",
       "cancelReasonInterrupted": "Sakatta'i kun addaan kutame.",
-      "gitlabCredentialRejected": "GitLab mirkaneessa walqabate kana sakatta'a qopheessuu irratti didde."
+      "gitlabCredentialRejected": "GitLab mirkaneessa walqabate kana sakatta'a qopheessuu irratti didde.",
+      "selectAttempt": "Yaalii filadhu",
+      "attemptNumber": "Yaalii {{number}}"
     },
     "reviewMemory": {
       "title": "Yaadannoo sakatta'aa",
@@ -1700,7 +1702,7 @@
       "title_one": "Yeroo Code Reviewer dandeessisnu {{count}} kuusaan koodii dhaameera"
     },
     "compute": {
-      "description": "Maashinii sakatta'aan koodii tokkoon tokkoon isaa irratti hojjetu filadhu. Durtiin Kilo kompiitara sakatta'aa addaa fayyadama.",
+      "description": "Mashiinii sakatta'aan koodii tokkoon tokkoon isaa irratti adeemu filadhu. $t(organization.auditLog.detail.dataCollection.followSetting) kompiitara sakatta'aa addaa fayyadama.",
       "kiloDefaultDescription": "Kompiitara sakatta'aa addaa",
       "rowTitle": "Ramaddii",
       "rowLabel": "Kompiitara: {{value}}",

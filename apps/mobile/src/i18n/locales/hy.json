@@ -1386,7 +1386,9 @@
       "cancelReasonBitbucketPullRequestChanged": "Bitbucket-ի pull request-ը փոխվել է, ուստի այս ստուգումը փոխարինվել է։",
       "cancelReasonCancelled": "Այս ստուգումը չեղարկվել է։",
       "cancelReasonInterrupted": "Այս ստուգումը ընդհատվել է։",
-      "gitlabCredentialRejected": "GitLab-ը մերժեց կապված հավատարմագիրը՝ այս ստուգումը նախապատրաստելիս։"
+      "gitlabCredentialRejected": "GitLab-ը մերժեց կապված հավատարմագիրը՝ այս ստուգումը նախապատրաստելիս։",
+      "selectAttempt": "Ընտրել փորձը",
+      "attemptNumber": "Փորձ {{number}}"
     },
     "reviewMemory": {
       "title": "Ստուգումների հիշողություն",
@@ -1700,7 +1702,7 @@
       "title_one": "Կոդի ստուգիչը միացնելիս {{count}} պահոց անջատվեց"
     },
     "compute": {
-      "description": "Ընտրիր մեքենան, որի վրա կաշխատի յուրաքանչյուր կոդի ստուգում։ Kilo-ի լռելյայն տարբերակը օգտագործում է ստուգման համար նախատեսված հաշվողական ռեսուրսը։",
+      "description": "Ընտրիր մեքենան, որի վրա գործարկվում է կոդի յուրաքանչյուր ստուգում։ $t(organization.auditLog.detail.dataCollection.followSetting) օգտագործում է ստուգման համար նախատեսված հատուկ հաշվողական ռեսուրսը։",
       "kiloDefaultDescription": "Ստուգման համար նախատեսված հաշվողական ռեսուրս",
       "rowTitle": "Հատկացում",
       "rowLabel": "Հաշվողական ռեսուրս՝ {{value}}",

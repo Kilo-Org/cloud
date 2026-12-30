@@ -4604,8 +4604,29 @@
     {
       "idx": 657,
       "version": "7",
-      "when": 1798688200000,
-      "tag": "0657_cloud_agent_code_reviews_owner_created_at_id_indexes",
+      "when": 1798689000000,
+      "tag": "0657_cloud_agent_session_runs_retention_index",
+      "breakpoints": true
+    },
+    {
+      "idx": 658,
+      "version": "7",
+      "when": 1798690000000,
+      "tag": "0658_cli_sessions_v2_worktree_pr_refresh_index",
+      "breakpoints": true
+    },
+    {
+      "idx": 659,
+      "version": "7",
+      "when": 1798690001000,
+      "tag": "0659_shared_cli_sessions_user_created_index",
+      "breakpoints": true
+    },
+    {
+      "idx": 660,
+      "version": "7",
+      "when": 1798691000000,
+      "tag": "0660_cloud_agent_code_reviews_owner_created_at_id_indexes",
       "breakpoints": true
     }
   ]

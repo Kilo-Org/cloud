@@ -889,7 +889,9 @@
       "cancelReasonBitbucketPullRequestChanged": "בקשת המשיכה של Bitbucket השתנתה, ולכן הסקירה הזו הוחלפה.",
       "cancelReasonCancelled": "הסקירה הזו בוטלה.",
       "cancelReasonInterrupted": "הסקירה הזו הופסקה.",
-      "gitlabCredentialRejected": "GitLab דחה את פרטי ההזדהות המחוברים בזמן הכנת הסקירה."
+      "gitlabCredentialRejected": "GitLab דחה את פרטי ההזדהות המחוברים בזמן הכנת הסקירה.",
+      "selectAttempt": "בחירת ניסיון",
+      "attemptNumber": "ניסיון {{number}}"
     },
     "reviewList": {
       "configureProvider": "הגדרת ספק",
@@ -1146,7 +1148,7 @@
       "title_one": "{{count}} מאגר כובה בעת הפעלת סוקר הקוד"
     },
     "compute": {
-      "description": "בחר את המכונה שעליה תרוץ כל סקירת קוד. ברירת המחדל של Kilo משתמשת במחשוב הייעודי לסקירה.",
+      "description": "בחר את המכונה שעליה פועלת כל סקירת קוד. $t(organization.auditLog.detail.dataCollection.followSetting) משתמש במשאבי המחשוב הייעודיים לסקירה.",
       "kiloDefaultDescription": "מחשוב ייעודי לסקירה",
       "rowTitle": "הקצאה",
       "rowLabel": "מחשוב: {{value}}",

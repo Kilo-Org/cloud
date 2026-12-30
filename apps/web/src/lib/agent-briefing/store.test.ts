@@ -1,4 +1,5 @@
 import { eq } from 'drizzle-orm';
+import { TRPCError } from '@trpc/server';
 import { cleanupDbForTest, db } from '@kilocode/web-shared/lib/drizzle';
 import {
   agent_briefing_snapshots,
@@ -17,6 +18,7 @@ import {
   getBriefingPreferences,
   getBriefingReport,
   listBriefings,
+  openBriefingReport,
   requireBriefingContext,
   saveBriefingPreferences,
 } from './store';
@@ -151,6 +153,132 @@ it('refuses stale captured evidence after a source moves away and back to the sa
   await expect(getBriefingReport(user.id, row.id)).rejects.toMatchObject({ code: 'NOT_FOUND' });
   expect((await listBriefings(user.id)).reports).toEqual([]);
   expect((await db.select().from(agent_briefing_snapshots))[0]?.facts).toEqual(row.facts);
+});
+
+it('opens an unread organization report in one pass and marks it read once', async () => {
+  const { user, row } = await fixture(true);
+  const select = jest.spyOn(db, 'select');
+  const update = jest.spyOn(db, 'update');
+  try {
+    const result = await openBriefingReport(user.id, row.id);
+    expect(select).toHaveBeenCalledTimes(3);
+    expect(update).toHaveBeenCalledTimes(1);
+    expect(result.readMarkFailed).toBe(false);
+    expect(result.report.id).toBe(row.id);
+    expect(result.report.readAt).toEqual(expect.any(String));
+    const [stored] = await db
+      .select()
+      .from(agent_briefing_snapshots)
+      .where(eq(agent_briefing_snapshots.id, row.id));
+    expect(new Date(stored?.read_at ?? 0).toISOString()).toBe(result.report.readAt);
+  } finally {
+    select.mockRestore();
+    update.mockRestore();
+  }
+});
+
+it('keeps an already-read briefing timestamp without issuing a write', async () => {
+  const { user, row } = await fixture();
+  const originalReadAt = '2024-01-02T03:04:05.000Z';
+  await db
+    .update(agent_briefing_snapshots)
+    .set({ read_at: originalReadAt })
+    .where(eq(agent_briefing_snapshots.id, row.id));
+  const update = jest.spyOn(db, 'update');
+  try {
+    const result = await openBriefingReport(user.id, row.id);
+    expect(update).not.toHaveBeenCalled();
+    expect(result).toEqual({
+      report: expect.objectContaining({
+        id: row.id,
+        readAt: new Date(originalReadAt).toISOString(),
+      }),
+      readMarkFailed: false,
+    });
+  } finally {
+    update.mockRestore();
+  }
+});
+
+it('does not mark read before authorization succeeds and keeps source NOT_FOUND precedence', async () => {
+  const { user, session, row } = await fixture();
+  const update = jest.spyOn(db, 'update');
+  try {
+    await expect(
+      openBriefingReport(user.id, row.id, {
+        authorize: async () => {
+          throw new TRPCError({ code: 'FORBIDDEN', message: 'denied' });
+        },
+      })
+    ).rejects.toMatchObject({ code: 'FORBIDDEN' });
+    expect(update).not.toHaveBeenCalled();
+
+    await db.delete(cli_sessions_v2).where(eq(cli_sessions_v2.session_id, session.session_id));
+    await expect(
+      openBriefingReport(user.id, row.id, {
+        authorize: async () => {
+          throw new TRPCError({ code: 'FORBIDDEN', message: 'denied' });
+        },
+      })
+    ).rejects.toMatchObject({ code: 'NOT_FOUND' });
+    expect(update).not.toHaveBeenCalled();
+    const [stored] = await db
+      .select()
+      .from(agent_briefing_snapshots)
+      .where(eq(agent_briefing_snapshots.id, row.id));
+    expect(stored?.read_at).toBeNull();
+  } finally {
+    update.mockRestore();
+  }
+});
+
+it('preserves the first writer timestamp when concurrent opens race the conditional update', async () => {
+  const { user, row } = await fixture();
+  let release!: () => void;
+  const gate = new Promise<void>(resolve => {
+    release = resolve;
+  });
+  let arrived = 0;
+  const authorize = async () => {
+    arrived += 1;
+    if (arrived === 2) release();
+    await gate;
+  };
+  const [first, second] = await Promise.all([
+    openBriefingReport(user.id, row.id, { authorize }),
+    openBriefingReport(user.id, row.id, { authorize }),
+  ]);
+  expect(first.readMarkFailed).toBe(false);
+  expect(second.readMarkFailed).toBe(false);
+  expect(first.report.readAt).not.toBeNull();
+  expect(second.report.readAt).toBe(first.report.readAt);
+  const [stored] = await db
+    .select()
+    .from(agent_briefing_snapshots)
+    .where(eq(agent_briefing_snapshots.id, row.id));
+  expect(new Date(stored?.read_at ?? 0).toISOString()).toBe(first.report.readAt);
+});
+
+it('returns the report with readMarkFailed when the read_at update fails', async () => {
+  const { user, row } = await fixture();
+  const log = jest.spyOn(console, 'error').mockImplementation(() => undefined);
+  const update = jest.spyOn(db, 'update').mockImplementationOnce(() => {
+    throw new Error('write failed');
+  });
+  try {
+    const result = await openBriefingReport(user.id, row.id);
+    expect(result.readMarkFailed).toBe(true);
+    expect(result.report.readAt).toBeNull();
+    expect(log).toHaveBeenCalledWith('Agent briefing read mark failed', { reportId: row.id });
+  } finally {
+    update.mockRestore();
+    log.mockRestore();
+  }
+  const [stored] = await db
+    .select()
+    .from(agent_briefing_snapshots)
+    .where(eq(agent_briefing_snapshots.id, row.id));
+  expect(stored?.read_at).toBeNull();
 });
 
 it('authorizes a bounded report page with one context query and one batched source query', async () => {

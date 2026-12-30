@@ -1386,7 +1386,9 @@
       "cancelReasonBitbucketPullRequestChanged": "Bitbucket ಪುಲ್ ರಿಕ್ವೆಸ್ಟ್ ಬದಲಾಗಿರುವುದರಿಂದ, ಈ ಪರಿಶೀಲನೆಯನ್ನು ಬದಲಿಸಲಾಗಿದೆ.",
       "cancelReasonCancelled": "ಈ ಪರಿಶೀಲನೆಯನ್ನು ರದ್ದುಗೊಳಿಸಲಾಗಿದೆ.",
       "cancelReasonInterrupted": "ಈ ಪರಿಶೀಲನೆಯು ಅಡಚಣೆಗೊಳಗಾಯಿತು.",
-      "gitlabCredentialRejected": "ಈ ಪರಿಶೀಲನೆಯನ್ನು ಸಿದ್ಧಪಡಿಸುವಾಗ ಸಂಪರ್ಕಿತ ರುಜುವಾತನ್ನು GitLab ತಿರಸ್ಕರಿಸಿದೆ."
+      "gitlabCredentialRejected": "ಈ ಪರಿಶೀಲನೆಯನ್ನು ಸಿದ್ಧಪಡಿಸುವಾಗ ಸಂಪರ್ಕಿತ ರುಜುವಾತನ್ನು GitLab ತಿರಸ್ಕರಿಸಿದೆ.",
+      "selectAttempt": "ಪ್ರಯತ್ನವನ್ನು ಆಯ್ಕೆಮಾಡಿ",
+      "attemptNumber": "ಪ್ರಯತ್ನ {{number}}"
     },
     "reviewMemory": {
       "title": "ಪರಿಶೀಲನೆಯ ಸ್ಮರಣೆ",
@@ -1700,7 +1702,7 @@
       "title_one": "ಕೋಡ್ ಪರಿಶೀಲಕವನ್ನು ಸಕ್ರಿಯಗೊಳಿಸುವಾಗ {{count}} ರೆಪೊಸಿಟರಿಯನ್ನು ಆಫ್ ಮಾಡಲಾಗಿದೆ"
     },
     "compute": {
-      "description": "ಪ್ರತಿ ಕೋಡ್ ಪರಿಶೀಲನೆ ಯಾವ ಯಂತ್ರದಲ್ಲಿ ನಡೆಯುತ್ತದೆ ಎಂಬುದನ್ನು ಆಯ್ಕೆಮಾಡಿ. Kilo ಡೀಫಾಲ್ಟ್ ಮೀಸಲಾದ ಪರಿಶೀಲನಾ ಕಂಪ್ಯೂಟ್ ಅನ್ನು ಬಳಸುತ್ತದೆ.",
+      "description": "ಪ್ರತಿ ಕೋಡ್ ಪರಿಶೀಲನೆ ಯಾವ ಯಂತ್ರದಲ್ಲಿ ನಡೆಯುತ್ತದೆ ಎಂಬುದನ್ನು ಆಯ್ಕೆಮಾಡಿ. $t(organization.auditLog.detail.dataCollection.followSetting) ಮೀಸಲಾದ ಪರಿಶೀಲನಾ ಕಂಪ್ಯೂಟ್ ಅನ್ನು ಬಳಸುತ್ತದೆ.",
       "kiloDefaultDescription": "ಮೀಸಲಾದ ಪರಿಶೀಲನಾ ಕಂಪ್ಯೂಟ್",
       "rowTitle": "ಹಂಚಿಕೆ",
       "rowLabel": "ಕಂಪ್ಯೂಟ್: {{value}}",

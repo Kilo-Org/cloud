@@ -1442,7 +1442,9 @@
       "cancelReasonBitbucketPullRequestChanged": "Pull request v Bitbucku sa zmenil, takže táto kontrola bola nahradená.",
       "cancelReasonCancelled": "Táto kontrola bola zrušená.",
       "cancelReasonInterrupted": "Táto kontrola bola prerušená.",
-      "gitlabCredentialRejected": "GitLab odmietol pripojené prihlasovacie údaje pri príprave tejto kontroly."
+      "gitlabCredentialRejected": "GitLab odmietol pripojené prihlasovacie údaje pri príprave tejto kontroly.",
+      "selectAttempt": "Vybrať pokus",
+      "attemptNumber": "Pokus {{number}}"
     },
     "reviewMemory": {
       "title": "Pamäť kontrol",
@@ -1768,7 +1770,7 @@
       "title_one": "Pri zapnutí funkcie Kontrola kódu bol vypnutý {{count}} repozitár"
     },
     "compute": {
-      "description": "Vyberte stroj, na ktorom sa spustí každá kontrola kódu. Predvolená možnosť Kilo používa vyhradené výpočtové prostredie na kontrolu.",
+      "description": "Vyberte stroj, na ktorom sa každá kontrola kódu spúšťa. $t(organization.auditLog.detail.dataCollection.followSetting) používa vyhradený výpočtový výkon na kontrolu.",
       "kiloDefaultDescription": "Vyhradené výpočtové prostredie na kontrolu",
       "rowTitle": "Alokácia",
       "rowLabel": "Výpočtové prostredie: {{value}}",

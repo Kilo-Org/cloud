@@ -891,7 +891,9 @@
       "cancelReasonBitbucketPullRequestChanged": "Запит на злиття в Bitbucket змінився, тому цю перевірку замінено.",
       "cancelReasonCancelled": "Цю перевірку скасовано.",
       "cancelReasonInterrupted": "Цю перевірку перервано.",
-      "gitlabCredentialRejected": "GitLab відхилив підключені облікові дані під час підготовки цієї перевірки."
+      "gitlabCredentialRejected": "GitLab відхилив підключені облікові дані під час підготовки цієї перевірки.",
+      "selectAttempt": "Вибрати спробу",
+      "attemptNumber": "Спроба {{number}}"
     },
     "reviewList": {
       "configureProvider": "Налаштувати сервіс",
@@ -1154,7 +1156,7 @@
       "title_one": "{{count}} репозиторій вимкнено під час увімкнення рецензента коду"
     },
     "compute": {
-      "description": "Виберіть машину, на якій виконується кожна перевірка коду. Стандартний варіант Kilo використовує виділені обчислювальні ресурси для перевірок.",
+      "description": "Виберіть машину, на якій виконується кожна перевірка коду. $t(organization.auditLog.detail.dataCollection.followSetting) використовує виділені обчислювальні ресурси для перевірок.",
       "kiloDefaultDescription": "Виділені обчислювальні ресурси для перевірок",
       "rowTitle": "Розподіл",
       "rowLabel": "Обчислювальні ресурси: {{value}}",

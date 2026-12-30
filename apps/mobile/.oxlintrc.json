@@ -642,6 +642,15 @@
       }
     },
     {
+      // PR recents owns its encrypted-KV persistence, one-time legacy SecureStore
+      // migration, and account-boundary clear fencing in one module so the epoch
+      // fence and clear latch have a single owner across every async boundary.
+      "files": ["src/lib/pr-review/recent-prs.ts"],
+      "rules": {
+        "max-lines": ["error", { "max": 460, "skipBlankLines": true, "skipComments": true }]
+      }
+    },
+    {
       // Passkey management keeps the admission proof, token acquisition, and all
       // four wire actions in one module so their failure classification shares a
       // single owner.

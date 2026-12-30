@@ -1498,7 +1498,9 @@
       "cancelReasonBitbucketPullRequestChanged": "Cafodd ceisiad tynnu Bitbucket ei newid, felly disodlwyd yr adolygiad hwn.",
       "cancelReasonCancelled": "Cafodd yr adolygiad hwn ei ganslo.",
       "cancelReasonInterrupted": "Cafodd yr adolygiad hwn ei darfu arno.",
-      "gitlabCredentialRejected": "Gwrthododd GitLab y tystlythyr cysylltiedig wrth baratoi'r adolygiad hwn."
+      "gitlabCredentialRejected": "Gwrthododd GitLab y tystlythyr cysylltiedig wrth baratoi'r adolygiad hwn.",
+      "selectAttempt": "Dewis ymgais",
+      "attemptNumber": "Ymgais {{number}}"
     },
     "reviewMemory": {
       "title": "Cof adolygu",
@@ -1836,7 +1838,7 @@
       "title_one": "Cafodd {{count}} ystorfa ei diffodd wrth alluogi'r Adolygydd cod"
     },
     "compute": {
-      "description": "Dewiswch y peiriant y mae pob adolygiad cod yn rhedeg arno. Mae rhagosodiad Kilo yn defnyddio'r cyfrifiant adolygu pwrpasol.",
+      "description": "Dewiswch y peiriant y mae pob adolygiad cod yn rhedeg arno. Mae $t(organization.auditLog.detail.dataCollection.followSetting) yn defnyddio'r cyfrifiad adolygu pwrpasol.",
       "kiloDefaultDescription": "Cyfrifiant adolygu pwrpasol",
       "rowTitle": "Dyraniad",
       "rowLabel": "Cyfrifiant: {{value}}",

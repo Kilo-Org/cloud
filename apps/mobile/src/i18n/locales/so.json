@@ -1386,7 +1386,9 @@
       "cancelReasonBitbucketPullRequestChanged": "Codsiga jiidista (pull request) ee Bitbucket ayaa isbedelay, sidaa darteed dib-u-eegistan waxaa lagu beddelay mid cusub.",
       "cancelReasonCancelled": "Dib-u-eegistan waa la joojiyay.",
       "cancelReasonInterrupted": "Dib-u-eegistan ayaa la gooyay.",
-      "gitlabCredentialRejected": "GitLab waxay diiday aqoonsiga xiriirka intii dib-u-eegistan la diyaarinayay."
+      "gitlabCredentialRejected": "GitLab waxay diiday aqoonsiga xiriirka intii dib-u-eegistan la diyaarinayay.",
+      "selectAttempt": "Dooro isku day",
+      "attemptNumber": "Isku day {{number}}"
     },
     "reviewMemory": {
       "title": "Xusuusta dib-u-eegista",
@@ -1700,7 +1702,7 @@
       "title_one": "{{count}} kayd ayaa la damiyay markii la shidayay Dib-u-eegaha Koodhka"
     },
     "compute": {
-      "description": "Dooro mashiinka dib-u-eegis kasta oo koodhku ku socdo. Kilo caadiga ah wuxuu isticmaalaa kombiyuutarka gaarka ah ee dib-u-eegista.",
+      "description": "Dooro mashiinka ay dib-u-eegis koodh kastaa ku shaqeeyo. $t(organization.auditLog.detail.dataCollection.followSetting) waxay isticmaashaa xisaabinta gaarka ah ee dib-u-eegista.",
       "kiloDefaultDescription": "Kombiyuutarka gaarka ah ee dib-u-eegista",
       "rowTitle": "Qoondaynta",
       "rowLabel": "Kombiyuutar: {{value}}",

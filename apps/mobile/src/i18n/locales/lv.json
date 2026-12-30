@@ -1414,7 +1414,9 @@
       "cancelReasonBitbucketPullRequestChanged": "Bitbucket izmaiņu pieprasījums tika mainīts, tāpēc šī pārskatīšana tika aizstāta.",
       "cancelReasonCancelled": "Šī pārskatīšana tika atcelta.",
       "cancelReasonInterrupted": "Šī pārskatīšana tika pārtraukta.",
-      "gitlabCredentialRejected": "GitLab noraidīja pievienotos akreditācijas datus, gatavojot šo pārskatīšanu."
+      "gitlabCredentialRejected": "GitLab noraidīja pievienotos akreditācijas datus, gatavojot šo pārskatīšanu.",
+      "selectAttempt": "Izvēlies mēģinājumu",
+      "attemptNumber": "Mēģinājums {{number}}"
     },
     "reviewMemory": {
       "title": "Pārskatīšanas atmiņa",
@@ -1734,7 +1736,7 @@
       "title_one": "{{count}} repozitorijs tika izslēgts, iespējojot koda pārskatītāju"
     },
     "compute": {
-      "description": "Izvēlies mašīnu, kurā tiek veikta katra koda pārskatīšana. Kilo noklusējums izmanto īpašo pārskatīšanas skaitļošanu.",
+      "description": "Izvēlies mašīnu, uz kuras darbojas katra koda pārskatīšana. $t(organization.auditLog.detail.dataCollection.followSetting) izmanto īpašo pārskatīšanas skaitļošanas jaudu.",
       "kiloDefaultDescription": "Īpaša pārskatīšanas skaitļošana",
       "rowTitle": "Piešķīrums",
       "rowLabel": "Skaitļošana: {{value}}",

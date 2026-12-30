@@ -38,6 +38,12 @@ import { trpcClient, useTRPC } from '@/lib/trpc';
 
 type UseNewSessionReposArgs = {
   organizationId: string | undefined;
+  /**
+   * Whether the provider and recent-repository queries may run. Defaults to
+   * true so existing callers keep their eager mount behavior; a deferred
+   * caller turns it on when its picker opens.
+   */
+  enabled?: boolean;
 };
 
 type UseNewSessionReposResult = {
@@ -111,13 +117,14 @@ export const PROVIDER_QUERY_SETTLE_BOUND_MS = CONTROL_PLANE_DEADLINE_MS;
 
 export function useNewSessionRepos({
   organizationId,
+  enabled = true,
 }: UseNewSessionReposArgs): UseNewSessionReposResult {
   const trpc = useTRPC();
   const queryClient = useQueryClient();
   const pushOnce = useSinglePushRoute();
 
-  const githubQuery = useQuery(
-    organizationId
+  const githubQuery = useQuery({
+    ...(organizationId
       ? trpc.organizations.cloudAgentNext.listGitHubRepositories.queryOptions(
           {
             organizationId,
@@ -130,11 +137,12 @@ export function useNewSessionRepos({
             forceRefresh: false,
           },
           { staleTime: NEW_SESSION_REPOS_STALE_TIME_MS }
-        )
-  );
+        )),
+    enabled,
+  });
 
-  const gitlabQuery = useQuery(
-    organizationId
+  const gitlabQuery = useQuery({
+    ...(organizationId
       ? trpc.organizations.cloudAgentNext.listGitLabRepositories.queryOptions(
           {
             organizationId,
@@ -147,8 +155,9 @@ export function useNewSessionRepos({
             forceRefresh: false,
           },
           { staleTime: NEW_SESSION_REPOS_STALE_TIME_MS }
-        )
-  );
+        )),
+    enabled,
+  });
 
   // Bitbucket is organization-only: the query is disabled without an org.
   const bitbucketQuery = useQuery({
@@ -159,10 +168,10 @@ export function useNewSessionRepos({
       },
       { staleTime: NEW_SESSION_REPOS_STALE_TIME_MS }
     ),
-    enabled: Boolean(organizationId),
+    enabled: Boolean(organizationId) && enabled,
   });
 
-  const { data: recentRepoData } = useRecentAgentRepositories({ organizationId });
+  const { data: recentRepoData } = useRecentAgentRepositories({ organizationId, enabled });
 
   const {
     openGitHubIntegration,
@@ -472,7 +481,7 @@ export function useNewSessionRepos({
   const providerScopeKey = organizationId ?? 'personal';
   const [settledScopeKey, setSettledScopeKey] = useState<string | null>(null);
   useEffect(() => {
-    if (settledScopeKey === providerScopeKey) {
+    if (!enabled || settledScopeKey === providerScopeKey) {
       return undefined;
     }
     const timer = setTimeout(() => {
@@ -481,7 +490,7 @@ export function useNewSessionRepos({
     return () => {
       clearTimeout(timer);
     };
-  }, [providerScopeKey, settledScopeKey]);
+  }, [enabled, providerScopeKey, settledScopeKey]);
   const answersResolved =
     !githubQuery.isLoading && !gitlabQuery.isLoading && !bitbucketQuery.isLoading;
 

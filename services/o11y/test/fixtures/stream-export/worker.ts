@@ -2,8 +2,13 @@ import { LOCAL_STS_ISSUER } from '@kilocode/sts-contracts';
 import { Hono } from 'hono';
 import { registerApiMetricsRoutes } from '../../../src/api-metrics-routes';
 
-type RecordShape = { kilo_user_id?: string };
-type SendObservation = { users: string[]; recordCount: number; completed: boolean };
+type RecordShape = { kilo_user_id?: string; mode?: string };
+type SendObservation = {
+  users: string[];
+  labels: string[];
+  recordCount: number;
+  completed: boolean;
+};
 type AeObservation = { blobs: string[] | undefined };
 
 let gateOrigin = '';
@@ -34,12 +39,13 @@ const apiPipeline = {
   async send(records: RecordShape[]): Promise<void> {
     const observation: SendObservation = {
       users: records.map(record => record.kilo_user_id ?? ''),
+      labels: records.map(record => record.mode ?? ''),
       recordCount: records.length,
       completed: false,
     };
     sends.push(observation);
-    const user = encodeURIComponent(observation.users.join(','));
-    const response = await fetch(`${gateOrigin}/gate?user=${user}`);
+    const label = encodeURIComponent(observation.labels.join(','));
+    const response = await fetch(`${gateOrigin}/gate?label=${label}`);
     await response.text();
     observation.completed = true;
   },

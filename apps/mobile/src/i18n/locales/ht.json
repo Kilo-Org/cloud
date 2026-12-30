@@ -1386,7 +1386,9 @@
       "cancelReasonBitbucketPullRequestChanged": "Pull request Bitbucket la te chanje, se pou sa revizyon sa a te ranplase.",
       "cancelReasonCancelled": "Revizyon sa a te anile.",
       "cancelReasonInterrupted": "Revizyon sa a te entèwonp.",
-      "gitlabCredentialRejected": "GitLab te rejte kredansyèl ki konekte a pandan l ap prepare revizyon sa a."
+      "gitlabCredentialRejected": "GitLab te rejte kredansyèl ki konekte a pandan l ap prepare revizyon sa a.",
+      "selectAttempt": "Chwazi tantativ",
+      "attemptNumber": "Tantativ {{number}}"
     },
     "reviewMemory": {
       "title": "Memwa revizyon",
@@ -1700,7 +1702,7 @@
       "title_one": "{{count}} depo te etenn pandan y ap aktive Revizè kòd la"
     },
     "compute": {
-      "description": "Chwazi machin chak revizyon kòd ap kouri sou li. Kilo default sèvi ak konputasyon revizyon dedye a.",
+      "description": "Chwazi machin chak revizyon kòd ap kouri sou li. $t(organization.auditLog.detail.dataCollection.followSetting) itilize resous kalkil revizyon dedye a.",
       "kiloDefaultDescription": "Konputasyon dedye pou revizyon",
       "rowTitle": "Alokasyon",
       "rowLabel": "Konputasyon: {{value}}",

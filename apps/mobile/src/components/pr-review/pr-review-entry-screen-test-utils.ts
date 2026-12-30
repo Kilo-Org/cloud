@@ -32,9 +32,11 @@ const harnessMocks = vi.hoisted(() => ({
 // A hoisted binding cannot be exported directly; alias it for the test files.
 export const mocks = harnessMocks;
 
-// The store doubles as the recents disk: tests seed it directly and assert
-// removals by reading it back.
+// The store doubles as the encrypted-KV recents entry disk: tests seed it
+// directly and assert removals by reading it back.
 export const store = new Map<string, string>();
+const legacyStore = new Map<string, string>();
+const auxKvStore = new Map<string, string>();
 
 vi.mock('react-i18next', async importOriginal => {
   const actual = await importOriginal<typeof ReactI18next>();
@@ -74,15 +76,43 @@ vi.mock('expo-clipboard', () => ({
 vi.mock('expo-secure-store', () => ({
   getItemAsync: async (key: string) => {
     await Promise.resolve();
-    return store.get(key) ?? null;
+    return legacyStore.get(key) ?? null;
   },
   setItemAsync: async (key: string, value: string) => {
     await Promise.resolve();
-    store.set(key, value);
+    legacyStore.set(key, value);
   },
   deleteItemAsync: async (key: string) => {
     await Promise.resolve();
-    store.delete(key);
+    legacyStore.delete(key);
+  },
+}));
+vi.mock('@/lib/persist/encrypted-kv', () => ({
+  getItem: async (scope: string, key: string) => {
+    await Promise.resolve();
+    if (scope === 'pr-review-recents' && key === 'entries') {
+      return store.get(scope) ?? null;
+    }
+    return auxKvStore.get(`${scope}\u0000${key}`) ?? null;
+  },
+  setItem: async (scope: string, key: string, value: string) => {
+    await Promise.resolve();
+    if (scope === 'pr-review-recents' && key === 'entries') {
+      store.set(scope, value);
+      return;
+    }
+    auxKvStore.set(`${scope}\u0000${key}`, value);
+  },
+  clearScope: async (scope: string) => {
+    await Promise.resolve();
+    if (scope === 'pr-review-recents') {
+      store.delete(scope);
+    }
+    for (const key of auxKvStore.keys()) {
+      if (key.startsWith(`${scope}\u0000`)) {
+        auxKvStore.delete(key);
+      }
+    }
   },
 }));
 vi.mock('@/lib/storage-keys', () => ({
@@ -94,10 +124,6 @@ vi.mock('@/lib/storage-keys', () => ({
 vi.mock('@/lib/auth/account-metadata-write', () => ({
   writeAccountMetadata: async (_key: string, write: () => Promise<void>) => {
     await write();
-  },
-  deleteAccountMetadata: async (key: string) => {
-    await Promise.resolve();
-    store.delete(key);
   },
 }));
 

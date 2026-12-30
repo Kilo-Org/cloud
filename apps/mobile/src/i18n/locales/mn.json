@@ -1386,7 +1386,9 @@
       "cancelReasonBitbucketPullRequestChanged": "Bitbucket-ийн pull request өөрчлөгдсөн тул энэ шалгалтыг орлууллаа.",
       "cancelReasonCancelled": "Энэ шалгалтыг цуцаллаа.",
       "cancelReasonInterrupted": "Энэ шалгалт тасалдав.",
-      "gitlabCredentialRejected": "Энэ шалгалтыг бэлтгэх явцад GitLab холбогдсон итгэмжлэлийг хүлээн авахаас татгалзсан."
+      "gitlabCredentialRejected": "Энэ шалгалтыг бэлтгэх явцад GitLab холбогдсон итгэмжлэлийг хүлээн авахаас татгалзсан.",
+      "selectAttempt": "Оролдлого сонгох",
+      "attemptNumber": "Оролдлого {{number}}"
     },
     "reviewMemory": {
       "title": "Шалгалтын санах ой",
@@ -1700,7 +1702,7 @@
       "title_one": "Код шалгагчийг идэвхжүүлэх үед {{count}} репозитори унтарсан"
     },
     "compute": {
-      "description": "Кодын шалгалт бүр ажиллах машиныг сонгоно уу. Kilo-ийн өгөгдмөл нь шалгалтын зориулалттай тооцооллын нөөцийг ашиглана.",
+      "description": "Кодын шалгалт бүр ажиллах машиныг сонгоно уу. $t(organization.auditLog.detail.dataCollection.followSetting) нь шалгалтын тусгайлан зориулсан тооцооллын нөөцийг ашиглана.",
       "kiloDefaultDescription": "Шалгалтын зориулалттай тооцооллын нөөц",
       "rowTitle": "Хуваарилалт",
       "rowLabel": "Тооцооллын нөөц: {{value}}",

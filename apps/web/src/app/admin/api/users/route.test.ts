@@ -23,8 +23,11 @@ import {
   type UsersApiResponse,
 } from '@/types/admin';
 import type * as AdminModule from '@/types/admin';
+import { captureException } from '@sentry/nextjs';
+import { escapeLikePattern } from '@/lib/sql-like';
 import { GET } from './route';
 
+jest.mock('@sentry/nextjs', () => ({ captureException: jest.fn() }));
 jest.mock('@kilocode/web-shared/lib/user/server');
 jest.mock('@/types/admin', () => {
   const actual = jest.requireActual<typeof AdminModule>('@/types/admin');
@@ -35,6 +38,17 @@ jest.mock('@/types/admin', () => {
 });
 
 const mockedGetUserFromAuth = jest.mocked(getUserFromAuth);
+const mockedCaptureException = jest.mocked(captureException);
+
+function serializeErrorForTest(value: unknown, seen = new Set<unknown>()): string {
+  if (typeof value === 'string') return value;
+  if (!value || typeof value !== 'object') return String(value);
+  if (seen.has(value)) return '';
+  seen.add(value);
+  return Object.getOwnPropertyNames(value)
+    .map(key => `${key}: ${serializeErrorForTest((value as Record<string, unknown>)[key], seen)}`)
+    .join('\n');
+}
 
 describe('GET /admin/api/users', () => {
   beforeEach(async () => {
@@ -742,6 +756,139 @@ describe('GET /admin/api/users', () => {
       expect(queries.filter(text => /from\s+"?kilocode_users"?/i.test(text))).toHaveLength(2);
     } finally {
       querySpy.mockRestore();
+    }
+  });
+
+  it('redacts search terms from database errors logged and reported to telemetry', async () => {
+    const admin = await insertTestUser({
+      google_user_email: 'admin@admin.example',
+      is_admin: true,
+    });
+    mockedGetUserFromAuth.mockResolvedValue({ user: admin, authFailedResponse: null });
+    mockedCaptureException.mockClear();
+
+    const search = 'CANARY_SEARCH_ALPHA_91 extra';
+    const notesSearch = 'CANARY_NOTES%BETA_77';
+    const escapedSearch = escapeLikePattern(search);
+    const escapedNotes = escapeLikePattern(notesSearch);
+    const driverFailure = Object.assign(
+      new Error(
+        `database rejected search ${search} with notes ${notesSearch}; escaped ${escapedSearch} ${escapedNotes}`
+      ),
+      {
+        code: 'XX000',
+        detail: `detail ${search} ${notesSearch}`,
+        hint: `hint ${escapedSearch}`,
+        where: `where ${escapedNotes}`,
+      }
+    );
+    const querySpy = jest
+      .spyOn(pool, 'query')
+      .mockImplementationOnce((() =>
+        Promise.reject(driverFailure)) as unknown as typeof pool.query);
+    const consoleSpy = jest.spyOn(console, 'error').mockImplementation(() => {});
+
+    try {
+      const url = new URL('https://example.test/admin/api/users');
+      url.search = new URLSearchParams({ search, notesSearch, limit: '10' }).toString();
+      const response = await GET(new NextRequest(url));
+
+      expect(response.status).toBe(500);
+      await expect(response.json()).resolves.toEqual({ error: 'Failed to fetch users' });
+      expect(consoleSpy).toHaveBeenCalledTimes(1);
+      const [, loggedError] = consoleSpy.mock.calls[0]!;
+      expect(loggedError).toBeInstanceOf(Error);
+      expect(serializeErrorForTest(loggedError)).not.toContain('CANARY');
+
+      const safe = loggedError as Error & {
+        query?: string;
+        params?: unknown[];
+        cause?: Error;
+      };
+      expect(safe.message).toContain('Failed query:');
+      expect(safe.query).toMatch(/\$1/);
+      const placeholderCount = safe.query?.match(/\$\d+/g)?.length ?? 0;
+      expect(placeholderCount).toBeGreaterThan(0);
+      expect(safe.params).toHaveLength(placeholderCount);
+      expect(safe.params?.every(param => param === '[redacted]')).toBe(true);
+      expect(safe.cause?.message).not.toContain('CANARY');
+      expect(safe.cause).not.toHaveProperty('detail');
+      expect(safe.cause).not.toHaveProperty('hint');
+      expect(safe.cause).not.toHaveProperty('where');
+      expect((safe.cause as Error & { code?: string }).code).toBe('XX000');
+
+      expect(mockedCaptureException).toHaveBeenCalledTimes(1);
+      const [capturedError, context] = mockedCaptureException.mock.calls[0]!;
+      expect(capturedError).toBe(loggedError);
+      expect(serializeErrorForTest(capturedError)).not.toContain('CANARY');
+      expect(context).toMatchObject({
+        tags: { source: 'admin_list_users' },
+        extra: {
+          page: 1,
+          limit: 10,
+          hasSearchTerm: true,
+          hasNotesSearchTerm: true,
+        },
+        level: 'error',
+      });
+    } finally {
+      querySpy.mockRestore();
+      consoleSpy.mockRestore();
+    }
+  });
+
+  it('redacts raw and escaped search terms from non-database errors and nested causes', async () => {
+    mockedCaptureException.mockClear();
+    const search = 'CANARY_SEARCH_GAMMA_12 extra';
+    const notesSearch = 'CANARY_NOTES%DELTA_34';
+    const escapedSearch = escapeLikePattern(search);
+    const escapedNotes = escapeLikePattern(notesSearch);
+    const failure = Object.assign(
+      new Error(`auth backend failed with ${search} and ${escapedSearch}`, {
+        cause: new Error(`nested failure with ${notesSearch} and ${escapedNotes}`),
+      }),
+      { code: 'SAFE_CODE' }
+    );
+    mockedGetUserFromAuth.mockRejectedValueOnce(failure);
+    const consoleSpy = jest.spyOn(console, 'error').mockImplementation(() => {});
+
+    try {
+      const url = new URL('https://example.test/admin/api/users');
+      url.search = new URLSearchParams({ search, notesSearch }).toString();
+      const response = await GET(new NextRequest(url));
+
+      expect(response.status).toBe(500);
+      await expect(response.json()).resolves.toEqual({ error: 'Failed to fetch users' });
+      const [, loggedError] = consoleSpy.mock.calls[0]!;
+      expect(serializeErrorForTest(loggedError)).not.toContain('CANARY');
+      expect((loggedError as Error).message).toContain('auth backend failed');
+      expect((loggedError as Error & { code?: string }).code).toBe('SAFE_CODE');
+
+      const [capturedError] = mockedCaptureException.mock.calls[0]!;
+      expect(serializeErrorForTest(capturedError)).not.toContain('CANARY');
+      expect((capturedError as Error & { cause?: Error }).cause?.message).toContain(
+        'nested failure'
+      );
+    } finally {
+      consoleSpy.mockRestore();
+    }
+  });
+
+  it('does not redact short search terms from error diagnostics', async () => {
+    mockedCaptureException.mockClear();
+    mockedGetUserFromAuth.mockRejectedValueOnce(new Error('diagnostic code ab preserved'));
+    const consoleSpy = jest.spyOn(console, 'error').mockImplementation(() => {});
+
+    try {
+      const response = await GET(
+        new NextRequest('https://example.test/admin/api/users?search=ab&notesSearch=cd')
+      );
+
+      expect(response.status).toBe(500);
+      const [, loggedError] = consoleSpy.mock.calls[0]!;
+      expect((loggedError as Error).message).toBe('diagnostic code ab preserved');
+    } finally {
+      consoleSpy.mockRestore();
     }
   });
 });

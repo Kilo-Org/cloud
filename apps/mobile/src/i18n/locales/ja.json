@@ -885,7 +885,9 @@
       "cancelReasonBitbucketPullRequestChanged": "Bitbucketのプルリクエストが変更されたため、このレビューは置き換えられました。",
       "cancelReasonCancelled": "このレビューはキャンセルされました。",
       "cancelReasonInterrupted": "このレビューは中断されました。",
-      "gitlabCredentialRejected": "このレビューの準備中に、接続された認証情報がGitLabによって拒否されました。"
+      "gitlabCredentialRejected": "このレビューの準備中に、接続された認証情報がGitLabによって拒否されました。",
+      "selectAttempt": "試行を選択",
+      "attemptNumber": "試行 {{number}}"
     },
     "reviewList": {
       "configureProvider": "プロバイダーを設定",
@@ -1130,7 +1132,7 @@
       "description_other": "Code Reviewerは選択した他のリポジトリで有効になっています。以下のリポジトリはセットアップできなかったため、選択から削除されました:"
     },
     "compute": {
-      "description": "各コードレビューを実行するマシンを選択してください。Kiloのデフォルトは専用のレビューコンピュートを使用します。",
+      "description": "各コードレビューが実行されるマシンを選択してください。$t(organization.auditLog.detail.dataCollection.followSetting)は専用のレビューコンピュートを使用します。",
       "kiloDefaultDescription": "専用のレビューコンピュート",
       "rowTitle": "割り当て",
       "rowLabel": "コンピュート: {{value}}",

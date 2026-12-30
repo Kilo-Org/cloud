@@ -1442,7 +1442,9 @@
       "cancelReasonBitbucketPullRequestChanged": "O pull request do Bitbucket foi alterado, pelo que esta revisão foi substituída.",
       "cancelReasonCancelled": "Esta revisão foi cancelada.",
       "cancelReasonInterrupted": "Esta revisão foi interrompida.",
-      "gitlabCredentialRejected": "O GitLab rejeitou a credencial associada ao preparar esta revisão."
+      "gitlabCredentialRejected": "O GitLab rejeitou a credencial associada ao preparar esta revisão.",
+      "selectAttempt": "Selecionar tentativa",
+      "attemptNumber": "Tentativa {{number}}"
     },
     "reviewMemory": {
       "title": "Memória das revisões",
@@ -1768,7 +1770,7 @@
       "description_zero": "O Revisor de código está ativado para os outros repositórios selecionados. Não foi possível configurar os repositórios abaixo e estes foram removidos da tua seleção:"
     },
     "compute": {
-      "description": "Escolhe a máquina em que cada revisão de código é executada. A predefinição do Kilo usa a computação dedicada para revisões.",
+      "description": "Escolhe a máquina em que cada revisão de código é executada. $t(organization.auditLog.detail.dataCollection.followSetting) usa a computação dedicada à revisão.",
       "kiloDefaultDescription": "Computação dedicada para revisões",
       "rowTitle": "Alocação",
       "rowLabel": "Computação: {{value}}",

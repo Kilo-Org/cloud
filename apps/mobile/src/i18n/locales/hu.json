@@ -1386,7 +1386,9 @@
       "cancelReasonBitbucketPullRequestChanged": "A Bitbucket pull request megváltozott, ezért ez a kódellenőrzés lecserélésre került.",
       "cancelReasonCancelled": "Ez a kódellenőrzés megszakadt.",
       "cancelReasonInterrupted": "Ez a kódellenőrzés félbeszakadt.",
-      "gitlabCredentialRejected": "A GitLab elutasította a csatlakoztatott hitelesítő adatokat a kódellenőrzés előkészítése közben."
+      "gitlabCredentialRejected": "A GitLab elutasította a csatlakoztatott hitelesítő adatokat a kódellenőrzés előkészítése közben.",
+      "selectAttempt": "Kísérlet kiválasztása",
+      "attemptNumber": "{{number}}. kísérlet"
     },
     "reviewMemory": {
       "title": "Kódellenőrzési memória",
@@ -1700,7 +1702,7 @@
       "title_one": "A Kódellenőrző engedélyezésekor {{count}} kódtár ki lett kapcsolva"
     },
     "compute": {
-      "description": "Válaszd ki, melyik gépen futnak a kódellenőrzések. A Kilo alapértelmezett beállítása a dedikált ellenőrzési számítási kapacitást használja.",
+      "description": "Válaszd ki a gépet, amelyen az egyes kódellenőrzések futnak. $t(organization.auditLog.detail.dataCollection.followSetting) a dedikált ellenőrzési számítási kapacitást használja.",
       "kiloDefaultDescription": "Dedikált ellenőrzési számítási kapacitás",
       "rowTitle": "Kiosztás",
       "rowLabel": "Számítási kapacitás: {{value}}",

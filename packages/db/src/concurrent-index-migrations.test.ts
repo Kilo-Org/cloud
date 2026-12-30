@@ -594,6 +594,66 @@ describe('concurrent index migrations', () => {
     });
   });
 
+  it('keeps the workspace PR refresh candidate index covering, ordered, partial, and concurrent', () => {
+    const latest = readJournalEntries().at(-1);
+    if (!latest) throw new Error('migration journal is empty');
+    const snapshotPath = path.join(
+      META_DIR,
+      `${latest.idx.toString().padStart(4, '0')}_snapshot.json`
+    );
+    const snapshot = JSON.parse(fs.readFileSync(snapshotPath, 'utf-8')) as {
+      tables: Record<
+        string,
+        {
+          indexes: Record<
+            string,
+            {
+              name: string;
+              columns: { expression: string; isExpression: boolean; asc: boolean; nulls: string }[];
+              isUnique: boolean;
+              where?: string;
+              concurrently?: boolean;
+              method?: string;
+              with?: Record<string, unknown>;
+            }
+          >;
+        }
+      >;
+    };
+
+    expect(
+      snapshot.tables['public.cli_sessions_v2']?.indexes[
+        'IDX_cli_sessions_v2_worktree_owner_org_pr_refresh'
+      ]
+    ).toEqual({
+      name: 'IDX_cli_sessions_v2_worktree_owner_org_pr_refresh',
+      columns: [
+        {
+          expression: 'cloud_agent_worktree_id',
+          isExpression: false,
+          asc: true,
+          nulls: 'last',
+        },
+        { expression: 'kilo_user_id', isExpression: false, asc: true, nulls: 'last' },
+        { expression: 'organization_id', isExpression: false, asc: true, nulls: 'last' },
+        {
+          expression: '("pr_link_verified_at" IS NOT NULL) DESC',
+          asc: true,
+          isExpression: true,
+          nulls: 'last',
+        },
+        { expression: 'updated_at', asc: false, isExpression: false, nulls: 'first' },
+        { expression: 'session_id', isExpression: false, asc: true, nulls: 'last' },
+      ],
+      isUnique: false,
+      where:
+        '"cli_sessions_v2"."parent_session_id" IS NULL AND "cli_sessions_v2"."cloud_agent_worktree_id" IS NOT NULL',
+      concurrently: true,
+      method: 'btree',
+      with: {},
+    });
+  });
+
   it('serves unified session list scopes and timestamp order with non-partial concurrent indexes', () => {
     const latest = readJournalEntries().at(-1);
     if (!latest) throw new Error('migration journal is empty');
@@ -677,6 +737,39 @@ describe('concurrent index migrations', () => {
     expect(indexedWork * 2).toBeLessThan(unindexedWork);
   });
 
+  it('indexes the failure-history retention expression concurrently', () => {
+    const latest = readJournalEntries().at(-1);
+    if (!latest) throw new Error('migration journal is empty');
+    const snapshotPath = path.join(
+      META_DIR,
+      `${latest.idx.toString().padStart(4, '0')}_snapshot.json`
+    );
+    const snapshot = JSON.parse(fs.readFileSync(snapshotPath, 'utf-8')) as {
+      tables: Record<string, { indexes: Record<string, SnapshotIndex> }>;
+    };
+
+    expect(
+      snapshot.tables['public.cloud_agent_session_runs']?.indexes[
+        'IDX_cloud_agent_session_runs_session_retention_at'
+      ]
+    ).toEqual({
+      name: 'IDX_cloud_agent_session_runs_session_retention_at',
+      columns: [
+        { expression: 'cloud_agent_session_id', isExpression: false, asc: true, nulls: 'last' },
+        {
+          expression: 'coalesce("queued_at", "terminal_at") DESC',
+          isExpression: true,
+          asc: true,
+          nulls: 'last',
+        },
+      ],
+      isUnique: false,
+      concurrently: true,
+      method: 'btree',
+      with: {},
+    });
+  });
+
   it('keeps the api_request_log_2 created_at id keyset index concurrent and non-partial', () => {
     const latest = readJournalEntries().at(-1);
     if (!latest) throw new Error('migration journal is empty');
@@ -703,6 +796,64 @@ describe('concurrent index migrations', () => {
     expect(indexes['idx_api_request_log_2_created_at']?.name).toBe(
       'idx_api_request_log_2_created_at'
     );
+  });
+
+  it('keeps the shared CLI session user/created composite index concurrent and additive', () => {
+    const migrationTag = '0659_shared_cli_sessions_user_created_index';
+    const migration = readJournalEntries().find(entry => entry.tag === migrationTag);
+    if (!migration) throw new Error(`migration journal entry not found: ${migrationTag}`);
+    const snapshotPath = path.join(
+      META_DIR,
+      `${migration.idx.toString().padStart(4, '0')}_snapshot.json`
+    );
+    const snapshot = JSON.parse(fs.readFileSync(snapshotPath, 'utf-8')) as {
+      tables: Record<
+        string,
+        {
+          indexes: Record<
+            string,
+            SnapshotIndex & { isUnique?: boolean; method?: string; with?: Record<string, unknown> }
+          >;
+        }
+      >;
+    };
+
+    const indexes = snapshot.tables['public.shared_cli_sessions']?.indexes;
+    expect(indexes?.['IDX_shared_cli_sessions_user_created']).toEqual({
+      name: 'IDX_shared_cli_sessions_user_created',
+      columns: [
+        { expression: 'kilo_user_id', isExpression: false, asc: true, nulls: 'last' },
+        { expression: 'created_at', isExpression: false, asc: true, nulls: 'last' },
+      ],
+      isUnique: false,
+      concurrently: true,
+      method: 'btree',
+      with: {},
+    });
+
+    // Existing single-column indexes must remain in place alongside the composite.
+    for (const retained of [
+      'IDX_shared_cli_sessions_session_id',
+      'IDX_shared_cli_sessions_kilo_user_id',
+      'IDX_shared_cli_sessions_created_at',
+    ]) {
+      expect(indexes?.[retained]).toBeDefined();
+    }
+
+    const statements = fs
+      .readFileSync(path.join(MIGRATIONS_DIR, `${migrationTag}.sql`), 'utf-8')
+      .split('--> statement-breakpoint')
+      .map(statement => statement.trim());
+    expect(statements).toEqual([
+      'COMMIT;',
+      'SET statement_timeout = 0;',
+      'SET lock_timeout = 0;',
+      'DROP INDEX CONCURRENTLY IF EXISTS "IDX_shared_cli_sessions_user_created";',
+      'CREATE INDEX CONCURRENTLY "IDX_shared_cli_sessions_user_created" ON "shared_cli_sessions" USING btree ("kilo_user_id","created_at");',
+      'RESET lock_timeout;',
+      'RESET statement_timeout;',
+      'BEGIN;',
+    ]);
   });
 
   // Canonical pure-suite global schema-diff guard: do not duplicate this check in per-migration tests.

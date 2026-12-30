@@ -43,6 +43,14 @@ describe('apps/web/vercel.json schedules', () => {
     });
   });
 
+  it('schedules the abandoned KFactory upload cleanup hourly', () => {
+    expect(vercelConfig.schedules['reap-abandoned-kfactory-uploads']).toEqual({
+      schedule: '37 * * * *',
+      path: '/api/cron/reap-abandoned-kfactory-uploads',
+      requestMethod: 'GET',
+    });
+  });
+
   it('runs the realtime-close drainer every minute', () => {
     expect(vercelConfig.schedules['dispatch-device-session-realtime-closes']).toEqual({
       schedule: '* * * * *',

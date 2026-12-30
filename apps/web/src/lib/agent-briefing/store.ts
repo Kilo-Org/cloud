@@ -607,16 +607,18 @@ export async function getBriefingSnapshotTarget(
   return target;
 }
 
-export async function getBriefingReport(
+type BriefingReportAuthorizationOptions = {
+  authorize?: (access: {
+    context: BriefingContext;
+    membershipRole: OrganizationRole | null;
+  }) => Promise<void>;
+};
+
+async function loadAuthorizedBriefingReport(
   userId: string,
   reportId: string,
-  options?: {
-    authorize?: (access: {
-      context: BriefingContext;
-      membershipRole: OrganizationRole | null;
-    }) => Promise<void>;
-  }
-): Promise<BriefingReport> {
+  options?: BriefingReportAuthorizationOptions
+): Promise<{ row: BriefingReportRow; report: BriefingReport }> {
   const [row] = await db
     .select()
     .from(agent_briefing_snapshots)
@@ -660,7 +662,69 @@ export async function getBriefingReport(
       message: 'Briefing sources are no longer accessible',
     });
   await authorization;
+  return { row, report };
+}
+
+export async function getBriefingReport(
+  userId: string,
+  reportId: string,
+  options?: BriefingReportAuthorizationOptions
+): Promise<BriefingReport> {
+  const { report } = await loadAuthorizedBriefingReport(userId, reportId, options);
   return report;
+}
+
+export type OpenBriefingReportResult = {
+  report: BriefingReport;
+  readMarkFailed: boolean;
+};
+
+/**
+ * Loads an authorized briefing and marks an unread snapshot as read in the
+ * same pass. Already-read snapshots perform no write; a failed write returns
+ * the loaded report with `readMarkFailed` so viewing is never blocked.
+ */
+export async function openBriefingReport(
+  userId: string,
+  reportId: string,
+  options?: BriefingReportAuthorizationOptions
+): Promise<OpenBriefingReportResult> {
+  const { row, report } = await loadAuthorizedBriefingReport(userId, reportId, options);
+  if (row.read_at !== null) {
+    return { report, readMarkFailed: false };
+  }
+  try {
+    const [updated] = await db
+      .update(agent_briefing_snapshots)
+      .set({ read_at: new Date().toISOString() })
+      .where(
+        and(
+          eq(agent_briefing_snapshots.id, row.id),
+          eq(agent_briefing_snapshots.kilo_user_id, userId),
+          isNull(agent_briefing_snapshots.read_at)
+        )
+      )
+      .returning({ read_at: agent_briefing_snapshots.read_at });
+    if (updated?.read_at) {
+      return {
+        report: { ...report, readAt: new Date(updated.read_at).toISOString() },
+        readMarkFailed: false,
+      };
+    }
+    const [current] = await db
+      .select({ read_at: agent_briefing_snapshots.read_at })
+      .from(agent_briefing_snapshots)
+      .where(eq(agent_briefing_snapshots.id, row.id));
+    return {
+      report: current?.read_at
+        ? { ...report, readAt: new Date(current.read_at).toISOString() }
+        : report,
+      readMarkFailed: false,
+    };
+  } catch {
+    console.error('Agent briefing read mark failed', { reportId: row.id });
+    return { report, readMarkFailed: true };
+  }
 }
 
 function briefingReportPayload(row: BriefingReportRow, context: BriefingContext) {

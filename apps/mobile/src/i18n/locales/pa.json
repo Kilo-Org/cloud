@@ -1386,7 +1386,9 @@
       "cancelReasonBitbucketPullRequestChanged": "Bitbucket ਪੁੱਲ ਰਿਕੁਐਸਟ ਬਦਲ ਗਈ, ਇਸ ਲਈ ਇਹ ਸਮੀਖਿਆ ਬਦਲ ਦਿੱਤੀ ਗਈ।",
       "cancelReasonCancelled": "ਇਹ ਸਮੀਖਿਆ ਰੱਦ ਕਰ ਦਿੱਤੀ ਗਈ।",
       "cancelReasonInterrupted": "ਇਹ ਸਮੀਖਿਆ ਵਿਚਕਾਰ ਰੁਕ ਗਈ।",
-      "gitlabCredentialRejected": "ਇਸ ਸਮੀਖਿਆ ਦੀ ਤਿਆਰੀ ਕਰਦੇ ਸਮੇਂ GitLab ਨੇ ਜੁੜੀ ਕ੍ਰੈਡੈਂਸ਼ਲ ਨੂੰ ਅਸਵੀਕਾਰ ਕਰ ਦਿੱਤਾ।"
+      "gitlabCredentialRejected": "ਇਸ ਸਮੀਖਿਆ ਦੀ ਤਿਆਰੀ ਕਰਦੇ ਸਮੇਂ GitLab ਨੇ ਜੁੜੀ ਕ੍ਰੈਡੈਂਸ਼ਲ ਨੂੰ ਅਸਵੀਕਾਰ ਕਰ ਦਿੱਤਾ।",
+      "selectAttempt": "ਕੋਸ਼ਿਸ਼ ਚੁਣੋ",
+      "attemptNumber": "ਕੋਸ਼ਿਸ਼ {{number}}"
     },
     "reviewMemory": {
       "title": "ਸਮੀਖਿਆ ਦੀ ਯਾਦਦਾਸ਼ਤ",
@@ -1700,7 +1702,7 @@
       "title_one": "ਕੋਡ ਸਮੀਖਿਅਕ ਚਾਲੂ ਕਰਦੇ ਸਮੇਂ {{count}} ਰਿਪੋਜ਼ਟਰੀ ਬੰਦ ਕੀਤੀ ਗਈ"
     },
     "compute": {
-      "description": "ਉਹ ਮਸ਼ੀਨ ਚੁਣੋ ਜਿਸ 'ਤੇ ਹਰ ਕੋਡ ਸਮੀਖਿਆ ਚੱਲਦੀ ਹੈ। Kilo ਡਿਫ਼ਾਲਟ ਸਮਰਪਿਤ ਸਮੀਖਿਆ ਕੰਪਿਊਟ ਵਰਤਦਾ ਹੈ।",
+      "description": "ਹਰ ਕੋਡ ਸਮੀਖਿਆ ਜਿਸ ਮਸ਼ੀਨ 'ਤੇ ਚੱਲਦੀ ਹੈ ਉਹ ਮਸ਼ੀਨ ਚੁਣੋ। $t(organization.auditLog.detail.dataCollection.followSetting) ਸਮਰਪਿਤ ਸਮੀਖਿਆ ਕੰਪਿਊਟ ਦੀ ਵਰਤੋਂ ਕਰਦਾ ਹੈ।",
       "kiloDefaultDescription": "ਸਮਰਪਿਤ ਸਮੀਖਿਆ ਕੰਪਿਊਟ",
       "rowTitle": "ਐਲੋਕੇਸ਼ਨ",
       "rowLabel": "ਕੰਪਿਊਟ: {{value}}",

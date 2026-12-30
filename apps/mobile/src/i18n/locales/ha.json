@@ -1386,7 +1386,9 @@
       "cancelReasonBitbucketPullRequestChanged": "Buƙatar ja ta Bitbucket ta canza, sai aka maye gurbin wannan bitar.",
       "cancelReasonCancelled": "An soke wannan bitar.",
       "cancelReasonInterrupted": "An katse wannan bita.",
-      "gitlabCredentialRejected": "An ƙi bayanan shiga da aka haɗa a GitLab yayin shirya wannan bitar."
+      "gitlabCredentialRejected": "An ƙi bayanan shiga da aka haɗa a GitLab yayin shirya wannan bitar.",
+      "selectAttempt": "Zaɓi ƙoƙari",
+      "attemptNumber": "Ƙoƙari {{number}}"
     },
     "reviewMemory": {
       "title": "Ƙwaƙwalwar bita",
@@ -1700,7 +1702,7 @@
       "title_one": "Yayin kunna Mai bitar lambar shiri, an kashe {{count}} ma'ajiya"
     },
     "compute": {
-      "description": "Zaɓi na'urar da kowane bitar lambar shirin ke gudana a kanta. Tsohon Kilo yana amfani da keɓaɓɓen sarrafawar bita.",
+      "description": "Zaɓi na'urar da kowace bitar lambar shiri ke gudana a kanta. $t(organization.auditLog.detail.dataCollection.followSetting) yana amfani da na'urar bita ta musamman.",
       "kiloDefaultDescription": "Keɓaɓɓen sarrafawar bita",
       "rowTitle": "Rarraba",
       "rowLabel": "Sarrafawa: {{value}}",

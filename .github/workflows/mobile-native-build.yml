@@ -581,7 +581,8 @@ jobs:
   android:
     needs: [gate, prepare-harness-sdk, prepare-trpc]
     if: needs.gate.outputs.need_android == 'true'
-    # Temporary allowlisted Blacksmith runner until switched to KWF.
+    # Needs the preinstalled Android SDK/NDK (KWF's runner image ships neither) and also
+    # runs on pull_request, so keep the allowlisted Blacksmith runner until KWF bakes them.
     runs-on: blacksmith-4vcpu-ubuntu-2404
     # The Gradle build cross-compiles the SSH module's Rust core for four ABIs
     # before the variant's preBuild, which is several minutes of extra compile.

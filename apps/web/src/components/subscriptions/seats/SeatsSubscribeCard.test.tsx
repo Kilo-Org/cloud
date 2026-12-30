@@ -150,6 +150,28 @@ describe('SeatsSubscribeCard above-maximum seats', () => {
     expect(mockMutateAsync).not.toHaveBeenCalled();
   });
 
+  test('steps an above-maximum resubscribe default down by one seat without clamping', async () => {
+    mockResubscribeDefaultsData = { defaultSeatCount: 150, billingCycle: 'annual' };
+
+    await withSeatsSubscribeCard(async (container, getButton) => {
+      const decrement = Array.from(container.querySelectorAll('button')).find(
+        candidate => candidate.textContent === '-'
+      );
+      expect(decrement).toBeDefined();
+
+      await act(async () => {
+        decrement!.click();
+      });
+
+      const input = container.querySelector('input') as HTMLInputElement | null;
+      expect(input?.value).toBe('149');
+      expect(getButton().disabled).toBe(true);
+      expect(getButton().ownerDocument.body.textContent).toContain(MAX_ORGANIZATION_SEATS_MESSAGE);
+    });
+
+    expect(mockMutateAsync).not.toHaveBeenCalled();
+  });
+
   test('keeps above-maximum seat usage visible and blocks checkout', async () => {
     mockSeatUsageData = { usedSeats: 150 };
 

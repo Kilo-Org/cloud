@@ -219,7 +219,9 @@ export function UpgradeTrialDialog({
             <div className="flex items-center gap-2">
               <button
                 type="button"
-                onClick={() => userSetSeatCount(clampOrganizationSeatCount(effectiveSeatCount - 1))}
+                onClick={() =>
+                  userSetSeatCount(Math.max(MIN_ORGANIZATION_SEATS, effectiveSeatCount - 1))
+                }
                 disabled={effectiveSeatCount <= MIN_ORGANIZATION_SEATS}
                 className="flex h-8 w-8 items-center justify-center rounded-md border border-gray-600 text-gray-300 hover:bg-gray-700 disabled:opacity-30"
               >
@@ -239,7 +241,9 @@ export function UpgradeTrialDialog({
               />
               <button
                 type="button"
-                onClick={() => userSetSeatCount(clampOrganizationSeatCount(effectiveSeatCount + 1))}
+                onClick={() =>
+                  userSetSeatCount(Math.min(MAX_ORGANIZATION_SEATS, effectiveSeatCount + 1))
+                }
                 disabled={effectiveSeatCount >= MAX_ORGANIZATION_SEATS}
                 className="flex h-8 w-8 items-center justify-center rounded-md border border-gray-600 text-gray-300 hover:bg-gray-700 disabled:opacity-30"
               >

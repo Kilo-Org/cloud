@@ -138,6 +138,30 @@ describe('UpgradeTrialDialog checkout handling', () => {
     expect(mockMutateAsync).not.toHaveBeenCalled();
   });
 
+  test('steps an above-maximum resubscribe default down by one seat without clamping', async () => {
+    mockResubscribeDefaultsData = { defaultSeatCount: 150, billingCycle: 'annual' };
+
+    await withUpgradeTrialDialog(async (_clickPurchase, getButton) => {
+      const decrement = Array.from(getButton().ownerDocument.querySelectorAll('button')).find(
+        candidate => candidate.textContent === '−'
+      );
+      expect(decrement).toBeDefined();
+
+      await act(async () => {
+        decrement!.click();
+      });
+
+      const input = getButton().ownerDocument.getElementById(
+        'seat-count'
+      ) as HTMLInputElement | null;
+      expect(input?.value).toBe('149');
+      expect(getButton().disabled).toBe(true);
+      expect(getButton().ownerDocument.body.textContent).toContain(MAX_ORGANIZATION_SEATS_MESSAGE);
+    });
+
+    expect(mockMutateAsync).not.toHaveBeenCalled();
+  });
+
   test('keeps above-maximum seat usage visible and blocks self-serve checkout', async () => {
     mockSeatUsageData = { usedSeats: 150 };
 

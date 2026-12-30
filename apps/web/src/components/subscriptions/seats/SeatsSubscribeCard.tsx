@@ -196,7 +196,7 @@ export function SeatsSubscribeCard({
                   disabled={decrementDisabled}
                   onClick={() => {
                     seededFromDefaults.current = true;
-                    setSeatCount(clampOrganizationSeatCount(effectiveSeatCount - 1));
+                    setSeatCount(Math.max(MIN_ORGANIZATION_SEATS, effectiveSeatCount - 1));
                   }}
                   className="bg-background/80 h-11 w-11 rounded-xl px-0 text-sm hover:bg-background"
                 >
@@ -223,7 +223,7 @@ export function SeatsSubscribeCard({
                   disabled={incrementDisabled}
                   onClick={() => {
                     seededFromDefaults.current = true;
-                    setSeatCount(clampOrganizationSeatCount(effectiveSeatCount + 1));
+                    setSeatCount(Math.min(MAX_ORGANIZATION_SEATS, effectiveSeatCount + 1));
                   }}
                   className="bg-background/80 h-11 w-11 rounded-xl px-0 text-sm hover:bg-background"
                 >

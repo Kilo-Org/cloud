@@ -1,4 +1,4 @@
-import { describe, expect, it } from 'vitest';
+import { afterAll, beforeAll, describe, expect, it } from 'vitest';
 import { defaultMintAuthority } from '../../src/tokens/mint';
 import {
   SENDERS,
@@ -9,7 +9,12 @@ import {
 } from './mint-support';
 
 describe('phase 2 C1 production refusals under the shipped policies', () => {
-  configureMintReset({ resetSigners: false, resetDenials: false });
+  beforeAll(() => {
+    configureMintReset({ resetSigners: false, resetDenials: false });
+  });
+  afterAll(() => {
+    configureMintReset({ resetSigners: true, resetDenials: true });
+  });
   const production = defaultMintAuthority.policies
     .forEnvironment('production')
     .map(policy => ({ workload: policy.workload }));

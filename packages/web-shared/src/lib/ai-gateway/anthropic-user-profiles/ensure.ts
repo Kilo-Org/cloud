@@ -1,6 +1,7 @@
 import 'server-only';
 import { and, eq, isNull, ne, or, sql } from 'drizzle-orm';
 import { kilocode_users, organizations } from '@kilocode/db/schema';
+import { isBlockedAccount, unblockedAccountSql } from '@kilocode/db';
 import { db } from '@kilocode/web-shared/lib/drizzle';
 import { isClaudeOperatorConfigured } from '@kilocode/web-shared/lib/ai-gateway/claude-billing/operator';
 import { createAnthropicUserProfile } from '@kilocode/web-shared/lib/ai-gateway/anthropic-user-profiles/api';
@@ -19,7 +20,7 @@ async function canCreateProfile(): Promise<boolean> {
 // The final writes recheck the account: a soft deletion or block during the
 // remote create clears or forbids the slot, and must not be undone by a late write.
 async function storeUserProfile(userId: string, userProfileId: string): Promise<string | null> {
-  const active = and(eq(kilocode_users.id, userId), isNull(kilocode_users.blocked_reason));
+  const active = and(eq(kilocode_users.id, userId), unblockedAccountSql());
   const [stored] = await db
     .update(kilocode_users)
     .set({ anthropic_user_profile_id: userProfileId })
@@ -42,11 +43,12 @@ async function ensureUserProfile(userId: string, country: string | null): Promis
       email: kilocode_users.google_user_email,
       normalizedEmail: kilocode_users.normalized_email,
       createdAt: kilocode_users.created_at,
+      blockedAt: kilocode_users.blocked_at,
       blockedReason: kilocode_users.blocked_reason,
     })
     .from(kilocode_users)
     .where(eq(kilocode_users.id, userId));
-  if (!user || user.blockedReason !== null) return null;
+  if (!user || isBlockedAccount(user)) return null;
   if (user.profileId) return user.profileId;
   if (!(await canCreateProfile())) return null;
   const created = await createAnthropicUserProfile({

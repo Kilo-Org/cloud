@@ -8,7 +8,10 @@ import {
   getWorktreeReviewCommentsError,
   sameWorktreeReviewScope,
 } from '@kilocode/app-shared/worktree-review';
-import type { WorktreeReviewPersistence, WorktreeReviewScope } from './worktree-review-state';
+import {
+  parseWorktreeReviewScopeKey,
+  type WorktreeReviewPersistence,
+} from './worktree-review-state';
 import {
   persistedWorktreeReviewDraftSchema,
   type PersistedWorktreeReviewDraft,
@@ -103,26 +106,6 @@ function invalidateMaintenanceMarker(storage: WorktreeReviewMaintenanceStorage |
   }
 }
 
-const persistenceScopeKeySchema = z.tuple([
-  z.string().min(1).max(1_024),
-  z.string().min(1).max(1_024).nullable(),
-  z.string().min(1).max(1_024),
-]);
-
-function parsePersistenceScopeKey(key: string): WorktreeReviewScope | null {
-  try {
-    const parsed = persistenceScopeKeySchema.safeParse(JSON.parse(key));
-    if (!parsed.success) return null;
-    return {
-      userId: parsed.data[0],
-      organizationId: parsed.data[1] ?? undefined,
-      workspaceScope: parsed.data[2],
-    };
-  } catch {
-    return null;
-  }
-}
-
 function normalizeDraft(draft: StoredWorktreeReviewDraft): PersistedWorktreeReviewDraft {
   return {
     version: draft.version,
@@ -139,7 +122,7 @@ function validateStoredDraft(
   draft: StoredWorktreeReviewDraft
 ): PersistedWorktreeReviewDraft | null {
   const normalized = normalizeDraft(draft);
-  const scope = parsePersistenceScopeKey(key);
+  const scope = parseWorktreeReviewScopeKey(key);
   if (
     !scope ||
     getWorktreeReviewCommentsError(normalized.comments) ||

@@ -4,6 +4,7 @@ import { QueryClient, QueryObserver } from '@tanstack/react-query';
 import type { GetWorktreeChangesOutput } from '@kilocode/worker-utils/cloud-agent-worktree-changes';
 import {
   createWorktreeReviewStore,
+  parseWorktreeReviewScopeKey,
   worktreeReviewSavedReadOptions,
   worktreeReviewScopeKey,
   type PersistedWorktreeReviewDraft,
@@ -514,6 +515,31 @@ it('bounds stalled persistence loop operations with a timeout and recovers later
   } finally {
     jest.useRealTimers();
   }
+});
+
+describe('worktree review scope key codec', () => {
+  it('round-trips the canonical key format with and without an organization', () => {
+    expect(worktreeReviewScopeKey(reviewScope)).toBe('["user-a",null,"worktree:a"]');
+    expect(parseWorktreeReviewScopeKey(worktreeReviewScopeKey(reviewScope))).toEqual(reviewScope);
+
+    const organizationScope: WorktreeReviewScope = {
+      ...reviewScope,
+      organizationId: 'org-a',
+    };
+    expect(worktreeReviewScopeKey(organizationScope)).toBe('["user-a","org-a","worktree:a"]');
+    expect(parseWorktreeReviewScopeKey(worktreeReviewScopeKey(organizationScope))).toEqual(
+      organizationScope
+    );
+  });
+
+  it('rejects malformed and out-of-contract keys', () => {
+    expect(parseWorktreeReviewScopeKey('not-json')).toBeNull();
+    expect(parseWorktreeReviewScopeKey('["user-a"]')).toBeNull();
+    expect(parseWorktreeReviewScopeKey('["user-a",null,"worktree:a","extra"]')).toBeNull();
+    expect(parseWorktreeReviewScopeKey('["",null,"worktree:a"]')).toBeNull();
+    expect(parseWorktreeReviewScopeKey(`["user-a",null,"${'x'.repeat(1_025)}"]`)).toBeNull();
+    expect(parseWorktreeReviewScopeKey('[1,null,"worktree:a"]')).toBeNull();
+  });
 });
 
 it('passes page-owned review state and submission regressions', () => {

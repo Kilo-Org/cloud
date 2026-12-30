@@ -161,18 +161,21 @@ describe('prepareNavigatorFiles / filterPreparedNavigatorFiles', () => {
     const c = makeFile('src/c.ts');
     const prepared = prepareNavigatorFiles([a, b, c]);
 
+    const previousEntries = new Set(prepared.entries);
+
     const replacement = makeFile('src/b.ts');
     const replaced = prepareNavigatorFiles([a, replacement, c], prepared);
-    expect(replaced.entries[0]).not.toBe(prepared.entries[0]);
+    expect(replaced.entries.some(entry => previousEntries.has(entry))).toBe(false);
     expect(replaced.entries[1]?.file).toBe(replacement);
 
     const reordered = prepareNavigatorFiles([b, a, c], prepared);
-    expect(reordered.entries[0]).not.toBe(prepared.entries[0]);
+    expect(reordered.entries.some(entry => previousEntries.has(entry))).toBe(false);
+    expect(reordered.entries[0]).not.toBe(prepared.entries[1]);
     expect(reordered.entries[0]?.file).toBe(b);
 
     const reset = prepareNavigatorFiles([a], prepared);
     expect(reset.entries).toHaveLength(1);
-    expect(reset.entries[0]).not.toBe(prepared.entries[0]);
+    expect(reset.entries.some(entry => previousEntries.has(entry))).toBe(false);
   });
 });
 

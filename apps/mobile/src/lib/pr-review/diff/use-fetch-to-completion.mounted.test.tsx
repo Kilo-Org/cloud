@@ -164,7 +164,7 @@ describe('useFetchToCompletion failure phase', () => {
     const gate = Promise.withResolvers<undefined>();
     const fetchNextPage = vi.fn(async () => {
       await gate.promise;
-      return { data: PAGE, hasNextPage: true, error: null, dataUpdatedAt: 100 };
+      return { data: PAGE, hasNextPage: false, error: null, dataUpdatedAt: 100 };
     });
     const { holder } = await mountProbe({ fetchNextPage });
     const controller = new AbortController();
@@ -192,12 +192,37 @@ describe('useFetchToCompletion failure phase', () => {
     const controller = new AbortController();
     const fetchNextPage = vi.fn(() => {
       controller.abort();
-      return Promise.resolve({ data: PAGE, hasNextPage: true, error: null, dataUpdatedAt: 100 });
+      return Promise.resolve({ data: PAGE, hasNextPage: false, error: null, dataUpdatedAt: 100 });
     });
     const { holder } = await mountProbe({ fetchNextPage });
 
     await act(async () => {
       await current(holder).run(controller.signal);
+    });
+
+    expect(fetchNextPage).toHaveBeenCalledTimes(1);
+    expect(current(holder).feedback.status).toBe('idle');
+    expect(current(holder).failure).toBeNull();
+  });
+
+  it('abandons pending feedback to idle when a page rejects after abort', async () => {
+    const gate = Promise.withResolvers<undefined>();
+    const fetchNextPage = vi.fn(async () => {
+      await gate.promise;
+      throw new Error('page request failed');
+    });
+    const { holder } = await mountProbe({ fetchNextPage });
+    const controller = new AbortController();
+    let running: Promise<void> = Promise.resolve();
+    act(() => {
+      running = current(holder).run(controller.signal);
+    });
+    expect(fetchNextPage).toHaveBeenCalledTimes(1);
+
+    controller.abort();
+    gate.resolve(undefined);
+    await act(async () => {
+      await running;
     });
 
     expect(fetchNextPage).toHaveBeenCalledTimes(1);
@@ -223,7 +248,7 @@ describe('useFetchToCompletion failure phase', () => {
     const gate = Promise.withResolvers<undefined>();
     const fetchNextPage = vi.fn(async () => {
       await gate.promise;
-      return { data: PAGE, hasNextPage: true, error: null, dataUpdatedAt: 100 };
+      return { data: PAGE, hasNextPage: false, error: null, dataUpdatedAt: 100 };
     });
     const { holder, unmount } = await mountProbe({ fetchNextPage });
     let running: Promise<void> = Promise.resolve();

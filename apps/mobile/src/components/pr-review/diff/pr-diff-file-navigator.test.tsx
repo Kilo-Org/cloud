@@ -11,7 +11,6 @@
 import { QueryClientProvider } from '@tanstack/react-query';
 import type * as FoldForSearchModule from '@/i18n/fold-for-search';
 import type * as NavigatorFileFilterModule from '@/lib/pr-review/diff/navigator-file-filter';
-import type * as ViewedFilesStoreModule from '@/lib/pr-review/diff/viewed-files-store';
 import { createElement, Fragment, type ReactElement } from 'react';
 import { act } from '@/test/renderer';
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
@@ -21,12 +20,12 @@ import { foldForSearch } from '@/i18n/fold-for-search';
 import { PrDiffFileNavigator } from '@/components/pr-review/diff/pr-diff-file-navigator';
 import {
   countNavigatorViewedFiles,
+  type NavigatorViewedCount,
   type PreparedNavigatorFiles,
   prepareNavigatorFiles,
 } from '@/lib/pr-review/diff/navigator-file-filter';
 import { type PageRunFailure } from '@/lib/pr-review/diff/pr-review-file-list-state';
 import { type PrReviewFile } from '@/lib/pr-review/diff/pr-review-file-types';
-import { countViewedFiles } from '@/lib/pr-review/diff/viewed-files-store';
 import { type ProviderPrRef, ProviderPrScopeProvider } from '@/lib/pr-review/provider-pr-ref';
 import { type SurfaceFeedback } from '@/lib/surface-feedback';
 import { renderWithProviders, type RenderWithProvidersResult } from '@/test/render-with-providers';
@@ -45,11 +44,6 @@ vi.mock('@/lib/pr-review/diff/navigator-file-filter', async importOriginal => {
     prepareNavigatorFiles: vi.fn(actual.prepareNavigatorFiles),
     countNavigatorViewedFiles: vi.fn(actual.countNavigatorViewedFiles),
   };
-});
-
-vi.mock('@/lib/pr-review/diff/viewed-files-store', async importOriginal => {
-  const actual = await importOriginal<typeof ViewedFilesStoreModule>();
-  return { ...actual, countViewedFiles: vi.fn(actual.countViewedFiles) };
 });
 
 const fetchNextPageMock = vi.hoisted(() => vi.fn());
@@ -1147,14 +1141,19 @@ describe('PrDiffFileNavigator pre-folded path search work', () => {
     const isViewed = vi.fn((path: string) => path.endsWith('b.ts') || path.endsWith('c.ts'));
     viewedResult = { isViewed, toggle: vi.fn(() => undefined), isLoading: false };
     const prepareMock = vi.mocked(prepareNavigatorFiles);
-    const countViewedMock = vi.mocked(countViewedFiles);
+    const navigatorCountMock = vi.mocked(countNavigatorViewedFiles);
     prepareMock.mockClear();
-    countViewedMock.mockClear();
+    navigatorCountMock.mockClear();
     const { renderer, queryClient } = await mountNavigator();
 
     expect(prepareMock).toHaveBeenCalledTimes(1);
     const firstPrepared = prepareMock.mock.results[0]?.value as PreparedNavigatorFiles;
-    expect(countViewedMock).not.toHaveBeenCalled();
+    expect(navigatorCountMock).toHaveBeenCalledTimes(1);
+    expect(navigatorCountMock.mock.calls[0]?.[0]).toBeNull();
+    expect(navigatorCountMock.mock.calls[0]?.[1]).toBe(firstFiles);
+    expect(navigatorCountMock.mock.calls[0]?.[2]).toBe(isViewed);
+    const firstCountState = navigatorCountMock.mock.results[0]?.value as NavigatorViewedCount;
+    expect(firstCountState.count).toBe(1);
     expect(renderedText(renderer)).toContain('1 of 2 viewed');
 
     const appended = [makeFile('src/c.ts')];
@@ -1175,8 +1174,12 @@ describe('PrDiffFileNavigator pre-folded path search work', () => {
     const secondPrepared = prepareMock.mock.results[1]?.value as PreparedNavigatorFiles;
     expect(secondPrepared.entries[0]).toBe(firstPrepared.entries[0]);
     expect(secondPrepared.entries[1]).toBe(firstPrepared.entries[1]);
-    expect(countViewedMock).not.toHaveBeenCalled();
-    expect(countNavigatorViewedFiles).toHaveBeenCalledTimes(2);
+    expect(navigatorCountMock).toHaveBeenCalledTimes(2);
+    expect(navigatorCountMock.mock.calls[1]?.[0]).toBe(firstCountState);
+    expect(navigatorCountMock.mock.calls[1]?.[1]).toBe(cumulative);
+    expect(navigatorCountMock.mock.calls[1]?.[2]).toBe(isViewed);
+    const secondCountState = navigatorCountMock.mock.results[1]?.value as NavigatorViewedCount;
+    expect(secondCountState.count).toBe(2);
     expect(renderedText(renderer)).toContain('2 of 3 viewed');
   });
 

@@ -5288,6 +5288,34 @@
           "method": "btree",
           "with": {}
         },
+        "IDX_bouncer_credit_event_outbox_pending_due": {
+          "name": "IDX_bouncer_credit_event_outbox_pending_due",
+          "columns": [
+            {
+              "expression": "coalesce(\"next_attempt_at\", '-infinity'::timestamptz)",
+              "asc": true,
+              "isExpression": true,
+              "nulls": "last"
+            },
+            {
+              "expression": "created_at",
+              "isExpression": false,
+              "asc": true,
+              "nulls": "last"
+            },
+            {
+              "expression": "id",
+              "isExpression": false,
+              "asc": true,
+              "nulls": "last"
+            }
+          ],
+          "isUnique": false,
+          "where": "\"bouncer_credit_event_outbox\".\"status\" = 'pending'",
+          "concurrently": true,
+          "method": "btree",
+          "with": {}
+        },
         "IDX_bouncer_credit_event_outbox_sending_reclaim": {
           "name": "IDX_bouncer_credit_event_outbox_sending_reclaim",
           "columns": [
@@ -8733,84 +8761,6 @@
         }
       },
       "indexes": {
-        "UQ_cloud_agent_code_reviews_org_manual_operation_key": {
-          "name": "UQ_cloud_agent_code_reviews_org_manual_operation_key",
-          "columns": [
-            {
-              "expression": "owned_by_organization_id",
-              "isExpression": false,
-              "asc": true,
-              "nulls": "last"
-            },
-            {
-              "expression": "manual_operation_key",
-              "isExpression": false,
-              "asc": true,
-              "nulls": "last"
-            }
-          ],
-          "isUnique": true,
-          "where": "\"cloud_agent_code_reviews\".\"owned_by_organization_id\" IS NOT NULL AND \"cloud_agent_code_reviews\".\"manual_operation_key\" IS NOT NULL",
-          "concurrently": true,
-          "method": "btree",
-          "with": {}
-        },
-        "UQ_cloud_agent_code_reviews_user_manual_operation_key": {
-          "name": "UQ_cloud_agent_code_reviews_user_manual_operation_key",
-          "columns": [
-            {
-              "expression": "owned_by_user_id",
-              "isExpression": false,
-              "asc": true,
-              "nulls": "last"
-            },
-            {
-              "expression": "manual_operation_key",
-              "isExpression": false,
-              "asc": true,
-              "nulls": "last"
-            }
-          ],
-          "isUnique": true,
-          "where": "\"cloud_agent_code_reviews\".\"owned_by_user_id\" IS NOT NULL AND \"cloud_agent_code_reviews\".\"manual_operation_key\" IS NOT NULL",
-          "concurrently": true,
-          "method": "btree",
-          "with": {}
-        },
-        "UQ_code_reviews_active_publisher_instance": {
-          "name": "UQ_code_reviews_active_publisher_instance",
-          "columns": [
-            {
-              "expression": "platform_integration_id",
-              "isExpression": false,
-              "asc": true,
-              "nulls": "last"
-            },
-            {
-              "expression": "repo_full_name",
-              "isExpression": false,
-              "asc": true,
-              "nulls": "last"
-            },
-            {
-              "expression": "pr_number",
-              "isExpression": false,
-              "asc": true,
-              "nulls": "last"
-            },
-            {
-              "expression": "COALESCE(\"gitlab_instance_url\", '')",
-              "asc": true,
-              "isExpression": true,
-              "nulls": "last"
-            }
-          ],
-          "isUnique": true,
-          "where": "\"cloud_agent_code_reviews\".\"platform_integration_id\" IS NOT NULL\n        AND \"cloud_agent_code_reviews\".\"status\" IN ('pending', 'queued', 'running')\n        AND (\"cloud_agent_code_reviews\".\"manual_config\" IS NULL OR \"cloud_agent_code_reviews\".\"manual_config\"->>'outputMode' = 'provider')",
-          "concurrently": true,
-          "method": "btree",
-          "with": {}
-        },
         "UQ_code_reviews_webhook_integration_repo_pr_sha_identity": {
           "name": "UQ_code_reviews_webhook_integration_repo_pr_sha_identity",
           "columns": [
@@ -8851,70 +8801,64 @@
           "method": "btree",
           "with": {}
         },
-        "idx_cloud_agent_code_reviews_cli_session_id": {
-          "name": "idx_cloud_agent_code_reviews_cli_session_id",
+        "UQ_code_reviews_active_publisher_instance": {
+          "name": "UQ_code_reviews_active_publisher_instance",
           "columns": [
             {
-              "expression": "cli_session_id",
+              "expression": "platform_integration_id",
               "isExpression": false,
               "asc": true,
               "nulls": "last"
-            }
-          ],
-          "isUnique": false,
-          "concurrently": false,
-          "method": "btree",
-          "with": {}
-        },
-        "idx_cloud_agent_code_reviews_completed_at": {
-          "name": "idx_cloud_agent_code_reviews_completed_at",
-          "columns": [
+            },
             {
-              "expression": "completed_at",
+              "expression": "repo_full_name",
               "isExpression": false,
               "asc": true,
               "nulls": "last"
-            }
-          ],
-          "isUnique": false,
-          "where": "\"cloud_agent_code_reviews\".\"completed_at\" is not null",
-          "concurrently": true,
-          "method": "btree",
-          "with": {}
-        },
-        "idx_cloud_agent_code_reviews_created_at": {
-          "name": "idx_cloud_agent_code_reviews_created_at",
-          "columns": [
+            },
             {
-              "expression": "created_at",
+              "expression": "pr_number",
               "isExpression": false,
               "asc": true,
               "nulls": "last"
-            }
-          ],
-          "isUnique": false,
-          "concurrently": false,
-          "method": "btree",
-          "with": {}
-        },
-        "idx_cloud_agent_code_reviews_non_terminal_activity_at": {
-          "name": "idx_cloud_agent_code_reviews_non_terminal_activity_at",
-          "columns": [
+            },
             {
-              "expression": "COALESCE(\"started_at\", \"updated_at\", \"created_at\")",
+              "expression": "COALESCE(\"gitlab_instance_url\", '')",
               "asc": true,
               "isExpression": true,
               "nulls": "last"
             }
           ],
-          "isUnique": false,
-          "where": "\"cloud_agent_code_reviews\".\"status\" IN ('pending', 'queued', 'running')",
+          "isUnique": true,
+          "where": "\"cloud_agent_code_reviews\".\"platform_integration_id\" IS NOT NULL\n        AND \"cloud_agent_code_reviews\".\"status\" IN ('pending', 'queued', 'running')\n        AND (\"cloud_agent_code_reviews\".\"manual_config\" IS NULL OR \"cloud_agent_code_reviews\".\"manual_config\"->>'outputMode' = 'provider')",
           "concurrently": true,
           "method": "btree",
           "with": {}
         },
-        "idx_cloud_agent_code_reviews_org_created_at": {
-          "name": "idx_cloud_agent_code_reviews_org_created_at",
+        "UQ_cloud_agent_code_reviews_user_manual_operation_key": {
+          "name": "UQ_cloud_agent_code_reviews_user_manual_operation_key",
+          "columns": [
+            {
+              "expression": "owned_by_user_id",
+              "isExpression": false,
+              "asc": true,
+              "nulls": "last"
+            },
+            {
+              "expression": "manual_operation_key",
+              "isExpression": false,
+              "asc": true,
+              "nulls": "last"
+            }
+          ],
+          "isUnique": true,
+          "where": "\"cloud_agent_code_reviews\".\"owned_by_user_id\" IS NOT NULL AND \"cloud_agent_code_reviews\".\"manual_operation_key\" IS NOT NULL",
+          "concurrently": true,
+          "method": "btree",
+          "with": {}
+        },
+        "UQ_cloud_agent_code_reviews_org_manual_operation_key": {
+          "name": "UQ_cloud_agent_code_reviews_org_manual_operation_key",
           "columns": [
             {
               "expression": "owned_by_organization_id",
@@ -8923,98 +8867,14 @@
               "nulls": "last"
             },
             {
-              "expression": "created_at",
-              "isExpression": false,
-              "asc": false,
-              "nulls": "first"
-            }
-          ],
-          "isUnique": false,
-          "where": "\"cloud_agent_code_reviews\".\"owned_by_organization_id\" IS NOT NULL",
-          "concurrently": true,
-          "method": "btree",
-          "with": {}
-        },
-        "idx_cloud_agent_code_reviews_org_created_at_id": {
-          "name": "idx_cloud_agent_code_reviews_org_created_at_id",
-          "columns": [
-            {
-              "expression": "owned_by_organization_id",
-              "isExpression": false,
-              "asc": true,
-              "nulls": "last"
-            },
-            {
-              "expression": "created_at",
-              "isExpression": false,
-              "asc": false,
-              "nulls": "first"
-            },
-            {
-              "expression": "id",
+              "expression": "manual_operation_key",
               "isExpression": false,
               "asc": true,
               "nulls": "last"
             }
           ],
-          "isUnique": false,
-          "where": "\"cloud_agent_code_reviews\".\"owned_by_organization_id\" IS NOT NULL",
-          "concurrently": true,
-          "method": "btree",
-          "with": {}
-        },
-        "idx_cloud_agent_code_reviews_org_in_flight": {
-          "name": "idx_cloud_agent_code_reviews_org_in_flight",
-          "columns": [
-            {
-              "expression": "owned_by_organization_id",
-              "isExpression": false,
-              "asc": true,
-              "nulls": "last"
-            },
-            {
-              "expression": "status",
-              "isExpression": false,
-              "asc": true,
-              "nulls": "last"
-            },
-            {
-              "expression": "created_at",
-              "isExpression": false,
-              "asc": true,
-              "nulls": "last"
-            }
-          ],
-          "isUnique": false,
-          "where": "\"cloud_agent_code_reviews\".\"owned_by_organization_id\" IS NOT NULL AND \"cloud_agent_code_reviews\".\"status\" IN ('pending', 'queued', 'running')",
-          "concurrently": true,
-          "method": "btree",
-          "with": {}
-        },
-        "idx_cloud_agent_code_reviews_org_platform_status": {
-          "name": "idx_cloud_agent_code_reviews_org_platform_status",
-          "columns": [
-            {
-              "expression": "owned_by_organization_id",
-              "isExpression": false,
-              "asc": true,
-              "nulls": "last"
-            },
-            {
-              "expression": "platform",
-              "isExpression": false,
-              "asc": true,
-              "nulls": "last"
-            },
-            {
-              "expression": "status",
-              "isExpression": false,
-              "asc": true,
-              "nulls": "last"
-            }
-          ],
-          "isUnique": false,
-          "where": "\"cloud_agent_code_reviews\".\"owned_by_organization_id\" IS NOT NULL",
+          "isUnique": true,
+          "where": "\"cloud_agent_code_reviews\".\"owned_by_organization_id\" IS NOT NULL AND \"cloud_agent_code_reviews\".\"manual_operation_key\" IS NOT NULL",
           "concurrently": true,
           "method": "btree",
           "with": {}
@@ -9049,11 +8909,184 @@
           "method": "btree",
           "with": {}
         },
-        "idx_cloud_agent_code_reviews_pr_author_github_id": {
-          "name": "idx_cloud_agent_code_reviews_pr_author_github_id",
+        "idx_cloud_agent_code_reviews_org_in_flight": {
+          "name": "idx_cloud_agent_code_reviews_org_in_flight",
           "columns": [
             {
-              "expression": "pr_author_github_id",
+              "expression": "owned_by_organization_id",
+              "isExpression": false,
+              "asc": true,
+              "nulls": "last"
+            },
+            {
+              "expression": "status",
+              "isExpression": false,
+              "asc": true,
+              "nulls": "last"
+            },
+            {
+              "expression": "created_at",
+              "isExpression": false,
+              "asc": true,
+              "nulls": "last"
+            }
+          ],
+          "isUnique": false,
+          "where": "\"cloud_agent_code_reviews\".\"owned_by_organization_id\" IS NOT NULL AND \"cloud_agent_code_reviews\".\"status\" IN ('pending', 'queued', 'running')",
+          "concurrently": true,
+          "method": "btree",
+          "with": {}
+        },
+        "idx_cloud_agent_code_reviews_user_in_flight": {
+          "name": "idx_cloud_agent_code_reviews_user_in_flight",
+          "columns": [
+            {
+              "expression": "owned_by_user_id",
+              "isExpression": false,
+              "asc": true,
+              "nulls": "last"
+            },
+            {
+              "expression": "status",
+              "isExpression": false,
+              "asc": true,
+              "nulls": "last"
+            },
+            {
+              "expression": "created_at",
+              "isExpression": false,
+              "asc": true,
+              "nulls": "last"
+            }
+          ],
+          "isUnique": false,
+          "where": "\"cloud_agent_code_reviews\".\"owned_by_user_id\" IS NOT NULL AND \"cloud_agent_code_reviews\".\"status\" IN ('pending', 'queued', 'running')",
+          "concurrently": true,
+          "method": "btree",
+          "with": {}
+        },
+        "idx_cloud_agent_code_reviews_org_created_at": {
+          "name": "idx_cloud_agent_code_reviews_org_created_at",
+          "columns": [
+            {
+              "expression": "owned_by_organization_id",
+              "isExpression": false,
+              "asc": true,
+              "nulls": "last"
+            },
+            {
+              "expression": "created_at",
+              "isExpression": false,
+              "asc": false,
+              "nulls": "first"
+            }
+          ],
+          "isUnique": false,
+          "where": "\"cloud_agent_code_reviews\".\"owned_by_organization_id\" IS NOT NULL",
+          "concurrently": true,
+          "method": "btree",
+          "with": {}
+        },
+        "idx_cloud_agent_code_reviews_org_platform_status": {
+          "name": "idx_cloud_agent_code_reviews_org_platform_status",
+          "columns": [
+            {
+              "expression": "owned_by_organization_id",
+              "isExpression": false,
+              "asc": true,
+              "nulls": "last"
+            },
+            {
+              "expression": "platform",
+              "isExpression": false,
+              "asc": true,
+              "nulls": "last"
+            },
+            {
+              "expression": "status",
+              "isExpression": false,
+              "asc": true,
+              "nulls": "last"
+            }
+          ],
+          "isUnique": false,
+          "where": "\"cloud_agent_code_reviews\".\"owned_by_organization_id\" IS NOT NULL",
+          "concurrently": true,
+          "method": "btree",
+          "with": {}
+        },
+        "idx_cloud_agent_code_reviews_user_created_at": {
+          "name": "idx_cloud_agent_code_reviews_user_created_at",
+          "columns": [
+            {
+              "expression": "owned_by_user_id",
+              "isExpression": false,
+              "asc": true,
+              "nulls": "last"
+            },
+            {
+              "expression": "created_at",
+              "isExpression": false,
+              "asc": false,
+              "nulls": "first"
+            }
+          ],
+          "isUnique": false,
+          "where": "\"cloud_agent_code_reviews\".\"owned_by_user_id\" IS NOT NULL",
+          "concurrently": true,
+          "method": "btree",
+          "with": {}
+        },
+        "idx_cloud_agent_code_reviews_session_id": {
+          "name": "idx_cloud_agent_code_reviews_session_id",
+          "columns": [
+            {
+              "expression": "session_id",
+              "isExpression": false,
+              "asc": true,
+              "nulls": "last"
+            }
+          ],
+          "isUnique": false,
+          "concurrently": false,
+          "method": "btree",
+          "with": {}
+        },
+        "idx_cloud_agent_code_reviews_cli_session_id": {
+          "name": "idx_cloud_agent_code_reviews_cli_session_id",
+          "columns": [
+            {
+              "expression": "cli_session_id",
+              "isExpression": false,
+              "asc": true,
+              "nulls": "last"
+            }
+          ],
+          "isUnique": false,
+          "concurrently": false,
+          "method": "btree",
+          "with": {}
+        },
+        "idx_cloud_agent_code_reviews_status": {
+          "name": "idx_cloud_agent_code_reviews_status",
+          "columns": [
+            {
+              "expression": "status",
+              "isExpression": false,
+              "asc": true,
+              "nulls": "last"
+            }
+          ],
+          "isUnique": false,
+          "concurrently": false,
+          "method": "btree",
+          "with": {}
+        },
+        "idx_cloud_agent_code_reviews_repo": {
+          "name": "idx_cloud_agent_code_reviews_repo",
+          "columns": [
+            {
+              "expression": "repo_full_name",
               "isExpression": false,
               "asc": true,
               "nulls": "last"
@@ -9085,11 +9118,11 @@
           "method": "btree",
           "with": {}
         },
-        "idx_cloud_agent_code_reviews_repo": {
-          "name": "idx_cloud_agent_code_reviews_repo",
+        "idx_cloud_agent_code_reviews_created_at": {
+          "name": "idx_cloud_agent_code_reviews_created_at",
           "columns": [
             {
-              "expression": "repo_full_name",
+              "expression": "created_at",
               "isExpression": false,
               "asc": true,
               "nulls": "last"
@@ -9100,11 +9133,11 @@
           "method": "btree",
           "with": {}
         },
-        "idx_cloud_agent_code_reviews_session_id": {
-          "name": "idx_cloud_agent_code_reviews_session_id",
+        "idx_cloud_agent_code_reviews_pr_author_github_id": {
+          "name": "idx_cloud_agent_code_reviews_pr_author_github_id",
           "columns": [
             {
-              "expression": "session_id",
+              "expression": "pr_author_github_id",
               "isExpression": false,
               "asc": true,
               "nulls": "last"
@@ -9112,6 +9145,22 @@
           ],
           "isUnique": false,
           "concurrently": false,
+          "method": "btree",
+          "with": {}
+        },
+        "idx_cloud_agent_code_reviews_completed_at": {
+          "name": "idx_cloud_agent_code_reviews_completed_at",
+          "columns": [
+            {
+              "expression": "completed_at",
+              "isExpression": false,
+              "asc": true,
+              "nulls": "last"
+            }
+          ],
+          "isUnique": false,
+          "where": "\"cloud_agent_code_reviews\".\"completed_at\" is not null",
+          "concurrently": true,
           "method": "btree",
           "with": {}
         },
@@ -9147,18 +9196,19 @@
           "method": "btree",
           "with": {}
         },
-        "idx_cloud_agent_code_reviews_status": {
-          "name": "idx_cloud_agent_code_reviews_status",
+        "idx_cloud_agent_code_reviews_non_terminal_activity_at": {
+          "name": "idx_cloud_agent_code_reviews_non_terminal_activity_at",
           "columns": [
             {
-              "expression": "status",
-              "isExpression": false,
+              "expression": "COALESCE(\"started_at\", \"updated_at\", \"created_at\")",
               "asc": true,
+              "isExpression": true,
               "nulls": "last"
             }
           ],
           "isUnique": false,
-          "concurrently": false,
+          "where": "\"cloud_agent_code_reviews\".\"status\" IN ('pending', 'queued', 'running')",
+          "concurrently": true,
           "method": "btree",
           "with": {}
         },
@@ -9174,84 +9224,6 @@
           ],
           "isUnique": false,
           "where": "\"cloud_agent_code_reviews\".\"status\" IN ('completed', 'failed', 'cancelled', 'interrupted') AND \"cloud_agent_code_reviews\".\"completed_at\" IS NULL",
-          "concurrently": true,
-          "method": "btree",
-          "with": {}
-        },
-        "idx_cloud_agent_code_reviews_user_created_at": {
-          "name": "idx_cloud_agent_code_reviews_user_created_at",
-          "columns": [
-            {
-              "expression": "owned_by_user_id",
-              "isExpression": false,
-              "asc": true,
-              "nulls": "last"
-            },
-            {
-              "expression": "created_at",
-              "isExpression": false,
-              "asc": false,
-              "nulls": "first"
-            }
-          ],
-          "isUnique": false,
-          "where": "\"cloud_agent_code_reviews\".\"owned_by_user_id\" IS NOT NULL",
-          "concurrently": true,
-          "method": "btree",
-          "with": {}
-        },
-        "idx_cloud_agent_code_reviews_user_created_at_id": {
-          "name": "idx_cloud_agent_code_reviews_user_created_at_id",
-          "columns": [
-            {
-              "expression": "owned_by_user_id",
-              "isExpression": false,
-              "asc": true,
-              "nulls": "last"
-            },
-            {
-              "expression": "created_at",
-              "isExpression": false,
-              "asc": false,
-              "nulls": "first"
-            },
-            {
-              "expression": "id",
-              "isExpression": false,
-              "asc": true,
-              "nulls": "last"
-            }
-          ],
-          "isUnique": false,
-          "where": "\"cloud_agent_code_reviews\".\"owned_by_user_id\" IS NOT NULL",
-          "concurrently": true,
-          "method": "btree",
-          "with": {}
-        },
-        "idx_cloud_agent_code_reviews_user_in_flight": {
-          "name": "idx_cloud_agent_code_reviews_user_in_flight",
-          "columns": [
-            {
-              "expression": "owned_by_user_id",
-              "isExpression": false,
-              "asc": true,
-              "nulls": "last"
-            },
-            {
-              "expression": "status",
-              "isExpression": false,
-              "asc": true,
-              "nulls": "last"
-            },
-            {
-              "expression": "created_at",
-              "isExpression": false,
-              "asc": true,
-              "nulls": "last"
-            }
-          ],
-          "isUnique": false,
-          "where": "\"cloud_agent_code_reviews\".\"owned_by_user_id\" IS NOT NULL AND \"cloud_agent_code_reviews\".\"status\" IN ('pending', 'queued', 'running')",
           "concurrently": true,
           "method": "btree",
           "with": {}

@@ -829,13 +829,13 @@ vi.mock('@/lib/trpc', () => ({
     // resolve: these tests assert the header and the sheet's other rows, so the
     // read reports no live link and nothing presses the share mutations.
     cliSessionsV2: {
-      get: {
+      getShareIdentity: {
         queryOptions: () => ({
-          queryKey: ['cliSessionsV2', 'get'],
+          queryKey: ['cliSessionsV2', 'getShareIdentity'],
           queryFn: () => Promise.resolve({ public_id: null }),
           initialData: { public_id: null },
         }),
-        queryKey: () => ['cliSessionsV2', 'get'],
+        queryKey: () => ['cliSessionsV2', 'getShareIdentity'],
       },
       share: { mutationOptions: () => ({}) },
       unshare: { mutationOptions: () => ({}) },

@@ -171,12 +171,14 @@ public final class TerminalRow {
     }
 
     public void clear(long style) {
-        Arrays.fill(mText, ' ');
+        Arrays.fill(mText, 0, mColumns, ' ');
         Arrays.fill(mStyle, style);
         mSpaceUsed = mColumns;
         mHasNonOneWidthOrSurrogateChars = false;
-        mCellWidth = null;
-        mColumnStart = null;
+        if (mCellWidth != null) Arrays.fill(mCellWidth, 1);
+        if (mColumnStart != null) {
+            for (int c = 0; c < mColumns; c++) mColumnStart[c] = c;
+        }
     }
 
     // https://github.com/steven676/Android-Terminal-Emulator/commit/9a47042620bec87617f0b4f5d50568535668fe26

@@ -1,3 +1,4 @@
+/* eslint-disable max-lines -- request admission, renewal backoff, and the shared sweeper share one module-level state machine */
 import { type FilePart } from '@kilocode/cloud-agent-sdk';
 import { useEffect } from 'react';
 
@@ -7,14 +8,16 @@ import { isAllowedArtifactUrl } from '@/lib/url-authority';
 import { parseTimestamp } from '@/lib/utils';
 
 import {
-  clearFilePartRenewing,
   clearFilePartResolveFailed,
+  FILE_PART_RENEW_THRESHOLD_MS,
   type FilePartCacheEntry,
   getEarliestRenewableExpiresAt,
   getFilePartCacheEntry,
   getFilePartCacheGeneration,
+  hasActiveFilePartSubscribers,
   isUsableFilePartUrl,
   listDueFilePartCacheEntries,
+  markFilePartRenewFailed,
   markFilePartRenewing,
   markFilePartResolveFailed,
   overwriteFilePartCacheEntry,
@@ -24,18 +27,44 @@ import { type CloudAgentAttachmentRef, parseCloudAgentAttachmentUrl } from './fi
 import { useIsUntrustedTranscript } from './untrusted-transcript-context';
 
 /** Start a renew when the presigned lifetime drops under two minutes. */
-const RENEW_THRESHOLD_MS = 120_000;
+const RENEW_THRESHOLD_MS = FILE_PART_RENEW_THRESHOLD_MS;
 /** Floor before the next renew sweep: an entry whose renew keeps failing is
  *  retried no more often than every thirty seconds. */
 const RENEW_INTERVAL_MS = 30_000;
+/** First automatic renewal retry delay after a failure; each consecutive
+ *  failure doubles it up to the cap. */
+const RENEW_RETRY_BASE_MS = 30_000;
+const RENEW_RETRY_MAX_MS = 5 * 60_000;
 /** Longest `setTimeout` delay the JS runtime accepts. A delay above 2^31 - 1 ms
  *  overflows and fires immediately, so a far-future expiry is re-checked here
  *  instead of busy-looping the sweep. */
 const MAX_TIMER_DELAY_MS = 2_147_483_647;
+/** Shared cap on actual presign mutations across initial resolution, automatic
+ *  renewal, and explicit refresh. */
+const MAX_CONCURRENT_PRESIGNS = 4;
 
-/** Part IDs with an on-demand presign in flight. Dedupes a StrictMode
- *  double-mount, a leave/reopen during the mutate, and the renewal sweep. */
-const inFlight = new Map<string, () => boolean>();
+type PresignKind = 'initial' | 'renew' | 'refresh';
+type PresignEntry = Readonly<FilePartCacheEntry & { attachmentRef: CloudAgentAttachmentRef }>;
+
+type PresignTask = {
+  resolverEpoch: number;
+  partId: string;
+  kind: PresignKind;
+  automatic: boolean;
+  entry: PresignEntry;
+  generation: number;
+  epoch: number;
+  state: 'queued' | 'active' | 'done';
+  resolve: (value: boolean) => void;
+};
+
+/** Current request per part id. An entry may be queued or active; replacing it
+ *  (after a cache reset or auth epoch change) fences the old request. */
+const currentRequests = new Map<string, PresignTask>();
+/** FIFO admission queue so later eligible attachments drain as slots settle. */
+const presignQueue: PresignTask[] = [];
+let activePresignCount = 0;
+let resolverEpoch = 0;
 
 // One module-level sweeper serves every mounted subscriber across the app.
 let renewSubscribers = 0;
@@ -57,65 +86,221 @@ export type ResolvedFilePartUrl = {
   retry?: () => void;
 };
 
-/** Presign one attachment and store the signed URL with its expiry. */
-async function presignAttachment(
-  partId: string,
-  entry: Readonly<FilePartCacheEntry & { attachmentRef: CloudAgentAttachmentRef }>,
-  renewing = false
-): Promise<boolean> {
-  if (inFlight.get(partId)?.()) {
+function isTaskCurrent(task: PresignTask): boolean {
+  return (
+    task.resolverEpoch === resolverEpoch &&
+    task.generation === getFilePartCacheGeneration() &&
+    isCurrentAuthEpoch(task.epoch) &&
+    currentRequests.get(task.partId) === task
+  );
+}
+
+/** True when a task still needs to issue its presign request right now. */
+function canIssueTask(task: PresignTask): boolean {
+  if (!isTaskCurrent(task)) {
     return false;
   }
-  const generation = getFilePartCacheGeneration();
-  const epoch = currentAuthEpoch();
-  const isCurrent = (): boolean =>
-    generation === getFilePartCacheGeneration() &&
-    isCurrentAuthEpoch(epoch) &&
-    inFlight.get(partId) === isCurrent;
-  inFlight.set(partId, isCurrent);
+  const entry = getFilePartCacheEntry(task.partId);
+  const ref = entry?.attachmentRef;
+  if (
+    ref !== undefined &&
+    (ref.messageUuid !== task.entry.attachmentRef.messageUuid ||
+      ref.filename !== task.entry.attachmentRef.filename)
+  ) {
+    return false;
+  }
+  if (!task.automatic) {
+    return entry !== undefined && ref !== undefined;
+  }
+  if (!hasActiveFilePartSubscribers(task.partId)) {
+    return false;
+  }
+  if (task.kind === 'initial') {
+    // An initial resolve may be queued before the cache entry exists or after
+    // it was evicted; only a resolved or failed current entry makes it stale.
+    return entry?.url === undefined && entry?.resolveFailed !== true;
+  }
+  if (entry === undefined || ref === undefined) {
+    return false;
+  }
+  return entry.url !== undefined && isRenewDue(entry, Date.now());
+}
+
+function finishTask(task: PresignTask, result: boolean): void {
+  task.state = 'done';
+  if (currentRequests.get(task.partId) === task) {
+    currentRequests.delete(task.partId);
+  }
+  task.resolve(result);
+}
+
+function drainPresignQueue(): void {
+  while (activePresignCount < MAX_CONCURRENT_PRESIGNS && presignQueue.length > 0) {
+    const task = presignQueue.shift();
+    if (task?.state === 'queued') {
+      if (canIssueTask(task)) {
+        task.state = 'active';
+        activePresignCount += 1;
+        void runPresignTask(task);
+      } else {
+        finishTask(task, false);
+      }
+    }
+  }
+}
+
+/**
+ * Enqueue one attachment presign. A duplicate request for the same current part
+ * resolves false without issuing another mutation. Actual network work is
+ * capped by MAX_CONCURRENT_PRESIGNS and drained in FIFO order.
+ */
+function enqueuePresign(partId: string, entry: PresignEntry, kind: PresignKind): Promise<boolean> {
+  const automatic = kind !== 'refresh';
+  const existing = currentRequests.get(partId);
+  if (
+    existing !== undefined &&
+    (existing.state === 'queued' || existing.state === 'active') &&
+    isTaskCurrent(existing)
+  ) {
+    if (existing.state === 'queued' && !canIssueTask(existing)) {
+      // A queued task whose cache entry was evicted or whose ref went stale can
+      // no longer issue; replace it instead of suppressing the new request.
+      const queuedIndex = presignQueue.indexOf(existing);
+      if (queuedIndex !== -1) {
+        presignQueue.splice(queuedIndex, 1);
+      }
+      finishTask(existing, false);
+    } else {
+      return Promise.resolve(false);
+    }
+  }
+  return new Promise<boolean>(resolve => {
+    const task: PresignTask = {
+      resolverEpoch,
+      partId,
+      kind,
+      automatic,
+      entry,
+      generation: getFilePartCacheGeneration(),
+      epoch: currentAuthEpoch(),
+      state: 'queued',
+      resolve,
+    };
+    currentRequests.set(partId, task);
+    presignQueue.push(task);
+    drainPresignQueue();
+  });
+}
+
+/** Record a failed automatic or explicit renewal and arm its exponential
+ *  backoff. The last-good URL stays usable while retries wait. */
+function recordRenewFailure(partId: string): void {
+  const entry = getFilePartCacheEntry(partId);
+  if (entry === undefined) {
+    return;
+  }
+  const failureCount = (entry.renewFailureCount ?? 0) + 1;
+  const exponent = Math.min(failureCount - 1, 30);
+  const delay = Math.min(RENEW_RETRY_BASE_MS * 2 ** exponent, RENEW_RETRY_MAX_MS);
+  markFilePartRenewFailed(partId, failureCount, Date.now() + delay);
+  scheduleRenewSweep();
+}
+
+async function performPresign(task: PresignTask): Promise<boolean> {
+  const { partId, entry, kind } = task;
+  const renewing = kind !== 'initial';
+  const failureEntry = {
+    attachmentRef: entry.attachmentRef,
+    mime: entry.mime,
+    ...(entry.filename ? { filename: entry.filename } : {}),
+  };
+  if (!isTaskCurrent(task)) {
+    return false;
+  }
   if (renewing) {
     markFilePartRenewing(partId);
   }
+  let result: { signedUrl: string; key: string; expiresAt: string } | undefined = undefined;
   try {
-    const result = await trpcClient.cloudAgentNext.getAttachmentDownloadUrl.mutate({
+    result = await trpcClient.cloudAgentNext.getAttachmentDownloadUrl.mutate({
       messageUuid: entry.attachmentRef.messageUuid,
       filename: entry.attachmentRef.filename,
     });
-    if (!isCurrent()) {
-      return false;
-    }
-    if (!isAllowedArtifactUrl(result.signedUrl)) {
-      if (renewing) {
-        clearFilePartRenewing(partId);
-      } else {
-        markFilePartResolveFailed(partId);
-      }
-      return false;
-    }
-    overwriteFilePartCacheEntry(partId, {
-      url: result.signedUrl,
-      mime: entry.mime,
-      ...(entry.filename ? { filename: entry.filename } : {}),
-      urlExpiresAt: parseTimestamp(result.expiresAt).getTime(),
-    });
-    // The trusted expiry moved: re-arm the sweep so the fresh URL is renewed
-    // before it lapses instead of waiting on the old deadline.
-    scheduleRenewSweep();
-    return true;
   } catch {
-    if (isCurrent()) {
+    if (isTaskCurrent(task)) {
       if (renewing) {
-        clearFilePartRenewing(partId);
+        recordRenewFailure(partId);
       } else {
-        markFilePartResolveFailed(partId);
+        markFilePartResolveFailed(partId, failureEntry);
       }
     }
     return false;
+  }
+  if (!isTaskCurrent(task)) {
+    return false;
+  }
+  if (!isAllowedArtifactUrl(result.signedUrl)) {
+    if (renewing) {
+      recordRenewFailure(partId);
+    } else {
+      markFilePartResolveFailed(partId, failureEntry);
+    }
+    return false;
+  }
+  overwriteFilePartCacheEntry(partId, {
+    url: result.signedUrl,
+    mime: entry.mime,
+    ...(entry.filename ? { filename: entry.filename } : {}),
+    urlExpiresAt: parseTimestamp(result.expiresAt).getTime(),
+    attachmentRef: entry.attachmentRef,
+  });
+  // The trusted expiry moved: re-arm the sweep so the fresh URL is renewed
+  // before it lapses instead of waiting on the old deadline.
+  scheduleRenewSweep();
+  return true;
+}
+
+async function runPresignTask(task: PresignTask): Promise<void> {
+  let outcome = false;
+  try {
+    outcome = await performPresign(task);
+  } catch {
+    outcome = false;
   } finally {
-    if (inFlight.get(partId) === isCurrent) {
-      inFlight.delete(partId);
+    completeActiveTask(task, outcome);
+  }
+}
+
+function completeActiveTask(task: PresignTask, result: boolean): void {
+  if (task.resolverEpoch !== resolverEpoch) {
+    task.state = 'done';
+    task.resolve(result);
+    return;
+  }
+  task.state = 'done';
+  if (currentRequests.get(task.partId) === task) {
+    currentRequests.delete(task.partId);
+  }
+  activePresignCount = Math.max(0, activePresignCount - 1);
+  task.resolve(result);
+  drainPresignQueue();
+}
+
+/** Drop queued implicit work when the last subscriber leaves; explicit refresh
+ *  requests remain queued. In-flight requests keep their slot until settle. */
+function cancelQueuedAutomaticWork(): void {
+  const remaining: PresignTask[] = [];
+  for (const task of presignQueue) {
+    if (task.state === 'queued') {
+      if (task.automatic) {
+        finishTask(task, false);
+      } else {
+        remaining.push(task);
+      }
     }
   }
+  presignQueue.length = 0;
+  presignQueue.push(...remaining);
 }
 
 /** Milliseconds until a presigned entry is due for a renew. A missing or
@@ -130,12 +315,19 @@ function renewDueInMs(entry: FilePartCacheEntry, now: number): number {
   return entry.urlExpiresAt - now - RENEW_THRESHOLD_MS;
 }
 
-/** True when a presigned entry needs a renew now: a ref and URL exist and the
- *  expiry is missing, non-finite, or at/reached the renew threshold. */
+/** True when a presigned entry needs an automatic renew now: a ref and URL
+ *  exist, the expiry is missing, non-finite, or at/reached the renew threshold,
+ *  and any failure backoff has elapsed. */
 function isRenewDue(entry: FilePartCacheEntry, now: number): boolean {
-  return (
-    entry.attachmentRef !== undefined && entry.url !== undefined && renewDueInMs(entry, now) <= 0
-  );
+  if (
+    entry.attachmentRef === undefined ||
+    entry.url === undefined ||
+    renewDueInMs(entry, now) > 0
+  ) {
+    return false;
+  }
+  const retryAt = entry.renewRetryAt;
+  return retryAt === undefined || !Number.isFinite(retryAt) || now >= retryAt;
 }
 
 /**
@@ -155,7 +347,7 @@ function nextRenewDelayMs(now: number): number | null {
   return Math.max(RENEW_INTERVAL_MS, dueIn);
 }
 
-/** Re-presign every cached entry that is due now and return the in-flight
+/** Re-presign every cached entry that is due now and return the queued
  *  renewals so the sweep can re-arm once they settle. */
 function renewDueEntries(): Promise<boolean>[] {
   const now = Date.now();
@@ -163,7 +355,7 @@ function renewDueEntries(): Promise<boolean>[] {
   for (const { partId, entry } of listDueFilePartCacheEntries(now + RENEW_THRESHOLD_MS)) {
     const ref = entry.attachmentRef;
     if (ref !== undefined && isRenewDue(entry, now)) {
-      renewals.push(presignAttachment(partId, { ...entry, attachmentRef: ref }, true));
+      renewals.push(enqueuePresign(partId, { ...entry, attachmentRef: ref }, 'renew'));
     }
   }
   return renewals;
@@ -171,7 +363,7 @@ function renewDueEntries(): Promise<boolean>[] {
 
 /**
  * Run one sweep, then re-arm: a successful renew moves the deadline out to the
- * new far-future expiry, a failed one leaves the entry due at the 30 s floor.
+ * new far-future expiry, a failed one moves it to its backoff retry deadline.
  */
 async function runRenewSweep(): Promise<void> {
   const renewals = renewDueEntries();
@@ -275,6 +467,7 @@ export function useResolvedFilePartUrl(part: FilePart): ResolvedFilePartUrl {
       renewSubscribers -= 1;
       if (renewSubscribers === 0) {
         stopRenewTimer();
+        cancelQueuedAutomaticWork();
       } else {
         startRenewTimer();
       }
@@ -298,17 +491,21 @@ export function useResolvedFilePartUrl(part: FilePart): ResolvedFilePartUrl {
     if (!attachmentRef) {
       return;
     }
-    void presignAttachment(part.id, {
-      attachmentRef,
-      mime: part.mime,
-      filename: part.filename,
-    });
+    void enqueuePresign(
+      part.id,
+      {
+        attachmentRef,
+        mime: part.mime,
+        filename: part.filename,
+      },
+      'initial'
+    );
   }, [part.id, part.url, part.mime, part.filename, cached, untrusted]);
 
   // Renew-on-read: kick a due re-presign when this subscriber first mounts.
   // Deps are deliberately scoped to the part id so a failed renew (which only
   // clears `renewing`) never re-triggers a tight retry loop; the next sweep or
-  // a fresh mount retries instead.
+  // a fresh mount retries once any failure backoff has elapsed.
   useEffect(() => {
     if (untrusted) {
       return;
@@ -321,7 +518,7 @@ export function useResolvedFilePartUrl(part: FilePart): ResolvedFilePartUrl {
     if (!isRenewDue(entry, Date.now())) {
       return;
     }
-    void presignAttachment(part.id, { ...entry, attachmentRef }, true);
+    void enqueuePresign(part.id, { ...entry, attachmentRef }, 'renew');
   }, [part.id, untrusted]);
 
   if (url !== undefined) {
@@ -360,12 +557,22 @@ export async function refreshFilePartUrl(partId: string): Promise<boolean> {
   if (!entry || !ref) {
     return false;
   }
-  const refreshed = await presignAttachment(partId, { ...entry, attachmentRef: ref }, true);
+  const refreshed = await enqueuePresign(partId, { ...entry, attachmentRef: ref }, 'refresh');
   return refreshed;
 }
 
 export function __resetFilePartUrlResolverForTests(): void {
-  inFlight.clear();
+  resolverEpoch += 1;
+  const pending = new Set<PresignTask>([...presignQueue, ...currentRequests.values()]);
+  for (const task of pending) {
+    if (task.state === 'queued') {
+      task.state = 'done';
+      task.resolve(false);
+    }
+  }
+  presignQueue.length = 0;
+  currentRequests.clear();
+  activePresignCount = 0;
   renewSubscribers = 0;
   stopRenewTimer();
 }

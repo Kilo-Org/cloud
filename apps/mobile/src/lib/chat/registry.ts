@@ -438,7 +438,7 @@ async function abandonStart(
      removing it costs nothing on the path that wrote no preference. */
   await bestEffort(() => forgetMcpEnabled([sessionId]));
   await bestEffort(async () => {
-    deleteChat(await open(), sessionId);
+    await deleteChat(await open(), sessionId);
   });
 }
 
@@ -1782,8 +1782,8 @@ async function onto(place: ChatPlace, sessionId: string, move: Onto): Promise<st
     /* The copy wrote its rows as the clone was made, and no row of the list
        names it, so nothing else ever reaches them: a sign-out that wipes the
        chats list would leave a copy of the conversation behind. */
-    await bestEffort(() => {
-      deleteChat(database, handle.id);
+    await bestEffort(async () => {
+      await deleteChat(database, handle.id);
     });
     throw error;
   });
@@ -1898,8 +1898,8 @@ async function onto(place: ChatPlace, sessionId: string, move: Onto): Promise<st
     await bestEffort(() => forgetQuestions(handle.id));
     await bestEffort(() => forgetMcpEnabled([handle.id]));
     await bestEffort(() => forgetWebSearchEnabled([handle.id]));
-    await bestEffort(() => {
-      deleteChat(database, handle.id);
+    await bestEffort(async () => {
+      await deleteChat(database, handle.id);
     });
     throw error;
   }
@@ -1927,7 +1927,7 @@ async function onto(place: ChatPlace, sessionId: string, move: Onto): Promise<st
   if (chat !== undefined) {
     await runtime.runPromise(Scope.close(chat.scope, Exit.void));
   }
-  forgetSession(database, sessionId);
+  await forgetSession(database, sessionId);
   return handle.id;
 }
 

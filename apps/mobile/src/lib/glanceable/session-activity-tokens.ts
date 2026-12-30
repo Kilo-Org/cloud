@@ -10,7 +10,12 @@ import {
 import { getSessionLiveActivity } from '@/glanceable-ios/session-live-activity';
 import { trpcClient } from '@/lib/trpc';
 
-import { getGlanceableDelivery, type GlanceableActivity } from './sink-registry';
+import {
+  type ActivityTokenCleanupInput,
+  getGlanceableDelivery,
+  type GlanceableActivity,
+  isActivityTokenBatch,
+} from './sink-registry';
 import { enqueueTokenMutation } from './token-mutation-queue';
 import {
   deleteActivityTokens,
@@ -53,6 +58,8 @@ export const sessionActivityTokens = new Set<string>();
 
 /** Live registrations by native activity id. */
 const registrations = new Map<string, Registration>();
+/** The session owning each token's observed registration, for single-card cleanup. */
+const tokenSessionIds = new Map<string, string>();
 let epoch = 0;
 
 function isCurrent(activityId: string, registration: Registration): boolean {
@@ -105,6 +112,7 @@ async function registerToken(
         sessionId: registration.sessionId,
       });
       noteObservedRegistration(token, registration.sessionId, answer.registration);
+      tokenSessionIds.set(token, registration.sessionId);
       registration.registeredToken = token;
       return previous;
     }, `ios-session:${activityId}`);
@@ -179,7 +187,7 @@ export function retrySessionActivityTokens(): void {
 }
 
 /** Delete one session card token's server row; a failure is tombstoned. */
-export function deleteSessionActivityToken(token: string): void {
+function deleteSessionActivityToken(token: string): void {
   getGlanceableDelivery().cleanupTokens(
     'session',
     new Promise<string>(resolve => {
@@ -221,6 +229,7 @@ function releaseAllSessionActivities(): string[] {
     }
   }
   registrations.clear();
+  tokenSessionIds.clear();
   return tokens;
 }
 
@@ -268,24 +277,49 @@ export async function collectSessionScopeTokens(): Promise<void> {
  * unauthorized delete keeps the token for a tombstoned retry.
  */
 export async function unregisterSessionActivityToken(
-  activityToken?: Promise<string | null>
+  activityToken?: ActivityTokenCleanupInput
 ): Promise<{ ok: boolean; tokens: string[] }> {
   const result = await enqueueTokenMutation(async () => {
-    let token: string | null = null;
-    try {
-      token = (await activityToken) ?? null;
-    } catch {
-      // No token to delete.
+    let reads: readonly Promise<string | null>[] = [];
+    if (isActivityTokenBatch(activityToken)) {
+      reads = activityToken;
+    } else if (activityToken !== undefined) {
+      reads = [activityToken];
     }
-    if (token === null) {
+    const settled = await Promise.allSettled(reads);
+    const tokens: string[] = [];
+    const seen = new Set<string>();
+    for (const outcome of settled) {
+      if (outcome.status === 'fulfilled') {
+        const token = outcome.value ?? null;
+        if (token !== null && token.length > 0 && !seen.has(token)) {
+          seen.add(token);
+          tokens.push(token);
+        }
+      }
+    }
+    if (tokens.length === 0) {
       return { ok: true, tokens: [] };
     }
-    sessionActivityTokens.add(token);
+    for (const token of tokens) {
+      sessionActivityTokens.add(token);
+    }
     const authToken = await readUnregisterAuthToken();
     if (authToken === null) {
-      return { ok: false, tokens: [token] };
+      return { ok: false, tokens };
     }
-    const failed = await deleteActivityTokens([token], authToken, [sessionActivityTokens]);
+    const failed = await deleteActivityTokens(
+      tokens,
+      authToken,
+      [sessionActivityTokens],
+      tokenSessionIds
+    );
+    const failedTokens = new Set(failed);
+    for (const token of tokens) {
+      if (!failedTokens.has(token)) {
+        tokenSessionIds.delete(token);
+      }
+    }
     return { ok: failed.length === 0, tokens: failed };
   });
   return result;

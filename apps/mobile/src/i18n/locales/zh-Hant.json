@@ -884,7 +884,8 @@
       "cancelReasonBitbucketReviewerDisabled": "Bitbucket 的 Code Reviewer 已關閉，因此此審查已取消。請重新啟用，然後再次執行審查。",
       "cancelReasonBitbucketPullRequestChanged": "Bitbucket 提取要求已變更，因此此審查已被取代。",
       "cancelReasonCancelled": "此審查已取消。",
-      "cancelReasonInterrupted": "此審查已中斷。"
+      "cancelReasonInterrupted": "此審查已中斷。",
+      "gitlabCredentialRejected": "GitLab 在準備此審查時拒絕了已連線的憑證。"
     },
     "reviewList": {
       "configureProvider": "設定平台",

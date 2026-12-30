@@ -1385,7 +1385,8 @@
       "cancelReasonBitbucketReviewerDisabled": "Code Reviewer بۆ Bitbucket کوژایەوە، بۆیە ئەم پێداچوونەوەیە هەڵوەشێنرایەوە. دیسان چالاکی بکە، پاشان دووبارە هەوڵی پێداچوونەوە بدە.",
       "cancelReasonBitbucketPullRequestChanged": "pull requestی Bitbucket گۆڕا، بۆیە ئەم پێداچوونەوەیە گۆڕدرا.",
       "cancelReasonCancelled": "ئەم پێداچوونەوەیە هەڵوەشێنرایەوە.",
-      "cancelReasonInterrupted": "ئەم پێداچوونەوەیە پچڕێندرا."
+      "cancelReasonInterrupted": "ئەم پێداچوونەوەیە پچڕێندرا.",
+      "gitlabCredentialRejected": "GitLab بڕوانامەی پەیوەستکراوی ڕەتکردەوە لە کاتی ئامادەکردنی ئەم پێداچوونەوەیە."
     },
     "reviewMemory": {
       "title": "بیرگەی پێداچوونەوە",

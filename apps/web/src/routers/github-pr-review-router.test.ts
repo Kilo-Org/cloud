@@ -3872,6 +3872,25 @@ describe('githubPrReviewRouter PR operation ledger (P1-A-08c)', () => {
     expect(mockMarkReconcilePending).not.toHaveBeenCalled();
   });
 
+  it('records an internal server failure as internal_error, never a client rejection', async () => {
+    getGitHubUserAccessToken.mockResolvedValueOnce(connected('t1', 'auth_1', 1));
+    mockAdmitOperation.mockResolvedValueOnce({ admission: 'admitted', row: ledgerRow() });
+    const caller = createCaller({ user: { id: 'user-1' } as User });
+    const t1Octokit = buildOctokit('t1');
+    t1Octokit.pulls.createReviewComment.mockRejectedValueOnce(
+      new TRPCError({ code: 'INTERNAL_SERVER_ERROR', message: 'unexpected server failure' })
+    );
+
+    await expect(caller.createReviewComment(ledgerCommentInput)).rejects.toMatchObject({
+      code: 'INTERNAL_SERVER_ERROR',
+    });
+    expect(mockSettleOperation).toHaveBeenCalledWith(
+      expect.anything(),
+      expect.objectContaining({ status: 'failed', outcomeCode: 'internal_error' })
+    );
+    expect(mockMarkReconcilePending).not.toHaveBeenCalled();
+  });
+
   it('marks an ambiguous 5xx outcome reconcile-pending and surfaces the ambiguous CONFLICT', async () => {
     getGitHubUserAccessToken.mockResolvedValueOnce(connected('t1', 'auth_1', 1));
     mockAdmitOperation.mockResolvedValueOnce({ admission: 'admitted', row: ledgerRow() });

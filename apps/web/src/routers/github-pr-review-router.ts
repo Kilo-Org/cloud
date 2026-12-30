@@ -2,7 +2,6 @@ import 'server-only';
 
 import { KILO_API_UTS_SCOPES } from '@kilocode/uts-contracts';
 import * as z from 'zod';
-import { createHash } from 'node:crypto';
 import { TRPCError } from '@trpc/server';
 import { and, eq } from 'drizzle-orm';
 
@@ -10,28 +9,26 @@ import { baseProcedure, createTRPCRouter } from '@kilocode/web-shared/lib/trpc/i
 import { assertSignedOrganizationScope } from '@kilocode/web-shared/routers/organizations/utils';
 import { db } from '@kilocode/web-shared/lib/drizzle';
 import { user_terms_acceptances, type OperationLedgerRow } from '@kilocode/db/schema';
-import { buildPrOperationSettledOutboxEvent } from '@kilocode/app-shared/analytics';
 import {
-  OPERATION_IN_PROGRESS_MESSAGE,
-  OPERATION_KEY_REUSE_MISMATCH_MESSAGE as PR_OPERATION_KEY_REUSE_MISMATCH_MESSAGE,
-  OPERATION_PERSISTENCE_FAILED_MESSAGE as PR_LEDGER_PERSISTENCE_FAILED_MESSAGE,
-  OPERATION_REPLAY_FAILED_MESSAGE as PR_REPLAY_FAILED_MESSAGE,
-  OPERATION_RESULT_UNREADABLE_MESSAGE as PR_LEDGER_RESULT_UNREADABLE_MESSAGE,
-  OPERATION_SETTLE_FAILED_MESSAGE as PR_LEDGER_SETTLE_FAILED_MESSAGE,
   PR_AMBIGUOUS_MESSAGE,
   PR_CONFLICT_MESSAGE,
   TERMS_REQUIRED_MESSAGE,
-  prIntentFingerprint,
   type PrLedgerIntent,
   type ReviewSide,
 } from '@kilocode/app-shared/pr-review';
 import { CURRENT_UGC_TERMS_VERSION } from '@kilocode/app-shared/moderation';
 import {
-  admitOperation,
-  markReconcilePending,
-  recordOperationAcceptance,
-  settleOperation,
-} from '@kilocode/db/operation-ledger';
+  isAmbiguousPrLedgerFailure,
+  outcomeCodeFromTrpcError,
+  prLedgerResourceKey,
+  runPrLedgerMutation,
+  settleCompletedPrLedgerRow,
+  settleFailedPrLedgerRow,
+  failPrLedgerRowAmbiguous,
+  type ReplayedResult,
+} from '@/lib/pr-review/operation-ledger';
+
+export { prLedgerResourceKey } from '@/lib/pr-review/operation-ledger';
 import type { createGitHubPrReviewOctokit } from '@/lib/github-pr-review/client';
 import { withControlPlaneReadBudget } from '@/lib/control-plane-read-budget';
 import {
@@ -1479,10 +1476,6 @@ function requireGraphQlOperation<T>(value: T | null | undefined, operation: stri
 // result, or reconciles before deciding. Deterministic GitHub rejections settle
 // the row `failed`; ambiguous network/timeout/5xx outcomes become
 // `reconcile_pending` and never re-execute the write under the same key.
-const PR_LEDGER_DOMAIN = 'pr' as const;
-// While an `admitted` row holds a live lease, same-key retries receive CONFLICT
-// `operation_in_progress` instead of re-executing.
-const PR_LEDGER_LEASE_SECONDS = 120;
 
 // Retryable copy for an inbox page GitHub did not answer inside the mobile
 // procedure budget. Fixed text: never GitHub's own message.
@@ -1490,44 +1483,6 @@ const INBOX_UNAVAILABLE_MESSAGE = 'Your review inbox took too long to load. Try 
 
 function ambiguousPrError(): TRPCError {
   return new TRPCError({ code: 'CONFLICT', message: PR_AMBIGUOUS_MESSAGE });
-}
-
-/**
- * The PR ledger resource identity: `owner/repo#number` plus a hash of the
- * shared intent fingerprint. Stored verbatim in `resource_key` (never
- * analytics) and compared on every admission so an existing key with a
- * different intent/resource/request is rejected instead of replayed. Exported
- * so router tests can build the exact stored identity.
- *
- * The fingerprint itself lives in `@kilocode/app-shared/pr-review` because the
- * mobile mutation hooks derive their operation key from the same bytes.
- */
-export function prLedgerResourceKey(
-  intent: PrLedgerIntent,
-  input: Record<string, unknown>
-): string {
-  const fingerprint = createHash('sha256')
-    .update(prIntentFingerprint(intent, input))
-    .digest('hex')
-    .slice(0, 16);
-  return `${String(input.owner)}/${String(input.repo)}#${String(input.number)}::${fingerprint}`;
-}
-
-/**
- * Best-effort ledger write, reserved for FAILED-status settles only: the caller
- * is already receiving a typed rejection, so a ledger write that fails here
- * must never mask the provider outcome. Completed settles and
- * reconcile-pending marks must NOT use it — they gate whether the caller is
- * told success or sees the ambiguous marker.
- */
-async function bestEffortLedgerWrite(work: () => Promise<unknown>): Promise<void> {
-  try {
-    await work();
-  } catch (error) {
-    console.error(
-      `Failed to write PR operation ledger row: ${error instanceof Error ? error.message : String(error)}`
-    );
-  }
 }
 
 /** The PR provider reference for reconciliation, derived from the canonical result. */
@@ -1538,13 +1493,8 @@ function prProviderRefFromCanonical(canonical: Record<string, unknown>): string 
 }
 
 /**
- * Settles a provider-confirmed outcome as `completed`. The GitHub effect
- * committed, so a settle that fails must never be swallowed: the caller is NOT
- * told success. The canonical provider evidence is preserved on the still
- * non-terminal row (atomic `provider_ref` + `canonical_result`) so a same-key
- * retry can reconcile by re-fetching the recorded reference, and a retryable
- * server error is thrown. A committed write is never settled `failed` here:
- * that would falsely tell a retry the action did not complete.
+ * Settles a provider-confirmed outcome as `completed`, preserving the GitHub
+ * provider reference (comment/review id) for reconciliation.
  */
 async function settleCompletedPrRow(args: {
   row: OperationLedgerRow;
@@ -1554,37 +1504,10 @@ async function settleCompletedPrRow(args: {
   canonicalResult: Record<string, unknown>;
   reconcileResult?: 'confirmed_completed';
 }): Promise<void> {
-  try {
-    await settleOperation(db, {
-      rowId: args.row.id,
-      status: 'completed',
-      outcomeCode: 'ok',
-      canonicalResult: args.canonicalResult,
-      outboxEvent: buildPrOperationSettledOutboxEvent({
-        distinctId: args.distinctId,
-        intent: args.intent,
-        outcome: 'completed',
-        reconcileResult: args.reconcileResult,
-        startedAt: args.startedAt,
-      }),
-    });
-  } catch (error) {
-    await bestEffortLedgerWrite(() =>
-      recordOperationAcceptance(db, {
-        rowId: args.row.id,
-        providerRef: prProviderRefFromCanonical(args.canonicalResult),
-        canonicalResult: args.canonicalResult,
-      })
-    );
-    console.error(
-      `Failed to settle completed PR operation ledger row: ${error instanceof Error ? error.message : String(error)}`
-    );
-    throw new TRPCError({
-      code: 'INTERNAL_SERVER_ERROR',
-      message: PR_LEDGER_SETTLE_FAILED_MESSAGE,
-      cause: error,
-    });
-  }
+  await settleCompletedPrLedgerRow({
+    ...args,
+    providerRef: prProviderRefFromCanonical(args.canonicalResult),
+  });
 }
 
 /** Best-effort `failed` settle; the caller is already surfacing a typed rejection. */
@@ -1596,63 +1519,17 @@ async function settleFailedPrRow(args: {
   outcomeCode: string;
   reconcileResult?: 'confirmed_absent';
 }): Promise<void> {
-  await bestEffortLedgerWrite(() =>
-    settleOperation(db, {
-      rowId: args.row.id,
-      status: 'failed',
-      outcomeCode: args.outcomeCode,
-      outboxEvent: buildPrOperationSettledOutboxEvent({
-        distinctId: args.distinctId,
-        intent: args.intent,
-        outcome: 'failed',
-        reconcileResult: args.reconcileResult,
-        startedAt: args.startedAt,
-      }),
-    })
-  );
+  await settleFailedPrLedgerRow(args);
 }
 
-/**
- * Marks a PR ledger row `reconcile_pending` and then throws the ambiguous
- * CONFLICT — never returns. Every unresolved path goes through here: the
- * transition makes the reconciliation lease immediately claimable and records
- * the ambiguous outcome exactly once (its outbox identity has an ambiguous
- * qualifier, so an already-pending row never double-emits). If persistence
- * fails the row stays `admitted` and a
- * same-key retry could re-execute a possibly-committed write, so the distinct
- * non-retryable persistence error is thrown instead of the ambiguous marker.
- */
+/** Marks the row `reconcile_pending` and throws the ambiguous CONFLICT. */
 async function failPrRowAmbiguous(args: {
   row: OperationLedgerRow;
   intent: PrLedgerIntent;
   distinctId: string;
   startedAt: number;
 }): Promise<never> {
-  try {
-    const updated = await markReconcilePending(db, {
-      rowId: args.row.id,
-      outboxEvent: buildPrOperationSettledOutboxEvent({
-        distinctId: args.distinctId,
-        intent: args.intent,
-        outcome: 'ambiguous',
-        reconcileResult: 'unresolved',
-        startedAt: args.startedAt,
-      }),
-    });
-    if (!updated || updated.status !== 'reconcile_pending') {
-      throw new Error('markReconcilePending did not leave the row reconcile_pending');
-    }
-  } catch (error) {
-    console.error(
-      `Failed to mark PR operation ledger row reconcile-pending: ${error instanceof Error ? error.message : String(error)}`
-    );
-    throw new TRPCError({
-      code: 'INTERNAL_SERVER_ERROR',
-      message: PR_LEDGER_PERSISTENCE_FAILED_MESSAGE,
-      cause: error,
-    });
-  }
-  throw ambiguousPrError();
+  return failPrLedgerRowAmbiguous({ ...args, ambiguousMessage: PR_AMBIGUOUS_MESSAGE });
 }
 
 /**
@@ -1687,24 +1564,6 @@ const MergeSettledResultSchema = z.discriminatedUnion('branchDeleted', [
   z.object({ merged: z.literal(true), sha: z.string(), branchDeleted: z.literal(true) }),
 ]);
 
-type PrLedgerMutationArgs<T> = {
-  userId: string;
-  intent: PrLedgerIntent;
-  operationKey: string;
-  /** Domain resource identity (`owner/repo#number`). Never enters analytics. */
-  resourceKey: string;
-  /** Epoch ms when the user intent started, used for the outbox duration. */
-  startedAt: number;
-  /** Runs the GitHub effect under an already-admitted row. */
-  execute: (row: OperationLedgerRow) => Promise<T>;
-  /** Reconcilies a same-key retry before any effect. */
-  reconcile: (row: OperationLedgerRow) => Promise<T | ReplayedResult<T>>;
-  /** Validates a settled row's stored canonical result into this intent's result. */
-  parseCanonical: (raw: unknown) => T;
-};
-
-type ReplayedResult<T> = T & { replayed: true };
-
 /**
  * UGC gate: a user must have accepted the current Terms before a
  * comment-publishing mutation. Runs before `admitOperation` so a missing
@@ -1727,109 +1586,10 @@ export async function assertTermsAccepted(userId: string): Promise<void> {
   }
 }
 
-/**
- * Ledger orchestration for a PR mutation (P1-A-08c):
- * - `admitted`: run the effect and settle completed / failed / reconcile-pending.
- * - `duplicate_settled`: replay the sanitized canonical result marked replayed.
- * - `duplicate_in_flight` / `duplicate_reconcile_in_progress`: CONFLICT
- *   `operation_in_progress` (never re-execute).
- * - `takeover` / `duplicate_reconcile_pending`: reconcile before any effect.
- * - `organization_mismatch`: CONFLICT `operation_key_reuse_mismatch`; the row
- *   was admitted in another organization scope and carries no row.
- *
- * The ledger identity is `(user, domain, operation_key)`, so `admitOperation`
- * returns the row for that key regardless of intent. Before ANY outcome is
- * honored the row is compared against the request's intent and resource
- * identity (which embeds the request fingerprint); a mismatch means the key is
- * reused for a DIFFERENT intent/resource/request and is refused with no effect
- * and no replay of the old canonical result (P1-A-08d).
- */
-async function runPrLedgerMutation<T>(
-  args: PrLedgerMutationArgs<T>
-): Promise<T | ReplayedResult<T>> {
-  const admission = await admitOperation(db, {
-    userId: args.userId,
-    domain: PR_LEDGER_DOMAIN,
-    intent: args.intent,
-    operationKey: args.operationKey,
-    resourceKey: args.resourceKey,
-    taxonomy: 'reconcile-first',
-    leaseSeconds: PR_LEDGER_LEASE_SECONDS,
-  });
-
-  if (admission.admission === 'organization_mismatch') {
-    throw new TRPCError({ code: 'CONFLICT', message: PR_OPERATION_KEY_REUSE_MISMATCH_MESSAGE });
-  }
-
-  if (admission.row.intent !== args.intent || admission.row.resource_key !== args.resourceKey) {
-    throw new TRPCError({
-      code: 'CONFLICT',
-      message: PR_OPERATION_KEY_REUSE_MISMATCH_MESSAGE,
-    });
-  }
-
-  switch (admission.admission) {
-    case 'admitted':
-      return args.execute(admission.row);
-    case 'duplicate_settled':
-      return replaySettledPrRow(admission.row, args.parseCanonical);
-    case 'duplicate_in_flight':
-    case 'duplicate_reconcile_in_progress':
-      throw new TRPCError({ code: 'CONFLICT', message: OPERATION_IN_PROGRESS_MESSAGE });
-    case 'takeover':
-    case 'duplicate_reconcile_pending':
-      return args.reconcile(admission.row);
-  }
-}
-
-/** Replays a terminal row: only `completed`/`no_op` may replay a canonical result. */
-function replaySettledPrRow<T>(
-  row: OperationLedgerRow,
-  parseCanonical: (raw: unknown) => T
-): ReplayedResult<T> {
-  if (row.status === 'completed' || row.status === 'no_op') {
-    let parsed: T;
-    try {
-      parsed = parseCanonical(row.canonical_result);
-    } catch (error) {
-      throw new TRPCError({
-        code: 'INTERNAL_SERVER_ERROR',
-        message: PR_LEDGER_RESULT_UNREADABLE_MESSAGE,
-        cause: error,
-      });
-    }
-    return Object.assign({}, parsed, { replayed: true } as const);
-  }
-  // A settled `failed` row cannot be recovered under the same key: surface a
-  // non-retryable typed rejection so the client starts a fresh intent.
-  throw new TRPCError({ code: 'BAD_REQUEST', message: PR_REPLAY_FAILED_MESSAGE });
-}
-
 /** What the GitHub write reported back, and whether it must settle the row. */
 type PrWriteOutcome<T> =
   | { kind: 'settle'; canonical: Record<string, unknown>; response: T }
   | { kind: 'no_settle'; response: T };
-
-/** Coarse ledger outcome code derived from the classified tRPC error. */
-function outcomeCodeFromTrpcError(error: unknown): string {
-  if (error instanceof TRPCError) {
-    switch (error.code) {
-      case 'NOT_FOUND':
-        return 'not_found';
-      case 'PRECONDITION_FAILED':
-        return 'precondition_failed';
-      case 'TOO_MANY_REQUESTS':
-        return 'too_many_requests';
-      case 'FORBIDDEN':
-        return 'forbidden';
-      case 'CONFLICT':
-        return 'conflict';
-      default:
-        return 'bad_request';
-    }
-  }
-  return 'unclassified';
-}
 
 /**
  * Runs the GitHub write under `withGitHubUserTokenRetry` and settles the
@@ -1864,10 +1624,7 @@ async function executePrWriteWithLedger<T>(args: {
       call: args.runWrite,
     });
   } catch (error) {
-    const ambiguous =
-      error instanceof TRPCError &&
-      (error.code === 'BAD_GATEWAY' || (args.intent === 'merge' && error.code === 'NOT_FOUND'));
-    if (ambiguous) {
+    if (error instanceof TRPCError && isAmbiguousPrLedgerFailure(error, args.intent)) {
       return failPrRowAmbiguous(ledgerArgs);
     }
     await settleFailedPrRow({ ...ledgerArgs, outcomeCode: outcomeCodeFromTrpcError(error) });
@@ -3266,7 +3023,6 @@ export const githubPrReviewRouter = createTRPCRouter({
         intent: 'merge',
         operationKey: input.operationKey,
         resourceKey: prLedgerResourceKey('merge', input),
-        startedAt,
         execute,
         reconcile: row =>
           reconcileMergePrRow({

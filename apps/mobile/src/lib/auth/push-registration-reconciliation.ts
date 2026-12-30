@@ -139,8 +139,10 @@ async function runReconciliation(userId: string, locale: string): Promise<PushRe
     return { kind: 'register-failed' };
   }
 
-  const tokens = await trpcClient.user.getMyPushTokens.query().catch(() => null);
-  if (tokens === null) {
+  const lookup = await trpcClient.user.lookupDeliveryRegistrations
+    .query({ expoToken: token })
+    .catch(() => null);
+  if (lookup === null) {
     // A failed lookup is a retryable network failure: the next foreground
     // retries after the spacing window.
     return { kind: 'register-failed' };
@@ -162,7 +164,7 @@ async function runReconciliation(userId: string, locale: string): Promise<PushRe
   // A client that cannot state a version has nothing to write, and re-writing
   // would only blank a known value, so the comparison is skipped for it.
   const appVersion = Application.nativeApplicationVersion ?? null;
-  const registered = tokens.find(t => t.token === token);
+  const registered = lookup.expo;
   const appVersionCurrent = appVersion === null || (registered?.appVersion ?? null) === appVersion;
   if (registered && (registered.locale ?? 'en') === locale && appVersionCurrent) {
     lastAttemptLocale = locale;

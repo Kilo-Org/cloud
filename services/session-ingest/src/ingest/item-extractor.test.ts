@@ -727,4 +727,66 @@ describe('createItemExtractor exact byte lexer bounds', () => {
     expect(ext.getParseError()).toBeNull();
     expect(ext.pending).toEqual([{ type: 'ok' }]);
   });
+
+  it('rejects malformed tokens that span the byte cap in a single write under validateStructure', () => {
+    const bigPad = 'x'.repeat(MAX_SINGLE_ITEM_BYTES + 1024);
+    const bigDigits = '1'.repeat(MAX_SINGLE_ITEM_BYTES + 1024);
+    for (const payload of [
+      `{"data":[{"a" "${bigPad}","b":2}]}`,
+      `{"data":[{"a" ${bigDigits},"b":2}]}`,
+    ]) {
+      const ext = createItemExtractor('test-key', {
+        logErrors: false,
+        logOversizedItems: false,
+        validateStructure: true,
+      });
+      ext.tokenizer.write(encoder.encode(payload));
+      ext.tokenizer.end();
+      expect(ext.getParseError()).toBeInstanceOf(Error);
+    }
+  });
+
+  it('rejects invalid UTF-8 bytes inside the skipped suffix of an oversized item', () => {
+    const prefix = encoder.encode(`{"data":[{"pad":"${'a'.repeat(MAX_SINGLE_ITEM_BYTES + 16)}`);
+    const badSuffix = new Uint8Array([0xff, ...encoder.encode('"},{"type":"ok"}]}')]);
+    const ext = createItemExtractor('test-key', {
+      logErrors: false,
+      logOversizedItems: false,
+      validateStructure: true,
+    });
+    ext.tokenizer.write(prefix);
+    ext.tokenizer.write(badSuffix);
+    ext.tokenizer.end();
+    expect(ext.getParseError()).toBeInstanceOf(Error);
+  });
+
+  it('rejects an incomplete UTF-8 sequence at EOF even after a valid JSON root', () => {
+    const body = encoder.encode('{"data":[]}');
+    const withTrailingPartial = new Uint8Array(body.length + 2);
+    withTrailingPartial.set(body, 0);
+    withTrailingPartial[body.length] = 0xf0;
+    withTrailingPartial[body.length + 1] = 0x9f;
+    const ext = createItemExtractor('test-key', {
+      logErrors: false,
+      logOversizedItems: false,
+      validateStructure: true,
+    });
+    ext.tokenizer.write(withTrailingPartial);
+    ext.tokenizer.end();
+    expect(ext.getParseError()).toBeInstanceOf(Error);
+    expect(ext.isComplete()).toBe(false);
+  });
+
+  it('handles many duplicate root data arrays without splitting per duplicate member', () => {
+    const dupes = Array.from({ length: 500 }, () => '"data":[]').join(',');
+    const ext = createItemExtractor('test-key', {
+      logErrors: false,
+      logOversizedItems: false,
+      observeStructure: true,
+    });
+    ext.tokenizer.write(encoder.encode(`{${dupes}}`));
+    ext.tokenizer.end();
+    expect(ext.getParseError()).toBeNull();
+    expect(ext.hasUniqueDataArray()).toBe(false);
+  });
 });

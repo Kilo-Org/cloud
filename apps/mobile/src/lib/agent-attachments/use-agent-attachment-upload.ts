@@ -580,6 +580,7 @@ export function useAgentAttachmentUpload(
         // cache-owned file and blocks task creation after the signed URL
         // returns.
         let cancelled = false;
+        let previousKey = attachment.remoteKey;
         let task: { cancel: () => void } | undefined = undefined;
         const cancelTask = () => {
           cancelled = true;
@@ -613,6 +614,22 @@ export function useAgentAttachmentUpload(
               task = t;
             },
             onAdmitted: admittedKey => {
+              if (
+                !liveIdsRef.current.has(attachment.id) ||
+                activeAttemptsRef.current.get(attachment.id) !== attempt
+              ) {
+                return;
+              }
+              // A retry after a rotated path presigns under a new key. Release
+              // the prior pending row best-effort so it stops consuming quota
+              // until the reaper would otherwise clear it.
+              if (previousKey !== undefined && previousKey !== admittedKey) {
+                const keyToRelease = previousKey;
+                void runBestEffort(async () => {
+                  await releasePendingUploads({ organizationId, objectKeys: [keyToRelease] });
+                });
+              }
+              previousKey = admittedKey;
               // Record the admitted key the moment the presign returns, so a
               // remove/leave that races the PUT still releases the pending
               // ledger row. `remoteFilename` is only set on success, so this

@@ -2263,7 +2263,11 @@ describe('useAgentAttachmentUpload — release of admitted keys (Steps 4/5)', ()
       status: 'uploading',
       remoteKey: 'org/2026/08/uuid/doc-new.pdf',
     });
-    expect(hoisted.releasePendingUploads).not.toHaveBeenCalled();
+    expect(hoisted.releasePendingUploads).toHaveBeenCalledTimes(1);
+    expect(hoisted.releasePendingUploads).toHaveBeenCalledWith({
+      organizationId: undefined,
+      objectKeys: ['org/2026/08/uuid/doc.pdf'],
+    });
 
     await act(async () => {
       retried.reject(new TypeError('Network request failed'));
@@ -2279,8 +2283,8 @@ describe('useAgentAttachmentUpload — release of admitted keys (Steps 4/5)', ()
       hookApi().removeAttachment(id);
       await settle();
     });
-    expect(hoisted.releasePendingUploads).toHaveBeenCalledTimes(1);
-    expect(hoisted.releasePendingUploads).toHaveBeenCalledWith({
+    expect(hoisted.releasePendingUploads).toHaveBeenCalledTimes(2);
+    expect(hoisted.releasePendingUploads).toHaveBeenLastCalledWith({
       organizationId: undefined,
       objectKeys: ['org/2026/08/uuid/doc-new.pdf'],
     });

@@ -708,4 +708,23 @@ describe('createItemExtractor exact byte lexer bounds', () => {
       expect(ext.getParseError()).toBeInstanceOf(Error);
     }
   });
+
+  it('does not count inter-token whitespace after a write ending on true/false/null', () => {
+    const ext = createItemExtractor('test-key', {
+      logErrors: false,
+      logOversizedItems: false,
+      validateStructure: true,
+    });
+    ext.tokenizer.write(encoder.encode('{"data":[true'));
+    const wsChunk = encoder.encode(' '.repeat(64 * 1024));
+    const chunksNeeded = Math.ceil((MAX_SINGLE_ITEM_BYTES + 16 * 1024) / wsChunk.byteLength);
+    for (let c = 0; c < chunksNeeded; c += 1) {
+      ext.tokenizer.write(wsChunk);
+    }
+    ext.tokenizer.write(encoder.encode(',{"type":"ok"}]}'));
+    ext.tokenizer.end();
+
+    expect(ext.getParseError()).toBeNull();
+    expect(ext.pending).toEqual([{ type: 'ok' }]);
+  });
 });

@@ -992,11 +992,14 @@ export function createItemExtractor(r2Key: string, options: ItemExtractorOptions
       activeTokenizer.write(sub);
       if (parseError) return;
       if (tokenEmittedInWrite) {
+        const completedLiteral = lexerScalarPhase === 'lit' && isScalarGrammarComplete();
         bytesSinceLastToken =
-          subEnd === toWrite.length ? Math.max(0, lexerTokenBytes - utf8Tail.length) : 0;
+          subEnd === toWrite.length && !completedLiteral
+            ? Math.max(0, lexerTokenBytes - utf8Tail.length)
+            : 0;
       } else if (bytesSinceLastToken === 0) {
         bytesSinceLastToken += sub.length - leadingJsonWhitespaceLen(sub);
-      } else {
+      } else if (lexerInString || leadingJsonWhitespaceLen(sub) < sub.length) {
         bytesSinceLastToken += sub.length;
       }
       if (bytesSinceLastToken > MAX_SINGLE_ITEM_BYTES) {

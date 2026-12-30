@@ -700,12 +700,14 @@ describe('useRepositoryBranches', () => {
     expect(result.isEnabled).toBe(true);
     expect(branchQueryOptions().enabled).toBe(true);
     expect(branchQueryOptions().queryKey?.[0]).toBe('branches');
+    expect(branchQueryOptions().staleTime).toBe(300_000);
   });
 
   it('queries the organization procedure inside an organization', () => {
     mountBranches(githubRepo, 'org-1');
 
     expect(branchQueryOptions().queryKey?.[0]).toBe('org-branches');
+    expect(branchQueryOptions().staleTime).toBe(300_000);
     expect(branchQueryOptions().queryKey?.[1]).toMatchObject({
       organizationId: 'org-1',
       platform: 'github',

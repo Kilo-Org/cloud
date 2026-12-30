@@ -287,10 +287,10 @@ describe('GitLab encrypted credential persistence', () => {
         integration_type: 'pat',
         metadata: expect.objectContaining({
           gitlab_instance_url: 'https://gitlab.com',
-          auth_type: 'pat',
         }),
       })
     );
+    expect(integration.metadata).not.toHaveProperty('auth_type');
     expect(integration.metadata).not.toHaveProperty('access_token');
     expect(credential).toEqual(
       expect.objectContaining({

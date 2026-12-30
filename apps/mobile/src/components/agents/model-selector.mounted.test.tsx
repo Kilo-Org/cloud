@@ -15,7 +15,7 @@ import { type SessionModelOption } from '@/lib/hooks/use-session-model-options';
 import { modelPickerSlot } from '@/lib/route-registry';
 import { i18n } from '@/i18n';
 
-import { ModelSelector } from './model-selector';
+import { ModelPickerOptionRow, ModelSelector } from './model-selector';
 import {
   checkAccessories,
   cliCatalogOption,
@@ -106,6 +106,14 @@ function trailingIconTypes(root: TestRenderer.ReactTestInstance): string[] {
     .findAll(node => (node.type as string) === 'Check' || (node.type as string) === 'Star')
     .map(node => node.type as string);
 }
+
+describe('ModelPickerOptionRow memoization', () => {
+  it('exports a memoized row component with a stable identity', () => {
+    expect((ModelPickerOptionRow as { $$typeof?: unknown }).$$typeof).toBe(
+      Symbol.for('react.memo')
+    );
+  });
+});
 
 describe('ModelPickerOptionRow touch target', () => {
   it('carries the 44pt target on the row pressable instead of clipped hitSlop', () => {

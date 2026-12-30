@@ -1413,7 +1413,8 @@
       "cancelReasonBitbucketReviewerDisabled": "Code Reviewer je isključen za Bitbucket, pa je ovaj pregled otkazan. Ponovo ga uključi, pa ponovo pokreni pregled.",
       "cancelReasonBitbucketPullRequestChanged": "Bitbucket pull request se promenio, pa je ovaj pregled zamenjen.",
       "cancelReasonCancelled": "Ovaj pregled je otkazan.",
-      "cancelReasonInterrupted": "Ovaj pregled je prekinut."
+      "cancelReasonInterrupted": "Ovaj pregled je prekinut.",
+      "gitlabCredentialRejected": "GitLab je odbio povezane akreditive tokom pripreme ovog pregleda."
     },
     "reviewMemory": {
       "title": "Memorija pregleda",
@@ -1745,6 +1746,23 @@
         "disabled": "Izbor računarskih resursa nije omogućen za ovu organizaciju.",
         "notOffered": "Ova alokacija računarskih resursa više nije ponuđena."
       }
+    },
+    "computeNotice": {
+      "fallbackTitle": "Izabrani računarski resurs nije dostupan",
+      "fallbackDefaultReason": "Izabrana dodela računarskih resursa nije dostupna.",
+      "fallbackRunsOnDefault": "Pregledi koda se izvršavaju na Kilo podrazumevanom računarstvu.",
+      "byocTitle": "Pregledi koda koriste tvoje računarske resurse u oblaku",
+      "byocDescription": "Svaki pregled koda se izvršava na {{compute}}. Tvoj provajder oblaka naplaćuje te računarske resurse tvom nalogu; Kilo krediti pokrivaju samo korišćenje modela.",
+      "errorTitle": "Cena Cloud Agent-a nije dostupna",
+      "errorDescription": "Pregledi koda koriste Cloud Agent. Nismo mogli da proverimo naplatu računarskih resursa za ovaj nalog.",
+      "policyTitle": "Računarski resursi za pregled koda",
+      "policyIncluded": "Uključeno",
+      "policyRollout": "Bez naplate (uvođenje)",
+      "policyUnavailable": "Nedostupno za preglede koda",
+      "paidTitle": "Pregledi koda koriste plaćene Cloud Agents",
+      "paidDescription": "Svaki pregled koda koristi računarske resurse Cloud Agenta, koji su plaćeni resurs.",
+      "paidUsage": "Korišćenje računarskih resursa: {{rate}}. Troškovi računarskih resursa se naplaćuju sa tvojih Kilo kredita, odvojeno od korišćenja modela.",
+      "priceUnavailable": "Cena nije dostupna"
     }
   },
   "securityAgent": {
@@ -5371,6 +5389,7 @@
     "triggers": {
       "title": "Okidači i vebhukovi",
       "subtitle": "Automatizujte pokretanja Cloud Agent-a pomoću vebhuk poziva ili po rasporedu.",
+      "capped": "Prikazuju se najnoviji okidači.",
       "new": "Novi okidač",
       "create": "Napravite okidač",
       "emptyTitle": "Još nema okidača",

@@ -24,6 +24,7 @@ import {
   user_admin_notes,
   referral_codes,
   organization_memberships,
+  type User,
 } from '@kilocode/db/schema';
 import {
   ilike,
@@ -40,6 +41,7 @@ import {
   exists,
   notExists,
   sql,
+  getTableColumns,
 } from 'drizzle-orm';
 import { captureException } from '@sentry/nextjs';
 import {
@@ -47,6 +49,24 @@ import {
   MAX_PAGE_NUMBER,
   MAX_PAGE_SIZE,
 } from '@kilocode/web-shared/types/pagination';
+
+const UUID_PATTERN = /^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/i;
+const STRIPE_CUSTOMER_ID_PATTERN = /^cus_[A-Za-z0-9]+$/;
+const SHA256_HEX_PATTERN = /^[0-9a-f]{64}$/i;
+const SHA256_BASE64_PATTERN = /^[A-Za-z0-9+/]{43}=$/;
+
+function isExactIdentifierSearchTerm(searchTerm: string): boolean {
+  return (
+    UUID_PATTERN.test(searchTerm) ||
+    STRIPE_CUSTOMER_ID_PATTERN.test(searchTerm) ||
+    SHA256_HEX_PATTERN.test(searchTerm) ||
+    SHA256_BASE64_PATTERN.test(searchTerm)
+  );
+}
+
+function shouldLookupReferralCode(searchTerm: string): boolean {
+  return !searchTerm.includes('@') && !/\s/.test(searchTerm);
+}
 
 export async function GET(
   request: NextRequest
@@ -82,27 +102,37 @@ export async function GET(
     const conditions = [];
 
     if (searchTerm) {
-      const escapedSearchTerm = escapeLikePattern(searchTerm);
-      const referralCodeOwnerId = (
-        await db
-          .select({ kilo_user_id: referral_codes.kilo_user_id })
-          .from(referral_codes)
-          .where(eq(referral_codes.code, searchTerm))
-          .limit(1)
-      )[0]?.kilo_user_id;
+      const referralCodeOwnerId = shouldLookupReferralCode(searchTerm)
+        ? (
+            await db
+              .select({ kilo_user_id: referral_codes.kilo_user_id })
+              .from(referral_codes)
+              .where(eq(referral_codes.code, searchTerm))
+              .limit(1)
+          )[0]?.kilo_user_id
+        : undefined;
 
-      conditions.push(
-        or(
-          ilike(kilocode_users.google_user_email, `%${escapedSearchTerm}%`),
-          ilike(kilocode_users.google_user_name, `%${escapedSearchTerm}%`),
-          eq(kilocode_users.id, searchTerm),
-          eq(kilocode_users.stripe_customer_id, searchTerm),
-          eq(kilocode_users.openrouter_upstream_safety_identifier, searchTerm),
-          eq(kilocode_users.openrouter_downstream_safety_identifier, searchTerm),
-          eq(kilocode_users.vercel_downstream_safety_identifier, searchTerm),
-          ...(referralCodeOwnerId ? [eq(kilocode_users.id, referralCodeOwnerId)] : [])
-        )
-      );
+      const identifierConditions = [
+        eq(kilocode_users.id, searchTerm),
+        eq(kilocode_users.stripe_customer_id, searchTerm),
+        eq(kilocode_users.openrouter_upstream_safety_identifier, searchTerm),
+        eq(kilocode_users.openrouter_downstream_safety_identifier, searchTerm),
+        eq(kilocode_users.vercel_downstream_safety_identifier, searchTerm),
+        ...(referralCodeOwnerId ? [eq(kilocode_users.id, referralCodeOwnerId)] : []),
+      ];
+
+      if (isExactIdentifierSearchTerm(searchTerm)) {
+        conditions.push(or(...identifierConditions));
+      } else {
+        const escapedSearchTerm = escapeLikePattern(searchTerm);
+        conditions.push(
+          or(
+            ilike(kilocode_users.google_user_email, `%${escapedSearchTerm}%`),
+            ilike(kilocode_users.google_user_name, `%${escapedSearchTerm}%`),
+            ...identifierConditions
+          )
+        );
+      }
     }
 
     if (notesSearchTerm) {
@@ -190,17 +220,49 @@ export async function GET(
     const orderFunction = sortOrder === 'asc' ? asc : desc;
     const orderCondition = orderFunction(kilocode_users[sortField]);
 
-    const [users, totalUserCountResult] = await Promise.all([
-      db.query.kilocode_users.findMany({
-        where: whereCondition,
-        orderBy: orderCondition,
-        limit: limit,
-        offset: (page - 1) * limit,
-      }),
-      db.select({ count: count() }).from(kilocode_users).where(whereCondition),
-    ]);
+    const offset = (page - 1) * limit;
+    let users: User[];
+    let totalUserCount: number;
 
-    const totalUserCount = totalUserCountResult[0]?.count || 0;
+    if (searchTerm) {
+      const usersWithTotalCount = await db
+        .select({
+          ...getTableColumns(kilocode_users),
+          total_count: sql<number>`COUNT(*) OVER()::int`,
+        })
+        .from(kilocode_users)
+        .where(whereCondition)
+        .orderBy(orderCondition)
+        .limit(limit)
+        .offset(offset);
+
+      if (usersWithTotalCount.length > 0) {
+        totalUserCount = usersWithTotalCount[0].total_count;
+      } else if (offset === 0) {
+        totalUserCount = 0;
+      } else {
+        const [totalUserCountResult] = await db
+          .select({ count: count() })
+          .from(kilocode_users)
+          .where(whereCondition);
+        totalUserCount = totalUserCountResult?.count || 0;
+      }
+
+      users = usersWithTotalCount.map(({ total_count: _totalCount, ...user }) => user);
+    } else {
+      const [foundUsers, totalUserCountResult] = await Promise.all([
+        db.query.kilocode_users.findMany({
+          where: whereCondition,
+          orderBy: orderCondition,
+          limit: limit,
+          offset,
+        }),
+        db.select({ count: count() }).from(kilocode_users).where(whereCondition),
+      ]);
+      users = foundUsers;
+      totalUserCount = totalUserCountResult[0]?.count || 0;
+    }
+
     const totalPages = Math.ceil(totalUserCount / limit);
 
     if (users.length === 0) {

@@ -15,10 +15,10 @@ import {
 } from './bouncer-credit-event-outbox';
 import * as schema from './schema';
 
-const MIGRATION_TAG = '0647_bouncer_credit_event_outbox_pending_due_index';
+const MIGRATION_TAG = '0655_bouncer_credit_event_outbox_pending_due_index';
 const MIGRATION_FILE = `${MIGRATION_TAG}.sql`;
 const INDEX_NAME = 'IDX_bouncer_credit_event_outbox_pending_due';
-const PREVIOUS_TAG = '0646_referral_code_usages_referring_created_id_index';
+const PREVIOUS_TAG = '0654_harden_public_schema_default_and_post_0549_privileges';
 
 describe('bouncer_credit_event_outbox pending-due index', () => {
   it('declares the partial pending-due expression index as concurrent', () => {

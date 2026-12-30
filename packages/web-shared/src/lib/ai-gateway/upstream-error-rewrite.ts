@@ -9,6 +9,10 @@ import type { ProviderType } from '@kilocode/web-shared/lib/ai-gateway/providers
 import { ProxyErrorType } from '@kilocode/web-shared/lib/proxy-error-types';
 import type { UserByokProviderId } from '@kilocode/web-shared/lib/ai-gateway/providers/openrouter/inference-provider-id';
 import { readBoundedErrorBody } from '@kilocode/web-shared/lib/ai-gateway/bounded-error-body';
+import {
+  NON_BYOK_PROVIDER_PAYER,
+  readUpstreamErrorMessage,
+} from '@kilocode/web-shared/lib/ai-gateway/upstream-error-policy';
 import { RETRY_HEADERS } from '@kilocode/web-shared/lib/ai-gateway/upstream-response-headers';
 import {
   BYOK_INVALID_KEY_MESSAGE,
@@ -33,16 +37,8 @@ const byokErrorMessages: Record<number, string> = {
   429: '[BYOK] Your API key has hit its rate limit. Please try again later or check your rate limit settings with your API provider.',
 };
 
-const byokUpstreamErrorSchema = z.object({
-  error: z.object({ message: z.string() }).optional().catch(undefined),
-  message: z.string().optional().catch(undefined),
-});
-
 async function readProviderMessage(response: Response): Promise<string | undefined> {
-  const body = await readBoundedErrorBody(response.clone());
-  const parsed = byokUpstreamErrorSchema.safeParse(body);
-  if (!parsed.success) return undefined;
-  const providerMessage = parsed.data.error?.message ?? parsed.data.message;
+  const providerMessage = await readUpstreamErrorMessage(response);
   return (
     providerMessage
       ?.replace(/\p{Cc}/gu, ' ')
@@ -292,7 +288,9 @@ async function rewriteUpstreamError({
     userByokProviderIds === null
       ? undefined
       : specificByokErrorMessage(response.status, userByokProviderIds);
-  if (specificByokMessage === undefined) {
+  // Upstream 401 and 403 must always be rewritten (never forwarded as raw 401/403 or raw body by
+  // context-overflow detection), for both BYOK and non-BYOK routes.
+  if (specificByokMessage === undefined && response.status !== 401 && response.status !== 403) {
     const providerErrorResponse = await providerNotAllowedResponse(provider, response);
     if (providerErrorResponse) return providerErrorResponse;
 
@@ -349,44 +347,38 @@ function clientStatusForUpstreamStatus(status: number, payer: 'caller' | 'provid
   return status;
 }
 
-/** Who can fix a rejected credential on a route without a BYOK key, and what to tell them. */
-const NON_BYOK_REJECTED_CREDENTIAL: Record<
-  ProviderType,
-  { payer: 'caller' | 'provider'; error: string }
-> = {
-  [OPENAI_CHATGPT_PROVIDER_ID]: {
-    payer: 'caller',
-    error: 'OpenAI rejected your ChatGPT connection. Reconnect it, or choose a different model.',
-  },
-  'claude-billing': {
-    payer: 'caller',
-    error: 'Anthropic rejected your Claude connection. Reconnect it, or choose a different model.',
-  },
-  custom: { payer: 'provider', error: MODEL_CREDENTIAL_REJECTED },
-  'direct-byok': {
-    payer: 'caller',
-    error: 'Your provider rejected your API key. Check your API key configuration.',
-  },
-  'custom-public': { payer: 'provider', error: MODEL_CREDENTIAL_REJECTED },
-  partner: { payer: 'provider', error: MODEL_CREDENTIAL_REJECTED },
-  openrouter: { payer: 'provider', error: KILO_CREDENTIAL_REJECTED },
-  vercel: { payer: 'provider', error: KILO_CREDENTIAL_REJECTED },
-  'dev-tools': { payer: 'provider', error: KILO_CREDENTIAL_REJECTED },
+/** What to tell the caller when a route without a BYOK key answers HTTP 401. */
+const NON_BYOK_REJECTED_CREDENTIAL_ERROR: Record<ProviderType, string> = {
+  [OPENAI_CHATGPT_PROVIDER_ID]:
+    'OpenAI rejected your ChatGPT connection. Reconnect it, or choose a different model.',
+  'claude-billing':
+    'Anthropic rejected your Claude connection. Reconnect it, or choose a different model.',
+  custom: MODEL_CREDENTIAL_REJECTED,
+  'direct-byok': 'Your provider rejected your API key. Check your API key configuration.',
+  'custom-public': MODEL_CREDENTIAL_REJECTED,
+  partner: MODEL_CREDENTIAL_REJECTED,
+  openrouter: KILO_CREDENTIAL_REJECTED,
+  vercel: KILO_CREDENTIAL_REJECTED,
+  'dev-tools': KILO_CREDENTIAL_REJECTED,
 };
 
 /**
  * An upstream 401 or 403 on a route without a BYOK key, answered under a status that does not ask
- * the client to sign in to Kilo. Only the provider's message is kept: its error codes, such as
- * `permission_error`, would read as an authentication failure too.
+ * the client to sign in to Kilo. Upstream error codes, such as `permission_error`, are always
+ * dropped because clients read them as authentication failures. Upstream message text is forwarded
+ * only for caller-funded connections (`payer === 'caller'`), never for provider-managed routes,
+ * where 401/403 bodies can expose internal provider URLs, key hashes, spending limits, or usage.
  */
 async function nonByokCredentialStatusResponse(provider: ProviderType, response: Response) {
   if (response.status !== 401 && response.status !== 403) return undefined;
-  const rejected = NON_BYOK_REJECTED_CREDENTIAL[provider];
-  const status = clientStatusForUpstreamStatus(response.status, rejected.payer);
+  const payer = NON_BYOK_PROVIDER_PAYER[provider];
+  const status = clientStatusForUpstreamStatus(response.status, payer);
   warnExceptInTest(`Responding with ${status} for an upstream ${response.status} from ${provider}`);
-  const providerMessage = await readProviderMessage(response);
+  const providerMessage = payer === 'caller' ? await readProviderMessage(response) : undefined;
   const error =
-    response.status === 401 ? rejected.error : 'The model provider refused this request.';
+    response.status === 401
+      ? NON_BYOK_REJECTED_CREDENTIAL_ERROR[provider]
+      : 'The model provider refused this request.';
   const message = providerMessage ? `${error} Provider message: ${providerMessage}` : error;
   return NextResponse.json(
     { error: message, error_type: ProxyErrorType.upstream_error, message },

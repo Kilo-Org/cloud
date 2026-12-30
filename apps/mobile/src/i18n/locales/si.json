@@ -1385,7 +1385,8 @@
       "cancelReasonBitbucketReviewerDisabled": "Bitbucket සඳහා Code Reviewer අක්‍රීය කරන ලදී, එබැවින් මෙම සමාලෝචනය අවලංගු කරන ලදී. එය නැවත සක්‍රීය කර, ඉන්පසු සමාලෝචනය නැවත ධාවනය කරන්න.",
       "cancelReasonBitbucketPullRequestChanged": "Bitbucket pull request එක වෙනස් වූ බැවින් මෙම සමාලෝචනය ප්‍රතිස්ථාපනය විය.",
       "cancelReasonCancelled": "මෙම සමාලෝචනය අවලංගු කරන ලදී.",
-      "cancelReasonInterrupted": "මෙම සමාලෝචනය බාධා විය."
+      "cancelReasonInterrupted": "මෙම සමාලෝචනය බාධා විය.",
+      "gitlabCredentialRejected": "මෙම සමාලෝචනය සූදානම් කරන අතරතුර GitLab සම්බන්ධ කළ ප්‍රවේශ තොරතුරු ප්‍රතික්ෂේප කළේය."
     },
     "reviewMemory": {
       "title": "සමාලෝචන මතකය",
@@ -1711,6 +1712,23 @@
         "disabled": "මෙම සංවිධානය සඳහා ගණනය තේරීම සක්‍රීය කර නැත.",
         "notOffered": "මෙම ගණනය වෙන්කිරීම තවදුරටත් ලබා නොදේ."
       }
+    },
+    "computeNotice": {
+      "fallbackTitle": "තෝරාගත් ගණනය නොමැත",
+      "fallbackDefaultReason": "තෝරාගත් ගණනය වෙන් කිරීම නොමැත.",
+      "fallbackRunsOnDefault": "කේත සමාලෝචන Kilo පෙරනිමි ගණනය මත ක්‍රියාත්මක වේ.",
+      "byocTitle": "කේත සමාලෝචන ඔබේ cloud ගණනය භාවිත කරයි",
+      "byocDescription": "සෑම කේත සමාලෝචනයක්ම {{compute}} මත ක්‍රියාත්මක වේ. ඔබේ cloud සැපයුම්කරු එම ගණනය ඔබේ ගිණුමට බිල් කරයි; Kilo ක්‍රෙඩිට් ආවරණය කරන්නේ ආකෘති භාවිතය පමණි.",
+      "errorTitle": "Cloud Agent මිල නොමැත",
+      "errorDescription": "කේත සමාලෝචන Cloud Agents භාවිත කරයි. මෙම ගිණුම සඳහා ගණනය බිල්පත් කිරීම තහවුරු කළ නොහැකි විය.",
+      "policyTitle": "කේත සමාලෝචන ගණනය",
+      "policyIncluded": "ඇතුළත්",
+      "policyRollout": "අයකිරීමක් නැත (දියත් කිරීම)",
+      "policyUnavailable": "කේත සමාලෝචන සඳහා නොමැත",
+      "paidTitle": "කේත සමාලෝචන ගෙවන Cloud Agents භාවිත කරයි",
+      "paidDescription": "සෑම කේත සමාලෝචනයක්ම Cloud Agent ගණනය භාවිත කරයි, එය ගෙවන සම්පතකි.",
+      "paidUsage": "ගණනය භාවිතය: {{rate}}. ගණනය වියදම් ආකෘති භාවිතයෙන් වෙන්ව ඔබේ Kilo ක්‍රෙඩිට් වලින් අය කෙරේ.",
+      "priceUnavailable": "මිල නොමැත"
     }
   },
   "securityAgent": {
@@ -5272,6 +5290,7 @@
     "triggers": {
       "title": "ට්රිගර් සහ වෙබ්හුක්",
       "subtitle": "වෙබ්හුක් ඇමතුමකින් හෝ කාලසටහනකින් Cloud Agent ධාවන ස්වයංක්‍රීය කරන්න෴",
+      "capped": "නවතම ට්‍රිගර් පෙන්වයි.",
       "new": "නව ට්‍රිගර්",
       "create": "ට්‍රිගර් සාදන්න",
       "emptyTitle": "තවම ට්‍රිගර් නැත",

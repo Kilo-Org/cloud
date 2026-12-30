@@ -35,6 +35,28 @@ it('passes the worktree review ESM domain regressions', () => {
   });
 }, 30_000);
 
+it('caches derived worktree diff rows and normalized indexes per diff identity', () => {
+  const result = spawnSync(
+    process.execPath,
+    [
+      '--conditions=import',
+      '--import',
+      'tsx',
+      '--test',
+      '--test-name-pattern',
+      'worktree review diff cache',
+      join(__dirname, 'worktree-review.node-suite.mts'),
+    ],
+    { timeout: 25_000, stdio: 'pipe', encoding: 'utf8' }
+  );
+  expect(result.error).toBeUndefined();
+  expect({ status: result.status, output: result.stdout, error: result.stderr }).toEqual({
+    status: 0,
+    output: expect.any(String),
+    error: '',
+  });
+}, 30_000);
+
 it('does not statically import the worktree diff parser from verification', () => {
   const source = readFileSync(join(__dirname, 'worktree-review-verify.ts'), 'utf8');
   expect(source).not.toMatch(/^\s*import\s+(?:[^'"]*from\s+)?['"]\.\/worktree-file-diff['"]/m);

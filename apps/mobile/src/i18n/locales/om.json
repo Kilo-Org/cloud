@@ -1385,7 +1385,8 @@
       "cancelReasonBitbucketReviewerDisabled": "Code Reviewer Bitbucket irratti cufameera, kanaafuu sakatta'i kun haqame. Irra deebi'ii banaa, sana booda sakatta'a irra deebi'ii raawwadhu.",
       "cancelReasonBitbucketPullRequestChanged": "Pull request Bitbucket jijjirame, kanaafuu sakatta'i kun bakka bu'e.",
       "cancelReasonCancelled": "Sakatta'i kun haqame.",
-      "cancelReasonInterrupted": "Sakatta'i kun addaan kutame."
+      "cancelReasonInterrupted": "Sakatta'i kun addaan kutame.",
+      "gitlabCredentialRejected": "GitLab mirkaneessa walqabate kana sakatta'a qopheessuu irratti didde."
     },
     "reviewMemory": {
       "title": "Yaadannoo sakatta'aa",
@@ -1711,6 +1712,23 @@
         "disabled": "Filannoon kompiitaraa dhaabbata kanaaf hin dandeessifamne.",
         "notOffered": "Ramaddiin kompiitaraa kun amma booda hin dhiyaatu."
       }
+    },
+    "computeNotice": {
+      "fallbackTitle": "Kompiitii filatame hin argamu",
+      "fallbackDefaultReason": "Qoodinsi kompiitii filatame hin argamu.",
+      "fallbackRunsOnDefault": "Sakatta'aan koodii kompiitii default Kilo irratti hojjeta.",
+      "byocTitle": "Sakatta'aan koodii kompiitii duumessa kee fayyadama",
+      "byocDescription": "Sakatta'aan koodii tokkoon tokkoon isaa {{compute}} irratti hojjeta. Dhiyeessaan duumessa kee kompiitii sana herrega keetiif baasii godha; kiriidiitoonni Kilo fayyadama moodela qofa kan uwwisan.",
+      "errorTitle": "Gatii Cloud Agent hin argamu",
+      "errorDescription": "Sakatta'aan koodii Cloud Agents fayyadama. Herrega kanaaf baasii kompiitii mirkaneessuu hin dandeenye.",
+      "policyTitle": "Kompiitii sakatta'a koodii",
+      "policyIncluded": "Dabalameera",
+      "policyRollout": "Baasii hin qabu (rollout)",
+      "policyUnavailable": "Sakatta'a koodiif hin argamu",
+      "paidTitle": "Sakatta'aan koodii Cloud Agents kaffaltii qaban fayyadama",
+      "paidDescription": "Sakatta'aan koodii tokkoon tokkoon isaa kompiitii Cloud Agent, kan qabeenya kaffaltii qabu fayyadama.",
+      "paidUsage": "Fayyadama kompiitii: {{rate}}. Baasiin kompiitii kiriidiitoo Kilo keetiif adda baafamee fayyadama moodela irraa baasa.",
+      "priceUnavailable": "Gatiin hin argamu"
     }
   },
   "securityAgent": {
@@ -5272,6 +5290,7 @@
     "triggers": {
       "title": "Kakaawwan fi weebhuukiiwwan",
       "subtitle": "Waamicha weebhuukii yookaan sagantaa irraa hojiiwwan Cloud Agent ofumaan akka hojjetan gochuu.",
+      "capped": "Kakaawwan haaraan agarsiifamaa jiran.",
       "new": "Kakaawwaa haaraa",
       "create": "Kakaawwaa uumi",
       "emptyTitle": "Kakaawwan ammaaf hin jiran",

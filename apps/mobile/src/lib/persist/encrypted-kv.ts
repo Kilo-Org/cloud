@@ -1,6 +1,6 @@
 /* eslint-disable max-lines -- one encrypted store: the key, the open recovery, and every kv query share one module-level open */
 import * as Sentry from '@sentry/react-native';
-import { and, asc, eq, gte, inArray, like, lt, sql } from 'drizzle-orm';
+import { and, asc, eq, gte, inArray, lt, sql } from 'drizzle-orm';
 // The `drizzle-orm/expo-sqlite` barrel also pulls in `useLiveQuery`, which
 // imports expo-sqlite for change listeners this store never uses; the driver
 // subpath is the same `drizzle()` without that.
@@ -419,6 +419,10 @@ async function migrateSchema(db: KVDatabase): Promise<void> {
   // rejection is tagged below, and the open classifies the tagged cause.
   try {
     await migrate(db, migrations);
+    // Migration 0008 adds the guarded draft-only blank-candidate index under a
+    // new name so its SQL stays additive; drop the legacy index from 0007 here
+    // so upgraded installs stop paying its JSON validation cost on every write.
+    db.run(sql`DROP INDEX IF EXISTS \`kv_scope_blank_candidate_updated_at\``);
   } catch (error) {
     // Tag every rejection, including a non-Error throw: the open must route
     // each one through the migration branch, never into the destructive reset.
@@ -988,12 +992,30 @@ export async function clearScope(scope: string): Promise<void> {
   db.delete(kv).where(eq(kv.scope, scope)).run();
 }
 
-/** Removes every entry whose scope starts with `prefix` (SQL `LIKE prefix || '%'`). */
+/**
+ * Removes every entry whose scope starts with `prefix` in one statement.
+ *
+ * Uses a primary-key range predicate on the leading `scope` column so the
+ * delete seeks `sqlite_autoindex_kv_1` instead of scanning the table, and `%`,
+ * `_`, and other characters in `prefix` are matched literally and case-
+ * sensitively instead of as SQL `LIKE` wildcards.
+ */
 export async function clearScopePrefix(prefix: string): Promise<void> {
   validateScope(prefix);
+  // A lone surrogate has no UTF-8 encoding; SQLite replaces it with U+FFFD,
+  // which sorts after the bound derived from the surrogate range and makes
+  // the range match the wrong scopes. Reject it before touching the database.
+  if (!isWellFormedUtf16(prefix)) {
+    throw new TypeError('encrypted-kv: prefix must be well-formed UTF-16');
+  }
+  const upperBound = keyPrefixUpperBound(prefix);
   const db = await openDatabase();
   db.delete(kv)
-    .where(like(kv.scope, sql`${prefix} || '%'`))
+    .where(
+      upperBound === null
+        ? gte(kv.scope, prefix)
+        : and(gte(kv.scope, prefix), lt(kv.scope, upperBound))
+    )
     .run();
 }
 
@@ -1041,6 +1063,56 @@ export function keyPrefixUpperBound(prefix: string): string | null {
 }
 /* oxlint-enable unicorn/number-literal-case */
 
+function validateKeyPrefix(scope: string, prefix: string): void {
+  validateScope(scope);
+  // oxlint-disable-next-line anti-slop/no-runtime-typeof -- runtime guard against a non-string call from an untyped JS caller
+  if (typeof prefix !== 'string' || prefix.length === 0) {
+    throw new TypeError('encrypted-kv: prefix must be a non-empty string');
+  }
+  // A lone surrogate has no UTF-8 encoding; SQLite replaces it with U+FFFD,
+  // which sorts after the bound derived from the surrogate range and makes
+  // the range match the wrong keys. Reject it before touching the database.
+  if (!isWellFormedUtf16(prefix)) {
+    throw new TypeError('encrypted-kv: prefix must be well-formed UTF-16');
+  }
+}
+
+function validateMaxEntries(maxEntries: number): void {
+  if (!Number.isInteger(maxEntries) || maxEntries < 0) {
+    throw new RangeError('encrypted-kv: maxEntries must be a non-negative integer');
+  }
+}
+
+function keyPrefixRange(scope: string, prefix: string, upperBound: string | null) {
+  return and(
+    eq(kv.scope, scope),
+    gte(kv.k, prefix),
+    upperBound === null ? undefined : lt(kv.k, upperBound)
+  );
+}
+
+/**
+ * Lists every key in `scope` that starts with `prefix`, in ascending primary-
+ * key order.
+ *
+ * Uses the same primary-key range predicate on `(scope, k)` as
+ * {@link removeKeyPrefix}, so the scan is bounded to the prefix and `%`, `_`,
+ * and other characters in `prefix` are matched literally instead of as SQL
+ * `LIKE` wildcards.
+ */
+export async function listKeysByPrefix(scope: string, prefix: string): Promise<string[]> {
+  validateKeyPrefix(scope, prefix);
+  const upperBound = keyPrefixUpperBound(prefix);
+  const db = await openDatabase();
+  return db
+    .select({ k: kv.k })
+    .from(kv)
+    .where(keyPrefixRange(scope, prefix, upperBound))
+    .orderBy(asc(kv.k))
+    .all()
+    .map(row => row.k);
+}
+
 /**
  * Removes every entry in `scope` whose key starts with `prefix`.
  *
@@ -1049,27 +1121,11 @@ export function keyPrefixUpperBound(prefix: string): string | null {
  * matched literally instead of as SQL `LIKE` wildcards.
  */
 export async function removeKeyPrefix(scope: string, prefix: string): Promise<void> {
-  validateScope(scope);
-  // oxlint-disable-next-line anti-slop/no-runtime-typeof -- runtime guard against a non-string call from an untyped JS caller
-  if (typeof prefix !== 'string' || prefix.length === 0) {
-    throw new TypeError('encrypted-kv: prefix must be a non-empty string');
-  }
-  // A lone surrogate has no UTF-8 encoding; SQLite replaces it with U+FFFD,
-  // which sorts after the bound derived from the surrogate range and makes
-  // the delete match the wrong keys. Reject it before touching the database.
-  if (!isWellFormedUtf16(prefix)) {
-    throw new TypeError('encrypted-kv: prefix must be well-formed UTF-16');
-  }
-  const db = await openDatabase();
+  validateKeyPrefix(scope, prefix);
   const upperBound = keyPrefixUpperBound(prefix);
+  const db = await openDatabase();
   db.delete(kv)
-    .where(
-      and(
-        eq(kv.scope, scope),
-        gte(kv.k, prefix),
-        upperBound === null ? undefined : lt(kv.k, upperBound)
-      )
-    )
+    .where(keyPrefixRange(scope, prefix, upperBound))
     .run();
 }
 
@@ -1085,9 +1141,7 @@ export async function removeKeyPrefix(scope: string, prefix: string): Promise<vo
  */
 export async function evictOldestEntries(scope: string, maxEntries: number): Promise<number> {
   validateScope(scope);
-  if (!Number.isInteger(maxEntries) || maxEntries < 0) {
-    throw new RangeError('encrypted-kv: maxEntries must be a non-negative integer');
-  }
+  validateMaxEntries(maxEntries);
   const db = await openDatabase();
   // Pin the covering index: SQLite otherwise prefers the narrower primary-key
   // autoindex for a bare `count(*)`, which cannot answer the ordered reads.
@@ -1108,6 +1162,51 @@ export async function evictOldestEntries(scope: string, maxEntries: number): Pro
     .delete(kv)
     .where(
       sql`scope = ${scope} and k in (select k from kv where scope = ${scope} order by updated_at asc limit ${overflow})`
+    )
+    .run().changes;
+}
+
+/**
+ * Keeps at most `maxEntries` rows in one scope whose key starts with `prefix`
+ * by deleting the oldest rows by `updated_at` (tie-broken by ascending key).
+ * Returns the number of rows removed.
+ *
+ * Counts and deletes only the `(scope, k)` primary-key range for the literal
+ * prefix, so unrelated entries that share the scope are never scanned or
+ * touched, and `%`, `_`, and other characters in `prefix` are matched
+ * literally rather than as SQL `LIKE` wildcards. At or below the cap the call
+ * is a single covering range count with no delete and no sort; overflow is
+ * removed in one statement with the order deliberately pinned to scan that
+ * primary-key range instead of the `updated_at` index.
+ */
+export async function evictOldestEntriesByPrefix(
+  scope: string,
+  prefix: string,
+  maxEntries: number
+): Promise<number> {
+  validateKeyPrefix(scope, prefix);
+  validateMaxEntries(maxEntries);
+  const db = await openDatabase();
+  const upperBound = keyPrefixUpperBound(prefix);
+  const range = keyPrefixRange(scope, prefix, upperBound);
+  const row = db
+    .select({ count: sql<number>`count(*)` })
+    .from(kv)
+    .where(range)
+    .get();
+  const count = row?.count ?? 0;
+  if (count <= maxEntries) {
+    return 0;
+  }
+  if (maxEntries === 0) {
+    return db.delete(kv).where(range).run().changes;
+  }
+  const overflow = count - maxEntries;
+  const upperCondition = upperBound === null ? sql`` : sql` and k < ${upperBound}`;
+  return db
+    .delete(kv)
+    .where(
+      sql`scope = ${scope} and k >= ${prefix}${upperCondition} and k in (select k from kv where scope = ${scope} and k >= ${prefix}${upperCondition} order by +updated_at asc, +k asc limit ${overflow})`
     )
     .run().changes;
 }
@@ -1169,10 +1268,12 @@ export async function listEntries(scope: string): Promise<KVPair[]> {
  * It is a sound superset of the draft layer's blank-text check: every JSON
  * string that holds no visible text also holds no printable ASCII character,
  * while structured objects/arrays, corrupt JSON, and ordinary text drafts are
- * excluded so eviction never reads or decrypts them.
+ * excluded so eviction never reads or decrypts them. Only `draft:*` scopes can
+ * hold draft candidates, so the outer case-sensitive guard skips JSON parsing
+ * on every other scope's writes while still matching the partial index.
  */
 function blankStringCandidatePredicate() {
-  return sql`(CASE WHEN json_valid(${kv.v}) THEN json_type(${kv.v}) = 'text' AND json_extract(${kv.v}, '$') NOT GLOB '*[!-~]*' ELSE 0 END)`;
+  return sql`(CASE WHEN ${kv.scope} GLOB 'draft:*' THEN (CASE WHEN json_valid(${kv.v}) THEN json_type(${kv.v}) = 'text' AND json_extract(${kv.v}, '$') NOT GLOB '*[!-~]*' ELSE 0 END) ELSE 0 END)`;
 }
 
 /**
@@ -1188,7 +1289,7 @@ export async function listBlankStringCandidates(
 ): Promise<KVValuePair[]> {
   validateScope(scope);
   validateLimit(limit);
-  if (limit === 0) {
+  if (limit === 0 || !scope.startsWith('draft:')) {
     return [];
   }
   const db = await openDatabase();

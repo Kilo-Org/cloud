@@ -106,6 +106,69 @@ export function redactString(value: string, keepIdentifiers: boolean): string {
   return redactRuns(value, { keepIdentifiers, keepQueries: false });
 }
 
+/** One token-run character or one auth-value character. */
+const TOKEN_RUN_CHAR_PATTERN = /^[A-Za-z0-9_-]$/;
+const BEARER_CREDENTIAL_CHAR_PATTERN = /^[\w.~+/=-]$/;
+
+/** A trailing auth-scheme value that reaches the end of a bounded prefix. */
+const TRAILING_BEARER_PATTERN = /\bBearer\s+([\w.~+/=-]*)$/iu;
+
+/** True when `rest` starts with enough allowed characters to complete a run. */
+function completesRun(rest: string, needed: number, charPattern: RegExp): boolean {
+  if (needed <= 0) {
+    return true;
+  }
+  if (rest.length < needed) {
+    return false;
+  }
+  for (let index = 0; index < needed; index += 1) {
+    if (!charPattern.test(rest.charAt(index))) {
+      return false;
+    }
+  }
+  return true;
+}
+
+/**
+ * Redact a token run or auth-scheme value cut by the bounded window's end. Such
+ * a partial run is too short for the full-string patterns to match, but an
+ * earlier replacement can shorten the prefix and pull it into the output.
+ */
+function redactCrossingTail(text: string, rest: string): string {
+  const trailingAuth = TRAILING_BEARER_PATTERN.exec(text);
+  if (trailingAuth !== null) {
+    const credentials = trailingAuth[1] ?? '';
+    if (
+      credentials.length < 8 &&
+      completesRun(rest, 8 - credentials.length, BEARER_CREDENTIAL_CHAR_PATTERN)
+    ) {
+      const scheme = trailingAuth[0].slice(0, trailingAuth[0].length - credentials.length);
+      return `${text.slice(0, trailingAuth.index)}${scheme}[redacted]`;
+    }
+  }
+  let start = text.length;
+  while (start > 0 && TOKEN_RUN_CHAR_PATTERN.test(text.charAt(start - 1))) {
+    start -= 1;
+  }
+  const visible = text.length - start;
+  if (visible > 0 && visible < 20 && completesRun(rest, 20 - visible, TOKEN_RUN_CHAR_PATTERN)) {
+    return `${text.slice(0, start)}[redacted]`;
+  }
+  return text;
+}
+
+/**
+ * Redact a bounded prefix of `value`, reading a short lookahead past the limit
+ * so a token run or auth-scheme value crossing the boundary is redacted rather
+ * than exposed when earlier replacements shorten the prefix. The result is
+ * capped back to `limit`.
+ */
+export function redactBoundedString(value: string, limit: number, lookahead: number): string {
+  const end = limit + lookahead;
+  const bounded = redactCrossingTail(value.slice(0, end), value.slice(end, end + 20));
+  return redactString(bounded, true).slice(0, limit);
+}
+
 /** A component stack, which needs the bundle position that follows a URL's query. */
 function redactComponentStack(value: string): string {
   return redactRuns(value, { keepIdentifiers: true, keepQueries: true });

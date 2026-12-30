@@ -11,6 +11,65 @@ import java.util.ArrayDeque
 class BoundedOutputQueueTest {
 
   @Test
+  fun notifiesDrainCompleteOnceForFragmentedSegments() {
+    val scheduled = ArrayDeque<() -> Unit>()
+    val deliveries = mutableListOf<Boolean>()
+    var completions = 0
+
+    val queue = BoundedOutputQueue(
+      maxPendingBytes = 1024 * 1024,
+      maxDrainBytes = 64 * 1024,
+      scheduleDrain = { scheduled.addLast(it) },
+      deliverData = { _, _, _ -> deliveries.add(false) },
+      deliverClosed = { _, _ -> },
+      deliverContinuation = { _, _, _ -> deliveries.add(true) },
+      deliverDrainComplete = { completions++ },
+    )
+
+    repeat(16) { i ->
+      queue.enqueue(ByteArray(4096) { (i + it).toByte() })
+    }
+    assertEquals(1, scheduled.size)
+    scheduled.removeFirst().invoke()
+
+    assertEquals(16, deliveries.size)
+    assertFalse(deliveries.first())
+    assertTrue(deliveries.drop(1).all { it })
+    assertEquals(1, completions)
+    assertTrue(scheduled.isEmpty())
+  }
+
+  @Test
+  fun notifiesDrainCompleteWhenDuplicateCloseFollowsDeliveredBytes() {
+    val scheduled = ArrayDeque<() -> Unit>()
+    val delivered = ByteArrayOutputStream()
+    var completions = 0
+
+    val queue = BoundedOutputQueue(
+      maxPendingBytes = 1024,
+      maxDrainBytes = 64,
+      scheduleDrain = { scheduled.addLast(it) },
+      deliverData = { bytes, offset, count -> delivered.write(bytes, offset, count) },
+      deliverClosed = { _, _ -> },
+      deliverDrainComplete = { completions++ },
+    )
+
+    queue.enqueue("first".toByteArray())
+    queue.enqueueClose(0, null)
+    scheduled.removeFirst().invoke()
+    assertEquals(1, completions)
+
+    // A bound source can still feed bytes and report another close after the
+    // first close was delivered; the second drain must still notify the screen.
+    queue.enqueue("second".toByteArray())
+    queue.enqueueClose(0, null)
+    scheduled.removeFirst().invoke()
+    assertEquals(2, completions)
+    assertEquals("firstsecond", String(delivered.toByteArray()))
+    assertTrue(scheduled.isEmpty())
+  }
+
+  @Test
   fun coalescesBurstIntoSingleScheduledDrainAndCapsPendingBytes() {
     val scheduled = ArrayDeque<() -> Unit>()
     val delivered = ByteArrayOutputStream()

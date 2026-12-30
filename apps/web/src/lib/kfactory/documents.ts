@@ -19,9 +19,13 @@ import { resolveKFactoryActorUserId } from './actor';
 import { appendKFactoryJournalEntry } from './journal';
 import { contentVersions, documentRevisions, documents, taskRevisionMilestones } from './schema';
 import {
+  kfactoryTaskRevisionContainsUnits,
   loadKFactoryTaskContext,
+  loadKFactoryTaskRevisionContext,
+  loadKFactoryTaskRevisionWorkflow,
+  loadKFactoryTaskWorkflowPin,
   lockKFactoryTaskContext,
-  type KFactoryTaskContext,
+  lockKFactoryTaskRow,
 } from './task-context';
 import { stableIdSchema } from './tasks';
 import { kfactoryWorkflowNameSchema } from './workflows';
@@ -364,10 +368,14 @@ type DocumentQueryExecutor = Pick<KFactoryDatabase, 'select'>;
 
 async function documentScopeExists(
   db: DocumentQueryExecutor,
-  context: KFactoryTaskContext,
+  context: { currentRevisionId: string; unitIds?: ReadonlySet<string> },
   { unitId, milestoneId }: { unitId?: string | null; milestoneId?: string | null }
 ) {
-  if (unitId != null) return milestoneId == null && context.unitIds.has(unitId);
+  if (unitId != null) {
+    if (milestoneId != null) return false;
+    if (context.unitIds !== undefined) return context.unitIds.has(unitId);
+    return kfactoryTaskRevisionContainsUnits(db, context.currentRevisionId, [unitId]);
+  }
   if (milestoneId == null) return true;
   const [milestone] = await db
     .select({ id: taskRevisionMilestones.milestoneId })
@@ -557,7 +565,7 @@ export async function listKFactoryDocuments(
     return { status: 'invalid_request' };
   const status = input.status ?? 'active';
   const limit = input.limit ?? 20;
-  const context = await loadKFactoryTaskContext(db, ownerId, taskId);
+  const context = await loadKFactoryTaskRevisionContext(db, ownerId, taskId);
   if (!context || !(await documentScopeExists(db, context, input))) {
     return { status: 'not_found' };
   }
@@ -1001,12 +1009,12 @@ export async function reviseKFactoryDocument(
     return { status: 'document_retired' };
   }
 
-  const context = await loadKFactoryTaskContext(db, input.ownerId, input.taskId);
-  if (!context) return { status: 'not_found' };
   const mediaType = input.input.mediaType ?? current.summary.currentRevision.mediaType;
   const role =
     input.input.role !== undefined ? input.input.role : current.summary.currentRevision.role;
-  if (role !== null && !context.workflow.documentRoles.includes(role)) {
+  const pin = await loadKFactoryTaskWorkflowPin(db, input.ownerId, input.taskId);
+  if (!pin) return { status: 'not_found' };
+  if (role !== null && !pin.workflow.documentRoles.includes(role)) {
     return { status: 'invalid_request' };
   }
 
@@ -1020,10 +1028,19 @@ export async function reviseKFactoryDocument(
       ...idempotency,
       responseSchema: kfactoryDocumentSummarySchema,
       write: async tx => {
-        const lockedContext = await lockKFactoryTaskContext(tx, input.ownerId, input.taskId);
-        if (!lockedContext) throw new KFactoryDocumentTaskMissingError();
-        if (role !== null && !lockedContext.workflow.documentRoles.includes(role)) {
-          throw new KFactoryDocumentInvalidContextError();
+        const locked = await lockKFactoryTaskRow(tx, input.ownerId, input.taskId);
+        if (!locked) throw new KFactoryDocumentTaskMissingError();
+        if (locked.currentRevisionId !== pin.currentRevisionId) {
+          const workflow = await loadKFactoryTaskRevisionWorkflow(
+            tx,
+            input.ownerId,
+            input.taskId,
+            locked.currentRevisionId
+          );
+          if (!workflow) throw new KFactoryDocumentTaskMissingError();
+          if (role !== null && !workflow.documentRoles.includes(role)) {
+            throw new KFactoryDocumentInvalidContextError();
+          }
         }
         const now = new Date();
         const nextVersion = input.input.expectedVersion + 1;

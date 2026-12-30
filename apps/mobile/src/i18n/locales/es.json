@@ -888,7 +888,8 @@
       "cancelReasonBitbucketReviewerDisabled": "Code Reviewer se desactivó para Bitbucket, así que esta revisión fue cancelada. Actívalo de nuevo y vuelve a ejecutar la revisión.",
       "cancelReasonBitbucketPullRequestChanged": "El pull request de Bitbucket cambió, así que esta revisión fue reemplazada.",
       "cancelReasonCancelled": "Esta revisión fue cancelada.",
-      "cancelReasonInterrupted": "Esta revisión fue interrumpida."
+      "cancelReasonInterrupted": "Esta revisión fue interrumpida.",
+      "gitlabCredentialRejected": "GitLab rechazó la credencial conectada al preparar esta revisión."
     },
     "reviewList": {
       "configureProvider": "Configurar proveedor",
@@ -1157,6 +1158,23 @@
         "disabled": "La selección de cómputo no está habilitada para esta organización.",
         "notOffered": "Esta asignación de cómputo ya no se ofrece."
       }
+    },
+    "computeNotice": {
+      "fallbackTitle": "El compute seleccionado no está disponible",
+      "fallbackDefaultReason": "La asignación de compute seleccionada no está disponible.",
+      "fallbackRunsOnDefault": "Las revisiones de código se ejecutan en el compute predeterminado de Kilo.",
+      "byocTitle": "Las revisiones de código usan tu compute de la nube",
+      "byocDescription": "Cada revisión de código se ejecuta en {{compute}}. Tu proveedor de nube factura ese compute a tu cuenta; los créditos de Kilo solo cubren el uso del modelo.",
+      "errorTitle": "El precio de Cloud Agent no está disponible",
+      "errorDescription": "Las revisiones de código usan Cloud Agents. No pudimos verificar la facturación de compute para esta cuenta.",
+      "policyTitle": "Compute para revisiones de código",
+      "policyIncluded": "Incluido",
+      "policyRollout": "Sin cargo (despliegue)",
+      "policyUnavailable": "No disponible para revisiones de código",
+      "paidTitle": "Las revisiones de código usan Cloud Agents de pago",
+      "paidDescription": "Cada revisión de código usa compute de Cloud Agent, un recurso de pago.",
+      "paidUsage": "Uso de compute: {{rate}}. Los costes de compute se cargan a tus créditos de Kilo, por separado del uso del modelo.",
+      "priceUnavailable": "Precio no disponible"
     }
   },
   "securityAgent": {
@@ -5371,6 +5389,7 @@
     "triggers": {
       "title": "Disparadores y webhooks",
       "subtitle": "Automatiza ejecuciones de Cloud Agent desde una llamada de webhook o una programación.",
+      "capped": "Mostrando los disparadores más recientes.",
       "new": "Nuevo disparador",
       "create": "Crear disparador",
       "emptyTitle": "Aún no hay disparadores",

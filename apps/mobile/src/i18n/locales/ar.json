@@ -894,7 +894,8 @@
       "cancelReasonBitbucketReviewerDisabled": "تم إيقاف Code Reviewer لـ Bitbucket، لذلك تم إلغاء هذه المراجعة. فعّله مرة أخرى، ثم أعد تشغيل المراجعة.",
       "cancelReasonBitbucketPullRequestChanged": "تغيّر طلب السحب في Bitbucket، لذلك تم استبدال هذه المراجعة.",
       "cancelReasonCancelled": "تم إلغاء هذه المراجعة.",
-      "cancelReasonInterrupted": "تمت مقاطعة هذه المراجعة."
+      "cancelReasonInterrupted": "تمت مقاطعة هذه المراجعة.",
+      "gitlabCredentialRejected": "رفض GitLab بيانات الاعتماد المتصلة أثناء تحضير هذه المراجعة."
     },
     "reviewList": {
       "configureProvider": "إعداد المزوّد",
@@ -1181,6 +1182,23 @@
         "disabled": "اختيار الحوسبة غير مفعّل لهذه المؤسسة.",
         "notOffered": "لم يعد تخصيص الحوسبة هذا متاحًا."
       }
+    },
+    "computeNotice": {
+      "fallbackTitle": "الحوسبة المحددة غير متاحة",
+      "fallbackDefaultReason": "تخصيص الحوسبة المحدد غير متاح.",
+      "fallbackRunsOnDefault": "تعمل مراجعات الكود على الحوسبة الافتراضية لـ Kilo.",
+      "byocTitle": "تستخدم مراجعات الكود الحوسبة السحابية الخاصة بك",
+      "byocDescription": "تعمل كل مراجعة كود على {{compute}}. يفوتر مزوّد السحابة الخاص بك تلك الحوسبة على حسابك؛ بينما تغطي أرصدة Kilo استخدام النماذج فقط.",
+      "errorTitle": "تسعير Cloud Agent غير متاح",
+      "errorDescription": "تستخدم مراجعات الكود Cloud Agents. تعذّر علينا التحقق من فوترة الحوسبة لهذا الحساب.",
+      "policyTitle": "حوسبة مراجعة الكود",
+      "policyIncluded": "مشمول",
+      "policyRollout": "دون رسوم (إطلاق تدريجي)",
+      "policyUnavailable": "غير متاح لمراجعات الكود",
+      "paidTitle": "تستخدم مراجعات الكود Cloud Agents المدفوعة",
+      "paidDescription": "تستخدم كل مراجعة كود حوسبة Cloud Agent، وهي مورد مدفوع.",
+      "paidUsage": "استخدام الحوسبة: {{rate}}. تُحتسب تكاليف الحوسبة من أرصدة Kilo الخاصة بك، بشكل منفصل عن استخدام النماذج.",
+      "priceUnavailable": "السعر غير متاح"
     }
   },
   "securityAgent": {
@@ -5668,6 +5686,7 @@
     "triggers": {
       "title": "المشغلات والويب هوك",
       "subtitle": "أتمت تشغيل Cloud Agent من استدعاء ويب هوك أو جدول زمني.",
+      "capped": "يتم عرض أحدث المشغلات.",
       "new": "مشغل جديد",
       "create": "أنشئ مشغلاً",
       "emptyTitle": "لا توجد مشغلات بعد",

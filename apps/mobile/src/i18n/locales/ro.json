@@ -1413,7 +1413,8 @@
       "cancelReasonBitbucketReviewerDisabled": "Code Reviewer a fost dezactivat pentru Bitbucket, deci această revizuire a fost anulată. Activează-l din nou, apoi reia revizuirea.",
       "cancelReasonBitbucketPullRequestChanged": "Cererea de pull Bitbucket s-a modificat, deci această revizuire a fost înlocuită.",
       "cancelReasonCancelled": "Această revizuire a fost anulată.",
-      "cancelReasonInterrupted": "Această revizuire a fost întreruptă."
+      "cancelReasonInterrupted": "Această revizuire a fost întreruptă.",
+      "gitlabCredentialRejected": "GitLab a respins acreditările conectate în timp ce pregătea această revizuire."
     },
     "reviewMemory": {
       "title": "Memoria revizuirilor",
@@ -1745,6 +1746,23 @@
         "disabled": "Selectarea resurselor de calcul nu este activată pentru această organizație.",
         "notOffered": "Această alocare de resurse de calcul nu mai este oferită."
       }
+    },
+    "computeNotice": {
+      "fallbackTitle": "Resursele de calcul selectate nu sunt disponibile",
+      "fallbackDefaultReason": "Alocarea de calcul selectată nu este disponibilă.",
+      "fallbackRunsOnDefault": "Revizuirile codului rulează pe resursele de calcul implicite Kilo.",
+      "byocTitle": "Revizuirile codului folosesc resursele tale de calcul din cloud",
+      "byocDescription": "Fiecare revizuire a codului rulează pe {{compute}}. Furnizorul tău cloud facturează acele resurse de calcul în contul tău; creditele Kilo acoperă doar utilizarea modelelor.",
+      "errorTitle": "Tarifarea agenților Cloud nu este disponibilă",
+      "errorDescription": "Revizuirile codului folosesc agenți Cloud. Nu am putut verifica facturarea resurselor de calcul pentru acest cont.",
+      "policyTitle": "Resurse de calcul pentru revizuirea codului",
+      "policyIncluded": "Inclus",
+      "policyRollout": "Fără cost (lansare)",
+      "policyUnavailable": "Indisponibil pentru revizuirile de cod",
+      "paidTitle": "Revizuirile codului folosesc agenți Cloud cu plată",
+      "paidDescription": "Fiecare revizuire a codului folosește resursele de calcul ale agenților Cloud, o resursă cu plată.",
+      "paidUsage": "Utilizarea resurselor de calcul: {{rate}}. Costurile resurselor de calcul sunt debitate din creditele tale Kilo, separat de utilizarea modelelor.",
+      "priceUnavailable": "Prețul nu este disponibil"
     }
   },
   "securityAgent": {
@@ -5371,6 +5389,7 @@
     "triggers": {
       "title": "Declanșatoare și webhook-uri",
       "subtitle": "Automatizează rulările Cloud Agent dintr-un apel webhook sau conform unui program.",
+      "capped": "Se afișează cele mai recente declanșatoare.",
       "new": "Declanșator nou",
       "create": "Creează declanșator",
       "emptyTitle": "Nu există declanșatoare încă",

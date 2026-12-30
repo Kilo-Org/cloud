@@ -5,7 +5,7 @@
 // read that stopped has no label coming: the terminal states drop that line, so
 // the heading and its back control sit on the header's first line.
 
-import { createElement } from 'react';
+import { createElement, type ReactNode } from 'react';
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 
 import type * as NowTickerModule from '@/lib/hooks/use-now-ticker';
@@ -32,10 +32,18 @@ type HeaderProps = {
   reserveEyebrow?: boolean;
   eyebrowPlaceholder?: unknown;
   backFallback?: unknown;
+  inlineActions?: ReactNode;
 };
 
 const headers = vi.hoisted(() => ({
   rendered: [] as HeaderProps[],
+}));
+
+const mutations = vi.hoisted(() => ({
+  calls: 0,
+  update: { mutate: vi.fn(), mutateAsync: vi.fn() },
+  linkSession: { mutate: vi.fn() },
+  unlinkSession: { mutate: vi.fn() },
 }));
 
 const nowTicker = vi.hoisted(() => ({ calls: 0 }));
@@ -91,7 +99,7 @@ vi.mock('@/components/query-error', () => ({ QueryError: 'QueryError' }));
 vi.mock('@/components/screen-header', () => ({
   ScreenHeader: (props: HeaderProps) => {
     headers.rendered.push(props);
-    return null;
+    return props.inlineActions ?? null;
   },
 }));
 vi.mock('@/lib/hooks/use-now-ticker', async importOriginal => {
@@ -109,10 +117,14 @@ vi.mock('@/lib/hooks/use-theme-colors', () => ({
 }));
 vi.mock('@/lib/hooks/use-todos', () => ({
   useTodoItem: () => query,
-  useTodoItemMutations: () => ({
-    update: { mutate: vi.fn(), mutateAsync: vi.fn() },
-    unlinkSession: { mutate: vi.fn() },
-  }),
+  useTodoItemMutations: () => {
+    mutations.calls += 1;
+    return {
+      update: mutations.update,
+      linkSession: mutations.linkSession,
+      unlinkSession: mutations.unlinkSession,
+    };
+  },
 }));
 
 function renderScreen(itemId = 'item-1'): TestRenderer.ReactTestRenderer {
@@ -186,6 +198,11 @@ beforeEach(() => {
   query.error = null;
   query.refetch.mockClear();
   headers.rendered = [];
+  mutations.calls = 0;
+  mutations.update.mutate.mockReset();
+  mutations.update.mutateAsync.mockReset();
+  mutations.linkSession.mutate.mockReset();
+  mutations.unlinkSession.mutate.mockReset();
   nowTicker.calls = 0;
 });
 
@@ -194,6 +211,45 @@ afterEach(() => {
   vi.clearAllTimers();
   vi.useRealTimers();
 });
+
+const DETAIL_TODO = {
+  id: 'item-1',
+  listId: 'list-1',
+  title: 'Ship the release',
+  notes: '# Notes',
+  doneAt: null,
+  position: 'a0',
+  createdAt: '2026-01-01T00:00:00.000Z',
+  updatedAt: '2026-01-01T00:00:00.000Z',
+  sessions: [
+    {
+      sessionId: 'session-1',
+      title: 'Session',
+      status: null,
+      prUrl: null,
+      prVerified: true,
+      lastActivityAt: null,
+      origin: 'linked',
+      linkedAt: '2026-01-01T00:00:00.000Z',
+    },
+  ],
+  list: {
+    id: 'list-1',
+    organizationId: null,
+    name: 'Release',
+    emoji: null,
+    gitUrl: null,
+    mode: null,
+    model: null,
+    variant: null,
+    position: 'a0',
+    archivedAt: null,
+    createdAt: '2026-01-01T00:00:00.000Z',
+    updatedAt: '2026-01-01T00:00:00.000Z',
+    openCount: 1,
+    totalCount: 1,
+  },
+};
 
 describe('todo detail header', () => {
   it('reserves the list line under the surface title while the to-do loads', () => {
@@ -244,6 +300,35 @@ function propOf(instance: TestRenderer.ReactTestInstance | undefined, key: strin
   return instance.props[key];
   /* eslint-enable typescript-eslint/no-unsafe-member-access */
 }
+
+describe('todo detail mutation scoping', () => {
+  it('instantiates one item mutation hook and shares its controls with the detail actions', () => {
+    query.data = DETAIL_TODO;
+    const renderer = renderScreen();
+
+    expect(mutations.calls).toBe(1);
+
+    const notes = renderer.root.findAllByType('TodoNotesSection')[0];
+    expect(propOf(notes, 'update')).toBe(mutations.update);
+
+    const actions = renderer.root.findAllByType('TodoStartActions')[0];
+    expect(propOf(actions, 'linkSession')).toBe(mutations.linkSession);
+    expect(propOf(actions, 'todo')).toBe(DETAIL_TODO);
+
+    const iconButton = renderer.root.findAllByType('IconButton')[0];
+    act(() => {
+      (propOf(iconButton, 'onPress') as () => void)();
+    });
+    expect(mutations.update.mutate).toHaveBeenCalledWith({ id: 'item-1', done: true });
+
+    const donePrompt = renderer.root.findAllByType('Pressable')[0];
+    act(() => {
+      (propOf(donePrompt, 'onPress') as () => void)();
+    });
+    expect(mutations.update.mutate).toHaveBeenCalledWith({ id: 'item-1', done: true });
+    renderer.unmount();
+  });
+});
 
 function hasProp(instance: TestRenderer.ReactTestInstance | undefined, key: string): boolean {
   if (!instance) {

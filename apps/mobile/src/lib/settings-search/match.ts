@@ -85,6 +85,15 @@ function isAliasedLetter(letter: string): letter is keyof typeof LATIN_ALIAS {
 
 const MARK = /\p{M}/u;
 
+function isAscii(value: string): boolean {
+  for (let index = 0; index < value.length; index += 1) {
+    if ((value.codePointAt(index) ?? 0) > 127) {
+      return false;
+    }
+  }
+  return true;
+}
+
 function primaryLanguage(locale: string): string {
   const primary = locale.toLocaleLowerCase('en').split(/[-_]/u)[0] ?? '';
   return /^[a-z]{2,3}$/u.test(primary) ? primary : '';
@@ -146,6 +155,23 @@ function stripOptionalMarks(value: string): string {
  * trailing accents on the same original label range.
  */
 function fold(value: string, rules: LocaleRules, mapping?: FoldMapping): string {
+  if (isAscii(value)) {
+    let ascii = '';
+    for (let index = 0; index < value.length; index += 1) {
+      const lowered = lowercaseForLocale(value[index] ?? '', rules.language);
+      ascii += lowered;
+      if (mapping !== undefined) {
+        let unit = 0;
+        while (unit < lowered.length) {
+          mapping.starts.push(index);
+          mapping.ends.push(index + 1);
+          unit += 1;
+        }
+      }
+    }
+    return ascii;
+  }
+
   let text = '';
 
   const append = (chunk: string, start: number, end: number) => {
@@ -267,11 +293,21 @@ export function prepareSettingsSearch<T extends SettingsSearchText>(
   locale: string
 ) {
   const rules = localeRules(locale);
+  const foldedFields = new Map<string, string>();
+  const foldField = (value: string): string => {
+    const cached = foldedFields.get(value);
+    if (cached !== undefined) {
+      return cached;
+    }
+    const folded = fold(value, rules);
+    foldedFields.set(value, folded);
+    return folded;
+  };
   const prepared: PreparedEntry<T>[] = entries.map(entry => ({
     entry,
     label: foldLabel(entry.label, rules),
-    context: entry.context === undefined ? null : fold(entry.context, rules),
-    keywords: (entry.keywords ?? []).map(keyword => fold(keyword, rules)),
+    context: entry.context === undefined ? null : foldField(entry.context),
+    keywords: (entry.keywords ?? []).map(keyword => foldField(keyword)),
   }));
 
   return (query: string) => {

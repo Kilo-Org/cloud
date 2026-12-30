@@ -99,6 +99,88 @@ const personalReviewAgentProcedure = baseProcedure.use(({ ctx, next }) => {
   return next();
 });
 
+type PersonalReviewConfigWriteInput = {
+  ctx: Parameters<typeof reviewWorkGrantConsent>[0];
+  owner: { type: 'user'; id: string; userId: string };
+  platform: string;
+  previousConfig: Awaited<ReturnType<typeof getAgentConfigForOwner>>;
+  config: CodeReviewAgentConfig;
+  authorizesScope: boolean;
+  gitlabSettlement: {
+    enroll: boolean;
+    repairUnchangedEnabledConnection: boolean;
+  };
+  webhookSync: {
+    shouldSync: boolean;
+    selectedRepositoryIds: Array<number | string>;
+    previousRepositoryIds: Array<number | string>;
+    logLabel: 'saveReviewConfig' | 'patchReviewConfig';
+  };
+};
+
+async function writePersonalReviewConfig({
+  ctx,
+  owner,
+  platform,
+  previousConfig,
+  config,
+  authorizesScope,
+  gitlabSettlement,
+  webhookSync,
+}: PersonalReviewConfigWriteInput) {
+  const writtenConfigRow = await upsertAgentConfigForOwner({
+    owner,
+    agentType: 'code_review',
+    platform,
+    deferRetirements: platform === PLATFORM.GITLAB,
+    workGrantConsent: authorizesScope
+      ? reviewWorkGrantConsent(ctx, owner, platform, 'scope')
+      : undefined,
+    preserveCodeReviewRepositorySelection: !authorizesScope,
+    config,
+    preserveCodeReviewFeatureSettings: true,
+    createdBy: ctx.user.id,
+  });
+  if (platform === PLATFORM.GITLAB) {
+    await settleGitLabReviewConfigWrite({
+      owner,
+      userId: ctx.user.id,
+      platform,
+      previousConfig,
+      writtenConfigRow,
+      enroll: gitlabSettlement.enroll,
+      repairUnchangedEnabledConnection: gitlabSettlement.repairUnchangedEnabledConnection,
+      authorizesScope,
+    });
+  }
+
+  const webhookSyncResult = await synchronizeGitLabReviewWebhooks({
+    owner,
+    userId: ctx.user.id,
+    shouldSync: webhookSync.shouldSync,
+    selectedRepositoryIds: webhookSync.selectedRepositoryIds,
+    previousRepositoryIds: webhookSync.previousRepositoryIds,
+    logLabel: webhookSync.logLabel,
+  });
+
+  return {
+    success: true,
+    webhookSync: webhookSyncResult,
+  };
+}
+
+function rethrowReviewConfigWriteError(
+  error: unknown,
+  context: { logMessage: string; errorMessage: string }
+): never {
+  if (error instanceof TRPCError) throw error;
+  console.error(context.logMessage, error);
+  throw new TRPCError({
+    code: 'INTERNAL_SERVER_ERROR',
+    message: context.errorMessage,
+  });
+}
+
 export const personalReviewAgentRouter = createTRPCRouter({
   createManualReviewJob: personalReviewAgentProcedure
     .meta({ uts: KILO_API_UTS_SCOPES.codeReviewsWrite })
@@ -249,15 +331,11 @@ export const personalReviewAgentRouter = createTRPCRouter({
           input.repositorySelectionMode !== undefined ||
           input.selectedRepositoryIds !== undefined ||
           input.manuallyAddedRepositories !== undefined;
-        const writtenConfigRow = await upsertAgentConfigForOwner({
+        return await writePersonalReviewConfig({
+          ctx,
           owner,
-          agentType: 'code_review',
           platform,
-          deferRetirements: platform === PLATFORM.GITLAB,
-          workGrantConsent: authorizesScope
-            ? reviewWorkGrantConsent(ctx, owner, platform, 'scope')
-            : undefined,
-          preserveCodeReviewRepositorySelection: !authorizesScope,
+          previousConfig,
           config: {
             review_style: input.reviewStyle,
             focus_areas: input.focusAreas,
@@ -281,45 +359,26 @@ export const personalReviewAgentRouter = createTRPCRouter({
             review_memory_enabled: false,
             review_analytics_enabled: false,
           },
-          preserveCodeReviewFeatureSettings: true,
-          createdBy: ctx.user.id,
-        });
-        if (platform === PLATFORM.GITLAB) {
-          await settleGitLabReviewConfigWrite({
-            owner,
-            userId: ctx.user.id,
-            platform,
-            previousConfig,
-            writtenConfigRow,
+          authorizesScope,
+          gitlabSettlement: {
             enroll: true,
             repairUnchangedEnabledConnection: false,
-            authorizesScope,
-          });
-        }
-
-        const webhookSyncResult = await synchronizeGitLabReviewWebhooks({
-          owner,
-          userId: ctx.user.id,
-          shouldSync:
-            platform === PLATFORM.GITLAB &&
-            authorizesScope &&
-            input.autoConfigureWebhooks !== false &&
-            repositorySelectionMode === 'selected',
-          selectedRepositoryIds: deduplicatedSelectedRepositoryIds,
-          previousRepositoryIds: previousRepoIds,
-          logLabel: 'saveReviewConfig',
+          },
+          webhookSync: {
+            shouldSync:
+              platform === PLATFORM.GITLAB &&
+              authorizesScope &&
+              input.autoConfigureWebhooks !== false &&
+              repositorySelectionMode === 'selected',
+            selectedRepositoryIds: deduplicatedSelectedRepositoryIds,
+            previousRepositoryIds: previousRepoIds,
+            logLabel: 'saveReviewConfig',
+          },
         });
-
-        return {
-          success: true,
-          webhookSync: webhookSyncResult,
-        };
       } catch (error) {
-        if (error instanceof TRPCError) throw error;
-        console.error('Error saving review config:', error);
-        throw new TRPCError({
-          code: 'INTERNAL_SERVER_ERROR',
-          message: 'Failed to save review configuration',
+        rethrowReviewConfigWriteError(error, {
+          logMessage: 'Error saving review config:',
+          errorMessage: 'Failed to save review configuration',
         });
       }
     }),
@@ -459,15 +518,16 @@ export const personalReviewAgentRouter = createTRPCRouter({
           patchesSelection ||
           input.manuallyAddedRepositories !== undefined;
 
-        const writtenConfigRow = await upsertAgentConfigForOwner({
+        // GitLab webhook sync runs ONLY when the patch actually carries
+        // `selectedRepositoryIds` or `selectedRepositoryDelta`. A patch that
+        // doesn't touch selection (e.g. mobile updating `focusAreas`) must
+        // not mutate integration metadata. Auto-configure is honored when
+        // present, defaulting to true to match the full-save default.
+        return await writePersonalReviewConfig({
+          ctx,
           owner,
-          agentType: 'code_review',
           platform,
-          deferRetirements: platform === PLATFORM.GITLAB,
-          workGrantConsent: authorizesScope
-            ? reviewWorkGrantConsent(ctx, owner, platform, 'scope')
-            : undefined,
-          preserveCodeReviewRepositorySelection: !authorizesScope,
+          previousConfig,
           config: {
             review_style: merged.reviewStyle ?? 'balanced',
             focus_areas: merged.focusAreas ?? [],
@@ -496,54 +556,30 @@ export const personalReviewAgentRouter = createTRPCRouter({
             review_memory_enabled: false,
             review_analytics_enabled: false,
           },
-          preserveCodeReviewFeatureSettings: true,
-          createdBy: ctx.user.id,
-        });
-        if (isGitLab) {
-          await settleGitLabReviewConfigWrite({
-            owner,
-            userId: ctx.user.id,
-            platform,
-            previousConfig,
-            writtenConfigRow,
+          authorizesScope,
+          gitlabSettlement: {
             enroll:
               input.selectedRepositoryIds !== undefined ||
               input.selectedRepositoryDelta !== undefined ||
               input.manuallyAddedRepositories !== undefined,
             repairUnchangedEnabledConnection: true,
-            authorizesScope,
-          });
-        }
-
-        // GitLab webhook sync runs ONLY when the patch actually carries
-        // `selectedRepositoryIds` or `selectedRepositoryDelta`. A patch that
-        // doesn't touch selection (e.g. mobile updating `focusAreas`) must
-        // not mutate integration metadata. Auto-configure is honored when
-        // present, defaulting to true to match the full-save default.
-        const webhookSyncResult = await synchronizeGitLabReviewWebhooks({
-          owner,
-          userId: ctx.user.id,
-          shouldSync:
-            isGitLab &&
-            (input.selectedRepositoryIds !== undefined ||
-              input.selectedRepositoryDelta !== undefined) &&
-            (input.autoConfigureWebhooks ?? true) &&
-            repositorySelectionMode === 'selected',
-          selectedRepositoryIds: deduplicatedEffectiveSelectedRepositoryIds,
-          previousRepositoryIds: previousRepoIds,
-          logLabel: 'patchReviewConfig',
+          },
+          webhookSync: {
+            shouldSync:
+              isGitLab &&
+              (input.selectedRepositoryIds !== undefined ||
+                input.selectedRepositoryDelta !== undefined) &&
+              (input.autoConfigureWebhooks ?? true) &&
+              repositorySelectionMode === 'selected',
+            selectedRepositoryIds: deduplicatedEffectiveSelectedRepositoryIds,
+            previousRepositoryIds: previousRepoIds,
+            logLabel: 'patchReviewConfig',
+          },
         });
-
-        return {
-          success: true,
-          webhookSync: webhookSyncResult,
-        };
       } catch (error) {
-        if (error instanceof TRPCError) throw error;
-        console.error('Error patching review config:', error);
-        throw new TRPCError({
-          code: 'INTERNAL_SERVER_ERROR',
-          message: 'Failed to patch review configuration',
+        rethrowReviewConfigWriteError(error, {
+          logMessage: 'Error patching review config:',
+          errorMessage: 'Failed to patch review configuration',
         });
       }
     }),

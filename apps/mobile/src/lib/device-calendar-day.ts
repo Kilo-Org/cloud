@@ -1,12 +1,9 @@
 import { dateTimeFormat } from '@/lib/intl-cache';
+import { DAY_MS, DAY_PART_OPTIONS, DAY_TIME_OPTIONS } from './device-calendar-day-parts';
 
-const DAY_MS = 24 * 60 * 60 * 1000;
+export { calendarDayStartMs } from './device-calendar-day-bounds';
 
-const DAY_PART_OPTIONS: Intl.DateTimeFormatOptions = {
-  year: 'numeric',
-  month: '2-digit',
-  day: '2-digit',
-};
+export type CalendarDayCandidate = Readonly<{ index: number; startMs: number }>;
 
 /** How long a computed calendar-day index stays reusable. */
 const CALENDAR_DAY_CACHE_TTL_MS = 5 * 60 * 1000;
@@ -84,6 +81,94 @@ export function calendarDayIndex(date: Date, timeZone: string): number {
   const index = Date.UTC(year, month - 1, day) / DAY_MS;
   cacheCalendarDayIndex(timeZone, time, { index, createdAt: now });
   return index;
+}
+
+/**
+ * Resolve the local calendar day of `date` together with a candidate UTC start
+ * of that day, in a single formatted-parts pass. The candidate is derived from
+ * the local wall clock at `date`, so on a day whose offset changed at midnight
+ * it can belong to an adjacent local day and must be checked with
+ * `isCalendarDayStartInDay` before reusing it as a lower bound.
+ */
+export function calendarDayCandidate(
+  date: Date,
+  timeZone: string
+): CalendarDayCandidate | undefined {
+  const time = date.getTime();
+  if (Number.isNaN(time)) {
+    return undefined;
+  }
+  const parts = dateTimeFormat('en-US', { ...DAY_TIME_OPTIONS, timeZone }).formatToParts(date);
+  let year = Number.NaN;
+  let month = Number.NaN;
+  let day = Number.NaN;
+  let hour = Number.NaN;
+  let minute = Number.NaN;
+  let second = Number.NaN;
+  for (const part of parts) {
+    if (part.type === 'year') {
+      year = Number(part.value);
+    } else if (part.type === 'month') {
+      month = Number(part.value);
+    } else if (part.type === 'day') {
+      day = Number(part.value);
+    } else if (part.type === 'hour') {
+      hour = Number(part.value);
+    } else if (part.type === 'minute') {
+      minute = Number(part.value);
+    } else if (part.type === 'second') {
+      second = Number(part.value);
+    }
+  }
+  if (
+    !Number.isFinite(year) ||
+    !Number.isFinite(month) ||
+    !Number.isFinite(day) ||
+    !Number.isFinite(hour) ||
+    !Number.isFinite(minute) ||
+    !Number.isFinite(second)
+  ) {
+    return undefined;
+  }
+  const dayStartUtc = Date.UTC(year, month - 1, day);
+  const offsetMs =
+    Date.UTC(year, month - 1, day, hour, minute, second) - Math.floor(time / 1000) * 1000;
+  const startMs = dayStartUtc - offsetMs;
+  if (!Number.isFinite(startMs)) {
+    return undefined;
+  }
+  return { index: dayStartUtc / DAY_MS, startMs };
+}
+
+/**
+ * Whether `candidate.startMs` really falls on `candidate.index`'s local
+ * calendar day in `timeZone`. A candidate that fails this check cannot safely
+ * bound the day: a transition at or near midnight moved the offset between the
+ * candidate wall clock and the sampled row.
+ */
+export function isCalendarDayStartInDay(
+  candidate: CalendarDayCandidate,
+  timeZone: string
+): boolean {
+  const parts = dateTimeFormat('en-US', { ...DAY_PART_OPTIONS, timeZone }).formatToParts(
+    new Date(candidate.startMs)
+  );
+  let year = Number.NaN;
+  let month = Number.NaN;
+  let day = Number.NaN;
+  for (const part of parts) {
+    if (part.type === 'year') {
+      year = Number(part.value);
+    } else if (part.type === 'month') {
+      month = Number(part.value);
+    } else if (part.type === 'day') {
+      day = Number(part.value);
+    }
+  }
+  if (!Number.isFinite(year) || !Number.isFinite(month) || !Number.isFinite(day)) {
+    return false;
+  }
+  return Date.UTC(year, month - 1, day) / DAY_MS === candidate.index;
 }
 
 /**

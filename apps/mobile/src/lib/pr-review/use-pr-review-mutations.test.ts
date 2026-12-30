@@ -29,11 +29,14 @@ import { InfiniteQueryObserver, QueryClient } from '@tanstack/react-query';
 import type * as ReactQueryModule from '@tanstack/react-query';
 import type * as OperationKeyModule from '@/lib/operation-key';
 import { i18n } from '@/i18n';
-import { prIntentFingerprint } from '@kilocode/app-shared/pr-review';
+import { prIntentFingerprint, TERMS_REQUIRED_MESSAGE } from '@kilocode/app-shared/pr-review';
 import type * as ProviderPrRefModule from '@/lib/pr-review/provider-pr-ref';
 import { type ProviderPrRef, type ProviderPrTriple } from '@/lib/pr-review/provider-pr-ref';
 import { buildProviderSubmitInput, formatPendingCommentBody } from './build-submit-review-input';
-import { PR_OPERATION_AMBIGUOUS_MESSAGE } from './merge/pr-operation-ledger';
+import {
+  PR_OPERATION_AMBIGUOUS_MESSAGE,
+  PR_OPERATION_PERSISTENCE_FAILED_MESSAGE,
+} from './merge/pr-operation-ledger';
 import { useCreateReviewCommentMutation, useSubmitReviewMutation } from './use-pr-review-mutations';
 
 const hoistedKeys = vi.hoisted(() => ({
@@ -211,6 +214,20 @@ const REVIEW_INPUT = {
   comments: [{ path: 'README.md', line: 3, side: 'RIGHT' as const, body: 'nit' }],
 };
 
+function makeRejection(code: string, message?: string): Error {
+  const error = new Error(message ?? 'rejected');
+  Object.assign(error, { data: { code, ...(message ? { message } : {}) } });
+  return error;
+}
+
+const DETERMINISTIC_REJECTIONS: [string, Error][] = [
+  ['bad-request', makeRejection('BAD_REQUEST', 'Cannot approve your own pull request')],
+  ['forbidden', makeRejection('FORBIDDEN', 'Resource not accessible by integration')],
+  ['reconnect (unauthorized)', makeRejection('UNAUTHORIZED', 'Bad credentials')],
+  ['reconnect (precondition)', makeRejection('PRECONDITION_FAILED', 'reconnect')],
+  ['terms-required', makeRejection('PRECONDITION_FAILED', TERMS_REQUIRED_MESSAGE)],
+];
+
 function resetMocks() {
   lastCapturedOptions = null;
   scopeOverride = null;
@@ -334,6 +351,35 @@ describe('useCreateReviewCommentMutation (P1-A-08c wiring)', () => {
       refetchType: 'none',
     });
   });
+
+  it('still refreshes on ambiguous and persistence-failed ledger markers', () => {
+    useCreateReviewCommentMutation(REF);
+    lastCapturedOptions?.onError?.(new Error(PR_OPERATION_AMBIGUOUS_MESSAGE));
+    expect(invalidateQueriesMock).toHaveBeenCalledWith({
+      queryKey: ['githubPrReview', 'getPullRequest'],
+    });
+
+    resetMocks();
+    useCreateReviewCommentMutation(REF);
+    lastCapturedOptions?.onError?.(new Error(PR_OPERATION_PERSISTENCE_FAILED_MESSAGE));
+    expect(invalidateQueriesMock).toHaveBeenCalledWith({
+      queryKey: ['githubPrReview', 'getPullRequest'],
+    });
+    expect(invalidateQueriesMock).toHaveBeenCalledWith({
+      queryKey: [['githubPrReview', 'listReviewThreads'], { input: REF, type: 'infinite' }],
+      refetchType: 'none',
+    });
+  });
+
+  it.each(DETERMINISTIC_REJECTIONS)(
+    'skips both PR review cache refreshes on a deterministic %s rejection',
+    (_label, error) => {
+      useCreateReviewCommentMutation(REF);
+      lastCapturedOptions?.onError?.(error);
+      expect(toastErrorMock).toHaveBeenCalledWith(error.message);
+      expect(invalidateQueriesMock).not.toHaveBeenCalled();
+    }
+  );
 
   it('onSuccess invalidates the PR review caches (overview + threads)', async () => {
     useCreateReviewCommentMutation(REF);
@@ -675,6 +721,39 @@ describe('useSubmitReviewMutation (P1-A-08c wiring)', () => {
     }
   });
 
+  it('refreshes on retryable and persistence-failed failures', () => {
+    useSubmitReviewMutation(REF);
+    lastCapturedOptions?.onError?.(makeRejection('INTERNAL_SERVER_ERROR', 'boom'));
+    expect(invalidateQueriesMock).toHaveBeenCalledWith({
+      queryKey: ['githubPrReview', 'getPullRequest'],
+    });
+    expect(invalidateQueriesMock).toHaveBeenCalledWith({
+      queryKey: [['githubPrReview', 'listReviewThreads'], { input: REF, type: 'infinite' }],
+      refetchType: 'none',
+    });
+
+    resetMocks();
+    useSubmitReviewMutation(REF);
+    lastCapturedOptions?.onError?.(new Error(PR_OPERATION_PERSISTENCE_FAILED_MESSAGE));
+    expect(invalidateQueriesMock).toHaveBeenCalledWith({
+      queryKey: ['githubPrReview', 'getPullRequest'],
+    });
+    expect(invalidateQueriesMock).toHaveBeenCalledWith({
+      queryKey: [['githubPrReview', 'listReviewThreads'], { input: REF, type: 'infinite' }],
+      refetchType: 'none',
+    });
+  });
+
+  it.each(DETERMINISTIC_REJECTIONS)(
+    'skips both PR review cache refreshes on a deterministic %s rejection',
+    (_label, error) => {
+      useSubmitReviewMutation(REF);
+      lastCapturedOptions?.onError?.(error);
+      expect(toastErrorMock).toHaveBeenCalledWith(error.message);
+      expect(invalidateQueriesMock).not.toHaveBeenCalled();
+    }
+  );
+
   it('onSuccess invalidates the PR review caches (overview + threads)', async () => {
     useSubmitReviewMutation(REF);
 
@@ -922,6 +1001,26 @@ describe('review cache refresh work count (real QueryClient)', () => {
     expect(currentQueryClient.getQueryData(cachedOnlyKey)).toBeDefined();
 
     unrelated.unsubscribe();
+    active.unsubscribe();
+  });
+
+  it('does zero review cache work when both mutations reject deterministically', async () => {
+    const calls: number[] = [];
+    const active = mountThreads(GITHUB_THREADS_KEY, pageParam => {
+      calls.push(pageParam);
+    });
+    await active.observer.refetch();
+    calls.length = 0;
+
+    useCreateReviewCommentMutation(REF);
+    lastCapturedOptions?.onError?.(makeRejection('BAD_REQUEST', 'bad'));
+    useSubmitReviewMutation(REF);
+    lastCapturedOptions?.onError?.(makeRejection('FORBIDDEN', 'nope'));
+    await Promise.resolve();
+
+    expect(invalidateQueriesMock).not.toHaveBeenCalled();
+    expect(calls).toEqual([]);
+    expect(active.observer.getCurrentResult().data?.pages).toHaveLength(1);
     active.unsubscribe();
   });
 

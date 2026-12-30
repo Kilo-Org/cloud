@@ -26,34 +26,11 @@ import {
 import { credit_transactions } from '@kilocode/db/schema';
 import { refreshExpirationPointer } from '@kilocode/web-shared/lib/creditAdjustments';
 import { eq } from 'drizzle-orm';
-import { confirmProceed } from './lib/expire-credits-script-utils';
-
-type CreditMutation = {
-  type: 'credit_transaction';
-  id: string;
-  user_id: string;
-  old: {
-    expiry_date: string | null;
-    expiration_baseline_microdollars_used: number | null;
-  };
-  new: {
-    expiry_date: string;
-    expiration_baseline_microdollars_used: number;
-  };
-};
-
-type UserMutation = {
-  type: 'kilocode_user';
-  id: string;
-  old: {
-    next_credit_expiration_at: string | null;
-  };
-  new: {
-    next_credit_expiration_at_input: string;
-  };
-};
-
-type Mutation = CreditMutation | UserMutation;
+import {
+  confirmProceed,
+  parseExpireFreeCreditsMutationLine,
+  type ExpireFreeCreditsCreditMutation,
+} from './lib/expire-credits-script-utils';
 
 async function main() {
   const args = process.argv.slice(2);
@@ -74,16 +51,26 @@ async function main() {
   console.log(`Database: ${primaryDatabaseHost()}\n`);
 
   // Parse mutations
-  const creditMutations: CreditMutation[] = [];
+  const creditMutations: ExpireFreeCreditsCreditMutation[] = [];
   const userIds = new Set<string>();
 
   const rl = createInterface({ input: createReadStream(mutationsFile) });
+  let lineNumber = 0;
   for await (const line of rl) {
-    const mutation: Mutation = JSON.parse(line);
-    if (mutation.type === 'credit_transaction') {
-      creditMutations.push(mutation);
-    } else if (mutation.type === 'kilocode_user') {
-      userIds.add(mutation.id);
+    lineNumber++;
+    if (line.trim() === '') continue;
+    const mutation = parseExpireFreeCreditsMutationLine(line, lineNumber);
+    switch (mutation.type) {
+      case 'credit_transaction':
+        creditMutations.push(mutation);
+        break;
+      case 'kilocode_user':
+        userIds.add(mutation.id);
+        break;
+      default: {
+        const exhaustive: never = mutation;
+        throw new Error(`Unknown mutation type: ${JSON.stringify(exhaustive)}`);
+      }
     }
   }
 

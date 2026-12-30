@@ -1385,7 +1385,8 @@
       "cancelReasonBitbucketReviewerDisabled": "Code Reviewer stängdes av för Bitbucket, så denna granskning avbröts. Aktivera den igen och kör sedan om granskningen.",
       "cancelReasonBitbucketPullRequestChanged": "Bitbucket-pull requesten ändrades, så denna granskning ersattes.",
       "cancelReasonCancelled": "Denna granskning avbröts.",
-      "cancelReasonInterrupted": "Denna granskning avbröts."
+      "cancelReasonInterrupted": "Denna granskning avbröts.",
+      "gitlabCredentialRejected": "GitLab avvisade den anslutna autentiseringsuppgiften när granskningen förbereddes."
     },
     "reviewMemory": {
       "title": "Granskningsminne",
@@ -1711,6 +1712,23 @@
         "disabled": "Beräkningsval är inte aktiverat för den här organisationen.",
         "notOffered": "Den här beräkningsallokeringen erbjuds inte längre."
       }
+    },
+    "computeNotice": {
+      "fallbackTitle": "Den valda beräkningsresursen är inte tillgänglig",
+      "fallbackDefaultReason": "Den valda beräkningsallokeringen är inte tillgänglig.",
+      "fallbackRunsOnDefault": "Kodgranskningar körs på Kilos standardberäkning.",
+      "byocTitle": "Kodgranskningar använder dina beräkningsresurser i molnet",
+      "byocDescription": "Varje kodgranskning körs på {{compute}}. Din molnleverantör fakturerar den beräkningsresursen till ditt konto; Kilo-krediter täcker endast modellanvändningen.",
+      "errorTitle": "Prissättning för Cloud Agents är inte tillgänglig",
+      "errorDescription": "Kodgranskningar använder Cloud Agents. Vi kunde inte verifiera beräkningsfaktureringen för det här kontot.",
+      "policyTitle": "Beräkningsresurs för kodgranskning",
+      "policyIncluded": "Ingår",
+      "policyRollout": "Ingen kostnad (utrullning)",
+      "policyUnavailable": "Inte tillgänglig för kodgranskningar",
+      "paidTitle": "Kodgranskningar använder betalda Cloud Agents",
+      "paidDescription": "Varje kodgranskning använder Cloud Agent-beräkning, en betald resurs.",
+      "paidUsage": "Beräkningsanvändning: {{rate}}. Beräkningskostnader debiteras dina Kilo-krediter, separat från modellanvändningen.",
+      "priceUnavailable": "Priset är inte tillgängligt"
     }
   },
   "securityAgent": {
@@ -5272,6 +5290,7 @@
     "triggers": {
       "title": "Utlösare och webhooks",
       "subtitle": "Automatisera Cloud Agent-körningar från ett webhookanrop eller enligt ett schema.",
+      "capped": "Visar de senaste utlösarna.",
       "new": "Ny utlösare",
       "create": "Skapa utlösare",
       "emptyTitle": "Inga utlösare än",

@@ -1092,6 +1092,217 @@ describe('queue', () => {
     expect(retry).not.toHaveBeenCalled();
   });
 
+  it('skips an oversized single JSON string item and ingests its sibling', async () => {
+    const ingest = vi.fn(async () => ({ changes: [] }));
+    mockIngestWithR2(ingest);
+    const limit = vi.fn(async () => [{ session_id: 'ses_string_cap' }]);
+    const where = vi.fn(() => ({ limit }));
+    const from = vi.fn(() => ({ where }));
+    vi.mocked(getWorkerDb).mockReturnValue({ select: vi.fn(() => ({ from })) } as never);
+
+    const body = JSON.stringify({
+      data: [
+        { type: 'message', data: { id: 'msg_big', content: 'x'.repeat(20_000) } },
+        { type: 'message', data: { id: 'msg_after' } },
+      ],
+    });
+    const deleteObject = vi.fn(async () => undefined);
+    const env = {
+      HYPERDRIVE: { connectionString: 'postgres://unused' },
+      SESSION_INGEST_R2: {
+        get: vi.fn(async () => new Response(body)),
+        put: vi.fn(async () => undefined),
+        delete: deleteObject,
+      },
+    } as never;
+    const ack = vi.fn();
+    const retry = vi.fn();
+    const error = vi.spyOn(console, 'error').mockImplementation(() => {});
+
+    await queue(
+      {
+        messages: [
+          {
+            body: {
+              r2Key: 'ingest/usr_string/ses_string_cap/string',
+              kiloUserId: 'usr_string',
+              sessionId: 'ses_string_cap',
+              ingestVersion: 1,
+              ingestedAt: 1,
+            },
+            ack,
+            retry,
+          },
+        ],
+      } as never,
+      env,
+      { waitUntil: vi.fn() } as unknown as ExecutionContext
+    );
+    error.mockRestore();
+
+    expect(ingest).toHaveBeenCalledExactlyOnceWith(
+      [{ type: 'message', data: { id: 'msg_after' } }],
+      'usr_string',
+      'ses_string_cap',
+      1,
+      1,
+      undefined,
+      undefined
+    );
+    expect(deleteObject).toHaveBeenCalledWith('ingest/usr_string/ses_string_cap/string');
+    expect(ack).toHaveBeenCalledTimes(1);
+    expect(retry).not.toHaveBeenCalled();
+  });
+
+  it('stages a large session diff before subsequent items and ingests it last', async () => {
+    const receipt = { receipt: 'stored-write', version: 'stored-version' };
+    const ingest = vi.fn(async (...args: unknown[]) => ({
+      changes: [],
+      ...(args[6] !== undefined && { personalDiff: receipt }),
+    }));
+    const publishPersonalDiff = vi.fn(async () => {});
+    mockIngestWithR2(ingest, publishPersonalDiff);
+    const limit = vi.fn(async () => [{ session_id: 'ses_diff_order' }]);
+    const where = vi.fn(() => ({ limit }));
+    const from = vi.fn(() => ({ where }));
+    vi.mocked(getWorkerDb).mockReturnValue({ select: vi.fn(() => ({ from })) } as never);
+
+    const diff = {
+      type: 'session_diff',
+      orgId: null,
+      data: [{ file: 'big.ts', patch: 'x'.repeat(150) }],
+    };
+    const message = { type: 'message', data: { id: 'msg_big', content: 'y'.repeat(150) } };
+    const body = JSON.stringify({ data: [diff, message] });
+    const put = vi.fn(async (_key: string, _body: Uint8Array) => undefined);
+    const deleteObject = vi.fn(async () => undefined);
+    const env = {
+      HYPERDRIVE: { connectionString: 'postgres://unused' },
+      SESSION_INGEST_R2: {
+        get: vi.fn(async () => new Response(body)),
+        put,
+        delete: deleteObject,
+      },
+    } as never;
+    const ack = vi.fn();
+    const retry = vi.fn();
+
+    await queue(
+      {
+        messages: [
+          {
+            body: {
+              r2Key: 'ingest/usr_diff_order/ses_diff_order/diff',
+              kiloUserId: 'usr_diff_order',
+              sessionId: 'ses_diff_order',
+              ingestVersion: 1,
+              ingestedAt: 1,
+            },
+            ack,
+            retry,
+          },
+        ],
+      } as never,
+      env,
+      { waitUntil: vi.fn() } as unknown as ExecutionContext
+    );
+
+    const putKeys = put.mock.calls.map(([key]) => key);
+    expect(putKeys).toHaveLength(2);
+    expect(putKeys[0]).toContain('/session_diff/replayable/');
+    expect(putKeys[1]).toContain('/message/msg_big/');
+    expect(ingest).toHaveBeenCalledTimes(1);
+    const [items, , , , , r2References] = ingest.mock.calls[0] as unknown as [
+      Array<{ type: string; data: unknown; orgId?: unknown }>,
+      unknown,
+      unknown,
+      unknown,
+      unknown,
+      Record<string, string> | undefined,
+    ];
+    expect(items).toEqual([
+      { type: 'message', data: { id: 'msg_big' } },
+      { type: 'session_diff', data: [], orgId: null },
+    ]);
+    expect(r2References).toEqual({
+      'message/msg_big': putKeys[1],
+      session_diff: putKeys[0],
+    });
+    expect(publishPersonalDiff).toHaveBeenCalledExactlyOnceWith(receipt.receipt, receipt.version);
+    expect(deleteObject).toHaveBeenCalledWith('ingest/usr_diff_order/ses_diff_order/diff');
+    expect(ack).toHaveBeenCalledTimes(1);
+    expect(retry).not.toHaveBeenCalled();
+  });
+
+  it('replaces a superseded offloaded session diff and ingests only the last one', async () => {
+    const receipt = { receipt: 'last-receipt', version: 'last-version' };
+    const ingest = vi.fn(async (...args: unknown[]) => ({
+      changes: [],
+      ...(args[6] !== undefined && { personalDiff: receipt }),
+    }));
+    const publishPersonalDiff = vi.fn(async () => {});
+    mockIngestWithR2(ingest, publishPersonalDiff);
+    const limit = vi.fn(async () => [{ session_id: 'ses_diff_superseded' }]);
+    const where = vi.fn(() => ({ limit }));
+    const from = vi.fn(() => ({ where }));
+    vi.mocked(getWorkerDb).mockReturnValue({ select: vi.fn(() => ({ from })) } as never);
+
+    const firstDiff = {
+      type: 'session_diff',
+      orgId: null,
+      data: [{ file: 'first.ts', patch: 'x'.repeat(150) }],
+    };
+    const lastDiff = {
+      type: 'session_diff',
+      orgId: null,
+      data: [{ file: 'last.ts', patch: 'y'.repeat(160) }],
+    };
+    const body = JSON.stringify({ data: [firstDiff, lastDiff] });
+    const put = vi.fn(async (_key: string, _body: Uint8Array) => undefined);
+    const deleteObject = vi.fn(async () => undefined);
+    const env = {
+      HYPERDRIVE: { connectionString: 'postgres://unused' },
+      SESSION_INGEST_R2: {
+        get: vi.fn(async () => new Response(body)),
+        put,
+        delete: deleteObject,
+      },
+    } as never;
+    const ack = vi.fn();
+    const retry = vi.fn();
+
+    await queue(
+      {
+        messages: [
+          {
+            body: {
+              r2Key: 'ingest/usr_diff_super/ses_diff_superseded/super',
+              kiloUserId: 'usr_diff_super',
+              sessionId: 'ses_diff_superseded',
+              ingestVersion: 1,
+              ingestedAt: 1,
+            },
+            ack,
+            retry,
+          },
+        ],
+      } as never,
+      env,
+      { waitUntil: vi.fn() } as unknown as ExecutionContext
+    );
+
+    const putKeys = put.mock.calls.map(([key]) => key);
+    expect(putKeys).toHaveLength(2);
+    expect(deleteObject).toHaveBeenCalledWith(putKeys[0]);
+    expect(ingest).toHaveBeenCalledTimes(1);
+    const [items] = ingest.mock.calls[0] as unknown as [Array<{ type: string; data: unknown }>];
+    expect(items).toEqual([{ type: 'session_diff', data: [], orgId: null }]);
+    expect(await new Response(put.mock.calls[1]![1]).text()).toContain('last.ts');
+    expect(publishPersonalDiff).toHaveBeenCalledExactlyOnceWith(receipt.receipt, receipt.version);
+    expect(ack).toHaveBeenCalledTimes(1);
+    expect(retry).not.toHaveBeenCalled();
+  });
+
   it('batches all items in a message into a single DO ingest call', async () => {
     const ingest = vi.fn(async () => ({ changes: [] }));
     mockIngestWithR2(ingest);

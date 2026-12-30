@@ -70,8 +70,12 @@ export const adminWebhookTriggersRouter = createTRPCRouter({
       .select({
         id: cloud_agent_webhook_triggers.id,
         triggerId: cloud_agent_webhook_triggers.trigger_id,
+        targetType: cloud_agent_webhook_triggers.target_type,
         githubRepo: cloud_agent_webhook_triggers.github_repo,
         isActive: cloud_agent_webhook_triggers.is_active,
+        activationMode: cloud_agent_webhook_triggers.activation_mode,
+        cronExpression: cloud_agent_webhook_triggers.cron_expression,
+        cronTimezone: cloud_agent_webhook_triggers.cron_timezone,
         createdAt: cloud_agent_webhook_triggers.created_at,
         updatedAt: cloud_agent_webhook_triggers.updated_at,
       })
@@ -81,6 +85,8 @@ export const adminWebhookTriggersRouter = createTRPCRouter({
 
     return triggers.map(trigger => ({
       ...trigger,
+      activationMode:
+        trigger.activationMode === 'scheduled' ? ('scheduled' as const) : ('webhook' as const),
       inboundUrl: buildInboundUrl(
         scope === 'user' ? id : undefined,
         scope === 'org' ? id : undefined,

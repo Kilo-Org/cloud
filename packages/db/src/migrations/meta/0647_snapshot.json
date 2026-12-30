@@ -5288,34 +5288,6 @@
           "method": "btree",
           "with": {}
         },
-        "IDX_bouncer_credit_event_outbox_pending_due": {
-          "name": "IDX_bouncer_credit_event_outbox_pending_due",
-          "columns": [
-            {
-              "expression": "coalesce(\"next_attempt_at\", '-infinity'::timestamptz)",
-              "asc": true,
-              "isExpression": true,
-              "nulls": "last"
-            },
-            {
-              "expression": "created_at",
-              "isExpression": false,
-              "asc": true,
-              "nulls": "last"
-            },
-            {
-              "expression": "id",
-              "isExpression": false,
-              "asc": true,
-              "nulls": "last"
-            }
-          ],
-          "isUnique": false,
-          "where": "\"bouncer_credit_event_outbox\".\"status\" = 'pending'",
-          "concurrently": true,
-          "method": "btree",
-          "with": {}
-        },
         "IDX_bouncer_credit_event_outbox_sending_reclaim": {
           "name": "IDX_bouncer_credit_event_outbox_sending_reclaim",
           "columns": [
@@ -7545,6 +7517,28 @@
             }
           ],
           "isUnique": false,
+          "concurrently": true,
+          "method": "btree",
+          "with": {}
+        },
+        "IDX_cli_sessions_v2_user_org_briefing_excerpt": {
+          "name": "IDX_cli_sessions_v2_user_org_briefing_excerpt",
+          "columns": [
+            {
+              "expression": "kilo_user_id",
+              "isExpression": false,
+              "asc": true,
+              "nulls": "last"
+            },
+            {
+              "expression": "organization_id",
+              "isExpression": false,
+              "asc": true,
+              "nulls": "last"
+            }
+          ],
+          "isUnique": false,
+          "where": "\"cli_sessions_v2\".\"briefing_excerpt\" IS NOT NULL",
           "concurrently": true,
           "method": "btree",
           "with": {}

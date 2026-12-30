@@ -124,6 +124,7 @@ describe('picker launch context', () => {
     store.set(PICKER_RESTORE_RECORD_KEY, JSON.stringify(context));
 
     await writePickerLaunchRecords(context);
+    await settle();
 
     expect(vi.mocked(SecureStore.setItemAsync).mock.calls).toEqual([
       [PICKER_LAUNCH_CONTEXT_KEY, JSON.stringify(pendingRecord)],
@@ -144,7 +145,78 @@ describe('picker launch context', () => {
     vi.mocked(SecureStore.deleteItemAsync).mockRejectedValueOnce(new Error('delete failed'));
 
     await expect(writePickerLaunchRecords(context)).resolves.toBeUndefined();
+    await settle();
     expect(store.get(PICKER_LAUNCH_CONTEXT_KEY)).toBe(JSON.stringify(pendingRecord));
+  });
+
+  it('resolves the launch write before the background legacy delete completes', async () => {
+    store.set(PICKER_RESTORE_RECORD_KEY, JSON.stringify(context));
+    const deleteGate = Promise.withResolvers<undefined>();
+    let deleteStarted = false;
+    vi.mocked(SecureStore.deleteItemAsync).mockImplementationOnce(async () => {
+      deleteStarted = true;
+      await deleteGate.promise;
+      store.delete(PICKER_RESTORE_RECORD_KEY);
+    });
+
+    await writePickerLaunchRecords(context);
+    await settle();
+
+    expect(deleteStarted).toBe(true);
+    expect(store.get(PICKER_LAUNCH_CONTEXT_KEY)).toBe(JSON.stringify(pendingRecord));
+    expect(store.has(PICKER_RESTORE_RECORD_KEY)).toBe(true);
+
+    deleteGate.resolve(undefined);
+    await settle();
+
+    expect(store.has(PICKER_RESTORE_RECORD_KEY)).toBe(false);
+  });
+
+  it('keeps later canonical work behind the background legacy cleanup', async () => {
+    store.set(PICKER_RESTORE_RECORD_KEY, JSON.stringify(context));
+    const deleteGate = Promise.withResolvers<undefined>();
+    vi.mocked(SecureStore.deleteItemAsync).mockImplementationOnce(async () => {
+      await deleteGate.promise;
+      store.delete(PICKER_RESTORE_RECORD_KEY);
+    });
+
+    await writePickerLaunchRecords(context);
+    await settle();
+    vi.mocked(SecureStore.setItemAsync).mockClear();
+    vi.mocked(SecureStore.getItemAsync).mockClear();
+
+    const fresh: PickerLaunchContext = { ...context, launchedAt: context.launchedAt + 1 };
+    let writeSettled = false;
+    const pendingWrite = (async () => {
+      await writePickerLaunchRecords(fresh);
+      writeSettled = true;
+    })();
+    let readSettled = false;
+    const pendingRead = (async () => {
+      await readPickerLaunchContext();
+      readSettled = true;
+    })();
+    await settle();
+
+    expect(writeSettled).toBe(false);
+    expect(readSettled).toBe(false);
+    expect(vi.mocked(SecureStore.setItemAsync)).not.toHaveBeenCalled();
+    expect(vi.mocked(SecureStore.getItemAsync)).not.toHaveBeenCalled();
+
+    deleteGate.resolve(undefined);
+    await Promise.all([pendingWrite, pendingRead]);
+
+    expect(store.has(PICKER_RESTORE_RECORD_KEY)).toBe(false);
+    expect(store.get(PICKER_LAUNCH_CONTEXT_KEY)).toBe(
+      JSON.stringify({ ...fresh, launchPending: true, restorePending: true })
+    );
+  });
+
+  it('does not delete the canonical key when clearing an absent record', async () => {
+    await clearPickerLaunchContext();
+
+    expect(vi.mocked(SecureStore.deleteItemAsync)).not.toHaveBeenCalled();
+    expect(store.has(PICKER_LAUNCH_CONTEXT_KEY)).toBe(false);
   });
 
   it('retires only the launch side and leaves the restore side pending', async () => {
@@ -781,6 +853,7 @@ describe('consumePickerRestoreRecord', () => {
 
   it('serializes the canonical record through the sign-out delete chain', async () => {
     await writePickerLaunchRecords(context);
+    await settle();
     vi.mocked(SecureStore.deleteItemAsync).mockClear();
     const { promise: writeStarted, resolve: markWrite } = Promise.withResolvers<undefined>();
     let releaseFlagWrite: () => void = () => {

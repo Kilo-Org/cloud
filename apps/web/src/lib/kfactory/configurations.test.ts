@@ -1,7 +1,6 @@
+// @jest-own-postgres
 import { randomUUID } from 'node:crypto';
 import { and, asc, count, eq } from 'drizzle-orm';
-import { drizzle } from 'drizzle-orm/node-postgres';
-import pg from 'pg';
 import { ZodError } from 'zod';
 import type { KFactoryBlobStore } from './blob-store';
 import {
@@ -28,13 +27,13 @@ import {
   readKFactoryContent,
   stageKFactoryContent,
 } from './content';
-import { kfactoryPgConfig, type KFactoryDatabase, type KFactoryTransaction } from './database';
+import type { KFactoryDatabase, KFactoryTransaction } from './database';
 import {
   appendKFactoryJournalEntry,
   KFactoryJournalCursorError,
   readKFactoryJournalPage,
 } from './journal';
-import { applyKFactoryMigrations } from './migrate';
+import { createKFactoryTestDatabase, type KFactoryTestDatabase } from '@/tests/helpers/kfactory-db';
 import {
   configurationRevisionSkills,
   configurationRevisions,
@@ -204,41 +203,16 @@ function constraintMessage(error: unknown): string {
 }
 
 describe('KFactory personal configurations with real PostgreSQL', () => {
-  const databaseName = `factory_config_test_${randomUUID().replaceAll('-', '')}`;
-  let admin: pg.Client | undefined;
-  let client: pg.Client | undefined;
-  let pool: pg.Pool | undefined;
+  let testDatabase: KFactoryTestDatabase | undefined;
   let db: KFactoryDatabase;
-  let created = false;
 
   beforeAll(async () => {
-    const url = new URL(process.env.POSTGRES_URL ?? '');
-    if (!['localhost', '127.0.0.1', '[::1]'].includes(url.hostname)) {
-      throw new Error('KFactory configuration tests require loopback PostgreSQL');
-    }
-    url.pathname = '/factory';
-    const config = kfactoryPgConfig(url.toString());
-    admin = new pg.Client({ ...config, database: 'postgres', query_timeout: 0 });
-    await admin.connect();
-    await admin.query(`CREATE DATABASE "${databaseName}"`);
-    created = true;
-    client = new pg.Client({ ...config, database: databaseName });
-    await client.connect();
-    await applyKFactoryMigrations(client);
-    await applyKFactoryMigrations(client);
-    pool = new pg.Pool({ ...config, database: databaseName });
-    pool.on('error', () => console.error('Idle KFactory test connection failed'));
-    db = drizzle(pool);
+    testDatabase = await createKFactoryTestDatabase('factory_config_test');
+    db = testDatabase.db;
   });
 
   afterAll(async () => {
-    await pool?.end();
-    await client?.end();
-    try {
-      if (created) await admin?.query(`DROP DATABASE "${databaseName}"`);
-    } finally {
-      await admin?.end();
-    }
+    await testDatabase?.cleanup();
   });
 
   it('creates lists revises and reads immutable configuration revisions with named skills', async () => {

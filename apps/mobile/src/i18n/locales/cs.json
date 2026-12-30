@@ -1441,7 +1441,8 @@
       "cancelReasonBitbucketReviewerDisabled": "Kontrola kódu byla pro Bitbucket vypnuta, takže tato kontrola byla zrušena. Znovu ji zapněte a kontrolu zopakujte.",
       "cancelReasonBitbucketPullRequestChanged": "Pull request v Bitbucketu se změnil, takže tato kontrola byla nahrazena.",
       "cancelReasonCancelled": "Tato kontrola byla zrušena.",
-      "cancelReasonInterrupted": "Tato kontrola byla přerušena."
+      "cancelReasonInterrupted": "Tato kontrola byla přerušena.",
+      "gitlabCredentialRejected": "GitLab odmítl připojené přihlašovací údaje při přípravě této kontroly."
     },
     "reviewMemory": {
       "title": "Paměť kontrol",
@@ -1779,6 +1780,23 @@
         "disabled": "Výběr výpočetních prostředků není pro tuto organizaci povolen.",
         "notOffered": "Toto přidělení výpočetních prostředků se již nenabízí."
       }
+    },
+    "computeNotice": {
+      "fallbackTitle": "Vybraný výpočetní prostředek není k dispozici",
+      "fallbackDefaultReason": "Vybraná alokace výpočetního prostředku není k dispozici.",
+      "fallbackRunsOnDefault": "Kontroly kódu běží na výchozím výpočetním prostředku Kilo.",
+      "byocTitle": "Kontroly kódu využívají vaše cloudové výpočetní prostředky",
+      "byocDescription": "Každá kontrola kódu běží na {{compute}}. Váš poskytovatel cloudu účtuje tento výpočetní výkon vašemu účtu; kredity Kilo pokrývají pouze využití modelů.",
+      "errorTitle": "Ceny Cloud Agentů nejsou k dispozici",
+      "errorDescription": "Kontroly kódu využívají Cloud Agenty. Pro tento účet se nám nepodařilo ověřit fakturaci výpočetních prostředků.",
+      "policyTitle": "Výpočetní prostředky pro kontrolu kódu",
+      "policyIncluded": "Zahrnuto",
+      "policyRollout": "Bez poplatku (zavádění)",
+      "policyUnavailable": "Není k dispozici pro kontroly kódu",
+      "paidTitle": "Kontroly kódu využívají placené Cloud Agenty",
+      "paidDescription": "Každá kontrola kódu využívá výpočetní prostředky Cloud Agenta, což je placený zdroj.",
+      "paidUsage": "Využití výpočetních prostředků: {{rate}}. Náklady na výpočetní prostředky se účtují z vašich kreditů Kilo odděleně od využití modelů.",
+      "priceUnavailable": "Cena není k dispozici"
     }
   },
   "securityAgent": {
@@ -5470,6 +5488,7 @@
     "triggers": {
       "title": "Spouštěče a webhooky",
       "subtitle": "Automatizujte spouštění Cloud Agent voláním webhooku nebo podle plánu.",
+      "capped": "Zobrazují se nejnovější spouštěče.",
       "new": "Nový spouštěč",
       "create": "Vytvořit spouštěč",
       "emptyTitle": "Zatím žádné spouštěče",

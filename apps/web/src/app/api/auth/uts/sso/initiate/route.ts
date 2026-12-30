@@ -222,6 +222,7 @@ export async function GET(request: NextRequest): Promise<Response> {
       operation = 'create_binding';
       const created = await createBrowserBindingWithContinuation(secure, started.state, 600);
       expiryCookies = [...expiryCookies, created.cookie];
+      // Register only once the transaction is issued; refusal answers above never call UTS.
       await registerSignupJa4(request, started.location, setup);
       return browserSessionResponse({
         status: 303,
@@ -278,7 +279,8 @@ export async function GET(request: NextRequest): Promise<Response> {
         return startRateLimited(expiryCookies, retryHref, setup.appOrigin);
       }
     }
-    // The final handoff to UTS only: register this request's JA4, fail-open, location unchanged.
+    // Register only for the issued transaction this 303 redirects to; every success path awaits
+    // it, while a refusal never sends the request.
     await registerSignupJa4(request, started.location, setup);
     return browserSessionResponse({
       status: 303,

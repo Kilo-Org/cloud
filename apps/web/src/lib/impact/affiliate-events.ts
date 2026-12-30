@@ -902,25 +902,152 @@ export async function recordAffiliateAttributionAndQueueParentEvent(
     return null;
   }
 
-  await database
-    .insert(user_affiliate_attributions)
-    .values({
-      user_id: params.userId,
-      provider: params.provider,
-      tracking_id: trackingId,
+  const dedupeKey = buildParentEventDedupeKey(params.userId, params.provider);
+  const eventType = getParentEventType(params.provider);
+  const payloadJson = JSON.stringify(
+    buildAffiliateEventPayload({
+      trackingId,
+      customerId: params.userId,
+      customerEmailHash: hashEmailForImpact(params.customerEmail),
+      eventDate: params.eventDate,
+      orderId: IMPACT_ORDER_ID_MACRO,
     })
-    .onConflictDoNothing({
-      target: [user_affiliate_attributions.user_id, user_affiliate_attributions.provider],
-    });
+  );
 
-  return await findOrCreateParentEvent({
-    database,
-    userId: params.userId,
-    provider: params.provider,
-    trackingId,
-    customerEmailHash: hashEmailForImpact(params.customerEmail),
-    eventDate: params.eventDate,
+  const result = await database.execute<AffiliateEventRow & { inserted: boolean }>(sql`
+    WITH inserted_attribution AS (
+      INSERT INTO ${user_affiliate_attributions} (
+        ${sql.identifier(user_affiliate_attributions.user_id.name)},
+        ${sql.identifier(user_affiliate_attributions.provider.name)},
+        ${sql.identifier(user_affiliate_attributions.tracking_id.name)}
+      )
+      VALUES (${params.userId}, ${params.provider}, ${trackingId})
+      ON CONFLICT (
+        ${sql.identifier(user_affiliate_attributions.user_id.name)},
+        ${sql.identifier(user_affiliate_attributions.provider.name)}
+      ) DO NOTHING
+      RETURNING ${sql.identifier(user_affiliate_attributions.id.name)}
+    ),
+    upserted_parent AS (
+      INSERT INTO ${user_affiliate_events} (
+        ${sql.identifier(user_affiliate_events.user_id.name)},
+        ${sql.identifier(user_affiliate_events.provider.name)},
+        ${sql.identifier(user_affiliate_events.event_type.name)},
+        ${sql.identifier(user_affiliate_events.dedupe_key.name)},
+        ${sql.identifier(user_affiliate_events.delivery_state.name)},
+        ${sql.identifier(user_affiliate_events.payload_json.name)}
+      )
+      SELECT
+        ${params.userId}::text,
+        ${params.provider}::text,
+        ${eventType}::text,
+        ${dedupeKey}::text,
+        'queued'::text,
+        ${payloadJson}::jsonb
+      FROM inserted_attribution
+      ON CONFLICT (${sql.identifier(user_affiliate_events.dedupe_key.name)}) DO UPDATE
+      SET ${sql.identifier(user_affiliate_events.dedupe_key.name)} = ${user_affiliate_events.dedupe_key}
+      RETURNING
+        id,
+        user_id,
+        provider,
+        event_type,
+        dedupe_key,
+        parent_event_id,
+        delivery_state,
+        payload_json,
+        stripe_charge_id,
+        impact_action_id,
+        impact_submission_uri,
+        attempt_count,
+        next_retry_at,
+        claimed_at,
+        created_at,
+        (xmax = 0) AS inserted
+    )
+    SELECT
+      id,
+      user_id,
+      provider,
+      event_type,
+      dedupe_key,
+      parent_event_id,
+      delivery_state,
+      payload_json,
+      stripe_charge_id,
+      impact_action_id,
+      impact_submission_uri,
+      attempt_count,
+      next_retry_at,
+      claimed_at,
+      created_at,
+      inserted
+    FROM upserted_parent
+    UNION ALL
+    SELECT
+      id,
+      user_id,
+      provider,
+      event_type,
+      dedupe_key,
+      parent_event_id,
+      delivery_state,
+      payload_json,
+      stripe_charge_id,
+      impact_action_id,
+      impact_submission_uri,
+      attempt_count,
+      next_retry_at,
+      claimed_at,
+      created_at,
+      false AS inserted
+    FROM ${user_affiliate_events}
+    WHERE ${sql.identifier(user_affiliate_events.dedupe_key.name)} = ${dedupeKey}
+      AND NOT EXISTS (SELECT 1 FROM inserted_attribution)
+  `);
+
+  const [row] = result.rows;
+  if (!row) {
+    // When the attribution insert waited on a concurrent transaction, this
+    // statement's snapshot predates that transaction's commit, so the CTE can
+    // miss the parent event that was committed alongside the attribution.
+    // Re-read in a new statement to observe it.
+    const [existingEvent] = await database
+      .select()
+      .from(user_affiliate_events)
+      .where(eq(user_affiliate_events.dedupe_key, dedupeKey))
+      .limit(1);
+
+    if (!existingEvent) {
+      logImpactReferralDebug(
+        'Skipped affiliate parent event because attribution already existed without a parent event',
+        {
+          userId: params.userId,
+          affiliateProvider: params.provider,
+        }
+      );
+      return null;
+    }
+
+    logInfo('Affiliate parent event already exists', {
+      ...buildAffiliateEventLogFields(existingEvent),
+    });
+    logImpactReferralDebug(
+      'Affiliate parent event already exists',
+      buildAffiliateEventLogFields(existingEvent)
+    );
+    return existingEvent;
+  }
+
+  const { inserted, ...event } = row;
+  logInfo(inserted ? 'Enqueued affiliate parent event' : 'Affiliate parent event already exists', {
+    ...buildAffiliateEventLogFields(event),
   });
+  logImpactReferralDebug(
+    inserted ? 'Enqueued affiliate parent event' : 'Affiliate parent event already exists',
+    buildAffiliateEventLogFields(event)
+  );
+  return event;
 }
 
 export async function enqueueAffiliateEventForUser(

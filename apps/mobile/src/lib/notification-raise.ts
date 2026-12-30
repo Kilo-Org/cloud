@@ -75,18 +75,19 @@ export function postedRaiseChanged(
 /**
  * Read the presented raise's current server-side state at outcome time: the
  * session may wait on another raise by the time the tap runs, which is what
- * separates an ended raise from a gone one. A failed read proves neither way,
- * so it reports `unknown` and the caller keeps the actions.
+ * separates an ended raise from a gone one. A `NOT_FOUND` read proves the
+ * session gone; any other failed read proves neither way, so it reports
+ * `unknown` and the caller keeps the actions.
  */
 export async function readPresentedRaiseState(args: {
   getSession: (kiloSessionId: string) => Promise<SessionRaiseRow>;
   kiloSessionId: string;
   raiseId: string | undefined;
-}): Promise<'raised' | 'moved' | 'unknown'> {
+}): Promise<'raised' | 'moved' | 'unknown' | 'not_found'> {
   try {
     return presentedRaiseState(await args.getSession(args.kiloSessionId), args.raiseId);
-  } catch {
-    return 'unknown';
+  } catch (error) {
+    return readTrpcErrorField(error, 'code') === 'NOT_FOUND' ? 'not_found' : 'unknown';
   }
 }
 /**

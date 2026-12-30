@@ -1385,7 +1385,8 @@
       "cancelReasonBitbucketReviewerDisabled": "Bitbucket માટે કોડ સમીક્ષક બંધ કરવામાં આવ્યો હતો, તેથી આ સમીક્ષા રદ કરવામાં આવી હતી. તેને ફરી ચાલુ કરો, પછી સમીક્ષા ફરી ચલાવો.",
       "cancelReasonBitbucketPullRequestChanged": "Bitbucket પુલ રિક્વેસ્ટ બદલાઈ હોવાથી આ સમીક્ષા બદલી દેવામાં આવી હતી.",
       "cancelReasonCancelled": "આ સમીક્ષા રદ કરવામાં આવી હતી.",
-      "cancelReasonInterrupted": "આ સમીક્ષા અટકાવી દેવામાં આવી હતી."
+      "cancelReasonInterrupted": "આ સમીક્ષા અટકાવી દેવામાં આવી હતી.",
+      "gitlabCredentialRejected": "આ સમીક્ષા તૈયાર કરતી વખતે GitLab એ કનેક્ટ કરેલા ક્રેડેન્શિયલને નકારી કાઢ્યા."
     },
     "reviewMemory": {
       "title": "સમીક્ષાની સ્મૃતિ",
@@ -1711,6 +1712,23 @@
         "disabled": "આ સંસ્થા માટે કમ્પ્યુટ પસંદગી સક્ષમ નથી.",
         "notOffered": "આ કમ્પ્યુટ ફાળવણી હવે ઓફર કરવામાં આવતી નથી."
       }
+    },
+    "computeNotice": {
+      "fallbackTitle": "પસંદ કરેલી કમ્પ્યુટ ઉપલબ્ધ નથી",
+      "fallbackDefaultReason": "પસંદ કરેલી કમ્પ્યુટ ફાળવણી ઉપલબ્ધ નથી.",
+      "fallbackRunsOnDefault": "કોડ સમીક્ષાઓ Kilo ડિફોલ્ટ કમ્પ્યુટ પર ચાલે છે.",
+      "byocTitle": "કોડ સમીક્ષાઓ તમારી ક્લાઉડ કમ્પ્યુટનો ઉપયોગ કરે છે",
+      "byocDescription": "દરેક કોડ સમીક્ષા {{compute}} પર ચાલે છે. તમારો ક્લાઉડ પ્રદાતા તે કમ્પ્યુટ માટે તમારા ખાતાને બિલ કરે છે; Kilo ક્રેડિટ ફક્ત મોડલ વપરાશને આવરી લે છે.",
+      "errorTitle": "Cloud Agent ની કિંમત ઉપલબ્ધ નથી",
+      "errorDescription": "કોડ સમીક્ષાઓ Cloud Agents નો ઉપયોગ કરે છે. અમે આ ખાતા માટે કમ્પ્યુટ બિલિંગ ચકાસી શક્યા નથી.",
+      "policyTitle": "કોડ સમીક્ષા કમ્પ્યુટ",
+      "policyIncluded": "સમાવેશિત",
+      "policyRollout": "કોઈ ચાર્જ નથી (રોલઆઉટ)",
+      "policyUnavailable": "કોડ સમીક્ષાઓ માટે ઉપલબ્ધ નથી",
+      "paidTitle": "કોડ સમીક્ષાઓ પેઇડ Cloud Agents નો ઉપયોગ કરે છે",
+      "paidDescription": "દરેક કોડ સમીક્ષા Cloud Agent કમ્પ્યુટનો ઉપયોગ કરે છે, જે પેઇડ સંસાધન છે.",
+      "paidUsage": "કમ્પ્યુટ વપરાશ: {{rate}}. કમ્પ્યુટ ખર્ચ તમારા Kilo ક્રેડિટમાંથી ચાર્જ થાય છે, મોડલ વપરાશથી અલગ.",
+      "priceUnavailable": "કિંમત ઉપલબ્ધ નથી"
     }
   },
   "securityAgent": {
@@ -5272,6 +5290,7 @@
     "triggers": {
       "title": "ટ્રિગર્સ અને વેબહૂક્સ",
       "subtitle": "વેબહૂક કૉલ અથવા શેડ્યૂલમાંથી Cloud Agent રન્સને ઑટોમેટ કરો.",
+      "capped": "સૌથી તાજેતરના ટ્રિગર્સ દર્શાવવામાં આવે છે.",
       "new": "નવું ટ્રિગર",
       "create": "ટ્રિગર બનાવો",
       "emptyTitle": "હજી કોઈ ટ્રિગર નથી",

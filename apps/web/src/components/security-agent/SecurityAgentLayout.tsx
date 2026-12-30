@@ -440,7 +440,7 @@ export function SecurityAgentLayout({ children }: SecurityAgentLayoutProps) {
         });
         const input = organizationId ? { organizationId } : undefined;
         void queryClient.invalidateQueries({
-          queryKey: trpc.githubApps.getInstallation.queryKey(input),
+          queryKey: trpc.githubApps.getInstallation.queryKey(),
         });
         void queryClient.invalidateQueries({
           queryKey: trpc.githubApps.listIntegrations.queryKey(input),

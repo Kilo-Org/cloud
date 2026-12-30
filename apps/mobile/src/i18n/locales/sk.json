@@ -1441,7 +1441,8 @@
       "cancelReasonBitbucketReviewerDisabled": "Kontrola kódu bola pre Bitbucket vypnutá, takže táto kontrola bola zrušená. Znovu ju povoľte a potom spustite kontrolu znova.",
       "cancelReasonBitbucketPullRequestChanged": "Pull request v Bitbucku sa zmenil, takže táto kontrola bola nahradená.",
       "cancelReasonCancelled": "Táto kontrola bola zrušená.",
-      "cancelReasonInterrupted": "Táto kontrola bola prerušená."
+      "cancelReasonInterrupted": "Táto kontrola bola prerušená.",
+      "gitlabCredentialRejected": "GitLab odmietol pripojené prihlasovacie údaje pri príprave tejto kontroly."
     },
     "reviewMemory": {
       "title": "Pamäť kontrol",
@@ -1779,6 +1780,23 @@
         "disabled": "Výber výpočtového prostredia nie je pre túto organizáciu povolený.",
         "notOffered": "Toto pridelenie výpočtových prostriedkov sa už neponúka."
       }
+    },
+    "computeNotice": {
+      "fallbackTitle": "Vybraný výpočtový výkon nie je dostupný",
+      "fallbackDefaultReason": "Vybraná alokácia výpočtového výkonu nie je dostupná.",
+      "fallbackRunsOnDefault": "Kontroly kódu bežia na predvolenom výpočtovom výkone Kilo.",
+      "byocTitle": "Kontroly kódu používajú váš cloudový výpočtový výkon",
+      "byocDescription": "Každá kontrola kódu beží na {{compute}}. Váš poskytovateľ cloudu účtuje tento výpočtový výkon na váš účet; kredity Kilo pokrývajú iba používanie modelov.",
+      "errorTitle": "Cenník cloudových agentov nie je dostupný",
+      "errorDescription": "Kontroly kódu používajú cloudových agentov. Pre tento účet sa nepodarilo overiť fakturáciu výpočtového výkonu.",
+      "policyTitle": "Výpočtový výkon pre kontrolu kódu",
+      "policyIncluded": "Zahrnuté",
+      "policyRollout": "Bez poplatku (zavádzanie)",
+      "policyUnavailable": "Nedostupné pre kontroly kódu",
+      "paidTitle": "Kontroly kódu používajú platených cloudových agentov",
+      "paidDescription": "Každá kontrola kódu používa výpočtový výkon cloudového agenta, ktorý je plateným zdrojom.",
+      "paidUsage": "Využitie výpočtového výkonu: {{rate}}. Náklady na výpočtový výkon sa účtujú na vaše kredity Kilo oddelene od používania modelov.",
+      "priceUnavailable": "Cena nie je dostupná"
     }
   },
   "securityAgent": {
@@ -5470,6 +5488,7 @@
     "triggers": {
       "title": "Spúšťače a webhooky",
       "subtitle": "Automatizujte spustenia Cloud Agent pomocou volania webhooku alebo podľa plánu.",
+      "capped": "Zobrazujú sa najnovšie spúšťače.",
       "new": "Nový spúšťač",
       "create": "Vytvorte spúšťač",
       "emptyTitle": "Zatiaľ žiadne spúšťače",

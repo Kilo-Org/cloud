@@ -42,13 +42,23 @@ function EditFallbackBody({
  * pending/running status line live in `ToolPartDetailBody`.
  */
 export function EditToolCardBody({ part }: Readonly<{ part: ToolPart }>) {
-  const fields = toolInputFields(part);
+  const input = part.state.input;
+  const fields = useMemo(
+    () => toolInputFields(part),
+    // eslint-disable-next-line react-hooks/exhaustive-deps -- toolInputFields reads only the part input tracked here
+    [input]
+  );
+  const filePath = fields.filePath ?? '';
   const oldString = fields.oldString ?? '';
   const newString = fields.newString ?? '';
 
   const error = part.state.status === 'error' ? part.state.error : undefined;
 
-  const diffModel = useMemo(() => buildToolDiffModel(part), [part]);
+  const diffModel = useMemo(
+    () => buildToolDiffModel(part, { filePath, oldString, newString }),
+    // eslint-disable-next-line react-hooks/exhaustive-deps -- buildToolDiffModel reads only the tool and the parsed edit fields tracked here
+    [part.tool, filePath, oldString, newString]
+  );
 
   let body: React.ReactNode = null;
   if (diffModel) {

@@ -358,12 +358,11 @@ overrides:
   terser: 5.51.3
   pbkdf2: 3.1.7
   shell-quote: 1.11.0
-  # Keep one @slack/web-api in the tree. @chat-adapter/slack needs ^7.18.0 while
-  # @slack/socket-mode still asks for ^7.15.0, so without this we end up with two
-  # copies of the WebClient. apps/web also depends on it directly and constructs
-  # its own WebClient, so the versions must agree. 7.x is the ceiling until
-  # @chat-adapter/slack moves to @slack/web-api 8.
-  '@slack/web-api': 7.19.0
+  # Keep one @slack/web-api in the tree. @chat-adapter/slack and
+  # @slack/socket-mode still ask for 7.x ranges, so without this override we end
+  # up with two copies of the WebClient. apps/web also depends on it directly and
+  # constructs its own WebClient, so all copies must agree on 8.x.
+  '@slack/web-api': 8.8.0
   # Keep the app, widgets peer and router on one native-module copy.
   '@expo/ui': 58.0.28
   # Two SDK modules still ask for an older patch of these two than the app and

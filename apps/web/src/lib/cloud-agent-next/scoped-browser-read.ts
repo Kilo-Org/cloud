@@ -60,10 +60,11 @@ async function createScopedBrowserQuery<Target extends ReadTarget>(
   const { scope } = target;
   return async (
     procedure: BrowserReadProcedures[Target['scope']],
-    input: object
+    input: object,
+    options?: { signal?: AbortSignal }
   ): Promise<unknown> => {
     try {
-      return await client.query(procedure, input, { signal: outerSignal });
+      return await client.query(procedure, input, options);
     } catch (error) {
       if (error instanceof TRPCClientError) {
         const { code } = readCloudAgentErrorFields(error);

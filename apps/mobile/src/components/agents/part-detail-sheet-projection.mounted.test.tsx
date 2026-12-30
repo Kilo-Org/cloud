@@ -218,4 +218,50 @@ describe('PartDetailSheet shared result-row projection', () => {
       renderer.unmount();
     });
   });
+
+  it('renders non-empty result rows without the outer sheet ScrollView', async () => {
+    const renderer = await mountSheet(
+      makeResultPart('grep', 'Found 1 match\nsrc/a.ts:\n  Line 1: needle')
+    );
+
+    expect(renderer.root.findAll(node => String(node.type) === 'ScrollView')).toHaveLength(0);
+    expect(renderer.root.findAll(node => String(node.type) === 'ToolPartDetailBody')).toHaveLength(
+      1
+    );
+
+    await act(async () => {
+      await Promise.resolve();
+      renderer.unmount();
+    });
+  });
+
+  it('keeps existing scroll and centered paths for other states', async () => {
+    const emptyRenderer = await mountSheet(makeResultPart('list', ''));
+    expect(emptyRenderer.root.findAll(node => String(node.type) === 'ScrollView')).toHaveLength(1);
+    await act(async () => {
+      await Promise.resolve();
+      emptyRenderer.unmount();
+    });
+
+    const captionOnlyRenderer = await mountSheet(makeResultPart('glob', 'No files found'));
+    expect(
+      captionOnlyRenderer.root.findAll(node => String(node.type) === 'CenteredState')
+    ).toHaveLength(1);
+    await act(async () => {
+      await Promise.resolve();
+      captionOnlyRenderer.unmount();
+    });
+
+    const runningRenderer = await mountSheet({
+      ...makeResultPart('grep', 'Found 1 match\nsrc/a.ts:\n  Line 1: needle'),
+      state: { status: 'running', input: { pattern: 'needle' }, time: { start: 1 } },
+    });
+    expect(runningRenderer.root.findAll(node => String(node.type) === 'ScrollView')).toHaveLength(
+      1
+    );
+    await act(async () => {
+      await Promise.resolve();
+      runningRenderer.unmount();
+    });
+  });
 });

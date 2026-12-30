@@ -19,11 +19,11 @@ export type CodeReviewCallbackAuthorization =
   | { kind: 'refused'; response: NextResponse }
   | {
       kind: 'admitted';
-      proofAttempt: CloudAgentCodeReviewAttempt | null;
+      proofAttempt: CloudAgentCodeReviewAttempt;
       preloaded: {
-        review: CloudAgentCodeReview | null;
-        latestAttempt: CloudAgentCodeReviewAttempt | null;
-      } | null;
+        review: CloudAgentCodeReview;
+        latestAttempt: CloudAgentCodeReviewAttempt;
+      };
     };
 
 /**

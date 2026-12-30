@@ -7,6 +7,7 @@ import { Bot, Loader2 } from '@/components/ui/icons';
 import { RowChevron } from '@/components/ui/row-chevron';
 import Animated, { LinearTransition } from 'react-native-reanimated';
 import {
+  getTaskToolSessionId,
   type KiloSessionId,
   type MessageInfo,
   type Part,
@@ -27,7 +28,6 @@ import {
   type ChildSessionCardState,
   getChildSessionActivityLabel,
   getChildSessionCardState,
-  getTaskToolSessionId,
 } from './child-session-card-state';
 import { useChildSessionModelResolver } from './child-session-model';
 import { ChildSessionModelLabel } from './child-session-model-label';

@@ -1,3 +1,4 @@
+import { QueryClient, QueryClientProvider } from '@tanstack/react-query';
 import { createElement, type ElementType, type ReactElement } from 'react';
 import { act, TestRenderer } from '@/test/renderer';
 import { beforeEach, expect, it, vi } from 'vitest';
@@ -139,9 +140,12 @@ function gate(renderer: TestRenderer.ReactTestRenderer) {
 }
 
 function mount(layout: LayoutComponent) {
+  const queryClient = new QueryClient();
   const mounted: { current: TestRenderer.ReactTestRenderer | undefined } = { current: undefined };
   act(() => {
-    mounted.current = TestRenderer.create(createElement(layout));
+    mounted.current = TestRenderer.create(
+      createElement(QueryClientProvider, { client: queryClient }, createElement(layout))
+    );
   });
   const renderer = mounted.current;
   if (!renderer) {

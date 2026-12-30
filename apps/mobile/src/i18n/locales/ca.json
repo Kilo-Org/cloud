@@ -1413,7 +1413,8 @@
       "cancelReasonBitbucketReviewerDisabled": "Code Reviewer s'ha desactivat per a Bitbucket, per la qual cosa aquesta revisió s'ha cancel·lat. Activa'l de nou i, a continuació, torna a executar la revisió.",
       "cancelReasonBitbucketPullRequestChanged": "La sol·licitud d'extracció de Bitbucket ha canviat, per la qual cosa aquesta revisió ha estat substituïda.",
       "cancelReasonCancelled": "Aquesta revisió s'ha cancel·lat.",
-      "cancelReasonInterrupted": "Aquesta revisió s'ha interromput."
+      "cancelReasonInterrupted": "Aquesta revisió s'ha interromput.",
+      "gitlabCredentialRejected": "GitLab ha rebutjat la credencial connectada en preparar aquesta revisió."
     },
     "reviewMemory": {
       "title": "Memòria de revisió",
@@ -1745,6 +1746,23 @@
         "disabled": "La selecció de computació no està habilitada per a aquesta organització.",
         "notOffered": "Aquesta assignació de computació ja no s'ofereix."
       }
+    },
+    "computeNotice": {
+      "fallbackTitle": "El còmput seleccionat no està disponible",
+      "fallbackDefaultReason": "L'assignació de còmput seleccionada no està disponible.",
+      "fallbackRunsOnDefault": "Les revisions de codi s'executen amb el còmput predeterminat de Kilo.",
+      "byocTitle": "Les revisions de codi utilitzen el teu còmput al núvol",
+      "byocDescription": "Cada revisió de codi s'executa a {{compute}}. El teu proveïdor al núvol factura aquest còmput al teu compte; els crèdits de Kilo només cobreixen l'ús dels models.",
+      "errorTitle": "Els preus de Cloud Agent no estan disponibles",
+      "errorDescription": "Les revisions de codi utilitzen Cloud Agents. No hem pogut verificar la facturació del còmput per a aquest compte.",
+      "policyTitle": "Còmput de les revisions de codi",
+      "policyIncluded": "Inclòs",
+      "policyRollout": "Sense càrrec (desplegament)",
+      "policyUnavailable": "No disponible per a les revisions de codi",
+      "paidTitle": "Les revisions de codi utilitzen Cloud Agents de pagament",
+      "paidDescription": "Cada revisió de codi utilitza còmput de Cloud Agent, un recurs de pagament.",
+      "paidUsage": "Ús de còmput: {{rate}}. Els costos de còmput es carreguen als teus crèdits de Kilo, per separat de l'ús dels models.",
+      "priceUnavailable": "Preu no disponible"
     }
   },
   "securityAgent": {
@@ -5371,6 +5389,7 @@
     "triggers": {
       "title": "Disparadors i ganxos web",
       "subtitle": "Automatitza execucions del Cloud Agent a partir d'una crida de ganxo web o d'una programació.",
+      "capped": "Es mostren els disparadors més recents.",
       "new": "Disparador nou",
       "create": "Crea disparador",
       "emptyTitle": "Encara no hi ha disparadors",

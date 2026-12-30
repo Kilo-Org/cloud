@@ -1385,7 +1385,8 @@
       "cancelReasonBitbucketReviewerDisabled": "Bitbucket üçün Code Reviewer deaktiv edildiyindən bu yoxlama ləğv edildi. Onu yenidən aktivləşdir, sonra yoxlamanı təkrarla.",
       "cancelReasonBitbucketPullRequestChanged": "Bitbucket pull request-i dəyişdiyindən bu yoxlama əvəz edildi.",
       "cancelReasonCancelled": "Bu yoxlama ləğv edildi.",
-      "cancelReasonInterrupted": "Bu yoxlama kəsildi."
+      "cancelReasonInterrupted": "Bu yoxlama kəsildi.",
+      "gitlabCredentialRejected": "GitLab bu yoxlamanı hazırlayarkən qoşulmuş giriş məlumatlarını rədd etdi."
     },
     "reviewMemory": {
       "title": "Yoxlama yaddaşı",
@@ -1711,6 +1712,23 @@
         "disabled": "Bu təşkilat üçün hesablama seçimi aktiv deyil.",
         "notOffered": "Bu hesablama ayrılması artıq təklif edilmir."
       }
+    },
+    "computeNotice": {
+      "fallbackTitle": "Seçilmiş hesablama mövcud deyil",
+      "fallbackDefaultReason": "Seçilmiş hesablama ayrılması mövcud deyil.",
+      "fallbackRunsOnDefault": "Kod yoxlamaları Kilo standart hesablamasında işləyir.",
+      "byocTitle": "Kod yoxlamaları sizin bulud hesablamanızdan istifadə edir",
+      "byocDescription": "Hər kod yoxlaması {{compute}} üzərində işləyir. Bulud provayderiniz həmin hesablamanı hesabınıza fakturalaşdırır; Kilo kreditləri yalnız model istifadəsini əhatə edir.",
+      "errorTitle": "Cloud Agent qiymətləri mövcud deyil",
+      "errorDescription": "Kod yoxlamaları Cloud Agents-dən istifadə edir. Bu hesab üçün hesablama fakturalaşdırmasını yoxlaya bilmədik.",
+      "policyTitle": "Kod yoxlaması hesablaması",
+      "policyIncluded": "Daxildir",
+      "policyRollout": "Ödənişsiz (istifadəyə verilmə)",
+      "policyUnavailable": "Kod yoxlamaları üçün əlçatan deyil",
+      "paidTitle": "Kod yoxlamaları ödənişli Cloud Agents-dən istifadə edir",
+      "paidDescription": "Hər kod yoxlaması ödənişli resurs olan Cloud Agent hesablamasından istifadə edir.",
+      "paidUsage": "Hesablama istifadəsi: {{rate}}. Hesablama xərcləri model istifadəsindən ayrı olaraq Kilo kreditlərinizdən tutulur.",
+      "priceUnavailable": "Qiymət əlçatan deyil"
     }
   },
   "securityAgent": {
@@ -5272,6 +5290,7 @@
     "triggers": {
       "title": "Tətikləyicilər və vebhuklar",
       "subtitle": "Cloud Agent icralarını vebhuk çağırışı və ya cədvəl vasitəsilə avtomatlaşdırın.",
+      "capped": "Ən son tətikləyicilər göstərilir.",
       "new": "Yeni tətikləyici",
       "create": "Tətikləyici yaradın",
       "emptyTitle": "Hələ tətikləyici yoxdur",

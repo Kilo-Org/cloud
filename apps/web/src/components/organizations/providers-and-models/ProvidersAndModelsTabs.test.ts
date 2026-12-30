@@ -1157,6 +1157,71 @@ describe('providers and models tabs', () => {
     }
   });
 
+  it('re-measures rendered rows after their cached height expires and is pruned', () => {
+    type FakeEntry = { target: Element; contentRect?: { height: number } };
+    class FakeResizeObserver {
+      static instances: FakeResizeObserver[] = [];
+      observed = new Set<Element>();
+      observe = jest.fn((target: Element) => {
+        this.observed.add(target);
+      });
+      unobserve = jest.fn((target: Element) => {
+        this.observed.delete(target);
+      });
+      disconnect = jest.fn(() => {
+        this.observed.clear();
+      });
+      constructor(public callback: (entries: FakeEntry[]) => void) {
+        FakeResizeObserver.instances.push(this);
+      }
+    }
+    let now = 1_000_000;
+    const dateNow = jest.spyOn(Date, 'now').mockImplementation(() => now);
+    const globals = globalThis as unknown as Record<string, unknown>;
+    const previousResizeObserver = globals.ResizeObserver;
+    globals.ResizeObserver = FakeResizeObserver;
+    try {
+      const rows: ModelRow[] = Array.from({ length: 30 }, (_, index) => ({
+        modelId: `vendor/model-${index}`,
+        modelName: `Model ${index}`,
+        providerSlugs: ['one'],
+        preferredIndex: undefined,
+      }));
+      const props = modelProps({ filteredModelRows: rows });
+      const container = mount(createElement(ModelsTab, props));
+      const table = container.querySelector('[aria-label="Models"]');
+      if (!table) throw new Error('Models table missing');
+      const renderedRows = () => Array.from(table.querySelectorAll('tbody tr[data-model-id]'));
+      const spacerHeights = () =>
+        Array.from(table.querySelectorAll('tbody tr[aria-hidden="true"] td')).map(
+          cell => (cell as HTMLElement).style.height
+        );
+
+      const observer = FakeResizeObserver.instances[0];
+      if (!observer) throw new Error('ResizeObserver missing');
+      const tallRow = table.querySelector('tbody tr[data-model-id="vendor/model-0"]');
+      const otherRow = renderedRows().find(row => row !== tallRow);
+      if (!tallRow || !otherRow) throw new Error('Model rows missing');
+      const tallRowHeight = jest.fn(() => ({ height: 96, width: 0 }));
+      Object.defineProperty(tallRow, 'getBoundingClientRect', {
+        configurable: true,
+        value: tallRowHeight,
+      });
+
+      act(() => observer.callback([{ target: tallRow, contentRect: { height: 96 } }]));
+      expect(spacerHeights()).toEqual(['528px']);
+      expect(tallRowHeight).not.toHaveBeenCalled();
+
+      now += modelsTabModule.MODELS_TABLE_ROW_HEIGHT_CACHE_TTL_MS + 1;
+      act(() => observer.callback([{ target: otherRow, contentRect: { height: 48 } }]));
+      expect(tallRowHeight).toHaveBeenCalled();
+      expect(spacerHeights()).toEqual(['528px']);
+    } finally {
+      globals.ResizeObserver = previousResizeObserver;
+      dateNow.mockRestore();
+    }
+  });
+
   it('uses precomputed row offsets without rescanning row heights', () => {
     const rows = Array.from({ length: 120 }, (_, index) => 48 + (index % 5) * 12);
     let heightReads = 0;

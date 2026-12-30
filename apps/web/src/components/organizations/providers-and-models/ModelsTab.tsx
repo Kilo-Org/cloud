@@ -352,6 +352,7 @@ export function ModelsTab({
   }>({ key: '', entries: new Map() });
   const resizeObserverRef = useRef<ResizeObserver | null>(null);
   const observedRowsRef = useRef<Set<Element>>(new Set());
+  const measuredRowsRef = useRef<Set<Element>>(new Set());
   const observedCacheKeyRef = useRef<string | null>(null);
   const [scrollTop, setScrollTop] = useState(0);
   const [viewportHeight, setViewportHeight] = useState(MODELS_TABLE_VIEWPORT_HEIGHT);
@@ -435,7 +436,10 @@ export function ModelsTab({
       const modelId = element.getAttribute('data-model-id');
       if (!modelId) continue;
       const height = measuredHeight ?? readRenderedRowHeight(element);
-      if (height !== null) measurements.push([modelId, height]);
+      if (height !== null) {
+        measurements.push([modelId, height]);
+        measuredRowsRef.current.add(element);
+      }
     }
     const changed = updateModelsTableRowHeights(
       heightCacheRef.current.entries,
@@ -501,6 +505,7 @@ export function ModelsTab({
     return () => {
       observer.disconnect();
       observedRowsRef.current.clear();
+      measuredRowsRef.current.clear();
       observedCacheKeyRef.current = null;
       if (resizeObserverRef.current === observer) resizeObserverRef.current = null;
     };
@@ -521,21 +526,50 @@ export function ModelsTab({
       observedCacheKeyRef.current = cacheKey;
       for (const row of observed) observer.unobserve(row);
       observed.clear();
+      measuredRowsRef.current.clear();
     }
     const rendered = new Set(rowElements);
     for (const row of observed) {
       if (!rendered.has(row)) {
         observer.unobserve(row);
         observed.delete(row);
+        measuredRowsRef.current.delete(row);
       }
     }
+    const previouslyObserved = new Set(observed);
     for (const row of rendered) {
       if (!observed.has(row)) {
         observed.add(row);
         observer.observe(row);
       }
     }
-  }, [isLoading, layout.start, layout.end, filteredModelRows, cacheKey, measureRows]);
+    // Entries can expire or be pruned while a row stays rendered; ResizeObserver
+    // will not fire again for an unchanged element, so re-measure previously
+    // measured rows. Newly observed rows keep waiting for the observer callback.
+    const entries = heightCacheRef.current.entries;
+    const measuredRows = measuredRowsRef.current;
+    const now = Date.now();
+    const staleRows: Array<readonly [Element, null]> = [];
+    for (const row of rendered) {
+      if (!previouslyObserved.has(row)) continue;
+      const modelId = row.getAttribute('data-model-id');
+      if (!modelId) continue;
+      const entry = entries.get(modelId);
+      const expired = Boolean(
+        entry && now - entry.measuredAt > MODELS_TABLE_ROW_HEIGHT_CACHE_TTL_MS
+      );
+      if (expired || (!entry && measuredRows.has(row))) staleRows.push([row, null]);
+    }
+    if (staleRows.length > 0) measureRows(staleRows);
+  }, [
+    isLoading,
+    layout.start,
+    layout.end,
+    filteredModelRows,
+    cacheKey,
+    rowHeightVersion,
+    measureRows,
+  ]);
 
   return (
     <div className="flex flex-col gap-y-4">

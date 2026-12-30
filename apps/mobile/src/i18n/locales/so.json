@@ -5105,7 +5105,8 @@
     "metadataFailureProvider": "khaladka bixiyaha",
     "metadataFailureTool": "khaladka qalabka",
     "metadataStopped": "Wareeggii ugu dambeeyay waa la joojiyay",
-    "metadataFailureOther": "khalad aan la cayimin"
+    "metadataFailureOther": "khalad aan la cayimin",
+    "capped": "Waxaa la muujinayaa warbixinnada ugu dambeeyay."
   },
   "systemSearch": {
     "couldNotOpenResult": "Natiijadan raadinta lama furi karin"

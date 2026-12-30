@@ -5105,7 +5105,8 @@
     "metadataFailureProvider": "kuskuren mai bayarwa",
     "metadataFailureTool": "kuskuren kayan aiki",
     "metadataStopped": "An dakatar da turmako na ƙarshe",
-    "metadataFailureOther": "kuskure mara bayani"
+    "metadataFailureOther": "kuskure mara bayani",
+    "capped": "Ana nuna rahotannin baya-bayan nan."
   },
   "systemSearch": {
     "couldNotOpenResult": "Ba a iya buɗe wannan sakamakon binciken ba"

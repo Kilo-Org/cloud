@@ -5301,7 +5301,8 @@
     "metadataFailureProvider": "napaka ponudnika",
     "metadataFailureTool": "napaka orodja",
     "metadataStopped": "Zadnji krog je bil ustavljen",
-    "metadataFailureOther": "nedoločena napaka"
+    "metadataFailureOther": "nedoločena napaka",
+    "capped": "Prikazana so najnovejša poročila."
   },
   "systemSearch": {
     "couldNotOpenResult": "Ni bilo mogoče odpreti tega rezultata iskanja"

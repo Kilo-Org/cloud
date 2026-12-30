@@ -5017,7 +5017,8 @@
     "metadataFailureProvider": "kesalahan penyedia",
     "metadataFailureTool": "kesalahan alat",
     "metadataStopped": "Giliran terakhir dihentikan",
-    "metadataFailureOther": "kesalahan tidak diketahui"
+    "metadataFailureOther": "kesalahan tidak diketahui",
+    "capped": "Menampilkan laporan terbaru."
   },
   "systemSearch": {
     "couldNotOpenResult": "Tidak dapat membuka hasil pencarian ini"

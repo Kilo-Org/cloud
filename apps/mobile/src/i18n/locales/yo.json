@@ -5021,7 +5021,8 @@
     "metadataFailureProvider": "àṣìṣe olùpèsè",
     "metadataFailureTool": "àṣìṣe irinṣẹ́",
     "metadataStopped": "Ìyí tó kẹ́yìn dáwọ́ dúró",
-    "metadataFailureOther": "àṣìṣe àìmọ̀"
+    "metadataFailureOther": "àṣìṣe àìmọ̀",
+    "capped": "Ń ṣàfihàn àwọn ìròyìn tuntun jùlọ."
   },
   "systemSearch": {
     "couldNotOpenResult": "A kò lè ṣí àbájọ́ ìwádìí yìí"

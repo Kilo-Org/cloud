@@ -5301,7 +5301,8 @@
     "metadataFailureProvider": "chyba poskytovateľa",
     "metadataFailureTool": "chyba nástroja",
     "metadataStopped": "Posledné kolo bolo zastavené",
-    "metadataFailureOther": "nešpecifikovaná chyba"
+    "metadataFailureOther": "nešpecifikovaná chyba",
+    "capped": "Zobrazujú sa najnovšie prehľady."
   },
   "systemSearch": {
     "couldNotOpenResult": "Nepodarilo sa otvoriť tento výsledok vyhľadávania"

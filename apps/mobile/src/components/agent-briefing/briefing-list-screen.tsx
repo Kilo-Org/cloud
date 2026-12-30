@@ -34,6 +34,7 @@ import { useRouteFocused } from '@/lib/navigation/route-focus';
 import {
   hasRetentionBudget,
   reconcileFirstPage,
+  stoppedAtRetentionBound,
   withInfiniteRetention,
 } from '@/lib/query/infinite-retention';
 import { useSideInsetStyle } from '@/lib/screen-insets';
@@ -146,7 +147,16 @@ export function BriefingListScreen() {
     phase === 'empty' && !emptySettingsAction
       ? t(history ? 'agentBriefing.historyHint' : 'agentBriefing.emptyHint')
       : undefined;
-  let footer = <View className="h-8" />;
+  const pages = query.data?.pages;
+  const capped =
+    pages !== undefined && stoppedAtRetentionBound(pages.length, pages.at(-1)?.nextCursor != null);
+  let footer = capped ? (
+    <View className="h-8 items-center justify-center px-4">
+      <Text variant="caption">{t('agentBriefing.capped')}</Text>
+    </View>
+  ) : (
+    <View className="h-8" />
+  );
   if (query.isFetchNextPageError) {
     footer = (
       <Button

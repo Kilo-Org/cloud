@@ -5105,7 +5105,8 @@
     "metadataFailureProvider": "sağlayıcı hatası",
     "metadataFailureTool": "araç hatası",
     "metadataStopped": "Son tur durduruldu",
-    "metadataFailureOther": "belirtilmemiş hata"
+    "metadataFailureOther": "belirtilmemiş hata",
+    "capped": "En son raporlar gösteriliyor."
   },
   "systemSearch": {
     "couldNotOpenResult": "Bu arama sonucu açılamadı"

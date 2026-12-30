@@ -5105,7 +5105,8 @@
     "metadataFailureProvider": "د عرضه کوونکي تېروتنه",
     "metadataFailureTool": "د وسیلې تېروتنه",
     "metadataStopped": "وروستی ځل ودرول شو",
-    "metadataFailureOther": "نامعلومه تېروتنه"
+    "metadataFailureOther": "نامعلومه تېروتنه",
+    "capped": "تر ټولو وروستي راپورونه ښودل کېږي."
   },
   "systemSearch": {
     "couldNotOpenResult": "دا د لټون پایله پرانیستل نه شو"

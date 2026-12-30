@@ -5014,7 +5014,8 @@
     "metadataFailureProvider": "កំហុសអ្នកផ្តល់សេវា",
     "metadataFailureTool": "កំហុសឧបករណ៍",
     "metadataStopped": "វេនចុងក្រោយត្រូវបានបញ្ឈប់",
-    "metadataFailureOther": "កំហុសមិនបានបញ្ជាក់"
+    "metadataFailureOther": "កំហុសមិនបានបញ្ជាក់",
+    "capped": "បង្ហាញរបាយការណ៍ថ្មីៗបំផុត។"
   },
   "systemSearch": {
     "couldNotOpenResult": "មិនអាចបើកលទ្ធផលស្វែងរកនេះបានទេ"

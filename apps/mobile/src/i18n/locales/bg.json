@@ -5105,7 +5105,8 @@
     "metadataFailureProvider": "грешка на доставчика",
     "metadataFailureTool": "грешка на инструмента",
     "metadataStopped": "Последният ход беше спрян",
-    "metadataFailureOther": "неуточнена грешка"
+    "metadataFailureOther": "неуточнена грешка",
+    "capped": "Показват се най-новите брифинги."
   },
   "systemSearch": {
     "couldNotOpenResult": "Не можахме да отворим този резултат от търсенето"

@@ -5105,7 +5105,8 @@
     "metadataFailureProvider": "erè founisè",
     "metadataFailureTool": "erè zouti",
     "metadataStopped": "Dènye tou a te kanpe",
-    "metadataFailureOther": "erè ki pa presize"
+    "metadataFailureOther": "erè ki pa presize",
+    "capped": "Sa yo se rapò ki pi resan yo."
   },
   "systemSearch": {
     "couldNotOpenResult": "Pa t ka louvri rezilta rechèch sa a"

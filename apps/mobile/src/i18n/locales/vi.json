@@ -5105,7 +5105,8 @@
     "metadataPlan_one": "Kế hoạch: {{displayDone}}/{{displayTotal}} bước đã xong",
     "metadataFiles_one": "{{displayCount}} tệp đã thay đổi",
     "metadataLinesAdded_one": "{{displayCount}} dòng đã thêm",
-    "metadataLinesRemoved_one": "{{displayCount}} dòng đã xóa"
+    "metadataLinesRemoved_one": "{{displayCount}} dòng đã xóa",
+    "capped": "Đang hiển thị các bản tin gần đây nhất."
   },
   "systemSearch": {
     "couldNotOpenResult": "Không thể mở kết quả tìm kiếm này"

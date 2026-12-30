@@ -5105,7 +5105,8 @@
     "metadataFailureProvider": "ಪೂರೈಕೆದಾರ ದೋಷ",
     "metadataFailureTool": "ಸಾಧನ ದೋಷ",
     "metadataStopped": "ಕೊನೆಯ ಸರದಿ ನಿಲ್ಲಿಸಲಾಗಿದೆ",
-    "metadataFailureOther": "ಅನಿರ್ದಿಷ್ಟ ದೋಷ"
+    "metadataFailureOther": "ಅನಿರ್ದಿಷ್ಟ ದೋಷ",
+    "capped": "ಅತ್ಯಂತ ಇತ್ತೀಚಿನ ವರದಿಗಳನ್ನು ತೋರಿಸಲಾಗುತ್ತಿದೆ."
   },
   "systemSearch": {
     "couldNotOpenResult": "ಈ ಹುಡುಕು ಫಲಿತಾಂಶವನ್ನು ತೆರೆಯಲು ಸಾಧ್ಯವಾಗಲಿಲ್ಲ"

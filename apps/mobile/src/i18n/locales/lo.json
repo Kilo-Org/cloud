@@ -5018,7 +5018,8 @@
     "metadataFailureProvider": "ຂໍ້ຜິດພາດຈາກຜູ້ໃຫ້ບໍລິການ",
     "metadataFailureTool": "ຂໍ້ຜິດພາດຈາກເຄື່ອງມື",
     "metadataStopped": "ຄັ້ງຫຼ້າຖືກຢຸດ",
-    "metadataFailureOther": "ຂໍ້ຜິດພາດທີ່ບໍ່ລະບຸ"
+    "metadataFailureOther": "ຂໍ້ຜິດພາດທີ່ບໍ່ລະບຸ",
+    "capped": "ກຳລັງສະແດງລາຍງານຫຼ້າສຸດ."
   },
   "systemSearch": {
     "couldNotOpenResult": "ບໍ່ສາມາດເປີດຜົນການຄົ້ນຫານີ້ໄດ້"

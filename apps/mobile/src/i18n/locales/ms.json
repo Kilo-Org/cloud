@@ -5015,7 +5015,8 @@
     "metadataFailureProvider": "ralat pembekal",
     "metadataFailureTool": "ralat alat",
     "metadataStopped": "Pusingan terakhir dihentikan",
-    "metadataFailureOther": "ralat tidak dinyatakan"
+    "metadataFailureOther": "ralat tidak dinyatakan",
+    "capped": "Memaparkan laporan terkini."
   },
   "systemSearch": {
     "couldNotOpenResult": "Tidak dapat membuka hasil carian ini"

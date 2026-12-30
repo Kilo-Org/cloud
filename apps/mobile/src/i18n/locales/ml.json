@@ -5105,7 +5105,8 @@
     "metadataFailureProvider": "പ്രൊവൈഡർ പിശക്",
     "metadataFailureTool": "ടൂൾ പിശക്",
     "metadataStopped": "കഴിഞ്ഞ ടേൺ നിർത്തി",
-    "metadataFailureOther": "വ്യക്തമാക്കാത്ത പിശക്"
+    "metadataFailureOther": "വ്യക്തമാക്കാത്ത പിശക്",
+    "capped": "ഏറ്റവും പുതിയ ബ്രീഫിംഗുകൾ കാണിക്കുന്നു."
   },
   "systemSearch": {
     "couldNotOpenResult": "ഈ തിരച്ചിൽ ഫലം തുറക്കാനായില്ല"

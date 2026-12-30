@@ -5105,7 +5105,8 @@
     "metadataFailureProvider": "প্রদানকারী ত্রুটি",
     "metadataFailureTool": "সরঞ্জাম ত্রুটি",
     "metadataStopped": "সর্বশেষ চেষ্টা থামানো হয়েছে",
-    "metadataFailureOther": "অনির্দিষ্ট ত্রুটি"
+    "metadataFailureOther": "অনির্দিষ্ট ত্রুটি",
+    "capped": "সাম্প্রতিকতম ব্রিফিংগুলো দেখানো হচ্ছে।"
   },
   "systemSearch": {
     "couldNotOpenResult": "এই অনুসন্ধানের ফলাফল খোলা যায়নি"

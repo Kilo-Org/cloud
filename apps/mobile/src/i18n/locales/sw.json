@@ -5105,7 +5105,8 @@
     "metadataFailureProvider": "hitilafu ya mtoa huduma",
     "metadataFailureTool": "hitilafu ya zana",
     "metadataStopped": "Zamu ya mwisho ilisimamishwa",
-    "metadataFailureOther": "hitilafu isiyojulikana"
+    "metadataFailureOther": "hitilafu isiyojulikana",
+    "capped": "Inaonyesha ripoti za hivi karibuni."
   },
   "systemSearch": {
     "couldNotOpenResult": "Imeshindikana kufungua matokeo haya ya utafutaji"

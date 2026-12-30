@@ -5497,7 +5497,8 @@
     "metadataFailureProvider": "خطأ في المزوّد",
     "metadataFailureTool": "خطأ في الأداة",
     "metadataStopped": "تم إيقاف الدور الأخير",
-    "metadataFailureOther": "خطأ غير محدد"
+    "metadataFailureOther": "خطأ غير محدد",
+    "capped": "يتم عرض أحدث التقارير."
   },
   "systemSearch": {
     "couldNotOpenResult": "تعذّر فتح نتيجة البحث هذه"

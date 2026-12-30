@@ -5497,7 +5497,8 @@
     "metadataFailureProvider": "gwall darparwr",
     "metadataFailureTool": "gwall offeryn",
     "metadataStopped": "Stopiwyd y tro diwethaf",
-    "metadataFailureOther": "gwall heb ei nodi"
+    "metadataFailureOther": "gwall heb ei nodi",
+    "capped": "Yn dangos y briffiau diweddaraf."
   },
   "systemSearch": {
     "couldNotOpenResult": "Ni lwyddwyd i agor canlyniad chwilio hwn"

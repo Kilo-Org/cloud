@@ -5013,7 +5013,8 @@
     "metadataFailureProvider": "提供商错误",
     "metadataFailureTool": "工具错误",
     "metadataStopped": "上一轮已停止",
-    "metadataFailureOther": "未指定错误"
+    "metadataFailureOther": "未指定错误",
+    "capped": "仅显示最近的简报。"
   },
   "systemSearch": {
     "couldNotOpenResult": "无法打开此搜索结果"

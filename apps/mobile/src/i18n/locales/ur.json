@@ -5105,7 +5105,8 @@
     "metadataFailureProvider": "پرووائیڈر کی خرابی",
     "metadataFailureTool": "ٹول کی خرابی",
     "metadataStopped": "پچھلا ٹرن روک دیا گیا",
-    "metadataFailureOther": "غیر متعین خرابی"
+    "metadataFailureOther": "غیر متعین خرابی",
+    "capped": "حالیہ ترین بریفنگز دکھائی جا رہی ہیں۔"
   },
   "systemSearch": {
     "couldNotOpenResult": "یہ تلاش کا نتیجہ کھولا نہیں جا سکا"

@@ -5301,7 +5301,8 @@
     "metadataFailureProvider": "помилка провайдера",
     "metadataFailureTool": "помилка інструмента",
     "metadataStopped": "Останній цикл зупинено",
-    "metadataFailureOther": "неуточнена помилка"
+    "metadataFailureOther": "неуточнена помилка",
+    "capped": "Показано найновіші звіти."
   },
   "systemSearch": {
     "couldNotOpenResult": "Не вдалося відкрити цей результат пошуку"

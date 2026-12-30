@@ -5105,7 +5105,8 @@
     "metadataFailureProvider": "udbyderfejl",
     "metadataFailureTool": "værktøjsfejl",
     "metadataStopped": "Seneste kørsel blev stoppet",
-    "metadataFailureOther": "uspecificeret fejl"
+    "metadataFailureOther": "uspecificeret fejl",
+    "capped": "Viser de seneste briefinger."
   },
   "systemSearch": {
     "couldNotOpenResult": "Kunne ikke åbne dette søgeresultat"

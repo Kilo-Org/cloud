@@ -5105,7 +5105,8 @@
     "metadataFailureProvider": "Hapa kaiwhakarato",
     "metadataFailureTool": "Hapa taputapu",
     "metadataStopped": "I whakamutua te huringa whakamutunga",
-    "metadataFailureOther": "Hapa kāore i tautuhia"
+    "metadataFailureOther": "Hapa kāore i tautuhia",
+    "capped": "E whakaatu ana i ngā pūrongo tino hou."
   },
   "systemSearch": {
     "couldNotOpenResult": "Kāore i taea te whakatuwhera i tēnei hua kimi"

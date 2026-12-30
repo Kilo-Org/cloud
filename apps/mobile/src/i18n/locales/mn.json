@@ -5105,7 +5105,8 @@
     "metadataFailureProvider": "үйлчилгээ үзүүлэгчийн алдаа",
     "metadataFailureTool": "хэрэгслийн алдаа",
     "metadataStopped": "Сүүлийн ээлж зогссон",
-    "metadataFailureOther": "тодорхойгүй алдаа"
+    "metadataFailureOther": "тодорхойгүй алдаа",
+    "capped": "Хамгийн сүүлийн тоймуудыг харуулж байна."
   },
   "systemSearch": {
     "couldNotOpenResult": "Энэ хайлтын үр дүнг нээж чадсангүй"

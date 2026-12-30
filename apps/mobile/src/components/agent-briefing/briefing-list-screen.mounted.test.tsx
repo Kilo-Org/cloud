@@ -31,11 +31,19 @@ const isServerAtImport = environmentManager.isServer();
 vi.mock('@shopify/flash-list', () => ({
   FlashList: ({
     ListEmptyComponent,
+    ListFooterComponent,
     ...props
   }: {
     data: readonly unknown[];
     ListEmptyComponent: ReactElement;
-  }) => createElement('FlashList', props, props.data.length === 0 ? ListEmptyComponent : null),
+    ListFooterComponent?: ReactElement;
+  }) =>
+    createElement(
+      'FlashList',
+      props,
+      props.data.length === 0 ? ListEmptyComponent : null,
+      ListFooterComponent
+    ),
 }));
 vi.mock('react-native', () => ({
   Pressable: 'Pressable',
@@ -354,6 +362,32 @@ it('stops loading next pages at the retention bound without dropping the newest 
   const data = list().props.data as { id: string }[];
   expect(data).toHaveLength(5);
   expect(data[0]?.id).toBe('report-1');
+  const texts = mounted.root
+    .findAllByType('Text' as ElementType)
+    .map(node => String(node.props.children));
+  expect(texts).toContain('agentBriefing.capped');
+});
+
+it('does not claim a capped list when the final page has no cursor', () => {
+  const queryClient = createClient();
+  queryClient.setQueryData(queryKey, {
+    pages: Array.from({ length: 5 }, (_, index) => ({
+      reports: [{ ...report, id: `report-${index}` }],
+      nextCursor: index === 4 ? null : `cursor-${index + 1}`,
+    })),
+    pageParams: [undefined, 'cursor-1', 'cursor-2', 'cursor-3', 'cursor-4'],
+  });
+  act(() => {
+    renderer = TestRenderer.create(screenElement(queryClient));
+  });
+  const mounted = renderer;
+  if (!mounted) {
+    throw new Error('Briefing list did not mount');
+  }
+  const texts = mounted.root
+    .findAllByType('Text' as ElementType)
+    .map(node => String(node.props.children));
+  expect(texts).not.toContain('agentBriefing.capped');
 });
 
 it('keeps background updates silent and shows progress only for a pull until it finishes', async () => {

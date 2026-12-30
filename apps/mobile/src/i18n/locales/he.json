@@ -5203,7 +5203,8 @@
     "metadataFailureProvider": "שגיאת ספק",
     "metadataFailureTool": "שגיאת כלי",
     "metadataStopped": "הסבב האחרון הופסק",
-    "metadataFailureOther": "שגיאה לא צוינה"
+    "metadataFailureOther": "שגיאה לא צוינה",
+    "capped": "מוצגות הדוחות העדכניות ביותר."
   },
   "systemSearch": {
     "couldNotOpenResult": "לא ניתן היה לפתוח את תוצאת החיפוש הזו"

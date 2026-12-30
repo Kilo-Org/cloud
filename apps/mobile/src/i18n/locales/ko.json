@@ -5012,7 +5012,8 @@
     "metadataFailureProvider": "프로바이더 오류",
     "metadataFailureTool": "도구 오류",
     "metadataStopped": "지난 턴 중단됨",
-    "metadataFailureOther": "기타 오류"
+    "metadataFailureOther": "기타 오류",
+    "capped": "최근 브리핑을 표시합니다."
   },
   "systemSearch": {
     "couldNotOpenResult": "이 검색 결과를 열지 못했습니다"

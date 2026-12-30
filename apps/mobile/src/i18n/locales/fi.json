@@ -5105,7 +5105,8 @@
     "metadataFailureProvider": "palveluntarjoajan virhe",
     "metadataFailureTool": "työkalun virhe",
     "metadataStopped": "Viimeisin vuoro pysäytettiin",
-    "metadataFailureOther": "määrittämätön virhe"
+    "metadataFailureOther": "määrittämätön virhe",
+    "capped": "Näytetään uusimmat katsaukset."
   },
   "systemSearch": {
     "couldNotOpenResult": "Tämän hakutuloksen avaaminen epäonnistui"

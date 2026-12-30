@@ -5105,7 +5105,8 @@
     "metadataFailureProvider": "პროვაიდერის შეცდომა",
     "metadataFailureTool": "ინსტრუმენტის შეცდომა",
     "metadataStopped": "ბოლო ცდა შეწყდა",
-    "metadataFailureOther": "გაურკვეველი შეცდომა"
+    "metadataFailureOther": "გაურკვეველი შეცდომა",
+    "capped": "ნაჩვენებია უახლესი ანგარიშები."
   },
   "systemSearch": {
     "couldNotOpenResult": "ამ ძიების შედეგის გახსნა ვერ მოხერხდა"

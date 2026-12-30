@@ -5301,7 +5301,8 @@
     "metadataFailureProvider": "erro do provedor",
     "metadataFailureTool": "erro da ferramenta",
     "metadataStopped": "A última interação foi interrompida",
-    "metadataFailureOther": "erro não especificado"
+    "metadataFailureOther": "erro não especificado",
+    "capped": "A mostrar os relatórios mais recentes."
   },
   "systemSearch": {
     "couldNotOpenResult": "Não foi possível abrir este resultado de pesquisa"

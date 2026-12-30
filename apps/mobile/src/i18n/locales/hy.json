@@ -5105,7 +5105,8 @@
     "metadataFailureProvider": "մատակարարի սխալ",
     "metadataFailureTool": "գործիքի սխալ",
     "metadataStopped": "Վերջին փուլը դադարեցվել է",
-    "metadataFailureOther": "չճշտված սխալ"
+    "metadataFailureOther": "չճշտված սխալ",
+    "capped": "Ցուցադրվում են ամենավերջին հաշվետվությունները։"
   },
   "systemSearch": {
     "couldNotOpenResult": "Չհաջողվեց բացել այս որոնման արդյունքը"

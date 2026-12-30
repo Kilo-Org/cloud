@@ -5105,7 +5105,8 @@
     "metadataFailureProvider": "dogoggora dhiyeessaa",
     "metadataFailureTool": "dogoggora meeshaa",
     "metadataStopped": "Deebiin dhumaa dhaabbate",
-    "metadataFailureOther": "dogoggora hin ibsamne"
+    "metadataFailureOther": "dogoggora hin ibsamne",
+    "capped": "Gabaasonni haaraan agarsiifamaa jiran."
   },
   "systemSearch": {
     "couldNotOpenResult": "Bu'aa barbaachuu kana banuun hin danda'amne"

@@ -5105,7 +5105,8 @@
     "metadataFailureProvider": "erro do provedor",
     "metadataFailureTool": "erro da ferramenta",
     "metadataStopped": "O último turno detívose",
-    "metadataFailureOther": "erro non especificado"
+    "metadataFailureOther": "erro non especificado",
+    "capped": "Mostrando os informes máis recentes."
   },
   "systemSearch": {
     "couldNotOpenResult": "Non se puido abrir este resultado da busca"

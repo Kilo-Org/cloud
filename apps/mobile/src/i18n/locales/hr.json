@@ -5203,7 +5203,8 @@
     "metadataFailureProvider": "pogreška pružatelja",
     "metadataFailureTool": "pogreška alata",
     "metadataStopped": "Posljednji pokušaj je zaustavljen",
-    "metadataFailureOther": "nespecificirana pogreška"
+    "metadataFailureOther": "nespecificirana pogreška",
+    "capped": "Prikazuju se najnovija izvješća."
   },
   "systemSearch": {
     "couldNotOpenResult": "Nije moguće otvoriti ovaj rezultat pretrage"

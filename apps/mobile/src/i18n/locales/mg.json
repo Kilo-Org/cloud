@@ -5105,7 +5105,8 @@
     "metadataFailureProvider": "fahadisoan'ny mpanome tolotra",
     "metadataFailureTool": "fahadisoan'ny fitaovana",
     "metadataStopped": "Natsahatra ny fihodinana farany",
-    "metadataFailureOther": "fahadisoana tsy voafaritra"
+    "metadataFailureOther": "fahadisoana tsy voafaritra",
+    "capped": "Aseho ny tatitra farany indrindra."
   },
   "systemSearch": {
     "couldNotOpenResult": "Tsy voasokatra ity valim-pikarohana ity"

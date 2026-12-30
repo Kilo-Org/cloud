@@ -5105,7 +5105,8 @@
     "metadataFailureProvider": "leverandørfeil",
     "metadataFailureTool": "verktøyfeil",
     "metadataStopped": "Forrige kjøring ble stoppet",
-    "metadataFailureOther": "uspesifisert feil"
+    "metadataFailureOther": "uspesifisert feil",
+    "capped": "Viser de nyeste briefene."
   },
   "systemSearch": {
     "couldNotOpenResult": "Kunne ikke åpne dette søkeresultatet"

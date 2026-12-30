@@ -5203,7 +5203,8 @@
     "metadataFailureProvider": "erreur du fournisseur",
     "metadataFailureTool": "erreur d'outil",
     "metadataStopped": "Dernier tour arrêté",
-    "metadataFailureOther": "erreur non spécifiée"
+    "metadataFailureOther": "erreur non spécifiée",
+    "capped": "Affichage des briefings les plus récents."
   },
   "systemSearch": {
     "couldNotOpenResult": "Impossible d'ouvrir ce résultat de recherche"

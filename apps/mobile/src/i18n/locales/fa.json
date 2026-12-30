@@ -5105,7 +5105,8 @@
     "metadataFailureProvider": "خطای ارائهدهنده",
     "metadataFailureTool": "خطای ابزار",
     "metadataStopped": "آخرین نوبت متوقف شد",
-    "metadataFailureOther": "خطای نامشخص"
+    "metadataFailureOther": "خطای نامشخص",
+    "capped": "جدیدترین گزارش‌ها نمایش داده می‌شوند."
   },
   "systemSearch": {
     "couldNotOpenResult": "باز کردن این نتیجه جست‌وجو ممکن نشد"

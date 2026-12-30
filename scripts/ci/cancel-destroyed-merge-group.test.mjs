@@ -58,7 +58,7 @@ test('cancel-destroyed-merge-group workflow contract and ci-wiring registration'
   const job = workflow.jobs.cancel;
   assert.equal(job.if, undefined);
   assert.equal(job['timeout-minutes'], 5);
-  assert.match(job['runs-on'], /blacksmith-2vcpu-ubuntu-2404/);
+  assert.equal(job['runs-on'], 'ubuntu-latest');
   assert.equal(job.steps.length, 1);
   const step = job.steps[0];
   assert.equal(step.env.HEAD_SHA, '${{ github.event.merge_group.head_sha }}');

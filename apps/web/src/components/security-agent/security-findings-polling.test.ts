@@ -352,39 +352,38 @@ describe('patchFindingsWithStatusDeltas', () => {
     expect(missingRow.needsRefetch).toBe(false);
   });
 
-  it('patches analysis and remediation status deltas into new row objects', () => {
-    const remediationSummary = {
-      status: 'queued',
-      latestAttempt: null,
-    } as unknown as SecurityFindingWithRemediation['remediationSummary'];
-    const findings = [makeFinding({ analysis_status: 'running', remediationSummary })];
+  it('patches in-flight analysis status deltas into new row objects', () => {
+    const findings = [makeFinding({ analysis_status: 'pending', remediationSummary: null })];
     const patched = patchFindingsWithStatusDeltas(findings, [
-      makeSnapshot({ analysisStatus: 'completed', remediationStatus: 'queued' }),
+      makeSnapshot({ analysisStatus: 'running', remediationStatus: null }),
     ]);
     expect(patched.needsRefetch).toBe(false);
     expect(patched.findings).not.toBe(findings);
     expect(patched.findings[0]).not.toBe(findings[0]);
-    expect(patched.findings[0].analysis_status).toBe('completed');
+    expect(patched.findings[0].analysis_status).toBe('running');
+  });
 
-    const withAttempt = [
+  it('flags refetch when analysis reaches a terminal status', () => {
+    const findings = [makeFinding({ analysis_status: 'running', remediationSummary: null })];
+    const patched = patchFindingsWithStatusDeltas(findings, [
+      makeSnapshot({ analysisStatus: 'completed', remediationStatus: null }),
+    ]);
+    expect(patched.findings).toBe(findings);
+    expect(patched.needsRefetch).toBe(true);
+  });
+
+  it('flags refetch whenever remediation status changes', () => {
+    const findings = [
       makeFinding({
+        analysis_status: 'running',
         remediationSummary: {
           status: 'failed',
           latestAttempt: { status: 'failed' },
         } as unknown as SecurityFindingWithRemediation['remediationSummary'],
       }),
     ];
-    const attemptPatched = patchFindingsWithStatusDeltas(withAttempt, [
-      makeSnapshot({ analysisStatus: 'running', remediationStatus: 'running' }),
-    ]);
-    expect(attemptPatched.needsRefetch).toBe(false);
-    expect(attemptPatched.findings[0].remediationSummary?.latestAttempt?.status).toBe('running');
-  });
-
-  it('flags refetch when a remediation status cannot be patched without a cached summary', () => {
-    const findings = [makeFinding({ analysis_status: 'running', remediationSummary: null })];
     const patched = patchFindingsWithStatusDeltas(findings, [
-      makeSnapshot({ analysisStatus: 'running', remediationStatus: 'queued' }),
+      makeSnapshot({ analysisStatus: 'running', remediationStatus: 'running' }),
     ]);
     expect(patched.findings).toBe(findings);
     expect(patched.needsRefetch).toBe(true);

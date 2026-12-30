@@ -170,32 +170,28 @@ export function patchFindingsWithStatusDeltas<T extends PollableFinding>(
       needsRefetch = true;
     }
 
-    if ((finding.analysis_status ?? null) !== (snapshot.analysisStatus ?? null)) {
-      nextFinding = { ...nextFinding, analysis_status: snapshot.analysisStatus } as T;
-      rowChanged = true;
+    const currentAnalysisStatus = finding.analysis_status ?? null;
+    const nextAnalysisStatus = snapshot.analysisStatus ?? null;
+    if (currentAnalysisStatus !== nextAnalysisStatus) {
+      // Only an in-flight analysis status change is safe to patch: terminal
+      // analysis transitions also populate `analysis`, `analysis_error`, and
+      // `remediationCapability`, which a status snapshot cannot carry.
+      if (
+        isActiveFindingAnalysisStatus(currentAnalysisStatus) &&
+        isActiveFindingAnalysisStatus(nextAnalysisStatus)
+      ) {
+        nextFinding = { ...nextFinding, analysis_status: snapshot.analysisStatus } as T;
+        rowChanged = true;
+      } else {
+        needsRefetch = true;
+      }
     }
 
     const currentRemediationStatus = getEffectiveRemediationStatus(finding.remediationSummary);
     if ((currentRemediationStatus ?? null) !== (snapshot.remediationStatus ?? null)) {
-      if (snapshot.remediationStatus === null || finding.remediationSummary === null) {
-        needsRefetch = true;
-      } else {
-        const summary = finding.remediationSummary;
-        const nextSummary = summary.latestAttempt
-          ? {
-              ...summary,
-              latestAttempt: {
-                ...summary.latestAttempt,
-                status: snapshot.remediationStatus,
-              },
-            }
-          : { ...summary, status: snapshot.remediationStatus };
-        nextFinding = {
-          ...nextFinding,
-          remediationSummary: nextSummary as T['remediationSummary'],
-        };
-        rowChanged = true;
-      }
+      // Remediation transitions refresh capability fields, summary outcome/PR
+      // data, and possibly a new latest attempt id, so always refetch.
+      needsRefetch = true;
     }
 
     if (rowChanged) {
@@ -204,7 +200,8 @@ export function patchFindingsWithStatusDeltas<T extends PollableFinding>(
     }
   }
 
-  return { findings: nextFindings ?? findings, needsRefetch };
+  if (needsRefetch) return { findings, needsRefetch: true };
+  return { findings: nextFindings ?? findings, needsRefetch: false };
 }
 
 type FindingStatusQueryOptions = {

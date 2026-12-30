@@ -17,7 +17,7 @@ const mockCapturedQueries: CapturedQuery[] = [];
 const mockQueryDataByLabel: Record<string, unknown> = {};
 const mockFindingsCardProps: { value: Record<string, unknown> } = { value: {} };
 const mockInvalidateQueries = jest.fn(
-  async (_filters: { queryKey: readonly unknown[] }) => undefined
+  async (_filters: { queryKey: readonly unknown[]; exact?: boolean }) => undefined
 );
 const mockSetQueriesData = jest.fn((_filters: unknown, updater: (data: unknown) => unknown) => {
   const updated = updater(mockQueryDataByLabel.listFindings);
@@ -623,9 +623,9 @@ describe('SecurityFindingsPage scoped status polling', () => {
     expect(mockFindingsCardProps.value.concurrencyLimit).toBe(3);
   });
 
-  it('patches cached findings when a polled analysis status changes without invalidating the list', () => {
+  it('patches cached findings when an in-flight analysis status changes without invalidating the list', () => {
     mockQueryDataByLabel.listFindings = {
-      findings: [makeFinding({ analysis_status: 'running' })],
+      findings: [makeFinding({ analysis_status: 'pending' })],
       totalCount: 1,
       runningCount: 1,
       concurrencyLimit: 3,
@@ -638,7 +638,7 @@ describe('SecurityFindingsPage scoped status polling', () => {
           {
             id: FINDING_ID,
             status: 'open',
-            analysisStatus: 'completed',
+            analysisStatus: 'running',
             remediationStatus: null,
           },
         ];
@@ -648,11 +648,55 @@ describe('SecurityFindingsPage scoped status polling', () => {
       expect(mockSetQueriesData.mock.calls[0][0]).toEqual({
         queryKey: ['mock-trpc', 'listFindings', undefined],
       });
-      expect(mockInvalidateQueries).not.toHaveBeenCalled();
+      expect(mockInvalidateQueries).toHaveBeenCalledTimes(1);
+      expect(mockInvalidateQueries).toHaveBeenCalledWith({
+        queryKey: ['mock-trpc', 'listFindings', { status: 'open', limit: 1, offset: 0 }],
+        exact: true,
+      });
       const cached = mockQueryDataByLabel.listFindings as {
         findings: SecurityFindingWithRemediation[];
       };
-      expect(cached.findings[0].analysis_status).toBe('completed');
+      expect(cached.findings[0].analysis_status).toBe('running');
+    } finally {
+      cleanup();
+    }
+  });
+
+  it('invalidates cached findings and capacity when analysis reaches a terminal status', () => {
+    mockQueryDataByLabel.listFindings = {
+      findings: [makeFinding({ analysis_status: 'running' })],
+      totalCount: 1,
+      runningCount: 1,
+      concurrencyLimit: 3,
+    };
+    mockQueryDataByLabel.listFindingsCapacity = {
+      findings: [],
+      totalCount: 0,
+      runningCount: 1,
+      concurrencyLimit: 3,
+      activeAnalysisFindingIds: [FINDING_ID],
+      canStartAnalysis: false,
+    };
+    const { rerender, cleanup } = mountPage();
+    try {
+      act(() => {
+        mockQueryDataByLabel.getFindingStatuses = [
+          {
+            id: FINDING_ID,
+            status: 'open',
+            analysisStatus: 'completed',
+            remediationStatus: null,
+          },
+        ];
+        rerender();
+      });
+      expect(mockInvalidateQueries).toHaveBeenCalledWith({
+        queryKey: ['mock-trpc', 'listFindings', undefined],
+      });
+      const cached = mockQueryDataByLabel.listFindings as {
+        findings: SecurityFindingWithRemediation[];
+      };
+      expect(cached.findings[0].analysis_status).toBe('running');
     } finally {
       cleanup();
     }
@@ -690,12 +734,24 @@ describe('SecurityFindingsPage scoped status polling', () => {
     }
   });
 
-  it('invalidates the list when a remediation status appears on a row without a cached summary', () => {
+  it('invalidates the list whenever a remediation status changes', () => {
+    const cachedSummary = {
+      status: 'failed',
+      latestAttempt: { status: 'failed' },
+    } as unknown as SecurityFindingWithRemediation['remediationSummary'];
     mockQueryDataByLabel.listFindings = {
       findings: [
         makeFinding({
           analysis_status: 'running',
-          remediationSummary: null,
+          remediationSummary: cachedSummary,
+          remediationCapability: {
+            canStart: false,
+            startReason: 'analysis_required',
+            canRetry: true,
+            retryReason: 'retry_not_allowed',
+            canCancel: false,
+            cancelAttemptId: null,
+          },
         }),
       ],
       totalCount: 1,
@@ -710,7 +766,7 @@ describe('SecurityFindingsPage scoped status polling', () => {
             id: FINDING_ID,
             status: 'open',
             analysisStatus: 'running',
-            remediationStatus: 'queued',
+            remediationStatus: 'running',
           },
         ];
         rerender();
@@ -720,6 +776,11 @@ describe('SecurityFindingsPage scoped status polling', () => {
       expect(mockInvalidateQueries).toHaveBeenCalledWith({
         queryKey: ['mock-trpc', 'listFindings', undefined],
       });
+      const cached = mockQueryDataByLabel.listFindings as {
+        findings: SecurityFindingWithRemediation[];
+      };
+      expect(cached.findings[0].remediationSummary).toBe(cachedSummary);
+      expect(cached.findings[0].remediationCapability.canRetry).toBe(true);
     } finally {
       cleanup();
     }

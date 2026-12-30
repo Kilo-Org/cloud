@@ -306,6 +306,12 @@ export function SecurityFindingsPage() {
       const statsQueryKey = isOrg
         ? trpc.organizations.securityAgent.getStats.queryKey(ownerInput)
         : trpc.securityAgent.getStats.queryKey();
+      const capacityQueryKey = isOrg
+        ? trpc.organizations.securityAgent.listFindings.queryKey({
+            organizationId: organizationId ?? '',
+            ...CAPACITY_QUERY_PARAMS,
+          })
+        : trpc.securityAgent.listFindings.queryKey(CAPACITY_QUERY_PARAMS);
 
       if (invalidation.listFindings) {
         if (shouldPatchListFindings(transition)) {
@@ -317,6 +323,10 @@ export function SecurityFindingsPage() {
           });
           if (needsRefetch) {
             void queryClient.invalidateQueries({ queryKey: listFindingsQueryKey });
+          } else {
+            // The row patch bumps the list's updatedAt; refresh the cached
+            // capacity response so its counters stay authoritative.
+            void queryClient.invalidateQueries({ queryKey: capacityQueryKey, exact: true });
           }
         } else {
           void queryClient.invalidateQueries({ queryKey: listFindingsQueryKey });

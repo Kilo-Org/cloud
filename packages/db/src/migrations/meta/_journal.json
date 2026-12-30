@@ -4572,6 +4572,13 @@
       "when": 1798685000000,
       "tag": "0652_impact_referral_rewards_kilo_pass_indexes",
       "breakpoints": true
+    },
+    {
+      "idx": 653,
+      "version": "7",
+      "when": 1798686000000,
+      "tag": "0653_kilo_pass_subscriptions_stripe_yearly_due_index",
+      "breakpoints": true
     }
   ]
 }

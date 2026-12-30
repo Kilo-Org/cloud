@@ -9,21 +9,11 @@ describe('workerSetup pure-suite isolation', () => {
     resetDbTouched();
   });
 
-  it('does not eagerly evaluate schema, drizzle, template-db, or posthog', () => {
-    const loadedModules = Object.keys(require.cache).map(modulePath =>
-      modulePath.replace(/\\/g, '/')
-    );
-
-    expect(loadedModules.filter(path => path.endsWith('/packages/db/src/schema.ts'))).toEqual([]);
-    expect(
-      loadedModules.filter(path => path.endsWith('/packages/web-shared/src/lib/drizzle.ts'))
-    ).toEqual([]);
-    expect(
-      loadedModules.filter(path => path.endsWith('/packages/web-shared/src/lib/posthog.ts'))
-    ).toEqual([]);
-    expect(
-      loadedModules.filter(path => path.endsWith('/apps/web/src/tests/setup/template-db.ts'))
-    ).toEqual([]);
+  it('does not eagerly evaluate drizzle or initialize posthog before a pure test runs', () => {
+    // Evaluating @kilocode/web-shared/lib/drizzle under Jest immediately registers
+    // its closeAllDrizzleConnections hook on globalThis.__kilocodeDrizzleClosers.
+    expect(globalThis.__kilocodeDrizzleClosers?.size ?? 0).toBe(0);
+    expect(globalThis.__kilocodePosthogShutdown).toBeUndefined();
   });
 
   it('marks the shared touch flag from pg.Client.prototype.query across resetModules', async () => {

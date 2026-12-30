@@ -40,7 +40,7 @@ import {
   type BrowserAuthority,
   type BrowserAuthorityRead,
 } from '@kilocode/web-shared/lib/uts-bff/web-browser-authority';
-import { registerSignupJa4 } from '@kilocode/web-shared/lib/uts-bff/signup-ja4';
+import { startSignupJa4 } from '@kilocode/web-shared/lib/uts-bff/signup-ja4';
 import { isUtsBrowserStartRateLimited } from '@/lib/auth/uts-browser-start-rate-limit';
 import { getPostgresErrorCode } from '@/lib/db-errors';
 
@@ -412,42 +412,39 @@ async function startSignIn(request: NextRequest, setup: BrowserSessionSetup): Pr
         return rateLimitedResponse();
       }
       const state = pending.state;
-      // Registering this request's JA4 is independent of the browser-authority write below and
-      // is fail-open: start it now so the STS mint and UTS POST overlap the DB round-trip.
-      if (recover) {
-        operation = 'recover_authority';
-        const [recovered] = await Promise.all([
-          recoverBrowserAuthority(selected, cookieHeader, secure, state),
-          registerSignupJa4(request, pending.location, setup),
-        ]);
-        if (recovered === undefined) {
-          return browserProblemResponse({
-            status: 503,
-            title: 'Sign-in could not start',
-            message: 'This browser could not start sign-in yet.',
-            tone: 'warning',
-            primaryAction: tryAgainAction,
-            ...(isPost
-              ? { formActionOrigins: [setup.appOrigin], referrerPolicy: 'same-origin' as const }
-              : {}),
-            secondaryAction: { label: 'Return to Kilo', href: '/' },
-            appOrigin: setup.appOrigin,
-          });
-        }
-        expiryCookies = recovered.setCookies;
-      } else if (freshBinding) {
-        operation = 'create_binding';
-        const [created] = await Promise.all([
-          createBrowserBindingWithContinuation(secure, state, 600),
-          registerSignupJa4(request, pending.location, setup),
-        ]);
-        expiryCookies = [...expiryCookies, created.cookie];
-      } else {
-        operation = 'store_continuation';
-        // Entered only on the established-authority condition above, so the row is present.
-        if (authority === undefined) throw new Error('Browser authority is unavailable');
-        const [stored] = await Promise.all([
-          storeBrowserContinuation(
+      // Start this request's JA4 registration now so its STS mint overlaps the authority write,
+      // but forward the JA4 to UTS only once the transaction is admitted: a refused start
+      // cancels it and answers immediately without recording a signup signal.
+      const ja4 = startSignupJa4(request, pending.location, setup);
+      try {
+        if (recover) {
+          operation = 'recover_authority';
+          const recovered = await recoverBrowserAuthority(selected, cookieHeader, secure, state);
+          if (recovered === undefined) {
+            ja4.cancel();
+            return browserProblemResponse({
+              status: 503,
+              title: 'Sign-in could not start',
+              message: 'This browser could not start sign-in yet.',
+              tone: 'warning',
+              primaryAction: tryAgainAction,
+              ...(isPost
+                ? { formActionOrigins: [setup.appOrigin], referrerPolicy: 'same-origin' as const }
+                : {}),
+              secondaryAction: { label: 'Return to Kilo', href: '/' },
+              appOrigin: setup.appOrigin,
+            });
+          }
+          expiryCookies = recovered.setCookies;
+        } else if (freshBinding) {
+          operation = 'create_binding';
+          const created = await createBrowserBindingWithContinuation(secure, state, 600);
+          expiryCookies = [...expiryCookies, created.cookie];
+        } else {
+          operation = 'store_continuation';
+          // Entered only on the established-authority condition above, so the row is present.
+          if (authority === undefined) throw new Error('Browser authority is unavailable');
+          const stored = await storeBrowserContinuation(
             state,
             authority,
             {
@@ -455,13 +452,17 @@ async function startSignIn(request: NextRequest, setup: BrowserSessionSetup): Pr
               ...(reauth.length === 0 ? {} : { user_id: authority.user_id }),
             },
             600
-          ),
-          registerSignupJa4(request, pending.location, setup),
-        ]);
-        if (stored === false) {
-          return rateLimitedResponse();
+          );
+          if (stored === false) {
+            ja4.cancel();
+            return rateLimitedResponse();
+          }
         }
+      } catch (error) {
+        ja4.cancel();
+        throw error;
       }
+      await ja4.commit();
       started = pending;
     }
   } catch (error) {

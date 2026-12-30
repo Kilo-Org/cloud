@@ -6,7 +6,7 @@ import {
   firstPartyClient,
   type UtsSignupJa4Request,
 } from '@kilocode/uts-contracts';
-import { registerSignupJa4, type SignupJa4Setup } from './signup-ja4';
+import { registerSignupJa4, startSignupJa4, type SignupJa4Setup } from './signup-ja4';
 
 const STATE = 'a'.repeat(43);
 const CHALLENGE = 'b'.repeat(43);
@@ -334,5 +334,93 @@ describe('registerSignupJa4', () => {
     );
     expect(mint).not.toHaveBeenCalled();
     expect(fetchImpl).not.toHaveBeenCalled();
+  });
+
+  test('startSignupJa4 mints immediately but posts only on commit', async () => {
+    const setup = setupFor('production');
+    const mintGate = Promise.withResolvers<string>();
+    const mint = jest.fn(() => mintGate.promise);
+    const fetchImpl = jest.fn<Promise<Response>, Parameters<typeof fetch>>(
+      async () => new Response(null, { status: 204 })
+    );
+    const registration = startSignupJa4(
+      browserRequest({ 'x-vercel-ja4-digest': JA4 }),
+      authorizeUrl(setup),
+      setup,
+      { runtime: PRODUCTION_RUNTIME, mint, fetchImpl }
+    );
+
+    expect(mint).toHaveBeenCalledTimes(1);
+    expect(fetchImpl).not.toHaveBeenCalled();
+
+    mintGate.resolve('fixture-sts-token');
+    await registration.commit();
+    expect(fetchImpl).toHaveBeenCalledTimes(1);
+    expect(sentBody(fetchImpl).body).toEqual({ state: STATE, code_challenge: CHALLENGE, ja4: JA4 });
+  });
+
+  test('startSignupJa4 cancel aborts the mint and sends no UTS request', async () => {
+    const setup = setupFor('production');
+    let mintSignal: AbortSignal | undefined;
+    const mint = jest.fn((_request: unknown, options: { signal: AbortSignal }) => {
+      mintSignal = options.signal;
+      return new Promise<string>(() => undefined);
+    });
+    const fetchImpl = jest.fn<Promise<Response>, Parameters<typeof fetch>>(
+      async () => new Response(null, { status: 204 })
+    );
+    const registration = startSignupJa4(
+      browserRequest({ 'x-vercel-ja4-digest': JA4 }),
+      authorizeUrl(setup),
+      setup,
+      { runtime: PRODUCTION_RUNTIME, mint, fetchImpl }
+    );
+
+    registration.cancel();
+    await registration.commit();
+
+    expect(mintSignal?.aborted).toBe(true);
+    expect(fetchImpl).not.toHaveBeenCalled();
+  });
+
+  test('startSignupJa4 fails open without leaking the deadline timer when mint throws synchronously', async () => {
+    jest.useFakeTimers();
+    try {
+      const setup = setupFor('production');
+      const mint = jest.fn(() => {
+        throw new Error('sync mint failure');
+      });
+      const fetchImpl = jest.fn<Promise<Response>, Parameters<typeof fetch>>(
+        async () => new Response(null, { status: 204 })
+      );
+      const registration = startSignupJa4(
+        browserRequest({ 'x-vercel-ja4-digest': JA4 }),
+        authorizeUrl(setup),
+        setup,
+        { runtime: PRODUCTION_RUNTIME, mint, fetchImpl, deadlineMs: 700 }
+      );
+
+      expect(jest.getTimerCount()).toBe(0);
+      jest.advanceTimersByTime(700);
+      await registration.commit();
+      expect(fetchImpl).not.toHaveBeenCalled();
+    } finally {
+      jest.useRealTimers();
+    }
+  });
+
+  test('startSignupJa4 commit is idempotent', async () => {
+    const setup = setupFor('production');
+    const { mint, fetchImpl } = standIns();
+    const registration = startSignupJa4(
+      browserRequest({ 'x-vercel-ja4-digest': JA4 }),
+      authorizeUrl(setup),
+      setup,
+      { runtime: PRODUCTION_RUNTIME, mint, fetchImpl }
+    );
+
+    await Promise.all([registration.commit(), registration.commit()]);
+
+    expect(fetchImpl).toHaveBeenCalledTimes(1);
   });
 });

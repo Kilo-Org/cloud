@@ -96,25 +96,40 @@ function signupJa4Body(
   return parsed.success ? { origin: authorize.origin, body: JSON.stringify(parsed.data) } : null;
 }
 
+/** The two-phase registration handle returned by `startSignupJa4`. */
+export type SignupJa4Registration = {
+  /**
+   * Finishes the registration for an admitted transaction: awaits the already-started STS mint
+   * (sharing the one deadline) and only then forwards the JA4 to UTS. Never throws.
+   */
+  commit: () => Promise<void>;
+  /** Abandons a refused transaction: aborts the STS mint and sends no UTS request. */
+  cancel: () => void;
+};
+
 /**
- * Forwards the admitted request's JA4 for the transaction in `location` to UTS, fail-open: it
- * never throws and never answers past the one short deadline, so a failure cannot delay or alter
- * the browser redirect the caller is about to return. Callers invoke it only on the final
- * redirect to UTS, never on a speculative, binding-bootstrap, signed-in or fallback answer.
+ * Starts registering the admitted request's JA4 for `location`, fail-open. The STS mint begins
+ * immediately so an overlapping caller can hide it behind its own write, but the UTS POST (which
+ * records a `sign_in_signup_ja4` row) is sent only when the caller commits an admitted
+ * transaction. A refused transaction calls `cancel()` and returns without waiting.
  */
-export async function registerSignupJa4(
+export function startSignupJa4(
   request: Request,
   location: string | URL,
   setup: SignupJa4Setup,
   dependencies: SignupJa4Dependencies = {}
-): Promise<void> {
+): SignupJa4Registration {
+  const noop: SignupJa4Registration = {
+    commit: async () => undefined,
+    cancel: () => undefined,
+  };
   const runtime = dependencies.runtime ?? process.env;
   // Only production and local development serve `kilo-web`. The setup must match the runtime.
-  if (utsBrowserSessionServingEnvironment(runtime) !== setup.environment) return;
+  if (utsBrowserSessionServingEnvironment(runtime) !== setup.environment) return noop;
   const ja4 = requestJa4(request);
-  if (ja4 === null) return;
+  if (ja4 === null) return noop;
   const target = signupJa4Body(setup, location, ja4);
-  if (target === null) return;
+  if (target === null) return noop;
 
   const deadlineMs = dependencies.deadlineMs ?? SIGNUP_JA4_DEADLINE_MS;
   const mint: SignupJa4Mint =
@@ -135,35 +150,72 @@ export async function registerSignupJa4(
     controller.abort();
     rejectExpired(new Error('signup-ja4 deadline'));
   }, deadlineMs);
+  let cancelled = false;
+  let committed = false;
+  const startedAt = Date.now();
+  let mintPromise: Promise<string>;
   try {
-    const startedAt = Date.now();
-    const token = await Promise.race([
+    mintPromise = Promise.race([
       mint(STS_UTS_SIGNUP_JA4_WRITE, {
         timeoutMs: Math.max(0, deadlineMs - (Date.now() - startedAt)),
         signal: controller.signal,
       }),
       expired,
     ]);
-    if (token === '' || controller.signal.aborted) return;
-    const response = await Promise.race([
-      fetchImpl(`${target.origin}${UTS_SIGNUP_JA4_PATH}`, {
-        method: 'POST',
-        headers: {
-          Authorization: `Bearer ${token}`,
-          'Content-Type': 'application/json',
-        },
-        body: target.body,
-        redirect: 'error',
-        signal: controller.signal,
-      }),
-      expired,
-    ]);
-    // The status is the whole answer this caller needs; a refusal is dropped like every other
-    // failure. Cancel the body so its connection frees without waiting on it.
-    void response.body?.cancel().catch(() => undefined);
   } catch {
-    // Fail open: STS, UTS, network and deadline failures never reach the browser redirect.
-  } finally {
     clearTimeout(timer);
+    controller.abort();
+    return noop;
   }
+  const minted = mintPromise.catch(() => '');
+  return {
+    async commit() {
+      if (cancelled || committed) return;
+      committed = true;
+      try {
+        const token = await minted;
+        if (token === '' || controller.signal.aborted) return;
+        const response = await Promise.race([
+          fetchImpl(`${target.origin}${UTS_SIGNUP_JA4_PATH}`, {
+            method: 'POST',
+            headers: {
+              Authorization: `Bearer ${token}`,
+              'Content-Type': 'application/json',
+            },
+            body: target.body,
+            redirect: 'error',
+            signal: controller.signal,
+          }),
+          expired,
+        ]);
+        // The status is the whole answer this caller needs; a refusal is dropped like every other
+        // failure. Cancel the body so its connection frees without waiting on it.
+        void response.body?.cancel().catch(() => undefined);
+      } catch {
+        // Fail open: STS, UTS, network and deadline failures never reach the browser redirect.
+      } finally {
+        clearTimeout(timer);
+      }
+    },
+    cancel() {
+      cancelled = true;
+      controller.abort();
+      clearTimeout(timer);
+    },
+  };
+}
+
+/**
+ * Forwards the admitted request's JA4 for the transaction in `location` to UTS, fail-open: it
+ * never throws and never answers past the one short deadline, so a failure cannot delay or alter
+ * the browser redirect the caller is about to return. Callers invoke it only on the final
+ * redirect to UTS, never on a speculative, binding-bootstrap, signed-in or fallback answer.
+ */
+export async function registerSignupJa4(
+  request: Request,
+  location: string | URL,
+  setup: SignupJa4Setup,
+  dependencies: SignupJa4Dependencies = {}
+): Promise<void> {
+  await startSignupJa4(request, location, setup, dependencies).commit();
 }

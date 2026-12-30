@@ -152,7 +152,16 @@ export function ManualReviewScreen({ scope }: Readonly<{ scope: string }>) {
   const githubStatus = useGitHubStatus(scope);
   const gitlabStatus = useGitLabStatus(scope);
   const statusFor = { github: githubStatus, gitlab: gitlabStatus };
-  const isConnected = (option: ManualReviewPlatform) => statusFor[option].data?.connected === true;
+  // A still-loading status may carry cached or placeholder data, so only a
+  // settled, successful status that reported connected counts.
+  const isConnected = (option: ManualReviewPlatform) => {
+    const providerStatus = statusFor[option];
+    return (
+      !providerStatus.isLoading &&
+      !providerStatus.isError &&
+      providerStatus.data?.connected === true
+    );
+  };
   const statusesLoading = githubStatus.isLoading || gitlabStatus.isLoading;
   const statusesError = githubStatus.isError || gitlabStatus.isError;
   const firstConnected = MANUAL_REVIEW_PLATFORMS.find(option => isConnected(option));
@@ -179,8 +188,9 @@ export function ManualReviewScreen({ scope }: Readonly<{ scope: string }>) {
   const urlSectionY = useRef(0);
   const [urlError, setUrlError] = useState<string | null>(null);
   // A disabled config query can still expose cached placeholder data, so the
-  // screen reads the config only while the query is enabled.
-  const configEnabled = !statusesLoading && isConnected(platform);
+  // screen reads the config only while the query is enabled. The gate depends
+  // only on the selected platform's own status, never on the other provider.
+  const configEnabled = isConnected(platform);
   const config = useReviewConfig(scope, platform, { enabled: configEnabled });
   const configData = configEnabled ? config.data : undefined;
   // The screen renders the create's failure inline (stall or settled error),
@@ -292,7 +302,7 @@ export function ManualReviewScreen({ scope }: Readonly<{ scope: string }>) {
     }
   );
   const reviewerModels = useReviewerModels(scope, {
-    enabled: !statusesLoading && firstConnected !== undefined,
+    enabled: firstConnected !== undefined,
   });
   const [modelChoice, setModelChoice] = useState<ModelChoice | null>(null);
   const effectiveModel = modelChoice ?? {

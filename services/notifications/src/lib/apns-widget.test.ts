@@ -44,6 +44,36 @@ describe('WidgetKit reload hints', () => {
     });
     expect(fetchFn).not.toHaveBeenCalled();
   });
+  it('bounds a slow batch to one overall deadline and stops dispatching', async () => {
+    vi.useFakeTimers();
+    try {
+      vi.spyOn(console, 'warn').mockImplementation(() => undefined);
+      let calls = 0;
+      const fetchFn = vi.fn<typeof fetch>(async (_input, init) => {
+        calls += 1;
+        return await new Promise<Response>((_resolve, reject) => {
+          init?.signal?.addEventListener('abort', () => reject(init.signal?.reason), {
+            once: true,
+          });
+        });
+      });
+      const tokens = Array.from({ length: 12 }, (_, index) =>
+        (index + 0x20).toString(16).padStart(2, '0').repeat(16)
+      );
+      const pending = sendWidgetApns({
+        credentials,
+        tokens,
+        onGone: vi.fn(async () => undefined),
+        fetchFn,
+      });
+      await vi.advanceTimersByTimeAsync(0);
+      await vi.advanceTimersByTimeAsync(10_000);
+      await pending;
+      expect(calls).toBe(6);
+    } finally {
+      vi.useRealTimers();
+    }
+  });
   it('caps concurrent APNs requests at six in flight', async () => {
     let active = 0;
     let peak = 0;

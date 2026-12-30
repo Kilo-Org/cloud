@@ -7299,6 +7299,9 @@ export const magic_link_tokens = pgTable(
   table => [
     index('idx_magic_link_tokens_email').on(table.email),
     index('idx_magic_link_tokens_expires_at').on(table.expires_at),
+    index('idx_magic_link_tokens_email_purpose_expires_at')
+      .on(table.email, table.purpose, table.expires_at)
+      .concurrently(),
     uniqueIndex('UQ_magic_link_tokens_challenge_id')
       .on(table.challenge_id)
       .concurrently()

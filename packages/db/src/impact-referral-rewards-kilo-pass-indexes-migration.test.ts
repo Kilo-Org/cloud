@@ -19,12 +19,12 @@ import {
   readSnapshot,
 } from './__tests__/migration-test-helpers';
 
-const MIGRATION_TAG = '0651_impact_referral_rewards_kilo_pass_indexes';
+const MIGRATION_TAG = '0652_impact_referral_rewards_kilo_pass_indexes';
 const TABLE_NAME = 'impact_referral_rewards';
-const PREVIOUS_TAG = '0650_organizations_active_oss_sponsorship_created_at_id_index';
-const PREVIOUS_WHEN = 1798683000000;
-const PREVIOUS_ID = '00000000-0000-4000-8000-000000000650';
-const SNAPSHOT_ID = '00000000-0000-4000-8000-000000000651';
+const PREVIOUS_TAG = '0651_magic_link_tokens_email_purpose_expires_at_index';
+const PREVIOUS_WHEN = 1798684000000;
+const PREVIOUS_ID = '00000000-0000-4000-8000-000000000651';
+const SNAPSHOT_ID = '00000000-0000-4000-8000-000000000652';
 
 const EXPIRABLE_INDEX = 'IDX_impact_referral_rewards_kilo_pass_expirable';
 const REDEEMABLE_INDEX = 'IDX_impact_referral_rewards_kilo_pass_redeemable_order';
@@ -152,7 +152,7 @@ describe('impact_referral_rewards Kilo Pass indexes migration', () => {
     const entry = journal.entries.find(candidate => candidate.tag === MIGRATION_TAG);
     expect(entry).toBeDefined();
     if (!entry) throw new Error('missing journal entry');
-    expect(entry.idx).toBe(651);
+    expect(entry.idx).toBe(652);
     expect(entry.when).toBeGreaterThan(PREVIOUS_WHEN);
     const previous = journal.entries.find(candidate => candidate.idx === entry.idx - 1);
     if (!previous) throw new Error('missing previous journal entry');

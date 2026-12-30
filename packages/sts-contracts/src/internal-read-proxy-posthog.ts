@@ -9,6 +9,10 @@ import internalReadProxyCliContract from './internal-read-proxy-cli';
  * free-text status reasons.
  */
 
+/** Server-pinned PostHog host and project; callers never choose either. */
+export const POSTHOG_API_BASE = 'https://us.posthog.com';
+export const POSTHOG_PROJECT_ID = '141915';
+
 export const POSTHOG_MAX_OFFSET = internalReadProxyCliContract.bounds.posthog.maxOffset;
 
 export const PosthogFlagIdSchema = z

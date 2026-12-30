@@ -29,16 +29,18 @@
 //                                `listDiscussions`), snapshots the
 //                                previous data in `onMutate`, and rolls
 //                                it back in `onError`. Page one is
-//                                reconciled on settle so a re-fetch
+//                                reconciled only on error so a re-fetch
 //                                matches the server's eventual state,
-//                                including after a lost response.
+//                                including after a lost response; a
+//                                successful write keeps the optimistic
+//                                state without refetching page one.
 //
 //   - `addReaction` /
 //     `removeReaction`        — OPTIMISTIC. Same pattern as resolve,
 //                                but the reducer walks into a specific
 //                                comment inside a specific thread to
 //                                flip `count` + `viewerHasReacted`.
-//                                Reconciles page one on settle.
+//                                Reconciles page one only on error.
 //                                GitHub-only:
 //                                no provider exposes reactions through
 //                                the seam (the capability flag gates
@@ -528,9 +530,6 @@ function useResolveToggleMutation(
       }
       reconcileDiscussionCaches(queryClient, keys);
     },
-    onSuccess: () => {
-      reconcileDiscussionCaches(queryClient, keys);
-    },
   });
 }
 
@@ -617,9 +616,6 @@ export function useAddReactionMutation(threadId: string, ref?: ProviderPrRef) {
         announcingToast.error(error.message);
         reconcileDiscussionCaches(queryClient, keys);
       },
-      onSuccess: () => {
-        reconcileDiscussionCaches(queryClient, keys);
-      },
       // The reaction DTO carries only {commentNodeId, content}; the owning
       // threadId comes from the hook closure, so scope.id serializes network
       // calls per thread (rule 2).
@@ -662,9 +658,6 @@ export function useRemoveReactionMutation(threadId: string, ref?: ProviderPrRef)
           }
         }
         announcingToast.error(error.message);
-        reconcileDiscussionCaches(queryClient, keys);
-      },
-      onSuccess: () => {
         reconcileDiscussionCaches(queryClient, keys);
       },
       // The reaction DTO carries only {commentNodeId, content}; the owning

@@ -19,10 +19,13 @@ import {
 } from '@/lib/artifacts/artifact-crawl';
 import {
   applyArtifactSnapshot,
+  type ApplyArtifactSnapshotOptions,
+  type ArtifactMirrorDocument,
   isMirrorEntryName,
   isSafeMirrorPathSegment,
   mirrorSessionDir,
-  readArtifactMirror,
+  readArtifactMirrorDocument,
+  sanitizeArtifactMirrorManifest,
 } from '@/lib/artifacts/artifact-mirror';
 import {
   ARTIFACT_MIRROR_MANIFEST_VERSION,
@@ -174,7 +177,10 @@ export type ArtifactMirrorSyncDeps = Partial<ArtifactCrawlDeps> & {
    * result is the tree-repair report: whether the applied snapshot created or
    * pruned an entry, which is a change the index bytes cannot show.
    */
-  applySnapshot: (manifest: ArtifactMirrorManifest) => boolean;
+  applySnapshot: (
+    manifest: ArtifactMirrorManifest,
+    options?: ApplyArtifactSnapshotOptions
+  ) => boolean;
   /** The folder for one session's files, or null with no browsable container. */
   mirrorSessionDir: (sessionId: string) => Directory | null;
   /** Tells the platform provider the tree changed. */
@@ -182,8 +188,8 @@ export type ArtifactMirrorSyncDeps = Partial<ArtifactCrawlDeps> & {
   readState: (scope: string, key: string) => Promise<string | null>;
   /** Reads many state rows in one scope, returning only the keys that are present. */
   readStateItems: (scope: string, keys: readonly string[]) => Promise<Map<string, string>>;
-  /** The index currently on disk, or null when there is none. */
-  readSnapshot: () => ArtifactMirrorManifest | null;
+  /** The index currently on disk and its raw bytes, or null when there is none. */
+  readSnapshotDocument: () => ArtifactMirrorDocument | null;
   /** Removes many state rows in one scope. Empty input is a no-op. */
   removeStateItems: (scope: string, keys: readonly string[]) => Promise<void>;
   /** Lists the key names in one scope, without their values. */
@@ -226,7 +232,7 @@ const DEFAULT_DEPS: ArtifactMirrorSyncDeps = {
   notify: notifyArtifactsChanged,
   readState: (scope, key) => encryptedKv.getItem(scope, key),
   readStateItems: (scope, keys) => encryptedKv.getItems(scope, keys),
-  readSnapshot: readArtifactMirror,
+  readSnapshotDocument: readArtifactMirrorDocument,
   removeStateItems: (scope, keys) => encryptedKv.removeItems(scope, keys),
   writeStateItems: (scope, items) => encryptedKv.setItems(scope, items),
   resolveUserId: () => readCachedUserId(queryClient),
@@ -471,22 +477,28 @@ async function runSyncOnce(
     const snapshot = applyByteBudget(rows, run);
     // The index already on disk, read once: comparing against it is what lets an
     // unchanged tree keep its bytes (and its `updatedAt`) instead of being
-    // rewritten and re-announced every run.
-    const previous = deps.readSnapshot();
-    const candidate: ArtifactMirrorManifest = {
+    // rewritten and re-announced every run. Its raw bytes ride along so the
+    // write guard does not read the same document again.
+    const previousDocument = deps.readSnapshotDocument();
+    const previous = previousDocument?.manifest ?? null;
+    const candidate: ArtifactMirrorManifest = sanitizeArtifactMirrorManifest({
       version: ARTIFACT_MIRROR_MANIFEST_VERSION,
       updatedAt: new Date(now).toISOString(),
       sessions: snapshot,
-    };
+    });
     const changed = previous === null || !hasSameContent(previous, candidate);
     // An unchanged tree is published with the stamp already on disk, so the
-    // serialized bytes match the document `writeManifest` finds there and its
-    // unchanged-bytes guard leaves the file untouched. The snapshot is applied
-    // either way: it is the idempotent tree writer that prunes stale entries, and
-    // skipping it would leave a pruned session's folder behind.
+    // serialized bytes match the document on disk and the unchanged-bytes guard
+    // leaves the file untouched. The snapshot is applied either way: it is the
+    // idempotent tree writer that prunes stale entries, and skipping it would
+    // leave a pruned session's folder behind.
     const published: ArtifactMirrorManifest =
       previous !== null && !changed ? { ...candidate, updatedAt: previous.updatedAt } : candidate;
-    const repaired = deps.applySnapshot(published);
+    const publishedBytes = serializeArtifactMirrorManifest(published);
+    const repaired = deps.applySnapshot(published, {
+      existingBytes: previousDocument?.bytes ?? null,
+      preparedBytes: publishedBytes,
+    });
     if (repaired) {
       clearMirrorVerifications();
       run.pendingVerifications.clear();
@@ -575,16 +587,41 @@ async function runSyncOnce(
 }
 
 /**
- * Whether two indexes describe the same tree, ignoring their `updatedAt`. The
- * canonical serializer decides it so there is one comparison format: anything
- * it does not write (a field both sides lack, key order) cannot make a run
- * announce a change the bytes on disk would not show.
+ * Whether two indexes describe the same tree, ignoring their `updatedAt`.
+ * Compares exactly the fields the canonical serializer emits, in order, so a
+ * field both sides lack or extra data cannot make a run announce a change the
+ * bytes on disk would not show -- and an unchanged run does not pay for two
+ * full-document serializations just to compare them.
  */
 function hasSameContent(a: ArtifactMirrorManifest, b: ArtifactMirrorManifest): boolean {
-  return (
-    serializeArtifactMirrorManifest({ ...a, updatedAt: '' }) ===
-    serializeArtifactMirrorManifest({ ...b, updatedAt: '' })
-  );
+  if ((a.version as number) !== (b.version as number) || a.sessions.length !== b.sessions.length) {
+    return false;
+  }
+  for (const [sessionIndex, session] of a.sessions.entries()) {
+    const other = b.sessions[sessionIndex];
+    if (
+      other === undefined ||
+      session.id !== other.id ||
+      session.title !== other.title ||
+      session.updatedAt !== other.updatedAt ||
+      session.files.length !== other.files.length
+    ) {
+      return false;
+    }
+    for (const [fileIndex, file] of session.files.entries()) {
+      const otherFile = other.files[fileIndex];
+      if (
+        otherFile === undefined ||
+        file.id !== otherFile.id ||
+        file.name !== otherFile.name ||
+        file.mime !== otherFile.mime ||
+        file.size !== otherFile.size
+      ) {
+        return false;
+      }
+    }
+  }
+  return true;
 }
 
 /** The context a failed run needs to stamp its attempt. */

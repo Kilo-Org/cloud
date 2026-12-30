@@ -86,10 +86,17 @@ export function isMirrorEntryName(id: string): boolean {
   return mirrorEntryNameSchema.safeParse(id).success;
 }
 
+/** The parsed index and the exact bytes read from `manifest.json`. */
+export type ArtifactMirrorDocument = {
+  manifest: ArtifactMirrorManifest;
+  bytes: string;
+};
+
 /**
- * The mirror's index, or `null` when there is none (or it cannot be read).
+ * Read the mirror's index once, returning both the parsed manifest and the raw
+ * bytes so callers can pass the bytes on instead of reading the file again.
  */
-export function readArtifactMirror(): ArtifactMirrorManifest | null {
+export function readArtifactMirrorDocument(): ArtifactMirrorDocument | null {
   const root = artifactMirrorRoot();
   if (root === null) {
     return null;
@@ -99,10 +106,47 @@ export function readArtifactMirror(): ArtifactMirrorManifest | null {
     if (!manifestFile.exists) {
       return null;
     }
-    return parseArtifactMirrorManifest(manifestFile.textSync());
+    const bytes = manifestFile.textSync();
+    const manifest = parseArtifactMirrorManifest(bytes);
+    return manifest === null ? null : { manifest, bytes };
   } catch {
     return null;
   }
+}
+
+/**
+ * The mirror's index, or `null` when there is none (or it cannot be read).
+ */
+export function readArtifactMirror(): ArtifactMirrorManifest | null {
+  return readArtifactMirrorDocument()?.manifest ?? null;
+}
+
+/**
+ * Drop sessions and files whose ids cannot name a directory or file inside the
+ * mirror. The result carries only the fields the canonical serializer emits.
+ */
+export function sanitizeArtifactMirrorManifest(
+  manifest: ArtifactMirrorManifest
+): ArtifactMirrorManifest {
+  const sessions: ArtifactMirrorSession[] = [];
+  for (const session of manifest.sessions) {
+    if (isSafeMirrorPathSegment(session.id) && isMirrorEntryName(session.id)) {
+      sessions.push({
+        id: session.id,
+        title: session.title,
+        updatedAt: session.updatedAt,
+        files: session.files
+          .filter(file => isSafeMirrorPathSegment(file.id) && isMirrorEntryName(file.id))
+          .map(file => ({
+            id: file.id,
+            name: file.name,
+            mime: file.mime,
+            size: file.size,
+          })),
+      });
+    }
+  }
+  return { version: manifest.version, updatedAt: manifest.updatedAt, sessions };
 }
 
 /**
@@ -142,6 +186,21 @@ export function mirrorSessionDir(sessionId: string): Directory | null {
   return new Directory(root, ARTIFACT_MIRROR_SESSIONS_DIR_NAME, sessionId);
 }
 
+export type ApplyArtifactSnapshotOptions = {
+  forceRepair?: boolean;
+  /**
+   * Canonical bytes of `manifest` when the caller already sanitized and
+   * serialized it, avoiding a duplicate serialization.
+   */
+  preparedBytes?: string;
+  /**
+   * Raw `manifest.json` bytes the caller already read this run, or `null` when
+   * the index was absent or unparseable. When supplied, the write guard uses
+   * them instead of reading the index synchronously a second time.
+   */
+  existingBytes?: string | null;
+};
+
 /**
  * Bring the mirror in line with `manifest`: create a folder for every session,
  * prune the folders and files the snapshot dropped, then write the index last
@@ -164,7 +223,7 @@ export function mirrorSessionDir(sessionId: string): Directory | null {
  */
 export function applyArtifactSnapshot(
   manifest: ArtifactMirrorManifest,
-  options: { forceRepair?: boolean } = {}
+  options: ApplyArtifactSnapshotOptions = {}
 ): boolean {
   const root = artifactMirrorRoot();
   if (root === null) {
@@ -173,21 +232,8 @@ export function applyArtifactSnapshot(
   let rootUri: string | null = null;
   try {
     rootUri = root.uri;
-    const safeSessions: ArtifactMirrorSession[] = [];
-    for (const session of manifest.sessions) {
-      if (isSafeMirrorPathSegment(session.id) && isMirrorEntryName(session.id)) {
-        safeSessions.push({
-          id: session.id,
-          title: session.title,
-          updatedAt: session.updatedAt,
-          files: session.files.filter(
-            file => isSafeMirrorPathSegment(file.id) && isMirrorEntryName(file.id)
-          ),
-        });
-      }
-    }
-    const safeManifest: ArtifactMirrorManifest = { ...manifest, sessions: safeSessions };
-    const bytes = serializeArtifactMirrorManifest(safeManifest);
+    const safeManifest = sanitizeArtifactMirrorManifest(manifest);
+    const bytes = options.preparedBytes ?? serializeArtifactMirrorManifest(safeManifest);
     const sessionsDirectory = new Directory(root, ARTIFACT_MIRROR_SESSIONS_DIR_NAME);
     const manifestFile = new File(root, ARTIFACT_MIRROR_MANIFEST_FILE_NAME);
     const now = Date.now();
@@ -228,7 +274,7 @@ export function applyArtifactSnapshot(
     const prunedSessions = pruneStaleEntries(sessionsDirectory, liveSessionIds);
     repaired = prunedSessions.pruned || repaired;
     complete = complete && prunedSessions.complete;
-    writeManifest(root, bytes);
+    writeManifest(root, bytes, options.existingBytes);
     if (complete) {
       rememberVerification(rootUri, bytes, now);
     } else {
@@ -274,10 +320,16 @@ export function clearArtifactMirror(): void {
  * Write the index through `manifest.json.part` and rename it into place, so a
  * reader holding `manifest.json` never sees a half-written document. An
  * unchanged index is left alone, keeping the bytes (and the mtime) identical.
+ * A caller that already read `manifest.json` passes those bytes so the guard
+ * avoids a second synchronous read; `undefined` keeps the direct read.
  */
-function writeManifest(root: Directory, bytes: string): void {
+function writeManifest(root: Directory, bytes: string, existingBytes?: string | null): void {
   const target = new File(root, ARTIFACT_MIRROR_MANIFEST_FILE_NAME);
-  if (target.exists && target.textSync() === bytes) {
+  if (existingBytes === undefined) {
+    if (target.exists && target.textSync() === bytes) {
+      return;
+    }
+  } else if (existingBytes === bytes) {
     return;
   }
 

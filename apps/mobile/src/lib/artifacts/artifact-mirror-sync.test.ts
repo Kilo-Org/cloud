@@ -18,7 +18,11 @@ import {
 } from '@/lib/artifacts/artifact-mirror-sync';
 import { clearArtifactMirror } from '@/lib/artifacts/artifact-mirror';
 import { MAX_ARTIFACT_BYTES } from '@/lib/artifacts/artifact-crawl';
-import { type ArtifactMirrorManifest } from '@/lib/artifacts/artifact-mirror-manifest';
+import {
+  ARTIFACT_MIRROR_MANIFEST_VERSION,
+  type ArtifactMirrorManifest,
+} from '@/lib/artifacts/artifact-mirror-manifest';
+import type * as ArtifactMirrorManifestModule from '@/lib/artifacts/artifact-mirror-manifest';
 import { ARTIFACT_MIRROR_VERIFICATION_TTL_MS } from '@/lib/artifacts/artifact-mirror-verification';
 import { bumpAuthEpoch } from '@/lib/auth/auth-epoch';
 import { setSignOutActive } from '@/lib/auth/sign-out-state';
@@ -213,6 +217,19 @@ vi.mock('@/lib/persist/encrypted-kv', () => ({
   setItems: vi.fn(),
 }));
 
+const serializerWork = vi.hoisted(() => ({ calls: 0 }));
+
+vi.mock('@/lib/artifacts/artifact-mirror-manifest', async importOriginal => {
+  const actual = await importOriginal<typeof ArtifactMirrorManifestModule>();
+  return {
+    ...actual,
+    serializeArtifactMirrorManifest: (manifest: ArtifactMirrorManifest) => {
+      serializerWork.calls += 1;
+      return actual.serializeArtifactMirrorManifest(manifest);
+    },
+  };
+});
+
 /** The R2 S3 origin every Kilo artifact presign names: the only host the crawl downloads from. */
 const STORAGE_ORIGIN = `https://${[
   'e115',
@@ -284,6 +301,9 @@ function setFiles(h: ReturnType<typeof harness>, sessionId: string, files: FileI
 function harness(overrides: Partial<ArtifactMirrorSyncDeps> = {}) {
   const store = new Map<string, string>();
   const applied: ArtifactMirrorManifest[] = [];
+  // The canonical bytes each applied snapshot was handed, standing in for the
+  // bytes the production mirror writes to `manifest.json`.
+  const appliedBytes: string[] = [];
   // What the snapshot reports about the tree it found. This suite keeps paths in
   // a set, not a real tree, so a case that needs the snapshot to have repaired
   // something says so instead of modelling the repair; anything else gets the
@@ -348,8 +368,9 @@ function harness(overrides: Partial<ArtifactMirrorSyncDeps> = {}) {
   );
 
   const deps: ArtifactMirrorSyncDeps = {
-    applySnapshot: manifest => {
+    applySnapshot: (manifest, options) => {
       applied.push(manifest);
+      appliedBytes.push(options?.preparedBytes ?? JSON.stringify(manifest));
       return repaired;
     },
     downloadFile,
@@ -365,7 +386,11 @@ function harness(overrides: Partial<ArtifactMirrorSyncDeps> = {}) {
     // The index on disk is whatever the last applied snapshot set it to: the
     // mirror writes exactly the bytes it was handed, so a second run sees the
     // first run's manifest the way the device would.
-    readSnapshot: (): ArtifactMirrorManifest | null => applied.at(-1) ?? null,
+    readSnapshotDocument: () => {
+      const manifest = applied.at(-1);
+      const bytes = appliedBytes.at(-1);
+      return manifest !== undefined && bytes !== undefined ? { bytes, manifest } : null;
+    },
     removeStateItems,
     resolveUserId: () => USER_ID,
     writeStateItems,
@@ -497,6 +522,7 @@ beforeEach(() => {
   resetArtifactMirrorSyncState();
   setSignOutActive(false);
   fakeFs.reset();
+  serializerWork.calls = 0;
   vi.clearAllMocks();
 });
 
@@ -2013,6 +2039,61 @@ describe('syncArtifactMirror manifest stability', () => {
     expect(h.lastManifest().updatedAt).toBe(first.updatedAt);
     expect(h.notify).toHaveBeenCalledOnce();
     expect(h.downloadFile).toHaveBeenCalledOnce();
+  });
+
+  it('serializes the manifest once on an unchanged run', async () => {
+    const h = harness();
+    h.sessions.push({ id: 's1', updatedAt: T1 });
+    setFiles(h, 's1', [{ id: 'f1', size: 10, url: `${STORAGE_ORIGIN}/f1` }]);
+
+    await syncArtifactMirror({ deps: h.deps });
+    const first = h.lastManifest();
+
+    serializerWork.calls = 0;
+    h.setNow(NOW + MIRROR_SYNC_MIN_INTERVAL_MS);
+    expect(await syncArtifactMirror({ deps: h.deps })).toMatchObject({ status: 'synced' });
+
+    expect(serializerWork.calls).toBe(1);
+    expect(h.lastManifest().updatedAt).toBe(first.updatedAt);
+    expect(h.notify).toHaveBeenCalledOnce();
+  });
+
+  it('serializes the manifest once on a changed run', async () => {
+    const h = harness();
+    h.sessions.push({ id: 's1', updatedAt: T1 });
+    setFiles(h, 's1', [{ id: 'f1', size: 10, url: `${STORAGE_ORIGIN}/f1` }]);
+    await syncArtifactMirror({ deps: h.deps });
+
+    serializerWork.calls = 0;
+    h.sessions[0] = { id: 's1', updatedAt: T2 };
+    setFiles(h, 's1', [
+      { id: 'f1', size: 10, url: `${STORAGE_ORIGIN}/f1` },
+      { id: 'f2', size: 10, url: `${STORAGE_ORIGIN}/f2` },
+    ]);
+    h.setNow(NOW + MIRROR_SYNC_MIN_INTERVAL_MS);
+    expect(await syncArtifactMirror({ deps: h.deps })).toMatchObject({ status: 'synced' });
+
+    expect(serializerWork.calls).toBe(1);
+  });
+
+  it('filters unsafe sessions before serializing and applying the snapshot', async () => {
+    const h = harness();
+    h.sessions.push({ id: 's1', updatedAt: T1 }, { id: '../escape', updatedAt: T1 });
+    await syncArtifactMirror({ deps: h.deps });
+
+    expect(sessionIds(h.lastManifest())).toEqual(['s1']);
+    expect(h.lastManifest()).toEqual({
+      version: ARTIFACT_MIRROR_MANIFEST_VERSION,
+      updatedAt: new Date(NOW).toISOString(),
+      sessions: [
+        {
+          id: 's1',
+          title: 'Session s1',
+          updatedAt: T1,
+          files: [],
+        },
+      ],
+    });
   });
 
   it('a run that only repairs the tree notifies while the index stays identical', async () => {

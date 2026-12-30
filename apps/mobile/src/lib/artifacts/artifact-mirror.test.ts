@@ -11,6 +11,7 @@ import {
   MAX_CACHED_MIRROR_ROOTS,
   mirrorSessionDir,
   readArtifactMirror,
+  readArtifactMirrorDocument,
 } from '@/lib/artifacts/artifact-mirror';
 import {
   ARTIFACT_MIRROR_MANIFEST_VERSION,
@@ -55,6 +56,7 @@ const fakeFs = vi.hoisted(() => {
   const nodes = new Map<string, FakeNode>();
   const operations: string[] = [];
   const listCalls: string[] = [];
+  const textSyncCalls: string[] = [];
   // The document the mirror must replace rather than write in place, and what
   // it did to it. A case seeds fixtures through `seedFile`, which bypasses the
   // guard; `beforeEach` arms the guard for the mirror's own writes.
@@ -148,6 +150,7 @@ const fakeFs = vi.hoisted(() => {
         writeNode(uri, content);
       },
       textSync() {
+        textSyncCalls.push(uri);
         const node = nodes.get(uri);
         if (node?.kind !== 'file') {
           throw new Error(`not a file: ${uri}`);
@@ -210,6 +213,7 @@ const fakeFs = vi.hoisted(() => {
     appGroup,
     operations,
     listCalls,
+    textSyncCalls,
     directIndexWrites,
     indexReplacements,
     setAppGroup: (available: boolean) => {
@@ -257,6 +261,7 @@ const fakeFs = vi.hoisted(() => {
       nodes.clear();
       operations.length = 0;
       listCalls.length = 0;
+      textSyncCalls.length = 0;
       directIndexWrites.length = 0;
       indexReplacements.length = 0;
       refusedDeletes.clear();
@@ -636,6 +641,58 @@ describe('applyArtifactSnapshot', () => {
     expect(fakeFs.listCalls.length).toBeGreaterThan(0);
   });
 
+  it('uses supplied existing index bytes instead of reading the index again', () => {
+    const snapshot = snapshotOf([{ id: 's1', files: ['f1'] }]);
+    applyArtifactSnapshot(snapshot);
+    const existingBytes = fakeFs.readFile(MANIFEST_URI);
+    if (existingBytes === undefined) {
+      throw new Error('manifest was not written');
+    }
+    fakeFs.textSyncCalls.length = 0;
+    fakeFs.indexReplacements.length = 0;
+
+    expect(
+      applyArtifactSnapshot(snapshot, {
+        forceRepair: true,
+        existingBytes,
+        preparedBytes: existingBytes,
+      })
+    ).toBe(false);
+
+    expect(fakeFs.textSyncCalls.filter(uri => uri === MANIFEST_URI)).toEqual([]);
+    expect(fakeFs.indexReplacements).toEqual([]);
+  });
+
+  it('reads the index again when direct callers do not supply existing bytes', () => {
+    const snapshot = snapshotOf([{ id: 's1', files: ['f1'] }]);
+    applyArtifactSnapshot(snapshot);
+    fakeFs.textSyncCalls.length = 0;
+    fakeFs.indexReplacements.length = 0;
+
+    expect(applyArtifactSnapshot(snapshot, { forceRepair: true })).toBe(false);
+
+    expect(fakeFs.textSyncCalls.filter(uri => uri === MANIFEST_URI)).toHaveLength(1);
+    expect(fakeFs.indexReplacements).toEqual([]);
+  });
+
+  it('writes the index when supplied existing bytes are absent or stale', () => {
+    const snapshot = snapshotOf([{ id: 's1', files: ['f1'] }]);
+    applyArtifactSnapshot(snapshot);
+    fakeFs.textSyncCalls.length = 0;
+    fakeFs.indexReplacements.length = 0;
+
+    expect(
+      applyArtifactSnapshot(snapshot, { forceRepair: true, existingBytes: '{"stale":true}' })
+    ).toBe(false);
+
+    expect(fakeFs.textSyncCalls.filter(uri => uri === MANIFEST_URI)).toEqual([]);
+    expect(fakeFs.indexReplacements).toHaveLength(1);
+
+    fakeFs.remove(MANIFEST_URI);
+    expect(applyArtifactSnapshot(snapshot, { forceRepair: true, existingBytes: null })).toBe(false);
+    expect(fakeFs.readFile(MANIFEST_URI)).toBe(JSON.stringify(snapshot));
+  });
+
   it('is idempotent: a second identical snapshot touches nothing', () => {
     const snapshot = snapshotOf([{ id: 's1', files: ['f1'] }, { id: 's2' }]);
     expect(applyArtifactSnapshot(snapshot)).toBe(true);
@@ -686,6 +743,18 @@ describe('readArtifactMirror', () => {
     applyArtifactSnapshot(snapshot);
 
     expect(readArtifactMirror()).toEqual(snapshot);
+  });
+
+  it('returns the parsed manifest and raw bytes from one document read', () => {
+    const snapshot = snapshotOf([{ id: 's1', files: ['f1'] }]);
+    applyArtifactSnapshot(snapshot);
+    fakeFs.textSyncCalls.length = 0;
+
+    expect(readArtifactMirrorDocument()).toEqual({
+      manifest: snapshot,
+      bytes: JSON.stringify(snapshot),
+    });
+    expect(fakeFs.textSyncCalls.filter(uri => uri === MANIFEST_URI)).toHaveLength(1);
   });
 
   it('reads a missing, unparseable, unknown-version, or unreadable manifest as absent', () => {

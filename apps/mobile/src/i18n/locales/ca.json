@@ -1719,6 +1719,19 @@
       "disconnectMessage": "Kilo deixarà de revisar les PR de Bitbucket per a aquesta organització. Pots tornar a connectar en qualsevol moment.",
       "disconnectFailed": "No s'ha pogut desconnectar Bitbucket. Torna-ho a provar."
     },
+    "gitlabPartialEnable": {
+      "webhookCleanupFailed": "No s'ha pogut eliminar automàticament el webhook gestionat; elimina'l a GitLab o torna a sincronitzar els webhooks.",
+      "followUp": "Corregeix l'accés o la configuració del projecte a GitLab, i després torna'ls a seleccionar i desa.",
+      "toast_many": "Revisor de codi activat; {{count}} repositoris s'han desactivat. Revisa els detalls a continuació.",
+      "toast_other": "Revisor de codi activat; {{count}} repositoris s'han desactivat. Revisa els detalls a continuació.",
+      "title_many": "{{count}} repositoris s'han desactivat en activar el Revisor de codi",
+      "title_other": "{{count}} repositoris s'han desactivat en activar el Revisor de codi",
+      "description_one": "El Revisor de codi està activat per als altres repositoris seleccionats. El repositori següent no s'ha pogut configurar i s'ha eliminat de la teva selecció:",
+      "description_many": "El Revisor de codi està activat per als altres repositoris seleccionats. Els repositoris següents no s'han pogut configurar i s'han eliminat de la teva selecció:",
+      "description_other": "El Revisor de codi està activat per als altres repositoris seleccionats. Els repositoris següents no s'han pogut configurar i s'han eliminat de la teva selecció:",
+      "toast_one": "Revisor de codi activat; {{count}} repositori s'ha desactivat. Revisa els detalls a continuació.",
+      "title_one": "{{count}} repositori s'ha desactivat en activar el Revisor de codi"
+    },
     "compute": {
       "description": "Tria la màquina en què s'executa cada revisió de codi. L'opció predeterminada de Kilo utilitza la computació dedicada a les revisions.",
       "kiloDefaultDescription": "Computació dedicada a les revisions",

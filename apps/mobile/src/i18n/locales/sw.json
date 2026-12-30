@@ -1688,6 +1688,16 @@
       "disconnectMessage": "Kilo itaacha kukagua maombi ya kuvuta ya Bitbucket kwa shirika hili. Unaweza kuunganisha tena wakati wowote.",
       "disconnectFailed": "Imeshindikana kutenganisha Bitbucket. Jaribu tena."
     },
+    "gitlabPartialEnable": {
+      "webhookCleanupFailed": "Webhook iliyosimamiwa haikuweza kuondolewa kiotomatiki; iondoe kwenye GitLab au usawazishe webhook tena.",
+      "followUp": "Rekebisha ufikiaji au mipangilio ya mradi kwenye GitLab, kisha zichague tena na uhifadhi.",
+      "toast_other": "Mkaguzi wa msimbo amewashwa; hazina {{count}} zilizimwa. Pitia maelezo hapa chini.",
+      "title_other": "Hazina {{count}} zilizimwa wakati wa kuwezesha Mkaguzi wa Msimbo",
+      "description_one": "Mkaguzi wa Msimbo umewezeshwa kwa hazina zako nyingine zilizochaguliwa. Hazina iliyo hapa chini haikuweza kusanidiwa na iliondolewa kwenye uteuzi wako:",
+      "description_other": "Mkaguzi wa Msimbo umewezeshwa kwa hazina zako nyingine zilizochaguliwa. Hazina zilizo hapa chini hazikuweza kusanidiwa na ziliondolewa kwenye uteuzi wako:",
+      "toast_one": "Mkaguzi wa msimbo amewashwa; hazina {{count}} imezimwa. Kagua maelezo hapa chini.",
+      "title_one": "Hazina {{count}} imezimwa wakati wa kuwasha Mkaguzi wa msimbo"
+    },
     "compute": {
       "description": "Chagua mashine ambayo kila ukaguzi wa msimbo unaendeshwa nayo. Chaguo-msingi la Kilo hutumia kompyuta maalum ya ukaguzi.",
       "kiloDefaultDescription": "Kompyuta maalum ya ukaguzi",

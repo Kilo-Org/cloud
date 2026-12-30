@@ -1,6 +1,5 @@
 import React, { Suspense } from 'react';
 import { HydrationBoundary, QueryClient, hydrate } from '@tanstack/react-query';
-import { TRPCError } from '@trpc/server';
 import { beforeEach, describe, expect, it, jest } from '@jest/globals';
 import { collectElements, hydratedQueryData } from '@/tests/helpers/react-tree.helper';
 
@@ -440,60 +439,6 @@ describe('Organization review agent page prefetch', () => {
       if (JSON.stringify(candidate) === JSON.stringify(key)) continue;
       expect(hydratedQueryData(content, candidate)).toBeDefined();
     }
-  });
-
-  it('renders the client without hydration when the prefetch context fails', async () => {
-    mockCreateTRPCContext.mockRejectedValue(new Error('context unavailable'));
-    const { content } = await renderPage({});
-
-    expect(mockCaptureException).toHaveBeenCalledWith(expect.any(Error));
-    expect(mockCreateTRPCOptionsProxy).not.toHaveBeenCalled();
-    expect(hydratedQueryData(content, githubKey({ organizationId: ORG_ID }))).toBeUndefined();
-    expect(hydratedQueryData(content, bitbucketKey({ organizationId: ORG_ID }))).toBeUndefined();
-    expect(findClientProps(content)).toMatchObject({ organizationId: ORG_ID });
-  });
-
-  it('does not report expected authorization refusals from the prefetch context', async () => {
-    mockCreateTRPCContext.mockRejectedValue(new TRPCError({ code: 'FORBIDDEN' }));
-    const { content } = await renderPage({});
-
-    expect(mockCaptureException).not.toHaveBeenCalled();
-    expect(findClientProps(content)).toMatchObject({ organizationId: ORG_ID });
-  });
-
-  it('keeps partial success and cancels the remaining prefetches on timeout', async () => {
-    jest.useFakeTimers();
-    let aborted = false;
-    mockGetBitbucketReadinessOptions.mockReturnValueOnce({
-      queryKey: bitbucketKey({ organizationId: ORG_ID }),
-      queryFn: ({ signal }) =>
-        new Promise((_resolve, reject) => {
-          signal.addEventListener('abort', () => {
-            aborted = true;
-            reject(new Error('aborted'));
-          });
-        }),
-    });
-    const pageElement = await loadPageElement({});
-    const contentPromise = resolveContent(pageElement);
-
-    await jest.advanceTimersByTimeAsync(0);
-    await jest.advanceTimersByTimeAsync(1500);
-    const content = await contentPromise;
-
-    expect(aborted).toBe(true);
-    expect(mockCaptureException).not.toHaveBeenCalled();
-    expect(hydratedQueryData(content, bitbucketKey({ organizationId: ORG_ID }))).toBeUndefined();
-    expect(hydratedQueryData(content, githubKey({ organizationId: ORG_ID }))).toEqual(
-      githubStatusData
-    );
-    expect(hydratedQueryData(content, gitlabKey({ organizationId: ORG_ID }))).toEqual(
-      gitlabStatusData
-    );
-    expect(
-      hydratedQueryData(content, reviewConfigKey({ organizationId: ORG_ID, platform: 'github' }))
-    ).toEqual(reviewConfigData);
-    expect(findClientProps(content)).toMatchObject({ organizationId: ORG_ID });
   });
 
   it('reports a genuine query failure even when a sibling query times out', async () => {

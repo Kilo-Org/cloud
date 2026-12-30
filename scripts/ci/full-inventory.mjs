@@ -39,14 +39,14 @@ export const DB_SUITES = [
   'worker-utils',
 ];
 
-export const SCRIPT_SHARDS = ['1/2', '2/2'];
+export const SCRIPT_SHARDS = ['1/4', '2/4', '3/4', '4/4'];
 
 export const WIRING_SHARDS = Array.from(
   { length: WIRING_SHARD_COUNT },
   (_value, index) => `${index + 1}/${WIRING_SHARD_COUNT}`
 );
 
-export const MOBILE_SHARDS = [1, 2, 3, 4, 5, 6, 7, 8, 9, 10];
+export const MOBILE_SHARDS = Array.from({ length: 16 }, (_value, index) => index + 1);
 
 export const EXTENSION_SHARDS = [1, 2, 3, 4];
 

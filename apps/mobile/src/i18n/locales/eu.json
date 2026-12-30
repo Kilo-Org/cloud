@@ -1688,6 +1688,16 @@
       "disconnectMessage": "Kilok erakunde honen Bitbucket pull requestak berrikusteari utziko dio. Edozein unetan konektatu dezakezu berriro.",
       "disconnectFailed": "Ezin izan da Bitbucket deskonektatu. Saiatu berriro."
     },
+    "gitlabPartialEnable": {
+      "webhookCleanupFailed": "Kudeatutako webhook-a ezin izan da automatikoki kendu; ezabatu GitLab-en edo sinkronizatu webhook-ak berriro.",
+      "followUp": "Konpondu sarbidea edo proiektuaren ezarpenak GitLab-en, eta gero hautatu berriro eta gorde.",
+      "toast_other": "Kode-berrikuslea gaituta; {{count}} biltegi desaktibatu dira. Ikusi xehetasunak behean.",
+      "title_other": "Kode-berrikuslea gaitzean {{count}} biltegi desaktibatu ziren",
+      "description_one": "Kode-berrikuslea gaituta dago zuk hautatutako gainerako biltegietarako. Beheko biltegia ezin izan da konfiguratu eta zure hautaketatik kendu da:",
+      "description_other": "Kode-berrikuslea gaituta dago zuk hautatutako gainerako biltegietarako. Beheko biltegiak ezin izan dira konfiguratu eta zure hautaketatik kendu dira:",
+      "toast_one": "Kode-berrikuslea gaituta; {{count}} biltegi desaktibatu da. Egiaztatu xehetasunak behean.",
+      "title_one": "{{count}} biltegi desaktibatu zen Kode-berrikuslea gaitzean"
+    },
     "compute": {
       "description": "Aukeratu kode-berrikuspen bakoitza exekutatzen den makina. Kiloren lehenetsiak berrikuspen-konputazio dedikatua erabiltzen du.",
       "kiloDefaultDescription": "Berrikuspen-konputazio dedikatua",

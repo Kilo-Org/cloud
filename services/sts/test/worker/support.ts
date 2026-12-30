@@ -28,6 +28,22 @@ export async function createProvider(issuer: string, audience: string): Promise<
   };
 }
 
+const sharedProviders = new Map<string, Promise<TestProvider>>();
+
+/**
+ * One immutable provider key pair per issuer and audience for file fixtures. Tests that need an
+ * unpublished or rotated key call `createProvider` directly for a fresh pair.
+ */
+export function sharedProvider(issuer: string, audience: string): Promise<TestProvider> {
+  const key = `${issuer}\n${audience}`;
+  let provider = sharedProviders.get(key);
+  if (provider === undefined) {
+    provider = createProvider(issuer, audience);
+    sharedProviders.set(key, provider);
+  }
+  return provider;
+}
+
 export async function signToken(
   provider: TestProvider,
   claims: JWTPayload,

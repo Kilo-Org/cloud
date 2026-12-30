@@ -1593,6 +1593,16 @@
     },
     "webhookSetup": "Webhook setup incomplete",
     "webhookSetupDescription": "Some repositories may not receive automatic reviews.",
+    "gitlabPartialEnable": {
+      "toast_one": "Code Reviewer enabled; {{count}} repository was turned off. Review the details below.",
+      "toast_other": "Code Reviewer enabled; {{count}} repositories were turned off. Review the details below.",
+      "title_one": "{{count}} repository was turned off while enabling Code Reviewer",
+      "title_other": "{{count}} repositories were turned off while enabling Code Reviewer",
+      "description_one": "Code Reviewer is enabled for your other selected repositories. The repository below could not be set up and was removed from your selection:",
+      "description_other": "Code Reviewer is enabled for your other selected repositories. The repositories below could not be set up and were removed from your selection:",
+      "webhookCleanupFailed": "Managed webhook could not be removed automatically; delete it in GitLab or re-sync webhooks.",
+      "followUp": "Fix access or project settings in GitLab, then select them again and save."
+    },
     "autoReviews": "Automatic reviews",
     "selectRepository": "Select at least one repository to enable automatic reviews.",
     "followReviewMd": "Follow REVIEW.md",

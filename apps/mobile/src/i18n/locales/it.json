@@ -1097,6 +1097,19 @@
       "disconnectMessage": "Kilo smetterà di esaminare le pull request di Bitbucket per questa organizzazione. Puoi riconnettere in qualsiasi momento.",
       "disconnectFailed": "Impossibile disconnettere Bitbucket. Riprova."
     },
+    "gitlabPartialEnable": {
+      "webhookCleanupFailed": "Impossibile rimuovere automaticamente il webhook gestito; eliminalo in GitLab o risincronizza i webhook.",
+      "followUp": "Correggi l'accesso o le impostazioni del progetto in GitLab, poi selezionali di nuovo e salva.",
+      "toast_many": "Revisore del codice attivato; {{count}} repository sono stati disattivati. Controlla i dettagli di seguito.",
+      "toast_other": "Revisore del codice attivato; {{count}} repository sono stati disattivati. Controlla i dettagli di seguito.",
+      "title_many": "{{count}} repository sono stati disattivati durante l'abilitazione di Code Reviewer",
+      "title_other": "{{count}} repository sono stati disattivati durante l'abilitazione di Code Reviewer",
+      "description_one": "Code Reviewer è abilitato per gli altri repository selezionati. Non è stato possibile configurare il repository seguente ed è stato rimosso dalla selezione:",
+      "description_many": "Code Reviewer è abilitato per gli altri repository selezionati. Non è stato possibile configurare i repository seguenti e sono stati rimossi dalla selezione:",
+      "description_other": "Code Reviewer è abilitato per gli altri repository selezionati. Non è stato possibile configurare i repository seguenti e sono stati rimossi dalla selezione:",
+      "toast_one": "Revisore del codice abilitato; {{count}} repository è stato disattivato. Controlla i dettagli qui sotto.",
+      "title_one": "{{count}} repository è stato disattivato durante l'abilitazione del Revisore del codice"
+    },
     "compute": {
       "description": "Scegli la macchina su cui viene eseguita ogni revisione del codice. L'opzione predefinita di Kilo usa le risorse di calcolo dedicate alle revisioni.",
       "kiloDefaultDescription": "Risorse di calcolo dedicate alle revisioni",

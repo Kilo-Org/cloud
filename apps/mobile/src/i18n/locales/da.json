@@ -1688,6 +1688,16 @@
       "disconnectMessage": "Kilo stopper med at gennemgå Bitbucket-pull requests for denne organisation. Du kan oprette forbindelse igen når som helst.",
       "disconnectFailed": "Kunne ikke afbryde Bitbucket. Prøv igen."
     },
+    "gitlabPartialEnable": {
+      "webhookCleanupFailed": "Den administrerede webhook kunne ikke fjernes automatisk; slet den i GitLab, eller synkronisér webhooks igen.",
+      "followUp": "Ret adgang eller projektindstillinger i GitLab, vælg dem derefter igen, og gem.",
+      "toast_other": "Kodegennemgang aktiveret; {{count}} kodelagre blev slået fra. Gennemgå detaljerne nedenfor.",
+      "title_other": "{{count}} kodelagre blev slået fra, mens Code Reviewer blev aktiveret",
+      "description_one": "Code Reviewer er aktiveret for dine øvrige valgte kodelagre. Kodelageret nedenfor kunne ikke opsættes og blev fjernet fra dit valg:",
+      "description_other": "Code Reviewer er aktiveret for dine øvrige valgte kodelagre. Kodelagrene nedenfor kunne ikke opsættes og blev fjernet fra dit valg:",
+      "toast_one": "Kodegennemgang aktiveret; {{count}} kodelager blev slået fra. Gennemgå detaljerne nedenfor.",
+      "title_one": "{{count}} kodelager blev slået fra, mens kodegennemgang blev aktiveret"
+    },
     "compute": {
       "description": "Vælg den maskine, hver kodegennemgang kører på. Kilos standard bruger den dedikerede gennemgangscompute.",
       "kiloDefaultDescription": "Dedikeret gennemgangscompute",

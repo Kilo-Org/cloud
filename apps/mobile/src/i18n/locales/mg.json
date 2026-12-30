@@ -1688,6 +1688,16 @@
       "disconnectMessage": "Hijanona tsy hamarina PR Bitbucket ho an'ity fikambanana ity ny Kilo. Afaka mampifandray indray ianao amin'ny fotoana rehetra.",
       "disconnectFailed": "Tsy afaka nanapaka ny fifandraisana Bitbucket. Andramo indray."
     },
+    "gitlabPartialEnable": {
+      "webhookCleanupFailed": "Tsy azo nesorina ho azy ny webhook tantanana; fafao ao amin'ny GitLab izy na avereno ampifanarahina ny webhook.",
+      "followUp": "Amboary ny alalana hidirana na ny fikirana tetikasa ao amin'ny GitLab, dia safidio indray izy ireo ary tehirizo.",
+      "toast_other": "Voahetsika ny Mpandinika kaody; tsy voahetsika ny tahirin-kaody {{count}}. Jereo ny antsipiriany etsy ambany.",
+      "title_other": "{{count}} tahirin-kaody no nofoanana raha nampandeha ny Mpandinika kaody",
+      "description_one": "Efa mandeha ny Mpandinika kaody ho an'ireo tahirin-kaody hafa voafidinao. Tsy azo napetraka ny tahirin-kaody etsy ambany ary nesorina tao amin'ny safidinao izy:",
+      "description_other": "Efa mandeha ny Mpandinika kaody ho an'ireo tahirin-kaody hafa voafidinao. Tsy azo napetraka ireo tahirin-kaody etsy ambany ary nesorina tao amin'ny safidinao izy ireo:",
+      "toast_one": "Nampiasaina ny Mpandinika kaody; novonoina ny tahirin-kaody {{count}}. Jereo etsy ambany ny antsipiriany.",
+      "title_one": "Novonoina ny tahirin-kaody {{count}} teo am-pampiasana ny Mpandinika kaody"
+    },
     "compute": {
       "description": "Safidio ny milina anaovana ny fanamarinana kaody tsirairay. Ny Kilo default dia mampiasa ny fitaovana kajy natokana ho an'ny fanamarinana.",
       "kiloDefaultDescription": "Fitaovana kajy natokana ho an'ny fanamarinana",

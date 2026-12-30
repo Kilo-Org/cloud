@@ -1688,6 +1688,16 @@
       "disconnectMessage": "Kilo slutter å gjennomgå Bitbucket-pullforespørsler for denne organisasjonen. Du kan koble til igjen når som helst.",
       "disconnectFailed": "Kunne ikke koble fra Bitbucket. Prøv igjen."
     },
+    "gitlabPartialEnable": {
+      "webhookCleanupFailed": "Administrert webhook kunne ikke fjernes automatisk; slett den i GitLab, eller synkroniser webhooker på nytt.",
+      "followUp": "Rett tilgangen eller prosjektinnstillingene i GitLab, velg dem på nytt og lagre.",
+      "toast_other": "Kodegjennomgang aktivert; {{count}} kodelagre ble slått av. Se detaljene nedenfor.",
+      "title_other": "{{count}} kodelagre ble slått av mens Kodeanmelder ble aktivert",
+      "description_one": "Kodeanmelder er aktivert for de andre valgte kodelagrene dine. Kodelageret nedenfor kunne ikke settes opp og ble fjernet fra utvalget ditt:",
+      "description_other": "Kodeanmelder er aktivert for de andre valgte kodelagrene dine. Kodelagrene nedenfor kunne ikke settes opp og ble fjernet fra utvalget ditt:",
+      "toast_one": "Kodeanmelder er aktivert; {{count}} kodelager ble slått av. Se detaljene nedenfor.",
+      "title_one": "{{count}} kodelager ble slått av mens Kodeanmelder ble aktivert"
+    },
     "compute": {
       "description": "Velg maskinen som hver kodegjennomgang kjører på. Kilo-standard bruker den dedikerte datakraften for gjennomgang.",
       "kiloDefaultDescription": "Dedikert datakraft for gjennomgang",

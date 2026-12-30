@@ -1688,6 +1688,16 @@
       "disconnectMessage": "A Kilo ezután nem ellenőrzi a szervezet Bitbucket PR-jeit. Bármikor újra csatlakoztathatod.",
       "disconnectFailed": "Nem sikerült leválasztani a Bitbucketet. Próbáld újra."
     },
+    "gitlabPartialEnable": {
+      "webhookCleanupFailed": "A felügyelt webhookot nem sikerült automatikusan eltávolítani; töröld a GitLabon, vagy szinkronizáld újra a webhookokat.",
+      "followUp": "Javítsd a hozzáférést vagy a projektbeállításokat a GitLabon, majd jelöld ki újra őket, és mentsd el.",
+      "toast_other": "A Kódellenőrző bekapcsolva; {{count}} kódtár ki lett kapcsolva. Tekintsd át az alábbi részleteket.",
+      "title_other": "{{count}} kódtár ki lett kapcsolva a Kódellenőrző engedélyezése közben",
+      "description_one": "A Kódellenőrző engedélyezve van a többi kijelölt kódtáradon. Az alábbi kódtárat nem sikerült beállítani, ezért eltávolítottuk a kijelölésedből:",
+      "description_other": "A Kódellenőrző engedélyezve van a többi kijelölt kódtáradon. Az alábbi kódtárakat nem sikerült beállítani, ezért eltávolítottuk őket a kijelölésedből:",
+      "toast_one": "A Kódellenőrző engedélyezve; {{count}} kódtár ki lett kapcsolva. Nézd meg a részleteket alább.",
+      "title_one": "A Kódellenőrző engedélyezésekor {{count}} kódtár ki lett kapcsolva"
+    },
     "compute": {
       "description": "Válaszd ki, melyik gépen futnak a kódellenőrzések. A Kilo alapértelmezett beállítása a dedikált ellenőrzési számítási kapacitást használja.",
       "kiloDefaultDescription": "Dedikált ellenőrzési számítási kapacitás",

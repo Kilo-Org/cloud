@@ -1,3 +1,4 @@
+// @jest-needs-db
 import { NextRequest } from 'next/server';
 import { getUserFromAuth } from '@kilocode/web-shared/lib/user/server';
 import { bulkBlockUsers } from '@/lib/abuse/bulkBlock';

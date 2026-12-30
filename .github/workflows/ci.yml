@@ -515,7 +515,12 @@ jobs:
                 (. + {suite:"rest-11", runner:$med}),
                 (. + {suite:"rest-12", runner:$med}),
                 (. + {suite:"node-1", runner:$med}),
-                (. + {suite:"node-2", runner:$med})
+                (. + {suite:"node-2", runner:$med}),
+                (. + {suite:"node-3", runner:$med}),
+                (. + {suite:"node-4", runner:$med})
+              elif $n == "cloudflare-internal-read-proxy" then
+                (. + {suite:"shard-1", runner:$med}),
+                (. + {suite:"shard-2", runner:$med})
               elif $n == "cloudflare-uts" then
                 (. + {suite:"shard-1", runner:$med}),
                 (. + {suite:"shard-2", runner:$med}),
@@ -543,7 +548,13 @@ jobs:
                 (. + {suite:"shard-3", runner:$med})
               elif $n == "kilo-extension" then
                 (. + {suite:"shard-1", runner:$med}),
-                (. + {suite:"shard-2", runner:$med})
+                (. + {suite:"shard-2", runner:$med}),
+                (. + {suite:"shard-3", runner:$med}),
+                (. + {suite:"shard-4", runner:$med}),
+                (. + {suite:"shard-5", runner:$med}),
+                (. + {suite:"shard-6", runner:$med}),
+                (. + {suite:"shard-7", runner:$med}),
+                (. + {suite:"shard-8", runner:$med})
               elif $n == "cloudflare-session-sync" then
                 (. + {suite:"shard-1", runner:$med}),
                 (. + {suite:"shard-2", runner:$med}),
@@ -644,11 +655,11 @@ jobs:
   ci-wiring:
     needs: changes
     if: needs.changes.outputs.wiring == 'true'
-    name: ci-wiring (${{ matrix.shard }}/4)
+    name: ci-wiring (${{ matrix.shard }}/8)
     strategy:
       fail-fast: false
       matrix:
-        shard: [1, 2, 3, 4]
+        shard: [1, 2, 3, 4, 5, 6, 7, 8]
     runs-on: ${{ (github.event_name == 'merge_group' || (github.event_name == 'push' && github.ref == 'refs/heads/main')) && github.repository == 'Kilo-Org/cloud' && startsWith(vars.KWF_WARM_RUNNER_LABEL, 'kwf-') && vars.KWF_WARM_RUNNER_LABEL || (github.event_name == 'pull_request' && github.repository == 'Kilo-Org/cloud' && github.event.pull_request.head.repo.full_name == 'Kilo-Org/cloud' && startsWith(vars.KWF_PR_WARM_RUNNER_LABEL, 'kwf-') && vars.KWF_PR_WARM_RUNNER_LABEL) || (vars.RUNNER_MEDIUM_LABEL || 'blacksmith-4vcpu-ubuntu-2404') }}
     timeout-minutes: 10
     steps:
@@ -1807,7 +1818,7 @@ jobs:
         needs.changes.outputs.web_test_from_test_only == 'true'
       ) &&
       !(github.event_name == 'pull_request' && contains(fromJSON(needs.changes.outputs.kwf_verified_scopes), 'apps/web/package.json#test'))
-    name: ${{ needs.changes.outputs.web_test_mode == 'related' && 'web-test (related)' || (needs.changes.outputs.web_test_mode == 'related-sharded' && format('web-test (related {0}/{1})', matrix.shard, needs.changes.outputs.web_test_shard_count) || format('web-test ({0}/36)', matrix.shard)) }}
+    name: ${{ needs.changes.outputs.web_test_mode == 'related' && 'web-test (related)' || (needs.changes.outputs.web_test_mode == 'related-sharded' && format('web-test (related {0}/{1})', matrix.shard, needs.changes.outputs.web_test_shard_count) || format('web-test ({0}/56)', matrix.shard)) }}
     strategy:
       fail-fast: false
       max-parallel: ${{ needs.changes.outputs.force_full == 'true' && 12 || 256 }}
@@ -1979,23 +1990,23 @@ jobs:
               exit 0
             fi
           fi
-          node scripts/ci/run-with-flake-telemetry.mjs --runner jest --root apps/web -- pnpm --filter web test "${cache_args[@]}" --shard="$SHARD/36"
+          node scripts/ci/run-with-flake-telemetry.mjs --runner jest --root apps/web -- pnpm --filter web test "${cache_args[@]}" --shard="$SHARD/56"
 
   # Containerless script-suite job: runs in parallel with test-scripts-db
   # without pulling or booting Postgres/Redis containers. The suites split
-  # across two shards, and the install skips lifecycle scripts (the suite reads
+  # across four shards, and the install skips lifecycle scripts (the suite reads
   # source and runs plain Node/tsx, so no workspace build step is needed).
   test-scripts:
     needs: changes
     if: >-
       needs.changes.outputs.test_scripts == 'true' ||
       fromJSON(needs.changes.outputs.affected).full
-    name: test-scripts (${{ matrix.shard }}/2)
+    name: test-scripts (${{ matrix.shard }}/4)
     strategy:
       fail-fast: false
-      max-parallel: ${{ needs.changes.outputs.force_full == 'true' && 2 || 256 }}
+      max-parallel: ${{ needs.changes.outputs.force_full == 'true' && 4 || 256 }}
       matrix:
-        shard: [1, 2]
+        shard: [1, 2, 3, 4]
     runs-on: ${{ (github.event_name == 'merge_group' || (github.event_name == 'push' && github.ref == 'refs/heads/main')) && github.repository == 'Kilo-Org/cloud' && startsWith(vars.KWF_WARM_RUNNER_LABEL, 'kwf-') && vars.KWF_WARM_RUNNER_LABEL || (github.event_name == 'pull_request' && github.repository == 'Kilo-Org/cloud' && github.event.pull_request.head.repo.full_name == 'Kilo-Org/cloud' && startsWith(vars.KWF_PR_WARM_RUNNER_LABEL, 'kwf-') && vars.KWF_PR_WARM_RUNNER_LABEL) || (vars.RUNNER_LARGE_LABEL || 'blacksmith-8vcpu-ubuntu-2404') }}
     timeout-minutes: 20
     env:
@@ -2087,7 +2098,7 @@ jobs:
       - name: Run script tests
         env:
           SHARD: ${{ matrix.shard }}
-        run: pnpm run test:scripts -- --shard="$SHARD/2"
+        run: pnpm run test:scripts -- --shard="$SHARD/4"
 
   # Postgres and Durable Object data regressions, split from test-scripts so
   # script-only PRs skip container startup and DB-only PRs skip script suites.
@@ -2278,7 +2289,7 @@ jobs:
         if: matrix.suite == 'worker-utils' && (needs.changes.outputs.data_meter == 'true' || needs.changes.outputs.data_session_ingest == 'true' || needs.changes.outputs.test_scripts_db == 'true')
         run: NODE_ENV=development pnpm drizzle migrate && pnpm --filter @kilocode/worker-utils test:postgres
 
-  # In its own job, madge runs beside the script tests instead of before them.
+  # In its own job, the dependency cycle check runs beside the script tests instead of before them.
   dependency-cycle-check:
     needs: changes
     if: >-
@@ -4621,6 +4632,7 @@ jobs:
           matrix.workspace.name != 'auto-routing-benchmark' &&
           matrix.workspace.name != 'kilo-chat' &&
           matrix.workspace.name != 'cloudflare-session-sync' &&
+          matrix.workspace.name != 'cloudflare-internal-read-proxy' &&
           matrix.workspace.name != 'kilo-extension' &&
           steps.check_cache.outputs.cache-hit != 'true'
         env:
@@ -4636,7 +4648,7 @@ jobs:
           SUITE: ${{ matrix.workspace.suite }}
         run: |
           SHARD="${SUITE#shard-}"
-          pnpm --filter kilo-extension exec vitest run --shard="$SHARD/2"
+          pnpm --filter kilo-extension exec vitest run --shard="$SHARD/8"
 
       - name: Test AWS templates
         if: matrix.workspace.name == '@kilocode/github-egress' && steps.check_cache.outputs.cache-hit != 'true'
@@ -4669,7 +4681,15 @@ jobs:
           SUITE: ${{ matrix.workspace.suite }}
         run: |
           SHARD="${SUITE#node-}"
-          pnpm --filter cloudflare-sts run test:node --shard="$SHARD/2"
+          pnpm --filter cloudflare-sts run test:node --shard="$SHARD/4"
+
+      - name: Run internal-read-proxy test shards
+        if: matrix.workspace.name == 'cloudflare-internal-read-proxy' && startsWith(matrix.workspace.suite, 'shard-') && steps.check_cache.outputs.cache-hit != 'true'
+        env:
+          SUITE: ${{ matrix.workspace.suite }}
+        run: |
+          SHARD="${SUITE#shard-}"
+          pnpm --filter cloudflare-internal-read-proxy exec vitest run --shard="$SHARD/2"
 
       - name: Run UTS Worker test shards
         if: matrix.workspace.name == 'cloudflare-uts' && startsWith(matrix.workspace.suite, 'shard-') && steps.check_cache.outputs.cache-hit != 'true'

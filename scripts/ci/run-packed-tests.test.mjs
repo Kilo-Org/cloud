@@ -617,7 +617,10 @@ test('packed Jest members get the fixed cap as a flag', () => {
 
 test('per-member timeouts follow the weight rule and every lane fits the bin deadline', () => {
   assert.equal(memberTimeoutMs({ name: 'cloudflare-models-health-check' }), 3 * 60 * 1000);
-  assert.equal(memberTimeoutMs({ name: 'cloudflare-internal-read-proxy' }), 4 * 51 * 1000);
+  assert.equal(
+    memberTimeoutMs({ name: 'cloudflare-internal-read-proxy', suite: 'shard-1' }),
+    3 * 60 * 1000
+  );
   const MED = 'blacksmith-4vcpu-ubuntu-2404';
   const rows = Object.keys(WEIGHTS).map((id, i) => {
     const [name, suite] = id.split('#');

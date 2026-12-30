@@ -1126,6 +1126,16 @@
       "disconnectMessage": "Kilo sẽ ngừng rà soát PR Bitbucket cho tổ chức này. Bạn có thể kết nối lại bất cứ lúc nào.",
       "disconnectFailed": "Không thể ngắt kết nối Bitbucket. Hãy thử lại."
     },
+    "gitlabPartialEnable": {
+      "webhookCleanupFailed": "Không thể tự động xóa webhook được quản lý; hãy xóa nó trong GitLab hoặc đồng bộ lại webhook.",
+      "followUp": "Hãy sửa quyền truy cập hoặc cài đặt dự án trong GitLab, sau đó chọn lại và lưu.",
+      "toast_other": "Đã bật Trình rà soát mã; {{count}} kho lưu trữ đã bị tắt. Xem chi tiết bên dưới.",
+      "title_other": "{{count}} kho lưu trữ đã bị tắt trong khi bật Trình rà soát mã",
+      "description_other": "Trình rà soát mã đã được bật cho các kho lưu trữ khác bạn đã chọn. Các kho lưu trữ bên dưới không thể thiết lập và đã bị xóa khỏi lựa chọn của bạn:",
+      "toast_one": "Đã bật Trình rà soát mã; {{count}} kho lưu trữ đã bị tắt. Xem chi tiết bên dưới.",
+      "title_one": "{{count}} kho lưu trữ đã bị tắt trong khi bật Trình rà soát mã",
+      "description_one": "Trình rà soát mã đã được bật cho các kho lưu trữ khác bạn đã chọn. Kho lưu trữ bên dưới không thể thiết lập và đã bị xóa khỏi lựa chọn của bạn:"
+    },
     "compute": {
       "description": "Chọn máy mà mỗi lượt rà soát mã sẽ chạy trên đó. Mặc định của Kilo sử dụng tài nguyên tính toán chuyên dụng cho rà soát.",
       "kiloDefaultDescription": "Tài nguyên tính toán chuyên dụng cho rà soát",

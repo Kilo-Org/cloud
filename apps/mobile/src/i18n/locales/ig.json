@@ -1662,6 +1662,13 @@
       "disconnectMessage": "Kilo ga-akwụsị ịnyocha PR Bitbucket maka otu a. Ị nwere ike ijikọ ọzọ n'oge ọ bụla.",
       "disconnectFailed": "Enweghị ike ịwepụ njikọ Bitbucket. Nwaa ọzọ."
     },
+    "gitlabPartialEnable": {
+      "webhookCleanupFailed": "Enweghị ike iwepụ webhook a na-achịkwa n'onwe ya; bichapụ ya na GitLab ma ọ bụ megharịa webhooks.",
+      "followUp": "Dozie ikike ịnweta ma ọ bụ ntọala ọrụ na GitLab, wee họrọ ha ọzọ ma chekwaa.",
+      "toast_other": "Agbanyela Onye nyocha koodu; agbanyụrụ ebe nchekwa {{count}}. Lelee nkọwa ndị dị n'okpuru.",
+      "title_other": "Agbanyụrụ {{count}} ebe nchekwa ka a na-agbanye Onye nyocha koodu",
+      "description_other": "Agbanyere Onye nyocha koodu maka ebe nchekwa ndị ọzọ ị họọrọ. Enweghị ike ịtọlite ebe nchekwa ndị dị n'okpuru, ewepụrụ ha na nhọrọ gị:"
+    },
     "compute": {
       "description": "Họrọ igwe nke nyocha koodu ọ bụla na-agba na ya. Ihe ndabara nke Kilo na-eji kọmputa nyocha a raara nye.",
       "kiloDefaultDescription": "Kọmputa nyocha a raara nye",

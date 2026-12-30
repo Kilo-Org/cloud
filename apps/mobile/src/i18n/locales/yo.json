@@ -1663,6 +1663,13 @@
       "disconnectMessage": "Kilo yóò dá àtúnyẹ̀wò àwọn PR Bitbucket dúró fún ẹgbẹ́ yìí. O lè tún un so nígbàkigbà.",
       "disconnectFailed": "A kò lè ya Bitbucket kúrò. Tún gbìyànjú."
     },
+    "gitlabPartialEnable": {
+      "webhookCleanupFailed": "A kò lè yọ webhook tí a ń ṣàkóso kúrò lọ́nà aládàáṣiṣẹ́; paarẹ́ rẹ̀ ní GitLab tàbí tún àwọn webhook ṣe ìsopọ̀.",
+      "followUp": "Ṣàtúnṣe àṣẹ ìwọlé tàbí àwọn ètò iṣẹ́ ní GitLab, lẹ́yìn náà yan wọ́n lẹ́ẹ̀kan sí i kí o sì fi pamọ́.",
+      "toast_other": "A ti mú Olùṣàyẹ̀wò Kóòdù ṣiṣẹ́; a ti pa àwọn ibi ìpamọ́ {{count}}. Wo àwọn àlàyé ní ìsàlẹ̀.",
+      "title_other": "A ti pa {{count}} ibi ìpamọ́ dé nígbà tí a ń mú Olùṣàyẹ̀wò kóòdù ṣiṣẹ́",
+      "description_other": "Olùṣàyẹ̀wò kóòdù ti wà ní ṣíṣẹ́ fún àwọn ibi ìpamọ́ rẹ mìíràn tí o yàn. A kò lè ṣètò àwọn ibi ìpamọ́ tó wà nísàlẹ̀, a sì yọ wọ́n kúrò nínú àyàn rẹ:"
+    },
     "compute": {
       "description": "Yan ẹ̀rọ tí àtúnyẹ̀wò kóòdù kọ̀ọ̀kan yóò ṣiṣẹ́ lórí. Àìpẹ́ Kilo ń lo kọ̀mpútà àtúnyẹ̀wò àkànṣe.",
       "kiloDefaultDescription": "Kọ̀mpútà àtúnyẹ̀wò àkànṣe",

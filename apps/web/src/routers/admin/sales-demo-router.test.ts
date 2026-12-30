@@ -1,4 +1,6 @@
 import { createSessionCallerForUser } from '@/routers/test-utils';
+import { getProfileRedirectPath } from '@/lib/user/profile-redirect-path';
+import { clearProfileRedirectPathCache } from '@kilocode/web-shared/lib/organizations/profile-redirect-path-cache';
 import { db } from '@kilocode/web-shared/lib/drizzle';
 import {
   credit_transactions,
@@ -140,10 +142,14 @@ describe('sales demo router', () => {
 
   it('creates an enterprise sales demo org with $25.03 remaining and 26 members', async () => {
     const caller = await createSessionCallerForUser(admin.id);
+    clearProfileRedirectPathCache();
+    expect(await getProfileRedirectPath(target)).toBe('/profile');
+
     const result = await caller.admin.salesDemo.create({ email: target.google_user_email });
 
     firstOrgId = result.organizationId;
     firstOrgName = result.organizationName;
+    expect(await getProfileRedirectPath(target)).toBe(`/organizations/${firstOrgId}`);
 
     const [org] = await db
       .select()

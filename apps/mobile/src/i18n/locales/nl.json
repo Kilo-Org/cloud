@@ -1126,6 +1126,16 @@
       "disconnectMessage": "Kilo stopt met het beoordelen van Bitbucket-pull requests voor deze organisatie. Je kunt op elk moment opnieuw koppelen.",
       "disconnectFailed": "Bitbucket kon niet worden ontkoppeld. Probeer het opnieuw."
     },
+    "gitlabPartialEnable": {
+      "webhookCleanupFailed": "Beheerde webhook kon niet automatisch worden verwijderd; verwijder deze in GitLab of synchroniseer webhooks opnieuw.",
+      "followUp": "Corrigeer de toegang of projectinstellingen in GitLab, selecteer ze opnieuw en sla op.",
+      "toast_other": "Code Reviewer ingeschakeld; {{count}} repositories zijn uitgeschakeld. Bekijk de details hieronder.",
+      "title_other": "{{count}} repositories zijn uitgeschakeld tijdens het inschakelen van Code Reviewer",
+      "description_one": "Code Reviewer is ingeschakeld voor je andere geselecteerde repositories. De onderstaande repository kon niet worden ingesteld en is uit je selectie verwijderd:",
+      "description_other": "Code Reviewer is ingeschakeld voor je andere geselecteerde repositories. De onderstaande repositories konden niet worden ingesteld en zijn uit je selectie verwijderd:",
+      "toast_one": "Code Reviewer is ingeschakeld; {{count}} repository is uitgeschakeld. Bekijk de details hieronder.",
+      "title_one": "{{count}} repository is uitgeschakeld tijdens het inschakelen van Code Reviewer"
+    },
     "compute": {
       "description": "Kies de machine waarop elke code review wordt uitgevoerd. Kilo-standaard gebruikt de toegewijde compute voor reviews.",
       "kiloDefaultDescription": "Toegewijde compute voor reviews",

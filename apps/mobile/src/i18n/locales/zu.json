@@ -1688,6 +1688,16 @@
       "disconnectMessage": "I-Kilo izoyeka ukuhlola izicelo zokudonsa ze-Bitbucket zale nhlangano. Ungaxhuma futhi noma nini.",
       "disconnectFailed": "Akukwazekanga ukuqhawula i-Bitbucket. Zama futhi."
     },
+    "gitlabPartialEnable": {
+      "webhookCleanupFailed": "I-webhook ephethwe ayikwazanga ukususwa ngokuzenzakalelayo; yisuse ku-GitLab noma uphinde uvumelanise ama-webhook.",
+      "followUp": "Lungisa ukufinyelela noma izilungiselelo zephrojekthi ku-GitLab, bese uzikhetha futhi ugcine.",
+      "toast_other": "Umhloli wekhodi uvuliwe; izinqolobane zekhodi ezingu-{{count}} zivaliwe. Hlola imininingwane engezansi.",
+      "title_other": "Izinqolobane zekhodi ezingu-{{count}} zavalwa ngenkathi kuvulwa umhloli wekhodi",
+      "description_one": "Umhloli wekhodi uvuliwe kwezinye izinqolobane zekhodi ozikhethile. Inqolobane yekhodi engezansi ayikwazanga ukulungiselelwa futhi yasuswa ekukhetheni kwakho:",
+      "description_other": "Umhloli wekhodi uvuliwe kwezinye izinqolobane zekhodi ozikhethile. Izinqolobane zekhodi ezingezansi azikwazanga ukulungiselelwa futhi zasuswa ekukhetheni kwakho:",
+      "toast_one": "Umhloli wekhodi uvuliwe; {{count}} isinqolobane sekhodi savalwa. Hlola imininingwane ngezansi.",
+      "title_one": "{{count}} isinqolobane sekhodi savalwa ngenkathi kuvulwa uMhloli wekhodi"
+    },
     "compute": {
       "description": "Khetha umshini okuhlola kwekhodi ngakunye okusebenza kuwo. Okuzenzakalelayo kwe-Kilo kusebenzisa ikhompiyutha yokuhlola enikezelwe.",
       "kiloDefaultDescription": "Ikhompiyutha yokuhlola enikezelwe",

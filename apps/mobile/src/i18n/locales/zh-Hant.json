@@ -1121,6 +1121,13 @@
       "disconnectMessage": "Kilo 將停止為此組織審查 Bitbucket 的 PR。你隨時可以重新連線。",
       "disconnectFailed": "無法中斷 Bitbucket 連線。請再試一次。"
     },
+    "gitlabPartialEnable": {
+      "webhookCleanupFailed": "無法自動移除受管理的 Webhook；請在 GitLab 中將其刪除，或重新同步 Webhook。",
+      "followUp": "請在 GitLab 中修正存取權限或專案設定，然後重新選取並儲存。",
+      "toast_other": "程式碼審查工具已啟用；有 {{count}} 個存放庫已停用。請查看下方詳細資訊。",
+      "title_other": "啟用 Code Reviewer 時，有 {{count}} 個存放庫已停用",
+      "description_other": "Code Reviewer 已為你選取的其他存放庫啟用。下列存放庫無法完成設定，且已從你的選取項目中移除："
+    },
     "compute": {
       "description": "選擇每項程式碼審查執行所在的機器。Kilo 預設使用專用的審查運算資源。",
       "kiloDefaultDescription": "專用審查運算資源",

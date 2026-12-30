@@ -35,6 +35,10 @@ const SUITES = [
       'scripts/check-permission-policy-v2-contract.test.mjs',
     ],
   ],
+  [
+    'check-web-dependency-cycles',
+    ['node', '--test', 'scripts/check-web-dependency-cycles.test.mjs'],
+  ],
   // `test:dev-local` as one entry serializes ~45 files behind the slowest
   // file's process tree (36.9s). One entry per file runs the exact same files
   // under this runner's concurrency; the root script is unchanged for direct
@@ -60,6 +64,7 @@ const SUITES = [
   ['android-prefs-commit-guard', ['node', '--test', 'scripts/android-prefs-commit-guard.test.mjs']],
   ['android-prefs-json-guard', ['node', '--test', 'scripts/android-prefs-json-guard.test.mjs']],
   ['execution-record-jest', ['node', '--test', 'scripts/ci/execution-record-jest.test.mjs']],
+  ['stress-changed-tests', ['node', '--test', 'scripts/ci/stress-changed-tests.test.mjs']],
 ];
 
 const executionTreeFor = createExecutionTreeResolver();

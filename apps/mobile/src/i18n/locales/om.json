@@ -1688,6 +1688,16 @@
       "disconnectMessage": "Kilo dhaabbata kanaaf PR Bitbucket sakatta'uu dhaaba. Yeroo barbaadde irra deebi'ii walqunnamsiisuu dandeessa.",
       "disconnectFailed": "Walqunnamtii Bitbucket cituun hin danda'amne. Irra deebi'ii yaali."
     },
+    "gitlabPartialEnable": {
+      "webhookCleanupFailed": "Webhook bulchame ofumaan haqamuu hin danda'amne; GitLab keessatti haqi ykn webhooks irra deebi'ii walsimsiisi.",
+      "followUp": "GitLab keessatti hayyama ykn qindaa'ina pirojektii sirreessi, achiis irra deebi'ii filadhuutii olkaa'i.",
+      "toast_other": "Qorataan Koodii dandeessifameera; kuusaawwan koodii {{count}} dhaamanii jiru. Bal'ina gadii ilaali.",
+      "title_other": "Yeroo Qorataa Koodii dandeessisnu kuusaawwan koodii {{count}} dhaamaniiru",
+      "description_one": "Qorataan Koodii kuusaawwan koodii filataman kee kan biroof dandeessifameera. Kuusaan koodii armaan gadii qindaa'uu hin dandeenye, filannoo kee keessaa haqameera:",
+      "description_other": "Qorataan Koodii kuusaawwan koodii filataman kee kan biroof dandeessifameera. Kuusaawwan koodii armaan gadii qindaa'uu hin dandeenye, filannoo kee keessaa haqamaniiru:",
+      "toast_one": "Code Reviewer dandeessifame; kuusaan koodii {{count}} dhaameera. Odeeffannoo gadii ilaali.",
+      "title_one": "Yeroo Code Reviewer dandeessisnu {{count}} kuusaan koodii dhaameera"
+    },
     "compute": {
       "description": "Maashinii sakatta'aan koodii tokkoon tokkoon isaa irratti hojjetu filadhu. Durtiin Kilo kompiitara sakatta'aa addaa fayyadama.",
       "kiloDefaultDescription": "Kompiitara sakatta'aa addaa",

@@ -1688,6 +1688,16 @@
       "disconnectMessage": "Kilo lopettaa Bitbucket-pull-pyyntöjen katselmoinnin tälle organisaatiolle. Voit yhdistää uudelleen milloin tahansa.",
       "disconnectFailed": "Bitbucket-yhteyttä ei voitu katkaista. Yritä uudelleen."
     },
+    "gitlabPartialEnable": {
+      "webhookCleanupFailed": "Hallinnoitua webhookia ei voitu poistaa automaattisesti; poista se GitLabissa tai synkronoi webhookit uudelleen.",
+      "followUp": "Korjaa käyttöoikeudet tai projektiasetukset GitLabissa, valitse ne sitten uudelleen ja tallenna.",
+      "toast_other": "Koodikatselmoija otettu käyttöön; {{count}} koodivarastoa poistettiin käytöstä. Tarkista tiedot alta.",
+      "title_other": "{{count}} koodivarastoa poistettiin käytöstä, kun koodikatselmoija otettiin käyttöön",
+      "description_one": "Koodikatselmoija on käytössä muissa valituissa koodivarastoissasi. Alla olevaa koodivarastoa ei voitu määrittää, ja se poistettiin valinnastasi:",
+      "description_other": "Koodikatselmoija on käytössä muissa valituissa koodivarastoissasi. Alla olevia koodivarastoja ei voitu määrittää, ja ne poistettiin valinnastasi:",
+      "toast_one": "Koodikatselmoija otettiin käyttöön; {{count}} koodivarasto poistettiin käytöstä. Tarkista tiedot alta.",
+      "title_one": "{{count}} koodivarasto poistettiin käytöstä Koodikatselmoijan käyttöönoton yhteydessä"
+    },
     "compute": {
       "description": "Valitse kone, jolla kukin koodikatselmointi suoritetaan. Kilon oletus käyttää koodikatselmointiin tarkoitettua laskentaympäristöä.",
       "kiloDefaultDescription": "Koodikatselmointiin tarkoitettu laskentaympäristö",

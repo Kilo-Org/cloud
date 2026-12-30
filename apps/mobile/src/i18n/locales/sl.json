@@ -1750,6 +1750,22 @@
       "disconnectMessage": "Kilo bo prenehal pregledovati pull zahtevke Bitbucketa za to organizacijo. Znova ga lahko povežeš kadar koli.",
       "disconnectFailed": "Bitbucketa ni bilo mogoče odklopiti. Poskusi znova."
     },
+    "gitlabPartialEnable": {
+      "webhookCleanupFailed": "Upravljanega webhooka ni bilo mogoče samodejno odstraniti; izbriši ga v GitLabu ali znova sinhroniziraj webhooke.",
+      "followUp": "Popravi dostop ali nastavitve projekta v GitLabu, nato jih znova izberi in shrani.",
+      "toast_two": "Pregledovalec kode je omogočen; {{count}} skladišči sta bili izklopljeni. Spodaj si oglejte podrobnosti.",
+      "toast_few": "Pregledovalec kode je omogočen; {{count}} skladišča so bila izklopljena. Spodaj si oglejte podrobnosti.",
+      "toast_other": "Pregledovalec kode je omogočen; {{count}} skladišč je bilo izklopljenih. Spodaj si oglejte podrobnosti.",
+      "title_two": "{{count}} skladišči sta bili izklopljeni med omogočanjem Pregledovalca kode",
+      "title_few": "{{count}} skladišča so bila izklopljena med omogočanjem Pregledovalca kode",
+      "title_other": "{{count}} skladišč je bilo izklopljenih med omogočanjem Pregledovalca kode",
+      "description_one": "Pregledovalec kode je omogočen za tvoja druga izbrana skladišča. Spodnjega skladišča ni bilo mogoče nastaviti in je bilo odstranjeno iz tvoje izbire:",
+      "description_two": "Pregledovalec kode je omogočen za tvoja druga izbrana skladišča. Spodnjih skladišč ni bilo mogoče nastaviti in so bila odstranjena iz tvoje izbire:",
+      "description_few": "Pregledovalec kode je omogočen za tvoja druga izbrana skladišča. Spodnjih skladišč ni bilo mogoče nastaviti in so bila odstranjena iz tvoje izbire:",
+      "description_other": "Pregledovalec kode je omogočen za tvoja druga izbrana skladišča. Spodnjih skladišč ni bilo mogoče nastaviti in so bila odstranjena iz tvoje izbire:",
+      "toast_one": "Pregledovalec kode je omogočen; {{count}} skladišče je bilo izklopljeno. Preglej podrobnosti spodaj.",
+      "title_one": "{{count}} skladišče je bilo izklopljeno med omogočanjem pregledovalca kode"
+    },
     "compute": {
       "description": "Izberi stroj, na katerem se izvaja vsak pregled kode. Privzeta možnost Kilo uporablja namensko računsko zmogljivost za preglede.",
       "kiloDefaultDescription": "Namenska računska zmogljivost za preglede",

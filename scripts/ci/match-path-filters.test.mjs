@@ -42,9 +42,9 @@ test('explicit full forces every filter even when main was reused', () => {
   assert.equal(out.web_test_mode, 'full');
   assert.equal(
     out.web_test_shards,
-    '[1,2,3,4,5,6,7,8,9,10,11,12,13,14,15,16,17,18,19,20,21,22,23,24,25,26,27,28,29,30,31,32,33,34,35,36]'
+    '[1,2,3,4,5,6,7,8,9,10,11,12,13,14,15,16,17,18,19,20,21,22,23,24,25,26,27,28,29,30,31,32,33,34,35,36,37,38,39,40,41,42,43,44,45,46,47,48,49,50,51,52,53,54,55,56]'
   );
-  assert.equal(out.web_test_shard_count, '36');
+  assert.equal(out.web_test_shard_count, '56');
   assert.equal(JSON.parse(out.uts_postgres_suites).length, 6);
 });
 
@@ -69,7 +69,7 @@ test('invalid base fails closed by enabling every filter and full web tests', ()
   assert.equal(out.web_test_mode, 'full');
   assert.equal(
     out.web_test_shards,
-    '[1,2,3,4,5,6,7,8,9,10,11,12,13,14,15,16,17,18,19,20,21,22,23,24,25,26,27,28,29,30,31,32,33,34,35,36]'
+    '[1,2,3,4,5,6,7,8,9,10,11,12,13,14,15,16,17,18,19,20,21,22,23,24,25,26,27,28,29,30,31,32,33,34,35,36,37,38,39,40,41,42,43,44,45,46,47,48,49,50,51,52,53,54,55,56]'
   );
 });
 
@@ -188,7 +188,7 @@ test('web-test from test_only files requires a Jest test under apps/web', () => 
   );
 });
 
-test('scoped PR and merge_group web source changes select related web test mode while push selects full 36 shards', () => {
+test('scoped PR and merge_group web source changes select related web test mode while push selects full 56 shards', () => {
   for (const eventName of ['pull_request', 'merge_group']) {
     const out = evaluateFilters({
       changedFiles: ['apps/web/src/routers/user-router.ts'],
@@ -198,8 +198,8 @@ test('scoped PR and merge_group web source changes select related web test mode 
     assert.equal(out.kilocode_backend, 'true', eventName);
     assert.equal(out.test_scripts, 'false', eventName);
     assert.equal(out.web_test_mode, 'related-sharded', eventName);
-    assert.equal(out.web_test_shards, '[1,2,3,4,5,6,7,8,9,10]', eventName);
-    assert.equal(out.web_test_shard_count, '10', eventName);
+    assert.equal(out.web_test_shards, '[1,2,3,4,5,6,7,8,9,10,11,12,13,14,15,16]', eventName);
+    assert.equal(out.web_test_shard_count, '16', eventName);
     assert.deepEqual(JSON.parse(out.web_test_files), [
       'apps/web/src/routers/user-router.ts',
       ...WEB_SOURCE_GUARD_TESTS,
@@ -214,9 +214,9 @@ test('scoped PR and merge_group web source changes select related web test mode 
   assert.equal(push.web_test_mode, 'full');
   assert.equal(
     push.web_test_shards,
-    '[1,2,3,4,5,6,7,8,9,10,11,12,13,14,15,16,17,18,19,20,21,22,23,24,25,26,27,28,29,30,31,32,33,34,35,36]'
+    '[1,2,3,4,5,6,7,8,9,10,11,12,13,14,15,16,17,18,19,20,21,22,23,24,25,26,27,28,29,30,31,32,33,34,35,36,37,38,39,40,41,42,43,44,45,46,47,48,49,50,51,52,53,54,55,56]'
   );
-  assert.equal(push.web_test_shard_count, '36');
+  assert.equal(push.web_test_shard_count, '56');
 });
 
 test('related web-test shard count follows the predicted single-job test time', () => {
@@ -240,13 +240,13 @@ test('related web-test shard count follows the predicted single-job test time', 
     'apps/web/src/routers/user-router.ts',
   ]);
   assert.equal(testPlusSource.web_test_mode, 'related-sharded');
-  assert.equal(testPlusSource.web_test_shards, '[1,2,3,4,5,6,7,8,9,10]');
-  assert.equal(testPlusSource.web_test_shard_count, '10');
+  assert.equal(testPlusSource.web_test_shards, '[1,2,3,4,5,6,7,8,9,10,11,12,13,14,15,16]');
+  assert.equal(testPlusSource.web_test_shard_count, '16');
 
   const four = select(components(4));
   assert.equal(four.web_test_mode, 'related-sharded');
-  assert.equal(four.web_test_shards, '[1,2]');
-  assert.equal(four.web_test_shard_count, '2');
+  assert.equal(four.web_test_shards, '[1,2,3,4]');
+  assert.equal(four.web_test_shard_count, '4');
 
   const capped = select(
     Array.from({ length: 20 }, (_, index) => `apps/web/src/lib/module-${index}.ts`)
@@ -296,7 +296,7 @@ test('merge_group fails closed to full web tests for shared inputs, too many fil
     assert.equal(out.web_test_mode, 'full', label);
     assert.equal(
       out.web_test_shards,
-      '[1,2,3,4,5,6,7,8,9,10,11,12,13,14,15,16,17,18,19,20,21,22,23,24,25,26,27,28,29,30,31,32,33,34,35,36]',
+      '[1,2,3,4,5,6,7,8,9,10,11,12,13,14,15,16,17,18,19,20,21,22,23,24,25,26,27,28,29,30,31,32,33,34,35,36,37,38,39,40,41,42,43,44,45,46,47,48,49,50,51,52,53,54,55,56]',
       label
     );
     assert.deepEqual(JSON.parse(out.web_test_files), [], label);
@@ -310,7 +310,7 @@ test('merge_group fails closed to full web tests for shared inputs, too many fil
   assert.equal(invalidBase.web_test_mode, 'full');
   assert.equal(
     invalidBase.web_test_shards,
-    '[1,2,3,4,5,6,7,8,9,10,11,12,13,14,15,16,17,18,19,20,21,22,23,24,25,26,27,28,29,30,31,32,33,34,35,36]'
+    '[1,2,3,4,5,6,7,8,9,10,11,12,13,14,15,16,17,18,19,20,21,22,23,24,25,26,27,28,29,30,31,32,33,34,35,36,37,38,39,40,41,42,43,44,45,46,47,48,49,50,51,52,53,54,55,56]'
   );
 
   const empty = evaluateFilters({
@@ -327,8 +327,12 @@ test('merge_group fails closed to full web tests for shared inputs, too many fil
     for (const eventName of ['pull_request', 'merge_group']) {
       const out = evaluateFilters({ changedFiles, baseValid: true, eventName });
       assert.equal(out.web_test_mode, 'related-sharded', `${label} (${eventName})`);
-      assert.equal(out.web_test_shards, '[1,2,3,4,5,6,7,8,9,10]', `${label} (${eventName})`);
-      assert.equal(out.web_test_shard_count, '10', `${label} (${eventName})`);
+      assert.equal(
+        out.web_test_shards,
+        '[1,2,3,4,5,6,7,8,9,10,11,12,13,14,15,16]',
+        `${label} (${eventName})`
+      );
+      assert.equal(out.web_test_shard_count, '16', `${label} (${eventName})`);
       assert.deepEqual(
         JSON.parse(out.web_test_files),
         [...changedFiles, ...WEB_SOURCE_GUARD_TESTS],
@@ -352,7 +356,7 @@ test('merge_group fails closed to full web tests for shared inputs, too many fil
     eventName: 'merge_group',
   });
   assert.equal(neutralPlusWeb.web_test_mode, 'related-sharded');
-  assert.equal(neutralPlusWeb.web_test_shards, '[1,2,3,4,5,6,7,8,9,10]');
+  assert.equal(neutralPlusWeb.web_test_shards, '[1,2,3,4,5,6,7,8,9,10,11,12,13,14,15,16]');
   assert.deepEqual(JSON.parse(neutralPlusWeb.web_test_files), [
     'apps/web/src/routers/user-router.ts',
     ...WEB_SOURCE_GUARD_TESTS,
@@ -1176,7 +1180,7 @@ test('the --full command line selects every filter without a diff', () => {
       })
   );
   assert.equal(outputs.web_test_mode, 'full');
-  assert.equal(outputs.web_test_shard_count, '36');
+  assert.equal(outputs.web_test_shard_count, '56');
   assert.equal(outputs.web_test_files, '[]');
   assert.equal(outputs.test_scripts, 'true');
   assert.equal(outputs.test_scripts_db, 'true');
@@ -1222,7 +1226,7 @@ test('WEB_SOURCE_GUARD_TESTS covers every readdirSync-based Jest test under web,
   assert.deepEqual(nonexistent, [], 'Every WEB_SOURCE_GUARD_TESTS path must exist on disk');
 });
 
-test('PR touching both web source and another workspace falls back to full 36-shard web-test', () => {
+test('PR touching both web source and another workspace falls back to full 56-shard web-test', () => {
   const mixed = evaluateFilters({
     changedFiles: [
       'apps/web/src/routers/user-router.ts',
@@ -1235,7 +1239,7 @@ test('PR touching both web source and another workspace falls back to full 36-sh
   assert.equal(mixed.web_test_mode, 'full');
   assert.equal(
     mixed.web_test_shards,
-    '[1,2,3,4,5,6,7,8,9,10,11,12,13,14,15,16,17,18,19,20,21,22,23,24,25,26,27,28,29,30,31,32,33,34,35,36]'
+    '[1,2,3,4,5,6,7,8,9,10,11,12,13,14,15,16,17,18,19,20,21,22,23,24,25,26,27,28,29,30,31,32,33,34,35,36,37,38,39,40,41,42,43,44,45,46,47,48,49,50,51,52,53,54,55,56]'
   );
 
   const withDocs = evaluateFilters({
@@ -1257,7 +1261,7 @@ test('multi-PR merge_group batch with disjoint workspace edits preserves scoped 
     eventName: 'merge_group',
   });
   assert.equal(webPlusMobile.web_test_mode, 'related-sharded');
-  assert.equal(webPlusMobile.web_test_shards, '[1,2,3,4,5,6,7,8,9,10]');
+  assert.equal(webPlusMobile.web_test_shards, '[1,2,3,4,5,6,7,8,9,10,11,12,13,14,15,16]');
 
   const canTestPlusMobile = evaluateFilters({
     changedFiles: [

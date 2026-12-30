@@ -1102,6 +1102,22 @@
       "disconnectMessage": "O Kilo deixará de revisar pull requests do Bitbucket para esta organização. Você pode conectar novamente a qualquer momento.",
       "disconnectFailed": "Não foi possível desconectar o Bitbucket. Tente novamente."
     },
+    "gitlabPartialEnable": {
+      "webhookCleanupFailed": "Não foi possível remover o webhook gerenciado automaticamente; exclua-o no GitLab ou sincronize os webhooks novamente.",
+      "followUp": "Corrija o acesso ou as configurações do projeto no GitLab, depois selecione-os novamente e salve.",
+      "toast_many": "Revisor de código ativado; {{count}} repositórios foram desativados. Confira os detalhes abaixo.",
+      "toast_other": "Revisor de código ativado; {{count}} repositórios foram desativados. Confira os detalhes abaixo.",
+      "title_many": "{{count}} repositórios foram desativados ao ativar o Code Reviewer",
+      "title_other": "{{count}} repositórios foram desativados ao ativar o Code Reviewer",
+      "description_one": "O Code Reviewer está ativado para seus outros repositórios selecionados. O repositório abaixo não pôde ser configurado e foi removido da sua seleção:",
+      "description_many": "O Code Reviewer está ativado para seus outros repositórios selecionados. Os repositórios abaixo não puderam ser configurados e foram removidos da sua seleção:",
+      "description_other": "O Code Reviewer está ativado para seus outros repositórios selecionados. Os repositórios abaixo não puderam ser configurados e foram removidos da sua seleção:",
+      "toast_one": "Code Reviewer ativado; {{count}} repositório foi desativado. Revise os detalhes abaixo.",
+      "title_one": "{{count}} repositório foi desativado ao ativar o Code Reviewer",
+      "toast_zero": "Revisor de código ativado; {{count}} repositórios foram desativados. Confira os detalhes abaixo.",
+      "title_zero": "{{count}} repositórios foram desativados ao ativar o Code Reviewer",
+      "description_zero": "O Code Reviewer está ativado para seus outros repositórios selecionados. Os repositórios abaixo não puderam ser configurados e foram removidos da sua seleção:"
+    },
     "compute": {
       "description": "Escolha a máquina em que cada revisão de código será executada. O padrão do Kilo usa a computação dedicada para revisões.",
       "kiloDefaultDescription": "Computação dedicada para revisões",

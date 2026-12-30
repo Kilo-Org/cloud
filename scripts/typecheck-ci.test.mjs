@@ -2674,7 +2674,7 @@ test('web-test starts from a Jest test-only file, not any web test-only package'
   assert.doesNotMatch(
     condition,
     /test_only_packages/,
-    'a non-Jest apps/web file must not fan out all 36 web-test shards'
+    'a non-Jest apps/web file must not fan out all 56 web-test shards'
   );
 });
 
@@ -2687,7 +2687,7 @@ test('the web-test shards install the closure their Jest suite reads', () => {
     '${{ fromJSON(needs.changes.outputs.web_test_shards) }}',
     'web-test shards come from changes outputs'
   );
-  assert.match(job.name, /web-test \(\{0\}\/36\)/);
+  assert.match(job.name, /web-test \(\{0\}\/56\)/);
   assert.match(
     job.name,
     /web-test \(related \{0\}\/\{1\}\)', matrix\.shard, needs\.changes\.outputs\.web_test_shard_count\)/
@@ -2700,7 +2700,7 @@ test('the web-test shards install the closure their Jest suite reads', () => {
     '${{ needs.changes.outputs.web_test_shard_count }}',
     'the related shard total comes from changes outputs'
   );
-  assert.match(run.run, /pnpm --filter web test "\$\{cache_args\[@\]\}" --shard="\$SHARD\/36"/);
+  assert.match(run.run, /pnpm --filter web test "\$\{cache_args\[@\]\}" --shard="\$SHARD\/56"/);
 });
 
 // The cloud-agent-next parts run one service suite, and the suite reaches
@@ -3456,7 +3456,7 @@ test('packed cloud-agent-next rows keep wrapper files unique and singleton PG se
       rmSync(malformedRoot, { recursive: true, force: true });
     }
   }
-  assert.equal(cloudAgentFullRows.length, 67);
+  assert.equal(cloudAgentFullRows.length, 68);
   assert.ok(cloudAgentFullRows.every(row => !/^other-pg-.*\+/.test(row)));
   assert.equal(cloudAgentFullRows.filter(row => row.startsWith('other-pg-')).length, 3);
 });
@@ -3676,9 +3676,13 @@ test('test-scripts and test-scripts-db start only for the inputs their suites re
     "needs.changes.outputs.test_scripts == 'true' || fromJSON(needs.changes.outputs.affected).full"
   );
   assert.equal(scriptJob.services, undefined, 'script-only job starts no Docker services');
-  assert.deepEqual(scriptJob.strategy.matrix.shard, [1, 2], 'the script suite runs two shards');
+  assert.deepEqual(
+    scriptJob.strategy.matrix.shard,
+    [1, 2, 3, 4],
+    'the script suite runs four shards'
+  );
   assert.equal(scriptJob.strategy['fail-fast'], false);
-  assert.equal(scriptJob.name, 'test-scripts (${{ matrix.shard }}/2)');
+  assert.equal(scriptJob.name, 'test-scripts (${{ matrix.shard }}/4)');
   assert.equal(
     scriptJob['runs-on'],
     "${{ (github.event_name == 'merge_group' || (github.event_name == 'push' && github.ref == 'refs/heads/main')) && github.repository == 'Kilo-Org/cloud' && startsWith(vars.KWF_WARM_RUNNER_LABEL, 'kwf-') && vars.KWF_WARM_RUNNER_LABEL || (github.event_name == 'pull_request' && github.repository == 'Kilo-Org/cloud' && github.event.pull_request.head.repo.full_name == 'Kilo-Org/cloud' && startsWith(vars.KWF_PR_WARM_RUNNER_LABEL, 'kwf-') && vars.KWF_PR_WARM_RUNNER_LABEL) || (vars.RUNNER_LARGE_LABEL || 'blacksmith-8vcpu-ubuntu-2404') }}"
@@ -3720,7 +3724,7 @@ test('test-scripts and test-scripts-db start only for the inputs their suites re
   const scriptRun = scriptJob.steps.find(candidate => candidate.name === 'Run script tests');
   assert.ok(scriptRun, 'test-scripts runs script tests');
   assert.equal(scriptRun.env.SHARD, '${{ matrix.shard }}', 'the runner reads its matrix shard');
-  assert.equal(scriptRun.run, 'pnpm run test:scripts -- --shard="$SHARD/2"');
+  assert.equal(scriptRun.run, 'pnpm run test:scripts -- --shard="$SHARD/4"');
   assert.equal(
     dbStep('Run container usage Postgres tests').if,
     "matrix.suite == 'container-usage' && (needs.changes.outputs.test_scripts_db == 'true' || needs.changes.outputs.data_meter == 'true')",
@@ -6486,8 +6490,8 @@ test('the Linux mobile checks install without scripts, so no native asset downlo
   }
   assert.deepEqual(
     kiloAppJobs['mobile-test'].strategy.matrix.shard,
-    [1, 2, 3, 4, 5, 6, 7, 8, 9, 10],
-    'all ten shards share the job install'
+    [1, 2, 3, 4, 5, 6, 7, 8, 9, 10, 11, 12, 13, 14, 15, 16],
+    'all sixteen shards share the job install'
   );
 
   // No workflow sets the upstream skip variables any more.
@@ -6569,7 +6573,7 @@ test('the extension matrix row defers to extension CI outside the merge queue', 
   );
   assert.equal(
     steps.find(step => step.name === 'Run tests').if.trim(),
-    `!matrix.workspace.bin && matrix.workspace.name != 'cloudflare-sts' && matrix.workspace.name != 'cloudflare-uts' && matrix.workspace.name != 'auto-routing-benchmark' && matrix.workspace.name != 'kilo-chat' && matrix.workspace.name != 'cloudflare-session-sync' && matrix.workspace.name != 'kilo-extension' && ${cached}`
+    `!matrix.workspace.bin && matrix.workspace.name != 'cloudflare-sts' && matrix.workspace.name != 'cloudflare-uts' && matrix.workspace.name != 'auto-routing-benchmark' && matrix.workspace.name != 'kilo-chat' && matrix.workspace.name != 'cloudflare-session-sync' && matrix.workspace.name != 'cloudflare-internal-read-proxy' && matrix.workspace.name != 'kilo-extension' && ${cached}`
   );
   assert.equal(
     steps.find(step => step.name === 'Run kilo-extension tests').if.trim(),
@@ -6579,11 +6583,11 @@ test('the extension matrix row defers to extension CI outside the merge queue', 
   assert.equal(extensionShards.env.SUITE, '${{ matrix.workspace.suite }}');
   assert.match(
     extensionShards.run,
-    /SHARD="\$\{SUITE#shard-\}"\s+pnpm --filter kilo-extension exec vitest run --shard="\$SHARD\/2"/
+    /SHARD="\$\{SUITE#shard-\}"\s+pnpm --filter kilo-extension exec vitest run --shard="\$SHARD\/8"/
   );
   assert.match(
     ciJobs.changes.steps.find(step => step.id === 'workspaces').run,
-    /elif \$n == "kilo-extension" then\s+\(\. \+ \{suite:"shard-1", runner:\$med\}\),\s+\(\. \+ \{suite:"shard-2", runner:\$med\}\)/
+    /elif \$n == "kilo-extension" then\s+\(\. \+ \{suite:"shard-1", runner:\$med\}\),\s+\(\. \+ \{suite:"shard-2", runner:\$med\}\),\s+\(\. \+ \{suite:"shard-3", runner:\$med\}\),\s+\(\. \+ \{suite:"shard-4", runner:\$med\}\),\s+\(\. \+ \{suite:"shard-5", runner:\$med\}\),\s+\(\. \+ \{suite:"shard-6", runner:\$med\}\),\s+\(\. \+ \{suite:"shard-7", runner:\$med\}\),\s+\(\. \+ \{suite:"shard-8", runner:\$med\}\)/
   );
   const matrix = ciJobs.changes.steps.find(step => step.id === 'workspaces');
   assert.match(
@@ -6851,7 +6855,7 @@ test('force_full runs every mobile and extension job and changes nothing when fa
   );
   assert.deepEqual(
     mobileDoc.jobs['mobile-test'].strategy.matrix.shard,
-    [1, 2, 3, 4, 5, 6, 7, 8, 9, 10]
+    [1, 2, 3, 4, 5, 6, 7, 8, 9, 10, 11, 12, 13, 14, 15, 16]
   );
   assert.deepEqual(extensionDoc.jobs['e2e-chrome-shard'].strategy.matrix.shard, [1, 2, 3, 4]);
 });
@@ -7093,7 +7097,7 @@ test('matrix limits apply in the full mode only', () => {
     'web-test': 12,
     'typecheck-groups': 4,
     'lint-groups': 4,
-    'test-scripts': 2,
+    'test-scripts': 4,
     'test-scripts-db': 4,
     'uts-postgres': 6,
   };
@@ -7101,7 +7105,7 @@ test('matrix limits apply in the full mode only', () => {
   assert.deepEqual(matrices.sort(), [...Object.keys(limits), 'ci-wiring'].sort());
   assert.deepEqual(ciJobs['ci-wiring'].strategy, {
     'fail-fast': false,
-    matrix: { shard: [1, 2, 3, 4] },
+    matrix: { shard: [1, 2, 3, 4, 5, 6, 7, 8] },
   });
   for (const [name, limit] of Object.entries(limits)) {
     const value = ciJobs[name].strategy['max-parallel'];
@@ -7681,7 +7685,7 @@ test('the typecheck script caps the workspace concurrency', () => {
 test('the STS suite partitions are in the required test fan-in', () => {
   const matrix = ciJobs.changes.steps.find(step => step.id === 'workspaces');
   // The four mint files run in one row, the rest of the Workers suite runs in
-  // twelve shards and the node suite in two shards.
+  // twelve shards and the node suite in four shards.
   const suites = [
     'mint',
     'rest-1',
@@ -7698,6 +7702,8 @@ test('the STS suite partitions are in the required test fan-in', () => {
     'rest-12',
     'node-1',
     'node-2',
+    'node-3',
+    'node-4',
   ];
   for (const suite of suites) {
     assert.match(matrix.run, new RegExp(`suite:"${suite}"`));
@@ -7744,7 +7750,7 @@ test('the STS suite partitions are in the required test fan-in', () => {
   assert.equal(node?.env.SUITE, '${{ matrix.workspace.suite }}');
   assert.match(
     node?.run,
-    /SHARD="\$\{SUITE#node-\}"\s+pnpm --filter cloudflare-sts run test:node --shard="\$SHARD\/2"/
+    /SHARD="\$\{SUITE#node-\}"\s+pnpm --filter cloudflare-sts run test:node --shard="\$SHARD\/4"/
   );
 });
 
@@ -9699,8 +9705,16 @@ test('packed commands and install filters match the legacy workflow steps', () =
     [{ name: 'cloudflare-sts', dir: 'services/sts', suite: 'mint' }, 'Run STS mint tests'],
     [{ name: 'cloudflare-sts', dir: 'services/sts', suite: 'rest-12' }, 'Run remaining STS tests'],
     [
-      { name: 'cloudflare-sts', dir: 'services/sts', suite: 'node-2' },
+      { name: 'cloudflare-sts', dir: 'services/sts', suite: 'node-4' },
       'Run STS repo and runtime tests',
+    ],
+    [
+      {
+        name: 'cloudflare-internal-read-proxy',
+        dir: 'services/internal-read-proxy',
+        suite: 'shard-1',
+      },
+      'Run internal-read-proxy test shards',
     ],
     [
       { name: 'cloudflare-uts', dir: 'services/uts', suite: 'shard-12' },

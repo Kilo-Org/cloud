@@ -1688,6 +1688,16 @@
       "disconnectMessage": "Kilo bu təşkilat üçün Bitbucket PR-lərini yoxlamağı dayandıracaq. İstənilən vaxt yenidən qoşa bilərsiniz.",
       "disconnectFailed": "Bitbucket-u ayırmaq mümkün olmadı. Yenidən cəhd edin."
     },
+    "gitlabPartialEnable": {
+      "webhookCleanupFailed": "İdarə olunan webhook avtomatik olaraq silinə bilmədi; onu GitLab-da sil və ya webhook-ları yenidən sinxronlaşdır.",
+      "followUp": "GitLab-da giriş və ya layihə ayarlarını düzəlt, sonra onları yenidən seç və yadda saxla.",
+      "toast_other": "Kod yoxlayıcısı aktivləşdirildi; {{count}} repozitoriya deaktiv edildi. Təfərrüatları aşağıda yoxla.",
+      "title_other": "Kod yoxlayıcısı aktivləşdirilərkən {{count}} repozitoriya söndürüldü",
+      "description_one": "Seçdiyin digər repozitoriyalar üçün Kod yoxlayıcısı aktivləşdirilib. Aşağıdakı repozitoriya quraşdırıla bilmədi və seçimindən çıxarıldı:",
+      "description_other": "Seçdiyin digər repozitoriyalar üçün Kod yoxlayıcısı aktivləşdirilib. Aşağıdakı repozitoriyalar quraşdırıla bilmədi və seçimindən çıxarıldı:",
+      "toast_one": "Kod yoxlayıcısı aktivləşdirildi; {{count}} repozitoriya söndürüldü. Təfərrüatlara aşağıda bax.",
+      "title_one": "Kod yoxlayıcısı aktivləşdirilərkən {{count}} repozitoriya söndürüldü"
+    },
     "compute": {
       "description": "Hər kod yoxlamasının hansı maşında işləyəcəyini seç. Kilo default yoxlama üçün ayrılmış hesablamadan istifadə edir.",
       "kiloDefaultDescription": "Yoxlama üçün ayrılmış hesablama",

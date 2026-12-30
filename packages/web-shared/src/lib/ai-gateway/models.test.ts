@@ -1,3 +1,4 @@
+// @jest-needs-db
 import { afterEach, describe, test, expect, jest } from '@jest/globals';
 import { selectAutoFreeCandidate } from './models';
 import { hasBestEffortGuessDataCollectionRequirement, isFreeModel } from './is-free-model';

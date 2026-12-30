@@ -1136,6 +1136,22 @@
       "disconnectMessage": "Kilo przestanie przeglądać pull requesty w Bitbucket dla tej organizacji. Możesz połączyć ponownie w dowolnym momencie.",
       "disconnectFailed": "Nie udało się odłączyć Bitbucket. Spróbuj ponownie."
     },
+    "gitlabPartialEnable": {
+      "webhookCleanupFailed": "Nie udało się automatycznie usunąć zarządzanego webhooka; usuń go w GitLabie lub ponownie zsynchronizuj webhooki.",
+      "followUp": "Napraw dostęp lub ustawienia projektu w GitLabie, a następnie wybierz je ponownie i zapisz.",
+      "toast_few": "Recenzent kodu włączony; {{count}} repozytoria zostały wyłączone. Sprawdź szczegóły poniżej.",
+      "toast_many": "Recenzent kodu włączony; {{count}} repozytoriów zostało wyłączonych. Sprawdź szczegóły poniżej.",
+      "toast_other": "Recenzent kodu włączony; {{count}} repozytorium zostało wyłączone. Sprawdź szczegóły poniżej.",
+      "title_few": "{{count}} repozytoria zostały wyłączone podczas włączania funkcji Code Reviewer",
+      "title_many": "{{count}} repozytoriów zostało wyłączonych podczas włączania funkcji Code Reviewer",
+      "title_other": "{{count}} repozytorium zostało wyłączone podczas włączania funkcji Code Reviewer",
+      "description_one": "Funkcja Code Reviewer jest włączona dla pozostałych wybranych repozytoriów. Poniższego repozytorium nie udało się skonfigurować i zostało ono usunięte z Twojego wyboru:",
+      "description_few": "Funkcja Code Reviewer jest włączona dla pozostałych wybranych repozytoriów. Poniższych repozytoriów nie udało się skonfigurować i zostały one usunięte z Twojego wyboru:",
+      "description_many": "Funkcja Code Reviewer jest włączona dla pozostałych wybranych repozytoriów. Poniższych repozytoriów nie udało się skonfigurować i zostały one usunięte z Twojego wyboru:",
+      "description_other": "Funkcja Code Reviewer jest włączona dla pozostałych wybranych repozytoriów. Poniższych repozytoriów nie udało się skonfigurować i zostały one usunięte z Twojego wyboru:",
+      "toast_one": "Włączono Recenzenta kodu; wyłączono {{count}} repozytorium. Sprawdź szczegóły poniżej.",
+      "title_one": "Podczas włączania Recenzenta kodu wyłączono {{count}} repozytorium"
+    },
     "compute": {
       "description": "Wybierz maszynę, na której uruchamiany jest każdy przegląd kodu. Domyślna opcja Kilo korzysta z dedykowanych zasobów obliczeniowych do przeglądów.",
       "kiloDefaultDescription": "Dedykowane zasoby obliczeniowe do przeglądów",

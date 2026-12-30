@@ -1611,9 +1611,9 @@ test('the real inventory expects every wiring leg to run its suites', () => {
   );
   assert.deepEqual(
     legs.map(({ identity, jobName, kind, steps }) => ({ identity, jobName, kind, steps })),
-    [1, 2, 3, 4].map(shard => ({
-      identity: `ci-wiring (${shard}/4)`,
-      jobName: `ci-wiring (${shard}/4)`,
+    [1, 2, 3, 4, 5, 6, 7, 8].map(shard => ({
+      identity: `ci-wiring (${shard}/8)`,
+      jobName: `ci-wiring (${shard}/8)`,
       kind: 'steps',
       steps: ['Test workflow wiring'],
     }))

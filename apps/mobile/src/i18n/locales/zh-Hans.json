@@ -1121,6 +1121,13 @@
       "disconnectMessage": "Kilo 将停止为此组织审查 Bitbucket 拉取请求。你可以随时再次连接。",
       "disconnectFailed": "无法断开 Bitbucket。请重试。"
     },
+    "gitlabPartialEnable": {
+      "webhookCleanupFailed": "无法自动移除托管 Webhook；请在 GitLab 中将其删除，或重新同步 Webhook。",
+      "followUp": "在 GitLab 中修复访问权限或项目设置，然后重新选择并保存。",
+      "toast_other": "代码审查器已启用；{{count}} 个仓库已关闭。请在下方查看详情。",
+      "title_other": "启用代码审查时，有 {{count}} 个仓库被关闭",
+      "description_other": "代码审查已为你选择的其他仓库启用。以下仓库无法完成设置，已从你的选择中移除："
+    },
     "compute": {
       "description": "选择每次审查运行所在的机器。Kilo 默认使用专用的审查计算资源。",
       "kiloDefaultDescription": "专用审查计算资源",

@@ -1126,6 +1126,16 @@
       "disconnectMessage": "Kilo wird keine Bitbucket-Pull-Requests mehr für diese Organisation prüfen. Du kannst die Verbindung jederzeit erneut herstellen.",
       "disconnectFailed": "Bitbucket konnte nicht getrennt werden. Versuche es erneut."
     },
+    "gitlabPartialEnable": {
+      "webhookCleanupFailed": "Der verwaltete Webhook konnte nicht automatisch entfernt werden; lösche ihn in GitLab oder synchronisiere die Webhooks erneut.",
+      "followUp": "Korrigiere den Zugriff oder die Projekteinstellungen in GitLab, wähle sie dann erneut aus und speichere.",
+      "toast_other": "Code Reviewer aktiviert; {{count}} Repositories wurden deaktiviert. Prüfe die Details unten.",
+      "title_other": "{{count}} Repositories wurden beim Aktivieren von Code Reviewer deaktiviert",
+      "description_one": "Code Reviewer ist für deine anderen ausgewählten Repositories aktiviert. Das folgende Repository konnte nicht eingerichtet werden und wurde aus deiner Auswahl entfernt:",
+      "description_other": "Code Reviewer ist für deine anderen ausgewählten Repositories aktiviert. Die folgenden Repositories konnten nicht eingerichtet werden und wurden aus deiner Auswahl entfernt:",
+      "toast_one": "Code Reviewer aktiviert; {{count}} Repository wurde deaktiviert. Prüfe die Details unten.",
+      "title_one": "{{count}} Repository wurde beim Aktivieren von Code Reviewer deaktiviert"
+    },
     "compute": {
       "description": "Wähle den Computer aus, auf dem jedes Code-Review ausgeführt wird. Die Kilo-Standardoption nutzt die dedizierte Compute für Reviews.",
       "kiloDefaultDescription": "Dedizierte Compute für Reviews",

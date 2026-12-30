@@ -1688,6 +1688,16 @@
       "disconnectMessage": "Kilo waxay joojin doontaa dib-u-eegista codsiyada pull ee Bitbucket ee ururkan. Waad mar kale ku xiriiri kartaa wakhti kasta.",
       "disconnectFailed": "Lama ka gooyn karin Bitbucket. Mar kale isku day."
     },
+    "gitlabPartialEnable": {
+      "webhookCleanupFailed": "Webhook-ka la maamulo si otomaatig ah lama saari karin; ka tirtir GitLab ama webhooks-ka dib u cusboonaysii.",
+      "followUp": "Hagaaji gelitaanka ama dejinta mashruuca ee GitLab, kadibna mar kale dooro oo kaydi.",
+      "toast_other": "Dib-u-eegaha koodhka waa la shiday; {{count}} kayd ayaa la damiyay. Dib u eeg faahfaahinta hoose.",
+      "title_other": "{{count}} kayd ayaa la damiyay intii la shidayay Dib-u-eegaha Koodhka",
+      "description_one": "Dib-u-eegaha Koodhka waa loo shiday kaydadkaaga kale ee la doortay. Kaydka hoose lama habayn karin waana laga saaray doorashadaada:",
+      "description_other": "Dib-u-eegaha Koodhka waa loo shiday kaydadkaaga kale ee la doortay. Kaydadka hoose lama habayn karin waana laga saaray doorashadaada:",
+      "toast_one": "Dib-u-eegaha Koodhka waa la shiday; {{count}} kayd ayaa la damiyay. Dib u eeg faahfaahinta hoose.",
+      "title_one": "{{count}} kayd ayaa la damiyay markii la shidayay Dib-u-eegaha Koodhka"
+    },
     "compute": {
       "description": "Dooro mashiinka dib-u-eegis kasta oo koodhku ku socdo. Kilo caadiga ah wuxuu isticmaalaa kombiyuutarka gaarka ah ee dib-u-eegista.",
       "kiloDefaultDescription": "Kombiyuutarka gaarka ah ee dib-u-eegista",

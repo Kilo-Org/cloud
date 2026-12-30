@@ -36,7 +36,6 @@ function broad() {
     'auto-routing:services/auto-routing',
     'cloudflare-gmail-push:services/gmail-push',
     'cloudflare-git-token-service:services/git-token-service',
-    'cloudflare-internal-read-proxy:services/internal-read-proxy',
     'kiloclaw-billing:services/kiloclaw-billing',
     'cloudflare-model-eval-ingest:services/model-eval-ingest',
     'kiloclaw:services/kiloclaw',
@@ -62,7 +61,9 @@ function broad() {
   });
   rows.push(row('cloudflare-sts', 'services/sts', 'mint'));
   for (let i = 1; i <= 12; i++) rows.push(row('cloudflare-sts', 'services/sts', `rest-${i}`));
-  for (let i = 1; i <= 2; i++) rows.push(row('cloudflare-sts', 'services/sts', `node-${i}`));
+  for (let i = 1; i <= 4; i++) rows.push(row('cloudflare-sts', 'services/sts', `node-${i}`));
+  for (let i = 1; i <= 2; i++)
+    rows.push(row('cloudflare-internal-read-proxy', 'services/internal-read-proxy', `shard-${i}`));
   for (let i = 1; i <= 12; i++) rows.push(row('cloudflare-uts', 'services/uts', `shard-${i}`));
   rows.push(row('cloudflare-uts', 'services/uts', 'repo-script'));
   for (let i = 1; i <= 4; i++)
@@ -74,8 +75,7 @@ function broad() {
   rows.push(row('cloudflare-session-sync', 'services/session-sync', 'shard-2'));
   rows.push(row('cloudflare-session-sync', 'services/session-sync', 'scripts'));
   rows.push(row('cloudflare-latency-ingest', 'services/latency-ingest', null, DEF, { fast: true }));
-  rows.push(row('kilo-extension', 'apps/extension', 'shard-1'));
-  rows.push(row('kilo-extension', 'apps/extension', 'shard-2'));
+  for (let i = 1; i <= 8; i++) rows.push(row('kilo-extension', 'apps/extension', `shard-${i}`));
   return rows;
 }
 const flat = matrix =>
@@ -96,7 +96,7 @@ const commands = list =>
 
 test('broad selection preserves every logical workspace and suite exactly once', () => {
   const rows = broad();
-  assert.equal(rows.length, 73);
+  assert.equal(rows.length, 82);
   const { matrix, expected } = packMatrix(rows, {
     enabled: true,
     runnerMedium: MED,
@@ -113,7 +113,7 @@ test('broad selection preserves every logical workspace and suite exactly once',
   );
   const packed = matrix.filter(r => r.bin);
   assert.equal(packed.length, 32);
-  assert.equal(matrix.filter(r => !r.bin).length, 5);
+  assert.equal(matrix.filter(r => !r.bin).length, 11);
   assert.equal(Object.keys(expected).length, 32);
   // Shard denominators are logical identity: /12 must survive.
   assert.ok(commands(flat(matrix)).some(c => c.includes('--shard=12/12')));
@@ -198,6 +198,8 @@ test('repository-only STS and UTS selections never widen', () => {
   const rows = [
     row('cloudflare-sts', 'services/sts', 'node-1'),
     row('cloudflare-sts', 'services/sts', 'node-2'),
+    row('cloudflare-sts', 'services/sts', 'node-3'),
+    row('cloudflare-sts', 'services/sts', 'node-4'),
     row('cloudflare-uts', 'services/uts', 'repo-script'),
     row('@kilocode/db', 'packages/db', null, DEF),
   ];
@@ -214,6 +216,12 @@ test('isolated profiles retain their original runner and suite', () => {
     'cloudflare-uts#repo-script',
     'kilo-extension#shard-1',
     'kilo-extension#shard-2',
+    'kilo-extension#shard-3',
+    'kilo-extension#shard-4',
+    'kilo-extension#shard-5',
+    'kilo-extension#shard-6',
+    'kilo-extension#shard-7',
+    'kilo-extension#shard-8',
   ]);
   assert.equal(iso.find(r => r.name === 'cloudflare-latency-ingest').fast, true);
   // Python must never land in an ordinary bin.
@@ -245,13 +253,13 @@ test('packed bins are nonempty bounded and deterministic', () => {
     assert.equal(bin.runner, MED);
     // The heaviest packed member weighs 68s and runs alone in its lane,
     // so no predicted bin wall exceeds it; light lanes balance near the
-    // 30s target instead of the old 70s lane budget.
+    // 18s target instead of the old 70s lane budget.
     assert.ok(bin.predictedSeconds <= 68, `bin ${bin.bin} predicted ${bin.predictedSeconds}`);
   }
 });
 
-test('lane budget is 30s with two concurrent lanes per warm bin', () => {
-  assert.equal(TARGET_LANE_SECONDS, 30);
+test('lane budget is 18s with two concurrent lanes per warm bin', () => {
+  assert.equal(TARGET_LANE_SECONDS, 18);
   assert.equal(MAX_BINS, 32);
   assert.equal(PACKED_CONCURRENCY, 2);
 });
@@ -280,11 +288,11 @@ test('saturated heavy lanes fall back to hard invariants instead of failing plan
     'cloudflare-ai-attribution',
     '@kilocode/worker-utils',
     'container-usage-meter',
-    'auto-routing',
+    'kiloclaw-inbound-email',
     'cloudflare-gmail-push',
     'kiloclaw-billing',
     'cloudflare-model-eval-ingest',
-    'kiloclaw',
+    'cloudflare-security-sync',
     '@kilocode/sandbox-egress',
     'cloudflare-security-auto-analysis',
   ];

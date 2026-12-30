@@ -1688,6 +1688,16 @@
       "disconnectMessage": "Kilo kommer att sluta granska Bitbucket pull requests för den här organisationen. Du kan ansluta igen när som helst.",
       "disconnectFailed": "Det gick inte att koppla bort Bitbucket. Försök igen."
     },
+    "gitlabPartialEnable": {
+      "webhookCleanupFailed": "Den hanterade webhooken kunde inte tas bort automatiskt. Ta bort den i GitLab eller synkronisera om webhooks.",
+      "followUp": "Åtgärda åtkomst eller projektinställningar i GitLab och välj dem sedan igen och spara.",
+      "toast_other": "Code Reviewer har aktiverats; {{count}} kodarkiv stängdes av. Granska informationen nedan.",
+      "title_other": "{{count}} kodarkiv stängdes av när Code Reviewer aktiverades",
+      "description_one": "Code Reviewer är aktiverad för dina andra valda kodarkiv. Kodarkivet nedan kunde inte konfigureras och togs bort från ditt urval:",
+      "description_other": "Code Reviewer är aktiverad för dina andra valda kodarkiv. Kodarkiven nedan kunde inte konfigureras och togs bort från ditt urval:",
+      "toast_one": "Code Reviewer aktiverades; {{count}} kodarkiv stängdes av. Granska detaljerna nedan.",
+      "title_one": "{{count}} kodarkiv stängdes av när Code Reviewer aktiverades"
+    },
     "compute": {
       "description": "Välj den maskin som varje kodgranskning körs på. Kilos standardalternativ använder den dedikerade beräkningsresursen för granskning.",
       "kiloDefaultDescription": "Dedikerad beräkningsresurs för granskning",

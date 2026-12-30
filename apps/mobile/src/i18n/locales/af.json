@@ -1688,6 +1688,16 @@
       "disconnectMessage": "Kilo sal ophou om Bitbucket-trekkingsversoeke vir hierdie organisasie te hersien. Jy kan enige tyd weer koppel.",
       "disconnectFailed": "Bitbucket kon nie ontkoppel word nie. Probeer weer."
     },
+    "gitlabPartialEnable": {
+      "webhookCleanupFailed": "Bestuurde webhook kon nie outomaties verwyder word nie; skrap dit in GitLab of sinkroniseer webhooks weer.",
+      "followUp": "Herstel toegang of projekinstellings in GitLab, kies dit dan weer en stoor.",
+      "toast_other": "Kodehersiener geaktiveer; {{count}} bewaarplekke is afgeskakel. Hersien die besonderhede hieronder.",
+      "title_other": "{{count}} bewaarplekke is afgeskakel terwyl Kodehersiener geaktiveer word",
+      "description_one": "Kodehersiener is geaktiveer vir jou ander gekose bewaarplekke. Die bewaarplek hieronder kon nie opgestel word nie en is uit jou keuse verwyder:",
+      "description_other": "Kodehersiener is geaktiveer vir jou ander gekose bewaarplekke. Die bewaarplekke hieronder kon nie opgestel word nie en is uit jou keuse verwyder:",
+      "toast_one": "Kodehersiener geaktiveer; {{count}} bewaarplek is afgeskakel. Hersien die besonderhede hieronder.",
+      "title_one": "{{count}} bewaarplek is afgeskakel terwyl Kodehersiener geaktiveer is"
+    },
     "compute": {
       "description": "Kies die masjien waarop elke kodehersiening uitgevoer word. Kilo-verstek gebruik die toegewyde hersieningsrekenaar.",
       "kiloDefaultDescription": "Toegewyde hersieningsrekenaar",

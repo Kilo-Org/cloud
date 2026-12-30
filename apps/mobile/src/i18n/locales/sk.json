@@ -1750,6 +1750,22 @@
       "disconnectMessage": "Kilo prestane kontrolovať PR v Bitbuckete pre túto organizáciu. Môžete ho znova pripojiť kedykoľvek.",
       "disconnectFailed": "Nepodarilo sa odpojiť Bitbucket. Skúste to znova."
     },
+    "gitlabPartialEnable": {
+      "webhookCleanupFailed": "Spravovaný webhook sa nepodarilo automaticky odstrániť; odstráňte ho v službe GitLab alebo znova synchronizujte webhooky.",
+      "followUp": "Opravte prístup alebo nastavenia projektu v službe GitLab, potom ich znova vyberte a uložte.",
+      "toast_few": "Recenzent kódu je zapnutý; {{count}} repozitáre boli vypnuté. Podrobnosti skontrolujte nižšie.",
+      "toast_many": "Recenzent kódu je zapnutý; {{count}} repozitárov bolo vypnutých. Podrobnosti skontrolujte nižšie.",
+      "toast_other": "Recenzent kódu je zapnutý; {{count}} repozitára bolo vypnutých. Podrobnosti skontrolujte nižšie.",
+      "title_few": "Pri zapnutí Code Reviewer boli vypnuté {{count}} repozitáre",
+      "title_many": "Pri zapnutí Code Reviewer bolo vypnutých {{count}} repozitárov",
+      "title_other": "Pri zapnutí Code Reviewer bolo vypnutých {{count}} repozitárov",
+      "description_one": "Code Reviewer je zapnutý pre vaše ďalšie vybraté repozitáre. Nižšie uvedený repozitár sa nepodarilo nastaviť a bol odstránený z vášho výberu:",
+      "description_few": "Code Reviewer je zapnutý pre vaše ďalšie vybraté repozitáre. Nižšie uvedené repozitáre sa nepodarilo nastaviť a boli odstránené z vášho výberu:",
+      "description_many": "Code Reviewer je zapnutý pre vaše ďalšie vybraté repozitáre. Nižšie uvedené repozitáre sa nepodarilo nastaviť a boli odstránené z vášho výberu:",
+      "description_other": "Code Reviewer je zapnutý pre vaše ďalšie vybraté repozitáre. Nižšie uvedené repozitáre sa nepodarilo nastaviť a boli odstránené z vášho výberu:",
+      "toast_one": "Kontrola kódu je zapnutá; {{count}} repozitár bol vypnutý. Skontroluj podrobnosti nižšie.",
+      "title_one": "Pri zapnutí funkcie Kontrola kódu bol vypnutý {{count}} repozitár"
+    },
     "compute": {
       "description": "Vyberte stroj, na ktorom sa spustí každá kontrola kódu. Predvolená možnosť Kilo používa vyhradené výpočtové prostredie na kontrolu.",
       "kiloDefaultDescription": "Vyhradené výpočtové prostredie na kontrolu",

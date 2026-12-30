@@ -8,6 +8,7 @@ import type { FailureResult } from '@kilocode/web-shared/lib/maybe-result';
 import { defineTestUser } from '@kilocode/web-shared/tests/helpers/user.helper';
 import { parseCsvRecords } from '@/lib/admin-csv';
 import {
+  encodeOssSponsorshipKeysetCursor,
   fetchOssSponsorshipKeysetPage,
   type OssSponsorshipKeysetCursor,
 } from '@/lib/oss-sponsorship/list-query';
@@ -402,6 +403,47 @@ describe('GET /admin/api/oss-sponsorships/export', () => {
       .map(row => row.id)
       .sort((a, b) => (a < b ? 1 : a > b ? -1 : 0));
     expect(collected).toEqual(expectedOrder);
+  });
+
+  it('resumes after a valid encoded cursor query parameter', async () => {
+    const prefix = `oss-export-cursor-${Date.now()}-${Math.random()}`;
+    const createdAt = '2026-04-01T12:00:00.123456Z';
+    const inserted = await insertTiedOrganizations(prefix, 3, createdAt);
+    const expectedOrder = [...inserted].sort((a, b) => (a.id < b.id ? 1 : a.id > b.id ? -1 : 0));
+
+    const firstPage = await fetchOssSponsorshipKeysetPage({
+      limit: 1,
+      cursor: null,
+      filters: {
+        search: prefix,
+        sortField: 'createdAt',
+        sortDirection: 'desc',
+      },
+    });
+    expect(firstPage.hasMore).toBe(true);
+    expect(firstPage.items.map(item => item.organizationId)).toEqual([expectedOrder[0].id]);
+    if (!firstPage.nextCursor) throw new Error('Expected a next cursor');
+    const cursor = encodeOssSponsorshipKeysetCursor(firstPage.nextCursor);
+    const response = await GET(
+      makeRequest({
+        search: prefix,
+        sortField: 'createdAt',
+        sortDirection: 'desc',
+        cursor,
+      })
+    );
+
+    expect(response.status).toBe(200);
+    const csv = await response.text();
+    expect(csv).toBe(
+      sponsorshipsCsv(expectedOrder.slice(1).map(org => expectedRow(org, createdAt)))
+    );
+    const records = parseCsvRecords(csv);
+    expect(records).toHaveLength(3);
+    expect(records.slice(1).map(record => record.fields[1])).toEqual(
+      expectedOrder.slice(1).map(org => org.id)
+    );
+    expect(records.slice(1).map(record => record.fields[1])).not.toContain(expectedOrder[0].id);
   });
 
   it('stops querying after the stream is cancelled', async () => {

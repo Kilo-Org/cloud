@@ -44,6 +44,7 @@
     "services/kiloclaw-billing/.dev.vars.example",
     "tools/admin-audit/**",
     "tools/lib/**",
+    "scripts/check-web-dependency-cycles.mjs",
     ".kilo/skills/kilo-mcp/SKILL.md",
     "docs/kfactory-operations.md",
     "docs/kfactory-messages-api.md",

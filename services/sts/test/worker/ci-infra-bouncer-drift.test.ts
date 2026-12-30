@@ -1,8 +1,9 @@
+import { STS_SCOPE_REGISTRY } from '@kilocode/sts-contracts';
 import { describe, expect, it } from 'vitest';
 import { IdentityVerifier, type VerifyOutcome } from '../../src/identity/verify';
 import { policyIndex } from '../../src/policy';
 import { bundleFolder, policyFileProblems } from '../../src/policy/schema';
-import { createProvider, providerFetch, signToken } from './support';
+import { providerFetch, sharedProvider, signToken } from './support';
 
 // The scheduled image-pin watch of Kilo-Org/bouncer: watch-image-pins.yml on main,
 // GitHub environment infra-drift, schedule event only. Top-level `environments`
@@ -45,7 +46,7 @@ function claims(
 }
 
 async function verify(body: Record<string, string>): Promise<VerifyOutcome> {
-  const github = await createProvider(GITHUB_ISSUER, STS_ISSUER);
+  const github = await sharedProvider(GITHUB_ISSUER, STS_ISSUER);
   const verifier = new IdentityVerifier({
     policies: policyIndex.all(),
     environment: 'production',
@@ -89,6 +90,53 @@ describe(`shipped ${WORKLOAD} policy`, () => {
     expect(policyFileProblems({ ...policy, secrets: [...policy.secrets, key] })).toContain(
       `secret ${key} is a minting credential (/ci/minting); no policy may be granted it`
     );
+  });
+
+  it('refuses any widening or identity change to the pinned policy', () => {
+    const policy = policyIndex.get('production', WORKLOAD);
+    if (!policy) throw new Error('missing drift policy');
+    expect(policyFileProblems(policy)).toEqual([]);
+    const identity = policy.identity;
+    if (identity.kind !== 'github-oidc') throw new Error('missing github identity');
+    const scope = Object.values(STS_SCOPE_REGISTRY)[0]?.scopes[0];
+    if (scope === undefined) throw new Error('missing registered scope');
+    const mutations: [string, typeof policy][] = [
+      ['widened secrets', { ...policy, secrets: [...policy.secrets, 'BOUNCER_INFRA_AXIOM_TOKEN'] }],
+      ['local-only secret', { ...policy, localOnlySecrets: ['KWF_SLACK_ALERT_WEBHOOK_URL'] }],
+      [
+        'alias',
+        { ...policy, aliases: { KWF_SLACK_ALERT_WEBHOOK_URL: 'BOUNCER_INFRA_AXIOM_TOKEN' } },
+      ],
+      ['scope', { ...policy, scopes: [scope] }],
+      ['extra environment', { ...policy, environments: ['production', 'development'] }],
+      [
+        'another repository id',
+        { ...policy, identity: { ...identity, repositoryId: '999999999' } },
+      ],
+      ['another environment', { ...policy, identity: { ...identity, environment: 'production' } }],
+      [
+        'another event',
+        { ...policy, identity: { ...identity, events: ['schedule', 'workflow_dispatch'] } },
+      ],
+      ['unprotected ref', { ...policy, identity: { ...identity, requireRefProtected: undefined } }],
+      ['indirect workflow', { ...policy, identity: { ...identity, directWorkflow: undefined } }],
+      [
+        'caller workflow',
+        {
+          ...policy,
+          identity: {
+            ...identity,
+            directWorkflow: undefined,
+            callerWorkflowRefs: [
+              'Kilo-Org/bouncer/.github/workflows/watch-image-pins.yml@refs/heads/main',
+            ],
+          },
+        },
+      ],
+    ];
+    for (const [name, mutated] of mutations) {
+      expect(policyFileProblems(mutated), name).not.toEqual([]);
+    }
   });
 
   it('accepts watch-image-pins.yml on main in infra-drift for schedule', async () => {

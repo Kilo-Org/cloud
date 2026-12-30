@@ -223,13 +223,65 @@ export type ContainerCapacity = {
   diskBytes: number;
 };
 
-export function containerCapacityForService(service: string): ContainerCapacity | null {
-  const capacity = sandboxCapacityForService(service);
-  if (!capacity) return null;
+export function containerCapacityToBytes(capacity: SandboxCapacity): ContainerCapacity {
   return {
     vcpu: capacity.vcpu,
     memoryBytes: capacity.memoryMiB * MEBIBYTE_BYTES,
     diskBytes: capacity.diskMB * MEGABYTE_BYTES,
+  };
+}
+
+export function containerCapacityForService(service: string): ContainerCapacity | null {
+  const capacity = sandboxCapacityForService(service);
+  return capacity ? containerCapacityToBytes(capacity) : null;
+}
+
+export const durableObjectIdSchema = z.string().trim().min(1).max(256);
+
+export const containerUsageProviderIdentitySchema = z.looseObject({
+  durable_object_id: durableObjectIdSchema,
+});
+
+export const containerUsageMetadataSchema = z.looseObject({
+  durable_object_id: durableObjectIdSchema,
+  container_class: z.string().optional(),
+  vcpu: z.string().optional(),
+  memory_mib: z.string().optional(),
+  disk_mb: z.string().optional(),
+});
+
+export type ContainerUsageMetadata = z.infer<typeof containerUsageMetadataSchema>;
+
+export function recordedContainerCapacity(
+  metadata: Pick<ContainerUsageMetadata, 'vcpu' | 'memory_mib' | 'disk_mb'>
+): ContainerCapacity | null {
+  const vcpu = Number(metadata.vcpu);
+  const memoryMiB = Number(metadata.memory_mib);
+  const diskMB = Number(metadata.disk_mb);
+  if (
+    !Number.isInteger(vcpu) ||
+    vcpu <= 0 ||
+    !Number.isInteger(memoryMiB) ||
+    memoryMiB <= 0 ||
+    !Number.isInteger(diskMB) ||
+    diskMB <= 0
+  ) {
+    return null;
+  }
+  return containerCapacityToBytes({ vcpu, memoryMiB, diskMB });
+}
+
+export function containerUsageMetadataForSandbox(input: {
+  sandboxClassName: string;
+  durableObjectId: string;
+  capacity: SandboxCapacity;
+}): Record<string, string> {
+  return {
+    container_class: input.sandboxClassName,
+    durable_object_id: input.durableObjectId,
+    vcpu: String(input.capacity.vcpu),
+    memory_mib: String(input.capacity.memoryMiB),
+    disk_mb: String(input.capacity.diskMB),
   };
 }
 

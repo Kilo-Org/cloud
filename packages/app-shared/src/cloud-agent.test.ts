@@ -19,8 +19,15 @@ import {
   cloudAgentAttachmentKey,
   cloudAgentFileLabel,
   computeHourlyUsdFromCentsPerSecond,
+  containerCapacityForService,
+  containerCapacityToBytes,
+  containerUsageMetadataForSandbox,
+  containerUsageMetadataSchema,
+  containerUsageProviderIdentitySchema,
+  durableObjectIdSchema,
   meetsCloudAgentMinimumBalance,
   parseGitHubPrUrl,
+  recordedContainerCapacity,
 } from './cloud-agent';
 
 describe('cloudAgentAttachmentKey', () => {
@@ -276,5 +283,66 @@ describe('parseGitHubPrUrl', () => {
     expect(parseGitHubPrUrl('https://github.com/kilo/re po/pull/42')).toBeNull();
     expect(parseGitHubPrUrl('not-a-url')).toBeNull();
     expect(parseGitHubPrUrl('')).toBeNull();
+  });
+});
+
+describe('container usage metadata contract', () => {
+  it('trims valid durable object IDs and rejects empty or overly long values', () => {
+    expect(durableObjectIdSchema.parse('  do-id  ')).toBe('do-id');
+    expect(durableObjectIdSchema.safeParse('   ').success).toBe(false);
+    expect(durableObjectIdSchema.safeParse('x'.repeat(257)).success).toBe(false);
+    expect(
+      containerUsageProviderIdentitySchema.safeParse({ durable_object_id: 'do-id' }).success
+    ).toBe(true);
+    expect(
+      containerUsageProviderIdentitySchema.safeParse({
+        durable_object_id: 'do-id',
+        unrelated: 42,
+      }).success
+    ).toBe(true);
+  });
+
+  it('preserves extra metadata fields while requiring a valid durable object ID', () => {
+    const parsed = containerUsageMetadataSchema.parse({
+      durable_object_id: ' do-id ',
+      container_class: 'SandboxContainersStandard4',
+      vcpu: '4',
+      memory_mib: '12288',
+      disk_mb: '20000',
+      origin: 'cloud-agent',
+      billingUserId: 'user-1',
+    });
+    expect(parsed.durable_object_id).toBe('do-id');
+    expect(parsed.origin).toBe('cloud-agent');
+    expect(parsed.billingUserId).toBe('user-1');
+  });
+
+  it('converts binary MiB and decimal MB and round-trips producer metadata', () => {
+    const capacity = containerCapacityToBytes({ vcpu: 2, memoryMiB: 8_192, diskMB: 16_000 });
+    expect(capacity).toEqual({
+      vcpu: 2,
+      memoryBytes: 8_192 * 1024 ** 2,
+      diskBytes: 16_000 * 1_000_000,
+    });
+    const metadata = containerUsageMetadataForSandbox({
+      sandboxClassName: 'SandboxContainersStandard3',
+      durableObjectId: 'do-id',
+      capacity: { vcpu: 2, memoryMiB: 8_192, diskMB: 16_000 },
+    });
+    const parsed = containerUsageMetadataSchema.parse(metadata);
+    expect(recordedContainerCapacity(parsed)).toEqual(capacity);
+    expect(containerCapacityForService('cloud-agent-next-sandbox-containers-standard3')).toEqual(
+      capacity
+    );
+  });
+
+  it('rejects non-positive or non-numeric recorded capacity', () => {
+    expect(
+      recordedContainerCapacity({ vcpu: '0', memory_mib: '8192', disk_mb: '16000' })
+    ).toBeNull();
+    expect(
+      recordedContainerCapacity({ vcpu: '2', memory_mib: 'abc', disk_mb: '16000' })
+    ).toBeNull();
+    expect(recordedContainerCapacity({ vcpu: '2', memory_mib: '8192' })).toBeNull();
   });
 });

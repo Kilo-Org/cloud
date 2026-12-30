@@ -16,6 +16,7 @@ import {
 } from '@kilocode/container-usage';
 import { z } from 'zod';
 import { logger } from './logger.js';
+import { containerUsageMetadataForSandbox } from '@kilocode/app-shared/cloud-agent';
 import {
   assertSandboxBillingAllocation,
   billingCapacityForSandboxClass,
@@ -1002,11 +1003,11 @@ export class MeteredBillingLifecycle {
       instanceId: input.sandboxId,
       sku: SANDBOX_USAGE_SKUS[identity.sandboxClassName],
       metadata: {
-        container_class: identity.sandboxClassName,
-        durable_object_id: this.host.durableObjectId,
-        vcpu: String(capacity.vcpu),
-        memory_mib: String(capacity.memoryMiB),
-        ...('diskMB' in capacity ? { disk_mb: String(capacity.diskMB) } : {}),
+        ...containerUsageMetadataForSandbox({
+          sandboxClassName: identity.sandboxClassName,
+          durableObjectId: this.host.durableObjectId,
+          capacity,
+        }),
         ...(input.metadata?.origin ? { origin: input.metadata.origin } : {}),
         ...(input.metadata?.billingUserId ? { billingUserId: input.metadata.billingUserId } : {}),
       },

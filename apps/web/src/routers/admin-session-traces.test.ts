@@ -1035,4 +1035,84 @@ describe('admin.sessionTraces authorization', () => {
       caller.admin.sessionTraces.getContainerInfo({ session_id: childSessionId })
     ).resolves.toMatchObject({ cloudAgentSessionId, sandboxId });
   });
+
+  test('trims container durable object IDs and rejects whitespace-only or overly long IDs', async () => {
+    const owner = await insertTestUser();
+    const viewer = await insertAdmin({ can_view_sessions: true });
+    const sessionId = `ses_${crypto.randomUUID()}`;
+    const cloudAgentSessionId = `agent_${crypto.randomUUID()}`;
+    const sandboxId = `istd-${'c'.repeat(48)}`;
+    await db.insert(cli_sessions_v2).values({
+      session_id: sessionId,
+      kilo_user_id: owner.id,
+      cloud_agent_session_id: cloudAgentSessionId,
+      created_at: '2026-07-31T08:43:36.040Z',
+      updated_at: '2026-07-31T08:55:07.000Z',
+    });
+    await db.insert(cloud_agent_sessions).values({
+      cloud_agent_session_id: cloudAgentSessionId,
+      kilo_session_id: sessionId,
+      initial_message_id: `msg_${crypto.randomUUID()}`,
+      sandbox_id: sandboxId,
+      created_at: '2026-07-31T08:43:36.040Z',
+    });
+    await db.insert(cloud_billing_sku).values({
+      id: 'cloud-agent-standard-test-trim',
+      name: 'Cloud Agent Standard',
+      unit: 'second',
+      rate_cents_per_unit: '0.001',
+    });
+    const base = {
+      service: 'cloud-agent-next-sandbox-containment',
+      instance_id: sandboxId,
+      start_epoch_ms: 1,
+      cloud_billing_sku_id: 'cloud-agent-standard-test-trim',
+      context_fingerprint: 'c'.repeat(64),
+      subject_type: 'user' as const,
+      subject_id: owner.id,
+      actor_type: 'user' as const,
+      actor_id: owner.id,
+      session_id: cloudAgentSessionId,
+      started_at: '2026-07-31T08:20:00.000Z',
+      last_seen_at: '2026-07-31T09:30:00.000Z',
+    };
+    await db.insert(container_usage_interval).values([
+      {
+        ...base,
+        id: `cloud-agent-next-sandbox-containment:${sandboxId}:trim`,
+        instance_id: `${sandboxId}:trim`,
+        metadata: { durable_object_id: '  durable-object-id  ' },
+      },
+      {
+        ...base,
+        id: `cloud-agent-next-sandbox-containment:${sandboxId}:blank`,
+        instance_id: `${sandboxId}:blank`,
+        metadata: { durable_object_id: '   ' },
+      },
+      {
+        ...base,
+        id: `cloud-agent-next-sandbox-containment:${sandboxId}:long`,
+        instance_id: `${sandboxId}:long`,
+        metadata: { durable_object_id: 'x'.repeat(257) },
+      },
+    ]);
+
+    const caller = await createSessionCallerForUser(viewer.id);
+    const info = await caller.admin.sessionTraces.getContainerInfo({ session_id: sessionId });
+    expect(info).not.toBeNull();
+    if (!info) throw new Error('Expected container info');
+    const byId = new Map(info.intervals.map(interval => [interval.id, interval]));
+    expect(byId.get(`cloud-agent-next-sandbox-containment:${sandboxId}:trim`)).toMatchObject({
+      cloudflareInstanceId: 'durable-object-id',
+    });
+    for (const suffix of ['blank', 'long']) {
+      expect(byId.get(`cloud-agent-next-sandbox-containment:${sandboxId}:${suffix}`)).toMatchObject(
+        {
+          cloudflareInstanceId: null,
+          containerClass: null,
+          capacitySource: 'configured',
+        }
+      );
+    }
+  });
 });

@@ -1,4 +1,5 @@
 import {
+  getTaskToolSessionId,
   type KiloSessionId,
   type Part,
   type StoredMessage,
@@ -127,17 +128,6 @@ export function getChildSessionActivityLabel(activity: ChildSessionActivity | st
     return activity;
   }
   return activity.context ? `${activity.tool} ${activity.context}` : activity.tool;
-}
-
-export function getTaskToolSessionId(part: ToolPart): KiloSessionId | undefined {
-  if (part.tool !== 'task') {
-    return undefined;
-  }
-  const { state } = part;
-  if (state.status === 'running' || state.status === 'completed' || state.status === 'error') {
-    return getStringProperty(state.metadata, 'sessionId') as KiloSessionId | undefined;
-  }
-  return undefined;
 }
 
 export function getChildSessionStreaming(

@@ -1328,7 +1328,7 @@ export function NewSessionPanel({ organizationId, userId }: NewSessionPanelProps
     const stackedInput =
       stackedTarget && parsedStackedWorktreeId?.success
         ? {
-            baseBranch: stackedSource?.branch ?? stackedTarget.branch,
+            baseBranch: stackedSource?.branch ?? '',
             stackOnWorktreeId: parsedStackedWorktreeId.data,
           }
         : {};
@@ -1818,11 +1818,11 @@ export function NewSessionPanel({ organizationId, userId }: NewSessionPanelProps
               {stackedTarget ? (
                 <span
                   className={cn(contextSegmentClassName, 'text-foreground')}
-                  title={`${stackedSource?.repository ?? stackedTarget.repository}: set by the workspace you stack on`}
+                  title={`${stackedSource?.repository ?? 'Repository'}: set by the workspace you stack on`}
                 >
                   <FolderGit2 className="size-3.5 shrink-0" aria-hidden="true" />
                   <SegmentText className="max-w-[min(16rem,50vw)]">
-                    {stackedSource?.repository ?? stackedTarget.repository}
+                    {stackedSource?.repository ?? 'Repository'}
                   </SegmentText>
                 </span>
               ) : (
@@ -2054,8 +2054,8 @@ export function NewSessionPanel({ organizationId, userId }: NewSessionPanelProps
               )}
               {stackedTarget && (
                 <StackedOnSegment
-                  branch={stackedSource?.branch ?? stackedTarget.branch}
-                  prNumber={stackedTarget.prNumber}
+                  branch={stackedSource?.branch ?? null}
+                  prNumber={stackedSource?.prNumber ?? null}
                   status={
                     stackedSource ? 'ready' : stackedSourceQuery.isError ? 'missing' : 'loading'
                   }

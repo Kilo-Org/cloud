@@ -47,7 +47,16 @@ const NUMBER =
   /(?:0[xX][0-9a-fA-F](?:_?[0-9a-fA-F])*|0[bB][01](?:_?[01])*|0[oO][0-7](?:_?[0-7])*|\d(?:_?\d)*(?:\.(?:\d(?:_?\d)*)?)?(?:[eE][+-]?\d(?:_?\d)*)?)/y;
 const IDENTIFIER_CHAR = /[A-Za-z_$]/;
 export const MAX_AE_TOP_LEVEL_OFFSET = 10_000;
-export const DEFAULT_AE_TIMESTAMP_PREDICATE = "timestamp >= NOW() - INTERVAL '7' DAY";
+export const AE_TIMESTAMP_COLUMN = 'timestamp';
+export const DEFAULT_AE_TIMESTAMP_BOUND = ">= NOW() - INTERVAL '7' DAY";
+
+export function aeTimestampPredicate(qualifierSql?: string): string {
+  const column =
+    qualifierSql === undefined ? AE_TIMESTAMP_COLUMN : `${qualifierSql}.${AE_TIMESTAMP_COLUMN}`;
+  return `${column} ${DEFAULT_AE_TIMESTAMP_BOUND}`;
+}
+
+export const DEFAULT_AE_TIMESTAMP_PREDICATE = aeTimestampPredicate();
 
 export function isAllowedAeDataset(value: unknown): value is Dataset {
   return typeof value === 'string' && Object.hasOwn(ALLOWED_DATASETS, value);
@@ -726,13 +735,13 @@ function parseTimestampRef(
   }
   let qualifier: string | undefined;
   let next = i;
-  if (i < end && columnName(tokens[i])?.toLowerCase() === 'timestamp') {
+  if (i < end && columnName(tokens[i])?.toLowerCase() === AE_TIMESTAMP_COLUMN) {
     next = i + 1;
   } else if (
     i + 2 < end &&
     punctuation(tokens[i + 1]) === '.' &&
     columnName(tokens[i]) !== undefined &&
-    columnName(tokens[i + 2])?.toLowerCase() === 'timestamp'
+    columnName(tokens[i + 2])?.toLowerCase() === AE_TIMESTAMP_COLUMN
   ) {
     qualifier = columnName(tokens[i]);
     next = i + 3;
@@ -757,7 +766,7 @@ function timestampDerivedNames(columns: readonly DerivedColumn[]): ReadonlySet<s
     for (const token of column.expression) {
       if (token.kind !== 'name') continue;
       const name = token.text.toLowerCase();
-      if (name === 'timestamp') {
+      if (name === AE_TIMESTAMP_COLUMN) {
         readsTimestamp = true;
         continue;
       }
@@ -800,7 +809,8 @@ function containsTimestampRef(
 ): boolean {
   for (let i = start; i < end; i += 1) {
     const name = columnName(tokens[i])?.toLowerCase();
-    if (name === 'timestamp' || (name !== undefined && timestampAliases.has(name))) return true;
+    if (name === AE_TIMESTAMP_COLUMN || (name !== undefined && timestampAliases.has(name)))
+      return true;
   }
   return false;
 }
@@ -1205,11 +1215,7 @@ function collectTimestampEdits(sql: string, tokens: readonly Token[]): SqlEdit[]
     );
     if (missingRelations.length === 0) continue;
     const predicate = missingRelations
-      .map(relation =>
-        multiTable
-          ? `${relation.qualifierSql}.timestamp >= NOW() - INTERVAL '7' DAY`
-          : DEFAULT_AE_TIMESTAMP_PREDICATE
-      )
+      .map(relation => aeTimestampPredicate(multiTable ? relation.qualifierSql : undefined))
       .join(' AND ');
 
     if (scope.where !== undefined) {

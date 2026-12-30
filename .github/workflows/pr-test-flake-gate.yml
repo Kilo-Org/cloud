@@ -1,0 +1,77 @@
+name: PR test flake gate
+
+on:
+  pull_request:
+
+permissions:
+  contents: read
+
+env:
+  BLACKSMITH_TEST_SELECTION: '0'
+
+concurrency:
+  group: pr-flake-gate-${{ github.ref }}
+  cancel-in-progress: true
+
+jobs:
+  flake-gate:
+    runs-on: ${{ (github.event_name == 'merge_group' || (github.event_name == 'push' && github.ref == 'refs/heads/main')) && github.repository == 'Kilo-Org/cloud' && startsWith(vars.KWF_WARM_RUNNER_LABEL, 'kwf-') && vars.KWF_WARM_RUNNER_LABEL || (github.event_name == 'pull_request' && github.repository == 'Kilo-Org/cloud' && github.event.pull_request.head.repo.full_name == 'Kilo-Org/cloud' && startsWith(vars.KWF_PR_WARM_RUNNER_LABEL, 'kwf-') && vars.KWF_PR_WARM_RUNNER_LABEL) || (vars.RUNNER_DEFAULT_LABEL || 'blacksmith-2vcpu-ubuntu-2404-arm') }}
+    timeout-minutes: 5
+    permissions:
+      contents: read
+    steps:
+      - name: Checkout
+        uses: useblacksmith/checkout@41cdeedae8edb2e684ba22896a5fd2a3cb85db6b
+        env:
+          BLACKSMITH_VM_ID: ''
+        with:
+          fetch-depth: 2
+          persist-credentials: false
+
+      - name: Setup pnpm
+        uses: ./.github/actions/ci-tools
+        with:
+          baked-tools: ${{ vars.KWF_BAKED_TOOLS }}
+
+      - name: Mount pnpm store
+        uses: ./.github/actions/pnpm-store
+
+      - name: Setup Node
+        uses: actions/setup-node@53b83947a5a98c8d113130e565377fae1a50d02f
+        with:
+          node-version-file: '.nvmrc'
+
+      - name: Resolve diff base
+        id: base
+        env:
+          PR_BASE_SHA: ${{ github.event.pull_request.base.sha }}
+          PR_HEAD_SHA: ${{ github.event.pull_request.head.sha }}
+        run: |
+          set -euo pipefail
+          sha=$(node scripts/ci/resolve-base-sha.mjs)
+          test -n "$sha"
+          printf 'sha=%s\n' "$sha" >> "$GITHUB_OUTPUT"
+
+      - name: Select changed pure unit tests
+        id: select
+        env:
+          BASE_SHA: ${{ steps.base.outputs.sha }}
+        run: |
+          set -euo pipefail
+          if [ -z "$BASE_SHA" ]; then
+            echo "Failed to resolve diff base SHA" >&2
+            exit 1
+          fi
+          node scripts/ci/stress-changed-tests.mjs --base "$BASE_SHA" --plan --github-output "$GITHUB_OUTPUT"
+
+      - name: Install dependencies
+        if: steps.select.outputs.count != '0'
+        env:
+          INSTALL_FILTERS: ${{ steps.select.outputs.install_filters }}
+        run: pnpm install --frozen-lockfile --ignore-scripts $INSTALL_FILTERS
+
+      - name: Stress changed unit tests
+        if: steps.select.outputs.count != '0'
+        env:
+          BASE_SHA: ${{ steps.base.outputs.sha }}
+        run: node scripts/ci/stress-changed-tests.mjs --base "$BASE_SHA"

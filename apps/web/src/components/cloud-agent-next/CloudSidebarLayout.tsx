@@ -1043,16 +1043,27 @@ function CloudSidebarLayoutContent({
   const navigateAfterWorkspaceDeletion = useCallback(
     (worktreeId: string, deletedSessionIds: readonly string[]) => {
       forgetWorktreeTabs(worktreeId, deletedSessionIds);
+      const currentSessionWorktreeId = currentSessionId
+        ? (deletableSessionsById.get(currentSessionId)?.worktreeId ?? selectedWorktreeId)
+        : null;
       const redirect = getWorktreeDeletionRedirect(
         new URL(window.location.href),
         worktreeId,
         deletedSessionIds,
-        organizationId
+        organizationId,
+        currentSessionWorktreeId
       );
       if (redirect) router.push(redirect);
       return redirect !== null;
     },
-    [forgetWorktreeTabs, organizationId, router]
+    [
+      currentSessionId,
+      deletableSessionsById,
+      forgetWorktreeTabs,
+      organizationId,
+      router,
+      selectedWorktreeId,
+    ]
   );
 
   const handleDeletedSessions = useCallback(

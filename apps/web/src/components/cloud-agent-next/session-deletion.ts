@@ -36,14 +36,16 @@ export function getWorktreeDeletionRedirect(
   url: URL,
   worktreeId: string,
   deletedSessionIds: readonly string[],
-  organizationId?: string
+  organizationId?: string,
+  currentSessionWorktreeId?: string | null
 ): string | null {
   const basePath = organizationId ? `/organizations/${organizationId}/cloud` : '/cloud';
   if (url.pathname !== `${basePath}/chat`) return null;
 
   const sessionId = url.searchParams.get('sessionId');
   const isDeletedSelection = sessionId
-    ? deletedSessionIds.includes(sessionId)
+    ? deletedSessionIds.includes(sessionId) ||
+      (!!currentSessionWorktreeId && currentSessionWorktreeId === worktreeId)
     : url.searchParams.get('worktreeId') === worktreeId;
   return isDeletedSelection ? basePath : null;
 }

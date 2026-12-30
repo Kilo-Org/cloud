@@ -418,6 +418,25 @@ describe('worktree deletion navigation', () => {
       ).toBe(expected);
     }
   );
+
+  it.each([
+    ['/cloud/chat?sessionId=ses_known', 'worktree_a', '/cloud'],
+    ['/cloud/chat?sessionId=ses_known', 'worktree_b', null],
+    ['/cloud/chat?worktreeId=worktree_b', 'worktree_a', null],
+  ] as const)(
+    'redirects %s using the current session worktree %s without a deleted session list',
+    (path, currentSessionWorktreeId, expected) => {
+      expect(
+        getWorktreeDeletionRedirect(
+          new URL(path, 'https://app.kilo.ai'),
+          'worktree_a',
+          [],
+          undefined,
+          currentSessionWorktreeId
+        )
+      ).toBe(expected);
+    }
+  );
 });
 
 describe('session deletion conflicts', () => {

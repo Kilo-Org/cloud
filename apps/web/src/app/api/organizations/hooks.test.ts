@@ -1,10 +1,15 @@
 const mockUseQuery = jest.fn();
+const mockInvalidateQueries = jest.fn();
+const mockUseMutation = jest.fn();
 
 jest.mock('@tanstack/react-query', () => ({
   ...jest.requireActual<object>('@tanstack/react-query'),
   useQuery: (...args: unknown[]) => mockUseQuery(...args),
-  useMutation: jest.fn(),
-  useQueryClient: jest.fn(),
+  useMutation: (options: unknown) => {
+    mockUseMutation(options);
+    return options;
+  },
+  useQueryClient: () => ({ invalidateQueries: mockInvalidateQueries }),
 }));
 jest.mock('@/lib/trpc/utils', () => ({
   useTRPC: () => ({
@@ -15,6 +20,17 @@ jest.mock('@/lib/trpc/utils', () => ({
           options: { enabled?: boolean; trpc?: unknown }
         ) => ({ queryKey: ['trialStatus', input], ...options }),
       },
+      list: {
+        queryKey: () => ['organizations', 'list'],
+      },
+      withMembers: {
+        queryKey: (input: { organizationId: string }) => ['organizations', 'withMembers', input],
+      },
+      members: {
+        update: {
+          mutationOptions: (options: unknown) => options,
+        },
+      },
     },
   }),
 }));
@@ -23,13 +39,15 @@ import { afterEach, describe, expect, it, jest } from '@jest/globals';
 import { createRequire } from 'node:module';
 import React, { act, createElement } from 'react';
 import { createRoot, type Root } from 'react-dom/client';
+import { renderToStaticMarkup } from 'react-dom/server';
 import type * as HooksModule from './hooks';
 import {
   OrganizationTrialStatusHydratedSignal,
   OrganizationTrialStatusHydrationProvider,
 } from '@/components/organizations/organization-trial-status-hydration';
 
-const { useOrganizationTrial } = createRequire(__filename)('./hooks') as typeof HooksModule;
+const hooks = createRequire(__filename)('./hooks') as typeof HooksModule;
+const { useOrganizationTrial } = hooks;
 
 (globalThis as typeof globalThis & { React?: typeof React }).React = React;
 
@@ -157,5 +175,33 @@ describe('useOrganizationTrial hydration gate', () => {
       root?.render(createElement(TrialProbe, { enabled: false }));
     });
     expect(enabledPassedToQuery()).toBe(false);
+  });
+});
+
+describe('useInvalidateOrganizationAndMembers', () => {
+  it('invalidates the organization list alongside member details', () => {
+    mockInvalidateQueries.mockReset();
+    mockUseMutation.mockReset();
+    let onSuccess: ((result: unknown, variables: { organizationId: string }) => void) | undefined;
+
+    mockUseMutation.mockImplementation((options: unknown) => {
+      onSuccess = (options as { onSuccess?: typeof onSuccess }).onSuccess;
+      return options;
+    });
+
+    function Probe() {
+      hooks.useUpdateMemberRole();
+      return null;
+    }
+
+    renderToStaticMarkup(createElement(Probe));
+    onSuccess?.(undefined, { organizationId: 'org-1' });
+
+    expect(mockInvalidateQueries).toHaveBeenCalledWith({
+      queryKey: ['organizations', 'withMembers', { organizationId: 'org-1' }],
+    });
+    expect(mockInvalidateQueries).toHaveBeenCalledWith({
+      queryKey: ['organizations', 'list'],
+    });
   });
 });

@@ -135,6 +135,7 @@ const useInvalidateOrganizationAndMembers = () => {
     void queryClient.invalidateQueries({
       queryKey: trpc.organizations.withMembers.queryKey({ organizationId }),
     });
+    void queryClient.invalidateQueries({ queryKey: trpc.organizations.list.queryKey() });
   };
 };
 

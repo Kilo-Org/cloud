@@ -46,6 +46,7 @@ jest.mock('@/lib/trpc/utils', () => {
     useTRPC: () => ({
       organizations: {
         pathKey: () => [['organizations']],
+        list: proc(['organizations', 'list']),
         update: proc(['organizations', 'update']),
         withMembers: proc(['organizations', 'withMembers']),
         updateSeatsRequired: proc(['organizations', 'updateSeatsRequired']),

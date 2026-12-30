@@ -2,10 +2,7 @@ import { readDb } from '@kilocode/web-shared/lib/drizzle';
 import { kilocode_users } from '@kilocode/db/schema';
 import { asc, desc, eq, ilike, or, type SQL } from 'drizzle-orm';
 import { escapeLikePattern } from '@/lib/sql-like';
-import {
-  DEFAULT_SEARCH_USERS_LIMIT,
-  MAX_SEARCH_USERS_LIMIT,
-} from '@/app/admin/api/users/search/contract';
+import { DEFAULT_SEARCH_USERS_LIMIT, MAX_SEARCH_USERS_LIMIT } from '@/lib/admin/user-search-limits';
 
 export function clampSearchUsersLimit(limit: number): number {
   if (!Number.isFinite(limit)) return DEFAULT_SEARCH_USERS_LIMIT;

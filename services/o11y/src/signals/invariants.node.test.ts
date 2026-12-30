@@ -123,6 +123,22 @@ describe('stuck-job invariant', () => {
     expect(new Set(names).size).toBe(names.length);
     expect(names.length).toBeLessThan(MAX_FINDINGS_PER_DETECTOR);
   });
+
+  it('tolerates a missed hourly run of the abandoned KFactory upload cleanup', () => {
+    const jobName = 'web.reap_abandoned_kfactory_uploads';
+    const job = MONITORED_JOBS.find(candidate => candidate.jobName === jobName);
+    if (job === undefined) throw new Error('expected the KFactory cleanup to be monitored');
+    const fresh = evaluateStuckJobs(completions({ [jobName]: NOW - 2 * HOUR }), NOW);
+    const stale = evaluateStuckJobs(
+      completions({ [jobName]: NOW - (job.maxGapMinutes + 1) * MINUTE }),
+      NOW
+    );
+    if (fresh.kind !== 'ok' || stale.kind !== 'ok') throw new Error('expected ok');
+    expect(fresh.findings).toEqual([]);
+    expect(stale.findings.map(finding => finding.mechanism)).toEqual([
+      `invariant:stuck_job:${jobName}`,
+    ]);
+  });
 });
 
 describe('hourly completion tracking', () => {

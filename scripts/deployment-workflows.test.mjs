@@ -15,11 +15,12 @@ import {
 import { availableParallelism, tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { fileURLToPath } from 'node:url';
-import { after, describe, test as nodeTest } from 'node:test';
 import { runInNewContext } from 'node:vm';
 import { isMainThread, parentPort, Worker } from 'node:worker_threads';
 
 import { load } from 'js-yaml';
+
+import { afterSuite, concurrentSuite, registerTest } from './ci/worker-test-harness.mjs';
 
 import externalWorkloads from '../services/sts/test/repo/external-workloads.json' with { type: 'json' };
 import { jsoncToJson } from './jsonc.mjs';
@@ -314,7 +315,7 @@ test('workflows use Blacksmith and only reference valid local actions', () => {
           (runner !== utsWarmRunner &&
             runner !== x64Runner &&
             runner !== trufflehogRunner &&
-            !blacksmithRunner.test(runner) &&
+            !runner.match(blacksmithRunner) &&
             !canonicalKwfRunner(runner)))
       ) {
         violations.push(`${location} runs-on: ${JSON.stringify(runner)}`);
@@ -3620,7 +3621,7 @@ function needsAdmission(job, doc) {
         line
           .replace(/(^|\s)#.*/, '')
           .split(/&&|\|\||;/)
-          .some(command => mutation.test(command) && !/--dry-run(?:\s|$)/.test(command))
+          .some(command => command.match(mutation) && !/--dry-run(?:\s|$)/.test(command))
       )
   );
 }
@@ -13018,10 +13019,10 @@ if (!isMainThread) {
     }
   }
 
-  describe('deployment workflows', { concurrency: true }, () => {
+  concurrentSuite('deployment workflows', () => {
     tests.forEach(({ name }, index) => {
-      nodeTest(name, () => runTest(index));
+      registerTest(name, () => runTest(index));
     });
-    after(closeWorkers);
+    afterSuite(closeWorkers);
   });
 }

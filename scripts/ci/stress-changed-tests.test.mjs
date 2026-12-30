@@ -7,6 +7,7 @@ import test from 'node:test';
 import {
   DEFAULT_BUDGET_MS,
   DEFAULT_LIMIT,
+  DEFAULT_PER_RUN_TIMEOUT_MS,
   DEFAULT_RUNS,
   SKIP_MESSAGE,
   installFiltersFor,
@@ -89,6 +90,43 @@ test('selection rejects infrastructure, unmapped, integration and out-of-scope t
     '../scripts/foo.test.mjs',
   ];
   for (const file of denied) assert.equal(isPureUnitTestFile(file), false, file);
+});
+
+test('selection skips pre-sharded wiring suites and still stresses fast scripts tests', () => {
+  const sharded = [
+    'scripts/ci/execution-record.test.mjs',
+    'scripts/deployment-workflows.test.mjs',
+    'scripts/ci/selected-obligations.test.mjs',
+    'scripts/ci/scan-commit-range-trufflehog.test.mjs',
+  ];
+  for (const file of sharded) assert.equal(isPureUnitTestFile(file), false, file);
+  const fast = [
+    'scripts/ci/stress-changed-tests.test.mjs',
+    'scripts/ci-wiring-inventory.test.mjs',
+    'scripts/ci-wiring-shards.test.mjs',
+  ];
+  for (const file of fast) assert.equal(isPureUnitTestFile(file), true, file);
+  const { output, stdout, stderr } = capture();
+  const calls = [];
+  const elapsed = 0;
+  const spawn = (command, args, options = {}) => {
+    calls.push({ command, args, timeout: options.timeout });
+    return { status: 0, signal: null, stdout: '', stderr: '' };
+  };
+  const result = runStress({
+    changedFiles: [...sharded, ...fast],
+    root: '/tmp/repo',
+    spawn,
+    now: () => elapsed,
+    stdout,
+    stderr,
+  });
+  assert.equal(result.exitCode, 0);
+  assert.equal(calls.length, DEFAULT_RUNS * fast.length);
+  for (const file of fast) {
+    assert.match(output.stdout, new RegExp(`^PASS 10/10 ${file}$`, 'm'));
+  }
+  for (const file of sharded) assert.doesNotMatch(output.stdout, new RegExp(file));
 });
 
 test('selection caps changed files at the first five', () => {
@@ -235,7 +273,7 @@ test('a started run that hangs past the per-run timeout reports FLAKE', () => {
   });
   assert.equal(result.exitCode, 1);
   assert.equal(calls.length, 2);
-  assert.equal(calls[1], 35_000);
+  assert.equal(calls[1], DEFAULT_PER_RUN_TIMEOUT_MS);
   assert.match(
     output.stdout,
     /FLAKE scripts\/ci\/slow\.test\.mjs failed on run 2\/10 \(timed out, signal SIGTERM\):/

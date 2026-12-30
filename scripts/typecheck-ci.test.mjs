@@ -7101,7 +7101,7 @@ test('matrix limits apply in the full mode only', () => {
   assert.deepEqual(matrices.sort(), [...Object.keys(limits), 'ci-wiring'].sort());
   assert.deepEqual(ciJobs['ci-wiring'].strategy, {
     'fail-fast': false,
-    matrix: { shard: [1, 2, 3, 4] },
+    matrix: { shard: [1, 2, 3, 4, 5, 6, 7, 8] },
   });
   for (const [name, limit] of Object.entries(limits)) {
     const value = ciJobs[name].strategy['max-parallel'];

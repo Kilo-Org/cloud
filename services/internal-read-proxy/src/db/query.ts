@@ -29,8 +29,15 @@ export const DB_TEARDOWN_BUDGET_MS = 3_000;
 export const DB_MAX_HARD_BUDGET_MS =
   INTERNAL_READ_PROXY_DB_MAX_TIMEOUT_MS + DB_CONNECT_TIMEOUT_MS + DB_TEARDOWN_BUDGET_MS;
 const MAX_SINGLE_ROW_WIRE_BYTES = 262_144; // 256 KiB text wire size per row
-// Internal wrapper columns added by the bounded SELECT (`rn`, `len`, `cum`, `more`).
-export const INTERNAL_QUERY_COLUMN_COUNT = 4;
+// Internal wrapper columns added by the bounded SELECT, in projected order.
+export const INTERNAL_QUERY_WRAPPER_COLUMNS = ['rn', 'len', 'cum', 'more'] as const;
+export const INTERNAL_QUERY_COLUMN_COUNT = INTERNAL_QUERY_WRAPPER_COLUMNS.length;
+export const INTERNAL_QUERY_COLUMN_OFFSETS = {
+  rn: INTERNAL_QUERY_WRAPPER_COLUMNS.indexOf('rn'),
+  len: INTERNAL_QUERY_WRAPPER_COLUMNS.indexOf('len'),
+  cum: INTERNAL_QUERY_WRAPPER_COLUMNS.indexOf('cum'),
+  more: INTERNAL_QUERY_WRAPPER_COLUMNS.indexOf('more'),
+} as const;
 // Conservative worst-case RowDescription budget per returned column (~1 KiB + envelope slack).
 const ROW_DESCRIPTION_BYTES_PER_COLUMN = 1_024;
 const ROW_DESCRIPTION_ENVELOPE_BYTES = 5_000;
@@ -572,7 +579,7 @@ async function executeReadOnlyQueryInternal(
 
       const initColumns = (fields: readonly pg.FieldDef[]): boolean => {
         if (columns !== null) return true;
-        userFieldCount = Math.max(0, fields.length - 4);
+        userFieldCount = Math.max(0, fields.length - INTERNAL_QUERY_COLUMN_COUNT);
         if (userFieldCount > INTERNAL_READ_PROXY_DB_MAX_COLUMNS) {
           earlyOutcome = {
             result: {
@@ -673,11 +680,14 @@ async function executeReadOnlyQueryInternal(
           return;
         }
         // Defense-in-depth contiguity guard: never silently skip a missing middle row.
-        if (Number(rawRow[userFieldCount]) !== emittedRowCount + 1) {
+        if (
+          Number(rawRow[userFieldCount + INTERNAL_QUERY_COLUMN_OFFSETS.rn]) !==
+          emittedRowCount + 1
+        ) {
           tripCap();
           return;
         }
-        const hasMore = Boolean(rawRow[userFieldCount + 3]);
+        const hasMore = Boolean(rawRow[userFieldCount + INTERNAL_QUERY_COLUMN_OFFSETS.more]);
         const serializedRow = new Array<unknown>(userFieldCount);
         for (let c = 0; c < userFieldCount; c += 1) {
           serializedRow[c] = serializeCell(rawRow[c]);

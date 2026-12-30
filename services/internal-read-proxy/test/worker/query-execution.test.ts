@@ -15,6 +15,8 @@ import {
   executeReadOnlyQuery,
   executeReadOnlyQueryEncoded,
   INTERNAL_QUERY_COLUMN_COUNT,
+  INTERNAL_QUERY_COLUMN_OFFSETS,
+  INTERNAL_QUERY_WRAPPER_COLUMNS,
   MAX_EXPLAIN_WIRE_BYTES_IN,
   MAX_QUERY_WIRE_BUDGET_BYTES,
   MAX_QUERY_WIRE_BYTES_IN,
@@ -402,7 +404,7 @@ describe('runAdmittedQuery outcome audit', () => {
 });
 
 type FakeField = { name: string; dataTypeID: number };
-type FakeRowSpec = { values: unknown[]; hasMore?: boolean };
+type FakeRowSpec = { values: unknown[]; hasMore?: boolean; rn?: number };
 
 async function withFakePg<T>(
   userFields: FakeField[],
@@ -432,7 +434,7 @@ async function withFakePg<T>(
       if (query instanceof pg.Query) {
         for (let idx = 0; idx < rowSpecs.length; idx += 1) {
           const spec = rowSpecs[idx];
-          query.emit('row', [...spec.values, idx + 1, 0, 0, spec.hasMore ?? false], {
+          query.emit('row', [...spec.values, spec.rn ?? idx + 1, 0, 0, spec.hasMore ?? false], {
             fields: allFields,
           });
         }
@@ -660,6 +662,59 @@ describe('executeReadOnlyQueryEncoded byte-identical streaming assembly', () => 
       expect(encodeCalls).toBe(0);
     } finally {
       TextEncoder.prototype.encode = origEncode;
+      vi.restoreAllMocks();
+    }
+  });
+});
+
+describe('internal query wrapper column layout', () => {
+  it('derives the count and offsets from the projected wrapper column order', () => {
+    expect(INTERNAL_QUERY_WRAPPER_COLUMNS).toEqual(['rn', 'len', 'cum', 'more']);
+    expect(INTERNAL_QUERY_COLUMN_COUNT).toBe(INTERNAL_QUERY_WRAPPER_COLUMNS.length);
+    expect(INTERNAL_QUERY_COLUMN_COUNT).toBe(4);
+    expect(INTERNAL_QUERY_COLUMN_OFFSETS).toEqual({ rn: 0, len: 1, cum: 2, more: 3 });
+    for (const column of INTERNAL_QUERY_WRAPPER_COLUMNS) {
+      expect(INTERNAL_QUERY_COLUMN_OFFSETS[column]).toBe(
+        INTERNAL_QUERY_WRAPPER_COLUMNS.indexOf(column)
+      );
+    }
+  });
+
+  it('strips wrapper columns and reads rn/more at the derived offsets', async () => {
+    vi.spyOn(Date, 'now').mockReturnValue(1_700_000_000_000);
+    try {
+      const fields: FakeField[] = [
+        { name: 'id', dataTypeID: 23 },
+        { name: 'txt', dataTypeID: 25 },
+      ];
+      const input = { sql: 'SELECT id, txt FROM t' };
+      const preNormalized = { ok: true as const, sql: 'SELECT id, txt FROM t' };
+      const truncated = await withFakePg(fields, [{ values: [1, 'alpha'], hasMore: true }], () =>
+        executeReadOnlyQuery('postgres://localhost/db', input, { preNormalized })
+      );
+      expect(truncated).toMatchObject({
+        status: 'ok',
+        columns: [
+          { name: 'id', dataTypeId: 23 },
+          { name: 'txt', dataTypeId: 25 },
+        ],
+        rows: [[1, 'alpha']],
+        rowCount: 1,
+        truncated: true,
+      });
+
+      const nonContiguous = await withFakePg(
+        fields,
+        [{ values: [1, 'alpha'] }, { values: [2, 'beta'], rn: 3 }],
+        () => executeReadOnlyQuery('postgres://localhost/db', input, { preNormalized })
+      );
+      expect(nonContiguous).toMatchObject({
+        status: 'ok',
+        rows: [[1, 'alpha']],
+        rowCount: 1,
+        truncated: true,
+      });
+    } finally {
       vi.restoreAllMocks();
     }
   });

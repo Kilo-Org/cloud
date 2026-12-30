@@ -1120,6 +1120,19 @@
       "disconnectTitle": "Bitbucket 연결을 해제하시겠습니까?",
       "disconnectMessage": "Kilo가 이 조직의 Bitbucket 풀 리퀘스트 리뷰를 중단합니다. 언제든지 다시 연결할 수 있습니다.",
       "disconnectFailed": "Bitbucket 연결을 해제하지 못했습니다. 다시 시도하세요."
+    },
+    "guidelineSources": {
+      "title": "허용된 가이드라인 소스 저장소",
+      "hint": "이 GitHub 저장소에서 REVIEW.md의 extends 가져오기를 허용합니다. 각 소스는 리뷰 대상 저장소와 동일한 GitHub 계정에 속해야 하며, GitHub 앱 설치에 해당 소스에 대한 접근 권한이 있어야 합니다. 목록이 비어 있으면 모든 가져오기가 차단됩니다.",
+      "fieldLabel": "GitHub 저장소",
+      "placeholder": "예: acme/review-guidelines",
+      "listLabel": "허용된 저장소",
+      "add": "저장소 추가",
+      "remove": "{{source}} 제거",
+      "emptyTitle": "허용된 저장소 없음",
+      "invalid": "예: acme/review-guidelines와 같이 owner/repo 형식을 사용하세요. 최대 140자까지 가능합니다.",
+      "limit": "최대 {{max}}개의 저장소를 허용할 수 있습니다.",
+      "count_other": "{{displayCount}}개의 저장소"
     }
   },
   "securityAgent": {

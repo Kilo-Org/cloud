@@ -1125,6 +1125,20 @@
       "disconnectTitle": "Ngắt kết nối Bitbucket?",
       "disconnectMessage": "Kilo sẽ ngừng rà soát PR Bitbucket cho tổ chức này. Bạn có thể kết nối lại bất cứ lúc nào.",
       "disconnectFailed": "Không thể ngắt kết nối Bitbucket. Hãy thử lại."
+    },
+    "guidelineSources": {
+      "title": "Các kho lưu trữ nguồn hướng dẫn được phép",
+      "hint": "Cho phép các lệnh nhập extends của REVIEW.md từ các kho lưu trữ GitHub này. Mỗi nguồn phải thuộc cùng một tài khoản GitHub với kho lưu trữ được rà soát, và lượt cài đặt của ứng dụng GitHub phải có quyền truy cập vào nguồn đó. Danh sách trống sẽ chặn mọi lệnh nhập.",
+      "fieldLabel": "Kho lưu trữ GitHub",
+      "placeholder": "acme/hướng-dẫn-rà-soát",
+      "listLabel": "Các kho lưu trữ được phép",
+      "add": "Thêm kho lưu trữ",
+      "remove": "Xóa {{source}}",
+      "emptyTitle": "Không có kho lưu trữ nào được phép",
+      "invalid": "Hãy dùng định dạng owner/repo, ví dụ acme/hướng-dẫn-rà-soát, tối đa 140 ký tự.",
+      "limit": "Bạn có thể cho phép tối đa {{max}} kho lưu trữ.",
+      "count_other": "{{displayCount}} kho lưu trữ",
+      "count_one": "{{displayCount}} kho lưu trữ"
     }
   },
   "securityAgent": {

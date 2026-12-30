@@ -1687,6 +1687,20 @@
       "disconnectTitle": "Leválasztod a Bitbucketet?",
       "disconnectMessage": "A Kilo ezután nem ellenőrzi a szervezet Bitbucket PR-jeit. Bármikor újra csatlakoztathatod.",
       "disconnectFailed": "Nem sikerült leválasztani a Bitbucketet. Próbáld újra."
+    },
+    "guidelineSources": {
+      "title": "Engedélyezett irányelvforrás-kódtárak",
+      "hint": "Engedélyezd a REVIEW.md extends importjait ezekből a GitHub-kódtárakból. Minden forrásnak ugyanahhoz a GitHub-fiókhoz kell tartoznia, mint az ellenőrzött kódtárnak, és a GitHub-alkalmazás telepítésének hozzáféréssel kell rendelkeznie hozzá. Az üres lista minden importot letilt.",
+      "fieldLabel": "GitHub-kódtár",
+      "placeholder": "példa/ellenőrzési-irányelvek",
+      "listLabel": "Engedélyezett kódtárak",
+      "add": "Kódtár hozzáadása",
+      "remove": "{{source}} eltávolítása",
+      "emptyTitle": "Nincsenek engedélyezett kódtárak",
+      "invalid": "Használj owner/repo formátumot, pl. példa/ellenőrzési-irányelvek, legfeljebb 140 karakterrel.",
+      "limit": "Legfeljebb {{max}} kódtárat engedélyezhetsz.",
+      "count_one": "{{displayCount}} kódtár",
+      "count_other": "{{displayCount}} kódtár"
     }
   },
   "securityAgent": {

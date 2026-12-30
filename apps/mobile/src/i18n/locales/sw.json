@@ -1687,6 +1687,20 @@
       "disconnectTitle": "Tenganisha Bitbucket?",
       "disconnectMessage": "Kilo itaacha kukagua maombi ya kuvuta ya Bitbucket kwa shirika hili. Unaweza kuunganisha tena wakati wowote.",
       "disconnectFailed": "Imeshindikana kutenganisha Bitbucket. Jaribu tena."
+    },
+    "guidelineSources": {
+      "title": "Hazina za vyanzo vya miongozo zinazoruhusiwa",
+      "hint": "Ruhusu REVIEW.md iingize kwa kutumia extends kutoka kwa hazina hizi za GitHub. Kila chanzo lazima kiwe katika akaunti ya GitHub ile ile kama hazina inayokaguliwa, na usakinishaji wa programu ya GitHub lazima uwe na ufikiaji wake. Orodha tupu huzuia uingizaji wote.",
+      "fieldLabel": "Hazina ya GitHub",
+      "placeholder": "acme/miongozo-ya-ukaguzi",
+      "listLabel": "Hazina zinazoruhusiwa",
+      "add": "Ongeza hazina",
+      "remove": "Ondoa {{source}}",
+      "emptyTitle": "Hakuna hazina zinazoruhusiwa",
+      "invalid": "Tumia owner/repo, kwa mfano acme/miongozo-ya-ukaguzi, hadi herufi 140.",
+      "limit": "Unaweza kuruhusu hadi {{max}} hazina.",
+      "count_one": "{{displayCount}} hazina",
+      "count_other": "{{displayCount}} hazina"
     }
   },
   "securityAgent": {

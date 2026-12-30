@@ -1661,6 +1661,19 @@
       "disconnectTitle": "Wepụ njikọ Bitbucket?",
       "disconnectMessage": "Kilo ga-akwụsị ịnyocha PR Bitbucket maka otu a. Ị nwere ike ijikọ ọzọ n'oge ọ bụla.",
       "disconnectFailed": "Enweghị ike ịwepụ njikọ Bitbucket. Nwaa ọzọ."
+    },
+    "guidelineSources": {
+      "title": "Ebe nchekwa isi iyi nke ntuziaka enyere ikike",
+      "hint": "Kwe ka REVIEW.md gbatịa mbubata site n'ebe nchekwa GitHub ndị a. Isi mmalite ọ bụla ga-abụrịrị nke otu akaụntụ GitHub dị ka ebe nchekwa a na-enyocha, na nrụnye ngwa GitHub ga-enwerịrị ikike ịnweta ya. Ndepụta tọgbọrọ chakoo na-egbochi mbubata niile.",
+      "fieldLabel": "Ebe nchekwa GitHub",
+      "placeholder": "acme/ntuziaka-nyocha",
+      "listLabel": "Ebe nchekwa enyere ikike",
+      "add": "Tinye ebe nchekwa",
+      "remove": "Wepụ {{source}}",
+      "emptyTitle": "Enweghị ebe nchekwa enyere ikike",
+      "invalid": "Jiri owner/repo, dịka ọmụmaatụ acme/ntuziaka-nyocha, ruo mkpụrụedemede 140.",
+      "limit": "Ị nwere ike inye ikike ruo {{max}} ebe nchekwa.",
+      "count_other": "{{displayCount}} ebe nchekwa"
     }
   },
   "securityAgent": {

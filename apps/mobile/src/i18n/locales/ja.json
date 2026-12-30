@@ -1120,6 +1120,19 @@
       "disconnectTitle": "Bitbucketの接続を解除しますか？",
       "disconnectMessage": "Kiloはこの組織のBitbucketプルリクエストのレビューを停止します。いつでも再度接続できます。",
       "disconnectFailed": "Bitbucketの接続を解除できませんでした。もう一度お試しください。"
+    },
+    "guidelineSources": {
+      "title": "許可するガイドラインソースリポジトリ",
+      "hint": "これらのGitHubリポジトリからのREVIEW.mdのextendsインポートを許可します。各ソースは、レビュー対象のリポジトリと同じGitHubアカウントに属している必要があり、GitHub Appのインストールにそのソースへのアクセス権限が必要です。空のリストではすべてのインポートがブロックされます。",
+      "fieldLabel": "GitHubリポジトリ",
+      "placeholder": "例：acme/review-guidelines",
+      "listLabel": "許可するリポジトリ",
+      "add": "リポジトリを追加",
+      "remove": "{{source}}を削除",
+      "emptyTitle": "許可するリポジトリはありません",
+      "invalid": "owner/repoの形式（例：acme/review-guidelines）で、140文字以内で入力してください。",
+      "limit": "許可できるリポジトリは最大{{max}}件です。",
+      "count_other": "{{displayCount}}件のリポジトリ"
     }
   },
   "securityAgent": {

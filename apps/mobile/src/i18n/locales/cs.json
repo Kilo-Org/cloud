@@ -1749,6 +1749,22 @@
       "disconnectTitle": "Odpojit Bitbucket?",
       "disconnectMessage": "Kilo přestane pro tuto organizaci kontrolovat pull requesty v Bitbucketu. Kdykoli se můžete znovu připojit.",
       "disconnectFailed": "Bitbucket se nepodařilo odpojit. Zkuste to znovu."
+    },
+    "guidelineSources": {
+      "title": "Povolené zdrojové repozitáře pokynů",
+      "hint": "Povolit importy rozšíření REVIEW.md z těchto repozitářů na GitHubu. Každý zdroj musí patřit ke stejnému účtu GitHub jako kontrolovaný repozitář a instalace aplikace GitHub k němu musí mít přístup. Prázdný seznam blokuje všechny importy.",
+      "fieldLabel": "Repozitář na GitHubu",
+      "placeholder": "firma/pokyny-ke-kontrole",
+      "listLabel": "Povolené repozitáře",
+      "add": "Přidat repozitář",
+      "remove": "Odebrat {{source}}",
+      "emptyTitle": "Žádné povolené repozitáře",
+      "invalid": "Použijte formát vlastník/repozitář, například firma/pokyny-ke-kontrole, maximálně 140 znaků.",
+      "limit": "Můžete povolit až {{max}} repozitářů.",
+      "count_one": "{{displayCount}} repozitář",
+      "count_few": "{{displayCount}} repozitáře",
+      "count_many": "{{displayCount}} repozitáře",
+      "count_other": "{{displayCount}} repozitářů"
     }
   },
   "securityAgent": {

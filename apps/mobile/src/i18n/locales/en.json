@@ -1428,6 +1428,20 @@
       "count_one": "{{displayCount}} branch",
       "count_other": "{{displayCount}} branches"
     },
+    "guidelineSources": {
+      "title": "Allowed guideline source repositories",
+      "hint": "Allow REVIEW.md extends imports from these GitHub repositories. Each source must belong to the same GitHub account as the reviewed repository, and the GitHub App installation must have access to it. An empty list blocks all imports.",
+      "fieldLabel": "GitHub repository",
+      "placeholder": "acme/review-guidelines",
+      "listLabel": "Allowed repositories",
+      "add": "Add repository",
+      "remove": "Remove {{source}}",
+      "emptyTitle": "No allowed repositories",
+      "invalid": "Use owner/repo, for example acme/review-guidelines, up to 140 characters.",
+      "limit": "You can allow up to {{max}} repositories.",
+      "count_one": "{{displayCount}} repository",
+      "count_other": "{{displayCount}} repositories"
+    },
     "repos": {
       "manageAccess": "Manage access",
       "bitbucketNoRepositoriesDescription": "No repositories are available in this Bitbucket workspace.",

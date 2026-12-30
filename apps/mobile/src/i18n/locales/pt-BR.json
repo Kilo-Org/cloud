@@ -1101,6 +1101,22 @@
       "disconnectTitle": "Desconectar o Bitbucket?",
       "disconnectMessage": "O Kilo deixará de revisar pull requests do Bitbucket para esta organização. Você pode conectar novamente a qualquer momento.",
       "disconnectFailed": "Não foi possível desconectar o Bitbucket. Tente novamente."
+    },
+    "guidelineSources": {
+      "title": "Repositórios de origem de diretrizes permitidos",
+      "hint": "Permita importações de extensão do REVIEW.md a partir destes repositórios do GitHub. Cada fonte deve pertencer à mesma conta do GitHub do repositório revisado, e a instalação do app do GitHub precisa ter acesso a ela. Uma lista vazia bloqueia todas as importações.",
+      "fieldLabel": "Repositório do GitHub",
+      "placeholder": "acme/diretrizes-de-revisao",
+      "listLabel": "Repositórios permitidos",
+      "add": "Adicionar repositório",
+      "remove": "Remover {{source}}",
+      "emptyTitle": "Nenhum repositório permitido",
+      "invalid": "Use owner/repo, por exemplo acme/diretrizes-de-revisao, com até 140 caracteres.",
+      "limit": "Você pode permitir até {{max}} repositórios.",
+      "count_one": "{{displayCount}} repositório",
+      "count_many": "{{displayCount}} repositórios",
+      "count_other": "{{displayCount}} repositórios",
+      "count_zero": "{{displayCount}} repositórios"
     }
   },
   "securityAgent": {

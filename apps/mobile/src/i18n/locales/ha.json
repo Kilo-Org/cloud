@@ -1687,6 +1687,20 @@
       "disconnectTitle": "A cire haɗin Bitbucket?",
       "disconnectMessage": "Kilo zai daina bitar PR na Bitbucket ga wannan ƙungiya. Kana iya sake haɗawa a kowane lokaci.",
       "disconnectFailed": "An kasa cire haɗin Bitbucket. Sake gwadawa."
+    },
+    "guidelineSources": {
+      "title": "Ma'ajiyoyin tushen ƙa'idodi da aka yarda da su",
+      "hint": "Ba da izinin shigo da abubuwan da ake yi ta hanyar extends a cikin REVIEW.md daga waɗannan ma'ajiyoyin GitHub. Kowane tushe dole ya kasance na asusun GitHub ɗaya da ma'ajiyar da ake bita, kuma shigarwar manhajar GitHub dole ta sami damar shiga gare shi. Jerin da babu komai a ciki yana hana dukan shigo da abubuwa.",
+      "fieldLabel": "Ma'ajiyar GitHub",
+      "placeholder": "acme/ƙa'idodin-bita",
+      "listLabel": "Ma'ajiyoyin da aka yarda da su",
+      "add": "Ƙara ma'ajiya",
+      "remove": "Cire {{source}}",
+      "emptyTitle": "Babu ma'ajiyoyin da aka yarda da su",
+      "invalid": "Yi amfani da owner/repo, misali acme/ƙa'idodin-bita, har zuwa haruffa 140.",
+      "limit": "Kana iya yarda da ma'ajiyoyi har zuwa {{max}}.",
+      "count_one": "{{displayCount}} ma'ajiya",
+      "count_other": "{{displayCount}} ma'ajiyoyi"
     }
   },
   "securityAgent": {

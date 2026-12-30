@@ -1749,6 +1749,22 @@
       "disconnectTitle": "Atjungti Bitbucket?",
       "disconnectMessage": "Kilo nustos peržiūrėti šios organizacijos Bitbucket pull užklausas. Galėsi prisijungti iš naujo bet kada.",
       "disconnectFailed": "Nepavyko atjungti Bitbucket. Bandyk dar kartą."
+    },
+    "guidelineSources": {
+      "title": "Leidžiamos gairių šaltinių saugyklos",
+      "hint": "Leisti REVIEW.md extends importus iš šių GitHub saugyklų. Kiekvienas šaltinis turi priklausyti tai pačiai GitHub paskyrai kaip ir peržiūrima saugykla, o GitHub programėlės įdiegimas turi turėti prieigą prie jo. Tuščias sąrašas blokuoja visus importus.",
+      "fieldLabel": "GitHub saugykla",
+      "placeholder": "acme/perziuros-gaires",
+      "listLabel": "Leidžiamos saugyklos",
+      "add": "Pridėti saugyklą",
+      "remove": "Pašalinti {{source}}",
+      "emptyTitle": "Nėra leidžiamų saugyklų",
+      "invalid": "Naudokite owner/repo, pvz., acme/review-guidelines, iki 140 simbolių.",
+      "limit": "Galite leisti iki {{max}} saugyklų.",
+      "count_one": "{{displayCount}} saugykla",
+      "count_few": "{{displayCount}} saugyklos",
+      "count_many": "{{displayCount}} saugyklų",
+      "count_other": "{{displayCount}} saugyklų"
     }
   },
   "securityAgent": {

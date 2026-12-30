@@ -1687,6 +1687,20 @@
       "disconnectTitle": "Անջատե՞լ Bitbucket-ը։",
       "disconnectMessage": "Kilo-ն կդադարի ստուգել Bitbucket-ի PR-ները այս կազմակերպության համար։ Կարող ես նորից միանալ ցանկացած պահի։",
       "disconnectFailed": "Չհաջողվեց անջատել Bitbucket-ը։ Կրկին փորձիր։"
+    },
+    "guidelineSources": {
+      "title": "Թույլատրված ուղեցույցների աղբյուր պահոցներ",
+      "hint": "Թույլատրել REVIEW.md-ի extends ներմուծումները այս GitHub պահոցներից։ Յուրաքանչյուր աղբյուր պետք է պատկանի նույն GitHub հաշվին, ինչ ստուգվող պահոցը, և GitHub հավելվածի տեղադրումը պետք է հասանելիություն ունենա դրան։ Դատարկ ցանկը արգելափակում է բոլոր ներմուծումները։",
+      "fieldLabel": "GitHub պահոց",
+      "placeholder": "օրինակ՝ acme/վերանայման-ուղեցույցներ",
+      "listLabel": "Թույլատրված պահոցներ",
+      "add": "Ավելացնել պահոց",
+      "remove": "Հեռացնել {{source}}",
+      "emptyTitle": "Թույլատրված պահոցներ չկան",
+      "invalid": "Օգտագործիր owner/repo, օրինակ՝ acme/review-guidelines, մինչև 140 նիշ։",
+      "limit": "Կարող ես թույլատրել մինչև {{max}} պահոցներ։",
+      "count_one": "{{displayCount}} պահոց",
+      "count_other": "{{displayCount}} պահոցներ"
     }
   },
   "securityAgent": {

@@ -1125,6 +1125,20 @@
       "disconnectTitle": "Bitbucket trennen?",
       "disconnectMessage": "Kilo wird keine Bitbucket-Pull-Requests mehr für diese Organisation prüfen. Du kannst die Verbindung jederzeit erneut herstellen.",
       "disconnectFailed": "Bitbucket konnte nicht getrennt werden. Versuche es erneut."
+    },
+    "guidelineSources": {
+      "title": "Erlaubte Repositories als Richtlinienquellen",
+      "hint": "Erlaube extends-Importe in REVIEW.md aus diesen GitHub-Repositorys. Jede Quelle muss zum selben GitHub-Konto wie das geprüfte Repository gehören, und die GitHub-App-Installation muss Zugriff darauf haben. Eine leere Liste blockiert alle Importe.",
+      "fieldLabel": "GitHub-Repository",
+      "placeholder": "acme/review-richtlinien",
+      "listLabel": "Erlaubte Repositories",
+      "add": "Repository hinzufügen",
+      "remove": "{{source}} entfernen",
+      "emptyTitle": "Keine erlaubten Repositories",
+      "invalid": "Verwende owner/repo, zum Beispiel acme/review-richtlinien, mit bis zu 140 Zeichen.",
+      "limit": "Du kannst bis zu {{max}} Repositories erlauben.",
+      "count_one": "{{displayCount}} Repository",
+      "count_other": "{{displayCount}} Repositories"
     }
   },
   "securityAgent": {

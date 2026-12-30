@@ -1120,6 +1120,19 @@
       "disconnectTitle": "Putuskan Bitbucket?",
       "disconnectMessage": "Kilo akan berhenti meninjau pull request Bitbucket untuk organisasi ini. Anda dapat menghubungkan kembali kapan saja.",
       "disconnectFailed": "Tidak dapat memutuskan Bitbucket. Coba lagi."
+    },
+    "guidelineSources": {
+      "title": "Repositori sumber panduan yang diizinkan",
+      "hint": "Izinkan impor ekstensi REVIEW.md dari repositori GitHub ini. Setiap sumber harus berada di akun GitHub yang sama dengan repositori yang ditinjau, dan instalasi aplikasi GitHub harus memiliki akses ke sumber tersebut. Daftar kosong memblokir semua impor.",
+      "fieldLabel": "Repositori GitHub",
+      "placeholder": "acme/panduan-tinjauan",
+      "listLabel": "Repositori yang diizinkan",
+      "add": "Tambahkan repositori",
+      "remove": "Hapus {{source}}",
+      "emptyTitle": "Tidak ada repositori yang diizinkan",
+      "invalid": "Gunakan owner/repo, contohnya acme/panduan-tinjauan, hingga 140 karakter.",
+      "limit": "Kamu dapat mengizinkan hingga {{max}} repositori.",
+      "count_other": "{{displayCount}} repositori"
     }
   },
   "securityAgent": {

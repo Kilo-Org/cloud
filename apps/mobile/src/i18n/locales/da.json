@@ -1687,6 +1687,20 @@
       "disconnectTitle": "Vil du afbryde Bitbucket?",
       "disconnectMessage": "Kilo stopper med at gennemgå Bitbucket-pull requests for denne organisation. Du kan oprette forbindelse igen når som helst.",
       "disconnectFailed": "Kunne ikke afbryde Bitbucket. Prøv igen."
+    },
+    "guidelineSources": {
+      "title": "Tilladte kodelagre til retningslinjekilder",
+      "hint": "Tillad, at REVIEW.md udvider importer fra disse GitHub-kodelagre. Hver kilde skal tilhøre samme GitHub-konto som det gennemgåede kodelager, og GitHub-app-installationen skal have adgang til den. En tom liste blokerer alle importer.",
+      "fieldLabel": "GitHub-kodelager",
+      "placeholder": "acme/gennemgangsretningslinjer",
+      "listLabel": "Tilladte kodelagre",
+      "add": "Tilføj kodelager",
+      "remove": "Fjern {{source}}",
+      "emptyTitle": "Ingen tilladte kodelagre",
+      "invalid": "Brug ejer/kodelager, f.eks. acme/gennemgangsretningslinjer, op til 140 tegn.",
+      "limit": "Du kan tillade op til {{max}} kodelagre.",
+      "count_one": "{{displayCount}} kodelager",
+      "count_other": "{{displayCount}} kodelagre"
     }
   },
   "securityAgent": {

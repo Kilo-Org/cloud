@@ -1687,6 +1687,20 @@
       "disconnectTitle": "Koble fra Bitbucket?",
       "disconnectMessage": "Kilo slutter å gjennomgå Bitbucket-pullforespørsler for denne organisasjonen. Du kan koble til igjen når som helst.",
       "disconnectFailed": "Kunne ikke koble fra Bitbucket. Prøv igjen."
+    },
+    "guidelineSources": {
+      "title": "Tillatte kodelagre for retningslinjekilder",
+      "hint": "Tillat at REVIEW.md bruker extends-import fra disse GitHub-kodelagrene. Hver kilde må tilhøre samme GitHub-konto som kodelageret som gjennomgås, og installasjonen av GitHub-appen må ha tilgang til den. En tom liste blokkerer alle importer.",
+      "fieldLabel": "GitHub-kodelager",
+      "placeholder": "acme/retningslinjer-for-gjennomgang",
+      "listLabel": "Tillatte kodelagre",
+      "add": "Legg til kodelager",
+      "remove": "Fjern {{source}}",
+      "emptyTitle": "Ingen tillatte kodelagre",
+      "invalid": "Bruk eier/repo, for eksempel acme/retningslinjer-for-gjennomgang, opptil 140 tegn.",
+      "limit": "Du kan tillate opptil {{max}} kodelagre.",
+      "count_one": "{{displayCount}} kodelager",
+      "count_other": "{{displayCount}} kodelagre"
     }
   },
   "securityAgent": {

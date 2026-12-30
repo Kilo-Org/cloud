@@ -1687,6 +1687,20 @@
       "disconnectTitle": "Bitbucket uzilsinmi?",
       "disconnectMessage": "Kilo ushbu tashkilot uchun Bitbucket pull so‘rovlarini ko‘rib chiqishni to‘xtatadi. Istalgan vaqtda qayta ulashingiz mumkin.",
       "disconnectFailed": "Bitbucketni uzib bo‘lmadi. Qayta urinib ko‘ring."
+    },
+    "guidelineSources": {
+      "title": "Ruxsat etilgan ko'rsatmalar manba repozitoriyalari",
+      "hint": "REVIEW.md kengaytmalarining ushbu GitHub repozitoriyalaridan import qilinishiga ruxsat bering. Har bir manba ko‘rib chiqilayotgan repozitoriya bilan bir xil GitHub hisobiga tegishli bo‘lishi kerak va GitHub ilovasi o‘rnatilishi unga kirish huquqiga ega bo‘lishi kerak. Bo‘sh ro‘yxat barcha importlarni bloklaydi.",
+      "fieldLabel": "GitHub repozitoriyasi",
+      "placeholder": "acme/tekshiruv-qoidalari",
+      "listLabel": "Ruxsat etilgan repozitoriyalar",
+      "add": "Repozitoriya qo'shish",
+      "remove": "{{source}} ni olib tashlash",
+      "emptyTitle": "Ruxsat etilgan repozitoriyalar mavjud emas",
+      "invalid": "owner/repo shaklida yozing, masalan, acme/tekshiruv-qoidalari, 140 belgigacha.",
+      "limit": "{{max}} tagacha repozitoriyaga ruxsat berishingiz mumkin.",
+      "count_one": "{{displayCount}} repozitoriya",
+      "count_other": "{{displayCount}} repozitoriya"
     }
   },
   "securityAgent": {

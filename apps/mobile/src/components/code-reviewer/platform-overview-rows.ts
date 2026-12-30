@@ -46,6 +46,7 @@ export function buildOverviewRows({
   onOpenModelPicker,
   onOpenReviewMemory,
   onOpenCouncil,
+  onOpenGuidelineSources,
 }: {
   data: ReviewConfigData;
   capabilities: (typeof PLATFORM_CAPABILITIES)[keyof typeof PLATFORM_CAPABILITIES];
@@ -54,12 +55,21 @@ export function buildOverviewRows({
   onOpenModelPicker: () => void;
   onOpenReviewMemory?: () => void;
   /**
+   * Wired only for GitHub, the only platform the server admits guideline
+   * source imports for; GitLab and Bitbucket omit the row and their edit route
+   * paints InvalidRouteState.
+   */
+  onOpenGuidelineSources?: () => void;
+  /**
    * Wired whenever the build supports council for this scope (the rollout flag
    * on an organization); the plan check is not the caller's question, because
    * the council route paints the refusal that explains it.
    */
   onOpenCouncil?: () => void;
 }): OverviewRow[] {
+  // Older cached read payloads may predate this field.
+  const guidelineSources =
+    (data.reviewGuidelineSourceRepositories as readonly string[] | undefined) ?? [];
   return [
     {
       field: 'style',
@@ -107,6 +117,23 @@ export function buildOverviewRows({
             })
           : i18n.t('codeReviewer.overview.notSet'),
     },
+    ...(onOpenGuidelineSources
+      ? [
+          {
+            field: 'guideline-sources',
+            icon: FolderGit2,
+            title: i18n.t('codeReviewer.guidelineSources.title'),
+            subtitle:
+              guidelineSources.length > 0
+                ? i18n.t('codeReviewer.guidelineSources.count', {
+                    count: guidelineSources.length,
+                    displayCount: formatNumber(guidelineSources.length, i18n.language),
+                  })
+                : i18n.t('codeReviewer.overview.notSet'),
+            onPress: onOpenGuidelineSources,
+          },
+        ]
+      : []),
     {
       field: 'model',
       icon: FileSliders,

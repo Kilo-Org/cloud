@@ -407,6 +407,13 @@ export function redirectSystemPath({
     if (codeReviewerExcludedBranchesFixture) {
       return `/(auth)/code-reviewer-excluded-branches-fixture?state=${codeReviewerExcludedBranchesFixture[1]}`;
     }
+    // Dev-only Code Reviewer allowed guideline source repositories states
+    // (`kiloapp:///dev/code-reviewer-guideline-sources-fixture/<state>`).
+    const codeReviewerGuidelineSourcesFixture =
+      /(?:^|\/)dev\/code-reviewer-guideline-sources-fixture\/([^/?#]+)\/?$/.exec(path);
+    if (codeReviewerGuidelineSourcesFixture) {
+      return `/(auth)/code-reviewer-guideline-sources-fixture?state=${codeReviewerGuidelineSourcesFixture[1]}`;
+    }
     // Dev-only BYOK catalog mode states
     // (`kiloapp:///dev/byok-catalog-mode-fixture/<state>`).
     const byokCatalogModeFixture =

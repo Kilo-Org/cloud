@@ -1687,6 +1687,20 @@
       "disconnectTitle": "Qhawula i-Bitbucket?",
       "disconnectMessage": "I-Kilo izoyeka ukuhlola izicelo zokudonsa ze-Bitbucket zale nhlangano. Ungaxhuma futhi noma nini.",
       "disconnectFailed": "Akukwazekanga ukuqhawula i-Bitbucket. Zama futhi."
+    },
+    "guidelineSources": {
+      "title": "Izinqolobane zekhodi zomthombo wemihlahlandlela ezivunyelwe",
+      "hint": "Vumela ukungeniswa kwe-extends ye-REVIEW.md kusuka kulezi zinqolobane zekhodi ze-GitHub. Umthombo ngamunye kufanele ube se-akhawunti efanayo ye-GitHub njengenqolobane yekhodi ehlolwayo, futhi ukufakwa kohlelo lokusebenza lwe-GitHub kufanele kube nokufinyelela kukho. Uhlu olungenalutho luvimba konke ukungeniswa.",
+      "fieldLabel": "Inqolobane yekhodi ye-GitHub",
+      "placeholder": "acme/imihlahlandlela-yokuhlola",
+      "listLabel": "Izinqolobane zekhodi ezivunyelwe",
+      "add": "Engeza inqolobane yekhodi",
+      "remove": "Susa {{source}}",
+      "emptyTitle": "Azikho izinqolobane zekhodi ezivunyelwe",
+      "invalid": "Sebenzisa i-owner/repo, ngesibonelo acme/imihlahlandlela-yokuhlola, kuze kube nezinhlamvu ezingama-140.",
+      "limit": "Ungavumela izinqolobane zekhodi ezifika ku-{{max}}.",
+      "count_one": "{{displayCount}} inqolobane yekhodi",
+      "count_other": "{{displayCount}} izinqolobane zekhodi"
     }
   },
   "securityAgent": {

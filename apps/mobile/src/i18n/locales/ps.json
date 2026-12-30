@@ -1687,6 +1687,20 @@
       "disconnectTitle": "Bitbucket جلا کړئ؟",
       "disconnectMessage": "Kilo به د دې سازمان لپاره د Bitbucket pull requestونو بیاکتنه ودروي. تاسو هر وخت بیا نښلولی شئ.",
       "disconnectFailed": "Bitbucket جلا نه شو. بیا هڅه وکړئ."
+    },
+    "guidelineSources": {
+      "title": "اجازه لرونکي لارښوونې سرچینې زېرمتونونه",
+      "hint": "پرېږدئ چې REVIEW.md له دې GitHub زېرمتونونو څخه د extends واردات ولري. هره سرچینه باید هماغه GitHub حساب ته اړوند وي چې بیاکتنه شوی زېرمتون ورته اړوند دی، او د GitHub اپ نصب باید ورته لاسرسی ولري. تش لېست ټول واردات بندوي.",
+      "fieldLabel": "د GitHub زېرمتون",
+      "placeholder": "اکمي/د-بیاکتنې-لارښوونې",
+      "listLabel": "اجازه لرونکي زېرمتونونه",
+      "add": "زېرمتون اضافه کړئ",
+      "remove": "{{source}} لرې کړئ",
+      "emptyTitle": "هېڅ اجازه لرونکي زېرمتونونه نشته",
+      "invalid": "owner/repo وکاروئ، د بېلګې په توګه اکمي/د-بیاکتنې-لارښوونې، تر 140 توریو پورې.",
+      "limit": "تاسو تر {{max}} زېرمتونونو پورې اجازه ورکولای شئ.",
+      "count_one": "{{displayCount}} زېرمتون",
+      "count_other": "{{displayCount}} زېرمتونونه"
     }
   },
   "securityAgent": {

@@ -1687,6 +1687,20 @@
       "disconnectTitle": "Kas katkestada Bitbucketi ühendus?",
       "disconnectMessage": "Kilo lõpetab selle organisatsiooni Bitbucketi tõmbetaotluste ülevaatamise. Saad igal ajal uuesti ühendada.",
       "disconnectFailed": "Bitbucketi ühendust ei õnnestunud katkestada. Proovi uuesti."
+    },
+    "guidelineSources": {
+      "title": "Lubatud juhiste allikahoidlad",
+      "hint": "Luba REVIEW.md-l importida laiendusi nendest GitHubi hoidlatest. Iga allikas peab kuuluma samasse GitHubi kontosse kui ülevaadatav hoidla ja GitHubi rakenduse paigaldusel peab olema sellele juurdepääs. Tühi loend blokeerib kõik impordid.",
+      "fieldLabel": "GitHubi hoidla",
+      "placeholder": "acme/ülevaatusjuhised",
+      "listLabel": "Lubatud hoidlad",
+      "add": "Lisa hoidla",
+      "remove": "Eemalda {{source}}",
+      "emptyTitle": "Lubatud hoidlaid ei ole",
+      "invalid": "Kasuta vormingut owner/repo, näiteks acme/ülevaatusjuhised, kuni 140 märki.",
+      "limit": "Võid lubada kuni {{max}} hoidlat.",
+      "count_one": "{{displayCount}} hoidla",
+      "count_other": "{{displayCount}} hoidlat"
     }
   },
   "securityAgent": {

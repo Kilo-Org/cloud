@@ -1687,6 +1687,20 @@
       "disconnectTitle": "Bitbucket walqunnamtii cituu?",
       "disconnectMessage": "Kilo dhaabbata kanaaf PR Bitbucket sakatta'uu dhaaba. Yeroo barbaadde irra deebi'ii walqunnamsiisuu dandeessa.",
       "disconnectFailed": "Walqunnamtii Bitbucket cituun hin danda'amne. Irra deebi'ii yaali."
+    },
+    "guidelineSources": {
+      "title": "Kuusaawwan koodii maddoota qajeelfamaa hayyamaman",
+      "hint": "REVIEW.md importoota dabalataa kuusaawwan koodii GitHub kana irraa akka hayyamu. Maddi tokkoon tokkoon isaa herrega GitHub kuusaa koodii sakatta'ame waliin tokko ta'uu qaba, fe'insa Aplikeeshinii GitHub ammoo hayyama isaaf qabaachuu qaba. Tarreen duwwaan importoota hunda ni dhorka.",
+      "fieldLabel": "Kuusaa koodii GitHub",
+      "placeholder": "acme/qajeelfama-sakatta'a",
+      "listLabel": "Kuusaawwan koodii hayyamaman",
+      "add": "Kuusaa koodii dabali",
+      "remove": "{{source}} kaasi",
+      "emptyTitle": "Kuusaawwan koodii hayyamaman hin jiran",
+      "invalid": "owner/repo fayyadami, fkn. acme/qajeelfama-sakatta'a, hanga qubee 140.",
+      "limit": "Hanga kuusaawwan koodii {{max}} hayyamuu ni dandeessa.",
+      "count_one": "{{displayCount}} kuusaa koodii",
+      "count_other": "{{displayCount}} kuusaawwan koodii"
     }
   },
   "securityAgent": {

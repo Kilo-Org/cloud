@@ -1687,6 +1687,20 @@
       "disconnectTitle": "Katkaistaanko Bitbucket-yhteys?",
       "disconnectMessage": "Kilo lopettaa Bitbucket-pull-pyyntöjen katselmoinnin tälle organisaatiolle. Voit yhdistää uudelleen milloin tahansa.",
       "disconnectFailed": "Bitbucket-yhteyttä ei voitu katkaista. Yritä uudelleen."
+    },
+    "guidelineSources": {
+      "title": "Sallitut ohjeiden lähdekoodivarastot",
+      "hint": "Salli REVIEW.md:n extends-tuonnit näistä GitHub-koodivarastoista. Jokaisen lähteen on kuuluttava samaan GitHub-tiliin kuin katselmoitava koodivarasto, ja GitHub-sovelluksen asennuksella on oltava käyttöoikeus siihen. Tyhjä luettelo estää kaikki tuonnit.",
+      "fieldLabel": "GitHub-koodivarasto",
+      "placeholder": "acme/katselmointiohjeet",
+      "listLabel": "Sallitut koodivarastot",
+      "add": "Lisää koodivarasto",
+      "remove": "Poista {{source}}",
+      "emptyTitle": "Ei sallittuja koodivarastoja",
+      "invalid": "Käytä muotoa omistaja/koodivarasto, esimerkiksi acme/katselmointiohjeet, enintään 140 merkkiä.",
+      "limit": "Voit sallia enintään {{max}} koodivarastoa.",
+      "count_one": "{{displayCount}} koodivarasto",
+      "count_other": "{{displayCount}} koodivarastoa"
     }
   },
   "securityAgent": {

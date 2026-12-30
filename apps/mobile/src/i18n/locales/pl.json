@@ -1135,6 +1135,22 @@
       "disconnectTitle": "Odłączyć Bitbucket?",
       "disconnectMessage": "Kilo przestanie przeglądać pull requesty w Bitbucket dla tej organizacji. Możesz połączyć ponownie w dowolnym momencie.",
       "disconnectFailed": "Nie udało się odłączyć Bitbucket. Spróbuj ponownie."
+    },
+    "guidelineSources": {
+      "title": "Dozwolone repozytoria źródłowe wytycznych",
+      "hint": "Zezwól na importy extends w pliku REVIEW.md z tych repozytoriów GitHub. Każde źródło musi należeć do tego samego konta GitHub co recenzowane repozytorium, a instalacja aplikacji GitHub musi mieć do niego dostęp. Pusta lista blokuje wszystkie importy.",
+      "fieldLabel": "Repozytorium GitHub",
+      "placeholder": "acme/wytyczne-przegladu",
+      "listLabel": "Dozwolone repozytoria",
+      "add": "Dodaj repozytorium",
+      "remove": "Usuń {{source}}",
+      "emptyTitle": "Brak dozwolonych repozytoriów",
+      "invalid": "Użyj owner/repo, na przykład acme/wytyczne-przegladu, maksymalnie 140 znaków.",
+      "limit": "Możesz zezwolić na maksymalnie {{max}} repozytoriów.",
+      "count_one": "{{displayCount}} repozytorium",
+      "count_few": "{{displayCount}} repozytoria",
+      "count_many": "{{displayCount}} repozytoriów",
+      "count_other": "{{displayCount}} repozytoriów"
     }
   },
   "securityAgent": {

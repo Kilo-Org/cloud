@@ -1811,6 +1811,24 @@
       "disconnectTitle": "Datgysylltu Bitbucket?",
       "disconnectMessage": "Bydd Kilo yn stopio adolygu ceisiadau tynnu Bitbucket ar gyfer y sefydliad hwn. Gallwch gysylltu eto ar unrhyw adeg.",
       "disconnectFailed": "Ni ellid datgysylltu Bitbucket. Rhowch gynnig arall."
+    },
+    "guidelineSources": {
+      "title": "Ystorfeydd ffynhonnell canllawiau a ganiateir",
+      "hint": "Caniatáu i REVIEW.md estyn mewnforion o'r ystorfeydd GitHub hyn. Rhaid i bob ffynhonnell berthyn i'r un cyfrif GitHub â'r ystorfa sy'n cael ei hadolygu, a rhaid i osodiad yr ap GitHub gael mynediad iddi. Mae rhestr wag yn rhwystro pob mewnforiad.",
+      "fieldLabel": "Ystorfa GitHub",
+      "placeholder": "acme/canllawiau-adolygu",
+      "listLabel": "Ystorfeydd a ganiateir",
+      "add": "Ychwanegu ystorfa",
+      "remove": "Tynnu {{source}}",
+      "emptyTitle": "Dim ystorfeydd a ganiateir",
+      "invalid": "Defnyddiwch owner/repo, er enghraifft acme/canllawiau-adolygu, hyd at 140 nod.",
+      "limit": "Gallwch ganiatáu hyd at {{max}} ystorfeydd.",
+      "count_zero": "{{displayCount}} ystorfeydd",
+      "count_one": "{{displayCount}} ystorfa",
+      "count_two": "{{displayCount}} ystorfeydd",
+      "count_few": "{{displayCount}} ystorfeydd",
+      "count_many": "{{displayCount}} ystorfeydd",
+      "count_other": "{{displayCount}} ystorfeydd"
     }
   },
   "securityAgent": {

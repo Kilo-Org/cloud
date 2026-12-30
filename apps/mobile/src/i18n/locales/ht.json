@@ -1687,6 +1687,20 @@
       "disconnectTitle": "Dekonekte Bitbucket?",
       "disconnectMessage": "Kilo ap sispann revize demand pull Bitbucket pou òganizasyon sa a. Ou ka konekte ankò nenpòt lè.",
       "disconnectFailed": "Nou pa t ka dekonekte Bitbucket. Eseye ankò."
+    },
+    "guidelineSources": {
+      "title": "Depo sous direktiv otorize yo",
+      "hint": "Pèmèt REVIEW.md fè enpòtasyon extends soti nan depo GitHub sa yo. Chak sous dwe nan menm kont GitHub ak depo ki revize a, epi enstalasyon aplikasyon GitHub la dwe gen aksè a li. Yon lis vid bloke tout enpòtasyon yo.",
+      "fieldLabel": "Depo GitHub",
+      "placeholder": "acme/direktiv-revizyon",
+      "listLabel": "Depo otorize yo",
+      "add": "Ajoute depo",
+      "remove": "Retire {{source}}",
+      "emptyTitle": "Pa gen depo otorize",
+      "invalid": "Sèvi ak owner/repo, pa egzanp acme/direktiv-revizyon, jiska 140 karaktè.",
+      "limit": "Ou ka otorize jiska {{max}} depo.",
+      "count_one": "{{displayCount}} depo",
+      "count_other": "{{displayCount}} depo"
     }
   },
   "securityAgent": {

@@ -1660,6 +1660,19 @@
       "disconnectTitle": "Putuskan sambungan Bitbucket?",
       "disconnectMessage": "Kilo akan berhenti menyemak PR Bitbucket untuk organisasi ini. Anda boleh menyambung semula pada bila-bila masa.",
       "disconnectFailed": "Tidak dapat memutuskan sambungan Bitbucket. Cuba lagi."
+    },
+    "guidelineSources": {
+      "title": "Repositori sumber garis panduan yang dibenarkan",
+      "hint": "Benarkan import lanjutan REVIEW.md daripada repositori GitHub ini. Setiap sumber mesti dimiliki oleh akaun GitHub yang sama dengan repositori yang disemak, dan pemasangan apl GitHub mesti mempunyai akses kepadanya. Senarai kosong menghalang semua import.",
+      "fieldLabel": "Repositori GitHub",
+      "placeholder": "acme/garis-panduan-semakan",
+      "listLabel": "Repositori yang dibenarkan",
+      "add": "Tambah repositori",
+      "remove": "Buang {{source}}",
+      "emptyTitle": "Tiada repositori yang dibenarkan",
+      "invalid": "Gunakan owner/repo, contohnya acme/garis-panduan-semakan, sehingga 140 aksara.",
+      "limit": "Anda boleh membenarkan sehingga {{max}} repositori.",
+      "count_other": "{{displayCount}} repositori"
     }
   },
   "securityAgent": {

@@ -1687,6 +1687,20 @@
       "disconnectTitle": "Deskonektatu Bitbucket?",
       "disconnectMessage": "Kilok erakunde honen Bitbucket pull requestak berrikusteari utziko dio. Edozein unetan konektatu dezakezu berriro.",
       "disconnectFailed": "Ezin izan da Bitbucket deskonektatu. Saiatu berriro."
+    },
+    "guidelineSources": {
+      "title": "Baimendutako jarraibide-iturrien biltegiak",
+      "hint": "Baimendu REVIEW.md fitxategiaren hedapen-inportazioak GitHub biltegi hauetatik. Iturri bakoitzak berrikusitako biltegiaren GitHub kontu berekoa izan behar du, eta GitHub aplikazioaren instalazioak iturri horretarako sarbidea izan behar du. Zerrenda huts batek inportazio guztiak blokeatzen ditu.",
+      "fieldLabel": "GitHub biltegia",
+      "placeholder": "acme/berrikuspen-jarraibideak",
+      "listLabel": "Baimendutako biltegiak",
+      "add": "Gehitu biltegia",
+      "remove": "Kendu {{source}}",
+      "emptyTitle": "Ez dago baimendutako biltegirik",
+      "invalid": "Erabili owner/repo, adibidez acme/berrikuspen-jarraibideak, gehienez 140 karaktere.",
+      "limit": "Gehienez {{max}} biltegi baimendu ditzakezu.",
+      "count_one": "{{displayCount}} biltegi",
+      "count_other": "{{displayCount}} biltegiak"
     }
   },
   "securityAgent": {

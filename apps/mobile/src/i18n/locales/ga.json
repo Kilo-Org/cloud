@@ -1780,6 +1780,23 @@
       "disconnectTitle": "An ndícheanglófar Bitbucket?",
       "disconnectMessage": "Stopfaidh Kilo athbhreithniú a dhéanamh ar PRanna Bitbucket don eagraíocht seo. Is féidir leat ceangal arís am ar bith.",
       "disconnectFailed": "Níorbh fhéidir Bitbucket a dhícheangal. Bain triail as arís."
+    },
+    "guidelineSources": {
+      "title": "Stórtha foinse treoirlínte ceadaithe",
+      "hint": "Ceadaigh iompórtálacha síntí REVIEW.md ó na stórtha GitHub seo. Caithfidh gach foinse a bheith faoin gcuntas GitHub céanna leis an stór atá á athbhreithniú, agus caithfidh rochtain a bheith ag suiteáil na hAipe GitHub uirthi. Cuireann liosta folamh bac ar gach iompórtáil.",
+      "fieldLabel": "Stór GitHub",
+      "placeholder": "acme/treoirlínte-athbhreithnithe",
+      "listLabel": "Stórtha ceadaithe",
+      "add": "Cuir stór leis",
+      "remove": "Bain {{source}}",
+      "emptyTitle": "Níl aon stór ceadaithe",
+      "invalid": "Úsáid úinéir/stór, mar shampla acme/treoirlínte-athbhreithnithe, suas le 140 carachtar.",
+      "limit": "Is féidir leat suas le {{max}} stórtha a cheadú.",
+      "count_one": "{{displayCount}} stór",
+      "count_two": "{{displayCount}} stórtha",
+      "count_few": "{{displayCount}} stórtha",
+      "count_many": "{{displayCount}} stórtha",
+      "count_other": "{{displayCount}} stórtha"
     }
   },
   "securityAgent": {

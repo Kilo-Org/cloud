@@ -1687,6 +1687,20 @@
       "disconnectTitle": "Koppla bort Bitbucket?",
       "disconnectMessage": "Kilo kommer att sluta granska Bitbucket pull requests för den här organisationen. Du kan ansluta igen när som helst.",
       "disconnectFailed": "Det gick inte att koppla bort Bitbucket. Försök igen."
+    },
+    "guidelineSources": {
+      "title": "Tillåtna kodarkiv för riktlinjekällor",
+      "hint": "Tillåt extends-importer i REVIEW.md från dessa GitHub-kodarkiv. Varje källa måste tillhöra samma GitHub-konto som det granskade kodarkivet, och GitHub-appens installation måste ha åtkomst till den. En tom lista blockerar alla importer.",
+      "fieldLabel": "GitHub-kodarkiv",
+      "placeholder": "acme/granskningsriktlinjer",
+      "listLabel": "Tillåtna kodarkiv",
+      "add": "Lägg till kodarkiv",
+      "remove": "Ta bort {{source}}",
+      "emptyTitle": "Inga tillåtna kodarkiv",
+      "invalid": "Använd owner/repo, till exempel acme/granskningsriktlinjer, upp till 140 tecken.",
+      "limit": "Du kan tillåta upp till {{max}} kodarkiv.",
+      "count_one": "{{displayCount}} kodarkiv",
+      "count_other": "{{displayCount}} kodarkiv"
     }
   },
   "securityAgent": {

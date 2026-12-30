@@ -48,6 +48,15 @@ describe('designGateFixtureRoute', () => {
     }
   );
 
+  it.each(['loading', 'empty', 'happy', 'error', 'read-only'])(
+    'routes the Code Reviewer guideline sources fixture state %s',
+    state => {
+      expect(designGateFixtureRoute(`/dev/code-reviewer-guideline-sources-fixture/${state}`)).toBe(
+        `/(auth)/code-reviewer-guideline-sources-fixture?state=${state}`
+      );
+    }
+  );
+
   it.each(['interrupted', 'restarted', 'output-limit'])(
     'routes the runtime continuation fixture state %s',
     state => {

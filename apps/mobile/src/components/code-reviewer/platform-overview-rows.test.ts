@@ -39,6 +39,7 @@ function makeConfig(over: Partial<ReviewConfigData> = {}): ReviewConfigData {
     repositorySelectionMode: 'all',
     selectedRepositoryIds: [],
     excludedBaseBranches: [],
+    reviewGuidelineSourceRepositories: [],
     ...over,
   } satisfies Partial<ReviewConfigData>;
   return base as ReviewConfigData;
@@ -91,6 +92,51 @@ describe('buildOverviewRows excluded branches row', () => {
 
   it('names the screen with its own title', () => {
     expect(excludedBranchesRow(makeConfig()).title).toBe('Skipped base branches');
+  });
+});
+
+describe('buildOverviewRows guideline sources row', () => {
+  function guidelineRow(config: ReviewConfigData, onOpen?: () => void) {
+    return buildOverviewRows({
+      data: config,
+      capabilities,
+      models: [],
+      modelsLoading: false,
+      onOpenModelPicker: () => undefined,
+      onOpenGuidelineSources: onOpen,
+    }).find(candidate => candidate.field === 'guideline-sources');
+  }
+
+  it('omits the row when no GitHub-only navigation handler is wired', () => {
+    expect(guidelineRow(makeConfig())).toBeUndefined();
+  });
+
+  it('shows the not-set subtitle when no repositories are allowed', () => {
+    const row = guidelineRow(
+      makeConfig({ reviewGuidelineSourceRepositories: [] }),
+      () => undefined
+    );
+    expect(row?.subtitle).toBe('Not set');
+  });
+
+  it('shows the localized repository count when repositories are allowed', () => {
+    const config = makeConfig({
+      reviewGuidelineSourceRepositories: ['acme/guidelines', 'acme/policies'],
+    });
+    expect(guidelineRow(config, () => undefined)?.subtitle).toBe('2 repositories');
+  });
+
+  it('uses singular copy for one allowed repository', () => {
+    const config = makeConfig({ reviewGuidelineSourceRepositories: ['acme/guidelines'] });
+    expect(guidelineRow(config, () => undefined)?.subtitle).toBe('1 repository');
+  });
+
+  it('names the screen with its own title and opens the editor through its handler', () => {
+    const onOpen = vi.fn(() => undefined);
+    const row = guidelineRow(makeConfig(), onOpen);
+    expect(row?.title).toBe('Allowed guideline source repositories');
+    row?.onPress?.();
+    expect(onOpen).toHaveBeenCalledTimes(1);
   });
 });
 

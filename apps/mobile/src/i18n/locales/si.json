@@ -1687,6 +1687,20 @@
       "disconnectTitle": "Bitbucket විසන්ධ කරන්නද?",
       "disconnectMessage": "මෙම සංවිධානය සඳහා Bitbucket pull request සමාලෝචනය කිරීම Kilo නවත්වනු ඇත. ඔබට ඕනෑම වේලාවක නැවත සම්බන්ධ කළ හැක.",
       "disconnectFailed": "Bitbucket විසන්ධ කළ නොහැකි විය. නැවත උත්සාහ කරන්න."
+    },
+    "guidelineSources": {
+      "title": "අවසර දී ඇති මාර්ගෝපදේශ මූලාශ්‍ර ගබඩා",
+      "hint": "මෙම GitHub ගබඩාවලින් REVIEW.md හි extends ආනයන සඳහා ඉඩ දෙන්න. සෑම මූලාශ්‍රයක්ම සමාලෝචනය කරන ගබඩාවේ එකම GitHub ගිණුමට අයත් විය යුතු අතර, GitHub යෙදුමේ ස්ථාපනයට එය වෙත ප්‍රවේශය තිබිය යුතුය. හිස් ලැයිස්තුවක් සියලුම ආනයන අවහිර කරයි.",
+      "fieldLabel": "GitHub ගබඩාව",
+      "placeholder": "ඇක්මේ/සමාලෝචන-මාර්ගෝපදේශ",
+      "listLabel": "අවසර දී ඇති ගබඩා",
+      "add": "ගබඩාවක් එක් කරන්න",
+      "remove": "{{source}} ඉවත් කරන්න",
+      "emptyTitle": "අවසර දී ඇති ගබඩා නොමැත",
+      "invalid": "උපරිම අක්ෂර 140ක් දක්වා owner/repo ආකෘතිය භාවිතා කරන්න, උදාහරණයක් ලෙස ඇක්මේ/සමාලෝචන-මාර්ගෝපදේශ.",
+      "limit": "ඔබට ගබඩා {{max}}ක් දක්වා අවසර දිය හැකිය.",
+      "count_one": "{{displayCount}} ගබඩාව",
+      "count_other": "{{displayCount}} ගබඩා"
     }
   },
   "securityAgent": {

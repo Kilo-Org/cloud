@@ -1125,6 +1125,20 @@
       "disconnectTitle": "Bitbucket bağlantısı kesilsin mi?",
       "disconnectMessage": "Kilo bu kuruluş için Bitbucket çekme isteklerini incelemeyi durduracak. İstediğin zaman yeniden bağlanabilirsin.",
       "disconnectFailed": "Bitbucket bağlantısı kesilemedi. Tekrar dene."
+    },
+    "guidelineSources": {
+      "title": "İzin verilen yönerge kaynak depoları",
+      "hint": "Bu GitHub depolarından REVIEW.md extends içe aktarımlarına izin ver. Her kaynak, incelenen depoyla aynı GitHub hesabına ait olmalı ve GitHub uygulaması kurulumunun buna erişimi olmalıdır. Boş bir liste tüm içe aktarımları engeller.",
+      "fieldLabel": "GitHub deposu",
+      "placeholder": "ornek/inceleme-yonergeleri",
+      "listLabel": "İzin verilen depolar",
+      "add": "Depo ekle",
+      "remove": "{{source}} kaldır",
+      "emptyTitle": "İzin verilen depo yok",
+      "invalid": "owner/repo kullan, örneğin ornek/inceleme-yonergeleri, en fazla 140 karakter.",
+      "limit": "En fazla {{max}} depoya izin verebilirsin.",
+      "count_one": "{{displayCount}} depo",
+      "count_other": "{{displayCount}} depo"
     }
   },
   "securityAgent": {

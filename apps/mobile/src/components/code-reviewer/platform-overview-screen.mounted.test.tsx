@@ -293,6 +293,7 @@ function makeConfig(over: Record<string, unknown> = {}) {
     repositorySelectionMode: 'all',
     selectedRepositoryIds: [],
     excludedBaseBranches: [],
+    reviewGuidelineSourceRepositories: [],
     repositoryModelOverrides: [],
     disableReviewMd: false,
     skipBotPullRequests: false,
@@ -1242,6 +1243,41 @@ describe('PlatformOverviewScreen auto-resolve fixed review threads preference', 
     expect(collectText(renderer.toJSON())).not.toContain(
       i18n.t('codeReviewer.autoResolveFixedThreads.gitlabSubtitle')
     );
+    renderer.unmount();
+  });
+});
+
+describe('PlatformOverviewScreen guideline sources entry', () => {
+  /** The guideline sources row the screen wired, if it wired one at all. */
+  function guidelineRow() {
+    return configureRows.find(row => row.title === i18n.t('codeReviewer.guidelineSources.title'));
+  }
+
+  it('offers the row on GitHub and opens the editor', async () => {
+    config.data = makeConfig({ reviewGuidelineSourceRepositories: ['acme/guidelines'] });
+
+    const renderer = await render('personal', 'github');
+    const row = guidelineRow();
+
+    expect(row).toBeDefined();
+    expect(row?.subtitle).toBe('1 repository');
+
+    act(() => {
+      row?.onPress?.();
+    });
+
+    expect(routerPush).toHaveBeenCalledWith(
+      '/(app)/code-reviewer/personal/github/guideline-sources'
+    );
+    renderer.unmount();
+  });
+
+  it('omits the row on GitLab', async () => {
+    config.data = makeConfig();
+
+    const renderer = await render('personal', 'gitlab');
+
+    expect(guidelineRow()).toBeUndefined();
     renderer.unmount();
   });
 });

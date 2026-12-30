@@ -1687,6 +1687,20 @@
       "disconnectTitle": "Bitbucket ontkoppel?",
       "disconnectMessage": "Kilo sal ophou om Bitbucket-trekkingsversoeke vir hierdie organisasie te hersien. Jy kan enige tyd weer koppel.",
       "disconnectFailed": "Bitbucket kon nie ontkoppel word nie. Probeer weer."
+    },
+    "guidelineSources": {
+      "title": "Toegelate riglynbronbewaarplekke",
+      "hint": "Laat REVIEW.md toe om extends-invoere vanaf hierdie GitHub-bewaarplekke in te voer. Elke bron moet aan dieselfde GitHub-rekening as die hersiene bewaarplek behoort, en die GitHub-app se installasie moet toegang daartoe hê. 'n Leë lys blokkeer alle invoere.",
+      "fieldLabel": "GitHub-bewaarplek",
+      "placeholder": "acme/hersieningsriglyne",
+      "listLabel": "Toegelate bewaarplekke",
+      "add": "Voeg bewaarplek by",
+      "remove": "Verwyder {{source}}",
+      "emptyTitle": "Geen toegelate bewaarplekke nie",
+      "invalid": "Gebruik owner/repo, byvoorbeeld acme/hersieningsriglyne, tot 140 karakters.",
+      "limit": "Jy kan tot {{max}} bewaarplekke toelaat.",
+      "count_one": "{{displayCount}} bewaarplek",
+      "count_other": "{{displayCount}} bewaarplekke"
     }
   },
   "securityAgent": {

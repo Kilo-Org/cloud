@@ -1780,6 +1780,23 @@
       "disconnectTitle": "Tiskonnettja Bitbucket?",
       "disconnectMessage": "Kilo se jieqaf jirrevedi pull requests ta' Bitbucket għal din l-organizzazzjoni. Tista' terġa' tqabbad f'kull ħin.",
       "disconnectFailed": "Ma setgħetx tiġi skonnettjata Bitbucket. Erġa' pprova."
+    },
+    "guidelineSources": {
+      "title": "Repożitorji permessi tas-sors tal-linji gwida",
+      "hint": "Ħalli l-importazzjonijiet ta' extends f'REVIEW.md minn dawn ir-repożitorji ta' GitHub. Kull sors irid jappartjeni għall-istess kont ta' GitHub bħar-repożitorju rivedut, u l-installazzjoni tal-app ta' GitHub trid ikollha aċċess għalih. Lista vojta timblokka l-importazzjonijiet kollha.",
+      "fieldLabel": "Repożitorju GitHub",
+      "placeholder": "kumpanija/linji-gwida",
+      "listLabel": "Repożitorji permessi",
+      "add": "Żid repożitorju",
+      "remove": "Neħħi {{source}}",
+      "emptyTitle": "L-ebda repożitorju permess",
+      "invalid": "Uża owner/repo, pereżempju kumpanija/linji-gwida, sa 140 karattri.",
+      "limit": "Tista' tippermetti sa {{max}} repożitorji.",
+      "count_one": "{{displayCount}} repożitorju",
+      "count_two": "{{displayCount}} repożitorji",
+      "count_few": "{{displayCount}} repożitorji",
+      "count_many": "{{displayCount}} repożitorji",
+      "count_other": "{{displayCount}} repożitorji"
     }
   },
   "securityAgent": {

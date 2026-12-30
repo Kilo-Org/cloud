@@ -1718,6 +1718,21 @@
       "disconnectTitle": "Vols desconnectar Bitbucket?",
       "disconnectMessage": "Kilo deixarà de revisar les PR de Bitbucket per a aquesta organització. Pots tornar a connectar en qualsevol moment.",
       "disconnectFailed": "No s'ha pogut desconnectar Bitbucket. Torna-ho a provar."
+    },
+    "guidelineSources": {
+      "title": "Repositoris d'origen de pautes permesos",
+      "hint": "Permet les importacions d'extensions de REVIEW.md des d'aquests repositoris de GitHub. Cada origen ha de pertànyer al mateix compte de GitHub que el repositori revisat, i la instal·lació de l'aplicació de GitHub hi ha de tenir accés. Una llista buida bloqueja totes les importacions.",
+      "fieldLabel": "Repositori de GitHub",
+      "placeholder": "acme/pautes-de-revisio",
+      "listLabel": "Repositoris permesos",
+      "add": "Afegeix un repositori",
+      "remove": "Elimina {{source}}",
+      "emptyTitle": "No hi ha cap repositori permès",
+      "invalid": "Utilitza owner/repo, per exemple acme/pautes-de-revisio, amb un màxim de 140 caràcters.",
+      "limit": "Pots permetre fins a {{max}} repositoris.",
+      "count_one": "{{displayCount}} repositori",
+      "count_many": "{{displayCount}} repositoris",
+      "count_other": "{{displayCount}} repositoris"
     }
   },
   "securityAgent": {

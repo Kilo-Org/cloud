@@ -1662,6 +1662,19 @@
       "disconnectTitle": "Ṣé kí a ya Bitbucket kúrò?",
       "disconnectMessage": "Kilo yóò dá àtúnyẹ̀wò àwọn PR Bitbucket dúró fún ẹgbẹ́ yìí. O lè tún un so nígbàkigbà.",
       "disconnectFailed": "A kò lè ya Bitbucket kúrò. Tún gbìyànjú."
+    },
+    "guidelineSources": {
+      "title": "Àwọn ibi ìpamọ́ orísun ìlànà tí a gbà láyè",
+      "hint": "Gba àwọn ìmúwọlé àgbétẹ̀síwájú REVIEW.md láti àwọn ibi ìpamọ́ GitHub wọ̀nyí. Orísun kọ̀ọ̀kan gbọdọ̀ jẹ́ ti àkáǹtì GitHub kan náà bí ibi ìpamọ́ tí a ṣàtúnyẹ̀wò, àti pé ìfisórí ohun èlò GitHub gbọdọ̀ ní àṣẹ ìwọlé sí i. Àkójọ tó ṣòfó yóò dènà gbogbo àwọn ìmúwọlé.",
+      "fieldLabel": "Ibi ìpamọ́ GitHub",
+      "placeholder": "acme/àwọn-ìlànà-àtúnyẹ̀wò",
+      "listLabel": "Àwọn ibi ìpamọ́ tí a gbà láyè",
+      "add": "Fi ibi ìpamọ́ kún",
+      "remove": "Yọ {{source}} kúrò",
+      "emptyTitle": "Kò sí àwọn ibi ìpamọ́ tí a gbà láyè",
+      "invalid": "Lo olóhun/repo, fún àpẹẹrẹ acme/àwọn-ìlànà-àtúnyẹ̀wò, títí dé àwọn lẹ́tà 140.",
+      "limit": "O lè gbà láyè títí dé {{max}} àwọn ibi ìpamọ́.",
+      "count_other": "{{displayCount}} àwọn ibi ìpamọ́"
     }
   },
   "securityAgent": {

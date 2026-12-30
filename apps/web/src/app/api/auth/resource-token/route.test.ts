@@ -71,6 +71,7 @@ describe('UTS issuer', () => {
     );
 
     expect(response.status).toBe(413);
+    expect(await response.json()).toEqual({ error: 'payload_too_large' });
     expect(mockGetUserFromAuth).not.toHaveBeenCalled();
     expect(mintFromRequestSession).not.toHaveBeenCalled();
   });
@@ -152,6 +153,20 @@ describe('UTS issuer', () => {
       })
     );
     expect(response.status).toBe(403);
+    expect(await response.json()).toEqual({ error: 'bearer_not_supported' });
+    expect(mockGetUserFromAuth).not.toHaveBeenCalled();
+    expect(mintFromRequestSession).not.toHaveBeenCalled();
+  });
+
+  it('refuses a cross-origin request before authenticating', async () => {
+    const response = await POST(
+      request(JSON.stringify({ scope: 'kilo-gateway:inference' }), {
+        origin: 'https://other.test',
+      })
+    );
+    expect(response.status).toBe(403);
+    expect(await response.json()).toEqual({ error: 'invalid_origin' });
+    expect(mockGetUserFromAuth).not.toHaveBeenCalled();
     expect(mintFromRequestSession).not.toHaveBeenCalled();
   });
 

@@ -17,6 +17,7 @@ import {
   lockKFactoryTaskCurrentState,
   resolveConfigurationPinWorkflow,
   resolveKFactoryTaskMachineState,
+  stableIdSchema,
   type KFactoryTaskSnapshot,
   type KFactoryTaskWaitingReason,
 } from './tasks';
@@ -38,6 +39,8 @@ import {
 import { taskRevisionUnits } from './schema';
 import { manualAssertions } from './transition-schema';
 import {
+  KFACTORY_WORKFLOW_CONDITION_IMPLEMENTATIONS,
+  kfactoryConsumerChangePolicySchema,
   kfactoryWorkflowNameSchema,
   type KFactoryWorkflowDefinition,
   type KFactoryWorkflowMachine,
@@ -46,15 +49,6 @@ import {
 type KFactoryQuery = Pick<KFactoryDatabase, 'select' | 'selectDistinctOn'>;
 
 export const MAX_KFACTORY_TRANSITION_REQUEST_BYTES = 64 * 1024;
-
-const stableUnitIdSchema = z
-  .string()
-  .min(1)
-  .max(100)
-  .regex(
-    /^[A-Za-z0-9][A-Za-z0-9._-]*$/,
-    'Unit IDs must start with a letter or digit and contain only letters, digits, dots, underscores and dashes'
-  );
 
 const simulationLabelSchema = z
   .string()
@@ -72,7 +66,7 @@ const simulationLabelSchema = z
 
 const transitionTargetSchema = z.discriminatedUnion('kind', [
   z.object({ kind: z.literal('task') }).strict(),
-  z.object({ kind: z.literal('unit'), unitId: stableUnitIdSchema }).strict(),
+  z.object({ kind: z.literal('unit'), unitId: stableIdSchema }).strict(),
 ]);
 
 const assertionSimulationInputSchema = z
@@ -130,16 +124,10 @@ export const kfactoryTransitionInputSchema = z
   });
 export type KFactoryTransitionInput = z.infer<typeof kfactoryTransitionInputSchema>;
 
-const consumerChangePolicySchema = z.enum(['notify', 'acknowledge', 'revalidate', 'block']);
-
 const conditionImplementationSchema = z.enum([
-  'manual:assertion',
-  'builtin:document_role',
-  'builtin:handoff_present',
-  'builtin:artifact_accepted',
-  'builtin:work_item_state',
+  ...KFACTORY_WORKFLOW_CONDITION_IMPLEMENTATIONS,
   'unavailable',
-]);
+] as const);
 
 const evidenceSchema = z.record(z.string(), z.unknown());
 
@@ -217,8 +205,8 @@ const driftItemSchema = z
     pinnedPublicationVersion: z.number().int().min(1),
     latestPublicationId: z.uuid(),
     latestPublicationVersion: z.number().int().min(1),
-    policy: consumerChangePolicySchema,
-    requiredAction: consumerChangePolicySchema,
+    policy: kfactoryConsumerChangePolicySchema,
+    requiredAction: kfactoryConsumerChangePolicySchema,
     acknowledged: z.boolean(),
     blocking: z.boolean(),
     reason: z.string().nullable(),
@@ -234,8 +222,8 @@ const driftWaitingReasonSchema = z
     pinnedPublicationVersion: z.number().int().min(1),
     latestPublicationId: z.uuid(),
     latestPublicationVersion: z.number().int().min(1),
-    policy: consumerChangePolicySchema,
-    requiredAction: consumerChangePolicySchema,
+    policy: kfactoryConsumerChangePolicySchema,
+    requiredAction: kfactoryConsumerChangePolicySchema,
     acknowledged: z.boolean(),
     reason: z.string(),
   })
@@ -292,8 +280,8 @@ const taskTransitionsReadSchema = z
     currentRevisionId: z.uuid(),
     configurationId: z.uuid(),
     configurationRevisionId: z.uuid(),
-    consumerChangePolicy: consumerChangePolicySchema,
-    readyUnits: z.array(stableUnitIdSchema),
+    consumerChangePolicy: kfactoryConsumerChangePolicySchema,
+    readyUnits: z.array(stableIdSchema),
     task: targetReadSchema,
     units: z.array(targetReadSchema),
   })

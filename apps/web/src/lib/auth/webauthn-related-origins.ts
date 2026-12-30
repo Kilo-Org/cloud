@@ -10,29 +10,24 @@ import { PRODUCTION_APP_URL, UTS_ENDPOINTS } from '@kilocode/uts-contracts';
  * app host, lists the UTS origin. Staging UTS uses its own relying party and needs no list.
  *
  * Only the production deployment on the production app host serves the document. The entry is
- * fixed here and checked against the deployment's own configuration and Vercel's environment,
- * never taken from the request: the request host can only refuse. Staging, a preview, a
- * development server, a deployment URL or any other host gets no document.
+ * fixed here and checked against the deployment's own configuration, never taken from the
+ * request: the request host can only refuse. Staging, a preview, a development server, a
+ * deployment URL or any other host gets no document. Callers gate on the deployment's Vercel
+ * environment before calling this helper.
  */
 export type RelatedOriginsInput = {
   /** `APP_URL`: the configured app origin, which names the passkey relying party. */
   appUrl: string;
-  vercelEnv: string | undefined;
-  vercelTargetEnv: string | undefined;
   /** The request's `Host` header. */
   requestHost: string | null;
 };
 
 export type RelatedOriginsDocument = { origins: [string] };
 
-// The same production check as `processUsage.ts`, read from arguments instead of `process.env`.
 export function webAuthnRelatedOrigins({
   appUrl,
-  vercelEnv,
-  vercelTargetEnv,
   requestHost,
 }: RelatedOriginsInput): RelatedOriginsDocument | null {
-  if (vercelEnv !== 'production' || vercelTargetEnv !== 'production') return null;
   if (appUrl !== PRODUCTION_APP_URL || requestHost !== new URL(PRODUCTION_APP_URL).host)
     return null;
   return { origins: [UTS_ENDPOINTS.production.issuer] };

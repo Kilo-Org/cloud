@@ -1,16 +1,21 @@
 import { afterEach, describe, expect, jest, test } from '@jest/globals';
 import { createRequire } from 'node:module';
 import React, { act, createElement } from 'react';
+import { MAX_ORGANIZATION_SEATS_MESSAGE } from '@kilocode/web-shared/lib/organizations/constants';
 
 const mockMutateAsync = jest.fn<(input: unknown) => Promise<{ url?: string }>>();
 const mockToastError = jest.fn();
 const mockCapture = jest.fn();
+let mockSeatUsageData: { usedSeats: number } | undefined = { usedSeats: 5 };
+let mockResubscribeDefaultsData:
+  | { defaultSeatCount: number; billingCycle: 'annual' | 'monthly' }
+  | undefined;
 // Jest factories cannot close over module imports, so share createElement here.
 const mockReact = { createElement: React.createElement };
 
 jest.mock('@/app/api/organizations/hooks', () => ({
-  useOrganizationSeatUsage: () => ({ data: { usedSeats: 5 } }),
-  useResubscribeDefaults: () => ({ data: undefined }),
+  useOrganizationSeatUsage: () => ({ data: mockSeatUsageData }),
+  useResubscribeDefaults: () => ({ data: mockResubscribeDefaultsData }),
   useOrganizationSubscriptionLink: () => ({ mutateAsync: mockMutateAsync }),
 }));
 jest.mock('posthog-js/react', () => ({ usePostHog: () => ({ capture: mockCapture }) }));
@@ -113,9 +118,64 @@ async function withUpgradeTrialDialog(
 
 afterEach(() => {
   jest.clearAllMocks();
+  mockSeatUsageData = { usedSeats: 5 };
+  mockResubscribeDefaultsData = undefined;
 });
 
 describe('UpgradeTrialDialog checkout handling', () => {
+  test('keeps above-maximum resubscribe defaults visible and requires enterprise support', async () => {
+    mockResubscribeDefaultsData = { defaultSeatCount: 150, billingCycle: 'annual' };
+
+    await withUpgradeTrialDialog(async (_clickPurchase, getButton) => {
+      const input = getButton().ownerDocument.getElementById(
+        'seat-count'
+      ) as HTMLInputElement | null;
+      expect(input?.value).toBe('150');
+      expect(getButton().disabled).toBe(true);
+      expect(getButton().ownerDocument.body.textContent).toContain(MAX_ORGANIZATION_SEATS_MESSAGE);
+    });
+
+    expect(mockMutateAsync).not.toHaveBeenCalled();
+  });
+
+  test('steps an above-maximum resubscribe default down by one seat without clamping', async () => {
+    mockResubscribeDefaultsData = { defaultSeatCount: 150, billingCycle: 'annual' };
+
+    await withUpgradeTrialDialog(async (_clickPurchase, getButton) => {
+      const decrement = Array.from(getButton().ownerDocument.querySelectorAll('button')).find(
+        candidate => candidate.textContent === '−'
+      );
+      expect(decrement).toBeDefined();
+
+      await act(async () => {
+        decrement!.click();
+      });
+
+      const input = getButton().ownerDocument.getElementById(
+        'seat-count'
+      ) as HTMLInputElement | null;
+      expect(input?.value).toBe('149');
+      expect(getButton().disabled).toBe(true);
+      expect(getButton().ownerDocument.body.textContent).toContain(MAX_ORGANIZATION_SEATS_MESSAGE);
+    });
+
+    expect(mockMutateAsync).not.toHaveBeenCalled();
+  });
+
+  test('keeps above-maximum seat usage visible and blocks self-serve checkout', async () => {
+    mockSeatUsageData = { usedSeats: 150 };
+
+    await withUpgradeTrialDialog(async (_clickPurchase, getButton) => {
+      const input = getButton().ownerDocument.getElementById(
+        'seat-count'
+      ) as HTMLInputElement | null;
+      expect(input?.value).toBe('150');
+      expect(getButton().disabled).toBe(true);
+      expect(getButton().ownerDocument.body.textContent).toContain(MAX_ORGANIZATION_SEATS_MESSAGE);
+    });
+
+    expect(mockMutateAsync).not.toHaveBeenCalled();
+  });
   test('a missing checkout URL resets pending state and reports an error', async () => {
     mockMutateAsync.mockResolvedValue({ url: '' });
 

@@ -1222,7 +1222,6 @@ Cloud Agent Next uses binding identity for its scoped Session Ingest proxy and h
 | `STS_URL` | `worker:usage-ingest`, `worker:uts-feed` | — | `https://sts.kilo-sts.dev` | Cloudflare Worker Wrangler non-secret variable `STS_URL`. |
 | `STS_URL_UTS_FEED_LOCAL` | `worker:uts-feed-local` (`STS_URL`) | — | `http://localhost:8825` | Cloudflare Worker Wrangler non-secret variable `STS_URL`. |
 | `STYTCH_PROJECT_ID` | `vercel:kilocode-ai-gateway`, `vercel:kilocode-app` | — | `project-live-bdf52f59-22b0-4c78-b241-c7ae9feb5e6e` | Production non-secret Vercel config for STYTCH_PROJECT_ID. |
-| `SUPABASE_DATABASE_REFS` | `vercel:kilocode-ai-gateway`, `vercel:kilocode-app` | — | `nfgbhsncmleckmvzblyn,nfgbhsncmleckmvzblyn-rr-us-west-1-drobh,…` | Production non-secret Vercel config for SUPABASE_DATABASE_REFS. |
 | `TOKEN_SIGNING_KIDS_REVOKED` | `worker:sts`, `worker:sts-local` | — | _empty_ | Cloudflare Worker Wrangler non-secret variable `TOKEN_SIGNING_KIDS_REVOKED`. |
 | `TOOL_CGROUP_CPU_WEIGHT` | `worker:cloud-agent-next` | — | `50` | Cloudflare Worker Wrangler non-secret variable `TOOL_CGROUP_CPU_WEIGHT`. |
 | `TOOL_CGROUP_RESERVE_MB` | `worker:cloud-agent-next` | — | `2048` | Cloudflare Worker Wrangler non-secret variable `TOOL_CGROUP_RESERVE_MB`. |

@@ -6,11 +6,13 @@ import {
   SecurityNotificationDispatchResponseSchema,
   SecurityNotificationPolicySchema,
   SecurityNotificationWarningDaysSchema,
+  classifySecurityNotificationEligibility,
   classifySlaNotificationKind,
   getEligibleSlaNotificationKind,
   getSecurityNotificationDispatchStatus,
   isOpenFindingEligibleForNewFindingNotification,
   meetsSecurityNotificationSeverityMinimum,
+  parseSecurityNotificationConfigState,
 } from './security-notification-policy';
 
 describe('security notification policy', () => {
@@ -201,5 +203,82 @@ describe('security notification policy', () => {
         now: '2026-06-10T12:00:00.000Z',
       })
     ).toBeNull();
+  });
+
+  it('parses notification config state from joined config columns', () => {
+    expect(
+      parseSecurityNotificationConfigState({ configIsEnabled: null, configConfig: null })
+    ).toEqual({ state: 'disabled' });
+    expect(
+      parseSecurityNotificationConfigState({ configIsEnabled: false, configConfig: {} })
+    ).toEqual({ state: 'disabled' });
+    const malformed = parseSecurityNotificationConfigState({
+      configIsEnabled: true,
+      configConfig: { new_finding_notifications_enabled: 'invalid' },
+    });
+    expect(malformed.state).toBe('malformed');
+    expect(
+      parseSecurityNotificationConfigState({
+        configIsEnabled: true,
+        configConfig: { new_finding_notifications_enabled: true },
+      })
+    ).toEqual({
+      state: 'enabled',
+      policy: expect.objectContaining({ new_finding_notifications_enabled: true }),
+    });
+  });
+
+  it('classifies config, recipient, and finding eligibility in canonical order', () => {
+    const base = {
+      recipientAuthorized: true,
+      kind: 'new_finding' as const,
+      findingStatus: 'open',
+      severity: 'high',
+      slaDueAt: null,
+      ignoredReason: null,
+      now: '2026-06-10T12:00:00.000Z',
+    };
+    const enabled = parseSecurityNotificationConfigState({
+      configIsEnabled: true,
+      configConfig: { new_finding_notifications_enabled: true },
+    });
+
+    expect(
+      classifySecurityNotificationEligibility({
+        ...base,
+        configState: parseSecurityNotificationConfigState({
+          configIsEnabled: true,
+          configConfig: { new_finding_notifications_enabled: 'invalid' },
+        }),
+        recipientAuthorized: false,
+      })
+    ).toEqual({ outcome: 'deferred', reason: 'invalid_notification_config' });
+    expect(
+      classifySecurityNotificationEligibility({
+        ...base,
+        configState: { state: 'disabled' },
+        recipientAuthorized: false,
+      })
+    ).toEqual({ outcome: 'cancelled', reason: 'security_agent_disabled' });
+    expect(
+      classifySecurityNotificationEligibility({
+        ...base,
+        configState: enabled,
+        recipientAuthorized: false,
+      })
+    ).toEqual({ outcome: 'cancelled', reason: 'recipient_not_authorized' });
+    expect(
+      classifySecurityNotificationEligibility({
+        ...base,
+        configState: enabled,
+        ignoredReason: 'superseded:11111111-1111-4111-8111-111111111111',
+      })
+    ).toEqual({ outcome: 'cancelled', reason: 'finding_ineligible' });
+    expect(
+      classifySecurityNotificationEligibility({
+        ...base,
+        configState: enabled,
+      })
+    ).toEqual({ outcome: 'eligible' });
   });
 });

@@ -48,6 +48,7 @@ const policies = [
 const pricing = { promptPrice: '1', completionPrice: '2' };
 const dialogProps = {
   open: true,
+  dataRegion: null,
   canEdit: false,
   allowedModelIds: new Set<string>(),
   enabledProviderSlugs: new Set<string>(),
@@ -265,6 +266,64 @@ it.each([{ showGatewayAvailability: true }, { showGatewayAvailability: false }])
       ]);
       expect(regions[1].textContent).toBe('—');
     }
+  }
+);
+
+it.each([
+  {
+    dataRegion: null,
+    prices: ['$3.00/1M', '$15.00/1M', '$1.00/1M', '$2.00/1M', 'Billed by provider'],
+    legend: 'Prices: for global inference.',
+  },
+  {
+    dataRegion: 'eu' as const,
+    prices: ['$3.30/1M', '$16.50/1M', 'Not available in European Union', 'Billed by provider'],
+    legend: 'Prices: for your organization’s inference region, European Union.',
+  },
+])(
+  'shows the prices and surcharges of the inference region $dataRegion',
+  ({ dataRegion, prices, legend }) => {
+    const offering = {
+      ...policies[0],
+      openRouterRequired: false,
+      promptPrice: '$3.00/1M',
+      completionPrice: '$15.00/1M',
+      inferenceRegions: ['us' as const, 'eu' as const],
+      regionalPrices: {
+        us: { promptPrice: '$3.00/1M', completionPrice: '$15.00/1M', surchargePercent: 0 },
+        eu: { promptPrice: '$3.30/1M', completionPrice: '$16.50/1M', surchargePercent: 10 },
+      },
+    };
+    const document = renderDialog(
+      createElement(ModelDetailsDialog, {
+        ...dialogProps,
+        dataRegion,
+        showGatewayAvailability: true,
+        infoModel: null,
+        infoBaseModel: null,
+        offerings: [
+          { ...offering, providerSlug: 'regional', providerDisplayName: 'Regional' },
+          {
+            ...offering,
+            providerSlug: 'global',
+            providerDisplayName: 'Global',
+            promptPrice: '$1.00/1M',
+            completionPrice: '$2.00/1M',
+            inferenceRegions: ['us'],
+          },
+          { ...offering, providerSlug: 'byok', providerDisplayName: 'BYOK', byokOnly: true },
+        ],
+      })
+    );
+
+    expect([...document.querySelectorAll('tbody td.text-right')].map(c => c.textContent)).toEqual(
+      prices
+    );
+    expect(document.body.textContent).toContain(legend);
+    const surcharges = [...document.querySelectorAll('tbody tr td:last-child')].map(cell =>
+      [...cell.querySelectorAll('li')].map(item => item.textContent?.match(/\+\d+%/)?.[0])
+    );
+    expect(surcharges).toEqual([[undefined, '+10%'], [undefined], [undefined, undefined]]);
   }
 );
 

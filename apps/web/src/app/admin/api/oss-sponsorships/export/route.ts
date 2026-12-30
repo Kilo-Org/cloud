@@ -2,14 +2,7 @@ import { NextResponse, type NextRequest } from 'next/server';
 import { getUserFromAuth } from '@kilocode/web-shared/lib/user/server';
 import { isAppOriginRequest } from '@kilocode/web-shared/lib/admin/admin-guard';
 import { isCurrentUserAdmin } from '@/lib/admin/admin-permissions';
-import {
-  OSS_SPONSORSHIP_SORT_FIELDS,
-  isOssTier,
-  type OssSponsorshipListFilters,
-  type OssSponsorshipSortDirection,
-  type OssSponsorshipSortField,
-  type OssTier,
-} from '@/lib/oss-sponsorship/constants';
+import { parseOssSponsorshipListFilters } from '@/lib/oss-sponsorship/constants';
 import {
   decodeOssSponsorshipKeysetCursor,
   fetchOssSponsorshipKeysetPage,
@@ -31,16 +24,6 @@ export const maxDuration = 1800;
 
 function jsonError(error: string, status: number): NextResponse<{ error: string }> {
   return NextResponse.json({ error }, { status });
-}
-
-function parseBooleanFilter(
-  searchParams: URLSearchParams,
-  key: string
-): { ok: true; value: 'yes' | 'no' | undefined } | { ok: false } {
-  const raw = searchParams.get(key);
-  if (raw === null || raw === '') return { ok: true, value: undefined };
-  if (raw === 'yes' || raw === 'no') return { ok: true, value: raw };
-  return { ok: false };
 }
 
 function toExportRow(item: OssSponsorshipItem): SponsorshipExportRow {
@@ -74,39 +57,12 @@ export async function GET(request: NextRequest): Promise<Response> {
 
   const searchParams = request.nextUrl.searchParams;
 
-  const search = searchParams.get('search')?.trim() || undefined;
-
-  let tier: OssTier | undefined;
-  const rawTier = searchParams.get('tier');
-  if (rawTier !== null && rawTier !== '') {
-    const parsedTier = Number(rawTier);
-    if (!isOssTier(parsedTier)) {
-      return jsonError('Invalid tier', 400);
-    }
-    tier = parsedTier;
+  const parsedFilters = parseOssSponsorshipListFilters(searchParams);
+  if (!parsedFilters.ok) {
+    return jsonError(parsedFilters.error, 400);
   }
-
-  const booleanFilters = {
-    hasKiloAccount: parseBooleanFilter(searchParams, 'hasKiloAccount'),
-    hasGitHubIntegration: parseBooleanFilter(searchParams, 'hasGitHubIntegration'),
-    hasCodeReviewsEnabled: parseBooleanFilter(searchParams, 'hasCodeReviewsEnabled'),
-    isOnboardingComplete: parseBooleanFilter(searchParams, 'isOnboardingComplete'),
-  };
-  if (Object.values(booleanFilters).some(result => !result.ok)) {
-    return jsonError('Invalid filter value', 400);
-  }
-
-  const rawSortField = searchParams.get('sortField') || 'createdAt';
-  if (!(OSS_SPONSORSHIP_SORT_FIELDS as readonly string[]).includes(rawSortField)) {
-    return jsonError('Invalid sort field', 400);
-  }
-  const sortField = rawSortField as OssSponsorshipSortField;
-
-  const rawSortDirection = searchParams.get('sortDirection') || 'desc';
-  if (rawSortDirection !== 'asc' && rawSortDirection !== 'desc') {
-    return jsonError('Invalid sort direction', 400);
-  }
-  const sortDirection = rawSortDirection as OssSponsorshipSortDirection;
+  const filters = parsedFilters.filters;
+  const sortField = filters.sortField;
 
   let cursor: OssSponsorshipKeysetCursor | null = null;
   const rawCursor = searchParams.get('cursor');
@@ -116,25 +72,6 @@ export async function GET(request: NextRequest): Promise<Response> {
       return jsonError('Invalid cursor', 400);
     }
   }
-
-  const filters: OssSponsorshipListFilters = {
-    search,
-    tier,
-    hasKiloAccount: booleanFilters.hasKiloAccount.ok
-      ? booleanFilters.hasKiloAccount.value
-      : undefined,
-    hasGitHubIntegration: booleanFilters.hasGitHubIntegration.ok
-      ? booleanFilters.hasGitHubIntegration.value
-      : undefined,
-    hasCodeReviewsEnabled: booleanFilters.hasCodeReviewsEnabled.ok
-      ? booleanFilters.hasCodeReviewsEnabled.value
-      : undefined,
-    isOnboardingComplete: booleanFilters.isOnboardingComplete.ok
-      ? booleanFilters.isOnboardingComplete.value
-      : undefined,
-    sortField,
-    sortDirection,
-  };
 
   const encoder = new TextEncoder();
   let cancelled = false;

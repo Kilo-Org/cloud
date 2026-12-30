@@ -2,7 +2,7 @@ import 'server-only';
 
 import { captureException } from '@sentry/nextjs';
 import { db } from '@kilocode/web-shared/lib/drizzle';
-import { and, eq, isNull, or, sql } from 'drizzle-orm';
+import { and, eq, isNotNull, isNull, or, sql } from 'drizzle-orm';
 import { z } from 'zod';
 import { github_connection_attempts } from '@kilocode/db/schema';
 import type { Owner } from '@/lib/integrations/core/types';
@@ -25,6 +25,20 @@ const candidatesSchema: z.ZodType<GitHubInstallationCandidate[]> = z.array(
     accountType: z.enum(['Organization', 'User']),
   })
 );
+
+function activeAttemptPredicate() {
+  return and(
+    isNull(github_connection_attempts.consumed_at),
+    sql`${github_connection_attempts.expires_at} > NOW()`
+  );
+}
+
+function replayableAttemptPredicate() {
+  return and(
+    isNotNull(github_connection_attempts.consumed_at),
+    isNotNull(github_connection_attempts.completed_integration_id)
+  );
+}
 
 /**
  * Returns the stored candidate that is identical to the submitted one in all
@@ -83,8 +97,7 @@ export async function recordGitHubConnectionDiscovery(input: {
       and(
         eq(github_connection_attempts.id, input.attemptId),
         eq(github_connection_attempts.kilo_user_id, input.userId),
-        isNull(github_connection_attempts.consumed_at),
-        sql`${github_connection_attempts.expires_at} > NOW()`
+        activeAttemptPredicate()
       )
     )
     .returning();
@@ -103,8 +116,7 @@ export async function selectGitHubConnectionInstallation(input: {
       and(
         eq(github_connection_attempts.id, input.attemptId),
         eq(github_connection_attempts.kilo_user_id, input.userId),
-        isNull(github_connection_attempts.consumed_at),
-        sql`${github_connection_attempts.expires_at} > NOW()`
+        activeAttemptPredicate()
       )
     )
     .limit(1);
@@ -126,8 +138,7 @@ export async function selectGitHubConnectionInstallation(input: {
           isNull(github_connection_attempts.selected_installation_id),
           eq(github_connection_attempts.selected_installation_id, input.installationId)
         ),
-        isNull(github_connection_attempts.consumed_at),
-        sql`${github_connection_attempts.expires_at} > NOW()`
+        activeAttemptPredicate()
       )
     )
     .returning();
@@ -142,8 +153,7 @@ export async function getGitHubConnectionAttempt(attemptId: string, userId: stri
       and(
         eq(github_connection_attempts.id, attemptId),
         eq(github_connection_attempts.kilo_user_id, userId),
-        isNull(github_connection_attempts.consumed_at),
-        sql`${github_connection_attempts.expires_at} > NOW()`
+        activeAttemptPredicate()
       )
     )
     .limit(1);
@@ -154,6 +164,29 @@ export async function getGitHubConnectionAttempt(attemptId: string, userId: stri
     : null;
 }
 
+export async function getGitHubConnectionCallbackAttempt(attemptId: string, userId: string) {
+  const [attempt] = await db
+    .select({
+      id: github_connection_attempts.id,
+      owner_type: github_connection_attempts.owner_type,
+      owner_id: github_connection_attempts.owner_id,
+      github_app_type: github_connection_attempts.github_app_type,
+      selected_installation_id: github_connection_attempts.selected_installation_id,
+      github_user_id: github_connection_attempts.github_user_id,
+    })
+    .from(github_connection_attempts)
+    .where(
+      and(
+        eq(github_connection_attempts.id, attemptId),
+        eq(github_connection_attempts.kilo_user_id, userId),
+        or(activeAttemptPredicate(), replayableAttemptPredicate())
+      )
+    )
+    .limit(1);
+  if (!attempt) return null;
+  return attempt;
+}
+
 export async function completeGitHubConnectionAttempt(input: {
   attemptId: string;
   userId: string;
@@ -161,10 +194,10 @@ export async function completeGitHubConnectionAttempt(input: {
   candidate: GitHubInstallationCandidate;
   authorizeOwner: (owner: Owner) => Promise<void>;
 }) {
-  // Read scoped to this caller's own attempt, but deliberately without the
-  // consumed/expiry predicates used by the picker reads: the documented
-  // idempotent replay below runs against an already-consumed row that carries
-  // `completed_integration_id`, and Postgres must not hide it from us.
+  // Read scoped to this caller's own attempt. The active predicate covers
+  // fresh attempts, while the replayable predicate lets the documented
+  // idempotent replay below read an already-consumed row that carries
+  // `completed_integration_id`.
   const [initialAttempt] = await db
     .select()
     .from(github_connection_attempts)
@@ -172,23 +205,21 @@ export async function completeGitHubConnectionAttempt(input: {
       and(
         eq(github_connection_attempts.id, input.attemptId),
         eq(github_connection_attempts.kilo_user_id, input.userId),
-        eq(github_connection_attempts.github_user_id, input.githubUserId)
+        eq(github_connection_attempts.github_user_id, input.githubUserId),
+        or(activeAttemptPredicate(), replayableAttemptPredicate())
       )
     )
     .limit(1);
   if (!initialAttempt) return { ok: false as const, reason: 'installation_unavailable' as const };
-  if (
-    initialAttempt.completed_integration_id &&
-    initialAttempt.selected_installation_id === input.candidate.installationId
-  ) {
-    return { ok: true as const, integrationId: initialAttempt.completed_integration_id };
+  if (initialAttempt.completed_integration_id) {
+    return initialAttempt.selected_installation_id === input.candidate.installationId
+      ? { ok: true as const, integrationId: initialAttempt.completed_integration_id }
+      : { ok: false as const, reason: 'installation_unavailable' as const };
   }
   // The recorded eligible-installation entry supplies the installation id,
   // account id, login and account type that the provider reads and the connect
   // below use. A candidate this attempt did not record returns
   // `installation_unavailable` before the first provider read runs.
-  if (initialAttempt.consumed_at || new Date(initialAttempt.expires_at) <= new Date())
-    return { ok: false as const, reason: 'installation_unavailable' as const };
   if (initialAttempt.selected_installation_id !== input.candidate.installationId)
     return { ok: false as const, reason: 'installation_unavailable' as const };
   const storedCandidate = matchStoredCandidate(
@@ -259,7 +290,8 @@ export async function completeGitHubConnectionAttempt(input: {
       .where(
         and(
           eq(github_connection_attempts.id, input.attemptId),
-          eq(github_connection_attempts.kilo_user_id, input.userId)
+          eq(github_connection_attempts.kilo_user_id, input.userId),
+          or(activeAttemptPredicate(), replayableAttemptPredicate())
         )
       )
       .for('update');
@@ -275,8 +307,6 @@ export async function completeGitHubConnectionAttempt(input: {
         integrationId: attempt.completed_integration_id,
         roleTransfers: [],
       };
-    if (attempt.consumed_at || new Date(attempt.expires_at) <= new Date())
-      return { ok: false as const, reason: 'installation_unavailable' as const };
     // Same helper as the pre-provider check above, so the two checks cannot
     // drift apart.
     const storedCandidate = matchStoredCandidate(attempt.eligible_installations, input.candidate);

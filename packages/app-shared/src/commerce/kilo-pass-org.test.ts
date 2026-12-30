@@ -6,11 +6,13 @@ import {
   KILO_PASS_ORG_BONUS_STATES,
   KILO_PASS_ORG_LIVE_AGREEMENT_STATES,
   KILO_PASS_ORG_PROCESSING_CONDITIONS,
+  KILO_PASS_ORG_PROCESSING_RUN_STATES,
   KILO_PASS_ORG_SUMMARY_STATES,
   KiloPassOrgAgreementState,
   KiloPassOrgBonusMode,
   KiloPassOrgBonusState,
   KiloPassOrgProcessingCondition,
+  KiloPassOrgProcessingRunState,
   KiloPassOrgSummaryState,
   classifyKiloPassOrgProcessingCondition,
   isKiloPassOrgLiveAgreementState,
@@ -20,6 +22,7 @@ import {
   type KiloPassOrgTerms,
   type KiloPassOrgLiveAgreementState,
   type KiloPassOrgProcessingCondition as KiloPassOrgProcessingConditionValue,
+  type KiloPassOrgProcessingRunState as KiloPassOrgProcessingRunStateValue,
   type KiloPassOrgSummaryState as KiloPassOrgSummaryStateValue,
 } from './kilo-pass-org';
 
@@ -70,6 +73,22 @@ describe('Organization Kilo Pass contract', () => {
     ]);
     expectTypeOf<KiloPassOrgProcessingConditionValue>().toEqualTypeOf<
       (typeof KILO_PASS_ORG_PROCESSING_CONDITIONS)[number]
+    >();
+  });
+
+  it('keeps canonical processing run states and derived tuples in sync', () => {
+    expect(KILO_PASS_ORG_PROCESSING_RUN_STATES).toEqual([
+      'pending',
+      'running',
+      'succeeded',
+      'blocked',
+      'failed',
+    ]);
+    expect(Object.values(KiloPassOrgProcessingRunState)).toEqual([
+      ...KILO_PASS_ORG_PROCESSING_RUN_STATES,
+    ]);
+    expectTypeOf<KiloPassOrgProcessingRunStateValue>().toEqualTypeOf<
+      (typeof KILO_PASS_ORG_PROCESSING_RUN_STATES)[number]
     >();
   });
 

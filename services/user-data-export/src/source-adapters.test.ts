@@ -22,6 +22,7 @@ import {
   type SourceQueryDefinition,
 } from './source-adapters';
 import { TerminalExportError } from './errors';
+import { safeError } from './logging';
 
 type Call = { text: string; values: unknown[] };
 
@@ -293,6 +294,9 @@ describe('warehouse scoping guard', () => {
     'contributorChampionContributorUserQuery',
     'contributorChampionEventUserQuery',
     'contributorChampionMembershipUserQuery',
+    'todoListUserQuery',
+    'todoItemUserQuery',
+    'todoItemSessionUserQuery',
   ];
   it('pairs every warehouse source with both subject variants', () => {
     const names = Object.keys(warehouseQueries).filter(
@@ -528,6 +532,9 @@ describe('warehouse availability probe', () => {
       'contributor_champion_events',
       'contributor_champion_memberships',
       'api_request_log_2',
+      'todo_lists',
+      'todo_items',
+      'todo_item_sessions',
     ]);
   });
 
@@ -605,6 +612,9 @@ describe('source adapters', () => {
       'contributor_champion_events',
       'contributor_champion_memberships',
       'api_request_log_2',
+      'todo_lists',
+      'todo_items',
+      'todo_item_sessions',
     ]);
   });
 
@@ -3798,5 +3808,274 @@ describe('v2 sessions and closed turns export', () => {
       )?.requiredColumns;
       expect(required).toEqual(expect.arrayContaining([...definition.columns]));
     }
+  });
+});
+
+describe('todo export sources', () => {
+  const TODO_LIST_ROW = {
+    id: 'list-canary-1',
+    kilo_user_id: 'owner-user',
+    organization_id: 'org-canary-1',
+    name: 'Synthetic list canary',
+    emoji: 'Synthetic',
+    git_url: 'https://example.test/todo-canary',
+    mode: 'code',
+    model: 'synthetic/model',
+    variant: 'high',
+    position: 'a0',
+    archived_at: '2026-08-01T00:00:00.000Z',
+    created_at: '2026-01-01T00:00:00.000Z',
+    updated_at: '2026-02-01T00:00:00.000Z',
+  };
+
+  const TODO_ITEM_ROW = {
+    id: 'item-canary-1',
+    list_id: 'list-canary-1',
+    kilo_user_id: 'owner-user',
+    title: 'Synthetic item canary',
+    notes: 'Synthetic notes canary',
+    done_at: '2026-08-02T00:00:00.000Z',
+    position: 'a0',
+    created_at: '2026-01-01T00:00:00.000Z',
+    updated_at: '2026-02-01T00:00:00.000Z',
+  };
+
+  const TODO_ITEM_SESSION_ROW = {
+    todo_item_id: 'item-canary-1',
+    session_id: 'session-canary-1',
+    kilo_user_id: 'owner-user',
+    origin: 'started',
+    linked_at: '2026-08-03T00:00:00.000Z',
+  };
+
+  it('exports every todo list field for the user subject and omits owner and bookkeeping columns', async () => {
+    const { adapters, warehouseCalls } = harness([TODO_LIST_ROW]);
+
+    const page = await requireAdapter(adapters, 'todo_lists').readPage?.({
+      ...READ_PAGE_INPUT,
+      cursor: { key: ['list-canary-0'] },
+      limit: 1,
+    });
+
+    expect(warehouseCalls).toEqual([
+      {
+        text: expect.stringContaining('FROM todo_lists'),
+        values: ['owner-user', 'list-canary-0', 1],
+      },
+    ]);
+    expect(warehouseCalls[0].text).toContain('WHERE kilo_user_id = $1');
+    expect(warehouseCalls[0].text).toContain('id::text > $2::text');
+    expect(warehouseCalls[0].text).toContain('ORDER BY id::text');
+    expect(warehouseCalls[0].text).not.toContain('organization_id');
+    expect(warehouseCalls[0].text).not.toContain('created_at');
+    expect(warehouseCalls[0].text).not.toContain('updated_at');
+    expect(page?.records).toEqual([
+      { source: 'todo_lists', id: 'list-canary-1', field: 'name', value: 'Synthetic list canary' },
+      { source: 'todo_lists', id: 'list-canary-1', field: 'emoji', value: 'Synthetic' },
+      {
+        source: 'todo_lists',
+        id: 'list-canary-1',
+        field: 'git_url',
+        value: 'https://example.test/todo-canary',
+      },
+      { source: 'todo_lists', id: 'list-canary-1', field: 'mode', value: 'code' },
+      { source: 'todo_lists', id: 'list-canary-1', field: 'model', value: 'synthetic/model' },
+      { source: 'todo_lists', id: 'list-canary-1', field: 'variant', value: 'high' },
+      { source: 'todo_lists', id: 'list-canary-1', field: 'position', value: 'a0' },
+      {
+        source: 'todo_lists',
+        id: 'list-canary-1',
+        field: 'archived_at',
+        value: '2026-08-01T00:00:00.000Z',
+      },
+    ]);
+    expect(page?.nextCursor).toEqual({ key: ['list-canary-1'] });
+  });
+
+  it('exports todo items with notes and completion timestamps at a bounded page size', async () => {
+    const notes = 'Synthetic notes canary — 日本語';
+    const { adapters, warehouseCalls } = harness([{ ...TODO_ITEM_ROW, notes }]);
+
+    const page = await requireAdapter(adapters, 'todo_items').readPage?.({
+      ...READ_PAGE_INPUT,
+      cursor: { key: ['item-canary-0'] },
+      limit: 1,
+    });
+
+    expect(warehouseCalls).toEqual([
+      {
+        text: expect.stringContaining('FROM todo_items'),
+        values: ['owner-user', 'item-canary-0', 1],
+      },
+    ]);
+    expect(warehouseCalls[0].text).toContain('WHERE kilo_user_id = $1');
+    expect(warehouseCalls[0].text).toContain('id::text > $2::text');
+    expect(warehouseCalls[0].text).toContain('ORDER BY id::text');
+    expect(warehouseCalls[0].text).not.toContain('organization_id');
+    expect(warehouseCalls[0].text).not.toContain('created_at');
+    expect(warehouseCalls[0].text).not.toContain('updated_at');
+    expect(page?.records).toEqual([
+      { source: 'todo_items', id: 'item-canary-1', field: 'list_id', value: 'list-canary-1' },
+      { source: 'todo_items', id: 'item-canary-1', field: 'title', value: 'Synthetic item canary' },
+      { source: 'todo_items', id: 'item-canary-1', field: 'notes', value: notes },
+      {
+        source: 'todo_items',
+        id: 'item-canary-1',
+        field: 'done_at',
+        value: '2026-08-02T00:00:00.000Z',
+      },
+      { source: 'todo_items', id: 'item-canary-1', field: 'position', value: 'a0' },
+    ]);
+    expect(page?.nextCursor).toEqual({ key: ['item-canary-1'] });
+
+    const pageSize = requireAdapter(adapters, 'todo_items').pageSize ?? Infinity;
+    expect(pageSize).toBe(25);
+    // Bound the page by the serialized worst case, not the raw character counts: both
+    // capped text columns can be control characters (six bytes each as JSON escapes), and
+    // each row emits five record envelopes.
+    const id = '00000000-0000-0000-0000-000000000000';
+    const worstRowRecords = [
+      { source: 'todo_items', id, field: 'list_id', value: id },
+      { source: 'todo_items', id, field: 'title', value: '\u0000'.repeat(500) },
+      { source: 'todo_items', id, field: 'notes', value: '\u0000'.repeat(10_000) },
+      {
+        source: 'todo_items',
+        id,
+        field: 'done_at',
+        value: '2026-08-02T00:00:00.000Z',
+      },
+      { source: 'todo_items', id, field: 'position', value: '' },
+    ];
+    const worstRowBytes = Buffer.byteLength(JSON.stringify(worstRowRecords));
+    expect(pageSize * worstRowBytes).toBeLessThanOrEqual(2 * 1024 * 1024);
+  });
+
+  it('pages todo item sessions on their primary key and keys records by session id', async () => {
+    const { adapters, warehouseCalls } = harness([TODO_ITEM_SESSION_ROW]);
+
+    const page = await requireAdapter(adapters, 'todo_item_sessions').readPage?.({
+      ...READ_PAGE_INPUT,
+      cursor: { key: ['session-canary-0', 'owner-user'] },
+      limit: 1,
+    });
+
+    expect(warehouseCalls).toEqual([
+      {
+        text: expect.stringContaining('FROM todo_item_sessions'),
+        values: ['owner-user', 'session-canary-0', 'owner-user', 1],
+      },
+    ]);
+    expect(warehouseCalls[0].text).toContain('WHERE kilo_user_id = $1');
+    expect(warehouseCalls[0].text).toContain(
+      'AND ($2::text IS NULL OR (session_id, kilo_user_id) > ($2::text, $3::text))'
+    );
+    expect(warehouseCalls[0].text).toContain(
+      'ORDER BY todo_item_sessions.session_id, todo_item_sessions.kilo_user_id'
+    );
+    expect(warehouseCalls[0].text).not.toContain('organization_id');
+    expect(page?.records).toEqual([
+      {
+        source: 'todo_item_sessions',
+        id: 'session-canary-1',
+        field: 'todo_item_id',
+        value: 'item-canary-1',
+      },
+      {
+        source: 'todo_item_sessions',
+        id: 'session-canary-1',
+        field: 'session_id',
+        value: 'session-canary-1',
+      },
+      { source: 'todo_item_sessions', id: 'session-canary-1', field: 'origin', value: 'started' },
+      {
+        source: 'todo_item_sessions',
+        id: 'session-canary-1',
+        field: 'linked_at',
+        value: '2026-08-03T00:00:00.000Z',
+      },
+    ]);
+    expect(page?.nextCursor).toEqual({ key: ['session-canary-1', 'owner-user'] });
+  });
+
+  it.each(['todo_lists', 'todo_items', 'todo_item_sessions'])(
+    'refuses an organization read of %s',
+    async name => {
+      const { adapters, warehouseCalls } = harness();
+
+      await expect(requireAdapter(adapters, name).readPage?.(ORG_READ_PAGE_INPUT)).rejects.toThrow(
+        'no organization scope'
+      );
+      expect(warehouseCalls).toEqual([]);
+    }
+  );
+
+  it('registers all todo sources as user-only with no organization query', () => {
+    const orgTables = Object.values(sourceQueryDefinitions)
+      .filter(definition => definition.scope === 'organization_id = $1')
+      .map(definition => definition.table);
+    for (const name of ['todo_lists', 'todo_items', 'todo_item_sessions']) {
+      expect(USER_ONLY_SOURCES.has(name)).toBe(true);
+      expect(orgTables).not.toContain(name);
+    }
+  });
+
+  it('probes every todo column for user subjects without requiring organization_id', () => {
+    const { adapters } = harness();
+    const requirements = new Map(
+      warehouseRequirements(adapters, 'user').map(item => [item.table, item.requiredColumns])
+    );
+
+    expect(requirements.get('todo_lists')).toEqual(
+      expect.arrayContaining([
+        'kilo_user_id',
+        'id',
+        'name',
+        'emoji',
+        'git_url',
+        'mode',
+        'model',
+        'variant',
+        'position',
+        'archived_at',
+      ])
+    );
+    expect(requirements.get('todo_lists')).not.toContain('organization_id');
+    expect(requirements.get('todo_items')).toEqual(
+      expect.arrayContaining([
+        'kilo_user_id',
+        'id',
+        'list_id',
+        'title',
+        'notes',
+        'done_at',
+        'position',
+      ])
+    );
+    expect(requirements.get('todo_items')).not.toContain('organization_id');
+    expect(requirements.get('todo_item_sessions')).toEqual(
+      expect.arrayContaining(['kilo_user_id', 'todo_item_id', 'session_id', 'origin', 'linked_at'])
+    );
+    expect(requirements.get('todo_item_sessions')).not.toContain('organization_id');
+  });
+
+  it('sanitizes todo read errors without leaking canary values', async () => {
+    const canary = 'CANARY_TODO_READ_ERROR_PII';
+    const warehouseQuery: ReplicaQuery = async () => {
+      throw new Error(`query failed: ${canary}`);
+    };
+    const adapters = createSourceAdapters({ warehouseQuery });
+
+    let caught: unknown;
+    try {
+      await requireAdapter(adapters, 'todo_lists').readPage?.(READ_PAGE_INPUT);
+    } catch (error) {
+      caught = error;
+    }
+
+    expect(caught).toBeInstanceOf(Error);
+    expect(String((caught as Error).message)).toContain(canary);
+    const serialized = JSON.stringify(safeError(caught));
+    expect(serialized).not.toContain(canary);
+    expect(serialized).not.toContain('query');
   });
 });

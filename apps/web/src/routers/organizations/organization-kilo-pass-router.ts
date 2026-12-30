@@ -10,8 +10,11 @@ import {
   KILO_PASS_ORG_BONUS_MODES,
   KILO_PASS_ORG_BONUS_STATES,
   KILO_PASS_ORG_PROCESSING_CONDITIONS,
+  KILO_PASS_ORG_PROCESSING_RUN_STATES,
   KILO_PASS_ORG_SUMMARY_STATES,
   KILO_PASS_TIERS,
+  KiloPassOrgAgreementState,
+  type KiloPassOrgTerms,
 } from '@kilocode/app-shared/commerce';
 import { organizationKiloPassService } from '@/lib/kilo-pass-org/service';
 import { getActiveKiloPassSeatSubscription } from '@/lib/kilo-pass-org/seat-subscription';
@@ -62,7 +65,7 @@ const OrganizationKiloPassStateSchema = z.enum(KILO_PASS_ORG_SUMMARY_STATES);
 const CommercialStateSchema = z.enum(KILO_PASS_ORG_AGREEMENT_STATES);
 const BonusStateSchema = z.enum(KILO_PASS_ORG_BONUS_STATES);
 const ProcessingConditionSchema = z.enum(KILO_PASS_ORG_PROCESSING_CONDITIONS);
-const TermsSchema = z.object({
+const TermsSchema: z.ZodType<KiloPassOrgTerms> = z.object({
   tier: TierSchema,
   tierName: z.string().min(1),
   pricePerPassUsd: z.number().nonnegative(),
@@ -73,6 +76,9 @@ const TermsSchema = z.object({
 });
 
 const TimestampSchema = z.iso.datetime();
+const WindowSchema = z.object({ startsAt: TimestampSchema, endsAt: TimestampSchema });
+const AllocationKindSchema = z.enum(['parent', 'child']);
+const CadenceSchema = z.enum(KILO_PASS_CADENCES);
 const SummaryOutputSchema = z.object({
   state: OrganizationKiloPassStateSchema,
   commercialState: CommercialStateSchema.nullable(),
@@ -80,7 +86,7 @@ const SummaryOutputSchema = z.object({
   agreement: z
     .object({
       tier: TierSchema,
-      cadence: z.enum(KILO_PASS_CADENCES),
+      cadence: CadenceSchema,
       paidSeatCount: z.number().int().nonnegative(),
       planVersion: z.number().int().nonnegative(),
       paidThrough: TimestampSchema.nullable(),
@@ -90,7 +96,7 @@ const SummaryOutputSchema = z.object({
 });
 const SetupOutputSchema = z.object({
   paidSeatCount: z.number().int().nonnegative(),
-  cadence: z.enum(KILO_PASS_CADENCES),
+  cadence: CadenceSchema,
   renewalAt: TimestampSchema,
   planVersion: z.number().int().nonnegative(),
   children: z.array(z.object({ id: z.uuid(), name: z.string().min(1) })),
@@ -100,7 +106,7 @@ const CurrentAllocationSchema = z.object({
   organizationId: z.uuid(),
   organizationName: z.string().min(1),
   passCount: z.number().int().nonnegative(),
-  kind: z.enum(['parent', 'child']),
+  kind: AllocationKindSchema,
   hasProratedCredits: z.boolean(),
   baseCreditsMicrodollars: z.number().int().nonnegative(),
   qualifyingSpendMicrodollars: z.number().int().nonnegative(),
@@ -112,7 +118,7 @@ const UsageOutputSchema = z
   .object({
     tier: TierSchema,
     terms: TermsSchema,
-    currentWindow: z.object({ startsAt: TimestampSchema, endsAt: TimestampSchema }),
+    currentWindow: WindowSchema,
     currentAllocations: z.array(CurrentAllocationSchema),
   })
   .nullable();
@@ -121,19 +127,19 @@ const DetailOutputSchema = z.object({
   commercialState: CommercialStateSchema,
   processingCondition: ProcessingConditionSchema,
   tier: TierSchema,
-  cadence: z.enum(KILO_PASS_CADENCES),
+  cadence: CadenceSchema,
   terms: TermsSchema,
   paidSeatCount: z.number().int().nonnegative(),
   nextPaidSeatCount: z.number().int().nonnegative(),
   planVersion: z.number().int().nonnegative(),
   paidThrough: TimestampSchema.nullable(),
-  currentWindow: z.object({ startsAt: TimestampSchema, endsAt: TimestampSchema }).nullable(),
+  currentWindow: WindowSchema.nullable(),
   nextWindowStartsAt: TimestampSchema.nullable(),
   latestRun: z
     .object({
       id: z.uuid(),
-      state: z.enum(['pending', 'running', 'succeeded', 'blocked', 'failed']),
-      window: z.object({ startsAt: TimestampSchema, endsAt: TimestampSchema }),
+      state: z.enum(KILO_PASS_ORG_PROCESSING_RUN_STATES),
+      window: WindowSchema,
       failureCode: z.string().nullable(),
       attemptCount: z.number().int().nonnegative(),
     })
@@ -144,7 +150,7 @@ const DetailOutputSchema = z.object({
       organizationId: z.uuid(),
       organizationName: z.string().min(1),
       passCount: z.number().int().nonnegative(),
-      kind: z.enum(['parent', 'child']),
+      kind: AllocationKindSchema,
     })
   ),
 });
@@ -158,14 +164,26 @@ const UpdateAllocationOutputSchema = z.object({
   nextWindowStartsAt: TimestampSchema,
 });
 const CancelOutputSchema = z.object({
-  state: z.literal('cancel_at_period_end'),
+  state: z.literal(KiloPassOrgAgreementState.CancelAtPeriodEnd),
   effectiveAt: TimestampSchema,
 });
-const ResumeOutputSchema = z.object({ state: z.literal('active') });
+const ResumeOutputSchema = z.object({ state: z.literal(KiloPassOrgAgreementState.Active) });
 const RetryRunOutputSchema = z.object({
   runId: z.uuid(),
-  window: z.object({ startsAt: TimestampSchema, endsAt: TimestampSchema }),
+  window: WindowSchema,
 });
+
+export type OrganizationKiloPassServiceOutputs = {
+  getSummary: z.infer<typeof SummaryOutputSchema>;
+  getSetup: z.infer<typeof SetupOutputSchema>;
+  getDetail: z.infer<typeof DetailOutputSchema>;
+  getUsage: z.infer<typeof UsageOutputSchema>;
+  createCheckout: z.infer<typeof CheckoutOutputSchema>;
+  updateAllocation: z.infer<typeof UpdateAllocationOutputSchema>;
+  cancel: z.infer<typeof CancelOutputSchema>;
+  resume: z.infer<typeof ResumeOutputSchema>;
+  retryRun: z.infer<typeof RetryRunOutputSchema>;
+};
 
 /** Billing access applies only to the parent agreement owner, never a child org. */
 function assertParentOrganization(organization: Organization): void {

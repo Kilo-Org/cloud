@@ -38,16 +38,18 @@ describe('stuck-job invariant', () => {
       completions({
         'web.sync_providers': NOW - 3 * HOUR,
         'web.prune_sign_in_contexts': NOW - 4 * HOUR,
+        'web.reap_abandoned_kfactory_uploads': NOW - 4 * HOUR,
       }),
       NOW
     );
     if (result.kind !== 'ok') throw new Error('expected ok');
     expect(result.findings.map(finding => finding.mechanism).sort()).toEqual([
       'invariant:stuck_job:web.prune_sign_in_contexts',
+      'invariant:stuck_job:web.reap_abandoned_kfactory_uploads',
       'invariant:stuck_job:web.sync_providers',
     ]);
     const fingerprints = new Set(result.findings.map(finding => finding.fingerprint));
-    expect(fingerprints.size).toBe(2);
+    expect(fingerprints.size).toBe(3);
     expect(fingerprints.has(stuckJobFingerprint('web.sync_providers'))).toBe(true);
   });
 
@@ -122,6 +124,22 @@ describe('stuck-job invariant', () => {
     expect(names).toEqual([...names].sort());
     expect(new Set(names).size).toBe(names.length);
     expect(names.length).toBeLessThan(MAX_FINDINGS_PER_DETECTOR);
+  });
+
+  it('tolerates a missed hourly run of the abandoned KFactory upload cleanup', () => {
+    const jobName = 'web.reap_abandoned_kfactory_uploads';
+    const job = MONITORED_JOBS.find(candidate => candidate.jobName === jobName);
+    if (job === undefined) throw new Error('expected the KFactory cleanup to be monitored');
+    const fresh = evaluateStuckJobs(completions({ [jobName]: NOW - 2 * HOUR }), NOW);
+    const stale = evaluateStuckJobs(
+      completions({ [jobName]: NOW - (job.maxGapMinutes + 1) * MINUTE }),
+      NOW
+    );
+    if (fresh.kind !== 'ok' || stale.kind !== 'ok') throw new Error('expected ok');
+    expect(fresh.findings).toEqual([]);
+    expect(stale.findings.map(finding => finding.mechanism)).toEqual([
+      `invariant:stuck_job:${jobName}`,
+    ]);
   });
 });
 
@@ -243,6 +261,24 @@ describe('monitored jobs match the repository', () => {
       throw new Error(`cron schedule never fires twice in 14 days: ${schedule}`);
     return maxInterval;
   }
+
+  it('monitors the abandoned KFactory upload cleanup at its hourly schedule', () => {
+    const slug = 'reap-abandoned-kfactory-uploads';
+    const entry = scheduledJobs().get(slug);
+    if (entry === undefined) throw new Error(`expected ${slug} to be scheduled`);
+    expect(entry).toEqual({
+      jobName: 'web.reap_abandoned_kfactory_uploads',
+      schedule: '37 * * * *',
+    });
+    expect(cronMaxIntervalMinutes(entry.schedule)).toBe(60);
+    const monitored = MONITORED_JOBS.find(
+      job => job.jobName === 'web.reap_abandoned_kfactory_uploads'
+    );
+    expect(monitored).toEqual({
+      jobName: 'web.reap_abandoned_kfactory_uploads',
+      maxGapMinutes: 180,
+    });
+  });
 
   it('lists exactly the scheduled emitted jobs, each tolerating one missed run', () => {
     const scheduled = scheduledJobs();

@@ -4,10 +4,7 @@ import { useCallback, useEffect, useMemo, useState } from 'react';
 import type { OrganizationSettings } from '@kilocode/db/schema-types';
 import type { Organization } from '@kilocode/db/schema';
 import type { OrganizationRole } from '@kilocode/web-shared/lib/organizations/organization-types';
-import {
-  useOrganizationWithMembers,
-  useUpdateOrganizationSettings,
-} from '@/app/api/organizations/hooks';
+import { useUpdateOrganizationSettings } from '@/app/api/organizations/hooks';
 import {
   useOpenRouterModels,
   useOpenRouterModelsAndProviders,
@@ -19,6 +16,7 @@ import {
 import { normalizeInferenceProviderId } from '@kilocode/web-shared/lib/ai-gateway/providers/openrouter/inference-provider-id';
 import { OrganizationAdminContextProvider } from '../OrganizationContextWrapper';
 import { useUserOrganizationRole } from '../OrganizationContext';
+import { useOrganizationSnapshot } from '../use-organization-snapshot';
 import { SetPageTitle } from '@/components/SetPageTitle';
 import { Tabs, TabsContent, TabsList, TabsTrigger } from '@/components/ui/tabs';
 import { Button } from '@/components/ui/button';
@@ -98,10 +96,7 @@ export function OrganizationProvidersAndModelsPage({
   role,
   initialOrganization,
 }: Props) {
-  const { data: organizationData } = useOrganizationWithMembers(organizationId, {
-    enabled: !initialOrganization,
-  });
-  const organization = organizationData ?? initialOrganization;
+  const organization = useOrganizationSnapshot(organizationId, initialOrganization);
   if (!organization) return null;
 
   const isEnterprise = organization.plan === 'enterprise';

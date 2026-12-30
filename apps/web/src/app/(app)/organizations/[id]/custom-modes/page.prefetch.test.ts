@@ -130,7 +130,7 @@ describe('OrganizationCustomModesPage prefetch', () => {
     const rendered = collectElements(content).find(
       element => element.type === mockCustomModesLayout
     );
-    expect(rendered?.props).toMatchObject({
+    expect(rendered?.props).toEqual({
       organizationId: ORG_ID,
       role: 'owner',
       initialOrganization: {

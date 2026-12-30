@@ -494,9 +494,28 @@ describe('OrganizationProvidersAndModelsPage initial render and tab mounting', (
     expect(html).not.toContain('data-tab="models"');
   });
 
-  it('prefers fresh organizationData over initialOrganization once withMembers resolves', () => {
+  it('ignores cached organization data that predates the server snapshot', () => {
+    mockUseOrganizationWithMembers.mockReturnValue({
+      data: mockOrganization,
+      dataUpdatedAt: 1,
+    });
+
     const html = renderPage('member', {
       initialOrganization: { plan: 'teams', settings: {} },
+    });
+
+    expect(html).toContain('data-card="auto-routing"');
+    expect(html).not.toContain('data-tab="models"');
+  });
+
+  it('keeps the enterprise view on first render even when cached data has a newer timestamp', () => {
+    mockUseOrganizationWithMembers.mockReturnValue({
+      data: { ...mockOrganization, plan: 'teams' },
+      dataUpdatedAt: Number.MAX_SAFE_INTEGER,
+    });
+
+    const html = renderPage('member', {
+      initialOrganization: { plan: 'enterprise', settings: {} },
     });
 
     expect(html).toContain('data-tab="models"');

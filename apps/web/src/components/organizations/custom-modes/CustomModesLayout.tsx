@@ -4,11 +4,7 @@ import { useState, useMemo } from 'react';
 import { useRouter } from 'next/navigation';
 import type { Organization } from '@kilocode/db/schema';
 import { motion } from 'motion/react';
-import {
-  useOrganizationModes,
-  useDeleteOrganizationMode,
-  useOrganizationWithMembers,
-} from '@/app/api/organizations/hooks';
+import { useOrganizationModes, useDeleteOrganizationMode } from '@/app/api/organizations/hooks';
 import { Button } from '@/components/ui/button';
 import { LockableContainer } from '../LockableContainer';
 import { Badge } from '@/components/ui/badge';
@@ -40,6 +36,7 @@ import { ORG_AUTO_MODEL } from '@kilocode/web-shared/lib/ai-gateway/auto-model';
 import type { OrganizationRole } from '@kilocode/web-shared/lib/organizations/organization-types';
 import { canManageOrganization } from '@kilocode/app-shared/organizations';
 import { useEffectiveOrganizationRole } from '../OrganizationContextWrapper';
+import { useOrganizationSnapshot } from '../use-organization-snapshot';
 
 type CustomModesLayoutProps = {
   organizationId: string;
@@ -221,10 +218,7 @@ export function CustomModesLayout({
   const router = useRouter();
   const { userRole: currentRole, isKiloAdmin } = useEffectiveOrganizationRole(role);
   const { data, isLoading, error, refetch } = useOrganizationModes(organizationId);
-  const { data: organizationData } = useOrganizationWithMembers(organizationId, {
-    enabled: !initialOrganization,
-  });
-  const organization = organizationData ?? initialOrganization;
+  const organization = useOrganizationSnapshot(organizationId, initialOrganization);
   const deleteMutation = useDeleteOrganizationMode();
   const [deleteDialogOpen, setDeleteDialogOpen] = useState(false);
   const [modeToDelete, setModeToDelete] = useState<DisplayMode | null>(null);

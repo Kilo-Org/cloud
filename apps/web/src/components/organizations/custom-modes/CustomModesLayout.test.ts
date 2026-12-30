@@ -36,6 +36,7 @@ const mockRouterRefresh = jest.fn();
 const mockUseFeatureFlagEnabled = jest.fn(() => false);
 const mockRefetch = jest.fn<() => Promise<void>>();
 const mockErrorCard = jest.fn((_props: ErrorCardProps) => null);
+const mockModeDrawer = jest.fn((_props: { children?: React.ReactNode }) => null);
 let CustomModesLayout: typeof CustomModesLayoutComponent;
 
 jest.mock('@tanstack/react-query', () => ({
@@ -153,7 +154,7 @@ jest.mock('@/components/ui/dialog', () => ({
 }));
 
 jest.mock('./ModeDrawer', () => ({
-  ModeDrawer: () => null,
+  ModeDrawer: (props: { children?: React.ReactNode }) => mockModeDrawer(props),
 }));
 
 jest.mock('./NewModeForm', () => ({
@@ -264,6 +265,87 @@ describe('CustomModesLayout', () => {
 
     expect(html).toContain('org/route');
     expect(html).toContain('Saved Organization Auto route (inactive)');
+    const drawerProps = mockModeDrawer.mock.calls[0]?.[0];
+    const modeForm = React.isValidElement<{ canSetDefaultModel?: boolean }>(drawerProps?.children)
+      ? drawerProps.children
+      : undefined;
+    expect(modeForm?.props.canSetDefaultModel).toBe(true);
+  });
+
+  it('does not let stale cached organization data shadow initialOrganization', () => {
+    mockUseFeatureFlagEnabled.mockReturnValue(true);
+    mockUseOrganizationModes.mockReturnValue({
+      data: { modes: [] },
+      isLoading: false,
+      error: null,
+      refetch: mockRefetch,
+    });
+    mockUseOrganizationWithMembers.mockReturnValue({
+      data: {
+        plan: 'teams',
+        settings: { org_auto_model: { routes: { code: 'stale/route' } } },
+      },
+      dataUpdatedAt: 1,
+    });
+
+    const html = renderToStaticMarkup(
+      createElement(CustomModesLayout, {
+        organizationId: 'org-1',
+        role: 'owner',
+        initialOrganization: {
+          plan: 'enterprise',
+          settings: {
+            org_auto_model: { routes: { code: 'fresh/route' } },
+          } as never,
+        },
+      })
+    );
+
+    expect(html).toContain('fresh/route');
+    expect(html).not.toContain('stale/route');
+    const drawerProps = mockModeDrawer.mock.calls[0]?.[0];
+    const modeForm = React.isValidElement<{ canSetDefaultModel?: boolean }>(drawerProps?.children)
+      ? drawerProps.children
+      : undefined;
+    expect(modeForm?.props.canSetDefaultModel).toBe(true);
+  });
+
+  it('prefers the server snapshot on first render even when cached data has a newer timestamp', () => {
+    mockUseFeatureFlagEnabled.mockReturnValue(true);
+    mockUseOrganizationModes.mockReturnValue({
+      data: { modes: [] },
+      isLoading: false,
+      error: null,
+      refetch: mockRefetch,
+    });
+    mockUseOrganizationWithMembers.mockReturnValue({
+      data: {
+        plan: 'teams',
+        settings: { org_auto_model: { routes: { code: 'cached/route' } } },
+      },
+      dataUpdatedAt: Number.MAX_SAFE_INTEGER,
+    });
+
+    const html = renderToStaticMarkup(
+      createElement(CustomModesLayout, {
+        organizationId: 'org-1',
+        role: 'owner',
+        initialOrganization: {
+          plan: 'enterprise',
+          settings: {
+            org_auto_model: { routes: { code: 'fresh/route' } },
+          } as never,
+        },
+      })
+    );
+
+    expect(html).toContain('fresh/route');
+    expect(html).not.toContain('cached/route');
+    const drawerProps = mockModeDrawer.mock.calls[0]?.[0];
+    const modeForm = React.isValidElement<{ canSetDefaultModel?: boolean }>(drawerProps?.children)
+      ? drawerProps.children
+      : undefined;
+    expect(modeForm?.props.canSetDefaultModel).toBe(true);
   });
 
   it('queries organization modes unbatched with bounded transient retries', () => {

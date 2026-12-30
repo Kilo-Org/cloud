@@ -1,13 +1,20 @@
 /* eslint-disable @typescript-eslint/no-require-imports, @typescript-eslint/no-var-requires -- Register Jest mocks before loading the component. */
 import { beforeEach, jest } from '@jest/globals';
 import { createRequire } from 'node:module';
+import { strToU8, zipSync } from 'fflate';
 import React, { act, createElement } from 'react';
 import { renderToStaticMarkup } from 'react-dom/server';
 import type * as SkillsTabModule from './SkillsTab';
-import type { ProfileSkill } from '@/hooks/useCloudAgentProfiles';
+import type { CreateCustomSkillsResult, ProfileSkill } from '@/hooks/useCloudAgentProfiles';
 
 const mockMutations = {
   createCustomSkill: { mutateAsync: jest.fn() },
+  createCustomSkills: {
+    mutateAsync: jest.fn<() => Promise<CreateCustomSkillsResult>>(async () => ({
+      saved: false,
+      results: [],
+    })),
+  },
   createSkillsShSkill: { mutateAsync: jest.fn(), isPending: false },
   deleteSkill: { mutateAsync: jest.fn() },
   setSkillEnabled: { mutateAsync: jest.fn(), isPending: false },
@@ -16,6 +23,10 @@ const mockUseProfileMutations = jest.fn(() => mockMutations);
 
 jest.mock('@/hooks/useCloudAgentProfiles', () => ({
   useProfileMutations: () => mockUseProfileMutations(),
+}));
+
+jest.mock('sonner', () => ({
+  toast: { success: jest.fn(), error: jest.fn() },
 }));
 
 const { SkillsTab, skillsShSourceError, skillsShSubmitError } =
@@ -83,6 +94,17 @@ function renderSkillsTab(skills: ProfileSkill[], readOnly = false): string {
   );
 }
 
+function skillZip(name: string, skillName: string) {
+  const bytes = zipSync({
+    'SKILL.md': strToU8(`---\nname: ${skillName}\n---\n\nBody for ${skillName}`),
+  });
+  return {
+    name,
+    size: bytes.byteLength,
+    arrayBuffer: async () => bytes.buffer,
+  };
+}
+
 function skill(overrides: Partial<ProfileSkill>): ProfileSkill {
   return {
     id: 'skill-1',
@@ -102,6 +124,9 @@ function skill(overrides: Partial<ProfileSkill>): ProfileSkill {
 describe('SkillsTab', () => {
   beforeEach(() => {
     mockUseProfileMutations.mockClear();
+    for (const mutation of Object.values(mockMutations)) {
+      mutation.mutateAsync.mockClear();
+    }
   });
 
   it('maps invalid skills.sh sources to readable validation copy', () => {
@@ -223,6 +248,67 @@ describe('SkillsTab', () => {
       expect(statReads).toBe(initialReads);
       expect(dom.container.textContent).toContain('my-skill');
 
+      await act(async () => root.unmount());
+    } finally {
+      dom.cleanup();
+    }
+  });
+
+  it('batches multiple dropped skill ZIPs into one mutation with unique names', async () => {
+    mockMutations.createCustomSkills.mutateAsync.mockImplementation(async () => ({
+      saved: true,
+      results: [
+        { ok: true, id: 'skill-2', name: 'new-skill-2' },
+        { ok: true, id: 'skill-3', name: 'new-skill-3' },
+      ],
+    }));
+    const dom = installDom();
+    try {
+      const { createRoot } = await import('react-dom/client');
+      const root = createRoot(dom.container);
+      await act(async () => {
+        root.render(
+          createElement(SkillsTab, {
+            profileId: 'profile-1',
+            organizationId: undefined,
+            skills: [skill({ id: 'skill-1', name: 'new-skill' })],
+          })
+        );
+      });
+      const target = dom.container.firstElementChild;
+      if (!target) throw new Error('Drop target missing');
+      const dropEvent = new Event('drop', { bubbles: true, cancelable: true });
+      Object.defineProperty(dropEvent, 'dataTransfer', {
+        value: {
+          files: [skillZip('one.zip', 'new-skill'), skillZip('two.zip', 'new-skill')],
+        },
+      });
+      await act(async () => {
+        target.dispatchEvent(dropEvent);
+        for (let i = 0; i < 50; i += 1) {
+          await Promise.resolve();
+        }
+      });
+
+      expect(mockMutations.createCustomSkills.mutateAsync).toHaveBeenCalledTimes(1);
+      expect(mockMutations.createCustomSkills.mutateAsync).toHaveBeenCalledWith({
+        profileId: 'profile-1',
+        organizationId: undefined,
+        skills: [
+          {
+            name: 'new-skill-2',
+            description: undefined,
+            rawMarkdown: expect.stringContaining('Body for new-skill'),
+            files: undefined,
+          },
+          {
+            name: 'new-skill-3',
+            description: undefined,
+            rawMarkdown: expect.stringContaining('Body for new-skill'),
+            files: undefined,
+          },
+        ],
+      });
       await act(async () => root.unmount());
     } finally {
       dom.cleanup();

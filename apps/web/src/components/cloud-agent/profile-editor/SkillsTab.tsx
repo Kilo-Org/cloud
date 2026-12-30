@@ -11,7 +11,11 @@ import { Switch } from '@/components/ui/switch';
 import { Textarea } from '@/components/ui/textarea';
 import { InlineDeleteConfirmation } from '@/components/ui/inline-delete-confirmation';
 import { parseSkillsShSource } from '@kilocode/cloud-agent-profile/skills-sh';
-import { useProfileMutations, type ProfileSkill } from '@/hooks/useCloudAgentProfiles';
+import {
+  useProfileMutations,
+  type CreateCustomSkillInput,
+  type ProfileSkill,
+} from '@/hooks/useCloudAgentProfiles';
 import { cn } from '@/lib/utils';
 import { SKILL_NAME_PATTERN } from '@kilocode/app-shared/agent-profile';
 import { extractSkillZip, MAX_COMPANION_FILES, parseSkillFrontmatter } from './skill-archive';
@@ -34,7 +38,7 @@ export function SkillsTab({ profileId, organizationId, skills, readOnly = false 
   const [editingId, setEditingId] = useState<string | null>(null);
   const [dragDepth, setDragDepth] = useState(0);
   const [importing, setImporting] = useState(false);
-  const { createCustomSkill, deleteSkill, setSkillEnabled } = useProfileMutations({
+  const { createCustomSkills, deleteSkill, setSkillEnabled } = useProfileMutations({
     organizationId,
   });
   const isDragging = dragDepth > 0;
@@ -59,6 +63,7 @@ export function SkillsTab({ profileId, organizationId, skills, readOnly = false 
 
     setImporting(true);
     const existingNames = new Set(skills.map(s => s.name));
+    const prepared: CreateCustomSkillInput[] = [];
     let succeeded = 0;
     try {
       for (const file of dropped) {
@@ -70,22 +75,35 @@ export function SkillsTab({ profileId, organizationId, skills, readOnly = false 
             'skill';
           const name = uniqueSkillName(baseSlug, existingNames);
           existingNames.add(name);
-          await createCustomSkill.mutateAsync({
-            profileId,
-            organizationId,
+          prepared.push({
             name,
             description: extracted.frontmatterDescription,
             rawMarkdown: extracted.rawMarkdown,
             files: extracted.fileCount > 0 ? extracted.files : undefined,
           });
-          toast.success(`Skill "${name}" added`);
-          succeeded += 1;
         } catch (error) {
           toast.error(
             `${file.name}: ${error instanceof Error ? error.message : 'failed to import'}`
           );
         }
       }
+      if (prepared.length > 0) {
+        const { results } = await createCustomSkills.mutateAsync({
+          profileId,
+          organizationId,
+          skills: prepared,
+        });
+        for (const result of results) {
+          if (result.ok) {
+            toast.success(`Skill "${result.name}" added`);
+            succeeded += 1;
+          } else {
+            toast.error(`${result.name}: ${result.error}`);
+          }
+        }
+      }
+    } catch (error) {
+      toast.error(error instanceof Error ? error.message : 'failed to import');
     } finally {
       setImporting(false);
     }

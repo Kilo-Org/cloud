@@ -406,6 +406,25 @@ function patchProfileNamedRows<T extends ProfileNamedRow>(
   return changed ? patched : rows;
 }
 
+type ProfileSkillEnabledRow = {
+  id: string;
+  enabled: boolean;
+};
+
+function patchSkillEnabledRows<T extends ProfileSkillEnabledRow>(
+  skills: T[],
+  skillId: string,
+  enabled: boolean
+): T[] {
+  let changed = false;
+  const patched = skills.map(skill => {
+    if (skill.id !== skillId || skill.enabled === enabled) return skill;
+    changed = true;
+    return { ...skill, enabled } as T;
+  });
+  return changed ? patched : skills;
+}
+
 function patchCachedQueryData<T>(
   queryClient: QueryClient,
   queryKey: readonly unknown[],
@@ -497,6 +516,111 @@ function patchCachedProfileUpdate(
     trpc.agentProfiles.listRepoBindings.queryKey({ organizationId: ownerOrganizationId }),
     data => patchProfileNamedRows(data, profileId, name)
   );
+}
+
+function patchCachedSkillEnabled(
+  queryClient: QueryClient,
+  trpc: ReturnType<typeof useTRPC>,
+  variables: { profileId: string; skillId: string; enabled: boolean },
+  ownerOrganizationId: string | undefined
+) {
+  const { profileId, skillId, enabled } = variables;
+  patchCachedQueryData<ProfileSkill[]>(
+    queryClient,
+    trpc.agentProfiles.skills.queryKey({ profileId, organizationId: ownerOrganizationId }),
+    data => patchSkillEnabledRows(data, skillId, enabled)
+  );
+  patchCachedQueryData<ProfileDetails>(
+    queryClient,
+    trpc.agentProfiles.get.queryKey({ profileId, organizationId: ownerOrganizationId }),
+    data => {
+      const skills = patchSkillEnabledRows(data.skills, skillId, enabled);
+      return skills === data.skills ? data : { ...data, skills };
+    }
+  );
+}
+
+export type CreateCustomSkillInput = {
+  name: string;
+  description?: string;
+  rawMarkdown: string;
+  files?: Record<string, string>;
+  enabled?: boolean;
+};
+
+export type CreateCustomSkillsInput = {
+  profileId: string;
+  organizationId?: string;
+  skills: readonly CreateCustomSkillInput[];
+};
+
+export type CreateCustomSkillBatchResult =
+  | { ok: true; id: string; name: string }
+  | { ok: false; name: string; error: string };
+
+export type CreateCustomSkillsResult = {
+  results: CreateCustomSkillBatchResult[];
+  saved: boolean;
+};
+
+const CUSTOM_SKILL_BATCH_CONCURRENCY = 4;
+const CUSTOM_SKILL_CREATE_FALLBACK_ERROR = 'Could not add this skill.';
+
+function customSkillCreateErrorMessage(error: unknown): string {
+  return error instanceof Error ? error.message : CUSTOM_SKILL_CREATE_FALLBACK_ERROR;
+}
+
+/**
+ * Creates a batch of custom skills for a profile with bounded concurrency. Results are
+ * returned in the original input order so callers can report per-skill outcomes.
+ */
+export async function createProfileCustomSkills(
+  trpcClient: ProfileTrpcClient,
+  input: CreateCustomSkillsInput
+): Promise<CreateCustomSkillsResult> {
+  const { profileId, organizationId, skills } = input;
+  const results = new Array<CreateCustomSkillBatchResult | undefined>(skills.length);
+  let saved = false;
+  let next = 0;
+
+  const worker = async () => {
+    while (next < skills.length) {
+      const index = next;
+      next += 1;
+      const skill = skills[index];
+      if (!skill) continue;
+      try {
+        const created = await trpcClient.agentProfiles.createCustomSkill.mutate({
+          profileId,
+          organizationId,
+          name: skill.name,
+          description: skill.description,
+          rawMarkdown: skill.rawMarkdown,
+          files: skill.files,
+          enabled: skill.enabled,
+        });
+        results[index] = { ok: true, id: created.id, name: skill.name };
+        saved = true;
+      } catch (error) {
+        results[index] = {
+          ok: false,
+          name: skill.name,
+          error: customSkillCreateErrorMessage(error),
+        };
+      }
+    }
+  };
+
+  await Promise.all(
+    Array.from({ length: Math.min(CUSTOM_SKILL_BATCH_CONCURRENCY, skills.length) }, () => worker())
+  );
+
+  return {
+    results: results.filter(
+      (result): result is CreateCustomSkillBatchResult => result !== undefined
+    ),
+    saved,
+  };
 }
 
 export type SaveProfileNetworkSecretsInput = {
@@ -630,6 +754,12 @@ type ProfileMutationCoreOptions = {
     organizationId: string | undefined,
     collection: ProfileCollectionName
   ) => Promise<void>;
+  patchSkillEnabled: (
+    profileId: string,
+    organizationId: string | undefined,
+    skillId: string,
+    enabled: boolean
+  ) => void;
   invalidateDeleteSettings: (organizationId: string | undefined) => Promise<void>;
 };
 
@@ -788,6 +918,22 @@ function createProfileMutationBuilders(getOptions: () => ProfileMutationCoreOpti
         },
       });
     },
+    createCustomSkills: () => {
+      const { trpcClient, invalidateProfile } = getOptions();
+      return {
+        mutationFn: (variables: CreateCustomSkillsInput) =>
+          createProfileCustomSkills(trpcClient, variables),
+        onSuccess: async (result, variables) => {
+          if (!result.saved) return;
+          await invalidateProfile(variables.profileId, variables.organizationId, ['skills']);
+        },
+      } satisfies UseMutationOptions<
+        CreateCustomSkillsResult,
+        DefaultError,
+        CreateCustomSkillsInput,
+        unknown
+      >;
+    },
     createSkillsShSkill: () => {
       const { trpc, invalidateProfile } = getOptions();
       return trpc.agentProfiles.createSkillsShSkill.mutationOptions({
@@ -813,13 +959,14 @@ function createProfileMutationBuilders(getOptions: () => ProfileMutationCoreOpti
       });
     },
     setSkillEnabled: () => {
-      const { trpc, invalidateProfileCollection } = getOptions();
+      const { trpc, patchSkillEnabled } = getOptions();
       return trpc.agentProfiles.setSkillEnabled.mutationOptions({
-        onSuccess: async (_data, variables) => {
-          await invalidateProfileCollection(
+        onSuccess: (_data, variables) => {
+          patchSkillEnabled(
             variables.profileId,
             variables.organizationId,
-            'skills'
+            variables.skillId,
+            variables.enabled
           );
         },
       });
@@ -1134,6 +1281,9 @@ function useProfileMutationsCore(options: ProfileMutationCoreOptions): ProfileMu
     get createCustomSkill() {
       return getProfileMutation(registry, 'createCustomSkill');
     },
+    get createCustomSkills() {
+      return getProfileMutation(registry, 'createCustomSkills');
+    },
     get createSkillsShSkill() {
       return getProfileMutation(registry, 'createSkillsShSkill');
     },
@@ -1251,6 +1401,8 @@ export function useProfileMutations(options: UseProfileMutationsOptions = {}) {
       invalidateProfile(profileId, collections),
     invalidateProfileCollection: (profileId, _organizationId, collection) =>
       invalidateProfileCollection(profileId, collection),
+    patchSkillEnabled: (profileId, _organizationId, skillId, enabled) =>
+      patchCachedSkillEnabled(queryClient, trpc, { profileId, skillId, enabled }, organizationId),
     invalidateDeleteSettings: () => invalidateSettings(),
   });
 
@@ -1408,6 +1560,8 @@ export function useCombinedProfileMutations(options: UseCombinedProfileMutations
     invalidateProfile: (profileId, profileOrgId, collections = []) =>
       invalidateProfile(profileId, profileOrgId, collections),
     invalidateProfileCollection,
+    patchSkillEnabled: (profileId, profileOrgId, skillId, enabled) =>
+      patchCachedSkillEnabled(queryClient, trpc, { profileId, skillId, enabled }, profileOrgId),
     invalidateDeleteSettings: profileOrgId =>
       profileOrgId ? invalidateOrgSettings() : invalidatePersonalSettings(),
   });

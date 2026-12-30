@@ -1,4 +1,4 @@
-import { describe, expect, it } from '@jest/globals';
+import { afterEach, beforeEach, describe, expect, it } from '@jest/globals';
 import React, { createElement, type ReactNode } from 'react';
 import { renderToStaticMarkup } from 'react-dom/server';
 import {
@@ -75,6 +75,19 @@ jest.mock('@/components/ui/select', () => ({
 }));
 
 describe('failure responsibility summary', () => {
+  const reactGlobal = globalThis as typeof globalThis & { React?: typeof React };
+  let hadReact = false;
+
+  beforeEach(() => {
+    hadReact = 'React' in reactGlobal;
+    reactGlobal.React = React;
+  });
+
+  afterEach(() => {
+    if (hadReact) reactGlobal.React = React;
+    else Reflect.deleteProperty(reactGlobal, 'React');
+  });
+
   it('defaults the operational table to platform failures', () => {
     expect(DEFAULT_FAILURE_RESPONSIBILITY_FILTER).toBe('platform');
   });
@@ -163,6 +176,47 @@ describe('failure responsibility summary', () => {
       if (previousReact) reactGlobal.React = previousReact;
       else Reflect.deleteProperty(reactGlobal, 'React');
     }
+  });
+
+  it('renders an error state instead of an indefinite skeleton when top errors fail', async () => {
+    const { TopErrorsSection } = await import('./CloudAgentNextOutcomesPage');
+    const html = renderToStaticMarkup(
+      createElement(TopErrorsSection, {
+        isLoading: false,
+        data: undefined,
+        error: new Error('boom'),
+        interval: {
+          startDate: '2035-01-10T09:34:56.789Z',
+          endDate: '2035-01-10T12:34:56.789Z',
+        },
+        responsibility: 'platform',
+        summary: mockSummaryData as never,
+        onResponsibilityChange: () => {},
+      })
+    );
+
+    expect(html).toContain('Could not load Cloud Agent top errors. Use Refresh to try again.');
+    expect(html).not.toContain('Loading Cloud Agent top errors');
+  });
+
+  it('renders the top-errors skeleton only while the query is loading', async () => {
+    const { TopErrorsSection } = await import('./CloudAgentNextOutcomesPage');
+    const html = renderToStaticMarkup(
+      createElement(TopErrorsSection, {
+        isLoading: true,
+        data: undefined,
+        error: null,
+        interval: {
+          startDate: '2035-01-10T09:34:56.789Z',
+          endDate: '2035-01-10T12:34:56.789Z',
+        },
+        responsibility: 'platform',
+        summary: mockSummaryData as never,
+        onResponsibilityChange: () => {},
+      })
+    );
+
+    expect(html).toContain('Loading Cloud Agent top errors');
   });
 
   it.each([

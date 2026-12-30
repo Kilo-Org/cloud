@@ -630,6 +630,58 @@ type HealthSummaryData = NonNullable<ReturnType<typeof useCloudAgentNextHealthSu
 type TopErrorsData = NonNullable<ReturnType<typeof useCloudAgentNextHealthTopErrors>['data']>;
 type TopError = TopErrorsData['topErrors'][number];
 
+export function TopErrorsSection({
+  isLoading,
+  data,
+  error,
+  interval,
+  responsibility,
+  summary,
+  onResponsibilityChange,
+}: {
+  isLoading: boolean;
+  data: TopErrorsData | undefined;
+  error: { message: string } | null;
+  interval: CloudAgentNextHealthFilters;
+  responsibility: CloudAgentFailureResponsibilityFilter;
+  summary: HealthSummaryData;
+  onResponsibilityChange: (value: CloudAgentFailureResponsibilityFilter) => void;
+}) {
+  if (isLoading) {
+    return (
+      <div role="status" aria-label="Loading Cloud Agent top errors">
+        <Skeleton className="h-72 w-full" />
+      </div>
+    );
+  }
+  if (data) {
+    return (
+      <TopErrors
+        errors={data.topErrors}
+        totals={data.errorTotals}
+        interval={interval}
+        responsibility={responsibility}
+        summary={summary}
+        onResponsibilityChange={onResponsibilityChange}
+      />
+    );
+  }
+  return (
+    <Card>
+      <CardHeader>
+        <CardTitle>Top errors</CardTitle>
+      </CardHeader>
+      <CardContent>
+        <p className="text-muted-foreground py-8 text-sm">
+          {error
+            ? 'Could not load Cloud Agent top errors. Use Refresh to try again.'
+            : 'No Cloud Agent top errors data available for this period.'}
+        </p>
+      </CardContent>
+    </Card>
+  );
+}
+
 export default function CloudAgentNextOutcomesPage() {
   const [range, setRange] = useState<HealthPeriod>(DEFAULT_RANGE);
   const [interval, setInterval] = useState(() => intervalForRange(DEFAULT_RANGE));
@@ -731,20 +783,15 @@ export default function CloudAgentNextOutcomesPage() {
         ) : summaryHealth.data ? (
           <>
             <HealthSummary summary={summaryHealth.data} />
-            {topErrorsHealth.data ? (
-              <TopErrors
-                errors={topErrorsHealth.data.topErrors}
-                totals={topErrorsHealth.data.errorTotals}
-                interval={interval}
-                responsibility={responsibility}
-                summary={summaryHealth.data}
-                onResponsibilityChange={setResponsibility}
-              />
-            ) : (
-              <div role="status" aria-label="Loading Cloud Agent top errors">
-                <Skeleton className="h-72 w-full" />
-              </div>
-            )}
+            <TopErrorsSection
+              isLoading={topErrorsHealth.isLoading}
+              data={topErrorsHealth.data}
+              error={topErrorsHealth.error}
+              interval={interval}
+              responsibility={responsibility}
+              summary={summaryHealth.data}
+              onResponsibilityChange={setResponsibility}
+            />
           </>
         ) : null}
       </div>

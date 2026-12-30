@@ -84,6 +84,32 @@ describe('stuck-job invariant', () => {
     expect(evaluateStuckJobs('nope', NOW).kind).toBe('schema_error');
   });
 
+  it('fires for silent scheduled cleanup jobs that were recently added to the cron list', () => {
+    const result = evaluateStuckJobs(
+      completions({
+        'web.cleanup_impact_attribution_touches': NOW - 49 * HOUR,
+        'web.reap_abandoned_kfactory_uploads': NOW - 4 * HOUR,
+      }),
+      NOW
+    );
+    if (result.kind !== 'ok') throw new Error('expected ok');
+    expect(result.findings.map(finding => finding.mechanism).sort()).toEqual([
+      'invariant:stuck_job:web.cleanup_impact_attribution_touches',
+      'invariant:stuck_job:web.reap_abandoned_kfactory_uploads',
+    ]);
+  });
+
+  it('stays silent for recently added cleanup jobs that completed inside their gap', () => {
+    const result = evaluateStuckJobs(
+      completions({
+        'web.cleanup_impact_attribution_touches': NOW - 24 * HOUR,
+        'web.reap_abandoned_kfactory_uploads': NOW - HOUR,
+      }),
+      NOW
+    );
+    expect(result).toEqual({ kind: 'ok', findings: [] });
+  });
+
   it('reads the contract fields out of the message JSON, not dataset columns', () => {
     const apl = stuckJobApl(NOW);
     expect(apl).toContain('parse_json(message)');

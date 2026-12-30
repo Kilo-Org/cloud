@@ -181,9 +181,7 @@ export default defineConfig({
     globals: true,
     environment: 'node',
     include: ['src/**/*.test.ts', 'scripts/**/*.test.ts', 'test/unit/**/*.test.ts'],
-    // The duplication checker runs in the `other` CI part via `test:checkers`,
-    // so exclude it from unit shards to avoid running it twice.
-    exclude: ['test/integration/**/*.test.ts', 'scripts/check-duplication.test.ts'],
+    exclude: ['test/integration/**/*.test.ts'],
     coverage: {
       provider: 'v8',
       reporter: ['text', 'json', 'html'],

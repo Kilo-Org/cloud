@@ -157,6 +157,39 @@ const toolReads = vi.hoisted((): { sessionId: string | null; gate: Promise<void>
   sessionId: null,
   gate: undefined,
 }));
+/** Counts the two preference reads and the SQL tool-list query a send resolves tools with. */
+const toolWork = vi.hoisted(() => ({ preferenceReads: 0, storedToolReads: 0 }));
+/** Listeners the registry registers on discovery state, so a test can simulate a change. */
+const watchers = vi.hoisted(() => {
+  const held = {
+    kilo: new Set<() => void>(),
+    remote: new Set<() => void>(),
+  };
+  return {
+    watchKilo: (listener: () => void) => {
+      held.kilo.add(listener);
+      return () => {
+        held.kilo.delete(listener);
+      };
+    },
+    watchRemote: (listener: () => void) => {
+      held.remote.add(listener);
+      return () => {
+        held.remote.delete(listener);
+      };
+    },
+    notifyKilo: () => {
+      for (const listener of held.kilo) {
+        listener();
+      }
+    },
+    notifyRemote: () => {
+      for (const listener of held.remote) {
+        listener();
+      }
+    },
+  };
+});
 const questionRead = vi.hoisted((): { gate: Promise<undefined> | undefined; started: boolean } => ({
   gate: undefined,
   started: false,
@@ -384,17 +417,20 @@ vi.mock('./remote-mcp', () => ({
   ensureRemoteMcp: remote.ensure,
   remoteServerTools: () => remote.tools,
   remoteServerToolNames: () => remote.tools.map(tool => tool.definition.name),
+  subscribeRemoteMcp: watchers.watchRemote,
 }));
 vi.mock('./kilo-mcp', () => ({
   ensureKiloMcp: mcp.ensure,
   mcpChoiceFor: async (sessionId: string) => {
     await Promise.resolve();
+    toolWork.preferenceReads += 1;
     return mcp.enabled.get(sessionId) === undefined ? null : false;
   },
   mcpEnabledFor: async (sessionId: string) => {
     if (sessionId === toolReads.sessionId) {
       await toolReads.gate;
     }
+    toolWork.preferenceReads += 1;
     await Promise.resolve();
     return mcp.enabled.get(sessionId) ?? true;
   },
@@ -431,6 +467,7 @@ vi.mock('./kilo-mcp', () => ({
   },
   kiloMcpTools: () => mcp.tools,
   kiloMcpToolNames: () => mcp.tools.map(tool => tool.definition.name),
+  watchKiloMcp: watchers.watchKilo,
 }));
 const storedQuestions = vi.hoisted(() => new Map<string, string>());
 /**
@@ -481,6 +518,9 @@ vi.mock('@/lib/persist/encrypted-kv', () => {
     },
     getItem: async (scope: string, key: string) => {
       await Promise.resolve();
+      if (scope === 'chat-web-search' || scope === 'chat-mcp') {
+        toolWork.preferenceReads += 1;
+      }
       const stored = storedQuestions.get(`${scope}:${key}`) ?? null;
       if (scope === 'chat-asked-target' && questionRead.gate !== undefined) {
         questionRead.started = true;
@@ -588,7 +628,10 @@ vi.mock('./store', () => ({
     recorded.delete(sessionId);
   },
   touchChat: () => undefined,
-  toolsOfSession: () => storedTools,
+  toolsOfSession: () => {
+    toolWork.storedToolReads += 1;
+    return storedTools;
+  },
   NO_RECORD: { createdAt: null, updatedAt: null, usage: {}, prompted: 0, effort: null },
   recordOfChat: (_database: unknown, sessionId: string) => {
     if (recordReadFailure.next) {
@@ -743,6 +786,8 @@ beforeEach(async () => {
   storedModel = null;
   openedWith = undefined;
   storedTools = null;
+  toolWork.preferenceReads = 0;
+  toolWork.storedToolReads = 0;
   recorded.clear();
   scopes.clear();
   continued = [];
@@ -819,6 +864,214 @@ describe('what a chat is opened with', () => {
     expect(clonedWith).toBeUndefined();
     expect(snapshotOf(opened).sessionId).toBe('s1');
     expect(asked.at(-1)).toEqual({ sessionId: 's1', text: 'hello' });
+  });
+});
+
+describe('a resolved tool set reused across sends', () => {
+  const reads = () => ({ ...toolWork });
+  const send = async (text: string, model = 'kilo/one') => {
+    await say(opened, { text, images: [] }, { model, effort: null });
+    await settled();
+    finish?.();
+    await settled();
+  };
+
+  it('reads the preferences and stored tool names only once for unchanged sends', async () => {
+    storedTools = [...BASE, ...SETTINGS];
+    await send('first');
+
+    const settledReads = reads();
+    expect(settledReads).toEqual({ preferenceReads: 2, storedToolReads: 1 });
+
+    await send('second');
+    await send('third');
+
+    expect(reads()).toEqual(settledReads);
+    expect(clonedWith).toBeUndefined();
+  });
+
+  it('does not remember a session whose stored tool names are not written yet', async () => {
+    storedTools = null;
+    await send('first');
+
+    expect(clonedWith).toBeUndefined();
+    expect(reads()).toEqual({ preferenceReads: 2, storedToolReads: 1 });
+
+    /* The SDK writes the session after the first question; the next send has
+       to read it and move onto the names the switches resolve now. */
+    storedTools = ['time'];
+    await say(opened, { text: 'second', images: [] }, { model: 'kilo/one', effort: null });
+    await settled();
+
+    expect(clonedWith).toEqual({ tools: [...BASE, ...SETTINGS] });
+    expect(snapshotOf(opened).sessionId).toBe('s2');
+    /* Reading the resolved names costs two preferences, and moving the chat
+       onto them also reads the stored per-chat choices. */
+    expect(reads()).toEqual({ preferenceReads: 7, storedToolReads: 2 });
+  });
+
+  it('applies a pending change to a session whose stored tool names are not written yet', async () => {
+    storedTools = null;
+    await refreshChatTools();
+
+    await say(opened, { text: 'hello', images: [] }, { model: 'kilo/one', effort: null });
+    await settled();
+
+    expect(clonedWith).toEqual({ tools: [...BASE, ...SETTINGS] });
+    expect(snapshotOf(opened).sessionId).toBe('s2');
+  });
+
+  it('does not reuse a cached comparison after a refused preference write', async () => {
+    storedTools = [...BASE, ...SETTINGS];
+    await send('first');
+    const before = reads();
+
+    choiceWrites.refuse = 1;
+    await expect(
+      setChatFlag({ sessionId: opened, place, flag: 'webSearch', next: false })
+    ).rejects.toThrow('the choice could not be written');
+
+    await send('second');
+    expect(reads()).toEqual({
+      preferenceReads: before.preferenceReads + 2,
+      storedToolReads: before.storedToolReads + 1,
+    });
+  });
+
+  it('does not cache a failed move and resolves it again on the next send', async () => {
+    storedTools = [...BASE, ...SETTINGS];
+    await send('first');
+
+    storedTools = ['time'];
+    await refreshChatTools();
+    failCloneFor = opened;
+    await say(opened, { text: 'second', images: [] }, { model: 'kilo/one', effort: null });
+    await settled();
+
+    expect(snapshotOf(opened).failed).not.toBeNull();
+    expect(reads()).toEqual({ preferenceReads: 4, storedToolReads: 2 });
+
+    failCloneFor = undefined;
+    clonedWith = undefined;
+    await say(opened, { text: 'third', images: [] }, { model: 'kilo/one', effort: null });
+    await settled();
+
+    expect(clonedWith).toEqual({ tools: [...BASE, ...SETTINGS] });
+    expect(snapshotOf(opened).sessionId).toBe('s2');
+    expect(reads()).toEqual({ preferenceReads: 9, storedToolReads: 3 });
+  });
+
+  it('recomputes when the settings-tools value changes without a notification', async () => {
+    storedTools = [...BASE, ...SETTINGS];
+    await send('first');
+    const before = reads();
+
+    settingsSwitch.enabled = false;
+    await say(opened, { text: 'second', images: [] }, { model: 'kilo/one', effort: null });
+    await settled();
+
+    expect(clonedWith).toEqual({ tools: BASE });
+    expect(snapshotOf(opened).sessionId).toBe('s2');
+    expect(reads()).toEqual({
+      preferenceReads: before.preferenceReads + 5,
+      storedToolReads: before.storedToolReads + 1,
+    });
+  });
+
+  it('invalidates on refresh, discovery, reset and configuration changes', async () => {
+    storedTools = [...BASE, ...SETTINGS];
+    await send('first');
+
+    let before = reads();
+    watchers.notifyKilo();
+    await send('after kilo change');
+    expect(reads()).toEqual({
+      preferenceReads: before.preferenceReads + 2,
+      storedToolReads: before.storedToolReads + 1,
+    });
+
+    before = reads();
+    watchers.notifyRemote();
+    await send('after remote change');
+    expect(reads()).toEqual({
+      preferenceReads: before.preferenceReads + 2,
+      storedToolReads: before.storedToolReads + 1,
+    });
+
+    before = reads();
+    await refreshChatTools();
+    await send('after refresh');
+    expect(reads()).toEqual({
+      preferenceReads: before.preferenceReads + 2,
+      storedToolReads: before.storedToolReads + 1,
+    });
+
+    before = reads();
+    await retryKiloMcp(opened);
+    await settled();
+    await send('after discovery');
+    expect(reads()).toEqual({
+      preferenceReads: before.preferenceReads + 2,
+      storedToolReads: before.storedToolReads + 1,
+    });
+  });
+
+  it('falls back to fresh reads after an entry expires', async () => {
+    storedTools = [...BASE, ...SETTINGS];
+    await send('first');
+    const before = reads();
+
+    const now = Date.now();
+    const clock = vi.spyOn(Date, 'now').mockReturnValue(now + 24 * 60 * 60 * 1000);
+    try {
+      await send('second');
+    } finally {
+      clock.mockRestore();
+    }
+
+    expect(reads()).toEqual({
+      preferenceReads: before.preferenceReads + 2,
+      storedToolReads: before.storedToolReads + 1,
+    });
+  });
+
+  it('evicts the oldest session when its bounded capacity is reached', async () => {
+    storedTools = [...BASE, ...SETTINGS];
+    const ids = Array.from({ length: 17 }, (_, index) => `cap-${index}`);
+    try {
+      for (const id of ids) {
+        storedChat(id, place);
+        // eslint-disable-next-line no-await-in-loop -- each chat opens and finishes its discovery in order
+        await enterChat(place, id);
+        // eslint-disable-next-line no-await-in-loop -- each chat's background discovery settles before the next opens
+        await settled();
+      }
+      for (const id of ids) {
+        // eslint-disable-next-line no-await-in-loop -- each chat resolves and answers its own send in order
+        await say(id, { text: `hello ${id}`, images: [] }, { model: 'kilo/one', effort: null });
+        // eslint-disable-next-line no-await-in-loop -- each chat's send starts on its own turn
+        await settled();
+        finish?.();
+        // eslint-disable-next-line no-await-in-loop -- each chat's answer settles before the next send
+        await settled();
+      }
+
+      const first = ids[0];
+      if (first === undefined) {
+        throw new Error('the capacity test needs at least one chat');
+      }
+      toolWork.preferenceReads = 0;
+      toolWork.storedToolReads = 0;
+      await say(first, { text: 'hello again', images: [] }, { model: 'kilo/one', effort: null });
+      await settled();
+
+      expect(reads()).toEqual({ preferenceReads: 2, storedToolReads: 1 });
+    } finally {
+      for (const id of ids) {
+        // eslint-disable-next-line no-await-in-loop -- each chat closes in order on the shared store
+        await releaseChat(id);
+      }
+    }
   });
 });
 

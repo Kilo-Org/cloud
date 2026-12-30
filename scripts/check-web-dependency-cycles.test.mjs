@@ -39,6 +39,36 @@ test('detects a two-file value import cycle', async () => {
   }
 });
 
+test('detects a two-file CommonJS require cycle', async () => {
+  const { root, cleanup } = fixture({
+    'a.cjs': "const b = require('./b.cjs');\nmodule.exports = { a: b };\n",
+    'b.cjs': "const a = require('./a.cjs');\nmodule.exports = { b: a };\n",
+  });
+  try {
+    const result = await findDependencyCycles({ webDir: root });
+    assert.equal(result.parseErrors.length, 0);
+    assert.equal(result.cycles.length, 1);
+    assert.deepEqual(result.cycles[0].sort(), ['src/a.cjs', 'src/b.cjs']);
+  } finally {
+    cleanup();
+  }
+});
+
+test('detects a two-file TypeScript import-equals require cycle', async () => {
+  const { root, cleanup } = fixture({
+    'a.ts': "import b = require('./b');\nexport const a = b;\n",
+    'b.ts': "import a = require('./a');\nexport const b = a;\n",
+  });
+  try {
+    const result = await findDependencyCycles({ webDir: root });
+    assert.equal(result.parseErrors.length, 0);
+    assert.equal(result.cycles.length, 1);
+    assert.deepEqual(result.cycles[0].sort(), ['src/a.ts', 'src/b.ts']);
+  } finally {
+    cleanup();
+  }
+});
+
 test('detects a three-file value import cycle', async () => {
   const { root, cleanup } = fixture({
     'a.ts': "import { b } from './b';\nexport const a = b;\n",

@@ -71,6 +71,19 @@ vi.mock('@/lib/persist/encrypted-kv', () => ({
           .prepare(source)
           .run(...params);
       },
+      withTransactionSync: <T>(work: () => T): T => {
+        const db = sqlite();
+        db.exec('begin');
+        try {
+          const result = work();
+          db.exec('commit');
+          return result;
+        } catch (error) {
+          db.exec('rollback');
+          throw error;
+        }
+      },
+      isInTransactionSync: () => sqlite().isTransaction,
     }),
   getItem: (scope: string, key: string) => Promise.resolve(kv.get(`${scope}:${key}`) ?? null),
   setItem: (scope: string, key: string, value: string) => {

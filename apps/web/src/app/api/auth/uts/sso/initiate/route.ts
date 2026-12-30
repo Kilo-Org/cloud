@@ -220,13 +220,10 @@ export async function GET(request: NextRequest): Promise<Response> {
       operation = 'start_sign_in';
       const started = startBrowserSignIn(setup, null, undefined, connectionId);
       operation = 'create_binding';
-      // The JA4 registration reads only the request, location and setup; overlap it with the
-      // independent browser-authority write so the redirect pays one round trip, not two.
-      const [created] = await Promise.all([
-        createBrowserBindingWithContinuation(secure, started.state, 600),
-        registerSignupJa4(request, started.location, setup),
-      ]);
+      const created = await createBrowserBindingWithContinuation(secure, started.state, 600);
       expiryCookies = [...expiryCookies, created.cookie];
+      // Register only once the transaction is issued; refusal answers above never call UTS.
+      await registerSignupJa4(request, started.location, setup);
       return browserSessionResponse({
         status: 303,
         location: started.location,
@@ -260,26 +257,31 @@ export async function GET(request: NextRequest): Promise<Response> {
     const started = startBrowserSignIn(setup, null, undefined, connectionId);
     if (recovering !== null) {
       operation = 'recover_authority';
-      const [recovered] = await Promise.all([
-        recoverBrowserAuthority(recovering, cookieHeader, secure, started.state),
-        registerSignupJa4(request, started.location, setup),
-      ]);
+      const recovered = await recoverBrowserAuthority(
+        recovering,
+        cookieHeader,
+        secure,
+        started.state
+      );
       if (recovered === undefined)
         return startUnavailable(expiryCookies, retryHref, setup.appOrigin);
       expiryCookies = recovered.setCookies;
     } else {
       operation = 'store_continuation';
       // The callback consumes this continuation and publishes the browser session under it.
-      const [stored] = await Promise.all([
-        storeBrowserContinuation(started.state, authority, { kind: 'uts_start' }, 600),
-        registerSignupJa4(request, started.location, setup),
-      ]);
+      const stored = await storeBrowserContinuation(
+        started.state,
+        authority,
+        { kind: 'uts_start' },
+        600
+      );
       if (stored === false) {
         return startRateLimited(expiryCookies, retryHref, setup.appOrigin);
       }
     }
-    // The JA4 registration is fail-open and location-independent, so it settled alongside the
-    // authority write above; every 303 here still waits for it.
+    // Register only for the issued transaction this 303 redirects to; every success path awaits
+    // it, while a refusal never sends the request.
+    await registerSignupJa4(request, started.location, setup);
     return browserSessionResponse({
       status: 303,
       location: started.location,

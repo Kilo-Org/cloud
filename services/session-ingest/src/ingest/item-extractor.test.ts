@@ -5,6 +5,7 @@ vi.mock('../util/ingest-limits', () => ({
 }));
 
 import { createItemExtractor, MAX_JSON_NESTING_DEPTH } from './item-extractor';
+import { MAX_SINGLE_ITEM_BYTES } from '../util/ingest-limits';
 
 const encoder = new TextEncoder();
 const CHUNK_BYTES = 4 * 1024;
@@ -64,6 +65,95 @@ describe('createItemExtractor string buffering', () => {
     expect(ext.getParseError()).toBeNull();
     expect(ext.getOversizedItemCount()).toBe(1);
     expect(ext.pending).toEqual([{ type: 'small', data: { ok: true } }]);
+  });
+
+  it.each([
+    {
+      label: 'observeStructure',
+      options: { logErrors: false, logOversizedItems: false, observeStructure: true },
+    },
+    {
+      label: 'validateStructure',
+      options: { logErrors: false, logOversizedItems: false, validateStructure: true },
+    },
+  ])(
+    'skips a single oversized string mid-token and still emits its sibling ($label)',
+    ({ options }) => {
+      const ext = createItemExtractor('test-key', options);
+      const bigContent = 'x'.repeat(600_000);
+      const payload = JSON.stringify({
+        data: [
+          { type: 'big', data: { content: bigContent } },
+          { type: 'small', data: { ok: true } },
+        ],
+      });
+      const bytes = encoder.encode(payload);
+      const closingQuoteOffset = encoder.encode(
+        payload.slice(0, payload.indexOf(bigContent) + bigContent.length)
+      ).byteLength;
+      // Stop while still inside the oversized string, well before its closing quote.
+      const partialBytes = Math.min(bytes.byteLength, MAX_SINGLE_ITEM_BYTES + 5 * CHUNK_BYTES);
+      expect(partialBytes).toBeLessThan(closingQuoteOffset);
+
+      for (let offset = 0; offset < partialBytes; offset += CHUNK_BYTES) {
+        ext.tokenizer.write(bytes.subarray(offset, Math.min(offset + CHUNK_BYTES, partialBytes)));
+      }
+
+      expect(ext.getParseError()).toBeNull();
+      expect(ext.getOversizedItemCount()).toBe(1);
+      expect(ext.getSkippedItemCount()).toBe(1);
+      expect(ext.pending).toEqual([]);
+
+      for (let offset = partialBytes; offset < bytes.byteLength; offset += CHUNK_BYTES) {
+        ext.tokenizer.write(bytes.subarray(offset, offset + CHUNK_BYTES));
+      }
+      ext.tokenizer.end();
+
+      expect(ext.getParseError()).toBeNull();
+      expect(ext.getOversizedItemCount()).toBe(1);
+      expect(ext.getSkippedItemCount()).toBe(1);
+      expect(ext.pending).toEqual([{ type: 'small', data: { ok: true } }]);
+      expect(ext.isComplete()).toBe(true);
+      expect(ext.hasUniqueDataArray()).toBe(true);
+    }
+  );
+
+  it('skips an oversized single-token string even when the payload is written in one call', () => {
+    const ext = createItemExtractor('test-key', {
+      logErrors: false,
+      logOversizedItems: false,
+      observeStructure: true,
+    });
+    const bigContent = 'y'.repeat(600_000);
+    const payload = JSON.stringify({
+      data: [
+        { type: 'big', data: { content: bigContent } },
+        { type: 'small', data: { ok: true } },
+      ],
+    });
+
+    ext.tokenizer.write(encoder.encode(payload));
+    ext.tokenizer.end();
+
+    expect(ext.getParseError()).toBeNull();
+    expect(ext.getOversizedItemCount()).toBe(1);
+    expect(ext.pending).toEqual([{ type: 'small', data: { ok: true } }]);
+    expect(ext.isComplete()).toBe(true);
+  });
+
+  it('still rejects malformed JSON inside a skipped oversized item', () => {
+    const ext = createItemExtractor('test-key', {
+      logErrors: false,
+      logOversizedItems: false,
+      validateStructure: true,
+    });
+    const good = 'x'.repeat(MAX_SINGLE_ITEM_BYTES + 8 * 1024);
+    const payload = `{"data":[{"type":"big","data":{"content":"${good}\\q"}},{"type":"small","data":{"ok":true}}]}`;
+
+    writePayload(ext, payload);
+
+    expect(ext.getParseError()).toBeInstanceOf(Error);
+    expect(ext.pending).toEqual([]);
   });
 });
 

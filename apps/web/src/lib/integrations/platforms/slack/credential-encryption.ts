@@ -49,6 +49,18 @@ export class SlackCredentialDecryptionError extends Error {
 }
 
 /**
+ * Cloud KMS refused or could not be reached in a way that says nothing about the
+ * stored ciphertext (auth/IAM, configuration, or an unusable response). Callers must
+ * treat it as retryable/unreadable-right-now, not as proof the row is broken.
+ */
+export class SlackCredentialDecryptionUnavailableError extends SlackCredentialDecryptionError {
+  constructor(kind: SlackOAuthSecretKind) {
+    super(kind);
+    this.name = 'SlackCredentialDecryptionUnavailableError';
+  }
+}
+
+/**
  * The writer for one Slack credential write: a Cloud KMS encrypter on `slack-oauth`
  * in Vercel production (or when injected), otherwise the legacy RSA active key.
  */
@@ -111,8 +123,14 @@ export async function decryptSlackCredentialSecret(
         buildSlackOAuthCredentialAad({ ...identity, kind })
       );
     } catch (error) {
-      if (error instanceof GcpKmsError && error.kind === 'transient') {
-        throw new SlackCredentialKeysetReadError();
+      if (error instanceof GcpKmsError) {
+        if (error.kind === 'transient') {
+          throw new SlackCredentialKeysetReadError();
+        }
+        if (error.kind === 'auth' || error.kind === 'configuration' || error.kind === 'format') {
+          // Do not retain provider-controlled envelope internals in the cause chain.
+          throw new SlackCredentialDecryptionUnavailableError(kind);
+        }
       }
       // Do not retain provider-controlled envelope internals in the cause chain.
       throw new SlackCredentialDecryptionError(kind);

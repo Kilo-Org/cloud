@@ -3,15 +3,27 @@ import {
   SLACK_OAUTH_CREDENTIAL_ENVELOPE_SCHEME,
   type SlackCredentialOwner,
 } from '@kilocode/worker-utils/slack-credential';
-import type { SlackCredentialDecryptionError as SlackCredentialDecryptionErrorClass } from '@/lib/integrations/platforms/slack/credential-encryption';
+import type { EnvelopePrivateKeySlots } from '@kilocode/encryption';
+import type { SlackOAuthCredential } from '@kilocode/db/schema';
+import type {
+  SlackCredentialDecryptionError as SlackCredentialDecryptionErrorClass,
+  SlackCredentialDecryptionUnavailableError as SlackCredentialDecryptionUnavailableErrorClass,
+} from '@/lib/integrations/platforms/slack/credential-encryption';
 import type {
   SlackCredentialKeysetError as SlackCredentialKeysetErrorClass,
   SlackCredentialKeysetReadError as SlackCredentialKeysetReadErrorClass,
 } from '@/lib/integrations/platforms/slack/credential-keyset';
 
 const getSlackCredentialByIntegrationIdMock =
-  jest.fn<(integrationId: string) => Promise<unknown>>();
-const decryptSlackBotTokenMock = jest.fn<() => Promise<string | null>>();
+  jest.fn<(integrationId: string) => Promise<SlackOAuthCredential | undefined>>();
+const decryptSlackBotTokenMock =
+  jest.fn<
+    (
+      credential: SlackOAuthCredential,
+      owner: SlackCredentialOwner,
+      privateKeys?: EnvelopePrivateKeySlots
+    ) => Promise<string | null>
+  >();
 const requireSlackCredentialKeysetMock = jest.fn<() => Promise<unknown>>();
 
 jest.mock('@kilocode/web-shared/lib/drizzle', () => ({
@@ -26,7 +38,11 @@ jest.mock('@kilocode/db/schema', () => ({
 jest.mock('@/lib/integrations/platforms/slack/credential-store', () => ({
   getSlackCredentialByIntegrationId: (integrationId: string) =>
     getSlackCredentialByIntegrationIdMock(integrationId),
-  decryptSlackBotToken: () => decryptSlackBotTokenMock(),
+  decryptSlackBotToken: (
+    credential: SlackOAuthCredential,
+    owner: SlackCredentialOwner,
+    privateKeys?: EnvelopePrivateKeySlots
+  ) => decryptSlackBotTokenMock(credential, owner, privateKeys),
   readSlackCredentialOwner: jest.fn(),
 }));
 
@@ -53,6 +69,7 @@ let decide: (
 ) => Promise<DecisionShape>;
 
 let SlackCredentialDecryptionError: typeof SlackCredentialDecryptionErrorClass;
+let SlackCredentialDecryptionUnavailableError: typeof SlackCredentialDecryptionUnavailableErrorClass;
 let SlackCredentialKeysetError: typeof SlackCredentialKeysetErrorClass;
 let SlackCredentialKeysetReadError: typeof SlackCredentialKeysetReadErrorClass;
 
@@ -91,14 +108,28 @@ function setDeployment(production: boolean) {
   });
 }
 
-function storedCredential(ciphertext: string) {
+function storedCredential(ciphertext: string): SlackOAuthCredential {
   return {
     id: '00000000-0000-4000-8000-000000000003',
     platform_integration_id: INTEGRATION_ID,
     slack_team_id: 'T00000001',
-    credential_version: 1,
+    slack_enterprise_id: null,
+    is_enterprise_install: false,
+    bot_user_id: null,
     access_token_encrypted: ciphertext,
+    access_token_expires_at: null,
+    refresh_token_encrypted: null,
+    granted_scopes: null,
+    credential_version: 1,
+    refresh_claimed_at: null,
+    refresh_attempt_count: 0,
+    next_refresh_attempt_at: null,
+    last_refreshed_at: null,
     revoked_at: null,
+    revocation_reason: null,
+    last_used_at: null,
+    created_at: '2026-11-21T00:00:00.000Z',
+    updated_at: '2026-11-21T00:00:00.000Z',
   };
 }
 
@@ -108,7 +139,7 @@ describe('remove unreadable Slack integration decision', () => {
     decryptSlackBotTokenMock.mockReset();
     requireSlackCredentialKeysetMock.mockReset();
     ({ decide } = await import('./d2026-11-21_remove-unreadable-slack-integration'));
-    ({ SlackCredentialDecryptionError } =
+    ({ SlackCredentialDecryptionError, SlackCredentialDecryptionUnavailableError } =
       await import('@/lib/integrations/platforms/slack/credential-encryption'));
     ({ SlackCredentialKeysetError, SlackCredentialKeysetReadError } =
       await import('@/lib/integrations/platforms/slack/credential-keyset'));
@@ -120,7 +151,8 @@ describe('remove unreadable Slack integration decision', () => {
 
   it('treats a usable Cloud KMS row as usable without loading the RSA keyset', async () => {
     setDeployment(true);
-    getSlackCredentialByIntegrationIdMock.mockResolvedValue(storedCredential(gcpEnvelope));
+    const credential = storedCredential(gcpEnvelope);
+    getSlackCredentialByIntegrationIdMock.mockResolvedValue(credential);
     decryptSlackBotTokenMock.mockResolvedValue('synthetic-value');
 
     await expect(decide(INTEGRATION_ID, OWNER, null)).resolves.toEqual({
@@ -128,18 +160,38 @@ describe('remove unreadable Slack integration decision', () => {
       code: 'stored_credential_usable',
       envelope: { format: 'gcp-kms', keyId: KMS_KEY_VERSION },
     });
+    expect(decryptSlackBotTokenMock).toHaveBeenCalledWith(credential, OWNER, undefined);
     expect(requireSlackCredentialKeysetMock).not.toHaveBeenCalled();
   });
 
   it('removes a Cloud KMS row with a permanent decryption failure', async () => {
     setDeployment(true);
-    getSlackCredentialByIntegrationIdMock.mockResolvedValue(storedCredential(gcpEnvelope));
+    const credential = storedCredential(gcpEnvelope);
+    getSlackCredentialByIntegrationIdMock.mockResolvedValue(credential);
     decryptSlackBotTokenMock.mockRejectedValue(new SlackCredentialDecryptionError('access'));
 
     await expect(decide(INTEGRATION_ID, OWNER, null)).resolves.toEqual({
       action: 'remove',
       envelope: { format: 'gcp-kms', keyId: KMS_KEY_VERSION },
     });
+    expect(decryptSlackBotTokenMock).toHaveBeenCalledWith(credential, OWNER, undefined);
+    expect(requireSlackCredentialKeysetMock).not.toHaveBeenCalled();
+  });
+
+  it('skips a Cloud KMS row when KMS auth or configuration makes the read unavailable', async () => {
+    setDeployment(true);
+    const credential = storedCredential(gcpEnvelope);
+    getSlackCredentialByIntegrationIdMock.mockResolvedValue(credential);
+    decryptSlackBotTokenMock.mockRejectedValue(
+      new SlackCredentialDecryptionUnavailableError('access')
+    );
+
+    await expect(decide(INTEGRATION_ID, OWNER, null)).resolves.toEqual({
+      action: 'skip',
+      code: 'kms_unavailable',
+      envelope: { format: 'gcp-kms', keyId: KMS_KEY_VERSION },
+    });
+    expect(decryptSlackBotTokenMock).toHaveBeenCalledWith(credential, OWNER, undefined);
     expect(requireSlackCredentialKeysetMock).not.toHaveBeenCalled();
   });
 
@@ -193,6 +245,40 @@ describe('remove unreadable Slack integration decision', () => {
     expect(decryptSlackBotTokenMock).not.toHaveBeenCalled();
   });
 
+  it('rejects a malformed legacy envelope before loading the keyset', async () => {
+    setDeployment(true);
+    const malformed = JSON.stringify({
+      ...JSON.parse(legacyEnvelope),
+      ciphertext: { algorithm: 'rsa-aes-256-gcm', encryptedDEK: 'ZGVr' },
+    });
+    getSlackCredentialByIntegrationIdMock.mockResolvedValue(storedCredential(malformed));
+
+    await expect(decide(INTEGRATION_ID, OWNER, null)).resolves.toEqual({
+      action: 'skip',
+      code: 'ciphertext_invalid',
+    });
+    expect(requireSlackCredentialKeysetMock).not.toHaveBeenCalled();
+    expect(decryptSlackBotTokenMock).not.toHaveBeenCalled();
+  });
+
+  it('decrypts a legacy row whose key is present', async () => {
+    setDeployment(true);
+    const credential = storedCredential(legacyEnvelope);
+    const privateKeys: EnvelopePrivateKeySlots = {
+      active: { keyId: 'slack-key-v1', privateKeyPem: 'synthetic-private-key' },
+    };
+    getSlackCredentialByIntegrationIdMock.mockResolvedValue(credential);
+    requireSlackCredentialKeysetMock.mockResolvedValue({ privateKeys });
+    decryptSlackBotTokenMock.mockResolvedValue('synthetic-value');
+
+    await expect(decide(INTEGRATION_ID, OWNER, null)).resolves.toEqual({
+      action: 'skip',
+      code: 'stored_credential_usable',
+      envelope: { format: 'legacy-rsa', keyId: 'slack-key-v1', privateKeyPresent: true },
+    });
+    expect(decryptSlackBotTokenMock).toHaveBeenCalledWith(credential, OWNER, privateKeys);
+  });
+
   it('requires --confirm-missing-key for a legacy row whose key is absent', async () => {
     setDeployment(true);
     getSlackCredentialByIntegrationIdMock.mockResolvedValue(storedCredential(legacyEnvelope));
@@ -208,19 +294,19 @@ describe('remove unreadable Slack integration decision', () => {
     expect(decryptSlackBotTokenMock).not.toHaveBeenCalled();
   });
 
-  it('attempts decrypt once a missing legacy key is confirmed', async () => {
+  it('removes a legacy row once a missing key is confirmed', async () => {
     setDeployment(true);
     const credential = storedCredential(legacyEnvelope);
-    const privateKeys = { active: { keyId: 'other-key' } };
+    const privateKeys: EnvelopePrivateKeySlots = { active: { keyId: 'other-key' } };
     getSlackCredentialByIntegrationIdMock.mockResolvedValue(credential);
     requireSlackCredentialKeysetMock.mockResolvedValue({ privateKeys });
-    decryptSlackBotTokenMock.mockResolvedValue('synthetic-value');
+    decryptSlackBotTokenMock.mockRejectedValue(new SlackCredentialDecryptionError('access'));
 
     await expect(decide(INTEGRATION_ID, OWNER, 'slack-key-v1')).resolves.toEqual({
-      action: 'skip',
-      code: 'stored_credential_usable',
+      action: 'remove',
       envelope: { format: 'legacy-rsa', keyId: 'slack-key-v1', privateKeyPresent: false },
     });
     expect(decryptSlackBotTokenMock).toHaveBeenCalledTimes(1);
+    expect(decryptSlackBotTokenMock).toHaveBeenCalledWith(credential, OWNER, privateKeys);
   });
 });

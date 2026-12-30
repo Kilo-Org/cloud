@@ -45,7 +45,10 @@ import {
   SlackCredentialKeysetError,
   requireSlackCredentialKeyset,
 } from '@/lib/integrations/platforms/slack/credential-keyset';
-import { SlackCredentialDecryptionError } from '@/lib/integrations/platforms/slack/credential-encryption';
+import {
+  SlackCredentialDecryptionError,
+  SlackCredentialDecryptionUnavailableError,
+} from '@/lib/integrations/platforms/slack/credential-encryption';
 import { isWebGcpKmsEnabled } from '@/lib/gcp/kms-envelope';
 import {
   decryptSlackBotToken,
@@ -116,29 +119,25 @@ function parseArgs(): {
 }
 
 /** Separates "this ciphertext is broken" from "we cannot read it right now". */
-function readEnvelope(
-  ciphertext: string,
-  privateKeys?: EnvelopePrivateKeySlots
-): EnvelopeState | null {
-  const format = classifyEnvelope(ciphertext);
-  if (format === 'gcp-kms') {
-    try {
-      return { format, keyId: parseGcpKmsEnvelope(ciphertext).kmsKeyVersionName };
-    } catch {
-      return null;
-    }
-  }
-  if (format !== 'legacy-rsa' || !privateKeys) return null;
-
-  let keyId: string;
+function readGcpKmsEnvelope(ciphertext: string): EnvelopeState | null {
   try {
-    ({ keyId } = parseKeyedEnvelope(ciphertext, SLACK_OAUTH_CREDENTIAL_ENVELOPE_SCHEME));
+    return { format: 'gcp-kms', keyId: parseGcpKmsEnvelope(ciphertext).kmsKeyVersionName };
   } catch {
-    // A stored value that is not a valid envelope is not a credential at all, so there is
-    // no decryption to attempt and no key to blame.
     return null;
   }
-  return { format, keyId, privateKeyPresent: hasKeyedEnvelopePrivateKey(keyId, privateKeys) };
+}
+
+/**
+ * Parses a legacy envelope without needing the keyset. A stored value that is not a
+ * valid envelope is not a credential at all, so there is no decryption to attempt and
+ * no key to blame.
+ */
+function readLegacyKeyId(ciphertext: string): string | null {
+  try {
+    return parseKeyedEnvelope(ciphertext, SLACK_OAUTH_CREDENTIAL_ENVELOPE_SCHEME).keyId;
+  } catch {
+    return null;
+  }
 }
 
 /**
@@ -159,6 +158,9 @@ async function attemptDecrypt(
       envelope,
     };
   } catch (error) {
+    if (error instanceof SlackCredentialDecryptionUnavailableError) {
+      return { action: 'skip', code: 'kms_unavailable', envelope };
+    }
     if (error instanceof SlackCredentialDecryptionError) return { action: 'remove', envelope };
     throw error;
   }
@@ -174,7 +176,7 @@ export async function decide(
 
   const format = classifyEnvelope(credential.access_token_encrypted);
   if (format === 'gcp-kms') {
-    const envelope = readEnvelope(credential.access_token_encrypted);
+    const envelope = readGcpKmsEnvelope(credential.access_token_encrypted);
     if (!envelope) return { action: 'skip', code: 'ciphertext_invalid' };
 
     if (!isWebGcpKmsEnabled()) {
@@ -186,6 +188,9 @@ export async function decide(
 
   if (format !== 'legacy-rsa') return { action: 'skip', code: 'ciphertext_invalid' };
 
+  const keyId = readLegacyKeyId(credential.access_token_encrypted);
+  if (!keyId) return { action: 'skip', code: 'ciphertext_invalid' };
+
   let privateKeys: EnvelopePrivateKeySlots;
   try {
     ({ privateKeys } = await requireSlackCredentialKeyset());
@@ -196,10 +201,11 @@ export async function decide(
     throw error;
   }
 
-  const envelope = readEnvelope(credential.access_token_encrypted, privateKeys);
-  if (!envelope || envelope.format !== 'legacy-rsa') {
-    return { action: 'skip', code: 'ciphertext_invalid' };
-  }
+  const envelope: EnvelopeState = {
+    format: 'legacy-rsa',
+    keyId,
+    privateKeyPresent: hasKeyedEnvelopePrivateKey(keyId, privateKeys),
+  };
 
   if (envelope.privateKeyPresent) return attemptDecrypt(credential, owner, envelope, privateKeys);
 

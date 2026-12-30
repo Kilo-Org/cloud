@@ -97,8 +97,9 @@ const BITBUCKET_CODE_REVIEW_PULL_REQUEST_UTS = workflowUts(
 /**
  * One descriptor per git-token-service route: its STS scope is read from
  * `STS_GIT_TOKEN_SERVICE_ROUTES`, and this table owns its UTS gate, workflow flag, and any
- * interactive organization SSO / empty-body requirement. Declaration order drives the RFC 9728
- * `scopes_supported` order.
+ * interactive organization SSO / empty-body requirement. Declaration order drives the UTS
+ * RFC 9728 `scopes_supported` order; the STS receiver preserves `STS_GIT_TOKEN_SERVICE_ROUTES`
+ * order.
  */
 const GIT_ASSERTION_ROUTES = {
   '/internal/github-user-authorizations/disconnect': {
@@ -146,10 +147,10 @@ const GIT_ASSERTION_ROUTES = {
 } satisfies Record<GitTokenRoute, GitAssertionRoutePolicy>;
 
 const routes = new Map(
-  (Object.keys(GIT_ASSERTION_ROUTES) as GitTokenRoute[]).map(path => {
-    const { scope } = STS_GIT_TOKEN_SERVICE_ROUTES[path];
-    return [path, { label: scope, scope, workloads: ['web'], legacyHeader: 'authorization' }];
-  })
+  Object.entries(STS_GIT_TOKEN_SERVICE_ROUTES).map(([path, { scope }]) => [
+    path,
+    { label: scope, scope, workloads: ['web'], legacyHeader: 'authorization' },
+  ])
 );
 
 export const gitServiceReceiver = createInternalServiceReceiver({

@@ -595,6 +595,105 @@ describe('cli-sessions-router', () => {
     });
   });
 
+  describe('search pagination totals and work count', () => {
+    const searchPrefix = 'Window Count Paging';
+    const insertedIds: string[] = [];
+
+    beforeAll(async () => {
+      const inserted = await db
+        .insert(cliSessions)
+        .values(
+          [0, 1, 2].map(index => ({
+            kilo_user_id: regularUser.id,
+            title: `${searchPrefix} ${index}`,
+            created_on_platform: 'vscode',
+          }))
+        )
+        .returning({ session_id: cliSessions.session_id });
+      insertedIds.push(...inserted.map(row => row.session_id));
+    });
+
+    afterAll(async () => {
+      if (insertedIds.length > 0) {
+        await db.delete(cliSessions).where(inArray(cliSessions.session_id, insertedIds));
+      }
+    });
+
+    it('reports the full total on a non-empty page and keeps only session fields', async () => {
+      const caller = await createCallerForUser(regularUser.id);
+
+      const result = await caller.cliSessions.search({
+        search_string: searchPrefix,
+        limit: 1,
+        offset: 1,
+        organizationId: null,
+      });
+
+      expect(result.results).toHaveLength(1);
+      expect(result.total).toBe(3);
+      expect(result.limit).toBe(1);
+      expect(result.offset).toBe(1);
+      expect(Object.keys(result.results[0] ?? {}).sort()).toEqual(
+        [
+          'session_id',
+          'title',
+          'git_url',
+          'cloud_agent_session_id',
+          'created_on_platform',
+          'created_at',
+          'updated_at',
+          'version',
+          'organization_id',
+          'last_mode',
+          'last_model',
+          'parent_session_id',
+        ].sort()
+      );
+    });
+
+    it('reports the true total for an offset beyond the last match', async () => {
+      const caller = await createCallerForUser(regularUser.id);
+
+      const result = await caller.cliSessions.search({
+        search_string: searchPrefix,
+        limit: 5,
+        offset: 10,
+        organizationId: null,
+      });
+
+      expect(result.results).toHaveLength(0);
+      expect(result.total).toBe(3);
+      expect(result.limit).toBe(5);
+      expect(result.offset).toBe(10);
+    });
+
+    it('uses one select for non-empty pages and a fallback count only past the end', async () => {
+      const caller = await createCallerForUser(regularUser.id);
+      const selectSpy = jest.spyOn(db, 'select');
+      try {
+        await caller.cliSessions.search({
+          search_string: searchPrefix,
+          limit: 2,
+          offset: 0,
+          organizationId: null,
+        });
+        expect(selectSpy).toHaveBeenCalledTimes(1);
+
+        selectSpy.mockClear();
+
+        await caller.cliSessions.search({
+          search_string: searchPrefix,
+          limit: 2,
+          offset: 10,
+          organizationId: null,
+        });
+        expect(selectSpy).toHaveBeenCalledTimes(2);
+      } finally {
+        selectSpy.mockRestore();
+      }
+    });
+  });
+
   describe('list and search filter parity', () => {
     let filterUser: User;
     let normalizedSessionId: string;

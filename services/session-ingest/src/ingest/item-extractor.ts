@@ -171,10 +171,6 @@ export function createItemExtractor(r2Key: string, options: ItemExtractorOptions
   let skippingItem = false;
   let itemParser: TokenParser | null = null;
   let itemContainerBaseline = 0;
-  // Raw bytes fed to the tokenizer while `itemParser` is active. This backs
-  // up the byte lexer's item budget when malformed separators leave the strict
-  // grammar out of sync with what the tokenizer is buffering.
-  let activeItemRawBytes = 0;
 
   // Our own byte-level JSON lexer, driven continuously from byte 0 of the
   // stream. `@streamparser/json`'s token offsets are never trusted: its offset
@@ -385,7 +381,6 @@ export function createItemExtractor(r2Key: string, options: ItemExtractorOptions
 
   function startItemParser() {
     itemParser = new TokenParser({ paths: ['$'], keepStack: false });
-    activeItemRawBytes = 1;
     itemParser.onValue = ({ value, stack }) => {
       if (stack.length === 0 && value != null) {
         pending.push(value as Record<string, unknown>);
@@ -878,7 +873,6 @@ export function createItemExtractor(r2Key: string, options: ItemExtractorOptions
     if (isOpen && depth >= MAX_JSON_NESTING_DEPTH) {
       structureInvalid = true;
       itemParser = null;
-      activeItemRawBytes = 0;
       setParseError(`JSON nesting depth exceeds maximum of ${MAX_JSON_NESTING_DEPTH}`);
       return;
     }
@@ -886,7 +880,6 @@ export function createItemExtractor(r2Key: string, options: ItemExtractorOptions
     if (isClose && depth <= 0) {
       structureInvalid = true;
       itemParser = null;
-      activeItemRawBytes = 0;
       setParseError(`Unexpected JSON closing token ${TokenType[token]}`);
       return;
     }
@@ -919,7 +912,6 @@ export function createItemExtractor(r2Key: string, options: ItemExtractorOptions
         depth--;
         if (depth === 2) {
           itemParser = null;
-          activeItemRawBytes = 0;
         }
       }
       return;
@@ -1053,7 +1045,6 @@ export function createItemExtractor(r2Key: string, options: ItemExtractorOptions
         subEnd -= 1;
       }
       const sub = toWrite.subarray(slicePos, subEnd);
-      const parserBefore = itemParser;
       tokenEmittedInWrite = false;
       activeTokenizer.write(sub);
       if (parseError) return;
@@ -1074,15 +1065,6 @@ export function createItemExtractor(r2Key: string, options: ItemExtractorOptions
         setParseError(`JSON token exceeds maximum of ${MAX_SINGLE_ITEM_BYTES} bytes`);
         return;
       }
-      if (itemParser !== null && parserBefore !== null && itemParser === parserBefore) {
-        activeItemRawBytes += sub.length;
-        if (activeItemRawBytes > MAX_SINGLE_ITEM_BYTES) {
-          activeTokenizer = null;
-          itemParser = null;
-          setParseError('Oversized malformed item');
-          return;
-        }
-      }
       slicePos = subEnd;
     }
   }
@@ -1091,6 +1073,9 @@ export function createItemExtractor(r2Key: string, options: ItemExtractorOptions
 
   function beginByteSkip() {
     const type = lexerItemType;
+    if (lexerItemMissingComma && (options.validateStructure || options.observeStructure)) {
+      structureInvalid = true;
+    }
     if (options.validateStructure && (lexerItemMissingComma || structureInvalid)) {
       activeTokenizer = null;
       itemParser = null;

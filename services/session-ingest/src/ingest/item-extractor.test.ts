@@ -821,4 +821,17 @@ describe('createItemExtractor exact byte lexer bounds', () => {
     ext.tokenizer.end();
     expect(ext.pending).toEqual([]);
   });
+
+  it('marks structure invalid when a comma is missing before an oversized bare string in observe mode', () => {
+    const bigStr = 'x'.repeat(MAX_SINGLE_ITEM_BYTES + 1024);
+    const ext = createItemExtractor('test-key', {
+      logErrors: false,
+      logOversizedItems: false,
+      observeStructure: true,
+    });
+    writePayload(ext, `{"data":[{"type":"ok"}"${bigStr}",{"type":"after"}]}`);
+    expect(ext.getParseError()).toBeNull();
+    expect(ext.isComplete()).toBe(false);
+    expect(ext.pending).toEqual([{ type: 'ok' }, { type: 'after' }]);
+  });
 });

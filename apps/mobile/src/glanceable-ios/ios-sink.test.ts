@@ -39,6 +39,7 @@ import {
   registerGlanceableSink,
   setGlanceableDelivery,
   unregisterGlanceableSink,
+  writeGlanceableFrame,
 } from '@/lib/glanceable/sink-registry';
 import {
   _resetWaitingAskForTests,
@@ -693,6 +694,140 @@ describe('iosSink start and update', () => {
     await failUpdate(3);
     expect(events).toHaveLength(2);
     expect(mockState.started).toHaveLength(0);
+  });
+});
+
+describe('iosSink coordinated frame delivery', () => {
+  afterEach(() => {
+    setFollowedSessionsSource(null);
+  });
+
+  it('starts one card and registers its token without repeating native work', () => {
+    const snapshot = snapshotFor([{ status: 'busy' }], 0);
+
+    expect(writeGlanceableFrame([iosSink], snapshot, CTX)).toBe(true);
+
+    expect(mockState.snapshots).toHaveLength(1);
+    expect(mockState.started).toHaveLength(1);
+    expect(mockState.updated).toHaveLength(0);
+    // One reconciliation read plus the post-start duplicate check.
+    expect(mockState.getInstancesCalls).toBe(2);
+    expect(delivery.registerTokens).toHaveBeenCalledTimes(1);
+    expect(delivery.registerTokens).toHaveBeenCalledWith(
+      expect.objectContaining({ revision: snapshot.revision }),
+      CTX.organizationId,
+      CTX.userId,
+      expect.anything()
+    );
+  });
+
+  it('updates an existing card with one enumeration and one native update', () => {
+    writeGlanceableFrame([iosSink], snapshotFor([{ status: 'busy' }], 0), CTX);
+    mockState.getInstancesCalls = 0;
+    mockState.updated.length = 0;
+    delivery.registerTokens.mockClear();
+    const next = snapshotFor([{ status: 'busy' }, { status: 'busy' }], 1);
+
+    expect(writeGlanceableFrame([iosSink], next, CTX)).toBe(true);
+
+    expect(mockState.started).toHaveLength(1);
+    expect(mockState.getInstancesCalls).toBe(1);
+    expect(mockState.updated).toHaveLength(1);
+    expect(mockState.updated[0]).toMatchObject({ running: 2 });
+    expect(delivery.registerTokens).toHaveBeenCalledTimes(1);
+    expect(mockState.snapshots).toHaveLength(2);
+  });
+
+  it('keeps revision ordering when an older context frame arrives', () => {
+    writeGlanceableFrame([iosSink], snapshotFor([{ status: 'busy' }], 1), CTX);
+    mockState.updated.length = 0;
+    const older = snapshotFor([{ status: 'busy' }, { status: 'busy' }], 0);
+
+    writeGlanceableFrame([iosSink], older, CTX);
+
+    expect(mockState.started).toHaveLength(1);
+    expect(mockState.updated).toHaveLength(0);
+  });
+
+  it('does not raise a card when followed counts remove all aggregate work', () => {
+    setFollowedSessionsSource({
+      ids: () => ['ses_1'],
+      counts: () => ({ running: 1, needsInput: 0, needsApproval: 0, idle: 0, scheduled: 0 }),
+    });
+
+    writeGlanceableFrame([iosSink], snapshotFor([{ status: 'busy' }], 0), CTX);
+
+    expect(mockState.started).toHaveLength(0);
+    expect(mockState.updated).toHaveLength(0);
+    expect(delivery.registerTokens).not.toHaveBeenCalled();
+  });
+
+  it('dismisses the aggregate card when a followed-only frame leaves no work', async () => {
+    writeGlanceableFrame([iosSink], snapshotFor([{ status: 'busy' }], 0), CTX);
+    mockState.updated.length = 0;
+    setFollowedSessionsSource({
+      ids: () => ['ses_1'],
+      counts: () => ({ running: 1, needsInput: 0, needsApproval: 0, idle: 0, scheduled: 0 }),
+    });
+
+    writeGlanceableFrame([iosSink], snapshotFor([{ status: 'busy' }], 1), CTX);
+    await iosSink.waitForNativeTerminal?.();
+
+    expect(mockState.started).toHaveLength(1);
+    expect(mockState.started[0]?.ended).toBe(true);
+    expect(mockState.updated).toHaveLength(0);
+    expect(mockState.ended).toHaveLength(1);
+  });
+
+  it('dismisses immediately on a terminal context frame', async () => {
+    writeGlanceableFrame([iosSink], snapshotFor([{ status: 'busy' }], 0), CTX);
+    mockState.updated.length = 0;
+
+    writeGlanceableFrame([iosSink], snapshotFor([], 1, 'privacy'), CTX);
+    await iosSink.waitForNativeTerminal?.();
+
+    expect(mockState.started).toHaveLength(1);
+    expect(mockState.ended).toHaveLength(1);
+    expect(mockState.ended[0]?.policy).toBe('immediate');
+    expect(mockState.ended[0]?.props).toMatchObject({ status: 'privacy' });
+    expect(mockState.updated).toHaveLength(0);
+  });
+
+  it('still reconciles ActivityKit and later sinks when the widget write throws', () => {
+    const updateSpy = vi.spyOn(ActiveAgentsWidget, 'updateSnapshot').mockImplementationOnce(() => {
+      throw new Error('widget unavailable');
+    });
+    const otherSink = {
+      publish: vi.fn(),
+      startOrUpdate: vi.fn(),
+      endImmediate: vi.fn(),
+    };
+    try {
+      const ok = writeGlanceableFrame(
+        [iosSink, otherSink],
+        snapshotFor([{ status: 'busy' }], 0),
+        CTX
+      );
+
+      expect(ok).toBe(false);
+      expect(mockState.started).toHaveLength(1);
+      expect(delivery.registerTokens).toHaveBeenCalledTimes(1);
+      expect(otherSink.publish).toHaveBeenCalledTimes(1);
+      expect(otherSink.startOrUpdate).toHaveBeenCalledTimes(1);
+    } finally {
+      updateSpy.mockRestore();
+    }
+  });
+
+  it('still publishes the widget when the widget succeeds but ActivityKit discovery fails', () => {
+    mockState.instancesFailures = 2;
+
+    const ok = writeGlanceableFrame([iosSink], snapshotFor([{ status: 'busy' }], 0), CTX);
+
+    expect(ok).toBe(false);
+    expect(mockState.snapshots).toHaveLength(1);
+    expect(mockState.started).toHaveLength(0);
+    expect(mockState.getInstancesCalls).toBe(2);
   });
 });
 

@@ -371,13 +371,13 @@ function startCard(
     ctx,
     prefetched,
   }: { ctx: GlanceableSinkContext; prefetched?: readonly NativeActivitySnapshot[] }
-): void {
+): boolean {
   try {
     // Adopt a card that appeared while we waited. A second start stacks Lock
     // Screen cards that Activity.activities cannot see after process death.
     const refreshed = refreshActivity(prefetched);
     if (refreshed === null) {
-      return;
+      return false;
     }
     if (liveCard !== null) {
       liveCard.revision = snapshot.revision;
@@ -388,16 +388,16 @@ function startCard(
         liveCard.instance
       );
       submitLiveCardUpdate(liveCard, contentState, snapshot);
-      return;
+      return true;
     }
     const remaining = refreshed.filter(instance => instance.state !== 'dismissed');
     if (remaining.length > 0) {
-      return;
+      return true;
     }
     // The first start raises iOS's "Allow Live Activities?" prompt. Wait for the
     // user's notification opt-in; the grant replays eligible work (see register).
     if (!getNotificationPermissionGranted()) {
-      return;
+      return true;
     }
     const started = getActiveAgentsLiveActivity().start(
       contentState,
@@ -418,11 +418,15 @@ function startCard(
     // a failing native read cannot leave the started card untracked.
     const startedId = ensureLiveCardId(liveCard);
     endOtherVisible(startedId, snapshotInstances(getActiveAgentsLiveActivity().getInstances(true)));
+    return true;
   } catch (error) {
     // Only ActivityKit unavailability is permanent; transient starts retry later.
     if (isActivityKitUnavailable(error)) {
       activityKitDeniedState = true;
     }
+    // A started card (even with a failing id read) is retained; a failed start
+    // reports false so the publisher retries the frame on its renewal backoff.
+    return liveCard !== null;
   }
 }
 
@@ -980,6 +984,148 @@ function startOrUpdateCard(
   submitLiveCardUpdate(liveCard, contentState, snapshot);
 }
 
+/**
+ * One coordinated reconciliation for a context-bearing frame: the widget write
+ * and one ActivityKit pass replace the old `publish` + `startOrUpdate` pair,
+ * so an existing card is enumerated and updated once instead of twice while
+ * terminal dismissal, deferred starts, followed-session subtraction, token
+ * registration and revision ordering stay intact.
+ */
+function reconcileLiveActivityFrame(
+  rawSnapshot: GlanceableAgentsSnapshot,
+  ctx: GlanceableSinkContext
+): boolean {
+  const card = withoutFollowedSessions(rawSnapshot);
+  lastSinkContext = ctx;
+  lastSinkScopeKey = rawSnapshot.scopeKey;
+  const contentState = liveActivityContentState(card, rawSnapshot);
+  if (!isEligibleGlanceableWork(card)) {
+    const immediate = isTerminalGlanceableStatus(rawSnapshot.status);
+    void endNow(immediate ? null : GLANCEABLE_TERMINAL_MS, contentState, { reachEnded: true });
+    return true;
+  }
+  if (
+    pendingStart !== null &&
+    rawSnapshot.revision >= pendingStartAt &&
+    !isStartableGlanceableWork(card)
+  ) {
+    cancelPendingStart();
+  }
+  let instances = refreshActivity();
+  if (instances === null) {
+    // Preserve the old publish -> start fallback: retry a transient native read
+    // once before reporting the write as failed so the publisher retries it.
+    const couldStart =
+      getLiveActivityEnabled() && !isActivityKitDenied() && isStartableGlanceableWork(card);
+    if (!couldStart) {
+      return false;
+    }
+    instances = refreshActivity();
+    if (instances === null) {
+      return false;
+    }
+  }
+  if (liveCard !== null) {
+    const enabled = getLiveActivityEnabled() && !isActivityKitDenied();
+    if (enabled) {
+      getGlanceableDelivery().registerTokens(
+        card,
+        ctx.organizationId,
+        ctx.userId,
+        liveCard.instance
+      );
+    } else {
+      cancelPendingStart();
+    }
+    if (rawSnapshot.revision <= liveCard.revision) {
+      return true;
+    }
+    liveCard.revision = rawSnapshot.revision;
+    submitLiveCardUpdate(liveCard, contentState, card);
+    return true;
+  }
+  if (!getLiveActivityEnabled() || isActivityKitDenied()) {
+    cancelPendingStart();
+    return true;
+  }
+  if (pendingStart !== null) {
+    if (rawSnapshot.revision >= pendingStartAt) {
+      if (isStartableGlanceableWork(card)) {
+        pendingStartInput = { contentState, snapshot: card, ctx };
+        pendingStartAt = rawSnapshot.revision;
+      } else {
+        cancelPendingStart();
+      }
+    }
+    return true;
+  }
+  if (!isStartableGlanceableWork(card)) {
+    return true;
+  }
+  const dismissal = endNow(null, null, { reachEnded: true, prefetched: instances });
+  if (dismissal !== null) {
+    pendingStartInput = { contentState, snapshot: card, ctx };
+    pendingStartAt = rawSnapshot.revision;
+    const generation = pendingStartGeneration;
+    pendingStart = (async () => {
+      await dismissal;
+      try {
+        if (
+          generation !== pendingStartGeneration ||
+          !getLiveActivityEnabled() ||
+          isActivityKitDenied()
+        ) {
+          return;
+        }
+        const input = pendingStartInput;
+        startCard(input.contentState, input.snapshot, { ctx: input.ctx });
+      } finally {
+        if (generation === pendingStartGeneration) {
+          pendingStart = null;
+          pendingStartInput = null;
+          pendingStartAt = 0;
+        }
+      }
+    })();
+    return true;
+  }
+  return startCard(contentState, card, { ctx, prefetched: instances });
+}
+
+function publishWidgetSnapshot(snapshot: GlanceableAgentsSnapshot): void {
+  // Clear the follow-republish context before any widget write: a terminal
+  // snapshot ends the scope, and a throwing updateSnapshot must not skip it.
+  if (isTerminalGlanceableStatus(snapshot.status)) {
+    lastSinkContext = null;
+    lastSinkScopeKey = null;
+  }
+  widgetPublishEpoch += 1;
+  const publishEpoch = widgetPublishEpoch;
+
+  const homeData = getHomeWidgetDataForSnapshot(snapshot);
+  const props = toWidgetProps(buildGlanceableViewProps(snapshot, {}, translate, homeData));
+  // updateSnapshot leaves a single frame behind, so the shared builder adds
+  // the delayed and expiry frames every timeline writer owes WidgetKit (see
+  // `widgetTimelineFrames`). Null means a terminal blank: record the active
+  // terminal frame and schedule the clear before the native write so even a
+  // throwing initial updateSnapshot still restores once the clear finishes.
+  const frames = widgetTimelineFrames(snapshot, props, translate, homeData);
+  if (frames !== null) {
+    activeTerminalWidgetFrame = null;
+  } else {
+    activeTerminalWidgetFrame = {
+      props,
+      publishEpoch,
+      blankEpoch: getTerminalBlankEpoch(),
+    };
+    void triggerTerminalWidgetClear();
+  }
+  ActiveAgentsWidget.updateSnapshot(props);
+  if (frames !== null) {
+    ActiveAgentsWidget.updateTimeline(frames);
+  }
+}
+
 export const iosSink: GlanceableSink = {
   async waitForNativeTerminal() {
     await Promise.all(
@@ -1002,38 +1148,26 @@ export const iosSink: GlanceableSink = {
    * press must never raise a new card.
    */
   publish(snapshot, ctx) {
-    // Clear the follow-republish context before any widget write: a terminal
-    // snapshot ends the scope, and a throwing updateSnapshot must not skip it.
-    if (isTerminalGlanceableStatus(snapshot.status)) {
-      lastSinkContext = null;
-      lastSinkScopeKey = null;
-    }
-    widgetPublishEpoch += 1;
-    const publishEpoch = widgetPublishEpoch;
-
-    const homeData = getHomeWidgetDataForSnapshot(snapshot);
-    const props = toWidgetProps(buildGlanceableViewProps(snapshot, {}, translate, homeData));
-    // updateSnapshot leaves a single frame behind, so the shared builder adds
-    // the delayed and expiry frames every timeline writer owes WidgetKit (see
-    // `widgetTimelineFrames`). Null means a terminal blank: record the active
-    // terminal frame and schedule the clear before the native write so even a
-    // throwing initial updateSnapshot still restores once the clear finishes.
-    const frames = widgetTimelineFrames(snapshot, props, translate, homeData);
-    if (frames !== null) {
-      activeTerminalWidgetFrame = null;
+    publishWidgetSnapshot(snapshot);
+    if (ctx === undefined) {
+      updateLiveActivityFromSnapshot(snapshot);
     } else {
-      activeTerminalWidgetFrame = {
-        props,
-        publishEpoch,
-        blankEpoch: getTerminalBlankEpoch(),
-      };
-      void triggerTerminalWidgetClear();
+      reconcileLiveActivityFrame(snapshot, ctx);
     }
-    ActiveAgentsWidget.updateSnapshot(props);
-    if (frames !== null) {
-      ActiveAgentsWidget.updateTimeline(frames);
-    }
-    updateLiveActivityFromSnapshot(snapshot, ctx);
+  },
+
+  publishWithContext(snapshot, ctx) {
+    // Each native surface is guarded on its own: a throwing widget write must
+    // not skip the ActivityKit reconciliation, and its failure still lets the
+    // publisher retry the frame on the renewal backoff.
+    const widgetOk = guardSink('emit_publish', () => {
+      publishWidgetSnapshot(snapshot);
+    });
+    let activityOk = false;
+    const activityGuarded = guardSink('emit_start_or_update', () => {
+      activityOk = reconcileLiveActivityFrame(snapshot, ctx);
+    });
+    return widgetOk && activityGuarded && activityOk;
   },
 
   startOrUpdate(rawSnapshot, ctx) {

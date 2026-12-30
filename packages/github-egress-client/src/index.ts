@@ -14,6 +14,7 @@ export {
   GITHUB_EGRESS_REQUEST_EVENT,
   GITHUB_EGRESS_REQUEST_ID_HEADER,
   GITHUB_EGRESS_REST_AUDIENCE,
+  GITHUB_EGRESS_TIMEOUT_MS,
   GITHUB_EGRESS_UUID_PATTERN,
   githubEgressAudience,
   isGitHubEgressReason,
@@ -28,7 +29,7 @@ export type {
   GitHubEgressReason,
   GitHubEgressRequestLog,
 } from './contract';
-export { GITHUB_EGRESS_TIMEOUT_MS, createGitHubEgressFetch } from './client';
+export { createGitHubEgressFetch } from './client';
 export type { GitHubEgressClientOptions, GitHubEgressFetch, GitHubEgressTransport } from './client';
 export { GitHubEgressError } from './errors';
 export type { GitHubEgressErrorDetail } from './errors';

@@ -8,6 +8,7 @@ import {
   GITHUB_EGRESS_REFUSAL_HEADER,
   GITHUB_EGRESS_REQUEST_EVENT,
   GITHUB_EGRESS_REQUEST_ID_HEADER,
+  GITHUB_EGRESS_TIMEOUT_MS,
   GITHUB_EGRESS_UUID_PATTERN,
   githubEgressAudience,
   isGitHubEgressReason,
@@ -18,11 +19,7 @@ import {
 } from './contract';
 import { GitHubEgressError } from './errors';
 
-/**
- * Above the egress service's 25 s upstream deadline, so the service's own typed answer wins over
- * this client's timeout. It bounds the time to the response headers, not a streamed body.
- */
-export const GITHUB_EGRESS_TIMEOUT_MS = 30_000;
+export { GITHUB_EGRESS_TIMEOUT_MS };
 
 /** The network call under the client; `globalThis.fetch` by default. */
 export type GitHubEgressTransport = (input: Request, init: RequestInit) => Promise<Response>;

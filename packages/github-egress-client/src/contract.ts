@@ -22,6 +22,12 @@ export {
   GITHUB_EGRESS_REQUEST_EVENT,
 };
 
+/**
+ * Above the egress service's 25 s upstream deadline, so the service's own typed answer wins over
+ * this client's timeout. It bounds the time to the response headers, not a streamed body.
+ */
+export const GITHUB_EGRESS_TIMEOUT_MS = 30_000;
+
 /** Authorizes REST and GraphQL calls to `api.github.com`. */
 export const GITHUB_EGRESS_REST_AUDIENCE = STS_GITHUB_EGRESS_REST_AUDIENCE;
 /** Authorizes git smart-HTTP calls to `github.com`. */

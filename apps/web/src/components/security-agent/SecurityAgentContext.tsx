@@ -13,7 +13,7 @@ import {
   type QueryKey,
 } from '@tanstack/react-query';
 import { toast } from 'sonner';
-import type { SecurityFinding } from '@kilocode/db/schema';
+import type { SecurityAgentCommandStatus, SecurityFinding } from '@kilocode/db/schema';
 import { canManageOrganizationBilling } from '@kilocode/app-shared/organizations';
 import type { OrganizationRole } from '@kilocode/web-shared/lib/organizations/organization-types';
 import type { SecurityRemediationAdmissionRejectionReason } from '@kilocode/worker-utils/security-remediation-policy';
@@ -255,7 +255,7 @@ export type SecurityAgentCommand = {
   id: string;
   commandType: SecurityCommandType;
   findingId: string | null;
-  status: 'accepted' | 'running' | 'succeeded' | 'failed' | 'no_op';
+  status: SecurityAgentCommandStatus;
   resultCode: string | null;
   lastErrorRedacted: string | null;
 };

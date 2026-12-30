@@ -26,6 +26,47 @@ export function getSecurityAgentBasePath(
   return isOrg ? `/organizations/${organizationId}/security-agent` : '/security-agent';
 }
 
+export type SecurityAgentRouteQueryMode = 'operational' | 'repositories' | 'none';
+
+export const SECURITY_AGENT_ROUTES = {
+  dashboard: { segment: '', queryMode: 'operational' },
+  findings: { segment: 'findings', queryMode: 'operational' },
+  auditReport: { segment: 'audit-report', queryMode: 'none' },
+  config: { segment: 'config', queryMode: 'repositories' },
+} as const satisfies Record<string, { segment: string; queryMode: SecurityAgentRouteQueryMode }>;
+
+export type SecurityAgentRouteKey = keyof typeof SECURITY_AGENT_ROUTES;
+
+const SECURITY_AGENT_ROUTES_BY_SEGMENT = new Map<string, SecurityAgentRouteKey>(
+  (Object.entries(SECURITY_AGENT_ROUTES) as [SecurityAgentRouteKey, { segment: string }][])
+    .filter(([, route]) => route.segment !== '')
+    .map(([key, route]) => [route.segment, key])
+);
+
+export function getSecurityAgentRoutePath(basePath: string, route: SecurityAgentRouteKey): string {
+  const { segment } = SECURITY_AGENT_ROUTES[route];
+  return segment === '' ? basePath : `${basePath}/${segment}`;
+}
+
+export function matchSecurityAgentRouteRemainder(
+  remainder: string[]
+): SecurityAgentRouteKey | null {
+  if (remainder.length === 0 || (remainder.length === 1 && remainder[0] === '')) {
+    return 'dashboard';
+  }
+  if (remainder[0] === '') return null;
+  return SECURITY_AGENT_ROUTES_BY_SEGMENT.get(remainder[0]) ?? null;
+}
+
+export function matchSecurityAgentRoute(
+  pathname: string,
+  basePath: string
+): SecurityAgentRouteKey | null {
+  if (pathname === basePath) return 'dashboard';
+  if (!pathname.startsWith(`${basePath}/`)) return null;
+  return matchSecurityAgentRouteRemainder(pathname.slice(basePath.length + 1).split('/'));
+}
+
 export type SecurityAgentRouteQueryScopeInput = SecurityAgentSetupStateInput & {
   pathname: string | null;
 };
@@ -86,34 +127,29 @@ export function selectSecurityAgentRouteQueryScope(
   const remainder = getSecurityAgentRouteRemainder(input.pathname, input);
   if (remainder === null) return disabled;
 
-  if (remainder.length === 0 || (remainder.length === 1 && remainder[0] === '')) {
-    const operational = !input.isLoadingConfig && !input.configError && input.isEnabled === true;
-    return {
-      shouldQueryRepositories: operational,
-      shouldQueryActiveCommands: operational,
-    };
-  }
+  const route = matchSecurityAgentRouteRemainder(remainder);
+  if (route === null) return disabled;
 
-  if (remainder[0] === 'findings') {
-    const operational = !input.isLoadingConfig && !input.configError && input.isEnabled === true;
-    return {
-      shouldQueryRepositories: operational,
-      shouldQueryActiveCommands: operational,
-    };
+  switch (SECURITY_AGENT_ROUTES[route].queryMode) {
+    case 'operational': {
+      const operational = !input.isLoadingConfig && !input.configError && input.isEnabled === true;
+      return {
+        shouldQueryRepositories: operational,
+        shouldQueryActiveCommands: operational,
+      };
+    }
+    case 'repositories':
+      return { shouldQueryRepositories: true, shouldQueryActiveCommands: false };
+    case 'none':
+      return disabled;
   }
-
-  if (remainder[0] === 'config') {
-    return { shouldQueryRepositories: true, shouldQueryActiveCommands: false };
-  }
-
-  return disabled;
 }
 
 export function selectSecurityAgentSetupState(
   input: SecurityAgentSetupStateInput
 ): SecurityAgentSetupState {
   const basePath = getSecurityAgentBasePath(input.isOrg, input.organizationId);
-  const configPath = `${basePath}/config`;
+  const configPath = getSecurityAgentRoutePath(basePath, 'config');
   const permissionResolved = !input.isLoadingPermission && !input.permissionError;
   const configResolved = !input.isLoadingConfig && !input.configError;
   const showSetupOnly =

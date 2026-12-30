@@ -67,23 +67,6 @@ export const RuntimeAgentInputSchema = z.looseObject({
   }),
 });
 
-/** Every persisted and selectable Cloud Agent sandbox allocation. */
-export const sandboxAllocationSchema = z.enum([
-  'isolated-standard',
-  'cloudflare-single',
-  'cloudflare-shared',
-  'cloudflare-containers-standard-3',
-  'cloudflare-containers-standard-4',
-  'vercel-small',
-  'vercel-large',
-  'aws-ec2-4g',
-  'aws-ec2-8g',
-  'aws-ec2-8g-4vcpu',
-  'aws-ec2-16g',
-]);
-
-export type SandboxAllocation = z.infer<typeof sandboxAllocationSchema>;
-
 /**
  * Cloud agent attachment reference shared by the web and mobile apps.
  *
@@ -297,6 +280,7 @@ export * from './active-session';
 export * from './cloud-agent-attachments';
 export * from './cloud-agent-commits';
 export * from './pr-observations';
+export * from './sandbox-presentation';
 export * from './session-associated-pr';
 export * from './workspace-snapshot-recovery';
 export * from './worktree-changes';

@@ -35,7 +35,7 @@ jest.mock('@/app/api/organizations/hooks', () => ({
     refetch: mockRefetch,
   }),
   useOrganizationModes: () => ({ data: { modes: [] } }),
-  useOrganizationWithMembers: () => ({
+  useOrganizationSummary: () => ({
     data: { settings: { org_auto_model: { routes: {} } } },
     isLoading: false,
   }),

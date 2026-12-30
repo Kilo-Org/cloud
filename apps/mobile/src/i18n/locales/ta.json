@@ -1386,7 +1386,9 @@
       "cancelReasonBitbucketPullRequestChanged": "Bitbucket புல் ரிக்வெஸ்ட் மாறியதால், இந்த மதிப்பாய்வு மாற்றப்பட்டது.",
       "cancelReasonCancelled": "இந்த மதிப்பாய்வு ரத்து செய்யப்பட்டது.",
       "cancelReasonInterrupted": "இந்த மதிப்பாய்வு தடைபட்டது.",
-      "gitlabCredentialRejected": "இந்த மதிப்பாய்வைத் தயாரிக்கும்போது GitLab இணைக்கப்பட்ட சான்றை நிராகரித்தது."
+      "gitlabCredentialRejected": "இந்த மதிப்பாய்வைத் தயாரிக்கும்போது GitLab இணைக்கப்பட்ட சான்றை நிராகரித்தது.",
+      "selectAttempt": "முயற்சியைத் தேர்ந்தெடுக்கவும்",
+      "attemptNumber": "முயற்சி {{number}}"
     },
     "reviewMemory": {
       "title": "மதிப்பாய்வு நினைவகம்",

@@ -191,7 +191,7 @@ describe('dolthubRouter', () => {
 
     test('returns null when the integration is not active', async () => {
       // Mirrors the `installed` semantics on `getInstallation` so a stale,
-      // non-active row never leaks its bearer token through this endpoint.
+      // non-active row never returns credentials through this endpoint.
       await db.insert(platform_integrations).values({
         owned_by_user_id: user.id,
         owned_by_organization_id: null,
@@ -292,6 +292,24 @@ describe('dolthubRouter', () => {
 
   describe('rememberUsername', () => {
     test('errors with PRECONDITION_FAILED when no integration exists', async () => {
+      const caller = await createCallerForUser(user.id);
+      await expect(caller.dolthub.rememberUsername({ username: 'me' })).rejects.toMatchObject({
+        code: 'PRECONDITION_FAILED',
+      });
+    });
+
+    test('rejects an active row with suspended_at set', async () => {
+      await db.insert(platform_integrations).values({
+        owned_by_user_id: user.id,
+        owned_by_organization_id: null,
+        platform: PLATFORM.DOLTHUB,
+        integration_type: 'oauth',
+        integration_status: INTEGRATION_STATUS.ACTIVE,
+        suspended_at: '2026-09-04T00:00:00.000Z',
+        metadata: { access_token: 'suspended-token' },
+        installed_at: new Date().toISOString(),
+      });
+
       const caller = await createCallerForUser(user.id);
       await expect(caller.dolthub.rememberUsername({ username: 'me' })).rejects.toMatchObject({
         code: 'PRECONDITION_FAILED',

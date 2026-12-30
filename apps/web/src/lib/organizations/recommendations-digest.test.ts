@@ -15,6 +15,14 @@ import {
 import { createTestOrganization } from '@kilocode/web-shared/tests/helpers/organization.helper';
 import { insertTestUser } from '@kilocode/web-shared/tests/helpers/user.helper';
 
+const mockErrorExceptInTest = jest.fn();
+const mockLogExceptInTest = jest.fn();
+
+jest.mock('@kilocode/web-shared/lib/utils.server', () => ({
+  errorExceptInTest: (...args: unknown[]) => mockErrorExceptInTest(...args),
+  logExceptInTest: (...args: unknown[]) => mockLogExceptInTest(...args),
+}));
+
 jest.mock('./recommendations', () => ({
   getOrganizationRecommendations: jest.fn(),
 }));
@@ -143,6 +151,8 @@ describe('recommendations digest dispatch', () => {
   beforeEach(() => {
     mockedGetRecommendations.mockReset();
     mockedSendRecommendationsDigestEmail.mockReset();
+    mockErrorExceptInTest.mockReset();
+    mockLogExceptInTest.mockReset();
   });
 
   afterEach(async () => {
@@ -154,8 +164,10 @@ describe('recommendations digest dispatch', () => {
     }
   });
 
-  async function createEnabledOrganizationWithTwoOwners() {
-    const firstOwner = await insertTestUser();
+  async function createEnabledOrganizationWithTwoOwners(firstOwnerEmail?: string) {
+    const firstOwner = await insertTestUser(
+      firstOwnerEmail ? { google_user_email: firstOwnerEmail } : {}
+    );
     const secondOwner = await insertTestUser();
     userIds.push(firstOwner.id, secondOwner.id);
 
@@ -213,5 +225,61 @@ describe('recommendations digest dispatch', () => {
     expect(markers).toHaveLength(1);
     expect(markers[0].idempotencyKey).not.toContain(firstOwner.google_user_email);
     expect(markers[0].idempotencyKey).not.toContain(secondOwner.google_user_email);
+  });
+
+  it('redacts recipient email addresses from delivery failure logs while keeping context', async () => {
+    const recipientEmail = 'digest-canary-recipient@example.com';
+    const secondaryEmail = 'digest-canary-secondary@example.com';
+    const { organization, firstOwner, secondOwner } =
+      await createEnabledOrganizationWithTwoOwners(recipientEmail);
+    mockResolved('enterprise', [check(false)], [recommendation('open', 0)]);
+
+    const providerError = new Error(
+      `Mailgun rejected delivery to ${recipientEmail}; cc ${secondaryEmail}`
+    ) as Error & { recipient?: string; debug?: string };
+    providerError.recipient = recipientEmail;
+    providerError.debug = `raw-provider-property ${secondaryEmail}`;
+    mockedSendRecommendationsDigestEmail.mockImplementation(async email => {
+      if (email === recipientEmail) throw providerError;
+      return { sent: true };
+    });
+
+    const summary = await dispatchEnterpriseRecommendationsDigests();
+
+    expect(summary.emailFailures).toBe(1);
+    expect(summary.emailsSent).toBe(1);
+    expect(mockErrorExceptInTest).toHaveBeenCalledTimes(1);
+    const [message, context] = mockErrorExceptInTest.mock.calls[0] as [
+      string,
+      Record<string, unknown>,
+    ];
+    expect(message).toBe('[recommendationsDigest] recipient send failed');
+    expect(context).toMatchObject({
+      organizationId: organization.id,
+      recipientUserId: firstOwner.id,
+    });
+    expect(typeof context.error).toBe('string');
+    expect(context.error).toContain('Mailgun rejected delivery');
+    const logged = JSON.stringify(mockErrorExceptInTest.mock.calls);
+    expect(logged).not.toContain(recipientEmail);
+    expect(logged).not.toContain(secondaryEmail);
+    expect(logged).not.toContain('raw-provider-property');
+
+    const markers = await db
+      .select({ idempotencyKey: transactional_email_log.idempotency_key })
+      .from(transactional_email_log)
+      .where(
+        and(
+          eq(transactional_email_log.organization_id, organization.id),
+          eq(transactional_email_log.email_type, 'recommendations_digest')
+        )
+      );
+    expect(markers).toHaveLength(1);
+    expect(markers[0].idempotencyKey).toBe(
+      `${organization.id}:${secondOwner.id}:${currentDigestPeriodKey(new Date())}`
+    );
+    expect(markers[0].idempotencyKey).not.toBe(
+      `${organization.id}:${firstOwner.id}:${currentDigestPeriodKey(new Date())}`
+    );
   });
 });

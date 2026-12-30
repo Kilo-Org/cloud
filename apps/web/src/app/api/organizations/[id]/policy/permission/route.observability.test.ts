@@ -41,6 +41,7 @@ function configureAuth(): void {
   mockedAuth.mockResolvedValue({
     user: { id: USER_ID },
     organizationId: ORG_ID,
+    userBearerFamily: 'uts',
   } as Awaited<ReturnType<typeof getUserFromAccountBearerOrUts>>);
 }
 

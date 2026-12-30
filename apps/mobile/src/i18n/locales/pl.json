@@ -891,7 +891,9 @@
       "cancelReasonBitbucketPullRequestChanged": "Pull request w Bitbucket uległ zmianie, więc ten przegląd został zastąpiony.",
       "cancelReasonCancelled": "Ten przegląd został anulowany.",
       "cancelReasonInterrupted": "Ten przegląd został przerwany.",
-      "gitlabCredentialRejected": "GitLab odrzucił połączone poświadczenie podczas przygotowywania tego przeglądu."
+      "gitlabCredentialRejected": "GitLab odrzucił połączone poświadczenie podczas przygotowywania tego przeglądu.",
+      "selectAttempt": "Wybierz próbę",
+      "attemptNumber": "Próba {{number}}"
     },
     "reviewList": {
       "configureProvider": "Skonfiguruj dostawcę",

@@ -1386,7 +1386,9 @@
       "cancelReasonBitbucketPullRequestChanged": "Die Bitbucket-pull request het verander, so is hierdie hersiening vervang.",
       "cancelReasonCancelled": "Hierdie hersiening is gekanselleer.",
       "cancelReasonInterrupted": "Hierdie hersiening is onderbreek.",
-      "gitlabCredentialRejected": "GitLab het die gekoppelde kredensiaal verwerp terwyl hierdie hersiening voorberei word."
+      "gitlabCredentialRejected": "GitLab het die gekoppelde kredensiaal verwerp terwyl hierdie hersiening voorberei word.",
+      "selectAttempt": "Kies poging",
+      "attemptNumber": "Poging {{number}}"
     },
     "reviewMemory": {
       "title": "Hersieningsgeheue",

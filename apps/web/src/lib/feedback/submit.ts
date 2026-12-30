@@ -7,8 +7,23 @@ import { FeedbackFor, FeedbackSource } from '@/lib/feedback/enums';
 import { readServerSecret } from '@kilocode/web-shared/lib/server-secret';
 import { waitUntil } from '@vercel/functions';
 import { FEEDBACK_RATE_LIMIT_WINDOW_MS, FeedbackRateLimitError } from '@/lib/feedback/rate-limit';
+import {
+  FEEDBACK_TOO_LARGE_MESSAGE,
+  MAX_FEEDBACK_BYTES,
+  MAX_FEEDBACK_CONTEXT_BYTES,
+  MAX_FEEDBACK_LABEL_LENGTH,
+  MAX_FEEDBACK_TEXT_LENGTH,
+} from '@/lib/feedback/limits';
 import { feedbackPlainTextBlocks } from '@/lib/feedback/slack';
 import { parseDbTimestamp } from '@/lib/feedback/timestamps';
+
+export {
+  FEEDBACK_TOO_LARGE_MESSAGE,
+  MAX_FEEDBACK_BYTES,
+  MAX_FEEDBACK_CONTEXT_BYTES,
+  MAX_FEEDBACK_LABEL_LENGTH,
+  MAX_FEEDBACK_TEXT_LENGTH,
+} from '@/lib/feedback/limits';
 
 /**
  * Shared feedback submission service.
@@ -40,10 +55,6 @@ export type SubmitUserFeedbackResult = {
   id: string;
 };
 
-export const MAX_FEEDBACK_TEXT_LENGTH = 50_000;
-export const MAX_FEEDBACK_LABEL_LENGTH = 256;
-export const MAX_FEEDBACK_CONTEXT_BYTES = 64 * 1024;
-
 /** Refuses an oversized submission here, so every entry point shares one bound. */
 function assertFeedbackWithinLimits(input: SubmitUserFeedbackInput, contextBytes: number): void {
   const refuse = (message: string): never => {
@@ -62,15 +73,6 @@ function assertFeedbackWithinLimits(input: SubmitUserFeedbackInput, contextBytes
     refuse(`Feedback context must be at most ${MAX_FEEDBACK_CONTEXT_BYTES} bytes of JSON`);
   }
 }
-
-/**
- * Largest submission stored, as serialized UTF-8 bytes. The user data export reads feedback in
- * pages sized from this cap (`services/user-data-export/src/source-adapters.ts`).
- */
-export const MAX_FEEDBACK_BYTES = 128 * 1024;
-
-export const FEEDBACK_TOO_LARGE_MESSAGE =
-  'Feedback is too large. Shorten the text or the context to less than 128 KB and try again.';
 
 /** Callers map this to their transport error (tRPC `PAYLOAD_TOO_LARGE`, HTTP 413). */
 export class FeedbackTooLargeError extends Error {

@@ -656,6 +656,60 @@ describe('runSecurityNotificationSweep', () => {
     );
   });
 
+  it('keeps the legacy finding_ineligible cancellation reason for unauthorized recipients and ownerless rows', async () => {
+    vi.spyOn(console, 'info').mockImplementation(() => undefined);
+    vi.spyOn(console, 'warn').mockImplementation(() => undefined);
+    const pendingBase = {
+      kind: 'new_finding',
+      status: 'pending',
+      attemptCount: 0,
+      ownedByOrganizationId: null,
+      repoFullName: 'acme/api',
+      findingStatus: 'open',
+      severity: 'high',
+      slaDueAt: null,
+      ignoredReason: null,
+    };
+    const { db, cancellationUpdates } = createPendingSweepDb({
+      ownerStates: [
+        {
+          ownedByOrganizationId: null,
+          ownedByUserId: 'user-1',
+          isEnabled: true,
+          config: { new_finding_notifications_enabled: true },
+        },
+      ],
+      pendingRows: [
+        {
+          ...pendingBase,
+          notificationId: 'notification-unauthorized',
+          findingId: 'finding-unauthorized',
+          recipientUserId: 'other-user',
+          ownedByUserId: 'user-1',
+        },
+        {
+          ...pendingBase,
+          notificationId: 'notification-ownerless',
+          findingId: 'finding-ownerless',
+          recipientUserId: 'user-1',
+          ownedByUserId: null,
+        },
+      ],
+    });
+    vi.mocked(getWorkerDb).mockReturnValue(db as never);
+
+    const result = await runSecurityNotificationSweep({
+      HYPERDRIVE: { connectionString: 'test' },
+    });
+
+    expect(result.cancelled).toBe(2);
+    expect(cancellationUpdates).toHaveLength(1);
+    expect(cancellationUpdates[0]!.values.error_message).toBe('finding_ineligible');
+    expect(cancellationUpdates[0]!.where.params).toEqual(
+      expect.arrayContaining(['notification-unauthorized', 'notification-ownerless'])
+    );
+  });
+
   it('canonicalizes owner-scoped duplicate findings before publishing staged notifications', async () => {
     vi.spyOn(console, 'info').mockImplementation(() => undefined);
     vi.spyOn(console, 'warn').mockImplementation(() => undefined);

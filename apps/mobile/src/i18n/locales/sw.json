@@ -1386,7 +1386,9 @@
       "cancelReasonBitbucketPullRequestChanged": "Ombi la kuvuta la Bitbucket limebadilika, kwa hivyo ukaguzi huu umebadilishwa.",
       "cancelReasonCancelled": "Ukaguzi huu umeghairiwa.",
       "cancelReasonInterrupted": "Ukaguzi huu umekatizwa.",
-      "gitlabCredentialRejected": "GitLab ilikataa kitambulisho kilichounganishwa wakati wa kuandaa ukaguzi huu."
+      "gitlabCredentialRejected": "GitLab ilikataa kitambulisho kilichounganishwa wakati wa kuandaa ukaguzi huu.",
+      "selectAttempt": "Chagua jaribio",
+      "attemptNumber": "Jaribio {{number}}"
     },
     "reviewMemory": {
       "title": "Kumbukumbu ya ukaguzi",

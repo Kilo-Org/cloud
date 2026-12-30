@@ -1386,7 +1386,9 @@
       "cancelReasonBitbucketPullRequestChanged": "Bitbucket ପୁଲ୍ ରିକ୍ୱେଷ୍ଟ୍ ପରିବର୍ତ୍ତନ ହୋଇଥିବାରୁ ଏହି ସମୀକ୍ଷା ବଦଳାଇ ଦିଆଯାଇଥିଲା।",
       "cancelReasonCancelled": "ଏହି ସମୀକ୍ଷା ବାତିଲ କରାଯାଇଥିଲା।",
       "cancelReasonInterrupted": "ଏହି ସମୀକ୍ଷା ବାଧାପ୍ରାପ୍ତ ହୋଇଥିଲା।",
-      "gitlabCredentialRejected": "ଏହି ସମୀକ୍ଷା ପ୍ରସ୍ତୁତ କରିବା ସମୟରେ GitLab ସଂଯୁକ୍ତ ପ୍ରମାଣପତ୍ରକୁ ପ୍ରତ୍ୟାଖ୍ୟାନ କଲା।"
+      "gitlabCredentialRejected": "ଏହି ସମୀକ୍ଷା ପ୍ରସ୍ତୁତ କରିବା ସମୟରେ GitLab ସଂଯୁକ୍ତ ପ୍ରମାଣପତ୍ରକୁ ପ୍ରତ୍ୟାଖ୍ୟାନ କଲା।",
+      "selectAttempt": "ପ୍ରୟାସ ବାଛନ୍ତୁ",
+      "attemptNumber": "ପ୍ରୟାସ {{number}}"
     },
     "reviewMemory": {
       "title": "ସମୀକ୍ଷା ସ୍ମୃତି",

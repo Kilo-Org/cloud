@@ -112,7 +112,7 @@ export const dolthubRouter = createTRPCRouter({
     .mutation(async ({ ctx, input }) => {
       const owner = await resolveAuthorizedOwner(ctx, input.organizationId);
       const integration = await dolthubService.getInstallation(owner);
-      if (!integration) {
+      if (!integration || !isPlatformIntegrationActive(integration)) {
         throw new TRPCError({
           code: 'PRECONDITION_FAILED',
           message: 'DoltHub integration is not installed',

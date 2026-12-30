@@ -1386,7 +1386,9 @@
       "cancelReasonBitbucketPullRequestChanged": "Buƙatar ja ta Bitbucket ta canza, sai aka maye gurbin wannan bitar.",
       "cancelReasonCancelled": "An soke wannan bitar.",
       "cancelReasonInterrupted": "An katse wannan bita.",
-      "gitlabCredentialRejected": "An ƙi bayanan shiga da aka haɗa a GitLab yayin shirya wannan bitar."
+      "gitlabCredentialRejected": "An ƙi bayanan shiga da aka haɗa a GitLab yayin shirya wannan bitar.",
+      "selectAttempt": "Zaɓi ƙoƙari",
+      "attemptNumber": "Ƙoƙari {{number}}"
     },
     "reviewMemory": {
       "title": "Ƙwaƙwalwar bita",

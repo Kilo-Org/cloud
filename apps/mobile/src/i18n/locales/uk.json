@@ -891,7 +891,9 @@
       "cancelReasonBitbucketPullRequestChanged": "Запит на злиття в Bitbucket змінився, тому цю перевірку замінено.",
       "cancelReasonCancelled": "Цю перевірку скасовано.",
       "cancelReasonInterrupted": "Цю перевірку перервано.",
-      "gitlabCredentialRejected": "GitLab відхилив підключені облікові дані під час підготовки цієї перевірки."
+      "gitlabCredentialRejected": "GitLab відхилив підключені облікові дані під час підготовки цієї перевірки.",
+      "selectAttempt": "Вибрати спробу",
+      "attemptNumber": "Спроба {{number}}"
     },
     "reviewList": {
       "configureProvider": "Налаштувати сервіс",

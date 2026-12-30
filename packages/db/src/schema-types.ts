@@ -3488,6 +3488,14 @@ export const OpenRouterEndpoint = z.object({
    * inference for it there.
    */
   vercel_inference_regions: z.array(OrganizationDataRegionSchema).optional().catch(undefined),
+  /** What Vercel charges for inference pinned to each of those regions, where it reports a price. */
+  vercel_regional_pricing: z
+    .partialRecord(
+      OrganizationDataRegionSchema,
+      z.object({ prompt: z.string(), completion: z.string() })
+    )
+    .optional()
+    .catch(undefined),
   /** Unavailable at this provider when an organization disables OpenRouter: only OpenRouter serves
    * the model here, or a custom LLM whose `base_url` is on OpenRouter's domain does. Older snapshots omit the flag. */
   openrouter_required: z.literal(true).optional().catch(undefined),
@@ -5258,10 +5266,18 @@ export const EndpointPricingSchema = z.object({
   ...TimeOfDayPricingFields,
 });
 
+export const EndpointInferenceRegionPricingSchema = z.object({
+  prompt: z.string(),
+  // Absent for models without output tokens, such as embeddings.
+  completion: z.string().optional(),
+});
+
 export const EndpointInferenceRegionSchema = z.object({
+  /** `zone` is a whole geography, `specific` one `provider_region` inside `geo_region`. */
   scope: z.string().optional().catch(undefined),
   geo_region: z.string().optional().catch(undefined),
   provider_region: z.string().optional().catch(undefined),
+  pricing: EndpointInferenceRegionPricingSchema.optional().catch(undefined),
 });
 
 export const EndpointSchema = z.object({

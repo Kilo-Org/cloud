@@ -30,6 +30,15 @@ describe('designGateFixtureRoute', () => {
     }
   );
 
+  it.each(['multi-running', 'multi-completed-fallback', 'open', 'single'])(
+    'routes the Code Reviewer attempt picker fixture state %s',
+    state => {
+      expect(designGateFixtureRoute(`/dev/code-review-attempt-picker-fixture/${state}`)).toBe(
+        `/(auth)/code-review-attempt-picker-fixture?state=${state}`
+      );
+    }
+  );
+
   it.each(['enabled', 'disabled', 'saving', 'read-only', 'loading', 'error', 'unavailable'])(
     'routes the providers gateways fixture state %s',
     state => {

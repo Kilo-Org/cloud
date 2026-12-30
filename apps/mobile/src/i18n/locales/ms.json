@@ -1362,7 +1362,9 @@
       "cancelReasonBitbucketPullRequestChanged": "Permintaan tarik Bitbucket telah berubah, jadi semakan ini telah diganti.",
       "cancelReasonCancelled": "Semakan ini telah dibatalkan.",
       "cancelReasonInterrupted": "Semakan ini telah terganggu.",
-      "gitlabCredentialRejected": "GitLab menolak kredensial yang disambungkan semasa menyediakan semakan ini."
+      "gitlabCredentialRejected": "GitLab menolak kredensial yang disambungkan semasa menyediakan semakan ini.",
+      "selectAttempt": "Pilih percubaan",
+      "attemptNumber": "Percubaan {{number}}"
     },
     "reviewMemory": {
       "title": "Memori semakan",

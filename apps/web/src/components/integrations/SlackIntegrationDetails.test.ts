@@ -178,6 +178,7 @@ describe('SlackIntegrationDetails model catalog query gating', () => {
     expect(markup).toContain('Slack integration suspended');
     expect(markup).toContain('Suspended');
     expect(markup).not.toMatch(/>\s*Connected\s*</);
+    expect(markup).not.toContain('Not Connected');
   });
 
   test('skips the catalog while installation status is loading or disconnected', () => {

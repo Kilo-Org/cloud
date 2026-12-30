@@ -6,6 +6,7 @@ import {
   INTERNAL_READ_PROXY_STAFF_MANAGE_SCOPE,
   KILO_WEB_CALLBACK_PATH,
   KILO_WEB_CLIENT_ID,
+  KILO_WEB_RESET_BROWSER_PATH,
   SECRET_CRUD_EXECUTE_WRITE_ACTION,
   STS_SECRET_CRUD_SCOPE,
   UTS_AUTHORIZE_PATH,
@@ -1902,13 +1903,11 @@ export function browserProblemResponse(init: {
   });
 }
 
-/** The same-origin POST route (`apps/web`) that expires this browser's sign-in cookies. */
-const BROWSER_RESET_PATH = '/api/auth/uts/reset-browser';
-
 /**
  * The page for a browser whose cookies hold competing sign-ins. No retry can choose between them,
- * so its button posts to {@link BROWSER_RESET_PATH}, which expires this browser's sign-in cookies
- * and returns to sign-in. `same-origin` keeps the form's `Origin`, which the route requires.
+ * so its button posts to {@link KILO_WEB_RESET_BROWSER_PATH}, which expires this browser's sign-in
+ * cookies and returns to sign-in. `same-origin` keeps the form's `Origin`, which the route
+ * requires.
  */
 export function browserResetResponse(appOrigin: string): Response {
   return browserProblemResponse({
@@ -1920,7 +1919,7 @@ export function browserResetResponse(appOrigin: string): Response {
     primaryAction: {
       kind: 'post',
       label: 'Reset this browser session',
-      action: `${appOrigin}${BROWSER_RESET_PATH}`,
+      action: `${appOrigin}${KILO_WEB_RESET_BROWSER_PATH}`,
     },
     secondaryAction: { label: 'Return to Kilo', href: '/' },
     appOrigin,

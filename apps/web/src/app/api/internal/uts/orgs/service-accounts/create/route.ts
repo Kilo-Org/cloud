@@ -13,6 +13,7 @@ import { loadEffectiveMembershipNames } from '@kilocode/web-shared/lib/organizat
 import { effectiveMembershipRole } from '@kilocode/web-shared/routers/organizations/utils';
 import { isBlockedAccount } from '@kilocode/web-shared/lib/user/account-status';
 import { BoundedJsonTooLargeError, readBoundedJson } from '@/lib/auth/bounded-json';
+import { errorDetails } from '@/lib/auth/uts-error-details';
 import { verifyInternalServiceCall } from '@/lib/internal-api-auth';
 import {
   createOrganizationServiceAccount,
@@ -24,42 +25,6 @@ const headers = { 'Cache-Control': 'no-store' };
 const grants = [{ scope: UTS_ORGS_LIST_SCOPE, workload: 'uts', caller: 'uts' }];
 const MAX_SERVICE_ACCOUNT_CREATE_BODY_BYTES = 16 * 1024;
 const INVISIBLE_CHAR_RE = /[\s\u200b-\u200f\u2028-\u202f\u2060-\u206f\ufeff]/g;
-const SAFE_ERROR_CODE = /^[A-Za-z0-9_.-]{1,64}$/;
-
-function errorDetails(error: unknown): {
-  name: string;
-  status?: number;
-  code?: string;
-} {
-  const record =
-    error !== null && typeof error === 'object' ? (error as Record<string, unknown>) : undefined;
-  const rawName =
-    error instanceof Error
-      ? error.name
-      : typeof record?.name === 'string'
-        ? record.name
-        : typeof error;
-  const details: { name: string; status?: number; code?: string } = {
-    name: SAFE_ERROR_CODE.test(rawName) ? rawName : 'Error',
-  };
-  if (typeof record?.status === 'number' && Number.isInteger(record.status)) {
-    details.status = record.status;
-  }
-  const cause =
-    record?.cause !== null && typeof record?.cause === 'object'
-      ? (record.cause as Record<string, unknown>)
-      : undefined;
-  const rawCode =
-    typeof record?.code === 'string'
-      ? record.code
-      : typeof cause?.code === 'string'
-        ? cause.code
-        : undefined;
-  if (rawCode !== undefined && SAFE_ERROR_CODE.test(rawCode)) {
-    details.code = rawCode;
-  }
-  return details;
-}
 
 function hasControlChar(value: string): boolean {
   for (let i = 0; i < value.length; i++) {

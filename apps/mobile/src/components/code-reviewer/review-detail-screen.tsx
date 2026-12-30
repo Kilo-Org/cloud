@@ -320,6 +320,7 @@ export function ReviewDetailScreen({
         status={review.status}
         prTitle={review.pr_title}
         statusLabel={meta.label}
+        attempts={data.attempts}
       />
       <TabScreenScrollView className="flex-1" contentContainerClassName={SCREEN_BODY_CLASS}>
         {/* A background poll failure must not blank out an already-loaded review,

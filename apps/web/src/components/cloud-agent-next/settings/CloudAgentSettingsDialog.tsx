@@ -387,7 +387,9 @@ function CloudAgentSettings({
                   provider or review an existing connection.
                 </p>
               </header>
-              {canManageCompute && <AwsComputeSettings organizationId={organizationId} />}
+              {canManageCompute && (
+                <AwsComputeSettings organizationId={organizationId} currentUserId={currentUserId} />
+              )}
             </section>
           </TabsContent>
         )}

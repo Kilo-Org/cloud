@@ -460,7 +460,7 @@ describe('IdleAuth provider chrome parity', () => {
     const fieldClasses = String(field.props.className).split(/\s+/);
     expect(fieldClasses).toEqual(expect.arrayContaining(['bg-card', 'dark:bg-card']));
     expect(String(findButton(renderer.root, 'Continue with email').props.className)).toContain(
-      'bg-primary-disabled'
+      'bg-muted'
     );
     expect(String(more.props.className).split(/\s+/)).toContain('bg-transparent');
     expect(String(more.props.className).split(/\s+/)).not.toContain('bg-secondary');
@@ -916,7 +916,7 @@ describe('IdleAuth email continue emphasis', () => {
     providers.googleConfigured = false;
   });
 
-  it('recedes Continue onto the disabled-primary pair until an address is entered', async () => {
+  it('recedes Continue onto the muted surface until an address is entered', async () => {
     const renderer = await mountIdleAuth(vi.fn<StartFn>());
     const field = renderer.root.findByType('FormField');
 
@@ -929,8 +929,8 @@ describe('IdleAuth email continue emphasis', () => {
     expect(empty.props.variant).toBe('default');
     expect(empty.props.size).toBe('lg');
     expect(empty.props.disabled).toBe(false);
-    expect(empty.props.className).toBe('bg-primary-disabled shadow-none');
-    expect(String(labelText(empty).props.className)).toBe('text-primary-foreground');
+    expect(empty.props.className).toBe('bg-muted shadow-none');
+    expect(String(labelText(empty).props.className)).toBe('text-muted-foreground');
 
     act(() => {
       (field.props.onChangeText as (value: string) => void)('   ');
@@ -938,8 +938,8 @@ describe('IdleAuth email continue emphasis', () => {
     const whitespace = findButton(renderer.root, 'Continue with email');
     expect(whitespace.props.variant).toBe('default');
     expect(whitespace.props.size).toBe('lg');
-    expect(whitespace.props.className).toBe('bg-primary-disabled shadow-none');
-    expect(String(labelText(whitespace).props.className)).toBe('text-primary-foreground');
+    expect(whitespace.props.className).toBe('bg-muted shadow-none');
+    expect(String(labelText(whitespace).props.className)).toBe('text-muted-foreground');
 
     act(() => {
       (field.props.onChangeText as (value: string) => void)('user@example.com');
@@ -956,8 +956,8 @@ describe('IdleAuth email continue emphasis', () => {
     const cleared = findButton(renderer.root, 'Continue with email');
     expect(cleared.props.variant).toBe('default');
     expect(cleared.props.size).toBe('lg');
-    expect(cleared.props.className).toBe('bg-primary-disabled shadow-none');
-    expect(String(labelText(cleared).props.className)).toBe('text-primary-foreground');
+    expect(cleared.props.className).toBe('bg-muted shadow-none');
+    expect(String(labelText(cleared).props.className)).toBe('text-muted-foreground');
 
     act(() => {
       renderer.unmount();
@@ -982,16 +982,16 @@ describe('IdleAuth email continue emphasis', () => {
     });
   });
 
-  it('keeps the empty Continue on the disabled-primary pair when another action disables it', async () => {
+  it('keeps the empty Continue on the muted surface when another action disables it', async () => {
     nativeAuth.busy = 'passkey';
     const renderer = await mountIdleAuth(vi.fn<StartFn>());
 
     const button = findButton(renderer.root, 'Continue with email');
     expect(button.props.variant).toBe('default');
     expect(button.props.disabled).toBe(true);
-    expect(button.props.className).toBe('bg-primary-disabled shadow-none');
+    expect(button.props.className).toBe('bg-muted shadow-none');
     const label = button.find(n => typeof n.type === 'string' && (n.type as string) === 'Text');
-    expect(String(label.props.className)).toBe('text-primary-foreground');
+    expect(String(label.props.className)).toBe('text-muted-foreground');
 
     act(() => {
       renderer.unmount();
@@ -1583,11 +1583,11 @@ describe('IdleAuth sign-in hierarchy', () => {
     const renderer = await mountIdleAuth(vi.fn<StartFn>());
     const field = renderer.root.findByType('FormField');
 
-    // Empty email: the inactive Continue recedes onto the disabled-primary pair
+    // Empty email: the inactive Continue recedes onto the muted surface
     // while the active disclosure and legal links stay out of the brand accent.
     const continueButton = findButton(renderer.root, 'Continue with email');
     expect(continueButton.props.variant).toBe('default');
-    expect(continueButton.props.className).toBe('bg-primary-disabled shadow-none');
+    expect(continueButton.props.className).toBe('bg-muted shadow-none');
 
     const moreButton = findButton(renderer.root, 'More sign-in options');
     expect(String(moreButton.props.className)).toContain('bg-transparent');

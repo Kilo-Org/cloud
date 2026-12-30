@@ -1386,7 +1386,9 @@
       "cancelReasonBitbucketPullRequestChanged": "Bitbucket-ийн pull request өөрчлөгдсөн тул энэ шалгалтыг орлууллаа.",
       "cancelReasonCancelled": "Энэ шалгалтыг цуцаллаа.",
       "cancelReasonInterrupted": "Энэ шалгалт тасалдав.",
-      "gitlabCredentialRejected": "Энэ шалгалтыг бэлтгэх явцад GitLab холбогдсон итгэмжлэлийг хүлээн авахаас татгалзсан."
+      "gitlabCredentialRejected": "Энэ шалгалтыг бэлтгэх явцад GitLab холбогдсон итгэмжлэлийг хүлээн авахаас татгалзсан.",
+      "selectAttempt": "Оролдлого сонгох",
+      "attemptNumber": "Оролдлого {{number}}"
     },
     "reviewMemory": {
       "title": "Шалгалтын санах ой",

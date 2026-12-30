@@ -1386,7 +1386,9 @@
       "cancelReasonBitbucketPullRequestChanged": "Bitbucket পুল রিকোয়েস্ট পরিবর্তিত হয়েছে, তাই এই পর্যালোচনাটি প্রতিস্থাপিত হয়েছে।",
       "cancelReasonCancelled": "এই পর্যালোচনাটি বাতিল করা হয়েছে।",
       "cancelReasonInterrupted": "এই পর্যালোচনাটি বিঘ্নিত হয়েছে।",
-      "gitlabCredentialRejected": "এই পর্যালোচনা প্রস্তুত করার সময় GitLab সংযুক্ত ক্রেডেনশিয়াল প্রত্যাখ্যান করেছে।"
+      "gitlabCredentialRejected": "এই পর্যালোচনা প্রস্তুত করার সময় GitLab সংযুক্ত ক্রেডেনশিয়াল প্রত্যাখ্যান করেছে।",
+      "selectAttempt": "চেষ্টা নির্বাচন করুন",
+      "attemptNumber": "চেষ্টা {{number}}"
     },
     "reviewMemory": {
       "title": "পর্যালোচনার মেমরি",

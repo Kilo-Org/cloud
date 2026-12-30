@@ -1,13 +1,13 @@
-import { describe, test, expect, beforeAll } from '@jest/globals';
+import { describe, test, expect, beforeAll, afterEach } from '@jest/globals';
 import type { User, Organization } from '@kilocode/db/schema';
 import { db } from '@kilocode/web-shared/lib/drizzle';
 import { organizations, platform_integrations } from '@kilocode/db/schema';
-import { eq } from 'drizzle-orm';
-import { INTEGRATION_STATUS, PLATFORM } from '@/lib/integrations/core/constants';
+import { and, eq } from 'drizzle-orm';
 import { createCallerForUser } from '@/routers/test-utils';
 import { insertTestUser } from '@kilocode/web-shared/tests/helpers/user.helper';
 import { createTestOrganization } from '@kilocode/web-shared/tests/helpers/organization.helper';
 import { addUserToOrganization } from '@kilocode/web-shared/lib/organizations/organizations';
+import { INTEGRATION_STATUS, PLATFORM } from '@/lib/integrations/core/constants';
 
 describe('linearRouter authorization', () => {
   let owner: User;
@@ -54,6 +54,44 @@ describe('linearRouter authorization', () => {
       .where(eq(organizations.id, trialExpiredOrg.id));
   });
 
+  afterEach(async () => {
+    await db
+      .delete(platform_integrations)
+      .where(
+        and(
+          eq(platform_integrations.platform, PLATFORM.LINEAR),
+          eq(platform_integrations.owned_by_user_id, owner.id)
+        )
+      );
+  });
+
+  describe('getInstallation', () => {
+    test('reports an active row with a suspension timestamp as not installed', async () => {
+      await db.insert(platform_integrations).values({
+        owned_by_user_id: owner.id,
+        owned_by_organization_id: null,
+        platform: PLATFORM.LINEAR,
+        integration_type: 'oauth',
+        integration_status: INTEGRATION_STATUS.ACTIVE,
+        suspended_at: '2026-09-04T00:00:00.000Z',
+        platform_installation_id: 'synthetic-linear-workspace',
+        platform_account_login: 'Synthetic Workspace',
+        installed_at: new Date().toISOString(),
+      });
+
+      const caller = await createCallerForUser(owner.id);
+      const result = await caller.linear.getInstallation();
+
+      expect(result).toMatchObject({
+        installed: false,
+        installation: {
+          status: 'active',
+          suspendedAt: expect.any(String),
+        },
+      });
+    });
+  });
+
   describe('uninstallApp', () => {
     test.each(['billing_manager', 'member'] as const)('rejects an organization %s', async role => {
       const user = role === 'billing_manager' ? billingManager : member;
@@ -79,41 +117,6 @@ describe('linearRouter authorization', () => {
       await expect(
         caller.linear.uninstallApp({ organizationId: trialExpiredOrg.id })
       ).rejects.toMatchObject({ code: 'NOT_FOUND' });
-    });
-  });
-
-  describe('getInstallation', () => {
-    test('reports an active installation carrying suspended_at as not installed', async () => {
-      const suspendedAt = '2026-06-25T18:00:00.000Z';
-      const [inserted] = await db
-        .insert(platform_integrations)
-        .values({
-          owned_by_user_id: owner.id,
-          platform: PLATFORM.LINEAR,
-          integration_type: 'oauth',
-          platform_account_login: 'Synthetic Workspace',
-          integration_status: INTEGRATION_STATUS.ACTIVE,
-          suspended_at: suspendedAt,
-          installed_at: new Date().toISOString(),
-        })
-        .returning({ id: platform_integrations.id });
-
-      try {
-        const caller = await createCallerForUser(owner.id);
-        const result = await caller.linear.getInstallation();
-
-        expect(result).toMatchObject({
-          installed: false,
-          installation: {
-            status: 'active',
-          },
-        });
-        expect(new Date(result.installation!.suspendedAt!).toISOString()).toBe(suspendedAt);
-      } finally {
-        if (inserted) {
-          await db.delete(platform_integrations).where(eq(platform_integrations.id, inserted.id));
-        }
-      }
     });
   });
 

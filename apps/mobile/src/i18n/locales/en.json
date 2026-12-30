@@ -1497,6 +1497,8 @@
       "transcriptEmpty": "No transcript for this review.",
       "transcriptRetry": "Could not load the review transcript.",
       "transcriptLive": "Live",
+      "selectAttempt": "Select attempt",
+      "attemptNumber": "Attempt {{number}}",
       "council": "Council",
       "decision": "Decision",
       "gate": "Gate",

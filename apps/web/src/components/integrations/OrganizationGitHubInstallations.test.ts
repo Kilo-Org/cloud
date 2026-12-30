@@ -9,6 +9,7 @@ let mockGithubAppType: 'standard' | 'lite' = 'standard';
 let mockEgressEnabled: boolean | undefined;
 let mockSearchParams = new URLSearchParams();
 let mockListReviewAssignmentsQueries = 0;
+let mockModelSelectorListEnabled: boolean | undefined;
 type MockInstallation = {
   id: string;
   githubInstallationId: string;
@@ -45,7 +46,10 @@ jest.mock('@/app/api/organizations/hooks', () => ({
   useOrganizationWithMembers: (...args: unknown[]) => mockUseOrganizationWithMembers(...args),
 }));
 jest.mock('@/lib/hooks/use-openrouter-models', () => ({
-  useModelSelectorList: () => ({ data: { data: [] }, isLoading: false }),
+  useModelSelectorList: (_organizationId: string, enabled = true) => {
+    mockModelSelectorListEnabled = enabled;
+    return { data: { data: [] }, isLoading: false };
+  },
 }));
 jest.mock('@/components/ui/confirm', () => ({ useConfirm: () => jest.fn() }));
 jest.mock('@/components/ui/dropdown-menu', () => {
@@ -166,6 +170,7 @@ beforeEach(() => {
   mockRole = 'workflow';
   mockStatus = 'connected';
   mockListReviewAssignmentsQueries = 0;
+  mockModelSelectorListEnabled = undefined;
   mockInstallations = null;
 });
 
@@ -210,6 +215,32 @@ test('workflow model help remains scoped to GitHub bot usage', () => {
   expect(html).toContain('GitHub bot mentions');
   expect(html).toContain('data-model-disabled="false"');
   expect(html).not.toContain('Access unavailable');
+  expect(mockModelSelectorListEnabled).toBe(true);
+});
+
+test.each([
+  ['agent_only', 'connected'],
+  ['workflow', 'disconnected'],
+  ['agent_only', 'disconnected'],
+  ['workflow', 'pending'],
+  [undefined, 'connected'],
+])('disables model catalog loading for %s installation with status %s', (role, status) => {
+  mockRole = role as 'workflow' | 'agent_only' | undefined;
+  mockStatus = status;
+  const html = renderToStaticMarkup(
+    React.createElement(OrganizationGitHubInstallations, { organizationId: 'org-1' })
+  );
+  expect(html).not.toContain('github-model-selector');
+  expect(mockModelSelectorListEnabled).toBe(false);
+});
+
+test('disables model catalog loading when there are no installations', () => {
+  mockInstallations = [];
+  const html = renderToStaticMarkup(
+    React.createElement(OrganizationGitHubInstallations, { organizationId: 'org-1' })
+  );
+  expect(html).not.toContain('github-model-selector');
+  expect(mockModelSelectorListEnabled).toBe(false);
 });
 
 test('agent-only model help points to actual Slack and Cloud Agent model selection', () => {

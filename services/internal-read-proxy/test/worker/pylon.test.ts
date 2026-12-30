@@ -522,6 +522,7 @@ describe('Pylon HTML-to-text projection', () => {
     htmlToText(`<a title=${'"'.repeat(100_000)}`);
     htmlToText(`<a b=${'x'.repeat(100_000)}`);
     scrubPylonText(`${'1-'.repeat(30_000)}${'usepylon.com '.repeat(5_000)}${'in_'.repeat(20_000)}`);
+    scrubPylonText('eyJ_'.repeat(30_000));
     expect(Date.now() - started).toBeLessThan(2_000);
   });
 });

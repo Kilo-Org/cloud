@@ -786,7 +786,10 @@ function redactPylonUrls(text: string): string {
 // Third-party provider credentials customers paste while debugging BYOK setups. The canonical
 // shared sources cover the common providers, and Pylon adds its BYOK-only prefixes. Leading word
 // boundaries are replaced with a non-alphanumeric lookbehind so underscore-adjacent keys still
-// scrub while trailing boundaries inside shared patterns remain intact.
+// scrub while trailing boundaries inside shared patterns remain intact. The canonical `jwt`
+// source is excluded: `projectText` already redacts JWTs with a linear scanner, and running its
+// unbounded body under this lookbehind would backtrack quadratically on underscore-separated
+// `eyJ` runs.
 const PYLON_BYOK_KEY_SOURCES = [
   'gsk_[A-Za-z0-9]{20,128}',
   'xai-[A-Za-z0-9]{20,128}',
@@ -794,7 +797,9 @@ const PYLON_BYOK_KEY_SOURCES = [
 ];
 const PROVIDER_KEY_RE = new RegExp(
   `(?<![A-Za-z0-9])(?:${[
-    ...Object.values(PROVIDER_TOKEN_PATTERN_SOURCES).map(source => source.replace(/^\\b/, '')),
+    ...Object.entries(PROVIDER_TOKEN_PATTERN_SOURCES)
+      .filter(([name]) => name !== 'jwt')
+      .map(([, source]) => source.replace(/^\\b/, '')),
     ...PYLON_BYOK_KEY_SOURCES,
   ].join('|')})`,
   'g'

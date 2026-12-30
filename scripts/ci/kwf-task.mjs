@@ -239,6 +239,7 @@ function buildCommands(kind, input) {
         };
       }
       fail('web-test-shard mode must be full or related');
+      break;
     }
     case 'test-scripts-shard': {
       const shard = validateShardInput(input, { total: 4, label: 'test-scripts' });
@@ -307,6 +308,7 @@ function buildCommands(kind, input) {
         };
       }
       fail(`unknown uts-postgres suite ${suite}`);
+      break;
     }
     case 'cloud-agent-row': {
       validateInputFields(input, ['row', 'targetedFiles', 'targetedFromTestOnly']);
@@ -674,8 +676,10 @@ export function resolveTaskCommand(task) {
   };
 }
 
+const ANSI_RE = new RegExp(`${String.fromCharCode(27)}\\[[0-9;]*[A-Za-z]`, 'g');
+
 function stripAnsi(text) {
-  return text.replace(/\u001B\[[0-9;]*[A-Za-z]/g, '');
+  return text.replace(ANSI_RE, '');
 }
 
 function normalizeAnnotationPath(path, cwd) {
@@ -689,7 +693,7 @@ function normalizeAnnotationPath(path, cwd) {
   if (!candidate || candidate.includes('\0') || candidate.startsWith('/')) return null;
   const parts = candidate.split('/');
   if (parts.includes('..')) return null;
-  if (!/^[A-Za-z0-9._@()[\] \/-]+$/.test(candidate)) return null;
+  if (!/^[A-Za-z0-9._@()[\] /-]+$/.test(candidate)) return null;
   return candidate;
 }
 
@@ -717,12 +721,13 @@ export function parseFailureAnnotations(output, cwd = process.cwd()) {
   };
   for (const raw of stripAnsi(output).split(/\r?\n/)) {
     const line = raw.trimEnd();
-    let match = /^(.+?)\((\d+),(\d+)\):\s*(error|warning)\s+[^:]+:\s*(.+)$/.exec(line);
+    let match = /^(.+?)\((\d+),(\d+)\):\s*(error|warning)\s+(.+)$/.exec(line);
     if (match) {
       add(match[1], Number(match[2]), Number(match[3]), match[4], match[5]);
       continue;
     }
-    match = /^([A-Za-z0-9_.@()[\]/-]+):(\d+):(\d+):\s*(?:(error|warning)\b)?\s*(.+)$/i.exec(line);
+    match =
+      /^([A-Za-z0-9_.@()[\]/-]+):(\d+):(\d+):\s*(?:(error|warning):?\s*)?(.+)$/i.exec(line);
     if (match) {
       add(match[1], Number(match[2]), Number(match[3]), match[4] ?? 'error', match[5]);
       continue;

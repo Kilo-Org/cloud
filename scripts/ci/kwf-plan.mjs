@@ -87,11 +87,6 @@ function requireObject(value, name) {
   return value;
 }
 
-function requireString(value, name) {
-  if (typeof value !== 'string' || value === '') fail(`${name} must be a non-empty string`);
-  return value;
-}
-
 function requireStringArray(value, name) {
   if (!Array.isArray(value) || value.some(item => typeof item !== 'string')) {
     fail(`${name} must be an array of strings`);
@@ -843,6 +838,7 @@ function makeCatalogTasks({ catalogSelection, event }, addTask) {
       key: 'kilo-mcp-catalog/catalog/pr',
       suite: 'kilo-mcp-catalog',
       profile: 'normal',
+      requires: [],
       obligations: ['catalog/pr'],
       timeoutSeconds: TIMEOUT_SECONDS.catalogPr,
       input: { kind: 'catalog-pr', catalog, tooling },
@@ -854,6 +850,7 @@ function makeCatalogTasks({ catalogSelection, event }, addTask) {
       key: 'kilo-mcp-catalog/catalog/main-publish',
       suite: 'kilo-mcp-catalog',
       profile: 'hosted',
+      requires: [],
       obligations: ['catalog/main-publish'],
       timeoutSeconds: TIMEOUT_SECONDS.catalogMain,
       input: { kind: 'catalog-main', catalog, tooling },

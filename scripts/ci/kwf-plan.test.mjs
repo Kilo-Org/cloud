@@ -433,7 +433,11 @@ for (const caseDef of CASES) {
       .split('\0')
       .filter(Boolean);
 
-    const effectiveFull = caseDef.forceFull === true;
+    const effectiveFull =
+      caseDef.forceFull === true ||
+      changedFiles.some(file =>
+        /^(?:\.github\/workflows\/.+|scripts\/ci\/.+|scripts\/affected-workspaces\.mjs)$/.test(file)
+      );
     const input = {
       version: 1,
       event: caseDef.event,

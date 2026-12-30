@@ -95,6 +95,7 @@ export function UserAdminCreditGrant({
     setIsGrantingCredit(true);
     setCreditMessage(null);
 
+    const isPromotionalGrant = !expectNegative && creditKind === 'promotional';
     try {
       const requestBody: AddCreditRequest = {
         email: google_user_email,
@@ -102,9 +103,11 @@ export function UserAdminCreditGrant({
         description: customDescription.trim() || undefined,
         credit_category: selectedCredit,
         creditKind: expectNegative ? 'promotional' : creditKind,
-        credit_expiry_date: creditKind === 'promotional' ? expirationDate : undefined,
+        ...(isPromotionalGrant && neverExpire ? { never_expire: true } : {}),
+        credit_expiry_date:
+          isPromotionalGrant && !neverExpire && expirationDate ? expirationDate : undefined,
         expiry_hours:
-          creditKind === 'promotional' && expiryHours ? parseFloat(expiryHours) : undefined,
+          isPromotionalGrant && !neverExpire && expiryHours ? parseFloat(expiryHours) : undefined,
       };
 
       const response = await adminFetch('/admin/api/users/add-credit', {

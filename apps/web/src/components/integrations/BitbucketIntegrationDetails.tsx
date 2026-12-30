@@ -105,7 +105,7 @@ export function BitbucketIntegrationDetails({
   const trpc = useTRPC();
   const statusQuery = useQuery(
     trpc.organizations.bitbucket.getStatus.queryOptions(
-      { organizationId },
+      { organizationId, includeRepositoriesPreview: true },
       {
         trpc: { context: { skipBatch: true } },
         retry: retryTransientAccountQuery,

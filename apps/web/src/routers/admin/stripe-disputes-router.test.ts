@@ -1,7 +1,7 @@
 import { beforeAll, beforeEach, describe, expect, it, jest } from '@jest/globals';
 import type * as StripeDisputesModule from '@/lib/stripe/disputes';
 import type * as StripeDisputesRouterModule from '@/routers/admin/stripe-disputes-router';
-import type * as TestUtilsModule from '@/routers/test-utils';
+import type { RouterCaller, SessionCallerForRouterOptions } from '@/routers/router-test-caller';
 import type * as WebSessionRevocationModule from '@kilocode/web-shared/lib/web-session-revocation';
 
 import { cleanupDbForTest, db, Pool } from '@kilocode/web-shared/lib/drizzle';
@@ -56,12 +56,31 @@ async function adminAuditRows(actorId: string) {
 
 let StripeDisputeCaseActionError: typeof StripeDisputesModule.StripeDisputeCaseActionError;
 let disputeAcceptTRPCError: typeof StripeDisputesRouterModule.disputeAcceptTRPCError;
-let createSessionCallerForUser: typeof TestUtilsModule.createSessionCallerForUser;
+type TestCaller = {
+  admin: { disputes: RouterCaller<typeof StripeDisputesRouterModule.adminStripeDisputesRouter> };
+};
+let createSessionCallerForUser: (
+  userId: string,
+  opts?: SessionCallerForRouterOptions
+) => Promise<TestCaller>;
 
 beforeAll(async () => {
   ({ StripeDisputeCaseActionError } = await import('@/lib/stripe/disputes'));
-  ({ disputeAcceptTRPCError } = await import('@/routers/admin/stripe-disputes-router'));
-  ({ createSessionCallerForUser } = await import('@/routers/test-utils'));
+  const [
+    { disputeAcceptTRPCError: acceptTRPCError, adminStripeDisputesRouter },
+    { createTRPCRouter },
+    { createSessionCallerForRouter },
+  ] = await Promise.all([
+    import('@/routers/admin/stripe-disputes-router'),
+    import('@kilocode/web-shared/lib/trpc/init'),
+    import('@/routers/router-test-caller'),
+  ]);
+  disputeAcceptTRPCError = acceptTRPCError;
+  const testRouter = createTRPCRouter({
+    admin: createTRPCRouter({ disputes: adminStripeDisputesRouter }),
+  });
+  createSessionCallerForUser = (userId, opts) =>
+    createSessionCallerForRouter(testRouter, userId, opts);
 });
 
 let admin: User;

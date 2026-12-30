@@ -102,12 +102,16 @@ function McpSkillGuardrailsContent({
         enforcement={enforcement.mcp}
         allowedCount={guardrails.length}
       >
-        <AllowedMcpServers
-          organizationId={organizationId}
-          guardrails={guardrails}
-          auditMode={enforcement.mcp === 'shadow'}
-        />
-        <McpAuditLog organizationId={organizationId} />
+        {auditMode => (
+          <>
+            <AllowedMcpServers
+              organizationId={organizationId}
+              guardrails={guardrails}
+              auditMode={auditMode}
+            />
+            <McpAuditLog organizationId={organizationId} />
+          </>
+        )}
       </McpGuardrailsCard>
 
       <SkillGuardrailsCard organizationId={organizationId} guardrails={enforcement.skill} />

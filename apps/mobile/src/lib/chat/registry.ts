@@ -447,11 +447,12 @@ async function abandonStart(
  *
  * A new chat has the Kilo MCP on unless the caller says otherwise, because the
  * server is available to any signed-in account and there is no setting yet for
- * a chat that does not exist. The servers are discovered before the session
- * opens so it can name their tools — bounded at four seconds, and a failure
- * still opens the chat on the base tools rather than holding the send on a
- * server. The names come from the caller's choice rather than from a stored
- * setting, because a session opens before there is an id to read one.
+ * a chat that does not exist. The session opens on the tools the registry
+ * already holds, so a slow or absent server never holds the chat opening or the
+ * screen's navigation. Discovery runs in the background after the chat is
+ * installed, and whatever it finds is adopted at the next question. The names
+ * come from the caller's choice rather than from a stored setting, because a
+ * session opens before there is an id to read one.
  */
 export async function startChat(
   place: ChatPlace,
@@ -461,9 +462,6 @@ export async function startChat(
   const { model, effort } = target;
   const runtime = await runtimeFor(place);
   const toolsSupported = targetSupportsTools(model, organizationIdOf(place.org));
-  if (toolsSupported) {
-    await discoverServers(place, mcpEnabled);
-  }
   const { handle, scope } = await inOwnScope(
     runtime,
     openSession({
@@ -516,6 +514,9 @@ export async function startChat(
       record,
     });
     notifyChatsChanged();
+    if (toolsSupported) {
+      discoverInBackground(place, handle.id);
+    }
     return handle.id;
   } catch (error) {
     await abandonStart(runtime, handle.id, scope);

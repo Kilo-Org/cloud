@@ -8,7 +8,11 @@ import {
   type SessionListOpenSettleState,
   useSessionListOpenSettleState,
 } from './use-session-list-open-settle';
-import { getSessionTranscriptItemKey, type SessionTranscriptItem } from './session-transcript';
+import {
+  getSessionTranscriptItemKey,
+  type getSessionTranscriptItemMessageId as getTranscriptItemMessageId,
+  type SessionTranscriptItem,
+} from './session-transcript';
 import { ICON_TARGET_BOX_CLASS } from '@/lib/a11y/tap-target';
 import { MAX_RESUME_OLDER_LOADS } from '@/lib/session-resume';
 import { SurfaceClearsSideInsets } from '@/lib/screen-insets';
@@ -20,6 +24,20 @@ const flashListProps = vi.hoisted(() => ({ current: null as Record<string, unkno
 const scrollMock = vi.hoisted(() => ({ scrollToEnd: vi.fn(), scrollToIndex: vi.fn() }));
 const insets = vi.hoisted(() => ({ left: 0, right: 0 }));
 const platform = vi.hoisted(() => ({ OS: 'ios' }));
+const transcriptMessageIdCalls = vi.hoisted(() => ({ count: 0 }));
+
+vi.mock('@/components/agents/session-transcript', async importOriginal => {
+  const actual = await importOriginal<{
+    getSessionTranscriptItemMessageId: typeof getTranscriptItemMessageId;
+  }>();
+  return {
+    ...actual,
+    getSessionTranscriptItemMessageId: (item: Parameters<typeof getTranscriptItemMessageId>[0]) => {
+      transcriptMessageIdCalls.count += 1;
+      return actual.getSessionTranscriptItemMessageId(item);
+    },
+  };
+});
 
 // The real `useSessionListAutoScroll` hook is exercised here (not a stub), so
 // the ref it hands FlashList must expose `scrollToEnd` for the auto-scroll
@@ -166,6 +184,7 @@ afterEach(() => {
   insets.left = 0;
   insets.right = 0;
   platform.OS = 'ios';
+  transcriptMessageIdCalls.count = 0;
   vi.useRealTimers();
 });
 
@@ -585,6 +604,36 @@ describe('SessionMessageList resume anchor', () => {
 
     mountResumeList({ items: [resumeItem('msg-1')], resumeAt: '' });
     expect(scrollMock.scrollToEnd).toHaveBeenCalled();
+  });
+
+  it('skips anchor id mapping during streaming updates without an active anchor', () => {
+    transcriptMessageIdCalls.count = 0;
+    const renderer = mountResumeList({ items: [resumeItem('msg-1')] });
+    expect(transcriptMessageIdCalls.count).toBe(0);
+
+    act(() => {
+      renderer.update(resumeElement({ items: [resumeItem('msg-1'), resumeItem('msg-2')] }));
+    });
+    act(() => {
+      renderer.update(
+        resumeElement({
+          items: [resumeItem('msg-1'), resumeItem('msg-2'), resumeItem('msg-3')],
+        })
+      );
+    });
+    expect(transcriptMessageIdCalls.count).toBe(0);
+
+    for (const resumeAt of [null, '', '   ']) {
+      act(() => {
+        renderer.update(
+          resumeElement({
+            items: [resumeItem('msg-1'), resumeItem('msg-2'), resumeItem('msg-3')],
+            resumeAt,
+          })
+        );
+      });
+      expect(transcriptMessageIdCalls.count).toBe(0);
+    }
   });
 
   it('scrolls to the anchor row index once the rows are present', () => {

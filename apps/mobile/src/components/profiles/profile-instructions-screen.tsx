@@ -1,6 +1,6 @@
 /* eslint-disable max-lines -- profile-editor instructions: section body, sheet and delete flow share one screen */
 import { type Href } from 'expo-router';
-import { Fragment, type ReactNode, useEffect, useState } from 'react';
+import { Fragment, memo, type ReactNode, useCallback, useEffect, useRef, useState } from 'react';
 import { useTranslation } from 'react-i18next';
 import { View } from 'react-native';
 import { toast } from 'sonner-native';
@@ -61,11 +61,11 @@ type SaveFailure = { message: string; tone: 'error' | 'warn' };
 
 type InstructionRowProps = Readonly<{
   instruction: AgentProfileInstructionMetadataRow;
-  onToggle?: (enabled: boolean) => void;
-  onEdit?: () => void;
-  onDelete?: () => void;
+  onToggle?: (instruction: AgentProfileInstructionMetadataRow, enabled: boolean) => void;
+  onEdit?: (instruction: AgentProfileInstructionMetadataRow) => void;
+  onDelete?: (instruction: AgentProfileInstructionMetadataRow) => void;
   /** Opens the read-only detail sheet. The row uses it only while it is read-only. */
-  onView?: () => void;
+  onView?: (instruction: AgentProfileInstructionMetadataRow) => void;
 }>;
 
 /**
@@ -91,7 +91,7 @@ type InstructionRowProps = Readonly<{
  * file from reading the same as a disabled one. The editable row leaves the
  * value unset, because there the switch stays its own stop with its own state.
  */
-function InstructionRow({
+const InstructionRow = memo(function InstructionRow({
   instruction,
   onToggle,
   onEdit,
@@ -121,7 +121,7 @@ function InstructionRow({
         accessibilityLabel: instruction.name,
         disabled: onToggle === undefined,
         onValueChange: next => {
-          onToggle?.(next);
+          onToggle?.(instruction, next);
         },
       })}
     </Fragment>,
@@ -131,7 +131,9 @@ function InstructionRow({
       <RowIconAction
         key="delete"
         label={t('profiles.instructionDelete', { name: instruction.name })}
-        onPress={onDelete}
+        onPress={() => {
+          onDelete(instruction);
+        }}
       >
         <Trash2 size={18} color={colors.mutedForeground} />
       </RowIconAction>
@@ -141,7 +143,15 @@ function InstructionRow({
     <RowFrame
       leading={<IconTile icon={FileText} tint={NEUTRAL_TINT} />}
       pressTarget={contentIsPress ? 'content' : 'row'}
-      onPress={contentIsPress ? onEdit : onView}
+      onPress={
+        contentIsPress
+          ? () => {
+              onEdit(instruction);
+            }
+          : () => {
+              onView?.(instruction);
+            }
+      }
       contentAccessibilityLabel={contentAccessibilityLabel}
       accessibilityLabel={rowAccessibilityLabel}
       accessibilityValue={
@@ -156,7 +166,7 @@ function InstructionRow({
       </Text>
     </RowFrame>
   );
-}
+});
 
 /** Content-shaped rows in the same slot and height as a loaded instruction row. */
 function InstructionsSkeleton() {
@@ -251,84 +261,193 @@ export function ProfileInstructionsScreen({
   const { markClosed: markSheetClosed, guard: guardRowPress } = useSheetRowTapGuard();
   const { startAdd: handleStartAdd } = form;
 
-  const handleClose = () => {
-    markSheetClosed();
-    form.close();
+  // Row and sheet callbacks keep stable identities so memoized rows do not
+  // reconcile on every render. Each callback reads the latest render's state
+  // through this ref, so a press still sees the current form, guard, mutation
+  // and cap state instead of a stale closure.
+  const latest = useRef({
+    t,
+    form,
+    atInstructionCap,
+    confirm,
+    profileId,
+    guardRowPress,
+    markSheetClosed,
+    createInstruction,
+    updateInstruction,
+    deleteInstruction,
+    setInstructionEnabled,
+  });
+  latest.current = {
+    t,
+    form,
+    atInstructionCap,
+    confirm,
+    profileId,
+    guardRowPress,
+    markSheetClosed,
+    createInstruction,
+    updateInstruction,
+    deleteInstruction,
+    setInstructionEnabled,
   };
+
+  const handleClose = useCallback(() => {
+    const current = latest.current;
+    current.markSheetClosed();
+    current.form.close();
+  }, []);
 
   // A denial is not a dismissal: nobody pressed anything, so the guard stays
   // unarmed and the first row press after the screen settles still reaches it.
   useCloseEditorOnDeniedPermission(permission, form.close);
 
-  const setSaveFailure = (next: SaveFailure | null) => {
-    form.setNotes({ saveFailure: next });
-  };
   const saveFailure = form.notes.saveFailure;
 
-  const instructionLimitFailure = (): SaveFailure => ({
-    message: t('profiles.instructionLimitReached', { max: MAX_PROFILE_INSTRUCTIONS }),
-    tone: 'warn',
-  });
-
-  const saveInstruction = async (
-    target: InstructionTarget | null,
-    submission: InstructionFormSubmission
-  ) => {
-    const generation = form.generation();
-    setSaveFailure(null);
-    // The server counts every instruction row of the profile, so a full list
-    // cannot take another create: name the cap here instead of round-tripping.
-    if (target === null && atInstructionCap) {
-      setSaveFailure(instructionLimitFailure());
-      return;
-    }
-    try {
-      await (target === null
-        ? createInstruction.mutateAsync({ profileId, ...submission })
-        : updateInstruction.mutateAsync({ profileId, instructionId: target.id, ...submission }));
-    } catch (error) {
-      if (!form.isCurrent(generation)) {
+  const saveInstruction = useCallback(
+    async (target: InstructionTarget | null, submission: InstructionFormSubmission) => {
+      const current = latest.current;
+      const formDraft = current.form;
+      const translate = current.t;
+      const instructionLimitFailure = (): SaveFailure => ({
+        message: translate('profiles.instructionLimitReached', {
+          max: MAX_PROFILE_INSTRUCTIONS,
+        }),
+        tone: 'warn',
+      });
+      const generation = formDraft.generation();
+      formDraft.setNotes({ saveFailure: null });
+      // The server counts every instruction row of the profile, so a full list
+      // cannot take another create: name the cap here instead of round-tripping.
+      if (target === null && current.atInstructionCap) {
+        formDraft.setNotes({ saveFailure: instructionLimitFailure() });
         return;
       }
-      // A create the server refused at the cap, e.g. the list was stale; an
-      // update never hits the cap, so its PRECONDITION_FAILED (a name the
-      // server reserves) keeps the generic message.
-      const limited =
-        target === null && readTrpcErrorField(error, 'code') === 'PRECONDITION_FAILED';
-      setSaveFailure(
-        limited
-          ? instructionLimitFailure()
-          : { message: t('profiles.instructionSaveFailed'), tone: 'error' }
-      );
-      return;
-    }
-    if (form.isCurrent(generation)) {
-      handleClose();
-    }
-  };
+      try {
+        await (target === null
+          ? current.createInstruction.mutateAsync({
+              profileId: current.profileId,
+              ...submission,
+            })
+          : current.updateInstruction.mutateAsync({
+              profileId: current.profileId,
+              instructionId: target.id,
+              ...submission,
+            }));
+      } catch (error) {
+        if (!formDraft.isCurrent(generation)) {
+          return;
+        }
+        // A create the server refused at the cap, e.g. the list was stale; an
+        // update never hits the cap, so its PRECONDITION_FAILED (a name the
+        // server reserves) keeps the generic message.
+        const limited =
+          target === null && readTrpcErrorField(error, 'code') === 'PRECONDITION_FAILED';
+        formDraft.setNotes({
+          saveFailure: limited
+            ? instructionLimitFailure()
+            : { message: translate('profiles.instructionSaveFailed'), tone: 'error' },
+        });
+        return;
+      }
+      if (formDraft.isCurrent(generation)) {
+        // The guard belongs to the mounted screen: a save settling for a
+        // profile that is no longer on screen must not drop presses on the
+        // profile now showing.
+        if (latest.current.form.close === formDraft.close) {
+          latest.current.markSheetClosed();
+        }
+        formDraft.close();
+      }
+    },
+    []
+  );
 
-  const runDelete = async (instructionId: string) => {
+  const handleSave = useCallback(
+    (submission: InstructionFormSubmission) =>
+      saveInstruction(latest.current.form.editing, submission),
+    [saveInstruction]
+  );
+
+  const runDelete = useCallback(async (instructionId: string) => {
+    const current = latest.current;
     try {
-      await deleteInstruction.mutateAsync({ profileId, instructionId });
+      await current.deleteInstruction.mutateAsync({
+        profileId: current.profileId,
+        instructionId,
+      });
     } catch (error) {
       if (!hasUsableMessage(error)) {
-        toast.error(t('profiles.instructionDeleteFailed'));
+        toast.error(current.t('profiles.instructionDeleteFailed'));
       }
     }
-  };
+  }, []);
 
-  const confirmDelete = (instruction: InstructionTarget) => {
-    confirm({
-      // A file name is read position by position, so it keeps its own
-      // left-to-right direction inside a right-to-left sentence.
-      title: t('profiles.instructionDeleteTitle', { name: isolateLtrBidiText(instruction.name) }),
-      message: t('profiles.instructionDeleteMessage'),
-      confirmLabel: t('profiles.instructionDeleteConfirm'),
-      onConfirm: () => {
-        void runDelete(instruction.id);
-      },
-    });
-  };
+  const confirmDelete = useCallback(
+    (instruction: InstructionTarget) => {
+      const current = latest.current;
+      current.confirm({
+        // A file name is read position by position, so it keeps its own
+        // left-to-right direction inside a right-to-left sentence.
+        title: current.t('profiles.instructionDeleteTitle', {
+          name: isolateLtrBidiText(instruction.name),
+        }),
+        message: current.t('profiles.instructionDeleteMessage'),
+        confirmLabel: current.t('profiles.instructionDeleteConfirm'),
+        onConfirm: () => {
+          void runDelete(instruction.id);
+        },
+      });
+    },
+    [runDelete]
+  );
+
+  const handleToggle = useCallback(
+    (instruction: AgentProfileInstructionMetadataRow, enabled: boolean) => {
+      const current = latest.current;
+      current.guardRowPress(() => {
+        current.setInstructionEnabled.mutate(
+          { profileId: current.profileId, instructionId: instruction.id, enabled },
+          {
+            onError: error => {
+              if (!hasUsableMessage(error)) {
+                toast.error(current.t('profiles.instructionToggleFailed'));
+              }
+            },
+          }
+        );
+      })();
+    },
+    []
+  );
+
+  const handleEdit = useCallback((instruction: AgentProfileInstructionMetadataRow) => {
+    const current = latest.current;
+    current.guardRowPress(() => {
+      current.form.startEdit(instruction);
+    })();
+  }, []);
+
+  const handleDelete = useCallback(
+    (instruction: AgentProfileInstructionMetadataRow) => {
+      const current = latest.current;
+      current.guardRowPress(() => {
+        confirmDelete({ id: instruction.id, name: instruction.name });
+      })();
+    },
+    [confirmDelete]
+  );
+
+  const handleView = useCallback((instruction: AgentProfileInstructionMetadataRow) => {
+    const current = latest.current;
+    current.guardRowPress(() => {
+      setPreviewId(instruction.id);
+    })();
+  }, []);
+
+  const handlePreviewClose = useCallback(() => {
+    setPreviewId(null);
+  }, []);
 
   let content: ReactNode = null;
   if (profileQuery.isPending) {
@@ -363,39 +482,10 @@ export function ProfileInstructionsScreen({
             <InstructionRow
               key={instruction.id}
               instruction={instruction}
-              onToggle={
-                canManage
-                  ? guardRowPress(enabled => {
-                      setInstructionEnabled.mutate(
-                        { profileId, instructionId: instruction.id, enabled },
-                        {
-                          onError: error => {
-                            if (!hasUsableMessage(error)) {
-                              toast.error(t('profiles.instructionToggleFailed'));
-                            }
-                          },
-                        }
-                      );
-                    })
-                  : undefined
-              }
-              onEdit={
-                canManage
-                  ? guardRowPress(() => {
-                      form.startEdit(instruction);
-                    })
-                  : undefined
-              }
-              onDelete={
-                canManage
-                  ? guardRowPress(() => {
-                      confirmDelete({ id: instruction.id, name: instruction.name });
-                    })
-                  : undefined
-              }
-              onView={guardRowPress(() => {
-                setPreviewId(instruction.id);
-              })}
+              onToggle={canManage ? handleToggle : undefined}
+              onEdit={canManage ? handleEdit : undefined}
+              onDelete={canManage ? handleDelete : undefined}
+              onView={handleView}
             />
           ))}
         </RowGroup>
@@ -454,19 +544,14 @@ export function ProfileInstructionsScreen({
           saveFailure={saveFailure?.message ?? null}
           saveFailureTone={saveFailure?.tone}
           onClose={handleClose}
-          onSave={submission => saveInstruction(form.editing, submission)}
+          onSave={handleSave}
         />
       ) : null}
 
       {/* The two sheets cannot be open together: a row offers the detail sheet
           only while it has no edit press, and the form opens only through that
           press, so a row that opens the form never opens the detail sheet. */}
-      <InstructionViewSheet
-        instruction={previewInstruction}
-        onClose={() => {
-          setPreviewId(null);
-        }}
-      />
+      <InstructionViewSheet instruction={previewInstruction} onClose={handlePreviewClose} />
 
       {instructionDetailPending ? (
         <View className="absolute inset-0 items-center justify-center bg-background">

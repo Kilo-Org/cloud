@@ -255,6 +255,10 @@ function runDetect(
       ].join('\n'),
       { mode: 0o755 }
     );
+    const combined = JSON.stringify({
+      ...JSON.parse(selection),
+      without_reader_edge: JSON.parse(projection),
+    });
     const callsPath = join(work, 'calls');
     writeFileSync(callsPath, '');
     writeFileSync(
@@ -267,9 +271,13 @@ function runDetect(
         '  exit "${DETECT_RESOLVER_EXIT:-0}"',
         'fi',
         'case " $* " in',
-        '  *" --omit-reader-edge apps/mobile:packages/trpc "*)',
-        '    [ "$DETECT_PROJECTION_ERROR" = "true" ] && exit 1',
-        '    printf \'%s\\n\' "$DETECT_PROJECTION"',
+        '  *" --also-omit-reader-edge apps/mobile:packages/trpc "*)',
+        '    [ "$DETECT_SELECTION_ERROR" = "true" ] && exit 1',
+        '    if [ "$DETECT_PROJECTION_ERROR" = "true" ]; then',
+        '      printf \'%s\\n\' "$DETECT_SELECTION"',
+        '      exit 0',
+        '    fi',
+        '    printf \'%s\\n\' "$DETECT_COMBINED"',
         '    ;;',
         '  *)',
         '    [ "$DETECT_SELECTION_ERROR" = "true" ] && exit 1',
@@ -311,6 +319,7 @@ function runDetect(
         FORCE_FULL: forceFull,
         DETECT_SELECTION: selection,
         DETECT_PROJECTION: projection,
+        DETECT_COMBINED: combined,
         DETECT_SELECTION_ERROR: selectionError ? 'true' : 'false',
         DETECT_PROJECTION_ERROR: projectionError ? 'true' : 'false',
         DETECT_CALLS: callsPath,
@@ -901,7 +910,7 @@ test('mobile change detection routes the tRPC-edge families through the selector
   ]) {
     assert.ok(!family.includes(pattern), `${pattern} belongs to the selector probe`);
   }
-  assert.match(detect.run, /--omit-reader-edge apps\/mobile:packages\/trpc/);
+  assert.match(detect.run, /--also-omit-reader-edge apps\/mobile:packages\/trpc/);
 });
 
 test('mobile change detection marks isolated declaration paths trpc_only', () => {
@@ -926,8 +935,8 @@ test('mobile change detection marks isolated declaration paths trpc_only', () =>
     trpc_only: 'true',
     base: '',
   });
-  assert.equal(calls.length, 2);
-  assert.match(calls[1], /--omit-reader-edge apps\/mobile:packages\/trpc/);
+  assert.equal(calls.length, 1);
+  assert.match(calls[0], /--also-omit-reader-edge apps\/mobile:packages\/trpc/);
 });
 
 test('mobile change detection never marks an explicit family or an independent reader trpc_only', () => {
@@ -966,7 +975,7 @@ test('mobile change detection fails closed to a full mobile run on selector erro
     trpc_only: 'false',
     base: '',
   });
-  assert.equal(calls.length, 1, 'a failed first selection never calls the projection');
+  assert.equal(calls.length, 1, 'a failed selection never reaches the projection');
 
   const secondCalls = [];
   const secondError = runDetect(['apps/web/src/lib/helper.ts'], {
@@ -985,7 +994,7 @@ test('mobile change detection fails closed to a full mobile run on selector erro
     trpc_only: 'false',
     base: '',
   });
-  assert.equal(secondCalls.length, 2, 'the projection runs once for a selected app');
+  assert.equal(secondCalls.length, 1, 'one selector call answers both selection and projection');
 
   const callsForUnselected = [];
   const unselected = runDetect(['apps/web/src/lib/helper.ts'], {
@@ -994,7 +1003,7 @@ test('mobile change detection fails closed to a full mobile run on selector erro
   });
   assert.equal(unselected.mobile, 'false');
   assert.equal(unselected.trpc_only, 'false');
-  assert.equal(callsForUnselected.length, 1, 'an unselected app skips the projection');
+  assert.equal(callsForUnselected.length, 1, 'an unselected app still reads one document');
 });
 
 function evaluateCondition(expression, context) {

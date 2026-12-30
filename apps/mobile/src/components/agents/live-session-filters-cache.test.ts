@@ -1,14 +1,29 @@
+import type * as GitUrlProjectModule from '@kilocode/app-shared/git-url-project';
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 
 import { i18n } from '@/i18n';
 
 import {
+  buildLiveFilterOptions,
   clearLiveSessionFilterCache,
   filterLiveSessions,
   type LiveSessionQuery,
 } from './live-session-filters';
+import { clearProjectOptionCache } from './session-list-helpers';
 
 const fold = vi.hoisted(() => ({ calls: 0 }));
+const format = vi.hoisted(() => ({ calls: 0 }));
+
+vi.mock('@kilocode/app-shared/git-url-project', async importOriginal => {
+  const actual = await importOriginal<typeof GitUrlProjectModule>();
+  return {
+    ...actual,
+    formatGitUrlProject: (gitUrl: string) => {
+      format.calls += 1;
+      return actual.formatGitUrlProject(gitUrl);
+    },
+  };
+});
 
 vi.mock('@/i18n/fold-for-search', async importOriginal => {
   const actual = await importOriginal<{ foldForSearch: (value: string) => string }>();
@@ -22,11 +37,14 @@ vi.mock('@/i18n/fold-for-search', async importOriginal => {
 
 beforeEach(() => {
   clearLiveSessionFilterCache();
+  clearProjectOptionCache();
   fold.calls = 0;
+  format.calls = 0;
 });
 
 afterEach(async () => {
   clearLiveSessionFilterCache();
+  clearProjectOptionCache();
   vi.restoreAllMocks();
   if (i18n.language !== 'en') {
     await i18n.changeLanguage('en');
@@ -49,6 +67,33 @@ const query = (over: Partial<LiveSessionQuery> = {}): LiveSessionQuery => ({
 const search = (searchQuery: string) => query({ searchQuery });
 
 describe('live session filter cache', () => {
+  it('reuses the cached repository label and key across filter rebuilds', () => {
+    const rows = [
+      CLOUD,
+      {
+        id: 'related',
+        title: 'Related row',
+        gitUrl: 'https://github.com/kilo/APP.git',
+        createdOnPlatform: 'cli',
+      },
+    ];
+    expect(buildLiveFilterOptions(rows).projectOptions).toEqual([
+      { gitUrl: 'https://github.com/kilo/APP.git', displayName: 'kilo/APP' },
+      { gitUrl: 'https://github.com/kilo/cloud.git', displayName: 'kilo/cloud' },
+    ]);
+    expect(format.calls).toBe(2);
+
+    // Heartbeat refreshes hand over new array instances with the same URLs.
+    expect(buildLiveFilterOptions([...rows]).projectOptions).toHaveLength(2);
+    expect(
+      filterLiveSessions(
+        [...rows],
+        query({ projectFilter: [CLOUD.gitUrl], searchQuery: 'LOGIN' })
+      ).map(session => session.id)
+    ).toEqual(['cloud']);
+    expect(format.calls).toBe(2);
+  });
+
   it('expires cached entries after the TTL', () => {
     const now = vi.spyOn(Date, 'now').mockReturnValue(1_000_000);
     filterLiveSessions([CLOUD], search('login'));

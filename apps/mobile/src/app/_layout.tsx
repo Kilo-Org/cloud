@@ -163,7 +163,7 @@ import { initSentry } from '@/lib/sentry-init';
 import { installErrorReporting } from '@/lib/telemetry/install-error-reporting';
 import { useSentryConsentSync } from '@/lib/hooks/use-sentry-consent-sync';
 import { scheduleCacheMaintenance } from '@/lib/query/schedule-cache-maintenance';
-import { reapTempFiles } from '@/lib/temp-file-registry';
+import { flushTempFileRegistry, reapTempFiles } from '@/lib/temp-file-registry';
 
 // No-op unless E2E_LATENCY_WS_MS is set at bundle time (see lib/e2e-ws-latency).
 installE2EWebSocketLatency();
@@ -1247,9 +1247,11 @@ function RootLayout() {
         reapTempFiles();
       });
     } else if (wasActiveRef.current && !isActive) {
-      // Persist a recently navigated route before the OS may suspend or kill
-      // the process, without waiting for the trailing coalesce window.
+      // Persist a recently navigated route and any pending temp-file registry
+      // writes before the OS may suspend or kill the process, without waiting
+      // for the trailing coalesce window.
       flushLastRouteMirror();
+      flushTempFileRegistry();
     }
     wasActiveRef.current = isActive;
   }, [isActive]);

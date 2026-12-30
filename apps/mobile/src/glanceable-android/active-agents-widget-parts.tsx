@@ -1,11 +1,12 @@
 /* eslint-disable react-native/no-inline-styles -- the Android widget host requires native style objects */
 'use no memo';
 
-import { FlexWidget, type HexColor, TextWidget } from 'react-native-android-widget';
-
+import { type Palette, type SceneColor, type SceneNode } from './active-agents-widget-scene';
 import { type AndroidWidgetHomeCopy } from './home-copy';
 import { BASELINE, LATIN_LINE, lineBox, lineMetrics, wideAdvance } from './script-metrics';
 import { type AndroidWidgetProps } from './widget-props';
+
+export type { SceneChild, SceneColor, SceneNode } from './active-agents-widget-scene';
 
 /**
  * Every layout here draws on one absolute canvas: the library renders the whole
@@ -14,21 +15,7 @@ import { type AndroidWidgetProps } from './widget-props';
  * mirrors that rectangle about the vertical axis.
  */
 
-export type Palette = {
-  background: HexColor;
-  foreground: HexColor;
-  muted: HexColor;
-  warn: HexColor;
-  good: HexColor;
-  info: HexColor;
-  idle: HexColor;
-  primary: HexColor;
-  primaryForeground: HexColor;
-  secondary: HexColor;
-  divider: HexColor;
-};
-
-export type Paint = { palette: Palette; rtl: boolean };
+export type Paint = { rtl: boolean };
 
 export type Copy = AndroidWidgetHomeCopy;
 
@@ -214,25 +201,24 @@ export function textAlign(f: Frame, align: 'start' | 'center' | 'end') {
 export function shape(
   f: Frame,
   key: string,
-  spec: Rect & { fill: keyof Palette; radius?: number }
-) {
-  return (
-    <FlexWidget
-      key={key}
-      style={{
-        ...place(f, spec),
-        backgroundColor: f.paint.palette[spec.fill],
-        borderRadius: spec.radius ?? 0,
-      }}
-    />
-  );
+  spec: Rect & { fill: SceneColor; radius?: number }
+): SceneNode {
+  return {
+    type: 'flex',
+    key,
+    style: {
+      ...place(f, spec),
+      backgroundColor: spec.fill,
+      borderRadius: spec.radius ?? 0,
+    },
+  };
 }
 
 export function dot(
   f: Frame,
   key: string,
-  spec: { cx: number; cy: number; r: number; fill: keyof Palette }
-) {
+  spec: { cx: number; cy: number; r: number; fill: SceneColor }
+): SceneNode {
   const { cx, cy, r } = spec;
   return shape(f, key, {
     x: cx - r,
@@ -245,7 +231,7 @@ export function dot(
 }
 
 /** A grey placeholder bar, its width clamped to the class's content edge (`pad`, 14dp unless given). */
-export function bar(f: Frame, key: string, spec: Rect & { pad?: number }) {
+export function bar(f: Frame, key: string, spec: Rect & { pad?: number }): SceneNode {
   const { pad = PAD, ...rect } = spec;
   const width = Math.max(8, Math.min(rect.width, f.width - rect.x - pad));
   return shape(f, key, { ...rect, width, fill: 'secondary', radius: rect.height / 2 });
@@ -264,7 +250,7 @@ export type LabelSpec = {
 };
 
 /** One text, ellipsized at its width; `lines` only lets copy that must read whole wrap. */
-export function label(f: Frame, key: string, spec: LabelSpec) {
+export function label(f: Frame, key: string, spec: LabelSpec): SceneNode {
   const lines = spec.lines ?? 1;
   const { ascent, box } = lineMetrics(spec.value, spec.size);
   const rect = {
@@ -273,22 +259,21 @@ export function label(f: Frame, key: string, spec: LabelSpec) {
     width: spec.width,
     height: box * lines,
   };
-  return (
-    <TextWidget
-      key={key}
-      text={spec.value}
-      maxLines={lines}
-      truncate="END"
-      allowFontScaling={false}
-      style={{
-        ...place(f, rect),
-        fontSize: spec.size,
-        fontWeight: spec.weight ?? 'normal',
-        color: f.paint.palette[spec.ink ?? 'foreground'],
-        textAlign: textAlign(f, spec.align ?? 'start'),
-      }}
-    />
-  );
+  return {
+    type: 'text',
+    key,
+    text: spec.value,
+    maxLines: lines,
+    truncate: 'END',
+    allowFontScaling: false,
+    style: {
+      ...place(f, rect),
+      fontSize: spec.size,
+      fontWeight: spec.weight ?? 'normal',
+      color: spec.ink ?? 'foreground',
+      textAlign: textAlign(f, spec.align ?? 'start'),
+    },
+  };
 }
 
 type Part = { value: string; weight?: Weight; ink?: Ink; flex?: boolean };
@@ -298,24 +283,26 @@ export function flexText(
   f: Frame,
   key: string,
   spec: { value: string; size: number; weight?: Weight; ink?: Ink }
-) {
-  return (
-    <FlexWidget key={key} style={{ width: 0, flex: 1 }}>
-      <TextWidget
-        text={spec.value}
-        maxLines={1}
-        truncate="END"
-        allowFontScaling={false}
-        style={{
-          width: 'match_parent',
-          fontSize: spec.size,
-          fontWeight: spec.weight ?? 'normal',
-          color: f.paint.palette[spec.ink ?? 'foreground'],
-          textAlign: textAlign(f, 'start'),
-        }}
-      />
-    </FlexWidget>
-  );
+): SceneNode {
+  return {
+    type: 'flex',
+    key,
+    style: { width: 0, flex: 1 },
+    children: {
+      type: 'text',
+      text: spec.value,
+      maxLines: 1,
+      truncate: 'END',
+      allowFontScaling: false,
+      style: {
+        width: 'match_parent',
+        fontSize: spec.size,
+        fontWeight: spec.weight ?? 'normal',
+        color: spec.ink ?? 'foreground',
+        textAlign: textAlign(f, 'start'),
+      },
+    },
+  };
 }
 
 /**
@@ -352,23 +339,22 @@ export function textRow(
     spec.top === undefined
       ? spec.baseline
       : placeInBand({ value: '', size: spec.size, baseline: spec.baseline, top: spec.top }, best);
-  const children = spec.parts.map((part, index) =>
-    part.flex === true ? (
-      flexText(f, `${key}-${index}`, { ...part, size: spec.size })
-    ) : (
-      <TextWidget
-        key={`${key}-${index}`}
-        text={part.value}
-        maxLines={1}
-        truncate="END"
-        allowFontScaling={false}
-        style={{
-          fontSize: spec.size,
-          fontWeight: part.weight ?? 'normal',
-          color: f.paint.palette[part.ink ?? 'foreground'],
-        }}
-      />
-    )
+  const children: SceneNode[] = spec.parts.map((part, index) =>
+    part.flex === true
+      ? flexText(f, `${key}-${index}`, { ...part, size: spec.size })
+      : {
+          type: 'text',
+          key: `${key}-${index}`,
+          text: part.value,
+          maxLines: 1,
+          truncate: 'END',
+          allowFontScaling: false,
+          style: {
+            fontSize: spec.size,
+            fontWeight: part.weight ?? 'normal',
+            color: part.ink ?? 'foreground',
+          },
+        }
   );
   // eslint-disable-next-line unicorn/no-array-reverse -- Hermes lacks toReversed()
   const ordered = f.paint.rtl ? [...children].reverse() : children;
@@ -380,25 +366,24 @@ export function textRow(
     height,
   });
   if (spec.fill) {
-    return (
-      <FlexWidget key={key} style={{ ...rect, ...row }}>
-        {ordered}
-      </FlexWidget>
-    );
+    return {
+      type: 'flex',
+      key,
+      style: { ...rect, ...row },
+      children: ordered,
+    } satisfies SceneNode;
   }
   // A wrap-width row measured against the fixed slot: LinearLayout gives the weighted
   // part its natural width, and takes only the overflow back from it.
-  return (
-    <FlexWidget
-      key={key}
-      style={{
-        ...rect,
-        flexDirection: 'row',
-        alignItems: 'center',
-        justifyContent: f.paint.rtl ? 'flex-end' : 'flex-start',
-      }}
-    >
-      <FlexWidget style={row}>{ordered}</FlexWidget>
-    </FlexWidget>
-  );
+  return {
+    type: 'flex',
+    key,
+    style: {
+      ...rect,
+      flexDirection: 'row',
+      alignItems: 'center',
+      justifyContent: f.paint.rtl ? 'flex-end' : 'flex-start',
+    },
+    children: { type: 'flex', style: row, children: ordered },
+  } satisfies SceneNode;
 }

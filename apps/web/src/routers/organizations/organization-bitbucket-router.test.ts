@@ -24,9 +24,11 @@ import type {
 } from '@/lib/integrations/platforms/bitbucket/workspace-access-token-credentials';
 import type * as WorkspaceAccessTokenCredentialsModule from '@/lib/integrations/platforms/bitbucket/workspace-access-token-credentials';
 import type {
-  createCallerForUser as CreateCallerForUser,
-  createSessionCallerForUser as CreateSessionCallerForUser,
-} from '@/routers/test-utils';
+  CallerForRouterOptions,
+  RouterCaller,
+  SessionCallerForRouterOptions,
+} from '@/routers/router-test-caller';
+import type { organizationBitbucketRouter as OrganizationBitbucketRouterType } from './organization-bitbucket-router';
 import { createTestOrganization } from '@kilocode/web-shared/tests/helpers/organization.helper';
 import { insertTestUser } from '@kilocode/web-shared/tests/helpers/user.helper';
 import type {
@@ -132,8 +134,14 @@ jest.mock('@/lib/code-reviews/client/code-review-worker-client', () => ({
   },
 }));
 
-let createCallerForUser: typeof CreateCallerForUser;
-let createSessionCallerForUser: typeof CreateSessionCallerForUser;
+type TestCaller = {
+  organizations: { bitbucket: RouterCaller<typeof OrganizationBitbucketRouterType> };
+};
+let createCallerForUser: (userId: string, opts?: CallerForRouterOptions) => Promise<TestCaller>;
+let createSessionCallerForUser: (
+  userId: string,
+  opts?: SessionCallerForRouterOptions
+) => Promise<TestCaller>;
 
 const WORKSPACE_UUID = '11111111-1111-4111-8111-111111111111';
 const REPOSITORY_UUID = '22222222-2222-4222-8222-222222222222';
@@ -336,7 +344,21 @@ describe('organization Bitbucket router', () => {
   let organization: Organization;
 
   beforeAll(async () => {
-    ({ createCallerForUser, createSessionCallerForUser } = await import('@/routers/test-utils'));
+    const [
+      { createTRPCRouter },
+      { createCallerForRouter, createSessionCallerForRouter },
+      { organizationBitbucketRouter },
+    ] = await Promise.all([
+      import('@kilocode/web-shared/lib/trpc/init'),
+      import('@/routers/router-test-caller'),
+      import('./organization-bitbucket-router'),
+    ]);
+    const testRouter = createTRPCRouter({
+      organizations: createTRPCRouter({ bitbucket: organizationBitbucketRouter }),
+    });
+    createCallerForUser = (userId, opts) => createCallerForRouter(testRouter, userId, opts);
+    createSessionCallerForUser = (userId, opts) =>
+      createSessionCallerForRouter(testRouter, userId, opts);
     owner = await insertTestUser();
     billingManager = await insertTestUser();
     member = await insertTestUser();
@@ -407,6 +429,7 @@ describe('organization Bitbucket router', () => {
             defaultBranch: 'main',
           },
         ],
+        totalCount: 1,
         syncedAt: VALIDATED_AT,
       },
       canManage: false,
@@ -541,6 +564,39 @@ describe('organization Bitbucket router', () => {
         })
       ).rejects.toMatchObject({ code: 'FORBIDDEN' });
     }
+  });
+
+  it('bounds the status repository cache preview when requested and reports the full cached count', async () => {
+    await insertStaticIntegration(organization.id, owner.id);
+    const repositories = Array.from({ length: 55 }, (_, index) => ({
+      id: `00000000-0000-4000-8000-${String(index + 1).padStart(12, '0')}`,
+      name: `repo-${index + 1}`,
+      full_name: `acme/repo-${index + 1}`,
+      private: true,
+      default_branch: 'main',
+    }));
+    await db
+      .update(platform_integrations)
+      .set({ repositories })
+      .where(eq(platform_integrations.owned_by_organization_id, organization.id));
+    const caller = await createCallerForUser(member.id);
+
+    const result = await caller.organizations.bitbucket.getStatus({
+      organizationId: organization.id,
+      includeRepositoriesPreview: true,
+    });
+
+    expect(result.repositoryCache.repositories).toHaveLength(50);
+    expect(result.repositoryCache.repositories[0]?.fullName).toBe('acme/repo-1');
+    expect(result.repositoryCache.totalCount).toBe(55);
+
+    const fullResult = await caller.organizations.bitbucket.getStatus({
+      organizationId: organization.id,
+    });
+
+    expect(fullResult.repositoryCache.repositories).toHaveLength(55);
+    expect(fullResult.repositoryCache.repositories[54]?.fullName).toBe('acme/repo-55');
+    expect(fullResult.repositoryCache.totalCount).toBe(55);
   });
 
   it('returns OAuth repository cache and disconnects OAuth integrations by id', async () => {

@@ -2,7 +2,7 @@ import type { NextRequest } from 'next/server';
 import { TRPCError } from '@trpc/server';
 import {
   getBrowserSessionState,
-  readScopedUtsBrowserSession,
+  readScopedUtsBrowserSessionOrState,
 } from '@kilocode/web-shared/lib/user/server';
 import {
   assertOrganizationSso,
@@ -74,18 +74,26 @@ export async function GET(request: NextRequest) {
     !request.headers.has('authorization') &&
     (isSameOriginNavigation(request) || isDocumentNavigation(request))
   ) {
-    const browser = isUserNavigationFromThisOrigin(request)
-      ? await readScopedUtsBrowserSession(request.headers.get('cookie'))
-      : null;
-    if (browser?.status === 'active') {
+    const resolved = isUserNavigationFromThisOrigin(request)
+      ? await readScopedUtsBrowserSessionOrState(request.headers)
+      : {
+          kind: 'state' as const,
+          state: await getBrowserSessionState({ requestHeaders: request.headers }),
+        };
+    if (resolved.kind === 'session' && resolved.session.status === 'active') {
+      const browser = resolved.session;
       try {
         const organizationId = organizationIdOfTarget(target);
         if (organizationId) {
-          await ensureMemberOrganizationAccess(browser.user, organizationId);
-          await assertOrganizationSso(
-            browserSsoContextFromProvenance(browser),
-            organizationId.toLowerCase()
-          );
+          const [membership, sso] = await Promise.allSettled([
+            ensureMemberOrganizationAccess(browser.user, organizationId),
+            assertOrganizationSso(
+              browserSsoContextFromProvenance(browser),
+              organizationId.toLowerCase()
+            ),
+          ]);
+          if (membership.status === 'rejected') throw membership.reason;
+          if (sso.status === 'rejected') throw sso.reason;
         }
         const token = await createAppShellHandoff({
           userId: browser.user.id,
@@ -97,8 +105,8 @@ export async function GET(request: NextRequest) {
         const code = error instanceof TRPCError ? error.code : null;
         if (code !== 'UNAUTHORIZED' && code !== 'FORBIDDEN' && code !== 'NOT_FOUND') throw error;
       }
-    } else if (browser === null) {
-      const state = await getBrowserSessionState();
+    } else if (resolved.kind === 'state') {
+      const { state } = resolved;
       const query = `?${new URLSearchParams(Object.entries(target).filter((entry): entry is [string, string] => entry[1] !== undefined))}`;
       if (state.status === 'signed_out') {
         // The full-web sign-in page drops `/app-shell` callbacks, so the

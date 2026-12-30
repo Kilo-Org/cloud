@@ -1,4 +1,4 @@
-import { describe, expect, it } from 'vitest';
+import { describe, expect, it, vi } from 'vitest';
 import type { Env } from '../types.js';
 import type { StreamEvent } from '../websocket/types.js';
 import {
@@ -357,8 +357,13 @@ describe('native event tail', () => {
     const sink = recordingSink();
     await result.tail.run(sink.sink);
 
-    h.send(ev(1, 'kilocode', kilocode('custom.live', {})));
-    await new Promise(resolve => setTimeout(resolve, 2_300));
+    vi.useFakeTimers({ toFake: ['setTimeout', 'clearTimeout', 'Date'] });
+    try {
+      h.send(ev(1, 'kilocode', kilocode('custom.live', {})));
+      await vi.advanceTimersByTimeAsync(2_300);
+    } finally {
+      vi.useRealTimers();
+    }
 
     expect(sink.finishes).toEqual(['continuity_unproven']);
   });

@@ -1,20 +1,15 @@
 import {
   cloudAgentWorktreeIdSchema,
   type CloudAgentWorkspaceSummary,
-  validateCloudAgentRootSessionsCursor,
-  validateCloudAgentWorkspacesCursor,
 } from '@kilocode/session-ingest-contracts';
 import { hasOrganizationAccess } from '@kilocode/worker-utils';
 import { TRPCError } from '@trpc/server';
-import { z } from 'zod';
 import { getPgDb } from '../../db/pg.js';
 import { protectedProcedure } from '../auth.js';
-import { hostedSessionSummarySchema } from './hosted-session-list.js';
 import { getCloudAgentWorkspace } from './hosted-workspace-access.js';
 import {
   readWorkspacePullRequestSummaries,
   workspacePullRequestKey,
-  workspacePullRequestSummarySchema,
   type WorkspacePullRequestSummary,
 } from '../../session/workspace-pull-request.js';
 import { effectiveHostedTenant } from '../../hosted-tenant.js';
@@ -23,71 +18,21 @@ import {
   filterInteractiveSessionSso,
   requireInteractiveSessionSso,
 } from '../../interactive-session-sso.js';
+import {
+  getHostedWorkspaceInputSchema as getHostedWorkspaceInput,
+  getHostedWorkspaceOutputSchema as getHostedWorkspaceOutput,
+  hostedWorkspaceSummarySchema,
+  listHostedWorkspacesInputSchema as listHostedWorkspacesInput,
+  listHostedWorkspacesOutputSchema as listHostedWorkspacesOutput,
+} from '../../shared/hosted-workspace-contracts.js';
 
-const hostedWorkspaceSessionSummarySchema = hostedSessionSummarySchema.extend({
-  workspaceId: cloudAgentWorktreeIdSchema,
-});
-
-export const hostedWorkspaceSummarySchema = z
-  .object({
-    workspaceId: cloudAgentWorktreeIdSchema,
-    userId: z.string().min(1),
-    organizationId: z.string().nullable(),
-    name: z.string().nullable(),
-    repositoryProvider: z.enum(['github', 'gitlab', 'bitbucket', 'git']).nullable(),
-    gitUrl: z.string().max(2048).nullable(),
-    gitBranch: z.string().max(512).nullable(),
-    profileId: z.string().nullable(),
-    pullRequest: workspacePullRequestSummarySchema.nullable(),
-    deletionState: z.enum(['active', 'deleting', 'deleted']),
-    created: z.number().int().nonnegative(),
-    updated: z.number().int().nonnegative(),
-    lastActivity: z.number().int().nonnegative(),
-    sessions: z.array(hostedWorkspaceSessionSummarySchema),
-    nextSessionCursor: z
-      .string()
-      .min(1)
-      .max(256)
-      .refine(validateCloudAgentRootSessionsCursor)
-      .nullable(),
-  })
-  .strict();
-
-export const listHostedWorkspacesInput = z
-  .object({
-    limit: z.number().int().min(1).max(50).default(50),
-    sessionLimit: z.number().int().min(1).max(100).default(10),
-    cursor: z
-      .string()
-      .min(1)
-      .max(256)
-      .refine(validateCloudAgentWorkspacesCursor, 'Invalid hosted workspaces cursor')
-      .optional(),
-    repositoryUrl: z.string().min(1).max(2048).optional(),
-  })
-  .strict();
-
-export const listHostedWorkspacesOutput = z
-  .object({
-    items: z.array(hostedWorkspaceSummarySchema),
-    nextCursor: z.string().min(1).max(256).refine(validateCloudAgentWorkspacesCursor).nullable(),
-  })
-  .strict();
-
-export const getHostedWorkspaceInput = z
-  .object({
-    workspaceId: cloudAgentWorktreeIdSchema,
-    sessionLimit: z.number().int().min(1).max(100).default(100),
-    sessionCursor: z
-      .string()
-      .min(1)
-      .max(256)
-      .refine(validateCloudAgentRootSessionsCursor, 'Invalid hosted sessions cursor')
-      .optional(),
-  })
-  .strict();
-
-export const getHostedWorkspaceOutput = hostedWorkspaceSummarySchema.nullable();
+export {
+  getHostedWorkspaceInput,
+  getHostedWorkspaceOutput,
+  hostedWorkspaceSummarySchema,
+  listHostedWorkspacesInput,
+  listHostedWorkspacesOutput,
+};
 
 export const listHostedWorkspaces = protectedProcedure
   .input(listHostedWorkspacesInput)

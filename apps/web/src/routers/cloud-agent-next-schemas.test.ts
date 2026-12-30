@@ -1,4 +1,5 @@
 import { describe, expect, it } from '@jest/globals';
+import { CLOUD_AGENT_PROMPT_MAX_LENGTH } from '@kilocode/cloud-agent-sdk/limits';
 import {
   getSandboxAllocationRequest,
   SELECTABLE_SANDBOX_ALLOCATIONS,
@@ -1850,4 +1851,66 @@ describe('repository path validation', () => {
       ).toBe(false);
     }
   );
+});
+
+describe('shared execution payload contracts', () => {
+  const MESSAGE_ID = 'msg_123456789abc123456789ABCDE';
+  const prepareInput = (overrides: Record<string, unknown> = {}) => ({
+    githubRepo: 'acme/repo',
+    prompt: 'hello',
+    mode: 'code',
+    model: 'gpt-4',
+    ...overrides,
+  });
+  const sendInput = (payload: unknown) => ({
+    cloudAgentSessionId: `workspace_${MESSAGE_UUID}`,
+    messageId: MESSAGE_ID,
+    payload,
+  });
+
+  it.each([201, 255])('accepts a valid %i-character model ID on prepareSession', length => {
+    expect(
+      basePrepareSessionNextSchema.safeParse(prepareInput({ model: 'a'.repeat(length) })).success
+    ).toBe(true);
+  });
+
+  it.each(['a'.repeat(256), 'model with space', 'model;drop', ''])(
+    'rejects an invalid model ID %#',
+    model => {
+      expect(basePrepareSessionNextSchema.safeParse(prepareInput({ model })).success).toBe(false);
+    }
+  );
+
+  it('validates command model IDs with the same length and character rules', () => {
+    const command = { type: 'command', command: 'review' };
+    expect(
+      baseSendMessageNextSchema.safeParse(sendInput({ ...command, model: 'a'.repeat(255) })).success
+    ).toBe(true);
+    expect(
+      baseSendMessageNextSchema.safeParse(sendInput({ ...command, model: 'a'.repeat(256) })).success
+    ).toBe(false);
+    expect(
+      baseSendMessageNextSchema.safeParse(sendInput({ ...command, model: 'bad model' })).success
+    ).toBe(false);
+  });
+
+  it('accepts a 256-character command name and rejects one character over', () => {
+    expect(
+      baseSendMessageNextSchema.safeParse(sendInput({ type: 'command', command: 'c'.repeat(256) }))
+        .success
+    ).toBe(true);
+    expect(
+      baseSendMessageNextSchema.safeParse(sendInput({ type: 'command', command: 'c'.repeat(257) }))
+        .success
+    ).toBe(false);
+  });
+
+  it('enforces the shared prompt cap on prompt payloads and prepare initialPayload', () => {
+    const prompt = 'x'.repeat(CLOUD_AGENT_PROMPT_MAX_LENGTH + 1);
+    const payload = { type: 'prompt', prompt, mode: 'code', model: 'gpt-4' };
+    expect(baseSendMessageNextSchema.safeParse(sendInput(payload)).success).toBe(false);
+    expect(
+      basePrepareSessionNextSchema.safeParse(prepareInput({ initialPayload: payload })).success
+    ).toBe(false);
+  });
 });

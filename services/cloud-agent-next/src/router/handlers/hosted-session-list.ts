@@ -1,11 +1,5 @@
-import {
-  cloudAgentWorktreeIdSchema,
-  sessionIdSchema,
-  validateCloudAgentRootSessionsCursor,
-} from '@kilocode/session-ingest-contracts';
 import { hasOrganizationAccess } from '@kilocode/worker-utils';
 import { TRPCError } from '@trpc/server';
-import { z } from 'zod';
 import { getPgDb } from '../../db/pg.js';
 import { effectiveHostedTenant } from '../../hosted-tenant.js';
 import { protectedProcedure } from '../auth.js';
@@ -15,42 +9,13 @@ import {
   filterInteractiveSessionSso,
   requireInteractiveSessionSso,
 } from '../../interactive-session-sso.js';
+import {
+  hostedSessionSummarySchema,
+  listHostedSessionsInputSchema as listHostedSessionsInput,
+  listHostedSessionsOutputSchema as listHostedSessionsOutput,
+} from '../../shared/hosted-workspace-contracts.js';
 
-export const listHostedSessionsInput = z
-  .object({
-    limit: z.number().int().min(1).max(100).default(100),
-    cursor: z
-      .string()
-      .min(1)
-      .max(256)
-      .refine(validateCloudAgentRootSessionsCursor, 'Invalid hosted sessions cursor')
-      .optional(),
-  })
-  .strict();
-
-export const hostedSessionSummarySchema = z
-  .object({
-    kiloSessionId: sessionIdSchema,
-    cloudAgentSessionId: z.string().min(1),
-    workspaceId: cloudAgentWorktreeIdSchema.nullable(),
-    userId: z.string().min(1),
-    organizationId: z.string().nullable(),
-    title: z.string().max(512).nullable(),
-    gitUrl: z.string().max(2048).nullable(),
-    gitBranch: z.string().max(512).nullable(),
-    profileId: z.string().nullable(),
-    createdOnPlatform: z.string().min(1),
-    created: z.number().int().nonnegative(),
-    updated: z.number().int().nonnegative(),
-  })
-  .strict();
-
-export const listHostedSessionsOutput = z
-  .object({
-    items: z.array(hostedSessionSummarySchema),
-    nextCursor: z.string().min(1).max(256).refine(validateCloudAgentRootSessionsCursor).nullable(),
-  })
-  .strict();
+export { hostedSessionSummarySchema, listHostedSessionsInput, listHostedSessionsOutput };
 
 export const listHostedSessions = protectedProcedure
   .input(listHostedSessionsInput)

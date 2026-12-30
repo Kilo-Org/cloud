@@ -82,6 +82,13 @@ export const MODEL_ID_MAX_LENGTH = 255;
 export const MODEL_ID_FORMAT_DESCRIPTION =
   'Model ID can only contain alphanumeric characters, dots, dashes, underscores, slashes, colons, and tildes';
 
+/** Schema for a model ID, matching the same length and character rules as `isValidModelId`. */
+export const modelIdSchema = z
+  .string()
+  .min(1, 'Model ID cannot be empty')
+  .max(MODEL_ID_MAX_LENGTH, 'Model ID too long')
+  .regex(MODEL_ID_PATTERN, MODEL_ID_FORMAT_DESCRIPTION);
+
 /** Whether a value is a complete model ID: not empty, not too long, allowed characters only. */
 export function isValidModelId(model: string): boolean {
   return model.length > 0 && model.length <= MODEL_ID_MAX_LENGTH && MODEL_ID_PATTERN.test(model);

@@ -26,7 +26,7 @@ import { MAX_SESSION_ENV_VAR_VALUE_LENGTH } from '@kilocode/app-shared/agent-pro
 import { networkSecretsSchema } from '@kilocode/worker-utils/network-secrets';
 import { GitHubAppTypeSchema } from '@kilocode/worker-utils/github-authorization';
 import { MESSAGE_ID_FORMAT_DESCRIPTION, MESSAGE_ID_PATTERN } from '../session/message-id.js';
-import { AgentVariantSchema, Limits } from '../schema.js';
+import { Limits } from '../schema.js';
 import { isValidSandboxId } from '../sandbox-id.js';
 import {
   MAX_ENCRYPTED_DATA_LENGTH,
@@ -36,11 +36,13 @@ import {
   mcpServersRecordSchema,
   storedMcpTimeoutSchema,
 } from '../shared/prepare-session-limits.js';
+import { modelIdSchema } from '@kilocode/worker-utils/cloud-agent-next-client';
+export { modelIdSchema };
 import {
-  MODEL_ID_FORMAT_DESCRIPTION,
-  MODEL_ID_MAX_LENGTH,
-  MODEL_ID_PATTERN,
-} from '@kilocode/worker-utils/cloud-agent-next-client';
+  agentVariantSchema,
+  commandSendPayloadSchema,
+  promptSendPayloadSchema,
+} from '../shared/execution-payload.js';
 import { CallbackTargetSchema } from '../callbacks/types.js';
 export { CallbackTargetSchema };
 
@@ -118,12 +120,6 @@ export const StoredEncryptedSecretsSchema = z
 
 export type EncryptedSecrets = z.infer<typeof StoredEncryptedSecretsSchema>;
 
-export const modelIdSchema = z
-  .string()
-  .min(1, 'Model ID cannot be empty')
-  .max(MODEL_ID_MAX_LENGTH, 'Model ID too long')
-  .regex(MODEL_ID_PATTERN, MODEL_ID_FORMAT_DESCRIPTION);
-
 /**
  * MCP Server configuration schema — CLI-native local/remote discriminated union.
  * Each local env value or remote header value is either a plain string or an
@@ -142,19 +138,25 @@ export const StoredMCPServerConfigSchema = mcpServerConfigSchema(
   storedMcpTimeoutSchema
 );
 
-/** Discriminated payload for the initial execution on a newly-prepared session. */
+/**
+ * Discriminated payload for the initial execution on a newly-prepared session.
+ * Derived from the canonical execution payloads while keeping previously stored
+ * metadata readable: persisted prompt, mode, model, command, and arguments
+ * predate the shared caps, and stored command payloads may carry optional
+ * mode/model/variant selections.
+ */
 export const InitialExecutionPayloadSchema = z.discriminatedUnion('type', [
-  z.object({
-    type: z.literal('prompt'),
+  promptSendPayloadSchema.extend({
     prompt: z.string().min(1),
     mode: z.string().min(1),
     model: z.string().min(1),
-    variant: AgentVariantSchema.optional(),
   }),
-  z.object({
-    type: z.literal('command'),
+  commandSendPayloadSchema.extend({
     command: z.string().min(1),
     arguments: z.string().default(''),
+    mode: z.string().min(1).optional(),
+    model: z.string().min(1).optional(),
+    variant: agentVariantSchema.optional(),
   }),
 ]);
 
@@ -249,7 +251,7 @@ export const MetadataSchema = z.object({
   // Mode accepts built-in slugs plus any custom slug from runtimeAgents.
   mode: z.string().max(Limits.MAX_RUNTIME_AGENT_SLUG_LENGTH).optional(),
   model: z.string().optional(),
-  variant: AgentVariantSchema.optional(),
+  variant: agentVariantSchema.optional(),
   autoCommit: z.boolean().optional(),
   condenseOnComplete: z.boolean().optional(),
   appendSystemPrompt: z.string().max(10000).optional(),

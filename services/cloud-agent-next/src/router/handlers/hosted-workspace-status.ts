@@ -1,101 +1,31 @@
 import { TRPCError } from '@trpc/server';
-import { billingActorSchema, billingSubjectSchema } from '@kilocode/container-usage';
 import { cloud_billing_sku, container_usage_interval } from '@kilocode/db/schema';
-import { cloudAgentWorktreeIdSchema } from '@kilocode/session-ingest-contracts';
 import { desc, eq } from 'drizzle-orm';
-import { z } from 'zod';
+import type { z } from 'zod';
 import { getPgDb } from '../../db/pg.js';
 import { getSandboxSessionStub } from '../../sandbox-session/session-stub.js';
 import { getSandboxControlStub } from '../../sandbox-control/stub.js';
 import { logControlDiagnostic } from '../../sandbox-control/diagnostics.js';
 import type { ControlPlaneSandboxPeer } from '../../control-plane/session/session-do.js';
-import {
-  SandboxLifecycleStatusSchema,
-  SandboxProviderLabelSchema,
-  SandboxStatusDetailCodeSchema,
-  type SandboxStatusSnapshot,
-} from '../../shared/sandbox-status.js';
+import type { SandboxStatusSnapshot } from '../../shared/sandbox-status.js';
 import type { WorkspaceRuntimeStatus } from '../../shared/workspace-runtime-status.js';
 import { sessionIngest } from '../../session-ingest-auth.js';
 import type { TRPCContext } from '../../types.js';
 import { protectedProcedure } from '../auth.js';
 import { getAuthorizedHostedWorkspace } from './hosted-workspace-access.js';
-import { canonicalOrganizationUuidSchema } from '../../shared/organization-id.js';
+import {
+  getHostedWorkspaceStatusInputSchema as getHostedWorkspaceStatusInput,
+  getHostedWorkspaceStatusOutputSchema as getHostedWorkspaceStatusOutput,
+  hostedWorkspaceComputeSchema,
+} from '../../shared/hosted-workspace-contracts.js';
 
 const ROOT_STATUS_ATTEMPTS = 3;
 
-export const getHostedWorkspaceStatusInput = z
-  .object({
-    workspaceId: cloudAgentWorktreeIdSchema,
-    kilocodeOrganizationId: canonicalOrganizationUuidSchema.optional(),
-  })
-  .strict();
-
-export const hostedWorkspaceComputeSchema = z
-  .object({
-    status: SandboxLifecycleStatusSchema,
-    detailCode: SandboxStatusDetailCodeSchema,
-    provider: SandboxProviderLabelSchema,
-    observedAt: z.number().int().nonnegative(),
-    estimatedSleepAt: z.number().int().nonnegative().nullable(),
-  })
-  .strict();
-
-export const getHostedWorkspaceStatusOutput = z
-  .object({
-    workspaceId: cloudAgentWorktreeIdSchema,
-    userId: z.string().min(1),
-    organizationId: z.string().nullable(),
-    deletionState: z.enum(['active', 'deleting', 'deleted']),
-    observedAt: z.number().int().nonnegative(),
-    compute: hostedWorkspaceComputeSchema,
-    activity: z
-      .object({
-        activeSessionCount: z.number().int().nonnegative(),
-        hasActiveTurn: z.boolean(),
-      })
-      .strict(),
-    wakeOnInput: z
-      .object({
-        available: z.boolean(),
-        blockedReason: z
-          .enum(['deleting', 'deleted', 'billing_blocked', 'billing_status_unavailable'])
-          .nullable(),
-      })
-      .strict(),
-    billing: z
-      .object({
-        payer: billingSubjectSchema.nullable(),
-        actor: billingActorSchema.nullable(),
-        onBehalfOf: billingSubjectSchema.nullable(),
-        sku: z.string().min(1).max(128).nullable(),
-        blocked: z.boolean().nullable(),
-        enforcementRequested: z.boolean(),
-        intervalStartedAt: z.number().int().nonnegative().nullable(),
-        rate: z
-          .object({
-            rateCentsPerSecond: z.string().min(1).max(32),
-            estimatedHourlyMicrodollars: z.number().int().nonnegative(),
-          })
-          .strict()
-          .nullable(),
-      })
-      .strict(),
-    deletion: z
-      .object({
-        started: z.boolean(),
-        completed: z.boolean(),
-        startedAt: z.number().int().nonnegative().nullable(),
-        phase: z.enum(['not_started', 'runtime_cleanup', 'finalizing', 'completed']),
-        sessionCount: z.number().int().nonnegative(),
-        runtimeLocationCount: z.number().int().nonnegative(),
-        completedRuntimeLocationCount: z.number().int().nonnegative(),
-        remainingRuntimeLocationCount: z.number().int().nonnegative(),
-        deletedSessionIds: z.array(z.string().min(1)),
-      })
-      .strict(),
-  })
-  .strict();
+export {
+  getHostedWorkspaceStatusInput,
+  getHostedWorkspaceStatusOutput,
+  hostedWorkspaceComputeSchema,
+};
 
 export type GetHostedWorkspaceStatusInput = z.infer<typeof getHostedWorkspaceStatusInput>;
 export type GetHostedWorkspaceStatusOutput = z.infer<typeof getHostedWorkspaceStatusOutput>;

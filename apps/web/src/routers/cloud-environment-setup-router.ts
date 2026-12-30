@@ -11,6 +11,7 @@ import { assertSignedOrganizationScope } from '@kilocode/web-shared/routers/orga
 import { db } from '@kilocode/web-shared/lib/drizzle';
 import { APP_CLIENT_HEADER, isMobileClient } from '@kilocode/web-shared/lib/app-headers';
 import { egressDomainSchema, egressModeSchema } from '@kilocode/worker-utils/egress-allowlist';
+import { modelIdSchema } from '@kilocode/worker-utils/cloud-agent-next-client';
 import { agentVariantSchema } from '@/routers/cloud-agent-next-schemas';
 import {
   getSandboxAllocation,
@@ -136,7 +137,7 @@ export const cloudEnvironmentSetupRouter = createTRPCRouter({
           .trim()
           .max(ENVIRONMENT_SETUP_LIMITS.MAX_REQUIREMENTS_LENGTH)
           .default(''),
-        model: z.string().min(1).max(200),
+        model: modelIdSchema,
         variant: agentVariantSchema.optional(),
         name: z.string().trim().min(1).max(ENVIRONMENT_LIMITS.MAX_NAME_LENGTH).optional(),
         targetEnvironmentId: z.uuid().optional(),

@@ -349,10 +349,9 @@ const config: ExpoConfig = {
           // (KILO-APP-6H; react/react-native#58299).
           // Compile the registration and mounting guards in patches/react-native@0.88.1.patch.
           buildReactNativeFromSource: true,
-          // GoogleSignIn is a Swift static lib that imports GoogleUtilities/RecaptchaInterop
-          // (pulled transitively alongside expo-iap's AppCheckCore); those pods don't define
-          // modules, so pod install fails unless we force module maps on them. Unconditional
-          // because the google-signin pod autolinks whether or not the OAuth client is set.
+          // Keep modular_headers on GoogleUtilities/RecaptchaInterop (originally added for
+          // Swift static pods pulled alongside AppCheckCore) until a remote iOS pod install
+          // confirms neither pod is still required transitively.
           extraPods: [
             { name: 'GoogleUtilities', modular_headers: true },
             { name: 'RecaptchaInterop', modular_headers: true },

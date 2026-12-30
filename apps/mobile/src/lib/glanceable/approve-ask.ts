@@ -397,10 +397,10 @@ async function defaultFetchTrayRows(
 }
 
 async function defaultFetchSessionStatus(sessionId: string): Promise<string | null> {
-  const session = await trpcClient.cliSessionsV2.get.query({
+  const preview = await trpcClient.cliSessionsV2.getPreviewStatus.query({
     session_id: sessionId as KiloSessionId,
   });
-  return session.status ?? null;
+  return preview.status ?? null;
 }
 
 function nextPollDelayMs(options: {

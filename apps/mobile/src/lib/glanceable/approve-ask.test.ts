@@ -10,12 +10,16 @@ import { beforeEach, describe, expect, it, vi } from 'vitest';
 const answerPermissionMutate = vi.fn();
 const orgAnswerPermissionMutate = vi.fn();
 const getSessionQuery = vi.fn();
+const getPreviewStatusQuery = vi.fn();
 const listActiveSessionsQuery = vi.fn();
 const readAppUnlockPreference = vi.fn();
 vi.mock('@/lib/trpc', () => ({
   trpcClient: {
     activeSessions: { list: { query: listActiveSessionsQuery } },
-    cliSessionsV2: { get: { query: getSessionQuery } },
+    cliSessionsV2: {
+      get: { query: getSessionQuery },
+      getPreviewStatus: { query: getPreviewStatusQuery },
+    },
     cloudAgentNext: { answerPermission: { mutate: answerPermissionMutate } },
     organizations: {
       cloudAgentNext: { answerPermission: { mutate: orgAnswerPermissionMutate } },
@@ -1188,14 +1192,14 @@ describe('refreshGlanceableSnapshot', () => {
     expect(fetchRows).toHaveBeenCalledTimes(1);
   });
 
-  it('uses cliSessionsV2.get for the targeted status polls by default', async () => {
+  it('uses cliSessionsV2.getPreviewStatus for the targeted status polls by default', async () => {
     const publisher = makePublisher();
     const waitingRows = [{ id: 'ses_1', status: 'permission' }];
     const settledRows = [{ id: 'ses_1', status: 'idle' }];
     listActiveSessionsQuery
       .mockResolvedValueOnce({ sessions: waitingRows })
       .mockResolvedValueOnce({ sessions: settledRows });
-    getSessionQuery
+    getPreviewStatusQuery
       .mockResolvedValueOnce({ status: 'permission' })
       .mockResolvedValueOnce({ status: 'idle' });
     createGlanceablePublisher.mockReturnValue(publisher);
@@ -1204,8 +1208,9 @@ describe('refreshGlanceableSnapshot', () => {
       { userId: 'user_1', organizationId: null, answeredKiloSessionId: 'ses_1', askEnded: true },
       { sleep, pollIntervalMs: 1000, deadlineMs: 10_000, random: () => 0.5 }
     );
-    expect(getSessionQuery).toHaveBeenCalledWith({ session_id: 'ses_1' });
-    expect(getSessionQuery).toHaveBeenCalledTimes(2);
+    expect(getPreviewStatusQuery).toHaveBeenCalledWith({ session_id: 'ses_1' });
+    expect(getPreviewStatusQuery).toHaveBeenCalledTimes(2);
+    expect(getSessionQuery).not.toHaveBeenCalled();
     expect(listActiveSessionsQuery).toHaveBeenCalledTimes(2);
     expect(publisher.handleSessions).toHaveBeenCalledTimes(2);
   });

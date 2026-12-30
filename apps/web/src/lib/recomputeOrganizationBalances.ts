@@ -116,7 +116,8 @@ export async function recomputeOrganizationBalances(args: {
       .where(
         and(
           eq(exa_usage_log.organization_id, args.organizationId),
-          eq(exa_usage_log.charged_to_balance, true)
+          eq(exa_usage_log.charged_to_balance, true),
+          gt(exa_usage_log.cost_microdollars, 0)
         )
       ),
 
@@ -198,91 +199,10 @@ export async function recomputeOrganizationBalances(args: {
   if (needsBaselineReconstruction || needsExpirationReplay || needsShiftedExpirationUpdates) {
     const isTracked = (row: Phase2CreditTransactionRow) =>
       row.credit_source !== null || row.source_transaction_id !== null;
-
-    const cumulativeByBoundary = new Map<string, number>();
-    if (needsBaselineReconstruction) {
-      const { rows: boundaryRows } = await db.execute<{ boundaries: string[] | null }>(sql`
-        SELECT array_agg(b.created_at::text ORDER BY b.created_at ASC) AS boundaries
-        FROM (
-          SELECT DISTINCT created_at
-          FROM credit_transactions
-          WHERE organization_id = ${args.organizationId} AND created_at IS NOT NULL
-          ORDER BY created_at ASC
-        ) b
-      `);
-      const boundaries = boundaryRows[0]?.boundaries ?? [];
-      if (boundaries.length > 0) {
-        const fetchUsageBucketTotals = async (query: {
-          table: SQL;
-          valueColumn: SQL;
-          predicate: SQL;
-        }): Promise<Map<string, number>> => {
-          const { rows } = await db.execute<{ bucket: string | null; total: number | string }>(sql`
-            WITH bounds AS (
-              SELECT array_agg(b.created_at ORDER BY b.created_at ASC) AS arr
-              FROM (
-                SELECT DISTINCT created_at
-                FROM credit_transactions
-                WHERE organization_id = ${org.id}
-                ORDER BY created_at ASC
-              ) b
-            )
-            SELECT
-              bounds.arr[width_bucket(u.created_at, bounds.arr) + 1]::text AS bucket,
-              coalesce(sum(${query.valueColumn}), 0)::double precision AS total
-            FROM bounds
-            CROSS JOIN ${query.table} u
-            WHERE ${query.predicate}
-              AND u.created_at < bounds.arr[cardinality(bounds.arr)]
-            GROUP BY 1
-          `);
-          const totals = new Map<string, number>();
-          for (const row of rows) {
-            if (row.bucket !== null) totals.set(row.bucket, Number(row.total));
-          }
-          return totals;
-        };
-        const enkryptBucketCondition =
-          org.organization_numeric_id === null
-            ? sql`false`
-            : sql`u.organization_numeric_id = ${org.organization_numeric_id}`;
-
-        const [llmBuckets, exaBuckets, enkryptBuckets, computeBuckets] = await Promise.all([
-          fetchUsageBucketTotals({
-            table: sql`${microdollar_usage}`,
-            valueColumn: sql`u.cost`,
-            predicate: sql`u.organization_id = ${org.id} AND u.cost > 0`,
-          }),
-          fetchUsageBucketTotals({
-            table: sql`${exa_usage_log}`,
-            valueColumn: sql`u.cost_microdollars`,
-            predicate: sql`u.organization_id = ${org.id} AND u.charged_to_balance = true`,
-          }),
-          fetchUsageBucketTotals({
-            table: sql`${enkrypt_usage_v2}`,
-            valueColumn: sql`u.charged_microdollars`,
-            predicate: sql`${enkryptBucketCondition} AND u.charged_microdollars > 0`,
-          }),
-          fetchUsageBucketTotals({
-            table: sql`${compute_usage_charge}`,
-            valueColumn: sql`u.amount_microdollars`,
-            predicate: sql`u.organization_id = ${org.id} AND u.amount_microdollars > 0`,
-          }),
-        ]);
-
-        const bucketTotals = new Map<string, number>();
-        for (const buckets of [llmBuckets, exaBuckets, enkryptBuckets, computeBuckets]) {
-          for (const [bucket, total] of buckets) {
-            bucketTotals.set(bucket, (bucketTotals.get(bucket) ?? 0) + total);
-          }
-        }
-        let running = 0;
-        for (const boundary of boundaries) {
-          running += bucketTotals.get(boundary) ?? 0;
-          cumulativeByBoundary.set(boundary, running);
-        }
-      }
-    }
+    const needsOriginalBaseline = (row: Phase2CreditTransactionRow) =>
+      hasNormalizedLots
+        ? row.original_baseline_microdollars_used === null
+        : row.original_baseline_microdollars_used === null || !isTracked(row);
 
     const neededConditions: SQL[] = [];
     if (needsBaselineReconstruction) {
@@ -338,6 +258,92 @@ export async function recomputeOrganizationBalances(args: {
       if (batch.length < PHASE2_BATCH_SIZE) break;
       const last = batch[batch.length - 1];
       cursor = { createdAt: last.createdAt, id: last.id };
+    }
+
+    const cumulativeByBoundary = new Map<string, number>();
+    if (needsBaselineReconstruction) {
+      // Derive boundaries only from the repair rows whose baselines depend on cumulative
+      // usage. Rows arrive in chronological order, so the Set preserves timestamp order.
+      const boundarySet = new Set<string>();
+      for (const row of rows) {
+        const needsExpirationReplayBaseline =
+          needsExpirationReplay &&
+          row.amount_microdollars > 0 &&
+          row.expiry_date !== null &&
+          !isTracked(row);
+        if (needsOriginalBaseline(row) || needsExpirationReplayBaseline) {
+          boundarySet.add(row.createdAt);
+        }
+      }
+      const boundaries = Array.from(boundarySet);
+      if (boundaries.length > 0) {
+        const fetchUsageBucketTotals = async (query: {
+          table: SQL;
+          valueColumn: SQL;
+          predicate: SQL;
+        }): Promise<Map<string, number>> => {
+          const { rows: bucketRows } = await db.execute<{
+            bucket: string | null;
+            total: number | string;
+          }>(sql`
+            WITH bounds AS (
+              SELECT ${sql.param(boundaries)}::timestamptz[] AS arr
+            )
+            SELECT
+              bounds.arr[width_bucket(u.created_at, bounds.arr) + 1]::text AS bucket,
+              coalesce(sum(${query.valueColumn}), 0)::double precision AS total
+            FROM bounds
+            CROSS JOIN ${query.table} u
+            WHERE ${query.predicate}
+              AND u.created_at < bounds.arr[cardinality(bounds.arr)]
+            GROUP BY 1
+          `);
+          const totals = new Map<string, number>();
+          for (const row of bucketRows) {
+            if (row.bucket !== null) totals.set(row.bucket, Number(row.total));
+          }
+          return totals;
+        };
+        const enkryptBucketCondition =
+          org.organization_numeric_id === null
+            ? sql`false`
+            : sql`u.organization_numeric_id = ${org.organization_numeric_id}`;
+
+        const [llmBuckets, exaBuckets, enkryptBuckets, computeBuckets] = await Promise.all([
+          fetchUsageBucketTotals({
+            table: sql`${microdollar_usage}`,
+            valueColumn: sql`u.cost`,
+            predicate: sql`u.organization_id = ${org.id} AND u.cost > 0`,
+          }),
+          fetchUsageBucketTotals({
+            table: sql`${exa_usage_log}`,
+            valueColumn: sql`u.cost_microdollars`,
+            predicate: sql`u.organization_id = ${org.id} AND u.charged_to_balance = true AND u.cost_microdollars > 0`,
+          }),
+          fetchUsageBucketTotals({
+            table: sql`${enkrypt_usage_v2}`,
+            valueColumn: sql`u.charged_microdollars`,
+            predicate: sql`${enkryptBucketCondition} AND u.charged_microdollars > 0`,
+          }),
+          fetchUsageBucketTotals({
+            table: sql`${compute_usage_charge}`,
+            valueColumn: sql`u.amount_microdollars`,
+            predicate: sql`u.organization_id = ${org.id} AND u.amount_microdollars > 0`,
+          }),
+        ]);
+
+        const bucketTotals = new Map<string, number>();
+        for (const buckets of [llmBuckets, exaBuckets, enkryptBuckets, computeBuckets]) {
+          for (const [bucket, total] of buckets) {
+            bucketTotals.set(bucket, (bucketTotals.get(bucket) ?? 0) + total);
+          }
+        }
+        let running = 0;
+        for (const boundary of boundaries) {
+          running += bucketTotals.get(boundary) ?? 0;
+          cumulativeByBoundary.set(boundary, running);
+        }
+      }
     }
 
     const expirationBaselines = new Map<string, number>();

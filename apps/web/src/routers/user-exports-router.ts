@@ -43,6 +43,7 @@ import {
 import {
   assertOrganizationSso,
   assertSignedOrganizationTarget,
+  signedOrganizationIdFromContext,
 } from '@kilocode/web-shared/routers/organizations/utils';
 import {
   filterOrganizationIdsBySso,
@@ -175,7 +176,7 @@ async function exportableOrganizations(
   `);
 
   // A credential signed for one organization may only see that organization.
-  const signedOrganizationId = ctx.signedOrganizationId ?? ctx.utsSignedOrganizationId;
+  const signedOrganizationId = signedOrganizationIdFromContext(ctx);
   const scopedRows =
     signedOrganizationId === undefined
       ? rows
@@ -567,7 +568,7 @@ export const userExportsRouter = createTRPCRouter({
               sql`, `
             )}]`}))`
           : null;
-      const signedOrganizationId = ctx.signedOrganizationId ?? ctx.utsSignedOrganizationId;
+      const signedOrganizationId = signedOrganizationIdFromContext(ctx);
       const personalFilter =
         signedOrganizationId === undefined
           ? sql`(exports.subject_type = 'user' AND exports.kilo_user_id = ${ctx.user.id})`

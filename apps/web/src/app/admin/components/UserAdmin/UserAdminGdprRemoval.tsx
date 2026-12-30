@@ -84,21 +84,38 @@ function getGdprPollSignature(
 
 export function UserAdminGdprRemoval(user: UserDetailProps) {
   const router = useRouter();
+  const [loadedUserId, setLoadedUserId] = useState(user.id);
   const [busy, setBusy] = useState<Busy | null>({ kind: 'load' });
   const [showGdprConfirmDialog, setShowGdprConfirmDialog] = useState(false);
   const [hasReadHandbook, setHasReadHandbook] = useState(false);
-  const requestIdRef = useRef<string | null>(null);
   const [request, setRequest] = useState<DeletionRequest | null>(null);
   const [steps, setSteps] = useState<DeletionStep[]>([]);
   const [loadFailed, setLoadFailed] = useState(false);
+  const activeUserIdRef = useRef(user.id);
+  const mountedRef = useRef(true);
+  activeUserIdRef.current = user.id;
+
+  useEffect(() => {
+    mountedRef.current = true;
+    return () => {
+      mountedRef.current = false;
+    };
+  }, []);
+
+  if (loadedUserId !== user.id) {
+    setLoadedUserId(user.id);
+    setBusy({ kind: 'load' });
+    setShowGdprConfirmDialog(false);
+    setHasReadHandbook(false);
+    setRequest(null);
+    setSteps([]);
+    setLoadFailed(false);
+  }
 
   const applyGetResult = useCallback(
     (result: { request: DeletionRequest | null; steps: DeletionStep[] }) => {
       setRequest(result.request);
       setSteps(result.steps);
-      if (result.request) {
-        requestIdRef.current = result.request.id;
-      }
       setLoadFailed(false);
     },
     []
@@ -106,9 +123,8 @@ export function UserAdminGdprRemoval(user: UserDetailProps) {
 
   const fetchStatus = useCallback(
     async (overrideRequestId?: string) => {
-      const id = overrideRequestId ?? requestIdRef.current;
-      const query = id
-        ? `requestId=${encodeURIComponent(id)}`
+      const query = overrideRequestId
+        ? `requestId=${encodeURIComponent(overrideRequestId)}`
         : `userId=${encodeURIComponent(user.id)}`;
       const response = await adminFetch(`/admin/api/users/gdpr-removal?${query}`);
       const body: unknown = await readJson(response);
@@ -128,6 +144,11 @@ export function UserAdminGdprRemoval(user: UserDetailProps) {
     let cancelled = false;
 
     const load = async () => {
+      setRequest(null);
+      setSteps([]);
+      setLoadFailed(false);
+      setHasReadHandbook(false);
+      setShowGdprConfirmDialog(false);
       setBusy({ kind: 'load' });
       try {
         const result = await fetchStatus();
@@ -267,20 +288,34 @@ export function UserAdminGdprRemoval(user: UserDetailProps) {
   }, [applyGetResult, fetchStatus, pollRequestId, pollSignature]);
 
   const handleRefreshStatus = async () => {
+    const userId = user.id;
+    const requestId = request?.id;
+    const isActive = () => mountedRef.current && activeUserIdRef.current === userId;
     setBusy({ kind: 'refresh' });
     try {
-      applyGetResult(await fetchStatus());
+      const result = await fetchStatus(requestId);
+      if (!isActive()) {
+        return;
+      }
+      applyGetResult(result);
     } catch (error) {
+      if (!isActive()) {
+        return;
+      }
       toast.error('Could not refresh deletion status', {
         description: error instanceof Error ? error.message : 'Network error',
         duration: 15_000,
       });
     } finally {
-      setBusy(null);
+      if (isActive()) {
+        setBusy(null);
+      }
     }
   };
 
   const handleGdprDataRemoval = async () => {
+    const userId = user.id;
+    const isActive = () => mountedRef.current && activeUserIdRef.current === userId;
     setShowGdprConfirmDialog(false);
     setBusy({ kind: 'start' });
 
@@ -290,10 +325,13 @@ export function UserAdminGdprRemoval(user: UserDetailProps) {
         headers: {
           'Content-Type': 'application/json',
         },
-        body: JSON.stringify({ userId: user.id }),
+        body: JSON.stringify({ userId }),
       });
 
       const body: unknown = await readJson(response);
+      if (!isActive()) {
+        return;
+      }
       if (response.status === 202) {
         const parsed = parseStartResponse(body);
         if (!parsed) {
@@ -303,8 +341,11 @@ export function UserAdminGdprRemoval(user: UserDetailProps) {
           });
           return;
         }
-        requestIdRef.current = parsed.requestId;
-        applyGetResult(await fetchStatus(parsed.requestId));
+        const result = await fetchStatus(parsed.requestId);
+        if (!isActive()) {
+          return;
+        }
+        applyGetResult(result);
         toast.message('User deletion queued. Recovery continues on the deletion queue.');
         return;
       }
@@ -314,12 +355,17 @@ export function UserAdminGdprRemoval(user: UserDetailProps) {
         duration: 15_000,
       });
     } catch (error) {
+      if (!isActive()) {
+        return;
+      }
       toast.error('User deletion failed', {
         description: error instanceof Error ? error.message : 'Network error',
         duration: 15_000,
       });
     } finally {
-      setBusy(null);
+      if (isActive()) {
+        setBusy(null);
+      }
     }
   };
 

@@ -138,21 +138,47 @@ const ACTIVITY_TOKEN_COLUMNS = {
 
 /**
  * Load one token row set once. `LIMIT 10001` distinguishes a complete scan from a truncated
- * one; truncated scans keep only the first 10,000 rows for bounded cleanup.
+ * one; truncated scans discard the ignored row prefix so callers fall back to targeted reads.
+ * With `stopAtForeignUserId`, a token held by another account's non-widget row returns just
+ * that row so the conflict is rejected without scanning a large row set.
  */
 export async function loadStoredActivityTokenRows(
   tx: DrizzleTransaction,
-  token: string
+  token: string,
+  options: { stopAtForeignUserId?: string } = {}
 ): Promise<LoadedStoredActivityTokenRows> {
   const canonical = canonicalizeApnsDeviceToken(token);
   if (!isApnsDeviceToken(canonical)) return { rows: [], complete: true };
+  const tokenMatch = storedActivityTokenMatches(canonical);
+  const filters: SQL[] = [tokenMatch];
+  if (options.stopAtForeignUserId !== undefined) {
+    const foreignUserId = options.stopAtForeignUserId;
+    const foreignWhere = sql`
+      lower(foreign_row.token) = ${canonical}
+      and foreign_row.user_id <> ${foreignUserId}
+      and foreign_row.kind <> 'ios_widget'
+    `;
+    filters.push(
+      sql`(
+        not exists (
+          select 1 from "user_activity_tokens" as foreign_row where ${foreignWhere}
+        )
+        or ${user_activity_tokens.id} = (
+          select foreign_row.id
+          from "user_activity_tokens" as foreign_row
+          where ${foreignWhere}
+          limit 1
+        )
+      )`
+    );
+  }
   const fetched = await tx
     .select(ACTIVITY_TOKEN_COLUMNS)
     .from(user_activity_tokens)
-    .where(storedActivityTokenMatches(canonical))
+    .where(and(...filters))
     .limit(LEGACY_TOKEN_ROW_LIMIT + 1);
   if (fetched.length > LEGACY_TOKEN_ROW_LIMIT) {
-    return { rows: fetched.slice(0, LEGACY_TOKEN_ROW_LIMIT), complete: false };
+    return { rows: [], complete: false };
   }
   return { rows: fetched, complete: true };
 }

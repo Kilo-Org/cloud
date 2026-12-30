@@ -64,6 +64,16 @@ let scopedRows: Array<{ id: string; allowed: boolean }> = [];
 let occupiedRows: Array<{ userId: string }> = [];
 let canonicalizeFallbackRows: LockedRow[] = [];
 
+function sqlValues(query: unknown): unknown[] {
+  if (Array.isArray(query)) return query.flatMap(sqlValues);
+  if (query === null || typeof query !== 'object') return [query];
+  if ('queryChunks' in query && Array.isArray(query.queryChunks)) {
+    return query.queryChunks.flatMap(sqlValues);
+  }
+  if ('encoder' in query && 'value' in query) return [query.value];
+  return [];
+}
+
 function lockedRow(values: Partial<LockedRow> & { id: string }): LockedRow {
   return {
     userId: principal.userId,
@@ -343,7 +353,13 @@ describe('dedicated native widget routes', () => {
         retiredAt: '2026-11-28T00:00:01.000Z',
         operationSequence: 4,
       }),
-      lockedRow({ id: 'occupied-row', userId: 'other-account', sessionId: null }),
+      lockedRow({
+        id: 'occupied-row',
+        userId: 'other-account',
+        sessionId: null,
+        grantId: '44444444-4444-4444-8444-444444444444',
+        grantRevision: 4,
+      }),
     ]);
 
     const response = await POST(post({ token, enabled: true, sequence: 4 }));
@@ -376,7 +392,9 @@ describe('dedicated native widget routes', () => {
 
     expect(response.status).toBe(200);
     expect(txSelectCalls).toHaveLength(1);
-    expect(txDelete).toHaveBeenCalled();
+    expect(txDelete).toHaveBeenCalledTimes(2);
+    expect(sqlValues(txDeleteWhere.mock.calls[0]?.[0])).toContain('scoped-row');
+    expect(sqlValues(txDeleteWhere.mock.calls[1]?.[0])).not.toContain('scoped-row');
   });
 
   it('updates an eligible scoped tombstone during sequenced disable with one select', async () => {
@@ -387,7 +405,13 @@ describe('dedicated native widget routes', () => {
         retiredAt: '2026-11-28T00:00:01.000Z',
         operationSequence: 3,
       }),
-      lockedRow({ id: 'occupied-row', userId: 'other-account', sessionId: null }),
+      lockedRow({
+        id: 'occupied-row',
+        userId: 'other-account',
+        sessionId: null,
+        grantId: '44444444-4444-4444-8444-444444444444',
+        grantRevision: 4,
+      }),
     ]);
     returning.mockResolvedValue([]);
 
@@ -406,7 +430,13 @@ describe('dedicated native widget routes', () => {
         retiredAt: '2026-11-28T00:00:01.000Z',
         operationSequence: 5,
       }),
-      lockedRow({ id: 'occupied-row', userId: 'other-account', sessionId: null }),
+      lockedRow({
+        id: 'occupied-row',
+        userId: 'other-account',
+        sessionId: null,
+        grantId: '44444444-4444-4444-8444-444444444444',
+        grantRevision: 4,
+      }),
     ]);
 
     const response = await POST(post({ token, enabled: false, sequence: 4 }));
@@ -449,6 +479,8 @@ describe('dedicated native widget routes', () => {
         id: 'foreign-null-row',
         userId: 'other-account',
         sessionId: null,
+        grantId: '44444444-4444-4444-8444-444444444444',
+        grantRevision: 4,
         operationSequence: 1,
       }),
     ]);
@@ -475,6 +507,36 @@ describe('dedicated native widget routes', () => {
     expect(response.status).toBe(200);
     expect(txSelectCalls.map(call => call.limit)).toEqual([10_001, 1, 10_000]);
     expect(values).toHaveBeenCalledWith(
+      expect.objectContaining({ session_id: widgetRetirementSession(principal.userId) })
+    );
+  });
+
+  it('uses the truncated scoped-tombstone fallback for stale ownership', async () => {
+    resetLockedRows(
+      Array.from({ length: 10_001 }, (_, index) => lockedRow({ id: `row-${index}` }))
+    );
+    scopedRows = [{ id: 'late-scoped-row', allowed: false }];
+
+    const response = await POST(post({ token, enabled: false, sequence: 4 }));
+
+    expect(response.status).toBe(200);
+    expect(txSelectCalls.map(call => call.limit)).toEqual([10_001, 1, 10_000, 1]);
+    expect(values).not.toHaveBeenCalled();
+    expect(txUpdate).not.toHaveBeenCalled();
+  });
+
+  it('uses the truncated occupied-row fallback when another account owns the null session', async () => {
+    resetLockedRows(
+      Array.from({ length: 10_001 }, (_, index) => lockedRow({ id: `row-${index}` }))
+    );
+    occupiedRows = [{ userId: 'other-account' }];
+    returning.mockResolvedValue([]);
+
+    const response = await POST(post({ token, enabled: false, sequence: 4 }));
+
+    expect(response.status).toBe(200);
+    expect(txSelectCalls.map(call => call.limit)).toEqual([10_001, 1, 10_000, 1, 1]);
+    expect(values).toHaveBeenLastCalledWith(
       expect.objectContaining({ session_id: widgetRetirementSession(principal.userId) })
     );
   });

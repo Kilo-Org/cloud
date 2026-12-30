@@ -41,20 +41,24 @@ function fakeTx(rows: StoredRow[], options: { scanLimit?: number } = {}) {
   const updateSql: string[] = [];
   const events: string[] = [];
   const limits: number[] = [];
+  const selectConditions: unknown[] = [];
   let selects = 0;
   const tx = {
     select: () => ({
       from: () => ({
-        where: () => ({
-          limit: async (limit: number) => {
-            limits.push(limit);
-            selects += 1;
-            if (selects === 1) {
-              return stored.slice(0, Math.min(limit, options.scanLimit ?? limit));
-            }
-            return stored.filter(row => row.sessionId === null).slice(0, limit);
-          },
-        }),
+        where: (condition: unknown) => {
+          selectConditions.push(condition);
+          return {
+            limit: async (limit: number) => {
+              limits.push(limit);
+              selects += 1;
+              if (selects === 1) {
+                return stored.slice(0, Math.min(limit, options.scanLimit ?? limit));
+              }
+              return stored.filter(row => row.sessionId === null).slice(0, limit);
+            },
+          };
+        },
       }),
     }),
     delete: () => ({
@@ -101,6 +105,7 @@ function fakeTx(rows: StoredRow[], options: { scanLimit?: number } = {}) {
     updateSql,
     events,
     limits,
+    selectConditions,
     selectCount: () => selects,
   };
 }
@@ -814,8 +819,24 @@ describe('loadStoredActivityTokenRows', () => {
     const truncatedTx = fakeTx(overLimit);
     const truncated = await loadStoredActivityTokenRows(truncatedTx.tx, TOKEN);
     expect(truncated.complete).toBe(false);
-    expect(truncated.rows).toHaveLength(10_000);
+    expect(truncated.rows).toEqual([]);
     expect(truncatedTx.limits).toEqual([10_001]);
+  });
+
+  it('stops at one foreign non-widget row instead of returning the full scan', async () => {
+    const { tx, selectConditions } = fakeTx(
+      [storedRow({ id: 'foreign-row', token: TOKEN, userId: 'account-b' })],
+      { scanLimit: 1 }
+    );
+    const loaded = await loadStoredActivityTokenRows(tx, TOKEN, {
+      stopAtForeignUserId: 'account-a',
+    });
+    const query = dialect.sqlToQuery(selectConditions[0] as SQL);
+
+    expect(loaded.rows).toHaveLength(1);
+    expect(query.sql).toContain('not exists');
+    expect(query.sql).toContain('foreign_row.user_id <> $');
+    expect(query.params).toContain('account-a');
   });
 });
 

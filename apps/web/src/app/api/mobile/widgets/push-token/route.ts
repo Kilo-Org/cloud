@@ -216,7 +216,9 @@ export async function POST(request: NextRequest) {
       } else {
         await db.transaction(async tx => {
           await lockActivityToken(tx, token);
-          const loaded = await loadStoredActivityTokenRows(tx, token);
+          const loaded = await loadStoredActivityTokenRows(tx, token, {
+            stopAtForeignUserId: principal.userId,
+          });
           // The token never splits between accounts: another account's Live Activity
           // row keeps it. Another account's widget row is reassigned on account switch.
           if (await foreignNonWidgetAccessExists(tx, token, principal.userId, loaded)) {
@@ -435,7 +437,9 @@ export async function POST(request: NextRequest) {
       const canClaim = buildWidgetOwnershipPredicate(grantId, grantRevision, sequence, 'claim');
       const registered = await db.transaction(async tx => {
         await lockActivityToken(tx, token);
-        const loaded = await loadStoredActivityTokenRows(tx, token);
+        const loaded = await loadStoredActivityTokenRows(tx, token, {
+          stopAtForeignUserId: principal.userId,
+        });
         // The token never splits between accounts: another account's Live Activity
         // row keeps it. Another account's widget row is reassigned on account switch.
         if (await foreignNonWidgetAccessExists(tx, token, principal.userId, loaded)) {

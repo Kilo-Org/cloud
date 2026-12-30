@@ -405,9 +405,8 @@ export function useUsageDashboard(
   return useQuery({
     ...queryOptions,
     // Per-widget failures arrive inside a successful dashboard response, so
-    // React Query's `retry` only sees transport failures. Retry retryable
-    // widget errors here with the same bounded backoff so a transient read
-    // failure recovers before rendering or caching the error.
+    // handle transport and widget retries in one bounded budget here instead
+    // of letting React Query start a fresh budget after a transport failure.
     queryFn: async context => {
       if (typeof fetchDashboard !== 'function') {
         throw new Error('Dashboard query function is unavailable');
@@ -416,34 +415,41 @@ export function useUsageDashboard(
       if (signal?.aborted) {
         throw usageDashboardAbortError(signal);
       }
-      let data = await fetchDashboard(context);
+      let data: DashboardOutput | undefined;
       let failureCount = 0;
-      let pendingError: unknown;
       for (;;) {
-        if (pendingError === undefined) {
-          const retryableError = firstRetryableDashboardWidgetError(data.errors);
-          if (!retryableError) return data;
-          pendingError = { data: { code: retryableError.code } };
-        }
-        // Widget failures and retry transport failures share one bounded
-        // attempt budget, and keep the last partial dashboard when exhausted.
-        if (!shouldRetryUsageQuery(failureCount, pendingError)) return data;
-        await waitForUsageDashboardRetry(usageDashboardWidgetRetryDelayMs(failureCount), signal);
-        if (signal?.aborted) {
-          throw usageDashboardAbortError(signal);
-        }
+        let current: DashboardOutput | undefined;
+        let pendingError: unknown;
         try {
-          data = await fetchDashboard(context);
-          pendingError = undefined;
+          current = await fetchDashboard(context);
+          data = current;
         } catch (error) {
           if (signal?.aborted) throw error;
           pendingError = error;
+        }
+        if (current !== undefined) {
+          const retryableError = firstRetryableDashboardWidgetError(current.errors);
+          if (!retryableError) return current;
+          pendingError = { data: { code: retryableError.code } };
+        }
+        // Initial transport failures, retry transport failures, and widget
+        // failures all share one bounded attempt budget. Non-retryable failures
+        // fail fast; only an exhausted budget falls back to the last partial
+        // dashboard.
+        if (!shouldRetryUsageQuery(0, pendingError)) throw pendingError;
+        if (!shouldRetryUsageQuery(failureCount, pendingError)) {
+          if (data === undefined) throw pendingError;
+          return data;
+        }
+        await waitForUsageDashboardRetry(usageDashboardWidgetRetryDelayMs(failureCount), signal);
+        if (signal?.aborted) {
+          throw usageDashboardAbortError(signal);
         }
         failureCount += 1;
       }
     },
     enabled: args.enabled ?? true,
-    retry: shouldRetryUsageQuery,
+    retry: false,
     staleTime: query =>
       hasRetryableUsageDashboardWidgetError(query.state.data) ? 0 : USAGE_STALE_TIME_MS,
   });

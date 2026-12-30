@@ -347,11 +347,13 @@ function personalHookArgs(overrides: Partial<UsageQueryCommonArgs> = {}): UsageQ
 function lastUseQueryOptions(): {
   queryKey: readonly unknown[];
   queryFn: (context?: unknown) => Promise<Record<string, unknown>>;
+  retry: boolean;
   staleTime: number | ((query: { state: { data: unknown } }) => number);
 } {
   return mockUseQuery.mock.calls.at(-1)?.[0] as {
     queryKey: readonly unknown[];
     queryFn: (context?: unknown) => Promise<Record<string, unknown>>;
+    retry: boolean;
     staleTime: number | ((query: { state: { data: unknown } }) => number);
   };
 }
@@ -506,6 +508,96 @@ describe('useUsageDashboard widget error retries', () => {
     } finally {
       jest.useRealTimers();
     }
+  });
+
+  it('rethrows a non-retryable error from a widget retry instead of returning stale partial data', async () => {
+    jest.useFakeTimers();
+    try {
+      const partial = { summary: { requestCount: 7 }, errors: retryableWidgetError };
+      const unauthorized = { data: { code: 'UNAUTHORIZED' } };
+      mockGetDashboardQueryFn.mockResolvedValueOnce(partial).mockRejectedValueOnce(unauthorized);
+      useUsageDashboard({
+        ...personalHookArgs(),
+        includeUserBreakdown: false,
+        metric: 'cost',
+      });
+
+      const result = lastUseQueryOptions().queryFn({});
+      const rejection = expect(result).rejects.toBe(unauthorized);
+      await jest.advanceTimersByTimeAsync(1000);
+      await rejection;
+      expect(mockGetDashboardQueryFn).toHaveBeenCalledTimes(2);
+      expect(jest.getTimerCount()).toBe(0);
+    } finally {
+      jest.useRealTimers();
+    }
+  });
+
+  it('shares one retry budget across initial transport failures and widget retries', async () => {
+    jest.useFakeTimers();
+    try {
+      const partial = { summary: { requestCount: 7 }, errors: retryableWidgetError };
+      mockGetDashboardQueryFn
+        .mockRejectedValueOnce(new TypeError('Failed to fetch'))
+        .mockRejectedValueOnce(new TypeError('Failed to fetch'))
+        .mockResolvedValueOnce(partial);
+      useUsageDashboard({
+        ...personalHookArgs(),
+        includeUserBreakdown: false,
+        metric: 'cost',
+      });
+
+      const options = lastUseQueryOptions();
+      expect(options.retry).toBe(false);
+      const result = options.queryFn({});
+      expect(mockGetDashboardQueryFn).toHaveBeenCalledTimes(1);
+      await jest.advanceTimersByTimeAsync(1000);
+      expect(mockGetDashboardQueryFn).toHaveBeenCalledTimes(2);
+      await jest.advanceTimersByTimeAsync(2000);
+      await expect(result).resolves.toBe(partial);
+      expect(mockGetDashboardQueryFn).toHaveBeenCalledTimes(3);
+      expect(jest.getTimerCount()).toBe(0);
+    } finally {
+      jest.useRealTimers();
+    }
+  });
+
+  it('rejects the last transport error when initial retries exhaust without partial data', async () => {
+    jest.useFakeTimers();
+    try {
+      const networkError = new TypeError('Failed to fetch');
+      mockGetDashboardQueryFn
+        .mockRejectedValueOnce(networkError)
+        .mockRejectedValueOnce(networkError)
+        .mockRejectedValueOnce(networkError);
+      useUsageDashboard({
+        ...personalHookArgs(),
+        includeUserBreakdown: false,
+        metric: 'cost',
+      });
+
+      const result = lastUseQueryOptions().queryFn({});
+      const rejection = expect(result).rejects.toBe(networkError);
+      await jest.advanceTimersByTimeAsync(1000);
+      await jest.advanceTimersByTimeAsync(2000);
+      await rejection;
+      expect(mockGetDashboardQueryFn).toHaveBeenCalledTimes(3);
+    } finally {
+      jest.useRealTimers();
+    }
+  });
+
+  it('fails fast on a non-retryable initial transport error', async () => {
+    const unauthorized = { data: { code: 'UNAUTHORIZED' } };
+    mockGetDashboardQueryFn.mockRejectedValue(unauthorized);
+    useUsageDashboard({
+      ...personalHookArgs(),
+      includeUserBreakdown: false,
+      metric: 'cost',
+    });
+
+    await expect(lastUseQueryOptions().queryFn({})).rejects.toBe(unauthorized);
+    expect(mockGetDashboardQueryFn).toHaveBeenCalledTimes(1);
   });
 
   it('returns the final partial dashboard after exhausting retries and marks it stale', async () => {

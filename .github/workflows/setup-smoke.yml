@@ -60,6 +60,8 @@ jobs:
     env:
       NODE_ENV: development
       PORT: '3000'
+      # Skip Git LFS smudge on ubuntu-latest (LFS tracks only *.mp4/*.webm); allow pointer files in next.config.mjs.
+      CI_VERIFY_LFS_POINTER: '1'
       # Playwright inserts its fixture independently of the dev stack's dotenv files.
       POSTGRES_URL: postgresql://postgres:postgres@localhost:5432/postgres
       POSTGRES_CONNECT_TIMEOUT: '30000'

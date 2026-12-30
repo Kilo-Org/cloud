@@ -10216,7 +10216,8 @@ test('setup-smoke checkout disables the Blacksmith v1 mirror refresh', () => {
   );
   assert.ok(checkout, 'useblacksmith/checkout step must exist');
   assert.equal(checkout.env?.BLACKSMITH_VM_ID, '');
-  assert.equal(checkout.with?.lfs, true);
+  assert.equal(checkout.with?.lfs, undefined);
+  assert.equal(setupSmoke.jobs['setup-smoke'].env?.CI_VERIFY_LFS_POINTER, '1');
   assert.equal(checkout.with?.['persist-credentials'], false);
 });
 

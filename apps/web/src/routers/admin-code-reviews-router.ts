@@ -20,6 +20,7 @@ import {
   modelNotFoundSqlCondition,
 } from '@/lib/code-reviews/model-not-found';
 import { escapeLikePattern } from '@/lib/sql-like';
+import { CODE_REVIEW_CANCELLATION_REASON } from '@/lib/code-reviews/cancellation-reasons';
 import type { PgColumn } from 'drizzle-orm/pg-core';
 import {
   CODE_REVIEW_FALLBACK_ERROR_CATEGORIES,
@@ -624,6 +625,23 @@ async function getQueueHealthStatsData(
   };
 }
 
+function cancellationReasonSqlLiteral(reason: string): SQL {
+  return sql.raw(`'${reason.replaceAll("'", "''")}'`);
+}
+
+const cancellationReasonLabel = {
+  modelUnavailable: cancellationReasonSqlLiteral(CODE_REVIEW_CANCELLATION_REASON.modelUnavailable),
+  superseded: cancellationReasonSqlLiteral(CODE_REVIEW_CANCELLATION_REASON.superseded),
+  streamTimeout: cancellationReasonSqlLiteral(CODE_REVIEW_CANCELLATION_REASON.streamTimeout),
+  explicitlyCancelled: cancellationReasonSqlLiteral(
+    CODE_REVIEW_CANCELLATION_REASON.explicitlyCancelled
+  ),
+  processKilled: cancellationReasonSqlLiteral(CODE_REVIEW_CANCELLATION_REASON.processKilled),
+  userInterrupted: cancellationReasonSqlLiteral(CODE_REVIEW_CANCELLATION_REASON.userInterrupted),
+  noReasonProvided: cancellationReasonSqlLiteral(CODE_REVIEW_CANCELLATION_REASON.noReasonProvided),
+  other: cancellationReasonSqlLiteral(CODE_REVIEW_CANCELLATION_REASON.other),
+};
+
 async function getCancellationAnalysisData(input: FilterInput) {
   const config = getRetryAccountingConfig(input);
   const { createdAt, table: statusTable, modelUnavailable } = config;
@@ -634,14 +652,14 @@ async function getCancellationAnalysisData(input: FilterInput) {
   ] as SQL[];
 
   const cancellationReasonExpr = sql<string>`CASE
-    WHEN ${statusTable.terminal_reason} = 'model_not_found' OR ${statusTable.error_message} ILIKE '%model not found%' THEN 'Model no longer available'
-    WHEN ${statusTable.terminal_reason} = 'superseded' OR ${statusTable.error_message} ILIKE '%superseded%' THEN 'Superseded by new commit'
-    WHEN ${statusTable.error_message} ILIKE '%stream timeout%' THEN 'Stream timeout'
-    WHEN ${statusTable.terminal_reason} = 'user_cancelled' OR ${statusTable.error_message} ILIKE '%cancelled%' OR ${statusTable.error_message} ILIKE '%canceled%' THEN 'Explicitly cancelled'
-    WHEN ${statusTable.error_message} ILIKE '%killed%' OR ${statusTable.error_message} ILIKE '%sigkill%' OR ${statusTable.error_message} ILIKE '%sigterm%' THEN 'Process killed'
-    WHEN ${statusTable.terminal_reason} = 'interrupted' OR ${statusTable.error_message} ILIKE '%interrupted%' THEN 'User interrupted'
-    WHEN ${statusTable.error_message} IS NULL THEN 'No reason provided'
-    ELSE 'Other'
+    WHEN ${modelUnavailable} THEN ${cancellationReasonLabel.modelUnavailable}
+    WHEN ${statusTable.terminal_reason} = 'superseded' OR ${statusTable.error_message} ILIKE '%superseded%' THEN ${cancellationReasonLabel.superseded}
+    WHEN ${statusTable.error_message} ILIKE '%stream timeout%' THEN ${cancellationReasonLabel.streamTimeout}
+    WHEN ${statusTable.terminal_reason} = 'user_cancelled' OR ${statusTable.error_message} ILIKE '%cancelled%' OR ${statusTable.error_message} ILIKE '%canceled%' THEN ${cancellationReasonLabel.explicitlyCancelled}
+    WHEN ${statusTable.error_message} ILIKE '%killed%' OR ${statusTable.error_message} ILIKE '%sigkill%' OR ${statusTable.error_message} ILIKE '%sigterm%' THEN ${cancellationReasonLabel.processKilled}
+    WHEN ${statusTable.terminal_reason} = 'interrupted' OR ${statusTable.error_message} ILIKE '%interrupted%' THEN ${cancellationReasonLabel.userInterrupted}
+    WHEN ${statusTable.error_message} IS NULL THEN ${cancellationReasonLabel.noReasonProvided}
+    ELSE ${cancellationReasonLabel.other}
   END`;
 
   const query = db
@@ -962,51 +980,7 @@ export const adminCodeReviewsRouter = createTRPCRouter({
   }),
 
   getCancellationAnalysis: adminProcedure.input(FilterSchema).query(async ({ input }) => {
-    const config = getRetryAccountingConfig(input);
-    const { createdAt, table: statusTable, modelUnavailable } = config;
-
-    const conditions = [
-      sql`(${statusTable.status} = 'cancelled' OR (${statusTable.status} = 'failed' AND ${modelUnavailable}))`,
-      ...buildBaseConditions(input),
-    ] as SQL[];
-
-    const cancellationReasonExpr = sql<string>`CASE
-      WHEN ${modelUnavailable} THEN 'Model no longer available'
-      WHEN ${statusTable.terminal_reason} = 'superseded' OR ${statusTable.error_message} ILIKE '%superseded%' THEN 'Superseded by new commit'
-      WHEN ${statusTable.error_message} ILIKE '%stream timeout%' THEN 'Stream timeout'
-      WHEN ${statusTable.terminal_reason} = 'user_cancelled' OR ${statusTable.error_message} ILIKE '%cancelled%' OR ${statusTable.error_message} ILIKE '%canceled%' THEN 'Explicitly cancelled'
-      WHEN ${statusTable.error_message} ILIKE '%killed%' OR ${statusTable.error_message} ILIKE '%sigkill%' OR ${statusTable.error_message} ILIKE '%sigterm%' THEN 'Process killed'
-      WHEN ${statusTable.terminal_reason} = 'interrupted' OR ${statusTable.error_message} ILIKE '%interrupted%' THEN 'User interrupted'
-      WHEN ${statusTable.error_message} IS NULL THEN 'No reason provided'
-      ELSE 'Other'
-    END`;
-
-    const query = db
-      .select({
-        reason: cancellationReasonExpr,
-        count: sql<number>`COUNT(*)`,
-        first_occurrence: sql<string>`MIN(${createdAt})::text`,
-        last_occurrence: sql<string>`MAX(${createdAt})::text`,
-      })
-      .from(cloud_agent_code_reviews);
-
-    const reasons = config.allAttempts
-      ? await query
-          .innerJoin(cloud_agent_code_review_attempts, attemptsJoinCondition)
-          .where(and(...conditions))
-          .groupBy(cancellationReasonExpr)
-          .orderBy(desc(sql`COUNT(*)`))
-      : await query
-          .where(and(...conditions))
-          .groupBy(cancellationReasonExpr)
-          .orderBy(desc(sql`COUNT(*)`));
-
-    return reasons.map(row => ({
-      reason: row.reason,
-      count: Number(row.count) || 0,
-      firstOccurrence: row.first_occurrence,
-      lastOccurrence: row.last_occurrence,
-    }));
+    return getCancellationAnalysisData(input);
   }),
 
   getErrorAnalysis: adminProcedure.input(FilterSchema).query(async ({ input }) => {

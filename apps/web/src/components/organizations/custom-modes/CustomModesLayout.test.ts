@@ -573,14 +573,20 @@ describe('ModeForm slug derivation', () => {
 
   it('keeps a manual slug edit when the existing modes list changes', async () => {
     await withModeForm({ existingModes: [] }, async (container, rerender) => {
+      const name = inputByLabel(container, 'name');
       const slug = inputByLabel(container, 'slug');
+
+      await act(async () => {
+        setInputValue(name, 'Initial Name');
+      });
+      expect(slug.value).toBe('initial-name');
 
       await act(async () => {
         setInputValue(slug, 'manual-slug');
       });
+      expect(slug.value).toBe('manual-slug');
 
-      await rerender({ existingModes: [existingMode('manual-slug')] });
-
+      await rerender({ existingModes: [existingMode('initial-name')] });
       expect(inputByLabel(container, 'slug').value).toBe('manual-slug');
     });
   });

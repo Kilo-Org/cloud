@@ -610,7 +610,23 @@ type ProfileMutationCoreOptions = {
     collections?: ProfileCollectionName[]
   ) => Promise<void>;
   invalidateDeleteSettings: (organizationId: string | undefined) => Promise<void>;
+  isSkillImportBatchActive: () => boolean;
 };
+
+function useSkillImportBatch() {
+  const depthRef = useRef(0);
+  const isSkillImportBatchActive = useCallback(() => depthRef.current > 0, []);
+  const beginSkillImportBatch = useCallback(() => {
+    depthRef.current += 1;
+    let ended = false;
+    return () => {
+      if (ended) return;
+      ended = true;
+      depthRef.current = Math.max(0, depthRef.current - 1);
+    };
+  }, []);
+  return { beginSkillImportBatch, isSkillImportBatchActive };
+}
 
 function createProfileMutationBuilders(getOptions: () => ProfileMutationCoreOptions) {
   return {
@@ -756,9 +772,10 @@ function createProfileMutationBuilders(getOptions: () => ProfileMutationCoreOpti
       });
     },
     createCustomSkill: () => {
-      const { trpc, invalidateProfile } = getOptions();
+      const { trpc, invalidateProfile, isSkillImportBatchActive } = getOptions();
       return trpc.agentProfiles.createCustomSkill.mutationOptions({
         onSuccess: async (_data, variables) => {
+          if (isSkillImportBatchActive()) return;
           await invalidateProfile(variables.profileId, variables.organizationId, ['skills']);
         },
       });
@@ -1155,6 +1172,7 @@ export function useProfileMutations(options: UseProfileMutationsOptions = {}) {
   const queryClient = useQueryClient();
   const trpc = useTRPC();
   const trpcClient = useRawTRPCClient();
+  const { beginSkillImportBatch, isSkillImportBatchActive } = useSkillImportBatch();
 
   const invalidateProfiles = async () => {
     await Promise.all([
@@ -1208,6 +1226,7 @@ export function useProfileMutations(options: UseProfileMutationsOptions = {}) {
     invalidateProfile: (profileId, _organizationId, collections = []) =>
       invalidateProfile(profileId, collections),
     invalidateDeleteSettings: () => invalidateSettings(),
+    isSkillImportBatchActive,
   });
 
   return prependLazyMutations(mutations, {
@@ -1215,6 +1234,8 @@ export function useProfileMutations(options: UseProfileMutationsOptions = {}) {
     invalidateProfiles,
     /** Manually invalidate specific profile */
     invalidateProfile,
+    /** Defer per-skill invalidation until the returned callback is invoked. */
+    beginSkillImportBatch,
   });
 }
 
@@ -1297,6 +1318,7 @@ export function useCombinedProfileMutations(options: UseCombinedProfileMutations
   const queryClient = useQueryClient();
   const trpc = useTRPC();
   const trpcClient = useRawTRPCClient();
+  const { beginSkillImportBatch, isSkillImportBatchActive } = useSkillImportBatch();
 
   const invalidateCombinedProfiles = async () => {
     await Promise.all([
@@ -1368,6 +1390,7 @@ export function useCombinedProfileMutations(options: UseCombinedProfileMutations
       invalidateProfile(profileId, profileOrgId, collections),
     invalidateDeleteSettings: profileOrgId =>
       profileOrgId ? invalidateOrgSettings() : invalidatePersonalSettings(),
+    isSkillImportBatchActive,
   });
 
   return prependLazyMutations(mutations, {
@@ -1375,6 +1398,8 @@ export function useCombinedProfileMutations(options: UseCombinedProfileMutations
     invalidateCombinedProfiles,
     /** Manually invalidate specific profile */
     invalidateProfile,
+    /** Defer per-skill invalidation until the returned callback is invoked. */
+    beginSkillImportBatch,
   });
 }
 

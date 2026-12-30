@@ -949,12 +949,15 @@ declare global {
 }
 
 export async function closeAllDrizzleConnections(): Promise<void> {
+  globalThis.__kilocodeDrizzleClosers?.delete(closeAllDrizzleConnections);
   for (const databasePool of databases.openPools()) {
     await databasePool.end();
   }
 }
 
-(globalThis.__kilocodeDrizzleClosers ??= new Set()).add(closeAllDrizzleConnections);
+if (process.env.JEST_WORKER_ID) {
+  (globalThis.__kilocodeDrizzleClosers ??= new Set()).add(closeAllDrizzleConnections);
+}
 
 export type DrizzleTransaction = Parameters<Parameters<typeof db.transaction>[0]>[0];
 

@@ -141,5 +141,11 @@ afterAll(async () => {
     }
   }
   await dbSetup.drizzle.closeAllDrizzleConnections();
+  const remainingClosers = globalThis.__kilocodeDrizzleClosers;
+  if (remainingClosers && remainingClosers.size > 0) {
+    const snapshot = [...remainingClosers];
+    remainingClosers.clear();
+    await Promise.all(snapshot.map(close => close()));
+  }
   await posthogPromise;
 }, 10000);

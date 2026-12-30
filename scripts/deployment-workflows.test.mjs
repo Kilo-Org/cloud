@@ -1196,7 +1196,15 @@ test('firewall verifier retries bounded setup once before requesting credentials
   const setup = steps.filter(step => step.uses?.includes('/setup-node@'));
   for (const step of checkout) {
     assert.equal(step.uses, blacksmithCheckout);
-    assert.deepEqual(step.with, { ref: 'main', 'fetch-depth': 1, 'persist-credentials': false });
+    assert.deepEqual(step.with, {
+      ref: 'main',
+      'fetch-depth': 1,
+      filter: 'blob:none',
+      'sparse-checkout-cone-mode': false,
+      'sparse-checkout':
+        '/.nvmrc\n/scripts/vercel-firewall-rules.mjs\n/.github/actions/vercel-oidc-token/\n',
+      'persist-credentials': false,
+    });
     assert.equal(step.env.BLACKSMITH_VM_ID, '');
   }
   for (const pair of [checkout, setup]) {
@@ -1260,7 +1268,7 @@ test('firewall manifest fetch retries network errors but reads candidate data on
   assert.equal(step['timeout-minutes'], 1);
   const sha = 'a'.repeat(40);
   const dir = mkdtempSync(join(tmpdir(), 'firewall-fetch-'));
-  const fetch = `--kill-after=5s 20s git fetch --depth=1 origin ${sha}`;
+  const fetch = `--kill-after=5s 20s git fetch --no-tags --filter=blob:none --depth=1 origin ${sha}`;
   const show = `show ${sha}:packages/web-shared/src/lib/vercel-firewall-rules.json`;
   try {
     for (const [mode, status, expected] of [
@@ -8661,10 +8669,16 @@ test('Vercel deployment steps pass the deployment URL as one argument', () => {
     for (const action of ['sts-bundle', 'vercel-oidc-token']) {
       assert.match(promotionCheckout.with['sparse-checkout'], new RegExp(action));
     }
-    assert.equal(
-      workflow('install-vercel-cli').jobs.install['runs-on'],
-      "${{ vars.RUNNER_MEDIUM_LABEL || 'blacksmith-4vcpu-ubuntu-2404' }}"
-    );
+    for (const [documentName, jobName] of [
+      ['install-vercel-cli', 'install'],
+      ['promote-vercel-deployment', 'promote'],
+    ]) {
+      assert.equal(
+        workflow(documentName).jobs[jobName]['runs-on'],
+        "${{ vars.RUNNER_DEFAULT_LABEL || 'blacksmith-2vcpu-ubuntu-2404' }}",
+        `${documentName}.${jobName} runs on the default runner`
+      );
+    }
     for (const document of [stage, promote]) {
       const unpack = findStep(document, 'Unpack Vercel CLI');
       assert.match(unpack.run, /sha256sum --check/);

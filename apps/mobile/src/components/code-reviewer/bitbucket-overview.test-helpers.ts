@@ -47,7 +47,13 @@ const state = vi.hoisted(() => ({
     organizationId?: string;
     repositoryType?: string;
     allocation?: string | null;
+    enabled?: boolean;
   }[],
+  computeNotice: {
+    isLoading: false,
+    state: null as unknown,
+    onRetry: vi.fn(),
+  },
 }));
 
 export const config = state.config;
@@ -59,6 +65,7 @@ export const motion = state.motion;
 export const orgBoundaryCalls = state.orgBoundaryCalls;
 export const orgBoundary = state.orgBoundary;
 export const computeNoticeCalls = state.computeNoticeCalls;
+export const computeNotice = state.computeNotice;
 
 vi.mock('react-native', () => ({
   Platform: { OS: 'android' },
@@ -100,14 +107,16 @@ vi.mock('@/components/code-reviewer/bitbucket-setup-recovery', () => ({
   BitbucketSetupRecovery: () => null,
 }));
 vi.mock('@/components/code-reviewer/code-review-compute-notice', () => ({
-  CodeReviewComputeNotice: (props: {
+  useCodeReviewComputeNotice: (props: {
     organizationId?: string;
     repositoryType?: string;
     allocation?: string | null;
+    enabled?: boolean;
   }) => {
     state.computeNoticeCalls.push(props);
-    return null;
+    return state.computeNotice;
   },
+  CodeReviewComputeNoticeCard: 'CodeReviewComputeNoticeCard',
 }));
 vi.mock('@/components/code-reviewer/platform-overview-rows', () => ({
   buildOverviewRows: () => [],
@@ -283,6 +292,9 @@ export function resetHarness() {
   orgBoundary.resolved = true;
   orgBoundary.resolving = false;
   state.computeNoticeCalls.length = 0;
+  state.computeNotice.isLoading = false;
+  state.computeNotice.state = null;
+  state.computeNotice.onRetry.mockReset();
   state.connectivity.known = true;
   queryError.variants = [];
   queryError.retries = [];

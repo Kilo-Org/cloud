@@ -77,8 +77,14 @@ const computeNoticeCalls = vi.hoisted(
       organizationId?: string;
       repositoryType?: string;
       allocation?: string | null;
+      enabled?: boolean;
     }[]
 );
+const computeNotice = vi.hoisted(() => ({
+  isLoading: false,
+  state: null as null | { kind: 'paid'; hourlyUsd: number },
+  onRetry: vi.fn(),
+}));
 
 /** Every row the screen handed the row primitive, in render order. */
 const configureRows = vi.hoisted(
@@ -160,14 +166,16 @@ vi.mock('@/components/code-reviewer/bitbucket-overview', () => ({
   BitbucketOverview: () => null,
 }));
 vi.mock('@/components/code-reviewer/code-review-compute-notice', () => ({
-  CodeReviewComputeNotice: (props: {
+  useCodeReviewComputeNotice: (props: {
     organizationId?: string;
     repositoryType?: string;
     allocation?: string | null;
+    enabled?: boolean;
   }) => {
     computeNoticeCalls.push(props);
-    return null;
+    return computeNotice;
   },
+  CodeReviewComputeNoticeCard: 'CodeReviewComputeNoticeCard',
 }));
 vi.mock('@/components/ui/configure-row', () => ({
   // The row primitive is a stub that records what it was handed: this suite
@@ -444,6 +452,9 @@ beforeEach(() => {
   configureRows.length = 0;
   preferenceRows.length = 0;
   computeNoticeCalls.length = 0;
+  computeNotice.isLoading = false;
+  computeNotice.state = null;
+  computeNotice.onRetry.mockReset();
 });
 
 describe('PlatformOverviewScreen provider status gating', () => {
@@ -1276,6 +1287,7 @@ describe('PlatformOverviewScreen compute notice', () => {
       organizationId: 'org-1',
       repositoryType: 'gitlab',
       allocation: 'aws-ec2-8g',
+      enabled: true,
     });
     renderer.unmount();
   });
@@ -1289,8 +1301,28 @@ describe('PlatformOverviewScreen compute notice', () => {
       organizationId: undefined,
       repositoryType: 'github',
       allocation: null,
+      enabled: true,
     });
     renderer.unmount();
+  });
+
+  it('keeps the overview on its skeleton until the compute notice query settles', async () => {
+    config.data = makeConfig({ sandboxAllocation: 'aws-ec2-8g' });
+    computeNotice.isLoading = true;
+
+    const loading = await render('org-1', 'gitlab');
+
+    expect(skeletonRenders.count).toBeGreaterThan(0);
+    expect(configureRows).toHaveLength(0);
+    loading.unmount();
+
+    skeletonRenders.count = 0;
+    computeNotice.isLoading = false;
+    const ready = await render('org-1', 'gitlab');
+
+    expect(skeletonRenders.count).toBe(0);
+    expect(configureRows.length).toBeGreaterThan(0);
+    ready.unmount();
   });
 });
 

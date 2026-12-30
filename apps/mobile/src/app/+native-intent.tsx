@@ -407,8 +407,7 @@ export function redirectSystemPath({
     if (codeReviewerExcludedBranchesFixture) {
       return `/(auth)/code-reviewer-excluded-branches-fixture?state=${codeReviewerExcludedBranchesFixture[1]}`;
     }
-    // Dev-only Code Reviewer compute notice states
-    // (`kiloapp:///dev/code-reviewer-compute-notice-fixture/<state>`).
+    // Dev-only Code Reviewer compute notice states.
     const codeReviewerComputeNoticeFixture =
       /(?:^|\/)dev\/code-reviewer-compute-notice-fixture\/([^/?#]+)\/?$/.exec(path);
     if (codeReviewerComputeNoticeFixture) {

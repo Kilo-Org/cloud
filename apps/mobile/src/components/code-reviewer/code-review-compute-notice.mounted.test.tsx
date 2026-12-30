@@ -7,7 +7,10 @@ import { isolateLtrBidiText } from '@/lib/bidi';
 import { formatPrefixedMoney } from '@/lib/format';
 import { act, TestRenderer } from '@/test/renderer';
 
-import { CodeReviewComputeNotice } from './code-review-compute-notice';
+import {
+  CodeReviewComputeNoticeCard,
+  useCodeReviewComputeNotice,
+} from './code-review-compute-notice';
 
 type QueryRoute = 'offers' | 'defaultRate' | 'allocationRate';
 
@@ -38,6 +41,11 @@ const world = vi.hoisted(() => {
   return {
     calls: [] as { route: QueryRoute; input: unknown; enabled: boolean }[],
     routes: { offers, defaultRate, allocationRate },
+    notice: null as null | {
+      state: unknown;
+      isLoading: boolean;
+      onRetry: () => void;
+    },
   };
 });
 
@@ -51,7 +59,7 @@ vi.mock('@tanstack/react-query', () => ({
     const result = world.routes[route];
     return {
       data: result.data,
-      isPending: route === 'offers' ? (result.isPending ?? false) : false,
+      isPending: result.isPending ?? false,
       isError: result.isError,
       refetch: result.refetch,
     };
@@ -129,14 +137,19 @@ const PAID_RATE = {
   placement: 'dedicated',
 };
 
-function expectedHourlyRate(hourlyUsd: number): string {
-  return i18n.t('cloudAgent.compute.perHour', {
-    rate: isolateLtrBidiText(formatPrefixedMoney(hourlyUsd, i18n.language)),
-  });
+function expectedHourlyRate(hourlyUsd: number, language = i18n.language): string {
+  return isolateLtrBidiText(
+    i18n
+      .t('cloudAgent.compute.perHour', {
+        rate: formatPrefixedMoney(hourlyUsd, language),
+      })
+      .replaceAll('/', '/\u200E')
+  );
 }
 
 function resetWorld() {
   world.calls.length = 0;
+  world.notice = null;
   world.routes.offers = {
     data: undefined,
     isPending: false,
@@ -176,6 +189,22 @@ function collectText(node: unknown): string[] {
     return collectText((node as { children?: unknown }).children);
   }
   return [];
+}
+
+function CodeReviewComputeNotice(props: {
+  organizationId?: string;
+  repositoryType: 'github' | 'gitlab' | 'bitbucket';
+  allocation?: string | null;
+}) {
+  const notice = useCodeReviewComputeNotice(props);
+  world.notice = notice;
+  if (notice.state === null) {
+    return null;
+  }
+  return createElement(CodeReviewComputeNoticeCard, {
+    state: notice.state,
+    onRetry: notice.onRetry,
+  });
 }
 
 async function renderNotice(
@@ -262,6 +291,7 @@ describe('CodeReviewComputeNotice', () => {
     });
 
     expect(renderer.toJSON()).toBeNull();
+    expect(world.notice?.isLoading).toBe(true);
     expect(enabledRoutes()).toEqual(['allocationRate', 'defaultRate', 'offers']);
     expect(world.calls.find(call => call.route === 'defaultRate')?.input).toEqual({
       organizationId: ORGANIZATION_ID,
@@ -271,6 +301,31 @@ describe('CodeReviewComputeNotice', () => {
       allocation: 'aws-ec2-8g',
     });
     renderer.unmount();
+  });
+
+  it('reports loading while the active rate is pending, including fallback rates', async () => {
+    world.routes.offers.data = CAPABILITIES;
+    world.routes.defaultRate.isPending = true;
+
+    const pending = await renderNotice({
+      organizationId: ORGANIZATION_ID,
+      allocation: 'aws-ec2-4g',
+    });
+
+    expect(world.notice?.isLoading).toBe(true);
+    pending.unmount();
+
+    resetWorld();
+    world.routes.offers.data = CAPABILITIES;
+    world.routes.defaultRate.data = PAID_RATE;
+    const settled = await renderNotice({
+      organizationId: ORGANIZATION_ID,
+      allocation: 'aws-ec2-4g',
+    });
+
+    expect(world.notice?.isLoading).toBe(false);
+    expect(settled.toJSON()).not.toBeNull();
+    settled.unmount();
   });
 
   it('renders nothing while a saved allocation has pending or errored offers', async () => {
@@ -289,6 +344,7 @@ describe('CodeReviewComputeNotice', () => {
       allocation: 'aws-ec2-8g',
     });
     expect(pending.toJSON()).toBeNull();
+    expect(world.notice?.isLoading).toBe(true);
     pending.unmount();
 
     resetWorld();
@@ -299,6 +355,7 @@ describe('CodeReviewComputeNotice', () => {
       allocation: 'aws-ec2-8g',
     });
     expect(errored.toJSON()).toBeNull();
+    expect(world.notice?.isLoading).toBe(false);
     errored.unmount();
   });
 
@@ -308,6 +365,41 @@ describe('CodeReviewComputeNotice', () => {
     expect(renderer.toJSON()).toBeNull();
     expect(enabledRoutes()).toEqual([]);
     renderer.unmount();
+  });
+
+  it('keeps the hourly rate and BYOC capacity isolated in Arabic copy', async () => {
+    await i18n.changeLanguage('ar');
+    try {
+      world.routes.defaultRate.data = PAID_RATE;
+      const paid = await renderNotice({ organizationId: ORGANIZATION_ID });
+      expect(collectText(paid.toJSON())).toContain(
+        i18n.t('codeReviewer.computeNotice.paidUsage', {
+          rate: expectedHourlyRate(0.5, 'ar'),
+        })
+      );
+      paid.unmount();
+
+      resetWorld();
+      world.routes.offers.data = CAPABILITIES;
+      world.routes.allocationRate.data = {
+        enabled: false,
+        hourlyUsd: null,
+        policy: 'exempt',
+        admitted: true,
+        placement: 'byoc',
+      };
+      const byoc = await renderNotice({
+        organizationId: ORGANIZATION_ID,
+        allocation: 'aws-ec2-8g',
+      });
+      const label = isolateLtrBidiText('AWS EC2 · 2 vCPU · 8 GiB');
+      expect(collectText(byoc.toJSON())).toContain(
+        i18n.t('codeReviewer.computeNotice.byocDescription', { compute: label })
+      );
+      byoc.unmount();
+    } finally {
+      await i18n.changeLanguage('en');
+    }
   });
 
   it('renders BYOC compute naming the provider and capacity', async () => {

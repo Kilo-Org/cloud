@@ -8,7 +8,10 @@ import Animated, { FadeIn, LinearTransition } from 'react-native-reanimated';
 import { EmptyState, StateAction } from '@/components/empty-state';
 import { openModelPicker } from '@/components/agents/model-selector';
 import { BitbucketSetupRecovery } from '@/components/code-reviewer/bitbucket-setup-recovery';
-import { CodeReviewComputeNotice } from '@/components/code-reviewer/code-review-compute-notice';
+import {
+  CodeReviewComputeNoticeCard,
+  useCodeReviewComputeNotice,
+} from '@/components/code-reviewer/code-review-compute-notice';
 import {
   BitbucketOAuthSheet,
   isBitbucketOAuthAttentionStatus,
@@ -85,6 +88,18 @@ export function BitbucketOverview({
   // scroll area.
   const configBody = useQueryBodyState(config);
   const connection = classifyBitbucketConnection({ readiness, status: integrationStatus });
+  const data = config.data;
+  const noticeEnabled =
+    connection.kind === 'token-connected' &&
+    !permissionLoading &&
+    !orgBoundary.isResolving &&
+    data != null;
+  const computeNotice = useCodeReviewComputeNotice({
+    organizationId: scope,
+    repositoryType: 'bitbucket',
+    allocation: data?.sandboxAllocation ?? null,
+    enabled: noticeEnabled,
+  });
 
   useEffect(() => {
     if (connection.kind !== 'oauth-attention') {
@@ -260,7 +275,6 @@ export function BitbucketOverview({
     );
   };
 
-  const data = config.data;
   // Same gating as GitHub/GitLab (T5.5): a workspace that isn't fully ready,
   // or has no repositories in scope, must not be flipped on blind. Only
   // blocks turning the toggle ON.
@@ -306,9 +320,11 @@ export function BitbucketOverview({
           {/* Every read state paints something: while connectivity is unsettled a
              paused read keeps the skeleton, and a pending read that nothing is
              fetching also keeps it until its restart runs. */}
-          {(isLoading || configBody.body.status === 'loading') && <PlatformOverviewSkeleton />}
+          {(isLoading || configBody.body.status === 'loading' || computeNotice.isLoading) && (
+            <PlatformOverviewSkeleton />
+          )}
 
-          {!isLoading && data != null && rows != null && (
+          {!isLoading && !computeNotice.isLoading && data != null && rows != null && (
             <Animated.View
               entering={selectReducedMotionEntrance(reducedMotion, FadeIn.duration(200))}
               className="gap-6"
@@ -325,11 +341,14 @@ export function BitbucketOverview({
                 />
               )}
 
-              <CodeReviewComputeNotice
-                organizationId={scope}
-                repositoryType="bitbucket"
-                allocation={data.sandboxAllocation ?? null}
-              />
+              {computeNotice.state !== null && (
+                <CodeReviewComputeNoticeCard
+                  state={computeNotice.state}
+                  onRetry={() => {
+                    computeNotice.onRetry();
+                  }}
+                />
+              )}
 
               <Card>
                 <View className="flex-row items-center justify-between">

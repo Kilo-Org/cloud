@@ -27,10 +27,17 @@ export function CodeReviewComputeNoticeCard({
   const { t, i18n } = useTranslation();
   const colors = useThemeColors();
 
-  const formatHourlyRate = (hourlyUsd: number): string =>
-    t('cloudAgent.compute.perHour', {
-      rate: isolateLtrBidiText(formatPrefixedMoney(hourlyUsd, i18n.language)),
+  // The rate and its unit read as one left-to-right phrase. Isolating only the
+  // amount leaves the slash neutral between the isolate and a right-to-left
+  // unit, so the unit's direction pulls the slash to the wrong side. An LTR
+  // mark after the slash keeps it beside the amount while the unit keeps its
+  // own direction inside the isolated phrase.
+  const formatHourlyRate = (hourlyUsd: number): string => {
+    const phrase = t('cloudAgent.compute.perHour', {
+      rate: formatPrefixedMoney(hourlyUsd, i18n.language),
     });
+    return isolateLtrBidiText(phrase.replaceAll('/', '/\u200E'));
+  };
 
   const formatPriceOrUnavailable = (hourlyUsd: number | null): string =>
     hourlyUsd === null
@@ -154,14 +161,16 @@ export function CodeReviewComputeNoticeCard({
   );
 }
 
-export function CodeReviewComputeNotice({
+export function useCodeReviewComputeNotice({
   organizationId,
   repositoryType,
   allocation = null,
+  enabled = true,
 }: Readonly<{
   organizationId?: string;
   repositoryType: 'github' | 'gitlab' | 'bitbucket';
   allocation?: string | null;
+  enabled?: boolean;
 }>) {
   const trpc = useTRPC();
   const offers = useQuery({
@@ -170,41 +179,42 @@ export function CodeReviewComputeNotice({
       repositoryType,
       capability: 'review',
     }),
-    enabled: organizationId !== undefined && allocation !== null,
+    enabled: enabled && organizationId !== undefined && allocation !== null,
   });
   const kind = reviewComputeNoticeKind(allocation, offers.data);
   const ratePlan = reviewComputeRatePlan({ organizationId, allocation, kind });
   const defaultRate = useQuery({
     ...trpc.computeBilling.codeReviewRate.queryOptions({ organizationId }),
-    enabled: ratePlan.defaultEnabled,
+    enabled: enabled && ratePlan.defaultEnabled,
   });
   const allocationRate = useQuery({
     ...trpc.computeBilling.codeReviewRate.queryOptions({
       organizationId,
       ...(ratePlan.allocation === undefined ? {} : { allocation: ratePlan.allocation }),
     }),
-    enabled: ratePlan.allocationEnabled,
+    enabled: enabled && ratePlan.allocationEnabled,
   });
   const activeRate = ratePlan.active === 'allocation' ? allocationRate : defaultRate;
-  const state = resolveCodeReviewComputeNoticeState({
-    organizationId,
-    allocation,
-    kind,
-    offers,
-    rate: activeRate.data,
-    rateError: activeRate.isError,
-  });
+  const offersPending =
+    enabled && allocation !== null && organizationId !== undefined && offers.isPending;
+  const activeRatePending = enabled && kind !== undefined && activeRate.isPending;
+  const isLoading = offersPending || activeRatePending;
+  const state = enabled
+    ? resolveCodeReviewComputeNoticeState({
+        organizationId,
+        allocation,
+        kind,
+        offers: { isPending: offers.isPending, isError: offers.isError },
+        rate: activeRate.data,
+        rateError: activeRate.isError,
+      })
+    : null;
 
-  if (state === null) {
-    return null;
-  }
-
-  return (
-    <CodeReviewComputeNoticeCard
-      state={state}
-      onRetry={() => {
-        void activeRate.refetch();
-      }}
-    />
-  );
+  return {
+    state,
+    isLoading,
+    onRetry: () => {
+      void activeRate.refetch();
+    },
+  };
 }

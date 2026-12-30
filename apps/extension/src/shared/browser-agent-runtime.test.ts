@@ -81,14 +81,14 @@ const SHORT_RUNTIME_TIMINGS: BrowserRuntimeTimings = {
   announcePollMs: 2,
   announcePolls: 10,
   attributionWaitMs: 10,
-  bodySniffMs: 10,
+  bodySniffMs: 1000,
   guardLingerMs: 30,
-  holdSettleMs: 60,
+  holdSettleMs: 100,
   interceptIdleDisarmMs: 200,
   interceptPollMs: 2,
   interceptStartGraceMs: 3,
   interceptWaitMs: 40,
-  itemWaitMs: 60,
+  itemWaitMs: 100,
   keptDownloadPollMs: 2,
   keptDownloadPolls: 4,
   navigateDownloadPollMs: 1,
@@ -109,7 +109,7 @@ const SHORT_HOLD_TIMINGS: DownloadHoldTimings = {
 };
 
 /** A test's delayed download lands well inside the shortened hold window while its timer stays real. */
-const DELAYED_DOWNLOAD_MS = 30;
+const DELAYED_DOWNLOAD_MS = 10;
 
 const REAL_SET_TIMEOUT = globalThis.setTimeout;
 

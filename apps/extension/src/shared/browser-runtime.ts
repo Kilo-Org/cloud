@@ -517,8 +517,7 @@ const resolveRuntimeTimings = (
           overrides.interceptStartGraceMs ?? PRODUCTION_TIMINGS.interceptStartGraceMs,
         interceptWaitMs: overrides.interceptWaitMs ?? PRODUCTION_TIMINGS.interceptWaitMs,
         itemWaitMs: overrides.itemWaitMs ?? PRODUCTION_TIMINGS.itemWaitMs,
-        keptDownloadPollMs:
-          overrides.keptDownloadPollMs ?? PRODUCTION_TIMINGS.keptDownloadPollMs,
+        keptDownloadPollMs: overrides.keptDownloadPollMs ?? PRODUCTION_TIMINGS.keptDownloadPollMs,
         keptDownloadPolls: overrides.keptDownloadPolls ?? PRODUCTION_TIMINGS.keptDownloadPolls,
         navigateDownloadPollMs:
           overrides.navigateDownloadPollMs ?? PRODUCTION_TIMINGS.navigateDownloadPollMs,
@@ -2262,8 +2261,7 @@ export const createBrowserRuntime = ({
 }: BrowserRuntimeDeps): BrowserRuntime => {
   const tokens = stepTokens ?? createStepTokenStore(now === undefined ? {} : { now });
   /** The bounded windows this runtime pays: a test may shorten them while it runs on real timers. */
-  const currentTimings = (): ResolvedRuntimeTimings =>
-    resolveRuntimeTimings(timingOverrides?.());
+  const currentTimings = (): ResolvedRuntimeTimings => resolveRuntimeTimings(timingOverrides?.());
   // One WebMCP discovery/execution pair for every caller of this runtime: a CLI agent's call carries no options of its own, and reaches the page the way the panel's does.
   const runtimeWebMcpHooks = webMcpDispatchHooks(scriptingApi);
   const groups =
@@ -3331,9 +3329,7 @@ export const createBrowserRuntime = ({
       record => record.itemId === undefined && record.kind !== 'stopping'
     );
     const watches = [...openWatches.values()].filter(
-      watch =>
-        watch.session === session &&
-        watch.since + currentTimings().guardLingerMs > checkedAt
+      watch => watch.session === session && watch.since + currentTimings().guardLingerMs > checkedAt
     );
     const api = downloadsApi?.();
 

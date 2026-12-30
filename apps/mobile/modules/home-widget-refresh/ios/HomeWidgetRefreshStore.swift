@@ -144,15 +144,12 @@ enum HomeWidgetRefreshStore {
 
   static let revocationConcurrency = 4
 
-  static func revokeRetired(limit: Int = Int.max) async {
+  static func revokeRetired() async {
     guard let queue = (try? locked { _ in try protectedJSON(revocationQuery) }) as? [String: [String: Any]] else { return }
     let now = HomeWidgetUts.now
-    var attempted = 0
     var batch: [(id: String, grant: [String: Any])] = []
     for (id, grant) in queue {
-      if attempted >= limit { break }
       if let heldUntil = grant["heldUntil"] as? Double, heldUntil > now { continue }
-      attempted += 1
       batch.append((id, grant))
     }
     guard !batch.isEmpty else { return }
@@ -191,12 +188,6 @@ enum HomeWidgetRefreshStore {
       if remaining.isEmpty { SecItemDelete(revocationQuery as CFDictionary) }
       else { try writeProtected(revocationQuery, remaining) }
     }
-  }
-
-  /** Whether an undrained revocation is queued; callers hold the cross-process lock. */
-  private static func hasPendingRevocationsLocked() -> Bool {
-    let queue = (try? protectedJSON(revocationQuery)) ?? nil ?? [:]
-    return !queue.isEmpty
   }
 
   static func prepareUtsGrant(_ id: String, _ scope: String) throws -> String {
@@ -450,12 +441,10 @@ enum HomeWidgetRefreshStore {
   static func timelinePolicy(now: Date = Date()) -> TimelinePolicy {
     var retiredStagingKey: String? = nil
     let policy = locked { defaults -> TimelinePolicy in
-      // The pending revocation check only runs on branches that would stop waking:
-      // an active grant keeps its wake on the fast path without an extra Keychain read.
-      func deferred() -> TimelinePolicy {
-        hasPendingRevocationsLocked() ? .after(now.addingTimeInterval(900)) : .never
-      }
-      guard let config = context() else { return deferred() }
+      // Pending revocations are drained by the app's configure/clear/key-retirement
+      // flows, not by the widget extension; waking the timeline for them would spin
+      // every 15 minutes without draining anything.
+      guard let config = context() else { return .never }
       guard let grant = HomeWidgetUts.grant(config) else {
         // A pre-UTS config carries no child grant this build can renew: drop the credential and
         // the refresh keys so the timeline stops waking for it, keeping the frame already rendered.
@@ -466,7 +455,7 @@ enum HomeWidgetRefreshStore {
         defaults.removeObject(forKey: "homeWidgetUtsPending")
         HomeWidgetUts.clearServerNoncesLocked(defaults)
         defaults.synchronize()
-        return deferred()
+        return .never
       }
       if let key = grant["key"] as? String, HomeWidgetUts.isRetiredStagingKey(key) {
         // Retired staging grants cannot dial the removed staging issuer: detach the config and
@@ -479,14 +468,14 @@ enum HomeWidgetRefreshStore {
         HomeWidgetUts.clearServerNoncesLocked(defaults)
         defaults.synchronize()
         retiredStagingKey = key
-        return deferred()
+        return .never
       }
       guard HomeWidgetUtsPolicy.canRefresh(
         accessExpiresAt: grant["accessExpiresAt"] as? Double ?? 0,
         refreshExpiresAt: grant["refreshExpiresAt"] as? Double ?? 0,
         now: HomeWidgetUts.now,
         renewalMargin: HomeWidgetUts.renewalMargin
-      ), !defaults.bool(forKey: "homeWidgetFixture") else { return deferred() }
+      ), !defaults.bool(forKey: "homeWidgetFixture") else { return .never }
       let next = defaults.double(forKey: "homeWidgetRefreshAt")
       let retryDelay = defaults.double(forKey: "homeWidgetRefreshDelay")
       let timestamp = now.timeIntervalSince1970
@@ -546,7 +535,6 @@ enum HomeWidgetRefreshStore {
       defaults.set([["timestamp": Int(HomeWidgetUts.now), "props": props]], forKey: timelineKey)
       defaults.synchronize()
     }
-    await revokeRetired()
   }
 
   static var timelineKey: String { "__expo_widgets_\(widgetName)_timeline" }
@@ -580,11 +568,7 @@ enum HomeWidgetRefreshStore {
   }
 
   static func refresh() async {
-    // Drain one bounded revocation batch off the snapshot path and await it before
-    // finishing, so WidgetKit cannot suspend the extension mid-revocation.
-    async let revocations: Void = revokeRetired(limit: 2)
     await refreshSnapshot()
-    await revocations
   }
 
   /// Fetches and stores one snapshot for the active configuration, if any.

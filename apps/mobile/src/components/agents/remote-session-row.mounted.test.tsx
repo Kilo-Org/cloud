@@ -391,18 +391,49 @@ describe('RemoteSessionRow long-press preview', () => {
     expect(getSessionPreviewSnapshot().target).toBeNull();
   });
 
-  it('prefetches the transcript query options on press-in', async () => {
+  it('does not prefetch the transcript on press-in', async () => {
+    await render();
+    const props = pressableProps();
+    expect(props.onPressIn).toBeUndefined();
+    act(() => {
+      props.onPressIn?.();
+    });
+    expect(prefetchSessionTranscript).not.toHaveBeenCalled();
+  });
+
+  it('does not prefetch the transcript on press because navigation loads its own copy', async () => {
+    const onPress = vi.fn<() => void>();
+    await act(async () => {
+      renderer = TestRenderer.create(
+        createElement(
+          QueryClientProvider,
+          { client },
+          createElement(RemoteSessionRow, { session, onPress })
+        )
+      );
+      await flush();
+    });
+    act(() => {
+      pressableProps().onPress?.();
+    });
+    expect(onPress).toHaveBeenCalledTimes(1);
+    expect(prefetchSessionTranscript).not.toHaveBeenCalled();
+  });
+
+  it('prefetches the transcript query options on a confirmed long-press', async () => {
     await render();
     act(() => {
-      pressableProps().onPressIn?.();
+      pressableProps().onLongPress?.();
     });
+    expect(prefetchSessionTranscript).toHaveBeenCalledTimes(1);
     expect(prefetchSessionTranscript).toHaveBeenCalledWith(client, {
       queryKey: ['session-transcript-page', 'a1'],
       queryFn: expect.any(Function),
     });
   });
 
-  it('does not prefetch for a remote row without preview actions', async () => {
+  it('does not prefetch for a non-interactive remote row', async () => {
+    const onPress = vi.fn<() => void>();
     await act(async () => {
       renderer = TestRenderer.create(
         createElement(
@@ -410,7 +441,7 @@ describe('RemoteSessionRow long-press preview', () => {
           { client },
           createElement(RemoteSessionRow, {
             session,
-            onPress: vi.fn<() => void>(),
+            onPress,
             interactive: false,
           })
         )
@@ -421,7 +452,9 @@ describe('RemoteSessionRow long-press preview', () => {
     expect(props.onLongPress).toBeUndefined();
     act(() => {
       props.onPressIn?.();
+      props.onPress?.();
     });
+    expect(onPress).toHaveBeenCalledTimes(1);
     expect(prefetchSessionTranscript).not.toHaveBeenCalled();
   });
 

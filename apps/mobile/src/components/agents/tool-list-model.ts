@@ -82,31 +82,25 @@ function isStatusNoteLine(output: string, start: number, end: number): boolean {
 
 function includesTruncatedIgnoreCase(output: string, start: number, end: number): boolean {
   const lastStart = end - TRUNCATED_WORD.length;
-  let searchFrom = start;
-  while (searchFrom <= lastStart) {
-    const lower = output.indexOf('t', searchFrom);
-    const upper = output.indexOf('T', searchFrom);
-    let index = lower === -1 ? upper : lower;
-    if (index === -1 || (upper !== -1 && upper < index)) {
-      index = upper;
-    }
-    if (index === -1 || index > lastStart) {
-      return false;
-    }
-
-    let matches = true;
-    for (let offset = 1; offset < TRUNCATED_WORD.length; offset += 1) {
-      const expected = TRUNCATED_WORD.codePointAt(offset) ?? 0;
-      const actual = output.codePointAt(index + offset) ?? 0;
-      if (actual !== expected && actual !== expected - 32) {
-        matches = false;
-        break;
+  if (lastStart < start) {
+    return false;
+  }
+  for (let index = start; index <= lastStart; index += 1) {
+    const first = output.codePointAt(index) ?? 0;
+    if (first === 116 || first === 84) {
+      let matches = true;
+      for (let offset = 1; offset < TRUNCATED_WORD.length; offset += 1) {
+        const expected = TRUNCATED_WORD.codePointAt(offset) ?? 0;
+        const actual = output.codePointAt(index + offset) ?? 0;
+        if (actual !== expected && actual !== expected - 32) {
+          matches = false;
+          break;
+        }
+      }
+      if (matches) {
+        return true;
       }
     }
-    if (matches) {
-      return true;
-    }
-    searchFrom = index + 1;
   }
   return false;
 }

@@ -198,6 +198,23 @@ describe('buildResultRowsModel — live CLI shapes', () => {
     expect(model.truncated).toBe(false);
   });
 
+  it('scans a long parenthetical note linearly for mixed-case truncation', () => {
+    const output = `/repo/a.ts\n\n(${'t'.repeat(50_000)}TrUnCaTeD)`;
+    const indexOf = vi.spyOn(String.prototype, 'indexOf');
+    let indexOfCalls = 0;
+    const model = (() => {
+      try {
+        return buildResultRowsModel(output, 'glob');
+      } finally {
+        indexOfCalls = indexOf.mock.calls.length;
+        indexOf.mockRestore();
+      }
+    })();
+    expect(model.rows).toEqual([{ text: '/repo/a.ts', emphasis: false }]);
+    expect(model.truncated).toBe(true);
+    expect(indexOfCalls).toBeLessThan(1000);
+  });
+
   it('lifts grep No files found into the caption and keeps no rows', () => {
     const model = buildResultRowsModel('No files found', 'grep');
     expect(model.caption).toBe('No files found');

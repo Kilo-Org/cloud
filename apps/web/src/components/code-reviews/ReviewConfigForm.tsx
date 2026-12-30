@@ -466,7 +466,7 @@ export function ReviewConfigForm({
         : trpc.personalReviewAgent.listGitHubRepositories.queryOptions({
             forceRefresh: false,
           })),
-    enabled: integrationConnected !== false,
+    enabled: localCodeReviewDevelopmentEnabled || integrationConnected !== false,
   });
 
   const { refresh: refreshRepositories, isRefreshing: isRefreshingRepos } = useRefreshRepositories({

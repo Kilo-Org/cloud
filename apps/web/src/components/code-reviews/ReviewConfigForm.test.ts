@@ -1115,7 +1115,7 @@ describe('ReviewConfigForm', () => {
     }
   });
 
-  it('disables the repository-list query only when the integration is explicitly disconnected', async () => {
+  it('disables the repository-list query only when explicitly disconnected without local development', async () => {
     await renderForm({ platform: 'github', integrationConnected: false });
     const disconnectedRepoQueries = mockQueryOptions.filter(option => option.__query === 'repos');
     expect(disconnectedRepoQueries.length).toBeGreaterThan(0);
@@ -1135,6 +1135,20 @@ describe('ReviewConfigForm', () => {
     mockQueryOptions.length = 0;
 
     await renderForm({ platform: 'github' });
+    expect(
+      mockQueryOptions
+        .filter(option => option.__query === 'repos')
+        .every(option => option.enabled === true)
+    ).toBe(true);
+
+    unmountForm();
+    mockQueryOptions.length = 0;
+
+    await renderForm({
+      platform: 'gitlab',
+      integrationConnected: false,
+      localCodeReviewDevelopmentEnabled: true,
+    });
     expect(
       mockQueryOptions
         .filter(option => option.__query === 'repos')

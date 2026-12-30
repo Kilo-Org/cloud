@@ -235,7 +235,9 @@ export function SessionTraceViewer() {
     }
 
     setSubmitError(null);
-    setResolvedFromAgent(null);
+    if (trimmed !== pendingAgentId) {
+      setResolvedFromAgent(null);
+    }
     latestRequestedSessionIdRef.current = trimmed;
     router.replace(`/admin/session-traces?sessionId=${encodeURIComponent(trimmed)}`);
   };

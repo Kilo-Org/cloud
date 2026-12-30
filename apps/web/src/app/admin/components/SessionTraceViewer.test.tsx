@@ -472,6 +472,20 @@ describe('SessionTraceViewer', () => {
     expect(dom.container.textContent).not.toContain('Resolved from cloud agent session');
   });
 
+  it('keeps the resolved session when searching the same pending agent ID', async () => {
+    mockResolveDataByAgent['agent_resolve'] = { session_id: UUID_ONE };
+    mockTracesById[UUID_ONE] = traceData('Resolved Trace');
+
+    await renderAt('?sessionId=agent_resolve');
+    expect(dom.container.textContent).toContain('Resolved Trace');
+    expect(dom.container.textContent).toContain('Resolved from cloud agent session');
+
+    await setInputAndSearch('agent_resolve');
+    expect(dom.container.textContent).toContain('Resolved Trace');
+    expect(dom.container.textContent).toContain('Resolved from cloud agent session');
+    expect(dom.container.textContent).not.toContain('Invalid session ID');
+  });
+
   it('ignores an in-flight cloud agent resolution when the user searches another session', async () => {
     mockTracesById[UUID_TWO] = traceData('Direct Trace');
     await renderAt('?sessionId=agent_race');

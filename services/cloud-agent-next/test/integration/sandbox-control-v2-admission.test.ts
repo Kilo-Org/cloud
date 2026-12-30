@@ -537,7 +537,8 @@ describe('SandboxControlV2 allocation lifecycle', () => {
       provider: 'cloudflare-containers',
       configuration: { provider: 'cloudflare-containers', instance: 'standard-4' },
       preparingRoute: 'waiting',
-      billingAdmissionMs: 1_500,
+      billingAdmissionMs: 100,
+      timers: { billingAdmissionMinimumMs: 50 },
     });
     await waitFor(() => expect(provider.createCalls).toBe(1));
     await waitFor(async () => {
@@ -547,7 +548,7 @@ describe('SandboxControlV2 allocation lifecycle', () => {
         )
       ).toBeUndefined();
     });
-    await new Promise(resolve => setTimeout(resolve, Math.max(0, startedAt + 1_600 - Date.now())));
+    await new Promise(resolve => setTimeout(resolve, Math.max(0, startedAt + 150 - Date.now())));
     await setDeadline(stub, { create_deadline_at: Date.now() - 1 });
     await runAlarm(stub);
     await waitFor(() => expect(provider.createCalls).toBe(2));

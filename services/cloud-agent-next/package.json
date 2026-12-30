@@ -20,7 +20,7 @@
     "check:duplication": "tsx scripts/check-duplication.ts",
     "test": "vitest run",
     "test:postgres": "vitest run --config vitest.postgres.config.ts",
-    "test:checkers": "vitest run scripts/check-duplication.test.ts",
+    "test:checkers": "vitest run --config vitest.checkers.config.ts",
     "test:watch": "vitest",
     "test:integration": "vitest run --config vitest.workers.config.ts",
     "test:integration:watch": "vitest --config vitest.workers.config.ts",

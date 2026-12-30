@@ -1,4 +1,4 @@
-import { verifyServiceToken, webStsDeployment } from '@/lib/internal-api-auth';
+import { verifyInternalServiceCall } from '@/lib/internal-api-auth';
 import { STS_WEB_BOT_LINK_VALIDATE } from '@kilocode/sts-contracts';
 import { BOT_RUNTIME_PROVIDER_BY_PURPOSE, BotRuntimeLinkSchema } from '@kilocode/uts-contracts';
 import { validateBotGrant } from '@/lib/bot-grants';
@@ -12,16 +12,10 @@ const grants = ['ai-gateway', 'cloud-agent-next', 'uts'].map(workload => ({
 const headers = { 'Cache-Control': 'no-store' };
 
 export async function POST(request: Request): Promise<Response> {
-  const deployment = await webStsDeployment();
-  if (!deployment)
-    return Response.json({ error: 'temporarily_unavailable' }, { status: 503, headers });
-  const auth = await verifyServiceToken(
-    request,
-    deployment,
-    grants,
-    `${deployment.origin}/.well-known/oauth-protected-resource/api/internal`
-  );
-  if (!auth.ok) return auth.response;
+  const admission = await verifyInternalServiceCall(request, grants, {
+    error: 'temporarily_unavailable',
+  });
+  if (!admission.ok) return admission.response;
   const input = BotRuntimeLinkSchema.safeParse(await request.json().catch(() => null));
   if (!input.success) return Response.json({ error: 'invalid_request' }, { status: 400, headers });
   const { subject, purpose, target, organizationId, grantId } = input.data;

@@ -5497,7 +5497,8 @@
     "metadataFailureProvider": "gwall darparwr",
     "metadataFailureTool": "gwall offeryn",
     "metadataStopped": "Stopiwyd y tro diwethaf",
-    "metadataFailureOther": "gwall heb ei nodi"
+    "metadataFailureOther": "gwall heb ei nodi",
+    "capped": "Yn dangos y briffiau diweddaraf."
   },
   "systemSearch": {
     "couldNotOpenResult": "Ni lwyddwyd i agor canlyniad chwilio hwn"
@@ -5888,7 +5889,24 @@
     "enableNewModels": "Galluogi modelau newydd yn ddiofyn",
     "enableNewModelsNote": "Gall aelodau ddefnyddio modelau newydd cyn gynted ag y bydd darparwr a ganiateir yn eu cynnig.",
     "disableNewModelsNote": "Bydd modelau newydd yn aros wedi'u hanalluogi nes bydd gweinyddwr yn eu galluogi ar y tab Modelau. Mae pob model newydd wedi'i restru yn y log archwilio.",
-    "newModelsAutoTierRefusal": "Amnewidiwch unrhyw haen Auto Sefydliad sy'n cael ei defnyddio fel llwybr neu wrth gefn cyn analluogi modelau newydd yn ddiofyn."
+    "newModelsAutoTierRefusal": "Amnewidiwch unrhyw haen Auto Sefydliad sy'n cael ei defnyddio fel llwybr neu wrth gefn cyn analluogi modelau newydd yn ddiofyn.",
+    "providersFilteredEmpty": "Does dim darparwyr yn cyfateb i'r hidlwyr hyn.",
+    "providerFiltersTitle": "Hidlwyr darparwyr",
+    "providerFiltersOpen": "Hidlwyr",
+    "providerFilterNoTraining": "Dim hyfforddiant",
+    "providerFilterZdr": "Cadw data sero (ZDR)",
+    "providerFilterReported": "Wedi'i adrodd",
+    "providerFilterNotGuaranteed": "Ddim wedi'i warantu",
+    "providerFilterLocation": "Pencadlys",
+    "providerFilterLocationEmpty": "Nid oes gwybodaeth pencadlys ar gael.",
+    "providerFilterChipNoTraining": "Dim hyfforddiant: {{value}}",
+    "providerFilterChipZdr": "ZDR: {{value}}",
+    "providerFilterChipLocation": "Lleoliad: {{value}}",
+    "providerFilterRemove": "Tynnu {{filter}}",
+    "providerMetadataError": "Methu llwytho manylion y darparwr.",
+    "providerMetadataErrorDescription": "Rhowch gynnig arall arni i weld bathodynnau polisi a hidlwyr pencadlys.",
+    "providerBadgeSafetyOnly": "Diogelwch yn unig",
+    "providerBadgeByokRequired": "BYOK yn ofynnol"
   },
   "settingsSearch": {
     "placeholder": "Chwilio am ddewisiadau",

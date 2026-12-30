@@ -4490,6 +4490,9 @@ export const referral_code_usages = pgTable(
   },
   table => [
     index('IDX_referral_code_usages_redeeming_kilo_user_id').on(table.redeeming_kilo_user_id),
+    index('IDX_referral_code_usages_referring_created_id')
+      .on(table.referring_kilo_user_id, table.created_at, table.id)
+      .concurrently(),
     unique('UQ_referral_code_usages_redeeming_user_id_code').on(
       table.redeeming_kilo_user_id,
       table.referring_kilo_user_id
@@ -8633,6 +8636,19 @@ export const cliSessions = pgTable(
     index('IDX_cli_sessions_user_created_session')
       .on(table.kilo_user_id, table.created_at, table.session_id)
       .concurrently(),
+    // Supports unified session list and recent-repository queries ordered by
+    // `updated_at DESC` across personal (organization_id IS NULL) and
+    // organization scopes, including sub-session queries. Built concurrently —
+    // `cli_sessions` is large.
+    index('IDX_cli_sessions_user_org_updated')
+      .on(table.kilo_user_id, table.organization_id, table.updated_at.desc().nullsFirst())
+      .concurrently(),
+    // Mirror of the index above for `orderBy: 'created_at'` unified session
+    // lists across personal and organization scopes. Built concurrently —
+    // `cli_sessions` is large.
+    index('IDX_cli_sessions_user_org_created')
+      .on(table.kilo_user_id, table.organization_id, table.created_at.desc().nullsFirst())
+      .concurrently(),
     index('idx_cli_sessions_forked_from').on(table.forked_from),
     index('idx_cli_sessions_parent_session_id').on(table.parent_session_id),
   ]
@@ -9038,6 +9054,20 @@ export const cli_sessions_v2 = pgTable(
     index('IDX_cli_sessions_v2_user_org_top_level_updated')
       .on(table.kilo_user_id, table.organization_id, table.updated_at.desc().nullsFirst())
       .where(sql`${table.organization_id} IS NOT NULL AND ${table.parent_session_id} IS NULL`)
+      .concurrently(),
+    // Supports unified session list and recent-repository queries ordered by
+    // `updated_at DESC` across personal (organization_id IS NULL) and
+    // organization scopes, including sub-session queries that the partial
+    // top-level index above cannot serve. Built concurrently —
+    // `cli_sessions_v2` is large.
+    index('IDX_cli_sessions_v2_user_org_updated')
+      .on(table.kilo_user_id, table.organization_id, table.updated_at.desc().nullsFirst())
+      .concurrently(),
+    // Mirror of the index above for `orderBy: 'created_at'` unified session
+    // lists across personal and organization scopes. Built concurrently —
+    // `cli_sessions_v2` is large.
+    index('IDX_cli_sessions_v2_user_org_created')
+      .on(table.kilo_user_id, table.organization_id, table.created_at.desc().nullsFirst())
       .concurrently(),
     // Supports the user deletion leaf-session batch query
     // (`loadLeafSessions`), which filters by `kilo_user_id`, excludes child

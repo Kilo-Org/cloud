@@ -97,13 +97,14 @@ vi.mock('@/lib/persist/encrypted-kv', () => ({
     encryptedKv.delete(`${scope}:${key}`);
     return Promise.resolve();
   },
-  listEntries: (scope: string) => {
-    const prefix = `${scope}:`;
-    return Promise.resolve(
-      [...encryptedKv.keys()]
-        .filter(full => full.startsWith(prefix))
-        .map(full => ({ k: full.slice(prefix.length), updatedAt: 0 }))
-    );
+  removeKeyPrefix: (scope: string, prefix: string) => {
+    const fullPrefix = `${scope}:${prefix}`;
+    for (const key of encryptedKv.keys()) {
+      if (key.startsWith(fullPrefix)) {
+        encryptedKv.delete(key);
+      }
+    }
+    return Promise.resolve();
   },
 }));
 

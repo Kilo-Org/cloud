@@ -5105,7 +5105,8 @@
     "metadataFailureProvider": "Anbieterfehler",
     "metadataFailureTool": "Tool-Fehler",
     "metadataStopped": "Letzter Durchlauf gestoppt",
-    "metadataFailureOther": "Unspezifischer Fehler"
+    "metadataFailureOther": "Unspezifischer Fehler",
+    "capped": "Es werden die neuesten Briefings angezeigt."
   },
   "systemSearch": {
     "couldNotOpenResult": "Dieses Suchergebnis konnte nicht geöffnet werden"
@@ -5492,7 +5493,24 @@
     "enableNewModels": "Neue Modelle standardmäßig aktivieren",
     "enableNewModelsNote": "Mitglieder können neue Modelle nutzen, sobald ein aktivierter Anbieter sie anbietet.",
     "disableNewModelsNote": "Neue Modelle bleiben deaktiviert, bis ein Admin sie im Tab „Modelle“ aktiviert. Jedes neue Modell wird im Audit-Log aufgeführt.",
-    "newModelsAutoTierRefusal": "Ersetze jede Organization-Auto-Stufe, die als Route oder Fallback verwendet wird, bevor du neue Modelle standardmäßig deaktivierst."
+    "newModelsAutoTierRefusal": "Ersetze jede Organization-Auto-Stufe, die als Route oder Fallback verwendet wird, bevor du neue Modelle standardmäßig deaktivierst.",
+    "providersFilteredEmpty": "Keine Anbieter entsprechen diesen Filtern.",
+    "providerFiltersTitle": "Anbieterfilter",
+    "providerFiltersOpen": "Filter",
+    "providerFilterNoTraining": "Kein Training",
+    "providerFilterZdr": "Keine Datenaufbewahrung (ZDR)",
+    "providerFilterReported": "Gemeldet",
+    "providerFilterNotGuaranteed": "Nicht garantiert",
+    "providerFilterLocation": "Hauptsitz",
+    "providerFilterLocationEmpty": "Keine Informationen zum Hauptsitz verfügbar.",
+    "providerFilterChipNoTraining": "Kein Training: {{value}}",
+    "providerFilterChipZdr": "ZDR: {{value}}",
+    "providerFilterChipLocation": "Standort: {{value}}",
+    "providerFilterRemove": "{{filter}} entfernen",
+    "providerMetadataError": "Anbieterdetails konnten nicht geladen werden.",
+    "providerMetadataErrorDescription": "Versuche es erneut, um Richtlinien-Badges und Hauptsitzfilter anzuzeigen.",
+    "providerBadgeSafetyOnly": "Nur Sicherheit",
+    "providerBadgeByokRequired": "BYOK erforderlich"
   },
   "settingsSearch": {
     "placeholder": "Einstellungen suchen",

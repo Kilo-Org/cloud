@@ -54949,6 +54949,9 @@
         },
         "cursor": {
           "type": "string"
+        },
+        "errorsOnly": {
+          "type": "boolean"
         }
       },
       "required": [
@@ -54963,9 +54966,10 @@
       "triggerid",
       "requestid",
       "organizationid",
-      "cursor"
+      "cursor",
+      "errorsonly"
     ],
-    "searchBlob": "webhookTriggers.getRequestLogs Retrieve the log details for a specific webhook request received by a trigger, including what happened during that delivery. Use to inspect or debug an individual incoming webhook call. webhooktriggers getrequestlogs triggerid requestid organizationid cursor triggerId requestId organizationId cursor"
+    "searchBlob": "webhookTriggers.getRequestLogs Retrieve the log details for a specific webhook request received by a trigger, including what happened during that delivery. Use to inspect or debug an individual incoming webhook call. webhooktriggers getrequestlogs triggerid requestid organizationid cursor errorsonly triggerId requestId organizationId cursor errorsOnly"
   },
   "webhookTriggers.invoke": {
     "path": "webhookTriggers.invoke",

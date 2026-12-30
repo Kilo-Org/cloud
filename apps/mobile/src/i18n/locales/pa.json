@@ -5105,7 +5105,8 @@
     "metadataFailureProvider": "ਪ੍ਰਦਾਤਾ ਗਲਤੀ",
     "metadataFailureTool": "ਟੂਲ ਗਲਤੀ",
     "metadataStopped": "ਪਿਛਲਾ ਟਰਨ ਰੋਕਿਆ ਗਿਆ",
-    "metadataFailureOther": "ਅਣਦੱਸੀ ਗਲਤੀ"
+    "metadataFailureOther": "ਅਣਦੱਸੀ ਗਲਤੀ",
+    "capped": "ਸਭ ਤੋਂ ਨਵੀਂਆਂ ਬ੍ਰੀਫਿੰਗਾਂ ਦਿਖਾਈਆਂ ਜਾ ਰਹੀਆਂ ਹਨ।"
   },
   "systemSearch": {
     "couldNotOpenResult": "ਇਹ ਖੋਜ ਨਤੀਜਾ ਖੋਲ੍ਹਿਆ ਨਹੀਂ ਜਾ ਸਕਿਆ"
@@ -5492,7 +5493,24 @@
     "enableNewModels": "ਡਿਫਾਲਟ ਵਜੋਂ ਨਵੇਂ ਮਾਡਲ ਚਾਲੂ ਕਰੋ",
     "enableNewModelsNote": "ਮੈਂਬਰ ਨਵੇਂ ਮਾਡਲਾਂ ਦੀ ਵਰਤੋਂ ਉਸੇ ਵੇਲੇ ਕਰ ਸਕਦੇ ਹਨ ਜਦੋਂ ਕੋਈ ਚਾਲੂ ਪ੍ਰਦਾਤਾ ਉਹਨਾਂ ਨੂੰ ਉਪਲਬਧ ਕਰਾਉਂਦਾ ਹੈ।",
     "disableNewModelsNote": "ਨਵੇਂ ਮਾਡਲ ਉਦੋਂ ਤੱਕ ਬੰਦ ਰਹਿੰਦੇ ਹਨ ਜਦੋਂ ਤੱਕ ਕੋਈ ਐਡਮਿਨ ਉਹਨਾਂ ਨੂੰ ਮਾਡਲ ਟੈਬ 'ਤੇ ਚਾਲੂ ਨਹੀਂ ਕਰਦਾ। ਹਰ ਨਵਾਂ ਮਾਡਲ ਆਡਿਟ ਲੌਗ ਵਿੱਚ ਦਰਜ ਕੀਤਾ ਜਾਂਦਾ ਹੈ।",
-    "newModelsAutoTierRefusal": "ਨਵੇਂ ਮਾਡਲ ਡਿਫਾਲਟ ਵਜੋਂ ਬੰਦ ਕਰਨ ਤੋਂ ਪਹਿਲਾਂ, ਰੂਟ ਜਾਂ ਫਾਲਬੈਕ ਵਜੋਂ ਵਰਤੇ ਗਏ ਕਿਸੇ ਵੀ ਸੰਗਠਨ ਆਟੋ ਟੀਅਰ ਨੂੰ ਬਦਲੋ।"
+    "newModelsAutoTierRefusal": "ਨਵੇਂ ਮਾਡਲ ਡਿਫਾਲਟ ਵਜੋਂ ਬੰਦ ਕਰਨ ਤੋਂ ਪਹਿਲਾਂ, ਰੂਟ ਜਾਂ ਫਾਲਬੈਕ ਵਜੋਂ ਵਰਤੇ ਗਏ ਕਿਸੇ ਵੀ ਸੰਗਠਨ ਆਟੋ ਟੀਅਰ ਨੂੰ ਬਦਲੋ।",
+    "providersFilteredEmpty": "ਇਹਨਾਂ ਫਿਲਟਰਾਂ ਨਾਲ ਕੋਈ ਪ੍ਰਦਾਤਾ ਮੇਲ ਨਹੀਂ ਖਾਂਦਾ।",
+    "providerFiltersTitle": "ਪ੍ਰਦਾਤਾ ਫਿਲਟਰ",
+    "providerFiltersOpen": "ਫਿਲਟਰ",
+    "providerFilterNoTraining": "ਕੋਈ ਟ੍ਰੇਨਿੰਗ ਨਹੀਂ",
+    "providerFilterZdr": "ਜ਼ੀਰੋ ਡਾਟਾ ਰਿਟੈਂਸ਼ਨ (ZDR)",
+    "providerFilterReported": "ਰਿਪੋਰਟ ਕੀਤਾ",
+    "providerFilterNotGuaranteed": "ਗਾਰੰਟੀ ਨਹੀਂ",
+    "providerFilterLocation": "ਮੁੱਖ ਦਫ਼ਤਰ",
+    "providerFilterLocationEmpty": "ਮੁੱਖ ਦਫ਼ਤਰ ਦੀ ਕੋਈ ਜਾਣਕਾਰੀ ਉਪਲਬਧ ਨਹੀਂ ਹੈ।",
+    "providerFilterChipNoTraining": "ਕੋਈ ਟ੍ਰੇਨਿੰਗ ਨਹੀਂ: {{value}}",
+    "providerFilterChipZdr": "ZDR: {{value}}",
+    "providerFilterChipLocation": "ਟਿਕਾਣਾ: {{value}}",
+    "providerFilterRemove": "{{filter}} ਹਟਾਓ",
+    "providerMetadataError": "ਪ੍ਰਦਾਤਾ ਵਿਸਥਾਰ ਲੋਡ ਨਹੀਂ ਹੋ ਸਕੇ।",
+    "providerMetadataErrorDescription": "ਨੀਤੀ ਬੈਜ ਅਤੇ ਮੁੱਖ ਦਫ਼ਤਰ ਫਿਲਟਰ ਦੇਖਣ ਲਈ ਦੁਬਾਰਾ ਕੋਸ਼ਿਸ਼ ਕਰੋ।",
+    "providerBadgeSafetyOnly": "ਸਿਰਫ਼ ਸੁਰੱਖਿਆ",
+    "providerBadgeByokRequired": "BYOK ਲਾਜ਼ਮੀ ਹੈ"
   },
   "settingsSearch": {
     "placeholder": "ਤਰਜੀਹਾਂ ਦੀ ਖੋਜ",

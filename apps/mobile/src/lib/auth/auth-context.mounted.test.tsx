@@ -49,6 +49,7 @@ const hoisted = vi.hoisted(() => {
     restoreMobileGrant: vi.fn(),
     persistMobileGrant: vi.fn(),
     publishMobileGrant: vi.fn(),
+    warmMobileGrantTokens: vi.fn(() => Promise.resolve(undefined)),
     retireMobileGrant:
       vi.fn<
         (
@@ -104,6 +105,7 @@ vi.mock('@/lib/auth/uts-session', () => ({
   restoreMobileGrant: hoisted.restoreMobileGrant,
   persistMobileGrant: hoisted.persistMobileGrant,
   publishMobileGrant: hoisted.publishMobileGrant,
+  warmMobileGrantTokens: hoisted.warmMobileGrantTokens,
   retireMobileGrant: hoisted.retireMobileGrant,
   setMobileGrantRefusedHandler: hoisted.setMobileGrantRefusedHandler,
 }));
@@ -340,6 +342,22 @@ describe('AuthProvider protected-data restore', () => {
     expect(auth.utsUserId).toBe(session.subject.userId);
     expect(auth.restoreFailed).toBe(false);
     expect(hoisted.publishMobileGrant).toHaveBeenCalledExactlyOnceWith(session, expect.any(Number));
+  });
+
+  it('restores with the cached identity fast path and warms tokens after publishing', async () => {
+    hoisted.restoreMobileGrant.mockResolvedValueOnce(session);
+
+    const auth = await mount();
+
+    expect(auth.hasSession).toBe(true);
+    expect(hoisted.restoreMobileGrant).toHaveBeenCalledWith(
+      expect.any(Number),
+      expect.any(Function),
+      { allowCachedIdentityHint: true }
+    );
+    const epoch = hoisted.publishMobileGrant.mock.calls[0]?.[1];
+    expect(epoch).toEqual(expect.any(Number));
+    expect(hoisted.warmMobileGrantTokens).toHaveBeenCalledExactlyOnceWith(epoch);
   });
 
   it('releases cold-start loading while persisting the restored identity hint', async () => {

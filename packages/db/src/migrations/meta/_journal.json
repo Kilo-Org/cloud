@@ -4520,8 +4520,22 @@
     {
       "idx": 645,
       "version": "7",
+      "when": 1798680001000,
+      "tag": "0645_cli_sessions_user_org_timestamp_indexes",
+      "breakpoints": true
+    },
+    {
+      "idx": 646,
+      "version": "7",
       "when": 1798681000000,
-      "tag": "0645_security_audit_log_created_id_indexes",
+      "tag": "0646_referral_code_usages_referring_created_id_index",
+      "breakpoints": true
+    },
+    {
+      "idx": 647,
+      "version": "7",
+      "when": 1798682000000,
+      "tag": "0647_security_audit_log_created_id_indexes",
       "breakpoints": true
     }
   ]

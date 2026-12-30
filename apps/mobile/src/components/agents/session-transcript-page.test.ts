@@ -52,6 +52,23 @@ describe('sessionTranscriptQueryOptions', () => {
     expect(mocks.getSessionMessagesPageQuery).toHaveBeenCalledWith({ session_id: 'ses_123' });
   });
 
+  it('forwards the query context signal to the page query', async () => {
+    const message = storedMessage();
+    mocks.getSessionMessagesPageQuery.mockResolvedValueOnce({
+      kiloSessionId: 'ses_123',
+      history: { messages: [message], nextCursor: null, omittedItemCount: 0 },
+    });
+    const controller = new AbortController();
+
+    await expect(
+      sessionTranscriptQueryOptions('ses_123').queryFn({ signal: controller.signal })
+    ).resolves.toEqual([message]);
+    expect(mocks.getSessionMessagesPageQuery).toHaveBeenCalledWith(
+      { session_id: 'ses_123' },
+      { signal: controller.signal }
+    );
+  });
+
   it('maps a null history to an empty transcript', async () => {
     mocks.getSessionMessagesPageQuery.mockResolvedValueOnce({
       kiloSessionId: 'ses_123',

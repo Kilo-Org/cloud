@@ -1,4 +1,5 @@
 import { FileText } from '@/components/ui/icons';
+import { useQueryClient } from '@tanstack/react-query';
 import { FlashList, type ListRenderItemInfo } from '@shopify/flash-list';
 import { type Href } from 'expo-router';
 import { type ReactNode, useCallback } from 'react';
@@ -17,6 +18,7 @@ import { RefreshProgress } from '@/components/ui/refresh-progress';
 import { RowSkeleton } from '@/components/ui/row-skeleton';
 import { Text } from '@/components/ui/text';
 import { STATE_ACTION_CLASS } from '@/lib/a11y/tap-target';
+import { reconcileFirstPage } from '@/lib/query/infinite-retention';
 import { useManualRefresh } from '@/lib/hooks/use-manual-refresh';
 import { useCommittedConnectivityStatus } from '@/lib/hooks/use-offline-banner-state';
 import { selectInvoiceErrorVariant } from '@/lib/organization-invoice-error-variant';
@@ -77,6 +79,12 @@ type InvoiceListScreenProps = Readonly<{
   backFallback: Href;
   /** The scope's paged invoice read, flattened by its own hook. */
   query: InvoiceListQuery;
+  /**
+   * The scope's infinite invoice query key prefix. A pull reconciles page one
+   * under this prefix, so a retained multi-page list asks Stripe for one page
+   * instead of serially refetching every retained page.
+   */
+  refreshQueryKey: readonly unknown[];
   entries: readonly Invoice[];
   hasMore: boolean;
   /**
@@ -103,6 +111,7 @@ export function InvoiceListScreen({
   subtitle,
   backFallback,
   query,
+  refreshQueryKey,
   entries,
   hasMore,
   isRetentionLimited,
@@ -114,9 +123,22 @@ export function InvoiceListScreen({
   const paddingBottom = useTabBarBottomPadding();
   const sideInsetStyle = useSideInsetStyle();
   const committedConnectivity = useCommittedConnectivityStatus();
+  const queryClient = useQueryClient();
   // An invoice can appear without a screen change (a renewal charging while the
-  // app is open), so both bodies offer the same pull over the read.
-  const [refreshing, onRefresh] = useManualRefresh(query.refetch, t('common.couldNotRefresh'));
+  // app is open), so both bodies offer the same pull over the read. Reconciling
+  // page one keeps retained rows visible while it is in flight (and if it
+  // fails) and asks for one page instead of every retained page.
+  const refresh = useCallback(async () => {
+    await reconcileFirstPage(queryClient, refreshQueryKey);
+    const hasError = queryClient
+      .getQueryCache()
+      .findAll({ queryKey: refreshQueryKey })
+      .some(
+        entry => entry.observers.length > 0 && !entry.isDisabled() && entry.state.status === 'error'
+      );
+    return { isError: hasError };
+  }, [queryClient, refreshQueryKey]);
+  const [refreshing, onRefresh] = useManualRefresh(refresh, t('common.couldNotRefresh'));
   const refreshControl = <RefreshControl refreshing={refreshing} onRefresh={onRefresh} />;
 
   // `InvoiceRow` is memoized at module scope, so the renderer keeps one identity

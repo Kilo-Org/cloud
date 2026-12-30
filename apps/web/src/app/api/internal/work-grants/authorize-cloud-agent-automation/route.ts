@@ -194,6 +194,11 @@ export async function POST(request: Request): Promise<Response> {
       };
     }
 
+    let workerAbort: AbortController | undefined;
+    let workerLookup: Promise<
+      | { ok: true; value: Awaited<ReturnType<typeof getWorkerTrigger>> }
+      | { ok: false; reason: unknown }
+    > | null = null;
     const modelAndEligibility =
       modelId === undefined
         ? undefined
@@ -206,81 +211,99 @@ export async function POST(request: Request): Promise<Response> {
             });
             return Promise.allSettled([modelCheck, eligibilityCheck] as const);
           })();
-
-    const [payerResult, membershipResult, linkOrTriggerResult] = await Promise.allSettled([
-      findUserById(source.subject),
-      hasActiveOrganizationMembership(source),
-      linkOrTrigger,
-    ] as const);
-    const payer = unwrapSettled(payerResult);
-    if (!payer || isBlockedAccount(payer)) return admissionOutcome(403);
-    if (source.scope === 'cloud-agent-next:webhook.org-bot.execute') {
-      if (payer.is_bot !== true) return admissionOutcome(403);
-    } else if (source.scope === 'cloud-agent-next:webhook.creator.execute') {
-      if (payer.is_bot !== false) return admissionOutcome(403);
-    }
-    if (!unwrapSettled(membershipResult)) return admissionOutcome(403);
-    if (!unwrapSettled(linkOrTriggerResult)) return admissionOutcome(403);
     if (workerTrigger !== null) {
-      const worker = await getWorkerTrigger(
-        workerTrigger.userId,
-        workerTrigger.organizationId,
-        workerTrigger.triggerId,
-        {
-          budgetMs: WORKER_TRIGGER_ADMISSION_BUDGET_MS,
-          signal: request.signal,
-          ...(traceContext !== undefined ? { traceContext } : {}),
+      const abort = new AbortController();
+      workerAbort = abort;
+      const target = workerTrigger;
+      workerLookup = (async () => {
+        try {
+          return {
+            ok: true as const,
+            value: await getWorkerTrigger(target.userId, target.organizationId, target.triggerId, {
+              budgetMs: WORKER_TRIGGER_ADMISSION_BUDGET_MS,
+              signal: AbortSignal.any([request.signal, abort.signal]),
+              ...(traceContext !== undefined ? { traceContext } : {}),
+            }),
+          };
+        } catch (reason) {
+          return { ok: false as const, reason };
         }
-      );
-      if (worker.found === 'error') {
-        console.error('[cloud-agent-automation-admission] worker trigger lookup failed', {
-          phase: admissionPhase,
-          sourceScope: admissionSourceScope,
-          status: worker.status,
-          error: worker.error,
-          ...traceLogFields(traceContext),
-        });
-        return admissionOutcome(503);
-      }
-      if (!worker.found) return admissionOutcome(403);
-      const config = worker.config;
-      if (!config.isActive) return admissionOutcome(403);
-      if ((config.executionUserId ?? null) !== workerTrigger.expectedExecutionUserId)
-        return admissionOutcome(403);
-      if (workerTrigger.chatSessionId !== null) {
-        if (
-          config.targetType !== 'cloud_agent_chat' ||
-          (config.cloudAgentSessionId ?? null) !== workerTrigger.chatSessionId
-        )
-          return admissionOutcome(403);
-      } else if (config.targetType !== 'cloud_agent') {
-        return admissionOutcome(403);
-      }
-      if (workerTrigger.repository !== undefined) {
-        if (
-          workerTrigger.repository.platform !== 'github' ||
-          config.githubRepo !== workerTrigger.repository.identity
-        )
-          return admissionOutcome(403);
-      }
+      })();
     }
 
-    if (issuerCall || phase === 'health' || (phase === 'prepare' && modelId === undefined))
-      return admissionOutcome(204);
-    const organizationId = source.organizationId;
-    if (modelAndEligibility !== undefined) {
-      const [modelResult, eligibilityResult] = await modelAndEligibility;
+    let workerAwaited = false;
+    try {
+      const [payerResult, membershipResult, linkOrTriggerResult] = await Promise.allSettled([
+        findUserById(source.subject),
+        hasActiveOrganizationMembership(source),
+        linkOrTrigger,
+      ] as const);
+      const payer = unwrapSettled(payerResult);
+      if (!payer || isBlockedAccount(payer)) return admissionOutcome(403);
+      if (source.scope === 'cloud-agent-next:webhook.org-bot.execute') {
+        if (payer.is_bot !== true) return admissionOutcome(403);
+      } else if (source.scope === 'cloud-agent-next:webhook.creator.execute') {
+        if (payer.is_bot !== false) return admissionOutcome(403);
+      }
+      if (!unwrapSettled(membershipResult)) return admissionOutcome(403);
+      if (!unwrapSettled(linkOrTriggerResult)) return admissionOutcome(403);
+      if (workerTrigger !== null && workerLookup !== null) {
+        workerAwaited = true;
+        const settled = await workerLookup;
+        if (!settled.ok) throw settled.reason;
+        const worker = settled.value;
+        if (worker.found === 'error') {
+          console.error('[cloud-agent-automation-admission] worker trigger lookup failed', {
+            phase: admissionPhase,
+            sourceScope: admissionSourceScope,
+            status: worker.status,
+            error: worker.error,
+            ...traceLogFields(traceContext),
+          });
+          return admissionOutcome(503);
+        }
+        if (!worker.found) return admissionOutcome(403);
+        const config = worker.config;
+        if (!config.isActive) return admissionOutcome(403);
+        if ((config.executionUserId ?? null) !== workerTrigger.expectedExecutionUserId)
+          return admissionOutcome(403);
+        if (workerTrigger.chatSessionId !== null) {
+          if (
+            config.targetType !== 'cloud_agent_chat' ||
+            (config.cloudAgentSessionId ?? null) !== workerTrigger.chatSessionId
+          )
+            return admissionOutcome(403);
+        } else if (config.targetType !== 'cloud_agent') {
+          return admissionOutcome(403);
+        }
+        if (workerTrigger.repository !== undefined) {
+          if (
+            workerTrigger.repository.platform !== 'github' ||
+            config.githubRepo !== workerTrigger.repository.identity
+          )
+            return admissionOutcome(403);
+        }
+      }
+
+      if (issuerCall || phase === 'health' || (phase === 'prepare' && modelId === undefined))
+        return admissionOutcome(204);
+      const organizationId = source.organizationId;
+      if (modelAndEligibility !== undefined) {
+        const [modelResult, eligibilityResult] = await modelAndEligibility;
+        return await resolveModelAndBalanceAdmission({
+          modelResult,
+          eligibilityResult,
+          organizationId,
+          payer,
+        });
+      }
       return await resolveModelAndBalanceAdmission({
-        modelResult,
-        eligibilityResult,
         organizationId,
         payer,
       });
+    } finally {
+      if (!workerAwaited) workerAbort?.abort();
     }
-    return await resolveModelAndBalanceAdmission({
-      organizationId,
-      payer,
-    });
   } catch (error) {
     if (error instanceof TRPCError && (error.code === 'FORBIDDEN' || error.code === 'NOT_FOUND'))
       return admissionOutcome(403);

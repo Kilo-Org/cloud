@@ -608,7 +608,7 @@ type ProfileMutationCoreOptions = {
   invalidateProfile: (
     profileId: string,
     organizationId: string | undefined,
-    collections?: ProfileCollectionName[]
+    collections?: readonly ProfileCollectionName[]
   ) => Promise<void>;
   invalidateProfileCollection: (
     profileId: string,
@@ -1197,7 +1197,7 @@ export function useProfileMutations(options: UseProfileMutationsOptions = {}) {
 
   const invalidateProfile = async (
     profileId: string,
-    collections: ProfileCollectionName[] = []
+    collections: readonly ProfileCollectionName[] = []
   ) => {
     const collectionKeys = getProfileCollectionQueryKeys(trpc, profileId, organizationId);
     await Promise.all([
@@ -1354,7 +1354,7 @@ export function useCombinedProfileMutations(options: UseCombinedProfileMutations
   const invalidateProfile = async (
     profileId: string,
     profileOrgId?: string,
-    collections: ProfileCollectionName[] = []
+    collections: readonly ProfileCollectionName[] = []
   ) => {
     const collectionKeys = getProfileCollectionQueryKeys(trpc, profileId, profileOrgId);
     await Promise.all([

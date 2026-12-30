@@ -5019,7 +5019,8 @@
     "metadataFailureProvider": "ဝန်ဆောင်မှုပေးသူ အမှား",
     "metadataFailureTool": "ကိရိယာ အမှား",
     "metadataStopped": "နောက်ဆုံးအကြိမ် ရပ်တန့်ခံခဲ့ရသည်",
-    "metadataFailureOther": "မသတ်မှတ်ထားသော အမှား"
+    "metadataFailureOther": "မသတ်မှတ်ထားသော အမှား",
+    "capped": "နောက်ဆုံးရ အစီရင်ခံစာများကို ပြသနေပါသည်။"
   },
   "systemSearch": {
     "couldNotOpenResult": "ဤ ရှာဖွေမှုရလဒ်ကို ဖွင့်၍မရပါ"
@@ -5405,7 +5406,24 @@
     "enableNewModels": "မော်ဒယ်အသစ်များကို မူလအားဖြင့် ဖွင့်ထားပါ",
     "enableNewModelsNote": "ဖွင့်ထားသော ပံ့ပိုးသူတစ်ခုက မော်ဒယ်အသစ်များကို ပေးအပ်သည်နှင့် အဖွဲ့ဝင်များသည် ၎င်းတို့ကို ချက်ချင်းအသုံးပြုနိုင်သည်။",
     "disableNewModelsNote": "စီမံခန့်ခွဲသူတစ်ဦးက မော်ဒယ်များ တက်ဘ်တွင် ၎င်းတို့ကို ဖွင့်သည်အထိ မော်ဒယ်အသစ်များသည် ပိတ်ထားဆဲဖြစ်သည်။ မော်ဒယ်အသစ်တစ်ခုစီကို စာရင်းစစ်မှတ်တမ်းတွင် ဖော်ပြထားသည်။",
-    "newModelsAutoTierRefusal": "မော်ဒယ်အသစ်များကို မူလအားဖြင့် ပိတ်ခြင်းမပြုမီ လမ်းကြောင်း သို့မဟုတ် အရန်အဖြစ် အသုံးပြုထားသော မည်သည့် အဖွဲ့အစည်း အလိုအလျောက် အဆင့်ကိုမဆို အစားထိုးပါ။"
+    "newModelsAutoTierRefusal": "မော်ဒယ်အသစ်များကို မူလအားဖြင့် ပိတ်ခြင်းမပြုမီ လမ်းကြောင်း သို့မဟုတ် အရန်အဖြစ် အသုံးပြုထားသော မည်သည့် အဖွဲ့အစည်း အလိုအလျောက် အဆင့်ကိုမဆို အစားထိုးပါ။",
+    "providersFilteredEmpty": "ဤစစ်ထုတ်မှုများနှင့် ကိုက်ညီသော ပံ့ပိုးသူမရှိပါ။",
+    "providerFiltersTitle": "ပံ့ပိုးသူ စစ်ထုတ်မှုများ",
+    "providerFiltersOpen": "စစ်ထုတ်မှုများ",
+    "providerFilterNoTraining": "လေ့ကျင့်မှုမရှိ",
+    "providerFilterZdr": "ဒေတာသိမ်းဆည်းမှု သုည (ZDR)",
+    "providerFilterReported": "အစီရင်ခံထားသည်",
+    "providerFilterNotGuaranteed": "အာမမခံပါ",
+    "providerFilterLocation": "ဌာနချုပ်",
+    "providerFilterLocationEmpty": "ဌာနချုပ် အချက်အလက် မရရှိနိုင်ပါ။",
+    "providerFilterChipNoTraining": "လေ့ကျင့်မှုမရှိ: {{value}}",
+    "providerFilterChipZdr": "ZDR: {{value}}",
+    "providerFilterChipLocation": "တည်နေရာ: {{value}}",
+    "providerFilterRemove": "{{filter}} ကို ဖယ်ရှားရန်",
+    "providerMetadataError": "ပံ့ပိုးသူအသေးစိတ်ကို ဖွင့်မရပါ။",
+    "providerMetadataErrorDescription": "မူဝါဒ အမှတ်အသားများနှင့် ဌာနချုပ် စစ်ထုတ်မှုများကို ကြည့်ရှုရန် ထပ်စမ်းပါ။",
+    "providerBadgeSafetyOnly": "ဘေးကင်းရေးသာ",
+    "providerBadgeByokRequired": "BYOK လိုအပ်သည်"
   },
   "settingsSearch": {
     "placeholder": "ဆက်တင်များ ရှာရန်",

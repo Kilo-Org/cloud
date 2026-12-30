@@ -5105,7 +5105,8 @@
     "metadataFailureProvider": "σφάλμα παρόχου",
     "metadataFailureTool": "σφάλμα εργαλείου",
     "metadataStopped": "Ο τελευταίος κύκλος διακόπηκε",
-    "metadataFailureOther": "απροσδιόριστο σφάλμα"
+    "metadataFailureOther": "απροσδιόριστο σφάλμα",
+    "capped": "Εμφανίζονται οι πιο πρόσφατες αναφορές."
   },
   "systemSearch": {
     "couldNotOpenResult": "Δεν ήταν δυνατό το άνοιγμα αυτού του αποτελέσματος αναζήτησης"
@@ -5492,7 +5493,24 @@
     "enableNewModels": "Ενεργοποίηση νέων μοντέλων από προεπιλογή",
     "enableNewModelsNote": "Τα μέλη μπορούν να χρησιμοποιούν νέα μοντέλα μόλις τα προσφέρει ένας ενεργοποιημένος πάροχος.",
     "disableNewModelsNote": "Τα νέα μοντέλα παραμένουν απενεργοποιημένα μέχρι ένας διαχειριστής να τα ενεργοποιήσει στην καρτέλα Μοντέλα. Κάθε νέο μοντέλο καταγράφεται στο αρχείο ελέγχου.",
-    "newModelsAutoTierRefusal": "Αντικαταστήστε οποιαδήποτε βαθμίδα Auto του οργανισμού που χρησιμοποιείται ως διαδρομή ή εναλλακτική πριν απενεργοποιήσετε τα νέα μοντέλα από προεπιλογή."
+    "newModelsAutoTierRefusal": "Αντικαταστήστε οποιαδήποτε βαθμίδα Auto του οργανισμού που χρησιμοποιείται ως διαδρομή ή εναλλακτική πριν απενεργοποιήσετε τα νέα μοντέλα από προεπιλογή.",
+    "providersFilteredEmpty": "Κανένας πάροχος δεν ταιριάζει με αυτά τα φίλτρα.",
+    "providerFiltersTitle": "Φίλτρα παρόχων",
+    "providerFiltersOpen": "Φίλτρα",
+    "providerFilterNoTraining": "Χωρίς εκπαίδευση",
+    "providerFilterZdr": "Μηδενική διατήρηση δεδομένων (ZDR)",
+    "providerFilterReported": "Δηλωμένο",
+    "providerFilterNotGuaranteed": "Δεν είναι εγγυημένο",
+    "providerFilterLocation": "Έδρα",
+    "providerFilterLocationEmpty": "Δεν υπάρχουν διαθέσιμες πληροφορίες έδρας.",
+    "providerFilterChipNoTraining": "Χωρίς εκπαίδευση: {{value}}",
+    "providerFilterChipZdr": "ZDR: {{value}}",
+    "providerFilterChipLocation": "Τοποθεσία: {{value}}",
+    "providerFilterRemove": "Αφαίρεση {{filter}}",
+    "providerMetadataError": "Δεν ήταν δυνατή η φόρτωση των λεπτομερειών του παρόχου.",
+    "providerMetadataErrorDescription": "Δοκιμάστε ξανά για να δείτε ετικέτες πολιτικής και φίλτρα έδρας.",
+    "providerBadgeSafetyOnly": "Μόνο ασφάλεια",
+    "providerBadgeByokRequired": "Απαιτείται BYOK"
   },
   "settingsSearch": {
     "placeholder": "Αναζήτηση προτιμήσεων",

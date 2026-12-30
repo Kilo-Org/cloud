@@ -5105,7 +5105,8 @@
     "metadataFailureProvider": "პროვაიდერის შეცდომა",
     "metadataFailureTool": "ინსტრუმენტის შეცდომა",
     "metadataStopped": "ბოლო ცდა შეწყდა",
-    "metadataFailureOther": "გაურკვეველი შეცდომა"
+    "metadataFailureOther": "გაურკვეველი შეცდომა",
+    "capped": "ნაჩვენებია უახლესი ანგარიშები."
   },
   "systemSearch": {
     "couldNotOpenResult": "ამ ძიების შედეგის გახსნა ვერ მოხერხდა"
@@ -5492,7 +5493,24 @@
     "enableNewModels": "ახალი მოდელების ჩართვა ნაგულისხმევად",
     "enableNewModelsNote": "წევრებს ახალი მოდელების გამოყენება შეუძლიათ მაშინვე, როგორც კი ჩართული პროვაიდერი მათ შემოგთავაზებთ.",
     "disableNewModelsNote": "ახალი მოდელები გამორთული რჩება, სანამ ადმინისტრატორი მათ „მოდელები“ ჩანართზე არ ჩართავს. თითოეული ახალი მოდელი აუდიტის ჟურნალშია ჩამოთვლილი.",
-    "newModelsAutoTierRefusal": "სანამ ახალი მოდელების ნაგულისხმევად გამორთვას შეასრულებთ, შეცვალეთ ორგანიზაციის ავტო დონე, რომელიც მარშრუტად ან სარეზერვო ვარიანტად გამოიყენება."
+    "newModelsAutoTierRefusal": "სანამ ახალი მოდელების ნაგულისხმევად გამორთვას შეასრულებთ, შეცვალეთ ორგანიზაციის ავტო დონე, რომელიც მარშრუტად ან სარეზერვო ვარიანტად გამოიყენება.",
+    "providersFilteredEmpty": "ამ ფილტრებს არცერთი პროვაიდერი არ ემთხვევა.",
+    "providerFiltersTitle": "პროვაიდერების ფილტრები",
+    "providerFiltersOpen": "ფილტრები",
+    "providerFilterNoTraining": "ტრენინგის გარეშე",
+    "providerFilterZdr": "მონაცემების ნულოვანი შენახვა (ZDR)",
+    "providerFilterReported": "მითითებული",
+    "providerFilterNotGuaranteed": "გარანტირებული არ არის",
+    "providerFilterLocation": "სათავო ოფისი",
+    "providerFilterLocationEmpty": "სათავო ოფისის ინფორმაცია მიუწვდომელია.",
+    "providerFilterChipNoTraining": "ტრენინგის გარეშე: {{value}}",
+    "providerFilterChipZdr": "ZDR: {{value}}",
+    "providerFilterChipLocation": "მდებარეობა: {{value}}",
+    "providerFilterRemove": "წაშალეთ {{filter}}",
+    "providerMetadataError": "პროვაიდერის დეტალები ვერ ჩაიტვირთა.",
+    "providerMetadataErrorDescription": "ხელახლა სცადეთ პოლიტიკის ნიშნებისა და სათავო ოფისის ფილტრების სანახავად.",
+    "providerBadgeSafetyOnly": "მხოლოდ უსაფრთხოება",
+    "providerBadgeByokRequired": "BYOK საჭიროა"
   },
   "settingsSearch": {
     "placeholder": "პარამეტრების ძებნა",

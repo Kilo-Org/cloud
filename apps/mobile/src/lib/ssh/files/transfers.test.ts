@@ -184,6 +184,54 @@ it('coalesces rapid progress ticks into a leading and trailing update', async ()
   });
 });
 
+it('re-arms the coalesce window after a trailing publish', async () => {
+  const upload = captureUploadProgress();
+  const id = startTestUpload();
+  await vi.waitFor(() => {
+    expect(ssh.upload).toHaveBeenCalledTimes(1);
+  });
+  const publishes: number[] = [];
+  const unsubscribe = subscribeTransfers(() => {
+    publishes.push(transferBytes(id) ?? -1);
+  });
+  vi.useFakeTimers();
+  try {
+    upload.progress(10, 100);
+    upload.progress(20, 100);
+    expect(publishes).toEqual([10]);
+
+    vi.advanceTimersByTime(PROGRESS_COALESCE_MS);
+    expect(publishes).toEqual([10, 20]);
+    expect(transferBytes(id)).toBe(20);
+
+    // A tick at the boundary pends inside the re-armed window instead of
+    // publishing a second time at the same instant.
+    upload.progress(30, 100);
+    expect(publishes).toEqual([10, 20]);
+    expect(transferBytes(id)).toBe(20);
+    vi.advanceTimersByTime(PROGRESS_COALESCE_MS - 1);
+    expect(publishes).toEqual([10, 20]);
+    vi.advanceTimersByTime(1);
+    expect(publishes).toEqual([10, 20, 30]);
+    expect(transferBytes(id)).toBe(30);
+
+    // An unchanged tick pends without publishing and lets the window expire
+    // without re-arming.
+    upload.progress(30, 100);
+    expect(vi.getTimerCount()).toBe(1);
+    vi.advanceTimersByTime(PROGRESS_COALESCE_MS);
+    expect(publishes).toEqual([10, 20, 30]);
+    expect(vi.getTimerCount()).toBe(0);
+  } finally {
+    vi.useRealTimers();
+    unsubscribe();
+  }
+  upload.finish();
+  await vi.waitFor(() => {
+    expect(transfersSnapshot().find(row => row.id === id)?.status).toBe('done');
+  });
+});
+
 it('flushes pending progress immediately on a terminal transition', async () => {
   const upload = captureUploadProgress();
   const id = startTestUpload();

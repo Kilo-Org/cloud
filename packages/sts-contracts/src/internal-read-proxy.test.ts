@@ -2,6 +2,7 @@ import { describe, expect, it } from 'vitest';
 import type { AuditEvent } from './audit';
 import { OCSF_API_ACTIVITY, OCSF_CLASS } from './audit';
 import {
+  INTERNAL_READ_PROXY_AUDIT_ERROR_CODE_PATTERN,
   INTERNAL_READ_PROXY_AUDIT_EVENT_TYPES,
   INTERNAL_READ_PROXY_AUDIT_EVENT_TYPE_PREFIX,
   INTERNAL_READ_PROXY_AUDIT_SOURCE_PREFIX,
@@ -17,6 +18,7 @@ import {
   INTERNAL_READ_PROXY_TOKEN_PATTERN,
   INTERNAL_READ_PROXY_TOKEN_PREFIX,
   INTERNAL_READ_PROXY_UPSTREAM_CREDENTIAL_PREFIXES,
+  InternalReadProxyAuditErrorCodeSchema,
   InternalReadProxyDbQueryRequestSchema,
   InternalReadProxyDbQueryResultSchema,
   InternalReadProxyMintBindingTargetSchema,
@@ -759,6 +761,75 @@ describe('internal-read-proxy contracts', () => {
     workloadEvent.data.actor = { kind: 'workload', id: 'kwf-janitor-sentry' };
     expect(isInternalReadProxyAuditEvent(workloadEvent)).toBe(true);
     expect(isInternalReadProxyAuditEvent(sampleEvent())).toBe(true);
+  });
+
+  it('accepts bounded errorCode on query.failed events and rejects unbounded or secret values', () => {
+    const dbFailed = (errorCode?: string): AuditEvent['data']['attributes'] => {
+      const attrs: AuditEvent['data']['attributes'] = {
+        service: 'db',
+        tokenId: '22222222-2222-4222-8222-222222222222',
+        operation: 'query',
+        sqlSha256: 'a'.repeat(64),
+        sqlLength: 8,
+        sqlPreview: 'SELECT 1',
+        resultStatus: 'query_error',
+        bytesOut: 42,
+      };
+      if (errorCode !== undefined) attrs.errorCode = errorCode;
+      return attrs;
+    };
+    const upstreamFailed = (errorCode?: string): AuditEvent['data']['attributes'] => {
+      const attrs: AuditEvent['data']['attributes'] = {
+        ...AXIOM_REQUEST_ATTRS,
+        resultStatus: 'query_error',
+        bytesOut: 24,
+      };
+      if (errorCode !== undefined) attrs.errorCode = errorCode;
+      return attrs;
+    };
+
+    expect(INTERNAL_READ_PROXY_AUDIT_ERROR_CODE_PATTERN.test('57014')).toBe(true);
+    expect(InternalReadProxyAuditErrorCodeSchema.safeParse('ROW_TOO_LARGE').success).toBe(true);
+    for (const errorCode of ['57014', '55P03', 'ROW_TOO_LARGE', 'DB_UNAVAILABLE', 'TypeError']) {
+      expect(
+        isInternalReadProxyAuditEvent(
+          eventWith('ai.kilo.internal_read_proxy.query.failed', dbFailed(errorCode))
+        )
+      ).toBe(true);
+      expect(
+        isInternalReadProxyAuditEvent(
+          eventWith('ai.kilo.internal_read_proxy.query.failed', upstreamFailed(errorCode))
+        )
+      ).toBe(true);
+    }
+    // Absence stays valid for rolling compatibility with queued events.
+    expect(
+      isInternalReadProxyAuditEvent(
+        eventWith('ai.kilo.internal_read_proxy.query.failed', dbFailed())
+      )
+    ).toBe(true);
+    expect(
+      isInternalReadProxyAuditEvent(
+        eventWith('ai.kilo.internal_read_proxy.query.failed', upstreamFailed())
+      )
+    ).toBe(true);
+    for (const invalid of [
+      'bad-code',
+      'free text error',
+      'A'.repeat(65),
+      ['phx_', 'A'.repeat(20)].join(''),
+    ]) {
+      expect(
+        isInternalReadProxyAuditEvent(
+          eventWith('ai.kilo.internal_read_proxy.query.failed', dbFailed(invalid))
+        )
+      ).toBe(false);
+      expect(
+        isInternalReadProxyAuditEvent(
+          eventWith('ai.kilo.internal_read_proxy.query.failed', upstreamFailed(invalid))
+        )
+      ).toBe(false);
+    }
   });
 
   it('rejects an operation that belongs to another service', () => {

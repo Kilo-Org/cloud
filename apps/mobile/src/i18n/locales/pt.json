@@ -5301,7 +5301,8 @@
     "metadataFailureProvider": "erro do provedor",
     "metadataFailureTool": "erro da ferramenta",
     "metadataStopped": "A última interação foi interrompida",
-    "metadataFailureOther": "erro não especificado"
+    "metadataFailureOther": "erro não especificado",
+    "capped": "A mostrar os relatórios mais recentes."
   },
   "systemSearch": {
     "couldNotOpenResult": "Não foi possível abrir este resultado de pesquisa"
@@ -5690,7 +5691,24 @@
     "enableNewModels": "Ativar novos modelos por predefinição",
     "enableNewModelsNote": "Os membros podem utilizar novos modelos assim que um fornecedor ativado os disponibilizar.",
     "disableNewModelsNote": "Os novos modelos permanecem desativados até um administrador os ativar no separador Modelos. Cada novo modelo é registado no registo de auditoria.",
-    "newModelsAutoTierRefusal": "Substitua qualquer nível Organization Auto utilizado como rota ou alternativa antes de desativar os novos modelos por predefinição."
+    "newModelsAutoTierRefusal": "Substitua qualquer nível Organization Auto utilizado como rota ou alternativa antes de desativar os novos modelos por predefinição.",
+    "providersFilteredEmpty": "Nenhum fornecedor corresponde a estes filtros.",
+    "providerFiltersTitle": "Filtros de fornecedores",
+    "providerFiltersOpen": "Filtros",
+    "providerFilterNoTraining": "Sem treino",
+    "providerFilterZdr": "Retenção zero de dados (ZDR)",
+    "providerFilterReported": "Comunicado",
+    "providerFilterNotGuaranteed": "Não garantido",
+    "providerFilterLocation": "Sede",
+    "providerFilterLocationEmpty": "Não existem informações sobre a sede.",
+    "providerFilterChipNoTraining": "Sem treino: {{value}}",
+    "providerFilterChipZdr": "ZDR: {{value}}",
+    "providerFilterChipLocation": "Localização: {{value}}",
+    "providerFilterRemove": "Remover {{filter}}",
+    "providerMetadataError": "Não foi possível carregar os detalhes do fornecedor.",
+    "providerMetadataErrorDescription": "Tente novamente para ver os distintivos de política e os filtros de sede.",
+    "providerBadgeSafetyOnly": "Apenas segurança",
+    "providerBadgeByokRequired": "Requer BYOK"
   },
   "settingsSearch": {
     "placeholder": "Pesquisar nas preferências",

@@ -159,8 +159,8 @@ export function CreditPurchaseScreen() {
     // place for as long as the device reports itself offline.
     ...SETTLE_WHILE_OFFLINE,
   });
-  const creditBlocksQuery = useQuery({
-    ...trpc.user.getCreditBlocks.queryOptions({}),
+  const creditSummaryQuery = useQuery({
+    ...trpc.user.getCreditSummary.queryOptions({}),
     ...SETTLE_WHILE_OFFLINE,
   });
 
@@ -220,8 +220,8 @@ export function CreditPurchaseScreen() {
   // expiring block, it says nothing about the purchase terms, so the pack group
   // must state them itself.
   const balanceStatesNoExpiry =
-    creditBlocksQuery.isSuccess &&
-    getNextCreditExpiry(creditBlocksQuery.data.creditBlocks) === undefined;
+    creditSummaryQuery.isSuccess &&
+    getNextCreditExpiry(creditSummaryQuery.data.expiringCreditGroups) === undefined;
   const expiryNote =
     expiryCaption !== undefined && !(balanceStatesNoExpiry && !expiryCaption.expires)
       ? t(expiryCaption.key)
@@ -323,15 +323,15 @@ export function CreditPurchaseScreen() {
     // line the Profile credits card also shows, "expiry unavailable" when the
     // read fails, or the skeleton. A longer locale wraps the caption and grows
     // the card instead of truncating it.
-    if (creditBlocksQuery.isError) {
+    if (creditSummaryQuery.isError) {
       return <Text variant="caption">{t('credits.expiryUnavailable')}</Text>;
     }
-    if (creditBlocksQuery.isPending) {
+    if (creditSummaryQuery.isPending) {
       return <Skeleton className="h-3 w-40 max-w-full rounded" />;
     }
     return (
       <CreditExpiryNote
-        creditBlocks={creditBlocksQuery.data.creditBlocks}
+        creditBlocks={creditSummaryQuery.data.expiringCreditGroups}
         hiddenAmount={hideBalanceAmount ? HIDDEN_BALANCE : undefined}
         emptyMessage={t('credits.noExpiringCredits')}
       />

@@ -45,6 +45,7 @@ import {
   acceptedSubmissionAttachmentIdsToRemove,
   getChatInputPresentationCommands,
   isWorktreeNewChatCommand,
+  parseSlashCommand,
   shouldRejectAttachedSlashCommand,
 } from '../chat-input-attachments';
 import {
@@ -423,13 +424,7 @@ export function CloudComposer({
       // client-rejected send must leave its rows pending so the reaper can
       // delete the orphaned objects.
       let accepted = false;
-      const slashMatch = onSendCommand
-        ? /^\s*\/([\w.-]+)(?:\s+([\s\S]*))?\s*$/.exec(trimmed)
-        : null;
-      const slashCommand =
-        slashMatch && slashCommands?.some(c => c.trigger === slashMatch[1])
-          ? { command: slashMatch[1], args: slashMatch[2]?.trim() ?? '' }
-          : null;
+      const slashCommand = onSendCommand ? parseSlashCommand(trimmed, slashCommands) : null;
 
       if (
         shouldRejectAttachedSlashCommand(

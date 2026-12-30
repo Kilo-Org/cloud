@@ -5105,7 +5105,8 @@
     "metadataFailureProvider": "pakkuja viga",
     "metadataFailureTool": "tööriista viga",
     "metadataStopped": "Viimane voor peatati",
-    "metadataFailureOther": "täpsustamata viga"
+    "metadataFailureOther": "täpsustamata viga",
+    "capped": "Kuvatakse kõige hiljutisemad ülevaated."
   },
   "systemSearch": {
     "couldNotOpenResult": "Otsingutulemust ei õnnestunud avada"
@@ -5492,7 +5493,24 @@
     "enableNewModels": "Luba uued mudelid vaikimisi",
     "enableNewModelsNote": "Liikmed saavad uusi mudeleid kasutada kohe, kui lubatud teenusepakkuja need pakub.",
     "disableNewModelsNote": "Uued mudelid jäävad välja lülitatuks, kuni administraator need vahekaardil Mudelid sisse lülitab. Iga uus mudel lisatakse auditi logisse.",
-    "newModelsAutoTierRefusal": "Enne uute mudelite vaikimisi väljalülitamist asenda iga marsruudina või varuvariandina kasutatav organisatsiooni automaatne tase."
+    "newModelsAutoTierRefusal": "Enne uute mudelite vaikimisi väljalülitamist asenda iga marsruudina või varuvariandina kasutatav organisatsiooni automaatne tase.",
+    "providersFilteredEmpty": "Nende filtritega ei vasta ükski teenusepakkuja.",
+    "providerFiltersTitle": "Teenusepakkujate filtrid",
+    "providerFiltersOpen": "Filtrid",
+    "providerFilterNoTraining": "Treeninguta",
+    "providerFilterZdr": "Andmete säilitamine puudub (ZDR)",
+    "providerFilterReported": "Teatatud",
+    "providerFilterNotGuaranteed": "Pole tagatud",
+    "providerFilterLocation": "Peakorter",
+    "providerFilterLocationEmpty": "Peakorteri teave pole saadaval.",
+    "providerFilterChipNoTraining": "Treeninguta: {{value}}",
+    "providerFilterChipZdr": "ZDR: {{value}}",
+    "providerFilterChipLocation": "Asukoht: {{value}}",
+    "providerFilterRemove": "Eemalda {{filter}}",
+    "providerMetadataError": "Teenusepakkuja üksikasju ei õnnestunud laadida.",
+    "providerMetadataErrorDescription": "Poliitikamärkide ja peakorteri filtrite nägemiseks proovi uuesti.",
+    "providerBadgeSafetyOnly": "Ainult ohutus",
+    "providerBadgeByokRequired": "Nõuab BYOK-i"
   },
   "settingsSearch": {
     "placeholder": "Eelistuste otsing",

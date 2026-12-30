@@ -1,6 +1,4 @@
-import { type ReactNode } from 'react';
-
-import { type Copy, tenth } from './active-agents-widget-parts';
+import { type Copy, type SceneChild, tenth } from './active-agents-widget-parts';
 
 export type Phase = 'locked' | 'updating' | 'empty' | 'content';
 
@@ -22,12 +20,12 @@ export function phaseOf(copy: Copy): Phase {
  * every optional block present), `height` what it draws now. `draw` gets the
  * offset from its design position; an absent `draw` omits the block.
  */
-export type Block = {
+export type Block<T = SceneChild> = {
   top: number;
   bottom: number;
   height?: number;
   shrink?: number;
-  draw?: (dy: number) => ReactNode[];
+  draw?: (dy: number) => T[];
 };
 
 type Edges = { top: number; bottom: number };
@@ -38,7 +36,12 @@ type Edges = { top: number; bottom: number };
  * pools in one hole, and a short cell takes the shortfall from each gap's
  * shrinkable share. `slack` is the free height before it is spread.
  */
-export function stack(spec: { blocks: Block[]; design: Edges; edges: Edges; tailShrink?: number }) {
+export function stack<T = SceneChild>(spec: {
+  blocks: Block<T>[];
+  design: Edges;
+  edges: Edges;
+  tailShrink?: number;
+}) {
   const { blocks, design, edges } = spec;
   let previousBottom = design.top;
   let natural = 0;
@@ -62,7 +65,7 @@ export function stack(spec: { blocks: Block[]; design: Edges; edges: Edges; tail
   const draw = () => {
     let y = edges.top;
     let previous = design.top;
-    const nodes: ReactNode[] = [];
+    const nodes: T[] = [];
     for (const block of blocks) {
       const gap = block.top - previous;
       previous = block.bottom;

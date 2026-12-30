@@ -187,7 +187,9 @@ export function convertHtmlToMarkdownWithTail(value: string): ConvertedMarkdown 
     };
   }
   const masks = scanMarkdownCode(value);
-  const nodes = parseMarkdownHtml(value, masks);
+  // Without a `<`, the tree can only hold text nodes, which `openTailStart`
+  // ignores and `renderMarkdown` never runs for; skip building and walking it.
+  const nodes: readonly HtmlNode[] = value.includes('<') ? parseMarkdownHtml(value, masks) : [];
   const tailStart = openTailStart(value, masks, nodes);
   if (!nodes.some(node => node.kind === 'element')) {
     return { markdown: value, tailStart };

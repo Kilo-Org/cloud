@@ -19,6 +19,7 @@ import {
   overwriteFilePartCacheEntry,
   useFilePartCache,
 } from '@/components/agents/file-part-cache';
+import type * as Base64DataUrlModule from '@/lib/base64-data-url';
 import { setSignOutActive } from '@/lib/auth/sign-out-state';
 
 type FileInstance = {
@@ -119,8 +120,22 @@ vi.mock('@/lib/share-remote-file', () => ({
     `${id}-${filename.replaceAll(/[^a-zA-Z0-9._-]/g, '_')}`,
 }));
 
+const base64DataUrlMock = vi.hoisted(() => ({ stripCalls: 0 }));
+
+vi.mock('@/lib/base64-data-url', async importOriginal => {
+  const actual = await importOriginal<typeof Base64DataUrlModule>();
+  return {
+    ...actual,
+    stripDataUrlBase64Prefix: (...args: Parameters<typeof actual.stripDataUrlBase64Prefix>) => {
+      base64DataUrlMock.stripCalls += 1;
+      return actual.stripDataUrlBase64Prefix(...args);
+    },
+  };
+});
+
 beforeEach(() => {
   vi.clearAllMocks();
+  base64DataUrlMock.stripCalls = 0;
   fileInstances.length = 0;
   expoFileSystemMock.deletedUris.length = 0;
   expoFileSystemMock.resetFileSystem();
@@ -203,6 +218,28 @@ describe('cacheFilePart', () => {
       expect(getFilePartCacheEntry('part-1')?.url).toBe(expectedCacheUri('part-1', 'report.pdf'));
     });
     expect(file?.written).toEqual({ content: 'QUJD', encoding: 'base64' });
+  });
+
+  it('strips each base64 data: payload exactly once and writes that payload', async () => {
+    const payloads = ['QUJD', 'QUJ=', 'QQ=='];
+    for (const [index, base64] of payloads.entries()) {
+      const partId = `part-strip-once-${index}`;
+      cacheFilePart(partId, {
+        url: `data:application/pdf;base64,${base64}`,
+        mime: 'application/pdf',
+        filename: `${partId}.pdf`,
+      });
+
+      expect(base64DataUrlMock.stripCalls).toBe(index + 1);
+      expect(fileInstances[index]?.written).toEqual({ content: base64, encoding: 'base64' });
+    }
+
+    await vi.waitFor(() => {
+      expect(getFilePartCacheEntry('part-strip-once-2')?.url).toBe(
+        expectedCacheUri('part-strip-once-2', 'part-strip-once-2.pdf')
+      );
+    });
+    expect(base64DataUrlMock.stripCalls).toBe(payloads.length);
   });
 
   it('stores an http(s) URL as-is without writing to disk', () => {
@@ -348,6 +385,24 @@ describe('overwriteFilePartCacheEntry', () => {
     expect(fileInstances[1]?.written).toEqual({ content: 'REVG', encoding: 'base64' });
     expect(expoFileSystemMock.deletedUris).not.toContain(cacheUri);
     expect(getFilePartCacheEntry('part-data-same-name')?.url).toBe(cacheUri);
+  });
+
+  it('strips a base64 data: payload once when overwriting', async () => {
+    const base64 = 'REVG';
+    overwriteFilePartCacheEntry('part-overwrite-single-strip', {
+      url: `data:application/pdf;base64,${base64}`,
+      mime: 'application/pdf',
+      filename: 'report.pdf',
+    });
+
+    expect(base64DataUrlMock.stripCalls).toBe(1);
+    expect(fileInstances[0]?.written).toEqual({ content: base64, encoding: 'base64' });
+    await vi.waitFor(() => {
+      expect(getFilePartCacheEntry('part-overwrite-single-strip')?.url).toBe(
+        expectedCacheUri('part-overwrite-single-strip', 'report.pdf')
+      );
+    });
+    expect(base64DataUrlMock.stripCalls).toBe(1);
   });
 
   it('keeps attachmentRef and clears resolveFailed after a failed resolve', () => {

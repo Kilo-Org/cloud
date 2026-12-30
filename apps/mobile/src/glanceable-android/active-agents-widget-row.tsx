@@ -1,7 +1,5 @@
 'use no memo';
 
-import { type ReactNode } from 'react';
-
 import { actionsStart, canCreate, roundActions } from './active-agents-widget-actions';
 import { logo } from './active-agents-widget-glyphs';
 import { lockedStatusBlock } from './active-agents-widget-locked';
@@ -15,6 +13,8 @@ import {
   label,
   lineBox,
   PAD,
+  type SceneChild,
+  type SceneNode,
 } from './active-agents-widget-parts';
 import { statusRow } from './active-agents-widget-status';
 import { type Block, phaseOf, stack } from './active-agents-widget-stack';
@@ -48,7 +48,7 @@ function agentLine(f: Frame): string | null {
   return copy.title;
 }
 
-function header(f: Frame) {
+function header(f: Frame): SceneNode[] {
   const { copy } = f;
   const phase = phaseOf(copy);
   // A fixed design slot, and the footer is separately clamped by `insideBand`
@@ -168,7 +168,7 @@ function blocksFor(f: Frame): Block[] {
   ];
 }
 
-export function row(f: Frame): ReactNode[] {
+export function row(f: Frame): SceneChild[] {
   const blocks = blocksFor(f);
   const layout = (shown: Block[]) => {
     const last = shown.at(-1);

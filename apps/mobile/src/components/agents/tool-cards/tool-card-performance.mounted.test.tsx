@@ -8,10 +8,7 @@ import { beforeEach, describe, expect, it, vi } from 'vitest';
 import type * as ReadToolMarkdownModule from '../read-tool-markdown';
 import type * as ToolDiffModelModule from '../tool-diff-model';
 import type * as ToolListModelModule from '../tool-list-model';
-import type * as ToolPatchMarkerPathsModule from '../tool-patch-marker-paths';
-import type * as ToolPatchModelModule from '../tool-patch-model';
 import { EditToolCardBody } from './edit-tool-card';
-import { PatchToolCardBody } from './patch-tool-card';
 import { ReadToolCardBody } from './read-tool-card';
 import { TodoToolCardBody } from './todo-tool-card';
 
@@ -20,8 +17,6 @@ const spies = vi.hoisted(() => ({
   buildMarkdownBody: vi.fn(),
   buildReadCodeBody: vi.fn(),
   buildToolDiffModel: vi.fn(),
-  buildToolPatchModel: vi.fn(),
-  markerPatchFilePaths: vi.fn(),
   buildTodoListModel: vi.fn(),
   buildResultRowsModel: vi.fn(),
   getToolImageAttachments: vi.fn(() => [] as FilePart[]),
@@ -48,7 +43,6 @@ vi.mock('../mono-scroll-block', () => ({ MonoScrollBlock: 'MonoScrollBlock' }));
 vi.mock('../read-markdown-body', () => ({ ReadMarkdownBody: 'ReadMarkdownBody' }));
 vi.mock('../code-block', () => ({ CodeBlock: 'CodeBlock' }));
 vi.mock('../tool-diff-preview', () => ({ ToolDiffPreview: 'ToolDiffPreview' }));
-vi.mock('../tool-patch-preview', () => ({ ToolPatchPreview: 'ToolPatchPreview' }));
 vi.mock('../tool-card-attachments', () => ({
   getToolImageAttachments: spies.getToolImageAttachments,
   getToolFileAttachments: spies.getToolFileAttachments,
@@ -69,16 +63,6 @@ vi.mock('../tool-diff-model', async importOriginal => {
   const actual = await importOriginal<typeof ToolDiffModelModule>();
   spies.buildToolDiffModel.mockImplementation(actual.buildToolDiffModel);
   return { ...actual, buildToolDiffModel: spies.buildToolDiffModel };
-});
-vi.mock('../tool-patch-model', async importOriginal => {
-  const actual = await importOriginal<typeof ToolPatchModelModule>();
-  spies.buildToolPatchModel.mockImplementation(actual.buildToolPatchModel);
-  return { ...actual, buildToolPatchModel: spies.buildToolPatchModel };
-});
-vi.mock('../tool-patch-marker-paths', async importOriginal => {
-  const actual = await importOriginal<typeof ToolPatchMarkerPathsModule>();
-  spies.markerPatchFilePaths.mockImplementation(actual.markerPatchFilePaths);
-  return { ...actual, markerPatchFilePaths: spies.markerPatchFilePaths };
 });
 vi.mock('../tool-list-model', async importOriginal => {
   const actual = await importOriginal<typeof ToolListModelModule>();
@@ -143,8 +127,6 @@ beforeEach(() => {
   spies.buildMarkdownBody.mockClear();
   spies.buildReadCodeBody.mockClear();
   spies.buildToolDiffModel.mockClear();
-  spies.buildToolPatchModel.mockClear();
-  spies.markerPatchFilePaths.mockClear();
   spies.buildTodoListModel.mockClear();
   spies.buildResultRowsModel.mockClear();
   spies.getToolImageAttachments.mockClear();
@@ -360,99 +342,6 @@ describe('EditToolCardBody live updates', () => {
     previews = findByType(renderer.root, 'ToolDiffPreview');
     expect((propsAt(previews) as { model?: unknown }).model).not.toBe(firstModel);
     unmount(renderer);
-  });
-});
-
-describe('PatchToolCardBody live updates', () => {
-  function makePatchPart(patchText: string): ToolPart {
-    return {
-      id: 'patch-live-1',
-      sessionID: 's1',
-      messageID: 'm1',
-      type: 'tool',
-      callID: 'call-patch-live',
-      tool: 'apply_patch',
-      state: {
-        status: 'completed',
-        input: { patchText },
-        output: '',
-        title: 'apply_patch',
-        metadata: {},
-        time: { start: 1, end: 2 },
-      },
-    };
-  }
-
-  function withMarkerPaths(part: ToolPart, paths: string[]): ToolPart {
-    return {
-      ...part,
-      cloudDetail: {
-        version: 1,
-        revision: 2,
-        omitted: ['input.patchText'],
-        omittedCount: 1,
-        omittedBytes: 4096,
-        summary: { paths },
-      },
-    } as unknown as ToolPart;
-  }
-
-  it('memoizes the patch model and defers marker paths to the fallback', async () => {
-    const patchText = '*** Begin Patch\n*** Add File: src/a.ts\n+const a = 1;\n*** End Patch';
-    const part = withMarkerPaths(makePatchPart(patchText), ['src/a.ts']);
-    const renderer = await render(createElement(PatchToolCardBody, { part }));
-    expect(spies.buildToolPatchModel).toHaveBeenCalledTimes(1);
-    expect(spies.markerPatchFilePaths).not.toHaveBeenCalled();
-    let previews = findByType(renderer.root, 'ToolPatchPreview');
-    expect(previews).toHaveLength(1);
-    const firstModel = (propsAt(previews) as { model?: unknown }).model;
-
-    const unrelated: ToolPart = {
-      ...part,
-      id: 'patch-live-2',
-      state: {
-        ...(part.state as Extract<ToolPart['state'], { status: 'completed' }>),
-        time: { start: 2, end: 3 },
-      },
-    };
-    update(renderer, createElement(PatchToolCardBody, { part: unrelated }));
-    expect(spies.buildToolPatchModel).toHaveBeenCalledTimes(1);
-    expect(spies.markerPatchFilePaths).not.toHaveBeenCalled();
-    previews = findByType(renderer.root, 'ToolPatchPreview');
-    expect((propsAt(previews) as { model?: unknown }).model).toBe(firstModel);
-
-    const changedPatchText =
-      '*** Begin Patch\n*** Add File: src/b.ts\n+const b = 2;\n*** End Patch';
-    const changed: ToolPart = {
-      ...unrelated,
-      state: {
-        ...(part.state as Extract<ToolPart['state'], { status: 'completed' }>),
-        input: { patchText: changedPatchText },
-      },
-    };
-    update(renderer, createElement(PatchToolCardBody, { part: changed }));
-    expect(spies.buildToolPatchModel).toHaveBeenCalledTimes(2);
-    expect(spies.markerPatchFilePaths).not.toHaveBeenCalled();
-    previews = findByType(renderer.root, 'ToolPatchPreview');
-    expect(previews).toHaveLength(1);
-    const changedPreview = propsAt(previews) as {
-      model?: { files?: { path: string }[] };
-    };
-    expect(changedPreview.model).toMatchObject({ files: [{ path: 'src/b.ts' }] });
-    unmount(renderer);
-
-    spies.buildToolPatchModel.mockClear();
-    spies.markerPatchFilePaths.mockClear();
-    const fallback = withMarkerPaths(makePatchPart('garbage'), ['src/a.ts']);
-    const fallbackRenderer = await render(createElement(PatchToolCardBody, { part: fallback }));
-    expect(spies.buildToolPatchModel).toHaveBeenCalledTimes(1);
-    expect(spies.markerPatchFilePaths).toHaveBeenCalledTimes(1);
-    expect(
-      findByType(fallbackRenderer.root, 'Text').some(
-        node => (node.props as { children?: unknown }).children === 'src/a.ts'
-      )
-    ).toBe(true);
-    unmount(fallbackRenderer);
   });
 });
 

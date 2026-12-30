@@ -687,7 +687,41 @@ describe('ActiveAgentsDeadlineReceiver', () => {
 
   it('stores the deadline before it arms the alarm', () => {
     const replace = body(DEADLINE, 'private fun replace(');
-    expect(replace.indexOf('if (!editor.commit())')).toBeLessThan(replace.indexOf('AlarmManager'));
-    expect(replace).toContain('if (deadline <= System.currentTimeMillis())');
+    const arm = body(DEADLINE, 'private fun armAlarm(');
+    expect(replace.indexOf('if (!editor.commit())')).toBeLessThan(replace.indexOf('armAlarm('));
+    expect(arm).toContain('as AlarmManager');
+    expect(arm).toContain('if (deadline <= System.currentTimeMillis())');
+  });
+
+  it('schedules local widget redraws for the snapshot boundaries without a periodic tick', () => {
+    const write = body(DEADLINE, 'fun setWidgetSnapshot(');
+    const replace = body(DEADLINE, 'private fun replace(');
+    const redraw = body(DEADLINE, 'private fun redraw(');
+    expect(DEADLINE).toContain('private const val WIDGET_REDRAW = "widget-redraw"');
+    expect(write).toContain('parseTimes(redrawTimesJson)');
+    expect(replace).toContain('putString(REDRAW_TIMES, JSONArray(scheduledRedraws).toString())');
+    expect(replace).toContain('armAlarm(context, WIDGET_REDRAW, redrawDeadline, redrawGeneration)');
+    expect(redraw).toContain('deadline != intent.getLongExtra(DEADLINE, 0)');
+    expect(redraw).toContain('generation != intent.getStringExtra(GENERATION)');
+    expect(replace).toContain('it > now');
+    expect(replace).not.toContain('it < deadline');
+    expect(replace).toContain('elapsedRedraw');
+    expect(redraw).toContain('armAlarm(context, WIDGET_REDRAW, next, nextGeneration)');
+    expect(redraw).toContain('triggerWidgetRedraw(context)');
+    expect(DEADLINE).toContain('context.sendBroadcast(');
+    expect(DEADLINE).toContain('Intent(AppWidgetManager.ACTION_APPWIDGET_UPDATE)');
+  });
+
+  it('keeps pending redraws when the widget expires and restores them after boot', () => {
+    const expire = body(DEADLINE, 'private fun expire(');
+    const restore = body(DEADLINE, 'private fun restoreWidgetDeadline(');
+    expect(expire).not.toContain('remove(WIDGET_REDRAW)');
+    expect(expire).not.toContain('cancelAlarm(context, WIDGET_REDRAW)');
+    expect(restore).toContain('preferences.getLong(WIDGET_REDRAW, 0)');
+    expect(restore).toContain('redraw(context, Intent(WIDGET_REDRAW)');
+    expect(restore).not.toContain('if (deadline <= 0) return');
+    expect(restore.indexOf('preferences.getLong(WIDGET_REDRAW, 0)')).toBeGreaterThan(
+      restore.indexOf('if (deadline > 0)')
+    );
   });
 });

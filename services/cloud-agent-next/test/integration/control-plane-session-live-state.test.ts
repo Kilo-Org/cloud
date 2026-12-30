@@ -16,6 +16,8 @@ import { seedRegistration } from './helpers/seed-registration.js';
 const sessions = (env as unknown as { SANDBOX_SESSION: DurableObjectNamespace<SandboxSessionV2> })
   .SANDBOX_SESSION;
 const scaledTimers = resolveControlPlaneTimers({ CONTROL_PLANE_TIMER_DIVISOR: '10' }).session;
+const realSetTimeout = globalThis.setTimeout;
+const realDateNow = Date.now;
 
 async function fixture(organizationId?: string) {
   const sessionId = `workspace_${crypto.randomUUID()}`;
@@ -74,24 +76,17 @@ function nativeEvent(kiloSessionId: string, type: string): ControlPlaneEvent {
   };
 }
 
-async function recorded(stub: DurableObjectStub<SandboxSessionV2>) {
-  return runInDurableObject(stub, async (_instance, state) => {
-    return (
-      (await state.storage.get<TestSessionIngestLiveState[]>(TEST_SESSION_INGEST_LIVE_STATE_KEY)) ??
-      []
-    );
-  });
-}
-
+// Polls with real timers so it can wait on Durable Object I/O and events while
+// a test has fake timers installed for the object's own deadlines.
 async function waitFor(
   check: () => Promise<boolean>,
   message: string,
   timeoutMs = 3_000
 ): Promise<void> {
-  const started = Date.now();
-  while (Date.now() - started < timeoutMs) {
+  const started = realDateNow();
+  while (realDateNow() - started < timeoutMs) {
     if (await check()) return;
-    await new Promise(resolve => setTimeout(resolve, 20));
+    await new Promise(resolve => realSetTimeout(resolve, 20));
   }
   throw new Error(`Timed out waiting for ${message}`);
 }
@@ -351,30 +346,39 @@ describe('session live-state publications', () => {
   it('closes a status-stream upgrade socket that resolves after the deadline', async () => {
     const { stub } = await fixture();
     await runInDurableObject(stub, async (instance, state) => {
-      const chat = new WebSocketPair();
-      state.acceptWebSocket(chat[1], ['stream']);
-      let closeSpy: ReturnType<typeof vi.spyOn> | null = null;
-      (instance as unknown as { sandboxPeerFor: unknown }).sandboxPeerFor = () => ({
-        fetch: async () => {
-          await new Promise(resolve =>
-            setTimeout(resolve, scaledTimers.sandboxStatusOpenDeadlineMs + 200)
-          );
-          const upstream = new WebSocketPair();
-          closeSpy = vi.spyOn(upstream[0], 'close');
-          return new Response(null, { status: 101, webSocket: upstream[0] });
-        },
-        getStatusSnapshot: async () => unavailableSnapshot,
-      });
-      await (
-        instance as unknown as { openSandboxStatusSubscription: () => Promise<void> }
-      ).openSandboxStatusSubscription();
-      await new Promise(resolve => setTimeout(resolve, 500));
-      expect(closeSpy).not.toBeNull();
-      expect(closeSpy).toHaveBeenCalled();
-      expect(
-        (instance as unknown as { sandboxStatusSubscription: WebSocket | null })
-          .sandboxStatusSubscription
-      ).toBeNull();
+      vi.useFakeTimers({ toFake: ['Date', 'setTimeout', 'clearTimeout'] });
+      try {
+        const chat = new WebSocketPair();
+        state.acceptWebSocket(chat[1], ['stream']);
+        let closeSpy: ReturnType<typeof vi.spyOn> | null = null;
+        (instance as unknown as { sandboxPeerFor: unknown }).sandboxPeerFor = () => ({
+          fetch: async () => {
+            await new Promise(resolve =>
+              setTimeout(resolve, scaledTimers.sandboxStatusOpenDeadlineMs + 200)
+            );
+            const upstream = new WebSocketPair();
+            closeSpy = vi.spyOn(upstream[0], 'close');
+            return new Response(null, { status: 101, webSocket: upstream[0] });
+          },
+          getStatusSnapshot: async () => unavailableSnapshot,
+        });
+        const opening = (
+          instance as unknown as { openSandboxStatusSubscription: () => Promise<void> }
+        ).openSandboxStatusSubscription();
+        await vi.advanceTimersByTimeAsync(scaledTimers.sandboxStatusOpenDeadlineMs);
+        await opening;
+        expect(closeSpy).toBeNull();
+        await vi.advanceTimersByTimeAsync(200);
+        await vi.advanceTimersByTimeAsync(0);
+        expect(closeSpy).not.toBeNull();
+        expect(closeSpy).toHaveBeenCalled();
+        expect(
+          (instance as unknown as { sandboxStatusSubscription: WebSocket | null })
+            .sandboxStatusSubscription
+        ).toBeNull();
+      } finally {
+        vi.useRealTimers();
+      }
     });
   }, 15_000);
 
@@ -424,57 +428,61 @@ describe('session live-state publications', () => {
   it('settles a cancelled status reopen and does not open it again', async () => {
     const { stub } = await fixture();
     await runInDurableObject(stub, async (instance, state) => {
-      const chat = new WebSocketPair();
-      state.acceptWebSocket(chat[1], ['stream']);
-      const statusStreamFetches: string[] = [];
-      let sandboxSide: WebSocket | null = null;
-      (instance as unknown as { sandboxPeerFor: unknown }).sandboxPeerFor = () => ({
-        fetch: async (request: Request) => {
-          statusStreamFetches.push(request.url);
-          const upstream = new WebSocketPair();
-          sandboxSide = upstream[1];
-          sandboxSide.accept();
-          return new Response(null, { status: 101, webSocket: upstream[0] });
-        },
-        getStatusSnapshot: async () => unavailableSnapshot,
-      });
-      const session = instance as unknown as {
-        openSandboxStatusSubscription: () => Promise<void>;
-        closeSandboxStatusSubscriptionIfIdle: () => void;
-        sandboxStatusSubscription: WebSocket | null;
-        sandboxStatusRetryTimer: ReturnType<typeof setTimeout> | null;
-        sandboxStatusRetryResolve: ((fire: boolean) => void) | null;
-      };
+      vi.useFakeTimers({ toFake: ['Date', 'setTimeout', 'clearTimeout'] });
+      try {
+        const chat = new WebSocketPair();
+        state.acceptWebSocket(chat[1], ['stream']);
+        const statusStreamFetches: string[] = [];
+        let sandboxSide: WebSocket | null = null;
+        (instance as unknown as { sandboxPeerFor: unknown }).sandboxPeerFor = () => ({
+          fetch: async (request: Request) => {
+            statusStreamFetches.push(request.url);
+            const upstream = new WebSocketPair();
+            sandboxSide = upstream[1];
+            sandboxSide.accept();
+            return new Response(null, { status: 101, webSocket: upstream[0] });
+          },
+          getStatusSnapshot: async () => unavailableSnapshot,
+        });
+        const session = instance as unknown as {
+          openSandboxStatusSubscription: () => Promise<void>;
+          closeSandboxStatusSubscriptionIfIdle: () => void;
+          sandboxStatusSubscription: WebSocket | null;
+          sandboxStatusRetryTimer: ReturnType<typeof setTimeout> | null;
+          sandboxStatusRetryResolve: ((fire: boolean) => void) | null;
+        };
 
-      await session.openSandboxStatusSubscription();
-      expect(statusStreamFetches).toHaveLength(1);
+        await session.openSandboxStatusSubscription();
+        expect(statusStreamFetches).toHaveLength(1);
 
-      // The sandbox closes the proxy while the chat socket is still open: one reopen is armed.
-      if (sandboxSide === null) throw new Error('Missing sandbox side socket');
-      (sandboxSide as WebSocket).close(1000, 'proxy closed');
-      await waitFor(async () => session.sandboxStatusRetryTimer !== null, 'the reopen timer');
+        // The sandbox closes the proxy while the chat socket is still open: one reopen is armed.
+        if (sandboxSide === null) throw new Error('Missing sandbox side socket');
+        (sandboxSide as WebSocket).close(1000, 'proxy closed');
+        await waitFor(async () => session.sandboxStatusRetryTimer !== null, 'the reopen timer');
 
-      // Wrap the promise's own resolver, so a cancel that only clears the timer is visible.
-      let settledWith: boolean | undefined;
-      const settle = session.sandboxStatusRetryResolve;
-      if (settle === null) throw new Error('Missing reopen resolver');
-      session.sandboxStatusRetryResolve = fire => {
-        settledWith = fire;
-        settle(fire);
-      };
+        // Wrap the promise's own resolver, so a cancel that only clears the timer is visible.
+        let settledWith: boolean | undefined;
+        const settle = session.sandboxStatusRetryResolve;
+        if (settle === null) throw new Error('Missing reopen resolver');
+        session.sandboxStatusRetryResolve = fire => {
+          settledWith = fire;
+          settle(fire);
+        };
 
-      // The last chat socket closes inside the reopen delay.
-      chat[1].close(1000, 'chat closed');
-      session.closeSandboxStatusSubscriptionIfIdle();
+        // The last chat socket closes inside the reopen delay.
+        chat[1].close(1000, 'chat closed');
+        session.closeSandboxStatusSubscriptionIfIdle();
 
-      expect(settledWith).toBe(false);
-      expect(session.sandboxStatusRetryTimer).toBeNull();
-      expect(session.sandboxStatusRetryResolve).toBeNull();
+        expect(settledWith).toBe(false);
+        expect(session.sandboxStatusRetryTimer).toBeNull();
+        expect(session.sandboxStatusRetryResolve).toBeNull();
 
-      await new Promise(resolve =>
-        setTimeout(resolve, scaledTimers.sandboxStatusReopenDelayMs + 200)
-      );
-      expect(statusStreamFetches).toHaveLength(1);
+        await vi.advanceTimersByTimeAsync(scaledTimers.sandboxStatusReopenDelayMs + 200);
+        await vi.advanceTimersByTimeAsync(0);
+        expect(statusStreamFetches).toHaveLength(1);
+      } finally {
+        vi.useRealTimers();
+      }
     });
   }, 15_000);
 
@@ -482,85 +490,96 @@ describe('session live-state publications', () => {
     const { stub } = await fixture();
     const statusStreamFetches: string[] = [];
     await runInDurableObject(stub, async (instance, state) => {
-      const chat = new WebSocketPair();
-      state.acceptWebSocket(chat[1], ['stream']);
-      let sandboxSide: WebSocket | null = null;
-      (instance as unknown as { sandboxPeerFor: unknown }).sandboxPeerFor = () => ({
-        fetch: async (request: Request) => {
-          statusStreamFetches.push(request.url);
-          const upstream = new WebSocketPair();
-          sandboxSide = upstream[1];
-          sandboxSide.accept();
-          return new Response(null, { status: 101, webSocket: upstream[0] });
-        },
-        getStatusSnapshot: async () => unavailableSnapshot,
-        release: async () => undefined,
-        getAcceptedHandleIssuerLocator: async () => null,
-      });
-      const session = instance as unknown as {
-        openSandboxStatusSubscription: () => Promise<void>;
-        sandboxStatusSubscription: WebSocket | null;
-        sandboxStatusRetryTimer: ReturnType<typeof setTimeout> | null;
-        sandboxStatusRetryResolve: ((fire: boolean) => void) | null;
-      };
+      vi.useFakeTimers({ toFake: ['Date', 'setTimeout', 'clearTimeout'] });
+      try {
+        const chat = new WebSocketPair();
+        state.acceptWebSocket(chat[1], ['stream']);
+        let sandboxSide: WebSocket | null = null;
+        (instance as unknown as { sandboxPeerFor: unknown }).sandboxPeerFor = () => ({
+          fetch: async (request: Request) => {
+            statusStreamFetches.push(request.url);
+            const upstream = new WebSocketPair();
+            sandboxSide = upstream[1];
+            sandboxSide.accept();
+            return new Response(null, { status: 101, webSocket: upstream[0] });
+          },
+          getStatusSnapshot: async () => unavailableSnapshot,
+          release: async () => undefined,
+          getAcceptedHandleIssuerLocator: async () => null,
+        });
+        const session = instance as unknown as {
+          openSandboxStatusSubscription: () => Promise<void>;
+          sandboxStatusSubscription: WebSocket | null;
+          sandboxStatusRetryTimer: ReturnType<typeof setTimeout> | null;
+          sandboxStatusRetryResolve: ((fire: boolean) => void) | null;
+        };
 
-      await session.openSandboxStatusSubscription();
-      if (sandboxSide === null) throw new Error('Missing sandbox side socket');
-      (sandboxSide as WebSocket).close(1000, 'proxy closed');
-      await waitFor(async () => session.sandboxStatusRetryTimer !== null, 'the reopen timer');
+        await session.openSandboxStatusSubscription();
+        if (sandboxSide === null) throw new Error('Missing sandbox side socket');
+        (sandboxSide as WebSocket).close(1000, 'proxy closed');
+        await waitFor(async () => session.sandboxStatusRetryTimer !== null, 'the reopen timer');
 
-      let settledWith: boolean | undefined;
-      const settle = session.sandboxStatusRetryResolve;
-      if (settle === null) throw new Error('Missing reopen resolver');
-      session.sandboxStatusRetryResolve = fire => {
-        settledWith = fire;
-        settle(fire);
-      };
+        let settledWith: boolean | undefined;
+        const settle = session.sandboxStatusRetryResolve;
+        if (settle === null) throw new Error('Missing reopen resolver');
+        session.sandboxStatusRetryResolve = fire => {
+          settledWith = fire;
+          settle(fire);
+        };
 
-      await expect(instance.deleteSession()).resolves.toBe('deleted');
+        await expect(instance.deleteSession()).resolves.toBe('deleted');
 
-      expect(settledWith).toBe(false);
-      expect(session.sandboxStatusRetryTimer).toBeNull();
-      expect(session.sandboxStatusRetryResolve).toBeNull();
+        expect(settledWith).toBe(false);
+        expect(session.sandboxStatusRetryTimer).toBeNull();
+        expect(session.sandboxStatusRetryResolve).toBeNull();
 
-      await new Promise(resolve =>
-        setTimeout(resolve, scaledTimers.sandboxStatusReopenDelayMs + 200)
-      );
-      expect(statusStreamFetches).toHaveLength(1);
+        await vi.advanceTimersByTimeAsync(scaledTimers.sandboxStatusReopenDelayMs + 200);
+        await vi.advanceTimersByTimeAsync(0);
+        expect(statusStreamFetches).toHaveLength(1);
+      } finally {
+        vi.useRealTimers();
+      }
     });
   }, 15_000);
 
   it('reopens the status proxy once when the reopen delay elapses', async () => {
     const { stub } = await fixture();
     await runInDurableObject(stub, async (instance, state) => {
-      const chat = new WebSocketPair();
-      state.acceptWebSocket(chat[1], ['stream']);
-      const statusStreamFetches: string[] = [];
-      let sandboxSide: WebSocket | null = null;
-      (instance as unknown as { sandboxPeerFor: unknown }).sandboxPeerFor = () => ({
-        fetch: async (request: Request) => {
-          statusStreamFetches.push(request.url);
-          const upstream = new WebSocketPair();
-          sandboxSide = upstream[1];
-          sandboxSide.accept();
-          return new Response(null, { status: 101, webSocket: upstream[0] });
-        },
-        getStatusSnapshot: async () => unavailableSnapshot,
-      });
-      const session = instance as unknown as {
-        openSandboxStatusSubscription: () => Promise<void>;
-        sandboxStatusSubscription: WebSocket | null;
-        sandboxStatusRetryTimer: ReturnType<typeof setTimeout> | null;
-      };
+      vi.useFakeTimers({ toFake: ['Date', 'setTimeout', 'clearTimeout'] });
+      try {
+        const chat = new WebSocketPair();
+        state.acceptWebSocket(chat[1], ['stream']);
+        const statusStreamFetches: string[] = [];
+        let sandboxSide: WebSocket | null = null;
+        (instance as unknown as { sandboxPeerFor: unknown }).sandboxPeerFor = () => ({
+          fetch: async (request: Request) => {
+            statusStreamFetches.push(request.url);
+            const upstream = new WebSocketPair();
+            sandboxSide = upstream[1];
+            sandboxSide.accept();
+            return new Response(null, { status: 101, webSocket: upstream[0] });
+          },
+          getStatusSnapshot: async () => unavailableSnapshot,
+        });
+        const session = instance as unknown as {
+          openSandboxStatusSubscription: () => Promise<void>;
+          sandboxStatusSubscription: WebSocket | null;
+          sandboxStatusRetryTimer: ReturnType<typeof setTimeout> | null;
+        };
 
-      await session.openSandboxStatusSubscription();
-      if (sandboxSide === null) throw new Error('Missing sandbox side socket');
-      (sandboxSide as WebSocket).close(1000, 'proxy closed');
-      await waitFor(async () => session.sandboxStatusRetryTimer !== null, 'the reopen timer');
+        await session.openSandboxStatusSubscription();
+        if (sandboxSide === null) throw new Error('Missing sandbox side socket');
+        (sandboxSide as WebSocket).close(1000, 'proxy closed');
+        await waitFor(async () => session.sandboxStatusRetryTimer !== null, 'the reopen timer');
 
-      await waitFor(async () => statusStreamFetches.length === 2, 'the reopen');
-      expect(session.sandboxStatusSubscription).not.toBeNull();
-      expect(session.sandboxStatusRetryTimer).toBeNull();
+        await vi.advanceTimersByTimeAsync(scaledTimers.sandboxStatusReopenDelayMs);
+        await vi.advanceTimersByTimeAsync(0);
+        await waitFor(async () => statusStreamFetches.length === 2, 'the reopen');
+        expect(session.sandboxStatusSubscription).not.toBeNull();
+        expect(session.sandboxStatusRetryTimer).toBeNull();
+      } finally {
+        vi.useRealTimers();
+      }
     });
   }, 15_000);
 
@@ -581,37 +600,45 @@ describe('session live-state publications', () => {
   it('publishes a leading activity change inside a conversation.event and one trailing edge', async () => {
     const { stub, kiloSessionId } = await fixture();
 
-    await stub.onEvents({ events: [nativeEvent(kiloSessionId, 'session.shell.started')] });
-    await waitFor(
-      async () => (await recorded(stub)).some(entry => entry.kind === 'background-activity'),
-      'the leading activity publication'
-    );
-    expect(
-      (await recorded(stub))
-        .filter(entry => entry.kind === 'background-activity')
-        .every(entry => entry.kiloUserId === 'live-state-user')
-    ).toBe(true);
+    await runInDurableObject(stub, async (instance, state) => {
+      vi.useFakeTimers({ toFake: ['Date', 'setTimeout', 'clearTimeout'] });
+      try {
+        const liveState = async () =>
+          (await state.storage.get<TestSessionIngestLiveState[]>(
+            TEST_SESSION_INGEST_LIVE_STATE_KEY
+          )) ?? [];
+        const activity = async () =>
+          (await liveState()).filter(entry => entry.kind === 'background-activity');
 
-    // A second native event inside the coalescing window is suppressed.
-    await stub.onEvents({ events: [nativeEvent(kiloSessionId, 'session.shell.ended')] });
-    await new Promise(resolve => setTimeout(resolve, 200));
-    const afterLeading = await recorded(stub);
-    expect(afterLeading.filter(entry => entry.kind === 'background-activity')).toHaveLength(1);
+        await instance.onEvents({ events: [nativeEvent(kiloSessionId, 'session.shell.started')] });
+        await waitFor(
+          async () => (await activity()).length > 0,
+          'the leading activity publication'
+        );
+        expect((await activity()).every(entry => entry.kiloUserId === 'live-state-user')).toBe(
+          true
+        );
 
-    // The alarm pass after the window publishes the trailing invalidation.
-    await new Promise(resolve => setTimeout(resolve, 1_100));
-    await runInDurableObject(stub, instance => instance.alarm());
-    await waitFor(
-      async () =>
-        (await recorded(stub)).filter(entry => entry.kind === 'background-activity').length === 2,
-      'the trailing activity publication'
-    );
+        // A second native event inside the coalescing window is suppressed.
+        await instance.onEvents({ events: [nativeEvent(kiloSessionId, 'session.shell.ended')] });
+        await vi.advanceTimersByTimeAsync(200);
+        expect(await activity()).toHaveLength(1);
 
-    // A non-activity native event publishes nothing.
-    await stub.onEvents({ events: [nativeEvent(kiloSessionId, 'session.text.delta')] });
-    await new Promise(resolve => setTimeout(resolve, 200));
-    expect(
-      (await recorded(stub)).filter(entry => entry.kind === 'background-activity')
-    ).toHaveLength(2);
+        // The alarm pass after the window publishes the trailing invalidation.
+        await vi.advanceTimersByTimeAsync(1_100);
+        await instance.alarm();
+        await waitFor(
+          async () => (await activity()).length === 2,
+          'the trailing activity publication'
+        );
+
+        // A non-activity native event publishes nothing.
+        await instance.onEvents({ events: [nativeEvent(kiloSessionId, 'session.text.delta')] });
+        await vi.advanceTimersByTimeAsync(200);
+        expect(await activity()).toHaveLength(2);
+      } finally {
+        vi.useRealTimers();
+      }
+    });
   });
 });

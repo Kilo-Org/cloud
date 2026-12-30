@@ -1,5 +1,7 @@
 import { db } from '@kilocode/web-shared/lib/drizzle';
-import { createCallerForUser } from '@/routers/test-utils';
+import { createTRPCRouter } from '@kilocode/web-shared/lib/trpc/init';
+import { createCallerForRouter, type CallerForRouterOptions } from '@/routers/router-test-caller';
+import { cloudAgentNextFailuresRouter } from './cloud-agent-next-failures-router';
 import { insertTestUser } from '@kilocode/web-shared/tests/helpers/user.helper';
 import {
   cloud_agent_session_runs,
@@ -10,6 +12,10 @@ import {
   type User,
 } from '@kilocode/db/schema';
 import { inArray } from 'drizzle-orm';
+
+const testRouter = createTRPCRouter({ cloudAgentNextFailures: cloudAgentNextFailuresRouter });
+const createCallerForUser = (userId: string, opts?: CallerForRouterOptions) =>
+  createCallerForRouter(testRouter, userId, opts);
 
 const OWNER_ID = 'oauth/failures-history-owner';
 const OTHER_USER_ID = 'oauth/failures-history-other';

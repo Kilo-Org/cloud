@@ -147,4 +147,27 @@ describe('resolveMessageDisplayModel', () => {
     const message = storedMessage(info);
     expect(resolveMessageDisplayModel(message)).toBeNull();
   });
+
+  it('returns null when info.providerID or info.modelID is a truthy non-string', () => {
+    const malformedModel = storedMessage(
+      assistantInfo({ providerID: 'kilo', modelID: 42 as unknown as string })
+    );
+    expect(resolveMessageDisplayModel(malformedModel)).toBeNull();
+
+    const malformedProvider = storedMessage(
+      assistantInfo({ providerID: { id: 'kilo' } as unknown as string, modelID: 'model' })
+    );
+    expect(resolveMessageDisplayModel(malformedProvider)).toBeNull();
+  });
+
+  it('ignores malformed routed models and falls back to info', () => {
+    const info = assistantInfo({ providerID: 'anthropic', modelID: 'claude-sonnet-4' });
+    const malformed = Object.assign(stepFinish({ id: 'sf-bad' }), {
+      model: { providerID: '', modelID: 'claude-sonnet-4' },
+    }) as StepFinishPart;
+    expect(resolveMessageDisplayModel(storedMessage(info, [malformed]))).toEqual({
+      providerID: 'anthropic',
+      modelID: 'claude-sonnet-4',
+    });
+  });
 });

@@ -68,6 +68,7 @@ function selectionStatus(
       status: 'uninitialized',
       repositories: [],
       syncedAt: null,
+      totalCount: 0,
     },
   };
 }
@@ -90,6 +91,7 @@ function reconnectStatus(canManage: boolean): BitbucketOAuthAttentionStatus {
       status: 'uninitialized',
       repositories: [],
       syncedAt: null,
+      totalCount: 0,
     },
   };
 }

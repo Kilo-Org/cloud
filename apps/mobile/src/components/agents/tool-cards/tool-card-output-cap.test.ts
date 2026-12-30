@@ -385,7 +385,38 @@ describe('tool-card output caps removed', () => {
     }
     expect((rowElement.props as { tasks?: unknown }).tasks).toBe(model.tasks);
     expect((rowElement.props as { truncated?: unknown }).truncated).toBe(false);
+    expect(rowElement.key).toBe('todowrite-1');
     expect(findByType(root, 'MonoScrollBlock')).toHaveLength(0);
+  });
+
+  it('TodoToolCardBody reuses a provided todo model without rebuilding', () => {
+    const model = {
+      tasks: [{ content: 'provided task', status: 'pending' as const }],
+      truncated: true,
+    };
+    // eslint-disable-next-line new-cap, react-compiler-runtime/react-compiler-runtime -- direct function call
+    const root = TodoToolCardBody({
+      part: makeCompletedPart('todoread', {}),
+      todoModel: model,
+    }) as unknown as React.ReactElement;
+    expect(buildTodoListModel).not.toHaveBeenCalled();
+    const rowElement = findByType(root, 'TodoTaskRows')[0];
+    if (!rowElement) {
+      throw new Error('todo rows not found');
+    }
+    expect((rowElement.props as { tasks?: unknown }).tasks).toBe(model.tasks);
+    expect((rowElement.props as { truncated?: unknown }).truncated).toBe(true);
+  });
+
+  it('TodoToolCardBody honors a provided null todo model without rebuilding', () => {
+    // eslint-disable-next-line new-cap, react-compiler-runtime/react-compiler-runtime -- direct function call
+    const root = TodoToolCardBody({
+      part: makeCompletedPart('todoread', {}),
+      todoModel: null,
+    }) as unknown as React.ReactElement;
+    expect(buildTodoListModel).not.toHaveBeenCalled();
+    expect(findByType(root, 'TodoTaskRows')).toHaveLength(0);
+    expect(findByType(root, 'MonoScrollBlock')).toHaveLength(1);
   });
 
   it('TodoToolCardBody shows No tasks. for an empty parsed list', () => {
@@ -459,6 +490,7 @@ describe('tool-card output caps removed', () => {
       throw new Error('body not found');
     }
     expect((bodyElement.props as { body?: unknown }).body).toBe(markdownBody);
+    expect(buildReadCodeBody).not.toHaveBeenCalled();
     expect(findByType(root, 'MonoScrollBlock')).toHaveLength(0);
     expect(resolveReadFileDisplay).toHaveBeenCalledWith(part);
     expect(buildMarkdownBody).toHaveBeenCalledWith(display);

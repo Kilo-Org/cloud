@@ -30,7 +30,7 @@ export function TodoToolCardBody({
   return (
     <View className="gap-2">
       {todoModel && todoModel.tasks.length > 0 ? (
-        <TodoTaskRows tasks={todoModel.tasks} truncated={todoModel.truncated} />
+        <TodoTaskRows key={part.id} tasks={todoModel.tasks} truncated={todoModel.truncated} />
       ) : null}
       {todoModel && todoModel.tasks.length === 0 ? (
         <SelectableText className="text-sm text-muted-foreground">

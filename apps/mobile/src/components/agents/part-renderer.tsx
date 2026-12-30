@@ -1,4 +1,5 @@
 import { type MessageInfo, type Part, type StoredMessage } from '@kilocode/cloud-agent-sdk';
+import { memo } from 'react';
 import { View } from 'react-native';
 import { useTranslation } from 'react-i18next';
 
@@ -41,7 +42,11 @@ type PartRendererProps = {
   resolveRemoteMcpView?: (toolName: string) => RemoteMcpToolView | undefined;
 };
 
-export function PartRenderer({
+function renderNestedPart(props: PartRendererProps) {
+  return <PartRenderer {...props} />;
+}
+
+function PartRendererImpl({
   part,
   messageInfo,
   isStreaming,
@@ -68,7 +73,7 @@ export function PartRenderer({
         <ToolPartRenderer
           part={part}
           getChildMessages={getChildMessages}
-          renderPart={props => <PartRenderer {...props} />}
+          renderPart={renderNestedPart}
           onOpenChildSession={onOpenChildSession}
           modelOptions={modelOptions}
           resolveRemoteMcpView={resolveRemoteMcpView}
@@ -136,3 +141,35 @@ export function PartRenderer({
   // step-start, step-finish, snapshot, agent, retry — not rendered
   return null;
 }
+
+function arePartRendererPropsEqual(
+  prev: Readonly<PartRendererProps>,
+  next: Readonly<PartRendererProps>
+): boolean {
+  if (prev.part !== next.part) {
+    return false;
+  }
+  const { part } = prev;
+  if (isCompactionPart(part)) {
+    return prev.messageInfo === next.messageInfo && prev.isStreaming === next.isStreaming;
+  }
+  if (isReasoningPart(part)) {
+    const prevPartStreaming = Boolean(prev.isStreaming) && isPartStreaming(part);
+    const nextPartStreaming = Boolean(next.isStreaming) && isPartStreaming(part);
+    return (
+      prevPartStreaming === nextPartStreaming &&
+      prev.defaultReasoningExpanded === next.defaultReasoningExpanded
+    );
+  }
+  if (isToolPart(part)) {
+    return (
+      prev.getChildMessages === next.getChildMessages &&
+      prev.onOpenChildSession === next.onOpenChildSession &&
+      prev.modelOptions === next.modelOptions &&
+      prev.resolveRemoteMcpView === next.resolveRemoteMcpView
+    );
+  }
+  return true;
+}
+
+export const PartRenderer = memo(PartRendererImpl, arePartRendererPropsEqual);

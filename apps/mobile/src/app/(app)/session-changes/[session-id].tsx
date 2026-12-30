@@ -10,10 +10,12 @@ export default function SessionChangesRoute() {
     'session-id': rawSessionId,
     cloudAgentSessionId: rawCloudAgentSessionId,
     organizationId: rawOrganizationId,
+    readOnly: rawReadOnly,
   } = useLocalSearchParams<{
     'session-id': string;
     cloudAgentSessionId?: string | string[];
     organizationId?: string | string[];
+    readOnly?: string | string[];
   }>();
   const sessionId = parseParam(rawSessionId);
   if (!sessionId) {
@@ -24,6 +26,7 @@ export default function SessionChangesRoute() {
       sessionId={sessionId}
       cloudAgentSessionId={parseCloudAgentSessionId(rawCloudAgentSessionId)}
       organizationId={parseOrganizationScope(rawOrganizationId)}
+      readOnly={parseParam(rawReadOnly) === '1'}
     />
   );
 }

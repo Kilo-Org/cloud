@@ -1,4 +1,9 @@
-import { createSessionCallerForUser } from '@/routers/test-utils';
+import { createTRPCRouter } from '@kilocode/web-shared/lib/trpc/init';
+import {
+  createSessionCallerForRouter,
+  type SessionCallerForRouterOptions,
+} from '@/routers/router-test-caller';
+import { salesDemoRouter } from './sales-demo-router';
 import { getProfileRedirectPath } from '@/lib/user/profile-redirect-path';
 import { clearProfileRedirectPathCache } from '@kilocode/web-shared/lib/organizations/profile-redirect-path-cache';
 import { db } from '@kilocode/web-shared/lib/drizzle';
@@ -23,6 +28,12 @@ import {
   salesDemoMemberName,
 } from '@/lib/organizations/sales-demo';
 import type { User } from '@kilocode/db/schema';
+
+const testRouter = createTRPCRouter({
+  admin: createTRPCRouter({ salesDemo: salesDemoRouter }),
+});
+const createSessionCallerForUser = (userId: string, opts?: SessionCallerForRouterOptions) =>
+  createSessionCallerForRouter(testRouter, userId, opts);
 
 describe('sales demo router', () => {
   let admin: User;

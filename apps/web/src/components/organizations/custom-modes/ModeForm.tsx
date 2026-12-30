@@ -236,20 +236,6 @@ export function ModeForm({
     editGroupConfig.fileRegex !== initialEditConfig.fileRegex ||
     editGroupConfig.description !== initialEditConfig.description;
 
-  // The modes list can arrive or refetch after the drawer opens, and both the
-  // default `[]` and the caller's list are a fresh array on every render, so the
-  // effect keys on the joined slugs rather than the array identity. Slugs hold
-  // only `a-z`, `0-9` and `-`, so the comma never splits one.
-  const takenSlugsKey = existingModes.map(existing => existing.slug).join(',');
-
-  // Auto-generate slug from name for new modes
-  useEffect(() => {
-    if (!mode && formData.name) {
-      const takenSlugs = takenSlugsKey.length > 0 ? takenSlugsKey.split(',') : [];
-      setFormData(prev => ({ ...prev, slug: modeSlugFromName(formData.name, takenSlugs) }));
-    }
-  }, [formData.name, mode, takenSlugsKey]);
-
   const handleGroupToggle = (group: string) => {
     setSelectedGroups(prev =>
       prev.includes(group) ? prev.filter(g => g !== group) : [...prev, group]
@@ -397,7 +383,19 @@ export function ModeForm({
             <Input
               id="name"
               value={formData.name}
-              onChange={e => setFormData(prev => ({ ...prev, name: e.target.value }))}
+              onChange={e => {
+                const name = e.target.value;
+                setFormData(prev => {
+                  const next = { ...prev, name };
+                  if (!mode && name) {
+                    next.slug = modeSlugFromName(
+                      name,
+                      existingModes.map(existing => existing.slug)
+                    );
+                  }
+                  return next;
+                });
+              }}
               placeholder="e.g., Code"
               disabled={isSubmitting || isEditingBuiltIn}
             />

@@ -1,9 +1,42 @@
-import { createElement, type ElementType } from 'react';
+import { createElement, type ElementType, Fragment, type ReactNode } from 'react';
 import { afterEach, beforeEach, expect, it, vi } from 'vitest';
 
 import { type BriefingReport } from '@/lib/agent-briefing';
 import { act, TestRenderer } from '@/test/renderer';
 import { BriefingDetailScreen } from './briefing-detail-screen';
+
+type BriefingSource = BriefingReport['sources'][number];
+type FlashListProps = {
+  data: readonly BriefingSource[];
+  keyExtractor: (source: BriefingSource, index: number) => string;
+  renderItem: (info: { item: BriefingSource; index: number }) => ReactNode;
+  ListHeaderComponent?: ReactNode;
+  ListFooterComponent?: ReactNode;
+};
+const flashListState = vi.hoisted(() => ({
+  props: undefined as FlashListProps | undefined,
+  renderedIds: [] as string[],
+  windowSize: 2,
+}));
+// Mirrors FlashList: the header and footer always mount, but only the initial
+// viewport window of rows renders, so eager mounting fails the row assertions.
+const flashListMock = vi.hoisted(() => (props: FlashListProps) => {
+  flashListState.props = props;
+  flashListState.renderedIds = [];
+  const rows = props.data.slice(0, flashListState.windowSize).map((item, index) => {
+    const id = props.keyExtractor(item, index);
+    flashListState.renderedIds.push(id);
+    return createElement(Fragment, { key: id }, props.renderItem({ item, index }));
+  });
+  return createElement(
+    'FlashList',
+    props,
+    props.ListHeaderComponent,
+    ...rows,
+    props.ListFooterComponent
+  );
+});
+vi.mock('@shopify/flash-list', () => ({ FlashList: flashListMock }));
 
 const state = vi.hoisted(() => ({
   report: undefined as BriefingReport | undefined,
@@ -131,6 +164,8 @@ beforeEach(() => {
   state.dataUpdatedAt = 1;
   state.options = undefined;
   readMark.options = undefined;
+  flashListState.props = undefined;
+  flashListState.renderedIds = [];
   vi.clearAllMocks();
 });
 afterEach(() => act(() => renderer?.unmount()));
@@ -149,8 +184,15 @@ it('explains a quiet snapshot without rendering an AI error or empty evidence se
   const mounted = mount();
   const texts = mounted.root.findAllByType('Text' as ElementType).map(node => node.props.children);
   expect(texts).toContain('agentBriefing.quietSnapshot');
+  const sectionLabels = mounted.root
+    .findAllByType('Section' as ElementType)
+    .map(node => node.props.label);
+  expect(sectionLabels).not.toContain('agentBriefing.sources');
   expect(mounted.root.findAllByType('Summary' as ElementType)).toHaveLength(0);
   expect(mounted.root.findAllByType('SessionList' as ElementType)).toHaveLength(0);
+  expect(mounted.root.findAllByType('ScrollView' as ElementType)).toHaveLength(0);
+  expect(mounted.root.findAllByType('FlashList' as ElementType)).toHaveLength(1);
+  expect(flashListState.props?.data).toEqual([]);
 });
 
 it('polls only until the captured snapshot summary reaches a terminal status', () => {
@@ -235,6 +277,40 @@ it('keeps the stored excerpt for a row without structured metadata', () => {
   const texts = mounted.root.findAllByType('Text' as ElementType).map(node => node.props.children);
   expect(texts).toContain('Plan: one step remaining.');
   expect(texts).not.toContain('agentBriefing.metadataPlan');
+});
+
+it('virtualizes source rows in one windowed FlashList keyed by source id', () => {
+  const sources: BriefingReport['sources'][number][] = Array.from({ length: 12 }, (_, index) => ({
+    id: `source-${index}`,
+    sessionId: 'session',
+    kind: 'activity',
+    title: `Source ${index}`,
+    url: `/cloud/sessions/session/${index}`,
+    occurredAt: '2026-10-28T07:00:00Z',
+  }));
+  state.report = { ...report, sources, sessions: [] };
+  const mounted = mount();
+  expect(mounted.root.findAllByType('FlashList' as ElementType)).toHaveLength(1);
+  expect(mounted.root.findAllByType('ScrollView' as ElementType)).toHaveLength(0);
+  expect(flashListState.props?.data).toBe(sources);
+  for (const source of sources) {
+    expect(flashListState.props?.keyExtractor(source, 0)).toBe(source.id);
+  }
+  expect(flashListState.renderedIds).toEqual(['source-0', 'source-1']);
+  expect(flashListState.renderedIds.length).toBeLessThan(sources.length);
+  expect(mounted.root.findAllByType('Pressable' as ElementType)).toHaveLength(
+    flashListState.windowSize
+  );
+});
+
+it('keeps the sources section label and an empty list for activity with no sources', () => {
+  state.report = { ...report, sources: [], sessions: [] };
+  const mounted = mount();
+  const sectionLabels = mounted.root
+    .findAllByType('Section' as ElementType)
+    .map(node => node.props.label);
+  expect(sectionLabels).toContain('agentBriefing.sources');
+  expect(flashListState.props?.data).toEqual([]);
 });
 
 const unreadReport: BriefingReport = { ...report, readAt: null };

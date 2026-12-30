@@ -114,6 +114,14 @@ const readyListeners = new Set<() => void>();
 // tail at call time.  Discards that begin after resume are not waited on.
 let discardChain: Promise<void> = Promise.resolve();
 
+// A live client's pending debounced persist is the only reason resumePostHog
+// must wait out the SDK debounce and purge persistence. Discards with no live
+// client (e.g. clean cold start probes) still seal storage and append to the
+// chain, but do not require that wait. Track the latest live-client teardown
+// so a cold start can resume immediately while teardown recovery still drains.
+let liveClientDiscardSeq = 0;
+let purgedLiveClientDiscardSeq = 0;
+
 /** True when `initPostHog` has created the client.  Layout-drain uses
  *  this to defer `takeStartupTimings` until capture can succeed. */
 export function isPostHogReady(): boolean {
@@ -424,13 +432,18 @@ export function wrapPostHogFetchForTests(wrap: (fetch: PostHogFetch) => PostHogF
 export async function discardPostHog(): Promise<void> {
   sealPostHogStorage();
 
+  const c = client;
+  // A bare/partial client (e.g. an incomplete test double) can reach here
+  // without `setPersistedProperty`, despite the `PostHog` type promising it
+  // always exists — treat that the same as no client.
+  // oxlint-disable-next-line anti-slop/no-runtime-typeof -- see comment above: guards against a client that violates its own type's contract
+  const liveClient = typeof c?.setPersistedProperty === 'function' ? c : null;
+  if (liveClient) {
+    liveClientDiscardSeq += 1;
+  }
+
   const completion = (async () => {
-    const c = client;
-    // A bare/partial client (e.g. an incomplete test double) can reach here
-    // without `setPersistedProperty`, despite the `PostHog` type promising it
-    // always exists — treat that the same as no client.
-    // oxlint-disable-next-line anti-slop/no-runtime-typeof -- see comment above: guards against a client that violates its own type's contract
-    if (typeof c?.setPersistedProperty !== 'function') {
+    if (!liveClient) {
       client = null;
       clientOptionalConsent = false;
       clientIdentifiedEmail = undefined;
@@ -438,9 +451,9 @@ export async function discardPostHog(): Promise<void> {
       return;
     }
 
-    c.setPersistedProperty(PostHogPersistedProperty.Queue, null);
-    c.setPersistedProperty(PostHogPersistedProperty.LogsQueue, null);
-    c.setPersistedProperty(PostHogPersistedProperty.AiQueue, null);
+    liveClient.setPersistedProperty(PostHogPersistedProperty.Queue, null);
+    liveClient.setPersistedProperty(PostHogPersistedProperty.LogsQueue, null);
+    liveClient.setPersistedProperty(PostHogPersistedProperty.AiQueue, null);
 
     // Ready listeners persist — they must observe both the false transition
     // now and a true transition from a later initPostHog.
@@ -450,7 +463,7 @@ export async function discardPostHog(): Promise<void> {
     notifyPostHogReady();
 
     try {
-      await c.optOut();
+      await liveClient.optOut();
     } catch {
       // optOut might reject — drop everything regardless.
     }
@@ -467,22 +480,31 @@ export async function discardPostHog(): Promise<void> {
 }
 
 /**
- * Await every discard that began before this call, then wait for the SDK's
- * 100 ms persistence debounce (`PERSIST_DEBOUNCE_MS` in `dist/storage.js`),
- * then unseal storage so a later `initPostHog()` can persist again.
+ * Await every discard that began before this call. If a live client was
+ * discarded, also wait for the SDK's 100 ms persistence debounce
+ * (`PERSIST_DEBOUNCE_MS` in `dist/storage.js`) and purge persistence before
+ * unsealing storage so a later `initPostHog()` can persist again. A clean
+ * cold start has no pending debounced write, so it unseals immediately without
+ * scheduling the debounce or purging.
  * Capturing the chain tail at call time guarantees every pending debounced
  * write from the old client has fired against the sealed sink and been
  * rejected before the new client is allowed to write.
  */
 export async function resumePostHog(): Promise<void> {
-  await discardChain;
-  // Wait for the SDK's 100 ms persistence debounce. The sealed sink drops the
-  // old client's scheduled write. Purge then removes its stale on-disk queue
-  // before a new client can preload it.
-  await new Promise<void>(resolve => {
-    setTimeout(resolve, 110);
-  });
-  await purgePostHogPersistence();
+  const tail = discardChain;
+  const teardownSeq = liveClientDiscardSeq;
+  const needsTeardownWait = teardownSeq > purgedLiveClientDiscardSeq;
+  await tail;
+  if (needsTeardownWait) {
+    // Wait for the SDK's 100 ms persistence debounce. The sealed sink drops the
+    // old client's scheduled write. Purge then removes its stale on-disk queue
+    // before a new client can preload it.
+    await new Promise<void>(resolve => {
+      setTimeout(resolve, 110);
+    });
+    await purgePostHogPersistence();
+    purgedLiveClientDiscardSeq = Math.max(purgedLiveClientDiscardSeq, teardownSeq);
+  }
   unsealPostHogStorage();
 }
 

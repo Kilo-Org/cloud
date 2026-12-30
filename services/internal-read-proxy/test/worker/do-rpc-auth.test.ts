@@ -631,4 +631,145 @@ describe('verifyDoRpcAuth / signDoRpcCall units', () => {
       invalidateDoRpcAuthCaches();
     }
   });
+
+  it('logs only bounded reason slugs for DO RPC auth failures without leaking error text', async () => {
+    const warn = vi.spyOn(console, 'warn').mockImplementation(() => {});
+    invalidateDoRpcAuthCaches();
+    const validToken = 'A'.repeat(43);
+    const control = () => verifyDoRpcAuth(keylessEnv, { ...input, auth: validToken });
+    // Synchronize with the isolate's 1-in-100 sampled warn slot: advance until a control call
+    // emits a warning, then skip 99 slots so the next sampled call is the scenario under test.
+    const runAtNextSampledSlot = async (action: () => Promise<unknown>) => {
+      for (let i = 0; i < 100; i += 1) {
+        warn.mockClear();
+        await control();
+        if (warn.mock.calls.length > 0) break;
+      }
+      for (let i = 0; i < 99; i += 1) await control();
+      warn.mockClear();
+      const result = await action();
+      const logs = warn.mock.calls.map(
+        ([line]) => JSON.parse(String(line)) as Record<string, unknown>
+      );
+      return { result, logs };
+    };
+    // A synchronous secret-read failure settles immediately instead of entering the secrets
+    // client's retry/backoff window, so the catch block's log attribution is deterministic.
+    const stsRejectingEnv = (error: Error): Env => {
+      const value: Env = {
+        STS_BROKER_CALLER_HMAC_KEY: 'synthetic-sts-worker-test-broker-key',
+        ...keylessEnv,
+        ENVIRONMENT: 'production',
+      };
+      Object.defineProperty(value, 'STS', {
+        get() {
+          throw error;
+        },
+      });
+      return value;
+    };
+    const slowStsEnv = (): Env => ({
+      STS_BROKER_CALLER_HMAC_KEY: 'synthetic-sts-worker-test-broker-key',
+      ...keylessEnv,
+      ENVIRONMENT: 'production',
+      STS: {
+        mintTokens: vi.fn(async () => {
+          throw new Error('no mint expected');
+        }),
+        getBundle: vi.fn(async () => await Promise.withResolvers<never>().promise),
+      },
+    });
+    try {
+      // (a) verifyDoRpcAuth secret-read rejection maps to 'unavailable' without leaking text.
+      const rawSecretError = 'raw sts bundle error with secret-like material';
+      const verifySecretError = await runAtNextSampledSlot(() =>
+        verifyDoRpcAuth(stsRejectingEnv(new Error(rawSecretError)), {
+          ...input,
+          auth: validToken,
+        })
+      );
+      expect(verifySecretError.result).toEqual({ mode: 'unavailable' });
+      expect(verifySecretError.logs).toHaveLength(1);
+      expect(verifySecretError.logs[0]).toMatchObject({
+        event: 'irp.do_rpc.auth',
+        mode: 'unavailable',
+        reason: 'unavailable',
+      });
+      expect(JSON.stringify(verifySecretError.logs[0])).not.toContain(rawSecretError);
+
+      // (b) signDoRpcCall secret-read rejection maps to 'unavailable' without leaking text.
+      const signSecretError = await runAtNextSampledSlot(() =>
+        signDoRpcCall(
+          stsRejectingEnv(new Error(rawSecretError)),
+          'TokenLedgerDO',
+          'mint',
+          'object-unit-1'
+        )
+      );
+      expect(signSecretError.result).toBeUndefined();
+      expect(signSecretError.logs).toHaveLength(1);
+      expect(signSecretError.logs[0]).toMatchObject({
+        event: 'irp.do_rpc.auth',
+        mode: 'sign_failed',
+        reason: 'unavailable',
+      });
+      expect(JSON.stringify(signSecretError.logs[0])).not.toContain(rawSecretError);
+
+      // (c) crypto verification failure maps to 'unavailable' without leaking name or message.
+      const customName = 'RawCryptoFailureSecretLabel';
+      const customMessage = 'raw crypto verification secret-like details';
+      const timingSafeEqual = vi.spyOn(crypto.subtle, 'timingSafeEqual').mockImplementation(() => {
+        const error = new Error(customMessage);
+        error.name = customName;
+        throw error;
+      });
+      try {
+        const cryptoError = await runAtNextSampledSlot(() =>
+          verifyDoRpcAuth(keyedEnv, { ...input, auth: validToken })
+        );
+        expect(cryptoError.result).toEqual({ mode: 'unavailable' });
+        expect(cryptoError.logs).toHaveLength(1);
+        expect(cryptoError.logs[0]).toMatchObject({
+          event: 'irp.do_rpc.auth',
+          mode: 'unavailable',
+          reason: 'unavailable',
+        });
+        const serialized = JSON.stringify(cryptoError.logs[0]);
+        expect(serialized).not.toContain(customName);
+        expect(serialized).not.toContain(customMessage);
+      } finally {
+        timingSafeEqual.mockRestore();
+      }
+
+      // (d) an unrelated error with the timeout message is not spoofed as a genuine timeout.
+      const spoofedTimeout = await runAtNextSampledSlot(() =>
+        verifyDoRpcAuth(stsRejectingEnv(new Error('do_rpc_keys_read_timeout')), {
+          ...input,
+          auth: validToken,
+        })
+      );
+      expect(spoofedTimeout.result).toEqual({ mode: 'unavailable' });
+      expect(spoofedTimeout.logs).toHaveLength(1);
+      expect(spoofedTimeout.logs[0]).toMatchObject({
+        event: 'irp.do_rpc.auth',
+        mode: 'unavailable',
+        reason: 'unavailable',
+      });
+
+      // (e) a genuine readSecretsBounded timeout keeps its dedicated reason slug.
+      const genuineTimeout = await runAtNextSampledSlot(() =>
+        verifyDoRpcAuth(slowStsEnv(), { ...input, auth: validToken })
+      );
+      expect(genuineTimeout.result).toEqual({ mode: 'unavailable' });
+      expect(genuineTimeout.logs).toHaveLength(1);
+      expect(genuineTimeout.logs[0]).toMatchObject({
+        event: 'irp.do_rpc.auth',
+        mode: 'unavailable',
+        reason: 'do_rpc_keys_read_timeout',
+      });
+    } finally {
+      warn.mockRestore();
+      invalidateDoRpcAuthCaches();
+    }
+  });
 });

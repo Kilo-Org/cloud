@@ -42,7 +42,7 @@ export const DIFF_FILE_SLICE_CACHE_MAX_ITEMS = 100_000;
 export const DIFF_FILE_SLICE_CACHE_MAX_CHARACTERS = 8_000_000;
 export const DIFF_FILE_SLICE_CACHE_MAX_ENTRIES = PR_REVIEW_MAX_LISTED_FILES;
 
-type SliceFingerprint = {
+type SliceCacheEntry = {
   file: PrReviewFile;
   expanded: boolean;
   viewMode: DiffViewMode | null;
@@ -52,14 +52,11 @@ type SliceFingerprint = {
   number: number | null;
   headSha: string | null;
   expandedContextEntry: Record<number, ExpandSeparatorState> | null;
-};
-
-type SliceCacheEntry = {
-  fingerprint: SliceFingerprint;
   items: readonly ListItem[];
   itemCount: number;
   characterCount: number;
   expiresAt: number;
+  accessSequence: number;
 };
 
 export type DiffFileSliceRequest = {
@@ -77,47 +74,28 @@ let retainedCharacterCount = 0;
 // Lower bound on the earliest expiration in the cache. It may be stale after an
 // explicit eviction, which only causes one extra prune scan.
 let nextExpiryAt = Number.POSITIVE_INFINITY;
+// Monotonic recency sequence stored on each entry. Cache hits update the
+// sequence in place instead of deleting and reinserting the Map entry.
+let lastAccessSequence = 0;
 
-function fingerprintFor(args: DiffFileSliceRequest): SliceFingerprint {
-  const { file, expanded, source } = args;
-  if (!expanded) {
-    return {
-      file,
-      expanded,
-      viewMode: null,
-      sourceKind: null,
-      owner: null,
-      repo: null,
-      number: null,
-      headSha: null,
-      expandedContextEntry: null,
-    };
+function entryMatchesRequest(entry: SliceCacheEntry, args: DiffFileSliceRequest): boolean {
+  if (!Object.is(entry.file, args.file) || entry.expanded !== args.expanded) {
+    return false;
   }
-  const pr = source.kind === 'pr' ? source : null;
-  return {
-    file,
-    expanded,
-    viewMode: args.viewMode,
-    sourceKind: source.kind,
-    owner: pr ? pr.owner : null,
-    repo: pr ? pr.repo : null,
-    number: pr ? pr.number : null,
-    headSha: pr ? pr.headSha : null,
-    expandedContextEntry: pr ? (pr.expandedContext[file.path] ?? null) : null,
-  };
-}
-
-function fingerprintsMatch(left: SliceFingerprint, right: SliceFingerprint): boolean {
+  if (!args.expanded) {
+    return true;
+  }
+  const sourceKind = args.source.kind;
+  if (entry.viewMode !== args.viewMode || entry.sourceKind !== sourceKind) {
+    return false;
+  }
+  const pr = sourceKind === 'pr' ? args.source : null;
   return (
-    Object.is(left.file, right.file) &&
-    left.expanded === right.expanded &&
-    left.viewMode === right.viewMode &&
-    left.sourceKind === right.sourceKind &&
-    left.owner === right.owner &&
-    left.repo === right.repo &&
-    left.number === right.number &&
-    left.headSha === right.headSha &&
-    Object.is(left.expandedContextEntry, right.expandedContextEntry)
+    entry.owner === (pr ? pr.owner : null) &&
+    entry.repo === (pr ? pr.repo : null) &&
+    entry.number === (pr ? pr.number : null) &&
+    entry.headSha === (pr ? pr.headSha : null) &&
+    Object.is(entry.expandedContextEntry, pr ? (pr.expandedContext[args.file.path] ?? null) : null)
   );
 }
 
@@ -201,13 +179,28 @@ function itemCharacters(item: ListItem): number {
   }
 }
 
-function sliceCharacters(fingerprint: SliceFingerprint, items: readonly ListItem[]): number {
-  let total =
-    fileCharacters(fingerprint.file) + expandedContextCharacters(fingerprint.expandedContextEntry);
+function sliceCharacters(
+  file: PrReviewFile,
+  expandedContextEntry: Record<number, ExpandSeparatorState> | null,
+  items: readonly ListItem[]
+): number {
+  let total = fileCharacters(file) + expandedContextCharacters(expandedContextEntry);
   for (const item of items) {
     total += itemCharacters(item);
   }
   return total;
+}
+
+function leastRecentlyUsedKey(): string | undefined {
+  let oldestKey: string | undefined = undefined;
+  let oldestSequence = Number.POSITIVE_INFINITY;
+  for (const [key, entry] of sliceCache) {
+    if (entry.accessSequence < oldestSequence) {
+      oldestKey = key;
+      oldestSequence = entry.accessSequence;
+    }
+  }
+  return oldestKey;
 }
 
 function deleteEntry(key: string): void {
@@ -240,6 +233,7 @@ export function clearDiffFileSliceCache(): void {
   retainedItemCount = 0;
   retainedCharacterCount = 0;
   nextExpiryAt = Number.POSITIVE_INFINITY;
+  lastAccessSequence = 0;
 }
 
 export type DiffFileSliceCacheStats = {
@@ -254,20 +248,23 @@ export function diffFileSliceCacheStatsForTests(): DiffFileSliceCacheStats {
 export function getOrBuildDiffFileSlice(args: DiffFileSliceRequest): readonly ListItem[] {
   pruneExpiredEntries(args.now);
   const key = args.file.path;
-  const fingerprint = fingerprintFor(args);
   const cached = sliceCache.get(key);
   if (cached) {
-    if (cached.expiresAt > args.now && fingerprintsMatch(cached.fingerprint, fingerprint)) {
-      // Refresh the entry's LRU position on every hit.
-      sliceCache.delete(key);
-      sliceCache.set(key, cached);
+    if (cached.expiresAt > args.now && entryMatchesRequest(cached, args)) {
+      // Refresh recency in place without reinserting the Map entry.
+      lastAccessSequence += 1;
+      cached.accessSequence = lastAccessSequence;
       return cached.items;
     }
     deleteEntry(key);
   }
 
   const items = args.build();
-  const characterCount = sliceCharacters(fingerprint, items);
+  const expanded = args.expanded;
+  const sourceKind = expanded ? args.source.kind : null;
+  const pr = expanded && args.source.kind === 'pr' ? args.source : null;
+  const expandedContextEntry = pr ? (pr.expandedContext[args.file.path] ?? null) : null;
+  const characterCount = sliceCharacters(args.file, expandedContextEntry, items);
   // A single file over the whole item or character budget is returned uncached
   // so it cannot evict every other file's slice.
   if (
@@ -282,7 +279,7 @@ export function getOrBuildDiffFileSlice(args: DiffFileSliceRequest): readonly Li
     retainedItemCount + items.length > DIFF_FILE_SLICE_CACHE_MAX_ITEMS ||
     retainedCharacterCount + characterCount > DIFF_FILE_SLICE_CACHE_MAX_CHARACTERS
   ) {
-    const oldestKey = sliceCache.keys().next().value;
+    const oldestKey = leastRecentlyUsedKey();
     if (oldestKey === undefined) {
       break;
     }
@@ -290,12 +287,22 @@ export function getOrBuildDiffFileSlice(args: DiffFileSliceRequest): readonly Li
   }
 
   const expiresAt = args.now + DIFF_FILE_SLICE_CACHE_TTL_MS;
+  lastAccessSequence += 1;
   sliceCache.set(key, {
-    fingerprint,
+    file: args.file,
+    expanded,
+    viewMode: expanded ? args.viewMode : null,
+    sourceKind,
+    owner: pr ? pr.owner : null,
+    repo: pr ? pr.repo : null,
+    number: pr ? pr.number : null,
+    headSha: pr ? pr.headSha : null,
+    expandedContextEntry,
     items,
     itemCount: items.length,
     characterCount,
     expiresAt,
+    accessSequence: lastAccessSequence,
   });
   retainedItemCount += items.length;
   retainedCharacterCount += characterCount;

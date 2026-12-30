@@ -48,9 +48,10 @@ import {
 } from '@/lib/pr-review/diff/pr-review-file-list-state';
 import { type PrReviewFile } from '@/lib/pr-review/diff/pr-review-file-types';
 import { isPrReviewFileListTruncated } from '@/lib/pr-review/diff/pr-review-truncation';
-import { countViewedFiles } from '@/lib/pr-review/diff/viewed-files-store';
 import {
+  countNavigatorViewedFiles,
   filterPreparedNavigatorFiles,
+  type PreparedNavigatorFiles,
   prepareNavigatorFiles,
 } from '@/lib/pr-review/diff/navigator-file-filter';
 import { isProviderRecoveryPlatform, useProviderPrScope } from '@/lib/pr-review/provider-pr-ref';
@@ -93,6 +94,9 @@ export function PrDiffFileNavigator({
   const sideInsetMarginStyle = useSideInsetMarginStyle();
   const { t } = useTranslation();
   const searchRef = useRef<string>('');
+  // Canceled when an active search clears or the sheet unmounts, so a
+  // search-driven fetch-to-completion stops after its in-flight page.
+  const searchAbortRef = useRef<AbortController | null>(null);
   // The navigator is a formSheet whose bottom edge sits on the Android system
   // bar, so the list's bottom content padding carries the system inset.
   const { bottom } = useSafeAreaInsets();
@@ -133,8 +137,28 @@ export function PrDiffFileNavigator({
   // surfaced error (the user can then tap the "Failed to load all files"
   // retry to resume). With no active search, pages load on scroll via
   // `onEndReached` instead.
-  const runRef = useRef(fetchAll.run);
-  runRef.current = fetchAll.run;
+  useEffect(() => {
+    if (!hasActiveSearch) {
+      return undefined;
+    }
+    const controller = new AbortController();
+    searchAbortRef.current = controller;
+    return () => {
+      controller.abort();
+      if (searchAbortRef.current === controller) {
+        searchAbortRef.current = null;
+      }
+    };
+  }, [hasActiveSearch]);
+
+  const fetchAllRun = fetchAll.run;
+  const runFetchAll = useCallback(() => {
+    const signal = hasActiveSearch ? searchAbortRef.current?.signal : undefined;
+    return fetchAllRun(signal);
+  }, [fetchAllRun, hasActiveSearch]);
+
+  const runRef = useRef(fetchAllRun);
+  runRef.current = fetchAllRun;
   useEffect(() => {
     if (
       hasActiveSearch &&
@@ -143,7 +167,7 @@ export function PrDiffFileNavigator({
       fetchAll.feedback.status !== 'pending' &&
       fetchAll.failure === null
     ) {
-      void runRef.current();
+      void runRef.current(searchAbortRef.current?.signal);
     }
   }, [
     hasActiveSearch,
@@ -154,8 +178,14 @@ export function PrDiffFileNavigator({
   ]);
 
   // Fold the file paths once per list update; a search keystroke only folds
-  // the query string and scans the already-folded paths.
-  const preparedFiles = useMemo(() => prepareNavigatorFiles(files), [files]);
+  // the query string and scans the already-folded paths. Appended pages reuse
+  // the prepared prefix entries and fold only the appended suffix.
+  const preparedFilesRef = useRef<PreparedNavigatorFiles | null>(null);
+  const preparedFiles = useMemo(() => {
+    const prepared = prepareNavigatorFiles(files, preparedFilesRef.current);
+    preparedFilesRef.current = prepared;
+    return prepared;
+  }, [files]);
   const filtered = useMemo(
     () => filterPreparedNavigatorFiles(preparedFiles, searchRef.current),
     // `searchVersion` is the only thing that signals "the ref changed",
@@ -165,7 +195,14 @@ export function PrDiffFileNavigator({
     [preparedFiles, searchVersion]
   );
 
-  const viewedCount = useMemo(() => countViewedFiles(files, viewed.isViewed), [files, viewed]);
+  // Viewed counts on an appended page only scan the appended suffix; a
+  // viewed-set change swaps `isViewed` identity and recounts all loaded files.
+  const viewedCountRef = useRef<ReturnType<typeof countNavigatorViewedFiles> | null>(null);
+  const viewedCount = useMemo(() => {
+    const next = countNavigatorViewedFiles(viewedCountRef.current, files, viewed.isViewed);
+    viewedCountRef.current = next;
+    return next.count;
+  }, [files, viewed]);
 
   const handleSelectFile = useCallback(
     (path: string) => {
@@ -359,7 +396,7 @@ export function PrDiffFileNavigator({
   const retryLabel = showLoadAllRetry
     ? t('prReview.fileNavigator.retryLoadingAllFiles')
     : t('prReview.fileNavigator.retryLoadingMoreFiles');
-  const retryAction = showLoadAllRetry ? fetchAll.run : query.fetchNextPage;
+  const retryAction = showLoadAllRetry ? runFetchAll : query.fetchNextPage;
   // Truncated when pagination hasn't finished, errored, or GitHub's 3,000-file
   // listing cap left fewer listed files than the overview's changed-file count.
   const isTruncated = isPrReviewFileListTruncated({

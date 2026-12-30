@@ -3,7 +3,7 @@
 import * as React from 'react';
 import { createElement, Profiler } from 'react';
 import { act, TestRenderer } from '@/test/renderer';
-import { beforeEach, describe, expect, it, vi } from 'vitest';
+import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 
 import { ChatComposer } from './chat-composer';
 import { COMPOSER_INPUT_MAX_HEIGHT } from './chat-composer-input-height';
@@ -250,9 +250,7 @@ function baseProps(overrides: Partial<Parameters<typeof ChatComposer>[0]> = {}) 
 }
 
 async function tick(ms = 0): Promise<void> {
-  await new Promise(resolve => {
-    setTimeout(resolve, ms);
-  });
+  await vi.advanceTimersByTimeAsync(ms);
 }
 
 /** The owner's growth draft: 8 lines, 288 characters. */
@@ -277,7 +275,12 @@ function findMirror(root: TestRenderer.ReactTestInstance): TestRenderer.ReactTes
 
 describe('ChatComposer typing render cost', () => {
   beforeEach(() => {
+    vi.useFakeTimers();
     composerCommits.count = 0;
+  });
+
+  afterEach(() => {
+    vi.useRealTimers();
   });
 
   it('commits only on rendered derived values while an 8-line draft grows one keystroke per frame', async () => {

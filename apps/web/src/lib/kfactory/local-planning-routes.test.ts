@@ -2,8 +2,6 @@ import { randomUUID } from 'node:crypto';
 import { readFileSync } from 'node:fs';
 import path from 'node:path';
 import { eq } from 'drizzle-orm';
-import { drizzle } from 'drizzle-orm/node-postgres';
-import pg from 'pg';
 import { device_sessions, kilocode_users } from '@kilocode/db/schema';
 import { db as cloudDb } from '@kilocode/web-shared/lib/drizzle';
 import { insertTestUser } from '@kilocode/web-shared/tests/helpers/user.helper';
@@ -12,7 +10,7 @@ import { kfactoryBlobStore } from '@/lib/kfactory/blob';
 import type { KFactoryBlobStore } from '@/lib/kfactory/blob-store';
 import { KFACTORY_STARTER_PROMPT } from '@/lib/kfactory/configurations';
 import { openKFactoryDatabase } from '@/lib/kfactory/database';
-import { applyKFactoryMigrations } from '@/lib/kfactory/migrate';
+import { createKFactoryTestDatabase, type KFactoryTestDatabase } from '@/tests/helpers/kfactory-db';
 import type { KFactoryWorkflowDefinition } from '@/lib/kfactory/workflows';
 import {
   maximumSafeParallelWorkflow,
@@ -362,55 +360,28 @@ function unitRead(transitionsRead: TransitionRead, unitId: string) {
 }
 
 describe('KFactory local planning routes', () => {
-  const databaseName = `kfactory_local_planning_${randomUUID().replaceAll('-', '')}`;
-  let admin: pg.Client | undefined;
-  let client: pg.Client | undefined;
-  let pool: pg.Pool | undefined;
-  let db: ReturnType<typeof openKFactoryDatabase>['db'];
+  let testDatabase: KFactoryTestDatabase | undefined;
+  let databaseName: string;
+  let db: KFactoryTestDatabase['db'];
   let routes: Routes;
   let restoreEnv: (() => void) | undefined;
-  let created = false;
 
   beforeAll(async () => {
-    const url = new URL(process.env.POSTGRES_URL ?? '');
-    if (!['localhost', '127.0.0.1', '[::1]'].includes(url.hostname)) {
-      throw new Error('KFactory local planning tests require loopback PostgreSQL');
-    }
-    const config = {
-      host: url.hostname,
-      port: url.port ? Number(url.port) : 5432,
-      user: decodeURIComponent(url.username),
-      password: decodeURIComponent(url.password),
-    };
-    admin = new pg.Client({ ...config, database: 'postgres', query_timeout: 0 });
-    await admin.connect();
-    await admin.query(`CREATE DATABASE "${databaseName}"`);
-    created = true;
-    client = new pg.Client({ ...config, database: databaseName });
-    await client.connect();
-    await applyKFactoryMigrations(client);
-    await applyKFactoryMigrations(client);
-    pool = new pg.Pool({ ...config, database: databaseName });
-    pool.on('error', () => console.error('Idle KFactory local planning connection failed'));
-    db = drizzle(pool);
+    testDatabase = await createKFactoryTestDatabase('kfactory_local_planning');
+    databaseName = testDatabase.databaseName;
+    db = testDatabase.db;
     routes = await loadRoutes();
     const env = jest.replaceProperty(process, 'env', {
       ...process.env,
       FACTORY_DATABASE_URL: databaseName,
     });
     restoreEnv = () => env.restore();
-    jest.mocked(openKFactoryDatabase).mockReturnValue({ db, pool: pool as pg.Pool });
+    jest.mocked(openKFactoryDatabase).mockReturnValue({ db, pool: db.$client });
   });
 
   afterAll(async () => {
     restoreEnv?.();
-    await pool?.end();
-    await client?.end();
-    try {
-      if (created) await admin?.query(`DROP DATABASE "${databaseName}"`);
-    } finally {
-      await admin?.end();
-    }
+    await testDatabase?.cleanup();
   });
 
   async function useMemoryStore() {

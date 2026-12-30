@@ -8,9 +8,7 @@ import { type ToolPart } from '@kilocode/cloud-agent-sdk';
 
 import { Text } from '@/components/ui/text';
 import { markerPatchFilePaths } from '../tool-patch-marker-paths';
-import { buildToolPatchModel } from '../tool-patch-model';
 import { toolInputFields } from '../tool-input-fields';
-import { ToolPatchPreview } from '../tool-patch-preview';
 import { GenericToolCardBody } from './generic-tool-card';
 import { ToolCardRow } from './tool-card-row';
 import { ToolErrorText } from './tool-error-text';
@@ -21,19 +19,18 @@ import { ToolErrorText } from './tool-error-text';
 const PATCH_FALLBACK_CHARACTER_CAP = 100_000;
 
 /**
- * Sheet body for a patch tool part: the diff preview when the model exists,
- * else the bounded generic fallback. The model is null when the tool is not
- * a patch name, `patchText` is absent, or the envelope does not parse. A
- * previewed part shortened before its closing envelope line still carries the
- * patched paths in the detail marker summary, so that fallback lists the
- * known files and marks the shortened input instead of printing only the
- * truncated input fragment. Otherwise the generic body prints the input JSON
- * so the sheet is never empty. No status gate: parseable input previews during
- * pending/running like edit/write.
+ * Fallback body for a patch tool part that has no parseable preview model.
+ * Parseable patches render through `ToolPartDetailBody`'s virtualized
+ * `ToolPatchPreview` before this body is reached. The model is null when the
+ * tool is not a patch name, `patchText` is absent, or the envelope does not
+ * parse. A previewed part shortened before its closing envelope line still
+ * carries the patched paths in the detail marker summary, so that fallback
+ * lists the known files and marks the shortened input instead of printing only
+ * the truncated input fragment. Otherwise the generic body prints the input
+ * JSON so the sheet is never empty.
  *
- * Error state renders exactly one red line: the preview and marker-summary
- * paths render it here, the generic fallback leaves it to
- * `GenericToolCardBody`.
+ * Error state renders exactly one red line: the marker-summary path renders it
+ * here, the generic fallback leaves it to `GenericToolCardBody`.
  */
 export function PatchToolCardBody({ part }: Readonly<{ part: ToolPart }>) {
   const isPatchTool = part.tool === 'patch' || part.tool === 'apply_patch';
@@ -48,27 +45,10 @@ export function PatchToolCardBody({ part }: Readonly<{ part: ToolPart }>) {
     // eslint-disable-next-line react-hooks/exhaustive-deps -- toolInputFields reads only the part input tracked here
     [isPatchTool, input]
   );
-  const diffModel = useMemo(
-    () => buildToolPatchModel(part, patchText),
-    // eslint-disable-next-line react-hooks/exhaustive-deps -- buildToolPatchModel reads only the tool and patch text tracked here
-    [part.tool, patchText]
-  );
-
-  if (diffModel) {
-    const error = part.state.status === 'error' ? part.state.error : undefined;
-    return (
-      <View className="gap-2">
-        <ToolPatchPreview model={diffModel} partId={part.id} />
-        <ToolErrorText error={error} />
-      </View>
-    );
-  }
-
-  const marker = readToolDetailMarker(part);
+  const marker = useMemo(() => readToolDetailMarker(part), [part]);
   const markerPaths = markerPatchFilePaths(part, patchText) ?? [];
   const inputTruncated =
     marker?.omitted.some(path => path === 'input' || path.startsWith('input.')) ?? false;
-
   if (markerPaths.length > 0) {
     const error = part.state.status === 'error' ? part.state.error : undefined;
     return <PatchMarkerSummary paths={markerPaths} inputTruncated={inputTruncated} error={error} />;

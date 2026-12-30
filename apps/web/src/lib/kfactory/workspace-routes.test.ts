@@ -1,7 +1,5 @@
 import { randomUUID } from 'node:crypto';
 import { and, eq } from 'drizzle-orm';
-import { drizzle } from 'drizzle-orm/node-postgres';
-import pg from 'pg';
 import {
   device_sessions,
   external_side_effect_outbox,
@@ -25,7 +23,7 @@ import { openKFactoryDatabase } from '@/lib/kfactory/database';
 import { countKFactoryOwnerBlobRows } from '@/lib/kfactory/erasure';
 import { kfactoryStoredIdempotencyScope } from '@/lib/kfactory/idempotency';
 import { idempotencyRecords, kfactoryJournal } from '@/lib/kfactory/schema';
-import { applyKFactoryMigrations } from '@/lib/kfactory/migrate';
+import { createKFactoryTestDatabase, type KFactoryTestDatabase } from '@/tests/helpers/kfactory-db';
 import { DEFAULT_KFACTORY_WORKFLOW_DEFINITION } from '@/lib/kfactory/workflows';
 import { dispatchQueuedKFactoryOrganizationErasures } from '@/lib/kfactory/organization-erasure';
 import {
@@ -121,46 +119,20 @@ async function json<T>(response: Response, expectedStatus: number): Promise<T> {
 }
 
 describe('KFactory organization workspace routes and lifecycle', () => {
-  const databaseName = `kfactory_workspace_routes_${randomUUID().replaceAll('-', '')}`;
-  let admin: pg.Client | undefined;
-  let client: pg.Client | undefined;
-  let db: ReturnType<typeof openKFactoryDatabase>['db'];
-  let created = false;
+  let testDatabase: KFactoryTestDatabase | undefined;
+  let databaseName: string;
+  let db: KFactoryTestDatabase['db'];
   let restoreEnv: (() => void) | undefined;
 
   beforeAll(async () => {
-    const url = new URL(process.env.POSTGRES_URL ?? '');
-    if (!['localhost', '127.0.0.1', '[::1]'].includes(url.hostname)) {
-      throw new Error('KFactory workspace route tests require loopback PostgreSQL');
-    }
-    const config = {
-      host: url.hostname,
-      port: url.port ? Number(url.port) : 5432,
-      user: decodeURIComponent(url.username),
-      password: decodeURIComponent(url.password),
-    };
-    admin = new pg.Client({ ...config, database: 'postgres', query_timeout: 0 });
-    await admin.connect();
-    await admin.query(`CREATE DATABASE "${databaseName}"`);
-    created = true;
-    client = new pg.Client({ ...config, database: databaseName });
-    await client.connect();
-    await applyKFactoryMigrations(client);
-    await applyKFactoryMigrations(client);
-    const pool = new pg.Pool({ ...config, database: databaseName });
-    pool.on('error', () => console.error('Idle KFactory workspace test connection failed'));
-    db = drizzle(pool);
+    testDatabase = await createKFactoryTestDatabase('kfactory_workspace_routes');
+    databaseName = testDatabase.databaseName;
+    db = testDatabase.db;
   });
 
   afterAll(async () => {
     restoreEnv?.();
-    await db?.$client.end();
-    await client?.end();
-    try {
-      if (created) await admin?.query(`DROP DATABASE "${databaseName}"`);
-    } finally {
-      await admin?.end();
-    }
+    await testDatabase?.cleanup();
   });
 
   function useFactory(database: string, store: KFactoryBlobStore) {

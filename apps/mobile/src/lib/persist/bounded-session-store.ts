@@ -41,22 +41,12 @@ function chainKey(keyPrefix: string, userId: string, sessionId: string): string 
   return `${keyPrefix}${userId}:${sessionId}`;
 }
 
-/** Evicts oldest entries of this key family only; `listEntries` is ascending. */
+/** Evicts oldest entries of this key family only, within its key prefix. */
 async function evictOldestSessions<T>(
   config: BoundedSessionStoreConfig<T>,
   scope: string
 ): Promise<void> {
-  const entries = await encryptedKv.listEntries(scope);
-  const owned = entries.filter(entry => entry.k.startsWith(config.keyPrefix));
-  const excess = owned.length - config.maxSessions;
-  if (excess <= 0) {
-    return;
-  }
-  await Promise.all(
-    owned.slice(0, excess).map(async entry => {
-      await encryptedKv.removeItem(scope, entry.k);
-    })
-  );
+  await encryptedKv.evictOldestEntriesByPrefix(scope, config.keyPrefix, config.maxSessions);
 }
 
 /** Reads one session's list; `[]` on any miss, malformed JSON or bad shape. */

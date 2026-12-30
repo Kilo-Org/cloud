@@ -6,6 +6,7 @@ import {
   type ToolPart,
 } from '@kilocode/cloud-agent-sdk';
 import { beforeEach, describe, expect, it, vi } from 'vitest';
+import type * as ToolListModelModule from './tool-list-model';
 
 import {
   createPartByIdIndex,
@@ -15,11 +16,16 @@ import {
   shouldAutoFollowPartDetail,
   shouldCenterPartDetail,
 } from './part-detail-model';
+import { buildTodoListModel } from './tool-list-model';
 
 const { getToolDisplay } = vi.hoisted(() => ({
   getToolDisplay: vi.fn(),
 }));
 vi.mock('./tool-card-display', () => ({ getToolDisplay }));
+vi.mock('./tool-list-model', async importOriginal => {
+  const actual = await importOriginal<typeof ToolListModelModule>();
+  return { ...actual, buildTodoListModel: vi.fn(actual.buildTodoListModel) };
+});
 
 function makeToolPart(
   overrides: { tool?: string; input?: Record<string, unknown>; state?: ToolPart['state'] } = {}
@@ -266,6 +272,50 @@ const errorState: Extract<ToolPart['state'], { status: 'error' }> = {
 };
 
 describe('shouldCenterPartDetail', () => {
+  it('uses a provided todo model without rebuilding it', () => {
+    const buildTodo = vi.mocked(buildTodoListModel);
+    buildTodo.mockClear();
+    const part = makeToolPart({
+      tool: 'todoread',
+      state: {
+        ...completedState,
+        input: { todos: [{ content: 'Task', status: 'pending' }] },
+      },
+    });
+    expect(
+      shouldCenterPartDetail(part, false, { todoModel: { tasks: [], truncated: false } })
+    ).toBe(true);
+    expect(buildTodo).not.toHaveBeenCalled();
+  });
+
+  it('honors a provided null todo model without rebuilding it', () => {
+    const buildTodo = vi.mocked(buildTodoListModel);
+    buildTodo.mockClear();
+    const part = makeToolPart({
+      tool: 'todowrite',
+      state: {
+        ...errorState,
+        input: { todos: [{ content: 'Task', status: 'pending' }] },
+      },
+    });
+    expect(shouldCenterPartDetail(part, false, { todoModel: null })).toBe(true);
+    expect(buildTodo).not.toHaveBeenCalled();
+  });
+
+  it('builds the todo model once when no model is provided', () => {
+    const buildTodo = vi.mocked(buildTodoListModel);
+    buildTodo.mockClear();
+    const part = makeToolPart({
+      tool: 'todoread',
+      state: {
+        ...completedState,
+        input: { todos: [{ content: 'Task', status: 'pending' }] },
+      },
+    });
+    expect(shouldCenterPartDetail(part, false)).toBe(false);
+    expect(buildTodo).toHaveBeenCalledTimes(1);
+  });
+
   it.each(['read', 'write', 'edit', 'bash', 'unknown-tool'])(
     'reads a %s part that arrived without an input as one with no arguments',
     tool => {

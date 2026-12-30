@@ -26,6 +26,7 @@ type CachedContentText = {
 
 const contentTextCache = new Map<string, CachedContentText>();
 let contentTextCacheTotalChars = 0;
+let contentTextCacheGeneration = 0;
 
 function contentCacheKey(ownerId: string, contentId: string): string {
   return `${ownerId.length}:${ownerId}:${contentId}`;
@@ -36,6 +37,12 @@ function removeContentCacheEntry(key: string): void {
   if (!entry) return;
   contentTextCache.delete(key);
   contentTextCacheTotalChars -= entry.text.length;
+}
+
+function pruneExpiredContentCacheEntries(now: number): void {
+  for (const [key, entry] of contentTextCache) {
+    if (now >= entry.expiresAt) removeContentCacheEntry(key);
+  }
 }
 
 function getCachedContentText(
@@ -73,6 +80,7 @@ function setCachedContentText(entry: CachedContentText): void {
 }
 
 export function invalidateKFactoryContentCacheForOwner(ownerId: string): void {
+  contentTextCacheGeneration += 1;
   for (const [key, entry] of contentTextCache) {
     if (entry.ownerId === ownerId) removeContentCacheEntry(key);
   }
@@ -87,6 +95,8 @@ export async function readKFactoryContentTexts(
   const uniqueIds = [...new Set(contentIds)];
   if (uniqueIds.length === 0) return new Map();
 
+  const cacheGeneration = contentTextCacheGeneration;
+  pruneExpiredContentCacheEntries(Date.now());
   const versions = await db
     .select({ id: contentVersions.id, objectKey: contentVersions.objectKey })
     .from(contentVersions)
@@ -142,11 +152,13 @@ export async function readKFactoryContentTexts(
     await Promise.all(workers);
     if (failed) throw failure;
 
+    const cacheIsCurrent = contentTextCacheGeneration === cacheGeneration;
     const expiresAt = Date.now() + KFACTORY_CONTENT_TEXT_CACHE_TTL_MS;
     for (const miss of misses) {
       const text = fetched.get(miss.id);
       if (text === undefined) throw new KFactoryContentUnavailableError();
       texts.set(miss.id, text);
+      if (!cacheIsCurrent) continue;
       setCachedContentText({
         ownerId,
         contentId: miss.id,

@@ -5,10 +5,17 @@ import pg from 'pg';
 import type { KFactoryBlobStore } from './blob-store';
 import { createKFactoryConfiguration, listKFactoryConfigurations } from './configurations';
 import { KFACTORY_CONTENT_READ_CONCURRENCY } from './content';
-import { kfactoryPgConfig, type KFactoryDatabase } from './database';
+import { kfactoryPgConfig, KFACTORY_PG_POOL_MAX, type KFactoryDatabase } from './database';
 import { KFactoryJournalCursorError, readKFactoryJournalPage } from './journal';
 import { applyKFactoryMigrations } from './migrate';
-import { contentVersions, taskRevisions } from './schema';
+import {
+  contentVersions,
+  taskRevisionMilestones,
+  taskRevisionUnitChecklist,
+  taskRevisionUnitConditions,
+  taskRevisionUnits,
+  taskRevisions,
+} from './schema';
 import type { KFactoryWorkflowDefinition } from './workflows';
 import { quickFixWorkflow } from './workflows.fixture';
 import {
@@ -79,9 +86,22 @@ function memoryStore(options?: {
   };
 }
 
+const SNAPSHOT_TABLES = new Set<unknown>([
+  taskRevisionMilestones,
+  taskRevisionUnits,
+  taskRevisionUnitConditions,
+  taskRevisionUnitChecklist,
+]);
+
 function instrumentedSelectDb(base: KFactoryDatabase) {
-  const stats = { selects: 0, active: 0, maxActive: 0 };
-  function wrapBuilder(builder: object): unknown {
+  const stats = {
+    selects: 0,
+    active: 0,
+    maxActive: 0,
+    snapshotActive: 0,
+    maxSnapshotActive: 0,
+  };
+  function wrapBuilder(builder: object, snapshot = false): unknown {
     return new Proxy(builder, {
       get(target, prop) {
         if (prop === 'then') {
@@ -91,13 +111,19 @@ function instrumentedSelectDb(base: KFactoryDatabase) {
           ) => {
             stats.active += 1;
             stats.maxActive = Math.max(stats.maxActive, stats.active);
+            if (snapshot) {
+              stats.snapshotActive += 1;
+              stats.maxSnapshotActive = Math.max(stats.maxSnapshotActive, stats.snapshotActive);
+            }
             return (target as PromiseLike<unknown>).then(
               value => {
                 stats.active -= 1;
+                if (snapshot) stats.snapshotActive -= 1;
                 return onFulfilled ? onFulfilled(value) : value;
               },
               reason => {
                 stats.active -= 1;
+                if (snapshot) stats.snapshotActive -= 1;
                 if (onRejected) return onRejected(reason);
                 throw reason;
               }
@@ -106,7 +132,11 @@ function instrumentedSelectDb(base: KFactoryDatabase) {
         }
         const value = Reflect.get(target, prop, target);
         if (typeof value !== 'function') return value;
-        return (...args: unknown[]) => wrapBuilder(value.apply(target, args) as object);
+        return (...args: unknown[]) => {
+          const result = value.apply(target, args) as object;
+          const isSnapshot = snapshot || (prop === 'from' && SNAPSHOT_TABLES.has(args[0]));
+          return wrapBuilder(result, isSnapshot);
+        };
       },
     });
   }
@@ -1604,7 +1634,7 @@ describe('KFactory prompt-first tasks with real PostgreSQL', () => {
     expect(gets() - getsBefore).toBe(contentCount);
   });
 
-  it('loads the current task snapshot with reduced and parallel queries', async () => {
+  it('loads the current task snapshot with reduced, pool-bounded parallel queries', async () => {
     const { store } = memoryStore();
     const ownerId = `owner-${randomUUID()}`;
     const pin = await createConfigurationPin(db, store, ownerId);
@@ -1627,7 +1657,9 @@ describe('KFactory prompt-first tasks with real PostgreSQL', () => {
     expect(read.prompt).toBe('Parallel query prompt.');
     expect(read.units).toHaveLength(1);
     expect(stats.selects).toBe(8);
-    expect(stats.maxActive).toBeGreaterThan(1);
+    expect(stats.maxSnapshotActive).toBeGreaterThan(1);
+    expect(stats.maxSnapshotActive).toBeLessThanOrEqual(KFACTORY_PG_POOL_MAX);
+    expect(stats.maxActive).toBeLessThanOrEqual(KFACTORY_PG_POOL_MAX);
   });
 
   it('enforces deferred task constraints and rejects direct invalid task reference rows', async () => {

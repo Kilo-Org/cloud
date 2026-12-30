@@ -133,6 +133,51 @@ describe('KFactory content text cache and reads with real PostgreSQL', () => {
     expect(stats.gets).toBe(1);
   });
 
+  it('does not repopulate the cache when invalidation happens during an in-flight read', async () => {
+    const ownerId = nextOwner();
+    let invalidated = false;
+    const { store, objects, stats } = createMemoryStore({
+      beforeGet: () => {
+        if (invalidated) return;
+        invalidated = true;
+        invalidateKFactoryContentCacheForOwner(ownerId);
+      },
+    });
+    const row = await insertReadyContent(db, ownerId, 'race text', objects);
+
+    const first = await readKFactoryContentTexts(db, store, ownerId, [row.id]);
+    expect(first.get(row.id)).toBe('race text');
+    expect(stats.gets).toBe(1);
+
+    await readKFactoryContentTexts(db, store, ownerId, [row.id]);
+    expect(stats.gets).toBe(2);
+  });
+
+  it('prunes expired entries during unrelated cache activity', async () => {
+    const ownerId = nextOwner();
+    const otherOwner = nextOwner();
+    const { store, objects, stats } = createMemoryStore();
+    const row = await insertReadyContent(db, ownerId, 'expiring text', objects);
+    const other = await insertReadyContent(db, otherOwner, 'other text', objects);
+
+    await readKFactoryContentTexts(db, store, ownerId, [row.id]);
+    expect(stats.gets).toBe(1);
+
+    const base = Date.now();
+    const spy = jest
+      .spyOn(Date, 'now')
+      .mockReturnValue(base + KFACTORY_CONTENT_TEXT_CACHE_TTL_MS + 1);
+    try {
+      await readKFactoryContentTexts(db, store, otherOwner, [other.id]);
+      expect(stats.gets).toBe(2);
+    } finally {
+      spy.mockRestore();
+    }
+
+    await readKFactoryContentTexts(db, store, ownerId, [row.id]);
+    expect(stats.gets).toBe(3);
+  });
+
   it('expires cached entries after the TTL', async () => {
     const ownerId = nextOwner();
     const { store, objects, stats } = createMemoryStore();

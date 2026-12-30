@@ -10,7 +10,7 @@ import {
   stageKFactoryContentBatch,
 } from './content';
 import type { KFactoryBlobStore } from './blob-store';
-import type { KFactoryDatabase, KFactoryTransaction } from './database';
+import { KFACTORY_PG_POOL_MAX, type KFactoryDatabase, type KFactoryTransaction } from './database';
 import {
   checkKFactoryIdempotentWrite,
   runKFactoryIdempotentWrite,
@@ -1134,6 +1134,64 @@ function collectSnapshotContentIds(snapshot: KFactoryTaskSnapshot): string[] {
   return [...ids];
 }
 
+function limitSelectConcurrency(db: KFactoryDatabase, limit: number): KFactoryDatabase {
+  let active = 0;
+  const waiters: Array<() => void> = [];
+  const acquire = () =>
+    new Promise<void>(resolve => {
+      if (active < limit) {
+        active += 1;
+        resolve();
+      } else {
+        waiters.push(resolve);
+      }
+    });
+  const release = () => {
+    const next = waiters.shift();
+    if (next) next();
+    else active -= 1;
+  };
+  const wrapBuilder = (builder: object): object =>
+    new Proxy(builder, {
+      get(target, prop) {
+        if (prop === 'then') {
+          return (
+            onFulfilled?: (value: unknown) => unknown,
+            onRejected?: (reason: unknown) => unknown
+          ) =>
+            acquire().then(() =>
+              (target as PromiseLike<unknown>).then(
+                value => {
+                  release();
+                  return onFulfilled ? onFulfilled(value) : value;
+                },
+                reason => {
+                  release();
+                  if (onRejected) return onRejected(reason);
+                  throw reason;
+                }
+              )
+            );
+        }
+        const value = Reflect.get(target, prop, target);
+        if (typeof value !== 'function') return value;
+        return (...args: unknown[]) => wrapBuilder(value.apply(target, args) as object);
+      },
+    });
+  return new Proxy(db as object, {
+    get(target, prop) {
+      if (prop === 'select') {
+        return (...args: unknown[]) => {
+          const select = (target as { select: (...selectArgs: unknown[]) => object }).select;
+          return wrapBuilder(select.apply(target, args));
+        };
+      }
+      const value = Reflect.get(target, prop, target);
+      return typeof value === 'function' ? value.bind(target) : value;
+    },
+  }) as KFactoryDatabase;
+}
+
 async function loadTaskContentTexts(
   db: KFactoryDatabase,
   store: KFactoryBlobStore,
@@ -1656,13 +1714,14 @@ export async function getKFactoryTask(
   ownerId: string,
   taskId: string
 ): Promise<KFactoryTask | null> {
-  const current = await loadCurrentTaskAndRevision(db, ownerId, taskId);
+  const readDb = limitSelectConcurrency(db, KFACTORY_PG_POOL_MAX);
+  const current = await loadCurrentTaskAndRevision(readDb, ownerId, taskId);
   if (!current) return null;
   const revision = current.revision;
   if (!revision) throw new Error('KFactory task revision is unavailable');
   const [snapshot, revisionRows, workflow] = await Promise.all([
-    loadSnapshotRows(db, revision, { parallel: true }),
-    db
+    loadSnapshotRows(readDb, revision, { parallel: true }),
+    readDb
       .select({
         id: taskRevisions.id,
         version: taskRevisions.version,
@@ -1675,14 +1734,14 @@ export async function getKFactoryTask(
       .where(eq(taskRevisions.taskId, taskId))
       .orderBy(asc(taskRevisions.version)),
     resolveConfigurationPinWorkflow(
-      db,
+      readDb,
       ownerId,
       revision.configurationId,
       revision.configurationRevisionId
     ),
   ]);
   if (!workflow) throw new Error('KFactory task workflow pin is unavailable');
-  const textById = await loadTaskContentTexts(db, store, ownerId, snapshot);
+  const textById = await loadTaskContentTexts(readDb, store, ownerId, snapshot);
   const detailed = snapshotToDetailed(snapshot, textById);
   const summary = toSummary({
     ...current.task,

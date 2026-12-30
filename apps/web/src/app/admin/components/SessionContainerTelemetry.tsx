@@ -1,6 +1,6 @@
 'use client';
 
-import React from 'react';
+import React, { memo, useMemo } from 'react';
 import type { inferRouterOutputs } from '@trpc/server';
 import {
   CartesianGrid,
@@ -66,48 +66,83 @@ export function containerMetricSeriesLabel(windowKey: string, placementId: strin
   return `${placement} · ${window}`;
 }
 
-export function SessionContainerTelemetryContent({
-  info,
-  metricsQuery,
-}: {
-  info: SessionContainerInfo;
-  metricsQuery: MetricsQueryState;
-}) {
-  const metrics = metricsQuery.data;
-  const rows = metrics?.available ? metrics.rows : [];
-  const latestInterval = info.intervals.at(-1);
-  const knownMemoryCapacities = info.intervals.flatMap(interval =>
-    interval.capacity ? [interval.capacity.memoryBytes] : []
-  );
-  const memoryCapacities = new Set(knownMemoryCapacities);
-  // A global limit is only valid when every plotted interval has the same known capacity.
-  const memoryCapacity =
-    knownMemoryCapacities.length === info.intervals.length && memoryCapacities.size === 1
-      ? knownMemoryCapacities[0]
-      : null;
-  const seriesColors = [
-    'var(--chart-1)',
-    'var(--chart-2)',
-    'var(--chart-3)',
-    'var(--chart-4)',
-    'var(--chart-5)',
-  ];
-  const placementsByWindow = new Map<string, Set<string>>();
-  for (const row of rows) {
-    const placements = placementsByWindow.get(row.windowKey) ?? new Set<string>();
-    placements.add(row.placementId);
-    placementsByWindow.set(row.windowKey, placements);
+type ContainerTelemetryMetrics = Extract<SessionContainerMetrics, { available: true }>;
+export type ContainerTelemetryRow = ContainerTelemetryMetrics['rows'][number];
+
+const SERIES_COLORS = [
+  'var(--chart-1)',
+  'var(--chart-2)',
+  'var(--chart-3)',
+  'var(--chart-4)',
+  'var(--chart-5)',
+];
+
+const EMPTY_ROWS: readonly ContainerTelemetryRow[] = [];
+
+const CHART_MARGIN = { top: 8, right: 12, left: 0, bottom: 0 };
+const AXIS_TICK_STYLE = { fontSize: 10 };
+const CAPACITY_LABEL = { value: 'Capacity', position: 'insideTopRight' as const, fontSize: 10 };
+
+const formatTimeTick = (value: unknown) => formatTime(String(value));
+const formatMemoryTick = (value: unknown) => `${Number(value).toFixed(1)} GiB`;
+const formatCpuTick = (value: unknown) => `${Number(value).toFixed(0)}%`;
+const formatMemoryTooltip = (value: unknown, name: unknown) => [
+  `${Number(value).toFixed(2)} GiB`,
+  String(name),
+];
+const formatCpuTooltip = (value: unknown, name: unknown) => [
+  `${Number(value).toFixed(1)}%`,
+  String(name),
+];
+const formatTooltipLabel = (label: unknown) => new Date(String(label)).toLocaleString();
+
+export function deriveMemoryCapacity(intervals: SessionContainerInfo['intervals']): number | null {
+  if (intervals.length === 0) return null;
+  const capacities = new Set<number>();
+  let shared: number | null = null;
+  for (const interval of intervals) {
+    if (!interval.capacity) return null;
+    const memoryBytes = interval.capacity.memoryBytes;
+    if (shared === null) shared = memoryBytes;
+    capacities.add(memoryBytes);
+    if (capacities.size > 1) return null;
   }
+  return shared;
+}
+
+export function deriveContainerTelemetry(rows: readonly ContainerTelemetryRow[]) {
+  const placementsByWindow = new Map<string, Set<string>>();
+  const placements = new Set<string>();
+  const parsedTimestamps = new Map<string, number>();
+  let peakMemory: number | null = null;
+  let peakCpuP95: number | null = null;
+
+  for (const row of rows) {
+    const windowPlacements = placementsByWindow.get(row.windowKey) ?? new Set<string>();
+    windowPlacements.add(row.placementId);
+    placementsByWindow.set(row.windowKey, windowPlacements);
+    placements.add(row.placementId);
+    if (!parsedTimestamps.has(row.timestamp)) {
+      parsedTimestamps.set(row.timestamp, Date.parse(row.timestamp));
+    }
+    if (row.max.memory !== null) {
+      peakMemory = Math.max(peakMemory ?? 0, row.max.memory);
+    }
+    if (row.quantiles.cpuUtilizationP95 !== null) {
+      peakCpuP95 = Math.max(peakCpuP95 ?? 0, row.quantiles.cpuUtilizationP95);
+    }
+  }
+
   let nextSeriesIndex = 0;
-  const series = [...placementsByWindow].flatMap(([windowKey, placements]) =>
-    [...placements].map(placementId => {
+  const series = [...placementsByWindow].flatMap(([windowKey, windowPlacements]) =>
+    [...windowPlacements].map(placementId => {
       const seriesIndex = nextSeriesIndex;
       nextSeriesIndex += 1;
       return {
         windowKey,
         placementId,
         label: containerMetricSeriesLabel(windowKey, placementId),
-        color: seriesColors[seriesIndex % seriesColors.length],
+        color: SERIES_COLORS[seriesIndex % SERIES_COLORS.length],
         memoryMaxKey: `memoryMax${seriesIndex}`,
         memoryP95Key: `memoryP95${seriesIndex}`,
         cpuAverageKey: `cpuAverage${seriesIndex}`,
@@ -117,10 +152,11 @@ export function SessionContainerTelemetryContent({
   );
   const seriesByWindow = new Map<string, Map<string, (typeof series)[number]>>();
   for (const item of series) {
-    const placements = seriesByWindow.get(item.windowKey) ?? new Map();
-    placements.set(item.placementId, item);
-    seriesByWindow.set(item.windowKey, placements);
+    const windowPlacements = seriesByWindow.get(item.windowKey) ?? new Map();
+    windowPlacements.set(item.placementId, item);
+    seriesByWindow.set(item.windowKey, windowPlacements);
   }
+
   const chartPoints = new Map<string, Record<string, string | number | null>>();
   for (const row of rows) {
     const point = chartPoints.get(row.timestamp) ?? {
@@ -138,21 +174,37 @@ export function SessionContainerTelemetryContent({
     }
     chartPoints.set(row.timestamp, point);
   }
-  const chartData = [...chartPoints.values()].sort(
-    (left, right) => Date.parse(String(left.timestamp)) - Date.parse(String(right.timestamp))
+  const chartData = [...chartPoints.entries()]
+    .sort(
+      ([leftTimestamp], [rightTimestamp]) =>
+        (parsedTimestamps.get(leftTimestamp) ?? 0) - (parsedTimestamps.get(rightTimestamp) ?? 0)
+    )
+    .map(([, point]) => point);
+
+  return {
+    series,
+    chartData,
+    peakMemory,
+    peakCpuP95,
+    placementCount: placements.size,
+  };
+}
+
+export const SessionContainerTelemetryContent = memo(function SessionContainerTelemetryContent({
+  info,
+  metricsQuery,
+}: {
+  info: SessionContainerInfo;
+  metricsQuery: MetricsQueryState;
+}) {
+  const metrics = metricsQuery.data;
+  const rows = metrics?.available ? metrics.rows : EMPTY_ROWS;
+  const latestInterval = info.intervals.at(-1);
+  const memoryCapacity = useMemo(() => deriveMemoryCapacity(info.intervals), [info.intervals]);
+  const { series, chartData, peakMemory, peakCpuP95, placementCount } = useMemo(
+    () => deriveContainerTelemetry(rows),
+    [rows]
   );
-  const peakMemory = rows.reduce<number | null>(
-    (peak, row) => (row.max.memory === null ? peak : Math.max(peak ?? 0, row.max.memory)),
-    null
-  );
-  const peakCpuP95 = rows.reduce<number | null>(
-    (peak, row) =>
-      row.quantiles.cpuUtilizationP95 === null
-        ? peak
-        : Math.max(peak ?? 0, row.quantiles.cpuUtilizationP95),
-    null
-  );
-  const placements = new Set(rows.map(row => row.placementId));
 
   return (
     <Card>
@@ -237,7 +289,7 @@ export function SessionContainerTelemetryContent({
               </div>
               <div className="border-border p-3 lg:border-l">
                 <p className="text-muted-foreground text-xs">Placements</p>
-                <p className="mt-1 font-mono text-sm tabular-nums">{placements.size}</p>
+                <p className="mt-1 font-mono text-sm tabular-nums">{placementCount}</p>
               </div>
               <div className="border-border p-3 sm:border-l">
                 <p className="text-muted-foreground text-xs">Container intervals</p>
@@ -254,25 +306,18 @@ export function SessionContainerTelemetryContent({
                   aria-label="Container memory usage over time"
                 >
                   <ResponsiveContainer width="100%" height="100%">
-                    <LineChart data={chartData} margin={{ top: 8, right: 12, left: 0, bottom: 0 }}>
+                    <LineChart data={chartData} margin={CHART_MARGIN}>
                       <CartesianGrid strokeDasharray="3 3" className="stroke-muted" />
                       <XAxis
                         dataKey="timestamp"
-                        tick={{ fontSize: 10 }}
-                        tickFormatter={value => formatTime(String(value))}
+                        tick={AXIS_TICK_STYLE}
+                        tickFormatter={formatTimeTick}
                         minTickGap={24}
                       />
-                      <YAxis
-                        tick={{ fontSize: 10 }}
-                        tickFormatter={value => `${Number(value).toFixed(1)} GiB`}
-                        width={62}
-                      />
+                      <YAxis tick={AXIS_TICK_STYLE} tickFormatter={formatMemoryTick} width={62} />
                       <Tooltip
-                        formatter={(value, name) => [
-                          `${Number(value).toFixed(2)} GiB`,
-                          String(name),
-                        ]}
-                        labelFormatter={label => new Date(String(label)).toLocaleString()}
+                        formatter={formatMemoryTooltip}
+                        labelFormatter={formatTooltipLabel}
                       />
                       <Legend />
                       {memoryCapacity && (
@@ -280,7 +325,7 @@ export function SessionContainerTelemetryContent({
                           y={memoryCapacity / 1024 ** 3}
                           stroke="var(--destructive)"
                           strokeDasharray="4 4"
-                          label={{ value: 'Capacity', position: 'insideTopRight', fontSize: 10 }}
+                          label={CAPACITY_LABEL}
                         />
                       )}
                       {series.flatMap(item => [
@@ -321,23 +366,16 @@ export function SessionContainerTelemetryContent({
                   aria-label="Container CPU utilization over time"
                 >
                   <ResponsiveContainer width="100%" height="100%">
-                    <LineChart data={chartData} margin={{ top: 8, right: 12, left: 0, bottom: 0 }}>
+                    <LineChart data={chartData} margin={CHART_MARGIN}>
                       <CartesianGrid strokeDasharray="3 3" className="stroke-muted" />
                       <XAxis
                         dataKey="timestamp"
-                        tick={{ fontSize: 10 }}
-                        tickFormatter={value => formatTime(String(value))}
+                        tick={AXIS_TICK_STYLE}
+                        tickFormatter={formatTimeTick}
                         minTickGap={24}
                       />
-                      <YAxis
-                        tick={{ fontSize: 10 }}
-                        tickFormatter={value => `${Number(value).toFixed(0)}%`}
-                        width={48}
-                      />
-                      <Tooltip
-                        formatter={(value, name) => [`${Number(value).toFixed(1)}%`, String(name)]}
-                        labelFormatter={label => new Date(String(label)).toLocaleString()}
-                      />
+                      <YAxis tick={AXIS_TICK_STYLE} tickFormatter={formatCpuTick} width={48} />
+                      <Tooltip formatter={formatCpuTooltip} labelFormatter={formatTooltipLabel} />
                       <Legend />
                       {series.flatMap(item => [
                         <Line
@@ -433,4 +471,4 @@ export function SessionContainerTelemetryContent({
       </CardContent>
     </Card>
   );
-}
+});

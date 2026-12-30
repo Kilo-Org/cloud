@@ -11,7 +11,10 @@ import { getUserFromAuth } from '@kilocode/web-shared/lib/user/server';
 import { insertTestUser } from '@kilocode/web-shared/tests/helpers/user.helper';
 import { createTestOrganization } from '@kilocode/web-shared/tests/helpers/organization.helper';
 import { fetchTopUpTransactionForStripeSession } from './actions';
-import { invalidateTopUpSessionCache } from './session-lookup';
+import {
+  fetchTopUpTransactionForStripeSession as lookupTopUpTransactionForStripeSession,
+  invalidateTopUpSessionCache,
+} from './session-lookup';
 import type * as CounterRedisModule from '@/tests/helpers/counter-redis.helper';
 import { counterRedis } from '@/tests/helpers/counter-redis.helper';
 
@@ -738,5 +741,114 @@ describe('fetchTopUpTransactionForStripeSession', () => {
         amountMicrodollars: 20_000_000,
       },
     });
+  });
+
+  it('reuses resolved auth for a personal checkout across cache miss and cache hit', async () => {
+    const buyer = await insertTestUser();
+    const resolvedAuth = { user: buyer, authFailedResponse: null };
+    stripeMock.checkout.sessions.retrieve.mockResolvedValue(
+      makeSession({
+        metadata: { kiloUserId: buyer.id },
+        paymentIntentId: 'pi_test_resolved_personal',
+      })
+    );
+
+    await expect(
+      lookupTopUpTransactionForStripeSession('cs_test_resolved', {
+        resolvedAuth,
+        requestMethod: 'GET',
+      })
+    ).resolves.toEqual({ status: 'pending' });
+    await expect(
+      lookupTopUpTransactionForStripeSession('cs_test_resolved', {
+        resolvedAuth,
+        requestMethod: 'GET',
+      })
+    ).resolves.toEqual({ status: 'pending' });
+
+    expect(mockedGetUserFromAuth).not.toHaveBeenCalled();
+    expect(stripeMock.checkout.sessions.retrieve).toHaveBeenCalledTimes(1);
+
+    const transactionId = await insertLedgerRow({
+      kiloUserId: buyer.id,
+      organizationId: null,
+      stripePaymentId: 'pi_test_resolved_personal',
+    });
+
+    await expect(
+      lookupTopUpTransactionForStripeSession('cs_test_resolved', {
+        resolvedAuth,
+        requestMethod: 'GET',
+      })
+    ).resolves.toEqual({
+      status: 'found',
+      transaction: { id: transactionId, organizationId: null, amountMicrodollars: 20_000_000 },
+    });
+    expect(mockedGetUserFromAuth).not.toHaveBeenCalled();
+    expect(stripeMock.checkout.sessions.retrieve).toHaveBeenCalledTimes(1);
+  });
+
+  it('reuses resolved auth for an organization checkout across cache miss and cache hit', async () => {
+    const owner = await insertTestUser();
+    const billingManager = await insertTestUser();
+    const organization = await createTestOrganization('Top-up org', owner.id, 0);
+    await addUserToOrganization(organization.id, billingManager.id, 'billing_manager');
+    const resolvedAuth = { user: billingManager, authFailedResponse: null };
+    stripeMock.checkout.sessions.retrieve.mockResolvedValue(
+      makeSession({
+        metadata: { kiloUserId: owner.id, organizationId: organization.id },
+        paymentIntentId: 'pi_test_resolved_org',
+      })
+    );
+
+    await expect(
+      lookupTopUpTransactionForStripeSession('cs_test_resolved_org', {
+        resolvedAuth,
+        requestMethod: 'GET',
+      })
+    ).resolves.toEqual({ status: 'pending' });
+    await expect(
+      lookupTopUpTransactionForStripeSession('cs_test_resolved_org', {
+        resolvedAuth,
+        requestMethod: 'GET',
+      })
+    ).resolves.toEqual({ status: 'pending' });
+
+    expect(mockedGetUserFromAuth).not.toHaveBeenCalled();
+    expect(stripeMock.checkout.sessions.retrieve).toHaveBeenCalledTimes(1);
+  });
+
+  it('returns unavailable for a signed-out resolved auth without re-authenticating', async () => {
+    await expect(
+      lookupTopUpTransactionForStripeSession('cs_test_signed_out', {
+        resolvedAuth: { user: null, authFailedResponse: { status: 401 } as never },
+        requestMethod: 'GET',
+      })
+    ).resolves.toEqual({ status: 'unavailable' });
+
+    expect(mockedGetUserFromAuth).not.toHaveBeenCalled();
+    expect(stripeMock.checkout.sessions.retrieve).not.toHaveBeenCalled();
+  });
+
+  it('returns unavailable for a signed organization credential on a personal checkout', async () => {
+    const buyer = await insertTestUser();
+    const organization = await createTestOrganization('Signed org', buyer.id, 0);
+    const signedAuth = {
+      user: buyer,
+      authFailedResponse: null,
+      signedOrganizationId: organization.id,
+    };
+    stripeMock.checkout.sessions.retrieve.mockResolvedValue(
+      makeSession({ metadata: { kiloUserId: buyer.id }, paymentIntentId: 'pi_test_signed_direct' })
+    );
+
+    await expect(
+      lookupTopUpTransactionForStripeSession('cs_test_signed_direct', {
+        resolvedAuth: signedAuth,
+        requestMethod: 'GET',
+      })
+    ).resolves.toEqual({ status: 'unavailable' });
+
+    expect(mockedGetUserFromAuth).not.toHaveBeenCalled();
   });
 });

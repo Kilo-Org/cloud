@@ -1,6 +1,7 @@
 import { captureException } from '@sentry/nextjs';
 import { PENDING_LINK_FAILURES } from '@kilocode/app-shared/auth';
 import { BoundedJsonTooLargeError, readBoundedJson } from '@/lib/auth/bounded-json';
+import { errorDetails } from '@/lib/auth/uts-error-details';
 import { verifyInternalServiceCall } from '@/lib/internal-api-auth';
 import { linkAccountToExistingUser } from '@/lib/user';
 import { authorizeSignInMethodChange } from '@/lib/auth/sign-in-method-change';
@@ -25,42 +26,6 @@ import { WebAuthorityHoldUnavailable } from '@kilocode/web-shared/lib/uts-bff/we
 const headers = { 'Cache-Control': 'no-store' };
 const grants = [{ scope: UTS_SIGN_IN_LINK_SCOPE, workload: 'uts', caller: 'uts' }];
 const MAX_SIGN_IN_LINK_BODY_BYTES = 32 * 1024;
-const SAFE_ERROR_CODE = /^[A-Za-z0-9_.-]{1,64}$/;
-
-function errorDetails(error: unknown): {
-  name: string;
-  status?: number;
-  code?: string;
-} {
-  const record =
-    error !== null && typeof error === 'object' ? (error as Record<string, unknown>) : undefined;
-  const rawName =
-    error instanceof Error
-      ? error.name
-      : typeof record?.name === 'string'
-        ? record.name
-        : typeof error;
-  const details: { name: string; status?: number; code?: string } = {
-    name: SAFE_ERROR_CODE.test(rawName) ? rawName : 'Error',
-  };
-  if (typeof record?.status === 'number' && Number.isInteger(record.status)) {
-    details.status = record.status;
-  }
-  const cause =
-    record?.cause !== null && typeof record?.cause === 'object'
-      ? (record.cause as Record<string, unknown>)
-      : undefined;
-  const rawCode =
-    typeof record?.code === 'string'
-      ? record.code
-      : typeof cause?.code === 'string'
-        ? cause.code
-        : undefined;
-  if (rawCode !== undefined && SAFE_ERROR_CODE.test(rawCode)) {
-    details.code = rawCode;
-  }
-  return details;
-}
 
 function json(body: UtsSignInLinkResponse, status = 200): Response {
   return Response.json(body, { status, headers });

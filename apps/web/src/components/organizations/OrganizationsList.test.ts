@@ -175,12 +175,25 @@ describe('OrganizationCard', () => {
 
     expect(html).toContain('<span class="sr-only sm:not-sr-only">Open workspace</span>');
     expect(html).toContain('focus-visible:ring-[3px]');
+    expect(html).toContain('focus-visible:ring-inset');
+    expect(html).toContain('focus-visible:ring-ring');
+    expect(html).toContain('motion-reduce:transition-none');
+    expect(html).toContain('motion-safe:group-hover:translate-x-0.5');
+    expect(html).toContain('motion-safe:group-focus-visible:translate-x-0.5');
     expect(html).toContain('min-h-11');
     expect(html).toContain('<h2');
     expect(html).not.toContain('<h3');
     expect(html.match(/<a /g)).toHaveLength(1);
     expect(html).not.toContain('<button');
     expect(html).toContain('Open workspace');
+  });
+
+  it('announces owner role and member count once and renders the owner-only balance indicator', () => {
+    const html = renderToStaticMarkup(createElement(OrganizationCard, { org: ownerOrg }));
+
+    expect(html.match(/Owner/g)).toHaveLength(1);
+    expect(html.match(/8 members/g)).toHaveLength(1);
+    expect(html).toContain('lucide-piggy-bank');
   });
 
   it('distinguishes all four roles with semantic badges, decorative icons, and action copy', () => {

@@ -9,7 +9,7 @@ import { Button } from '@/components/ui/button';
 import { DirectionalArrowRight } from '@/components/ui/directional-icons';
 import { Link2, Play } from '@/components/ui/icons';
 import { Text } from '@/components/ui/text';
-import { useTodoItemMutations } from '@/lib/hooks/use-todos';
+import { type TodoItemMutations } from '@/lib/hooks/use-todos';
 import { useThemeColors } from '@/lib/hooks/use-theme-colors';
 import { type TodoItemDetail } from '@/lib/todos/todo-types';
 
@@ -21,10 +21,14 @@ import { type TodoItemDetail } from '@/lib/todos/todo-types';
 export function TodoStartActions({
   todo,
   organizationId,
-}: Readonly<{ todo: TodoItemDetail; organizationId: string | null }>) {
+  linkSession,
+}: Readonly<{
+  todo: TodoItemDetail;
+  organizationId: string | null;
+  linkSession: TodoItemMutations['linkSession'];
+}>) {
   const { t } = useTranslation();
   const colors = useThemeColors();
-  const { linkSession } = useTodoItemMutations(todo.listId);
   const { review, startNow, isStarting } = useStartTodo();
   const navigateToSession = useAgentSessionNavigator();
   const [linking, setLinking] = useState(false);

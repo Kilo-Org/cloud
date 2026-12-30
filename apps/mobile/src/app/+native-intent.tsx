@@ -395,6 +395,16 @@ export function redirectSystemPath({
     if (usageFiltersFixture) {
       return `/(auth)/usage-filters-fixture?state=${usageFiltersFixture[1]}`;
     }
+    // Dev-only provider list filter states
+    // (`kiloapp:///dev/provider-filters-fixture/<state>`): each link opens the
+    // Providers tab fixture or one provider-filter-sheet data state.
+    const providerFiltersFixture =
+      /(?:^|\/)dev\/provider-filters-fixture\/(happy|empty|sheet-happy|sheet-loading|sheet-error)\/?$/.exec(
+        path
+      );
+    if (providerFiltersFixture) {
+      return `/(auth)/provider-filters-fixture?state=${providerFiltersFixture[1]}`;
+    }
     // Dev-only usage breakdown states (`kiloapp:///dev/usage-breakdown-fixture/<state>`):
     // each link opens one fixed table state without a backend.
     const usageBreakdown =
@@ -414,6 +424,13 @@ export function redirectSystemPath({
     if (codeReviewerAutoResolveFixture) {
       return `/(auth)/code-reviewer-auto-resolve-fixture?state=${codeReviewerAutoResolveFixture[1]}`;
     }
+    // Dev-only Review Detail reconnect recovery states
+    // (`kiloapp:///dev/review-detail-reconnect-fixture/<state>`).
+    const reviewDetailReconnectFixture =
+      /(?:^|\/)dev\/review-detail-reconnect-fixture\/(permitted|read-only)\/?$/.exec(path);
+    if (reviewDetailReconnectFixture) {
+      return `/(auth)/review-detail-reconnect-fixture?state=${reviewDetailReconnectFixture[1]}`;
+    }
     // Dev-only Code Reviewer compute allocation states
     // (`kiloapp:///dev/code-reviewer-compute-fixture/<state>`).
     const codeReviewerComputeFixture =
@@ -427,6 +444,12 @@ export function redirectSystemPath({
       /(?:^|\/)dev\/code-reviewer-excluded-branches-fixture\/([^/?#]+)\/?$/.exec(path);
     if (codeReviewerExcludedBranchesFixture) {
       return `/(auth)/code-reviewer-excluded-branches-fixture?state=${codeReviewerExcludedBranchesFixture[1]}`;
+    }
+    // Dev-only Code Reviewer compute notice states.
+    const codeReviewerComputeNoticeFixture =
+      /(?:^|\/)dev\/code-reviewer-compute-notice-fixture\/([^/?#]+)\/?$/.exec(path);
+    if (codeReviewerComputeNoticeFixture) {
+      return `/(auth)/code-reviewer-compute-notice-fixture?state=${codeReviewerComputeNoticeFixture[1]}`;
     }
     // Dev-only Code Reviewer GitLab partial-enable skipped-repository states
     // (`kiloapp:///dev/code-reviewer-gitlab-skipped-fixture/<state>`).

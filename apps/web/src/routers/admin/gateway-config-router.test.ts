@@ -14,12 +14,23 @@ import {
 } from '@kilocode/web-shared/lib/ai-gateway/gateway-config';
 import { createTestOrganization } from '@kilocode/web-shared/tests/helpers/organization.helper';
 import { insertTestUser } from '@kilocode/web-shared/tests/helpers/user.helper';
-import { createSessionCallerForUser } from '@/routers/test-utils';
+import { createTRPCRouter } from '@kilocode/web-shared/lib/trpc/init';
+import {
+  createSessionCallerForRouter,
+  type SessionCallerForRouterOptions,
+} from '@/routers/router-test-caller';
+import { adminGatewayConfigRouter } from './gateway-config-router';
 import {
   installServerSecretRead,
   type ServerSecretRead,
 } from '@kilocode/web-shared/lib/server-secret';
 import { eq } from 'drizzle-orm';
+
+const testRouter = createTRPCRouter({
+  admin: createTRPCRouter({ gatewayConfig: adminGatewayConfigRouter }),
+});
+const createSessionCallerForUser = (userId: string, opts?: SessionCallerForRouterOptions) =>
+  createSessionCallerForRouter(testRouter, userId, opts);
 
 let admin: User;
 
@@ -114,38 +125,48 @@ describe('adminGatewayConfigRouter', () => {
 
     await caller.admin.gatewayConfig.setOrganizationFeatures({
       byok_private_providers: [organizationId.toUpperCase()],
-      org_permission_policy: [organizationId.toUpperCase()],
     });
     await caller.admin.gatewayConfig.set(input);
 
     await expect(caller.admin.gatewayConfig.getOrganizationFeatures()).resolves.toEqual({
       byok_private_providers: [organizationId],
-      org_permission_policy: [organizationId],
     });
     await expect(caller.admin.gatewayConfig.get()).resolves.toMatchObject({
       vercel_routing_opt_out_models: normalizedOptOutModels,
     });
   });
 
-  it('preserves the permission-policy allowlist when an older client omits it', async () => {
+  it('ignores and strips the removed permission-policy allowlist when an older client saves', async () => {
     const caller = await createSessionCallerForUser(admin.id);
     const organizationId = '9d278969-5453-4ae3-a51f-a8d2274a7b56';
+    const otherOrganizationId = '00000000-0000-4000-8000-000000000001';
 
-    await caller.admin.gatewayConfig.setOrganizationFeatures({
+    await db.insert(ai_gateway_config).values({
+      config: {
+        organization_features: {
+          byok_private_providers: [],
+          org_permission_policy: [organizationId],
+        },
+      },
+    });
+    await expect(caller.admin.gatewayConfig.getOrganizationFeatures()).resolves.toEqual({
       byok_private_providers: [],
-      org_permission_policy: [organizationId],
     });
     const olderClientInput = {
       byok_private_providers: [organizationId],
+      org_permission_policy: [otherOrganizationId],
       gateway_settings: [organizationId],
     };
     const saved = await caller.admin.gatewayConfig.setOrganizationFeatures(olderClientInput);
 
     expect(saved).toEqual({
       byok_private_providers: [organizationId],
-      org_permission_policy: [organizationId],
     });
     await expect(caller.admin.gatewayConfig.getOrganizationFeatures()).resolves.toEqual(saved);
+    const [row] = await db.select().from(ai_gateway_config);
+    expect(row.config).toEqual({
+      organization_features: { byok_private_providers: [organizationId] },
+    });
   });
 
   it('ignores removed organization features on read and discards them on save', async () => {
@@ -164,18 +185,15 @@ describe('adminGatewayConfigRouter', () => {
 
     await expect(caller.admin.gatewayConfig.getOrganizationFeatures()).resolves.toEqual({
       byok_private_providers: [],
-      org_permission_policy: [organizationId],
     });
     await caller.admin.gatewayConfig.setOrganizationFeatures({
       byok_private_providers: [organizationId],
-      org_permission_policy: [organizationId],
     });
 
     const [row] = await db.select().from(ai_gateway_config);
     expect(row.config).toEqual({
       organization_features: {
         byok_private_providers: [organizationId],
-        org_permission_policy: [organizationId],
       },
     });
   });
@@ -186,7 +204,6 @@ describe('adminGatewayConfigRouter', () => {
     await caller.admin.gatewayConfig.set(input);
     await caller.admin.gatewayConfig.setOrganizationFeatures({
       byok_private_providers: ['00000000-0000-4000-8000-000000000001'],
-      org_permission_policy: [],
     });
 
     await expect(caller.admin.gatewayConfig.get()).resolves.toMatchObject({
@@ -201,21 +218,24 @@ describe('adminGatewayConfigRouter', () => {
     await expect(
       caller.admin.gatewayConfig.setOrganizationFeatures({
         byok_private_providers: ['not-an-id'],
-        org_permission_policy: [],
       })
     ).rejects.toMatchObject({ code: 'BAD_REQUEST' });
     expect(await db.select().from(ai_gateway_config)).toEqual([]);
   });
 
   describe('previewOrganizationFeatures', () => {
-    it('normalizes organization IDs and deduplicates them across feature lists', async () => {
+    it('normalizes organization IDs and deduplicates them', async () => {
       const caller = await createSessionCallerForUser(admin.id);
       const first = await createTestOrganization('First preview organization', admin.id, 0);
       const second = await createTestOrganization('Second preview organization', admin.id, 0);
 
       const preview = await caller.admin.gatewayConfig.previewOrganizationFeatures({
-        byok_private_providers: [first.id.toUpperCase(), first.id],
-        org_permission_policy: [first.id, second.id.toUpperCase(), second.id],
+        byok_private_providers: [
+          first.id.toUpperCase(),
+          first.id,
+          second.id.toUpperCase(),
+          second.id,
+        ],
       });
 
       expect(preview).toHaveLength(2);
@@ -235,8 +255,7 @@ describe('adminGatewayConfigRouter', () => {
 
       await expect(
         caller.admin.gatewayConfig.previewOrganizationFeatures({
-          byok_private_providers: [crypto.randomUUID()],
-          org_permission_policy: [organization.id, crypto.randomUUID()],
+          byok_private_providers: [organization.id, crypto.randomUUID()],
         })
       ).resolves.toEqual([{ id: organization.id, name: organization.name, isDeleted: false }]);
     });
@@ -252,7 +271,6 @@ describe('adminGatewayConfigRouter', () => {
       await expect(
         caller.admin.gatewayConfig.previewOrganizationFeatures({
           byok_private_providers: [organization.id],
-          org_permission_policy: [],
         })
       ).resolves.toEqual([{ id: organization.id, name: organization.name, isDeleted: true }]);
     });
@@ -263,61 +281,48 @@ describe('adminGatewayConfigRouter', () => {
       await expect(
         caller.admin.gatewayConfig.previewOrganizationFeatures({
           byok_private_providers: [],
-          org_permission_policy: [],
         })
       ).resolves.toEqual([]);
       expect(await db.select().from(ai_gateway_config)).toEqual([]);
     });
 
-    it.each(['byok_private_providers', 'org_permission_policy'] as const)(
-      'rejects invalid IDs in %s without writing configuration',
-      async feature => {
-        const caller = await createSessionCallerForUser(admin.id);
+    it('rejects invalid IDs without writing configuration', async () => {
+      const caller = await createSessionCallerForUser(admin.id);
 
-        await expect(
-          caller.admin.gatewayConfig.previewOrganizationFeatures({
-            byok_private_providers: [],
-            org_permission_policy: [],
-            [feature]: ['not-an-id'],
-          })
-        ).rejects.toMatchObject({ code: 'BAD_REQUEST' });
-        expect(await db.select().from(ai_gateway_config)).toEqual([]);
-      }
-    );
+      await expect(
+        caller.admin.gatewayConfig.previewOrganizationFeatures({
+          byok_private_providers: ['not-an-id'],
+        })
+      ).rejects.toMatchObject({ code: 'BAD_REQUEST' });
+      expect(await db.select().from(ai_gateway_config)).toEqual([]);
+    });
 
-    it.each(['byok_private_providers', 'org_permission_policy'] as const)(
-      'rejects more than 1000 entries in %s before deduplication',
-      async feature => {
-        const caller = await createSessionCallerForUser(admin.id);
+    it('rejects more than 1000 entries before deduplication', async () => {
+      const caller = await createSessionCallerForUser(admin.id);
 
-        await expect(
-          caller.admin.gatewayConfig.previewOrganizationFeatures({
-            byok_private_providers: [],
-            org_permission_policy: [],
-            [feature]: Array.from(
-              { length: ORGANIZATION_FEATURE_ORGANIZATIONS_MAX_COUNT + 1 },
-              () => '9d278969-5453-4ae3-a51f-a8d2274a7b56'
-            ),
-          })
-        ).rejects.toMatchObject({ code: 'BAD_REQUEST' });
-        expect(await db.select().from(ai_gateway_config)).toEqual([]);
-      }
-    );
+      await expect(
+        caller.admin.gatewayConfig.previewOrganizationFeatures({
+          byok_private_providers: Array.from(
+            { length: ORGANIZATION_FEATURE_ORGANIZATIONS_MAX_COUNT + 1 },
+            () => '9d278969-5453-4ae3-a51f-a8d2274a7b56'
+          ),
+        })
+      ).rejects.toMatchObject({ code: 'BAD_REQUEST' });
+      expect(await db.select().from(ai_gateway_config)).toEqual([]);
+    });
 
     it('leaves existing routing configuration and organization features unchanged', async () => {
       const caller = await createSessionCallerForUser(admin.id);
       const organization = await createTestOrganization('Unsaved organization', admin.id, 0);
       await caller.admin.gatewayConfig.set(input);
       await caller.admin.gatewayConfig.setOrganizationFeatures({
-        byok_private_providers: [],
-        org_permission_policy: ['9d278969-5453-4ae3-a51f-a8d2274a7b56'],
+        byok_private_providers: ['9d278969-5453-4ae3-a51f-a8d2274a7b56'],
       });
       const beforePreview = await db.select().from(ai_gateway_config);
 
       await expect(
         caller.admin.gatewayConfig.previewOrganizationFeatures({
           byok_private_providers: [organization.id],
-          org_permission_policy: [],
         })
       ).resolves.toEqual([{ id: organization.id, name: organization.name, isDeleted: false }]);
 
@@ -332,7 +337,6 @@ describe('adminGatewayConfigRouter', () => {
       await expect(
         caller.admin.gatewayConfig.previewOrganizationFeatures({
           byok_private_providers: [organization.id],
-          org_permission_policy: [],
         })
       ).rejects.toMatchObject({ code: 'FORBIDDEN' });
       expect(await db.select().from(ai_gateway_config)).toEqual([]);
@@ -366,7 +370,6 @@ describe('adminGatewayConfigRouter', () => {
       await caller.admin.gatewayConfig.set(input);
       await caller.admin.gatewayConfig.setOrganizationFeatures({
         byok_private_providers: [organizationId],
-        org_permission_policy: [],
       });
       await caller.admin.gatewayConfig.setEnkryptLimits(limits);
 
@@ -574,8 +577,7 @@ describe('adminGatewayConfigRouter', () => {
 
       await caller.admin.gatewayConfig.set(input);
       await caller.admin.gatewayConfig.setOrganizationFeatures({
-        byok_private_providers: [],
-        org_permission_policy: [organizationId],
+        byok_private_providers: [organizationId],
       });
       await caller.admin.gatewayConfig.setAnthropicUserProfiles(settings);
 
@@ -584,7 +586,7 @@ describe('adminGatewayConfigRouter', () => {
         note: 'Holding opt-outs',
       });
       await expect(caller.admin.gatewayConfig.getOrganizationFeatures()).resolves.toMatchObject({
-        org_permission_policy: [organizationId],
+        byok_private_providers: [organizationId],
       });
 
       await caller.admin.gatewayConfig.set({ ...input, note: 'Updated' });

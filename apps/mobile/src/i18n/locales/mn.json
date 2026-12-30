@@ -1385,7 +1385,8 @@
       "cancelReasonBitbucketReviewerDisabled": "Bitbucket дээр Code Reviewer-ийг унтраасан тул энэ шалгалтыг цуцаллаа. Дахин идэвхжүүлээд шалгалтыг дахин гүйцэтгэнэ үү.",
       "cancelReasonBitbucketPullRequestChanged": "Bitbucket-ийн pull request өөрчлөгдсөн тул энэ шалгалтыг орлууллаа.",
       "cancelReasonCancelled": "Энэ шалгалтыг цуцаллаа.",
-      "cancelReasonInterrupted": "Энэ шалгалт тасалдав."
+      "cancelReasonInterrupted": "Энэ шалгалт тасалдав.",
+      "gitlabCredentialRejected": "Энэ шалгалтыг бэлтгэх явцад GitLab холбогдсон итгэмжлэлийг хүлээн авахаас татгалзсан."
     },
     "reviewMemory": {
       "title": "Шалгалтын санах ой",
@@ -1711,6 +1712,23 @@
         "disabled": "Энэ байгууллагад тооцооллын нөөцийн сонголт идэвхжээгүй байна.",
         "notOffered": "Энэ тооцооллын нөөцийн хуваарилалтыг цаашид санал болгохгүй."
       }
+    },
+    "computeNotice": {
+      "fallbackTitle": "Сонгосон тооцооллын нөөц боломжгүй байна",
+      "fallbackDefaultReason": "Сонгосон тооцооллын хуваарилалт боломжгүй байна.",
+      "fallbackRunsOnDefault": "Кодын шалгалт Kilo-ийн анхдагч тооцооллын нөөц дээр ажилладаг.",
+      "byocTitle": "Кодын шалгалт нь таны үүлэн тооцооллыг ашигладаг",
+      "byocDescription": "Кодын шалгалт бүр {{compute}} дээр ажилладаг. Таны үүлэн үйлчилгээ үзүүлэгч тухайн тооцооллыг таны бүртгэлд нэхэмжилнэ; Kilo кредит зөвхөн загварын хэрэглээг хамарна.",
+      "errorTitle": "Cloud Agent-ийн үнэлгээ боломжгүй байна",
+      "errorDescription": "Кодын шалгалт Cloud Agent-уудыг ашигладаг. Бид энэ бүртгэлийн тооцооллын төлбөрийг баталгаажуулж чадсангүй.",
+      "policyTitle": "Кодын шалгалтын тооцооллын нөөц",
+      "policyIncluded": "Багтсан",
+      "policyRollout": "Төлбөргүй (нэвтрүүлэлт)",
+      "policyUnavailable": "Кодын шалгалтад боломжгүй",
+      "paidTitle": "Кодын шалгалт нь төлбөртэй Cloud Agent-уудыг ашигладаг",
+      "paidDescription": "Кодын шалгалт бүр Cloud Agent тооцооллыг ашигладаг бөгөөд энэ нь төлбөртэй нөөц юм.",
+      "paidUsage": "Тооцооллын хэрэглээ: {{rate}}. Тооцооллын зардлыг загварын хэрэглээнээс тусад нь Kilo кредитээр нэхэмжилнэ.",
+      "priceUnavailable": "Үнэ боломжгүй байна"
     }
   },
   "securityAgent": {
@@ -5105,7 +5123,8 @@
     "metadataFailureProvider": "үйлчилгээ үзүүлэгчийн алдаа",
     "metadataFailureTool": "хэрэгслийн алдаа",
     "metadataStopped": "Сүүлийн ээлж зогссон",
-    "metadataFailureOther": "тодорхойгүй алдаа"
+    "metadataFailureOther": "тодорхойгүй алдаа",
+    "capped": "Хамгийн сүүлийн тоймуудыг харуулж байна."
   },
   "systemSearch": {
     "couldNotOpenResult": "Энэ хайлтын үр дүнг нээж чадсангүй"
@@ -5271,6 +5290,7 @@
     "triggers": {
       "title": "Триггер ба вебхукууд",
       "subtitle": "Вебхук дуудлага эсвэл хуваарийн дагуу Cloud Agent-ийн ажиллуулалтыг автоматжуулна.",
+      "capped": "Хамгийн сүүлийн триггерүүдийг харуулж байна.",
       "new": "Шинэ триггер",
       "create": "Триггер үүсгэх",
       "emptyTitle": "Одоогоор триггер байхгүй",
@@ -5492,7 +5512,24 @@
     "enableNewModels": "Шинэ загваруудыг анхнаасаа идэвхжүүлэх",
     "enableNewModelsNote": "Идэвхжсэн нийлүүлэгч шинэ загварыг санал болгосон даруйд гишүүд ашиглаж болно.",
     "disableNewModelsNote": "Админ Загварууд таб дээр идэвхжүүлэх хүртэл шинэ загварууд идэвхгүй хэвээр байна. Шинэ загвар бүр аудитын бүртгэлд жагсаагдана.",
-    "newModelsAutoTierRefusal": "Шинэ загваруудыг анхнаасаа идэвхжүүлэх тохиргоог унтраахын өмнө чиглүүлэлт эсвэл нөөц болгон ашиглаж буй Байгууллагын Автомат түвшинг солино уу."
+    "newModelsAutoTierRefusal": "Шинэ загваруудыг анхнаасаа идэвхжүүлэх тохиргоог унтраахын өмнө чиглүүлэлт эсвэл нөөц болгон ашиглаж буй Байгууллагын Автомат түвшинг солино уу.",
+    "providersFilteredEmpty": "Эдгээр шүүлтүүрт тохирох нийлүүлэгч байхгүй.",
+    "providerFiltersTitle": "Нийлүүлэгчийн шүүлтүүр",
+    "providerFiltersOpen": "Шүүлтүүр",
+    "providerFilterNoTraining": "Сургалтгүй",
+    "providerFilterZdr": "Өгөгдөл хадгалахгүй (ZDR)",
+    "providerFilterReported": "Мэдээлсэн",
+    "providerFilterNotGuaranteed": "Баталгаажаагүй",
+    "providerFilterLocation": "Төв байр",
+    "providerFilterLocationEmpty": "Төв байрны мэдээлэл байхгүй.",
+    "providerFilterChipNoTraining": "Сургалтгүй: {{value}}",
+    "providerFilterChipZdr": "ZDR: {{value}}",
+    "providerFilterChipLocation": "Байршил: {{value}}",
+    "providerFilterRemove": "{{filter}}-г хасах",
+    "providerMetadataError": "Нийлүүлэгчийн дэлгэрэнгүй мэдээллийг ачаалж чадсангүй.",
+    "providerMetadataErrorDescription": "Бодлогын тэмдэг болон төв байрны шүүлтүүрийг харахын тулд дахин оролдоно уу.",
+    "providerBadgeSafetyOnly": "Зөвхөн аюулгүй байдал",
+    "providerBadgeByokRequired": "BYOK шаардлагатай"
   },
   "settingsSearch": {
     "placeholder": "Тохиргоо хайх",

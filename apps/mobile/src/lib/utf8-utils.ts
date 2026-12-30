@@ -52,6 +52,41 @@ export function utf8ByteLength(value: string): number {
 }
 
 /**
+ * UTF-8 byte count of `value` when it is at most `maxBytes`, otherwise `null`.
+ * Rejects by UTF-16 length in O(1) when possible, exits the scan as soon as the
+ * limit is passed, and scans a value within the limit once.
+ */
+export function utf8ByteLengthWithin(value: string, maxBytes: number): number | null {
+  if (value.length > maxBytes) {
+    return null;
+  }
+
+  let bytes = 0;
+  for (let index = 0; index < value.length; index += 1) {
+    const codeUnit = value.charCodeAt(index);
+    if (codeUnit <= ONE_BYTE_CODE_POINT_MAX) {
+      bytes += 1;
+    } else if (codeUnit <= TWO_BYTE_CODE_POINT_MAX) {
+      bytes += 2;
+    } else if (codeUnit >= HIGH_SURROGATE_MIN && codeUnit <= HIGH_SURROGATE_MAX) {
+      const next = index + 1 < value.length ? value.charCodeAt(index + 1) : -1;
+      if (next >= LOW_SURROGATE_MIN && next <= LOW_SURROGATE_MAX) {
+        bytes += 4;
+        index += 1;
+      } else {
+        bytes += 3;
+      }
+    } else {
+      bytes += 3;
+    }
+    if (bytes > maxBytes) {
+      return null;
+    }
+  }
+  return bytes;
+}
+
+/**
  * True when `value` would exceed `maxBytes` UTF-8 bytes. Uses UTF-16 length
  * bounds to avoid scanning strings whose byte count is already known, and
  * exits as soon as the scan passes the limit.
@@ -63,31 +98,7 @@ export function exceedsUtf8ByteLimit(value: string, maxBytes: number): boolean {
   if (value.length * 3 <= maxBytes) {
     return false;
   }
-
-  let bytes = 0;
-  for (let index = 0; index < value.length; index += 1) {
-    const codeUnit = value.charCodeAt(index);
-    if (codeUnit <= ONE_BYTE_CODE_POINT_MAX) {
-      bytes += 1;
-    } else if (codeUnit <= TWO_BYTE_CODE_POINT_MAX) {
-      bytes += 2;
-    } else if (
-      codeUnit >= HIGH_SURROGATE_MIN &&
-      codeUnit <= HIGH_SURROGATE_MAX &&
-      index + 1 < value.length &&
-      value.charCodeAt(index + 1) >= LOW_SURROGATE_MIN &&
-      value.charCodeAt(index + 1) <= LOW_SURROGATE_MAX
-    ) {
-      bytes += 4;
-      index += 1;
-    } else {
-      bytes += 3;
-    }
-    if (bytes > maxBytes) {
-      return true;
-    }
-  }
-  return false;
+  return utf8ByteLengthWithin(value, maxBytes) === null;
 }
 
 /**

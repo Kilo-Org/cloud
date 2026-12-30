@@ -46,6 +46,8 @@ jest.mock('@/lib/trpc/utils', () => {
     useTRPC: () => ({
       organizations: {
         pathKey: () => [['organizations']],
+        list: proc(['organizations', 'list']),
+        listSidebar: proc(['organizations', 'listSidebar']),
         update: proc(['organizations', 'update']),
         withMembers: proc(['organizations', 'withMembers']),
         getSummary: proc(['organizations', 'getSummary']),
@@ -977,24 +979,40 @@ describe('admin organization mutation cache invalidation', () => {
     {
       name: 'renaming an organization',
       useHook: () => organizationHooks.useUpdateOrganizationName(),
+      refreshesSidebar: true,
     },
     {
       name: 'updating GitHub egress',
       useHook: () => organizationHooks.useUpdateGitHubEgressEnabled(),
+      refreshesSidebar: false,
     },
-  ])('refreshes the organization GitHub installation summary after $name', ({ useHook }) => {
-    seedQuery(organizationGitHubInstallationsQueryKey);
-    const mutation = readMutationOptions(useHook);
+  ])(
+    'refreshes the organization GitHub installation summary after $name',
+    ({ useHook, refreshesSidebar }) => {
+      seedQuery(organizationGitHubInstallationsQueryKey);
+      const mutation = readMutationOptions(useHook);
 
-    mutation.onSuccess?.(undefined, { organizationId: 'org-1' });
+      mutation.onSuccess?.(undefined, { organizationId: 'org-1' });
 
-    expect(invalidatedKeys()).toContainEqual([
-      ['githubApps', 'listOrganizationInstallations'],
-      { input: { organizationId: 'org-1' }, type: 'query' },
-    ]);
-    expectQueryInvalidated(organizationGitHubInstallationsQueryKey);
-    expectNoLegacyOrganizationKeys();
-  });
+      expect(invalidatedKeys()).toContainEqual([
+        ['githubApps', 'listOrganizationInstallations'],
+        { input: { organizationId: 'org-1' }, type: 'query' },
+      ]);
+      expectQueryInvalidated(organizationGitHubInstallationsQueryKey);
+      if (refreshesSidebar) {
+        expect(invalidatedKeys()).toContainEqual([
+          ['organizations', 'listSidebar'],
+          { type: 'query' },
+        ]);
+      } else {
+        expect(invalidatedKeys()).not.toContainEqual([
+          ['organizations', 'listSidebar'],
+          { type: 'query' },
+        ]);
+      }
+      expectNoLegacyOrganizationKeys();
+    }
+  );
 
   it('invalidates admin organization details for the renamed organization', () => {
     seedQuery(organizationDetailsQueryKey);

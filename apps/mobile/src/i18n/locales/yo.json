@@ -1363,7 +1363,8 @@
       "cancelReasonBitbucketReviewerDisabled": "Wọ́n ti pa Code Reviewer dá fún Bitbucket, nitorí náà wọ́n fagilé àtúnyẹ̀wò yìí. Tún fi ọ́n ṣiṣẹ́, lẹ́yìn náà tún ṣe àtúnyẹ̀wò náà.",
       "cancelReasonBitbucketPullRequestChanged": "Ìbéèrè àgbékalẹ̀ Bitbucket yí padà, nitorí náà wọ́n fi rọ́pò àtúnyẹ̀wò yìí.",
       "cancelReasonCancelled": "Wọ́n fagilé àtúnyẹ̀wò yìí.",
-      "cancelReasonInterrupted": "Wọ́n dá àtúnyẹ̀wò yìí lọ́nà."
+      "cancelReasonInterrupted": "Wọ́n dá àtúnyẹ̀wò yìí lọ́nà.",
+      "gitlabCredentialRejected": "GitLab kọ̀ ẹ̀rí tó so pọ̀ nígbà tí a ń mú àtúnyẹ̀wò yìí sílẹ̀."
     },
     "reviewMemory": {
       "title": "Ìrántí àtúnyẹ̀wò",
@@ -1683,6 +1684,23 @@
         "disabled": "A kò ti mú yíyan kọ̀mpútà ṣiṣẹ́ fún ẹgbẹ́ yìí.",
         "notOffered": "A kò tún pèsè ìpín kọ̀mpútà yìí mọ́."
       }
+    },
+    "computeNotice": {
+      "fallbackTitle": "Kò sí compute tí a yàn",
+      "fallbackDefaultReason": "Kò sí ìpín compute tí a yàn.",
+      "fallbackRunsOnDefault": "Àwọn àtúnyẹ̀wò kóòdù ń ṣiṣẹ́ lórí compute àìpẹ́ Kilo.",
+      "byocTitle": "Àwọn àtúnyẹ̀wò kóòdù máa ń lo compute cloud rẹ",
+      "byocDescription": "Ìkọ̀ọ̀kan àtúnyẹ̀wò kóòdù ń ṣiṣẹ́ lórí {{compute}}. Olùpèsè cloud rẹ yóò gba owó compute yẹn lọ́wọ́ rẹ; àwọn kírẹ́dítì Kilo máa ń bo ìlò àwọn model nìkan.",
+      "errorTitle": "Kò sí owó Cloud Agent",
+      "errorDescription": "Àwọn àtúnyẹ̀wò kóòdù máa ń lo Cloud Agents. A kò lè ṣàyẹ̀wò ìsanwó compute fún àkọsílẹ̀ yìí.",
+      "policyTitle": "Compute àtúnyẹ̀wò kóòdù",
+      "policyIncluded": "Ó wà nínú",
+      "policyRollout": "Kò sí owó (ìgbé jáde)",
+      "policyUnavailable": "Kò sí fún àwọn àtúnyẹ̀wò kóòdù",
+      "paidTitle": "Àwọn àtúnyẹ̀wò kóòdù máa ń lo Cloud Agents tí ó ní owó",
+      "paidDescription": "Ìkọ̀ọ̀kan àtúnyẹ̀wò kóòdù máa ń lo compute Cloud Agent, ohun èlò tí ó ní owó.",
+      "paidUsage": "Ìlò compute: {{rate}}. A máa ń gba owó compute lórí àwọn kírẹ́dítì Kilo rẹ, yàtọ̀ sí ìlò model.",
+      "priceUnavailable": "Kò sí owó"
     }
   },
   "securityAgent": {
@@ -5021,7 +5039,8 @@
     "metadataFailureProvider": "àṣìṣe olùpèsè",
     "metadataFailureTool": "àṣìṣe irinṣẹ́",
     "metadataStopped": "Ìyí tó kẹ́yìn dáwọ́ dúró",
-    "metadataFailureOther": "àṣìṣe àìmọ̀"
+    "metadataFailureOther": "àṣìṣe àìmọ̀",
+    "capped": "Ń ṣàfihàn àwọn ìròyìn tuntun jùlọ."
   },
   "systemSearch": {
     "couldNotOpenResult": "A kò lè ṣí àbájọ́ ìwádìí yìí"
@@ -5186,6 +5205,7 @@
     "triggers": {
       "title": "Àwọn ìmúṣiṣẹ́ àti àwọn wẹ́ẹ̀bùhóòkù",
       "subtitle": "Ṣe àdáṣe àwọn ìṣiṣẹ́ Cloud Agent láti ìpè wẹ́ẹ̀bùhóòkù tàbí ìtòlẹ́sẹẹsẹ.",
+      "capped": "Ń ṣàfihàn àwọn ìmúṣiṣẹ́ tuntun jùlọ.",
       "new": "Ìmúṣiṣẹ́ tuntun",
       "create": "Ṣẹ̀dá ìmúṣiṣẹ́",
       "emptyTitle": "Kò sí ìmúṣiṣẹ́ kankan síbẹ̀",
@@ -5407,7 +5427,24 @@
     "enableNewModels": "Gbà àwọn àwòṣe tuntun láàyè ní ipò àkọ́kọ́",
     "enableNewModelsNote": "Àwọn ọmọ ẹgbẹ́ lè lo àwọn àwòṣe tuntun ní kété tí olùpèsè tí a gbà láàyè bá ti pèsè wọn.",
     "disableNewModelsNote": "Àwọn àwòṣe tuntun yóò wà ní ipò pípa dà títí alákòóso yóò fi gbà wọ́n láàyè ní títàn Àwọn àwòṣe. A kọ àwòṣe tuntun kọ̀ọ̀kan sínú àkọsílẹ̀ ìṣàyẹ̀wò.",
-    "newModelsAutoTierRefusal": "Rọ́pò ìpele Ìtọ́sọ́nà aládàáṣe Àjọ èyíkéyìí tí a ń lò gẹ́gẹ́ bí ọ̀nà tàbí àbẹ̀wò kí o tó pa àwọn àwòṣe tuntun dà ní ipò àkọ́kọ́."
+    "newModelsAutoTierRefusal": "Rọ́pò ìpele Ìtọ́sọ́nà aládàáṣe Àjọ èyíkéyìí tí a ń lò gẹ́gẹ́ bí ọ̀nà tàbí àbẹ̀wò kí o tó pa àwọn àwòṣe tuntun dà ní ipò àkọ́kọ́.",
+    "providersFilteredEmpty": "Kò sí olùpèsè tó bá àwọn àṣẹ́wọ́ wọ̀nyí mu.",
+    "providerFiltersTitle": "Àwọn àṣẹ́wọ́ olùpèsè",
+    "providerFiltersOpen": "Àwọn àṣẹ́wọ́",
+    "providerFilterNoTraining": "Kò sí ìdánilẹ́kọ̀ọ́",
+    "providerFilterZdr": "Kò sí ìpamọ́ dátà (ZDR)",
+    "providerFilterReported": "A ti ròyìn",
+    "providerFilterNotGuaranteed": "Kò ní ìdánilójú",
+    "providerFilterLocation": "Ibùdó olórí",
+    "providerFilterLocationEmpty": "Kò sí ìsọfúnni nípa ibùdó olórí tó wà.",
+    "providerFilterChipNoTraining": "Kò sí ìdánilẹ́kọ̀ọ́: {{value}}",
+    "providerFilterChipZdr": "ZDR: {{value}}",
+    "providerFilterChipLocation": "Ibùdó: {{value}}",
+    "providerFilterRemove": "Yọ {{filter}} kúrò",
+    "providerMetadataError": "Àwọn ìsọfúnni olùpèsè kò lè gbé wọlé.",
+    "providerMetadataErrorDescription": "Tún gbìyànjú láti rí àwọn báàjì ìlànà àti àwọn àṣẹ́wọ́ ibùdó olórí.",
+    "providerBadgeSafetyOnly": "Àbò nìkan",
+    "providerBadgeByokRequired": "A nílò BYOK"
   },
   "settingsSearch": {
     "placeholder": "Ṣàwárí àwọn ààyò",

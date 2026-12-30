@@ -1,21 +1,30 @@
 import { Directory, File, Paths } from 'expo-file-system';
 
 import { getSafeCacheFilename } from '@/lib/share-remote-file';
+import { isTempFileRegistered } from '@/lib/temp-file-registry';
 
 import { trackSshSftpTransfer } from '../analytics';
 import { nativeErrorCode, sshPackage } from '../native';
 import { SSH_FILES_CACHE_DIRECTORY } from './cache-cleanup';
 import {
   publishTransfers,
+  sessionTransfersSnapshot,
   setClearTransfersHook,
   type SshTransfer,
+  subscribeSessionTransfers,
   subscribeTransfers,
   transfers,
   transfersSnapshot,
   type TransferTarget,
 } from './transfers-state';
 
-export { type SshTransfer, subscribeTransfers, transfersSnapshot };
+export {
+  type SshTransfer,
+  sessionTransfersSnapshot,
+  subscribeSessionTransfers,
+  subscribeTransfers,
+  transfersSnapshot,
+};
 
 const MAX_FINISHED = 20;
 /** Leading+trailing window for coalescing native SFTP progress callbacks. */
@@ -34,7 +43,29 @@ function cancelPendingProgress(): void {
   pendingProgress.clear();
 }
 
-setClearTransfersHook(cancelPendingProgress);
+/** Deletes the cache file owned by a removed download; uploads never own their source. */
+function deleteCachedDownload(record: { transfer: SshTransfer; target: TransferTarget }): void {
+  if (record.transfer.kind !== 'download') {
+    return;
+  }
+  // A shared download may still be read by the receiving app after the share
+  // sheet closes; the temp-file reaper owns its deletion from then on.
+  if (isTempFileRegistered(record.target.localUri)) {
+    return;
+  }
+  try {
+    new File(record.target.localUri).delete();
+  } catch {
+    // Best-effort cache cleanup: a refused or missing delete never blocks clearing the row.
+  }
+}
+
+setClearTransfersHook(() => {
+  cancelPendingProgress();
+  for (const record of transfers.values()) {
+    deleteCachedDownload(record);
+  }
+});
 
 let counter = 0;
 
@@ -113,7 +144,10 @@ async function perform(
     if (transfer.kind === 'upload') {
       await ssh.upload(sftpId, localUri, transfer.remotePath, options);
     } else {
-      removeStale(localUri);
+      const file = new File(localUri);
+      if (file.exists) {
+        file.delete();
+      }
       await ssh.download(sftpId, transfer.remotePath, localUri, options);
     }
     update(id, { status: 'done' });
@@ -130,12 +164,13 @@ async function perform(
   }
 }
 
-/** A retried download writes a file the failed attempt may have left partial. */
-function removeStale(localUri: string): void {
-  const file = new File(localUri);
-  if (file.exists) {
-    file.delete();
-  }
+function armProgressTimer(id: string): void {
+  progressTimers.set(
+    id,
+    setTimeout(() => {
+      flushProgress(id);
+    }, PROGRESS_COALESCE_MS)
+  );
 }
 
 function updateProgress(id: string, patch: TransferPatch): void {
@@ -152,12 +187,7 @@ function updateProgress(id: string, patch: TransferPatch): void {
   }
   transfers.set(id, { ...current, transfer: { ...current.transfer, ...patch } });
   publishTransfers();
-  progressTimers.set(
-    id,
-    setTimeout(() => {
-      flushProgress(id);
-    }, PROGRESS_COALESCE_MS)
-  );
+  armProgressTimer(id);
 }
 
 function progressChanged(transfer: SshTransfer, patch: TransferPatch): boolean {
@@ -187,6 +217,7 @@ function flushProgress(id: string): void {
   }
   transfers.set(id, { ...current, transfer: { ...current.transfer, ...patch } });
   publishTransfers();
+  armProgressTimer(id);
 }
 
 function takePendingProgress(id: string): TransferPatch | undefined {
@@ -235,6 +266,7 @@ function prune(): void {
   }
   const oldest = finished.slice(0, finished.length - MAX_FINISHED);
   for (const record of oldest) {
+    deleteCachedDownload(record);
     transfers.delete(record.transfer.id);
   }
 }
@@ -261,6 +293,7 @@ export function clearFinishedTransfers(): void {
   let changed = false;
   for (const [id, record] of transfers) {
     if (record.transfer.status !== 'active') {
+      deleteCachedDownload(record);
       transfers.delete(id);
       changed = true;
     }
@@ -270,60 +303,32 @@ export function clearFinishedTransfers(): void {
   }
 }
 
-/** The transfers one session's browser shows, newest first. */
-export function transfersForSession(
-  all: readonly SshTransfer[],
-  sessionId: string
-): readonly SshTransfer[] {
-  return all.filter(transfer => transfer.sessionId === sessionId);
-}
-
 /**
  * Dev fixtures only: rows the design gate photographs without a server behind
  * them. Never called from app code.
  */
 export function insertFixtureTransfers(sessionId: string): void {
+  // [name, kind, status, bytes, total, code]
   const fixture = [
-    {
-      name: 'backup.tar.gz',
-      kind: 'download' as const,
-      status: 'active' as const,
-      bytes: 42_000_000,
-      total: 120_000_000,
-      code: null,
-    },
-    {
-      name: 'deploy.log',
-      kind: 'upload' as const,
-      status: 'failed' as const,
-      bytes: 0,
-      total: null,
-      code: 'PermissionDenied' as const,
-    },
-    {
-      name: 'notes.txt',
-      kind: 'download' as const,
-      status: 'done' as const,
-      bytes: 918,
-      total: 918,
-      code: null,
-    },
-  ];
-  for (const [index, row] of fixture.entries()) {
+    ['backup.tar.gz', 'download', 'active', 42_000_000, 120_000_000, null],
+    ['deploy.log', 'upload', 'failed', 0, null, 'PermissionDenied'],
+    ['notes.txt', 'download', 'done', 918, 918, null],
+  ] as const;
+  for (const [index, [name, kind, status, bytes, total, code]] of fixture.entries()) {
     const id = `fixture-transfer-${index}`;
     transfers.set(id, {
       transfer: {
         id,
         sessionId,
-        kind: row.kind,
-        name: row.name,
-        remotePath: `/home/user/${row.name}`,
-        bytes: row.bytes,
-        total: row.total,
-        status: row.status,
-        code: row.code,
+        kind,
+        name,
+        remotePath: `/home/user/${name}`,
+        bytes,
+        total,
+        status,
+        code,
       },
-      target: { sftpId: 'fixture', localUri: `file:///fixture/${row.name}` },
+      target: { sftpId: 'fixture', localUri: `file:///fixture/${name}` },
       controller: null,
     });
   }

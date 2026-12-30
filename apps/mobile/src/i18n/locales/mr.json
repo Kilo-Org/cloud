@@ -1385,7 +1385,8 @@
       "cancelReasonBitbucketReviewerDisabled": "Bitbucket साठी Code Reviewer बंद करण्यात आले, त्यामुळे हे पुनरावलोकन रद्द करण्यात आले. ते पुन्हा सुरू करा आणि नंतर पुनरावलोकन पुन्हा चालवा.",
       "cancelReasonBitbucketPullRequestChanged": "Bitbucket पुल विनंती बदलल्यामुळे हे पुनरावलोकन त्याच्या जागी बदलण्यात आले.",
       "cancelReasonCancelled": "हे पुनरावलोकन रद्द करण्यात आले.",
-      "cancelReasonInterrupted": "हे पुनरावलोकन मध्येच थांबवण्यात आले."
+      "cancelReasonInterrupted": "हे पुनरावलोकन मध्येच थांबवण्यात आले.",
+      "gitlabCredentialRejected": "हे पुनरावलोकन तयार करताना GitLab ने जोडलेले क्रेडेन्शियल नाकारले."
     },
     "reviewMemory": {
       "title": "पुनरावलोकन मेमरी",
@@ -1711,6 +1712,23 @@
         "disabled": "या संस्थेसाठी कॉम्प्युट निवड सक्षम केलेली नाही.",
         "notOffered": "हे कॉम्प्युट वाटप आता ऑफर केले जात नाही."
       }
+    },
+    "computeNotice": {
+      "fallbackTitle": "निवडलेले कॉम्प्युट उपलब्ध नाही",
+      "fallbackDefaultReason": "निवडलेले कॉम्प्युट वाटप उपलब्ध नाही.",
+      "fallbackRunsOnDefault": "कोड पुनरावलोकने Kilo डिफॉल्ट कॉम्प्युटवर चालतात.",
+      "byocTitle": "कोड पुनरावलोकने तुमचे क्लाउड कॉम्प्युट वापरतात",
+      "byocDescription": "प्रत्येक कोड पुनरावलोकन {{compute}} वर चालते. तुमचा क्लाउड प्रदाता त्या कॉम्प्युटचे बिल तुमच्या खात्यावर करतो; Kilo क्रेडिट्स केवळ मॉडेल वापरासाठी असतात.",
+      "errorTitle": "Cloud Agent किंमत उपलब्ध नाही",
+      "errorDescription": "कोड पुनरावलोकने Cloud Agents वापरतात. या खात्यासाठी कॉम्प्युट बिलिंगची पडताळणी करू शकलो नाही.",
+      "policyTitle": "कोड पुनरावलोकन कॉम्प्युट",
+      "policyIncluded": "समाविष्ट",
+      "policyRollout": "शुल्क नाही (रोलआउट)",
+      "policyUnavailable": "कोड पुनरावलोकनांसाठी उपलब्ध नाही",
+      "paidTitle": "कोड पुनरावलोकने सशुल्क Cloud Agents वापरतात",
+      "paidDescription": "प्रत्येक कोड पुनरावलोकन Cloud Agent कॉम्प्युट वापरते, जे सशुल्क संसाधन आहे.",
+      "paidUsage": "कॉम्प्युट वापर: {{rate}}. कॉम्प्युट खर्च तुमच्या Kilo क्रेडिट्समधून आकारले जातात, मॉडेल वापरापासून वेगळे.",
+      "priceUnavailable": "किंमत उपलब्ध नाही"
     }
   },
   "securityAgent": {
@@ -5105,7 +5123,8 @@
     "metadataFailureProvider": "प्रदाता त्रुटी",
     "metadataFailureTool": "साधन त्रुटी",
     "metadataStopped": "शेवटची फेरी थांबली",
-    "metadataFailureOther": "अनिर्दिष्ट त्रुटी"
+    "metadataFailureOther": "अनिर्दिष्ट त्रुटी",
+    "capped": "सर्वात अलीकडचे आढावे दाखवले जात आहेत."
   },
   "systemSearch": {
     "couldNotOpenResult": "हा शोध परिणाम उघडता आले नाही"
@@ -5271,6 +5290,7 @@
     "triggers": {
       "title": "ट्रिगर आणि वेबहूक",
       "subtitle": "वेबहूक कॉल किंवा वेळापत्रकावरून Cloud Agent रन स्वयंचलित करा.",
+      "capped": "सर्वात अलीकडचे ट्रिगर दाखवले जात आहेत.",
       "new": "नवीन ट्रिगर",
       "create": "ट्रिगर तयार करा",
       "emptyTitle": "अजून ट्रिगर नाहीत",
@@ -5492,7 +5512,24 @@
     "enableNewModels": "नवीन मॉडेल डीफॉल्टनुसार चालू करा",
     "enableNewModelsNote": "चालू प्रदाता नवीन मॉडेल उपलब्ध करून देताच सदस्य ते वापरू शकतात.",
     "disableNewModelsNote": "प्रशासक 'मॉडेल' टॅबवर ते चालू करेपर्यंत नवीन मॉडेल बंद राहतात. प्रत्येक नवीन मॉडेल ऑडिट लॉगमध्ये सूचीबद्ध केले जाते.",
-    "newModelsAutoTierRefusal": "नवीन मॉडेल डीफॉल्टनुसार बंद करण्यापूर्वी राउट किंवा फॉलबॅक म्हणून वापरलेला कोणताही संस्थेचा ऑटो टियर बदला."
+    "newModelsAutoTierRefusal": "नवीन मॉडेल डीफॉल्टनुसार बंद करण्यापूर्वी राउट किंवा फॉलबॅक म्हणून वापरलेला कोणताही संस्थेचा ऑटो टियर बदला.",
+    "providersFilteredEmpty": "या फिल्टरशी कोणताही प्रदाता जुळत नाही.",
+    "providerFiltersTitle": "प्रदाता फिल्टर",
+    "providerFiltersOpen": "फिल्टर",
+    "providerFilterNoTraining": "प्रशिक्षण नाही",
+    "providerFilterZdr": "शून्य डेटा रिटेन्शन (ZDR)",
+    "providerFilterReported": "नोंदवलेले",
+    "providerFilterNotGuaranteed": "हमी नाही",
+    "providerFilterLocation": "मुख्यालय",
+    "providerFilterLocationEmpty": "मुख्यालयाची माहिती उपलब्ध नाही.",
+    "providerFilterChipNoTraining": "प्रशिक्षण नाही: {{value}}",
+    "providerFilterChipZdr": "ZDR: {{value}}",
+    "providerFilterChipLocation": "स्थान: {{value}}",
+    "providerFilterRemove": "{{filter}} काढा",
+    "providerMetadataError": "प्रदात्याचे तपशील लोड होऊ शकले नाहीत.",
+    "providerMetadataErrorDescription": "धोरण बॅज आणि मुख्यालय फिल्टर पाहण्यासाठी पुन्हा प्रयत्न करा.",
+    "providerBadgeSafetyOnly": "केवळ सुरक्षितता",
+    "providerBadgeByokRequired": "BYOK आवश्यक"
   },
   "settingsSearch": {
     "placeholder": "प्राधान्यांचा शोध",

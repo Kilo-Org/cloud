@@ -21,7 +21,7 @@ and no redirects. Every upstream call goes to the fixed origin `https://api.gith
 | Method & Path | Upstream GitHub endpoint | Purpose |
 |---|---|---|
 | `GET /sts-github-app/orgs/Kilo-Org/installation` | `GET /orgs/Kilo-Org/installation` | Look up the installation for the App named by the JWT `iss` |
-| `POST /sts-github-app/app/installations/<installation id>/access_tokens` | `POST /app/installations/<installation id>/access_tokens` | Mint a scoped installation token (`<= 4 KiB` JSON `{ repositories, permissions }`) for one configured App |
+| `POST /sts-github-app/app/installations/<installation id>/access_tokens` | `POST /app/installations/<installation id>/access_tokens` | Mint a scoped installation token (JSON `{ repositories, permissions }` at most `GITHUB_APP_TOKEN_MINT_BODY_MAX_BYTES` bytes) for one configured App |
 | `DELETE /sts-github-app/installation/token` | `DELETE /installation/token` | Revoke an unverified installation token |
 
 `GET /healthz` answers `ok\n` without credentials and without a log line. Any other path returns

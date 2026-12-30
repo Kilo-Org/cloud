@@ -1441,7 +1441,8 @@
       "cancelReasonBitbucketReviewerDisabled": "Code Reviewer быў адключаны для Bitbucket, таму гэтая праверка была адменена. Уключыце яго зноў і паўтарыце праверку.",
       "cancelReasonBitbucketPullRequestChanged": "Запыт на аб'яднанне ў Bitbucket змяніўся, таму гэтая праверка была заменена.",
       "cancelReasonCancelled": "Гэтая праверка была адменена.",
-      "cancelReasonInterrupted": "Гэтая праверка была перарвана."
+      "cancelReasonInterrupted": "Гэтая праверка была перарвана.",
+      "gitlabCredentialRejected": "GitLab адхіліў падключаныя ўліковыя даныя падчас падрыхтоўкі гэтай праверкі."
     },
     "reviewMemory": {
       "title": "Памяць праверак",
@@ -1779,6 +1780,23 @@
         "disabled": "Выбар вылічальных рэсурсаў не ўключаны для гэтай арганізацыі.",
         "notOffered": "Гэтае выдзяленне вылічальных рэсурсаў больш не прапануецца."
       }
+    },
+    "computeNotice": {
+      "fallbackTitle": "Выбраныя вылічальныя рэсурсы недаступныя",
+      "fallbackDefaultReason": "Выбранае размеркаванне вылічальных рэсурсаў недаступнае.",
+      "fallbackRunsOnDefault": "Праверка кода выконваецца на вылічальных рэсурсах Kilo па змаўчанні.",
+      "byocTitle": "Праверка кода выкарыстоўвае вашы хмарныя вылічальныя рэсурсы",
+      "byocDescription": "Кожная праверка кода выконваецца на {{compute}}. Ваш хмарны пастаўшчык выстаўляе рахунак за гэтыя вылічальныя рэсурсы на ваш уліковы запіс; крэдыты Kilo пакрываюць толькі выкарыстанне мадэляў.",
+      "errorTitle": "Кошт Cloud Agent недаступны",
+      "errorDescription": "Праверка кода выкарыстоўвае Cloud Agents. Мы не змаглі праверыць разлік аплаты за вылічальныя рэсурсы для гэтага ўліковага запісу.",
+      "policyTitle": "Вылічальныя рэсурсы для праверкі кода",
+      "policyIncluded": "Уключана",
+      "policyRollout": "Без платы (паэтапнае ўкараненне)",
+      "policyUnavailable": "Недаступна для праверкі кода",
+      "paidTitle": "Праверка кода выкарыстоўвае платныя Cloud Agents",
+      "paidDescription": "Кожная праверка кода выкарыстоўвае вылічальныя рэсурсы Cloud Agent — платны рэсурс.",
+      "paidUsage": "Выкарыстанне вылічальных рэсурсаў: {{rate}}. Выдаткі на вылічальныя рэсурсы спаганяюцца з вашых крэдытаў Kilo асобна ад выкарыстання мадэляў.",
+      "priceUnavailable": "Цана недаступная"
     }
   },
   "securityAgent": {
@@ -5301,7 +5319,8 @@
     "metadataFailureProvider": "памылка правайдара",
     "metadataFailureTool": "памылка інструмента",
     "metadataStopped": "Апошні запыт быў спынены",
-    "metadataFailureOther": "неўдакладненая памылка"
+    "metadataFailureOther": "неўдакладненая памылка",
+    "capped": "Паказваюцца самыя апошнія зводкі."
   },
   "systemSearch": {
     "couldNotOpenResult": "Не атрымалася адкрыць гэты вынік пошуку"
@@ -5469,6 +5488,7 @@
     "triggers": {
       "title": "Трыгеры і вэбхукі",
       "subtitle": "Аўтаматызуйце запускі Cloud Agent па выкліку вэбхука або па раскладзе.",
+      "capped": "Паказваюцца самыя апошнія трыгеры.",
       "new": "Новы трыгер",
       "create": "Стварыце трыгер",
       "emptyTitle": "Трыгераў пакуль няма",
@@ -5690,7 +5710,24 @@
     "enableNewModels": "Уключаць новыя мадэлі па змаўчанні",
     "enableNewModelsNote": "Удзельнікі могуць выкарыстоўваць новыя мадэлі, як толькі іх прапануе ўключаны пастаўшчык.",
     "disableNewModelsNote": "Новыя мадэлі застаюцца выключанымі, пакуль адміністратар не ўключыць іх на ўкладцы «Мадэлі». Кожная новая мадэль запісваецца ў журнал аўдыту.",
-    "newModelsAutoTierRefusal": "Замяніце любы ўзровень Organization Auto, які выкарыстоўваецца як маршрут або запасны варыянт, перад адключэннем новых мадэляў па змаўчанні."
+    "newModelsAutoTierRefusal": "Замяніце любы ўзровень Organization Auto, які выкарыстоўваецца як маршрут або запасны варыянт, перад адключэннем новых мадэляў па змаўчанні.",
+    "providersFilteredEmpty": "Няма пастаўшчыкоў, якія адпавядаюць гэтым фільтрам.",
+    "providerFiltersTitle": "Фільтры пастаўшчыкоў",
+    "providerFiltersOpen": "Фільтры",
+    "providerFilterNoTraining": "Без навучання",
+    "providerFilterZdr": "Нулявое захоўванне даных (ZDR)",
+    "providerFilterReported": "Паведамлена",
+    "providerFilterNotGuaranteed": "Не гарантуецца",
+    "providerFilterLocation": "Штаб-кватэра",
+    "providerFilterLocationEmpty": "Няма інфармацыі пра штаб-кватэру.",
+    "providerFilterChipNoTraining": "Без навучання: {{value}}",
+    "providerFilterChipZdr": "ZDR: {{value}}",
+    "providerFilterChipLocation": "Месцазнаходжанне: {{value}}",
+    "providerFilterRemove": "Выдаліць {{filter}}",
+    "providerMetadataError": "Не ўдалося загрузіць звесткі пра пастаўшчыка.",
+    "providerMetadataErrorDescription": "Паўтарыце спробу, каб убачыць значкі палітык і фільтры штаб-кватэр.",
+    "providerBadgeSafetyOnly": "Толькі бяспека",
+    "providerBadgeByokRequired": "Патрабуецца BYOK"
   },
   "settingsSearch": {
     "placeholder": "Пошук налад",

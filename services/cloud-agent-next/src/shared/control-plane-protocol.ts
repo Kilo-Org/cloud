@@ -2,7 +2,7 @@ import { environmentSetupCommandCountSchema, setupCommandsSchema } from './setup
 import {
   agentPermissionActionSchema,
   RuntimeSkillsSchema,
-  RuntimeAgentsSchema,
+  StoredRuntimeAgentsSchema,
   RuntimeBuiltinAgentsSchema,
   RuntimeModelContextLimitsSchema,
   RuntimeKiloCommandsSchema,
@@ -729,7 +729,10 @@ const routeSpecObjectSchema = z
     environmentSetupCommandCount: environmentSetupCommandCountSchema.optional(),
     runtimeSkills: RuntimeSkillsSchema.optional(),
     runtimeInstructions: RuntimeInstructionsSchema.optional(),
-    runtimeAgents: RuntimeAgentsSchema.optional(),
+    // Route specs are server-composed and stored: narrowing a profile agent
+    // against a session command guard can produce a permission map larger than
+    // the user-profile write bounds, so reads use the tolerant stored shape.
+    runtimeAgents: StoredRuntimeAgentsSchema,
     builtinAgents: RuntimeBuiltinAgentsSchema.optional(),
     modelContextLimits: RuntimeModelContextLimitsSchema.optional(),
     webSearchDisabled: z.literal(true).optional(),

@@ -19,6 +19,7 @@ import {
   socketProtocol,
 } from '../live/protocol';
 import {
+  LiveTicketError,
   sameTicket,
   ticketSchema,
   verifyLiveTicket,
@@ -167,7 +168,13 @@ export class SessionRelayDO extends DurableObject<Env> {
     if (request.headers.get('upgrade')?.toLowerCase() !== 'websocket')
       return error(426, 'upgrade_required', 'Expected a WebSocket upgrade');
     const token = socketTicket(request);
-    const ticket = token ? await this.authorize(token, 'upgrade') : undefined;
+    let ticket: Attachment['ticket'] | undefined;
+    try {
+      ticket = token ? await this.authorize(token, 'upgrade') : undefined;
+    } catch (cause) {
+      if (!(cause instanceof LiveTicketError)) throw cause;
+      return error(cause.status, cause.code, cause.message);
+    }
     if (this.purged || !ticket) return error(401, 'unauthorized', 'Invalid relay ticket');
     this.sweep();
     if (!this.takeRate(ticket))
@@ -293,7 +300,13 @@ export class SessionRelayDO extends DurableObject<Env> {
   }
 
   private async commandImpl(input: { ticket: string; command: unknown }): Promise<Response> {
-    const ticket = await this.authorize(input.ticket, 'command');
+    let ticket: Attachment['ticket'] | undefined;
+    try {
+      ticket = await this.authorize(input.ticket, 'command');
+    } catch (cause) {
+      if (!(cause instanceof LiveTicketError)) throw cause;
+      return error(cause.status, cause.code, cause.message);
+    }
     if (this.purged || !ticket || ticket.role !== 'controller')
       return error(403, 'forbidden', 'A controller ticket is required');
     this.sweep();
@@ -313,7 +326,13 @@ export class SessionRelayDO extends DurableObject<Env> {
   }
 
   private async commandStatusImpl(input: { ticket: string; commandID: string }): Promise<Response> {
-    const ticket = await this.authorize(input.ticket, 'command');
+    let ticket: Attachment['ticket'] | undefined;
+    try {
+      ticket = await this.authorize(input.ticket, 'command');
+    } catch (cause) {
+      if (!(cause instanceof LiveTicketError)) throw cause;
+      return error(cause.status, cause.code, cause.message);
+    }
     if (this.purged || !ticket || ticket.role === 'runner')
       return error(403, 'forbidden', 'A viewer or controller ticket is required');
     this.sweep();

@@ -389,14 +389,25 @@ jest.mock('./callback-auth', () => {
     ) => {
       const headers = new Headers(request.headers);
       if (!headers.has(CODE_REVIEW_ATTEMPT_PROOF_HEADER)) {
-        return Promise.resolve(
-          headers.has('x-callback-token')
-            ? { kind: 'admitted', proofAttempt: null, preloaded: null }
-            : {
-                kind: 'refused',
-                response: NextResponse.json({ error: 'Unauthorized' }, { status: 401 }),
-              }
-        );
+        if (!headers.has('x-callback-token')) {
+          return Promise.resolve({
+            kind: 'refused',
+            response: NextResponse.json({ error: 'Unauthorized' }, { status: 401 }),
+          });
+        }
+        return Promise.all([
+          mockGetCodeReviewById(reviewId),
+          mockGetLatestCodeReviewAttempt(reviewId),
+        ]).then(([review, latestAttempt]) => {
+          if (!review || !latestAttempt) {
+            throw new Error('Test callback auth mocks must resolve a review and attempt');
+          }
+          return {
+            kind: 'admitted' as const,
+            proofAttempt: latestAttempt,
+            preloaded: { review, latestAttempt },
+          };
+        });
       }
       return actual.authorizeCodeReviewCallback(request, reviewId, attemptId);
     },
@@ -1060,17 +1071,17 @@ describe('POST /api/internal/code-review-status/[reviewId]', () => {
       });
     });
 
-    it('returns 400 for an invalid payload after proof verification before 404', async () => {
+    it('returns 400 for an invalid payload after proof verification', async () => {
       const proofAttempt = makeAttempt({
         id: STS_ATTEMPT_ID,
         code_review_id: STS_REVIEW_ID,
         status: 'running',
       });
       mockGetCodeReviewCallbackContext.mockResolvedValue({
-        review: null,
+        review: makeReview({ id: STS_REVIEW_ID, status: 'running' }),
         proofAttempt,
         latestAttempt: proofAttempt,
-      } as unknown as Awaited<ReturnType<typeof codeReviewsDbModule.getCodeReviewCallbackContext>>);
+      });
       mockAuthState.credential = { credential: 'sts', scope: 'web:code-review.status-callback' };
       const proof = await makeStsProof(STS_REVIEW_ID, STS_ATTEMPT_ID);
 
@@ -1110,7 +1121,26 @@ describe('POST /api/internal/code-review-status/[reviewId]', () => {
 
   describe('analytics completion callbacks', () => {
     it('rejects invalid callback payloads at runtime', async () => {
-      const response = await POST(makeRequest({ status: 'unknown' }), makeParams(REVIEW_ID));
+      const proofAttempt = makeAttempt({
+        id: STS_ATTEMPT_ID,
+        code_review_id: STS_REVIEW_ID,
+        status: 'running',
+      });
+      mockGetCodeReviewCallbackContext.mockResolvedValue({
+        review: makeReview({ id: STS_REVIEW_ID, status: 'running' }),
+        proofAttempt,
+        latestAttempt: proofAttempt,
+      });
+      mockAuthState.credential = { credential: 'sts', scope: 'web:code-review.status-callback' };
+      const proof = await makeStsProof(STS_REVIEW_ID, STS_ATTEMPT_ID);
+
+      const response = await POST(
+        makeRequest(
+          { status: 'unknown' },
+          { reviewId: STS_REVIEW_ID, attemptId: STS_ATTEMPT_ID, callbackToken: null, proof }
+        ),
+        makeParams(STS_REVIEW_ID)
+      );
 
       expect(response.status).toBe(400);
       await expect(response.json()).resolves.toEqual({ error: 'Invalid callback payload' });

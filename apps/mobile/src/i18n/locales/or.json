@@ -1385,7 +1385,8 @@
       "cancelReasonBitbucketReviewerDisabled": "Bitbucket ପାଇଁ Code Reviewer ବନ୍ଦ କରାଯାଇଥିବାରୁ ଏହି ସମୀକ୍ଷା ବାତିଲ ହୋଇଥିଲା। ଦୟାକରି ଏହାକୁ ପୁଣି ସକ୍ଷମ କରନ୍ତୁ, ତାପରେ ସମୀକ୍ଷାଟି ପୁଣି ଚଲାନ୍ତୁ।",
       "cancelReasonBitbucketPullRequestChanged": "Bitbucket ପୁଲ୍ ରିକ୍ୱେଷ୍ଟ୍ ପରିବର୍ତ୍ତନ ହୋଇଥିବାରୁ ଏହି ସମୀକ୍ଷା ବଦଳାଇ ଦିଆଯାଇଥିଲା।",
       "cancelReasonCancelled": "ଏହି ସମୀକ୍ଷା ବାତିଲ କରାଯାଇଥିଲା।",
-      "cancelReasonInterrupted": "ଏହି ସମୀକ୍ଷା ବାଧାପ୍ରାପ୍ତ ହୋଇଥିଲା।"
+      "cancelReasonInterrupted": "ଏହି ସମୀକ୍ଷା ବାଧାପ୍ରାପ୍ତ ହୋଇଥିଲା।",
+      "gitlabCredentialRejected": "ଏହି ସମୀକ୍ଷା ପ୍ରସ୍ତୁତ କରିବା ସମୟରେ GitLab ସଂଯୁକ୍ତ ପ୍ରମାଣପତ୍ରକୁ ପ୍ରତ୍ୟାଖ୍ୟାନ କଲା।"
     },
     "reviewMemory": {
       "title": "ସମୀକ୍ଷା ସ୍ମୃତି",
@@ -1711,6 +1712,23 @@
         "disabled": "ଏହି ସଂସ୍ଥା ପାଇଁ କମ୍ପ୍ୟୁଟ୍ ଚୟନ ସକ୍ଷମ ନାହିଁ।",
         "notOffered": "ଏହି କମ୍ପ୍ୟୁଟ୍ ଆବଣ୍ଟନ ଆଉ ପ୍ରଦାନ କରାଯାଉ ନାହିଁ।"
       }
+    },
+    "computeNotice": {
+      "fallbackTitle": "ବଛାଯାଇଥିବା କମ୍ପ୍ୟୁଟ୍ ଉପଲବ୍ଧ ନାହିଁ",
+      "fallbackDefaultReason": "ବଛାଯାଇଥିବା କମ୍ପ୍ୟୁଟ୍ ଆଲୋକେସନ୍ ଉପଲବ୍ଧ ନାହିଁ।",
+      "fallbackRunsOnDefault": "କୋଡ୍ ସମୀକ୍ଷା Kilo ଡିଫଲ୍ଟ କମ୍ପ୍ୟୁଟ୍‌ରେ ଚାଲେ।",
+      "byocTitle": "କୋଡ୍ ସମୀକ୍ଷା ଆପଣଙ୍କ କ୍ଲାଉଡ୍ କମ୍ପ୍ୟୁଟ୍ ବ୍ୟବହାର କରେ",
+      "byocDescription": "ପ୍ରତ୍ୟେକ କୋଡ୍ ସମୀକ୍ଷା {{compute}} ଉପରେ ଚାଲେ। ଆପଣଙ୍କ କ୍ଲାଉଡ୍ ପ୍ରୋଭାଇଡର୍ ସେହି କମ୍ପ୍ୟୁଟ୍ ଆପଣଙ୍କ ଖାତାକୁ ବିଲ୍ କରେ; Kilo କ୍ରେଡିଟ୍ କେବଳ ମଡେଲ୍ ବ୍ୟବହାର କଭର୍ କରେ।",
+      "errorTitle": "କ୍ଲାଉଡ୍ ଏଜେଣ୍ଟ ମୂଲ୍ୟ ଉପଲବ୍ଧ ନାହିଁ",
+      "errorDescription": "କୋଡ୍ ସମୀକ୍ଷା Cloud Agents ବ୍ୟବହାର କରେ। ଆମେ ଏହି ଖାତା ପାଇଁ କମ୍ପ୍ୟୁଟ୍ ବିଲିଂ ଯାଞ୍ଚ କରିପାରିଲୁ ନାହିଁ।",
+      "policyTitle": "କୋଡ୍ ସମୀକ୍ଷା କମ୍ପ୍ୟୁଟ୍",
+      "policyIncluded": "ଅନ୍ତର୍ଭୁକ୍ତ",
+      "policyRollout": "କୌଣସି ଶୁଳ୍କ ନାହିଁ (ରୋଲ୍‌ଆଉଟ୍)",
+      "policyUnavailable": "କୋଡ୍ ସମୀକ୍ଷା ପାଇଁ ଉପଲବ୍ଧ ନାହିଁ",
+      "paidTitle": "କୋଡ୍ ସମୀକ୍ଷା ପେଇଡ୍ Cloud Agents ବ୍ୟବହାର କରେ",
+      "paidDescription": "ପ୍ରତ୍ୟେକ କୋଡ୍ ସମୀକ୍ଷା Cloud Agent କମ୍ପ୍ୟୁଟ୍, ଏକ ପେଇଡ୍ ରିସୋର୍ସ ବ୍ୟବହାର କରେ।",
+      "paidUsage": "କମ୍ପ୍ୟୁଟ୍ ବ୍ୟବହାର: {{rate}}। କମ୍ପ୍ୟୁଟ୍ ଖର୍ଚ୍ଚ ଆପଣଙ୍କ Kilo କ୍ରେଡିଟ୍‌ରୁ ମଡେଲ୍ ବ୍ୟବହାରଠାରୁ ଅଲଗା ଭାବରେ କଟାଯାଏ।",
+      "priceUnavailable": "ମୂଲ୍ୟ ଉପଲବ୍ଧ ନାହିଁ"
     }
   },
   "securityAgent": {
@@ -5105,7 +5123,8 @@
     "metadataFailureProvider": "ପ୍ରୋଭାଇଡର୍ ତ୍ରୁଟି",
     "metadataFailureTool": "ଟୁଲ୍ ତ୍ରୁଟି",
     "metadataStopped": "ଶେଷ ଟର୍ଣ୍ଣ ଅଟକାଗଲା",
-    "metadataFailureOther": "ଅନିର୍ଦ୍ଦିଷ୍ଟ ତ୍ରୁଟି"
+    "metadataFailureOther": "ଅନିର୍ଦ୍ଦିଷ୍ଟ ତ୍ରୁଟି",
+    "capped": "ସର୍ବାଧିକ ନୂଆ ରିପୋର୍ଟଗୁଡ଼ିକ ଦେଖାଯାଉଛି।"
   },
   "systemSearch": {
     "couldNotOpenResult": "ଏହି ଖୋଜା ଫଳାଫଳ ଖୋଲିହେଲା ନାହିଁ"
@@ -5271,6 +5290,7 @@
     "triggers": {
       "title": "ଟ୍ରିଗର୍ ଓ ୱେବହୁକ୍",
       "subtitle": "ଏକ ୱେବହୁକ୍ କଲ୍ କିମ୍ବା ଏକ ସମୟସୂଚୀରୁ Cloud Agent ରନ୍‌ଗୁଡ଼ିକୁ ସ୍ୱୟଂଚାଳିତ କରନ୍ତୁ।",
+      "capped": "ସର୍ବାଧିକ ନୂଆ ଟ୍ରିଗର୍ ଦେଖାଯାଉଛି।",
       "new": "ନୂଆ ଟ୍ରିଗର୍",
       "create": "ଟ୍ରିଗର୍ ସୃଷ୍ଟି କରନ୍ତୁ",
       "emptyTitle": "ଏପର୍ଯ୍ୟନ୍ତ କୌଣସି ଟ୍ରିଗର୍ ନାହିଁ",
@@ -5492,7 +5512,24 @@
     "enableNewModels": "ନୂଆ ମଡେଲଗୁଡ଼ିକୁ ଡିଫଲ୍ଟ ଭାବରେ ସକ୍ଷମ କରନ୍ତୁ",
     "enableNewModelsNote": "ଏକ ସକ୍ଷମ ପ୍ରଦାତା ସେଗୁଡ଼ିକୁ ଯୋଗାଇଦେବା ମାତ୍ରେ ସଦସ୍ୟମାନେ ନୂଆ ମଡେଲଗୁଡ଼ିକୁ ବ୍ୟବହାର କରିପାରିବେ।",
     "disableNewModelsNote": "ପ୍ରଶାସକ ମଡେଲଗୁଡ଼ିକ ଟ୍ୟାବରେ ସେଗୁଡ଼ିକୁ ସକ୍ଷମ କରିବା ପର୍ଯ୍ୟନ୍ତ ନୂଆ ମଡେଲଗୁଡ଼ିକ ଅକ୍ଷମ ରହିଥାଏ। ପ୍ରତ୍ୟେକ ନୂଆ ମଡେଲ ଅଡିଟ୍ ଲଗରେ ତାଲିକାଭୁକ୍ତ ହୋଇଥାଏ।",
-    "newModelsAutoTierRefusal": "ନୂଆ ମଡେଲଗୁଡ଼ିକୁ ଡିଫଲ୍ଟ ଭାବରେ ଅକ୍ଷମ କରିବା ପୂର୍ବରୁ ରୁଟ୍ କିମ୍ବା ଫଲବ୍ୟାକ୍ ଭାବରେ ବ୍ୟବହୃତ କୌଣସି ସଂସ୍ଥା ଅଟୋ ଟାୟାରକୁ ବଦଳାନ୍ତୁ।"
+    "newModelsAutoTierRefusal": "ନୂଆ ମଡେଲଗୁଡ଼ିକୁ ଡିଫଲ୍ଟ ଭାବରେ ଅକ୍ଷମ କରିବା ପୂର୍ବରୁ ରୁଟ୍ କିମ୍ବା ଫଲବ୍ୟାକ୍ ଭାବରେ ବ୍ୟବହୃତ କୌଣସି ସଂସ୍ଥା ଅଟୋ ଟାୟାରକୁ ବଦଳାନ୍ତୁ।",
+    "providersFilteredEmpty": "ଏହି ଫିଲ୍ଟରଗୁଡ଼ିକ ସହିତ କୌଣସି ପ୍ରଦାତା ମେଳ ଖାଉନାହିଁ।",
+    "providerFiltersTitle": "ପ୍ରଦାତା ଫିଲ୍ଟରଗୁଡ଼ିକ",
+    "providerFiltersOpen": "ଫିଲ୍ଟରଗୁଡ଼ିକ",
+    "providerFilterNoTraining": "କୌଣସି ପ୍ରଶିକ୍ଷଣ ନାହିଁ",
+    "providerFilterZdr": "ଶୂନ୍ୟ ଡାଟା ଧାରଣ (ZDR)",
+    "providerFilterReported": "ରିପୋର୍ଟ ହୋଇଛି",
+    "providerFilterNotGuaranteed": "ନିଶ୍ଚିତ ନୁହେଁ",
+    "providerFilterLocation": "ମୁଖ୍ୟାଳୟ",
+    "providerFilterLocationEmpty": "କୌଣସି ମୁଖ୍ୟାଳୟ ସୂଚନା ଉପଲବ୍ଧ ନାହିଁ।",
+    "providerFilterChipNoTraining": "କୌଣସି ପ୍ରଶିକ୍ଷଣ ନାହିଁ: {{value}}",
+    "providerFilterChipZdr": "ZDR: {{value}}",
+    "providerFilterChipLocation": "ଅବସ୍ଥାନ: {{value}}",
+    "providerFilterRemove": "{{filter}} ହଟାନ୍ତୁ",
+    "providerMetadataError": "ପ୍ରଦାତା ବିବରଣୀ ଲୋଡ ହୋଇପାରିଲା ନାହିଁ।",
+    "providerMetadataErrorDescription": "ନୀତି ବ୍ୟାଜ ଏବଂ ମୁଖ୍ୟାଳୟ ଫିଲ୍ଟରଗୁଡ଼ିକ ଦେଖିବାକୁ ପୁଣି ଚେଷ୍ଟା କରନ୍ତୁ।",
+    "providerBadgeSafetyOnly": "କେବଳ ସୁରକ୍ଷା",
+    "providerBadgeByokRequired": "BYOK ଆବଶ୍ୟକ"
   },
   "settingsSearch": {
     "placeholder": "ପସନ୍ଦ ଖୋଜନ୍ତୁ",

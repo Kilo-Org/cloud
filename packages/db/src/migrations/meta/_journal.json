@@ -4523,6 +4523,83 @@
       "when": 1798680001000,
       "tag": "0645_cli_sessions_user_org_timestamp_indexes",
       "breakpoints": true
+    },
+    {
+      "idx": 646,
+      "version": "7",
+      "when": 1798681000000,
+      "tag": "0646_referral_code_usages_referring_created_id_index",
+      "breakpoints": true
+    },
+    {
+      "idx": 647,
+      "version": "7",
+      "when": 1798681001000,
+      "tag": "0647_cli_sessions_v2_user_org_briefing_excerpt_index",
+      "breakpoints": true
+    },
+    {
+      "idx": 648,
+      "version": "7",
+      "when": 1798682000000,
+      "tag": "0648_security_audit_log_created_id_indexes",
+      "breakpoints": true
+    },
+    {
+      "idx": 649,
+      "version": "7",
+      "when": 1798682001000,
+      "tag": "0649_external_side_effect_outbox_invite_terminal_indexes",
+      "breakpoints": true
+    },
+    {
+      "idx": 650,
+      "version": "7",
+      "when": 1798683000000,
+      "tag": "0650_organizations_active_oss_sponsorship_created_at_id_index",
+      "breakpoints": true
+    },
+    {
+      "idx": 651,
+      "version": "7",
+      "when": 1798684000000,
+      "tag": "0651_magic_link_tokens_email_purpose_expires_at_index",
+      "breakpoints": true
+    },
+    {
+      "idx": 652,
+      "version": "7",
+      "when": 1798685000000,
+      "tag": "0652_impact_referral_rewards_kilo_pass_indexes",
+      "breakpoints": true
+    },
+    {
+      "idx": 653,
+      "version": "7",
+      "when": 1798686000000,
+      "tag": "0653_kilo_pass_subscriptions_stripe_yearly_due_index",
+      "breakpoints": true
+    },
+    {
+      "idx": 654,
+      "version": "7",
+      "when": 1798687000000,
+      "tag": "0654_harden_public_schema_default_and_post_0549_privileges",
+      "breakpoints": true
+    },
+    {
+      "idx": 655,
+      "version": "7",
+      "when": 1798688000000,
+      "tag": "0655_bouncer_credit_event_outbox_pending_due_index",
+      "breakpoints": true
+    },
+    {
+      "idx": 656,
+      "version": "7",
+      "when": 1798688100000,
+      "tag": "0656_api_request_log_2_created_at_id_index",
+      "breakpoints": true
     }
   ]
 }

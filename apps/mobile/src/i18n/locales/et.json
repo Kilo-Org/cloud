@@ -1385,7 +1385,8 @@
       "cancelReasonBitbucketReviewerDisabled": "Koodiülevaataja oli Bitbucketi jaoks välja lülitatud, seega see ülevaatus tühistati. Lülita see uuesti sisse ja seejärel käivita ülevaatus uuesti.",
       "cancelReasonBitbucketPullRequestChanged": "Bitbucketi tõmbetaotlus muutus, seega see ülevaatus asendati.",
       "cancelReasonCancelled": "See ülevaatus tühistati.",
-      "cancelReasonInterrupted": "See ülevaatus katkestati."
+      "cancelReasonInterrupted": "See ülevaatus katkestati.",
+      "gitlabCredentialRejected": "GitLab lükkas ülevaatuse ettevalmistamisel ühendatud mandaadi tagasi."
     },
     "reviewMemory": {
       "title": "Ülevaatuste mälu",
@@ -1711,6 +1712,23 @@
         "disabled": "Arvutusressursside valik pole selle organisatsiooni jaoks lubatud.",
         "notOffered": "Seda arvutusressurssi enam ei pakuta."
       }
+    },
+    "computeNotice": {
+      "fallbackTitle": "Valitud arvutusvõimsus pole saadaval",
+      "fallbackDefaultReason": "Valitud arvutusvõimsuse eraldus pole saadaval.",
+      "fallbackRunsOnDefault": "Koodiülevaatused töötavad Kilo vaikimisi arvutusvõimsusel.",
+      "byocTitle": "Koodiülevaatused kasutavad sinu pilvearvutusvõimsust",
+      "byocDescription": "Iga koodiülevaatus töötab arvutusvõimsusel {{compute}}. Sinu pilvepakkuja arveldab selle arvutusvõimsuse sinu kontole; Kilo krediidid katavad ainult mudelikasutuse.",
+      "errorTitle": "Pilveagendi hinnastus pole saadaval",
+      "errorDescription": "Koodiülevaatused kasutavad pilveagente. Selle konto arvutusvõimsuse arveldust ei õnnestunud kinnitada.",
+      "policyTitle": "Koodiülevaatuse arvutusvõimsus",
+      "policyIncluded": "Sisaldub",
+      "policyRollout": "Tasu pole (kasutuselevõtt)",
+      "policyUnavailable": "Koodi ülevaatamiseks pole saadaval",
+      "paidTitle": "Koodiülevaatused kasutavad tasulisi pilveagente",
+      "paidDescription": "Iga koodiülevaatus kasutab pilveagendi arvutusvõimsust, mis on tasuline ressurss.",
+      "paidUsage": "Arvutusvõimsuse kasutus: {{rate}}. Arvutusvõimsuse kulud võetakse sinu Kilo krediitidest, mudelikasutusest eraldi.",
+      "priceUnavailable": "Hind pole saadaval"
     }
   },
   "securityAgent": {
@@ -5105,7 +5123,8 @@
     "metadataFailureProvider": "pakkuja viga",
     "metadataFailureTool": "tööriista viga",
     "metadataStopped": "Viimane voor peatati",
-    "metadataFailureOther": "täpsustamata viga"
+    "metadataFailureOther": "täpsustamata viga",
+    "capped": "Kuvatakse kõige hiljutisemad ülevaated."
   },
   "systemSearch": {
     "couldNotOpenResult": "Otsingutulemust ei õnnestunud avada"
@@ -5271,6 +5290,7 @@
     "triggers": {
       "title": "Päästikud ja veebihaagid",
       "subtitle": "Automatiseeri Cloud Agent käivitused veebihaagi kutse või ajakava kaudu.",
+      "capped": "Kuvatakse kõige hiljutisemad päästikud.",
       "new": "Uus päästik",
       "create": "Loo päästik",
       "emptyTitle": "Päästikuid veel pole",
@@ -5492,7 +5512,24 @@
     "enableNewModels": "Luba uued mudelid vaikimisi",
     "enableNewModelsNote": "Liikmed saavad uusi mudeleid kasutada kohe, kui lubatud teenusepakkuja need pakub.",
     "disableNewModelsNote": "Uued mudelid jäävad välja lülitatuks, kuni administraator need vahekaardil Mudelid sisse lülitab. Iga uus mudel lisatakse auditi logisse.",
-    "newModelsAutoTierRefusal": "Enne uute mudelite vaikimisi väljalülitamist asenda iga marsruudina või varuvariandina kasutatav organisatsiooni automaatne tase."
+    "newModelsAutoTierRefusal": "Enne uute mudelite vaikimisi väljalülitamist asenda iga marsruudina või varuvariandina kasutatav organisatsiooni automaatne tase.",
+    "providersFilteredEmpty": "Nende filtritega ei vasta ükski teenusepakkuja.",
+    "providerFiltersTitle": "Teenusepakkujate filtrid",
+    "providerFiltersOpen": "Filtrid",
+    "providerFilterNoTraining": "Treeninguta",
+    "providerFilterZdr": "Andmete säilitamine puudub (ZDR)",
+    "providerFilterReported": "Teatatud",
+    "providerFilterNotGuaranteed": "Pole tagatud",
+    "providerFilterLocation": "Peakorter",
+    "providerFilterLocationEmpty": "Peakorteri teave pole saadaval.",
+    "providerFilterChipNoTraining": "Treeninguta: {{value}}",
+    "providerFilterChipZdr": "ZDR: {{value}}",
+    "providerFilterChipLocation": "Asukoht: {{value}}",
+    "providerFilterRemove": "Eemalda {{filter}}",
+    "providerMetadataError": "Teenusepakkuja üksikasju ei õnnestunud laadida.",
+    "providerMetadataErrorDescription": "Poliitikamärkide ja peakorteri filtrite nägemiseks proovi uuesti.",
+    "providerBadgeSafetyOnly": "Ainult ohutus",
+    "providerBadgeByokRequired": "Nõuab BYOK-i"
   },
   "settingsSearch": {
     "placeholder": "Eelistuste otsing",

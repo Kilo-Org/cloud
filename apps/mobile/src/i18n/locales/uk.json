@@ -890,7 +890,8 @@
       "cancelReasonBitbucketReviewerDisabled": "Code Reviewer вимкнено для Bitbucket, тому цю перевірку скасовано. Увімкніть його знову, а потім повторіть перевірку.",
       "cancelReasonBitbucketPullRequestChanged": "Запит на злиття в Bitbucket змінився, тому цю перевірку замінено.",
       "cancelReasonCancelled": "Цю перевірку скасовано.",
-      "cancelReasonInterrupted": "Цю перевірку перервано."
+      "cancelReasonInterrupted": "Цю перевірку перервано.",
+      "gitlabCredentialRejected": "GitLab відхилив підключені облікові дані під час підготовки цієї перевірки."
     },
     "reviewList": {
       "configureProvider": "Налаштувати сервіс",
@@ -1165,6 +1166,23 @@
         "disabled": "Вибір обчислювальних ресурсів не ввімкнено для цієї організації.",
         "notOffered": "Цей розподіл обчислювальних ресурсів більше не пропонується."
       }
+    },
+    "computeNotice": {
+      "fallbackTitle": "Вибраний обчислювальний ресурс недоступний",
+      "fallbackDefaultReason": "Вибране виділення обчислювальних ресурсів недоступне.",
+      "fallbackRunsOnDefault": "Перевірки коду виконуються на стандартних обчислювальних ресурсах Kilo.",
+      "byocTitle": "Перевірки коду використовують ваші хмарні обчислювальні ресурси",
+      "byocDescription": "Кожна перевірка коду виконується на {{compute}}. Ваш хмарний провайдер виставляє рахунок за ці обчислювальні ресурси на ваш обліковий запис; кредити Kilo покривають лише використання моделей.",
+      "errorTitle": "Ціни Cloud Agent недоступні",
+      "errorDescription": "Перевірки коду використовують Cloud Agents. Не вдалося перевірити оплату обчислювальних ресурсів для цього облікового запису.",
+      "policyTitle": "Обчислювальні ресурси для перевірки коду",
+      "policyIncluded": "Включено",
+      "policyRollout": "Без оплати (поетапне впровадження)",
+      "policyUnavailable": "Недоступно для перевірок коду",
+      "paidTitle": "Перевірки коду використовують платні Cloud Agents",
+      "paidDescription": "Кожна перевірка коду використовує обчислювальні ресурси Cloud Agent — платний ресурс.",
+      "paidUsage": "Використання обчислювальних ресурсів: {{rate}}. Витрати на обчислювальні ресурси списуються з ваших кредитів Kilo окремо від використання моделей.",
+      "priceUnavailable": "Ціна недоступна"
     }
   },
   "securityAgent": {
@@ -5301,7 +5319,8 @@
     "metadataFailureProvider": "помилка провайдера",
     "metadataFailureTool": "помилка інструмента",
     "metadataStopped": "Останній цикл зупинено",
-    "metadataFailureOther": "неуточнена помилка"
+    "metadataFailureOther": "неуточнена помилка",
+    "capped": "Показано найновіші звіти."
   },
   "systemSearch": {
     "couldNotOpenResult": "Не вдалося відкрити цей результат пошуку"
@@ -5469,6 +5488,7 @@
     "triggers": {
       "title": "Тригери та вебхуки",
       "subtitle": "Автоматизуйте запуски Cloud Agent за допомогою виклику вебхука або розкладу.",
+      "capped": "Показано найновіші тригери.",
       "new": "Новий тригер",
       "create": "Створити тригер",
       "emptyTitle": "Тригерів ще немає",
@@ -5690,7 +5710,24 @@
     "enableNewModels": "Увімкнути нові моделі за замовчуванням",
     "enableNewModelsNote": "Учасники можуть користуватися новими моделями, щойно їх запропонує ввімкнений провайдер.",
     "disableNewModelsNote": "Нові моделі залишаються вимкненими, доки адміністратор не ввімкне їх на вкладці «Моделі». Кожну нову модель додано до журналу аудиту.",
-    "newModelsAutoTierRefusal": "Замініть будь-який рівень Organization Auto, який використовується як маршрут або резервний варіант, перш ніж вимкнути нові моделі за замовчуванням."
+    "newModelsAutoTierRefusal": "Замініть будь-який рівень Organization Auto, який використовується як маршрут або резервний варіант, перш ніж вимкнути нові моделі за замовчуванням.",
+    "providersFilteredEmpty": "Жоден провайдер не відповідає цим фільтрам.",
+    "providerFiltersTitle": "Фільтри провайдерів",
+    "providerFiltersOpen": "Фільтри",
+    "providerFilterNoTraining": "Без навчання",
+    "providerFilterZdr": "Нульове зберігання даних (ZDR)",
+    "providerFilterReported": "Заявлено",
+    "providerFilterNotGuaranteed": "Не гарантовано",
+    "providerFilterLocation": "Штаб-квартира",
+    "providerFilterLocationEmpty": "Інформація про штаб-квартиру недоступна.",
+    "providerFilterChipNoTraining": "Без навчання: {{value}}",
+    "providerFilterChipZdr": "ZDR: {{value}}",
+    "providerFilterChipLocation": "Розташування: {{value}}",
+    "providerFilterRemove": "Видалити {{filter}}",
+    "providerMetadataError": "Не вдалося завантажити відомості про провайдера.",
+    "providerMetadataErrorDescription": "Повторіть спробу, щоб побачити значки політик і фільтри за штаб-квартирою.",
+    "providerBadgeSafetyOnly": "Лише безпека",
+    "providerBadgeByokRequired": "Потрібен BYOK"
   },
   "settingsSearch": {
     "placeholder": "Пошук налаштувань",

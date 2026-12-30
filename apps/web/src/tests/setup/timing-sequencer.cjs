@@ -3,7 +3,7 @@
 const fs = require('node:fs');
 const { createRequire } = require('node:module');
 const path = require('node:path');
-const { isDbTestFile } = require('./db-test-detection.cjs');
+const { isDbTestFile, usesOwnPostgres } = require('./db-test-detection.cjs');
 
 // Deterministic duration-weighted sharding for `jest --shard`. Heavy suites are mirrored by
 // path (.integration.test., routers/, app/api/); LPT bin-packing spreads them across shards
@@ -27,14 +27,18 @@ function statSizeBytes(testPath, sizeCache) {
   return size;
 }
 
-function categoryWeight(normalized) {
+function categoryWeight(testPath, normalized) {
   if (/\.integration(?:\.test)?\.[cm]?[jt]sx?$/.test(normalized)) return INTEGRATION_WEIGHT;
   // Heavy DB-backed lib suites: at UNIT_WEIGHT several collide on one shard
   // (web-test max 81s vs min 36s). Weight them so LPT spreads each onto its
   // own shard instead of packing multiple heavy suites together.
   if (/(?:^|\/)lib\/stripe\//.test(normalized)) return INTEGRATION_WEIGHT;
   if (/(?:^|\/)lib\/auto-routing-analytics\//.test(normalized)) return INTEGRATION_WEIGHT;
-  if (/(?:^|\/)lib\/kfactory\//.test(normalized)) return INTEGRATION_WEIGHT;
+  if (/(?:^|\/)lib\/kfactory\//.test(normalized)) {
+    // Only KFactory suites that touch PostgreSQL (worker-cloned cloud DB or their own
+    // factory_* database) are heavy; pure unit KFactory suites stay at UNIT_WEIGHT.
+    if (isDbTestFile(testPath) || usesOwnPostgres(testPath)) return INTEGRATION_WEIGHT;
+  }
   if (/(?:^|\/)lib\/integrations\//.test(normalized)) return ROUTER_WEIGHT;
   if (/(?:^|\/)lib\/kilo-pass\//.test(normalized)) return ROUTER_WEIGHT;
   if (/(?:^|\/)deletion-queue\//.test(normalized)) return ROUTER_WEIGHT;
@@ -46,7 +50,7 @@ function categoryWeight(normalized) {
 function testWeight(testPath, sizeCache) {
   const normalized = testPath.replace(/\\/g, '/');
   const sizeWeight = Math.ceil(statSizeBytes(testPath, sizeCache) / FILE_SIZE_WEIGHT_BYTES);
-  return Math.max(categoryWeight(normalized), sizeWeight);
+  return Math.max(categoryWeight(testPath, normalized), sizeWeight);
 }
 
 /**

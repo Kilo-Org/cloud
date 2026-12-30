@@ -1385,7 +1385,8 @@
       "cancelReasonBitbucketReviewerDisabled": "Code Reviewer-ը անջատվել է Bitbucket-ի համար, ուստի այս ստուգումը չեղարկվել է։ Կրկին միացրու այն, ապա կրկին գործարկիր ստուգումը։",
       "cancelReasonBitbucketPullRequestChanged": "Bitbucket-ի pull request-ը փոխվել է, ուստի այս ստուգումը փոխարինվել է։",
       "cancelReasonCancelled": "Այս ստուգումը չեղարկվել է։",
-      "cancelReasonInterrupted": "Այս ստուգումը ընդհատվել է։"
+      "cancelReasonInterrupted": "Այս ստուգումը ընդհատվել է։",
+      "gitlabCredentialRejected": "GitLab-ը մերժեց կապված հավատարմագիրը՝ այս ստուգումը նախապատրաստելիս։"
     },
     "reviewMemory": {
       "title": "Ստուգումների հիշողություն",
@@ -1711,6 +1712,23 @@
         "disabled": "Հաշվողական ռեսուրսի ընտրությունը միացված չէ այս կազմակերպության համար։",
         "notOffered": "Այս հաշվողական հատկացումն այլևս չի առաջարկվում։"
       }
+    },
+    "computeNotice": {
+      "fallbackTitle": "Ընտրված հաշվողական ռեսուրսը հասանելի չէ",
+      "fallbackDefaultReason": "Ընտրված հաշվողական ռեսուրսի հատկացումը հասանելի չէ։",
+      "fallbackRunsOnDefault": "Կոդի ստուգումներն աշխատում են Kilo-ի լռելյայն հաշվողական ռեսուրսի վրա։",
+      "byocTitle": "Կոդի ստուգումները օգտագործում են քո ամպային հաշվողական ռեսուրսը",
+      "byocDescription": "Յուրաքանչյուր կոդի ստուգում աշխատում է {{compute}} վրա։ Քո ամպային մատակարարը այդ հաշվողական ռեսուրսը հաշվարկում է քո հաշվին; Kilo-ի վարկերը ծածկում են միայն մոդելի օգտագործումը։",
+      "errorTitle": "Cloud Agent-ի գնագոյացումը հասանելի չէ",
+      "errorDescription": "Կոդի ստուգումները օգտագործում են Cloud Agents։ Մենք չկարողացանք ստուգել այս հաշվի հաշվողական ռեսուրսների վճարումը։",
+      "policyTitle": "Կոդի ստուգման հաշվողական ռեսուրս",
+      "policyIncluded": "Ներառված է",
+      "policyRollout": "Անվճար (ներդրման փուլ)",
+      "policyUnavailable": "Հասանելի չէ կոդի ստուգումների համար",
+      "paidTitle": "Կոդի ստուգումները օգտագործում են վճարովի Cloud Agents",
+      "paidDescription": "Յուրաքանչյուր կոդի ստուգում օգտագործում է Cloud Agent-ի հաշվողական ռեսուրսը՝ վճարովի ռեսուրս։",
+      "paidUsage": "Հաշվողական ռեսուրսի օգտագործում՝ {{rate}}։ Հաշվողական ծախսերը գանձվում են քո Kilo վարկերից՝ առանձին մոդելի օգտագործումից։",
+      "priceUnavailable": "Գինը հասանելի չէ"
     }
   },
   "securityAgent": {
@@ -5105,7 +5123,8 @@
     "metadataFailureProvider": "մատակարարի սխալ",
     "metadataFailureTool": "գործիքի սխալ",
     "metadataStopped": "Վերջին փուլը դադարեցվել է",
-    "metadataFailureOther": "չճշտված սխալ"
+    "metadataFailureOther": "չճշտված սխալ",
+    "capped": "Ցուցադրվում են ամենավերջին հաշվետվությունները։"
   },
   "systemSearch": {
     "couldNotOpenResult": "Չհաջողվեց բացել այս որոնման արդյունքը"
@@ -5271,6 +5290,7 @@
     "triggers": {
       "title": "Գործարկիչներ և վեբհուկներ",
       "subtitle": "Ավտոմատացրեք Cloud Agent-ի գործարկումները վեբհուկի կանչից կամ ժամանակացույցից։",
+      "capped": "Ցուցադրվում են ամենավերջին գործարկիչները։",
       "new": "Նոր գործարկիչ",
       "create": "Ստեղծեք գործարկիչ",
       "emptyTitle": "Դեռ գործարկիչներ չկան",
@@ -5492,7 +5512,24 @@
     "enableNewModels": "Միացնել նոր մոդելները լռելյայն",
     "enableNewModelsNote": "Անդամները կարող են օգտագործել նոր մոդելները հենց որ միացված մատակարարը դրանք առաջարկի։",
     "disableNewModelsNote": "Նոր մոդելները մնում են անջատված, քանի դեռ ադմինիստրատորը չի միացնում դրանք «Մոդելներ» ներդիրում։ Յուրաքանչյուր նոր մոդել նշվում է աուդիտի մատյանում։",
-    "newModelsAutoTierRefusal": "Նախքան նոր մոդելները լռելյայն անջատելը փոխարինեք ցանկացած «Կազմակերպության ավտոմատ» մակարդակ, որն օգտագործվում է որպես երթուղի կամ պահուստային տարբերակ։"
+    "newModelsAutoTierRefusal": "Նախքան նոր մոդելները լռելյայն անջատելը փոխարինեք ցանկացած «Կազմակերպության ավտոմատ» մակարդակ, որն օգտագործվում է որպես երթուղի կամ պահուստային տարբերակ։",
+    "providersFilteredEmpty": "Ոչ մի մատակարար չի համապատասխանում այս զտիչներին։",
+    "providerFiltersTitle": "Մատակարարների զտիչներ",
+    "providerFiltersOpen": "Զտիչներ",
+    "providerFilterNoTraining": "Ուսուցում չկա",
+    "providerFilterZdr": "Տվյալների չպահպանում (ZDR)",
+    "providerFilterReported": "Հաղորդված",
+    "providerFilterNotGuaranteed": "Երաշխավորված չէ",
+    "providerFilterLocation": "Գլխամասային գրասենյակ",
+    "providerFilterLocationEmpty": "Գլխամասային գրասենյակի մասին տեղեկություն հասանելի չէ։",
+    "providerFilterChipNoTraining": "Ուսուցում չկա՝ {{value}}",
+    "providerFilterChipZdr": "ZDR՝ {{value}}",
+    "providerFilterChipLocation": "Գտնվելու վայրը՝ {{value}}",
+    "providerFilterRemove": "Հեռացնել {{filter}}",
+    "providerMetadataError": "Չհաջողվեց բեռնել մատակարարի մանրամասները։",
+    "providerMetadataErrorDescription": "Կրկին փորձեք՝ քաղաքականության պիտակները և գլխամասային գրասենյակի զտիչները տեսնելու համար։",
+    "providerBadgeSafetyOnly": "Միայն անվտանգության համար",
+    "providerBadgeByokRequired": "BYOK-ն պարտադիր է"
   },
   "settingsSearch": {
     "placeholder": "Նախապատվությունների որոնում",

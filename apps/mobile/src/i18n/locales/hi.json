@@ -886,7 +886,8 @@
       "cancelReasonBitbucketReviewerDisabled": "Bitbucket के लिए Code Reviewer बंद कर दिया गया था, इसलिए यह समीक्षा रद्द हो गई। इसे फिर से चालू करें, फिर समीक्षा दोबारा करें।",
       "cancelReasonBitbucketPullRequestChanged": "Bitbucket पुल रिक्वेस्ट बदल गई, इसलिए यह समीक्षा बदल दी गई।",
       "cancelReasonCancelled": "यह समीक्षा रद्द हो गई।",
-      "cancelReasonInterrupted": "यह समीक्षा बाधित हो गई।"
+      "cancelReasonInterrupted": "यह समीक्षा बाधित हो गई।",
+      "gitlabCredentialRejected": "इस समीक्षा को तैयार करते समय GitLab ने कनेक्ट किए गए क्रेडेंशियल को अस्वीकार कर दिया।"
     },
     "reviewList": {
       "configureProvider": "प्रदाता कॉन्फ़िगर करें",
@@ -1149,6 +1150,23 @@
         "disabled": "इस संगठन के लिए कंप्यूट चयन सक्षम नहीं है।",
         "notOffered": "यह कंप्यूट आवंटन अब प्रदान नहीं किया जाता।"
       }
+    },
+    "computeNotice": {
+      "fallbackTitle": "चुना गया कंप्यूट उपलब्ध नहीं है",
+      "fallbackDefaultReason": "चुना गया कंप्यूट आवंटन उपलब्ध नहीं है।",
+      "fallbackRunsOnDefault": "कोड समीक्षाएँ Kilo डिफ़ॉल्ट कंप्यूट पर चलती हैं।",
+      "byocTitle": "कोड समीक्षाएँ आपके क्लाउड कंप्यूट का उपयोग करती हैं",
+      "byocDescription": "प्रत्येक कोड समीक्षा {{compute}} पर चलती है। आपका क्लाउड प्रदाता उस कंप्यूट का बिल आपके खाते को भेजता है; Kilo क्रेडिट केवल मॉडल उपयोग को कवर करते हैं।",
+      "errorTitle": "क्लाउड एजेंट मूल्य निर्धारण उपलब्ध नहीं है",
+      "errorDescription": "कोड समीक्षाएँ क्लाउड एजेंट का उपयोग करती हैं। हम इस खाते के लिए कंप्यूट बिलिंग सत्यापित नहीं कर सके।",
+      "policyTitle": "कोड समीक्षा कंप्यूट",
+      "policyIncluded": "शामिल",
+      "policyRollout": "कोई शुल्क नहीं (रोलआउट)",
+      "policyUnavailable": "कोड समीक्षाओं के लिए उपलब्ध नहीं",
+      "paidTitle": "कोड समीक्षाएँ सशुल्क क्लाउड एजेंट का उपयोग करती हैं",
+      "paidDescription": "प्रत्येक कोड समीक्षा क्लाउड एजेंट कंप्यूट का उपयोग करती है, जो एक सशुल्क संसाधन है।",
+      "paidUsage": "कंप्यूट उपयोग: {{rate}}। कंप्यूट लागत आपके Kilo क्रेडिट से शुल्कित की जाती है, मॉडल उपयोग से अलग।",
+      "priceUnavailable": "मूल्य उपलब्ध नहीं"
     }
   },
   "securityAgent": {
@@ -5106,7 +5124,8 @@
     "metadataFailureProvider": "प्रदाता त्रुटि",
     "metadataFailureTool": "टूल त्रुटि",
     "metadataStopped": "पिछला टर्न रोक दिया गया",
-    "metadataFailureOther": "अनिर्दिष्ट त्रुटि"
+    "metadataFailureOther": "अनिर्दिष्ट त्रुटि",
+    "capped": "सबसे हाल की ब्रीफ़िंग दिखाई जा रही हैं।"
   },
   "systemSearch": {
     "couldNotOpenResult": "यह खोज परिणाम खोला नहीं जा सका"
@@ -5272,6 +5291,7 @@
     "triggers": {
       "title": "ट्रिगर और वेबहुक",
       "subtitle": "वेबहुक कॉल या शेड्यूल से Cloud Agent रन स्वचालित करें।",
+      "capped": "सबसे हाल के ट्रिगर दिखाए जा रहे हैं।",
       "new": "नया ट्रिगर",
       "create": "ट्रिगर बनाएँ",
       "emptyTitle": "अभी कोई ट्रिगर नहीं है",
@@ -5493,7 +5513,24 @@
     "enableNewModels": "नए मॉडल डिफ़ॉल्ट रूप से चालू करें",
     "enableNewModelsNote": "सदस्य नए मॉडलों का उपयोग तुरंत कर सकते हैं जैसे ही कोई चालू प्रदाता उन्हें उपलब्ध कराता है।",
     "disableNewModelsNote": "जब तक कोई एडमिन उन्हें मॉडल टैब पर चालू नहीं करता, नए मॉडल बंद रहते हैं। हर नया मॉडल ऑडिट लॉग में सूचीबद्ध होता है।",
-    "newModelsAutoTierRefusal": "नए मॉडल डिफ़ॉल्ट रूप से बंद करने से पहले रूट या फ़ॉलबैक के रूप में उपयोग किए गए किसी भी संगठन ऑटो टियर को बदलें।"
+    "newModelsAutoTierRefusal": "नए मॉडल डिफ़ॉल्ट रूप से बंद करने से पहले रूट या फ़ॉलबैक के रूप में उपयोग किए गए किसी भी संगठन ऑटो टियर को बदलें।",
+    "providersFilteredEmpty": "इन फ़िल्टर से कोई प्रदाता मेल नहीं खाता।",
+    "providerFiltersTitle": "प्रदाता फ़िल्टर",
+    "providerFiltersOpen": "फ़िल्टर",
+    "providerFilterNoTraining": "कोई ट्रेनिंग नहीं",
+    "providerFilterZdr": "शून्य डेटा प्रतिधारण (ZDR)",
+    "providerFilterReported": "रिपोर्ट किया गया",
+    "providerFilterNotGuaranteed": "गारंटी नहीं",
+    "providerFilterLocation": "मुख्यालय",
+    "providerFilterLocationEmpty": "मुख्यालय की कोई जानकारी उपलब्ध नहीं है।",
+    "providerFilterChipNoTraining": "कोई ट्रेनिंग नहीं: {{value}}",
+    "providerFilterChipZdr": "ZDR: {{value}}",
+    "providerFilterChipLocation": "स्थान: {{value}}",
+    "providerFilterRemove": "{{filter}} हटाएँ",
+    "providerMetadataError": "प्रदाता विवरण लोड नहीं हो सके।",
+    "providerMetadataErrorDescription": "नीति बैज और मुख्यालय फ़िल्टर देखने के लिए फिर से कोशिश करें।",
+    "providerBadgeSafetyOnly": "केवल सुरक्षा",
+    "providerBadgeByokRequired": "BYOK आवश्यक"
   },
   "settingsSearch": {
     "placeholder": "सेटिंग्स में खोजें",

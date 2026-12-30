@@ -42,6 +42,51 @@ export function formatUsageCostPrecise(value: number, locale: string): string {
   });
 }
 
+const DIMENSION_SEPARATOR_PATTERN = /[-_]+/g;
+
+export const HUMANIZED_DIMENSION_CACHE_MAX_LOCALES = 8;
+export const HUMANIZED_DIMENSION_CACHE_MAX_ENTRIES_PER_LOCALE = 256;
+export const HUMANIZED_DIMENSION_CACHE_MAX_KEY_LENGTH = 256;
+export const HUMANIZED_DIMENSION_CACHE_TTL_MS = 5 * 60 * 1000;
+
+type CachedDimensionLabel = {
+  label: string;
+  createdAt: number;
+};
+
+const humanizedDimensionCache = new Map<string, Map<string, CachedDimensionLabel>>();
+
+/** Clears every cached humanized dimension label. */
+export function clearHumanizedDimensionCache(): void {
+  humanizedDimensionCache.clear();
+}
+
+function computeHumanizedDimension(value: string, locale: string): string {
+  return value
+    .replaceAll(DIMENSION_SEPARATOR_PATTERN, ' ')
+    .split(' ')
+    .filter(Boolean)
+    .map(word => word.charAt(0).toLocaleUpperCase(locale) + word.slice(1).toLocaleLowerCase(locale))
+    .join(' ');
+}
+
+function touchLocale(locale: string, entries: Map<string, CachedDimensionLabel>): void {
+  if (humanizedDimensionCache.has(locale)) {
+    humanizedDimensionCache.delete(locale);
+  }
+  humanizedDimensionCache.set(locale, entries);
+}
+
+function evictLocaleIfNeeded(): void {
+  while (humanizedDimensionCache.size >= HUMANIZED_DIMENSION_CACHE_MAX_LOCALES) {
+    const oldestLocale = humanizedDimensionCache.keys().next().value;
+    if (oldestLocale === undefined) {
+      return;
+    }
+    humanizedDimensionCache.delete(oldestLocale);
+  }
+}
+
 /**
  * Turns a dimension key into a label. The warehouse stores slug-ish feature and
  * mode names (`code-review`, `smoke_mode`), and web's dashboard title-cases them
@@ -52,10 +97,46 @@ export function humanizeDimension(value: string, locale: string): string {
   if (!value) {
     return value;
   }
-  return value
-    .replaceAll(/[-_]+/g, ' ')
-    .split(' ')
-    .filter(Boolean)
-    .map(word => word.charAt(0).toLocaleUpperCase(locale) + word.slice(1).toLocaleLowerCase(locale))
-    .join(' ');
+
+  const cacheable = value.length <= HUMANIZED_DIMENSION_CACHE_MAX_KEY_LENGTH;
+  if (cacheable) {
+    const entries = humanizedDimensionCache.get(locale);
+    if (entries) {
+      const entry = entries.get(value);
+      if (entry) {
+        const now = Date.now();
+        if (now >= entry.createdAt && now - entry.createdAt < HUMANIZED_DIMENSION_CACHE_TTL_MS) {
+          entries.delete(value);
+          entries.set(value, entry);
+          touchLocale(locale, entries);
+          return entry.label;
+        }
+        entries.delete(value);
+      }
+    }
+  }
+
+  const label = computeHumanizedDimension(value, locale);
+  if (!cacheable) {
+    return label;
+  }
+
+  let entries = humanizedDimensionCache.get(locale);
+  if (!entries) {
+    evictLocaleIfNeeded();
+    entries = new Map();
+    humanizedDimensionCache.set(locale, entries);
+  } else if (humanizedDimensionCache.size > 1) {
+    touchLocale(locale, entries);
+  }
+
+  while (entries.size >= HUMANIZED_DIMENSION_CACHE_MAX_ENTRIES_PER_LOCALE) {
+    const oldestValue = entries.keys().next().value;
+    if (oldestValue === undefined) {
+      break;
+    }
+    entries.delete(oldestValue);
+  }
+  entries.set(value, { label, createdAt: Date.now() });
+  return label;
 }

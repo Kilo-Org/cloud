@@ -697,7 +697,11 @@ function createProfileMutationClient(
     holdDeletes?: boolean;
   } = {}
 ) {
-  const calls: Array<{ path: string; input: Record<string, any> }> = [];
+  const calls: Array<{
+    path: string;
+    input: Record<string, any>;
+    context: Record<string, unknown> | undefined;
+  }> = [];
   const pendingDeletes: Array<() => void> = [];
   const client = createTRPCClient<RootRouter>({
     links: [
@@ -705,7 +709,11 @@ function createProfileMutationClient(
         observable(observer => {
           const path = opts.op.path;
           const input = opts.op.input as Record<string, any>;
-          calls.push({ path, input });
+          calls.push({
+            path,
+            input,
+            context: opts.op.context as Record<string, unknown> | undefined,
+          });
           if (path === 'agentProfiles.deleteVar' && options.failDeleteKeys?.includes(input.key)) {
             observer.error(new TRPCClientError<RootRouter>(`Could not delete ${input.key}`));
             return;
@@ -731,14 +739,19 @@ function createProfileMutationClient(
 
 function expectedProfileInvalidationKeys(
   context: 'personal' | 'organization',
-  profileId: string
+  profileId: string,
+  collection: 'vars' | 'skills' = 'vars'
 ): unknown[] {
   const trpc = createTRPCOptionsProxy<RootRouter>({ client: trpcClient, queryClient });
+  const collectionKey = (organizationId: string | undefined) =>
+    collection === 'skills'
+      ? trpc.agentProfiles.skills.queryKey({ profileId, organizationId })
+      : trpc.agentProfiles.vars.queryKey({ profileId, organizationId });
   if (context === 'personal') {
     return [
       trpc.agentProfiles.get.queryKey({ profileId, organizationId: undefined }),
       trpc.agentProfiles.overview.queryKey({ profileId, organizationId: undefined }),
-      trpc.agentProfiles.vars.queryKey({ profileId, organizationId: undefined }),
+      collectionKey(undefined),
       trpc.agentProfiles.list.queryKey({ organizationId: undefined }),
       trpc.agentProfiles.listMetadata.queryKey({ organizationId: undefined }),
       trpc.agentProfiles.listCombined.queryKey(),
@@ -748,13 +761,29 @@ function expectedProfileInvalidationKeys(
   return [
     trpc.agentProfiles.get.queryKey({ profileId, organizationId: 'org-1' }),
     trpc.agentProfiles.overview.queryKey({ profileId, organizationId: 'org-1' }),
-    trpc.agentProfiles.vars.queryKey({ profileId, organizationId: 'org-1' }),
+    collectionKey('org-1'),
     trpc.agentProfiles.listCombined.queryKey(),
     trpc.agentProfiles.listCombinedMetadata.queryKey(),
     trpc.agentProfiles.list.queryKey({ organizationId: 'org-1' }),
     trpc.agentProfiles.list.queryKey({ organizationId: undefined }),
     trpc.agentProfiles.listMetadata.queryKey({ organizationId: 'org-1' }),
     trpc.agentProfiles.listMetadata.queryKey({ organizationId: undefined }),
+  ];
+}
+
+function expectedOrganizationProfileMutationSkillKeys(
+  organizationId: string,
+  profileId: string
+): unknown[] {
+  const trpc = createTRPCOptionsProxy<RootRouter>({ client: trpcClient, queryClient });
+  return [
+    trpc.agentProfiles.get.queryKey({ profileId, organizationId }),
+    trpc.agentProfiles.overview.queryKey({ profileId, organizationId }),
+    trpc.agentProfiles.skills.queryKey({ profileId, organizationId }),
+    trpc.agentProfiles.list.queryKey({ organizationId }),
+    trpc.agentProfiles.listMetadata.queryKey({ organizationId }),
+    trpc.agentProfiles.listCombined.queryKey(),
+    trpc.agentProfiles.listCombinedMetadata.queryKey(),
   ];
 }
 
@@ -954,6 +983,108 @@ it.each(['personal', 'organization'] as const)(
     expect(keys).toEqual(expectedProfileInvalidationKeys(context, 'profile-1'));
   }
 );
+
+it.each(['personal', 'organization'] as const)(
+  'defers custom skill invalidation during a skill import batch and invalidates once afterward in %s context',
+  async context => {
+    const keys: unknown[] = [];
+    jest.spyOn(queryClient, 'invalidateQueries').mockImplementation((filters = {}) => {
+      keys.push(filters.queryKey);
+      return Promise.resolve();
+    });
+    const organizationId = context === 'organization' ? 'org-1' : undefined;
+    let mutations: ReturnType<typeof useProfileMutations> | undefined;
+    renderHook(() => {
+      mutations = useProfileMutations(organizationId ? { organizationId } : {});
+    });
+    if (!mutations) throw new Error('Profile mutations were not registered');
+
+    const variables = {
+      profileId: 'profile-1',
+      ...(organizationId ? { organizationId } : {}),
+      name: 'skill-a',
+      rawMarkdown: '# skill-a',
+    };
+    const endInnerBatch = mutations.beginSkillImportBatch();
+    const endOuterBatch = mutations.beginSkillImportBatch();
+    await mutations.createCustomSkill.mutateAsync(variables);
+    expect(keys).toHaveLength(0);
+
+    endInnerBatch();
+    endInnerBatch();
+    await mutations.createCustomSkill.mutateAsync({ ...variables, name: 'skill-b' });
+    expect(keys).toHaveLength(0);
+
+    endOuterBatch();
+    await mutations.invalidateProfile('profile-1', ['skills']);
+    const expected =
+      context === 'organization' && organizationId
+        ? expectedOrganizationProfileMutationSkillKeys(organizationId, 'profile-1')
+        : expectedProfileInvalidationKeys('personal', 'profile-1', 'skills');
+    expect(keys).toEqual(expected);
+
+    keys.length = 0;
+    await mutations.createCustomSkill.mutateAsync({ ...variables, name: 'skill-c' });
+    expect(keys).toEqual(expected);
+  }
+);
+
+it.each(['personal', 'organization'] as const)(
+  'sends custom skill creation outside HTTP batching in %s context',
+  async context => {
+    const { client, calls } = createProfileMutationClient();
+    trpcClient = client;
+    const organizationId = context === 'organization' ? 'org-1' : undefined;
+    let mutations: ReturnType<typeof useProfileMutations> | undefined;
+    renderHook(() => {
+      mutations = useProfileMutations(organizationId ? { organizationId } : {});
+    });
+    if (!mutations) throw new Error('Profile mutations were not registered');
+
+    await mutations.createCustomSkill.mutateAsync({
+      profileId: 'profile-1',
+      ...(organizationId ? { organizationId } : {}),
+      name: 'skill-a',
+      rawMarkdown: '# skill-a',
+    });
+
+    expect(calls).toHaveLength(1);
+    expect(calls[0]?.context).toEqual({ skipBatch: true });
+  }
+);
+
+it('defers custom skill invalidation during a skill import batch and invalidates once afterward for combined organization profiles', async () => {
+  const keys: unknown[] = [];
+  jest.spyOn(queryClient, 'invalidateQueries').mockImplementation((filters = {}) => {
+    keys.push(filters.queryKey);
+    return Promise.resolve();
+  });
+  let mutations: ReturnType<typeof useCombinedProfileMutations> | undefined;
+  renderHook(() => {
+    mutations = useCombinedProfileMutations({ organizationId: 'org-1' });
+  });
+  if (!mutations) throw new Error('Profile mutations were not registered');
+
+  const variables = {
+    profileId: 'profile-1',
+    organizationId: 'org-1',
+    name: 'skill-a',
+    rawMarkdown: '# skill-a',
+  };
+  const endBatch = mutations.beginSkillImportBatch();
+  await mutations.createCustomSkill.mutateAsync(variables);
+  await mutations.createCustomSkill.mutateAsync({ ...variables, name: 'skill-b' });
+  expect(keys).toHaveLength(0);
+
+  endBatch();
+  await mutations.invalidateProfile('profile-1', 'org-1', ['skills']);
+  const expected = expectedProfileInvalidationKeys('organization', 'profile-1', 'skills');
+  expect(keys).toEqual(expected);
+
+  keys.length = 0;
+  await mutations.createCustomSkill.mutateAsync({ ...variables, name: 'skill-c' });
+  expect(keys).toEqual(expected);
+});
 
 it.each(['personal', 'organization'] as const)(
   'returns failures in input order without invalidation when every operation fails in %s context',

@@ -1385,7 +1385,8 @@
       "cancelReasonBitbucketReviewerDisabled": "Code Reviewer imezimwa kwa Bitbucket, kwa hivyo ukaguzi huu umeghairiwa. Washa tena, kisha endesha ukaguzi tena.",
       "cancelReasonBitbucketPullRequestChanged": "Ombi la kuvuta la Bitbucket limebadilika, kwa hivyo ukaguzi huu umebadilishwa.",
       "cancelReasonCancelled": "Ukaguzi huu umeghairiwa.",
-      "cancelReasonInterrupted": "Ukaguzi huu umekatizwa."
+      "cancelReasonInterrupted": "Ukaguzi huu umekatizwa.",
+      "gitlabCredentialRejected": "GitLab ilikataa kitambulisho kilichounganishwa wakati wa kuandaa ukaguzi huu."
     },
     "reviewMemory": {
       "title": "Kumbukumbu ya ukaguzi",
@@ -1711,6 +1712,23 @@
         "disabled": "Uteuzi wa kompyuta haujawashwa kwa shirika hili.",
         "notOffered": "Ugawaji huu wa kompyuta hautolewi tena."
       }
+    },
+    "computeNotice": {
+      "fallbackTitle": "Kompyuta iliyochaguliwa haipatikani",
+      "fallbackDefaultReason": "Ugawaji wa kompyuta uliochaguliwa haupatikani.",
+      "fallbackRunsOnDefault": "Ukaguzi wa msimbo huendeshwa kwenye kompyuta chaguo-msingi ya Kilo.",
+      "byocTitle": "Ukaguzi wa msimbo hutumia kompyuta yako ya wingu",
+      "byocDescription": "Kila ukaguzi wa msimbo huendeshwa kwenye {{compute}}. Mtoa huduma wako wa wingu hutoza kompyuta hiyo kwenye akaunti yako; krediti za Kilo hugharamia matumizi ya modeli tu.",
+      "errorTitle": "Bei ya Wakala wa Wingu haipatikani",
+      "errorDescription": "Ukaguzi wa msimbo hutumia Mawakala wa Wingu. Hatukuweza kuthibitisha malipo ya kompyuta kwa akaunti hii.",
+      "policyTitle": "Kompyuta ya ukaguzi wa msimbo",
+      "policyIncluded": "Imejumuishwa",
+      "policyRollout": "Hakuna malipo (wakati wa uzinduzi)",
+      "policyUnavailable": "Haipatikani kwa ukaguzi wa msimbo",
+      "paidTitle": "Ukaguzi wa msimbo hutumia Mawakala wa Wingu wanaolipwa",
+      "paidDescription": "Kila ukaguzi wa msimbo hutumia kompyuta ya Wakala wa Wingu, rasilimali inayolipwa.",
+      "paidUsage": "Matumizi ya kompyuta: {{rate}}. Gharama za kompyuta hutozwa kwenye krediti zako za Kilo, tofauti na matumizi ya modeli.",
+      "priceUnavailable": "Bei haipatikani"
     }
   },
   "securityAgent": {
@@ -5105,7 +5123,8 @@
     "metadataFailureProvider": "hitilafu ya mtoa huduma",
     "metadataFailureTool": "hitilafu ya zana",
     "metadataStopped": "Zamu ya mwisho ilisimamishwa",
-    "metadataFailureOther": "hitilafu isiyojulikana"
+    "metadataFailureOther": "hitilafu isiyojulikana",
+    "capped": "Inaonyesha ripoti za hivi karibuni."
   },
   "systemSearch": {
     "couldNotOpenResult": "Imeshindikana kufungua matokeo haya ya utafutaji"
@@ -5271,6 +5290,7 @@
     "triggers": {
       "title": "Vichocheo na ndoano za wavuti",
       "subtitle": "Endesha utekelezaji wa Cloud Agent kiotomatiki kutoka kwa mwito wa ndoano ya wavuti au kwa ratiba.",
+      "capped": "Inaonyesha vichocheo vya hivi karibuni.",
       "new": "Kichocheo kipya",
       "create": "Unda kichocheo",
       "emptyTitle": "Hakuna vichocheo bado",
@@ -5492,7 +5512,24 @@
     "enableNewModels": "Washa modeli mpya kwa chaguo-msingi",
     "enableNewModelsNote": "Wanachama wanaweza kutumia modeli mpya mara tu mtoa huduma aliyewashwa anapozitoa.",
     "disableNewModelsNote": "Modeli mpya hubaki zimezimwa hadi msimamizi azishe kwenye kichupo cha Modeli. Kila modeli mpya huorodheshwa katika kumbukumbu za ukaguzi.",
-    "newModelsAutoTierRefusal": "Badilisha kiwango chochote cha Organization Auto kinachotumika kama njia au mbadala kabla ya kuzima modeli mpya kwa chaguo-msingi."
+    "newModelsAutoTierRefusal": "Badilisha kiwango chochote cha Organization Auto kinachotumika kama njia au mbadala kabla ya kuzima modeli mpya kwa chaguo-msingi.",
+    "providersFilteredEmpty": "Hakuna watoa huduma wanaolingana na vichujio hivi.",
+    "providerFiltersTitle": "Vichujio vya watoa huduma",
+    "providerFiltersOpen": "Vichujio",
+    "providerFilterNoTraining": "Hakuna mafunzo",
+    "providerFilterZdr": "Uhifadhi wa data wa sifuri (ZDR)",
+    "providerFilterReported": "Imeripotiwa",
+    "providerFilterNotGuaranteed": "Haijahakikishwa",
+    "providerFilterLocation": "Makao makuu",
+    "providerFilterLocationEmpty": "Hakuna taarifa za makao makuu zinazopatikana.",
+    "providerFilterChipNoTraining": "Hakuna mafunzo: {{value}}",
+    "providerFilterChipZdr": "ZDR: {{value}}",
+    "providerFilterChipLocation": "Eneo: {{value}}",
+    "providerFilterRemove": "Ondoa {{filter}}",
+    "providerMetadataError": "Maelezo ya mtoa huduma hayakuweza kupakiwa.",
+    "providerMetadataErrorDescription": "Jaribu tena ili kuona beji za sera na vichujio vya makao makuu.",
+    "providerBadgeSafetyOnly": "Usalama pekee",
+    "providerBadgeByokRequired": "BYOK inahitajika"
   },
   "settingsSearch": {
     "placeholder": "Utafutaji wa mapendeleo",

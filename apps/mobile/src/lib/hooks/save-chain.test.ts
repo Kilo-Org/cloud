@@ -1,6 +1,6 @@
 import { describe, expect, it } from 'vitest';
 
-import { chainSave, inFlightSaveCount } from '@/lib/hooks/save-chain';
+import { chainSave, coalesceSave, inFlightSaveCount } from '@/lib/hooks/save-chain';
 
 // chainSave's internal chaining adds a few microtask hops per link (the
 // nested IIFE + awaitSettled). Flushing a generous, fixed number of
@@ -178,5 +178,106 @@ describe('chainSave', () => {
     await flushMicrotasks();
 
     expect(inFlightSaveCount()).toBe(baseline);
+  });
+});
+
+describe('coalesceSave', () => {
+  it('keeps at most one pending replacement and supersedes displaced callers without running them', async () => {
+    const key = 'coalesce-burst';
+    const order: string[] = [];
+    const firstGate = Promise.withResolvers<string>();
+
+    const p1 = coalesceSave(key, async () => {
+      order.push('first-start');
+      const value = await firstGate.promise;
+      order.push('first-end');
+      return value;
+    });
+    // eslint-disable-next-line typescript-eslint/require-await -- displaced without running
+    const p2 = coalesceSave(key, async () => {
+      order.push('second');
+      return 'second';
+    });
+    // eslint-disable-next-line typescript-eslint/require-await -- no await needed; return value is the whole point
+    const p3 = coalesceSave(key, async () => {
+      order.push('third');
+      return 'third';
+    });
+
+    await expect(p2).resolves.toEqual({ kind: 'superseded' });
+    await flushMicrotasks();
+    expect(order).toEqual(['first-start']);
+
+    firstGate.resolve('first');
+    const [r1, r3] = await Promise.all([p1, p3]);
+    expect(r1).toEqual({ kind: 'completed', value: 'first' });
+    expect(r3).toEqual({ kind: 'completed', value: 'third' });
+    expect(order).toEqual(['first-start', 'first-end', 'third']);
+  });
+
+  it('drains a newer pending save after the active save rejects and forwards each rejection', async () => {
+    const key = 'coalesce-reject';
+    const unhandled: unknown[] = [];
+    const onUnhandledRejection = (reason: unknown) => {
+      unhandled.push(reason);
+    };
+    process.on('unhandledRejection', onUnhandledRejection);
+    try {
+      const gate = Promise.withResolvers<null>();
+      const first = coalesceSave(key, async () => {
+        await gate.promise;
+        throw new Error('first failed');
+      });
+      // eslint-disable-next-line typescript-eslint/require-await -- no await needed; return value is the whole point
+      const second = coalesceSave(key, async () => 'second');
+      // eslint-disable-next-line typescript-eslint/require-await -- no await needed; return value is the whole point
+      const third = coalesceSave(key, async () => 'third');
+
+      await expect(second).resolves.toEqual({ kind: 'superseded' });
+      gate.resolve(null);
+      await expect(first).rejects.toThrow('first failed');
+      await expect(third).resolves.toEqual({ kind: 'completed', value: 'third' });
+      await new Promise(resolve => {
+        setImmediate(resolve);
+      });
+      expect(unhandled).toEqual([]);
+    } finally {
+      process.off('unhandledRejection', onUnhandledRejection);
+    }
+  });
+
+  it('stays serialized with chainSave on the same key and cleans up its map entry', async () => {
+    const key = 'coalesce-chain-compat';
+    const order: string[] = [];
+    const baseline = inFlightSaveCount();
+    const gate = Promise.withResolvers<null>();
+
+    const chained = chainSave(key, async () => {
+      order.push('chained-start');
+      await gate.promise;
+      order.push('chained-end');
+      return 'chained';
+    });
+    // eslint-disable-next-line typescript-eslint/require-await -- no await needed; return value is the whole point
+    const coalesced = coalesceSave(key, async () => {
+      order.push('coalesced');
+      return 'coalesced';
+    });
+
+    await flushMicrotasks();
+    expect(order).toEqual(['chained-start']);
+
+    gate.resolve(null);
+    await expect(chained).resolves.toBe('chained');
+    await expect(coalesced).resolves.toEqual({ kind: 'completed', value: 'coalesced' });
+    expect(order).toEqual(['chained-start', 'chained-end', 'coalesced']);
+
+    await flushMicrotasks();
+    expect(inFlightSaveCount()).toBe(baseline);
+    // eslint-disable-next-line typescript-eslint/require-await -- no await needed; return value is the whole point
+    await expect(coalesceSave(key, async () => 'again')).resolves.toEqual({
+      kind: 'completed',
+      value: 'again',
+    });
   });
 });

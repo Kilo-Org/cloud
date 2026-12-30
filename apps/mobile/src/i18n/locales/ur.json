@@ -1385,7 +1385,8 @@
       "cancelReasonBitbucketReviewerDisabled": "Bitbucket کے لیے Code Reviewer بند کر دیا گیا تھا، اس لیے یہ جائزہ منسوخ کر دیا گیا۔ اسے دوبارہ فعال کریں، پھر جائزے کی دوبارہ کوشش کریں۔",
       "cancelReasonBitbucketPullRequestChanged": "Bitbucket کا پُل ریکویسٹ تبدیل ہو گیا، اس لیے یہ جائزہ بدل دیا گیا۔",
       "cancelReasonCancelled": "یہ جائزہ منسوخ کر دیا گیا۔",
-      "cancelReasonInterrupted": "یہ جائزہ درمیان میں بند ہو گیا۔"
+      "cancelReasonInterrupted": "یہ جائزہ درمیان میں بند ہو گیا۔",
+      "gitlabCredentialRejected": "اس جائزے کی تیاری کے دوران GitLab نے منسلک اسناد مسترد کر دیں۔"
     },
     "reviewMemory": {
       "title": "جائزے کی یادداشت",
@@ -1711,6 +1712,23 @@
         "disabled": "اس تنظیم کے لیے کمپیوٹ کا انتخاب فعال نہیں ہے۔",
         "notOffered": "یہ کمپیوٹ ایلوکیشن اب پیش نہیں کی جاتی۔"
       }
+    },
+    "computeNotice": {
+      "fallbackTitle": "منتخب کردہ کمپیوٹ دستیاب نہیں ہے",
+      "fallbackDefaultReason": "منتخب کردہ کمپیوٹ الاٹمنٹ دستیاب نہیں ہے۔",
+      "fallbackRunsOnDefault": "کوڈ جائزے Kilo کے ڈیفالٹ کمپیوٹ پر چلتے ہیں۔",
+      "byocTitle": "کوڈ جائزے آپ کے کلاؤڈ کمپیوٹ کا استعمال کرتے ہیں",
+      "byocDescription": "ہر کوڈ جائزہ {{compute}} پر چلتا ہے۔ آپ کا کلاؤڈ فراہم کنندہ وہ کمپیوٹ آپ کے اکاؤنٹ کو بل کرتا ہے؛ Kilo کریڈٹس صرف ماڈل کے استعمال کی لاگت پورا کرتے ہیں۔",
+      "errorTitle": "Cloud Agent کی قیمت دستیاب نہیں ہے",
+      "errorDescription": "کوڈ جائزے Cloud Agents استعمال کرتے ہیں۔ ہم اس اکاؤنٹ کے لیے کمپیوٹ بلنگ کی تصدیق نہیں کر سکے۔",
+      "policyTitle": "کوڈ جائزے کا کمپیوٹ",
+      "policyIncluded": "شامل ہے",
+      "policyRollout": "کوئی چارج نہیں (رول آؤٹ)",
+      "policyUnavailable": "کوڈ جائزوں کے لیے دستیاب نہیں",
+      "paidTitle": "کوڈ جائزے بامعاوضہ Cloud Agents استعمال کرتے ہیں",
+      "paidDescription": "ہر کوڈ جائزہ Cloud Agent کمپیوٹ استعمال کرتا ہے، جو ایک بامعاوضہ وسیلہ ہے۔",
+      "paidUsage": "کمپیوٹ استعمال: {{rate}}۔ کمپیوٹ کی لاگت آپ کے Kilo کریڈٹس سے وصول کی جاتی ہے، ماڈل کے استعمال سے الگ۔",
+      "priceUnavailable": "قیمت دستیاب نہیں"
     }
   },
   "securityAgent": {
@@ -5105,7 +5123,8 @@
     "metadataFailureProvider": "پرووائیڈر کی خرابی",
     "metadataFailureTool": "ٹول کی خرابی",
     "metadataStopped": "پچھلا ٹرن روک دیا گیا",
-    "metadataFailureOther": "غیر متعین خرابی"
+    "metadataFailureOther": "غیر متعین خرابی",
+    "capped": "حالیہ ترین بریفنگز دکھائی جا رہی ہیں۔"
   },
   "systemSearch": {
     "couldNotOpenResult": "یہ تلاش کا نتیجہ کھولا نہیں جا سکا"
@@ -5271,6 +5290,7 @@
     "triggers": {
       "title": "ٹرگرز اور ویب ہکس",
       "subtitle": "ویب ہک کال یا شیڈول سے Cloud Agent رنز کو خودکار بنائیں۔",
+      "capped": "حالیہ ترین ٹرگرز دکھائے جا رہے ہیں۔",
       "new": "نیا ٹرگر",
       "create": "ٹرگر بنائیں",
       "emptyTitle": "ابھی کوئی ٹرگر نہیں",
@@ -5492,7 +5512,24 @@
     "enableNewModels": "نئے ماڈلز کو بطور ڈیفالٹ فعال کریں",
     "enableNewModelsNote": "ممبرز نئے ماڈلز کا استعمال اسی وقت کر سکتے ہیں جیسے ہی کوئی فعال پرووائیڈر انہیں پیش کرے۔",
     "disableNewModelsNote": "نئے ماڈلز غیر فعال رہتے ہیں جب تک کوئی منتظم انہیں ماڈلز ٹیب پر فعال نہیں کرتا۔ ہر نیا ماڈل آڈٹ لاگ میں درج ہوتا ہے۔",
-    "newModelsAutoTierRefusal": "نئے ماڈلز کو بطور ڈیفالٹ غیر فعال کرنے سے پہلے روٹ یا فال بیک کے طور پر استعمال ہونے والا کوئی بھی Organization Auto ٹیر تبدیل کریں۔"
+    "newModelsAutoTierRefusal": "نئے ماڈلز کو بطور ڈیفالٹ غیر فعال کرنے سے پہلے روٹ یا فال بیک کے طور پر استعمال ہونے والا کوئی بھی Organization Auto ٹیر تبدیل کریں۔",
+    "providersFilteredEmpty": "ان فلٹرز سے کوئی پرووائیڈر مطابقت نہیں رکھتا۔",
+    "providerFiltersTitle": "پرووائیڈر فلٹرز",
+    "providerFiltersOpen": "فلٹرز",
+    "providerFilterNoTraining": "کوئی ٹریننگ نہیں",
+    "providerFilterZdr": "زیرو ڈیٹا ریٹینشن (ZDR)",
+    "providerFilterReported": "رپورٹ شدہ",
+    "providerFilterNotGuaranteed": "ضمانت نہیں",
+    "providerFilterLocation": "صدر دفتر",
+    "providerFilterLocationEmpty": "صدر دفتر کی کوئی معلومات دستیاب نہیں ہیں۔",
+    "providerFilterChipNoTraining": "کوئی ٹریننگ نہیں: {{value}}",
+    "providerFilterChipZdr": "ZDR: {{value}}",
+    "providerFilterChipLocation": "مقام: {{value}}",
+    "providerFilterRemove": "{{filter}} ہٹائیں",
+    "providerMetadataError": "پرووائیڈر کی تفصیلات لوڈ نہیں ہو سکیں۔",
+    "providerMetadataErrorDescription": "پالیسی بیجز اور صدر دفتر کے فلٹرز دیکھنے کے لیے دوبارہ کوشش کریں۔",
+    "providerBadgeSafetyOnly": "صرف سیفٹی",
+    "providerBadgeByokRequired": "BYOK درکار ہے"
   },
   "settingsSearch": {
     "placeholder": "ترجیحات کی تلاش",

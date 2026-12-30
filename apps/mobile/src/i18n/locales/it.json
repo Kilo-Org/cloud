@@ -854,7 +854,8 @@
       "cancelReasonBitbucketReviewerDisabled": "Code Reviewer è stato disattivato per Bitbucket, quindi questa revisione è stata annullata. Riattivalo, quindi esegui di nuovo la revisione.",
       "cancelReasonBitbucketPullRequestChanged": "La pull request di Bitbucket è cambiata, quindi questa revisione è stata sostituita.",
       "cancelReasonCancelled": "Questa revisione è stata annullata.",
-      "cancelReasonInterrupted": "Questa revisione è stata interrotta."
+      "cancelReasonInterrupted": "Questa revisione è stata interrotta.",
+      "gitlabCredentialRejected": "GitLab ha rifiutato la credenziale connessa durante la preparazione di questa revisione."
     },
     "reviewList": {
       "configureProvider": "Configura la piattaforma",
@@ -1123,6 +1124,23 @@
         "disabled": "La selezione del calcolo non è abilitata per questa organizzazione.",
         "notOffered": "Questa allocazione di calcolo non è più disponibile."
       }
+    },
+    "computeNotice": {
+      "fallbackTitle": "Il compute selezionato non è disponibile",
+      "fallbackDefaultReason": "L'allocazione di calcolo selezionata non è disponibile.",
+      "fallbackRunsOnDefault": "Le revisioni del codice vengono eseguite sul compute predefinito di Kilo.",
+      "byocTitle": "Le revisioni del codice usano il tuo compute cloud",
+      "byocDescription": "Ogni revisione del codice viene eseguita su {{compute}}. Il tuo provider cloud addebita quel compute al tuo account; i crediti Kilo coprono solo l'utilizzo dei modelli.",
+      "errorTitle": "Il prezzo di Cloud Agents non è disponibile",
+      "errorDescription": "Le revisioni del codice usano Cloud Agents. Non è stato possibile verificare la fatturazione del compute per questo account.",
+      "policyTitle": "Compute per la revisione del codice",
+      "policyIncluded": "Incluso",
+      "policyRollout": "Nessun addebito (rilascio graduale)",
+      "policyUnavailable": "Non disponibile per le revisioni del codice",
+      "paidTitle": "Le revisioni del codice usano Cloud Agents a pagamento",
+      "paidDescription": "Ogni revisione del codice usa il compute di Cloud Agent, una risorsa a pagamento.",
+      "paidUsage": "Utilizzo del compute: {{rate}}. I costi del compute vengono addebitati sui tuoi crediti Kilo, separatamente dall'utilizzo dei modelli.",
+      "priceUnavailable": "Prezzo non disponibile"
     }
   },
   "securityAgent": {
@@ -5203,7 +5221,8 @@
     "metadataFailureProvider": "errore del provider",
     "metadataFailureTool": "errore dello strumento",
     "metadataStopped": "Ultimo turno interrotto",
-    "metadataFailureOther": "errore non specificato"
+    "metadataFailureOther": "errore non specificato",
+    "capped": "Vengono mostrati i briefing più recenti."
   },
   "systemSearch": {
     "couldNotOpenResult": "Impossibile aprire questo risultato di ricerca"
@@ -5370,6 +5389,7 @@
     "triggers": {
       "title": "Attivatori e webhook",
       "subtitle": "Automatizza le esecuzioni di Cloud Agent da una chiamata webhook o da una pianificazione.",
+      "capped": "Vengono mostrati gli attivatori più recenti.",
       "new": "Nuovo attivatore",
       "create": "Crea attivatore",
       "emptyTitle": "Nessun attivatore per ora",
@@ -5591,7 +5611,24 @@
     "enableNewModels": "Attiva i nuovi modelli per impostazione predefinita",
     "enableNewModelsNote": "I membri possono usare i nuovi modelli non appena un fornitore attivo li offre.",
     "disableNewModelsNote": "I nuovi modelli restano disattivati finché un amministratore non li attiva nella scheda Modelli. Ogni nuovo modello compare nel registro di controllo.",
-    "newModelsAutoTierRefusal": "Sostituisci qualsiasi livello Organization Auto usato come route o fallback prima di disattivare i nuovi modelli per impostazione predefinita."
+    "newModelsAutoTierRefusal": "Sostituisci qualsiasi livello Organization Auto usato come route o fallback prima di disattivare i nuovi modelli per impostazione predefinita.",
+    "providersFilteredEmpty": "Nessun fornitore corrisponde a questi filtri.",
+    "providerFiltersTitle": "Filtri fornitori",
+    "providerFiltersOpen": "Filtri",
+    "providerFilterNoTraining": "Nessun addestramento",
+    "providerFilterZdr": "Conservazione dei dati zero (ZDR)",
+    "providerFilterReported": "Dichiarato",
+    "providerFilterNotGuaranteed": "Non garantito",
+    "providerFilterLocation": "Sede principale",
+    "providerFilterLocationEmpty": "Non sono disponibili informazioni sulla sede.",
+    "providerFilterChipNoTraining": "Nessun addestramento: {{value}}",
+    "providerFilterChipZdr": "ZDR: {{value}}",
+    "providerFilterChipLocation": "Sede: {{value}}",
+    "providerFilterRemove": "Rimuovi {{filter}}",
+    "providerMetadataError": "Impossibile caricare i dettagli del fornitore.",
+    "providerMetadataErrorDescription": "Riprova per visualizzare i badge delle policy e i filtri per sede.",
+    "providerBadgeSafetyOnly": "Solo sicurezza",
+    "providerBadgeByokRequired": "BYOK obbligatorio"
   },
   "settingsSearch": {
     "placeholder": "Cerca nelle preferenze",

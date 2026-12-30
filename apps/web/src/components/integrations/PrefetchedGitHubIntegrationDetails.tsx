@@ -49,7 +49,10 @@ export async function PrefetchedGitHubIntegrationDetails(
         );
         return;
       }
-      const input = organizationId ? { organizationId } : undefined;
+      const input = {
+        ...(organizationId ? { organizationId } : {}),
+        includeRepositoriesPreview: true,
+      };
       await queryClient.query(
         trpc.githubApps.getInstallation.queryOptions(input, {
           trpc: { abortOnUnmount: true },

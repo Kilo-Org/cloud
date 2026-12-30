@@ -888,7 +888,8 @@
       "cancelReasonBitbucketReviewerDisabled": "Code Reviewer se desactivó para Bitbucket, así que esta revisión fue cancelada. Actívalo de nuevo y vuelve a ejecutar la revisión.",
       "cancelReasonBitbucketPullRequestChanged": "El pull request de Bitbucket cambió, así que esta revisión fue reemplazada.",
       "cancelReasonCancelled": "Esta revisión fue cancelada.",
-      "cancelReasonInterrupted": "Esta revisión fue interrumpida."
+      "cancelReasonInterrupted": "Esta revisión fue interrumpida.",
+      "gitlabCredentialRejected": "GitLab rechazó la credencial conectada al preparar esta revisión."
     },
     "reviewList": {
       "configureProvider": "Configurar proveedor",
@@ -1157,6 +1158,23 @@
         "disabled": "La selección de cómputo no está habilitada para esta organización.",
         "notOffered": "Esta asignación de cómputo ya no se ofrece."
       }
+    },
+    "computeNotice": {
+      "fallbackTitle": "El compute seleccionado no está disponible",
+      "fallbackDefaultReason": "La asignación de compute seleccionada no está disponible.",
+      "fallbackRunsOnDefault": "Las revisiones de código se ejecutan en el compute predeterminado de Kilo.",
+      "byocTitle": "Las revisiones de código usan tu compute de la nube",
+      "byocDescription": "Cada revisión de código se ejecuta en {{compute}}. Tu proveedor de nube factura ese compute a tu cuenta; los créditos de Kilo solo cubren el uso del modelo.",
+      "errorTitle": "El precio de Cloud Agent no está disponible",
+      "errorDescription": "Las revisiones de código usan Cloud Agents. No pudimos verificar la facturación de compute para esta cuenta.",
+      "policyTitle": "Compute para revisiones de código",
+      "policyIncluded": "Incluido",
+      "policyRollout": "Sin cargo (despliegue)",
+      "policyUnavailable": "No disponible para revisiones de código",
+      "paidTitle": "Las revisiones de código usan Cloud Agents de pago",
+      "paidDescription": "Cada revisión de código usa compute de Cloud Agent, un recurso de pago.",
+      "paidUsage": "Uso de compute: {{rate}}. Los costes de compute se cargan a tus créditos de Kilo, por separado del uso del modelo.",
+      "priceUnavailable": "Precio no disponible"
     }
   },
   "securityAgent": {
@@ -5203,7 +5221,8 @@
     "metadataFailureProvider": "error del proveedor",
     "metadataFailureTool": "error de la herramienta",
     "metadataStopped": "El último turno se detuvo",
-    "metadataFailureOther": "error no especificado"
+    "metadataFailureOther": "error no especificado",
+    "capped": "Mostrando los informes más recientes."
   },
   "systemSearch": {
     "couldNotOpenResult": "No se pudo abrir este resultado de búsqueda"
@@ -5370,6 +5389,7 @@
     "triggers": {
       "title": "Disparadores y webhooks",
       "subtitle": "Automatiza ejecuciones de Cloud Agent desde una llamada de webhook o una programación.",
+      "capped": "Mostrando los disparadores más recientes.",
       "new": "Nuevo disparador",
       "create": "Crear disparador",
       "emptyTitle": "Aún no hay disparadores",
@@ -5591,7 +5611,24 @@
     "enableNewModels": "Activar nuevos modelos de forma predeterminada",
     "enableNewModelsNote": "Los miembros pueden usar los nuevos modelos en cuanto un proveedor activado los ofrezca.",
     "disableNewModelsNote": "Los nuevos modelos permanecen desactivados hasta que un administrador los active en la pestaña Modelos. Cada nuevo modelo figura en el registro de auditoría.",
-    "newModelsAutoTierRefusal": "Sustituye cualquier nivel Auto de la organización que se use como ruta o respaldo antes de desactivar los nuevos modelos de forma predeterminada."
+    "newModelsAutoTierRefusal": "Sustituye cualquier nivel Auto de la organización que se use como ruta o respaldo antes de desactivar los nuevos modelos de forma predeterminada.",
+    "providersFilteredEmpty": "Ningún proveedor coincide con estos filtros.",
+    "providerFiltersTitle": "Filtros de proveedores",
+    "providerFiltersOpen": "Filtros",
+    "providerFilterNoTraining": "Sin entrenamiento",
+    "providerFilterZdr": "Retención cero de datos (ZDR)",
+    "providerFilterReported": "Declarado",
+    "providerFilterNotGuaranteed": "No garantizado",
+    "providerFilterLocation": "Sede central",
+    "providerFilterLocationEmpty": "No hay información de sede central disponible.",
+    "providerFilterChipNoTraining": "Sin entrenamiento: {{value}}",
+    "providerFilterChipZdr": "ZDR: {{value}}",
+    "providerFilterChipLocation": "Ubicación: {{value}}",
+    "providerFilterRemove": "Quitar {{filter}}",
+    "providerMetadataError": "No se pudieron cargar los detalles del proveedor.",
+    "providerMetadataErrorDescription": "Reintenta para ver las insignias de políticas y los filtros de sede central.",
+    "providerBadgeSafetyOnly": "Solo seguridad",
+    "providerBadgeByokRequired": "BYOK obligatorio"
   },
   "settingsSearch": {
     "placeholder": "Buscar preferencias",

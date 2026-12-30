@@ -1385,7 +1385,8 @@
       "cancelReasonBitbucketReviewerDisabled": "Natsahatra tsy miasa ny Code Reviewer tao amin'ny Bitbucket, ka natsahatra ity fandinihana ity. Ataovy miasa indray izy, avy eo alefaso indray ilay fandinihana.",
       "cancelReasonBitbucketPullRequestChanged": "Niova ny pull request Bitbucket, ka nosoloina ity fandinihana ity.",
       "cancelReasonCancelled": "Natsahatra ity fandinihana ity.",
-      "cancelReasonInterrupted": "Nisy nanakana ity fandinihana ity."
+      "cancelReasonInterrupted": "Nisy nanakana ity fandinihana ity.",
+      "gitlabCredentialRejected": "Nolavin'i GitLab ny fahazoan-dalana nifandraisina teo am-panomanana ity fanamarinana ity."
     },
     "reviewMemory": {
       "title": "Fitadidiana ny fandinihana",
@@ -1711,6 +1712,23 @@
         "disabled": "Tsy mavitrika ho an'ity fikambanana ity ny safidin'ny fitaovana kajy.",
         "notOffered": "Tsy atolotra intsony ity fizarana fitaovana kajy ity."
       }
+    },
+    "computeNotice": {
+      "fallbackTitle": "Tsy misy ny fitaovana kajy voafidy",
+      "fallbackDefaultReason": "Tsy misy ny fizarana fitaovana kajy voafidy.",
+      "fallbackRunsOnDefault": "Mandeha amin'ny fitaovana kajy default an'ny Kilo ny fanamarinana kaody.",
+      "byocTitle": "Mampiasa ny fitaovana kajy rahona anao ny fanamarinana kaody",
+      "byocDescription": "Mandeha amin'ny {{compute}} ny fanamarinana kaody tsirairay. Ny mpamatsy rahona anao no mampandoa izany fitaovana kajy izany amin'ny kaontinao; ny kreditan'ny Kilo dia mandrakotra ny fampiasana maodely ihany.",
+      "errorTitle": "Tsy misy ny vidin'ny Cloud Agent",
+      "errorDescription": "Mampiasa Cloud Agents ny fanamarinana kaody. Tsy afaka nanamarina ny fandoavana ny fitaovana kajy ho an'ity kaonty ity izahay.",
+      "policyTitle": "Fitaovana kajy amin'ny fanamarinana kaody",
+      "policyIncluded": "Tafiditra",
+      "policyRollout": "Tsy misy sarany (fandefasana)",
+      "policyUnavailable": "Tsy misy ho an'ny fanamarinana kaody",
+      "paidTitle": "Mampiasa Cloud Agents andoavam-bola ny fanamarinana kaody",
+      "paidDescription": "Mampiasa fitaovana kajy Cloud Agent ny fanamarinana kaody tsirairay, izay loharano andoavam-bola.",
+      "paidUsage": "Fampiasana fitaovana kajy: {{rate}}. Ny saran'ny fitaovana kajy dia alaina amin'ny kreditan'ny Kilo, misaraka amin'ny fampiasana maodely.",
+      "priceUnavailable": "Tsy misy ny vidiny"
     }
   },
   "securityAgent": {
@@ -5105,7 +5123,8 @@
     "metadataFailureProvider": "fahadisoan'ny mpanome tolotra",
     "metadataFailureTool": "fahadisoan'ny fitaovana",
     "metadataStopped": "Natsahatra ny fihodinana farany",
-    "metadataFailureOther": "fahadisoana tsy voafaritra"
+    "metadataFailureOther": "fahadisoana tsy voafaritra",
+    "capped": "Aseho ny tatitra farany indrindra."
   },
   "systemSearch": {
     "couldNotOpenResult": "Tsy voasokatra ity valim-pikarohana ity"
@@ -5271,6 +5290,7 @@
     "triggers": {
       "title": "Fanentanana sy fiantsoana",
       "subtitle": "Ataovy ho azy ny fanatanterahana Cloud Agent avy amin'ny fiantsoana na fandaharam-potoana.",
+      "capped": "Aseho ny fanentanana farany indrindra.",
       "new": "Fanentanana vaovao",
       "create": "Mamorona fanentanana",
       "emptyTitle": "Mbola tsy misy fanentanana",
@@ -5492,7 +5512,24 @@
     "enableNewModels": "Avelao ho velona amin'ny fototra ny modely vaovao",
     "enableNewModelsNote": "Afaka mampiasa ny modely vaovao ny mpikambana raha vantany vao manolotra azy ireo ny mpamatsy iray avela.",
     "disableNewModelsNote": "Mijanona voavono ny modely vaovao mandra-pampandehanan'ny mpitantana azy ireo ao amin'ny takelaka Modely. Ny modely vaovao tsirairay dia voatanisa ao amin'ny diary fanaraha-maso.",
-    "newModelsAutoTierRefusal": "Soloy ny sokajy Auto an'ny Fikambanana ampiasaina ho lalana na lalana miverina alohan'ny hamonoana ny modely vaovao amin'ny fototra."
+    "newModelsAutoTierRefusal": "Soloy ny sokajy Auto an'ny Fikambanana ampiasaina ho lalana na lalana miverina alohan'ny hamonoana ny modely vaovao amin'ny fototra.",
+    "providersFilteredEmpty": "Tsy misy mpamatsy mifanaraka amin'ireo sivana ireo.",
+    "providerFiltersTitle": "Sivana mpamatsy",
+    "providerFiltersOpen": "Sivana",
+    "providerFilterNoTraining": "Tsy misy fanofanana",
+    "providerFilterZdr": "Tsy fitahirizana angona (ZDR)",
+    "providerFilterReported": "Notaterina",
+    "providerFilterNotGuaranteed": "Tsy azo antoka",
+    "providerFilterLocation": "Foibe",
+    "providerFilterLocationEmpty": "Tsy misy fampahalalana momba ny foibe.",
+    "providerFilterChipNoTraining": "Tsy misy fanofanana: {{value}}",
+    "providerFilterChipZdr": "ZDR: {{value}}",
+    "providerFilterChipLocation": "Toerana: {{value}}",
+    "providerFilterRemove": "Esory {{filter}}",
+    "providerMetadataError": "Tsy afaka nampiditra ny antsipirian'ny mpamatsy.",
+    "providerMetadataErrorDescription": "Andramo indray mba hahitana ny marika politika sy ny sivana foibe.",
+    "providerBadgeSafetyOnly": "Fiarovana ihany",
+    "providerBadgeByokRequired": "Ilaina ny BYOK"
   },
   "settingsSearch": {
     "placeholder": "Karohy ny safidy",

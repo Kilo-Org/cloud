@@ -462,7 +462,15 @@ describe('customRouterBenchmarks', () => {
     await expect(caller.customRouterBenchmarks.table({ slug: 'coding' })).rejects.toMatchObject({
       code: 'NOT_FOUND',
     });
+    await expect(caller.customRouterBenchmarks.progress({ slug: 'coding' })).rejects.toMatchObject({
+      code: 'NOT_FOUND',
+    });
+    await expect(
+      caller.customRouterBenchmarks.pause({ slug: 'coding', requestId: REQUEST_ID })
+    ).rejects.toMatchObject({ code: 'NOT_FOUND' });
     expect(mockedQuote).not.toHaveBeenCalled();
+    expect(mockedProgress).not.toHaveBeenCalled();
+    expect(mockedPause).not.toHaveBeenCalled();
   });
 
   test('lets an organization member read but reserves start for admins and pause for billing roles', async () => {

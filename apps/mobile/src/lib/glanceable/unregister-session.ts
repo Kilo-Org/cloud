@@ -172,7 +172,7 @@ type LookupRow = {
 function registrationsByToken(
   chunkTokens: readonly string[],
   activity: readonly LookupRow[],
-  sessionId: string | undefined
+  sessionIdForToken?: (token: string) => string | undefined
 ): Map<string, ObservedRegistration[]> {
   const tokensByCanonical = new Map<string, string[]>();
   for (const token of chunkTokens) {
@@ -188,11 +188,12 @@ function registrationsByToken(
     chunkTokens.map(token => [token, []])
   );
   for (const row of activity) {
-    if (sessionId === undefined || row.sessionId === sessionId) {
-      const matches = tokensByCanonical.get(canonicalizeApnsDeviceToken(row.token));
-      if (matches !== undefined) {
-        const registration = { id: row.id, updatedAt: row.updatedAt };
-        for (const token of matches) {
+    const matches = tokensByCanonical.get(canonicalizeApnsDeviceToken(row.token));
+    if (matches !== undefined) {
+      const registration = { id: row.id, updatedAt: row.updatedAt };
+      for (const token of matches) {
+        const sessionId = sessionIdForToken?.(token);
+        if (sessionId === undefined || row.sessionId === sessionId) {
           rowsByToken.get(token)?.push(registration);
         }
       }
@@ -231,6 +232,19 @@ function reconcilePendingRegistrations(
   }
 }
 
+type ActivityTokenSessionIds = string | ReadonlyMap<string, string>;
+
+function sessionIdFor(
+  sessionIds: ActivityTokenSessionIds | undefined,
+  token: string
+): string | undefined {
+  // oxlint-disable-next-line anti-slop/no-runtime-typeof -- the public boundary accepts a shared session id or a per-token map; the union has no discriminant
+  if (typeof sessionIds === 'string') {
+    return sessionIds;
+  }
+  return sessionIds?.get(token);
+}
+
 /**
  * Delete each token for the authenticated owner and drop every deleted token
  * from the given record sets. Returns the tokens whose delete failed, so the
@@ -241,9 +255,11 @@ export async function deleteActivityTokens(
   tokens: readonly string[],
   authToken: string,
   records: readonly Set<string>[],
-  sessionId?: string
+  sessionIds?: ActivityTokenSessionIds
 ): Promise<string[]> {
   const uniqueTokens = [...new Set(tokens)];
+  const sessionIdForToken =
+    sessionIds === undefined ? undefined : (token: string) => sessionIdFor(sessionIds, token);
   const failed = new Set<string>();
   const retired = new Set<string>();
   const removeToken = (token: string): void => {
@@ -255,7 +271,7 @@ export async function deleteActivityTokens(
   const observed = new Map<string, ObservedRegistration[]>();
   const lookupTokens: string[] = [];
   for (const token of uniqueTokens) {
-    const versions = observationFor(token, sessionId);
+    const versions = observationFor(token, sessionIdForToken?.(token));
     if (versions.length > 0) {
       observed.set(token, versions);
     } else {
@@ -275,7 +291,7 @@ export async function deleteActivityTokens(
       const { activity } = await trpcClient.user.lookupDeliveryRegistrations.query({
         activityTokens: [...chunkTokens],
       });
-      const rowsByToken = registrationsByToken(chunkTokens, activity, sessionId);
+      const rowsByToken = registrationsByToken(chunkTokens, activity, sessionIdForToken);
       for (const token of chunkTokens) {
         const rows = rowsByToken.get(token) ?? [];
         if (rows.length === 0) {
@@ -367,7 +383,7 @@ export async function deleteActivityTokens(
          were observed. The affected tokens' observations are stale, so a retry
          reads the current versions instead of sending the refused ones again. */
       for (const token of affectedTokens) {
-        forgetObservations(token, sessionId);
+        forgetObservations(token, sessionIdForToken?.(token));
       }
       if (answer.success) {
         removeResolvedRegistrations(chunkRegistrations, pendingIdsByToken);

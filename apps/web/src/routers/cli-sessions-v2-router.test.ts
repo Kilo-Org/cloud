@@ -23,6 +23,7 @@ import {
   organizations,
   organization_memberships,
   platform_integrations,
+  shared_cloud_agent_sessions,
 } from '@kilocode/db/schema';
 import { eq, and, inArray } from 'drizzle-orm';
 import type { User, Organization } from '@kilocode/db/schema';
@@ -47,8 +48,10 @@ import {
   getPrLinkVerificationKey,
   parseGitHubOwnerRepo,
   parseGitHubPrUrl,
+  previewStatusSessionFields,
   projectAssociatedPr,
   resumeTargetSessionFields,
+  shareIdentitySessionFields,
 } from '@/routers/cli-sessions-v2-router';
 import * as sessionSyncSummaries from '@/lib/cloud-agent/session-sync-summaries';
 import type {
@@ -2877,6 +2880,28 @@ describe('cli-sessions-v2-router', () => {
       });
     }
 
+    it('refuses unguarded and organization worktree deletes before forwarding a UTS bearer', async () => {
+      const caller = cliSessionsV2Router.createCaller({
+        user: regularUser,
+        userBearerFamily: 'uts',
+        userBearerClientId: 'kilo-mobile',
+      });
+      const worktreeId = `worktree_${crypto.randomUUID()}` as const;
+      const guarded = { worktreeId, onlyIfSoleSessionId: 'ses_12345678901234567890123456' };
+      const forbidden = { code: 'FORBIDDEN' };
+      jest.mocked(createControlTokenForRequest).mockClear();
+      await expect(
+        caller.deleteWorktree({ worktreeId, organizationId: null })
+      ).rejects.toMatchObject(forbidden);
+      await expect(
+        caller.deleteWorktree({ ...guarded, organizationId: testOrganization.id })
+      ).rejects.toMatchObject(forbidden);
+      await expect(
+        signedCaller().deleteWorktree({ ...guarded, organizationId: null })
+      ).rejects.toMatchObject(forbidden);
+      expect(createControlTokenForRequest).not.toHaveBeenCalled();
+    });
+
     it('binds stored-session reads and writes to the organization the credential signs', async () => {
       const personalSessionId = 'ses_signed_scope_personal';
       await db.insert(cli_sessions_v2).values({
@@ -3671,6 +3696,279 @@ describe('cli-sessions-v2-router', () => {
         { userId: regularUser.id, organizationId: null },
         { sessionId: hostedSessionId }
       );
+    });
+
+    it('getPreviewStatus selects only the narrow preview columns and returns only five fields', async () => {
+      expect(Object.keys(previewStatusSessionFields)).toEqual([
+        'session_id',
+        'kilo_user_id',
+        'organization_id',
+        'cloud_agent_session_id',
+        'status',
+        'status_updated_at',
+        'last_activity_at',
+        'updated_at',
+        'total_cost_microdollars',
+      ]);
+      const statusUpdatedAt = '2026-07-01T00:00:01.000Z';
+      const lastActivityAt = '2026-07-01T00:00:02.000Z';
+      const updatedAt = '2026-07-01T00:00:03.000Z';
+      await db
+        .update(cli_sessions_v2)
+        .set({
+          status: 'running',
+          status_updated_at: statusUpdatedAt,
+          last_activity_at: lastActivityAt,
+          updated_at: updatedAt,
+          total_cost_microdollars: 4200,
+        })
+        .where(eq(cli_sessions_v2.session_id, organizationSessionId));
+
+      const caller = await createCallerForRouter(testRouter, regularUser.id);
+      const preview = await caller.cliSessionsV2.getPreviewStatus({
+        session_id: organizationSessionId,
+      });
+      const [stored] = await db
+        .select(previewStatusSessionFields)
+        .from(cli_sessions_v2)
+        .where(eq(cli_sessions_v2.session_id, organizationSessionId));
+
+      expect(preview).toEqual({
+        status: 'running',
+        status_updated_at: stored.status_updated_at,
+        last_activity_at: stored.last_activity_at,
+        updated_at: stored.updated_at,
+        total_cost_microdollars: 4200,
+      });
+      expect(preview.status_updated_at).not.toBeNull();
+      expect(preview.last_activity_at).not.toBeNull();
+      expect(Object.keys(preview).sort()).toEqual([
+        'last_activity_at',
+        'status',
+        'status_updated_at',
+        'total_cost_microdollars',
+        'updated_at',
+      ]);
+    });
+
+    it('getPreviewStatus preserves NOT_FOUND, UNAUTHORIZED and tenant refusals', async () => {
+      const caller = await createCallerForRouter(testRouter, regularUser.id);
+      await expect(
+        caller.cliSessionsV2.getPreviewStatus({ session_id: 'ses_never_ingested_unknown_id' })
+      ).rejects.toMatchObject({ code: 'NOT_FOUND' });
+
+      const otherCaller = await createCallerForRouter(testRouter, otherUser.id);
+      await expect(
+        otherCaller.cliSessionsV2.getPreviewStatus({ session_id: organizationSessionId })
+      ).rejects.toMatchObject({ code: 'UNAUTHORIZED' });
+
+      const wrongTenant = cliSessionsV2Router.createCaller({
+        user: regularUser,
+        userBearerFamily: 'uts',
+        signedOrganizationId: crypto.randomUUID(),
+      });
+      await expect(
+        wrongTenant.getPreviewStatus({ session_id: organizationSessionId })
+      ).rejects.toMatchObject({ code: 'FORBIDDEN' });
+    });
+
+    it('getPreviewStatus resolves a hosted summary with legacy-session cost fallback', async () => {
+      const statusUpdatedAt = Date.UTC(2026, 6, 1, 0, 0, 1);
+      const lastActivityAt = Date.UTC(2026, 6, 1, 0, 0, 2);
+      const updatedAt = Date.UTC(2026, 6, 1, 0, 0, 3);
+      await db
+        .update(cli_sessions_v2)
+        .set({ total_cost_microdollars: 4200 })
+        .where(eq(cli_sessions_v2.session_id, organizationSessionId));
+      const configured = jest.mocked(sessionSyncSummaries.hostedSummariesConfigured);
+      configured.mockReturnValueOnce(true);
+      const lookup = jest.mocked(sessionSyncSummaries.lookupHostedSessionSummary);
+      lookup.mockResolvedValueOnce({
+        ok: true,
+        value: {
+          sessionID: organizationSessionId,
+          tenant: { type: 'organization', id: testOrganization.id },
+          title: null,
+          status: 'question',
+          statusUpdatedAt,
+          createdAt: 0,
+          updatedAt,
+          lastActivityAt,
+          cloudAgentSessionId: 'workspace_hosted_preview_status',
+          createdOnPlatform: 'cloud-agent',
+        },
+      });
+
+      const caller = await createCallerForRouter(testRouter, regularUser.id);
+      await expect(
+        caller.cliSessionsV2.getPreviewStatus({ session_id: organizationSessionId })
+      ).resolves.toEqual({
+        status: 'question',
+        status_updated_at: new Date(statusUpdatedAt).toISOString(),
+        last_activity_at: new Date(lastActivityAt).toISOString(),
+        updated_at: new Date(updatedAt).toISOString(),
+        total_cost_microdollars: 4200,
+      });
+      expect(lookup).toHaveBeenCalledWith(
+        { userId: regularUser.id, organizationId: null },
+        { sessionId: organizationSessionId }
+      );
+    });
+
+    it('getShareIdentity selects only the share-identity columns and returns only public_id', async () => {
+      expect(Object.keys(shareIdentitySessionFields)).toEqual([
+        'session_id',
+        'kilo_user_id',
+        'organization_id',
+        'cloud_agent_session_id',
+        'public_id',
+      ]);
+      const publicId = crypto.randomUUID();
+      await db
+        .update(cli_sessions_v2)
+        .set({ public_id: publicId })
+        .where(eq(cli_sessions_v2.session_id, organizationSessionId));
+
+      const caller = await createCallerForRouter(testRouter, regularUser.id);
+      const identity = await caller.cliSessionsV2.getShareIdentity({
+        session_id: organizationSessionId,
+      });
+
+      expect(identity).toEqual({ public_id: publicId });
+      expect(Object.keys(identity)).toEqual(['public_id']);
+    });
+
+    it('getShareIdentity preserves NOT_FOUND, UNAUTHORIZED and tenant refusals', async () => {
+      const caller = await createCallerForRouter(testRouter, regularUser.id);
+      await expect(
+        caller.cliSessionsV2.getShareIdentity({ session_id: 'ses_never_ingested_unknown_id' })
+      ).rejects.toMatchObject({ code: 'NOT_FOUND' });
+
+      const otherCaller = await createCallerForRouter(testRouter, otherUser.id);
+      await expect(
+        otherCaller.cliSessionsV2.getShareIdentity({ session_id: organizationSessionId })
+      ).rejects.toMatchObject({ code: 'UNAUTHORIZED' });
+
+      const wrongTenant = cliSessionsV2Router.createCaller({
+        user: regularUser,
+        userBearerFamily: 'uts',
+        signedOrganizationId: crypto.randomUUID(),
+      });
+      await expect(
+        wrongTenant.getShareIdentity({ session_id: organizationSessionId })
+      ).rejects.toMatchObject({ code: 'FORBIDDEN' });
+    });
+
+    it('getShareIdentity resolves a hosted summary from the shared session table', async () => {
+      const hostedSessionId = 'ses_hosted_share_identity_1234';
+      const hostedCloudAgentSessionId = 'workspace_hosted_share_identity';
+      const publicId = crypto.randomUUID();
+      const revokedPublicId = crypto.randomUUID();
+      await db.insert(shared_cloud_agent_sessions).values([
+        {
+          public_id: revokedPublicId,
+          kilo_user_id: regularUser.id,
+          organization_id: testOrganization.id,
+          session_id: hostedSessionId,
+          cloud_agent_session_id: hostedCloudAgentSessionId,
+          created_at: '2026-07-01T00:00:00.000Z',
+          revoked_at: '2026-07-01T00:00:01.000Z',
+        },
+        {
+          public_id: publicId,
+          kilo_user_id: regularUser.id,
+          organization_id: testOrganization.id,
+          session_id: hostedSessionId,
+          cloud_agent_session_id: hostedCloudAgentSessionId,
+          created_at: '2026-07-01T00:00:02.000Z',
+        },
+      ]);
+      try {
+        const configured = jest.mocked(sessionSyncSummaries.hostedSummariesConfigured);
+        configured.mockReturnValueOnce(true);
+        const lookup = jest.mocked(sessionSyncSummaries.lookupHostedSessionSummary);
+        lookup.mockResolvedValueOnce({
+          ok: true,
+          value: {
+            sessionID: hostedSessionId,
+            tenant: { type: 'organization', id: testOrganization.id },
+            title: null,
+            status: 'running',
+            statusUpdatedAt: null,
+            createdAt: 0,
+            updatedAt: 0,
+            lastActivityAt: 0,
+            cloudAgentSessionId: hostedCloudAgentSessionId,
+            createdOnPlatform: 'cloud-agent',
+          },
+        });
+
+        const caller = await createCallerForRouter(testRouter, regularUser.id);
+        await expect(
+          caller.cliSessionsV2.getShareIdentity({ session_id: hostedSessionId })
+        ).resolves.toEqual({ public_id: publicId });
+        expect(lookup).toHaveBeenCalledWith(
+          { userId: regularUser.id, organizationId: null },
+          { sessionId: hostedSessionId }
+        );
+      } finally {
+        await db
+          .delete(shared_cloud_agent_sessions)
+          .where(eq(shared_cloud_agent_sessions.cloud_agent_session_id, hostedCloudAgentSessionId));
+      }
+    });
+
+    it('getShareIdentity falls back to the legacy row when a hosted lookup misses', async () => {
+      const publicId = crypto.randomUUID();
+      await db
+        .update(cli_sessions_v2)
+        .set({ public_id: publicId })
+        .where(eq(cli_sessions_v2.session_id, organizationSessionId));
+      const configured = jest.mocked(sessionSyncSummaries.hostedSummariesConfigured);
+      configured.mockReturnValueOnce(true);
+      const lookup = jest.mocked(sessionSyncSummaries.lookupHostedSessionSummary);
+      lookup.mockResolvedValueOnce({ ok: true, value: null });
+
+      const caller = await createCallerForRouter(testRouter, regularUser.id);
+      await expect(
+        caller.cliSessionsV2.getShareIdentity({ session_id: organizationSessionId })
+      ).resolves.toEqual({ public_id: publicId });
+    });
+
+    it('getPreviewStatus leaves hosted cost null when no legacy row remains', async () => {
+      const hostedSessionId = 'ses_hosted_preview_status_1234';
+      const statusUpdatedAt = Date.UTC(2026, 6, 1, 0, 0, 1);
+      const lastActivityAt = Date.UTC(2026, 6, 1, 0, 0, 2);
+      const updatedAt = Date.UTC(2026, 6, 1, 0, 0, 3);
+      const configured = jest.mocked(sessionSyncSummaries.hostedSummariesConfigured);
+      configured.mockReturnValueOnce(true);
+      const lookup = jest.mocked(sessionSyncSummaries.lookupHostedSessionSummary);
+      lookup.mockResolvedValueOnce({
+        ok: true,
+        value: {
+          sessionID: hostedSessionId,
+          tenant: { type: 'organization', id: testOrganization.id },
+          title: null,
+          status: 'running',
+          statusUpdatedAt,
+          createdAt: 0,
+          updatedAt,
+          lastActivityAt,
+          cloudAgentSessionId: 'workspace_hosted_preview_status_missing',
+          createdOnPlatform: 'cloud-agent',
+        },
+      });
+
+      const caller = await createCallerForRouter(testRouter, regularUser.id);
+      await expect(
+        caller.cliSessionsV2.getPreviewStatus({ session_id: hostedSessionId })
+      ).resolves.toEqual({
+        status: 'running',
+        status_updated_at: new Date(statusUpdatedAt).toISOString(),
+        last_activity_at: new Date(lastActivityAt).toISOString(),
+        updated_at: new Date(updatedAt).toISOString(),
+        total_cost_microdollars: null,
+      });
     });
   });
 

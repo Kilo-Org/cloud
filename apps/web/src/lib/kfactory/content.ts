@@ -11,6 +11,168 @@ export class KFactoryContentUnavailableError extends Error {
   }
 }
 
+export const KFACTORY_CONTENT_READ_CONCURRENCY = 8;
+export const KFACTORY_CONTENT_TEXT_CACHE_TTL_MS = 5 * 60 * 1_000;
+export const KFACTORY_CONTENT_TEXT_CACHE_MAX_ENTRIES = 1_024;
+export const KFACTORY_CONTENT_TEXT_CACHE_MAX_TOTAL_CHARS = 8 * 1024 * 1024;
+export const KFACTORY_CONTENT_TEXT_CACHE_MAX_ENTRY_CHARS = 100_000;
+
+type CachedContentText = {
+  ownerId: string;
+  contentId: string;
+  objectKey: string;
+  text: string;
+  expiresAt: number;
+};
+
+const contentTextCache = new Map<string, CachedContentText>();
+let contentTextCacheTotalChars = 0;
+let contentTextCacheGeneration = 0;
+
+function contentCacheKey(ownerId: string, contentId: string): string {
+  return `${ownerId.length}:${ownerId}:${contentId}`;
+}
+
+function removeContentCacheEntry(key: string): void {
+  const entry = contentTextCache.get(key);
+  if (!entry) return;
+  contentTextCache.delete(key);
+  contentTextCacheTotalChars -= entry.text.length;
+}
+
+function pruneExpiredContentCacheEntries(now: number): void {
+  for (const [key, entry] of contentTextCache) {
+    if (now >= entry.expiresAt) removeContentCacheEntry(key);
+  }
+}
+
+function getCachedContentText(
+  ownerId: string,
+  contentId: string,
+  objectKey: string
+): string | undefined {
+  const key = contentCacheKey(ownerId, contentId);
+  const entry = contentTextCache.get(key);
+  if (!entry) return undefined;
+  if (Date.now() >= entry.expiresAt || entry.objectKey !== objectKey) {
+    removeContentCacheEntry(key);
+    return undefined;
+  }
+  contentTextCache.delete(key);
+  contentTextCache.set(key, entry);
+  return entry.text;
+}
+
+function setCachedContentText(entry: CachedContentText): void {
+  if (entry.text.length > KFACTORY_CONTENT_TEXT_CACHE_MAX_ENTRY_CHARS) return;
+  if (entry.text.length > KFACTORY_CONTENT_TEXT_CACHE_MAX_TOTAL_CHARS) return;
+  const key = contentCacheKey(entry.ownerId, entry.contentId);
+  removeContentCacheEntry(key);
+  contentTextCache.set(key, entry);
+  contentTextCacheTotalChars += entry.text.length;
+  while (
+    contentTextCache.size > KFACTORY_CONTENT_TEXT_CACHE_MAX_ENTRIES ||
+    contentTextCacheTotalChars > KFACTORY_CONTENT_TEXT_CACHE_MAX_TOTAL_CHARS
+  ) {
+    const oldestKey = contentTextCache.keys().next().value;
+    if (oldestKey === undefined) break;
+    removeContentCacheEntry(oldestKey);
+  }
+}
+
+export function invalidateKFactoryContentCacheForOwner(ownerId: string): void {
+  contentTextCacheGeneration += 1;
+  for (const [key, entry] of contentTextCache) {
+    if (entry.ownerId === ownerId) removeContentCacheEntry(key);
+  }
+}
+
+export async function readKFactoryContentTexts(
+  db: KFactoryDatabase,
+  store: KFactoryBlobStore,
+  ownerId: string,
+  contentIds: readonly string[]
+): Promise<Map<string, string>> {
+  const uniqueIds = [...new Set(contentIds)];
+  if (uniqueIds.length === 0) return new Map();
+
+  const cacheGeneration = contentTextCacheGeneration;
+  pruneExpiredContentCacheEntries(Date.now());
+  const versions = await db
+    .select({ id: contentVersions.id, objectKey: contentVersions.objectKey })
+    .from(contentVersions)
+    .where(
+      and(
+        inArray(contentVersions.id, uniqueIds),
+        eq(contentVersions.ownerId, ownerId),
+        eq(contentVersions.state, 'ready')
+      )
+    );
+  if (versions.length !== uniqueIds.length) {
+    throw new KFactoryContentUnavailableError();
+  }
+
+  const keyById = new Map(versions.map(version => [version.id, version.objectKey]));
+  const texts = new Map<string, string>();
+  const misses: Array<{ id: string; objectKey: string }> = [];
+  for (const id of uniqueIds) {
+    const objectKey = keyById.get(id);
+    if (!objectKey) throw new KFactoryContentUnavailableError();
+    const cached = getCachedContentText(ownerId, id, objectKey);
+    if (cached !== undefined) {
+      texts.set(id, cached);
+    } else {
+      misses.push({ id, objectKey });
+    }
+  }
+
+  if (misses.length > 0) {
+    const fetched = new Map<string, string>();
+    let nextIndex = 0;
+    let failed = false;
+    let failure: unknown;
+    const workerCount = Math.min(KFACTORY_CONTENT_READ_CONCURRENCY, misses.length);
+    const workers = Array.from({ length: workerCount }, async () => {
+      while (!failed) {
+        const index = nextIndex++;
+        if (index >= misses.length) return;
+        const miss = misses[index];
+        try {
+          const stream = await store.get(miss.objectKey);
+          if (!stream) throw new KFactoryContentUnavailableError();
+          fetched.set(miss.id, await new Response(stream).text());
+        } catch (error) {
+          if (!failed) {
+            failed = true;
+            failure = error;
+          }
+          return;
+        }
+      }
+    });
+    await Promise.all(workers);
+    if (failed) throw failure;
+
+    const cacheIsCurrent = contentTextCacheGeneration === cacheGeneration;
+    const expiresAt = Date.now() + KFACTORY_CONTENT_TEXT_CACHE_TTL_MS;
+    for (const miss of misses) {
+      const text = fetched.get(miss.id);
+      if (text === undefined) throw new KFactoryContentUnavailableError();
+      texts.set(miss.id, text);
+      if (!cacheIsCurrent) continue;
+      setCachedContentText({
+        ownerId,
+        contentId: miss.id,
+        objectKey: miss.objectKey,
+        text,
+        expiresAt,
+      });
+    }
+  }
+
+  return texts;
+}
+
 export const KFACTORY_CONTENT_INSERT_BATCH_SIZE = 500;
 export const KFACTORY_CONTENT_UPLOAD_CONCURRENCY = 4;
 export const KFACTORY_CONTENT_CLEANUP_CONCURRENCY = 4;
@@ -272,6 +434,25 @@ export async function assertKFactoryContentReadyBatch(
     throw new KFactoryContentUnavailableError();
   }
   return versions;
+}
+
+export async function hasReadyKFactoryContent(
+  db: KFactoryDatabase,
+  ownerId: string,
+  versionId: string
+): Promise<boolean> {
+  const [row] = await db
+    .select({ id: contentVersions.id })
+    .from(contentVersions)
+    .where(
+      and(
+        eq(contentVersions.ownerId, ownerId),
+        eq(contentVersions.id, versionId),
+        eq(contentVersions.state, 'ready')
+      )
+    )
+    .limit(1);
+  return row !== undefined;
 }
 
 export async function readKFactoryContent(

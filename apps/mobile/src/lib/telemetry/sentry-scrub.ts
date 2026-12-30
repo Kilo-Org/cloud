@@ -19,7 +19,12 @@ import {
   scrubBreadcrumbData,
   scrubSpanData,
 } from '@/lib/telemetry/sentry-scrub-attributes';
-import { redactString, redactTokens, redactValue } from '@/lib/telemetry/sentry-redact';
+import {
+  redactBoundedString,
+  redactString,
+  redactTokens,
+  redactValue,
+} from '@/lib/telemetry/sentry-redact';
 import { scrubRequest } from '@/lib/telemetry/sentry-scrub-request';
 
 export { redactNamedText, redactUrlText, scrubSpanData };
@@ -234,8 +239,7 @@ const FINGERPRINT_REDACTION_LOOKAHEAD = 64;
  * past it; the result is then capped back to the limit.
  */
 function redactFingerprintPart(part: string): string {
-  const bounded = part.slice(0, FINGERPRINT_MESSAGE_LIMIT + FINGERPRINT_REDACTION_LOOKAHEAD);
-  return redactString(bounded, true).slice(0, FINGERPRINT_MESSAGE_LIMIT);
+  return redactBoundedString(part, FINGERPRINT_MESSAGE_LIMIT, FINGERPRINT_REDACTION_LOOKAHEAD);
 }
 
 /**

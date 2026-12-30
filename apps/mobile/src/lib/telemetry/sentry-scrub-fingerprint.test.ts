@@ -221,4 +221,35 @@ describe('scrubEvent fingerprint fallback', () => {
     expect(receiverLengths.length).toBeGreaterThan(0);
     expect(Math.max(...receiverLengths)).toBeLessThanOrEqual(FINGERPRINT_MESSAGE_LIMIT + 64);
   });
+
+  it('redacts a token run cut by the lookahead window boundary', () => {
+    const token = 'a1b2c3d4e5'.repeat(4);
+    // The token starts inside the lookahead window but has fewer than 20
+    // characters before the window ends. Earlier runs shrink to placeholders,
+    // so an unredacted tail would be pulled into the capped fingerprint.
+    const event: FallbackEvent = {
+      fingerprint: [`${'x'.repeat(100)} ${'y'.repeat(456)} ${token}`],
+      exception: { values: [{ type: 'Error', value: 'failed' }] },
+    };
+
+    const [part] = scrubEvent(event).fingerprint ?? [];
+
+    expect(part).not.toContain(token.slice(0, 8));
+    expect(part?.length).toBeLessThanOrEqual(FINGERPRINT_MESSAGE_LIMIT);
+  });
+
+  it('redacts an auth value cut by the lookahead window boundary', () => {
+    const credential = 'Q7z9'.repeat(3);
+    const scheme = String.fromCodePoint(66, 101, 97, 114, 101, 114);
+    // The scheme ends at the window boundary after three credential characters.
+    const event: FallbackEvent = {
+      fingerprint: [`${'x'.repeat(100)} ${'y'.repeat(464)} ${scheme} ${credential}`],
+      exception: { values: [{ type: 'Error', value: 'failed' }] },
+    };
+
+    const [part] = scrubEvent(event).fingerprint ?? [];
+
+    expect(part).not.toContain(credential.slice(0, 4));
+    expect(part?.length).toBeLessThanOrEqual(FINGERPRINT_MESSAGE_LIMIT);
+  });
 });

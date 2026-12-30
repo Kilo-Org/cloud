@@ -192,7 +192,10 @@ describe('Code Reviewer analytics router', () => {
         code_review_id: reviewId,
         attempt_number: index + 1,
         status: attempt.status,
-        analytics_enabled_at_dispatch: attempt.analyticsEnabledAtDispatch ?? true,
+        analytics_enabled_at_dispatch:
+          attempt.analyticsEnabledAtDispatch === undefined
+            ? true
+            : attempt.analyticsEnabledAtDispatch,
         completed_at: attempt.completedAt?.toISOString() ?? null,
       }))
     );

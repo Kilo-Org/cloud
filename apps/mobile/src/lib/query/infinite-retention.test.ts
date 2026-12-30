@@ -476,6 +476,39 @@ describe('reconcileFirstPage', () => {
 
     await expect(reconcileFirstPage(queryClient, prefix)).resolves.toBeUndefined();
   });
+
+  it('skips excluded prefixes without marking them stale or refetching', async () => {
+    const queryClient = new QueryClient({ defaultOptions: { queries: { retry: false } } });
+    const excludedKey = [...prefix, { input: { organizationId: 'org-3' } }];
+    const includedKey = [...prefix, { input: { organizationId: 'org-4' } }];
+    const calls = { excluded: 0, included: 0 };
+    const makeObserver = (queryKey: readonly unknown[], counter: 'excluded' | 'included') =>
+      new QueryObserver(queryClient, {
+        queryKey,
+        queryFn: () => {
+          calls[counter] += 1;
+          return Promise.resolve({ rows: [] });
+        },
+      });
+    const excluded = makeObserver(excludedKey, 'excluded');
+    const included = makeObserver(includedKey, 'included');
+    // eslint-disable-next-line no-empty-function -- a real listener is required to activate the observer; the body is intentionally empty.
+    const unsubscribeExcluded = excluded.subscribe(() => {});
+    // eslint-disable-next-line no-empty-function -- a real listener is required to activate the observer; the body is intentionally empty.
+    const unsubscribeIncluded = included.subscribe(() => {});
+
+    await Promise.all([excluded.refetch(), included.refetch()]);
+    calls.excluded = 0;
+    calls.included = 0;
+    await reconcileFirstPage(queryClient, prefix, { excludeQueryKeys: [excludedKey] });
+
+    expect(calls.included).toBe(1);
+    expect(calls.excluded).toBe(0);
+    expect(queryClient.getQueryState(includedKey)?.isInvalidated).toBe(false);
+    expect(queryClient.getQueryState(excludedKey)?.isInvalidated).toBe(false);
+    unsubscribeExcluded();
+    unsubscribeIncluded();
+  });
 });
 
 describe('infinite-query refetch fan-out through withInfiniteRetention', () => {

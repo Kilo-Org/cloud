@@ -1,20 +1,13 @@
 import { beforeAll, beforeEach, describe, expect, it, jest } from '@jest/globals';
 import React, { createElement } from 'react';
 import { renderToStaticMarkup } from 'react-dom/server';
-import type { QueryClient as QueryClientClass } from '@tanstack/react-query';
 import type { OrganizationAdminCreditTransactions as CreditTransactionsComponent } from './OrganizationAdminCreditTransactions';
 
 (globalThis as typeof globalThis & { React?: typeof React }).React = React;
 
 type MutationOptions = { onSuccess?: (...args: unknown[]) => unknown };
 
-const { QueryClient } = jest.requireActual<{ QueryClient: typeof QueryClientClass }>(
-  '@tanstack/react-query'
-);
-const mockQueryClient = new QueryClient({
-  defaultOptions: { queries: { gcTime: Infinity } },
-});
-const mockInvalidateQueries = jest.spyOn(mockQueryClient, 'invalidateQueries');
+const mockInvalidateOrganizationCredits = jest.fn();
 const mockUseMutation = jest.fn((options: MutationOptions) => ({
   ...options,
   isPending: false,
@@ -23,7 +16,6 @@ const mockUseMutation = jest.fn((options: MutationOptions) => ({
 
 jest.mock('@tanstack/react-query', () => ({
   useMutation: (options: MutationOptions) => mockUseMutation(options),
-  useQueryClient: () => mockQueryClient,
 }));
 
 jest.mock('@/lib/trpc/utils', () => {
@@ -65,6 +57,7 @@ jest.mock('@/app/admin/api/organizations/hooks', () => ({
     isFetching: false,
     refetch: jest.fn(),
   }),
+  useInvalidateOrganizationCredits: () => mockInvalidateOrganizationCredits,
 }));
 
 jest.mock('@/app/admin/useAdminCreditManagementPermission', () => ({
@@ -116,37 +109,12 @@ beforeAll(async () => {
 });
 
 beforeEach(() => {
-  mockQueryClient.clear();
   mockUseMutation.mockClear();
-  mockInvalidateQueries.mockClear();
+  mockInvalidateOrganizationCredits.mockClear();
 });
 
-const organizationSummaryQueryKey = [
-  ['organizations', 'getSummary'],
-  { input: { organizationId: 'org-1' }, type: 'query' },
-];
-const organizationPaymentSummaryQueryKey = [
-  ['organizations', 'getPaymentSummary'],
-  { input: { organizationId: 'org-1' }, type: 'query' },
-];
-const otherOrganizationSummaryQueryKey = [
-  ['organizations', 'getSummary'],
-  { input: { organizationId: 'org-2' }, type: 'query' },
-];
-const otherOrganizationPaymentSummaryQueryKey = [
-  ['organizations', 'getPaymentSummary'],
-  { input: { organizationId: 'org-2' }, type: 'query' },
-];
-
-function seedQueries() {
-  mockQueryClient.setQueryData(organizationSummaryQueryKey, {});
-  mockQueryClient.setQueryData(organizationPaymentSummaryQueryKey, {});
-  mockQueryClient.setQueryData(otherOrganizationSummaryQueryKey, {});
-  mockQueryClient.setQueryData(otherOrganizationPaymentSummaryQueryKey, {});
-}
-
 describe('OrganizationAdminCreditTransactions cache invalidation', () => {
-  it('invalidates organization summary caches after admin credit mutations', () => {
+  it('invalidates all organization credit caches after admin credit mutations', () => {
     renderToStaticMarkup(
       createElement(OrganizationAdminCreditTransactions, { organizationId: 'org-1' })
     );
@@ -154,20 +122,13 @@ describe('OrganizationAdminCreditTransactions cache invalidation', () => {
     expect(mutations).toHaveLength(2);
 
     for (const mutation of mutations) {
-      mockQueryClient.clear();
-      seedQueries();
+      mockInvalidateOrganizationCredits.mockClear();
       mutation.onSuccess?.();
 
-      expect(mockQueryClient.getQueryState(organizationSummaryQueryKey)?.isInvalidated).toBe(true);
-      expect(mockQueryClient.getQueryState(organizationPaymentSummaryQueryKey)?.isInvalidated).toBe(
-        true
-      );
-      expect(mockQueryClient.getQueryState(otherOrganizationSummaryQueryKey)?.isInvalidated).toBe(
-        false
-      );
-      expect(
-        mockQueryClient.getQueryState(otherOrganizationPaymentSummaryQueryKey)?.isInvalidated
-      ).toBe(false);
+      expect(mockInvalidateOrganizationCredits).toHaveBeenCalledTimes(1);
+      expect(mockInvalidateOrganizationCredits).toHaveBeenCalledWith({
+        organizationId: 'org-1',
+      });
     }
   });
 });

@@ -8,6 +8,8 @@ import { createElement, type ElementType, type ReactElement, type ReactNode } fr
 import { act, TestRenderer } from '@/test/renderer';
 import { beforeEach, expect, it, vi } from 'vitest';
 
+import { getRouteRecoveryScope } from '@/lib/navigation/route-recovery-scope';
+
 import PrReviewNumberLayout from './_layout';
 
 // The gate is the layout's own `screenLayout`; the unlock surface it wraps in
@@ -388,6 +390,7 @@ it('refreshes single-page reads on foreground without invalidating retained diff
     act(() => {
       mounted.current = TestRenderer.create(layoutElement(queryClient));
     });
+    expect(getRouteRecoveryScope(scene.navigation)).toEqual([[['githubPrReview']]]);
     await act(async () => {
       appState.emit('active');
       await new Promise(resolve => {

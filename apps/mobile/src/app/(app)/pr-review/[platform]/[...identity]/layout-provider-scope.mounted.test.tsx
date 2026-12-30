@@ -8,6 +8,7 @@ import * as React from 'react';
 import { beforeEach, describe, expect, it, vi } from 'vitest';
 
 import { act, TestRenderer } from '@/test/renderer';
+import { getRouteRecoveryScope } from '@/lib/navigation/route-recovery-scope';
 import { type ProviderPrScope } from '@/lib/pr-review/provider-pr-ref';
 import ProviderPrReviewLayout from './_layout';
 
@@ -249,6 +250,7 @@ describe('provider PR-review foreground refresh', () => {
     let renderer: TestRenderer.ReactTestRenderer | undefined = undefined;
     try {
       renderer = render(queryClient);
+      expect(getRouteRecoveryScope(navigation)).toEqual([[['providerReview']]]);
       await act(async () => {
         appState.emit('active');
         await new Promise(resolve => {

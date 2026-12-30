@@ -23,6 +23,24 @@ import {
 // lets the real-clock drop pass remove them without touching the current days
 // other suites insert into.
 const DAY_MS = 24 * 60 * 60 * 1_000;
+const TEST_API_ROLES = ['anon', 'authenticated', 'service_role'] as const;
+const API_ROLE_FILTER =
+  "SELECT oid FROM pg_catalog.pg_roles WHERE rolname IN ('anon', 'authenticated', 'service_role')";
+
+type SqlExecutor = { execute: (query: ReturnType<typeof sql>) => Promise<unknown> };
+
+async function ensureTestApiRoles(tx: SqlExecutor): Promise<void> {
+  await tx.execute(
+    sql`SELECT pg_catalog.pg_advisory_xact_lock(hashtext('kilocode_privilege_regression_roles'))`
+  );
+  for (const role of TEST_API_ROLES) {
+    await tx.execute(
+      sql.raw(
+        `DO $$ BEGIN IF pg_catalog.to_regrole('${role}') IS NULL THEN EXECUTE 'CREATE ROLE ${role} NOLOGIN'; END IF; END $$;`
+      )
+    );
+  }
+}
 
 function sqlText(value: unknown): string {
   if (typeof value === 'string') return value;
@@ -139,6 +157,47 @@ describe('provisionWebhookEventPartitions', () => {
       bound: "FOR VALUES FROM ('2020-06-01 00:00:00+00') TO ('2020-06-02 00:00:00+00')",
       reloptions: ['fillfactor=90'],
     });
+  });
+
+  test('creates new partitions without inherited PUBLIC or API role privileges', async () => {
+    const now = new Date('2020-06-03T10:00:00.000Z');
+    const rollback = new Error('rollback webhook partition privilege test');
+    await expect(
+      db.transaction(async tx => {
+        await ensureTestApiRoles(tx);
+        await tx.execute(sql`ALTER DEFAULT PRIVILEGES GRANT ALL ON TABLES TO PUBLIC`);
+        await tx.execute(
+          sql`ALTER DEFAULT PRIVILEGES IN SCHEMA public GRANT ALL ON TABLES TO PUBLIC`
+        );
+        await tx.execute(
+          sql`ALTER DEFAULT PRIVILEGES GRANT ALL ON TABLES TO anon, authenticated, service_role`
+        );
+        await tx.execute(
+          sql`ALTER DEFAULT PRIVILEGES IN SCHEMA public GRANT ALL ON TABLES TO anon, authenticated, service_role`
+        );
+        const txDb = {
+          execute: tx.execute.bind(tx),
+          transaction: async <T>(run: (inner: typeof tx) => Promise<T>): Promise<T> => run(tx),
+        };
+        const result = await provisionWebhookEventPartitions(txDb as never, now);
+        expect(result.errors).toEqual([]);
+        const { rows } = await tx.execute<{ restricted_access: boolean }>(
+          sql.raw(`
+            SELECT EXISTS (
+              SELECT 1
+              FROM pg_catalog.pg_class c,
+                LATERAL pg_catalog.aclexplode(
+                  COALESCE(c.relacl, pg_catalog.acldefault('r', c.relowner))
+                ) AS acl
+              WHERE c.oid = 'public.webhook_events_v2_2020_06_03'::regclass
+                AND (acl.grantee = 0 OR acl.grantee IN (${API_ROLE_FILTER}))
+            ) AS restricted_access
+          `)
+        );
+        expect(rows).toEqual([{ restricted_access: false }]);
+        throw rollback;
+      })
+    ).rejects.toBe(rollback);
   });
 
   test('creates nothing when the window already exists', async () => {

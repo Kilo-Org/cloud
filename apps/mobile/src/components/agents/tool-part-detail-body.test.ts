@@ -253,6 +253,32 @@ describe('ToolPartDetailBody routing', () => {
     expect((bodies[0] as { props: { resultModel?: unknown } }).props.resultModel).toBe(resultModel);
   });
 
+  it('forwards result sheet header content to a result-row body that owns the viewport', () => {
+    getToolImageAttachments.mockReturnValue([makeFilePart('img-1', 'image/png')]);
+    getToolFileAttachments.mockReturnValue([makeFilePart('file-1', 'application/pdf')]);
+    const resultModel = {
+      caption: 'Found 1 match',
+      rows: [{ text: 'src/a.ts:', emphasis: true }],
+      truncated: false,
+    };
+    const root = renderBody({
+      part: makeToolPart('grep', runningState),
+      resultModel,
+      previewNotice: React.createElement('Text', null, 'preview notice'),
+    });
+    const body = findByType(root, GrepToolCardBody)[0];
+    if (!body) {
+      throw new Error('result body not found');
+    }
+    expect(orderedTypes((body.props as { header?: React.ReactNode }).header)).toEqual([
+      'View',
+      'Text',
+      'Text',
+      'ToolCardImageAttachments',
+      'ToolCardFileAttachments',
+    ]);
+  });
+
   it('forwards a shared read display and todo model to their bodies including cached nulls', () => {
     const readDisplay = {
       path: 'src/main.ts',

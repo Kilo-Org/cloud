@@ -253,6 +253,12 @@ function PartDetailSheetBody({
       readDisplay,
       todoModel,
     });
+  const resultRowsOwnViewport =
+    !centered &&
+    toolPart !== null &&
+    patchModel === null &&
+    Boolean(resultModel?.rows.length) &&
+    ['glob', 'grep', 'list'].includes(toolPart.tool);
   const sheetContext = useMemo(
     () => ({ mode: textMode, track: trackMonoBlock }),
     [textMode, trackMonoBlock]
@@ -291,12 +297,13 @@ function PartDetailSheetBody({
       </CenteredState>
     );
   }
-  if (toolPart && patchModel) {
+  if (toolPart && (patchModel || resultRowsOwnViewport)) {
     return (
       <MonoScrollSheetProvider value={sheetContext}>
         <ToolPartDetailBody
           part={toolPart}
           resultModel={resultModel}
+          readDisplay={readDisplay}
           todoModel={todoModel}
           imageFailed={imageFailed}
           onImageError={handleImageError}

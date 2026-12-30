@@ -18,7 +18,8 @@ jobs:
       github.event.comment.user.login == 'kilo-code-bot[bot]' &&
       github.event.comment.user.type == 'Bot' &&
       contains(github.event.comment.body, '<!-- meta-janitor-approve:v1 head=')
-    runs-on: ubuntu-latest
+    # Temporary allowlisted Blacksmith runner until issue_comment trust is added to KWF.
+    runs-on: blacksmith-2vcpu-ubuntu-2404
     timeout-minutes: 5
     # The STS policy pins this workflow file, refs/heads/main, this environment
     # and the issue_comment event, and grants only a Kilo-Org/cloud pull_requests:

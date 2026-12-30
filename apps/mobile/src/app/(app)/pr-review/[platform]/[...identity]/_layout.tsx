@@ -1,3 +1,4 @@
+import { useQueryClient } from '@tanstack/react-query';
 import {
   type Href,
   Redirect,
@@ -5,7 +6,7 @@ import {
   useGlobalSearchParams,
   useLocalSearchParams,
 } from 'expo-router';
-import { useMemo } from 'react';
+import { useCallback, useMemo } from 'react';
 import { Platform } from 'react-native';
 
 import { appScreenLayout } from '@/components/app-screen-layout';
@@ -26,6 +27,7 @@ import {
   providerPrRoutePath,
   ProviderPrScopeProvider,
 } from '@/lib/pr-review/provider-pr-ref';
+import { reconcileFirstPage } from '@/lib/query/infinite-retention';
 import { parseParam } from '@/lib/route-params';
 
 type Params = {
@@ -36,8 +38,8 @@ type Params = {
 
 /**
  * Retained infinite pages, expanded diff context, and the inbox stay in this
- * layout's render-recovery scope but are kept out of foreground prefix
- * invalidation so a regain honors their `staleTime` windows.
+ * layout's render-recovery scope but are kept out of foreground refresh so a
+ * regain honors their `staleTime` windows.
  */
 const PROVIDER_PR_DETAIL_FOREGROUND_REFRESH_EXCLUDE: readonly (readonly unknown[])[] = [
   [['providerReview', 'listFiles']],
@@ -86,9 +88,15 @@ export default function ProviderPrReviewLayout() {
   const sheetOptions = { ...useFormSheetScreenOptions(), sheetInitialDetentIndex: 'last' as const };
   const mergeSheetOptions = prMergeSheetOptions(sheetOptions, Platform.OS);
   const { userId } = useCurrentUserId();
-  useRouteForegroundRefresh([[['providerReview']]], {
-    excludeQueryKeys: PROVIDER_PR_DETAIL_FOREGROUND_REFRESH_EXCLUDE,
-  });
+  const queryClient = useQueryClient();
+  const refresh = useCallback(
+    () =>
+      reconcileFirstPage(queryClient, [['providerReview']], {
+        excludeQueryKeys: PROVIDER_PR_DETAIL_FOREGROUND_REFRESH_EXCLUDE,
+      }),
+    [queryClient]
+  );
+  useRouteForegroundRefresh([[['providerReview']]], { onRefresh: refresh });
 
   const ref = useMemo(
     () =>

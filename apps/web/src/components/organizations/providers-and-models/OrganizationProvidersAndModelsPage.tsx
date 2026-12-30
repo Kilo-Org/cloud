@@ -171,7 +171,8 @@ function EnterpriseModelAccess({
     [kiloByokOnlyProviderRules]
   );
   const showGatewayAvailability = gatewaySettings !== undefined;
-  const dataRegion = gatewaySettings?.data_region ?? null;
+  // Once loaded, gateway settings win even when null: the organization may be stale after a change.
+  const dataRegion = (gateway ? gatewaySettings?.data_region : settings.data_region) ?? null;
   const disableNewModels =
     gatewaySettings?.disable_new_models ?? settings.disable_new_models ?? false;
   const {

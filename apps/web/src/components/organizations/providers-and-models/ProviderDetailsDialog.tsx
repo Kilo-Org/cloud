@@ -384,7 +384,7 @@ export function ProviderDetailsDialog({
           </div>
 
           <DataPrivacyLegend />
-          {showGatewayAvailability && <RegionalPricingLegend region={dataRegion} />}
+          {(showGatewayAvailability || dataRegion) && <RegionalPricingLegend region={dataRegion} />}
 
           <div className="relative overflow-x-auto">
             <Table

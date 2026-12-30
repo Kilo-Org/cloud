@@ -125,7 +125,7 @@ export function ModelDetailsDialog({
           ) : null}
 
           <DataPrivacyLegend />
-          {showGatewayAvailability && <RegionalPricingLegend region={dataRegion} />}
+          {(showGatewayAvailability || dataRegion) && <RegionalPricingLegend region={dataRegion} />}
 
           <div className="relative overflow-x-auto">
             <Table className="[&_td]:px-1.5 [&_td]:py-2 [&_th]:h-10 [&_th]:px-1.5 [&_tr]:h-10">

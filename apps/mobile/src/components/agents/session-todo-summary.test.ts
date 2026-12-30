@@ -94,6 +94,20 @@ function countedTask(
   return task;
 }
 
+function countedRows(rows: StoredMessage[], onRead: (index: number) => void): StoredMessage[] {
+  return new Proxy(rows, {
+    get(target, property, receiver) {
+      if (typeof property === 'string') {
+        const index = Number(property);
+        if (Number.isInteger(index) && index >= 0) {
+          onRead(index);
+        }
+      }
+      return Reflect.get(target, property, receiver);
+    },
+  });
+}
+
 const parseSpy = vi.mocked(buildTodoListModel);
 
 beforeEach(() => {
@@ -311,6 +325,65 @@ describe('createSessionTodoSummaryTracker', () => {
     }
     expect(parseSpy).toHaveBeenCalledTimes(1);
     expect(reads()).toBe(1);
+  });
+
+  it('does not rescan rows before an unchanged anchor on streamed updates', () => {
+    const tracker = createSessionTodoSummaryTracker();
+    const anchorIndex = 12;
+    const prefix = Array.from({ length: anchorIndex }, (_, index) =>
+      message(`m-${index}`, [textPart(`t-${index}`, `row ${index}`)])
+    );
+    const baseRows = [
+      ...prefix,
+      message('anchor', [todoWrite('anchor', [{ content: 'now', status: 'in_progress' }])]),
+    ];
+    let prefixReads = 0;
+    const onRead = (index: number) => {
+      if (index < anchorIndex) {
+        prefixReads += 1;
+      }
+    };
+
+    expect(tracker.select(countedRows(baseRows, onRead))).toMatchObject({ partId: 'anchor' });
+
+    for (let index = 0; index < 5; index += 1) {
+      const next = countedRows(
+        [...baseRows, message(`stream-${index}`, [textPart(`s-${index}`, `chunk ${index}`)])],
+        onRead
+      );
+      prefixReads = 0;
+      expect(tracker.select(next)).toMatchObject({ partId: 'anchor' });
+      expect(prefixReads).toBe(0);
+    }
+  });
+
+  it('reuses the anchor summary without rereading task statuses on streamed updates', () => {
+    const tracker = createSessionTodoSummaryTracker();
+    const statusReads = new Map<string, number>();
+    const tasks = [
+      countedTask('done', 'completed', statusReads),
+      countedTask('now', 'in_progress', statusReads),
+      countedTask('next', 'pending', statusReads),
+    ];
+    parseSpy.mockReturnValueOnce({ tasks, truncated: false });
+    const baseRows = [
+      message('m0', [todoWrite('old', [{ content: 'old task', status: 'pending' }])]),
+      message('anchor', [todoWrite('anchor', [{ content: 'placeholder', status: 'pending' }])]),
+    ];
+
+    const initialSummary = tracker.select(baseRows);
+    expect(initialSummary).toMatchObject({ partId: 'anchor' });
+    expect([...statusReads.values()]).toEqual([1, 1, 1]);
+
+    for (let index = 0; index < 5; index += 1) {
+      const next = [
+        ...baseRows,
+        message(`stream-${index}`, [textPart(`s-${index}`, `chunk ${index}`)]),
+      ];
+      expect(tracker.select(next)).toEqual(initialSummary);
+    }
+    expect([...statusReads.values()]).toEqual([1, 1, 1]);
+    expect(parseSpy).toHaveBeenCalledTimes(1);
   });
 
   it('stays exact across status transitions, shadowing, edits, and session switches', () => {

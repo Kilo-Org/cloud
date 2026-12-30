@@ -12,7 +12,7 @@ export type MarkdownRun = MarkdownCodeRun | MarkdownTextRun;
 
 const WHITESPACE = /\s/;
 const ANCHOR_WIDTH = 8;
-const ANCHOR_SAMPLES = 4;
+const ANCHOR_SAMPLES = 8;
 
 type OpenFence = { char: string; len: number; lang: string | null; code: string; has: boolean };
 
@@ -34,7 +34,10 @@ export type MarkdownFencesSnapshot = {
   committedRuns?: number;
   /** Incremental state of the partial line after `stableLength`. */
   trailing?: TLine | null;
-  /** Bounded samples of `raw` used to validate append continuity. */
+  /**
+   * Bounded samples of `raw` used to validate append continuity. This is a
+   * heuristic fingerprint, not an exact check of the whole prefix.
+   */
   anchors?: readonly RawAnchor[];
 };
 
@@ -261,6 +264,7 @@ function finishRuns(state: ScannerState, trailing: TLine | null): FinishedRuns {
   return { runs, committedRuns };
 }
 
+/** Samples a bounded fingerprint of `raw`; see `splitMarkdownFencesIncremental`. */
 function anchorsOf(raw: string): readonly RawAnchor[] {
   const width = Math.min(ANCHOR_WIDTH, raw.length);
   if (width === 0) {
@@ -314,9 +318,15 @@ export function splitMarkdownFences(raw: string): MarkdownRun[] {
 /**
  * The streaming form of `splitMarkdownFences`: when `raw` extends the previous
  * snapshot's value, only the appended suffix is scanned while committed runs,
- * the open-fence state and the trailing partial line are reused. Continuation
- * is validated with a bounded anchor budget; a non-append replacement starts
- * over from an empty state. The output matches `splitMarkdownFences(raw)`.
+ * the open-fence state and the trailing partial line are reused.
+ *
+ * Continuation is validated with a bounded anchor budget: up to
+ * `ANCHOR_SAMPLES` samples of `ANCHOR_WIDTH` characters. A replacement that
+ * changes any sampled anchor starts over from an empty state. The output
+ * matches `splitMarkdownFences(raw)` for appends and for replacements that
+ * change a sampled anchor; because the check is bounded, a longer replacement
+ * that leaves every sampled anchor intact is treated as an append and its
+ * changed interior is not rescanned.
  */
 export function splitMarkdownFencesIncremental(
   raw: string,

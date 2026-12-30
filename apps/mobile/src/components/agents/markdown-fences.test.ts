@@ -232,30 +232,102 @@ describe('splitMarkdownFencesIncremental', () => {
     expect(replaced.runs).toEqual(splitMarkdownFences('text\n```b\ny\n```\n'));
   });
 
-  it('restarts on shorter values and replacements whose retained anchors differ', () => {
-    const first = splitMarkdownFencesIncremental('```a\nx\n```\nTAIL');
+  it('restarts on shorter values and longer replacements whose anchors differ', () => {
+    const firstValue = '```a\nx\n```\nTAIL';
+    const first = splitMarkdownFencesIncremental(firstValue);
     const shortened = splitMarkdownFencesIncremental('```a\nx\n```', first.snapshot);
     expect(shortened.runs).toEqual(splitMarkdownFences('```a\nx\n```'));
 
-    const changed = '```a\nx\n```\nHEAD';
-    expect(changed).toHaveLength(first.snapshot.raw.length);
+    const changed = '```a\nx\n```\nHEAD-AND-MORE';
+    expect(changed.length).toBeGreaterThan(firstValue.length);
     const replaced = splitMarkdownFencesIncremental(changed, first.snapshot);
     expect(replaced.runs).toEqual(splitMarkdownFences(changed));
   });
 
+  it('restarts on longer replacements that change an interior sampled anchor', () => {
+    const filler = 'x'.repeat(90);
+    const firstValue = `\`\`\`\n${filler}\n\`\`\`\n`;
+    const first = splitMarkdownFencesIncremental(firstValue);
+    const rewritten = `${firstValue.slice(0, 45)}y${firstValue.slice(46)}!`;
+    expect(rewritten.length).toBeGreaterThan(firstValue.length);
+
+    const incremental = splitMarkdownFencesIncremental(rewritten, first.snapshot);
+    expect(incremental.runs).toEqual(splitMarkdownFences(rewritten));
+  });
+
+  it('documents the bounded anchor collision case for longer replacements', () => {
+    const filler = 'x'.repeat(90);
+    const firstValue = `\`\`\`\n${filler}\n\`\`\`\n`;
+    const first = splitMarkdownFencesIncremental(firstValue);
+    // Replace an interior character outside every sampled anchor window and
+    // append a character so the result is longer than the previous value.
+    const rewritten = `${firstValue.slice(0, 50)}y${firstValue.slice(51)}!`;
+    expect(rewritten.length).toBeGreaterThan(firstValue.length);
+
+    const incremental = splitMarkdownFencesIncremental(rewritten, first.snapshot);
+    // All sampled anchors still match, so the bounded heuristic treats the
+    // rewrite as an append and does not rescan the changed interior. Callers
+    // that replace content in place must pass a fresh snapshot.
+    expect(incremental.runs).not.toEqual(splitMarkdownFences(rewritten));
+    expect(incremental.runs).toEqual([...first.runs, { type: 'text', raw: '!' }]);
+  });
+
+  it('restarts on same-length replacements that preserve every sampled anchor', () => {
+    const filler = 'x'.repeat(90);
+    const firstValue = `\`\`\`\n${filler}\n\`\`\`\n`;
+    const first = splitMarkdownFencesIncremental(firstValue);
+    const rewritten = `${firstValue.slice(0, 45)}y${firstValue.slice(46)}`;
+    expect(rewritten).toHaveLength(firstValue.length);
+
+    const replaced = splitMarkdownFencesIncremental(rewritten, first.snapshot);
+    expect(replaced.runs).toEqual(splitMarkdownFences(rewritten));
+  });
+
+  it('restarts when a snapshot predates the optional incremental fields', () => {
+    const firstValue = '```a\nx\n```\nTAIL';
+    const first = splitMarkdownFencesIncremental(firstValue);
+    const legacy: MarkdownFencesSnapshot = {
+      raw: first.snapshot.raw,
+      stableLength: first.snapshot.stableLength,
+      state: first.snapshot.state,
+    };
+    const next = `${firstValue} more`;
+
+    const extended = splitMarkdownFencesIncremental(next, legacy);
+    expect(extended.runs).toEqual(splitMarkdownFences(next));
+  });
+
+  it('restarts when a snapshot has a stable offset past its raw value', () => {
+    const firstValue = '```a\nx\n```\nTAIL';
+    const first = splitMarkdownFencesIncremental(firstValue);
+    const stale: MarkdownFencesSnapshot = {
+      ...first.snapshot,
+      stableLength: firstValue.length + 4,
+    };
+    const next = `${firstValue} more`;
+
+    const extended = splitMarkdownFencesIncremental(next, stale);
+    expect(extended.runs).toEqual(splitMarkdownFences(next));
+  });
+
   it('keeps previous snapshots unmutated for later reuse', () => {
-    const first = splitMarkdownFencesIncremental('```ts\nconst a = 1;\n```\n');
+    const firstValue = '```ts\nconst a = 1;\nPART';
+    const first = splitMarkdownFencesIncremental(firstValue);
     const snapshot = first.snapshot;
     const committed = snapshot.committedRuns ?? snapshot.state.runs.length;
     const committedRunsBefore = snapshot.state.runs.slice(0, committed);
-    const next = '```ts\nconst a = 1;\n```\nnext';
+    const openCodeBefore = snapshot.state.open?.code;
+    const trailingBefore = snapshot.trailing?.raw;
+    const next = `${firstValue}IAL\nnext`;
 
     const left = splitMarkdownFencesIncremental(next, snapshot);
     const right = splitMarkdownFencesIncremental(next, snapshot);
     expect(left.runs).toEqual(splitMarkdownFences(next));
     expect(right.runs).toEqual(left.runs);
     expect(snapshot.state.runs.slice(0, committed)).toEqual(committedRunsBefore);
-    expect(snapshot.raw).toBe('```ts\nconst a = 1;\n```\n');
+    expect(snapshot.state.open?.code).toBe(openCodeBefore);
+    expect(snapshot.trailing?.raw).toBe(trailingBefore);
+    expect(snapshot.raw).toBe(firstValue);
   });
 
   it('checks append continuity with a bounded number of inspected characters', () => {

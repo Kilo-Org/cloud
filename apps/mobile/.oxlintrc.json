@@ -1066,6 +1066,7 @@
         "**/__tests__/**/*.tsx"
       ],
       "rules": {
+        "max-lines": "off",
         "test-hygiene/no-empty-test": "error",
         "test-hygiene/no-tautological-expect": "error"
       }

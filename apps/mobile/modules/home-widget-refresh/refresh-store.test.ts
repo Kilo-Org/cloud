@@ -148,7 +148,8 @@ it('performs zero revocation work on the widget timeline path', () => {
   const configureBody = swiftBlock(MODULE_SOURCE, 'AsyncFunction("configure")');
   const clearBody = swiftBlock(MODULE_SOURCE, 'AsyncFunction("clear")');
   const deleteBody = swiftBlock(MODULE_SOURCE, 'AsyncFunction("deleteUtsWidgetKey")');
-  for (const body of [configureBody, clearBody, deleteBody]) {
+  const prepareBody = swiftBlock(MODULE_SOURCE, 'AsyncFunction("prepareUtsWidgetGrant")');
+  for (const body of [configureBody, clearBody, deleteBody, prepareBody]) {
     expect(body.match(/await HomeWidgetRefreshStore\.revokeRetired\(\)/g) ?? []).toHaveLength(1);
   }
 });
@@ -170,8 +171,7 @@ it('evaluates the timeline policy from one lock and one keychain read', () => {
   // timeline evaluation; pending revocations reuse that same locked snapshot.
   expect(policyBody.match(/\blocked\s*[({]/g) ?? []).toHaveLength(1);
   expect(policyBody.match(/\bcontext\s*\(\s*\)/g) ?? []).toHaveLength(1);
-  expect(policyBody).toContain('hasPendingRevocationsLocked()');
-  expect(policyBody).not.toContain('hasPendingRevocations()');
+  expect(policyBody).not.toContain('hasPendingRevocations');
 
   // The timeline provider delegates entirely to timelinePolicy and never takes
   // its own lock or reads Keychain state directly.
@@ -185,7 +185,30 @@ it('evaluates the timeline policy from one lock and one keychain read', () => {
 it('removes the superseded timeline policy helpers', () => {
   expect(STORE_SOURCE).not.toContain('static func refreshable()');
   expect(STORE_SOURCE).not.toContain('static func hasPendingRevocations()');
+  expect(STORE_SOURCE).not.toContain('hasPendingRevocationsLocked');
   expect(STORE_SOURCE).not.toContain('enum RefreshCredential');
+});
+
+it('drains retired widget grants from app refusal and clear paths', () => {
+  const prepareBody = swiftBlock(MODULE_SOURCE, 'AsyncFunction("prepareUtsWidgetGrant")');
+  const prepareTask = swiftBlock(prepareBody, 'Task.detached');
+  const clearBody = swiftBlock(MODULE_SOURCE, 'AsyncFunction("clear")');
+  const clearTask = swiftBlock(clearBody, 'Task.detached');
+  const detachedIfBody = swiftBlock(clearTask, 'if captured.detached {');
+
+  // A refusal skips configure, so prepare starts the app-side revocation drain
+  // itself without blocking the returned state.
+  expect(prepareBody).toContain('if result == "refused"');
+  expect(prepareTask).not.toMatch(/\bself\b/);
+  expect(prepareTask).toContain('await HomeWidgetRefreshStore.revokeRetired()');
+  expect(prepareBody.replace(prepareTask, '')).not.toContain('revokeRetired');
+
+  // Clear drains even when a terminal refusal already removed the stored
+  // context, which leaves detached == false while its grant stays queued.
+  expect(detachedIfBody).not.toContain('revokeRetired');
+  expect(clearTask.indexOf('await HomeWidgetRefreshStore.revokeRetired()')).toBeGreaterThan(
+    clearTask.indexOf(detachedIfBody) + detachedIfBody.length
+  );
 });
 
 it('hydrates and persists bounded DPoP nonces under the App Group lock', () => {

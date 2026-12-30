@@ -193,12 +193,6 @@ enum HomeWidgetRefreshStore {
     }
   }
 
-  /** Whether an undrained revocation is queued; callers hold the cross-process lock. */
-  private static func hasPendingRevocationsLocked() -> Bool {
-    let queue = (try? protectedJSON(revocationQuery)) ?? nil ?? [:]
-    return !queue.isEmpty
-  }
-
   static func prepareUtsGrant(_ id: String, _ scope: String) throws -> String {
     guard let target = HomeWidgetUts.Target(key: id) else { throw HomeWidgetUts.Failure.unavailable }
     _ = try target.privateKey()
@@ -441,12 +435,9 @@ enum HomeWidgetRefreshStore {
   static func timelinePolicy(now: Date = Date()) -> TimelinePolicy {
     var retiredStagingKey: String? = nil
     let policy = locked { defaults -> TimelinePolicy in
-      // The pending revocation check only runs on branches that would stop waking:
-      // an active grant keeps its wake on the fast path without an extra Keychain read.
-      func deferred() -> TimelinePolicy {
-        hasPendingRevocationsLocked() ? .after(now.addingTimeInterval(900)) : .never
-      }
-      guard let config = context() else { return deferred() }
+      // Pending revocations are drained by the app's detached paths; the widget
+      // never wakes for a queue it no longer touches.
+      guard let config = context() else { return .never }
       guard let grant = HomeWidgetUts.grant(config) else {
         // A pre-UTS config carries no child grant this build can renew: drop the credential and
         // the refresh keys so the timeline stops waking for it, keeping the frame already rendered.
@@ -457,7 +448,7 @@ enum HomeWidgetRefreshStore {
         defaults.removeObject(forKey: "homeWidgetUtsPending")
         HomeWidgetUts.clearServerNoncesLocked(defaults)
         defaults.synchronize()
-        return deferred()
+        return .never
       }
       if let key = grant["key"] as? String, HomeWidgetUts.isRetiredStagingKey(key) {
         // Retired staging grants cannot dial the removed staging issuer: detach the config and
@@ -470,14 +461,14 @@ enum HomeWidgetRefreshStore {
         HomeWidgetUts.clearServerNoncesLocked(defaults)
         defaults.synchronize()
         retiredStagingKey = key
-        return deferred()
+        return .never
       }
       guard HomeWidgetUtsPolicy.canRefresh(
         accessExpiresAt: grant["accessExpiresAt"] as? Double ?? 0,
         refreshExpiresAt: grant["refreshExpiresAt"] as? Double ?? 0,
         now: HomeWidgetUts.now,
         renewalMargin: HomeWidgetUts.renewalMargin
-      ), !defaults.bool(forKey: "homeWidgetFixture") else { return deferred() }
+      ), !defaults.bool(forKey: "homeWidgetFixture") else { return .never }
       let next = defaults.double(forKey: "homeWidgetRefreshAt")
       let retryDelay = defaults.double(forKey: "homeWidgetRefreshDelay")
       let timestamp = now.timeIntervalSince1970

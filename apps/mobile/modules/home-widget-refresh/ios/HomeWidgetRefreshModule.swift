@@ -78,7 +78,15 @@ public class HomeWidgetRefreshModule: Module {
       }
     }
     AsyncFunction("prepareUtsWidgetGrant") { (id: String, scope: String, epoch: Int) in
-      try self.prepareUtsGrant(id, scope, epoch)
+      let result = try self.prepareUtsGrant(id, scope, epoch)
+      if result == "refused" {
+        // A widget refusal retires the grant and latches the refusal so configure
+        // is skipped; drain its queued revocation on this app-side path instead.
+        Task.detached {
+          await HomeWidgetRefreshStore.revokeRetired()
+        }
+      }
+      return result
     }
     AsyncFunction("configure") { (payload: String) async throws -> Bool in
       // The payload crosses the bridge as JSON text: a null field (a Personal
@@ -117,8 +125,10 @@ public class HomeWidgetRefreshModule: Module {
         }
         if captured.detached {
           HomeWidgetRefreshStore.releaseRevocationHold(captured.config)
-          await HomeWidgetRefreshStore.revokeRetired()
         }
+        // A refusal terminal cleared the stored context (detached == false) but
+        // still queued its grant, so clear always drains the revocation queue.
+        await HomeWidgetRefreshStore.revokeRetired()
       }
     }
     AsyncFunction("setFixtureMode") { (enabled: Bool) in HomeWidgetRefreshStore.fixture(enabled) }

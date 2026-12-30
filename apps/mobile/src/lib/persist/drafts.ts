@@ -311,6 +311,55 @@ export function reportDraftFailure(
   });
 }
 
+type DraftDecodeResult<T> = { ok: true; value: T } | { ok: false };
+
+/**
+ * Decodes one stored raw draft value. Distinguishes a valid decoded value from
+ * rejection so batch readers can tell a stored `null` apart from an absent or
+ * rejected entry. Oversize and corrupt values report once and are conditionally
+ * removed; shape mismatches are reported at most once per process per key.
+ */
+type DecodeDraftInput<T> = {
+  userId: string;
+  entityKey: string;
+  raw: string;
+  isValid: DraftShapeValidator<T>;
+};
+
+async function decodeDraft<T>({
+  userId,
+  entityKey,
+  raw,
+  isValid,
+}: DecodeDraftInput<T>): Promise<DraftDecodeResult<T>> {
+  if (utf8ByteLength(raw) > DRAFT_MAX_BYTES) {
+    reportDraftFailure(
+      new Error('stored draft exceeds the 64 KB cap'),
+      'read',
+      'draft-read-size-limit'
+    );
+    await clearDraftIfStill(userId, entityKey, raw);
+    return { ok: false };
+  }
+  const parsed = (() => {
+    try {
+      return { ok: true as const, value: JSON.parse(raw) };
+    } catch (error) {
+      return { ok: false as const, error };
+    }
+  })();
+  if (!parsed.ok) {
+    reportDraftFailure(parsed.error, 'read');
+    await clearDraftIfStill(userId, entityKey, raw);
+    return { ok: false };
+  }
+  if (!isValid(parsed.value)) {
+    reportShapeMismatch(draftScope(userId), entityKey);
+    return { ok: false };
+  }
+  return { ok: true, value: parsed.value };
+}
+
 /**
  * Loads one draft. Returns the parsed JSON value, or null when the key is
  * absent, the value is corrupt/unreadable, the value exceeds the 64 KB cap,
@@ -329,36 +378,55 @@ export async function loadDraft<T>(
   if (!userId) {
     return null;
   }
-  // Held outside the try so a failure after the read can drop the exact entry
-  // it could not load; a failed read leaves nothing to drop.
   let raw: string | null = null;
   try {
     raw = await encryptedKv.getItem(draftScope(userId), entityKey);
-    if (raw === null) {
-      return null;
-    }
-    if (utf8ByteLength(raw) > DRAFT_MAX_BYTES) {
-      reportDraftFailure(
-        new Error('stored draft exceeds the 64 KB cap'),
-        'read',
-        'draft-read-size-limit'
-      );
-      await clearDraftIfStill(userId, entityKey, raw);
-      return null;
-    }
-    const parsed: unknown = JSON.parse(raw);
-    if (!isValid(parsed)) {
-      reportShapeMismatch(draftScope(userId), entityKey);
-      return null;
-    }
-    return parsed;
   } catch (error) {
     reportDraftFailure(error, 'read');
-    if (raw !== null) {
-      await clearDraftIfStill(userId, entityKey, raw);
-    }
     return null;
   }
+  if (raw === null) {
+    return null;
+  }
+  const decoded = await decodeDraft({ userId, entityKey, raw, isValid });
+  return decoded.ok ? decoded.value : null;
+}
+
+/**
+ * Loads many drafts in one scope with a single batched store read. Returns a
+ * map containing only the entity keys whose stored value decoded and passed
+ * the caller's shape validator. Store read failures are reported and yield an
+ * empty map, matching {@link loadDraft}'s failure policy; per-entry decode
+ * cleanup and reporting are shared with {@link loadDraft}.
+ */
+export async function loadDrafts<T>(
+  userId: string,
+  entityKeys: readonly string[],
+  isValid: DraftShapeValidator<T>
+): Promise<Map<string, T>> {
+  const decoded = new Map<string, T>();
+  if (!userId || entityKeys.length === 0) {
+    return decoded;
+  }
+  let values: Map<string, string> = new Map<string, string>();
+  try {
+    values = await encryptedKv.getItems(draftScope(userId), entityKeys);
+  } catch (error) {
+    reportDraftFailure(error, 'read');
+    return decoded;
+  }
+  const results = await Promise.all(
+    [...values].map(async ([entityKey, raw]) => ({
+      entityKey,
+      result: await decodeDraft({ userId, entityKey, raw, isValid }),
+    }))
+  );
+  for (const { entityKey, result } of results) {
+    if (result.ok) {
+      decoded.set(entityKey, result.value);
+    }
+  }
+  return decoded;
 }
 
 async function writeDraft({ epoch, userId, entityKey, value }: DraftWritePayload): Promise<void> {

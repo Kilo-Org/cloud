@@ -37,7 +37,9 @@ jest.mock('@kilocode/web-shared/lib/ai-gateway/auto-routing-models', () => {
 });
 
 import { customRouterModelId } from '@kilocode/auto-routing-contracts';
-import { createCallerForUser } from '@/routers/test-utils';
+import { createTRPCRouter } from '@kilocode/web-shared/lib/trpc/init';
+import { createCallerForRouter } from '@/routers/router-test-caller';
+import { modelPreferencesRouter } from './model-preferences-router';
 import { db } from '@kilocode/web-shared/lib/drizzle';
 import {
   auto_routing_custom_routers,
@@ -55,6 +57,8 @@ import type {
   OpenRouterCatalogModel,
   OpenRouterModelsResponse,
 } from '@kilocode/web-shared/lib/ai-gateway/providers/openrouter/catalog-schemas';
+
+const testRouter = createTRPCRouter({ modelPreferences: modelPreferencesRouter });
 
 const mockedGetEnhancedOpenRouterModels =
   getEnhancedOpenRouterModels as unknown as jest.MockedFunction<typeof getEnhancedOpenRouterModels>;
@@ -100,7 +104,7 @@ describe('modelPreferences', () => {
 
   describe('get', () => {
     it('returns empty preferences for a fresh user', async () => {
-      const caller = await createCallerForUser(testUser.id);
+      const caller = await createCallerForRouter(testRouter, testUser.id);
       const result = await caller.modelPreferences.get({});
       expect(result).toEqual({ favorites: [], lastSelected: null });
     });
@@ -112,7 +116,7 @@ describe('modelPreferences', () => {
         0
       );
       mockedGetEnhancedOpenRouterModels.mockClear();
-      const caller = await createCallerForUser(testUser.id);
+      const caller = await createCallerForRouter(testRouter, testUser.id);
 
       const result = await caller.modelPreferences.get({ organizationId: organization.id });
 
@@ -121,7 +125,7 @@ describe('modelPreferences', () => {
     });
 
     it('returns persisted preferences after writes', async () => {
-      const caller = await createCallerForUser(testUser.id);
+      const caller = await createCallerForRouter(testRouter, testUser.id);
       await caller.modelPreferences.setLastSelected({ model: 'anthropic/claude-3.5-sonnet' });
       await caller.modelPreferences.addFavorite({ model: 'openai/gpt-4o' });
 
@@ -133,7 +137,7 @@ describe('modelPreferences', () => {
 
   describe('setLastSelected', () => {
     it('upserts last selected model without variant', async () => {
-      const caller = await createCallerForUser(testUser.id);
+      const caller = await createCallerForRouter(testRouter, testUser.id);
       await caller.modelPreferences.setLastSelected({ model: 'anthropic/claude-3.5-sonnet' });
 
       const row = await db.query.user_model_preferences.findFirst({
@@ -143,7 +147,7 @@ describe('modelPreferences', () => {
     });
 
     it('upserts last selected model with variant', async () => {
-      const caller = await createCallerForUser(testUser.id);
+      const caller = await createCallerForRouter(testRouter, testUser.id);
       await caller.modelPreferences.setLastSelected({
         model: 'anthropic/claude-3.5-sonnet',
         variant: 'thinking',
@@ -159,7 +163,7 @@ describe('modelPreferences', () => {
     });
 
     it('clears last selected when given null', async () => {
-      const caller = await createCallerForUser(testUser.id);
+      const caller = await createCallerForRouter(testRouter, testUser.id);
       await caller.modelPreferences.setLastSelected({ model: 'anthropic/claude-3.5-sonnet' });
       await caller.modelPreferences.clearLastSelected();
 
@@ -172,7 +176,7 @@ describe('modelPreferences', () => {
 
   describe('favorites', () => {
     it('adds a favorite', async () => {
-      const caller = await createCallerForUser(testUser.id);
+      const caller = await createCallerForRouter(testRouter, testUser.id);
       await caller.modelPreferences.addFavorite({ model: 'openai/gpt-4o' });
 
       const row = await db.query.user_model_preferences.findFirst({
@@ -182,7 +186,7 @@ describe('modelPreferences', () => {
     });
 
     it('does not duplicate when adding the same favorite twice', async () => {
-      const caller = await createCallerForUser(testUser.id);
+      const caller = await createCallerForRouter(testRouter, testUser.id);
       await caller.modelPreferences.addFavorite({ model: 'openai/gpt-4o' });
       await caller.modelPreferences.addFavorite({ model: 'openai/gpt-4o' });
 
@@ -193,7 +197,7 @@ describe('modelPreferences', () => {
     });
 
     it('removes a favorite', async () => {
-      const caller = await createCallerForUser(testUser.id);
+      const caller = await createCallerForRouter(testRouter, testUser.id);
       await caller.modelPreferences.addFavorite({ model: 'openai/gpt-4o' });
       await caller.modelPreferences.addFavorite({ model: 'anthropic/claude-3.5-sonnet' });
       await caller.modelPreferences.removeFavorite({ model: 'openai/gpt-4o' });
@@ -205,7 +209,7 @@ describe('modelPreferences', () => {
     });
 
     it('is a no-op when removing a favorite that is not present', async () => {
-      const caller = await createCallerForUser(testUser.id);
+      const caller = await createCallerForRouter(testRouter, testUser.id);
       await caller.modelPreferences.addFavorite({ model: 'openai/gpt-4o' });
       await caller.modelPreferences.removeFavorite({ model: 'anthropic/claude-3.5-sonnet' });
 
@@ -216,7 +220,7 @@ describe('modelPreferences', () => {
     });
 
     it('does not lose favorites on concurrent adds', async () => {
-      const caller = await createCallerForUser(testUser.id);
+      const caller = await createCallerForRouter(testRouter, testUser.id);
       await caller.modelPreferences.addFavorite({ model: 'openai/gpt-4o' });
       await Promise.all([
         caller.modelPreferences.addFavorite({ model: 'anthropic/claude-3.5-sonnet' }),
@@ -234,7 +238,7 @@ describe('modelPreferences', () => {
     });
 
     it('replaces the full favorites set', async () => {
-      const caller = await createCallerForUser(testUser.id);
+      const caller = await createCallerForRouter(testRouter, testUser.id);
       await caller.modelPreferences.addFavorite({ model: 'openai/gpt-4o' });
       await caller.modelPreferences.addFavorite({ model: 'anthropic/claude-3.5-sonnet' });
       await caller.modelPreferences.setFavorites({ models: ['openai/gpt-4o-mini'] });
@@ -248,7 +252,7 @@ describe('modelPreferences', () => {
 
   describe('org filtering', () => {
     it('rejects an organization the user is not a member of', async () => {
-      const caller = await createCallerForUser(testUser.id);
+      const caller = await createCallerForRouter(testRouter, testUser.id);
       await expect(
         caller.modelPreferences.get({
           organizationId: '00000000-0000-0000-0000-000000000000',
@@ -264,7 +268,7 @@ describe('modelPreferences', () => {
       } satisfies OpenRouterModelsResponse);
       const organization = await createTestOrganization('Model Preferences Org', testUser.id, 0);
 
-      const caller = await createCallerForUser(testUser.id);
+      const caller = await createCallerForRouter(testRouter, testUser.id);
       await caller.modelPreferences.addFavorite({ model: 'openai/gpt-4o' });
       await caller.modelPreferences.addFavorite({ model: 'anthropic/claude-3.5-sonnet' });
       await caller.modelPreferences.setLastSelected({ model: 'openai/gpt-4o' });
@@ -302,7 +306,7 @@ describe('modelPreferences', () => {
         default_entry_key: 'gateway:anthropic/claude-3.5-sonnet',
       });
       const customModelId = customRouterModelId('org', slug);
-      const caller = await createCallerForUser(testUser.id);
+      const caller = await createCallerForRouter(testRouter, testUser.id);
       await caller.modelPreferences.addFavorite({ model: customModelId });
       await caller.modelPreferences.addFavorite({ model: 'openai/gpt-4o' });
 
@@ -326,7 +330,7 @@ describe('modelPreferences', () => {
         .set({ parent_organization_id: parent.id })
         .where(eq(organizations.id, child.id));
 
-      const caller = await createCallerForUser(testUser.id);
+      const caller = await createCallerForRouter(testRouter, testUser.id);
       await caller.modelPreferences.addFavorite({ model: 'openai/gpt-4o' });
       await caller.modelPreferences.addFavorite({ model: 'anthropic/claude-3.5-sonnet' });
 
@@ -349,7 +353,7 @@ describe('modelPreferences', () => {
         0
       );
 
-      const caller = await createCallerForUser(testUser.id);
+      const caller = await createCallerForRouter(testRouter, testUser.id);
       await caller.modelPreferences.addFavorite({ model: 'kilo-auto/free' });
       await caller.modelPreferences.addFavorite({ model: 'anthropic/claude-3.5-sonnet' });
 
@@ -369,7 +373,7 @@ describe('modelPreferences', () => {
         0
       );
 
-      const caller = await createCallerForUser(testUser.id, {
+      const caller = await createCallerForRouter(testRouter, testUser.id, {
         headers: { 'x-vercel-ip-country': 'de' },
       });
       await caller.modelPreferences.addFavorite({ model: 'openai/gpt-4o' });
@@ -386,7 +390,7 @@ describe('modelPreferences', () => {
 
   describe('cascade on user delete', () => {
     it('removes the row when the user is hard-deleted', async () => {
-      const caller = await createCallerForUser(testUser.id);
+      const caller = await createCallerForRouter(testRouter, testUser.id);
       await caller.modelPreferences.addFavorite({ model: 'openai/gpt-4o' });
 
       const before = await db.query.user_model_preferences.findFirst({

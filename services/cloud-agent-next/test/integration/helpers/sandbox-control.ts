@@ -15,6 +15,7 @@ import {
 } from '../../../src/control-plane/sandbox/sandbox-processes.js';
 import { MAINTENANCE_ALARM_AT_KEY } from '../../../src/control-plane/socket-alarm.js';
 import { SandboxControlV2 } from '../../../src/control-plane/sandbox/sandbox-do.js';
+import type { SandboxSessionV2 } from '../../../src/control-plane/session/session-do.js';
 import {
   readWorkspaceNetworkSecretGrants,
   replaceWorkspaceNetworkSecretGrants,
@@ -284,7 +285,10 @@ const envBeforeTest = new WeakMap<object, Map<string, PropertyDescriptor | undef
  * to their values from before the test when it ends, or from before this call when the returned
  * function is called.
  */
-export function setEnv(instance: SandboxControlV2, patch: Record<string, unknown>): () => void {
+export function setEnv(
+  instance: SandboxControlV2 | SandboxSessionV2,
+  patch: Record<string, unknown>
+): () => void {
   const target = instance['env'] as unknown as Record<string, unknown>;
   let beforeTest = envBeforeTest.get(target);
   if (beforeTest === undefined) {

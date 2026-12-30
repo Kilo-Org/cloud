@@ -18,6 +18,7 @@ import {
   createTRPCRouter,
   type TRPCContext,
 } from '@kilocode/web-shared/lib/trpc/init';
+import type { VerifiedCloudAgentBearerAuth } from '@kilocode/web-shared/lib/user/server';
 import { insertTestUser } from '@kilocode/web-shared/tests/helpers/user.helper';
 
 jest.mock('@/lib/cloud-agent/session-events', () => ({ queueWorkspaceUpdates: jest.fn() }));
@@ -75,11 +76,16 @@ function authorityFor(organizationId: string | null): CloudAgentAuthority {
   };
 }
 
-function callerFor(cloudAgentAuthority?: CloudAgentAuthority, account = user) {
+function callerFor(
+  cloudAgentAuthority?: CloudAgentAuthority,
+  account = user,
+  verifiedCloudAgentAuth?: VerifiedCloudAgentBearerAuth
+) {
   return createCaller({
     user: account,
     cloudAgentAuthority,
     headersList: new Headers({ authorization: 'Bearer scoped-token' }),
+    ...(verifiedCloudAgentAuth === undefined ? {} : { verifiedCloudAgentAuth }),
   } as TRPCContext);
 }
 
@@ -195,6 +201,31 @@ beforeEach(async () => {
 });
 
 describe('scoped workspace folder grant status', () => {
+  it('forwards the verified Cloud Agent bearer proof to control token creation', async () => {
+    const verifiedCloudAgentAuth = {
+      fixture: 'verified-cloud-agent-auth',
+    } as unknown as VerifiedCloudAgentBearerAuth;
+    mockWorkspaceSidebarStatus.mockResolvedValueOnce({ allowed: true });
+
+    await expect(
+      callerFor(
+        authorityFor(ORGANIZATION_ID),
+        user,
+        verifiedCloudAgentAuth
+      ).workspaceFolders.grantStatus({ organizationId: ORGANIZATION_ID })
+    ).resolves.toEqual({ allowed: true });
+
+    expect(mockCreateControlTokenForRequest).toHaveBeenCalledWith(
+      user,
+      'cloud-agent-next',
+      expect.objectContaining({
+        organizationId: ORGANIZATION_ID,
+        tokenSource: 'cloud-agent',
+        verifiedCloudAgentAuth,
+      })
+    );
+  });
+
   it('reports the live grant status read through the worker', async () => {
     mockWorkspaceSidebarStatus.mockResolvedValueOnce({ allowed: true });
     await expect(

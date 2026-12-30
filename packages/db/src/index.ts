@@ -41,6 +41,7 @@ export {
 export {
   computeDatabaseUrl,
   DatabaseTlsPolicyError,
+  MissingDatabaseConfigError,
   getDatabaseClientConfig,
   postgresConnectionTarget,
   selectedPostgresUrlVariable,
@@ -99,8 +100,6 @@ export {
   createSessionAssociatedPr,
   displayablePullRequestCacheRowSql,
   isOpenOrDraftPullRequestSql,
-  sessionAssociatedPr,
-  sessionAssociatedPrRefresh,
   selectSessionAssociatedPrColumns,
   selectSessionAssociatedPrRefreshColumns,
   workspacePullRequestPriorityOrderSql,
@@ -115,6 +114,7 @@ export {
   registrationVersionSql,
 } from './push-registration-version';
 export { unblockedAccountSql, type AccountBlockRelation } from './account-blocked';
+export { isBlockedAccount, type AccountBlockFields } from '@kilocode/app-shared/auth';
 export {
   activeOrganizationOwnerSql,
   unblockedOrganizationOwnerRecipientSql,

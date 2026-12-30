@@ -49,7 +49,7 @@ export function McpGuardrailsCard({
   organizationId: string;
   enforcement: OrganizationGuardrailEnforcement;
   allowedCount: number;
-  children: ReactNode;
+  children: (auditMode: boolean) => ReactNode;
 }) {
   const confirm = useConfirm();
   const mutation = useSaveAccess(organizationId);
@@ -121,7 +121,7 @@ export function McpGuardrailsCard({
               onCheckedChange={checked => void setAuditMode(checked)}
             />
           </div>
-          {children}
+          {children(auditMode)}
         </CardContent>
       )}
     </Card>

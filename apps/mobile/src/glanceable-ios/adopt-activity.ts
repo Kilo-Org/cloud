@@ -88,9 +88,11 @@ export async function adoptPushStartedActivity(): Promise<void> {
   // The adoption names the stored account itself, so the read is shared with
   // the restore instead of repeated.
   const scope = await readRestoredOrStoredContext();
-  await restoreFollowedSessionCards(() => Promise.resolve(scope));
-  if (scope.kind !== 'account') {
-    return;
+  // Hand the push-started card's update token to the delivery before awaiting
+  // the unrelated session-card restore: iOS grants limited background run
+  // time, and until adoption runs the server cannot update or end this card.
+  if (scope.kind === 'account') {
+    adoptNativeActivity(snapshot, scope.ctx);
   }
-  adoptNativeActivity(snapshot, scope.ctx);
+  await restoreFollowedSessionCards(() => Promise.resolve(scope));
 }

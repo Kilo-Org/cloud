@@ -28,6 +28,7 @@ import {
 import { findEffectiveOrganizationMemberRole } from '@kilocode/worker-utils/organization-membership';
 import {
   type OrganizationRole,
+  type SidebarOrganization,
   type UserOrganizationWithSeats,
   type OrganizationMember,
   type PublicOrganizationMember,
@@ -204,6 +205,30 @@ export async function userHasEnterpriseOrganization(
     )
     .limit(1);
   return row != null;
+}
+
+/**
+ * Lean organization query for the authenticated app shell: reads only the
+ * identity and membership fields the sidebar renders, in canonical default
+ * order, without billing joins, seat-purchase subqueries, or member/invitation
+ * seat counts.
+ */
+export async function getUserOrganizationsForSidebar(
+  userId: User['id']
+): Promise<Array<Pick<SidebarOrganization, 'organizationId' | 'organizationName' | 'role'>>> {
+  return db
+    .select({
+      organizationId: organizations.id,
+      organizationName: organizations.name,
+      role: organization_memberships.role,
+    })
+    .from(organizations)
+    .innerJoin(
+      organization_memberships,
+      eq(organization_memberships.organization_id, organizations.id)
+    )
+    .where(userMembershipInLiveOrganization(userId))
+    .orderBy(...defaultOrganizationOrderBy());
 }
 
 export async function getUserOrganizationsWithSeats(

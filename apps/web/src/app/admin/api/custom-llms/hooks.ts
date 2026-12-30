@@ -10,7 +10,11 @@ export function useCustomLlms() {
 
 export function useProviderSlugs() {
   const trpc = useTRPC();
-  return useQuery(trpc.admin.customLlm.listProviderSlugs.queryOptions());
+  return useQuery(
+    trpc.admin.customLlm.listProviderSlugs.queryOptions(undefined, {
+      staleTime: 5 * 60_000,
+    })
+  );
 }
 
 export function useUpsertCustomLlm() {

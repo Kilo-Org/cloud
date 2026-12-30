@@ -39,7 +39,7 @@ import {
   mergeCases,
   startFailureCopy,
 } from './benchmark-display';
-import { customRoutersQueryKey, entryLabel } from './custom-router-display';
+import { aliasTargetsFromModels, customRoutersQueryKey, entryLabel } from './custom-router-display';
 import { PoolBenchmarkWarnings } from './PoolBenchmarkWarnings';
 
 type Props = {
@@ -75,13 +75,10 @@ export function PoolBenchmarkDialog({ router, organizationId, onClose }: Props) 
   );
   // The catalog's live alias targets only matter for a pool that has an alias.
   const modelsQuery = useModelSelectorList(organizationId, hasAliasEntry);
-  const aliasTargets = useMemo(() => {
-    const targets = new Map<string, string>();
-    for (const model of modelsQuery.data?.data ?? []) {
-      if (model.alias_target !== undefined) targets.set(model.id, model.alias_target);
-    }
-    return targets;
-  }, [modelsQuery.data]);
+  const aliasTargets = useMemo(
+    () => aliasTargetsFromModels(modelsQuery.data?.data),
+    [modelsQuery.data]
+  );
 
   const progressQuery = useQuery({
     ...trpc.customRouterBenchmarks.progress.queryOptions({ slug, organizationId, requestId }),

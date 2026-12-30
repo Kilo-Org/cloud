@@ -14,8 +14,9 @@ name: Kilo MCP catalog
 #   tooling changes itself after a warm checkout and exits in seconds with no
 #   install or dump when nothing catalog-relevant changed, so an unrelated PR
 #   gets a fast, green check instead of "Expected". `Check catalog workflow
-#   wiring` runs on every catalog-relevant PR (`catalog == 'true'`) because it
-#   carries the closure guard for the narrowed detection pattern; the publisher
+#   wiring` runs on every catalog-relevant PR (`catalog == 'true'`): the
+#   closure, pattern and static guards always run, while the shell-behavior
+#   temp-repo tests self-skip when `CATALOG_TOOLING == 'false'`. The publisher
 #   boundary and runtime tests stay gated on `tooling == 'true'`. Router and
 #   schema changes run the wiring guard, the dump, the skill regeneration and
 #   the drift check.
@@ -473,12 +474,15 @@ jobs:
         if: steps.catalog_changes.outputs.catalog == 'true'
         run: pnpm install --frozen-lockfile --filter 'web...' --filter cloud-agent-next --filter kilocode-monorepo
 
-      # The wiring test carries the closure guard for the narrowed detection
-      # pattern, so it must run on every catalog-relevant PR (a router PR that
-      # adds a new import can otherwise escape the guard). Publisher and
-      # runtime tooling tests stay gated on tooling changes.
+      # The wiring test carries the closure, pattern and static guards for the
+      # narrowed detection pattern, so it runs on every catalog-relevant PR (a
+      # router PR that adds a new import can otherwise escape the guard). Its
+      # shell-behavior temp-repo tests self-skip when CATALOG_TOOLING is false.
+      # Publisher and runtime tooling tests stay gated on tooling changes.
       - name: Check catalog workflow wiring
         if: steps.catalog_changes.outputs.catalog == 'true'
+        env:
+          CATALOG_TOOLING: ${{ steps.catalog_changes.outputs.tooling }}
         run: node --test scripts/kilo-mcp-catalog.test.mjs
 
       - name: Check trusted catalog publisher boundaries
@@ -1005,6 +1009,12 @@ jobs:
           fetch-depth: 0
           filter: blob:none
           persist-credentials: false
+          sparse-checkout-cone-mode: false
+          sparse-checkout: |
+            /.github/actions/require-deploy-gate/
+            /scripts/ci/deploy-candidate.mjs
+            /scripts/ci/deploy-identical-inputs.mjs
+            /scripts/ci/deploy-hold.jq
 
       - name: Require deploy gate admission
         if: ${{ steps.deploy_gate_mode.outputs.gate == 'on' }}
@@ -1168,6 +1178,12 @@ jobs:
           fetch-depth: 0
           filter: blob:none
           persist-credentials: false
+          sparse-checkout-cone-mode: false
+          sparse-checkout: |
+            /.github/actions/require-deploy-gate/
+            /scripts/ci/deploy-candidate.mjs
+            /scripts/ci/deploy-identical-inputs.mjs
+            /scripts/ci/deploy-hold.jq
 
       - name: Require deploy gate admission
         if: ${{ steps.deploy_gate_mode.outputs.gate == 'on' && steps.index_gate.outputs.needs_upsert == 'true' }}

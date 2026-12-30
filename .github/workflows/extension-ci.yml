@@ -207,6 +207,7 @@ jobs:
               - 'scripts/affected-workspaces.mjs'
               - 'scripts/changed-dependencies.mjs'
               - 'scripts/ci/resolve-base-sha.mjs'
+              - 'scripts/ci/extension-verify.mjs'
               - 'scripts/trpc-declaration-key.mjs'
               - 'scripts/build-key-inputs.mjs'
               - 'scripts/validate.mjs'
@@ -445,9 +446,8 @@ jobs:
   # is split into four shard jobs; the `e2e-chrome` job below reports their
   # combined result under the check name this workflow has always published.
   #
-  # `--shard` divides the suite by whole test file, so the shards do not hold the
-  # same amount of work and the heavier one sets the row's duration. It is still
-  # well under the single job it replaces.
+  # `fullyParallel: true` lets `--shard` balance individual tests across all four
+  # shards while `workers: 1` keeps each shard strictly serial on its single display.
   #
   # Each shard builds the Chrome MV3 bundle instead of copying it from a build
   # job. The build takes a few seconds, while a separate build job would put a
@@ -541,6 +541,9 @@ jobs:
       - name: Run Chrome e2e shard
         env:
           SHARD: ${{ matrix.shard }}
+          # Five runs measured shard skew (9:12:9:11); Playwright validates the
+          # weight count equals the shard total, failing closed on mismatch.
+          PWTEST_SHARD_WEIGHTS: '9:12:9:11'
         run: xvfb-run -a pnpm --filter kilo-extension run e2e:chrome:shard "--shard=$SHARD/4"
 
       # One artifact name per shard: two uploads under one name collide.

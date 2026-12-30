@@ -1,7 +1,8 @@
+// @jest-own-postgres
 import { randomUUID } from 'node:crypto';
-import { eq } from 'drizzle-orm';
+import { asc, eq } from 'drizzle-orm';
 import { drizzle } from 'drizzle-orm/node-postgres';
-import pg from 'pg';
+import type pg from 'pg';
 import type { KFactoryBlobStore } from './blob-store';
 import { createKFactoryConfiguration } from './configurations';
 import type { KFactoryDatabase } from './database';
@@ -12,7 +13,7 @@ import {
   reviseKFactoryDocument,
 } from './documents';
 import { readKFactoryJournalPage } from './journal';
-import { applyKFactoryMigrations } from './migrate';
+import { createKFactoryTestDatabase, type KFactoryTestDatabase } from '@/tests/helpers/kfactory-db';
 import { contentVersions, taskRevisionUnitConditions, taskRevisionUnits, tasks } from './schema';
 import { createKFactoryTask } from './tasks';
 import type { KFactoryWorkflowDefinition } from './workflows';
@@ -45,7 +46,7 @@ import {
   listKFactoryHandoffs,
   publishKFactoryHandoff,
 } from './handoffs';
-import { handoffRevisions, handoffs } from './handoff-schema';
+import { handoffRevisionOutputs, handoffRevisions, handoffs } from './handoff-schema';
 
 jest.setTimeout(120_000);
 
@@ -121,6 +122,70 @@ function memoryStore(options: { failPutText?: string } = {}) {
     },
   };
   return { objects, store };
+}
+
+function createWorkTracker(pool: pg.Pool, store: KFactoryBlobStore) {
+  type QueryFn = (...args: unknown[]) => unknown;
+  const mutablePool = pool as unknown as { query: QueryFn };
+  const originalQuery = mutablePool.query;
+  const originalGet = store.get.bind(store);
+  let tracking = false;
+  let active = 0;
+  let maxActive = 0;
+  let queries = 0;
+  let blobReads = 0;
+
+  mutablePool.query = function (...args: unknown[]) {
+    if (!tracking) return originalQuery.apply(pool, args);
+    queries += 1;
+    active += 1;
+    maxActive = Math.max(maxActive, active);
+    try {
+      const result = originalQuery.apply(pool, args);
+      return Promise.resolve(result).finally(() => {
+        active -= 1;
+      });
+    } catch (error) {
+      active -= 1;
+      throw error;
+    }
+  };
+
+  const trackedStore: KFactoryBlobStore = {
+    put: (key, text) => store.put(key, text),
+    delete: key => store.delete(key),
+    get: async key => {
+      if (!tracking) return originalGet(key);
+      blobReads += 1;
+      active += 1;
+      maxActive = Math.max(maxActive, active);
+      try {
+        return await originalGet(key);
+      } finally {
+        active -= 1;
+      }
+    },
+  };
+
+  return {
+    store: trackedStore,
+    restore() {
+      mutablePool.query = originalQuery;
+    },
+    async measure<T>(fn: () => Promise<T>) {
+      queries = 0;
+      blobReads = 0;
+      active = 0;
+      maxActive = 0;
+      tracking = true;
+      try {
+        const result = await fn();
+        return { result, queries, blobReads, maxActive };
+      } finally {
+        tracking = false;
+      }
+    },
+  };
 }
 
 async function createConfigurationPin(
@@ -245,6 +310,47 @@ async function downloadText(
   return new TextDecoder('utf-8', { fatal: true, ignoreBOM: true }).decode(bytes);
 }
 
+type ObservedPoolQuery = {
+  sql: string;
+  startOrder: number;
+  endOrder: number;
+};
+
+type QueryFunction = (...args: unknown[]) => Promise<unknown>;
+
+function observePoolQueries(pool: pg.Pool, delayMs: number) {
+  const originalQuery = pool.query.bind(pool) as unknown as QueryFunction;
+  const queries: ObservedPoolQuery[] = [];
+  let nextOrder = 0;
+  const wrappedQuery = async (...args: unknown[]) => {
+    const sql = queryText(args[0]);
+    const query: ObservedPoolQuery = { sql, startOrder: nextOrder++, endOrder: -1 };
+    queries.push(query);
+    try {
+      const result = await originalQuery(...args);
+      await new Promise(resolve => setTimeout(resolve, delayMs));
+      return result;
+    } finally {
+      query.endOrder = nextOrder++;
+    }
+  };
+  pool.query = wrappedQuery as unknown as pg.Pool['query'];
+  return {
+    queries,
+    restore: () => {
+      pool.query = originalQuery as unknown as pg.Pool['query'];
+    },
+  };
+}
+
+function queriesOverlap(left: ObservedPoolQuery, right: ObservedPoolQuery) {
+  return left.startOrder < right.endOrder && right.startOrder < left.endOrder;
+}
+
+function countStatements(statements: readonly string[], pattern: RegExp) {
+  return statements.filter(statement => pattern.test(statement)).length;
+}
+
 async function pendingContentCount(db: KFactoryDatabase, ownerId: string) {
   const rows = await db
     .select({ id: contentVersions.id, state: contentVersions.state })
@@ -254,47 +360,20 @@ async function pendingContentCount(db: KFactoryDatabase, ownerId: string) {
 }
 
 describe('KFactory artifacts, handoffs and context links with real PostgreSQL', () => {
-  const databaseName = `factory_handoffs_test_${randomUUID().replaceAll('-', '')}`;
-  let admin: pg.Client | undefined;
-  let client: pg.Client | undefined;
+  let testDatabase: KFactoryTestDatabase | undefined;
   let pool: pg.Pool | undefined;
   let db: KFactoryDatabase;
   let queryTracker!: ReturnType<typeof trackPoolQueries>;
-  let created = false;
 
   beforeAll(async () => {
-    const url = new URL(process.env.POSTGRES_URL ?? '');
-    if (!['localhost', '127.0.0.1', '[::1]'].includes(url.hostname)) {
-      throw new Error('KFactory handoff tests require loopback PostgreSQL');
-    }
-    const config = {
-      host: url.hostname,
-      port: url.port ? Number(url.port) : 5432,
-      user: decodeURIComponent(url.username),
-      password: decodeURIComponent(url.password),
-    };
-    admin = new pg.Client({ ...config, database: 'postgres', query_timeout: 0 });
-    await admin.connect();
-    await admin.query(`CREATE DATABASE "${databaseName}"`);
-    created = true;
-    client = new pg.Client({ ...config, database: databaseName });
-    await client.connect();
-    await applyKFactoryMigrations(client);
-    await applyKFactoryMigrations(client);
-    pool = new pg.Pool({ ...config, database: databaseName });
-    pool.on('error', () => console.error('Idle KFactory test connection failed'));
+    testDatabase = await createKFactoryTestDatabase('factory_handoffs_test');
+    pool = testDatabase.pool;
+    db = testDatabase.db;
     queryTracker = trackPoolQueries(pool);
-    db = drizzle(pool);
   });
 
   afterAll(async () => {
-    await pool?.end();
-    await client?.end();
-    try {
-      if (created) await admin?.query(`DROP DATABASE "${databaseName}"`);
-    } finally {
-      await admin?.end();
-    }
+    await testDatabase?.cleanup();
   });
 
   it('publishes v1, lets two consumers pin it, then supersedes handoff and publication to v2 without accepting or repinning', async () => {
@@ -860,6 +939,84 @@ describe('KFactory artifacts, handoffs and context links with real PostgreSQL', 
       input: { producerUnitId: 'A', documentRevisionId: documentV2RevisionId },
     });
     expect(publishRetired.status).toBe('document_retired');
+  });
+
+  it('batches content metadata reads and overlaps independent handoff reads', async () => {
+    const { store } = memoryStore();
+    const ownerId = `work-count-owner-${randomUUID()}`;
+    const task = await createTask(db, store, ownerId, prdDrivenWorkflow, [
+      { id: 'A' },
+      { id: 'B' },
+    ]);
+    const document = await createDocument(db, store, ownerId, task.id, {
+      name: 'work-count.md',
+      role: 'contract',
+      content: 'work-count content bytes',
+    });
+    const publication = await publishKFactoryArtifact(db, {
+      ownerId,
+      taskId: task.id,
+      idempotencyKey: `publish-${randomUUID()}`,
+      input: { producerUnitId: 'A', documentRevisionId: document.currentRevision.id },
+    });
+    if (publication.status !== 'applied') throw new Error('Expected applied publication');
+    const accepted = await acceptKFactoryArtifact(db, {
+      ownerId,
+      taskId: task.id,
+      publicationId: publication.response.id,
+      idempotencyKey: `accept-${randomUUID()}`,
+      input: { expectedVersion: 0 },
+    });
+    if (accepted.status !== 'applied') throw new Error('Expected applied acceptance');
+    const handoff = await publishKFactoryHandoff(db, store, {
+      ownerId,
+      taskId: task.id,
+      idempotencyKey: `handoff-${randomUUID()}`,
+      input: {
+        unitId: 'A',
+        expectedVersion: 0,
+        kind: 'intermediate',
+        summary: 'work-count summary',
+        notes: 'work-count notes',
+        outputPublicationIds: [publication.response.id],
+      },
+    });
+    if (handoff.status !== 'applied') throw new Error('Expected applied handoff');
+
+    if (!pool) throw new Error('Expected handoff test PostgreSQL pool');
+    const tracker = createWorkTracker(pool, store);
+    try {
+      const detail = await tracker.measure(() =>
+        getKFactoryHandoff(db, tracker.store, ownerId, task.id, handoff.response.id)
+      );
+      expect(detail.result?.currentRevision.summary).toBe('work-count summary');
+      expect(detail.result?.currentRevision.notes).toBe('work-count notes');
+      expect(detail.result?.currentRevision.outputs.map(output => output.id)).toEqual([
+        publication.response.id,
+      ]);
+      expect(detail.queries).toBe(6);
+      expect(detail.blobReads).toBe(2);
+      expect(detail.maxActive).toBeGreaterThan(1);
+
+      const revision = await tracker.measure(() =>
+        getKFactoryHandoffRevision(
+          db,
+          tracker.store,
+          ownerId,
+          task.id,
+          handoff.response.id,
+          handoff.response.currentRevision.id
+        )
+      );
+      expect(revision.result?.summary).toBe('work-count summary');
+      expect(revision.result?.notes).toBe('work-count notes');
+      expect(revision.result?.outputs.map(output => output.id)).toEqual([publication.response.id]);
+      expect(revision.queries).toBe(5);
+      expect(revision.blobReads).toBe(2);
+      expect(revision.maxActive).toBeGreaterThan(1);
+    } finally {
+      tracker.restore();
+    }
   });
 
   it('denies wrong producer, foreign task, foreign owner and unverified attempts', async () => {
@@ -1862,6 +2019,238 @@ describe('KFactory artifacts, handoffs and context links with real PostgreSQL', 
         }
       }
     }
+  });
+
+  it('discovers units with one unit scan, no workflow read and concurrent independent queries', async () => {
+    const { store } = memoryStore();
+    const ownerId = `discovery-plan-owner-${randomUUID()}`;
+    const task = await createTask(db, store, ownerId, prdDrivenWorkflow, [
+      { id: 'A' },
+      { id: 'B' },
+      { id: 'C' },
+    ]);
+    const published = await publishKFactoryHandoff(db, store, {
+      ownerId,
+      taskId: task.id,
+      idempotencyKey: `handoff-${randomUUID()}`,
+      input: {
+        unitId: 'A',
+        expectedVersion: 0,
+        kind: 'intermediate',
+        summary: 'discovery structural summary',
+        notes: 'discovery structural notes',
+      },
+    });
+    if (published.status !== 'applied') throw new Error('Expected applied handoff');
+
+    const observer = observePoolQueries(pool!, 15);
+    let discovery: Awaited<ReturnType<typeof getKFactoryUnitDiscovery>>;
+    try {
+      discovery = await getKFactoryUnitDiscovery(db, ownerId, task.id, 'A');
+    } finally {
+      observer.restore();
+    }
+
+    expect(discovery?.handoff?.id).toBe(published.response.id);
+    expect(discovery?.revisions.map(revision => revision.version)).toEqual([1]);
+    expect(discovery?.unitResults.map(unit => unit.unitId)).toEqual(['A', 'B', 'C']);
+
+    const queries = observer.queries;
+    expect(queries).toHaveLength(8);
+    expect(queries.filter(query => /task_revision_units/i.test(query.sql))).toHaveLength(1);
+    expect(
+      queries.some(query => /\bconfigurations\b|\bconfiguration_revisions\b/i.test(query.sql))
+    ).toBe(false);
+
+    const conditionsQuery = queries.find(query =>
+      query.sql.includes('task_revision_unit_conditions')
+    );
+    const handoffsQuery = queries.find(query =>
+      /from\s+(?:"factory"\.)?"handoffs"/.test(query.sql)
+    );
+    const referencesQuery = queries.find(query => query.sql.includes('artifact_publications'));
+    expect(conditionsQuery).toBeDefined();
+    expect(handoffsQuery).toBeDefined();
+    expect(referencesQuery).toBeDefined();
+    expect(queriesOverlap(conditionsQuery!, handoffsQuery!)).toBe(true);
+    expect(queriesOverlap(conditionsQuery!, referencesQuery!)).toBe(true);
+    expect(queriesOverlap(handoffsQuery!, referencesQuery!)).toBe(true);
+
+    const revisionRowsQuery = queries.find(query =>
+      /from\s+(?:"factory"\.)?"handoff_revisions"/.test(query.sql)
+    );
+    const outputQueries = queries.filter(query => query.sql.includes('handoff_revision_outputs'));
+    expect(revisionRowsQuery).toBeDefined();
+    expect(outputQueries).toHaveLength(2);
+    expect(queriesOverlap(outputQueries[0]!, revisionRowsQuery!)).toBe(true);
+
+    expect(await getKFactoryUnitDiscovery(db, `foreign-${randomUUID()}`, task.id, 'A')).toBeNull();
+    expect(await getKFactoryUnitDiscovery(db, ownerId, task.id, 'missing')).toBeNull();
+    expect(await getKFactoryUnitDiscovery(db, ownerId, randomUUID(), 'A')).toBeNull();
+  });
+
+  it('batched handoff output links and content publication preserve ordered readback, replay and rollback', async () => {
+    const { store } = memoryStore();
+    const ownerId = `batched-owner-${randomUUID()}`;
+    const task = await createTask(db, store, ownerId, prdDrivenWorkflow);
+    const publications: Array<{ id: string; documentId: string; revisionId: string }> = [];
+    for (const name of ['first.md', 'second.md', 'third.md']) {
+      const document = await createDocument(db, store, ownerId, task.id, {
+        name,
+        content: `content for ${name}`,
+      });
+      const publication = await publishKFactoryArtifact(db, {
+        ownerId,
+        taskId: task.id,
+        idempotencyKey: `publish-${randomUUID()}`,
+        input: { producerUnitId: 'A', documentRevisionId: document.currentRevision.id },
+      });
+      if (publication.status !== 'applied') throw new Error('Expected applied publication');
+      publications.push({
+        id: publication.response.id,
+        documentId: document.id,
+        revisionId: document.currentRevision.id,
+      });
+    }
+    const [first, second, third] = publications;
+    if (!first || !second || !third) throw new Error('Expected three publications');
+    const orderedIds = [third.id, first.id, second.id];
+    const statements: string[] = [];
+    const countingDb = drizzle(pool!, {
+      logger: {
+        logQuery: (query: string) => {
+          statements.push(query);
+        },
+      },
+    });
+    const handoffKey = `handoff-${randomUUID()}`;
+    const handoffInput = {
+      unitId: 'A',
+      expectedVersion: 0,
+      kind: 'final' as const,
+      summary: 'batched handoff summary',
+      notes: 'batched handoff notes',
+      outputPublicationIds: orderedIds,
+    };
+
+    const published = await publishKFactoryHandoff(countingDb, store, {
+      ownerId,
+      taskId: task.id,
+      idempotencyKey: handoffKey,
+      input: handoffInput,
+    });
+    if (published.status !== 'applied') {
+      throw new Error(`Expected applied handoff, got ${published.status}`);
+    }
+    expect(published.response.currentRevision.outputPublicationIds).toEqual(orderedIds);
+    expect(countStatements(statements, /insert into "factory"\."handoff_revision_outputs"/i)).toBe(
+      1
+    );
+    expect(countStatements(statements, /update "factory"\."content_versions"/i)).toBe(1);
+
+    const revisionId = published.response.currentRevision.id;
+    const outputRows = await db
+      .select({
+        position: handoffRevisionOutputs.position,
+        publicationId: handoffRevisionOutputs.publicationId,
+        documentId: handoffRevisionOutputs.documentId,
+        documentRevisionId: handoffRevisionOutputs.documentRevisionId,
+      })
+      .from(handoffRevisionOutputs)
+      .where(eq(handoffRevisionOutputs.revisionId, revisionId))
+      .orderBy(asc(handoffRevisionOutputs.position));
+    expect(outputRows).toEqual([
+      {
+        position: 0,
+        publicationId: third.id,
+        documentId: third.documentId,
+        documentRevisionId: third.revisionId,
+      },
+      {
+        position: 1,
+        publicationId: first.id,
+        documentId: first.documentId,
+        documentRevisionId: first.revisionId,
+      },
+      {
+        position: 2,
+        publicationId: second.id,
+        documentId: second.documentId,
+        documentRevisionId: second.revisionId,
+      },
+    ]);
+
+    const readBack = await getKFactoryHandoff(db, store, ownerId, task.id, published.response.id);
+    expect(readBack?.currentRevision.summary).toBe('batched handoff summary');
+    expect(readBack?.currentRevision.notes).toBe('batched handoff notes');
+    expect(readBack?.currentRevision.outputPublicationIds).toEqual(orderedIds);
+    expect(readBack?.currentRevision.outputs.map(output => output.id)).toEqual(orderedIds);
+    expect(readBack?.currentRevision.outputs.map(output => output.documentId)).toEqual([
+      third.documentId,
+      first.documentId,
+      second.documentId,
+    ]);
+
+    statements.length = 0;
+    const replay = await publishKFactoryHandoff(countingDb, store, {
+      ownerId,
+      taskId: task.id,
+      idempotencyKey: handoffKey,
+      input: handoffInput,
+    });
+    expect(replay.status).toBe('replayed');
+    if (replay.status === 'replayed') {
+      expect(replay.response).toEqual(published.response);
+    }
+    expect(countStatements(statements, /insert into "factory"\."handoff_revision_outputs"/i)).toBe(
+      0
+    );
+    expect(countStatements(statements, /update "factory"\."content_versions"/i)).toBe(0);
+
+    const stale = await publishKFactoryHandoff(countingDb, store, {
+      ownerId,
+      taskId: task.id,
+      idempotencyKey: `handoff-${randomUUID()}`,
+      input: { ...handoffInput, expectedVersion: 4, outputPublicationIds: [first.id] },
+    });
+    expect(stale.status).toBe('stale_version');
+    const afterStale = await getKFactoryHandoff(db, store, ownerId, task.id, published.response.id);
+    expect(afterStale?.currentRevision.id).toBe(revisionId);
+    expect(afterStale?.revisions).toHaveLength(1);
+    expect(afterStale?.currentRevision.outputPublicationIds).toEqual(orderedIds);
+
+    statements.length = 0;
+    const emptyOutputs = await publishKFactoryHandoff(countingDb, store, {
+      ownerId,
+      taskId: task.id,
+      idempotencyKey: `handoff-${randomUUID()}`,
+      input: {
+        unitId: 'B',
+        expectedVersion: 0,
+        kind: 'intermediate',
+        summary: 'empty outputs summary',
+        notes: 'empty outputs notes',
+        outputPublicationIds: [],
+      },
+    });
+    if (emptyOutputs.status !== 'applied') {
+      throw new Error(`Expected applied handoff without outputs, got ${emptyOutputs.status}`);
+    }
+    expect(emptyOutputs.response.currentRevision.outputPublicationIds).toEqual([]);
+    expect(countStatements(statements, /insert into "factory"\."handoff_revision_outputs"/i)).toBe(
+      0
+    );
+    expect(countStatements(statements, /update "factory"\."content_versions"/i)).toBe(1);
+    const emptyReadBack = await getKFactoryHandoff(
+      db,
+      store,
+      ownerId,
+      task.id,
+      emptyOutputs.response.id
+    );
+    expect(emptyReadBack?.currentRevision.summary).toBe('empty outputs summary');
+    expect(emptyReadBack?.currentRevision.notes).toBe('empty outputs notes');
+    expect(emptyReadBack?.currentRevision.outputs).toEqual([]);
   });
 
   it('batches artifact consumers with bounded queries and overlapping publication and acceptance reads', async () => {

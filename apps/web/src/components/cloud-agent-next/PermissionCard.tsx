@@ -1,49 +1,11 @@
 'use client';
 
-import { useState, useCallback, createContext, useContext, useMemo, type ReactNode } from 'react';
+import { useState, useCallback } from 'react';
 
 import { Shield, Loader2 } from 'lucide-react';
 import { displaySafeText } from '@kilocode/app-shared/display-text';
-import { useRawTRPCClient } from '@/lib/trpc/utils';
 import { Button } from '@/components/ui/button';
-
-// PermissionContext — mirrors QuestionContext pattern
-
-type PermissionContextValue = {
-  cloudAgentSessionId: string | null;
-  organizationId: string | null;
-  /** When set, PermissionCard routes through the session manager instead of tRPC. */
-  respondToPermission?: (
-    requestId: string,
-    response: 'once' | 'always' | 'reject'
-  ) => Promise<void>;
-};
-
-const PermissionContext = createContext<PermissionContextValue>({
-  cloudAgentSessionId: null,
-  organizationId: null,
-});
-
-function usePermissionContext(): PermissionContextValue {
-  return useContext(PermissionContext);
-}
-
-type PermissionContextProviderProps = PermissionContextValue & {
-  children: ReactNode;
-};
-
-export function PermissionContextProvider({
-  cloudAgentSessionId,
-  organizationId,
-  respondToPermission,
-  children,
-}: PermissionContextProviderProps) {
-  const value = useMemo(
-    () => ({ cloudAgentSessionId, organizationId, respondToPermission }),
-    [cloudAgentSessionId, organizationId, respondToPermission]
-  );
-  return <PermissionContext.Provider value={value}>{children}</PermissionContext.Provider>;
-}
+import { useCloudAgentInteraction, type PermissionResponse } from './QuestionContext';
 
 type PermissionCardProps = {
   requestId: string;
@@ -52,8 +14,6 @@ type PermissionCardProps = {
   metadata: Record<string, unknown>;
   always: string[];
 };
-
-type PermissionResponse = 'once' | 'always' | 'reject';
 
 export function PermissionCard({
   requestId,
@@ -65,12 +25,7 @@ export function PermissionCard({
   const [pending, setPending] = useState<PermissionResponse | null>(null);
   const [error, setError] = useState<string | null>(null);
 
-  const trpcClient = useRawTRPCClient();
-  const {
-    cloudAgentSessionId: sessionId,
-    organizationId,
-    respondToPermission,
-  } = usePermissionContext();
+  const { respondToPermission } = useCloudAgentInteraction();
 
   const skillShell = metadata.skillShell === true;
   const sandboxEscalation = metadata.sandboxEscalation === true;
@@ -85,28 +40,13 @@ export function PermissionCard({
       setError(null);
 
       try {
-        if (respondToPermission) {
-          await respondToPermission(requestId, response);
-        } else {
-          if (!sessionId) return;
-          if (organizationId) {
-            await trpcClient.organizations.cloudAgentNext.answerPermission.mutate(
-              { organizationId, sessionId, permissionId: requestId, response },
-              { context: { skipBatch: true } }
-            );
-          } else {
-            await trpcClient.cloudAgentNext.answerPermission.mutate(
-              { sessionId, permissionId: requestId, response },
-              { context: { skipBatch: true } }
-            );
-          }
-        }
+        await respondToPermission(requestId, response);
       } catch (err) {
         setError(err instanceof Error ? err.message : 'Failed to respond to permission');
         setPending(null);
       }
     },
-    [sessionId, organizationId, requestId, pending, trpcClient, respondToPermission, allowAlways]
+    [requestId, pending, respondToPermission, allowAlways]
   );
 
   const command = typeof metadata.command === 'string' ? metadata.command : null;

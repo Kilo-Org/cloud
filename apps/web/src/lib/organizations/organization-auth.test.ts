@@ -1390,6 +1390,99 @@ describe('getAuthorizedOrgContext', () => {
       }
     });
 
+    test('folds payer family into direct organization authorization when requested', async () => {
+      const owner = await insertTestUser({ is_admin: false });
+      await db.insert(organization_memberships).values({
+        organization_id: testOrganizationId,
+        kilo_user_id: owner.id,
+        role: 'owner',
+        invited_by: 'test-admin',
+      });
+      await db
+        .update(organizations)
+        .set({ microdollars_used: 12, total_microdollars_acquired: 50 })
+        .where(eq(organizations.id, testOrganizationId));
+
+      const result = await getAuthorizedOrgContext(testOrganizationId, undefined, {
+        getUserFromAuthOverride: async () => ({ user: owner, authFailedResponse: null }),
+        includePayerFamily: true,
+      });
+
+      expect(result.success).toBe(true);
+      if (result.success) {
+        expect(result.data.membershipSource).toBe('direct');
+        expect(result.data.payerFamily).toMatchObject({
+          payerRootOrganizationId: testOrganizationId,
+          payerMicrodollarsUsed: 12,
+          payerTotalMicrodollarsAcquired: 50,
+        });
+        expect(typeof result.data.payerFamily?.payerMicrodollarsUsed).toBe('number');
+        expect(typeof result.data.payerFamily?.payerTotalMicrodollarsAcquired).toBe('number');
+      }
+    });
+
+    test('folds the parent root and family totals into inherited child authorization', async () => {
+      const parentOwner = await insertTestUser({ is_admin: false });
+      const [childOrganization] = await db
+        .insert(organizations)
+        .values({
+          name: 'Child Payer Family Organization',
+          parent_organization_id: testOrganizationId,
+        })
+        .returning();
+      await db
+        .update(organizations)
+        .set({ microdollars_used: 30, total_microdollars_acquired: 200 })
+        .where(eq(organizations.id, testOrganizationId));
+      await db
+        .update(organizations)
+        .set({ microdollars_used: 5, total_microdollars_acquired: 50 })
+        .where(eq(organizations.id, childOrganization.id));
+      await db.insert(organization_memberships).values({
+        organization_id: testOrganizationId,
+        kilo_user_id: parentOwner.id,
+        role: 'owner',
+        invited_by: 'test-admin',
+      });
+
+      const result = await getAuthorizedOrgContext(childOrganization.id, undefined, {
+        getUserFromAuthOverride: async () => ({
+          user: parentOwner,
+          authFailedResponse: null,
+        }),
+        includePayerFamily: true,
+      });
+
+      expect(result.success).toBe(true);
+      if (result.success) {
+        expect(result.data.membershipSource).toBe('inherited');
+        expect(result.data.payerFamily).toMatchObject({
+          payerRootOrganizationId: testOrganizationId,
+          payerMicrodollarsUsed: 35,
+          payerTotalMicrodollarsAcquired: 250,
+        });
+      }
+    });
+
+    test('omits payer family from authorization unless requested', async () => {
+      const owner = await insertTestUser({ is_admin: false });
+      await db.insert(organization_memberships).values({
+        organization_id: testOrganizationId,
+        kilo_user_id: owner.id,
+        role: 'owner',
+        invited_by: 'test-admin',
+      });
+
+      const result = await getAuthorizedOrgContext(testOrganizationId, undefined, {
+        getUserFromAuthOverride: async () => ({ user: owner, authFailedResponse: null }),
+      });
+
+      expect(result.success).toBe(true);
+      if (result.success) {
+        expect(result.data.payerFamily).toBeUndefined();
+      }
+    });
+
     test('should allow parent organization billing managers to access child billing pages', async () => {
       const parentBillingManager = await insertTestUser({ is_admin: false });
       const [childOrganization] = await db

@@ -94,12 +94,38 @@ export async function waitForSshClear(): Promise<void> {
   await waitForSshClear();
 }
 
+type DisconnectPlan = {
+  layers: string[][];
+  cyclic: string[];
+};
+
+type PlanStep = {
+  byId: ReadonlyMap<string, SessionInfo>;
+  dependentCounts: Map<string, number>;
+  nextLayer: string[];
+};
+
+function releaseDependentHop(sessionId: string, step: PlanStep): void {
+  const { byId, dependentCounts, nextLayer } = step;
+  const via = byId.get(sessionId)?.viaSessionId ?? null;
+  if (via !== null && via !== sessionId && byId.has(via)) {
+    const remaining = (dependentCounts.get(via) ?? 0) - 1;
+    dependentCounts.set(via, remaining);
+    if (remaining === 0) {
+      nextLayer.push(via);
+    }
+  }
+}
+
 /**
- * Orders native sessions so target connections disconnect before the jump hops
- * they tunnel through.
+ * Builds dependency layers in linear time so targets in the same layer can
+ * disconnect concurrently while jump hops wait for their dependents.
  */
-function orderSessionsForDisconnect(sessions: readonly SessionInfo[]): string[] {
-  const byId = new Map(sessions.map(session => [session.sessionId, session]));
+function planSessionDisconnects(sessions: readonly SessionInfo[]): DisconnectPlan {
+  const byId = new Map<string, SessionInfo>();
+  for (const session of sessions) {
+    byId.set(session.sessionId, session);
+  }
   const dependentCounts = new Map<string, number>();
   for (const sessionId of byId.keys()) {
     dependentCounts.set(sessionId, 0);
@@ -111,40 +137,39 @@ function orderSessionsForDisconnect(sessions: readonly SessionInfo[]): string[] 
     }
   }
 
-  const ordered: string[] = [];
-  const emitted = new Set<string>();
-  const queue: string[] = [];
+  let currentLayer: string[] = [];
   for (const [sessionId, count] of dependentCounts) {
     if (count === 0) {
-      queue.push(sessionId);
+      currentLayer.push(sessionId);
     }
   }
 
-  let index = 0;
-  while (index < queue.length) {
-    const sessionId = queue[index];
-    index += 1;
-    if (sessionId !== undefined && !emitted.has(sessionId)) {
-      emitted.add(sessionId);
-      ordered.push(sessionId);
-      const via = byId.get(sessionId)?.viaSessionId ?? null;
-      if (via !== null && via !== sessionId && byId.has(via)) {
-        const remaining = (dependentCounts.get(via) ?? 0) - 1;
-        dependentCounts.set(via, remaining);
-        if (remaining === 0 && !emitted.has(via)) {
-          queue.push(via);
-        }
+  const layers: string[][] = [];
+  const emitted = new Set<string>();
+  while (currentLayer.length > 0) {
+    const layer: string[] = [];
+    const nextLayer: string[] = [];
+    const step: PlanStep = { byId, dependentCounts, nextLayer };
+    for (const sessionId of currentLayer) {
+      if (!emitted.has(sessionId)) {
+        emitted.add(sessionId);
+        layer.push(sessionId);
+        releaseDependentHop(sessionId, step);
       }
     }
+    if (layer.length > 0) {
+      layers.push(layer);
+    }
+    currentLayer = nextLayer;
   }
 
-  // Malformed cyclic references still disconnect every unique session once.
+  const cyclic: string[] = [];
   for (const sessionId of byId.keys()) {
     if (!emitted.has(sessionId)) {
-      ordered.push(sessionId);
+      cyclic.push(sessionId);
     }
   }
-  return ordered;
+  return { layers, cyclic };
 }
 
 export function closeShellQuietlySync(ssh: SshModule, shellId: string): void {
@@ -275,9 +300,30 @@ export async function disconnectNativeSessions(
   let sessionsVerified = true;
   if (sessionIds.size > 0) {
     const succeeded = new Set<string>();
-    const ordered = orderSessionsForDisconnect(sessions);
-    await disconnectSequentially(ssh, ordered, succeeded);
-    if (ordered.some(sessionId => !succeeded.has(sessionId))) {
+    const { layers, cyclic } = planSessionDisconnects(sessions);
+    const disconnectLayer = async (index: number): Promise<void> => {
+      const layer = layers[index];
+      if (layer === undefined) {
+        return;
+      }
+      await Promise.all(
+        layer.map(async sessionId => {
+          if (await disconnectQuietly(ssh, sessionId)) {
+            succeeded.add(sessionId);
+          }
+        })
+      );
+      await disconnectLayer(index + 1);
+    };
+    await disconnectLayer(0);
+    // Malformed cyclic references still disconnect every unique session once.
+    if (cyclic.length > 0) {
+      await disconnectSequentially(ssh, cyclic, succeeded);
+    }
+    const missingSession =
+      layers.some(layer => layer.some(sessionId => !succeeded.has(sessionId))) ||
+      cyclic.some(sessionId => !succeeded.has(sessionId));
+    if (missingSession) {
       sessionsVerified = false;
     } else {
       try {

@@ -146,15 +146,21 @@ function keyword(token: Token | undefined): string | undefined {
   return token?.kind === 'word' ? token.text.toUpperCase() : undefined;
 }
 
+type TokenAnalysis = {
+  subscriptOpen: Uint8Array;
+  qualifiedOrAlias: Uint8Array;
+};
+
 /**
  * A keyword token that is not the final segment of a qualified identifier such as `x.case` or an
  * alias introduced by `AS`.
  */
-function unqualifiedKeyword(tokens: readonly Token[], index: number): string | undefined {
-  if (punctuation(tokens[index - 1]) === '.') return undefined;
-  if (keyword(tokens[index - 1]) === 'AS' && punctuation(tokens[index - 2]) !== '.') {
-    return undefined;
-  }
+function unqualifiedKeyword(
+  tokens: readonly Token[],
+  index: number,
+  analysis: TokenAnalysis
+): string | undefined {
+  if (analysis.qualifiedOrAlias[index] === 1) return undefined;
   return keyword(tokens[index]);
 }
 
@@ -179,10 +185,12 @@ function columnName(token: Token | undefined): string | undefined {
 /**
  * Mark each `[` that opens a subscript. A `[` can start an array literal only where an
  * expression may begin; after any completed value, including keyword-shaped identifiers and
- * value-ending keywords, it is a subscript.
+ * value-ending keywords, it is a subscript. Also mark word tokens that appear in a qualified
+ * member position (`x.case`) or as the alias introduced by an `AS` keyword (`... AS window`).
  */
-function subscriptBrackets(tokens: readonly Token[]): Uint8Array {
+function analyzeTokens(tokens: readonly Token[]): TokenAnalysis {
   const subscriptOpen = new Uint8Array(tokens.length);
+  const qualifiedOrAlias = new Uint8Array(tokens.length);
   const parenStack: Array<{ expectAfterClose: boolean }> = [];
   let expectExpression = true;
   let expectStatement = true;
@@ -278,6 +286,7 @@ function subscriptBrackets(tokens: readonly Token[]): Uint8Array {
     }
     const word = token.text.toUpperCase();
     if (afterDot || afterAs) {
+      qualifiedOrAlias[i] = 1;
       expectExpression = false;
       clearExpressionPrefix();
       afterDot = false;
@@ -387,14 +396,17 @@ function subscriptBrackets(tokens: readonly Token[]): Uint8Array {
     expectExpression = false;
     clearExpressionPrefix();
   }
-  return subscriptOpen;
+  return { subscriptOpen, qualifiedOrAlias };
 }
 
 /**
  * Every `expression AS name` at any depth, plus the implicit `expression name` form of a select
  * list. An alias that is not a plain name is `UNNAMED_COLUMN`. Table aliases are skipped.
  */
-export function derivedColumns(tokens: readonly Token[]): DerivedColumn[] {
+export function derivedColumns(
+  tokens: readonly Token[],
+  analysis: TokenAnalysis = analyzeTokens(tokens)
+): DerivedColumn[] {
   type Level = {
     clause: 'select' | 'from' | 'cast' | 'other';
     itemStart: number;
@@ -406,7 +418,7 @@ export function derivedColumns(tokens: readonly Token[]): DerivedColumn[] {
   const converted: (ExpressionToken | undefined)[] = [];
   const subscriptContext = new Uint8Array(tokens.length);
   const bracketStack: boolean[] = [];
-  const subscriptOpen = subscriptBrackets(tokens);
+  const { subscriptOpen } = analysis;
   for (let i = 0; i < tokens.length; i += 1) {
     const symbol = punctuation(tokens[i]);
     if (symbol === ']' && bracketStack.length > 0) bracketStack.pop();
@@ -479,12 +491,12 @@ export function derivedColumns(tokens: readonly Token[]): DerivedColumn[] {
     });
   };
   for (let i = 0; i < tokens.length; i += 1) {
-    const word = unqualifiedKeyword(tokens, i);
+    const word = unqualifiedKeyword(tokens, i, analysis);
     const symbol = punctuation(tokens[i]);
     if (symbol === '(' || symbol === '[') {
       appendToken(i);
       const parentClause =
-        symbol === '(' && unqualifiedKeyword(tokens, i - 1) === 'CAST' ? 'cast' : 'other';
+        symbol === '(' && unqualifiedKeyword(tokens, i - 1, analysis) === 'CAST' ? 'cast' : 'other';
       levels.push(level);
       level = { clause: parentClause, itemStart: i + 1, bufferStart: buffer.length };
     } else if (symbol === ')' || symbol === ']') {
@@ -646,7 +658,12 @@ function stripOuterParens(tokens: readonly Token[], start: number, end: number):
   return [left, right];
 }
 
-function hasTopLevelOr(tokens: readonly Token[], start: number, end: number): boolean {
+function hasTopLevelOr(
+  tokens: readonly Token[],
+  start: number,
+  end: number,
+  analysis: TokenAnalysis
+): boolean {
   let depth = 0;
   let caseDepth = 0;
   for (let i = start; i < end; i += 1) {
@@ -660,7 +677,7 @@ function hasTopLevelOr(tokens: readonly Token[], start: number, end: number): bo
       continue;
     }
     if (depth !== 0) continue;
-    const word = unqualifiedKeyword(tokens, i);
+    const word = unqualifiedKeyword(tokens, i, analysis);
     if (word === 'CASE') {
       caseDepth += 1;
       continue;
@@ -677,7 +694,8 @@ function hasTopLevelOr(tokens: readonly Token[], start: number, end: number): bo
 function splitTopLevelConjuncts(
   tokens: readonly Token[],
   start: number,
-  end: number
+  end: number,
+  analysis: TokenAnalysis
 ): Array<[number, number]> {
   const ranges: Array<[number, number]> = [];
   let depth = 0;
@@ -695,7 +713,7 @@ function splitTopLevelConjuncts(
       continue;
     }
     if (depth !== 0) continue;
-    const word = unqualifiedKeyword(tokens, i);
+    const word = unqualifiedKeyword(tokens, i, analysis);
     if (word === 'CASE') {
       caseDepth += 1;
       continue;
@@ -845,7 +863,12 @@ const BOUND_OPERAND_STOP = new Set([
   'UNION',
 ]);
 
-function hasInvalidBoundOperand(tokens: readonly Token[], start: number, end: number): boolean {
+function hasInvalidBoundOperand(
+  tokens: readonly Token[],
+  start: number,
+  end: number,
+  analysis: TokenAnalysis
+): boolean {
   let depth = 0;
   for (let i = start; i < end; i += 1) {
     const symbol = punctuation(tokens[i]);
@@ -858,7 +881,7 @@ function hasInvalidBoundOperand(tokens: readonly Token[], start: number, end: nu
       continue;
     }
     if (depth !== 0) continue;
-    const word = unqualifiedKeyword(tokens, i);
+    const word = unqualifiedKeyword(tokens, i, analysis);
     if (word !== undefined && BOUND_OPERAND_STOP.has(word)) return true;
     if (symbol === '<' || symbol === '>' || symbol === '=' || symbol === '!') return true;
   }
@@ -899,7 +922,8 @@ function comparisonOperator(
 function findTopLevelComparison(
   tokens: readonly Token[],
   start: number,
-  end: number
+  end: number,
+  analysis: TokenAnalysis
 ): { index: number; op: string; next: number } | undefined {
   let depth = 0;
   let caseDepth = 0;
@@ -914,7 +938,7 @@ function findTopLevelComparison(
       continue;
     }
     if (depth !== 0) continue;
-    const word = unqualifiedKeyword(tokens, i);
+    const word = unqualifiedKeyword(tokens, i, analysis);
     if (word === 'CASE') {
       caseDepth += 1;
       continue;
@@ -936,11 +960,12 @@ function isBoundedConjunct(
   rawEnd: number,
   relation: TimestampRelation,
   multiTable: boolean,
-  timestampAliases: ReadonlySet<string>
+  timestampAliases: ReadonlySet<string>,
+  analysis: TokenAnalysis
 ): boolean {
   const [start, end] = stripOuterParens(tokens, rawStart, rawEnd);
   if (start >= end) return false;
-  if (hasTopLevelOr(tokens, start, end)) return false;
+  if (hasTopLevelOr(tokens, start, end, analysis)) return false;
   const first = keyword(tokens[start]);
   if (first === 'NOT' || punctuation(tokens[start]) === '!') return false;
 
@@ -965,7 +990,7 @@ function isBoundedConjunct(
           continue;
         }
         if (depth !== 0) continue;
-        const word = unqualifiedKeyword(tokens, i);
+        const word = unqualifiedKeyword(tokens, i, analysis);
         if (word === 'CASE') {
           caseDepth += 1;
           continue;
@@ -981,8 +1006,8 @@ function isBoundedConjunct(
           if (lowStart >= lowEnd || highStart >= end) return false;
           if (containsTimestampRef(tokens, lowStart, lowEnd, timestampAliases)) return false;
           if (containsTimestampRef(tokens, highStart, end, timestampAliases)) return false;
-          if (hasInvalidBoundOperand(tokens, lowStart, lowEnd)) return false;
-          if (hasInvalidBoundOperand(tokens, highStart, end)) return false;
+          if (hasInvalidBoundOperand(tokens, lowStart, lowEnd, analysis)) return false;
+          if (hasInvalidBoundOperand(tokens, highStart, end, analysis)) return false;
           return true;
         }
       }
@@ -993,13 +1018,13 @@ function isBoundedConjunct(
     const rhsStart = operator.next;
     if (rhsStart >= end) return false;
     if (containsTimestampRef(tokens, rhsStart, end, timestampAliases)) return false;
-    if (hasInvalidBoundOperand(tokens, rhsStart, end)) return false;
+    if (hasInvalidBoundOperand(tokens, rhsStart, end, analysis)) return false;
     return (
       operator.op === '>' || operator.op === '>=' || operator.op === '=' || operator.op === '=='
     );
   }
 
-  const comparison = findTopLevelComparison(tokens, start, end);
+  const comparison = findTopLevelComparison(tokens, start, end, analysis);
   if (comparison === undefined || comparison.index === start) return false;
   const rhsStart = comparison.next;
   if (rhsStart >= end) return false;
@@ -1007,7 +1032,7 @@ function isBoundedConjunct(
   if (bare === undefined || bare.next !== end) return false;
   if (!qualifierMatches(bare.qualifier, relation, multiTable)) return false;
   if (containsTimestampRef(tokens, start, comparison.index, timestampAliases)) return false;
-  if (hasInvalidBoundOperand(tokens, start, comparison.index)) return false;
+  if (hasInvalidBoundOperand(tokens, start, comparison.index, analysis)) return false;
   return (
     comparison.op === '<' ||
     comparison.op === '<=' ||
@@ -1022,15 +1047,20 @@ function whereHasTimestampLowerBound(
   end: number,
   relation: TimestampRelation,
   multiTable: boolean,
-  timestampAliases: ReadonlySet<string>
+  timestampAliases: ReadonlySet<string>,
+  analysis: TokenAnalysis
 ): boolean {
-  if (hasTopLevelOr(tokens, start, end)) return false;
-  return splitTopLevelConjuncts(tokens, start, end).some(([itemStart, itemEnd]) =>
-    isBoundedConjunct(tokens, itemStart, itemEnd, relation, multiTable, timestampAliases)
+  if (hasTopLevelOr(tokens, start, end, analysis)) return false;
+  return splitTopLevelConjuncts(tokens, start, end, analysis).some(([itemStart, itemEnd]) =>
+    isBoundedConjunct(tokens, itemStart, itemEnd, relation, multiTable, timestampAliases, analysis)
   );
 }
 
-function collectTimestampEdits(sql: string, tokens: readonly Token[]): SqlEdit[] | null {
+function collectTimestampEdits(
+  sql: string,
+  tokens: readonly Token[],
+  analysis: TokenAnalysis
+): SqlEdit[] | null {
   const root: TimestampGroup = {
     close: null,
     scope: null,
@@ -1039,7 +1069,7 @@ function collectTimestampEdits(sql: string, tokens: readonly Token[]): SqlEdit[]
   };
   const groups: TimestampGroup[] = [root];
   const scopes: TimestampScope[] = [];
-  const timestampAliases = timestampDerivedNames(derivedColumns(tokens));
+  const timestampAliases = timestampDerivedNames(derivedColumns(tokens, analysis));
   let invalidRelation = false;
   const rawTokenText = (token: Token | undefined): string | null =>
     token?.start === undefined || token?.end === undefined
@@ -1078,7 +1108,7 @@ function collectTimestampEdits(sql: string, tokens: readonly Token[]): SqlEdit[]
   for (let i = 0; i < tokens.length; i += 1) {
     const group = groups[groups.length - 1];
     const token = tokens[i];
-    const word = unqualifiedKeyword(tokens, i);
+    const word = unqualifiedKeyword(tokens, i, analysis);
     const symbol = punctuation(token);
 
     if (symbol === '(' || symbol === '[') {
@@ -1205,7 +1235,8 @@ function collectTimestampEdits(sql: string, tokens: readonly Token[]): SqlEdit[]
         clause.exprEnd,
         relation,
         multiTable,
-        timestampAliases
+        timestampAliases,
+        analysis
       );
     };
     const missingRelations = scope.relations.filter(
@@ -1305,7 +1336,8 @@ export function guardAeSql(sql: string): GuardedSql | null {
     };
   }
   if (first !== 'SELECT' || tokens.length === 1) return null;
-  const timestampEdits = collectTimestampEdits(normalizedSql, tokens);
+  const analysis = analyzeTokens(tokens);
+  const timestampEdits = collectTimestampEdits(normalizedSql, tokens, analysis);
   if (timestampEdits === null) return null;
 
   const frames: { close: ')' | ']' | null; clause: 'list' | 'from' | 'scalar' }[] = [];
@@ -1315,7 +1347,7 @@ export function guardAeSql(sql: string): GuardedSql | null {
   let consumedOffsetIndex = -1;
   for (let i = 1; i < tokens.length; i++) {
     const token = tokens[i];
-    const word = unqualifiedKeyword(tokens, i);
+    const word = unqualifiedKeyword(tokens, i, analysis);
     const symbol = punctuation(token);
     if (symbol === ';' || (word !== undefined && FORBIDDEN_KEYWORD.test(word))) return null;
     if (symbol === ',' && frame.clause === 'scalar') return null;
@@ -1327,7 +1359,7 @@ export function guardAeSql(sql: string): GuardedSql | null {
       if (source !== 'derived') target ??= source;
       frame.clause = 'from';
     } else if (word === 'GROUP' || word === 'ORDER') {
-      if (unqualifiedKeyword(tokens, i + 1) !== 'BY') return null;
+      if (unqualifiedKeyword(tokens, i + 1, analysis) !== 'BY') return null;
       frame.clause = 'list';
     } else if (word === 'WINDOW') {
       frame.clause = 'list';
@@ -1345,7 +1377,7 @@ export function guardAeSql(sql: string): GuardedSql | null {
             ? { value: Number(next.numericText), start: next.start, end: next.end }
             : undefined;
         const offsetValue =
-          unqualifiedKeyword(tokens, i + 2) === 'OFFSET' &&
+          unqualifiedKeyword(tokens, i + 2, analysis) === 'OFFSET' &&
           offsetVal?.kind === 'literal' &&
           offsetVal.numericText !== undefined &&
           /^\d+$/.test(offsetVal.numericText)
@@ -1355,10 +1387,10 @@ export function guardAeSql(sql: string): GuardedSql | null {
         const endsAfterSimpleOffset = offsetValue !== undefined && tokens[i + 4] === undefined;
         const hasValidOffset = offsetValue === undefined || offsetValue <= MAX_AE_TOP_LEVEL_OFFSET;
         const isLimitBy =
-          unqualifiedKeyword(tokens, i + 2) === 'BY' ||
-          (unqualifiedKeyword(tokens, i + 2) === 'OFFSET' &&
+          unqualifiedKeyword(tokens, i + 2, analysis) === 'BY' ||
+          (unqualifiedKeyword(tokens, i + 2, analysis) === 'OFFSET' &&
             offsetValue !== undefined &&
-            unqualifiedKeyword(tokens, i + 4) === 'BY');
+            unqualifiedKeyword(tokens, i + 4, analysis) === 'BY');
         if (
           topLevelLimit === undefined &&
           limitLiteral !== undefined &&
@@ -1373,7 +1405,7 @@ export function guardAeSql(sql: string): GuardedSql | null {
           hasValidOffset &&
           isLimitBy
         ) {
-          if (unqualifiedKeyword(tokens, i + 2) === 'OFFSET') consumedOffsetIndex = i + 2;
+          if (unqualifiedKeyword(tokens, i + 2, analysis) === 'OFFSET') consumedOffsetIndex = i + 2;
           topLevelLimit = { kind: 'limitBy' };
         } else if (
           topLevelLimit?.kind === 'limitBy' &&
@@ -1406,7 +1438,7 @@ export function guardAeSql(sql: string): GuardedSql | null {
   // Non-simple top-level LIMIT forms (expressions, `LIMIT n,m`) and standalone OFFSET cannot
   // be clamped to the row cap, so they are rejected instead of reaching upstream uncapped.
   if (topLevelLimit?.kind === 'other') return null;
-  const sensitiveNames = sensitiveDerivedNames(derivedColumns(tokens));
+  const sensitiveNames = sensitiveDerivedNames(derivedColumns(tokens, analysis));
   // Redaction matches output names, so a sensitive value needs an alias this guard can read.
   if (sensitiveNames.has(UNNAMED_COLUMN)) return null;
   return {

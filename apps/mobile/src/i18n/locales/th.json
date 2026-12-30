@@ -1680,6 +1680,23 @@
         "disabled": "การเลือกทรัพยากรประมวลผลไม่ได้เปิดใช้งานสำหรับองค์กรนี้",
         "notOffered": "ทรัพยากรประมวลผลนี้ไม่มีการให้บริการแล้ว"
       }
+    },
+    "computeNotice": {
+      "fallbackTitle": "คอมพิวต์ที่เลือกไม่พร้อมใช้งาน",
+      "fallbackDefaultReason": "การจัดสรรคอมพิวต์ที่เลือกไม่พร้อมใช้งาน",
+      "fallbackRunsOnDefault": "การตรวจสอบโค้ดทำงานบนคอมพิวต์เริ่มต้นของ Kilo",
+      "byocTitle": "การตรวจสอบโค้ดใช้คอมพิวต์คลาวด์ของคุณ",
+      "byocDescription": "การตรวจสอบโค้ดแต่ละครั้งทำงานบน {{compute}} ผู้ให้บริการคลาวด์ของคุณจะเรียกเก็บค่าคอมพิวต์นั้นกับบัญชีของคุณ เครดิต Kilo ครอบคลุมเฉพาะการใช้งานโมเดล",
+      "errorTitle": "ราคาของ Cloud Agent ไม่พร้อมใช้งาน",
+      "errorDescription": "การตรวจสอบโค้ดใช้ Cloud Agents เราไม่สามารถตรวจสอบการเรียกเก็บค่าคอมพิวต์สำหรับบัญชีนี้ได้",
+      "policyTitle": "คอมพิวต์สำหรับการตรวจสอบโค้ด",
+      "policyIncluded": "รวมอยู่แล้ว",
+      "policyRollout": "ไม่มีค่าใช้จ่าย (ช่วงเริ่มใช้งาน)",
+      "policyUnavailable": "ไม่พร้อมใช้งานสำหรับการตรวจสอบโค้ด",
+      "paidTitle": "การตรวจสอบโค้ดใช้ Cloud Agents แบบชำระเงิน",
+      "paidDescription": "การตรวจสอบโค้ดแต่ละครั้งใช้คอมพิวต์ของ Cloud Agent ซึ่งเป็นทรัพยากรแบบชำระเงิน",
+      "paidUsage": "การใช้งานคอมพิวต์: {{rate}} ค่าใช้จ่ายคอมพิวต์จะถูกเรียกเก็บจากเครดิต Kilo ของคุณ แยกต่างหากจากการใช้งานโมเดล",
+      "priceUnavailable": "ราคาไม่พร้อมใช้งาน"
     }
   },
   "securityAgent": {
@@ -5015,7 +5032,8 @@
     "metadataFailureProvider": "ข้อผิดพลาดผู้ให้บริการ",
     "metadataFailureTool": "ข้อผิดพลาดเครื่องมือ",
     "metadataStopped": "รอบล่าสุดถูกหยุด",
-    "metadataFailureOther": "ข้อผิดพลาดที่ไม่ระบุ"
+    "metadataFailureOther": "ข้อผิดพลาดที่ไม่ระบุ",
+    "capped": "กำลังแสดงรายงานล่าสุด"
   },
   "systemSearch": {
     "couldNotOpenResult": "ไม่สามารถเปิดผลการค้นหานี้ได้"
@@ -5180,6 +5198,7 @@
     "triggers": {
       "title": "ทริกเกอร์และเว็บฮุค",
       "subtitle": "ทำให้การรัน Cloud Agent เป็นอัตโนมัติจากการเรียกเว็บฮุคหรือตามกำหนดเวลา",
+      "capped": "กำลังแสดงทริกเกอร์ล่าสุด",
       "new": "ทริกเกอร์ใหม่",
       "create": "สร้างทริกเกอร์",
       "emptyTitle": "ยังไม่มีทริกเกอร์",
@@ -5401,7 +5420,24 @@
     "enableNewModels": "เปิดใช้งานโมเดลใหม่ตามค่าเริ่มต้น",
     "enableNewModelsNote": "สมาชิกสามารถใช้โมเดลใหม่ได้ทันทีที่ผู้ให้บริการที่เปิดใช้งานมีโมเดลเหล่านั้นให้ใช้",
     "disableNewModelsNote": "โมเดลใหม่จะยังคงปิดใช้งานจนกว่าผู้ดูแลระบบจะเปิดใช้งานบนแท็บโมเดล โมเดลใหม่แต่ละรายการจะแสดงอยู่ในบันทึกการตรวจสอบ",
-    "newModelsAutoTierRefusal": "แทนที่ระดับ Organization Auto ใดก็ตามที่ใช้เป็นเส้นทางหรือทางสำรองก่อนปิดใช้งานโมเดลใหม่ตามค่าเริ่มต้น"
+    "newModelsAutoTierRefusal": "แทนที่ระดับ Organization Auto ใดก็ตามที่ใช้เป็นเส้นทางหรือทางสำรองก่อนปิดใช้งานโมเดลใหม่ตามค่าเริ่มต้น",
+    "providersFilteredEmpty": "ไม่มีผู้ให้บริการที่ตรงกับตัวกรองเหล่านี้",
+    "providerFiltersTitle": "ตัวกรองผู้ให้บริการ",
+    "providerFiltersOpen": "ตัวกรอง",
+    "providerFilterNoTraining": "ไม่มีการฝึกโมเดล",
+    "providerFilterZdr": "ไม่เก็บข้อมูล (ZDR)",
+    "providerFilterReported": "รายงานแล้ว",
+    "providerFilterNotGuaranteed": "ไม่รับประกัน",
+    "providerFilterLocation": "สำนักงานใหญ่",
+    "providerFilterLocationEmpty": "ไม่มีข้อมูลสำนักงานใหญ่",
+    "providerFilterChipNoTraining": "ไม่มีการฝึกโมเดล: {{value}}",
+    "providerFilterChipZdr": "ZDR: {{value}}",
+    "providerFilterChipLocation": "ที่ตั้ง: {{value}}",
+    "providerFilterRemove": "ลบ {{filter}}",
+    "providerMetadataError": "ไม่สามารถโหลดรายละเอียดผู้ให้บริการได้",
+    "providerMetadataErrorDescription": "ลองอีกครั้งเพื่อดูป้ายนโยบายและตัวกรองสำนักงานใหญ่",
+    "providerBadgeSafetyOnly": "เฉพาะความปลอดภัย",
+    "providerBadgeByokRequired": "ต้องใช้ BYOK"
   },
   "settingsSearch": {
     "placeholder": "ค้นหาการตั้งค่า",
@@ -5434,7 +5470,14 @@
     "billingDateRenewsAt": "ต่ออายุเมื่อ",
     "attentionPastDue": "ต้องชำระเงินให้เรียบร้อยก่อน {{date}}",
     "attentionPendingCancellation": "สิทธิ์การเข้าถึงยังใช้งานได้จนถึง {{date}}",
-    "staleRefresh": "ไม่สามารถรีเฟรชแผนการเขียนโค้ดของคุณได้"
+    "staleRefresh": "ไม่สามารถรีเฟรชแผนการเขียนโค้ดของคุณได้",
+    "cancelDialogTitle": "ยกเลิก {{plan}}?",
+    "cancelDialogMessage": "การสมัครใช้ {{plan}} ของคุณยังคงใช้งานได้จนถึง {{date}} เมื่อถึงเวลานั้นจะหยุดเรียกเก็บเงิน Kilo จะลบคีย์ {{provider}} ที่ติดตั้งไว้หากคุณยังไม่ได้เปลี่ยนคีย์ และจะเพิกถอนข้อมูลรับรองที่ออกให้สำหรับการสมัครใช้นี้",
+    "cancelAtPeriodEnd": "ยกเลิกเมื่อสิ้นสุดรอบบิล",
+    "keepSubscription": "คงการสมัครใช้ไว้",
+    "cancelled": "การสมัครใช้แผนการเขียนโค้ดจะถูกยกเลิกเมื่อสิ้นสุดรอบบิล",
+    "detailEmptyTitle": "ไม่พบการสมัครใช้",
+    "detailEmptyDescription": "การสมัครใช้แผนการเขียนโค้ดนี้ไม่พร้อมใช้งานแล้ว"
   },
   "ssh": {
     "title": "SSH",

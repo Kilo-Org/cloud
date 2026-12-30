@@ -2,6 +2,7 @@ import { encryptedDatabase } from '@/lib/persist/encrypted-kv';
 import { clearChatBackends, waitForChatBackendsClear } from './backend-store';
 import { forgetKiloMcp, forgetMcpEnabled } from './kilo-mcp';
 import { clearNativeToolSchemaCache } from './native-request';
+import { clearNativeToolOmissionCache } from './native-tool-omission-cache';
 import { forgetQuestions } from './pending';
 import { releaseEveryChat } from './registry';
 import { forgetRemoteMcp } from './remote-mcp';
@@ -28,6 +29,7 @@ export function forgetMcpState(): void {
     clearSettingsToolsEnabled,
     clearChatBackends,
     clearNativeToolSchemaCache,
+    clearNativeToolOmissionCache,
   ] as const;
   for (const clear of clears) {
     try {

@@ -394,15 +394,7 @@ export async function runApproveTask(
  */
 async function applyLanguageBestEffort(): Promise<void> {
   try {
-    // The import does double duty: it registers the Android sink the refreshed
-    // surfaces have to reach, and it hands over the one language step a
-    // headless process has nothing else to run.
-    //
-    // Loaded on task fire, not at app entry: the widget register module pulls in
-    // the widget sink and an `AppState` listener, which this chain's own task
-    // never needs.
-    const { applyWidgetLanguage } = await import('./register');
-    await applyWidgetLanguage();
+    await applyStoredLanguage();
   } catch {
     // Swallowed by design; see the doc comment above.
   }

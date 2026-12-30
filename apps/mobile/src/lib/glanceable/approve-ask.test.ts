@@ -55,7 +55,7 @@ vi.mock('@/lib/active-sessions-live', () => ({ buildActiveSessionsTrayInput }));
 vi.mock('@/lib/auth/app-unlock-preference', () => ({ readAppUnlockPreference }));
 const readWaitingAsk = vi.fn();
 const recordWaitingAsk = vi.fn();
-const getWaitingAsk = vi.fn(() => null);
+const getWaitingAsk = vi.fn<() => object | null>(() => null);
 vi.mock('./waiting-ask', () => ({ readWaitingAsk, recordWaitingAsk, getWaitingAsk }));
 const createGlanceablePublisher = vi.fn();
 vi.mock('./create-publisher', () => ({ createGlanceablePublisher }));
@@ -84,6 +84,12 @@ const { ackSessionAttention, isAttentionAcked, __resetSessionAttentionForTests }
   await import('@/lib/session-attention');
 const { _resetGlanceablePersistForTests, adoptGlanceableScopeKey } =
   await import('@/lib/glanceable/persist');
+const {
+  _askBoundListenerCountForTests,
+  _resetAskBindingForTests,
+  _setAskBindingForTests,
+  recordSelectedAsk,
+} = await import('@/lib/glanceable/ask-binding');
 
 function connectedFrame(permissionIds: readonly string[]): CloudAgentEvent {
   return {
@@ -949,10 +955,95 @@ describe('refreshGlanceableSnapshot', () => {
     expect(fetchRows).toHaveBeenCalledTimes(1);
     expect(publisher.handleSessions).toHaveBeenCalledTimes(1);
     expect(publisher.handleSessions).toHaveBeenCalledWith(rows, ctx);
-    // The frame is written again after the ask's request binding settles, so
-    // the card the headless process leaves behind offers Approve for the ask it
-    // names.
-    expect(publisher.redraw).toHaveBeenCalledTimes(1);
+    // No request binding landed during the refresh, so there is nothing to
+    // redraw and the frame written by the derive stands.
+    expect(publisher.redraw).not.toHaveBeenCalled();
+  });
+
+  it('redraws once when the request binding lands during the refresh', async () => {
+    const ask = {
+      kiloSessionId: 'ses_2',
+      status: 'permission',
+      isCloudAgent: true,
+      scopeKey: 'scope',
+      organizationId: null,
+      userId: 'user_1',
+      recordedAt: 1,
+      statusUpdatedAt: '2026-01-01T00:00:00.000Z',
+      boundPermissionId: null,
+    };
+    getWaitingAsk.mockReturnValue(ask);
+    _setAskBindingForTests({
+      read: async () => ({ permissionId: 'perm_1', cloudAgentSessionId: 'agent_1' }),
+    });
+    const publisher = makePublisher();
+    const rows = [{ id: 'ses_2', status: 'permission' }];
+    const fetchRows = vi.fn(async () => {
+      recordSelectedAsk(ask);
+      return rows;
+    });
+    try {
+      await refreshGlanceableSnapshot(
+        { userId: 'user_1', organizationId: null, answeredKiloSessionId: 'ses_1', askEnded: true },
+        { fetchRows, createPublisher: () => publisher, sleep: vi.fn(), deadlineMs: 0 }
+      );
+      expect(publisher.redraw).toHaveBeenCalledTimes(1);
+      expect(recordWaitingAsk).toHaveBeenCalledWith(
+        expect.objectContaining({ boundPermissionId: 'perm_1' })
+      );
+      expect(_askBoundListenerCountForTests()).toBe(0);
+    } finally {
+      _resetAskBindingForTests();
+      getWaitingAsk.mockReturnValue(null);
+    }
+  });
+
+  it('does not redraw when no binding landed and unsubscribes when the fetch fails', async () => {
+    const publisher = makePublisher();
+    const fetchRows = vi.fn(async () => {
+      throw new Error('offline');
+    });
+    await refreshGlanceableSnapshot(
+      { userId: 'user_1', organizationId: null, answeredKiloSessionId: 'ses_1', askEnded: true },
+      { fetchRows, createPublisher: () => publisher, sleep: vi.fn() }
+    );
+    expect(publisher.redraw).not.toHaveBeenCalled();
+    expect(_askBoundListenerCountForTests()).toBe(0);
+  });
+
+  it('does not redraw when the binding read fails and unsubscribes afterwards', async () => {
+    const ask = {
+      kiloSessionId: 'ses_2',
+      status: 'permission',
+      isCloudAgent: true,
+      scopeKey: 'scope',
+      organizationId: null,
+      userId: 'user_1',
+      recordedAt: 1,
+      statusUpdatedAt: '2026-01-01T00:00:00.000Z',
+      boundPermissionId: null,
+    };
+    getWaitingAsk.mockReturnValue(ask);
+    _setAskBindingForTests({ read: async () => null });
+    const publisher = makePublisher();
+    const fetchRows = vi.fn(async () => {
+      recordSelectedAsk(ask);
+      return [{ id: 'ses_2', status: 'permission' }];
+    });
+    try {
+      await refreshGlanceableSnapshot(
+        { userId: 'user_1', organizationId: null, answeredKiloSessionId: 'ses_1', askEnded: true },
+        { fetchRows, createPublisher: () => publisher, sleep: vi.fn(), deadlineMs: 0 }
+      );
+      expect(publisher.redraw).not.toHaveBeenCalled();
+      expect(recordWaitingAsk).not.toHaveBeenCalledWith(
+        expect.objectContaining({ boundPermissionId: 'perm_1' })
+      );
+      expect(_askBoundListenerCountForTests()).toBe(0);
+    } finally {
+      _resetAskBindingForTests();
+      getWaitingAsk.mockReturnValue(null);
+    }
   });
 
   it('counts a raise the answer acked as answered while its tray row still trails', async () => {
@@ -1199,7 +1290,7 @@ describe('refreshGlanceableSnapshot', () => {
     expect(fetchRows).toHaveBeenCalledTimes(1);
     expect(fetchSessionStatus).not.toHaveBeenCalled();
     expect(publisher.handleSessions).toHaveBeenCalledTimes(1);
-    expect(publisher.redraw).toHaveBeenCalledTimes(1);
+    expect(publisher.redraw).not.toHaveBeenCalled();
   });
 
   it('refetches the tray through the shared tray input and the shared publisher', async () => {

@@ -24,7 +24,12 @@ const kvReads = vi.hoisted(() => ({
   chunkSizes: [] as number[],
   scopes: [] as string[],
 }));
-const kvWrites = vi.hoisted(() => ({ imageSets: 0 }));
+const kvWrites = vi.hoisted(() => ({
+  imageSets: 0,
+  imageRemoves: 0,
+  keyPrefixes: [] as string[],
+  failMetadataSet: false,
+}));
 vi.mock('@/lib/persist/encrypted-kv', () => ({
   getItem: (scope: string, key: string) => {
     kvReads.getItem += 1;
@@ -45,22 +50,48 @@ vi.mock('@/lib/persist/encrypted-kv', () => ({
   },
   setItem: async (scope: string, key: string, value: string) => {
     await Promise.resolve();
+    if (kvWrites.failMetadataSet && scope === 'chat-kept-questions') {
+      throw new Error('metadata write failed');
+    }
     if (scope === 'chat-kept-question-images') {
       kvWrites.imageSets += 1;
     }
     stored.set(`${scope}:${key}`, value);
   },
+  setItems: async (scope: string, items: readonly { k: string; value: string }[]) => {
+    await Promise.resolve();
+    if (scope === 'chat-kept-question-images') {
+      kvWrites.imageSets += 1;
+    }
+    for (const { k: key, value } of items) {
+      stored.set(`${scope}:${key}`, value);
+    }
+  },
   removeItem: async (scope: string, key: string) => {
     await Promise.resolve();
+    if (scope === 'chat-kept-question-images') {
+      kvWrites.imageRemoves += 1;
+    }
     stored.delete(`${scope}:${key}`);
   },
-  listEntries: (scope: string) => {
-    const prefix = `${scope}:`;
-    return Promise.resolve(
-      [...stored.keys()]
-        .filter(full => full.startsWith(prefix))
-        .map(full => ({ k: full.slice(prefix.length), updatedAt: 0 }))
-    );
+  removeItems: async (scope: string, keys: readonly string[]) => {
+    await Promise.resolve();
+    if (scope === 'chat-kept-question-images') {
+      kvWrites.imageRemoves += 1;
+    }
+    for (const key of keys) {
+      stored.delete(`${scope}:${key}`);
+    }
+  },
+  removeKeyPrefix: async (scope: string, prefix: string) => {
+    await Promise.resolve();
+    kvWrites.keyPrefixes.push(`${scope}:${prefix}`);
+    const fullPrefix = `${scope}:${prefix}`;
+    for (const key of stored.keys()) {
+      if (key.startsWith(fullPrefix)) {
+        stored.delete(key);
+      }
+    }
   },
   // Only the record this reader saw: a newer question in the gap survives.
   removeItemIfValue: (scope: string, key: string, value: string) =>
@@ -82,6 +113,9 @@ beforeEach(() => {
   kvReads.chunkSizes.length = 0;
   kvReads.scopes.length = 0;
   kvWrites.imageSets = 0;
+  kvWrites.imageRemoves = 0;
+  kvWrites.keyPrefixes.length = 0;
+  kvWrites.failMetadataSet = false;
 });
 
 describe('the reason a question failed', () => {
@@ -502,6 +536,44 @@ describe('kept question images', () => {
   const imageRowKeys = () =>
     [...stored.keys()].filter(key => key.startsWith('chat-kept-question-images:'));
 
+  it('writes every fresh image row in one batch call', async () => {
+    await replaceKept('batched-images', [
+      entry('a', [image, { media: 'image/jpeg', data: 'V0hZ' }]),
+      entry('b'),
+    ]);
+
+    expect(kvWrites.imageSets).toBe(1);
+    expect(imageRowKeys()).toHaveLength(2);
+    const kept = await keptIn('batched-images');
+    expect(kept[0]?.images).toEqual([image, { media: 'image/jpeg', data: 'V0hZ' }]);
+    expect(kept[1]?.images).toEqual([image]);
+  });
+
+  it('removes multiple orphaned image rows in one batch call', async () => {
+    await replaceKept('batched-orphans', [
+      entry('a', [image, { media: 'image/jpeg', data: 'V0hZ' }]),
+      entry('b'),
+    ]);
+    kvWrites.imageRemoves = 0;
+
+    await replaceKept('batched-orphans', [entry('c', [])]);
+
+    expect(kvWrites.imageRemoves).toBe(1);
+    expect(imageRowKeys()).toEqual([]);
+  });
+
+  it('rolls back newly written image rows in one batch call when metadata fails', async () => {
+    kvWrites.failMetadataSet = true;
+    kvWrites.imageRemoves = 0;
+
+    await expect(
+      replaceKept('rollback-images', [entry('a', [image, { media: 'image/jpeg', data: 'V0hZ' }])])
+    ).rejects.toThrow('metadata write failed');
+
+    expect(kvWrites.imageRemoves).toBe(1);
+    expect(imageRowKeys()).toEqual([]);
+  });
+
   it('stores image payloads in their own encrypted rows and resolves them back', async () => {
     await replaceKept('kept-images', [entry('a')]);
 
@@ -554,6 +626,27 @@ describe('kept question images', () => {
 
     expect(imageRowKeys()).toEqual([
       expect.stringContaining('chat-kept-question-images:other-chat:'),
+    ]);
+  });
+
+  it('forgets image rows with one prefix delete and no per-key image work', async () => {
+    stored.set(
+      'chat-kept-question-images:forgotten-batch:orphan-ref',
+      JSON.stringify({ media: image.media, data: image.data })
+    );
+    await replaceKept('forgotten-batch', [entry('a')]);
+    await replaceKept('forgotten-batch-extra', [entry('b')]);
+    kvReads.getItem = 0;
+    kvWrites.imageRemoves = 0;
+    kvWrites.keyPrefixes.length = 0;
+
+    await forgetQuestions('forgotten-batch');
+
+    expect(kvReads.getItem).toBe(0);
+    expect(kvWrites.imageRemoves).toBe(0);
+    expect(kvWrites.keyPrefixes).toEqual(['chat-kept-question-images:forgotten-batch:']);
+    expect(imageRowKeys()).toEqual([
+      expect.stringContaining('chat-kept-question-images:forgotten-batch-extra:'),
     ]);
   });
 

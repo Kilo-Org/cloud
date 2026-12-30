@@ -169,7 +169,29 @@ it('reports the same anchor when a deleted row is tapped', () => {
     throw new Error('Deleted row is not tappable');
   }
   rendered.props.onTap();
-  expect(onTapLine).toHaveBeenCalledWith(
-    expect.objectContaining({ side: 'deletions', lineNumber: 2 })
-  );
+  expect(onTapLine).toHaveBeenCalledWith({ side: 'deletions', lineNumber: 2 });
+});
+
+it('parses a patch once on mount and emits no quote data when rows are tapped', () => {
+  const lines = Array.from({ length: 40 }, (_, index) => ` line${index}`);
+  const patch = ['@@ -1,40 +1,40 @@', ...lines, ''].join('\n');
+  vi.mocked(parsePatch).mockClear();
+  const onTapLine = vi.fn((_line: unknown): void => undefined);
+  const mounted = mountFileView({
+    patchState: { status: 'available', patch },
+    onTapLine,
+  });
+  expect(vi.mocked(parsePatch)).toHaveBeenCalledTimes(1);
+  const list = flashListProps(mounted);
+  const rows = list.data.filter((row): row is LineRow => row.kind === 'line');
+  expect(rows).toHaveLength(40);
+  for (const [index, row] of rows.entries()) {
+    const rendered = list.renderItem({ item: row, index, separators: {} });
+    rendered.props.onTap?.();
+  }
+  expect(onTapLine).toHaveBeenCalledTimes(40);
+  for (const [payload] of onTapLine.mock.calls) {
+    expect(Object.keys(payload as object).sort()).toEqual(['lineNumber', 'side']);
+  }
+  expect(vi.mocked(parsePatch)).toHaveBeenCalledTimes(1);
 });

@@ -3,10 +3,18 @@
  *
  * No React and no React Native imports: every function here is unit-tested
  * directly in `profile-list-model.test.ts`. The screens own rendering; this
- * module owns the section ordering and the effective-default rule. The count
- * summary the row subtitle shows comes from `profileCountItems`, the one path
- * every profile surface shares.
+ * module owns the section ordering, the effective-default rule, and the flat
+ * list items the virtualized list renders. The count summary each row shows
+ * comes from `profileCountItems`, the one path every profile surface shares.
  */
+
+import { type TFunction } from 'i18next';
+
+import {
+  formatProfileCountItems,
+  type ProfileCountCounts,
+  profileCountItems,
+} from '@/lib/profile-count-labels';
 
 export type ProfileSectionKey = 'organization' | 'personal';
 
@@ -25,6 +33,51 @@ export type ProfileSection<TProfile> = {
   titleKey?: string;
   profiles: TProfile[];
 };
+
+/** Where a grouped row sits inside its card, matching `RowGroupPosition`. */
+type ProfileListRowPosition = 'only' | 'first' | 'middle' | 'last';
+
+type ProfileListRowSource = ProfileCountCounts & {
+  id: string;
+  name: string;
+  isDefault: boolean;
+};
+
+type ProfileListHeadingItem = {
+  kind: 'section-heading';
+  key: string;
+  owner: ProfileSectionKey;
+  label: string;
+};
+
+type ProfileListProfileItem<TProfile extends ProfileListRowSource> = {
+  kind: 'profile';
+  key: string;
+  profile: TProfile;
+  subtitle: string;
+  isDefault: boolean;
+  accessibilityLabel: string;
+  position: ProfileListRowPosition;
+};
+
+type ProfileListRepoHeadingItem = {
+  kind: 'repo-heading';
+  key: string;
+  label: string;
+};
+
+type ProfileListRepoDefaultsItem = {
+  kind: 'repo-defaults';
+  key: string;
+  title: string;
+  accessibilityLabel: string;
+};
+
+export type ProfileListItem<TProfile extends ProfileListRowSource> =
+  | ProfileListHeadingItem
+  | ProfileListProfileItem<TProfile>
+  | ProfileListRepoHeadingItem
+  | ProfileListRepoDefaultsItem;
 
 /**
  * Group profiles into the sections the list renders. A personal context is a
@@ -78,4 +131,99 @@ export function isEffectiveDefault(
   effectiveDefaultId: string | null
 ): boolean {
   return effectiveDefaultId === null ? profile.isDefault : profile.id === effectiveDefaultId;
+}
+
+function rowPosition(index: number, count: number): ProfileListRowPosition {
+  if (count === 1) {
+    return 'only';
+  }
+  if (index === 0) {
+    return 'first';
+  }
+  return index === count - 1 ? 'last' : 'middle';
+}
+
+function profileAccessibilityLabel({
+  profile,
+  subtitle,
+  isDefault,
+  t,
+}: Readonly<{
+  profile: ProfileListRowSource;
+  subtitle: string;
+  isDefault: boolean;
+  t: TFunction;
+}>): string {
+  // The star is a visual mark inside the pressable row, so the row's own name
+  // has to carry the state it announces. TalkBack never reads
+  // `accessibilityHint` (React Native maps it to the node's tooltip), so the
+  // action belongs in the name as well.
+  return [
+    profile.name,
+    subtitle,
+    isDefault ? t('profiles.defaultSectionTitle') : '',
+    t('profiles.openHint'),
+  ]
+    .filter(part => part.length > 0)
+    .join(', ');
+}
+
+/**
+ * Flatten the owner sections into the items one virtualized list renders:
+ * section headings, profile rows with their memoizable view data and group
+ * position, then the trailing Repositories heading and repo-defaults entry
+ * whenever at least one profile exists.
+ */
+export function buildProfileListItems<TProfile extends ProfileListRowSource>({
+  sections,
+  effectiveDefaultId,
+  t,
+  ownerLabel,
+}: Readonly<{
+  sections: readonly ProfileSection<TProfile>[];
+  effectiveDefaultId: string | null;
+  t: TFunction;
+  ownerLabel: (owner: ProfileSectionKey) => string;
+}>): ProfileListItem<TProfile>[] {
+  const items: ProfileListItem<TProfile>[] = [];
+  for (const section of sections) {
+    const count = section.profiles.length;
+    if (count > 0) {
+      if (section.titleKey) {
+        items.push({
+          kind: 'section-heading',
+          key: `section:${section.key}`,
+          owner: section.key,
+          label: ownerLabel(section.key),
+        });
+      }
+      for (const [index, profile] of section.profiles.entries()) {
+        const subtitle = formatProfileCountItems(t, profileCountItems(profile)).join(' · ');
+        const isDefault = isEffectiveDefault(profile, effectiveDefaultId);
+        items.push({
+          kind: 'profile',
+          key: `profile:${profile.id}`,
+          profile,
+          subtitle,
+          isDefault,
+          accessibilityLabel: profileAccessibilityLabel({ profile, subtitle, isDefault, t }),
+          position: rowPosition(index, count),
+        });
+      }
+    }
+  }
+  if (items.length > 0) {
+    items.push({
+      kind: 'repo-heading',
+      key: 'repo-heading',
+      label: t('common.repositories'),
+    });
+    items.push({
+      kind: 'repo-defaults',
+      key: 'repo-defaults',
+      title: t('profiles.repoBindings.entryLabel'),
+      accessibilityLabel: t('profiles.repoBindings.title'),
+    });
+  }
+  return items;
 }

@@ -99,7 +99,8 @@
     "metadataFailureProvider": "provider error",
     "metadataFailureTool": "tool error",
     "metadataStopped": "Last turn was stopped",
-    "metadataFailureOther": "unspecified error"
+    "metadataFailureOther": "unspecified error",
+    "capped": "Showing the most recent briefs."
   },
   "nativeRemote": {
     "title": "Native remote demo",
@@ -1396,6 +1397,23 @@
     }
   },
   "codeReviewer": {
+    "computeNotice": {
+      "fallbackTitle": "Selected compute is unavailable",
+      "fallbackDefaultReason": "The selected compute allocation is unavailable.",
+      "fallbackRunsOnDefault": "Code reviews run on the Kilo default compute.",
+      "byocTitle": "Code reviews use your cloud compute",
+      "byocDescription": "Each code review runs on {{compute}}. Your cloud provider bills that compute to your account; Kilo credits cover model usage only.",
+      "errorTitle": "Cloud Agent pricing is unavailable",
+      "errorDescription": "Code reviews use Cloud Agents. We could not verify compute billing for this account.",
+      "policyTitle": "Code review compute",
+      "policyIncluded": "Included",
+      "policyRollout": "No charge (rollout)",
+      "policyUnavailable": "Unavailable for code reviews",
+      "paidTitle": "Code reviews use paid Cloud Agents",
+      "paidDescription": "Each code review uses Cloud Agent compute, a paid resource.",
+      "paidUsage": "Compute usage: {{rate}}. Compute costs are charged to your Kilo credits, separately from model usage.",
+      "priceUnavailable": "Price not available"
+    },
     "focusAreas": {
       "title": "Focus areas",
       "hint": "Leave all unselected to review everything."
@@ -4953,7 +4971,14 @@
     "billingDateRenewsAt": "Renews on",
     "attentionPastDue": "Payment recovery required before {{date}}.",
     "attentionPendingCancellation": "Access remains active through {{date}}.",
-    "staleRefresh": "Couldn't refresh your Coding Plans."
+    "staleRefresh": "Couldn't refresh your Coding Plans.",
+    "cancelDialogTitle": "Cancel {{plan}}?",
+    "cancelDialogMessage": "Your {{plan}} subscription remains active through {{date}}. At that point, billing stops, Kilo deletes the installed {{provider}} key if you have not replaced it, and revokes the credential issued for this subscription.",
+    "cancelAtPeriodEnd": "Cancel at period end",
+    "keepSubscription": "Keep subscription",
+    "cancelled": "Coding Plan subscription will cancel at period end",
+    "detailEmptyTitle": "Subscription not found",
+    "detailEmptyDescription": "This Coding Plan subscription is no longer available."
   },
   "credits": {
     "history": {
@@ -5290,6 +5315,7 @@
     "triggers": {
       "title": "Triggers & webhooks",
       "subtitle": "Automate Cloud Agent runs from a webhook call or a schedule.",
+      "capped": "Showing the most recent triggers.",
       "new": "New trigger",
       "create": "Create trigger",
       "emptyTitle": "No triggers yet",
@@ -5488,7 +5514,24 @@
     "providersNeedCatalog": "Provider switches stay read-only until the full model catalog loads. Retry above to edit them.",
     "providersEmpty": "No providers match this search.",
     "providersNone": "No providers are available for this organization.",
+    "providersFilteredEmpty": "No providers match these filters.",
     "providersUnavailable": "Couldn't load the provider list.",
+    "providerFiltersTitle": "Provider filters",
+    "providerFiltersOpen": "Filters",
+    "providerFilterNoTraining": "No training",
+    "providerFilterZdr": "Zero data retention (ZDR)",
+    "providerFilterReported": "Reported",
+    "providerFilterNotGuaranteed": "Not guaranteed",
+    "providerFilterLocation": "Headquarters",
+    "providerFilterLocationEmpty": "No headquarters information is available.",
+    "providerFilterChipNoTraining": "No training: {{value}}",
+    "providerFilterChipZdr": "ZDR: {{value}}",
+    "providerFilterChipLocation": "Location: {{value}}",
+    "providerFilterRemove": "Remove {{filter}}",
+    "providerMetadataError": "Provider details couldn't load.",
+    "providerMetadataErrorDescription": "Retry to see policy badges and headquarters filters.",
+    "providerBadgeSafetyOnly": "Safety only",
+    "providerBadgeByokRequired": "BYOK required",
     "allowAllShown": "Allow all shown",
     "denyAllShown": "Deny all shown",
     "emptyProviderList": "Allow at least one provider. An empty list blocks every Kilo model route.",

@@ -67,6 +67,7 @@ export function posthogRoutes(
   ) =>
     defineRoute({
       service: 'posthog',
+      allowWorkload: true,
       operation,
       bodySchema,
       invalidBodyMessage: `invalid PostHog ${operation} body`,

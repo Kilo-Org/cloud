@@ -4,7 +4,7 @@ import { describe, expect, it, onTestFinished } from 'vitest';
 
 import { i18n } from '@/i18n';
 
-import { type StoredChatBackend } from './backend-store';
+import { type BackendModel, type StoredChatBackend } from './backend-store';
 import {
   backendFailureKey,
   backendTargetId,
@@ -220,6 +220,110 @@ describe('persisted chat backend targets', () => {
 
   it('refuses a removed model instead of selecting another configured model', () => {
     const target = backendTargetId(first, modelId);
+    expect(() => resolveChatTarget(target, [{ ...first, models: [] }])).toThrow(
+      expect.objectContaining({ problem: 'missingModel' })
+    );
+  });
+
+  it('resolves repeated targets without rescanning immutable model ids', () => {
+    let modelIdReads = 0;
+    const trackedModel = (id: string): BackendModel => ({
+      get id() {
+        modelIdReads += 1;
+        return id;
+      },
+      name: id,
+      tools: false,
+      images: false,
+      reasoning: false,
+    });
+    const models = Array.from({ length: 32 }, (_, index) => trackedModel(`model-${index}`));
+    const backend = { ...first, id: 'tracked-backend', models };
+    const backends = [backend];
+    const target = backendTargetId(backend, 'model-31');
+
+    expect(resolveChatTarget(target, backends)).toMatchObject({
+      kind: 'custom',
+      modelId: 'model-31',
+    });
+    modelIdReads = 0;
+
+    for (let turn = 0; turn < 100; turn += 1) {
+      expect(resolveChatTarget(target, backends)).toMatchObject({
+        kind: 'custom',
+        modelId: 'model-31',
+      });
+    }
+
+    expect(modelIdReads).toBeLessThanOrEqual(100);
+  });
+
+  it('keeps first-match backend and model selection', () => {
+    const firstModel: BackendModel = {
+      id: modelId,
+      name: 'First',
+      tools: false,
+      images: false,
+      reasoning: false,
+    };
+    const duplicateModel: BackendModel = { ...firstModel, name: 'Second' };
+    const firstBackend: StoredChatBackend = {
+      ...first,
+      id: 'duplicate',
+      baseUrl: 'https://first.example/v1',
+      models: [firstModel, duplicateModel],
+    };
+    const secondBackend: StoredChatBackend = {
+      ...first,
+      id: 'duplicate',
+      baseUrl: 'https://second.example/v1',
+      models: [duplicateModel],
+    };
+    const snapshot = [firstBackend, secondBackend];
+    const target = backendTargetId(firstBackend, modelId);
+
+    expect(resolveChatTarget(target, snapshot)).toMatchObject({
+      kind: 'custom',
+      backend: firstBackend,
+      model: firstModel,
+      modelId,
+    });
+  });
+
+  it('resolves against a replacement snapshot without serving stale entries', () => {
+    const updatedModel: BackendModel = {
+      id: modelId,
+      name: 'Updated',
+      tools: true,
+      images: true,
+      reasoning: true,
+    };
+    const target = backendTargetId(first, modelId);
+    const original = [{ ...first }];
+    const replaced = [{ ...first, models: [updatedModel] }];
+
+    expect(resolveChatTarget(target, original)).toMatchObject({
+      kind: 'custom',
+      model: first.models[0],
+    });
+    expect(resolveChatTarget(target, replaced)).toMatchObject({
+      kind: 'custom',
+      model: updatedModel,
+    });
+    expect(resolveChatTarget(target, original)).toMatchObject({
+      kind: 'custom',
+      model: first.models[0],
+    });
+  });
+
+  it('preserves custom target error precedence', () => {
+    const target = backendTargetId(first, modelId);
+    expect(() => resolveChatTarget(target, [])).toThrow(
+      expect.objectContaining({ problem: 'deletedBackend' })
+    );
+    expect(() => resolveChatTarget(target, [{ ...first, revision: 2, models: [] }])).toThrow(
+      expect.objectContaining({ problem: 'staleBackend' })
+    );
     expect(() => resolveChatTarget(target, [{ ...first, models: [] }])).toThrow(
       expect.objectContaining({ problem: 'missingModel' })
     );

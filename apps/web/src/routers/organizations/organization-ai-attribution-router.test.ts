@@ -154,6 +154,45 @@ describe('organizations.aiAttribution.whoami', () => {
       message: 'This organization requires SSO sign-in',
     });
   });
+
+  it('starts membership and SSO lookups before either settles', async () => {
+    const membership = Promise.withResolvers<MembershipRole>();
+    const sso = Promise.withResolvers<void>();
+    mockEnsureMemberOrganizationAccess.mockReturnValue(membership.promise);
+    mockAssertOrganizationSso.mockReturnValue(sso.promise);
+
+    const read = caller().whoami({ organizationId: ORGANIZATION_ID });
+    for (let i = 0; i < 100; i++) {
+      if (
+        mockEnsureMemberOrganizationAccess.mock.calls.length > 0 &&
+        mockAssertOrganizationSso.mock.calls.length > 0
+      ) {
+        break;
+      }
+      await Promise.resolve();
+    }
+
+    expect(mockEnsureMemberOrganizationAccess).toHaveBeenCalledTimes(1);
+    expect(mockAssertOrganizationSso).toHaveBeenCalledTimes(1);
+
+    sso.resolve();
+    membership.resolve('member');
+    await expect(read).resolves.toMatchObject({ organization_role: 'member' });
+  });
+
+  it('reports a membership refusal ahead of an SSO refusal when both lookups reject', async () => {
+    mockEnsureMemberOrganizationAccess.mockRejectedValue(
+      new TRPCError({ code: 'UNAUTHORIZED', message: 'Membership refused' })
+    );
+    mockAssertOrganizationSso.mockRejectedValue(
+      new TRPCError({ code: 'FORBIDDEN', message: 'SSO sign-in required' })
+    );
+
+    await expect(caller().whoami({ organizationId: ORGANIZATION_ID })).rejects.toMatchObject({
+      code: 'UNAUTHORIZED',
+      message: 'Membership refused',
+    });
+  });
 });
 
 describe('organizations.aiAttribution.track', () => {

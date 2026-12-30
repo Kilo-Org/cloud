@@ -34,6 +34,13 @@ const REVIEWED_PARTITION_PARENT_MIGRATIONS = new Set([562]);
 
 type JournalEntry = { idx: number; when: number; tag: string };
 
+type SnapshotIndex = {
+  name: string;
+  columns: { expression: string; isExpression: boolean; asc: boolean; nulls: string }[];
+  where?: string;
+  concurrently?: boolean;
+};
+
 function readJournalEntries(): JournalEntry[] {
   const journal = JSON.parse(fs.readFileSync(path.join(META_DIR, '_journal.json'), 'utf-8')) as {
     entries: JournalEntry[];
@@ -542,6 +549,135 @@ describe('concurrent index migrations', () => {
     });
   });
 
+  it('keeps the briefing excerpt clearing index partial and concurrent', () => {
+    const latest = readJournalEntries().at(-1);
+    if (!latest) throw new Error('migration journal is empty');
+    const snapshotPath = path.join(
+      META_DIR,
+      `${latest.idx.toString().padStart(4, '0')}_snapshot.json`
+    );
+    const snapshot = JSON.parse(fs.readFileSync(snapshotPath, 'utf-8')) as {
+      tables: Record<
+        string,
+        {
+          indexes: Record<
+            string,
+            {
+              name: string;
+              columns: { expression: string; isExpression: boolean; asc: boolean; nulls: string }[];
+              isUnique: boolean;
+              where?: string;
+              concurrently?: boolean;
+              method?: string;
+              with?: Record<string, unknown>;
+            }
+          >;
+        }
+      >;
+    };
+
+    expect(
+      snapshot.tables['public.cli_sessions_v2']?.indexes[
+        'IDX_cli_sessions_v2_user_org_briefing_excerpt'
+      ]
+    ).toEqual({
+      name: 'IDX_cli_sessions_v2_user_org_briefing_excerpt',
+      columns: [
+        { expression: 'kilo_user_id', isExpression: false, asc: true, nulls: 'last' },
+        { expression: 'organization_id', isExpression: false, asc: true, nulls: 'last' },
+      ],
+      isUnique: false,
+      concurrently: true,
+      method: 'btree',
+      with: {},
+      where: '"cli_sessions_v2"."briefing_excerpt" IS NOT NULL',
+    });
+  });
+
+  it('serves unified session list scopes and timestamp order with non-partial concurrent indexes', () => {
+    const latest = readJournalEntries().at(-1);
+    if (!latest) throw new Error('migration journal is empty');
+    const snapshotPath = path.join(
+      META_DIR,
+      `${latest.idx.toString().padStart(4, '0')}_snapshot.json`
+    );
+    const snapshot = JSON.parse(fs.readFileSync(snapshotPath, 'utf-8')) as {
+      tables: Record<string, { indexes: Record<string, SnapshotIndex> }>;
+    };
+
+    const expected: [string, string, string][] = [
+      ['cli_sessions', 'updated_at', 'IDX_cli_sessions_user_org_updated'],
+      ['cli_sessions', 'created_at', 'IDX_cli_sessions_user_org_created'],
+      ['cli_sessions_v2', 'updated_at', 'IDX_cli_sessions_v2_user_org_updated'],
+      ['cli_sessions_v2', 'created_at', 'IDX_cli_sessions_v2_user_org_created'],
+    ];
+
+    for (const [table, timestampColumn, name] of expected) {
+      const index = snapshot.tables[`public.${table}`]?.indexes[name];
+      expect(index).toEqual({
+        name,
+        columns: [
+          { expression: 'kilo_user_id', isExpression: false, asc: true, nulls: 'last' },
+          { expression: 'organization_id', isExpression: false, asc: true, nulls: 'last' },
+          { expression: timestampColumn, isExpression: false, asc: false, nulls: 'first' },
+        ],
+        isUnique: false,
+        concurrently: true,
+        method: 'btree',
+        with: {},
+      });
+    }
+
+    // The partial top-level organization index must remain intact alongside the
+    // broader non-partial indexes.
+    expect(
+      snapshot.tables['public.cli_sessions_v2']?.indexes[
+        'IDX_cli_sessions_v2_user_org_top_level_updated'
+      ]?.where
+    ).toBe(
+      '"cli_sessions_v2"."organization_id" IS NOT NULL AND "cli_sessions_v2"."parent_session_id" IS NULL'
+    );
+
+    const tenants: (string | null)[] = [null, 'org-1'];
+    const orderColumns = ['updated_at', 'created_at'] as const;
+    const tables = ['cli_sessions', 'cli_sessions_v2'];
+    const rowsPerTenant = 40;
+    const tenantsPerUser = 17;
+    const limit = 25;
+    const unindexedWork =
+      tables.length * tenants.length * orderColumns.length * 2 * rowsPerTenant * tenantsPerUser;
+    let indexedWork = 0;
+
+    for (const table of tables) {
+      const indexes = Object.values(snapshot.tables[`public.${table}`]?.indexes ?? {});
+      for (const tenant of tenants) {
+        for (const orderColumn of orderColumns) {
+          for (const includeSubSessions of [false, true]) {
+            const serving = indexes.find(index => {
+              const where = index.where ?? '';
+              if (tenant === null && where.includes('"organization_id" IS NOT NULL')) return false;
+              if (includeSubSessions && where.includes('"parent_session_id" IS NULL')) return false;
+              const [owner, org, timestamp] = index.columns;
+              return (
+                owner?.expression === 'kilo_user_id' &&
+                org?.expression === 'organization_id' &&
+                timestamp?.expression === orderColumn &&
+                timestamp.asc === false
+              );
+            });
+            expect(serving?.name).toBeDefined();
+            indexedWork += serving
+              ? Math.min(rowsPerTenant, limit)
+              : rowsPerTenant * tenantsPerUser;
+          }
+        }
+      }
+    }
+
+    expect(indexedWork * 2).toBeLessThan(unindexedWork);
+  });
+
+  // Canonical pure-suite global schema-diff guard: do not duplicate this check in per-migration tests.
   it('has no pending schema diff against the latest migration snapshot', async () => {
     const entries = readJournalEntries();
     const latest = entries.at(-1);

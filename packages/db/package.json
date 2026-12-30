@@ -27,6 +27,7 @@
     "./microdollar-usage-v2": "./src/microdollar-usage-v2.ts",
     "./github-identity": "./src/github-identity.ts",
     "./organization-export-access": "./src/organization-export-access.ts",
+    "./organization-membership-conditions": "./src/organization-membership-conditions.ts",
     "./organization-entitlement": "./src/organization-entitlement.ts",
     "./user-data-export-file": "./src/user-data-export-file.ts",
     "./user-soft-delete": "./src/user-soft-delete.ts",

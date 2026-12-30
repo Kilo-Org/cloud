@@ -11,7 +11,7 @@ import {
   membershipCondition,
   type OrganizationColumns,
   type OrganizationMembershipColumns,
-} from '@kilocode/db';
+} from '@kilocode/db/organization-membership-conditions';
 import { organization_memberships, organizations } from '@kilocode/db/schema';
 import type { OrganizationRole } from '@kilocode/db/schema-types';
 import { and, eq, isNotNull, isNull, or, sql, type SQL } from 'drizzle-orm';

@@ -34,7 +34,9 @@ import {
   type CodeReviewExportRow,
   type CodeReviewOverviewStats,
   type CodeReviewPerformanceRow,
+  type CodeReviewOwnership,
   type CodeReviewQueueHealthData,
+  type CodeReviewWaitTimeRow,
   type OwnershipType,
 } from '@/app/admin/api/code-reviews/contracts';
 import {
@@ -277,7 +279,7 @@ function buildOwnershipFilter(
   return conditions.length > 0 ? and(...conditions) : undefined;
 }
 
-const ownershipTypeExpr = sql<string>`CASE WHEN ${cloud_agent_code_reviews.owned_by_organization_id} IS NOT NULL THEN 'organization' ELSE 'personal' END`;
+const ownershipTypeExpr = sql<CodeReviewOwnership>`CASE WHEN ${cloud_agent_code_reviews.owned_by_organization_id} IS NOT NULL THEN 'organization' ELSE 'personal' END`;
 const waitSecondsExpr = sql<number>`EXTRACT(EPOCH FROM (${cloud_agent_code_reviews.started_at} - ${cloud_agent_code_reviews.created_at}))`;
 const validStartedWaitCondition = sql`${cloud_agent_code_reviews.started_at} IS NOT NULL AND ${cloud_agent_code_reviews.started_at} >= ${cloud_agent_code_reviews.created_at}`;
 const attemptWaitSecondsExpr = sql<number>`EXTRACT(EPOCH FROM (${cloud_agent_code_review_attempts.started_at} - ${cloud_agent_code_review_attempts.created_at}))`;
@@ -367,7 +369,7 @@ type DashboardOverviewStats = {
 
 type DashboardAggregateRow = DashboardOverviewStats & {
   day: string | null;
-  ownership_type: 'personal' | 'organization' | null;
+  ownership_type: CodeReviewOwnership | null;
   wait_p50_seconds: number;
   perf_avg_seconds: number;
   perf_p50_seconds: number;
@@ -518,7 +520,7 @@ async function getDashboardAggregateData(input: FilterInput) {
       count: Number(row.perf_count) || 0,
     }));
 
-  const waitTime = rows
+  const waitTime: CodeReviewWaitTimeRow[] = rows
     .filter(
       row =>
         row.day !== null && row.ownership_type !== null && (Number(row.wait_started_count) || 0) > 0
@@ -530,7 +532,7 @@ async function getDashboardAggregateData(input: FilterInput) {
     })
     .map(row => ({
       day: row.day as string,
-      ownershipType: row.ownership_type as 'personal' | 'organization',
+      ownershipType: row.ownership_type as CodeReviewOwnership,
       avgSeconds: Number(row.avg_wait_seconds) || 0,
       p50Seconds: Number(row.wait_p50_seconds) || 0,
       p95Seconds: Number(row.p95_wait_seconds) || 0,
@@ -1131,7 +1133,7 @@ export const adminCodeReviewsRouter = createTRPCRouter({
           .groupBy(dayExpr, ownershipTypeExpr)
           .orderBy(dayExpr, ownershipTypeExpr);
 
-    return result.map(row => ({
+    const waitTime: CodeReviewWaitTimeRow[] = result.map(row => ({
       day: row.day,
       ownershipType: row.ownership_type,
       avgSeconds: Number(row.avg_seconds) || 0,
@@ -1139,6 +1141,7 @@ export const adminCodeReviewsRouter = createTRPCRouter({
       p95Seconds: Number(row.p95_seconds) || 0,
       count: Number(row.count) || 0,
     }));
+    return waitTime;
   }),
 
   getPerformanceStats: adminProcedure.input(FilterSchema).query(async ({ input }) => {

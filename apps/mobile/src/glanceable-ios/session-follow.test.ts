@@ -1287,6 +1287,45 @@ describe('session card tokens', () => {
   });
 });
 
+describe('concurrent restore reads', () => {
+  it('starts the stored-account read while the record snapshot is still pending', async () => {
+    mocks.instances = [fakeActivity('native-1', { sessionId: 'session-1' })];
+    rememberSessionCardScope('session-1', CTX);
+    await _settleSessionCardScopeWritesForTests();
+    const gate = Promise.withResolvers<undefined>();
+    let recordReadStarted = false;
+    _setSessionCardScopeStoreForTests({
+      getItemAsync: async (key: string) => {
+        if (key === SESSION_CARD_SCOPE_KEY && !recordReadStarted) {
+          recordReadStarted = true;
+          await gate.promise;
+        }
+        return storedScopes.get(key) ?? null;
+      },
+      setItemAsync: scopeStore.setItemAsync,
+    });
+    const scopeGate = Promise.withResolvers<undefined>();
+    const readScope = vi.fn<SessionRestoreScopeReader>(async () => {
+      await scopeGate.promise;
+      return { kind: 'account', ctx: CTX };
+    });
+
+    const restoring = restoreFollowedSessionCards(readScope);
+    await Promise.resolve();
+
+    expect(recordReadStarted).toBe(true);
+    expect(readScope).toHaveBeenCalledTimes(1);
+
+    gate.resolve(undefined);
+    scopeGate.resolve(undefined);
+    await restoring;
+    await _settleSessionCardScopeWritesForTests();
+
+    const records = await readSessionCardScopes();
+    expect(records?.get('session-1')).toMatchObject(CTX);
+  });
+});
+
 describe('a restore with no stored account', () => {
   it('ends every card, releases its token, and clears its record', async () => {
     followSession(RUNNING, CTX, NOW);
@@ -1371,9 +1410,9 @@ describe('a restore with no live card', () => {
     followSession(RUNNING, CTX, NOW);
     await _settleSessionCardScopeWritesForTests();
     // A second follow lands while the restore waits between discovery (which
-    // saw only the first card) and its scope writes: the reader runs after the
-    // record read, and answers only once the follow's scope write has landed,
-    // the worst order for the prune.
+    // saw only the first card) and its scope writes: the snapshot was taken
+    // before the reader runs, and the reader answers only once the follow's
+    // scope write has landed, the worst order for the prune.
     const second = { ...RUNNING, id: 'session-2' };
     const restore = restoreFollowedSessionCards(async () => {
       followSession(second, CTX, NOW);

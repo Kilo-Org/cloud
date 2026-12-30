@@ -169,7 +169,7 @@ describe('HeaderLogo', () => {
       cleanup = undefined;
     });
 
-    it('mounts the animated logo on hover and unmounts it after hover ends', async () => {
+    it('mounts the animated logo while hovered, unmounts it after hover ends, and remounts it on re-hover', async () => {
       const dom = installDom();
       container = dom.container;
       cleanup = dom.cleanup;
@@ -195,8 +195,10 @@ describe('HeaderLogo', () => {
       const animatedLayer = animatedLogo?.parentElement;
       const initial = JSON.parse(animatedLayer?.getAttribute('data-initial') ?? '{}');
       const animate = JSON.parse(animatedLayer?.getAttribute('data-animate') ?? '{}');
+      const exit = JSON.parse(animatedLayer?.getAttribute('data-exit') ?? '{}');
       expect(initial).toEqual({ opacity: 0 });
       expect(animate).toMatchObject({ opacity: 1 });
+      expect(exit).toEqual({ opacity: 0 });
       expect(getAnimatedLogoWorkCounts()).toEqual({ activeInstances: 1, totalMounts: 1 });
 
       await act(async () => {
@@ -205,6 +207,17 @@ describe('HeaderLogo', () => {
 
       expect(container.querySelector('[data-testid="animated-kilo-logo"]')).toBeNull();
       expect(getAnimatedLogoWorkCounts()).toEqual({ activeInstances: 0, totalMounts: 1 });
+
+      await act(async () => {
+        hoverTarget.dispatchEvent(new Event('mouseover', { bubbles: true }));
+      });
+
+      const remountedLogo = container.querySelector('[data-testid="animated-kilo-logo"]');
+      expect(remountedLogo).not.toBeNull();
+      const remountedAnimate = JSON.parse(
+        remountedLogo?.parentElement?.getAttribute('data-animate') ?? '{}'
+      );
+      expect(remountedAnimate).toMatchObject({ opacity: 1 });
     });
 
     it('does not keep an animated logo instance alive across repeated hover cycles', async () => {

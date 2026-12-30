@@ -326,13 +326,19 @@ jobs:
           BASE_SHA: ${{ inputs.base_sha }}
         run: |
           base_valid=false
-          if [[ "$BASE_SHA" =~ ^[0-9a-f]{40}$ ]]; then
-            if git cat-file -e "${BASE_SHA}^{commit}" 2>/dev/null; then
+          # Skip fetch retries for empty-tree / zero baselines (never fetchable as commits; fail closed).
+          if [[ "$BASE_SHA" =~ ^[0-9a-f]{40}$ ]] \
+            && [ "$BASE_SHA" != "0000000000000000000000000000000000000000" ] \
+            && [ "$BASE_SHA" != "4b825dc642cb6eb9a060e54bf8d69288fbee4904" ]; then
+            # Disable promisor lazy fetch on the existence probe so a blob:none
+            # checkout does not download unbounded history from origin before the
+            # explicit --depth=1 fetch runs.
+            if GIT_NO_LAZY_FETCH=1 git cat-file -e "${BASE_SHA}^{commit}" 2>/dev/null; then
               base_valid=true
             else
               for attempt in 1 2 3; do
                 if git fetch --no-tags --filter=blob:none --depth=1 origin "$BASE_SHA" >/dev/null 2>&1 \
-                  && git cat-file -e "${BASE_SHA}^{commit}" 2>/dev/null; then
+                  && GIT_NO_LAZY_FETCH=1 git cat-file -e "${BASE_SHA}^{commit}" 2>/dev/null; then
                   base_valid=true
                   break
                 fi
@@ -356,7 +362,7 @@ jobs:
                 output = execFileSync(
                   "git",
                   ["diff", "--name-only", "--no-renames", "-z", process.env.BASE_SHA, "HEAD"],
-                  { encoding: "utf8" }
+                  { encoding: "utf8", maxBuffer: 16 * 1024 * 1024 }
                 );
               } catch {
                 process.exit(1);

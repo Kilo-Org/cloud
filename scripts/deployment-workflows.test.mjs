@@ -1404,8 +1404,13 @@ test('Worker detection fetches the base shallowly and installs only for dependen
   git(upstream, 'init', '-q', '-b', 'main');
   git(upstream, 'config', 'user.name', 'Test');
   git(upstream, 'config', 'user.email', 'test@example.com');
+  git(upstream, 'config', 'uploadpack.allowFilter', 'true');
+  git(upstream, 'config', 'uploadpack.allowAnySHA1InWant', 'true');
   const manifest = name => JSON.stringify({ name, scripts: { test: 'node -e 0' } });
   write('pnpm-workspace.yaml', "packages:\n  - 'services/*'\n");
+  git(upstream, 'add', '.');
+  git(upstream, 'commit', '-qm', 'pre-base');
+  const preBaseSha = git(upstream, 'rev-parse', 'HEAD');
   for (const name of ['alpha', 'beta']) {
     write(`services/${name}/package.json`, manifest(name));
     write(`services/${name}/wrangler.jsonc`, `{"name":"${name}"}\n`);
@@ -1435,7 +1440,16 @@ test('Worker detection fetches the base shallowly and installs only for dependen
     const directory = join(root, name);
     execFileSync(
       'git',
-      ['clone', '-q', '--depth=1', '--branch', branch, `file://${upstream}`, directory],
+      [
+        'clone',
+        '-q',
+        '--filter=blob:none',
+        '--depth=1',
+        '--branch',
+        branch,
+        `file://${upstream}`,
+        directory,
+      ],
       { encoding: 'utf8' }
     );
     return directory;
@@ -1469,14 +1483,25 @@ test('Worker detection fetches the base shallowly and installs only for dependen
   // without node_modules (js-yaml) because no dependency input changed.
   const shallow = clone('shallow', 'main');
   assert.notEqual(
-    spawnSync('git', ['cat-file', '-e', `${baseSha}^{commit}`], { cwd: shallow }).status,
+    spawnSync('git', ['cat-file', '-e', `${baseSha}^{commit}`], {
+      cwd: shallow,
+      env: { ...process.env, GIT_NO_LAZY_FETCH: '1' },
+    }).status,
     0,
-    'the shallow clone starts without the base commit'
+    'the shallow partial clone starts without the base commit'
   );
   const resolveStep = runStep('Resolve base commit and dependency inputs', shallow, baseSha);
   assert.equal(resolveStep.status, 0, resolveStep.stderr);
   assert.equal(resolveStep.outputs.base_valid, 'true', resolveStep.stderr);
   assert.equal(resolveStep.outputs.needs_install, 'false');
+  assert.notEqual(
+    spawnSync('git', ['cat-file', '-e', `${preBaseSha}^{commit}`], {
+      cwd: shallow,
+      env: { ...process.env, GIT_NO_LAZY_FETCH: '1' },
+    }).status,
+    0,
+    'base resolution must stay shallow (--depth=1) and never lazily download ancestor commits'
+  );
   assert.ok(!existsSync(join(shallow, 'node_modules')), 'the fixture has no node_modules');
   const affected = spawnSync('node', ['scripts/affected-workspaces.mjs', baseSha], {
     cwd: shallow,

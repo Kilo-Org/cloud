@@ -627,6 +627,7 @@ const createHarness = async (
     readonly share?: boolean;
     readonly tabGroups?: BrowserTabGroupController;
     readonly tabsApi?: BrowserTabsApi;
+    readonly useProductionTimings?: boolean;
     readonly wrapDebuggerApi?: (api: ChromeDebuggerApi) => ChromeDebuggerApi;
   } = {}
 ) => {
@@ -656,7 +657,9 @@ const createHarness = async (
     scriptingApi: undefined,
     ...(options.tabGroups === undefined ? {} : { tabGroups: options.tabGroups }),
     tabsApi: options.tabsApi ?? createTabsApi(),
-    timings: whenRealTimers(SHORT_RUNTIME_TIMINGS),
+    ...(options.useProductionTimings === true
+      ? {}
+      : { timings: whenRealTimers(SHORT_RUNTIME_TIMINGS) }),
   });
 
   // D9: an agent reaches only its session's group, so session-1 owns the tab unless a case says otherwise.
@@ -12855,6 +12858,7 @@ describe('a download the dialog answer starts', () => {
     const { cdp, runtime } = await createHarness({
       downloadHold: hold,
       downloadsApi: downloads.api,
+      useProductionTimings: true,
     });
 
     cdp.setHandlers({ 'Page.handleJavaScriptDialog': () => ({}) });

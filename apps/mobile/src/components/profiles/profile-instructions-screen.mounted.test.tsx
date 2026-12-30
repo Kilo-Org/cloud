@@ -316,13 +316,17 @@ function changeText(root: ReactTestInstance, label: string, value: string): void
 }
 
 /** Re-render the mounted screen against fresh mock state, keeping the providers. */
-function rerenderScreen(renderer: ReactTestRenderer, queryClient: QueryClient): void {
+function rerenderScreen(
+  renderer: ReactTestRenderer,
+  queryClient: QueryClient,
+  profileId = 'profile-1'
+): void {
   renderer.update(
     createElement(
       QueryClientProvider,
       { client: queryClient },
       createElement(ProfileInstructionsScreen, {
-        profileId: 'profile-1',
+        profileId,
         backFallback: PROFILES_LIST_HREF,
       })
     )
@@ -964,6 +968,67 @@ describe('ProfileInstructionsScreen memoized updates', () => {
       name: 'first-rules',
       content: '# Updated',
     });
+
+    unmount();
+  });
+
+  it('closes the saved profile draft, not the profile now on screen', async () => {
+    h.mutations.updateInstruction.mutateAsync.mockReset();
+    let resolveSave = (): void => undefined;
+    h.mutations.updateInstruction.mutateAsync.mockImplementation(
+      () =>
+        new Promise<void>(resolve => {
+          resolveSave = resolve;
+        })
+    );
+    const { renderer, queryClient, unmount } = await mountScreen();
+    const editLabel = [
+      i18n.t('profiles.instructionEdit', { name: INSTRUCTION_NAME }),
+      `.kilocode/rules/${INSTRUCTION_NAME}.md`,
+    ].join(', ');
+    pressRowControl(renderer.root, editLabel);
+    const onSave = findAll(renderer.root, 'InstructionFormSheet')[0]?.props.onSave as
+      | ((submission: { name: string; content: string }) => Promise<void>)
+      | undefined;
+    if (typeof onSave !== 'function') {
+      throw new TypeError('the form save handler was not rendered');
+    }
+
+    let savePromise: Promise<void> = Promise.resolve();
+    act(() => {
+      savePromise = onSave({ name: INSTRUCTION_NAME, content: '# Updated' });
+    });
+
+    await act(async () => {
+      rerenderScreen(renderer, queryClient, 'profile-2');
+      await Promise.resolve();
+    });
+    pressAdd(renderer.root);
+    const nameLabel = i18n.t('profiles.instructionNameLabel');
+    changeText(renderer.root, nameLabel, 'second-profile-rule');
+
+    await act(async () => {
+      resolveSave();
+      await savePromise;
+      await Promise.resolve();
+    });
+
+    expect(findAll(renderer.root, 'InstructionFormSheet')).toHaveLength(1);
+
+    await act(async () => {
+      rerenderScreen(renderer, queryClient, 'profile-1');
+      await Promise.resolve();
+    });
+    expect(findAll(renderer.root, 'InstructionFormSheet')).toHaveLength(0);
+
+    await act(async () => {
+      rerenderScreen(renderer, queryClient, 'profile-2');
+      await Promise.resolve();
+    });
+    expect(findAll(renderer.root, 'InstructionFormSheet')).toHaveLength(1);
+    expect((findField(renderer.root, nameLabel).props as FieldProps).defaultValue).toBe(
+      'second-profile-rule'
+    );
 
     unmount();
   });

@@ -1,6 +1,12 @@
-import { useCallback } from 'react';
+import { useCallback, useRef } from 'react';
 
-import { clearFormDraft, useFormDraftRef, useFormDraftState } from '@/lib/form-draft';
+import {
+  clearFormDraft,
+  readFormDraft,
+  useFormDraftRef,
+  useFormDraftState,
+  writeFormDraft,
+} from '@/lib/form-draft';
 
 /** The add/edit form a profile screen has open, the row it edits, and its own notes. */
 export type ProfileFormDraft<T, TNotes> = Readonly<{
@@ -48,6 +54,11 @@ export function useProfileFormDraft<T extends { id: string }, TNotes>(
   // draft drops all three.
   const [draft, setDraft] = useFormDraftState<OpenForm<TNotes> | null>(scope, 'form', null);
   const generationRef = useFormDraftRef(`${scope}:generation`, 'value', 0);
+  // A save can settle after the screen has bound to another profile's scope.
+  // Its captured callbacks must still clear or update that profile's stored
+  // draft without replacing the form state now on screen.
+  const activeScopeRef = useRef(scope);
+  activeScopeRef.current = scope;
 
   const begin = useCallback(
     (id: string | null) => {
@@ -72,14 +83,23 @@ export function useProfileFormDraft<T extends { id: string }, TNotes>(
   const close = useCallback(() => {
     generationRef.current += 1;
     clearFormDraft(scope);
-    setDraft(null);
+    if (activeScopeRef.current === scope) {
+      setDraft(null);
+    }
   }, [generationRef, scope, setDraft]);
 
   const setNotes = useCallback(
     (next: TNotes) => {
-      setDraft(current => (current === null ? null : { ...current, notes: next }));
+      if (activeScopeRef.current === scope) {
+        setDraft(current => (current === null ? null : { ...current, notes: next }));
+        return;
+      }
+      const stored = readFormDraft<OpenForm<TNotes> | null>(scope, 'form', null);
+      if (stored !== null) {
+        writeFormDraft(scope, 'form', { ...stored, notes: next });
+      }
     },
-    [setDraft]
+    [setDraft, scope]
   );
 
   const editingId = draft?.id ?? null;

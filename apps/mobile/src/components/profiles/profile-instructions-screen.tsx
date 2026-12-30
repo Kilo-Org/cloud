@@ -351,10 +351,11 @@ export function ProfileInstructionsScreen({
         return;
       }
       if (formDraft.isCurrent(generation)) {
-        handleClose();
+        latest.current.markSheetClosed();
+        formDraft.close();
       }
     },
-    [handleClose]
+    []
   );
 
   const handleSave = useCallback(

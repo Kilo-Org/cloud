@@ -2788,12 +2788,37 @@ export const userRouter = createTRPCRouter({
       if (input.github_url !== undefined) updates.github_url = input.github_url;
 
       if (Object.keys(updates).length === 0) {
-        return successResult();
+        const [current] = await db
+          .select({
+            display_name: kilocode_users.google_user_name,
+            linkedin_url: kilocode_users.linkedin_url,
+            github_url: kilocode_users.github_url,
+          })
+          .from(kilocode_users)
+          .where(eq(kilocode_users.id, ctx.user.id));
+
+        return successResult({
+          display_name: current?.display_name ?? '',
+          linkedin_url: current?.linkedin_url ?? null,
+          github_url: current?.github_url ?? null,
+        });
       }
 
-      await db.update(kilocode_users).set(updates).where(eq(kilocode_users.id, ctx.user.id));
+      const [updated] = await db
+        .update(kilocode_users)
+        .set(updates)
+        .where(eq(kilocode_users.id, ctx.user.id))
+        .returning({
+          display_name: kilocode_users.google_user_name,
+          linkedin_url: kilocode_users.linkedin_url,
+          github_url: kilocode_users.github_url,
+        });
 
-      return successResult();
+      return successResult({
+        display_name: updated?.display_name ?? '',
+        linkedin_url: updated?.linkedin_url ?? null,
+        github_url: updated?.github_url ?? null,
+      });
     }),
 
   uploadAvatar: personalProcedure
@@ -2897,7 +2922,7 @@ export const userRouter = createTRPCRouter({
           .where(eq(kilocode_users.id, ctx.user.id));
       });
 
-      return successResult();
+      return successResult({ image_url: null });
     }),
 
   getDiscordGuildStatus: personalProcedure.query(async ({ ctx }) => {

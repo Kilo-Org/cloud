@@ -42,6 +42,10 @@ export function isTerminalLiveRow(row: Pick<SessionPreviewLiveRow, 'status'> | u
 /**
  * Stable identity for the row fields that can change the preview. A row poll
  * that returns the same key carries no new work for the transcript.
+ *
+ * `total_cost_microdollars` is intentionally excluded: the preview header reads
+ * it directly from the polled row, so a cost-only update renders without any
+ * transcript work.
  */
 export function liveRowActivityKey(row: SessionPreviewLiveRow | undefined): string | null {
   if (row === undefined) {
@@ -52,7 +56,6 @@ export function liveRowActivityKey(row: SessionPreviewLiveRow | undefined): stri
     row.status_updated_at ?? null,
     row.last_activity_at ?? null,
     row.updated_at ?? null,
-    row.total_cost_microdollars ?? null,
     row.latest_run_status ?? null,
     row.latest_run_terminal_at ?? null,
   ]);

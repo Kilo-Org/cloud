@@ -1135,3 +1135,71 @@ it('revokes delegated grants and derived passkey proofs', async () => {
     .where(eq(passkey_management_authorizations.kilo_user_id, user.id));
   expect(authorizations).toEqual([]);
 });
+
+it('retires Gmail dot, googlemail, and +tag spellings while keeping distinct and consumed tokens', async () => {
+  const gmailDomain = ['gmail', 'com'].join('.');
+  const googlemailDomain = ['googlemail', 'com'].join('.');
+  const user = await insertTestUser({ google_user_email: `Dot.User@${googlemailDomain}` });
+  const tokenHashes = [
+    'gmail-dot-plain',
+    'gmail-dot-googlemail',
+    'gmail-dot-only',
+    'leading-plus',
+    'other-mailbox',
+    'consumed-matching',
+  ];
+  const futureDate = new Date(Date.now() + 1000 * 60 * 60).toISOString();
+  await db.insert(magic_link_tokens).values([
+    {
+      token_hash: 'gmail-dot-plain',
+      email: `dotuser@${gmailDomain}`,
+      expires_at: futureDate,
+      purpose: 'magic_link',
+    },
+    {
+      token_hash: 'gmail-dot-googlemail',
+      email: `Dot.User+promo@GoogleMail.${googlemailDomain.split('.')[1]}`,
+      expires_at: futureDate,
+      purpose: 'sign_in_code',
+      challenge_id: '00000000-0000-4000-8000-000000000001',
+    },
+    {
+      token_hash: 'gmail-dot-only',
+      email: `.@${gmailDomain}`,
+      expires_at: futureDate,
+      purpose: 'magic_link',
+    },
+    {
+      token_hash: 'leading-plus',
+      email: `+tag@${gmailDomain}`,
+      expires_at: futureDate,
+      purpose: 'magic_link',
+    },
+    {
+      token_hash: 'other-mailbox',
+      email: 'dotuser@example.com',
+      expires_at: futureDate,
+      purpose: 'magic_link',
+    },
+    {
+      token_hash: 'consumed-matching',
+      email: `dotuser@${gmailDomain}`,
+      expires_at: futureDate,
+      consumed_at: new Date().toISOString(),
+      purpose: 'magic_link',
+    },
+  ]);
+
+  await expect(resetAccountToMagicLink(user.id)).resolves.not.toBeNull();
+
+  const remaining = await db
+    .select({ token_hash: magic_link_tokens.token_hash })
+    .from(magic_link_tokens)
+    .where(inArray(magic_link_tokens.token_hash, tokenHashes));
+  expect(remaining.map(row => row.token_hash).sort()).toEqual([
+    'consumed-matching',
+    'gmail-dot-only',
+    'leading-plus',
+    'other-mailbox',
+  ]);
+});

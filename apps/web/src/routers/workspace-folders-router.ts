@@ -359,6 +359,9 @@ export const workspaceFoldersRouter = createTRPCRouter({
         headers: ctx.headersList,
         ...(authority.organizationId === null ? {} : { organizationId: authority.organizationId }),
         tokenSource: 'cloud-agent',
+        ...(ctx.verifiedCloudAgentAuth === undefined
+          ? {}
+          : { verifiedCloudAgentAuth: ctx.verifiedCloudAgentAuth }),
       });
       const client = createCloudAgentNextClient(token);
       try {

@@ -1687,6 +1687,47 @@
       "disconnectTitle": "Bitbucket منقطع کریں؟",
       "disconnectMessage": "Kilo اس تنظیم کے لیے Bitbucket پل ریکویسٹ کا جائزہ لینا بند کر دے گا۔ آپ کسی بھی وقت دوبارہ جوڑ سکتے ہیں۔",
       "disconnectFailed": "Bitbucket منقطع نہیں ہو سکا۔ دوبارہ کوشش کریں۔"
+    },
+    "gitlabPartialEnable": {
+      "webhookCleanupFailed": "زیرِ انتظام ویب ہک خودکار طور پر ہٹایا نہیں جا سکا؛ اسے GitLab میں حذف کریں یا ویب ہکس کو دوبارہ ہم آہنگ کریں۔",
+      "followUp": "GitLab میں رسائی یا پروجیکٹ کی ترتیبات درست کریں، پھر انہیں دوبارہ منتخب کریں اور محفوظ کریں۔",
+      "toast_other": "کوڈ کا جائزہ کار فعال ہو گیا؛ {{count}} ریپوزٹریز بند کر دی گئیں۔ نیچے دی گئی تفصیلات کا جائزہ لیں۔",
+      "title_other": "کوڈ کا جائزہ کار فعال کرتے وقت {{count}} ریپوزٹریز بند کر دی گئیں",
+      "description_one": "کوڈ کا جائزہ کار آپ کی دیگر منتخب کردہ ریپوزٹریز کے لیے فعال ہے۔ نیچے دی گئی ریپوزٹری سیٹ اپ نہیں ہو سکی اور اسے آپ کے انتخاب سے ہٹا دیا گیا:",
+      "description_other": "کوڈ کا جائزہ کار آپ کی دیگر منتخب کردہ ریپوزٹریز کے لیے فعال ہے۔ نیچے دی گئی ریپوزٹریز سیٹ اپ نہیں ہو سکیں اور انہیں آپ کے انتخاب سے ہٹا دیا گیا:",
+      "toast_one": "کوڈ کا جائزہ کار فعال کر دیا گیا؛ {{count}} ریپوزٹری بند کر دی گئی۔ نیچے تفصیلات دیکھیں۔",
+      "title_one": "کوڈ کا جائزہ کار فعال کرنے کے دوران {{count}} ریپوزٹری بند کر دی گئی تھی"
+    },
+    "compute": {
+      "description": "وہ مشین منتخب کریں جس پر ہر کوڈ جائزہ چلتا ہے۔ Kilo ڈیفالٹ مخصوص جائزہ کمپیوٹ استعمال کرتا ہے۔",
+      "kiloDefaultDescription": "مخصوص جائزہ کمپیوٹ",
+      "rowTitle": "ایلوکیشن",
+      "rowLabel": "کمپیوٹ: {{value}}",
+      "savedUnavailable": "محفوظ کردہ کمپیوٹ ایلوکیشن دستیاب نہیں ہے۔ Kilo کا ڈیفالٹ یا کوئی دوسرا اختیار منتخب کریں۔",
+      "loadFailed": "کمپیوٹ آپشنز لوڈ نہیں ہو سکے۔",
+      "reason": {
+        "kiloHosted": "Kilo ہوسٹڈ کنٹینر سائز کوڈ جائزوں کے لیے دستیاب نہیں ہیں۔ Kilo ڈیفالٹ یا BYOC ایلوکیشن منتخب کریں۔",
+        "unsupportedProvider": "یہ کمپیوٹ پرووائیڈر کوڈ جائزوں کے لیے دستیاب نہیں ہے۔ Kilo ڈیفالٹ یا معاون BYOC ایلوکیشن منتخب کریں۔",
+        "disabled": "اس تنظیم کے لیے کمپیوٹ کا انتخاب فعال نہیں ہے۔",
+        "notOffered": "یہ کمپیوٹ ایلوکیشن اب پیش نہیں کی جاتی۔"
+      }
+    },
+    "computeNotice": {
+      "fallbackTitle": "منتخب کردہ کمپیوٹ دستیاب نہیں ہے",
+      "fallbackDefaultReason": "منتخب کردہ کمپیوٹ الاٹمنٹ دستیاب نہیں ہے۔",
+      "fallbackRunsOnDefault": "کوڈ جائزے Kilo کے ڈیفالٹ کمپیوٹ پر چلتے ہیں۔",
+      "byocTitle": "کوڈ جائزے آپ کے کلاؤڈ کمپیوٹ کا استعمال کرتے ہیں",
+      "byocDescription": "ہر کوڈ جائزہ {{compute}} پر چلتا ہے۔ آپ کا کلاؤڈ فراہم کنندہ وہ کمپیوٹ آپ کے اکاؤنٹ کو بل کرتا ہے؛ Kilo کریڈٹس صرف ماڈل کے استعمال کی لاگت پورا کرتے ہیں۔",
+      "errorTitle": "Cloud Agent کی قیمت دستیاب نہیں ہے",
+      "errorDescription": "کوڈ جائزے Cloud Agents استعمال کرتے ہیں۔ ہم اس اکاؤنٹ کے لیے کمپیوٹ بلنگ کی تصدیق نہیں کر سکے۔",
+      "policyTitle": "کوڈ جائزے کا کمپیوٹ",
+      "policyIncluded": "شامل ہے",
+      "policyRollout": "کوئی چارج نہیں (رول آؤٹ)",
+      "policyUnavailable": "کوڈ جائزوں کے لیے دستیاب نہیں",
+      "paidTitle": "کوڈ جائزے بامعاوضہ Cloud Agents استعمال کرتے ہیں",
+      "paidDescription": "ہر کوڈ جائزہ Cloud Agent کمپیوٹ استعمال کرتا ہے، جو ایک بامعاوضہ وسیلہ ہے۔",
+      "paidUsage": "کمپیوٹ استعمال: {{rate}}۔ کمپیوٹ کی لاگت آپ کے Kilo کریڈٹس سے وصول کی جاتی ہے، ماڈل کے استعمال سے الگ۔",
+      "priceUnavailable": "قیمت دستیاب نہیں"
     }
   },
   "securityAgent": {
@@ -2691,7 +2732,11 @@
         "options": "اختیارات"
       },
       "fileDiagnostics": "فائل کی تشخیص",
-      "diagnosticError": "خرابی"
+      "diagnosticError": "خرابی",
+      "loadingFullOutput": "پیش نظارہ دکھایا جا رہا ہے۔ مکمل آؤٹ پٹ لوڈ ہو رہا ہے…",
+      "fullOutputUnavailable": "مکمل آؤٹ پٹ اب دستیاب نہیں ہے۔ پیش نظارہ دکھایا جا رہا ہے۔",
+      "fullOutputTooLarge": "مکمل آؤٹ پٹ یہاں دکھانے کے لیے بہت بڑا ہے۔ پیش نظارہ دکھایا جا رہا ہے۔",
+      "fullOutputFailed": "مکمل آؤٹ پٹ لوڈ نہیں ہو سکا۔ پیش نظارہ دکھایا جا رہا ہے۔"
     },
     "messageErrorBoundary": {
       "failedToRender": "مواد دکھایا نہیں جا سکا۔"
@@ -3158,6 +3203,12 @@
     },
     "childSessionCallback": {
       "resultTruncated": "نتیجہ کاٹ دیا گیا۔"
+    },
+    "runtimeContinuation": {
+      "title": "خودکار طور پر جاری رکھا گیا",
+      "interrupted": "پچھلا جواب منقطع ہو گیا تھا۔",
+      "restarted": "ایجنٹ کے کام کرتے ہوئے سرور دوبارہ شروع ہو گیا۔",
+      "output-limit": "جواب آؤٹ پٹ ٹوکن کی حد تک پہنچ گیا۔"
     }
   },
   "bootstrap": {
@@ -3374,7 +3425,51 @@
     "productsUnavailablePlay": "Google Play مصنوعات دستیاب نہیں",
     "purchaseDifferentAccountPlay": "یہ Google Play خریداری آپ کے Kilo اکاؤنٹ سے منسلک نہیں ہے۔ خریداری کے لیے استعمال شدہ Google اکاؤنٹ میں سائن ان کریں، پھر دوبارہ کوشش کریں۔",
     "purchaseMissingPurchaseToken": "Google Play خریداری میں خریداری ٹوکن شامل نہیں تھا۔",
-    "shareReferral": "ریفرل شیئر کریں"
+    "shareReferral": "ریفرل شیئر کریں",
+    "referrals": {
+      "appliedBonusValue": "لاگو بونس ویلیو",
+      "appliedRewards": "لاگو انعامات",
+      "eligibilityActiveDescription": "آپ ابھی شیئر کر سکتے ہیں۔ حاصل کردہ انعامات اگلے اہل ذاتی ماہانہ Kilo Pass بنیادی اجرا تک زیر التواء رہیں گے، پھر سب سے پرانا زیر التواء انعام خودکار طور پر لاگو ہو جائے گا۔",
+      "eligibilityActiveTitle": "آپ کے اگلے اہل ماہانہ اجرا کے لیے تیار ہیں۔",
+      "eligibilityInactiveDescription": "آپ شیئر کرتے رہ سکتے ہیں۔ حاصل کردہ انعامات اس وقت تک زیر التواء رہیں گے جب تک کوئی اہل ذاتی ماہانہ Kilo Pass بنیادی اجرا تخلیق نہیں ہوتا، پھر سب سے پرانا زیر التواء انعام خودکار طور پر لاگو ہو جائے گا۔",
+      "eligibilityInactiveTitle": "انعامات آپ کے ماہانہ پاس کے فعال ہونے تک زیر التواء رہتے ہیں۔",
+      "eligibilityLabel": "اہلیت",
+      "eligibilityNoPassDescription": "جب آپ کے پاس فعال ماہانہ Kilo Pass ہو تو ہر انعام آپ کے اگلے اہل ماہانہ کریڈٹ بونس پر خودکار طور پر لاگو ہوتا ہے۔",
+      "eligibilityNoPassTitle": "کوئی بھی Kilo صارف ریفر کر سکتا ہے — انعام کے لیے فعال Kilo Pass درکار ہے۔",
+      "eligibilityPausedDescription": "منسوخ یا موقوف پلانز حاصل کردہ انعامات کو اس وقت تک زیر التواء رکھتے ہیں جب تک ماہانہ پاس دوبارہ شروع نہیں ہوتا یا کسی اہل بنیادی اجرا کے ساتھ تجدید نہیں ہوتا، پھر سب سے پرانا زیر التواء انعام خودکار طور پر لاگو ہو جاتا ہے۔",
+      "eligibilityPausedTitle": "انعامات آپ کے اگلے اہل ماہانہ اجرا کا انتظار کرتے ہیں۔",
+      "eligibilityYearlyDescription": "آپ شیئر کرنا اور کمانا جاری رکھ سکتے ہیں۔ زیر التواء انعامات خودکار طور پر صرف مستقبل کے اہل ماہانہ Kilo Pass اجرا پر لاگو ہوتے ہیں۔",
+      "eligibilityYearlyTitle": "سالانہ پلانز ابھی تک ریفرل انعامات لاگو نہیں کر سکتے۔",
+      "errorTitle": "ریفرل انعامات لوڈ نہیں ہو سکے",
+      "historyLabel": "انعامات کی تاریخچہ",
+      "loadingLabel": "Kilo Pass ریفرل انعامات لوڈ ہو رہے ہیں",
+      "noRewardsDescription": "مستقبل کا ماہانہ بونس کمانے کے لیے اپنا Kilo Pass ریفرل لنک شیئر کریں، جو خودکار طور پر لاگو ہونے تک زیر التواء رہتا ہے۔",
+      "noRewardsTitle": "ابھی تک کوئی ریفرل انعام نہیں",
+      "pendingBonusValue": "زیر التواء بونس ویلیو",
+      "pendingRewards": "زیر التواء انعامات",
+      "referrerCapReachedDescription": "{{limit}} میں سے {{granted}} ریفرر انعامات دیے گئے۔ آپ شیئر کرتے رہ سکتے ہیں — اہل ریفری اب بھی اپنا انعام کما سکتے ہیں، لیکن آپ کو مزید ریفرر انعام نہیں ملے گا۔",
+      "referrerCapReachedTitle": "ریفرل انعام کی حد تک پہنچ گئی",
+      "referrerRewardsGranted": "ریفرر انعامات دیے گئے",
+      "referrerRewardsGrantedValue": "{{limit}} میں سے {{granted}}",
+      "rewardApplied": "{{date}} کو لاگو ہوا",
+      "rewardEarned": "{{date}} کو حاصل ہوا",
+      "rewardExpires": "{{date}} کو ختم ہوگا",
+      "rewardReviewRequired": "اس انعام میں تبدیلی سے پہلے سپورٹ کا جائزہ درکار ہے۔",
+      "roleReferee": "وہ ریفرل جو آپ نے استعمال کیا",
+      "roleReferrer": "وہ ریفرل جو آپ نے شیئر کیا",
+      "rowTitle": "ریفرل انعامات",
+      "statusApplied": "لاگو",
+      "statusCanceled": "انعام منسوخ",
+      "statusExpired": "ختم شدہ انعام",
+      "statusPending": "اجرا کا انتظار",
+      "statusReviewRequired": "جائزہ درکار",
+      "statusReversed": "واپس لیا گیا",
+      "summaryLabel": "انعامات کا خلاصہ",
+      "tierUnknown": "Kilo Pass پلان",
+      "title": "Kilo Pass ریفرلز",
+      "totalBonusValue": "کل بونس ویلیو",
+      "totalRewards": "کل انعامات"
+    }
   },
   "consent": {
     "kilo": "Kilo",
@@ -5027,7 +5122,8 @@
     "metadataFailureProvider": "پرووائیڈر کی خرابی",
     "metadataFailureTool": "ٹول کی خرابی",
     "metadataStopped": "پچھلا ٹرن روک دیا گیا",
-    "metadataFailureOther": "غیر متعین خرابی"
+    "metadataFailureOther": "غیر متعین خرابی",
+    "capped": "حالیہ ترین بریفنگز دکھائی جا رہی ہیں۔"
   },
   "systemSearch": {
     "couldNotOpenResult": "یہ تلاش کا نتیجہ کھولا نہیں جا سکا"
@@ -5120,7 +5216,24 @@
     "activeUsers": "فعال صارفین",
     "activeBots": "فعال بوٹس",
     "activeBotsCount_one": "+ {{displayCount}} بوٹ",
-    "activeBotsCount_other": "+ {{displayCount}} بوٹس"
+    "activeBotsCount_other": "+ {{displayCount}} بوٹس",
+    "featureAdoption": {
+      "title": "فیچر اپنائش",
+      "description": "دیکھیں کون سے تنظیمی فیچرز کنفیگر ہیں یا استعمال ہو چکے ہیں۔",
+      "featuresAdopted": "اپنائے گئے فیچرز",
+      "progressA11y": "{{percent}}% فیچرز اپنائے گئے",
+      "emptyTitle": "ابھی فیچر اپنائش کا کوئی ڈیٹا نہیں",
+      "emptyDescription": "تنظیم کے کسی انٹرپرائز فیچر کو کنفیگر کرنے یا استعمال کرنے کے بعد اپنائش کی تفصیلات ظاہر ہوں گی۔",
+      "notEnabled": "فعال نہیں",
+      "notUsed": "استعمال نہیں ہوا",
+      "sourceControlTitle": "سورس کنٹرول",
+      "sourceControlDescription": "ریپوزٹریز اور ڈیولپمنٹ ورک فلو کو Kilo میں لانے کے لیے GitHub یا GitLab کو جوڑیں۔",
+      "codeReviewerDescription": "پل ریکویسٹ یا مرج ریکویسٹ پر AI کی مدد سے ریویو چلائیں۔",
+      "securityAgentDescription": "سیکیورٹی فائنڈنگز اور تدارک کے مواقع کے لیے ریپوزٹریز کی نگرانی کریں۔",
+      "teamWorkflowTitle": "ٹیم ورک فلو",
+      "teamWorkflowDescription": "Kilo کو اپنی ٹیم کے ورک فلو میں لانے کے لیے Slack، Discord یا Linear کو جوڑیں۔",
+      "cloudAgentDescription": "تنظیم کے ڈیولپمنٹ کام کے لیے Cloud Agent سیشن شروع کریں۔"
+    }
   },
   "integrations": {
     "title": "انٹیگریشنز",
@@ -5176,6 +5289,7 @@
     "triggers": {
       "title": "ٹرگرز اور ویب ہکس",
       "subtitle": "ویب ہک کال یا شیڈول سے Cloud Agent رنز کو خودکار بنائیں۔",
+      "capped": "حالیہ ترین ٹرگرز دکھائے جا رہے ہیں۔",
       "new": "نیا ٹرگر",
       "create": "ٹرگر بنائیں",
       "emptyTitle": "ابھی کوئی ٹرگر نہیں",
@@ -5253,7 +5367,18 @@
         "authHeaderRequired": "ہیڈر کا نام درج کریں۔",
         "authSecretRequired": "مشترکہ سیکرٹ درج کریں۔",
         "authSecretTooShort": "کم از کم 16 حروف استعمال کریں۔"
-      }
+      },
+      "skipIfRunning": "اگر پچھلا رن ابھی جاری ہو تو نظر انداز کریں",
+      "skipIfRunningDescriptionWebhook": "رن جاری ہونے کے دوران ویب ہک درخواستوں کی تصدیق کر کے انہیں نظر انداز کر دیا جاتا ہے۔",
+      "skipIfRunningDescriptionScheduled": "موجودہ رن مکمل ہونے تک شیڈول شدہ رنز نظر انداز کیے جاتے ہیں۔",
+      "sandboxHelp": "خودکار آپ کے Cloud Agent ریپوزٹری اور تنظیم کے ڈیفالٹس استعمال کرتا ہے۔ سینڈ باکس کا انتخاب کمپیوٹ چارجز کو متاثر کر سکتا ہے۔",
+      "sandboxLoading": "سینڈ باکس کے آپشنز لوڈ ہو رہے ہیں...",
+      "sandboxLoadFailed": "سینڈ باکس کے آپشنز لوڈ نہیں ہو سکے۔ سینڈ باکس تبدیل کرنے کے لیے دوبارہ کوشش کریں، یا خودکار منتخب کریں۔",
+      "sandboxUnavailableSaved": "محفوظ کردہ سینڈ باکس اب پیش کش نہیں کیا جاتا۔ جب تک آپ کوئی دوسرا سینڈ باکس یا خودکار منتخب نہ کریں، یہ برقرار رہے گا۔",
+      "sandboxUnavailableSelected": "منتخب کردہ سینڈ باکس دستیاب نہیں ہے۔ کوئی دوسرا سینڈ باکس یا خودکار منتخب کریں۔",
+      "sandboxRetry": "سینڈ باکس آپشنز کی دوبارہ کوشش کریں",
+      "sandboxDedicatedLegacy": "ڈیڈیکیٹڈ اسٹینڈرڈ (لیگیسی)",
+      "sandboxUnavailableSuffix": "(دستیاب نہیں)"
     }
   },
   "sessionShare": {
@@ -5382,7 +5507,28 @@
     "autoRoutingModeDescription": "فی ڈالر بہترین درستگی، بہترین درستگی، یا سب سے سستا منتخب کریں، یا ہر رکن کا موڈ وراثت میں لیں۔",
     "customRoutersTitle": "حسب ضرورت روٹرز",
     "customRoutersDescription": "آپ کے منتخب کردہ ماڈلز کے پول میں درخواستیں روٹ کریں، انٹری اسٹیٹس اور بینچ مارک کی پیش رفت کے ساتھ۔",
-    "openAutoRouting": "خودکار روٹنگ کھولیں"
+    "openAutoRouting": "خودکار روٹنگ کھولیں",
+    "enableNewModels": "نئے ماڈلز کو بطور ڈیفالٹ فعال کریں",
+    "enableNewModelsNote": "ممبرز نئے ماڈلز کا استعمال اسی وقت کر سکتے ہیں جیسے ہی کوئی فعال پرووائیڈر انہیں پیش کرے۔",
+    "disableNewModelsNote": "نئے ماڈلز غیر فعال رہتے ہیں جب تک کوئی منتظم انہیں ماڈلز ٹیب پر فعال نہیں کرتا۔ ہر نیا ماڈل آڈٹ لاگ میں درج ہوتا ہے۔",
+    "newModelsAutoTierRefusal": "نئے ماڈلز کو بطور ڈیفالٹ غیر فعال کرنے سے پہلے روٹ یا فال بیک کے طور پر استعمال ہونے والا کوئی بھی Organization Auto ٹیر تبدیل کریں۔",
+    "providersFilteredEmpty": "ان فلٹرز سے کوئی پرووائیڈر مطابقت نہیں رکھتا۔",
+    "providerFiltersTitle": "پرووائیڈر فلٹرز",
+    "providerFiltersOpen": "فلٹرز",
+    "providerFilterNoTraining": "کوئی ٹریننگ نہیں",
+    "providerFilterZdr": "زیرو ڈیٹا ریٹینشن (ZDR)",
+    "providerFilterReported": "رپورٹ شدہ",
+    "providerFilterNotGuaranteed": "ضمانت نہیں",
+    "providerFilterLocation": "صدر دفتر",
+    "providerFilterLocationEmpty": "صدر دفتر کی کوئی معلومات دستیاب نہیں ہیں۔",
+    "providerFilterChipNoTraining": "کوئی ٹریننگ نہیں: {{value}}",
+    "providerFilterChipZdr": "ZDR: {{value}}",
+    "providerFilterChipLocation": "مقام: {{value}}",
+    "providerFilterRemove": "{{filter}} ہٹائیں",
+    "providerMetadataError": "پرووائیڈر کی تفصیلات لوڈ نہیں ہو سکیں۔",
+    "providerMetadataErrorDescription": "پالیسی بیجز اور صدر دفتر کے فلٹرز دیکھنے کے لیے دوبارہ کوشش کریں۔",
+    "providerBadgeSafetyOnly": "صرف سیفٹی",
+    "providerBadgeByokRequired": "BYOK درکار ہے"
   },
   "settingsSearch": {
     "placeholder": "ترجیحات کی تلاش",
@@ -5415,7 +5561,14 @@
     "billingDateRenewsAt": "تجدید کی تاریخ",
     "attentionPastDue": "{{date}} سے پہلے ادائیگی کی بحالی درکار ہے۔",
     "attentionPendingCancellation": "رسائی {{date}} تک فعال رہے گی۔",
-    "staleRefresh": "آپ کے کوڈنگ پلانز ریفریش نہیں ہو سکے۔"
+    "staleRefresh": "آپ کے کوڈنگ پلانز ریفریش نہیں ہو سکے۔",
+    "cancelDialogTitle": "{{plan}} منسوخ کریں؟",
+    "cancelDialogMessage": "آپ کی {{plan}} سبسکرپشن {{date}} تک فعال رہے گی۔ اس وقت بلنگ بند ہو جائے گی، اگر آپ نے انسٹال شدہ {{provider}} کی کو تبدیل نہیں کیا تو Kilo اسے حذف کر دے گا، اور اس سبسکرپشن کے لیے جاری کردہ کریڈینشل منسوخ کر دے گا۔",
+    "cancelAtPeriodEnd": "مدت کے اختتام پر منسوخ کریں",
+    "keepSubscription": "سبسکرپشن برقرار رکھیں",
+    "cancelled": "کوڈنگ پلان سبسکرپشن مدت کے اختتام پر منسوخ ہو جائے گی",
+    "detailEmptyTitle": "سبسکرپشن نہیں ملی",
+    "detailEmptyDescription": "یہ کوڈنگ پلان سبسکرپشن اب دستیاب نہیں ہے۔"
   },
   "ssh": {
     "title": "SSH",

@@ -1,12 +1,141 @@
-import { describe, expect, it } from '@jest/globals';
+/* eslint-disable @typescript-eslint/no-require-imports -- Jest mocks must be registered before loading the component. */
+import { afterEach, beforeEach, describe, expect, it, jest } from '@jest/globals';
 import { SecurityAuditLogAction } from '@kilocode/db/schema-types';
 import { TRPCClientError } from '@trpc/client';
+import React, { act, createElement, type ComponentProps, type ReactNode } from 'react';
+import { QueryClient, QueryClientProvider, focusManager } from '@tanstack/react-query';
+import type { Root } from 'react-dom/client';
+import { installLinkedom } from '@/tests/setup/installLinkedom';
+import type * as SecurityAuditReportPageModule from './SecurityAuditReportPage';
 import type {
   SecurityAgentAuditReport,
   SecurityAgentAuditReportEvent,
   SecurityFindingAuditSection,
 } from '@/lib/security-agent/db/security-audit-report';
-import {
+
+const mockAuditReportCalls: Array<Record<string, unknown>> = [];
+const mockRouterReplace = jest.fn();
+const mockRouterPush = jest.fn();
+let mockSearchParams = new URLSearchParams();
+
+const mockSecurityAgentState = {
+  isOrg: false,
+  organizationId: undefined as string | undefined,
+  canViewAuditReport: true,
+};
+
+function mockAuditReportProcedure() {
+  return {
+    queryOptions: (input: Record<string, unknown>) => ({
+      queryKey: ['mock-getAuditReport', input],
+      queryFn: async () => {
+        mockAuditReportCalls.push(input);
+        return { status: 'query_failed' };
+      },
+    }),
+  };
+}
+
+const mockTrpc = {
+  securityAgent: { getAuditReport: mockAuditReportProcedure() },
+  organizations: { securityAgent: { getAuditReport: mockAuditReportProcedure() } },
+};
+
+jest.mock('next/navigation', () => ({
+  usePathname: () => '/security-agent/audit-report',
+  useRouter: () => ({
+    replace: (...args: unknown[]) => mockRouterReplace(...args),
+    push: (...args: unknown[]) => mockRouterPush(...args),
+  }),
+  useSearchParams: () => mockSearchParams,
+}));
+jest.mock('@/lib/trpc/utils', () => ({
+  useTRPC: () => mockTrpc,
+}));
+jest.mock('@/components/security-agent/SecurityAgentContext', () => ({
+  useSecurityAgent: () => mockSecurityAgentState,
+}));
+jest.mock(
+  'lucide-react',
+  () =>
+    new Proxy(
+      {},
+      {
+        get: () => () => null,
+      }
+    )
+);
+jest.mock('@/components/security-agent/SecurityAgentActionBar', () => {
+  const mockReact = jest.requireActual<typeof React>('react');
+  return {
+    SecurityAgentActionBar: ({ children }: { children?: ReactNode }) =>
+      mockReact.createElement('div', null, children),
+    SecurityAgentActionBarField: ({ children }: { children?: ReactNode }) =>
+      mockReact.createElement('div', null, children),
+  };
+});
+jest.mock('@/components/security-agent/SeverityBadge', () => ({
+  SeverityBadge: () => null,
+}));
+jest.mock('@/components/ui/accordion', () => ({
+  Accordion: () => null,
+  AccordionContent: () => null,
+  AccordionItem: () => null,
+  AccordionTrigger: () => null,
+}));
+jest.mock('@/components/ui/alert', () => {
+  const mockReact = jest.requireActual<typeof React>('react');
+  const Container = ({ children }: { children?: ReactNode }) =>
+    mockReact.createElement('div', null, children);
+  return {
+    Alert: Container,
+    AlertDescription: Container,
+    AlertTitle: Container,
+  };
+});
+jest.mock('@/components/ui/badge', () => ({
+  Badge: () => null,
+}));
+jest.mock('@/components/ui/button', () => {
+  const mockReact = jest.requireActual<typeof React>('react');
+  return {
+    Button: ({
+      children,
+      type,
+      onClick,
+      disabled,
+      id,
+    }: ComponentProps<'button'> & { variant?: string; size?: string; asChild?: boolean }) =>
+      mockReact.createElement('button', { type, onClick, disabled, id }, children),
+  };
+});
+jest.mock('@/components/ui/calendar', () => ({ Calendar: () => null }));
+jest.mock('@/components/ui/popover', () => ({
+  Popover: () => null,
+  PopoverContent: () => null,
+  PopoverTrigger: () => null,
+}));
+jest.mock('@/components/ui/select', () => {
+  const mockReact = jest.requireActual<typeof React>('react');
+  return {
+    Select: ({ children }: { children?: ReactNode }) =>
+      mockReact.createElement('div', null, children),
+    SelectContent: () => null,
+    SelectItem: () => null,
+    SelectTrigger: ({ children }: { children?: ReactNode }) =>
+      mockReact.createElement('span', null, children),
+    SelectValue: () => null,
+  };
+});
+jest.mock('@/components/ui/skeleton', () => ({ Skeleton: () => null }));
+jest.mock('@/components/ui/tooltip', () => ({
+  Tooltip: () => null,
+  TooltipContent: () => null,
+  TooltipTrigger: () => null,
+}));
+
+const {
+  SecurityAuditReportPage,
   auditReportControlsReducer,
   buildAuditReportQueryInput,
   buildAuditReportSearchParams,
@@ -24,7 +153,7 @@ import {
   parseAuditReportFilters,
   shouldRefetchAuditReportOnSubmit,
   shouldRetryAuditReportQuery,
-} from './SecurityAuditReportPage';
+} = require('./SecurityAuditReportPage') as typeof SecurityAuditReportPageModule;
 
 function finding(
   overrides: Partial<SecurityFindingAuditSection> &
@@ -706,5 +835,161 @@ describe('audit report server query input and refetch gating', () => {
         nextFilters: filters,
       })
     ).toBe(false);
+  });
+});
+
+describe('audit report query caching and focus behavior', () => {
+  const START = new Date('2026-06-15T12:00:00.000Z');
+  const RANGE = 'startDate=2026-06-01&endDate=2026-06-15';
+
+  let activeCleanup: (() => Promise<void>) | undefined;
+
+  beforeEach(() => {
+    jest.useFakeTimers({ now: START });
+    mockAuditReportCalls.length = 0;
+    mockRouterReplace.mockClear();
+    mockSearchParams = new URLSearchParams(RANGE);
+    mockSecurityAgentState.isOrg = false;
+    mockSecurityAgentState.organizationId = undefined;
+    mockSecurityAgentState.canViewAuditReport = true;
+  });
+
+  afterEach(async () => {
+    if (activeCleanup) await activeCleanup();
+    activeCleanup = undefined;
+    focusManager.setFocused(undefined);
+    jest.useRealTimers();
+  });
+
+  async function flush() {
+    await act(async () => {
+      await jest.advanceTimersByTimeAsync(1);
+    });
+  }
+
+  async function settle(predicate: () => boolean, what: string) {
+    for (let attempt = 0; attempt < 100; attempt++) {
+      if (predicate()) return;
+      await act(async () => {
+        await jest.advanceTimersByTimeAsync(5);
+      });
+    }
+    throw new Error(`Did not reach ${what}`);
+  }
+
+  async function mountHarness() {
+    const client = new QueryClient({
+      defaultOptions: { queries: { staleTime: 60 * 1000 } },
+    });
+    const { window, document, container, cleanup } = installLinkedom({ globals: { React } });
+    Object.defineProperty(document, 'visibilityState', { value: 'visible', configurable: true });
+    document.oninput = null;
+    Object.defineProperty(window, 'location', {
+      value: { href: 'https://example.test/', protocol: 'https:' },
+      configurable: true,
+      writable: true,
+    });
+    let root: Root | undefined;
+    const render = async () => {
+      const { createRoot } = await import('react-dom/client');
+      root = createRoot(container);
+      await act(async () => {
+        root?.render(
+          createElement(QueryClientProvider, { client }, createElement(SecurityAuditReportPage))
+        );
+      });
+    };
+    await render();
+    activeCleanup = async () => {
+      if (root) {
+        await act(async () => {
+          root?.unmount();
+        });
+        root = undefined;
+      }
+      client.clear();
+      cleanup();
+    };
+    return {
+      window,
+      container,
+      client,
+      rerender: async () => {
+        await act(async () => {
+          root?.render(
+            createElement(QueryClientProvider, { client }, createElement(SecurityAuditReportPage))
+          );
+        });
+      },
+      remount: async () => {
+        if (root) {
+          await act(async () => {
+            root?.unmount();
+          });
+          root = undefined;
+        }
+        await render();
+      },
+    };
+  }
+
+  async function focusWindow() {
+    await act(async () => {
+      focusManager.setFocused(false);
+    });
+    await act(async () => {
+      focusManager.setFocused(true);
+    });
+    await flush();
+  }
+
+  it('reuses a cached report across remounts within staleTime and ignores window focus refetches', async () => {
+    const harness = await mountHarness();
+    await settle(() => mockAuditReportCalls.length === 1, 'the initial audit report query');
+
+    await act(async () => {
+      await jest.advanceTimersByTimeAsync(10_000);
+    });
+    await harness.remount();
+    await flush();
+    expect(mockAuditReportCalls).toHaveLength(1);
+
+    await focusWindow();
+    expect(mockAuditReportCalls).toHaveLength(1);
+
+    await act(async () => {
+      await jest.advanceTimersByTimeAsync(61_000);
+    });
+    await focusWindow();
+    expect(mockAuditReportCalls).toHaveLength(1);
+
+    await harness.remount();
+    await settle(() => mockAuditReportCalls.length === 2, 'the stale remount refresh');
+    expect(mockAuditReportCalls).toHaveLength(2);
+  });
+
+  it('refetches on explicit unchanged submit and loads a new range when the query key changes', async () => {
+    const harness = await mountHarness();
+    await settle(() => mockAuditReportCalls.length === 1, 'the initial audit report query');
+
+    const form = harness.container.querySelector('form');
+    expect(form).not.toBeNull();
+    await act(async () => {
+      form?.dispatchEvent(new harness.window.Event('submit', { bubbles: true, cancelable: true }));
+    });
+    await settle(() => mockAuditReportCalls.length === 2, 'the explicit refresh');
+
+    mockSearchParams = new URLSearchParams('startDate=2026-06-02&endDate=2026-06-15');
+    await harness.rerender();
+    await settle(
+      () =>
+        mockAuditReportCalls.length === 3 &&
+        mockAuditReportCalls.at(-1)?.startDate === '2026-06-02',
+      'the changed range report'
+    );
+    expect(mockAuditReportCalls.at(-1)).toMatchObject({
+      startDate: '2026-06-02',
+      endDate: '2026-06-15',
+    });
   });
 });

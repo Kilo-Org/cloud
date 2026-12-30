@@ -1687,6 +1687,47 @@
       "disconnectTitle": "Bitbucket डिस्कनेक्ट करायचे?",
       "disconnectMessage": "Kilo या संस्थेसाठी Bitbucket पुल रिक्वेस्टचे पुनरावलोकन करणे थांबवेल. तुम्ही कधीही पुन्हा कनेक्ट करू शकता.",
       "disconnectFailed": "Bitbucket डिस्कनेक्ट करता आले नाही. पुन्हा प्रयत्न करा."
+    },
+    "gitlabPartialEnable": {
+      "webhookCleanupFailed": "व्यवस्थापित वेबहूक आपोआप काढता आला नाही; तो GitLab मध्ये हटवा किंवा वेबहूक पुन्हा सिंक करा.",
+      "followUp": "GitLab मधील प्रवेश किंवा प्रकल्प सेटिंग्ज दुरुस्त करा, नंतर त्या पुन्हा निवडा आणि जतन करा.",
+      "toast_other": "कोड पुनरावलोकक सक्षम केला; {{count}} रिपॉझिटरीज बंद केल्या. खालील तपशील पुनरावलोकन करा.",
+      "title_other": "कोड पुनरावलोकक सक्षम करताना {{count}} रिपॉझिटरी बंद करण्यात आल्या",
+      "description_one": "कोड पुनरावलोकक तुमच्या इतर निवडलेल्या रिपॉझिटरींसाठी सक्षम केले आहे. खालील रिपॉझिटरी सेट अप करता आली नाही आणि ती तुमच्या निवडीतून काढून टाकली गेली:",
+      "description_other": "कोड पुनरावलोकक तुमच्या इतर निवडलेल्या रिपॉझिटरींसाठी सक्षम केले आहे. खालील रिपॉझिटरी सेट अप करता आल्या नाहीत आणि त्या तुमच्या निवडीतून काढून टाकल्या गेल्या:",
+      "toast_one": "कोड पुनरावलोकक सुरू केला; {{count}} रिपॉझिटरी बंद करण्यात आली. खालील तपशील पहा.",
+      "title_one": "कोड पुनरावलोकक सुरू करताना {{count}} रिपॉझिटरी बंद करण्यात आली"
+    },
+    "compute": {
+      "description": "प्रत्येक कोड पुनरावलोकन ज्या मशीनवर चालते ते निवडा. Kilo डिफॉल्ट समर्पित पुनरावलोकन कॉम्प्युट वापरते.",
+      "kiloDefaultDescription": "समर्पित पुनरावलोकन कॉम्प्युट",
+      "rowTitle": "वाटप",
+      "rowLabel": "कॉम्प्युट: {{value}}",
+      "savedUnavailable": "साठवलेले संगणन वाटप उपलब्ध नाही. Kilo डीफॉल्ट किंवा दुसरा पर्याय निवडा.",
+      "loadFailed": "कॉम्प्युट पर्याय लोड करता आले नाहीत.",
+      "reason": {
+        "kiloHosted": "कोड पुनरावलोकनांसाठी Kilo-होस्टेड कंटेनर आकार उपलब्ध नाहीत. Kilo डिफॉल्ट किंवा BYOC वाटप निवडा.",
+        "unsupportedProvider": "हा कॉम्प्युट प्रदाता कोड पुनरावलोकनांसाठी उपलब्ध नाही. Kilo डिफॉल्ट किंवा समर्थित BYOC वाटप निवडा.",
+        "disabled": "या संस्थेसाठी कॉम्प्युट निवड सक्षम केलेली नाही.",
+        "notOffered": "हे कॉम्प्युट वाटप आता ऑफर केले जात नाही."
+      }
+    },
+    "computeNotice": {
+      "fallbackTitle": "निवडलेले कॉम्प्युट उपलब्ध नाही",
+      "fallbackDefaultReason": "निवडलेले कॉम्प्युट वाटप उपलब्ध नाही.",
+      "fallbackRunsOnDefault": "कोड पुनरावलोकने Kilo डिफॉल्ट कॉम्प्युटवर चालतात.",
+      "byocTitle": "कोड पुनरावलोकने तुमचे क्लाउड कॉम्प्युट वापरतात",
+      "byocDescription": "प्रत्येक कोड पुनरावलोकन {{compute}} वर चालते. तुमचा क्लाउड प्रदाता त्या कॉम्प्युटचे बिल तुमच्या खात्यावर करतो; Kilo क्रेडिट्स केवळ मॉडेल वापरासाठी असतात.",
+      "errorTitle": "Cloud Agent किंमत उपलब्ध नाही",
+      "errorDescription": "कोड पुनरावलोकने Cloud Agents वापरतात. या खात्यासाठी कॉम्प्युट बिलिंगची पडताळणी करू शकलो नाही.",
+      "policyTitle": "कोड पुनरावलोकन कॉम्प्युट",
+      "policyIncluded": "समाविष्ट",
+      "policyRollout": "शुल्क नाही (रोलआउट)",
+      "policyUnavailable": "कोड पुनरावलोकनांसाठी उपलब्ध नाही",
+      "paidTitle": "कोड पुनरावलोकने सशुल्क Cloud Agents वापरतात",
+      "paidDescription": "प्रत्येक कोड पुनरावलोकन Cloud Agent कॉम्प्युट वापरते, जे सशुल्क संसाधन आहे.",
+      "paidUsage": "कॉम्प्युट वापर: {{rate}}. कॉम्प्युट खर्च तुमच्या Kilo क्रेडिट्समधून आकारले जातात, मॉडेल वापरापासून वेगळे.",
+      "priceUnavailable": "किंमत उपलब्ध नाही"
     }
   },
   "securityAgent": {
@@ -2691,7 +2732,11 @@
         "options": "पर्याय"
       },
       "fileDiagnostics": "फाइल डायग्नोस्टिक्स",
-      "diagnosticError": "त्रुटी"
+      "diagnosticError": "त्रुटी",
+      "loadingFullOutput": "पूर्वावलोकन दाखवत आहे. संपूर्ण आउटपुट लोड होत आहे…",
+      "fullOutputUnavailable": "संपूर्ण आउटपुट आता उपलब्ध नाही. पूर्वावलोकन दाखवत आहे.",
+      "fullOutputTooLarge": "संपूर्ण आउटपुट येथे दाखवण्यासाठी खूप मोठे आहे. पूर्वावलोकन दाखवत आहे.",
+      "fullOutputFailed": "संपूर्ण आउटपुट लोड करता आले नाही. पूर्वावलोकन दाखवत आहे."
     },
     "messageErrorBoundary": {
       "failedToRender": "मजकूर किंवा इतर सामग्री दाखवता आली नाही."
@@ -3158,6 +3203,12 @@
     },
     "childSessionCallback": {
       "resultTruncated": "निकाल छोटा केला."
+    },
+    "runtimeContinuation": {
+      "title": "स्वयंचलितपणे सुरू ठेवले",
+      "interrupted": "मागील प्रतिसाद खंडित झाला.",
+      "restarted": "एजंट काम करत असताना सर्व्हर पुन्हा सुरू झाला.",
+      "output-limit": "प्रतिसाद आउटपुट टोकन मर्यादेपर्यंत पोहोचला."
     }
   },
   "bootstrap": {
@@ -3374,7 +3425,51 @@
     "productsUnavailablePlay": "Google Play उत्पादने अनुपलब्ध",
     "purchaseDifferentAccountPlay": "ही Google Play खरेदी तुमच्या Kilo खात्याशी लिंक केलेली नाही. खरेदीसाठी वापरलेल्या Google खात्यावर साइन इन करा, नंतर पुन्हा प्रयत्न करा.",
     "purchaseMissingPurchaseToken": "Google Play खरेदीमध्ये खरेदी टोकन समाविष्ट नव्हते.",
-    "shareReferral": "रेफरल शेअर करा"
+    "shareReferral": "रेफरल शेअर करा",
+    "referrals": {
+      "appliedBonusValue": "लागू बोनस मूल्य",
+      "appliedRewards": "लागू रिवॉर्ड",
+      "eligibilityActiveDescription": "तुम्ही आता शेअर करू शकता. कमावलेले रिवॉर्ड पुढील पात्र वैयक्तिक मासिक Kilo Pass बेस वितरणापर्यंत प्रलंबित राहतील, त्यानंतर सर्वात जुने प्रलंबित रिवॉर्ड आपोआप लागू होईल.",
+      "eligibilityActiveTitle": "तुमच्या पुढील पात्र मासिक वितरणासाठी तयार.",
+      "eligibilityInactiveDescription": "तुम्ही शेअर करत राहू शकता. कमावलेले रिवॉर्ड पात्र वैयक्तिक मासिक Kilo Pass बेस वितरण तयार होईपर्यंत प्रलंबित राहतील, त्यानंतर सर्वात जुने प्रलंबित रिवॉर्ड आपोआप लागू होईल.",
+      "eligibilityInactiveTitle": "तुमचा मासिक पास सक्रिय होईपर्यंत रिवॉर्ड प्रलंबित राहतात.",
+      "eligibilityLabel": "पात्रता",
+      "eligibilityNoPassDescription": "जेव्हा तुमच्याकडे सक्रिय मासिक Kilo Pass असेल तेव्हा प्रत्येक रिवॉर्ड तुमच्या पुढील पात्र मासिक क्रेडिट बोनसवर आपोआप लागू होते.",
+      "eligibilityNoPassTitle": "कोणताही Kilo वापरकर्ता रेफर करू शकतो — रिवॉर्डसाठी सक्रिय Kilo Pass आवश्यक आहे.",
+      "eligibilityPausedDescription": "रद्द केलेल्या किंवा थांबवलेल्या योजना कमावलेले रिवॉर्ड प्रलंबित ठेवतात, जोपर्यंत मासिक पास पुन्हा सुरू होत नाही किंवा पात्र बेस वितरणासह नूतनीकरण होत नाही, त्यानंतर सर्वात जुने प्रलंबित रिवॉर्ड आपोआप लागू होते.",
+      "eligibilityPausedTitle": "रिवॉर्ड तुमच्या पुढील पात्र मासिक वितरणाची वाट पाहतात.",
+      "eligibilityYearlyDescription": "तुम्ही शेअर करत राहू शकता आणि कमवत राहू शकता. प्रलंबित रिवॉर्ड केवळ भविष्यातील पात्र मासिक Kilo Pass वितरणावर आपोआप लागू होतात.",
+      "eligibilityYearlyTitle": "वार्षिक योजना अद्याप रेफरल रिवॉर्ड लागू करू शकत नाहीत.",
+      "errorTitle": "रेफरल रिवॉर्ड लोड करू शकले नाही",
+      "historyLabel": "रिवॉर्ड इतिहास",
+      "loadingLabel": "Kilo Pass रेफरल रिवॉर्ड लोड होत आहेत",
+      "noRewardsDescription": "भविष्यातील मासिक बोनस कमवण्यासाठी तुमची Kilo Pass रेफरल लिंक शेअर करा, जो आपोआप लागू होईपर्यंत प्रलंबित राहतो.",
+      "noRewardsTitle": "अद्याप कोणतेही रेफरल रिवॉर्ड नाहीत",
+      "pendingBonusValue": "प्रलंबित बोनस मूल्य",
+      "pendingRewards": "प्रलंबित रिवॉर्ड",
+      "referrerCapReachedDescription": "{{granted}} पैकी {{limit}} रेफरर रिवॉर्ड दिले गेले. तुम्ही शेअर करत राहू शकता — पात्र रेफररी अजूनही त्यांचे रिवॉर्ड कमवू शकतात, पण तुम्हाला आणखी रेफरर रिवॉर्ड मिळणार नाही.",
+      "referrerCapReachedTitle": "रेफरल रिवॉर्ड मर्यादा गाठली",
+      "referrerRewardsGranted": "दिलेले रेफरर रिवॉर्ड",
+      "referrerRewardsGrantedValue": "{{granted}} पैकी {{limit}}",
+      "rewardApplied": "{{date}} रोजी लागू",
+      "rewardEarned": "{{date}} रोजी कमावले",
+      "rewardExpires": "{{date}} रोजी कालबाह्य",
+      "rewardReviewRequired": "हा रिवॉर्ड बदलण्यापूर्वी सपोर्ट पुनरावलोकन आवश्यक आहे.",
+      "roleReferee": "तुम्ही वापरलेला रेफरल",
+      "roleReferrer": "तुम्ही शेअर केलेला रेफरल",
+      "rowTitle": "रेफरल रिवॉर्ड",
+      "statusApplied": "लागू",
+      "statusCanceled": "रिवॉर्ड रद्द केले",
+      "statusExpired": "कालबाह्य रिवॉर्ड",
+      "statusPending": "वितरणाची प्रतीक्षा",
+      "statusReviewRequired": "पुनरावलोकन आवश्यक",
+      "statusReversed": "उलटवले",
+      "summaryLabel": "रिवॉर्ड सारांश",
+      "tierUnknown": "Kilo Pass योजना",
+      "title": "Kilo Pass रेफरल",
+      "totalBonusValue": "एकूण बोनस मूल्य",
+      "totalRewards": "एकूण रिवॉर्ड"
+    }
   },
   "consent": {
     "kilo": "Kilo",
@@ -5027,7 +5122,8 @@
     "metadataFailureProvider": "प्रदाता त्रुटी",
     "metadataFailureTool": "साधन त्रुटी",
     "metadataStopped": "शेवटची फेरी थांबली",
-    "metadataFailureOther": "अनिर्दिष्ट त्रुटी"
+    "metadataFailureOther": "अनिर्दिष्ट त्रुटी",
+    "capped": "सर्वात अलीकडचे आढावे दाखवले जात आहेत."
   },
   "systemSearch": {
     "couldNotOpenResult": "हा शोध परिणाम उघडता आले नाही"
@@ -5120,7 +5216,24 @@
     "activeUsers": "सक्रिय वापरकर्ते",
     "activeBots": "सक्रिय बॉट",
     "activeBotsCount_one": "+ {{displayCount}} बॉट",
-    "activeBotsCount_other": "+ {{displayCount}} बॉट्स"
+    "activeBotsCount_other": "+ {{displayCount}} बॉट्स",
+    "featureAdoption": {
+      "title": "वैशिष्ट्य स्वीकृती",
+      "description": "संस्थेची कोणती वैशिष्ट्ये कॉन्फिगर केलेली आहेत किंवा वापरली गेली आहेत ते पहा.",
+      "featuresAdopted": "स्वीकारलेली वैशिष्ट्ये",
+      "progressA11y": "{{percent}}% वैशिष्ट्ये स्वीकारली",
+      "emptyTitle": "अद्याप वैशिष्ट्य स्वीकृतीचा डेटा नाही",
+      "emptyDescription": "संस्थेने एंटरप्राइझ वैशिष्ट्य कॉन्फिगर केले किंवा वापरले की स्वीकृतीचे तपशील दिसतात.",
+      "notEnabled": "सक्षम केलेले नाही",
+      "notUsed": "वापरलेले नाही",
+      "sourceControlTitle": "स्रोत नियंत्रण",
+      "sourceControlDescription": "रेपॉझिटरीज आणि विकास कार्यप्रवाह Kilo मध्ये आणण्यासाठी GitHub किंवा GitLab कनेक्ट करा.",
+      "codeReviewerDescription": "पुल रिक्वेस्ट किंवा मर्ज रिक्वेस्टवर AI-सहाय्यित रिव्ह्यू चालवा.",
+      "securityAgentDescription": "सुरक्षा निष्कर्ष आणि निवारण संधींसाठी रेपॉझिटरीजचे निरीक्षण करा.",
+      "teamWorkflowTitle": "टीम कार्यप्रवाह",
+      "teamWorkflowDescription": "Kilo तुमच्या टीम कार्यप्रवाहात आणण्यासाठी Slack, Discord, किंवा Linear कनेक्ट करा.",
+      "cloudAgentDescription": "संस्थेच्या विकास कामासाठी Cloud Agent सत्र सुरू करा."
+    }
   },
   "integrations": {
     "title": "इंटिग्रेशन्स",
@@ -5176,6 +5289,7 @@
     "triggers": {
       "title": "ट्रिगर आणि वेबहूक",
       "subtitle": "वेबहूक कॉल किंवा वेळापत्रकावरून Cloud Agent रन स्वयंचलित करा.",
+      "capped": "सर्वात अलीकडचे ट्रिगर दाखवले जात आहेत.",
       "new": "नवीन ट्रिगर",
       "create": "ट्रिगर तयार करा",
       "emptyTitle": "अजून ट्रिगर नाहीत",
@@ -5253,7 +5367,18 @@
         "authHeaderRequired": "हेडर नाव प्रविष्ट करा.",
         "authSecretRequired": "सामायिक सीक्रेट प्रविष्ट करा.",
         "authSecretTooShort": "कमीत कमी 16 अक्षरे वापरा."
-      }
+      },
+      "skipIfRunning": "पूर्वीचा रन अजून सुरू असल्यास वगळा",
+      "skipIfRunningDescriptionWebhook": "रन सुरू असताना वेबहूक विनंत्या स्वीकारून वगळल्या जातात.",
+      "skipIfRunningDescriptionScheduled": "सध्याचा रन पूर्ण होईपर्यंत शेड्यूल केलेले रन वगळले जातात.",
+      "sandboxHelp": "स्वयंचलित तुमच्या Cloud Agent रेपॉजिटरी आणि संस्थेचे डीफॉल्ट्स वापरते. सॅंडबॉक्स निवड कम्प्युट शुल्कावर परिणाम करू शकते.",
+      "sandboxLoading": "सॅंडबॉक्स पर्याय लोड होत आहेत...",
+      "sandboxLoadFailed": "सॅंडबॉक्स पर्याय लोड होऊ शकले नाहीत. सॅंडबॉक्स बदलण्यासाठी पुन्हा प्रयत्न करा, किंवा स्वयंचलित निवडा.",
+      "sandboxUnavailableSaved": "साठवलेला सॅंडबॉक्स आता ऑफर केला जात नाही. तुम्ही दुसरा सॅंडबॉक्स किंवा स्वयंचलित निवडल्याशिवाय तो ठेवला जातो.",
+      "sandboxUnavailableSelected": "निवडलेला सॅंडबॉक्स उपलब्ध नाही. दुसरा सॅंडबॉक्स किंवा स्वयंचलित निवडा.",
+      "sandboxRetry": "सॅंडबॉक्स पर्यायांसाठी पुन्हा प्रयत्न करा",
+      "sandboxDedicatedLegacy": "डेडिकेटेड स्टँडर्ड (लेगसी)",
+      "sandboxUnavailableSuffix": "(उपलब्ध नाही)"
     }
   },
   "sessionShare": {
@@ -5382,7 +5507,28 @@
     "autoRoutingModeDescription": "सर्वोत्तम अचूकता प्रति डॉलर, सर्वोत्तम अचूकता किंवा सर्वात स्वस्त निवडा, किंवा प्रत्येक सदस्याचा मोड इनहेरिट करा.",
     "customRoutersTitle": "सानुकूल राउटर",
     "customRoutersDescription": "तुम्ही निवडलेल्या मॉडेलच्या पूलमध्ये विनंत्या राउट करा, एंट्री स्थिती आणि बेंचमार्क प्रगतीसह.",
-    "openAutoRouting": "ऑटो राउटिंग उघडा"
+    "openAutoRouting": "ऑटो राउटिंग उघडा",
+    "enableNewModels": "नवीन मॉडेल डीफॉल्टनुसार चालू करा",
+    "enableNewModelsNote": "चालू प्रदाता नवीन मॉडेल उपलब्ध करून देताच सदस्य ते वापरू शकतात.",
+    "disableNewModelsNote": "प्रशासक 'मॉडेल' टॅबवर ते चालू करेपर्यंत नवीन मॉडेल बंद राहतात. प्रत्येक नवीन मॉडेल ऑडिट लॉगमध्ये सूचीबद्ध केले जाते.",
+    "newModelsAutoTierRefusal": "नवीन मॉडेल डीफॉल्टनुसार बंद करण्यापूर्वी राउट किंवा फॉलबॅक म्हणून वापरलेला कोणताही संस्थेचा ऑटो टियर बदला.",
+    "providersFilteredEmpty": "या फिल्टरशी कोणताही प्रदाता जुळत नाही.",
+    "providerFiltersTitle": "प्रदाता फिल्टर",
+    "providerFiltersOpen": "फिल्टर",
+    "providerFilterNoTraining": "प्रशिक्षण नाही",
+    "providerFilterZdr": "शून्य डेटा रिटेन्शन (ZDR)",
+    "providerFilterReported": "नोंदवलेले",
+    "providerFilterNotGuaranteed": "हमी नाही",
+    "providerFilterLocation": "मुख्यालय",
+    "providerFilterLocationEmpty": "मुख्यालयाची माहिती उपलब्ध नाही.",
+    "providerFilterChipNoTraining": "प्रशिक्षण नाही: {{value}}",
+    "providerFilterChipZdr": "ZDR: {{value}}",
+    "providerFilterChipLocation": "स्थान: {{value}}",
+    "providerFilterRemove": "{{filter}} काढा",
+    "providerMetadataError": "प्रदात्याचे तपशील लोड होऊ शकले नाहीत.",
+    "providerMetadataErrorDescription": "धोरण बॅज आणि मुख्यालय फिल्टर पाहण्यासाठी पुन्हा प्रयत्न करा.",
+    "providerBadgeSafetyOnly": "केवळ सुरक्षितता",
+    "providerBadgeByokRequired": "BYOK आवश्यक"
   },
   "settingsSearch": {
     "placeholder": "प्राधान्यांचा शोध",
@@ -5415,7 +5561,14 @@
     "billingDateRenewsAt": "नूतनीकरण दिनांक",
     "attentionPastDue": "{{date}} च्या आधी पेमेंट वसुली आवश्यक आहे.",
     "attentionPendingCancellation": "{{date}} पर्यंत प्रवेश सक्रिय राहील.",
-    "staleRefresh": "तुमचे कोडिंग प्लॅन्स रिफ्रेश करता आले नाहीत."
+    "staleRefresh": "तुमचे कोडिंग प्लॅन्स रिफ्रेश करता आले नाहीत.",
+    "cancelDialogTitle": "{{plan}} रद्द करायचे?",
+    "cancelDialogMessage": "तुमची {{plan}} सदस्यता {{date}} पर्यंत सक्रिय राहील. त्या वेळी बिलिंग थांबेल, तुम्ही ती बदलली नसल्यास Kilo इन्स्टॉल केलेली {{provider}} की हटवेल, आणि या सदस्यतेसाठी जारी केलेला क्रेडेन्शियल मागे घेईल.",
+    "cancelAtPeriodEnd": "कालावधीच्या शेवटी रद्द करा",
+    "keepSubscription": "सदस्यता ठेवा",
+    "cancelled": "कोडिंग प्लॅन सदस्यता कालावधीच्या शेवटी रद्द होईल",
+    "detailEmptyTitle": "सदस्यता आढळली नाही",
+    "detailEmptyDescription": "ही कोडिंग प्लॅन सदस्यता आता उपलब्ध नाही."
   },
   "ssh": {
     "title": "SSH",

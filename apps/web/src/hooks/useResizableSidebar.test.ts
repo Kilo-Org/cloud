@@ -1,7 +1,7 @@
 /* eslint-disable @typescript-eslint/no-require-imports, @typescript-eslint/no-var-requires -- linkedom and localStorage must exist before the hook module loads. */
 import { afterEach, beforeEach, describe, expect, it } from '@jest/globals';
 import { createRequire } from 'node:module';
-import { act, createElement, type MouseEvent as ReactMouseEvent } from 'react';
+import { act, createElement, useRef, type MouseEvent as ReactMouseEvent } from 'react';
 import { createRoot, type Root } from 'react-dom/client';
 import type { useResizableSidebar as UseResizableSidebar } from './useResizableSidebar';
 
@@ -56,11 +56,18 @@ let controls:
     }
   | undefined;
 
-function WidthProbe({ storageKey }: { storageKey?: string }) {
-  const { width, startDrag, resizeTo } = useResizableSidebar(INITIAL, MIN, MAX, storageKey);
+function WidthProbe({ storageKey, preview = false }: { storageKey?: string; preview?: boolean }) {
+  const previewRef = useRef<HTMLDivElement>(null);
+  const { width, startDrag, resizeTo } = useResizableSidebar(
+    INITIAL,
+    MIN,
+    MAX,
+    storageKey,
+    preview ? { ref: previewRef, property: '--worktree-list-width' } : undefined
+  );
   widths.push(width);
   controls = { width, startDrag, resizeTo };
-  return null;
+  return preview ? createElement('div', { ref: previewRef, id: 'resize-preview' }) : null;
 }
 
 function dispatchMouse(type: string, clientX: number): void {
@@ -209,6 +216,64 @@ describe('useResizableSidebar', () => {
     });
 
     expect(localStorageStub.getItem(KEY)).toBe('600');
+  });
+
+  it('previews dragged width on the ref element without re-rendering, then commits on mouseup', () => {
+    localStorageStub.setItem(KEY, '540');
+    act(() => {
+      root.render(createElement(WidthProbe, { storageKey: KEY, preview: true }));
+    });
+    const preview = domDocument.getElementById('resize-preview') as HTMLElement;
+    expect(controls?.width).toBe(540);
+    const rendersBeforeDrag = widths.length;
+
+    act(() => {
+      controls!.startDrag({ clientX: 200 } as unknown as ReactMouseEvent);
+    });
+    act(() => {
+      dispatchMouse('mousemove', 260);
+    });
+
+    expect(preview.style.getPropertyValue('--worktree-list-width')).toBe('600px');
+    expect(widths.length).toBe(rendersBeforeDrag);
+    expect(controls?.width).toBe(540);
+    expect(localStorageStub.getItem(KEY)).toBe('540');
+
+    act(() => {
+      dispatchMouse('mouseup', 260);
+    });
+
+    expect(controls?.width).toBe(600);
+    expect(localStorageStub.getItem(KEY)).toBe('600');
+    expect(preview.style.getPropertyValue('--worktree-list-width')).toBe('600px');
+  });
+
+  it('clamps previewed drag widths to the configured bounds and commits the clamped value', () => {
+    act(() => {
+      root.render(createElement(WidthProbe, { storageKey: KEY, preview: true }));
+    });
+    const preview = domDocument.getElementById('resize-preview') as HTMLElement;
+
+    act(() => {
+      controls!.startDrag({ clientX: 200 } as unknown as ReactMouseEvent);
+    });
+    act(() => {
+      dispatchMouse('mousemove', 5000);
+    });
+    expect(preview.style.getPropertyValue('--worktree-list-width')).toBe(`${MAX}px`);
+    expect(controls?.width).toBe(INITIAL);
+
+    act(() => {
+      dispatchMouse('mousemove', -5000);
+    });
+    expect(preview.style.getPropertyValue('--worktree-list-width')).toBe(`${MIN}px`);
+    expect(controls?.width).toBe(INITIAL);
+
+    act(() => {
+      dispatchMouse('mouseup', -5000);
+    });
+    expect(controls?.width).toBe(MIN);
+    expect(localStorageStub.getItem(KEY)).toBe(String(MIN));
   });
 
   it('does not read or write storage when the key is omitted', () => {

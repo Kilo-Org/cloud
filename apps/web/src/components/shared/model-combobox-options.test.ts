@@ -4,6 +4,7 @@ import {
   buildModelListLayout,
   buildModelOptionGroups,
   computeVirtualWindowRange,
+  createModelOptionGroupingIndex,
   createModelSearchIndex,
   filterModelSearchIndex,
   getModelOptionKeywords,
@@ -11,6 +12,7 @@ import {
   MODEL_OPTION_HEADING_HEIGHT,
   MODEL_OPTION_OVERSCAN,
   MODEL_OPTION_ROW_HEIGHT,
+  resolveModelListScrollWindow,
 } from './model-combobox-options';
 import { isFavoriteOption } from '@kilocode/app-shared/model-variants';
 import { catalogModelToOption } from './model-option';
@@ -241,6 +243,150 @@ describe('model combobox options', () => {
 
     expect(computeVirtualWindowRange(layout.entries, -100, 256)).toEqual(top);
     expect(computeVirtualWindowRange([], 0, 256)).toEqual({ start: 0, end: 0 });
+  });
+
+  it('reports whether a scroll offset changes the rendered window and accounts for pinned offset', () => {
+    const models = Array.from({ length: 1000 }, (_, index) => ({
+      id: `provider/model-${index}`,
+      name: `Model ${index}`,
+    })) satisfies ModelOption[];
+    const layout = buildModelListLayout(
+      groupIndexedModelOptions(createModelSearchIndex(models), [])
+    );
+    const renderedRange = computeVirtualWindowRange(layout.entries, 0, 220);
+
+    expect(resolveModelListScrollWindow(layout.entries, 10, 220, 0, renderedRange)).toMatchObject({
+      range: renderedRange,
+      changed: false,
+    });
+    expect(resolveModelListScrollWindow(layout.entries, 44, 220, 44, renderedRange)).toMatchObject({
+      range: renderedRange,
+      changed: false,
+    });
+
+    const scrolled = resolveModelListScrollWindow(layout.entries, 4000, 220, 44, renderedRange);
+    expect(scrolled.changed).toBe(true);
+    expect(scrolled.range).toEqual(computeVirtualWindowRange(layout.entries, 4000 - 44, 220));
+  });
+
+  it('groups filtered catalogs with a precomputed index and preserves provider first-match order', () => {
+    const models = [
+      { id: 'beta/one', name: 'Beta First', providerGroup: { id: 'beta', label: 'Beta' } },
+      { id: 'alpha/one', name: 'Shared Alpha', providerGroup: { id: 'alpha', label: 'Alpha' } },
+      { id: 'beta/two', name: 'Shared Beta', providerGroup: { id: 'beta', label: 'Beta' } },
+      { id: 'ungrouped/z', name: 'Zeta' },
+      { id: 'ungrouped/a', name: 'Alpha' },
+      { id: 'ungrouped/preferred-two', name: 'Shared Preferred Two' },
+      { id: 'ungrouped/preferred-one', name: 'Shared Preferred One' },
+    ] satisfies ModelOption[];
+    const preferredModels = ['ungrouped/preferred-one', 'ungrouped/preferred-two'];
+    const favoriteIds = new Set(['beta/one']);
+    const index = createModelSearchIndex(models);
+    const groupingIndex = createModelOptionGroupingIndex(index, preferredModels);
+
+    const filtered = filterModelSearchIndex(index, '');
+    const groups = groupIndexedModelOptions(filtered, groupingIndex, favoriteIds);
+    expect(groups.map(group => group.id)).toEqual([
+      'favorites',
+      'provider:alpha',
+      'provider:beta',
+      'recommended',
+      'all-models',
+    ]);
+    expect(groups.map(group => group.entries.map(entry => entry.model.id))).toEqual([
+      ['beta/one'],
+      ['alpha/one'],
+      ['beta/two'],
+      ['ungrouped/preferred-one', 'ungrouped/preferred-two'],
+      ['ungrouped/a', 'ungrouped/z'],
+    ]);
+    expect(groups[0].entries[0].isFavorite).toBe(true);
+
+    const matching = filterModelSearchIndex(index, 'shared');
+    const filteredGroups = groupIndexedModelOptions(matching, groupingIndex, favoriteIds);
+    expect(filteredGroups.map(group => group.id)).toEqual([
+      'provider:alpha',
+      'provider:beta',
+      'recommended',
+    ]);
+    expect(filteredGroups.map(group => group.entries.map(entry => entry.model.id))).toEqual([
+      ['alpha/one'],
+      ['beta/two'],
+      ['ungrouped/preferred-one', 'ungrouped/preferred-two'],
+    ]);
+    expect(
+      filteredGroups.map(group => ({
+        id: group.id,
+        heading: group.heading,
+        entries: group.entries.map(entry => ({ model: entry.model, isFavorite: entry.isFavorite })),
+      }))
+    ).toEqual(
+      buildModelOptionGroups(
+        matching.map(entry => entry.model),
+        preferredModels,
+        favoriteIds
+      ).map(group => ({
+        id: group.id,
+        heading: group.heading,
+        entries: group.models.map(model => ({
+          model,
+          isFavorite: isFavoriteOption(model, favoriteIds),
+        })),
+      }))
+    );
+  });
+
+  it('reuses the precomputed grouping index without sorting or preferred-list scans per query', () => {
+    const models = [
+      ...Array.from({ length: 80 }, (_, index) => ({
+        id: `provider/model-${String(index).padStart(3, '0')}`,
+        name: `Provider Model ${String(80 - index).padStart(3, '0')}`,
+        providerGroup: {
+          id: index % 2 === 0 ? 'provider-even' : 'provider-odd',
+          label: index % 2 === 0 ? 'Even' : 'Odd',
+        },
+      })),
+      ...Array.from({ length: 80 }, (_, index) => ({
+        id: `ungrouped/model-${String(index).padStart(3, '0')}`,
+        name: `Ungrouped ${String(80 - index).padStart(3, '0')}`,
+      })),
+      { id: 'ungrouped/preferred-z', name: 'Zed Preferred' },
+      { id: 'ungrouped/preferred-a', name: 'Alpha Preferred' },
+    ] satisfies ModelOption[];
+    const preferredIds = ['ungrouped/preferred-a', 'ungrouped/preferred-z'];
+    const target = [...preferredIds];
+    let preferredReads = 0;
+    const preferredModels = new Proxy(target, {
+      get(array, property, receiver) {
+        if (typeof property === 'string' && /^\d+$/.test(property)) preferredReads += 1;
+        return Reflect.get(array, property, receiver);
+      },
+    });
+    const index = createModelSearchIndex(models);
+    const originalLocaleCompare = String.prototype.localeCompare;
+    let localeCompareCalls = 0;
+    String.prototype.localeCompare = function (this: string, that: string) {
+      localeCompareCalls += 1;
+      return originalLocaleCompare.call(this, that);
+    };
+    try {
+      const groupingIndex = createModelOptionGroupingIndex(index, preferredModels);
+      const readsAfterPrecompute = preferredReads;
+      const comparisonsAfterPrecompute = localeCompareCalls;
+      expect(comparisonsAfterPrecompute).toBeGreaterThan(0);
+      expect(readsAfterPrecompute).toBeGreaterThan(0);
+
+      for (const query of ['', 'model', 'provider', 'ungrouped', 'preferred', 'no-match']) {
+        const filtered = filterModelSearchIndex(index, query);
+        const groups = groupIndexedModelOptions(filtered, groupingIndex);
+        expect(groups.every(group => group.entries.length > 0)).toBe(true);
+      }
+
+      expect(localeCompareCalls).toBe(comparisonsAfterPrecompute);
+      expect(preferredReads).toBe(readsAfterPrecompute);
+    } finally {
+      String.prototype.localeCompare = originalLocaleCompare;
+    }
   });
 
   it('matches favorites through the remote:kilo alias and leaves other grouping unchanged', () => {

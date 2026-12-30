@@ -1,11 +1,7 @@
 import { NextResponse } from 'next/server';
 import * as z from 'zod';
 import type { CloudAgentCodeReview, CloudAgentCodeReviewAttempt } from '@kilocode/db/schema';
-import {
-  getCodeReviewAttemptForReview,
-  getCodeReviewById,
-  getLatestCodeReviewAttempt,
-} from '@/lib/code-reviews/db/code-reviews';
+import { getCodeReviewCallbackContext } from '@/lib/code-reviews/db/code-reviews';
 import { authorizeInternalStsOnlyRequest } from '@/lib/internal-api-auth';
 import { logExceptInTest } from '@kilocode/web-shared/lib/utils.server';
 import { readServerSecret } from '@kilocode/web-shared/lib/server-secret';
@@ -24,13 +20,10 @@ export type CodeReviewCallbackAuthorization =
   | {
       kind: 'admitted';
       proofAttempt: CloudAgentCodeReviewAttempt | null;
-      stsPreloaded: Promise<
-        | {
-            ok: true;
-            value: [CloudAgentCodeReview | null, CloudAgentCodeReviewAttempt | null];
-          }
-        | { ok: false; error: unknown }
-      > | null;
+      preloaded: {
+        review: CloudAgentCodeReview | null;
+        latestAttempt: CloudAgentCodeReviewAttempt | null;
+      } | null;
     };
 
 /**
@@ -74,18 +67,17 @@ export async function authorizeCodeReviewCallback(
   });
   if (!validProof) return { kind: 'refused', response: unauthorized() };
 
-  // Start the review reads concurrently with the proof attempt read and capture their
-  // rejection: a pending or failing sibling must never delay the proof gate or turn its 401
-  // (or a 400 payload rejection) into a 500, while a sibling failure still fails fast. Their
-  // results are awaited only after the payload gate.
-  const stsPreloaded = Promise.all([
-    getCodeReviewById(reviewId),
-    getLatestCodeReviewAttempt(reviewId),
-  ]).then(
-    value => ({ ok: true as const, value }),
-    error => ({ ok: false as const, error })
-  );
-  const proofAttempt = await getCodeReviewAttemptForReview(reviewId, attemptId);
-  if (!proofAttempt) return { kind: 'refused', response: unauthorized() };
-  return { kind: 'admitted', proofAttempt, stsPreloaded };
+  // One query anchors on the proof attempt, joins its review, and returns a
+  // strictly newer attempt only when this callback is stale. A missing proof
+  // attempt refuses before the route reads or parses the request body.
+  const context = await getCodeReviewCallbackContext(reviewId, attemptId);
+  if (!context) return { kind: 'refused', response: unauthorized() };
+  return {
+    kind: 'admitted',
+    proofAttempt: context.proofAttempt,
+    preloaded: {
+      review: context.review,
+      latestAttempt: context.latestAttempt,
+    },
+  };
 }

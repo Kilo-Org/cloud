@@ -1,6 +1,6 @@
 {
   "_generated": {
-    "method": "gh api graphql introspection (__type fields with named return types)",
+    "method": "gh api graphql introspection (__type fields, named return types and arguments of selectable fields)",
     "date": "2026-12-29",
     "command": "node scripts/ci/fixtures/introspect-graphql-fields.mjs",
     "types": [
@@ -89,11 +89,13 @@
         },
         {
           "name": "node",
-          "type": "Node"
+          "type": "Node",
+          "args": ["id"]
         },
         {
           "name": "nodes",
-          "type": "Node"
+          "type": "Node",
+          "args": ["ids"]
         },
         {
           "name": "organization",
@@ -101,7 +103,8 @@
         },
         {
           "name": "rateLimit",
-          "type": "RateLimit"
+          "type": "RateLimit",
+          "args": ["dryRun"]
         },
         {
           "name": "relay",
@@ -109,7 +112,8 @@
         },
         {
           "name": "repository",
-          "type": "Repository"
+          "type": "Repository",
+          "args": ["owner", "name", "followRenames"]
         },
         {
           "name": "repositoryOwner",
@@ -499,7 +503,8 @@
         },
         {
           "name": "object",
-          "type": "GitObject"
+          "type": "GitObject",
+          "args": ["oid", "expression"]
         },
         {
           "name": "openGraphImageUrl",
@@ -595,7 +600,8 @@
         },
         {
           "name": "ref",
-          "type": "Ref"
+          "type": "Ref",
+          "args": ["qualifiedName"]
         },
         {
           "name": "refs",
@@ -882,7 +888,8 @@
         },
         {
           "name": "checkSuites",
-          "type": "CheckSuiteConnection"
+          "type": "CheckSuiteConnection",
+          "args": ["after", "before", "first", "last", "filterBy"]
         },
         {
           "name": "comments",
@@ -1052,7 +1059,8 @@
         },
         {
           "name": "checkRuns",
-          "type": "CheckRunConnection"
+          "type": "CheckRunConnection",
+          "args": ["after", "before", "first", "last", "filterBy"]
         },
         {
           "name": "commit",

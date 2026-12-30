@@ -1,4 +1,7 @@
+import { readFileSync } from 'node:fs';
+import { resolve } from 'node:path';
 import { afterEach, beforeEach, describe, expect, it, jest } from '@jest/globals';
+import { load as loadYaml } from 'js-yaml';
 import type * as GooglePlaySdk from './google-play-sdk';
 
 const mockGoogleAuth = jest.fn().mockImplementation((...args: unknown[]) => ({
@@ -51,6 +54,32 @@ describe('google-play-sdk dependencies', () => {
     );
 
     expect(installed.version).toBe(manifest.dependencies['@googleapis/androidpublisher']);
+  });
+
+  it('resolves google-auth-library from the workspace catalog as one version', () => {
+    const repoRoot = resolve(__dirname, '../../../../..');
+    const workspace = loadYaml(readFileSync(resolve(repoRoot, 'pnpm-workspace.yaml'), 'utf8')) as {
+      catalog: Record<string, string>;
+      overrides: Record<string, string>;
+    };
+    const lockfile = loadYaml(readFileSync(resolve(repoRoot, 'pnpm-lock.yaml'), 'utf8')) as {
+      packages: Record<string, unknown>;
+      snapshots: Record<string, unknown>;
+    };
+    const manifest = jest.requireActual<{ dependencies: Record<string, string> }>(
+      '../../../package.json'
+    );
+    const installed = jest.requireActual<{ version: string }>('google-auth-library/package.json');
+    const version = workspace.catalog['google-auth-library'];
+
+    expect(workspace.overrides['google-auth-library']).toBe('catalog:');
+    expect(manifest.dependencies['google-auth-library']).toBe('catalog:');
+    expect(installed.version).toBe(version);
+    expect(
+      [...Object.keys(lockfile.packages), ...Object.keys(lockfile.snapshots)].filter(
+        key => key.startsWith('google-auth-library@') && key !== `google-auth-library@${version}`
+      )
+    ).toEqual([]);
   });
 });
 

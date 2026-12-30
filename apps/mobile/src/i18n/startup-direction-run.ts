@@ -41,19 +41,20 @@ export async function runLanguageStartupDirectionAsync(
   }>,
   deps: LanguageStartupDeps
 ): Promise<LanguageStartupOutcome> {
+  if (input.isRtl === input.shouldBeRtl) {
+    // The running direction already matches: the stored attempt cannot change
+    // the outcome, so skip the blocking SecureStore read on the cold-start gate.
+    // Still drop any stale record so a later change back may relaunch again.
+    void deps.clearAttempt();
+    return 'applied';
+  }
+
   const step = resolveLanguageStartupStep({
     isRtl: input.isRtl,
     shouldBeRtl: input.shouldBeRtl,
     language: input.language,
     lastAttempt: await deps.readAttempt(),
   });
-
-  if (step === 'apply') {
-    // The record has done its job: a later change back to the other direction
-    // may relaunch again.
-    void deps.clearAttempt();
-    return 'applied';
-  }
   if (step === 'fallback') {
     // The previous launch relaunched for this very direction and the platform
     // came back with the other one, so relaunching again would loop.

@@ -11,15 +11,32 @@ import {
 } from './idempotency';
 import { resolveKFactoryActorUserId } from './actor';
 import { appendKFactoryJournalEntry } from './journal';
-import { documentRevisions, documents } from './schema';
-import { kfactoryWorkflowNameSchema, type KFactoryWorkflowDefinition } from './workflows';
+import {
+  configurationRevisions,
+  configurations,
+  documentRevisions,
+  documents,
+  taskRevisions,
+  tasks,
+} from './schema';
+import {
+  kfactoryWorkflowDefinitionSchema,
+  kfactoryWorkflowNameSchema,
+  resolveKFactoryWorkflowDefinition,
+  type KFactoryWorkflowDefinition,
+} from './workflows';
 import {
   artifactAcknowledgments,
   artifactAcceptances,
   artifactConsumptions,
   artifactPublications,
 } from './handoff-schema';
-import { loadKFactoryTaskContext, lockKFactoryTaskContext } from './task-context';
+import {
+  kfactoryTaskRevisionContainsUnits,
+  loadKFactoryTaskContext,
+  loadKFactoryTaskRevisionContext,
+  lockKFactoryTaskContext,
+} from './task-context';
 
 export const MAX_KFACTORY_ARTIFACT_REQUEST_BYTES = 2 * 1024 * 1024;
 export const MAX_KFACTORY_ARTIFACT_LIST_LIMIT = 100;
@@ -526,29 +543,69 @@ export async function loadKFactoryArtifactPublicationSummaries(
 ): Promise<Map<string, KFactoryArtifactPublicationSummary>> {
   const ids = [...new Set(input.publicationIds)];
   if (ids.length === 0) return new Map();
-  const rows = await db
-    .select(publicationSelection)
-    .from(artifactPublications)
-    .innerJoin(documents, publicationDocumentJoin)
-    .innerJoin(documentRevisions, publicationRevisionJoin)
-    .where(
-      and(
-        eq(artifactPublications.ownerId, input.ownerId),
-        eq(artifactPublications.taskId, input.taskId),
-        inArray(artifactPublications.id, ids)
-      )
-    );
-  const receipts = await loadAcceptanceReceipts(db, {
-    ownerId: input.ownerId,
-    taskId: input.taskId,
-    publicationIds: ids,
-  });
+  const [rows, receipts] = await Promise.all([
+    db
+      .select(publicationSelection)
+      .from(artifactPublications)
+      .innerJoin(documents, publicationDocumentJoin)
+      .innerJoin(documentRevisions, publicationRevisionJoin)
+      .where(
+        and(
+          eq(artifactPublications.ownerId, input.ownerId),
+          eq(artifactPublications.taskId, input.taskId),
+          inArray(artifactPublications.id, ids)
+        )
+      ),
+    loadAcceptanceReceipts(db, {
+      ownerId: input.ownerId,
+      taskId: input.taskId,
+      publicationIds: ids,
+    }),
+  ]);
   return new Map(
     rows.map(row => [
       row.id,
       toPublicationSummary(row, acceptanceStateFromRows(receipts.get(row.id) ?? [])),
     ])
   );
+}
+
+async function loadKFactoryTaskConsumerPolicy(
+  db: PublicationQueryExecutor,
+  ownerId: string,
+  taskId: string
+): Promise<KFactoryConsumerChangePolicy | null> {
+  const [row] = await db
+    .select({
+      taskId: tasks.id,
+      configurationRevisionId: configurationRevisions.id,
+      workflow: configurationRevisions.workflow,
+    })
+    .from(tasks)
+    .innerJoin(
+      taskRevisions,
+      and(eq(taskRevisions.id, tasks.currentRevisionId), eq(taskRevisions.taskId, tasks.id))
+    )
+    .leftJoin(
+      configurations,
+      and(eq(configurations.id, taskRevisions.configurationId), eq(configurations.ownerId, ownerId))
+    )
+    .leftJoin(
+      configurationRevisions,
+      and(
+        eq(configurationRevisions.id, taskRevisions.configurationRevisionId),
+        eq(configurationRevisions.configurationId, configurations.id)
+      )
+    )
+    .where(and(eq(tasks.id, taskId), eq(tasks.ownerId, ownerId)))
+    .limit(1);
+  if (!row) return null;
+  if (row.configurationRevisionId === null) {
+    throw new Error('KFactory task configuration pin is unavailable');
+  }
+  const workflow =
+    row.workflow === null ? null : kfactoryWorkflowDefinitionSchema.parse(row.workflow);
+  return resolveKFactoryWorkflowDefinition(workflow).consumerChangePolicy;
 }
 
 async function loadPublicationRow(
@@ -692,12 +749,15 @@ export async function listKFactoryArtifacts(
     return { status: 'invalid_request' };
   }
 
-  const context = await loadKFactoryTaskContext(db, ownerId, taskId);
+  const context = await loadKFactoryTaskRevisionContext(db, ownerId, taskId);
   if (!context) return { status: 'not_found' };
-  if (input.producerUnitId !== undefined && !context.unitIds.has(input.producerUnitId)) {
-    return { status: 'not_found' };
-  }
-  if (input.consumerUnitId !== undefined && !context.unitIds.has(input.consumerUnitId)) {
+  const unitFilters = [input.producerUnitId, input.consumerUnitId].filter(
+    (unitId): unitId is string => unitId !== undefined
+  );
+  if (
+    unitFilters.length > 0 &&
+    !(await kfactoryTaskRevisionContainsUnits(db, context.currentRevisionId, unitFilters))
+  ) {
     return { status: 'not_found' };
   }
 
@@ -1656,9 +1716,14 @@ export async function listKFactoryArtifactConsumptions(
     return { status: 'invalid_request' };
   }
 
-  const context = await loadKFactoryTaskContext(db, ownerId, taskId);
+  const context = await loadKFactoryTaskRevisionContext(db, ownerId, taskId);
   if (!context) return { status: 'not_found' };
-  if (input.consumerUnitId !== undefined && !context.unitIds.has(input.consumerUnitId)) {
+  if (
+    input.consumerUnitId !== undefined &&
+    !(await kfactoryTaskRevisionContainsUnits(db, context.currentRevisionId, [
+      input.consumerUnitId,
+    ]))
+  ) {
     return { status: 'not_found' };
   }
   if (input.documentId !== undefined) {
@@ -1732,23 +1797,32 @@ export async function listKFactoryArtifactConsumptions(
   };
 }
 
-export async function getKFactoryArtifactConsumers(
+export async function getKFactoryArtifactConsumersBatch(
   db: KFactoryDatabase,
   ownerId: string,
   taskId: string,
-  publicationId: string,
+  publicationIds: readonly string[],
   input: { affectedOnly?: boolean } = {}
-): Promise<KFactoryArtifactConsumersResult | null> {
-  const context = await loadKFactoryTaskContext(db, ownerId, taskId);
-  if (!context) return null;
-  const summaries = await loadKFactoryArtifactPublicationSummaries(db, {
-    ownerId,
-    taskId,
-    publicationIds: [publicationId],
-  });
-  const target = summaries.get(publicationId);
-  if (!target) return null;
+): Promise<Map<string, KFactoryArtifactConsumersResult>> {
+  const results = new Map<string, KFactoryArtifactConsumersResult>();
+  const requestedIds = [...new Set(publicationIds)];
+  if (requestedIds.length === 0) return results;
 
+  const [policy, summaries] = await Promise.all([
+    loadKFactoryTaskConsumerPolicy(db, ownerId, taskId),
+    loadKFactoryArtifactPublicationSummaries(db, {
+      ownerId,
+      taskId,
+      publicationIds: requestedIds,
+    }),
+  ]);
+  if (policy === null) return results;
+  const targets = requestedIds
+    .map(id => summaries.get(id))
+    .filter((target): target is KFactoryArtifactPublicationSummary => target !== undefined);
+  if (targets.length === 0) return results;
+
+  const documentIds = [...new Set(targets.map(target => target.documentId))];
   const currentRows = await db
     .select(consumptionSelection)
     .from(artifactConsumptions)
@@ -1759,13 +1833,24 @@ export async function getKFactoryArtifactConsumers(
       and(
         eq(artifactConsumptions.ownerId, ownerId),
         eq(artifactConsumptions.taskId, taskId),
-        eq(artifactConsumptions.documentId, target.documentId),
+        inArray(artifactConsumptions.documentId, documentIds),
         sql`not exists (select 1 from factory.artifact_consumptions later_consumption where later_consumption.task_id = ${artifactConsumptions.taskId} and later_consumption.consumer_unit_id = ${artifactConsumptions.consumerUnitId} and later_consumption.document_id = ${artifactConsumptions.documentId} and later_consumption.version > ${artifactConsumptions.version})`
       )
     )
     .orderBy(asc(artifactConsumptions.consumerUnitId));
 
-  const acknowledgmentByConsumption = new Map<string, KFactoryArtifactDriftAcknowledgment>();
+  const rowsByDocument = new Map<string, ConsumptionRow[]>();
+  for (const row of currentRows) {
+    const list = rowsByDocument.get(row.documentId) ?? [];
+    list.push(row);
+    rowsByDocument.set(row.documentId, list);
+  }
+
+  const targetVersionsById = new Map(targets.map(target => [target.id, target.version]));
+  const acknowledgmentByPublicationAndConsumption = new Map<
+    string,
+    KFactoryArtifactDriftAcknowledgment
+  >();
   if (currentRows.length > 0) {
     const acknowledgments = await db
       .select({
@@ -1780,7 +1865,10 @@ export async function getKFactoryArtifactConsumers(
         and(
           eq(artifactAcknowledgments.ownerId, ownerId),
           eq(artifactAcknowledgments.taskId, taskId),
-          eq(artifactAcknowledgments.publicationId, publicationId),
+          inArray(
+            artifactAcknowledgments.publicationId,
+            targets.map(target => target.id)
+          ),
           inArray(
             artifactAcknowledgments.consumptionId,
             currentRows.map(row => row.id)
@@ -1788,68 +1876,93 @@ export async function getKFactoryArtifactConsumers(
         )
       );
     for (const row of acknowledgments) {
-      acknowledgmentByConsumption.set(row.consumptionId, {
+      const publicationVersion = targetVersionsById.get(row.publicationId);
+      if (publicationVersion === undefined) continue;
+      acknowledgmentByPublicationAndConsumption.set(`${row.publicationId}:${row.consumptionId}`, {
         id: row.id,
         publicationId: row.publicationId,
-        publicationVersion: target.version,
+        publicationVersion,
         actor: row.actor,
         createdAt: row.createdAt.toISOString(),
       });
     }
   }
 
-  const targetPointer = buildRevisionPointer({
-    taskId,
-    publicationId: target.id,
-    publicationVersion: target.version,
-    documentId: target.documentId,
-    documentRevisionId: target.revision.id,
-    documentRevisionVersion: target.revision.version,
-  });
+  for (const target of targets) {
+    const targetRows = rowsByDocument.get(target.documentId) ?? [];
+    const targetPointer = buildRevisionPointer({
+      taskId,
+      publicationId: target.id,
+      publicationVersion: target.version,
+      documentId: target.documentId,
+      documentRevisionId: target.revision.id,
+      documentRevisionVersion: target.revision.version,
+    });
 
-  let affectedCount = 0;
-  const consumers: KFactoryArtifactConsumerDrift[] = [];
-  for (const row of currentRows) {
-    const consumption = toConsumption(row);
-    const relation: 'affected' | 'current' | 'ahead' =
-      row.publicationVersion < target.version
-        ? 'affected'
-        : row.publicationVersion === target.version
-          ? 'current'
-          : 'ahead';
-    const affected = relation === 'affected';
-    if (affected) affectedCount += 1;
-    if (input.affectedOnly && !affected) continue;
-    const acknowledgment = acknowledgmentByConsumption.get(row.id) ?? null;
-    const requiredAction: KFactoryArtifactConsumerDrift['requiredAction'] = !affected
-      ? 'none'
-      : context.workflow.consumerChangePolicy;
-    consumers.push({
-      consumerUnitId: row.consumerUnitId,
-      affected,
-      relation,
-      requiredAction,
-      acknowledged: acknowledgment !== null,
-      acknowledgment,
-      consumption,
-      pinned: buildRevisionPointer({
-        taskId,
-        publicationId: row.publicationId,
-        publicationVersion: row.publicationVersion,
-        documentId: row.documentId,
-        documentRevisionId: row.documentRevisionId,
-        documentRevisionVersion: row.documentRevisionVersion,
-      }),
-      target: targetPointer,
+    let affectedCount = 0;
+    const consumers: KFactoryArtifactConsumerDrift[] = [];
+    for (const row of targetRows) {
+      const consumption = toConsumption(row);
+      const relation: 'affected' | 'current' | 'ahead' =
+        row.publicationVersion < target.version
+          ? 'affected'
+          : row.publicationVersion === target.version
+            ? 'current'
+            : 'ahead';
+      const affected = relation === 'affected';
+      if (affected) affectedCount += 1;
+      if (input.affectedOnly && !affected) continue;
+      const acknowledgment =
+        acknowledgmentByPublicationAndConsumption.get(`${target.id}:${row.id}`) ?? null;
+      const requiredAction: KFactoryArtifactConsumerDrift['requiredAction'] = !affected
+        ? 'none'
+        : policy;
+      consumers.push({
+        consumerUnitId: row.consumerUnitId,
+        affected,
+        relation,
+        requiredAction,
+        acknowledged: acknowledgment !== null,
+        acknowledgment,
+        consumption,
+        pinned: buildRevisionPointer({
+          taskId,
+          publicationId: row.publicationId,
+          publicationVersion: row.publicationVersion,
+          documentId: row.documentId,
+          documentRevisionId: row.documentRevisionId,
+          documentRevisionVersion: row.documentRevisionVersion,
+        }),
+        target: targetPointer,
+      });
+    }
+
+    results.set(target.id, {
+      publication: target,
+      policy,
+      consumers,
+      affectedCount,
     });
   }
 
-  return {
-    publication: target,
-    policy: context.workflow.consumerChangePolicy,
-    consumers,
-    affectedCount,
-  };
+  return results;
+}
+
+export async function getKFactoryArtifactConsumers(
+  db: KFactoryDatabase,
+  ownerId: string,
+  taskId: string,
+  publicationId: string,
+  input: { affectedOnly?: boolean } = {}
+): Promise<KFactoryArtifactConsumersResult | null> {
+  const results = await getKFactoryArtifactConsumersBatch(
+    db,
+    ownerId,
+    taskId,
+    [publicationId],
+    input
+  );
+  return results.get(publicationId) ?? null;
 }
 
 function buildRevisionPointer(input: {

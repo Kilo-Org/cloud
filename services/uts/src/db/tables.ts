@@ -1644,6 +1644,12 @@ export const authorizationCodes = uts.table(
     authorizationDetails: jsonb('authorization_details'),
     /** The approving browser session's `proven_auth_time`. */
     provenAuthTime: timestamp('proven_auth_time', { withTimezone: true, mode: 'string' }),
+    /**
+     * Whether this `kilo-mobile` code was approved after a Turnstile check on the interactive
+     * browser confirmation page, permitting a proofless exchange at `/token`. Immutable after
+     * issuance (never granted UPDATE to `uts_app`).
+     */
+    mobileBrowserVerified: boolean('mobile_browser_verified').notNull().default(false),
   },
   table => [
     check(
@@ -1728,6 +1734,10 @@ END`
     check(
       'authorization_codes_selected_sso_shape',
       sql`(num_nulls(selected_sso_connection, selected_sso_organization, selected_sso_activation) = ANY (ARRAY[0, 3]))`
+    ),
+    check(
+      'authorization_codes_mobile_browser_verified_shape',
+      sql`((NOT mobile_browser_verified) OR (((client_id)::text = 'kilo-mobile'::text) AND (client_kind = 'first_party'::uts.client_kind) AND (browser_session_id IS NOT NULL)))`
     ),
   ]
 );

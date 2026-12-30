@@ -1,5 +1,5 @@
 import { InfiniteQueryObserver, QueryClient } from '@tanstack/react-query';
-import { afterEach, describe, expect, expectTypeOf, it } from 'vitest';
+import { afterEach, describe, expect, expectTypeOf, it, vi } from 'vitest';
 
 import { SESSION_HISTORY_MAX_PAGES, sessionNextPageParam } from '@/lib/agent-session-pages';
 
@@ -83,10 +83,12 @@ describe('session mutations refresh active search results', () => {
 
       await invalidateAgentSessionQueries(client, createTrpcStub());
 
-      expect(calls).toEqual([null]);
-      expect(observer.getCurrentResult().data).toEqual({
-        pages: [{ results: [remaining], nextCursor: null }],
-        pageParams: [null],
+      await vi.waitFor(() => {
+        expect(calls).toEqual([null]);
+        expect(observer.getCurrentResult().data).toEqual({
+          pages: [{ results: [remaining], nextCursor: null }],
+          pageParams: [null],
+        });
       });
       expect(client.getQueryData(unrelatedKey)).toEqual({ results: [deleted] });
     } finally {
@@ -117,15 +119,17 @@ describe('session mutations refresh active search results', () => {
 
       await invalidateAgentSessionQueries(client, createTrpcStub());
 
-      expect(calls).toEqual([null]);
-      expect(observer.getCurrentResult().data).toEqual({
-        pages: [
-          {
-            results: [{ session_id: 'session-first', title: 'Session' }],
-            nextCursor: 'cursor-1',
-          },
-        ],
-        pageParams: [null],
+      await vi.waitFor(() => {
+        expect(calls).toEqual([null]);
+        expect(observer.getCurrentResult().data).toEqual({
+          pages: [
+            {
+              results: [{ session_id: 'session-first', title: 'Session' }],
+              nextCursor: 'cursor-1',
+            },
+          ],
+          pageParams: [null],
+        });
       });
     } finally {
       unsubscribe();
@@ -148,8 +152,101 @@ describe('session mutations refresh active search results', () => {
 
     await invalidateAgentSessionQueries(client, createTrpcStub());
 
-    expect(calls).toEqual([]);
-    expect(client.getQueryCache().find({ queryKey: key, exact: true })).toBeUndefined();
+    await vi.waitFor(() => {
+      expect(calls).toEqual([]);
+      expect(client.getQueryCache().find({ queryKey: key, exact: true })).toBeUndefined();
+    });
+  });
+
+  it('settles immediately while ancillary cache refreshes are still pending', async () => {
+    const client = makeClient();
+    const key = [...searchPrefix, { account: 'primary', searchQuery: 'session' }];
+    const calls: (string | null)[] = [];
+    let holdSearch = false;
+    const { observer, unsubscribe } = mountSearchObserver(client, key, pageParam => {
+      calls.push(pageParam);
+      return holdSearch
+        ? new Promise<SearchPage>(() => undefined)
+        : Promise.resolve(makeSearchPage(pageParam, 'cursor-1'));
+    });
+    const pending = new Promise<void>(() => undefined);
+    const invalidatedKeys: (readonly unknown[])[] = [];
+    const realInvalidate = client.invalidateQueries.bind(client);
+    const invalidateSpy = vi
+      .spyOn(client, 'invalidateQueries')
+      .mockImplementation((filters, options) => {
+        if (filters?.refetchType === 'none') {
+          return realInvalidate(filters, options);
+        }
+        const queryKey = (filters?.queryKey ?? []) as readonly unknown[];
+        if (
+          queryKey[0] === 'activeSessions' ||
+          (queryKey[0] === 'cliSessionsV2' && queryKey[1] === 'recentRepositories')
+        ) {
+          invalidatedKeys.push(queryKey);
+          return pending;
+        }
+        return realInvalidate(filters, options);
+      });
+    try {
+      await vi.waitFor(() => {
+        expect(observer.getCurrentResult().isSuccess).toBe(true);
+      });
+      holdSearch = true;
+      calls.length = 0;
+      const settled = await Promise.race([
+        invalidateAgentSessionQueries(client, createTrpcStub()).then(() => 'settled'),
+        new Promise<string>(resolve => {
+          setTimeout(() => {
+            resolve('pending');
+          }, 0);
+        }),
+      ]);
+
+      expect(settled).toBe('settled');
+      await vi.waitFor(() => {
+        expect(calls).toEqual([null]);
+        expect(invalidatedKeys).toEqual([
+          ['cliSessionsV2', 'recentRepositories'],
+          ['activeSessions', 'list'],
+        ]);
+      });
+    } finally {
+      invalidateSpy.mockRestore();
+      unsubscribe();
+    }
+  });
+
+  it('swallows background refresh rejections', async () => {
+    const client = makeClient();
+    const realInvalidate = client.invalidateQueries.bind(client);
+    const invalidateSpy = vi
+      .spyOn(client, 'invalidateQueries')
+      .mockImplementation((filters, options) => {
+        if (filters?.refetchType === 'none') {
+          return realInvalidate(filters, options);
+        }
+        return Promise.reject(new Error('refresh failed'));
+      });
+    const unhandledRejections: unknown[] = [];
+    const onUnhandledRejection = (reason: unknown) => {
+      unhandledRejections.push(reason);
+    };
+    process.on('unhandledRejection', onUnhandledRejection);
+
+    try {
+      await expect(
+        invalidateAgentSessionQueries(client, createTrpcStub())
+      ).resolves.toBeUndefined();
+      await new Promise(resolve => {
+        setImmediate(resolve);
+      });
+
+      expect(unhandledRejections).toEqual([]);
+    } finally {
+      invalidateSpy.mockRestore();
+      process.off('unhandledRejection', onUnhandledRejection);
+    }
   });
 });
 

@@ -1,6 +1,7 @@
 import { createElement, type FunctionComponent } from 'react';
 import { afterEach, beforeEach, expect, it, vi } from 'vitest';
 
+import { type BriefingPreferences } from '@/lib/agent-briefing';
 import { act, TestRenderer } from '@/test/renderer';
 
 import {
@@ -8,9 +9,35 @@ import {
   BriefingNotificationToggle,
 } from './briefing-notification-toggle';
 
+type MutationContext = { generation: number };
+
+type MutationOptions = {
+  onMutate: (input: BriefingPreferences) => Promise<MutationContext>;
+  onSuccess: (
+    data: BriefingPreferences,
+    input: BriefingPreferences,
+    context: MutationContext | undefined
+  ) => void;
+  onError: (
+    error: unknown,
+    input: BriefingPreferences,
+    context: MutationContext | undefined
+  ) => void;
+  onSettled?: (...args: unknown[]) => void;
+};
+
 const mutate = vi.hoisted(() => vi.fn());
+const toastError = vi.hoisted(() => vi.fn());
 const preferencesRead = vi.hoisted(() => ({ isError: false, refetch: vi.fn() }));
 const push = vi.hoisted(() => vi.fn());
+const mutationState = vi.hoisted(() => ({ options: undefined as MutationOptions | undefined }));
+const queryClient = vi.hoisted(() => ({
+  cancelQueries: vi.fn(),
+  getQueriesData: vi.fn(),
+  setQueriesData: vi.fn(),
+  setQueryData: vi.fn(),
+  invalidateQueries: vi.fn(),
+}));
 
 const network = vi.hoisted(() => ({ offline: false }));
 
@@ -22,6 +49,8 @@ const preferencesState = vi.hoisted(() => {
     morningStart: '07:00',
     morningEnd: '11:00',
     language: 'en',
+    defaultModel: 'test-model',
+    contexts: [],
   };
   return {
     base,
@@ -55,6 +84,15 @@ function beginPreferencesLoad(): void {
 }
 
 beforeEach(settlePreferences);
+beforeEach(() => {
+  queryClient.cancelQueries.mockReset();
+  queryClient.getQueriesData.mockReset();
+  queryClient.setQueriesData.mockReset();
+  queryClient.setQueryData.mockReset();
+  queryClient.invalidateQueries.mockReset();
+  toastError.mockReset();
+  mutationState.options = undefined;
+});
 afterEach(() => {
   network.offline = false;
 });
@@ -68,10 +106,13 @@ vi.mock('react-i18next', () => ({
   }),
 }));
 vi.mock('@tanstack/react-query', () => ({
-  useMutation: () => ({ mutate, isPending: false }),
-  useQueryClient: () => ({}),
+  useMutation: (options: MutationOptions) => {
+    mutationState.options = options;
+    return { mutate, isPending: false };
+  },
+  useQueryClient: () => queryClient,
 }));
-vi.mock('sonner-native', () => ({ toast: { error: vi.fn() } }));
+vi.mock('sonner-native', () => ({ toast: { error: toastError } }));
 vi.mock('@/components/ui/button', () => ({ Button: 'Button' }));
 vi.mock('@/components/ui/card', () => ({ Card: 'Card' }));
 vi.mock('@/components/ui/configure-row', () => ({ ConfigureRow: 'ConfigureRow' }));
@@ -95,7 +136,7 @@ vi.mock('@/lib/utils', () => ({
 vi.mock('@/lib/trpc', () => ({
   useTRPC: () => ({
     agentBriefing: {
-      updatePreferences: { mutationOptions: () => ({}) },
+      updatePreferences: { mutationOptions: (options: MutationOptions) => options },
       preferences: { pathKey: () => ['agentBriefing', 'preferences'] },
     },
   }),
@@ -282,6 +323,124 @@ it('does not hold the loading placeholder while offline', () => {
   const primitive = categoryRowOf(mounted);
   expect(primitive.props.busy).toBe(false);
   expect(primitive.props.disabled).toBe(true);
+
+  act(() => {
+    mounted.unmount();
+  });
+});
+
+function mountedMutationOptions() {
+  const options = mutationState.options;
+  if (!options) {
+    throw new Error('Mutation options are not registered');
+  }
+  return options;
+}
+
+const PREFERENCES_KEY = ['agentBriefing', 'preferences'];
+
+it('merges the saved preferences into cached entries without refetching', async () => {
+  queryClient.cancelQueries.mockResolvedValue(undefined);
+  queryClient.getQueriesData.mockReturnValue([
+    [PREFERENCES_KEY, { ...preferencesState.base, notificationsEnabled: true }],
+  ]);
+  const written: (BriefingPreferences | undefined)[] = [];
+  queryClient.setQueriesData.mockImplementation(
+    (
+      _filters: unknown,
+      updater: (data: BriefingPreferences | undefined) => BriefingPreferences | undefined
+    ) => {
+      const next = updater({ ...preferencesState.base, notificationsEnabled: true });
+      written.push(next);
+      return [[PREFERENCES_KEY, next]];
+    }
+  );
+  const mounted = mount(BriefingNotificationToggle, {});
+  const options = mountedMutationOptions();
+  const input = { ...preferencesState.base, notificationsEnabled: true, language: 'de' };
+  const saved = { ...input, timezone: 'America/New_York', morningEnd: '12:00' };
+
+  const context = await options.onMutate(input);
+  options.onSuccess(saved, input, context);
+  options.onSettled?.(saved, undefined, context);
+
+  expect(written.at(-1)).toEqual(saved);
+  expect(queryClient.invalidateQueries).not.toHaveBeenCalled();
+
+  act(() => {
+    mounted.unmount();
+  });
+});
+
+it('falls back to invalidation when no cached preferences were updated', async () => {
+  queryClient.cancelQueries.mockResolvedValue(undefined);
+  queryClient.getQueriesData.mockReturnValue([]);
+  queryClient.setQueriesData.mockReturnValue([]);
+  const mounted = mount(BriefingNotificationToggle, {});
+  const options = mountedMutationOptions();
+  const input = { ...preferencesState.base, notificationsEnabled: true, language: 'de' };
+
+  const context = await options.onMutate(input);
+  options.onSuccess(input, input, context);
+  options.onSettled?.(input, undefined, context);
+
+  expect(queryClient.invalidateQueries).toHaveBeenCalledTimes(1);
+  expect(queryClient.invalidateQueries).toHaveBeenCalledWith({ queryKey: PREFERENCES_KEY });
+
+  act(() => {
+    mounted.unmount();
+  });
+});
+
+it('does not let a stale success overwrite a newer optimistic value', async () => {
+  queryClient.cancelQueries.mockResolvedValue(undefined);
+  queryClient.getQueriesData.mockReturnValue([[PREFERENCES_KEY, preferencesState.base]]);
+  const written: (BriefingPreferences | undefined)[] = [];
+  queryClient.setQueriesData.mockImplementation(
+    (
+      _filters: unknown,
+      updater: (data: BriefingPreferences | undefined) => BriefingPreferences | undefined
+    ) => {
+      const next = updater({ ...preferencesState.base });
+      written.push(next);
+      return [[PREFERENCES_KEY, next]];
+    }
+  );
+  const mounted = mount(BriefingNotificationToggle, {});
+  const options = mountedMutationOptions();
+  const firstInput = { ...preferencesState.base, notificationsEnabled: true };
+  const secondInput = { ...preferencesState.base, notificationsEnabled: false };
+
+  const firstContext = await options.onMutate(firstInput);
+  await options.onMutate(secondInput);
+  const writesBefore = written.length;
+  options.onSuccess(firstInput, firstInput, firstContext);
+
+  expect(written).toHaveLength(writesBefore);
+  expect(queryClient.invalidateQueries).toHaveBeenCalledTimes(1);
+  expect(queryClient.invalidateQueries).toHaveBeenCalledWith({ queryKey: PREFERENCES_KEY });
+
+  act(() => {
+    mounted.unmount();
+  });
+});
+
+it('rolls back and invalidates cached preferences when saving fails', async () => {
+  queryClient.cancelQueries.mockResolvedValue(undefined);
+  queryClient.getQueriesData.mockReturnValue([[PREFERENCES_KEY, preferencesState.base]]);
+  queryClient.setQueriesData.mockReturnValue([]);
+  const mounted = mount(BriefingNotificationToggle, {});
+  const options = mountedMutationOptions();
+  const input = { ...preferencesState.base, notificationsEnabled: true, language: 'de' };
+
+  const context = await options.onMutate(input);
+  options.onError(new Error('save failed'), input, context);
+  options.onSettled?.(undefined, new Error('save failed'), context);
+
+  expect(queryClient.setQueryData).toHaveBeenCalledWith(PREFERENCES_KEY, preferencesState.base);
+  expect(toastError).toHaveBeenCalledWith('common.couldNotSaveSetting');
+  expect(queryClient.invalidateQueries).toHaveBeenCalledTimes(1);
+  expect(queryClient.invalidateQueries).toHaveBeenCalledWith({ queryKey: PREFERENCES_KEY });
 
   act(() => {
     mounted.unmount();

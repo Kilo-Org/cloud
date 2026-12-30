@@ -1644,7 +1644,7 @@ describe('IdleAuth sign-in hierarchy', () => {
     expect(tallControls?.props.className).toBe('gap-4');
     const tallFooter = legalCaption(tall.root).parent;
     expect(tallFooter?.props.className).toBe(
-      'gap-1 border-t-[0.5px] border-hair-soft pt-3 mt-auto'
+      'gap-1 border-t-[0.5px] border-neutral-300 pt-3 dark:border-neutral-700 mt-auto'
     );
     expect(tallFooter?.parent).toBe(tallColumn);
     for (const link of linkPressables(tall.root)) {
@@ -1670,7 +1670,9 @@ describe('IdleAuth sign-in hierarchy', () => {
     expect(String(compactControls?.props.className)).not.toContain('grow');
     expect(String(compactControls?.props.className)).not.toContain('justify-center');
     const compactFooter = legalCaption(compact.root).parent;
-    expect(compactFooter?.props.className).toBe('gap-1 border-t-[0.5px] border-hair-soft pt-3');
+    expect(compactFooter?.props.className).toBe(
+      'gap-1 border-t-[0.5px] border-neutral-300 pt-3 dark:border-neutral-700'
+    );
     expect(compactFooter?.parent).toBe(compactColumn);
     for (const link of linkPressables(compact.root)) {
       expect(String(labelText(link).props.className)).toContain('underline');
@@ -1701,7 +1703,9 @@ describe('IdleAuth sign-in hierarchy', () => {
       throw new Error('expected the sign-in controls group');
     }
     expect(controls.props.className).toBe('gap-4');
-    expect(footer.props.className).toBe('gap-1 border-t-[0.5px] border-hair-soft pt-3 mt-auto');
+    expect(footer.props.className).toBe(
+      'gap-1 border-t-[0.5px] border-neutral-300 pt-3 dark:border-neutral-700 mt-auto'
+    );
 
     const field = renderer.root.findByType('FormField');
     const below = belowFieldBlock(renderer.root);
@@ -1830,7 +1834,9 @@ describe('IdleAuth sign-in hierarchy', () => {
     expect(emailSection).toBe(emailForm);
 
     const footer = directViewChildren(column)[1];
-    expect(footer?.props.className).toBe('gap-1 border-t-[0.5px] border-hair-soft pt-3');
+    expect(footer?.props.className).toBe(
+      'gap-1 border-t-[0.5px] border-neutral-300 pt-3 dark:border-neutral-700'
+    );
 
     act(() => {
       renderer.unmount();
@@ -1847,7 +1853,7 @@ describe('IdleAuth sign-in hierarchy', () => {
     expect(tallChildren[0]?.props.className).toBe('grow justify-center');
     expect(tallChildren[1]).toBe(legalCaption(tall.root).parent);
     expect(tallChildren[1]?.props.className).toBe(
-      'gap-1 border-t-[0.5px] border-hair-soft pt-3 mt-auto'
+      'gap-1 border-t-[0.5px] border-neutral-300 pt-3 dark:border-neutral-700 mt-auto'
     );
     const tallCentered = tallChildren[0];
     if (!tallCentered) {
@@ -1871,7 +1877,7 @@ describe('IdleAuth sign-in hierarchy', () => {
     expect(compactChildren[0]?.props.className).toBe('gap-3');
     expect(compactChildren[1]).toBe(legalCaption(compact.root).parent);
     expect(compactChildren[1]?.props.className).toBe(
-      'gap-1 border-t-[0.5px] border-hair-soft pt-3'
+      'gap-1 border-t-[0.5px] border-neutral-300 pt-3 dark:border-neutral-700'
     );
     const compactGroup = compactChildren[0];
     if (!compactGroup) {
@@ -2086,7 +2092,9 @@ describe('IdleAuth sign-in hierarchy', () => {
     if (!footer) {
       throw new Error('expected the legal footer group');
     }
-    expect(footer.props.className).toBe('gap-1 border-t-[0.5px] border-hair-soft pt-3');
+    expect(footer.props.className).toBe(
+      'gap-1 border-t-[0.5px] border-neutral-300 pt-3 dark:border-neutral-700'
+    );
     expect(footer.findAll(n => n === more)).toHaveLength(0);
 
     for (const link of linkPressables(renderer.root)) {

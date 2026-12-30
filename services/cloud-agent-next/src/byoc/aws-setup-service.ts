@@ -1,3 +1,4 @@
+import { AWS_SETUP_UNAVAILABLE_CODE } from '@kilocode/app-shared/cloud-agent-error';
 import {
   assumeAwsRole,
   readAwsResponseBytes,
@@ -60,7 +61,7 @@ export function createAwsSetupService(
     try {
       return await safeRead(() => assumeAwsKiloRole(env, input.ctx, fetcher, signal), signal);
     } catch (error) {
-      throw setupFailure('kilo_role', 'byoc_aws_setup_unavailable', error);
+      throw setupFailure('kilo_role', AWS_SETUP_UNAVAILABLE_CODE, error);
     }
   }
   async function customer(
@@ -84,7 +85,7 @@ export function createAwsSetupService(
     } catch (error) {
       // A timeout or AWS outage is not a trust-policy problem the customer can fix.
       if (signal.aborted || isTransientAwsRequestError(error))
-        throw setupFailure('customer_role', 'byoc_aws_setup_unavailable', error);
+        throw setupFailure('customer_role', AWS_SETUP_UNAVAILABLE_CODE, error);
       throw setupFailure('customer_role', 'byoc_aws_role_unavailable', error);
     }
     const bytes = crypto.getRandomValues(new Uint8Array(64));
@@ -113,7 +114,7 @@ export function createAwsSetupService(
           : rejected
             ? reasonOf(rejected)
             : undefined;
-      throw setupFailure('external_id_probe', 'byoc_aws_setup_unavailable', reason);
+      throw setupFailure('external_id_probe', AWS_SETUP_UNAVAILABLE_CODE, reason);
     }
     const unexpected = probes.find(probe => {
       if (probe.status !== 'rejected') return false;
@@ -162,7 +163,7 @@ export function createAwsSetupService(
         throw new Error('Template checksum mismatch');
       return url;
     } catch (error) {
-      throw setupFailure('template', 'byoc_aws_setup_unavailable', error);
+      throw setupFailure('template', AWS_SETUP_UNAVAILABLE_CODE, error);
     }
   }
   return { customer, stack, publishedTemplate };

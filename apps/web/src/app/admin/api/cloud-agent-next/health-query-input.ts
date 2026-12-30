@@ -52,11 +52,22 @@ export type CloudAgentFailureResponsibilityFilter = z.infer<
   typeof HealthResponsibilityFilterSchema
 >;
 
-export const HealthOverviewFilterSchema = z
-  .object({
-    ...intervalShape,
-    responsibility: HealthResponsibilityFilterSchema.default('all'),
-  })
+const HealthIntervalBaseSchema = z.object(intervalShape);
+
+export const HealthIntervalFilterSchema = HealthIntervalBaseSchema.refine(
+  input => hasAscendingInterval(input),
+  {
+    message: 'Start date must be before end date',
+    path: ['endDate'],
+  }
+).refine(input => hasBoundedInterval(input), {
+  message: 'Date interval cannot exceed 90 days',
+  path: ['endDate'],
+});
+
+export const HealthOverviewFilterSchema = HealthIntervalBaseSchema.extend({
+  responsibility: HealthResponsibilityFilterSchema.default('all'),
+})
   .refine(input => hasAscendingInterval(input), {
     message: 'Start date must be before end date',
     path: ['endDate'],

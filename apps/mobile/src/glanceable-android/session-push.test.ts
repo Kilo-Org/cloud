@@ -23,6 +23,7 @@ const mocks = vi.hoisted(() => ({
   restoreSessionCard: vi.fn(),
   getStoredSessionCards: vi.fn<() => unknown[]>(() => []),
   registerAndroidSessionToken: vi.fn(),
+  registerAndroidSessionTokens: vi.fn(),
   releaseAndroidSessionToken: vi.fn(async () => {
     await Promise.resolve();
   }),
@@ -43,6 +44,7 @@ vi.mock('./session-notification', () => ({
 
 vi.mock('@/lib/glanceable/session-activity-tokens-android', () => ({
   registerAndroidSessionToken: mocks.registerAndroidSessionToken,
+  registerAndroidSessionTokens: mocks.registerAndroidSessionTokens,
   releaseAndroidSessionToken: mocks.releaseAndroidSessionToken,
   retryAndroidSessionTokens: mocks.retryAndroidSessionTokens,
   setAndroidSessionScope: mocks.setAndroidSessionScope,

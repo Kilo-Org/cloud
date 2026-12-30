@@ -1,6 +1,7 @@
 /* eslint-disable @typescript-eslint/no-require-imports, @typescript-eslint/no-var-requires -- Register Jest mocks before loading the component. */
-import { jest } from '@jest/globals';
-import React, { createElement } from 'react';
+import { beforeEach, jest } from '@jest/globals';
+import { createRequire } from 'node:module';
+import React, { act, createElement } from 'react';
 import { renderToStaticMarkup } from 'react-dom/server';
 import type * as SkillsTabModule from './SkillsTab';
 import type { ProfileSkill } from '@/hooks/useCloudAgentProfiles';
@@ -11,15 +12,65 @@ const mockMutations = {
   deleteSkill: { mutateAsync: jest.fn() },
   setSkillEnabled: { mutateAsync: jest.fn(), isPending: false },
 };
+const mockUseProfileMutations = jest.fn(() => mockMutations);
 
 jest.mock('@/hooks/useCloudAgentProfiles', () => ({
-  useProfileMutations: () => mockMutations,
+  useProfileMutations: () => mockUseProfileMutations(),
 }));
 
 const { SkillsTab, skillsShSourceError, skillsShSubmitError } =
   require('./SkillsTab') as typeof SkillsTabModule;
 
 Object.assign(globalThis, { React });
+
+type LinkedomModule = {
+  parseHTML: (html: string) => {
+    window: Record<string, unknown>;
+    document: Document;
+  };
+};
+
+function installDom(): { container: HTMLElement; cleanup: () => void } {
+  const requireFromNext = createRequire(require.resolve('next/package.json'));
+  const { window, document } = (requireFromNext('linkedom') as LinkedomModule).parseHTML(
+    '<!doctype html><html><body><div id="root"></div></body></html>'
+  );
+  const domWindow = window as unknown as {
+    HTMLElement: typeof HTMLElement;
+    HTMLInputElement: typeof HTMLInputElement;
+    Element: typeof Element;
+    Node: typeof Node;
+    Event: typeof Event;
+  };
+  document.oninput = null;
+  const replacements = {
+    React,
+    window,
+    document,
+    HTMLElement: domWindow.HTMLElement,
+    HTMLInputElement: domWindow.HTMLInputElement,
+    Element: domWindow.Element,
+    Node: domWindow.Node,
+    Event: domWindow.Event,
+    IS_REACT_ACT_ENVIRONMENT: true,
+  };
+  const globals = globalThis as typeof globalThis & Record<string, unknown>;
+  const container = document.getElementById('root');
+  if (!container) throw new Error('Test root missing');
+  const previous = new Map(
+    Object.keys(replacements).map(key => [key, Object.getOwnPropertyDescriptor(globals, key)])
+  );
+  Object.assign(globals, replacements);
+  return {
+    container,
+    cleanup: () => {
+      for (const [key, descriptor] of previous) {
+        if (descriptor) Object.defineProperty(globals, key, descriptor);
+        else Reflect.deleteProperty(globals, key);
+      }
+    },
+  };
+}
 
 function renderSkillsTab(skills: ProfileSkill[], readOnly = false): string {
   return renderToStaticMarkup(
@@ -49,6 +100,10 @@ function skill(overrides: Partial<ProfileSkill>): ProfileSkill {
 }
 
 describe('SkillsTab', () => {
+  beforeEach(() => {
+    mockUseProfileMutations.mockClear();
+  });
+
   it('maps invalid skills.sh sources to readable validation copy', () => {
     expect(skillsShSourceError('')).toBe('Enter a skills.sh source.');
     expect(skillsShSourceError('not a source')).toContain('owner/repo@skill');
@@ -112,6 +167,66 @@ describe('SkillsTab', () => {
     ]);
 
     expect(markup).not.toContain('Edit skill frontend-design');
+  });
+
+  it('keeps one mutation hook per tab and preserves skill rows and file stats across parent rerenders', async () => {
+    let statReads = 0;
+    const files = new Proxy(
+      { 'notes.txt': '12345' },
+      {
+        ownKeys(target) {
+          statReads += 1;
+          return Reflect.ownKeys(target);
+        },
+        get(target, property, receiver) {
+          statReads += 1;
+          return Reflect.get(target, property, receiver);
+        },
+      }
+    );
+    const trackedSkill = skill({
+      id: 'skill-1',
+      name: 'my-skill',
+      rawMarkdown: 'body',
+      files: files as unknown as ProfileSkill['files'],
+    });
+    const skills = [
+      trackedSkill,
+      skill({ id: 'skill-2', name: 'second-skill' }),
+      skill({ id: 'skill-3', name: 'third-skill' }),
+      skill({ id: 'skill-4', name: 'fourth-skill' }),
+    ];
+    const dom = installDom();
+    try {
+      const { createRoot } = await import('react-dom/client');
+      const root = createRoot(dom.container);
+      const render = async (nextSkills: ProfileSkill[]) => {
+        await act(async () => {
+          root.render(
+            createElement(SkillsTab, {
+              profileId: 'profile-1',
+              organizationId: undefined,
+              skills: nextSkills,
+              readOnly: true,
+            })
+          );
+        });
+      };
+
+      await render(skills);
+      const initialReads = statReads;
+      expect(initialReads).toBeGreaterThan(0);
+      expect(mockUseProfileMutations).toHaveBeenCalledTimes(1);
+
+      await render([...skills]);
+      expect(mockUseProfileMutations).toHaveBeenCalledTimes(2);
+      expect(statReads).toBe(initialReads);
+      expect(dom.container.textContent).toContain('my-skill');
+
+      await act(async () => root.unmount());
+    } finally {
+      dom.cleanup();
+    }
   });
 
   it('keeps manual editing and size for custom skills', () => {

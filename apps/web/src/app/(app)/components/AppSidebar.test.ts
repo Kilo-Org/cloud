@@ -5,7 +5,7 @@ import { renderToStaticMarkup } from 'react-dom/server';
 
 const mockUseQuery = jest.fn();
 const mockQueryOptions = jest.fn((_input, options) => ({
-  queryKey: ['organizations', 'list'],
+  queryKey: ['organizations', 'listSidebar'],
   ...(options ?? {}),
 }));
 const mockKFactoryQuery = jest.fn();
@@ -33,7 +33,7 @@ jest.mock('@/hooks/useUrlOrganizationId', () => ({
   useUrlOrganizationId: () => mockUrlOrganizationId,
 }));
 jest.mock('@/lib/trpc/utils', () => ({
-  useTRPC: () => ({ organizations: { list: { queryOptions: mockQueryOptions } } }),
+  useTRPC: () => ({ organizations: { listSidebar: { queryOptions: mockQueryOptions } } }),
   useRawTRPCClient: () => ({ kfactory: { uiAccess: { query: mockKFactoryQuery } } }),
 }));
 jest.mock('@/components/ui/sidebar', () => ({

@@ -36,7 +36,7 @@
         "sessionId": {
           "type": "string",
           "minLength": 1,
-          "maxLength": 200
+          "maxLength": 255
         }
       }
     },
@@ -11556,7 +11556,7 @@
         "sessionId": {
           "type": "string",
           "minLength": 1,
-          "maxLength": 200
+          "maxLength": 255
         }
       },
       "required": [
@@ -12089,7 +12089,7 @@
           "items": {
             "type": "string",
             "minLength": 1,
-            "maxLength": 200
+            "maxLength": 255
           }
         },
         "sessionOrderByWorktree": {
@@ -12104,7 +12104,7 @@
             "items": {
               "type": "string",
               "minLength": 1,
-              "maxLength": 200
+              "maxLength": 255
             }
           }
         }
@@ -12603,7 +12603,7 @@
         "sessionId": {
           "type": "string",
           "minLength": 1,
-          "maxLength": 200
+          "maxLength": 255
         }
       },
       "required": [
@@ -12648,14 +12648,14 @@
         "sessionId": {
           "type": "string",
           "minLength": 1,
-          "maxLength": 200
+          "maxLength": 255
         },
         "beforeSessionId": {
           "anyOf": [
             {
               "type": "string",
               "minLength": 1,
-              "maxLength": 200
+              "maxLength": 255
             },
             {
               "type": "null"
@@ -12707,12 +12707,12 @@
         "oldSessionId": {
           "type": "string",
           "minLength": 1,
-          "maxLength": 200
+          "maxLength": 255
         },
         "newSessionId": {
           "type": "string",
           "minLength": 1,
-          "maxLength": 200
+          "maxLength": 255
         }
       },
       "required": [
@@ -13045,12 +13045,12 @@
         "sessionId": {
           "type": "string",
           "minLength": 1,
-          "maxLength": 200
+          "maxLength": 255
         },
         "includeSessionId": {
           "type": "string",
           "minLength": 1,
-          "maxLength": 200
+          "maxLength": 255
         }
       },
       "required": [
@@ -15045,7 +15045,7 @@
             },
             "githubRepo": {
               "type": "string",
-              "pattern": "^[a-zA-Z0-9_.-]+\\/[a-zA-Z0-9_.-]+$"
+              "pattern": "^[a-zA-Z0-9_.-]{1,100}\\/[a-zA-Z0-9_.-]{1,100}$"
             },
             "githubIntegrationId": {
               "type": "string",
@@ -15067,7 +15067,7 @@
               "properties": {
                 "fullName": {
                   "type": "string",
-                  "pattern": "^[a-zA-Z0-9_.-]+\\/[a-zA-Z0-9_.-]+$"
+                  "pattern": "^[a-zA-Z0-9_.-]{1,100}\\/[a-zA-Z0-9_.-]{1,100}$"
                 },
                 "workspaceUuid": {
                   "type": "string",
@@ -15736,7 +15736,7 @@
             },
             "githubRepo": {
               "type": "string",
-              "pattern": "^[a-zA-Z0-9_.-]+\\/[a-zA-Z0-9_.-]+$"
+              "pattern": "^[a-zA-Z0-9_.-]{1,100}\\/[a-zA-Z0-9_.-]{1,100}$"
             },
             "githubIntegrationId": {
               "type": "string",
@@ -15758,7 +15758,7 @@
               "properties": {
                 "fullName": {
                   "type": "string",
-                  "pattern": "^[a-zA-Z0-9_.-]+\\/[a-zA-Z0-9_.-]+$"
+                  "pattern": "^[a-zA-Z0-9_.-]{1,100}\\/[a-zA-Z0-9_.-]{1,100}$"
                 },
                 "workspaceUuid": {
                   "type": "string",
@@ -18504,6 +18504,69 @@
     ],
     "searchBlob": "cloudEnvironments.setupRuns.getBySession Find the environment setup run belonging to the supplied Cloud Agent session. cloudenvironments setupruns getbysession organizationid cloudagentsessionid organizationId cloudAgentSessionId"
   },
+  "cloudEnvironments.setupRuns.getBySessionCompact": {
+    "path": "cloudEnvironments.setupRuns.getBySessionCompact",
+    "kind": "query",
+    "summary": "Read a lightweight setup run fingerprint for the supplied Cloud Agent session without loading full details.",
+    "inputSchema": {
+      "$schema": "https://json-schema.org/draft/2020-12/schema",
+      "type": "object",
+      "properties": {
+        "organizationId": {
+          "type": "string",
+          "format": "uuid",
+          "pattern": "^([0-9a-fA-F]{8}-[0-9a-fA-F]{4}-[1-8][0-9a-fA-F]{3}-[89abAB][0-9a-fA-F]{3}-[0-9a-fA-F]{12}|00000000-0000-0000-0000-000000000000|ffffffff-ffff-ffff-ffff-ffffffffffff)$"
+        },
+        "cloudAgentSessionId": {
+          "type": "string",
+          "minLength": 1
+        }
+      },
+      "required": [
+        "cloudAgentSessionId"
+      ]
+    },
+    "tags": [
+      "cloudenvironments",
+      "setupruns",
+      "getbysessioncompact",
+      "organizationid",
+      "cloudagentsessionid"
+    ],
+    "searchBlob": "cloudEnvironments.setupRuns.getBySessionCompact Read a lightweight setup run fingerprint for the supplied Cloud Agent session without loading full details. cloudenvironments setupruns getbysessioncompact organizationid cloudagentsessionid organizationId cloudAgentSessionId"
+  },
+  "cloudEnvironments.setupRuns.getCompact": {
+    "path": "cloudEnvironments.setupRuns.getCompact",
+    "kind": "query",
+    "summary": "Read a lightweight setup run fingerprint used to detect changes without loading full details.",
+    "inputSchema": {
+      "$schema": "https://json-schema.org/draft/2020-12/schema",
+      "type": "object",
+      "properties": {
+        "organizationId": {
+          "type": "string",
+          "format": "uuid",
+          "pattern": "^([0-9a-fA-F]{8}-[0-9a-fA-F]{4}-[1-8][0-9a-fA-F]{3}-[89abAB][0-9a-fA-F]{3}-[0-9a-fA-F]{12}|00000000-0000-0000-0000-000000000000|ffffffff-ffff-ffff-ffff-ffffffffffff)$"
+        },
+        "runId": {
+          "type": "string",
+          "format": "uuid",
+          "pattern": "^([0-9a-fA-F]{8}-[0-9a-fA-F]{4}-[1-8][0-9a-fA-F]{3}-[89abAB][0-9a-fA-F]{3}-[0-9a-fA-F]{12}|00000000-0000-0000-0000-000000000000|ffffffff-ffff-ffff-ffff-ffffffffffff)$"
+        }
+      },
+      "required": [
+        "runId"
+      ]
+    },
+    "tags": [
+      "cloudenvironments",
+      "setupruns",
+      "getcompact",
+      "organizationid",
+      "runid"
+    ],
+    "searchBlob": "cloudEnvironments.setupRuns.getCompact Read a lightweight setup run fingerprint used to detect changes without loading full details. cloudenvironments setupruns getcompact organizationid runid organizationId runId"
+  },
   "cloudEnvironments.setupRuns.isEnabled": {
     "path": "cloudEnvironments.setupRuns.isEnabled",
     "kind": "query",
@@ -18558,6 +18621,38 @@
       "environmentid"
     ],
     "searchBlob": "cloudEnvironments.setupRuns.listForEnvironment List recent setup runs for an environment without configuration changes or live agent state. cloudenvironments setupruns listforenvironment organizationid environmentid organizationId environmentId"
+  },
+  "cloudEnvironments.setupRuns.listForEnvironmentCompact": {
+    "path": "cloudEnvironments.setupRuns.listForEnvironmentCompact",
+    "kind": "query",
+    "summary": "List recent setup run fingerprints for an environment without loading full details.",
+    "inputSchema": {
+      "$schema": "https://json-schema.org/draft/2020-12/schema",
+      "type": "object",
+      "properties": {
+        "organizationId": {
+          "type": "string",
+          "format": "uuid",
+          "pattern": "^([0-9a-fA-F]{8}-[0-9a-fA-F]{4}-[1-8][0-9a-fA-F]{3}-[89abAB][0-9a-fA-F]{3}-[0-9a-fA-F]{12}|00000000-0000-0000-0000-000000000000|ffffffff-ffff-ffff-ffff-ffffffffffff)$"
+        },
+        "environmentId": {
+          "type": "string",
+          "format": "uuid",
+          "pattern": "^([0-9a-fA-F]{8}-[0-9a-fA-F]{4}-[1-8][0-9a-fA-F]{3}-[89abAB][0-9a-fA-F]{3}-[0-9a-fA-F]{12}|00000000-0000-0000-0000-000000000000|ffffffff-ffff-ffff-ffff-ffffffffffff)$"
+        }
+      },
+      "required": [
+        "environmentId"
+      ]
+    },
+    "tags": [
+      "cloudenvironments",
+      "setupruns",
+      "listforenvironmentcompact",
+      "organizationid",
+      "environmentid"
+    ],
+    "searchBlob": "cloudEnvironments.setupRuns.listForEnvironmentCompact List recent setup run fingerprints for an environment without loading full details. cloudenvironments setupruns listforenvironmentcompact organizationid environmentid organizationId environmentId"
   },
   "cloudEnvironments.setupRuns.listOpen": {
     "path": "cloudEnvironments.setupRuns.listOpen",
@@ -20601,7 +20696,7 @@
   "githubApps.getInstallation": {
     "path": "githubApps.getInstallation",
     "kind": "query",
-    "summary": "Get the GitHub app installation for the current user or organization, including install status, permissions, and repositories.",
+    "summary": "Get the GitHub app installation for the current user or organization, including install status, permissions, and repositories. Set includeRepositoriesPreview to request a bounded 10-repository preview instead of the full repository list.",
     "inputSchema": {
       "$schema": "https://json-schema.org/draft/2020-12/schema",
       "type": "object",
@@ -20610,15 +20705,19 @@
           "type": "string",
           "format": "uuid",
           "pattern": "^([0-9a-fA-F]{8}-[0-9a-fA-F]{4}-[1-8][0-9a-fA-F]{3}-[89abAB][0-9a-fA-F]{3}-[0-9a-fA-F]{12}|00000000-0000-0000-0000-000000000000|ffffffff-ffff-ffff-ffff-ffffffffffff)$"
+        },
+        "includeRepositoriesPreview": {
+          "type": "boolean"
         }
       }
     },
     "tags": [
       "githubapps",
       "getinstallation",
-      "organizationid"
+      "organizationid",
+      "includerepositoriespreview"
     ],
-    "searchBlob": "githubApps.getInstallation Get the GitHub app installation for the current user or organization, including install status, permissions, and repositories. githubapps getinstallation organizationid organizationId"
+    "searchBlob": "githubApps.getInstallation Get the GitHub app installation for the current user or organization, including install status, permissions, and repositories. Set includeRepositoriesPreview to request a bounded 10-repository preview instead of the full repository list. githubapps getinstallation organizationid includerepositoriespreview organizationId includeRepositoriesPreview"
   },
   "githubApps.getUserAuthorization": {
     "path": "githubApps.getUserAuthorization",
@@ -27163,7 +27262,7 @@
   "organizations.bitbucket.getStatus": {
     "path": "organizations.bitbucket.getStatus",
     "kind": "query",
-    "summary": "Get the organization's Bitbucket integration status including workspace access token and OAuth connection state.",
+    "summary": "Get the organization's Bitbucket integration status including workspace access token and OAuth connection state. Set includeRepositoriesPreview to request a bounded 50-repository preview of the cached repositories instead of the full list.",
     "inputSchema": {
       "$schema": "https://json-schema.org/draft/2020-12/schema",
       "type": "object",
@@ -27172,6 +27271,9 @@
           "type": "string",
           "format": "uuid",
           "pattern": "^([0-9a-fA-F]{8}-[0-9a-fA-F]{4}-[1-8][0-9a-fA-F]{3}-[89abAB][0-9a-fA-F]{3}-[0-9a-fA-F]{12}|00000000-0000-0000-0000-000000000000|ffffffff-ffff-ffff-ffff-ffffffffffff)$"
+        },
+        "includeRepositoriesPreview": {
+          "type": "boolean"
         }
       },
       "required": [
@@ -27182,9 +27284,10 @@
       "organizations",
       "bitbucket",
       "getstatus",
-      "organizationid"
+      "organizationid",
+      "includerepositoriespreview"
     ],
-    "searchBlob": "organizations.bitbucket.getStatus Get the organization's Bitbucket integration status including workspace access token and OAuth connection state. organizations bitbucket getstatus organizationid organizationId"
+    "searchBlob": "organizations.bitbucket.getStatus Get the organization's Bitbucket integration status including workspace access token and OAuth connection state. Set includeRepositoriesPreview to request a bounded 50-repository preview of the cached repositories instead of the full list. organizations bitbucket getstatus organizationid includerepositoriespreview organizationId includeRepositoriesPreview"
   },
   "organizations.bitbucket.refreshRepositories": {
     "path": "organizations.bitbucket.refreshRepositories",
@@ -29384,7 +29487,7 @@
             },
             "primaryRepo": {
               "type": "string",
-              "pattern": "^[a-zA-Z0-9_.-]+\\/[a-zA-Z0-9_.-]+$"
+              "pattern": "^[a-zA-Z0-9_.-]{1,100}\\/[a-zA-Z0-9_.-]{1,100}$"
             },
             "page": {
               "type": "integer",
@@ -29962,7 +30065,7 @@
                 },
                 "githubRepo": {
                   "type": "string",
-                  "pattern": "^[a-zA-Z0-9_.-]+\\/[a-zA-Z0-9_.-]+$"
+                  "pattern": "^[a-zA-Z0-9_.-]{1,100}\\/[a-zA-Z0-9_.-]{1,100}$"
                 },
                 "githubIntegrationId": {
                   "type": "string",
@@ -29984,7 +30087,7 @@
                   "properties": {
                     "fullName": {
                       "type": "string",
-                      "pattern": "^[a-zA-Z0-9_.-]+\\/[a-zA-Z0-9_.-]+$"
+                      "pattern": "^[a-zA-Z0-9_.-]{1,100}\\/[a-zA-Z0-9_.-]{1,100}$"
                     },
                     "workspaceUuid": {
                       "type": "string",
@@ -30659,7 +30762,7 @@
                 },
                 "githubRepo": {
                   "type": "string",
-                  "pattern": "^[a-zA-Z0-9_.-]+\\/[a-zA-Z0-9_.-]+$"
+                  "pattern": "^[a-zA-Z0-9_.-]{1,100}\\/[a-zA-Z0-9_.-]{1,100}$"
                 },
                 "githubIntegrationId": {
                   "type": "string",
@@ -30681,7 +30784,7 @@
                   "properties": {
                     "fullName": {
                       "type": "string",
-                      "pattern": "^[a-zA-Z0-9_.-]+\\/[a-zA-Z0-9_.-]+$"
+                      "pattern": "^[a-zA-Z0-9_.-]{1,100}\\/[a-zA-Z0-9_.-]{1,100}$"
                     },
                     "workspaceUuid": {
                       "type": "string",
@@ -31889,6 +31992,9 @@
         },
         "cursor": {
           "type": "string"
+        },
+        "includeSummary": {
+          "type": "boolean"
         }
       },
       "required": [
@@ -31899,9 +32005,10 @@
       "organizations",
       "credittransactionspage",
       "organizationid",
-      "cursor"
+      "cursor",
+      "includesummary"
     ],
-    "searchBlob": "organizations.creditTransactionsPage Get a page of credit transactions for an organization using cursor pagination. organizations credittransactionspage organizationid cursor organizationId cursor"
+    "searchBlob": "organizations.creditTransactionsPage Get a page of credit transactions for an organization using cursor pagination. organizations credittransactionspage organizationid cursor includesummary organizationId cursor includeSummary"
   },
   "organizations.effectivePolicies.getBrowserPolicy": {
     "path": "organizations.effectivePolicies.getBrowserPolicy",
@@ -39664,10 +39771,24 @@
           "maxLength": 50
         },
         "cursor": {
-          "default": 0,
-          "type": "integer",
-          "minimum": 0,
-          "maximum": 9007199254740991
+          "anyOf": [
+            {
+              "anyOf": [
+                {
+                  "type": "integer",
+                  "minimum": 0,
+                  "maximum": 9007199254740991
+                },
+                {
+                  "type": "string",
+                  "maxLength": 4096
+                }
+              ]
+            },
+            {
+              "type": "null"
+            }
+          ]
         }
       },
       "required": [
@@ -43354,14 +43475,28 @@
           "pattern": "^([0-9a-fA-F]{8}-[0-9a-fA-F]{4}-[1-8][0-9a-fA-F]{3}-[89abAB][0-9a-fA-F]{3}-[0-9a-fA-F]{12}|00000000-0000-0000-0000-000000000000|ffffffff-ffff-ffff-ffff-ffffffffffff)$"
         },
         "before": {
-          "type": "string",
-          "format": "date-time",
-          "pattern": "^(?:(?:\\d\\d[2468][048]|\\d\\d[13579][26]|\\d\\d0[48]|[02468][048]00|[13579][26]00)-02-29|\\d{4}-(?:(?:0[13578]|1[02])-(?:0[1-9]|[12]\\d|3[01])|(?:0[469]|11)-(?:0[1-9]|[12]\\d|30)|(?:02)-(?:0[1-9]|1\\d|2[0-8])))T(?:(?:[01]\\d|2[0-3]):[0-5]\\d:[0-5]\\d(?:\\.\\d+)?(?:Z))$"
+          "anyOf": [
+            {
+              "type": "string",
+              "pattern": "^(?:(?:\\d\\d(?:[2468][048]|[13579][26]|0[48])|(?:[2468][048]|[13579][26]|0[48])00)-02-29|(?:[1-9]\\d{3}|0[1-9]\\d{2}|00[1-9]\\d|000[1-9])-(?:(?:0[13578]|1[02])-(?:0[1-9]|[12]\\d|3[01])|(?:0[469]|11)-(?:0[1-9]|[12]\\d|30)|02-(?:0[1-9]|1\\d|2[0-8])))T(?:[01]\\d|2[0-3]):[0-5]\\d:[0-5]\\d(?:\\.\\d+)?Z$"
+            },
+            {
+              "type": "string",
+              "pattern": "^(?:(?:\\d\\d(?:[2468][048]|[13579][26]|0[48])|(?:[2468][048]|[13579][26]|0[48])00)-02-29|(?:[1-9]\\d{3}|0[1-9]\\d{2}|00[1-9]\\d|000[1-9])-(?:(?:0[13578]|1[02])-(?:0[1-9]|[12]\\d|3[01])|(?:0[469]|11)-(?:0[1-9]|[12]\\d|30)|02-(?:0[1-9]|1\\d|2[0-8])))T(?:[01]\\d|2[0-3]):[0-5]\\d:[0-5]\\d(?:\\.\\d+)?Z\\|(?:[0-9a-fA-F]{8}-[0-9a-fA-F]{4}-[1-8][0-9a-fA-F]{3}-[89abAB][0-9a-fA-F]{3}-[0-9a-fA-F]{12}|00000000-0000-0000-0000-000000000000|ffffffff-ffff-ffff-ffff-ffffffffffff)$"
+            }
+          ]
         },
         "after": {
-          "type": "string",
-          "format": "date-time",
-          "pattern": "^(?:(?:\\d\\d[2468][048]|\\d\\d[13579][26]|\\d\\d0[48]|[02468][048]00|[13579][26]00)-02-29|\\d{4}-(?:(?:0[13578]|1[02])-(?:0[1-9]|[12]\\d|3[01])|(?:0[469]|11)-(?:0[1-9]|[12]\\d|30)|(?:02)-(?:0[1-9]|1\\d|2[0-8])))T(?:(?:[01]\\d|2[0-3]):[0-5]\\d:[0-5]\\d(?:\\.\\d+)?(?:Z))$"
+          "anyOf": [
+            {
+              "type": "string",
+              "pattern": "^(?:(?:\\d\\d(?:[2468][048]|[13579][26]|0[48])|(?:[2468][048]|[13579][26]|0[48])00)-02-29|(?:[1-9]\\d{3}|0[1-9]\\d{2}|00[1-9]\\d|000[1-9])-(?:(?:0[13578]|1[02])-(?:0[1-9]|[12]\\d|3[01])|(?:0[469]|11)-(?:0[1-9]|[12]\\d|30)|02-(?:0[1-9]|1\\d|2[0-8])))T(?:[01]\\d|2[0-3]):[0-5]\\d:[0-5]\\d(?:\\.\\d+)?Z$"
+            },
+            {
+              "type": "string",
+              "pattern": "^(?:(?:\\d\\d(?:[2468][048]|[13579][26]|0[48])|(?:[2468][048]|[13579][26]|0[48])00)-02-29|(?:[1-9]\\d{3}|0[1-9]\\d{2}|00[1-9]\\d|000[1-9])-(?:(?:0[13578]|1[02])-(?:0[1-9]|[12]\\d|3[01])|(?:0[469]|11)-(?:0[1-9]|[12]\\d|30)|02-(?:0[1-9]|1\\d|2[0-8])))T(?:[01]\\d|2[0-3]):[0-5]\\d:[0-5]\\d(?:\\.\\d+)?Z\\|(?:[0-9a-fA-F]{8}-[0-9a-fA-F]{4}-[1-8][0-9a-fA-F]{3}-[89abAB][0-9a-fA-F]{3}-[0-9a-fA-F]{12}|00000000-0000-0000-0000-000000000000|ffffffff-ffff-ffff-ffff-ffffffffffff)$"
+            }
+          ]
         },
         "action": {
           "type": "array",
@@ -49868,14 +50003,28 @@
       "type": "object",
       "properties": {
         "before": {
-          "type": "string",
-          "format": "date-time",
-          "pattern": "^(?:(?:\\d\\d[2468][048]|\\d\\d[13579][26]|\\d\\d0[48]|[02468][048]00|[13579][26]00)-02-29|\\d{4}-(?:(?:0[13578]|1[02])-(?:0[1-9]|[12]\\d|3[01])|(?:0[469]|11)-(?:0[1-9]|[12]\\d|30)|(?:02)-(?:0[1-9]|1\\d|2[0-8])))T(?:(?:[01]\\d|2[0-3]):[0-5]\\d:[0-5]\\d(?:\\.\\d+)?(?:Z))$"
+          "anyOf": [
+            {
+              "type": "string",
+              "pattern": "^(?:(?:\\d\\d(?:[2468][048]|[13579][26]|0[48])|(?:[2468][048]|[13579][26]|0[48])00)-02-29|(?:[1-9]\\d{3}|0[1-9]\\d{2}|00[1-9]\\d|000[1-9])-(?:(?:0[13578]|1[02])-(?:0[1-9]|[12]\\d|3[01])|(?:0[469]|11)-(?:0[1-9]|[12]\\d|30)|02-(?:0[1-9]|1\\d|2[0-8])))T(?:[01]\\d|2[0-3]):[0-5]\\d:[0-5]\\d(?:\\.\\d+)?Z$"
+            },
+            {
+              "type": "string",
+              "pattern": "^(?:(?:\\d\\d(?:[2468][048]|[13579][26]|0[48])|(?:[2468][048]|[13579][26]|0[48])00)-02-29|(?:[1-9]\\d{3}|0[1-9]\\d{2}|00[1-9]\\d|000[1-9])-(?:(?:0[13578]|1[02])-(?:0[1-9]|[12]\\d|3[01])|(?:0[469]|11)-(?:0[1-9]|[12]\\d|30)|02-(?:0[1-9]|1\\d|2[0-8])))T(?:[01]\\d|2[0-3]):[0-5]\\d:[0-5]\\d(?:\\.\\d+)?Z\\|(?:[0-9a-fA-F]{8}-[0-9a-fA-F]{4}-[1-8][0-9a-fA-F]{3}-[89abAB][0-9a-fA-F]{3}-[0-9a-fA-F]{12}|00000000-0000-0000-0000-000000000000|ffffffff-ffff-ffff-ffff-ffffffffffff)$"
+            }
+          ]
         },
         "after": {
-          "type": "string",
-          "format": "date-time",
-          "pattern": "^(?:(?:\\d\\d[2468][048]|\\d\\d[13579][26]|\\d\\d0[48]|[02468][048]00|[13579][26]00)-02-29|\\d{4}-(?:(?:0[13578]|1[02])-(?:0[1-9]|[12]\\d|3[01])|(?:0[469]|11)-(?:0[1-9]|[12]\\d|30)|(?:02)-(?:0[1-9]|1\\d|2[0-8])))T(?:(?:[01]\\d|2[0-3]):[0-5]\\d:[0-5]\\d(?:\\.\\d+)?(?:Z))$"
+          "anyOf": [
+            {
+              "type": "string",
+              "pattern": "^(?:(?:\\d\\d(?:[2468][048]|[13579][26]|0[48])|(?:[2468][048]|[13579][26]|0[48])00)-02-29|(?:[1-9]\\d{3}|0[1-9]\\d{2}|00[1-9]\\d|000[1-9])-(?:(?:0[13578]|1[02])-(?:0[1-9]|[12]\\d|3[01])|(?:0[469]|11)-(?:0[1-9]|[12]\\d|30)|02-(?:0[1-9]|1\\d|2[0-8])))T(?:[01]\\d|2[0-3]):[0-5]\\d:[0-5]\\d(?:\\.\\d+)?Z$"
+            },
+            {
+              "type": "string",
+              "pattern": "^(?:(?:\\d\\d(?:[2468][048]|[13579][26]|0[48])|(?:[2468][048]|[13579][26]|0[48])00)-02-29|(?:[1-9]\\d{3}|0[1-9]\\d{2}|00[1-9]\\d|000[1-9])-(?:(?:0[13578]|1[02])-(?:0[1-9]|[12]\\d|3[01])|(?:0[469]|11)-(?:0[1-9]|[12]\\d|30)|02-(?:0[1-9]|1\\d|2[0-8])))T(?:[01]\\d|2[0-3]):[0-5]\\d:[0-5]\\d(?:\\.\\d+)?Z\\|(?:[0-9a-fA-F]{8}-[0-9a-fA-F]{4}-[1-8][0-9a-fA-F]{3}-[89abAB][0-9a-fA-F]{3}-[0-9a-fA-F]{12}|00000000-0000-0000-0000-000000000000|ffffffff-ffff-ffff-ffff-ffffffffffff)$"
+            }
+          ]
         },
         "action": {
           "type": "array",
@@ -50658,7 +50807,7 @@
         "sessionId": {
           "type": "string",
           "minLength": 1,
-          "maxLength": 200
+          "maxLength": 255
         }
       },
       "required": [
@@ -50755,7 +50904,7 @@
         "sessionId": {
           "type": "string",
           "minLength": 1,
-          "maxLength": 200
+          "maxLength": 255
         }
       },
       "required": [
@@ -50812,7 +50961,7 @@
         "sessionId": {
           "type": "string",
           "minLength": 1,
-          "maxLength": 200
+          "maxLength": 255
         },
         "origin": {
           "type": "string",
@@ -50932,7 +51081,7 @@
         "sessionId": {
           "type": "string",
           "minLength": 1,
-          "maxLength": 200
+          "maxLength": 255
         }
       },
       "required": [
@@ -53635,7 +53784,7 @@
         "sessionId": {
           "type": "string",
           "minLength": 1,
-          "maxLength": 200
+          "maxLength": 255
         }
       },
       "required": [
@@ -54117,7 +54266,7 @@
             "sessionId": {
               "type": "string",
               "minLength": 1,
-              "maxLength": 200
+              "maxLength": 255
             }
           },
           "required": [
@@ -54822,6 +54971,9 @@
         },
         "cursor": {
           "type": "string"
+        },
+        "errorsOnly": {
+          "type": "boolean"
         }
       },
       "required": [
@@ -54836,9 +54988,10 @@
       "triggerid",
       "requestid",
       "organizationid",
-      "cursor"
+      "cursor",
+      "errorsonly"
     ],
-    "searchBlob": "webhookTriggers.getRequestLogs Retrieve the log details for a specific webhook request received by a trigger, including what happened during that delivery. Use to inspect or debug an individual incoming webhook call. webhooktriggers getrequestlogs triggerid requestid organizationid cursor triggerId requestId organizationId cursor"
+    "searchBlob": "webhookTriggers.getRequestLogs Retrieve the log details for a specific webhook request received by a trigger, including what happened during that delivery. Use to inspect or debug an individual incoming webhook call. webhooktriggers getrequestlogs triggerid requestid organizationid cursor errorsonly triggerId requestId organizationId cursor errorsOnly"
   },
   "webhookTriggers.invoke": {
     "path": "webhookTriggers.invoke",
@@ -54903,6 +55056,22 @@
         },
         "withEditability": {
           "type": "boolean"
+        },
+        "limit": {
+          "type": "integer",
+          "minimum": 1,
+          "maximum": 100
+        },
+        "cursor": {
+          "type": "string",
+          "maxLength": 256
+        },
+        "order": {
+          "type": "string",
+          "enum": [
+            "asc",
+            "desc"
+          ]
         }
       }
     },
@@ -54912,9 +55081,12 @@
       "organizationid",
       "targettype",
       "activationmode",
-      "witheditability"
+      "witheditability",
+      "limit",
+      "cursor",
+      "order"
     ],
-    "searchBlob": "webhookTriggers.list List webhook triggers owned by the current user or organization, with optional filtering by target type or activation mode, including their inbound webhook URLs. webhooktriggers list organizationid targettype activationmode witheditability organizationId targetType activationMode withEditability"
+    "searchBlob": "webhookTriggers.list List webhook triggers owned by the current user or organization, with optional filtering by target type or activation mode, including their inbound webhook URLs. webhooktriggers list organizationid targettype activationmode witheditability limit cursor order organizationId targetType activationMode withEditability limit cursor order"
   },
   "webhookTriggers.listChatTargets": {
     "path": "webhookTriggers.listChatTargets",

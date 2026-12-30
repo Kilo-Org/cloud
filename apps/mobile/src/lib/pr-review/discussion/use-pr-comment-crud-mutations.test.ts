@@ -4,7 +4,7 @@
 // `useMutation` options, and drive each callback directly. The hooks are
 // unledgered, so there is no operation-key assertion here; the tests pin the
 // optimistic reducer wiring, the rollback + classified toast, and the
-// first-page reconcile on both outcomes.
+// first-page reconcile on the failure path only.
 
 import { beforeEach, describe, expect, it, vi } from 'vitest';
 
@@ -295,13 +295,10 @@ describe('useUpdatePrCommentMutation', () => {
     expect(hoistedAnnounce.announceForA11y).toHaveBeenCalledWith('Comment updated');
   });
 
-  it('onSuccess reconciles only the mutated PR listReviewThreads cache', async () => {
+  it('onSuccess does not reconcile or refetch the mutated PR listReviewThreads cache', async () => {
     useUpdatePrCommentMutation();
     await lastCapturedOptions?.onSuccess?.(undefined, UPDATE_INPUT);
-    expect(invalidateQueriesMock).toHaveBeenCalledWith({
-      queryKey: threadsKey(UPDATE_INPUT),
-      refetchType: 'none',
-    });
+    expect(invalidateQueriesMock).not.toHaveBeenCalled();
   });
 
   it('reconciles page one after rollback when the edit fails', () => {
@@ -445,13 +442,10 @@ describe('useDeletePrCommentMutation', () => {
     expect(hoistedAnnounce.announceForA11y).toHaveBeenCalledWith('Comment deleted');
   });
 
-  it('onSuccess reconciles only the mutated PR listReviewThreads cache', async () => {
+  it('onSuccess does not reconcile or refetch the mutated PR listReviewThreads cache', async () => {
     useDeletePrCommentMutation();
     await lastCapturedOptions?.onSuccess?.(undefined, DELETE_INPUT);
-    expect(invalidateQueriesMock).toHaveBeenCalledWith({
-      queryKey: threadsKey(DELETE_INPUT),
-      refetchType: 'none',
-    });
+    expect(invalidateQueriesMock).not.toHaveBeenCalled();
   });
 
   it('reconciles page one after rollback when the delete fails', () => {

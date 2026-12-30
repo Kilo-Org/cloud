@@ -3,6 +3,7 @@ import { SignJWT } from 'jose';
 import { TRPC_ERROR_CODES_BY_KEY } from '@trpc/server/rpc';
 import type { User } from '@kilocode/db/schema';
 import {
+  KILO_HOSTED_REVIEW_COMPUTE_REASON,
   SELECTABLE_SANDBOX_ALLOCATIONS,
   getSandboxAllocationRequest,
 } from '@kilocode/worker-utils/sandbox-allocation';
@@ -326,6 +327,17 @@ describe('assertReviewAllocationOffered', () => {
     expect(() =>
       assertReviewAllocationOffered(hosted, 'cloudflare-containers-standard-3', 'github')
     ).toThrow('Kilo-hosted container sizes');
+  });
+
+  it('refuses a Kilo-hosted size offered without a reason using the shared hosted reason', () => {
+    const hosted = {
+      enabled: true,
+      options: [{ allocation: getSandboxAllocationRequest('cloudflare-containers-standard-3') }],
+    };
+
+    expect(() =>
+      assertReviewAllocationOffered(hosted, 'cloudflare-containers-standard-3', 'github')
+    ).toThrow(KILO_HOSTED_REVIEW_COMPUTE_REASON);
   });
 
   it('refuses an allocation the owner is no longer offered', () => {

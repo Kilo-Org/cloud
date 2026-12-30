@@ -260,13 +260,22 @@ export function githubLegacySubject(identity: GithubIdentity, ref: string): stri
     : `${repository}:environment:${identity.environment}`;
 }
 
+// Delete evidence must retain both names after the reader moves or retires.
+export const INFRA_DRIFT_OVERLAP = {
+  owner: 'ci-infra-bouncer-drift',
+  reader: 'ci-infra-private-drift',
+} as const;
+
 /**
  * The manager folder a policy's own secrets live in (design 4.2), under the root folder the
  * refresher reads; `/shared` is the fallback for every policy.
  */
 export function bundleFolder(policy: Policy): { root: '/ci' | '/workloads'; path: string } {
   const root = policy.identity.kind === 'github-oidc' ? '/ci' : '/workloads';
-  return { root, path: `${root}/${policy.workload}` };
+  // During reader overlap only this pinned job reads another workload's folder.
+  const { owner, reader } = INFRA_DRIFT_OVERLAP;
+  const source = policy.workload === reader ? owner : policy.workload;
+  return { root, path: `${root}/${source}` };
 }
 
 /**
@@ -634,6 +643,41 @@ function matchesPinnedPolicy(policy: Policy, identity: GithubIdentity): boolean 
 
 export const CLOUDFLARE_DEPLOY_GRANT = 'cloudflare-deploy';
 
+const INFRA_REPOSITORY = {
+  repository: 'Kilo-Org/infra',
+  repositoryId: '1516558906',
+  repositoryOwnerId: '201822503',
+} as const;
+
+const INFRA_APPLY_IDENTITY = {
+  ...INFRA_REPOSITORY,
+  workflowRef: 'Kilo-Org/infra/.github/workflows/infra-apply.yml@refs/heads/main',
+  events: ['workflow_dispatch'],
+} as const;
+
+const INFRA_DRIFT_IDENTITY = {
+  ...INFRA_REPOSITORY,
+  workflowRef: 'Kilo-Org/infra/.github/workflows/infra-drift.yml@refs/heads/main',
+  events: ['schedule'],
+} as const;
+
+const PRIVATE_PROVIDER_KEYS = [
+  'BOUNCER_INFRA_AXIOM_TOKEN',
+  'BOUNCER_INFRA_INFISICAL_TOKEN',
+  'BOUNCER_INFRA_STRIPE_KEY',
+  'BOUNCER_INFRA_SUPABASE_TOKEN',
+] as const;
+
+const PRIVATE_DRIFT_GRANTS = {
+  githubAppToken: BOUNCER_INFRA_GITHUB_GRANT,
+  environment: 'infra-drift',
+  secrets: ['KWF_SLACK_ALERT_WEBHOOK_URL', ...PRIVATE_PROVIDER_KEYS],
+  localOnlySecrets: PRIVATE_PROVIDER_KEYS,
+  ttlSeconds: 900,
+  maxActive: 1,
+  maxPerHour: 6,
+} as const;
+
 /**
  * The pinned OpenTofu infra plan policies. Each binds one workflow file in one GitHub environment
  * on main, accepting only its pinned events and running directly; a branch, pull request, another
@@ -644,12 +688,19 @@ export const CLOUDFLARE_DEPLOY_GRANT = 'cloudflare-deploy';
 export const INFRA_PLAN_POLICIES = [
   {
     workload: 'ci-infra-cloud-apply',
-    repository: 'Kilo-Org/cloud',
-    repositoryId: '1145038391',
-    repositoryOwnerId: '201822503',
-    workflowRef: 'Kilo-Org/cloud/.github/workflows/infra-apply.yml@refs/heads/main',
+    ...INFRA_APPLY_IDENTITY,
+    environment: 'production-infra-cloud',
+    secrets: [],
+    localOnlySecrets: [],
+    ttlSeconds: 900,
+    maxActive: 1,
+    maxPerHour: 6,
+  },
+
+  {
+    workload: 'ci-infra-cloud-drift',
+    ...INFRA_DRIFT_IDENTITY,
     environment: 'production',
-    events: ['schedule', 'workflow_dispatch'],
     secrets: [],
     localOnlySecrets: [],
     ttlSeconds: 900,
@@ -657,52 +708,17 @@ export const INFRA_PLAN_POLICIES = [
     maxPerHour: 6,
   },
   {
-    workload: 'ci-infra-bouncer-apply',
-    githubAppToken: BOUNCER_INFRA_GITHUB_GRANT,
-    repository: 'Kilo-Org/bouncer',
-    repositoryId: '1395255492',
-    repositoryOwnerId: '201822503',
-    workflowRef: 'Kilo-Org/bouncer/.github/workflows/infra-apply.yml@refs/heads/main',
-    environment: 'production-infra-apply',
-    events: ['workflow_dispatch'],
-    secrets: [
-      'BOUNCER_INFRA_AXIOM_TOKEN',
-      'BOUNCER_INFRA_INFISICAL_TOKEN',
-      'BOUNCER_INFRA_STRIPE_KEY',
-      'BOUNCER_INFRA_SUPABASE_TOKEN',
-    ],
-    localOnlySecrets: [
-      'BOUNCER_INFRA_AXIOM_TOKEN',
-      'BOUNCER_INFRA_INFISICAL_TOKEN',
-      'BOUNCER_INFRA_STRIPE_KEY',
-      'BOUNCER_INFRA_SUPABASE_TOKEN',
-    ],
-    ttlSeconds: 900,
-    maxActive: 1,
-    maxPerHour: 6,
+    workload: INFRA_DRIFT_OVERLAP.reader,
+    ...INFRA_DRIFT_IDENTITY,
+    ...PRIVATE_DRIFT_GRANTS,
   },
   {
-    workload: 'ci-infra-bouncer-drift',
+    workload: 'ci-infra-bouncer-apply',
     githubAppToken: BOUNCER_INFRA_GITHUB_GRANT,
-    repository: 'Kilo-Org/bouncer',
-    repositoryId: '1395255492',
-    repositoryOwnerId: '201822503',
-    workflowRef: 'Kilo-Org/bouncer/.github/workflows/infra-drift.yml@refs/heads/main',
-    environment: 'infra-drift',
-    events: ['schedule'],
-    secrets: [
-      'KWF_SLACK_ALERT_WEBHOOK_URL',
-      'BOUNCER_INFRA_AXIOM_TOKEN',
-      'BOUNCER_INFRA_INFISICAL_TOKEN',
-      'BOUNCER_INFRA_STRIPE_KEY',
-      'BOUNCER_INFRA_SUPABASE_TOKEN',
-    ],
-    localOnlySecrets: [
-      'BOUNCER_INFRA_AXIOM_TOKEN',
-      'BOUNCER_INFRA_INFISICAL_TOKEN',
-      'BOUNCER_INFRA_STRIPE_KEY',
-      'BOUNCER_INFRA_SUPABASE_TOKEN',
-    ],
+    ...INFRA_APPLY_IDENTITY,
+    environment: 'production-infra-apply',
+    secrets: PRIVATE_PROVIDER_KEYS,
+    localOnlySecrets: PRIVATE_PROVIDER_KEYS,
     ttlSeconds: 900,
     maxActive: 1,
     maxPerHour: 6,
@@ -784,9 +800,9 @@ export function isPinnedInfraPlanPolicy(policy: Policy, identity: GithubIdentity
         grant.permissionGroups.length === 1 &&
         grant.permissionGroups[0].scope === 'worker' &&
         grant.permissionGroups[0].id ===
-          CLOUDFLARE_DEPLOY_PERMISSION_GROUPS.individualWorkersContentReadOnly.id &&
-        Object.keys(policy.aliases ?? {}).length === 0
+          CLOUDFLARE_DEPLOY_PERMISSION_GROUPS.individualWorkersContentReadOnly.id
       : grant.permissionGroups.every(group => group.name.endsWith(' Read'))) &&
+    Object.keys(policy.aliases ?? {}).length === 0 &&
     grant.ttlSeconds === pin.ttlSeconds &&
     grant.maxActive === pin.maxActive &&
     grant.maxPerHour === pin.maxPerHour &&
@@ -795,6 +811,56 @@ export function isPinnedInfraPlanPolicy(policy: Policy, identity: GithubIdentity
     policy.audiences.length === 0 &&
     policy.scopes.length === 0 &&
     Object.keys(policy.environmentGrants).length === 0
+  );
+}
+
+/**
+ * The scheduled image-pin watch of Kilo-Org/bouncer (`watch-image-pins.yml` on main in the
+ * `infra-drift` GitHub environment). The policy owns `/ci/ci-infra-bouncer-drift`; its provider
+ * keys are read by `ci-infra-private-drift` during the overlap, so the watch itself may hold only
+ * the Slack webhook and must match this pin exactly.
+ */
+export const BOUNCER_DRIFT_WATCH = {
+  workload: INFRA_DRIFT_OVERLAP.owner,
+  repository: 'Kilo-Org/bouncer',
+  repositoryId: '1395255492',
+  repositoryOwnerId: '201822503',
+  environment: 'infra-drift',
+  refs: [GITHUB_PRODUCTION_REF],
+  jobWorkflowRefs: ['Kilo-Org/bouncer/.github/workflows/watch-image-pins.yml@refs/heads/main'],
+  events: ['schedule'],
+  environments: ['production'],
+  secrets: ['KWF_SLACK_ALERT_WEBHOOK_URL'],
+} as const;
+
+export function isPinnedBouncerDriftPolicy(policy: Policy): boolean {
+  const { identity } = policy;
+  if (identity.kind !== 'github-oidc') return false;
+  return (
+    policy.workload === BOUNCER_DRIFT_WATCH.workload &&
+    identity.repository === BOUNCER_DRIFT_WATCH.repository &&
+    identity.repositoryId === BOUNCER_DRIFT_WATCH.repositoryId &&
+    identity.repositoryOwnerId === BOUNCER_DRIFT_WATCH.repositoryOwnerId &&
+    identity.environment === BOUNCER_DRIFT_WATCH.environment &&
+    sameList(identity.refs, BOUNCER_DRIFT_WATCH.refs) &&
+    identity.requireRefProtected === true &&
+    identity.directWorkflow === true &&
+    identity.callerWorkflowRefs === undefined &&
+    identity.jobWorkflowEvents === undefined &&
+    identity.legacySubject === undefined &&
+    identity.repoContextRef === undefined &&
+    identity.runnerEnvironments === undefined &&
+    sameList(identity.jobWorkflowRefs, BOUNCER_DRIFT_WATCH.jobWorkflowRefs) &&
+    sameList(identity.events, BOUNCER_DRIFT_WATCH.events) &&
+    sameList(policy.environments, BOUNCER_DRIFT_WATCH.environments) &&
+    sameList(policy.secrets, BOUNCER_DRIFT_WATCH.secrets) &&
+    (policy.localOnlySecrets ?? []).length === 0 &&
+    Object.keys(policy.aliases ?? {}).length === 0 &&
+    policy.dynamic.length === 0 &&
+    policy.audiences.length === 0 &&
+    policy.scopes.length === 0 &&
+    Object.keys(policy.environmentGrants).length === 0 &&
+    policy.sharedFolder === undefined
   );
 }
 
@@ -2895,6 +2961,11 @@ function appliedPolicyProblems(
   ) {
     problems.push(
       `workload ${policy.workload}: an infra plan policy must match its pinned repository, GitHub environment, main-only refs, direct protected workflow, pinned events and secrets, read-only permission groups, and no extra grants`
+    );
+  }
+  if (policy.workload === INFRA_DRIFT_OVERLAP.owner && !isPinnedBouncerDriftPolicy(policy)) {
+    problems.push(
+      `workload ${policy.workload}: the bouncer drift watch must match its pinned repository, GitHub environment, main-only ref, direct protected workflow, schedule event, Slack webhook secret, production environment, and no extra grants`
     );
   }
   if (policy.identity.kind === 'github-oidc') {

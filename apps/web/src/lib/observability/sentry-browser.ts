@@ -1,9 +1,6 @@
 import * as Sentry from '@sentry/nextjs';
 import type { Breadcrumb, ErrorEvent } from '@sentry/nextjs';
-import {
-  scrubSentryBreadcrumb,
-  scrubSentryEvent,
-} from '@kilocode/web-shared/lib/observability/sentry-event-scrub';
+import { scrubSentryEvent } from '@kilocode/web-shared/lib/observability/sentry-event-scrub';
 
 const EMAIL_PATTERN = /[A-Za-z0-9._%+-]+(?:@|%40)[A-Za-z0-9.-]+\.[A-Za-z]{2,}/g;
 const EXTENSION_SCHEMES = [
@@ -47,16 +44,23 @@ const BREADCRUMB_URL_FIELDS = ['from', 'to', 'url'] as const;
 
 function stripBreadcrumbUrls(breadcrumb: Breadcrumb): Breadcrumb {
   if (!breadcrumb.data) return breadcrumb;
-  const data = { ...breadcrumb.data };
+  let data: Breadcrumb['data'] | undefined;
   for (const field of BREADCRUMB_URL_FIELDS) {
-    const value = data[field];
-    if (typeof value === 'string') data[field] = stripUrlQueryAndFragment(value);
+    const value = breadcrumb.data[field];
+    if (typeof value !== 'string') continue;
+    const stripped = stripUrlQueryAndFragment(value);
+    if (stripped === value) continue;
+    if (!data) data = { ...breadcrumb.data };
+    data[field] = stripped;
   }
-  return { ...breadcrumb, data };
+  return data ? { ...breadcrumb, data } : breadcrumb;
 }
 
 export function scrubBrowserSentryBreadcrumb(breadcrumb: Breadcrumb): Breadcrumb | null {
-  return scrubSentryBreadcrumb(stripBreadcrumbUrls(breadcrumb));
+  // Console breadcrumbs can carry sensitive console text; drop them at collection
+  // so they neither reach Sentry nor evict other breadcrumbs from the scope buffer.
+  if (breadcrumb.category === 'console') return null;
+  return stripBreadcrumbUrls(breadcrumb);
 }
 
 export function redactEmailsDeep(value: unknown, seen = new WeakMap<object, unknown>()): unknown {

@@ -18,23 +18,18 @@ import { isIP, type LookupFunction, type Socket } from 'node:net';
 import { Readable, type Transform } from 'node:stream';
 import { createBrotliDecompress, createGunzip, createInflate } from 'node:zlib';
 import {
-  isIpAddress,
   isPublicIp,
   normalizeUpstreamHostname,
+  pickSystemResolverError,
+  resolveUpstreamHostWithRetry,
+  UPSTREAM_DNS_QUERY_TIMEOUT_MS,
+  UPSTREAM_DNS_QUERY_TRIES,
+  validateUpstreamUrlHost,
+  type ResolveHostAddresses,
+  type UpstreamUrlViolation,
 } from '@kilocode/ai-gateway-secure-proxy-contracts';
 
-export type UpstreamUrlViolation =
-  | 'invalid_url'
-  | 'non_https'
-  | 'non_public_host'
-  | 'dns_lookup_failed'
-  | 'non_public_address';
-
-/**
- * Resolves `hostname` to all its IP addresses. It must stop as soon as `signal`
- * aborts; the policy stops waiting for it then either way.
- */
-export type ResolveHostAddresses = (hostname: string, signal: AbortSignal) => Promise<string[]>;
+export type { ResolveHostAddresses, UpstreamUrlViolation };
 
 export type UpstreamUrlDecision =
   | { allowed: true; url: URL; hostname: string; addresses: readonly string[] }
@@ -44,7 +39,6 @@ export type PinnedUpstreamRequest = {
   url: URL;
   hostname: string;
   addresses: readonly string[];
-  lookup: LookupFunction;
   method: 'POST';
   headers: Headers;
   body: string;
@@ -54,19 +48,6 @@ export type PinnedUpstreamRequest = {
 export type HttpsRequestFactory = (options: HttpsRequestOptions) => ClientRequest;
 
 export type UpstreamTransport = (request: PinnedUpstreamRequest) => Promise<Response>;
-
-/** c-ares waits this long for the first answer and doubles it for each retry. */
-const DNS_QUERY_TIMEOUT_MS = 1_000;
-const DNS_QUERY_TRIES = 2;
-/** Caps one validation's resolution, including the retry below. */
-const DNS_LOOKUP_DEADLINE_MS = 5_000;
-const DNS_LOOKUP_ATTEMPTS = 2;
-const DNS_RETRY_DELAY_MS = 100;
-/** Definitive answers that a retry would only repeat. */
-const DNS_NO_RECORDS_CODES: Readonly<Record<string, true>> = {
-  ENOTFOUND: true,
-  ENODATA: true,
-};
 
 /** Bounded, short-lived cache of verified public DNS answers. */
 const DNS_CACHE_MAX_ENTRIES = 512;
@@ -102,17 +83,15 @@ function untilAborted<T>(promise: Promise<T>, signal: AbortSignal): Promise<T> {
   return settled.promise;
 }
 
-function errorCode(error: unknown): string | undefined {
-  return typeof error === 'object' && error !== null && 'code' in error
-    ? String(error.code)
-    : undefined;
-}
-
 const idleResolvers: Resolver[] = [];
 
 function acquireResolver(): Resolver {
   return (
-    idleResolvers.pop() ?? new Resolver({ timeout: DNS_QUERY_TIMEOUT_MS, tries: DNS_QUERY_TRIES })
+    idleResolvers.pop() ??
+    new Resolver({
+      timeout: UPSTREAM_DNS_QUERY_TIMEOUT_MS,
+      tries: UPSTREAM_DNS_QUERY_TRIES,
+    })
   );
 }
 
@@ -148,52 +127,10 @@ async function resolveWithSystemResolver(hostname: string, signal: AbortSignal):
     const failures = answers.flatMap(answer =>
       answer.status === 'rejected' ? [answer.reason as unknown] : []
     );
-    throw (
-      failures.find(failure => !DNS_NO_RECORDS_CODES[errorCode(failure) ?? '']) ??
-      failures[0] ??
-      Object.assign(new Error(`no address records for ${hostname}`), { code: 'ENODATA' })
-    );
+    throw pickSystemResolverError(hostname, failures);
   } finally {
     signal.removeEventListener('abort', cancel);
     if (!cancelled && !signal.aborted) releaseResolver(resolver);
-  }
-}
-
-async function resolveWithRetry(
-  hostname: string,
-  resolveHostAddresses: ResolveHostAddresses,
-  signal: AbortSignal | undefined
-): Promise<string[] | null> {
-  signal?.throwIfAborted();
-  const deadline = AbortSignal.timeout(DNS_LOOKUP_DEADLINE_MS);
-  const combined = signal ? AbortSignal.any([signal, deadline]) : deadline;
-  for (let attempt = 1; ; attempt += 1) {
-    let retryable: boolean;
-    try {
-      const addresses = await untilAborted(
-        Promise.resolve().then(() => resolveHostAddresses(hostname, combined)),
-        combined
-      );
-      if (addresses.length > 0) return addresses;
-      retryable = false;
-    } catch (error) {
-      if (signal?.aborted) throw signal.reason;
-      if (deadline.aborted) return null;
-      retryable = !DNS_NO_RECORDS_CODES[errorCode(error) ?? ''];
-    }
-    if (!retryable || attempt >= DNS_LOOKUP_ATTEMPTS) return null;
-    try {
-      const retryDelay = Promise.withResolvers<void>();
-      const timer = setTimeout(retryDelay.resolve, DNS_RETRY_DELAY_MS);
-      try {
-        await untilAborted(retryDelay.promise, combined);
-      } finally {
-        clearTimeout(timer);
-      }
-    } catch {
-      if (signal?.aborted) throw signal.reason;
-      return null;
-    }
   }
 }
 
@@ -289,7 +226,11 @@ async function resolveHostnameCached(
       waiters: 0,
       settled: false,
     };
-    const promise = resolveWithRetry(hostname, resolveHostAddresses, controller.signal).then(
+    const promise = resolveUpstreamHostWithRetry(
+      hostname,
+      resolveHostAddresses,
+      controller.signal
+    ).then(
       addresses => {
         lookup.settled = true;
         if (state.inflight.get(hostname) === lookup) state.inflight.delete(hostname);
@@ -365,18 +306,14 @@ export async function validateAndResolveUpstreamUrl(
 
   if (url.protocol !== 'https:') return { allowed: false, violation: 'non_https' };
 
-  const hostname = normalizeUpstreamHostname(url.hostname);
-  if (hostname === 'localhost' || hostname.endsWith('.localhost')) {
-    return { allowed: false, violation: 'non_public_host' };
+  const host = validateUpstreamUrlHost(url.hostname);
+  if (!host.allowed) return { allowed: false, violation: host.violation };
+
+  if (host.literalAddress !== null) {
+    return { allowed: true, url, hostname: host.literalAddress, addresses: [host.literalAddress] };
   }
 
-  if (isIpAddress(hostname)) {
-    if (!isPublicIp(hostname)) return { allowed: false, violation: 'non_public_host' };
-    const literal =
-      hostname.startsWith('[') && hostname.endsWith(']') ? hostname.slice(1, -1) : hostname;
-    return { allowed: true, url, hostname: literal, addresses: [literal] };
-  }
-
+  const { hostname } = host;
   const addresses = await resolveHostnameCached(hostname, resolveHostAddresses, signal);
   if (!addresses) return { allowed: false, violation: 'dns_lookup_failed' };
   if (addresses.some(address => !isPublicIp(address))) {
@@ -593,8 +530,8 @@ function decodeResponseStream(incoming: IncomingMessage): Readable {
 }
 
 /**
- * Dials `request.url` over `node:https` using `request.lookup` so TCP connects
- * only to a validated pinned IP while preserving TLS `servername` (SNI),
+ * Dials `request.url` over `node:https` using a lookup pinned to
+ * `request.addresses` so TCP connects only to a validated pinned IP while preserving TLS `servername` (SNI),
  * certificate hostname verification, and the HTTP `Host` header. Never follows
  * redirects.
  */
@@ -652,7 +589,7 @@ export function pinnedHttpsRequest(
       method: request.method,
       headers,
       agent,
-      lookup: request.lookup,
+      lookup: createPinnedLookup(request.hostname, request.addresses),
       signal: request.signal,
       ...(servername !== undefined ? { servername } : {}),
     });
@@ -672,6 +609,7 @@ export function pinnedHttpsRequest(
 
   upstream.once('response', incoming => {
     if (settled) {
+      incoming.on('error', () => {});
       incoming.destroy();
       return;
     }
@@ -687,15 +625,24 @@ export function pinnedHttpsRequest(
       const status = incoming.statusCode ?? 502;
       const statusText = incoming.statusMessage ?? '';
       const isNullBodyStatus = status === 204 || status === 205 || status === 304;
+      if (isNullBodyStatus) incoming.on('error', () => {});
       const body = isNullBodyStatus
         ? null
         : // Readable.toWeb returns the Node web ReadableStream, structurally identical to DOM ReadableStream.
           (Readable.toWeb(decodeResponseStream(incoming)) as unknown as ReadableStream<Uint8Array>);
-      if (isNullBodyStatus) incoming.resume();
       const response = new Response(body, { status, statusText, headers: responseHeaders });
       settled = true;
+      if (isNullBodyStatus) {
+        if (status === 205) {
+          incoming.destroy();
+          upstream.destroy();
+        } else {
+          incoming.resume();
+        }
+      }
       resolve(response);
     } catch (error) {
+      incoming.on('error', () => {});
       incoming.destroy();
       upstream.destroy();
       fail(error);

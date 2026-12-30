@@ -20,6 +20,7 @@ describe('git-token-service wrangler.jsonc', () => {
     expect(production.targetEnvironment).toBeUndefined();
     expect(production.workers_dev).toBe(false);
     expect(production.preview_urls).toBe(false);
+    expect(production.compatibility_flags).toContain('global_fetch_strictly_public');
     expect(production.vars?.SECRETS_SOURCE).toBeUndefined();
     expect(production.vars?.GIT_TOKEN_DEV_SECRET_BINDINGS).toBeUndefined();
     expect(production.vars?.SECRETS_COMPARE_ENABLED).toBeUndefined();

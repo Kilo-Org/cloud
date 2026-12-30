@@ -1,14 +1,16 @@
 import { describe, expect, it } from '@jest/globals';
 import { execFileSync } from 'child_process';
+import * as fs from 'fs';
+import * as os from 'os';
 import * as path from 'path';
 
+const packageRoot = path.join(__dirname, '..');
+const manifestPath = path.join(packageRoot, 'database-backed-suites.json');
+const suitePaths = JSON.parse(fs.readFileSync(manifestPath, 'utf8')) as string[];
+const databaseBackedSuites = suitePaths.map(suite => `<rootDir>/${suite}`);
 const schemaSuite = '<rootDir>/src/schema.test.ts';
-const otherDatabaseBackedSuites = [
-  '<rootDir>/src/kiloclaw-commit-switch-qualification-repository.test.ts',
-  '<rootDir>/src/webhook-events-partitioning.test.ts',
-  '<rootDir>/src/device-session-realtime-outbox.test.ts',
-];
-const configPath = path.join(__dirname, '..', 'jest.config.mjs');
+const otherDatabaseBackedSuites = databaseBackedSuites.filter(suite => suite !== schemaSuite);
+const configPath = path.join(packageRoot, 'jest.config.mjs');
 
 const databaseEnvVariables = [
   'POSTGRES_URL',
@@ -18,7 +20,8 @@ const databaseEnvVariables = [
 
 async function loadIgnoredSuites(
   env: Partial<Record<(typeof databaseEnvVariables)[number], string>>,
-  argv: string[]
+  argv: string[],
+  targetConfigPath = configPath
 ): Promise<string[]> {
   const childEnv: NodeJS.ProcessEnv = { ...process.env };
   for (const name of databaseEnvVariables) {
@@ -36,17 +39,52 @@ const module = await import(pathToFileURL(process.env.JEST_CONFIG_PATH).href);
 process.stdout.write(JSON.stringify(module.default.testPathIgnorePatterns));`,
       ...argv,
     ],
-    { encoding: 'utf8', env: { ...childEnv, JEST_CONFIG_PATH: configPath } }
+    { encoding: 'utf8', env: { ...childEnv, JEST_CONFIG_PATH: targetConfigPath } }
   );
 
   return JSON.parse(stdout) as string[];
 }
 
+describe('database-backed suite manifest', () => {
+  it('lists unique existing src test suites including the schema suite', () => {
+    expect(suitePaths.length).toBeGreaterThan(0);
+    expect(new Set(suitePaths).size).toBe(suitePaths.length);
+    for (const suite of suitePaths) {
+      expect(suite).toMatch(/^src\/[^/]+\.test\.ts$/);
+      expect(fs.existsSync(path.join(packageRoot, suite))).toBe(true);
+    }
+    expect(suitePaths).toContain('src/schema.test.ts');
+  });
+});
+
 describe('database-backed suite gate', () => {
   it('ignores every database-backed suite by default', async () => {
     const ignored = await loadIgnoredSuites({}, ['node', 'jest']);
 
-    expect(ignored).toEqual(expect.arrayContaining([schemaSuite, ...otherDatabaseBackedSuites]));
+    expect(ignored).toEqual(['/node_modules/', ...databaseBackedSuites]);
+  });
+
+  it('derives ignored suites from the sibling manifest', async () => {
+    const tempRoot = fs.mkdtempSync(path.join(os.tmpdir(), 'db-jest-config-'));
+    try {
+      const tempConfigPath = path.join(tempRoot, 'jest.config.mjs');
+      const syntheticSuite = 'src/synthetic-database-backed.test.ts';
+      fs.copyFileSync(configPath, tempConfigPath);
+      fs.writeFileSync(
+        path.join(tempRoot, 'database-backed-suites.json'),
+        JSON.stringify([...suitePaths, syntheticSuite])
+      );
+
+      const ignored = await loadIgnoredSuites({}, ['node', 'jest'], tempConfigPath);
+
+      expect(ignored).toEqual([
+        '/node_modules/',
+        ...databaseBackedSuites,
+        `<rootDir>/${syntheticSuite}`,
+      ]);
+    } finally {
+      fs.rmSync(tempRoot, { recursive: true, force: true });
+    }
   });
 
   it('allows an explicitly targeted schema run when POSTGRES_URL is configured', async () => {

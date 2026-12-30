@@ -455,7 +455,8 @@ async function botKeyRoute(
     case 'bot_keys': {
       if (request.method === 'POST') return await createBotKey(request, caller, route.orgId, deps);
       if (request.method !== 'GET') return methodNotAllowed('GET, POST');
-      const result = await deps.account(store => store.listBotKeys(session));
+      const botUserId = new URL(request.url).searchParams.get('bot_user_id') ?? undefined;
+      const result = await deps.account(store => store.listBotKeys(session, botUserId));
       if (result.outcome !== 'listed') {
         if (result.outcome === 'invalid_session') return invalidSession(deps.config);
         if (result.outcome === 'org_sso_required') return orgSsoRequired();

@@ -4,6 +4,7 @@ import { useEffect, useMemo, useRef } from 'react';
 import { useQuery } from '@tanstack/react-query';
 import {
   getEffectiveRemediationStatus,
+  isActiveAnalysisStatus,
   isActiveRemediationStatus,
 } from '@kilocode/app-shared/security-agent';
 import type { SecurityFindingWithRemediation } from '@/lib/security-agent/db/security-remediation';
@@ -28,6 +29,8 @@ export type FindingStatusTransitionResult = {
   lifecycleChanged: boolean;
   activeIds: string[];
   snapshots: Map<string, FindingStatusSnapshot>;
+  changedSnapshots: FindingStatusSnapshot[];
+  removedIds: string[];
   invalidation: FindingStatusInvalidation;
 };
 
@@ -36,22 +39,23 @@ type PollableFinding = Pick<
   'id' | 'status' | 'analysis_status' | 'remediationSummary'
 >;
 
-export function isActiveFindingAnalysisStatus(status: string | null | undefined): boolean {
-  return status === 'pending' || status === 'running';
-}
+export type PatchFindingsWithStatusDeltasResult<T extends PollableFinding> = {
+  findings: readonly T[];
+  needsRefetch: boolean;
+};
 
 export function isActiveFindingStatusSnapshot(
   snapshot: Pick<FindingStatusSnapshot, 'analysisStatus' | 'remediationStatus'>
 ): boolean {
   return (
-    isActiveFindingAnalysisStatus(snapshot.analysisStatus) ||
+    isActiveAnalysisStatus(snapshot.analysisStatus) ||
     isActiveRemediationStatus(snapshot.remediationStatus)
   );
 }
 
 export function isVisibleFindingActive(finding: PollableFinding): boolean {
   return (
-    isActiveFindingAnalysisStatus(finding.analysis_status) ||
+    isActiveAnalysisStatus(finding.analysis_status) ||
     isActiveRemediationStatus(getEffectiveRemediationStatus(finding.remediationSummary))
   );
 }
@@ -95,6 +99,8 @@ export function detectFindingStatusTransitions(params: {
   const byId = new Map(statuses.map(status => [status.id, status]));
   const snapshots = new Map<string, FindingStatusSnapshot>();
   const activeIds: string[] = [];
+  const changedSnapshots: FindingStatusSnapshot[] = [];
+  const removedIds: string[] = [];
   let changed = false;
   let lifecycleChanged = false;
 
@@ -106,6 +112,7 @@ export function detectFindingStatusTransitions(params: {
       // A requested visible finding disappeared (deleted or no longer visible).
       changed = true;
       lifecycleChanged = true;
+      removedIds.push(id);
       continue;
     }
 
@@ -114,11 +121,13 @@ export function detectFindingStatusTransitions(params: {
 
     if (!prev) {
       changed = true;
+      changedSnapshots.push(next);
       continue;
     }
 
     if (!snapshotsEqual(prev, next)) {
       changed = true;
+      changedSnapshots.push(next);
       if (prev.status !== next.status) lifecycleChanged = true;
     }
   }
@@ -128,11 +137,68 @@ export function detectFindingStatusTransitions(params: {
     lifecycleChanged,
     activeIds,
     snapshots,
+    changedSnapshots,
+    removedIds,
     invalidation: {
       listFindings: changed,
       stats: lifecycleChanged,
     },
   };
+}
+
+export function patchFindingsWithStatusDeltas<T extends PollableFinding>(
+  findings: readonly T[],
+  changedSnapshots: readonly FindingStatusSnapshot[]
+): PatchFindingsWithStatusDeltasResult<T> {
+  if (changedSnapshots.length === 0) return { findings, needsRefetch: false };
+  const snapshotsById = new Map(changedSnapshots.map(snapshot => [snapshot.id, snapshot]));
+  let nextFindings: T[] | null = null;
+  let needsRefetch = false;
+
+  for (let index = 0; index < findings.length; index += 1) {
+    const finding = findings[index];
+    const snapshot = snapshotsById.get(finding.id);
+    if (!snapshot) continue;
+
+    let nextFinding = finding;
+    let rowChanged = false;
+
+    if (snapshot.status !== finding.status) {
+      needsRefetch = true;
+    }
+
+    const currentAnalysisStatus = finding.analysis_status ?? null;
+    const nextAnalysisStatus = snapshot.analysisStatus ?? null;
+    if (currentAnalysisStatus !== nextAnalysisStatus) {
+      // Only an in-flight analysis status change is safe to patch: terminal
+      // analysis transitions also populate `analysis`, `analysis_error`, and
+      // `remediationCapability`, which a status snapshot cannot carry.
+      if (
+        isActiveAnalysisStatus(currentAnalysisStatus) &&
+        isActiveAnalysisStatus(nextAnalysisStatus)
+      ) {
+        nextFinding = { ...nextFinding, analysis_status: snapshot.analysisStatus } as T;
+        rowChanged = true;
+      } else {
+        needsRefetch = true;
+      }
+    }
+
+    const currentRemediationStatus = getEffectiveRemediationStatus(finding.remediationSummary);
+    if ((currentRemediationStatus ?? null) !== (snapshot.remediationStatus ?? null)) {
+      // Remediation transitions refresh capability fields, summary outcome/PR
+      // data, and possibly a new latest attempt id, so always refetch.
+      needsRefetch = true;
+    }
+
+    if (rowChanged) {
+      if (nextFindings === null) nextFindings = findings.slice();
+      nextFindings[index] = nextFinding;
+    }
+  }
+
+  if (needsRefetch) return { findings, needsRefetch: true };
+  return { findings: nextFindings ?? findings, needsRefetch: false };
 }
 
 type FindingStatusQueryOptions = {
@@ -147,9 +213,20 @@ export function useScopedFindingStatusPolling(params: {
   findings: readonly SecurityFindingWithRemediation[];
   enabled: boolean;
   queryOptions: FindingStatusQueryOptions | null;
-  onInvalidate: (invalidation: FindingStatusInvalidation) => void;
+  onInvalidate: (
+    invalidation: FindingStatusInvalidation,
+    transition: FindingStatusTransitionResult
+  ) => void;
+  keepPollingWhileEnabled?: boolean;
 }): void {
-  const { activeIds, findings, enabled, queryOptions, onInvalidate } = params;
+  const {
+    activeIds,
+    findings,
+    enabled,
+    queryOptions,
+    onInvalidate,
+    keepPollingWhileEnabled = false,
+  } = params;
   const activeIdKey = activeIds.join('\u0000');
   const stableActiveIds = useMemo(
     () => (activeIdKey ? activeIdKey.split('\u0000') : []),
@@ -274,7 +351,7 @@ export function useScopedFindingStatusPolling(params: {
 
     if (result.changed) {
       delayRef.current = FINDING_STATUS_POLL_INITIAL_MS;
-      onInvalidateRef.current(result.invalidation);
+      onInvalidateRef.current(result.invalidation, result);
     } else {
       delayRef.current = getNextFindingStatusPollDelay(delayRef.current);
     }
@@ -296,12 +373,14 @@ export function useScopedFindingStatusPolling(params: {
     const dataIsFresh =
       query.data !== undefined &&
       !(stale !== null && query.data === stale.data && queryDataUpdatedAt === stale.updatedAt);
-    const pendingIds = dataIsFresh
-      ? stableActiveIds.filter(id => {
-          const snapshot = lastStatusesRef.current.get(id);
-          return !snapshot || isActiveFindingStatusSnapshot(snapshot);
-        })
-      : stableActiveIds;
+    const pendingIds = keepPollingWhileEnabled
+      ? stableActiveIds
+      : dataIsFresh
+        ? stableActiveIds.filter(id => {
+            const snapshot = lastStatusesRef.current.get(id);
+            return !snapshot || isActiveFindingStatusSnapshot(snapshot);
+          })
+        : stableActiveIds;
     if (pendingIds.length === 0) return;
 
     const delay = delayRef.current ?? FINDING_STATUS_POLL_INITIAL_MS;
@@ -317,6 +396,7 @@ export function useScopedFindingStatusPolling(params: {
     query.errorUpdatedAt,
     query.isError,
     query.isFetching,
+    keepPollingWhileEnabled,
     refetch,
     stableActiveIds,
   ]);

@@ -4,6 +4,7 @@ import { act, createElement } from 'react';
 import { createRoot } from 'react-dom/client';
 import { renderToStaticMarkup } from 'react-dom/server';
 import {
+  MutationObserver,
   QueryClient,
   QueryClientProvider,
   QueryObserver,
@@ -1032,6 +1033,105 @@ it('does not issue network secret RPCs or invalidations when there are no change
   await expect(save()).resolves.toEqual({ failures: [], saved: false });
   expect(calls).toHaveLength(0);
   expect(invalidate).not.toHaveBeenCalled();
+});
+
+it('creates profile mutation observers lazily only for accessed keys', () => {
+  const setOptions = jest.spyOn(MutationObserver.prototype, 'setOptions');
+  const subscribe = jest.spyOn(MutationObserver.prototype, 'subscribe');
+  const mutations = renderHookResult(() => useProfileMutations());
+
+  expect(setOptions).not.toHaveBeenCalled();
+  expect(subscribe).not.toHaveBeenCalled();
+
+  const deleteMcp = mutations.deleteMcp;
+  const firstObservers = new Set(setOptions.mock.contexts);
+  expect(firstObservers.size).toBe(1);
+  expect(mutations.deleteMcp).toBe(deleteMcp);
+
+  expect(mutations.deleteSkill.isIdle).toBe(true);
+  expect(new Set(setOptions.mock.contexts).size).toBe(2);
+  expect(mutations.deleteMcp).toBe(deleteMcp);
+  expect(subscribe).not.toHaveBeenCalled();
+});
+
+it('updates accessed profile mutation state and releases observer subscriptions on unmount', async () => {
+  let finish: (() => void) | undefined;
+  trpcClient = createTRPCClient<RootRouter>({
+    links: [
+      () => () =>
+        observable(observer => {
+          finish = () => {
+            observer.next({ result: { data: { id: '00000000-0000-4000-8000-000000000001' } } });
+            observer.complete();
+          };
+        }),
+    ],
+  });
+  const setOptions = jest.spyOn(MutationObserver.prototype, 'setOptions');
+  const subscribe = jest.spyOn(MutationObserver.prototype, 'subscribe');
+  const dom = installDom();
+  const root = createRoot(dom.container);
+  let mutations: ReturnType<typeof useProfileMutations> | undefined;
+
+  function Harness() {
+    const bundle = useProfileMutations();
+    mutations = bundle;
+    const mutation = bundle.createSkillsShSkill;
+    return createElement('span', null, mutation.isPending ? 'pending' : 'idle');
+  }
+
+  try {
+    await act(async () => {
+      root.render(
+        createElement(
+          QueryClientProvider,
+          { client: queryClient },
+          createElement(TRPCProvider, {
+            trpcClient,
+            queryClient,
+            children: createElement(Harness),
+          })
+        )
+      );
+    });
+
+    expect(dom.container.textContent).toBe('idle');
+    const observers = [...new Set(setOptions.mock.contexts)] as MutationObserver<
+      unknown,
+      Error,
+      unknown,
+      unknown
+    >[];
+    expect(observers).toHaveLength(1);
+    expect(subscribe).toHaveBeenCalledTimes(1);
+    expect(observers.every(observer => observer.hasListeners())).toBe(true);
+
+    await act(async () => {
+      mutations?.createSkillsShSkill.mutate({
+        profileId: 'profile-1',
+        source: 'owner/repo@skill',
+      });
+      await new Promise<void>(resolve => setTimeout(resolve, 0));
+    });
+
+    expect(dom.container.textContent).toBe('pending');
+    expect(mutations?.createSkillsShSkill.isPending).toBe(true);
+
+    await act(async () => {
+      finish?.();
+      await new Promise<void>(resolve => setTimeout(resolve, 0));
+    });
+
+    expect(dom.container.textContent).toBe('idle');
+    expect(mutations?.createSkillsShSkill.isSuccess).toBe(true);
+
+    await act(async () => {
+      root.unmount();
+    });
+    expect(observers.every(observer => !observer.hasListeners())).toBe(true);
+  } finally {
+    dom.cleanup();
+  }
 });
 
 const updateProfileId = '00000000-0000-4000-8000-000000000001';

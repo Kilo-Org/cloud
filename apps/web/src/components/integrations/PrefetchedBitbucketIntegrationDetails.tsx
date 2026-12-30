@@ -1,9 +1,7 @@
-import * as Sentry from '@sentry/nextjs';
 import { dehydrate, HydrationBoundary, QueryClient } from '@tanstack/react-query';
 import { createTRPCOptionsProxy } from '@trpc/tanstack-react-query';
-
-/** A slow backend must not hold the page; the client fetches what the server did not. */
-const BITBUCKET_STATUS_PREFETCH_TIMEOUT_MS = 1500;
+import { getServerComponentAuth } from '@/lib/auth/server-component-auth';
+import { runBoundedServerPrefetch } from '@/lib/trpc/server-prefetch';
 
 export async function PrefetchedBitbucketIntegrationDetails({
   organizationId,
@@ -12,35 +10,34 @@ export async function PrefetchedBitbucketIntegrationDetails({
   organizationId: string;
   error?: string;
 }) {
-  const queryClient = new QueryClient({ defaultOptions: { queries: { retry: false } } });
-  const deadlineAt = Date.now() + BITBUCKET_STATUS_PREFETCH_TIMEOUT_MS;
-  let timeout: ReturnType<typeof setTimeout> | undefined;
-  try {
-    const prefetch = (async () => {
-      const [{ createTRPCContext }, { rootRouter }] = await Promise.all([
+  // Never schedule GC timers on this per-request client: they would retain query
+  // options and `queryFn` closures that capture the request auth after the response.
+  const queryClient = new QueryClient({
+    defaultOptions: { queries: { retry: false, gcTime: Infinity } },
+  });
+  await runBoundedServerPrefetch({
+    queryClient,
+    prefetch: async ({ isTimedOut, deadlineAt }) => {
+      // `getServerComponentAuth` is request-cached, so this reuses the identity
+      // already resolved by the page layout instead of authenticating again.
+      const [auth, { createTRPCContext }, { rootRouter }] = await Promise.all([
+        getServerComponentAuth(),
         import('@kilocode/web-shared/lib/trpc/init'),
         import('@/routers/root-router'),
       ]);
-      if (Date.now() >= deadlineAt) return;
-      const ctx = await createTRPCContext();
-      if (Date.now() >= deadlineAt) return;
+      if (isTimedOut() || Date.now() >= deadlineAt) return;
+      const ctx = await createTRPCContext({ resolvedAuth: auth });
+      if (isTimedOut() || Date.now() >= deadlineAt) return;
       const trpc = createTRPCOptionsProxy({ router: rootRouter, ctx, queryClient });
+      if (isTimedOut() || Date.now() >= deadlineAt) return;
       await queryClient.query(
-        trpc.organizations.bitbucket.getStatus.queryOptions({ organizationId })
+        trpc.organizations.bitbucket.getStatus.queryOptions(
+          { organizationId, includeRepositoriesPreview: true },
+          { trpc: { abortOnUnmount: true } }
+        )
       );
-    })();
-    await Promise.race([
-      prefetch,
-      new Promise(resolve => {
-        timeout = setTimeout(resolve, BITBUCKET_STATUS_PREFETCH_TIMEOUT_MS);
-      }),
-    ]);
-  } catch (prefetchError) {
-    // Prefetch failures are non-fatal: the client query still fetches and retries.
-    Sentry.captureException(prefetchError);
-  } finally {
-    clearTimeout(timeout);
-  }
+    },
+  });
 
   const { BitbucketIntegrationDetails } =
     await import('@/components/integrations/BitbucketIntegrationDetails');

@@ -8916,6 +8916,22 @@
           "method": "btree",
           "with": {}
         },
+        "idx_cloud_agent_code_reviews_non_terminal_activity_at": {
+          "name": "idx_cloud_agent_code_reviews_non_terminal_activity_at",
+          "columns": [
+            {
+              "expression": "COALESCE(\"started_at\", \"updated_at\", \"created_at\")",
+              "asc": true,
+              "isExpression": true,
+              "nulls": "last"
+            }
+          ],
+          "isUnique": false,
+          "where": "\"cloud_agent_code_reviews\".\"status\" IN ('pending', 'queued', 'running')",
+          "concurrently": true,
+          "method": "btree",
+          "with": {}
+        },
         "idx_cloud_agent_code_reviews_terminal_missing_completed_at": {
           "name": "idx_cloud_agent_code_reviews_terminal_missing_completed_at",
           "columns": [
@@ -29632,33 +29648,6 @@
           ],
           "isUnique": true,
           "where": "\"magic_link_tokens\".\"challenge_id\" IS NOT NULL",
-          "concurrently": true,
-          "method": "btree",
-          "with": {}
-        },
-        "idx_magic_link_tokens_email_purpose_expires_at": {
-          "name": "idx_magic_link_tokens_email_purpose_expires_at",
-          "columns": [
-            {
-              "expression": "email",
-              "isExpression": false,
-              "asc": true,
-              "nulls": "last"
-            },
-            {
-              "expression": "purpose",
-              "isExpression": false,
-              "asc": true,
-              "nulls": "last"
-            },
-            {
-              "expression": "expires_at",
-              "isExpression": false,
-              "asc": true,
-              "nulls": "last"
-            }
-          ],
-          "isUnique": false,
           "concurrently": true,
           "method": "btree",
           "with": {}

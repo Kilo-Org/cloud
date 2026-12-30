@@ -12,7 +12,8 @@ const mockHeaders = jest.fn<() => Promise<Headers>>();
 
 jest.mock('next/headers', () => ({ headers: () => mockHeaders() }));
 jest.mock('@/lib/app-shell/session', () => ({
-  readActiveAppShellSession: jest.fn(),
+  readAppShellSession: jest.fn(),
+  loadAppShellUser: jest.fn(),
 }));
 jest.mock('@kilocode/web-shared/lib/user/server', () => ({
   getUserFromSessionForCredentialIssuance: jest.fn(),
@@ -51,7 +52,7 @@ jest.mock('../components/shell-outcome', () => {
   };
 });
 
-const { readActiveAppShellSession } =
+const { readAppShellSession, loadAppShellUser } =
   jest.requireMock<typeof SessionModule>('@/lib/app-shell/session');
 const { getUserFromSessionForCredentialIssuance } = jest.requireMock<typeof UserServerModule>(
   '@kilocode/web-shared/lib/user/server'
@@ -67,7 +68,8 @@ const { AccountCredentialsCard } = jest.requireMock<{
 }>('@/components/auth/AccountCredentialsCard');
 const AppShellPersonalAccessTokensPage = jest.requireActual<typeof PageModule>('./page').default;
 
-const mockActiveSession = jest.mocked(readActiveAppShellSession);
+const mockReadAppShellSession = jest.mocked(readAppShellSession);
+const mockLoadAppShellUser = jest.mocked(loadAppShellUser);
 const mockGetAuth = jest.mocked(getUserFromSessionForCredentialIssuance);
 const mockGetCardReference = jest.mocked(getCredentialCardReference);
 const mockGetSandboxAccess = jest.mocked(getSandboxCredentialAccess);
@@ -81,11 +83,20 @@ Reflect.set(globalThis, 'React', React);
 
 let requestHeaders: Headers;
 
-function activeSession() {
-  return {
-    session: { userId: USER_ID, webSessionBinding: null, utsSessionId: 'uts-session' },
-    user: USER,
-  };
+const SHELL_SESSION = { userId: USER_ID, webSessionBinding: null, utsSessionId: 'uts-session' };
+
+function activeLookup() {
+  return { status: 'active' as const, user: USER };
+}
+
+function deferred<T>() {
+  let resolve!: (value: T | PromiseLike<T>) => void;
+  let reject!: (reason?: unknown) => void;
+  const promise = new Promise<T>((res, rej) => {
+    resolve = res;
+    reject = rej;
+  });
+  return { promise, resolve, reject };
 }
 
 async function renderPage(): Promise<string> {
@@ -96,7 +107,8 @@ beforeEach(() => {
   jest.clearAllMocks();
   requestHeaders = new Headers({ cookie: 'kilo_session=browser-cookie' });
   mockHeaders.mockResolvedValue(requestHeaders);
-  mockActiveSession.mockResolvedValue(activeSession() as never);
+  mockReadAppShellSession.mockResolvedValue(SHELL_SESSION as never);
+  mockLoadAppShellUser.mockResolvedValue(activeLookup() as never);
   mockGetAuth.mockResolvedValue({
     user: USER,
     browserSessionFamily: 'uts',
@@ -122,6 +134,9 @@ describe('AppShellPersonalAccessTokensPage', () => {
     expect(html).toContain('data-card="credentials"');
     expect(html).toContain('data-session-ref="session-ref-1"');
     expect(html).toContain('data-can-sign-in="false"');
+    expect(mockLoadAppShellUser).toHaveBeenCalledWith(SHELL_SESSION, {
+      cookieHeader: 'kilo_session=browser-cookie',
+    });
     expect(mockGetAuth).toHaveBeenCalledWith({ requestHeaders });
     expect(mockGetCardReference).toHaveBeenCalledWith(USER_ID, expect.any(Object));
     expect(mockGetSandboxAccess).toHaveBeenCalledWith(USER_ID);
@@ -164,15 +179,70 @@ describe('AppShellPersonalAccessTokensPage', () => {
       if (phase === 'after') throw new Error('headers() called during after()');
       return requestHeaders;
     });
-    mockActiveSession.mockImplementation(async () => {
+    mockReadAppShellSession.mockImplementation(async () => {
       phase = 'after';
-      return activeSession() as never;
+      return SHELL_SESSION as never;
     });
 
     await renderPage();
 
     expect(mockHeaders).toHaveBeenCalledTimes(1);
+    expect(mockLoadAppShellUser).toHaveBeenCalledWith(SHELL_SESSION, {
+      cookieHeader: 'kilo_session=browser-cookie',
+    });
     expect(mockGetAuth).toHaveBeenCalledWith({ requestHeaders });
+  });
+
+  it('starts the shell user lookup and browser session check concurrently', async () => {
+    const loadDeferred = deferred<never>();
+    const authDeferred = deferred<never>();
+    let loadStarted = false;
+    let authStarted = false;
+    mockLoadAppShellUser.mockImplementation(() => {
+      loadStarted = true;
+      return loadDeferred.promise;
+    });
+    mockGetAuth.mockImplementation(() => {
+      authStarted = true;
+      return authDeferred.promise;
+    });
+
+    const rendering = renderPage();
+    for (let i = 0; i < 10 && !(loadStarted && authStarted); i++) {
+      await Promise.resolve();
+    }
+
+    expect(loadStarted).toBe(true);
+    expect(authStarted).toBe(true);
+
+    loadDeferred.resolve(activeLookup() as never);
+    authDeferred.resolve({
+      user: USER,
+      browserSessionFamily: 'uts',
+      utsBrowserSession: { sessionId: 'uts-session', userId: USER_ID },
+    } as never);
+
+    const html = await rendering;
+    expect(html).toContain('data-card="credentials"');
+  });
+
+  it('fails closed for an inactive shell user before an unavailable check', async () => {
+    mockLoadAppShellUser.mockResolvedValue({ status: 'revoked' } as never);
+    mockGetAuth.mockResolvedValue({
+      user: null,
+      sessionCheckUnavailable: { retryAfterSeconds: 7 },
+    } as never);
+
+    const html = await renderPage();
+
+    expect(html).toContain('data-outcome="failure"');
+    expect(html).not.toContain('role="status"');
+    expect(html).not.toContain('Try again in 7 seconds.');
+    expect(html).not.toContain('data-card="credentials"');
+    expect(mockGetCardReference).not.toHaveBeenCalled();
+    expect(mockGetSandboxAccess).not.toHaveBeenCalled();
+    expect(mockPrefetchPats).not.toHaveBeenCalled();
+    expect(AccountCredentialsCard).not.toHaveBeenCalled();
   });
 
   it('keeps a retry message when the browser session cannot be checked', async () => {
@@ -206,12 +276,13 @@ describe('AppShellPersonalAccessTokensPage', () => {
   });
 
   it('fails closed when the shell session is missing', async () => {
-    mockActiveSession.mockResolvedValue(null);
+    mockReadAppShellSession.mockResolvedValue(null);
 
     const html = await renderPage();
 
     expect(html).toContain('data-outcome="failure"');
     expect(html).not.toContain('data-card="credentials"');
+    expect(mockLoadAppShellUser).not.toHaveBeenCalled();
     expect(mockGetAuth).not.toHaveBeenCalled();
     expect(mockGetCardReference).not.toHaveBeenCalled();
     expect(mockGetSandboxAccess).not.toHaveBeenCalled();

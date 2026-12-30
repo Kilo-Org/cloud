@@ -1,10 +1,8 @@
 import { beforeEach, describe, expect, it, vi } from 'vitest';
 import type * as DbClientModule from '@kilocode/db/client';
 import { getWorkerDb, type WorkerDb } from '@kilocode/db/client';
-import {
-  buildPersonalCommitSigningMembershipQuery,
-  isPersonalCommitSigningEnabledForUser,
-} from './github-personal-commit-signing.js';
+import { buildPersonalCommitSigningMembershipQuery } from '@kilocode/worker-utils/personal-commit-signing';
+import { isPersonalCommitSigningEnabledForUser } from './github-personal-commit-signing.js';
 
 const clientMocks = vi.hoisted(() => ({ getWorkerDb: vi.fn() }));
 

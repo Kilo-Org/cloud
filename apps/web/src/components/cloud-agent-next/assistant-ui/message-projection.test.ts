@@ -734,6 +734,56 @@ it('projects historical shared segments without live activity and recomputes on 
   ]);
 });
 
+it('does not read tool durations when streaming projection computes a working summary', () => {
+  let timeReads = 0;
+  const state = {
+    status: 'completed' as const,
+    input: { command: 'pnpm test' },
+    output: 'ok',
+    title: 'shell',
+    metadata: {},
+    time: { start: 1, end: 4001 },
+  };
+  Object.defineProperty(state, 'time', {
+    enumerable: true,
+    get() {
+      timeReads++;
+      return { start: 1, end: 4001 };
+    },
+  });
+  const completedTool: ToolPart = {
+    id: 'completed-tool',
+    type: 'tool',
+    sessionID: 'ses-fixture',
+    messageID: 'a',
+    callID: 'call-completed',
+    tool: 'bash',
+    state,
+  };
+  const streamingReasoning: Part = {
+    id: 'reasoning-stream',
+    type: 'reasoning',
+    sessionID: 'ses-fixture',
+    messageID: 'a',
+    text: 'Inspecting',
+    time: { start: 5 },
+  };
+
+  const [row] = createCloudMessageProjector()({
+    messages: [assistant('a', { time: { created: 1 } }, [completedTool, streamingReasoning])],
+    isStreaming: true,
+  });
+
+  expect(timeReads).toBe(0);
+  expect(row.presentation.segments).toMatchObject([
+    {
+      type: 'agent-work',
+      working: true,
+      summary: 'Working · 1 tool call · reasoning',
+    },
+  ]);
+});
+
 it('projects streaming reasoning as thinking activity with working summary', () => {
   const hiddenStep: Part = {
     id: 'step',

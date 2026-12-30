@@ -12,9 +12,9 @@ import * as fs from 'fs';
 import * as path from 'path';
 import * as schema from './schema';
 
-const MIGRATION_TAG = '0627_magic_link_tokens_email_purpose_expires_at_index';
+const MIGRATION_TAG = '0651_magic_link_tokens_email_purpose_expires_at_index';
 const MIGRATION_FILE = `${MIGRATION_TAG}.sql`;
-const PREVIOUS_WHEN = 1798479464954;
+const PREVIOUS_WHEN = 1798683000000;
 const COMPOSITE_INDEX = 'idx_magic_link_tokens_email_purpose_expires_at';
 
 type DeclaredIndex = {
@@ -136,7 +136,7 @@ describe('magic_link_tokens email/purpose/expires_at index migration', () => {
     if (!entry) throw new Error('missing journal entry');
     const previous = journal.entries.find(candidate => candidate.idx === entry.idx - 1);
     if (!previous) throw new Error('missing previous journal entry');
-    expect(entry.idx).toBe(627);
+    expect(entry.idx).toBe(651);
     expect(entry.when).toBeGreaterThan(previous.when);
     expect(entry.when).toBeGreaterThan(PREVIOUS_WHEN);
 

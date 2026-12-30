@@ -24,6 +24,17 @@ export function catalogNeedsPublication(catalog) {
   return true;
 }
 
+/**
+ * Publication is needed unless the exact published-runtime cache marker exists
+ * for the resolved runtime-source SHA. Any cache miss fails closed to an
+ * idempotent publication (which re-saves the marker), with no Actions API scan.
+ */
+export function publicationNeeded({ resolvedSha, cacheHit = false } = {}) {
+  if (!shaPattern.test(resolvedSha ?? ''))
+    throw new Error('Publication check requires an exact resolved runtime SHA');
+  return !(cacheHit === true || cacheHit === 'true');
+}
+
 /** Read the runtime target catalog exactly as committed at the source SHA. */
 export async function readSourceCatalog(sourceSha, token, request = fetch) {
   if (!shaPattern.test(sourceSha)) throw new Error('Publication check requires an exact SHA');
@@ -43,10 +54,21 @@ export async function readSourceCatalog(sourceSha, token, request = fetch) {
 }
 
 async function main() {
-  const catalog = await readSourceCatalog(process.env.SOURCE_SHA ?? '', process.env.GITHUB_TOKEN);
-  await fs.appendFile(
-    process.env.GITHUB_OUTPUT,
-    'needed=' + String(catalogNeedsPublication(catalog)) + '\n'
-  );
+  const sourceSha = process.env.SOURCE_SHA ?? '';
+  const token = process.env.GITHUB_TOKEN;
+  const catalog = await readSourceCatalog(sourceSha, token);
+  catalogNeedsPublication(catalog);
+  // Only the resolved cache marker decides automatic publication; any invalid input or missed
+  // marker fails closed to a full publication.
+  let needed = true;
+  try {
+    needed = publicationNeeded({
+      resolvedSha: process.env.RESOLVED_SHA ?? '',
+      cacheHit: process.env.PUBLISHED_CACHE_HIT === 'true',
+    });
+  } catch {
+    needed = true;
+  }
+  await fs.appendFile(process.env.GITHUB_OUTPUT, 'needed=' + String(needed) + '\n');
 }
 if (process.argv[1] && import.meta.url === pathToFileURL(process.argv[1]).href) await main();

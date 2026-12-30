@@ -24,7 +24,6 @@ import {
 import type { OrgAutoTopUpAmountCents } from '@kilocode/web-shared/lib/autoTopUpConstants';
 import { createOrgAutoTopUpSetupCheckoutSession } from '@/lib/organizations/organization-auto-top-up';
 import { findOrganizationAcceptedDisputeReason } from '@/lib/organizations/organization-auto-top-up-dispute';
-import { getOrganizationById } from '@kilocode/web-shared/lib/organizations/organizations';
 import { getOrCreateStripeCustomerIdForOrganization } from '@/lib/organizations/organization-billing';
 import {
   invalidatePaymentMethodInfoCache,
@@ -36,6 +35,10 @@ import {
   ja4FromHeaders,
 } from '@kilocode/web-shared/lib/bouncer/credit-events';
 import { assertChargeAllowed } from '@kilocode/web-shared/lib/bouncer/charge-gate';
+import {
+  findOrganizationPayerFamily,
+  type OrganizationPayerFamily,
+} from '@kilocode/worker-utils/account-access';
 
 /**
  * Durably enqueues the bouncer `charge.attempted` for an org auto-top-up setup checkout. Callers
@@ -48,9 +51,9 @@ async function reportOrgAutoTopUpAttempt(params: {
   amountCents: number;
   ip?: string | null;
   headers?: Headers;
+  payerFamily: OrganizationPayerFamily | null;
 }): Promise<void> {
-  const organization = await getOrganizationById(params.organizationId);
-  if (!organization) {
+  if (!params.payerFamily) {
     return;
   }
   await reportChargeAttempted({
@@ -58,11 +61,12 @@ async function reportOrgAutoTopUpAttempt(params: {
     userId: params.userId,
     orgId: params.organizationId,
     amountCents: params.amountCents,
-    accountCreatedAt: organization.created_at,
-    accountUsedMicrodollars: organization.microdollars_used,
+    accountCreatedAt: params.payerFamily.payerRootCreatedAt,
+    accountUsedMicrodollars: params.payerFamily.payerMicrodollarsUsed,
     ip: params.ip,
     ipCountry: ipCountryFromHeaders(params.headers),
     ja4: ja4FromHeaders(params.headers),
+    payerFamily: params.payerFamily,
   });
 }
 
@@ -157,6 +161,8 @@ export const organizationAutoTopUpRouter = createTRPCRouter({
           });
         }
 
+        const payerFamily = await findOrganizationPayerFamily(db, organizationId);
+
         // Ask Bouncer before entering the row-locking transaction or creating a Stripe customer.
         await assertChargeAllowed({
           userId: ctx.user.id,
@@ -164,6 +170,7 @@ export const organizationAutoTopUpRouter = createTRPCRouter({
           flow: 'auto_topup',
           ip: ctx.ip,
           ja4: ja4FromHeaders(ctx.headersList),
+          payerFamily,
         });
 
         // Enabling auto-top-up: lock the owner before the config row, then lock
@@ -235,7 +242,11 @@ export const organizationAutoTopUpRouter = createTRPCRouter({
         } else {
           const { selectedAmount, selectedThreshold } = enableState;
           // No payment method - redirect to Stripe checkout
-          const stripeCustomerId = await getOrCreateStripeCustomerIdForOrganization(organizationId);
+          const stripeCustomerId = await getOrCreateStripeCustomerIdForOrganization(
+            organizationId,
+            undefined,
+            { payerFamily }
+          );
 
           await reportOrgAutoTopUpAttempt({
             organizationId,
@@ -243,6 +254,7 @@ export const organizationAutoTopUpRouter = createTRPCRouter({
             amountCents: selectedAmount,
             ip: ctx.ip,
             headers: ctx.headersList,
+            payerFamily,
           });
 
           const redirectUrl = await createOrgAutoTopUpSetupCheckoutSession(
@@ -250,7 +262,8 @@ export const organizationAutoTopUpRouter = createTRPCRouter({
             organizationId,
             stripeCustomerId,
             selectedAmount,
-            selectedThreshold
+            selectedThreshold,
+            payerFamily
           );
 
           if (!redirectUrl) {
@@ -294,7 +307,13 @@ export const organizationAutoTopUpRouter = createTRPCRouter({
         });
       }
 
-      const stripeCustomerId = await getOrCreateStripeCustomerIdForOrganization(organizationId);
+      const payerFamily = await findOrganizationPayerFamily(db, organizationId);
+
+      const stripeCustomerId = await getOrCreateStripeCustomerIdForOrganization(
+        organizationId,
+        undefined,
+        { payerFamily }
+      );
 
       await assertChargeAllowed({
         userId: ctx.user.id,
@@ -302,6 +321,7 @@ export const organizationAutoTopUpRouter = createTRPCRouter({
         flow: 'auto_topup',
         ip: ctx.ip,
         ja4: ja4FromHeaders(ctx.headersList),
+        payerFamily,
       });
 
       await reportOrgAutoTopUpAttempt({
@@ -310,6 +330,7 @@ export const organizationAutoTopUpRouter = createTRPCRouter({
         amountCents: selectedAmount,
         ip: ctx.ip,
         headers: ctx.headersList,
+        payerFamily,
       });
 
       const redirectUrl = await createOrgAutoTopUpSetupCheckoutSession(
@@ -317,7 +338,8 @@ export const organizationAutoTopUpRouter = createTRPCRouter({
         organizationId,
         stripeCustomerId,
         selectedAmount,
-        selectedThreshold
+        selectedThreshold,
+        payerFamily
       );
 
       if (!redirectUrl) {

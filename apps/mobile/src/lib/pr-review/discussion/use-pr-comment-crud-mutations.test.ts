@@ -298,10 +298,7 @@ describe('useUpdatePrCommentMutation', () => {
   it('onSuccess does not reconcile or refetch the mutated PR listReviewThreads cache', async () => {
     useUpdatePrCommentMutation();
     await lastCapturedOptions?.onSuccess?.(undefined, UPDATE_INPUT);
-    expect(invalidateQueriesMock).not.toHaveBeenCalledWith({
-      queryKey: threadsKey(UPDATE_INPUT),
-      refetchType: 'none',
-    });
+    expect(invalidateQueriesMock).not.toHaveBeenCalled();
   });
 
   it('reconciles page one after rollback when the edit fails', () => {
@@ -448,10 +445,7 @@ describe('useDeletePrCommentMutation', () => {
   it('onSuccess does not reconcile or refetch the mutated PR listReviewThreads cache', async () => {
     useDeletePrCommentMutation();
     await lastCapturedOptions?.onSuccess?.(undefined, DELETE_INPUT);
-    expect(invalidateQueriesMock).not.toHaveBeenCalledWith({
-      queryKey: threadsKey(DELETE_INPUT),
-      refetchType: 'none',
-    });
+    expect(invalidateQueriesMock).not.toHaveBeenCalled();
   });
 
   it('reconciles page one after rollback when the delete fails', () => {

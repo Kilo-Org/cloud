@@ -5431,7 +5431,14 @@
     "billingDateRenewsAt": "갱신일",
     "attentionPastDue": "{{date}} 전에 결제를 복구해야 합니다.",
     "attentionPendingCancellation": "{{date}}까지 액세스가 유지됩니다.",
-    "staleRefresh": "코딩 플랜을 새로고침하지 못했습니다."
+    "staleRefresh": "코딩 플랜을 새로고침하지 못했습니다.",
+    "cancelDialogTitle": "{{plan}} 취소할까요?",
+    "cancelDialogMessage": "{{plan}} 구독은 {{date}}까지 계속 활성화됩니다. 그 시점에 결제가 중지되고, 교체하지 않은 경우 Kilo가 설치된 {{provider}} 키를 삭제하며, 이 구독을 위해 발급된 자격 증명을 폐기합니다.",
+    "cancelAtPeriodEnd": "기간 종료 시 취소",
+    "keepSubscription": "구독 유지",
+    "cancelled": "코딩 플랜 구독이 기간 종료 시 취소됩니다",
+    "detailEmptyTitle": "구독을 찾을 수 없음",
+    "detailEmptyDescription": "이 코딩 플랜 구독은 더 이상 사용할 수 없습니다."
   },
   "ssh": {
     "title": "SSH",

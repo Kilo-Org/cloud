@@ -5525,7 +5525,14 @@
     "billingDateRenewsAt": "Förnyas den",
     "attentionPastDue": "Betalningen måste regleras före {{date}}.",
     "attentionPendingCancellation": "Åtkomsten är aktiv till och med {{date}}.",
-    "staleRefresh": "Det gick inte att uppdatera dina kodningsplaner."
+    "staleRefresh": "Det gick inte att uppdatera dina kodningsplaner.",
+    "cancelDialogTitle": "Avbryta {{plan}}?",
+    "cancelDialogMessage": "Ditt {{plan}}-abonnemang är aktivt till och med {{date}}. Därefter upphör faktureringen, Kilo tar bort den installerade {{provider}}-nyckeln om du inte har ersatt den, och återkallar autentiseringsuppgiften som utfärdats för det här abonnemanget.",
+    "cancelAtPeriodEnd": "Avbryt vid periodens slut",
+    "keepSubscription": "Behåll abonnemanget",
+    "cancelled": "Kodningsplansabonnemanget avbryts vid periodens slut",
+    "detailEmptyTitle": "Abonnemanget hittades inte",
+    "detailEmptyDescription": "Det här kodningsplansabonnemanget är inte längre tillgängligt."
   },
   "ssh": {
     "title": "SSH",

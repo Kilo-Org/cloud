@@ -1485,6 +1485,11 @@ const warmCheckoutJobs = {
     ['verify', 1],
   ],
   'pr-test-flake-gate.yml': [['flake-gate', 2]],
+  'mobile-native-build.yml': [
+    ['gate', 1],
+    ['prepare-harness-sdk', 1],
+    ['prepare-trpc', 1],
+  ],
 };
 const canSelectWarmRunner = job =>
   /startsWith\(vars\.KWF(?:_PR)?_(?:FAST|WARM)_RUNNER_LABEL, 'kwf-'\)/.test(

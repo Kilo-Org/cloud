@@ -20,7 +20,7 @@ concurrency:
 jobs:
   rewrite:
     if: github.repository == 'Kilo-Org/cloud' && github.ref == 'refs/heads/main'
-    runs-on: ${{ vars.RUNNER_DEFAULT_LABEL || 'blacksmith-2vcpu-ubuntu-2404' }}
+    runs-on: ubuntu-latest
     timeout-minutes: 30
     environment:
       name: release-catalog-notes
@@ -112,7 +112,7 @@ jobs:
   open-pr:
     needs: [rewrite]
     if: github.repository == 'Kilo-Org/cloud' && github.ref == 'refs/heads/main'
-    runs-on: ${{ vars.RUNNER_DEFAULT_LABEL || 'blacksmith-2vcpu-ubuntu-2404' }}
+    runs-on: ubuntu-latest
     timeout-minutes: 5
     environment:
       name: kilo-app-changelog-pr

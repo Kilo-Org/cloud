@@ -274,7 +274,7 @@ async function fetchClonedSessionFirstPage(
   kiloSessionId: KiloSessionId,
   signal: AbortSignal
 ): Promise<SessionSnapshotPageOutcome> {
-  let page = await fetchMobileSessionSnapshotPage(kiloSessionId, {});
+  let page = await fetchMobileSessionSnapshotPage(kiloSessionId, { signal });
   for (
     let attempt = 0;
     attempt < SPAWNED_NOT_FOUND_MAX_ATTEMPTS &&
@@ -290,7 +290,7 @@ async function fetchClonedSessionFirstPage(
       break;
     }
     // eslint-disable-next-line no-await-in-loop -- each re-read waits for the previous one
-    page = await fetchMobileSessionSnapshotPage(kiloSessionId, {});
+    page = await fetchMobileSessionSnapshotPage(kiloSessionId, { signal });
   }
   return page;
 }
@@ -722,7 +722,9 @@ export function createMobileAgentSessionManager({
       // whole session (`getSessionMessages`), which timed out on long sessions.
       // The parent id rides that page payload, so the snapshot needs one read;
       // `readFallbackParentSessionID` is the read for a server older than it.
-      const { outcome: page, parentSessionId } = await readMobileSessionSnapshotPage(id, {});
+      const { outcome: page, parentSessionId } = await readMobileSessionSnapshotPage(id, {
+        signal: readScope.signal,
+      });
       if (page.kind !== 'success') {
         throw new SessionHistoryFailureError(SESSION_HISTORY_FAILURES[page.kind]);
       }
@@ -743,7 +745,10 @@ export function createMobileAgentSessionManager({
         messages: page.messages,
       };
     },
-    fetchSnapshotPage: async (id: KiloSessionId, options: { cursor?: string }) => {
+    fetchSnapshotPage: async (
+      id: KiloSessionId,
+      options: { cursor?: string; signal?: AbortSignal }
+    ) => {
       if (!options.cursor && id === awaitingClonedHistory) {
         const firstPage = await fetchClonedSessionFirstPage(id, readScope.signal);
         if (firstPage.kind === 'success') {

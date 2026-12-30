@@ -17,7 +17,6 @@ import { stepUpOperationSchema } from '@kilocode/web-shared/lib/admin/step-up-bi
 import { reportStepUpFailure } from '@kilocode/web-shared/lib/admin/step-up-observation';
 import { adminNetworkRefusalFor } from '@kilocode/web-shared/lib/admin/admin-network';
 import { PASSKEY_STEP_UP_ERROR_CODES } from '@kilocode/web-shared/lib/auth/passkey-step-up-error-codes';
-import type { PasskeyOptionsEnvelope } from '@kilocode/app-shared/auth';
 
 /**
  * Firewall rate-limit rule ids, created in the Vercel project. Until a rule
@@ -134,10 +133,7 @@ export async function POST(request: NextRequest) {
         actionClass,
         binding,
       });
-      return NextResponse.json({
-        challengeId,
-        options,
-      } satisfies PasskeyOptionsEnvelope<typeof options>);
+      return NextResponse.json({ challengeId, options });
     }
 
     const proof = await verifyStepUp({

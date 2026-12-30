@@ -28,20 +28,37 @@ export async function refreshWorkspaceTabQueries(
       }
       const fetchOptions = { cancelRefetch: false };
       let promise: Promise<unknown>;
+      let restoreOptions: (() => void) | undefined;
       if (query.queryType === 'infinite') {
         // Refetch only the first page so later pages are dropped after success, not before.
         const previousOptions = query.options;
         const firstPageOptions = { ...previousOptions, pages: 1 } as typeof previousOptions;
         promise = query.fetch(firstPageOptions, fetchOptions);
-        if (query.options !== previousOptions) query.setOptions(previousOptions);
+        // `fetch` only applies the new options when it starts the fetch; overlapping calls reuse
+        // the in-flight fetch and must not restore or overwrite its options.
+        const appliedOptions = query.options;
+        if (appliedOptions !== previousOptions) {
+          // Keep first-page options through retries and paused resumes, which re-read query.options.
+          // Restore only if no newer options replaced ours while the fetch was pending or paused.
+          restoreOptions = () => {
+            if (query.options === appliedOptions) query.setOptions(previousOptions);
+          };
+        }
       } else {
         promise = query.fetch(undefined, fetchOptions);
       }
       if (query.state.fetchStatus === 'paused') {
-        void promise.catch(() => undefined);
+        void promise.then(
+          () => restoreOptions?.(),
+          () => restoreOptions?.()
+        );
         return;
       }
-      await promise;
+      try {
+        await promise;
+      } finally {
+        restoreOptions?.();
+      }
     })
   );
   if (results.some(result => result.status === 'rejected')) {

@@ -1,4 +1,9 @@
-import { InfiniteQueryObserver, QueryClient, QueryObserver } from '@tanstack/react-query';
+import {
+  InfiniteQueryObserver,
+  onlineManager,
+  QueryClient,
+  QueryObserver,
+} from '@tanstack/react-query';
 import {
   createWorkspaceRefreshCoordinator,
   refreshWorkspaceTabQueries,
@@ -7,6 +12,10 @@ import {
 
 beforeEach(() => jest.useFakeTimers());
 afterEach(() => jest.useRealTimers());
+
+const getPagesOption = (queryClient: QueryClient, queryKey: unknown[]) =>
+  (queryClient.getQueryCache().find({ queryKey })?.options as { pages?: number } | undefined)
+    ?.pages;
 
 it('coalesces workspace IDs and sends bounded batches after 300ms', async () => {
   const refresh = jest.fn(async (_ids: string[]) => {});
@@ -88,6 +97,218 @@ it('refreshes only the first page of an active infinite query and resets paginat
       pageParams: [null],
     });
   } finally {
+    unsubscribe();
+    observer.destroy();
+    queryClient.clear();
+  }
+});
+
+it('keeps first-page options through retries and restores them after settling', async () => {
+  jest.useRealTimers();
+  const queryClient = new QueryClient({
+    defaultOptions: { queries: { retry: 1, retryDelay: 0, staleTime: Infinity } },
+  });
+  const queryKey = ['workspaceChats', 'retrying-refresh'];
+  const retryOptions: Array<{ pages?: number }> = [];
+  const queryFn = jest
+    .fn<Promise<{ page: string; nextCursor: string | null }>, [{ pageParam: unknown }]>()
+    .mockRejectedValueOnce(new Error('Transient'))
+    .mockImplementation(async ({ pageParam }: { pageParam: unknown }) => {
+      retryOptions.push(
+        queryClient.getQueryCache().find({ queryKey })?.options as { pages?: number }
+      );
+      return {
+        page: String(pageParam ?? 'first'),
+        nextCursor: null,
+      };
+    });
+  const observer = new InfiniteQueryObserver(queryClient, {
+    queryKey,
+    queryFn,
+    initialData: {
+      pages: [
+        { page: 'first', nextCursor: 'next' },
+        { page: 'second', nextCursor: null },
+      ],
+      pageParams: [null, 'next'],
+    },
+    initialPageParam: null as string | null,
+    getNextPageParam: page => page.nextCursor,
+  });
+  const unsubscribe = observer.subscribe(() => undefined);
+  try {
+    await refreshWorkspaceTabQueries(queryClient, { queryKey });
+    expect(queryFn.mock.calls.map(([context]) => context.pageParam)).toEqual([null, null]);
+    expect(retryOptions.map(options => options.pages)).toEqual([1]);
+    expect(queryClient.getQueryData(queryKey)).toEqual({
+      pages: [{ page: 'first', nextCursor: null }],
+      pageParams: [null],
+    });
+    expect(getPagesOption(queryClient, queryKey)).toBeUndefined();
+  } finally {
+    unsubscribe();
+    observer.destroy();
+    queryClient.clear();
+  }
+});
+
+it('keeps first-page options while a paused fetch resumes and overlapping refreshes settle', async () => {
+  jest.useRealTimers();
+  const queryClient = new QueryClient({
+    defaultOptions: { queries: { retry: false, staleTime: Infinity } },
+  });
+  const queryKey = ['workspaceChats', 'paused-refresh'];
+  type Page = { page: string; nextCursor: string | null };
+  const optionsSeen: Array<number | undefined> = [];
+  const queryFn = jest.fn(async ({ pageParam }: { pageParam: unknown }): Promise<Page> => {
+    optionsSeen.push(getPagesOption(queryClient, queryKey));
+    return { page: pageParam === null ? 'first' : String(pageParam), nextCursor: null };
+  });
+  const initialData: { pages: Page[]; pageParams: Array<string | null> } = {
+    pages: [
+      { page: 'first', nextCursor: 'next' },
+      { page: 'second', nextCursor: null },
+    ],
+    pageParams: [null, 'next'],
+  };
+  const observer = new InfiniteQueryObserver(queryClient, {
+    queryKey,
+    queryFn,
+    initialData,
+    initialPageParam: null as string | null,
+    getNextPageParam: page => page.nextCursor,
+  });
+  const unsubscribe = observer.subscribe(() => undefined);
+  queryClient.mount();
+  onlineManager.setOnline(false);
+  try {
+    await Promise.all([
+      refreshWorkspaceTabQueries(queryClient, { queryKey }),
+      refreshWorkspaceTabQueries(queryClient, { queryKey }),
+    ]);
+    expect(queryClient.getQueryState(queryKey)?.fetchStatus).toBe('paused');
+    expect(getPagesOption(queryClient, queryKey)).toBe(1);
+    expect(queryClient.getQueryData(queryKey)).toEqual(initialData);
+
+    onlineManager.setOnline(true);
+    for (let attempt = 0; attempt < 20 && optionsSeen.length === 0; attempt++) {
+      await new Promise(resolve => setImmediate(resolve));
+    }
+    for (let attempt = 0; attempt < 20; attempt++) {
+      await new Promise(resolve => setImmediate(resolve));
+      if (getPagesOption(queryClient, queryKey) === undefined) break;
+    }
+
+    expect(optionsSeen).toEqual([1]);
+    expect(getPagesOption(queryClient, queryKey)).toBeUndefined();
+    expect(queryClient.getQueryData(queryKey)).toEqual({
+      pages: [{ page: 'first', nextCursor: null }],
+      pageParams: [null],
+    });
+  } finally {
+    onlineManager.setOnline(true);
+    queryClient.unmount();
+    unsubscribe();
+    observer.destroy();
+    queryClient.clear();
+  }
+});
+
+it('restores first-page options when a paused infinite refetch rejects on resume', async () => {
+  jest.useRealTimers();
+  const queryClient = new QueryClient({
+    defaultOptions: { queries: { retry: false, staleTime: Infinity } },
+  });
+  const queryKey = ['workspaceChats', 'paused-infinite-rejection'];
+  type Page = { page: string; nextCursor: string | null };
+  const initialData: { pages: Page[]; pageParams: Array<string | null> } = {
+    pages: [
+      { page: 'first', nextCursor: 'next' },
+      { page: 'second', nextCursor: null },
+    ],
+    pageParams: [null, 'next'],
+  };
+  const queryFn = jest.fn(async ({ pageParam }: { pageParam: unknown }): Promise<Page> => {
+    throw new Error(`Offline:${String(pageParam)}`);
+  });
+  const observer = new InfiniteQueryObserver(queryClient, {
+    queryKey,
+    queryFn,
+    initialData,
+    initialPageParam: null as string | null,
+    getNextPageParam: page => page.nextCursor,
+  });
+  const unsubscribe = observer.subscribe(() => undefined);
+  const unhandled: unknown[] = [];
+  const onUnhandled = (reason: unknown) => unhandled.push(reason);
+  queryClient.mount();
+  onlineManager.setOnline(false);
+  try {
+    await refreshWorkspaceTabQueries(queryClient, { queryKey });
+    expect(queryClient.getQueryState(queryKey)?.fetchStatus).toBe('paused');
+    expect(getPagesOption(queryClient, queryKey)).toBe(1);
+
+    process.on('unhandledRejection', onUnhandled);
+    try {
+      onlineManager.setOnline(true);
+      for (let attempt = 0; attempt < 20; attempt++) {
+        await new Promise(resolve => setImmediate(resolve));
+        if (getPagesOption(queryClient, queryKey) === undefined) break;
+      }
+      expect(queryFn).toHaveBeenCalledTimes(1);
+      expect(queryFn.mock.calls[0]?.[0].pageParam).toBeNull();
+      expect(getPagesOption(queryClient, queryKey)).toBeUndefined();
+      expect(queryClient.getQueryState(queryKey)).toMatchObject({
+        status: 'error',
+        error: new Error('Offline:null'),
+        fetchStatus: 'idle',
+      });
+      expect(unhandled).toEqual([]);
+    } finally {
+      process.off('unhandledRejection', onUnhandled);
+    }
+  } finally {
+    onlineManager.setOnline(true);
+    queryClient.unmount();
+    unsubscribe();
+    observer.destroy();
+    queryClient.clear();
+  }
+});
+
+it('absorbs a paused non-infinite refetch rejection when it resumes', async () => {
+  jest.useRealTimers();
+  const queryClient = new QueryClient({
+    defaultOptions: { queries: { retry: false, staleTime: Infinity } },
+  });
+  const queryKey = ['workspaceSummaries', 'paused-rejection'];
+  queryClient.setQueryData(queryKey, { value: 'stale' });
+  const queryFn = jest.fn(async () => {
+    throw new Error('Offline');
+  });
+  const observer = new QueryObserver(queryClient, { queryKey, queryFn });
+  const unsubscribe = observer.subscribe(() => undefined);
+  const unhandled: unknown[] = [];
+  const onUnhandled = (reason: unknown) => unhandled.push(reason);
+  queryClient.mount();
+  onlineManager.setOnline(false);
+  try {
+    await refreshWorkspaceTabQueries(queryClient, { queryKey });
+    expect(queryClient.getQueryState(queryKey)?.fetchStatus).toBe('paused');
+
+    process.on('unhandledRejection', onUnhandled);
+    try {
+      onlineManager.setOnline(true);
+      await new Promise(resolve => setImmediate(resolve));
+      await new Promise(resolve => setImmediate(resolve));
+      expect(queryClient.getQueryState(queryKey)?.status).toBe('error');
+      expect(unhandled).toEqual([]);
+    } finally {
+      process.off('unhandledRejection', onUnhandled);
+    }
+  } finally {
+    onlineManager.setOnline(true);
+    queryClient.unmount();
     unsubscribe();
     observer.destroy();
     queryClient.clear();

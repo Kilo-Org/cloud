@@ -8,6 +8,7 @@ import {
   readFileSync,
   readdirSync,
   rmSync,
+  watch,
   writeFileSync,
 } from 'node:fs';
 import { tmpdir } from 'node:os';
@@ -1432,6 +1433,36 @@ test('laned packing partitions worker shards into two capped lanes', () => {
   assert.equal(cloudAgentRowSeconds('workers-47|workers-42'), 66);
 });
 
+function waitForLanePassed(dir, logical) {
+  return new Promise((resolve, reject) => {
+    const marker = `| \`${logical}\` | passed |`;
+    let watcher;
+    const cleanup = () => {
+      clearTimeout(timer);
+      watcher?.close();
+    };
+    const check = () => {
+      for (const name of readdirSync(dir)) {
+        if (
+          /^cloud-agent-lane-\d+-\d+\.summary$/.test(name) &&
+          readFileSync(join(dir, name), 'utf8').includes(marker)
+        ) {
+          cleanup();
+          resolve();
+          return true;
+        }
+      }
+      return false;
+    };
+    const timer = setTimeout(() => {
+      cleanup();
+      reject(new Error(`${logical} lane never recorded its passed result`));
+    }, 15000);
+    watcher = watch(dir, () => check());
+    check();
+  });
+}
+
 // A pid file can exist before its content lands; only a positive integer
 // counts as "the stub is running", and only positive pids may be signalled.
 async function waitForStubPid(dir, shard) {
@@ -1461,8 +1492,8 @@ function lanedRunnerFixture(t) {
       'if [ "${STUB_IGNORE_TERM:-}" = "1" ]; then trap \'echo tick >> "$STUB_DIR/term-seen-$shard"\' TERM; fi',
       'echo $$ > "$STUB_DIR/pid-$shard"',
       'echo "start $(date +%s%N) suffix=$CLOUD_AGENT_VITE_CACHE_SUFFIX tmpdir=$TMPDIR" >> "$STUB_DIR/log-$shard"',
-      'if [ -n "$shard" ]; then other=$((3 - shard)); n=0; while [ ! -f "$STUB_DIR/pid-$other" ] && [ "$n" -lt 200 ]; do sleep 0.05; n=$((n + 1)); done; fi',
-      'if [ "${STUB_IGNORE_TERM:-}" = "1" ]; then while :; do sleep 5; done; else sleep "${STUB_SLEEP:-1}"; fi',
+      'if [ "${STUB_NO_WAIT_PEER:-}" != "1" ] && [ -n "$shard" ]; then other=$((3 - shard)); n=0; while [ ! -f "$STUB_DIR/pid-$other" ] && [ "$n" -lt 200 ]; do sleep 0.05; n=$((n + 1)); done; fi',
+      'if [ "${STUB_IGNORE_TERM:-}" = "1" ]; then while :; do sleep 5; done; elif [ "$shard" = "${STUB_FAST_SHARD:-}" ]; then :; else sleep "${STUB_SLEEP:-1}"; fi',
       'if [ "$shard" = "${STUB_VANISH_SHARD:-}" ]; then rm -f "$GITHUB_STEP_SUMMARY"; mkdir "$GITHUB_STEP_SUMMARY"; fi',
       'echo "end $(date +%s%N)" >> "$STUB_DIR/log-$shard"',
       '[ "$shard" = "${STUB_FAIL_SHARD:-}" ] && exit 3',
@@ -1543,6 +1574,85 @@ test('laned runner runs both lanes at once with separate caches and scratch dirs
   assert.match(summary, /`workers-1` \| passed/);
   assert.match(summary, /`workers-2` \| passed/);
   assert.match(summary, /\(workers-1\\\|workers-2\)/, 'row name pipe is escaped for the table');
+});
+
+test('laned rows fall back to sequential execution when lanes are inactive', async t => {
+  const f = lanedRunnerFixture(t);
+  const result = spawnSync('bash', [f.script], {
+    cwd: f.repoRoot,
+    encoding: 'utf8',
+    env: f.env({
+      CLOUD_AGENT_LANES_ACTIVE: 'false',
+      STUB_NO_WAIT_PEER: '1',
+      STUB_SLEEP: '0.2',
+    }),
+  });
+  assert.equal(result.status, 0, result.stderr);
+  const logs = [1, 2].map(shard => readFileSync(join(f.dir, `log-${shard}`), 'utf8'));
+  const spans = logs.map(log => ({
+    start: Number(/start (\d+)/.exec(log)[1]),
+    end: Number(/end (\d+)/.exec(log)[1]),
+  }));
+  assert.ok(
+    spans[0].end <= spans[1].start,
+    `workers-1 must finish before workers-2 starts: ${JSON.stringify(spans)}`
+  );
+  const rows = readFileSync(f.summary, 'utf8')
+    .split('\n')
+    .filter(line => line.startsWith('| cloud-agent-next'));
+  assert.equal(rows.length, 2, rows.join('\n'));
+  assert.match(rows[0], /\(workers-1\\\|workers-2\) \| `workers-1` \| passed \|/);
+  assert.match(rows[1], /\(workers-1\\\|workers-2\) \| `workers-2` \| passed \|/);
+});
+
+test('cancelling a laned row after one lane completes merges without duplicating results', async t => {
+  const f = lanedRunnerFixture(t);
+  const child = spawn('bash', [f.script], {
+    cwd: f.repoRoot,
+    env: f.env({ STUB_FAST_SHARD: '1', STUB_SLEEP: '30' }),
+    stdio: ['ignore', 'pipe', 'pipe'],
+  });
+  let stderr = '';
+  child.stderr.setEncoding('utf8');
+  child.stderr.on('data', chunk => {
+    stderr += chunk;
+  });
+  child.stdout.resume();
+  const lanePids = [];
+  t.after(() => {
+    for (const pid of lanePids) {
+      if (!Number.isInteger(pid) || pid <= 0) continue;
+      try {
+        process.kill(-pid, 'SIGKILL');
+      } catch {
+        /* already gone */
+      }
+    }
+  });
+  const exited = new Promise(resolve => child.on('close', resolve));
+  lanePids.push(await waitForStubPid(f.dir, 2));
+  await waitForLanePassed(f.dir, 'workers-1');
+  const stubPid = Number(readFileSync(join(f.dir, 'pid-2'), 'utf8').trim());
+  process.kill(child.pid, 'SIGTERM');
+  let timer;
+  const code = await Promise.race([
+    exited,
+    new Promise(resolve => {
+      timer = setTimeout(() => resolve('timeout'), 15000);
+    }),
+  ]);
+  clearTimeout(timer);
+  assert.equal(code, 143, stderr);
+  assert.throws(() => process.kill(stubPid, 0), /ESRCH/, `lane stub ${stubPid} is gone`);
+  const rows = readFileSync(f.summary, 'utf8')
+    .split('\n')
+    .filter(line => line.startsWith('| cloud-agent-next'));
+  const passed1 = rows.filter(line => /`workers-1` \| passed \|/.test(line));
+  const cancelled1 = rows.filter(line => /`workers-1` \| cancelled \(SIGTERM\) \|/.test(line));
+  const cancelled2 = rows.filter(line => /`workers-2` \| cancelled \(SIGTERM\) \|/.test(line));
+  assert.equal(passed1.length, 1, rows.join('\n'));
+  assert.equal(cancelled1.length, 0, rows.join('\n'));
+  assert.equal(cancelled2.length, 1, rows.join('\n'));
 });
 
 test('laned runner fails the job when one lane member fails', async t => {

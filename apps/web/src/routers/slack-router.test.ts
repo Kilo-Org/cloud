@@ -230,6 +230,29 @@ describe('slackRouter organization authorization', () => {
     expect(mockResolveOwner).toHaveBeenCalledWith(ctx, organizationId);
   });
 
+  it('reports an active installation carrying suspended_at as not installed', async () => {
+    mockGetInstallation.mockResolvedValue({
+      platform_account_id: 'synthetic-workspace',
+      platform_account_login: 'Synthetic Workspace',
+      integration_status: 'active',
+      suspended_at: '2026-06-25T18:00:00.000Z',
+      suspended_by: 'synthetic-admin',
+      scopes: [],
+      installed_at: '2026-01-01T00:00:00.000Z',
+      metadata: null,
+    });
+
+    const result = await getInstallation({ ctx });
+
+    expect(result).toMatchObject({
+      installed: false,
+      installation: {
+        status: 'active',
+        suspendedAt: '2026-06-25T18:00:00.000Z',
+      },
+    });
+  });
+
   it('keeps the explicit organization access check and subscription gate for testConnection', async () => {
     await testConnection({ ctx, input: { organizationId } });
 

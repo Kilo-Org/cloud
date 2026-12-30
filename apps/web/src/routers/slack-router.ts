@@ -15,6 +15,7 @@ import { requireActiveSubscriptionOrTrial } from '@kilocode/web-shared/lib/organ
 import { createAuditLog } from '@kilocode/web-shared/lib/organizations/organization-audit-logs';
 import { unlinkTeamKiloUsers } from '@/lib/bot-identity';
 import type { SlackCleanupContext } from '@/lib/integrations/slack-service';
+import { isPlatformIntegrationActive } from '@/lib/integrations/core/constants';
 
 async function getInitializedBot() {
   const { getBot } = await import('@/lib/bot');
@@ -63,7 +64,7 @@ export const slackRouter = createTRPCRouter({
       };
     }
 
-    const isInstalled = integration.integration_status === 'active';
+    const isInstalled = isPlatformIntegrationActive(integration);
     const metadata = integration.metadata as { model_slug?: string } | null;
 
     return {

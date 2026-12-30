@@ -26,6 +26,7 @@ import { Skeleton } from '@/components/ui/skeleton';
 import { Tabs, TabsContent, TabsList, TabsTrigger } from '@/components/ui/tabs';
 import { ProfilesManager } from '@/components/cloud-agent/profile-editor/ProfilesManager';
 import { useAwsComputeAccess } from '@/hooks/useAwsComputeAccess';
+import { useCombinedProfileMetadata, useProfileMetadata } from '@/hooks/useCloudAgentProfiles';
 import { AwsComputeSettings } from './AwsComputeSettings';
 import { useCloudAgentSettings } from '@/hooks/useCloudAgentSettings';
 import { useIsMobile } from '@/hooks/use-mobile';
@@ -130,6 +131,18 @@ function CloudAgentSettings({
   });
   const canManageCompute = settings?.canManage === true && awsComputeAccess;
   const activeSection = section === 'compute' && !canManageCompute ? 'general' : section;
+  const generalActive = activeSection === 'general';
+  const personalProfiles = useProfileMetadata({
+    organizationId: undefined,
+    enabled: generalActive && !organizationId,
+  });
+  const combinedProfiles = useCombinedProfileMetadata({
+    organizationId: organizationId ?? '',
+    enabled: generalActive && !!organizationId,
+  });
+  const repositoryProfiles = organizationId
+    ? (combinedProfiles.data?.orgProfiles ?? [])
+    : (personalProfiles.data ?? []);
 
   return (
     <>
@@ -261,6 +274,7 @@ function CloudAgentSettings({
               <RepositoryOverridesSection
                 organizationId={organizationId}
                 settings={settings}
+                profiles={repositoryProfiles}
                 onManageProfiles={() => changeSection('profiles')}
               />
             </section>

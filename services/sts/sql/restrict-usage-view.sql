@@ -9,8 +9,14 @@ DECLARE
 	view_oid oid;
 	column_relation record;
 	prev_lock_timeout text;
+	prev_search_path text;
 	attempt integer;
 BEGIN
+	SELECT pg_catalog.current_setting('lock_timeout') INTO prev_lock_timeout;
+	SELECT pg_catalog.current_setting('search_path') INTO prev_search_path;
+	PERFORM pg_catalog.set_config('search_path', 'pg_catalog', true);
+	PERFORM pg_catalog.set_config('lock_timeout', '500ms', true);
+
 	SELECT c.oid
 	INTO view_oid
 	FROM pg_catalog.pg_class c
@@ -20,6 +26,8 @@ BEGIN
 		AND c.relkind = 'v';
 
 	IF view_oid IS NULL THEN
+		PERFORM pg_catalog.set_config('lock_timeout', prev_lock_timeout, true);
+		PERFORM pg_catalog.set_config('search_path', prev_search_path, true);
 		RETURN;
 	END IF;
 
@@ -32,8 +40,6 @@ BEGIN
 		RAISE EXCEPTION 'public.microdollar_usage_with_metadata must be altered by its owner, not %', current_user;
 	END IF;
 
-	SELECT pg_catalog.current_setting('lock_timeout') INTO prev_lock_timeout;
-	SET LOCAL lock_timeout = '500ms';
 	FOR attempt IN 1..3 LOOP
 		BEGIN
 			EXECUTE 'ALTER VIEW "public"."microdollar_usage_with_metadata" SET (security_invoker = true)';
@@ -90,4 +96,5 @@ BEGIN
 			END LOOP;
 		END IF;
 	END LOOP;
+	PERFORM pg_catalog.set_config('search_path', prev_search_path, true);
 END $$;

@@ -229,17 +229,20 @@ function AllowedMcpServers({
             guardrails={visibleGuardrails}
             onEdit={onEdit}
           />
-          {hasMore && (
-            <div className="flex flex-wrap items-center justify-between gap-3">
-              <p className="text-muted-foreground text-sm" role="status">
-                Showing {visibleGuardrails.length} of {matchingGuardrails.length} allowed MCP
-                servers
-              </p>
-              <Button type="button" variant="outline" size="sm" onClick={showMore}>
-                Show more
-              </Button>
-            </div>
-          )}
+          <div className="flex flex-wrap items-center justify-between gap-3">
+            <p className="text-muted-foreground text-sm" role="status">
+              Showing {visibleGuardrails.length} of {matchingGuardrails.length} allowed MCP servers
+            </p>
+            <Button
+              type="button"
+              variant="outline"
+              size="sm"
+              onClick={showMore}
+              disabled={!hasMore}
+            >
+              Show more
+            </Button>
+          </div>
         </>
       )}
 

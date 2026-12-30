@@ -394,7 +394,11 @@ describe('McpSkillGuardrailsSection search pagination', () => {
 
       await clickButton('Show more');
       expect(mockTableLastGuardrails).toHaveLength(120);
-      expect(container.textContent).not.toContain('Show more');
+      expect(container.textContent).toContain('Showing 120 of 120 allowed MCP servers');
+      const showMoreButton = Array.from(container.querySelectorAll('button')).find(
+        candidate => candidate.textContent?.trim() === 'Show more'
+      );
+      expect(showMoreButton?.disabled).toBe(true);
     } finally {
       await cleanup();
     }

@@ -94,7 +94,8 @@ export function OrganizationDashboard({
   } | null>(null);
   const { data: organizationData, isError: isOrganizationError } =
     useOrganizationWithMembers(organizationId);
-  const { userRole: currentRole } = useEffectiveOrganizationRole(role);
+  const roleSource = organizationData?.callerRole ?? role;
+  const { userRole: currentRole } = useEffectiveOrganizationRole(roleSource);
 
   const effectivePlan = organizationData?.plan ?? plan;
   const effectiveParentOrganizationId =
@@ -171,7 +172,7 @@ export function OrganizationDashboard({
   };
 
   return (
-    <OrganizationAdminContextProvider role={role}>
+    <OrganizationAdminContextProvider role={roleSource}>
       <div className="flex w-full flex-col gap-y-6">
         <OrganizationPageHeader
           organizationId={organizationId}

@@ -37,6 +37,8 @@ import {
   previewKFactoryTask,
   readKFactoryTaskRevision,
   reviseKFactoryTask,
+  TASK_CONTENT_READ_CONCURRENCY,
+  TASK_CONTENT_REUSE_FAILURE_BUDGET,
   updateKFactoryTaskInputSchema,
   type CreateKFactoryTaskInput,
   type KFactoryTask,
@@ -1413,6 +1415,246 @@ describe('KFactory prompt-first tasks with real PostgreSQL', () => {
       .from(contentVersions)
       .where(and(eq(contentVersions.ownerId, ownerId), eq(contentVersions.state, 'pending')));
     expect(pendingContent).toEqual([{ count: 0 }]);
+  });
+
+  it('batchKFactory reuses unchanged task content, bounds reads and stages replacement text when prior blobs are unreadable', async () => {
+    const base = memoryStore();
+    let gets = 0;
+    let activeGets = 0;
+    let peakGets = 0;
+    const store: KFactoryBlobStore = {
+      put: base.store.put,
+      get: async key => {
+        gets += 1;
+        activeGets += 1;
+        peakGets = Math.max(peakGets, activeGets);
+        try {
+          return await base.store.get(key);
+        } finally {
+          activeGets -= 1;
+        }
+      },
+      delete: base.store.delete,
+    };
+    const ownerId = `owner-${randomUUID()}`;
+    const pin = await createConfigurationPin(db, store, ownerId);
+    const secondPin = await createConfigurationPin(db, store, ownerId);
+    const created = await appliedTaskCreate(db, store, ownerId, {
+      ...pin,
+      prompt: 'Initial prompt',
+      milestones: [{ id: 'm1', plan: 'Plan one', exitCriteria: 'Exit one' }],
+      units: [
+        {
+          id: 'U1',
+          milestoneId: 'm1',
+          description: 'Unit one',
+          checklist: [
+            { id: 'C1', label: 'Label one' },
+            { id: 'C2', label: 'Label two' },
+          ],
+        },
+      ],
+    });
+    const contentIdsFor = async (revisionId: string) => {
+      const [revision] = await db
+        .select({ promptContentId: taskRevisions.promptContentId })
+        .from(taskRevisions)
+        .where(eq(taskRevisions.id, revisionId));
+      const [milestone] = await db
+        .select({
+          planContentId: taskRevisionMilestones.planContentId,
+          exitCriteriaContentId: taskRevisionMilestones.exitCriteriaContentId,
+        })
+        .from(taskRevisionMilestones)
+        .where(
+          and(
+            eq(taskRevisionMilestones.revisionId, revisionId),
+            eq(taskRevisionMilestones.milestoneId, 'm1')
+          )
+        );
+      const [unit] = await db
+        .select({ descriptionContentId: taskRevisionUnits.descriptionContentId })
+        .from(taskRevisionUnits)
+        .where(
+          and(eq(taskRevisionUnits.revisionId, revisionId), eq(taskRevisionUnits.unitId, 'U1'))
+        );
+      const checklist = await db
+        .select({
+          id: taskRevisionUnitChecklist.checklistItemId,
+          labelContentId: taskRevisionUnitChecklist.labelContentId,
+        })
+        .from(taskRevisionUnitChecklist)
+        .where(
+          and(
+            eq(taskRevisionUnitChecklist.revisionId, revisionId),
+            eq(taskRevisionUnitChecklist.unitId, 'U1')
+          )
+        );
+      if (!revision || !milestone || !unit) throw new Error('Expected task revision rows');
+      const labels = new Map(checklist.map(item => [item.id, item.labelContentId]));
+      return {
+        promptContentId: revision.promptContentId,
+        planContentId: milestone.planContentId,
+        exitCriteriaContentId: milestone.exitCriteriaContentId,
+        descriptionContentId: unit.descriptionContentId,
+        c1: labels.get('C1'),
+        c2: labels.get('C2'),
+      };
+    };
+    const initialIds = await contentIdsFor(created.currentRevisionId);
+    expect(initialIds.c1).toBeDefined();
+    expect(initialIds.c2).toBeDefined();
+
+    gets = 0;
+    const putsBeforeRepin = base.puts();
+    const repinned = await appliedTaskEdit(db, store, ownerId, created.id, {
+      expectedVersion: 1,
+      ...secondPin,
+    });
+    expect(repinned.version).toBe(2);
+    expect(gets).toBe(0);
+    expect(base.puts()).toBe(putsBeforeRepin);
+    const firstRevision = await readKFactoryTaskRevision(
+      db,
+      store,
+      ownerId,
+      created.id,
+      created.currentRevisionId
+    );
+    expect(firstRevision?.prompt).toBe('Initial prompt');
+    expect(firstRevision?.units[0]?.checklist[1]?.label).toBe('Label two');
+
+    gets = 0;
+    peakGets = 0;
+    const putsBeforeEdit = base.puts();
+    const mixedKey = `batch-mixed-${randomUUID()}`;
+    const mixedInput = {
+      expectedVersion: 2,
+      prompt: 'Initial prompt',
+      milestones: [{ id: 'm1', plan: 'Plan one', exitCriteria: 'Exit two' }],
+      units: [
+        {
+          id: 'U1',
+          milestoneId: 'm1',
+          description: 'Unit one',
+          checklist: [
+            { id: 'C1', label: 'Label one' },
+            { id: 'C2', label: 'Label two changed' },
+          ],
+        },
+      ],
+    };
+    const edited = await appliedTaskEdit(db, store, ownerId, created.id, mixedInput, mixedKey);
+    expect(edited.version).toBe(3);
+    expect(gets).toBe(6);
+    expect(peakGets).toBe(TASK_CONTENT_READ_CONCURRENCY);
+    expect(base.puts()).toBe(putsBeforeEdit + 2);
+    const editedIds = await contentIdsFor(edited.currentRevisionId);
+    expect(editedIds.promptContentId).toBe(initialIds.promptContentId);
+    expect(editedIds.planContentId).toBe(initialIds.planContentId);
+    expect(editedIds.exitCriteriaContentId).not.toBe(initialIds.exitCriteriaContentId);
+    expect(editedIds.descriptionContentId).toBe(initialIds.descriptionContentId);
+    expect(editedIds.c1).toBe(initialIds.c1);
+    expect(editedIds.c2).not.toBe(initialIds.c2);
+    const mixedRevision = await readKFactoryTaskRevision(
+      db,
+      store,
+      ownerId,
+      created.id,
+      edited.currentRevisionId
+    );
+    expect(mixedRevision?.prompt).toBe('Initial prompt');
+    expect(mixedRevision?.milestones[0]?.exitCriteria).toBe('Exit two');
+    expect(mixedRevision?.units[0]?.checklist[1]?.label).toBe('Label two changed');
+    const secondRevision = await readKFactoryTaskRevision(
+      db,
+      store,
+      ownerId,
+      created.id,
+      repinned.currentRevisionId
+    );
+    expect(secondRevision?.prompt).toBe('Initial prompt');
+    expect(secondRevision?.milestones[0]?.exitCriteria).toBe('Exit one');
+
+    const putsBeforeReplay = base.puts();
+    const replayed = await reviseKFactoryTask(db, store, {
+      ownerId,
+      taskId: created.id,
+      idempotencyKey: mixedKey,
+      input: mixedInput,
+    });
+    expect(replayed).toEqual({ status: 'replayed', response: edited });
+    expect(base.puts()).toBe(putsBeforeReplay);
+    const stale = await reviseKFactoryTask(db, store, {
+      ownerId,
+      taskId: created.id,
+      idempotencyKey: `batch-stale-${randomUUID()}`,
+      input: { expectedVersion: 2, prompt: 'Stale prompt' },
+    });
+    expect(stale).toEqual({ status: 'stale_version' });
+    expect(base.puts()).toBe(putsBeforeReplay);
+
+    base.objects.delete(`content/${editedIds.promptContentId}`);
+    gets = 0;
+    const putsBeforeReplacement = base.puts();
+    const replaced = await appliedTaskEdit(db, store, ownerId, created.id, {
+      expectedVersion: 3,
+      prompt: 'Initial prompt',
+    });
+    expect(replaced.version).toBe(4);
+    expect(gets).toBe(1);
+    expect(base.puts()).toBe(putsBeforeReplacement + 1);
+    const replacedIds = await contentIdsFor(replaced.currentRevisionId);
+    expect(replacedIds.promptContentId).not.toBe(editedIds.promptContentId);
+    const replacedRead = await taskOrThrow(db, store, ownerId, created.id);
+    expect(replacedRead.prompt).toBe('Initial prompt');
+    expect(replacedRead.units[0]?.checklist[1]?.label).toBe('Label two changed');
+  });
+
+  it('stops best-effort content reuse reads after a bounded failure budget', async () => {
+    const base = memoryStore();
+    let unavailable = false;
+    let gets = 0;
+    const store: KFactoryBlobStore = {
+      put: base.store.put,
+      get: async key => {
+        gets += 1;
+        if (unavailable) throw new Error('Blob store unavailable');
+        return base.store.get(key);
+      },
+      delete: base.store.delete,
+    };
+    const ownerId = `owner-${randomUUID()}`;
+    const pin = await createConfigurationPin(db, store, ownerId);
+    const unitCount = TASK_CONTENT_REUSE_FAILURE_BUDGET + TASK_CONTENT_READ_CONCURRENCY + 8;
+    const units = Array.from({ length: unitCount }, (_, index) => ({
+      id: `U${index}`,
+      description: `Unit ${index} description`,
+    }));
+    const created = await appliedTaskCreate(db, store, ownerId, {
+      ...pin,
+      prompt: 'Stable prompt',
+      units,
+    });
+    unavailable = true;
+    gets = 0;
+    const putsBefore = base.puts();
+    const edited = await appliedTaskEdit(db, store, ownerId, created.id, {
+      expectedVersion: 1,
+      prompt: 'Stable prompt',
+      units,
+    });
+    expect(edited.version).toBe(2);
+    expect(gets).toBeLessThanOrEqual(
+      TASK_CONTENT_REUSE_FAILURE_BUDGET + TASK_CONTENT_READ_CONCURRENCY
+    );
+    expect(gets).toBeLessThan(unitCount + 1);
+    expect(base.puts()).toBe(putsBefore + unitCount + 1);
+    unavailable = false;
+    const readBack = await taskOrThrow(db, store, ownerId, created.id);
+    expect(readBack.prompt).toBe('Stable prompt');
+    expect(readBack.units).toHaveLength(unitCount);
+    expect(readBack.units[unitCount - 1]?.description).toBe(`Unit ${unitCount - 1} description`);
   });
 
   it('leaves the previous revision readable after a failed upload and discards staged content', async () => {

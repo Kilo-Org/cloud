@@ -1368,13 +1368,14 @@ function reading(sessionId: string, question: Question, runtime: ChatRuntime): E
         if (event.kind === 'redacted') {
           return;
         }
+        const hadPending = buffer.pending.length > 0;
         const next = answerParts({
           sessionId,
-          parts: flushAnswer(chat, buffer),
+          parts: reduceAnswer(buffer),
           event,
           now: Date.now(),
         });
-        if (next !== buffer.parts) {
+        if (hadPending || next !== buffer.parts) {
           buffer.parts = next;
           publishAnswer(chat, buffer);
         }
@@ -1848,6 +1849,16 @@ async function onto(place: ChatPlace, sessionId: string, move: Onto): Promise<st
        throw, so a failure elsewhere never leaves the row naming a session the
        map does not hold. */
     moveChat(database, { from: sessionId, to: handle.id, at: Date.now() });
+    /* The replacement chat starts with no live answer: stop the old attempt's
+       commit window and drop what it had buffered, or its timer outlives the
+       chat it would publish for. */
+    if (chat?.answer !== undefined) {
+      const live = chat.answer;
+      clearAnswerTimer(live);
+      live.pending = [];
+      live.pendingChars = 0;
+      chat.answer = undefined;
+    }
     chats.delete(sessionId);
     chats.set(
       handle.id,

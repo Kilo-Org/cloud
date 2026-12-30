@@ -4695,4 +4695,88 @@ describe('coalesced streaming answers', () => {
       vi.useRealTimers();
     }
   });
+
+  it('publishes once when a barrier event follows buffered fragments', async () => {
+    useWindowTimers();
+    try {
+      await say(opened, { text: 'barrier', images: [] }, { model: 'kilo/one', effort: null });
+      await drain();
+      vi.advanceTimersByTime(16);
+      emitEvent?.({ kind: 'delta', text: ' pending' });
+      await drain();
+
+      let notifications = 0;
+      const stop = watch(opened, () => {
+        notifications += 1;
+      });
+      emitEvent?.({ kind: 'toolCall', call: { id: 'c1', name: 'time', arguments: '{}' } });
+      await drain();
+
+      expect(notifications).toBe(1);
+      expect(snapshotOf(opened).answering.map(part => part.type)).toEqual(['text', 'tool']);
+      expect(snapshotOf(opened).answering[1]).toMatchObject({ state: { status: 'pending' } });
+      vi.advanceTimersByTime(16);
+      expect(notifications).toBe(1);
+      stop();
+      await stopChat(opened);
+      await drain();
+    } finally {
+      vi.useRealTimers();
+    }
+  });
+
+  it('cancels a live answer timer when a deferred tool move replaces the chat', async () => {
+    useWindowTimers();
+    const cloneGate = Promise.withResolvers<undefined>();
+    let second: Promise<void> | undefined = undefined;
+    let stop: (() => void) | undefined = undefined;
+    let arm = false;
+    let marked = false;
+    try {
+      storedTools = [...BASE, ...SETTINGS];
+      await releaseChat(opened);
+      opened = await startChat(place, { model: 'kilo/one', effort: null }, false);
+      await drain();
+      stop = watch(opened, () => {
+        if (arm && second === undefined && snapshotOf(opened).status === 'idle') {
+          /* The settle sees a pending tool change and queues its move, which
+             the new answer's own move check still finds already applied. */
+          void refreshChatTools();
+          second = say(opened, { text: 'second', images: [] }, { model: 'kilo/one', effort: null });
+          return;
+        }
+        /* Mark the tool change once the new answer has passed its own move
+           check, so the settle's drain performs the move under the live answer. */
+        if (second !== undefined && !marked && snapshotOf(opened).status === 'working') {
+          marked = true;
+          settingsSwitch.enabled = false;
+          void refreshChatTools();
+        }
+      });
+      await say(opened, { text: 'first', images: [] }, { model: 'kilo/one', effort: null });
+      await drain();
+      cloning = cloneGate.promise;
+
+      arm = true;
+      finish?.();
+      await drain();
+      expect(asked).toHaveLength(2);
+      expect(marked).toBe(true);
+      expect(vi.getTimerCount()).toBeGreaterThan(0);
+      expect(snapshotOf(opened).sessionId).toBe('s1');
+
+      cloneGate.resolve(undefined);
+      await Promise.resolve(second);
+      await drain();
+      expect(snapshotOf(opened).sessionId).toBe('s2');
+      expect(vi.getTimerCount()).toBe(0);
+      finish?.();
+      await drain();
+    } finally {
+      stop?.();
+      cloning = undefined;
+      cloneGate.resolve(undefined);
+      vi.useRealTimers();
+    }
+  });
 });

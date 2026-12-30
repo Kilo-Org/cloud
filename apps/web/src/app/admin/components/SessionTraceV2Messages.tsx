@@ -190,27 +190,28 @@ export const SessionTraceV2Messages = memo(function SessionTraceV2Messages({
     }
   }, [heightCache, messages]);
 
-  const offsets = useMemo(
-    () =>
-      buildV1TraceRowOffsets(messages.length, index => {
-        const message = messages[index];
-        if (!message) return undefined;
-        const key = getMessageKey(message, index);
-        const cached = heightCache.get(key);
-        if (cached !== undefined) return cached;
-        // An expired entry for a still-mounted row would otherwise fall back to
-        // the default stride while the row keeps rendering at its real height,
-        // desynchronizing the spacers and scroll height. Re-measure it in place.
-        const node = rowNodesRef.current.get(key);
-        if (!node) return undefined;
-        const measured = measureMountedRowHeight(node);
-        if (measured === undefined) return undefined;
-        heightCache.set(key, measured);
-        return measured;
-      }),
-    // heightVersion invalidates the offsets whenever a row measurement changes.
-    [heightCache, heightVersion, messages]
-  );
+  // heightVersion invalidates the offsets whenever a row measurement changes.
+  const offsets = useMemo(() => {
+    if (heightCache.size === 0 && rowNodesRef.current.size === 0) {
+      return buildV1TraceRowOffsets(messages.length, () => undefined);
+    }
+    return buildV1TraceRowOffsets(messages.length, index => {
+      const message = messages[index];
+      if (!message) return undefined;
+      const key = getMessageKey(message, index);
+      const cached = heightCache.get(key);
+      if (cached !== undefined) return cached;
+      // An expired entry for a still-mounted row would otherwise fall back to
+      // the default stride while the row keeps rendering at its real height,
+      // desynchronizing the spacers and scroll height. Re-measure it in place.
+      const node = rowNodesRef.current.get(key);
+      if (!node) return undefined;
+      const measured = measureMountedRowHeight(node);
+      if (measured === undefined) return undefined;
+      heightCache.set(key, measured);
+      return measured;
+    });
+  }, [heightCache, heightVersion, messages]);
 
   const previousLayoutRef = useRef({ messages, offsets });
 
@@ -246,22 +247,21 @@ export const SessionTraceV2Messages = memo(function SessionTraceV2Messages({
     [windowMessages]
   );
 
-  // Build keys for the whole transcript so the key map and the row context
-  // stay stable across scroll-window shifts and retained rows can bail out.
-  const rowKeyByMessage = useMemo(() => {
+  // Build keys only for the mounted window so indexing stays O(window) while
+  // the ref-backed lookup keeps a stable function identity for retained rows.
+  const rowKeyByMessageRef = useRef<Map<StoredMessage, string> | null>(null);
+  const windowRowKeys = useMemo(() => {
     const map = new Map<StoredMessage, string>();
-    for (let index = 0; index < messages.length; index += 1) {
+    for (let index = start; index < end; index += 1) {
       const message = messages[index];
       if (!message) continue;
       map.set(message, getMessageKey(message, index));
     }
     return map;
-  }, [messages]);
+  }, [messages, start, end]);
+  rowKeyByMessageRef.current = windowRowKeys;
 
-  const getRowKey = useCallback<GetRowKey>(
-    message => rowKeyByMessage.get(message),
-    [rowKeyByMessage]
-  );
+  const getRowKey = useCallback<GetRowKey>(message => rowKeyByMessageRef.current?.get(message), []);
 
   const lastMessage = messages[messages.length - 1];
   const getIsLastMessage = useCallback<GetIsLastMessage>(

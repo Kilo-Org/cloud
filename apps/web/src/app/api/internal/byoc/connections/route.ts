@@ -5,19 +5,17 @@ import {
   observeInternalAuth,
 } from '@kilocode/worker-utils/internal-auth-observation';
 import { byoc_connections } from '@kilocode/db/schema';
-import { withAwsSetupOwner } from '@kilocode/worker-utils/aws-onboarding';
+import {
+  awsByocConnectionQuerySchema,
+  awsByocConnectionSchema,
+} from '@kilocode/worker-utils/aws-onboarding';
 import { db } from '@kilocode/web-shared/lib/drizzle';
 import { readInternalApiSecret } from '@kilocode/web-shared/lib/internal-api-secret';
 import { and, eq } from 'drizzle-orm';
 import type { NextRequest } from 'next/server';
 import { NextResponse } from 'next/server';
-import { z } from 'zod';
 import { authorizeInternalServiceRequest } from '@/lib/internal-api-auth';
 
-const querySchema = withAwsSetupOwner({
-  provider: z.literal('aws-ec2'),
-  credentialId: z.uuid().optional(),
-});
 const headers = { 'Cache-Control': 'no-store' };
 
 /** The route's legacy credential: the internal API secret in `x-internal-api-key` only. */
@@ -44,7 +42,9 @@ export async function GET(request: NextRequest): Promise<NextResponse> {
     () => authorizeLegacy(request)
   );
   if (auth instanceof Response) return auth;
-  const parsed = querySchema.safeParse(Object.fromEntries(request.nextUrl.searchParams));
+  const parsed = awsByocConnectionQuerySchema.safeParse(
+    Object.fromEntries(request.nextUrl.searchParams)
+  );
   if (!parsed.success)
     return NextResponse.json({ error: 'Invalid request' }, { status: 400, headers });
   const input = parsed.data;
@@ -60,15 +60,15 @@ export async function GET(request: NextRequest): Promise<NextResponse> {
     ),
   });
   if (!row) return NextResponse.json({ error: 'Connection not found' }, { status: 404, headers });
-  return NextResponse.json(
-    {
-      credentialId: row.id,
-      setupStatus: row.setup_status,
-      credentialsEncrypted: row.credentials_encrypted,
-      ...(row.organization_id !== null
-        ? { organizationId: row.organization_id }
-        : { userId: row.user_id }),
-    },
-    { headers }
-  );
+  const connection = awsByocConnectionSchema.safeParse({
+    credentialId: row.id,
+    setupStatus: row.setup_status,
+    credentialsEncrypted: row.credentials_encrypted,
+    ...(row.organization_id !== null
+      ? { organizationId: row.organization_id }
+      : { userId: row.user_id }),
+  });
+  if (!connection.success)
+    return NextResponse.json({ error: 'Internal server error' }, { status: 500, headers });
+  return NextResponse.json(connection.data, { headers });
 }

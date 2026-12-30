@@ -286,7 +286,7 @@ function legacyDiscordGuildCondition(guildId: string) {
  * Rows that record a server: its canonical row, plus a legacy row that carries
  * the server id only in `platform_account_id`.
  */
-function recordsDiscordGuildCondition(guildId: string) {
+export function recordsDiscordGuildCondition(guildId: string) {
   return or(
     eq(platform_integrations.platform_installation_id, guildId),
     legacyDiscordGuildCondition(guildId)

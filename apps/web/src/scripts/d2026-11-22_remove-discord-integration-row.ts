@@ -21,10 +21,14 @@
 
 import '../lib/load-env';
 
-import { and, eq, isNull, ne, or } from 'drizzle-orm';
+import { and, eq, ne } from 'drizzle-orm';
 import { db, closeAllDrizzleConnections } from '@kilocode/web-shared/lib/drizzle';
 import { platform_integrations } from '@kilocode/db/schema';
 import { PLATFORM } from '@/lib/integrations/core/constants';
+import {
+  getDiscordGuildId,
+  recordsDiscordGuildCondition,
+} from '@/lib/integrations/discord-service';
 
 const UUID_PATTERN = /^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/i;
 
@@ -93,7 +97,7 @@ async function main(): Promise<void> {
     return;
   }
 
-  const serverId = integration.platform_installation_id ?? integration.platform_account_id ?? null;
+  const serverId = getDiscordGuildId(integration);
   const ownerType = integration.owned_by_user_id
     ? 'user'
     : integration.owned_by_organization_id
@@ -116,13 +120,7 @@ async function main(): Promise<void> {
           and(
             eq(platform_integrations.platform, PLATFORM.DISCORD),
             ne(platform_integrations.id, integrationId),
-            or(
-              eq(platform_integrations.platform_installation_id, serverId),
-              and(
-                eq(platform_integrations.platform_account_id, serverId),
-                isNull(platform_integrations.platform_installation_id)
-              )
-            )
+            recordsDiscordGuildCondition(serverId)
           )
         )
     : [];
@@ -182,13 +180,7 @@ async function main(): Promise<void> {
         eq(platform_integrations.platform, PLATFORM.DISCORD),
         // The delete names the server the command printed, so it removes the row that was
         // read and only while that row still records this server.
-        or(
-          eq(platform_integrations.platform_installation_id, serverId),
-          and(
-            eq(platform_integrations.platform_account_id, serverId),
-            isNull(platform_integrations.platform_installation_id)
-          )
-        )
+        recordsDiscordGuildCondition(serverId)
       )
     )
     .returning({ id: platform_integrations.id });

@@ -1,3 +1,5 @@
+import { type TFunction } from 'i18next';
+import { memo, useCallback, useMemo } from 'react';
 import { useTranslation } from 'react-i18next';
 import { View } from 'react-native';
 
@@ -7,6 +9,8 @@ import { BACKUP_COLLECTIONS, type SshBackup } from '@/lib/ssh/backup-payload';
 import { type SshBackupPlan } from '@/lib/ssh/backup-merge';
 import { forwardLabel } from '@/lib/ssh/forwards';
 import { hostPatternDisplay } from '@/lib/ssh/known-host-pattern';
+
+import { PreviewList } from './preview-list';
 
 const COLLECTION_COPY = {
   hosts: 'ssh.backup.counts.hosts',
@@ -33,6 +37,89 @@ export function SshBackupSummary({ backup }: { backup: SshBackup }) {
   );
 }
 
+const KnownHostPreviewRow = memo(function KnownHostPreviewRow({
+  entry,
+}: {
+  entry: SshBackupPlan['additions']['knownHosts'][number];
+}) {
+  return (
+    <View className="gap-0.5">
+      <Text className="text-sm font-medium text-foreground" numberOfLines={1}>
+        {hostPatternDisplay(entry.hostPattern)}
+      </Text>
+      <Text variant="mono" className="text-xs text-muted-foreground" numberOfLines={1}>
+        {entry.fingerprintSha256}
+      </Text>
+      <Text className="text-xs text-muted-foreground">{entry.keyAlgorithm}</Text>
+    </View>
+  );
+});
+
+const ForwardPreviewRow = memo(function ForwardPreviewRow({
+  forward,
+  hostLabel,
+  t,
+}: {
+  forward: SshBackupPlan['additions']['forwards'][number];
+  hostLabel: string;
+  t: TFunction;
+}) {
+  const direction = t(
+    forward.direction === 'local' ? 'ssh.forwards.localLine' : 'ssh.forwards.remoteLine'
+  );
+  const directionLine = forward.autoStart
+    ? `${direction} · ${t('ssh.forwards.autoStartShort')}`
+    : direction;
+  return (
+    <View className="gap-0.5">
+      <Text className="text-sm font-medium text-foreground" numberOfLines={1}>
+        {forwardLabel(forward)}
+      </Text>
+      <Text className="text-xs text-muted-foreground" numberOfLines={1}>
+        {hostLabel} · {directionLine}
+      </Text>
+    </View>
+  );
+});
+
+const SnippetPreviewRow = memo(function SnippetPreviewRow({
+  snippet,
+  hostLabel,
+  t,
+}: {
+  snippet: SshBackupPlan['additions']['snippets'][number];
+  hostLabel: string | undefined;
+  t: TFunction;
+}) {
+  return (
+    <View className="gap-0.5">
+      <Text className="text-sm font-medium text-foreground" numberOfLines={1}>
+        {snippet.label}
+      </Text>
+      <Text className="text-xs text-muted-foreground" numberOfLines={1}>
+        {snippet.hostId === null
+          ? t('ssh.snippets.everyHost')
+          : (hostLabel ?? t('ssh.snippets.everyHost'))}
+      </Text>
+      <Text variant="mono" className="text-xs text-muted-foreground" numberOfLines={2}>
+        {snippet.command}
+      </Text>
+    </View>
+  );
+});
+
+function knownHostPreviewKey(entry: SshBackupPlan['additions']['knownHosts'][number]): string {
+  return entry.id;
+}
+
+function forwardPreviewKey(forward: SshBackupPlan['additions']['forwards'][number]): string {
+  return forward.id;
+}
+
+function snippetPreviewKey(snippet: SshBackupPlan['additions']['snippets'][number]): string {
+  return snippet.id;
+}
+
 export function SshBackupOutcome({ plan }: { plan: SshBackupPlan }) {
   const { t } = useTranslation();
   let added = 0;
@@ -43,11 +130,36 @@ export function SshBackupOutcome({ plan }: { plan: SshBackupPlan }) {
     { label: 'profiles.importConfigAdded', count: added },
     { label: 'ssh.backup.toSkip', count: plan.conflicts.length },
   ];
-  const hostLabels = new Map(plan.additions.hosts.map(host => [host.id, host.label]));
-  const directionLine = (direction: 'local' | 'remote', autoStart: boolean) => {
-    const label = t(direction === 'local' ? 'ssh.forwards.localLine' : 'ssh.forwards.remoteLine');
-    return autoStart ? `${label} · ${t('ssh.forwards.autoStartShort')}` : label;
-  };
+  const hostLabels = useMemo(
+    () => new Map(plan.additions.hosts.map(host => [host.id, host.label])),
+    [plan.additions.hosts]
+  );
+  const renderKnownHost = useCallback(
+    (entry: SshBackupPlan['additions']['knownHosts'][number]) => (
+      <KnownHostPreviewRow entry={entry} />
+    ),
+    []
+  );
+  const renderForward = useCallback(
+    (forward: SshBackupPlan['additions']['forwards'][number]) => (
+      <ForwardPreviewRow
+        forward={forward}
+        hostLabel={hostLabels.get(forward.hostId) ?? forward.hostId}
+        t={t}
+      />
+    ),
+    [hostLabels, t]
+  );
+  const renderSnippet = useCallback(
+    (snippet: SshBackupPlan['additions']['snippets'][number]) => (
+      <SnippetPreviewRow
+        snippet={snippet}
+        hostLabel={snippet.hostId === null ? undefined : hostLabels.get(snippet.hostId)}
+        t={t}
+      />
+    ),
+    [hostLabels, t]
+  );
   return (
     <Card>
       <Text className="font-semibold">{t('ssh.backup.outcomeTitle')}</Text>
@@ -60,53 +172,31 @@ export function SshBackupOutcome({ plan }: { plan: SshBackupPlan }) {
       {plan.additions.knownHosts.length > 0 ? (
         <View className="gap-2">
           <Text className="text-xs text-muted-foreground">{t('ssh.knownHosts.title')}</Text>
-          {plan.additions.knownHosts.map(entry => (
-            <View key={entry.id} className="gap-0.5">
-              <Text className="text-sm font-medium text-foreground" numberOfLines={1}>
-                {hostPatternDisplay(entry.hostPattern)}
-              </Text>
-              <Text variant="mono" className="text-xs text-muted-foreground" numberOfLines={1}>
-                {entry.fingerprintSha256}
-              </Text>
-              <Text className="text-xs text-muted-foreground">{entry.keyAlgorithm}</Text>
-            </View>
-          ))}
+          <PreviewList
+            rows={plan.additions.knownHosts}
+            rowKey={knownHostPreviewKey}
+            renderRow={renderKnownHost}
+          />
         </View>
       ) : null}
       {plan.additions.forwards.length > 0 ? (
         <View className="gap-2">
           <Text className="text-xs text-muted-foreground">{t('ssh.forwards.title')}</Text>
-          {plan.additions.forwards.map(forward => (
-            <View key={forward.id} className="gap-0.5">
-              <Text className="text-sm font-medium text-foreground" numberOfLines={1}>
-                {forwardLabel(forward)}
-              </Text>
-              <Text className="text-xs text-muted-foreground" numberOfLines={1}>
-                {hostLabels.get(forward.hostId) ?? forward.hostId} ·{' '}
-                {directionLine(forward.direction, forward.autoStart)}
-              </Text>
-            </View>
-          ))}
+          <PreviewList
+            rows={plan.additions.forwards}
+            rowKey={forwardPreviewKey}
+            renderRow={renderForward}
+          />
         </View>
       ) : null}
       {plan.additions.snippets.length > 0 ? (
         <View className="gap-2">
           <Text className="text-xs text-muted-foreground">{t('ssh.backup.counts.snippets')}</Text>
-          {plan.additions.snippets.map(snippet => (
-            <View key={snippet.id} className="gap-0.5">
-              <Text className="text-sm font-medium text-foreground" numberOfLines={1}>
-                {snippet.label}
-              </Text>
-              <Text className="text-xs text-muted-foreground" numberOfLines={1}>
-                {snippet.hostId === null
-                  ? t('ssh.snippets.everyHost')
-                  : (hostLabels.get(snippet.hostId) ?? t('ssh.snippets.everyHost'))}
-              </Text>
-              <Text variant="mono" className="text-xs text-muted-foreground" numberOfLines={2}>
-                {snippet.command}
-              </Text>
-            </View>
-          ))}
+          <PreviewList
+            rows={plan.additions.snippets}
+            rowKey={snippetPreviewKey}
+            renderRow={renderSnippet}
+          />
         </View>
       ) : null}
     </Card>

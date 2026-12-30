@@ -1,8 +1,43 @@
-import { afterEach, expect, it, vi } from 'vitest';
+import { type ReactNode } from 'react';
+import { afterEach, beforeEach, expect, it, vi } from 'vitest';
 
 import { SshBackupOutcome } from '@/components/ssh/backup-summary';
 import { type SshBackupPlan } from '@/lib/ssh/backup-merge';
 import { act, type ReactTestInstance, type ReactTestRenderer, TestRenderer } from '@/test/renderer';
+
+type FlashListProps = {
+  data?: readonly { id: string }[];
+  renderItem?: (info: { item: { id: string } | undefined; index: number }) => ReactNode;
+  keyExtractor?: (item: { id: string } | undefined, index: number) => string;
+  nestedScrollEnabled?: boolean;
+  style?: { flex?: number; height?: number };
+  [key: string]: unknown;
+};
+
+const FLASH_LIST_VIEWPORT_ROWS = 4;
+
+const testState = vi.hoisted(() => ({ flashRenders: [] as { props: FlashListProps }[] }));
+
+vi.mock('@shopify/flash-list', async () => {
+  const { createElement, Fragment } = await import('react');
+  return {
+    FlashList: (props: FlashListProps) => {
+      testState.flashRenders.push({ props });
+      const visible = (props.data ?? []).slice(0, FLASH_LIST_VIEWPORT_ROWS);
+      return createElement(
+        'FlashList',
+        props,
+        ...visible.map((item, index) =>
+          createElement(
+            Fragment,
+            { key: props.keyExtractor?.(item, index) ?? index },
+            props.renderItem?.({ item, index }) ?? null
+          )
+        )
+      );
+    },
+  };
+});
 
 vi.mock('react-i18next', () => ({ useTranslation: () => ({ t: (key: string) => key }) }));
 vi.mock('react-native', () => ({ View: 'View' }));
@@ -83,6 +118,10 @@ function plan(): SshBackupPlan {
   return { incoming: backup, additions: backup, conflicts: [] };
 }
 
+beforeEach(() => {
+  testState.flashRenders.length = 0;
+});
+
 let mounted: ReactTestRenderer | null = null;
 afterEach(() => {
   act(() => {
@@ -111,6 +150,39 @@ function renderedTexts(renderer: ReactTestRenderer): string[] {
   return renderer.root.findAllByType('Text').map(node => textContent(node));
 }
 
+function largePlan(): SshBackupPlan {
+  const additions = plan().additions;
+  const host = additions.hosts[0];
+  const knownHost = additions.knownHosts[0];
+  const snippet = additions.snippets[0];
+  const forward = additions.forwards[0];
+  if (!host || !knownHost || !snippet || !forward) {
+    throw new Error('Missing fixture row');
+  }
+  const large = {
+    ...additions,
+    hosts: [host],
+    knownHosts: Array.from({ length: 12 }, (_, index) => ({
+      ...knownHost,
+      id: `known-${index}`,
+      hostPattern: `host-${index}.test`,
+      fingerprintSha256: `SHA256:${index}`,
+    })),
+    snippets: Array.from({ length: 12 }, (_, index) => ({
+      ...snippet,
+      id: `snippet-${index}`,
+      label: `snippet-${index}`,
+      command: `command-${index}`,
+    })),
+    forwards: Array.from({ length: 12 }, (_, index) => ({
+      ...forward,
+      id: `forward-${index}`,
+      label: `forward-${index}`,
+    })),
+  };
+  return { incoming: large, additions: large, conflicts: [] };
+}
+
 it('previews the exact added known hosts, forwards and snippets before import', () => {
   const renderer = renderOutcome();
   expect(renderedTexts(renderer)).toEqual([
@@ -134,4 +206,34 @@ it('previews the exact added known hosts, forwards and snippets before import', 
     'ssh.snippets.everyHost',
     'global-command',
   ]);
+});
+
+it('bounds large known-host, forward and snippet sections in scrolling viewports', () => {
+  testState.flashRenders.length = 0;
+  const large = largePlan();
+  act(() => {
+    mounted = TestRenderer.create(<SshBackupOutcome plan={large} />);
+  });
+
+  expect(testState.flashRenders).toHaveLength(3);
+  const expectedIds = [
+    Array.from({ length: 12 }, (_, index) => `known-${index}`),
+    Array.from({ length: 12 }, (_, index) => `forward-${index}`),
+    Array.from({ length: 12 }, (_, index) => `snippet-${index}`),
+  ];
+  for (const [sectionIndex, { props }] of testState.flashRenders.entries()) {
+    expect(props.nestedScrollEnabled).toBe(true);
+    expect(props.style).toMatchObject({ flex: 0 });
+    const height = props.style?.height;
+    expect(typeof height).toBe('number');
+    expect(height).toBeGreaterThan(0);
+    expect(props.data?.map(row => row.id)).toEqual(expectedIds[sectionIndex]);
+    const last = props.data?.[11];
+    expect(props.renderItem?.({ item: last, index: 11 })).not.toBeNull();
+    expect(props.renderItem?.({ item: undefined, index: 12 })).toBeNull();
+    expect(props.keyExtractor?.(undefined, 12)).toBe('missing-preview-row:12');
+  }
+
+  const texts = mounted?.root.findAllByType('Text') ?? [];
+  expect(texts).toHaveLength(5 + 3 + FLASH_LIST_VIEWPORT_ROWS * 8);
 });

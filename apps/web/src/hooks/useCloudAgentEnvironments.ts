@@ -218,7 +218,11 @@ export function useEnvironmentBuildStatus(
   );
 }
 
-/** The latest retained build output, refreshed while the build is running. */
+/**
+ * The latest retained build output. The log, not the build status, decides when
+ * to stop: a build that finishes between status polls would otherwise freeze
+ * at the lines fetched before it ended, leaving the failure tail unread.
+ */
 export function useEnvironmentBuildLogs(
   environmentId: string | null,
   buildId: string | null,
@@ -231,7 +235,10 @@ export function useEnvironmentBuildLogs(
   const input = { organizationId, environmentId: environmentId ?? '', buildId: buildId ?? '' };
   const queryOptions = trpc.cloudEnvironments.buildLogs.queryOptions(input, {
     enabled: enabled && !!environmentId && !!buildId,
-    refetchInterval: query => (live && query.state.data?.complete !== true ? BUILD_POLL_MS : false),
+    refetchInterval: query => {
+      if (query.state.data?.complete === true) return false;
+      return live || query.state.data !== undefined ? BUILD_POLL_MS : false;
+    },
   });
 
   return useQuery({

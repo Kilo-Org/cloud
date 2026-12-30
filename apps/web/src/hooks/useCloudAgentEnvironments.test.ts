@@ -117,10 +117,10 @@ describe('useEnvironmentBuildLogs', () => {
 
   function renderHook(trpcClient: TRPCClient<RootRouter>, live = false) {
     let latest: ReturnType<typeof useEnvironmentBuildLogs> | undefined;
-    function Probe() {
+    function Probe({ live: currentLive = live }: { live?: boolean }) {
       latest = useEnvironmentBuildLogs(ENVIRONMENT_ID, BUILD_ID, {
         organizationId: ORGANIZATION_ID,
-        live,
+        live: currentLive,
       });
       return null;
     }
@@ -136,10 +136,26 @@ describe('useEnvironmentBuildLogs', () => {
         )
       );
     });
-    return () => {
+    const getResult = () => {
       if (!latest) throw new Error('Hook did not render');
       return latest;
     };
+    const setLive = (nextLive: boolean) => {
+      act(() => {
+        root?.render(
+          createElement(
+            QueryClientProvider,
+            { client: queryClient },
+            createElement(TRPCProvider, {
+              trpcClient,
+              queryClient,
+              children: createElement(Probe, { live: nextLive }),
+            })
+          )
+        );
+      });
+    };
+    return { getResult, setLive };
   }
 
   it('fetches cursorless first and merges cursor pages into the latest 500 lines', async () => {
@@ -161,7 +177,7 @@ describe('useEnvironmentBuildLogs', () => {
       buildId: BUILD_ID,
     });
 
-    const getResult = renderHook(trpcClient);
+    const { getResult } = renderHook(trpcClient);
     await flush();
 
     const baseInput = {
@@ -171,7 +187,7 @@ describe('useEnvironmentBuildLogs', () => {
     };
     expect(calls).toEqual([baseInput]);
     expect(getResult().data).toEqual(firstPage);
-    expect(getRefetchInterval(queryKey)).toBe(false);
+    expect(getRefetchInterval(queryKey)).toBe(3_000);
 
     await act(async () => {
       await queryClient.refetchQueries({ queryKey, exact: true });
@@ -205,7 +221,7 @@ describe('useEnvironmentBuildLogs', () => {
     });
     queryClient.setQueryData(queryKey, firstPage);
 
-    const getResult = renderHook(trpcClient);
+    const { getResult } = renderHook(trpcClient);
     await flush();
 
     expect(calls).toEqual([
@@ -218,7 +234,7 @@ describe('useEnvironmentBuildLogs', () => {
     expect(getResult().data).toEqual(latestPage);
   });
 
-  it('polls while live and incomplete and stops once the response is complete', async () => {
+  it('polls until the response is complete even after live turns false', async () => {
     const runningPage = logsResponse({
       lines: logLines(1, 5),
       nextCursor: 5,
@@ -236,10 +252,13 @@ describe('useEnvironmentBuildLogs', () => {
       buildId: BUILD_ID,
     });
 
-    renderHook(trpcClient, true);
+    const { setLive } = renderHook(trpcClient, true);
     await flush();
 
     expect(calls).toHaveLength(1);
+    expect(getRefetchInterval(queryKey)).toBe(3_000);
+
+    setLive(false);
     expect(getRefetchInterval(queryKey)).toBe(3_000);
 
     await act(async () => {

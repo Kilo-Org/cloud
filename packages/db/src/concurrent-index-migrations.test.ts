@@ -677,6 +677,32 @@ describe('concurrent index migrations', () => {
     expect(indexedWork * 2).toBeLessThan(unindexedWork);
   });
 
+  it('keeps the api_request_log_2 created_at, id index non-partial and concurrent', () => {
+    const latest = readJournalEntries().at(-1);
+    if (!latest) throw new Error('migration journal is empty');
+    const snapshotPath = path.join(
+      META_DIR,
+      `${latest.idx.toString().padStart(4, '0')}_snapshot.json`
+    );
+    const snapshot = JSON.parse(fs.readFileSync(snapshotPath, 'utf-8')) as {
+      tables: Record<string, { indexes: Record<string, SnapshotIndex> }>;
+    };
+
+    const index =
+      snapshot.tables['public.api_request_log_2']?.indexes['idx_api_request_log_2_created_at_id'];
+    expect(index).toEqual({
+      name: 'idx_api_request_log_2_created_at_id',
+      columns: [
+        { expression: 'created_at', isExpression: false, asc: true, nulls: 'last' },
+        { expression: 'id', isExpression: false, asc: true, nulls: 'last' },
+      ],
+      isUnique: false,
+      concurrently: true,
+      method: 'btree',
+      with: {},
+    });
+  });
+
   it('has no pending schema diff against the latest migration snapshot', async () => {
     const entries = readJournalEntries();
     const latest = entries.at(-1);

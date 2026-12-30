@@ -54,6 +54,11 @@ export function ReactionPickerSheet({
   // the body's layout, which arrives once the native window is presented and
   // can accept focus.
   const titleFocusRequestedRef = useRef(false);
+  // A first presentation mounted visible (the row lazy-mounts the picker on
+  // its first open) still has to wait for the body layout, which only fires
+  // once the native window exists. Only a later presentation — reopening a
+  // picker whose title is already mounted — can focus on the open render.
+  const hasPresentedRef = useRef(false);
   const focusTitle = useCallback(() => {
     if (titleFocusRequestedRef.current) {
       return;
@@ -67,12 +72,15 @@ export function ReactionPickerSheet({
       titleFocusRequestedRef.current = false;
       return;
     }
-    // A first presentation mounts the title a render after `visible` flips, so
-    // there is nothing to focus yet; the body's layout below is that signal.
-    // A reopen keeps the title mounted, which is the earlier signal.
-    if (titleRef.current !== null) {
+    // A first presentation mounts the title a render after `visible` flips —
+    // or, when the picker is lazily mounted visible, in this same commit — so
+    // there is no presented native window to focus yet; the body's layout
+    // below is that signal. A reopen keeps the title mounted, which is the
+    // earlier signal.
+    if (hasPresentedRef.current && titleRef.current !== null) {
       focusTitle();
     }
+    hasPresentedRef.current = true;
   }, [visible, focusTitle]);
 
   const reacted = new Set<string>();

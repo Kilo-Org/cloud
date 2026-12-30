@@ -1,9 +1,14 @@
 import { type ToolPart } from '@kilocode/cloud-agent-sdk';
-import { z } from 'zod';
-
-const toolInputSchema = z.record(z.string(), z.unknown());
 
 const NO_INPUT: Readonly<Record<string, unknown>> = {};
+
+function isPlainRecord(value: unknown): value is Record<string, unknown> {
+  if (value === null || value === undefined) {
+    return false;
+  }
+  const prototype = Object.getPrototypeOf(value);
+  return prototype === Object.prototype || prototype === null;
+}
 
 /**
  * The arguments a tool part carries. The part arrives over the wire and its type
@@ -12,7 +17,7 @@ const NO_INPUT: Readonly<Record<string, unknown>> = {};
  */
 export function toolPartInput(part: ToolPart): Readonly<Record<string, unknown>> {
   const { input } = part.state;
-  return toolInputSchema.safeParse(input).success ? input : NO_INPUT;
+  return isPlainRecord(input) ? input : NO_INPUT;
 }
 
 /** `part` with arguments a reader outside this app can walk; itself when they already are. */

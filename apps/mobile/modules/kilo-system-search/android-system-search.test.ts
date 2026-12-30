@@ -53,6 +53,24 @@ function memberFunctionBody(name: string): string {
   return MODULE_SOURCE.slice(start, end);
 }
 
+/** The body of a top-level `private class Name`. */
+function classBody(name: string): string {
+  const start = MODULE_SOURCE.indexOf(`private class ${name}`);
+  expect(start).toBeGreaterThanOrEqual(0);
+  const end = MODULE_SOURCE.indexOf('\n}\n', start);
+  expect(end).toBeGreaterThan(start);
+  return MODULE_SOURCE.slice(start, end);
+}
+
+/** One method body inside a class body, up to the next indented method declaration. */
+function methodBody(scope: string, marker: string): string {
+  const start = scope.indexOf(marker);
+  expect(start).toBeGreaterThanOrEqual(0);
+  const next = scope.slice(start + marker.length).search(/\n {2}(?:private |override )fun /);
+  const end = next === -1 ? scope.length : start + marker.length + next;
+  return scope.slice(start, end);
+}
+
 describe('platformSchemaRequest', () => {
   const body = platformSchemaRequestBody();
 
@@ -239,8 +257,149 @@ describe('indexed fingerprint ledger', () => {
     );
   });
 
-  it('keeps resolveRoute reading AppSearch directly', () => {
+  it('keeps resolveRoute on one bounded document-id batch instead of enumerating AppSearch', () => {
     const body = memberFunctionBody('resolveRoute');
-    expect(body).toContain('backend.stored()');
+    expect(body).toContain('backend.storedByIds(candidateDocumentIds(identifier))');
+    expect(body).not.toContain('backend.stored()');
+    expect(body).not.toContain('.search(');
+    expect(body.match(/backend\.storedByIds\(/g)).toHaveLength(1);
+  });
+
+  it('uses GetByDocumentIdRequest in both the platform and Jetpack backends', () => {
+    const platformLookup = methodBody(
+      classBody('PlatformSearchBackend'),
+      'override fun storedByIds('
+    );
+    expect(platformLookup).toContain('GetByDocumentIdRequest.Builder(NAMESPACE)');
+    expect(platformLookup).toContain('session.getByDocumentId(request, executor, callback)');
+    expect(platformLookup).not.toContain('.search(');
+
+    const jetpackLookup = methodBody(
+      classBody('JetpackSearchBackend'),
+      'override fun storedByIds('
+    );
+    expect(jetpackLookup).toContain('JetpackGetByIdRequest.Builder(NAMESPACE)');
+    expect(jetpackLookup).toContain('session.getByDocumentIdAsync(request)');
+    expect(jetpackLookup).not.toContain('.search(');
+
+    expect(MODULE_SOURCE).toContain('import android.app.appsearch.GetByDocumentIdRequest');
+    expect(MODULE_SOURCE).toContain(
+      'import androidx.appsearch.app.GetByDocumentIdRequest as JetpackGetByIdRequest'
+    );
+  });
+
+  it('treats RESULT_NOT_FOUND as no match while other batch failures still reject', () => {
+    const platformLookup = methodBody(
+      classBody('PlatformSearchBackend'),
+      'override fun storedByIds('
+    );
+    const jetpackLookup = methodBody(
+      classBody('JetpackSearchBackend'),
+      'override fun storedByIds('
+    );
+    expect(jetpackLookup).toContain('RESULT_NOT_FOUND');
+    expect(jetpackLookup).toContain('throw CodedException');
+
+    const platformAwait = MODULE_SOURCE.slice(
+      MODULE_SOURCE.indexOf('private fun awaitPlatformDocuments('),
+      MODULE_SOURCE.indexOf('private fun <T> awaitPlatformResult(')
+    );
+    expect(platformLookup).toContain('awaitPlatformDocuments');
+    expect(platformAwait).toContain('RESULT_NOT_FOUND');
+    expect(platformAwait).toContain('platformFailure');
+    expect(platformAwait).toContain('timeoutFailure()');
+    expect(platformAwait).toContain('onSystemError');
+  });
+
+  it('keeps candidate ids bounded and preserves route resolution precedence', () => {
+    expect(MODULE_SOURCE).toContain('private const val APP_SCHEME_PREFIX = "kiloapp://"');
+    expect(MODULE_SOURCE).toContain('private const val APP_GROUP_PREFIX = "/(app)/"');
+    const body = memberFunctionBody('candidateDocumentIds');
+    expect(body).toContain('linkedSetOf(identifier)');
+    expect(body).toContain("identifier.indexOf('#')");
+    expect(body).toContain('identifier.substring(qualifiedSeparator + 1)');
+    expect(body).toContain('identifier.startsWith(APP_SCHEME_PREFIX)');
+    expect(body).toContain('candidates += "$APP_GROUP_PREFIX$path"');
+
+    // Deterministic model of the same constant-size candidate derivation and
+    // existing match/return precedence.
+    const appScheme = 'kiloapp://';
+    const appGroup = '/(app)/';
+    const candidateDocumentIds = (identifier: string): string[] => {
+      const candidates = new Set([identifier]);
+      const separator = identifier.indexOf('#');
+      if (separator !== -1 && separator < identifier.length - 1) {
+        candidates.add(identifier.slice(separator + 1));
+      }
+      if (identifier.startsWith(appScheme)) {
+        const path = identifier.slice(appScheme.length);
+        if (path.length > 0) {
+          candidates.add(`${appGroup}${path}`);
+        }
+      }
+      return [...candidates];
+    };
+    type Doc = { id: string; route: string };
+    const qualifiedId = (id: string) => `com.example$kilo-system-search/kilo#${id}`;
+    const resolve = (identifier: string, docs: Doc[]): string | null => {
+      const byId = new Map(docs.map(doc => [doc.id, doc]));
+      const stored = candidateDocumentIds(identifier)
+        .map(id => byId.get(id))
+        .filter((doc): doc is Doc => doc !== undefined);
+      if (identifier.startsWith(appScheme)) {
+        return stored.some(doc => doc.route === identifier) ? identifier : null;
+      }
+      const matched =
+        stored.find(doc => doc.id === identifier || doc.route === identifier) ??
+        stored.find(doc => qualifiedId(doc.id) === identifier);
+      const matchedRoute = matched?.route;
+      if (matchedRoute) {
+        return matchedRoute;
+      }
+      return matched?.id ?? identifier;
+    };
+
+    const session: Doc = {
+      id: '/(app)/agent-chat/session-1',
+      route: 'kiloapp://agent-chat/session-1',
+    };
+    expect(resolve(session.route, [session])).toBe(session.route);
+    expect(resolve('kiloapp://agent-chat/missing', [session])).toBeNull();
+    expect(resolve(session.id, [session])).toBe(session.route);
+    expect(resolve(qualifiedId(session.id), [session])).toBe(session.route);
+    expect(resolve('/(app)/agent-chat/unknown', [session])).toBe('/(app)/agent-chat/unknown');
+
+    const emptyRoute: Doc = { id: '/(app)/pr-review/owner/repo/1', route: '' };
+    expect(resolve(emptyRoute.id, [emptyRoute])).toBe(emptyRoute.id);
+
+    const identifiers = [
+      session.id,
+      qualifiedId(session.id),
+      session.route,
+      '/(app)/security-agent/org/findings/f-1',
+    ];
+    for (const identifier of identifiers) {
+      expect(candidateDocumentIds(identifier).length).toBeLessThanOrEqual(2);
+    }
+    // Resolution reads the same bounded candidate set no matter how large the index is.
+    const smallIndex = [session];
+    const largeIndex = Array.from({ length: 10_000 }, (_, index) => ({
+      id: `/(app)/agent-chat/session-${index + 2}`,
+      route: `kiloapp://agent-chat/session-${index + 2}`,
+    }));
+    const lookupWork = (docs: Doc[]): { reads: number; found: number } => {
+      const byId = new Map(docs.map(doc => [doc.id, doc]));
+      let reads = 0;
+      let found = 0;
+      for (const candidate of candidateDocumentIds(session.route)) {
+        reads += 1;
+        if (byId.get(candidate) !== undefined) {
+          found += 1;
+        }
+      }
+      return { reads, found };
+    };
+    expect(lookupWork([...largeIndex, ...smallIndex])).toEqual({ reads: 2, found: 1 });
+    expect(lookupWork(smallIndex)).toEqual({ reads: 2, found: 1 });
   });
 });

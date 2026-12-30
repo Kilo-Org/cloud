@@ -432,11 +432,259 @@ index 423ab10..76cc60d 100644
        layout.getLineTop(startLine) + textView.paddingTop,
        maxRight,
        layout.getLineBottom(endLine) + textView.paddingTop,
+diff --git a/android/src/main/java/com/swmansion/enriched/markdown/segments/BlockHorizontalScrollView.kt b/android/src/main/java/com/swmansion/enriched/markdown/segments/BlockHorizontalScrollView.kt
+new file mode 100644
+--- /dev/null
++++ b/android/src/main/java/com/swmansion/enriched/markdown/segments/BlockHorizontalScrollView.kt
+@@ -0,0 +1,206 @@
++package com.swmansion.enriched.markdown.segments
++
++import android.content.Context
++import android.os.SystemClock
++import android.view.MotionEvent
++import android.view.ViewConfiguration
++import android.view.ViewParent
++import android.widget.HorizontalScrollView
++import com.facebook.react.uimanager.RootView
++import com.facebook.react.uimanager.RootViewUtil
++import com.facebook.react.uimanager.events.NativeGestureUtil
++import kotlin.math.abs
++
++/**
++ * HorizontalScrollView for wide markdown blocks (tables, code blocks, math) that
++ * cooperates with ancestor React Native Pressable / JSResponderHandler views and
++ * outer vertical scroll containers (ScrollView / FlashList).
++ *
++ * An ancestor React Native Pressable becomes the active JS responder shortly after
++ * ACTION_DOWN and intercepts ACTION_MOVE via JSResponderHandler unless a child
++ * already requested disallow-intercept. Claiming disallow-intercept on ACTION_DOWN
++ * while this block can scroll horizontally lets normal horizontal drags reach
++ * HorizontalScrollView; vertical drags and outward boundary drags release
++ * disallow-intercept so ancestor vertical scroll or back gestures take over.
++ */
++internal class BlockHorizontalScrollView(
++  context: Context,
++) : HorizontalScrollView(context) {
++  private enum class DragState {
++    IDLE,
++    PENDING,
++    HORIZONTAL,
++    RELEASED,
++  }
++
++  private val touchSlop = ViewConfiguration.get(context).scaledTouchSlop
++  private var dragState = DragState.IDLE
++  private var downX = 0f
++  private var downY = 0f
++  private var activePointerId = MotionEvent.INVALID_POINTER_ID
++  private var nativeGestureNotified = false
++  private var lockedParent: ViewParent? = null
++  private var notifiedRootView: RootView? = null
++
++  private fun canScrollAnyDirection(): Boolean =
++    canScrollHorizontally(-1) || canScrollHorizontally(1)
++
++  private fun canScrollForDeltaX(dx: Float): Boolean {
++    // Dragging left (dx < 0) scrolls content right (+1); dragging right (dx > 0) scrolls left (-1).
++    val direction = if (dx < 0f) 1 else -1
++    return canScrollHorizontally(direction)
++  }
++
++  private fun lockAncestors() {
++    val target = parent ?: return
++    lockedParent = target
++    target.requestDisallowInterceptTouchEvent(true)
++  }
++
++  private fun releaseAncestors() {
++    val target = lockedParent ?: parent
++    lockedParent = null
++    target?.requestDisallowInterceptTouchEvent(false)
++  }
++
++  override fun requestDisallowInterceptTouchEvent(disallowIntercept: Boolean) {
++    if (!disallowIntercept && (dragState == DragState.PENDING || dragState == DragState.HORIZONTAL)) {
++      // Let a child (such as CellTextView cancelling a link tap on drag) allow this
++      // scroller to intercept without unlocking ancestor responders or vertical scrollers.
++      super.requestDisallowInterceptTouchEvent(false)
++      lockAncestors()
++      return
++    }
++    super.requestDisallowInterceptTouchEvent(disallowIntercept)
++  }
++
++  override fun dispatchTouchEvent(event: MotionEvent): Boolean {
++    when (event.actionMasked) {
++      MotionEvent.ACTION_DOWN -> {
++        endNativeGestureIfNeeded(event)
++        lockedParent = null
++        downX = event.x
++        downY = event.y
++        activePointerId = event.getPointerId(0)
++        if (canScrollAnyDirection()) {
++          dragState = DragState.PENDING
++          lockAncestors()
++        } else {
++          dragState = DragState.IDLE
++        }
++      }
++
++      MotionEvent.ACTION_MOVE -> {
++        if (dragState == DragState.PENDING) {
++          val index = event.findPointerIndex(activePointerId)
++          if (index >= 0) {
++            val dx = event.getX(index) - downX
++            val dy = event.getY(index) - downY
++            val absX = abs(dx)
++            val absY = abs(dy)
++            if (absY > touchSlop && absY > absX) {
++              dragState = DragState.RELEASED
++              releaseAncestors()
++            } else if (absX > touchSlop && absX >= absY) {
++              if (canScrollForDeltaX(dx)) {
++                dragState = DragState.HORIZONTAL
++                lockAncestors()
++                notifyNativeGestureStartedIfNeeded(event)
++              } else {
++                dragState = DragState.RELEASED
++                releaseAncestors()
++              }
++            }
++          }
++        }
++      }
++
++      MotionEvent.ACTION_POINTER_UP -> {
++        val liftedIndex = event.actionIndex
++        if (event.getPointerId(liftedIndex) == activePointerId) {
++          val replacementIndex = if (liftedIndex == 0) 1 else 0
++          if (replacementIndex < event.pointerCount) {
++            activePointerId = event.getPointerId(replacementIndex)
++            downX = event.getX(replacementIndex)
++            downY = event.getY(replacementIndex)
++          }
++        }
++      }
++
++      MotionEvent.ACTION_UP, MotionEvent.ACTION_CANCEL -> {
++        if (dragState == DragState.PENDING || dragState == DragState.HORIZONTAL) {
++          releaseAncestors()
++        }
++        endNativeGestureIfNeeded(event)
++        dragState = DragState.IDLE
++        activePointerId = MotionEvent.INVALID_POINTER_ID
++      }
++    }
++
++    val handled = super.dispatchTouchEvent(event)
++
++    if (dragState == DragState.PENDING || dragState == DragState.HORIZONTAL) {
++      lockAncestors()
++    }
++
++    return handled
++  }
++
++  override fun onInterceptTouchEvent(ev: MotionEvent): Boolean {
++    if (dragState == DragState.RELEASED) {
++      return false
++    }
++    val intercepted = super.onInterceptTouchEvent(ev)
++    if (intercepted && dragState == DragState.PENDING) {
++      dragState = DragState.HORIZONTAL
++      notifyNativeGestureStartedIfNeeded(ev)
++    }
++    return intercepted
++  }
++
++  override fun onTouchEvent(ev: MotionEvent): Boolean {
++    if (dragState == DragState.RELEASED) {
++      return false
++    }
++    return super.onTouchEvent(ev)
++  }
++
++  private fun notifyNativeGestureStartedIfNeeded(event: MotionEvent) {
++    if (!nativeGestureNotified) {
++      nativeGestureNotified = true
++      notifiedRootView = RootViewUtil.getRootView(this)
++      NativeGestureUtil.notifyNativeGestureStarted(this, event)
++    }
++  }
++
++  override fun onDetachedFromWindow() {
++    if (dragState == DragState.PENDING || dragState == DragState.HORIZONTAL) {
++      releaseAncestors()
++    }
++    if (nativeGestureNotified) {
++      val now = SystemClock.uptimeMillis()
++      val cancelEvent = MotionEvent.obtain(now, now, MotionEvent.ACTION_CANCEL, downX, downY, 0)
++      try {
++        endNativeGestureIfNeeded(cancelEvent)
++      } finally {
++        cancelEvent.recycle()
++      }
++    }
++    dragState = DragState.IDLE
++    activePointerId = MotionEvent.INVALID_POINTER_ID
++    super.onDetachedFromWindow()
++  }
++
++  private fun endNativeGestureIfNeeded(event: MotionEvent) {
++    if (nativeGestureNotified) {
++      nativeGestureNotified = false
++      val root = notifiedRootView
++      notifiedRootView = null
++      if (root != null) {
++        root.onChildEndedNativeGesture(this, event)
++      } else {
++        NativeGestureUtil.notifyNativeGestureEnded(this, event)
++      }
++    }
++  }
++}
+diff --git a/android/src/main/java/com/swmansion/enriched/markdown/segments/CodeBlockContainerView.kt b/android/src/main/java/com/swmansion/enriched/markdown/segments/CodeBlockContainerView.kt
+--- a/android/src/main/java/com/swmansion/enriched/markdown/segments/CodeBlockContainerView.kt
++++ b/android/src/main/java/com/swmansion/enriched/markdown/segments/CodeBlockContainerView.kt
+@@ -21,7 +21,6 @@ import android.view.GestureDetector
+ import android.view.MotionEvent
+ import android.view.View
+ import android.widget.FrameLayout
+-import android.widget.HorizontalScrollView
+ import android.widget.ImageView
+ import androidx.appcompat.widget.AppCompatImageButton
+ import androidx.appcompat.widget.AppCompatTextView
+@@ -101,7 +100,7 @@ class CodeBlockContainerView(
+     }
+ 
+   private val scrollView =
+-    HorizontalScrollView(context).apply {
++    BlockHorizontalScrollView(context).apply {
+       isHorizontalScrollBarEnabled = true
+       overScrollMode = View.OVER_SCROLL_NEVER
+       if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.Q) {
 diff --git a/android/src/main/java/com/swmansion/enriched/markdown/segments/TableContainerView.kt b/android/src/main/java/com/swmansion/enriched/markdown/segments/TableContainerView.kt
 index 1100ee40de4f..bea1ca971c65 100644
 --- a/android/src/main/java/com/swmansion/enriched/markdown/segments/TableContainerView.kt
 +++ b/android/src/main/java/com/swmansion/enriched/markdown/segments/TableContainerView.kt
-@@ -252,7 +252,9 @@
+@@ -19,7 +19,6 @@ import android.view.Gravity
+ import android.view.MotionEvent
+ import android.view.View
+ import android.widget.FrameLayout
+-import android.widget.HorizontalScrollView
+ import androidx.core.view.ViewCompat
+ import com.swmansion.enriched.markdown.accessibility.AccessibilityLabels
+ import com.swmansion.enriched.markdown.parser.MarkdownASTNode
+@@ -68,7 +67,7 @@ class TableContainerView(
+   var dynamicProps: DynamicBlockProps = DynamicBlockProps()
+ 
+   private val scrollView =
+-    HorizontalScrollView(context).apply {
++    BlockHorizontalScrollView(context).apply {
+       isHorizontalScrollBarEnabled = true
+       overScrollMode = View.OVER_SCROLL_NEVER
+       importantForAccessibility = View.IMPORTANT_FOR_ACCESSIBILITY_NO
+@@ -252,7 +251,9 @@
          isClickable = false
          isLongClickable = false
          isFocusable = true
@@ -447,3 +695,443 @@ index 1100ee40de4f..bea1ca971c65 100644
          importantForAccessibility = View.IMPORTANT_FOR_ACCESSIBILITY_YES
          contentDescription = description
          if (isHeaderRow) ViewCompat.setAccessibilityHeading(this, true)
+diff --git a/android/src/math/java/com/swmansion/enriched/markdown/segments/MathContainerView.kt b/android/src/math/java/com/swmansion/enriched/markdown/segments/MathContainerView.kt
+--- a/android/src/math/java/com/swmansion/enriched/markdown/segments/MathContainerView.kt
++++ b/android/src/math/java/com/swmansion/enriched/markdown/segments/MathContainerView.kt
+@@ -11,7 +11,6 @@ import android.view.View
+ import android.view.ViewGroup.LayoutParams.MATCH_PARENT
+ import android.view.ViewGroup.LayoutParams.WRAP_CONTENT
+ import android.widget.FrameLayout
+-import android.widget.HorizontalScrollView
+ import com.swmansion.enriched.markdown.accessibility.AccessibilityLabels
+ import com.swmansion.enriched.markdown.math.LatexErrorReporter
+ import com.swmansion.enriched.markdown.spans.MathMeasureHelper
+@@ -31,7 +30,7 @@ class MathContainerView(
+ ) : FrameLayout(context),
+   BlockSegmentView {
+   private val mathStyle: MathStyle = styleConfig.mathStyle
+-  private val scrollView = HorizontalScrollView(context)
++  private val scrollView = BlockHorizontalScrollView(context)
+   private var cachedLatex: String = ""
+ 
+   var accessibilityLabels: AccessibilityLabels = AccessibilityLabels()
+diff --git a/android/src/test/java/com/swmansion/enriched/markdown/segments/BlockHorizontalScrollViewTest.kt b/android/src/test/java/com/swmansion/enriched/markdown/segments/BlockHorizontalScrollViewTest.kt
+new file mode 100644
+--- /dev/null
++++ b/android/src/test/java/com/swmansion/enriched/markdown/segments/BlockHorizontalScrollViewTest.kt
+@@ -0,0 +1,415 @@
++package com.swmansion.enriched.markdown.segments
++
++import android.content.Context
++import android.view.MotionEvent
++import android.view.View
++import android.view.View.MeasureSpec
++import android.view.ViewConfiguration
++import android.view.ViewGroup
++import android.widget.FrameLayout
++import android.widget.HorizontalScrollView
++import com.facebook.react.uimanager.RootView
++import org.junit.Assert.assertEquals
++import org.junit.Assert.assertFalse
++import org.junit.Assert.assertTrue
++import org.junit.Test
++import org.junit.runner.RunWith
++import org.robolectric.RobolectricTestRunner
++import org.robolectric.RuntimeEnvironment
++import org.robolectric.annotation.Config
++
++@RunWith(RobolectricTestRunner::class)
++@Config(sdk = [35])
++class BlockHorizontalScrollViewTest {
++  private val context: Context = RuntimeEnvironment.getApplication()
++  private val touchSlop: Int = ViewConfiguration.get(context).scaledTouchSlop
++
++  /**
++   * Mirrors React Native's JSResponderHandler + ReactViewGroup behavior: once JS
++   * claims the responder after ACTION_DOWN, any non-UP event is intercepted unless
++   * a child already called requestDisallowInterceptTouchEvent(true).
++   */
++  private class ResponderInterceptingParent(
++    context: Context,
++  ) : FrameLayout(context) {
++    var jsResponderActive = false
++    var interceptCalls = 0
++    var interceptedMove = false
++    var lastDisallowIntercept: Boolean? = null
++
++    override fun requestDisallowInterceptTouchEvent(disallowIntercept: Boolean) {
++      lastDisallowIntercept = disallowIntercept
++      super.requestDisallowInterceptTouchEvent(disallowIntercept)
++    }
++
++    override fun onInterceptTouchEvent(ev: MotionEvent): Boolean {
++      interceptCalls++
++      if (jsResponderActive && ev.actionMasked != MotionEvent.ACTION_UP) {
++        interceptedMove = true
++        return true
++      }
++      return false
++    }
++
++    override fun onTouchEvent(event: MotionEvent): Boolean = true
++  }
++
++  private class RecordingRootView(
++    context: Context,
++  ) : FrameLayout(context),
++    RootView {
++    var startedCount = 0
++    var endedCount = 0
++
++    override fun onChildStartedNativeGesture(
++      childView: View?,
++      ev: MotionEvent,
++    ) {
++      startedCount++
++    }
++
++    override fun onChildEndedNativeGesture(
++      childView: View,
++      ev: MotionEvent,
++    ) {
++      endedCount++
++    }
++
++    override fun handleException(t: Throwable) {
++      throw RuntimeException(t)
++    }
++  }
++
++  private class InteractiveCell(
++    context: Context,
++    private val contentWidth: Int,
++  ) : View(context) {
++    var releaseLinkOnFirstMove = false
++    private var releasedOnce = false
++
++    init {
++      isClickable = true
++      isLongClickable = true
++    }
++
++    override fun onMeasure(
++      widthMeasureSpec: Int,
++      heightMeasureSpec: Int,
++    ) {
++      setMeasuredDimension(contentWidth, 200)
++    }
++
++    override fun onTouchEvent(event: MotionEvent): Boolean {
++      if (event.actionMasked == MotionEvent.ACTION_DOWN && releaseLinkOnFirstMove) {
++        parent?.requestDisallowInterceptTouchEvent(true)
++      } else if (event.actionMasked == MotionEvent.ACTION_MOVE && releaseLinkOnFirstMove && !releasedOnce) {
++        releasedOnce = true
++        parent?.requestDisallowInterceptTouchEvent(false)
++      }
++      return true
++    }
++  }
++
++  private data class Harness(
++    val root: RecordingRootView,
++    val parent: ResponderInterceptingParent,
++    val scrollView: HorizontalScrollView,
++    val cell: InteractiveCell,
++  )
++
++  private fun createHarness(
++    viewportWidth: Int = 400,
++    contentWidth: Int = 1000,
++    useBlockScrollView: Boolean = true,
++  ): Harness {
++    val root = RecordingRootView(context)
++    val parent = ResponderInterceptingParent(context)
++    val scrollView: HorizontalScrollView =
++      if (useBlockScrollView) BlockHorizontalScrollView(context) else HorizontalScrollView(context)
++    val cell = InteractiveCell(context, contentWidth)
++    scrollView.addView(cell, FrameLayout.LayoutParams(contentWidth, 200))
++    parent.addView(scrollView, FrameLayout.LayoutParams(viewportWidth, 200))
++    root.addView(parent, FrameLayout.LayoutParams(viewportWidth, 600))
++
++    val wSpec = MeasureSpec.makeMeasureSpec(viewportWidth, MeasureSpec.EXACTLY)
++    val hSpec = MeasureSpec.makeMeasureSpec(600, MeasureSpec.EXACTLY)
++    root.measure(wSpec, hSpec)
++    root.layout(0, 0, viewportWidth, 600)
++    assertEquals(contentWidth, cell.width)
++    assertEquals(viewportWidth, scrollView.width)
++    assertEquals(contentWidth > viewportWidth, scrollView.canScrollHorizontally(1))
++    return Harness(root, parent, scrollView, cell)
++  }
++
++  private fun motion(
++    downTime: Long,
++    eventTime: Long,
++    action: Int,
++    x: Float,
++    y: Float,
++  ): MotionEvent = MotionEvent.obtain(downTime, eventTime, action, x, y, 0)
++
++  @Test
++  fun slowHorizontalDragSurvivesActiveJsResponderAndNotifiesRootView() {
++    val h = createHarness()
++    val t0 = 1000L
++
++    // 1. Finger down; JS Pressable becomes responder right after ACTION_DOWN.
++    val down = motion(t0, t0, MotionEvent.ACTION_DOWN, 300f, 100f)
++    h.root.dispatchTouchEvent(down)
++    down.recycle()
++    h.parent.jsResponderActive = true
++
++    // 2. Normal/slow drag in small increments (5px per step, below touchSlop per frame).
++    var x = 300f
++    for (step in 1..40) {
++      x -= 5f
++      val move = motion(t0, t0 + step * 16L, MotionEvent.ACTION_MOVE, x, 100f)
++      h.root.dispatchTouchEvent(move)
++      move.recycle()
++    }
++    val up = motion(t0, t0 + 700L, MotionEvent.ACTION_UP, x, 100f)
++    h.root.dispatchTouchEvent(up)
++    up.recycle()
++
++    assertFalse("Pressable JSResponder must not intercept horizontal table drag", h.parent.interceptedMove)
++    assertTrue("Table must scroll horizontally (got scrollX=${h.scrollView.scrollX})", h.scrollView.scrollX > 100)
++    assertEquals("Native gesture start should notify RN once", 1, h.root.startedCount)
++    assertEquals("Native gesture end should notify RN once on UP", 1, h.root.endedCount)
++  }
++
++  @Test
++  fun stockHorizontalScrollViewIsBlockedByActiveJsResponder() {
++    // Control test proving the harness reproduces the unpatched failure mode.
++    val h = createHarness(useBlockScrollView = false)
++    val t0 = 1000L
++
++    val down = motion(t0, t0, MotionEvent.ACTION_DOWN, 300f, 100f)
++    h.root.dispatchTouchEvent(down)
++    down.recycle()
++    h.parent.jsResponderActive = true
++
++    var x = 300f
++    for (step in 1..40) {
++      x -= 5f
++      val move = motion(t0, t0 + step * 16L, MotionEvent.ACTION_MOVE, x, 100f)
++      h.root.dispatchTouchEvent(move)
++      move.recycle()
++    }
++    val up = motion(t0, t0 + 700L, MotionEvent.ACTION_UP, x, 100f)
++    h.root.dispatchTouchEvent(up)
++    up.recycle()
++
++    assertTrue("Unpatched HorizontalScrollView is intercepted by JSResponder", h.parent.interceptedMove)
++    assertEquals("Unpatched HorizontalScrollView scrolls 0px", 0, h.scrollView.scrollX)
++  }
++
++  @Test
++  fun verticalDragReleasesAncestorInterceptionWithoutHorizontalScroll() {
++    val h = createHarness()
++    val t0 = 2000L
++
++    val down = motion(t0, t0, MotionEvent.ACTION_DOWN, 200f, 100f)
++    h.root.dispatchTouchEvent(down)
++    down.recycle()
++
++    // Vertical move exceeding touchSlop with slight horizontal drift.
++    val dy = (touchSlop + 20).toFloat()
++    val move1 = motion(t0, t0 + 16L, MotionEvent.ACTION_MOVE, 200f - 4f, 100f + dy)
++    h.root.dispatchTouchEvent(move1)
++    move1.recycle()
++
++    assertEquals(false, h.parent.lastDisallowIntercept)
++    assertEquals(0, h.scrollView.scrollX)
++    assertEquals(0, h.root.startedCount)
++
++    val up = motion(t0, t0 + 32L, MotionEvent.ACTION_UP, 196f, 100f + dy)
++    h.root.dispatchTouchEvent(up)
++    up.recycle()
++  }
++
++  @Test
++  fun stationaryLongPressDoesNotCancelJsGesture() {
++    val h = createHarness()
++    val t0 = 3000L
++
++    val down = motion(t0, t0, MotionEvent.ACTION_DOWN, 200f, 100f)
++    h.root.dispatchTouchEvent(down)
++    down.recycle()
++
++    val jitter = motion(t0, t0 + 250L, MotionEvent.ACTION_MOVE, 201f, 101f)
++    h.root.dispatchTouchEvent(jitter)
++    jitter.recycle()
++
++    val up = motion(t0, t0 + 600L, MotionEvent.ACTION_UP, 201f, 101f)
++    h.root.dispatchTouchEvent(up)
++    up.recycle()
++
++    assertEquals("Stationary hold must not cancel Pressable long-press", 0, h.root.startedCount)
++    assertEquals(0, h.root.endedCount)
++    assertEquals(0, h.scrollView.scrollX)
++  }
++
++  @Test
++  fun outwardDragAtLeftEdgeReleasesAncestor() {
++    val h = createHarness()
++    val t0 = 4000L
++
++    val down = motion(t0, t0, MotionEvent.ACTION_DOWN, 100f, 100f)
++    h.root.dispatchTouchEvent(down)
++    down.recycle()
++
++    val move = motion(t0, t0 + 16L, MotionEvent.ACTION_MOVE, 100f + touchSlop + 10f, 100f)
++    h.root.dispatchTouchEvent(move)
++    move.recycle()
++
++    assertEquals(false, h.parent.lastDisallowIntercept)
++    assertEquals(0, h.root.startedCount)
++  }
++
++  @Test
++  fun narrowNonOverflowingBlockDoesNotClaimTouch() {
++    val h = createHarness(viewportWidth = 400, contentWidth = 300)
++    val t0 = 5000L
++
++    val down = motion(t0, t0, MotionEvent.ACTION_DOWN, 150f, 100f)
++    h.root.dispatchTouchEvent(down)
++    down.recycle()
++
++    assertEquals(null, h.parent.lastDisallowIntercept)
++  }
++
++  @Test
++  fun childReleasingLinkTouchDoesNotUnlockAncestorResponder() {
++    val h = createHarness()
++    h.cell.releaseLinkOnFirstMove = true
++    val t0 = 6000L
++
++    val down = motion(t0, t0, MotionEvent.ACTION_DOWN, 300f, 100f)
++    h.root.dispatchTouchEvent(down)
++    down.recycle()
++    h.parent.jsResponderActive = true
++
++    var x = 300f
++    for (step in 1..40) {
++      x -= 5f
++      val move = motion(t0, t0 + step * 16L, MotionEvent.ACTION_MOVE, x, 100f)
++      h.root.dispatchTouchEvent(move)
++      move.recycle()
++    }
++    val up = motion(t0, t0 + 700L, MotionEvent.ACTION_UP, x, 100f)
++    h.root.dispatchTouchEvent(up)
++    up.recycle()
++
++    assertFalse("Releasing child link tap must not unlock ancestor JSResponder", h.parent.interceptedMove)
++    assertTrue("Table must still scroll horizontally after link tap cancels", h.scrollView.scrollX > 100)
++  }
++
++  @Test
++  fun actionCancelEndsNativeGestureCleanly() {
++    val h = createHarness()
++    val t0 = 7000L
++
++    val down = motion(t0, t0, MotionEvent.ACTION_DOWN, 300f, 100f)
++    h.root.dispatchTouchEvent(down)
++    down.recycle()
++
++    val move = motion(t0, t0 + 16L, MotionEvent.ACTION_MOVE, 300f - touchSlop - 10f, 100f)
++    h.root.dispatchTouchEvent(move)
++    move.recycle()
++    assertEquals(1, h.root.startedCount)
++
++    val cancel = motion(t0, t0 + 32L, MotionEvent.ACTION_CANCEL, 200f, 100f)
++    h.root.dispatchTouchEvent(cancel)
++    cancel.recycle()
++    assertEquals(1, h.root.endedCount)
++  }
++
++  @Test
++  fun scrollingBackLeftFromOffsetSurvivesActiveJsResponder() {
++    val h = createHarness()
++    h.scrollView.scrollTo(300, 0)
++    assertTrue(h.scrollView.canScrollHorizontally(-1))
++    val t0 = 8000L
++
++    val down = motion(t0, t0, MotionEvent.ACTION_DOWN, 100f, 100f)
++    h.root.dispatchTouchEvent(down)
++    down.recycle()
++    h.parent.jsResponderActive = true
++
++    var x = 100f
++    for (step in 1..40) {
++      x += 5f
++      val move = motion(t0, t0 + step * 16L, MotionEvent.ACTION_MOVE, x, 100f)
++      h.root.dispatchTouchEvent(move)
++      move.recycle()
++    }
++    val up = motion(t0, t0 + 700L, MotionEvent.ACTION_UP, x, 100f)
++    h.root.dispatchTouchEvent(up)
++    up.recycle()
++
++    assertFalse("Pressable JSResponder must not intercept return horizontal drag", h.parent.interceptedMove)
++    assertTrue("Table must scroll back left (got scrollX=${h.scrollView.scrollX})", h.scrollView.scrollX < 200)
++    assertEquals(1, h.root.startedCount)
++    assertEquals(1, h.root.endedCount)
++  }
++
++  @Test
++  fun actionUpAndCancelReleaseAncestorDisallowInterceptLock() {
++    val h = createHarness()
++    val t0 = 9000L
++
++    val down = motion(t0, t0, MotionEvent.ACTION_DOWN, 250f, 100f)
++    h.root.dispatchTouchEvent(down)
++    down.recycle()
++    assertEquals(true, h.parent.lastDisallowIntercept)
++
++    val up = motion(t0, t0 + 50L, MotionEvent.ACTION_UP, 250f, 100f)
++    h.root.dispatchTouchEvent(up)
++    up.recycle()
++    assertEquals(false, h.parent.lastDisallowIntercept)
++
++    val down2 = motion(t0 + 100L, t0 + 100L, MotionEvent.ACTION_DOWN, 250f, 100f)
++    h.root.dispatchTouchEvent(down2)
++    down2.recycle()
++    assertEquals(true, h.parent.lastDisallowIntercept)
++
++    val cancel = motion(t0 + 120L, t0 + 120L, MotionEvent.ACTION_CANCEL, 250f, 100f)
++    h.root.dispatchTouchEvent(cancel)
++    cancel.recycle()
++    assertEquals(false, h.parent.lastDisallowIntercept)
++  }
++
++  @Test
++  fun detachMidDragReleasesLockAndEndsNativeGesture() {
++    val h = createHarness()
++    val t0 = 10000L
++
++    val down = motion(t0, t0, MotionEvent.ACTION_DOWN, 300f, 100f)
++    h.root.dispatchTouchEvent(down)
++    down.recycle()
++
++    val move = motion(t0, t0 + 16L, MotionEvent.ACTION_MOVE, 300f - touchSlop - 10f, 100f)
++    h.root.dispatchTouchEvent(move)
++    move.recycle()
++    assertEquals(1, h.root.startedCount)
++    assertEquals(0, h.root.endedCount)
++    assertEquals(true, h.parent.lastDisallowIntercept)
++
++    // Detach directly via onDetachedFromWindow without a prior ACTION_CANCEL.
++    val detachMethod = View::class.java.getDeclaredMethod("onDetachedFromWindow")
++    detachMethod.isAccessible = true
++    detachMethod.invoke(h.scrollView)
++
++    assertEquals(false, h.parent.lastDisallowIntercept)
++    assertEquals(1, h.root.endedCount)
++  }
++
++  @Test
++  fun tableAndCodeBlockContainersWireBlockHorizontalScrollView() {
++    val tableField = TableContainerView::class.java.getDeclaredField("scrollView")
++    val codeField = CodeBlockContainerView::class.java.getDeclaredField("scrollView")
++    assertEquals(BlockHorizontalScrollView::class.java, tableField.type)
++    assertEquals(BlockHorizontalScrollView::class.java, codeField.type)
++  }
++}

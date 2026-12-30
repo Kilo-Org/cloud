@@ -1,0 +1,709 @@
+import Dispatch
+import Foundation
+
+final class TestWorkRecorder {
+  private let lock = NSLock()
+  private var events: [ArtifactWorkEvent] = []
+
+  func record(_ event: ArtifactWorkEvent) {
+    lock.lock()
+    events.append(event)
+    lock.unlock()
+  }
+
+  func reset() {
+    lock.lock()
+    events.removeAll()
+    lock.unlock()
+  }
+
+  func count(_ event: ArtifactWorkEvent) -> Int {
+    lock.lock()
+    defer { lock.unlock() }
+    return events.filter { $0 == event }.count
+  }
+}
+
+final class LockedBool {
+  private let lock = NSLock()
+  private var value: Bool
+
+  init(_ value: Bool) {
+    self.value = value
+  }
+
+  func get() -> Bool {
+    lock.lock()
+    defer { lock.unlock() }
+    return value
+  }
+
+  func set(_ next: Bool) {
+    lock.lock()
+    value = next
+    lock.unlock()
+  }
+}
+
+final class LockedDate {
+  private let lock = NSLock()
+  private var value: Date
+
+  init(_ value: Date) {
+    self.value = value
+  }
+
+  func get() -> Date {
+    lock.lock()
+    defer { lock.unlock() }
+    return value
+  }
+
+  func set(_ next: Date) {
+    lock.lock()
+    value = next
+    lock.unlock()
+  }
+
+  func advance(_ seconds: TimeInterval) {
+    lock.lock()
+    value = value.addingTimeInterval(seconds)
+    lock.unlock()
+  }
+}
+
+final class ManualScheduler {
+  private let lock = NSLock()
+  private var blocks: [() -> Void] = []
+
+  func schedule(_ block: @escaping () -> Void) {
+    lock.lock()
+    blocks.append(block)
+    lock.unlock()
+  }
+
+  var count: Int {
+    lock.lock()
+    defer { lock.unlock() }
+    return blocks.count
+  }
+
+  func runNext() -> Bool {
+    lock.lock()
+    let block = blocks.isEmpty ? nil : blocks.removeFirst()
+    lock.unlock()
+    block?()
+    return block != nil
+  }
+}
+
+final class CreationDates {
+  private let lock = NSLock()
+  private var dates: [String: Date] = [:]
+  private let fallback: Date
+
+  init(fallback: Date) {
+    self.fallback = fallback
+  }
+
+  func set(_ name: String, _ date: Date) {
+    lock.lock()
+    dates[name] = date
+    lock.unlock()
+  }
+
+  func get(_ url: URL) -> Date? {
+    lock.lock()
+    defer { lock.unlock() }
+    return dates[url.lastPathComponent] ?? fallback
+  }
+}
+
+func makeTempDirectory(_ prefix: String) -> URL {
+  let url = FileManager.default.temporaryDirectory
+    .appendingPathComponent("\(prefix)-\(UUID().uuidString)", isDirectory: true)
+  try? FileManager.default.createDirectory(at: url, withIntermediateDirectories: true)
+  return url
+}
+
+func manifestData(_ sessions: [[String: Any]]) -> Data {
+  let object: [String: Any] = [
+    "version": 1,
+    "sessions": sessions,
+  ]
+  return try! JSONSerialization.data(withJSONObject: object, options: [.sortedKeys])
+}
+
+func writeManifest(_ data: Data, to root: URL) {
+  let mirrorRoot = root.appendingPathComponent(ArtifactMirror.directoryName, isDirectory: true)
+  try! FileManager.default.createDirectory(at: mirrorRoot, withIntermediateDirectories: true)
+  try! data.write(
+    to: mirrorRoot.appendingPathComponent(ArtifactMirror.manifestFileName, isDirectory: false)
+  )
+}
+
+func makeSession(_ id: String, title: String, files: [(id: String, name: String)]) -> [String: Any] {
+  let fileObjects: [[String: Any]] = files.map { file in
+    [
+      "id": file.id,
+      "name": file.name,
+      "mime": "text/plain",
+      "size": 12,
+    ]
+  }
+  return [
+    "id": id,
+    "title": title,
+    "files": fileObjects,
+  ]
+}
+
+@main struct ArtifactsFileProviderMirrorTests {
+  static func main() {
+    testRepeatedLookupsAndEnumerationWorkCounts()
+    testDuplicateLookupAndFilenameSemantics()
+    testSnapshotCacheTTLAndInvalidation()
+    testOlderLoadCannotOverwriteNewerSnapshot()
+    testInvalidatedLoadCannotRepopulateCache()
+    testVisibilityRevalidationDuringLoad()
+    testBulkMetadataAndFallback()
+    testStagingSkipsActiveCopiesAndLifetime()
+    testStagingThrottleCoalesceAndTeardown()
+    print("ArtifactsFileProviderMirror: all checks passed")
+  }
+
+  private static func testRepeatedLookupsAndEnumerationWorkCounts() {
+    let root = makeTempDirectory("artifact-mirror-lookups")
+    defer { try? FileManager.default.removeItem(at: root) }
+    let sessionDirectory = root.appendingPathComponent(
+      "\(ArtifactMirror.directoryName)/\(ArtifactMirror.sessionsDirectoryName)/s0",
+      isDirectory: true
+    )
+    try! FileManager.default.createDirectory(at: sessionDirectory, withIntermediateDirectories: true)
+
+    let fileCount = 200
+    var files: [(id: String, name: String)] = []
+    for index in 0..<fileCount {
+      let id = "f\(index)"
+      files.append((id: id, name: "file-\(index).txt"))
+      let bytes = index == fileCount - 1 ? "hello world\n" : "x"
+      try! bytes.write(to: sessionDirectory.appendingPathComponent(id), atomically: true, encoding: .utf8)
+    }
+    writeManifest(manifestData([makeSession("s0", title: "Session", files: files)]), to: root)
+
+    let recorder = TestWorkRecorder()
+    let now = Date(timeIntervalSince1970: 1_700_000_000)
+    let mirror = ArtifactMirror(
+      rootURL: { root.appendingPathComponent(ArtifactMirror.directoryName, isDirectory: true) },
+      isWithheld: { _ in false },
+      clock: { now },
+      workObserver: { recorder.record($0) }
+    )
+
+    let lookupCount = 100
+    for _ in 0..<lookupCount {
+      let item = mirror.fileItem(sessionId: "s0", fileId: "f\(fileCount - 1)")
+      precondition(item != nil, "indexed file lookup returns an item")
+      precondition(item?.file.name == "file-\(fileCount - 1).txt", "lookup returns the file")
+      precondition(item?.filename == "file-\(fileCount - 1).txt", "lookup resolves the filename")
+      precondition(item?.metadata?.size == 12, "lookup reads the file metadata")
+    }
+
+    // Indexed lookup visits one file element per lookup; a linear scan of the
+    // 200 files would visit about 20,000.
+    precondition(
+      recorder.count(.fileElement) <= lookupCount + 10,
+      "repeated lookups stay indexed (visited \(recorder.count(.fileElement)) elements)"
+    )
+    precondition(recorder.count(.manifestRead) == 1, "one manifest read warms the snapshot")
+    precondition(recorder.count(.manifestDecode) == 1, "one manifest decode warms the snapshot")
+    precondition(recorder.count(.snapshotIndex) == 1, "indexes build once per snapshot")
+    precondition(recorder.count(.lockProbe) >= lookupCount, "App Lock is probed on every request")
+
+    recorder.reset()
+    let items = mirror.sessionItems(sessionId: "s0")
+    precondition(items.count == fileCount, "enumeration preserves every manifest entry")
+    for (index, item) in items.enumerated() {
+      precondition(item.file.id == "f\(index)", "enumeration preserves manifest order")
+      precondition(item.filename == "file-\(index).txt", "enumeration keeps resolved filenames")
+      precondition(item.metadata != nil, "enumeration collects file metadata")
+      precondition(item.sourceURL?.lastPathComponent == "f\(index)", "source URLs match entries")
+    }
+    precondition(recorder.count(.directoryEnumeration) == 1, "enumeration traverses once")
+    precondition(recorder.count(.sessionDirectoryResolve) == 1, "session directory resolves once")
+    precondition(recorder.count(.fallbackFileAttribute) == 0, "bulk traversal needs no fallback")
+    precondition(recorder.count(.fileAttributeLookup) == 0, "bulk traversal reads prefetched metadata")
+    precondition(recorder.count(.manifestRead) == 0, "enumeration reuses the snapshot cache")
+  }
+
+  private static func testDuplicateLookupAndFilenameSemantics() {
+    let root = makeTempDirectory("artifact-mirror-duplicates")
+    defer { try? FileManager.default.removeItem(at: root) }
+    let firstSession = makeSession("dup", title: "First", files: [
+      (id: "same", name: "report.txt"),
+      (id: "same", name: "ignored.txt"),
+    ])
+    let secondSession = makeSession("dup", title: "Second", files: [
+      (id: "only", name: "second.txt"),
+    ])
+    let namesSession = makeSession("names", title: "Names", files: [
+      (id: "a", name: "report.txt"),
+      (id: "b", name: "report.txt"),
+      (id: "c", name: "report.txt"),
+      (id: "d", name: "report.txt"),
+    ])
+    writeManifest(manifestData([firstSession, secondSession, namesSession]), to: root)
+
+    let now = Date(timeIntervalSince1970: 1_700_000_000)
+    let mirror = ArtifactMirror(
+      rootURL: { root.appendingPathComponent(ArtifactMirror.directoryName, isDirectory: true) },
+      isWithheld: { _ in false },
+      clock: { now }
+    )
+    precondition(mirror.session(id: "dup")?.title == "First", "first duplicate session wins")
+    let file = mirror.file(sessionId: "dup", fileId: "same")
+    precondition(file?.name == "report.txt", "first duplicate file wins")
+    let item = mirror.fileItem(sessionId: "dup", fileId: "same")
+    precondition(item?.file.name == "report.txt", "combined lookup keeps first duplicate file")
+    precondition(item?.filename != nil, "combined lookup resolves a filename")
+
+    let items = mirror.sessionItems(sessionId: "dup")
+    precondition(items.count == 2, "duplicate-id files stay listed")
+    precondition(mirror.sessions().count == 3, "root keeps duplicate sessions in order")
+
+    let namedItems = mirror.sessionItems(sessionId: "names")
+    precondition(
+      namedItems.map { $0.filename }
+        == ["report.txt", "report (2).txt", "report (3).txt", "report (4).txt"],
+      "duplicate filenames disambiguate in manifest order"
+    )
+    precondition(
+      namedItems.map { $0.file.id } == ["a", "b", "c", "d"],
+      "all uniquely identified files stay listed"
+    )
+  }
+
+  private static func testSnapshotCacheTTLAndInvalidation() {
+    let root = makeTempDirectory("artifact-mirror-ttl")
+    defer { try? FileManager.default.removeItem(at: root) }
+    let sessionA = makeSession("session-a", title: "A", files: [])
+    writeManifest(manifestData([sessionA]), to: root)
+
+    let recorder = TestWorkRecorder()
+    let clock = LockedDate(Date(timeIntervalSince1970: 1_700_000_000))
+    let withheld = LockedBool(false)
+    let mirror = ArtifactMirror(
+      rootURL: { root.appendingPathComponent(ArtifactMirror.directoryName, isDirectory: true) },
+      isWithheld: { _ in withheld.get() },
+      clock: { clock.get() },
+      workObserver: { recorder.record($0) }
+    )
+
+    precondition(mirror.session(id: "session-a") != nil, "initial manifest loads")
+    precondition(recorder.count(.manifestRead) == 1, "first load reads the manifest")
+    clock.advance(ArtifactMirror.snapshotCacheTTL / 2)
+    precondition(mirror.session(id: "session-a") != nil, "fresh snapshot answers")
+    precondition(recorder.count(.manifestRead) == 1, "TTL hit reuses the snapshot")
+    precondition(recorder.count(.lockProbe) >= 2, "every cache hit still probes App Lock")
+
+    clock.advance(ArtifactMirror.snapshotCacheTTL)
+    precondition(mirror.session(id: "session-a") != nil, "expired snapshot reloads")
+    precondition(recorder.count(.manifestRead) == 2, "TTL expiry reads the manifest again")
+
+    let sessionB = makeSession("session-b", title: "B", files: [])
+    writeManifest(manifestData([sessionB]), to: root)
+    precondition(mirror.session(id: "session-b") != nil, "manifest change is picked up")
+    precondition(mirror.session(id: "session-a") == nil, "old session disappears after change")
+    precondition(recorder.count(.manifestRead) == 3, "stamp change reads the new manifest")
+
+    mirror.invalidateCache()
+    precondition(mirror.session(id: "session-b") != nil, "teardown invalidation reloads")
+    precondition(recorder.count(.manifestRead) == 4, "explicit invalidation drops the snapshot")
+
+    withheld.set(true)
+    precondition(mirror.session(id: "session-b") == nil, "App Lock withholds the mirror")
+    precondition(mirror.fileURL(sessionId: "session-b", fileId: "x") == nil, "locked file URL is withheld")
+    precondition(recorder.count(.manifestRead) == 4, "withheld request does not read the manifest")
+    withheld.set(false)
+    precondition(mirror.session(id: "session-b") != nil, "unlocking reloads the mirror")
+    precondition(recorder.count(.manifestRead) == 5, "withholding cleared the cache")
+
+    try! Data("{ not json".utf8).write(
+      to: root.appendingPathComponent("\(ArtifactMirror.directoryName)/\(ArtifactMirror.manifestFileName)")
+    )
+    precondition(mirror.session(id: "session-b") == nil, "unreadable manifest reads as absent")
+    writeManifest(manifestData([sessionB]), to: root)
+    precondition(mirror.session(id: "session-b") != nil, "restored manifest loads again")
+    let unsupported: [String: Any] = ["version": ArtifactMirror.supportedManifestVersion + 1, "sessions": [sessionB]]
+    writeManifest(try! JSONSerialization.data(withJSONObject: unsupported), to: root)
+    precondition(mirror.session(id: "session-b") == nil, "unsupported manifest reads as absent")
+  }
+
+  private static func testOlderLoadCannotOverwriteNewerSnapshot() {
+    let root = makeTempDirectory("artifact-mirror-race")
+    defer { try? FileManager.default.removeItem(at: root) }
+    let oldManifest = manifestData([makeSession("old", title: "Old", files: [])])
+    let newManifest = manifestData([
+      makeSession("new", title: "New", files: [("one", "one.txt"), ("two", "two.txt")]),
+    ])
+    writeManifest(oldManifest, to: root)
+
+    let entered = DispatchSemaphore(value: 0)
+    let release = DispatchSemaphore(value: 0)
+    let firstCallLock = NSLock()
+    var firstCall = true
+    let recorder = TestWorkRecorder()
+    let now = Date(timeIntervalSince1970: 1_700_000_000)
+    let mirror = ArtifactMirror(
+      rootURL: { root.appendingPathComponent(ArtifactMirror.directoryName, isDirectory: true) },
+      isWithheld: { _ in false },
+      clock: { now },
+      manifestDataLoader: { url in
+        firstCallLock.lock()
+        let isFirst = firstCall
+        firstCall = false
+        firstCallLock.unlock()
+        if isFirst {
+          entered.signal()
+          release.wait()
+          return oldManifest
+        }
+        return try? Data(contentsOf: url)
+      },
+      workObserver: { recorder.record($0) }
+    )
+
+    let done = DispatchSemaphore(value: 0)
+    var olderResult: ArtifactManifest.Session?
+    DispatchQueue.global().async {
+      olderResult = mirror.session(id: "old")
+      done.signal()
+    }
+    entered.wait()
+    writeManifest(newManifest, to: root)
+    precondition(mirror.session(id: "new") != nil, "newer snapshot publishes while older is loading")
+    release.signal()
+    done.wait()
+    precondition(olderResult == nil, "stale load is rejected on stamp change")
+    precondition(mirror.session(id: "new") != nil, "newer snapshot remains cached")
+    precondition(mirror.session(id: "old") == nil, "older snapshot never overwrites newer")
+  }
+
+  private static func testInvalidatedLoadCannotRepopulateCache() {
+    let root = makeTempDirectory("artifact-mirror-invalidation-race")
+    defer { try? FileManager.default.removeItem(at: root) }
+    let manifest = manifestData([makeSession("s1", title: "One", files: [])])
+    writeManifest(manifest, to: root)
+
+    let entered = DispatchSemaphore(value: 0)
+    let release = DispatchSemaphore(value: 0)
+    let firstCallLock = NSLock()
+    var firstCall = true
+    let recorder = TestWorkRecorder()
+    let now = Date(timeIntervalSince1970: 1_700_000_000)
+    let mirror = ArtifactMirror(
+      rootURL: { root.appendingPathComponent(ArtifactMirror.directoryName, isDirectory: true) },
+      isWithheld: { _ in false },
+      clock: { now },
+      manifestDataLoader: { url in
+        firstCallLock.lock()
+        let isFirst = firstCall
+        firstCall = false
+        firstCallLock.unlock()
+        if isFirst {
+          entered.signal()
+          release.wait()
+          return manifest
+        }
+        return try? Data(contentsOf: url)
+      },
+      workObserver: { recorder.record($0) }
+    )
+
+    let done = DispatchSemaphore(value: 0)
+    var racedResult: ArtifactManifest.Session?
+    DispatchQueue.global().async {
+      racedResult = mirror.session(id: "s1")
+      done.signal()
+    }
+    entered.wait()
+    mirror.invalidateCache()
+    release.signal()
+    done.wait()
+    precondition(racedResult == nil, "invalidated load does not publish")
+    precondition(
+      mirror.session(id: "s1") != nil,
+      "next request reloads instead of reading a repopulated cache"
+    )
+    precondition(recorder.count(.manifestRead) == 2, "invalidated load did not repopulate the cache")
+  }
+
+  private static func testVisibilityRevalidationDuringLoad() {
+    let root = makeTempDirectory("artifact-mirror-visibility-race")
+    defer { try? FileManager.default.removeItem(at: root) }
+    let manifest = manifestData([makeSession("s1", title: "One", files: [])])
+    writeManifest(manifest, to: root)
+
+    let entered = DispatchSemaphore(value: 0)
+    let release = DispatchSemaphore(value: 0)
+    let firstCallLock = NSLock()
+    var firstCall = true
+    let withheld = LockedBool(false)
+    let recorder = TestWorkRecorder()
+    let now = Date(timeIntervalSince1970: 1_700_000_000)
+    let mirror = ArtifactMirror(
+      rootURL: { root.appendingPathComponent(ArtifactMirror.directoryName, isDirectory: true) },
+      isWithheld: { _ in withheld.get() },
+      clock: { now },
+      manifestDataLoader: { url in
+        firstCallLock.lock()
+        let isFirst = firstCall
+        firstCall = false
+        firstCallLock.unlock()
+        if isFirst {
+          entered.signal()
+          release.wait()
+          return manifest
+        }
+        return try? Data(contentsOf: url)
+      },
+      workObserver: { recorder.record($0) }
+    )
+
+    let done = DispatchSemaphore(value: 0)
+    var racedResult: ArtifactManifest.Session?
+    DispatchQueue.global().async {
+      racedResult = mirror.session(id: "s1")
+      done.signal()
+    }
+    entered.wait()
+    withheld.set(true)
+    release.signal()
+    done.wait()
+    precondition(racedResult == nil, "App Lock engaged during a load fails closed")
+    withheld.set(false)
+    precondition(mirror.session(id: "s1") != nil, "later request reloads after unlock")
+    precondition(recorder.count(.manifestRead) == 2, "unpublished load was not cached")
+  }
+
+  private static func testBulkMetadataAndFallback() {
+    let root = makeTempDirectory("artifact-mirror-metadata")
+    defer { try? FileManager.default.removeItem(at: root) }
+    let sessionDirectory = root.appendingPathComponent(
+      "\(ArtifactMirror.directoryName)/\(ArtifactMirror.sessionsDirectoryName)/s0",
+      isDirectory: true
+    )
+    try! FileManager.default.createDirectory(
+      at: sessionDirectory.appendingPathComponent("nested", isDirectory: true),
+      withIntermediateDirectories: true
+    )
+    try! "alpha".write(
+      to: sessionDirectory.appendingPathComponent("a.txt"),
+      atomically: true,
+      encoding: .utf8
+    )
+    try! "bravo-bytes".write(
+      to: sessionDirectory.appendingPathComponent("nested/b.txt"),
+      atomically: true,
+      encoding: .utf8
+    )
+    let files = [
+      (id: "a.txt", name: "a.txt"),
+      (id: "nested/b.txt", name: "b.txt"),
+      (id: "missing.bin", name: "missing.bin"),
+    ]
+    writeManifest(manifestData([makeSession("s0", title: "Session", files: files)]), to: root)
+
+    let recorder = TestWorkRecorder()
+    let now = Date(timeIntervalSince1970: 1_700_000_000)
+    let mirror = ArtifactMirror(
+      rootURL: { root.appendingPathComponent(ArtifactMirror.directoryName, isDirectory: true) },
+      isWithheld: { _ in false },
+      clock: { now },
+      workObserver: { recorder.record($0) }
+    )
+    let items = mirror.sessionItems(sessionId: "s0")
+    precondition(items.map { $0.file.id } == ["a.txt", "nested/b.txt", "missing.bin"], "manifest order")
+    precondition(items[0].metadata?.size == 5, "top-level metadata comes from traversal")
+    precondition(items[1].metadata?.size == 11, "nested file metadata comes from traversal")
+    precondition(items[0].metadata?.modified != nil, "modification date is collected")
+    precondition(items[2].metadata == nil, "missing file reports nil metadata")
+    precondition(items[1].sourceURL?.lastPathComponent == "b.txt", "nested source URL resolves")
+    precondition(recorder.count(.directoryEnumeration) == 1, "one traversal covers the session")
+    precondition(recorder.count(.sessionDirectoryResolve) == 1, "session directory resolved once")
+    precondition(recorder.count(.fallbackFileAttribute) == 0, "working traversal skips fallback")
+
+    recorder.reset()
+    let fallbackMirror = ArtifactMirror(
+      rootURL: { root.appendingPathComponent(ArtifactMirror.directoryName, isDirectory: true) },
+      isWithheld: { _ in false },
+      clock: { now },
+      directoryEnumeratorProvider: { _, _ in nil },
+      workObserver: { recorder.record($0) }
+    )
+    let fallbackItems = fallbackMirror.sessionItems(sessionId: "s0")
+    precondition(fallbackItems.count == 3, "fallback keeps every manifest entry")
+    precondition(fallbackItems[0].metadata?.size == 5, "fallback reads top-level metadata")
+    precondition(fallbackItems[1].metadata?.size == 11, "fallback reads nested metadata")
+    precondition(fallbackItems[2].metadata == nil, "fallback keeps missing metadata nil")
+    precondition(recorder.count(.fallbackFileAttribute) == 3, "fallback probes each file once")
+    precondition(recorder.count(.fileAttributeLookup) == 3, "fallback reads per-file attributes")
+  }
+
+  private static func testStagingSkipsActiveCopiesAndLifetime() {
+    let root = makeTempDirectory("artifact-staging-lifetime")
+    defer { try? FileManager.default.removeItem(at: root) }
+    let source = makeTempDirectory("artifact-staging-source")
+    defer { try? FileManager.default.removeItem(at: source) }
+    let sourceFile = source.appendingPathComponent("source.txt")
+    try! "payload".write(to: sourceFile, atomically: true, encoding: .utf8)
+
+    let now = Date(timeIntervalSince1970: 1_700_000_000)
+    let clock = LockedDate(now)
+    let scheduler = ManualScheduler()
+    let dates = CreationDates(fallback: now)
+    let stager = ArtifactStaging(
+      root: root,
+      clock: { clock.get() },
+      scheduler: { scheduler.schedule($0) },
+      creationDateProvider: { dates.get($0) }
+    )
+
+    let oldDirectory = root.appendingPathComponent("old", isDirectory: true)
+    let boundaryDirectory = root.appendingPathComponent("boundary", isDirectory: true)
+    try! FileManager.default.createDirectory(at: oldDirectory, withIntermediateDirectories: true)
+    try! FileManager.default.createDirectory(at: boundaryDirectory, withIntermediateDirectories: true)
+    dates.set("old", now.addingTimeInterval(-ArtifactStaging.stagedCopyLifetime - 1))
+    dates.set("boundary", now.addingTimeInterval(-ArtifactStaging.stagedCopyLifetime))
+
+    let staged = try! stager.stage(source: sourceFile, filename: "../unsafe")
+    precondition(FileManager.default.fileExists(atPath: staged.path), "staged copy exists")
+    precondition(staged.lastPathComponent == "artifact.bin", "unsafe filename falls back safely")
+    let stagedDirectoryName = staged.deletingLastPathComponent().lastPathComponent
+    dates.set(stagedDirectoryName, now)
+    precondition(scheduler.count == 1, "stage schedules exactly one coalesced sweep")
+    precondition(FileManager.default.fileExists(atPath: oldDirectory.path), "sweep is off the fetch path")
+
+    precondition(scheduler.runNext(), "scheduled sweep runs")
+    precondition(!FileManager.default.fileExists(atPath: oldDirectory.path), "old copy is reaped")
+    precondition(
+      FileManager.default.fileExists(atPath: boundaryDirectory.path),
+      "copy at the lifetime boundary is kept"
+    )
+    precondition(
+      FileManager.default.fileExists(atPath: staged.path),
+      "young staged copy survives the sweep"
+    )
+
+    // A copy still filling its directory is skipped even when its creation date
+    // is already old.
+    let copyEntered = DispatchSemaphore(value: 0)
+    let copyRelease = DispatchSemaphore(value: 0)
+    let activeScheduler = ManualScheduler()
+    let activeStager = ArtifactStaging(
+      root: root,
+      clock: { clock.get() },
+      scheduler: { activeScheduler.schedule($0) },
+      copyItem: { src, dst in
+        copyEntered.signal()
+        copyRelease.wait()
+        try FileManager.default.copyItem(at: src, to: dst)
+      },
+      creationDateProvider: { _ in now.addingTimeInterval(-ArtifactStaging.stagedCopyLifetime - 1) }
+    )
+    let stageDone = DispatchSemaphore(value: 0)
+    var activeStaged: URL?
+    DispatchQueue.global().async {
+      activeStaged = try? activeStager.stage(source: sourceFile, filename: "active.txt")
+      stageDone.signal()
+    }
+    copyEntered.wait()
+    precondition(activeScheduler.count == 1, "in-flight copy scheduled its sweep")
+    let entriesBeforeSweep =
+      (try? FileManager.default.contentsOfDirectory(atPath: root.path)) ?? []
+    precondition(entriesBeforeSweep.count >= 3, "in-flight directory exists before sweep")
+    activeScheduler.runNext()
+    let entriesAfterSweep =
+      (try? FileManager.default.contentsOfDirectory(atPath: root.path)) ?? []
+    precondition(
+      entriesAfterSweep.count == entriesBeforeSweep.count,
+      "sweep skips the directory whose copy is still in flight"
+    )
+    copyRelease.signal()
+    stageDone.wait()
+    precondition(activeStaged != nil, "in-flight copy completes")
+    stager.removeAll()
+    activeStager.removeAll()
+  }
+
+  private static func testStagingThrottleCoalesceAndTeardown() {
+    let root = makeTempDirectory("artifact-staging-throttle")
+    defer { try? FileManager.default.removeItem(at: root) }
+    let sourceDirectory = makeTempDirectory("artifact-staging-throttle-source")
+    defer { try? FileManager.default.removeItem(at: sourceDirectory) }
+    let sourceFile = sourceDirectory.appendingPathComponent("source.txt")
+    try! "bytes".write(to: sourceFile, atomically: true, encoding: .utf8)
+
+    let now = Date(timeIntervalSince1970: 1_700_000_000)
+    let clock = LockedDate(now)
+    let scheduler = ManualScheduler()
+    let dates = CreationDates(fallback: now)
+    let stager = ArtifactStaging(
+      root: root,
+      clock: { clock.get() },
+      scheduler: { scheduler.schedule($0) },
+      creationDateProvider: { dates.get($0) }
+    )
+
+    _ = try! stager.stage(source: sourceFile, filename: "one.txt")
+    _ = try! stager.stage(source: sourceFile, filename: "two.txt")
+    precondition(scheduler.count == 1, "concurrent fetches coalesce into one sweep")
+    precondition(scheduler.runNext(), "coalesced sweep runs")
+    precondition(scheduler.count == 0, "throttled follow-up does not dispatch immediately")
+    _ = try! stager.stage(source: sourceFile, filename: "three.txt")
+    precondition(scheduler.count == 0, "sweeps are throttled within the interval")
+    clock.advance(ArtifactStaging.sweepInterval + 1)
+    _ = try! stager.stage(source: sourceFile, filename: "four.txt")
+    precondition(scheduler.count == 1, "later activity schedules another sweep")
+    precondition(scheduler.runNext(), "later sweep runs")
+
+    // Teardown bumps the generation so a sweep queued before teardown cannot
+    // touch the recreated root, and later activity still reaps abandoned copies.
+    let teardownScheduler = ManualScheduler()
+    let teardownStager = ArtifactStaging(
+      root: root,
+      clock: { clock.get() },
+      scheduler: { teardownScheduler.schedule($0) },
+      creationDateProvider: { dates.get($0) }
+    )
+    clock.advance(ArtifactStaging.sweepInterval + 1)
+    _ = try! teardownStager.stage(source: sourceFile, filename: "five.txt")
+    precondition(teardownScheduler.count == 1, "pre-teardown sweep is queued")
+    teardownStager.removeAll()
+    precondition(!FileManager.default.fileExists(atPath: root.path), "teardown removes the root")
+
+    try! FileManager.default.createDirectory(at: root, withIntermediateDirectories: true)
+    let abandoned = root.appendingPathComponent("abandoned", isDirectory: true)
+    let fresh = root.appendingPathComponent("fresh", isDirectory: true)
+    try! FileManager.default.createDirectory(at: abandoned, withIntermediateDirectories: true)
+    try! FileManager.default.createDirectory(at: fresh, withIntermediateDirectories: true)
+    dates.set("abandoned", clock.get().addingTimeInterval(-ArtifactStaging.stagedCopyLifetime - 1))
+    dates.set("fresh", clock.get())
+
+    precondition(teardownScheduler.runNext(), "pre-teardown sweep runs safely")
+    precondition(
+      FileManager.default.fileExists(atPath: fresh.path),
+      "pre-teardown sweep does not delete post-teardown content"
+    )
+    precondition(teardownScheduler.count == 1, "teardown reschedules a sweep for later activity")
+    precondition(teardownScheduler.runNext(), "rescheduled sweep runs")
+    precondition(
+      !FileManager.default.fileExists(atPath: abandoned.path),
+      "later activity reaps abandoned copies"
+    )
+    precondition(
+      FileManager.default.fileExists(atPath: fresh.path),
+      "fresh directory survives the later sweep"
+    )
+  }
+}

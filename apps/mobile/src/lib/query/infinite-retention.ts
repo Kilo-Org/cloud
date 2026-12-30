@@ -317,8 +317,10 @@ async function refetchFirstPage(query: Query): Promise<void> {
       // The built-in infinite behavior reads the first page param from the
       // cached `pageParams`, so a trimmed query needs this one-page behavior.
       // TanStack only consults `options.behavior` for finite queries, so mark
-      // this single fetch as such and restore the query's own options and type
-      // immediately after the fetch context captures them.
+      // this single fetch as such. Keep those options active for the whole
+      // fetch: retries and resumed paused fetches re-read `query.options` on
+      // every attempt, and restoring the infinite behavior early would make
+      // them fetch from the stale trimmed `pageParams[0]` instead of page one.
       const previousOptions = query.options;
       const customFetchOptions = {
         ...previousOptions,
@@ -326,9 +328,11 @@ async function refetchFirstPage(query: Query): Promise<void> {
         behavior,
         _type: 'finite',
       };
-      const refetch = query.fetch(customFetchOptions as never, fetchOptions);
-      query.setOptions(previousOptions);
-      await refetch;
+      try {
+        await query.fetch(customFetchOptions as never, fetchOptions);
+      } finally {
+        query.setOptions(previousOptions);
+      }
     }
   } catch {
     // A failed page-one refetch keeps the retained pages in place. A reconcile

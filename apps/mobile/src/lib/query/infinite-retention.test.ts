@@ -273,6 +273,63 @@ describe('reconcileFirstPage', () => {
     unsubscribe();
   });
 
+  it('keeps the one-page behavior through a retried page-one refresh', async () => {
+    const queryClient = new QueryClient({ defaultOptions: { queries: { retry: false } } });
+    const calls: number[] = [];
+    const optionsDuringRetry: { pages?: unknown; type?: string }[] = [];
+    let failFirstPage = false;
+    // eslint-disable-next-line require-await -- the recipe pins an async queryFn that fails on demand.
+    const queryFn = async ({ pageParam }: { pageParam: number }): Promise<Page> => {
+      calls.push(pageParam);
+      if (failFirstPage && pageParam === 0) {
+        failFirstPage = false;
+        throw new Error('transient');
+      }
+      return page([{ id: `p${pageParam}`, title: `p${pageParam}` }]);
+    };
+    const observer = new InfiniteQueryObserver(queryClient, {
+      queryKey: fullKey,
+      queryFn,
+      initialPageParam: 0,
+      getNextPageParam: (_lastPage: Page, _pages: Page[], lastPageParam: number) =>
+        lastPageParam + 1,
+      maxPages: 2,
+      retry: 1,
+      retryDelay: () => {
+        const retained = queryClient.getQueryCache().find({ queryKey: fullKey, exact: true });
+        const options = retained?.options as { pages?: unknown; _type?: string } | undefined;
+        optionsDuringRetry.push({ pages: options?.pages, type: options?._type });
+        return 0;
+      },
+    });
+    // eslint-disable-next-line no-empty-function -- a real listener is required to activate the observer; the body is intentionally empty.
+    const unsubscribe = observer.subscribe(() => {});
+
+    await observer.refetch();
+    await observer.fetchNextPage();
+    await observer.fetchNextPage();
+    expect(observer.getCurrentResult().data?.pageParams).toEqual([1, 2]);
+
+    calls.length = 0;
+    failFirstPage = true;
+    await reconcileFirstPage(queryClient, prefix);
+
+    // The one-page override stays active through the retry delay rather than
+    // reverting to the infinite behavior mid-fetch, and the original options
+    // are restored only once the refresh settles.
+    expect(optionsDuringRetry).toEqual([{ pages: 1, type: 'finite' }]);
+    expect(calls).toEqual([0, 0]);
+    expect(observer.getCurrentResult().data).toEqual({
+      pages: [page([{ id: 'p0', title: 'p0' }])],
+      pageParams: [0],
+    });
+    const restored = queryClient.getQueryCache().find({ queryKey: fullKey, exact: true })
+      ?.options as { _type?: string } | undefined;
+    expect(restored?._type).toBe('infinite');
+
+    unsubscribe();
+  });
+
   it('retries a mounted infinite entry whose first load failed with no cached data', async () => {
     const queryClient = new QueryClient({ defaultOptions: { queries: { retry: false } } });
     let fail = true;

@@ -1,3 +1,4 @@
+import * as SecureStore from 'expo-secure-store';
 import { beforeEach, describe, expect, it, vi } from 'vitest';
 
 import {
@@ -8,10 +9,29 @@ import {
   type RecentPr,
   recentPrKey,
   removeRecentPr,
+  resetRecentPrsCacheForTests,
+  subscribeRecentPrsChanges,
   upsertRecentPr,
 } from './recent-prs';
 
+const SCOPE = 'pr-review-recents';
+const ENTRY_KEY = 'entries';
+const LEGACY_MIGRATION_SCOPE = `${SCOPE}:legacy-migration`;
+
 const store = new Map<string, string>();
+const kvStore = new Map<string, string>();
+
+function kvKey(scope: string, key: string): string {
+  return `${scope}\u0000${key}`;
+}
+
+const kvMock = vi.hoisted(() => ({
+  getItem: vi.fn<(scope: string, k: string) => Promise<string | null>>(() => Promise.resolve(null)),
+  setItem: vi.fn<(scope: string, k: string, v: string) => Promise<void>>(() =>
+    Promise.resolve(undefined)
+  ),
+  clearScope: vi.fn<(scope: string) => Promise<void>>(() => Promise.resolve(undefined)),
+}));
 
 vi.mock('expo-secure-store', () => ({
   getItemAsync: vi.fn(async (key: string) => {
@@ -28,6 +48,8 @@ vi.mock('expo-secure-store', () => ({
   }),
 }));
 
+vi.mock('@/lib/persist/encrypted-kv', () => kvMock);
+
 vi.mock('@/lib/storage-keys', () => ({
   ACTIVE_USER_ID_KEY: 'active-user-id',
   LIVE_ACTIVITY_KEY: 'live-activity-enabled',
@@ -36,11 +58,38 @@ vi.mock('@/lib/storage-keys', () => ({
 }));
 
 beforeEach(() => {
-  // Clear the disk mock between tests. The module's write-queue is a
-  // module-level variable that survives across tests; since every test
-  // awaits its own upsert/clear chain before returning, the queue is
-  // always drained before the next test starts.
+  vi.resetAllMocks();
   store.clear();
+  kvStore.clear();
+  resetRecentPrsCacheForTests();
+  vi.mocked(SecureStore.getItemAsync).mockImplementation(async (key: string) => {
+    await Promise.resolve();
+    return store.get(key) ?? null;
+  });
+  vi.mocked(SecureStore.setItemAsync).mockImplementation(async (key: string, value: string) => {
+    await Promise.resolve();
+    store.set(key, value);
+  });
+  vi.mocked(SecureStore.deleteItemAsync).mockImplementation(async (key: string) => {
+    await Promise.resolve();
+    store.delete(key);
+  });
+  kvMock.getItem.mockImplementation(async (scope, k) => {
+    await Promise.resolve();
+    return kvStore.get(kvKey(scope, k)) ?? null;
+  });
+  kvMock.setItem.mockImplementation(async (scope, k, v) => {
+    await Promise.resolve();
+    kvStore.set(kvKey(scope, k), v);
+  });
+  kvMock.clearScope.mockImplementation(async scope => {
+    await Promise.resolve();
+    for (const key of kvStore.keys()) {
+      if (key.startsWith(`${scope}\u0000`)) {
+        kvStore.delete(key);
+      }
+    }
+  });
 });
 
 function makeRecent(overrides: Partial<RecentPr> = {}): RecentPr {
@@ -54,9 +103,18 @@ function makeRecent(overrides: Partial<RecentPr> = {}): RecentPr {
   };
 }
 
+function storedKvRecents(): RecentPr[] {
+  return JSON.parse(kvStore.get(kvKey(SCOPE, ENTRY_KEY)) ?? '[]') as RecentPr[];
+}
+
+function seedLegacyRecents(entries: RecentPr[]): void {
+  store.set(SCOPE, JSON.stringify(entries));
+}
+
 describe('recent-prs', () => {
   it('returns an empty list when nothing has been stored', async () => {
     await expect(getRecentPrs()).resolves.toEqual([]);
+    expect(kvMock.getItem).toHaveBeenCalledWith(SCOPE, ENTRY_KEY);
   });
 
   it('upsert puts a new entry at the front of the list', async () => {
@@ -101,16 +159,39 @@ describe('recent-prs', () => {
     expect(recents).not.toContainEqual(expect.objectContaining({ number: 1, title: 'T1' }));
   });
 
+  it('writes recents only to encrypted KV and persists lists larger than 2048 bytes', async () => {
+    const entries = Array.from({ length: 10 }, (_, index) =>
+      makeRecent({
+        owner: `org/very-long-nested-group-path-segment-${index}`,
+        repo: `repository-with-a-long-realistic-name-${index}`,
+        number: index + 1,
+        title: `A realistically long pull request title that deliberately exceeds a small keychain value ceiling ${index}`,
+        lastOpenedAt: 1_700_000_000_000 + index,
+      })
+    );
+    const writes: Promise<void>[] = [];
+    for (const entry of entries) {
+      writes.push(upsertRecentPr(entry));
+    }
+    await Promise.all(writes);
+
+    const serialized = kvStore.get(kvKey(SCOPE, ENTRY_KEY)) ?? '';
+    expect(serialized.length).toBeGreaterThan(2048);
+    expect(SecureStore.setItemAsync).not.toHaveBeenCalled();
+    expect(storedKvRecents()).toHaveLength(10);
+    await expect(getRecentPrs()).resolves.toHaveLength(10);
+  });
+
   it('treats corrupt stored data as an empty list', async () => {
-    store.set('pr-review-recents', '{not json');
+    kvStore.set(kvKey(SCOPE, ENTRY_KEY), '{not json');
     await expect(getRecentPrs()).resolves.toEqual([]);
   });
 
   it('treats malformed entries (missing fields) as not present', async () => {
     // Mixed bag: one valid entry + an entry missing required fields + a
     // string + null. Only the valid one should survive the parse filter.
-    store.set(
-      'pr-review-recents',
+    kvStore.set(
+      kvKey(SCOPE, ENTRY_KEY),
       JSON.stringify([
         {
           owner: 'octocat',
@@ -127,25 +208,75 @@ describe('recent-prs', () => {
     await expect(getRecentPrs()).resolves.toMatchObject([{ number: 1, title: 'Good' }]);
   });
 
-  it('clearRecentPrs deletes the storage key', async () => {
-    store.set('pr-review-recents', 'placeholder');
+  it('clearRecentPrs clears the encrypted KV scope and the legacy key', async () => {
+    store.set(SCOPE, 'placeholder');
+    kvStore.set(kvKey(SCOPE, ENTRY_KEY), JSON.stringify([makeRecent()]));
+
     await clearRecentPrs();
-    expect(store.has('pr-review-recents')).toBe(false);
+
+    expect(kvMock.clearScope).toHaveBeenCalledWith(SCOPE);
+    expect(kvStore.has(kvKey(SCOPE, ENTRY_KEY))).toBe(false);
+    expect(store.has(SCOPE)).toBe(false);
+  });
+
+  it('migrates legacy SecureStore recents once into KV in order and deletes the legacy key', async () => {
+    const third = makeRecent({ number: 3, title: 'Third' });
+    const second = makeRecent({ number: 2, title: 'Second' });
+    const first = makeRecent({ number: 1, title: 'First', lastResult: 'failed' });
+    seedLegacyRecents([third, second, first]);
+
+    await expect(getRecentPrs()).resolves.toEqual([
+      { ...third, lastResult: 'ok' },
+      { ...second, lastResult: 'ok' },
+      { ...first, lastResult: 'failed' },
+    ]);
+    expect(storedKvRecents()).toEqual([
+      { ...third, lastResult: 'ok' },
+      { ...second, lastResult: 'ok' },
+      { ...first, lastResult: 'failed' },
+    ]);
+    expect(store.has(SCOPE)).toBe(false);
+    expect(SecureStore.setItemAsync).not.toHaveBeenCalled();
+  });
+
+  it('never replays a lingering legacy blob over newer KV state after a refused delete', async () => {
+    vi.useFakeTimers();
+    try {
+      const legacy = [makeRecent({ number: 1, title: 'Legacy' })];
+      seedLegacyRecents(legacy);
+      vi.mocked(SecureStore.deleteItemAsync).mockRejectedValue(new Error('keychain locked'));
+
+      const reading = getRecentPrs();
+      await vi.runAllTimersAsync();
+      await expect(reading).resolves.toMatchObject([{ number: 1, title: 'Legacy' }]);
+      expect(kvStore.get(kvKey(LEGACY_MIGRATION_SCOPE, 'migrated'))).toBe('1');
+
+      // After the KV state is gone, a relaunch must not replay the stale legacy
+      // blob still sitting in the keychain: the durable marker fences it.
+      kvStore.delete(kvKey(SCOPE, ENTRY_KEY));
+      resetRecentPrsCacheForTests();
+      await expect(getRecentPrs()).resolves.toEqual([]);
+
+      // A new write after the marker is allowed and is not overwritten by the
+      // lingering legacy copy on the next launch.
+      await upsertRecentPr(makeRecent({ number: 2, title: 'Newer' }));
+      resetRecentPrsCacheForTests();
+      await expect(getRecentPrs()).resolves.toMatchObject([{ number: 2, title: 'Newer' }]);
+    } finally {
+      vi.useRealTimers();
+    }
   });
 
   it('parseRecents reads a legacy entry without lastResult as ok', async () => {
-    store.set(
-      'pr-review-recents',
-      JSON.stringify([
-        {
-          owner: 'octocat',
-          repo: 'hello',
-          number: 1,
-          title: 'Legacy',
-          lastOpenedAt: 1_700_000_000_000,
-        },
-      ])
-    );
+    seedLegacyRecents([
+      {
+        owner: 'octocat',
+        repo: 'hello',
+        number: 1,
+        title: 'Legacy',
+        lastOpenedAt: 1_700_000_000_000,
+      },
+    ]);
     await expect(getRecentPrs()).resolves.toMatchObject([{ number: 1, lastResult: 'ok' }]);
   });
 
@@ -156,11 +287,30 @@ describe('recent-prs', () => {
     await expect(getRecentPrs()).resolves.toMatchObject([{ number: 1, lastResult: 'ok' }]);
   });
 
-  it('markRecentPrFailed flips an existing entry to failed', async () => {
-    await upsertRecentPr(makeRecent({ repo: 'hello', number: 1, title: 'One' }));
+  it('markRecentPrFailed flips an existing entry to failed without reordering', async () => {
+    const timestamp = 1_700_000_000_000;
+    await upsertRecentPr(
+      makeRecent({ repo: 'hello', number: 1, title: 'One', lastOpenedAt: timestamp })
+    );
+    await upsertRecentPr(
+      makeRecent({ repo: 'hello', number: 2, title: 'Two', lastOpenedAt: timestamp })
+    );
     await markRecentPrFailed({ owner: 'octocat', repo: 'hello', number: 1 });
 
-    await expect(getRecentPrs()).resolves.toMatchObject([{ number: 1, lastResult: 'failed' }]);
+    await expect(getRecentPrs()).resolves.toMatchObject([
+      { number: 2, lastResult: 'ok' },
+      { number: 1, lastResult: 'failed' },
+    ]);
+  });
+
+  it('preserves exact ordering across identical-timestamp upserts', async () => {
+    const timestamp = 1_700_000_000_000;
+    await upsertRecentPr(makeRecent({ number: 1, title: 'One', lastOpenedAt: timestamp }));
+    await upsertRecentPr(makeRecent({ number: 2, title: 'Two', lastOpenedAt: timestamp }));
+    await upsertRecentPr(makeRecent({ number: 3, title: 'Three', lastOpenedAt: timestamp }));
+
+    const recents = await getRecentPrs();
+    expect(recents.map(entry => entry.number)).toEqual([3, 2, 1]);
   });
 
   it('removeRecentPr deletes one entry and keeps the rest', async () => {
@@ -278,7 +428,7 @@ describe('recent-prs', () => {
 
   it('parseRecents keeps platform and instanceHint of stored provider entries', async () => {
     store.set(
-      'pr-review-recents',
+      SCOPE,
       JSON.stringify([
         {
           owner: 'group',
@@ -303,6 +453,70 @@ describe('recent-prs', () => {
         instanceHint: 'https://gitlab.acme.dev',
       },
     ]);
+  });
+
+  it('drops an upsert still in flight when a clear starts', async () => {
+    const writing = Promise.withResolvers<undefined>();
+    const release = Promise.withResolvers<undefined>();
+    kvMock.setItem.mockImplementationOnce(async (scope, k, v) => {
+      writing.resolve(undefined);
+      await release.promise;
+      kvStore.set(kvKey(scope, k), v);
+    });
+
+    const upserting = upsertRecentPr(makeRecent({ number: 1, title: 'One' }));
+    await writing.promise;
+    const clearing = clearRecentPrs();
+    release.resolve(undefined);
+    await Promise.all([upserting, clearing]);
+
+    expect(storedKvRecents()).toEqual([]);
+    expect(store.has(SCOPE)).toBe(false);
+  });
+
+  it('notifies listeners only when a clear lands', async () => {
+    vi.useFakeTimers();
+    try {
+      kvStore.set(
+        kvKey(SCOPE, ENTRY_KEY),
+        JSON.stringify([makeRecent({ number: 1, title: 'One' })])
+      );
+      const listener = vi.fn<() => void>();
+      const unsubscribe = subscribeRecentPrsChanges(listener);
+      kvMock.clearScope.mockRejectedValue(new Error('database locked'));
+
+      const clearing = (async () => {
+        try {
+          await clearRecentPrs();
+          return undefined;
+        } catch (error: unknown) {
+          return error;
+        }
+      })();
+      await vi.runAllTimersAsync();
+      expect(await clearing).toBeInstanceOf(Error);
+      expect(listener).not.toHaveBeenCalled();
+
+      // The failed clear latched mutations off, so queued pre-clear work
+      // cannot repopulate or overwrite the surviving entries.
+      await upsertRecentPr(makeRecent({ number: 2, title: 'Two' }));
+      expect(storedKvRecents()).toMatchObject([{ number: 1 }]);
+
+      // A later clear that lands releases the latch and notifies.
+      kvMock.clearScope.mockImplementation(async scope => {
+        await Promise.resolve();
+        for (const key of kvStore.keys()) {
+          if (key.startsWith(`${scope}\u0000`)) {
+            kvStore.delete(key);
+          }
+        }
+      });
+      await clearRecentPrs();
+      expect(listener).toHaveBeenCalledTimes(1);
+      unsubscribe();
+    } finally {
+      vi.useRealTimers();
+    }
   });
 
   it('recentPrKey is collision-free across providers and folds case for GitHub', () => {

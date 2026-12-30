@@ -19,6 +19,15 @@ vi.mock('expo-secure-store', () => ({
   deleteItemAsync: async () => undefined,
 }));
 
+// Recents live in the encrypted KV store; an empty stateless double keeps
+// reads and writes succeeding without the native SQLCipher chain and without
+// carrying recents across cases.
+vi.mock('@/lib/persist/encrypted-kv', () => ({
+  getItem: async () => null,
+  setItem: async () => undefined,
+  clearScope: async () => undefined,
+}));
+
 // The stored-history list is the one entity these tests need: a single cached
 // page, so one sync has exactly one document to plan from.
 const SESSION_LIST_KEY = [

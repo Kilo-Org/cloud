@@ -1,11 +1,9 @@
-/* eslint-disable require-await, @typescript-eslint/require-await -- the SecureStore mock settles without await because it resolves immediately */
+/* eslint-disable require-await, @typescript-eslint/require-await -- the store mocks settle without await because they resolve immediately */
 import { QueryClient } from '@tanstack/react-query';
-import * as SecureStore from 'expo-secure-store';
 import { beforeEach, describe, expect, it, vi } from 'vitest';
 
 import { bumpAuthEpoch } from '@/lib/auth/auth-epoch';
-import { upsertRecentPr } from '@/lib/pr-review/recent-prs';
-import { PR_REVIEW_RECENTS_KEY } from '@/lib/storage-keys';
+import { resetRecentPrsCacheForTests, upsertRecentPr } from '@/lib/pr-review/recent-prs';
 
 import { collectSystemSearchDocuments, RECENT_PRS_CACHE_TTL_MS } from './system-search-collect';
 import {
@@ -14,25 +12,40 @@ import {
   recentsSourceScope,
 } from './system-search-entries';
 
-// The real recents read (no module mock) over a SecureStore that can fail:
-// this is the collector's own path, so the assertion covers the read that
-// decides whether a recents scope may remove an indexed entry.
-const store = new Map<string, string>();
+const SCOPE = 'pr-review-recents';
+const ENTRY_KEY = 'entries';
+
+const legacyStore = new Map<string, string>();
+const kvStore = new Map<string, string>();
+
+function kvKey(scope: string, key: string): string {
+  return `${scope}\u0000${key}`;
+}
+
+const kvMock = vi.hoisted(() => ({
+  getItem: vi.fn<(scope: string, k: string) => Promise<string | null>>(() => Promise.resolve(null)),
+  setItem: vi.fn<(scope: string, k: string, v: string) => Promise<void>>(() =>
+    Promise.resolve(undefined)
+  ),
+  clearScope: vi.fn<(scope: string) => Promise<void>>(() => Promise.resolve(undefined)),
+}));
 
 vi.mock('expo-secure-store', () => ({
   getItemAsync: vi.fn(async (key: string) => {
     await Promise.resolve();
-    return store.get(key) ?? null;
+    return legacyStore.get(key) ?? null;
   }),
   setItemAsync: vi.fn(async (key: string, value: string) => {
     await Promise.resolve();
-    store.set(key, value);
+    legacyStore.set(key, value);
   }),
   deleteItemAsync: vi.fn(async (key: string) => {
     await Promise.resolve();
-    store.delete(key);
+    legacyStore.delete(key);
   }),
 }));
+
+vi.mock('@/lib/persist/encrypted-kv', () => kvMock);
 
 const storedRecent = {
   owner: 'group/sub',
@@ -42,18 +55,40 @@ const storedRecent = {
   lastOpenedAt: 1,
 };
 
+function seedStoredRecents(entries: unknown[]): void {
+  kvStore.set(kvKey(SCOPE, ENTRY_KEY), JSON.stringify(entries));
+}
+
 // The source scope the collector's own read of the list enumerates for the
 // stored entry's provider (GitHub).
 const RECENTS_SCOPE = recentsSourceScope('github');
 
 beforeEach(() => {
-  store.clear();
-  vi.mocked(SecureStore.getItemAsync).mockReset();
+  vi.resetAllMocks();
+  legacyStore.clear();
+  kvStore.clear();
+  resetRecentPrsCacheForTests();
+  kvMock.getItem.mockImplementation(async (scope, k) => {
+    await Promise.resolve();
+    return kvStore.get(kvKey(scope, k)) ?? null;
+  });
+  kvMock.setItem.mockImplementation(async (scope, k, v) => {
+    await Promise.resolve();
+    kvStore.set(kvKey(scope, k), v);
+  });
+  kvMock.clearScope.mockImplementation(async scope => {
+    await Promise.resolve();
+    for (const key of kvStore.keys()) {
+      if (key.startsWith(`${scope}\u0000`)) {
+        kvStore.delete(key);
+      }
+    }
+  });
 });
 
 describe('collectSystemSearchDocuments over the stored PR recents', () => {
   it('indexes and observes a recents entry it can read', async () => {
-    store.set(PR_REVIEW_RECENTS_KEY, JSON.stringify([storedRecent]));
+    seedStoredRecents([storedRecent]);
 
     const { documents, observedSources } = await collectSystemSearchDocuments(new QueryClient());
 
@@ -64,10 +99,10 @@ describe('collectSystemSearchDocuments over the stored PR recents', () => {
   });
 
   it('keeps an indexed recents entry when the stored list cannot be read', async () => {
-    store.set(PR_REVIEW_RECENTS_KEY, JSON.stringify([storedRecent]));
+    seedStoredRecents([storedRecent]);
     const indexed = recentPrSearchDocument(storedRecent);
 
-    vi.mocked(SecureStore.getItemAsync).mockRejectedValueOnce(new Error('keychain locked'));
+    kvMock.getItem.mockRejectedValueOnce(new Error('database locked'));
     const { documents, observedSources } = await collectSystemSearchDocuments(new QueryClient());
 
     // A read that did not happen is not evidence that the entry is gone: the
@@ -78,7 +113,7 @@ describe('collectSystemSearchDocuments over the stored PR recents', () => {
   });
 
   it('removes an indexed recents entry once the stored list is read and no longer holds it', async () => {
-    store.set(PR_REVIEW_RECENTS_KEY, JSON.stringify([]));
+    seedStoredRecents([]);
     const indexed = recentPrSearchDocument(storedRecent);
 
     const { documents, observedSources } = await collectSystemSearchDocuments(new QueryClient());
@@ -88,13 +123,13 @@ describe('collectSystemSearchDocuments over the stored PR recents', () => {
   });
 
   it('reads the stored recents once across repeated collections for one client', async () => {
-    store.set(PR_REVIEW_RECENTS_KEY, JSON.stringify([storedRecent]));
+    seedStoredRecents([storedRecent]);
     const client = new QueryClient();
 
     const first = await collectSystemSearchDocuments(client);
     const second = await collectSystemSearchDocuments(client);
 
-    expect(SecureStore.getItemAsync).toHaveBeenCalledTimes(1);
+    expect(kvMock.getItem).toHaveBeenCalledTimes(1);
     expect(second.documents.map(document => document.id)).toEqual(
       first.documents.map(document => document.id)
     );
@@ -102,7 +137,7 @@ describe('collectSystemSearchDocuments over the stored PR recents', () => {
   });
 
   it('re-reads the stored recents after a recents write', async () => {
-    store.set(PR_REVIEW_RECENTS_KEY, JSON.stringify([storedRecent]));
+    seedStoredRecents([storedRecent]);
     const client = new QueryClient();
     await collectSystemSearchDocuments(client);
 
@@ -122,12 +157,12 @@ describe('collectSystemSearchDocuments over the stored PR recents', () => {
   });
 
   it('re-reads the stored recents after an auth epoch bump', async () => {
-    store.set(PR_REVIEW_RECENTS_KEY, JSON.stringify([storedRecent]));
+    seedStoredRecents([storedRecent]);
     const client = new QueryClient();
     await collectSystemSearchDocuments(client);
 
     bumpAuthEpoch();
-    store.set(PR_REVIEW_RECENTS_KEY, JSON.stringify([]));
+    seedStoredRecents([]);
     const next = await collectSystemSearchDocuments(client);
 
     expect(next.documents).toEqual([]);
@@ -137,25 +172,25 @@ describe('collectSystemSearchDocuments over the stored PR recents', () => {
     const dateNow = vi.spyOn(Date, 'now');
     try {
       dateNow.mockReturnValue(1_000_000);
-      store.set(PR_REVIEW_RECENTS_KEY, JSON.stringify([storedRecent]));
+      seedStoredRecents([storedRecent]);
       const client = new QueryClient();
       await collectSystemSearchDocuments(client);
       await collectSystemSearchDocuments(client);
-      expect(SecureStore.getItemAsync).toHaveBeenCalledTimes(1);
+      expect(kvMock.getItem).toHaveBeenCalledTimes(1);
 
       dateNow.mockReturnValue(1_000_000 + RECENT_PRS_CACHE_TTL_MS);
       await collectSystemSearchDocuments(client);
-      expect(SecureStore.getItemAsync).toHaveBeenCalledTimes(2);
+      expect(kvMock.getItem).toHaveBeenCalledTimes(2);
     } finally {
       dateNow.mockRestore();
     }
   });
 
   it('does not cache an unreadable recents read', async () => {
-    store.set(PR_REVIEW_RECENTS_KEY, JSON.stringify([storedRecent]));
+    seedStoredRecents([storedRecent]);
     const client = new QueryClient();
 
-    vi.mocked(SecureStore.getItemAsync).mockRejectedValueOnce(new Error('keychain locked'));
+    kvMock.getItem.mockRejectedValueOnce(new Error('database locked'));
     const failed = await collectSystemSearchDocuments(client);
     expect(failed.observedSources.has(RECENTS_SCOPE)).toBe(false);
 

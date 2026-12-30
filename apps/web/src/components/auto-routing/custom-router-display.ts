@@ -377,6 +377,10 @@ export function hasUnsettledEntries(routers: CustomRouterSummary[]): boolean {
     const entries = router.entries;
     for (let e = 0; e < entries.length; e++) {
       const variants = entries[e].variants;
+      // A failed status fetch fills entries with empty variant lists and omits
+      // activeBenchmark, which renders as "Status unavailable". Keep polling so
+      // a transient failure recovers instead of leaving the card stuck.
+      if (variants.length === 0) return true;
       let active = false;
       for (let v = 0; v < variants.length; v++) {
         const status = variants[v].status;

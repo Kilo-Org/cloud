@@ -351,7 +351,7 @@ describe('hasUnsettledEntries', () => {
     }
   });
 
-  it('stops polling for idle pools with missing, failed, or empty rows', () => {
+  it('stops polling for idle pools with missing or failed rows', () => {
     const router = {
       entries: [
         entry(),
@@ -365,14 +365,22 @@ describe('hasUnsettledEntries', () => {
           entry: { kind: 'gateway', model: 'vendor/c' },
           variants: [{ variant: null, status: 'failed', failureReason: 'boom', linked: false }],
         }),
+      ],
+    } as Parameters<typeof hasUnsettledEntries>[0][number];
+    expect(hasUnsettledEntries([router])).toBe(false);
+  });
+
+  it('polls while an entry has no status rows so a failed status fetch recovers', () => {
+    const router = {
+      entries: [
         entry({
-          key: 'gateway:vendor/d',
-          entry: { kind: 'gateway', model: 'vendor/d' },
+          key: 'gateway:vendor/a',
+          entry: { kind: 'gateway', model: 'vendor/a' },
           variants: [],
         }),
       ],
     } as Parameters<typeof hasUnsettledEntries>[0][number];
-    expect(hasUnsettledEntries([router])).toBe(false);
+    expect(hasUnsettledEntries([router])).toBe(true);
   });
 });
 

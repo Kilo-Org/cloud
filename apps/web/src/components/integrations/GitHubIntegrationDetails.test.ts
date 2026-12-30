@@ -1385,6 +1385,13 @@ describe('GitHubIntegrationDetails loaded repository refresh', () => {
     try {
       const root = createRoot(dom.container);
       try {
+        mockInstallationData = {
+          ...previewInstallation,
+          installation: {
+            ...previewInstallation.installation,
+            repositoryCount: 120,
+          },
+        };
         act(() => {
           root.render(React.createElement(GitHubIntegrationDetails, {}));
         });
@@ -1407,13 +1414,23 @@ describe('GitHubIntegrationDetails loaded repository refresh', () => {
           (mockMutationOptions.refreshInstallation?.onSuccess as (() => void) | undefined)?.();
         });
         await act(async () => {
-          resolveFetch?.({ repositories: syntheticRepositories(60) });
+          resolveFetch?.({ repositories: syntheticRepositories(120) });
           await Promise.resolve();
           await Promise.resolve();
         });
 
         expect(repositoryBadgeCount()).toBe(10);
         expect(dom.container.textContent).not.toContain('org/repository-11');
+
+        mockFetchQuery.mockResolvedValue({ repositories: syntheticRepositories(120) });
+        await act(async () => {
+          loadMoreButton()?.click();
+          await Promise.resolve();
+          await Promise.resolve();
+        });
+
+        expect(repositoryBadgeCount()).toBe(60);
+        expect(loadMoreButton()?.textContent).toBe('+60 more');
       } finally {
         act(() => root.unmount());
       }

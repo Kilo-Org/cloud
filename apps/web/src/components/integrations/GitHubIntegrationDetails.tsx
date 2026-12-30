@@ -163,7 +163,8 @@ const SELECTED_REPOSITORY_PAGE_SIZE = 50;
 type SelectedRepositoryBadgesProps = {
   repositories: SelectedRepository[];
   totalCount?: number;
-  onLoadMore?: () => void | Promise<void>;
+  /** Returning `false` signals the load was discarded and must not expand the visible page. */
+  onLoadMore?: () => boolean | void | Promise<boolean | void>;
 };
 
 export function SelectedRepositoryBadges({
@@ -191,8 +192,9 @@ export function SelectedRepositoryBadges({
     if (!hasLoadedMore && hasUnloaded && onLoadMore) {
       if (isLoadingMore) return;
       setIsLoadingMore(true);
+      let applied = true;
       try {
-        await onLoadMore();
+        applied = (await onLoadMore()) !== false;
       } catch (error) {
         toast.error('Failed to load repositories', {
           description: error instanceof Error ? error.message : 'Unknown error',
@@ -201,6 +203,7 @@ export function SelectedRepositoryBadges({
       } finally {
         setIsLoadingMore(false);
       }
+      if (!applied) return;
     }
     setVisibleCount(count => count + SELECTED_REPOSITORY_PAGE_SIZE);
   };
@@ -350,6 +353,7 @@ function GitHubIntegrationDetailsContent({
     installationId: string;
     repositories: SelectedRepository[];
   } | null>(null);
+  const [repositoriesResetVersion, setRepositoriesResetVersion] = useState(0);
   const repositoriesLoadVersionRef = useRef(0);
   const currentInstallationIdRef = useRef(installation?.id);
   currentInstallationIdRef.current = installation?.id;
@@ -357,8 +361,8 @@ function GitHubIntegrationDetailsContent({
     installation && loadedInstallationRepositories?.installationId === installation.id
       ? loadedInstallationRepositories.repositories
       : (installation?.repositories ?? []);
-  const loadInstallationRepositories = async () => {
-    if (!installation) return;
+  const loadInstallationRepositories = async (): Promise<boolean> => {
+    if (!installation) return false;
     const installationId = installation.id;
     const version = repositoriesLoadVersionRef.current;
     const result = await queryClient.fetchQuery({
@@ -372,12 +376,13 @@ function GitHubIntegrationDetailsContent({
       repositoriesLoadVersionRef.current !== version ||
       currentInstallationIdRef.current !== installationId
     ) {
-      return;
+      return false;
     }
     setLoadedInstallationRepositories({
       installationId,
       repositories: result.repositories,
     });
+    return true;
   };
   const isInstalled = installationData?.installed;
   const status = installation?.status;
@@ -438,6 +443,7 @@ function GitHubIntegrationDetailsContent({
   useEffect(() => {
     repositoriesLoadVersionRef.current += 1;
     setLoadedInstallationRepositories(null);
+    setRepositoriesResetVersion(version => version + 1);
   }, [installationData]);
 
   const uninstallApp = useMutation(
@@ -471,6 +477,7 @@ function GitHubIntegrationDetailsContent({
       onSuccess: () => {
         repositoriesLoadVersionRef.current += 1;
         setLoadedInstallationRepositories(null);
+        setRepositoriesResetVersion(version => version + 1);
         void queryClient.invalidateQueries({
           queryKey: trpc.githubApps.getInstallation.queryKey(installationQueryInput),
         });
@@ -975,7 +982,7 @@ function GitHubIntegrationDetailsContent({
                       <span className="text-sm font-medium">Selected Repositories:</span>
                       <div className="flex flex-wrap gap-2">
                         <SelectedRepositoryBadges
-                          key={installation.installationId}
+                          key={`${installation.installationId}:${repositoriesResetVersion}`}
                           repositories={displayedInstallationRepositories}
                           totalCount={installation.repositoryCount}
                           onLoadMore={loadInstallationRepositories}

@@ -147,8 +147,14 @@ describe('GET /api/integrations/linear/connect', () => {
     );
   });
 
-  test('redirects org authorization failures without creating an OAuth URL', async () => {
+  test('membership denial wins over concurrent SSO and subscription failures', async () => {
     mockedEnsureMemberOrganizationAccess.mockRejectedValue(new Error('unauthorized'));
+    mockAssertOrganizationSso.mockRejectedValueOnce(
+      new TRPCError({ code: 'FORBIDDEN', message: 'This organization requires SSO sign-in' })
+    );
+    mockedRequireActiveSubscriptionOrTrial.mockRejectedValueOnce(
+      new TRPCError({ code: 'FORBIDDEN', message: 'Trial expired' })
+    );
 
     const response = await callLinearConnect(
       makeRequest(
@@ -162,13 +168,22 @@ describe('GET /api/integrations/linear/connect', () => {
     expect(`${url.pathname}${url.search}`).toBe(
       '/organizations/de96a4cb-f8ee-4597-9b27-c8acdf818b14/integrations/linear?error=oauth_init_failed'
     );
-    expect(mockedRequireActiveSubscriptionOrTrial).not.toHaveBeenCalled();
+    expect(mockAssertOrganizationSso).toHaveBeenCalledWith(
+      expect.objectContaining({ browserSso: {} }),
+      'de96a4cb-f8ee-4597-9b27-c8acdf818b14'
+    );
+    expect(mockedRequireActiveSubscriptionOrTrial).toHaveBeenCalledWith(
+      'de96a4cb-f8ee-4597-9b27-c8acdf818b14'
+    );
     expect(mockedGetLinearOAuthUrl).not.toHaveBeenCalled();
   });
 
   test('refuses an organization connect when the live SSO policy denies a non-SSO session', async () => {
     mockAssertOrganizationSso.mockRejectedValueOnce(
       new TRPCError({ code: 'FORBIDDEN', message: 'This organization requires SSO sign-in' })
+    );
+    mockedRequireActiveSubscriptionOrTrial.mockRejectedValueOnce(
+      new TRPCError({ code: 'FORBIDDEN', message: 'Trial expired' })
     );
 
     const response = await callLinearConnect(
@@ -195,7 +210,9 @@ describe('GET /api/integrations/linear/connect', () => {
     expect(mockedEnsureMemberOrganizationAccess.mock.invocationCallOrder[0]!).toBeLessThan(
       mockAssertOrganizationSso.mock.invocationCallOrder[0]!
     );
-    expect(mockedRequireActiveSubscriptionOrTrial).not.toHaveBeenCalled();
+    expect(mockedRequireActiveSubscriptionOrTrial).toHaveBeenCalledWith(
+      'DE96A4CB-F8EE-4597-9B27-C8ACDF818B14'
+    );
     expect(mockedGetLinearOAuthUrl).not.toHaveBeenCalled();
     expect(mockedCaptureException).not.toHaveBeenCalled();
   });
@@ -220,7 +237,9 @@ describe('GET /api/integrations/linear/connect', () => {
     expect(`${url.pathname}${url.search}`).toBe(
       '/organizations/de96a4cb-f8ee-4597-9b27-c8acdf818b14/integrations/linear?error=oauth_init_failed'
     );
-    expect(mockedRequireActiveSubscriptionOrTrial).not.toHaveBeenCalled();
+    expect(mockedRequireActiveSubscriptionOrTrial).toHaveBeenCalledWith(
+      'de96a4cb-f8ee-4597-9b27-c8acdf818b14'
+    );
     expect(mockedGetLinearOAuthUrl).not.toHaveBeenCalled();
     expect(mockedCaptureException).toHaveBeenCalled();
   });

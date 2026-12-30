@@ -4050,6 +4050,7 @@ test('the extension verify filter covers the tRPC closure and ignores web UI edi
     'scripts/trpc-declaration-key.mjs',
     'scripts/build-key-inputs.mjs',
     'scripts/validate.mjs',
+    'scripts/ci/extension-verify.mjs',
     'scripts/ci/trpc-program-probe.mjs',
     'scripts/ci/pnpm-seed-probe.mjs',
     'scripts/ci/pnpm-seed-key.mjs',

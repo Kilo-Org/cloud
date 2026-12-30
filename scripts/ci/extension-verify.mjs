@@ -10,6 +10,10 @@ const EXTENSION_DIR = join(dirname(fileURLToPath(import.meta.url)), '../../apps/
 const prefixLines = (name, stream) => {
   let buffered = '';
   const flush = line => {
+    if (line.trimStart().startsWith('::')) {
+      stream.write(`${line}\n`);
+      return;
+    }
     stream.write(`[${name}] ${line}\n`);
   };
   return {

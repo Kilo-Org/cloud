@@ -14,7 +14,7 @@ export default defineConfig({
   timeout: 30_000,
   use: {
     screenshot: 'only-on-failure',
-    trace: isCi ? 'on-first-retry' : 'retain-on-failure',
+    trace: 'retain-on-failure',
     video: isCi ? 'on-first-retry' : 'retain-on-failure',
   },
   workers: 1,

@@ -326,7 +326,7 @@ describe('useForceUpdate mounted', () => {
   });
 
   it('coalesces a burst of refusals into one min-version request', async () => {
-    fetchMock.mockResolvedValue(okResponse({ ios: '1.0.0', android: '1.0.0' }));
+    fetchMock.mockImplementation(() => okResponse({ ios: '1.0.0', android: '1.0.0' }));
     const renderer = await renderProbe();
     await flush();
     expect(fetchMock).toHaveBeenCalledTimes(1);
@@ -363,10 +363,17 @@ describe('useForceUpdate mounted', () => {
     expect(fetchMock).toHaveBeenCalledTimes(1);
     expect(signals[0]?.aborted).toBe(false);
 
-    act(() => {
-      for (let i = 0; i < 20; i += 1) {
-        reportTrpcError({ data: { upstreamCode: 'app_update_required' } });
+    // Report one per microtask turn so each notification arrives separately.
+    const reportAcrossTurns = async (remaining: number): Promise<void> => {
+      if (remaining === 0) {
+        return;
       }
+      reportTrpcError({ data: { upstreamCode: 'app_update_required' } });
+      await Promise.resolve();
+      await reportAcrossTurns(remaining - 1);
+    };
+    await act(async () => {
+      await reportAcrossTurns(20);
     });
     await flush();
 
@@ -387,11 +394,53 @@ describe('useForceUpdate mounted', () => {
     expect(textChildren(renderer)).toEqual(['true:false']);
   });
 
+  it('does not let a superseded in-flight check clear the block when the trailing check fails open', async () => {
+    let resolveSecondCheck: ((response: Response) => void) | undefined = undefined;
+    const secondCheck = new Promise<Response>(resolve => {
+      resolveSecondCheck = resolve;
+    });
+    fetchMock
+      .mockImplementationOnce(() => okResponse({ ios: '1.0.5', android: '1.0.5' }))
+      .mockImplementationOnce(() => secondCheck)
+      .mockImplementationOnce(() => Promise.reject(new Error('network down')));
+
+    const renderer = await renderProbe();
+    await flush();
+    expect(textChildren(renderer)).toEqual(['true:false']);
+
+    currentTime = BASE_TIME + 30_000;
+    act(() => {
+      appState.emit('active');
+    });
+    await flush();
+    expect(fetchMock).toHaveBeenCalledTimes(2);
+
+    await act(async () => {
+      reportTrpcError({ data: { upstreamCode: 'app_update_required' } });
+      await Promise.resolve();
+    });
+    await act(async () => {
+      resolveSecondCheck?.(okResponse({ ios: '1.0.0', android: '1.0.0' }));
+      await Promise.resolve();
+    });
+    await flush();
+    await flush();
+
+    expect(fetchMock).toHaveBeenCalledTimes(3);
+    // The older up-to-date result must not clear the block before the trailing
+    // check fails open.
+    expect(textChildren(renderer)).toEqual(['true:false']);
+  });
+
   it('drops a pending refusal recheck on unmount', async () => {
     const signals: (AbortSignal | undefined)[] = [];
     fetchMock.mockImplementation((_url: unknown, init?: { signal?: AbortSignal }) => {
       signals.push(init?.signal);
-      return new Promise<never>(() => undefined);
+      return new Promise<never>((_resolve, reject) => {
+        init?.signal?.addEventListener('abort', () => {
+          reject(new DOMException('Aborted', 'AbortError'));
+        });
+      });
     });
 
     const renderer = await renderProbe();
@@ -406,6 +455,7 @@ describe('useForceUpdate mounted', () => {
     act(() => {
       renderer.unmount();
     });
+    await flush();
     await flush();
 
     expect(signals[0]?.aborted).toBe(true);

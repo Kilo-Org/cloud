@@ -58,12 +58,17 @@ export function useForceUpdate() {
           Platform.OS === 'ios' ? 'ios' : 'android'
         );
 
-        if (state.kind === 'update-required') {
-          setPollRequired(true);
-        } else if (state.kind === 'up-to-date') {
-          setPollRequired(false);
+        // A refusal received while this check was in flight supersedes its
+        // result: the trailing forced check decides the state, so an older
+        // up-to-date response cannot clear a block the refusal established.
+        if (!pendingRefusalRecheckRef.current) {
+          if (state.kind === 'update-required') {
+            setPollRequired(true);
+          } else if (state.kind === 'up-to-date') {
+            setPollRequired(false);
+          }
+          // 'unknown' → fail-open: leave pollRequired unchanged.
         }
-        // 'unknown' → fail-open: leave pollRequired unchanged.
         setIsChecking(false);
       } catch {
         // Fail open — the client fails open on its own network error; the server

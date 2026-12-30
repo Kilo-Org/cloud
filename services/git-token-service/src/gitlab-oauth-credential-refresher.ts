@@ -12,9 +12,15 @@ import {
   buildGitLabOAuthCredentialAad,
 } from '@kilocode/worker-utils/gitlab-credential';
 import { normalizeGitLabInstanceUrl } from '@kilocode/worker-utils/gitlab-url';
-import { and, eq, exists, isNotNull, isNull, sql, type SQL } from 'drizzle-orm';
+import { and, eq, exists, isNull, sql, type SQL } from 'drizzle-orm';
 import { z } from 'zod';
 import { availableAccountCondition } from './account-availability.js';
+import {
+  activeGitLabIntegrationConditions,
+  authorizedGitLabIntegrationConditions,
+  authorizedGitLabIntegrationFrom,
+  gitLabIntegrationOwnerConditions,
+} from './gitlab-lookup-service.js';
 import {
   GitLabCredentialCrypto,
   type GitLabCredentialCryptoEnv,
@@ -237,48 +243,21 @@ function buildRefreshRowQuery(
   input: Pick<RefreshInput, 'actor' | 'owner' | 'parent'>,
   selection: typeof refreshRowColumns | (typeof refreshRowColumns & { hasLiveLease: SQL<boolean> })
 ) {
-  return db
-    .select(selection)
-    .from(platform_integrations)
+  return authorizedGitLabIntegrationFrom(db, input.actor.userId, selection)
     .innerJoin(
       platform_oauth_credentials,
       eq(platform_oauth_credentials.platform_integration_id, platform_integrations.id)
     )
-    .innerJoin(
-      kilocode_users,
-      and(eq(kilocode_users.id, input.actor.userId), availableAccountCondition())
-    )
-    .leftJoin(organizations, eq(organizations.id, platform_integrations.owned_by_organization_id))
-    .leftJoin(
-      organization_memberships,
-      and(
-        eq(
-          organization_memberships.organization_id,
-          platform_integrations.owned_by_organization_id
-        ),
-        eq(organization_memberships.kilo_user_id, input.actor.userId)
-      )
-    )
     .where(
       and(
-        eq(platform_integrations.id, input.parent.integrationId),
-        eq(platform_integrations.platform, 'gitlab'),
-        eq(platform_integrations.integration_type, 'oauth'),
-        eq(platform_integrations.integration_status, 'active'),
-        isNull(platform_integrations.suspended_at),
-        isNull(platform_integrations.auth_invalid_at),
-        input.owner.type === 'org'
-          ? and(
-              eq(platform_integrations.owned_by_organization_id, input.owner.id),
-              isNull(platform_integrations.owned_by_user_id),
-              isNotNull(organizations.id),
-              isNull(organizations.deleted_at),
-              isNotNull(organization_memberships.id)
-            )
-          : and(
-              eq(platform_integrations.owned_by_user_id, input.owner.id),
-              isNull(platform_integrations.owned_by_organization_id)
-            )
+        ...authorizedGitLabIntegrationConditions(
+          {
+            userId: input.owner.id,
+            orgId: input.owner.type === 'org' ? input.owner.id : undefined,
+          },
+          input.parent.integrationId,
+          { integrationType: 'oauth' }
+        )
       )
     )
     .limit(1);
@@ -313,14 +292,14 @@ export function buildLiveGitLabOAuthParentCondition(
   db: WorkerDb | WorkerTransaction,
   input: Pick<RefreshInput, 'actor' | 'owner' | 'parent'>
 ) {
-  const baseConditions = [
-    eq(platform_integrations.id, input.parent.integrationId),
-    eq(platform_integrations.platform, 'gitlab'),
-    eq(platform_integrations.integration_type, 'oauth'),
-    eq(platform_integrations.integration_status, 'active'),
-    isNull(platform_integrations.suspended_at),
-    isNull(platform_integrations.auth_invalid_at),
-  ];
+  const baseConditions = activeGitLabIntegrationConditions({
+    integrationId: input.parent.integrationId,
+    integrationType: 'oauth',
+  });
+  const ownerConditions = gitLabIntegrationOwnerConditions({
+    userId: input.owner.id,
+    orgId: input.owner.type === 'org' ? input.owner.id : undefined,
+  });
 
   if (input.owner.type === 'org') {
     return exists(
@@ -345,14 +324,7 @@ export function buildLiveGitLabOAuthParentCondition(
             eq(organization_memberships.kilo_user_id, input.actor.userId)
           )
         )
-        .where(
-          and(
-            ...baseConditions,
-            eq(platform_integrations.owned_by_organization_id, input.owner.id),
-            isNull(platform_integrations.owned_by_user_id),
-            isNull(organizations.deleted_at)
-          )
-        )
+        .where(and(...baseConditions, ...ownerConditions, isNull(organizations.deleted_at)))
     );
   }
 
@@ -364,13 +336,7 @@ export function buildLiveGitLabOAuthParentCondition(
         kilocode_users,
         and(eq(kilocode_users.id, input.actor.userId), availableAccountCondition())
       )
-      .where(
-        and(
-          ...baseConditions,
-          eq(platform_integrations.owned_by_user_id, input.owner.id),
-          isNull(platform_integrations.owned_by_organization_id)
-        )
-      )
+      .where(and(...baseConditions, ...ownerConditions))
   );
 }
 

@@ -126,20 +126,6 @@ function currentWidgetSnapshot(): GlanceableAgentsSnapshot | null {
 }
 
 /**
- * Switch i18n to the user's language before a headless render or press.
- *
- * A widget redraw and the notification's Approve both run as headless JS tasks
- * with no Activity, so the app's root never mounts and nothing else applies the
- * language — without this the placed widget renders English whatever the user
- * chose. Exported because the headless approve task runs the same way and must
- * speak one language with it; the language step itself is `applyStoredLanguage`,
- * the same one `handleWidgetTask` takes.
- */
-export async function applyWidgetLanguage(): Promise<void> {
-  await applyStoredLanguage();
-}
-
-/**
  * A cached widget view can still dispatch the retired one-tap approve click
  * action. Treat it as an ordinary tap on the widget: redraw without an approve
  * control and open the app so the user can review the request there.

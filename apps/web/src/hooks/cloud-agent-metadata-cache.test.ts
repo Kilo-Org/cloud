@@ -697,7 +697,11 @@ function createProfileMutationClient(
     holdDeletes?: boolean;
   } = {}
 ) {
-  const calls: Array<{ path: string; input: Record<string, any> }> = [];
+  const calls: Array<{
+    path: string;
+    input: Record<string, any>;
+    context: Record<string, unknown> | undefined;
+  }> = [];
   const pendingDeletes: Array<() => void> = [];
   const client = createTRPCClient<RootRouter>({
     links: [
@@ -705,7 +709,11 @@ function createProfileMutationClient(
         observable(observer => {
           const path = opts.op.path;
           const input = opts.op.input as Record<string, any>;
-          calls.push({ path, input });
+          calls.push({
+            path,
+            input,
+            context: opts.op.context as Record<string, unknown> | undefined,
+          });
           if (path === 'agentProfiles.deleteVar' && options.failDeleteKeys?.includes(input.key)) {
             observer.error(new TRPCClientError<RootRouter>(`Could not delete ${input.key}`));
             return;
@@ -997,13 +1005,17 @@ it.each(['personal', 'organization'] as const)(
       name: 'skill-a',
       rawMarkdown: '# skill-a',
     };
-    const endBatch = mutations.beginSkillImportBatch();
+    const endInnerBatch = mutations.beginSkillImportBatch();
+    const endOuterBatch = mutations.beginSkillImportBatch();
     await mutations.createCustomSkill.mutateAsync(variables);
+    expect(keys).toHaveLength(0);
+
+    endInnerBatch();
+    endInnerBatch();
     await mutations.createCustomSkill.mutateAsync({ ...variables, name: 'skill-b' });
     expect(keys).toHaveLength(0);
 
-    endBatch();
-    endBatch();
+    endOuterBatch();
     await mutations.invalidateProfile('profile-1', ['skills']);
     const expected =
       context === 'organization' && organizationId
@@ -1014,6 +1026,30 @@ it.each(['personal', 'organization'] as const)(
     keys.length = 0;
     await mutations.createCustomSkill.mutateAsync({ ...variables, name: 'skill-c' });
     expect(keys).toEqual(expected);
+  }
+);
+
+it.each(['personal', 'organization'] as const)(
+  'sends custom skill creation outside HTTP batching in %s context',
+  async context => {
+    const { client, calls } = createProfileMutationClient();
+    trpcClient = client;
+    const organizationId = context === 'organization' ? 'org-1' : undefined;
+    let mutations: ReturnType<typeof useProfileMutations> | undefined;
+    renderHook(() => {
+      mutations = useProfileMutations(organizationId ? { organizationId } : {});
+    });
+    if (!mutations) throw new Error('Profile mutations were not registered');
+
+    await mutations.createCustomSkill.mutateAsync({
+      profileId: 'profile-1',
+      ...(organizationId ? { organizationId } : {}),
+      name: 'skill-a',
+      rawMarkdown: '# skill-a',
+    });
+
+    expect(calls).toHaveLength(1);
+    expect(calls[0]?.context).toEqual({ skipBatch: true });
   }
 );
 

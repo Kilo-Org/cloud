@@ -381,6 +381,7 @@ describe('SkillsTab', () => {
       await flushAsync(6);
       expect(uploadDeferreds).toHaveLength(SKILL_IMPORT_CONCURRENCY);
       expect(maxUploads).toBe(SKILL_IMPORT_CONCURRENCY);
+      expect(skillImportBatchDepth).toBe(1);
       expect(extractDeferreds.has('e.zip')).toBe(false);
 
       uploadDeferreds[0]?.resolve();
@@ -441,13 +442,15 @@ describe('SkillsTab', () => {
 
   it('reports each file independently and reserves names before uploads settle', async () => {
     mockExtractSkillZip.mockImplementation(async (file: { name: string }) => {
-      if (file.name === 'c.zip') throw new Error('bad zip');
+      if (file.name === 'b.zip') throw new Error('bad zip');
       return extractedSkill('dup');
     });
     const createdNames: string[] = [];
+    const uploadBatchDepths: number[] = [];
     mockMutations.createCustomSkill.mutateAsync.mockImplementation(
       async (variables: { name: string }) => {
         createdNames.push(variables.name);
+        uploadBatchDepths.push(skillImportBatchDepth);
         if (variables.name === 'dup') throw new Error('upload failed');
       }
     );
@@ -458,10 +461,11 @@ describe('SkillsTab', () => {
       await flushAsync(8);
 
       expect(createdNames).toEqual(['dup', 'dup-2']);
+      expect(uploadBatchDepths).toEqual([1, 1]);
       expect(mockToast.success).toHaveBeenCalledTimes(1);
       expect(mockToast.success).toHaveBeenCalledWith('Skill "dup-2" added');
       expect(mockToast.error).toHaveBeenCalledWith('a.zip: upload failed');
-      expect(mockToast.error).toHaveBeenCalledWith('c.zip: bad zip');
+      expect(mockToast.error).toHaveBeenCalledWith('b.zip: bad zip');
       expect(mockMutations.invalidateProfile).toHaveBeenCalledTimes(1);
       expect(skillImportBatchDepth).toBe(0);
       expect(tab.container.textContent).not.toContain('Importing skill');

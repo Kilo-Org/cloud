@@ -774,6 +774,7 @@ function createProfileMutationBuilders(getOptions: () => ProfileMutationCoreOpti
     createCustomSkill: () => {
       const { trpc, invalidateProfile, isSkillImportBatchActive } = getOptions();
       return trpc.agentProfiles.createCustomSkill.mutationOptions({
+        trpc: { context: { skipBatch: true } },
         onSuccess: async (_data, variables) => {
           if (isSkillImportBatchActive()) return;
           await invalidateProfile(variables.profileId, variables.organizationId, ['skills']);

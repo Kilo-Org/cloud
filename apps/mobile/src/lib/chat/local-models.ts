@@ -15,8 +15,7 @@ import {
   nativeModelClient,
   type NativeModelEvent,
 } from './native-model-client';
-import { omittedTools } from './native-tool-schema';
-import { offeredTools } from './offered-tools';
+import { omittedToolsCached } from './native-tool-omission-cache';
 
 /** One on-device provider. The harness still owns the conversation; this supplies inference. */
 export type LocalModelProvider = {
@@ -228,7 +227,7 @@ export function toolUseOf(
   const tools: string[] = [];
   const toolNames = new Set<string>();
   let option = false;
-  for (const omission of omittedTools(offeredTools(offered))) {
+  for (const omission of omittedToolsCached(offered)) {
     if (omission.kind === 'tool') {
       if (!toolNames.has(omission.tool)) {
         toolNames.add(omission.tool);

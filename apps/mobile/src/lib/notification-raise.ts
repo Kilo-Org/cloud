@@ -1,3 +1,4 @@
+/* eslint-disable max-lines -- the presented-raise checks and subscription wait stay beside their shared row semantics */
 /**
  * The raise a needs-input notification presents, and whether the session still
  * waits on it.
@@ -127,7 +128,7 @@ export async function presentedRaiseGate(args: {
 }
 
 /**
- * The manager surface the wait drives: only the two raise atoms it polls.
+ * The manager surface the wait drives: only the two raise atoms it reads.
  */
 type RaiseWaitManager = {
   atoms: {
@@ -138,9 +139,16 @@ type RaiseWaitManager = {
 
 type PendingWaitResult =
   | { kind: 'found'; requestId: string }
-  | { kind: 'timeout' }
+  | {
+      kind: 'timeout';
+      /** The deferred probe's result once it settles, or undefined while pending. */
+      staleProbe?: () => boolean | undefined;
+    }
   | { kind: 'stale' }
   | { kind: 'aborted' };
+
+/** Deferred stale-probe delay: past the normal cold-start connect window. */
+const DEFAULT_STALE_PROBE_DELAY_MS = 1000;
 
 /**
  * Read the request id of the pending raise that matches `action`, or null when
@@ -156,114 +164,205 @@ export function readPendingRequestId(
 }
 
 /**
- * Wait for the matching raise to reach the atoms the in-app card reads. Polling
- * (rather than an atom subscription) keeps the whole wait on the injectable
- * clock, so tests settle deterministically. After one poll interval with no
- * matching raise, `checkStale` probes the row once in the background so a
- * stale tap returns unavailable promptly while local atom reads keep polling.
- * The probe is side-effect free and may settle after the wait ends; its result
- * is only consumed while this wait is still running.
+ * Wait for the matching raise to reach the atoms the in-app card reads. The
+ * wait subscribes only to the matching atom, so a matching raise resolves
+ * synchronously without a poll tick and the opposite kind never wakes it.
+ * Updates to the opposite atom are ignored, auth transitions abort through
+ * `subscribeAbort`, and the deadline is the only timer unless a deferred stale
+ * probe is scheduled. The probe runs at most once, past the initial cold-start
+ * window, so a stale tap still ends as unavailable without spending the budget
+ * while a normal cold-start arrival avoids the extra RPC entirely.
  */
 export async function waitForPendingRequestId(args: {
   store: JotaiStore;
   manager: RaiseWaitManager;
   action: 'approve' | 'reply';
   now: () => number;
-  sleep: (ms: number) => Promise<void>;
+  sleep: (ms: number, signal?: AbortSignal) => Promise<void>;
   waitBudgetMs: number;
   pollIntervalMs: number;
   isCurrent: () => boolean;
-  checkStale: () => Promise<boolean>;
+  checkStale?: () => Promise<boolean>;
+  staleProbeDelayMs?: number;
+  subscribeAbort?: (listener: () => void) => () => void;
 }): Promise<PendingWaitResult> {
   const { store, manager, action, now, sleep, waitBudgetMs, pollIntervalMs, isCurrent } = args;
   const deadlineMs = now() + waitBudgetMs;
-  let probed = false;
-  let wasPolled = false;
-  type ProbeState =
-    | { status: 'idle' }
-    | { status: 'pending'; promise: Promise<boolean> }
-    | { status: 'done'; stale: boolean };
-  type ProbeHolder = { state: ProbeState };
-  const probe: ProbeHolder = { state: { status: 'idle' } };
-  const readProbeState = (): ProbeState => probe.state;
-  const swallowRejection = async (promise: Promise<void>): Promise<void> => {
-    try {
-      await promise;
-    } catch {
-      // An abandoned poll tick may fail after the wait already returned.
+  if (!isCurrent()) {
+    return { kind: 'aborted' };
+  }
+  const initialRequestId = readPendingRequestId(store, manager, action);
+  if (initialRequestId !== null) {
+    return { kind: 'found', requestId: initialRequestId };
+  }
+  if (now() >= deadlineMs) {
+    return { kind: 'timeout' };
+  }
+
+  const probeDelayMs = Math.max(
+    0,
+    Math.min(
+      args.staleProbeDelayMs ??
+        Math.max(
+          pollIntervalMs,
+          Math.min(DEFAULT_STALE_PROBE_DELAY_MS, Math.floor(waitBudgetMs / 2))
+        ),
+      waitBudgetMs
+    )
+  );
+  type WaitOutcome = 'stale' | 'current' | 'deadline' | 'event';
+  const targetAtom =
+    action === 'approve' ? manager.atoms.activePermission : manager.atoms.activeQuestion;
+
+  const controller = new AbortController();
+  const state = { settled: false, result: null as PendingWaitResult | null };
+  let wake: ((outcome: WaitOutcome) => void) | undefined = undefined;
+  const event = new Promise<WaitOutcome>(resolve => {
+    wake = resolve;
+  });
+  const cleanups: (() => void)[] = [];
+
+  const cleanup = (): void => {
+    // Abort before unsubscribing so an abandoned sleep clears its timer first.
+    controller.abort();
+    for (const unsubscribe of cleanups.splice(0)) {
+      try {
+        unsubscribe();
+      } catch {
+        // Listener teardown is best effort; the outcome is already fixed.
+      }
     }
   };
-  const runProbe = async (): Promise<boolean> => {
-    try {
-      const stale = await args.checkStale();
-      probe.state = { status: 'done', stale };
-      return stale;
-    } catch {
-      probe.state = { status: 'done', stale: false };
-      return false;
+  const settle = (outcome: PendingWaitResult): PendingWaitResult => {
+    if (!state.settled) {
+      state.settled = true;
+      state.result = outcome;
+      cleanup();
+      wake?.('event');
     }
+    return state.result ?? outcome;
   };
-  const raceProbe = (
-    pendingProbe: Promise<boolean>,
-    sleepPromise: Promise<void>
-  ): Promise<'sleep' | 'stale' | 'current'> => {
-    const sleepWon = (async () => {
-      await sleepPromise;
-      return 'sleep' as const;
-    })();
-    const probeWon = (async () =>
-      (await pendingProbe) ? ('stale' as const) : ('current' as const))();
-    return Promise.race([sleepWon, probeWon]);
-  };
-  for (;;) {
+  const checkAtom = (): PendingWaitResult | null => {
+    if (state.settled) {
+      return state.result;
+    }
     if (!isCurrent()) {
-      return { kind: 'aborted' };
+      return settle({ kind: 'aborted' });
     }
     const requestId = readPendingRequestId(store, manager, action);
-    if (requestId !== null) {
-      return { kind: 'found', requestId };
+    if (requestId === null) {
+      return null;
     }
-    if (wasPolled && !probed) {
-      probed = true;
-      probe.state = { status: 'pending', promise: runProbe() };
+    // Re-check auth after the read so a sign-out in the same callback wins.
+    return isCurrent() ? settle({ kind: 'found', requestId }) : settle({ kind: 'aborted' });
+  };
+  try {
+    cleanups.push(
+      store.sub(targetAtom, () => {
+        checkAtom();
+      })
+    );
+    const subscribeAbort = args.subscribeAbort;
+    if (subscribeAbort !== undefined) {
+      const unsubscribe = subscribeAbort(() => {
+        if (!isCurrent()) {
+          settle({ kind: 'aborted' });
+        }
+      });
+      if (state.settled) {
+        unsubscribe();
+      } else {
+        cleanups.push(unsubscribe);
+      }
     }
-    const probeState = readProbeState();
-    if (probeState.status === 'done' && probeState.stale) {
-      return { kind: 'stale' };
+  } catch (error) {
+    cleanup();
+    throw error;
+  }
+  try {
+    // Cover a synchronous subscription notification or a change between the
+    // initial read and attaching the listener.
+    const setupRead = checkAtom();
+    if (setupRead !== null) {
+      return setupRead;
+    }
+
+    const waitUntil = async (ms: number): Promise<boolean> => {
+      if (state.settled) {
+        return true;
+      }
+      const eventWaiter = async (): Promise<boolean> => {
+        await event;
+        return true;
+      };
+      const sleepWaiter = async (): Promise<boolean> => {
+        try {
+          await sleep(ms, controller.signal);
+          return false;
+        } catch (error) {
+          if (state.settled || controller.signal.aborted) {
+            return true;
+          }
+          throw error;
+        }
+      };
+      return (await Promise.race([sleepWaiter(), eventWaiter()])) || state.settled;
+    };
+    let probeStale: boolean | undefined = undefined;
+    const finishTimeout = (): PendingWaitResult =>
+      checkAtom() ?? settle({ kind: 'timeout', staleProbe: () => probeStale });
+    const awaitDeadline = async (): Promise<WaitOutcome> => {
+      for (;;) {
+        if (state.settled || checkAtom() !== null || deadlineMs - now() <= 0) {
+          return 'deadline';
+        }
+        // eslint-disable-next-line no-await-in-loop -- one bounded deadline wait
+        if (await waitUntil(deadlineMs - now())) {
+          return 'deadline';
+        }
+      }
+    };
+
+    const checkStale = args.checkStale;
+    if (checkStale === undefined || probeDelayMs >= waitBudgetMs) {
+      await awaitDeadline();
+      return finishTimeout();
+    }
+    if ((await waitUntil(probeDelayMs)) || checkAtom() !== null) {
+      return state.result ?? { kind: 'aborted' };
     }
     if (now() >= deadlineMs) {
-      return { kind: 'timeout' };
+      return finishTimeout();
     }
-    // eslint-disable-next-line no-await-in-loop -- bounded poll cadence
-    const sleepPromise = sleep(pollIntervalMs);
-    if (probeState.status === 'pending') {
-      // eslint-disable-next-line no-await-in-loop -- race the one stale probe against the poll tick
-      const winner = await raceProbe(probeState.promise, sleepPromise);
-      if (winner === 'stale') {
-        if (!isCurrent()) {
-          void swallowRejection(sleepPromise);
-          return { kind: 'aborted' };
-        }
-        void swallowRejection(sleepPromise);
-        return { kind: 'stale' };
+
+    const runProbe = async (): Promise<WaitOutcome> => {
+      try {
+        const stale = await checkStale();
+        probeStale = stale;
+        return stale ? 'stale' : 'current';
+      } catch {
+        probeStale = false;
+        return 'current';
       }
-      if (winner === 'current') {
-        if (!isCurrent()) {
-          void swallowRejection(sleepPromise);
-          return { kind: 'aborted' };
-        }
-        // The probe found the raise still current; keep the poll cadence.
-        // eslint-disable-next-line no-await-in-loop -- bounded poll cadence
-        await sleepPromise;
-      }
-    } else {
-      // eslint-disable-next-line no-await-in-loop -- bounded poll cadence
-      await sleepPromise;
+    };
+    const probeOutcome = runProbe();
+    const deadlineOutcome = awaitDeadline();
+    const winner = await Promise.race([probeOutcome, deadlineOutcome, event]);
+    const settledAfter = state.result ?? checkAtom();
+    if (settledAfter !== null) {
+      return settledAfter;
     }
-    if (!isCurrent()) {
-      return { kind: 'aborted' };
+    if (winner === 'stale') {
+      return isCurrent() ? settle({ kind: 'stale' }) : settle({ kind: 'aborted' });
     }
-    wasPolled = true;
+    if (winner === 'deadline' || winner === 'event') {
+      return winner === 'deadline' ? finishTimeout() : settle({ kind: 'aborted' });
+    }
+    // The probe found the raise still current; keep waiting for the deadline.
+    await deadlineOutcome;
+    return finishTimeout();
+  } finally {
+    cleanup();
   }
 }
 

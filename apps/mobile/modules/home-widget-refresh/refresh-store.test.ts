@@ -12,6 +12,10 @@ const STORE_SOURCE = readFileSync(
   new URL('ios/HomeWidgetRefreshStore.swift', import.meta.url),
   'utf8'
 );
+const DRAIN_SOURCE = readFileSync(
+  new URL('ios/HomeWidgetRevocationDrain.swift', import.meta.url),
+  'utf8'
+);
 const CONTRACT_SOURCE = readFileSync(
   new URL('ios/HomeWidgetContract.swift', import.meta.url),
   'utf8'
@@ -232,7 +236,8 @@ it('holds a cleared grant revocation until its push-token unregister finishes', 
   const admitBody = swiftBlock(MODULE_SOURCE, 'private func admitClear(');
   const queueBody = swiftBlock(STORE_SOURCE, 'private static func queueRevocationLocked(');
   const releaseBody = swiftBlock(STORE_SOURCE, 'static func releaseRevocationHold(');
-  const revokeBody = swiftBlock(STORE_SOURCE, 'static func revokeRetired(');
+  const claimBody = swiftBlock(DRAIN_SOURCE, 'static func claim(');
+  const runBody = swiftBlock(DRAIN_SOURCE, 'static func run(');
   const retireBody = swiftBlock(STORE_SOURCE, 'static func retireLocked(');
 
   // Clear admits the retirement with a hold so a detached configure revocation
@@ -246,11 +251,11 @@ it('holds a cleared grant revocation until its push-token unregister finishes', 
   // skipped by any drain (app configure or widget refresh) while still active.
   expect(STORE_SOURCE).toMatch(/static let unregisterHoldTTL: Double = [0-9_]+/);
   expect(queueBody).toContain('entry["heldUntil"] = HomeWidgetUts.now + unregisterHoldTTL');
-  const holdIndex = revokeBody.indexOf('heldUntil');
-  const revokeIndex = revokeBody.indexOf('HomeWidgetUts.revoke(grant)');
+  const holdIndex = claimBody.indexOf('heldUntil');
+  const revokeIndex = runBody.indexOf('dependencies.revoke(claimed.grant)');
   expect(holdIndex).toBeGreaterThanOrEqual(0);
   expect(revokeIndex).toBeGreaterThan(holdIndex);
-  expect(revokeBody).toContain('continue');
+  expect(claimBody).toContain('grant["heldUntil"] as? Double, heldUntil > now { return nil }');
 
   // Unregister completion explicitly invalidates the hold before revoking.
   expect(releaseBody).toContain('removeValue(forKey: "heldUntil")');
@@ -292,13 +297,16 @@ it('invalidates persisted DPoP nonces on clear, retirement and background disabl
 });
 
 it('revokes queued grants concurrently and rewrites the queue once per batch', () => {
-  const revokeBody = swiftBlock(STORE_SOURCE, 'static func revokeRetired(');
-  const groupBody = swiftBlock(revokeBody, 'withTaskGroup(');
+  const runBody = swiftBlock(DRAIN_SOURCE, 'static func run(');
+  const groupBody = swiftBlock(runBody, 'withTaskGroup(');
+  const claimStoreBody = swiftBlock(STORE_SOURCE, 'private static func claimRevocations(');
+  const reconcileStoreBody = swiftBlock(STORE_SOURCE, 'private static func reconcileRevocations(');
 
   // The batch runs under structured concurrency with a fixed concurrency bound.
-  expect(revokeBody).toContain('withTaskGroup');
-  expect(revokeBody).toContain('revocationConcurrency');
+  expect(runBody).toContain('withTaskGroup');
+  expect(runBody).toContain('dependencies.concurrency');
   expect(STORE_SOURCE).toMatch(/static let revocationConcurrency = [0-9]+/);
+  expect(STORE_SOURCE).toContain('concurrency: revocationConcurrency');
 
   // No cross-process lock, keychain rewrite or deletion happens per revoked item
   // inside the task group.
@@ -306,11 +314,15 @@ it('revokes queued grants concurrently and rewrites the queue once per batch', (
   expect(groupBody).not.toContain('writeProtected');
   expect(groupBody).not.toContain('SecItemDelete');
 
-  // The queue is re-read under the lock and written once after the group ends.
-  const groupEnd = revokeBody.indexOf(groupBody) + groupBody.length;
-  const writeIndex = revokeBody.indexOf('writeProtected(revocationQuery');
-  expect(writeIndex).toBeGreaterThan(groupEnd);
-  expect(revokeBody.match(/writeProtected\(revocationQuery/g) ?? []).toHaveLength(1);
+  // Claim and reconciliation each take the state lock around one protected read
+  // and write; the network group runs between them outside that lock.
+  const groupEnd = runBody.indexOf(groupBody) + groupBody.length;
+  const reconcileIndex = runBody.indexOf('dependencies.reconcile(revoked)');
+  expect(reconcileIndex).toBeGreaterThan(groupEnd);
+  expect(claimStoreBody).toContain('HomeWidgetRevocationDrain.claim(&queue');
+  expect(claimStoreBody.match(/writeProtected\(revocationQuery/g) ?? []).toHaveLength(1);
+  expect(reconcileStoreBody).toContain('HomeWidgetRevocationDrain.reconcile(&remaining');
+  expect(reconcileStoreBody.match(/writeProtected\(revocationQuery/g) ?? []).toHaveLength(1);
 });
 
 it('keeps Android mutable widget state only in dedicated preferences', () => {

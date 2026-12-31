@@ -44,6 +44,21 @@ type LocalAgentReadEndpoint = z.infer<typeof storedEndpointSchema>;
    read-modify-write on the endpoints key ordered. */
 const endpointWrites = createSerialAsyncChain();
 
+/* One bounded snapshot of the last pruned endpoints, keyed to its storage area. */
+type EndpointCache = {
+  endpoints: LocalAgentSavedEndpoint[];
+  readAt: number;
+  storage: LocalAgentStorageArea;
+};
+let endpointCache: EndpointCache | null = null;
+let endpointCacheGeneration = 0;
+
+/** Drops the cached snapshot so the next prune reads storage again. */
+export const invalidateLocalAgentEndpointCache = (): void => {
+  endpointCacheGeneration += 1;
+  endpointCache = null;
+};
+
 const readEndpoints = async (storage: LocalAgentStorageArea): Promise<LocalAgentReadEndpoint[]> => {
   const parsed = storedEndpointsSchema.safeParse(
     await storage.getItem(LOCAL_AGENT_ENDPOINTS_STORAGE_KEY)
@@ -97,6 +112,7 @@ export const saveLocalAgentEndpoint = (
       { ...endpoint, lastConnectedAt: pairedAt },
     ];
     await writeEndpoints(storage, next);
+    invalidateLocalAgentEndpointCache();
 
     return next;
   });
@@ -118,7 +134,32 @@ export const touchLocalAgentEndpoint = (
     // `current` is this write's own fresh parse, so the stamp can be set in place.
     touched.lastConnectedAt = at;
     await writeEndpoints(storage, current);
+    invalidateLocalAgentEndpointCache();
   });
+
+const canReuseEndpointCache = (
+  cache: EndpointCache | null,
+  storage: LocalAgentStorageArea,
+  { isConnected, now }: { isConnected: (hubId: string) => boolean; now: number }
+): cache is EndpointCache => {
+  if (cache === null || cache.storage !== storage) {
+    return false;
+  }
+
+  // The hourly TTL bounds any change made without a watch or own write.
+  if (now - cache.readAt >= LOCAL_AGENT_ENDPOINT_REFRESH_MS) {
+    return false;
+  }
+
+  return cache.endpoints.every(endpoint => {
+    const age = now - endpoint.lastConnectedAt;
+    const connected = isConnected(endpoint.hubId);
+
+    return connected
+      ? age <= LOCAL_AGENT_ENDPOINT_REFRESH_MS
+      : age <= LOCAL_AGENT_ENDPOINT_STALE_MS;
+  });
+};
 
 /**
  * The endpoints worth dialing. One not connected now that has not been
@@ -130,7 +171,10 @@ export const pruneLocalAgentEndpoints = (
   { isConnected, now }: { isConnected: (hubId: string) => boolean; now: number }
 ): Promise<LocalAgentSavedEndpoint[]> =>
   endpointWrites.enqueue(async () => {
-    const current = await readEndpoints(storage);
+    const generation = endpointCacheGeneration;
+    const reusable = canReuseEndpointCache(endpointCache, storage, { isConnected, now });
+    const cached = reusable ? endpointCache : null;
+    const current = cached === null ? await readEndpoints(storage) : cached.endpoints;
     let changed = false;
     const next = current.flatMap(endpoint => {
       const stamped = endpoint.lastConnectedAt ?? now;
@@ -152,6 +196,18 @@ export const pruneLocalAgentEndpoints = (
 
     if (changed) {
       await writeEndpoints(storage, next);
+    }
+
+    if (generation === endpointCacheGeneration) {
+      if (!reusable) {
+        endpointCache = {
+          endpoints: next.map(endpoint => ({ ...endpoint })),
+          readAt: now,
+          storage,
+        };
+      }
+    } else if (endpointCache?.storage === storage) {
+      endpointCache = null;
     }
 
     return next;

@@ -3,7 +3,11 @@ import { setTimeout as delay } from 'node:timers/promises';
 import { describe, expect, it, vi } from 'vitest';
 import { z } from 'zod';
 import { base64UrlEncode, computeHubMac, decodePairingKey } from './encoding';
-import { LOCAL_AGENT_ENDPOINT_STALE_MS, LOCAL_AGENT_ENDPOINTS_STORAGE_KEY } from './endpoints';
+import {
+  LOCAL_AGENT_ENDPOINT_REFRESH_MS,
+  LOCAL_AGENT_ENDPOINT_STALE_MS,
+  LOCAL_AGENT_ENDPOINTS_STORAGE_KEY,
+} from './endpoints';
 import type { LoopbackSocketConnect, LoopbackSocketHandlers } from './loopback-transport';
 import {
   LOCAL_AGENT_CONTROLLERS_STORAGE_KEY,
@@ -121,7 +125,9 @@ const rpcWith = (sent: string[], key: 'id' | 'method', value: string | number) =
 
 const nonce = (fill: number) => base64UrlEncode(new Uint8Array(16).fill(fill));
 
-const createHarness = (options: { admitTabUpdates?: boolean; webNavigation?: boolean } = {}) => {
+const createHarness = (
+  options: { admitTabUpdates?: boolean; watch?: boolean; webNavigation?: boolean } = {}
+) => {
   const storage = createMemoryStorage();
   const sockets: FakeSocket[] = [];
   const listeners: {
@@ -345,7 +351,7 @@ const createHarness = (options: { admitTabUpdates?: boolean; webNavigation?: boo
       setTimeout: () => 0,
     },
     userAgent: 'Mozilla/5.0 (Macintosh; Intel Mac OS X 10_15_7) Chrome/140.0.0.0 Safari/537.36',
-    watch: storage.watch,
+    ...(options.watch === false ? {} : { watch: storage.watch }),
     ...(options.webNavigation === false ? {} : { webNavigation }),
     windows,
   };
@@ -670,13 +676,19 @@ describe('local agents host over a loopback endpoint', () => {
       stringify.mockRestore();
     }
 
+    // The connection's touch invalidated the snapshot, so this tick warms it once.
     const readsBefore = endpointReads;
     harness.clock.now = 1000;
     harness.listeners.alarm?.({ name: 'kilo-local-agents-watchdog' });
     await vi.waitFor(() => {
-      expect(endpointReads).toBeGreaterThan(readsBefore);
+      expect(endpointReads).toBe(readsBefore + 1);
     });
     await flushTasks();
+    const readsAfterWarm = endpointReads;
+    harness.listeners.alarm?.({ name: 'kilo-local-agents-watchdog' });
+    harness.listeners.alarm?.({ name: 'kilo-local-agents-watchdog' });
+    await flushTasks();
+    expect(endpointReads).toBe(readsAfterWarm);
     expect(statusWrites).toBe(baseline);
     host.stop();
   });
@@ -2952,6 +2964,69 @@ describe('fresh-tab pairing admission', () => {
       expect(harness.sockets).toHaveLength(1);
     });
     expect(harness.removeTab).toHaveBeenCalledWith(300);
+    host.stop();
+  });
+
+  it('invalidates the cached endpoints on a storage watch event', async () => {
+    const harness = createHarness();
+    seedEnabledWithEndpoint(harness.storage);
+    const host = startHost(harness);
+    await host.ready;
+    await vi.waitFor(() => {
+      expect(harness.sockets).toHaveLength(1);
+    });
+
+    harness.storage.items.set(LOCAL_AGENT_ENDPOINTS_STORAGE_KEY, {
+      endpoints: [{ hubId: NEXT_HUB_ID, key: NEW_KEY, lastConnectedAt: 1000, ws: NEW_WS }],
+    });
+    harness.storage.notify(LOCAL_AGENT_ENDPOINTS_STORAGE_KEY);
+    harness.listeners.alarm?.({ name: 'kilo-local-agents-watchdog' });
+
+    await vi.waitFor(() => {
+      expect(harness.sockets).toHaveLength(2);
+    });
+    expect(harness.sockets[1]?.url).toBe(NEW_WS);
+    host.stop();
+  });
+
+  it('invalidates the cached endpoints when the host stops', async () => {
+    const harness = createHarness();
+    seedEnabledWithEndpoint(harness.storage);
+    const first = startHost(harness);
+    await first.ready;
+    await vi.waitFor(() => {
+      expect(harness.sockets).toHaveLength(1);
+    });
+    first.stop();
+
+    harness.storage.items.delete(LOCAL_AGENT_ENDPOINTS_STORAGE_KEY);
+    const second = startHost(harness);
+    await second.ready;
+    await flushTasks();
+
+    expect(harness.sockets).toHaveLength(1);
+    second.stop();
+  });
+
+  it('rereads externally changed endpoints after the hourly TTL when no watch is available', async () => {
+    const harness = createHarness({ watch: false });
+    seedEnabledWithEndpoint(harness.storage);
+    const host = startHost(harness);
+    await host.ready;
+    await vi.waitFor(() => {
+      expect(harness.sockets).toHaveLength(1);
+    });
+
+    harness.storage.items.set(LOCAL_AGENT_ENDPOINTS_STORAGE_KEY, {
+      endpoints: [{ hubId: NEXT_HUB_ID, key: NEW_KEY, lastConnectedAt: 1000, ws: NEW_WS }],
+    });
+    harness.clock.now = 1000 + LOCAL_AGENT_ENDPOINT_REFRESH_MS;
+    harness.listeners.alarm?.({ name: 'kilo-local-agents-watchdog' });
+
+    await vi.waitFor(() => {
+      expect(harness.sockets).toHaveLength(2);
+    });
+    expect(harness.sockets[1]?.url).toBe(NEW_WS);
     host.stop();
   });
 });

@@ -1768,10 +1768,12 @@ async function reconcileRenamedLegacyFinding(
     SET finding_id = ${provenId}::uuid
     WHERE finding_id = ${legacyId}::uuid
   `);
+  const copyLegacyAnalysis = legacyHasAnalysisState && !provenHasAnalysisState;
   await db.execute(sql`
     UPDATE ${security_analysis_queue}
     SET finding_id = ${provenId}::uuid
     WHERE finding_id = ${legacyId}::uuid
+      AND (${copyLegacyAnalysis} OR queue_status = 'queued')
   `);
   await db.execute(sql`
     UPDATE ${security_remediations}

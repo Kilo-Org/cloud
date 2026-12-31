@@ -61,10 +61,7 @@ import {
   persistGlanceableSink,
   restorePersistedGlanceable,
 } from '@/lib/glanceable/persist';
-import {
-  setLiveActivityEnabledValue,
-  setNotificationPermissionGrantedValue,
-} from '@/lib/glanceable/live-activity-switch';
+import { setNotificationPermissionGrantedValue } from '@/lib/glanceable/live-activity-switch';
 import { getActiveUserId, getSelectedOrganizationId } from '@/lib/glanceable/scope';
 import {
   getGlanceableSinks,
@@ -74,7 +71,10 @@ import {
 import { publishTrayOnce } from '@/lib/glanceable/tray-refresh';
 import { readWaitingAsk } from '@/lib/glanceable/waiting-ask';
 import { chainSave } from '@/lib/hooks/save-chain';
-import { whenLiveActivityPreferenceLoaded } from '@/lib/hooks/use-live-activity-preference';
+import {
+  refreshLiveActivityPreference,
+  whenLiveActivityPreferenceLoaded,
+} from '@/lib/hooks/use-live-activity-preference';
 import { isAccountBlockedTrpcError, isPermissionDeniedError } from '@/lib/trpc-error';
 import { getDndAccessGranted } from '@/glanceable-android/live-update';
 import { i18n } from '@/i18n';
@@ -581,13 +581,12 @@ async function prepareHeadlessGlanceableRun(): Promise<void> {
   await applyStoredLanguage();
   // A fresh headless process starts with the sink switch default-on and never
   // runs the settings hook, so hydrate the persisted Live Activity preference
-  // before registering sinks. Fail closed when storage cannot confirm it.
+  // before registering sinks. The sink mirror derives from confirmed store
+  // state, so an unconfirmed read stays fail-closed.
   try {
-    if (!(await whenLiveActivityPreferenceLoaded())) {
-      setLiveActivityEnabledValue(false);
-    }
+    await whenLiveActivityPreferenceLoaded();
   } catch {
-    setLiveActivityEnabledValue(false);
+    // The sink mirror already holds the fail-closed unconfirmed value.
   }
   ensureGlanceableSinksLoaded();
   // A headless start never evaluates the root layout, so the Android channels
@@ -1404,9 +1403,13 @@ export function setupNotificationPermissionGate(): void {
     }
   };
   void refresh();
+  // A read that found the switch unconfirmed may confirm on the next
+  // foreground (for example once the widget-store marker lands).
+  void refreshLiveActivityPreference();
   AppState.addEventListener('change', state => {
     if (state === 'active') {
       void refresh();
+      void refreshLiveActivityPreference();
     }
   });
 }

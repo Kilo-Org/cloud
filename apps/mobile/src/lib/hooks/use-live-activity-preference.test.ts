@@ -183,6 +183,39 @@ describe('live-activity preference store', () => {
     expect(sink.getLiveActivityEnabled()).toBe(false);
   });
 
+  it('keeps the sink fail-closed while unconfirmed and restores the stored default once the marker lands', async () => {
+    let markerWritten = false;
+    getItemAsync.mockImplementation(async (key: string) => {
+      await Promise.resolve();
+      if (key === WIDGET_STORE_CLASS_MARKER.key) {
+        return markerWritten ? WIDGET_STORE_CLASS_MARKER.value : null;
+      }
+      return null;
+    });
+    const { getLiveActivityEnabled, refreshLiveActivityPreference } =
+      await import('./use-live-activity-preference');
+    const sink = await import('@/lib/glanceable/live-activity-switch');
+
+    await flushMicrotasks();
+    // The store falls back to its default-on value, but the sink must not see
+    // that unconfirmed value as permission to start a Live Activity.
+    expect(getLiveActivityEnabled()).toBe(true);
+    expect(sink.getLiveActivityEnabled()).toBe(false);
+
+    await refreshLiveActivityPreference();
+    expect(sink.getLiveActivityEnabled()).toBe(false);
+
+    markerWritten = true;
+    const { writeGatedValue } = await import('@/lib/auth/secure-store-gated');
+    await writeGatedValue(
+      () => ({ getItemAsync, setItemAsync }),
+      WIDGET_STORE_CLASS_MARKER.key,
+      WIDGET_STORE_CLASS_MARKER.value
+    );
+    await flushMicrotasks();
+    expect(sink.getLiveActivityEnabled()).toBe(true);
+  });
+
   it('confirms the cleared switch on a read after sign-out', async () => {
     getItemAsync.mockResolvedValue('false');
     const {

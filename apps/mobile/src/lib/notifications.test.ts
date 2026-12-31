@@ -2744,7 +2744,7 @@ describe('runBackgroundNotificationTask', () => {
     const loaded = await loadNotifications();
     loaded._setGlanceableSinksLoaderForTests(() => undefined);
     const { getLiveActivityEnabled } = await import('./glanceable/live-activity-switch');
-    expect(getLiveActivityEnabled()).toBe(true);
+    expect(getLiveActivityEnabled()).toBe(false);
 
     let settled = false;
     const running = (async () => {
@@ -2778,7 +2778,7 @@ describe('runBackgroundNotificationTask', () => {
     const loaded = await loadNotifications();
     loaded._setGlanceableSinksLoaderForTests(() => undefined);
     const { getLiveActivityEnabled } = await import('./glanceable/live-activity-switch');
-    expect(getLiveActivityEnabled()).toBe(true);
+    expect(getLiveActivityEnabled()).toBe(false);
 
     await loaded.runBackgroundNotificationTask({
       data: {

@@ -1,7 +1,10 @@
 import * as SecureStore from 'expo-secure-store';
 import { useSyncExternalStore } from 'react';
 
-import { readGatedValueForUpdate } from '@/lib/auth/secure-store-gated';
+import {
+  readGatedValueForUpdate,
+  subscribeToWidgetStoreClassApplied,
+} from '@/lib/auth/secure-store-gated';
 import { type StoredValueRead } from '@/lib/auth/secure-store-value';
 import { setLiveActivityEnabledValue } from '@/lib/glanceable/live-activity-switch';
 import { createSecureStorePreference } from '@/lib/hooks/secure-store-preference';
@@ -42,14 +45,22 @@ const store = createSecureStorePreference<boolean>({
   read: readStoredLiveActivityEnabled,
 });
 
-// Mirror the persisted value into the React-Native-free holder the sink reads.
-// The store starts its read at construction, and this subscription keeps the
-// holder in step with every emit — including the one the read settles with — so
-// the mirror is correct before the settings screen's first render.
-store.subscribe(() => {
-  setLiveActivityEnabledValue(store.get());
+// Mirror the confirmed persisted value into the React-Native-free holder the
+// sink reads. An unconfirmed store carries the default, which must fail closed
+// rather than turn a Live Activity on; this subscription keeps the holder in
+// step with every emit — including the one the read settles with — so a later
+// unconfirmed emit cannot undo the fail-closed value and a confirmed read
+// restores the stored choice.
+const syncLiveActivityEnabled = (): void => {
+  setLiveActivityEnabledValue(store.getIsConfirmed() ? store.get() : false);
+};
+store.subscribe(syncLiveActivityEnabled);
+syncLiveActivityEnabled();
+// The upgrade marker landing is what lets an absence read as a confirmed
+// default, so re-read a switch that failed before the foreground upgrade wrote it.
+subscribeToWidgetStoreClassApplied(() => {
+  void refreshLiveActivityPreference();
 });
-setLiveActivityEnabledValue(store.get());
 
 export function clearLiveActivityPreference() {
   store.clear();
@@ -62,6 +73,19 @@ export function setLiveActivityEnabled(value: boolean) {
 /** The stored Live Activity value for callers with no React tree (the settings registry). */
 export function getLiveActivityEnabled(): boolean {
   return store.getRequested();
+}
+
+/**
+ * Re-read a switch the last read left unconfirmed, e.g. after the widget-store
+ * upgrade lands its marker or the app returns to the foreground, and re-sync
+ * the sink mirror from the confirmed state.
+ */
+export async function refreshLiveActivityPreference(): Promise<void> {
+  // Wait out an in-flight read first: a marker that lands while that read is out
+  // would otherwise be observed by a refresh that then skipped the re-read.
+  await store.whenLoaded();
+  await store.refresh();
+  syncLiveActivityEnabled();
 }
 
 /**

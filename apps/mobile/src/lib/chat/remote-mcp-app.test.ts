@@ -1,7 +1,7 @@
 // eslint-disable-next-line import/no-nodejs-modules -- runs the page's own script in a node context
 import { createContext, runInContext } from 'node:vm';
 
-import { describe, expect, it } from 'vitest';
+import { describe, expect, it, vi } from 'vitest';
 
 import {
   contentSecurityPolicy,
@@ -333,5 +333,16 @@ describe('the arguments a view is handed', () => {
   it('are the model’s, without the field the harness adds to every call', () => {
     expect(viewArguments({ wait: true, city: 'Oslo' })).toEqual({ city: 'Oslo' });
     expect(viewArguments({})).toEqual({});
+  });
+
+  it('strips the field the harness names rather than a literal', async () => {
+    vi.resetModules();
+    vi.doMock('@kilocode/harness-sdk/core', () => ({ waitField: 'defer' }));
+    const { viewArguments: freshViewArguments } = await import('./remote-mcp-app');
+    expect(freshViewArguments({ defer: true, wait: false, city: 'Oslo' })).toEqual({
+      wait: false,
+      city: 'Oslo',
+    });
+    vi.doUnmock('@kilocode/harness-sdk/core');
   });
 });

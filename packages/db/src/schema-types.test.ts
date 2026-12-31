@@ -2302,6 +2302,12 @@ describe('API request log blob contract', () => {
     );
   });
 
+  it('keeps the Enkrypt request log guardrail enum aligned with the canonical directions', () => {
+    expect(enkryptRequestLogSchema.shape.guardrail.options).toEqual([
+      ...ENKRYPT_GUARDRAIL_DIRECTIONS,
+    ]);
+  });
+
   it('validates a blob with the shared Enkrypt request log schema', () => {
     expect(
       apiRequestLogBlobSchema.safeParse({

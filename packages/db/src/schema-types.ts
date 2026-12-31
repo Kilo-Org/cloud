@@ -80,7 +80,7 @@ import {
   KiloPassOrgProcessingCondition,
   type STRIPE_SUBSCRIPTION_STATUSES,
 } from '@kilocode/app-shared/commerce';
-import { ENKRYPT_GUARDRAIL_DIRECTIONS, type EnkryptDetectorId } from '@kilocode/usage-contracts';
+import type { EnkryptDetectorId, EnkryptGuardrailDirection } from '@kilocode/usage-contracts';
 import * as z from 'zod';
 
 export { KiloPassOrgAgreementState, KiloPassOrgBonusMode, KiloPassOrgProcessingCondition };
@@ -143,8 +143,18 @@ export const EnkryptScanPartSchema = z.enum(['tools', 'system', 'conversation', 
 
 export type EnkryptScanPart = z.infer<typeof EnkryptScanPartSchema>;
 
+/**
+ * Local tuple mirroring the canonical guardrail directions so loading this module does not
+ * depend on evaluating `@kilocode/usage-contracts` at import time. `satisfies` ties the values to
+ * the canonical union and the schema contract test asserts full parity.
+ */
+const ENKRYPT_GUARDRAIL_DIRECTION_VALUES = [
+  'input',
+  'output',
+] as const satisfies readonly EnkryptGuardrailDirection[];
+
 export const enkryptRequestLogSchema = z.object({
-  guardrail: z.enum(ENKRYPT_GUARDRAIL_DIRECTIONS),
+  guardrail: z.enum(ENKRYPT_GUARDRAIL_DIRECTION_VALUES),
   scan: EnkryptScanKindSchema,
   part: EnkryptScanPartSchema,
   /** Which of the input part's chunks the call scanned; each chunk is scanned by its own calls. */

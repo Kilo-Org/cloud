@@ -1,17 +1,16 @@
 import { type BriefingSummary as BriefingSummaryPayload } from '@kilocode/app-shared/agent-briefing';
-import { useQueries, useQueryClient } from '@tanstack/react-query';
+import { useQueries } from '@tanstack/react-query';
 
 import { briefingAccessDenied, briefingReportMissing } from '@/lib/agent-briefing-state';
 import { useTRPC } from '@/lib/trpc';
-import { isMissingQueryProcedureError } from '@/lib/trpc-error';
 
-export type SummaryPollState = {
+type SummaryPollState = {
   readonly status: BriefingSummaryPayload['status'] | undefined;
   readonly error: unknown;
   readonly isFetching: boolean;
 };
 
-export const EMPTY_SUMMARY_POLL_STATE: SummaryPollState = {
+const EMPTY_SUMMARY_POLL_STATE: SummaryPollState = {
   status: undefined,
   error: undefined,
   isFetching: false,
@@ -37,17 +36,10 @@ export function useSummaryStatusPoll({
   readonly enabled: boolean;
 }): SummaryPollState {
   const trpc = useTRPC();
-  const queryClient = useQueryClient();
   const queryOptions = trpc.agentBriefing.summaryStatus.queryOptions({ reportId });
-  const currentError = active ? queryClient.getQueryState(queryOptions.queryKey)?.error : undefined;
-  const pollingAllowed =
-    enabled &&
-    !briefingAccessDenied(currentError) &&
-    !briefingReportMissing(currentError) &&
-    !isMissingQueryProcedureError(currentError);
   const options = {
     ...queryOptions,
-    enabled: pollingAllowed,
+    enabled,
     initialData: { status: initialStatus ?? 'unavailable' },
     initialDataUpdatedAt: initialUpdatedAt,
     staleTime: 15_000,

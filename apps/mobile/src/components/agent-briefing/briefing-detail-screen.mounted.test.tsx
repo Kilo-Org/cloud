@@ -127,7 +127,6 @@ vi.mock('@tanstack/react-query', () => ({
   },
   useQueryClient: () => ({
     removeQueries: state.removeQueries,
-    getQueryState: () => ({ error: state.statusError }),
   }),
 }));
 vi.mock('@/lib/a11y/announcing-toast', () => ({ announcingToast: announce }));
@@ -403,7 +402,12 @@ it('falls back to polling the full report when the summary status procedure is m
   });
   expect(state.removeQueries).not.toHaveBeenCalled();
   expect(mounted.root.findAllByType('FlashList' as ElementType)).toHaveLength(1);
-  expect(state.statusOptions?.enabled).toBe(false);
+  expect(state.statusOptions?.enabled).toBe(true);
+  expect(
+    state.statusOptions?.refetchInterval?.({
+      state: { data: { status: 'pending' }, error: state.statusError },
+    })
+  ).toBe(false);
   expect(state.options?.refetchInterval({ state: { data: state.report } })).toBe(15_000);
 });
 
@@ -442,12 +446,20 @@ it('shows denied and invalidates on FORBIDDEN from summary status', () => {
   expect(briefingInvalidation.hook).toHaveBeenCalledWith(error);
   const queryError = mounted.root.findByType('QueryError' as ElementType);
   expect(queryError.props.variant).toBe('permission');
-  expect(state.statusOptions?.enabled).toBe(false);
+  expect(state.statusOptions?.enabled).toBe(true);
   expect(
     state.statusOptions?.refetchInterval?.({
       state: { data: { status: 'pending' }, error },
     })
   ).toBe(false);
+});
+
+it('does not let a cached terminal summary error disable the poll query on mount', () => {
+  state.report = { ...report, summary: { ...report.summary, status: 'pending' } };
+  state.statusData = { status: 'pending' };
+  state.statusError = { data: { code: 'FORBIDDEN' } };
+  mount();
+  expect(state.statusOptions?.enabled).toBe(true);
 });
 
 it('keeps the cached report rendered on transient summary status errors', () => {

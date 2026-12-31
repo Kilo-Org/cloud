@@ -100,6 +100,7 @@ vi.mock('expo-iap', () => ({
 }));
 
 vi.mock('react-native', () => ({
+  AccessibilityInfo: { announceForAccessibility: vi.fn() },
   Platform: mockedPlatform,
 }));
 

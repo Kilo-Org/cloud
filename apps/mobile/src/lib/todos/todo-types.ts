@@ -3,6 +3,8 @@ import { type inferRouterOutputs, type MobileRouter } from '@kilocode/trpc/mobil
 type TodosOutputs = inferRouterOutputs<MobileRouter>['todos'];
 
 export type TodoList = TodosOutputs['lists']['list'][number];
+export const LIST_DEFAULT_KEYS = ['organizationId', 'gitUrl', 'mode', 'model', 'variant'] as const;
+export type TodoListDefaults = Pick<TodoList, (typeof LIST_DEFAULT_KEYS)[number]>;
 export type TodoItem = TodosOutputs['items']['list'][number];
 export type TodoUpNextItem = TodosOutputs['items']['upNext'][number];
 export type TodoLinkedSession = TodoItem['sessions'][number];

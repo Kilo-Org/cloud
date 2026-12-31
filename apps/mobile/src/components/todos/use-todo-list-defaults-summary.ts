@@ -3,11 +3,11 @@ import { useTranslation } from 'react-i18next';
 import { getBuiltinModeLabelKey } from '@/components/agents/mode-options';
 import { modelLabelFromCatalogue } from '@/lib/auto-model-name';
 import { useAvailableModels } from '@/lib/hooks/use-available-models';
-import { type TodoList } from '@/lib/todos/todo-types';
+import { type TodoListDefaults } from '@/lib/todos/todo-types';
 
 /** `repo · mode · model` for the list header, or null when the list sets no defaults. */
 export function useTodoListDefaultsSummary(
-  list: Pick<TodoList, 'organizationId' | 'gitUrl' | 'mode' | 'model'> | undefined
+  list: Pick<TodoListDefaults, 'organizationId' | 'gitUrl' | 'mode' | 'model'> | undefined
 ): string | null {
   const { t } = useTranslation();
   const { models } = useAvailableModels(list?.organizationId ?? undefined, 'member', {

@@ -39,6 +39,9 @@ describe('default session title parity', () => {
       'New session - 2026-12-21',
       'Child session - 2026-12-21T01:02:03.004Z',
       'Child session - 2026-12-21T01:02:03.005Z',
+      '  New session - 2026-12-21T01:02:03.004Z  ',
+      '  Child session - 2026-12-21T01:02:03.004Z  ',
+      '   ',
       'Other session - 2026-12-21T01:02:03.004Z',
       ...timestamps.flatMap(now => [
         mirrored.formatDefaultSessionTitle('root', now),

@@ -8,6 +8,8 @@ describe('getChatDisplayTitle', () => {
     '   ',
     'New session - 2026-10-15T21:35:25.332Z',
     'Child session - 2026-10-15T21:35:25.332Z',
+    '  New session - 2026-10-15T21:35:25.332Z  ',
+    '  Child session - 2026-10-15T21:35:25.332Z  ',
   ])('uses a stable name for placeholder %s', title => {
     expect(getChatDisplayTitle(title)).toBe('New chat');
   });
@@ -17,4 +19,7 @@ describe('getChatDisplayTitle', () => {
       expect(getChatDisplayTitle(title)).toBe(title);
     }
   );
+  it('trims surrounding whitespace from a real title', () => {
+    expect(getChatDisplayTitle('  Fix sidebar loading  ')).toBe('Fix sidebar loading');
+  });
 });

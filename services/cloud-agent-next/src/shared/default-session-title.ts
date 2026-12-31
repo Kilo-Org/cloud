@@ -39,5 +39,7 @@ export function formatDefaultSessionTitle(
 
 /** Whether the title is still the creation placeholder, or missing entirely. */
 export function isDefaultSessionTitle(title: string | null | undefined): boolean {
-  return title == null || DEFAULT_SESSION_TITLE_PATTERN.test(title);
+  if (title == null) return true;
+  const trimmed = title.trim();
+  return trimmed.length === 0 || DEFAULT_SESSION_TITLE_PATTERN.test(trimmed);
 }

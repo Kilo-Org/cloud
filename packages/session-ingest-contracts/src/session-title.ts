@@ -1,3 +1,19 @@
+import { isDefaultSessionTitle } from './session-live-summary';
+
+/**
+ * The user-facing title for a session, or undefined when the row carries no
+ * name a person wrote. Surrounding whitespace is trimmed before the placeholder
+ * check, so a padded creation title is treated as absent and a real title is
+ * returned trimmed.
+ */
+export function sessionDisplayTitle(title: string | null | undefined): string | undefined {
+  const trimmed = title?.trim();
+  if (!trimmed || isDefaultSessionTitle(title)) {
+    return undefined;
+  }
+  return trimmed;
+}
+
 /**
  * Longest session title carried by wire schemas, notification snapshots and summary fields.
  *

@@ -63,6 +63,7 @@ import type {
   BrowserTabInfo,
   BrowserTabsApi,
   ChromeDebuggerApi,
+  ChromeDebuggerDetachListener,
   ChromeDebuggerEventListener,
   EvalTabResult,
 } from './tab-debugger';
@@ -190,6 +191,8 @@ interface FakeCdp {
   readonly downloadsDenied: () => number;
   readonly downloadsRestored: () => number;
   readonly emit: (method: string, params: Record<string, unknown>) => void;
+  /** Simulates the browser detaching the debugger from the tab. */
+  readonly emitDetach: (reason?: string) => void;
   /** One event from a child (out-of-process frame) session, the way chrome.debugger reports it. */
   readonly emitFrom: (method: string, params: Record<string, unknown>, sessionId: string) => void;
   /** One event on a named tab, for a call that drives a tab the call itself opened. */
@@ -254,6 +257,7 @@ const createFakeCdp = (): FakeCdp => {
     url: string | undefined;
   }[] = [];
   const eventListeners: ChromeDebuggerEventListener[] = [];
+  const detachListeners: ChromeDebuggerDetachListener[] = [];
   let denied = 0;
   let restored = 0;
   let mainUrl = `${MAIN_ORIGIN}/dashboard`;
@@ -399,7 +403,18 @@ const createFakeCdp = (): FakeCdp => {
       detachedTabs.push(target.tabId);
     },
     getTargets: async () => [],
-    onDetach: { addListener: () => {}, removeListener: () => {} },
+    onDetach: {
+      addListener: listener => {
+        detachListeners.push(listener);
+      },
+      removeListener: listener => {
+        const index = detachListeners.indexOf(listener);
+
+        if (index !== -1) {
+          detachListeners.splice(index, 1);
+        }
+      },
+    },
     onEvent: {
       addListener: listener => {
         eventListeners.push(listener);
@@ -463,6 +478,13 @@ const createFakeCdp = (): FakeCdp => {
     emit: (method, params) => {
       for (const listener of eventListeners) {
         listener({ tabId: TAB_ID }, method, params);
+      }
+    },
+    emitDetach: reason => {
+      attachedTabs.delete(TAB_ID);
+
+      for (const listener of detachListeners) {
+        listener({ tabId: TAB_ID }, reason);
       }
     },
     emitFrom: (method, params, sessionId) => {
@@ -2581,7 +2603,7 @@ describe('agent browser calls', () => {
     }
   });
 
-  it('re-answers a reused Fetch request id after the tab interceptor is re-armed for the next call', async () => {
+  it('re-answers a reused Fetch request id after a debugger detach and reattach', async () => {
     const { cdp, runtime } = await createHarness({ downloadsGranted: false });
 
     cdp.setHandlers({
@@ -2606,28 +2628,87 @@ describe('agent browser calls', () => {
         tabId: TAB_ID,
         toolName: 'browser_navigate',
       });
+    const answers = () =>
+      cdp
+        .sent()
+        .filter(
+          command =>
+            command.method === 'Fetch.failRequest' || command.method === 'Fetch.continueResponse'
+        )
+        .map(command => [command.method, command.params?.['requestId']]);
 
     const first = await navigate();
 
     expect(first).toMatchObject({ kind: 'needs_permission' });
 
+    // The same debugger attachment keeps deduplicating the id and does not re-enable Fetch.
+    await navigate();
+    expect(answers()).toStrictEqual([['Fetch.failRequest', 'interception-reused']]);
+    expect(cdp.commands().filter(method => method === 'Fetch.enable')).toHaveLength(1);
+
     // A debugger detach and re-attach restarts Chromium's Fetch request ids: the re-armed interceptor must answer
     // The reused id instead of treating it as an already-answered pause and leaving the response hanging.
-    const second = await navigate();
+    cdp.emitDetach('canceled_by_user');
+    const third = await navigate();
 
-    expect(second).toMatchObject({ kind: 'needs_permission' });
-    const answers = cdp
-      .sent()
-      .filter(
-        command =>
-          command.method === 'Fetch.failRequest' || command.method === 'Fetch.continueResponse'
-      )
-      .map(command => [command.method, command.params?.['requestId']]);
-
-    expect(answers).toStrictEqual([
+    expect(third).toMatchObject({ kind: 'needs_permission' });
+    expect(answers()).toStrictEqual([
       ['Fetch.failRequest', 'interception-reused'],
       ['Fetch.failRequest', 'interception-reused'],
     ]);
+    expect(cdp.commands().filter(method => method === 'Fetch.enable')).toHaveLength(2);
+  });
+
+  it('download-work-count: skips repeated Fetch.enable and snapshot writes on one attachment', async () => {
+    const { persistence: basePersistence, store } = createInterceptPersistence();
+    let writes = 0;
+    const persistence: ResponseInterceptPersistence = {
+      read: () => basePersistence.read(),
+      write: async state => {
+        writes += 1;
+        await basePersistence.write(state);
+      },
+    };
+    const { cdp, runtime } = await createHarness({
+      downloadsGranted: false,
+      responseInterceptPersistence: persistence,
+    });
+    const navigate = () =>
+      runtime.runTool({
+        agent: { authorized: [readGrant, actGrant, { class: 'navigate', origin: MAIN_ORIGIN }] },
+        arguments: { url: `${MAIN_ORIGIN}/dashboard` },
+        caller: agent(),
+        tabId: TAB_ID,
+        toolName: 'browser_navigate',
+      });
+
+    await navigate();
+    await fastWaitFor(() => {
+      expect(store.get(RESPONSE_INTERCEPT_STATE_KEY)).toMatchObject({
+        armed: [{ ownerSession: 'session-1', tabId: TAB_ID }],
+      });
+    });
+    for (let turn = 0; turn < 10; turn += 1) {
+      // eslint-disable-next-line no-await-in-loop -- let the first snapshot write settle
+      await Promise.resolve();
+    }
+
+    const writesBefore = writes;
+
+    await navigate();
+    for (let turn = 0; turn < 20; turn += 1) {
+      // eslint-disable-next-line no-await-in-loop -- give any redundant persistence a chance to run
+      await Promise.resolve();
+    }
+
+    expect(cdp.commands().filter(method => method === 'Fetch.enable')).toHaveLength(1);
+    expect(writes).toBe(writesBefore);
+
+    await runtime.suspend();
+    expect(writes).toBe(writesBefore);
+    expect(store.get(RESPONSE_INTERCEPT_STATE_KEY)).toMatchObject({
+      armed: [{ ownerSession: 'session-1', tabId: TAB_ID }],
+    });
   });
 
   it('answers both responses of a redirect that reuse one network id', async () => {
@@ -3958,6 +4039,116 @@ describe('agent browser calls', () => {
       late: {},
     });
     expect(writes).toBe(2);
+  });
+
+  it('restores distinct persisted tabs concurrently while waiting for all before writing', async () => {
+    const { persistence, store } = createInterceptPersistence();
+    const secondTabId = TAB_ID + 1;
+    store.set(RESPONSE_INTERCEPT_STATE_KEY, {
+      armed: [
+        { ownerSession: 'session-1', tabId: TAB_ID },
+        { ownerSession: 'session-1', tabId: secondTabId },
+      ],
+      late: {},
+    });
+    const firstGate = Promise.withResolvers<void>();
+    const secondGate = Promise.withResolvers<void>();
+    const firstReached = Promise.withResolvers<void>();
+    const secondReached = Promise.withResolvers<void>();
+    const tabsApi: BrowserTabsApi = {
+      get: async tabId => {
+        if (tabId === TAB_ID) {
+          firstReached.resolve();
+          await firstGate.promise;
+        } else if (tabId === secondTabId) {
+          secondReached.resolve();
+          await secondGate.promise;
+        }
+
+        return { id: tabId, title: 'Example', url: `${MAIN_ORIGIN}/dashboard` };
+      },
+      query: async () => [],
+    };
+    const { cdp, runtime } = await createHarness({
+      downloadsGranted: false,
+      responseInterceptPersistence: persistence,
+      share: false,
+      tabsApi,
+    });
+
+    await firstReached.promise;
+    const timeout = Promise.withResolvers<boolean>();
+    const timer = setTimeout(() => {
+      timeout.resolve(false);
+    }, 200);
+    const startedSecond = await Promise.race([
+      secondReached.promise.then(() => true),
+      timeout.promise,
+    ]);
+    clearTimeout(timer);
+
+    expect(startedSecond).toBe(true);
+
+    firstGate.resolve();
+    secondGate.resolve();
+    await runtime.suspend();
+
+    const enabledTabs = cdp
+      .sent()
+      .filter(command => command.method === 'Fetch.enable')
+      .map(command => command.tabId);
+
+    expect(new Set(enabledTabs)).toStrictEqual(new Set([TAB_ID, secondTabId]));
+  });
+
+  it('restores duplicate persisted tab records in order and persists the final owner', async () => {
+    const { persistence, store } = createInterceptPersistence();
+    store.set(RESPONSE_INTERCEPT_STATE_KEY, {
+      armed: [
+        { ownerSession: 'session-1', tabId: TAB_ID },
+        { ownerSession: 'session-2', tabId: TAB_ID },
+      ],
+      late: {},
+    });
+    const gate = Promise.withResolvers<void>();
+    const reached = Promise.withResolvers<void>();
+    let tabReads = 0;
+    const tabsApi: BrowserTabsApi = {
+      get: async tabId => {
+        tabReads += 1;
+
+        if (tabReads === 1) {
+          reached.resolve();
+          await gate.promise;
+        }
+
+        return { id: tabId, title: 'Example', url: `${MAIN_ORIGIN}/dashboard` };
+      },
+      query: async () => [],
+    };
+    const { cdp, runtime } = await createHarness({
+      downloadsGranted: false,
+      responseInterceptPersistence: persistence,
+      share: false,
+      tabsApi,
+    });
+
+    await reached.promise;
+    for (let turn = 0; turn < 10; turn += 1) {
+      // eslint-disable-next-line no-await-in-loop -- the duplicate record must wait for the first restore
+      await Promise.resolve();
+    }
+    expect(tabReads).toBe(1);
+
+    gate.resolve();
+    await runtime.suspend();
+
+    expect(tabReads).toBe(2);
+    expect(cdp.commands().filter(method => method === 'Fetch.enable')).toHaveLength(1);
+    expect(store.get(RESPONSE_INTERCEPT_STATE_KEY)).toStrictEqual({
+      armed: [{ ownerSession: 'session-1', tabId: TAB_ID }],
+      late: {},
+    });
   });
 
   it('restores an armed interceptor after a worker restart and reports its delayed stop', async () => {
@@ -10691,6 +10882,69 @@ describe('the download hold on a real call', () => {
 
     return { hold, reports };
   };
+
+  it('download-work-count: reuses the hold snapshot and one update listener across calls', async () => {
+    const downloads = createFakeDownloads();
+    const { hold } = holdOver(downloads);
+    const dashboard = `${MAIN_ORIGIN}/dashboard`;
+    const tab: BrowserTabInfo = { id: TAB_ID, title: 'Example', url: dashboard };
+    const listeners = new Set<unknown>();
+    let tabGets = 0;
+    let added = 0;
+    let removed = 0;
+    const tabsApi: BrowserTabsApi = {
+      get: tabId => {
+        if (tabId === TAB_ID) {
+          tabGets += 1;
+        }
+
+        return { id: tabId, title: 'Example', url: dashboard };
+      },
+      onUpdated: {
+        addListener: listener => {
+          added += 1;
+          listeners.add(listener);
+        },
+        removeListener: listener => {
+          removed += 1;
+          listeners.delete(listener);
+        },
+      },
+      query: async () => [tab],
+    };
+    const { controller } = createGroups();
+    const { runtime } = await createHarness({
+      downloadHold: hold,
+      downloadsApi: downloads.api,
+      tabGroups: controller,
+      tabsApi,
+    });
+    const click = () =>
+      runtime.runTool({
+        agent: { authorized: [readGrant, actGrant] },
+        arguments: { target: '#pay' },
+        caller: agent(),
+        tabId: TAB_ID,
+        toolName: 'browser_click',
+      });
+
+    await click();
+    expect(listeners.size).toBe(1);
+
+    const getsBefore = tabGets;
+    const addedBefore = added;
+    const removedBefore = removed;
+
+    await click();
+
+    expect(tabGets - getsBefore).toBe(2);
+    expect(added).toBe(addedBefore);
+    expect(removed).toBe(removedBefore);
+    expect(listeners.size).toBe(1);
+
+    await runtime.closeSession({ sessionHandle: 'session-1' });
+    expect(listeners.size).toBe(0);
+  });
 
   it('names browser_tabs new for a file the step’s own tab started, not the earlier navigate on the caller’s', async () => {
     const downloads = createFakeDownloads();

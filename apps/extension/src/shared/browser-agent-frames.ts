@@ -1154,10 +1154,12 @@ export const captureAgentAriaSnapshot = async (
     session,
   });
   let topNodes = await readFrameAxTree(rootChannel, root.id);
+  let rootTreeFrameId: string | undefined = root.id;
 
   if (topNodes === undefined && !rootChannel.child) {
-    // A failed frame-addressed read falls back to the target's own tree, so a protocol that refuses the parameter cannot blank the page the agent may read.
+    // A failed frame-addressed read falls back to the target's own tree, so a protocol that refuses the parameter cannot blank the page the agent may read. That unaddressed read is always the tab's main-frame tree, so its refs must not be hinted as the targeted child.
     topNodes = await readFrameAxTree(rootChannel);
+    rootTreeFrameId = mainFrameOf(frames)?.id;
   }
 
   if (topNodes === undefined) {
@@ -1296,7 +1298,7 @@ export const captureAgentAriaSnapshot = async (
     ownerFrameByBackendNodeId,
     ownerFramesByFrameId,
     readableTrees,
-    rootFrameId: root.id,
+    rootFrameId: rootTreeFrameId,
     topNodes,
     withheld: withheldByFrameId,
   });

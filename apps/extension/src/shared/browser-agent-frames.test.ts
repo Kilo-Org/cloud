@@ -759,6 +759,110 @@ describe('scoped snapshot', () => {
     expect(capture.refs).toStrictEqual([{ backendNodeId: 21, cdpFrameId: 'f1', ref: 'e21' }]);
   });
 
+  it('hints an unaddressed fallback root tree with the main frame', async () => {
+    const fallbackTree = {
+      nodes: [
+        { childIds: ['2'], nodeId: '1', role: { value: 'RootWebArea' } },
+        {
+          backendDOMNodeId: 2,
+          name: { value: 'Submit' },
+          nodeId: '2',
+          role: { value: 'button' },
+        },
+      ],
+    };
+    const axTrees = new Map<string, () => Record<string, unknown>>([
+      [
+        'f1',
+        () => {
+          throw new Error('frameId is not supported');
+        },
+      ],
+      ['undefined', () => fallbackTree],
+    ]);
+    const session = createFakeSession({
+      'Accessibility.getFullAXTree': params => axTrees.get(String(params?.['frameId']))!(),
+      'DOM.getFrameOwner': () => ({ backendNodeId: 10 }),
+      'Page.getFrameTree': () => frameTreePayload(FRAMES),
+    });
+
+    const capture = await captureAgentAriaSnapshot(
+      session,
+      { readableOrigins: ['https://app.example.com', 'https://pay.example.com'] },
+      { rootFrameId: 'f1' }
+    );
+
+    expect(capture.refs).toStrictEqual([{ backendNodeId: 2, cdpFrameId: 'main', ref: 'e2' }]);
+  });
+
+  it('hints an unrendered withheld owner ref with its parent frame', async () => {
+    const nestedFrames: readonly BrowserAgentFrame[] = [
+      { id: 'main', origin: 'https://app.example.com', url: 'https://app.example.com/' },
+      {
+        id: 'mid',
+        origin: 'https://mid.example.com',
+        parentId: 'main',
+        url: 'https://mid.example.com/',
+      },
+      {
+        id: 'secret',
+        origin: 'https://secret.example.com',
+        parentId: 'mid',
+        url: 'https://secret.example.com/',
+      },
+    ];
+    const axTrees = new Map<string, Record<string, unknown>>([
+      [
+        'main',
+        {
+          nodes: [
+            { childIds: ['2', '3'], nodeId: '1', role: { value: 'RootWebArea' } },
+            { backendDOMNodeId: 10, childIds: ['4'], nodeId: '2', role: { value: 'Iframe' } },
+            {
+              backendDOMNodeId: 11,
+              name: { value: 'leaked mid text' },
+              nodeId: '4',
+              role: { value: 'StaticText' },
+            },
+          ],
+        },
+      ],
+      [
+        'mid',
+        {
+          nodes: [
+            { childIds: ['2'], nodeId: '1', role: { value: 'RootWebArea' } },
+            {
+              backendDOMNodeId: 21,
+              name: { value: 'mid marker' },
+              nodeId: '2',
+              role: { value: 'StaticText' },
+            },
+          ],
+        },
+      ],
+    ]);
+    const owners = new Map<string, number>([
+      ['mid', 10],
+      ['secret', 20],
+    ]);
+    const session = createFakeSession({
+      'Accessibility.getFullAXTree': params => axTrees.get(String(params?.['frameId']))!,
+      'DOM.getFrameOwner': params => ({
+        backendNodeId: owners.get(String(params?.['frameId']))!,
+      }),
+      'Page.getFrameTree': () => frameTreePayload(nestedFrames),
+    });
+
+    const capture = await captureAgentAriaSnapshot(session, {
+      readableOrigins: ['https://app.example.com', 'https://mid.example.com'],
+    });
+
+    expect(capture.text).toContain('mid marker');
+    expect(capture.text).toContain('[origin withheld: https://secret.example.com]');
+    expect(capture.refs).toContainEqual({ backendNodeId: 20, cdpFrameId: 'mid', ref: 'e20' });
+  });
+
   it('nests lines, spliced frames and withheld frames only under printed lines', () => {
     const topNodes = [
       {

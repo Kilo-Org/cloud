@@ -59,6 +59,13 @@ interface FakeGateSession {
   readonly takeDownloads: () => readonly never[];
 }
 
+/** The object ids of the frame-ownership document probes the gate ran. */
+const ownershipProbeHandles = (session: FakeGateSession): string[] =>
+  session.sends
+    .filter(entry => entry.method === 'Runtime.callFunctionOn')
+    .filter(entry => String(entry.params?.['functionDeclaration']).includes('ownerDocument'))
+    .map(entry => String(entry.params?.['objectId']));
+
 const frameTree = (mainUrl: string): Record<string, unknown> => ({
   frameTree: {
     childFrames: [
@@ -791,15 +798,19 @@ describe('origin grants', () => {
       .filter(entry => entry.method === 'Page.createIsolatedWorld')
       .map(entry => String(entry.params?.['frameId']));
 
-    expect(result).toMatchObject({ class: 'read', ok: true });
+    const releasedHandles = session.sends
+      .filter(entry => entry.method === 'Runtime.releaseObject')
+      .map(entry => String(entry.params?.['objectId']));
+
+    expect(result).toMatchObject({
+      class: 'read',
+      ok: true,
+      origin: 'https://pay.example.com',
+      targetOriginFrame: true,
+    });
     expect(probedFrames).toStrictEqual(['f1']);
-    expect(
-      session.sends.filter(
-        entry =>
-          entry.method === 'Runtime.callFunctionOn' &&
-          String(entry.params?.['functionDeclaration']).includes('ownerDocument')
-      )
-    ).toHaveLength(1);
+    expect(ownershipProbeHandles(session)).toHaveLength(1);
+    expect(releasedHandles).toStrictEqual(['obj-12-9']);
   });
 
   it('falls back from a wrong frame hint and releases every probe handle', async () => {
@@ -827,13 +838,10 @@ describe('origin grants', () => {
       session,
       toolName: 'browser_snapshot',
     });
-    const probedHandles = session.sends
-      .filter(
-        entry =>
-          entry.method === 'Runtime.callFunctionOn' &&
-          String(entry.params?.['functionDeclaration']).includes('ownerDocument')
-      )
-      .map(entry => String(entry.params?.['objectId']));
+    const probedHandles = ownershipProbeHandles(session);
+    const probedFrames = session.sends
+      .filter(entry => entry.method === 'Page.createIsolatedWorld')
+      .map(entry => String(entry.params?.['frameId']));
     const releasedHandles = session.sends
       .filter(entry => entry.method === 'Runtime.releaseObject')
       .map(entry => String(entry.params?.['objectId']));
@@ -842,6 +850,7 @@ describe('origin grants', () => {
       items: [{ class: 'read', frame: true, origin: 'https://pay.example.com' }],
       kind: 'needs_permission',
     });
+    expect(probedFrames[0]).toBe('f2');
     expect(probedHandles).toHaveLength(3);
     expect(releasedHandles.toSorted()).toStrictEqual(probedHandles.toSorted());
   });

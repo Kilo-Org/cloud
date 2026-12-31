@@ -2651,7 +2651,7 @@ export const createBrowserRuntime = ({
     }
 
     // An update-triggered read that failed left the snapshot stale; leave the sequence undefined so the
-    // registration re-reads the page instead of adopting the pre-update URL as current.
+    // Registration re-reads the page instead of adopting the pre-update URL as current.
     if (lookupFailed || watch.latestSequence !== sequence) {
       return { sequence: undefined, tabId, url: watch.latestUrl ?? url };
     }

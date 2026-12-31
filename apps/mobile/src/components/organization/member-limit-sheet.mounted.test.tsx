@@ -1,4 +1,5 @@
 /* eslint-disable max-lines -- the surface, role-gate and validation cases share the sheet's mounted harness. */
+import { canManageOrganizationBilling } from '@kilocode/app-shared/organizations';
 import { createElement } from 'react';
 import { beforeEach, describe, expect, it, vi } from 'vitest';
 
@@ -103,7 +104,7 @@ vi.mock('@/lib/hooks/use-organization-queries', () => ({
   useOrgBoundary: () => boundary,
   useOrgWithMembers: () => query,
   isActiveOrgMember: (member: { status: string }) => member.status === 'active',
-  isMoneyRole: (role: string) => role === 'owner' || role === 'admin' || role === 'billing_manager',
+  isMoneyRole: canManageOrganizationBilling,
 }));
 const mutations = vi.hoisted(() => {
   const updateMember = {

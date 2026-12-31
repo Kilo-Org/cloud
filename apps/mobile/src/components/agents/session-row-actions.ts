@@ -6,6 +6,7 @@ import { createElement, type ReactNode, useCallback, useState } from 'react';
 import { Alert } from 'react-native';
 import { toast } from 'sonner-native';
 
+import { COPY_TOAST_DURATION_MS } from '@/components/agents/copy-toast-duration';
 import { DestructiveConfirmDialog } from '@/components/destructive-confirm-dialog';
 import { i18n } from '@/i18n';
 
@@ -97,7 +98,7 @@ export async function copySessionId(sessionId: string): Promise<boolean> {
       throw new Error('Clipboard rejected session ID');
     }
     notificationHaptic(Haptics.NotificationFeedbackType.Success);
-    toast.success(i18n.t('agents.sessionRow.idCopied'));
+    toast.success(i18n.t('agents.sessionRow.idCopied'), { duration: COPY_TOAST_DURATION_MS });
     return true;
   } catch {
     toast.error(i18n.t('agents.sessionRow.couldNotCopyId'));

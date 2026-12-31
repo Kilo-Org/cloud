@@ -340,5 +340,5 @@ export function downloadedFileUri(transfer: SshTransfer): string | null {
   if (transfer.kind !== 'download' || transfer.status !== 'done') {
     return null;
   }
-  return transferLocalUri(transfer.id, transfer.name);
+  return transfers.get(transfer.id)?.target.localUri ?? null;
 }

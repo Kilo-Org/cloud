@@ -256,7 +256,7 @@ public final class TerminalEmulator {
     private int mLastEmittedCodePoint = -1;
     private int mRepEmittedThisAppend;
 
-    public final TerminalColors mColors = new TerminalColors();
+    public final TerminalColors mColors;
 
     private static final String LOG_TAG = "TerminalEmulator";
 
@@ -313,6 +313,10 @@ public final class TerminalEmulator {
     }
 
     public TerminalEmulator(TerminalOutput session, int columns, int rows, Integer transcriptRows, TerminalSessionClient client) {
+        this(session, columns, rows, transcriptRows, client, TerminalColors.COLOR_SCHEME.mDefaultColors);
+    }
+
+    public TerminalEmulator(TerminalOutput session, int columns, int rows, Integer transcriptRows, TerminalSessionClient client, int[] defaultColors) {
         mSession = session;
         mScreen = mMainBuffer = new TerminalBuffer(columns, getTerminalTranscriptRows(transcriptRows), rows);
         mAltBuffer = new TerminalBuffer(columns, rows, rows);
@@ -320,6 +324,7 @@ public final class TerminalEmulator {
         mRows = rows;
         mColumns = columns;
         mTabStop = new boolean[mColumns];
+        mColors = new TerminalColors(defaultColors);
         reset();
     }
 

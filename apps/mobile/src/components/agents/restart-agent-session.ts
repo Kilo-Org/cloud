@@ -2,7 +2,7 @@ import { type KiloSessionId } from '@kilocode/cloud-agent-sdk';
 
 import { i18n } from '@/i18n';
 import { createRemoteSessionWithFeedback } from '@/components/agents/create-remote-session-with-feedback';
-import { replaceWithAgentSession } from '@/components/agents/session-detail-routes';
+import { replaceWithSpawnedAgentSession } from '@/components/agents/session-detail-routes';
 import { type AgentSessionRouterLike } from '@/components/agents/session-router-like';
 
 type RestartAgentSessionInput = {
@@ -54,6 +54,6 @@ export async function restartAgentSession({
   } catch {
     onError(i18n.t('agentChat.remoteSession.restartExitFailed'));
   }
-  replaceWithAgentSession(router, created.sessionId, organizationId);
+  replaceWithSpawnedAgentSession(router, created.sessionId, organizationId);
   return { success: true, sessionId: created.sessionId };
 }

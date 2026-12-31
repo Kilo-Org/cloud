@@ -20,9 +20,9 @@ import { type ActiveSession } from '@/lib/hooks/use-agent-sessions';
 import { useRelativeTimeBucketNow } from '@/lib/hooks/use-now-ticker';
 import { useThemeColors } from '@/lib/hooks/use-theme-colors';
 import {
-  attentionRaiseId,
   isAttentionAcked,
   reconcileSessionAttention,
+  sessionAttentionRaiseId,
   shouldShowNeedsInput,
   useSessionAttentionHydration,
   useSessionAttentionRevision,
@@ -133,7 +133,7 @@ export const RemoteSessionRow = memo(function RemoteSessionRow({
   // re-render with an unchanged payload and no ack reuses this result.
   const needsInput = useMemo(
     () => {
-      const raiseId = attentionRaiseId(session.statusUpdatedAt, session.status);
+      const raiseId = sessionAttentionRaiseId(session.statusUpdatedAt, session.status);
       return shouldShowNeedsInput({
         status: session.status,
         hydration,

@@ -3283,6 +3283,10 @@ describe('runGlanceableBackgroundRefresh', () => {
     ],
     ['a bare HTTP 401', { data: { httpStatus: 401 } }],
     ['a shaped bare HTTP 401', { shape: { data: { httpStatus: 401 } } }],
+    [
+      'a split envelope whose direct data wins over shape.data',
+      { data: { httpStatus: 401 }, shape: { data: { code: 'NOT_FOUND' } } },
+    ],
   ])('blanks the surfaces as signed out on %s', async (_label, error) => {
     const { result, sink } = await refreshFailure(error);
 

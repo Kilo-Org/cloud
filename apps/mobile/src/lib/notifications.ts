@@ -19,6 +19,7 @@ import {
   NOTIFICATION_PERMISSION_RESPONDED_EVENT,
   NOTIFICATION_TOKEN_UPDATED_EVENT,
 } from '@kilocode/app-shared/analytics';
+import { readTrpcErrorEnvelopeData } from '@kilocode/app-shared/control-plane';
 import {
   buildOpaqueScopeKey,
   GLANCEABLE_TERMINAL_MS,
@@ -655,37 +656,6 @@ function findMobileUtsError(error: unknown): MobileUtsError | null {
   return null;
 }
 
-const trpcRefusalEnvelopeSchema = z.looseObject({
-  data: z.unknown().optional(),
-  shape: z.looseObject({ data: z.unknown().optional() }).optional(),
-});
-
-const trpcRefusalDataSchema = z.looseObject({
-  code: z.string().optional(),
-  httpStatus: z.number().optional(),
-});
-
-type TrpcRefusalFacts = {
-  code: string | undefined;
-  httpStatus: number | undefined;
-};
-
-/** The tRPC envelope's code and HTTP status, without reading unrelated top-level fields. */
-function readTrpcRefusalFacts(error: unknown): TrpcRefusalFacts {
-  const envelope = trpcRefusalEnvelopeSchema.safeParse(error);
-  if (!envelope.success) {
-    return { code: undefined, httpStatus: undefined };
-  }
-  const direct = trpcRefusalDataSchema.safeParse(envelope.data.data);
-  const shaped = trpcRefusalDataSchema.safeParse(envelope.data.shape?.data);
-  const directData = direct.success ? direct.data : undefined;
-  const shapedData = shaped.success ? shaped.data : undefined;
-  return {
-    code: directData?.code ?? shapedData?.code,
-    httpStatus: directData?.httpStatus ?? shapedData?.httpStatus,
-  };
-}
-
 type GlanceableRefreshRefusal = 'signed_out' | 'privacy' | 'lost_org';
 
 /**
@@ -724,19 +694,19 @@ async function classifyGlanceableRefreshRefusal(
   if (isPermissionDeniedError(error)) {
     return organizationId !== null ? 'lost_org' : 'privacy';
   }
-  const facts = readTrpcRefusalFacts(error);
-  if (facts.code === 'NOT_FOUND') {
+  const facts = readTrpcErrorEnvelopeData(error);
+  if (facts?.code === 'NOT_FOUND') {
     // A selected organization that was removed answers NOT_FOUND. That ends
     // the organization scope instead of leaving its snapshot in place.
     return organizationId !== null ? 'lost_org' : null;
   }
-  if (facts.code !== undefined) {
+  if (facts?.code !== undefined) {
     return null;
   }
-  if (facts.httpStatus === 401) {
+  if (facts?.httpStatus === 401) {
     return 'signed_out';
   }
-  if (facts.httpStatus === 403) {
+  if (facts?.httpStatus === 403) {
     return organizationId !== null ? 'lost_org' : 'privacy';
   }
   return null;

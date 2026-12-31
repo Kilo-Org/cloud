@@ -3,6 +3,8 @@ import * as z from 'zod';
 import { extensionForMime } from '@/components/agents/tool-card-image-cache';
 import { truncateFilenameUtf8, truncateUtf8, utf8ByteLength } from '@/lib/utf8-utils';
 
+import ARTIFACT_MIRROR_CONTRACT from '../../../plugins/artifact-mirror-contract.json';
+
 /**
  * The mirror's index.
  *
@@ -13,7 +15,9 @@ import { truncateFilenameUtf8, truncateUtf8, utf8ByteLength } from '@/lib/utf8-u
  */
 
 /** Bumped when the manifest shape changes; an unknown version reads as absent. */
-export const ARTIFACT_MIRROR_MANIFEST_VERSION = 1;
+export const ARTIFACT_MIRROR_MANIFEST_VERSION = ARTIFACT_MIRROR_CONTRACT.manifestVersion;
+
+const MANIFEST_KEYS = ARTIFACT_MIRROR_CONTRACT.manifestKeys;
 
 /** A display name may not exceed this many UTF-8 bytes. */
 const MAX_ARTIFACT_DISPLAY_NAME_BYTES = 200;
@@ -53,32 +57,60 @@ const BIDI_EMBEDDING_CODE_POINT_MAX = 8238;
 const BIDI_ISOLATE_CODE_POINT_MIN = 8294;
 const BIDI_ISOLATE_CODE_POINT_MAX = 8297;
 
-const artifactMirrorFileSchema = z.object({
-  id: z.string(),
-  name: z.string(),
-  mime: z.string(),
-  size: z.number(),
-});
+export type ArtifactMirrorFile = {
+  id: string;
+  name: string;
+  mime: string;
+  size: number;
+};
 
-const artifactMirrorSessionSchema = z.object({
-  id: z.string(),
+export type ArtifactMirrorSession = {
+  id: string;
   // A display label, not the raw session title: the mirror writes
   // `safeArtifactSessionName`'s output here, which is what the iOS File
   // Provider and Android DocumentsProvider read back.
-  title: z.string(),
-  updatedAt: z.string(),
-  files: z.array(artifactMirrorFileSchema),
-});
+  title: string;
+  updatedAt: string;
+  files: ArtifactMirrorFile[];
+};
 
-const artifactMirrorManifestSchema = z.object({
-  version: z.literal(ARTIFACT_MIRROR_MANIFEST_VERSION),
-  updatedAt: z.string(),
-  sessions: z.array(artifactMirrorSessionSchema),
-});
+export type ArtifactMirrorManifest = {
+  version: typeof ARTIFACT_MIRROR_MANIFEST_VERSION;
+  updatedAt: string;
+  sessions: ArtifactMirrorSession[];
+};
 
-export type ArtifactMirrorFile = z.infer<typeof artifactMirrorFileSchema>;
-export type ArtifactMirrorSession = z.infer<typeof artifactMirrorSessionSchema>;
-export type ArtifactMirrorManifest = z.infer<typeof artifactMirrorManifestSchema>;
+function contractSchema<T>(schema: z.ZodTypeAny): z.ZodType<T> {
+  // Computed keys from the shared contract widen to an index signature in
+  // TypeScript; zod still validates each field at runtime.
+  return schema as z.ZodType<T>;
+}
+
+const artifactMirrorFileSchema = contractSchema<ArtifactMirrorFile>(
+  z.object({
+    [MANIFEST_KEYS.id]: z.string(),
+    [MANIFEST_KEYS.name]: z.string(),
+    [MANIFEST_KEYS.mime]: z.string(),
+    [MANIFEST_KEYS.size]: z.number(),
+  })
+);
+
+const artifactMirrorSessionSchema = contractSchema<ArtifactMirrorSession>(
+  z.object({
+    [MANIFEST_KEYS.id]: z.string(),
+    [MANIFEST_KEYS.title]: z.string(),
+    [MANIFEST_KEYS.updatedAt]: z.string(),
+    [MANIFEST_KEYS.files]: z.array(artifactMirrorFileSchema),
+  })
+);
+
+const artifactMirrorManifestSchema = contractSchema<ArtifactMirrorManifest>(
+  z.object({
+    [MANIFEST_KEYS.version]: z.literal(ARTIFACT_MIRROR_MANIFEST_VERSION),
+    [MANIFEST_KEYS.updatedAt]: z.string(),
+    [MANIFEST_KEYS.sessions]: z.array(artifactMirrorSessionSchema),
+  })
+);
 
 /**
  * Parse an on-disk manifest. An absent, unparseable, or invalid index reads as
@@ -102,17 +134,17 @@ export function parseArtifactMirrorManifest(raw: string | null): ArtifactMirrorM
  */
 export function serializeArtifactMirrorManifest(manifest: ArtifactMirrorManifest): string {
   return JSON.stringify({
-    version: manifest.version,
-    updatedAt: manifest.updatedAt,
-    sessions: manifest.sessions.map(session => ({
-      id: session.id,
-      title: session.title,
-      updatedAt: session.updatedAt,
-      files: session.files.map(file => ({
-        id: file.id,
-        name: file.name,
-        mime: file.mime,
-        size: file.size,
+    [MANIFEST_KEYS.version]: manifest.version,
+    [MANIFEST_KEYS.updatedAt]: manifest.updatedAt,
+    [MANIFEST_KEYS.sessions]: manifest.sessions.map(session => ({
+      [MANIFEST_KEYS.id]: session.id,
+      [MANIFEST_KEYS.title]: session.title,
+      [MANIFEST_KEYS.updatedAt]: session.updatedAt,
+      [MANIFEST_KEYS.files]: session.files.map(file => ({
+        [MANIFEST_KEYS.id]: file.id,
+        [MANIFEST_KEYS.name]: file.name,
+        [MANIFEST_KEYS.mime]: file.mime,
+        [MANIFEST_KEYS.size]: file.size,
       })),
     })),
   });

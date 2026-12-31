@@ -182,10 +182,11 @@ export function useChatDetails({
     () => chatContextInfo(model, record.prompted, modelOptions),
     [model, record.prompted, modelOptions]
   );
-  const cost = useMemo(
-    () => chatCost(chatModelUsages(record.usage, modelOptions).map(one => one.cost)),
+  const usages = useMemo(
+    () => chatModelUsages(record.usage, modelOptions),
     [record.usage, modelOptions]
   );
+  const cost = useMemo(() => chatCost(usages.map(one => one.cost)), [usages]);
   const open = useCallback(() => {
     setVisible(true);
   }, []);
@@ -207,6 +208,9 @@ export function useChatDetails({
       modelOptions,
       backends,
       mcp,
+      info,
+      usages,
+      cost,
     },
   };
 }

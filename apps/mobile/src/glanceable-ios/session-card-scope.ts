@@ -6,6 +6,7 @@ import {
   widgetSecureStore,
   writeGatedValue,
 } from '@/lib/auth/secure-store-gated';
+import { type FollowScope } from '@/lib/glanceable/scope';
 import { SESSION_CARD_SCOPE_KEY } from '@/lib/glanceable/widget-store';
 
 /**
@@ -32,7 +33,7 @@ const storedScopeSchema = z.object({
   userId: z.string().min(1),
   /** The organization, or null for the personal scope. */
   organizationId: z.string().min(1).nullable(),
-});
+}) satisfies z.ZodType<FollowScope>;
 
 const storedRecordSchema = storedScopeSchema.extend({
   /** The write that put the record there; a record from an earlier build reads as 0. */
@@ -45,7 +46,7 @@ const storedScopesSchema = z.object({
 });
 
 /** The account a card was followed under. */
-export type SessionCardScope = z.infer<typeof storedScopeSchema>;
+export type SessionCardScope = FollowScope;
 
 /** A stored record: the account, and the write that put it there. */
 export type SessionCardRecord = SessionCardScope & { readonly revision: number };

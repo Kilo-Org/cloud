@@ -31,6 +31,7 @@ import { bumpAuthEpoch } from '@/lib/auth/auth-epoch';
 import { setSignOutActive } from '@/lib/auth/sign-out-state';
 import { type ActiveSession } from '@/lib/hooks/use-agent-sessions';
 import { createKiloAppQueryClient, getActiveSessionsQueryMetadata } from '@/lib/query-client';
+import type * as SessionAttention from '@/lib/session-attention';
 
 const state = vi.hoisted(() => ({
   organizationId: null as string | null,
@@ -87,11 +88,8 @@ vi.mock('@/lib/a11y/announcing-toast', () => ({
   announcingToast: { error: vi.fn(), success: vi.fn() },
 }));
 const reconcileSessionAttention = vi.hoisted(() => vi.fn());
-vi.mock('@/lib/session-attention', () => ({
-  attentionRaiseId: (
-    statusUpdatedAt: string | null | undefined,
-    status: string | null | undefined
-  ) => statusUpdatedAt ?? status ?? null,
+vi.mock('@/lib/session-attention', async importOriginal => ({
+  ...(await importOriginal<typeof SessionAttention>()),
   isAttentionAcked: () => false,
   reconcileSessionAttention,
   shouldShowNeedsInput: () => false,

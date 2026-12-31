@@ -116,11 +116,11 @@ internal object SessionNotifications {
   private fun cancelWithEditor(
     context: Context,
     sessionId: String,
-    editor: SharedPreferences.Editor
+    editor: SharedPreferences.Editor,
+    card: SessionNotificationCard? = storedCard(context, sessionId)
   ) {
-    // Read the card first: its own deep link and approval key are what name the
-    // Open and Approve records, and the removal below drops them.
-    val card = storedCard(context, sessionId)
+    // The caller passes the card when the stored entry cannot be read, so a
+    // corrupt entry still retires the Open and Approve records it can name.
     manager(context).cancel(
       SessionNotificationIdentity.tag(sessionId),
       SessionNotificationIdentity.NOTIFICATION_ID
@@ -548,6 +548,43 @@ internal object SessionNotifications {
       return
     }
     post(context, SessionNotificationCard().apply { fillFromJson(json) }, 0, force = true)
+  }
+
+  /**
+   * Clear Approve from a restored card when it still shows the answered request,
+   * then repost the card so the old Approve record is retired. A newer ask keeps
+   * its action untouched.
+   */
+  fun clearApproval(context: Context, sessionId: String, approvalKey: String) {
+    val stored = state(context).getString(KEY_PREFIX + sessionId, null) ?: return
+    val json = try {
+      JSONObject(stored)
+    } catch (error: JSONException) {
+      // A corrupt entry cannot name its card's deep link, but the answered ask
+      // is known from the caller and still names its Approve record. Leaving the
+      // entry stored would make every later clear fail the same way, so retire
+      // the card and that record, and forget the entry so a later post or cancel
+      // starts clean.
+      val editor = state(context).edit()
+      cancelWithEditor(
+        context,
+        sessionId,
+        editor,
+        card = SessionNotificationCard().apply { this.approvalKey = approvalKey }
+      )
+      editor.commitOrReport("Cannot forget the unreadable session card")
+      return
+    }
+    if (json.has(FINISHED_UNTIL)) {
+      return
+    }
+    val card = SessionNotificationCard().apply { fillFromJson(json) }
+    if (card.approvalKey != approvalKey) {
+      return
+    }
+    card.approvalKey = null
+    card.approveLabel = null
+    post(context, card, 0, force = true)
   }
 
   private fun quietIntent(context: Context, sessionId: String, quietAtMs: Long): PendingIntent =

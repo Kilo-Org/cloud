@@ -715,6 +715,398 @@ describe('remote MCP storage', () => {
     }
   });
 
+  it('repairs a stable revision whose invalidation journal survived a failed torn swap', async () => {
+    vi.stubGlobal('navigator', {});
+    try {
+      const foreignTools = [{ description: 'Foreign tool', inputSchema: {}, name: 'foreign' }];
+      const values = new Map<string, unknown>([
+        [REMOTE_MCP_STORAGE_KEY, { servers: [savedServerRecord] }],
+        [REMOTE_MCP_TOOLS_STORAGE_KEY, { tools: { [savedServer.id]: savedServer.cachedTools } }],
+      ]);
+      let foreignCommitted = false;
+      let failTornWrite = true;
+      const storage: RemoteMcpStorageArea = {
+        getItem: key => values.get(key),
+        setItem: (key, value) => {
+          if (
+            key === REMOTE_MCP_REVISION_STORAGE_KEY &&
+            failTornWrite &&
+            typeof value === 'string' &&
+            value.startsWith('in-progress:torn:')
+          ) {
+            failTornWrite = false;
+            throw new Error('torn write failed');
+          }
+          values.set(key, value);
+          if (key === REMOTE_MCP_STORAGE_KEY && !foreignCommitted) {
+            foreignCommitted = true;
+            values.set(REMOTE_MCP_TOOLS_STORAGE_KEY, { tools: { [savedServer.id]: foreignTools } });
+            values.set(REMOTE_MCP_REVISION_STORAGE_KEY, 'foreign-stable-revision');
+          }
+        },
+      };
+
+      await expect(
+        updateRemoteMcpStore(storage, () => ({
+          result: undefined,
+          store: { servers: [{ ...savedServer, displayName: 'Stale writer' }] },
+        }))
+      ).rejects.toThrow('Remote MCP store was modified by another writer; retry the update.');
+      expect(values.get(REMOTE_MCP_REVISION_STORAGE_KEY)).toBe('foreign-stable-revision');
+
+      const recovered = await loadRemoteMcpStoreSnapshot(storage);
+      expect(recovered.revision).toBeTruthy();
+      expect(recovered.revision).not.toBe('foreign-stable-revision');
+      expect(recovered.store.servers).toStrictEqual([savedServer]);
+      expect(values.get(REMOTE_MCP_STORAGE_KEY)).toStrictEqual({ servers: [savedServerRecord] });
+      expect(values.get(REMOTE_MCP_TOOLS_STORAGE_KEY)).toStrictEqual({
+        tools: { [savedServer.id]: savedServer.cachedTools },
+      });
+    } finally {
+      vi.unstubAllGlobals();
+    }
+  });
+
+  it('journals known-good values before rollback restores start', async () => {
+    const values = new Map<string, unknown>([
+      [REMOTE_MCP_STORAGE_KEY, { servers: [savedServerRecord] }],
+      [REMOTE_MCP_TOOLS_STORAGE_KEY, { tools: { [savedServer.id]: savedServer.cachedTools } }],
+    ]);
+    let serverWriteFailed = false;
+    let sawJournalBeforeRestore = false;
+    const storage: RemoteMcpStorageArea = {
+      getItem: key => values.get(key),
+      setItem: (key, value) => {
+        if (key === REMOTE_MCP_STORAGE_KEY && !serverWriteFailed) {
+          serverWriteFailed = true;
+          throw new Error('server write failed');
+        }
+        if (key === REMOTE_MCP_TOOLS_STORAGE_KEY && serverWriteFailed) {
+          const backup = values.get('local:kiloRemoteMcpBackup') as
+            | { readonly entries?: readonly { readonly key: string }[] }
+            | undefined;
+          const entries = backup?.entries;
+          if (
+            entries === undefined ||
+            entries.length !== 2 ||
+            !entries.some(entry => entry.key === REMOTE_MCP_STORAGE_KEY) ||
+            !entries.some(entry => entry.key === REMOTE_MCP_TOOLS_STORAGE_KEY)
+          ) {
+            throw new Error('rollback journal missing before restore');
+          }
+          sawJournalBeforeRestore = true;
+        }
+        values.set(key, value);
+      },
+    };
+
+    await expect(
+      updateRemoteMcpStore(storage, store => ({
+        result: undefined,
+        store: { servers: store.servers.map(server => ({ ...server, cachedTools: [] })) },
+      }))
+    ).rejects.toThrow('server write failed');
+    expect(sawJournalBeforeRestore).toBe(true);
+    expect(values.get(REMOTE_MCP_STORAGE_KEY)).toStrictEqual({ servers: [savedServerRecord] });
+    expect(values.get(REMOTE_MCP_TOOLS_STORAGE_KEY)).toStrictEqual({
+      tools: { [savedServer.id]: savedServer.cachedTools },
+    });
+  });
+
+  it('writes a torn journal when a rollback verification read fails transiently', async () => {
+    vi.useFakeTimers();
+    vi.stubGlobal('navigator', {});
+    try {
+      const values = new Map<string, unknown>([
+        [REMOTE_MCP_STORAGE_KEY, { servers: [savedServerRecord] }],
+        [REMOTE_MCP_TOOLS_STORAGE_KEY, { tools: { [savedServer.id]: savedServer.cachedTools } }],
+      ]);
+      let serverWriteFailed = false;
+      let failVerifyRead = false;
+      const storage: RemoteMcpStorageArea = {
+        getItem: key => {
+          if (key === REMOTE_MCP_REVISION_STORAGE_KEY && failVerifyRead) {
+            failVerifyRead = false;
+            throw new Error('transient verify read failed');
+          }
+          return values.get(key);
+        },
+        setItem: (key, value) => {
+          if (key === REMOTE_MCP_STORAGE_KEY && !serverWriteFailed) {
+            serverWriteFailed = true;
+            throw new Error('server write failed');
+          }
+          values.set(key, value);
+          if (key === REMOTE_MCP_TOOLS_STORAGE_KEY && serverWriteFailed) {
+            failVerifyRead = true;
+          }
+        },
+      };
+
+      await expect(
+        updateRemoteMcpStore(storage, store => ({
+          result: undefined,
+          store: { servers: store.servers.map(server => ({ ...server, cachedTools: [] })) },
+        }))
+      ).rejects.toThrow('server write failed');
+      const torn = String(values.get(REMOTE_MCP_REVISION_STORAGE_KEY));
+      expect(torn.startsWith('in-progress:torn:')).toBe(true);
+
+      await vi.advanceTimersByTimeAsync(3000);
+      const recovered = await loadRemoteMcpStoreSnapshot(storage);
+      expect(recovered.store.servers).toStrictEqual([savedServer]);
+      expect(values.get(REMOTE_MCP_STORAGE_KEY)).toStrictEqual({ servers: [savedServerRecord] });
+      expect(values.get(REMOTE_MCP_TOOLS_STORAGE_KEY)).toStrictEqual({
+        tools: { [savedServer.id]: savedServer.cachedTools },
+      });
+    } finally {
+      vi.unstubAllGlobals();
+      vi.useRealTimers();
+    }
+  });
+
+  it('does not overwrite a foreign recovery journal after losing ownership', async () => {
+    vi.useFakeTimers();
+    vi.stubGlobal('navigator', {});
+    try {
+      const staleTorn = `in-progress:torn:${crypto.randomUUID()}:${Date.now() - 60_000}`;
+      const foreignTorn = `in-progress:torn:${crypto.randomUUID()}:${Date.now()}`;
+      const staleBackup = {
+        entries: [
+          { hasValue: true, key: REMOTE_MCP_STORAGE_KEY, value: { servers: [savedServerRecord] } },
+          {
+            hasValue: true,
+            key: REMOTE_MCP_TOOLS_STORAGE_KEY,
+            value: { tools: { [savedServer.id]: savedServer.cachedTools } },
+          },
+        ],
+        sentinel: staleTorn,
+      };
+      const foreignBackup = {
+        entries: [
+          { hasValue: true, key: REMOTE_MCP_STORAGE_KEY, value: { servers: [savedServerRecord] } },
+          {
+            hasValue: true,
+            key: REMOTE_MCP_TOOLS_STORAGE_KEY,
+            value: { tools: { [savedServer.id]: savedServer.cachedTools } },
+          },
+        ],
+        sentinel: foreignTorn,
+      };
+      const values = new Map<string, unknown>([
+        [REMOTE_MCP_STORAGE_KEY, { servers: [savedServerRecord] }],
+        [REMOTE_MCP_TOOLS_STORAGE_KEY, { tools: { [savedServer.id]: savedServer.cachedTools } }],
+        [REMOTE_MCP_REVISION_STORAGE_KEY, staleTorn],
+        ['local:kiloRemoteMcpBackup', staleBackup],
+      ]);
+      let backupReads = 0;
+      const storage: RemoteMcpStorageArea = {
+        getItem: key => {
+          const value = values.get(key);
+          if (key === 'local:kiloRemoteMcpBackup') {
+            backupReads += 1;
+            if (backupReads === 2) {
+              values.set(REMOTE_MCP_REVISION_STORAGE_KEY, foreignTorn);
+              values.set('local:kiloRemoteMcpBackup', foreignBackup);
+            }
+          }
+          return value;
+        },
+        setItem: (key, value) => {
+          values.set(key, value);
+        },
+      };
+
+      const snapshot = Promise.allSettled([loadRemoteMcpStoreSnapshot(storage)]);
+      await vi.advanceTimersByTimeAsync(400);
+      const [result] = await snapshot;
+      expect(result).toMatchObject({ status: 'rejected' });
+      expect(values.get('local:kiloRemoteMcpBackup')).toStrictEqual(foreignBackup);
+      expect(values.get(REMOTE_MCP_REVISION_STORAGE_KEY)).toBe(foreignTorn);
+    } finally {
+      vi.unstubAllGlobals();
+      vi.useRealTimers();
+    }
+  });
+
+  it('retries instead of accepting a stable snapshot when matching journal recovery fails', async () => {
+    vi.useFakeTimers();
+    vi.stubGlobal('navigator', {});
+    try {
+      const stableRevision = crypto.randomUUID();
+      const journal = {
+        entries: [
+          { hasValue: true, key: REMOTE_MCP_STORAGE_KEY, value: { servers: [savedServerRecord] } },
+          {
+            hasValue: true,
+            key: REMOTE_MCP_TOOLS_STORAGE_KEY,
+            value: { tools: { [savedServer.id]: savedServer.cachedTools } },
+          },
+        ],
+        sentinel: stableRevision,
+      };
+      const values = new Map<string, unknown>([
+        [
+          REMOTE_MCP_STORAGE_KEY,
+          { servers: [{ ...savedServerRecord, displayName: 'Mixed payload' }] },
+        ],
+        [
+          REMOTE_MCP_TOOLS_STORAGE_KEY,
+          {
+            tools: {
+              [savedServer.id]: [{ description: 'Foreign tool', inputSchema: {}, name: 'foreign' }],
+            },
+          },
+        ],
+        [REMOTE_MCP_REVISION_STORAGE_KEY, stableRevision],
+      ]);
+      let backupReads = 0;
+      const storage: RemoteMcpStorageArea = {
+        getItem: key => {
+          if (key === 'local:kiloRemoteMcpBackup') {
+            backupReads += 1;
+            // The matching-journal check sees it, then recovery loses the journal read.
+            return backupReads % 2 === 1 ? journal : undefined;
+          }
+          return values.get(key);
+        },
+        setItem: (key, value) => {
+          values.set(key, value);
+        },
+      };
+
+      const snapshot = Promise.allSettled([loadRemoteMcpStoreSnapshot(storage)]);
+      await vi.advanceTimersByTimeAsync(1000);
+      const [result] = await snapshot;
+      expect(result).toMatchObject({
+        reason: { message: 'Remote MCP store changed while loading.' },
+        status: 'rejected',
+      });
+    } finally {
+      vi.unstubAllGlobals();
+      vi.useRealTimers();
+    }
+  });
+
+  it('keeps a foreign journal when it replaces the recovery journal before the claim swap', async () => {
+    vi.useFakeTimers();
+    vi.stubGlobal('navigator', {});
+    try {
+      const staleTorn = `in-progress:torn:${crypto.randomUUID()}:${Date.now() - 60_000}`;
+      const foreignTorn = `in-progress:torn:${crypto.randomUUID()}:${Date.now()}`;
+      const staleBackup = {
+        entries: [
+          { hasValue: true, key: REMOTE_MCP_STORAGE_KEY, value: { servers: [savedServerRecord] } },
+          {
+            hasValue: true,
+            key: REMOTE_MCP_TOOLS_STORAGE_KEY,
+            value: { tools: { [savedServer.id]: savedServer.cachedTools } },
+          },
+        ],
+        sentinel: staleTorn,
+      };
+      const foreignBackup = {
+        entries: [
+          { hasValue: true, key: REMOTE_MCP_STORAGE_KEY, value: { servers: [savedServerRecord] } },
+          {
+            hasValue: true,
+            key: REMOTE_MCP_TOOLS_STORAGE_KEY,
+            value: { tools: { [savedServer.id]: savedServer.cachedTools } },
+          },
+        ],
+        sentinel: foreignTorn,
+      };
+      const values = new Map<string, unknown>([
+        [REMOTE_MCP_STORAGE_KEY, { servers: [savedServerRecord] }],
+        [REMOTE_MCP_TOOLS_STORAGE_KEY, { tools: { [savedServer.id]: savedServer.cachedTools } }],
+        [REMOTE_MCP_REVISION_STORAGE_KEY, staleTorn],
+        ['local:kiloRemoteMcpBackup', staleBackup],
+      ]);
+      let revisionReads = 0;
+      const storage: RemoteMcpStorageArea = {
+        getItem: key => {
+          const value = values.get(key);
+          if (key === REMOTE_MCP_REVISION_STORAGE_KEY) {
+            revisionReads += 1;
+            if (revisionReads === 4) {
+              values.set(REMOTE_MCP_REVISION_STORAGE_KEY, foreignTorn);
+              values.set('local:kiloRemoteMcpBackup', foreignBackup);
+            }
+          }
+          return value;
+        },
+        setItem: (key, value) => {
+          values.set(key, value);
+        },
+      };
+
+      const snapshot = Promise.allSettled([loadRemoteMcpStoreSnapshot(storage)]);
+      await vi.advanceTimersByTimeAsync(1000);
+      const [result] = await snapshot;
+      expect(result).toMatchObject({ status: 'rejected' });
+      expect(values.get('local:kiloRemoteMcpBackup')).toStrictEqual(foreignBackup);
+      expect(values.get(REMOTE_MCP_REVISION_STORAGE_KEY)).toBe(foreignTorn);
+    } finally {
+      vi.unstubAllGlobals();
+      vi.useRealTimers();
+    }
+  });
+
+  it('does not overwrite a foreign journal when rollback cannot read its sentinel', async () => {
+    vi.useFakeTimers();
+    vi.stubGlobal('navigator', {});
+    try {
+      const values = new Map<string, unknown>([
+        [REMOTE_MCP_STORAGE_KEY, { servers: [savedServerRecord] }],
+        [REMOTE_MCP_TOOLS_STORAGE_KEY, { tools: { [savedServer.id]: savedServer.cachedTools } }],
+      ]);
+      const foreignTorn = `in-progress:torn:${crypto.randomUUID()}:${Date.now()}`;
+      const foreignBackup = {
+        entries: [
+          { hasValue: true, key: REMOTE_MCP_STORAGE_KEY, value: { servers: [savedServerRecord] } },
+          {
+            hasValue: true,
+            key: REMOTE_MCP_TOOLS_STORAGE_KEY,
+            value: { tools: { [savedServer.id]: savedServer.cachedTools } },
+          },
+        ],
+        sentinel: foreignTorn,
+      };
+      let serverWriteFailed = false;
+      let injected = false;
+      const storage: RemoteMcpStorageArea = {
+        getItem: key => {
+          if (key === REMOTE_MCP_REVISION_STORAGE_KEY && serverWriteFailed && !injected) {
+            injected = true;
+            values.set('local:kiloRemoteMcpBackup', foreignBackup);
+            values.set(REMOTE_MCP_REVISION_STORAGE_KEY, foreignTorn);
+            throw new Error('sentinel read failed');
+          }
+          return values.get(key);
+        },
+        setItem: (key, value) => {
+          if (key === REMOTE_MCP_STORAGE_KEY) {
+            serverWriteFailed = true;
+            throw new Error('server write failed');
+          }
+          values.set(key, value);
+        },
+      };
+
+      await expect(
+        updateRemoteMcpStore(storage, store => ({
+          result: undefined,
+          store: { servers: store.servers.map(server => ({ ...server, cachedTools: [] })) },
+        }))
+      ).rejects.toThrow('server write failed');
+      expect(values.get('local:kiloRemoteMcpBackup')).toStrictEqual(foreignBackup);
+      expect(values.get(REMOTE_MCP_REVISION_STORAGE_KEY)).toBe(foreignTorn);
+    } finally {
+      vi.unstubAllGlobals();
+      vi.useRealTimers();
+    }
+  });
+
   it('preserves filtered servers when an OAuth rollback restores the unfiltered payload', async () => {
     const oauthRecord = { ...savedServerRecord, auth: { type: 'oauth' as const } };
     const otherServer = {
@@ -1131,7 +1523,7 @@ describe('remote MCP storage', () => {
     }
   });
 
-  it('recovers a stale status write from its journal instead of bricking the store', async () => {
+  it('recovers a stale status write by discarding cached tools instead of bricking the store', async () => {
     vi.useFakeTimers();
     vi.stubGlobal('navigator', {});
     try {
@@ -1165,15 +1557,134 @@ describe('remote MCP storage', () => {
       expect(recovered.revision).not.toBe(torn);
       expect(recovered.store.servers).toHaveLength(1);
       expect(recovered.store.servers[0]?.auth).toStrictEqual({ type: 'none' });
+      expect(recovered.store.servers[0]?.status).toBe('needs_auth');
+      expect(recovered.store.servers[0]?.cachedTools).toStrictEqual([]);
       expect(values.get(REMOTE_MCP_STORAGE_KEY)).toStrictEqual({
-        servers: [{ ...savedServerRecord, auth: { type: 'none' } }],
+        servers: [{ ...savedServerRecord, auth: { type: 'none' }, status: 'needs_auth' }],
       });
-      expect(values.get(REMOTE_MCP_TOOLS_STORAGE_KEY)).toStrictEqual({
-        tools: { [savedServer.id]: foreignTools },
-      });
+      expect(values.get(REMOTE_MCP_TOOLS_STORAGE_KEY)).toBeNull();
     } finally {
       vi.unstubAllGlobals();
       vi.useRealTimers();
+    }
+  });
+
+  it('repairs a stable revision after an OAuth-only lost write could not publish its torn marker', async () => {
+    vi.stubGlobal('navigator', {});
+    try {
+      const oauthRecord = {
+        ...savedServerRecord,
+        auth: {
+          oauth: { tokens: { access_token: 'old-token', token_type: 'Bearer' } },
+          type: 'oauth' as const,
+        },
+      };
+      const foreignTools = [{ description: 'Foreign tool', inputSchema: {}, name: 'foreign' }];
+      const values = new Map<string, unknown>([
+        [REMOTE_MCP_STORAGE_KEY, { servers: [oauthRecord] }],
+        [REMOTE_MCP_TOOLS_STORAGE_KEY, { tools: { [savedServer.id]: savedServer.cachedTools } }],
+      ]);
+      let foreignCommitted = false;
+      let failTornWrite = true;
+      const storage: RemoteMcpStorageArea = {
+        getItem: key => values.get(key),
+        setItem: (key, value) => {
+          if (
+            key === REMOTE_MCP_REVISION_STORAGE_KEY &&
+            failTornWrite &&
+            typeof value === 'string' &&
+            value.startsWith('in-progress:torn:')
+          ) {
+            failTornWrite = false;
+            throw new Error('torn write failed');
+          }
+          values.set(key, value);
+          if (key === REMOTE_MCP_STORAGE_KEY && !foreignCommitted) {
+            foreignCommitted = true;
+            values.set(REMOTE_MCP_TOOLS_STORAGE_KEY, { tools: { [savedServer.id]: foreignTools } });
+            values.set(REMOTE_MCP_REVISION_STORAGE_KEY, 'foreign-stable-revision');
+          }
+        },
+      };
+
+      await expect(
+        updateRemoteMcpOAuthState(storage, savedServer.id, {
+          tokens: { access_token: 'new-token', token_type: 'Bearer' },
+        })
+      ).rejects.toThrow('Remote MCP store was modified by another writer; retry the update.');
+      expect(values.get(REMOTE_MCP_REVISION_STORAGE_KEY)).toBe('foreign-stable-revision');
+
+      const recovered = await loadRemoteMcpStoreSnapshot(storage);
+      expect(recovered.revision).toBeTruthy();
+      expect(recovered.revision).not.toBe('foreign-stable-revision');
+      expect(recovered.store.servers).toHaveLength(1);
+      expect(recovered.store.servers[0]?.auth).toStrictEqual({
+        oauth: { tokens: { access_token: 'new-token', token_type: 'Bearer' } },
+        type: 'oauth',
+      });
+      expect(recovered.store.servers[0]?.cachedTools).toStrictEqual([]);
+      expect(values.get(REMOTE_MCP_TOOLS_STORAGE_KEY)).toBeNull();
+    } finally {
+      vi.unstubAllGlobals();
+    }
+  });
+
+  it('cancels a snapshot waiting for a web lock without running recovery writes', async () => {
+    const values = new Map<string, unknown>([
+      [
+        REMOTE_MCP_REVISION_STORAGE_KEY,
+        `in-progress:${crypto.randomUUID()}:${Date.now() - 60_000}`,
+      ],
+    ]);
+    const writes: string[] = [];
+    const waiting = Promise.withResolvers<void>();
+    let workStarted = false;
+    vi.stubGlobal('navigator', {
+      locks: {
+        request: (
+          _name: string,
+          optionsOrWork: { readonly signal?: AbortSignal } | (() => Promise<unknown>),
+          maybeWork?: () => Promise<unknown>
+        ) => {
+          const options = typeof optionsOrWork === 'function' ? undefined : optionsOrWork;
+          const work = typeof optionsOrWork === 'function' ? optionsOrWork : maybeWork;
+          waiting.resolve();
+          const { promise, resolve, reject } = Promise.withResolvers<unknown>();
+          const signal = options?.signal;
+          if (signal === undefined) {
+            workStarted = true;
+            resolve(work?.());
+            return promise;
+          }
+          const abort = (): void => {
+            reject(new DOMException('Aborted', 'AbortError'));
+          };
+          if (signal.aborted) {
+            abort();
+            return promise;
+          }
+          signal.addEventListener('abort', abort, { once: true });
+          return promise;
+        },
+      },
+    });
+    try {
+      const abort = new AbortController();
+      const storage: RemoteMcpStorageArea = {
+        getItem: key => values.get(key),
+        setItem: (key, value) => {
+          writes.push(key);
+          values.set(key, value);
+        },
+      };
+      const pending = loadRemoteMcpSnapshotWithRetry(storage, abort.signal);
+      await waiting.promise;
+      abort.abort();
+      await expect(pending).resolves.toBeNull();
+      expect(workStarted).toBe(false);
+      expect(writes).toStrictEqual([]);
+    } finally {
+      vi.unstubAllGlobals();
     }
   });
 

@@ -136,6 +136,18 @@ const storeRevisionSchema = z.string().min(1);
 const STORE_WRITE_IN_PROGRESS = 'in-progress';
 const STORE_WRITE_SENTINEL_PREFIX = `${STORE_WRITE_IN_PROGRESS}:`;
 const STORE_WRITE_TORN_PREFIX = `${STORE_WRITE_SENTINEL_PREFIX}torn:`;
+const STORE_WRITE_TORN_SINGLE_PREFIX = `${STORE_WRITE_TORN_PREFIX}single:`;
+/*
+ * Recovery claims keep the recovery journal bound to a fresh ownership token without
+ * rewriting the shared journal. The base is the journal sentinel this claim derives
+ * from, so an interrupted recovery still matches its journal after the swap.
+ */
+const STORE_WRITE_CLAIM_PREFIX = `${STORE_WRITE_SENTINEL_PREFIX}claim:`;
+/*
+ * Journal token for a stable revision that is missing. It identifies the unversioned
+ * store in an invalidation journal without colliding with a generated revision.
+ */
+const STORE_WRITE_EMPTY_STABLE = 'stable:missing';
 const STORE_WRITE_STALE_MS = 2000;
 const STORE_WRITE_RETRY_ATTEMPTS = 5;
 const STORE_WRITE_RETRY_BASE_MS = 25;
@@ -584,7 +596,7 @@ const toToolsStore = (store: RemoteMcpStore): RemoteMcpToolsStore => {
 const restoreStoredValue = async (
   storageArea: RemoteMcpStorageArea,
   key: `local:${string}`,
-  previousValue: unknown
+  previousValue?: unknown
 ): Promise<void> => {
   if (!isMissingStorageValue(previousValue)) {
     await storageArea.setItem(key, previousValue);
@@ -649,6 +661,7 @@ type StoreRevisionState =
   | { readonly kind: 'stable'; readonly revision: string | undefined }
   | {
       readonly kind: 'sentinel';
+      readonly single: boolean;
       readonly stale: boolean;
       readonly torn: boolean;
       readonly value: string;
@@ -660,15 +673,20 @@ const readStoreRevisionState = (value: unknown, now = Date.now()): StoreRevision
   }
   if (revision === STORE_WRITE_IN_PROGRESS) {
     /* Sentinel written by an older build has no timestamp and can be recovered immediately. */
-    return { kind: 'sentinel', stale: true, torn: false, value: revision };
+    return { kind: 'sentinel', single: false, stale: true, torn: false, value: revision };
   }
   if (!revision.startsWith(STORE_WRITE_SENTINEL_PREFIX)) {
     return { kind: 'stable', revision };
   }
   let remainder = revision.slice(STORE_WRITE_SENTINEL_PREFIX.length);
   const torn = remainder.startsWith('torn:');
+  let single = false;
   if (torn) {
     remainder = remainder.slice('torn:'.length);
+    if (remainder.startsWith('single:')) {
+      single = true;
+      remainder = remainder.slice('single:'.length);
+    }
   }
   const separator = remainder.lastIndexOf(':');
   const token = separator === -1 ? '' : remainder.slice(0, separator);
@@ -676,6 +694,7 @@ const readStoreRevisionState = (value: unknown, now = Date.now()): StoreRevision
   const age = now - startedAt;
   return {
     kind: 'sentinel',
+    single,
     stale:
       token.length === 0 ||
       !Number.isFinite(startedAt) ||
@@ -689,6 +708,18 @@ const createStoreWriteSentinel = (): string =>
   `${STORE_WRITE_SENTINEL_PREFIX}${createStoreRevision()}:${Date.now()}`;
 const createStoreTornSentinel = (): string =>
   `${STORE_WRITE_TORN_PREFIX}${createStoreRevision()}:${Date.now()}`;
+const createStoreTornSingleSentinel = (): string =>
+  `${STORE_WRITE_TORN_SINGLE_PREFIX}${createStoreRevision()}:${Date.now()}`;
+const createStoreWriteClaim = (baseSentinel: string): string =>
+  `${STORE_WRITE_CLAIM_PREFIX}${baseSentinel}:${Date.now()}`;
+const storeWriteClaimBase = (value: string): string | undefined => {
+  if (!value.startsWith(STORE_WRITE_CLAIM_PREFIX)) {
+    return undefined;
+  }
+  const remainder = value.slice(STORE_WRITE_CLAIM_PREFIX.length);
+  const separator = remainder.lastIndexOf(':');
+  return separator === -1 ? undefined : remainder.slice(0, separator);
+};
 const createStoreContentionError = (message = 'Remote MCP store changed while loading.'): Error => {
   const error = new Error(message);
   error.name = 'RemoteMcpStoreContentionError';
@@ -729,8 +760,42 @@ const withStoreWriteLock = <Value>(
   }
   return locks.request(`${STORE_WRITE_LOCK_PREFIX}${revisionKey}`, work);
 };
+const withAbortableStoreWriteLock = async <Value>(
+  revisionKey: `local:${string}`,
+  work: () => Promise<Value>,
+  signal?: AbortSignal
+): Promise<Value | null> => {
+  if (signal?.aborted === true) {
+    return null;
+  }
+  const locks = globalThis.navigator?.locks;
+  if (locks === undefined) {
+    return work();
+  }
+  const name = `${STORE_WRITE_LOCK_PREFIX}${revisionKey}`;
+  if (signal === undefined) {
+    return locks.request(name, work);
+  }
+  try {
+    return await locks.request(name, { signal }, work);
+  } catch (error) {
+    if (signal.aborted) {
+      return null;
+    }
+    throw error;
+  }
+};
 const ownsStoreWrite = (value: unknown, sentinel: string): boolean =>
   readStoreRevision(value) === sentinel;
+const storeRevisionToken = (state: StoreRevisionState): string =>
+  state.kind === 'stable' ? (state.revision ?? STORE_WRITE_EMPTY_STABLE) : state.value;
+const storeRevisionMatches = (value: unknown, token: string): boolean => {
+  if (token === STORE_WRITE_EMPTY_STABLE) {
+    const state = readStoreRevisionState(value);
+    return state.kind === 'stable' && state.revision === undefined;
+  }
+  return ownsStoreWrite(value, token);
+};
 const assertStoreWriteOwnership = async (
   storageArea: RemoteMcpStorageArea,
   revisionKey: `local:${string}`,
@@ -773,8 +838,15 @@ interface StoreWriteRestore {
   readonly key: `local:${string}`;
   readonly previousValue: unknown;
 }
+
 interface StoreWriteRollback {
   readonly backupKey: `local:${string}`;
+  /**
+   * Full known-good payload pair for the operation. Single-key writers omit it so a
+   * partial lost write can never be restored as a full snapshot or mixed with the
+   * other key.
+   */
+  readonly journalRestores?: readonly StoreWriteRestore[];
   readonly publishRevision?: boolean;
   readonly storageArea: RemoteMcpStorageArea;
   readonly revisionKey: `local:${string}`;
@@ -807,8 +879,13 @@ const storeWriteBackupSchema = z.object({
   ),
   sentinel: z.string().min(1),
 });
-const backupMatchesSentinel = (backup: StoreWriteBackup, sentinel: string): boolean =>
-  backup.sentinel === sentinel || backup.claim === sentinel;
+const backupMatchesSentinel = (backup: StoreWriteBackup, sentinel: string): boolean => {
+  if (backup.sentinel === sentinel || backup.claim === sentinel) {
+    return true;
+  }
+  const claimBase = storeWriteClaimBase(sentinel);
+  return claimBase !== undefined && (backup.sentinel === claimBase || backup.claim === claimBase);
+};
 const backupRestores = (backup: StoreWriteBackup): readonly StoreWriteRestore[] =>
   backup.entries.map(entry => ({
     key: entry.key,
@@ -860,22 +937,28 @@ const markStoreWriteTorn = async (
     if (!ownsStoreWrite(await storageArea.getItem(revisionKey), sentinel)) {
       return;
     }
-    const tornSentinel = createStoreTornSentinel();
+    let tornSentinel = createStoreTornSentinel();
     try {
-      /*
-       * Bind the journal to both the observed sentinel and the claim. If publishing the
-       * torn sentinel fails, stale recovery of the plain sentinel still finds the journal
-       * and restores the known-good values instead of canonizing partially restored data.
-       */
-      await writeStoreWriteBackup({
-        backupKey,
-        claim: tornSentinel,
-        restores,
-        sentinel,
-        storageArea,
-      });
+      const existingBackup = readStoreWriteBackup(await storageArea.getItem(backupKey));
+      if (existingBackup !== undefined && !backupMatchesSentinel(existingBackup, sentinel)) {
+        tornSentinel = createStoreTornSingleSentinel();
+      } else {
+        /*
+         * Bind the journal to both the observed sentinel and the claim. If publishing the
+         * torn sentinel fails, stale recovery of the plain sentinel still finds the journal
+         * and restores the known-good values instead of canonizing partially restored data.
+         */
+        await writeStoreWriteBackup({
+          backupKey,
+          claim: tornSentinel,
+          restores,
+          sentinel,
+          storageArea,
+        });
+      }
     } catch {
-      // A torn sentinel without a matching journal keeps rejecting instead of canonizing torn data.
+      // Without a journal the bounded torn-single recovery drops the derived cache instead.
+      tornSentinel = createStoreTornSingleSentinel();
     }
     if (!ownsStoreWrite(await storageArea.getItem(revisionKey), sentinel)) {
       return;
@@ -886,10 +969,53 @@ const markStoreWriteTorn = async (
   }
 };
 /*
+ * Single-key writers do not load the cached-tools payload, so they cannot journal a
+ * coherent full pair. Their lost writes mark a dedicated torn-single sentinel whose
+ * bounded recovery drops the cached-tools key (a derived cache) and keeps the complete
+ * server metadata snapshot instead of mixing keys from different snapshots or blocking
+ * the account forever.
+ */
+const markStoreWriteTornSingle = async (
+  { backupKey, revisionKey, storageArea }: StoreWriteKeys,
+  sentinel: string,
+  restores: readonly StoreWriteRestore[]
+): Promise<void> => {
+  try {
+    if (!ownsStoreWrite(await storageArea.getItem(revisionKey), sentinel)) {
+      return;
+    }
+    const tornSentinel = createStoreTornSingleSentinel();
+    if (restores.length > 0) {
+      try {
+        const existingBackup = readStoreWriteBackup(await storageArea.getItem(backupKey));
+        if (existingBackup === undefined || backupMatchesSentinel(existingBackup, sentinel)) {
+          await writeStoreWriteBackup({
+            backupKey,
+            claim: tornSentinel,
+            restores,
+            sentinel,
+            storageArea,
+          });
+        }
+      } catch {
+        // The torn-single sentinel below remains bounded-recoverable without a journal.
+      }
+    }
+    if (!ownsStoreWrite(await storageArea.getItem(revisionKey), sentinel)) {
+      return;
+    }
+    await storageArea.setItem(revisionKey, tornSentinel);
+  } catch {
+    // Leave the sentinel in place so readers keep rejecting mixed data.
+  }
+};
+/*
  * A payload write landed after another writer already published a stable revision.
- * Invalidate that revision so readers cannot accept our stale payload under it. Only a
- * full known-good payload pair is journaled; a partial journal is left unbound so stale
- * recovery keeps rejecting instead of restoring a torn pair.
+ * Invalidate that revision so readers cannot accept our stale payload under it. The
+ * journal is always written before the torn sentinel and is bound to the observed
+ * revision, so losing the sentinel write still leaves a matching journal that readers
+ * reject and repair. Full-pair journals restore the known-good pair; single-key markers
+ * discard the cached-tools key during bounded recovery.
  */
 const storeRevisionStateValue = (state: StoreRevisionState): string | undefined =>
   state.kind === 'stable' ? state.revision : state.value;
@@ -902,30 +1028,43 @@ const invalidateLostPayloadWrite = async (
     const state = readStoreRevisionState(await storageArea.getItem(revisionKey));
     /*
      * Never overwrite the journal of an existing torn sentinel. Its recovery either
-     * restores the known-good pair over our stale payload or keeps rejecting it; replacing
-     * the journal here would orphan that sentinel permanently.
+     * restores the known-good pair over our stale payload or drops the cached tools;
+     * replacing the journal here would orphan that sentinel permanently.
      */
     if (state.kind === 'sentinel' && state.torn) {
       return;
     }
     const observedKind = state.kind;
     const observedValue = storeRevisionStateValue(state);
-    const tornSentinel = createStoreTornSentinel();
-    if (recoverable) {
+    const observedToken = storeRevisionToken(state);
+    const fullPair = recoverable && restores.length >= 2;
+    let tornSentinel = fullPair ? createStoreTornSentinel() : createStoreTornSingleSentinel();
+    let journalBound = false;
+    if (restores.length > 0) {
       try {
-        await writeStoreWriteBackup({
-          backupKey,
-          claim: tornSentinel,
-          restores,
-          sentinel: observedValue ?? tornSentinel,
-          storageArea,
-        });
+        const existingBackup = readStoreWriteBackup(await storageArea.getItem(backupKey));
+        if (existingBackup === undefined || backupMatchesSentinel(existingBackup, observedToken)) {
+          await writeStoreWriteBackup({
+            backupKey,
+            claim: tornSentinel,
+            restores,
+            sentinel: observedToken,
+            storageArea,
+          });
+          journalBound = true;
+        }
       } catch {
-        // The torn sentinel below still rejects, and its token cannot match an older journal.
+        // Fall through to a bounded torn-single marker if the journal could not be written.
       }
+    }
+    if (fullPair && !journalBound) {
+      tornSentinel = createStoreTornSingleSentinel();
     }
     const current = readStoreRevisionState(await storageArea.getItem(revisionKey));
     if (current.kind !== observedKind || storeRevisionStateValue(current) !== observedValue) {
+      if (journalBound) {
+        await deleteStoreWriteBackupIfMatches(storageArea, backupKey, tornSentinel);
+      }
       return;
     }
     await storageArea.setItem(revisionKey, tornSentinel);
@@ -972,20 +1111,84 @@ const verifyPayloadWriteOwnership = async (
 
 const rollbackStoreWrite = async ({
   backupKey,
+  journalRestores,
   publishRevision = true,
   storageArea,
   revisionKey,
   sentinel,
   restores,
 }: StoreWriteRollback): Promise<void> => {
+  const recoverable = journalRestores !== undefined;
   let restoreFailed = false;
-  for (const restore of restores) {
+  if (restores.length > 0) {
+    let owned = false;
     try {
-      // eslint-disable-next-line no-await-in-loop -- ownership is verified before each restore
+      owned = ownsStoreWrite(await storageArea.getItem(revisionKey), sentinel);
+    } catch {
+      restoreFailed = true;
+    }
+    if (restoreFailed) {
+      await (recoverable
+        ? markStoreWriteTorn(
+            { backupKey, revisionKey, storageArea },
+            sentinel,
+            journalRestores ?? restores
+          )
+        : markStoreWriteTornSingle({ backupKey, revisionKey, storageArea }, sentinel, restores));
+      return;
+    }
+    if (!owned) {
+      return;
+    }
+    /*
+     * Journal the previous values before the first restore so an interrupted rollback
+     * leaves a plain sentinel paired with a matching journal instead of a mixed payload
+     * that stale recovery would canonicalize as stable.
+     */
+    try {
+      const previousBackupValue = await storageArea.getItem(backupKey);
+      const previousBackup = readStoreWriteBackup(previousBackupValue);
+      if (previousBackup !== undefined && !backupMatchesSentinel(previousBackup, sentinel)) {
+        return;
+      }
+      await writeStoreWriteBackup({
+        backupKey,
+        restores: journalRestores ?? restores,
+        sentinel,
+        storageArea,
+      });
       if (!ownsStoreWrite(await storageArea.getItem(revisionKey), sentinel)) {
+        await restoreStoreWriteBackupValue({
+          backupKey,
+          previousBackupValue,
+          sentinel,
+          storageArea,
+        });
         return;
       }
     } catch {
+      await (recoverable
+        ? markStoreWriteTorn(
+            { backupKey, revisionKey, storageArea },
+            sentinel,
+            journalRestores ?? restores
+          )
+        : markStoreWriteTornSingle({ backupKey, revisionKey, storageArea }, sentinel, restores));
+      return;
+    }
+  }
+  for (const restore of restores) {
+    let owned = false;
+    try {
+      // eslint-disable-next-line no-await-in-loop -- ownership is verified before each restore
+      owned = ownsStoreWrite(await storageArea.getItem(revisionKey), sentinel);
+    } catch {
+      restoreFailed = true;
+      break;
+    }
+    if (!owned) {
+      // eslint-disable-next-line no-await-in-loop -- clean up our journal before aborting rollback
+      await deleteStoreWriteBackupIfMatches(storageArea, backupKey, sentinel);
       return;
     }
     try {
@@ -996,22 +1199,35 @@ const rollbackStoreWrite = async ({
         await verifyPayloadWriteOwnership(
           { backupKey, revisionKey, storageArea },
           {
-            recoverable: restores.length > 0,
-            restores,
+            recoverable,
+            restores: journalRestores ?? restores,
             sentinel,
             writes: [{ key: restore.key, value: restore.previousValue }],
           }
         );
-      } catch {
-        // Ownership was lost while restoring; invalidation already ran if our value landed.
-        return;
+      } catch (error) {
+        if (error instanceof Error && error.name === 'RemoteMcpStoreContentionError') {
+          // Ownership was lost while restoring; invalidation already ran if our value landed.
+          // eslint-disable-next-line no-await-in-loop -- clean up only a journal still bound to us
+          await deleteStoreWriteBackupIfMatches(storageArea, backupKey, sentinel);
+          return;
+        }
+        restoreFailed = true;
+        break;
       }
     } catch {
       restoreFailed = true;
+      break;
     }
   }
   if (restoreFailed) {
-    await markStoreWriteTorn({ backupKey, revisionKey, storageArea }, sentinel, restores);
+    await (recoverable
+      ? markStoreWriteTorn(
+          { backupKey, revisionKey, storageArea },
+          sentinel,
+          journalRestores ?? restores
+        )
+      : markStoreWriteTornSingle({ backupKey, revisionKey, storageArea }, sentinel, restores));
     return;
   }
   if (!publishRevision) {
@@ -1019,9 +1235,11 @@ const rollbackStoreWrite = async ({
   }
   try {
     if (!ownsStoreWrite(await storageArea.getItem(revisionKey), sentinel)) {
+      await deleteStoreWriteBackupIfMatches(storageArea, backupKey, sentinel);
       return;
     }
     await storageArea.setItem(revisionKey, createStoreRevision());
+    await deleteStoreWriteBackupIfMatches(storageArea, backupKey, sentinel);
   } catch {
     // Leave the sentinel in place so readers keep rejecting torn data.
   }
@@ -1058,27 +1276,35 @@ const deleteStoredValue = async (
   }
   await storageArea.setItem(key, null);
 };
-const readRecoveryBackup = async (
+const backupHasOnlyPayloadKeys = (
+  backup: StoreWriteBackup,
+  serverKey: `local:${string}`,
+  toolsKey: `local:${string}`
+): boolean =>
+  backup.entries.length > 0 &&
+  backup.entries.every(entry => entry.key === serverKey || entry.key === toolsKey);
+const backupEntriesAreFullPair = (
+  backup: StoreWriteBackup,
+  serverKey: `local:${string}`,
+  toolsKey: `local:${string}`
+): boolean => {
+  const keys = new Set(backup.entries.map(entry => entry.key));
+  return keys.size === 2 && keys.has(serverKey) && keys.has(toolsKey);
+};
+const readAnyRecoveryBackup = async (
   recoveryArea: RemoteMcpStorageArea,
   {
     backupKey,
-    sentinel,
     serverKey,
     toolsKey,
   }: {
     readonly backupKey: `local:${string}`;
-    readonly sentinel: string;
     readonly serverKey: `local:${string}`;
     readonly toolsKey: `local:${string}`;
   }
 ): Promise<StoreWriteBackup | undefined> => {
   const backup = readStoreWriteBackup(await recoveryArea.getItem(backupKey));
-  if (
-    backup === undefined ||
-    !backupMatchesSentinel(backup, sentinel) ||
-    backup.entries.length === 0 ||
-    backup.entries.some(entry => entry.key !== serverKey && entry.key !== toolsKey)
-  ) {
+  if (backup === undefined || !backupHasOnlyPayloadKeys(backup, serverKey, toolsKey)) {
     return undefined;
   }
   return backup;
@@ -1095,6 +1321,27 @@ const deleteStoreWriteBackupIfMatches = async (
     }
   } catch {
     // Best effort cleanup; an orphaned journal is bounded to the next write.
+  }
+};
+
+const restoreStoreWriteBackupValue = async ({
+  backupKey,
+  previousBackupValue,
+  sentinel,
+  storageArea,
+}: {
+  readonly backupKey: `local:${string}`;
+  readonly previousBackupValue: unknown;
+  readonly sentinel: string;
+  readonly storageArea: RemoteMcpStorageArea;
+}): Promise<void> => {
+  try {
+    const written = readStoreWriteBackup(await storageArea.getItem(backupKey));
+    if (written !== undefined && backupMatchesSentinel(written, sentinel)) {
+      await restoreStoredValue(storageArea, backupKey, previousBackupValue);
+    }
+  } catch {
+    // Another recovery replaced the journal; leave its value intact.
   }
 };
 
@@ -1131,48 +1378,87 @@ interface StoreWriteContext {
   readonly revisionKey: `local:${string}`;
   readonly generation: number;
 }
+interface JournaledStoreWriteRecovery {
+  readonly signal?: AbortSignal | undefined;
+  readonly staleValue: string;
+}
+interface StoreWriteRecovery {
+  readonly signal?: AbortSignal | undefined;
+  readonly single?: boolean;
+  readonly staleValue: string;
+  readonly torn?: boolean;
+}
 
 /*
  * Restores a journaled known-good payload while swapping the observed sentinel for a
- * claim. The journal covers both tokens so an interruption at any await still recovers
- * the same entries instead of orphaning the journal.
+ * derived claim. The journal is only read and matched, never rewritten, so a concurrent
+ * recovery or writer can never have its journal replaced by this recovery. The claim
+ * still matches the existing journal through its base sentinel, so an interruption at
+ * any await keeps the same journal recoverable instead of orphaning it.
  */
 const recoverJournaledStoreWriteLocked = async (
   target: StoreWriteContext,
-  staleValue: string,
-  backup: StoreWriteBackup
+  { signal, staleValue }: JournaledStoreWriteRecovery
 ): Promise<RemoteMcpStoreSnapshot | null> => {
   const { backupKey, generation, revisionKey, serverKey, storageArea, toolsKey } = target;
   const recoveryArea = storageArea.recoveryArea ?? storageArea;
+  const stopped = (): boolean =>
+    signal?.aborted === true || accountScopeGeneration() !== generation;
+  if (stopped()) {
+    return null;
+  }
+  const backup = readStoreWriteBackup(await recoveryArea.getItem(backupKey));
+  if (
+    backup === undefined ||
+    !backupMatchesSentinel(backup, staleValue) ||
+    !backupEntriesAreFullPair(backup, serverKey, toolsKey)
+  ) {
+    return null;
+  }
+  if (stopped() || !storeRevisionMatches(await recoveryArea.getItem(revisionKey), staleValue)) {
+    return null;
+  }
+  if (stopped()) {
+    return null;
+  }
   const restores = backupRestores(backup);
-  const claim = createStoreTornSentinel();
-  try {
-    await writeStoreWriteBackup({
-      backupKey,
-      claim,
-      restores,
-      sentinel: staleValue,
-      storageArea: recoveryArea,
-    });
-  } catch {
-    return null;
-  }
-  if (
-    accountScopeGeneration() !== generation ||
-    !ownsStoreWrite(await recoveryArea.getItem(revisionKey), staleValue)
-  ) {
-    return null;
-  }
+  const claim = createStoreWriteClaim(backup.sentinel);
   await recoveryArea.setItem(revisionKey, claim);
-  if (
-    accountScopeGeneration() !== generation ||
-    !ownsStoreWrite(await recoveryArea.getItem(revisionKey), claim)
-  ) {
+  if (stopped() || !ownsStoreWrite(await recoveryArea.getItem(revisionKey), claim)) {
+    return null;
+  }
+  const currentBackup = readStoreWriteBackup(await recoveryArea.getItem(backupKey));
+  if (currentBackup === undefined || !backupMatchesSentinel(currentBackup, claim)) {
+    const foreignSentinel =
+      currentBackup === undefined ? undefined : (currentBackup.claim ?? currentBackup.sentinel);
+    if (
+      foreignSentinel !== undefined &&
+      ownsStoreWrite(await recoveryArea.getItem(revisionKey), claim)
+    ) {
+      await recoveryArea.setItem(revisionKey, foreignSentinel);
+    }
     return null;
   }
   const keys: StoreWriteKeys = { backupKey, revisionKey, storageArea: recoveryArea };
+  const verifyRestore = async (restore: StoreWriteRestore): Promise<void> => {
+    const payload: StorePayloadOwnership = {
+      recoverable: true,
+      restores,
+      sentinel: claim,
+      writes: [{ key: restore.key, value: restore.previousValue }],
+    };
+    try {
+      await verifyPayloadWriteOwnership(keys, payload);
+    } catch (error) {
+      if (error instanceof Error && error.name === 'RemoteMcpStoreContentionError') {
+        throw error;
+      }
+      // Retry once for a transient read failure; the claim and journal stay in place.
+      await verifyPayloadWriteOwnership(keys, payload);
+    }
+  };
   for (const restore of restores) {
-    if (accountScopeGeneration() !== generation) {
+    if (stopped()) {
       return null;
     }
     // eslint-disable-next-line no-await-in-loop -- ownership is verified before each restore
@@ -1181,108 +1467,150 @@ const recoverJournaledStoreWriteLocked = async (
     }
     // eslint-disable-next-line no-await-in-loop -- restore each journaled payload key in order
     await restoreStoredValue(recoveryArea, restore.key, restore.previousValue);
-    // eslint-disable-next-line no-await-in-loop -- verify each restore landed under our claim
-    await verifyPayloadWriteOwnership(keys, {
-      recoverable: true,
-      restores,
-      sentinel: claim,
-      writes: [{ key: restore.key, value: restore.previousValue }],
-    });
+    try {
+      // eslint-disable-next-line no-await-in-loop -- verify each restore landed under our claim
+      await verifyRestore(restore);
+    } catch (error) {
+      if (error instanceof Error && error.name === 'RemoteMcpStoreContentionError') {
+        return null;
+      }
+      throw error;
+    }
   }
-  if (
-    accountScopeGeneration() !== generation ||
-    !ownsStoreWrite(await recoveryArea.getItem(revisionKey), claim)
-  ) {
+  if (stopped() || !ownsStoreWrite(await recoveryArea.getItem(revisionKey), claim)) {
     return null;
   }
   const { store } = await loadStoredPair(recoveryArea, serverKey, toolsKey);
-  if (accountScopeGeneration() !== generation) {
+  if (stopped()) {
     return null;
   }
   const revision = await finalizeStoreWrite(recoveryArea, revisionKey, claim);
   storeMutationVersion += 1;
   await deleteStoreWriteBackupIfMatches(recoveryArea, backupKey, claim);
-  return accountScopeGeneration() === generation ? { revision, store } : null;
+  return stopped() ? null : { revision, store };
+};
+
+/*
+ * Bounded recovery for a lost single-key write or a partial marker journal. The
+ * cached-tools key is a derived cache; dropping it keeps the complete server metadata
+ * snapshot coherent instead of pairing it with tools from another snapshot or blocking
+ * the account permanently.
+ */
+const recoverDiscardToolsLocked = async (
+  target: StoreWriteContext,
+  staleValue: string,
+  signal?: AbortSignal
+): Promise<RemoteMcpStoreSnapshot | null> => {
+  const { backupKey, generation, revisionKey, serverKey, storageArea, toolsKey } = target;
+  const recoveryArea = storageArea.recoveryArea ?? storageArea;
+  const stopped = (): boolean =>
+    signal?.aborted === true || accountScopeGeneration() !== generation;
+  if (stopped()) {
+    return null;
+  }
+  if (!storeRevisionMatches(await recoveryArea.getItem(revisionKey), staleValue)) {
+    return null;
+  }
+  if (stopped()) {
+    return null;
+  }
+  const claim = createStoreTornSingleSentinel();
+  await recoveryArea.setItem(revisionKey, claim);
+  if (stopped() || !ownsStoreWrite(await recoveryArea.getItem(revisionKey), claim)) {
+    return null;
+  }
+  await restoreStoredValue(recoveryArea, toolsKey);
+  if (stopped()) {
+    return null;
+  }
+  const { store } = await loadStoredPair(recoveryArea, serverKey, toolsKey);
+  if (stopped()) {
+    return null;
+  }
+  const revision = await finalizeStoreWrite(recoveryArea, revisionKey, claim);
+  storeMutationVersion += 1;
+  await deleteStoreWriteBackupIfMatches(recoveryArea, backupKey, staleValue);
+  return stopped() ? null : { revision, store };
 };
 
 /*
  * Torn sentinel recovery restores the journaled known-good values before clearing the
- * sentinel. Without a valid journal the torn payload stays rejected.
+ * sentinel. A generic torn sentinel without a valid full-pair journal stays rejected;
+ * a torn-single sentinel uses bounded cache-discarding recovery.
  */
 const recoverTornStoreWriteLocked = async (
   target: StoreWriteContext,
-  staleValue: string
+  { signal, single = false, staleValue }: StoreWriteRecovery
 ): Promise<RemoteMcpStoreSnapshot | null> => {
-  const { backupKey, generation, revisionKey, serverKey, storageArea, toolsKey } = target;
+  const { generation, revisionKey, storageArea } = target;
   const recoveryArea = storageArea.recoveryArea ?? storageArea;
-  if (accountScopeGeneration() !== generation) {
+  const stopped = (): boolean =>
+    signal?.aborted === true || accountScopeGeneration() !== generation;
+  if (stopped()) {
     return null;
   }
   if (!ownsStoreWrite(await recoveryArea.getItem(revisionKey), staleValue)) {
     return null;
   }
-  if (accountScopeGeneration() !== generation) {
+  if (stopped()) {
     return null;
   }
-  const backup = await readRecoveryBackup(recoveryArea, {
-    backupKey,
-    sentinel: staleValue,
-    serverKey,
-    toolsKey,
-  });
-  if (backup === undefined || accountScopeGeneration() !== generation) {
-    return null;
+  if (single) {
+    return recoverDiscardToolsLocked(target, staleValue, signal);
   }
-  return recoverJournaledStoreWriteLocked(target, staleValue, backup);
+  return recoverJournaledStoreWriteLocked(target, { signal, staleValue });
 };
 
 /*
  * A plain stale sentinel with a matching journal restores that known-good payload
- * instead of canonizing partially restored keys. Otherwise it rewrites the current
- * split payload into one coherent snapshot. Callers must hold the cross-document write
- * lock for `revisionKey`.
+ * instead of canonizing partially restored keys. A partial marker journal uses the
+ * bounded cache-discarding recovery. Otherwise it rewrites the current split payload
+ * into one coherent snapshot. Callers must hold the cross-document write lock.
  */
 const recoverStaleStoreWriteLocked = async (
   target: StoreWriteContext,
-  staleValue: string,
-  torn = false
+  { signal, single = false, staleValue, torn = false }: StoreWriteRecovery
 ): Promise<RemoteMcpStoreSnapshot | null> => {
   if (torn) {
-    return recoverTornStoreWriteLocked(target, staleValue);
+    return recoverTornStoreWriteLocked(target, { signal, single, staleValue });
   }
   const { backupKey, generation, revisionKey, serverKey, storageArea, toolsKey } = target;
   const recoveryArea = storageArea.recoveryArea ?? storageArea;
-  if (accountScopeGeneration() !== generation) {
+  const stopped = (): boolean =>
+    signal?.aborted === true || accountScopeGeneration() !== generation;
+  if (stopped()) {
     return null;
   }
-  if (!ownsStoreWrite(await recoveryArea.getItem(revisionKey), staleValue)) {
+  if (!storeRevisionMatches(await recoveryArea.getItem(revisionKey), staleValue)) {
     return null;
   }
-  if (accountScopeGeneration() !== generation) {
+  if (stopped()) {
     return null;
   }
-  const backup = await readRecoveryBackup(recoveryArea, {
+  const anyBackup = await readAnyRecoveryBackup(recoveryArea, {
     backupKey,
-    sentinel: staleValue,
     serverKey,
     toolsKey,
   });
-  if (accountScopeGeneration() !== generation) {
+  if (stopped()) {
     return null;
   }
-  if (backup !== undefined) {
-    return recoverJournaledStoreWriteLocked(target, staleValue, backup);
+  if (anyBackup !== undefined && backupMatchesSentinel(anyBackup, staleValue)) {
+    if (backupEntriesAreFullPair(anyBackup, serverKey, toolsKey)) {
+      return recoverJournaledStoreWriteLocked(target, { signal, staleValue });
+    }
+    return recoverDiscardToolsLocked(target, staleValue, signal);
   }
   const { serverValue, store, toolsValue } = await loadStoredPair(
     recoveryArea,
     serverKey,
     toolsKey
   );
-  if (accountScopeGeneration() !== generation) {
+  if (stopped()) {
     return null;
   }
   const sentinel = await beginStoreWrite(recoveryArea, revisionKey);
-  if (accountScopeGeneration() !== generation) {
+  if (stopped()) {
     await rollbackStoreWrite({
       backupKey,
       publishRevision: false,
@@ -1298,19 +1626,29 @@ const recoverStaleStoreWriteLocked = async (
     { key: toolsKey, previousValue: toolsValue },
     { key: serverKey, previousValue: serverValue },
   ];
+  try {
+    await writeStoreWriteBackup({
+      backupKey,
+      restores: fullRestores,
+      sentinel,
+      storageArea: recoveryArea,
+    });
+  } catch {
+    await rollbackStoreWrite({
+      backupKey,
+      publishRevision: false,
+      restores: [],
+      revisionKey,
+      sentinel,
+      storageArea: recoveryArea,
+    });
+    return null;
+  }
   let wroteTools = false;
   let wroteServer = false;
   try {
     await assertStoreWriteOwnership(recoveryArea, revisionKey, sentinel);
-    if (accountScopeGeneration() !== generation) {
-      await rollbackStoreWrite({
-        backupKey,
-        publishRevision: false,
-        restores: [],
-        revisionKey,
-        sentinel,
-        storageArea: recoveryArea,
-      });
+    if (stopped()) {
       return null;
     }
     const nextToolsStore = toToolsStore(store);
@@ -1322,27 +1660,33 @@ const recoverStaleStoreWriteLocked = async (
       sentinel,
       writes: [{ key: toolsKey, value: nextToolsStore }],
     });
-    if (accountScopeGeneration() !== generation) {
-      await rollbackStoreWrite({
-        backupKey,
-        publishRevision: false,
-        restores: [{ key: toolsKey, previousValue: toolsValue }],
-        revisionKey,
-        sentinel,
-        storageArea: recoveryArea,
-      });
+    if (stopped()) {
+      if (accountScopeGeneration() !== generation) {
+        await rollbackStoreWrite({
+          backupKey,
+          journalRestores: fullRestores,
+          publishRevision: false,
+          restores: [{ key: toolsKey, previousValue: toolsValue }],
+          revisionKey,
+          sentinel,
+          storageArea: recoveryArea,
+        });
+      }
       return null;
     }
     await assertStoreWriteOwnership(recoveryArea, revisionKey, sentinel);
-    if (accountScopeGeneration() !== generation) {
-      await rollbackStoreWrite({
-        backupKey,
-        publishRevision: false,
-        restores: [{ key: toolsKey, previousValue: toolsValue }],
-        revisionKey,
-        sentinel,
-        storageArea: recoveryArea,
-      });
+    if (stopped()) {
+      if (accountScopeGeneration() !== generation) {
+        await rollbackStoreWrite({
+          backupKey,
+          journalRestores: fullRestores,
+          publishRevision: false,
+          restores: [{ key: toolsKey, previousValue: toolsValue }],
+          revisionKey,
+          sentinel,
+          storageArea: recoveryArea,
+        });
+      }
       return null;
     }
     const nextServerStore = toStoredServerStore(store);
@@ -1357,20 +1701,24 @@ const recoverStaleStoreWriteLocked = async (
         { key: serverKey, value: nextServerStore },
       ],
     });
-    if (accountScopeGeneration() !== generation) {
-      await rollbackStoreWrite({
-        backupKey,
-        publishRevision: false,
-        restores: fullRestores,
-        revisionKey,
-        sentinel,
-        storageArea: recoveryArea,
-      });
+    if (stopped()) {
+      if (accountScopeGeneration() !== generation) {
+        await rollbackStoreWrite({
+          backupKey,
+          journalRestores: fullRestores,
+          publishRevision: false,
+          restores: fullRestores,
+          revisionKey,
+          sentinel,
+          storageArea: recoveryArea,
+        });
+      }
       return null;
     }
     const revision = await finalizeStoreWrite(recoveryArea, revisionKey, sentinel);
     storeMutationVersion += 1;
-    return accountScopeGeneration() === generation ? { revision, store } : null;
+    await deleteStoreWriteBackupIfMatches(recoveryArea, backupKey, sentinel);
+    return stopped() ? null : { revision, store };
   } catch (error) {
     const restores: StoreWriteRestore[] = [];
     if (wroteTools) {
@@ -1382,6 +1730,7 @@ const recoverStaleStoreWriteLocked = async (
     // Leave any sentinel in place instead of publishing a revision over an unverified payload.
     await rollbackStoreWrite({
       backupKey,
+      journalRestores: fullRestores,
       publishRevision: false,
       restores,
       revisionKey,
@@ -1393,22 +1742,68 @@ const recoverStaleStoreWriteLocked = async (
 };
 
 const recoverStaleStoreWrite = (
-  target: StoreWriteContext
+  target: StoreWriteContext,
+  signal?: AbortSignal
 ): Promise<RemoteMcpStoreSnapshot | null> =>
-  withStoreWriteLock(target.revisionKey, async () => {
-    const { generation, revisionKey, storageArea } = target;
-    if (accountScopeGeneration() !== generation) {
-      return null;
-    }
-    const state = readStoreRevisionState(await storageArea.getItem(revisionKey));
-    if (accountScopeGeneration() !== generation) {
-      return null;
-    }
-    if (state.kind !== 'sentinel' || !state.stale) {
-      return null;
-    }
-    return recoverStaleStoreWriteLocked(target, state.value, state.torn);
-  });
+  withAbortableStoreWriteLock(
+    target.revisionKey,
+    async () => {
+      const { generation, revisionKey, storageArea } = target;
+      const stopped = (): boolean =>
+        signal?.aborted === true || accountScopeGeneration() !== generation;
+      if (stopped()) {
+        return null;
+      }
+      const state = readStoreRevisionState(await storageArea.getItem(revisionKey));
+      if (stopped()) {
+        return null;
+      }
+      if (state.kind !== 'sentinel' || !state.stale) {
+        return null;
+      }
+      return recoverStaleStoreWriteLocked(target, {
+        signal,
+        single: state.single,
+        staleValue: state.value,
+        torn: state.torn,
+      });
+    },
+    signal
+  );
+
+const recoverStableJournal = (
+  target: StoreWriteContext,
+  token: string,
+  signal?: AbortSignal
+): Promise<RemoteMcpStoreSnapshot | null> =>
+  withAbortableStoreWriteLock(
+    target.revisionKey,
+    async () => {
+      const { backupKey, generation, revisionKey, serverKey, storageArea, toolsKey } = target;
+      const recoveryArea = storageArea.recoveryArea ?? storageArea;
+      const stopped = (): boolean =>
+        signal?.aborted === true || accountScopeGeneration() !== generation;
+      if (stopped()) {
+        return null;
+      }
+      if (!storeRevisionMatches(await recoveryArea.getItem(revisionKey), token)) {
+        return null;
+      }
+      const backup = await readAnyRecoveryBackup(recoveryArea, {
+        backupKey,
+        serverKey,
+        toolsKey,
+      });
+      if (backup === undefined || !backupMatchesSentinel(backup, token) || stopped()) {
+        return null;
+      }
+      if (backupEntriesAreFullPair(backup, serverKey, toolsKey)) {
+        return recoverJournaledStoreWriteLocked(target, { signal, staleValue: token });
+      }
+      return recoverDiscardToolsLocked(target, token, signal);
+    },
+    signal
+  );
 
 /*
  * Writers wait for another live writer's sentinel and recover a stale one before loading.
@@ -1427,7 +1822,11 @@ const ensureStoreWritableLocked = async (target: StoreWriteContext): Promise<voi
     }
     if (state.stale) {
       // eslint-disable-next-line no-await-in-loop -- recovery completes before the update loads
-      const recovered = await recoverStaleStoreWriteLocked(target, state.value, state.torn);
+      const recovered = await recoverStaleStoreWriteLocked(target, {
+        single: state.single,
+        staleValue: state.value,
+        torn: state.torn,
+      });
       if (recovered !== null) {
         return;
       }
@@ -1483,9 +1882,31 @@ const readSnapshotAttempt = async (
   target: StoreWriteContext,
   signal?: AbortSignal
 ): Promise<RemoteMcpStoreSnapshot | 'retry' | 'aborted'> => {
-  const { generation, revisionKey, storageArea } = target;
+  const { backupKey, generation, revisionKey, serverKey, storageArea, toolsKey } = target;
+  const recoveryArea = storageArea.recoveryArea ?? storageArea;
   const aborted = (): boolean =>
     signal?.aborted === true || accountScopeGeneration() !== generation;
+  const hasPendingRecoveryJournal = async (token: string): Promise<boolean> => {
+    const backup = await readAnyRecoveryBackup(recoveryArea, {
+      backupKey,
+      serverKey,
+      toolsKey,
+    });
+    return backup !== undefined && backupMatchesSentinel(backup, token);
+  };
+  const recoverStableIfNeeded = async (
+    token: string
+  ): Promise<RemoteMcpStoreSnapshot | 'none' | 'retry' | 'aborted'> => {
+    if (!(await hasPendingRecoveryJournal(token))) {
+      return 'none';
+    }
+    const recovered = await recoverStableJournal(target, token, signal);
+    if (recovered !== null) {
+      return recovered;
+    }
+    // A matching journal existed, so the stable revision cannot be trusted until recovery succeeds.
+    return aborted() ? 'aborted' : 'retry';
+  };
   // Writers stamp an in-progress sentinel before touching payload keys and a final revision after it.
   // Equal non-sentinel revision reads around the payload then prove one complete snapshot.
   const before = readStoreRevisionState(await storageArea.getItem(revisionKey));
@@ -1496,11 +1917,19 @@ const readSnapshotAttempt = async (
     if (!before.stale) {
       return 'retry';
     }
-    const recovered = await recoverStaleStoreWrite(target);
+    const recovered = await recoverStaleStoreWrite(target, signal);
     if (recovered !== null) {
       return aborted() ? 'aborted' : recovered;
     }
     return aborted() ? 'aborted' : 'retry';
+  }
+  const beforeToken = storeRevisionToken(before);
+  const pendingBefore = await recoverStableIfNeeded(beforeToken);
+  if (pendingBefore !== 'none') {
+    return pendingBefore;
+  }
+  if (aborted()) {
+    return 'aborted';
   }
   const { store } = await loadStoredPair(target.storageArea, target.serverKey, target.toolsKey);
   if (aborted()) {
@@ -1511,12 +1940,19 @@ const readSnapshotAttempt = async (
     return 'aborted';
   }
   if (after.kind === 'stable') {
-    return before.revision === after.revision ? { revision: after.revision, store } : 'retry';
+    if (before.revision !== after.revision) {
+      return 'retry';
+    }
+    const pendingAfter = await recoverStableIfNeeded(storeRevisionToken(after));
+    if (pendingAfter !== 'none') {
+      return pendingAfter;
+    }
+    return { revision: after.revision, store };
   }
   if (!after.stale) {
     return 'retry';
   }
-  const recovered = await recoverStaleStoreWrite(target);
+  const recovered = await recoverStaleStoreWrite(target, signal);
   if (recovered !== null) {
     return aborted() ? 'aborted' : recovered;
   }
@@ -1755,6 +2191,7 @@ export const updateRemoteMcpStore = <Result>(
             if (accountScopeGeneration() !== generation) {
               await rollbackStoreWrite({
                 backupKey,
+                journalRestores: fullRestores,
                 restores: toolRestores,
                 revisionKey,
                 sentinel,
@@ -1789,6 +2226,7 @@ export const updateRemoteMcpStore = <Result>(
           }
           await rollbackStoreWrite({
             backupKey,
+            journalRestores: fullRestores,
             restores,
             revisionKey,
             sentinel,
@@ -1944,6 +2382,7 @@ export const updateRemoteMcpOAuthState = (
             if (accountScopeGeneration() !== generation) {
               await rollbackStoreWrite({
                 backupKey,
+                journalRestores: fullOAuthRestores,
                 restores: toolRestores,
                 revisionKey,
                 sentinel,
@@ -1981,6 +2420,7 @@ export const updateRemoteMcpOAuthState = (
           }
           await rollbackStoreWrite({
             backupKey,
+            ...(toolsLoaded ? { journalRestores: fullOAuthRestores } : {}),
             restores,
             revisionKey,
             sentinel,
@@ -2082,7 +2522,7 @@ export const updateRemoteMcpServerStatus = (
         await verifyPayloadWriteOwnership(
           { backupKey, revisionKey, storageArea },
           {
-            recoverable: true,
+            recoverable: false,
             restores: serverRestores,
             sentinel,
             writes: [{ key, value: nextServersStore }],

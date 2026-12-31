@@ -1800,39 +1800,47 @@ describe('browser-tool-page-actions', () => {
       expect(stringifyCalls).toBe(0);
     });
 
-    it('keeps JSON serializability validation for non-string results', () => {
-      const circular: Record<string, unknown> = {};
-      circular['self'] = circular;
-      const throwingToJson = {
-        toJSON: () => {
-          throw new Error('not serializable');
-        },
-      };
+    it('returns non-string results as-is without calling JSON.stringify', () => {
+      const object = { nested: { value: 1 } };
+      const array = [1, 'two', { three: 3 }];
+      const spy = vi.spyOn(JSON, 'stringify');
+      let objectResult: EvalTabResult | null = null;
+      let arrayResult: EvalTabResult | null = null;
+      let numberResult: EvalTabResult | null = null;
+      let stringifyCalls = 0;
 
-      expect(serializeBrowserEvaluateResult({ value: 1 })).toStrictEqual({
-        ok: true,
-        value: { value: 1 },
-      });
-      expect(serializeBrowserEvaluateResult(42)).toStrictEqual({ ok: true, value: 42 });
-      expect(serializeBrowserEvaluateResult(circular)).toStrictEqual({
-        error: 'Eval result was not JSON-serializable.',
-        ok: false,
-      });
-      expect(serializeBrowserEvaluateResult({ nested: 1n })).toStrictEqual({
-        error: 'Eval result was not JSON-serializable.',
-        ok: false,
-      });
-      expect(serializeBrowserEvaluateResult(throwingToJson)).toStrictEqual({
-        error: 'Eval result was not JSON-serializable.',
-        ok: false,
-      });
+      try {
+        objectResult = serializeBrowserEvaluateResult(object);
+        arrayResult = serializeBrowserEvaluateResult(array);
+        numberResult = serializeBrowserEvaluateResult(42);
+        stringifyCalls = spy.mock.calls.length;
+      } finally {
+        spy.mockRestore();
+      }
+
+      expect(objectResult).toStrictEqual({ ok: true, value: object });
+      expect(arrayResult).toStrictEqual({ ok: true, value: array });
+      expect(numberResult).toStrictEqual({ ok: true, value: 42 });
+      expect(stringifyCalls).toBe(0);
     });
 
-    it('rejects a non-serializable result', () => {
-      expect(serializeBrowserEvaluateResult(1n)).toStrictEqual({
-        error: 'Eval result was not JSON-serializable.',
-        ok: false,
-      });
+    it('returns large nested CDP results without serializing them', () => {
+      const large = {
+        items: Array.from({ length: 500 }, (_, index) => ({ index, label: `row-${index}` })),
+      };
+      const spy = vi.spyOn(JSON, 'stringify');
+      let result: EvalTabResult | null = null;
+      let stringifyCalls = 0;
+
+      try {
+        result = serializeBrowserEvaluateResult(large);
+        stringifyCalls = spy.mock.calls.length;
+      } finally {
+        spy.mockRestore();
+      }
+
+      expect(result).toStrictEqual({ ok: true, value: large });
+      expect(stringifyCalls).toBe(0);
     });
   });
 

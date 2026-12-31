@@ -315,6 +315,39 @@ export type EnvironmentSummary = {
   sandboxAllocation: string | null;
 } & EnvironmentIdentityResponse;
 
+/** One repository of an environment, flattened across V1 and V2 storage. */
+export type EnvironmentRepositoryMember = {
+  platform: EnvironmentPlatform;
+  repoFullName: string;
+  gitlabCloneUrl: string | null;
+  bitbucketWorkspaceUuid: string | null;
+  bitbucketRepositoryUuid: string | null;
+};
+
+export function environmentRepositoryMemberOf(
+  entry: EnvironmentRepositoryEntry
+): EnvironmentRepositoryMember {
+  return {
+    platform: entry.platform,
+    repoFullName: entry.repoFullName,
+    gitlabCloneUrl: entry.platform === 'gitlab' ? entry.gitlabCloneUrl : null,
+    bitbucketWorkspaceUuid: entry.platform === 'bitbucket' ? entry.bitbucketWorkspaceUuid : null,
+    bitbucketRepositoryUuid: entry.platform === 'bitbucket' ? entry.bitbucketRepositoryUuid : null,
+  };
+}
+
+/**
+ * The repositories of an environment: the V2 list, or the V1 identity as one
+ * repository. A stored environment always has at least one.
+ */
+export function environmentRepositoryMembers(
+  environment: EnvironmentIdentityResponse
+): EnvironmentRepositoryMember[] {
+  return environment.repositories !== undefined
+    ? environment.repositories.map(environmentRepositoryMemberOf)
+    : [environment];
+}
+
 function badRequest(message: string): TRPCError {
   return new TRPCError({ code: 'BAD_REQUEST', message });
 }

@@ -2,6 +2,8 @@ import { describe, expect, it } from 'vitest';
 import { MASKED_SECRET_VALUE } from './types';
 import {
   assertValidEnvironmentKey,
+  environmentRepositoryMemberOf,
+  environmentRepositoryMembers,
   isReservedEnvironmentKey,
   resolveEnvironmentIdentity,
   sameRepositoryIdentity,
@@ -214,5 +216,63 @@ describe('sameRepositoryIdentity', () => {
         { platform: 'gitlab', cloneUrl: 'g/p' }
       )
     ).toBe(false);
+  });
+});
+
+describe('environmentRepositoryMembers', () => {
+  const github = {
+    platform: 'github' as const,
+    repoFullName: 'acme/widgets',
+    gitlabCloneUrl: null,
+    bitbucketWorkspaceUuid: null,
+    bitbucketRepositoryUuid: null,
+  };
+  const gitlab = {
+    platform: 'gitlab' as const,
+    repoFullName: 'group/project',
+    gitlabCloneUrl: 'https://gitlab.com/group/project.git',
+    bitbucketWorkspaceUuid: null,
+    bitbucketRepositoryUuid: null,
+  };
+  const bitbucket = {
+    platform: 'bitbucket' as const,
+    repoFullName: 'team/repo',
+    gitlabCloneUrl: null,
+    bitbucketWorkspaceUuid: 'aaaaaaaa-aaaa-4aaa-8aaa-aaaaaaaaaaaa',
+    bitbucketRepositoryUuid: 'bbbbbbbb-bbbb-4bbb-8bbb-bbbbbbbbbbbb',
+  };
+
+  it('flattens a V2 entry into a member with nulls for other platforms', () => {
+    expect(
+      environmentRepositoryMemberOf({ platform: 'github', repoFullName: 'acme/widgets' })
+    ).toEqual(github);
+    expect(
+      environmentRepositoryMemberOf({
+        platform: 'gitlab',
+        repoFullName: 'group/project',
+        gitlabCloneUrl: 'https://gitlab.com/group/project.git',
+      })
+    ).toEqual(gitlab);
+    expect(
+      environmentRepositoryMemberOf({
+        platform: 'bitbucket',
+        repoFullName: 'team/repo',
+        bitbucketWorkspaceUuid: 'AAAAAAAA-AAAA-4AAA-8AAA-AAAAAAAAAAAA',
+        bitbucketRepositoryUuid: 'BBBBBBBB-BBBB-4BBB-8BBB-BBBBBBBBBBBB',
+      })
+    ).toEqual({
+      ...bitbucket,
+      bitbucketWorkspaceUuid: 'AAAAAAAA-AAAA-4AAA-8AAA-AAAAAAAAAAAA',
+      bitbucketRepositoryUuid: 'BBBBBBBB-BBBB-4BBB-8BBB-BBBBBBBBBBBB',
+    });
+  });
+
+  it('reads V2 repositories and falls back to V1 identity columns', () => {
+    expect(environmentRepositoryMembers({ repositories: [github, gitlab] })).toEqual([
+      github,
+      gitlab,
+    ]);
+    expect(environmentRepositoryMembers(github)).toEqual([github]);
+    expect(environmentRepositoryMembers(bitbucket)).toEqual([bitbucket]);
   });
 });

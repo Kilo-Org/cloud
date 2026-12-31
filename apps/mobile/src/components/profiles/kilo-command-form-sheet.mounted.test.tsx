@@ -418,7 +418,7 @@ describe('KiloCommandFormSheet refetched command', () => {
     };
     /* One host whose `command` prop the case replaces, so the sheet stays
        mounted the way a refetch leaves it. */
-    function SheetHost({ refetched }: Readonly<{ refetched: KiloCommandSource }>) {
+    function SheetHost({ refetched }: Readonly<{ refetched: KiloCommandSource | null }>) {
       return createElement(KiloCommandFormSheet, {
         draftScope: 'profiles:slash-commands:profile-1',
         command: refetched,
@@ -454,6 +454,68 @@ describe('KiloCommandFormSheet refetched command', () => {
     callHandler(findOne(renderer.root, 'SheetHeader'), 'onDone');
 
     expect(findField(renderer.root, 'Template').props.error).toBeUndefined();
+    expect(h.onUpdate).toHaveBeenCalledWith({
+      name: 'release-notes',
+      description: 'Draft the release notes',
+      template: 'Summarize $ARGUMENTS',
+      agent: 'reviewer',
+      model: null,
+      subtask: false,
+    });
+
+    act(() => {
+      renderer.unmount();
+    });
+  });
+
+  it('keeps the edit title and update dispatch when the profile refetches the command away', () => {
+    const command: KiloCommandSource = {
+      id: 'cmd-1',
+      name: 'release-notes',
+      description: 'Draft the release notes',
+      template: 'Summarize $ARGUMENTS',
+      agent: 'reviewer',
+      model: null,
+      subtask: false,
+      enabled: true,
+      sortOrder: 0,
+    };
+    function SheetHost({ refetched }: Readonly<{ refetched: KiloCommandSource | null }>) {
+      return createElement(KiloCommandFormSheet, {
+        draftScope: 'profiles:slash-commands:profile-1:edit',
+        command: refetched,
+        existingNames: [],
+        isSaving: false,
+        onClose: () => {
+          h.onClose();
+        },
+        onCreate: (payload: unknown) => {
+          h.onCreate(payload);
+        },
+        onUpdate: (payload: unknown) => {
+          h.onUpdate(payload);
+        },
+        onFieldEdited: () => undefined,
+      });
+    }
+    const mounted: { renderer?: TestRenderer.ReactTestRenderer } = {};
+    act(() => {
+      mounted.renderer = TestRenderer.create(createElement(SheetHost, { refetched: command }));
+    });
+    const renderer = mounted.renderer;
+    if (!renderer) {
+      throw new Error('the sheet did not mount');
+    }
+
+    act(() => {
+      renderer.update(createElement(SheetHost, { refetched: null }));
+    });
+
+    const header = findOne(renderer.root, 'SheetHeader');
+    expect(header.props.title).toBe('release-notes');
+    callHandler(header, 'onDone');
+
+    expect(h.onCreate).not.toHaveBeenCalled();
     expect(h.onUpdate).toHaveBeenCalledWith({
       name: 'release-notes',
       description: 'Draft the release notes',

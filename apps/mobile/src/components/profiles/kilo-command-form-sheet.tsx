@@ -135,7 +135,8 @@ export function KiloCommandFormSheet({
   // writes `defaultValue` once at mount. A mount-time snapshot is therefore what
   // the field shows, and the draft fallback `useFormDraftRef` reads, so Save
   // submits exactly the text on screen.
-  const [initial] = useState(() => initialKiloCommandFormState(command ?? undefined));
+  const [initialCommand] = useState(() => command);
+  const [initial] = useState(() => initialKiloCommandFormState(initialCommand ?? undefined));
   const scope = draftScope;
   const nameRef = useFormDraftRef(scope, 'name', initial.name);
   const descriptionRef = useFormDraftRef(scope, 'description', initial.description);
@@ -174,7 +175,7 @@ export function KiloCommandFormSheet({
       return;
     }
     setError(null);
-    if (command === null) {
+    if (initialCommand === null) {
       onCreate(buildKiloCommandCreatePayload(state));
     } else {
       onUpdate(buildKiloCommandUpdatePayload(state));
@@ -196,7 +197,7 @@ export function KiloCommandFormSheet({
   return (
     <SessionPageSheet visible onClose={onClose} onRequestDismiss={requestDismiss}>
       <SheetHeader
-        title={command === null ? t('profiles.slashCommands.add') : command.name}
+        title={initialCommand === null ? t('profiles.slashCommands.add') : initialCommand.name}
         onDone={submit}
         onCancel={requestClose}
         doneLabel={t('common.save')}

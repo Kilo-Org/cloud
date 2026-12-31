@@ -1491,6 +1491,88 @@ describe('browser_fill_form', () => {
     });
   });
 
+  it('issues each release before later commands without waiting for its acknowledgment', async () => {
+    const checkbox = attachedField();
+    checkbox.type = 'checkbox';
+    const email = attachedField();
+    const { commands, session } = createFakeSession({
+      nodes: { '1': checkbox, '2': email },
+      targets: { e1: ref(1), e2: ref(2) },
+    });
+    const pendingReleases: Promise<Record<string, unknown> | undefined>[] = [];
+    const deferredSession: BrowserToolInteractSession = {
+      resolveTarget: session.resolveTarget,
+      send: (method, params) => {
+        const result = session.send(method, params);
+
+        if (method === 'Runtime.releaseObject') {
+          const pending = Promise.race<Record<string, unknown> | undefined>([]);
+          pendingReleases.push(pending);
+
+          return pending;
+        }
+
+        return result;
+      },
+    };
+
+    const result = await runInteractBrowserTool(
+      'browser_fill_form',
+      {
+        fields: [
+          { name: 'Agree', target: 'e1', type: 'checkbox', value: 'true' },
+          { name: 'Email', target: 'e2', type: 'textbox', value: 'a@b.c' },
+        ],
+      },
+      deferredSession
+    );
+
+    expect(result).toEqual({
+      ok: true,
+      value: 'Filled 2 field(s).\nAgree: ok — set to true\nEmail: ok — filled with "a@b.c"',
+    });
+    expect(email.value).toBe('a@b.c');
+    const methods = commands.map(command => command.method);
+    const firstRelease = methods.indexOf('Runtime.releaseObject');
+    const firstClick = methods.indexOf('Input.dispatchMouseEvent');
+    const secondResolve = methods.indexOf('DOM.resolveNode', firstRelease + 1);
+    expect({
+      firstClickAfterRelease: firstClick > firstRelease,
+      firstRelease,
+      releaseCount: pendingReleases.length,
+      secondResolveAfterClick: secondResolve > firstClick,
+    }).toEqual({
+      firstClickAfterRelease: true,
+      firstRelease: 2,
+      releaseCount: 2,
+      secondResolveAfterClick: true,
+    });
+  });
+
+  it('ignores a failed remote object release', async () => {
+    const input = attachedField();
+    const { session } = createFakeSession({ node: input, targets: { e1: ref(1) } });
+    const failingSession: BrowserToolInteractSession = {
+      resolveTarget: session.resolveTarget,
+      send: (method, params) =>
+        method === 'Runtime.releaseObject'
+          ? Promise.reject(new Error('Execution context was destroyed'))
+          : session.send(method, params),
+    };
+
+    const result = await runInteractBrowserTool(
+      'browser_fill_form',
+      { fields: [{ name: 'Email', target: 'e1', type: 'textbox', value: 'a@b.c' }] },
+      failingSession
+    );
+
+    expect(result).toEqual({
+      ok: true,
+      value: 'Filled 1 field(s).\nEmail: ok — filled with "a@b.c"',
+    });
+    expect(input.value).toBe('a@b.c');
+  });
+
   it('reads and toggles a radio selector target by nodeId without evaluating the page helper', async () => {
     const node = attachedField();
 

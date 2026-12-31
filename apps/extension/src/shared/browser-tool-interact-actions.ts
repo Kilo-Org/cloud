@@ -547,15 +547,14 @@ const SHADOW_PART_ERROR =
 
 const nodeObjectSchema = z.object({ object: z.object({ objectId: z.string().optional() }) });
 
-const releaseRemoteObject = async (
-  session: BrowserToolInteractSession,
-  objectId: string
-): Promise<void> => {
-  try {
-    await session.send('Runtime.releaseObject', { objectId });
-  } catch {
-    // A navigation may already have destroyed the object's context; the handle went with it.
-  }
+const releaseRemoteObject = (session: BrowserToolInteractSession, objectId: string): void => {
+  void (async () => {
+    try {
+      await session.send('Runtime.releaseObject', { objectId });
+    } catch {
+      // A navigation may already have destroyed the object's context; the handle went with it.
+    }
+  })();
 };
 
 const evaluateResponseSchema = z.object({
@@ -913,7 +912,7 @@ const callResolvedNodeFunction = async (
 
     return { ok: true, value: response.data.result?.value };
   } finally {
-    await releaseRemoteObject(session, objectId);
+    releaseRemoteObject(session, objectId);
   }
 };
 

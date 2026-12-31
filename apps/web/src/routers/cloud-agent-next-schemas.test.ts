@@ -22,6 +22,7 @@ import {
   baseWorktreeFileNextSchema,
   cloudAgentGetAttachmentDownloadUrlSchema,
   cloudAgentGetAttachmentUploadUrlSchema,
+  cloudAgentGetAttachmentUploadUrlsSchema,
   cloudAgentRelaxedAttachmentFilenameSchema,
   baseSendMessageNextSchema,
   baseGetStackedWorkspaceSourceNextSchema,
@@ -683,6 +684,65 @@ describe('cloudAgentGetAttachmentUploadUrlSchema', () => {
       extension: 'kilo',
     });
     expect(result.success).toBe(false);
+  });
+});
+
+describe('cloudAgentGetAttachmentUploadUrlsSchema', () => {
+  it('accepts a bounded batch of upload-presign inputs', () => {
+    const result = cloudAgentGetAttachmentUploadUrlsSchema.safeParse({
+      items: Array.from({ length: 5 }, (_, index) => ({
+        messageUuid: MESSAGE_UUID,
+        attachmentId: ATTACHMENT_ID,
+        contentType: 'application/pdf',
+        contentLength: 1024 + index,
+        extension: 'pdf',
+      })),
+    });
+    expect(result.success).toBe(true);
+  });
+
+  it('rejects an empty or oversized batch', () => {
+    expect(cloudAgentGetAttachmentUploadUrlsSchema.safeParse({ items: [] }).success).toBe(false);
+    expect(
+      cloudAgentGetAttachmentUploadUrlsSchema.safeParse({
+        items: Array.from({ length: 6 }, () => ({
+          messageUuid: MESSAGE_UUID,
+          attachmentId: ATTACHMENT_ID,
+          contentType: 'application/pdf',
+          contentLength: 1024,
+          extension: 'pdf',
+        })),
+      }).success
+    ).toBe(false);
+  });
+
+  it('defers active-type and denied-extension checks to per-item handling', () => {
+    const result = cloudAgentGetAttachmentUploadUrlsSchema.safeParse({
+      items: [
+        {
+          messageUuid: MESSAGE_UUID,
+          attachmentId: ATTACHMENT_ID,
+          contentType: 'text/html',
+          contentLength: 1024,
+          extension: 'html',
+        },
+        {
+          messageUuid: MESSAGE_UUID,
+          attachmentId: ATTACHMENT_ID,
+          contentType: 'application/octet-stream',
+          contentLength: 1024,
+          extension: 'exe',
+        },
+        {
+          messageUuid: MESSAGE_UUID,
+          attachmentId: ATTACHMENT_ID,
+          contentType: 'application/pdf',
+          contentLength: 1024,
+          extension: 'pdf',
+        },
+      ],
+    });
+    expect(result.success).toBe(true);
   });
 });
 

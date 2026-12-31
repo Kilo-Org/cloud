@@ -12,11 +12,13 @@ vi.mock('@/lib/trpc', () => ({
   trpcClient: {
     cloudAgentNext: {
       getAttachmentUploadUrl: { mutate: vi.fn() },
+      getAttachmentUploadUrls: { mutate: vi.fn() },
       releasePendingUploads: { mutate: vi.fn() },
     },
     organizations: {
       cloudAgentNext: {
         getAttachmentUploadUrl: { mutate: vi.fn() },
+        getAttachmentUploadUrls: { mutate: vi.fn() },
         releasePendingUploads: { mutate: vi.fn() },
       },
     },
@@ -115,6 +117,174 @@ describe('uploadOne', () => {
         extension: 'bin',
       })
     );
+  });
+
+  it('coalesces concurrent personal presigns into one batch call', async () => {
+    const expiresAt = new Date().toISOString();
+    const batch = vi.mocked(trpcClient.cloudAgentNext.getAttachmentUploadUrls.mutate);
+    batch.mockResolvedValue([
+      { ok: true, signedUrl: 'https://r2.example.com/signed-1', key: 'key-1.pdf', expiresAt },
+      { ok: true, signedUrl: 'https://r2.example.com/signed-2', key: 'key-2.pdf', expiresAt },
+    ]);
+
+    const [first, second] = await Promise.all([
+      uploadOne({
+        attachmentId: 'att-batch-1',
+        path: 'path-batch',
+        extension: 'pdf',
+        contentType: 'application/pdf',
+        contentLength: 100,
+        localUri: 'file:///cache/batch-1.pdf',
+        onProgress: () => undefined,
+      }),
+      uploadOne({
+        attachmentId: 'att-batch-2',
+        path: 'path-batch',
+        extension: 'pdf',
+        contentType: 'application/pdf',
+        contentLength: 100,
+        localUri: 'file:///cache/batch-2.pdf',
+        onProgress: () => undefined,
+      }),
+    ]);
+
+    expect(batch).toHaveBeenCalledTimes(1);
+    expect(batch).toHaveBeenCalledWith({
+      items: [
+        expect.objectContaining({ attachmentId: 'att-batch-1', messageUuid: 'path-batch' }),
+        expect.objectContaining({ attachmentId: 'att-batch-2', messageUuid: 'path-batch' }),
+      ],
+    });
+    expect(trpcClient.cloudAgentNext.getAttachmentUploadUrl.mutate).not.toHaveBeenCalled();
+    expect(first).toEqual({ key: 'key-1.pdf' });
+    expect(second).toEqual({ key: 'key-2.pdf' });
+  });
+
+  it('keeps personal and organization presign queues separate', async () => {
+    const expiresAt = new Date().toISOString();
+    vi.mocked(trpcClient.cloudAgentNext.getAttachmentUploadUrl.mutate).mockResolvedValue({
+      signedUrl: 'https://r2.example.com/personal',
+      key: 'personal-key.pdf',
+      expiresAt,
+    });
+    const orgBatch = vi.mocked(
+      trpcClient.organizations.cloudAgentNext.getAttachmentUploadUrls.mutate
+    );
+    orgBatch.mockResolvedValue([
+      { ok: true, signedUrl: 'https://r2.example.com/org-1', key: 'org-key-1.pdf', expiresAt },
+      { ok: true, signedUrl: 'https://r2.example.com/org-2', key: 'org-key-2.pdf', expiresAt },
+    ]);
+
+    const [personal, orgFirst, orgSecond] = await Promise.all([
+      uploadOne({
+        attachmentId: 'att-personal',
+        path: 'path-personal',
+        extension: 'pdf',
+        contentType: 'application/pdf',
+        contentLength: 100,
+        localUri: 'file:///cache/personal.pdf',
+        onProgress: () => undefined,
+      }),
+      uploadOne({
+        organizationId: 'org-1',
+        attachmentId: 'att-org-1',
+        path: 'path-org',
+        extension: 'pdf',
+        contentType: 'application/pdf',
+        contentLength: 100,
+        localUri: 'file:///cache/org-1.pdf',
+        onProgress: () => undefined,
+      }),
+      uploadOne({
+        organizationId: 'org-1',
+        attachmentId: 'att-org-2',
+        path: 'path-org',
+        extension: 'pdf',
+        contentType: 'application/pdf',
+        contentLength: 100,
+        localUri: 'file:///cache/org-2.pdf',
+        onProgress: () => undefined,
+      }),
+    ]);
+
+    expect(trpcClient.cloudAgentNext.getAttachmentUploadUrl.mutate).toHaveBeenCalledTimes(1);
+    expect(trpcClient.cloudAgentNext.getAttachmentUploadUrls.mutate).not.toHaveBeenCalled();
+    expect(orgBatch).toHaveBeenCalledTimes(1);
+    expect(orgBatch).toHaveBeenCalledWith({
+      organizationId: 'org-1',
+      items: [
+        expect.objectContaining({ attachmentId: 'att-org-1' }),
+        expect.objectContaining({ attachmentId: 'att-org-2' }),
+      ],
+    });
+    expect(
+      trpcClient.organizations.cloudAgentNext.getAttachmentUploadUrl.mutate
+    ).not.toHaveBeenCalled();
+    expect(personal).toEqual({ key: 'personal-key.pdf' });
+    expect(orgFirst).toEqual({ key: 'org-key-1.pdf' });
+    expect(orgSecond).toEqual({ key: 'org-key-2.pdf' });
+  });
+
+  it('rejects only the refused item in a batch and preserves terminal classification', async () => {
+    const expiresAt = new Date().toISOString();
+    const batch = vi.mocked(trpcClient.cloudAgentNext.getAttachmentUploadUrls.mutate);
+    batch.mockResolvedValue([
+      {
+        ok: true,
+        signedUrl: 'https://r2.example.com/admitted',
+        key: 'admitted-key.pdf',
+        expiresAt,
+      },
+      {
+        ok: false,
+        error: {
+          code: 'BAD_REQUEST',
+          message: 'Maximum 5 attachments allowed per message',
+        },
+      },
+    ]);
+
+    const admitted = uploadOne({
+      attachmentId: 'att-admitted',
+      path: 'path-mixed',
+      extension: 'pdf',
+      contentType: 'application/pdf',
+      contentLength: 100,
+      localUri: 'file:///cache/admitted.pdf',
+      onProgress: () => undefined,
+    });
+    const refused = uploadOne({
+      attachmentId: 'att-refused',
+      path: 'path-mixed',
+      extension: 'pdf',
+      contentType: 'application/pdf',
+      contentLength: 100,
+      localUri: 'file:///cache/refused.pdf',
+      onProgress: () => undefined,
+    });
+
+    const [admittedOutcome, refusedError] = await Promise.all([
+      admitted.then(
+        value => ({ ok: true as const, value }),
+        (error: unknown) => ({ ok: false as const, error })
+      ),
+      rejectionOf(refused),
+    ]);
+
+    expect(admittedOutcome).toEqual({ ok: true, value: { key: 'admitted-key.pdf' } });
+    expect(refusedError).toMatchObject({
+      name: 'TRPCClientError',
+      message: 'Maximum 5 attachments allowed per message',
+      data: {
+        code: 'BAD_REQUEST',
+        message: 'Maximum 5 attachments allowed per message',
+      },
+    });
+    expect(classifyUploadFailure(refusedError)).toEqual({
+      retryable: false,
+      reason: 'Maximum 5 attachments allowed per message',
+    });
+    expect(createUploadTaskMock).toHaveBeenCalledTimes(1);
   });
 
   it('sends extension: "bin" for a suffix longer than 16 characters', async () => {

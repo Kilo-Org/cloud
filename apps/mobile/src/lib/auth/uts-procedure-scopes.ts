@@ -225,6 +225,7 @@ export const MOBILE_UTS_PROCEDURE_SCOPES = {
   'cloudAgentNext.createTerminal': KILO_API_UTS_SCOPES.cloudAgentSessionsWrite,
   'cloudAgentNext.getAttachmentDownloadUrl': KILO_API_UTS_SCOPES.cloudAgentSessionsWrite,
   'cloudAgentNext.getAttachmentUploadUrl': KILO_API_UTS_SCOPES.cloudAgentSessionsWrite,
+  'cloudAgentNext.getAttachmentUploadUrls': KILO_API_UTS_SCOPES.cloudAgentSessionsWrite,
   'cloudAgentNext.initiateFromPreparedSession': KILO_API_UTS_SCOPES.cloudAgentSessionsWrite,
   'cloudAgentNext.interruptSession': KILO_API_UTS_SCOPES.cloudAgentSessionsWrite,
   'cloudAgentNext.prepareSession': KILO_API_UTS_SCOPES.cloudAgentSessionsWrite,
@@ -243,6 +244,8 @@ export const MOBILE_UTS_PROCEDURE_SCOPES = {
   'organizations.cloudAgentNext.createPreview': KILO_API_UTS_SCOPES.cloudAgentSessionsWrite,
   'organizations.cloudAgentNext.createTerminal': KILO_API_UTS_SCOPES.cloudAgentSessionsWrite,
   'organizations.cloudAgentNext.getAttachmentUploadUrl':
+    KILO_API_UTS_SCOPES.cloudAgentSessionsWrite,
+  'organizations.cloudAgentNext.getAttachmentUploadUrls':
     KILO_API_UTS_SCOPES.cloudAgentSessionsWrite,
   'organizations.cloudAgentNext.initiateFromPreparedSession':
     KILO_API_UTS_SCOPES.cloudAgentSessionsWrite,

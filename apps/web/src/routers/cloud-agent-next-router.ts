@@ -128,6 +128,7 @@ import {
   baseListPreviewServicesNextOutputSchema,
   baseListPreviewServicesNextSchema,
   cloudAgentGetAttachmentUploadUrlSchema,
+  cloudAgentGetAttachmentUploadUrlsSchema,
   cloudAgentGetAttachmentDownloadUrlSchema,
   cloudAgentReleasePendingUploadsSchema,
   baseListHostedWorkspacesNextSchema,
@@ -155,6 +156,7 @@ import {
 } from './cloud-agent-next-schemas';
 import {
   generateCloudAgentAttachmentUploadUrl,
+  generateCloudAgentAttachmentUploadUrls,
   generateCloudAgentAttachmentDownloadUrl,
 } from '@/lib/r2/cloud-agent-attachments';
 import {
@@ -1382,6 +1384,27 @@ export const cloudAgentNextRouter = createTRPCRouter({
         contentLength: input.contentLength,
         ...(input.extension ? { extension: input.extension } : {}),
       });
+    }),
+
+  /**
+   * Generate presigned URLs for a batch of canonical Cloud Agent attachments.
+   * All valid items are admitted in one ledger transaction; per-item refusals
+   * leave their siblings unaffected.
+   */
+  getAttachmentUploadUrls: personalProcedure
+    .meta({ uts: KILO_API_UTS_SCOPES.cloudAgentSessionsWrite })
+    .input(cloudAgentGetAttachmentUploadUrlsSchema)
+    .mutation(async ({ ctx, input }) => {
+      return generateCloudAgentAttachmentUploadUrls(
+        input.items.map(item => ({
+          userId: ctx.user.id,
+          messageUuid: item.messageUuid,
+          attachmentId: item.attachmentId,
+          contentType: item.contentType,
+          contentLength: item.contentLength,
+          ...(item.extension ? { extension: item.extension } : {}),
+        }))
+      );
     }),
 
   /**

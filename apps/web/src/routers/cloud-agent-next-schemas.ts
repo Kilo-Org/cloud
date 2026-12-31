@@ -94,6 +94,7 @@ import {
   attachmentExtensionSchema,
   attachmentFilenameSchema,
   CLOUD_AGENT_ATTACHMENT_ALLOWED_TYPES,
+  CLOUD_AGENT_ATTACHMENT_EXTENSION_REGEX,
   CLOUD_AGENT_ATTACHMENT_MAX_CONTENT_TYPE_LENGTH,
   CLOUD_AGENT_ATTACHMENT_MAX_COUNT,
   CLOUD_AGENT_ATTACHMENT_RELAXED_CONTENT_TYPE_REGEX,
@@ -186,6 +187,27 @@ export const cloudAgentGetAttachmentUploadUrlSchema = z
       });
     }
   });
+
+/**
+ * Batch upload-presign input. Each item uses the same structural bounds as the
+ * single-item presign, but content-type/extension policy is left to the
+ * per-item helper so one invalid item cannot reject its siblings. The array is
+ * bounded by the per-message attachment ceiling.
+ */
+export const cloudAgentGetAttachmentUploadUrlsSchema = z.object({
+  items: z
+    .array(
+      z.object({
+        messageUuid: z.uuid(),
+        attachmentId: z.uuid(),
+        contentType: z.string().min(1).max(CLOUD_AGENT_ATTACHMENT_MAX_CONTENT_TYPE_LENGTH),
+        contentLength: z.number().int().positive().max(CLOUD_AGENT_ATTACHMENT_MAX_SIZE_BYTES),
+        extension: z.string().regex(CLOUD_AGENT_ATTACHMENT_EXTENSION_REGEX).optional(),
+      })
+    )
+    .min(1)
+    .max(CLOUD_AGENT_ATTACHMENT_MAX_COUNT),
+});
 
 /**
  * Download-presign input. The presign helper re-validates the filename with

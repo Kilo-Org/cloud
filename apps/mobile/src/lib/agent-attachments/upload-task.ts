@@ -3,6 +3,7 @@ import { File, UploadType } from 'expo-file-system';
 import { i18n } from '@/i18n';
 import { trpcClient } from '@/lib/trpc';
 import {
+  AGENT_ATTACHMENT_MAX_FILES,
   type AgentAttachmentExtension,
   type AgentAttachmentMime,
 } from '@/lib/agent-attachments/constants';
@@ -36,6 +37,138 @@ export async function measureLocalSize(uri: string): Promise<number | null> {
 }
 
 type UploadOutcome = { key: string };
+
+type PresignInput = {
+  messageUuid: string;
+  attachmentId: string;
+  contentType: AgentAttachmentMime;
+  contentLength: number;
+  extension: AgentAttachmentExtension;
+};
+
+type PresignResult = {
+  signedUrl: string;
+  key: string;
+  expiresAt: string;
+};
+
+type BatchPresignItemResult =
+  | ({ ok: true } & PresignResult)
+  | { ok: false; error: { code: string; message: string } };
+
+type PendingPresign = {
+  input: PresignInput;
+  resolve: (result: PresignResult) => void;
+  reject: (error: unknown) => void;
+};
+
+/**
+ * Concurrent presigns in the same microtask tick and scope (personal or one
+ * organization) share one batch call; a lone request keeps using the
+ * single-item procedure so older servers and single-file uploads are unchanged.
+ */
+const pendingPresignQueues = new Map<string, PendingPresign[]>();
+let presignFlushScheduled = false;
+
+function presignQueueKey(organizationId: string | undefined): string {
+  return organizationId ? `organization:${organizationId}` : 'personal';
+}
+
+function batchRefusalError(error: { code: string; message: string }): Error {
+  const refusal = new Error(error.message) as Error & {
+    name: string;
+    data: { code: string; message: string };
+  };
+  refusal.name = 'TRPCClientError';
+  refusal.data = { code: error.code, message: error.message };
+  return refusal;
+}
+
+function requestAttachmentUploadUrl(args: {
+  organizationId?: string;
+  input: PresignInput;
+}): Promise<PresignResult> {
+  return new Promise((resolve, reject) => {
+    const key = presignQueueKey(args.organizationId);
+    const queue = pendingPresignQueues.get(key) ?? [];
+    queue.push({ input: args.input, resolve, reject });
+    pendingPresignQueues.set(key, queue);
+    if (!presignFlushScheduled) {
+      presignFlushScheduled = true;
+      queueMicrotask(() => {
+        presignFlushScheduled = false;
+        void flushPresignQueues();
+      });
+    }
+  });
+}
+
+async function flushPresignQueues(): Promise<void> {
+  const batches = [...pendingPresignQueues.entries()];
+  pendingPresignQueues.clear();
+  await Promise.all(
+    batches.map(async ([key, batch]) => {
+      const organizationId = key.startsWith('organization:')
+        ? key.slice('organization:'.length)
+        : undefined;
+      if (batch.length === 1) {
+        const pending = batch[0];
+        if (!pending) {
+          return;
+        }
+        try {
+          const result = organizationId
+            ? await trpcClient.organizations.cloudAgentNext.getAttachmentUploadUrl.mutate({
+                ...pending.input,
+                organizationId,
+              })
+            : await trpcClient.cloudAgentNext.getAttachmentUploadUrl.mutate(pending.input);
+          pending.resolve(result);
+        } catch (error) {
+          pending.reject(error);
+        }
+        return;
+      }
+
+      const chunks: PendingPresign[][] = [];
+      for (let start = 0; start < batch.length; start += AGENT_ATTACHMENT_MAX_FILES) {
+        chunks.push(batch.slice(start, start + AGENT_ATTACHMENT_MAX_FILES));
+      }
+      await Promise.all(
+        chunks.map(async chunk => {
+          try {
+            const results = organizationId
+              ? await trpcClient.organizations.cloudAgentNext.getAttachmentUploadUrls.mutate({
+                  organizationId,
+                  items: chunk.map(pending => pending.input),
+                })
+              : await trpcClient.cloudAgentNext.getAttachmentUploadUrls.mutate({
+                  items: chunk.map(pending => pending.input),
+                });
+            for (const [index, pending] of chunk.entries()) {
+              const result: BatchPresignItemResult | undefined = results[index];
+              if (!result) {
+                pending.reject(new Error('Upload presign response was incomplete'));
+              } else if (result.ok) {
+                pending.resolve({
+                  signedUrl: result.signedUrl,
+                  key: result.key,
+                  expiresAt: result.expiresAt,
+                });
+              } else {
+                pending.reject(batchRefusalError(result.error));
+              }
+            }
+          } catch (error) {
+            for (const pending of chunk) {
+              pending.reject(error);
+            }
+          }
+        })
+      );
+    })
+  );
+}
 
 /**
  * How long a native upload may go without a progress event before it settles as
@@ -175,12 +308,10 @@ export async function uploadOne(args: {
     contentLength,
     extension: args.extension,
   };
-  const result = organizationId
-    ? await trpcClient.organizations.cloudAgentNext.getAttachmentUploadUrl.mutate({
-        ...baseInput,
-        organizationId,
-      })
-    : await trpcClient.cloudAgentNext.getAttachmentUploadUrl.mutate(baseInput);
+  const result = await requestAttachmentUploadUrl({
+    organizationId,
+    input: baseInput,
+  });
 
   if (isCancelled?.()) {
     // The presign already admitted a pending-ledger row for this key. Nothing

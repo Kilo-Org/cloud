@@ -3,8 +3,10 @@ import { getSignedUrl } from '@aws-sdk/s3-request-presigner';
 import { TRPCError } from '@trpc/server';
 import { randomUUID } from 'crypto';
 import {
+  CLOUD_AGENT_ATTACHMENT_ALLOWED_TYPES,
   CLOUD_AGENT_ATTACHMENT_MIME_TO_EXTENSION,
   CLOUD_AGENT_ATTACHMENT_PRESIGNED_URL_EXPIRY_SECONDS,
+  CLOUD_AGENT_ATTACHMENT_RELAXED_CONTENT_TYPE_REGEX,
   cloudAgentAttachmentKey,
   getPromptMimeForExtension,
   isActiveAttachmentContentType,
@@ -14,7 +16,11 @@ import {
 } from '@/lib/cloud-agent/constants';
 import { cloudAgentRelaxedAttachmentFilenameSchema } from '@/routers/cloud-agent-next-schemas';
 import { getR2Client, r2CloudAgentAttachmentsBucketName } from '@kilocode/web-shared/lib/r2/client';
-import { admitPendingUpload } from '@/lib/r2/cloud-agent-pending-uploads';
+import {
+  admitPendingUpload,
+  admitPendingUploads,
+  type AdmitPendingUploadParams,
+} from '@/lib/r2/cloud-agent-pending-uploads';
 
 export type GenerateCloudAgentAttachmentUploadUrlParams = {
   userId: string;
@@ -37,37 +43,54 @@ export type GenerateCloudAgentAttachmentUploadUrlResult = {
   expiresAt: string;
 };
 
-export async function generateCloudAgentAttachmentUploadUrl({
-  userId,
-  messageUuid,
-  attachmentId,
-  contentType,
-  contentLength,
-  extension,
-}: GenerateCloudAgentAttachmentUploadUrlParams): Promise<GenerateCloudAgentAttachmentUploadUrlResult> {
+function resolveAttachmentUploadSuffix(contentType: string, extension: string | undefined): string {
   if (isActiveAttachmentContentType(contentType)) {
     throw new TRPCError({
       code: 'BAD_REQUEST',
       message: `Attachment contentType "${contentType}" is not allowed`,
     });
   }
-  const suffix = extension
-    ? (() => {
-        const normalized = normalizeAttachmentExtension(extension);
-        if (isDeniedAttachmentExtension(normalized)) {
-          throw new TRPCError({
-            code: 'BAD_REQUEST',
-            message: `Attachment extension "${normalized}" is not allowed`,
-          });
-        }
-        return normalized;
-      })()
-    : CLOUD_AGENT_ATTACHMENT_MIME_TO_EXTENSION[contentType as CloudAgentAttachmentAllowedType];
-  // Admit into the pending-upload ledger before signing. Compatibility: old
-  // clients presigned with no ledger; remove this admit call only when every
-  // uploader has moved onto send-time finalization. Clients send back the
-  // returned key, so a retry can get a fresh key without a client change.
-  const key = await admitPendingUpload({
+  if (extension) {
+    if (!CLOUD_AGENT_ATTACHMENT_RELAXED_CONTENT_TYPE_REGEX.test(contentType)) {
+      throw new TRPCError({
+        code: 'BAD_REQUEST',
+        message: 'contentType must match type/subtype',
+      });
+    }
+    const normalized = normalizeAttachmentExtension(extension);
+    if (isDeniedAttachmentExtension(normalized)) {
+      throw new TRPCError({
+        code: 'BAD_REQUEST',
+        message: `Attachment extension "${normalized}" is not allowed`,
+      });
+    }
+    return normalized;
+  }
+  const mapped =
+    CLOUD_AGENT_ATTACHMENT_MIME_TO_EXTENSION[contentType as CloudAgentAttachmentAllowedType];
+  if (!mapped) {
+    throw new TRPCError({
+      code: 'BAD_REQUEST',
+      message: `contentType must be one of: ${CLOUD_AGENT_ATTACHMENT_ALLOWED_TYPES.join(', ')}`,
+    });
+  }
+  return mapped;
+}
+
+function pendingUploadParamsForAttachment({
+  userId,
+  messageUuid,
+  attachmentId,
+  contentLength,
+  suffix,
+}: {
+  userId: string;
+  messageUuid: string;
+  attachmentId: string;
+  contentLength: number;
+  suffix: string;
+}): AdmitPendingUploadParams {
+  return {
     kiloUserId: userId,
     messageUuid,
     attachmentId,
@@ -82,8 +105,24 @@ export async function generateCloudAgentAttachmentUploadUrl({
       filename: `${randomUUID()}.${suffix}`,
     }),
     byteSize: contentLength,
-  });
+  };
+}
 
+async function signAttachmentUploadUrl({
+  userId,
+  messageUuid,
+  attachmentId,
+  contentType,
+  contentLength,
+  key,
+}: {
+  userId: string;
+  messageUuid: string;
+  attachmentId: string;
+  contentType: string;
+  contentLength: number;
+  key: string;
+}): Promise<GenerateCloudAgentAttachmentUploadUrlResult> {
   const command = new PutObjectCommand({
     Bucket: r2CloudAgentAttachmentsBucketName,
     Key: key,
@@ -108,6 +147,129 @@ export async function generateCloudAgentAttachmentUploadUrl({
       Date.now() + CLOUD_AGENT_ATTACHMENT_PRESIGNED_URL_EXPIRY_SECONDS * 1000
     ).toISOString(),
   };
+}
+
+export async function generateCloudAgentAttachmentUploadUrl({
+  userId,
+  messageUuid,
+  attachmentId,
+  contentType,
+  contentLength,
+  extension,
+}: GenerateCloudAgentAttachmentUploadUrlParams): Promise<GenerateCloudAgentAttachmentUploadUrlResult> {
+  const suffix = resolveAttachmentUploadSuffix(contentType, extension);
+  // Admit into the pending-upload ledger before signing. Compatibility: old
+  // clients presigned with no ledger; remove this admit call only when every
+  // uploader has moved onto send-time finalization. Clients send back the
+  // returned key, so a retry can get a fresh key without a client change.
+  const key = await admitPendingUpload(
+    pendingUploadParamsForAttachment({
+      userId,
+      messageUuid,
+      attachmentId,
+      contentLength,
+      suffix,
+    })
+  );
+
+  return signAttachmentUploadUrl({
+    userId,
+    messageUuid,
+    attachmentId,
+    contentType,
+    contentLength,
+    key,
+  });
+}
+
+export type CloudAgentAttachmentUploadUrlsResultItem =
+  | ({ ok: true } & GenerateCloudAgentAttachmentUploadUrlResult)
+  | { ok: false; error: { code: string; message: string } };
+
+/**
+ * Batch presign for attachments in the same user scope. Per-item validation
+ * and admission refusals are returned in place without aborting valid
+ * siblings, and all valid items are admitted through one transaction and one
+ * per-user advisory lock. Output order matches input order.
+ */
+export async function generateCloudAgentAttachmentUploadUrls(
+  items: GenerateCloudAgentAttachmentUploadUrlParams[]
+): Promise<CloudAgentAttachmentUploadUrlsResultItem[]> {
+  if (items.length === 0) {
+    return [];
+  }
+
+  const results: (CloudAgentAttachmentUploadUrlsResultItem | undefined)[] = items.map(
+    () => undefined
+  );
+  const pendingParams: AdmitPendingUploadParams[] = [];
+  const pendingIndexes: number[] = [];
+
+  for (const [index, item] of items.entries()) {
+    try {
+      const suffix = resolveAttachmentUploadSuffix(item.contentType, item.extension);
+      pendingParams.push(
+        pendingUploadParamsForAttachment({
+          userId: item.userId,
+          messageUuid: item.messageUuid,
+          attachmentId: item.attachmentId,
+          contentLength: item.contentLength,
+          suffix,
+        })
+      );
+      pendingIndexes.push(index);
+    } catch (error) {
+      if (error instanceof TRPCError) {
+        results[index] = {
+          ok: false,
+          error: { code: error.code, message: error.message },
+        };
+        continue;
+      }
+      throw error;
+    }
+  }
+
+  if (pendingParams.length === 0) {
+    return results as CloudAgentAttachmentUploadUrlsResultItem[];
+  }
+
+  const admitted = await admitPendingUploads(pendingParams);
+  await Promise.all(
+    admitted.map(async (admittedItem, admittedIndex) => {
+      const index = pendingIndexes[admittedIndex];
+      const item = items[index];
+      if (index === undefined || item === undefined) {
+        return;
+      }
+      if (!admittedItem.admitted) {
+        results[index] = {
+          ok: false,
+          error: { code: admittedItem.error.code, message: admittedItem.error.message },
+        };
+        return;
+      }
+      results[index] = {
+        ok: true,
+        ...(await signAttachmentUploadUrl({
+          userId: item.userId,
+          messageUuid: item.messageUuid,
+          attachmentId: item.attachmentId,
+          contentType: item.contentType,
+          contentLength: item.contentLength,
+          key: admittedItem.objectKey,
+        })),
+      };
+    })
+  );
+
+  return results.map(
+    result =>
+      result ?? {
+        ok: false,
+        error: { code: 'BAD_REQUEST', message: 'Attachment was not admitted' },
+      }
+  );
 }
 
 export type GenerateCloudAgentAttachmentDownloadUrlParams = {

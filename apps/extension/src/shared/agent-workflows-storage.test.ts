@@ -2074,9 +2074,13 @@ describe('workflow metadata index and cache', () => {
     };
     await saveAgentWorkflows(storage, [first]);
     const originalGetItem = storage.getItem;
+    let failingReads = 0;
     storage.getItem = key => {
       if (key === failingKey) {
-        return Promise.reject(new Error(`${label} read failed`));
+        failingReads += 1;
+        if (failingReads === 1) {
+          return Promise.reject(new Error(`${label} read failed`));
+        }
       }
       return originalGetItem(key);
     };

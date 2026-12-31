@@ -2,7 +2,7 @@
 
 import { useMutation, useQuery } from '@tanstack/react-query';
 import { SUPPORT_EMAIL } from '@kilocode/app-shared/support';
-import { getNextCreditExpiry } from '@kilocode/app-shared/commerce';
+import { creditPurchaseChannel, getNextCreditExpiry } from '@kilocode/app-shared/commerce';
 import { Card, CardContent, CardDescription, CardHeader, CardTitle } from '@/components/ui/card';
 import { Button } from '@/components/ui/button';
 import { Skeleton } from '@/components/ui/skeleton';
@@ -578,6 +578,7 @@ function CreditsPageContent() {
                       const isOpeningReceipt =
                         receiptMutation.isPending &&
                         receiptMutation.variables?.transactionId === entry.id;
+                      const purchaseChannel = creditPurchaseChannel(entry.creditSource);
                       return (
                         <tr key={entry.id} className="even:bg-muted">
                           <TableCell numeric>
@@ -595,10 +596,10 @@ function CreditsPageContent() {
                           <TableCell>
                             {/* A pack bought in the app has no Stripe invoice: the
                                 store's own record is its receipt. */}
-                            {entry.creditSource === 'apple' ||
-                            entry.creditSource === 'google_play' ? (
+                            {purchaseChannel === 'app_store' ||
+                            purchaseChannel === 'google_play' ? (
                               <span className="type-body text-muted-foreground">
-                                {entry.creditSource === 'apple'
+                                {purchaseChannel === 'app_store'
                                   ? 'Receipt from the App Store'
                                   : 'Receipt from Google Play'}
                               </span>

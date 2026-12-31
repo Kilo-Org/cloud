@@ -738,6 +738,64 @@ describe('CreditsPage', () => {
     expect(html).not.toContain('No credit purchases yet.');
   });
 
+  it('renders store receipts for app-store and Google Play purchases and invoices otherwise', () => {
+    const html = renderPage(
+      { creditExpiryPolicy: 'one_year' },
+      {
+        purchaseHistory: {
+          data: {
+            entries: [
+              {
+                id: 'purchase-apple',
+                date: '2026-09-01T00:00:00Z',
+                kind: 'credit_purchase',
+                amount_mUsd: 25_000_000,
+                expiryDate: null,
+                creditSource: 'apple',
+              },
+              {
+                id: 'purchase-google',
+                date: '2026-09-02T00:00:00Z',
+                kind: 'credit_purchase',
+                amount_mUsd: 30_000_000,
+                expiryDate: null,
+                creditSource: 'google_play',
+              },
+              {
+                id: 'purchase-card',
+                date: '2026-09-03T00:00:00Z',
+                kind: 'credit_purchase',
+                amount_mUsd: 35_000_000,
+                expiryDate: null,
+                creditSource: null,
+              },
+            ],
+            previousCursor: null,
+            nextCursor: null,
+          },
+        },
+      }
+    );
+
+    const appleRow = html.slice(
+      html.lastIndexOf('<tr', html.indexOf('Receipt from the App Store')),
+      html.indexOf('</tr>', html.indexOf('Receipt from the App Store'))
+    );
+    const googleRow = html.slice(
+      html.lastIndexOf('<tr', html.indexOf('Receipt from Google Play')),
+      html.indexOf('</tr>', html.indexOf('Receipt from Google Play'))
+    );
+    const cardRow = html.slice(
+      html.lastIndexOf('<tr', html.indexOf('$35.00')),
+      html.indexOf('</tr>', html.indexOf('$35.00'))
+    );
+    expect(appleRow).toContain('Receipt from the App Store');
+    expect(appleRow).not.toContain('View invoice');
+    expect(googleRow).toContain('Receipt from Google Play');
+    expect(googleRow).not.toContain('View invoice');
+    expect(cardRow).toContain('View invoice');
+  });
+
   it('hides cached purchase history rows and pagination when the history query errors', () => {
     const html = renderPage(
       { creditExpiryPolicy: 'one_year' },

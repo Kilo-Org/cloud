@@ -1811,6 +1811,114 @@ test('SIGTERM cancels a one-step task and repeated signals still clean the group
   }
 });
 
+test(
+  'signal cancellation removes the fallback temp root on escalation and repeated signals',
+  { skip: process.platform === 'win32' },
+  async () => {
+    const waitForFile = async (path, timeoutMs, label) => {
+      const started = Date.now();
+      while (Date.now() - started <= timeoutMs) {
+        if (existsSync(path)) return;
+        await new Promise(resolveWait => setTimeout(resolveWait, 20));
+      }
+      throw new Error(`timed out waiting for ${label}`);
+    };
+    const withTimeout = (promise, timeoutMs, label) =>
+      Promise.race([
+        promise,
+        new Promise((_, reject) =>
+          setTimeout(() => reject(new Error(`timed out waiting for ${label}`)), timeoutMs)
+        ),
+      ]);
+    const blocker = join(rootDir, 'signal-temp-blocker');
+    writeFileSync(blocker, 'not a directory');
+    const systems = ['TMP', 'TEMP', 'TMPDIR'];
+    const saved = Object.fromEntries(systems.map(name => [name, process.env[name]]));
+    const spawnCancelled = async (name, signals) => {
+      const workDir = join(rootDir, name);
+      mkdirSync(workDir, { recursive: true });
+      writeFileSync(
+        join(workDir, 'package.json'),
+        `${JSON.stringify(
+          { name, private: true, scripts: { 'format:check': 'node run.js' } },
+          null,
+          2
+        )}\n`
+      );
+      writeFileSync(
+        join(workDir, 'run.js'),
+        [
+          "const { writeFileSync } = require('node:fs');",
+          "writeFileSync('child.pid', String(process.pid));",
+          "writeFileSync('tmpdir.txt', process.env.TMPDIR ?? '');",
+          "writeFileSync('ready', '');",
+          "process.on('SIGTERM', () => {});",
+          'setInterval(() => {}, 1000);',
+          '',
+        ].join('\n')
+      );
+      const env = { ...process.env };
+      for (const system of systems) env[system] = blocker;
+      const child = spawn(
+        process.execPath,
+        [taskScript, '--result-out', join(workDir, 'result.json')],
+        {
+          cwd: workDir,
+          env,
+          stdio: ['pipe', 'pipe', 'pipe'],
+        }
+      );
+      child.stdin.end(
+        JSON.stringify({
+          version: 1,
+          taskKey: 'ci/dedicated/format-check',
+          suite: 'ci',
+          profile: 'normal',
+          input: { kind: 'format-check' },
+        })
+      );
+      const exit = new Promise(resolveExit =>
+        child.on('exit', (code, signal) => resolveExit({ code, signal }))
+      );
+      try {
+        await waitForFile(join(workDir, 'ready'), 5000, `${name} ready`);
+        const tmpRoot = readFileSync(join(workDir, 'tmpdir.txt'), 'utf8');
+        const childPid = Number(readFileSync(join(workDir, 'child.pid'), 'utf8'));
+        const base = resolve(dirname(workDir), `.ci-task-tmp-${name}`);
+        assert.equal(dirname(tmpRoot), base);
+        assert.ok(existsSync(tmpRoot), 'fallback temp root exists while the task runs');
+        for (const [index, delayMs] of signals.entries()) {
+          if (delayMs > 0) await new Promise(resolveWait => setTimeout(resolveWait, delayMs));
+          child.kill('SIGTERM');
+          if (index === 0 && signals.length > 1) {
+            await new Promise(resolveWait => setTimeout(resolveWait, 25));
+          }
+        }
+        const result = await withTimeout(exit, 5000, `${name} exit`);
+        assert.equal(result.code, 143);
+        assert.ok(!existsSync(tmpRoot), 'fallback temp root is removed on signal exit');
+        assert.ok(!existsSync(base), 'empty fallback temp base is removed on signal exit');
+        try {
+          process.kill(childPid, 'SIGKILL');
+        } catch {
+          // The child was already killed by the dispatcher.
+        }
+      } finally {
+        if (child.exitCode === null) child.kill('SIGKILL');
+      }
+    };
+    try {
+      await spawnCancelled('signal-temp-escalate', [0]);
+      await spawnCancelled('signal-temp-repeat', [0, 0]);
+    } finally {
+      for (const name of systems) {
+        if (saved[name] === undefined) delete process.env[name];
+        else process.env[name] = saved[name];
+      }
+    }
+  }
+);
+
 test('kwf-task CLI bounds annotations and output for a failing task', () => {
   const workDir = join(rootDir, 'format-fail');
   mkdirSync(workDir, { recursive: true });

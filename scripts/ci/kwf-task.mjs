@@ -1661,25 +1661,26 @@ function listProcesses() {
 }
 
 /**
- * Resolve the session token while the direct child is still alive; after it is
- * reaped `ps -p <pid>` can no longer identify its session on BSD/macOS.
+ * Resolve the session token from a process snapshot once the direct child is
+ * visible in its own session. A detached child calls setsid asynchronously, so
+ * before it does the session still belongs to the launcher; reject that token
+ * to avoid signalling the launcher's session members.
  */
-function resolveSessionToken(pid) {
+function resolveSessionToken(pid, processes = listProcesses()) {
   if (process.platform === 'win32') return null;
   if (process.platform === 'linux') return String(pid);
-  try {
-    const token = execFileSync('ps', ['-o', 'sess=', '-p', String(pid)], {
-      encoding: 'utf8',
-      timeout: 5000,
-      stdio: ['ignore', 'pipe', 'ignore'],
-    }).trim();
-    return token || null;
-  } catch {
-    return null;
-  }
+  const own = processes.find(proc => proc.pid === process.pid);
+  const child = processes.find(proc => proc.pid === pid);
+  if (!child || !child.session) return null;
+  if (own && String(child.session) === String(own.session)) return null;
+  return String(child.session);
 }
 
-function runStep(command, args, { cwd, env, streamOut, streamErr, timeoutMs, timeoutGraceMs }) {
+function runStep(
+  command,
+  args,
+  { cwd, env, streamOut, streamErr, timeoutMs, timeoutGraceMs, cleanupOnSignalExit = () => {} }
+) {
   return new Promise(resolvePromise => {
     let settled = false;
     let child;
@@ -1726,13 +1727,13 @@ function runStep(command, args, { cwd, env, streamOut, streamErr, timeoutMs, tim
       });
       return;
     }
-    let sessionToken = process.platform === 'win32' ? null : resolveSessionToken(child.pid);
+    let sessionToken = process.platform === 'linux' && child.pid ? String(child.pid) : null;
     const trackedPids = new Set();
     const collectKillTargets = () => {
-      if (sessionToken === null && child.pid) {
-        sessionToken = resolveSessionToken(child.pid);
-      }
       const processes = listProcesses();
+      if (sessionToken === null && child.pid && process.platform !== 'win32') {
+        sessionToken = resolveSessionToken(child.pid, processes);
+      }
       const childrenByParent = new Map();
       const stack = [];
       if (child.pid && child.pid > 0) stack.push(child.pid);
@@ -1912,6 +1913,7 @@ function runStep(command, args, { cwd, env, streamOut, streamErr, timeoutMs, tim
           signalEscalationTimer = setTimeout(() => {
             signalEscalationTimer = null;
             killTree('SIGKILL');
+            cleanupOnSignalExit();
             process.exit(exitCode);
           }, SIGNAL_GRACE_MS);
           return;
@@ -1921,6 +1923,7 @@ function runStep(command, args, { cwd, env, streamOut, streamErr, timeoutMs, tim
           signalEscalationTimer = null;
         }
         killTree('SIGKILL');
+        cleanupOnSignalExit();
         process.exit(exitCode);
       };
       process.on(signal, handler);
@@ -2191,6 +2194,7 @@ export async function executeTask(
         streamErr: stream ? streamErr : null,
         timeoutMs: remaining,
         timeoutGraceMs,
+        cleanupOnSignalExit: cleanupTempRoot,
       });
       combined += outcome.output;
       if (Buffer.byteLength(combined, 'utf8') > MAX_CAPTURE_BYTES) {
@@ -2219,6 +2223,7 @@ export async function executeTask(
           streamErr: stream ? streamErr : null,
           timeoutMs: fallbackRemaining,
           timeoutGraceMs,
+          cleanupOnSignalExit: cleanupTempRoot,
         });
         combined += outcome.output;
         if (Buffer.byteLength(combined, 'utf8') > MAX_CAPTURE_BYTES) {

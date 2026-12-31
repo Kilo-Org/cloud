@@ -1,4 +1,5 @@
 import { i18n } from '@/i18n';
+import { isSupportedLanguage, LANGUAGE_ENDONYMS, RTL_LANGUAGES } from '@/i18n/languages';
 import { type DeviceAuthError } from '@/lib/auth/device-auth-state';
 import { type MobileBrowserSignInHint } from '@/lib/auth/uts-login';
 import { MIN_BOTTOM_CHROME_HEIGHT } from '@/lib/toast-offset';
@@ -63,6 +64,20 @@ export function resolveFieldActionReserve({
 export function resolveShortLocaleCode(language: string): string {
   const primary = language.trim().split(/[-_]/)[0] ?? '';
   return primary === '' ? 'EN' : primary.toLocaleUpperCase('en-US');
+}
+
+/**
+ * The label inside the sign-in language pill. RTL locales render their
+ * localized endonym (`ar-EG` → `العربية`, `ar_SA` → `العربية`) so the pill
+ * carries the script the interface switches to; LTR locales keep the compact
+ * uppercase primary subtag from `resolveShortLocaleCode`.
+ */
+export function resolveLanguagePillLabel(language: string): string {
+  const primary = language.trim().split(/[-_]/)[0]?.toLowerCase() ?? '';
+  if (isSupportedLanguage(primary) && RTL_LANGUAGES.has(primary)) {
+    return LANGUAGE_ENDONYMS[primary];
+  }
+  return resolveShortLocaleCode(language);
 }
 
 /**

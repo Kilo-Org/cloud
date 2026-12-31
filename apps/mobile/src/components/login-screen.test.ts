@@ -21,6 +21,7 @@ import {
   errorMessage,
   resolveBottomChromePadding,
   resolveFieldActionReserve,
+  resolveLanguagePillLabel,
   resolveShortLocaleCode,
 } from './login-screen-state';
 
@@ -90,7 +91,11 @@ vi.mock('@/components/ui/button', () => ({ Button: 'Button' }));
 vi.mock('@/components/ui/image', () => ({ Image: 'Image' }));
 vi.mock('@/components/ui/skeleton', () => ({ Skeleton: 'Skeleton' }));
 vi.mock('@/components/ui/text', () => ({ Text: 'Text' }));
-vi.mock('@/components/ui/icons', () => ({ Globe: 'Globe', ExternalLink: 'ExternalLink' }));
+vi.mock('@/components/ui/icons', () => ({
+  Globe: 'Globe',
+  ExternalLink: 'ExternalLink',
+  ChevronDown: 'ChevronDown',
+}));
 vi.mock('@/lib/a11y/announcing-toast', () => ({
   announcingToast: { warning: announcingWarning },
 }));
@@ -229,6 +234,28 @@ describe('login-screen short locale code', () => {
   });
 });
 
+describe('login-screen language pill label', () => {
+  it('shows localized endonyms for RTL locales including regional and underscore tags', () => {
+    expect(resolveLanguagePillLabel('ar')).toBe('العربية');
+    expect(resolveLanguagePillLabel('ar-EG')).toBe('العربية');
+    expect(resolveLanguagePillLabel('ar_SA')).toBe('العربية');
+    expect(resolveLanguagePillLabel('he-IL')).toBe('עברית');
+    expect(resolveLanguagePillLabel('fa')).toBe('فارسی');
+    expect(resolveLanguagePillLabel('ur')).toBe('اردو');
+    expect(resolveLanguagePillLabel('ckb')).toBe('کوردیی ناوەندی');
+    expect(resolveLanguagePillLabel('ps')).toBe('پښتو');
+  });
+
+  it('keeps the short uppercase code for LTR locales and unsupported tags', () => {
+    expect(resolveLanguagePillLabel('en-US')).toBe('EN');
+    expect(resolveLanguagePillLabel('ja')).toBe('JA');
+    expect(resolveLanguagePillLabel('zh-Hans-CN')).toBe('ZH');
+    expect(resolveLanguagePillLabel('pt_BR')).toBe('PT');
+    expect(resolveLanguagePillLabel('')).toBe('EN');
+    expect(resolveLanguagePillLabel('xx-YY')).toBe('XX');
+  });
+});
+
 describe('login-screen bottom chrome padding', () => {
   it('floors the reported inset at the platform bottom chrome', () => {
     // The reported inset is not a reliable floor for the chrome the platform
@@ -290,6 +317,8 @@ describe('login-screen language globe', () => {
     expect(className).toContain('border-border');
     expect(className).toContain('bg-secondary');
     expect(className).toContain('px-3');
+    expect(className).toContain('min-w-0');
+    expect(className).toContain('shrink');
     expect(className).toContain('flex-row');
     expect(className).toContain('items-center');
     expect(className).toContain('justify-center');
@@ -301,6 +330,13 @@ describe('login-screen language globe', () => {
     expect(icons).toHaveLength(1);
     expect(icons[0]?.props.size).toBe(16);
 
+    const chevrons = globe.findAll(
+      node => typeof node.type === 'string' && (node.type as string) === 'ChevronDown'
+    );
+    expect(chevrons).toHaveLength(1);
+    expect(chevrons[0]?.props.size).toBe(14);
+    expect(chevrons[0]?.props.color).toBe('#6b7280');
+
     const labels = globe.findAll(
       node => typeof node.type === 'string' && (node.type as string) === 'Text'
     );
@@ -308,9 +344,45 @@ describe('login-screen language globe', () => {
     expect(labels[0]?.props.variant).toBe('mono');
     expect(labels[0]?.props.numberOfLines).toBe(1);
     expect(labels[0]?.props.className).toContain('text-foreground');
+    expect(labels[0]?.props.className).toContain('shrink');
     expect(labels[0]?.props.children).toBe('EN');
 
+    // The disclosure chevron trails the label, after the leading globe.
+    const childTypes = globe.children.map(child =>
+      typeof child === 'string' ? child : (child.type as string)
+    );
+    expect(childTypes.indexOf('ChevronDown')).toBeGreaterThan(childTypes.indexOf('Text'));
+
     renderer.unmount();
+  });
+
+  it('shows the Arabic endonym and trailing chevron on the mounted pill', async () => {
+    await act(async () => {
+      await i18n.changeLanguage('ar');
+    });
+    try {
+      const renderer = await mountLoginScreen();
+      const globe = findLanguagePillByValue(renderer.root, 'العربية');
+      expect(globe.props.accessibilityValue).toEqual({ text: 'العربية' });
+
+      const label = globe.findAll(
+        node => typeof node.type === 'string' && (node.type as string) === 'Text'
+      )[0];
+      expect(label?.props.children).toBe('العربية');
+      expect(label?.props.numberOfLines).toBe(1);
+      expect(label?.props.className).toContain('shrink');
+
+      const chevrons = globe.findAll(
+        node => typeof node.type === 'string' && (node.type as string) === 'ChevronDown'
+      );
+      expect(chevrons).toHaveLength(1);
+
+      renderer.unmount();
+    } finally {
+      await act(async () => {
+        await i18n.changeLanguage('en');
+      });
+    }
   });
 
   it('updates the pill locale code when the active language changes', async () => {

@@ -43,6 +43,7 @@ import {
   ensureOrganizationAccess,
 } from '@kilocode/web-shared/routers/organizations/utils';
 import {
+  environmentRepositoryMembers,
   getEnvironment,
   normalizeRepoFullName,
   type EnvironmentOwner,
@@ -653,16 +654,10 @@ function environmentHasGithubRepository(
   githubRepo: string
 ): boolean {
   const normalizedRepo = normalizeRepoFullName(githubRepo);
-  if (environment.repositories !== undefined) {
-    return environment.repositories.some(
-      repository =>
-        repository.platform === 'github' &&
-        normalizeRepoFullName(repository.repoFullName) === normalizedRepo
-    );
-  }
-  return (
-    environment.platform === 'github' &&
-    normalizeRepoFullName(environment.repoFullName) === normalizedRepo
+  return environmentRepositoryMembers(environment).some(
+    repository =>
+      repository.platform === 'github' &&
+      normalizeRepoFullName(repository.repoFullName) === normalizedRepo
   );
 }
 

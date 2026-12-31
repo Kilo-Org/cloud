@@ -416,6 +416,7 @@ export async function startSecurityAnalysis(
         backendBaseUrl: params.env.KILOCODE_BACKEND_BASE_URL,
         organizationId: finding.owned_by_organization_id ?? undefined,
         trace: params.trace,
+        prefetchedCatalog: triageCatalog,
         onModelResolved: (resolved, catalog) => {
           triageModelUsed = resolved;
           triageCatalog = catalog;

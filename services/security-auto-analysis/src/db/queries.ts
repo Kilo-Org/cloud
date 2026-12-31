@@ -786,11 +786,17 @@ export async function markOwnerTokenFailure(db: WorkerDb, owner: QueueOwner): Pr
     UPDATE security_analysis_owner_state
     SET
       blocked_until = CASE
-        WHEN block_reason = 'OPERATOR_PAUSE' AND blocked_until > now() THEN blocked_until
+        WHEN block_reason IS NOT NULL
+          AND block_reason <> 'GITHUB_TOKEN_UNAVAILABLE'
+          AND blocked_until > now()
+        THEN blocked_until
         ELSE GREATEST(COALESCE(blocked_until, now()), now() + interval '6 hours')
       END,
       block_reason = CASE
-        WHEN block_reason = 'OPERATOR_PAUSE' AND blocked_until > now() THEN block_reason
+        WHEN block_reason IS NOT NULL
+          AND block_reason <> 'GITHUB_TOKEN_UNAVAILABLE'
+          AND blocked_until > now()
+        THEN block_reason
         ELSE 'GITHUB_TOKEN_UNAVAILABLE'
       END,
       updated_at = now()

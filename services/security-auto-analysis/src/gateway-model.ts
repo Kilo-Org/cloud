@@ -159,9 +159,10 @@ function getApi(aiSdkProvider: string | null | undefined): GatewayApi {
  */
 export async function createGatewayModel(
   model: string,
-  connection: GatewayConnection
+  connection: GatewayConnection,
+  prefetchedCatalog?: GatewayCatalog | null
 ): Promise<GatewayModel> {
-  const resolved = await resolveCatalogModel(model, connection);
+  const resolved = await resolveCatalogModel(model, connection, prefetchedCatalog);
   const api = getApi(resolved.entry?.opencode?.ai_sdk_provider);
   const { authToken, headers } = connection;
   const baseURL = `${connection.backendBaseUrl}/api/openrouter`;

@@ -203,6 +203,8 @@ export async function triageSecurityFinding(params: {
   backendBaseUrl: string;
   organizationId?: string;
   trace?: TraceContext;
+  /** Optional catalog snapshot already fetched by the caller for this launch. */
+  prefetchedCatalog?: GatewayCatalog | null;
   /** Called with the model that actually serves triage after catalog fallback. */
   onModelResolved?: (model: string, catalog: GatewayCatalog | null) => void;
 }): Promise<SecurityFindingTriage> {
@@ -219,7 +221,8 @@ export async function triageSecurityFinding(params: {
       backendBaseUrl: params.backendBaseUrl,
       authToken: params.authToken,
       headers,
-    }
+    },
+    params.prefetchedCatalog
   );
   params.onModelResolved?.(model, catalog);
   const context = { finding_id: params.finding.id, model, api };

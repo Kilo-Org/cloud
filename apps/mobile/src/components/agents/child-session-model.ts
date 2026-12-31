@@ -5,14 +5,9 @@ import { getStepFinishRoutedModel } from '@kilocode/cloud-agent-sdk/part-utils';
 
 import { type SessionModelOption } from '@/lib/hooks/use-session-model-options';
 
-import {
-  type ResolvedModel,
-  resolveMessageDisplayModel,
-  resolveMessageInfoModel,
-} from './message-model-label';
+import { type ResolvedModel, resolveMessageInfoModel } from './message-model-label';
 import {
   findMatchingOption,
-  friendlyModelName,
   KILO_PROVIDER_ID,
   modelDisplayNameFromMatch,
 } from './session-model-display';
@@ -35,12 +30,27 @@ export type ChildSessionModelResolverOptions = {
   now?: () => number;
 };
 
+export type ChildSessionTranscriptResolution = {
+  source: StoredMessage | null;
+  sourceIndex: number;
+  resolved: ResolvedModel | null;
+  label: string | null;
+};
+
 export type ChildSessionModelResolver = {
   /** Resolve the display label for a child transcript. */
   resolveLabel(
     messages: readonly StoredMessage[],
     modelOptions: readonly SessionModelOption[]
   ): string | null;
+  /**
+   * Resolve the model source, resolved model, and display label for a child
+   * transcript from the shared transcript tracker.
+   */
+  resolveTranscript(
+    messages: readonly StoredMessage[],
+    modelOptions: readonly SessionModelOption[]
+  ): ChildSessionTranscriptResolution;
   /** Resolve the concrete model for one message, reusing cached summaries. */
   resolveMessageModel(message: StoredMessage): ResolvedModel | null;
   /** Resolve the display name for an already-resolved model. */
@@ -543,10 +553,10 @@ export function createChildSessionModelResolver(
     return null;
   }
 
-  function resolveLabel(
+  function resolveTranscript(
     messages: readonly StoredMessage[],
     modelOptions: readonly SessionModelOption[]
-  ): string | null {
+  ): ChildSessionTranscriptResolution {
     const now = clock();
     expireIfNeeded(now);
 
@@ -557,10 +567,15 @@ export function createChildSessionModelResolver(
           if (previous.modelOptions !== modelOptions) {
             transcript = { ...previous, modelOptions };
           }
-          return null;
+          return { source: null, sourceIndex: -1, resolved: null, label: null };
         }
         if (previous.modelOptions === modelOptions && catalogMatches(catalog, modelOptions, now)) {
-          return previous.label;
+          return {
+            source: previous.sourceMessage,
+            sourceIndex: previous.sourceIndex,
+            resolved: previous.sourceResolved,
+            label: previous.label,
+          };
         }
         const nextCatalog = ensureCatalog(modelOptions, now);
         const label = labelFor(previous.sourceResolved, nextCatalog);
@@ -569,7 +584,12 @@ export function createChildSessionModelResolver(
           modelOptions,
           label,
         };
-        return label;
+        return {
+          source: previous.sourceMessage,
+          sourceIndex: previous.sourceIndex,
+          resolved: previous.sourceResolved,
+          label,
+        };
       }
 
       const previousMessages = previous.messages;
@@ -614,7 +634,12 @@ export function createChildSessionModelResolver(
         label,
         expiresAt: now + ttlMs,
       };
-      return label;
+      return {
+        source: found?.message ?? null,
+        sourceIndex: found?.index ?? -1,
+        resolved: found?.resolved ?? null,
+        label,
+      };
     }
 
     const found = scanTranscript({
@@ -636,7 +661,19 @@ export function createChildSessionModelResolver(
       label,
       expiresAt: now + ttlMs,
     };
-    return label;
+    return {
+      source: found?.message ?? null,
+      sourceIndex: found?.index ?? -1,
+      resolved: found?.resolved ?? null,
+      label,
+    };
+  }
+
+  function resolveLabel(
+    messages: readonly StoredMessage[],
+    modelOptions: readonly SessionModelOption[]
+  ): string | null {
+    return resolveTranscript(messages, modelOptions).label;
   }
 
   function resolveMessageModel(message: StoredMessage): ResolvedModel | null {
@@ -657,6 +694,7 @@ export function createChildSessionModelResolver(
 
   return {
     resolveLabel,
+    resolveTranscript,
     resolveMessageModel,
     resolveModelLabel,
     invalidate: clearCaches,
@@ -696,14 +734,5 @@ export function getChildSessionModelLabel(
   childMessages: StoredMessage[],
   modelOptions: SessionModelOption[]
 ): string | null {
-  for (let i = childMessages.length - 1; i >= 0; i -= 1) {
-    const message = childMessages[i];
-    if (message) {
-      const resolved = resolveMessageDisplayModel(message);
-      if (resolved) {
-        return friendlyModelName(resolved.providerID, resolved.modelID, modelOptions);
-      }
-    }
-  }
-  return null;
+  return createChildSessionModelResolver().resolveLabel(childMessages, modelOptions);
 }

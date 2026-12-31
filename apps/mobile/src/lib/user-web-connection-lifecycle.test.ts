@@ -6,7 +6,7 @@ import {
 } from '@/lib/user-web-connection-lifecycle';
 
 type AppState = 'active' | 'background' | 'inactive';
-type ConnectivityState = { isConnected: boolean | null; isInternetReachable: boolean | null };
+type CommittedConnectivity = 'online' | 'offline' | 'unknown';
 
 // Only the no-argument factory result reads these modules; the injected-source
 // cases pass their own sources. The spies are hoisted so the mock factories can
@@ -14,7 +14,9 @@ type ConnectivityState = { isConnected: boolean | null; isInternetReachable: boo
 const nativeMocks = vi.hoisted(() => ({
   appStateAddEventListener:
     vi.fn<(event: string, listener: (state: AppState) => void) => { remove: () => void }>(),
-  netInfoAddEventListener: vi.fn<(listener: (state: ConnectivityState) => void) => () => void>(),
+  netInfoAddEventListener: vi.fn(),
+  getCommittedConnectivityStatus: vi.fn<() => CommittedConnectivity>(() => 'unknown'),
+  subscribeCommittedConnectivityStatus: vi.fn<(listener: () => void) => () => void>(),
 }));
 
 vi.mock('react-native', () => ({
@@ -25,10 +27,16 @@ vi.mock('@react-native-community/netinfo', () => ({
   addEventListener: nativeMocks.netInfoAddEventListener,
 }));
 
+vi.mock('@/lib/hooks/use-offline-banner-state', () => ({
+  getCommittedConnectivityStatus: nativeMocks.getCommittedConnectivityStatus,
+  subscribeCommittedConnectivityStatus: nativeMocks.subscribeCommittedConnectivityStatus,
+}));
+
 function createSources(initialAppState: AppState = 'active') {
   let appState = initialAppState;
+  let committedStatus: CommittedConnectivity = 'unknown';
   let appStateListener: ((state: AppState) => void) | undefined = undefined;
-  let connectivityListener: ((state: ConnectivityState) => void) | undefined = undefined;
+  const connectivityListeners = new Set<() => void>();
   const removeAppStateListener = vi.fn();
   const removeConnectivityListener = vi.fn();
 
@@ -39,17 +47,24 @@ function createSources(initialAppState: AppState = 'active') {
         appStateListener = listener;
         return removeAppStateListener;
       },
-      onConnectivityChange: (listener: (state: ConnectivityState) => void) => {
-        connectivityListener = listener;
-        return removeConnectivityListener;
+      getConnectivityStatus: () => committedStatus,
+      onConnectivityChange: (listener: () => void) => {
+        connectivityListeners.add(listener);
+        return () => {
+          connectivityListeners.delete(listener);
+          removeConnectivityListener();
+        };
       },
     },
     setAppState(nextState: AppState) {
       appState = nextState;
       appStateListener?.(nextState);
     },
-    setConnectivity(nextState: ConnectivityState) {
-      connectivityListener?.(nextState);
+    setCommittedConnectivity(nextStatus: CommittedConnectivity) {
+      committedStatus = nextStatus;
+      for (const listener of connectivityListeners) {
+        listener();
+      }
     },
     removeAppStateListener,
     removeConnectivityListener,
@@ -144,8 +159,8 @@ describe('createNativeUserWebConnectionLifecycleHooks', () => {
       expect(sockets[0]?.close).toHaveBeenCalledTimes(1);
       expect(transitions).toEqual(['connected', 'event:hello', 'disconnected']);
 
-      native.setConnectivity({ isConnected: false, isInternetReachable: false });
-      native.setConnectivity({ isConnected: true, isInternetReachable: true });
+      native.setCommittedConnectivity('offline');
+      native.setCommittedConnectivity('online');
       await vi.advanceTimersByTimeAsync(10 * 60_000);
       expect(sockets).toHaveLength(1);
       expect(refreshAuth).not.toHaveBeenCalled();
@@ -191,24 +206,21 @@ describe('createNativeUserWebConnectionLifecycleHooks', () => {
       onOnline();
     });
 
-    // Boot is unknown: no resume until NetInfo confirms reachability.
-    native.setConnectivity({ isConnected: null, isInternetReachable: null });
-    native.setConnectivity({ isConnected: true, isInternetReachable: null });
-    // First confirmed online resumes the socket (unknown → online).
-    native.setConnectivity({ isConnected: true, isInternetReachable: true });
-    // A repeat online report does not resume again.
-    native.setConnectivity({ isConnected: true, isInternetReachable: true });
+    // Boot is unknown: no resume until committed connectivity is online.
+    native.setCommittedConnectivity('online');
+    // A repeat online notification does not resume again.
+    native.setCommittedConnectivity('online');
     // Going offline does not resume.
-    native.setConnectivity({ isConnected: false, isInternetReachable: false });
+    native.setCommittedConnectivity('offline');
     // Recovery resumes once more (offline → online).
-    native.setConnectivity({ isConnected: true, isInternetReachable: true });
+    native.setCommittedConnectivity('online');
     cleanup?.();
 
     expect(onOnline).toHaveBeenCalledTimes(2);
     expect(native.removeConnectivityListener).toHaveBeenCalledTimes(1);
   });
 
-  it('does not resume while unknown or on unknown → offline', () => {
+  it('does not resume on unknown → offline', () => {
     const native = createSources();
     const hooks = createNativeUserWebConnectionLifecycleHooks(native.sources);
     const onOnline = vi.fn();
@@ -216,57 +228,75 @@ describe('createNativeUserWebConnectionLifecycleHooks', () => {
       onOnline();
     });
 
-    native.setConnectivity({ isConnected: null, isInternetReachable: null });
-    native.setConnectivity({ isConnected: true, isInternetReachable: null });
-    native.setConnectivity({ isConnected: false, isInternetReachable: false });
+    native.setCommittedConnectivity('offline');
     cleanup?.();
 
     expect(onOnline).not.toHaveBeenCalled();
     expect(native.removeConnectivityListener).toHaveBeenCalledTimes(1);
   });
 
-  it('ignores the connectivity replay on subscribe and resumes only on a later offline → online', () => {
+  it('does not resume on online → unknown but resumes when committed connectivity returns', () => {
     const native = createSources();
+    native.setCommittedConnectivity('online');
     const hooks = createNativeUserWebConnectionLifecycleHooks(native.sources);
     const onOnline = vi.fn();
     const cleanup = hooks.onOnline?.(() => {
       onOnline();
     });
 
-    native.setConnectivity({ isConnected: true, isInternetReachable: true });
+    native.setCommittedConnectivity('unknown');
     expect(onOnline).not.toHaveBeenCalled();
 
-    native.setConnectivity({ isConnected: false, isInternetReachable: false });
-    native.setConnectivity({ isConnected: true, isInternetReachable: true });
+    native.setCommittedConnectivity('online');
     expect(onOnline).toHaveBeenCalledTimes(1);
     cleanup?.();
   });
 
-  it('treats an offline replay as the baseline and resumes when connectivity returns', () => {
+  it('ignores the baseline online state and resumes only on a later offline → online', () => {
     const native = createSources();
+    native.setCommittedConnectivity('online');
     const hooks = createNativeUserWebConnectionLifecycleHooks(native.sources);
     const onOnline = vi.fn();
     const cleanup = hooks.onOnline?.(() => {
       onOnline();
     });
 
-    native.setConnectivity({ isConnected: false, isInternetReachable: false });
     expect(onOnline).not.toHaveBeenCalled();
 
-    native.setConnectivity({ isConnected: true, isInternetReachable: true });
+    native.setCommittedConnectivity('offline');
+    native.setCommittedConnectivity('online');
     expect(onOnline).toHaveBeenCalledTimes(1);
     cleanup?.();
   });
 
-  it('wires the native AppState and NetInfo sources when created without a sources argument', () => {
+  it('treats a baseline offline state as the baseline and resumes when connectivity returns', () => {
+    const native = createSources();
+    native.setCommittedConnectivity('offline');
+    const hooks = createNativeUserWebConnectionLifecycleHooks(native.sources);
+    const onOnline = vi.fn();
+    const cleanup = hooks.onOnline?.(() => {
+      onOnline();
+    });
+
+    expect(onOnline).not.toHaveBeenCalled();
+
+    native.setCommittedConnectivity('online');
+    expect(onOnline).toHaveBeenCalledTimes(1);
+    cleanup?.();
+  });
+
+  it('wires the committed connectivity store and native AppState when created without a sources argument', () => {
     const removeAppStateSubscription = vi.fn<() => void>();
     nativeMocks.appStateAddEventListener.mockReturnValue({ remove: removeAppStateSubscription });
-    const removeNetInfoListener = vi.fn<() => void>();
-    nativeMocks.netInfoAddEventListener.mockReturnValue(removeNetInfoListener);
+    const removeOnlineListener = vi.fn<() => void>();
+    nativeMocks.subscribeCommittedConnectivityStatus.mockReturnValue(removeOnlineListener);
+    let committedStatus: CommittedConnectivity = 'unknown';
+    nativeMocks.getCommittedConnectivityStatus.mockImplementation(() => committedStatus);
 
     const hooks = createNativeUserWebConnectionLifecycleHooks();
 
     expect(hooks.hiddenPauseDelayMs).toBe(HIDDEN_SOCKET_PAUSE_DELAY_MS);
+    expect(nativeMocks.netInfoAddEventListener).not.toHaveBeenCalled();
 
     const onVisibilityChange = hooks.onVisibilityChange;
     if (!onVisibilityChange) {
@@ -297,20 +327,27 @@ describe('createNativeUserWebConnectionLifecycleHooks', () => {
       throw new Error('the native hooks must handle connectivity changes');
     }
     const onOnlineCallback = vi.fn<() => void>();
-    const removeOnlineListener = onOnline(onOnlineCallback);
+    const removeOnlineListenerForHook = onOnline(onOnlineCallback);
 
-    expect(nativeMocks.netInfoAddEventListener).toHaveBeenCalledTimes(1);
-    const netInfoListener = nativeMocks.netInfoAddEventListener.mock.calls[0]?.[0];
-    if (!netInfoListener) {
-      throw new Error('NetInfo must receive the connectivity listener');
+    expect(nativeMocks.getCommittedConnectivityStatus).toHaveBeenCalled();
+    expect(nativeMocks.subscribeCommittedConnectivityStatus).toHaveBeenCalledTimes(1);
+    expect(nativeMocks.netInfoAddEventListener).not.toHaveBeenCalled();
+    const connectivityListener =
+      nativeMocks.subscribeCommittedConnectivityStatus.mock.calls[0]?.[0];
+    if (!connectivityListener) {
+      throw new Error('the committed connectivity store must receive the listener');
     }
 
-    // Offline is the baseline, so only the recovery after it resumes a socket.
-    netInfoListener({ isConnected: false, isInternetReachable: false });
-    netInfoListener({ isConnected: true, isInternetReachable: true });
+    // Committed offline is the baseline; only a committed offline → online
+    // transition resumes the socket.
+    committedStatus = 'offline';
+    connectivityListener();
+    committedStatus = 'online';
+    connectivityListener();
+    connectivityListener();
     expect(onOnlineCallback).toHaveBeenCalledTimes(1);
 
-    removeOnlineListener();
-    expect(removeNetInfoListener).toHaveBeenCalledTimes(1);
+    removeOnlineListenerForHook();
+    expect(removeOnlineListener).toHaveBeenCalledTimes(1);
   });
 });

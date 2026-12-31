@@ -113,4 +113,32 @@ describe('withAndroidWidgetLocalizations', () => {
       })
     ).toThrow(/zz/);
   });
+
+  it('throws when a configured language has incomplete gallery copy', () => {
+    const config: ModConfig = {
+      modRequest: { platformProjectRoot: '' },
+      modResults: { resources: { string: [] } },
+    };
+    expect(() =>
+      withAndroidWidgetLocalizations(config, {
+        widgetName: WIDGET_NAME,
+        languages: ['en', 'fr'],
+        copy: { ...COPY, fr: { displayName: '', description: 'Voir les agents actifs' } },
+      })
+    ).toThrow(/fr/);
+  });
+
+  it('rejects a non-array languages option', () => {
+    const config: ModConfig = {
+      modRequest: { platformProjectRoot: '' },
+      modResults: { resources: { string: [] } },
+    };
+    expect(() =>
+      withAndroidWidgetLocalizations(config, {
+        widgetName: WIDGET_NAME,
+        languages: 'fr' as unknown as string[],
+        copy: COPY,
+      })
+    ).toThrow(/languages/);
+  });
 });

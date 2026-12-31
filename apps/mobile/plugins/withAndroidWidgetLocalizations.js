@@ -20,15 +20,33 @@ const { widgetStringResourceName } = require('./android-widget-contract.js');
 // sees the resources that plugin has already written.
 
 module.exports = function withAndroidWidgetLocalizations(config, options) {
-  const languages = options?.languages ?? [];
+  const languages = options?.languages;
   const copy = options?.copy ?? {};
   const widgetName = options?.widgetName;
-  if (!widgetName || languages.length === 0) {
+  if (!widgetName || !Array.isArray(languages) || languages.length === 0) {
     throw new Error('withAndroidWidgetLocalizations requires `widgetName` and `languages`.');
   }
   const missing = languages.filter(tag => !copy?.[tag]);
   if (missing.length > 0) {
     throw new Error(`withAndroidWidgetLocalizations: no gallery copy for ${missing.join(', ')}`);
+  }
+  const english = copy.en;
+  if (!english) {
+    throw new Error('withAndroidWidgetLocalizations requires English gallery copy.');
+  }
+  const incomplete = languages.filter(tag => {
+    const entry = copy[tag];
+    if (typeof entry.displayName !== 'string' || entry.displayName.length === 0) {
+      return true;
+    }
+    return (
+      tag !== 'en' && (typeof entry.description !== 'string' || entry.description.length === 0)
+    );
+  });
+  if (incomplete.length > 0) {
+    throw new Error(
+      `withAndroidWidgetLocalizations: gallery copy for ${incomplete.join(', ')} is incomplete`
+    );
   }
   const labelName = widgetStringResourceName(widgetName, 'label');
   const descriptionName = widgetStringResourceName(widgetName, 'description');
@@ -37,10 +55,6 @@ module.exports = function withAndroidWidgetLocalizations(config, options) {
   // as `@string/…` (see widget-config.json); the description already exists,
   // written by the library, so only the label is added here.
   const withDefaults = withStringsXml(config, cfg => {
-    const english = copy.en;
-    if (!english) {
-      throw new Error('withAndroidWidgetLocalizations requires English gallery copy.');
-    }
     const resources = cfg.modResults.resources;
     resources.string = resources.string ?? [];
     const existing = resources.string.find(entry => entry.$?.name === labelName);
@@ -70,7 +84,7 @@ module.exports = function withAndroidWidgetLocalizations(config, options) {
         copy: Object.fromEntries(
           languages.map(tag => [
             tag,
-            { displayName: copy[tag]?.displayName, description: copy[tag]?.description },
+            { displayName: copy[tag].displayName, description: copy[tag].description },
           ])
         ),
         pick: entry => [

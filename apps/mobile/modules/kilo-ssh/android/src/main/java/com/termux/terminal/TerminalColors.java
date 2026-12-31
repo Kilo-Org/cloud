@@ -12,20 +12,33 @@ public final class TerminalColors {
      */
     public final int[] mCurrentColors = new int[TextStyle.NUM_INDEXED_COLORS];
 
-    /** Create a new instance with default colors from the theme. */
+    /**
+     * The default terminal colors for this instance, seeded from the static color scheme and updated when a theme is
+     * installed. Reset operations restore this palette instead of the vendored xterm defaults.
+     */
+    private final int[] mDefaultColors = new int[TextStyle.NUM_INDEXED_COLORS];
+
+    /** Create a new instance with default colors from the color theme. */
     public TerminalColors() {
+        System.arraycopy(COLOR_SCHEME.mDefaultColors, 0, mDefaultColors, 0, TextStyle.NUM_INDEXED_COLORS);
         reset();
+    }
+
+    /** Set the default color for a particular indexed color, used when installing a theme. */
+    public void setDefaultColor(int index, int color) {
+        if (index < 0 || index >= TextStyle.NUM_INDEXED_COLORS) return;
+        mDefaultColors[index] = color;
     }
 
     /** Reset a particular indexed color with the default color from the color theme. */
     public void reset(int index) {
         if (index < 0 || index >= TextStyle.NUM_INDEXED_COLORS) return;
-        mCurrentColors[index] = COLOR_SCHEME.mDefaultColors[index];
+        mCurrentColors[index] = mDefaultColors[index];
     }
 
     /** Reset all indexed colors with the default color from the color theme. */
     public void reset() {
-        System.arraycopy(COLOR_SCHEME.mDefaultColors, 0, mCurrentColors, 0, TextStyle.NUM_INDEXED_COLORS);
+        System.arraycopy(mDefaultColors, 0, mCurrentColors, 0, TextStyle.NUM_INDEXED_COLORS);
     }
 
     /**

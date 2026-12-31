@@ -23,12 +23,21 @@ class TerminalTheme : Record {
   var ansi: List<Int> = DEFAULT_ANSI
 
   fun applyTo(emulator: TerminalEmulator) {
-    val colors = emulator.mColors.mCurrentColors
-    colors[TextStyle.COLOR_INDEX_FOREGROUND] = foreground
-    colors[TextStyle.COLOR_INDEX_BACKGROUND] = background
-    colors[TextStyle.COLOR_INDEX_CURSOR] = cursor
-    ansi.take(16).forEachIndexed { index, color -> colors[index] = color }
+    val colors = emulator.mColors
+    colors.setDefaultColor(TextStyle.COLOR_INDEX_FOREGROUND, foreground)
+    colors.setDefaultColor(TextStyle.COLOR_INDEX_BACKGROUND, background)
+    colors.setDefaultColor(TextStyle.COLOR_INDEX_CURSOR, cursor)
+    ansi.take(16).forEachIndexed { index, color -> colors.setDefaultColor(index, color) }
+    colors.reset()
   }
+
+  fun hasSameColors(other: TerminalTheme?): Boolean =
+    other != null &&
+      foreground == other.foreground &&
+      background == other.background &&
+      cursor == other.cursor &&
+      selection == other.selection &&
+      ansi == other.ansi
 
   companion object {
     const val DEFAULT_FOREGROUND = DefaultTerminalTheme.FOREGROUND

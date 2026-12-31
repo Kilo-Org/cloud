@@ -32,6 +32,8 @@ class ReactNativeSshTerminalView(context: Context, appContext: AppContext) : Exp
   private var fontSizePx = dpSize(DEFAULT_FONT_SIZE_DP)
   private var appliedFontFamily: String? = null
   private var theme = TerminalTheme()
+  private var themedEmulator: TerminalEmulator? = null
+  private var appliedTheme: TerminalTheme? = null
   private var appliedColumns = 0
   private var appliedRows = 0
   private var scaleAccumulator = 1f
@@ -158,8 +160,18 @@ class ReactNativeSshTerminalView(context: Context, appContext: AppContext) : Exp
     this.theme = theme
     terminal.setBackgroundColor(theme.background)
     terminal.setSelectionColor(theme.selection)
-    session.emulator?.let { theme.applyTo(it) }
+    session.emulator?.let { applyThemeToEmulator(it) }
     terminal.invalidate()
+  }
+
+  private fun applyThemeToEmulator(emulator: TerminalEmulator) {
+    // Re-applying the theme resets every current color, so only install it for
+    // a newly attached emulator or when the theme itself changed. This keeps
+    // shell OSC 4 overrides intact when a resize reports the same emulator.
+    if (emulator === themedEmulator && theme.hasSameColors(appliedTheme)) return
+    theme.applyTo(emulator)
+    themedEmulator = emulator
+    appliedTheme = theme
   }
 
   fun applyCursorStyle(cursorStyle: String) {
@@ -207,7 +219,7 @@ class ReactNativeSshTerminalView(context: Context, appContext: AppContext) : Exp
 
   internal fun onEmulatorReady() {
     val emulator = session.emulator ?: return
-    theme.applyTo(emulator)
+    applyThemeToEmulator(emulator)
     emulator.setCursorStyle()
     terminal.invalidate()
 

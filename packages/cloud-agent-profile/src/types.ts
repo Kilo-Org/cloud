@@ -16,6 +16,7 @@ import type {
   profileOwnerTypeSchema,
   profileResponseSchema,
   profileResponseWithOwnerSchema,
+  profileSelectorSummarySchema,
   profileSkillResponseSchema,
   profileSummarySchema,
   profileSummaryWithOwnerSchema,
@@ -89,6 +90,8 @@ export type ProfileMetadataWithOwner = z.infer<typeof profileMetadataWithOwnerSc
 export type ProfileSummary = z.infer<typeof profileSummarySchema>;
 
 export type ProfileSummaryWithOwner = z.infer<typeof profileSummaryWithOwnerSchema>;
+
+export type ProfileSelectorSummary = z.infer<typeof profileSelectorSummarySchema>;
 
 export type ProfileOverview = z.infer<typeof profileOverviewSchema>;
 

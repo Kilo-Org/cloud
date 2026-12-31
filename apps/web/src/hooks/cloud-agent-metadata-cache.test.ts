@@ -623,6 +623,8 @@ it('starts combined profile and settings cache invalidations concurrently and aw
     trpc.agentProfiles.list.queryKey({ organizationId: undefined }),
     trpc.agentProfiles.listMetadata.queryKey({ organizationId: 'org-1' }),
     trpc.agentProfiles.listMetadata.queryKey({ organizationId: undefined }),
+    trpc.agentProfiles.listSelectorSummaries.queryKey({ organizationId: 'org-1' }),
+    trpc.agentProfiles.listSelectorSummaries.queryKey({ organizationId: undefined }),
     trpc.cloudAgentSettings.get.queryKey({ organizationId: 'org-1' }),
     trpc.agentProfiles.listRepoBindings.queryKey({ organizationId: 'org-1' }),
     trpc.organizations.cloudAgentNext.getSandboxSelectionOptions.queryKey({
@@ -754,6 +756,7 @@ function expectedProfileInvalidationKeys(
       collectionKey(undefined),
       trpc.agentProfiles.list.queryKey({ organizationId: undefined }),
       trpc.agentProfiles.listMetadata.queryKey({ organizationId: undefined }),
+      trpc.agentProfiles.listSelectorSummaries.queryKey({ organizationId: undefined }),
       trpc.agentProfiles.listCombined.queryKey(),
       trpc.agentProfiles.listCombinedMetadata.queryKey(),
     ];
@@ -768,6 +771,8 @@ function expectedProfileInvalidationKeys(
     trpc.agentProfiles.list.queryKey({ organizationId: undefined }),
     trpc.agentProfiles.listMetadata.queryKey({ organizationId: 'org-1' }),
     trpc.agentProfiles.listMetadata.queryKey({ organizationId: undefined }),
+    trpc.agentProfiles.listSelectorSummaries.queryKey({ organizationId: 'org-1' }),
+    trpc.agentProfiles.listSelectorSummaries.queryKey({ organizationId: undefined }),
   ];
 }
 
@@ -782,6 +787,7 @@ function expectedOrganizationProfileMutationSkillKeys(
     trpc.agentProfiles.skills.queryKey({ profileId, organizationId }),
     trpc.agentProfiles.list.queryKey({ organizationId }),
     trpc.agentProfiles.listMetadata.queryKey({ organizationId }),
+    trpc.agentProfiles.listSelectorSummaries.queryKey({ organizationId }),
     trpc.agentProfiles.listCombined.queryKey(),
     trpc.agentProfiles.listCombinedMetadata.queryKey(),
   ];

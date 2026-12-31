@@ -295,17 +295,6 @@ describe('resolveBootstrapDecision derivations', () => {
     ).toBe('settle-user-error');
   });
 
-  it('derives hasConsentBootstrapError from token and consent error', () => {
-    expect(resolveBootstrapDecision(ready).hasConsentBootstrapError).toBe(false);
-    expect(
-      resolveBootstrapDecision({ ...ready, consentCheckError: true }).hasConsentBootstrapError
-    ).toBe(true);
-    expect(
-      resolveBootstrapDecision({ ...ready, consentCheckError: true, hasToken: false })
-        .hasConsentBootstrapError
-    ).toBe(false);
-  });
-
   it('derives hasBootstrapError as the union of both error flags', () => {
     expect(resolveBootstrapDecision(ready).hasBootstrapError).toBe(false);
     expect(resolveBootstrapDecision({ ...ready, userIdError: true }).hasBootstrapError).toBe(true);

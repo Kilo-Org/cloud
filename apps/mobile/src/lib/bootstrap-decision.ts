@@ -45,7 +45,7 @@ export type BootstrapDecisionInput = {
   restoreFailed: boolean;
 };
 
-export type StartupErrorSurface = 'language-reload' | 'restore' | 'user' | 'consent' | null;
+type StartupErrorSurface = 'language-reload' | 'restore' | 'user' | 'consent' | null;
 
 export type BootstrapDecision = {
   tag: BootstrapDecisionTag;

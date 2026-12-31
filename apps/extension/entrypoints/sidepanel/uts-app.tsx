@@ -205,15 +205,15 @@ const UNKEYED_ITEM_PREFIXES = [
   AGENT_WORKFLOW_ITEM_STORE_KEY,
 ].map(key => `${key.slice('local:'.length)}::`);
 
-const hasUnkeyedAccountStores = async (): Promise<boolean> => {
+const readUnkeyedAccountSnapshot = async (): Promise<Record<string, unknown> | null> => {
   const snapshot = await storage.snapshot('local');
-  return (
+  const hasUnkeyed =
     ACCOUNT_SCOPED_STORE_KEYS.some(key => isStoredValue(snapshot[key.slice('local:'.length)])) ||
     Object.entries(snapshot).some(
       ([name, value]) =>
         UNKEYED_ITEM_PREFIXES.some(prefix => name.startsWith(prefix)) && isStoredValue(value)
-    )
-  );
+    );
+  return hasUnkeyed ? snapshot : null;
 };
 
 const signedInState = (
@@ -810,15 +810,18 @@ export function UtsApp({ target }: { readonly target: UtsTarget }): JSX.Element 
               migrationComplete =
                 owner?.subject === grant.subject &&
                 (await isMigrationComplete(storage, grant.subject));
-              if (
-                !migrationComplete &&
-                (owner?.subject !== grant.subject || (await hasUnkeyedAccountStores()))
-              ) {
+              if (!migrationComplete && owner?.subject !== grant.subject) {
+                await migrateAccountStorage(storage, grant.subject);
+              } else if (!migrationComplete) {
                 /*
                  * A completed marker skips the full scan; unkeyed stores from a newly scoped
-                 * key still move to this account's keys and refresh the marker.
+                 * key still move to this account's keys and refresh the marker. Reuse the
+                 * snapshot that detected them instead of reading local storage again.
                  */
-                await migrateAccountStorage(storage, grant.subject);
+                const snapshot = await readUnkeyedAccountSnapshot();
+                if (snapshot !== null) {
+                  await migrateAccountStorage(storage, grant.subject, snapshot);
+                }
               }
             }
             await claimGrant(storage, grant);

@@ -29,7 +29,10 @@ const state = vi.hoisted(() => ({
   failingSets: new Set<string>(),
   heldLocks: new Set<string>(),
   lockNames: [] as string[],
-  migrate: vi.fn<() => Promise<void>>(),
+  migrate:
+    vi.fn<
+      (storageArea: unknown, subject: string, snapshot?: Record<string, unknown>) => Promise<void>
+    >(),
   nextChecks: [] as unknown[],
   onLockReleased: undefined as ((name: string) => void) | undefined,
   ops: [] as string[],
@@ -97,7 +100,11 @@ vi.mock('./account-state', () => ({
 vi.mock('@/src/shared/account-storage', () => ({
   LEGACY_ACCOUNT_FENCE_KEY: 'local:kiloLegacyAccountFence',
   RETIRED_AUTH_STORAGE_KEY: 'local:kiloAuth',
-  migrateAccountStorage: () => state.migrate(),
+  migrateAccountStorage: (
+    storageArea: unknown,
+    subject: string,
+    snapshot?: Record<string, unknown>
+  ) => state.migrate(storageArea, subject, snapshot),
   quarantineAccountStorage: () => state.quarantine(),
 }));
 
@@ -524,6 +531,23 @@ describe('UTS panel account lifecycle', () => {
     expect(await screen.findByText('signed in as synthetic@example.test')).toBeTruthy();
     // eslint-disable-next-line vitest/prefer-called-times -- conflicting rules require the explicit count form
     expect(state.migrate).toHaveBeenCalledOnce();
+    expect(state.snapshotCalls).toBe(1);
+    expect(state.migrate.mock.calls[0]?.[2]).toStrictEqual({
+      kiloAccountOwner: JSON.stringify({ grantId: GRANT_1, subject: SUBJECT }),
+      kiloAgentDrafts: { draft: true },
+    });
+  });
+
+  it('migrates unowned stores on first admission without a preloaded snapshot', async () => {
+    state.storageValues.set('local:kiloAgentDrafts', { draft: true });
+
+    renderApp();
+
+    expect(await screen.findByText('signed in as synthetic@example.test')).toBeTruthy();
+    // eslint-disable-next-line vitest/prefer-called-times -- conflicting rules require the explicit count form
+    expect(state.migrate).toHaveBeenCalledOnce();
+    expect(state.snapshotCalls).toBe(0);
+    expect(state.migrate.mock.calls[0]?.[2]).toBeUndefined();
   });
 
   it('migrates unowned stores on first admission without an owner marker', async () => {

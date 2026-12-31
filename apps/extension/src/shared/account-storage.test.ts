@@ -146,6 +146,56 @@ describe('account storage on sign-out', () => {
     });
   });
 
+  it('enumerates keys without snapshotting stored values during cleanup when getKeys is available', async () => {
+    const { local, storage } = createLocalStorage({
+      'kiloAgentDrafts:user-1': { draft: 'remove' },
+      'kiloAgentDrafts:user-2': { draft: 'keep' },
+      kiloLocalAgentSettings: { enabled: true },
+    });
+    let snapshotCalls = 0;
+    const keysOnlyStorage: AccountStorageArea = {
+      ...storage,
+      getKeys: base => {
+        expect(base).toBe('local');
+        return [...local.keys()];
+      },
+      snapshot: base => {
+        snapshotCalls += 1;
+        return storage.snapshot(base);
+      },
+    };
+
+    await clearAccountStorage(keysOnlyStorage, 'user-1');
+
+    expect(snapshotCalls).toBe(0);
+    expect(local.has('kiloAgentDrafts:user-1')).toBe(false);
+    expect(local.get('kiloAgentDrafts:user-2')).toStrictEqual({ draft: 'keep' });
+    expect(local.get('kiloLocalAgentSettings')).toStrictEqual({ enabled: true });
+  });
+
+  it('migrates from a preloaded snapshot without reading local storage again', async () => {
+    const { local, storage } = createLocalStorage({
+      kiloAgentConversations: { conversations: ['legacy'] },
+    });
+    let snapshotCalls = 0;
+    const snapshot = await storage.snapshot('local');
+    const snapshotStorage: AccountStorageArea = {
+      ...storage,
+      snapshot: base => {
+        snapshotCalls += 1;
+        return storage.snapshot(base);
+      },
+    };
+
+    await migrateAccountStorage(snapshotStorage, 'user-1', snapshot);
+
+    expect(snapshotCalls).toBe(0);
+    expect(local.get('kiloAgentConversations:user-1')).toStrictEqual({
+      conversations: ['legacy'],
+    });
+    expect(local.has('kiloAgentConversations')).toBe(false);
+  });
+
   it('attributes every registered scoped store key to its subject', () => {
     expect(ACCOUNT_SCOPED_STORE_KEYS).toStrictEqual(Object.values(ACCOUNT_STORE_KEYS));
 

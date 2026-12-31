@@ -38,10 +38,19 @@ import { workflowRunRequestAtom } from './workflow-settings-state';
 const harness = vi.hoisted(() => ({
   control: { failRemoveItems: false },
   localStore: new Map<string, unknown>(),
+  snapshotCalls: 0,
 }));
 
 // eslint-disable-next-line vitest/prefer-import-in-mock, jest/no-untyped-mock-factory
 vi.mock('#imports', () => ({
+  browser: {
+    storage: {
+      local: {
+        getKeys: () =>
+          Promise.resolve([...harness.localStore.keys()].map(key => key.replace(/^local:/, ''))),
+      },
+    },
+  },
   storage: {
     getItem: (key: string) => harness.localStore.get(key) ?? null,
     removeItem: (key: string) => {
@@ -59,10 +68,12 @@ vi.mock('#imports', () => ({
     setItem: (key: string, value: unknown) => {
       harness.localStore.set(key, value);
     },
-    snapshot: () =>
-      Object.fromEntries(
+    snapshot: () => {
+      harness.snapshotCalls += 1;
+      return Object.fromEntries(
         [...harness.localStore.entries()].map(([key, value]) => [key.replace(/^local:/, ''), value])
-      ),
+      );
+    },
   },
 }));
 
@@ -176,11 +187,26 @@ describe('account scoped state cleanup', () => {
   beforeEach(() => {
     harness.control.failRemoveItems = false;
     harness.localStore.clear();
+    harness.snapshotCalls = 0;
     clearAgentConversationCache();
   });
 
   afterEach(async () => {
     await clearPendingApproval();
+  });
+
+  it('clears account storage using keys without snapshotting values', async () => {
+    harness.localStore.set('local:kiloAgentDrafts:subject-a', { draft: true });
+    harness.localStore.set('local:kiloAgentDrafts:subject-b', { draft: 'keep' });
+    const queryClient = createSidePanelQueryClient();
+
+    await clearAccountScopedState(queryClient, 'subject-a');
+
+    expect(harness.snapshotCalls).toBe(0);
+    expect(harness.localStore.has('local:kiloAgentDrafts:subject-a')).toBe(false);
+    expect(harness.localStore.get('local:kiloAgentDrafts:subject-b')).toStrictEqual({
+      draft: 'keep',
+    });
   });
 
   it('clears every account-scoped in-memory store and query cache', async () => {

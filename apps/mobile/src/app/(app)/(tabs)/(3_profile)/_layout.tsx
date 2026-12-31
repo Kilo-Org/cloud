@@ -27,45 +27,45 @@ export const unstable_settings = {
 };
 
 /**
- * The reads the screens under this stack render. A render throw can come from
- * any of their payloads, and the crashed screen is unmounted by the time Retry
- * runs, so the recovery evicts inactive entries under each prefix and refreshes
- * only active reads (reconciling page one for infinite queries) instead of
- * rebuilding the payload that broke the render. The list covers the main roots
- * the stack's screens read: the tab itself (user, organizations, the pass and
- * agent-profile reads) plus the code-reviewer, profile-management (including
- * its GitHub and GitLab repository reads), security-agent, spend-alert and
- * Cloud Agent trigger screens. It is not exhaustive: `moderation`
- * (`report-receipts.tsx`, `blocked-people.tsx`), `userExports`
- * (`data-export.tsx`), and `byok` (`provider-keys.tsx`) are not included.
+ * Every read the screens under this stack render, keyed once. A render throw can
+ * come from any of their payloads, and the crashed screen is unmounted by the
+ * time Retry runs, so the recovery evicts inactive entries under each prefix
+ * and refreshes only active reads (reconciling page one for infinite queries)
+ * instead of rebuilding the payload that broke the render. The same table
+ * defines the route's render-recovery scope and, for the roots marked for
+ * foreground freshness, the layout's foreground refresh.
  */
-const PROFILE_STACK_QUERY_PREFIXES: readonly (readonly unknown[])[] = [
-  [['user']],
-  [['organizations']],
-  [['kiloPass']],
-  [['codingPlans']],
-  [['agentProfiles']],
-  [['personalReviewAgent']],
-  [['securityAgent']],
-  [['codeReviews']],
-  [['reviewMemory']],
-  [['spendAlerts']],
-  [['cloudAgentNext']],
-  [['cloudEnvironments']],
-  [['webhookTriggers']],
+const PROFILE_QUERY_ROOTS: readonly {
+  queryKey: readonly unknown[];
+  foregroundRefresh: boolean;
+}[] = [
+  { queryKey: [['user']], foregroundRefresh: true },
+  { queryKey: [['organizations']], foregroundRefresh: true },
+  { queryKey: [['kiloPass']], foregroundRefresh: true },
+  { queryKey: [['codingPlans']], foregroundRefresh: false },
+  { queryKey: [['agentProfiles']], foregroundRefresh: true },
+  { queryKey: [['personalReviewAgent']], foregroundRefresh: true },
+  { queryKey: [['securityAgent']], foregroundRefresh: false },
+  { queryKey: [['codeReviews']], foregroundRefresh: false },
+  { queryKey: [['reviewMemory']], foregroundRefresh: false },
+  { queryKey: [['spendAlerts']], foregroundRefresh: false },
+  { queryKey: [['cloudAgentNext']], foregroundRefresh: false },
+  { queryKey: [['cloudEnvironments']], foregroundRefresh: false },
+  { queryKey: [['webhookTriggers']], foregroundRefresh: false },
+  { queryKey: [['moderation']], foregroundRefresh: false },
+  { queryKey: [['userExports']], foregroundRefresh: false },
+  { queryKey: [['byok']], foregroundRefresh: false },
 ];
 
-/**
- * The reads the profile tree declares for foreground freshness. They also
- * define the route's render-recovery scope.
- */
-const PROFILE_FOREGROUND_REFRESH_KEYS: readonly (readonly unknown[])[] = [
-  [['user']],
-  [['organizations']],
-  [['personalReviewAgent']],
-  [['kiloPass']],
-  [['agentProfiles']],
-];
+/** The render-recovery scope covers every profile query root. */
+const PROFILE_STACK_QUERY_PREFIXES: readonly (readonly unknown[])[] = PROFILE_QUERY_ROOTS.map(
+  root => root.queryKey
+);
+
+/** The reads the profile tree declares for foreground freshness. */
+const PROFILE_FOREGROUND_REFRESH_KEYS: readonly (readonly unknown[])[] = PROFILE_QUERY_ROOTS.filter(
+  root => root.foregroundRefresh
+).map(root => root.queryKey);
 
 /**
  * The pass state is refreshed only when stale, so a fresh card does not hit

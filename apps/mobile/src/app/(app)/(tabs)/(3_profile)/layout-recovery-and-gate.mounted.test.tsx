@@ -33,8 +33,13 @@ vi.mock('@/lib/profile-route-stack', async importOriginal => {
 // own suite covers. Here it must only still wrap the navigator: a screen throw
 // has to reach it while the scene gate under the Stack hides covered scenes.
 vi.mock('@/components/tab-stack-error-boundary', () => ({
-  TabStackErrorBoundary: ({ children }: { children: ReactElement }) =>
-    createElement('TabStackErrorBoundary', null, children),
+  TabStackErrorBoundary: ({
+    children,
+    queryPrefixes,
+  }: {
+    children: ReactElement;
+    queryPrefixes: readonly (readonly unknown[])[];
+  }) => createElement('TabStackErrorBoundary', { queryPrefixes }, children),
 }));
 vi.mock('@/components/app-unlock-screen', () => ({
   appUnlockScreenLayout: ({ children }: { children: ReactElement }) => children,
@@ -306,6 +311,26 @@ it('registers every canonical trigger route with the stack-repair screen options
 it('keeps the recovery boundary around the navigator that the gate covers', () => {
   const renderer = mount();
   const boundary = renderer.root.findByType('TabStackErrorBoundary' as never);
+  expect(boundary.props.queryPrefixes).toEqual(
+    expect.arrayContaining([
+      [['user']],
+      [['organizations']],
+      [['kiloPass']],
+      [['codingPlans']],
+      [['agentProfiles']],
+      [['personalReviewAgent']],
+      [['securityAgent']],
+      [['codeReviews']],
+      [['reviewMemory']],
+      [['spendAlerts']],
+      [['cloudAgentNext']],
+      [['cloudEnvironments']],
+      [['webhookTriggers']],
+      [['moderation']],
+      [['userExports']],
+      [['byok']],
+    ])
+  );
   expect(boundary.findAllByType('TabStack' as never).length).toBe(1);
   expect(boundary.findAllByType('SceneBody' as never).length).toBe(1);
   expect(gate(renderer).props).toMatchObject({

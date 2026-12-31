@@ -2,6 +2,11 @@ import type { ClientIdMetadataUrlProblem } from '@kilocode/uts-contracts';
 import { clientIdMetadataUrlProblem } from '@kilocode/uts-contracts';
 import type { OAuthClientMetadata } from '@modelcontextprotocol/sdk/shared/auth.js';
 
+export {
+  parseAuthorizationRedirect,
+  RemoteMcpOAuthRedirectError,
+} from '@kilocode/app-shared/utils';
+
 /**
  * Pure OAuth helpers for the remote MCP feature. No browser APIs live here so
  * everything is unit-testable in plain Node.
@@ -19,11 +24,6 @@ export const generateOAuthState = (): string => {
   }
   return btoa(binary).replaceAll('+', '-').replaceAll('/', '_').replace(/=+$/u, '');
 };
-
-export {
-  parseAuthorizationRedirect,
-  RemoteMcpOAuthRedirectError,
-} from '@kilocode/app-shared/utils';
 
 const CLIENT_METADATA_URL_PROBLEM_MESSAGES = {
   'carries credentials': 'Client metadata URL must not include userinfo.',

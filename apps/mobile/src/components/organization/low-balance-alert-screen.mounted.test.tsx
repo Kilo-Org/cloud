@@ -344,6 +344,17 @@ describe('low-balance-alert-screen.form', () => {
       unmount();
     });
 
+    it('admits an admin to the form instead of denying permission', async () => {
+      boundary.role = 'admin';
+      const { renderer, unmount } = await mountScreen();
+
+      expect(renderer.root.findAll(node => String(node.type) === 'PermissionDenied')).toHaveLength(
+        0
+      );
+      expect(thresholdFieldOf(renderer)).toBeDefined();
+      unmount();
+    });
+
     it('keeps a member out of the form, so no member reads the plan refusal here', async () => {
       boundary.role = 'member';
       const { renderer, unmount } = await mountScreen();

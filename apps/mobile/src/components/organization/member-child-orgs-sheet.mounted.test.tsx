@@ -1,4 +1,5 @@
 /* eslint-disable max-lines -- the sheet states and locked-role checks share one mounted harness. */
+import { canManageOrganizationBilling } from '@kilocode/app-shared/organizations';
 import { createElement } from 'react';
 import { beforeEach, describe, expect, it, vi } from 'vitest';
 
@@ -85,7 +86,7 @@ vi.mock('@/lib/hooks/use-organization-mutations', () => ({
 }));
 vi.mock('@/lib/hooks/use-organization-queries', () => ({
   isActiveOrgMember: (member: { status: string }) => member.status === 'active',
-  isMoneyRole: (role: string) => role === 'owner' || role === 'admin' || role === 'billing_manager',
+  isMoneyRole: canManageOrganizationBilling,
   useOrgBoundary: () => boundary,
   useOrgWithMembers: (_organizationId: string | null, enabled?: boolean) => {
     query.enabledCalls.push(enabled);

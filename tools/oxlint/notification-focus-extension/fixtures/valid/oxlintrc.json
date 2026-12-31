@@ -1,0 +1,9 @@
+{
+  "categories": {
+    "correctness": "off"
+  },
+  "jsPlugins": [{ "name": "notification-focus-extension", "specifier": "../../index.ts" }],
+  "rules": {
+    "notification-focus-extension/no-payload-classification": "error"
+  }
+}

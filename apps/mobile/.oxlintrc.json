@@ -40,6 +40,10 @@
       "specifier": "../../tools/oxlint/test-hygiene/index.ts"
     },
     {
+      "name": "notification-focus-extension",
+      "specifier": "../../tools/oxlint/notification-focus-extension/index.ts"
+    },
+    {
       "name": "no-date-parse",
       "specifier": "../../tools/oxlint/no-date-parse/index.ts"
     },
@@ -113,6 +117,7 @@
         "capIsNewExceptions": ["Reference"]
       }
     ],
+    "notification-focus-extension/no-payload-classification": "error",
     "no-restricted-globals": [
       "error",
       {

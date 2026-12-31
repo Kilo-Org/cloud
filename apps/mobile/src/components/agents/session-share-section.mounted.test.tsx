@@ -9,10 +9,12 @@ import { i18n } from '@/i18n';
 
 import { holder } from './session-share-section.test-helpers';
 import {
+  deferIdentityRead,
   findByTestID,
   findOne,
   pressAction,
   pressAndSettle,
+  rejectIdentityRead,
   renderCreatedLink,
   renderSection,
   rerenderSection,
@@ -320,6 +322,24 @@ describe('SessionShareSection created link', () => {
     expect(holder.clipboardWrites).toEqual([]);
     expect(findByTestID(renderer.root, 'session-share-url')).toHaveLength(0);
     expect(findByTestID(renderer.root, 'session-share-state-error')).toHaveLength(1);
+    expect(findByTestID(renderer.root, 'session-share-state-retry')).toHaveLength(1);
+  });
+
+  it('keeps the unverified URL hidden while a Retry is pending and after it rejects', async () => {
+    const renderer = await renderCreatedLink();
+    holder.refetchResult = { isError: true, data: undefined };
+    await pressAndSettle(findOne(renderer, 'session-share-copy'));
+
+    const read = deferIdentityRead();
+    rerenderSection(renderer);
+    pressAction(findOne(renderer, 'session-share-state-retry'));
+
+    expect(findByTestID(renderer.root, 'session-share-url')).toHaveLength(0);
+    expect(findByTestID(renderer.root, 'session-share-state-retry')).toHaveLength(1);
+
+    await rejectIdentityRead(read);
+
+    expect(findByTestID(renderer.root, 'session-share-url')).toHaveLength(0);
     expect(findByTestID(renderer.root, 'session-share-state-retry')).toHaveLength(1);
   });
 

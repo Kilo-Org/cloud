@@ -120,6 +120,7 @@ async function resolveOwner(
         browserSso: access.browserSso,
         botId: auth.botId,
         cloudAgentAuthority: auth.cloudAgentAuthority,
+        cloudAgentRuntimeProxied: auth.cloudAgentRuntimeProxied,
         internalApiUse: auth.internalApiUse,
       })
     ) {

@@ -486,6 +486,69 @@ describe('autoRouting router', () => {
     expect(await db.select().from(auto_routing_custom_routers)).toHaveLength(1);
   });
 
+  test('enforces organization SSO policy for user-mintable delegated tokens on tRPC calls', async () => {
+    const organization = await createTestOrganization('Delegated SSO Routers', user.id, 0);
+    await db.insert(organization_sso_domains).values({
+      organization_id: organization.id,
+      domain: 'delegated-bearer-routers.example.test',
+    });
+    await insertRouter({ organizationId: organization.id, slug: 'team' });
+    const caller = callerFor(user, {
+      credential: 'delegated_workload',
+      authViaToken: true,
+      tokenSource: 'kilo-chat',
+      signedOrganizationId: organization.id,
+    });
+    const organizationId = organization.id;
+    const entry = clientEntry('qwen3:14b');
+
+    await expect(caller.listCustomRouters({ organizationId })).rejects.toMatchObject({
+      code: 'FORBIDDEN',
+      message: 'This organization requires SSO sign-in',
+    });
+    await expect(caller.getMode({ organizationId })).rejects.toMatchObject({
+      code: 'FORBIDDEN',
+      message: 'This organization requires SSO sign-in',
+    });
+    await expect(caller.setMode({ organizationId, mode: 'cheapest' })).rejects.toMatchObject({
+      code: 'FORBIDDEN',
+      message: 'This organization requires SSO sign-in',
+    });
+    await expect(
+      caller.registerClientEntry({ scope: 'org', slug: 'team', organizationId, entry })
+    ).rejects.toMatchObject({
+      code: 'FORBIDDEN',
+      message: 'This organization requires SSO sign-in',
+    });
+    expect(mockedGetMode).not.toHaveBeenCalled();
+    expect(mockedUpdateMode).not.toHaveBeenCalled();
+  });
+
+  test.each<[string, Partial<TRPCContext>]>([
+    ['a bot credential', { credential: 'human_bearer', botId: 'bot-1' }],
+    [
+      'a runtime-proxied Cloud Agent bearer',
+      { credential: 'human_bearer', cloudAgentRuntimeProxied: true },
+    ],
+  ])('keeps %s exempt from organization SSO enforcement on tRPC calls', async (_label, fields) => {
+    const organization = await createTestOrganization('Exempt SSO Routers', user.id, 0);
+    await db.insert(organization_sso_domains).values({
+      organization_id: organization.id,
+      domain: 'exempt-bearer-routers.example.test',
+    });
+    await insertRouter({ organizationId: organization.id, slug: 'team' });
+    const caller = callerFor(user, {
+      authViaToken: true,
+      signedOrganizationId: organization.id,
+      ...fields,
+    });
+
+    const listed = await caller.listCustomRouters({ organizationId: organization.id });
+    expect(listed.routers.map(router => router.slug)).toEqual(['team']);
+    const mode = await caller.getMode({ organizationId: organization.id });
+    expect(mode).toMatchObject({ ownerType: 'org', ownerId: organization.id });
+  });
+
   test('explains a blocked classifier to organization members only', async () => {
     const organization = await createTestOrganization('Region Org', user.id, 0, {
       data_region: 'eu',

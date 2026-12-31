@@ -140,6 +140,10 @@ export type TRPCContext = {
   user: User;
   deviceSessionId?: string;
   cloudAgentAuthority?: CloudAgentAuthority;
+  /** Verified bot identity from the legacy token claims, when the credential carries one. */
+  botId?: string;
+  /** True only for a token whose runtime claim the Cloud Agent runtime proxy attested. */
+  cloudAgentRuntimeProxied?: boolean;
   /**
    * The verified Cloud Agent bearer proof for this request, reusable by its control-token
    * issuance without repeating the bearer, primary user and direct membership reads.
@@ -534,6 +538,8 @@ export const createTRPCContext = async (opts?: CreateTRPCContextOpts): Promise<T
     deviceSessionId,
     tokenSource,
     cloudAgentAuthority,
+    cloudAgentRuntimeProxied,
+    botId,
     verifiedCloudAgentAuth,
     internalApiUse,
     webSessionId,
@@ -601,6 +607,8 @@ export const createTRPCContext = async (opts?: CreateTRPCContextOpts): Promise<T
     user,
     deviceSessionId,
     cloudAgentAuthority,
+    ...(botId !== undefined && { botId }),
+    ...(cloudAgentRuntimeProxied === true && { cloudAgentRuntimeProxied }),
     ...(verifiedCloudAgentAuth !== undefined && { verifiedCloudAgentAuth }),
     authViaToken,
     credential: deriveContextCredential({

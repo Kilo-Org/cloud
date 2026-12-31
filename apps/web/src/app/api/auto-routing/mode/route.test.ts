@@ -580,15 +580,24 @@ describe('/api/auto-routing/mode', () => {
         botUser?: boolean;
         botId?: string;
         internalApiUse?: boolean;
+        cloudAgentAuthority?: unknown;
+        cloudAgentRuntimeProxied?: boolean;
       },
     ]
   >([
     ['a bot account', { credential: 'human_bearer', botUser: true }],
     ['a bot credential', { credential: 'human_bearer', botId: 'bot-1' }],
-    ['a delegated workload', { credential: 'delegated_workload' }],
     ['a service assertion', { credential: 'service_assertion' }],
     ['an internal API assertion', { credential: 'human_bearer', internalApiUse: true }],
-  ])('keeps %s exempt from legacy-bearer SSO enforcement', async (_label, fields) => {
+    [
+      'a cloud agent authority',
+      { credential: 'delegated_workload', cloudAgentAuthority: { kind: 'caller' } },
+    ],
+    [
+      'a runtime-proxied Cloud Agent bearer',
+      { credential: 'human_bearer', cloudAgentRuntimeProxied: true },
+    ],
+  ])('keeps %s exempt from organization SSO enforcement', async (_label, fields) => {
     const organization = await createTestOrganization('Exempt SSO mode', user.id, 0);
     const { botUser, ...authFields } = fields;
     mockedGetUserFromAuth.mockResolvedValue({
@@ -609,6 +618,43 @@ describe('/api/auto-routing/mode', () => {
     expect((await GET(request(query))).status).toBe(200);
     expect((await PUT(request(query, { mode: 'best_accuracy' }))).status).toBe(200);
     expect(mockResolveSsoPolicy).not.toHaveBeenCalled();
+  });
+
+  test.each<[string, Record<string, unknown>]>([
+    ['a delegated workload', { credential: 'delegated_workload' }],
+    [
+      'a user-mintable delegated token',
+      { credential: 'delegated_workload', tokenSource: 'kilo-chat' },
+    ],
+  ])('enforces organization SSO policy for %s', async (_label, authFields) => {
+    const organization = await createTestOrganization('Delegated SSO mode', user.id, 0);
+    mockedGetUserFromAuth.mockResolvedValue({
+      user,
+      authFailedResponse: null,
+      signedOrganizationId: organization.id,
+      ...authFields,
+    } as never);
+    mockResolveSsoPolicy.mockResolvedValue({
+      status: 'required',
+      organizationId: organization.id,
+      source: 'self',
+      sourceOrganizationId: organization.id,
+      domains: ['example.com'],
+    });
+    const query = `?organizationId=${organization.id}`;
+
+    for (const response of [
+      await GET(request(query)),
+      await PUT(request(query, { mode: 'best_accuracy' })),
+    ]) {
+      expect(response.status).toBe(403);
+      await expect(response.json()).resolves.toEqual({
+        error: 'This organization requires SSO sign-in',
+      });
+    }
+    expect(mockResolveSsoPolicy).toHaveBeenCalledWith(organization.id);
+    expect(mockedGetMode).not.toHaveBeenCalled();
+    expect(mockedUpdateMode).not.toHaveBeenCalled();
   });
 
   test('lets ordinary members read organization modes but not change them', async () => {

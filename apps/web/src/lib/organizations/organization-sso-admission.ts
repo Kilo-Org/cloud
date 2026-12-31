@@ -64,23 +64,29 @@ export type LegacyHumanBearerContext = {
   browserSso?: { ssoOrganizationId?: string; workosOrganizationId?: string };
   botId?: string;
   cloudAgentAuthority?: unknown;
+  cloudAgentRuntimeProxied?: boolean;
   internalApiUse?: boolean;
 };
 
 /**
  * Whether the request authenticated with a legacy human Kilo API credential. Such credentials
  * carry neither browser-session SSO provenance nor a UTS grant, so organization admission
- * skips their live SSO policy unless the route enforces it explicitly.
+ * skips their live SSO policy unless the route enforces it explicitly. Only verified
+ * provenance — a bot account or credential, a scoped authority, a runtime-proxied Cloud Agent
+ * bearer, an internal service assertion — stays exempt; a derived `delegated_workload` kind can
+ * come from a user-mintable token source and remains subject to the live policy.
  */
 export function isLegacyHumanBearerCredential(ctx: LegacyHumanBearerContext): boolean {
+  if (ctx.credential === 'session' || ctx.credential === 'uts_session') return false;
   return (
     ctx.browserSso === undefined &&
     ctx.userBearerFamily !== 'uts' &&
-    (ctx.credential === undefined || ctx.credential === 'human_bearer') &&
+    ctx.credential !== 'service_assertion' &&
     !ctx.user.is_bot &&
     ctx.botId === undefined &&
     ctx.cloudAgentAuthority === undefined &&
-    !ctx.internalApiUse
+    ctx.cloudAgentRuntimeProxied !== true &&
+    ctx.internalApiUse !== true
   );
 }
 

@@ -311,6 +311,7 @@ async function resolveRequestContext(
       browserSso: access.browserSso,
       botId: auth.botId,
       cloudAgentAuthority: auth.cloudAgentAuthority,
+      cloudAgentRuntimeProxied: auth.cloudAgentRuntimeProxied,
       internalApiUse: auth.internalApiUse,
     })
   ) {

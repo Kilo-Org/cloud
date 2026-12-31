@@ -96,6 +96,23 @@ describe('createTRPCContext resolvedAuth', () => {
     expect(context.userBearerFamily).toBeUndefined();
     expect(context.browserSso).toBeUndefined();
   });
+
+  test('propagates verified bot and runtime-proxy provenance into the context', async () => {
+    const user = defineTestUser({ id: 'user-provenance' });
+    const context = await createTRPCContext({
+      req: new Request('https://example.test/api/trpc/autoRouting.getMode'),
+      resolvedAuth: {
+        user,
+        authFailedResponse: null,
+        credential: 'human_bearer',
+        botId: 'bot-1',
+        cloudAgentRuntimeProxied: true,
+      },
+    });
+
+    expect(context.botId).toBe('bot-1');
+    expect(context.cloudAgentRuntimeProxied).toBe(true);
+  });
 });
 
 describe('createTRPCContext workspaceFolders.grantStatus bearer policy', () => {

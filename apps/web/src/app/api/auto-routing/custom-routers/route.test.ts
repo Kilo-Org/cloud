@@ -2808,16 +2808,57 @@ describe('/api/auto-routing/custom-routers', () => {
     });
 
     test.each<[string, Record<string, unknown>]>([
+      ['a delegated workload', { credential: 'delegated_workload' }],
+      [
+        'a user-mintable delegated token',
+        { credential: 'delegated_workload', tokenSource: 'kilo-chat' },
+      ],
+    ])('enforces organization SSO policy for %s', async (_label, authFields) => {
+      const organization = await createTestOrganization('Delegated SSO routers', user.id, 0);
+      mockedGetUserFromAuth.mockResolvedValue({
+        user,
+        authFailedResponse: null,
+        signedOrganizationId: organization.id,
+        ...authFields,
+      } as never);
+      mockResolveSsoPolicy.mockResolvedValue({
+        status: 'required',
+        organizationId: organization.id,
+        source: 'self',
+        sourceOrganizationId: organization.id,
+        domains: ['example.com'],
+      });
+
+      const listed = await errorOf(
+        await listRouters(request(`?organizationId=${organization.id}`))
+      );
+
+      expect(listed).toEqual({
+        status: 403,
+        body: {
+          error: {
+            code: 'forbidden',
+            message: 'This organization requires SSO sign-in',
+          },
+        },
+      });
+      expect(mockResolveSsoPolicy).toHaveBeenCalledWith(organization.id);
+    });
+
+    test.each<[string, Record<string, unknown>]>([
       ['a bot account', { credential: 'human_bearer', botUser: true }],
       ['a bot credential', { credential: 'human_bearer', botId: 'bot-1' }],
-      ['a delegated workload', { credential: 'delegated_workload' }],
       ['a service assertion', { credential: 'service_assertion' }],
       ['an internal API assertion', { credential: 'human_bearer', internalApiUse: true }],
       [
         'a cloud agent authority',
         { credential: 'human_bearer', cloudAgentAuthority: { kind: 'caller' } },
       ],
-    ])('keeps %s exempt from legacy-bearer SSO enforcement', async (_label, fields) => {
+      [
+        'a runtime-proxied Cloud Agent bearer',
+        { credential: 'human_bearer', cloudAgentRuntimeProxied: true },
+      ],
+    ])('keeps %s exempt from organization SSO enforcement', async (_label, fields) => {
       const organization = await createTestOrganization('Exempt SSO routers', user.id, 0);
       const { botUser, ...authFields } = fields;
       mockedGetUserFromAuth.mockResolvedValue({

@@ -3,10 +3,8 @@ import { SENSITIVE_REASON, sensitiveReasonForField } from './browser-agent-check
 import type { BrowserSensitiveField } from './browser-agent-checks';
 import type { BrowserToolPageSession } from './browser-tool-snapshot';
 import {
-  MAIN_FRAME_ID,
   readIsolatedFocusProbe,
   readIsolatedSensitivePresence,
-  readIsolatedTargetAndFocusProbe,
   readIsolatedTargetProbe,
 } from './browser-agent-isolated-probe';
 import type { IsolatedTargetProbeAnswer } from './browser-agent-isolated-probe';
@@ -2264,14 +2262,8 @@ const classifyCombinedProbeResponse = (
   }
 
   if (rawFocus === '@frame') {
-    return {
-      focus: {
-        kind: 'sensitive',
-        reason: 'typing into a field inside a frame the page cannot read',
-      },
-      focusHandle: false,
-      target,
-    };
+    // The fallback probe describes the owner frame node so the caller keeps its backend node identity.
+    return { focus: unreadableFocus(), focusHandle: true, target };
   }
 
   return { focus: classifyFocusProbeText(rawFocus), focusHandle: false, target };
@@ -2299,9 +2291,7 @@ const classifyCombinedWithFallback = async (
 /**
  * Classifies the bound target element and the focused element from one
  * isolated-world observation, keeping the same fail-closed and precedence rules
- * as separate target and focus classification. On the scripting backend, a
- * main-frame target uses one combined injection; a child-frame target falls back
- * to separate target and focus probes because focus lives in the main frame.
+ * as separate target and focus classification.
  */
 // eslint-disable-next-line max-params -- session, target, known frame, already-resolved target, and probe options stay explicit
 export const classifyTargetAndFocus = async (
@@ -2312,39 +2302,6 @@ export const classifyTargetAndFocus = async (
   options?: ClassifyProbeOptions
 ): Promise<TargetAndFocusVerdicts> => {
   try {
-    if (session.isolatedProbe !== undefined) {
-      const resolved = resolvedTarget ?? (await session.resolveTarget(target));
-
-      if (
-        resolved?.kind === 'selector' &&
-        (resolved.frameId === undefined || resolved.frameId === MAIN_FRAME_ID)
-      ) {
-        const answer = await readIsolatedTargetAndFocusProbe(
-          session.isolatedProbe,
-          resolved.selector
-        );
-
-        if (answer === undefined) {
-          return {
-            focus: unreadableFocus(),
-            target: { cause: 'the probe answer was missing or malformed', kind: 'unknown' },
-          };
-        }
-
-        return {
-          focus: classifyFocusAnswer(answer.focus),
-          target: classifyProbePayload(answer.target?.probe, options),
-        };
-      }
-
-      const [targetVerdict, focusVerdict] = await Promise.all([
-        classifyTargetElement(session, target, frameId, resolvedTarget, undefined, options),
-        classifyFocusedElement(session, frameId),
-      ]);
-
-      return { focus: focusVerdict, target: targetVerdict };
-    }
-
     if (resolvedTarget?.kind === 'ref' && resolvedTarget.objectId !== undefined) {
       try {
         return await classifyCombinedWithFallback(

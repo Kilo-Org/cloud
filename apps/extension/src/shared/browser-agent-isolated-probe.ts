@@ -21,15 +21,7 @@ import type { EvalTabResult } from './tab-debugger';
  * element, and carries the JSON candidate array for a `hidden-text` probe.
  */
 export interface IsolatedProbeRequest {
-  readonly kind:
-    | 'boxes'
-    | 'focused'
-    | 'frame'
-    | 'hidden-text'
-    | 'presence'
-    | 'target'
-    | 'target-and-focus'
-    | 'values';
+  readonly kind: 'boxes' | 'focused' | 'frame' | 'hidden-text' | 'presence' | 'target' | 'values';
   readonly selector?: string;
 }
 
@@ -93,10 +85,6 @@ const targetPayloadSchema = z.object({
 const focusedPayloadSchema = z.object({
   frameId: z.number().nullable().optional(),
   probe: targetProbeSchema.optional(),
-});
-const targetAndFocusPayloadSchema = z.object({
-  focus: z.string(),
-  target: z.string(),
 });
 const presencePayloadSchema = z.object({ closed: z.boolean(), present: z.boolean() });
 const boxSchema = z.object({
@@ -261,37 +249,6 @@ export const readIsolatedFocusProbe = async (
   const [answer] = await runProbe(probe, { kind: 'focused' }, [MAIN_FRAME_ID]);
 
   return focusAnswerOf(parsePayload(answer?.result, focusedPayloadSchema));
-};
-
-/** The combined target and focus answer from one main-frame injection. */
-export interface IsolatedTargetAndFocusProbeAnswer {
-  readonly focus?: { readonly frameId?: string; readonly probe?: IsolatedTargetProbe } | undefined;
-  readonly target?: IsolatedTargetProbeAnswer | undefined;
-}
-
-/**
- * Reads one target element's classification and what has focus from a single
- * `target-and-focus` injection in the main frame. Target and focus payloads
- * parse independently, so a malformed half fails closed for that half alone.
- */
-export const readIsolatedTargetAndFocusProbe = async (
-  probe: IsolatedAgentProbe,
-  selector: string
-): Promise<IsolatedTargetAndFocusProbeAnswer | undefined> => {
-  const [answer] = await runProbe(probe, { kind: 'target-and-focus', selector }, [MAIN_FRAME_ID]);
-  const payload = parsePayload(answer?.result, targetAndFocusPayloadSchema);
-
-  if (payload === undefined) {
-    return undefined;
-  }
-
-  const target = targetAnswerOf(parsePayload(payload.target, targetPayloadSchema));
-  const focus = focusAnswerOf(parsePayload(payload.focus, focusedPayloadSchema));
-
-  return {
-    ...(focus === undefined ? {} : { focus }),
-    ...(target === undefined ? {} : { target }),
-  };
 };
 
 /** Whether one frame holds a password, one-time-code or payment field; `unknown` when it cannot be read. */

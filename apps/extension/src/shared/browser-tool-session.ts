@@ -966,6 +966,66 @@ const SCRIPTING_SENSITIVE_TARGET_BLOCKED_ERROR =
 const SCRIPTING_SENSITIVE_FOCUSED_BLOCKED_ERROR =
   'The focused element changed into a sensitive field before the key press ran, so it was blocked. Take a new page snapshot and retry.';
 
+/**
+ * Names the half of a `target-and-focus` probe answer that is not a plain
+ * element: `target` or `focus`, or `undefined` when both are plain. It is
+ * self-contained so the injected scripting guard embeds its source in the page.
+ */
+export const scriptingCombinedProbeProblem = (
+  raw: unknown,
+  activeElementPresent: boolean
+): 'focus' | 'target' | undefined => {
+  const isRecord = (value: unknown): value is Record<string, unknown> =>
+    // oxlint-disable-next-line anti-slop/no-runtime-typeof -- validates probe payloads at the page boundary
+    typeof value === 'object' && value !== null;
+  const parseRecord = (value: unknown): Record<string, unknown> | null => {
+    // oxlint-disable-next-line anti-slop/no-runtime-typeof -- validates probe payloads at the page boundary
+    if (typeof value !== 'string') {
+      return null;
+    }
+
+    try {
+      const parsed: unknown = JSON.parse(value);
+
+      return isRecord(parsed) ? parsed : null;
+    } catch {
+      return null;
+    }
+  };
+  const isPlain = (probe: unknown): boolean =>
+    isRecord(probe) &&
+    Array.isArray(probe['fields']) &&
+    probe['fields'].length === 0 &&
+    probe['paymentFormSubmit'] === false;
+  const combined = parseRecord(raw);
+
+  if (combined === null) {
+    return 'target';
+  }
+
+  const target = parseRecord(combined['target']);
+
+  if (target === null || !isPlain(target['probe'])) {
+    return 'target';
+  }
+
+  const focus = parseRecord(combined['focus']);
+
+  if (focus === null) {
+    return 'focus';
+  }
+
+  if (focus['frameId'] !== undefined) {
+    return 'focus';
+  }
+
+  if (activeElementPresent && focus['probe'] === undefined) {
+    return 'focus';
+  }
+
+  return focus['probe'] === undefined || isPlain(focus['probe']) ? undefined : 'focus';
+};
+
 const SCRIPTING_SENSITIVE_GUARD_HELPER = `
 const __probeSensitive = ${runIsolatedAgentProbe.toString()};
 const __assertUniqueSelector = (selector) => {
@@ -976,25 +1036,22 @@ const __assertUniqueSelector = (selector) => {
     }
   }
 };
+const __parseProbe = (raw) => {
+  try { return typeof raw === 'string' ? JSON.parse(raw) : null; } catch (error) { return null; }
+};
+const __isPlainProbe = (probe) =>
+  probe !== null &&
+  typeof probe === 'object' &&
+  Array.isArray(probe.fields) &&
+  typeof probe.paymentFormSubmit === 'boolean' &&
+  probe.paymentFormSubmit !== true &&
+  probe.fields.length === 0;
 const __assertPlainElement = (el) => {
-  const raw = __probeSensitive('classify', '', el);
-  let parsed = null;
-  try { parsed = typeof raw === 'string' ? JSON.parse(raw) : null; } catch (error) { parsed = null; }
-  if (
-    parsed === null ||
-    typeof parsed !== 'object' ||
-    !Array.isArray(parsed.fields) ||
-    typeof parsed.paymentFormSubmit !== 'boolean' ||
-    parsed.paymentFormSubmit === true ||
-    parsed.fields.length > 0
-  ) {
+  if (!__isPlainProbe(__parseProbe(__probeSensitive('classify', '', el)))) {
     throw new Error(${scriptJson(SCRIPTING_SENSITIVE_TARGET_BLOCKED_ERROR)});
   }
 };
-const __assertPlainFocused = (active) => {
-  const raw = __probeSensitive('focused', '');
-  let parsed = null;
-  try { parsed = typeof raw === 'string' ? JSON.parse(raw) : null; } catch (error) { parsed = null; }
+const __assertPlainFocus = (parsed) => {
   if (parsed === null || typeof parsed !== 'object') {
     throw new Error(${scriptJson(SCRIPTING_SENSITIVE_FOCUSED_BLOCKED_ERROR)});
   }
@@ -1004,20 +1061,25 @@ const __assertPlainFocused = (active) => {
   if (document.activeElement !== null && parsed.probe === undefined) {
     throw new Error(${scriptJson(SCRIPTING_SENSITIVE_FOCUSED_BLOCKED_ERROR)});
   }
-  if (parsed.probe !== undefined) {
-    const probe = parsed.probe;
-    if (
-      probe === null ||
-      typeof probe !== 'object' ||
-      !Array.isArray(probe.fields) ||
-      typeof probe.paymentFormSubmit !== 'boolean' ||
-      probe.paymentFormSubmit === true ||
-      probe.fields.length > 0
-    ) {
-      throw new Error(${scriptJson(SCRIPTING_SENSITIVE_FOCUSED_BLOCKED_ERROR)});
-    }
+  if (parsed.probe !== undefined && !__isPlainProbe(parsed.probe)) {
+    throw new Error(${scriptJson(SCRIPTING_SENSITIVE_FOCUSED_BLOCKED_ERROR)});
   }
+};
+const __assertPlainFocused = (active) => {
+  __assertPlainFocus(__parseProbe(__probeSensitive('focused', '')));
   __assertPlainElement(active);
+};
+const __assertPlainTargetAndFocus = (el, selector) => {
+  const problem = (${scriptingCombinedProbeProblem.toString()})(
+    __probeSensitive('target-and-focus', selector, el),
+    document.activeElement !== null
+  );
+  if (problem === 'target') {
+    throw new Error(${scriptJson(SCRIPTING_SENSITIVE_TARGET_BLOCKED_ERROR)});
+  }
+  if (problem === 'focus') {
+    throw new Error(${scriptJson(SCRIPTING_SENSITIVE_FOCUSED_BLOCKED_ERROR)});
+  }
 };
 `;
 
@@ -1287,7 +1349,7 @@ const editable = el instanceof HTMLInputElement || el instanceof HTMLTextAreaEle
 if (!editable) { throw new Error('The matched element is not a fillable input: ' + selector); }
 if (${scriptJson(slowly)}) {
   for (let index = 0; index < text.length; index += 1) {
-    ${guardPlain ? '__assertPlainElement(el);' : ''}
+    ${guardPlain ? '__assertPlainTargetAndFocus(el, selector);' : ''}
     const character = text.charAt(index);
     if (el.isContentEditable === true) { el.textContent = (el.textContent || '') + character; }
     else { __fillElement(el, (el.value || '') + character); }

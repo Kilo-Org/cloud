@@ -6,7 +6,6 @@ import {
   readIsolatedFrames,
   readIsolatedScreenshotMask,
   readIsolatedSnapshotProbes,
-  readIsolatedTargetAndFocusProbe,
 } from './browser-agent-isolated-probe';
 import type { IsolatedAgentProbe, IsolatedProbeResult } from './browser-agent-isolated-probe';
 import { runIsolatedAgentProbe } from './browser-agent-isolated-probe-script';
@@ -32,6 +31,8 @@ const runInPage = (
     readonly contentType?: string;
     readonly frameIdOf?: (target: unknown) => number;
     readonly selector?: string;
+    /** The target element the injected guard already resolved, when a case passes one. */
+    readonly target?: (window: JSDOM['window']) => unknown;
     /** Builds what markup cannot: shadow roots, layout boxes, Firefox-only element members. */
     readonly setup?: (window: JSDOM['window']) => void;
     /** Chrome's isolated-world closed-root reader, when the case tests it. */
@@ -57,7 +58,8 @@ const runInPage = (
     'globalThis',
     'kind',
     'selector',
-    `return (${runIsolatedAgentProbe.toString()})(kind, selector);`
+    'target',
+    `return (${runIsolatedAgentProbe.toString()})(kind, selector, target);`
   );
 
   return JSON.parse(
@@ -72,7 +74,8 @@ const runInPage = (
           chrome: page.chrome,
         },
         kind,
-        page.selector ?? ''
+        page.selector ?? '',
+        page.target?.(dom.window)
       )
     )
   );
@@ -107,8 +110,7 @@ const snapshotProbe = (): IsolatedAgentProbe => {
       case 'focused':
       case 'frame':
       case 'presence':
-      case 'target':
-      case 'target-and-focus': {
+      case 'target': {
         return Promise.resolve([]);
       }
     }
@@ -1938,9 +1940,9 @@ describe('combined target and focus probe', () => {
         chrome: { dom: { openOrClosedShadowRoot: () => null } },
         selector: '#pw',
         setup: window => {
-          const name = window.document.querySelector<HTMLElement>('#name');
+          const password = window.document.querySelector<HTMLElement>('#pw');
 
-          name?.focus();
+          password?.focus();
         },
       }
     );
@@ -1949,32 +1951,36 @@ describe('combined target and focus probe', () => {
     expect(JSON.parse(combined.target)).toMatchObject({
       probe: { fields: [{ kind: 'password' }] },
     });
-    expect(JSON.parse(combined.focus)).toStrictEqual({
-      probe: { fields: [], inPaymentForm: false, paymentFormSubmit: false },
+    expect(JSON.parse(combined.focus)).toMatchObject({
+      probe: { fields: [{ kind: 'password' }] },
     });
   });
 
-  it('parses the two payloads of a combined probe answer independently', async () => {
-    const probe = fakeProbe({
-      0: {
-        'target-and-focus': {
-          focus: JSON.stringify({ probe: { fields: [], paymentFormSubmit: false } }),
-          target: JSON.stringify({
-            probe: { fields: [{ kind: 'password' }], paymentFormSubmit: false },
-          }),
-        },
-      },
-    });
+  it('classifies the element passed to the probe without re-querying its selector', () => {
+    const answer = runInPage(
+      '<body><input id="pw" type="password"><input id="name"></body>',
+      'target-and-focus',
+      {
+        chrome: { dom: { openOrClosedShadowRoot: () => null } },
+        selector: '#missing',
+        target: window => window.document.querySelector('#pw'),
+      }
+    );
+    const combined = answer as { readonly focus: string; readonly target: string };
 
-    await expect(readIsolatedTargetAndFocusProbe(probe, '#pw')).resolves.toStrictEqual({
-      focus: { probe: { fields: [], paymentFormSubmit: false } },
-      target: { probe: { fields: [{ kind: 'password' }], paymentFormSubmit: false } },
+    expect(JSON.parse(combined.target)).toMatchObject({
+      probe: { fields: [{ kind: 'password' }] },
     });
   });
 
-  it('fails closed when the combined probe injects nothing', async () => {
-    const probe: IsolatedAgentProbe = () => Promise.resolve([]);
+  it('fails closed when the passed target is not an element node', () => {
+    const answer = runInPage('<body><input id="name"></body>', 'target-and-focus', {
+      chrome: { dom: { openOrClosedShadowRoot: () => null } },
+      selector: '#name',
+      target: () => ({ nodeType: 3 }),
+    });
+    const combined = answer as { readonly focus: string; readonly target: string };
 
-    await expect(readIsolatedTargetAndFocusProbe(probe, '#pw')).resolves.toBeUndefined();
+    expect(JSON.parse(combined.target)).toStrictEqual({});
   });
 });

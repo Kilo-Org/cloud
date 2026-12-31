@@ -13,6 +13,7 @@ import {
   createBrowserToolSession,
   getFirefoxUnsupportedToolError,
   resolveScriptingTabNavigation,
+  scriptingCombinedProbeProblem,
 } from './browser-tool-session';
 import type { BrowserToolPageLoadEvent } from './browser-tool-session';
 import { BROWSER_TOOL_DIALOG_OPEN_ERROR } from './browser-tool-dialog';
@@ -734,6 +735,7 @@ const createRedactingScriptingSession = (
       await withPageGlobals(
         {
           Event: dom.window.Event,
+          HTMLElement: dom.window.HTMLElement,
           HTMLInputElement: dom.window.HTMLInputElement,
           HTMLSelectElement: dom.window.HTMLSelectElement,
           HTMLTextAreaElement: dom.window.HTMLTextAreaElement,
@@ -4493,6 +4495,139 @@ describe('browser tool session scripting backend', () => {
     expect(input.events.filter(event => event.type === 'input')).toHaveLength(2);
   });
 
+  it('blocks scripting slow typing when the target turns sensitive mid-typing', async () => {
+    const { dom, inputElement, session } = createDomScriptingSession(
+      '<body><input id="field"></body>'
+    );
+    const field = inputElement('#field');
+    const keyups: string[] = [];
+
+    field.addEventListener('keyup', event => {
+      keyups.push((event as KeyboardEvent).key);
+      field.type = 'password';
+    });
+
+    const typed = await session.callTool(
+      'browser_type',
+      { slowly: true, target: '#field', text: 'abc' },
+      { readableOrigins: [SHOP_ORIGIN] }
+    );
+
+    expect(typed).toStrictEqual({
+      error:
+        'The target element changed into a sensitive field before the action ran, so it was blocked. Take a new page snapshot and retry.',
+      ok: false,
+    });
+    expect(field.value).toBe('a');
+    expect(keyups).toStrictEqual(['a']);
+    expect(dom.window.document.activeElement).toBe(field);
+  });
+
+  it('blocks scripting slow typing when focus moves to a sensitive field mid-typing', async () => {
+    const { inputElement, session } = createDomScriptingSession(
+      '<body><input id="decoy"><input id="secret" type="password"></body>'
+    );
+    const decoy = inputElement('#decoy');
+    const secret = inputElement('#secret');
+    const keyups: string[] = [];
+
+    decoy.addEventListener('keyup', event => {
+      keyups.push((event as KeyboardEvent).key);
+      secret.focus();
+    });
+
+    const typed = await session.callTool(
+      'browser_type',
+      { slowly: true, target: '#decoy', text: 'abc' },
+      { readableOrigins: [SHOP_ORIGIN] }
+    );
+
+    expect(typed).toStrictEqual({
+      error:
+        'The focused element changed into a sensitive field before the key press ran, so it was blocked. Take a new page snapshot and retry.',
+      ok: false,
+    });
+    expect(decoy.value).toBe('a');
+    expect(keyups).toStrictEqual(['a']);
+  });
+
+  describe('combined probe validation', () => {
+    const plainTarget = JSON.stringify({ probe: { fields: [], paymentFormSubmit: false } });
+    const plainFocus = JSON.stringify({ probe: { fields: [], paymentFormSubmit: false } });
+
+    it('accepts a plain target and a plain or absent focused element', () => {
+      expect(
+        scriptingCombinedProbeProblem(
+          JSON.stringify({ focus: plainFocus, target: plainTarget }),
+          true
+        )
+      ).toBeUndefined();
+      expect(
+        scriptingCombinedProbeProblem(JSON.stringify({ focus: '{}', target: plainTarget }), false)
+      ).toBeUndefined();
+    });
+
+    it.each([
+      ['a non-object answer', 'null'],
+      ['a malformed target', JSON.stringify({ focus: plainFocus, target: 'not-json' })],
+      ['a missing target', JSON.stringify({ focus: plainFocus })],
+      [
+        'a sensitive target',
+        JSON.stringify({
+          focus: plainFocus,
+          target: JSON.stringify({
+            probe: { fields: [{ kind: 'password' }], paymentFormSubmit: false },
+          }),
+        }),
+      ],
+      [
+        'a target without a plain probe',
+        JSON.stringify({ focus: plainFocus, target: JSON.stringify({ probe: null }) }),
+      ],
+    ])('reports the target for %s', (_label, raw) => {
+      expect(scriptingCombinedProbeProblem(raw, true)).toBe('target');
+    });
+
+    it.each([
+      ['malformed focus', { focus: 'not-json', target: plainTarget }, true],
+      ['missing focus', { focus: undefined, target: plainTarget }, true],
+      ['a focus frame', { focus: JSON.stringify({ frameId: 0 }), target: plainTarget }, false],
+      [
+        'a sensitive focus',
+        {
+          focus: JSON.stringify({
+            probe: { fields: [{ kind: 'password' }], paymentFormSubmit: false },
+          }),
+          target: plainTarget,
+        },
+        false,
+      ],
+      [
+        'a focus without a probe while an element is focused',
+        { focus: '{}', target: plainTarget },
+        true,
+      ],
+    ])('reports the focus for %s', (_label, halves, activeElementPresent) => {
+      const raw = JSON.stringify(halves);
+
+      expect(scriptingCombinedProbeProblem(raw, activeElementPresent)).toBe('focus');
+    });
+
+    it('reports the target when the probe marks the payment form as submitted', () => {
+      expect(
+        scriptingCombinedProbeProblem(
+          JSON.stringify({
+            focus: plainFocus,
+            target: JSON.stringify({
+              probe: { fields: [], paymentFormSubmit: true },
+            }),
+          }),
+          false
+        )
+      ).toBe('target');
+    });
+  });
+
   it('fills a form field by executing the injected page code for real', async () => {
     const { session } = createExecutingScriptingSession();
     const { globals, input } = createFakePageGlobals();
@@ -4852,6 +4987,7 @@ const createDomScriptingSession = (html: string) => {
       await withPageGlobals(
         {
           Event: dom.window.Event,
+          HTMLElement: dom.window.HTMLElement,
           HTMLInputElement: dom.window.HTMLInputElement,
           HTMLSelectElement: dom.window.HTMLSelectElement,
           HTMLTextAreaElement: dom.window.HTMLTextAreaElement,

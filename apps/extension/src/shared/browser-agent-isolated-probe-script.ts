@@ -455,11 +455,25 @@ export const runIsolatedAgentProbe = (
     return false;
   };
 
-  const targetPayloadOf = (targetSelector: string): string => {
-    const matches = document.querySelectorAll(targetSelector);
-    const [element] = matches;
+  const targetPayloadOf = (targetSelector: string, targetElement?: unknown): string => {
+    const isElementNode = (value: unknown): value is Element =>
+      // eslint-disable-next-line anti-slop/no-runtime-typeof -- validates the injected element argument at the world boundary
+      typeof value === 'object' && value !== null && 'nodeType' in value && value.nodeType === 1;
+    let element: Element | null = null;
 
-    if (matches.length !== 1 || element === undefined) {
+    if (targetElement !== undefined && targetElement !== null) {
+      if (!isElementNode(targetElement)) {
+        return '{}';
+      }
+
+      element = targetElement;
+    } else {
+      const matches = document.querySelectorAll(targetSelector);
+
+      element = matches.length === 1 ? (matches[0] ?? null) : null;
+    }
+
+    if (element === null) {
       return '{}';
     }
 
@@ -563,7 +577,7 @@ export const runIsolatedAgentProbe = (
   }
 
   if (kind === 'target') {
-    return targetPayloadOf(selector);
+    return targetPayloadOf(selector, target);
   }
 
   if (kind === 'focused') {
@@ -573,7 +587,7 @@ export const runIsolatedAgentProbe = (
   if (kind === 'target-and-focus') {
     return JSON.stringify({
       focus: focusedPayloadOf(),
-      target: targetPayloadOf(selector),
+      target: targetPayloadOf(selector, target),
     });
   }
 

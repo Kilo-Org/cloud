@@ -283,6 +283,7 @@ export function UsageAnalyticsDashboard(props: UsageAnalyticsDashboardProps) {
     usageView,
   } = state;
   const [mobileSidebarOpen, setMobileSidebarOpen] = useState(false);
+  const mobileFiltersButtonRef = useRef<HTMLButtonElement | null>(null);
   const isOrgContext = context === 'organization';
   // Enterprise orgs get the dedicated feature-adoption / AI-usage views. Same
   // pattern as `adminOrg`: a non-null `enterpriseOrg` carries the concrete org
@@ -696,7 +697,17 @@ export function UsageAnalyticsDashboard(props: UsageAnalyticsDashboardProps) {
 
       {showUsageControls && (
         <Sheet open={mobileSidebarOpen} onOpenChange={setMobileSidebarOpen}>
-          <SheetContent side="left" className="w-80 p-0 lg:hidden">
+          <SheetContent
+            side="left"
+            className="w-80 p-0 lg:hidden"
+            onCloseAutoFocus={event => {
+              const trigger = mobileFiltersButtonRef.current;
+              if (trigger?.isConnected) {
+                event.preventDefault();
+                trigger.focus();
+              }
+            }}
+          >
             <SheetHeader className="sr-only">
               <SheetTitle>Filters & Controls</SheetTitle>
             </SheetHeader>
@@ -714,6 +725,7 @@ export function UsageAnalyticsDashboard(props: UsageAnalyticsDashboardProps) {
                 <UsageAnalyticsMobileFilterBar
                   {...analyticsControlsProps}
                   onOpenFilters={() => setMobileSidebarOpen(true)}
+                  filtersButtonRef={mobileFiltersButtonRef}
                 />
                 <UsageAnalyticsToolbar {...analyticsControlsProps} />
               </>

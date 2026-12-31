@@ -702,6 +702,69 @@ describe('SpendAlertsScreen foreground refresh', () => {
     // matches, so the refresh would be a silent no-op.
     expect(vi.mocked(useRouteForegroundRefresh)).toHaveBeenCalledWith([[['spendAlerts']]]);
   });
+
+  it('rebases an untouched form when newer server settings land', async () => {
+    const { renderer, queryClient } = await mountLoaded();
+    const key = ['spendAlerts', 'get', {}];
+
+    await act(async () => {
+      queryClient.setQueryData(
+        key,
+        settingsFixture({
+          rules: [
+            thresholdRule({ threshold: 40, windowHours: 168, emailEnabled: false }),
+            anomalyRule({ multiplierBasisPoints: 300 }),
+          ],
+        })
+      );
+      await new Promise(resolve => {
+        setTimeout(resolve, 0);
+      });
+      await new Promise(resolve => {
+        setTimeout(resolve, 0);
+      });
+    });
+
+    await waitFor(() => fieldByLabel(renderer, LIMIT).props.defaultValue === '40');
+    expect(fieldByLabel(renderer, LIMIT).props.defaultValue).toBe('40');
+    expect(fieldByLabel(renderer, MULTIPLIER).props.defaultValue).toBe('3');
+    expect(byType(renderer, 'SegmentedControl')[0]?.props.value).toBe('168');
+    expect(channelSwitches(renderer, i18n.t('common.email'))[0]?.props.value).toBe(false);
+  });
+
+  it('keeps unsaved edits when newer server settings land', async () => {
+    const { renderer, queryClient } = await mountLoaded();
+    const key = ['spendAlerts', 'get', {}];
+
+    type(renderer, LIMIT, '30');
+    expect(formDraft.save).toHaveBeenLastCalledWith(expect.objectContaining({ threshold: '30' }));
+
+    await act(async () => {
+      queryClient.setQueryData(
+        key,
+        settingsFixture({
+          rules: [thresholdRule({ threshold: 40 }), anomalyRule({ multiplierBasisPoints: 300 })],
+        })
+      );
+      await new Promise(resolve => {
+        setTimeout(resolve, 0);
+      });
+      await new Promise(resolve => {
+        setTimeout(resolve, 0);
+      });
+    });
+
+    await waitFor(() => fieldByLabel(renderer, LIMIT).props.defaultValue === '30');
+    expect(fieldByLabel(renderer, LIMIT).props.defaultValue).toBe('30');
+    expect(fieldByLabel(renderer, MULTIPLIER).props.defaultValue).toBe('2');
+    expect(byType(renderer, 'SegmentedControl')[0]?.props.value).toBe('24');
+
+    press(buttonByVariant(renderer));
+    await waitFor(() => saveMutationFn.mock.calls.length === 1);
+    expect(saveMutationFn.mock.calls[0]?.[0]).toMatchObject({
+      rules: [expect.objectContaining({ threshold: 30 }), expect.objectContaining({})],
+    });
+  });
 });
 
 describe('SpendAlertsScreen retryable states', () => {

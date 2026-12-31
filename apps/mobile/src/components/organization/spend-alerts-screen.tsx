@@ -13,7 +13,7 @@ import { hashKey, useMutation, useQuery, useQueryClient } from '@tanstack/react-
 import * as Haptics from 'expo-haptics';
 import { notificationHaptic, selectionHaptic } from '@/lib/haptics';
 import { useRouter } from 'expo-router';
-import { type ReactNode, useEffect, useRef, useState } from 'react';
+import { type ReactNode, useCallback, useEffect, useMemo, useRef, useState } from 'react';
 import { useTranslation } from 'react-i18next';
 import { ScrollView, View } from 'react-native';
 import { z } from 'zod';
@@ -117,6 +117,22 @@ function windowOptionOr(value: string | undefined, fallback: WindowOption): Wind
     : fallback;
 }
 
+/** Every field the form displays, so server rebases compare the whole form. */
+function formValuesEqual(a: SpendAlertsFormDraft, b: SpendAlertsFormDraft): boolean {
+  return (
+    a.threshold === b.threshold &&
+    a.multiplier === b.multiplier &&
+    a.enabled === b.enabled &&
+    a.thresholdEnabled === b.thresholdEnabled &&
+    a.thresholdEmail === b.thresholdEmail &&
+    a.thresholdPush === b.thresholdPush &&
+    a.windowOption === b.windowOption &&
+    a.anomalyEnabled === b.anomalyEnabled &&
+    a.anomalyEmail === b.anomalyEmail &&
+    a.anomalyPush === b.anomalyPush
+  );
+}
+
 /**
  * The whole form on screen. A language change that flips the text direction
  * reloads the JS bundle without running cleanup, so the typed text and the
@@ -134,6 +150,15 @@ export type SpendAlertsFormDraft = {
   anomalyEmail: boolean;
   anomalyPush: boolean;
 };
+
+/** Whether the draft has valid values for every rule it would submit. */
+function valuesCanSubmit(values: SpendAlertsFormDraft): boolean {
+  return (
+    !values.enabled ||
+    ((!values.thresholdEnabled || parseThreshold(values.threshold) != null) &&
+      (!values.anomalyEnabled || parseMultiplier(values.multiplier) != null))
+  );
+}
 
 const spendAlertsFormDraftSchema = z.object({
   threshold: z.string(),
@@ -363,7 +388,7 @@ function SpendAlertsForm({
   onDraftClear,
 }: SpendAlertsFormProps) {
   const router = useRouter();
-  const { t } = useTranslation();
+  const { t, i18n: activeI18n } = useTranslation();
   // The screen serves both the caller's own account and an organization; the
   // copy alone never says which one an alert watches, so the scope line names
   // the owner. The labels are the shared Account / Organization keys.
@@ -372,20 +397,50 @@ function SpendAlertsForm({
   const threshold = rules?.find(rule => rule.kind === 'threshold');
   const anomaly = rules?.find(rule => rule.kind === 'anomaly');
 
-  // Text lives in refs (iOS: never control an input with state); the switches
-  // and the window picker are state because they render their own value. A
-  // restored draft outranks the stored row for the first value of each: it is
-  // what the person had on screen when the bundle reloaded.
-  const storedThresholdText =
-    threshold?.threshold == null
-      ? ''
-      : formatNumber(threshold.threshold, i18n.language, { useGrouping: false });
-  const storedMultiplierText =
-    anomaly?.multiplierBasisPoints == null
-      ? String(DEFAULT_MULTIPLIER)
-      : formatNumber(anomaly.multiplierBasisPoints / 100, i18n.language, { useGrouping: false });
-  const thresholdRef = useRef(restored?.threshold ?? storedThresholdText);
-  const multiplierRef = useRef(restored?.multiplier ?? storedMultiplierText);
+  // The latest query payload is the canonical server baseline; the form state
+  // is only the draft on screen relative to it. Text lives in refs (iOS: never
+  // control an input with state); the switches and the window picker are state
+  // because they render their own value. A restored draft outranks the stored
+  // row for the first value of each: it is what the person had on screen when
+  // the bundle reloaded.
+  const serverValues: SpendAlertsFormDraft = useMemo(
+    () => ({
+      threshold:
+        threshold?.threshold == null
+          ? ''
+          : formatNumber(threshold.threshold, activeI18n.language, { useGrouping: false }),
+      multiplier:
+        anomaly?.multiplierBasisPoints == null
+          ? String(DEFAULT_MULTIPLIER)
+          : formatNumber(anomaly.multiplierBasisPoints / 100, activeI18n.language, {
+              useGrouping: false,
+            }),
+      enabled: storedEnabled,
+      thresholdEnabled: threshold?.enabled ?? true,
+      thresholdEmail: threshold?.emailEnabled ?? true,
+      thresholdPush: threshold?.pushEnabled ?? false,
+      windowOption: windowOptionFor(threshold?.windowHours),
+      anomalyEnabled: anomaly?.enabled ?? true,
+      anomalyEmail: anomaly?.emailEnabled ?? true,
+      anomalyPush: anomaly?.pushEnabled ?? false,
+    }),
+    [activeI18n.language, anomaly, storedEnabled, threshold]
+  );
+  const restoredValues: SpendAlertsFormDraft | null = useMemo(
+    () =>
+      restored == null
+        ? null
+        : {
+            ...restored,
+            windowOption: windowOptionOr(
+              restored.windowOption,
+              windowOptionFor(threshold?.windowHours)
+            ),
+          },
+    [restored, threshold]
+  );
+  const thresholdRef = useRef(restored?.threshold ?? serverValues.threshold);
+  const multiplierRef = useRef(restored?.multiplier ?? serverValues.multiplier);
 
   const [enabled, setEnabled] = useState(restored?.enabled ?? storedEnabled);
   const [thresholdEnabled, setThresholdEnabled] = useState(
@@ -439,31 +494,52 @@ function SpendAlertsForm({
   // block once so its inputs re-read `defaultValue` — and only while the person
   // has not typed, because their text always wins over a restored draft.
   const [formKey, setFormKey] = useState(0);
-  const touchedRef = useRef(false);
+  // True while the on-screen form differs from the server baseline, either
+  // from a person's edit or from a restored draft that differs from the row.
+  const dirtyRef = useRef(restoredValues != null && !formValuesEqual(restoredValues, serverValues));
   const restoredAppliedRef = useRef(restored != null);
+  const serverBaselineRef = useRef(serverValues);
+  const applyValues = useCallback((values: SpendAlertsFormDraft) => {
+    thresholdRef.current = values.threshold;
+    multiplierRef.current = values.multiplier;
+    setEnabled(values.enabled);
+    setThresholdEnabled(values.thresholdEnabled);
+    setThresholdEmail(values.thresholdEmail);
+    setThresholdPush(values.thresholdPush);
+    setWindowOption(values.windowOption as WindowOption);
+    setAnomalyEnabled(values.anomalyEnabled);
+    setAnomalyEmail(values.anomalyEmail);
+    setAnomalyPush(values.anomalyPush);
+  }, []);
+
+  // Rebase an untouched form when a foreground refresh or cache update lands
+  // newer server settings. Remount the field block so `defaultValue` refreshes.
   useEffect(() => {
-    if (restored == null || touchedRef.current || restoredAppliedRef.current) {
+    if (formValuesEqual(serverBaselineRef.current, serverValues)) {
+      return;
+    }
+    // The latest payload is always the baseline; dirty edits stay on screen
+    // and the next save posts them over this newer baseline.
+    serverBaselineRef.current = serverValues;
+    if (dirtyRef.current) {
+      return;
+    }
+    applyValues(serverValues);
+    setCanSave(valuesCanSubmit(serverValues));
+    setFormKey(key => key + 1);
+  }, [applyValues, serverValues]);
+
+  useEffect(() => {
+    if (restoredValues == null || dirtyRef.current || restoredAppliedRef.current) {
       return;
     }
     restoredAppliedRef.current = true;
-    thresholdRef.current = restored.threshold;
-    multiplierRef.current = restored.multiplier;
-    setEnabled(restored.enabled);
-    setThresholdEnabled(restored.thresholdEnabled);
-    setThresholdEmail(restored.thresholdEmail);
-    setThresholdPush(restored.thresholdPush);
-    setWindowOption(windowOptionOr(restored.windowOption, windowOptionFor(threshold?.windowHours)));
-    setAnomalyEnabled(restored.anomalyEnabled);
-    setAnomalyEmail(restored.anomalyEmail);
-    setAnomalyPush(restored.anomalyPush);
+    applyValues(restoredValues);
+    dirtyRef.current = !formValuesEqual(restoredValues, serverBaselineRef.current);
     setSaved(false);
-    setCanSave(
-      !restored.enabled ||
-        ((!restored.thresholdEnabled || parseThreshold(restored.threshold) != null) &&
-          (!restored.anomalyEnabled || parseMultiplier(restored.multiplier) != null))
-    );
+    setCanSave(valuesCanSubmit(restoredValues));
     setFormKey(key => key + 1);
-  }, [restored, threshold]);
+  }, [applyValues, restoredValues]);
 
   // Every edit persists the whole form, not one field: the stored draft always
   // describes what is on screen, so the restore needs no field-by-field rules.
@@ -481,7 +557,7 @@ function SpendAlertsForm({
     ...update,
   });
   const editDraft = (update: Partial<SpendAlertsFormDraft>) => {
-    touchedRef.current = true;
+    dirtyRef.current = true;
     setSaved(false);
     onDraftChange(currentDraft(update));
   };
@@ -564,6 +640,7 @@ function SpendAlertsForm({
     // it did post is exact.
     const current = buildInput();
     if (current !== null && areStructuredValuesEqual(current, posted)) {
+      dirtyRef.current = false;
       onDraftClear();
     }
   });

@@ -66,29 +66,25 @@ import {
   type ProfileManagementStack,
 } from '@/lib/profile-agent-navigation';
 
-/** Icon per Overview section, matching the section's purpose. */
-const SECTION_ICONS = {
-  variables: KeyRound,
-  commands: Terminal,
-  slashCommands: CornerDownLeft,
-  mcp: Server,
-  skills: Sparkles,
-  instructions: FileText,
-  agents: Bot,
-} satisfies Record<OverviewSectionKey, LucideIcon>;
-
-/** Route builder per Overview section, carrying the profile's context. */
-const SECTION_PATHS = {
-  variables: getProfileVariablesPath,
-  commands: getProfileCommandsPath,
-  slashCommands: getProfileSlashCommandsPath,
-  mcp: getProfileMcpPath,
-  skills: getProfileSkillsPath,
-  instructions: getProfileInstructionsPath,
-  agents: getProfileAgentsPath,
+/** Icon and route builder per Overview section, keyed by the catalog keys. */
+const SECTION_CONFIG = {
+  variables: { icon: KeyRound, path: getProfileVariablesPath },
+  commands: { icon: Terminal, path: getProfileCommandsPath },
+  slashCommands: { icon: CornerDownLeft, path: getProfileSlashCommandsPath },
+  mcp: { icon: Server, path: getProfileMcpPath },
+  skills: { icon: Sparkles, path: getProfileSkillsPath },
+  instructions: { icon: FileText, path: getProfileInstructionsPath },
+  agents: { icon: Bot, path: getProfileAgentsPath },
 } satisfies Record<
   OverviewSectionKey,
-  (profileId: string, organizationId: string | undefined, stack: ProfileManagementStack) => Href
+  {
+    icon: LucideIcon;
+    path: (
+      profileId: string,
+      organizationId: string | undefined,
+      stack: ProfileManagementStack
+    ) => Href;
+  }
 >;
 
 /**
@@ -275,7 +271,9 @@ export function ProfileOverviewScreen({
               refusal, and replaces the editor. */}
           {errorView ? errorState : null}
 
-          {!profileQuery.isError && profile === undefined ? <ProfileOverviewSkeleton /> : null}
+          {!profileQuery.isError && profile === undefined ? (
+            <ProfileOverviewSkeleton canManage={canManage} />
+          ) : null}
 
           {showContent ? (
             <>
@@ -322,7 +320,7 @@ export function ProfileOverviewScreen({
                   {overviewSectionRows(profile).map(row => (
                     <ConfigureRow
                       key={row.key}
-                      icon={SECTION_ICONS[row.key]}
+                      icon={SECTION_CONFIG[row.key].icon}
                       title={t(row.titleKey)}
                       // The count is a value, so it takes the trailing cell beside
                       // the chevron; a section with nothing in it shows no number
@@ -336,7 +334,7 @@ export function ProfileOverviewScreen({
                         </View>
                       }
                       onPress={() => {
-                        router.push(SECTION_PATHS[row.key](profileId, organizationId, stack));
+                        router.push(SECTION_CONFIG[row.key].path(profileId, organizationId, stack));
                       }}
                     />
                   ))}

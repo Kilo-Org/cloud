@@ -656,6 +656,36 @@ describe('POST /api/auth/uts/dbsc/refresh', () => {
     expect(captured.stack).toContain('    at ');
   });
 
+  test('non-frame stack lines after the error header are stripped from reported refresh errors', async () => {
+    const challenge = mintDbscChallenge(SECRET, dbscRefreshScope(APP, identifier));
+    const validFrame = `    at checkSession (${APP}/api/auth/uts/dbsc/check.js:10:5)`;
+    const failure = new Error('refresh failed at session check');
+    failure.name = 'SessionError';
+    failure.stack = [
+      `SessionError: ${failure.message}`,
+      `sensitive continuation ${SECRET}`,
+      `at unindented ${SESSION_COOKIE}`,
+      validFrame,
+      `    not-a-frame ${GENERATION}`,
+    ].join('\n');
+    checkSession.mockRejectedValue(failure);
+
+    const response = await post(refresh, REFRESH_URL, {
+      'sec-secure-session-id': identifier,
+      'secure-session-response': refreshProof(challenge),
+    });
+
+    expect(response.status).toBe(503);
+    expect(await response.json()).toEqual({ error: 'unavailable' });
+    expect(captureException).toHaveBeenCalledTimes(1);
+    const captured = capturedRefreshError('SessionError', 'check_session');
+    expect(captured.stack).toBe(`SessionError: DBSC refresh failed\n${validFrame}`);
+    expect(captured.stack).not.toContain(SECRET);
+    expect(captured.stack).not.toContain(SESSION_COOKIE);
+    expect(captured.stack).not.toContain(GENERATION);
+    expect(captured.stack).not.toContain('not-a-frame');
+  });
+
   test('a secret read failure is attributed to read_secret', async () => {
     const failure = new Error(`secret=${SECRET}`);
     jest.mocked(readNextAuthSecret).mockRejectedValue(failure);

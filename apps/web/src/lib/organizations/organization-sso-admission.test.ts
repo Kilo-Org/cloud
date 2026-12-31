@@ -175,6 +175,17 @@ describe('browserSsoProofFromAuth', () => {
       workosOrganizationId: 'workos_1',
     });
   });
+
+  it('treats a source organization alone as browser-session provenance', () => {
+    expect(
+      browserSsoProofFromAuth({
+        ssoSourceOrganizationId: 'ORG_1',
+      })
+    ).toEqual({
+      kind: 'browser',
+      kiloSourceOrganizationId: 'org_1',
+    });
+  });
 });
 
 describe('resolveEffectiveOrganizationSsoPoliciesOrThrow', () => {

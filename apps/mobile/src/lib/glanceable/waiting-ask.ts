@@ -81,6 +81,11 @@ export type WaitingAsk = {
   cloudAgentSessionId?: string | null;
 };
 
+/** Composite ask identity (empty for no ask); excludes heartbeat `recordedAt`. */
+export function waitingAskIdentity(ask: WaitingAsk | null): string {
+  return ask === null ? '' : `${ask.kiloSessionId}|${ask.status}|${ask.statusUpdatedAt ?? ''}`;
+}
+
 /**
  * Whether two asks name the same durable state. `recordedAt` moves on every
  * heartbeat and is the only field ignored: a re-record that changes nothing

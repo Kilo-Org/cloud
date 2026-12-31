@@ -1,12 +1,15 @@
 import assert from 'node:assert/strict';
 import { execFileSync, spawn, spawnSync } from 'node:child_process';
+import { createHash } from 'node:crypto';
 import {
   chmodSync,
   existsSync,
   mkdirSync,
   mkdtempSync,
   readFileSync,
+  readdirSync,
   rmSync,
+  symlinkSync,
   writeFileSync,
 } from 'node:fs';
 import { tmpdir } from 'node:os';
@@ -19,6 +22,8 @@ import { buildNativePlan } from './kwf-plan.mjs';
 import {
   MAX_ANNOTATIONS,
   MAX_RESULT_BYTES,
+  computeTtscPluginKey,
+  computeTtscPluginKeys,
   executeTask,
   parseFailureAnnotations,
   resolveTaskCommand,
@@ -44,6 +49,7 @@ const TASK_FIXTURE_WORKSPACES = [
   ['services/session-sync', 'cloudflare-session-sync', []],
   ['services/sts', 'cloudflare-sts', []],
   ['services/uts', 'cloudflare-uts', []],
+  ['services/kilo-mcp', 'kilo-mcp', []],
   ['services/auto-routing', 'auto-routing', []],
   ['services/auto-routing-benchmark', 'auto-routing-benchmark', []],
 ];
@@ -178,6 +184,79 @@ function writeValidSeed(dir) {
   return { manifestPath, storeDir, versionDir };
 }
 
+function writePluginCacheFixtureFiles(workDir) {
+  const write = (rel, body) => {
+    const target = join(workDir, rel);
+    mkdirSync(dirname(target), { recursive: true });
+    writeFileSync(target, body);
+  };
+  write('.github/actions/ttsc-plugin-cache/action.yml', 'name: fixture\n');
+  write('scripts/ttsc-plugin-key.mjs', '// fixture\n');
+  write('scripts/build-key-inputs.mjs', '// fixture\n');
+  write('pnpm-workspace.yaml', "packages:\n  - 'packages/*'\n");
+  write(
+    'pnpm-lock.yaml',
+    [
+      "lockfileVersion: '9.0'",
+      'importers:',
+      '  packages/harness-sdk:',
+      '    dependencies:',
+      '      ttsc: 1.0.0',
+      '      typia: 1.0.0',
+      "      '@ttsc/unplugin': 1.0.0",
+      '      typescript: 1.0.0',
+      'snapshots:',
+      '  ttsc@1.0.0: {}',
+      '  typia@1.0.0: {}',
+      "  '@ttsc/unplugin@1.0.0': {}",
+      '  typescript@1.0.0: {}',
+      'packages:',
+      '  ttsc@1.0.0: {}',
+      '  typia@1.0.0: {}',
+      "  '@ttsc/unplugin@1.0.0': {}",
+      '  typescript@1.0.0: {}',
+      '',
+    ].join('\n')
+  );
+}
+
+function makePluginCacheWorkDir(name, body) {
+  const workDir = join(rootDir, name);
+  mkdirSync(workDir, { recursive: true });
+  writePluginCacheFixtureFiles(workDir);
+  writeFileSync(
+    join(workDir, 'package.json'),
+    `${JSON.stringify(
+      {
+        name: `${name}-fixture`,
+        private: true,
+        scripts: { 'format:check': 'node plugins.js' },
+      },
+      null,
+      2
+    )}\n`
+  );
+  writeFileSync(join(workDir, 'plugins.js'), body);
+  return workDir;
+}
+
+function withPluginCacheEnv(cacheDir, callback) {
+  const previous = process.env.KWF_TTSC_PLUGIN_CACHE_DIR;
+  process.env.KWF_TTSC_PLUGIN_CACHE_DIR = cacheDir;
+  const restore = () => {
+    if (previous === undefined) delete process.env.KWF_TTSC_PLUGIN_CACHE_DIR;
+    else process.env.KWF_TTSC_PLUGIN_CACHE_DIR = previous;
+  };
+  try {
+    const result = callback();
+    if (result && typeof result.then === 'function') return result.finally(restore);
+    restore();
+    return result;
+  } catch (error) {
+    restore();
+    throw error;
+  }
+}
 function withSeedEnv(manifestPath, storeDir, callback) {
   const previousManifest = process.env.KWF_SEED_MANIFEST_PATH;
   const previousStore = process.env.KWF_SEED_STORE_DIR;
@@ -287,8 +366,22 @@ test('every emitted plan task input resolves through the fixed dispatcher allowl
     )
   );
   assert.ok(pythonTask, 'full plan includes the auto-routing-benchmark python suite');
-  assert.equal(resolvedFull.get(pythonTask.key).supported, false);
-  assert.match(resolvedFull.get(pythonTask.key).unsupportedReason, /profile isolated|Python/i);
+  assert.equal(pythonTask.profile, 'normal');
+  assert.equal(resolvedFull.get(pythonTask.key).supported, true);
+  const mcpTask = fullPlan.tasks.find(task =>
+    task.input.members?.some(member => member.name === 'kilo-mcp')
+  );
+  assert.ok(mcpTask, 'full plan includes the kilo-mcp workspace');
+  assert.equal(mcpTask.profile, 'normal');
+  assert.equal(resolvedFull.get(mcpTask.key).supported, true);
+  const utsRepoTask = fullPlan.tasks.find(task =>
+    task.input.members?.some(
+      member => member.name === 'cloudflare-uts' && member.suite === 'repo-script'
+    )
+  );
+  assert.ok(utsRepoTask, 'full plan includes the cloudflare-uts repo-script suite');
+  assert.equal(utsRepoTask.profile, 'normal');
+  assert.equal(resolvedFull.get(utsRepoTask.key).supported, true);
 
   // Pull request catalog plan also emits catalog-pr and a related web shard.
   git(['reset', '--quiet', '--hard', base]);
@@ -348,7 +441,8 @@ test('every emitted plan task input resolves through the fixed dispatcher allowl
   for (const task of extPlan.tasks.filter(entry =>
     entry.input.members?.some(member => member.name === 'kilo-extension')
   )) {
-    assert.equal(resolvedExt.get(task.key).supported, false);
+    assert.equal(task.profile, 'normal');
+    assert.equal(resolvedExt.get(task.key).supported, true);
   }
   const extensionShard = resolveTaskCommand(
     {
@@ -371,6 +465,84 @@ test('every emitted plan task input resolves through the fixed dispatcher allowl
     command: 'pnpm',
     args: ['--filter', 'kilo-extension', 'exec', 'vitest', 'run', '--shard=1/2'],
   });
+});
+
+test('workspace-packed-bin preserves the extra workflow steps for standalone workspaces', () => {
+  const resolveMembers = members =>
+    resolveTaskCommand({
+      version: 1,
+      taskKey: 'ci/workspace-tests/extra-steps',
+      suite: 'ci',
+      profile: 'normal',
+      input: { kind: 'workspace-packed-bin', bin: null, members },
+    });
+  const stepsAfterInstall = command => command.steps.slice(1);
+  assert.deepEqual(
+    stepsAfterInstall(resolveMembers([{ name: 'kilo-mcp', dir: 'services/kilo-mcp' }])),
+    [
+      { command: 'pnpm', args: ['--filter', 'kilo-mcp', 'test'] },
+      { command: 'pnpm', args: ['--filter', 'kilo-mcp', 'conformance'] },
+    ]
+  );
+  assert.deepEqual(
+    stepsAfterInstall(
+      resolveMembers([{ name: '@kilocode/github-egress', dir: 'services/github-egress' }])
+    ),
+    [
+      { command: 'pnpm', args: ['--filter', '@kilocode/github-egress', 'test'] },
+      {
+        command: 'pnpm',
+        args: ['--filter', '@kilocode/github-egress', 'test:aws-templates'],
+      },
+    ]
+  );
+  assert.deepEqual(
+    stepsAfterInstall(
+      resolveMembers([
+        {
+          name: 'cloudflare-session-ingest',
+          dir: 'services/session-ingest',
+          heartbeatResponsible: true,
+        },
+      ])
+    ),
+    [
+      { command: 'pnpm', args: ['--filter', 'cloudflare-session-ingest', 'test'] },
+      {
+        command: 'pnpm',
+        args: [
+          '--filter',
+          'cloudflare-session-ingest',
+          'run',
+          'test:integration',
+          'test/integration/user-connection-attachment.test.ts',
+        ],
+      },
+    ]
+  );
+  for (const member of [
+    {
+      name: 'cloudflare-session-ingest',
+      dir: 'services/session-ingest',
+      heartbeatResponsible: false,
+    },
+    { name: 'cloudflare-session-ingest', dir: 'services/session-ingest' },
+  ]) {
+    assert.deepEqual(stepsAfterInstall(resolveMembers([member])), [
+      { command: 'pnpm', args: ['--filter', 'cloudflare-session-ingest', 'test'] },
+    ]);
+  }
+  assert.throws(
+    () =>
+      resolveMembers([
+        {
+          name: 'cloudflare-session-ingest',
+          dir: 'services/session-ingest',
+          heartbeatResponsible: 'yes',
+        },
+      ]),
+    /heartbeatResponsible must be a boolean/
+  );
 });
 
 test('resolveTaskCommand rejects unknown kinds, shell strings and invalid shard indices', () => {
@@ -1427,6 +1599,24 @@ test('kwf-task argv, cwd and env contracts mirror the real workflow steps', () =
     '@kilocode/worker-utils',
     'test:postgres',
   ]);
+  assert.equal(
+    workerUtils.steps.at(-2).env.POSTGRES_URL,
+    'postgresql://postgres:postgres@localhost:5432/postgres'
+  );
+  assert.equal(workerUtils.steps.at(-2).env.NODE_ENV, 'development');
+  assert.equal(
+    workerUtils.steps.at(-1).env.POSTGRES_URL,
+    'postgresql://postgres:postgres@localhost:5432/postgres'
+  );
+  assert.equal(workerUtils.steps.at(-1).env.NODE_ENV, 'test');
+  for (const suite of ['container-usage', 'session-ingest-pg', 'session-ingest-do']) {
+    const resolvedDb = resolveTaskCommand(task({ input: { kind: 'test-scripts-db', suite } }));
+    assert.equal(
+      resolvedDb.steps.at(-1).env.POSTGRES_URL,
+      'postgresql://postgres:postgres@localhost:5432/postgres',
+      `test-scripts-db/${suite} must pass POSTGRES_URL`
+    );
+  }
   const mobileTest = resolveTaskCommand(
     task({ input: { kind: 'mobile-test-shard', shard: 1, total: 16 } })
   );
@@ -1459,8 +1649,24 @@ test('kwf-task argv, cwd and env contracts mirror the real workflow steps', () =
     }),
     options
   );
-  assert.equal(python.supported, false);
-  assert.match(python.unsupportedReason, /Python/i);
+  assert.equal(python.supported, true);
+  assert.deepEqual(python.steps.slice(1), [
+    { command: 'python3', args: ['-m', 'venv', '/tmp/auto-routing-python-venv'] },
+    {
+      command: '/tmp/auto-routing-python-venv/bin/pip',
+      args: [
+        'install',
+        '--quiet',
+        '-r',
+        'services/auto-routing-benchmark/repo-study/requirements.txt',
+      ],
+    },
+    {
+      command: 'pnpm',
+      args: ['--filter', 'auto-routing-benchmark', 'run', 'test:python'],
+      env: { AUTO_ROUTING_PYTHON_VENV: '/tmp/auto-routing-python-venv' },
+    },
+  ]);
   assert.ok(ci.includes('pnpm --filter auto-routing-benchmark run test:python'));
 });
 
@@ -1958,4 +2164,215 @@ process.exit(0);
     !absent.invocations[0].some(arg => arg.startsWith('--config.store-dir=')),
     'seed-absent install has no store directory'
   );
+});
+
+const pluginRestoreBody = [
+  "const { existsSync, readFileSync } = require('node:fs');",
+  "const file = 'node_modules/.cache/ttsc/plugins/marker.txt';",
+  "console.log(existsSync(file) ? `restored:${readFileSync(file, 'utf8').trim()}` : 'restored-miss');",
+  '',
+].join('\n');
+
+const pluginWriterBody = [
+  "const { mkdirSync, writeFileSync } = require('node:fs');",
+  "mkdirSync('node_modules/.cache/ttsc/plugins', { recursive: true });",
+  'writeFileSync(\'node_modules/.cache/ttsc/plugins/compiled-plugin.json\', \'{"kind":"plugin"}\\n\');',
+  "console.log('built plugin');",
+  '',
+].join('\n');
+
+test('computeTtscPluginKey matches the documented zero-dependency lockfile hash', () => {
+  const workDir = join(rootDir, 'ttsc-key-no-yaml');
+  mkdirSync(workDir, { recursive: true });
+  writePluginCacheFixtureFiles(workDir);
+  assert.equal(existsSync(join(workDir, 'node_modules', 'js-yaml', 'package.json')), false);
+  const expected = createHash('sha256');
+  expected.update(`${process.platform}\0${process.arch}\0${process.version}\0`);
+  for (const relativePath of [
+    'pnpm-lock.yaml',
+    'scripts/ttsc-plugin-key.mjs',
+    'scripts/build-key-inputs.mjs',
+    '.github/actions/ttsc-plugin-cache/action.yml',
+  ]) {
+    expected
+      .update(relativePath)
+      .update('\0')
+      .update(readFileSync(join(workDir, relativePath)))
+      .update('\0');
+  }
+  const key = computeTtscPluginKey(workDir);
+  assert.match(key, /^[0-9a-f]{64}$/);
+  assert.equal(key, expected.digest('hex'));
+  assert.equal(computeTtscPluginKey(workDir), key, 'the fallback key is deterministic');
+  assert.deepEqual(computeTtscPluginKeys(workDir), [key]);
+  const lockfile = readFileSync(join(workDir, 'pnpm-lock.yaml'), 'utf8');
+  writeFileSync(join(workDir, 'pnpm-lock.yaml'), `${lockfile}# dependency change\n`);
+  assert.notEqual(computeTtscPluginKey(workDir), key, 'the key covers pnpm-lock.yaml');
+});
+
+test('executeTask restores the ttsc plugin cache read-only from closure and fallback keys', async () => {
+  const cacheDir = join(rootDir, 'ttsc-cache');
+  mkdirSync(cacheDir, { recursive: true });
+  const closureKey = 'a'.repeat(64);
+  const closureWorkDir = makePluginCacheWorkDir('ttsc-closure-hit', pluginRestoreBody);
+  writeFileSync(
+    join(closureWorkDir, 'scripts', 'ttsc-plugin-key.mjs'),
+    `console.log('key=${closureKey}');\n`
+  );
+  mkdirSync(join(closureWorkDir, 'node_modules', 'js-yaml'), { recursive: true });
+  writeFileSync(
+    join(closureWorkDir, 'node_modules', 'js-yaml', 'package.json'),
+    '{"name":"js-yaml"}\n'
+  );
+  mkdirSync(join(cacheDir, closureKey, 'plugins'), { recursive: true });
+  writeFileSync(join(cacheDir, closureKey, '.ready'), '');
+  writeFileSync(join(cacheDir, closureKey, 'plugins', 'marker.txt'), 'closure\n');
+  assert.deepEqual(computeTtscPluginKeys(closureWorkDir), [
+    closureKey,
+    computeTtscPluginKey(closureWorkDir),
+  ]);
+  const cacheBefore = readdirSync(cacheDir).sort();
+  const closureResult = await withPluginCacheEnv(cacheDir, () =>
+    executeTask(installTask({ kind: 'format-check' }), { cwd: closureWorkDir, stream: false })
+  );
+  assert.equal(closureResult.status, 'success');
+  assert.ok(closureResult.outputTail.includes('restored:closure'));
+  assert.deepEqual(readdirSync(cacheDir).sort(), cacheBefore, 'restore never writes to the cache');
+
+  const fallbackWorkDir = makePluginCacheWorkDir('ttsc-fallback-hit', pluginRestoreBody);
+  assert.equal(existsSync(join(fallbackWorkDir, 'node_modules', 'js-yaml', 'package.json')), false);
+  const fallbackKey = computeTtscPluginKey(fallbackWorkDir);
+  mkdirSync(join(cacheDir, fallbackKey, 'plugins'), { recursive: true });
+  writeFileSync(join(cacheDir, fallbackKey, '.ready'), '');
+  writeFileSync(join(cacheDir, fallbackKey, 'plugins', 'marker.txt'), 'fallback\n');
+  const fallbackCacheBefore = readdirSync(cacheDir).sort();
+  const stderrChunks = [];
+  const origWrite = process.stderr.write.bind(process.stderr);
+  process.stderr.write = (chunk, ...rest) => {
+    stderrChunks.push(String(chunk));
+    return origWrite(chunk, ...rest);
+  };
+  let fallbackResult;
+  try {
+    fallbackResult = await withPluginCacheEnv(cacheDir, () =>
+      executeTask(installTask({ kind: 'format-check' }), { cwd: fallbackWorkDir, stream: false })
+    );
+  } finally {
+    process.stderr.write = origWrite;
+  }
+  assert.equal(fallbackResult.status, 'success');
+  assert.ok(fallbackResult.outputTail.includes('restored:fallback'));
+  assert.ok(
+    stderrChunks
+      .join('')
+      .includes(`kwf-task: ttsc plugin cache: hit key=${fallbackKey.slice(0, 12)}`),
+    'fallback restore logs cache hit key prefix'
+  );
+  assert.deepEqual(
+    readdirSync(cacheDir).sort(),
+    fallbackCacheBefore,
+    'fallback restore never writes to the cache'
+  );
+
+  const readOnlyCacheDir = join(rootDir, 'ttsc-cache-readonly');
+  mkdirSync(readOnlyCacheDir, { recursive: true });
+  const writer = makePluginCacheWorkDir('ttsc-writer', pluginWriterBody);
+  const writeResult = await withPluginCacheEnv(readOnlyCacheDir, () =>
+    executeTask(installTask({ kind: 'format-check' }), { cwd: writer, stream: false })
+  );
+  assert.equal(writeResult.status, 'success');
+  assert.ok(writeResult.outputTail.includes('built plugin'));
+  assert.deepEqual(
+    readdirSync(readOnlyCacheDir),
+    [],
+    'executeTask never writes to KWF_TTSC_PLUGIN_CACHE_DIR on success'
+  );
+
+  // Key computation failures stay fail-open: the passing task still succeeds.
+  const broken = join(rootDir, 'ttsc-broken');
+  mkdirSync(broken, { recursive: true });
+  writeFileSync(
+    join(broken, 'package.json'),
+    `${JSON.stringify(
+      {
+        name: 'ttsc-broken-fixture',
+        private: true,
+        scripts: { 'format:check': 'node ok.js' },
+      },
+      null,
+      2
+    )}\n`
+  );
+  writeFileSync(join(broken, 'ok.js'), "console.log('broken ok');\n");
+  const brokenResult = await withPluginCacheEnv(readOnlyCacheDir, () =>
+    executeTask(installTask({ kind: 'format-check' }), { cwd: broken, stream: false })
+  );
+  assert.equal(brokenResult.status, 'success');
+});
+
+test('executeTask rejects symlinked ttsc cache data and cleans restore staging on failure', async () => {
+  const cacheDir = join(rootDir, 'ttsc-cache-symlink');
+  mkdirSync(cacheDir, { recursive: true });
+  const workDir = makePluginCacheWorkDir('ttsc-symlink-source', pluginRestoreBody);
+  const key = computeTtscPluginKey(workDir);
+  const entryDir = join(cacheDir, key);
+  mkdirSync(join(entryDir, 'plugins'), { recursive: true });
+  writeFileSync(join(entryDir, '.ready'), '');
+  const outside = join(rootDir, 'ttsc-outside.txt');
+  writeFileSync(outside, 'outside-secret\n');
+  symlinkSync(outside, join(entryDir, 'plugins', 'evil.txt'));
+  const targetDir = join(workDir, 'node_modules', '.cache', 'ttsc', 'plugins');
+  mkdirSync(targetDir, { recursive: true });
+  writeFileSync(join(targetDir, 'existing.txt'), 'existing\n');
+  const result = await withPluginCacheEnv(cacheDir, () =>
+    executeTask(installTask({ kind: 'format-check' }), { cwd: workDir, stream: false })
+  );
+  assert.equal(result.status, 'success');
+  assert.ok(result.outputTail.includes('restored-miss'));
+  assert.equal(readFileSync(join(targetDir, 'existing.txt'), 'utf8'), 'existing\n');
+  assert.equal(readFileSync(outside, 'utf8'), 'outside-secret\n');
+  const ttscDir = join(workDir, 'node_modules', '.cache', 'ttsc');
+  assert.ok(
+    readdirSync(ttscDir).every(entry => !entry.startsWith('.plugins-restore-')),
+    'restore staging directory is cleaned up on failure'
+  );
+
+  const realCacheDir = join(rootDir, 'ttsc-cache-real');
+  mkdirSync(realCacheDir, { recursive: true });
+  const symlinkWorkDir = makePluginCacheWorkDir('ttsc-symlink-cache', pluginRestoreBody);
+  const symlinkKey = computeTtscPluginKey(symlinkWorkDir);
+  mkdirSync(join(realCacheDir, symlinkKey, 'plugins'), { recursive: true });
+  writeFileSync(join(realCacheDir, symlinkKey, '.ready'), '');
+  writeFileSync(join(realCacheDir, symlinkKey, 'plugins', 'marker.txt'), 'via-symlink\n');
+  const cacheLink = join(rootDir, 'ttsc-cache-link');
+  symlinkSync(realCacheDir, cacheLink, 'dir');
+  const symlinkCacheResult = await withPluginCacheEnv(cacheLink, () =>
+    executeTask(installTask({ kind: 'format-check' }), { cwd: symlinkWorkDir, stream: false })
+  );
+  assert.equal(symlinkCacheResult.status, 'success');
+  assert.ok(symlinkCacheResult.outputTail.includes('restored-miss'));
+  assert.equal(
+    existsSync(join(symlinkWorkDir, 'node_modules', '.cache', 'ttsc', 'plugins', 'marker.txt')),
+    false,
+    'symlinked cache directory is ignored'
+  );
+});
+
+test('executeTask never writes ttsc plugins from a failing task', async () => {
+  const cacheDir = join(rootDir, 'ttsc-cache-failure');
+  mkdirSync(cacheDir, { recursive: true });
+  const failBody = [
+    "const { mkdirSync, writeFileSync } = require('node:fs');",
+    "mkdirSync('node_modules/.cache/ttsc/plugins', { recursive: true });",
+    "writeFileSync('node_modules/.cache/ttsc/plugins/partial.bin', 'partial\\n');",
+    'process.exit(1);',
+    '',
+  ].join('\n');
+  const workDir = makePluginCacheWorkDir('ttsc-failing', failBody);
+  const result = await withPluginCacheEnv(cacheDir, () =>
+    executeTask(installTask({ kind: 'format-check' }), { cwd: workDir, stream: false })
+  );
+  assert.equal(result.status, 'failure');
+  assert.equal(existsSync(join(workDir, 'node_modules/.cache/ttsc/plugins/partial.bin')), true);
+  assert.deepEqual(readdirSync(cacheDir), [], 'no cache entry or staging directory is written');
 });

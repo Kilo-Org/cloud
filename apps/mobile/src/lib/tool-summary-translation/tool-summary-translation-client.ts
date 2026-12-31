@@ -4,6 +4,17 @@ import { FEATURE_HEADER, type FeatureValue } from '@kilocode/app-shared/platform
 import { isSupportedLanguage, LANGUAGE_ENDONYMS } from '@/i18n/languages';
 import { gatewayAccessToken, gatewayOrigin } from '@/lib/auth/uts-api';
 import { readOrganizationSelection } from '@/lib/organization-selection-storage';
+import {
+  TOOL_SUMMARY_TRANSLATION_MAX_BATCH_CHARS as MAX_BATCH_CHARS,
+  TOOL_SUMMARY_TRANSLATION_MAX_BATCH_TEXTS as MAX_BATCH_TEXTS,
+  TOOL_SUMMARY_TRANSLATION_MAX_TEXT_LENGTH,
+  TOOL_SUMMARY_TRANSLATION_MAX_TRANSLATION_LENGTH,
+} from '@/lib/tool-summary-translation/tool-summary-translation-limits';
+
+export {
+  TOOL_SUMMARY_TRANSLATION_MAX_TEXT_LENGTH,
+  TOOL_SUMMARY_TRANSLATION_MAX_TRANSLATION_LENGTH,
+} from '@/lib/tool-summary-translation/tool-summary-translation-limits';
 
 /**
  * The single Kilo gateway entry point for tool-summary translation, one
@@ -23,14 +34,6 @@ import { readOrganizationSelection } from '@/lib/organization-selection-storage'
 
 export const TOOL_SUMMARY_TRANSLATION_TIMEOUT_MS = 15_000;
 
-/** Longest single summary text accepted at the gateway boundary. */
-export const TOOL_SUMMARY_TRANSLATION_MAX_TEXT_LENGTH = 500;
-/** Total source characters one batch may carry. */
-const MAX_BATCH_CHARS = 4000;
-/** Most distinct texts one batch may carry. */
-const MAX_BATCH_TEXTS = 20;
-/** Longest single translated entry accepted from the model. */
-export const TOOL_SUMMARY_TRANSLATION_MAX_TRANSLATION_LENGTH = 2000;
 /** Bounds for the completion budget sent with each request. */
 const MIN_MAX_TOKENS = 128;
 const MAX_MAX_TOKENS = 8192;

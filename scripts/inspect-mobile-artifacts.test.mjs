@@ -15,6 +15,7 @@ import {
   bundleBufferHasDebugId,
   inspectJsBundles,
 } from './inspect-mobile-artifacts.mjs';
+import { PERMISSION_PROMPT_PLIST_KEYS } from '../apps/mobile/src/i18n/permission-prompt-locales.ts';
 
 const SENTINEL_ENTRY = 'base/res/raw/zz_unused_shrink_sentinel';
 // Independent of both the inspector and permission-prompt-copy.json so a
@@ -203,6 +204,13 @@ writeFileSync(process.argv.at(-1), 'fixture download');`
   assert.match(result.stderr, /cannot verify bundletool: SHA-256 must be/);
   assert.equal(result.javaCalled, false);
   assert.doesNotMatch(result.stderr, /Info\.plist must contain/);
+});
+
+test('required iOS permission usage descriptions match the canonical permission prompt keys', () => {
+  assert.deepEqual(
+    [...PERMISSION_PROMPT_PLIST_KEYS].sort(),
+    [...REQUIRED_USAGE_DESCRIPTIONS].sort()
+  );
 });
 
 test('inspection rejects a missing iOS permission usage description for every key', () => {

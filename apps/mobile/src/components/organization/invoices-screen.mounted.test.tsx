@@ -56,7 +56,7 @@ const boundaryState = vi.hoisted(() => ({
 const invoicesQueryKeySentinel = vi.hoisted(
   () => [['organizations', 'invoicesPageSentinel']] as const
 );
-vi.mock('@/lib/organization/invoices-query-key', () => ({
+vi.mock('@/lib/invoices-query-key', () => ({
   ORGANIZATION_INVOICES_QUERY_KEY: invoicesQueryKeySentinel,
 }));
 

@@ -6,7 +6,7 @@ import { OrganizationBoundary } from '@/components/organization/organization-bou
 import { useRouteForegroundRefresh } from '@/lib/hooks/use-route-foreground-refresh';
 import { useOrgBoundary, useOrgInvoicesPage } from '@/lib/hooks/use-organization-queries';
 import { ORGANIZATION_HUB_PATH } from '@/lib/organization-navigation';
-import { ORGANIZATION_INVOICES_QUERY_KEY } from '@/lib/organization/invoices-query-key';
+import { ORGANIZATION_INVOICES_QUERY_KEY } from '@/lib/invoices-query-key';
 import { reconcileFirstPage } from '@/lib/query/infinite-retention';
 
 async function reconcileStaleOrganizationInvoices(queryClient: QueryClient): Promise<void> {

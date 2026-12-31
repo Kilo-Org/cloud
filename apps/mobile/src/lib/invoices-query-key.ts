@@ -7,8 +7,9 @@ import { trpcClient } from '@/lib/trpc';
 const trpcOptions = createTRPCOptionsProxy<MobileRouter>({ client: trpcClient, queryClient });
 
 /**
- * The generated tRPC query key prefix for `organizations.invoicesPage`, shared
- * by the invoices screen's foreground refresh and the profile layout's
- * foreground-refresh exclusion list.
+ * The generated tRPC query key prefixes for the invoice reads, shared by the
+ * invoice screens' foreground refresh and the profile layout's foreground-refresh
+ * exclusion list.
  */
 export const ORGANIZATION_INVOICES_QUERY_KEY = trpcOptions.organizations.invoicesPage.pathKey();
+export const PERSONAL_INVOICES_QUERY_KEY = trpcOptions.user.invoicesPage.pathKey();

@@ -18,7 +18,10 @@ import { PersonalInvoicesFixture } from './personal-invoices-fixture';
 // are hoisted above static imports, so this one imports lazily.
 vi.mock('@/lib/trpc', async () => {
   const { createTRPCContext } = await import('@trpc/tanstack-react-query');
-  return createTRPCContext<MobileRouter>();
+  return {
+    ...createTRPCContext<MobileRouter>(),
+    trpcClient: {},
+  };
 });
 
 const emptyStates = vi.hoisted(() => ({

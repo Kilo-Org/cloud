@@ -56,7 +56,7 @@ export type TranscriptionClassification =
   | 'server'
   | 'invalid-response';
 
-export type TranscriptionFailureClassification = Exclude<
+type TranscriptionFailureClassification = Exclude<
   TranscriptionClassification,
   'success' | 'no-speech'
 >;

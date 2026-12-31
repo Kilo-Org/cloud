@@ -29,8 +29,8 @@ class HomeWidgetUtsPolicyTest {
     assertTrue(HomeWidgetUtsPolicy.refreshLimited(now + margin - 1, now, margin))
     assertFalse(HomeWidgetUtsPolicy.refreshLimited(now + margin, now, margin))
     assertFalse(HomeWidgetUtsPolicy.refreshLimited(now + margin + 1, now, margin))
-    assertEquals("reuse", HomeWidgetUtsPolicy.status(now + margin, false, now, margin))
-    assertEquals("exchange", HomeWidgetUtsPolicy.status(now + margin, true, now, margin))
+    assertEquals("exchange", HomeWidgetUtsPolicy.status(now + margin, false, now, margin))
+    assertEquals("reuse", HomeWidgetUtsPolicy.status(now + margin, true, now, margin))
   }
 
   @Test

@@ -1,3 +1,4 @@
+/* eslint-disable max-lines -- the layout scope and overview identity share the provider route harness. */
 import {
   QueryClient,
   QueryClientProvider,

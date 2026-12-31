@@ -9,6 +9,7 @@ import { Text as renderText } from '@/components/ui/text';
 import { RemainingCharactersCounter as renderCounter } from '@/components/ui/remaining-characters-counter';
 import { VoiceInputButton, VoiceInputStatus } from '@/components/voice-input-control';
 import { ICON_TARGET_BOX_CLASS } from '@/lib/a11y/tap-target';
+import type * as VoiceInputDraft from '@/lib/voice-input/voice-input-draft';
 
 import '@/i18n';
 import * as ReactI18next from 'react-i18next';
@@ -199,21 +200,37 @@ const sharePrefillControl = vi.hoisted(() => ({
 
 vi.mock('@/lib/share-prefill', () => ({ useSharePrefill: () => sharePrefillControl.current }));
 
-vi.mock('@/lib/voice-input/use-voice-input', () => ({
-  useVoiceInput: () => ({
-    abort: vi.fn(),
-    available: voiceInputAvailable.current,
-    isActive: false,
-    settleBeforeSubmit: vi.fn(),
-    status: 'idle' as const,
-    toggle: vi.fn(),
-  }),
+const voiceHookOptions = vi.hoisted(() => ({
+  current: null as null | {
+    getDraft: () => string;
+    onTranscript: (transcript: string) => void;
+  },
 }));
 
-vi.mock('@/lib/voice-input/voice-input-draft', () => ({
-  applyVoiceDraftToInput: vi.fn(),
-  prepareVoiceInsertion: vi.fn(),
+vi.mock('@/lib/voice-input/use-voice-input', () => ({
+  useVoiceInput: (options: {
+    getDraft: () => string;
+    onTranscript: (transcript: string) => void;
+  }) => {
+    voiceHookOptions.current = options;
+    return {
+      abort: vi.fn(),
+      available: voiceInputAvailable.current,
+      isActive: false,
+      settleBeforeSubmit: vi.fn(),
+      status: 'idle' as const,
+      toggle: vi.fn(),
+    };
+  },
 }));
+
+vi.mock('@/lib/voice-input/voice-input-draft', async importOriginal => {
+  const actual = await importOriginal<typeof VoiceInputDraft>();
+  return {
+    ...actual,
+    applyVoiceDraftToInput: vi.fn(),
+  };
+});
 
 // ── helpers ────────────────────────────────────────────────────────
 type Node = { props?: Record<string, unknown> } | null | undefined | string | number | boolean;
@@ -514,6 +531,35 @@ describe('NewSessionPrompt initialPrompt seed', () => {
     clipboardHintOptions.current?.addText?.('really ');
 
     expect(onChangeTextMock).toHaveBeenCalledWith('fix really the bug');
+  });
+
+  it('pastes at the caret returned by a voice transcript', async () => {
+    const { NewSessionPrompt } = await import('./new-session-prompt');
+
+    onChangeTextMock.mockClear();
+    // eslint-disable-next-line new-cap -- plain function call, matching repo test convention
+    const element = NewSessionPrompt({
+      ...defaultProps(),
+      initialPrompt: 'fix the bug',
+    }) as Node;
+
+    const textInputProps = findElementByType(element, 'TextInput') ?? {};
+    const reportSelection = textInputProps.onSelectionChange as (event: {
+      nativeEvent: { selection: { start: number; end: number } };
+    }) => void;
+    reportSelection({ nativeEvent: { selection: { start: 4, end: 4 } } });
+
+    const voice = voiceHookOptions.current;
+    if (voice === null) {
+      throw new Error('useVoiceInput options were not captured');
+    }
+    voice.getDraft();
+    voice.onTranscript('now');
+    expect(onChangeTextMock).toHaveBeenLastCalledWith('fix now the bug');
+
+    clipboardHintOptions.current?.addText?.('X');
+
+    expect(onChangeTextMock).toHaveBeenLastCalledWith('fix nowX the bug');
   });
 
   it('drops a paste that resolves after the input stopped accepting text', async () => {

@@ -985,6 +985,41 @@ describe('ChatComposer return-sends wiring', () => {
     expect(refSlots.slots[0]?.current).toBe('\n');
     expect(onSendMock).not.toHaveBeenCalled();
   });
+
+  it('inserts a newline at the caret returned by a voice transcript', async () => {
+    returnSendsPref.returnSendsMessage = true;
+    const setNativeProps = vi.fn();
+    const render = await mount(makeProps({}));
+    const inputRefSlot = refSlots.slots[1];
+    if (inputRefSlot === undefined) {
+      throw new Error('TextInput ref slot was not mounted');
+    }
+    inputRefSlot.current = { setNativeProps };
+    requireInputRowOnChangeText(render)('Hello world');
+    const rowProps = findInputRowProps(render);
+    const onSelectionChange = rowProps?.onSelectionChange as
+      | ((event: { nativeEvent: { selection: { start: number; end: number } } }) => void)
+      | undefined;
+    if (onSelectionChange === undefined) {
+      throw new Error('ChatComposerInputRow element did not carry an onSelectionChange handler');
+    }
+    onSelectionChange({ nativeEvent: { selection: { start: 2, end: 2 } } });
+
+    const voice = voiceHookOptions.current;
+    if (voice === null) {
+      throw new Error('useVoiceInput options were not captured');
+    }
+    voice.getDraft();
+    voice.onTranscript('dear');
+
+    const onInsertNewline = rowProps?.onInsertNewline as (() => void) | undefined;
+    if (onInsertNewline === undefined) {
+      throw new Error('ChatComposerInputRow element did not carry an onInsertNewline handler');
+    }
+    onInsertNewline();
+
+    expect(refSlots.slots[0]?.current).toBe('He dear\n llo world');
+  });
 });
 
 describe('ChatComposer goal compose mode', () => {

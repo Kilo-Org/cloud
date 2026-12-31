@@ -30,6 +30,25 @@ const listStyle = { flex: 1 } satisfies ViewStyle;
 /** One navigation step in the in-sheet drill/Back stack. */
 type NavFrame = { path: string; title: string };
 
+/**
+ * Derive the drill frames from the canonical listing path so a reopen at a
+ * child shows the child's name as the title and Back returns to its parent,
+ * while a reopen at launch stays a single frame (Back hidden). The CLI returns
+ * each entry's `path` as a POSIX-relative path whose last segment is its
+ * `name`, so the segment is the correct frame title.
+ */
+function buildFrames(projectName: string, currentPath: string): NavFrame[] {
+  const frames: NavFrame[] = [{ path: '', title: projectName }];
+  if (currentPath) {
+    let prefix = '';
+    for (const segment of currentPath.split('/')) {
+      prefix = prefix ? `${prefix}/${segment}` : segment;
+      frames.push({ path: prefix, title: segment });
+    }
+  }
+  return frames;
+}
+
 export default function FolderPickerScreen() {
   const router = useRouter();
   const colors = useThemeColors();
@@ -39,26 +58,7 @@ export default function FolderPickerScreen() {
   const [bridge] = useState(() => folderPickerSlot.get(UNFENCED_ROUTE_KEY));
   const bridgeRef = useRef(bridge);
   useRouteRegistry(UNFENCED_ROUTE_KEY);
-  // Build the drill stack from the bridge so a reopen at a child shows the
-  // child's name as the title and Back returns to its parent, while a reopen
-  // at launch stays a single frame (Back hidden). The CLI returns each entry's
-  // `path` as a POSIX-relative path whose last segment is its `name`, so the
-  // segment is the correct frame title.
-  const [stack, setStack] = useState<NavFrame[]>(() => {
-    if (!bridge) {
-      return [];
-    }
-    const frames: NavFrame[] = [{ path: '', title: bridge.projectName }];
-    if (bridge.currentPath) {
-      let prefix = '';
-      for (const segment of bridge.currentPath.split('/')) {
-        prefix = prefix ? `${prefix}/${segment}` : segment;
-        frames.push({ path: prefix, title: segment });
-      }
-    }
-    return frames;
-  });
-  const { state, list } = useListDirectories(bridge?.connectionId ?? null);
+  const { path: currentPath, state, list, goUp } = useListDirectories(bridge?.connectionId ?? null);
 
   // List the launch (or last confirmed) path once on mount. `bridge` and
   // `list` are both stable for this screen's lifetime, so this runs once.
@@ -77,35 +77,24 @@ export default function FolderPickerScreen() {
     // Unsupported means the CLI cannot list this folder: Done keeps the launch
     // directory (`""`), never the listed path. Every other state confirms the
     // listed folder.
-    const path = state?.phase === 'unsupported' ? '' : (stack.at(-1)?.path ?? '');
+    const path = state?.phase === 'unsupported' ? '' : (currentPath ?? '');
     bridgeRef.current?.onSelect(path);
     folderPickerSlot.clear(UNFENCED_ROUTE_KEY);
     bridgeRef.current = undefined;
     closePicker();
-  }, [closePicker, stack, state]);
+  }, [closePicker, currentPath, state]);
 
   const openChild = useCallback(
     (child: DirectoryEntry) => {
-      setStack(prev => [...prev, { path: child.path, title: child.name }]);
       list(child.path);
     },
     [list]
   );
 
   // One drill step shared by the in-sheet Back control and the hardware Back
-  // listener: pops the deepest frame and restores the cached parent listing.
-  // Returns whether a frame was popped (the sheet stays open).
-  const goBack = useCallback((): boolean => {
-    const parent = stack.at(-2);
-    setStack(prev => (prev.length > 1 ? prev.slice(0, -1) : prev));
-    if (parent) {
-      // Restores the cached parent in-sheet and advances the generation so
-      // any in-flight child listing is ignored. Never `router.back`.
-      list(parent.path);
-      return true;
-    }
-    return false;
-  }, [list, stack]);
+  // listener: moves the canonical path to its parent and restores the cached
+  // parent listing. Returns whether a parent exists (the sheet stays open).
+  const goBack = useCallback((): boolean => goUp(), [goUp]);
 
   if (!bridge) {
     return (
@@ -119,10 +108,11 @@ export default function FolderPickerScreen() {
     );
   }
 
-  const current = stack.at(-1);
-  const isNested = stack.length > 1;
+  const frames = buildFrames(bridge.projectName, currentPath ?? '');
+  const current = frames.at(-1);
+  const isNested = frames.length > 1;
   const title = current?.title ?? bridge.projectName;
-  const currentState = state?.path === current?.path ? state : null;
+  const currentState = state;
 
   const data = currentState?.phase === 'ready' ? currentState.directories : [];
   const listContentStyle = { flexGrow: 1, paddingBottom: bottom } satisfies ViewStyle;

@@ -47,6 +47,8 @@ type ListDirectoriesState =
   | { phase: 'unsupported'; path: string };
 
 export type UseListDirectoriesResult = {
+  /** The canonical path whose listing `state` describes (`null` before the first request). */
+  path: string | null;
   /** State of the most recently requested listing. */
   state: ListDirectoriesState | null;
   /**
@@ -59,6 +61,13 @@ export type UseListDirectoriesResult = {
    * attempt cannot start and the Retry budget must stay unarmed.
    */
   list: (path: string) => void;
+  /**
+   * Move one segment up from the latest requested path. Returns whether a
+   * parent exists; the launch path (`""`) has none and lets Back dismiss.
+   * Moves from the latest request rather than the rendered path so rapid
+   * consecutive Back presses each step up exactly one level.
+   */
+  goUp: () => boolean;
 };
 
 /**
@@ -262,9 +271,16 @@ export function useListDirectories(connectionId: string | null): UseListDirector
   // The path the picker last asked for. A repeat means the Retry CTA, not a
   // navigation, because Back and drilling always target a different path.
   const requestedPathRef = useRef<string | null>(null);
+  // The path whose query this render committed. A same-path call before that
+  // commit is a duplicate navigation, not a Retry of the previous path.
+  const renderedPathRef = useRef<string | null>(null);
+  renderedPathRef.current = path;
 
   const list = useCallback((nextPath: string) => {
     if (requestedPathRef.current === nextPath) {
+      if (renderedPathRef.current !== nextPath) {
+        return;
+      }
       // The Retry CTA repeats the path on screen. The attempt itself restarts
       // a parked transport before its first send and may bridge the
       // outage-recovery window (see LISTING_RETRY_DEADLINE_MS), so this only
@@ -290,6 +306,18 @@ export function useListDirectories(connectionId: string | null): UseListDirector
     }
     requestedPathRef.current = nextPath;
     setPath(nextPath);
+  }, []);
+
+  const goUp = useCallback((): boolean => {
+    const currentPath = requestedPathRef.current;
+    if (currentPath === null || currentPath === '') {
+      return false;
+    }
+    const slash = currentPath.lastIndexOf('/');
+    const parent = slash === -1 ? '' : currentPath.slice(0, slash);
+    requestedPathRef.current = parent;
+    setPath(parent);
+    return true;
   }, []);
 
   const state = useMemo<ListDirectoriesState | null>(() => {
@@ -321,5 +349,5 @@ export function useListDirectories(connectionId: string | null): UseListDirector
     // eslint-disable-next-line react-hooks/exhaustive-deps
   }, [path, query.data, query.isError, query.isPending, getLanguageSnapshot()]);
 
-  return { state, list };
+  return { path, state, list, goUp };
 }

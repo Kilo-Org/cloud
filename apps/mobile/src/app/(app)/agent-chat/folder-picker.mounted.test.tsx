@@ -257,6 +257,61 @@ describe('FolderPickerScreen hardware Back', () => {
     });
   });
 
+  it('steps up one segment per rapid hardware Back before the next render', async () => {
+    listFn.mockResolvedValueOnce({
+      ok: true,
+      path: '',
+      directories: [{ name: 'src', path: 'src' }],
+    });
+    listFn.mockResolvedValueOnce({
+      ok: true,
+      path: 'src',
+      directories: [{ name: 'server', path: 'src/server' }],
+    });
+    listFn.mockResolvedValueOnce({ ok: true, path: 'src/server', directories: [] });
+    const renderer = await mount();
+
+    const openFolder = async (name: string) => {
+      const folder = findByType(renderer.root, 'Pressable').find(
+        node => propOf(node, 'accessibilityLabel') === name
+      );
+      if (!folder) {
+        throw new Error(`${name} folder row did not mount`);
+      }
+      act(() => {
+        (folder.props.onPress as () => void)();
+      });
+      await settle();
+    };
+    await openFolder('src');
+    await openFolder('server');
+
+    // Two Back presses land before React commits the first parent move. Each
+    // must step up from the latest requested path, so they end at the launch
+    // frame with its cached listing rather than desyncing the title and path.
+    act(() => {
+      backHandlers.press();
+      backHandlers.press();
+    });
+    await settle();
+
+    expect(listFn).toHaveBeenCalledTimes(3);
+    expect(findByType(renderer.root, 'Skeleton')).toHaveLength(0);
+    expect(findByType(renderer.root, 'FlashList')).toHaveLength(1);
+    const header = findByType(renderer.root, 'SheetHeader')[0];
+    if (!header) {
+      throw new Error('sheet header did not mount');
+    }
+    expect(propOf(header, 'title')).toBe('my-project');
+    act(() => {
+      (header.props.onDone as () => void)();
+    });
+    expect(bridge.onSelect).toHaveBeenCalledWith('');
+    act(() => {
+      renderer.unmount();
+    });
+  });
+
   it('ignores hardware Back while the route is not focused', async () => {
     listFn.mockResolvedValueOnce({ ok: true, path: '', directories: [] });
     const renderer = await mount();

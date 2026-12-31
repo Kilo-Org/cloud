@@ -1,13 +1,6 @@
 {
+  "extends": "../../tsconfig.base.json",
   "compilerOptions": {
-    "target": "es2017",
-    "module": "esnext",
-    "moduleResolution": "bundler",
-    "lib": ["dom", "dom.iterable", "esnext", "esnext.asynciterable"],
-    "strict": true,
-    "esModuleInterop": true,
-    "skipLibCheck": true,
-    "forceConsistentCasingInFileNames": true,
     "paths": {
       "@kilocode/web-shared/*": ["./src/*"],
       "@kilocode/db": ["../db/src/index.ts"],
@@ -16,16 +9,8 @@
       "@kilocode/worker-utils": ["../worker-utils/src/index.ts"],
       "@kilocode/worker-utils/*": ["../worker-utils/src/*"]
     },
-    "allowJs": true,
-    "noEmit": true,
-    "resolveJsonModule": true,
-    "isolatedModules": true,
-    "jsx": "react-jsx",
     "types": ["jest", "node"],
-    "strictPropertyInitialization": false,
-    "noErrorTruncation": true,
-    "noImplicitReturns": true,
-    "noFallthroughCasesInSwitch": true
+    "strictPropertyInitialization": false
   },
   "include": ["src/**/*"],
   "exclude": ["node_modules"]

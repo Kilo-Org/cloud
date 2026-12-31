@@ -1,13 +1,6 @@
 {
+  "extends": "../../tsconfig.base.json",
   "compilerOptions": {
-    "target": "es2017",
-    "module": "esnext",
-    "moduleResolution": "bundler",
-    "lib": ["dom", "dom.iterable", "esnext", "esnext.asynciterable"],
-    "strict": true,
-    "esModuleInterop": true,
-    "skipLibCheck": true,
-    "forceConsistentCasingInFileNames": true,
     "paths": {
       "@/*": ["./src/*"],
       "posthog-js/react": ["./src/lib/posthog-react.tsx"],
@@ -22,12 +15,7 @@
       "@cloud-agent-shared": ["../../services/cloud-agent-next/src/shared/slash-commands.ts"],
       "@cloud-agent-shared/*": ["../../services/cloud-agent-next/src/shared/*"]
     },
-    "allowJs": true,
-    "noEmit": true,
     "incremental": true,
-    "resolveJsonModule": true,
-    "isolatedModules": true,
-    "jsx": "react-jsx",
     "typeRoots": ["./node_modules/@types"],
     "plugins": [
       {
@@ -35,10 +23,7 @@
       }
     ],
     "experimentalDecorators": true,
-    "emitDecoratorMetadata": true,
-    "noErrorTruncation": true,
-    "noImplicitReturns": true,
-    "noFallthroughCasesInSwitch": true
+    "emitDecoratorMetadata": true
   },
   "include": [
     "next-env.d.ts",

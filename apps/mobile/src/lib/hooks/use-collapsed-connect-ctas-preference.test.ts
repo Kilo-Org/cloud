@@ -1,6 +1,6 @@
 import { beforeEach, describe, expect, it, vi } from 'vitest';
 
-import { isPendingClearStorageKey } from '@/test/pending-clear-storage';
+import { isPendingClearStorageKey, pendingClearStorageValue } from '@/test/pending-clear-storage';
 
 const { getItemAsync, setItemAsync, deleteItemAsync } = vi.hoisted(() => ({
   getItemAsync: vi.fn(),
@@ -79,7 +79,10 @@ describe('collapsed-connect-ctas store', () => {
   });
 
   it('persists each collapse and expand as the exact serialized list', async () => {
-    getItemAsync.mockResolvedValue(null);
+    // eslint-disable-next-line typescript-eslint/promise-function-async -- conflicting require-await rule
+    getItemAsync.mockImplementation((key: string) =>
+      Promise.resolve(pendingClearStorageValue(key, ['collapsed-connect-ctas']))
+    );
     const { setConnectCtaCollapsed } = await import('./use-collapsed-connect-ctas-preference');
 
     setConnectCtaCollapsed('github', true);
@@ -105,7 +108,7 @@ describe('collapsed-connect-ctas store', () => {
     const readGate = deferred();
     getItemAsync.mockImplementation(async (key: string) => {
       if (isPendingClearStorageKey(key)) {
-        return null;
+        return pendingClearStorageValue(key, ['collapsed-connect-ctas']);
       }
       await readGate.promise;
       return '["github"]';
@@ -132,7 +135,10 @@ describe('collapsed-connect-ctas store', () => {
   });
 
   it('keeps the last stored list and toasts Could not save setting when the write fails', async () => {
-    getItemAsync.mockResolvedValue(null);
+    // eslint-disable-next-line typescript-eslint/promise-function-async -- conflicting require-await rule
+    getItemAsync.mockImplementation((key: string) =>
+      Promise.resolve(pendingClearStorageValue(key, ['collapsed-connect-ctas']))
+    );
     setItemAsync.mockRejectedValue(new Error('disk full'));
     const { setConnectCtaCollapsed } = await import('./use-collapsed-connect-ctas-preference');
 
@@ -153,7 +159,10 @@ describe('collapsed-connect-ctas store', () => {
   });
 
   it('clearCollapsedConnectCtasPreference deletes the key', async () => {
-    getItemAsync.mockResolvedValue(null);
+    // eslint-disable-next-line typescript-eslint/promise-function-async -- conflicting require-await rule
+    getItemAsync.mockImplementation((key: string) =>
+      Promise.resolve(pendingClearStorageValue(key, ['collapsed-connect-ctas']))
+    );
     const { clearCollapsedConnectCtasPreference } =
       await import('./use-collapsed-connect-ctas-preference');
 

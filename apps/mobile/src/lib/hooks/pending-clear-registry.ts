@@ -32,15 +32,31 @@ type PendingClearRegistryRead =
     }
   | { readonly status: 'unreadable' };
 
+/**
+ * Internal snapshot also carries which keys have completed the one-time
+ * legacy per-key marker check. A registry written before that bookkeeping
+ * existed has an empty checked set, so each key is still checked once.
+ */
+type RegistrySnapshot =
+  | {
+      readonly status: 'value';
+      readonly keys: ReadonlySet<string>;
+      readonly retried: boolean;
+      readonly legacyChecked: ReadonlySet<string>;
+      readonly stale?: boolean;
+    }
+  | { readonly status: 'unreadable' };
+
 type RegistryCacheEntry = {
   readonly keys: ReadonlySet<string>;
+  readonly legacyChecked: ReadonlySet<string>;
   readonly expiresAt: number;
 };
 
 type RegistryInFlightRead = {
   readonly epoch: number;
   readonly startedAt: number;
-  readonly promise: Promise<PendingClearRegistryRead>;
+  readonly promise: Promise<RegistrySnapshot>;
 };
 
 let cache: RegistryCacheEntry | undefined = undefined;
@@ -51,16 +67,24 @@ let inFlight: RegistryInFlightRead | undefined = undefined;
  */
 let epoch = 0;
 
-function serializeRegistry(keys: ReadonlySet<string>): string {
+function serializeRegistry(keys: ReadonlySet<string>, legacyChecked: ReadonlySet<string>): string {
   return JSON.stringify({
     v: PENDING_CLEAR_REGISTRY_VERSION,
     keys: [...keys].sort(),
+    legacyChecked: [...legacyChecked].sort(),
   });
 }
 
-function parseRegistry(raw: string | null): ReadonlySet<string> | undefined {
+type ParsedRegistry = {
+  readonly keys: ReadonlySet<string>;
+  readonly legacyChecked: ReadonlySet<string>;
+};
+
+function parseRegistry(raw: string | null): ParsedRegistry | undefined {
   if (raw === null) {
-    return new Set();
+    // No registry yet: this install may predate the shared registry and still
+    // hold legacy per-key markers, so each key must be checked once.
+    return { keys: new Set(), legacyChecked: new Set() };
   }
   let parsed: unknown = undefined;
   try {
@@ -72,7 +96,11 @@ function parseRegistry(raw: string | null): ReadonlySet<string> | undefined {
   if (typeof parsed !== 'object' || parsed === null) {
     return undefined;
   }
-  const record = parsed as { readonly v?: unknown; readonly keys?: unknown };
+  const record = parsed as {
+    readonly v?: unknown;
+    readonly keys?: unknown;
+    readonly legacyChecked?: unknown;
+  };
   if (
     (record.v !== 1 && record.v !== PENDING_CLEAR_REGISTRY_VERSION) ||
     !Array.isArray(record.keys)
@@ -87,13 +115,29 @@ function parseRegistry(raw: string | null): ReadonlySet<string> | undefined {
     }
     keys.add(key);
   }
-  return keys;
+  if (record.legacyChecked === undefined) {
+    // A registry written before legacy tracking may still coexist with legacy
+    // per-key markers, so no key has completed the one-time marker check yet.
+    return { keys, legacyChecked: new Set() };
+  }
+  if (!Array.isArray(record.legacyChecked)) {
+    return undefined;
+  }
+  const legacyChecked = new Set<string>();
+  for (const key of record.legacyChecked) {
+    // oxlint-disable-next-line anti-slop/no-runtime-typeof -- each decoded legacyChecked entry is validated as a string at this boundary
+    if (typeof key !== 'string') {
+      return undefined;
+    }
+    legacyChecked.add(key);
+  }
+  return { keys, legacyChecked };
 }
 
-function cacheIfBounded(keys: ReadonlySet<string>): void {
+function cacheIfBounded(keys: ReadonlySet<string>, legacyChecked: ReadonlySet<string>): void {
   cache =
     keys.size <= PENDING_CLEAR_REGISTRY_MAX_CACHED_KEYS
-      ? { keys, expiresAt: Date.now() + PENDING_CLEAR_REGISTRY_CACHE_TTL_MS }
+      ? { keys, legacyChecked, expiresAt: Date.now() + PENDING_CLEAR_REGISTRY_CACHE_TTL_MS }
       : undefined;
 }
 
@@ -110,10 +154,10 @@ function beginMutation(): void {
   inFlight = undefined;
 }
 
-function commitMutation(keys: ReadonlySet<string>): void {
+function commitMutation(keys: ReadonlySet<string>, legacyChecked: ReadonlySet<string>): void {
   epoch += 1;
   inFlight = undefined;
-  cacheIfBounded(keys);
+  cacheIfBounded(keys, legacyChecked);
 }
 
 function isInFlightExpired(entry: RegistryInFlightRead, now: number): boolean {
@@ -123,30 +167,37 @@ function isInFlightExpired(entry: RegistryInFlightRead, now: number): boolean {
 async function readRegistrySnapshot(
   startedEpoch: number,
   stillCurrent: () => boolean = () => true
-): Promise<PendingClearRegistryRead> {
+): Promise<RegistrySnapshot> {
   const result = await readPendingClearMarker(PENDING_CLEAR_REGISTRY_KEY);
   if (result.status === 'unreadable') {
     return { status: 'unreadable' };
   }
-  const keys = parseRegistry(result.value);
-  if (keys === undefined) {
+  const parsed = parseRegistry(result.value);
+  if (parsed === undefined) {
     return { status: 'unreadable' };
   }
-  if (startedEpoch === epoch && stillCurrent()) {
-    cacheIfBounded(keys);
+  const stale = startedEpoch !== epoch || !stillCurrent();
+  if (!stale) {
+    cacheIfBounded(parsed.keys, parsed.legacyChecked);
   }
-  return { status: 'value', keys, retried: result.retried };
+  return {
+    status: 'value',
+    keys: parsed.keys,
+    retried: result.retried,
+    legacyChecked: parsed.legacyChecked,
+    stale,
+  };
 }
 
-/**
- * Reads the shared pending-clear registry. Concurrent callers share one
- * SecureStore read, readable snapshots are cached for a bounded TTL, and an
- * unreadable registry is never cached so later attempts fail closed again.
- */
-export function readPendingClearRegistry(): Promise<PendingClearRegistryRead> {
+function readRegistrySnapshotCached(): Promise<RegistrySnapshot> {
   if (cache !== undefined) {
     if (Date.now() < cache.expiresAt) {
-      return Promise.resolve({ status: 'value', keys: cache.keys, retried: false });
+      return Promise.resolve({
+        status: 'value',
+        keys: cache.keys,
+        retried: false,
+        legacyChecked: cache.legacyChecked,
+      });
     }
     cache = undefined;
   }
@@ -176,31 +227,67 @@ export function readPendingClearRegistry(): Promise<PendingClearRegistryRead> {
 }
 
 /**
- * Reads the shared registry for one preference key, also checking the legacy
- * per-key marker from earlier releases before trusting an absent registry
- * entry. A legacy marker is reported as pending so the load path removes the
- * stale value and then clears the legacy item with its registry entry.
+ * Reads the shared pending-clear registry. Concurrent callers share one
+ * SecureStore read, readable snapshots are cached for a bounded TTL, and an
+ * unreadable registry is never cached so later attempts fail closed again.
+ */
+export function readPendingClearRegistry(): Promise<PendingClearRegistryRead> {
+  return readRegistrySnapshotCached();
+}
+
+async function recordLegacyChecked(key: string): Promise<void> {
+  await chainSave(PENDING_CLEAR_REGISTRY_KEY, async () => {
+    beginMutation();
+    const current = await readRegistrySnapshot(epoch);
+    if (current.status === 'unreadable') {
+      return;
+    }
+    if (current.legacyChecked.has(key)) {
+      commitMutation(current.keys, current.legacyChecked);
+      return;
+    }
+    const legacyChecked = new Set([...current.legacyChecked, key]);
+    if (
+      !(await writePendingClearMarker(
+        PENDING_CLEAR_REGISTRY_KEY,
+        serializeRegistry(current.keys, legacyChecked)
+      ))
+    ) {
+      return;
+    }
+    commitMutation(current.keys, legacyChecked);
+  });
+}
+
+/**
+ * Reads the shared registry for one preference key. A legacy per-key marker
+ * from earlier releases is checked once per key, then its completion is
+ * recorded in the shared registry so later loads consult only the registry.
+ * A legacy marker is reported as pending so the load path removes the stale
+ * value and then clears the legacy item with its registry entry.
  */
 export async function readPendingClearRegistryForKey(
   key: string
 ): Promise<PendingClearRegistryRead> {
-  // Start the legacy check alongside the shared read so both snapshots predate
-  // any set() that lands while the value read is in flight.
-  const [registry, legacy] = await Promise.all([
-    readPendingClearRegistry(),
-    readPendingClearMarker(pendingClearMarkerKey(key)),
-  ]);
-  if (registry.status === 'unreadable' || registry.keys.has(key)) {
+  const registry = await readRegistrySnapshotCached();
+  if (registry.status === 'unreadable') {
     return registry;
   }
+  if (registry.keys.has(key) || registry.legacyChecked.has(key)) {
+    return { status: 'value', keys: registry.keys, retried: registry.retried };
+  }
+  const legacy = await readPendingClearMarker(pendingClearMarkerKey(key));
   if (legacy.status === 'unreadable') {
     return { status: 'unreadable' };
   }
   const retried = registry.retried || legacy.retried;
-  if (legacy.value !== PENDING_CLEAR_MARKER_VALUE) {
-    return { status: 'value', keys: registry.keys, retried };
+  if (legacy.value === PENDING_CLEAR_MARKER_VALUE) {
+    return { status: 'value', keys: new Set([...registry.keys, key]), retried };
   }
-  return { status: 'value', keys: new Set([...registry.keys, key]), retried };
+  if (registry.stale !== true) {
+    await recordLegacyChecked(key);
+  }
+  return { status: 'value', keys: registry.keys, retried };
 }
 
 /**
@@ -216,14 +303,19 @@ export function addPendingClearKey(key: string): Promise<boolean> {
       return false;
     }
     if (current.keys.has(key)) {
-      commitMutation(current.keys);
+      commitMutation(current.keys, current.legacyChecked);
       return true;
     }
     const keys = new Set([...current.keys, key]);
-    if (!(await writePendingClearMarker(PENDING_CLEAR_REGISTRY_KEY, serializeRegistry(keys)))) {
+    if (
+      !(await writePendingClearMarker(
+        PENDING_CLEAR_REGISTRY_KEY,
+        serializeRegistry(keys, current.legacyChecked)
+      ))
+    ) {
       return false;
     }
-    commitMutation(keys);
+    commitMutation(keys, current.legacyChecked);
     return true;
   });
 }
@@ -240,19 +332,25 @@ export function removePendingClearKey(key: string): Promise<boolean> {
       return false;
     }
     if (!current.keys.has(key)) {
-      commitMutation(current.keys);
-      return deletePendingClearMarker(pendingClearMarkerKey(key));
+      if (!(await deletePendingClearMarker(pendingClearMarkerKey(key)))) {
+        return false;
+      }
+      commitMutation(current.keys, current.legacyChecked);
+      return true;
     }
     const keys = new Set(current.keys);
     keys.delete(key);
     const landed =
-      keys.size === 0
+      keys.size === 0 && current.legacyChecked.size === 0
         ? await deletePendingClearMarker(PENDING_CLEAR_REGISTRY_KEY)
-        : await writePendingClearMarker(PENDING_CLEAR_REGISTRY_KEY, serializeRegistry(keys));
+        : await writePendingClearMarker(
+            PENDING_CLEAR_REGISTRY_KEY,
+            serializeRegistry(keys, current.legacyChecked)
+          );
     if (!landed) {
       return false;
     }
-    commitMutation(keys);
+    commitMutation(keys, current.legacyChecked);
     return deletePendingClearMarker(pendingClearMarkerKey(key));
   });
 }

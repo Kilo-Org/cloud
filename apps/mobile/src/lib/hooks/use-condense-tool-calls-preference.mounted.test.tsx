@@ -2,7 +2,7 @@ import { createElement } from 'react';
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 
 import { act, TestRenderer } from '@/test/renderer';
-import { isPendingClearStorageKey } from '@/test/pending-clear-storage';
+import { isPendingClearStorageKey, pendingClearStorageValue } from '@/test/pending-clear-storage';
 
 import { type useCondenseToolCallsPreference } from './use-condense-tool-calls-preference';
 
@@ -23,7 +23,8 @@ const KEY = 'condense-tool-calls';
 function mockStoredValue(value: string | null): void {
   getItemAsync.mockImplementation(
     // eslint-disable-next-line typescript-eslint/promise-function-async -- the test double resolves immediately
-    (key: string) => Promise.resolve(isPendingClearStorageKey(key) ? null : value)
+    (key: string) =>
+      Promise.resolve(isPendingClearStorageKey(key) ? pendingClearStorageValue(key, [KEY]) : value)
   );
 }
 
@@ -107,7 +108,10 @@ describe('condense-tool-calls store', () => {
   });
 
   it('defaults to on when SecureStore returns null (the shipped default)', async () => {
-    getItemAsync.mockResolvedValue(null);
+    // eslint-disable-next-line typescript-eslint/promise-function-async -- conflicting require-await rule
+    getItemAsync.mockImplementation((key: string) =>
+      Promise.resolve(pendingClearStorageValue(key, [KEY]))
+    );
     const { getCondenseToolCalls, useCondenseToolCallsPreference } =
       await import('./use-condense-tool-calls-preference');
     const renderer = await renderProbe(useCondenseToolCallsPreference);
@@ -143,7 +147,10 @@ describe('condense-tool-calls store', () => {
   });
 
   it('setCondenseToolCalls persists true and false under condense-tool-calls', async () => {
-    getItemAsync.mockResolvedValue(null);
+    // eslint-disable-next-line typescript-eslint/promise-function-async -- conflicting require-await rule
+    getItemAsync.mockImplementation((key: string) =>
+      Promise.resolve(pendingClearStorageValue(key, [KEY]))
+    );
     const { setCondenseToolCalls } = await import('./use-condense-tool-calls-preference');
 
     setCondenseToolCalls(true);
@@ -158,7 +165,10 @@ describe('condense-tool-calls store', () => {
   });
 
   it('clearCondenseToolCallsPreference deletes the key', async () => {
-    getItemAsync.mockResolvedValue(null);
+    // eslint-disable-next-line typescript-eslint/promise-function-async -- conflicting require-await rule
+    getItemAsync.mockImplementation((key: string) =>
+      Promise.resolve(pendingClearStorageValue(key, [KEY]))
+    );
     const { clearCondenseToolCallsPreference } =
       await import('./use-condense-tool-calls-preference');
 

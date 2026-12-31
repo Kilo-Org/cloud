@@ -3,7 +3,7 @@ import { createElement } from 'react';
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 
 import { act, TestRenderer } from '@/test/renderer';
-import { isPendingClearStorageKey } from '@/test/pending-clear-storage';
+import { isPendingClearStorageKey, pendingClearStorageValue } from '@/test/pending-clear-storage';
 
 import { PR_REVIEW_FOOTER_KEY } from '@/lib/storage-keys';
 
@@ -73,14 +73,22 @@ function deferredRead<T>(): { promise: Promise<T>; resolve: (value: T) => void }
 function mockStoredRead(read: { promise: Promise<string | null> }): void {
   getItemAsync.mockImplementation(
     // eslint-disable-next-line typescript-eslint/promise-function-async -- the held read is released by the test
-    (key: string) => (isPendingClearStorageKey(key) ? Promise.resolve(null) : read.promise)
+    (key: string) =>
+      isPendingClearStorageKey(key)
+        ? Promise.resolve(pendingClearStorageValue(key, [PR_REVIEW_FOOTER_KEY]))
+        : read.promise
   );
 }
 
 function mockStoredValue(value: string | null): void {
   getItemAsync.mockImplementation(
     // eslint-disable-next-line typescript-eslint/promise-function-async -- the test double resolves immediately
-    (key: string) => Promise.resolve(isPendingClearStorageKey(key) ? null : value)
+    (key: string) =>
+      Promise.resolve(
+        isPendingClearStorageKey(key)
+          ? pendingClearStorageValue(key, [PR_REVIEW_FOOTER_KEY])
+          : value
+      )
   );
 }
 
@@ -185,7 +193,10 @@ describe('pr-review-footer store', () => {
   });
 
   it('persists each set value and clears back to the default from off on sign-out', async () => {
-    getItemAsync.mockResolvedValue(null);
+    // eslint-disable-next-line typescript-eslint/promise-function-async -- conflicting require-await rule
+    getItemAsync.mockImplementation((key: string) =>
+      Promise.resolve(pendingClearStorageValue(key, [PR_REVIEW_FOOTER_KEY]))
+    );
     const mod = await loadModule();
     const renderer = await renderProbe(mod.usePrReviewFooterPreference);
     await vi.waitFor(() => {

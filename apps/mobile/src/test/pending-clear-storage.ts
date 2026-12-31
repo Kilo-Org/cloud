@@ -1,3 +1,5 @@
+import { PENDING_CLEAR_REGISTRY_KEY } from '@/lib/storage-keys';
+
 const PENDING_CLEAR_PREFIX = 'pending-clear-';
 
 /**
@@ -7,4 +9,18 @@ const PENDING_CLEAR_PREFIX = 'pending-clear-';
  */
 export function isPendingClearStorageKey(key: string): boolean {
   return key.startsWith(PENDING_CLEAR_PREFIX);
+}
+
+/**
+ * A well-formed bookkeeping value for a pending-clear storage key: a migrated
+ * empty registry that has already checked each `migratedKeys` legacy marker,
+ * and an absent legacy marker for every other key.
+ */
+export function pendingClearStorageValue(
+  key: string,
+  migratedKeys: readonly string[]
+): string | null {
+  return key === PENDING_CLEAR_REGISTRY_KEY
+    ? JSON.stringify({ v: 2, keys: [], legacyChecked: [...migratedKeys].sort() })
+    : null;
 }

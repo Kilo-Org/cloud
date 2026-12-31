@@ -66,12 +66,16 @@ function noopListener(): void {}
 const REGISTRY = PENDING_CLEAR_REGISTRY_KEY;
 
 function registryValue(...keys: string[]): string {
-  return JSON.stringify({ v: 2, keys: [...keys].sort() });
+  return JSON.stringify({ v: 2, keys: [...keys].sort(), legacyChecked: [...keys].sort() });
+}
+
+function migratedRegistryValue(...legacyChecked: string[]): string {
+  return JSON.stringify({ v: 2, keys: [], legacyChecked: [...legacyChecked].sort() });
 }
 
 function mockStoredValue(value: string | null): void {
   getItemAsync.mockImplementation((key: string) =>
-    Promise.resolve(key === REGISTRY ? registryValue() : value)
+    Promise.resolve(key === REGISTRY ? migratedRegistryValue('k') : value)
   );
 }
 
@@ -80,7 +84,7 @@ function mockEmptyStorage(): void {
 }
 
 function useMemoryDisk(initial: Record<string, string> = {}): Map<string, string> {
-  const entries: Record<string, string> = { [REGISTRY]: registryValue(), ...initial };
+  const entries: Record<string, string> = { [REGISTRY]: migratedRegistryValue('k'), ...initial };
   const disk = new Map<string, string>(Object.entries(entries));
   getItemAsync.mockImplementation(async (key: string) => {
     // Capture at call time so a read started before a write settles still
@@ -118,9 +122,9 @@ describe('createSecureStorePreference', () => {
   });
 
   it('keeps the default value and reports each failed read once', async () => {
-    // Every attempt rejects for the stored value, the pending-clear registry,
-    // and the legacy marker, so each retrying read reports its own failure
-    // once. The store must not add a record of its own for any rejection.
+    // Both the stored value and the shared pending-clear registry reject, so
+    // each retrying read reports its own failure once. The store must not add
+    // a record of its own for any rejection.
     getItemAsync.mockRejectedValue(new Error('disk error'));
     const events: TelemetryEvent[] = [];
     setTelemetrySink(event => {
@@ -147,7 +151,6 @@ describe('createSecureStorePreference', () => {
       expect(store.getHasLoaded()).toBe(true);
       expect(store.getIsConfirmed()).toBe(false);
       expect(events.map(event => event.fingerprint)).toEqual([
-        ['secure-store-failure', 'read'],
         ['secure-store-failure', 'read'],
         ['secure-store-failure', 'read'],
       ]);
@@ -192,7 +195,6 @@ describe('createSecureStorePreference', () => {
       expect(breadcrumbs.map(breadcrumb => breadcrumb.message)).toEqual([
         'keychain refused a call while the device was locked',
         'keychain refused a call while the device was locked',
-        'keychain refused a call while the device was locked',
       ]);
       expect(captureException).not.toHaveBeenCalled();
     } finally {
@@ -225,7 +227,7 @@ describe('createSecureStorePreference', () => {
       setProtectedDataAvailable(true);
       await store.whenLoaded();
 
-      expect(getItemAsync).toHaveBeenCalledTimes(3);
+      expect(getItemAsync).toHaveBeenCalledTimes(2);
       expect(store.getRequested()).toBe(true);
       expect(store.getHasLoaded()).toBe(true);
     } finally {
@@ -265,7 +267,7 @@ describe('createSecureStorePreference', () => {
       await vi.waitFor(() => {
         expect(store.getRequested()).toBe(true);
       });
-      expect(getItemAsync).toHaveBeenCalledTimes(3);
+      expect(getItemAsync).toHaveBeenCalledTimes(2);
       expect(store.getHasLoaded()).toBe(true);
     } finally {
       setProtectedDataAvailable(true);
@@ -278,7 +280,12 @@ describe('createSecureStorePreference', () => {
     // that read: the value is still unknown, so resolving here would hand the
     // language apply and the widget task the default as if it were stored.
     const read = Promise.withResolvers<string | null>();
-    getItemAsync.mockReturnValueOnce(read.promise).mockResolvedValue(null);
+    getItemAsync
+      .mockReturnValueOnce(read.promise)
+      // eslint-disable-next-line typescript-eslint/promise-function-async -- conflicting require-await rule
+      .mockImplementation((key: string) =>
+        Promise.resolve(key === REGISTRY ? migratedRegistryValue('k') : null)
+      );
     setProtectedDataAvailable(false);
 
     // Tracking the timers before construction: the store starts its bounded
@@ -382,7 +389,9 @@ describe('createSecureStorePreference', () => {
   it('retries a rejected read and applies the value from the retry', async () => {
     getItemAsync
       .mockRejectedValueOnce(new Error('keychain unavailable'))
-      .mockImplementation((key: string) => (key === REGISTRY ? registryValue() : 'true'));
+      .mockImplementation((key: string) =>
+        key === REGISTRY ? migratedRegistryValue('k') : 'true'
+      );
 
     // Tracking the timers before construction: the store starts its read as it
     // is built, so the retry backoff only exists once fake timers are on.
@@ -887,10 +896,9 @@ describe('createSecureStorePreference', () => {
       await loading;
 
       expect(deleteItemAsync).toHaveBeenCalledTimes(4);
-      // The value read, the construction registry read, the legacy marker
-      // check, and the serialized registry read addPendingClearKey performs
-      // before recording the marker.
-      expect(getItemAsync).toHaveBeenCalledTimes(4);
+      // The value read, the shared registry read, and the serialized registry
+      // read addPendingClearKey performs before recording the marker.
+      expect(getItemAsync).toHaveBeenCalledTimes(3);
       expect(store.get()).toBe(false);
       expect(store.getRequested()).not.toBe(true);
       unsubscribe();
@@ -940,10 +948,10 @@ describe('createSecureStorePreference', () => {
       serialize: value => (value ? 'true' : 'false'),
     });
 
-    // Construction starts the value read and its pending-clear marker checks:
+    // Construction starts the value read and its pending-clear registry read:
     // the settings registry's synchronous getter runs with no React tree, so no
     // subscribe() and no preload may be needed for it to see the persisted value.
-    expect(getItemAsync).toHaveBeenCalledTimes(3);
+    expect(getItemAsync).toHaveBeenCalledTimes(2);
     expect(store.getRequested()).toBe(false);
 
     await store.whenLoaded();
@@ -962,13 +970,13 @@ describe('createSecureStorePreference', () => {
       serialize: value => (value ? 'true' : 'false'),
     });
 
-    // Construction starts the value read and its pending-clear marker checks;
+    // Construction starts the value read and its pending-clear registry read;
     // nothing has subscribed yet.
-    expect(getItemAsync).toHaveBeenCalledTimes(3);
+    expect(getItemAsync).toHaveBeenCalledTimes(2);
 
     const unsubscribe = store.subscribe(noopListener);
     // subscribe() only adds the listener, so it must not start another read.
-    expect(getItemAsync).toHaveBeenCalledTimes(3);
+    expect(getItemAsync).toHaveBeenCalledTimes(2);
 
     read.resolve('true');
     await flushMicrotasks();
@@ -1017,8 +1025,9 @@ describe('createSecureStorePreference', () => {
     // but the lock-accessible marker records that it must not be exposed.
     expect(deleteItemAsync).not.toHaveBeenCalledWith('k');
     expect(disk.get('k')).toBe('true');
-    expect(disk.get(REGISTRY)).toBe(registryValue('k'));
-    expect(setItemAsync).toHaveBeenCalledWith(REGISTRY, registryValue('k'), {
+    const migratedRegistry = JSON.stringify({ v: 2, keys: ['k'], legacyChecked: ['k'] });
+    expect(disk.get(REGISTRY)).toBe(migratedRegistry);
+    expect(setItemAsync).toHaveBeenCalledWith(REGISTRY, migratedRegistry, {
       keychainAccessible: 4,
     });
 
@@ -1039,7 +1048,7 @@ describe('createSecureStorePreference', () => {
     expect(restarted.getHasLoaded()).toBe(true);
     expect(restarted.getIsConfirmed()).toBe(true);
     expect(disk.has('k')).toBe(false);
-    expect(disk.has(REGISTRY)).toBe(false);
+    expect(disk.get(REGISTRY)).toBe(migratedRegistryValue('k'));
   });
 
   it('deletes a stale value on load when a pending-clear marker is present', async () => {
@@ -1057,7 +1066,7 @@ describe('createSecureStorePreference', () => {
     expect(store.getIsConfirmed()).toBe(true);
     expect(store.getHasLoaded()).toBe(true);
     expect(disk.has('k')).toBe(false);
-    expect(disk.has(REGISTRY)).toBe(false);
+    expect(disk.get(REGISTRY)).toBe(migratedRegistryValue('k'));
   });
 
   it('fails closed when the pending-clear marker cannot be read', async () => {
@@ -1128,7 +1137,7 @@ describe('createSecureStorePreference', () => {
     expect(store.get()).toBe(false);
     expect(store.getIsConfirmed()).toBe(true);
     expect(disk.has('k')).toBe(false);
-    expect(disk.has(REGISTRY)).toBe(false);
+    expect(disk.get(REGISTRY)).toBe(migratedRegistryValue('k'));
   });
 
   it('keeps the newer value when a set() lands during a retried marker read', async () => {
@@ -1165,7 +1174,7 @@ describe('createSecureStorePreference', () => {
     expect(markerFailures).toBe(0);
     expect(store.get()).toEqual(['new']);
     expect(disk.get('k')).toBe('["new"]');
-    expect(disk.has(REGISTRY)).toBe(false);
+    expect(disk.get(REGISTRY)).toBe(migratedRegistryValue('k'));
   });
 
   it('retries a transient pending-clear marker write when the clear delete fails', async () => {
@@ -1272,11 +1281,13 @@ describe('createSecureStorePreference', () => {
     }
 
     expect(deleteItemAsync).toHaveBeenCalledTimes(4);
-    expect(deleteItemAsync).toHaveBeenCalledWith(REGISTRY, { keychainAccessible: 4 });
+    expect(deleteItemAsync).toHaveBeenCalledWith(pendingClearMarkerKey('k'), {
+      keychainAccessible: 4,
+    });
     expect(store.get()).toBe(false);
     expect(announcingToastError).toHaveBeenCalledWith('Could not save setting');
     expect(events.map(event => event.fingerprint)).toEqual([['secure-store-failure', 'delete']]);
-    expect(disk.get(REGISTRY)).toBe(registryValue('k'));
+    expect(disk.get(REGISTRY)).toBe(migratedRegistryValue('k'));
   });
 
   it('fails a setAsync pick when its pending-clear marker cannot be removed', async () => {
@@ -1316,7 +1327,7 @@ describe('createSecureStorePreference', () => {
     expect(deleteItemAsync).toHaveBeenCalledTimes(4);
     expect(store.get()).toBe(false);
     expect(announcingToastError).toHaveBeenCalledWith('Could not save setting');
-    expect(disk.get(REGISTRY)).toBe(registryValue('k'));
+    expect(disk.get(REGISTRY)).toBe(migratedRegistryValue('k'));
   });
 
   it('keeps the marker possible when an earlier marker read sees absence after a failed clear', async () => {
@@ -1362,7 +1373,7 @@ describe('createSecureStorePreference', () => {
 
     let markerDeleteAttempts = 0;
     deleteItemAsync.mockImplementation(async (key: string) => {
-      if (key === REGISTRY) {
+      if (key === pendingClearMarkerKey('k')) {
         markerDeleteAttempts += 1;
         throw new Error('keychain refused');
       }
@@ -1382,7 +1393,7 @@ describe('createSecureStorePreference', () => {
     expect(markerDeleteAttempts).toBe(4);
     expect(store.get()).toBe(false);
     expect(announcingToastError).toHaveBeenCalledWith('Could not save setting');
-    expect(disk.get(REGISTRY)).toBe(registryValue('k'));
+    expect(disk.get(REGISTRY)).toBe(migratedRegistryValue('k'));
   });
 
   it('writes the pending-clear marker when delete retries are exhausted while unlocked', async () => {
@@ -1435,7 +1446,7 @@ describe('createSecureStorePreference', () => {
     expect(restarted.get()).toBe(false);
     expect(restarted.getIsConfirmed()).toBe(true);
     expect(disk.has('k')).toBe(false);
-    expect(disk.has(REGISTRY)).toBe(false);
+    expect(disk.get(REGISTRY)).toBe(migratedRegistryValue('k'));
   });
 
   it('retries a clear deletion when the delete and its marker write both fail while unlocked', async () => {
@@ -1470,7 +1481,7 @@ describe('createSecureStorePreference', () => {
 
     expect(deleteFailures).toBe(0);
     expect(disk.has('k')).toBe(false);
-    expect(disk.get(REGISTRY)).toBe(registryValue());
+    expect(disk.get(REGISTRY)).toBe(migratedRegistryValue('k'));
   });
 
   it('retries a clear deletion when protected data returns while a marker write fails', async () => {
@@ -1522,7 +1533,7 @@ describe('createSecureStorePreference', () => {
 
     expect(markerWriteAttempts).toBe(4);
     expect(disk.has('k')).toBe(false);
-    expect(disk.get(REGISTRY)).toBe(registryValue());
+    expect(disk.get(REGISTRY)).toBe(migratedRegistryValue('k'));
   });
 
   it('retries a locked clear deletion on unlock so the prior value leaves disk in-process', async () => {
@@ -1548,7 +1559,7 @@ describe('createSecureStorePreference', () => {
       await store.whenCleared();
 
       expect(disk.has('k')).toBe(false);
-      expect(disk.has(REGISTRY)).toBe(false);
+      expect(disk.get(REGISTRY)).toBe(migratedRegistryValue('k'));
     } finally {
       setProtectedDataAvailable(true);
     }
@@ -1589,7 +1600,7 @@ describe('createSecureStorePreference', () => {
       await store.whenCleared();
 
       expect(disk.get('k')).toBe('false');
-      expect(disk.has(REGISTRY)).toBe(false);
+      expect(disk.get(REGISTRY)).toBe(migratedRegistryValue('k'));
       expect(store.get()).toBe(false);
       expect(announcingToastError).not.toHaveBeenCalled();
     } finally {
@@ -1623,7 +1634,7 @@ describe('createSecureStorePreference', () => {
       await store.whenCleared();
 
       expect(disk.has('k')).toBe(false);
-      expect(disk.has(REGISTRY)).toBe(false);
+      expect(disk.get(REGISTRY)).toBe(migratedRegistryValue('k'));
     } finally {
       setProtectedDataAvailable(true);
     }
@@ -1653,7 +1664,7 @@ describe('createSecureStorePreference', () => {
       expect(setItemAsync).toHaveBeenCalledWith(REGISTRY, registryValue('k'), {
         keychainAccessible: 4,
       });
-      expect(disk.get(REGISTRY)).toBe(registryValue());
+      expect(disk.get(REGISTRY)).toBe(migratedRegistryValue('k'));
 
       // The keychain returns before the marker write settles, so the failed
       // deletion still has to run in-process rather than only at next launch.
@@ -1666,7 +1677,7 @@ describe('createSecureStorePreference', () => {
     }
 
     expect(disk.has('k')).toBe(false);
-    expect(disk.has(REGISTRY)).toBe(false);
+    expect(disk.get(REGISTRY)).toBe(migratedRegistryValue('k'));
     expect(deleteItemAsync).toHaveBeenCalledWith('k');
   });
 
@@ -1709,7 +1720,7 @@ describe('createSecureStorePreference', () => {
       await store.whenCleared();
 
       expect(disk.has('k')).toBe(false);
-      expect(disk.has(REGISTRY)).toBe(false);
+      expect(disk.get(REGISTRY)).toBe(migratedRegistryValue('k'));
     } finally {
       markerWrite.resolve(undefined);
       setProtectedDataAvailable(true);
@@ -1732,7 +1743,7 @@ describe('createSecureStorePreference', () => {
 
     expect(store.get()).toEqual(['new']);
     expect(disk.get('k')).toBe('["new"]');
-    expect(disk.has(REGISTRY)).toBe(false);
+    expect(disk.get(REGISTRY)).toBe(migratedRegistryValue('k'));
     expect(deleteItemAsync).not.toHaveBeenCalledWith('k');
   });
 
@@ -1753,7 +1764,7 @@ describe('createSecureStorePreference', () => {
     expect(store.get()).toEqual(['new']);
     expect(store.getRequested()).toEqual(['new']);
     expect(disk.get('k')).toBe('["new"]');
-    expect(disk.has(REGISTRY)).toBe(false);
+    expect(disk.get(REGISTRY)).toBe(migratedRegistryValue('k'));
     expect(deleteItemAsync).not.toHaveBeenCalledWith('k');
   });
 
@@ -1787,7 +1798,7 @@ describe('createSecureStorePreference', () => {
 
     await expect(store.setAsync(false)).resolves.toBe(true);
     expect(disk.get('k')).toBe('false');
-    expect(disk.has(REGISTRY)).toBe(false);
+    expect(disk.get(REGISTRY)).toBe(migratedRegistryValue('k'));
 
     const create = await importFreshStore();
     const restarted = create<boolean>({
@@ -1804,7 +1815,11 @@ describe('createSecureStorePreference', () => {
   });
 
   it('reads the shared pending-clear registry once for N cold-start stores', async () => {
-    const disk = useMemoryDisk({ a: 'true' });
+    const keys = ['a', 'k1', 'k2', 'k3', 'k4'];
+    const disk = useMemoryDisk({
+      a: 'true',
+      [REGISTRY]: migratedRegistryValue(...keys),
+    });
     const stores = Array.from({ length: 5 }, (_, index) =>
       createSecureStorePreference<boolean>({
         key: index === 0 ? 'a' : `k${index}`,
@@ -1817,9 +1832,41 @@ describe('createSecureStorePreference', () => {
     await Promise.all(stores.map(store => store.whenLoaded()));
 
     expect(getItemAsync.mock.calls.filter(([key]) => key === REGISTRY)).toHaveLength(1);
-    expect(getItemAsync).toHaveBeenCalledTimes(stores.length * 2 + 1);
+    expect(getItemAsync).toHaveBeenCalledTimes(stores.length + 1);
     expect(stores[0]?.get()).toBe(true);
     expect(disk.get('a')).toBe('true');
+  });
+
+  it('checks a legacy marker once and records migration in the shared registry', async () => {
+    const disk = useMemoryDisk({ k: 'true' });
+    disk.delete(REGISTRY);
+    const first = createSecureStorePreference<boolean>({
+      key: 'k',
+      defaultValue: false,
+      parse: raw => raw === 'true',
+      serialize: value => (value ? 'true' : 'false'),
+    });
+    await first.whenLoaded();
+
+    expect(disk.get(REGISTRY)).toBe(JSON.stringify({ v: 2, keys: [], legacyChecked: ['k'] }));
+    expect(
+      getItemAsync.mock.calls.filter(([key]) => key === pendingClearMarkerKey('k'))
+    ).toHaveLength(1);
+
+    resetPendingClearRegistryCache();
+    const callsBeforeReload = getItemAsync.mock.calls.length;
+    const second = createSecureStorePreference<boolean>({
+      key: 'k',
+      defaultValue: false,
+      parse: raw => raw === 'true',
+      serialize: value => (value ? 'true' : 'false'),
+    });
+    await second.whenLoaded();
+
+    expect(getItemAsync.mock.calls.slice(callsBeforeReload).map(([key]) => key)).not.toContain(
+      pendingClearMarkerKey('k')
+    );
+    expect(second.get()).toBe(true);
   });
 
   it('shares one in-flight registry read and preserves its retried flag', async () => {
@@ -1885,7 +1932,11 @@ describe('createSecureStorePreference', () => {
   });
 
   it('serializes pending-clear registry updates so concurrent failed clears keep every key', async () => {
-    const disk = useMemoryDisk({ a: 'true', b: 'true' });
+    const disk = useMemoryDisk({
+      a: 'true',
+      b: 'true',
+      [REGISTRY]: migratedRegistryValue('a', 'b'),
+    });
     deleteItemAsync.mockImplementation(async (key: string) => {
       await Promise.resolve();
       if (key === 'a' || key === 'b') {
@@ -1918,11 +1969,19 @@ describe('createSecureStorePreference', () => {
       vi.useRealTimers();
     }
 
-    expect(JSON.parse(disk.get(REGISTRY) ?? 'null')).toEqual({ v: 2, keys: ['a', 'b'] });
+    expect(JSON.parse(disk.get(REGISTRY) ?? 'null')).toEqual({
+      v: 2,
+      keys: ['a', 'b'],
+      legacyChecked: ['a', 'b'],
+    });
   });
 
-  it('preserves other pending-clear keys and deletes the registry with the last key', async () => {
-    const disk = useMemoryDisk({ a: 'true', b: 'true' });
+  it('preserves other pending-clear keys and the legacy migration state with the last key', async () => {
+    const disk = useMemoryDisk({
+      a: 'true',
+      b: 'true',
+      [REGISTRY]: migratedRegistryValue('a', 'b'),
+    });
     deleteItemAsync.mockImplementation(async (key: string) => {
       await Promise.resolve();
       if (key === 'a' || key === 'b') {
@@ -1954,20 +2013,27 @@ describe('createSecureStorePreference', () => {
     } finally {
       vi.useRealTimers();
     }
-    expect(JSON.parse(disk.get(REGISTRY) ?? 'null')).toEqual({ v: 2, keys: ['a', 'b'] });
+    expect(JSON.parse(disk.get(REGISTRY) ?? 'null')).toEqual({
+      v: 2,
+      keys: ['a', 'b'],
+      legacyChecked: ['a', 'b'],
+    });
 
     deleteItemAsync.mockImplementation(async (key: string) => {
       await Promise.resolve();
       disk.delete(key);
     });
     await expect(storeA.setAsync(false)).resolves.toBe(true);
-    expect(disk.get(REGISTRY)).toBe(registryValue('b'));
+    expect(disk.get(REGISTRY)).toBe(
+      JSON.stringify({ v: 2, keys: ['b'], legacyChecked: ['a', 'b'] })
+    );
 
     await expect(storeB.setAsync(false)).resolves.toBe(true);
-    expect(disk.has(REGISTRY)).toBe(false);
+    expect(disk.get(REGISTRY)).toBe(migratedRegistryValue('a', 'b'));
   });
 
   it('expires cached registry snapshots after the TTL', async () => {
+    // The cached snapshot records that all legacy keys are migrated.
     useMemoryDisk({ [REGISTRY]: registryValue('a') });
     vi.useFakeTimers();
     try {
@@ -2040,6 +2106,7 @@ describe('createSecureStorePreference', () => {
   });
 
   it('honors and cleans a legacy per-key pending-clear marker on load', async () => {
+    // The marker is checked before trusting the absent shared registry.
     const legacyKey = pendingClearMarkerKey('k');
     const disk = useMemoryDisk({ k: 'true', [legacyKey]: '1' });
     disk.delete(REGISTRY);
@@ -2065,8 +2132,71 @@ describe('createSecureStorePreference', () => {
 
     await expect(removePendingClearKey('k')).resolves.toBe(true);
 
-    expect(disk.has(REGISTRY)).toBe(false);
+    expect(disk.get(REGISTRY)).toBe(migratedRegistryValue('k'));
     expect(disk.has(legacyKey)).toBe(false);
+  });
+
+  it('honors a legacy marker when an existing registry predates legacyChecked', async () => {
+    const legacyKey = pendingClearMarkerKey('k');
+    const disk = useMemoryDisk({
+      k: 'true',
+      [legacyKey]: '1',
+      [REGISTRY]: JSON.stringify({ v: 2, keys: [] }),
+    });
+    const store = createSecureStorePreference<boolean>({
+      key: 'k',
+      defaultValue: false,
+      parse: raw => raw === 'true',
+      serialize: value => (value ? 'true' : 'false'),
+    });
+
+    await store.whenLoaded();
+
+    expect(store.get()).toBe(false);
+    expect(store.getIsConfirmed()).toBe(true);
+    expect(disk.has('k')).toBe(false);
+    expect(disk.has(legacyKey)).toBe(false);
+  });
+
+  it('records legacyChecked when loading against an existing registry without it', async () => {
+    const disk = useMemoryDisk({
+      k: 'true',
+      [REGISTRY]: JSON.stringify({ v: 2, keys: [] }),
+    });
+    const store = createSecureStorePreference<boolean>({
+      key: 'k',
+      defaultValue: false,
+      parse: raw => raw === 'true',
+      serialize: value => (value ? 'true' : 'false'),
+    });
+
+    await store.whenLoaded();
+
+    expect(store.get()).toBe(true);
+    expect(disk.get(REGISTRY)).toBe(migratedRegistryValue('k'));
+  });
+
+  it('keeps legacyChecked after removing the last pending-clear key and skips the marker next launch', async () => {
+    const disk = useMemoryDisk({ k: 'true', [REGISTRY]: registryValue('k') });
+
+    await expect(removePendingClearKey('k')).resolves.toBe(true);
+
+    expect(disk.get(REGISTRY)).toBe(migratedRegistryValue('k'));
+
+    resetPendingClearRegistryCache();
+    getItemAsync.mockClear();
+    const store = createSecureStorePreference<boolean>({
+      key: 'k',
+      defaultValue: false,
+      parse: raw => raw === 'true',
+      serialize: value => (value ? 'true' : 'false'),
+    });
+    await store.whenLoaded();
+
+    expect(
+      getItemAsync.mock.calls.filter(([key]) => key === pendingClearMarkerKey('k'))
+    ).toHaveLength(0);
+    expect(store.get()).toBe(true);
   });
 
   it.each([

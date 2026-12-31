@@ -1,6 +1,6 @@
 import { beforeEach, describe, expect, it, vi } from 'vitest';
 
-import { isPendingClearStorageKey } from '@/test/pending-clear-storage';
+import { isPendingClearStorageKey, pendingClearStorageValue } from '@/test/pending-clear-storage';
 
 const secureStore = vi.hoisted(() => ({
   getItemAsync: vi.fn(),
@@ -42,7 +42,7 @@ describe('persisted agent model store', () => {
       (key: string) =>
         Promise.resolve(
           isPendingClearStorageKey(key)
-            ? null
+            ? pendingClearStorageValue(key, ['agent-model-preference'])
             : JSON.stringify({ org_other: { model: 'openai/gpt', variant: '' } })
         )
     );
@@ -59,7 +59,7 @@ describe('persisted agent model store', () => {
       // eslint-disable-next-line typescript-eslint/promise-function-async -- the held read is released by the test
       (key: string) =>
         isPendingClearStorageKey(key)
-          ? Promise.resolve(null)
+          ? Promise.resolve(pendingClearStorageValue(key, ['agent-model-preference']))
           : new Promise<string>(resolve => {
               diskRead.settle = resolve;
             })

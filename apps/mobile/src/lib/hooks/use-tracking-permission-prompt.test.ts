@@ -2,7 +2,7 @@
 /* eslint-disable max-lines -- one suite covers the pre-prompt, the request path, its retry and its cancellation against the same native and SecureStore harness */
 import { createElement, type FC } from 'react';
 import { act, TestRenderer } from '@/test/renderer';
-import { isPendingClearStorageKey } from '@/test/pending-clear-storage';
+import { isPendingClearStorageKey, pendingClearStorageValue } from '@/test/pending-clear-storage';
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 
 const { getTrackingPermissionsAsync, requestTrackingPermissionsAsync } = vi.hoisted(() => ({
@@ -121,7 +121,10 @@ describe('useTrackingPermissionPrompt', () => {
     setItemAsync.mockReset();
     deleteItemAsync.mockReset();
     // Default: nothing persisted, so the preference reads its default value.
-    getItemAsync.mockResolvedValue(null);
+    // eslint-disable-next-line typescript-eslint/promise-function-async -- conflicting require-await rule
+    getItemAsync.mockImplementation((key: string) =>
+      Promise.resolve(pendingClearStorageValue(key, ['tracking-prompt-dismissed']))
+    );
     setItemAsync.mockResolvedValue(undefined);
     deleteItemAsync.mockResolvedValue(undefined);
   });
@@ -228,7 +231,12 @@ describe('useTrackingPermissionPrompt', () => {
   it('does not show the pre-prompt again on a later launch after Not now was persisted', async () => {
     getItemAsync.mockImplementation(
       // eslint-disable-next-line typescript-eslint/promise-function-async -- the test double resolves immediately
-      (key: string) => Promise.resolve(isPendingClearStorageKey(key) ? null : 'true')
+      (key: string) =>
+        Promise.resolve(
+          isPendingClearStorageKey(key)
+            ? pendingClearStorageValue(key, ['tracking-prompt-dismissed'])
+            : 'true'
+        )
     );
     getTrackingPermissionsAsync.mockResolvedValue({ status: 'undetermined' });
 
@@ -263,7 +271,10 @@ describe('useTrackingPermissionPrompt', () => {
     const { promise: diskPromise, resolve: resolveDisk } = Promise.withResolvers<string | null>();
     getItemAsync.mockImplementation(
       // eslint-disable-next-line typescript-eslint/promise-function-async -- the held read is released by the test
-      (key: string) => (isPendingClearStorageKey(key) ? Promise.resolve(null) : diskPromise)
+      (key: string) =>
+        isPendingClearStorageKey(key)
+          ? Promise.resolve(pendingClearStorageValue(key, ['tracking-prompt-dismissed']))
+          : diskPromise
     );
     getTrackingPermissionsAsync.mockResolvedValue({ status: 'undetermined' });
 

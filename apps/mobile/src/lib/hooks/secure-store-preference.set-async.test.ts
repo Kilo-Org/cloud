@@ -37,7 +37,11 @@ function flushMicrotasks(): Promise<void> {
 
 function mockEmptyStorage(): void {
   getItemAsync.mockImplementation((key: string) =>
-    Promise.resolve(key === PENDING_CLEAR_REGISTRY_KEY ? JSON.stringify({ v: 2, keys: [] }) : null)
+    Promise.resolve(
+      key === PENDING_CLEAR_REGISTRY_KEY
+        ? JSON.stringify({ v: 2, keys: [], legacyChecked: ['k'] })
+        : null
+    )
   );
 }
 

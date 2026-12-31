@@ -1,6 +1,6 @@
 import { beforeEach, describe, expect, it, vi } from 'vitest';
 
-import { isPendingClearStorageKey } from '@/test/pending-clear-storage';
+import { isPendingClearStorageKey, pendingClearStorageValue } from '@/test/pending-clear-storage';
 
 import type * as TrustedHostsModule from './use-trusted-hosts';
 import {
@@ -117,7 +117,12 @@ describe('trusted host store', () => {
     // host is trusted later.
     getItemAsync.mockImplementation(
       // eslint-disable-next-line typescript-eslint/promise-function-async -- the test double resolves immediately
-      (key: string) => Promise.resolve(isPendingClearStorageKey(key) ? null : '["existing.com"]')
+      (key: string) =>
+        Promise.resolve(
+          isPendingClearStorageKey(key)
+            ? pendingClearStorageValue(key, ['trusted-hosts'])
+            : '["existing.com"]'
+        )
     );
     const mod = await freshTrustedHosts();
 
@@ -142,7 +147,10 @@ describe('trusted host store', () => {
     const read = Promise.withResolvers<string | null>();
     getItemAsync.mockImplementation(
       // eslint-disable-next-line typescript-eslint/promise-function-async -- the held read is released by the test
-      (key: string) => (isPendingClearStorageKey(key) ? Promise.resolve(null) : read.promise)
+      (key: string) =>
+        isPendingClearStorageKey(key)
+          ? Promise.resolve(pendingClearStorageValue(key, ['trusted-hosts']))
+          : read.promise
     );
     const mod = await freshTrustedHosts();
 
@@ -167,7 +175,10 @@ describe('trusted host store', () => {
     const read = Promise.withResolvers<string | null>();
     getItemAsync.mockImplementation(
       // eslint-disable-next-line typescript-eslint/promise-function-async -- the held read is released by the test
-      (key: string) => (isPendingClearStorageKey(key) ? Promise.resolve(null) : read.promise)
+      (key: string) =>
+        isPendingClearStorageKey(key)
+          ? Promise.resolve(pendingClearStorageValue(key, ['trusted-hosts']))
+          : read.promise
     );
     const mod = await freshTrustedHosts();
     const replacing = mod.setTrustedHosts(['new.com']);

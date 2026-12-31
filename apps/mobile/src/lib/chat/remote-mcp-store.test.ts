@@ -1,6 +1,6 @@
 import { beforeEach, describe, expect, it, vi } from 'vitest';
 
-import { isPendingClearStorageKey } from '@/test/pending-clear-storage';
+import { isPendingClearStorageKey, pendingClearStorageValue } from '@/test/pending-clear-storage';
 
 import type * as RemoteMcpStoreModule from './remote-mcp-store';
 import {
@@ -290,7 +290,12 @@ describe('remote MCP server store', () => {
   it('starts empty when the persisted value is malformed', async () => {
     getItemAsync.mockImplementation(
       // eslint-disable-next-line typescript-eslint/promise-function-async -- the test double resolves immediately
-      (key: string) => Promise.resolve(isPendingClearStorageKey(key) ? null : '{not json')
+      (key: string) =>
+        Promise.resolve(
+          isPendingClearStorageKey(key)
+            ? pendingClearStorageValue(key, ['remote-mcp-servers'])
+            : '{not json'
+        )
     );
     const mod = await freshStore();
 
@@ -311,7 +316,11 @@ describe('remote MCP server store', () => {
     getItemAsync.mockImplementation(
       // eslint-disable-next-line typescript-eslint/promise-function-async -- the test double resolves immediately
       (key: string) =>
-        Promise.resolve(isPendingClearStorageKey(key) ? null : JSON.stringify([stored]))
+        Promise.resolve(
+          isPendingClearStorageKey(key)
+            ? pendingClearStorageValue(key, ['remote-mcp-servers'])
+            : JSON.stringify([stored])
+        )
     );
     const mod = await freshStore();
 
@@ -324,7 +333,10 @@ describe('remote MCP server store', () => {
     const read = Promise.withResolvers<string | null>();
     getItemAsync.mockImplementation(
       // eslint-disable-next-line typescript-eslint/promise-function-async -- the held read is released by the test
-      (key: string) => (isPendingClearStorageKey(key) ? Promise.resolve(null) : read.promise)
+      (key: string) =>
+        isPendingClearStorageKey(key)
+          ? Promise.resolve(pendingClearStorageValue(key, ['remote-mcp-servers']))
+          : read.promise
     );
     const mod = await freshStore();
 
@@ -340,7 +352,10 @@ describe('remote MCP server store', () => {
     const read = Promise.withResolvers<string | null>();
     getItemAsync.mockImplementation(
       // eslint-disable-next-line typescript-eslint/promise-function-async -- the held read is released by the test
-      (key: string) => (isPendingClearStorageKey(key) ? Promise.resolve(null) : read.promise)
+      (key: string) =>
+        isPendingClearStorageKey(key)
+          ? Promise.resolve(pendingClearStorageValue(key, ['remote-mcp-servers']))
+          : read.promise
     );
     const mod = await freshStore();
 

@@ -1,6 +1,6 @@
 import { beforeEach, describe, expect, it, vi } from 'vitest';
 
-import { isPendingClearStorageKey } from '@/test/pending-clear-storage';
+import { isPendingClearStorageKey, pendingClearStorageValue } from '@/test/pending-clear-storage';
 
 import type * as AuthEpochModule from '@/lib/auth/auth-epoch';
 
@@ -24,7 +24,10 @@ function heldDiskRead(stored: string | null): () => void {
   const read = Promise.withResolvers<string | null>();
   getItemAsync.mockImplementation(
     // eslint-disable-next-line typescript-eslint/promise-function-async -- the held read is released by the test
-    (key: string) => (isPendingClearStorageKey(key) ? Promise.resolve(null) : read.promise)
+    (key: string) =>
+      isPendingClearStorageKey(key)
+        ? Promise.resolve(pendingClearStorageValue(key, ['remote-mcp-oauth']))
+        : read.promise
   );
   return () => {
     read.resolve(stored);
@@ -75,8 +78,9 @@ describe('writing a remote MCP server OAuth state', () => {
   });
 
   it('reads a write the disk has not taken yet', async () => {
+    const answer = heldDiskRead(null);
     const { store, epoch } = await fresh();
-    heldDiskRead(null)();
+    answer();
     const landing = Promise.withResolvers<undefined>();
     setItemAsync.mockReturnValue(landing.promise);
 

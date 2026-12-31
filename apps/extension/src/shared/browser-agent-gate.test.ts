@@ -2430,6 +2430,7 @@ describe('probe caching', () => {
     };
     let framesResolved = false;
     let probeStartedWhileFramesPending = false;
+    const probeStarted = Promise.withResolvers<void>();
     const { promise: pendingFrames, resolve: resolveFrames } =
       Promise.withResolvers<AgentFrameInventory>();
     const session = {
@@ -2441,6 +2442,7 @@ describe('probe caching', () => {
       ): Promise<Record<string, unknown> | undefined> => {
         if (method === 'Runtime.evaluate' && !framesResolved) {
           probeStartedWhileFramesPending = true;
+          probeStarted.resolve();
         }
 
         return base.send(method, params, sessionId);
@@ -2453,10 +2455,14 @@ describe('probe caching', () => {
       toolName: 'browser_press_key',
     });
 
-    // eslint-disable-next-line promise/avoid-new -- yields a macrotask so the probe has started while the frame read stays pending
-    await new Promise<void>(resolve => {
-      setTimeout(resolve, 0);
-    });
+    // Fall back after a macrotask so a sequential implementation fails the assertion instead of hanging.
+    await Promise.race([
+      probeStarted.promise,
+      // eslint-disable-next-line promise/avoid-new -- races the probe-start signal against a macrotask bound
+      new Promise<void>(resolve => {
+        setTimeout(resolve, 0);
+      }),
+    ]);
     const overlapped = probeStartedWhileFramesPending;
 
     framesResolved = true;
@@ -2584,6 +2590,80 @@ describe('probe caching', () => {
         targetNodeName: 'IFRAME',
       }),
       toolName: 'browser_click',
+    });
+
+    expect(sensitiveReasonOf(oauth)).toBe(SENSITIVE_REASON.oauthConsent);
+    expect(sensitiveReasonOf(unverified)).toBe(SENSITIVE_REASON.frameUnverified);
+  });
+
+  it('keeps page-level classifications when the overlapped probe rejects', async () => {
+    const base = createSession();
+    let throwingProbeReads = 0;
+    const throwingProbeSession = {
+      ...base,
+      get isolatedProbe(): undefined {
+        throwingProbeReads += 1;
+
+        if (throwingProbeReads === 1) {
+          throw new Error('probe failed');
+        }
+
+        return undefined;
+      },
+    };
+    const oauth = await run({
+      args: { key: 'Enter' },
+      readActionFrames: async () => ({
+        childSessions: new Map(),
+        complete: true,
+        frames: [
+          {
+            id: 'main',
+            origin: 'https://accounts.google.com',
+            url: 'https://accounts.google.com/o/oauth2/v2/auth',
+          },
+        ],
+      }),
+      readFrames: async () => ({
+        childSessions: new Map(),
+        complete: true,
+        frames: [{ id: 'main', origin: 'https://app.example.com', url: MAIN_URL }],
+      }),
+      session: throwingProbeSession,
+      toolName: 'browser_press_key',
+    });
+
+    const frames = [
+      { id: 'main', origin: 'https://app.example.com', url: MAIN_URL },
+      { id: 'f1', origin: 'https://pay.example.com', parentId: 'main', url: FRAME_URL },
+    ];
+    let isolatedProbeReads = 0;
+    const delayedThrowingSession = {
+      ...createSession({ frameIdForBackendNode: () => 'f1' }),
+      get isolatedProbe(): undefined {
+        isolatedProbeReads += 1;
+
+        if (isolatedProbeReads === 2) {
+          throw new Error('probe failed');
+        }
+
+        return undefined;
+      },
+    };
+    const unverified = await run({
+      args: { expression: '1', target: 'e12' },
+      readActionFrames: async () => ({
+        childSessions: new Map(),
+        complete: true,
+        frames: frames.slice(0, 1),
+      }),
+      readFrames: async () => ({
+        childSessions: new Map(),
+        complete: true,
+        frames,
+      }),
+      session: delayedThrowingSession,
+      toolName: 'browser_evaluate',
     });
 
     expect(sensitiveReasonOf(oauth)).toBe(SENSITIVE_REASON.oauthConsent);

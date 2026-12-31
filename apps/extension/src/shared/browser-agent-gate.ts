@@ -652,12 +652,9 @@ const sensitiveStepFor = async (
     throw pageUrlResult.reason;
   }
 
-  if (probeResult.status === 'rejected') {
-    throw probeResult.reason;
-  }
-
   const pageUrl = pageUrlResult.value;
 
+  // Page-level classifications take precedence over the overlapped probe, including its failures.
   if (isOAuthConsentUrl(pageUrl)) {
     return { origin: input.origin, reason: SENSITIVE_REASON.oauthConsent };
   }
@@ -665,6 +662,10 @@ const sensitiveStepFor = async (
   // The call acts in a frame this read cannot place, so no page can be ruled out: a consent screen inside it would go unnoticed.
   if (input.frameTargetIsChild === true && pageUrl === undefined) {
     return { origin: input.origin, reason: SENSITIVE_REASON.frameUnverified };
+  }
+
+  if (probeResult.status === 'rejected') {
+    throw probeResult.reason;
   }
 
   return probeResult.value;

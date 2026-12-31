@@ -140,6 +140,57 @@ const createGatedSession = (
   };
 };
 
+interface ControlledAxRead {
+  readonly error?: Error;
+  readonly gate?: Promise<void>;
+  readonly tree?: Record<string, unknown>;
+}
+
+/** Serves each frame's AX read from a plan, so tests can hold or fail a frame's read. */
+const createControlledAxSession = (input: {
+  readonly base: FakeSession;
+  readonly calls: string[];
+  readonly reads: ReadonlyMap<string, ControlledAxRead>;
+}): FakeSession => ({
+  ...input.base,
+  send: async (method, params, sessionId) => {
+    if (method !== 'Accessibility.getFullAXTree') {
+      return input.base.send(method, params, sessionId);
+    }
+
+    const frameId = String(params?.['frameId']);
+    input.calls.push(`ax:${frameId}`);
+
+    const read = input.reads.get(frameId);
+    if (read === undefined) {
+      throw new Error(`unexpected accessibility read for frame ${frameId}`);
+    }
+    if (read.gate !== undefined) {
+      await read.gate;
+    }
+    if (read.error !== undefined) {
+      throw read.error;
+    }
+    return read.tree;
+  },
+});
+
+/** Child-session map whose lookup for one frame throws, like a torn-down session inventory. */
+const childSessionsThrowingFor = (
+  frameIdToThrow: string,
+  sessionId: string
+): ReadonlyMap<string, string> => {
+  const sessions = new Map([[frameIdToThrow, sessionId]]);
+  const lookup = sessions.has.bind(sessions);
+  sessions.has = frameId => {
+    if (frameId === frameIdToThrow) {
+      throw new Error('descendant session lookup failed');
+    }
+    return lookup(frameId);
+  };
+  return sessions;
+};
+
 const FRAMES: readonly BrowserAgentFrame[] = [
   { id: 'main', origin: 'https://app.example.com', url: 'https://app.example.com/dashboard' },
   {
@@ -522,54 +573,45 @@ describe('scoped snapshot', () => {
     ];
     const rootGate = Promise.withResolvers<void>();
     const calls: string[] = [];
+    const owners = new Map<string, number>([
+      ['readable', 10],
+      ['withheld', 20],
+    ]);
     const base = createFakeSession({
-      'Accessibility.getFullAXTree': params => {
-        const frameId = String(params?.['frameId']);
-
-        calls.push(`ax:${frameId}`);
-
-        return frameId === 'readable' ? CHILD_TREE : { nodes: [] };
-      },
       'DOM.getFrameOwner': params => {
         calls.push(`owner:${String(params?.['frameId'])}`);
 
-        return { backendNodeId: params?.['frameId'] === 'readable' ? 10 : 20 };
+        return { backendNodeId: owners.get(String(params?.['frameId'])) };
       },
       'Page.getFrameTree': () => frameTreePayload(frames),
     });
-    const session = {
-      ...base,
-      send: async (
-        method: string,
-        params?: Record<string, unknown>,
-        sessionId?: string
-      ): Promise<Record<string, unknown> | undefined> => {
-        if (method === 'Accessibility.getFullAXTree' && params?.['frameId'] === 'main') {
-          calls.push('ax:main');
-          await rootGate.promise;
-
-          return MAIN_TREE;
-        }
-
-        return base.send(method, params, sessionId);
-      },
-    };
+    const session = createControlledAxSession({
+      base,
+      calls,
+      reads: new Map<string, ControlledAxRead>([
+        ['main', { gate: rootGate.promise, tree: MAIN_TREE }],
+        ['readable', { tree: CHILD_TREE }],
+      ]),
+    });
     const pending = captureAgentAriaSnapshot(session, {
       readableOrigins: ['https://app.example.com', 'https://pay.example.com'],
     });
 
     await flushEventLoop();
 
-    expect(calls).toContain('ax:readable');
-    expect(calls).toContain('owner:readable');
-    expect(calls).toContain('owner:withheld');
-    expect(calls).not.toContain('ax:withheld');
+    expect(calls.toSorted()).toStrictEqual([
+      'ax:main',
+      'ax:readable',
+      'owner:readable',
+      'owner:withheld',
+    ]);
 
     rootGate.resolve();
     const capture = await pending;
 
-    expect(capture.text).toContain('card marker-42');
-    expect(capture.text).toContain('origin withheld: https://evil.example.com');
+    expect(capture.text).toMatch(
+      /card marker-42[\s\S]*origin withheld: https:\/\/evil\.example\.com/
+    );
   });
 
   it('returns an empty capture promptly when the root and fallback fail with child reads pending', async () => {
@@ -583,30 +625,14 @@ describe('scoped snapshot', () => {
       },
       'Page.getFrameTree': () => frameTreePayload(FRAMES),
     });
-    const session = {
-      ...base,
-      send: async (
-        method: string,
-        params?: Record<string, unknown>,
-        sessionId?: string
-      ): Promise<Record<string, unknown> | undefined> => {
-        if (method === 'Accessibility.getFullAXTree') {
-          const frameId = params?.['frameId'];
-
-          calls.push(`ax:${String(frameId)}`);
-
-          if (frameId === 'f1') {
-            await childGate.promise;
-
-            return CHILD_TREE;
-          }
-
-          throw new Error('root accessibility tree unavailable');
-        }
-
-        return base.send(method, params, sessionId);
-      },
-    };
+    const session = createControlledAxSession({
+      base,
+      calls,
+      reads: new Map<string, ControlledAxRead>([
+        ['f1', { gate: childGate.promise, tree: CHILD_TREE }],
+        ['main', { error: new Error('root accessibility tree unavailable') }],
+      ]),
+    });
     const capture = await captureAgentAriaSnapshot(session, {
       readableOrigins: ['https://app.example.com', 'https://pay.example.com'],
     });
@@ -619,6 +645,83 @@ describe('scoped snapshot', () => {
 
     childGate.resolve();
     await flushEventLoop();
+  });
+
+  it('swallows rejections from abandoned descendant reads when the root fails', async () => {
+    const rejections: unknown[] = [];
+    const onRejection = (reason: unknown): void => {
+      rejections.push(reason);
+    };
+    process.on('unhandledRejection', onRejection);
+
+    try {
+      // A descendant session lookup that throws makes the overlapped reads reject once started.
+      const childSessions = new Map<string, string>([['f1', 'child-session']]);
+      childSessions.has = () => {
+        throw new Error('descendant session lookup failed');
+      };
+      const calls: string[] = [];
+      const base = createFakeSession({
+        'DOM.getFrameOwner': () => ({ backendNodeId: 10 }),
+        'Page.getFrameTree': () => frameTreePayload(FRAMES),
+      });
+      const session = createControlledAxSession({
+        base,
+        calls,
+        reads: new Map<string, ControlledAxRead>([
+          ['main', { error: new Error('root accessibility tree unavailable') }],
+        ]),
+      });
+      const capture = await captureAgentAriaSnapshot(
+        session,
+        { readableOrigins: ['https://app.example.com', 'https://pay.example.com'] },
+        {
+          readFrames: async () => ({
+            childSessions,
+            complete: true,
+            frames: FRAMES,
+          }),
+        }
+      );
+
+      expect(capture.text).toBe('(no accessibility nodes)');
+      await flushEventLoop();
+      expect(rejections).toStrictEqual([]);
+    } finally {
+      process.off('unhandledRejection', onRejection);
+    }
+  });
+
+  it('withholds a readable frame whose session lookup throws while the root succeeds', async () => {
+    const childSessions = childSessionsThrowingFor('f1', 'child-session');
+    const calls: string[] = [];
+    const base = createFakeSession({
+      'DOM.getFrameOwner': () => ({ backendNodeId: 10 }),
+      'Page.getFrameTree': () => frameTreePayload(FRAMES),
+    });
+    const session = createControlledAxSession({
+      base,
+      calls,
+      reads: new Map<string, ControlledAxRead>([
+        ['f1', { tree: CHILD_TREE }],
+        ['main', { tree: MAIN_TREE }],
+      ]),
+    });
+    const capture = await captureAgentAriaSnapshot(
+      session,
+      { readableOrigins: ['https://app.example.com', 'https://pay.example.com'] },
+      {
+        readFrames: async () => ({
+          childSessions,
+          complete: true,
+          frames: FRAMES,
+        }),
+      }
+    );
+
+    expect(capture.text).toContain('- button "Submit"');
+    expect(capture.text).toContain('origin withheld: https://pay.example.com');
+    expect(capture.readableFrameIds).toStrictEqual(['main']);
   });
 
   it('drops hidden text and masks password values before the text leaves', async () => {

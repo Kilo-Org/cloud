@@ -812,18 +812,23 @@ const readFrameOwnerAnchors = async (input: {
 
   const entries = await Promise.all(
     Array.from(input.frameIds, async frameId => {
-      const sessionRoot = ownerSessionRootOf(input.parents, input.childSessions, frameId);
-      const sessionId =
-        sessionRoot === undefined ? undefined : input.childSessions?.get(sessionRoot);
-      const backendNodeId =
-        sessionId === undefined && input.preloadedOwners !== undefined
-          ? input.preloadedOwners.get(frameId)
-          : await readFrameOwner(input.session, frameId, sessionId);
+      try {
+        const sessionRoot = ownerSessionRootOf(input.parents, input.childSessions, frameId);
+        const sessionId =
+          sessionRoot === undefined ? undefined : input.childSessions?.get(sessionRoot);
+        const backendNodeId =
+          sessionId === undefined && input.preloadedOwners !== undefined
+            ? input.preloadedOwners.get(frameId)
+            : await readFrameOwner(input.session, frameId, sessionId);
 
-      return [
-        frameId,
-        backendNodeId === undefined ? undefined : { backendNodeId, sessionId, sessionRoot },
-      ] as const;
+        return [
+          frameId,
+          backendNodeId === undefined ? undefined : { backendNodeId, sessionId, sessionRoot },
+        ] as const;
+      } catch {
+        // A frame whose session cannot be resolved simply has no owner anchor.
+        return [frameId, undefined] as const;
+      }
     })
   );
   const anchors = new Map<string, FrameOwnerAnchor>();
@@ -1135,18 +1140,25 @@ export const captureAgentAriaSnapshot = async (
   const descendantIds = new Set(descendants.map(frame => frame.id));
   // Descendant trees and owner anchors depend only on the inventory and scope, so their debugger round trips overlap the root read.
   const treeReadsPromise = Promise.all(
-    readableTreeFrames.map(async frame => ({
-      frame,
-      tree: await readFrameAxTree(
-        frameChannel({
-          childSessions: inventory.childSessions,
-          frameId: frame.id,
-          parents,
-          session,
-        }),
-        frame.id
-      ),
-    }))
+    readableTreeFrames.map(async frame => {
+      try {
+        return {
+          frame,
+          tree: await readFrameAxTree(
+            frameChannel({
+              childSessions: inventory.childSessions,
+              frameId: frame.id,
+              parents,
+              session,
+            }),
+            frame.id
+          ),
+        };
+      } catch {
+        // A frame whose session cannot be resolved is withheld like one whose tree could not be read.
+        return { frame, tree: undefined };
+      }
+    })
   );
   const ownerAnchorsPromise = readFrameOwnerAnchors({
     childSessions: inventory.childSessions,
@@ -1154,9 +1166,6 @@ export const captureAgentAriaSnapshot = async (
     parents,
     session,
   });
-  // When the root fails these reads are abandoned; swallow their rejections so they do not surface globally.
-  void treeReadsPromise.catch(() => {});
-  void ownerAnchorsPromise.catch(() => {});
   let topNodes = await readFrameAxTree(rootChannel, root.id);
 
   if (topNodes === undefined && !rootChannel.child) {

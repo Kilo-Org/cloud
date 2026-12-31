@@ -142,7 +142,7 @@ export async function claimDueInviteEmails(
       FROM ${external_side_effect_outbox}
       WHERE ${external_side_effect_outbox.status} = 'pending'
         AND ${external_side_effect_outbox.operation} = 'send_org_invite_email'
-        AND (${external_side_effect_outbox.next_attempt_at} IS NULL OR ${external_side_effect_outbox.next_attempt_at} <= now())
+        AND coalesce(${external_side_effect_outbox.next_attempt_at}, '-infinity'::timestamptz) <= now()
         AND ${exists(
           database
             .select({ one: sql`1` })
@@ -155,7 +155,7 @@ export async function claimDueInviteEmails(
               )
             )
         )}
-      ORDER BY ${external_side_effect_outbox.created_at} ASC, ${external_side_effect_outbox.id} ASC
+      ORDER BY coalesce(${external_side_effect_outbox.next_attempt_at}, '-infinity'::timestamptz) ASC, ${external_side_effect_outbox.created_at} ASC, ${external_side_effect_outbox.id} ASC
       LIMIT ${limit}
       FOR UPDATE SKIP LOCKED
     )`)
@@ -628,7 +628,7 @@ async function claimDueErasureRows(
       WHERE ${external_side_effect_outbox.status} = 'pending'
         AND ${external_side_effect_outbox.operation} = ${operation}
         AND coalesce(${external_side_effect_outbox.next_attempt_at}, '-infinity'::timestamptz) <= now()
-      ORDER BY ${external_side_effect_outbox.created_at} ASC, ${external_side_effect_outbox.id} ASC
+      ORDER BY coalesce(${external_side_effect_outbox.next_attempt_at}, '-infinity'::timestamptz) ASC, ${external_side_effect_outbox.created_at} ASC, ${external_side_effect_outbox.id} ASC
       LIMIT ${limit}
       FOR UPDATE SKIP LOCKED
     )`)

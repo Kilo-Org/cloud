@@ -5,7 +5,10 @@ import * as fs from 'fs';
 import * as path from 'path';
 
 import {
+  claimDueBotIdentityLinkPurges,
   claimDueInviteEmails,
+  claimDueKFactoryOrganizationErasures,
+  claimDueWebhookTriggerErasures,
   EXTERNAL_SIDE_EFFECT_OUTBOX_PURGE_LIMIT,
   INVITE_EMAIL_OUTBOX_STALE_SENDING_WINDOW_MS,
   purgeExpiredExternalSideEffectOutbox,
@@ -167,12 +170,10 @@ describe('claimDueInviteEmails', () => {
       `"external_side_effect_outbox"."operation" = 'send_org_invite_email'`
     );
     expect(whereSql).toContain(
-      `("external_side_effect_outbox"."next_attempt_at" IS NULL OR "external_side_effect_outbox"."next_attempt_at" <= now())`
+      `coalesce("external_side_effect_outbox"."next_attempt_at", '-infinity'::timestamptz) <= now()`
     );
-    expect(whereSql).not.toMatch(/coalesce/i);
-    expect(whereSql).not.toContain('-infinity');
     expect(whereSql).toContain(
-      `ORDER BY "external_side_effect_outbox"."created_at" ASC, "external_side_effect_outbox"."id" ASC`
+      `ORDER BY coalesce("external_side_effect_outbox"."next_attempt_at", '-infinity'::timestamptz) ASC, "external_side_effect_outbox"."created_at" ASC, "external_side_effect_outbox"."id" ASC`
     );
     expect(whereSql).toContain('LIMIT $1');
     expect(whereSql).toContain('FOR UPDATE SKIP LOCKED');
@@ -184,6 +185,44 @@ describe('claimDueInviteEmails', () => {
     expect(subquerySql).toContain(`"organization_invitations"."accepted_at" is null`);
     expect(subquerySql).toContain(`"organization_invitations"."expires_at" > now()`);
     expect(recorded.subqueryParams).toEqual([]);
+  });
+});
+
+describe('erasure claims', () => {
+  it('orders due erasure claims by coalesced due time using the partial due index', async () => {
+    const erasureClaims = [
+      ['bot identity link purge', 'purge_bot_identity_links', claimDueBotIdentityLinkPurges],
+      ['webhook trigger erasure', 'purge_webhook_triggers', claimDueWebhookTriggerErasures],
+      [
+        'KFactory organization erasure',
+        'purge_kfactory_organization',
+        claimDueKFactoryOrganizationErasures,
+      ],
+    ] as const;
+
+    for (const [name, operation, claim] of erasureClaims) {
+      const returnedRows = [{ id: '00000000-0000-4000-8000-000000000001', status: 'sending' }];
+      const { db, recorded } = recordingClaimDatabase(returnedRows);
+
+      await expect(claim(db, 10)).resolves.toEqual(returnedRows);
+      expect(recorded.returningCalls).toBe(1);
+      expect(recorded.table).toBe(schema.external_side_effect_outbox);
+      expect(recorded.setValues).toMatchObject({ status: 'sending' });
+
+      const whereSql = recorded.whereSql;
+      if (!whereSql) throw new Error(`expected claim predicate for ${name}`);
+      expect(whereSql).toContain(`"external_side_effect_outbox"."status" = 'pending'`);
+      expect(whereSql).toContain(`"external_side_effect_outbox"."operation" = $1`);
+      expect(whereSql).toContain(
+        `coalesce("external_side_effect_outbox"."next_attempt_at", '-infinity'::timestamptz) <= now()`
+      );
+      expect(whereSql).toContain(
+        `ORDER BY coalesce("external_side_effect_outbox"."next_attempt_at", '-infinity'::timestamptz) ASC, "external_side_effect_outbox"."created_at" ASC, "external_side_effect_outbox"."id" ASC`
+      );
+      expect(whereSql).toContain('LIMIT $2');
+      expect(whereSql).toContain('FOR UPDATE SKIP LOCKED');
+      expect(recorded.whereParams).toEqual([operation, 10]);
+    }
   });
 });
 
@@ -298,6 +337,20 @@ describe('external side-effect outbox partial indexes and retention', () => {
 
     expect(indexes.get('IDX_external_side_effect_outbox_pending_claim')).toEqual({
       columns: ['operation', 'created_at', 'id'],
+      unique: false,
+      concurrently: true,
+      where: {
+        sql: `"external_side_effect_outbox"."status" = 'pending'`,
+        params: [],
+      },
+    });
+    expect(indexes.get('IDX_external_side_effect_outbox_pending_due')).toEqual({
+      columns: [
+        'operation',
+        `coalesce("external_side_effect_outbox"."next_attempt_at", '-infinity'::timestamptz)`,
+        'created_at',
+        'id',
+      ],
       unique: false,
       concurrently: true,
       where: {
@@ -425,6 +478,7 @@ describe('external side-effect outbox partial indexes and retention', () => {
         'UQ_external_side_effect_outbox_invitation_id',
         'IDX_external_side_effect_outbox_status_next_attempt_at',
         'IDX_external_side_effect_outbox_pending_claim',
+        'IDX_external_side_effect_outbox_pending_due',
         'IDX_external_side_effect_outbox_delivered_purge',
         'IDX_external_side_effect_outbox_failed_purge',
         'IDX_external_side_effect_outbox_failed_operation',

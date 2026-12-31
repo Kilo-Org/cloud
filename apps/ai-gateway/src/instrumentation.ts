@@ -20,7 +20,8 @@ export async function register() {
     });
     // Names this app in `x-kilo-caller` on every Bouncer call and sends the route's STS token,
     // the only Bouncer credential (`bouncer/sts-auth.ts`). The scopes come from
-    // `BOUNCER_APP_SCOPES`, which a test keeps equal to the production grant of `ai-gateway.yaml`.
+    // `BOUNCER_APP_SCOPES`, generated from the production grant of `ai-gateway.yaml` by
+    // `services/sts/scripts/compile-policies.mjs`.
     const { installBouncerAuth } = await import('@kilocode/web-shared/lib/bouncer/sts-auth');
     installBouncerAuth('kilocode-ai-gateway');
     // The credential of the shared auto-routing clients: only this app's switches

@@ -408,6 +408,9 @@ environmentGrants:
       expect(result.stderr).toBe('');
       expect(result.status).toBe(0);
       const compiledPath = join(root, 'services/sts/src/policy/compiled.generated.json');
+      expect(readFileSync(compiledPath, 'utf8')).toEqual(
+        readFileSync(join(repoRoot, 'services/sts/src/policy/compiled.generated.json'), 'utf8')
+      );
       const compiled = JSON.parse(readFileSync(compiledPath, 'utf8'));
       expect(compiled).toEqual(compiledPolicies);
       const plan = compiled['ci-deploy-bouncer-plan.yaml'] as {
@@ -420,10 +423,14 @@ environmentGrants:
       if (grant === undefined) throw new Error('missing bouncer plan grant');
       expect(grant.scriptTags).toEqual(deploy.dynamic[0]?.scriptTags);
       expect(Object.hasOwn(grant, 'scriptTagsFrom')).toBe(false);
-      const workerSecretsRelative = 'packages/sts-contracts/src/worker-secrets.generated.ts';
-      expect(readFileSync(join(root, workerSecretsRelative), 'utf8')).toEqual(
-        readFileSync(join(repoRoot, workerSecretsRelative), 'utf8')
-      );
+      for (const generatedRelative of [
+        'packages/sts-contracts/src/worker-secrets.generated.ts',
+        'packages/sts-contracts/src/app-policy-grants.generated.ts',
+      ]) {
+        expect(readFileSync(join(root, generatedRelative), 'utf8')).toEqual(
+          readFileSync(join(repoRoot, generatedRelative), 'utf8')
+        );
+      }
     } finally {
       rmSync(root, { recursive: true, force: true });
     }

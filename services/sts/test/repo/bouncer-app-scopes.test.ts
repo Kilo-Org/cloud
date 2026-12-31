@@ -1,44 +1,33 @@
-import { readFileSync } from 'node:fs';
-import { dirname, join } from 'node:path';
-import { fileURLToPath } from 'node:url';
+import { BOUNCER_APP_SCOPES } from '@kilocode/sts-contracts';
 import { describe, expect, it } from 'vitest';
+import { deriveAppPolicyGrants } from '../../scripts/compile-policies.mjs';
 import { shippedPolicyDocuments } from './repo';
 
 /**
  * The shared Bouncer client of `apps/web` and `apps/ai-gateway` installs the Bouncer scopes listed
- * in `BOUNCER_APP_SCOPES` (`packages/web-shared/src/lib/bouncer/sts-auth-contract.ts`). They must be
+ * in `BOUNCER_APP_SCOPES` (`packages/web-shared/src/lib/bouncer/sts-auth-contract.ts`), generated
+ * from `services/sts/policy/*.yaml` by `services/sts/scripts/compile-policies.mjs`. They must be
  * exactly the Bouncer scopes the app's policy grants in production, or the app would mint a scope
  * STS denies or never send one it holds; and no other place in the policy may grant one, because
- * Bouncer runs in production only. This package does not import web-shared, so the table is read
- * as text, through a relative path literal so the CI change detector runs this test when the
- * contract changes.
+ * Bouncer runs in production only.
  */
-
-const CONTRACT = join(
-  dirname(fileURLToPath(import.meta.url)),
-  '../../../../packages/web-shared/src/lib/bouncer/sts-auth-contract.ts'
-);
 
 const APPS = [
   { caller: 'kilocode-app', workload: 'web' },
   { caller: 'kilocode-ai-gateway', workload: 'ai-gateway' },
 ] as const;
 
-/** The scopes `BOUNCER_APP_SCOPES` lists for `caller`. */
-function appScopes(caller: string): string[] {
-  const source = readFileSync(CONTRACT, 'utf8');
-  const table = /export const BOUNCER_APP_SCOPES[^=]*=\s*\{([\s\S]*?)\n\};/.exec(source)?.[1];
-  if (table === undefined) throw new Error('BOUNCER_APP_SCOPES not found in sts-auth-contract.ts');
-  const entry = new RegExp(`'${caller}':\\s*\\[([^\\]]*)\\]`).exec(table)?.[1];
-  if (entry === undefined) throw new Error(`BOUNCER_APP_SCOPES has no ${caller} entry`);
-  return [...entry.matchAll(/'([^']+)'/g)].map(match => match[1]);
-}
-
 type PolicyDocument = {
   workload?: unknown;
   scopes?: unknown;
   environmentGrants?: Record<string, { scopes?: unknown } | undefined>;
 };
+
+function policyDocuments(): Record<string, PolicyDocument> {
+  return Object.fromEntries(
+    shippedPolicyDocuments().map(({ file, document }) => [file, document as PolicyDocument])
+  );
+}
 
 function policyOf(workload: string): PolicyDocument {
   const found = shippedPolicyDocuments().find(
@@ -60,11 +49,44 @@ describe('BOUNCER_APP_SCOPES', () => {
       const policy = policyOf(workload);
       const production = bouncerScopes(policy.environmentGrants?.production?.scopes).sort();
       expect(production.length).toBeGreaterThan(0);
-      expect(appScopes(caller).sort()).toEqual(production);
+      expect([...BOUNCER_APP_SCOPES[caller]].sort()).toEqual(production);
       expect(bouncerScopes(policy.scopes)).toEqual([]);
       for (const [environment, grant] of Object.entries(policy.environmentGrants ?? {})) {
         if (environment !== 'production') expect(bouncerScopes(grant?.scopes)).toEqual([]);
       }
     }
   );
+
+  it('rejects Bouncer scopes outside production environment grants', () => {
+    const documents = policyDocuments();
+    const web = documents['web.yaml'];
+    if (web === undefined) throw new Error('missing web policy');
+    documents['web.yaml'] = { ...web, scopes: [...(web.scopes as string[]), 'bouncer:decide'] };
+    expect(() => deriveAppPolicyGrants(documents)).toThrow(/Bouncer scopes/);
+
+    const withPreview = policyDocuments();
+    const previewWeb = withPreview['web.yaml'];
+    if (previewWeb === undefined) throw new Error('missing web policy');
+    withPreview['web.yaml'] = {
+      ...previewWeb,
+      environmentGrants: {
+        ...previewWeb.environmentGrants,
+        preview: { scopes: ['bouncer:decide'] },
+      },
+    };
+    expect(() => deriveAppPolicyGrants(withPreview)).toThrow(/Bouncer scopes/);
+  });
+
+  it('rejects a mapped app workload with no production Bouncer grant', () => {
+    const documents = policyDocuments();
+    const gateway = documents['ai-gateway.yaml'];
+    if (gateway === undefined) throw new Error('missing ai-gateway policy');
+    documents['ai-gateway.yaml'] = {
+      ...gateway,
+      environmentGrants: {
+        production: { scopes: ['usage-ingest:usage.publish'] },
+      },
+    };
+    expect(() => deriveAppPolicyGrants(documents)).toThrow(/no Bouncer scopes/);
+  });
 });

@@ -10,7 +10,8 @@ export async function register() {
     installWebRuntimeSecrets();
     // Names this app in `x-kilo-caller` on every Bouncer call and sends the route's STS token,
     // the only Bouncer credential (`bouncer/sts-auth.ts`). The scopes come from
-    // `BOUNCER_APP_SCOPES`, which a test keeps equal to the production grant of `web.yaml`.
+    // `BOUNCER_APP_SCOPES`, generated from the production grant of `web.yaml` by
+    // `services/sts/scripts/compile-policies.mjs`.
     const { installBouncerAuth } = await import('@kilocode/web-shared/lib/bouncer/sts-auth');
     installBouncerAuth('kilocode-app');
     // The credential of the shared auto-routing clients: only this app's switches

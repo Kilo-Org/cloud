@@ -33,6 +33,7 @@ export * from './internal-read-proxy-perf-profile';
 export * from './internal-read-proxy-pylon';
 export * from './uts-verification';
 export * from './worker-secrets';
+export * from './app-policy-grants.generated';
 export {
   EGRESS_TLS_STRICT_CURVES,
   EGRESS_TLS_COMPAT_CURVES,

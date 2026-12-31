@@ -62,7 +62,6 @@ const createDebuggerApi = ({
   responseBodies,
   screencast,
   selectorMatches = [42],
-  visibilityState = 'visible',
 }: {
   documentNodeId?: number;
   /** When set, `sendCommand` waits on `gate.wait` before resolving the gated method. */
@@ -77,7 +76,6 @@ const createDebuggerApi = ({
     readonly deviceWidth: number;
   };
   selectorMatches?: readonly number[];
-  visibilityState?: string;
 } = {}): {
   api: ChromeDebuggerApi;
   attachCalls: number[];
@@ -96,7 +94,6 @@ const createDebuggerApi = ({
   ) => void;
   setDocumentNodeId: (nextDocumentNodeId: number) => void;
   setFrameTree: (payload: Record<string, unknown>) => void;
-  setVisibilityState: (nextVisibilityState: string) => void;
 } => {
   const attachCalls: number[] = [];
   const detachCalls: number[] = [];
@@ -109,7 +106,6 @@ const createDebuggerApi = ({
   const eventListeners: ChromeDebuggerEventListener[] = [];
   let currentDocumentNodeId = documentNodeId;
   let frameTree: Record<string, unknown> | undefined = undefined;
-  let currentVisibilityState = visibilityState;
 
   const api: ChromeDebuggerApi = {
     attach: (target: ChromeDebuggerTarget) => {
@@ -194,10 +190,6 @@ const createDebuggerApi = ({
         return (typeof requestId === 'string' ? responseBodies?.[requestId] : undefined) ?? {};
       }
 
-      if (method === 'Runtime.evaluate' && params?.['expression'] === 'document.visibilityState') {
-        return { result: { value: currentVisibilityState } };
-      }
-
       return {};
     },
   };
@@ -222,9 +214,6 @@ const createDebuggerApi = ({
     },
     setFrameTree: payload => {
       frameTree = payload;
-    },
-    setVisibilityState: nextVisibilityState => {
-      currentVisibilityState = nextVisibilityState;
     },
   };
 };
@@ -821,6 +810,68 @@ describe('browser tool session', () => {
       { method: 'Runtime.evaluate', params: { expression: '1 + 1' } },
       { method: 'Runtime.evaluate', params: { expression: '2 + 2' } },
     ]);
+  });
+
+  it('sends input commands without intervening Runtime.evaluate visibility probes', async () => {
+    const { debuggerApi, session } = createSession();
+
+    await session.attach();
+    const sentBefore = debuggerApi.commands.length;
+
+    await session.send('Input.dispatchKeyEvent', { type: 'keyDown' });
+    await session.send('Input.dispatchKeyEvent', { type: 'keyUp' });
+    await session.send('Input.dispatchMouseEvent', { type: 'mousePressed' });
+    await session.send('Input.dispatchMouseEvent', { type: 'mouseReleased' });
+    await session.send('Input.dispatchDragEvent', { type: 'dragEnter' });
+
+    const sent = debuggerApi.commands.slice(sentBefore);
+
+    expect(sent.map(command => command.method)).toStrictEqual([
+      'Input.dispatchKeyEvent',
+      'Input.dispatchKeyEvent',
+      'Input.dispatchMouseEvent',
+      'Input.dispatchMouseEvent',
+      'Input.dispatchDragEvent',
+    ]);
+    expect(debuggerApi.commands.map(command => command.method)).not.toContain('Runtime.evaluate');
+    expect(
+      debuggerApi.commands.filter(
+        command => command.method === 'Emulation.setFocusEmulationEnabled'
+      )
+    ).toHaveLength(1);
+  });
+
+  it('times out an unanswered input command and reports the tab may be in the background', async () => {
+    const { debuggerApi, session } = createSession({
+      gate: { command: 'Input.dispatchKeyEvent', wait: Promise.withResolvers<void>().promise },
+    });
+
+    await session.attach();
+    vi.useFakeTimers();
+
+    try {
+      const failures: unknown[] = [];
+      const pending = session.send('Input.dispatchKeyEvent', { type: 'keyDown' });
+      const settled = (async (): Promise<void> => {
+        try {
+          await pending;
+        } catch (error) {
+          failures.push(error);
+        }
+      })();
+
+      await vi.advanceTimersByTimeAsync(5000);
+      await settled;
+
+      expect(failures[0]).toBeInstanceOf(Error);
+      expect(String(failures[0])).toContain('timed out after 5000 ms');
+      expect(String(failures[0])).toContain('The tab may be in the background');
+      expect(
+        debuggerApi.commands.filter(command => command.method === 'Input.dispatchKeyEvent')
+      ).toHaveLength(1);
+    } finally {
+      vi.useRealTimers();
+    }
   });
 
   it('forwards top-level Page load events to watchers, caller views, and detached on detach', () => {

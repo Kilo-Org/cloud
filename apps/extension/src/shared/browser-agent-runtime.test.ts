@@ -10291,11 +10291,7 @@ describe('agent browser calls on a page with a JavaScript dialog', () => {
     const { cdp, runtime } = await createHarness();
     const payOrigin = 'https://pay.example.com';
 
-    pageDialog(
-      cdp,
-      { frameId: 'blank', message: 'Pay now?', type: 'confirm', url: 'about:blank' },
-      'Runtime.evaluate'
-    );
+    pageDialog(cdp, { frameId: 'blank', message: 'Pay now?', type: 'confirm', url: 'about:blank' });
     // The browser reports the blank frame's origin as the pay frame's, which is what decides both the reading and the answer.
     cdp.setHandlers({
       'Page.getFrameTree': () => ({
@@ -10323,11 +10319,7 @@ describe('agent browser calls on a page with a JavaScript dialog', () => {
     const { cdp, runtime } = await createHarness();
 
     // The blank frame the top page created carries the tab's origin, which the harness's read grant covers.
-    pageDialog(
-      cdp,
-      { frameId: 'blank', message: 'Saved', type: 'alert', url: 'about:blank' },
-      'Runtime.evaluate'
-    );
+    pageDialog(cdp, { frameId: 'blank', message: 'Saved', type: 'alert', url: 'about:blank' });
     cdp.setHandlers({
       'Page.getFrameTree': () => ({
         frameTree: {
@@ -10386,11 +10378,7 @@ describe('agent browser calls on a page with a JavaScript dialog', () => {
   it('answers an about:blank dialog from a frame the top page created with the tab’s own grant', async () => {
     const { cdp, runtime } = await createHarness();
 
-    pageDialog(
-      cdp,
-      { frameId: 'blank', message: 'Saved', type: 'alert', url: 'about:blank' },
-      'Runtime.evaluate'
-    );
+    pageDialog(cdp, { frameId: 'blank', message: 'Saved', type: 'alert', url: 'about:blank' });
     // A blank frame the top document created inherits the tab's origin; the browser says so in its frame tree.
     cdp.setHandlers({
       'Page.getFrameTree': () => ({
@@ -10414,11 +10402,7 @@ describe('agent browser calls on a page with a JavaScript dialog', () => {
     const { cdp, runtime } = await createHarness();
     const payOrigin = 'https://pay.example.com';
 
-    pageDialog(
-      cdp,
-      { frameId: 'blank', message: 'Pay now?', type: 'confirm', url: 'about:blank' },
-      'Runtime.evaluate'
-    );
+    pageDialog(cdp, { frameId: 'blank', message: 'Pay now?', type: 'confirm', url: 'about:blank' });
     // The pay frame created the blank frame, so the browser reports the blank frame's origin as the pay one.
     cdp.setHandlers({
       'Page.getFrameTree': () => ({

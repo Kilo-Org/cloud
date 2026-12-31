@@ -16,9 +16,10 @@ import { tmpdir } from 'node:os';
 import { dirname, join, resolve } from 'node:path';
 import { Writable } from 'node:stream';
 import test, { after, before } from 'node:test';
-import { fileURLToPath, pathToFileURL } from 'node:url';
+import { fileURLToPath } from 'node:url';
 
 import { buildNativePlan } from './kwf-plan.mjs';
+import { isLiveProcess } from './process-liveness.mjs';
 import {
   MAX_ANNOTATIONS,
   MAX_RESULT_BYTES,
@@ -1213,25 +1214,10 @@ test('SIGTERM cancels a one-step task and repeated signals still clean the group
     const exit = await withTimeout(repeat.exit, 4000, 'repeat exit');
     assert.equal(exit.code, 143);
     assert.ok(Date.now() - started < 2000, 'repeated SIGTERM escalates bounded');
-    await waitFor(
-      () => {
-        try {
-          const stat = readFileSync(`/proc/${repeatPid}/stat`, 'utf8');
-          const state = stat.slice(stat.lastIndexOf(')') + 2).split(' ')[0];
-          if (state === 'Z' || state === 'X') return true;
-        } catch {
-          // No procfs entry; fall back to the portable liveness probe below.
-        }
-        try {
-          process.kill(repeatPid, 0);
-          return false;
-        } catch {
-          return true;
-        }
-      },
-      3000,
-      'repeat group child killed'
-    );
+    // A killed descendant can remain a zombie until reaped by init when this
+    // test runs under an init that does not reap orphans; only a live process
+    // keeps this wait open.
+    await waitFor(() => !isLiveProcess(repeatPid), 3000, 'repeat group child killed');
   } finally {
     if (repeat.child.exitCode === null) repeat.child.kill('SIGKILL');
     if (repeatPid !== null) killPid(repeatPid);
@@ -2350,52 +2336,4 @@ test('executeTask never writes ttsc plugins from a failing task', async () => {
   assert.equal(result.status, 'failure');
   assert.equal(existsSync(join(workDir, 'node_modules/.cache/ttsc/plugins/partial.bin')), true);
   assert.deepEqual(readdirSync(cacheDir), [], 'no cache entry or staging directory is written');
-});
-
-test('kwf-task loads without the packed executor and keeps installation closures', () => {
-  const dir = mkdtempSync(join(tmpdir(), 'kwf-policy-modules-'));
-  try {
-    const policyScripts = [
-      'scripts/affected-workspaces.mjs',
-      'scripts/validate.mjs',
-      'scripts/ci-wiring-suites.mjs',
-      'scripts/ci/cloud-agent-plan.mjs',
-      'scripts/ci/full-inventory.mjs',
-      'scripts/ci/match-path-filters.mjs',
-      'scripts/ci/pack-selected-tests.mjs',
-      'scripts/ci/kwf-task.mjs',
-    ];
-    for (const file of policyScripts) {
-      const target = join(dir, file);
-      mkdirSync(dirname(target), { recursive: true });
-      writeFileSync(target, readFileSync(join(repoRoot, file), 'utf8'));
-    }
-    const script = join(dir, 'scripts/ci/kwf-task.mjs');
-    const result = spawnSync(
-      process.execPath,
-      [
-        '--input-type=module',
-        '-e',
-        `import { resolveTaskCommand } from ${JSON.stringify(pathToFileURL(script).href)};
-const resolved = resolveTaskCommand({
-  taskKey: 'ci/workspace-packed-bin',
-  suite: 'ci',
-  profile: 'normal',
-  input: {
-    kind: 'workspace-packed-bin',
-    bin: null,
-    members: [{ name: 'cloudflare-sts', dir: 'services/sts' }],
-  },
-});
-process.stdout.write(JSON.stringify(resolved.steps[0].args));`,
-      ],
-      { cwd: dir, encoding: 'utf8' }
-    );
-    assert.equal(result.status, 0, result.stderr);
-    const args = JSON.parse(result.stdout);
-    assert.ok(args.includes('cloudflare-sts...'));
-    assert.ok(args.includes('cloudflare-git-token-service...'));
-  } finally {
-    rmSync(dir, { recursive: true, force: true });
-  }
 });

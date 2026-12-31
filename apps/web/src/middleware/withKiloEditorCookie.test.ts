@@ -54,4 +54,26 @@ describe('withKiloEditorCookie', () => {
       expect(response?.headers.getSetCookie() ?? []).toEqual([]);
     }
   });
+
+  test('writes no cookie for percent-encoded slash variants of the UTS boundary routes', async () => {
+    for (const url of [
+      'https://example.test/api/auth/uts/start%2F?source=vscode',
+      'https://example.test/api/auth/uts/start%2f?source=vscode',
+      'https://example.test/api/auth/uts/start%2F%2F?source=vscode',
+      'https://example.test/api/auth/uts/start%2f/?source=vscode',
+      'https://example.test/api/auth/uts/start/%2F?source=vscode',
+      'https://example.test/api/auth/uts%2Fstart?source=vscode',
+      'https://example.test/api/auth/uts%2fstart%2F?source=vscode',
+      'https://example.test/api/auth/uts/reset-browser%2F?source=vscode',
+      'https://example.test/api/auth/uts/reset-browser%2f?source=vscode',
+      'https://example.test/api/auth/uts/reset-browser%2F%2F?source=vscode',
+      'https://example.test/api/auth/uts/reset-browser%2f/?source=vscode',
+      'https://example.test/api/auth/uts/reset-browser/%2F?source=vscode',
+      'https://example.test/api/auth/uts%2Freset-browser?source=vscode',
+      'https://example.test/api/auth/uts%2freset-browser%2F?source=vscode',
+    ]) {
+      const response = await run(url);
+      expect(response?.headers.getSetCookie() ?? []).toEqual([]);
+    }
+  });
 });

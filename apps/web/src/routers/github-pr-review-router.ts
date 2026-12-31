@@ -21,7 +21,6 @@ import {
   OPERATION_SETTLE_FAILED_MESSAGE as PR_LEDGER_SETTLE_FAILED_MESSAGE,
   PR_AMBIGUOUS_MESSAGE,
   PR_CONFLICT_MESSAGE,
-  PR_REVIEW_GRAPHQL_OPERATIONS,
   TERMS_REQUIRED_MESSAGE,
   prIntentFingerprint,
   type PrLedgerIntent,
@@ -34,6 +33,7 @@ import {
   recordOperationAcceptance,
   settleOperation,
 } from '@kilocode/db/operation-ledger';
+import PR_REVIEW_GRAPHQL_OPERATIONS from '@/lib/github-pr-review/github-graphql-operations.json';
 import type { createGitHubPrReviewOctokit } from '@/lib/github-pr-review/client';
 import { withControlPlaneReadBudget } from '@/lib/control-plane-read-budget';
 import {

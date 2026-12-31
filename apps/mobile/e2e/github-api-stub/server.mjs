@@ -25,7 +25,7 @@
 import http from 'node:http';
 import fs from 'node:fs';
 import path from 'node:path';
-import PR_REVIEW_GRAPHQL_OPERATIONS from '../../../../packages/app-shared/src/pr-review/github-graphql-operations.json' with { type: 'json' };
+import PR_REVIEW_GRAPHQL_OPERATIONS from '../../../../apps/web/src/lib/github-pr-review/github-graphql-operations.json' with { type: 'json' };
 
 const PORT = Number(process.env.GITHUB_STUB_PORT || process.argv[2] || 0);
 const LOG_PATH =

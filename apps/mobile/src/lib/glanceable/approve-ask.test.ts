@@ -247,6 +247,35 @@ describe('resolvePendingPermissionId', () => {
     expect(stream.destroy).toHaveBeenCalledTimes(1);
   });
 
+  it('opens the session stream with the shared URL, Origin header, and lifecycle hooks', async () => {
+    const opened: ConnectionConfig[] = [];
+    const stream = fakeStream([connectedFrame(['perm_first'])]);
+    const match = await resolvePendingPermissionId(
+      { cloudAgentSessionId: 'agent_1', target: byId('perm_first') },
+      {
+        getTicket: resolveTicket,
+        createConnection: config => {
+          opened.push(config);
+          return stream.open(config);
+        },
+      }
+    );
+    expect(match).toEqual({ kind: 'matched', permissionId: 'perm_first' });
+    const config = opened[0];
+    expect(config).toBeDefined();
+    if (!config) {
+      throw new Error('expected a connection config');
+    }
+    const wsUrl = new URL(
+      typeof config.websocketUrl === 'string' ? config.websocketUrl : config.websocketUrl()
+    );
+    expect(wsUrl.pathname).toBe('/stream');
+    expect(wsUrl.searchParams.get('cloudAgentSessionId')).toBe('agent_1');
+    expect(wsUrl.searchParams.get('ticket')).toBeNull();
+    expect(config.websocketHeaders).toEqual({ Origin: 'https://web.test' });
+    expect(config.lifecycleHooks).toBeDefined();
+  });
+
   it('matches a request that is not the first pending one', async () => {
     // The projection keeps requests in arrival order, so the drawn request can
     // sit behind another one that is still pending.

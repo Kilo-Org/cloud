@@ -4,18 +4,10 @@ import {
   createConnection,
   type StreamError,
 } from '@kilocode/cloud-agent-sdk';
+import { buildCloudAgentStreamConnectionConfig } from '@/lib/cloud-agent-stream';
 import { fetchCloudAgentStreamTicket } from '@/lib/cloud-agent-stream-ticket';
-import { createNativeUserWebConnectionLifecycleHooks } from '@/lib/user-web-connection-lifecycle';
-import { CLOUD_AGENT_WS_URL, WEB_BASE_URL } from '@/lib/config';
 
 export type { Connection };
-
-/** Build the raw `/stream` websocket URL. `createConnection` appends `ticket`. */
-function buildSpectatorStreamUrl(cloudAgentSessionId: string): URL {
-  const url = new URL('/stream', CLOUD_AGENT_WS_URL);
-  url.searchParams.set('cloudAgentSessionId', cloudAgentSessionId);
-  return url;
-}
 
 /**
  * Open a raw cloud-agent stream that only watches a review; it never sends a
@@ -35,15 +27,13 @@ export async function createReviewSpectatorStream(input: {
   const ticketResult = await fetchCloudAgentStreamTicket(input.cloudAgentSessionId, organizationId);
 
   return createConnection({
-    websocketUrl: buildSpectatorStreamUrl(input.cloudAgentSessionId).toString(),
+    ...buildCloudAgentStreamConnectionConfig(input.cloudAgentSessionId),
     ticket: ticketResult,
     onEvent: input.onEvent,
     onConnected: input.onConnected,
     onReconnected: input.onReconnected,
     onDisconnected: input.onDisconnected,
     onError: input.onError,
-    websocketHeaders: { Origin: WEB_BASE_URL },
-    lifecycleHooks: createNativeUserWebConnectionLifecycleHooks(),
     onRefreshTicket: async () => {
       const ticket = await fetchCloudAgentStreamTicket(input.cloudAgentSessionId, organizationId);
       return ticket;

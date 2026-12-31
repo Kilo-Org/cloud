@@ -1,6 +1,153 @@
+/* eslint-disable max-lines -- Drizzle-derived SSH table metadata and row helpers share the database module */
 import { z } from 'zod';
 
+import { getTableColumns, is } from 'drizzle-orm';
+import { getTableConfig, SQLiteTable } from 'drizzle-orm/sqlite-core';
+
+import * as persistSchema from '@/lib/persist/schema';
+
 import { isValidPort } from './ports';
+
+type SshColumnMetadata = {
+  readonly sqlName: string;
+  readonly property: string;
+  readonly dataType: string;
+  readonly enumValues: readonly string[] | undefined;
+  readonly required: boolean;
+  readonly booleanMode: boolean;
+};
+
+type SshTableMetadata = {
+  readonly table: SQLiteTable;
+  readonly name: string;
+  readonly columns: readonly SshColumnMetadata[];
+  readonly references: readonly string[];
+};
+
+const tableMetadataCache = new WeakMap<SQLiteTable, SshTableMetadata>();
+
+function sshTableMetadata(table: SQLiteTable): SshTableMetadata {
+  const cached = tableMetadataCache.get(table);
+  if (cached !== undefined) {
+    return cached;
+  }
+  const config = getTableConfig(table);
+  const propertyBySqlName = new Map(
+    Object.entries(getTableColumns(table)).map(([property, column]) => [column.name, property])
+  );
+  const columns: SshColumnMetadata[] = config.columns.map(column => {
+    const property = propertyBySqlName.get(column.name);
+    if (property === undefined) {
+      throw new Error(`ssh: column ${config.name}.${column.name} has no JavaScript property`);
+    }
+    const rawEnum: unknown = column.enumValues;
+    const enumValues =
+      Array.isArray(rawEnum) && rawEnum.length > 0 ? (rawEnum as readonly string[]) : undefined;
+    return {
+      sqlName: column.name,
+      property,
+      dataType: column.dataType,
+      enumValues,
+      required: column.notNull || column.primary,
+      booleanMode: column.dataType === 'boolean',
+    };
+  });
+  const references = config.foreignKeys.map(
+    foreignKey => getTableConfig(foreignKey.reference().foreignTable).name
+  );
+  const metadata = { table, name: config.name, columns, references };
+  tableMetadataCache.set(table, metadata);
+  return metadata;
+}
+
+function orderChildFirst(tables: readonly SshTableMetadata[]): readonly SshTableMetadata[] {
+  const byName = new Map(tables.map(table => [table.name, table]));
+  const incoming = new Map(tables.map(table => [table.name, 0]));
+  const outgoing = new Map<string, string[]>();
+  for (const table of tables) {
+    for (const reference of table.references) {
+      if (reference !== table.name && byName.has(reference)) {
+        incoming.set(reference, (incoming.get(reference) ?? 0) + 1);
+        const parents = outgoing.get(table.name) ?? [];
+        parents.push(reference);
+        outgoing.set(table.name, parents);
+      }
+    }
+  }
+  const ready = tables
+    .filter(table => incoming.get(table.name) === 0)
+    .map(table => table.name)
+    .sort();
+  const ordered: SshTableMetadata[] = [];
+  while (ready.length > 0) {
+    const name = ready.shift();
+    const table = name === undefined ? undefined : byName.get(name);
+    if (table !== undefined) {
+      ordered.push(table);
+      for (const parent of outgoing.get(table.name) ?? []) {
+        const remaining = (incoming.get(parent) ?? 1) - 1;
+        incoming.set(parent, remaining);
+        if (remaining === 0) {
+          ready.push(parent);
+          ready.sort();
+        }
+      }
+    }
+  }
+  for (const table of tables) {
+    if (!ordered.includes(table)) {
+      ordered.push(table);
+    }
+  }
+  return ordered;
+}
+
+function discoverSshTables(): readonly SshTableMetadata[] {
+  const tables: SshTableMetadata[] = [];
+  for (const exported of Object.values(persistSchema)) {
+    if (is(exported, SQLiteTable)) {
+      const metadata = sshTableMetadata(exported);
+      if (metadata.name.startsWith('ssh_')) {
+        tables.push(metadata);
+      }
+    }
+  }
+  return orderChildFirst(tables.sort((left, right) => left.name.localeCompare(right.name)));
+}
+
+const SSH_TABLES_CHILD_FIRST = discoverSshTables();
+
+// eslint-disable-next-line unicorn/no-array-reverse -- Hermes lacks toReversed()
+const SSH_TABLES_PARENT_FIRST = [...SSH_TABLES_CHILD_FIRST].reverse();
+
+const SSH_TABLE_SCHEMAS: ReadonlyMap<SQLiteTable, z.ZodTypeAny> = (() => {
+  const schemas = new Map<SQLiteTable, z.ZodTypeAny>();
+  for (const table of SSH_TABLES_CHILD_FIRST) {
+    const shape: Record<string, z.ZodTypeAny> = {};
+    for (const column of table.columns) {
+      if (column.property !== 'accountId') {
+        let schema: z.ZodTypeAny = z.unknown();
+        if (column.booleanMode) {
+          schema = z
+            .number()
+            .int()
+            .transform(value => value !== 0);
+        } else if (column.enumValues !== undefined) {
+          schema = z.enum(column.enumValues as [string, ...string[]]);
+        } else if (column.dataType === 'string') {
+          schema = z.string();
+        } else if (column.dataType === 'number') {
+          schema = z.number().int();
+        } else if (column.dataType === 'boolean') {
+          schema = z.boolean();
+        }
+        shape[column.property] = column.required ? schema : schema.nullable();
+      }
+    }
+    schemas.set(table.table, z.object(shape));
+  }
+  return schemas;
+})();
 
 /** What SQLite takes as a bound value here: the ssh tables hold text, numbers, and nulls. */
 export type SqlValue = string | number | null;
@@ -16,19 +163,6 @@ export type SshDatabase = {
   /** Whether this connection currently has an open transaction. */
   readonly isInTransactionSync: () => boolean;
 };
-
-type SshTable = 'ssh_keys' | 'ssh_hosts' | 'ssh_known_hosts' | 'ssh_snippets' | 'ssh_forwards';
-
-const SSH_TABLES_CHILD_FIRST: readonly SshTable[] = [
-  'ssh_forwards',
-  'ssh_snippets',
-  'ssh_known_hosts',
-  'ssh_hosts',
-  'ssh_keys',
-];
-
-// eslint-disable-next-line unicorn/no-array-reverse -- Hermes lacks toReversed()
-const SSH_TABLES_PARENT_FIRST: readonly SshTable[] = [...SSH_TABLES_CHILD_FIRST].reverse();
 
 /** Returns the canonical account id, or null when none was given. */
 export function normalizeAccountId(accountId: string | null | undefined): string | null {
@@ -71,7 +205,7 @@ export function readRow<S extends z.ZodType>(options: ReadOptions<S>): z.infer<S
 
 type UpdateOptions = {
   db: SshDatabase;
-  table: SshTable;
+  table: string;
   id: string;
   updates: Record<string, SqlValue | undefined>;
 };
@@ -104,9 +238,9 @@ export function wipeSshRows(db: SshDatabase, accountId: string | null | undefine
   db.withTransactionSync(() => {
     for (const table of SSH_TABLES_CHILD_FIRST) {
       if (account === null) {
-        db.runSync(`delete from ${table}`, []);
+        db.runSync(`delete from ${table.name}`, []);
       } else {
-        db.runSync(`delete from ${table} where account_id = ? or account_id = ''`, [account]);
+        db.runSync(`delete from ${table.name} where account_id = ? or account_id = ''`, [account]);
       }
     }
   });
@@ -116,7 +250,7 @@ export function wipeSshRows(db: SshDatabase, accountId: string | null | undefine
 export function purgeLegacySshRows(db: SshDatabase): void {
   db.withTransactionSync(() => {
     for (const table of SSH_TABLES_CHILD_FIRST) {
-      db.runSync(`delete from ${table} where account_id = ''`, []);
+      db.runSync(`delete from ${table.name} where account_id = ''`, []);
     }
   });
 }
@@ -145,15 +279,51 @@ export function claimLegacySshRows(db: SshDatabase, accountId: string | null | u
       [account]
     );
     for (const table of SSH_TABLES_PARENT_FIRST) {
-      db.runSync(`update ${table} set account_id = ? where account_id = ''`, [account]);
+      db.runSync(`update ${table.name} set account_id = ? where account_id = ''`, [account]);
     }
   });
 }
 
-export const booleanColumn = z
-  .number()
-  .int()
-  .transform(value => value !== 0);
+/**
+ * The projected SELECT list for an ssh table, derived from its Drizzle
+ * definition. The account column is always scoped separately and never
+ * projected as part of the public row shape.
+ */
+export function sshSelectColumns(table: SQLiteTable, omit: readonly string[] = []): string {
+  const omitted = new Set<string>(omit);
+  return sshTableMetadata(table)
+    .columns.filter(
+      column =>
+        column.property !== 'accountId' &&
+        !omitted.has(column.property) &&
+        !omitted.has(column.sqlName)
+    )
+    .map(column =>
+      column.sqlName === column.property
+        ? column.sqlName
+        : `${column.sqlName} as ${column.property}`
+    )
+    .join(', ');
+}
+
+type RowShape<T extends SQLiteTable> = {
+  [K in Exclude<keyof T['$inferSelect'], 'accountId'>]: z.ZodType<T['$inferSelect'][K]>;
+};
+
+/** The row schema for an ssh table, built from its Drizzle column metadata. */
+export function sshRowSchema<T extends SQLiteTable>(table: T): z.ZodObject<RowShape<T>> {
+  const schema = SSH_TABLE_SCHEMAS.get(table);
+  if (schema === undefined) {
+    throw new Error(`ssh: no row schema for table ${getTableConfig(table).name}`);
+  }
+  return schema as z.ZodObject<RowShape<T>>;
+}
+
+/** The SQL column names for an ssh table, in Drizzle definition order. */
+export function sshInsertColumns(table: SQLiteTable): readonly string[] {
+  return sshTableMetadata(table).columns.map(column => column.sqlName);
+}
+
 export const portSchema = z.number().refine(isValidPort);
 
 export function booleanValue(value: boolean | undefined): SqlValue | undefined {

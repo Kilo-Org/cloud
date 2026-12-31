@@ -1070,8 +1070,8 @@ describe('cross-document revocation', () => {
     store.listRetiringOrgSessions.mockImplementation(async () =>
       durable === undefined ? [] : [durable]
     );
-    store.readRetiringOrgSession.mockImplementation(async (_environment, _identity, key) =>
-      durable?.key === key ? durable.record : undefined
+    store.readRetiringOrgSession.mockImplementation(async (_environment, _identity, requestedKey) =>
+      durable?.key === requestedKey ? durable.record : undefined
     );
     store.deleteOrgRecord.mockImplementation(async (_environment, deletedKey) => {
       harness.deleteSawLock.push(harness.locks.has(storeLock));

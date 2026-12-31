@@ -1,4 +1,4 @@
-const { setStyleItem: setItem } = require('./android-style-helpers');
+const { APP_THEME_NAME, setStyleItem: setItem } = require('./android-style-helpers');
 
 /**
  * Native backing-surface adapter for the shared branded splash.
@@ -71,7 +71,7 @@ const LIGHT_NAVIGATION_BAR_VALUE = 'true';
 const POST_SPLASH_THEME_ITEM = 'postSplashScreenTheme';
 /** The post-splash theme: the app theme with the brand launch surface. */
 const POST_SPLASH_THEME_NAME = 'Theme.App.Launch';
-const POST_SPLASH_THEME_PARENT = '@style/AppTheme';
+const POST_SPLASH_THEME_PARENT = `@style/${APP_THEME_NAME}`;
 /** The splash color expo-splash-screen writes from `app.config.ts`. */
 const SPLASH_BACKGROUND_COLOR = '@color/splashscreen_background';
 /** Brand surface: the splash color with the dark Kilo mark centred on it. */

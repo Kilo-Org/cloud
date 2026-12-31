@@ -6,7 +6,7 @@ const {
 } = require('expo/config-plugins');
 const { assignColorValue } = AndroidConfig.Colors;
 const { darkColors, lightColors } = require('../src/lib/hooks/theme-colors.generated.ts');
-const { setStyleItem: setItem } = require('./android-style-helpers');
+const { APP_THEME_NAME, setStyleItem: setItem } = require('./android-style-helpers');
 const { APP_BACKGROUND_COLOR_NAME } = require('./android-splash-window-background');
 
 /**
@@ -31,7 +31,6 @@ const { APP_BACKGROUND_COLOR_NAME } = require('./android-splash-window-backgroun
  * governs the launch frame before `postSplashScreenTheme` (AppTheme) applies.
  */
 
-const THEME_NAME = 'AppTheme';
 const WINDOW_BACKGROUND_ITEM = 'android:windowBackground';
 
 function withRotationSurfaceColors(config) {
@@ -57,7 +56,7 @@ function withRotationSurfaceColorsNight(config) {
 function withRotationSurfaceStyles(config) {
   return withAndroidStyles(config, config => {
     const themes = config.modResults.resources.style ?? [];
-    const appTheme = themes.find(theme => theme.$?.name === THEME_NAME);
+    const appTheme = themes.find(theme => theme.$?.name === APP_THEME_NAME);
     if (appTheme) {
       setItem(appTheme, WINDOW_BACKGROUND_ITEM, `@color/${APP_BACKGROUND_COLOR_NAME}`);
     }

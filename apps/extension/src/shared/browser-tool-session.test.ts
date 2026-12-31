@@ -557,6 +557,7 @@ const createFramedScriptingSession = (payUrl = `${PAY_ORIGIN}/`, shopUrl = `${SH
     { frameId: 4, origin: PAY_ORIGIN, owners: [], parentFrameId: 0 },
   ];
   const isolatedKinds: string[] = [];
+  const isolatedFrameTargets: (readonly number[] | undefined)[] = [];
   const mainWorldFrames: (number | undefined)[] = [];
   const pressedIn = new Set<string>();
 
@@ -574,12 +575,23 @@ const createFramedScriptingSession = (payUrl = `${PAY_ORIGIN}/`, shopUrl = `${SH
       if (details.func.name === 'runIsolatedAgentProbe') {
         isolatedKinds.push(details.args[0] ?? '');
 
-        return details.args[0] === 'frame'
-          ? frameAnswers.map(({ frameId, ...answer }) => ({
-              frameId,
-              result: JSON.stringify({ ...answer, url: `${answer.origin}/` }),
-            }))
-          : [];
+        if (details.args[0] !== 'frame') {
+          return [];
+        }
+
+        const requestedFrameIds = details.target.frameIds;
+        isolatedFrameTargets.push(
+          requestedFrameIds === undefined ? undefined : [...requestedFrameIds]
+        );
+
+        return frameAnswers
+          .filter(
+            ({ frameId }) => requestedFrameIds === undefined || requestedFrameIds.includes(frameId)
+          )
+          .map(({ frameId, ...answer }) => ({
+            frameId,
+            result: JSON.stringify({ ...answer, url: `${answer.origin}/` }),
+          }));
       }
 
       const frameId = details.target.frameIds?.[0];
@@ -644,6 +656,7 @@ const createFramedScriptingSession = (payUrl = `${PAY_ORIGIN}/`, shopUrl = `${SH
         listener(tabId, changeInfo);
       }
     },
+    isolatedFrameTargets,
     isolatedKinds,
     mainWorldFrames,
     pay,
@@ -4314,6 +4327,30 @@ describe('browser tool session scripting backend', () => {
       clearConsole: true,
       nextOrigin: 'https://example.com',
     });
+  });
+
+  it('probes only the granted script target frame when validating its origin', async () => {
+    const { isolatedFrameTargets, session } = createFramedScriptingSession();
+
+    await session.callTool('browser_snapshot', {}, { readableOrigins: [SHOP_ORIGIN, PAY_ORIGIN] });
+    isolatedFrameTargets.length = 0;
+
+    await expect(
+      session.callTool(
+        'browser_click',
+        { target: 'e3' },
+        { readableOrigins: [], scriptOrigins: [PAY_ORIGIN] }
+      )
+    ).resolves.toStrictEqual({ ok: true, value: 'Clicked ref=e3 with the left button.' });
+    await expect(
+      session.callTool(
+        'browser_click',
+        { target: 'e1' },
+        { readableOrigins: [], scriptOrigins: [SHOP_ORIGIN] }
+      )
+    ).resolves.toStrictEqual({ ok: true, value: 'Clicked ref=e1 with the left button.' });
+
+    expect(isolatedFrameTargets).toStrictEqual([[4], [0]]);
   });
 
   it('runs a ref from a granted frame in that frame, never in the top document', async () => {

@@ -3,6 +3,7 @@ import { describe, expect, it, onTestFinished, vi } from 'vitest';
 import { JSDOM } from 'jsdom';
 import {
   maskIsolatedAgentScreenshot,
+  readIsolatedFrameOrigin,
   readIsolatedFrames,
   readIsolatedScreenshotMask,
   readIsolatedSnapshotProbes,
@@ -1098,6 +1099,78 @@ describe('isolated frame list', () => {
     await expect(readIsolatedFrames(probe)).resolves.toMatchObject({
       frames: [{ id: '0', origin: 'opaque:null' }],
     });
+  });
+
+  it('reads one frame origin by probing only that frame', async () => {
+    const requested: (readonly number[] | undefined)[] = [];
+    const probe: IsolatedAgentProbe = (_request, frameIds) => {
+      requested.push(frameIds);
+
+      return Promise.resolve([
+        {
+          frameId: 0,
+          result: JSON.stringify({
+            origin: 'https://shop.example.com',
+            parentFrameId: null,
+            url: 'https://shop.example.com/',
+          }),
+        },
+        {
+          frameId: 12,
+          result: JSON.stringify({
+            origin: 'https://pay.example.com',
+            parentFrameId: 0,
+            url: 'https://pay.example.com/',
+          }),
+        },
+      ]);
+    };
+
+    await expect(readIsolatedFrameOrigin(probe, 12)).resolves.toBe('https://pay.example.com');
+    await expect(readIsolatedFrameOrigin(probe)).resolves.toBe('https://shop.example.com');
+    expect(requested).toStrictEqual([[12], [0]]);
+  });
+
+  it('fails closed for a missing, malformed, or opaque target frame', async () => {
+    await expect(
+      readIsolatedFrameOrigin(
+        fakeProbe({
+          0: {
+            frame: {
+              origin: 'https://shop.example.com',
+              parentFrameId: null,
+              url: 'https://shop.example.com/',
+            },
+          },
+        }),
+        12
+      )
+    ).resolves.toBeUndefined();
+    await expect(
+      readIsolatedFrameOrigin(
+        fakeProbe({ 12: { frame: { origin: 'https://pay.example.com' } } }),
+        12
+      )
+    ).resolves.toBeUndefined();
+    await expect(
+      readIsolatedFrameOrigin(
+        fakeProbe({
+          12: {
+            frame: {
+              origin: 'null',
+              parentFrameId: 0,
+              url: 'https://pay.example.com/',
+            },
+          },
+        }),
+        12
+      )
+    ).resolves.toBeUndefined();
+    await expect(
+      readIsolatedFrameOrigin(
+        fakeProbe({ 0: { frame: { origin: 'null', parentFrameId: null, url: 'about:blank' } } })
+      )
+    ).resolves.toBeUndefined();
   });
 
   it('answers a frame element’s classification and hosted frame, and only classification elsewhere', () => {

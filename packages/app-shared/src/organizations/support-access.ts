@@ -12,7 +12,9 @@ export const SUPPORT_ACTION_CLASSES = ['support_read', 'support_write'] as const
 export type SupportActionClass = (typeof SUPPORT_ACTION_CLASSES)[number];
 
 /** SQL literal list for the action-class CHECK constraints, derived from SUPPORT_ACTION_CLASSES. */
-export const SUPPORT_ACTION_CLASS_SQL = "'support_read', 'support_write'";
+export const SUPPORT_ACTION_CLASS_SQL = SUPPORT_ACTION_CLASSES.map(value => `'${value}'`).join(
+  ', '
+);
 
 export const SUPPORT_GRANT_LOOKUP_FAILED_REASON = 'support_grant_lookup_failed';
 

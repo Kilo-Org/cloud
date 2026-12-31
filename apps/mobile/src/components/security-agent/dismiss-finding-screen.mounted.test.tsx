@@ -139,6 +139,11 @@ vi.mock('react-native-keyboard-controller', () => ({
   useKeyboardState: (select: (state: { height: number }) => number) =>
     select({ height: keyboard.height }),
 }));
+vi.mock('@/components/keyboard-motion-provider', () => ({
+  useKeyboardMotionHeight: () => ({ value: keyboard.height }),
+  useKeyboardMotionProgress: () => ({ value: keyboard.height > 0 ? 1 : 0 }),
+  useKeyboardMotionTransition: () => undefined,
+}));
 vi.mock('@/lib/tab-bar-clearance', () => ({ useEffectiveTabBarHeight: () => 0 }));
 vi.mock('@/lib/haptics', () => ({ selectionHaptic: () => undefined }));
 vi.mock('@/components/ui/icons', () => ({ ShieldOff: 'ShieldOff' }));

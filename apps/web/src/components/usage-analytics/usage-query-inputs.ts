@@ -6,6 +6,10 @@ import {
   type UsageFilters,
 } from '@kilocode/app-shared/utils';
 
+import {
+  DEFAULT_DASHBOARD_BREAKDOWN_LIMITS,
+  MAX_TABLE_LIMIT,
+} from '@/routers/usage-analytics-schemas';
 import type { DateRange } from './date-range';
 import {
   type AccountFilter,
@@ -58,20 +62,20 @@ export type UsageQueryCommonArgs = {
   accountFilter?: AccountFilter;
 };
 
-/** Rows the detailed table shows. */
+/** Rows the detailed table shows before the user asks to expand it. */
+export const USAGE_TABLE_INITIAL_ROWS = 100;
+
+/** Rows the expanded detailed table can show. */
 export const USAGE_TABLE_DISPLAY_ROWS = 500;
 
 /** The most rows one table request can return, which is what a CSV export asks for. */
-export const USAGE_TABLE_EXPORT_ROWS = 10_000;
+export const USAGE_TABLE_EXPORT_ROWS = MAX_TABLE_LIMIT;
 
 /** Row limits the dashboard requests from each breakdown and the table. */
 export const USAGE_BREAKDOWN_LIMITS = {
-  feature: 20,
-  model: 10,
-  project: 10,
-  user: 10,
+  ...DEFAULT_DASHBOARD_BREAKDOWN_LIMITS,
   // One more than shown, to tell whether there are more rows.
-  table: USAGE_TABLE_DISPLAY_ROWS + 1,
+  table: USAGE_TABLE_INITIAL_ROWS + 1,
 } as const;
 
 /** The API's account type for a filter; undefined when it covers all accounts. */
@@ -141,13 +145,15 @@ export function personalUsageQueryInputs(args: PersonalUsageQueryInputArgs) {
   return {
     dashboard: {
       ...common,
+      metric: args.chartMetric,
+      splitBy,
+      tableGroupBy,
+      tableLimit: USAGE_BREAKDOWN_LIMITS.table,
       includeUserBreakdown: false,
       featureLimit: USAGE_BREAKDOWN_LIMITS.feature,
       modelLimit: USAGE_BREAKDOWN_LIMITS.model,
       projectLimit: USAGE_BREAKDOWN_LIMITS.project,
       userLimit: USAGE_BREAKDOWN_LIMITS.user,
     },
-    timeseries: { ...common, metric: args.chartMetric, splitBy },
-    table: { ...common, groupBy: tableGroupBy, limit: USAGE_BREAKDOWN_LIMITS.table },
   };
 }

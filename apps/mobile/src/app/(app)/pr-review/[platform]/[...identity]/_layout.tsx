@@ -1,3 +1,4 @@
+import { useQueryClient } from '@tanstack/react-query';
 import {
   type Href,
   Redirect,
@@ -5,7 +6,7 @@ import {
   useGlobalSearchParams,
   useLocalSearchParams,
 } from 'expo-router';
-import { useMemo } from 'react';
+import { useCallback, useMemo } from 'react';
 import { Platform } from 'react-native';
 
 import { appScreenLayout } from '@/components/app-screen-layout';
@@ -26,6 +27,7 @@ import {
   providerPrRoutePath,
   ProviderPrScopeProvider,
 } from '@/lib/pr-review/provider-pr-ref';
+import { reconcileFirstPage } from '@/lib/query/infinite-retention';
 import { parseParam } from '@/lib/route-params';
 
 type Params = {
@@ -33,6 +35,20 @@ type Params = {
   identity: string[];
   instance?: string;
 };
+
+/**
+ * Retained infinite pages, expanded diff context, and the inbox stay in this
+ * layout's render-recovery scope but are kept out of the layout's foreground
+ * prefix invalidation so a regain does not refetch every retained page. The
+ * mounted Files and Discussion tabs reconcile their own page one, and the
+ * inbox screen owns its own refresh.
+ */
+const PROVIDER_PR_DETAIL_FOREGROUND_REFRESH_EXCLUDE: readonly (readonly unknown[])[] = [
+  [['providerReview', 'listFiles']],
+  [['providerReview', 'listDiscussions']],
+  [['providerReview', 'getFileLines']],
+  [['providerReview', 'listInbox']],
+];
 
 /**
  * Param guard + scope hoist for the provider PR-review surface.
@@ -74,7 +90,15 @@ export default function ProviderPrReviewLayout() {
   const sheetOptions = { ...useFormSheetScreenOptions(), sheetInitialDetentIndex: 'last' as const };
   const mergeSheetOptions = prMergeSheetOptions(sheetOptions, Platform.OS);
   const { userId } = useCurrentUserId();
-  useRouteForegroundRefresh([[['providerReview']]]);
+  const queryClient = useQueryClient();
+  const refresh = useCallback(
+    () =>
+      reconcileFirstPage(queryClient, [['providerReview']], {
+        excludeQueryKeys: PROVIDER_PR_DETAIL_FOREGROUND_REFRESH_EXCLUDE,
+      }),
+    [queryClient]
+  );
+  useRouteForegroundRefresh([[['providerReview']]], { onRefresh: refresh });
 
   const ref = useMemo(
     () =>

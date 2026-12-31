@@ -101,6 +101,32 @@ describe('status callback credentials', () => {
     );
   });
 
+  it.each([
+    ['development', 'http://127.0.0.1:3000', undefined],
+    ['development', 'http://127.0.0.1:3000', ''],
+    ['production', API_URL, undefined],
+    ['production', API_URL, ''],
+  ] as const)(
+    'rejects a missing attempt id before minting in %s for %s',
+    async (environment, apiUrl, attemptId) => {
+      const sts = binding(issued);
+      const write = statusCallbackCredential(
+        {
+          ENVIRONMENT: environment,
+          STS: sts,
+        },
+        ctx,
+        REVIEW_ID,
+        attemptId,
+        apiUrl
+      );
+      await expect(write).rejects.toBeInstanceOf(StatusCallbackCredentialError);
+      await expect(write).rejects.toMatchObject({ reason: 'attempt_missing' });
+      expect(sts.mintTokens).not.toHaveBeenCalled();
+      expect(sts.getBundle).not.toHaveBeenCalled();
+    }
+  );
+
   it('refuses a non-loopback target in local development without minting', async () => {
     const sts = binding(issued);
     await expect(

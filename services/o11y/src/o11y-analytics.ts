@@ -3,12 +3,14 @@ import {
   AlertingModelIdSchema,
   API_METRICS_BLOB_FIELDS,
   API_METRICS_DOUBLE_FIELDS,
+  API_METRICS_MAX_BATCH_BYTES,
+  API_METRICS_MAX_BATCH_RECORDS,
   type ApiMetricsBlobField,
   type ApiMetricsDoubleField,
 } from '@kilocode/app-shared/observability';
 import type { z } from 'zod';
 import type { ApiMetricsParamsSchema } from './api-metrics-routes';
-import { scheduleStreamSend } from './stream-export';
+import { scheduleStreamSendBatch } from './stream-export';
 import type { ApiMetricsStreamRecord } from './stream-schemas';
 
 type ApiMetricsParams = z.infer<typeof ApiMetricsParamsSchema>;
@@ -49,7 +51,7 @@ function normalizeApiMetricsModelIndex(resolvedModel: string): string {
 
 /**
  * Bound organization presence to a two-value label so raw organization IDs are never
- * exported to Analytics Engine; the exported stream keeps the raw value.
+ * exported to Analytics Engine or the append-only stream.
  */
 function normalizeApiMetricsOrganizationScope(organizationId: string | undefined): string {
   return organizationId !== undefined && organizationId.trim().length > 0 ? 'organization' : '';
@@ -133,20 +135,11 @@ function serializeToolList(tools: readonly string[]): string {
   return `[${serializedEntries.join(',')}]`;
 }
 
-/**
- * Write an API metrics data point to Analytics Engine for alerting queries,
- * and dual-write a structured event to a Stream for R2/Snowflake export.
- *
- * AE Schema: field order and `blobN`/`doubleN` columns live in
- * `API_METRICS_BLOB_FIELDS` / `API_METRICS_DOUBLE_FIELDS`
- * (`packages/app-shared/src/observability/api-metrics.ts`).
- */
-export function writeApiMetricsDataPoint(
+function buildApiMetricsEntry(
   params: ApiMetricsParams,
   clientName: string,
-  env: Env,
-  waitUntil: (p: Promise<unknown>) => void
-): void {
+  env: Env
+): ApiMetricsStreamRecord {
   const isError = params.statusCode >= 400;
   const toolsAvailableJson = serializeToolList(params.toolsAvailable);
   const toolsUsedJson = serializeToolList(params.toolsUsed);
@@ -190,19 +183,19 @@ export function writeApiMetricsDataPoint(
   // Changing this schema? Stream schemas are immutable — run:
   //   ./pipelines/recreate-stream.sh o11y_api_metrics_stream \
   //     o11y_api_metrics_pipeline o11y_api_metrics_sink
-  const record: ApiMetricsStreamRecord = {
+  return {
     provider: params.provider,
     resolved_model: params.resolvedModel,
     client_name: clientName,
     is_error: isError,
     inference_provider: params.inferenceProvider,
     user_byok: params.userByok,
-    kilo_user_id: params.kiloUserId,
+    kilo_user_id: '',
     ttfb_ms: params.ttfbMs,
     complete_request_ms: params.completeRequestMs,
     status_code: params.statusCode,
     created_at: Date.now(),
-    organization_id: params.organizationId,
+    organization_id: undefined,
     requested_model: params.requestedModel,
     mode: params.mode,
     is_streaming: params.isStreaming,
@@ -218,5 +211,71 @@ export function writeApiMetricsDataPoint(
     cache_hit_tokens: params.tokens?.cacheHitTokens,
     total_tokens: params.tokens?.totalTokens,
   };
-  scheduleStreamSend(env.API_METRICS_STREAM, 'api_metrics', record, waitUntil);
+}
+
+/**
+ * Split outgoing records so each Pipelines send stays within the record-count and serialized
+ * UTF-8 byte limits, measured on the actual exported records rather than the request payload.
+ */
+function splitApiMetricsRecords(records: ApiMetricsStreamRecord[]): ApiMetricsStreamRecord[][] {
+  const batches: ApiMetricsStreamRecord[][] = [];
+  let current: ApiMetricsStreamRecord[] = [];
+  let currentBytes = 2; // "[]"
+  const flush = () => {
+    if (current.length === 0) return;
+    batches.push(current);
+    current = [];
+    currentBytes = 2;
+  };
+
+  for (const record of records) {
+    const recordBytes = utf8ByteLength(JSON.stringify(record));
+    if (recordBytes > API_METRICS_MAX_BATCH_BYTES) {
+      flush();
+      batches.push([record]);
+      continue;
+    }
+    if (
+      current.length >= API_METRICS_MAX_BATCH_RECORDS ||
+      (current.length > 0 && currentBytes + 1 + recordBytes > API_METRICS_MAX_BATCH_BYTES)
+    ) {
+      flush();
+    }
+    currentBytes += recordBytes + (current.length > 0 ? 1 : 0);
+    current.push(record);
+  }
+  flush();
+  return batches;
+}
+
+/**
+ * Write API metrics data points to Analytics Engine for alerting queries, and dual-write one
+ * structured record per metric to a Stream for R2/Snowflake export. Outgoing records are grouped
+ * into bounded Pipelines sends; every send remains owned by the receiving invocation's
+ * `waitUntil`.
+ *
+ * AE Schema: field order and `blobN`/`doubleN` columns live in
+ * `API_METRICS_BLOB_FIELDS` / `API_METRICS_DOUBLE_FIELDS`
+ * (`packages/app-shared/src/observability/api-metrics.ts`).
+ */
+export function writeApiMetricsDataPoints(
+  paramsList: readonly ApiMetricsParams[],
+  clientName: string,
+  env: Env,
+  waitUntil: (p: Promise<unknown>) => void
+): void {
+  const records = paramsList.map(params => buildApiMetricsEntry(params, clientName, env));
+  for (const batch of splitApiMetricsRecords(records)) {
+    scheduleStreamSendBatch(env.API_METRICS_STREAM, 'api_metrics', batch, waitUntil);
+  }
+}
+
+/** Write one API metrics data point through the singleton path. */
+export function writeApiMetricsDataPoint(
+  params: ApiMetricsParams,
+  clientName: string,
+  env: Env,
+  waitUntil: (p: Promise<unknown>) => void
+): void {
+  writeApiMetricsDataPoints([params], clientName, env, waitUntil);
 }

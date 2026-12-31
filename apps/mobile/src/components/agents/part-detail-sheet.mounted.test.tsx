@@ -21,13 +21,40 @@ import { MonoScrollBlock } from './mono-scroll-block';
 import { PartDetailSheet } from './part-detail-sheet';
 import { PartDetailSheetHost } from './part-detail-sheet-host';
 import { useOpenPartDetail } from './open-part-detail-context';
+import { toolPartInput } from './tool-part-input';
 import { setConfig } from '@/lib/tool-summary-translation/tool-summary-translation-runtime';
+import type * as ReadToolMarkdownModule from './read-tool-markdown';
+import type * as ToolListModelModule from './tool-list-model';
+import type * as ToolPatchModelModule from './tool-patch-model';
 
 const { requestMock, readMock, writeMock } = vi.hoisted(() => ({
   requestMock: vi.fn(),
   readMock: vi.fn(),
   writeMock: vi.fn(),
 }));
+
+const { buildTodoListModelSpy, resolveReadFileDisplaySpy, buildToolPatchModelSpy } = vi.hoisted(
+  () => ({
+    buildTodoListModelSpy: vi.fn(),
+    resolveReadFileDisplaySpy: vi.fn(),
+    buildToolPatchModelSpy: vi.fn(),
+  })
+);
+vi.mock('./tool-list-model', async importOriginal => {
+  const actual = await importOriginal<typeof ToolListModelModule>();
+  buildTodoListModelSpy.mockImplementation(actual.buildTodoListModel);
+  return { ...actual, buildTodoListModel: buildTodoListModelSpy };
+});
+vi.mock('./read-tool-markdown', async importOriginal => {
+  const actual = await importOriginal<typeof ReadToolMarkdownModule>();
+  resolveReadFileDisplaySpy.mockImplementation(actual.resolveReadFileDisplay);
+  return { ...actual, resolveReadFileDisplay: resolveReadFileDisplaySpy };
+});
+vi.mock('./tool-patch-model', async importOriginal => {
+  const actual = await importOriginal<typeof ToolPatchModelModule>();
+  buildToolPatchModelSpy.mockImplementation(actual.buildToolPatchModel);
+  return { ...actual, buildToolPatchModel: buildToolPatchModelSpy };
+});
 
 vi.mock('@/lib/tool-summary-translation/tool-summary-translation-client', () => ({
   requestToolSummaryTranslations: requestMock,
@@ -42,6 +69,16 @@ vi.mock('@/lib/persist/tool-summary-translation-cache', () => ({
 vi.mock('@/lib/hooks/use-theme-colors', () => ({
   useThemeColors: () => ({ background: '#000' }),
 }));
+vi.mock('@/lib/trpc', () => ({
+  trpcClient: {
+    cloudAgentNext: { getSessionToolPartDetail: { query: vi.fn() } },
+    organizations: { cloudAgentNext: { getSessionToolPartDetail: { query: vi.fn() } } },
+  },
+  useTRPC: () => ({}),
+}));
+vi.mock('@/components/ui/activity-indicator', () => ({ ActivityIndicator: 'ActivityIndicator' }));
+vi.mock('@/components/ui/accessible-status', () => ({ AccessibleStatus: 'AccessibleStatus' }));
+vi.mock('@/components/ui/button', () => ({ Button: 'Button' }));
 const scrollMock = vi.hoisted(() => ({
   scrollToEnd: vi.fn<(params?: { animated?: boolean }) => void>(),
 }));
@@ -119,11 +156,15 @@ vi.mock('react-native-gesture-handler', () => ({
 // SegmentedControl is NOT mocked: the real control renders so its
 // radiogroup/radio semantics are under test.
 vi.mock('./tool-part-detail-body', () => ({
-  ToolPartDetailBody: ({ part }: { part: ToolPart }) => {
-    const input = part.state.input;
+  ToolPartDetailBody: ({ part, patchModel }: { part: ToolPart; patchModel?: unknown }) => {
+    if (patchModel || part.tool === 'patch' || part.tool === 'apply_patch') {
+      return createElement('ToolPartDetailBody', { part, patchModel });
+    }
     const output = part.state.status === 'completed' ? part.state.output : undefined;
     const hasMono =
-      part.tool === 'bash' ? Boolean(output) : Object.keys(input).length > 0 || Boolean(output);
+      part.tool === 'bash'
+        ? Boolean(output)
+        : Object.keys(toolPartInput(part)).length > 0 || Boolean(output);
     return hasMono ? createElement(MonoScrollBlock, { key: part.id, content: LONG_LINE }) : null;
   },
 }));
@@ -423,6 +464,28 @@ describe('PartDetailSheet mounted', () => {
     act(() => {
       renderer.unmount();
     });
+  });
+
+  it('renders a parseable patch preview without the sheet ScrollView', async () => {
+    const part = makeToolPartWithInput('patch-1', 'apply_patch', {
+      patchText: '*** Begin Patch\n*** Add File: src/app.ts\n+const x = 1;\n*** End Patch',
+    });
+    const renderer = await mountSheet(part);
+    expect(findByType(renderer.root, 'ScrollView')).toHaveLength(0);
+    const bodies = findByType(renderer.root, 'ToolPartDetailBody');
+    expect(bodies).toHaveLength(1);
+    expect(propOf(bodies[0], 'patchModel')).toBeTruthy();
+    await unmount(renderer);
+  });
+
+  it('keeps the sheet ScrollView for an unparseable patch fallback and passes the null model through', async () => {
+    const part = makeToolPartWithInput('patch-2', 'apply_patch', { patchText: 'not a patch' });
+    const renderer = await mountSheet(part);
+    expect(findByType(renderer.root, 'ScrollView')).toHaveLength(1);
+    const bodies = findByType(renderer.root, 'ToolPartDetailBody');
+    expect(bodies).toHaveLength(1);
+    expect(propOf(bodies[0], 'patchModel')).toBeNull();
+    await unmount(renderer);
   });
 
   it('defaults to wrap: Wrap radio selected, block renders no inner scroller', async () => {
@@ -761,6 +824,197 @@ describe('PartDetailSheet auto-follow', () => {
     });
     expect(scrollToEnd).toHaveBeenCalled();
 
+    await unmount(renderer);
+  });
+});
+
+describe('PartDetailSheet shared projection models', () => {
+  it('builds the todo model once per update and reuses it across unrelated renders', async () => {
+    buildTodoListModelSpy.mockClear();
+    const todos = [{ content: 'Task one', status: 'pending' }];
+    const completedState: Extract<ToolPart['state'], { status: 'completed' }> = {
+      status: 'completed',
+      input: {},
+      output: '',
+      title: 'todoread',
+      metadata: { todos },
+      time: { start: 1, end: 2 },
+    };
+    const part: ToolPart = {
+      id: 'todo-live-1',
+      sessionID: 's1',
+      messageID: 'm1',
+      type: 'tool',
+      callID: 'call-todo-live',
+      tool: 'todoread',
+      state: completedState,
+    };
+    const renderer = await mountSheet(part);
+    expect(buildTodoListModelSpy).toHaveBeenCalledTimes(1);
+
+    const unrelated: ToolPart = {
+      ...part,
+      id: 'todo-live-2',
+      state: { ...completedState, time: { start: 2, end: 3 } },
+    };
+    await act(async () => {
+      await Promise.resolve();
+      renderer.update(sheetElement(unrelated));
+    });
+    expect(buildTodoListModelSpy).toHaveBeenCalledTimes(1);
+
+    const changed: ToolPart = {
+      ...unrelated,
+      state: {
+        ...completedState,
+        metadata: { todos: [{ content: 'Task two', status: 'pending' }] },
+      },
+    };
+    await act(async () => {
+      await Promise.resolve();
+      renderer.update(sheetElement(changed));
+    });
+    expect(buildTodoListModelSpy).toHaveBeenCalledTimes(2);
+    await unmount(renderer);
+  });
+
+  it.each([undefined, null, 'not-an-object'])(
+    'renders a todo part whose wire input is %s',
+    async invalidInput => {
+      buildTodoListModelSpy.mockClear();
+      const part: ToolPart = {
+        id: 'todo-invalid-input',
+        sessionID: 's1',
+        messageID: 'm1',
+        type: 'tool',
+        callID: 'call-todo-invalid-input',
+        tool: 'todowrite',
+        state: {
+          status: 'completed',
+          input: invalidInput as unknown as Record<string, unknown>,
+          output: '',
+          title: 'todowrite',
+          metadata: {},
+          time: { start: 1, end: 2 },
+        },
+      };
+      const renderer = await mountSheet(part);
+      expect(buildTodoListModelSpy).toHaveBeenCalledTimes(1);
+      await unmount(renderer);
+    }
+  );
+
+  it('builds the patch model once per update and reuses it across unrelated renders', async () => {
+    buildToolPatchModelSpy.mockClear();
+    const patchText = '*** Begin Patch\n*** Add File: src/app.ts\n+const x = 1;\n*** End Patch';
+    const completedState: Extract<ToolPart['state'], { status: 'completed' }> = {
+      status: 'completed',
+      input: { patchText },
+      output: '',
+      title: 'apply_patch',
+      metadata: {},
+      time: { start: 1, end: 2 },
+    };
+    const part: ToolPart = {
+      id: 'patch-live-1',
+      sessionID: 's1',
+      messageID: 'm1',
+      type: 'tool',
+      callID: 'call-patch-live',
+      tool: 'apply_patch',
+      state: completedState,
+    };
+    const renderer = await mountSheet(part);
+    expect(buildToolPatchModelSpy).toHaveBeenCalledTimes(1);
+
+    const unrelated: ToolPart = {
+      ...part,
+      id: 'patch-live-2',
+      state: { ...completedState, time: { start: 2, end: 3 } },
+    };
+    await act(async () => {
+      await Promise.resolve();
+      renderer.update(sheetElement(unrelated));
+    });
+    expect(buildToolPatchModelSpy).toHaveBeenCalledTimes(1);
+
+    const changed: ToolPart = {
+      ...unrelated,
+      state: {
+        ...completedState,
+        input: {
+          patchText: '*** Begin Patch\n*** Add File: src/b.ts\n+const b = 2;\n*** End Patch',
+        },
+      },
+    };
+    await act(async () => {
+      await Promise.resolve();
+      renderer.update(sheetElement(changed));
+    });
+    expect(buildToolPatchModelSpy).toHaveBeenCalledTimes(2);
+    await unmount(renderer);
+  });
+
+  it('resolves the read display once per update and shares it with centering and the body', async () => {
+    resolveReadFileDisplaySpy.mockClear();
+    const display = {
+      type: 'file',
+      path: '/repo/README.md',
+      text: '# Title',
+      lineStart: 1,
+      lineEnd: 1,
+      totalLines: 1,
+    };
+    const completedState: Extract<ToolPart['state'], { status: 'completed' }> = {
+      status: 'completed',
+      input: { filePath: 'README.md' },
+      output: '',
+      title: 'read',
+      metadata: { display },
+      time: { start: 1, end: 2 },
+    };
+    const part: ToolPart = {
+      id: 'read-live-1',
+      sessionID: 's1',
+      messageID: 'm1',
+      type: 'tool',
+      callID: 'call-read-live',
+      tool: 'read',
+      state: completedState,
+    };
+    const renderer = await mountSheet(part);
+    expect(resolveReadFileDisplaySpy).toHaveBeenCalledTimes(1);
+
+    const unrelated: ToolPart = {
+      ...part,
+      id: 'read-live-2',
+      state: { ...completedState, time: { start: 2, end: 3 } },
+    };
+    await act(async () => {
+      await Promise.resolve();
+      renderer.update(sheetElement(unrelated));
+    });
+    expect(resolveReadFileDisplaySpy).toHaveBeenCalledTimes(1);
+
+    const changed: ToolPart = {
+      ...unrelated,
+      state: {
+        ...completedState,
+        metadata: {
+          display: {
+            ...display,
+            text: '# Changed',
+            lineEnd: 1,
+            totalLines: 2,
+          },
+        },
+      },
+    };
+    await act(async () => {
+      await Promise.resolve();
+      renderer.update(sheetElement(changed));
+    });
+    expect(resolveReadFileDisplaySpy).toHaveBeenCalledTimes(2);
     await unmount(renderer);
   });
 });

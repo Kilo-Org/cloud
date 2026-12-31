@@ -242,7 +242,23 @@ async function byocEntitlement(
     return credentialId === null ? null : { credentialId, owner };
   } catch (error) {
     entitlementCache.delete(key);
-    if (byocLookupUnknown(error)) throw byocUnknownFailure();
+    const retryable = byocLookupUnknown(error);
+    // An owner with no connection is the ordinary absent state, not a lookup failure.
+    const missing =
+      error instanceof ByocAwsProviderError && error.reason === 'byoc_credential_missing';
+    if (!missing) {
+      logControlDiagnostic(
+        'cloud_agent_byoc_entitlement_lookup_failed',
+        {
+          provider: 'aws-ec2',
+          retryable,
+          ...(error instanceof ByocAwsProviderError ? { reason: error.reason } : {}),
+          ...errorDetails(error),
+        },
+        'warn'
+      );
+    }
+    if (retryable) throw byocUnknownFailure();
     return null;
   }
 }

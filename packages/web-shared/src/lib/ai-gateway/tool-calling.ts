@@ -345,6 +345,7 @@ function sanitizeResponsesToolResults(body: GatewayResponsesRequest): number {
   for (const item of body.input) {
     if (!isRecord(item)) continue;
     if (item.type !== 'function_call_output') continue;
+    if (typeof item.call_id !== 'string') continue;
     if (toolNameById.get(item.call_id) !== SANITIZED_TOOL_NAME) continue;
     if (typeof item.output === 'string') {
       if (containsNul(item.output)) {

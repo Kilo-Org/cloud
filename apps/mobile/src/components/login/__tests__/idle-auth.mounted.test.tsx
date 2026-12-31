@@ -409,11 +409,13 @@ describe('IdleAuth provider chrome parity', () => {
       expect(classes).toContain('w-full');
       expect(classes).not.toContain('border-neutral-300');
       expect(classes).not.toContain('dark:border-neutral-700');
-      expect(classes).not.toContain('dark:bg-secondary-fill');
-      // No border override: the row keeps Button variant="outline"'s shared
-      // `border-input` control boundary, matching the email FormField instead
-      // of the quieter decorative `or` divider.
-      expect(classes).not.toMatch(/(?:^|\s)(?:dark:)?border-(?!input(?:\s|$))/);
+      // Provider rows inherit the outline Button's shared `border-input`
+      // control boundary and `bg-card`/`dark:bg-secondary` surface, matching
+      // the email FormField and sibling pending-link outline buttons.
+      expect(classes).toBe('w-full');
+      for (const override of ['border-border', 'bg-secondary-fill', 'dark:bg-secondary-fill']) {
+        expect(classes.split(/\s+/)).not.toContain(override);
+      }
     }
     expect(apple.props.className).toBe(google.props.className);
     expect(apple.props.className).toBe(passkey.props.className);
@@ -421,9 +423,10 @@ describe('IdleAuth provider chrome parity', () => {
     // Apple's HIG mark replaces the native chrome, drawn inside the button.
     expect(apple.findByType('AppleLogo')).toBeTruthy();
 
-    // Continue keeps the primary Button role even while empty; its muted
-    // neutral fill keeps it quieter than the provider controls without
-    // changing the control's semantic variant.
+    // Continue keeps the primary Button role even while empty; its
+    // disabled-primary fill keeps it quieter than the provider controls
+    // while staying legible against the background without changing the
+    // control's semantic variant.
     expect(filledPrimaryLabels(renderer.root)).toEqual(['Continue with email']);
 
     act(() => {
@@ -431,24 +434,25 @@ describe('IdleAuth provider chrome parity', () => {
     });
   });
 
-  it('keeps distinct resting dark-mode surfaces across login controls', async () => {
+  it('keeps unified resting surfaces across login controls', async () => {
     const renderer = await mountIdleAuth(vi.fn<StartFn>());
     const apple = findButton(renderer.root, 'Sign in with Apple');
     const field = renderer.root.findByType('FormField');
     const more = findButton(renderer.root, 'More sign-in options');
 
     // The outline Button paints bg-card in light mode and dark:bg-secondary in
-    // dark mode; the provider class keeps that inherited fill and border-input
-    // boundary so the outlined rows match light/dark hierarchy without
-    // overriding the surface or the shared control border.
+    // dark mode; the provider rows inherit that shared surface and border-input
+    // boundary so every control on the screen speaks one Focus surface grammar.
     expect(apple.props.variant).toBe('outline');
     const providerClasses = String(apple.props.className).split(/\s+/);
+    expect(providerClasses).not.toContain('border-border');
+    expect(providerClasses).not.toContain('bg-secondary-fill');
     expect(providerClasses).not.toContain('dark:bg-secondary-fill');
     for (const fill of ['bg-card', 'bg-secondary', 'bg-muted', 'bg-transparent']) {
       expect(providerClasses).not.toContain(fill);
     }
     const fieldClasses = String(field.props.className).split(/\s+/);
-    expect(fieldClasses).toEqual(expect.arrayContaining(['bg-card', 'dark:bg-card']));
+    expect(fieldClasses).toEqual(expect.arrayContaining(['bg-card', 'dark:bg-secondary']));
     expect(String(findButton(renderer.root, 'Continue with email').props.className)).toContain(
       'bg-muted'
     );
@@ -906,7 +910,7 @@ describe('IdleAuth email continue emphasis', () => {
     providers.googleConfigured = false;
   });
 
-  it('recedes Continue onto the muted neutral pair until an address is entered', async () => {
+  it('recedes Continue onto the muted surface until an address is entered', async () => {
     const renderer = await mountIdleAuth(vi.fn<StartFn>());
     const field = renderer.root.findByType('FormField');
 
@@ -972,7 +976,7 @@ describe('IdleAuth email continue emphasis', () => {
     });
   });
 
-  it('keeps the empty Continue on the muted neutral pair when another action disables it', async () => {
+  it('keeps the empty Continue on the muted surface when another action disables it', async () => {
     nativeAuth.busy = 'passkey';
     const renderer = await mountIdleAuth(vi.fn<StartFn>());
 
@@ -1573,7 +1577,7 @@ describe('IdleAuth sign-in hierarchy', () => {
     const renderer = await mountIdleAuth(vi.fn<StartFn>());
     const field = renderer.root.findByType('FormField');
 
-    // Empty email: the inactive Continue recedes onto the muted neutral pair
+    // Empty email: the inactive Continue recedes onto the muted surface
     // while the active disclosure and legal links stay out of the brand accent.
     const continueButton = findButton(renderer.root, 'Continue with email');
     expect(continueButton.props.variant).toBe('default');
@@ -1748,7 +1752,7 @@ describe('IdleAuth sign-in hierarchy', () => {
     const ruleClasses = divider
       .findAll(n => typeof n.type === 'string' && (n.type as string) === 'View')
       .map(n => String(n.props.className));
-    expect(ruleClasses).toContain('h-px flex-1 bg-neutral-300 dark:bg-neutral-700');
+    expect(ruleClasses).toContain('h-px flex-1 bg-border');
     expect(emailForm.props.className).toBe('gap-3');
 
     const google = findButton(renderer.root, 'Sign in with Google');
@@ -1764,13 +1768,13 @@ describe('IdleAuth sign-in hierarchy', () => {
     });
   });
 
-  it('keeps the email field on the elevated card surface in both schemes', async () => {
+  it('keeps the email field on the shared Focus surface in both schemes', async () => {
     providers.googleConfigured = true;
     const renderer = await mountIdleAuth(vi.fn<StartFn>());
     const field = renderer.root.findByType('FormField');
     const fieldClasses = String(field.props.className).split(/\s+/);
     expect(fieldClasses).toContain('bg-card');
-    expect(fieldClasses).toContain('dark:bg-card');
+    expect(fieldClasses).toContain('dark:bg-secondary');
     expect(fieldClasses).not.toContain('bg-background');
     expect(fieldClasses).not.toContain('dark:bg-background');
     expect(field.props.className).not.toContain('dark:bg-[#FFFFFF0A]');

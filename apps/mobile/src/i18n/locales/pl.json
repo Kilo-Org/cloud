@@ -372,7 +372,9 @@
       "linkAnother": "Połącz innego dostawcę",
       "linkAnotherSubtitle": "Otwiera stronę połączonych kont w kilo.ai",
       "emptyTitle": "Brak metod logowania",
-      "emptyDescription": "Połącz dostawcę, aby logować się za jego pomocą."
+      "emptyDescription": "Połącz dostawcę, aby logować się za jego pomocą.",
+      "manageConnectedApps": "Zarządzaj połączonymi aplikacjami",
+      "manageConnectedAppsSubtitle": "Przejrzyj aplikacje innych firm połączone z Twoim kontem"
     },
     "providerKeys": {
       "title": "Klucze dostawców",
@@ -465,7 +467,11 @@
         "disableConfirm": "Użyj identyfikatorów modeli dostawcy",
         "enabled": "Klucz obsługuje teraz identyfikatory modeli z katalogu Kilo",
         "disabled": "Klucz obsługuje teraz identyfikatory modeli dostawcy"
-      }
+      },
+      "priority": "Priorytet {{position}}",
+      "moveUp": "Przenieś {{provider}} w górę",
+      "moveDown": "Przenieś {{provider}} w dół",
+      "reordered": "{{provider}} przeniesiono na priorytet {{position}} z {{total}}."
     },
     "dataExport": {
       "title": "Twoje dane",
@@ -884,7 +890,10 @@
       "cancelReasonBitbucketReviewerDisabled": "Code Reviewer został wyłączony dla Bitbucket, więc ten przegląd został anulowany. Włącz go ponownie, a następnie ponów przegląd.",
       "cancelReasonBitbucketPullRequestChanged": "Pull request w Bitbucket uległ zmianie, więc ten przegląd został zastąpiony.",
       "cancelReasonCancelled": "Ten przegląd został anulowany.",
-      "cancelReasonInterrupted": "Ten przegląd został przerwany."
+      "cancelReasonInterrupted": "Ten przegląd został przerwany.",
+      "gitlabCredentialRejected": "GitLab odrzucił połączone poświadczenie podczas przygotowywania tego przeglądu.",
+      "selectAttempt": "Wybierz próbę",
+      "attemptNumber": "Próba {{number}}"
     },
     "reviewList": {
       "configureProvider": "Skonfiguruj dostawcę",
@@ -1091,6 +1100,91 @@
       "title": "Rozwiązuj wątki recenzji dotyczące naprawionych problemów",
       "githubSubtitle": "Gdy późniejsza recenzja potwierdzi, że wcześniejsze ustalenie Kilo zostało naprawione, rozwiąż ten wątek recenzji. Obejmuje to ręczną recenzję publikowaną w żądaniu ściągnięcia. Wątki z odpowiedziami, wątki innych autorów oraz ustalenia bez pewnych dowodów pozostają otwarte.",
       "gitlabSubtitle": "Gdy późniejsza recenzja potwierdzi, że wcześniejsze ustalenie Kilo zostało naprawione, rozwiąż ten wątek recenzji. Tylko automatyczne recenzje rozwiązują wątki; ręczna recenzja pozostawia je otwarte. Wątki z odpowiedziami, wątki innych autorów oraz ustalenia bez pewnych dowodów pozostają otwarte."
+    },
+    "excludedBranches": {
+      "title": "Pominięte gałęzie bazowe",
+      "hint": "Recenzent kodu nie będzie automatycznie przeglądać żądań ściągnięcia z tych gałęzi w żadnym repozytorium. Nazwy muszą być dokładne i uwzględniać wielkość liter.",
+      "fieldLabel": "Nazwa gałęzi",
+      "placeholder": "nazwa-gałęzi",
+      "listLabel": "Pominięte gałęzie",
+      "add": "Dodaj",
+      "remove": "Usuń {{branch}}",
+      "emptyTitle": "Brak pominiętych gałęzi",
+      "invalid": "Użyj nazwy gałęzi o długości 1-255 znaków, bez białych znaków i znaków sterujących.",
+      "limit": "Możesz pominąć maksymalnie {{max}} gałęzi we wszystkich repozytoriach.",
+      "count_one": "{{displayCount}} gałąź",
+      "count_few": "{{displayCount}} gałęzie",
+      "count_many": "{{displayCount}} gałęzi",
+      "count_other": "{{displayCount}} gałęzi"
+    },
+    "bitbucketOAuth": {
+      "title": "Połączenie z Bitbucket",
+      "attentionTitle": "Dostęp do Bitbucket wymaga uwagi",
+      "attentionOverviewDescription": "To połączenie z Bitbucket wymaga uwagi, zanim repozytoria będą dostępne.",
+      "reconnectDescription": "Połączenie OAuth z Bitbucket nie może użyć bieżącego poświadczenia. Odłącz Bitbucket od Kilo, a następnie połącz go ponownie za pomocą OAuth.",
+      "readOnlyTitle": "Integracja organizacji tylko do odczytu",
+      "readOnlyWorkspaceSelection": "Możesz wyświetlić połączenie z Bitbucket. Właściciel organizacji lub osoba zarządzająca rozliczeniami musi wybrać obszar roboczy, zanim dostęp do repozytoriów będzie możliwy.",
+      "readOnlyReconnect": "Możesz wyświetlić połączenie z Bitbucket. Właściciel organizacji lub osoba zarządzająca rozliczeniami musi odłączyć Bitbucket i połączyć go ponownie za pomocą OAuth.",
+      "waitingOtherUserTitle": "Wybór obszaru roboczego czeka na innego użytkownika",
+      "waitingOtherUserDescription": "Tylko użytkownik, który połączył Bitbucket, może wybrać obszar roboczy. Poproś tę osobę o wybranie obszaru roboczego, zanim dostęp do repozytoriów będzie możliwy.",
+      "noWorkspacesTitle": "Brak dostępnych obszarów roboczych Bitbucket",
+      "noWorkspacesDescription": "Odłącz Bitbucket, a następnie ponownie połącz OAuth za pomocą konta, które ma dostęp do obszaru roboczego.",
+      "chooseWorkspaceTitle": "Wybierz obszar roboczy",
+      "chooseWorkspaceDescription": "Wybierz obszar roboczy Bitbucket, którego powinna używać ta organizacja Kilo.",
+      "workspaceGroupLabel": "Obszar roboczy Bitbucket",
+      "selectWorkspace": "Wybierz obszar roboczy",
+      "selectFailed": "Nie udało się wybrać obszaru roboczego Bitbucket. Spróbuj ponownie.",
+      "manageConnection": "Zarządzaj połączeniem",
+      "disconnectTitle": "Odłączyć Bitbucket?",
+      "disconnectMessage": "Kilo przestanie przeglądać pull requesty w Bitbucket dla tej organizacji. Możesz połączyć ponownie w dowolnym momencie.",
+      "disconnectFailed": "Nie udało się odłączyć Bitbucket. Spróbuj ponownie."
+    },
+    "gitlabPartialEnable": {
+      "webhookCleanupFailed": "Nie udało się automatycznie usunąć zarządzanego webhooka; usuń go w GitLabie lub ponownie zsynchronizuj webhooki.",
+      "followUp": "Napraw dostęp lub ustawienia projektu w GitLabie, a następnie wybierz je ponownie i zapisz.",
+      "toast_few": "Recenzent kodu włączony; {{count}} repozytoria zostały wyłączone. Sprawdź szczegóły poniżej.",
+      "toast_many": "Recenzent kodu włączony; {{count}} repozytoriów zostało wyłączonych. Sprawdź szczegóły poniżej.",
+      "toast_other": "Recenzent kodu włączony; {{count}} repozytorium zostało wyłączone. Sprawdź szczegóły poniżej.",
+      "title_few": "{{count}} repozytoria zostały wyłączone podczas włączania funkcji Code Reviewer",
+      "title_many": "{{count}} repozytoriów zostało wyłączonych podczas włączania funkcji Code Reviewer",
+      "title_other": "{{count}} repozytorium zostało wyłączone podczas włączania funkcji Code Reviewer",
+      "description_one": "Funkcja Code Reviewer jest włączona dla pozostałych wybranych repozytoriów. Poniższego repozytorium nie udało się skonfigurować i zostało ono usunięte z Twojego wyboru:",
+      "description_few": "Funkcja Code Reviewer jest włączona dla pozostałych wybranych repozytoriów. Poniższych repozytoriów nie udało się skonfigurować i zostały one usunięte z Twojego wyboru:",
+      "description_many": "Funkcja Code Reviewer jest włączona dla pozostałych wybranych repozytoriów. Poniższych repozytoriów nie udało się skonfigurować i zostały one usunięte z Twojego wyboru:",
+      "description_other": "Funkcja Code Reviewer jest włączona dla pozostałych wybranych repozytoriów. Poniższych repozytoriów nie udało się skonfigurować i zostały one usunięte z Twojego wyboru:",
+      "toast_one": "Włączono Recenzenta kodu; wyłączono {{count}} repozytorium. Sprawdź szczegóły poniżej.",
+      "title_one": "Podczas włączania Recenzenta kodu wyłączono {{count}} repozytorium"
+    },
+    "compute": {
+      "description": "Wybierz maszynę, na której uruchamiany jest każdy przegląd kodu. $t(organization.auditLog.detail.dataCollection.followSetting) korzysta z dedykowanego zasobu obliczeniowego do przeglądów.",
+      "kiloDefaultDescription": "Dedykowane zasoby obliczeniowe do przeglądów",
+      "rowTitle": "Alokacja",
+      "rowLabel": "Zasoby obliczeniowe: {{value}}",
+      "savedUnavailable": "Zapisana alokacja zasobów obliczeniowych jest niedostępna. Wybierz domyślną opcję Kilo lub inną opcję.",
+      "loadFailed": "Nie udało się załadować opcji zasobów obliczeniowych.",
+      "reason": {
+        "kiloHosted": "Rozmiary kontenerów hostowanych przez Kilo nie są dostępne do przeglądów kodu. Wybierz domyślną opcję Kilo lub alokację BYOC.",
+        "unsupportedProvider": "Ten dostawca zasobów obliczeniowych nie jest dostępny do przeglądów kodu. Wybierz domyślną opcję Kilo lub obsługiwaną alokację BYOC.",
+        "disabled": "Wybór zasobów obliczeniowych nie jest włączony dla tej organizacji.",
+        "notOffered": "Ta alokacja zasobów obliczeniowych nie jest już oferowana."
+      }
+    },
+    "computeNotice": {
+      "fallbackTitle": "Wybrane środowisko obliczeniowe jest niedostępne",
+      "fallbackDefaultReason": "Wybrana alokacja środowiska obliczeniowego jest niedostępna.",
+      "fallbackRunsOnDefault": "Przeglądy kodu są uruchamiane na domyślnym środowisku obliczeniowym Kilo.",
+      "byocTitle": "Przeglądy kodu korzystają z Twojego środowiska obliczeniowego w chmurze",
+      "byocDescription": "Każdy przegląd kodu działa na {{compute}}. Twój dostawca chmury obciąża Twoje konto za to środowisko obliczeniowe; kredyty Kilo pokrywają wyłącznie użycie modeli.",
+      "errorTitle": "Cennik Cloud Agent jest niedostępny",
+      "errorDescription": "Przeglądy kodu korzystają z Cloud Agents. Nie udało się zweryfikować rozliczeń środowiska obliczeniowego dla tego konta.",
+      "policyTitle": "Środowisko obliczeniowe przeglądów kodu",
+      "policyIncluded": "Wliczone",
+      "policyRollout": "Bez opłat (wdrożenie)",
+      "policyUnavailable": "Niedostępne dla przeglądów kodu",
+      "paidTitle": "Przeglądy kodu korzystają z płatnych Cloud Agents",
+      "paidDescription": "Każdy przegląd kodu wykorzystuje środowisko obliczeniowe Cloud Agent, czyli płatny zasób.",
+      "paidUsage": "Użycie środowiska obliczeniowego: {{rate}}. Koszty środowiska obliczeniowego są pobierane z Twoich kredytów Kilo, niezależnie od użycia modeli.",
+      "priceUnavailable": "Cena niedostępna"
     }
   },
   "securityAgent": {
@@ -1891,6 +1985,10 @@
       "openSettingsToReview": "Otwórz Ustawienia, aby sprawdzić",
       "profileSelection": "Wybór profilu",
       "profileLayerAccessibility": "{{label}}: {{detail}}",
+      "eligibilityLimitedTitle": "Dostępne darmowe modele",
+      "eligibilityLimitedDescription": "Twoje saldo wynosi {{balance}}. Cloud Agent wymaga co najmniej {{minimum}}, aby używać wszystkich modeli; modele darmowe i BYOK pozostają dostępne.",
+      "limitedAccessModelBlocked": "Wybrany model wymaga kredytów. Wybierz darmowy model lub model BYOK, aby rozpocząć.",
+      "limitedAccessPinnedModelBlocked": "Ten agent używa płatnego modelu. Wybierz darmowy model lub model BYOK albo innego agenta, aby rozpocząć.",
       "githubIdentityHintBody": "Zatwierdzaj jako siebie zamiast bota Kilo.",
       "githubIdentityHintConnect": "Skonfiguruj tożsamość",
       "githubIdentityHintDismiss": "Zamknij wskazówkę dotyczącą tożsamości"
@@ -1983,7 +2081,9 @@
       "updatedFileCount": "Zaktualizowano {{displayCount}} pliku.",
       "updatedFileCount_other": "Zaktualizowano {{displayCount}} pliku.",
       "updatedFileCount_few": "Zaktualizowano {{displayCount}} pliki.",
-      "updatedFileCount_many": "Zaktualizowano {{displayCount}} plików."
+      "updatedFileCount_many": "Zaktualizowano {{displayCount}} plików.",
+      "subtask": "Podzadanie",
+      "subtaskPrompt": "Polecenie: {{prompt}}"
     },
     "toolCard": {
       "accessibility": "Narzędzie {{label}}, {{status}}",
@@ -2136,7 +2236,13 @@
         "header": "Nagłówek",
         "question": "Pytanie",
         "options": "Opcje"
-      }
+      },
+      "fileDiagnostics": "Diagnostyka pliku",
+      "diagnosticError": "Błąd",
+      "loadingFullOutput": "Wyświetlany jest podgląd. Wczytywanie pełnego wyniku…",
+      "fullOutputUnavailable": "Pełny wynik nie jest już dostępny. Wyświetlany jest podgląd.",
+      "fullOutputTooLarge": "Pełny wynik jest zbyt duży, aby go tutaj wyświetlić. Wyświetlany jest podgląd.",
+      "fullOutputFailed": "Nie udało się wczytać pełnego wyniku. Wyświetlany jest podgląd."
     },
     "messageErrorBoundary": {
       "failedToRender": "Nie udało się wyświetlić treści."
@@ -2619,6 +2725,12 @@
     },
     "childSessionCallback": {
       "resultTruncated": "Wynik został obcięty."
+    },
+    "runtimeContinuation": {
+      "title": "Kontynuowano automatycznie",
+      "interrupted": "Poprzednia odpowiedź została przerwana.",
+      "restarted": "Serwer został ponownie uruchomiony, gdy agent pracował.",
+      "output-limit": "Odpowiedź osiągnęła limit tokenów wyjściowych."
     }
   },
   "bootstrap": {
@@ -2839,7 +2951,51 @@
     "productsUnavailablePlay": "Produkty Google Play niedostępne",
     "purchaseDifferentAccountPlay": "Ten zakup w Google Play nie jest powiązany z Twoim kontem Kilo. Zaloguj się na konto Google użyte do zakupu, a następnie spróbuj ponownie.",
     "purchaseMissingPurchaseToken": "Zakup w Google Play nie zawierał tokenu zakupu.",
-    "shareReferral": "Udostępnij polecenie"
+    "shareReferral": "Udostępnij polecenie",
+    "referrals": {
+      "appliedBonusValue": "Zastosowana wartość bonusu",
+      "appliedRewards": "Zastosowane nagrody",
+      "eligibilityActiveDescription": "Możesz już udostępniać. Zdobyte nagrody pozostają oczekujące do następnego kwalifikującego się osobistego miesięcznego wydania bazowego Kilo Pass, a następnie najstarsza oczekująca nagroda zostanie zastosowana automatycznie.",
+      "eligibilityActiveTitle": "Gotowe na następne kwalifikujące się miesięczne wydanie.",
+      "eligibilityInactiveDescription": "Możesz dalej udostępniać. Zdobyte nagrody pozostają oczekujące, dopóki nie zostanie utworzone kwalifikujące się osobiste miesięczne wydanie bazowe Kilo Pass, a następnie najstarsza oczekująca nagroda zostanie zastosowana automatycznie.",
+      "eligibilityInactiveTitle": "Nagrody pozostają oczekujące do momentu aktywacji miesięcznego passu.",
+      "eligibilityLabel": "Kwalifikowalność",
+      "eligibilityNoPassDescription": "Każda nagroda jest automatycznie stosowana do następnego kwalifikującego się miesięcznego bonusu kredytowego, gdy masz aktywny miesięczny Kilo Pass.",
+      "eligibilityNoPassTitle": "Każdy użytkownik Kilo może polecać — nagroda wymaga aktywnego Kilo Pass.",
+      "eligibilityPausedDescription": "Anulowane lub wstrzymane plany utrzymują zdobyte nagrody w stanie oczekiwania, aż miesięczny pass zostanie wznowiony lub odnowiony z kwalifikującym się wydaniem bazowym, a następnie najstarsza oczekująca nagroda zostanie zastosowana automatycznie.",
+      "eligibilityPausedTitle": "Nagrody czekają na następne kwalifikujące się miesięczne wydanie.",
+      "eligibilityYearlyDescription": "Możesz dalej udostępniać i zdobywać nagrody. Oczekujące nagrody są stosowane automatycznie tylko do przyszłego kwalifikującego się miesięcznego wydania Kilo Pass.",
+      "eligibilityYearlyTitle": "Plany roczne nie mogą jeszcze stosować nagród za polecenia.",
+      "errorTitle": "Nie udało się wczytać nagród za polecenia",
+      "historyLabel": "Historia nagród",
+      "loadingLabel": "Ładowanie nagród za polecenia Kilo Pass",
+      "noRewardsDescription": "Udostępnij swój link polecający Kilo Pass, aby zdobyć przyszły miesięczny bonus, który pozostaje oczekujący, dopóki nie zostanie zastosowany automatycznie.",
+      "noRewardsTitle": "Brak nagród za polecenia",
+      "pendingBonusValue": "Oczekująca wartość bonusu",
+      "pendingRewards": "Oczekujące nagrody",
+      "referrerCapReachedDescription": "Przyznano {{granted}} z {{limit}} nagród polecającego. Możesz dalej udostępniać — kwalifikujący się polecani mogą nadal zdobyć swoją nagrodę, ale Ty nie zdobędziesz kolejnej nagrody polecającego.",
+      "referrerCapReachedTitle": "Osiągnięto limit nagród za polecenia",
+      "referrerRewardsGranted": "Przyznane nagrody polecającego",
+      "referrerRewardsGrantedValue": "{{granted}} z {{limit}}",
+      "rewardApplied": "Zastosowano {{date}}",
+      "rewardEarned": "Zdobyto {{date}}",
+      "rewardExpires": "Wygasa {{date}}",
+      "rewardReviewRequired": "Przed zmianą tej nagrody wymagane jest sprawdzenie przez pomoc techniczną.",
+      "roleReferee": "Polecenie, którego użyłeś",
+      "roleReferrer": "Polecenie, które udostępniłeś",
+      "rowTitle": "Nagrody za polecenia",
+      "statusApplied": "Zastosowano",
+      "statusCanceled": "Nagroda anulowana",
+      "statusExpired": "Wygasła nagroda",
+      "statusPending": "Oczekuje na wydanie",
+      "statusReviewRequired": "Wymagane sprawdzenie",
+      "statusReversed": "Cofnięto",
+      "summaryLabel": "Podsumowanie nagród",
+      "tierUnknown": "Plan Kilo Pass",
+      "title": "Polecenia Kilo Pass",
+      "totalBonusValue": "Łączna wartość bonusu",
+      "totalRewards": "Łączne nagrody"
+    }
   },
   "consent": {
     "kilo": "Kilo",
@@ -5168,7 +5324,8 @@
     "metadataFailureProvider": "błąd dostawcy",
     "metadataFailureTool": "błąd narzędzia",
     "metadataStopped": "Ostatnia tura zatrzymana",
-    "metadataFailureOther": "nieokreślony błąd"
+    "metadataFailureOther": "nieokreślony błąd",
+    "capped": "Wyświetlane są najnowsze raporty."
   },
   "systemSearch": {
     "couldNotOpenResult": "Nie udało się otworzyć tego wyniku wyszukiwania"
@@ -5257,7 +5414,30 @@
     },
     "topProjects": "Najczęściej używane projekty",
     "topUsers": "Najaktywniejsi użytkownicy",
-    "unattributed": "Nieprzypisane"
+    "unattributed": "Nieprzypisane",
+    "activeUsers": "Aktywni użytkownicy",
+    "activeBots": "Aktywne boty",
+    "activeBotsCount_one": "+ {{displayCount}} aktywny bot",
+    "activeBotsCount_few": "+ {{displayCount}} boty",
+    "activeBotsCount_many": "+ {{displayCount}} botów",
+    "activeBotsCount_other": "+ {{displayCount}} bota",
+    "featureAdoption": {
+      "title": "Wdrażanie funkcji",
+      "description": "Zobacz, które funkcje organizacji są skonfigurowane lub zostały użyte.",
+      "featuresAdopted": "wdrożone funkcje",
+      "progressA11y": "{{percent}}% wdrożonych funkcji",
+      "emptyTitle": "Jeszcze brak danych o wdrażaniu funkcji",
+      "emptyDescription": "Szczegóły wdrażania pojawią się, gdy organizacja skonfiguruje lub zacznie używać funkcji Enterprise.",
+      "notEnabled": "Nie włączono",
+      "notUsed": "Nie użyto",
+      "sourceControlTitle": "Kontrola źródła",
+      "sourceControlDescription": "Połącz GitHub lub GitLab, aby przenieść repozytoria i przepływy pracy programistycznej do Kilo.",
+      "codeReviewerDescription": "Uruchamiaj przeglądy wspierane przez AI dla żądań pull lub żądań scalania.",
+      "securityAgentDescription": "Monitoruj repozytoria pod kątem ustaleń bezpieczeństwa i możliwości naprawy.",
+      "teamWorkflowTitle": "Przepływ pracy zespołu",
+      "teamWorkflowDescription": "Połącz Slack, Discord lub Linear, aby wprowadzić Kilo do przepływu pracy zespołu.",
+      "cloudAgentDescription": "Rozpocznij sesję Cloud Agent na potrzeby prac programistycznych organizacji."
+    }
   },
   "integrations": {
     "title": "Integracje",
@@ -5313,6 +5493,7 @@
     "triggers": {
       "title": "Wyzwalacze i webhooki",
       "subtitle": "Automatyzuj uruchomienia Cloud Agent przez wywołanie webhooka lub harmonogram.",
+      "capped": "Wyświetlane są najnowsze wyzwalacze.",
       "new": "Nowy wyzwalacz",
       "create": "Utwórz wyzwalacz",
       "emptyTitle": "Brak wyzwalaczy",
@@ -5390,7 +5571,18 @@
         "authHeaderRequired": "Wprowadź nazwę nagłówka.",
         "authSecretRequired": "Wprowadź współdzielony sekret.",
         "authSecretTooShort": "Użyj co najmniej 16 znaków."
-      }
+      },
+      "skipIfRunning": "Pomiń, jeśli poprzednie uruchomienie jest wciąż w toku",
+      "skipIfRunningDescriptionWebhook": "Żądania webhooka są potwierdzane i pomijane, gdy uruchomienie jest w toku.",
+      "skipIfRunningDescriptionScheduled": "Uruchomienia według harmonogramu są pomijane do czasu zakończenia bieżącego uruchomienia.",
+      "sandboxHelp": "Automatycznie używa domyślnych ustawień repozytorium Cloud Agent i organizacji. Wybór piaskownicy może wpłynąć na opłaty za moc obliczeniową.",
+      "sandboxLoading": "Wczytywanie opcji piaskownicy...",
+      "sandboxLoadFailed": "Nie udało się wczytać opcji piaskownicy. Spróbuj ponownie, aby zmienić piaskownicę, lub wybierz Automatycznie.",
+      "sandboxUnavailableSaved": "Zapisana piaskownica nie jest już oferowana. Zostanie zachowana, chyba że wybierzesz inną piaskownicę lub Automatycznie.",
+      "sandboxUnavailableSelected": "Wybrana piaskownica nie jest dostępna. Wybierz inną piaskownicę lub Automatycznie.",
+      "sandboxRetry": "Ponów wczytywanie opcji piaskownicy",
+      "sandboxDedicatedLegacy": "Dedykowana standardowa (starsza wersja)",
+      "sandboxUnavailableSuffix": "(niedostępna)"
     }
   },
   "sessionShare": {
@@ -5519,7 +5711,28 @@
     "autoRoutingModeDescription": "Wybierz opcję Najlepsza dokładność na dolara, Najlepsza dokładność lub Najtaniej, albo dziedzicz tryb każdego członka.",
     "customRoutersTitle": "Niestandardowe routery",
     "customRoutersDescription": "Kieruj żądania przez wybraną pulę modeli, ze statusem wpisów i postępem benchmarku.",
-    "openAutoRouting": "Otwórz automatyczne kierowanie"
+    "openAutoRouting": "Otwórz automatyczne kierowanie",
+    "enableNewModels": "Domyślnie włączaj nowe modele",
+    "enableNewModelsNote": "Członkowie mogą używać nowych modeli, gdy tylko udostępni je dozwolony dostawca.",
+    "disableNewModelsNote": "Nowe modele pozostają wyłączone, dopóki administrator nie włączy ich na karcie Modele. Każdy nowy model jest odnotowywany w dzienniku audytu.",
+    "newModelsAutoTierRefusal": "Zastąp każdy poziom Automatyczny organizacji używany jako trasa lub trasa zapasowa, zanim wyłączysz domyślne włączanie nowych modeli.",
+    "providersFilteredEmpty": "Żaden dostawca nie pasuje do tych filtrów.",
+    "providerFiltersTitle": "Filtry dostawców",
+    "providerFiltersOpen": "Filtry",
+    "providerFilterNoTraining": "Brak trenowania",
+    "providerFilterZdr": "Brak retencji danych (ZDR)",
+    "providerFilterReported": "Zgłoszone",
+    "providerFilterNotGuaranteed": "Niegwarantowane",
+    "providerFilterLocation": "Siedziba",
+    "providerFilterLocationEmpty": "Brak informacji o siedzibie.",
+    "providerFilterChipNoTraining": "Brak trenowania: {{value}}",
+    "providerFilterChipZdr": "ZDR: {{value}}",
+    "providerFilterChipLocation": "Lokalizacja: {{value}}",
+    "providerFilterRemove": "Usuń {{filter}}",
+    "providerMetadataError": "Nie udało się wczytać szczegółów dostawcy.",
+    "providerMetadataErrorDescription": "Spróbuj ponownie, aby zobaczyć plakietki zasad i filtry siedzib.",
+    "providerBadgeSafetyOnly": "Tylko bezpieczeństwo",
+    "providerBadgeByokRequired": "Wymagane BYOK"
   },
   "settingsSearch": {
     "placeholder": "Szukaj w preferencjach",
@@ -5552,7 +5765,14 @@
     "billingDateRenewsAt": "Odnawia się dnia",
     "attentionPastDue": "Wymagane uregulowanie płatności przed {{date}}.",
     "attentionPendingCancellation": "Dostęp pozostaje aktywny do {{date}}.",
-    "staleRefresh": "Nie udało się odświeżyć planów kodowania."
+    "staleRefresh": "Nie udało się odświeżyć planów kodowania.",
+    "cancelDialogTitle": "Anulować {{plan}}?",
+    "cancelDialogMessage": "Twoja subskrypcja {{plan}} pozostaje aktywna do {{date}}. W tym momencie rozliczenia zostaną wstrzymane, Kilo usunie zainstalowany klucz {{provider}}, jeśli nie zostanie on zastąpiony, i unieważni poświadczenie wydane dla tej subskrypcji.",
+    "cancelAtPeriodEnd": "Anuluj na koniec okresu",
+    "keepSubscription": "Zachowaj subskrypcję",
+    "cancelled": "Subskrypcja planu kodowania zostanie anulowana na koniec okresu",
+    "detailEmptyTitle": "Nie znaleziono subskrypcji",
+    "detailEmptyDescription": "Ta subskrypcja planu kodowania nie jest już dostępna."
   },
   "ssh": {
     "title": "SSH",

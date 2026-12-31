@@ -1046,13 +1046,14 @@ Infrastructure plan and daily drift jobs (STS environment `production` only, on 
 
 | Workload | Repository | Workflow file | GitHub environment | Events | Cloudflare token | Secrets |
 |---|---|---|---|---|---|---|
-| `ci-infra-cloud-apply` | `Kilo-Org/cloud` | `infra-apply.yml` | `production` | `schedule`, `workflow_dispatch` | read-only | none |
-| `ci-infra-bouncer-apply` | `Kilo-Org/bouncer` | `infra-apply.yml` | `production-infra-apply` | `workflow_dispatch` | read-only | `BOUNCER_INFRA_AXIOM_TOKEN`, `BOUNCER_INFRA_INFISICAL_TOKEN`, `BOUNCER_INFRA_STRIPE_KEY`, `BOUNCER_INFRA_SUPABASE_TOKEN` (own `/ci` folder only) |
-| `ci-infra-byok-apply` | `Kilo-Org/byok_lambda` | `infra-apply.yml` | `production` | `schedule` | none | `KWF_SLACK_ALERT_WEBHOOK_URL` |
-| `ci-infra-bouncer-drift` | `Kilo-Org/bouncer` | `infra-drift.yml` | `infra-drift` | `schedule` | read-only | `KWF_SLACK_ALERT_WEBHOOK_URL`; `BOUNCER_INFRA_AXIOM_TOKEN`, `BOUNCER_INFRA_INFISICAL_TOKEN`, `BOUNCER_INFRA_STRIPE_KEY`, `BOUNCER_INFRA_SUPABASE_TOKEN` (own `/ci` folder only) |
+| `ci-infra-cloud-apply` | `Kilo-Org/infra` | `infra-apply.yml` | `production-infra-cloud` | `workflow_dispatch` | read-only | none |
+| `ci-infra-bouncer-apply` | `Kilo-Org/infra` | `infra-apply.yml` | `production-infra-apply` | `workflow_dispatch` | read-only | `BOUNCER_INFRA_AXIOM_TOKEN`, `BOUNCER_INFRA_INFISICAL_TOKEN`, `BOUNCER_INFRA_STRIPE_KEY`, `BOUNCER_INFRA_SUPABASE_TOKEN` (own `/ci` folder only) |
+| `ci-infra-bouncer-drift` | `Kilo-Org/bouncer` | `watch-image-pins.yml` | `infra-drift` | `schedule` | none | `KWF_SLACK_ALERT_WEBHOOK_URL` |
+| `ci-infra-cloud-drift` | `Kilo-Org/infra` | `infra-drift.yml` | `production` | `schedule` | read-only | none |
+| `ci-infra-private-drift` | `Kilo-Org/infra` | `infra-drift.yml` | `infra-drift` | `schedule` | read-only | `KWF_SLACK_ALERT_WEBHOOK_URL`; `BOUNCER_INFRA_AXIOM_TOKEN`, `BOUNCER_INFRA_INFISICAL_TOKEN`, `BOUNCER_INFRA_STRIPE_KEY`, `BOUNCER_INFRA_SUPABASE_TOKEN`. The four provider keys come only from `/ci/ci-infra-bouncer-drift`. |
 | `ci-kwf-infra-drift` | `Kilo-Org/kilo-workflow` | `infra-drift.yml` | `production` | `schedule`, `workflow_dispatch` | none | `KWF_SLACK_ALERT_WEBHOOK_URL` |
 
-Only the two bouncer infra jobs can request `kilo-infra-github` installation tokens for
+Only the bouncer infra apply job and `ci-infra-private-drift` can request `kilo-infra-github` installation tokens for
 `cloud`, `bouncer`, `byok_lambda` and `kilo-workflow`. The grant allows repository Administration
 and Actions read and organization Members read. Actions read also grants access to the workflow
 logs and artifacts of all four repositories.
@@ -1479,8 +1480,10 @@ Rules the loader enforces:
   every STS environment. `workflow_run` is refused except for the pinned `ci-kilo-mcp-release`
   exception (which also pins `callerWorkflowRefs` to `deploy-production.yml@refs/heads/main`), and
   `issue_comment` is refused except for the pinned `ci-meta-janitor-approve` exception. A policy
-  may list up to 4 `github-app-token` entries with disjoint repositories; each request matches at
-  most one entry and never unions repositories or permissions across entries.
+  can list up to 4 `github-app-token` entries. Repositories must be disjoint except for the pinned
+  production `kwf-publisher` workload, whose separate `checks: write`-only grant shares
+  `Kilo-Org/cloud` with its default PR grant. Each request selects one entry and never combines
+  repositories or permissions across entries.
 - A `vercel-oidc` policy holds the grant in `environmentGrants.production` alone, with every
   permission at `read`: any pull request builds a preview deployment, so no preview
   target may hold an installation token, and its caller names no run (`maxPerRun` is refused and
@@ -2246,7 +2249,7 @@ workflow; changing a credential selector does not affect them.
 | `ci-deploy-cloud-agent-next` | production | `production` | `deploy-cloud-agent-next.yml` | `workflow_run`, `schedule`, `workflow_dispatch` | Individual Workers Editor on `cloud-agent-next`; Containers, Queues, R2 Storage Write; Workers Routes Write and Zone Read on `kiloapps.ai` and `kilosessions.ai` | 1 h, 1 active, 12/h, 4 per run |
 | `ci-deploy-cloud-runtime` | production | `cloud-agent-runtime-publication` | `cloud-agent-runtime-publish.yml` | `workflow_run`, `workflow_dispatch` | Containers, R2 Storage Write | 45 min, 1 active, 30/h |
 | `ci-deploy-cloud-mcp-catalog` | production | `production` | `kilo-mcp-catalog.yml` | `push` | Vectorize Read and Write, Workers AI Read and Write | 15 min, 1 active, 12/h |
-| `ci-cloud-self-serve-create` | production | `production-infra-apply` | `infra-self-serve-apply.yml` | `workflow_dispatch` | D1, Queues, Workers KV Storage and Workers R2 Storage Write | 15 min, 1 active, 6/h |
+| `ci-cloud-self-serve-create` | production | `production-infra-apply` | `Kilo-Org/infra` → `infra-self-serve-apply.yml` | `workflow_dispatch` | D1, Queues, Workers KV Storage and Workers R2 Storage Write | 15 min, 1 active, 6/h |
 
 - **`workflow_run` (Q71 carve-out, Q71b, decided by Igor 2026-11-27).** Q71 keeps `workflow_run`
   out of production and alone in its list, because STS cannot see the upstream run.

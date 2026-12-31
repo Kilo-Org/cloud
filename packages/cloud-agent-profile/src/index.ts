@@ -496,6 +496,8 @@ export {
   RESUMABLE_SETUP_RUN_STATUSES,
   STALE_DRAFT_SETUP_RUN_STATUSES,
   ENVIRONMENT_SETUP_STATUS_REASONS,
+  PUBLISHABLE_SETUP_RUN_STATUSES,
+  publishSetupRunRequirement,
   HIGH_PRIVILEGE_SECRET_PATTERNS,
   isHighPrivilegeSecretKey,
   isOpenSetupRunStatus,
@@ -518,6 +520,7 @@ export {
   type EnvironmentSetupVerification,
   type EnvironmentSetupCompletionGateInput,
   type EnvironmentSetupCompletionGateResult,
+  type PublishSetupRunMode,
 } from './environment-setup-contracts';
 
 // Environment setup run domain service
@@ -563,7 +566,6 @@ export {
   type LoadSetupRunForSessionInput,
   type OpenSetupRunSummary,
   type PublishSetupRunInput,
-  type PublishSetupRunMode,
   type PublishSetupRunResult,
   type RecordVerificationInput,
   type ReleaseVerificationInput,

@@ -213,19 +213,32 @@ export async function getLatestRemediationSummaries(
   return summaries;
 }
 
+const REMEDIATION_ATTEMPT_HISTORY_LIMIT = 50;
+
+export type RemediationAttemptHistory = {
+  attempts: RemediationAttemptSummary[];
+  hasMore: boolean;
+};
+
 export async function getRemediationAttemptHistory(
   findingId: string
-): Promise<RemediationAttemptSummary[]> {
-  const attempts = await db
+): Promise<RemediationAttemptHistory> {
+  const rows = await db
     .select(REMEDIATION_ATTEMPT_SUMMARY_COLUMNS)
     .from(security_remediation_attempts)
     .where(eq(security_remediation_attempts.finding_id, findingId))
-    .orderBy(desc(security_remediation_attempts.attempt_number));
+    .orderBy(desc(security_remediation_attempts.attempt_number))
+    .limit(REMEDIATION_ATTEMPT_HISTORY_LIMIT + 1);
 
-  return attempts.flatMap(attempt => {
-    const serialized = serializeAttempt(attempt);
-    return serialized ? [serialized] : [];
-  });
+  const hasMore = rows.length > REMEDIATION_ATTEMPT_HISTORY_LIMIT;
+  const attempts = hasMore ? rows.slice(0, REMEDIATION_ATTEMPT_HISTORY_LIMIT) : rows;
+  return {
+    attempts: attempts.flatMap(attempt => {
+      const serialized = serializeAttempt(attempt);
+      return serialized ? [serialized] : [];
+    }),
+    hasMore,
+  };
 }
 
 function attemptStatusInPredicate(statuses: readonly string[]) {

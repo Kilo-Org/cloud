@@ -5,11 +5,10 @@ import {
 } from '@kilocode/session-ingest-contracts';
 import { memo, useMemo } from 'react';
 import { Terminal } from 'lucide-react';
-import type { ToolPart } from './types';
+import type { ToolPart, ToolState } from './types';
 import { ToolCardShell } from './ToolCardShell';
 import { ToolCodeBlock } from './ToolOutput';
 import { normalizeTerminalOutput } from './normalize-terminal-output';
-import { useStickToBottom } from './hooks/useStickToBottom';
 
 type BashToolCardProps = {
   toolPart: ToolPart;
@@ -35,37 +34,25 @@ function text(value: unknown): string | undefined {
   return typeof value === 'string' && value.trim() ? value : undefined;
 }
 
-export const BashToolCard = memo(function BashToolCard({ toolPart }: BashToolCardProps) {
-  const state = toolPart.state;
-  const input = state.input;
-  const metadata = state.status === 'pending' ? undefined : state.metadata;
-  const command = text(input.command) ?? text(metadata?.command) ?? '';
-  const description = text(input.description) ?? text(metadata?.description);
-  const cwd = text(input.workdir);
-  const rawOutput =
-    state.status === 'completed'
-      ? state.output
-      : state.status === 'running' && typeof metadata?.output === 'string'
-        ? metadata.output
-        : '';
+type BashToolCardBodyProps = {
+  status: ToolState['status'];
+  command: string;
+  cwd: string | undefined;
+  rawOutput: string;
+  error: string | undefined;
+};
+
+function BashToolCardBody({ status, command, cwd, rawOutput, error }: BashToolCardBodyProps) {
   const output = useMemo(() => normalizeTerminalOutput(rawOutput), [rawOutput]);
-  const outputScroll = useStickToBottom<HTMLPreElement>(output);
   const hasOutput = useMemo(() => Boolean(output.trim()), [output]);
-  const commandPreview = useMemo(() => getCommandPreview(command), [command]);
-  const error = state.status === 'error' ? state.error : undefined;
   const normalizedError = useMemo(
     () => (error === undefined ? undefined : normalizeTerminalOutput(error)),
     [error]
   );
-  const hasOutputStreaming = state.status === 'running' && hasOutput;
+  const hasOutputStreaming = status === 'running' && hasOutput;
 
   return (
-    <ToolCardShell
-      icon={Terminal}
-      title="Shell"
-      subtitle={description ?? commandPreview}
-      status={state.status}
-    >
+    <>
       {command && (
         <ToolCodeBlock
           content={command}
@@ -84,28 +71,61 @@ export const BashToolCard = memo(function BashToolCard({ toolPart }: BashToolCar
           content={output}
           label="Output"
           compact
-          isStreaming={state.status === 'running'}
+          isStreaming={status === 'running'}
           maxHeightClassName={hasOutputStreaming ? STREAMING_OUTPUT_WINDOW_CLASS : undefined}
-          scrollRef={hasOutputStreaming ? outputScroll.ref : undefined}
-          onScroll={hasOutputStreaming ? outputScroll.onScroll : undefined}
+          stickToBottom={hasOutputStreaming}
         />
       ) : null}
-      {state.status === 'completed' && !hasOutput && (
+      {status === 'completed' && !hasOutput && (
         <div className="text-muted-foreground text-xs">Command completed with no output.</div>
       )}
-      {state.status === 'error' && normalizedError !== undefined && (
+      {status === 'error' && normalizedError !== undefined && (
         <ToolCodeBlock
           content={normalizedError}
           label="Error"
           className="[&_pre]:text-destructive"
         />
       )}
-      {state.status === 'running' && !hasOutput && (
+      {status === 'running' && !hasOutput && (
         <div className="text-muted-foreground text-xs">Waiting for output...</div>
       )}
-      {state.status === 'pending' && (
+      {status === 'pending' && (
         <div className="text-muted-foreground text-xs">Waiting to execute...</div>
       )}
+    </>
+  );
+}
+
+export const BashToolCard = memo(function BashToolCard({ toolPart }: BashToolCardProps) {
+  const state = toolPart.state;
+  const input = state.input;
+  const metadata = state.status === 'pending' ? undefined : state.metadata;
+  const command = text(input.command) ?? text(metadata?.command) ?? '';
+  const description = text(input.description) ?? text(metadata?.description);
+  const cwd = text(input.workdir);
+  const rawOutput =
+    state.status === 'completed'
+      ? state.output
+      : state.status === 'running' && typeof metadata?.output === 'string'
+        ? metadata.output
+        : '';
+  const error = state.status === 'error' ? state.error : undefined;
+  const commandPreview = useMemo(() => getCommandPreview(command), [command]);
+
+  return (
+    <ToolCardShell
+      icon={Terminal}
+      title="Shell"
+      subtitle={description ?? commandPreview}
+      status={state.status}
+    >
+      <BashToolCardBody
+        status={state.status}
+        command={command}
+        cwd={cwd}
+        rawOutput={rawOutput}
+        error={error}
+      />
     </ToolCardShell>
   );
 });

@@ -43,6 +43,7 @@ type Props = {
 export function McpServersTab({ profileId, organizationId, mcpServers, readOnly = false }: Props) {
   const [isAdding, setIsAdding] = useState(false);
   const [editingId, setEditingId] = useState<string | null>(null);
+  const { deleteMcp } = useProfileMutations({ organizationId });
 
   return (
     <div className="space-y-2 p-4">
@@ -67,6 +68,7 @@ export function McpServersTab({ profileId, organizationId, mcpServers, readOnly 
             server={server}
             profileId={profileId}
             organizationId={organizationId}
+            deleteMcp={deleteMcp}
             readOnly={readOnly}
             onEdit={() => {
               setEditingId(server.id);
@@ -110,16 +112,17 @@ function McpServerRow({
   server,
   profileId,
   organizationId,
+  deleteMcp,
   readOnly = false,
   onEdit,
 }: {
   server: ProfileMcpServer;
   profileId: string;
   organizationId: string | undefined;
+  deleteMcp: ReturnType<typeof useProfileMutations>['deleteMcp'];
   readOnly?: boolean;
   onEdit: () => void;
 }) {
-  const { deleteMcp } = useProfileMutations({ organizationId });
   const [deleting, setDeleting] = useState(false);
 
   const summary =

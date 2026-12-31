@@ -1400,11 +1400,6 @@ async function serveSecretCrudRoutes(
           auditDataset: deps.axiomAuditDataset,
           relayScript: deps.axiomRelayScript,
           workloads: tailWorkloads,
-          // An own-folder folder has exactly one reader workload (readerWorkloads above);
-          // /shared scans every workload.
-          ...(target.folder === SHARED_SECRET_FOLDER_PATH
-            ? {}
-            : { ownerWorkload: tailWorkloads[0] }),
           now: now(),
           deadlineMs: mutationDeadlineMs,
         });

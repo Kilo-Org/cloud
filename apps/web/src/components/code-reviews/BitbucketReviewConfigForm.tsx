@@ -25,15 +25,16 @@ import {
 } from '@/components/ui/select';
 import { Switch } from '@/components/ui/switch';
 import { Textarea } from '@/components/ui/textarea';
-import type { StoredCodeReviewSandboxAllocation } from '@kilocode/db/schema-types';
+import { createCodeReviewConfigDefaults, type ReviewStyle } from '@kilocode/app-shared/code-review';
 import { PRIMARY_DEFAULT_MODEL } from '@kilocode/web-shared/lib/ai-gateway/models';
-import { thinkingEffortLabel } from '@/lib/code-reviews/core/model-variants';
+import { getModelVariants, thinkingEffortLabel } from '@/lib/code-reviews/core/model-variants';
 import { useTRPC } from '@/lib/trpc/utils';
+import type { ReviewConfigWire } from '@/routers/code-review-config-mapping';
 import { RepositoryMultiSelect } from './RepositoryMultiSelect';
 import { FOCUS_AREAS, REVIEW_STYLES } from './ReviewConfigForm';
 import { CodeReviewComputeNotice } from './CodeReviewComputeNotice';
 import { CodeReviewComputeField } from './CodeReviewComputeField';
-import { GlobalSkipBranchesEditor, type BranchExclusionRepositoryEntry } from './BranchExclusions';
+import { GlobalSkipBranchesEditor } from './BranchExclusions';
 import {
   buildRepositoryOverrideCards,
   buildRepositoryOverridePayload,
@@ -49,45 +50,44 @@ import {
 } from './RepositoryOverrideCards';
 import { repositoryIdKey, type RepositoryId } from '@/lib/code-reviews/core/repository-id';
 
-type ReviewStyle = (typeof REVIEW_STYLES)[number]['value'];
-
-type StoredRepositoryModelOverride = {
-  repositoryId: string;
-  repoFullName: string;
-  modelSlug: string;
-  thinkingEffort: string | null;
-};
-
-type BitbucketReviewConfig = {
-  reviewStyle: ReviewStyle;
-  focusAreas: string[];
-  customInstructions: string;
-  modelSlug: string;
-  thinkingEffort: string | null;
-  selectedRepositoryIds: string[];
-  repositoryModelOverrides: StoredRepositoryModelOverride[];
-  excludedBaseBranches: string[];
-  repositoryExcludedBaseBranches: BranchExclusionRepositoryEntry[];
-  /** Organization compute choice; null keeps the dedicated Kilo review container. */
-  sandboxAllocation: StoredCodeReviewSandboxAllocation | null;
+type BitbucketReviewConfig = Pick<
+  ReviewConfigWire<'organization'>,
+  | 'reviewStyle'
+  | 'focusAreas'
+  | 'modelSlug'
+  | 'thinkingEffort'
+  | 'excludedBaseBranches'
+  | 'repositoryExcludedBaseBranches'
+  | 'sandboxAllocation'
+> & {
+  customInstructions: NonNullable<ReviewConfigWire<'organization'>['customInstructions']>;
+  selectedRepositoryIds: Array<
+    Extract<ReviewConfigWire<'organization'>['selectedRepositoryIds'][number], string>
+  >;
+  repositoryModelOverrides: Array<
+    ReviewConfigWire<'organization'>['repositoryModelOverrides'][number] & { repositoryId: string }
+  >;
 };
 
 type BitbucketReviewConfigFormProps = {
   organizationId: string;
 };
 
-const DEFAULT_CONFIG: BitbucketReviewConfig = {
-  reviewStyle: 'balanced',
-  focusAreas: [],
-  customInstructions: '',
-  modelSlug: PRIMARY_DEFAULT_MODEL,
-  thinkingEffort: null,
-  selectedRepositoryIds: [],
-  repositoryModelOverrides: [],
-  excludedBaseBranches: [],
-  repositoryExcludedBaseBranches: [],
-  sandboxAllocation: null,
-};
+function createDefaultConfig(): BitbucketReviewConfig {
+  const defaults = createCodeReviewConfigDefaults<string>(PRIMARY_DEFAULT_MODEL);
+  return {
+    reviewStyle: defaults.reviewStyle,
+    focusAreas: defaults.focusAreas,
+    customInstructions: '',
+    modelSlug: defaults.modelSlug,
+    thinkingEffort: defaults.thinkingEffort,
+    selectedRepositoryIds: defaults.selectedRepositoryIds,
+    repositoryModelOverrides: defaults.repositoryModelOverrides,
+    excludedBaseBranches: defaults.excludedBaseBranches,
+    repositoryExcludedBaseBranches: defaults.repositoryExcludedBaseBranches,
+    sandboxAllocation: defaults.sandboxAllocation,
+  };
+}
 
 const noopCouncilChange = () => undefined;
 
@@ -117,12 +117,12 @@ export function BitbucketReviewConfigForm({ organizationId }: BitbucketReviewCon
   const readinessQuery = useQuery(
     trpc.organizations.reviewAgent.getBitbucketReadiness.queryOptions({ organizationId })
   );
-  const { modelOptions, isLoadingModels } = useOrganizationModels(
+  const { modelOptions, isLoadingModels, isCatalogLoaded } = useOrganizationModels(
     organizationId,
     'shared_services'
   );
-  const [draft, setDraft] = useState<BitbucketReviewConfig>(DEFAULT_CONFIG);
-  const [baseline, setBaseline] = useState<BitbucketReviewConfig>(DEFAULT_CONFIG);
+  const [draft, setDraft] = useState<BitbucketReviewConfig>(createDefaultConfig);
+  const [baseline, setBaseline] = useState<BitbucketReviewConfig>(createDefaultConfig);
   // Repositories added under "Per-repository overrides" in this session. They are
   // not saved until they carry an override or a skip branch.
   const [draftRepositories, setDraftRepositories] = useState<
@@ -175,6 +175,17 @@ export function BitbucketReviewConfigForm({ organizationId }: BitbucketReviewCon
     []
   );
 
+  const serverConfig = useMemo(
+    () => (configQuery.data ? toFormConfig(configQuery.data) : null),
+    [configQuery.data, toFormConfig]
+  );
+  const serverConfigFingerprint = useMemo(
+    () => (serverConfig ? configFingerprint(serverConfig) : null),
+    [serverConfig]
+  );
+  const draftFingerprint = useMemo(() => configFingerprint(draft), [draft]);
+  const baselineFingerprint = useMemo(() => configFingerprint(baseline), [baseline]);
+
   const applyServerConfig = useCallback(
     (data: NonNullable<typeof configQuery.data>) => {
       if (data.customInstructions?.trim()) {
@@ -193,8 +204,8 @@ export function BitbucketReviewConfigForm({ organizationId }: BitbucketReviewCon
     if (syncedOrganizationId.current !== organizationId) {
       syncedOrganizationId.current = organizationId;
       syncedConfigFingerprint.current = null;
-      setDraft(DEFAULT_CONFIG);
-      setBaseline(DEFAULT_CONFIG);
+      setDraft(createDefaultConfig());
+      setBaseline(createDefaultConfig());
       setDraftRepositories(new Map());
       setShowCustomInstructions(false);
       setValidationError(null);
@@ -202,11 +213,10 @@ export function BitbucketReviewConfigForm({ organizationId }: BitbucketReviewCon
       setManualReviewUrl('');
       setManualReviewError(null);
     }
-    if (!configQuery.data) return;
-    const nextFingerprint = configFingerprint(toFormConfig(configQuery.data));
-    if (syncedConfigFingerprint.current === nextFingerprint) return;
+    if (!configQuery.data || !serverConfig || serverConfigFingerprint === null) return;
+    if (syncedConfigFingerprint.current === serverConfigFingerprint) return;
     applyServerConfig(configQuery.data);
-  }, [applyServerConfig, configQuery.data, organizationId, toFormConfig]);
+  }, [applyServerConfig, configQuery.data, organizationId, serverConfig, serverConfigFingerprint]);
 
   // A stored repository selection or reasoning level that the current cache or
   // model does not offer is surfaced as a notice. The draft keeps the stored
@@ -227,16 +237,19 @@ export function BitbucketReviewConfigForm({ organizationId }: BitbucketReviewCon
     () => draft.selectedRepositoryIds.filter(repositoryId => listedRepositoryIds.has(repositoryId)),
     [draft.selectedRepositoryIds, listedRepositoryIds]
   );
-  const selectedModel = useMemo(
-    () => modelOptions.find(model => model.id === draft.modelSlug),
+  const selectedModelKnown = useMemo(
+    () => modelOptions.some(model => model.id === draft.modelSlug),
     [draft.modelSlug, modelOptions]
   );
-  const availableThinkingEfforts = useMemo(() => selectedModel?.variants ?? [], [selectedModel]);
+  const availableThinkingEfforts = useMemo(
+    () => getModelVariants(modelOptions, draft.modelSlug),
+    [draft.modelSlug, modelOptions]
+  );
   const unavailableThinkingEffort =
     draft.thinkingEffort !== null &&
-    !isLoadingModels &&
-    selectedModel !== undefined &&
-    !(selectedModel.variants ?? []).includes(draft.thinkingEffort)
+    isCatalogLoaded &&
+    selectedModelKnown &&
+    !availableThinkingEfforts.includes(draft.thinkingEffort)
       ? draft.thinkingEffort
       : null;
 
@@ -276,6 +289,29 @@ export function BitbucketReviewConfigForm({ organizationId }: BitbucketReviewCon
     [listedRepositoryIds]
   );
 
+  const mergedRepositoryBranchEntries = useMemo(
+    () => mergeRepositoryBranchEntries(draft.repositoryExcludedBaseBranches),
+    [draft.repositoryExcludedBaseBranches]
+  );
+  const branchEntriesById = useMemo(
+    () =>
+      new Map(
+        mergedRepositoryBranchEntries.map(entry => [
+          repositoryIdKey(entry.repositoryId),
+          entry.branches,
+        ])
+      ),
+    [mergedRepositoryBranchEntries]
+  );
+  const modelOverridesByRepositoryId = useMemo(() => {
+    const overrides = new Map<string, BitbucketReviewConfig['repositoryModelOverrides'][number]>();
+    for (const override of draft.repositoryModelOverrides) {
+      const key = repositoryIdKey(override.repositoryId);
+      if (!overrides.has(key)) overrides.set(key, override);
+    }
+    return overrides;
+  }, [draft.repositoryModelOverrides]);
+
   // Cards come from the saved per-repository settings plus the repositories added in
   // this session. The review scope is not an input, so a scope edit can never add
   // or drop a saved override.
@@ -301,17 +337,8 @@ export function BitbucketReviewConfigForm({ organizationId }: BitbucketReviewCon
       }
     );
 
-    const branchEntriesById = new Map(
-      mergeRepositoryBranchEntries(draft.repositoryExcludedBaseBranches).map(entry => [
-        repositoryIdKey(entry.repositoryId),
-        entry.branches,
-      ])
-    );
-
     return cards.map((card): RepositoryOverrideCardState => {
-      const override = draft.repositoryModelOverrides.find(
-        candidate => repositoryIdKey(candidate.repositoryId) === repositoryIdKey(card.repositoryId)
-      );
+      const override = modelOverridesByRepositoryId.get(repositoryIdKey(card.repositoryId));
       return {
         ...card,
         override: override ?? null,
@@ -320,20 +347,19 @@ export function BitbucketReviewConfigForm({ organizationId }: BitbucketReviewCon
       };
     });
   }, [
+    branchEntriesById,
     draft.repositoryExcludedBaseBranches,
     draft.repositoryModelOverrides,
     draft.selectedRepositoryIds,
     draftRepositories,
+    modelOverridesByRepositoryId,
     readinessQuery.data?.repositoryCache.status,
     repositoryOptions,
   ]);
 
   const repositoryBranchEntryCount = useMemo(
-    () =>
-      mergeRepositoryBranchEntries(draft.repositoryExcludedBaseBranches).filter(
-        entry => entry.branches.length > 0
-      ).length,
-    [draft.repositoryExcludedBaseBranches]
+    () => mergedRepositoryBranchEntries.filter(entry => entry.branches.length > 0).length,
+    [mergedRepositoryBranchEntries]
   );
 
   const handleAddOverrideRepository = useCallback(
@@ -418,7 +444,10 @@ export function BitbucketReviewConfigForm({ organizationId }: BitbucketReviewCon
         }),
       }),
       queryClient.invalidateQueries({
-        queryKey: trpc.organizations.bitbucket.getStatus.queryKey({ organizationId }),
+        queryKey: trpc.organizations.bitbucket.getStatus.queryKey({
+          organizationId,
+          includeRepositoriesPreview: true,
+        }),
       }),
       queryClient.invalidateQueries({
         queryKey: trpc.organizations.cloudAgentNext.listBitbucketRepositories.queryKey({
@@ -546,7 +575,7 @@ export function BitbucketReviewConfigForm({ organizationId }: BitbucketReviewCon
 
   const readiness = readinessQuery.data;
   const isEnabled = configQuery.data?.isEnabled ?? false;
-  const isDirty = configFingerprint(draft) !== configFingerprint(baseline);
+  const isDirty = draftFingerprint !== baselineFingerprint;
   const hasRepositories = draft.selectedRepositoryIds.length > 0;
   const hasUnavailableRepositories = unavailableRepositoryIds.length > 0;
   const canEnable =
@@ -851,8 +880,7 @@ export function BitbucketReviewConfigForm({ organizationId }: BitbucketReviewCon
                   // normalization rides the user's own edit so Save never posts
                   // a pair the model does not offer.
                   if (modelSlug === current.modelSlug) return current;
-                  const variants =
-                    modelOptions.find(model => model.id === modelSlug)?.variants ?? [];
+                  const variants = getModelVariants(modelOptions, modelSlug);
                   return {
                     ...current,
                     modelSlug,

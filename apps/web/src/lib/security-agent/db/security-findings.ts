@@ -821,7 +821,12 @@ export async function deleteFindingsByRepository(params: {
   } catch (error) {
     captureException(error, {
       tags: { operation: 'deleteFindingsByRepository' },
-      extra: { params },
+      extra: {
+        owner: params.owner,
+        repoFullName: params.repoFullName,
+        actorType: params.actor.type,
+        actorId: params.actor.id,
+      },
     });
     throw error;
   }

@@ -26,6 +26,7 @@ import {
   type SsoRecoveryDraft,
 } from '@/lib/login-draft';
 import { type LegalDocument } from '@/lib/legal-document';
+import { ltrValueTextStyle } from '@/lib/rtl-text';
 import { cn } from '@/lib/utils';
 
 /**
@@ -534,15 +535,14 @@ export function IdleAuth({
       )}
 
       {showDivider && (
-        // The default border token vanishes into the warm light canvas and
-        // the near-black dark surface, so the rule takes a concrete neutral
-        // hairline that keeps the same readable weight in both schemes.
+        // The rule uses the Focus border token, which tracks the control
+        // boundary in both schemes and stays legible against each canvas.
         <View className="flex-row items-center gap-3">
-          <View className="h-px flex-1 bg-neutral-300 dark:bg-neutral-700" />
+          <View className="h-px flex-1 bg-border" />
           <Text variant="muted" className="text-xs">
             {t('login.or')}
           </Text>
-          <View className="h-px flex-1 bg-neutral-300 dark:bg-neutral-700" />
+          <View className="h-px flex-1 bg-border" />
         </View>
       )}
 
@@ -558,6 +558,12 @@ export function IdleAuth({
           autoCorrect={false}
           autoComplete="email"
           textContentType="emailAddress"
+          // An address is written left to right even under a right-to-left
+          // interface: without a pinned base direction the bidi algorithm can
+          // reorder the local and domain parts around the `@`. The value still
+          // sits on the label's right start edge in RTL; only its characters
+          // and cursor keep LTR order.
+          style={ltrValueTextStyle()}
           // Seed from the live ref, not the mount-time draft: the field remounts
           // when an address error (or SSO recovery) returns the view from OTP, and
           // an uncontrolled field reads `defaultValue` only on mount. Using the
@@ -589,7 +595,7 @@ export function IdleAuth({
             const { height, y } = event.nativeEvent.layout;
             setEmailInputBottom(y + height);
           }}
-          className="bg-card dark:bg-card"
+          className="bg-card dark:bg-secondary"
         />
         {/* The action's own box, so what the keyboard can cover below the input is
             the message (the field block past the input) plus this action. The
@@ -602,12 +608,12 @@ export function IdleAuth({
         >
           <Button
             // Continue keeps its primary Button role in every state. While
-            // the field is empty it recedes onto the shared muted neutral
-            // pair (bg-muted with muted-foreground ink), matching Button's
-            // built-in disabled primary treatment so active provider rows
-            // lead. Entering an address or starting an OTP send promotes it
-            // to the full Focus primary fill (bg-primary with
-            // primary-foreground ink).
+            // the field is empty it recedes onto the Focus muted surface and
+            // ink pair (bg-muted with text-muted-foreground), matching the
+            // shared Button's own disabled-primary treatment so the active
+            // provider rows lead. Entering an address or starting an OTP
+            // send promotes it to the full Focus primary fill (bg-primary
+            // with primary-foreground ink).
             variant="default"
             size="lg"
             className={hasEmail || busy === 'otp-send' ? undefined : 'bg-muted shadow-none'}
@@ -617,10 +623,10 @@ export function IdleAuth({
             accessibilityLabel={t('login.continueWithEmail')}
           >
             <Text
-              // The empty-field state pairs its muted neutral fill with the
-              // muted foreground ink so the label stays legible in both light
-              // and dark schemes without competing with the active sign-in
-              // controls.
+              // The empty-field state pairs the muted fill with muted
+              // foreground ink so the label maintains WCAG AA contrast in both
+              // light and dark schemes without competing with the active
+              // sign-in controls.
               className={hasEmail || busy === 'otp-send' ? undefined : 'text-muted-foreground'}
             >
               {t('common.continue')}
@@ -631,9 +637,9 @@ export function IdleAuth({
           // A secondary disclosure that opens the browser sign-in options.
           // A quiet borderless surface and direction-aware chevron give it
           // a tappable affordance without an underline that clips RTL
-          // diacritics, while its secondary ink keeps it quieter than the
-          // muted empty-state Continue fill and visually distinct from the
-          // bordered provider rows. Button's default size carries the 44px
+          // diacritics, while its secondary ink keeps it visually distinct
+          // from the bordered provider rows. Button's default size carries
+          // the 44px
           // minimum touch target.
           variant="ghost"
           className={cn(

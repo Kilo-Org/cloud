@@ -15,7 +15,7 @@ export const WORKER_ENV_ERROR_MESSAGE = 'WORKER_ENV must be either "production" 
  * other value, an absent one included, fails closed as `undefined`.
  */
 export function parseWorkerEnvironment(value: string | undefined): StsEnvironment | undefined {
-  return value === 'production' || value === 'development' ? value : undefined;
+  return STS_ENVIRONMENTS.find(environment => environment === value);
 }
 
 /** Classifies a Worker's deployment selector, refusing anything but production or development. */
@@ -28,6 +28,16 @@ export function requireWorkerEnvironment(value: string | undefined): StsEnvironm
 /** Canonical secret names: `<SERVICE>_<PURPOSE>`, no environment suffix. */
 export const SecretNameSchema = z.string().regex(/^[A-Z][A-Z0-9_]{0,127}$/);
 export type SecretName = z.infer<typeof SecretNameSchema>;
+
+/** Secret-bearing fields on a top-level STS policy document. */
+export const STS_POLICY_SECRET_FIELDS = ['secrets', 'localOnlySecrets'] as const;
+
+/** Secret-bearing fields on an STS environment grant entry. */
+export const STS_POLICY_ENV_GRANT_SECRET_FIELDS = [
+  'secrets',
+  'localOnlySecrets',
+  'aliases',
+] as const;
 
 export const BundleEtagSchema = z.string().regex(/^"[A-Za-z0-9_-]{16,96}"$/);
 

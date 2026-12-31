@@ -13,6 +13,7 @@ import type { ProxyConfig } from './env';
 import { LEASE_HARD_DEADLINE_MARGIN_MS } from './token-ledger';
 import { currentTraceContext, traceLogFields } from './trace';
 import {
+  boundedAuditErrorCode,
   encodeRouteOutput,
   type RouteConnectionRefusal,
   type RouteExecutionOutput,
@@ -92,8 +93,11 @@ type RunAdmittedQueryInput = {
   dispatch: PreparedDispatch;
   recordAudit: (event: AuditEvent) => Promise<void>;
   releaseLease: (
-    outcomeEvent: AuditEvent | null
+    outcomeEvent: AuditEvent | null,
+    options?: { retainLease?: boolean }
   ) => Promise<{ outcomeRecorded: boolean; live?: boolean }>;
+  /** Keeps deferred post-response work (lease release after transport teardown) alive. */
+  waitUntil?: (promise: Promise<unknown>) => void;
   /** Re-checks the caller's authority once a successful result is ready to disclose. */
   reverifyAuthority?: () => Promise<{ ok: true } | { ok: false; refuse: () => Promise<Response> }>;
 };
@@ -105,6 +109,11 @@ function boundedErrorName(error: unknown): string {
   return 'Error';
 }
 
+function failureErrorCodeAttribute(errorCode: unknown): AuditEvent['data']['attributes'] {
+  const bounded = boundedAuditErrorCode(errorCode);
+  return bounded === undefined ? {} : { errorCode: bounded };
+}
+
 async function execute(
   executor: RouteExecutor,
   expiresAtMs: number,
@@ -113,7 +122,7 @@ async function execute(
 ): Promise<RouteExecutionOutput> {
   const hardDeadlineMs = expiresAtMs - LEASE_HARD_DEADLINE_MARGIN_MS;
   if (hardDeadlineMs - Date.now() <= 1_000) {
-    return encodeRouteOutput({ status: 'timeout' });
+    return encodeRouteOutput({ status: 'timeout' }, undefined, '57014');
   }
   try {
     return await executor({ hardDeadlineMs });
@@ -127,7 +136,11 @@ async function execute(
         ...traceLogFields(currentTraceContext()),
       })
     );
-    return encodeRouteOutput({ status: 'unavailable', retryAfterSeconds: 30 });
+    return encodeRouteOutput(
+      { status: 'unavailable', retryAfterSeconds: 30 },
+      undefined,
+      boundedErrorName(error)
+    );
   }
 }
 
@@ -136,31 +149,62 @@ export async function runAdmittedQuery(input: RunAdmittedQueryInput): Promise<Re
   const { config, service, operation, actor, auditTokenId, lease, dispatch } = input;
   const attributes = { service, tokenId: auditTokenId, operation };
   let released = false;
+  let teardown: Promise<unknown> | undefined;
+  let finalReleaseScheduled = false;
+  const deferLeaseRelease = (): boolean => teardown !== undefined && input.waitUntil !== undefined;
+  const scheduleFinalLeaseRelease = (): void => {
+    const pendingTeardown = teardown;
+    const waitUntil = input.waitUntil;
+    if (pendingTeardown === undefined || waitUntil === undefined || finalReleaseScheduled) {
+      return;
+    }
+    finalReleaseScheduled = true;
+    const finalize = pendingTeardown
+      .catch(() => undefined)
+      .then(async () => {
+        try {
+          await input.releaseLease(null);
+        } catch {
+          // The lease TTL still frees the slot if the ledger is unavailable.
+        }
+      });
+    waitUntil(finalize);
+  };
   const auditAndRelease = async (
     event: AuditEvent | null
   ): Promise<{ auditOk: boolean; deliver: boolean }> => {
     released = true;
-    let live: boolean | undefined;
+    let outcomeDurable = event === null;
     try {
-      const releasedLease = await input.releaseLease(event);
-      live = releasedLease.live;
-      if (releasedLease.outcomeRecorded) return { auditOk: true, deliver: live !== false };
-    } catch {
-      // The lease expires on its own; a required outcome still needs a durable fallback write.
-    }
-    if (event === null) return { auditOk: true, deliver: live !== false };
-    try {
-      await input.recordAudit(event);
-    } catch {
-      return { auditOk: false, deliver: false };
-    }
-    // Release the concurrency slot only after the fallback outcome audit is durable, and
-    // re-check liveness there: uncertainty on the fallback path refuses delivery.
-    try {
-      const followUp = await input.releaseLease(null);
-      return { auditOk: true, deliver: followUp.live !== false };
-    } catch {
-      return { auditOk: true, deliver: false };
+      let live: boolean | undefined;
+      const releaseOptions = deferLeaseRelease() ? { retainLease: true } : undefined;
+      try {
+        const releasedLease = await input.releaseLease(event, releaseOptions);
+        live = releasedLease.live;
+        if (releasedLease.outcomeRecorded) {
+          outcomeDurable = true;
+          return { auditOk: true, deliver: live !== false };
+        }
+      } catch {
+        // The lease expires on its own; a required outcome still needs a durable fallback write.
+      }
+      if (event === null) return { auditOk: true, deliver: live !== false };
+      try {
+        await input.recordAudit(event);
+      } catch {
+        return { auditOk: false, deliver: false };
+      }
+      outcomeDurable = true;
+      // Release the concurrency slot only after the fallback outcome audit is durable, and
+      // re-check liveness there: uncertainty on the fallback path refuses delivery.
+      try {
+        const followUp = await input.releaseLease(null, releaseOptions);
+        return { auditOk: true, deliver: followUp.live !== false };
+      } catch {
+        return { auditOk: true, deliver: false };
+      }
+    } finally {
+      if (outcomeDurable) scheduleFinalLeaseRelease();
     }
   };
 
@@ -199,6 +243,12 @@ export async function runAdmittedQuery(input: RunAdmittedQueryInput): Promise<Re
 
     // The executor keeps only the encoded body and small audit/HTTP fields.
     const output = await execute(dispatch.executor, lease.expiresAtMs, service, operation);
+    teardown = output.teardown;
+    if (teardown !== undefined && input.waitUntil === undefined) {
+      // Without a post-response lifetime hook, hold the lease until teardown actually finishes.
+      await teardown.catch(() => undefined);
+      teardown = undefined;
+    }
     const completion = auditAndRelease(
       buildQueryAuditEvent(
         config,
@@ -217,7 +267,7 @@ export async function runAdmittedQuery(input: RunAdmittedQueryInput): Promise<Re
                 ...(output.rowCount === undefined ? {} : { rowCount: output.rowCount }),
                 ...(output.truncated === undefined ? {} : { truncated: output.truncated }),
               }
-            : {}),
+            : failureErrorCodeAttribute(output.errorCode)),
         }
       )
     );

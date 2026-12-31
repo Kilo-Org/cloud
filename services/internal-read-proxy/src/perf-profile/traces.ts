@@ -13,7 +13,12 @@ import {
 } from '@kilocode/sts-contracts';
 import { z } from 'zod';
 import { createMemoizedRedactor } from '../upstream';
-import { normalizeRepositoryFile, truncate } from './paths';
+import {
+  MAX_RAW_STRING_CHARS,
+  OVERSIZED_STRING_PLACEHOLDER,
+  normalizeRepositoryFile,
+  truncate,
+} from './paths';
 
 /**
  * Projects Sentry Discover span rows (Sentry/OTel trace data) into the bounded trace-waterfall
@@ -55,6 +60,7 @@ function readDurationMs(row: SentrySpanRow): number | undefined {
 }
 
 function normalizeText(value: string, redact: (text: string) => string, maxChars: number): string {
+  if (value.length > MAX_RAW_STRING_CHARS) return OVERSIZED_STRING_PLACEHOLDER;
   return truncate(redact(value), maxChars);
 }
 
@@ -65,7 +71,11 @@ type SpanRedactors = {
 };
 
 function normalizeFile(value: string, redact: (text: string) => string): string | undefined {
-  return normalizeRepositoryFile(value, redact, { maxChars: PERF_PROFILE_MAX_SYMBOL_CHARS });
+  return normalizeRepositoryFile(value, redact, {
+    maxChars: PERF_PROFILE_MAX_SYMBOL_CHARS,
+    maxRawChars: MAX_RAW_STRING_CHARS,
+    stripQueryAndHash: true,
+  });
 }
 
 function projectSpan(
@@ -77,6 +87,9 @@ function projectSpan(
   const rawSpanId = readScalar(row, ['span_id', 'spanId', 'span.id', 'id', 'event_id']);
   const durationMs = readDurationMs(row);
   if (traceId === undefined || rawSpanId === undefined || durationMs === undefined) {
+    return 'incomplete';
+  }
+  if (traceId.length > MAX_RAW_STRING_CHARS || rawSpanId.length > MAX_RAW_STRING_CHARS) {
     return 'incomplete';
   }
   if (!(durationMs >= 0 && durationMs <= PERF_PROFILE_MAX_DURATION_MS)) return 'incomplete';
@@ -119,7 +132,7 @@ function projectSpan(
     'parent_span.id',
   ]);
   let parentSpanId: string | undefined;
-  if (rawParent !== undefined) {
+  if (rawParent !== undefined && rawParent.length <= MAX_RAW_STRING_CHARS) {
     const normalizedParent = normalizeText(
       rawParent,
       redact.spanId,

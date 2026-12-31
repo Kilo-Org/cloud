@@ -235,10 +235,14 @@ function makeApiApp(options?: {
   return app;
 }
 
-function ingestRequest(body: string, contentLength = new TextEncoder().encode(body).byteLength) {
+function ingestRequest(
+  body: string,
+  contentLength = new TextEncoder().encode(body).byteLength,
+  headers: Record<string, string> = {}
+) {
   return new Request('http://local/session/ses_12345678901234567890123456/ingest?v=1', {
     method: 'POST',
-    headers: { 'content-length': String(contentLength) },
+    headers: { 'content-length': String(contentLength), ...headers },
     body,
   });
 }
@@ -3253,6 +3257,120 @@ describe('api routes', () => {
       warn.mockRestore();
     });
 
+    const TRACE_ID = '4bf92f3577b34da6a3ce929d0e0e4736';
+    const TRACEPARENT = `00-${TRACE_ID}-00f067aa0ba902b7-01`;
+    const TRACESTATE = 'kilo=test';
+
+    it('carries validated trace context on legacy staged queue messages', async () => {
+      const { app, ingest } = prepareIngestRoute();
+      const env = makeTestEnv({ DIRECT_INGEST_MAX_BYTES: 'invalid' });
+      const info = vi.spyOn(console, 'info').mockImplementation(() => {});
+      const body = JSON.stringify({ data: [{ type: 'message', data: { id: 'msg_1' } }] });
+
+      const response = await app.fetch(
+        ingestRequest(body, undefined, { traceparent: TRACEPARENT, tracestate: TRACESTATE }),
+        env
+      );
+
+      expect(response.status).toBe(200);
+      expect(ingest).not.toHaveBeenCalled();
+      expect(env.INGEST_QUEUE.send).toHaveBeenCalledWith(
+        expect.objectContaining({
+          trace_context: { traceparent: TRACEPARENT, tracestate: TRACESTATE },
+        })
+      );
+      expect(info).toHaveBeenCalledWith(
+        expect.objectContaining({
+          event: 'direct_ingest_legacy',
+          reason: 'gate_config',
+          traceId: TRACE_ID,
+        })
+      );
+      expect(JSON.stringify(info.mock.calls)).not.toContain(TRACESTATE);
+      info.mockRestore();
+    });
+
+    it('carries validated trace context on direct-ingest fallback queue messages', async () => {
+      const retryableError = Object.assign(new Error('rpc failed'), { retryable: true });
+      const ingest = vi.fn(async () => {
+        throw retryableError;
+      });
+      const { app } = prepareIngestRoute(ingest);
+      const env = makeTestEnv();
+      const warn = vi.spyOn(console, 'warn').mockImplementation(() => {});
+      const body = JSON.stringify({ data: [{ type: 'message', data: { id: 'msg_1' } }] });
+
+      const response = await app.fetch(
+        ingestRequest(body, undefined, { traceparent: TRACEPARENT, tracestate: TRACESTATE }),
+        env
+      );
+
+      expect(response.status).toBe(200);
+      expect(ingest).toHaveBeenCalledTimes(1);
+      expect(env.INGEST_QUEUE.send).toHaveBeenCalledWith(
+        expect.objectContaining({
+          trace_context: { traceparent: TRACEPARENT, tracestate: TRACESTATE },
+        })
+      );
+      expect(warn).toHaveBeenCalledWith(
+        expect.objectContaining({ event: 'direct_ingest_fallback', traceId: TRACE_ID })
+      );
+      expect(JSON.stringify(warn.mock.calls)).not.toContain(TRACESTATE);
+      warn.mockRestore();
+    });
+
+    it('drops malformed trace metadata without changing legacy staging', async () => {
+      const { app } = prepareIngestRoute();
+      const env = makeTestEnv({ DIRECT_INGEST_MAX_BYTES: 'invalid' });
+      const info = vi.spyOn(console, 'info').mockImplementation(() => {});
+      const body = JSON.stringify({ data: [{ type: 'message', data: { id: 'msg_1' } }] });
+
+      const malformed = await app.fetch(
+        ingestRequest(body, undefined, {
+          traceparent: `ff-${TRACE_ID}-00f067aa0ba902b7-01`,
+          tracestate: TRACESTATE,
+        }),
+        env
+      );
+      expect(malformed.status).toBe(200);
+      const firstQueued = env.INGEST_QUEUE.send.mock.calls[0]?.[0] as Record<string, unknown>;
+      expect(firstQueued).not.toHaveProperty('trace_context');
+      expect(info.mock.calls[0]?.[0]).not.toHaveProperty('traceId');
+
+      info.mockClear();
+      const oversized = await app.fetch(
+        ingestRequest(body, undefined, { traceparent: TRACEPARENT, tracestate: 'k'.repeat(513) }),
+        env
+      );
+      expect(oversized.status).toBe(200);
+      const secondQueued = env.INGEST_QUEUE.send.mock.calls[1]?.[0] as Record<string, unknown>;
+      expect(secondQueued).toMatchObject({
+        trace_context: { traceparent: TRACEPARENT },
+      });
+      expect(secondQueued['trace_context']).not.toHaveProperty('tracestate');
+      expect(info.mock.calls[0]?.[0]).toMatchObject({ traceId: TRACE_ID });
+      expect(JSON.stringify(info.mock.calls)).not.toContain('k'.repeat(513));
+      info.mockRestore();
+    });
+
+    it('omits the trace carrier for untraced legacy messages', async () => {
+      const { app } = prepareIngestRoute();
+      const env = makeTestEnv({ DIRECT_INGEST_MAX_BYTES: 'invalid' });
+      const info = vi.spyOn(console, 'info').mockImplementation(() => {});
+      const body = JSON.stringify({ data: [{ type: 'message', data: { id: 'msg_1' } }] });
+
+      const response = await app.fetch(ingestRequest(body), env);
+
+      expect(response.status).toBe(200);
+      const queued = env.INGEST_QUEUE.send.mock.calls[0]?.[0] as Record<string, unknown>;
+      expect(queued).not.toHaveProperty('trace_context');
+      expect(queued).not.toHaveProperty('traceId');
+      expect(info).toHaveBeenCalledWith(
+        expect.not.objectContaining({ traceId: expect.anything() })
+      );
+      info.mockRestore();
+    });
+
     it.each([
       ['staging upload', 'staging_upload'],
       ['queue send', 'queue_send'],
@@ -4983,7 +5101,7 @@ describe('api routes', () => {
               cloud_agent_session_scope_id: null,
             },
           ]);
-        fns.deleteResult.mockResolvedValueOnce([]);
+        fns.deleteResult.mockResolvedValueOnce([]).mockResolvedValueOnce([]);
         fns.retirementResult.mockImplementationOnce(() => {
           entered.resolve();
           return worklist.promise;
@@ -5300,10 +5418,21 @@ describe('api routes', () => {
     } as unknown as ExecutionContext);
 
     expect(response.status).toBe(200);
-    expect(fns.update).toHaveBeenCalledWith(shared_cloud_agent_sessions);
-    expect(fns.updateSet).toHaveBeenCalledWith(
-      expect.objectContaining({ revoked_at: expect.anything() })
-    );
+    expect(fns.delete).toHaveBeenCalledWith(shared_cloud_agent_sessions);
+    const dialect = new PgDialect();
+    const shareDeletePredicate = fns.deleteWhere.mock.calls
+      .map(([predicate]) => predicate)
+      .find(
+        predicate =>
+          predicate instanceof SQL &&
+          dialect.sqlToQuery(predicate).sql.includes('"shared_cloud_agent_sessions"')
+      );
+    if (!(shareDeletePredicate instanceof SQL)) {
+      throw new Error('Expected share delete predicate');
+    }
+    const shareDeleteQuery = dialect.sqlToQuery(shareDeletePredicate);
+    expect(shareDeleteQuery.sql.toLowerCase()).not.toContain('revoked_at');
+    expect(shareDeleteQuery.params).toEqual(['usr_test', sessionId]);
   });
 
   it('DELETE /session/:sessionId keeps the cleanup handoff running after an early clear failure', async () => {
@@ -5760,7 +5889,7 @@ describe('api routes', () => {
     expect(deletedRowsQuery.params).toEqual([childSessionId, parentSessionId, 'usr_test']);
     expect(fns.selectFor).toHaveBeenCalledWith('update');
 
-    expect(fns.deleteWhere).toHaveBeenCalledTimes(2);
+    expect(fns.deleteWhere).toHaveBeenCalledTimes(3);
     const deletedSessionParams = fns.deleteWhere.mock.calls.map(([predicate]) => {
       if (!(predicate instanceof SQL)) {
         throw new Error('Expected delete predicate');
@@ -5770,6 +5899,7 @@ describe('api routes', () => {
     expect(deletedSessionParams).toEqual([
       [childSessionId, 'usr_test'],
       [parentSessionId, 'usr_test'],
+      ['usr_test', childSessionId, parentSessionId],
     ]);
     expect(sessionCache.remove).toHaveBeenNthCalledWith(1, childSessionId);
     expect(sessionCache.remove).toHaveBeenNthCalledWith(2, parentSessionId);
@@ -6279,13 +6409,24 @@ describe('api routes', () => {
     expect(res.status).toBe(200);
     expect(await res.json()).toEqual({ success: true });
     expect(resolveAccessibleKiloSession).not.toHaveBeenCalled();
-    expect(fns.deleteWhere).toHaveBeenCalledTimes(1);
+    expect(fns.deleteWhere).toHaveBeenCalledTimes(2);
     const dialect = new PgDialect();
-    const deletePredicate = fns.deleteWhere.mock.calls[0]?.[0];
-    if (!(deletePredicate instanceof SQL)) {
-      throw new Error('Expected delete predicate');
-    }
-    expect(dialect.sqlToQuery(deletePredicate).params).toEqual([sessionId, 'usr_test']);
+    const deletePredicates = fns.deleteWhere.mock.calls.map(([predicate]) => {
+      if (!(predicate instanceof SQL)) {
+        throw new Error('Expected delete predicate');
+      }
+      return dialect.sqlToQuery(predicate);
+    });
+    const shareDeleteQuery = deletePredicates.find(query =>
+      query.sql.includes('"shared_cloud_agent_sessions"')
+    );
+    if (!shareDeleteQuery) throw new Error('Expected share delete predicate');
+    expect(shareDeleteQuery.sql.toLowerCase()).not.toContain('revoked_at');
+    expect(shareDeleteQuery.params).toEqual(['usr_test', sessionId]);
+    const sessionDeleteQuery = deletePredicates.find(
+      query => !query.sql.includes('"shared_cloud_agent_sessions"')
+    );
+    expect(sessionDeleteQuery?.params).toEqual([sessionId, 'usr_test']);
     expect(sessionCache.remove).toHaveBeenCalledWith(sessionId);
     expect(ingestStub.clear).toHaveBeenCalledTimes(1);
   });
@@ -6367,13 +6508,24 @@ describe('api routes', () => {
     );
 
     expect(res.status).toBe(200);
-    expect(fns.deleteWhere).toHaveBeenCalledTimes(1);
+    expect(fns.deleteWhere).toHaveBeenCalledTimes(2);
     const dialect = new PgDialect();
-    const deletePredicate = fns.deleteWhere.mock.calls[0]?.[0];
-    if (!(deletePredicate instanceof SQL)) {
-      throw new Error('Expected delete predicate');
-    }
-    expect(dialect.sqlToQuery(deletePredicate).params).toEqual([childSessionId, 'usr_test']);
+    const deletePredicates = fns.deleteWhere.mock.calls.map(([predicate]) => {
+      if (!(predicate instanceof SQL)) {
+        throw new Error('Expected delete predicate');
+      }
+      return dialect.sqlToQuery(predicate);
+    });
+    const shareDeleteQuery = deletePredicates.find(query =>
+      query.sql.includes('"shared_cloud_agent_sessions"')
+    );
+    if (!shareDeleteQuery) throw new Error('Expected share delete predicate');
+    expect(shareDeleteQuery.sql.toLowerCase()).not.toContain('revoked_at');
+    expect(shareDeleteQuery.params).toEqual(['usr_test', childSessionId]);
+    const sessionDeleteQuery = deletePredicates.find(
+      query => !query.sql.includes('"shared_cloud_agent_sessions"')
+    );
+    expect(sessionDeleteQuery?.params).toEqual([childSessionId, 'usr_test']);
     expect(sessionCache.remove).toHaveBeenCalledTimes(1);
     expect(sessionCache.remove).toHaveBeenCalledWith(childSessionId);
     expect(getSessionIngestDO).toHaveBeenCalledTimes(1);

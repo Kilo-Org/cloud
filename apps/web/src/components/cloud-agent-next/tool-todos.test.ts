@@ -1,4 +1,5 @@
 import { SESSION_LIVE_TODO_STATUSES } from '@kilocode/session-ingest-contracts';
+import * as z from 'zod';
 
 import {
   getTodoPresentation,
@@ -87,12 +88,12 @@ describe('getTodoPresentation', () => {
     expect(getTodoPresentation(todos).shown).toEqual(todos);
   });
 
-  it('builds its status schema from the shared contract at load time', async () => {
+  it('parses statuses through the shared contract schema at load time', async () => {
     let shown: unknown;
     await jest.isolateModulesAsync(async () => {
       try {
         jest.doMock('@kilocode/session-ingest-contracts', () => ({
-          SESSION_LIVE_TODO_STATUSES: ['pending', 'archived'] as const,
+          sessionLiveTodoStatusSchema: z.enum(['pending', 'archived'] as const).catch('pending'),
         }));
         const isolated = await import('./tool-todos');
         shown = isolated.getTodoPresentation([
@@ -103,18 +104,29 @@ describe('getTodoPresentation', () => {
         jest.dontMock('@kilocode/session-ingest-contracts');
       }
     });
-    expect(shown).toEqual([{ content: 'new', status: 'archived' }]);
+    expect(shown).toEqual([
+      { content: 'new', status: 'archived' },
+      { content: 'dropped', status: 'pending' },
+    ]);
   });
 
-  it('skips malformed entries without discarding valid neighboring todos', () => {
+  it('normalizes unknown and missing statuses to pending while skipping malformed entries', () => {
     expect(
       getTodoPresentation([
         null,
         { content: { unsafe: true }, status: 'pending' },
         { content: 'Unknown status', status: 'unknown' },
+        { content: 'Missing status' },
         active,
       ])
-    ).toMatchObject({ shown: [active], total: 1 });
+    ).toMatchObject({
+      shown: [
+        { content: 'Unknown status', status: 'pending' },
+        { content: 'Missing status', status: 'pending' },
+        active,
+      ],
+      total: 3,
+    });
   });
 
   it.each([undefined, null, {}, 'invalid', []])('handles empty or invalid input: %j', input => {

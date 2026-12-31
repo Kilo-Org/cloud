@@ -1201,6 +1201,70 @@ describe('named policy v2 member snapshot', () => {
     ).resolves.toEqual([locked]);
   });
 
+  it('resolves effective membership through a parent organization without changing direct-only reads', async () => {
+    const { organizationId: childId } = await createOrganization();
+    const [parent] = await db
+      .insert(organizations)
+      .values({ name: 'Parent policy organization', plan: 'enterprise' })
+      .returning({ id: organizations.id });
+    await db
+      .update(organizations)
+      .set({ parent_organization_id: parent.id })
+      .where(eq(organizations.id, childId));
+    await enableFor(childId);
+    const [policy] = await seedPolicies(childId, {
+      kind: 'client_configuration',
+      name: 'Inherited hidden dollars',
+      document: { hide_session_dollar_values: true },
+    });
+    await db.insert(organization_default_policy_links).values(policyLink(policy));
+    await db.insert(organization_memberships).values([
+      { organization_id: parent.id, kilo_user_id: 'inherited-parent-admin', role: 'admin' },
+      { organization_id: parent.id, kilo_user_id: 'inherited-parent-member', role: 'member' },
+    ]);
+
+    await expect(
+      getNamedPolicyV2MemberSnapshot({
+        organizationId: childId,
+        kiloUserId: 'inherited-parent-admin',
+        membershipAccess: 'effective',
+      })
+    ).resolves.toEqual({
+      ...managedEnvelope(childId),
+      policy: { client_configuration: { hide_session_dollar_values: true } },
+    });
+    await expect(
+      getNamedPolicyV2MemberSnapshot({
+        organizationId: childId,
+        kiloUserId: member,
+        membershipAccess: 'effective',
+      })
+    ).resolves.toEqual({
+      ...managedEnvelope(childId),
+      policy: { client_configuration: { hide_session_dollar_values: true } },
+    });
+    await expect(
+      getNamedPolicyV2MemberSnapshot({
+        organizationId: childId,
+        kiloUserId: 'inherited-parent-admin',
+      })
+    ).rejects.toMatchObject({ code: 'UNAUTHORIZED' });
+    await expect(
+      getNamedPolicyV2MemberSnapshot({
+        organizationId: childId,
+        kiloUserId: 'inherited-parent-member',
+        membershipAccess: 'effective',
+      })
+    ).rejects.toMatchObject({ code: 'UNAUTHORIZED' });
+    await expect(
+      getNamedPolicyV2MemberSnapshot({
+        organizationId: childId,
+        kiloUserId: 'not-a-member',
+        membershipAccess: 'effective',
+      })
+    ).rejects.toMatchObject({ code: 'UNAUTHORIZED' });
+  });
+
   it('ignores unattached and out-of-scope policies and requires direct membership in the target organization', async () => {
     const { organizationId } = await createOrganization();
     const { organizationId: otherOrganizationId } = await createOrganization();
@@ -1288,6 +1352,40 @@ describe('named policy v2 member snapshot', () => {
       });
     }
   );
+
+  it('skips gateway feature parsing for non-Enterprise organizations when config is malformed', async () => {
+    const { organizationId: teamsOrgId } = await createOrganization('teams');
+    const { organizationId: enterpriseOrgId } = await createOrganization('enterprise');
+    const malformed = { organization_features: { org_permission_policy: null } };
+    await db
+      .insert(ai_gateway_config)
+      .values({ config: malformed })
+      .onConflictDoUpdate({
+        target: ai_gateway_config.id,
+        set: { config: malformed },
+      });
+
+    await expect(
+      getNamedPolicyV2MemberSnapshot({ organizationId: teamsOrgId, kiloUserId: member })
+    ).resolves.toEqual({
+      schema_version: 1,
+      organization_id: teamsOrgId,
+      revision: 0,
+      managed: false,
+      max_age_seconds: 300,
+      policy: {},
+    });
+    await expect(
+      db.transaction(tx => assertNamedPolicyMembersCompatible(tx, teamsOrgId, [member]))
+    ).resolves.toBeUndefined();
+
+    await expect(
+      getNamedPolicyV2MemberSnapshot({ organizationId: enterpriseOrgId, kiloUserId: member })
+    ).rejects.toThrow();
+    await expect(
+      db.transaction(tx => assertNamedPolicyMembersCompatible(tx, enterpriseOrgId, [member]))
+    ).rejects.toThrow();
+  });
 
   it('returns an empty managed v2 envelope for an enrolled organization with no attachments', async () => {
     const { organizationId } = await createOrganization();

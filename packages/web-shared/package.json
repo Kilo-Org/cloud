@@ -5,7 +5,7 @@
   "description": "Server code shared by the web and ai-gateway Next.js apps",
   "type": "module",
   "scripts": {
-    "typecheck": "bash -c 'GOMEMLIMIT=${GOMEMLIMIT:-2GiB} tsgo --noEmit -p tsconfig.lib.json & p1=$!; GOMEMLIMIT=${GOMEMLIMIT:-2GiB} tsgo --noEmit -p tsconfig.json & p2=$!; wait $p1 && wait $p2'"
+    "typecheck": "bash -c 'tsrs --noEmit -p tsconfig.lib.json & p1=$!; tsrs --noEmit -p tsconfig.json & p2=$!; wait $p1 && wait $p2'"
   },
   "dependencies": {
     "@ai-sdk/anthropic": "4.0.15",
@@ -35,7 +35,7 @@
     "@opentelemetry/sdk-logs": "catalog:",
     "@opentelemetry/sdk-metrics": "2.6.1",
     "@sentry/nextjs": "11.12.0",
-    "@slack/types": "2.21.1",
+    "@slack/types": "3.4.0",
     "@trpc/server": "catalog:",
     "@typesafe-ai/sdk": "0.6.0",
     "@upstash/redis": "1.38.0",
@@ -55,9 +55,9 @@
     "jsonwebtoken": "catalog:",
     "mailgun.js": "14.1.2",
     "next": "catalog:",
-    "openai": "6.49.0",
+    "openai": "7.74.0",
     "p-limit": "catalog:",
-    "posthog-node": "5.10.4",
+    "posthog-node": "6.9.0",
     "server-only": "0.0.1",
     "stripe": "catalog:",
     "tldts": "7.4.18",
@@ -74,7 +74,7 @@
     "@types/node": "catalog:",
     "@types/react": "19.2.14",
     "@types/react-dom": "19.2.3",
-    "@typescript/native-preview": "catalog:",
+    "tsrs": "catalog:",
     "ai": "7.0.29",
     "babel-plugin-react-compiler": "1.0.0",
     "react": "19.2.6",

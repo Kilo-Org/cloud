@@ -20,7 +20,7 @@ import {
 import { MAGIC_LINK_TOKEN_PURPOSE } from '@kilocode/web-shared/lib/auth/email-code-policy';
 import { findUserById } from '@kilocode/web-shared/lib/user/find-user-by-id';
 import { isBlockedAccount } from '@kilocode/web-shared/lib/user/account-status';
-import { accountHasVerifiedPrimaryAddress } from '@/lib/user';
+import { accountMailboxProofStanding } from '@/lib/user';
 import { checkDomainSignInEligibility } from '@/lib/auth/email-signin-eligibility';
 import { isValidCallbackPath } from '@/lib/getSignInCallbackUrl';
 import {
@@ -43,15 +43,14 @@ const bodySchema = z.object({
 });
 const MAX_VERIFY_BODY_BYTES = 16 * 1024;
 
-async function attemptsLeft(challengeId: string | null): Promise<number | undefined> {
-  if (!challengeId) return undefined;
+async function attemptsLeft(challengeId: string): Promise<number | undefined> {
   const [row] = await db
-    .select({ attempts: magic_link_tokens.attempts, legacy: magic_link_tokens.legacy_attempts })
+    .select({ attempts: magic_link_tokens.attempts })
     .from(magic_link_tokens)
     .where(eq(magic_link_tokens.challenge_id, challengeId))
     .limit(1);
   if (!row) return undefined;
-  return Math.max(0, SIGN_IN_CODE_MAX_ATTEMPTS - row.attempts - row.legacy);
+  return Math.max(0, SIGN_IN_CODE_MAX_ATTEMPTS - row.attempts);
 }
 
 export const POST = withRestTiming('/api/auth/pending-link/verify', async (request: Request) => {
@@ -126,13 +125,25 @@ async function verifyPendingLinkCode(
       { status: 403 }
     );
   }
-  if (!(await accountHasVerifiedPrimaryAddress(row.kilo_user_id))) {
+  const mailboxResult = accountMailboxProofStanding(db, user);
+  // Start the domain check alongside the mailbox gate, but settle its outcome
+  // so refusal paths can return without waiting on a check they do not need
+  // and a late rejection cannot go unhandled.
+  const domainResult = checkDomainSignInEligibility(user.google_user_email, {
+    knownExistingUser: user,
+  }).then(
+    value => ({ status: 'fulfilled' as const, value }),
+    reason => ({ status: 'rejected' as const, reason })
+  );
+  if (!(await mailboxResult).verified) {
     return NextResponse.json<PendingLinkErrorResponse>(
       { error: PENDING_LINK_ERROR_CODES.emailCodeNotAllowed },
       { status: 403 }
     );
   }
-  const eligibility = await checkDomainSignInEligibility(user.google_user_email);
+  const settledEligibility = await domainResult;
+  if (settledEligibility.status === 'rejected') throw settledEligibility.reason;
+  const eligibility = settledEligibility.value;
   if (!eligibility.ok) {
     return NextResponse.json<PendingLinkErrorResponse>(
       { error: eligibility.errorCode },
@@ -164,7 +175,7 @@ async function verifyPendingLinkCode(
     return NextResponse.json<PendingLinkErrorResponse>(
       {
         error: PENDING_LINK_ERROR_CODES.invalidCode,
-        attemptsLeft: await attemptsLeft(row.email_code_challenge_id),
+        attemptsLeft: await attemptsLeft(challengeId),
       },
       { status: 401 }
     );
@@ -216,7 +227,7 @@ async function verifyPendingLinkCode(
     return NextResponse.json<PendingLinkErrorResponse>(
       {
         error: PENDING_LINK_ERROR_CODES.invalidCode,
-        attemptsLeft: await attemptsLeft(row.email_code_challenge_id),
+        attemptsLeft: await attemptsLeft(challengeId),
       },
       { status: 401 }
     );

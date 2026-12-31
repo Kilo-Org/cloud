@@ -79,18 +79,43 @@ export type PurgeBouncerUsageEventOutboxResult = {
 
 // ----- enqueue ------------------------------------------------------------------
 
+export type BouncerUsageEventOutboxEnqueueInput = {
+  requestId: string;
+  userId: string;
+  payload: BouncerUsageEventOutboxPayload;
+};
+
+/**
+ * Enqueues usage events idempotently on `request_id` in one multi-row insert. An empty input does
+ * no query. Passing the usage-write transaction makes the enqueue atomic with the billing row; a
+ * DB error propagates and rolls both back.
+ */
+export async function enqueueBouncerUsageEvents(
+  database: BouncerUsageEventOutboxDatabase,
+  inputs: readonly BouncerUsageEventOutboxEnqueueInput[]
+): Promise<void> {
+  if (inputs.length === 0) return;
+  await database
+    .insert(bouncer_usage_event_outbox)
+    .values(
+      inputs.map(input => ({
+        request_id: input.requestId,
+        user_id: input.userId,
+        payload: input.payload,
+      }))
+    )
+    .onConflictDoNothing({ target: bouncer_usage_event_outbox.request_id });
+}
+
 /**
  * Enqueues one usage event, idempotently on `request_id`. Passing the usage-write transaction makes
  * the enqueue atomic with the billing row; a DB error propagates and rolls both back.
  */
 export async function enqueueBouncerUsageEvent(
   database: BouncerUsageEventOutboxDatabase,
-  input: { requestId: string; userId: string; payload: BouncerUsageEventOutboxPayload }
+  input: BouncerUsageEventOutboxEnqueueInput
 ): Promise<void> {
-  await database
-    .insert(bouncer_usage_event_outbox)
-    .values({ request_id: input.requestId, user_id: input.userId, payload: input.payload })
-    .onConflictDoNothing({ target: bouncer_usage_event_outbox.request_id });
+  await enqueueBouncerUsageEvents(database, [input]);
 }
 
 // ----- claim ------------------------------------------------------------------

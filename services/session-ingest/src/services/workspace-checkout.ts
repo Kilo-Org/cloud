@@ -1,6 +1,7 @@
 import { and, eq, isNull, or, sql } from 'drizzle-orm';
 import type { WorkerDb } from '@kilocode/db/client';
 import { cloud_agent_worktrees } from '@kilocode/db/schema';
+import { dbFailureFields } from '../util/db-failure';
 
 /**
  * Records the repository and branch a chat in a Cloud Agent workspace reported
@@ -33,10 +34,11 @@ export async function recordWorkspaceCheckout(
       );
   } catch (error) {
     // The session write already committed; the next branch report retries this.
-    console.error('Failed to record Cloud Agent workspace checkout', {
+    console.error({
+      event: 'workspace_checkout_write_failed',
       kiloUserId,
       worktreeId: checkout.worktreeId,
-      error: error instanceof Error ? error.message : String(error),
+      ...dbFailureFields('workspace_checkout_write', error),
     });
   }
 }

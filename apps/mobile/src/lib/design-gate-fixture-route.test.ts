@@ -30,6 +30,51 @@ describe('designGateFixtureRoute', () => {
     }
   );
 
+  it.each(['multi-running', 'multi-completed-fallback', 'open', 'single'])(
+    'routes the Code Reviewer attempt picker fixture state %s',
+    state => {
+      expect(designGateFixtureRoute(`/dev/code-review-attempt-picker-fixture/${state}`)).toBe(
+        `/(auth)/code-review-attempt-picker-fixture?state=${state}`
+      );
+    }
+  );
+
+  it.each(['enabled', 'disabled', 'saving', 'read-only', 'loading', 'error', 'unavailable'])(
+    'routes the providers gateways fixture state %s',
+    state => {
+      expect(designGateFixtureRoute(`/dev/providers-gateways-fixture/${state}`)).toBe(
+        `/(auth)/providers-gateways-fixture?state=${state}`
+      );
+    }
+  );
+
+  it.each(['loading', 'empty', 'happy', 'error', 'read-only'])(
+    'routes the Code Reviewer excluded branches fixture state %s',
+    state => {
+      expect(designGateFixtureRoute(`/dev/code-reviewer-excluded-branches-fixture/${state}`)).toBe(
+        `/(auth)/code-reviewer-excluded-branches-fixture?state=${state}`
+      );
+    }
+  );
+
+  it.each(['interrupted', 'restarted', 'output-limit'])(
+    'routes the runtime continuation fixture state %s',
+    state => {
+      expect(designGateFixtureRoute(`/dev/runtime-continuation-fixture/${state}`)).toBe(
+        `/(auth)/runtime-continuation-fixture?state=${state}`
+      );
+    }
+  );
+
+  it.each(['webhook-off', 'webhook-on', 'scheduled-on', 'edit-on'])(
+    'routes the trigger skip-if-running fixture state %s',
+    state => {
+      expect(designGateFixtureRoute(`/dev/trigger-skip-if-running-fixture/${state}`)).toBe(
+        `/(auth)/trigger-skip-if-running-fixture?state=${state}`
+      );
+    }
+  );
+
   it('keeps the existing usage scope and Auto routing fixture routes', () => {
     expect(designGateFixtureRoute('/dev/usage-scope-fixture/org-admin')).toBe(
       '/(auth)/usage-scope-fixture?state=org-admin'

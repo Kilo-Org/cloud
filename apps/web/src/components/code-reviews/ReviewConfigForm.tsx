@@ -31,6 +31,7 @@ import { useState, useEffect, useCallback, useMemo, useRef } from 'react';
 import Link from 'next/link';
 import {
   CODE_REVIEW_PLATFORM_CAPABILITIES,
+  GATE_THRESHOLDS,
   REVIEW_FOCUS_AREAS,
   REVIEW_STYLES as REVIEW_STYLE_VALUES,
   supportsAutoResolveFixedThreads,
@@ -91,7 +92,12 @@ import { GlobalSkipBranchesEditor } from './BranchExclusions';
 import { repositoryIdKey, type RepositoryId } from '@/lib/code-reviews/core/repository-id';
 import { parseLegacyGitLabProjectId } from '@/lib/code-reviews/core/repository-selection';
 import { PRIMARY_DEFAULT_MODEL } from '@kilocode/web-shared/lib/ai-gateway/models';
-import { thinkingEffortLabel } from '@/lib/code-reviews/core/model-variants';
+import {
+  getModelVariants,
+  resolveThinkingEffort,
+  thinkingEffortLabel,
+  type ModelVariantSource,
+} from '@/lib/code-reviews/core/model-variants';
 import { Alert, AlertDescription, AlertTitle } from '@/components/ui/alert';
 import {
   Select,
@@ -167,6 +173,18 @@ const REVIEW_STYLE_COPY: Record<ReviewStyle, { label: string; description: strin
 export const REVIEW_STYLES = REVIEW_STYLE_VALUES.map(value => ({
   value,
   ...REVIEW_STYLE_COPY[value],
+}));
+
+const GATE_THRESHOLD_COPY: Record<GateThreshold, string> = {
+  off: 'Off',
+  all: 'All findings',
+  warning: 'Warnings and above',
+  critical: 'Critical issues only',
+};
+
+export const GATE_THRESHOLD_OPTIONS = GATE_THRESHOLDS.map(value => ({
+  value,
+  label: GATE_THRESHOLD_COPY[value],
 }));
 
 function queryErrorMessage(error: unknown, fallback: string): string {
@@ -271,17 +289,16 @@ export function normalizeSavedReviewConfig(
   options: {
     selectionModePicker: boolean;
     selectedRepositoryIds: readonly number[];
-    savedModelVariants: readonly string[];
-    isLoadingModels: boolean;
+    modelOptions: readonly ModelVariantSource[];
+    isCatalogLoaded: boolean;
   }
 ): NormalizedSavedReviewConfig {
-  const savedThinkingEffort = config.thinkingEffort ?? null;
-  const normalizedThinkingEffort =
-    !options.isLoadingModels &&
-    savedThinkingEffort &&
-    !options.savedModelVariants.includes(savedThinkingEffort)
-      ? null
-      : savedThinkingEffort;
+  const normalizedThinkingEffort = resolveThinkingEffort({
+    thinkingEffort: config.thinkingEffort,
+    modelSlug: config.modelSlug,
+    modelOptions: options.modelOptions,
+    catalogLoaded: options.isCatalogLoaded,
+  });
   const loadedCouncil = config.council ?? null;
   const repositoryModelOverrides = new Map<number, RepositoryModelOverrideValue>();
   for (const override of config.repositoryModelOverrides ?? []) {
@@ -448,8 +465,8 @@ export function ReviewConfigForm({
     isFetching: isFetchingRepositories,
     error: repositoriesError,
     refetch: refetchRepositories,
-  } = useQuery(
-    organizationId
+  } = useQuery({
+    ...(organizationId
       ? isGitLab
         ? trpc.organizations.reviewAgent.listGitLabRepositories.queryOptions({
             organizationId,
@@ -465,8 +482,9 @@ export function ReviewConfigForm({
           })
         : trpc.personalReviewAgent.listGitHubRepositories.queryOptions({
             forceRefresh: false,
-          })
-  );
+          })),
+    enabled: localCodeReviewDevelopmentEnabled || integrationConnected !== false,
+  });
 
   const { refresh: refreshRepositories, isRefreshing: isRefreshingRepos } = useRefreshRepositories({
     getRefreshQueryOptions: useCallback(
@@ -513,7 +531,7 @@ export function ReviewConfigForm({
     ),
   });
 
-  const { modelOptions, isLoadingModels } = useOrganizationModels(
+  const { modelOptions, isLoadingModels, isCatalogLoaded } = useOrganizationModels(
     organizationId,
     'shared_services'
   );
@@ -598,14 +616,8 @@ export function ReviewConfigForm({
   const webhookUrl = `${webhookOrigin}/api/webhooks/gitlab`;
 
   const availableVariants = useMemo(
-    () => modelOptions.find(model => model.id === selectedModel)?.variants ?? [],
+    () => getModelVariants(modelOptions, selectedModel),
     [modelOptions, selectedModel]
-  );
-  // Saved config is normalized against the saved model's variants, not the
-  // pre-hydration `selectedModel` state (which is still the default model).
-  const savedModelVariants = useMemo(
-    () => modelOptions.find(model => model.id === configData?.modelSlug)?.variants ?? [],
-    [configData?.modelSlug, modelOptions]
   );
 
   // Stored GitLab configs may carry legacy canonical decimal-string project IDs in
@@ -663,11 +675,11 @@ export function ReviewConfigForm({
   const hasUnsavedCustomInstructionEdits = customInstructions !== savedCustomInstructions;
 
   useEffect(() => {
-    if (isLoadingModels) return;
+    if (!isCatalogLoaded) return;
     if (thinkingEffort && !availableVariants.includes(thinkingEffort)) {
       setThinkingEffort(null);
     }
-  }, [availableVariants, isLoadingModels, thinkingEffort]);
+  }, [availableVariants, isCatalogLoaded, thinkingEffort]);
 
   // Mutation for regenerating webhook secret. The org path is billing-gated
   // (owner/billing_manager only); the personal path is self-gated. The
@@ -834,16 +846,16 @@ export function ReviewConfigForm({
         ? normalizeSavedReviewConfig(configData, {
             selectionModePicker: capabilities.selectionModePicker,
             selectedRepositoryIds: savedCoverageSelectedRepositoryIds,
-            savedModelVariants,
-            isLoadingModels,
+            modelOptions,
+            isCatalogLoaded,
           })
         : null,
     [
       capabilities.selectionModePicker,
       configData,
-      isLoadingModels,
+      isCatalogLoaded,
+      modelOptions,
       savedCoverageSelectedRepositoryIds,
-      savedModelVariants,
     ]
   );
 
@@ -2409,17 +2421,21 @@ export function ReviewConfigForm({
               <Label>PR Gate Threshold</Label>
               <Select
                 value={gateThreshold}
-                onValueChange={v => setGateThreshold(v as GateThreshold)}
+                onValueChange={v => {
+                  const option = GATE_THRESHOLD_OPTIONS.find(option => option.value === v);
+                  if (option) setGateThreshold(option.value);
+                }}
                 disabled={!canManage}
               >
                 <SelectTrigger className="min-h-11 w-full sm:min-h-9">
                   <SelectValue />
                 </SelectTrigger>
                 <SelectContent>
-                  <SelectItem value="off">Off</SelectItem>
-                  <SelectItem value="all">All findings</SelectItem>
-                  <SelectItem value="warning">Warnings and above</SelectItem>
-                  <SelectItem value="critical">Critical issues only</SelectItem>
+                  {GATE_THRESHOLD_OPTIONS.map(option => (
+                    <SelectItem key={option.value} value={option.value}>
+                      {option.label}
+                    </SelectItem>
+                  ))}
                 </SelectContent>
               </Select>
               <p className="text-muted-foreground text-sm">
@@ -2711,6 +2727,7 @@ export function ReviewConfigForm({
                   onChange={setCouncilSelections}
                   modelOptions={modelOptions}
                   isLoadingModels={isLoadingModels}
+                  isCatalogLoaded={isCatalogLoaded}
                   disabled={isMutationPending || !canManage}
                   defaultModelSlug={selectedModel}
                 />

@@ -31,6 +31,10 @@ vi.mock('@/lib/persist/tool-summary-translation-cache', () => ({
   writeToolSummaryTranslations: writeMock,
 }));
 
+// The real patch preview imports FlashList, whose native view modules load
+// React Native internals outside this suite's stubbed surface; no fixture here
+// opens a parseable patch preview.
+vi.mock('@shopify/flash-list', () => ({ FlashList: 'FlashList' }));
 vi.mock('react-native', () => ({
   I18nManager: { isRTL: false },
   Keyboard: { dismiss: vi.fn() },

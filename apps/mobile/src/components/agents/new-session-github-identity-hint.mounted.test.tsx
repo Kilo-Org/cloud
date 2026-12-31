@@ -31,6 +31,9 @@ const dismissalState = vi.hoisted(() => ({
 
 const launchMock = vi.hoisted(() => vi.fn());
 const toastError = vi.hoisted(() => vi.fn());
+const mutationOptionsState = vi.hoisted(() => ({
+  options: undefined as { networkMode?: string } | undefined,
+}));
 
 vi.mock('react-i18next', async importOriginal => {
   const actual = await importOriginal<typeof ReactI18next>();
@@ -89,16 +92,19 @@ vi.mock('@tanstack/react-query', () => ({
       refetch: queryState.refetch,
     };
   },
-  useMutation: (options: { onError?: (error: Error) => void }) => ({
-    mutateAsync: async () => {
-      try {
-        return await queryState.connectMutateAsync();
-      } catch (error) {
-        options.onError?.(error as Error);
-        throw error;
-      }
-    },
-  }),
+  useMutation: (options: { onError?: (error: Error) => void; networkMode?: string }) => {
+    mutationOptionsState.options = options;
+    return {
+      mutateAsync: async () => {
+        try {
+          return await queryState.connectMutateAsync();
+        } catch (error) {
+          options.onError?.(error as Error);
+          throw error;
+        }
+      },
+    };
+  },
   useQueryClient: () => ({ invalidateQueries: queryState.invalidateQueries }),
 }));
 
@@ -115,6 +121,7 @@ type HintProps = {
   selectedPlatform: 'github' | 'gitlab' | 'bitbucket' | null;
   settled: boolean;
   isCloneEntry: boolean;
+  onReadyChange?: (ready: boolean) => void;
 };
 
 let mounted: TestRenderer.ReactTestRenderer | undefined = undefined;
@@ -174,6 +181,7 @@ beforeEach(() => {
   dismissalState.markDismissed.mockReset();
   launchMock.mockReset().mockResolvedValue(undefined);
   toastError.mockReset();
+  mutationOptionsState.options = undefined;
 });
 
 afterEach(() => {
@@ -235,14 +243,41 @@ describe('NewSessionGitHubIdentityHint mounted', () => {
     expect(dismiss?.props.accessibilityLabel).toBe(
       i18n.t('agentChat.newSession.githubIdentityHintDismiss')
     );
+    expect(button(renderer)?.props.accessibilityLabel).toBe(
+      i18n.t('agentChat.newSession.githubIdentityHintConnect')
+    );
+    expect(mutationOptionsState.options?.networkMode).toBe('always');
     expect(queryState.enabled).toEqual([true]);
+  });
+
+  it('starts the authorization query before the region settles but hides the card', async () => {
+    const renderer = await mountHint({ settled: false });
+
+    expect(cards(renderer)).toHaveLength(0);
+    expect(queryState.enabled).toEqual([true]);
+  });
+
+  it('reports readiness only once the authorization read resolves', async () => {
+    const onReadyChange = vi.fn<(ready: boolean) => void>();
+    queryState.isLoading = true;
+    let renderer = await mountHint({ onReadyChange });
+    expect(onReadyChange).toHaveBeenLastCalledWith(false);
+
+    act(() => {
+      renderer.unmount();
+    });
+    mounted = undefined;
+    queryState.isLoading = false;
+    queryState.enabled = [];
+    onReadyChange.mockReset();
+    renderer = await mountHint({ onReadyChange });
+    expect(onReadyChange).toHaveBeenLastCalledWith(true);
   });
 
   const ineligibleCases: readonly (readonly [string, Partial<HintProps>])[] = [
     ['empty selection', { selectedRepo: '' }],
     ['GitLab repository', { selectedPlatform: 'gitlab' }],
     ['Bitbucket repository', { selectedPlatform: 'bitbucket' }],
-    ['unsettled region', { settled: false }],
     ['clone entry', { isCloneEntry: true }],
   ];
   it.each(ineligibleCases)(
@@ -337,6 +372,9 @@ describe('NewSessionGitHubIdentityHint mounted', () => {
     });
 
     expect(button(renderer)?.props.disabled).toBe(true);
+    expect(button(renderer)?.props.accessibilityLabel).toBe(
+      i18n.t('agentChat.newSession.githubIdentityHintConnect')
+    );
     expect(button(renderer)?.props.accessibilityState).toMatchObject({ busy: true });
     expect(renderer.root.findAllByType('SpinningIcon' as never)).toHaveLength(1);
     expect(
@@ -411,6 +449,56 @@ describe('NewSessionGitHubIdentityHint mounted', () => {
       pending.resolve(undefined);
       await Promise.resolve();
     });
+  });
+
+  it('dismissing an in-flight connect aborts the browser wait', async () => {
+    queryState.connectMutateAsync.mockResolvedValue({
+      authorizationUrl: 'https://github.com/login/oauth/authorize',
+    });
+    const pending = Promise.withResolvers<undefined>();
+    const captured = { signal: undefined as AbortSignal | undefined };
+    launchMock.mockImplementation((_url: string, launchHandlers: LaunchHandlers) => {
+      captured.signal = launchHandlers.signal;
+      return pending.promise;
+    });
+    const renderer = await mountHint();
+
+    await act(async () => {
+      press(button(renderer));
+      await flushTasks();
+    });
+    const dismiss = renderer.root.findAllByType('IconButton' as never)[0];
+    act(() => {
+      press(dismiss);
+    });
+    expect(dismissalState.markDismissed).toHaveBeenCalledTimes(1);
+    expect(captured.signal?.aborted).toBe(true);
+
+    await act(async () => {
+      pending.resolve(undefined);
+      await Promise.resolve();
+    });
+  });
+
+  it('dismissing before the mutation settles never launches the browser', async () => {
+    const pending = Promise.withResolvers<{ authorizationUrl: string }>();
+    queryState.connectMutateAsync.mockReturnValue(pending.promise);
+    const renderer = await mountHint();
+
+    await act(async () => {
+      press(button(renderer));
+      await Promise.resolve();
+    });
+    const dismiss = renderer.root.findAllByType('IconButton' as never)[0];
+    act(() => {
+      press(dismiss);
+    });
+
+    await act(async () => {
+      pending.resolve({ authorizationUrl: 'https://github.com/login/oauth/authorize' });
+      await flushTasks();
+    });
+    expect(launchMock).not.toHaveBeenCalled();
   });
 
   it('persists dismissal when the dismiss control is pressed', async () => {

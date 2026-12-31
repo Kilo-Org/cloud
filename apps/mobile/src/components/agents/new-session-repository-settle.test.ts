@@ -10,6 +10,7 @@ describe('isRepositoryRegionSettled', () => {
     draftSettled: true,
     seedPending: false,
     storedSelectionGone: false,
+    githubIdentityHintReady: true,
   };
 
   it('reports the region settled once every input is final', () => {
@@ -34,5 +35,9 @@ describe('isRepositoryRegionSettled', () => {
 
   it('holds the region while a stored selection is still to be dropped', () => {
     expect(isRepositoryRegionSettled({ ...settled, storedSelectionGone: true })).toBe(false);
+  });
+
+  it('holds the region until the GitHub identity hint read settles', () => {
+    expect(isRepositoryRegionSettled({ ...settled, githubIdentityHintReady: false })).toBe(false);
   });
 });

@@ -170,11 +170,17 @@ export function SessionTraceViewer() {
   const canViewSessions = permissions.canViewSessions;
 
   const latestRequestedSessionIdRef = useRef<string | null>(sessionIdFromUrl ?? null);
+  const activeSessionIdRef = useRef<string | null>(null);
 
   useEffect(() => {
     latestRequestedSessionIdRef.current = sessionIdFromUrl ?? null;
     setInputValue(sessionIdFromUrl ?? '');
     setSubmitError(null);
+    setResolvedFromAgent(prev =>
+      prev && (sessionIdFromUrl === prev.agentId || sessionIdFromUrl === prev.sessionId)
+        ? prev
+        : null
+    );
   }, [sessionIdFromUrl]);
 
   const resolveQuery = useAdminResolveCloudAgentSession(pendingAgentId, canViewSessions);
@@ -191,7 +197,15 @@ export function SessionTraceViewer() {
   const validationError =
     submitError ?? (parsedSessionId.kind === 'invalid' ? INVALID_SESSION_ID_MESSAGE : null);
 
-  const sessionQuery = useAdminSessionTrace(searchedSessionId, canViewSessions);
+  const resolvedSessionId =
+    resolvedFromAgent &&
+    resolvedFromAgent.agentId === pendingAgentId &&
+    resolvedFromAgent.sessionId === resolveQuery.data?.session_id
+      ? resolvedFromAgent.sessionId
+      : null;
+  const effectiveSessionId = searchedSessionId ?? resolvedSessionId;
+
+  const sessionQuery = useAdminSessionTrace(effectiveSessionId, canViewSessions);
   const cloudAgentSessionIdentity = sessionQuery.data
     ? (sessionQuery.data.cloud_agent_session_id ??
       ('cloud_agent_session_scope_id' in sessionQuery.data
@@ -199,11 +213,14 @@ export function SessionTraceViewer() {
         : null))
     : null;
   const containerTelemetryQuery = useAdminSessionContainerTelemetry(
-    searchedSessionId,
-    canViewSessions && !!cloudAgentSessionIdentity
+    effectiveSessionId,
+    canViewSessions
   );
-  const messagesQuery = useAdminSessionMessages(searchedSessionId, canViewSessions);
-  const apiHistoryQuery = useAdminApiConversationHistory(searchedSessionId, canViewSessions);
+  const messagesQuery = useAdminSessionMessages(effectiveSessionId, canViewSessions);
+  // The raw history is only downloaded on demand; fetching it on every trace view
+  // would perform an unrequested storage read and record an audit entry.
+  const apiHistoryQuery = useAdminApiConversationHistory(effectiveSessionId, false);
+  activeSessionIdRef.current = effectiveSessionId;
 
   const handleSearch = () => {
     const trimmed = inputValue.trim();
@@ -218,6 +235,9 @@ export function SessionTraceViewer() {
     }
 
     setSubmitError(null);
+    if (trimmed !== pendingAgentId) {
+      setResolvedFromAgent(null);
+    }
     latestRequestedSessionIdRef.current = trimmed;
     router.replace(`/admin/session-traces?sessionId=${encodeURIComponent(trimmed)}`);
   };
@@ -237,26 +257,36 @@ export function SessionTraceViewer() {
 
   const handleDownloadSessionTrace = () => {
     if (sessionQuery.data) {
-      downloadJson(sessionQuery.data, `session-trace-${searchedSessionId}.json`);
+      downloadJson(sessionQuery.data, `session-trace-${effectiveSessionId}.json`);
     }
   };
 
   const handleDownloadMessages = () => {
     if (messagesQuery.data?.messages) {
-      downloadJson(messagesQuery.data.messages, `session-messages-${searchedSessionId}.json`);
+      downloadJson(messagesQuery.data.messages, `session-messages-${effectiveSessionId}.json`);
     }
   };
 
-  const handleDownloadApiHistory = () => {
-    if (apiHistoryQuery.data?.history) {
-      downloadJson(
-        apiHistoryQuery.data.history,
-        `api-conversation-history-${searchedSessionId}.json`
-      );
+  const isV2 = effectiveSessionId ? isNewSession(effectiveSessionId) : false;
+
+  const handleDownloadApiHistory = async () => {
+    if (!effectiveSessionId || isV2 || apiHistoryQuery.isFetching) return;
+    const requestedSessionId = effectiveSessionId;
+    const cachedHistory = apiHistoryQuery.data?.history;
+    if (cachedHistory) {
+      downloadJson(cachedHistory, `api-conversation-history-${requestedSessionId}.json`);
+      return;
+    }
+    try {
+      const result = await apiHistoryQuery.refetch();
+      if (activeSessionIdRef.current !== requestedSessionId) return;
+      if (result.data?.history) {
+        downloadJson(result.data.history, `api-conversation-history-${requestedSessionId}.json`);
+      }
+    } catch {
+      // Refetch errors are surfaced through the query's isError state.
     }
   };
-
-  const isV2 = searchedSessionId ? isNewSession(searchedSessionId) : false;
 
   const v1Messages = useMemo(() => {
     if (!messagesQuery.data?.messages || messagesQuery.data.format === 'v2') return [];
@@ -290,6 +320,15 @@ export function SessionTraceViewer() {
     return null;
   }, [v2Messages]);
   const latestContainerInterval = containerTelemetryQuery.data?.info?.intervals.at(-1);
+  const containerTelemetryMetrics = containerTelemetryQuery.data?.metrics;
+  const containerTelemetryMetricsQuery = useMemo(
+    () => ({
+      isLoading: false,
+      isError: false,
+      data: containerTelemetryMetrics,
+    }),
+    [containerTelemetryMetrics]
+  );
 
   const breadcrumbs = (
     <BreadcrumbItem>
@@ -372,18 +411,16 @@ export function SessionTraceViewer() {
           </Alert>
         )}
 
-        {resolvedFromAgent &&
-          parsedSessionId.kind === 'direct' &&
-          resolvedFromAgent.sessionId === parsedSessionId.value && (
-            <Alert>
-              <AlertDescription>
-                Resolved from cloud agent session{' '}
-                <code className="bg-muted rounded px-1 py-0.5 font-mono text-sm">
-                  {resolvedFromAgent.agentId}
-                </code>
-              </AlertDescription>
-            </Alert>
-          )}
+        {resolvedFromAgent && resolvedFromAgent.sessionId === effectiveSessionId && (
+          <Alert>
+            <AlertDescription>
+              Resolved from cloud agent session{' '}
+              <code className="bg-muted rounded px-1 py-0.5 font-mono text-sm">
+                {resolvedFromAgent.agentId}
+              </code>
+            </AlertDescription>
+          </Alert>
+        )}
 
         {sessionQuery.isError && (
           <Alert variant="destructive">
@@ -502,11 +539,7 @@ export function SessionTraceViewer() {
           containerTelemetryQuery.data.info.intervals.length > 0 && (
             <SessionContainerTelemetryContent
               info={containerTelemetryQuery.data.info}
-              metricsQuery={{
-                isLoading: false,
-                isError: false,
-                data: containerTelemetryQuery.data.metrics,
-              }}
+              metricsQuery={containerTelemetryMetricsQuery}
             />
           )}
 
@@ -570,8 +603,13 @@ export function SessionTraceViewer() {
             <CardHeader>
               <div className="flex items-center justify-between">
                 <CardTitle>Raw API Conversation History</CardTitle>
-                {apiHistoryQuery.data?.history && (
-                  <Button variant="outline" size="sm" onClick={handleDownloadApiHistory}>
+                {!isV2 && (
+                  <Button
+                    variant="outline"
+                    size="sm"
+                    onClick={handleDownloadApiHistory}
+                    disabled={apiHistoryQuery.isFetching}
+                  >
                     <Download className="mr-2 h-4 w-4" />
                     Download JSON
                   </Button>
@@ -579,16 +617,28 @@ export function SessionTraceViewer() {
               </div>
             </CardHeader>
             <CardContent>
-              {apiHistoryQuery.isLoading ? (
+              {isV2 ? (
+                <p className="text-muted-foreground">No API conversation history available</p>
+              ) : apiHistoryQuery.isLoading || apiHistoryQuery.isFetching ? (
                 <div className="text-muted-foreground flex items-center gap-2">
                   <Loader2 className="h-4 w-4 animate-spin" />
                   <span>Loading API conversation history...</span>
                 </div>
-              ) : !apiHistoryQuery.data?.history ? (
+              ) : apiHistoryQuery.isError ? (
+                <Alert variant="destructive">
+                  <AlertDescription>
+                    {apiHistoryQuery.error?.message || 'Failed to load API conversation history'}
+                  </AlertDescription>
+                </Alert>
+              ) : apiHistoryQuery.data?.history ? (
+                <p className="text-muted-foreground text-sm">
+                  Raw API conversation history available for download
+                </p>
+              ) : apiHistoryQuery.isFetched ? (
                 <p className="text-muted-foreground">No API conversation history available</p>
               ) : (
                 <p className="text-muted-foreground text-sm">
-                  Raw API conversation history available for download
+                  Raw API conversation history is available on demand.
                 </p>
               )}
             </CardContent>

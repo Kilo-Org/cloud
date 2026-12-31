@@ -36,6 +36,7 @@ import {
 import { continueDailyReconcile, dailyReconcileSubscriptions } from './subscriptions';
 import { registerCaseInferenceRoutes } from './case-inference';
 import { reconcilePaidBenchmarkRequests, registerPaidBenchmarkRoutes } from './paid-benchmark';
+import { parseTraceContext, runWithTraceContext } from './trace';
 
 // Queue name of the dead-letter queue, matched against batch.queue.
 const DLQ_NAME = 'auto-routing-benchmark-dlq';
@@ -147,6 +148,10 @@ async function runDailyPlatformSync(
 }
 
 export const app = new Hono<HonoEnv>();
+
+// Workers auto-tracing is disabled for this service, so capture the caller's validated W3C trace
+// context explicitly before any route or middleware runs, making it ambient for outbound calls.
+app.use('*', (c, next) => runWithTraceContext(parseTraceContext(c.req.raw.headers), () => next()));
 
 const CASE_RESULT_BODY_MAX_BYTES = BENCHMARK_CASE_RESULT_BODY_MAX_BYTES;
 
@@ -316,7 +321,8 @@ app.notFound(createNotFoundHandler());
 app.onError(benchmarkErrorHandler);
 
 export default {
-  fetch: app.fetch,
+  fetch: (request: Request, env: Env, ctx: ExecutionContext) =>
+    runWithTraceContext(parseTraceContext(request.headers), () => app.fetch(request, env, ctx)),
   async scheduled(
     controller: ScheduledController,
     env: Env,

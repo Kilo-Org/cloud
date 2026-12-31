@@ -1,7 +1,7 @@
+/* eslint-disable max-lines -- Direct-invocation card tests share one renderer harness. */
 import { type ToolPart } from '@kilocode/cloud-agent-sdk';
 import { beforeEach, describe, expect, it, vi } from 'vitest';
 
-import { type ToolPatchModel } from '../tool-patch-model';
 import { PatchToolCard, PatchToolCardBody } from './patch-tool-card';
 import * as React from 'react';
 import type * as ReactI18next from 'react-i18next';
@@ -34,7 +34,6 @@ vi.mock('../bubble-text-selection-context', () => ({
 }));
 vi.mock('../mono-scroll-block', () => ({ MonoScrollBlock: 'MonoScrollBlock' }));
 vi.mock('../fixed-part-row', () => ({ FixedPartRow: 'FixedPartRow' }));
-vi.mock('../tool-patch-preview', () => ({ ToolPatchPreview: 'ToolPatchPreview' }));
 vi.mock('./generic-tool-card', () => ({ GenericToolCardBody: 'GenericToolCardBody' }));
 vi.mock('react', async importOriginal => {
   const actual = await importOriginal<typeof React>();
@@ -47,11 +46,6 @@ vi.mock('react', async importOriginal => {
     useContext: () => undefined,
   };
 });
-
-const { buildToolPatchModel } = vi.hoisted(() => ({
-  buildToolPatchModel: vi.fn(),
-}));
-vi.mock('../tool-patch-model', () => ({ buildToolPatchModel }));
 
 const { getToolDisplay, toolPartHasDetails, openSpy } = vi.hoisted(() => ({
   getToolDisplay: vi.fn(),
@@ -110,23 +104,6 @@ function makePatchPart(overrides: {
     callID: 'call-1',
     tool: overrides.tool ?? 'apply_patch',
     state,
-  };
-}
-
-function makeModel(): ToolPatchModel {
-  return {
-    files: [
-      {
-        path: 'src/app.ts',
-        operation: 'update',
-        lines: [
-          { type: 'del', oldLine: 1, text: 'old', noNewlineAtEndOfFile: false },
-          { type: 'add', newLine: 1, text: 'new', noNewlineAtEndOfFile: false },
-        ],
-        language: 'typescript',
-      },
-    ],
-    truncated: false,
   };
 }
 
@@ -227,44 +204,14 @@ describe('PatchToolCard — fixed row', () => {
   });
 });
 
-describe('PatchToolCardBody — preview routing', () => {
-  beforeEach(() => {
-    buildToolPatchModel.mockReset();
-  });
-
-  it('renders ToolPatchPreview when the model exists', () => {
-    const model = makeModel();
-    buildToolPatchModel.mockReturnValue(model);
-    // eslint-disable-next-line new-cap, react-compiler-runtime/react-compiler-runtime -- direct function call
-    const root = PatchToolCardBody({ part: makePatchPart({}) }) as unknown as React.ReactElement;
-    const previews = findByType(root, 'ToolPatchPreview');
-    expect(previews).toHaveLength(1);
-    expect(findByType(root, 'GenericToolCardBody')).toHaveLength(0);
-  });
-
-  it('passes the model and partId to ToolPatchPreview', () => {
-    const model = makeModel();
-    buildToolPatchModel.mockReturnValue(model);
-    // eslint-disable-next-line new-cap, react-compiler-runtime/react-compiler-runtime -- direct function call
-    const root = PatchToolCardBody({ part: makePatchPart({}) }) as unknown as React.ReactElement;
-    const preview = findByType(root, 'ToolPatchPreview')[0];
-    expect(preview).toBeDefined();
-    if (!preview) {
-      throw new Error('preview not found');
-    }
-    expect((preview.props as { model: unknown }).model).toBe(model);
-    expect((preview.props as { partId: unknown }).partId).toBe('patch-1');
-  });
-
-  it('renders the bounded generic body exactly once when the model is null', () => {
-    buildToolPatchModel.mockReturnValue(null);
+describe('PatchToolCardBody — fallback routing', () => {
+  it('renders the bounded generic body exactly once', () => {
     // eslint-disable-next-line new-cap, react-compiler-runtime/react-compiler-runtime -- direct function call
     const root = PatchToolCardBody({
       part: makePatchPart({ patchText: 'not a patch' }),
     }) as unknown as React.ReactElement;
     const genericBodies = findByType(root, 'GenericToolCardBody');
     expect(genericBodies).toHaveLength(1);
-    expect(findByType(root, 'ToolPatchPreview')).toHaveLength(0);
     const generic = genericBodies[0];
     if (!generic) {
       throw new Error('generic body not found');
@@ -275,23 +222,64 @@ describe('PatchToolCardBody — preview routing', () => {
     expect((generic.props as { part?: unknown }).part).toBeDefined();
   });
 
-  it('renders the preview plus one error line for an error state with parseable input', () => {
-    const model = makeModel();
-    buildToolPatchModel.mockReturnValue(model);
+  it('renders marker summary paths and a truncation notice for a previewed patch', () => {
+    const part = makePatchPart({
+      patchText: '*** Begin Patch\n*** Update File: src/a.ts',
+      status: 'error',
+      error: 'patch failed',
+    });
+    Object.defineProperty(part, 'cloudDetail', {
+      value: {
+        version: 1,
+        revision: 2,
+        omitted: ['input.patchText'],
+        omittedCount: 1,
+        omittedBytes: 4096,
+        summary: { paths: ['src/a.ts', 'src/b.ts'] },
+      },
+      enumerable: true,
+    });
     // eslint-disable-next-line new-cap, react-compiler-runtime/react-compiler-runtime -- direct function call
-    const root = PatchToolCardBody({
-      part: makePatchPart({ status: 'error', error: 'something went wrong' }),
-    }) as unknown as React.ReactElement;
-    expect(findByType(root, 'ToolPatchPreview')).toHaveLength(1);
-    const inputs = findByType(root, 'TextInput');
-    const errorInputs = inputs.filter(
-      el => (el.props as { value?: unknown }).value === 'something went wrong'
+    const root = PatchToolCardBody({ part }) as unknown as React.ReactElement;
+    expect(findByType(root, 'GenericToolCardBody')).toHaveLength(0);
+    const texts = findByType(root, 'Text').map(el => (el.props as { children?: unknown }).children);
+    expect(texts).toContain('src/a.ts');
+    expect(texts).toContain('src/b.ts');
+    const truncation = findByType(root, 'Text').filter(
+      el => (el.props as { children?: unknown }).children === 'common.truncated'
+    );
+    expect(truncation).toHaveLength(1);
+    const truncationProps = truncation[0]?.props as { accessibilityLabel?: unknown } | undefined;
+    expect(truncationProps?.accessibilityLabel).toBe('common.contentTruncated');
+    const errorInputs = findByType(root, 'TextInput').filter(
+      el => (el.props as { value?: unknown }).value === 'patch failed'
     );
     expect(errorInputs).toHaveLength(1);
   });
 
+  it('lists one row for a moved file named by marker summary paths', () => {
+    const part = makePatchPart({
+      patchText: '*** Begin Patch\n*** Update File: src/a.ts\n*** Move to: src/b.ts\n@@\n+partial',
+    });
+    Object.defineProperty(part, 'cloudDetail', {
+      value: {
+        version: 1,
+        revision: 2,
+        omitted: ['input.patchText'],
+        omittedCount: 1,
+        omittedBytes: 4096,
+        summary: { paths: ['src/a.ts', 'src/b.ts'] },
+      },
+      enumerable: true,
+    });
+    // eslint-disable-next-line new-cap, react-compiler-runtime/react-compiler-runtime -- direct function call
+    const root = PatchToolCardBody({ part }) as unknown as React.ReactElement;
+    const texts = findByType(root, 'Text').map(el => (el.props as { children?: unknown }).children);
+    expect(texts).toContain('src/a.ts');
+    expect(texts).not.toContain('src/b.ts');
+  });
+
   it('leaves the single error line to the generic body for garbage input (no duplication)', () => {
-    buildToolPatchModel.mockReturnValue(null);
     // eslint-disable-next-line new-cap, react-compiler-runtime/react-compiler-runtime -- direct function call
     const root = PatchToolCardBody({
       part: makePatchPart({ patchText: 'garbage', status: 'error', error: 'patch failed' }),
@@ -307,7 +295,6 @@ describe('PatchToolCardBody — preview routing', () => {
       PATCH_FALLBACK_CHARACTER_CAP
     );
     // The patch body renders nothing else — the generic body owns the error line.
-    expect(findByType(root, 'ToolPatchPreview')).toHaveLength(0);
     expect(
       findByType(root, 'TextInput').some(
         el => (el.props as { value?: unknown }).value === 'patch failed'

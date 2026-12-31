@@ -16,13 +16,23 @@ import {
 import { z } from 'zod';
 import { encodeRouteOutput, type ProxyRoute, type ProxyRouteDefinition } from '../routes';
 import { sha256Hex } from '../token-ledger';
-import { hasCredentialPrefix, redactSensitive, utf8ByteLength } from '../upstream';
+import {
+  hasCredentialPrefix,
+  readRequiredProxySecret,
+  redactSensitive,
+  UPSTREAM_UNAVAILABLE,
+  utf8ByteLength,
+} from '../upstream';
 import {
   connectSentry,
   connectSentryArray,
-  lookupSentryJson,
+  encodeSentryArrayResponse,
+  parseSentryJson,
   prepareSentryRequests,
+  readSentryResponse,
+  resolveSentryProjectIds,
   SENTRY_FULL_UPSTREAM_MAX_BYTES,
+  SENTRY_MAX_BYTES,
   SENTRY_ORG,
   type SentryResponseMetadata,
 } from './client';
@@ -149,6 +159,7 @@ export function sentryRoutes(
   ) =>
     defineRoute({
       service: 'sentry',
+      allowWorkload: true,
       operation,
       bodySchema,
       invalidBodyMessage: `invalid Sentry ${operation} body`,
@@ -253,26 +264,13 @@ export function sentryRoutes(
         SentryIssuesEventsRequestSchema,
         async (env, deps, { issueId, cursor, limit, environment, start, end, full }, waitUntil) => {
           const projections = createSentryProjections();
-          // Events carry no project slug, so resolve the issue first and disclose its events
-          // only when the issue's own project is server-allowlisted.
-          const issueExecutor = await connectSentry(
-            env,
-            deps,
-            waitUntil,
+          // Events carry no project slug, so resolve the issue first and only fetch events once
+          // the issue's own project is server-allowlisted.
+          const prepared = await prepareSentryRequests(env, deps, waitUntil, [
             {
               segments: [...ORGANIZATION, 'issues', issueId],
               query: { collapse: ['release', 'tags', 'stats'] },
             },
-            projections.Issue,
-            issueResult,
-            undefined,
-            { accept: acceptAllowedIssue }
-          );
-          if (typeof issueExecutor !== 'function') return issueExecutor;
-          const eventsExecutor = await connectSentryArray(
-            env,
-            deps,
-            waitUntil,
             {
               segments: [...ORGANIZATION, 'issues', issueId, 'events'],
               query: {
@@ -284,17 +282,34 @@ export function sentryRoutes(
                 full: full ? 'true' : undefined,
               },
             },
-            projections.Event,
-            'events',
-            {
-              maxUpstreamBytes: full === true ? SENTRY_FULL_UPSTREAM_MAX_BYTES : undefined,
-            }
-          );
-          if (typeof eventsExecutor !== 'function') return eventsExecutor;
+          ]);
+          if (!Array.isArray(prepared)) return prepared;
+          const [issuePrepared, eventsPrepared] = prepared;
+          if (issuePrepared === undefined || eventsPrepared === undefined) {
+            return UPSTREAM_UNAVAILABLE;
+          }
+          const eventsMaxBytes = full === true ? SENTRY_FULL_UPSTREAM_MAX_BYTES : SENTRY_MAX_BYTES;
           return async ({ hardDeadlineMs }) => {
-            const issueOutput = await issueExecutor({ hardDeadlineMs });
-            if (issueOutput.status !== 'ok') return issueOutput;
-            return await eventsExecutor({ hardDeadlineMs });
+            const issueRaw = await readSentryResponse(
+              issuePrepared,
+              SENTRY_MAX_BYTES,
+              hardDeadlineMs
+            );
+            if (!issueRaw.ok) return encodeRouteOutput(issueRaw.refusal, SENTRY_MAX_BYTES);
+            const parsed = parseSentryJson(issueRaw.bytes, projections.Issue);
+            if (!parsed.ok) return encodeRouteOutput(parsed.refusal, SENTRY_MAX_BYTES);
+            if (!acceptAllowedIssue(parsed.data)) {
+              return encodeRouteOutput({ status: 'not_found' }, SENTRY_MAX_BYTES);
+            }
+            const raw = await readSentryResponse(eventsPrepared, eventsMaxBytes, hardDeadlineMs);
+            if (!raw.ok) return encodeRouteOutput(raw.refusal, SENTRY_MAX_BYTES);
+            return encodeSentryArrayResponse(
+              raw.bytes,
+              raw.response,
+              raw.startedAt,
+              projections.Event,
+              'events'
+            );
           };
         }
       ),
@@ -340,35 +355,29 @@ export function sentryRoutes(
     [
       INTERNAL_READ_PROXY_PATHS.sentryStatsGet,
       route('stats.get', SentryStatsGetRequestSchema, async (env, deps, body, waitUntil) => {
-        // Internal project-ID resolution: resolve only the fixed allowlist via concurrent direct
-        // per-slug lookups; never page through every project in the organization.
-        const projectLookupSchema = z.object({ id: z.string(), slug: z.string() });
-        const projectLookups = await prepareSentryRequests(
-          env,
-          deps,
-          waitUntil,
-          INTERNAL_READ_PROXY_SENTRY_ALLOWED_PROJECT_SLUGS.map(slug => ({
-            segments: ['projects', SENTRY_ORG, slug],
-          }))
-        );
-        if (!Array.isArray(projectLookups)) return projectLookups;
+        // Internal project-ID resolution: resolve only the fixed allowlist via direct per-slug
+        // lookups; never page through every project in the organization. The shared isolate-level
+        // cache resolves only missing slugs and preserves fail-closed credential validation.
+        const secret = await readRequiredProxySecret(env, 'IRP_SENTRY_READ_TOKEN', { waitUntil });
+        if (!secret.ok) return secret.refusal;
+        const token = secret.value;
+        const fetchImpl = deps.fetch ?? fetch;
+        const allowedProjects = new Set<string>(INTERNAL_READ_PROXY_SENTRY_ALLOWED_PROJECT_SLUGS);
         return async ({ hardDeadlineMs }) => {
           const startedAt = Date.now();
-          const resolved = await Promise.all(
-            projectLookups.map(prepared =>
-              lookupSentryJson(prepared, projectLookupSchema, hardDeadlineMs)
-            )
-          );
+          const resolved = await resolveSentryProjectIds({
+            allowedProjects,
+            cacheNegative: true,
+            deadlineMs: hardDeadlineMs,
+            fetchImpl,
+            outerSignal: new AbortController().signal,
+            token,
+          });
+          if (!resolved.ok) return encodeRouteOutput(resolved.error);
           const slugById = new Map<string, string>();
-          for (const result of resolved) {
-            if (!result.ok) {
-              // An absent allowlisted project is skipped; every other failure fails closed.
-              if (result.refusal.status === 'not_found') continue;
-              return encodeRouteOutput(result.refusal);
-            }
-            if (isAllowedSentryProjectSlug(result.data.slug)) {
-              slugById.set(result.data.id, result.data.slug);
-            }
+          for (const slug of INTERNAL_READ_PROXY_SENTRY_ALLOWED_PROJECT_SLUGS) {
+            const id = resolved.idsBySlug.get(slug);
+            if (id !== undefined) slugById.set(id, slug);
           }
 
           const projectIds = [...slugById.keys()];

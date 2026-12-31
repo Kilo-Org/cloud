@@ -328,23 +328,48 @@ for (const [name, mutate] of [
   ['lockfile', (paths, repo) => writeFile(repo, 'pnpm-lock.yaml', "lockfileVersion: '9.0'\n#")],
   ['patch', (paths, repo) => writeFile(repo, 'patches/fix.patch', 'changed\n')],
   ['hook', (paths, repo) => writeFile(repo, '.pnpmfile.cjs', 'module.exports = {};\n')],
+  [
+    'workspace manifest',
+    (paths, repo) =>
+      writeFile(repo, 'packages/a/package.json', '{"name":"@t/a","version":"1.0.0"}'),
+  ],
 ]) {
-  test(`changed ${name} changes the key and selects the legacy path`, async t => {
+  test(`changed ${name} changes the key and keeps the verified seed overlay`, async t => {
     const paths = await seedFixture(t);
     mutate(paths, paths.repo);
     const outputs = runProbe(t, paths);
-    assert.equal(outputs.source, 'legacy');
-    assert.equal(outputs.reason, 'key-differs');
+    assert.equal(outputs.source, 'seed');
+    assert.equal(outputs.reason, 'key-differs-overlay');
+    assert.equal(outputs.path, paths.store);
     assert.notEqual(outputs.seed_key, paths.key);
   });
 }
 
-test('a manifest that lies about its key selects the legacy path', async t => {
+test('key drift fails closed when the store view is not writable or invalid', async t => {
+  const paths = await seedFixture(t);
+  writeFile(paths.repo, 'pnpm-lock.yaml', "lockfileVersion: '9.0'\n#");
+  rmSync(join(paths.store, 'v11/index.db'));
+  let outputs = runProbe(t, paths);
+  assert.equal(outputs.source, 'legacy');
+  assert.equal(outputs.reason, 'invalid-store');
+  const linked = await seedFixture(t);
+  writeFile(linked.repo, 'pnpm-lock.yaml', "lockfileVersion: '9.0'\n#");
+  const elsewhere = join(linked.root, 'elsewhere');
+  mkdirSync(elsewhere);
+  rmSync(linked.store, { recursive: true, force: true });
+  symlinkSync(elsewhere, linked.store);
+  outputs = runProbe(t, linked);
+  assert.equal(outputs.source, 'legacy');
+  assert.equal(outputs.reason, 'not-writable');
+});
+
+test('a manifest whose key differs uses the verified overlay', async t => {
   const paths = await seedFixture(t, { key: 'f'.repeat(64) });
   const outputs = runProbe(t, paths);
-  assert.equal(outputs.source, 'legacy');
-  assert.equal(outputs.reason, 'key-differs');
+  assert.equal(outputs.source, 'seed');
+  assert.equal(outputs.reason, 'key-differs-overlay');
   assert.equal(outputs.seed_key, paths.key);
+  assert.equal(outputs.path, paths.store);
 });
 
 test('a changed platform selects the legacy path', async t => {
@@ -447,7 +472,11 @@ test('every workflow job using the pnpm store action has checkout and pinned too
         `${label} must set up Node from .nvmrc`
       );
       assert.ok(
-        steps.some(step => String(step.uses ?? '').startsWith('pnpm/action-setup')),
+        steps.some(
+          step =>
+            String(step.uses ?? '').startsWith('pnpm/action-setup') ||
+            (step.uses === './.github/actions/ci-tools' && !step.with?.['bun-version'])
+        ),
         `${label} must set up pnpm from packageManager`
       );
     }
@@ -498,6 +527,28 @@ test('a probe error never fails the job and reports legacy probe-error', async t
   const outputs = parseOutputs(githubOutput);
   assert.equal(outputs.source, 'legacy');
   assert.equal(outputs.reason, 'probe-error');
+});
+
+test('configure keeps the seed overlay on key drift and writes no .ready', async t => {
+  const paths = await seedFixture(t);
+  writeFile(paths.repo, 'pnpm-lock.yaml', "lockfileVersion: '9.0'\n#");
+  const probe = runProbe(t, paths);
+  assert.equal(probe.source, 'seed');
+  assert.equal(probe.reason, 'key-differs-overlay');
+  const warmStore = join(paths.root, 'warm-key-drift');
+  mkdirSync(warmStore);
+  const result = runConfigure(t, paths, {
+    SEED_SOURCE: probe.source,
+    SEED_REASON: probe.reason,
+    SEED_PATH: probe.path,
+    WARM_STORE: warmStore,
+  });
+  assert.match(result.stdout, /^pnpm-store: source=seed reason=key-differs-overlay$/m);
+  assert.ok(result.envFile.includes(`pnpm_config_store_dir=${paths.store}`));
+  assert.ok(result.envFile.includes('pnpm_config_verify_store_integrity=true'));
+  assert.ok(result.envFile.includes('pnpm_config_side_effects_cache=false'));
+  assert.equal(existsSync(join(warmStore, '.ready')), false);
+  assert.deepEqual(readdirSync(warmStore), []);
 });
 
 test('configure uses the seed store without touching the warm store or writing .ready', async t => {

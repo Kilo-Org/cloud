@@ -19,6 +19,7 @@ import {
 import { findRepositoryBySelectionKey } from '@/lib/repo-key';
 import { isRepositoryRegionSettled } from '@/components/agents/new-session-repository-settle';
 import { resolveNewSessionModelView } from '@/components/agents/new-session-model-view';
+import { buildCliCatalogRows } from '@/lib/hooks/use-session-model-options';
 import {
   type NewSessionPromptSeed,
   resolveNewSessionPromptSeedDecision,
@@ -74,6 +75,7 @@ import { useStackSafeReplace } from '@/lib/navigation/stack-safe-replace';
 import { parseParam } from '@/lib/route-params';
 import { useNewSessionDiscardGuard } from '@/components/agents/use-new-session-discard-guard';
 import { AGENT_ATTACHMENT_MAX_FILES } from '@/lib/agent-attachments/constants';
+import { AttachmentProgressProvider } from '@/lib/agent-attachments/attachment-progress';
 import {
   type AgentAttachmentCandidate,
   useAgentAttachmentUpload,
@@ -81,6 +83,11 @@ import {
 import { useAndroidPendingPickerRecovery } from '@/lib/agent-attachments/use-android-pending-picker-recovery';
 import { hasVisibleComposerText } from '@/lib/composer-text';
 import { useAvailableModels } from '@/lib/hooks/use-available-models';
+import {
+  resolveNewSessionEligibility,
+  resolveNewSessionModelBlock,
+} from '@/lib/new-session-eligibility';
+import { SETTLE_WHILE_OFFLINE } from '@/lib/query/settle-while-offline';
 import { useCliAgents } from '@/lib/hooks/use-cli-agents';
 import { useCollapsedConnectCtas } from '@/lib/hooks/use-collapsed-connect-ctas-preference';
 import { useCurrentUserId } from '@/lib/hooks/use-current-user-id';
@@ -118,6 +125,7 @@ import { useFencedDraftLoad, useRemoteSpawnDraftCleanup } from '@/lib/persist/us
 import { type InstancePickerInstance, type ModelPickerSelection } from '@/lib/picker-bridge';
 import { profilePickerSlot, UNFENCED_ROUTE_KEY } from '@/lib/route-registry';
 import { startPlanRefusal } from '@/lib/remote-spawn-admission';
+import { REMOTE_INSTANCE_LIST_STALE_TIME_MS } from '@/lib/resolve-live-instance';
 import {
   followLiveRunOn,
   PRESELECT_CLOUD_RUN_ON,
@@ -218,6 +226,7 @@ export function NewSessionScreenBody() {
   // Start is never a silent no-op; a retryable one keeps the Retry control.
   const [cloudCreateError, setCloudCreateError] = useState<CloudCreateFailure | null>(null);
   const [hasPrompt, setHasPrompt] = useState(false);
+  const [githubIdentityHintReady, setGitHubIdentityHintReady] = useState(false);
   // The profile picked for THIS session; null keeps the effective default.
   const [overrideProfileId, setOverrideProfileId] = useState<string | null>(null);
   // The manual env vars and setup commands typed under Advanced Configuration.
@@ -357,7 +366,29 @@ export function NewSessionScreenBody() {
     isFetched: isFetchedModels,
     refetch: refetchModels,
   } = useAvailableModels(organizationId);
+  const isCloudTarget = runOnInstance === null && !computerTargetSelected;
+  const trpc = useTRPC();
+  const balanceOptions = trpc.user.getContextBalance.queryOptions({ organizationId });
+  if (balanceOptions.queryKey.length !== 2) {
+    throw new Error('getContextBalance query key must stay 2-element ([path, input])');
+  }
+  const balanceQuery = useQuery({
+    ...balanceOptions,
+    enabled: isCloudTarget,
+    ...SETTLE_WHILE_OFFLINE,
+  });
+  const eligibility = resolveNewSessionEligibility({
+    isRemoteTarget: !isCloudTarget,
+    isLoading: balanceQuery.isLoading,
+    isError: balanceQuery.isError,
+    balance: balanceQuery.data?.balance,
+  });
+  const hasLimitedAccess = eligibility.status === 'limited';
   const instanceCatalog = useInstanceModelCatalog(runOnInstance?.connectionId ?? null);
+  const catalogRows = useMemo(
+    () => buildCliCatalogRows(instanceCatalog.catalog),
+    [instanceCatalog.catalog]
+  );
   const modelView = useMemo(
     () =>
       resolveNewSessionModelView({
@@ -372,17 +403,21 @@ export function NewSessionScreenBody() {
         gatewayModel: model,
         gatewayVariant: variant,
         remoteOverride,
+        limitedAccess: hasLimitedAccess,
+        catalogRows,
       }),
     [
       runOnInstance,
       computerTargetSelected,
       instanceCatalog.catalog,
+      catalogRows,
       instanceCatalog.isLoading,
       models,
       isLoadingModels,
       model,
       variant,
       remoteOverride,
+      hasLimitedAccess,
     ]
   );
   const { saveModel } = useModelSelectionPreference(organizationId, { models });
@@ -392,7 +427,6 @@ export function NewSessionScreenBody() {
     saveRunOn,
   } = usePersistedRunOnDestination();
   const attachments = useAgentAttachmentUpload({ organizationId });
-  const isCloudTarget = runOnInstance === null && !computerTargetSelected;
 
   const {
     profile,
@@ -472,8 +506,15 @@ export function NewSessionScreenBody() {
     pinned.model && !modelView.options.some(option => option.id === pinned.model)
       ? [...modelView.options, lockedModelOption(pinned)]
       : modelView.options;
+  const modelBlock = resolveNewSessionModelBlock({
+    eligibility,
+    isRemoteTarget: !isCloudTarget,
+    catalogLoaded: isFetchedModels && !isLoadingModels && !isModelsError,
+    displayModel,
+    catalog: models,
+    isPinnedAgentModel: Boolean(pinned.model),
+  });
 
-  const trpc = useTRPC();
   const {
     repositories,
     recents,
@@ -620,6 +661,7 @@ export function NewSessionScreenBody() {
     draftSettled: repositoryDraft.settled,
     seedPending: repoSeedPending,
     storedSelectionGone: dropUnresolvedRepo,
+    githubIdentityHintReady,
   });
 
   // One state for the profile read's share of the Start gate. Built once here:
@@ -656,13 +698,14 @@ export function NewSessionScreenBody() {
   // Keep the inline selector and picker list in sync.
   const {
     data: instancesData,
+    dataUpdatedAt: instancesDataUpdatedAt,
     isLoading: isLoadingInstances,
     isFetching: isFetchingInstances,
     refetch: refetchInstances,
   } = useQuery({
     ...trpc.activeSessions.listInstances.queryOptions(undefined, {
       refetchOnWindowFocus: true,
-      staleTime: 5000,
+      staleTime: REMOTE_INSTANCE_LIST_STALE_TIME_MS,
     }),
     enabled: true,
   });
@@ -912,6 +955,7 @@ export function NewSessionScreenBody() {
     setRunOnInstance,
     refetchInstances,
     instanceList,
+    instancesDataUpdatedAt,
     folderPath,
     promptRef,
     attachments: attachments.attachments,
@@ -1254,7 +1298,8 @@ export function NewSessionScreenBody() {
   // A lapsed organization plan blocks Start exactly like a missing
   // precondition does: the explanation is already on screen, so the button
   // must not keep the primary fill over it.
-  const isStartDisabled = resolveStartDisabled() || planRefusal !== null || environmentBlocked;
+  const isStartDisabled =
+    resolveStartDisabled() || planRefusal !== null || environmentBlocked || modelBlock !== null;
 
   // The repository section's own settle state, separated from the repository
   // count exactly as the extension separates provider connect from repo count.
@@ -1342,6 +1387,15 @@ export function NewSessionScreenBody() {
       onPress: () => void refetchModels(),
       isBusy: isFetchingModels,
     };
+  } else if (modelBlock !== null) {
+    // Limited access already explains the balance in the notice above; the
+    // footer names the selection that still needs credits without repeating
+    // the Add credits action.
+    startBlockedReason = t(
+      modelBlock === 'pinned'
+        ? 'agentChat.newSession.limitedAccessPinnedModelBlocked'
+        : 'agentChat.newSession.limitedAccessModelBlocked'
+    );
   } else if (startBlockedReasonKey === 'refresh-repositories') {
     startBlockedReason = t('common.noRepositoriesFound');
     startBlockedAction = {
@@ -1499,102 +1553,116 @@ export function NewSessionScreenBody() {
           ) : null}
         </View>
       ) : null}
-      <NewSessionConfigureForm
-        key={promptSeed === 'restore' ? 'draft' : 'empty'}
-        attachments={attachments.attachments}
-        attachmentMax={AGENT_ATTACHMENT_MAX_FILES}
-        isCreating={isCreating}
-        isModelsError={isModelsError}
-        isLoadingModels={isLoadingModels || (isRemoteTargetSelected && instanceCatalog.isLoading)}
-        mode={mode}
-        model={isRemoteTargetSelected ? modelView.selectedValue : displayModel}
-        variant={isRemoteTargetSelected ? modelView.selectedVariant : displayVariant}
-        modelOptions={isRemoteTargetSelected ? modelView.options : modelOptionsForToolbar}
-        modelSelectionFailure={
-          // A pinned agent locks the row to its own model, and a remote target
-          // lists its computer's catalog, so the organization default cannot
-          // decide either row: the failure would sit under a chip that already
-          // names a model, with a Retry that cannot change it.
-          isRemoteTargetSelected || pinned.model ? null : modelSelectionFailure
-        }
-        customOptions={isRemoteTargetSelected ? remoteCustomOptions : customOptions}
-        modelLocked={isRemoteTargetSelected ? false : Boolean(pinned.model)}
-        modelLockLabel={isRemoteTargetSelected ? undefined : pinned.agentName}
-        initialPrompt={initialPrompt}
-        onChangeText={handlePromptChange}
-        onModeChange={handleModeChange}
-        onModelSelect={handleModelSelect}
-        onAddAttachment={() => void handleAddAttachment()}
-        onRemoveAttachment={handleRemoveAttachment}
-        onRetryAttachment={handleRetryAttachment}
-        onMoveAttachment={moveAttachment}
-        onReorderAttachments={reorderAttachments}
-        onRefetchModels={() => void refetchModels()}
-        onPrefillAttachments={addCandidates}
-        shareId={shareId}
-        voiceInputSettlerRef={voiceInputSettlerRef}
-        showRunOnSelector
-        runOnInstance={runOnInstance}
-        instanceList={instanceList}
-        isLoadingInstances={isLoadingInstances}
-        isFetchingInstances={isFetchingInstances}
-        onRefreshInstances={() => void refetchInstances()}
-        onChangeRunOnInstance={handleRunOnChange}
-        pendingComputer={computerTargetSelected && runOnInstance === null}
-        showInstanceDisconnectedNote={remoteSpawn.showInstanceDisconnectedNote}
-        folderPath={folderPath}
-        onChangeFolderPath={setFolderPath}
-        runOnInlineNote={runOnInlineNote}
-        isCloneEntry={isCloneEntry}
-        autoFocusPrompt={autoFocusPrompt}
-        groups={groups}
-        isRetrying={isRetrying}
-        repositoryRegionSettled={repositoryRegionSettled}
-        onChangeRepo={handleRepoChange}
-        onConnectProvider={openIntegration}
-        connectingProvider={connectingProvider}
-        onRefreshRepos={() => void refreshReposForceFresh()}
-        repositories={repositories}
-        recents={recents}
-        selectedRepo={selectedRepo}
-        organizationId={organizationId}
-        githubIdentityHint={
-          <NewSessionGitHubIdentityHint
-            selectedRepo={selectedRepository?.fullName ?? ''}
-            selectedPlatform={selectedRepository?.platform ?? null}
-            settled={repositoryRegionSettled}
-            isCloneEntry={isCloneEntry}
-          />
-        }
-        profile={profile}
-        isProfileLoading={isProfileLoading}
-        isProfileError={isProfileError}
-        profileOverrideNeedsAttention={profileOverrideNeedsAttention}
-        onRetryProfile={() => void refetchProfile()}
-        onOpenProfilePicker={handleOpenProfilePicker}
-        selectedProfileId={resolvedOverrideProfileId}
-        onSelectProfile={setOverrideProfileId}
-        manualVars={manualVars}
-        manualCommands={manualCommands}
-        onManualVarsChange={setManualVars}
-        onManualCommandsChange={setManualCommands}
-        onOpenRepoDefaults={handleOpenRepoDefaults}
-        accountSection={accountSection}
-        environmentSection={environmentSection}
-        autoCommit={autoCommit}
-        onAutoCommitChange={setAutoCommit}
-        isStartDisabled={isStartDisabled}
-        isSpawningRemote={remoteSpawn.isSpawningRemote}
-        startBlockedReason={footerStartBlockedReason}
-        startBlockedAction={footerStartBlockedAction}
-        onStartSession={handleStartSession}
-        cloudCreateError={cloudCreateError}
-        onRetryCloudCreate={handleStartSession}
-        planRefusal={planRefusal}
-        planRefusalAction={planRefusalAction}
-        remoteSpawnFailure={remoteSpawn.remoteSpawnFailure}
-        onRetryRemoteSpawn={handleStartSession}
-      />
+      <AttachmentProgressProvider store={attachments.attachmentProgress}>
+        <NewSessionConfigureForm
+          key={promptSeed === 'restore' ? 'draft' : 'empty'}
+          attachments={attachments.attachments}
+          attachmentMax={AGENT_ATTACHMENT_MAX_FILES}
+          isCreating={isCreating}
+          isModelsError={isModelsError}
+          isLoadingModels={isLoadingModels || (isRemoteTargetSelected && instanceCatalog.isLoading)}
+          mode={mode}
+          model={isRemoteTargetSelected ? modelView.selectedValue : displayModel}
+          variant={isRemoteTargetSelected ? modelView.selectedVariant : displayVariant}
+          modelOptions={isRemoteTargetSelected ? modelView.options : modelOptionsForToolbar}
+          modelSelectionFailure={
+            // A pinned agent locks the row to its own model, and a remote target
+            // lists its computer's catalog, so the organization default cannot
+            // decide either row: the failure would sit under a chip that already
+            // names a model, with a Retry that cannot change it.
+            isRemoteTargetSelected || pinned.model ? null : modelSelectionFailure
+          }
+          customOptions={isRemoteTargetSelected ? remoteCustomOptions : customOptions}
+          modelLocked={isRemoteTargetSelected ? false : Boolean(pinned.model)}
+          modelLockLabel={isRemoteTargetSelected ? undefined : pinned.agentName}
+          initialPrompt={initialPrompt}
+          onChangeText={handlePromptChange}
+          onModeChange={handleModeChange}
+          onModelSelect={handleModelSelect}
+          onAddAttachment={() => void handleAddAttachment()}
+          onRemoveAttachment={handleRemoveAttachment}
+          onRetryAttachment={handleRetryAttachment}
+          onMoveAttachment={moveAttachment}
+          onReorderAttachments={reorderAttachments}
+          onRefetchModels={() => void refetchModels()}
+          onPrefillAttachments={addCandidates}
+          shareId={shareId}
+          voiceInputSettlerRef={voiceInputSettlerRef}
+          showRunOnSelector
+          runOnInstance={runOnInstance}
+          instanceList={instanceList}
+          isLoadingInstances={isLoadingInstances}
+          isFetchingInstances={isFetchingInstances}
+          onRefreshInstances={() => void refetchInstances()}
+          onChangeRunOnInstance={handleRunOnChange}
+          pendingComputer={computerTargetSelected && runOnInstance === null}
+          showInstanceDisconnectedNote={remoteSpawn.showInstanceDisconnectedNote}
+          folderPath={folderPath}
+          onChangeFolderPath={setFolderPath}
+          runOnInlineNote={runOnInlineNote}
+          isCloneEntry={isCloneEntry}
+          autoFocusPrompt={autoFocusPrompt}
+          groups={groups}
+          isRetrying={isRetrying}
+          repositoryRegionSettled={repositoryRegionSettled}
+          onChangeRepo={handleRepoChange}
+          onConnectProvider={openIntegration}
+          connectingProvider={connectingProvider}
+          onRefreshRepos={() => void refreshReposForceFresh()}
+          repositories={repositories}
+          recents={recents}
+          selectedRepo={selectedRepo}
+          organizationId={organizationId}
+          githubIdentityHint={
+            <NewSessionGitHubIdentityHint
+              selectedRepo={selectedRepository?.fullName ?? ''}
+              selectedPlatform={selectedRepository?.platform ?? null}
+              settled={repositoryRegionSettled}
+              isCloneEntry={isCloneEntry}
+              onReadyChange={setGitHubIdentityHintReady}
+            />
+          }
+          profile={profile}
+          isProfileLoading={isProfileLoading}
+          isProfileError={isProfileError}
+          profileOverrideNeedsAttention={profileOverrideNeedsAttention}
+          onRetryProfile={() => void refetchProfile()}
+          onOpenProfilePicker={handleOpenProfilePicker}
+          selectedProfileId={resolvedOverrideProfileId}
+          onSelectProfile={setOverrideProfileId}
+          manualVars={manualVars}
+          manualCommands={manualCommands}
+          onManualVarsChange={setManualVars}
+          onManualCommandsChange={setManualCommands}
+          onOpenRepoDefaults={handleOpenRepoDefaults}
+          accountSection={accountSection}
+          environmentSection={environmentSection}
+          autoCommit={autoCommit}
+          onAutoCommitChange={setAutoCommit}
+          isStartDisabled={isStartDisabled}
+          isSpawningRemote={remoteSpawn.isSpawningRemote}
+          startBlockedReason={footerStartBlockedReason}
+          startBlockedAction={footerStartBlockedAction}
+          onStartSession={handleStartSession}
+          cloudCreateError={cloudCreateError}
+          onRetryCloudCreate={handleStartSession}
+          planRefusal={planRefusal}
+          planRefusalAction={planRefusalAction}
+          eligibilityNotice={
+            eligibility.status === 'limited' && eligibility.balance !== null
+              ? {
+                  balance: eligibility.balance,
+                  minimumBalance: eligibility.minimumBalanceDollars,
+                  onAddCredits: () => {
+                    router.push('/(app)/credits' as Href);
+                  },
+                }
+              : null
+          }
+          remoteSpawnFailure={remoteSpawn.remoteSpawnFailure}
+          onRetryRemoteSpawn={handleStartSession}
+        />
+      </AttachmentProgressProvider>
       {/* The discard confirm: a Modal overlay, so the composer behind it keeps
           its layout while the destructive choice keeps its red fill. */}
       {discardConfirm}

@@ -294,7 +294,9 @@ export function AuthProvider({ children }: { readonly children: ReactNode }) {
         let restoreEnded = false;
         if (currentInQueue()) {
           try {
-            restored = await store.restoreMobileGrant(transitionEpoch, currentInQueue);
+            restored = await store.restoreMobileGrant(transitionEpoch, currentInQueue, {
+              allowCachedIdentityHint: true,
+            });
           } catch (error) {
             if (
               !(error instanceof MobileUtsError) ||
@@ -324,6 +326,7 @@ export function AuthProvider({ children }: { readonly children: ReactNode }) {
       if (session) {
         markRestoredAuthenticatedOwner();
         restore.store.publishMobileGrant(session, restore.epoch);
+        void restore.store.warmMobileGrantTokens(restore.epoch);
       } else {
         clearSystemSearchIndexOnSignedOutLaunch();
         // A process killed during sign-out can leave the previous account on the

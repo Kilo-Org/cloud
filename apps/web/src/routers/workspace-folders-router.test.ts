@@ -1931,6 +1931,77 @@ describe('workspaceFolders bulk worktree positions', () => {
     expect(await readWorktree()).toMatchObject({ folder_id: null, sidebar_position: null });
   });
 
+  it('holds an O(1) transaction query count across worktree and materialization counts', async () => {
+    const originalTransaction = db.transaction.bind(db);
+    let queryCount = 0;
+    const transactionSpy = jest.spyOn(db, 'transaction').mockImplementation(async callback => {
+      queryCount = 0;
+      return originalTransaction(async tx => {
+        const countingTx = new Proxy(tx, {
+          get(target, prop) {
+            const value = Reflect.get(target, prop, target);
+            if (typeof value !== 'function') return value;
+            if (
+              prop === 'select' ||
+              prop === 'insert' ||
+              prop === 'update' ||
+              prop === 'delete' ||
+              prop === 'execute'
+            ) {
+              return (...args: unknown[]) => {
+                queryCount += 1;
+                return Reflect.apply(value, target, args);
+              };
+            }
+            return value.bind(target);
+          },
+        });
+        return callback(countingTx as never);
+      });
+    });
+
+    const runBatch = async (missingCount: number, existingCount: number) => {
+      const entries: Array<{ worktreeId: CloudAgentWorktreeId; position: string }> = [];
+      for (let index = 0; index < existingCount; index++) {
+        const worktreeId = newWorktreeId();
+        await insertSession({
+          cloud_agent_worktree_id: worktreeId,
+          cloud_agent_session_id: newWorkspaceId(),
+        });
+        await insertWorktree({ worktree_id: worktreeId });
+        entries.push({ worktreeId, position: `e${index}` });
+      }
+      for (let index = 0; index < missingCount; index++) {
+        const worktreeId = newWorktreeId();
+        await insertSession({
+          cloud_agent_worktree_id: worktreeId,
+          cloud_agent_session_id: newWorkspaceId(),
+        });
+        entries.push({ worktreeId, position: `m${index}` });
+      }
+      await expect(
+        callerFor().setWorktreePositions({
+          organizationId: null,
+          folderId: null,
+          positions: entries,
+        })
+      ).resolves.toEqual({ success: true });
+      return queryCount;
+    };
+
+    try {
+      const existingOne = await runBatch(0, 1);
+      const existingFour = await runBatch(0, 4);
+      expect(existingFour).toBe(existingOne);
+
+      const missingOne = await runBatch(1, 0);
+      const missingFour = await runBatch(4, 0);
+      expect(missingFour).toBe(missingOne);
+    } finally {
+      transactionSpy.mockRestore();
+    }
+  });
+
   it('rejects smart and foreign folders plus duplicate and excessive entries', async () => {
     const smart = await callerFor().create({
       organizationId: null,

@@ -35,6 +35,21 @@ together.
 For input scanning, follow the [Enkrypt policy](src/lib/ai-gateway/enkrypt-guardrail/AGENTS.md),
 including its exceptions to the general retry guidance.
 
+**Deliberate decision: defer legacy API bearer SSO enforcement in shared tRPC
+context.** Do not attach `browserSso` for legacy human API bearer tokens in
+`createTRPCContext` (`src/lib/trpc/init.ts`), and do not fail closed for legacy
+bearers inside shared `assertOrganizationSso` or `assertOrganizationsSso` until
+legacy clients have drained. Pre-UTS CLI versions, stable Kilo Desktop
+(`v1.0.3`), and active Enterprise SSO integrations still authenticate with
+legacy Kilo API bearer tokens against `/api/v1/organizations/[id]/models` (gated
+on `kilocode-ai-gateway` by `LEGACY_GATEWAY_ORG_HEADER_POLICY`) and `apps/web`
+tRPC organization procedures (`usageAnalytics.getTable`, which do not consult
+that gateway flag). Failing closed in shared tRPC helpers breaks both surfaces
+with HTTP 403 while `LEGACY_GATEWAY_ORG_HEADER_POLICY` is `allow` (reverted in
+PR #22585 and after PR #25477). Cut over `kilocode-ai-gateway` via
+`LEGACY_GATEWAY_ORG_HEADER_POLICY` and cut over `apps/web` tRPC procedures in a
+separate explicit change once legacy clients have drained.
+
 ## AI gateway request compatibility
 
 On proxy paths, including embeddings, forward unknown body fields even when
@@ -236,6 +251,9 @@ refusal (organization model or provider policy, gateway settings, inference regi
 400. `makeErrorReadable` never forwards an upstream provider's 401 or 403 as is, nor its error
 codes: a rejected credential the caller can fix (BYOK key, ChatGPT or Claude connection) answers
 422, one the caller cannot fix (Kilo's, a partner's, a custom LLM's) 502, and a 403 422.
+Provider-managed (`payer === 'provider'`) 401 and 403 responses never append upstream message text;
+platform-funded 402s and per-API-key limit 403s answer 503 via `applyUpstreamErrorPolicy` (and
+System One's `classifyPlatformAccountLimit`) instead.
 
 ## Data collection versus ZDR
 

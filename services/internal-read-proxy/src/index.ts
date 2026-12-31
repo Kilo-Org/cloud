@@ -10,14 +10,8 @@ import {
   InternalReadProxyMintRequestSchema,
   InternalReadProxyRevokeRequestSchema,
   InternalReadProxyRevokeSubjectRequestSchema,
-  STS_INTERNAL_READ_PROXY_AXIOM_READ,
-  STS_INTERNAL_READ_PROXY_BILLING_READ,
-  STS_INTERNAL_READ_PROXY_DB_EXPLAIN,
-  STS_INTERNAL_READ_PROXY_PERF_PROFILE_READ,
-  STS_INTERNAL_READ_PROXY_POSTHOG_READ,
-  STS_INTERNAL_READ_PROXY_PYLON_READ,
-  STS_INTERNAL_READ_PROXY_SENTRY_READ,
   STS_INTERNAL_READ_PROXY_SUBJECTS_REVOKE,
+  STS_SCOPE_WORKLOADS,
   UTS_STAFF_AUTHORIZATION_HEADER,
   hashInternalReadProxyMintParams,
   isInternalReadProxyServiceEnabled,
@@ -81,110 +75,6 @@ const LEDGER_UNAVAILABLE: InternalReadProxyManageResult = {
   status: 'unavailable',
   retryAfterSeconds: 10,
 };
-
-type WorkloadDataRoute = Readonly<{
-  service: 'axiom' | 'billing' | 'db' | 'perf-profile' | 'posthog' | 'pylon' | 'sentry';
-  scope: string;
-  workloads: readonly string[];
-}>;
-
-const KWF_SCANNER_ONLY = ['kwf-scanner'] as const;
-const KWF_POSTHOG_WORKLOADS = ['kwf-scanner', 'kwf-fixer-launcher'] as const;
-
-const WORKLOAD_DATA_ROUTES: ReadonlyMap<string, WorkloadDataRoute> = new Map<
-  string,
-  WorkloadDataRoute
->([
-  [
-    INTERNAL_READ_PROXY_PATHS.axiomApl,
-    {
-      service: 'axiom',
-      scope: STS_INTERNAL_READ_PROXY_AXIOM_READ.scope,
-      workloads: KWF_SCANNER_ONLY,
-    },
-  ],
-  [
-    INTERNAL_READ_PROXY_PATHS.dbExplain,
-    {
-      service: 'db',
-      scope: STS_INTERNAL_READ_PROXY_DB_EXPLAIN.scope,
-      workloads: KWF_SCANNER_ONLY,
-    },
-  ],
-  ...(
-    [
-      INTERNAL_READ_PROXY_PATHS.sentryProjectsList,
-      INTERNAL_READ_PROXY_PATHS.sentryIssuesList,
-      INTERNAL_READ_PROXY_PATHS.sentryIssuesGet,
-      INTERNAL_READ_PROXY_PATHS.sentryIssuesEvents,
-      INTERNAL_READ_PROXY_PATHS.sentryEventsGet,
-      INTERNAL_READ_PROXY_PATHS.sentryReleasesGet,
-      INTERNAL_READ_PROXY_PATHS.sentryStatsGet,
-    ] as const
-  ).map((path): readonly [string, WorkloadDataRoute] => [
-    path,
-    {
-      service: 'sentry',
-      scope: STS_INTERNAL_READ_PROXY_SENTRY_READ.scope,
-      workloads: KWF_SCANNER_ONLY,
-    },
-  ]),
-  ...(
-    [
-      INTERNAL_READ_PROXY_PATHS.posthogFlagsList,
-      INTERNAL_READ_PROXY_PATHS.posthogFlagsGet,
-      INTERNAL_READ_PROXY_PATHS.posthogFlagsStatus,
-      INTERNAL_READ_PROXY_PATHS.posthogFlagsDependents,
-      INTERNAL_READ_PROXY_PATHS.posthogFlagsScheduledChanges,
-    ] as const
-  ).map((path): readonly [string, WorkloadDataRoute] => [
-    path,
-    {
-      service: 'posthog',
-      scope: STS_INTERNAL_READ_PROXY_POSTHOG_READ.scope,
-      workloads: KWF_POSTHOG_WORKLOADS,
-    },
-  ]),
-  ...(
-    [
-      INTERNAL_READ_PROXY_PATHS.billingCloudflareUsage,
-      INTERNAL_READ_PROXY_PATHS.billingVercelCharges,
-      INTERNAL_READ_PROXY_PATHS.billingAwsCost,
-      INTERNAL_READ_PROXY_PATHS.billingAxiomIngest,
-    ] as const
-  ).map((path): readonly [string, WorkloadDataRoute] => [
-    path,
-    {
-      service: 'billing',
-      scope: STS_INTERNAL_READ_PROXY_BILLING_READ.scope,
-      workloads: ['kwf-scanner'],
-    },
-  ]),
-  ...(
-    [
-      INTERNAL_READ_PROXY_PATHS.pylonIssuesSearch,
-      INTERNAL_READ_PROXY_PATHS.pylonIssuesGet,
-      INTERNAL_READ_PROXY_PATHS.pylonIssuesMessages,
-    ] as const
-  ).map((path): readonly [string, WorkloadDataRoute] => [
-    path,
-    {
-      service: 'pylon',
-      scope: STS_INTERNAL_READ_PROXY_PYLON_READ.scope,
-      workloads: KWF_SCANNER_ONLY,
-    },
-  ]),
-  ...(
-    [INTERNAL_READ_PROXY_PATHS.cloudflarePprof, INTERNAL_READ_PROXY_PATHS.tracesWaterfall] as const
-  ).map((path): readonly [string, WorkloadDataRoute] => [
-    path,
-    {
-      service: 'perf-profile',
-      scope: STS_INTERNAL_READ_PROXY_PERF_PROFILE_READ.scope,
-      workloads: KWF_SCANNER_ONLY,
-    },
-  ]),
-]);
 
 function ledgerAuth(
   env: Env,
@@ -699,7 +589,7 @@ async function handleRequestWithTrace(
     const auth = await verifyStsWorkload(
       request,
       STS_INTERNAL_READ_PROXY_SUBJECTS_REVOKE.scope,
-      'web',
+      STS_SCOPE_WORKLOADS[STS_INTERNAL_READ_PROXY_SUBJECTS_REVOKE.scope],
       authDeps.verifier,
       waitUntil
     );
@@ -741,11 +631,11 @@ async function handleRequestWithTrace(
     const { service, operation } = route;
     const rawToken = extractBearer(request, 'authorization');
     // STS workload branch: a non-`kilo_irp_` bearer reaches workload verification ONLY on routes
-    // explicitly listed in `WORKLOAD_DATA_ROUTES`. Every other route refuses before reading the
-    // body, calling the verifier, or touching any ledger.
+    // that opt in with `allowWorkload: true`. Every other route refuses before reading the body,
+    // calling the verifier, or touching any ledger.
     if (rawToken !== null && !rawToken.startsWith(INTERNAL_READ_PROXY_TOKEN_PREFIX)) {
-      const workloadRoute = WORKLOAD_DATA_ROUTES.get(url.pathname);
-      if (workloadRoute === undefined || workloadRoute.service !== service) {
+      const workloadRouteAuth = route.workloadAuth;
+      if (workloadRouteAuth === undefined) {
         return jsonResponse({ status: 'unauthorized' }, 401);
       }
       authDeps.verifier.warm({ waitUntil, issuers: 'sts' });
@@ -753,15 +643,14 @@ async function handleRequestWithTrace(
       if (!workloadBodyRead.ok) {
         return invalidRequest(workloadBodyRead.message, workloadBodyRead.status);
       }
-      const workloadRouteRequest = route.parse(workloadBodyRead.value);
-      if (workloadRouteRequest === null) {
-        return invalidRequest(
-          route.describeInvalidBody?.(workloadBodyRead.value) ?? route.invalidBodyMessage
-        );
+      const workloadRouteParsed = route.parse(workloadBodyRead.value);
+      if (!workloadRouteParsed.ok) {
+        return invalidRequest(workloadRouteParsed.invalidBodyMessage);
       }
+      const workloadRouteRequest = workloadRouteParsed.request;
       const workloadAuth = await verifyQueryWorkloadToken(
         request,
-        { scope: workloadRoute.scope, workloads: workloadRoute.workloads },
+        { scope: workloadRouteAuth.scope, workloads: workloadRouteAuth.workloads },
         authDeps.verifier,
         waitUntil
       );
@@ -775,7 +664,7 @@ async function handleRequestWithTrace(
           : jsonResponse({ status: 'unauthorized' }, 401);
       }
       const workloadTokenId = workloadAuth.jti;
-      const workloadService = workloadRoute.service;
+      const workloadService = workloadRouteAuth.service;
       let workloadLedger = tokenLedgerStub(env, config, workloadService);
       const workloadNowMs = deps.nowMs?.();
       const workloadClock = workloadNowMs === undefined ? {} : { nowMs: workloadNowMs };
@@ -925,7 +814,8 @@ async function handleRequestWithTrace(
             throw new Error('audit_record_refused');
           }
         },
-        releaseLease: async outcomeEvent => {
+        waitUntil,
+        releaseLease: async (outcomeEvent, options) => {
           try {
             return await plainRpcResult(
               workloadLedger.releaseWorkloadLease(
@@ -935,6 +825,7 @@ async function handleRequestWithTrace(
                   service: workloadService,
                   notAfterMs: workloadAuth.expiresAtMs,
                   ...(outcomeEvent === null ? {} : { outcomeEvent, ...workloadClock }),
+                  ...(options?.retainLease === true ? { retainLease: true } : {}),
                 },
                 await ledgerAuth(env, workloadLedger, 'releaseWorkloadLease')
               )
@@ -963,12 +854,11 @@ async function handleRequestWithTrace(
     if (!bodyRead.ok) {
       return invalidRequest(bodyRead.message, bodyRead.status);
     }
-    const routeRequest = route.parse(bodyRead.value);
-    if (routeRequest === null) {
-      return invalidRequest(
-        route.describeInvalidBody?.(bodyRead.value) ?? route.invalidBodyMessage
-      );
+    const routeParsed = route.parse(bodyRead.value);
+    if (!routeParsed.ok) {
+      return invalidRequest(routeParsed.invalidBodyMessage);
     }
+    const routeRequest = routeParsed.request;
 
     const tokenHash = await sha256Hex(rawToken);
     let ledger = tokenLedgerStub(env, config, service);
@@ -1084,7 +974,8 @@ async function handleRequestWithTrace(
             throw new Error('audit_record_refused');
           }
         },
-        releaseLease: async outcomeEvent => {
+        waitUntil,
+        releaseLease: async (outcomeEvent, options) => {
           try {
             return await plainRpcResult(
               ledger.releaseConcurrencyLease(
@@ -1095,6 +986,7 @@ async function handleRequestWithTrace(
                   tokenId: authToken.tokenId,
                   permissionGeneration: authToken.permissionGeneration,
                   ...(outcomeEvent === null ? {} : { outcomeEvent, ...clock }),
+                  ...(options?.retainLease === true ? { retainLease: true } : {}),
                 },
                 await ledgerAuth(env, ledger, 'releaseConcurrencyLease')
               )

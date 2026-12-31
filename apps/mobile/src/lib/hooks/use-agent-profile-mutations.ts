@@ -97,6 +97,14 @@ export function useAgentProfileMutations(
   const invalidateListsAndBindings = (scope: string | undefined = organizationId) => {
     invalidateAgentProfileListsAndBindings(queryClient, trpc.agentProfiles, scope);
   };
+  const invalidateMetadata = (scope: string | undefined = organizationId) => {
+    // Always include `organizationId` so a personal mutation's `{ organizationId:
+    // undefined }` key partial-matches the personal `{}` read without matching
+    // every organization's metadata cache.
+    void queryClient.invalidateQueries({
+      queryKey: trpc.agentProfiles.listMetadata.queryKey({ organizationId: scope }),
+    });
+  };
   const invalidateSummary = (profileId: string, scope: string | undefined = organizationId) => {
     invalidateAgentProfileSummary(queryClient, trpc.agentProfiles, {
       profileId,
@@ -198,6 +206,7 @@ export function useAgentProfileMutations(
             }),
           });
           invalidateLists(scope);
+          invalidateMetadata(scope);
           if (variables.setAsDefault === true) {
             // The server clears `isDefault` on the previous default sibling.
             invalidateAgentProfileOwnerSummaries(queryClient, trpc.agentProfiles, scope);
@@ -213,9 +222,11 @@ export function useAgentProfileMutations(
         ...callbacks,
         onSuccess: (_data, { profileId, organizationId: inputOrganizationId }) => {
           const scope = inputOrganizationId ?? organizationId;
-          // A rename changes the `profileName` embedded in every binding row.
+          // A rename changes the `profileName` embedded in every binding row
+          // and the section headers' metadata list.
           invalidateListsAndBindings(scope);
           invalidateSummary(profileId, scope);
+          invalidateMetadata(scope);
         },
       }),
       organizationId
@@ -227,9 +238,11 @@ export function useAgentProfileMutations(
         ...callbacks,
         // The deleted profile's screens stay mounted until navigation ends.
         // Refetching that profile's own reads can only fail with NOT_FOUND, so
-        // only the scoped lists and repo bindings refetch.
-        onSuccess: () => {
-          invalidateListsAndBindings();
+        // only the scoped lists, metadata list, and repo bindings refetch.
+        onSuccess: (_data, variables) => {
+          const scope = variables.organizationId ?? organizationId;
+          invalidateListsAndBindings(scope);
+          invalidateMetadata(scope);
         },
       }),
       organizationId
@@ -292,8 +305,11 @@ export function useAgentProfileMutations(
       trpc.agentProfiles.updateSkill.mutationOptions({
         ...callbacks,
         onSuccess: (_data, { profileId }) => {
-          invalidateSection('skills', profileId);
-          invalidateSummary(profileId);
+          invalidateAgentProfileSectionToggle(queryClient, trpc.agentProfiles, {
+            section: 'skills',
+            profileId,
+            organizationId,
+          });
         },
       }),
       organizationId

@@ -21,8 +21,14 @@ const SESSION_TRANSCRIPT_QUERY_KEY = 'session-transcript-page';
  * `sessionId` is the row's id, which the tRPC input schema accepts as a plain
  * string; only the paged read itself needs the SDK's branded id.
  */
-async function fetchNewestSessionTranscript(sessionId: string): Promise<readonly StoredMessage[]> {
-  const page = await fetchMobileSessionSnapshotPage(sessionId as KiloSessionId, {});
+async function fetchNewestSessionTranscript(
+  sessionId: string,
+  signal?: AbortSignal
+): Promise<readonly StoredMessage[]> {
+  const page = await fetchMobileSessionSnapshotPage(
+    sessionId as KiloSessionId,
+    signal === undefined ? {} : { signal }
+  );
   if (page.kind !== 'success') {
     // A typed worker failure is not a page: the preview must show its error
     // state instead of an empty transcript.
@@ -35,6 +41,7 @@ async function fetchNewestSessionTranscript(sessionId: string): Promise<readonly
 export function sessionTranscriptQueryOptions(sessionId: string) {
   return {
     queryKey: [SESSION_TRANSCRIPT_QUERY_KEY, sessionId] as const,
-    queryFn: fetchNewestSessionTranscript.bind(null, sessionId),
+    queryFn: (context?: { signal?: AbortSignal }) =>
+      fetchNewestSessionTranscript(sessionId, context?.signal),
   };
 }

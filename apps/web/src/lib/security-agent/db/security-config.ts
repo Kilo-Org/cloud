@@ -27,7 +27,10 @@ import {
 import { createSecurityAgentCommand } from '@kilocode/db';
 import { toSecurityAgentCommandOwner } from '@kilocode/worker-utils/security-auto-analysis-policy';
 import { agent_configs } from '@kilocode/db/schema';
-import type { WorkGrantRetirement } from '@kilocode/db/unattended-work-grants';
+import {
+  workGrantRuntimeKeys,
+  type WorkGrantRetirement,
+} from '@kilocode/db/unattended-work-grants';
 import {
   SECURITY_CONFIG_CONFLICT_CODE,
   type SecurityCommandType,
@@ -302,7 +305,8 @@ export async function saveSecurityAgentConfigWithRevision(params: {
               [{ target: `security-config:${row.id}`, integrationId, authorize: true }],
               preEnrolledGrants
             )
-          : (!shouldAuthorize || selectionChanged) && row.runtimeState?.uts_work_grants
+          : (!shouldAuthorize || selectionChanged) &&
+              row.runtimeState?.[workGrantRuntimeKeys.active]
             ? await reconcileWorkGrants(tx, row.id, 'security-config:', [])
             : [];
       const used = preEnrolledGrants
@@ -398,7 +402,7 @@ export async function setSecurityAgentEnabled(
           )
         )
         .returning(workGrantColumns);
-      return row?.runtimeState?.uts_work_grants
+      return row?.runtimeState?.[workGrantRuntimeKeys.active]
         ? reconcileWorkGrants(tx, row.id, 'security-config:', [])
         : [];
     });

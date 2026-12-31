@@ -16,6 +16,7 @@ import {
 } from '@/lib/hooks/use-github-identity-hint-dismissed';
 import { useThemeColors } from '@/lib/hooks/use-theme-colors';
 import { launchConnectGateBrowser } from '@/lib/pr-review/connect-gate-platform';
+import { MUTATE_WHILE_OFFLINE } from '@/lib/query/settle-while-offline';
 import { knownServerErrorMessage } from '@/lib/server-error-copy';
 import { useTRPC } from '@/lib/trpc';
 
@@ -104,6 +105,7 @@ export function GitHubIdentityHintCard({
           variant="outline"
           size="sm"
           disabled={connecting}
+          accessibilityLabel={t('agentChat.newSession.githubIdentityHintConnect')}
           accessibilityState={{ busy: connecting }}
           onPress={onConnect}
         >
@@ -126,6 +128,12 @@ type NewSessionGitHubIdentityHintProps = {
   selectedPlatform: RepositoryPlatform | null;
   settled: boolean;
   isCloneEntry: boolean;
+  /**
+   * Reports whether the hint's own read has resolved (or can never paint), so
+   * the repository region's settle signal can include it. Without this the
+   * card mounts on a later commit and shifts the rows below once they paint.
+   */
+  onReadyChange?: (ready: boolean) => void;
 };
 
 export function NewSessionGitHubIdentityHint({
@@ -133,6 +141,7 @@ export function NewSessionGitHubIdentityHint({
   selectedPlatform,
   settled,
   isCloneEntry,
+  onReadyChange,
 }: Readonly<NewSessionGitHubIdentityHintProps>) {
   const { t } = useTranslation();
   const trpc = useTRPC();
@@ -140,7 +149,6 @@ export function NewSessionGitHubIdentityHint({
   const { isDismissed, hasLoaded } = useGitHubIdentityHintDismissed();
   const queryEnabled =
     !isCloneEntry &&
-    settled &&
     selectedRepo !== '' &&
     selectedPlatform === 'github' &&
     hasLoaded &&
@@ -151,6 +159,7 @@ export function NewSessionGitHubIdentityHint({
   });
   const connect = useMutation(
     trpc.githubApps.connectUserAuthorization.mutationOptions({
+      ...MUTATE_WHILE_OFFLINE,
       onError: error => {
         announcingToast.error(knownServerErrorMessage(error) ?? t('common.somethingWentWrong'));
       },
@@ -172,9 +181,41 @@ export function NewSessionGitHubIdentityHint({
     isError: authorization.isError,
   });
 
+  let ready = true;
+  if (!isCloneEntry && selectedRepo !== '' && selectedPlatform === 'github') {
+    ready = hasLoaded && (isDismissed || !authorization.isLoading);
+  }
+
+  useEffect(() => {
+    onReadyChange?.(ready);
+  }, [onReadyChange, ready]);
+
+  useEffect(() => {
+    if (visible) {
+      return;
+    }
+    if (connectAbort.current === null) {
+      return;
+    }
+    connectAbort.current.abort();
+    connectAbort.current = null;
+    setConnecting(false);
+  }, [visible]);
+
   if (!visible) {
     return null;
   }
+
+  const abortConnect = () => {
+    connectAbort.current?.abort();
+    connectAbort.current = null;
+    setConnecting(false);
+  };
+
+  const handleDismiss = () => {
+    abortConnect();
+    markGitHubIdentityHintDismissed();
+  };
 
   const handleConnect = async () => {
     connectAbort.current?.abort();
@@ -183,6 +224,9 @@ export function NewSessionGitHubIdentityHint({
     setConnecting(true);
     try {
       const result = await connect.mutateAsync();
+      if (controller.signal.aborted) {
+        return;
+      }
       await launchConnectGateBrowser(result.authorizationUrl, {
         signal: controller.signal,
         onOpenFailure: () => {
@@ -213,7 +257,7 @@ export function NewSessionGitHubIdentityHint({
     <GitHubIdentityHintCard
       connecting={connecting}
       onConnect={() => void handleConnect()}
-      onDismiss={markGitHubIdentityHintDismissed}
+      onDismiss={handleDismiss}
     />
   );
 }

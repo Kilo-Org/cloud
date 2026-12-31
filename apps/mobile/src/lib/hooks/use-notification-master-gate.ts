@@ -56,8 +56,8 @@ export type NotificationMasterGate = Readonly<{
  * on its skeleton when the online manager disagrees with reachability.
  *
  * A permission read that fails counts as not granted, which is what
- * `deriveGateSettled` short-circuits on: the token queries are irrelevant to a
- * closed gate, and the device-token query is disabled while it is closed.
+ * `deriveGateSettled` short-circuits on: neither token query can enable pushes
+ * while the gate is closed, so both are disabled until permission is granted.
  */
 export function useNotificationMasterGate(): NotificationMasterGate {
   const trpc = useTRPC();
@@ -79,7 +79,7 @@ export function useNotificationMasterGate(): NotificationMasterGate {
   const pushTokenOptions = trpc.user.getMyPushTokens.queryOptions();
   const pushTokens = useQuery({
     ...pushTokenOptions,
-    enabled: hasSession,
+    enabled: hasSession && permissionGranted,
     // The history screen waits for this gate, so a paused read would hold its
     // content behind a gate that never answers.
     ...SETTLE_WHILE_OFFLINE,

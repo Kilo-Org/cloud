@@ -392,7 +392,7 @@ describe('requestToolSummaryTranslations', () => {
     ]);
   });
 
-  it('keeps at most four item requests in flight at once', async () => {
+  it('dispatches every request in a full batch concurrently and preserves order', async () => {
     const gates = new Map<string, PromiseWithResolvers<Response>>();
     let inFlight = 0;
     let maxInFlight = 0;
@@ -411,28 +411,23 @@ describe('requestToolSummaryTranslations', () => {
       }
     });
 
-    const texts = Array.from({ length: 8 }, (_unused, index) => `text ${index}`);
+    const texts = Array.from({ length: 20 }, (_unused, index) => `text ${index}`);
     const pending = requestToolSummaryTranslations({ ...INPUT, texts });
 
     await vi.waitFor(() => {
-      expect(gates.size).toBe(4);
+      expect(gates.size).toBe(20);
     });
-    expect(inFlight).toBe(4);
-    expect(fetchMock).toHaveBeenCalledTimes(4);
+    expect(inFlight).toBe(20);
+    expect(fetchMock).toHaveBeenCalledTimes(20);
 
-    await Promise.all(
-      texts.map(async text => {
-        await vi.waitFor(() => {
-          expect(gates.has(text)).toBe(true);
-        });
-        gates.get(text)?.resolve(arrayContent([`T:${text}`]));
-        await Promise.resolve();
-      })
-    );
+    for (let index = texts.length - 1; index >= 0; index -= 1) {
+      const text = texts[index] as string;
+      gates.get(text)?.resolve(arrayContent([`T:${text}`]));
+    }
 
     expect(await pending).toEqual(texts.map(text => `T:${text}`));
-    expect(maxInFlight).toBe(4);
-    expect(fetchMock).toHaveBeenCalledTimes(8);
+    expect(maxInFlight).toBe(20);
+    expect(fetchMock).toHaveBeenCalledTimes(20);
   });
 });
 
@@ -507,41 +502,27 @@ describe('requestToolSummaryTranslations batch fence', () => {
     }
   });
 
-  it('skips remaining items once the batch is fenced between dispatches', async () => {
+  it('checks the fence before each dispatch and skips remaining items once fenced', async () => {
     let current = true;
-    const gates: PromiseWithResolvers<Response>[] = [];
+    const gate = Promise.withResolvers<Response>();
     fetchMock.mockImplementation(async () => {
-      const gate = Promise.withResolvers<Response>();
-      gates.push(gate);
+      // The account changes while the first request is being dispatched.
+      current = false;
       return gate.promise;
     });
 
-    const texts = Array.from({ length: 8 }, (_unused, index) => `text ${index}`);
     const pending = requestToolSummaryTranslations({
       ...INPUT,
-      texts,
+      texts: ['text 0', 'text 1', 'text 2'],
       scope: { signal: new AbortController().signal, isCurrent: () => current },
     });
 
     await vi.waitFor(() => {
-      expect(fetchMock).toHaveBeenCalledTimes(4);
+      expect(fetchMock).toHaveBeenCalledTimes(1);
     });
-    current = false;
-    for (let index = 0; index < 4; index += 1) {
-      const inputText = userTextsOfCall(index);
-      gates[index]?.resolve(arrayContent([`T:${String((inputText as unknown[])[0])}`]));
-    }
+    gate.resolve(arrayContent(['T:text 0']));
 
-    expect(await pending).toEqual([
-      'T:text 0',
-      'T:text 1',
-      'T:text 2',
-      'T:text 3',
-      null,
-      null,
-      null,
-      null,
-    ]);
-    expect(fetchMock).toHaveBeenCalledTimes(4);
+    expect(await pending).toEqual(['T:text 0', null, null]);
+    expect(fetchMock).toHaveBeenCalledTimes(1);
   });
 });

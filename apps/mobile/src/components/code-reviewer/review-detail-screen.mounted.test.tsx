@@ -35,7 +35,14 @@ const queryErrors = vi.hoisted(() => ({
 }));
 
 const buttons = vi.hoisted(() => ({
-  rendered: [] as { children?: unknown; onPress?: () => void }[],
+  rendered: [] as {
+    children?: unknown;
+    onPress?: () => void;
+    accessibilityLabel?: string;
+  }[],
+}));
+const menuSheets = vi.hoisted(() => ({
+  rendered: [] as Record<string, unknown>[],
 }));
 
 // `StateAction` is the state slot's one action, not a `Button` the screen
@@ -79,7 +86,13 @@ const spectatorQueries = vi.hoisted(() => ({
     data: null as unknown,
     refetch: vi.fn(),
   },
-  queryOptionsInputs: [] as { reviewId: string; cursor?: string; includeStreamInfo?: boolean }[],
+  streamInfoInputs: [] as { reviewId: string; attemptId?: string }[],
+  queryOptionsInputs: [] as {
+    reviewId: string;
+    cursor?: string;
+    attemptId?: string;
+    includeStreamInfo?: boolean;
+  }[],
   queryFnContexts: [] as unknown[],
   cachedData: undefined as unknown,
   sessionMessagesResponse: undefined as unknown,
@@ -107,6 +120,15 @@ const githubAuthorization = vi.hoisted(() => ({
   data: undefined as { connected: boolean } | undefined,
   enabled: [] as (boolean | undefined)[],
 }));
+const gitLabOrganization = vi.hoisted(() => {
+  const roles: Record<string, string | undefined> = {};
+  return {
+    role: undefined as string | undefined,
+    roles,
+    calls: [] as (string | undefined)[],
+    isResolving: false,
+  };
+});
 const spectatorStream = vi.hoisted(() => ({
   createReviewSpectatorStream: vi.fn(),
 }));
@@ -149,9 +171,12 @@ vi.mock('react-native-safe-area-context', () => ({
   useSafeAreaInsets: () => ({ top: 24, bottom: 34, left: 0, right: 0 }),
 }));
 vi.mock('@/components/ui/icons', () => ({
+  ExternalLink: 'ExternalLink',
   RotateCcw: 'RotateCcw',
   Settings: 'Settings',
   Share: 'Share',
+  ChevronDown: 'ChevronDown',
+  Check: 'Check',
 }));
 // The state slot's one action renders through `Button`, but its own props are
 // what place the recovery control and say what it does, so it is captured
@@ -268,9 +293,15 @@ vi.mock('@/components/screen-header', () => ({
   },
 }));
 vi.mock('@/components/ui/button', () => ({
-  Button: (props: { children?: unknown; onPress?: () => void }) => {
+  Button: (props: { children?: unknown; onPress?: () => void; accessibilityLabel?: string }) => {
     buttons.rendered.push(props);
     return props.children;
+  },
+}));
+vi.mock('@/components/ui/menu-sheet', () => ({
+  MenuSheet: (props: Record<string, unknown>) => {
+    menuSheets.rendered.push(props);
+    return null;
   },
 }));
 vi.mock('@/components/ui/skeleton', () => ({ Skeleton: () => null }));
@@ -294,6 +325,20 @@ vi.mock('@/lib/code-reviewer-config', () => ({
   reviewerPlatformLabel: () => 'GitHub',
 }));
 vi.mock('@/lib/external-link', () => ({ openExternalUrl: vi.fn() }));
+vi.mock('@/lib/hooks/use-organization-queries', () => ({
+  useOrgBoundary: (orgIdOverride?: string) => {
+    gitLabOrganization.calls.push(orgIdOverride);
+    const role =
+      orgIdOverride != null && Object.hasOwn(gitLabOrganization.roles, orgIdOverride)
+        ? gitLabOrganization.roles[orgIdOverride]
+        : gitLabOrganization.role;
+    return {
+      role,
+      org: undefined,
+      isResolving: gitLabOrganization.isResolving,
+    };
+  },
+}));
 vi.mock('@/lib/hooks/use-code-reviews', () => ({
   useReviewDetail: () => detail,
   useCancelReview: () => ({ isPending: false, mutate: vi.fn() }),
@@ -321,12 +366,16 @@ vi.mock('@/lib/trpc', () => ({
     },
     codeReviews: {
       getReviewStreamInfo: {
-        queryOptions: () => ({ queryKey: ['codeReviews.getReviewStreamInfo'] }),
+        queryOptions: (input: { reviewId: string; attemptId?: string }) => {
+          spectatorQueries.streamInfoInputs.push(input);
+          return { queryKey: ['codeReviews.getReviewStreamInfo'] };
+        },
       },
       getSessionMessages: {
         queryOptions: (input: {
           reviewId: string;
           cursor?: string;
+          attemptId?: string;
           includeStreamInfo?: boolean;
         }) => {
           spectatorQueries.queryOptionsInputs.push(input);
@@ -400,6 +449,20 @@ function transcriptSheets(renderer: TestRenderer.ReactTestRenderer) {
   return renderer.root.findAll(node => (node.type as string) === 'BottomSheet');
 }
 
+function makeAttempt(over: Record<string, unknown> = {}) {
+  return {
+    id: '00000000-0000-4000-8000-000000000001',
+    attempt_number: 1,
+    retry_reason: null,
+    session_id: null,
+    cli_session_id: null,
+    status: 'completed',
+    error_message: null,
+    terminal_reason: null,
+    ...over,
+  };
+}
+
 function makeReview(over: Record<string, unknown> = {}) {
   return {
     pr_title: 'Fix login',
@@ -421,6 +484,7 @@ function makeReview(over: Record<string, unknown> = {}) {
     rawIdsRedacted: false,
     manual_config: { agentConfig: { gate_threshold: 'critical' } },
     council_result: null,
+    owned_by_organization_id: null,
     ...over,
   };
 }
@@ -463,6 +527,9 @@ afterEach(() => {
   });
 });
 
+const ATTEMPT_ONE = '00000000-0000-4000-8000-000000000001';
+const ATTEMPT_TWO = '00000000-0000-4000-8000-000000000002';
+
 beforeEach(() => {
   detail.isLoading = false;
   detail.isError = false;
@@ -472,6 +539,7 @@ beforeEach(() => {
   detail.refetch.mockClear();
   queryErrors.errors = [];
   buttons.rendered = [];
+  menuSheets.rendered = [];
   stateActions.rendered = [];
   screenHeaders.rendered = [];
   viewRenders.list = [];
@@ -480,6 +548,10 @@ beforeEach(() => {
   routerMock.push.mockClear();
   githubAuthorization.data = undefined;
   githubAuthorization.enabled = [];
+  gitLabOrganization.role = undefined;
+  gitLabOrganization.roles = {};
+  gitLabOrganization.calls = [];
+  gitLabOrganization.isResolving = false;
   vi.mocked(openExternalUrl).mockClear();
   nativePlatform.OS = 'ios';
   appState.listeners.clear();
@@ -503,6 +575,7 @@ beforeEach(() => {
   spectatorQueries.sessionMessages.isError = false;
   spectatorQueries.sessionMessages.data = { success: true, entries: [] };
   spectatorQueries.sessionMessages.refetch.mockClear();
+  spectatorQueries.streamInfoInputs = [];
   spectatorQueries.queryOptionsInputs = [];
   spectatorQueries.queryFnContexts = [];
   spectatorQueries.cachedData = undefined;
@@ -809,6 +882,178 @@ describe('ReviewDetailScreen outcome-first order', () => {
     const texts = renderScreen();
     expect(texts).toContain(i18n.t('codeReviewer.actionRequired.byokInvalidKey.description'));
     expect(texts).not.toContain('Raw diagnostic');
+  });
+});
+
+describe('ReviewDetailScreen GitLab credential recovery', () => {
+  const reviewOrgId = '00000000-0000-4000-8000-000000000001';
+  const rejectedMessage =
+    'GitLab rejected the connected credential while preparing this review of org/repo. Reconnect the GitLab integration, then retry.';
+
+  it.each([rejectedMessage, `Dispatch failed: ${rejectedMessage}`])(
+    'lets a personal reviewer reconnect GitLab and refreshes the review on return: %s',
+    async errorMessage => {
+      statusHelpers.retriggerable = true;
+      detail.data = {
+        success: true,
+        review: makeReview({ status: 'failed', error_message: errorMessage }),
+        tokenUsage: { input: 0, output: 0 },
+      };
+
+      const texts = renderScreen();
+      expect(texts).toContain(i18n.t('codeReviewer.reviewDetail.gitlabCredentialRejected'));
+      expect(texts).not.toContain(errorMessage);
+      const reconnect = stateActions.rendered.find(
+        action => action.testID === 'review-detail-reconnect-gitlab'
+      );
+      expect(reconnect?.label).toBe(i18n.t('prReview.connect.reconnectTitleGitLab'));
+
+      await act(async () => {
+        reconnect?.onPress?.();
+        await Promise.resolve();
+        await Promise.resolve();
+      });
+
+      expect(routerMock.push).toHaveBeenCalledWith('/(app)/(tabs)/(3_profile)/integrations');
+      expect(detail.refetch).not.toHaveBeenCalled();
+
+      act(() => {
+        appState.emit('background');
+        appState.emit('active');
+      });
+
+      expect(detail.refetch).toHaveBeenCalledTimes(1);
+    }
+  );
+
+  it.each(['owner', 'admin', 'billing_manager'])(
+    'lets an organization %s reconnect GitLab for the review organization',
+    async role => {
+      statusHelpers.retriggerable = true;
+      gitLabOrganization.role = role;
+      detail.data = {
+        success: true,
+        review: makeReview({
+          status: 'failed',
+          error_message: rejectedMessage,
+          owned_by_organization_id: reviewOrgId,
+        }),
+        tokenUsage: { input: 0, output: 0 },
+      };
+
+      mountScreen(false, reviewOrgId);
+      expect(gitLabOrganization.calls.every(id => id === reviewOrgId)).toBe(true);
+      const reconnect = stateActions.rendered.find(
+        action => action.testID === 'review-detail-reconnect-gitlab'
+      );
+      expect(reconnect).toBeDefined();
+
+      await act(async () => {
+        reconnect?.onPress?.();
+        await Promise.resolve();
+        await Promise.resolve();
+      });
+
+      expect(routerMock.push).toHaveBeenCalledWith(
+        `/(app)/(tabs)/(3_profile)/integrations?org=${reviewOrgId}`
+      );
+    }
+  );
+
+  it.each([
+    ['member', 'member'],
+    ['unresolved role', undefined],
+  ])('shows admin guidance without a reconnect button for an organization %s', (_label, role) => {
+    statusHelpers.retriggerable = true;
+    gitLabOrganization.roles = {
+      [reviewOrgId]: role,
+      '00000000-0000-4000-8000-000000000002': 'owner',
+    };
+    detail.data = {
+      success: true,
+      review: makeReview({
+        status: 'failed',
+        error_message: rejectedMessage,
+        owned_by_organization_id: reviewOrgId,
+      }),
+      tokenUsage: { input: 0, output: 0 },
+    };
+
+    const texts = renderScreen();
+    expect(texts).toContain(i18n.t('prReview.connect.reconnectAdminOnlyDescription'));
+    expect(stateActions.rendered.map(action => action.label)).not.toContain(
+      i18n.t('prReview.connect.reconnectTitleGitLab')
+    );
+    expect(routerMock.push).not.toHaveBeenCalled();
+  });
+
+  it('withholds admin guidance while the organization role is still resolving', () => {
+    statusHelpers.retriggerable = true;
+    gitLabOrganization.isResolving = true;
+    detail.data = {
+      success: true,
+      review: makeReview({
+        status: 'failed',
+        error_message: rejectedMessage,
+        owned_by_organization_id: reviewOrgId,
+      }),
+      tokenUsage: { input: 0, output: 0 },
+    };
+
+    const texts = renderScreen();
+    expect(texts).not.toContain(i18n.t('prReview.connect.reconnectAdminOnlyDescription'));
+    expect(stateActions.rendered.map(action => action.label)).not.toContain(
+      i18n.t('prReview.connect.reconnectTitleGitLab')
+    );
+  });
+
+  it('does not resolve the role from an unrelated active organization', () => {
+    statusHelpers.retriggerable = true;
+    gitLabOrganization.roles = {
+      '00000000-0000-4000-8000-000000000002': 'owner',
+    };
+    detail.data = {
+      success: true,
+      review: makeReview({
+        status: 'failed',
+        error_message: rejectedMessage,
+        owned_by_organization_id: reviewOrgId,
+      }),
+      tokenUsage: { input: 0, output: 0 },
+    };
+
+    renderScreen();
+
+    expect(gitLabOrganization.calls.every(id => id === reviewOrgId)).toBe(true);
+    expect(stateActions.rendered.map(action => action.label)).not.toContain(
+      i18n.t('prReview.connect.reconnectTitleGitLab')
+    );
+  });
+
+  it.each([
+    ['cancelled review', { status: 'cancelled', error_message: rejectedMessage }],
+    [
+      'superseded review',
+      {
+        status: 'failed',
+        terminal_reason: 'superseded',
+        error_message: rejectedMessage,
+      },
+    ],
+    ['unrelated error', { status: 'failed', error_message: 'Raw diagnostic' }],
+  ])('does not offer reconnect recovery for a %s', (_label, review) => {
+    statusHelpers.retriggerable = true;
+    detail.data = {
+      success: true,
+      review: makeReview(review),
+      tokenUsage: { input: 0, output: 0 },
+    };
+
+    const texts = renderScreen();
+    expect(stateActions.rendered.map(action => action.label)).not.toContain(
+      i18n.t('prReview.connect.reconnectTitleGitLab')
+    );
+    expect(texts).not.toContain(i18n.t('prReview.connect.reconnectAdminOnlyDescription'));
   });
 });
 
@@ -2286,6 +2531,347 @@ describe('ReviewDetailScreen spectator transcript', () => {
     expect(liveErrorState).toBeDefined();
     expect(liveErrorState?.placement).toBeUndefined();
     expect(liveErrorState?.onRetry).toBeDefined();
+  });
+});
+
+describe('ReviewDetailScreen transcript attempt picker', () => {
+  it('forwards attempts and requests the latest in-flight attempt by default', () => {
+    const completed = makeAttempt({
+      id: ATTEMPT_ONE,
+      attempt_number: 1,
+      status: 'completed',
+      session_id: 'session-001',
+    });
+    const running = makeAttempt({
+      id: ATTEMPT_TWO,
+      attempt_number: 2,
+      status: 'running',
+      session_id: 'session-002',
+    });
+    spectatorQueries.streamInfo.data = makeStreamInfo({
+      status: 'running',
+      cloudAgentSessionId: 'session-002',
+      organizationId: 'org-1',
+    });
+    detail.data = {
+      success: true,
+      review: makeReview({ status: 'running' }),
+      attempts: [completed, running],
+      tokenUsage: { input: 0, output: 0 },
+    };
+
+    renderScreen(true);
+
+    expect(spectatorQueries.streamInfoInputs.at(-1)).toEqual({
+      reviewId: 'rev-1',
+      attemptId: ATTEMPT_TWO,
+    });
+    expect(spectatorQueries.queryOptionsInputs).toContainEqual({
+      reviewId: 'rev-1',
+      attemptId: ATTEMPT_TWO,
+      includeStreamInfo: true,
+    });
+    const pickerButton = buttons.rendered.find(button =>
+      button.accessibilityLabel?.startsWith('Attempt 2')
+    );
+    expect(pickerButton).toBeDefined();
+    const pickerLabel = (
+      Array.isArray(pickerButton?.children) ? pickerButton.children[0] : pickerButton?.children
+    ) as { props?: { className?: string; numberOfLines?: number } } | undefined;
+    expect(pickerLabel?.props?.numberOfLines).toBe(1);
+    expect(String(pickerLabel?.props?.className)).toContain('min-w-0');
+    expect(String(pickerLabel?.props?.className)).toContain('shrink');
+    expect(menuSheets.rendered.at(-1)?.options).toEqual([
+      expect.objectContaining({
+        label: 'Attempt 1 · Completed · session-001',
+        selected: false,
+      }),
+      expect.objectContaining({
+        label: 'Attempt 2 · Running · session-002',
+        selected: true,
+      }),
+    ]);
+  });
+
+  it('defaults to the latest completed attempt when the latest attempt is not in flight', () => {
+    const completed = makeAttempt({
+      id: ATTEMPT_ONE,
+      attempt_number: 1,
+      status: 'completed',
+      session_id: 'session-001',
+    });
+    const failed = makeAttempt({
+      id: ATTEMPT_TWO,
+      attempt_number: 2,
+      status: 'failed',
+      terminal_reason: 'dispatch_failed',
+    });
+    spectatorQueries.streamInfo.data = makeStreamInfo({
+      status: 'failed',
+      cloudAgentSessionId: 'session-001',
+    });
+    detail.data = {
+      success: true,
+      review: makeReview({ status: 'failed' }),
+      attempts: [completed, failed],
+      tokenUsage: { input: 0, output: 0 },
+    };
+
+    renderScreen(true);
+
+    expect(spectatorQueries.streamInfoInputs.at(-1)).toEqual({
+      reviewId: 'rev-1',
+      attemptId: ATTEMPT_ONE,
+    });
+    expect(spectatorQueries.queryOptionsInputs).toContainEqual({
+      reviewId: 'rev-1',
+      attemptId: ATTEMPT_ONE,
+    });
+  });
+
+  it('switches the stream and transcript queries when the picked attempt changes', () => {
+    const completed = makeAttempt({
+      id: ATTEMPT_ONE,
+      attempt_number: 1,
+      status: 'completed',
+      session_id: 'session-001',
+    });
+    const running = makeAttempt({
+      id: ATTEMPT_TWO,
+      attempt_number: 2,
+      status: 'running',
+      session_id: 'session-002',
+    });
+    spectatorQueries.streamInfo.data = makeStreamInfo({
+      status: 'running',
+      cloudAgentSessionId: 'session-002',
+      organizationId: 'org-1',
+    });
+    detail.data = {
+      success: true,
+      review: makeReview({ status: 'running' }),
+      attempts: [completed, running],
+      tokenUsage: { input: 0, output: 0 },
+    };
+
+    const renderer = mountScreen(true);
+
+    expect(spectatorQueries.streamInfoInputs.at(-1)).toEqual({
+      reviewId: 'rev-1',
+      attemptId: ATTEMPT_TWO,
+    });
+    const picker = buttons.rendered.find(button =>
+      button.accessibilityLabel?.startsWith('Attempt 2')
+    );
+    expect(picker?.onPress).toBeDefined();
+    act(() => {
+      picker?.onPress?.();
+    });
+    const menu = menuSheets.rendered.at(-1);
+    expect(menu?.visible).toBe(true);
+    const options = menu?.options as { selected: boolean }[] | undefined;
+    expect(options?.map(option => option.selected)).toEqual([false, true]);
+
+    act(() => {
+      (menu?.onSelect as ((index: number) => void) | undefined)?.(0);
+    });
+
+    expect(spectatorQueries.streamInfoInputs.at(-1)).toEqual({
+      reviewId: 'rev-1',
+      attemptId: ATTEMPT_ONE,
+    });
+    expect(spectatorQueries.queryOptionsInputs).toContainEqual({
+      reviewId: 'rev-1',
+      attemptId: ATTEMPT_ONE,
+      includeStreamInfo: true,
+    });
+    expect(collectText(renderer.toJSON())).toContain('Completed');
+    const updatedPicker = buttons.rendered.findLast(button =>
+      button.accessibilityLabel?.startsWith('Attempt 1')
+    );
+    expect(updatedPicker?.accessibilityLabel).toBe('Attempt 1 · Completed · session-001');
+  });
+
+  it('forwards attemptId on cursor follow-up transcript requests', async () => {
+    const completed = makeAttempt({
+      id: ATTEMPT_ONE,
+      attempt_number: 1,
+      status: 'completed',
+      session_id: 'agent-1',
+    });
+    const initial = {
+      success: true,
+      entries: [{ timestamp: 't1', message: 'Tool: read', eventType: 'tool' }],
+      nextCursor: 'v1:1:abc',
+    };
+    spectatorQueries.streamInfo.data = makeStreamInfo({
+      status: 'completed',
+      cloudAgentSessionId: 'agent-1',
+    });
+    spectatorQueries.sessionMessages.data = initial;
+    spectatorQueries.cachedData = initial;
+    spectatorQueries.sessionMessagesResponse = {
+      success: true,
+      entries: [{ timestamp: 't2', message: 'Tool: write', eventType: 'tool' }],
+      nextCursor: 'v1:2:def',
+      incremental: true,
+      fromIndex: 1,
+    };
+    detail.data = {
+      success: true,
+      review: makeReview({ status: 'completed' }),
+      attempts: [completed],
+      tokenUsage: { input: 0, output: 0 },
+    };
+
+    renderScreen(true);
+
+    expect(spectatorQueries.queryOptionsInputs).toContainEqual({
+      reviewId: 'rev-1',
+      attemptId: ATTEMPT_ONE,
+    });
+    const queryFn = spectatorQueries.sessionMessagesQuery?.queryFn;
+    expect(queryFn).toBeDefined();
+    await act(async () => {
+      await queryFn?.({
+        queryKey: ['codeReviews.getSessionMessages', { reviewId: 'rev-1', attemptId: ATTEMPT_ONE }],
+      });
+    });
+    expect(spectatorQueries.queryOptionsInputs).toContainEqual({
+      reviewId: 'rev-1',
+      attemptId: ATTEMPT_ONE,
+      cursor: 'v1:1:abc',
+    });
+  });
+
+  it('hides the attempt picker for a single attempt', () => {
+    spectatorQueries.streamInfo.data = makeStreamInfo({ status: 'completed' });
+    detail.data = {
+      success: true,
+      review: makeReview({ status: 'completed' }),
+      attempts: [makeAttempt({ id: ATTEMPT_ONE, attempt_number: 1 })],
+      tokenUsage: { input: 0, output: 0 },
+    };
+
+    renderScreen(true);
+
+    expect(menuSheets.rendered).toHaveLength(0);
+    expect(buttons.rendered.some(button => button.accessibilityLabel?.startsWith('Attempt '))).toBe(
+      false
+    );
+  });
+
+  it('hides the attempt picker when attempts are absent', () => {
+    spectatorQueries.streamInfo.data = makeStreamInfo({ status: 'completed' });
+    detail.data = {
+      success: true,
+      review: makeReview({ status: 'completed' }),
+      tokenUsage: { input: 0, output: 0 },
+    };
+
+    renderScreen(true);
+
+    expect(menuSheets.rendered).toHaveLength(0);
+    expect(buttons.rendered.some(button => button.accessibilityLabel?.startsWith('Attempt '))).toBe(
+      false
+    );
+  });
+
+  it('omits attemptId when attempts are absent', () => {
+    spectatorQueries.streamInfo.data = makeStreamInfo({ status: 'completed' });
+    detail.data = {
+      success: true,
+      review: makeReview({ status: 'completed' }),
+      tokenUsage: { input: 0, output: 0 },
+    };
+
+    renderScreen(true);
+
+    expect(spectatorQueries.streamInfoInputs.at(-1)).toEqual({ reviewId: 'rev-1' });
+    expect(spectatorQueries.queryOptionsInputs).toContainEqual({ reviewId: 'rev-1' });
+  });
+
+  it('clears live rows and loads history when switching from a live attempt to a completed attempt', async () => {
+    const streams: { onEvent?: (event: unknown) => void }[] = [];
+    const connections: { destroy: ReturnType<typeof vi.fn> }[] = [];
+    spectatorStream.createReviewSpectatorStream.mockImplementation(
+      (input: { onEvent: (event: unknown) => void }) => {
+        streams.push(input);
+        const connection = {
+          connect: vi.fn(),
+          disconnect: vi.fn(),
+          retryReconnect: vi.fn(),
+          destroy: vi.fn(),
+        };
+        connections.push(connection);
+        return connection;
+      }
+    );
+    const completed = makeAttempt({
+      id: ATTEMPT_ONE,
+      attempt_number: 1,
+      status: 'completed',
+      session_id: 'session-001',
+    });
+    const running = makeAttempt({
+      id: ATTEMPT_TWO,
+      attempt_number: 2,
+      status: 'running',
+      session_id: 'session-002',
+    });
+    spectatorQueries.streamInfo.data = makeStreamInfo({
+      status: 'running',
+      cloudAgentSessionId: 'session-002',
+    });
+    detail.data = {
+      success: true,
+      review: makeReview({ status: 'running' }),
+      attempts: [completed, running],
+      tokenUsage: { input: 0, output: 0 },
+    };
+
+    mountScreen(true);
+    expect(streams).toHaveLength(1);
+    await act(async () => {
+      streams[0]?.onEvent?.({
+        eventId: 1,
+        sessionId: 's-1',
+        streamEventType: 'started',
+        timestamp: 't1',
+        data: null,
+      });
+      await new Promise<void>(resolve => {
+        setTimeout(resolve, 60);
+      });
+    });
+    const liveItems = sessionListRenders.list.at(-1)?.items as { message?: string }[] | undefined;
+    expect(liveItems?.map(item => item.message)).toEqual([
+      i18n.t('codeReviewer.reviewDetail.executionStarted'),
+    ]);
+
+    spectatorQueries.streamInfo.data = makeStreamInfo({
+      status: 'completed',
+      cloudAgentSessionId: null,
+    });
+    spectatorQueries.sessionMessages.data = {
+      success: true,
+      entries: [{ timestamp: 't9', message: 'Historical attempt row', eventType: 'text' }],
+    };
+    const picker = buttons.rendered.find(button =>
+      button.accessibilityLabel?.startsWith('Attempt 2')
+    );
+    act(() => {
+      picker?.onPress?.();
+    });
+    const menu = menuSheets.rendered.at(-1);
+    expect(menu?.visible).toBe(true);
+    act(() => {
+      (menu?.onSelect as ((index: number) => void) | undefined)?.(0);
+    });
+
+    const items = sessionListRenders.list.at(-1)?.items as { message?: string }[] | undefined;
+    expect(items?.map(item => item.message)).toEqual(['Historical attempt row']);
+    expect(connections[0]?.destroy).toHaveBeenCalled();
   });
 });
 

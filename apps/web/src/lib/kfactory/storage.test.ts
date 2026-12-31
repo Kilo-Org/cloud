@@ -30,6 +30,7 @@ import {
   KFactoryContentUnavailableError,
   publishKFactoryContent,
   readKFactoryContent,
+  readKFactoryContents,
   stageKFactoryContent,
 } from './content';
 import {
@@ -80,6 +81,7 @@ import {
   idempotencyRecords,
   instructionVersions,
 } from './schema';
+import { resetKFactoryStorageReadinessForTests } from './runtime';
 import { createKFactoryTask } from './tasks';
 import { DEFAULT_KFACTORY_WORKFLOW_DEFINITION, type KFactoryWorkflowDefinition } from './workflows';
 import {
@@ -93,6 +95,10 @@ jest.mock('./database', () => ({
   ...jest.requireActual('./database'),
   openKFactoryDatabase: jest.fn(),
 }));
+
+beforeEach(() => {
+  resetKFactoryStorageReadinessForTests();
+});
 
 function personalWorkspace(userId: string) {
   return `user:${userId}`;
@@ -929,6 +935,7 @@ describe('KFactory storage with real PostgreSQL', () => {
 
   it('admits only current permitted device-session bearer tokens and revokes immediately', async () => {
     const { store } = memoryStore();
+    const blobCallsBefore = jest.mocked(kfactoryBlobStore).mock.calls.length;
     const env = jest.replaceProperty(process, 'env', {
       ...process.env,
       FACTORY_DATABASE_URL: databaseName,
@@ -976,6 +983,7 @@ describe('KFactory storage with real PostgreSQL', () => {
         },
         credential: 'bearer',
       });
+      expect(jest.mocked(kfactoryBlobStore).mock.calls.length).toBe(blobCallsBefore + 1);
 
       for (const denied of [legacyToken, unmarkedOwnerToken, delegatedToken]) {
         const admission = await admitKFactoryApiRequest(apiRequest(denied));
@@ -1292,6 +1300,34 @@ describe('KFactory storage with real PostgreSQL', () => {
       'draft one'
     );
     expect(await readKFactoryContent(db, store, otherOwnerId, versionId)).toBeNull();
+  });
+
+  it('cancels resolved content streams when a parallel content read rejects', async () => {
+    const ownerId = `owner-${randomUUID()}`;
+    const firstId = await stageKFactoryContent(db, memoryStore().store, ownerId, 'first');
+    const secondId = await stageKFactoryContent(db, memoryStore().store, ownerId, 'second');
+    await db.transaction(async tx => {
+      await publishKFactoryContent(tx, ownerId, firstId);
+      await publishKFactoryContent(tx, ownerId, secondId);
+    });
+
+    let cancelled = false;
+    const stream = new ReadableStream<Uint8Array>({
+      cancel() {
+        cancelled = true;
+      },
+    });
+    const { store } = memoryStore({
+      get: async key => {
+        if (key === `content/${firstId}`) return stream;
+        throw new Error('blob read failed');
+      },
+    });
+
+    await expect(readKFactoryContents(db, store, ownerId, [firstId, secondId])).rejects.toThrow(
+      'blob read failed'
+    );
+    expect(cancelled).toBe(true);
   });
 
   it('rejects stale, pending, abandoned, foreign and missing content references', async () => {
@@ -3082,8 +3118,15 @@ describe('KFactory storage with real PostgreSQL', () => {
       });
       const failingProfileStore: KFactoryProfileStore = {
         ...realProfileStore,
-        async updateSkill() {
-          throw new Error('Simulated partial skill update failure');
+        async syncSkills(profileId, plan) {
+          const applied = await realProfileStore.syncSkills(profileId, {
+            ...plan,
+            updates: [],
+          });
+          return {
+            ...applied,
+            updates: plan.updates.map(item => ({ ...item, status: 'failed' as const })),
+          };
         },
       };
       const partialResult = await publishKFactoryConfigurationProfile({

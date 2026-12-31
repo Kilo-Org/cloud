@@ -171,9 +171,7 @@ function computeRefillRowModel(params: {
   const baseUsd = getMonthlyPriceUsd(baseTier);
   if (typeof baseUsd !== 'number' || baseUsd <= 0) return null;
 
-  const serverProjectedBonusUsd = params.scheduledChange
-    ? null
-    : params.subscription.nextBonusCreditsUsd;
+  const serverProjectedBonusUsd = params.subscription.nextBonusCreditsUsd;
   const bonusUsd =
     typeof serverProjectedBonusUsd === 'number'
       ? serverProjectedBonusUsd

@@ -36,6 +36,7 @@ import {
 import type { Env } from '../env';
 import { NOTIFICATION_SOCKET_CONTRACT } from '../notifications/protocol';
 import { principalSchema, sessionIDSchema, tenantSchema, userIDSchema } from '../protocol';
+import { requestMetrics } from '../metrics';
 import { rateLimit } from '../rate-limit';
 import { requireWebSocketUpgrade, socketTicket } from './protocol';
 
@@ -134,6 +135,7 @@ type LiveTicketOperation =
   | 'mint_ticket'
   | 'mint_ticket_verify_grant'
   | 'verify_live_ticket_signing_key'
+  | 'verify_ticket_signing_key'
   | 'redeem_live_ticket_feed_auth';
 
 /**
@@ -484,6 +486,8 @@ export async function authorizeSocketTicket(
         : invalid();
     }
     const ticket = redeemed.ticket;
+    const metrics = requestMetrics(request);
+    if (metrics) metrics.tenant = ticket.tenant.type;
     const denied =
       (await rateLimit(env.USER_REQUEST_LIMITER, ticket.userID)) ??
       (await authorizeUtsAccount(env, ticket)) ??
@@ -494,8 +498,16 @@ export async function authorizeSocketTicket(
       request: await forwardLiveTicket(request, env, ticket, options.ctx),
     };
   }
-  const ticket = await verifyTicket(token, env, options.audience, options.ctx);
+  let ticket: LiveTicket | undefined;
+  try {
+    ticket = await verifyTicket(token, env, options.audience, options.ctx);
+  } catch (error) {
+    if (!(error instanceof LiveTicketError)) throw error;
+    return socketTicketError(error.code, error.message, error.status);
+  }
   if (!ticket) return invalid();
+  const metrics = requestMetrics(request);
+  if (metrics) metrics.tenant = ticket.tenant.type;
   if (options.legacySessionID !== undefined && ticket.sessionID !== options.legacySessionID) {
     return invalid();
   }
@@ -602,6 +614,12 @@ export async function verifyTicket(
   source: 'client' | 'upgrade' | 'command' = 'client'
 ): Promise<LiveTicket | undefined> {
   if (!env.ENVIRONMENT) return undefined;
-  const key = await syncSigningKey(env, ctx);
+  let key: Uint8Array;
+  try {
+    key = await syncSigningKey(env, ctx);
+  } catch (error) {
+    logLiveTicketDependencyFailure('verify_ticket_signing_key', error);
+    throw new LiveTicketError(503, 'auth_unavailable', 'Authentication is temporarily unavailable');
+  }
   return verifySignedTicket(token, env, key, audience, source);
 }

@@ -14,6 +14,7 @@ import { serviceRoot } from './repo';
  */
 const OPERATOR_SCRIPTS = [
   'harden-runtime-db-roles.sql',
+  'restrict-usage-view.sql',
   'setup-internal-read-proxy.sql',
   'setup-lease-issuer-app.sql',
   'setup-lease-issuer-uts.sql',
@@ -187,6 +188,12 @@ describe('operator SQL search_path pins', () => {
       expect(offenders).toEqual([]);
     }
   );
+
+  it('restrict-usage-view.sql pins search_path via transaction-local set_config', () => {
+    const sql = linesOf('restrict-usage-view.sql').join('\n');
+    expect(sql).toContain("PERFORM pg_catalog.set_config('search_path', 'pg_catalog', true);");
+    expect(sql).not.toMatch(/\bSET\s+LOCAL\b/);
+  });
 
   it('finds a non-catalog pin inside a dollar-quoted block while masking its comments and strings', () => {
     const sql = [

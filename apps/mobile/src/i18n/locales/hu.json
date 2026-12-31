@@ -370,7 +370,9 @@
       "linkAnother": "Másik szolgáltató összekapcsolása",
       "linkAnotherSubtitle": "Megnyitja az összekapcsolt fiókok oldalát a kilo.ai-on",
       "emptyTitle": "Nincsenek bejelentkezési módok",
-      "emptyDescription": "Kapcsolj össze egy szolgáltatót, hogy bejelentkezhess vele."
+      "emptyDescription": "Kapcsolj össze egy szolgáltatót, hogy bejelentkezhess vele.",
+      "manageConnectedApps": "Összekapcsolt alkalmazások kezelése",
+      "manageConnectedAppsSubtitle": "A fiókodhoz kapcsolt harmadik féltől származó alkalmazások áttekintése"
     },
     "providerKeys": {
       "title": "Szolgáltatói kulcsok",
@@ -463,7 +465,11 @@
         "disableConfirm": "Szolgáltatói modellazonosítók használata",
         "enabled": "A kulcs mostantól Kilo-katalógus modellazonosítókat szolgál ki",
         "disabled": "A kulcs mostantól szolgáltatói modellazonosítókat szolgál ki"
-      }
+      },
+      "priority": "{{position}}. prioritás",
+      "moveUp": "{{provider}} mozgatása feljebb",
+      "moveDown": "{{provider}} mozgatása lejjebb",
+      "reordered": "{{provider}} mostantól a {{position}}. prioritás a {{total}} közül."
     },
     "dataExport": {
       "title": "Az adataid",
@@ -1379,7 +1385,10 @@
       "cancelReasonBitbucketReviewerDisabled": "A Code Reviewer ki volt kapcsolva a Bitbucketnél, ezért ez a kódellenőrzés megszakadt. Kapcsold be újra, majd futtasd újra a kódellenőrzést.",
       "cancelReasonBitbucketPullRequestChanged": "A Bitbucket pull request megváltozott, ezért ez a kódellenőrzés lecserélésre került.",
       "cancelReasonCancelled": "Ez a kódellenőrzés megszakadt.",
-      "cancelReasonInterrupted": "Ez a kódellenőrzés félbeszakadt."
+      "cancelReasonInterrupted": "Ez a kódellenőrzés félbeszakadt.",
+      "gitlabCredentialRejected": "A GitLab elutasította a csatlakoztatott hitelesítő adatokat a kódellenőrzés előkészítése közben.",
+      "selectAttempt": "Kísérlet kiválasztása",
+      "attemptNumber": "{{number}}. kísérlet"
     },
     "reviewMemory": {
       "title": "Kódellenőrzési memória",
@@ -1645,6 +1654,83 @@
       "title": "Javított ellenőrzési szálak feloldása",
       "githubSubtitle": "Ha egy későbbi ellenőrzés megerősíti, hogy egy korábbi Kilo-találat javítva lett, oldd fel az adott ellenőrzési szálat. Ez magában foglalja azt a manuális ellenőrzést is, amely közzétesz a pull requesten. A válaszokat tartalmazó szálak, a más szerzőktől származó szálak és a biztos bizonyíték nélküli találatok nyitva maradnak.",
       "gitlabSubtitle": "Ha egy későbbi ellenőrzés megerősíti, hogy egy korábbi Kilo-találat javítva lett, oldd fel az adott ellenőrzési szálat. Csak az automatikus ellenőrzések oldanak fel szálakat; a manuális ellenőrzés nyitva hagyja őket. A válaszokat tartalmazó szálak, a más szerzőktől származó szálak és a biztos bizonyíték nélküli találatok nyitva maradnak."
+    },
+    "excludedBranches": {
+      "title": "Kihagyott alapágak",
+      "hint": "A Kódellenőrző egyetlen kódtárban sem ellenőrzi automatikusan az ezekből az ágakból érkező pull requesteket. A nevek pontos egyezést igényelnek, és kis- és nagybetűérzékenyek.",
+      "fieldLabel": "Ág neve",
+      "placeholder": "ág-neve",
+      "listLabel": "Kihagyott ágak",
+      "add": "Hozzáadás",
+      "remove": "{{branch}} eltávolítása",
+      "emptyTitle": "Nincsenek kihagyott ágak",
+      "invalid": "Használj 1-255 karakteres ágnevet szóköz és vezérlőkarakter nélkül.",
+      "limit": "Legfeljebb {{max}} ágat hagyhatsz ki az összes kódtárban.",
+      "count_one": "{{displayCount}} ág",
+      "count_other": "{{displayCount}} ág"
+    },
+    "bitbucketOAuth": {
+      "title": "Bitbucket-kapcsolat",
+      "attentionTitle": "A Bitbucket-hozzáférés figyelmet igényel",
+      "attentionOverviewDescription": "Ez a Bitbucket-kapcsolat figyelmet igényel, mielőtt a kódtárak elérhetők lennének.",
+      "reconnectDescription": "A Bitbucket OAuth-kapcsolat nem tudja használni a jelenlegi hitelesítő adatát. Válaszd le a Bitbucketet a Kilo-ból, majd csatlakoztasd újra OAuth használatával.",
+      "readOnlyTitle": "Csak olvasható szervezeti integráció",
+      "readOnlyWorkspaceSelection": "Megtekintheted a Bitbucket-kapcsolatot. A kódtár-hozzáférés elérhetővé válása előtt egy szervezettulajdonosnak vagy számlázási kezelőnek munkaterületet kell választania.",
+      "readOnlyReconnect": "Megtekintheted a Bitbucket-kapcsolatot. Egy szervezettulajdonosnak vagy számlázási kezelőnek le kell választania a Bitbucketet, és újra csatlakoztatnia kell OAuth használatával.",
+      "waitingOtherUserTitle": "A munkaterület kiválasztása egy másik felhasználóra vár",
+      "waitingOtherUserDescription": "Csak az a felhasználó választhatja ki a munkaterületet, aki csatlakoztatta a Bitbucketet. Kérd meg, hogy válassza ki, mielőtt a kódtár-hozzáférés elérhetővé válik.",
+      "noWorkspacesTitle": "Nem érhetők el Bitbucket-munkaterületek",
+      "noWorkspacesDescription": "Válaszd le a Bitbucketet, majd csatlakoztasd újra OAuth használatával egy olyan fiókkal, amely hozzáfér a munkaterülethez.",
+      "chooseWorkspaceTitle": "Válassz munkaterületet",
+      "chooseWorkspaceDescription": "Válaszd ki azt a Bitbucket-munkaterületet, amelyet ennek a Kilo-szervezetnek használnia kell.",
+      "workspaceGroupLabel": "Bitbucket-munkaterület",
+      "selectWorkspace": "Munkaterület kiválasztása",
+      "selectFailed": "Nem sikerült kiválasztani a Bitbucket-munkaterületet. Próbáld újra.",
+      "manageConnection": "Kapcsolat kezelése",
+      "disconnectTitle": "Leválasztod a Bitbucketet?",
+      "disconnectMessage": "A Kilo ezután nem ellenőrzi a szervezet Bitbucket PR-jeit. Bármikor újra csatlakoztathatod.",
+      "disconnectFailed": "Nem sikerült leválasztani a Bitbucketet. Próbáld újra."
+    },
+    "gitlabPartialEnable": {
+      "webhookCleanupFailed": "A felügyelt webhookot nem sikerült automatikusan eltávolítani; töröld a GitLabon, vagy szinkronizáld újra a webhookokat.",
+      "followUp": "Javítsd a hozzáférést vagy a projektbeállításokat a GitLabon, majd jelöld ki újra őket, és mentsd el.",
+      "toast_other": "A Kódellenőrző bekapcsolva; {{count}} kódtár ki lett kapcsolva. Tekintsd át az alábbi részleteket.",
+      "title_other": "{{count}} kódtár ki lett kapcsolva a Kódellenőrző engedélyezése közben",
+      "description_one": "A Kódellenőrző engedélyezve van a többi kijelölt kódtáradon. Az alábbi kódtárat nem sikerült beállítani, ezért eltávolítottuk a kijelölésedből:",
+      "description_other": "A Kódellenőrző engedélyezve van a többi kijelölt kódtáradon. Az alábbi kódtárakat nem sikerült beállítani, ezért eltávolítottuk őket a kijelölésedből:",
+      "toast_one": "A Kódellenőrző engedélyezve; {{count}} kódtár ki lett kapcsolva. Nézd meg a részleteket alább.",
+      "title_one": "A Kódellenőrző engedélyezésekor {{count}} kódtár ki lett kapcsolva"
+    },
+    "compute": {
+      "description": "Válaszd ki a gépet, amelyen az egyes kódellenőrzések futnak. $t(organization.auditLog.detail.dataCollection.followSetting) a dedikált ellenőrzési számítási kapacitást használja.",
+      "kiloDefaultDescription": "Dedikált ellenőrzési számítási kapacitás",
+      "rowTitle": "Kiosztás",
+      "rowLabel": "Számítási kapacitás: {{value}}",
+      "savedUnavailable": "A mentett számítási kiosztás nem érhető el. Válaszd a Kilo alapértelmezett beállítást vagy egy másik lehetőséget.",
+      "loadFailed": "Nem sikerült betölteni a számítási kapacitás lehetőségeit.",
+      "reason": {
+        "kiloHosted": "A Kilo által üzemeltetett konténerméretek nem érhetők el a kódellenőrzésekhez. Válaszd a Kilo alapértelmezettet vagy egy BYOC-kiosztást.",
+        "unsupportedProvider": "Ez a számítási kapacitás-szolgáltató nem érhető el a kódellenőrzésekhez. Válaszd a Kilo alapértelmezettet vagy egy támogatott BYOC-kiosztást.",
+        "disabled": "A számítási kapacitás kiválasztása nincs engedélyezve ebben a szervezetben.",
+        "notOffered": "Ez a számítási kapacitás-kiosztás már nem érhető el."
+      }
+    },
+    "computeNotice": {
+      "fallbackTitle": "A kiválasztott számítási kapacitás nem érhető el",
+      "fallbackDefaultReason": "A kiválasztott számítási kapacitás-hozzárendelés nem érhető el.",
+      "fallbackRunsOnDefault": "A kódellenőrzések a Kilo alapértelmezett számítási kapacitásán futnak.",
+      "byocTitle": "A kódellenőrzések a saját felhőd számítási kapacitását használják",
+      "byocDescription": "Minden kódellenőrzés ezen fut: {{compute}}. A felhőszolgáltatód ezt a számítási kapacitást a fiókodra számlázza; a Kilo-kreditek csak a modellhasználatot fedezik.",
+      "errorTitle": "A Cloud Agent árazása nem érhető el",
+      "errorDescription": "A kódellenőrzések Cloud Agenteket használnak. Nem sikerült ellenőrizni a számítási kapacitás számlázását ehhez a fiókhoz.",
+      "policyTitle": "Kódellenőrzés számítási kapacitása",
+      "policyIncluded": "Benne foglalt",
+      "policyRollout": "Díjmentes (bevezetés)",
+      "policyUnavailable": "Nem érhető el kódellenőrzéshez",
+      "paidTitle": "A kódellenőrzések fizetős Cloud Agenteket használnak",
+      "paidDescription": "Minden kódellenőrzés Cloud Agent számítási kapacitást használ, amely fizetős erőforrás.",
+      "paidUsage": "Számítási kapacitás használata: {{rate}}. A számítási kapacitás költségei a Kilo-kreditjeidre kerülnek felszámításra, a modellhasználattól elkülönítve.",
+      "priceUnavailable": "Az ár nem érhető el"
     }
   },
   "securityAgent": {
@@ -2407,6 +2493,10 @@
       "openSettingsToReview": "Nyisd meg a Beállításokat az áttekintéshez",
       "profileSelection": "Profil kiválasztása",
       "profileLayerAccessibility": "{{label}}: {{detail}}",
+      "eligibilityLimitedTitle": "Ingyenes modellek érhetők el",
+      "eligibilityLimitedDescription": "Az egyenleged: {{balance}}. A Cloud Agentnek legalább {{minimum}} szükséges az összes modell használatához; az ingyenes és a saját kulcsos (BYOK) modellek továbbra is elérhetők.",
+      "limitedAccessModelBlocked": "A kiválasztott modell kreditet igényel. A kezdéshez válassz ingyenes vagy BYOK modellt.",
+      "limitedAccessPinnedModelBlocked": "Ez az ügynök fizetős modellt használ. A kezdéshez válassz ingyenes vagy BYOK modellt, vagy egy másik ügynököt.",
       "githubIdentityHintBody": "Véglegesíts a saját nevedben a Kilo bot helyett.",
       "githubIdentityHintConnect": "Identitás beállítása",
       "githubIdentityHintDismiss": "Identitási tipp elrejtése"
@@ -2497,7 +2587,9 @@
     "partRenderer": {
       "updatedFileCount_one": "{{displayCount}} fájl frissült.",
       "updatedFileCount": "{{displayCount}} fájl frissítése megtörtént.",
-      "updatedFileCount_other": "{{displayCount}} fájl frissítése megtörtént."
+      "updatedFileCount_other": "{{displayCount}} fájl frissítése megtörtént.",
+      "subtask": "Részfeladat",
+      "subtaskPrompt": "Utasítás: {{prompt}}"
     },
     "toolCard": {
       "accessibility": "{{label}} eszköz, {{status}}",
@@ -2644,7 +2736,13 @@
         "header": "Címsor",
         "question": "Kérdés",
         "options": "Lehetőségek"
-      }
+      },
+      "fileDiagnostics": "Fájldiagnosztika",
+      "diagnosticError": "Hiba",
+      "loadingFullOutput": "Előnézet látható. A teljes kimenet betöltése…",
+      "fullOutputUnavailable": "A teljes kimenet már nem érhető el. Előnézet látható.",
+      "fullOutputTooLarge": "A teljes kimenet túl nagy ahhoz, hogy itt megjelenjen. Előnézet látható.",
+      "fullOutputFailed": "Nem sikerült betölteni a teljes kimenetet. Előnézet látható."
     },
     "messageErrorBoundary": {
       "failedToRender": "Nem sikerült megjeleníteni a tartalmat."
@@ -3111,6 +3209,12 @@
     },
     "childSessionCallback": {
       "resultTruncated": "Az eredmény csonkolva."
+    },
+    "runtimeContinuation": {
+      "title": "Automatikus folytatás",
+      "interrupted": "Az előző válasz megszakadt.",
+      "restarted": "A kiszolgáló újraindult, miközben az ügynök dolgozott.",
+      "output-limit": "A válasz elérte a kimeneti tokenkorlátot."
     }
   },
   "bootstrap": {
@@ -3327,7 +3431,51 @@
     "productsUnavailablePlay": "A Google Play termékek nem érhetők el",
     "purchaseDifferentAccountPlay": "Ez a Google Play-vásárlás nincs összekapcsolva a Kilo-fiókoddal. Jelentkezz be a vásárlásra használt Google-fiókba, majd próbáld újra.",
     "purchaseMissingPurchaseToken": "A Google Play-vásárlás nem tartalmazott vásárlási tokent.",
-    "shareReferral": "Ajánlás megosztása"
+    "shareReferral": "Ajánlás megosztása",
+    "referrals": {
+      "appliedBonusValue": "Alkalmazott bónusz értéke",
+      "appliedRewards": "Alkalmazott jutalmak",
+      "eligibilityActiveDescription": "Most megoszthatod. A megszerzett jutalmak függőben maradnak a következő jogosult személyes havi Kilo Pass-alapkiadásig, majd a legrégebbi függőben lévő jutalom automatikusan alkalmazódik.",
+      "eligibilityActiveTitle": "Készen állsz a következő jogosult havi kiadásra.",
+      "eligibilityInactiveDescription": "Továbbra is megoszthatod. A megszerzett jutalmak függőben maradnak, amíg létre nem jön egy jogosult személyes havi Kilo Pass-alapkiadás, majd a legrégebbi függőben lévő jutalom automatikusan alkalmazódik.",
+      "eligibilityInactiveTitle": "A jutalmak függőben maradnak, amíg a havi Kilo Pass-od aktiválódik.",
+      "eligibilityLabel": "Jogosultság",
+      "eligibilityNoPassDescription": "Minden jutalom automatikusan alkalmazódik a következő jogosult havi kreditbónuszodra, ha aktív havi Kilo Pass-od van.",
+      "eligibilityNoPassTitle": "Bármely Kilo-felhasználó ajánlhat — a jutalomhoz aktív Kilo Pass szükséges.",
+      "eligibilityPausedDescription": "A lemondott vagy szüneteltetett csomagok esetében a megszerzett jutalmak függőben maradnak, amíg a havi passz folytatódik vagy megújul egy jogosult alapkiadással, majd a legrégebbi függőben lévő jutalom automatikusan alkalmazódik.",
+      "eligibilityPausedTitle": "A jutalmak a következő jogosult havi kiadásodra várnak.",
+      "eligibilityYearlyDescription": "Továbbra is megoszthatod és gyűjthetsz. A függőben lévő jutalmak csak egy jövőbeli jogosult havi Kilo Pass-kiadásra alkalmazódnak automatikusan.",
+      "eligibilityYearlyTitle": "Az éves csomagok még nem tudnak ajánlási jutalmakat alkalmazni.",
+      "errorTitle": "Nem sikerült betölteni az ajánlási jutalmakat",
+      "historyLabel": "Jutalomelőzmények",
+      "loadingLabel": "Kilo Pass ajánlási jutalmak betöltése",
+      "noRewardsDescription": "Oszd meg a Kilo Pass ajánlási linkedet, hogy egy jövőbeli havi bónuszt szerezz, amely függőben marad, amíg automatikusan alkalmazódik.",
+      "noRewardsTitle": "Még nincsenek ajánlási jutalmak",
+      "pendingBonusValue": "Függőben lévő bónusz értéke",
+      "pendingRewards": "Függőben lévő jutalmak",
+      "referrerCapReachedDescription": "{{granted}} / {{limit}} ajánlói jutalom jóváírva. Továbbra is megoszthatod — a jogosult meghívottak még mindig megszerezhetik a jutalmukat, de te már nem kapsz újabb ajánlói jutalmat.",
+      "referrerCapReachedTitle": "Elérted az ajánlási jutalom korlátját",
+      "referrerRewardsGranted": "Jóváírt ajánlói jutalmak",
+      "referrerRewardsGrantedValue": "{{granted}} / {{limit}}",
+      "rewardApplied": "Alkalmazva: {{date}}",
+      "rewardEarned": "Megszerezve: {{date}}",
+      "rewardExpires": "Lejár: {{date}}",
+      "rewardReviewRequired": "A jutalom módosítása előtt ügyfélszolgálati ellenőrzés szükséges.",
+      "roleReferee": "Az általad használt ajánlás",
+      "roleReferrer": "Az általad megosztott ajánlás",
+      "rowTitle": "Ajánlási jutalmak",
+      "statusApplied": "Alkalmazva",
+      "statusCanceled": "Jutalom törölve",
+      "statusExpired": "Lejárt jutalom",
+      "statusPending": "Kiadásra vár",
+      "statusReviewRequired": "Ellenőrzés szükséges",
+      "statusReversed": "Visszavonva",
+      "summaryLabel": "Jutalom összegzése",
+      "tierUnknown": "Kilo Pass-csomag",
+      "title": "Kilo Pass ajánlások",
+      "totalBonusValue": "Teljes bónuszérték",
+      "totalRewards": "Összes jutalom"
+    }
   },
   "consent": {
     "kilo": "Kilo",
@@ -4980,7 +5128,8 @@
     "metadataFailureProvider": "szolgáltatói hiba",
     "metadataFailureTool": "eszközhiba",
     "metadataStopped": "Az utolsó kör leállítva",
-    "metadataFailureOther": "meghatározatlan hiba"
+    "metadataFailureOther": "meghatározatlan hiba",
+    "capped": "A legutóbbi jelentések láthatók."
   },
   "systemSearch": {
     "couldNotOpenResult": "Nem sikerült megnyitni ezt a keresési találatot"
@@ -5069,7 +5218,28 @@
     },
     "topProjects": "Leggyakoribb projektek",
     "topUsers": "Leggyakoribb felhasználók",
-    "unattributed": "Nincs hozzárendelve"
+    "unattributed": "Nincs hozzárendelve",
+    "activeUsers": "Aktív felhasználók",
+    "activeBots": "Aktív botok",
+    "activeBotsCount_one": "+ {{displayCount}} db bot",
+    "activeBotsCount_other": "+ {{displayCount}} bot",
+    "featureAdoption": {
+      "title": "Funkciók bevezetése",
+      "description": "Nézd meg, mely szervezeti funkciók vannak konfigurálva, vagy melyeket használtak már.",
+      "featuresAdopted": "bevezetett funkció",
+      "progressA11y": "{{percent}}% funkció bevezetve",
+      "emptyTitle": "Még nincs adat a funkciók bevezetéséről",
+      "emptyDescription": "A bevezetési részletek akkor jelennek meg, ha a szervezet konfigurál vagy használ egy Enterprise-funkciót.",
+      "notEnabled": "Nincs engedélyezve",
+      "notUsed": "Nincs használatban",
+      "sourceControlTitle": "Verziókezelés",
+      "sourceControlDescription": "Kapcsold össze a GitHubot vagy a GitLabot, hogy a tárolókat és a fejlesztési munkafolyamatokat behozd a Kilo alkalmazásba.",
+      "codeReviewerDescription": "Futtass AI-támogatott átvizsgálásokat pull requesteken vagy merge requesteken.",
+      "securityAgentDescription": "Figyeld a tárolókat biztonsági találatok és javítási lehetőségek szempontjából.",
+      "teamWorkflowTitle": "Csapatmunkafolyamat",
+      "teamWorkflowDescription": "Kapcsold össze a Slacket, a Discordot vagy a Lineart, hogy a Kilo bekerüljön a csapatod munkafolyamatába.",
+      "cloudAgentDescription": "Indíts egy Cloud Agent-munkamenetet a szervezeti fejlesztési munkához."
+    }
   },
   "integrations": {
     "title": "Integrációk",
@@ -5125,6 +5295,7 @@
     "triggers": {
       "title": "Triggerek és webhookok",
       "subtitle": "Automatizálja a Cloud Agent futtatásait webhookhívásból vagy ütemezésből.",
+      "capped": "A legutóbbi triggerek láthatók.",
       "new": "Új trigger",
       "create": "Hozzon létre triggert",
       "emptyTitle": "Még nincsenek triggerek",
@@ -5202,7 +5373,18 @@
         "authHeaderRequired": "Adja meg a fejléc nevét.",
         "authSecretRequired": "Adja meg a megosztott titkot.",
         "authSecretTooShort": "Használjon legalább 16 karaktert."
-      }
+      },
+      "skipIfRunning": "Kihagyás, ha egy korábbi futtatás még folyamatban van",
+      "skipIfRunningDescriptionWebhook": "Amíg egy futtatás folyamatban van, a webhookkérések nyugtázásra és kihagyásra kerülnek.",
+      "skipIfRunningDescriptionScheduled": "Az ütemezett futtatások kimaradnak, amíg az aktuális futtatás be nem fejeződik.",
+      "sandboxHelp": "Az Automatikus a Cloud Agent-tároló és a szervezeti alapértelmezéseket használja. A homokozó kiválasztása hatással lehet a Compute-díjakra.",
+      "sandboxLoading": "Homokozóbeállítások betöltése...",
+      "sandboxLoadFailed": "Nem sikerült betölteni a homokozóbeállításokat. Próbálja újra a homokozó módosításához, vagy válassza az Automatikust.",
+      "sandboxUnavailableSaved": "A mentett homokozó már nem érhető el. Megmarad, hacsak nem választ egy másik homokozót vagy az Automatikust.",
+      "sandboxUnavailableSelected": "A kiválasztott homokozó nem érhető el. Válasszon másik homokozót vagy az Automatikust.",
+      "sandboxRetry": "Homokozóbeállítások újrapróbálása",
+      "sandboxDedicatedLegacy": "Dedikált Standard (örökölt)",
+      "sandboxUnavailableSuffix": "(nem elérhető)"
     }
   },
   "sessionShare": {
@@ -5331,7 +5513,28 @@
     "autoRoutingModeDescription": "Válassza a Legjobb pontosság dolláronként, a Legjobb pontosság vagy a Legolcsóbb lehetőséget, illetve örökölje az egyes tagok módját.",
     "customRoutersTitle": "Egyéni útválasztók",
     "customRoutersDescription": "Irányítsa a kéréseket az Ön által választott modellek készletén keresztül, belépési állapottal és benchmark-előrehaladással.",
-    "openAutoRouting": "Automatikus útvonalválasztás megnyitása"
+    "openAutoRouting": "Automatikus útvonalválasztás megnyitása",
+    "enableNewModels": "Új modellek engedélyezése alapértelmezés szerint",
+    "enableNewModelsNote": "A tagok azonnal használhatják az új modelleket, amint egy engedélyezett szolgáltató kínálja azokat.",
+    "disableNewModelsNote": "Az új modellek letiltva maradnak, amíg egy adminisztrátor engedélyezi őket a Modellek lapon. Minden új modell szerepel az auditnaplóban.",
+    "newModelsAutoTierRefusal": "Cserélje le az útvonalként vagy tartalékként használt Organization Auto szinteket, mielőtt alapértelmezés szerint letiltaná az új modelleket.",
+    "providersFilteredEmpty": "Nincs a szűrőknek megfelelő szolgáltató.",
+    "providerFiltersTitle": "Szolgáltatói szűrők",
+    "providerFiltersOpen": "Szűrők",
+    "providerFilterNoTraining": "Nincs tanítás",
+    "providerFilterZdr": "Nulla adatmegőrzés (ZDR)",
+    "providerFilterReported": "Jelentett",
+    "providerFilterNotGuaranteed": "Nem garantált",
+    "providerFilterLocation": "Székhely",
+    "providerFilterLocationEmpty": "Nem áll rendelkezésre székhelyinformáció.",
+    "providerFilterChipNoTraining": "Nincs tanítás: {{value}}",
+    "providerFilterChipZdr": "ZDR: {{value}}",
+    "providerFilterChipLocation": "Hely: {{value}}",
+    "providerFilterRemove": "{{filter}} eltávolítása",
+    "providerMetadataError": "A szolgáltató részleteit nem sikerült betölteni.",
+    "providerMetadataErrorDescription": "Próbálja újra a szabályzati jelvények és a székhely szerinti szűrők megtekintéséhez.",
+    "providerBadgeSafetyOnly": "Csak biztonsági célú",
+    "providerBadgeByokRequired": "BYOK szükséges"
   },
   "settingsSearch": {
     "placeholder": "Beállítások keresése",
@@ -5364,7 +5567,14 @@
     "billingDateRenewsAt": "Megújul",
     "attentionPastDue": "A fizetés rendezése szükséges {{date}} előtt.",
     "attentionPendingCancellation": "A hozzáférés {{date}} végéig aktív marad.",
-    "staleRefresh": "Nem sikerült frissíteni a kódolási csomagjaidat."
+    "staleRefresh": "Nem sikerült frissíteni a kódolási csomagjaidat.",
+    "cancelDialogTitle": "Lemondja a(z) {{plan}} csomagot?",
+    "cancelDialogMessage": "A(z) {{plan}} előfizetése {{date}} végéig aktív marad. Ekkor a számlázás leáll, a Kilo törli a telepített {{provider}} kulcsot, ha nem cserélte ki, és visszavonja az ehhez az előfizetéshez kiadott hitelesítő adatot.",
+    "cancelAtPeriodEnd": "Lemondás az időszak végén",
+    "keepSubscription": "Előfizetés megtartása",
+    "cancelled": "A kódolási csomag-előfizetés az időszak végén megszűnik",
+    "detailEmptyTitle": "Az előfizetés nem található",
+    "detailEmptyDescription": "Ez a kódolási csomag-előfizetés már nem elérhető."
   },
   "ssh": {
     "title": "SSH",

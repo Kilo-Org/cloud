@@ -1286,6 +1286,22 @@ export async function handleKiloFacadeRequest(params: {
   authToken?: string;
   deps?: KiloFacadeRequestDeps;
 }): Promise<Response> {
+  return runWithTraceContext(parseTraceContext(params.request.headers), () =>
+    handleKiloFacadeRequestWithTrace(params)
+  );
+}
+
+async function handleKiloFacadeRequestWithTrace(params: {
+  request: Request;
+  env: Env;
+  /** The invocation's context for background cleanup and secret bundle revalidation. */
+  ctx?: SecretsExecutionContext;
+  userId: string;
+  /** A hosted CLI token's tenant; every session it reaches must belong to it. */
+  tenant?: HostedTenant;
+  authToken?: string;
+  deps?: KiloFacadeRequestDeps;
+}): Promise<Response> {
   const { request, env, ctx, userId, tenant, authToken, deps } = params;
   const url = new URL(request.url);
   const kiloPath = kiloRelativePath(url.pathname);
@@ -1863,19 +1879,17 @@ export class UserKiloFacade extends DurableObject<Env> implements KiloFacadeGlob
     const authToken = request.headers.get(KILO_FACADE_AUTH_TOKEN_HEADER) ?? undefined;
     const tenant = request.headers.get(KILO_FACADE_TENANT_HEADER);
 
-    return runWithTraceContext(parseTraceContext(request.headers), () =>
-      handleKiloFacadeRequest({
-        request,
-        env: this.env,
-        ctx: this.ctx,
-        userId,
-        ...(tenant === null
-          ? {}
-          : { tenant: { organizationId: tenant === 'personal' ? null : tenant } }),
-        authToken,
-        deps: { globalEvents: this, reserveEventStream: () => this.reserveEventStream() },
-      })
-    );
+    return handleKiloFacadeRequest({
+      request,
+      env: this.env,
+      ctx: this.ctx,
+      userId,
+      ...(tenant === null
+        ? {}
+        : { tenant: { organizationId: tenant === 'personal' ? null : tenant } }),
+      authToken,
+      deps: { globalEvents: this, reserveEventStream: () => this.reserveEventStream() },
+    });
   }
 
   /** Counts a stream that is not a subscriber against the same per-user limit. */

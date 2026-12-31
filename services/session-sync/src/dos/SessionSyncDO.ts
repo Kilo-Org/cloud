@@ -64,7 +64,7 @@ import { migrationsCurrent } from './migrations';
 import { diagnostic, metricsEnabled, phase, syncPhase, type DiagnosticOperation } from '../metrics';
 import * as notifications from './session-sync/notifications';
 import { publishNotification } from '../notifications/publish';
-import { parseTraceparent, validateTracestate, type TraceContext } from '../trace';
+import { tracedRpc, type RpcTraceMetadata } from '../trace';
 import type { SessionNotification } from '../notifications/protocol';
 
 const PURGE_RETRY_MS = 60_000;
@@ -176,73 +176,6 @@ function parseBatch(body: string) {
     }
   }
   return parse(batchRequestSchema, value);
-}
-
-type RpcTraceMetadata = { traceparent?: unknown; tracestate?: unknown };
-
-/** Revalidate RPC metadata at the object boundary and derive the trace id from traceparent. */
-function parseRpcTraceMetadata(metadata: unknown): TraceContext | undefined {
-  if (typeof metadata !== 'object' || metadata === null || Array.isArray(metadata)) {
-    return undefined;
-  }
-  const carrier = metadata as Record<string, unknown>;
-  const traceparent = parseTraceparent(
-    typeof carrier['traceparent'] === 'string' ? carrier['traceparent'] : null
-  );
-  if (!traceparent) return undefined;
-  const rawTracestate = carrier['tracestate'];
-  const tracestate = validateTracestate(typeof rawTracestate === 'string' ? rawTracestate : null);
-  return {
-    traceparent: traceparent.traceparent,
-    ...(tracestate === undefined ? {} : { tracestate }),
-    traceId: traceparent.traceId,
-  };
-}
-
-function newSpanId(parentSpanId: string): string {
-  const bytes = new Uint8Array(8);
-  for (;;) {
-    crypto.getRandomValues(bytes);
-    const spanId = Array.from(bytes, byte => byte.toString(16).padStart(2, '0')).join('');
-    if (spanId !== parentSpanId && spanId !== '0000000000000000') return spanId;
-  }
-}
-
-/** Emits one bounded span log for a traced invocation without changing its result or failure. */
-async function tracedRpc<T>(
-  operation: DiagnosticOperation,
-  rpcMetadata: unknown,
-  invoke: () => Promise<Result<T>>
-): Promise<Result<T>> {
-  const trace = parseRpcTraceMetadata(rpcMetadata);
-  if (!trace) return invoke();
-  const parentSpanId = trace.traceparent.split('-')[2] ?? '';
-  const spanId = newSpanId(parentSpanId);
-  const started = performance.now();
-  try {
-    const result = await invoke();
-    console.log({
-      event: 'session_sync_do_rpc_span',
-      operation,
-      traceId: trace.traceId,
-      parentSpanId,
-      spanId,
-      durationMs: performance.now() - started,
-      outcome: result.ok ? 'ok' : result.error.code,
-    });
-    return result;
-  } catch (error) {
-    console.log({
-      event: 'session_sync_do_rpc_span',
-      operation,
-      traceId: trace.traceId,
-      parentSpanId,
-      spanId,
-      durationMs: performance.now() - started,
-      outcome: 'error',
-    });
-    throw error;
-  }
 }
 
 /**
@@ -676,7 +609,14 @@ export class SessionSyncDO extends DurableObject<Env> {
   }
 
   /** Live tickets can only be minted for a non-deleted, owner-authorized session. */
-  async authorizeLive(input: unknown): Promise<Result<{ role: 'owner' }>> {
+  async authorizeLive(
+    input: unknown,
+    rpcMetadata?: RpcTraceMetadata
+  ): Promise<Result<{ role: 'owner' }>> {
+    return tracedRpc('authorizeLive', rpcMetadata, () => this.authorizeLiveImpl(input));
+  }
+
+  private async authorizeLiveImpl(input: unknown): Promise<Result<{ role: 'owner' }>> {
     const parsed = parse(stateInput, input);
     if (!parsed.ok) return parsed;
     const { principal, sessionID } = parsed.value;
@@ -1238,7 +1178,18 @@ export class SessionSyncDO extends DurableObject<Env> {
    * happen before the row, so a session that boots later is always accounted for. An identical
    * binding replays as a no-op; anything else fails closed.
    */
-  async precreateHostedSession(input: unknown): Promise<Result<HostedPrecreateResponse>> {
+  async precreateHostedSession(
+    input: unknown,
+    rpcMetadata?: RpcTraceMetadata
+  ): Promise<Result<HostedPrecreateResponse>> {
+    return tracedRpc('precreateHostedSession', rpcMetadata, () =>
+      this.precreateHostedSessionImpl(input)
+    );
+  }
+
+  private async precreateHostedSessionImpl(
+    input: unknown
+  ): Promise<Result<HostedPrecreateResponse>> {
     const parsed = parse(precreateInput, input);
     if (!parsed.ok) return parsed;
     const { sessionID, request } = parsed.value;
@@ -1321,7 +1272,18 @@ export class SessionSyncDO extends DurableObject<Env> {
    * Compare-and-set producer replacement. The returned epoch authorizes the next allocation; the
    * persisted transition id makes a lost reply replayable without a second increment.
    */
-  async advanceProducerLease(input: unknown): Promise<Result<HostedLeaseAdvanceResponse>> {
+  async advanceProducerLease(
+    input: unknown,
+    rpcMetadata?: RpcTraceMetadata
+  ): Promise<Result<HostedLeaseAdvanceResponse>> {
+    return tracedRpc('advanceProducerLease', rpcMetadata, () =>
+      this.advanceProducerLeaseImpl(input)
+    );
+  }
+
+  private async advanceProducerLeaseImpl(
+    input: unknown
+  ): Promise<Result<HostedLeaseAdvanceResponse>> {
     const parsed = parse(advanceLeaseInput, input);
     if (!parsed.ok) return parsed;
     const { sessionID, request } = parsed.value;
@@ -1347,7 +1309,16 @@ export class SessionSyncDO extends DurableObject<Env> {
   }
 
   /** Hosted rename, status and activity authority; each change is the caller's decision. */
-  async updateHostedMetadata(input: unknown): Promise<Result<HostedSessionResponse>> {
+  async updateHostedMetadata(
+    input: unknown,
+    rpcMetadata?: RpcTraceMetadata
+  ): Promise<Result<HostedSessionResponse>> {
+    return tracedRpc('updateHostedMetadata', rpcMetadata, () =>
+      this.updateHostedMetadataImpl(input)
+    );
+  }
+
+  private async updateHostedMetadataImpl(input: unknown): Promise<Result<HostedSessionResponse>> {
     const parsed = parse(metadataInput, input);
     if (!parsed.ok) return parsed;
     const { sessionID, request } = parsed.value;
@@ -1382,7 +1353,14 @@ export class SessionSyncDO extends DurableObject<Env> {
    * the relay, tenant admission and R2 content. A repeated call reports the existing tombstone.
    * An authorized journal entry must still match the session's exact Cloud Agent binding.
    */
-  async deleteHostedSession(input: unknown): Promise<Result<HostedSessionResponse>> {
+  async deleteHostedSession(
+    input: unknown,
+    rpcMetadata?: RpcTraceMetadata
+  ): Promise<Result<HostedSessionResponse>> {
+    return tracedRpc('deleteHostedSession', rpcMetadata, () => this.deleteHostedSessionImpl(input));
+  }
+
+  private async deleteHostedSessionImpl(input: unknown): Promise<Result<HostedSessionResponse>> {
     const parsed = parse(deleteHostedInput, input);
     if (!parsed.ok) return parsed;
     const { sessionID, request } = parsed.value;

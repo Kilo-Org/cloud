@@ -18,6 +18,8 @@ jest.mock('@tanstack/react-query', () => ({
 jest.mock('@/lib/trpc/utils', () => ({
   useTRPC: () => ({
     organizations: {
+      getSummary: { queryKey: () => ['organization-summary', 'org-1'] },
+      getPaymentSummary: { queryKey: () => ['organization-payment-summary', 'org-1'] },
       settings: {
         getGatewaySettings: { queryKey: () => ['gateway-settings'] },
         listAvailableModels: { pathKey: () => ['available-models'] },
@@ -138,6 +140,12 @@ describe('AdvancedPoliciesTab', () => {
       queryKey: ['providers-and-models-summary'],
     });
     expect(mockInvalidateQueries).toHaveBeenCalledWith({ queryKey: ['model-selector-list'] });
+    expect(mockInvalidateQueries).toHaveBeenCalledWith({
+      queryKey: ['organization-summary', 'org-1'],
+    });
+    expect(mockInvalidateQueries).toHaveBeenCalledWith({
+      queryKey: ['organization-payment-summary', 'org-1'],
+    });
   });
 
   it('invalidates the model lists and summary after saving the new models policy', async () => {
@@ -157,5 +165,11 @@ describe('AdvancedPoliciesTab', () => {
       queryKey: ['providers-and-models-summary'],
     });
     expect(mockInvalidateQueries).toHaveBeenCalledWith({ queryKey: ['model-selector-list'] });
+    expect(mockInvalidateQueries).toHaveBeenCalledWith({
+      queryKey: ['organization-summary', 'org-1'],
+    });
+    expect(mockInvalidateQueries).toHaveBeenCalledWith({
+      queryKey: ['organization-payment-summary', 'org-1'],
+    });
   });
 });

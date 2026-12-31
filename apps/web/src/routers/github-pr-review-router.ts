@@ -12,6 +12,7 @@ import { db } from '@kilocode/web-shared/lib/drizzle';
 import { user_terms_acceptances, type OperationLedgerRow } from '@kilocode/db/schema';
 import { buildPrOperationSettledOutboxEvent } from '@kilocode/app-shared/analytics';
 import {
+  CommentKindSchema,
   OPERATION_IN_PROGRESS_MESSAGE,
   OPERATION_KEY_REUSE_MISMATCH_MESSAGE as PR_OPERATION_KEY_REUSE_MISMATCH_MESSAGE,
   OPERATION_PERSISTENCE_FAILED_MESSAGE as PR_LEDGER_PERSISTENCE_FAILED_MESSAGE,
@@ -180,8 +181,6 @@ const AddIssueCommentInput = ownerRepoSchema
 // A posted PR comment is either an inline review comment (`pulls.*`) or a PR
 // conversation/issue comment (`issues.*`). The two endpoints take the same
 // `comment_id`, so the client only has to say which kind it is editing.
-const CommentKindSchema = z.enum(['review', 'conversation']);
-
 const UpdateCommentInput = ownerRepoSchema
   .extend({
     number: prNumberSchema,
@@ -1127,53 +1126,152 @@ export async function fetchAllThreadsComments(args: {
     return { commentsByThread: collected, truncated: budget.truncated };
   }
 
-  // Each outer pass advances every thread that still has a bounded follow-up
-  // page; threads are grouped into sequential batches so overflow bursts never
-  // fan out into one request per thread.
-  const overflow: Array<{ state: ThreadCommentsState; threadId: string; cursor: string }> = [];
-  for (;;) {
-    if (budget.truncated) break;
-    assertNotAborted(signal);
-    overflow.length = 0;
-    for (let index = 0; index < states.length; index += 1) {
-      const state = states[index];
-      const thread = threads[index];
-      if (
-        !state ||
-        !thread ||
-        !state.hasNext ||
-        !state.cursor ||
-        state.pagesLoaded >= REVIEW_THREAD_COMMENTS_MAX_PAGES
-      ) {
-        continue;
-      }
-      overflow.push({ state, threadId: thread.id, cursor: state.cursor });
-    }
-    if (overflow.length === 0) break;
-    for (let offset = 0; offset < overflow.length; offset += REVIEW_THREAD_COMMENTS_BATCH_SIZE) {
+  // This controller cancels speculative follow-up requests when the walk
+  // finishes, truncates, or fails without aborting any sibling leg that
+  // supplied `signal`.
+  const walkController = new AbortController();
+  const forwardOuterAbort = () => walkController.abort(signal?.reason);
+  if (signal?.aborted) {
+    walkController.abort(signal?.reason);
+  } else {
+    signal?.addEventListener('abort', forwardOuterAbort, { once: true });
+  }
+
+  const MAX_CONCURRENT_BATCHES = 3;
+  type BatchOutcome =
+    | { ok: true; connections: Array<GraphQlCommentConnection | null> }
+    | { ok: false; error: unknown };
+  type BatchRun = { offset: number; end: number; outcome: Promise<BatchOutcome> };
+
+  try {
+    // Each outer pass advances every thread that still has a bounded follow-up
+    // page; threads are grouped into batches of at most five and at most three
+    // batches run concurrently. Results are applied in original batch and
+    // thread order so the shared byte budget and comment order stay
+    // deterministic.
+    const overflow: Array<{ state: ThreadCommentsState; threadId: string; cursor: string }> = [];
+    for (;;) {
       if (budget.truncated) break;
       assertNotAborted(signal);
-      const end = Math.min(offset + REVIEW_THREAD_COMMENTS_BATCH_SIZE, overflow.length);
-      const requests = new Array<{ threadId: string; cursor: string }>(end - offset);
-      for (let index = offset; index < end; index += 1) {
-        const entry = overflow[index];
-        if (!entry) continue;
-        requests[index - offset] = { threadId: entry.threadId, cursor: entry.cursor };
+      overflow.length = 0;
+      for (let index = 0; index < states.length; index += 1) {
+        const state = states[index];
+        const thread = threads[index];
+        if (
+          !state ||
+          !thread ||
+          !state.hasNext ||
+          !state.cursor ||
+          state.pagesLoaded >= REVIEW_THREAD_COMMENTS_MAX_PAGES
+        ) {
+          continue;
+        }
+        overflow.push({ state, threadId: thread.id, cursor: state.cursor });
       }
-      const connections = await fetchThreadCommentsBatchPage({ octokit, requests, signal });
-      for (let index = offset; index < end; index += 1) {
-        const entry = overflow[index];
-        if (!entry) continue;
-        entry.state.pagesLoaded += 1;
-        advanceThreadCommentsState(entry.state, connections[index - offset] ?? null, budget);
+      if (overflow.length === 0) break;
+
+      const batches: Array<{
+        offset: number;
+        end: number;
+        requests: Array<{ threadId: string; cursor: string }>;
+      }> = [];
+      for (let offset = 0; offset < overflow.length; offset += REVIEW_THREAD_COMMENTS_BATCH_SIZE) {
+        const end = Math.min(offset + REVIEW_THREAD_COMMENTS_BATCH_SIZE, overflow.length);
+        const requests = new Array<{ threadId: string; cursor: string }>(end - offset);
+        for (let index = offset; index < end; index += 1) {
+          const entry = overflow[index];
+          if (!entry) continue;
+          requests[index - offset] = { threadId: entry.threadId, cursor: entry.cursor };
+        }
+        batches.push({ offset, end, requests });
+      }
+
+      const runs: BatchRun[] = [];
+      let nextBatch = 0;
+      let active = 0;
+      let launchStopped = false;
+      const launchMore = () => {
+        while (
+          !launchStopped &&
+          active < MAX_CONCURRENT_BATCHES &&
+          nextBatch < batches.length &&
+          !budget.truncated &&
+          !walkController.signal.aborted
+        ) {
+          const batch = batches[nextBatch];
+          nextBatch += 1;
+          if (!batch) break;
+          active += 1;
+          const outcome = fetchThreadCommentsBatchPage({
+            octokit,
+            requests: batch.requests,
+            signal: walkController.signal,
+          }).then(
+            (connections): BatchOutcome => ({ ok: true, connections }),
+            (error): BatchOutcome => ({ ok: false, error })
+          );
+          // `outcome` never rejects; this callback only tracks the window.
+          // Replacements launch only as outcomes are processed in order so a
+          // byte cutoff or failure stops further speculative work.
+          void outcome.then(() => {
+            active -= 1;
+          });
+          runs.push({ offset: batch.offset, end: batch.end, outcome });
+        }
+        if (budget.truncated || walkController.signal.aborted) {
+          launchStopped = true;
+        }
+      };
+
+      launchMore();
+      let processed = 0;
+      while (processed < runs.length) {
+        if (budget.truncated) {
+          launchStopped = true;
+          walkController.abort();
+          break;
+        }
+        assertNotAborted(signal);
+        const run = runs[processed];
+        processed += 1;
+        if (!run) break;
+        const outcome = await run.outcome;
+        if (budget.truncated) {
+          launchStopped = true;
+          walkController.abort();
+          break;
+        }
+        if (!outcome.ok) {
+          launchStopped = true;
+          walkController.abort();
+          throw outcome.error;
+        }
+        for (let index = run.offset; index < run.end; index += 1) {
+          const entry = overflow[index];
+          if (!entry) continue;
+          entry.state.pagesLoaded += 1;
+          advanceThreadCommentsState(
+            entry.state,
+            outcome.connections[index - run.offset] ?? null,
+            budget
+          );
+        }
+        if (budget.truncated) {
+          launchStopped = true;
+          walkController.abort();
+        }
+        launchMore();
       }
     }
+    // Any thread left with a next page after the loop reached the ceiling.
+    return {
+      commentsByThread: collected,
+      truncated: budget.truncated || states.some(state => state.hasNext),
+    };
+  } finally {
+    signal?.removeEventListener('abort', forwardOuterAbort);
+    walkController.abort();
   }
-  // Any thread left with a next page after the loop reached the ceiling.
-  return {
-    commentsByThread: collected,
-    truncated: budget.truncated || states.some(state => state.hasNext),
-  };
 }
 
 async function fetchConversationCommentsPage(args: {
@@ -2025,22 +2123,31 @@ async function runMergeWrite(
   octokit: ReturnType<typeof createGitHubPrReviewOctokit>,
   input: z.infer<typeof MergePullRequestInput>
 ): Promise<MergeWriteResult> {
-  const prResp = await octokit.pulls.get({
-    owner: input.owner,
-    repo: input.repo,
-    pull_number: input.number,
-  });
-  const pr = prResp.data;
-  const headRepo = pr.head?.repo ?? null;
-  const baseRepo = pr.base?.repo ?? null;
-  const sameRepo =
-    headRepo !== null &&
-    baseRepo !== null &&
-    typeof headRepo.id === 'number' &&
-    typeof baseRepo.id === 'number' &&
-    headRepo.id === baseRepo.id;
-  const fetchedHeadSha = typeof pr.head?.sha === 'string' ? pr.head.sha : null;
-  const headRefName = typeof pr.head?.ref === 'string' ? pr.head.ref : null;
+  // The pre-merge authoritative read only supplies deletion safety data. When
+  // branch deletion is disabled the merge proceeds directly under its
+  // expectedHeadSha fence without an extra provider round trip.
+  const deletionContext = input.deleteBranch
+    ? await (async () => {
+        const prResp = await octokit.pulls.get({
+          owner: input.owner,
+          repo: input.repo,
+          pull_number: input.number,
+        });
+        const pr = prResp.data;
+        const headRepo = pr.head?.repo ?? null;
+        const baseRepo = pr.base?.repo ?? null;
+        return {
+          sameRepo:
+            headRepo !== null &&
+            baseRepo !== null &&
+            typeof headRepo.id === 'number' &&
+            typeof baseRepo.id === 'number' &&
+            headRepo.id === baseRepo.id,
+          fetchedHeadSha: typeof pr.head?.sha === 'string' ? pr.head.sha : null,
+          headRefName: typeof pr.head?.ref === 'string' ? pr.head.ref : null,
+        };
+      })()
+    : null;
 
   const params = buildMergePullRequestParams({
     owner: input.owner,
@@ -2058,10 +2165,11 @@ async function runMergeWrite(
   }
   if (
     !input.deleteBranch ||
-    !sameRepo ||
-    headRefName === null ||
-    fetchedHeadSha === null ||
-    fetchedHeadSha !== input.expectedHeadSha
+    deletionContext === null ||
+    !deletionContext.sameRepo ||
+    deletionContext.headRefName === null ||
+    deletionContext.fetchedHeadSha === null ||
+    deletionContext.fetchedHeadSha !== input.expectedHeadSha
   ) {
     return { merged: true as const, sha: response.data.sha, branchDeleted: false as const };
   }
@@ -2070,7 +2178,7 @@ async function runMergeWrite(
       buildDeleteRefParams({
         owner: input.owner,
         repo: input.repo,
-        headRef: headRefName,
+        headRef: deletionContext.headRefName,
       })
     );
     return { merged: true as const, sha: response.data.sha, branchDeleted: true as const };
@@ -2561,10 +2669,7 @@ export const githubPrReviewRouter = createTRPCRouter({
               0,
               REVIEW_THREADS_MAX_BYTES - reviewThreadsEnvelopeByteLength(nextCursor)
             );
-            const initialConversationBytes = conversationState.comments.reduce(
-              (total, comment) => total + serializedCommentByteSize(comment),
-              0
-            );
+            const initialConversationBytes = conversationState.budget.usedBytes;
             const retainedThreads = retainThreadsWithinByteBudget(
               connection.nodes,
               Math.max(0, contentBudget - initialConversationBytes)
@@ -2634,10 +2739,7 @@ export const githubPrReviewRouter = createTRPCRouter({
               signal.removeEventListener('abort', forwardOuterAbort);
             }
 
-            const finalConversationBytes = conversationComments.reduce(
-              (total, comment) => total + serializedCommentByteSize(comment),
-              0
-            );
+            const finalConversationBytes = conversationState.budget.usedBytes;
             let finalRetainedThreads = retainedThreads;
             let finalCommentsByThread = allThreadComments.commentsByThread;
             let threadCommentsTruncated = allThreadComments.truncated;

@@ -88,11 +88,11 @@ describe('GET /api/cron/microdollar-usage-backfill', () => {
       'microdollar-usage-backfill',
       expect.any(Number),
       expect.any(Function),
-      { waitMs: 20_000 }
+      { waitMs: 40_000 }
     );
     const ttlMs = jest.mocked(withCronRunLock).mock.calls[0]?.[1];
     expect(ttlMs).toBeGreaterThan(maxDuration * 1000);
-    expect(20_000 + RUN_BUDGET_MS).toBeLessThan(maxDuration * 1000);
+    expect(maxDuration * 1000 - 40_000 - RUN_BUDGET_MS).toBeGreaterThanOrEqual(20_000);
     expect(runUsageBackfill).not.toHaveBeenCalled();
     expect(backfillEstimate).not.toHaveBeenCalled();
     expect(captureException).not.toHaveBeenCalled();
@@ -104,11 +104,11 @@ describe('GET /api/cron/microdollar-usage-backfill', () => {
     const clock = jest.spyOn(Date, 'now').mockReturnValue(10_000);
     jest.mocked(withCronRunLock).mockImplementationOnce(async (_, __, run) => {
       expect(runUsageBackfill).not.toHaveBeenCalled();
-      clock.mockReturnValue(17_000);
+      clock.mockReturnValue(43_000);
       return { locked: false, value: await run() };
     });
     jest.mocked(runUsageBackfill).mockImplementationOnce(async () => {
-      clock.mockReturnValue(17_100);
+      clock.mockReturnValue(43_100);
       return { status: 'paused' };
     });
     const response = await GET(request(validAuthorization));
@@ -116,10 +116,37 @@ describe('GET /api/cron/microdollar-usage-backfill', () => {
     expect(lastLoggedEvent(logSpy)).toMatchObject({
       event: 'summary',
       status: 'paused',
-      lockWaitMs: 7_000,
-      durationMs: 7_100,
+      lockWaitMs: 33_000,
+      durationMs: 33_100,
     });
   });
+
+  it.each([
+    { lockAcquiredAt: 43_000, expectedBudgetMs: RUN_BUDGET_MS - 33_000 },
+    { lockAcquiredAt: 100_000, expectedBudgetMs: 0 },
+    { lockAcquiredAt: 5_000, expectedBudgetMs: RUN_BUDGET_MS },
+  ])(
+    'passes the remaining $expectedBudgetMs ms budget after waiting until $lockAcquiredAt',
+    async ({ lockAcquiredAt, expectedBudgetMs }) => {
+      jest.spyOn(console, 'log').mockImplementation(() => {});
+      const clock = jest.spyOn(Date, 'now').mockReturnValue(10_000);
+      jest.mocked(withCronRunLock).mockImplementationOnce(async (_, __, run) => {
+        clock.mockReturnValue(lockAcquiredAt);
+        return { locked: false, value: await run() };
+      });
+      jest.mocked(runUsageBackfill).mockResolvedValueOnce({ status: 'paused' });
+
+      const response = await GET(request(validAuthorization));
+
+      expect(response.status).toBe(200);
+      expect(await response.json()).toEqual({ status: 'paused' });
+      expect(runUsageBackfill).toHaveBeenCalledWith(
+        expect.anything(),
+        expect.anything(),
+        expectedBudgetMs
+      );
+    }
+  );
 
   it.each(['replication', 'replica_disabled', 'vacuum'] as const)(
     'logs %s waits without paging or estimating an ETA',
@@ -170,6 +197,11 @@ describe('GET /api/cron/microdollar-usage-backfill', () => {
 
   it('estimates and merges ETA fields only for budget summaries with numeric scanned', async () => {
     const logSpy = jest.spyOn(console, 'log').mockImplementation(() => {});
+    const clock = jest.spyOn(Date, 'now').mockReturnValue(10_000);
+    jest.mocked(withCronRunLock).mockImplementationOnce(async (_, __, run) => {
+      clock.mockReturnValue(43_000);
+      return { locked: false, value: await run() };
+    });
     const summary = {
       status: 'budget',
       batches: 2,
@@ -192,7 +224,7 @@ describe('GET /api/cron/microdollar-usage-backfill', () => {
     expect(response.status).toBe(200);
     expect(await response.json()).toEqual(summary);
     expect(backfillEstimate).toHaveBeenCalledTimes(1);
-    expect(backfillEstimate).toHaveBeenCalledWith(expect.anything(), expect.anything(), 50);
+    expect(backfillEstimate).toHaveBeenCalledWith(expect.anything(), expect.anything(), 50, 33_000);
     expect(lastLoggedEvent(logSpy)).toMatchObject({ ...summary, ...estimate });
     expect(captureException).not.toHaveBeenCalled();
   });

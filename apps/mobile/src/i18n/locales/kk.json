@@ -370,7 +370,9 @@
       "linkAnother": "Басқа провайдерді байланыстыру",
       "linkAnotherSubtitle": "kilo.ai сайтындағы байланыстырылған тіркелгілер бетін ашады",
       "emptyTitle": "Кіру тәсілдері жоқ",
-      "emptyDescription": "Кіру үшін провайдерді байланыстырыңыз."
+      "emptyDescription": "Кіру үшін провайдерді байланыстырыңыз.",
+      "manageConnectedApps": "Байланыстырылған қолданбаларды басқару",
+      "manageConnectedAppsSubtitle": "Тіркелгіңізге байланыстырылған үшінші тарап қолданбаларын тексеріңіз"
     },
     "providerKeys": {
       "title": "Провайдер кілттері",
@@ -463,7 +465,11 @@
         "disableConfirm": "Провайдер модель ID-лерін пайдалану",
         "enabled": "Кілт енді Kilo каталогының модель ID-леріне қызмет көрсетеді",
         "disabled": "Кілт енді провайдер модель ID-леріне қызмет көрсетеді"
-      }
+      },
+      "priority": "Басымдық {{position}}",
+      "moveUp": "{{provider}} жоғары жылжыту",
+      "moveDown": "{{provider}} төмен жылжыту",
+      "reordered": "{{provider}} {{total}} ішінде {{position}} басымдыққа жылжытылды."
     },
     "dataExport": {
       "title": "Деректеріңіз",
@@ -1379,7 +1385,10 @@
       "cancelReasonBitbucketReviewerDisabled": "Code Reviewer Bitbucket үшін өшірілгендіктен, бұл тексеру тоқтатылды. Оны қайта қосып, тексеруді қайта өткізіңіз.",
       "cancelReasonBitbucketPullRequestChanged": "Bitbucket pull request өзгергендіктен, бұл тексеру алмастырылды.",
       "cancelReasonCancelled": "Бұл тексеру тоқтатылды.",
-      "cancelReasonInterrupted": "Бұл тексеру үзілді."
+      "cancelReasonInterrupted": "Бұл тексеру үзілді.",
+      "gitlabCredentialRejected": "Осы тексеруді дайындау барысында GitLab қосылған тіркелгі деректерін қабылдамады.",
+      "selectAttempt": "Талпынысты таңдаңыз",
+      "attemptNumber": "Талпыныс {{number}}"
     },
     "reviewMemory": {
       "title": "Тексеру жады",
@@ -1645,6 +1654,83 @@
       "title": "Түзетілген тексеру ағындарын шешу",
       "githubSubtitle": "Кейінгі тексеру Kilo бұрын анықтаған мәселенің түзетілгенін растаса, сол тексеру ағынын шешіңіз. Бұған PR-ге жарияланатын қолмен тексеру де кіреді. Жауаптары бар ағындар, басқа авторлардың ағындары және нақты дәлелсіз мәселелер ашық күйінде қалады.",
       "gitlabSubtitle": "Кейінгі тексеру Kilo бұрын анықтаған мәселенің түзетілгенін растаса, сол тексеру ағынын шешіңіз. Ағындарды тек автоматты тексерулер шешеді; қолмен тексеру оларды ашық қалдырады. Жауаптары бар ағындар, басқа авторлардың ағындары және нақты дәлелсіз мәселелер ашық күйінде қалады."
+    },
+    "excludedBranches": {
+      "title": "Өткізіп жіберілген негізгі тармақтар",
+      "hint": "Код тексеруші кез келген репозиторийде осы тармақтардан келетін PR сұрауларын автоматты түрде тексермейді. Атаулар дәл және регистрге сезімтал.",
+      "fieldLabel": "Тармақ атауы",
+      "placeholder": "тармақ-атауы",
+      "listLabel": "Өткізіп жіберілген тармақтар",
+      "add": "Қосу",
+      "remove": "{{branch}} тармағын жою",
+      "emptyTitle": "Өткізіп жіберілген тармақтар жоқ",
+      "invalid": "1-255 таңбадан тұратын, бос орынсыз және басқару таңбаларынсыз тармақ атауын пайдаланыңыз.",
+      "limit": "Барлық репозиторийлер бойынша {{max}} тармаққа дейін өткізіп жіберуге болады.",
+      "count_one": "{{displayCount}} тармақ",
+      "count_other": "{{displayCount}} тармақ"
+    },
+    "bitbucketOAuth": {
+      "title": "Bitbucket қосылымы",
+      "attentionTitle": "Bitbucket кіру рұқсаты назар аударуды қажет етеді",
+      "attentionOverviewDescription": "Репозиторийлер қолжетімді болуы үшін бұл Bitbucket қосылымына назар аудару қажет.",
+      "reconnectDescription": "Bitbucket OAuth қосылымы ағымдағы тіркелгі деректерін пайдалана алмайды. Bitbucket-ті Kilo-дан ажыратып, оны OAuth арқылы қайта қосыңыз.",
+      "readOnlyTitle": "Тек оқуға арналған ұйымдық интеграция",
+      "readOnlyWorkspaceSelection": "Сіз Bitbucket қосылымын көре аласыз. Репозиторийлерге кіру қолжетімді болуы үшін ұйым иесі немесе төлем менеджері жұмыс кеңістігін таңдауы қажет.",
+      "readOnlyReconnect": "Сіз Bitbucket қосылымын көре аласыз. Ұйым иесі немесе төлем менеджері Bitbucket-ті ажыратып, оны OAuth арқылы қайта қосуы қажет.",
+      "waitingOtherUserTitle": "Жұмыс кеңістігін таңдау басқа пайдаланушыны күтуде",
+      "waitingOtherUserDescription": "Bitbucket-ті қосқан пайдаланушы ғана жұмыс кеңістігін таңдай алады. Репозиторийлерге кіру қолжетімді болуы үшін олардан оны таңдауды сұраңыз.",
+      "noWorkspacesTitle": "Қолжетімді Bitbucket жұмыс кеңістіктері жоқ",
+      "noWorkspacesDescription": "Bitbucket-ті ажыратып, жұмыс кеңістігіне кіре алатын тіркелгімен OAuth арқылы қайта қосыңыз.",
+      "chooseWorkspaceTitle": "Жұмыс кеңістігін таңдау",
+      "chooseWorkspaceDescription": "Осы Kilo ұйымы пайдаланатын Bitbucket жұмыс кеңістігін таңдаңыз.",
+      "workspaceGroupLabel": "Bitbucket жұмыс кеңістігі",
+      "selectWorkspace": "Жұмыс кеңістігін таңдау",
+      "selectFailed": "Bitbucket жұмыс кеңістігін таңдау мүмкін болмады. Қайталап көріңіз.",
+      "manageConnection": "Қосылымды басқару",
+      "disconnectTitle": "Bitbucket ажыратылсын ба?",
+      "disconnectMessage": "Kilo осы ұйым үшін Bitbucket pull сұрауларын тексеруді тоқтатады. Кез келген уақытта қайта қосуға болады.",
+      "disconnectFailed": "Bitbucket ажырату мүмкін болмады. Қайталап көріңіз."
+    },
+    "gitlabPartialEnable": {
+      "webhookCleanupFailed": "Басқарылатын вебхукті автоматты түрде жою мүмкін болмады; оны GitLab-та жойыңыз немесе вебхуктерді қайта синхрондаңыз.",
+      "followUp": "GitLab-тағы кіру рұқсаттарын немесе жоба баптауларын түзетіп, оларды қайта таңдап, сақтаңыз.",
+      "toast_other": "Код тексеруші қосылды; {{count}} репозиторий өшірілді. Төмендегі мәліметтерді қараңыз.",
+      "title_other": "Код тексерушісін қосу кезінде {{count}} репозиторий өшірілді",
+      "description_one": "Код тексерушісі сіз таңдаған басқа репозиторийлер үшін қосулы. Төмендегі репозиторийді баптау мүмкін болмады және ол таңдауыңыздан алынып тасталды:",
+      "description_other": "Код тексерушісі сіз таңдаған басқа репозиторийлер үшін қосулы. Төмендегі репозиторийлерді баптау мүмкін болмады және олар таңдауыңыздан алынып тасталды:",
+      "toast_one": "Код тексеруші қосылды; {{count}} репозиторий өшірілді. Төмендегі мәліметтерді қараңыз.",
+      "title_one": "Код тексерушіні қосу кезінде {{count}} репозиторий өшірілді"
+    },
+    "compute": {
+      "description": "Әрбір код тексеруі орындалатын машинаны таңдаңыз. $t(organization.auditLog.detail.dataCollection.followSetting) арнайы тексеру есептеуін пайдаланады.",
+      "kiloDefaultDescription": "Арнайы тексеру есептеуі",
+      "rowTitle": "Бөлініс",
+      "rowLabel": "Есептеу: {{value}}",
+      "savedUnavailable": "Сақталған есептеу бөлінісі қолжетімсіз. Kilo әдепкісін немесе басқа нұсқаны таңдаңыз.",
+      "loadFailed": "Есептеу опцияларын жүктеу мүмкін болмады.",
+      "reason": {
+        "kiloHosted": "Kilo орналастырған контейнер өлшемдері кодты тексеру үшін қолжетімді емес. Kilo әдепкісін немесе BYOC бөлінісін таңдаңыз.",
+        "unsupportedProvider": "Бұл есептеу провайдері кодты тексеру үшін қолжетімді емес. Kilo әдепкісін немесе қолдау көрсетілетін BYOC бөлінісін таңдаңыз.",
+        "disabled": "Бұл ұйым үшін есептеуді таңдау қосылмаған.",
+        "notOffered": "Бұл есептеу бөлінісі енді ұсынылмайды."
+      }
+    },
+    "computeNotice": {
+      "fallbackTitle": "Таңдалған есептеу ресурсы қолжетімсіз",
+      "fallbackDefaultReason": "Таңдалған есептеу бөлінісі қолжетімсіз.",
+      "fallbackRunsOnDefault": "Кодты тексерулер Kilo әдепкі есептеуінде орындалады.",
+      "byocTitle": "Кодты тексерулер сіздің бұлттық есептеуіңізді пайдаланады",
+      "byocDescription": "Әрбір код тексеруі {{compute}} бойынша орындалады. Бұлт провайдеріңіз сол есептеуді сіздің аккаунтыңызға есептейді; Kilo кредиттері тек модельді пайдалануды жабады.",
+      "errorTitle": "Cloud Agent бағасы қолжетімсіз",
+      "errorDescription": "Кодты тексерулер Cloud Agents пайдаланады. Бұл аккаунт үшін есептеу төлемін растай алмадық.",
+      "policyTitle": "Кодты тексеру есептеуі",
+      "policyIncluded": "Кіреді",
+      "policyRollout": "Ақы алынбайды (енгізілуде)",
+      "policyUnavailable": "Кодты тексеру үшін қолжетімсіз",
+      "paidTitle": "Кодты тексерулер ақылы Cloud Agents пайдаланады",
+      "paidDescription": "Әрбір код тексеруі Cloud Agent есептеуін пайдаланады, бұл ақылы ресурс.",
+      "paidUsage": "Есептеу пайдаланылуы: {{rate}}. Есептеу шығындары модельді пайдаланудан бөлек Kilo кредиттеріңізге есептеледі.",
+      "priceUnavailable": "Баға қолжетімсіз"
     }
   },
   "securityAgent": {
@@ -2407,6 +2493,10 @@
       "openSettingsToReview": "Қарап шығу үшін Параметрлерді ашыңыз",
       "profileSelection": "Профиль таңдау",
       "profileLayerAccessibility": "{{label}}: {{detail}}",
+      "eligibilityLimitedTitle": "Тегін модельдер қолжетімді",
+      "eligibilityLimitedDescription": "Сіздің балансыңыз — {{balance}}. Барлық модельдерді пайдалану үшін Cloud Agent-ке кемінде {{minimum}} қажет; тегін және өз кілтіңізді пайдаланатын модельдер қолжетімді болып қалады.",
+      "limitedAccessModelBlocked": "Таңдалған модельге кредит қажет. Бастау үшін тегін немесе BYOK моделін таңдаңыз.",
+      "limitedAccessPinnedModelBlocked": "Бұл агент ақылы модельді пайдаланады. Бастау үшін тегін немесе BYOK моделін не басқа агентті таңдаңыз.",
       "githubIdentityHintBody": "Kilo ботының орнына өз атыңыздан коммит жасаңыз.",
       "githubIdentityHintConnect": "Сәйкестікті баптау",
       "githubIdentityHintDismiss": "Сәйкестік туралы кеңесті жабу"
@@ -2497,7 +2587,9 @@
     "partRenderer": {
       "updatedFileCount_one": "{{displayCount}} файл жаңартылды.",
       "updatedFileCount": "{{displayCount}} файл жаңартылды.",
-      "updatedFileCount_other": "{{displayCount}} файл жаңартылды."
+      "updatedFileCount_other": "{{displayCount}} файл жаңартылды.",
+      "subtask": "Ішкі тапсырма",
+      "subtaskPrompt": "Сұрау: {{prompt}}"
     },
     "toolCard": {
       "accessibility": "{{label}} құралы, {{status}}",
@@ -2644,7 +2736,13 @@
         "header": "Тақырып",
         "question": "Сұрақ",
         "options": "Нұсқалар"
-      }
+      },
+      "fileDiagnostics": "Файл диагностикасы",
+      "diagnosticError": "Қате",
+      "loadingFullOutput": "Алдын ала қарау көрсетілуде. Толық шығыс жүктелуде…",
+      "fullOutputUnavailable": "Толық шығыс енді қолжетімсіз. Алдын ала қарау көрсетілуде.",
+      "fullOutputTooLarge": "Толық шығыс мұнда көрсету үшін тым үлкен. Алдын ала қарау көрсетілуде.",
+      "fullOutputFailed": "Толық шығысты жүктеу мүмкін болмады. Алдын ала қарау көрсетілуде."
     },
     "messageErrorBoundary": {
       "failedToRender": "Мазмұнды көрсету мүмкін болмады."
@@ -3111,6 +3209,12 @@
     },
     "childSessionCallback": {
       "resultTruncated": "Нәтиже қысқартылды."
+    },
+    "runtimeContinuation": {
+      "title": "Автоматты түрде жалғастырылды",
+      "interrupted": "Алдыңғы жауап үзілді.",
+      "restarted": "Агент жұмыс істеп жатқанда сервер қайта іске қосылды.",
+      "output-limit": "Жауап шығыс токендерінің шегіне жетті."
     }
   },
   "bootstrap": {
@@ -3327,7 +3431,51 @@
     "productsUnavailablePlay": "Google Play өнімдері қолжетімсіз",
     "purchaseDifferentAccountPlay": "Бұл Google Play сатып алуы Kilo аккаунтыңызға байланыспаған. Сатып алу үшін пайдаланылған Google Аккаунты арқылы кіріңіз де, қайта көріңіз.",
     "purchaseMissingPurchaseToken": "Google Play сатып алуы сатып алу таңбасын қамтымады.",
-    "shareReferral": "Рефералды бөлісу"
+    "shareReferral": "Рефералды бөлісу",
+    "referrals": {
+      "appliedBonusValue": "Қолданылған бонус мәні",
+      "appliedRewards": "Қолданылған сыйақылар",
+      "eligibilityActiveDescription": "Қазір бөлісуге болады. Алынған сыйақылар келесі қолайлы жеке айлық Kilo Pass базалық шығарылымына дейін күтуде қалады, содан кейін ең ескі күтудегі сыйақы автоматты түрде қолданылады.",
+      "eligibilityActiveTitle": "Келесі қолайлы айлық шығарылымыңызға дайын.",
+      "eligibilityInactiveDescription": "Сіз бөлісуді жалғастыра аласыз. Алынған сыйақылар қолайлы жеке айлық Kilo Pass базалық шығарылымы жасалғанша күтуде қалады, содан кейін ең ескі күтудегі сыйақы автоматты түрде қолданылады.",
+      "eligibilityInactiveTitle": "Сыйақылар айлық Kilo Pass белсенді болғанша күтуде қалады.",
+      "eligibilityLabel": "Қолайлылық",
+      "eligibilityNoPassDescription": "Белсенді айлық Kilo Pass болған кезде әрбір сыйақы келесі қолайлы айлық кредит бонусына автоматты түрде қолданылады.",
+      "eligibilityNoPassTitle": "Кез келген Kilo пайдаланушысы рефералдай алады — сыйақы үшін белсенді Kilo Pass қажет.",
+      "eligibilityPausedDescription": "Бас тартылған немесе кідіртілген жоспарлар алынған сыйақыларды айлық пас қолайлы базалық шығарылыммен қайта жалғасқанша немесе жаңартылғанша күтуде ұстайды, содан кейін ең ескі күтудегі сыйақы автоматты түрде қолданылады.",
+      "eligibilityPausedTitle": "Сыйақылар сіздің келесі қолайлы айлық шығарылымыңызды күтеді.",
+      "eligibilityYearlyDescription": "Сіз бөлісуді және сыйақы жинауды жалғастыра аласыз. Күтудегі сыйақылар тек болашақтағы қолайлы айлық Kilo Pass шығарылымына автоматты түрде қолданылады.",
+      "eligibilityYearlyTitle": "Жылдық жоспарлар рефералдық сыйақыларды әлі қолдана алмайды.",
+      "errorTitle": "Рефералдық сыйақыларды жүктеу мүмкін болмады",
+      "historyLabel": "Сыйақылар тарихы",
+      "loadingLabel": "Kilo Pass рефералдық сыйақылары жүктелуде",
+      "noRewardsDescription": "Болашақтағы айлық бонусты алу үшін Kilo Pass рефералдық сілтемеңізді бөлісіңіз; ол автоматты түрде қолданылғанша күтуде қалады.",
+      "noRewardsTitle": "Рефералдық сыйақылар әзірге жоқ",
+      "pendingBonusValue": "Күтудегі бонус мәні",
+      "pendingRewards": "Күтудегі сыйақылар",
+      "referrerCapReachedDescription": "{{limit}} ішінен {{granted}} шақырушы сыйақысы берілді. Сіз бөлісуді жалғастыра аласыз — қолайлы шақырылғандар өз сыйақыларын әлі де ала алады, бірақ сіз басқа шақырушы сыйақысын алмайсыз.",
+      "referrerCapReachedTitle": "Рефералдық сыйақы шегіне жетті",
+      "referrerRewardsGranted": "Берілген шақырушы сыйақылары",
+      "referrerRewardsGrantedValue": "{{limit}} ішінен {{granted}}",
+      "rewardApplied": "Қолданылды: {{date}}",
+      "rewardEarned": "Алынды: {{date}}",
+      "rewardExpires": "Мерзімі бітеді: {{date}}",
+      "rewardReviewRequired": "Бұл сыйақы өзгермес бұрын қолдау қызметінің тексеруі қажет.",
+      "roleReferee": "Сіз пайдаланған реферал",
+      "roleReferrer": "Сіз бөліскен реферал",
+      "rowTitle": "Рефералдық сыйақылар",
+      "statusApplied": "Қолданылды",
+      "statusCanceled": "Сыйақы жойылды",
+      "statusExpired": "Мерзімі өткен сыйақы",
+      "statusPending": "Шығарылымды күтуде",
+      "statusReviewRequired": "Тексеру қажет",
+      "statusReversed": "Кері қайтарылды",
+      "summaryLabel": "Сыйақылар қорытындысы",
+      "tierUnknown": "Kilo Pass жоспары",
+      "title": "Kilo Pass рефералдары",
+      "totalBonusValue": "Жалпы бонус мәні",
+      "totalRewards": "Жалпы сыйақылар"
+    }
   },
   "consent": {
     "kilo": "Kilo",
@@ -4980,7 +5128,8 @@
     "metadataFailureProvider": "провайдер қатесі",
     "metadataFailureTool": "құрал қатесі",
     "metadataStopped": "Соңғы әрекет тоқтатылды",
-    "metadataFailureOther": "анықталмаған қате"
+    "metadataFailureOther": "анықталмаған қате",
+    "capped": "Ең соңғы шолулар көрсетілуде."
   },
   "systemSearch": {
     "couldNotOpenResult": "Бұл іздеу нәтижесі ашылмады"
@@ -5069,7 +5218,28 @@
     },
     "topProjects": "Жиі қолданылатын жобалар",
     "topUsers": "Жиі қолданылатын пайдаланушылар",
-    "unattributed": "Тағайындалмаған"
+    "unattributed": "Тағайындалмаған",
+    "activeUsers": "Белсенді пайдаланушылар",
+    "activeBots": "Белсенді боттар",
+    "activeBotsCount_one": "+ {{displayCount}} бот",
+    "activeBotsCount_other": "+ {{displayCount}} бот",
+    "featureAdoption": {
+      "title": "Функцияларды қолданысқа енгізу",
+      "description": "Ұйым функцияларының қайсысы бапталғанын немесе пайдаланылғанын көріңіз.",
+      "featuresAdopted": "Қолданысқа енгізілген функциялар",
+      "progressA11y": "Функциялардың {{percent}}% енгізілді",
+      "emptyTitle": "Функцияларды енгізу туралы деректер әлі жоқ",
+      "emptyDescription": "Енгізу мәліметтері ұйым Enterprise функциясын баптаған немесе пайдаланғаннан кейін көрсетіледі.",
+      "notEnabled": "Қосылмаған",
+      "notUsed": "Пайдаланылмаған",
+      "sourceControlTitle": "Бастапқы кодты басқару",
+      "sourceControlDescription": "Репозиторийлер мен әзірлеу жұмыс ағындарын Kilo-ға әкелу үшін GitHub немесе GitLab байланыстырыңыз.",
+      "codeReviewerDescription": "Pull request немесе merge request бойынша AI көмегімен шолу жасаңыз.",
+      "securityAgentDescription": "Security Findings және түзету мүмкіндіктері үшін репозиторийлерді бақылаңыз.",
+      "teamWorkflowTitle": "Командалық жұмыс ағыны",
+      "teamWorkflowDescription": "Slack, Discord немесе Linear қызметтерін қосып, Kilo-ны командалық жұмыс ағыныңызға енгізіңіз.",
+      "cloudAgentDescription": "Ұйымның әзірлеу жұмыстары үшін Cloud Agent сессиясын бастаңыз."
+    }
   },
   "integrations": {
     "title": "Интеграциялар",
@@ -5125,6 +5295,7 @@
     "triggers": {
       "title": "Триггерлер және вебхуктер",
       "subtitle": "Cloud Agent іске қосуларын вебхук шақыруынан немесе кесте бойынша автоматтандырыңыз.",
+      "capped": "Ең соңғы триггерлер көрсетілуде.",
       "new": "Жаңа триггер",
       "create": "Триггер жасаңыз",
       "emptyTitle": "Әзірге триггерлер жоқ",
@@ -5202,7 +5373,18 @@
         "authHeaderRequired": "Тақырыпша атауын енгізіңіз.",
         "authSecretRequired": "Ортақ құпияны енгізіңіз.",
         "authSecretTooShort": "Кемінде 16 таңба пайдаланыңыз."
-      }
+      },
+      "skipIfRunning": "Алдыңғы іске қосу әлі жүріп жатса, өткізіп жіберу",
+      "skipIfRunningDescriptionWebhook": "Іске қосу жүріп жатқанда вебхук сұраулары расталып, өткізіп жіберіледі.",
+      "skipIfRunningDescriptionScheduled": "Ағымдағы іске қосу аяқталғанша кесте бойынша іске қосулар өткізіп жіберіледі.",
+      "sandboxHelp": "Автоматты режим Cloud Agent репозиторийіңіз бен ұйымның әдепкі параметрлерін пайдаланады. Құмсәтті таңдау Compute ақыларына әсер етуі мүмкін.",
+      "sandboxLoading": "Құмсәт опциялары жүктелуде...",
+      "sandboxLoadFailed": "Құмсәт опцияларын жүктеу мүмкін болмады. Құмсәтті өзгерту үшін қайталаңыз немесе Автоматты таңдаңыз.",
+      "sandboxUnavailableSaved": "Сақталған құмсәт енді ұсынылмайды. Басқа құмсәтті немесе Автоматты таңдамайынша, ол сақталады.",
+      "sandboxUnavailableSelected": "Таңдалған құмсәт қолжетімсіз. Басқа құмсәтті немесе Автоматты таңдаңыз.",
+      "sandboxRetry": "Құмсәт опцияларын қайталау",
+      "sandboxDedicatedLegacy": "Арнайы стандарт (ескірген)",
+      "sandboxUnavailableSuffix": "(қолжетімсіз)"
     }
   },
   "sessionShare": {
@@ -5331,7 +5513,28 @@
     "autoRoutingModeDescription": "«Бір долларға ең жақсы дәлдік», «Ең жақсы дәлдік» немесе «Ең арзан» режимін таңдаңыз, не болмаса әр мүшенің режимін мұралаңыз.",
     "customRoutersTitle": "Жеке бағыттауыштар",
     "customRoutersDescription": "Сұрауларды өзіңіз таңдаған модельдер пулы арқылы бағыттаңыз; жазба мәртебесі мен бенчмарк барысы көрсетіледі.",
-    "openAutoRouting": "Автоматты бағыттауды ашу"
+    "openAutoRouting": "Автоматты бағыттауды ашу",
+    "enableNewModels": "Жаңа модельдерді әдепкіде қосулы ету",
+    "enableNewModelsNote": "Қатысушылар қосулы провайдер оларды ұсынған бойда жаңа модельдерді пайдалана алады.",
+    "disableNewModelsNote": "Жаңа модельдер әкімші оларды «Модельдер» қойындысында қосқанша өшірулі қалады. Әрбір жаңа модель аудит журналында тіркеледі.",
+    "newModelsAutoTierRefusal": "Жаңа модельдерді әдепкіде өшіру алдында бағыт немесе қосалқы нұсқа ретінде пайдаланылатын кез келген «Ұйымның автоматты» деңгейін ауыстырыңыз.",
+    "providersFilteredEmpty": "Бұл сүзгілерге сәйкес провайдерлер жоқ.",
+    "providerFiltersTitle": "Провайдер сүзгілері",
+    "providerFiltersOpen": "Сүзгілер",
+    "providerFilterNoTraining": "Оқыту жоқ",
+    "providerFilterZdr": "Деректерді нөлдік сақтау (ZDR)",
+    "providerFilterReported": "Хабарланған",
+    "providerFilterNotGuaranteed": "Кепілдендірілмеген",
+    "providerFilterLocation": "Штаб-пәтер",
+    "providerFilterLocationEmpty": "Штаб-пәтер туралы ақпарат жоқ.",
+    "providerFilterChipNoTraining": "Оқыту жоқ: {{value}}",
+    "providerFilterChipZdr": "ZDR: {{value}}",
+    "providerFilterChipLocation": "Орналасқан жері: {{value}}",
+    "providerFilterRemove": "{{filter}} алып тастау",
+    "providerMetadataError": "Провайдер мәліметтері жүктелмеді.",
+    "providerMetadataErrorDescription": "Саясат белгілерін және штаб-пәтер сүзгілерін көру үшін қайталап көріңіз.",
+    "providerBadgeSafetyOnly": "Тек қауіпсіздік",
+    "providerBadgeByokRequired": "BYOK қажет"
   },
   "settingsSearch": {
     "placeholder": "Параметрлерді іздеу",
@@ -5364,7 +5567,14 @@
     "billingDateRenewsAt": "Жаңартылатын күні",
     "attentionPastDue": "{{date}} дейін төлемді қалпына келтіру қажет.",
     "attentionPendingCancellation": "Қолжетімділік {{date}} дейін белсенді болып қалады.",
-    "staleRefresh": "Кодтау жоспарларыңызды жаңарту мүмкін болмады."
+    "staleRefresh": "Кодтау жоспарларыңызды жаңарту мүмкін болмады.",
+    "cancelDialogTitle": "{{plan}} жоспарынан бас тартасыз ба?",
+    "cancelDialogMessage": "{{plan}} жазылымыңыз {{date}} дейін белсенді болып қалады. Сол кезде төлем тоқтайды, егер оны ауыстырмасаңыз, Kilo орнатылған {{provider}} кілтін жояды және осы жазылым үшін берілген тіркелгі деректерінің күшін жояды.",
+    "cancelAtPeriodEnd": "Мерзім соңында бас тарту",
+    "keepSubscription": "Жазылымды сақтау",
+    "cancelled": "Кодтау жоспары жазылымы мерзім соңында бас тартылады",
+    "detailEmptyTitle": "Жазылым табылмады",
+    "detailEmptyDescription": "Бұл Кодтау жоспары жазылымы енді қолжетімсіз."
   },
   "ssh": {
     "title": "SSH",

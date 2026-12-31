@@ -13,6 +13,7 @@ import {
   _resetBatchProcedureAvailabilityForTests,
   useSecurityAgentCommands,
 } from './use-security-agent-commands';
+import { makeCommand } from './use-security-agent-commands.test-helpers';
 
 type QueryOptions = {
   queryKey?: unknown;
@@ -25,7 +26,7 @@ type QueryOptions = {
 const useQueryMock = vi.hoisted(() => vi.fn());
 const useQueriesMock = vi.hoisted(() => vi.fn());
 const queryClientMock = vi.hoisted(() => ({
-  getQueryData: vi.fn(() => []),
+  getQueryData: vi.fn(),
   setQueryData: vi.fn(),
   invalidateQueries: vi.fn(),
 }));
@@ -35,6 +36,26 @@ vi.mock('@tanstack/react-query', () => ({
   useQueries: useQueriesMock,
   useQueryClient: () => queryClientMock,
 }));
+
+const invalidationQueryKeys = [
+  'listFindings',
+  'getFinding',
+  'getAnalysis',
+  'getAnalysisCapacity',
+  'getStats',
+  'getDashboardStats',
+  'getLastSyncTime',
+  'getRepositories',
+  'getRepositoryCount',
+  'getPermissionStatus',
+  'getConfig',
+] as const;
+
+function makeInvalidationKeyStubs() {
+  return Object.fromEntries(
+    invalidationQueryKeys.map(name => [name, { queryKey: (input?: unknown) => [name, input] }])
+  );
+}
 
 const trpcStub = {
   securityAgent: {
@@ -51,6 +72,7 @@ const trpcStub = {
         queryKey: ['securityAgent', 'getCommandStatuses', input],
       }),
     },
+    ...makeInvalidationKeyStubs(),
   },
   organizations: {
     securityAgent: {
@@ -69,6 +91,7 @@ const trpcStub = {
           queryKey: ['organizations', 'securityAgent', 'getCommandStatuses', input],
         }),
       },
+      ...makeInvalidationKeyStubs(),
     },
   },
 };
@@ -88,8 +111,39 @@ const ORG_ID = 'aaaaaaaa-aaaa-4aaa-8aaa-aaaaaaaaaaaa';
 let trackedIdsFixture: string[] = [];
 let batchErrorFixture: unknown = null;
 let overflowBatchErrorFixture: unknown = null;
+let activeListFixture: unknown[] | undefined = [];
+let activeListUpdatedAtFixture = 0;
+let activeListErrorUpdatedAtFixture = 0;
+let batchStatusFixture: unknown[] | undefined = undefined;
+let batchUpdatedAtFixture = 0;
+let batchErrorUpdatedAtFixture = 0;
+let overflowStatusFixture: unknown[] | undefined = undefined;
+let overflowUpdatedAtFixture = 0;
+let overflowErrorUpdatedAtFixture = 0;
+let perCommandStatusFixture: unknown | undefined = undefined;
+let perCommandUpdatedAtFixture = 0;
+let perCommandErrorUpdatedAtFixture = 0;
 const useQueryOptions: QueryOptions[] = [];
 const useQueriesOptions: { queries: QueryOptions[] }[] = [];
+const queryStore = new Map<string, unknown>();
+const publishedActivities: {
+  scope: string;
+  syncRunning: boolean;
+  updatedAt: number;
+  readFailedAt: number;
+}[] = [];
+
+function storeKey(key: unknown): string {
+  return JSON.stringify(key);
+}
+
+function latestActivity(scope: string) {
+  return publishedActivities.findLast(activity => activity.scope === scope);
+}
+
+function isSyncActivityKey(key: unknown): key is readonly [string, string] {
+  return Array.isArray(key) && key[0] === 'security-agent-sync-activity';
+}
 
 function makeIds(count: number): string[] {
   return Array.from({ length: count }, (_, i) => `id-${i}`);
@@ -165,10 +219,44 @@ beforeEach(() => {
   trackedIdsFixture = [];
   batchErrorFixture = null;
   overflowBatchErrorFixture = null;
+  activeListFixture = [];
+  activeListUpdatedAtFixture = 0;
+  activeListErrorUpdatedAtFixture = 0;
+  batchStatusFixture = undefined;
+  batchUpdatedAtFixture = 0;
+  batchErrorUpdatedAtFixture = 0;
+  overflowStatusFixture = undefined;
+  overflowUpdatedAtFixture = 0;
+  overflowErrorUpdatedAtFixture = 0;
+  perCommandStatusFixture = undefined;
+  perCommandUpdatedAtFixture = 0;
+  perCommandErrorUpdatedAtFixture = 0;
   useQueryOptions.length = 0;
   useQueriesOptions.length = 0;
-  queryClientMock.getQueryData.mockReturnValue([]);
-  queryClientMock.setQueryData.mockClear();
+  queryStore.clear();
+  publishedActivities.length = 0;
+  queryClientMock.getQueryData.mockImplementation((key: unknown) => queryStore.get(storeKey(key)));
+  queryClientMock.setQueryData.mockImplementation((key: unknown, updater: unknown) => {
+    const store = storeKey(key);
+    const previous = queryStore.get(store);
+    const next =
+      typeof updater === 'function' ? (updater as (old: unknown) => unknown)(previous) : updater;
+    queryStore.set(store, next);
+    if (isSyncActivityKey(key) && previous !== next) {
+      const activity = next as {
+        syncRunning: boolean;
+        updatedAt: number;
+        readFailedAt: number;
+      };
+      publishedActivities.push({
+        scope: key[1],
+        syncRunning: activity.syncRunning,
+        updatedAt: activity.updatedAt,
+        readFailedAt: activity.readFailedAt,
+      });
+    }
+    return next;
+  });
   queryClientMock.invalidateQueries.mockClear();
 
   useQueryMock.mockImplementation((options: QueryOptions) => {
@@ -179,18 +267,39 @@ beforeEach(() => {
         data: trackedIdsFixture,
         error: null,
         isError: false,
+        dataUpdatedAt: 0,
+        errorUpdatedAt: 0,
         state: { data: trackedIdsFixture },
+      };
+    }
+    if (isActiveListKey(key, 'personal') || isActiveListKey(key, 'org')) {
+      return {
+        data: activeListFixture,
+        error: null,
+        isError: false,
+        dataUpdatedAt: activeListUpdatedAtFixture,
+        errorUpdatedAt: activeListErrorUpdatedAtFixture,
+        state: { data: activeListFixture },
       };
     }
     if (isBatchKey(key, 'personal') || isBatchKey(key, 'org')) {
       return {
-        data: undefined,
+        data: batchStatusFixture,
         error: batchErrorFixture,
         isError: batchErrorFixture !== null,
-        state: { data: undefined },
+        dataUpdatedAt: batchUpdatedAtFixture,
+        errorUpdatedAt: batchErrorUpdatedAtFixture,
+        state: { data: batchStatusFixture },
       };
     }
-    return { data: undefined, error: null, isError: false, state: { data: undefined } };
+    return {
+      data: undefined,
+      error: null,
+      isError: false,
+      dataUpdatedAt: 0,
+      errorUpdatedAt: 0,
+      state: { data: undefined },
+    };
   });
 
   useQueriesMock.mockImplementation((options: { queries: QueryOptions[] }) => {
@@ -198,8 +307,24 @@ beforeEach(() => {
     return options.queries.map(queryOptions => {
       const isOverflowBatch =
         isBatchKey(queryOptions.queryKey, 'personal') || isBatchKey(queryOptions.queryKey, 'org');
-      const error = isOverflowBatch ? overflowBatchErrorFixture : null;
-      return { data: undefined, error, isError: error !== null, state: { data: undefined } };
+      if (isOverflowBatch) {
+        return {
+          data: overflowStatusFixture,
+          error: overflowBatchErrorFixture,
+          isError: overflowBatchErrorFixture !== null,
+          dataUpdatedAt: overflowUpdatedAtFixture,
+          errorUpdatedAt: overflowErrorUpdatedAtFixture,
+          state: { data: overflowStatusFixture },
+        };
+      }
+      return {
+        data: perCommandStatusFixture,
+        error: null,
+        isError: false,
+        dataUpdatedAt: perCommandUpdatedAtFixture,
+        errorUpdatedAt: perCommandErrorUpdatedAtFixture,
+        state: { data: perCommandStatusFixture },
+      };
     });
   });
 });
@@ -258,13 +383,13 @@ describe('useSecurityAgentCommands (batch observer wiring)', () => {
     ).toBe(3000);
   });
 
-  it('polls the batch only while a returned command is active', () => {
+  it('polls the batch until the first status arrives and while a returned command is active', () => {
     trackedIdsFixture = makeIds(1);
     mount('personal');
 
     const refetchInterval = batchQueryOptions('personal')?.refetchInterval;
     expect(refetchInterval?.({ state: { data: [] } })).toBe(false);
-    expect(refetchInterval?.({ state: { data: undefined } })).toBe(false);
+    expect(refetchInterval?.({ state: { data: undefined } })).toBe(3000);
     expect(refetchInterval?.({ state: { data: [{ status: 'accepted' }] } })).toBe(3000);
   });
 
@@ -291,13 +416,13 @@ describe('useSecurityAgentCommands (batch observer wiring)', () => {
     expect(perCommandQueries()).toHaveLength(0);
   });
 
-  it('polls overflow batches only while a returned command is active', () => {
+  it('polls overflow batches until the first status arrives and while a returned command is active', () => {
     trackedIdsFixture = makeIds(150);
     mount('personal');
 
     const refetchInterval = overflowBatchQueries()[0]?.refetchInterval;
     expect(refetchInterval?.({ state: { data: [] } })).toBe(false);
-    expect(refetchInterval?.({ state: { data: undefined } })).toBe(false);
+    expect(refetchInterval?.({ state: { data: undefined } })).toBe(3000);
     expect(refetchInterval?.({ state: { data: [{ status: 'succeeded' }] } })).toBe(false);
     expect(refetchInterval?.({ state: { data: [{ status: 'accepted' }] } })).toBe(3000);
   });
@@ -324,6 +449,11 @@ describe('useSecurityAgentCommands (batch observer wiring)', () => {
     expect(batchQueryOptions('personal')?.enabled).toBe(false);
     expect(overflowBatchQueries()).toHaveLength(0);
     expect(perCommandQueries()).toHaveLength(3);
+    const perCommandRefetchInterval = perCommandQueries()[0]?.refetchInterval;
+    expect(perCommandRefetchInterval?.({ state: { data: undefined } })).toBe(3000);
+    expect(
+      perCommandRefetchInterval?.({ state: { data: makeCommand({ status: 'succeeded' }) } })
+    ).toBe(false);
   });
 
   it('engages the fallback when an overflow batch reports the procedure-missing signature', () => {
@@ -354,5 +484,211 @@ describe('useSecurityAgentCommands (batch observer wiring)', () => {
     expect(batchQueryOptions('personal')?.enabled).toBe(true);
     expect(overflowBatchQueries()).toHaveLength(1);
     expect(perCommandQueries()).toHaveLength(0);
+  });
+
+  it('publishes an active sync observed in the primary batch status poll', () => {
+    trackedIdsFixture = ['cmd-1'];
+    activeListUpdatedAtFixture = 100;
+    batchStatusFixture = [makeCommand({ id: 'cmd-1', commandType: 'sync', status: 'running' })];
+    batchUpdatedAtFixture = 200;
+    mount('personal');
+
+    expect(latestActivity('personal')).toEqual({
+      scope: 'personal',
+      syncRunning: true,
+      updatedAt: 200,
+      readFailedAt: 0,
+    });
+  });
+
+  it('keeps syncRunning false for active non-sync commands', () => {
+    trackedIdsFixture = ['cmd-1'];
+    batchStatusFixture = [
+      makeCommand({ id: 'cmd-1', commandType: 'dismiss_finding', status: 'accepted' }),
+    ];
+    batchUpdatedAtFixture = 250;
+    mount('personal');
+
+    expect(latestActivity('personal')).toMatchObject({ syncRunning: false, updatedAt: 250 });
+
+    trackedIdsFixture = [];
+    activeListFixture = [
+      makeCommand({ id: 'cmd-2', commandType: 'start_analysis', status: 'running' }),
+    ];
+    activeListUpdatedAtFixture = 300;
+    mount(ORG_ID);
+    expect(latestActivity(ORG_ID)).toMatchObject({ syncRunning: false, updatedAt: 300 });
+  });
+
+  it('lets a polled terminal status supersede a stale active-list sync entry', () => {
+    trackedIdsFixture = ['cmd-1'];
+    activeListFixture = [makeCommand({ id: 'cmd-1', commandType: 'sync', status: 'running' })];
+    activeListUpdatedAtFixture = 100;
+    batchStatusFixture = [makeCommand({ id: 'cmd-1', commandType: 'sync', status: 'succeeded' })];
+    batchUpdatedAtFixture = 200;
+    mount('personal');
+
+    expect(latestActivity('personal')).toMatchObject({
+      syncRunning: false,
+      updatedAt: 200,
+    });
+  });
+
+  it('publishes an active sync recovered from listActiveCommands before any poll answers', () => {
+    activeListFixture = [makeCommand({ id: 'cmd-1', commandType: 'sync', status: 'running' })];
+    activeListUpdatedAtFixture = 150;
+    mount('personal');
+
+    expect(latestActivity('personal')).toMatchObject({
+      syncRunning: true,
+      updatedAt: 150,
+    });
+  });
+
+  it('keeps polling a failed initial status fetch while the recovered active list reports a sync', () => {
+    trackedIdsFixture = ['cmd-1'];
+    activeListFixture = [makeCommand({ id: 'cmd-1', commandType: 'sync', status: 'running' })];
+    activeListUpdatedAtFixture = 150;
+    batchStatusFixture = undefined;
+    batchErrorFixture = new Error('status fetch failed');
+    batchErrorUpdatedAtFixture = 200;
+    mount('personal');
+
+    expect(latestActivity('personal')).toMatchObject({
+      syncRunning: true,
+      updatedAt: 150,
+      readFailedAt: 200,
+    });
+    expect(batchQueryOptions('personal')?.refetchInterval?.({ state: { data: undefined } })).toBe(
+      3000
+    );
+  });
+
+  it('derives sync activity from overflow batch and per-command fallback polls', () => {
+    trackedIdsFixture = makeIds(150);
+    overflowStatusFixture = [
+      makeCommand({ id: 'id-100', commandType: 'sync', status: 'accepted' }),
+    ];
+    overflowUpdatedAtFixture = 400;
+    overflowErrorUpdatedAtFixture = 50;
+    mount('personal');
+
+    expect(latestActivity('personal')).toMatchObject({
+      syncRunning: true,
+      updatedAt: 400,
+      readFailedAt: 50,
+    });
+
+    trackedIdsFixture = makeIds(3);
+    batchErrorFixture = {
+      message: 'No "query"-procedure on path "securityAgent.getCommandStatuses"',
+      data: { code: 'NOT_FOUND' },
+    };
+    batchErrorUpdatedAtFixture = 450;
+    perCommandStatusFixture = makeCommand({
+      id: 'id-0',
+      commandType: 'sync',
+      status: 'running',
+    });
+    perCommandUpdatedAtFixture = 500;
+    perCommandErrorUpdatedAtFixture = 60;
+    mount(ORG_ID);
+
+    expect(latestActivity(ORG_ID)).toMatchObject({
+      syncRunning: true,
+      updatedAt: 500,
+      readFailedAt: 60,
+    });
+  });
+
+  it('lets a later per-command fallback status supersede a stale batch entry for the same id', () => {
+    trackedIdsFixture = ['cmd-1'];
+    batchStatusFixture = [makeCommand({ id: 'cmd-1', commandType: 'sync', status: 'running' })];
+    batchUpdatedAtFixture = 100;
+    batchErrorFixture = {
+      message: 'No "query"-procedure on path "securityAgent.getCommandStatuses"',
+      data: { code: 'NOT_FOUND' },
+    };
+    batchErrorUpdatedAtFixture = 150;
+    perCommandStatusFixture = makeCommand({
+      id: 'cmd-1',
+      commandType: 'sync',
+      status: 'succeeded',
+    });
+    perCommandUpdatedAtFixture = 200;
+    mount('personal');
+
+    expect(latestActivity('personal')).toMatchObject({
+      syncRunning: false,
+      updatedAt: 200,
+      readFailedAt: 0,
+    });
+  });
+
+  it('keeps updatedAt and readFailedAt monotonic after tracked ids are cleared', () => {
+    trackedIdsFixture = ['cmd-1'];
+    batchStatusFixture = [makeCommand({ id: 'cmd-1', commandType: 'sync', status: 'running' })];
+    batchUpdatedAtFixture = 700;
+    batchErrorUpdatedAtFixture = 800;
+    mount('personal');
+
+    expect(latestActivity('personal')).toMatchObject({
+      syncRunning: true,
+      updatedAt: 700,
+      readFailedAt: 800,
+    });
+
+    trackedIdsFixture = [];
+    batchStatusFixture = undefined;
+    batchUpdatedAtFixture = 0;
+    batchErrorUpdatedAtFixture = 0;
+    activeListFixture = [];
+    activeListUpdatedAtFixture = 0;
+    mount('personal');
+
+    expect(latestActivity('personal')).toMatchObject({
+      syncRunning: false,
+      updatedAt: 700,
+      readFailedAt: 800,
+    });
+  });
+
+  it('excludes a processed terminal sync from a stale active-list entry after tracked ids clear', () => {
+    trackedIdsFixture = ['cmd-1'];
+    activeListFixture = [makeCommand({ id: 'cmd-1', commandType: 'sync', status: 'running' })];
+    activeListUpdatedAtFixture = 100;
+    batchStatusFixture = [makeCommand({ id: 'cmd-1', commandType: 'sync', status: 'succeeded' })];
+    batchUpdatedAtFixture = 200;
+    const mounted = { current: null as ReturnType<typeof TestRenderer.create> | null };
+    act(() => {
+      mounted.current = TestRenderer.create(createElement(Probe, { scope: 'personal' }));
+    });
+    expect(latestActivity('personal')).toMatchObject({
+      syncRunning: false,
+      updatedAt: 200,
+    });
+
+    trackedIdsFixture = [];
+    batchStatusFixture = undefined;
+    batchUpdatedAtFixture = 0;
+    activeListUpdatedAtFixture = 300;
+    act(() => {
+      mounted.current?.update(createElement(Probe, { scope: 'personal' }));
+    });
+    expect(latestActivity('personal')).toMatchObject({
+      syncRunning: false,
+      updatedAt: 300,
+    });
+  });
+
+  it('returns the previous activity object when the derived snapshot is unchanged', () => {
+    trackedIdsFixture = ['cmd-1'];
+    batchStatusFixture = [makeCommand({ id: 'cmd-1', commandType: 'sync', status: 'running' })];
+    batchUpdatedAtFixture = 700;
+    mount('personal');
+    expect(publishedActivities).toHaveLength(1);
+
+    mount('personal');
+    expect(publishedActivities).toHaveLength(1);
   });
 });

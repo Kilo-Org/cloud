@@ -9,6 +9,7 @@ import {
   type AttributionTarget,
 } from './dos/AttributionTracker.do';
 import { logger } from './util/logger';
+import { parseTraceContext, runWithTraceContext, traceLogFields, type TraceContext } from './trace';
 import {
   classifyDurableObjectFailure,
   redactErrorForLog,
@@ -67,6 +68,8 @@ export type HonoContext = {
     // The UTS contract of the route, named before the bearer middleware runs. A route without one
     // is served by the legacy credential only.
     uts_route?: AttributionUserRoute;
+    // The validated inbound W3C trace context, when the caller supplied one.
+    trace_context: TraceContext | undefined;
   };
 };
 
@@ -176,6 +179,12 @@ const app = new Hono<HonoContext>();
 
 app.use('*', useWorkersLogger('ai-attribution'));
 
+app.use('*', async (c, next) => {
+  const traceContext = parseTraceContext(c.req.raw.headers);
+  c.set('trace_context', traceContext);
+  return await runWithTraceContext(traceContext, () => next());
+});
+
 app.get('/health', c => {
   return c.json({
     status: 'ok',
@@ -232,6 +241,7 @@ async function parseTrackBody<T>(
     // An upload that ends before completion surfaces here as a read error;
     // return a plain 400 instead of surfacing an internal failure.
     logger.warn('Attribution tracking request ended before completion', {
+      ...traceLogFields(c.get('trace_context')),
       ...errorLogFields(error),
       operation: 'read_track_body',
       statusCode: 400,
@@ -286,6 +296,7 @@ async function trackAttribution(
     return c.json(resSuccess(result));
   } catch (error) {
     logger.error('Failed to track attribution', {
+      ...traceLogFields(c.get('trace_context')),
       ...errorLogFields(error),
       operation: 'track_attribution',
       statusCode: 500,
@@ -379,6 +390,7 @@ async function runAdminTracker(
     return await action(stub, target);
   } catch (error) {
     logger.error(failureMessage, {
+      ...traceLogFields(c.get('trace_context')),
       ...errorLogFields(error),
       operation,
       statusCode: 500,
@@ -513,6 +525,7 @@ app.notFound(c => {
 
 app.onError((err, c) => {
   logger.error('Unhandled error', {
+    ...traceLogFields(c.get('trace_context')),
     ...errorLogFields(err),
     operation: 'unhandled_error',
     statusCode: 500,

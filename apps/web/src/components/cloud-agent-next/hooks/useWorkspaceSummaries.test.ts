@@ -4,6 +4,7 @@ import { notifyManager, QueryClient, QueryClientProvider, skipToken } from '@tan
 import { TRPCClientError } from '@trpc/client';
 import { parseHTML } from 'linkedom';
 import {
+  useCachedWorkspaceSummaries,
   useWorkspaceSummaries,
   useWorkspaceSummaryLookup,
   type WorkspaceSummary,
@@ -11,7 +12,10 @@ import {
 import { useWorkspaceChats } from './useWorkspaceChats';
 import { sidebarUserQueryKey } from './sidebar-queries';
 import { workspaceChatFixture, workspaceSummaryFixture } from './workspace-summary-test-fixtures';
-import { cloudAgentWorktreeIdSchema } from '@kilocode/session-ingest-contracts';
+import {
+  cloudAgentWorktreeIdSchema,
+  STORED_SESSION_ID_MAX_LENGTH,
+} from '@kilocode/session-ingest-contracts';
 
 const USER_ID = 'synthetic-user-a';
 const OTHER_USER_ID = 'synthetic-user-b';
@@ -89,6 +93,13 @@ async function mount(client: QueryClient, probe: () => null) {
     });
     Object.assign(globalThis, previous);
   };
+}
+async function flushQueryNotifications() {
+  await act(async () => {
+    const { promise, resolve } = Promise.withResolvers<void>();
+    notifyManager.schedule(resolve);
+    await promise;
+  });
 }
 async function settleQueries(client: QueryClient) {
   let quiet = 0;
@@ -337,6 +348,280 @@ it('keeps a fetched stack lookup active for reconnect invalidation', async () =>
     expect(received.find(row => row.worktreeId === workspace.worktreeId)?.name).toBe(
       'After reconnect'
     );
+  } finally {
+    await cleanup();
+  }
+});
+
+it('merges scoped cached lists and summaries with newest-wins ordering across updates and removals', async () => {
+  const client = new QueryClient({
+    defaultOptions: { queries: { gcTime: Infinity, retry: false } },
+  });
+  const organizationId = 'synthetic-organization';
+  const sharedId = 'worktree_11111111-1111-4111-8111-111111111111';
+  const extraId = 'worktree_22222222-2222-4222-8222-222222222222';
+  const listOnlyId = 'worktree_33333333-3333-4333-8333-333333333333';
+  const otherId = 'worktree_44444444-4444-4444-8444-444444444444';
+  const listKey = sidebarUserQueryKey(key('listWorkspaces', { organizationId }), USER_ID);
+  const summaryKey = sidebarUserQueryKey(key('workspaceSummaries', { organizationId }), USER_ID);
+  client.setQueryData(
+    listKey,
+    { pages: [{ workspaces: [workspaceSummaryFixture({ worktreeId: sharedId, name: 'old' })] }] },
+    { updatedAt: 100 }
+  );
+  client.setQueryData(
+    summaryKey,
+    {
+      workspaces: [
+        workspaceSummaryFixture({ worktreeId: sharedId, name: 'newer' }),
+        workspaceSummaryFixture({ worktreeId: extraId, name: 'summary only' }),
+      ],
+    },
+    { updatedAt: 200 }
+  );
+  client.setQueryData(
+    key('listWorkspaces', { organizationId: 'synthetic-other-organization' }),
+    { pages: [{ workspaces: [workspaceSummaryFixture({ worktreeId: otherId, name: 'other' })] }] },
+    { updatedAt: 300 }
+  );
+  client.setQueryData(
+    sidebarUserQueryKey(key('listWorkspaces', { organizationId }), OTHER_USER_ID),
+    {
+      pages: [
+        { workspaces: [workspaceSummaryFixture({ worktreeId: otherId, name: 'other user' })] },
+      ],
+    },
+    { updatedAt: 400 }
+  );
+  let received: WorkspaceSummary[] = [];
+  const cleanup = await mount(client, function Probe() {
+    received = useCachedWorkspaceSummaries(organizationId, USER_ID);
+    return null;
+  });
+  try {
+    expect(received.map(workspace => workspace.name)).toEqual(['newer', 'summary only']);
+
+    await act(async () => {
+      client.setQueryData(
+        listKey,
+        {
+          pages: [
+            {
+              workspaces: [
+                workspaceSummaryFixture({ worktreeId: sharedId, name: 'newest' }),
+                workspaceSummaryFixture({ worktreeId: listOnlyId, name: 'list only' }),
+              ],
+            },
+          ],
+        },
+        { updatedAt: 500 }
+      );
+    });
+    await flushQueryNotifications();
+    expect(received.map(workspace => workspace.name)).toEqual([
+      'newest',
+      'summary only',
+      'list only',
+    ]);
+
+    await act(async () => {
+      client.removeQueries({ queryKey: summaryKey, exact: true });
+    });
+    await flushQueryNotifications();
+    expect(received.map(workspace => workspace.name)).toEqual(['newest', 'list only']);
+  } finally {
+    await cleanup();
+  }
+});
+
+it('skips cache scans and re-renders for unrelated, out-of-scope, and non-data cache events', async () => {
+  const client = new QueryClient({
+    defaultOptions: { queries: { gcTime: Infinity, retry: false } },
+  });
+  const organizationId = 'synthetic-organization';
+  const listKey = sidebarUserQueryKey(key('listWorkspaces', { organizationId }), USER_ID);
+  client.setQueryData(listKey, {
+    pages: [
+      {
+        workspaces: [
+          workspaceSummaryFixture({
+            worktreeId: 'worktree_11111111-1111-4111-8111-111111111111',
+            name: 'scoped',
+          }),
+        ],
+      },
+    ],
+  });
+  let renders = 0;
+  let received: WorkspaceSummary[] = [];
+  const cleanup = await mount(client, function Probe() {
+    renders += 1;
+    received = useCachedWorkspaceSummaries(organizationId, USER_ID);
+    return null;
+  });
+  try {
+    const cache = client.getQueryCache();
+    const findAll = jest.spyOn(cache, 'findAll');
+    const getQueriesData = jest.spyOn(client, 'getQueriesData');
+    const rendersAfterMount = renders;
+    findAll.mockClear();
+    getQueriesData.mockClear();
+
+    await act(async () => {
+      client.setQueryData(key('workspaceChats', { organizationId }), { chats: [] });
+      client.setQueryData(
+        key('listWorkspaces', { organizationId: 'synthetic-other-organization' }),
+        { pages: [{ workspaces: [workspaceSummaryFixture({ name: 'other org' })] }] }
+      );
+      client.setQueryData(
+        sidebarUserQueryKey(key('workspaceSummaries', { organizationId }), OTHER_USER_ID),
+        { workspaces: [workspaceSummaryFixture({ name: 'other user' })] }
+      );
+      client.getQueryCache().find({ queryKey: listKey, exact: true })?.invalidate();
+      client.getQueryCache().find({ queryKey: listKey, exact: true })?.setState({
+        fetchStatus: 'fetching',
+      });
+    });
+    await flushQueryNotifications();
+
+    expect(findAll).not.toHaveBeenCalled();
+    expect(getQueriesData).not.toHaveBeenCalled();
+    expect(renders).toBe(rendersAfterMount);
+    expect(received.map(workspace => workspace.name)).toEqual(['scoped']);
+  } finally {
+    await cleanup();
+  }
+});
+
+it('returns only requested stack rows and keeps lookup output stable across unrelated scoped updates', async () => {
+  const client = new QueryClient({
+    defaultOptions: { queries: { gcTime: Infinity, retry: false } },
+  });
+  const organizationId = 'synthetic-organization';
+  const parent = workspaceSummaryFixture();
+  const child = workspaceSummaryFixture({
+    worktreeId: 'worktree_22222222-2222-4222-8222-222222222222',
+    parentWorktreeId: parent.worktreeId,
+    stackRootId: parent.worktreeId,
+  });
+  const unrelated = workspaceSummaryFixture({
+    worktreeId: 'worktree_33333333-3333-4333-8333-333333333333',
+    name: 'unrelated',
+  });
+  const listKey = sidebarUserQueryKey(key('listWorkspaces', { organizationId }), USER_ID);
+  client.setQueryData(listKey, { pages: [{ workspaces: [parent, child, unrelated] }] });
+  mockSummaries.mockResolvedValue({ workspaces: [parent, child] });
+  let renders = 0;
+  let received: WorkspaceSummary[] = [];
+  const cleanup = await mount(client, function Probe() {
+    renders += 1;
+    received = useWorkspaceSummaryLookup({
+      organizationId,
+      userId: USER_ID,
+      worktreeIds: [child.worktreeId],
+    }).workspaces;
+    return null;
+  });
+  try {
+    await flushQueryNotifications();
+    expect(received).toEqual([parent, child]);
+    expect(received.some(row => row.worktreeId === unrelated.worktreeId)).toBe(false);
+    const rendersAfterMount = renders;
+    const workspacesAfterMount = received;
+
+    await act(async () => {
+      client.setQueryData(listKey, {
+        pages: [{ workspaces: [parent, child, { ...unrelated, name: 'unrelated updated' }] }],
+      });
+    });
+    await flushQueryNotifications();
+
+    expect(renders).toBe(rendersAfterMount);
+    expect(received).toBe(workspacesAfterMount);
+    expect(received).toEqual([parent, child]);
+  } finally {
+    await cleanup();
+  }
+});
+
+it('reuses per-query indexes so unrelated scoped updates do not rescan cached workspaces', async () => {
+  const client = new QueryClient({
+    defaultOptions: { queries: { gcTime: Infinity, retry: false } },
+  });
+  const organizationId = 'synthetic-organization';
+  const parent = workspaceSummaryFixture();
+  const child = workspaceSummaryFixture({
+    worktreeId: 'worktree_22222222-2222-4222-8222-222222222222',
+    parentWorktreeId: parent.worktreeId,
+    stackRootId: parent.worktreeId,
+  });
+  const trackedId = 'worktree_33333333-3333-4333-8333-333333333333';
+  const tracked = workspaceSummaryFixture({ worktreeId: trackedId, name: 'tracked' });
+  let trackedReads = 0;
+  Object.defineProperty(tracked, 'worktreeId', {
+    enumerable: true,
+    get() {
+      trackedReads += 1;
+      return trackedId;
+    },
+  });
+  const filler = Array.from({ length: 400 }, (_, index) =>
+    workspaceSummaryFixture({
+      worktreeId: `worktree_${(index + 4).toString(16).padStart(8, '0')}-0000-4000-8000-000000000000`,
+      name: `filler ${index}`,
+    })
+  );
+  const bigKey = sidebarUserQueryKey(
+    key('listWorkspaces', { organizationId, search: 'big' }),
+    USER_ID
+  );
+  const smallKey = sidebarUserQueryKey(
+    key('listWorkspaces', { organizationId, search: 'small' }),
+    USER_ID
+  );
+  client.setQueryData(bigKey, { pages: [{ workspaces: [parent, child, tracked, ...filler] }] });
+  client.setQueryData(smallKey, { pages: [{ workspaces: [] }] });
+  mockSummaries.mockResolvedValue({ workspaces: [parent, child] });
+  let renders = 0;
+  let received: WorkspaceSummary[] = [];
+  const cleanup = await mount(client, function Probe() {
+    renders += 1;
+    received = useWorkspaceSummaryLookup({
+      organizationId,
+      userId: USER_ID,
+      worktreeIds: [child.worktreeId],
+    }).workspaces;
+    return null;
+  });
+  try {
+    await act(async () => {
+      await new Promise(resolve => setTimeout(resolve, 0));
+    });
+    await flushQueryNotifications();
+    expect(trackedReads).toBeGreaterThan(0);
+    const readsAfterMount = trackedReads;
+    const rendersAfterMount = renders;
+    const workspacesAfterMount = received;
+
+    await act(async () => {
+      client.setQueryData(smallKey, {
+        pages: [
+          {
+            workspaces: [
+              workspaceSummaryFixture({
+                worktreeId: 'worktree_44444444-4444-4444-8444-444444444444',
+                name: 'small update',
+              }),
+            ],
+          },
+        ],
+      });
+    });
+    await flushQueryNotifications();
+
+    expect(trackedReads).toBe(readsAfterMount);
+    expect(renders).toBe(rendersAfterMount);
+    expect(received).toBe(workspacesAfterMount);
   } finally {
     await cleanup();
   }
@@ -591,7 +876,7 @@ it('does not overwrite a seeded current-session entry refreshed after the open f
 
 it.each([
   ['empty', ''],
-  ['oversized', 's'.repeat(201)],
+  ['oversized', 's'.repeat(STORED_SESSION_ID_MAX_LENGTH + 1)],
 ])(
   'does not send an invalid %s currentSessionId as includeSessionId',
   async (_label, currentSessionId) => {
@@ -622,6 +907,35 @@ it.each([
     }
   }
 );
+
+it('sends a currentSessionId at the stored session ID maximum length as includeSessionId', async () => {
+  const client = new QueryClient({
+    defaultOptions: { queries: { gcTime: Infinity, retry: false } },
+  });
+  const workspace = workspaceSummaryFixture();
+  const worktreeId = cloudAgentWorktreeIdSchema.parse(workspace.worktreeId);
+  const currentSessionId = 's'.repeat(STORED_SESSION_ID_MAX_LENGTH);
+  const openChat: ChatFixture = { ...workspaceChatFixture(), tabClosed: false };
+  mockChats.mockResolvedValue({ chats: [openChat], nextCursor: null });
+  const cleanup = await mount(client, function Probe() {
+    useWorkspaceChats({
+      organizationId: null,
+      worktreeId,
+      workspace,
+      currentSessionId,
+    });
+    return null;
+  });
+  try {
+    await settleQueries(client);
+    expect(mockChats).toHaveBeenCalled();
+    expect(mockChats).toHaveBeenCalledWith(
+      expect.objectContaining({ includeSessionId: currentSessionId })
+    );
+  } finally {
+    await cleanup();
+  }
+});
 
 it('falls back to the targeted current session lookup when the open page omits includedChat', async () => {
   const client = new QueryClient({

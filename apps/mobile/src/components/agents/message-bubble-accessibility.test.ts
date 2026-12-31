@@ -11,6 +11,7 @@ import {
   isActionsOverlayProps,
   userMessage,
 } from './message-bubble-test-utils';
+import { RUNTIME_CONTINUATION_PROMPTS } from './runtime-continuation';
 
 const clipboard = vi.hoisted(() => ({ text: '' }));
 vi.mock('react', async importOriginal => ({
@@ -55,6 +56,9 @@ vi.mock('./file-part-renderer', () => ({ FilePartRenderer: 'FilePartRenderer' })
 vi.mock('./part-renderer', () => ({ PartRenderer: 'PartRenderer' }));
 vi.mock('./child-session-callback-card', () => ({
   ChildSessionCallbackCard: 'ChildSessionCallbackCard',
+}));
+vi.mock('./runtime-continuation-card', () => ({
+  RuntimeContinuationCard: 'RuntimeContinuationCard',
 }));
 vi.mock('./preparation-group', () => ({ PreparationGroup: 'PreparationGroup' }));
 // The condensed-row module pulls `fixed-part-row` → `activity-indicator` →
@@ -223,6 +227,35 @@ describe('MessageBubble child session callback copy', () => {
     // eslint-disable-next-line new-cap
     const tree = MessageBubble.type({ message });
     expect(findElementByType(tree, 'View', isActionsOverlayProps)).toBeNull();
+  });
+});
+
+describe('MessageBubble runtime continuation copy', () => {
+  it('exposes details but not Copy and leaves the clipboard untouched', async () => {
+    const message = userMessage('runtime-continuation');
+    message.parts = [
+      {
+        id: 'runtime-continuation-text',
+        sessionID: 'ses_1',
+        messageID: message.info.id,
+        type: 'text',
+        text: RUNTIME_CONTINUATION_PROMPTS.interrupted,
+        synthetic: true,
+      },
+    ] as typeof message.parts;
+    const { MessageBubble } = await import('./message-bubble');
+    // eslint-disable-next-line new-cap
+    const tree = MessageBubble.type({ message, onLongPressDetails: () => undefined });
+    const host = findElementByType(tree, 'View', isActionsOverlayProps);
+    const exposed = host?.props.accessibilityActions as { name: string }[];
+    expect(exposed.map(action => action.name)).toEqual(['details']);
+    clipboard.text = 'unchanged';
+    const invoke = host?.props.onAccessibilityAction as (
+      event: Pick<AccessibilityActionEvent, 'nativeEvent'>
+    ) => void;
+    invoke({ nativeEvent: { actionName: 'copy' } });
+    await Promise.resolve();
+    expect(clipboard.text).toBe('unchanged');
   });
 });
 

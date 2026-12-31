@@ -1,7 +1,5 @@
 'use no memo';
 
-import { type ReactNode } from 'react';
-
 import { canCreate, HEADER_GLYPH, roundActions } from './active-agents-widget-actions';
 import { lock, logo } from './active-agents-widget-glyphs';
 import {
@@ -18,6 +16,8 @@ import {
   insideBand,
   label,
   lineBox,
+  type SceneChild,
+  type SceneNode,
 } from './active-agents-widget-parts';
 import { stackedStatus } from './active-agents-widget-status';
 import { fitRows, phaseOf, stack } from './active-agents-widget-stack';
@@ -34,7 +34,7 @@ import { fitRows, phaseOf, stack } from './active-agents-widget-stack';
 export const HEADER_BOTTOM = HEADER_GLYPH.cy + HEADER_GLYPH.r;
 
 /** The Kilo mark, as tall as the header glyphs so its top sits on the padding line. */
-export function brand(f: Frame) {
+export function brand(f: Frame): SceneNode[] {
   const size = 2 * HEADER_GLYPH.r;
   return [logo(f, { x: CARD_PAD, y: HEADER_GLYPH.cy - size / 2, size })];
 }
@@ -48,7 +48,7 @@ export function cardEdges(f: Frame) {
 }
 
 /** "Checked …" / "Last known · …", "Updating agents", or (`long`) the failed-approve sentence. */
-export function footer(f: Frame, long: boolean) {
+export function footer(f: Frame, long: boolean): SceneNode | null {
   const phase = phaseOf(f.copy);
   const failed = long && f.props.actionFeedback === 'couldNotApprove' && phase === 'content';
   let value = f.copy.footer ?? '';
@@ -85,7 +85,7 @@ export function locked(
     size: number;
     wrap: boolean;
   }
-) {
+): SceneChild[] {
   const value = f.copy.status ?? '';
   const lines = spec.wrap || estimateWidth(value, spec.size, true) > f.width - 2 * CARD_PAD ? 2 : 1;
   const laid = stack({
@@ -149,7 +149,7 @@ export function entries(copy: Copy): Entry[] {
 export function countLines(
   f: Frame,
   spec: { x: number; baseline: number; step: number; width: number }
-) {
+): SceneNode[] {
   return f.copy.secondaryCounts.flatMap((line, index) => {
     const baseline = spec.baseline + index * spec.step;
     return [
@@ -202,7 +202,7 @@ function smallLines(f: Frame): Line[] {
 /** The cards' design content bottom: the footer box top at the 170dp frame. */
 export const CARD_DESIGN_BOTTOM = 170 - CARD_PAD - 15;
 
-function smallBody(f: Frame): ReactNode[] {
+function smallBody(f: Frame): SceneChild[] {
   const { width: W, copy } = f;
   const design = { top: HEADER_BOTTOM, bottom: CARD_DESIGN_BOTTOM };
   const edges = cardEdges(f);
@@ -300,7 +300,7 @@ function smallBody(f: Frame): ReactNode[] {
   return layout(fitRows(lines.length, layout)).draw();
 }
 
-export function small(f: Frame): ReactNode[] {
+export function small(f: Frame): SceneChild[] {
   if (phaseOf(f.copy) === 'locked') {
     return locked(f, { height: 170, lockY: 76, lockSize: 26, baseline: 108, size: 13, wrap: true });
   }

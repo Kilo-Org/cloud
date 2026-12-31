@@ -112,11 +112,9 @@ function resolveCustomRouterVariant(variant: string) {
       modeHeader: null,
       sessionId: null,
       apiKind: 'chat_completions',
-      clientIp: null,
       isAutoFreeCandidateAllowed: null,
       customRouterDecision: async () => ({ kind: 'ok', decision }),
     },
-    Promise.resolve(null),
     Promise.resolve(0)
   );
 }

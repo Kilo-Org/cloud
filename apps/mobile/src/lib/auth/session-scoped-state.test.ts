@@ -42,6 +42,10 @@ const mergeOperationKeyMock = vi.hoisted(() => ({
   clearMergeOperationKeys: vi.fn(),
 }));
 
+const replyDraftCacheMock = vi.hoisted(() => ({
+  clearReplyDraftCache: vi.fn(),
+}));
+
 const startAgentRuntimeMock = vi.hoisted(() => ({
   rotateKey: vi.fn(),
 }));
@@ -125,6 +129,7 @@ vi.mock('@/lib/system-search-collect', () => systemSearchCollectMock);
 // The draft map has no reader outside a mounted form, so the boundary's call is
 // spied here; the store's own behavior is pinned in `lib/form-draft.mounted.test.tsx`.
 vi.mock('@/lib/form-draft', () => formDraftMock);
+vi.mock('@/lib/persist/reply-draft-cache', () => replyDraftCacheMock);
 
 // The retained merge intent keys live in a module-level store; the boundary's
 // call is spied here and the store's own behavior is pinned in
@@ -191,8 +196,8 @@ import {
 import { trackInFlightConnect, waitForSshClear } from '@/lib/ssh/session/native-teardown';
 import { SSH_SESSION_OWNER_KEY } from '@/lib/storage-keys';
 import {
-  clearSystemSearchIndexOnSignedOutLaunch,
   clearSessionScopedState,
+  clearSystemSearchIndexOnSignedOutLaunch,
 } from './session-scoped-state';
 import {
   markNeedsInputPosted,
@@ -289,6 +294,7 @@ const fakeFs = vi.hoisted(() => {
 const mocks = vi.hoisted(() => ({
   clearClipboardImages: vi.fn(),
   clearLiveSessionFilterCache: vi.fn(),
+  clearProjectOptionCache: vi.fn(),
   clearChatBackends: vi.fn(),
   forgetMcpState: vi.fn(),
   waitForMcpStateClears: vi.fn<() => Promise<void>>(),
@@ -337,6 +343,9 @@ vi.mock('@/lib/document-preview', () => ({
 // call is observed through this spy, and the filter suite pins what it caches.
 vi.mock('@/components/agents/live-session-filters', () => ({
   clearLiveSessionFilterCache: mocks.clearLiveSessionFilterCache,
+}));
+vi.mock('@/components/agents/session-list-helpers', () => ({
+  clearProjectOptionCache: mocks.clearProjectOptionCache,
 }));
 vi.mock('@/components/agents/markdown-image-confirm', () => ({
   clearMarkdownImageConfirmMemory: mocks.clearMarkdownImageConfirmMemory,
@@ -429,7 +438,9 @@ const SESSION_MEMBERS = [
   mocks.clearTrustedHosts,
   mocks.clearTrustedImageHosts,
   mocks.clearMarkdownImageConfirmMemory,
+  replyDraftCacheMock.clearReplyDraftCache,
   mocks.clearLiveSessionFilterCache,
+  mocks.clearProjectOptionCache,
   mocks.clearToolCardImageCache,
   mocks.clearFilePartCache,
   mocks.clearDocumentPreviewCache,

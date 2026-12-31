@@ -212,7 +212,42 @@ describe('GET /admin/api/users/credit-transactions', () => {
     expect(summaryQuery!.text).not.toMatch(/\bleft join\b/i);
   });
 
-  it('rejects missing user id, malformed cursors, and invalid limits', async () => {
+  it('skips the summary aggregate and returns summary null when include_summary=false', async () => {
+    const admin = await insertTestUser({ is_admin: true });
+    const recipient = await insertTestUser();
+    mockedGetUserFromAuth.mockResolvedValue({ user: admin, authFailedResponse: null });
+
+    await db.insert(credit_transactions).values({
+      kilo_user_id: recipient.id,
+      created_by_kilo_user_id: admin.id,
+      amount_microdollars: 3_000_000,
+      is_free: true,
+    });
+
+    const querySpy = jest.spyOn(pool, 'query');
+    const response = await GET(
+      requestFor(`kilo_user_id=${encodeURIComponent(recipient.id)}&include_summary=false`)
+    );
+    const body = await response.json();
+
+    const captured = (querySpy.mock.calls as unknown as unknown[][]).map(call => {
+      const first = call[0];
+      return typeof first === 'string' ? first : ((first as { text?: string } | null)?.text ?? '');
+    });
+    querySpy.mockRestore();
+
+    expect(response.status).toBe(200);
+    expect(body.credit_transactions).toHaveLength(1);
+    expect(body.summary).toBeNull();
+    expect(
+      captured.some(
+        text => text.includes('"credit_transactions_page"') && /\bleft join\b/i.test(text)
+      )
+    ).toBe(true);
+    expect(captured.some(text => /count\(\*\)/i.test(text) && /sum\(/i.test(text))).toBe(false);
+  });
+
+  it('rejects missing user id, malformed cursors, invalid limits, and invalid include_summary', async () => {
     const admin = await insertTestUser({ is_admin: true });
     mockedGetUserFromAuth.mockResolvedValue({ user: admin, authFailedResponse: null });
 
@@ -223,6 +258,9 @@ describe('GET /admin/api/users/credit-transactions', () => {
       `kilo_user_id=${encodeURIComponent('user')}&limit=0`,
       `kilo_user_id=${encodeURIComponent('user')}&limit=101`,
       `kilo_user_id=${encodeURIComponent('user')}&limit=abc`,
+      `kilo_user_id=${encodeURIComponent('user')}&include_summary=maybe`,
+      `kilo_user_id=${encodeURIComponent('user')}&include_summary=TRUE`,
+      `kilo_user_id=${encodeURIComponent('user')}&include_summary=`,
     ];
 
     for (const query of queries) {

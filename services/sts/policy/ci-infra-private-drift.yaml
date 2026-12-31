@@ -1,0 +1,26 @@
+# Read the existing /ci/ci-infra-bouncer-drift provider keys during overlap.
+workload: ci-infra-private-drift
+environments: [production]
+identity:
+  kind: github-oidc
+  repository: Kilo-Org/infra
+  repositoryId: '1516558906'
+  repositoryOwnerId: '201822503'
+  environment: infra-drift
+  refs: [refs/heads/main]
+  jobWorkflowRefs: [Kilo-Org/infra/.github/workflows/infra-drift.yml@refs/heads/main]
+  requireRefProtected: true
+  directWorkflow: true
+  events: [schedule]
+secrets: [KWF_SLACK_ALERT_WEBHOOK_URL]
+localOnlySecrets:
+  - BOUNCER_INFRA_AXIOM_TOKEN
+  - BOUNCER_INFRA_INFISICAL_TOKEN
+  - BOUNCER_INFRA_STRIPE_KEY
+  - BOUNCER_INFRA_SUPABASE_TOKEN
+dynamic:
+  - grant: cloudflare-deploy
+    permissionSet: bouncer-infra-read
+    preset: bouncer-infra-read
+  - grant: github-app-token
+    preset: bouncer-infra-read

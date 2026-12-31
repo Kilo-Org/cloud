@@ -32,6 +32,7 @@ const cleanupMock = vi.hoisted(() => {
     },
     awaitActivityCleanupSettled: vi.fn().mockResolvedValue(undefined),
     readLogoutCleanupStore: vi.fn(),
+    readLogoutCleanupStoreReadOnly: vi.fn(),
     writeLogoutCleanupRecords: vi.fn().mockResolvedValue(undefined),
     hasLogoutCleanupObligation: (record: LogoutCleanupRecord) =>
       record.pushLookupPending || record.pushTokens.length > 0 || record.activityTokens.length > 0,
@@ -58,8 +59,8 @@ vi.mock('@/lib/notifications', () => notificationsMock);
 import { bumpAuthEpoch } from '@/lib/auth/auth-epoch';
 import {
   attemptLogoutReconciliation,
-  hasPendingActivityUnregister,
   fenceLegacyUpgradeCleanup,
+  hasPendingActivityUnregister,
   hasPendingPushUnregister,
   resetLogoutReconciliationForTests,
   TOMBSTONE_MAX_AGE_MS,
@@ -94,6 +95,7 @@ describe('attemptLogoutReconciliation', () => {
     cleanupMock.readState.unsupported = false;
     cleanupMock.readState.corrupt = false;
     cleanupMock.readLogoutCleanupStore.mockImplementation(cleanupMock.defaultStoreRead);
+    cleanupMock.readLogoutCleanupStoreReadOnly.mockImplementation(cleanupMock.defaultStoreRead);
     cleanupMock.writeLogoutCleanupRecords.mockResolvedValue(undefined);
   });
 

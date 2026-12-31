@@ -73,6 +73,19 @@ const mockActive = { data: [] as SupportRow[], error: null };
 const mockEmergencies = { data: undefined as SupportRow[] | undefined, error: null };
 const mockOrgSearch = { data: undefined, isFetching: false, error: null };
 const mockMutate = jest.fn();
+const mockMaxDurations: { support_read: number; support_write: number } = {
+  support_read: 60,
+  support_write: 15,
+};
+
+jest.mock('./duration', () => {
+  const actual = jest.requireActual('./duration') as { parseSupportDurationMinutes: unknown };
+  return {
+    parseSupportDurationMinutes: actual.parseSupportDurationMinutes,
+    maxSupportDurationMinutes: (actionClass: 'support_read' | 'support_write') =>
+      mockMaxDurations[actionClass],
+  };
+});
 
 jest.mock('@/components/auth/UtsSessionProvider', () => ({
   useBrowserViewer: () => ({ kiloUserId: mockSession.data?.kiloUserId }),
@@ -157,6 +170,8 @@ describe('SupportAccessContent', () => {
     mockPending.data = undefined;
     mockActive.data = [];
     mockEmergencies.data = undefined;
+    mockMaxDurations.support_read = 60;
+    mockMaxDurations.support_write = 15;
     const { parseHTML } = createRequire(__filename)('linkedom') as {
       parseHTML: (html: string) => { window: typeof globalThis; document: Document };
     };
@@ -397,6 +412,51 @@ describe('SupportAccessContent', () => {
     expect(input.getAttribute('aria-invalid')).toBeNull();
     expect(input.getAttribute('aria-describedby')).toBeNull();
     expect(container.querySelector(`#${describedBy}`)).toBeNull();
+  });
+
+  it('derives duration copy and placeholder from the shared policy limits', () => {
+    mockMaxDurations.support_read = 42;
+    mockMaxDurations.support_write = 9;
+    render();
+
+    const readDescription = Array.from(container.querySelectorAll('div')).find(
+      div =>
+        div.textContent?.trim() ===
+        'Read access activates immediately for up to 42 minutes. Write access needs a second approver and lasts at most 9 minutes.'
+    );
+    expect(readDescription?.textContent).toContain('up to 42 minutes');
+    expect(readDescription?.textContent).toContain('at most 9 minutes');
+
+    const select = container.querySelector<HTMLSelectElement>('#support-action-class');
+    if (!select) throw new Error('Action class select missing');
+    const options = Array.from(select.querySelectorAll('option'));
+    expect(options.find(o => o.value === 'support_read')?.textContent).toBe(
+      'Read (up to 42 minutes)'
+    );
+    expect(options.find(o => o.value === 'support_write')?.textContent).toBe(
+      'Write (up to 9 minutes, approval required)'
+    );
+    expect(container.querySelector<HTMLInputElement>('#support-duration')?.placeholder).toBe('42');
+    expect(container.querySelector('#support-duration-help')?.textContent).toContain(
+      'at most 42 minutes'
+    );
+    const emergencyDescription = Array.from(container.querySelectorAll('div')).find(
+      div =>
+        div.textContent?.trim() ===
+        'Issues a 9-minute write grant immediately. Every emergency grant requires a later review by a different superadmin.'
+    );
+    expect(emergencyDescription?.textContent).toContain('9-minute write grant');
+
+    const writeOption = options.find(o => o.value === 'support_write');
+    if (!writeOption) throw new Error('Write option missing');
+    writeOption.selected = true;
+    act(() => {
+      select.dispatchEvent(new Event('change', { bubbles: true }));
+    });
+    expect(container.querySelector<HTMLInputElement>('#support-duration')?.placeholder).toBe('9');
+    expect(container.querySelector('#support-duration-help')?.textContent).toContain(
+      'at most 9 minutes'
+    );
   });
 
   it('disables Mark reviewed for the issuer’s own grant', () => {

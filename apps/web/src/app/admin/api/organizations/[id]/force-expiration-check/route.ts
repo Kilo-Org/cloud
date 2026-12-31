@@ -9,6 +9,7 @@ import {
   setAdminAuditActor,
 } from '@kilocode/web-shared/lib/admin/admin-action-audit';
 import { recomputeOrganizationBalances } from '@/lib/recomputeOrganizationBalances';
+import { userCanManageCredits } from '@/lib/admin/credit-management';
 
 export const POST = auditedAdminRoute(
   {
@@ -27,6 +28,9 @@ export const POST = auditedAdminRoute(
       return authFailedResponse;
     }
     setAdminAuditActor(admin);
+    if (!userCanManageCredits(admin)) {
+      return NextResponse.json({ error: 'Credit management access required' }, { status: 403 });
+    }
 
     const org = await getOrganizationById(id);
     if (!org) {

@@ -20,6 +20,7 @@ import {
   writeSmokeReport,
 } from './report';
 import { createSmokeRunner, SmokeFlowAbort } from './runner';
+import { listAllTasks, paginateTaskList } from './flow-helpers';
 import { buildLocalAiSessionEnv } from './local-ai';
 import type { SmokeCaseResult, SmokeTaskManifest } from './types';
 
@@ -484,6 +485,56 @@ describe('KFactory M0 smoke harness unit behavior', () => {
       runId: manifest.runId,
     });
     expect(readFileSync(report.markdownPath, 'utf8')).toContain('api.sample');
+  });
+
+  it('bounds task listing when nextCursor is missing or never clears', async () => {
+    let calls = 0;
+    const missingCursorFetch: SmokeFetch = async () => {
+      calls += 1;
+      return new Response(JSON.stringify({ tasks: [{ id: 't1' }] }), {
+        status: 200,
+        headers: { 'content-type': 'application/json' },
+      });
+    };
+    const missingClient = createSmokeClient({
+      baseUrl: 'https://app.kilo.ai',
+      token: TOKEN_A,
+      actorKey: 'a',
+      scope: { kind: 'personal' },
+      fetchImpl: missingCursorFetch,
+      retryDelayMs: 0,
+    });
+    expect(await listAllTasks(missingClient)).toHaveLength(1);
+    expect(calls).toBe(1);
+
+    calls = 0;
+    const loopingFetch: SmokeFetch = async () => {
+      calls += 1;
+      return new Response(JSON.stringify({ tasks: [{ id: `t${calls}` }], nextCursor: 'again' }), {
+        status: 200,
+        headers: { 'content-type': 'application/json' },
+      });
+    };
+    const loopingClient = createSmokeClient({
+      baseUrl: 'https://app.kilo.ai',
+      token: TOKEN_A,
+      actorKey: 'a',
+      scope: { kind: 'personal' },
+      fetchImpl: loopingFetch,
+      retryDelayMs: 0,
+    });
+    await expect(listAllTasks(loopingClient)).rejects.toThrow(/exceeded 50 pages/);
+    expect(calls).toBe(50);
+
+    calls = 0;
+    let pagesSeen = 0;
+    await expect(
+      paginateTaskList<{ id: string }>(loopingClient, page => {
+        pagesSeen += page.tasks.length;
+      })
+    ).rejects.toThrow(/exceeded 50 pages/);
+    expect(pagesSeen).toBe(50);
+    expect(calls).toBe(50);
   });
 
   it('builds the local-AI session environment from an explicit allowlist', () => {

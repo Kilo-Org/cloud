@@ -1,4 +1,12 @@
-import { createCallerForUser, createSessionCallerForUser } from '@/routers/test-utils';
+import { createTRPCRouter } from '@kilocode/web-shared/lib/trpc/init';
+import {
+  createCallerForRouter,
+  createSessionCallerForRouter,
+  type CallerForRouterOptions,
+  type SessionCallerForRouterOptions,
+} from '@/routers/router-test-caller';
+import { organizationModesRouter } from './organization-modes-router';
+import { organizationsSettingsRouter } from './organization-settings-router';
 import { insertTestUser } from '@kilocode/web-shared/tests/helpers/user.helper';
 import { createTestOrganization } from '@kilocode/web-shared/tests/helpers/organization.helper';
 import * as organizationsLib from '@kilocode/web-shared/lib/organizations/organizations';
@@ -23,6 +31,17 @@ import {
 import { db } from '@kilocode/web-shared/lib/drizzle';
 import { and, desc, eq } from 'drizzle-orm';
 import { randomUUID } from 'crypto';
+
+const testRouter = createTRPCRouter({
+  organizations: createTRPCRouter({
+    modes: organizationModesRouter,
+    settings: organizationsSettingsRouter,
+  }),
+});
+const createCallerForUser = (userId: string, opts?: CallerForRouterOptions) =>
+  createCallerForRouter(testRouter, userId, opts);
+const createSessionCallerForUser = (userId: string, opts?: SessionCallerForRouterOptions) =>
+  createSessionCallerForRouter(testRouter, userId, opts);
 
 jest.mock('@kilocode/web-shared/lib/posthog-feature-flags', () => ({
   isReleaseToggleEnabled: jest.fn(async () => true),
@@ -82,6 +101,21 @@ jest.mock('@kilocode/web-shared/lib/organizations/organizations', () => {
   return {
     ...actual,
     mutateOrganizationSettings: jest.fn(actual.mutateOrganizationSettings),
+  };
+});
+
+jest.mock('@/lib/organizations/default-modes', () => {
+  const actual = jest.requireActual('@/lib/organizations/default-modes');
+  return {
+    ...actual,
+    DEFAULT_MODES: [
+      ...actual.DEFAULT_MODES,
+      {
+        slug: 'canary-built-in',
+        name: 'Canary Built-in',
+        config: {},
+      },
+    ],
   };
 });
 
@@ -1058,6 +1092,39 @@ describe('organization modes tRPC router', () => {
 
       const updatedOrganization = await getOrganizationById(freshOrg.id);
       expect(updatedOrganization?.settings.org_auto_model?.routes.code).toBe('kilo-auto/balanced');
+    });
+
+    it('updates a preserved route when reverting a built-in mode from DEFAULT_MODES', async () => {
+      const caller = await createCallerForUser(owner.id);
+      const freshOrg = await createTestOrganization(
+        'Revert Canary Built-in Route Org',
+        owner.id,
+        0,
+        {},
+        false
+      );
+      const created = await caller.organizations.modes.create({
+        organizationId: freshOrg.id,
+        name: 'Canary Override',
+        slug: 'canary-built-in',
+      });
+      await caller.organizations.settings.setOrganizationAutoRoute({
+        organizationId: freshOrg.id,
+        mode_slug: 'canary-built-in',
+        model_id: 'kilo-auto/frontier',
+      });
+
+      await caller.organizations.modes.delete({
+        organizationId: freshOrg.id,
+        modeId: created.mode.id,
+        preserve_route: true,
+        route_model: 'kilo-auto/balanced',
+      });
+
+      const updatedOrganization = await getOrganizationById(freshOrg.id);
+      expect(updatedOrganization?.settings.org_auto_model?.routes['canary-built-in']).toBe(
+        'kilo-auto/balanced'
+      );
     });
 
     it('rejects route_model when deleting a custom mode', async () => {

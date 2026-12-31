@@ -1,3 +1,4 @@
+// @jest-needs-db
 import { describe, expect, it, jest } from '@jest/globals';
 import { VERCEL_MODEL_ID_OVERRIDES_MAX_COUNT } from '@kilocode/db/schema-types';
 import type { ModelsDevCatalog } from '@/lib/providers/direct-byok/models-dev';

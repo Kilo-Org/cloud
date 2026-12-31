@@ -149,16 +149,28 @@ export function useStartTodo(): StartTodoControls {
         // admitted until both settle: ending the row's spinner earlier would
         // let a second press start a second session for the same to-do.
         // A failed link or cache refresh is reported without blocking the open.
-        const settled = await Promise.allSettled([
-          linkStartedTodoSession({
-            queryClient,
-            trpc,
-            todoId: todo.id,
-            sessionId: result.sessionId,
-            title: todo.title,
-          }),
-          invalidateAgentSessionQueries(queryClient, trpc),
-        ]);
+        const link = linkStartedTodoSession({
+          queryClient,
+          trpc,
+          todoId: todo.id,
+          sessionId: result.sessionId,
+          title: todo.title,
+          refreshSessions: false,
+        });
+        // One refresh for the whole start, after the link/rename attempt
+        // settles, including blank titles and failed attempts. The account
+        // fence keeps it from running under a later account.
+        const refresh = (async () => {
+          try {
+            await link;
+          } catch {
+            // The link failure is already reported; the refresh still runs.
+          }
+          if (!isStale()) {
+            await invalidateAgentSessionQueries(queryClient, trpc);
+          }
+        })();
+        const settled = await Promise.allSettled([link, refresh]);
         if (settled.some(outcome => outcome.status === 'rejected') && !isStale()) {
           toast.error(i18n.t('todos.item.startRefreshFailed'));
         }

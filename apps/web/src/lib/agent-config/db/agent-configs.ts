@@ -29,6 +29,7 @@ import {
 } from './unattended-work-grants';
 import {
   insertWorkGrantRetirements,
+  workGrantRuntimeKeys,
   type WorkGrantRetirement,
 } from '@kilocode/db/unattended-work-grants';
 import {
@@ -311,7 +312,7 @@ async function completeReviewConfigWrite(
 ): Promise<WorkGrantRetirement[]> {
   if (!row || row.agent_type !== 'code_review') return [];
   if (apply) return apply(row, previous);
-  return row.runtime_state?.uts_work_grants
+  return row.runtime_state?.[workGrantRuntimeKeys.active]
     ? reconcileWorkGrants(tx, row.id, 'review-installation:', [])
     : [];
 }

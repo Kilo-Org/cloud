@@ -1,3 +1,4 @@
+// @jest-needs-db
 import { describe, it, expect, beforeEach, afterEach, afterAll } from '@jest/globals';
 import { PutObjectCommand } from '@aws-sdk/client-s3';
 import { after, NextRequest, NextResponse } from 'next/server';
@@ -552,6 +553,33 @@ describe('POST /api/gateway/embeddings provider privacy', () => {
         error_type: ProxyErrorType.byok_error,
         message: expect.stringContaining('Provider message: Incorrect API key provided'),
       });
+    });
+
+    it('hides a platform 403 key-limit refusal behind 503 and releases the upstream body', async () => {
+      const upstreamResponse = Response.json(
+        {
+          error: {
+            message:
+              'Key limit exceeded (daily limit). Manage it using https://openrouter.ai/workspaces/default/keys/synthetic-key-hash $250.02 of $250.00 used. Limit: Per-API key limit.',
+            code: 403,
+          },
+        },
+        { status: 403 }
+      );
+      mockedFetch.mockResolvedValue(upstreamResponse);
+
+      const { handleEmbeddingsRequest } = await import('./embeddings');
+      const response = await handleEmbeddingsRequest(makeRequest());
+
+      expect(response.status).toBe(503);
+      expect(upstreamResponse.bodyUsed).toBe(true);
+      const body = await response.json();
+      expect(body).toEqual({
+        error: 'Service Unavailable',
+        error_type: ProxyErrorType.temporarily_unavailable,
+        message: 'The service is temporarily unavailable. Please try again later.',
+      });
+      expect(JSON.stringify(body)).not.toContain('synthetic-key-hash');
     });
   });
 

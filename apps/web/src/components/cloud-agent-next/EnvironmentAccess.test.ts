@@ -20,6 +20,7 @@ jest.mock('@/hooks/useEnvironmentSetupRuns', () => ({
   }),
 }));
 
+let mockPopoverKeepClosedContent = false;
 let mockCanManage = false;
 let mockCanManageEnabled: boolean | undefined;
 let mockEnvironment: EnvironmentResponse;
@@ -152,7 +153,9 @@ jest.mock('@/components/ui/popover', () => {
 
   const PopoverContent = ({ children }: { children?: ReactNode }) => {
     const context = react.useContext(PopoverContext);
-    return context.open ? react.createElement('div', null, children) : null;
+    return context.open || mockPopoverKeepClosedContent
+      ? react.createElement('div', null, children)
+      : null;
   };
 
   return { Popover, PopoverTrigger, PopoverContent };
@@ -596,6 +599,93 @@ test('the snapshot tab puts the build controls beside the snapshot build script'
   }
 });
 
+test('environment mapping is deferred while closed and memoized on rerenders', () => {
+  const track = (id: string, name: string, repos: { repoFullName: string }[]) => {
+    let accesses = 0;
+    const value = {
+      ...environment,
+      id,
+      name,
+      repositories: [] as { platform: 'github'; repoFullName: string }[],
+    };
+    Object.defineProperty(value, 'repositories', {
+      enumerable: true,
+      get: () => {
+        accesses += 1;
+        return repos.map(repo => ({ platform: 'github' as const, ...repo }));
+      },
+    });
+    return { value: value as unknown as EnvironmentSummary, accesses: () => accesses };
+  };
+  const selected = track('env-selected', 'Selected Environment', [
+    { repoFullName: 'Kilo-Org/kilocode' },
+    { repoFullName: 'Kilo-Org/extra' },
+  ]);
+  const candidate = track('env-candidate', 'Candidate Environment', [
+    { repoFullName: 'Kilo-Org/kilocode' },
+  ]);
+  const props = {
+    repository: { platform: 'github' as const, fullName: 'Kilo-Org/kilocode' },
+    repositoryLabel: 'Kilo-Org/kilocode',
+    environment: selected.value,
+    environments: [selected.value, candidate.value],
+    onChooseEnvironment: () => {},
+  };
+
+  const mounted = mount(React.createElement(RepositoryEnvironmentChip, props));
+  try {
+    // environmentMembers reads the repositories getter once for its guard and once to map.
+    expect(selected.accesses()).toBe(2);
+    expect(candidate.accesses()).toBe(0);
+    expect(mounted.container.textContent).toContain('Selected Environment');
+    expect(mounted.container.textContent).toContain('2 repos');
+
+    mounted.rerender(
+      React.createElement(RepositoryEnvironmentChip, {
+        ...props,
+        repositoryLabel: 'Kilo-Org/renamed',
+      })
+    );
+    expect(selected.accesses()).toBe(2);
+    expect(candidate.accesses()).toBe(0);
+
+    click(mounted.container.querySelector('[aria-label="Choose environment"]'));
+    expect(selected.accesses()).toBe(4);
+    expect(candidate.accesses()).toBe(2);
+    expect(mounted.container.textContent).toContain('Candidate Environment');
+    expect(mounted.container.textContent).toContain('Kilo-Org/extra');
+    expect(mounted.container.textContent).toContain('1 repo');
+
+    mounted.rerender(
+      React.createElement(RepositoryEnvironmentChip, {
+        ...props,
+        repositoryLabel: 'Kilo-Org/renamed-again',
+      })
+    );
+    expect(selected.accesses()).toBe(4);
+    expect(candidate.accesses()).toBe(2);
+  } finally {
+    mounted.cleanup();
+  }
+});
+
+test('picker content stays mounted through the popover close animation', () => {
+  mockPopoverKeepClosedContent = true;
+  const mounted = mount(chipElement());
+  try {
+    const trigger = mounted.container.querySelector('[aria-label="Choose environment"]');
+    expect(trigger).not.toBeNull();
+    click(trigger);
+    expect(mounted.container.textContent).toContain('Environments for Kilo-Org/kilocode');
+
+    click(trigger);
+    expect(mounted.container.textContent).toContain('Environments for Kilo-Org/kilocode');
+  } finally {
+    mounted.cleanup();
+  }
+});
+
 afterEach(() => {
+  mockPopoverKeepClosedContent = false;
   jest.clearAllMocks();
 });

@@ -5,6 +5,7 @@ import {
   RUNTIME_HARD_MAX_EXPANDED_BYTES,
   RUNTIME_HARD_MAX_FILE_COUNT,
   RUNTIME_HARD_MAX_TRANSFER_BYTES,
+  type RuntimeReleaseDescriptor,
 } from '../../src/sandbox-control/runtime-release.js';
 
 export async function fixtureRuntime(
@@ -16,6 +17,7 @@ export async function fixtureRuntime(
     missingSupervisor?: boolean;
     extraControl?: { path: string; bytes: Uint8Array; mode: number }[];
     cliExecutable?: string;
+    freshAllocation?: RuntimeReleaseDescriptor['freshAllocation'];
   } = {}
 ) {
   const cliExecutable = options.cliExecutable ?? 'package/bin/kilo';
@@ -73,5 +75,6 @@ console.log('wrapper:${controlId}');
       maxFileCount: RUNTIME_HARD_MAX_FILE_COUNT,
     },
     controlEntries,
+    ...(options.freshAllocation === undefined ? {} : { freshAllocation: options.freshAllocation }),
   });
 }

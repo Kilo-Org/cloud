@@ -1,6 +1,6 @@
 'use client';
 
-import { memo, useMemo, useState } from 'react';
+import { memo, useEffect, useMemo, useState } from 'react';
 import { ChevronDown, Download, Library, Pencil, Plus, Trash2 } from 'lucide-react';
 import { BYOK_PRIVATE_PROVIDER_MAX_MODELS } from '@kilocode/db/schema-types';
 import { Badge } from '@/components/ui/badge';
@@ -28,6 +28,7 @@ import type { PrivateProviderCatalogModelIds } from '../usePrivateProviderCatalo
 import { FieldHint } from './fields';
 
 const SEARCH_THRESHOLD = 8;
+const PAGE_SIZE = 25;
 
 export type ModelSources = {
   /** Set when the provider's /models list can be read. */
@@ -75,8 +76,7 @@ function AddModelsMenu({ sources, full }: { sources: ModelSources; full: boolean
   );
 }
 
-function matches(row: PrivateModelRow, search: string) {
-  const query = search.trim().toLowerCase();
+function matches(row: PrivateModelRow, query: string) {
   if (!query) return true;
   return [row.id, row.internal_id, row.name].some(value => value.toLowerCase().includes(query));
 }
@@ -234,19 +234,31 @@ export function ModelList({
   onRemove: (rowKey: string) => void;
 }) {
   const [search, setSearch] = useState('');
+  const [page, setPage] = useState(0);
   const rows = form.models;
   const providerContext = useMemo<ProviderContext>(
     () => ({ type: form.type, api_kinds: form.api_kinds }),
     [form.type, form.api_kinds]
   );
   const visible = useMemo(() => {
+    const query = search.trim().toLowerCase();
     const matched: VisibleModelRow[] = [];
     rows.forEach((row, index) => {
-      if (matches(row, search)) matched.push({ row, index });
+      if (matches(row, query)) matched.push({ row, index });
     });
     return matched;
   }, [rows, search]);
+  const pageCount = Math.max(1, Math.ceil(visible.length / PAGE_SIZE));
+  const activePage = Math.min(page, pageCount - 1);
+  const pageStart = activePage * PAGE_SIZE;
+  const pageRows = useMemo(
+    () => visible.slice(pageStart, pageStart + PAGE_SIZE),
+    [visible, pageStart]
+  );
   const full = rows.length >= BYOK_PRIVATE_PROVIDER_MAX_MODELS;
+  useEffect(() => {
+    if (activePage !== page) setPage(activePage);
+  }, [activePage, page]);
 
   return (
     <section className="space-y-3" aria-labelledby="private-models-heading">
@@ -302,20 +314,50 @@ export function ModelList({
           {rows.length > SEARCH_THRESHOLD || search !== '' ? (
             <Input
               value={search}
-              onChange={e => setSearch(e.target.value)}
+              onChange={e => {
+                setSearch(e.target.value);
+                setPage(0);
+              }}
               placeholder="Search models"
               aria-label="Search models"
               className="h-8"
             />
           ) : null}
           <ModelRowsList
-            visible={visible}
+            visible={pageRows}
             providerContext={providerContext}
             keyCatalogMode={keyCatalogMode}
             catalogModelIds={catalogModelIds}
             onEdit={onEdit}
             onRemove={onRemove}
           />
+          {pageCount > 1 ? (
+            <div className="flex items-center justify-between gap-2">
+              <Button
+                type="button"
+                variant="outline"
+                size="sm"
+                disabled={activePage === 0}
+                onClick={() => setPage(activePage - 1)}
+                aria-label="Previous page"
+              >
+                Previous
+              </Button>
+              <span className="text-muted-foreground text-xs tabular-nums">
+                Page {activePage + 1} of {pageCount}
+              </span>
+              <Button
+                type="button"
+                variant="outline"
+                size="sm"
+                disabled={activePage >= pageCount - 1}
+                onClick={() => setPage(activePage + 1)}
+                aria-label="Next page"
+              >
+                Next
+              </Button>
+            </div>
+          ) : null}
         </>
       )}
     </section>

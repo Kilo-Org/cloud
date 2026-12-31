@@ -18,9 +18,11 @@ import {
 } from '../constants';
 import { sha256Base64Url } from '../crypto/hash';
 import { deployGrantSnapshotKey } from '../deploy-tokens/grant-coverage';
+import grantPresets from './grant-presets.json';
 import {
   resolveCloudflareCatalogReferences,
   resolveCloudflareDerivedScriptTags,
+  resolveGrantPresets,
 } from './resolve-cloudflare-catalog.mjs';
 import {
   BOUNCER_PLAN_WORKLOAD,
@@ -338,6 +340,7 @@ export function parsePolicySources(sources: Record<string, string>): Record<stri
       const detail = error instanceof Error ? error.message : 'unknown parse error';
       throw new Error(`${file} is not valid YAML: ${detail}`);
     }
+    resolveGrantPresets(document, grantPresets, file);
     try {
       resolveCloudflareCatalogReferences(document, {
         permissionGroups: CLOUDFLARE_DEPLOY_PERMISSION_GROUPS,

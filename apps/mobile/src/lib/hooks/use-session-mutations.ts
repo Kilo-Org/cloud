@@ -75,13 +75,15 @@ export function useSessionMutations() {
   const listKey = trpc.cliSessionsV2.list.infiniteQueryKey();
   const activeListFilter = trpc.activeSessions.list.pathFilter();
 
-  const invalidateSessions = (epoch: number | undefined) => {
+  const invalidateSessions = (epoch: number | undefined, scope: 'full' | 'search' = 'full') => {
     if (!isCurrentOperation(epoch)) {
       return;
     }
     scheduleCacheMaintenance(() => {
       if (isCurrentOperation(epoch)) {
-        void invalidateAgentSessionQueries(queryClient, trpc);
+        void (scope === 'search'
+          ? invalidateAgentSessionQueries(queryClient, trpc, { scope })
+          : invalidateAgentSessionQueries(queryClient, trpc));
       }
     });
   };
@@ -193,7 +195,7 @@ export function useSessionMutations() {
       onError(error);
     },
     onSettled: (_data, _error, input) => {
-      invalidateSessions(operationEpochs.get(input));
+      invalidateSessions(operationEpochs.get(input), 'search');
     },
   });
   const renameSessionMutation = useMutation({

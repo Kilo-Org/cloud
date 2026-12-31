@@ -3,6 +3,7 @@ import { beforeEach, describe, expect, it, vi } from 'vitest';
 import { getWorkerDb } from '@kilocode/db/client';
 import {
   DeviceSessionLookupError,
+  createDeviceSocketAdmission,
   findActiveDeviceSession,
   isActiveDeviceSession,
   type DeviceSessionDb,
@@ -110,6 +111,93 @@ describe('findActiveDeviceSession', () => {
       expect(text).not.toContain(deviceSessionId);
       expect(text).not.toContain(userId);
     }
+  });
+});
+
+describe('createDeviceSocketAdmission', () => {
+  const deviceSessionId = '11111111-1111-4111-8111-111111111111';
+
+  async function admitError(error: unknown) {
+    const admission = createDeviceSocketAdmission('event-service');
+    const errorLog = vi.spyOn(console, 'error').mockImplementation(() => {});
+    try {
+      const response = await admission.admit(
+        deviceSessionId,
+        async () => {
+          throw error;
+        },
+        () => new Response('accepted'),
+        () => new Response('refused', { status: 401 })
+      );
+      expect(response.status).toBe(503);
+      expect(errorLog).toHaveBeenCalledTimes(1);
+      const entry = errorLog.mock.calls[0][0];
+      if (typeof entry !== 'string') throw new Error('Expected structured JSON log');
+      return JSON.parse(entry) as Record<string, unknown>;
+    } finally {
+      errorLog.mockRestore();
+    }
+  }
+
+  it('logs bounded error class and code without sensitive error details', async () => {
+    const error = Object.assign(new Error('sensitive-token secret-value'), {
+      code: '42P01',
+    });
+    const entry = await admitError(error);
+    expect(entry).toEqual({
+      event: 'device_session_check_failed',
+      receiver: 'event-service',
+      stage: 'socket_admission',
+      errorClass: 'Error',
+      errorCode: '42P01',
+    });
+    const serialized = JSON.stringify(entry);
+    expect(serialized).not.toContain('sensitive-token');
+    expect(serialized).not.toContain(deviceSessionId);
+  });
+
+  it('attributes DeviceSessionLookupError without leaking its cause', async () => {
+    const error = new DeviceSessionLookupError();
+    const entry = await admitError(error);
+    expect(entry.errorClass).toBe('DeviceSessionLookupError');
+    expect(entry.errorCode).toBeUndefined();
+  });
+
+  it('truncates overlong names and codes and omits blank codes', async () => {
+    const error = Object.assign(new Error('failure'), {
+      name: `  ${'n'.repeat(100)}  `,
+      code: `  ${'c'.repeat(100)}  `,
+    });
+    const entry = await admitError(error);
+    expect(entry.errorClass).toBe('n'.repeat(64));
+    expect(entry.errorCode).toBe('c'.repeat(64));
+
+    const blank = await admitError(Object.assign(new Error('failure'), { code: '   ' }));
+    expect(blank).not.toHaveProperty('errorCode');
+    expect(blank.errorClass).toBe('Error');
+  });
+
+  it('falls back to constructor names and primitive types', async () => {
+    class CustomFailure {
+      code = 'E_CUSTOM';
+    }
+    const objectEntry = await admitError(new CustomFailure());
+    expect(objectEntry).toEqual({
+      event: 'device_session_check_failed',
+      receiver: 'event-service',
+      stage: 'socket_admission',
+      errorClass: 'CustomFailure',
+      errorCode: 'E_CUSTOM',
+    });
+
+    const primitiveEntry = await admitError('thrown secret primitive');
+    expect(primitiveEntry).toEqual({
+      event: 'device_session_check_failed',
+      receiver: 'event-service',
+      stage: 'socket_admission',
+      errorClass: 'string',
+    });
+    expect(JSON.stringify(primitiveEntry)).not.toContain('thrown secret primitive');
   });
 });
 

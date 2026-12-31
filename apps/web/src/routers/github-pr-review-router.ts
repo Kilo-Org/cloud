@@ -41,8 +41,11 @@ import {
   buildInboxResult,
   buildOverviewDto,
   buildReviewThreadsResult,
+  mapReviewComment,
+  mapReviewThread,
   sliceFileLines,
   type GraphQlInboxNode,
+  type GraphQlReviewThreadInput,
   type OverviewGraphQlData,
 } from '@/lib/github-pr-review/mappers';
 import {
@@ -805,56 +808,32 @@ function sliceJsonStringContentToByteLength(value: string, maxBytes: number): st
 // reserves the array separator before the next comment; the enclosing brackets
 // are accounted for by the response envelope.
 function serializedCommentByteSize(comment: ReturnType<typeof normalizeComment>): number {
-  return (
-    jsonByteLength({
-      commentId: comment.databaseId,
-      nodeId: comment.id,
-      author: comment.author
-        ? { login: comment.author.login, avatarUrl: comment.author.avatarUrl }
-        : null,
-      bodyMarkdown: comment.body,
-      createdAt: comment.createdAt,
-      reactions: comment.reactions.map(reaction => ({
-        content: reaction.content,
-        count: reaction.count,
-        viewerHasReacted: reaction.viewerHasReacted,
-      })),
-    }) + 1
-  );
+  return jsonByteLength(mapReviewComment(comment)) + 1;
 }
 
 // Serialized size of the fixed response envelope, including the optional
 // truncation markers and the actual cursor string. Subtracting this before
 // allocating content keeps JSON punctuation and flag keys inside the ceiling.
 function reviewThreadsEnvelopeByteLength(nextCursor: string | null): number {
-  return jsonByteLength({
-    threads: [],
-    conversation: [],
-    nextCursor,
-    truncated: true,
-    threadCommentsTruncated: true,
-    threadsTruncated: true,
-  });
+  return jsonByteLength(
+    buildReviewThreadsResult({
+      threads: [],
+      conversation: [],
+      page: 1,
+      hasNextPage: nextCursor !== null,
+      endCursor: nextCursor,
+      conversationTruncated: true,
+      threadCommentsTruncated: true,
+      threadsTruncated: true,
+    })
+  );
 }
 
 // Serialized metadata size of one review thread with both variable string
 // fields set to null and an empty comments array. The two null placeholders
 // are replaced by their escaped string fields' delta below.
 function threadMetadataBaseByteSize(node: GraphQlReviewThreadNode): number {
-  return jsonByteLength({
-    threadId: node.id,
-    isResolved: node.isResolved,
-    isOutdated: node.isOutdated,
-    subjectType: node.subjectType === 'FILE' ? 'FILE' : 'LINE',
-    path: null,
-    line: node.line ?? null,
-    startLine: node.startLine ?? null,
-    originalLine: node.originalLine ?? null,
-    originalStartLine: node.originalStartLine ?? null,
-    diffSide: node.diffSide === 'LEFT' || node.diffSide === 'RIGHT' ? node.diffSide : null,
-    diffHunk: null,
-    comments: [],
-  });
+  return jsonByteLength(mapReviewThread({ ...node, path: null, diffHunk: null, comments: [] }));
 }
 
 // A non-null JSON string field is `"..."` while null is 4 bytes, so its
@@ -2773,22 +2752,24 @@ export const githubPrReviewRouter = createTRPCRouter({
               threadCommentsTruncated = threadCommentsTruncated || commentsBudget.truncated;
             }
 
-            const threads = finalRetainedThreads.threads.map((entry, index) => ({
-              id: entry.node.id,
-              isResolved: entry.node.isResolved,
-              isOutdated: entry.node.isOutdated,
-              subjectType: entry.node.subjectType,
-              path: entry.path,
-              line: entry.node.line,
-              startLine: entry.node.startLine,
-              originalLine: entry.node.originalLine,
-              originalStartLine: entry.node.originalStartLine,
-              diffSide: entry.node.diffSide,
-              diffHunk: entry.diffHunk,
-              comments: finalCommentsByThread[index] ?? [],
-            }));
+            const threads: GraphQlReviewThreadInput[] = finalRetainedThreads.threads.map(
+              (entry, index) => ({
+                id: entry.node.id,
+                isResolved: entry.node.isResolved,
+                isOutdated: entry.node.isOutdated,
+                subjectType: entry.node.subjectType,
+                path: entry.path,
+                line: entry.node.line,
+                startLine: entry.node.startLine,
+                originalLine: entry.node.originalLine,
+                originalStartLine: entry.node.originalStartLine,
+                diffSide: entry.node.diffSide,
+                diffHunk: entry.diffHunk,
+                comments: finalCommentsByThread[index] ?? [],
+              })
+            );
             return buildReviewThreadsResult({
-              threads: threads as never,
+              threads,
               conversation: conversationComments,
               page: 1,
               hasNextPage: connection.pageInfo.hasNextPage,

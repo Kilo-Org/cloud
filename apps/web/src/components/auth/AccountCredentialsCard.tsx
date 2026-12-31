@@ -242,6 +242,23 @@ export function AccountCredentialsCard({
   const revokeConfirmedRef = useRef(false);
   const revokeSucceededRef = useRef(false);
   const restoreRevokeFocus = useRef(false);
+  const revokeFocusWatchRef = useRef<(() => void) | null>(null);
+  const clearRevokeFocusWatch = useCallback(() => {
+    if (revokeFocusWatchRef.current) {
+      document.removeEventListener('focusin', revokeFocusWatchRef.current, true);
+      revokeFocusWatchRef.current = null;
+    }
+  }, []);
+  const watchRevokeFocus = useCallback(() => {
+    if (revokeFocusWatchRef.current) return;
+    const cancel = () => {
+      restoreRevokeFocus.current = false;
+      document.removeEventListener('focusin', cancel, true);
+      if (revokeFocusWatchRef.current === cancel) revokeFocusWatchRef.current = null;
+    };
+    revokeFocusWatchRef.current = cancel;
+    document.addEventListener('focusin', cancel, true);
+  }, []);
   const canFocus = (element: HTMLElement | null): element is HTMLElement =>
     element !== null &&
     element.isConnected &&
@@ -273,11 +290,18 @@ export function AccountCredentialsCard({
     revokeConfirmedRef.current = false;
     revokeSucceededRef.current = false;
     restoreRevokeFocus.current = false;
+    clearRevokeFocusWatch();
     setSecret(undefined);
     setCopied(false);
     setRevoke(undefined);
     setChangeState({ status: 'idle' });
-  }, []);
+  }, [clearRevokeFocusWatch]);
+  useEffect(
+    () => () => {
+      clearRevokeFocusWatch();
+    },
+    [clearRevokeFocusWatch]
+  );
   const { retired, retire, lifetime } = useUtsCardLifecycle(queryKey, reset);
   const seedUsable = initialKeys !== undefined && !invalidatedInitialKeys.has(initialKeys);
   const keys = useQuery<Load>({
@@ -330,18 +354,25 @@ export function AccountCredentialsCard({
   useEffect(() => {
     if (restoreRevokeFocus.current) {
       if (pending) {
-        const cancel = () => {
-          restoreRevokeFocus.current = false;
-        };
-        document.addEventListener('focusin', cancel, true);
-        return () => document.removeEventListener('focusin', cancel, true);
+        watchRevokeFocus();
+        return undefined;
       }
+      clearRevokeFocusWatch();
       restoreRevokeFocus.current = false;
       const opener = revokeOpenerRef.current;
       const target =
         !revokeSucceededRef.current && canFocus(opener) ? opener : fallbackFocusTarget();
       revokeOpenerRef.current = null;
       revokeConfirmedRef.current = false;
+      const active = document.activeElement;
+      if (
+        active &&
+        active.isConnected &&
+        active !== document.body &&
+        active !== document.documentElement
+      ) {
+        return undefined;
+      }
       if (canFocus(target)) target.focus();
       return undefined;
     }
@@ -392,6 +423,7 @@ export function AccountCredentialsCard({
     if (sessionRef === null || !signal || signal.aborted || busy.current) return;
     restoreDoneFocus.current = false;
     restoreRevokeFocus.current = false;
+    clearRevokeFocusWatch();
     revokeSucceededRef.current = false;
     busy.current = true;
     setChangeState({ status: 'pending' });
@@ -1036,6 +1068,7 @@ export function AccountCredentialsCard({
                           onClick={event => {
                             restoreDoneFocus.current = false;
                             restoreRevokeFocus.current = false;
+                            clearRevokeFocusWatch();
                             revokeOpenerRef.current = event.currentTarget;
                             revokeConfirmedRef.current = false;
                             revokeSucceededRef.current = false;
@@ -1078,9 +1111,11 @@ export function AccountCredentialsCard({
               }
               if (pending) {
                 restoreRevokeFocus.current = true;
+                watchRevokeFocus();
                 event.preventDefault();
                 return;
               }
+              clearRevokeFocusWatch();
               revokeOpenerRef.current = null;
               revokeConfirmedRef.current = false;
               const target =

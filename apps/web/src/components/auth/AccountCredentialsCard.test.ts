@@ -1478,6 +1478,38 @@ describe('AccountCredentialsCard revoke focus return', () => {
     }
   });
 
+  it('does not steal focus after the user moves to another control while a revoke is pending', async () => {
+    mockQueryResult.data = { status: 'ready', keys: [ROW] };
+    const pendingRevoke = Promise.withResolvers<unknown>();
+    mockFetch.mockImplementationOnce(() => pendingRevoke.promise);
+    const mounted = mountCard();
+    const focus = trackFocus(mounted.container);
+    try {
+      const revoke = mounted.container.querySelector(
+        'button[aria-label="Revoke MacBook CLI"]'
+      ) as HTMLButtonElement;
+      revoke.focus();
+      act(() => revoke.click());
+      act(() => button(mounted.container, 'Revoke token').click());
+      expect(mockAlertDialogClosePrevented).toBe(true);
+
+      const external = mounted.container.ownerDocument.createElement('button');
+      mounted.container.appendChild(external);
+      external.focus();
+      external.dispatchEvent(new Event('focusin', { bubbles: true }));
+      const focusCount = focus.focused.length;
+
+      pendingRevoke.resolve({ ok: true, status: 200, json: async () => ({}) });
+      await flush();
+
+      expect(focus.focused).toHaveLength(focusCount);
+      expect(focus.getActive()).toBe(external);
+    } finally {
+      focus.restore();
+      mounted.cleanup();
+    }
+  });
+
   it('returns focus to the opener when a slow revoke fails and the row remains', async () => {
     mockQueryResult.data = { status: 'ready', keys: [ROW] };
     const pendingFetch = Promise.withResolvers<unknown>();

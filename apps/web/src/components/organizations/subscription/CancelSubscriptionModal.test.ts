@@ -8,6 +8,7 @@ import type { CancelSubscriptionModal as CancelSubscriptionModalComponent } from
 (globalThis as typeof globalThis & { React: typeof React }).React = React;
 
 let mockClosePrevented = false;
+let mockDialogOnOpenChange: ((open: boolean) => void) | undefined;
 const mockCloseEvent = {
   preventDefault: () => {
     mockClosePrevented = true;
@@ -20,7 +21,16 @@ jest.mock('@/components/ui/button', () => ({
     React.createElement('button', props, children),
 }));
 jest.mock('@/components/ui/dialog', () => {
-  function Dialog({ open, children }: { open: boolean; children?: React.ReactNode }) {
+  function Dialog({
+    open,
+    onOpenChange,
+    children,
+  }: {
+    open: boolean;
+    onOpenChange?: (open: boolean) => void;
+    children?: React.ReactNode;
+  }) {
+    mockDialogOnOpenChange = onOpenChange;
     return open ? React.createElement(React.Fragment, null, children) : null;
   }
 
@@ -69,6 +79,7 @@ beforeAll(async () => {
 
 beforeEach(() => {
   mockClosePrevented = false;
+  mockDialogOnOpenChange = undefined;
 });
 
 function installDomWithFocus() {
@@ -93,6 +104,7 @@ function renderModal(
   options: {
     fallbackFocusRef?: React.RefObject<HTMLElement | null>;
     preferFallbackFocus?: boolean;
+    isLoading?: boolean;
   } = {}
 ) {
   act(() =>
@@ -122,6 +134,39 @@ describe('CancelSubscriptionModal focus return', () => {
     root = undefined;
     cleanup?.();
     cleanup = undefined;
+  });
+
+  it('ignores dismissal while the cancel request is pending', () => {
+    const dom = installDomWithFocus();
+    cleanup = dom.cleanup;
+    const onClose = jest.fn();
+    root = createRoot(dom.container);
+    act(() =>
+      root?.render(
+        createElement(CancelSubscriptionModal, {
+          isOpen: true,
+          onClose,
+          onConfirm: () => undefined,
+          isLoading: true,
+        })
+      )
+    );
+
+    mockDialogOnOpenChange?.(false);
+    expect(onClose).not.toHaveBeenCalled();
+
+    act(() =>
+      root?.render(
+        createElement(CancelSubscriptionModal, {
+          isOpen: true,
+          onClose,
+          onConfirm: () => undefined,
+          isLoading: false,
+        })
+      )
+    );
+    mockDialogOnOpenChange?.(false);
+    expect(onClose).toHaveBeenCalledTimes(1);
   });
 
   it('returns focus to the invoking control when the dialog closes', () => {
@@ -187,7 +232,7 @@ describe('CancelSubscriptionModal focus return', () => {
     root = createRoot(dom.container);
     renderModal(root, true, {
       fallbackFocusRef: { current: fallback },
-      preferFallbackFocus: true,
+      preferFallbackFocus: false,
     });
     trigger.remove();
     const focusCount = dom.focused.length;
@@ -214,7 +259,7 @@ describe('CancelSubscriptionModal focus return', () => {
     root = createRoot(dom.container);
     renderModal(root, true, {
       fallbackFocusRef: { current: fallback },
-      preferFallbackFocus: true,
+      preferFallbackFocus: false,
     });
     const focusCount = dom.focused.length;
 

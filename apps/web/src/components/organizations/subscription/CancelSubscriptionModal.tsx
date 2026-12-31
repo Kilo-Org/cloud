@@ -33,7 +33,13 @@ export function CancelSubscriptionModal({
   preferFallbackFocusRef.current = preferFallbackFocus;
 
   return (
-    <Dialog open={isOpen} onOpenChange={onClose}>
+    <Dialog
+      open={isOpen}
+      onOpenChange={open => {
+        if (!open && isLoading) return;
+        onClose();
+      }}
+    >
       <DialogContent
         className="sm:max-w-md"
         onOpenAutoFocus={() => {

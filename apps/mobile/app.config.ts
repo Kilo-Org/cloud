@@ -160,7 +160,7 @@ const config: ExpoConfig = {
   // Both schemes are always registered: `kiloapp` carries the app links, and
   // `com.kilocode.kiloapp` is the UTS OAuth callback the sign-in flow returns
   // to. Kilo links stay first so a bare `kiloapp:` link keeps resolving.
-  scheme: ['kiloapp', 'com.kilocode.kiloapp'],
+  scheme: ['kiloapp', IOS_APP_CONTRACT.bundleIdentifier],
   userInterfaceStyle: 'automatic',
   // iOS and Android only (apps/mobile/AGENTS.md): there is no web target, and
   // the dev server's web page is not a product surface. Left undeclared, Expo
@@ -195,7 +195,7 @@ const config: ExpoConfig = {
       dark: './assets/images/logo-dark.png',
       tinted: './assets/images/logo-tinted.png',
     },
-    bundleIdentifier: 'com.kilocode.kiloapp',
+    bundleIdentifier: IOS_APP_CONTRACT.bundleIdentifier,
     // Apple deprecated `UIRequiresFullScreen` in iOS 27: it no longer opts an
     // app out of resizing, it asks for discrete resizing only. `false` keeps
     // continuous resizing, which the shared geometry helpers already serve
@@ -553,7 +553,7 @@ const config: ExpoConfig = {
       'expo-widgets',
       {
         groupIdentifier: IOS_APP_CONTRACT.appGroupIdentifier,
-        bundleIdentifier: 'com.kilocode.kiloapp.ExpoWidgetsTarget',
+        bundleIdentifier: `${IOS_APP_CONTRACT.bundleIdentifier}.ExpoWidgetsTarget`,
         enablePushNotifications: true,
         widgets: [
           {

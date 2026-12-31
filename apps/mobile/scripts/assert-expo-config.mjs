@@ -30,9 +30,9 @@ import { PERMISSION_PROMPT_PLIST_KEYS } from '../src/i18n/permission-prompt-loca
 // src/lib/splash-branding.js. The script runs the full evaluated config, so
 // these must match the resolved build-time output, not the raw app.config.ts
 // source.
-const BUNDLE_IDENTIFIER = 'com.kilocode.kiloapp';
+const BUNDLE_IDENTIFIER = IOS_APP_CONTRACT.bundleIdentifier;
 const LEGACY_SCHEME = 'kiloapp';
-const UTS_CALLBACK_SCHEME = 'com.kilocode.kiloapp';
+const UTS_CALLBACK_SCHEME = IOS_APP_CONTRACT.bundleIdentifier;
 // The one host this app claims on the web. The universal-link claim, the
 // passkey relying-party claim and the Expo Head origin below derive from the
 // shared APP_HOST constant, so the forms cannot name different hosts.

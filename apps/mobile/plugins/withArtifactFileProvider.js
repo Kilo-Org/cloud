@@ -41,8 +41,8 @@ const {
 // its items declare no writing, deleting or renaming capability, so nothing
 // here adds a write phase or a write capability.
 const TARGET_NAME = 'ArtifactsFileProvider';
-const BUNDLE_IDENTIFIER = 'com.kilocode.kiloapp.ArtifactsFileProvider';
 const IOS_APP_CONTRACT = require('./ios-app-contract.json');
+const BUNDLE_IDENTIFIER = `${IOS_APP_CONTRACT.bundleIdentifier}.${TARGET_NAME}`;
 // The group the app already carries (expo-widgets' withAppGroupEntitlements) and
 // the one `src/lib/artifacts/artifact-mirror-paths.ts` mirrors into.
 const APP_GROUP_IDENTIFIER = IOS_APP_CONTRACT.appGroupIdentifier;

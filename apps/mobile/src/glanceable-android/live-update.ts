@@ -110,13 +110,10 @@ const APPROVE_LABEL_KEY = 'common.approve';
 const OPEN_AGENTS_URL = LAUNCHER_SESSION_URL_PREFIX;
 
 /** The two notification actions, both named by the one recorded waiting ask. */
-type NotificationActions = {
-  openLabel: string;
-  openUrl: string;
-  approveLabel: string | null;
-  approveSessionId: string | null;
-  approvePermissionId: string | null;
-};
+type NotificationActions = Pick<
+  LiveUpdateCard,
+  'openLabel' | 'openUrl' | 'approveLabel' | 'approveSessionId' | 'approvePermissionId'
+>;
 
 /**
  * Only a cloud-agent permission ask that names its pending request offers

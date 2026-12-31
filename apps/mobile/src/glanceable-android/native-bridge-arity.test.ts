@@ -70,6 +70,42 @@ function declaredArity(name: string): number {
   return countTopLevelArgs(body.slice(0, arrow));
 }
 
+/** Field names and nullability from the TypeScript `LiveUpdateCard` type. */
+function parseTsLiveUpdateCard(source: string): Map<string, boolean> {
+  const typeBody = /export type LiveUpdateCard = \{([\s\S]*?)\n\};/.exec(source)?.[1];
+  expect(typeBody, 'LiveUpdateCard type is missing from live-update.ts').toBeDefined();
+  const fields = new Map<string, boolean>();
+  if (typeBody === undefined) {
+    return fields;
+  }
+  for (const line of typeBody.split('\n')) {
+    const field = /^\s*(\w+)\s*:\s*(.+);\s*$/.exec(line);
+    const name = field?.[1];
+    const type = field?.[2];
+    if (name !== undefined && type !== undefined) {
+      fields.set(name, /\|\s*null\b/.test(type));
+    }
+  }
+  return fields;
+}
+
+/** Field names and nullability from the Kotlin `LiveUpdateCard : Record` fields. */
+function parseKotlinLiveUpdateCard(source: string): Map<string, boolean> {
+  const classBody = /class LiveUpdateCard : Record \{([\s\S]*?)\n\}/.exec(source)?.[1];
+  expect(classBody, 'LiveUpdateCard class is missing from the native module').toBeDefined();
+  const fields = new Map<string, boolean>();
+  if (classBody === undefined) {
+    return fields;
+  }
+  for (const match of classBody.matchAll(/@Field\s+val\s+(\w+)\s*:\s*[A-Za-z0-9_]+(\?)?/g)) {
+    const name = match[1];
+    if (name !== undefined) {
+      fields.set(name, match[2] === '?');
+    }
+  }
+  return fields;
+}
+
 /** The argument count the JS wrapper passes to `nativeModule?.<name>(…)` or `nativeModule.<name>(…)`. */
 function bridgedArity(name: string, source = BRIDGE_SOURCE): number {
   const markers = [`nativeModule?.${name}(`, `nativeModule.${name}(`, `nativeModule()?.${name}(`];
@@ -142,6 +178,13 @@ describe('ActiveAgentsLiveUpdate native bridge arity', () => {
       declaredArity('setWidgetSnapshotWithRedraw')
     );
     expect(declaredArity('setWidgetSnapshotWithRedraw')).toBe(3);
+  });
+
+  it('keeps the TypeScript and Kotlin LiveUpdateCard schema in parity', () => {
+    const tsFields = parseTsLiveUpdateCard(BRIDGE_SOURCE);
+    const kotlinFields = parseKotlinLiveUpdateCard(MODULE_SOURCE);
+    expect(tsFields.size).toBeGreaterThan(0);
+    expect([...kotlinFields.entries()]).toEqual([...tsFields.entries()]);
   });
 
   it('exposes the device-lock read synchronously with no arguments', () => {

@@ -91,6 +91,7 @@ describe('RemoteMcpSettings hydration lifecycle', () => {
     await act(async () => {
       await Promise.resolve();
     });
+    // eslint-disable-next-line vitest/prefer-called-times -- current linter requires CalledOnce; avoiding contradiction
     expect(mockLoad).toHaveBeenCalledOnce();
     expect(store.get(remoteMcpStoreAtom)).toStrictEqual({ servers: [lateServer] });
     second.unmount();

@@ -30,6 +30,7 @@ import type { RemoteMcpStorageArea } from '../../src/shared/remote-mcp-storage';
 import type { RemoteMcpToolRoute } from '../../src/shared/remote-mcp-tools';
 import { RemoteMcpOAuthRedirectError } from '../../src/shared/remote-mcp-oauth';
 import { assertAllowedRemoteMcpRequestUrl } from '../../src/shared/remote-mcp-url';
+import { invalidateRemoteMcpHydratedStore } from './remote-mcp-hydration';
 import type { RemoteMcpOAuthProvider } from './remote-mcp-oauth-provider';
 import {
   AUTH_INCOMPLETE_MESSAGE,
@@ -1183,10 +1184,13 @@ const persistNeedsAuth = async (
     return;
   }
 
-  await updateRemoteMcpServerStatus(storageArea, serverId, {
+  const outcome = await updateRemoteMcpServerStatus(storageArea, serverId, {
     lastError: message,
     status: 'needs_auth',
   });
+  if (outcome.status === 'applied') {
+    invalidateRemoteMcpHydratedStore();
+  }
 };
 
 const isAuthFailure = (error: unknown): boolean =>

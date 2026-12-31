@@ -37,3 +37,12 @@ export const hydrateRemoteMcpStore = async ({
     return undefined;
   }
 };
+
+/*
+ * Storage-only writes (background OAuth state updates and tool-call needs_auth
+ * persistence) bypass remoteMcpStoreAtom. Drop the hydrated marker so the next
+ * settings open reads the latest persisted store instead of reusing stale state.
+ */
+export const invalidateRemoteMcpHydratedStore = (): void => {
+  getDefaultStore().set(remoteMcpHydratedAtom, false);
+};

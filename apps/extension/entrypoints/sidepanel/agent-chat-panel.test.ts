@@ -1321,7 +1321,6 @@ describe('hidden panel idle work', () => {
   });
 
   it('marks the shared remote MCP store hydrated after loading it', async () => {
-    const store = getDefaultStore();
     render(renderPanelWithVisibility(true));
     await waitFor(() => {
       expect(panelFixture.loadRemoteMcpStore).toHaveBeenCalledOnce();

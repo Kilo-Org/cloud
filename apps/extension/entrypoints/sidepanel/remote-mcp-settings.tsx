@@ -1,4 +1,4 @@
-/* eslint-disable max-lines */
+/* eslint-disable max-lines, import/max-dependencies -- settings UI composes storage hydration, the connect flow, and form helpers; splitting imports would only add indirection */
 import { storage } from '#imports';
 import { useAtom, useStore } from 'jotai';
 import { ChevronDown, ChevronRight, KeyRound, Plus, RefreshCw, Server, Trash2 } from 'lucide-react';

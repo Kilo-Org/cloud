@@ -1,4 +1,5 @@
 /* eslint-disable max-lines, no-await-in-loop, vitest/max-expects, vitest/no-conditional-in-test, vitest/prefer-called-once -- cache lifecycle tests assert read/write work counts across several invariants, populate the LRU cache in order, and storage fakes branch on write failures and deferred reads */
+import { getDefaultStore } from 'jotai';
 import { describe, expect, it, vi } from 'vitest';
 import { setAccountScope, scopedStoreKey } from '../../src/shared/account-scope';
 import type { RemoteMcpServer } from '../../src/shared/remote-mcp';
@@ -8,6 +9,7 @@ import {
   updateRemoteMcpStore,
 } from '../../src/shared/remote-mcp-storage';
 import type { RemoteMcpStorageArea } from '../../src/shared/remote-mcp-storage';
+import { remoteMcpHydratedAtom } from './agent-chat-atoms';
 
 const mocks = vi.hoisted(() => ({
   getRedirectURL: vi.fn<(path?: string) => string>(),
@@ -181,6 +183,21 @@ describe('oauth provider creation', () => {
       storageArea: storage,
     });
     await expect(reloaded.tokens()).resolves.toMatchObject({ access_token: 'access-123' });
+  });
+
+  it('invalidates the hydrated store marker when OAuth state changes', async () => {
+    setupMocks();
+    const storage = createStorage(baseServer());
+    const provider = createRemoteMcpOAuthProvider({ server: baseServer(), storageArea: storage });
+    const store = getDefaultStore();
+    store.set(remoteMcpHydratedAtom, true);
+    try {
+      await provider.saveTokens({ access_token: 'access-456', token_type: 'Bearer' });
+
+      expect(store.get(remoteMcpHydratedAtom)).toBe(false);
+    } finally {
+      store.set(remoteMcpHydratedAtom, false);
+    }
   });
 
   it('persists the code verifier and reads it back', async () => {

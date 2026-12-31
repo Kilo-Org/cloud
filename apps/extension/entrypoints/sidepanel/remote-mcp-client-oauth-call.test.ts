@@ -1,4 +1,5 @@
-/* eslint-disable max-classes-per-file, vitest/no-hooks -- pool reset and mock reset must run before every test */
+/* eslint-disable max-classes-per-file, max-lines, vitest/no-hooks -- pool reset, mock reset, and auth-path cases need this shared fixture */
+import { getDefaultStore } from 'jotai';
 import { UnauthorizedError } from '@modelcontextprotocol/sdk/client/auth.js';
 // Static despite the vi.mock below: vitest applies the mock before these bindings are used.
 import { StreamableHTTPError } from '@modelcontextprotocol/sdk/client/streamableHttp.js';
@@ -11,6 +12,7 @@ import {
 } from '../../src/shared/remote-mcp-storage';
 import type { RemoteMcpStorageArea } from '../../src/shared/remote-mcp-storage';
 import type { RemoteMcpToolRoute } from '../../src/shared/remote-mcp-tools';
+import { remoteMcpHydratedAtom } from './agent-chat-atoms';
 
 interface CapturedAuthProvider {
   redirectToAuthorization(url: URL): Promise<void>;
@@ -153,6 +155,27 @@ describe('remote MCP tool call against an OAuth server', () => {
       lastError: NEEDS_CREDENTIALS_MESSAGE,
       status: 'needs_auth',
     });
+  });
+
+  it('invalidates the hydrated store marker after persisting needs_auth', async () => {
+    mocks.close.mockResolvedValue();
+    mocks.connect.mockRejectedValueOnce(new UnauthorizedError('needs sign-in'));
+    const store = getDefaultStore();
+    store.set(remoteMcpHydratedAtom, true);
+    try {
+      const result = await callRemoteMcpTool({
+        arguments: {},
+        fetch: noopFetch,
+        route,
+        server: oauthServer,
+        storageArea: createStorage([oauthServer]),
+      });
+
+      expect(result).toMatchObject({ isError: true });
+      expect(store.get(remoteMcpHydratedAtom)).toBe(false);
+    } finally {
+      store.set(remoteMcpHydratedAtom, false);
+    }
   });
 
   it('leaves an unrelated server status untouched when the store no longer has it', async () => {

@@ -21,6 +21,7 @@ import {
   validateClientMetadataUrl,
 } from '../../src/shared/remote-mcp-oauth';
 import { assertAllowedRemoteMcpRequestUrl } from '../../src/shared/remote-mcp-url';
+import { invalidateRemoteMcpHydratedStore } from './remote-mcp-hydration';
 
 const REDIRECT_PATH = 'remote-mcp';
 
@@ -238,6 +239,9 @@ export const createRemoteMcpOAuthProvider = ({
     const serverEpoch = serverCacheEpoch(server.id);
     const mutationVersion = remoteMcpStoreMutationVersion();
     const outcome = await updateRemoteMcpOAuthState(storageArea, server.id, patch);
+    if (outcome.status === 'applied') {
+      invalidateRemoteMcpHydratedStore();
+    }
     const currentMutationVersion = remoteMcpStoreMutationVersion();
     if (
       outcome.status === 'applied' &&

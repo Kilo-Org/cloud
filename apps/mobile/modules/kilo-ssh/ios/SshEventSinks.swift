@@ -10,7 +10,7 @@ public final class TransferProgressSink: TransferProgress, @unchecked Sendable {
   }
 
   public func onProgress(transferred: UInt64, total: UInt64?) {
-    emit("onTransferProgress", [
+    emit(SshEvents.transferProgress, [
       "transferId": transferId,
       "transferred": Double(transferred),
       "total": total.map(Double.init),
@@ -28,6 +28,6 @@ public final class ForwardErrorSink: ForwardSink, @unchecked Sendable {
   }
 
   public func onError(message: String) {
-    emit("onForwardError", ["sessionId": sessionId, "message": message])
+    emit(SshEvents.forwardError, ["sessionId": sessionId, "message": message])
   }
 }

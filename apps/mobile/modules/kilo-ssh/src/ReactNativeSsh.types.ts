@@ -1,4 +1,5 @@
 import { SSH_ERROR_CODES } from './ssh-error-codes';
+import { SSH_EVENTS } from './ssh-events';
 
 /**
  * An OpenSSH-encoded Ed25519 key pair produced by the Rust core.
@@ -20,7 +21,7 @@ export type GeneratedKey = {
  * `./ssh-error-codes` module keeps the native bindings in sync with it
  * (`error-codes.test.ts` enforces parity).
  */
-export { SSH_ERROR_CODES };
+export { SSH_ERROR_CODES, SSH_EVENTS };
 
 export type SshErrorCode = (typeof SSH_ERROR_CODES)[number];
 

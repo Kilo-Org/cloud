@@ -57,9 +57,10 @@ export type SessionNotificationCard = {
    */
   chronometer: boolean;
   /**
-   * A Working card that is not quiet yet: the epoch time its quiet window ends,
-   * else 0. At that time the native side posts the card again with
-   * `quietText`, and its timer counts from `quietWhenMs` (the last activity).
+   * A Working card with a known activity: the epoch time its quiet window ends,
+   * else 0. At that time the native side swaps to `quietText`, and its timer
+   * counts from `quietWhenMs` (the last activity). The native side owns this
+   * transition so repeated posts serialize identically across it.
    */
   quietAtMs: number;
   quietWhenMs: number;

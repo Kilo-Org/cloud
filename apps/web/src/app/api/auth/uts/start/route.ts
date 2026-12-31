@@ -426,11 +426,21 @@ async function startSignIn(request: NextRequest, setup: BrowserSessionSetup): Pr
       const state = pending.state;
       if (recover) {
         operation = 'recover_authority';
-        const [, recovered] = await Promise.all([
-          registerSignupJa4(request, pending.location, setup),
-          recoverBrowserAuthority(selected, cookieHeader, secure, state),
-        ]);
+        const ja4Abort = new AbortController();
+        const registration = registerSignupJa4(request, pending.location, setup, {
+          signal: ja4Abort.signal,
+        });
+        let recovered;
+        try {
+          recovered = await recoverBrowserAuthority(selected, cookieHeader, secure, state);
+        } catch (error) {
+          ja4Abort.abort();
+          await registration;
+          throw error;
+        }
         if (recovered === undefined) {
+          ja4Abort.abort();
+          await registration;
           return browserProblemResponse({
             status: 503,
             title: 'Sign-in could not start',
@@ -444,21 +454,35 @@ async function startSignIn(request: NextRequest, setup: BrowserSessionSetup): Pr
             appOrigin: setup.appOrigin,
           });
         }
+        await registration;
         expiryCookies = recovered.setCookies;
       } else if (freshBinding) {
         operation = 'create_binding';
-        const [, created] = await Promise.all([
-          registerSignupJa4(request, pending.location, setup),
-          createBrowserBindingWithContinuation(secure, state, 600),
-        ]);
+        const ja4Abort = new AbortController();
+        const registration = registerSignupJa4(request, pending.location, setup, {
+          signal: ja4Abort.signal,
+        });
+        let created;
+        try {
+          created = await createBrowserBindingWithContinuation(secure, state, 600);
+        } catch (error) {
+          ja4Abort.abort();
+          await registration;
+          throw error;
+        }
+        await registration;
         expiryCookies = [...expiryCookies, created.cookie];
       } else {
         operation = 'store_continuation';
         // Entered only on the established-authority condition above, so the row is present.
         if (authority === undefined) throw new Error('Browser authority is unavailable');
-        const [, stored] = await Promise.all([
-          registerSignupJa4(request, pending.location, setup),
-          storeBrowserContinuation(
+        const ja4Abort = new AbortController();
+        const registration = registerSignupJa4(request, pending.location, setup, {
+          signal: ja4Abort.signal,
+        });
+        let stored;
+        try {
+          stored = await storeBrowserContinuation(
             state,
             authority,
             {
@@ -466,11 +490,18 @@ async function startSignIn(request: NextRequest, setup: BrowserSessionSetup): Pr
               ...(reauth.length === 0 ? {} : { user_id: authority.user_id }),
             },
             600
-          ),
-        ]);
+          );
+        } catch (error) {
+          ja4Abort.abort();
+          await registration;
+          throw error;
+        }
         if (stored === false) {
+          ja4Abort.abort();
+          await registration;
           return rateLimitedResponse();
         }
+        await registration;
       }
       started = pending;
     }
@@ -492,7 +523,8 @@ async function startSignIn(request: NextRequest, setup: BrowserSessionSetup): Pr
       appOrigin: setup.appOrigin,
     });
   }
-  // JA4 registration ran alongside the admitted browser-authority write, fail-open, so both
-  // settled before this redirect to UTS (the recovery branch included, its location unchanged).
+  // JA4 registration ran alongside the admitted browser-authority write, fail-open, and was
+  // cancelled on a rejected or non-admitting write, so both settled before this redirect to UTS
+  // (the recovery branch included, its location unchanged).
   return succeed(started.location, [started.setCookie, ...expiryCookies]);
 }

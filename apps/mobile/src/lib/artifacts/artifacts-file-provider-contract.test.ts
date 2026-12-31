@@ -530,6 +530,7 @@ describe('artifacts File Provider extension contract', () => {
       fileProviderTestingModeEntitlement: EXPECTED_TESTING_MODE_ENTITLEMENT,
       fileProviderTestingInfoPlistKey: EXPECTED_TESTING_INFO_PLIST_KEY,
     });
+    expect(IOS_APP_CONTRACT.appGroupIdentifier).toBe(`group.${IOS_APP_CONTRACT.bundleIdentifier}`);
     expect(APP_GROUP_IDENTIFIER).toBe(EXPECTED_APP_GROUP_IDENTIFIER);
     expect(FILE_PROVIDER_TESTING_MODE_ENTITLEMENT).toBe(EXPECTED_TESTING_MODE_ENTITLEMENT);
     expect(FILE_PROVIDER_TESTING_INFO_PLIST_KEY).toBe(EXPECTED_TESTING_INFO_PLIST_KEY);
@@ -566,6 +567,9 @@ describe('artifacts File Provider extension contract', () => {
     );
     expect(notificationFocusFilterPluginSource).toContain('IOS_APP_CONTRACT.appGroupInfoPlistKey');
     expect(notificationFocusFilterPluginSource).not.toContain('<key>KiloAppGroupIdentifier</key>');
+    expect(assertExpoConfigSource).toContain(
+      'const BUNDLE_IDENTIFIER = IOS_APP_CONTRACT.bundleIdentifier;'
+    );
     expect(assertExpoConfigSource).toContain('IOS_APP_CONTRACT.fileProviderTestingModeEntitlement');
     expect(assertExpoConfigSource).toContain('IOS_APP_CONTRACT.fileProviderTestingInfoPlistKey');
   });

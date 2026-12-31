@@ -3,7 +3,10 @@ import { useTranslation } from 'react-i18next';
 import { View } from 'react-native';
 
 import { Text } from '@/components/ui/text';
-import { selectSessionRowStatusKind } from '@/lib/session-row-status';
+import {
+  selectSessionRowLivePresentation,
+  selectSessionRowStatusKind,
+} from '@/lib/session-row-status';
 import {
   isAttentionAcked,
   sessionAttentionRaiseId,
@@ -82,7 +85,7 @@ export function SessionPreviewHeaderMeta({
   } else if (status === 'scheduled') {
     stateLabel = t('common.scheduled');
   } else if (status === 'live') {
-    stateLabel = t(statusKind === 'idle' ? 'common.idle' : 'common.working');
+    stateLabel = t(selectSessionRowLivePresentation(statusKind).labelKey);
   }
   const cost = formatSessionTotalCost(
     liveRow?.total_cost_microdollars ?? target.totalCostMicrodollars

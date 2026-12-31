@@ -1081,94 +1081,30 @@ private fun jetpackSchemaRequest(): JetpackSetSchemaRequest = JetpackSetSchemaRe
   .setForceOverride(true)
   .build()
 
+/** One field of the shared AppSearch schema, independent of the SDK in use. */
+private data class SchemaField(
+  val name: String,
+  val repeated: Boolean,
+  val searchable: Boolean
+)
+
+// The single definition of the KiloSystemSearchEntity schema, shared by the
+// platform (API 31+) and Jetpack (below 31) stores so neither can drift.
+private val SCHEMA_FIELDS = listOf(
+  SchemaField(PROPERTY_ID, repeated = false, searchable = false),
+  SchemaField(PROPERTY_TITLE, repeated = false, searchable = true),
+  SchemaField(PROPERTY_DESCRIPTION, repeated = false, searchable = true),
+  SchemaField(PROPERTY_KEYWORDS, repeated = true, searchable = true),
+  SchemaField(PROPERTY_FINGERPRINT, repeated = false, searchable = false),
+  SchemaField(PROPERTY_ROUTE, repeated = false, searchable = false)
+)
+
 private fun platformSchema(): AppSearchSchema = AppSearchSchema.Builder(SCHEMA_TYPE)
-  .addProperty(
-    platformStringProperty(
-      PROPERTY_ID,
-      AppSearchSchema.PropertyConfig.CARDINALITY_OPTIONAL,
-      AppSearchSchema.StringPropertyConfig.INDEXING_TYPE_NONE
-    )
-  )
-  .addProperty(
-    platformStringProperty(
-      PROPERTY_TITLE,
-      AppSearchSchema.PropertyConfig.CARDINALITY_OPTIONAL,
-      AppSearchSchema.StringPropertyConfig.INDEXING_TYPE_PREFIXES
-    )
-  )
-  .addProperty(
-    platformStringProperty(
-      PROPERTY_DESCRIPTION,
-      AppSearchSchema.PropertyConfig.CARDINALITY_OPTIONAL,
-      AppSearchSchema.StringPropertyConfig.INDEXING_TYPE_PREFIXES
-    )
-  )
-  .addProperty(
-    platformStringProperty(
-      PROPERTY_KEYWORDS,
-      AppSearchSchema.PropertyConfig.CARDINALITY_REPEATED,
-      AppSearchSchema.StringPropertyConfig.INDEXING_TYPE_PREFIXES
-    )
-  )
-  .addProperty(
-    platformStringProperty(
-      PROPERTY_FINGERPRINT,
-      AppSearchSchema.PropertyConfig.CARDINALITY_OPTIONAL,
-      AppSearchSchema.StringPropertyConfig.INDEXING_TYPE_NONE
-    )
-  )
-  .addProperty(
-    platformStringProperty(
-      PROPERTY_ROUTE,
-      AppSearchSchema.PropertyConfig.CARDINALITY_OPTIONAL,
-      AppSearchSchema.StringPropertyConfig.INDEXING_TYPE_NONE
-    )
-  )
+  .apply { SCHEMA_FIELDS.forEach { addProperty(platformStringProperty(it)) } }
   .build()
 
 private fun jetpackSchema(): JetpackSchema = JetpackSchema.Builder(SCHEMA_TYPE)
-  .addProperty(
-    jetpackStringProperty(
-      PROPERTY_ID,
-      JetpackSchema.PropertyConfig.CARDINALITY_OPTIONAL,
-      JetpackSchema.StringPropertyConfig.INDEXING_TYPE_NONE
-    )
-  )
-  .addProperty(
-    jetpackStringProperty(
-      PROPERTY_TITLE,
-      JetpackSchema.PropertyConfig.CARDINALITY_OPTIONAL,
-      JetpackSchema.StringPropertyConfig.INDEXING_TYPE_PREFIXES
-    )
-  )
-  .addProperty(
-    jetpackStringProperty(
-      PROPERTY_DESCRIPTION,
-      JetpackSchema.PropertyConfig.CARDINALITY_OPTIONAL,
-      JetpackSchema.StringPropertyConfig.INDEXING_TYPE_PREFIXES
-    )
-  )
-  .addProperty(
-    jetpackStringProperty(
-      PROPERTY_KEYWORDS,
-      JetpackSchema.PropertyConfig.CARDINALITY_REPEATED,
-      JetpackSchema.StringPropertyConfig.INDEXING_TYPE_PREFIXES
-    )
-  )
-  .addProperty(
-    jetpackStringProperty(
-      PROPERTY_FINGERPRINT,
-      JetpackSchema.PropertyConfig.CARDINALITY_OPTIONAL,
-      JetpackSchema.StringPropertyConfig.INDEXING_TYPE_NONE
-    )
-  )
-  .addProperty(
-    jetpackStringProperty(
-      PROPERTY_ROUTE,
-      JetpackSchema.PropertyConfig.CARDINALITY_OPTIONAL,
-      JetpackSchema.StringPropertyConfig.INDEXING_TYPE_NONE
-    )
-  )
+  .apply { SCHEMA_FIELDS.forEach { addProperty(jetpackStringProperty(it)) } }
   .build()
 
 // A searchable property must name its tokenizer: the platform builder defaults
@@ -1176,70 +1112,79 @@ private fun jetpackSchema(): JetpackSchema = JetpackSchema.Builder(SCHEMA_TYPE)
 // INDEXING_TYPE_NONE with it, which fails `setSchema` for the whole database.
 // (`IllegalStateException: Cannot set TOKENIZER_TYPE_NONE with an indexing type
 // other than INDEXING_TYPE_NONE.`, seen on the API 35 emulator.)
-private fun platformStringProperty(name: String, cardinality: Int, indexingType: Int): AppSearchSchema.PropertyConfig {
-  val builder = AppSearchSchema.StringPropertyConfig.Builder(name)
-    .setCardinality(cardinality)
-    .setIndexingType(indexingType)
-  if (indexingType != AppSearchSchema.StringPropertyConfig.INDEXING_TYPE_NONE) {
+private fun platformStringProperty(field: SchemaField): AppSearchSchema.PropertyConfig {
+  val builder = AppSearchSchema.StringPropertyConfig.Builder(field.name)
+    .setCardinality(
+      if (field.repeated) AppSearchSchema.PropertyConfig.CARDINALITY_REPEATED
+      else AppSearchSchema.PropertyConfig.CARDINALITY_OPTIONAL
+    )
+    .setIndexingType(
+      if (field.searchable) AppSearchSchema.StringPropertyConfig.INDEXING_TYPE_PREFIXES
+      else AppSearchSchema.StringPropertyConfig.INDEXING_TYPE_NONE
+    )
+  if (field.searchable) {
     builder.setTokenizerType(AppSearchSchema.StringPropertyConfig.TOKENIZER_TYPE_PLAIN)
   }
   return builder.build()
 }
 
-private fun jetpackStringProperty(name: String, cardinality: Int, indexingType: Int): JetpackSchema.PropertyConfig {
-  val builder = JetpackSchema.StringPropertyConfig.Builder(name)
-    .setCardinality(cardinality)
-    .setIndexingType(indexingType)
-  if (indexingType != JetpackSchema.StringPropertyConfig.INDEXING_TYPE_NONE) {
+private fun jetpackStringProperty(field: SchemaField): JetpackSchema.PropertyConfig {
+  val builder = JetpackSchema.StringPropertyConfig.Builder(field.name)
+    .setCardinality(
+      if (field.repeated) JetpackSchema.PropertyConfig.CARDINALITY_REPEATED
+      else JetpackSchema.PropertyConfig.CARDINALITY_OPTIONAL
+    )
+    .setIndexingType(
+      if (field.searchable) JetpackSchema.StringPropertyConfig.INDEXING_TYPE_PREFIXES
+      else JetpackSchema.StringPropertyConfig.INDEXING_TYPE_NONE
+    )
+  if (field.searchable) {
     builder.setTokenizerType(JetpackSchema.StringPropertyConfig.TOKENIZER_TYPE_PLAIN)
   }
   return builder.build()
 }
 
-/** The stored shape of one platform document, or null without a fingerprint. */
-private fun storedPlatformDocument(document: GenericDocument): StoredDocument? {
-  val fingerprint = document.getPropertyString(PROPERTY_FINGERPRINT) ?: return null
+/** The stored shape of a document, or null without a fingerprint. */
+private fun storedDocument(documentId: String, property: (String) -> String?): StoredDocument? {
+  val fingerprint = property(PROPERTY_FINGERPRINT) ?: return null
   return StoredDocument(
-    id = document.getPropertyString(PROPERTY_ID) ?: document.id,
+    id = property(PROPERTY_ID) ?: documentId,
     fingerprint = fingerprint,
-    route = document.getPropertyString(PROPERTY_ROUTE) ?: ""
+    route = property(PROPERTY_ROUTE) ?: ""
   )
 }
 
-/** The stored shape of one Jetpack document, or null without a fingerprint. */
-private fun storedJetpackDocument(document: JetpackDocument): StoredDocument? {
-  val fingerprint = document.getPropertyString(PROPERTY_FINGERPRINT) ?: return null
-  return StoredDocument(
-    id = document.getPropertyString(PROPERTY_ID) ?: document.id,
-    fingerprint = fingerprint,
-    route = document.getPropertyString(PROPERTY_ROUTE) ?: ""
-  )
+private fun storedPlatformDocument(document: GenericDocument): StoredDocument? =
+  storedDocument(document.id) { document.getPropertyString(it) }
+
+private fun storedJetpackDocument(document: JetpackDocument): StoredDocument? =
+  storedDocument(document.id) { document.getPropertyString(it) }
+
+/** Writes the shared document properties through either SDK builder. */
+private fun setDocumentProperties(
+  document: IndexedDocument,
+  setProperty: (String, Array<String>) -> Unit
+) {
+  setProperty(PROPERTY_ID, arrayOf(document.id))
+  setProperty(PROPERTY_TITLE, arrayOf(document.title))
+  setProperty(PROPERTY_DESCRIPTION, arrayOf(document.description))
+  if (document.keywords.isNotEmpty()) {
+    setProperty(PROPERTY_KEYWORDS, document.keywords.toTypedArray())
+  }
+  setProperty(PROPERTY_FINGERPRINT, arrayOf(document.fingerprint))
+  setProperty(PROPERTY_ROUTE, arrayOf(document.route))
 }
 
 private fun platformDocument(document: IndexedDocument): GenericDocument {
   val builder = GenericDocument.Builder<GenericDocument.Builder<*>>(NAMESPACE, document.id, SCHEMA_TYPE)
-  builder.setPropertyString(PROPERTY_ID, document.id)
-  builder.setPropertyString(PROPERTY_TITLE, document.title)
-  builder.setPropertyString(PROPERTY_DESCRIPTION, document.description)
-  if (document.keywords.isNotEmpty()) {
-    builder.setPropertyString(PROPERTY_KEYWORDS, *document.keywords.toTypedArray())
-  }
-  builder.setPropertyString(PROPERTY_FINGERPRINT, document.fingerprint)
-  builder.setPropertyString(PROPERTY_ROUTE, document.route)
+  setDocumentProperties(document) { name, values -> builder.setPropertyString(name, *values) }
   return builder.build()
 }
 
 private fun jetpackDocument(document: IndexedDocument): JetpackDocument {
   val builder =
     JetpackDocument.Builder<JetpackDocument.Builder<*>>(NAMESPACE, document.id, SCHEMA_TYPE)
-  builder.setPropertyString(PROPERTY_ID, document.id)
-  builder.setPropertyString(PROPERTY_TITLE, document.title)
-  builder.setPropertyString(PROPERTY_DESCRIPTION, document.description)
-  if (document.keywords.isNotEmpty()) {
-    builder.setPropertyString(PROPERTY_KEYWORDS, *document.keywords.toTypedArray())
-  }
-  builder.setPropertyString(PROPERTY_FINGERPRINT, document.fingerprint)
-  builder.setPropertyString(PROPERTY_ROUTE, document.route)
+  setDocumentProperties(document) { name, values -> builder.setPropertyString(name, *values) }
   return builder.build()
 }
 

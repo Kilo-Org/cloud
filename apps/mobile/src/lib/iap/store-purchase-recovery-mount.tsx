@@ -10,6 +10,7 @@ import { useAuth } from '@/lib/auth/auth-context';
 import { currentAuthEpoch, isCurrentAuthEpoch } from '@/lib/auth/auth-epoch';
 import { useAppLifecycle } from '@/lib/hooks/use-app-lifecycle';
 import {
+  getStoreCreditCatalogQueryOptions,
   getStoreCreditRecoveryCatalog,
   invalidateCreditPurchaseQueries,
 } from '@/lib/credits/store-products';
@@ -74,7 +75,7 @@ export function StorePurchaseRecoveryMount(): null {
   const authEpochRef = useRef(currentAuthEpoch());
 
   const creditsCatalog = useQuery({
-    ...trpc.credits.getMobileStoreProducts.queryOptions({ supportsCreditExpiry: true }),
+    ...getStoreCreditCatalogQueryOptions(trpc),
     enabled: signedIn,
   });
 

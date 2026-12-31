@@ -2,7 +2,10 @@
 // @vitest-environment jsdom
 
 import { describe, expect, it, vi } from 'vitest';
-import { fireEvent, render } from '@testing-library/react';
+import { act, fireEvent, render } from '@testing-library/react';
+import type { ReactElement } from 'react';
+import type { Options as ReactMarkdownOptions } from 'react-markdown';
+import { getDefaultStore } from 'jotai';
 import {
   AgentConversationItemView,
   getConversationItemTabLabel,
@@ -11,9 +14,14 @@ import {
   withRetryOnlyOnLatestError,
 } from './agent-conversation-events';
 import {
+  streamingAssistantTextAtomFamily,
+  streamingThinkingTextAtomFamily,
+} from './agent-chat-atoms';
+import {
   createAssistantMessage,
   createCompactionSummary,
   createConversationErrorEvent,
+  createThinkingBlock,
   createToolCall,
   createUserMessage,
 } from '@/src/shared/agent-conversation';
@@ -22,6 +30,27 @@ import type {
   AgentConversationEvent,
   GroupedConversationItem,
 } from '@/src/shared/agent-conversation';
+import { STREAMING_MARKDOWN_CACHE_TTL_MS } from './streaming-markdown';
+
+const markdownProbe = vi.hoisted(() => ({ inputs: [] as string[] }));
+
+// eslint-disable-next-line vitest/prefer-import-in-mock, jest/no-untyped-mock-factory
+vi.mock('react-markdown', async importOriginal => {
+  const actual = await importOriginal<{
+    readonly default: (props: Readonly<ReactMarkdownOptions>) => ReactElement;
+  }>();
+  const { createElement } = await import('react');
+  const ActualMarkdown = actual.default;
+
+  return {
+    ...actual,
+    default: (props: Readonly<ReactMarkdownOptions>) => {
+      const { children } = props;
+      markdownProbe.inputs.push(children ?? '');
+      return createElement(ActualMarkdown, props);
+    },
+  };
+});
 
 // eslint-disable-next-line vitest/prefer-import-in-mock, jest/no-untyped-mock-factory
 vi.mock('#imports', () => ({
@@ -644,6 +673,250 @@ describe('error notice rendering', () => {
 
     expect(queryByRole('button', { name: 'Retry' })).toBeNull();
     expect(getByRole('link', { name: 'Add credits' }).getAttribute('target')).toBe('_blank');
+  });
+});
+
+describe('streaming markdown rendering', () => {
+  const containerText = (container: HTMLElement): string => container.textContent ?? '';
+
+  const getThinkingHtml = (container: HTMLElement): string =>
+    container.querySelector('details .agent-message-markdown')?.innerHTML ?? '';
+
+  const renderStreamingAssistant = (initialText: string) => {
+    const event = createAssistantMessage(initialText);
+    const conversationId = `conversation-stream-${event.id}`;
+    const store = getDefaultStore();
+    const setText = (text: string) => {
+      act(() => {
+        store.set(streamingAssistantTextAtomFamily(conversationId), {
+          eventId: event.id,
+          text,
+        });
+      });
+    };
+
+    store.set(streamingAssistantTextAtomFamily(conversationId), {
+      eventId: event.id,
+      text: initialText,
+    });
+
+    const view = render(
+      <AgentConversationItemView
+        conversationId={conversationId}
+        item={{ event, type: 'event' }}
+        streamingMessageId={event.id}
+      />
+    );
+
+    return { ...view, conversationId, event, setText, store };
+  };
+
+  const renderBaseline = (text: string): string => {
+    const baseline = render(
+      <AgentConversationItemView item={{ event: createAssistantMessage(text), type: 'event' }} />
+    );
+    const html = baseline.container.querySelector('.agent-message-markdown')?.innerHTML ?? '';
+    baseline.unmount();
+    return html;
+  };
+
+  const getStreamingHtml = (container: HTMLElement): string =>
+    container.querySelector('.agent-message-markdown')?.innerHTML ?? '';
+
+  it('matches full rendering at every streamed prefix across GFM and block boundaries', () => {
+    const cases = [
+      '# Heading\n\n- [x] Done\n- [ ] Todo\n\n| A | B |\n| - | - |\n| 1 | 2 |\n\n~~old~~ **new**\n',
+      'Intro paragraph.\n\n```ts\nconst a = 1;\n\nconst b = 2;\n```\n\nAfter code.\n',
+      '- first\n\n  continued paragraph\n\n- second\n\nParagraph after list.\n',
+      'Visit [Example](https://example.test/path) and ![Image](https://example.test/pixel.png).\n\nNext paragraph.\n',
+      'See [the docs][docs].\n\nOther paragraph.\n\n[docs]: https://example.test/docs\n',
+      'Claim[^1].\n\nMore text.\n\n[^1]: Footnote detail.\n',
+    ];
+
+    for (const text of cases) {
+      const view = renderStreamingAssistant('');
+
+      for (let end = 4; end < text.length; end += 4) {
+        const prefix = text.slice(0, end);
+        view.setText(prefix);
+        expect(getStreamingHtml(view.container)).toBe(renderBaseline(prefix));
+      }
+
+      view.setText(text);
+      expect(getStreamingHtml(view.container)).toBe(renderBaseline(text));
+      view.unmount();
+    }
+  });
+
+  it('matches full rendering for streamed thinking text', () => {
+    const event = createThinkingBlock('');
+    const conversationId = `conversation-thinking-${event.id}`;
+    const store = getDefaultStore();
+    const fullText = 'First thought.\n\n- point one\n- point two\n\n```\ncode\n```\n';
+
+    const view = render(
+      <AgentConversationItemView
+        conversationId={conversationId}
+        item={{ event, type: 'event' }}
+        streamingThinkingMessageId={event.id}
+      />
+    );
+
+    for (let end = 5; end <= fullText.length; end += 5) {
+      const prefix = fullText.slice(0, end);
+      act(() => {
+        store.set(streamingThinkingTextAtomFamily(conversationId), {
+          eventId: event.id,
+          text: prefix,
+        });
+      });
+      const streamingHtml = getThinkingHtml(view.container);
+      const baseline = render(
+        <AgentConversationItemView item={{ event: createThinkingBlock(prefix), type: 'event' }} />
+      );
+      const baselineHtml = getThinkingHtml(baseline.container);
+      baseline.unmount();
+      expect(streamingHtml).toBe(baselineHtml);
+    }
+
+    expect(view.container.querySelector('summary')?.textContent).toBe('thinking');
+    view.unmount();
+  });
+
+  it('resets incremental state for replacement and finalization', () => {
+    const firstText = 'First paragraph.\n\nSecond paragraph.\n';
+    const view = renderStreamingAssistant(firstText);
+
+    view.setText('A replacement that is not an append.\n\nWith another block.\n');
+    expect(getStreamingHtml(view.container)).toBe(
+      renderBaseline('A replacement that is not an append.\n\nWith another block.\n')
+    );
+
+    view.setText('A replacement that is not an append.\n\nWith another block.\n\nFinal block.\n');
+    expect(getStreamingHtml(view.container)).toBe(
+      renderBaseline(
+        'A replacement that is not an append.\n\nWith another block.\n\nFinal block.\n'
+      )
+    );
+
+    const finalText = 'A replacement that is not an append.\n\nWith another block.\n\nFinal block.';
+    view.rerender(
+      <AgentConversationItemView
+        conversationId={view.conversationId}
+        item={{ event: { ...view.event, text: finalText }, type: 'event' }}
+      />
+    );
+    expect(getStreamingHtml(view.container)).toBe(renderBaseline(finalText));
+    view.unmount();
+  });
+
+  it('expands code while streaming and collapses long code after finalization', () => {
+    const codeLines = Array.from(
+      { length: 20 },
+      (_unused, index) => `const value${index} = ${index};`
+    );
+    const text = `\`\`\`ts\n${codeLines.join('\n')}\n\`\`\`\n`;
+    const view = renderStreamingAssistant(text);
+
+    expect(view.container.querySelector('button')).toBeNull();
+    expect(view.container.textContent).toContain('const value19 = 19;');
+
+    view.rerender(
+      <AgentConversationItemView
+        conversationId={view.conversationId}
+        item={{ event: { ...view.event, text }, type: 'event' }}
+      />
+    );
+
+    expect(view.container.querySelector('button')?.textContent).toContain('Show more');
+    expect(view.container.textContent).not.toContain('const value19 = 19;');
+    view.unmount();
+  });
+
+  it('expires cached incremental state after inactivity without truncating output', () => {
+    vi.useFakeTimers();
+    vi.setSystemTime(new Date('2026-01-01T00:00:00.000Z'));
+
+    try {
+      const firstText = 'Completed preface.\n\nActive paragraph.\n';
+      const view = renderStreamingAssistant(firstText);
+
+      vi.advanceTimersByTime(STREAMING_MARKDOWN_CACHE_TTL_MS + 1);
+      markdownProbe.inputs.length = 0;
+
+      const updatedText = `${firstText}More content after inactivity.\n`;
+      view.setText(updatedText);
+      expect(getStreamingHtml(view.container)).toBe(renderBaseline(updatedText));
+      expect(markdownProbe.inputs.some(input => input.includes('Completed preface.'))).toBe(true);
+      view.unmount();
+    } finally {
+      vi.useRealTimers();
+    }
+  });
+
+  it('renders the complete text after the incremental cache overflows its byte budget', () => {
+    const largePrefix = `${'A'.repeat(270_000)}\n\nSecond block.\n`;
+    const view = renderStreamingAssistant(largePrefix);
+
+    expect(view.container.textContent?.length).toBeGreaterThan(270_000);
+    expect(view.container.textContent).toContain('Second block.');
+
+    const updatedText = `${largePrefix}Final tail marker.\n`;
+    view.setText(updatedText);
+    expect(view.container.textContent).toContain('Final tail marker.');
+    expect(view.container.textContent?.length).toBeGreaterThan(270_000);
+    view.unmount();
+  });
+
+  it('does not reparse completed blocks while later blocks and a long fence grow', () => {
+    const firstBlock = 'Completed first block.';
+    const view = renderStreamingAssistant('');
+    view.setText(`${firstBlock}\n`);
+    view.setText(`${firstBlock}\n\n`);
+    view.setText(`${firstBlock}\n\nSecond block.\n`);
+
+    expect(markdownProbe.inputs.some(input => input.includes(firstBlock))).toBe(true);
+    markdownProbe.inputs.length = 0;
+
+    let text = `${firstBlock}\n\nSecond block.\n`;
+    const secondUpdates = [
+      'Second block continues.\n',
+      'Second block continues with more words.\n',
+      'Third line.\n',
+    ];
+    for (const line of secondUpdates) {
+      text += line;
+      view.setText(text);
+    }
+
+    expect(containerText(view.container)).toContain('Third line.');
+    expect(markdownProbe.inputs.every(input => !input.includes(firstBlock))).toBe(true);
+
+    markdownProbe.inputs.length = 0;
+    text += '\n```ts\n';
+    view.setText(text);
+    for (let index = 0; index <= 10; index += 1) {
+      text += `const value${index} = ${index};\n`;
+      view.setText(text);
+    }
+    text += '\n';
+    view.setText(text);
+    for (let index = 11; index < 30; index += 1) {
+      text += `const value${index} = ${index};\n`;
+      view.setText(text);
+    }
+    text += '```\n\nAfter fence paragraph.\n';
+    view.setText(text);
+
+    expect(containerText(view.container)).toContain('After fence paragraph.');
+    expect(markdownProbe.inputs.every(input => !input.includes(firstBlock))).toBe(true);
+    expect(markdownProbe.inputs.some(input => input.includes('const value29 = 29;'))).toBe(true);
+
+    markdownProbe.inputs.length = 0;
+    view.setText(`${text}After fence paragraph continues.\n`);
+    expect(markdownProbe.inputs.every(input => !input.includes('const value0 = 0;'))).toBe(true);
+    expect(containerText(view.container)).toContain('After fence paragraph continues.');
+    view.unmount();
   });
 });
 

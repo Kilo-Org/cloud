@@ -8,6 +8,7 @@ import { isValidElement, memo } from 'react';
 import type { Components } from 'react-markdown';
 import ReactMarkdown from 'react-markdown';
 import remarkGfm from 'remark-gfm';
+import { StreamingMarkdown } from './streaming-markdown';
 import type {
   AgentConversationEvent,
   ConversationErrorEvent,
@@ -31,14 +32,20 @@ const remarkPlugins = [remarkGfm];
 // The streaming-to-finalized transition only swaps its source.
 const emptyStreamingTextAtom = atom<StreamingTextState | undefined>();
 
+interface RenderedStreamingText {
+  readonly isStreaming: boolean;
+  readonly text: string;
+}
+
 const useRenderedStreamingText = (
   eventId: string,
   fallbackText: string,
   streamingAtom: Atom<StreamingTextState | undefined> | undefined
-): string => {
+): RenderedStreamingText => {
   const streaming = useAtomValue(streamingAtom ?? emptyStreamingTextAtom);
+  const isStreaming = streaming !== undefined && streaming.eventId === eventId;
 
-  return streaming !== undefined && streaming.eventId === eventId ? streaming.text : fallbackText;
+  return { isStreaming, text: isStreaming ? streaming.text : fallbackText };
 };
 
 /*
@@ -209,13 +216,16 @@ const MessageMarkdown = ({
   streamingAtom?: Atom<StreamingTextState | undefined> | undefined;
   text: string;
 }): JSX.Element => {
-  const renderedText = useRenderedStreamingText(eventId, text, streamingAtom);
+  const rendered = useRenderedStreamingText(eventId, text, streamingAtom);
 
   return (
     <div className="agent-message-markdown">
-      <ReactMarkdown components={components} remarkPlugins={remarkPlugins}>
-        {renderedText}
-      </ReactMarkdown>
+      <StreamingMarkdown
+        components={components}
+        eventId={eventId}
+        isStreaming={rendered.isStreaming}
+        text={rendered.text}
+      />
     </div>
   );
 };
@@ -290,12 +300,15 @@ const ThinkingMarkdown = ({
   streamingAtom?: Atom<StreamingTextState | undefined> | undefined;
   text: string;
 }): JSX.Element => {
-  const renderedText = useRenderedStreamingText(eventId, text, streamingAtom);
+  const rendered = useRenderedStreamingText(eventId, text, streamingAtom);
 
   return (
-    <ReactMarkdown components={linkMarkdownComponents} remarkPlugins={remarkPlugins}>
-      {renderedText}
-    </ReactMarkdown>
+    <StreamingMarkdown
+      components={linkMarkdownComponents}
+      eventId={eventId}
+      isStreaming={rendered.isStreaming}
+      text={rendered.text}
+    />
   );
 };
 

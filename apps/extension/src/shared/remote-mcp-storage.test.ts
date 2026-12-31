@@ -203,6 +203,45 @@ describe('remote MCP storage', () => {
     ).toStrictEqual({ servers: [savedServer] });
   });
 
+  it('normalizes legacy empty optional oauth strings instead of dropping state', () => {
+    const oauthServer = {
+      ...savedServer,
+      auth: {
+        oauth: {
+          clientInformation: {
+            client_id: 'client-id',
+            client_secret: '',
+            token_endpoint_auth_method: '',
+          },
+          codeVerifier: 'verifier',
+          tokens: {
+            access_token: 'access-token',
+            id_token: '',
+            refresh_token: '',
+            scope: '',
+            token_type: 'Bearer',
+          },
+        },
+        type: 'oauth',
+      },
+    };
+    const result = normalizeRemoteMcpStore({ servers: [oauthServer] });
+
+    expect(result.servers).toStrictEqual([
+      {
+        ...savedServer,
+        auth: {
+          oauth: {
+            clientInformation: { client_id: 'client-id' },
+            codeVerifier: 'verifier',
+            tokens: { access_token: 'access-token', token_type: 'Bearer' },
+          },
+          type: 'oauth',
+        },
+      },
+    ]);
+  });
+
   it('round-trips persisted oauth tokens, client info, and code verifier', () => {
     const oauthServer = {
       ...savedServer,

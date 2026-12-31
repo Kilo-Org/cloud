@@ -3,6 +3,7 @@ import {
   buildPublicClientMetadata,
   generateOAuthState,
   parseAuthorizationRedirect,
+  RemoteMcpOAuthRedirectError,
   validateClientMetadataUrl,
 } from './remote-mcp-oauth';
 
@@ -95,8 +96,10 @@ describe('authorization redirect parsing', () => {
     ).toThrow(/access_denied/);
   });
 
-  it('throws on a malformed redirect URL', () => {
-    expect(() => parseAuthorizationRedirect('not a url', expectedState)).toThrow(Error);
+  it('throws RemoteMcpOAuthRedirectError on a malformed redirect URL', () => {
+    expect(() => parseAuthorizationRedirect('not a url', expectedState)).toThrow(
+      RemoteMcpOAuthRedirectError
+    );
   });
 });
 

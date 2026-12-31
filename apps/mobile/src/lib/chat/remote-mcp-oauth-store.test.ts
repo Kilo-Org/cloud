@@ -189,7 +189,57 @@ describe('matching a remote MCP server OAuth state to its endpoint', () => {
     expect(await store.readRemoteMcpOAuth('demo', 'https://other.example')).toBeUndefined();
   });
 
-  it('rejects empty token or client strings and preserves extra SDK fields', async () => {
+  it('keeps state with legacy empty optional strings and preserves extra SDK fields', async () => {
+    const answer = heldDiskRead(
+      JSON.stringify({
+        legacy: {
+          url: 'https://demo.example/mcp',
+          tokens: {
+            ...TOKENS,
+            id_token: '',
+            refresh_token: '',
+            scope: '',
+            audience: 'mcp',
+          },
+          client: {
+            ...CLIENT,
+            client_secret: '',
+            token_endpoint_auth_method: '',
+          },
+        },
+      })
+    );
+    const { store } = await fresh();
+    answer();
+
+    expect(await store.readRemoteMcpOAuth('legacy', 'https://demo.example/mcp')).toEqual({
+      url: 'https://demo.example/mcp',
+      tokens: { ...TOKENS, audience: 'mcp' },
+      client: CLIENT,
+    });
+  });
+
+  it('normalizes empty optional strings when writing state', async () => {
+    const answer = heldDiskRead(null);
+    const { store, epoch } = await fresh();
+    answer();
+
+    await store.writeRemoteMcpOAuth(
+      { ...SERVER, epoch: epoch.currentAuthEpoch() },
+      {
+        tokens: { ...TOKENS, scope: '' },
+        client: { ...CLIENT, client_secret: '' },
+      }
+    );
+
+    expect(await store.readRemoteMcpOAuth(SERVER.id, SERVER.url)).toEqual({
+      url: SERVER.url,
+      tokens: TOKENS,
+      client: CLIENT,
+    });
+  });
+
+  it('rejects empty required token or client strings and preserves extra SDK fields', async () => {
     const answer = heldDiskRead(
       JSON.stringify({
         empty: {

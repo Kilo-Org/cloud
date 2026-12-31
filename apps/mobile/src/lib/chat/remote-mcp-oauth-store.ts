@@ -21,7 +21,7 @@ const oauthStateSchema = z
     url: z.string().min(1),
     tokens: remoteMcpOAuthTokensSchema.optional(),
     client: remoteMcpOAuthClientSchema.optional(),
-    verifier: z.string().min(1).optional(),
+    verifier: z.string().optional(),
   })
   .strip();
 
@@ -83,7 +83,9 @@ export async function writeRemoteMcpOAuth(
   const current = store.getRequested();
   const saved = current[id];
   const existing = saved != null && sameRemoteMcpEndpoint(saved.url, url) ? saved : undefined;
-  store.set({ ...current, [id]: { ...existing, ...patch, url } });
+  const merged = { ...existing, ...patch, url };
+  const parsed = oauthStateSchema.safeParse(merged);
+  store.set({ ...current, [id]: parsed.success ? parsed.data : merged });
 }
 
 /** Drops one server's state, which is what deleting the server or changing its URL does. */

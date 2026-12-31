@@ -18,10 +18,7 @@ import { clearArtifactMirror } from '@/lib/artifacts/artifact-mirror';
 import { resetArtifactMirrorSyncState } from '@/lib/artifacts/artifact-mirror-sync';
 import { notifyArtifactsChanged } from '@/lib/artifacts/artifact-provider-native';
 import { trackDeviceClear } from '@/lib/auth/device-clear-gate';
-import { clearChatBackends } from '@/lib/chat/backend-store';
-import { clearRemoteMcpServers } from '@/lib/chat/remote-mcp-store';
 import { forgetMcpState, waitForMcpStateClears } from '@/lib/chat/sign-out';
-import { clearSettingsToolsEnabled } from '@/lib/chat/settings-tools-switch';
 import { clearScopeNames, waitForScopeNamesClear } from '@/lib/code-reviewer-scope-name';
 import { clearDocumentPreviewCache } from '@/lib/document-preview';
 import { clearFormDrafts } from '@/lib/form-draft';
@@ -95,66 +92,105 @@ async function clearSearchIndexBestEffort(): Promise<void> {
 }
 
 /**
- * Re-runs the clears for a launch with no stored session, so the surfaces that
- * outlive a session start empty.
+ * Re-runs the durable and device-wide clears for a launch with no stored
+ * session, so the surfaces that outlive a session start empty.
  *
- * The members here are the ones the account boundary clears that a signed-out
- * launch can still observe: the OS search index, the App Intents catalog, the
- * on-disk artifact mirror, the device-global PR recents and viewed files, the OS
- * launcher surfaces, delivered OS notifications, and the durable SecureStore
- * preferences and records. The boundary's clear of any of them can be lost to a
- * process killed during sign-out's awaited teardown, or to an OS or keychain call
- * the platform refused, so a launch that positively restored no session repeats
- * them. The rest of the boundary's in-process members start empty in a fresh
- * process.
+ * The members come from the same canonical list the account boundary uses: the
+ * OS search index, the App Intents catalog, the on-disk artifact mirror, the
+ * device-global PR recents and viewed files, the OS launcher surfaces,
+ * delivered OS notifications, and the durable SecureStore preferences and
+ * records. The boundary's clear of any of them can be lost to a process killed
+ * during sign-out's awaited teardown, or to an OS or keychain call the platform
+ * refused, so a launch that positively restored no session repeats them. The
+ * rest of the boundary's in-process members start empty in a fresh process.
  */
 export function clearSystemSearchIndexOnSignedOutLaunch(): void {
-  void runClears([
-    // The writers of these two stores wait for the clear, so a late one cannot
-    // wipe what the next account published.
-    async () => {
-      await trackDeviceClear(clearSearchIndexBestEffort());
-    },
-    async () => {
-      await trackDeviceClear(clearSessionCatalogBestEffort());
-    },
-    dismissDeliveredNotificationsBestEffort,
-    clearArtifactMirror,
-    notifyArtifactsChanged,
-    // Durable preferences and records are idempotent clears: a delete interrupted
-    // by process death or a locked keychain converges on the next signed-out
-    // launch instead of surviving for the whole signed-out window.
-    clearTrustedHosts,
-    clearTrustedImageHosts,
-    clearRemoteMcpServers,
-    clearChatBackends,
-    clearSettingsToolsEnabled,
-    clearLastOpenedSession,
-    clearLastRoute,
-    clearScopeNames,
-    // The launcher shortcuts, quick-settings tile and Quick Actions are
-    // device-wide and their labels come from the signed-in account's sessions, so
-    // a launch with no stored session must not keep offering the previous
-    // account's session. Recording the clear in the surface revision makes a
-    // publisher that mounts later write its own derivation instead of trusting
-    // the surface it wrote before.
-    clearPublishedLauncherSurfaces,
-    clearRecentPrsBestEffort,
-    // The index collector holds an in-memory snapshot of the parsed recents;
-    // dropping it keeps the previous account's list out of the next collection
-    // even when the durable delete is behind a locked keychain.
-    clearRecentPrsCollectionCache,
-    clearViewedFiles,
-    // Native SSH connections can outlive a JavaScript runtime on Android via the
-    // foreground service; a signed-out launch must disconnect any survivors.
-    clearSshSessionsBestEffort,
-  ]);
+  void runClears(DURABLE_SESSION_CLEARS);
 }
 
 function clearPublishedLauncherSurfaces(): void {
   clearLauncherSurfaces();
   noteLauncherSurfacesCleared();
 }
+
+// The writers of these two device-wide stores wait for the clear, so a late one
+// cannot wipe what the next account published.
+async function clearSearchIndexTracked(): Promise<void> {
+  await trackDeviceClear(clearSearchIndexBestEffort());
+}
+
+async function clearSessionCatalogTracked(): Promise<void> {
+  await trackDeviceClear(clearSessionCatalogBestEffort());
+}
+
+type ClearStep = () => void | Promise<void>;
+
+/**
+ * The durable and device-wide clears shared by the account boundary and the
+ * signed-out-launch re-clear.
+ */
+const DURABLE_SESSION_CLEARS: readonly ClearStep[] = [
+  // The OS notification shade is device-wide, so delivered notifications from
+  // the previous account must be dismissed rather than left actionable.
+  dismissDeliveredNotificationsBestEffort,
+  // The link allowlist and the separate image-host trust are both SecureStore
+  // preferences. An account boundary must drop both, or a host trusted by the
+  // previous account keeps auto-loading its images for the next one.
+  durableClear(clearTrustedHosts, waitForTrustedHostsClear),
+  durableClear(clearTrustedImageHosts, waitForTrustedImageHostsClear),
+  durableClear(forgetMcpState, waitForMcpStateClears),
+  clearUserSessionTitles,
+  // Wiping the mirror is what makes "signed out shows nothing to browse" true;
+  // dropping the engine memo keeps a completed run from repopulating it. The
+  // wipe alone is invisible to an open Files app, which keeps the listing it
+  // last read until the platform provider says the tree changed, so the
+  // provider is signalled after the wipe — an empty location, never the
+  // previous account's folders.
+  clearArtifactMirror,
+  notifyArtifactsChanged,
+  clearRecentPrsBestEffort,
+  // The index collector holds an in-memory snapshot of the parsed recents;
+  // dropping it keeps the previous account's list out of the next collection
+  // even when the durable delete is behind a locked keychain.
+  clearRecentPrsCollectionCache,
+  clearViewedFiles,
+  // The phone's search index is device-wide, not scoped to the signed-in
+  // session, so without this the previous account's session, pull-request and
+  // security titles stay searchable in Spotlight and Android app search after a
+  // sign-out or an account switch.
+  clearSearchIndexTracked,
+  // The App Intents session catalog is device-wide for the same reason, and it
+  // is the same titles in another place: without this, Shortcuts and Siri would
+  // keep offering the previous account's sessions after a sign-out or an
+  // account switch, and the next sync would republish them from the cache that
+  // has not been cleared yet.
+  clearSessionCatalogTracked,
+  // The launcher shortcuts, quick-settings tile and Quick Actions are
+  // device-wide and their labels come from the signed-in account's sessions, so
+  // a launch with no stored session must not keep offering the previous
+  // account's session. Recording the clear in the surface revision makes a
+  // publisher that mounts later write its own derivation instead of trusting
+  // the surface it wrote before.
+  clearPublishedLauncherSurfaces,
+  // The durable last-opened session record and the last-route record are read
+  // through the active account's user id, and they are also the inputs the
+  // launcher surfaces and the relaunch restore derive from. The account
+  // boundary deletes both with the other account-bound records, so both belong
+  // to the account that is signed in.
+  durableClear(clearLastOpenedSession, waitForLastOpenedSessionClear),
+  durableClear(clearLastRoute, waitForLastRouteClear),
+  // The remembered scope names title a header by organization id, and an
+  // organization the next account does not belong to must never keep painting
+  // the previous account's name, so they go with the other account-bound
+  // records.
+  durableClear(clearScopeNames, waitForScopeNamesClear),
+  // Live SSH sessions, port forwards, SFTP transfers, in-memory credentials,
+  // biometric key unlock state, and native sockets belong to one authenticated
+  // account and must never survive sign-out or be adopted by the next user.
+  // Native connections can also outlive a JavaScript runtime on Android via the
+  // foreground service, so a signed-out launch must disconnect any survivors.
+  durableClear(clearSshSessionsBestEffort, waitForSshClear),
+];
 
 /**
  * Drop the stored PR recents at an account boundary.
@@ -211,165 +247,110 @@ async function clearRecentPrsBestEffort(): Promise<void> {
  * account the previous one's choice.
  */
 export async function clearSessionScopedState(): Promise<void> {
-  await runClears([
-    // The OS notification shade is device-wide, so delivered notifications from
-    // the previous account must be dismissed rather than left actionable.
-    dismissDeliveredNotificationsBestEffort,
-    // In-memory presentation tracking would otherwise suppress the next account's
-    // raises or retire a notification that belongs to the previous account.
-    clearNeedsInputPresentationState,
-    // The link allowlist and the separate image-host trust are both SecureStore
-    // preferences. An account boundary must drop both, or a host trusted by the
-    // previous account keeps auto-loading its images for the next one.
-    durableClear(clearTrustedHosts, waitForTrustedHostsClear),
-    durableClear(clearTrustedImageHosts, waitForTrustedImageHostsClear),
-    clearMarkdownImageConfirmMemory,
-    // Derived per-session search haystacks and repository keys are keyed by
-    // session identity and active language, so they are dropped with the other
-    // account-scoped session state.
-    clearLiveSessionFilterCache,
-    // The repository option cache holds account-scoped repository URLs and
-    // labels, so it is dropped at the same boundary as the search cache.
-    clearProjectOptionCache,
-    clearToolCardImageCache,
-    clearFilePartCache,
-    clearDocumentPreviewCache,
-    // The condensed transcript prefix cache strongly retains the previous
-    // account's message and part graphs until dropped, so the boundary clears
-    // it with the other in-memory read caches.
-    clearCondenseTranscriptCache,
-    clearClipboardImages,
-    // Profile form drafts hold what someone typed, including a secret value, in
-    // this process's memory, so the account boundary drops them with the other
-    // stores: a form left open under the previous account must not reopen under
-    // the next one.
-    clearFormDrafts,
-    // A retained merge intent is an operation key the server's ledger still holds
-    // for 30 days, and it names this account's pull request. Replaying it under
-    // the next account must be impossible, so the boundary drops the merge
-    // domain's retained keys with the other account-scoped members.
-    clearMergeOperationKeys,
-    // A headless StartAgent intent's operation key is minted for the account
-    // that started it; rotating it here keeps the next account from reusing the
-    // previous account's key for the same fingerprint.
-    rotateStartAgentOperationKey,
-    // The merge-result banners and the link field are keyed by pull request or
-    // by nothing at all, so the next account would read the previous one's.
-    clearAllMergePartialSuccess,
-    clearPrLinkDraft,
-    // Highlighted private diff lines, typed replies, and the repository, branch
-    // and picker values a route holds are account-scoped memory. Cached diff
-    // list slices and built side-by-side rows also hold private patch text and
-    // must not cross the boundary.
-    clearHighlightCache,
-    clearDiffFileSliceCache,
-    clearSideBySideRowCache,
-    clearAllNeedsInputReplyDrafts,
-    // Reply drafts are cached decrypted in memory, so the account boundary drops
-    // the cache and invalidates active readers rather than waiting for a later
-    // load to notice the auth-epoch change.
-    clearReplyDraftCache,
-    resetSelectedBranchOverrides,
-    clearAllRouteSlots,
-    clearSessionAutoApprove,
-    clearSessionPreviewStore,
-    durableClear(forgetMcpState, waitForMcpStateClears),
-    // The debounced reviewer config saves (general config, repository
-    // selection, and council) share one registry keyed by scope+platform, so
-    // this drops every pending patch, intent, timer, and server baseline.
-    clearReviewConfigSaveSenders,
-    clearUserSessionTitles,
-    clearSessionGoalCollapseState,
-    // The analytics platform and period are a per-organization choice held in
-    // memory, so the account boundary drops it with the other session-scoped
-    // members: the next account must not open an organization on the previous
-    // account's analytics choice.
-    clearCodeReviewerAnalyticsFilters,
-    // Wiping the mirror is what makes "signed out shows nothing to browse" true;
-    // dropping the engine memo keeps a completed run from repopulating it. The
-    // wipe alone is invisible to an open Files app, which keeps the listing it
-    // last read until the platform provider says the tree changed, so the
-    // provider is signalled after the wipe — an empty location, never the
-    // previous account's folders.
-    clearArtifactMirror,
-    notifyArtifactsChanged,
-    resetArtifactMirrorSyncState,
-    () => {
-      reapTempFiles({ all: true });
-    },
-    clearRecentPrsBestEffort,
-    // The index collector holds an in-memory snapshot of the parsed recents;
-    // dropping it keeps the previous account's list out of the next collection
-    // even when the durable delete is behind a locked keychain.
-    clearRecentPrsCollectionCache,
-    clearViewedFiles,
-    // An in-flight to-do start must not keep its admission or publish a stale
-    // toast, haptic, or navigation to the next account or a signing-out user.
-    clearTodoStarts,
-    // Cross-account separation for the retained PR discussion conversation: the
-    // sign-in account switch and the sign-out clear it with the other
-    // account-scoped members. Within one account, the organization component of
-    // `conversationRetentionKey` separates organizations' reads of the same PR.
-    clearConversationRetention,
-    // The accepted UGC Terms status is account-scoped; the next account must
-    // not inherit it, and fencing prevents an in-flight status read from
-    // repopulating it after the boundary.
-    clearUgcTermsAcceptanceCache,
-    // Staged share deliveries are account-scoped: the boundary drops the payloads
-    // and queued destinations stamped with a signed-in account, together with
-    // their cache copies. A delivery staged before an account resolves stays in
-    // memory, so a same-process sign-in can still open the gate for it (DEC-01).
-    // The durable drafts are left alone on purpose: each one lives under its own
-    // account's `draft:<userId>` scope and resumes at that account's next
-    // sign-in, so staged share work stays with the account that staged it.
-    clearAccountStagedSharePayloads,
-    clearAccountStagedShareNavigation,
-    // The phone's search index is device-wide, not scoped to the signed-in
-    // session, so without this the previous account's session, pull-request and
-    // security titles stay searchable in Spotlight and Android app search after a
-    // sign-out or an account switch.
-    async () => {
-      await trackDeviceClear(clearSearchIndexBestEffort());
-    },
-    // The App Intents session catalog is device-wide for the same reason, and it
-    // is the same titles in another place: without this, Shortcuts and Siri would
-    // keep offering the previous account's sessions after a sign-out or an
-    // account switch, and the next sync would republish them from the cache that
-    // has not been cleared yet.
-    async () => {
-      await trackDeviceClear(clearSessionCatalogBestEffort());
-    },
-    // The OS launcher surfaces are device-wide too, and their labels come from the
-    // signed-in account's sessions: the Android dynamic shortcuts and
-    // quick-settings tile, and the home-screen quick actions. The account
-    // boundary drops them with the other account-scoped members, and records the
-    // clear in the surface revision, so a mounted publisher writes the derived
-    // list again on the derivation that follows.
-    clearPublishedLauncherSurfaces,
-    // The durable last-opened session record and the last-route record are read
-    // through the active account's user id, and they are also the inputs the
-    // launcher surfaces and the relaunch restore derive from. The account
-    // boundary deletes both with the other account-bound records, so both belong
-    // to the account that is signed in.
-    durableClear(clearLastOpenedSession, waitForLastOpenedSessionClear),
-    durableClear(clearLastRoute, waitForLastRouteClear),
-    // The remembered scope names title a header by organization id, and an
-    // organization the next account does not belong to must never keep painting
-    // the previous account's name, so they go with the other account-bound
-    // records.
-    durableClear(clearScopeNames, waitForScopeNamesClear),
-    // Live SSH sessions, port forwards, SFTP transfers, in-memory credentials,
-    // biometric key unlock state, and native sockets belong to one authenticated
-    // account and must never survive sign-out or be adopted by the next user.
-    durableClear(clearSshSessionsBestEffort, waitForSshClear),
-  ]);
+  await runClears(SESSION_SCOPED_CLEARS);
 }
+
+const IN_MEMORY_SESSION_CLEARS: readonly ClearStep[] = [
+  // In-memory presentation tracking would otherwise suppress the next account's
+  // raises or retire a notification that belongs to the previous account.
+  clearNeedsInputPresentationState,
+  clearMarkdownImageConfirmMemory,
+  // Derived per-session search haystacks and repository keys are keyed by
+  // session identity and active language, so they are dropped with the other
+  // account-scoped session state.
+  clearLiveSessionFilterCache,
+  // The repository option cache holds account-scoped repository URLs and
+  // labels, so it is dropped at the same boundary as the search cache.
+  clearProjectOptionCache,
+  clearToolCardImageCache,
+  clearFilePartCache,
+  clearDocumentPreviewCache,
+  // The condensed transcript prefix cache strongly retains the previous
+  // account's message and part graphs until dropped, so the boundary clears
+  // it with the other in-memory read caches.
+  clearCondenseTranscriptCache,
+  clearClipboardImages,
+  // Profile form drafts hold what someone typed, including a secret value, in
+  // this process's memory, so the account boundary drops them with the other
+  // stores: a form left open under the previous account must not reopen under
+  // the next one.
+  clearFormDrafts,
+  // A retained merge intent is an operation key the server's ledger still holds
+  // for 30 days, and it names this account's pull request. Replaying it under
+  // the next account must be impossible, so the boundary drops the merge
+  // domain's retained keys with the other account-scoped members.
+  clearMergeOperationKeys,
+  // A headless StartAgent intent's operation key is minted for the account
+  // that started it; rotating it here keeps the next account from reusing the
+  // previous account's key for the same fingerprint.
+  rotateStartAgentOperationKey,
+  // The merge-result banners and the link field are keyed by pull request or
+  // by nothing at all, so the next account would read the previous one's.
+  clearAllMergePartialSuccess,
+  clearPrLinkDraft,
+  // Highlighted private diff lines, typed replies, and the repository, branch
+  // and picker values a route holds are account-scoped memory. Cached diff
+  // list slices and built side-by-side rows also hold private patch text and
+  // must not cross the boundary.
+  clearHighlightCache,
+  clearDiffFileSliceCache,
+  clearSideBySideRowCache,
+  clearAllNeedsInputReplyDrafts,
+  // Reply drafts are cached decrypted in memory, so the account boundary drops
+  // the cache and invalidates active readers rather than waiting for a later
+  // load to notice the auth-epoch change.
+  clearReplyDraftCache,
+  resetSelectedBranchOverrides,
+  clearAllRouteSlots,
+  clearSessionAutoApprove,
+  clearSessionPreviewStore,
+  // The debounced reviewer config saves (general config, repository
+  // selection, and council) share one registry keyed by scope+platform, so
+  // this drops every pending patch, intent, timer, and server baseline.
+  clearReviewConfigSaveSenders,
+  clearSessionGoalCollapseState,
+  // The analytics platform and period are a per-organization choice held in
+  // memory, so the account boundary drops it with the other session-scoped
+  // members: the next account must not open an organization on the previous
+  // account's analytics choice.
+  clearCodeReviewerAnalyticsFilters,
+  resetArtifactMirrorSyncState,
+  () => {
+    reapTempFiles({ all: true });
+  },
+  // An in-flight to-do start must not keep its admission or publish a stale
+  // toast, haptic, or navigation to the next account or a signing-out user.
+  clearTodoStarts,
+  // Cross-account separation for the retained PR discussion conversation: the
+  // sign-in account switch and the sign-out clear it with the other
+  // account-scoped members. Within one account, the organization component of
+  // `conversationRetentionKey` separates organizations' reads of the same PR.
+  clearConversationRetention,
+  // The accepted UGC Terms status is account-scoped; the next account must
+  // not inherit it, and fencing prevents an in-flight status read from
+  // repopulating it after the boundary.
+  clearUgcTermsAcceptanceCache,
+  // Staged share deliveries are account-scoped: the boundary drops the payloads
+  // and queued destinations stamped with a signed-in account, together with
+  // their cache copies. A delivery staged before an account resolves stays in
+  // memory, so a same-process sign-in can still open the gate for it (DEC-01).
+  // The durable drafts are left alone on purpose: each one lives under its own
+  // account's `draft:<userId>` scope and resumes at that account's next
+  // sign-in, so staged share work stays with the account that staged it.
+  clearAccountStagedSharePayloads,
+  clearAccountStagedShareNavigation,
+];
+
+const SESSION_SCOPED_CLEARS: readonly ClearStep[] = [
+  ...DURABLE_SESSION_CLEARS,
+  ...IN_MEMORY_SESSION_CLEARS,
+];
 
 /**
  * Starts every clear in order before the first await, then waits for the ones
  * that finish later.
  */
-async function runClears(clears: readonly (() => void | Promise<void>)[]): Promise<void> {
+async function runClears(clears: readonly ClearStep[]): Promise<void> {
   await Promise.all(
     clears.map(async clear => {
       try {

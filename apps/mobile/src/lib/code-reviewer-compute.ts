@@ -1,17 +1,13 @@
 import {
-  formatSandboxCapacity,
-  formatSandboxProviderName,
-  getSandboxAllocation,
-  getSandboxAllocationProvider,
-  getSandboxAllocationRequest,
-  isSelectableSandboxAllocation,
+  findReviewComputeOption,
+  reviewComputeAllocationLabel,
   type SandboxAllocation,
-  sandboxDescriptorForDestination,
-  type SelectableSandboxAllocation,
+  reviewComputeChoices as sharedReviewComputeChoices,
+  reviewComputeOptionLabel as sharedReviewComputeOptionLabel,
+  reviewComputeOptionReason as sharedReviewComputeOptionReason,
+  savedReviewComputeReason as sharedSavedReviewComputeReason,
 } from '@kilocode/app-shared/cloud-agent';
 import { type inferRouterOutputs, type MobileRouter } from '@kilocode/trpc/mobile';
-
-type ReviewComputeAllocation = Extract<SelectableSandboxAllocation, `aws-ec2-${string}`>;
 
 type RouterOutputs = inferRouterOutputs<MobileRouter>;
 
@@ -36,6 +32,8 @@ export type ReviewComputeUnavailableReason =
   | { readonly kind: 'disabled' }
   | { readonly kind: 'not-offered' };
 
+export { isReviewComputeAllocation } from '@kilocode/app-shared/cloud-agent';
+
 type ReviewComputeChoice = Readonly<{
   allocation: SandboxAllocation;
   label: string;
@@ -43,50 +41,9 @@ type ReviewComputeChoice = Readonly<{
   unavailableReason?: ReviewComputeUnavailableReason;
 }>;
 
-/**
- * The one owner of review compute eligibility on mobile: only selectable BYOC
- * AWS EC2 allocations can run code reviews. Kilo-hosted containers cannot
- * publish review comments with the required SCM tools, and retired providers
- * are excluded from selectable choices.
- */
-export function isReviewComputeAllocation(
-  allocation: SandboxAllocation | undefined
-): allocation is ReviewComputeAllocation {
-  return (
-    allocation !== undefined &&
-    isSelectableSandboxAllocation(allocation) &&
-    getSandboxAllocationProvider(allocation) === 'aws-ec2' &&
-    getSandboxAllocationRequest(allocation).provider.account === 'byoc'
-  );
-}
-
-/** The provider and capacity label for a known allocation, without an offer. */
-function reviewComputeAllocationLabel(allocation: SandboxAllocation): string {
-  const request = getSandboxAllocationRequest(allocation);
-  const provider = formatSandboxProviderName(request.provider);
-  const descriptor = sandboxDescriptorForDestination(request);
-  const capacity = isSelectableSandboxAllocation(allocation)
-    ? formatSandboxCapacity(request)
-    : (descriptor?.label ?? formatSandboxCapacity(request));
-  return `${provider} · ${capacity}`;
-}
-
 /** The provider and capacity label shared by the picker and the saved choice. */
 export function reviewComputeOptionLabel(option: ReviewComputeOption): string {
-  const allocation = getSandboxAllocation(option.allocation);
-  if (allocation !== undefined) {
-    return reviewComputeAllocationLabel(allocation);
-  }
-  return `${formatSandboxProviderName(option.allocation.provider)} · ${option.allocation.instanceType}`;
-}
-
-function findReviewComputeOption(
-  capabilities: ReviewComputeCapabilities,
-  allocation: SandboxAllocation
-): ReviewComputeOption | undefined {
-  return capabilities.options.find(
-    candidate => getSandboxAllocation(candidate.allocation) === allocation
-  );
+  return sharedReviewComputeOptionLabel(option);
 }
 
 /**
@@ -98,18 +55,7 @@ function findReviewComputeOption(
 export function reviewComputeOptionReason(
   option: ReviewComputeOptionReasonInput
 ): ReviewComputeUnavailableReason | undefined {
-  const allocation = getSandboxAllocation(option.allocation);
-  if (!isReviewComputeAllocation(allocation)) {
-    if (option.allocation.provider.id === 'cloudflare-containers') {
-      return { kind: 'kilo-hosted' };
-    }
-    return { kind: 'unsupported-provider' };
-  }
-  const reportedReason = option.unavailableReason ?? option.repositoryUnavailableReason;
-  if (reportedReason !== undefined) {
-    return { kind: 'offer', message: reportedReason };
-  }
-  return undefined;
+  return sharedReviewComputeOptionReason(option);
 }
 
 /**
@@ -120,23 +66,7 @@ export function reviewComputeOptionReason(
 export function reviewComputeChoices(
   capabilities: ReviewComputeCapabilities | undefined
 ): ReviewComputeChoice[] {
-  if (!capabilities?.enabled) {
-    return [];
-  }
-  return capabilities.options.flatMap(option => {
-    const allocation = getSandboxAllocation(option.allocation);
-    if (!isReviewComputeAllocation(allocation)) {
-      return [];
-    }
-    const unavailableReason = reviewComputeOptionReason(option);
-    return [
-      {
-        allocation,
-        label: reviewComputeOptionLabel(option),
-        ...(unavailableReason === undefined ? {} : { unavailableReason }),
-      },
-    ];
-  });
+  return sharedReviewComputeChoices(capabilities);
 }
 
 /** Why a saved value is not a usable offer, when it is not. */
@@ -144,17 +74,7 @@ export function savedReviewComputeReason(
   capabilities: ReviewComputeCapabilities | undefined,
   savedAllocation: SandboxAllocation
 ): ReviewComputeUnavailableReason | undefined {
-  if (capabilities === undefined) {
-    return undefined;
-  }
-  if (!capabilities.enabled) {
-    return { kind: 'disabled' };
-  }
-  const option = findReviewComputeOption(capabilities, savedAllocation);
-  if (option === undefined) {
-    return { kind: 'not-offered' };
-  }
-  return reviewComputeOptionReason(option);
+  return sharedSavedReviewComputeReason(capabilities, savedAllocation);
 }
 
 /**
@@ -174,7 +94,7 @@ export function savedReviewComputeChoice(
     label:
       option === undefined
         ? reviewComputeAllocationLabel(savedAllocation)
-        : reviewComputeOptionLabel(option),
+        : sharedReviewComputeOptionLabel(option),
     ...(reason === undefined ? {} : { unavailableReason: reason }),
   };
 }

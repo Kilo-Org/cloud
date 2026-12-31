@@ -280,6 +280,7 @@ export * from './active-session';
 export * from './cloud-agent-attachments';
 export * from './cloud-agent-commits';
 export * from './pr-observations';
+export * from './review-compute';
 export * from './sandbox-presentation';
 export * from './session-associated-pr';
 export * from './workspace-snapshot-recovery';

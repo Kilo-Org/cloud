@@ -1,20 +1,20 @@
 import {
-  getSandboxAllocation,
-  isReviewComputeAllocation,
-  reviewComputeAllocationReason,
+  findReviewComputeOption as sharedFindReviewComputeOption,
+  reviewComputeChoices as sharedReviewComputeChoices,
+  reviewComputeOptionLabel as sharedReviewComputeOptionLabel,
+  reviewComputeOptionReason as sharedReviewComputeOptionReason,
+  reviewComputeReasonText,
+  savedReviewComputeReason as sharedSavedReviewComputeReason,
+  type ReviewComputeOptionReason,
   type SandboxSelectionCapabilities,
   type SelectableSandboxAllocation,
-} from '@kilocode/worker-utils/sandbox-allocation';
-import {
-  formatSandboxCapacity,
-  formatSandboxProviderName,
-} from '@/components/cloud-agent-next/sandbox-selection';
+} from '@kilocode/app-shared/cloud-agent';
 
 export {
   KILO_HOSTED_REVIEW_COMPUTE_REASON,
   UNSUPPORTED_REVIEW_COMPUTE_PROVIDER_REASON,
   isReviewComputeAllocation,
-} from '@kilocode/worker-utils/sandbox-allocation';
+} from '@kilocode/app-shared/cloud-agent';
 
 type SandboxSelectionOption = SandboxSelectionCapabilities['options'][number];
 
@@ -27,53 +27,35 @@ export type ReviewComputeChoice = {
 
 /** The provider and capacity label shared by the picker and the notice. */
 export function reviewComputeOptionLabel(option: SandboxSelectionOption): string {
-  return `${formatSandboxProviderName(option.allocation.provider)} · ${formatSandboxCapacity(option.allocation)}`;
+  return sharedReviewComputeOptionLabel(option);
 }
 
 export function findReviewComputeOption(
   capabilities: SandboxSelectionCapabilities,
   allocation: string
 ): SandboxSelectionOption | undefined {
-  return capabilities.options.find(
-    candidate => getSandboxAllocation(candidate.allocation) === allocation
-  );
+  return sharedFindReviewComputeOption(capabilities, allocation);
 }
 
 /**
- * Why an option cannot be used for reviews. The offer's own reason wins; a
- * review-ineligible allocation otherwise reports the shared eligibility reason
- * instead of appearing offered.
+ * Why an option cannot be used for reviews. Review-ineligible allocations report
+ * the shared eligibility reason instead of appearing offered; review-eligible
+ * offers otherwise report the offer's own reason before the repository reason.
  */
 export function reviewComputeOptionReason(option: SandboxSelectionOption): string | undefined {
-  const allocation = getSandboxAllocation(option.allocation);
-  const reportedReason = option.unavailableReason ?? option.repositoryUnavailableReason;
-  if (reportedReason !== undefined) return reportedReason;
-  return reviewComputeAllocationReason(allocation);
+  const reason: ReviewComputeOptionReason | undefined = sharedReviewComputeOptionReason(option);
+  return reason === undefined ? undefined : reviewComputeReasonText(reason);
 }
 
 /**
- * The allocations an organization can pick for code reviews: the customer's
- * own compute (BYOC) offered by Cloud Agent sandbox selection and runnable by a
- * provider that ships the code-review publishing tools. Kilo-hosted container
- * sizes are not review choices; "Kilo default" covers the dedicated review
- * container. Unavailable offers stay in the list so their reason shows.
+ * The allocations an organization can pick for code reviews: only selectable
+ * BYOC offers that can run the code-review publishing tools. Unavailable offers
+ * stay in the list so their reason shows.
  */
 export function reviewComputeChoices(
   capabilities: SandboxSelectionCapabilities | undefined
 ): ReviewComputeChoice[] {
-  if (!capabilities?.enabled) return [];
-  return capabilities.options.flatMap(option => {
-    const allocation = getSandboxAllocation(option.allocation);
-    if (!isReviewComputeAllocation(allocation)) return [];
-    const unavailableReason = reviewComputeOptionReason(option);
-    return [
-      {
-        allocation,
-        label: reviewComputeOptionLabel(option),
-        ...(unavailableReason === undefined ? {} : { unavailableReason }),
-      },
-    ];
-  });
+  return sharedReviewComputeChoices(capabilities, reviewComputeReasonText);
 }
 
 /** Why a saved value is not a usable offer, when it is not. */
@@ -81,11 +63,8 @@ export function savedReviewComputeReason(
   capabilities: SandboxSelectionCapabilities | undefined,
   savedAllocation: string
 ): string | undefined {
-  if (capabilities === undefined) return undefined;
-  if (!capabilities.enabled) return 'Compute selection is not enabled for this organization';
-  const option = findReviewComputeOption(capabilities, savedAllocation);
-  if (option === undefined) return 'This compute allocation is no longer offered';
-  return reviewComputeOptionReason(option);
+  const reason = sharedSavedReviewComputeReason(capabilities, savedAllocation);
+  return reason === undefined ? undefined : reviewComputeReasonText(reason);
 }
 
 /**
@@ -98,10 +77,12 @@ export function savedReviewComputeChoice(
   reason: string | undefined
 ): ReviewComputeChoice {
   const option =
-    capabilities === undefined ? undefined : findReviewComputeOption(capabilities, savedAllocation);
+    capabilities === undefined
+      ? undefined
+      : sharedFindReviewComputeOption(capabilities, savedAllocation);
   return {
     allocation: savedAllocation as SelectableSandboxAllocation,
-    label: option === undefined ? savedAllocation : reviewComputeOptionLabel(option),
+    label: option === undefined ? savedAllocation : sharedReviewComputeOptionLabel(option),
     ...(reason === undefined ? {} : { unavailableReason: reason }),
   };
 }

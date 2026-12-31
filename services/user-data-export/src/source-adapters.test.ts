@@ -2897,9 +2897,13 @@ describe('source adapters', () => {
     } catch (error) {
       caught = error;
     }
+    expect(caught).toBeInstanceOf(Error);
+    expect(String((caught as Error).message)).toContain(canaryEmail);
+    expect(String((caught as Error).message)).toContain(canaryCookie);
     const serialized = JSON.stringify(safeError(caught));
     expect(serialized).not.toContain(canaryEmail);
     expect(serialized).not.toContain(canaryCookie);
+    expect(serialized).not.toContain('read failed');
   });
 
   const ORB_ROW = {

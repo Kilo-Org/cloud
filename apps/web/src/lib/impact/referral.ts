@@ -273,7 +273,7 @@ export async function cleanupExpiredImpactAttributionTouches(
   const touchedAtCutoff = new Date(
     nowMs - IMPACT_REFERRAL_TOUCH_VALIDITY_MS - IMPACT_ATTRIBUTION_TOUCH_CLEANUP_GRACE_MS
   ).toISOString();
-  const deadline = params.deadline ?? nowMs + RETENTION_TIME_BUDGET_MS;
+  const deadline = params.deadline ?? Date.now() + RETENTION_TIME_BUDGET_MS;
 
   return runRetentionBatches({
     deadline,
@@ -381,7 +381,7 @@ export async function cleanupExpiredImpactAdvocateRegistrationAttempts(
   const updatedAtCutoff = new Date(
     nowMs - IMPACT_ADVOCATE_REGISTRATION_ATTEMPT_RETENTION_MS
   ).toISOString();
-  const deadline = params.deadline ?? nowMs + RETENTION_TIME_BUDGET_MS;
+  const deadline = params.deadline ?? Date.now() + RETENTION_TIME_BUDGET_MS;
 
   return runRetentionBatches({
     deadline,

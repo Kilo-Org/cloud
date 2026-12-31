@@ -13,7 +13,12 @@ import {
   kilocode_users,
   referral_codes,
 } from '@kilocode/db/schema';
-import { ImpactAdvocateAttemptDeliveryState } from '@kilocode/db/schema-types';
+import {
+  ImpactAdvocateAttemptDeliveryState,
+  ImpactAttributionTouchProvider,
+  ImpactAttributionTouchType,
+  ImpactReferralProduct,
+} from '@kilocode/db/schema-types';
 import type { ImpactAdvocateRegistrationState } from '@kilocode/db/schema-types';
 
 function buildReferralTouch(opaqueTrackingValue: string) {
@@ -1462,6 +1467,67 @@ describe('impact referral participant registration dispatch', () => {
       });
       expect(second).toEqual({ deletedCount: 1, batchesRun: 1, hasMore: false, timedOut: false });
       expect(await db.select().from(impact_advocate_registration_attempts)).toHaveLength(0);
+    });
+
+    it('uses a runtime budget independent of a historical cutoff timestamp', async () => {
+      const {
+        cleanupExpiredImpactAdvocateRegistrationAttempts,
+        IMPACT_ADVOCATE_REGISTRATION_ATTEMPT_CLEANUP_BATCH_SIZE,
+      } = await import('@/lib/impact/referral');
+      const participant = await insertParticipant('registered');
+      const historicalNow = new Date('2000-01-01T00:00:00.000Z');
+      const expired = new Date('1999-11-01T00:00:00.000Z');
+      const total = IMPACT_ADVOCATE_REGISTRATION_ATTEMPT_CLEANUP_BATCH_SIZE + 1;
+
+      await db
+        .insert(impact_advocate_registration_attempts)
+        .values(
+          Array.from({ length: total }, () =>
+            attemptAt(participant.id, expired, ImpactAdvocateAttemptDeliveryState.Succeeded)
+          )
+        );
+
+      const outcome = await cleanupExpiredImpactAdvocateRegistrationAttempts({
+        now: historicalNow,
+      });
+      expect(outcome).toEqual({
+        deletedCount: total,
+        batchesRun: 2,
+        hasMore: false,
+        timedOut: false,
+      });
+    });
+  });
+
+  describe('cleanupExpiredImpactAttributionTouches', () => {
+    it('uses a runtime budget independent of a historical cutoff timestamp', async () => {
+      const {
+        cleanupExpiredImpactAttributionTouches,
+        IMPACT_ATTRIBUTION_TOUCH_CLEANUP_BATCH_SIZE,
+      } = await import('@/lib/impact/referral');
+      const historicalNow = new Date('2000-01-01T00:00:00.000Z');
+      const total = IMPACT_ATTRIBUTION_TOUCH_CLEANUP_BATCH_SIZE + 1;
+
+      await db.insert(impact_attribution_touches).values(
+        Array.from({ length: total }, () => ({
+          product: ImpactReferralProduct.KiloClaw,
+          dedupe_key: `historical-${crypto.randomUUID()}`,
+          touch_type: ImpactAttributionTouchType.Referral,
+          provider: ImpactAttributionTouchProvider.ImpactAdvocate,
+          tracking_value_length: 8,
+          is_tracking_value_accepted: true,
+          touched_at: '1999-11-01T00:00:00.000Z',
+          expires_at: '1999-12-20T00:00:00.000Z',
+        }))
+      );
+
+      const outcome = await cleanupExpiredImpactAttributionTouches({ now: historicalNow });
+      expect(outcome).toEqual({
+        deletedCount: total,
+        batchesRun: 2,
+        hasMore: false,
+        timedOut: false,
+      });
     });
   });
 });

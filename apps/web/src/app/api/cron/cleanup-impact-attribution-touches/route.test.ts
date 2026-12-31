@@ -358,13 +358,24 @@ describe('GET /api/cron/cleanup-impact-attribution-touches', () => {
     );
 
     const remaining = await db
-      .select({ deliveryState: impact_advocate_registration_attempts.delivery_state })
+      .select({
+        participantId: impact_advocate_registration_attempts.participant_id,
+        deliveryState: impact_advocate_registration_attempts.delivery_state,
+      })
       .from(impact_advocate_registration_attempts);
     expect(remaining.map(row => row.deliveryState).sort()).toEqual([
       ImpactAdvocateAttemptDeliveryState.Failed,
       ImpactAdvocateAttemptDeliveryState.Queued,
       ImpactAdvocateAttemptDeliveryState.Sending,
       ImpactAdvocateAttemptDeliveryState.Succeeded,
+    ]);
+    expect(
+      remaining.filter(row => row.deliveryState === ImpactAdvocateAttemptDeliveryState.Failed)
+    ).toEqual([
+      expect.objectContaining({
+        participantId: retryingParticipant.id,
+        deliveryState: ImpactAdvocateAttemptDeliveryState.Failed,
+      }),
     ]);
     const participants = await db.select().from(impact_advocate_participants);
     expect(participants).toHaveLength(2);

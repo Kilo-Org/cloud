@@ -2258,6 +2258,10 @@ export const impact_advocate_registration_attempts = pgTable(
       .on(table.created_at, table.id)
       .where(sql`${table.delivery_state} IN ('queued', 'sending', 'failed')`)
       .concurrently(),
+    index('IDX_impact_advocate_registration_attempts_terminal_updated_at_id')
+      .on(table.updated_at, table.id)
+      .where(sql`${table.delivery_state} IN ('succeeded', 'failed')`)
+      .concurrently(),
     enumCheck(
       'impact_advocate_registration_attempts_program_key_check',
       table.program_key,

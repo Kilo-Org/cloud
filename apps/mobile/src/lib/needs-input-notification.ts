@@ -55,30 +55,13 @@ import { getLanguageSnapshot, i18n } from '@/i18n';
 import {
   clearPostedNeedsInputNotification,
   markNeedsInputPosted,
+  type NeedsInputNotificationRow,
   needsInputSessionOfIdentifier,
   notificationIdentifierForSession,
   retireNeedsInputReplyResult,
 } from './needs-input-presentation';
 
-/** One published notification, as the next plan remembers it. */
-export type NeedsInputNotificationRow = {
-  sessionId: string;
-  title: string;
-  kind: NeedsInputAttentionKind;
-  /**
-   * The raise this post presents: the cached row's own status time, or null
-   * when it carries none. The posted actions answer this raise.
-   */
-  raiseId: string | null;
-  prUrl: string | null;
-  organizationId: string | null;
-  /**
-   * The preview mode the notification was posted with, so a preference change
-   * re-posts the standing notification with the new copy instead of leaving the
-   * previous copy in place.
-   */
-  previews: NotificationPreviews;
-};
+export type { NeedsInputNotificationRow } from './needs-input-presentation';
 
 export type NeedsInputNotificationPlan = {
   publish: NeedsInputNotificationRow[];
@@ -410,7 +393,7 @@ async function publishRow(
       // routes to the shared attention channel, iOS reads it as a null trigger.
       trigger: { channelId: androidChannelIdForPushData(data) },
     });
-    markNeedsInputPosted(row.sessionId);
+    markNeedsInputPosted(row.sessionId, row);
     return true;
   } catch (error) {
     reportFailure('publish', error);

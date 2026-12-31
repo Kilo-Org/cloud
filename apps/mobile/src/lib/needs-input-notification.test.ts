@@ -12,6 +12,10 @@ import {
   shouldPublishForSession,
 } from './needs-input-notification';
 import {
+  clearNeedsInputPresentationState,
+  clearPostedNeedsInputNotification,
+  getPostedNeedsInputRows,
+  markNeedsInputPosted,
   markNeedsInputReplyResult,
   notificationIdentifierForSession,
   readNeedsInputPresentation,
@@ -73,6 +77,7 @@ function flushMicrotasks(): Promise<void> {
 beforeEach(() => {
   setSignOutActive(false);
   setTelemetrySink(null);
+  clearNeedsInputPresentationState();
   mocks.scheduleNotificationAsync.mockReset().mockResolvedValue(undefined);
   mocks.dismissNotificationAsync.mockReset().mockResolvedValue(undefined);
   mocks.getPresentedNotificationsAsync.mockReset().mockResolvedValue([]);
@@ -85,6 +90,49 @@ describe('notificationIdentifierForSession', () => {
     expect(notificationIdentifierForSession('ses_1')).not.toBe(
       notificationIdentifierForSession('ses_2')
     );
+  });
+});
+
+describe('posted needs-input registry', () => {
+  it('drops the posted row when the notification is cleared', async () => {
+    await applyNeedsInputNotifications({ publish: [notifiedRow()], dismiss: [], updates: [] });
+    expect(getPostedNeedsInputRows()).toEqual([notifiedRow()]);
+
+    clearPostedNeedsInputNotification('ses_1');
+
+    expect(getPostedNeedsInputRows()).toEqual([]);
+  });
+
+  it('drops every posted row at an account boundary', async () => {
+    await applyNeedsInputNotifications({
+      publish: [notifiedRow(), notifiedRow({ sessionId: 'ses_2' })],
+      dismiss: [],
+      updates: [],
+    });
+    expect(getPostedNeedsInputRows()).toHaveLength(2);
+
+    clearNeedsInputPresentationState();
+
+    expect(getPostedNeedsInputRows()).toEqual([]);
+  });
+
+  it('drops the posted row when the OS no longer holds it', async () => {
+    await applyNeedsInputNotifications({ publish: [notifiedRow()], dismiss: [], updates: [] });
+    expect(getPostedNeedsInputRows()).toEqual([notifiedRow()]);
+
+    await expect(readNeedsInputPresentation('ses_1')).resolves.toBe('absent');
+
+    expect(getPostedNeedsInputRows()).toEqual([]);
+  });
+
+  it('keeps the marker for a post recorded without row metadata', async () => {
+    markNeedsInputPosted('ses_1');
+    mocks.getPresentedNotificationsAsync.mockResolvedValue([
+      { request: { identifier: notificationIdentifierForSession('ses_1') } },
+    ]);
+
+    await expect(readNeedsInputPresentation('ses_1')).resolves.toBe('presented');
+    expect(getPostedNeedsInputRows()).toEqual([]);
   });
 });
 

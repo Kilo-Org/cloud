@@ -10,6 +10,28 @@
 
 import * as Notifications from 'expo-notifications';
 
+import { type NeedsInputAttentionKind, type NotificationPreviews } from '@kilocode/notifications';
+
+/** One published notification, as the next plan remembers it. */
+export type NeedsInputNotificationRow = {
+  sessionId: string;
+  title: string;
+  kind: NeedsInputAttentionKind;
+  /**
+   * The raise this post presents: the cached row's own status time, or null
+   * when it carries none. The posted actions answer this raise.
+   */
+  raiseId: string | null;
+  prUrl: string | null;
+  organizationId: string | null;
+  /**
+   * The preview mode the notification was posted with, so a preference change
+   * re-posts the standing notification with the new copy instead of leaving the
+   * previous copy in place.
+   */
+  previews: NotificationPreviews;
+};
+
 const IDENTIFIER_PREFIX = 'needs-input:';
 
 /** The identifier a session's needs-input notification is posted and replaced under. */
@@ -34,20 +56,40 @@ export function needsInputSessionOfIdentifier(identifier: string): string | null
     : null;
 }
 
-// The sessions whose app-owned needs-input notification was posted. In-memory
-// like the mount's notified set: a fresh process posts nothing until the cached
-// rows raise again, so a restart can only under-report (a duplicate server push
-// may show once), never suppress a raise that has no notification.
-const postedSessions = new Set<string>();
+// The sessions whose app-owned needs-input notification is posted, with the row
+// the planner remembers for each. In-memory like the mount's notified set: a
+// fresh process posts nothing until the cached rows raise again, so a restart
+// can only under-report (a duplicate server push may show once), never suppress
+// a raise that has no notification.
+const postedNeedsInput = new Map<string, NeedsInputNotificationRow | null>();
 
 /** Record that the app's own notification for this session reached the OS. */
-export function markNeedsInputPosted(kiloSessionId: string): void {
-  postedSessions.add(kiloSessionId);
+export function markNeedsInputPosted(kiloSessionId: string, row?: NeedsInputNotificationRow): void {
+  postedNeedsInput.set(kiloSessionId, row ?? null);
 }
 
 /** Drop the posted marker once the raise's presentation is gone (result or dismissal). */
 export function clearPostedNeedsInputNotification(kiloSessionId: string): void {
-  postedSessions.delete(kiloSessionId);
+  postedNeedsInput.delete(kiloSessionId);
+}
+
+/** The posted rows the planner remembers, in the order they were committed. */
+export function getPostedNeedsInputRows(): NeedsInputNotificationRow[] {
+  const rows: NeedsInputNotificationRow[] = [];
+  for (const row of postedNeedsInput.values()) {
+    if (row !== null) {
+      rows.push(row);
+    }
+  }
+  return rows;
+}
+
+/** Replace the posted registry with the planner's committed set. */
+export function replacePostedNeedsInputRows(rows: readonly NeedsInputNotificationRow[]): void {
+  postedNeedsInput.clear();
+  for (const row of rows) {
+    postedNeedsInput.set(row.sessionId, row);
+  }
 }
 
 // The result of an inline reply to a notification the app did not post (a
@@ -59,7 +101,7 @@ const replyResults = new Map<string, string>();
 
 /** Drop the in-memory presentation markers at an account boundary. */
 export function clearNeedsInputPresentationState(): void {
-  postedSessions.clear();
+  postedNeedsInput.clear();
   replyResults.clear();
 }
 
@@ -108,7 +150,7 @@ export type NeedsInputPresentation = 'presented' | 'absent' | 'unknown';
 export async function readNeedsInputPresentation(
   kiloSessionId: string
 ): Promise<NeedsInputPresentation> {
-  if (!postedSessions.has(kiloSessionId)) {
+  if (!postedNeedsInput.has(kiloSessionId)) {
     return 'absent';
   }
   const identifier = notificationIdentifierForSession(kiloSessionId);
@@ -117,7 +159,7 @@ export async function readNeedsInputPresentation(
     if (presented.some(notification => notification.request.identifier === identifier)) {
       return 'presented';
     }
-    postedSessions.delete(kiloSessionId);
+    postedNeedsInput.delete(kiloSessionId);
     return 'absent';
   } catch {
     return 'unknown';

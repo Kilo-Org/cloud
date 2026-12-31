@@ -23,11 +23,14 @@ import {
 import { useUserWebConnectionState } from '@/lib/hooks/use-user-web-connection-state';
 import {
   applyNeedsInputNotifications,
-  type NeedsInputNotificationRow,
   planNeedsInputNotifications,
   reconcileNotifiedAfterApply,
 } from '@/lib/needs-input-notification';
-import { notificationIdentifierForSession } from '@/lib/needs-input-presentation';
+import {
+  getPostedNeedsInputRows,
+  notificationIdentifierForSession,
+  replacePostedNeedsInputRows,
+} from '@/lib/needs-input-presentation';
 import { useOrganization } from '@/lib/organization-context';
 import { useSessionAttentionHydration } from '@/lib/session-attention';
 import { useTRPC } from '@/lib/trpc';
@@ -140,12 +143,6 @@ function useNeedsInputLocalNotifications(): void {
   // re-subscribing to the query cache.
   const pathnameRef = useRef(pathname);
   pathnameRef.current = pathname;
-  // The full notified set, not the last plan's delta: a plan that publishes
-  // nothing (an unchanged raise, a withheld post) would otherwise erase the
-  // memory, re-alert on the next recompute, and leave a cleared raise with
-  // nothing to dismiss.
-  const notified = useRef<NeedsInputNotificationRow[]>([]);
-
   const recompute = useCallback(() => {
     // Hold the plan while the ack store loads: it answers "not acked" for
     // every raise, so this plan would re-post a raise the person answered
@@ -166,7 +163,7 @@ function useNeedsInputLocalNotifications(): void {
     const next = resolveAnsweredRaises(
       queryClient.getQueryData<CachedActiveSessionsData>(queryKey)?.sessions ?? []
     );
-    const previous = notified.current;
+    const previous = getPostedNeedsInputRows();
     const plan = planNeedsInputNotifications({
       previous,
       next,
@@ -199,14 +196,19 @@ function useNeedsInputLocalNotifications(): void {
     // failure; `reconcileNotifiedAfterApply` undoes the operations that never
     // landed, so the next recompute retries them instead of treating a failed
     // post as posted or a failed dismissal as cleared.
-    notified.current = [...previous.filter(row => !dropped.includes(row)), ...plan.publish];
+    replacePostedNeedsInputRows([
+      ...previous.filter(row => !dropped.includes(row)),
+      ...plan.publish,
+    ]);
     const applyAndCorrect = async (): Promise<void> => {
       const result = await applyNeedsInputNotifications(plan);
-      notified.current = reconcileNotifiedAfterApply(notified.current, {
-        plan,
-        dropped,
-        result,
-      });
+      replacePostedNeedsInputRows(
+        reconcileNotifiedAfterApply(getPostedNeedsInputRows(), {
+          plan,
+          dropped,
+          result,
+        })
+      );
     };
     void applyAndCorrect();
   }, [attentionHydration, queryClient, queryKey, preferencesQueryKey]);

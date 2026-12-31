@@ -160,15 +160,19 @@ describe('artifacts File Provider extension contract', () => {
     );
     // Fail closed: no shared suite or no settled switch withholds the mirror.
     expect(lockStateBody).toContain('guard let appGroupIdentifier,');
-    expect(lockStateBody).toContain('let defaults = defaults(appGroupIdentifier)');
+    expect(lockStateBody).toContain('let sharedDefaults = defaults(appGroupIdentifier)');
     expect(lockStateBody).toMatch(/guard let appGroupIdentifier,[\s\S]*?return true/u);
-    expect(lockStateBody).toContain('guard defaults.object(forKey: lockEnabledKey) != nil else {');
-    expect(lockStateBody).toMatch(
-      /guard defaults\.object\(forKey: lockEnabledKey\) != nil else \{[\s\S]*?return true/u
+    expect(lockStateBody).toContain(
+      'guard sharedDefaults.object(forKey: lockEnabledKey) != nil else {'
     );
-    expect(lockStateBody).toContain('guard defaults.bool(forKey: lockEnabledKey) else {');
-    expect(lockStateBody).toContain('guard defaults.bool(forKey: visibleKey) else {');
-    expect(lockStateBody).toContain('if defaults.object(forKey: backgroundedAtMsKey) != nil {');
+    expect(lockStateBody).toMatch(
+      /guard sharedDefaults\.object\(forKey: lockEnabledKey\) != nil else \{[\s\S]*?return true/u
+    );
+    expect(lockStateBody).toContain('guard sharedDefaults.bool(forKey: lockEnabledKey) else {');
+    expect(lockStateBody).toContain('guard sharedDefaults.bool(forKey: visibleKey) else {');
+    expect(lockStateBody).toContain(
+      'if sharedDefaults.object(forKey: backgroundedAtMsKey) != nil {'
+    );
     expect(lockStateBody).toContain('return !isWithinGraceWindow(');
     expect(lockStateBody).toContain('return !isVisibleLockHeld(appGroupIdentifier)');
 
@@ -701,6 +705,20 @@ describe('artifacts File Provider target plugin contract', () => {
     const config = {
       modResults: {
         pbxTargetByName: (name: string) => targets.get(name),
+        pbxNativeTargetSection: () => ({
+          'target-uuid': { name: TARGET_NAME },
+        }),
+        hash: {
+          project: {
+            objects: {
+              PBXGroup: {
+                'group-uuid': { name: TARGET_NAME, path: TARGET_NAME },
+              },
+            },
+          },
+        },
+        hasFile: () => true,
+        addSourceFile: vi.fn(),
         generateUuid: vi.fn(() => 'target-uuid'),
       },
     };
@@ -745,6 +763,87 @@ describe('artifacts File Provider target plugin contract', () => {
       expect(helper).toHaveBeenCalledOnce();
     }
     expect(config.modResults.generateUuid).toHaveBeenCalledOnce();
+  });
+
+  it('adds newly shared Swift sources to an existing target on non-clean prebuilds', () => {
+    const existingFiles = new Set([
+      'ArtifactMirrorCore.swift',
+      'ArtifactsFileProviderExtension.swift',
+    ]);
+    const addSourceFile = vi.fn((file: string) => existingFiles.add(file));
+    const helpers = Object.fromEntries(XCODE_HELPERS.map(name => [name, vi.fn()]));
+    const targetUuid = 'existing-target-uuid';
+    const groupUuid = 'existing-group-uuid';
+    const config = {
+      modResults: {
+        pbxTargetByName: () => ({ uuid: targetUuid }),
+        pbxNativeTargetSection: () => ({
+          [targetUuid]: { name: TARGET_NAME },
+        }),
+        hash: {
+          project: {
+            objects: {
+              PBXGroup: {
+                [groupUuid]: { name: TARGET_NAME, path: TARGET_NAME },
+              },
+            },
+          },
+        },
+        hasFile: (file: string) => existingFiles.has(file),
+        addSourceFile,
+      },
+    };
+    const pluginModule = { exports: (input: typeof config) => input };
+    runInNewContext(pluginSource, {
+      __dirname: '/mobile/plugins',
+      module: pluginModule,
+      process: { env: {} },
+      require: (id: string) => {
+        if (id === 'fs') {
+          return {
+            readdirSync: () => [
+              'ArtifactMirrorCore.swift',
+              'ArtifactsFileProviderExtension.swift',
+              'Info.plist',
+            ],
+          };
+        }
+        if (id === 'path') {
+          return { join: (...parts: string[]) => parts.join('/'), basename };
+        }
+        if (id === '@expo/plist') {
+          return { default: plist };
+        }
+        if (id === './ios-app-contract.json') {
+          return IOS_APP_CONTRACT;
+        }
+        if (id === 'expo/config-plugins') {
+          return {
+            withDangerousMod: (input: typeof config) => input,
+            withXcodeProject: (
+              input: typeof config,
+              mod: (value: typeof config) => typeof config
+            ) => mod(input),
+          };
+        }
+        const name = id.split('/').at(-1);
+        return name ? { [name]: helpers[name] } : {};
+      },
+    });
+
+    const first = pluginModule.exports(config);
+    expect(addSourceFile).toHaveBeenCalledOnce();
+    expect(addSourceFile).toHaveBeenCalledWith(
+      'ArtifactLockContract.swift',
+      { target: targetUuid },
+      groupUuid
+    );
+    for (const helper of Object.values(helpers)) {
+      expect(helper).not.toHaveBeenCalled();
+    }
+
+    pluginModule.exports(first);
+    expect(addSourceFile).toHaveBeenCalledOnce();
   });
 
   it('targets the extension the plist and the entitlements describe', () => {

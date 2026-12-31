@@ -64,6 +64,11 @@ const LOCK_CONTRACT_SOURCE = path.join(
 );
 const LOCK_CONTRACT_FILE_NAME = path.basename(LOCK_CONTRACT_SOURCE);
 
+/** The xcodeproj quotes values it wrote; compare them unquoted. */
+function unquote(value) {
+  return String(value ?? '').replaceAll('"', '');
+}
+
 /** The extension's own files plus the shared lock contract, copied at prebuild. */
 function sourceFileNames() {
   const names = fs
@@ -124,11 +129,44 @@ function withFileProviderSourceFiles(config) {
   ]);
 }
 
+// Reconcile an existing extension target with sources added since the tree
+// was generated, so a non-clean prebuild never compiles extension code that
+// references a shared file missing from the target's Sources phase.
+function reconcileFileProviderTargetSources(xcodeProject) {
+  const targets = xcodeProject.pbxNativeTargetSection();
+  const targetUuid = Object.keys(targets).find(
+    key => !key.endsWith('_comment') && unquote(targets[key].name) === TARGET_NAME
+  );
+  if (!targetUuid) {
+    throw new Error(
+      `withArtifactFileProvider: the ${TARGET_NAME} target has no native target entry`
+    );
+  }
+  const groups = xcodeProject.hash.project.objects.PBXGroup;
+  const groupKey = Object.keys(groups).find(
+    key =>
+      !key.endsWith('_comment') &&
+      unquote(groups[key].name) === TARGET_NAME &&
+      unquote(groups[key].path) === TARGET_NAME
+  );
+  if (!groupKey) {
+    throw new Error(
+      `withArtifactFileProvider: the ${TARGET_NAME} group is missing from the project`
+    );
+  }
+  for (const file of sourceFileNames().filter(name => name.endsWith('.swift'))) {
+    if (!xcodeProject.hasFile(file)) {
+      xcodeProject.addSourceFile(file, { target: targetUuid }, groupKey);
+    }
+  }
+}
+
 function withFileProviderTarget(config) {
   return withXcodeProject(config, projectConfig => {
     const xcodeProject = projectConfig.modResults;
     if (xcodeProject.pbxTargetByName(TARGET_NAME)) {
       // Prebuild can run over a tree a previous pass already extended.
+      reconcileFileProviderTargetSources(xcodeProject);
       return projectConfig;
     }
     const groupName = 'Embed Foundation Extensions';

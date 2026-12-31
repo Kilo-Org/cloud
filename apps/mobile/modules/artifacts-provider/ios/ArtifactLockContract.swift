@@ -56,28 +56,28 @@ enum ArtifactLockContract {
     isVisibleLockHeld: (String) -> Bool
   ) -> Bool {
     guard let appGroupIdentifier,
-      let defaults = defaults(appGroupIdentifier)
+      let sharedDefaults = defaults(appGroupIdentifier)
     else {
       return true
     }
     // An absent switch is unsettled, not disabled: withhold until the app has
     // pushed its settled terms.
-    guard defaults.object(forKey: lockEnabledKey) != nil else {
+    guard sharedDefaults.object(forKey: lockEnabledKey) != nil else {
       return true
     }
-    guard defaults.bool(forKey: lockEnabledKey) else {
+    guard sharedDefaults.bool(forKey: lockEnabledKey) else {
       return false
     }
-    guard defaults.bool(forKey: visibleKey) else {
+    guard sharedDefaults.bool(forKey: visibleKey) else {
       return true
     }
     // A background window is bounded by the configured grace period after the
     // app leaves the foreground.
-    if defaults.object(forKey: backgroundedAtMsKey) != nil {
+    if sharedDefaults.object(forKey: backgroundedAtMsKey) != nil {
       return !isWithinGraceWindow(
         now: now,
-        backgroundedAtMs: defaults.double(forKey: backgroundedAtMsKey),
-        intervalMs: defaults.double(forKey: lockIntervalMsKey)
+        backgroundedAtMs: sharedDefaults.double(forKey: backgroundedAtMsKey),
+        intervalMs: sharedDefaults.double(forKey: lockIntervalMsKey)
       )
     }
     // Without a background window, visibility only holds while the app process

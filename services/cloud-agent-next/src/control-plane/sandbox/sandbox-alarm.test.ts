@@ -774,6 +774,82 @@ describe('expired route notifications', () => {
     expect(states).toEqual(['workspace_expired:failed']);
   });
 
+  it('starts a due route grant renewal while expired-route notifications are pending', async () => {
+    const now = Date.now();
+    const h = alarmHarness({}, [routeRow('workspace_expired', now - 1_000)]);
+    const dueAt = now;
+    h.owners.credentials.nextRenewalAt.mockReturnValueOnce(dueAt).mockReturnValue(dueAt + 60_000);
+    const notification = deferred<void>();
+    const failedStarted = deferred<void>();
+    const renewal = deferred<void>();
+    h.owners.credentials.renewDue.mockImplementation(() => {
+      expect(h.queueDepth).toBe(0);
+      return renewal.promise;
+    });
+    const notify = vi.fn((sessionId: string, update: { state: string }) => {
+      if (update.state === 'failed') {
+        failedStarted.resolve();
+        return notification.promise;
+      }
+      return Promise.resolve();
+    });
+    const context = h.owners.routes.context;
+    h.owners.routes.context = () => ({ ...context(), notify });
+
+    const running = runAlarm(h);
+    await failedStarted.promise;
+    await flushMicrotasks();
+    expect(h.owners.credentials.renewDue).toHaveBeenCalledTimes(1);
+    expect(h.storage.setAlarm).not.toHaveBeenCalled();
+
+    notification.resolve();
+    await flushMicrotasks();
+    expect(h.storage.setAlarm).not.toHaveBeenCalled();
+    renewal.resolve();
+    await running;
+    await Promise.all(h.pending);
+    expect(h.storage.setAlarm).toHaveBeenCalledTimes(1);
+    expect(h.storage.setAlarm).toHaveBeenCalledWith(dueAt + 60_000);
+  });
+
+  it('waits for pending notifications before re-arming when renewal fails', async () => {
+    const now = Date.now();
+    const h = alarmHarness({}, [routeRow('workspace_expired', now - 1_000)]);
+    h.owners.credentials.nextRenewalAt.mockReturnValue(now);
+    const notification = deferred<void>();
+    const failedStarted = deferred<void>();
+    const failure = new Error('route grant renewal failed');
+    h.owners.credentials.renewDue.mockRejectedValue(failure);
+    const notify = vi.fn((sessionId: string, update: { state: string }) => {
+      if (update.state === 'failed') {
+        failedStarted.resolve();
+        return notification.promise;
+      }
+      return Promise.resolve();
+    });
+    const context = h.owners.routes.context;
+    h.owners.routes.context = () => ({ ...context(), notify });
+    const backoff: SandboxAlarmBackoff = new Map();
+
+    const running = runSandboxAlarm(
+      h.platform as never,
+      h.storage as never,
+      h.db,
+      h.owners as never,
+      backoff
+    );
+    await failedStarted.promise;
+    await flushMicrotasks();
+    expect(h.owners.credentials.renewDue).toHaveBeenCalledTimes(1);
+    expect(backoff.get(SANDBOX_ALARM_OBLIGATIONS.renewRouteGrants)).toBeGreaterThan(now);
+    expect(h.storage.setAlarm).not.toHaveBeenCalled();
+
+    notification.resolve();
+    await running;
+    await Promise.all(h.pending);
+    expect(h.storage.setAlarm).toHaveBeenCalledTimes(1);
+  });
+
   it('backs off and re-arms when an expired-route notification fails', async () => {
     const now = Date.now();
     const h = alarmHarness({}, [routeRow('workspace_expired', now - 1_000)]);
@@ -800,6 +876,26 @@ describe('expired route notifications', () => {
     );
     expect(backoff.get(SANDBOX_ALARM_OBLIGATIONS.expiredRoutes)).toBeGreaterThan(now);
     expect(h.storage.setAlarm).toHaveBeenCalledTimes(1);
+  });
+
+  it('skips the initial renewal scan while grant renewal is backed off', async () => {
+    const h = alarmHarness();
+    h.owners.credentials.nextRenewalAt.mockReturnValue(Date.now());
+    const backoff: SandboxAlarmBackoff = new Map([
+      [SANDBOX_ALARM_OBLIGATIONS.renewRouteGrants, Date.now() + 60_000],
+    ]);
+    await runSandboxAlarm(
+      h.platform as never,
+      h.storage as never,
+      h.db,
+      h.owners as never,
+      backoff
+    );
+    await Promise.all(h.pending);
+    expect(h.owners.credentials.nextRenewalAt).toHaveBeenCalledTimes(1);
+    expect(h.owners.credentials.nextRenewalAt).toHaveBeenCalledWith([]);
+    expect(h.owners.credentials.renewDue).not.toHaveBeenCalled();
+    expect(h.routeSelects).toBe(2);
   });
 });
 

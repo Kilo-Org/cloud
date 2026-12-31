@@ -47,6 +47,7 @@ import {
   RefreshBenchmarkProfilesResponseSchema,
   RequeueBenchmarkRegistryResponseSchema,
   StartBenchmarkRunResponseSchema,
+  resolveBenchmarkRunRouter,
   type BenchmarkConfig,
   type AliasPromotionRequest,
   type BenchmarkPair,
@@ -167,13 +168,15 @@ export function startBenchmarkRun(
   queue: BenchmarkQueueSelector,
   router: AutoRouter = DEFAULT_AUTO_ROUTER
 ) {
+  const resolution = resolveBenchmarkRunRouter({ kind, bodyRouter: router });
+  const resolvedRouter = resolution.success ? resolution.router : DEFAULT_AUTO_ROUTER;
   return fetchBenchmarkAdmin(
     'benchmarkAdminWrite',
-    `${BENCHMARK_ADMIN_RUNS_PATH}?router=${router}`,
+    `${BENCHMARK_ADMIN_RUNS_PATH}?router=${resolvedRouter}`,
     {
       method: 'POST',
       headers: { 'content-type': 'application/json' },
-      body: JSON.stringify({ kind, force, queue, router }),
+      body: JSON.stringify({ kind, force, queue, router: resolvedRouter }),
     },
     StartBenchmarkRunResponseSchema
   );

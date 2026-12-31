@@ -552,6 +552,40 @@ export const StartBenchmarkRunRequestSchema = z.object({
   // Which registry queue a decider run drains. Ignored for classifier runs.
   queue: BenchmarkQueueSelectorSchema.default('platform'),
 });
+
+export type BenchmarkRunRouterResolution =
+  | { success: true; router: AutoRouter }
+  | { success: false; error: 'Invalid router' | 'Conflicting router' };
+
+/**
+ * Single source of truth for the router a benchmark run executes on. The admin
+ * route, the web client, and the worker all resolve through this helper so audit
+ * metadata, outbound request parameters, and execution cannot disagree. Any
+ * explicitly supplied query or body router must be valid; classifier runs always
+ * execute on the default router, while decider runs reject conflicting explicit
+ * query and body routers.
+ */
+export function resolveBenchmarkRunRouter({
+  kind,
+  queryRouter,
+  bodyRouter,
+}: {
+  kind: BenchmarkKind;
+  queryRouter?: unknown;
+  bodyRouter?: unknown;
+}): BenchmarkRunRouterResolution {
+  const parsedQuery = queryRouter == null ? undefined : AutoRouterSchema.safeParse(queryRouter);
+  if (parsedQuery && !parsedQuery.success) return { success: false, error: 'Invalid router' };
+  const parsedBody = bodyRouter == null ? undefined : AutoRouterSchema.safeParse(bodyRouter);
+  if (parsedBody && !parsedBody.success) return { success: false, error: 'Invalid router' };
+  if (kind === 'classifier') return { success: true, router: DEFAULT_AUTO_ROUTER };
+  const resolvedQuery = parsedQuery?.data;
+  const resolvedBody = parsedBody?.data;
+  if (resolvedQuery && resolvedBody && resolvedQuery !== resolvedBody) {
+    return { success: false, error: 'Conflicting router' };
+  }
+  return { success: true, router: resolvedQuery ?? resolvedBody ?? DEFAULT_AUTO_ROUTER };
+}
 export const StartedBenchmarkRunSchema = z.object({
   runId: z.string(),
   router: AutoRouterSchema.default(DEFAULT_AUTO_ROUTER),

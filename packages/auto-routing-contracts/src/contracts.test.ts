@@ -39,6 +39,7 @@ import {
   buildBenchmarkModelTotals,
   compareBenchmarkModelTotals,
   resolveBenchmarkIdentity,
+  resolveBenchmarkRunRouter,
 } from './benchmark';
 import { benchmarkEffortsForVariantKeys, resolveConcreteCatalogModel } from './reasoning-variants';
 import { POLICY_SETTING_VALUE_DEFAULTS } from './policy-settings';
@@ -226,6 +227,59 @@ describe('auto routing contracts', () => {
         classifierModelBreakdown: [],
       })
     ).toMatchObject({ period: '24h' });
+  });
+});
+
+describe('resolveBenchmarkRunRouter', () => {
+  it('always resolves classifier runs to the default router', () => {
+    expect(resolveBenchmarkRunRouter({ kind: 'classifier', bodyRouter: 'frontier' })).toEqual({
+      success: true,
+      router: 'efficient',
+    });
+    expect(resolveBenchmarkRunRouter({ kind: 'classifier', queryRouter: 'frontier' })).toEqual({
+      success: true,
+      router: 'efficient',
+    });
+  });
+
+  it('resolves decider routers from query and body with the query taking precedence', () => {
+    expect(resolveBenchmarkRunRouter({ kind: 'decider' })).toEqual({
+      success: true,
+      router: 'efficient',
+    });
+    expect(resolveBenchmarkRunRouter({ kind: 'decider', bodyRouter: 'frontier' })).toEqual({
+      success: true,
+      router: 'frontier',
+    });
+    expect(resolveBenchmarkRunRouter({ kind: 'decider', queryRouter: 'frontier' })).toEqual({
+      success: true,
+      router: 'frontier',
+    });
+    expect(
+      resolveBenchmarkRunRouter({
+        kind: 'decider',
+        queryRouter: 'frontier',
+        bodyRouter: 'frontier',
+      })
+    ).toEqual({ success: true, router: 'frontier' });
+  });
+
+  it('rejects conflicting explicit decider routers and invalid values', () => {
+    expect(
+      resolveBenchmarkRunRouter({
+        kind: 'decider',
+        queryRouter: 'frontier',
+        bodyRouter: 'efficient',
+      })
+    ).toEqual({ success: false, error: 'Conflicting router' });
+    expect(resolveBenchmarkRunRouter({ kind: 'decider', queryRouter: 'unknown' })).toEqual({
+      success: false,
+      error: 'Invalid router',
+    });
+    expect(resolveBenchmarkRunRouter({ kind: 'decider', bodyRouter: 'unknown' })).toEqual({
+      success: false,
+      error: 'Invalid router',
+    });
   });
 });
 

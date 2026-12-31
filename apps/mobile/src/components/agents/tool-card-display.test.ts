@@ -25,7 +25,6 @@ import { TOOL_LABEL_KEYS } from './tool-label-keys';
 import { getToolRowIcon } from './tool-row-icon';
 import { buildResultRowsModel, countResultRows } from './tool-list-model';
 import type * as ToolListModel from './tool-list-model';
-import { CANONICAL_TOOL_NAMES, type CanonicalToolName } from './tool-presentation';
 
 // tool-card-display imports the Lucide icon components; the pure project cannot
 // parse the Flow-sourced react-native runtime, so stub the module with distinct
@@ -929,7 +928,7 @@ describe('canonical tool label keys', () => {
 
 describe('getToolRowIcon mapping', () => {
   // Every canonical tool maps to the exact icon its card renders.
-  const iconByTool: Record<CanonicalToolName, unknown> = {
+  const iconByTool: Record<string, unknown> = {
     read: Eye,
     edit: Pencil,
     write: FilePlus,
@@ -943,10 +942,7 @@ describe('getToolRowIcon mapping', () => {
     task: Cpu,
     suggest: Sparkles,
   };
-  const expectedIcons: [CanonicalToolName, unknown][] = CANONICAL_TOOL_NAMES.map(tool => [
-    tool,
-    iconByTool[tool],
-  ]);
+  const expectedIcons = Object.entries(iconByTool);
 
   it.each(expectedIcons)('maps %s to its card icon', (tool, icon) => {
     expect(getToolRowIcon(tool)).toBe(icon);

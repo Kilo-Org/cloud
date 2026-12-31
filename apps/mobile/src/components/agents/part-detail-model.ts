@@ -14,6 +14,7 @@ import {
 } from './tool-list-model';
 import { toolInputFields } from './tool-input-fields';
 import { toolPartInput } from './tool-part-input';
+import { getToolPresentationKind } from './tool-presentation';
 
 export type ShouldCenterPartDetailOptions = {
   imageFailed?: boolean;
@@ -50,7 +51,8 @@ export function shouldCenterPartDetail(
   const output = state.status === 'completed' ? state.output : '';
   const hasState = hasAttachments || (state.status === 'error' && Boolean(state.error));
 
-  switch (tool) {
+  const kind = getToolPresentationKind(tool);
+  switch (kind) {
     case 'read': {
       const display =
         providedReadDisplay !== undefined
@@ -66,15 +68,14 @@ export function shouldCenterPartDetail(
       const content = fields.content ?? '';
       return content === '' && (state.status === 'completed' || state.status === 'error');
     }
-    case 'todoread':
-    case 'todowrite': {
+    case 'todo': {
       const model = providedTodoModel !== undefined ? providedTodoModel : buildTodoListModel(part);
       return model ? model.tasks.length === 0 : hasState && !output;
     }
     case 'glob':
     case 'grep':
     case 'list': {
-      const model = resultModel ?? (output ? buildResultRowsModel(output, tool) : undefined);
+      const model = resultModel ?? (output ? buildResultRowsModel(output, kind) : undefined);
       return model
         ? model.rows.length === 0 && (Boolean(model.caption) || model.truncated || hasAttachments)
         : hasState;
@@ -86,13 +87,15 @@ export function shouldCenterPartDetail(
       return hasState && !fields.command && !output;
     }
     case 'task':
-    case 'websearch':
-    case 'codesearch':
-    case 'webfetch': {
+    case 'websearch': {
       return hasState && !output;
     }
     case 'suggest': {
       return false;
+    }
+    case 'patch':
+    case undefined: {
+      return hasState && Object.keys(input).length === 0 && !output;
     }
     default: {
       return hasState && Object.keys(input).length === 0 && !output;

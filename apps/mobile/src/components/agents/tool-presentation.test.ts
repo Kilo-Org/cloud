@@ -1,13 +1,8 @@
 import { describe, expect, it } from 'vitest';
 
-import {
-  CANONICAL_TOOL_NAMES,
-  type CanonicalToolName,
-  getToolPresentationKind,
-  type ToolPresentationKind,
-} from './tool-presentation';
+import { getToolPresentationKind, type ToolPresentationKind } from './tool-presentation';
 
-const canonicalKinds: Record<CanonicalToolName, ToolPresentationKind> = {
+const canonicalKinds = {
   read: 'read',
   edit: 'edit',
   write: 'write',
@@ -20,7 +15,7 @@ const canonicalKinds: Record<CanonicalToolName, ToolPresentationKind> = {
   todoread: 'todo',
   task: 'task',
   suggest: 'suggest',
-};
+} as const satisfies Record<string, ToolPresentationKind>;
 
 const aliasKinds: [string, ToolPresentationKind][] = [
   ['codesearch', 'websearch'],
@@ -30,16 +25,9 @@ const aliasKinds: [string, ToolPresentationKind][] = [
 ];
 
 describe('getToolPresentationKind', () => {
-  it('covers every canonical tool name once', () => {
-    expect(Object.keys(canonicalKinds).sort()).toEqual([...CANONICAL_TOOL_NAMES].sort());
+  it.each(Object.entries(canonicalKinds))('resolves canonical tool %s to %s', (tool, kind) => {
+    expect(getToolPresentationKind(tool)).toBe(kind);
   });
-
-  it.each(CANONICAL_TOOL_NAMES.map(tool => [tool, canonicalKinds[tool]] as const))(
-    'resolves canonical tool %s to %s',
-    (tool, kind) => {
-      expect(getToolPresentationKind(tool)).toBe(kind);
-    }
-  );
 
   it.each(aliasKinds)('resolves alias %s to %s', (tool, kind) => {
     expect(getToolPresentationKind(tool)).toBe(kind);

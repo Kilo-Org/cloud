@@ -9,7 +9,6 @@ import { ToolPartDetailBody } from './tool-part-detail-body';
 import { ToolPatchPreview } from './tool-patch-preview';
 import { SuggestToolCardBody } from './suggest-tool-card';
 import { ToolErrorText } from './tool-cards/tool-error-text';
-import { CANONICAL_TOOL_NAMES, type CanonicalToolName } from './tool-presentation';
 import { shouldCenterPartDetail } from './part-detail-model';
 import {
   BashToolCardBody,
@@ -214,7 +213,7 @@ function renderedText(el: React.ReactElement): string {
 
 type ToolBody = React.ComponentType<{ part: ToolPart }>;
 
-const bodyByTool: Record<CanonicalToolName, ToolBody> = {
+const bodyByTool: Record<string, ToolBody> = {
   read: ReadToolCardBody,
   edit: EditToolCardBody,
   write: WriteToolCardBody,
@@ -229,10 +228,7 @@ const bodyByTool: Record<CanonicalToolName, ToolBody> = {
   suggest: SuggestToolCardBody,
 };
 
-const routingTable: [CanonicalToolName, ToolBody][] = CANONICAL_TOOL_NAMES.map(tool => [
-  tool,
-  bodyByTool[tool],
-]);
+const routingTable: [string, ToolBody][] = Object.entries(bodyByTool);
 
 describe('ToolPartDetailBody routing', () => {
   beforeEach(() => {

@@ -53,16 +53,13 @@ export function readToolBadge(
   return parts.length > 0 ? formatList(parts, i18n.language) : undefined;
 }
 
-/** The search tools whose row title names the tool from the catalog. */
-type SearchToolLabelId = 'websearch' | 'codesearch' | 'webfetch';
-
 /**
  * A search tool row: the title names the tool from the catalog — the same key
  * the permission card's subject uses — and the subtitle carries the query or
  * URL. A call with neither repeats the label, as the other rows do.
  */
 export function searchToolDisplay(
-  tool: SearchToolLabelId,
+  tool: keyof typeof TOOL_LABEL_KEYS,
   fields: Readonly<{ query?: string; url?: string }>
 ): ToolDisplay {
   // eslint-disable-next-line @typescript-eslint/prefer-nullish-coalescing -- empty query must fall back to url; ?? would skip ''

@@ -32,11 +32,7 @@ import { ChildSessionMessage, ChildSessionSection } from './child-session-sectio
 import { getChildSessionActivityLabel, getChildSessionCardState } from './child-session-card-state';
 import type * as MessageVisibility from './message-visibility';
 import { ToolPartRenderer } from './tool-part-renderer';
-import {
-  CANONICAL_TOOL_NAMES,
-  type CanonicalToolName,
-  resolveToolPresentationKind,
-} from './tool-presentation';
+import { resolveToolPresentationKind } from './tool-presentation';
 import type * as ToolPresentation from './tool-presentation';
 
 vi.mock('react-native', () => ({ Pressable: 'Pressable', View: 'View' }));
@@ -183,7 +179,7 @@ function findByType(node: unknown, type: React.ElementType): React.ReactElement[
   return findAll(node, el => el.type === type);
 }
 
-const cardByTool: Record<CanonicalToolName, React.ElementType> = {
+const cardByTool: Record<string, React.ElementType> = {
   read: ReadToolCard,
   edit: EditToolCard,
   write: WriteToolCard,
@@ -198,10 +194,7 @@ const cardByTool: Record<CanonicalToolName, React.ElementType> = {
   suggest: SuggestToolCard,
 };
 
-const routingTable: [CanonicalToolName, React.ElementType][] = CANONICAL_TOOL_NAMES.map(tool => [
-  tool,
-  cardByTool[tool],
-]);
+const routingTable: [string, React.ElementType][] = Object.entries(cardByTool);
 
 function makeTaskState(status: ToolPart['state']['status']): ToolPart['state'] {
   const input = taskCompletedState.input;

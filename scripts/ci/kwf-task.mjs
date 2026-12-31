@@ -778,7 +778,7 @@ function buildCommands(kind, input, options = {}) {
         NODE_ENV: 'test',
         POSTGRES_URL: POSTGRES_BASE_URL,
         POSTGRES_CONNECT_TIMEOUT: '30000',
-        UPSTASH_REDIS_REST_URL: process.env.UPSTASH_REDIS_REST_URL ?? 'https://example.test',
+        UPSTASH_REDIS_REST_URL: process.env.UPSTASH_REDIS_REST_URL || 'https://example.test',
         UPSTASH_REDIS_REST_TOKEN: 'example_token',
         JEST_MAX_WORKERS: '2',
       };

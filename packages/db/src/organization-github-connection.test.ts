@@ -176,6 +176,22 @@ describe('healthyCanonicalGitHubInstallationSql', () => {
     ).toBe(true);
   });
 
+  it('defaults a missing association app type to standard', () => {
+    const association = { ...linkedAssociation, github_app_type: null };
+    expect(
+      evaluate(healthyCanonicalGitHubInstallationSql(), {
+        association,
+        canonical: healthyCanonical,
+      })
+    ).toBe(true);
+    expect(
+      evaluate(healthyCanonicalGitHubInstallationSql(), {
+        association,
+        canonical: { ...healthyCanonical, github_app_type: 'lite' },
+      })
+    ).toBe(false);
+  });
+
   it.each<[string, Fixture]>([
     [
       'a different installation identity',
@@ -301,6 +317,36 @@ describe('canonicalOrLegacyGitHubInstallationSql', () => {
     expect(
       evaluate(canonicalOrLegacyGitHubInstallationSql({ allowAuthenticationRecovery: true }), {
         association: unboundLegacyAssociation,
+        canonical: { ...healthyCanonical, github_app_type: 'lite' },
+      })
+    ).toBe(true);
+  });
+
+  it('defaults a missing association app type to standard', () => {
+    const linked = { ...linkedAssociation, github_app_type: null };
+    const legacy = { ...unboundLegacyAssociation, github_app_type: null };
+
+    expect(
+      evaluate(canonicalOrLegacyGitHubInstallationSql(), {
+        association: linked,
+        canonical: healthyCanonical,
+      })
+    ).toBe(true);
+    expect(
+      evaluate(canonicalOrLegacyGitHubInstallationSql(), {
+        association: linked,
+        canonical: { ...healthyCanonical, github_app_type: 'lite' },
+      })
+    ).toBe(false);
+    expect(
+      evaluate(canonicalOrLegacyGitHubInstallationSql(), {
+        association: legacy,
+        canonical: healthyCanonical,
+      })
+    ).toBe(false);
+    expect(
+      evaluate(canonicalOrLegacyGitHubInstallationSql(), {
+        association: legacy,
         canonical: { ...healthyCanonical, github_app_type: 'lite' },
       })
     ).toBe(true);

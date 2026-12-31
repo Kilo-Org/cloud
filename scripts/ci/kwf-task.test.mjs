@@ -1593,6 +1593,32 @@ test('kwf-task argv, cwd and env contracts mirror the real workflow steps', () =
   assert.equal(workerUtils.steps.at(-2).env.NODE_ENV, 'development');
   assert.equal(workerUtils.steps.at(-1).env.POSTGRES_URL, baseUrl);
   assert.equal(workerUtils.steps.at(-1).env.NODE_ENV, 'test');
+  {
+    const savedRedisUrl = process.env.UPSTASH_REDIS_REST_URL;
+    try {
+      delete process.env.UPSTASH_REDIS_REST_URL;
+      const defaultRedis = resolveTaskCommand(
+        task({ input: { kind: 'test-scripts-db', suite: 'worker-utils' } })
+      );
+      assert.equal(defaultRedis.steps.at(-1).env.UPSTASH_REDIS_REST_URL, 'https://example.test');
+      process.env.UPSTASH_REDIS_REST_URL = '';
+      const emptyRedis = resolveTaskCommand(
+        task({ input: { kind: 'test-scripts-db', suite: 'worker-utils' } })
+      );
+      assert.equal(emptyRedis.steps.at(-1).env.UPSTASH_REDIS_REST_URL, 'https://example.test');
+      process.env.UPSTASH_REDIS_REST_URL = 'https://redis.example.test';
+      const overrideRedis = resolveTaskCommand(
+        task({ input: { kind: 'test-scripts-db', suite: 'worker-utils' } })
+      );
+      assert.equal(
+        overrideRedis.steps.at(-1).env.UPSTASH_REDIS_REST_URL,
+        'https://redis.example.test'
+      );
+    } finally {
+      if (savedRedisUrl === undefined) delete process.env.UPSTASH_REDIS_REST_URL;
+      else process.env.UPSTASH_REDIS_REST_URL = savedRedisUrl;
+    }
+  }
   for (const suite of ['container-usage', 'session-ingest-pg', 'session-ingest-do']) {
     const resolvedDb = resolveTaskCommand(task({ input: { kind: 'test-scripts-db', suite } }));
     assert.equal(

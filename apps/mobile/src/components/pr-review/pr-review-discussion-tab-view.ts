@@ -4,29 +4,14 @@
 // seven outcomes can be unit-tested. The tab renders exactly what it rendered
 // before; this module only owns the decision.
 
+import { type PrReviewQueryState } from '@/lib/pr-review/classify-pr-review-query-state';
+
 export type DiscussionTabView = {
-  kind:
-    | 'permission'
-    | 'not-found'
-    | 'reconnect'
-    | 'retryable'
-    | 'offline'
-    | 'service-unavailable'
-    | 'loading'
-    | 'empty'
-    | 'happy';
+  kind: PrReviewQueryState['kind'] | 'loading' | 'empty' | 'happy';
 };
 
 export function selectDiscussionTabView(args: {
-  firstPageErrorState: {
-    kind:
-      | 'permission'
-      | 'not-found'
-      | 'reconnect'
-      | 'retryable'
-      | 'offline'
-      | 'service-unavailable';
-  } | null;
+  firstPageErrorState: Pick<PrReviewQueryState, 'kind'> | null;
   isPending: boolean;
   /**
    * The pending first page is paused — offline, or a fetch that will never

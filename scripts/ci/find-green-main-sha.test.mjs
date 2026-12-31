@@ -351,6 +351,94 @@ test('fails closed when the Check Suite lookup fails or is malformed', () => {
   );
 });
 
+test('require-check-name ignores a green ci.yml run when kwf/ci failed or is pending', () => {
+  const target = sha(2);
+  const legacy = sha(1);
+  for (const run of [
+    checkRun({ conclusion: 'failure' }),
+    checkRun({ status: 'in_progress', conclusion: null }),
+    checkRun({ status: 'queued', conclusion: null }),
+  ]) {
+    const ghApi = fakeGh({
+      workflowRuns: [legacyRun(target), legacyRun(legacy)],
+      checkRunsBySha: { [target]: [run] },
+    });
+    assert.equal(
+      findLatestGreenMainSha(
+        {
+          repo: REPO,
+          workflow: 'ci.yml',
+          ancestor: 'HEAD',
+          checkName: 'kwf/ci',
+          requireCheckName: true,
+        },
+        { ghApi, isAncestor: () => true, listCommits: () => [target, legacy] }
+      ),
+      '',
+      `kwf/ci ${run.status}/${run.conclusion}: a green ci.yml run must not be admitted`
+    );
+    assert.equal(
+      ghApi.calls.some(path => path.includes('/actions/workflows/')),
+      false,
+      'the required Check Run path must not fall back to GHA workflow runs'
+    );
+  }
+
+  const trusted = fakeGh({
+    workflowRuns: [],
+    checkRunsBySha: { [target]: [checkRun()] },
+  });
+  assert.equal(
+    findLatestGreenMainSha(
+      {
+        repo: REPO,
+        workflow: 'ci.yml',
+        ancestor: 'HEAD',
+        checkName: 'kwf/ci',
+        requireCheckName: true,
+      },
+      { ghApi: trusted, isAncestor: () => true, listCommits: () => [target, legacy] }
+    ),
+    target,
+    'a trusted completed kwf/ci Check Run is admitted'
+  );
+  assert.equal(
+    trusted.calls.some(path => path.includes('/actions/workflows/')),
+    false,
+    'the required Check Run path needs no workflow run lookup'
+  );
+});
+
+test('require-check-name rejects a failed kwf/ci Check Run on an exact commit despite a green ci.yml run', () => {
+  const target = sha(2);
+  const options = {
+    repo: REPO,
+    workflow: 'ci.yml',
+    ancestor: 'HEAD',
+    exactSha: target,
+    checkName: 'kwf/ci',
+    requireCheckName: true,
+  };
+  const failedGh = fakeGh({
+    workflowRuns: [legacyRun(target)],
+    checkRunsBySha: { [target]: [checkRun({ conclusion: 'failure' })] },
+  });
+  assert.equal(
+    findLatestGreenMainSha(options, {
+      ghApi: failedGh,
+      isAncestor: () => true,
+      listCommits: noGit.listCommits,
+    }),
+    '',
+    'an exact commit with a failed kwf/ci run is not admitted'
+  );
+  assert.equal(
+    failedGh.calls.some(path => path.includes('/actions/workflows/')),
+    false,
+    'the exact lookup must not fall back to the ci.yml push run'
+  );
+});
+
 test('falls back cleanly to the latest green legacy ci.yml push run', () => {
   const newer = sha(3);
   const middle = sha(2);
@@ -550,6 +638,7 @@ test('parseArgs validates flags and defaults the repository', () => {
     ancestor: '',
     exactSha: '',
     checkName: '',
+    requireCheckName: false,
     maxCommits: 40,
   });
   assert.deepEqual(
@@ -576,8 +665,16 @@ test('parseArgs validates flags and defaults the repository', () => {
       ancestor: 'refs/remotes/origin/main',
       exactSha: sha(1),
       checkName: 'kwf/ci',
+      requireCheckName: false,
       maxCommits: 100,
     }
+  );
+  assert.equal(
+    parseArgs(
+      ['--repo', 'o/r', '--workflow', 'ci.yml', '--check-name', 'kwf/ci', '--require-check-name'],
+      {}
+    ).requireCheckName,
+    true
   );
   for (const [argv, pattern] of [
     [['--workflow', 'ci.yml'], /--repo/],
@@ -586,6 +683,7 @@ test('parseArgs validates flags and defaults the repository', () => {
     [['--repo', 'o/r', '--workflow', '../ci.yml'], /--workflow/],
     [['--repo', 'o/r', '--workflow', 'ci.yml', '--exact-sha', 'abc'], /--exact-sha/],
     [['--repo', 'o/r', '--workflow', 'ci.yml', '--ancestor', '--evil'], /--ancestor/],
+    [['--repo', 'o/r', '--workflow', 'ci.yml', '--require-check-name'], /--require-check-name/],
     [['--repo', 'o/r', '--workflow', 'ci.yml', '--max-commits', '0'], /--max-commits/],
     [['--repo', 'o/r', '--workflow', 'ci.yml', '--max-commits', '101'], /--max-commits/],
     [['--repo', 'o/r', '--workflow', 'ci.yml', '--max-commits', 'abc'], /--max-commits/],

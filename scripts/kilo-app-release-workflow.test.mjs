@@ -235,10 +235,26 @@ function validate(workflow) {
   );
   assert.equal(checkChanges.outputs.reuse, '${{ steps.suite.outputs.reuse }}');
   assert.equal(checkChanges.outputs.suite_run, '${{ steps.suite.outputs.suite_run }}');
+  assert.equal(checkChanges.outputs.suite_check_run, '${{ steps.suite.outputs.suite_check_run }}');
   assert.equal(
     checkChanges.permissions?.actions,
     'read',
     'check-changes must read the run of the workflow it reuses'
+  );
+  assert.equal(
+    checkChanges.permissions?.checks,
+    'read',
+    'check-changes must read the trusted kwf/kilo-app-ci check run'
+  );
+  assert.match(
+    suite.run,
+    /commits\/\$GITHUB_SHA\/check-runs\?check_name=kwf\/kilo-app-ci&per_page=100/,
+    'the lookup must read the trusted native Check Run for this commit'
+  );
+  assert.match(
+    suite.run,
+    /\.app\.id == 6230287 and \.status == "completed" and \.conclusion == "success"/,
+    'the native Check Run must match the publisher app and be a completed success'
   );
   const reuseDefault = suite.run.indexOf('echo "reuse=false" >> "$GITHUB_OUTPUT"');
   assert.ok(reuseDefault >= 0, 'the suite step must default to running the suite');
@@ -334,6 +350,11 @@ function validate(workflow) {
     'the reuse gate must read the suite run status'
   );
   assert.equal(
+    reuseJob.permissions?.checks,
+    'read',
+    'the reuse gate must read the trusted suite check run status'
+  );
+  assert.equal(
     reuseJob.outputs?.suite,
     '${{ steps.read.outputs.suite }}',
     'the gate must publish its decision to the build condition'
@@ -347,6 +368,11 @@ function validate(workflow) {
     read.env?.SUITE_RUN,
     '${{ needs.check-changes.outputs.suite_run }}',
     'the gate must read the run check-changes published'
+  );
+  assert.equal(
+    read.env?.SUITE_CHECK_RUN,
+    '${{ needs.check-changes.outputs.suite_check_run }}',
+    'the gate must read the trusted check run check-changes published'
   );
   assert.doesNotMatch(read.run, /\bseq\b|\bsleep\b/, 'the gate must never poll the run');
   // Fail closed: only an observed pass may turn the decision over, so the
@@ -371,6 +397,16 @@ function validate(workflow) {
     'a run that is no longer completed falls back at once'
   );
   assert.match(read.run, /\[ "\$CONCLUSION" = "success" \]/, 'only a passed run is reused');
+  assert.match(
+    read.run,
+    /gh api "repos\/\$GITHUB_REPOSITORY\/check-runs\/\$SUITE_CHECK_RUN"/,
+    'the gate must re-read the trusted check run check-changes published'
+  );
+  assert.match(
+    read.run,
+    /\[ "\$CHECK_CONCLUSION" = "success" \]/,
+    'only a passed trusted check run is reused'
+  );
   assert.match(
     read.run,
     /echo "suite=passed" >> "\$GITHUB_OUTPUT"/,
@@ -1306,15 +1342,15 @@ test('the suite lookup reuses a passed run and otherwise runs the suite here', (
   const workspace = mkdtempSync(join(tmpdir(), 'kilo-app-suite-'));
   const stubDir = join(workspace, 'bin');
   const runsPath = join(workspace, 'runs.json');
+  const checkRunsPath = join(workspace, 'check-runs.json');
   const callsPath = join(workspace, 'calls');
   const output = join(workspace, 'output');
   mkdirSync(stubDir, { recursive: true });
-  // `gh` answers with the newest run of the workflow and event the lookup asks
-  // for, in gojq's shape: an empty match prints the two empty fields it would
-  // emit for a null run. A jobs read answers with the shard conclusion the case
-  // gives it, which is the proof that the suite ran. A failure case answers
-  // like an API error. `sleep` is stubbed out so the bounded wait for the runs
-  // list does not slow the test.
+  // `gh` answers the check-runs query with raw JSON (the step filters it with
+  // jq), the newest run of the workflow and event the lookup asks for in
+  // gojq's shape, and a jobs read with the shard conclusion the case gives it.
+  // A failure case answers like an API error. `sleep` is stubbed out so the
+  // bounded wait for the runs list does not slow the test.
   writeFileSync(
     join(stubDir, 'gh'),
     `#!/usr/bin/env node
@@ -1325,6 +1361,14 @@ const prior = fs.existsSync(calls)
   : [];
 const args = process.argv.slice(2);
 fs.appendFileSync(calls, args.join(' ') + '\\n');
+if (args.some(arg => arg.includes('/check-runs?'))) {
+  if (process.env.GH_STUB_CHECK_RUN_ERROR === '1' || process.env.GH_STUB_ERROR === '1') {
+    process.stderr.write('HTTP 503: service unavailable\\n');
+    process.exit(1);
+  }
+  process.stdout.write(fs.readFileSync(process.env.GH_STUB_CHECK_RUNS, 'utf8'));
+  process.exit(0);
+}
 if (args.some(arg => arg.includes('/jobs?'))) {
   if (process.env.GH_STUB_JOBS_ERROR === '1') {
     process.stderr.write('HTTP 500: internal server error\\n');
@@ -1337,7 +1381,7 @@ if (process.env.GH_STUB_ERROR === '1') {
   process.stderr.write('HTTP 503: service unavailable\\n');
   process.exit(1);
 }
-const seen = prior.filter(line => !line.includes('/jobs?')).length;
+const seen = prior.filter(line => !line.includes('/jobs?') && !line.includes('/check-runs?')).length;
 const script = JSON.parse(fs.readFileSync(process.env.GH_STUB_RUNS, 'utf8'));
 const run = (script[Math.min(seen, script.length - 1)] ?? [])[0];
 process.stdout.write(run ? [run.id, run.status, run.conclusion ?? ''].join('\\t') + '\\n' : '\\t\\t\\n');
@@ -1357,8 +1401,11 @@ process.stdout.write(run ? [run.id, run.status, run.conclusion ?? ''].join('\\t'
     error,
     shard = 'success',
     jobsError = false,
+    checkRuns = [],
+    checkRunError = false,
   }) => {
     writeFileSync(runsPath, JSON.stringify(runs));
+    writeFileSync(checkRunsPath, JSON.stringify({ check_runs: checkRuns }));
     writeFileSync(callsPath, '');
     writeFileSync(output, '');
     execFileSync('bash', ['-e', '-o', 'pipefail', '-c', suite.run], {
@@ -1372,8 +1419,10 @@ process.stdout.write(run ? [run.id, run.status, run.conclusion ?? ''].join('\\t'
         GITHUB_EVENT_NAME: event,
         GITHUB_REF: ref,
         GH_STUB_RUNS: runsPath,
+        GH_STUB_CHECK_RUNS: checkRunsPath,
         GH_STUB_CALLS: callsPath,
         GH_STUB_ERROR: error ? '1' : '0',
+        GH_STUB_CHECK_RUN_ERROR: checkRunError ? '1' : '0',
         GH_STUB_SHARD: shard,
         GH_STUB_JOBS_ERROR: jobsError ? '1' : '0',
       },
@@ -1397,19 +1446,24 @@ process.stdout.write(run ? [run.id, run.status, run.conclusion ?? ''].join('\\t'
       runs: [[{ id: 42, status: 'completed', conclusion: 'success' }]],
     });
     assert.deepEqual(scheduled.outputs, { reuse: 'true', suite_run: '42' });
-    assert.match(
+    assert.equal(
       scheduled.calls[0],
-      new RegExp(
-        `^api repos/Kilo-Org/cloud/actions/workflows/kilo-app-ci\\.yml/runs\\?head_sha=${sha}&event=push`
-      ),
-      'the schedule must read the push run of its own commit'
+      `api repos/Kilo-Org/cloud/commits/${sha}/check-runs?check_name=kwf/kilo-app-ci&per_page=100`,
+      'the schedule must read the trusted native Check Run of its own commit'
     );
     assert.match(
       scheduled.calls[1],
+      new RegExp(
+        `^api repos/Kilo-Org/cloud/actions/workflows/kilo-app-ci\\.yml/runs\\?head_sha=${sha}&event=push`
+      ),
+      'the schedule must read the push run of its own commit when no trusted check run exists'
+    );
+    assert.match(
+      scheduled.calls[2],
       /^api repos\/Kilo-Org\/cloud\/actions\/runs\/42\/jobs\?/,
       'the schedule must prove the suite ran in the run it reuses'
     );
-    assert.equal(scheduled.calls.length, 2, 'one run read and one jobs read');
+    assert.equal(scheduled.calls.length, 3, 'one check-run read, one run read and one jobs read');
 
     // The runs list can lag the run it should describe: the step waits for it
     // and reuses it once it appears.
@@ -1420,7 +1474,7 @@ process.stdout.write(run ? [run.id, run.status, run.conclusion ?? ''].join('\\t'
     assert.deepEqual(lagging.outputs, { reuse: 'true', suite_run: '45' });
     assert.equal(
       lagging.calls.length,
-      3,
+      4,
       'the lookup must wait for the runs list to catch up, then prove the suite'
     );
 
@@ -1431,11 +1485,11 @@ process.stdout.write(run ? [run.id, run.status, run.conclusion ?? ''].join('\\t'
       runs: [[{ id: 43, status: 'completed', conclusion: 'failure' }]],
     });
     assert.deepEqual(failed.outputs, { reuse: 'false' });
-    assert.equal(failed.calls.length, 1);
+    assert.equal(failed.calls.length, 2);
 
     const errored = lookup({ event: 'schedule', runs: [[]], error: true });
     assert.deepEqual(errored.outputs, { reuse: 'false' });
-    assert.equal(errored.calls.length, 1, 'a failed lookup must not keep retrying');
+    assert.equal(errored.calls.length, 2, 'a failed lookup must not keep retrying');
 
     const empty = lookup({ event: 'schedule', runs: [[]] });
     assert.deepEqual(empty.outputs, { reuse: 'false' });
@@ -1447,7 +1501,7 @@ process.stdout.write(run ? [run.id, run.status, run.conclusion ?? ''].join('\\t'
       runs: [[{ id: 47, status: 'in_progress', conclusion: null }]],
     });
     assert.deepEqual(scheduledRunning.outputs, { reuse: 'false' });
-    assert.equal(scheduledRunning.calls.length, 1);
+    assert.equal(scheduledRunning.calls.length, 2);
 
     const scheduledFailed = lookup({
       event: 'schedule',
@@ -1464,7 +1518,7 @@ process.stdout.write(run ? [run.id, run.status, run.conclusion ?? ''].join('\\t'
       shard: 'skipped',
     });
     assert.deepEqual(skipped.outputs, { reuse: 'false' });
-    assert.equal(skipped.calls.length, 2, 'the suite proof must read the jobs');
+    assert.equal(skipped.calls.length, 3, 'the suite proof must read the jobs');
 
     // A jobs read that fails proves nothing either.
     const jobsErrored = lookup({
@@ -1474,6 +1528,57 @@ process.stdout.write(run ? [run.id, run.status, run.conclusion ?? ''].join('\\t'
     });
     assert.deepEqual(jobsErrored.outputs, { reuse: 'false' });
 
+    // A trusted completed `kwf/kilo-app-ci` Check Run from the KWF publisher
+    // App is the native proof for this commit: it is reused without an Actions
+    // workflow run.
+    const trustedCheckRun = lookup({
+      event: 'schedule',
+      runs: [[]],
+      checkRuns: [
+        {
+          id: 9001,
+          name: 'kwf/kilo-app-ci',
+          status: 'completed',
+          conclusion: 'success',
+          app: { id: 6230287 },
+        },
+      ],
+    });
+    assert.deepEqual(trustedCheckRun.outputs, { reuse: 'true', suite_check_run: '9001' });
+    assert.equal(trustedCheckRun.calls.length, 1, 'the trusted check run needs one read');
+    assert.equal(
+      trustedCheckRun.calls[0],
+      `api repos/Kilo-Org/cloud/commits/${sha}/check-runs?check_name=kwf/kilo-app-ci&per_page=100`
+    );
+
+    // A foreign App ID or a non-successful Check Run is refused; the lookup
+    // falls back to the legacy push run of the same commit.
+    const foreignCheckRun = lookup({
+      event: 'schedule',
+      runs: [[{ id: 66, status: 'completed', conclusion: 'success' }]],
+      checkRuns: [
+        {
+          id: 9002,
+          name: 'kwf/kilo-app-ci',
+          status: 'completed',
+          conclusion: 'success',
+          app: { id: 999999 },
+        },
+        {
+          id: 9003,
+          name: 'kwf/kilo-app-ci',
+          status: 'completed',
+          conclusion: 'failure',
+          app: { id: 6230287 },
+        },
+      ],
+    });
+    assert.deepEqual(foreignCheckRun.outputs, { reuse: 'true', suite_run: '66' });
+    assert.match(
+      foreignCheckRun.calls[1],
+      /^api repos\/Kilo-Org\/cloud\/actions\/workflows\/kilo-app-ci\.yml\/runs\?head_sha=/
+    );
+
     // A manual run of main follows the same rule.
     const dispatched = lookup({
       event: 'workflow_dispatch',
@@ -1481,6 +1586,10 @@ process.stdout.write(run ? [run.id, run.status, run.conclusion ?? ''].join('\\t'
       runs: [[{ id: 49, status: 'completed', conclusion: 'success' }]],
     });
     assert.deepEqual(dispatched.outputs, { reuse: 'true', suite_run: '49' });
+    assert.equal(
+      dispatched.calls[0],
+      `api repos/Kilo-Org/cloud/commits/${sha}/check-runs?check_name=kwf/kilo-app-ci&per_page=100`
+    );
 
     const dispatchedSkipped = lookup({
       event: 'workflow_dispatch',
@@ -1532,11 +1641,13 @@ test('the reuse gate reads the run once and falls back when it never passed', ()
   const workspace = mkdtempSync(join(tmpdir(), 'kilo-app-gate-'));
   const stubDir = join(workspace, 'bin');
   const runPath = join(workspace, 'run');
+  const checkRunPath = join(workspace, 'check-run.json');
   const callsPath = join(workspace, 'calls');
   const output = join(workspace, 'output');
   mkdirSync(stubDir, { recursive: true });
   // `gh` answers the single-run read in the shape the step asks for: status and
-  // conclusion as two tab-separated fields.
+  // conclusion as two tab-separated fields. A check-run read answers raw JSON
+  // because the gate parses it with jq.
   writeFileSync(
     join(stubDir, 'gh'),
     `#!/bin/sh
@@ -1545,7 +1656,10 @@ if [ "$GH_STUB_ERROR" = "1" ]; then
   echo "HTTP 503: service unavailable" >&2
   exit 1
 fi
-cat "$GH_STUB_RUN"
+case "$*" in
+  */check-runs/*) cat "$GH_STUB_CHECK_RUN" ;;
+  *) cat "$GH_STUB_RUN" ;;
+esac
 `,
     { mode: 0o755 }
   );
@@ -1555,8 +1669,10 @@ cat "$GH_STUB_RUN"
     run = { status: 'completed', conclusion: 'success' },
     error = false,
     suiteRun = '77',
+    checkRun = null,
   } = {}) => {
     writeFileSync(runPath, `${[run.status, run.conclusion ?? ''].join('\t')}\n`);
+    writeFileSync(checkRunPath, checkRun ? JSON.stringify(checkRun) : '{}');
     writeFileSync(callsPath, '');
     writeFileSync(output, '');
     let status = 0;
@@ -1569,7 +1685,9 @@ cat "$GH_STUB_RUN"
           GITHUB_OUTPUT: output,
           GITHUB_REPOSITORY: 'Kilo-Org/cloud',
           SUITE_RUN: suiteRun,
+          SUITE_CHECK_RUN: checkRun?.id ?? '',
           GH_STUB_RUN: runPath,
+          GH_STUB_CHECK_RUN: checkRunPath,
           GH_STUB_CALLS: callsPath,
           GH_STUB_ERROR: error ? '1' : '0',
         },
@@ -1600,6 +1718,39 @@ cat "$GH_STUB_RUN"
       /^api repos\/Kilo-Org\/cloud\/actions\/runs\/77 /,
       'the gate must read the run check-changes published'
     );
+
+    // A trusted native Check Run is re-read once before reuse.
+    const trustedCheckRun = gate({
+      suiteRun: '',
+      checkRun: {
+        id: 9001,
+        name: 'kwf/kilo-app-ci',
+        status: 'completed',
+        conclusion: 'success',
+        app: { id: 6230287 },
+      },
+    });
+    assert.equal(trustedCheckRun.status, 0);
+    assert.deepEqual(trustedCheckRun.outputs, { suite: 'passed' });
+    assert.equal(trustedCheckRun.calls.length, 1);
+    assert.match(
+      trustedCheckRun.calls[0],
+      /^api repos\/Kilo-Org\/cloud\/check-runs\/9001$/,
+      'the gate must re-read the trusted check run check-changes published'
+    );
+
+    const foreignCheckRun = gate({
+      suiteRun: '',
+      checkRun: {
+        id: 9002,
+        name: 'kwf/kilo-app-ci',
+        status: 'completed',
+        conclusion: 'success',
+        app: { id: 999999 },
+      },
+    });
+    assert.equal(foreignCheckRun.status, 0);
+    assert.deepEqual(foreignCheckRun.outputs, { suite: 'fallback' });
 
     // A run a human reran after the lookup is not waited for: the gate falls
     // back in that same single read instead of polling.

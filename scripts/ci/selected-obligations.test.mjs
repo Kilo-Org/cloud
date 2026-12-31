@@ -383,16 +383,17 @@ const DATA_SESSION_INGEST_ENV_EXPR = extractEnvExpr(WORKSPACES_STEP_BLOCK, 'DATA
 
 const REVIEWED_RULES = [
   {
-    rule: 'format-check and repo-guards have no needs and gate only on the legacy shard switch',
+    rule: 'format-check and repo-guards wait for changes and gate on the legacy switch or full mode',
     check: () => {
       for (const job of ['format-check', 'repo-guards']) {
         const block = jobBlock(CI_TEXT, job);
+        assert.match(block, /^ {4}needs: changes$/m, `${job} must wait for changes`);
         assert.match(
           block,
-          /^ {4}if: vars\.CI_LEGACY_GHA_SHARDS == 'true'$/m,
-          `${job} must gate only on the legacy shard switch`
+          /^ {4}if: vars\.CI_LEGACY_GHA_SHARDS == 'true' \|\| needs\.changes\.outputs\.force_full == 'true'$/m,
+          `${job} must gate on the legacy switch or full mode`
         );
-        assert.doesNotMatch(block, /^ {4}needs:/m, `${job} gained needs`);
+        assert.doesNotMatch(block, /CI_DEPLOY_GATE/i, `${job} must not read CI_DEPLOY_GATE`);
       }
     },
   },

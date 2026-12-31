@@ -152,7 +152,7 @@ function validateWiringJob(ci) {
   delete job['runs-on'];
   assert.deepEqual(job, {
     needs: 'changes',
-    if: "vars.CI_LEGACY_GHA_SHARDS == 'true' && needs.changes.outputs.wiring == 'true'",
+    if: "(vars.CI_LEGACY_GHA_SHARDS == 'true' || needs.changes.outputs.force_full == 'true') && needs.changes.outputs.wiring == 'true'",
     name: 'ci-wiring (${{ matrix.shard }}/12)',
     strategy: {
       'fail-fast': false,
@@ -177,6 +177,8 @@ function validateWiringJob(ci) {
   assert.deepEqual(result, {
     name: 'Check test results',
     env: {
+      LEGACY_SHARDS:
+        "${{ vars.CI_LEGACY_GHA_SHARDS == 'true' || needs.changes.outputs.force_full == 'true' }}",
       RESULTS: '${{ toJSON(needs.*.result) }}',
       REPO_GUARDS_RESULT: '${{ needs.repo-guards.result }}',
       WIRING_SELECTED: '${{ needs.changes.outputs.wiring }}',
@@ -230,12 +232,17 @@ for (const [defect, apply] of Object.entries(defects)) {
 
 test('the required check accepts a skipped wiring job only when wiring was not selected', () => {
   const { run } = resultStep(readCi());
-  const passes = (selected, wiring) =>
+  const passes = (
+    selected,
+    wiring,
+    { legacy = 'true', results = JSON.stringify(['success', wiring]) } = {}
+  ) =>
     spawnSync('bash', ['-c', run], {
       env: {
         ...process.env,
+        LEGACY_SHARDS: legacy,
         REPO_GUARDS_RESULT: 'success',
-        RESULTS: JSON.stringify(['success', wiring]),
+        RESULTS: results,
         WIRING_SELECTED: selected,
         WIRING_RESULT: wiring,
         WORKSPACE_MATRIX: '[]',
@@ -252,6 +259,21 @@ test('the required check accepts a skipped wiring job only when wiring was not s
     assert.equal(passes(selected, 'failure'), false);
     assert.equal(passes(selected, 'cancelled'), false);
   }
+  // Native CI runs the shards directly: the shared result check still rejects
+  // every failed delegated job while legacy-only checks stand down.
+  assert.equal(
+    passes('true', 'skipped', {
+      legacy: 'false',
+      results: JSON.stringify(['success', 'skipped']),
+    }),
+    true,
+    'legacy-only wiring is not required when native CI runs the shards'
+  );
+  assert.equal(
+    passes('true', 'skipped', { legacy: 'false', results: JSON.stringify(['failure']) }),
+    false,
+    'a failed delegated job still fails the required test check'
+  );
 });
 
 test('the path filters always report the wiring selection', () => {

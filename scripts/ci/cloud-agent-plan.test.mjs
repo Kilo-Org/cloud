@@ -1121,7 +1121,7 @@ test('full expansion is unchanged', () => {
   const job = workflow.jobs['cloud-agent-next'];
   assert.equal(
     job.if,
-    "vars.CI_LEGACY_GHA_SHARDS == 'true' && needs.changes.outputs.cloud_agent_next_rows != '[]'"
+    "(vars.CI_LEGACY_GHA_SHARDS == 'true' || needs.changes.outputs.force_full == 'true') && needs.changes.outputs.cloud_agent_next_rows != '[]'"
   );
   assert.equal(
     job.strategy.matrix.part,

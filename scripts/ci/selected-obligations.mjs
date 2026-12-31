@@ -557,8 +557,8 @@ function dedicatedRows({
   const rows = [];
   const add = (id, reason = 'dedicated-filter') =>
     rows.push(makeRow('dedicated', `dedicated/${id}`, reason));
-  // format-check and repo-guards have no `needs` in ci.yml and gate only on the
-  // emergency legacy-shard switch; they belong to every selection when enabled.
+  // format-check and repo-guards wait for `changes` and gate on the emergency
+  // legacy-shard switch or full mode; they belong to every selection when enabled.
   add('format-check', 'broad-fallback');
   add('repo-guards', 'broad-fallback');
   if (on('browser_acl') && !mainReused) add('browser-acl');

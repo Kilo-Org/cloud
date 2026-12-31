@@ -1658,7 +1658,12 @@ test('successful main CI selects the tested deployment SHA', () => {
   );
   assert.match(
     check.run,
-    /if \[ "\$workflow_file" = "ci\.yml" \]; then args\+=\(--check-name kwf\/ci\); fi/
+    /if \[ "\$workflow_file" = "ci\.yml" \]; then\s+args\+=\(--check-name kwf\/ci\)\s+if \[ "\$\{CI_LEGACY_GHA_SHARDS:-\}" != "true" \]; then args\+=\(--require-check-name\); fi\s+fi/
+  );
+  assert.equal(
+    check.env.CI_LEGACY_GHA_SHARDS,
+    '${{ vars.CI_LEGACY_GHA_SHARDS }}',
+    'the deploy gate passes the legacy-shard rollback switch to the selector'
   );
   assert.match(check.run, /node scripts\/ci\/find-green-main-sha\.mjs "\$\{args\[@\]\}"/);
   const selector = readFileSync(findGreenMainShaScript, 'utf8');
@@ -6799,6 +6804,7 @@ test('deployment gate only deploys changes since the last complete run', () => {
           FAIL_LOOKUP: failLookup,
           WORKFLOW_FILE: 'deploy-production.yml',
           DEPLOY_GATE_PATH: 'legacy',
+          CI_LEGACY_GHA_SHARDS: 'true',
         },
       }
     );
@@ -7321,6 +7327,7 @@ esac`
             GITHUB_EVENT_NAME: eventName,
             WORKFLOW_FILE: 'deploy-production.yml',
             DEPLOY_GATE_PATH: 'legacy',
+            CI_LEGACY_GHA_SHARDS: 'true',
             BASE_SHA: baseSha,
             CI_RUNS: JSON.stringify({ workflow_runs: ciRuns.workflow_runs }),
           },
@@ -11352,6 +11359,7 @@ esac`
         GH_TOKEN: 'dummy',
         REQUESTED_SHA: requestedSha,
         DEPLOY_GATE_PATH: 'legacy',
+        CI_LEGACY_GHA_SHARDS: 'true',
         FAKE_RUNS: JSON.stringify({ workflow_runs: runsJson }),
       },
     });
@@ -12470,6 +12478,7 @@ test('check-deployment-changes sets github_app_relay_changed only for relay sour
           GITHUB_REPOSITORY: 'example/repo',
           WORKFLOW_FILE: 'deploy-production.yml',
           DEPLOY_GATE_PATH: 'legacy',
+          CI_LEGACY_GHA_SHARDS: 'true',
           BASE_SHA: baseSha,
           CI_RUNS: ciRuns,
         },
@@ -12776,6 +12785,7 @@ test('check-deployment-changes sets github_egress_changed only for egress source
           GITHUB_REPOSITORY: 'example/repo',
           WORKFLOW_FILE: 'deploy-production.yml',
           DEPLOY_GATE_PATH: 'legacy',
+          CI_LEGACY_GHA_SHARDS: 'true',
           BASE_SHA: baseSha,
           CI_RUNS: ciRuns,
         },

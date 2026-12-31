@@ -327,7 +327,9 @@ describe('ReplyInput draft batching', () => {
     await flushAsync();
 
     expect(field(remounted).props.defaultValue).toBe('after-edit');
-    expect(kvMock.setItem).toHaveBeenCalledWith('draft:u1', key, JSON.stringify('after-edit'));
+    expect(kvMock.setItem).toHaveBeenCalledWith('draft:u1', key, JSON.stringify('after-edit'), {
+      hasVisibleText: true,
+    });
     expect(kvMock.getItems).toHaveBeenCalledTimes(2);
   });
 });

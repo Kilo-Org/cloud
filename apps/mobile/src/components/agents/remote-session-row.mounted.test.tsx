@@ -31,6 +31,7 @@ import { bumpAuthEpoch } from '@/lib/auth/auth-epoch';
 import { setSignOutActive } from '@/lib/auth/sign-out-state';
 import { type ActiveSession } from '@/lib/hooks/use-agent-sessions';
 import { createKiloAppQueryClient, getActiveSessionsQueryMetadata } from '@/lib/query-client';
+import type * as SessionAttention from '@/lib/session-attention';
 
 const state = vi.hoisted(() => ({
   organizationId: null as string | null,
@@ -86,7 +87,8 @@ vi.mock('@/components/agents/remote-session-exit-alert', () => ({
 vi.mock('@/lib/a11y/announcing-toast', () => ({
   announcingToast: { error: vi.fn(), success: vi.fn() },
 }));
-vi.mock('@/lib/session-attention', () => ({
+vi.mock('@/lib/session-attention', async importOriginal => ({
+  ...(await importOriginal<typeof SessionAttention>()),
   isAttentionAcked: () => false,
   reconcileSessionAttention: vi.fn(),
   shouldShowNeedsInput: () => false,

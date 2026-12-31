@@ -22,6 +22,7 @@ import { useThemeColors } from '@/lib/hooks/use-theme-colors';
 import {
   isAttentionAcked,
   reconcileSessionAttention,
+  sessionAttentionRaiseId,
   shouldShowNeedsInput,
   useSessionAttentionHydration,
   useSessionAttentionRevision,
@@ -132,7 +133,7 @@ export const RemoteSessionRow = memo(function RemoteSessionRow({
   // re-render with an unchanged payload and no ack reuses this result.
   const needsInput = useMemo(
     () => {
-      const raiseId = session.statusUpdatedAt ?? session.status;
+      const raiseId = sessionAttentionRaiseId(session.statusUpdatedAt, session.status);
       return shouldShowNeedsInput({
         status: session.status,
         hydration,

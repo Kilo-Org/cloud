@@ -3,6 +3,7 @@ import { beforeEach, describe, expect, it, vi } from 'vitest';
 
 import { noteLauncherSurfacesCleared } from '@/lib/launcher-surfaces-publish';
 import { LiveSessionAttentionProvider } from '@/lib/live-session-attention-context';
+import type * as SessionAttention from '@/lib/session-attention';
 
 import { LauncherSurfacesMount } from './launcher-surfaces-mount';
 
@@ -54,7 +55,8 @@ vi.mock('@/lib/hooks/use-current-user-id', () => ({ useCurrentUserId: () => ({ u
 vi.mock('@/lib/organization-context', () => ({
   useOrganization: () => ({ organizationId: 'o1', isLoaded: true }),
 }));
-vi.mock('@/lib/session-attention', () => ({
+vi.mock('@/lib/session-attention', async importOriginal => ({
+  ...(await importOriginal<typeof SessionAttention>()),
   batchSessionAttention: (run: () => void) => {
     attentionMock.batchCalls += 1;
     run();

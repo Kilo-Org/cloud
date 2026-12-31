@@ -82,6 +82,17 @@ const persistedEntriesSchema = z.array(persistedEntrySchema);
 const persistedEntryValueSchema = persistedEntrySchema.omit({ sessionId: true });
 
 /**
+ * The raise identity one row names: its status timestamp when present, the
+ * status string otherwise, or null when the row carries neither.
+ */
+export function sessionAttentionRaiseId(
+  statusUpdatedAt: string | null | undefined,
+  status: string | null | undefined
+): string | null {
+  return statusUpdatedAt ?? status ?? null;
+}
+
+/**
  * True when two raise ids name the same raise.
  *
  * Raise identity is `statusUpdatedAt ?? status`, and the time arrives in two
@@ -722,7 +733,7 @@ export function ackSessionAttention(
   // Only a cleared entry tracks the raise still waiting for an answer; an acked
   // entry's raise was answered already and must not be reused for a new one.
   const trackedRaise = entry?.kind === 'cleared' && entry.status === status ? entry.raiseId : null;
-  const raiseId = statusUpdatedAt ?? trackedRaise ?? status;
+  const raiseId = sessionAttentionRaiseId(statusUpdatedAt, trackedRaise ?? status) ?? status;
   let knownRaise: string | null = null;
   if (entry !== undefined) {
     if (entry.kind === 'cleared') {
@@ -798,7 +809,7 @@ export function reconcileSessionAttention(
     return;
   }
 
-  const raiseId = statusUpdatedAt ?? status ?? null;
+  const raiseId = sessionAttentionRaiseId(statusUpdatedAt, status);
 
   if (entry.kind === 'cleared') {
     // Cleared ack (re-raise): keep tracking the current raise, still unacked.

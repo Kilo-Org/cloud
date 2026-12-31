@@ -1,3 +1,4 @@
+/* eslint-disable max-lines */
 import { describe, expect, it, vi } from 'vitest';
 import { BUILTIN_GATEWAY_TOOL_NAMES } from './agent-conversation';
 import type { WebMcpToolDescriptor } from './tab-debugger';
@@ -218,13 +219,36 @@ describe('webMCP tools', () => {
   it('sorts nested schema keys when building the signature', () => {
     const signature = buildWebMcpDefinitionSignature({
       description: 'd',
-      inputSchema: { z: { b: 1, a: 2 }, a: [{ y: true, x: null }] },
+      // oxlint-disable-next-line eslint/sort-keys -- intentionally unsorted schema keys exercise canonicalization.
+      inputSchema: { zeta: { beta: 1, alpha: 2 }, alpha: [{ yankee: true, xray: null }] },
       name: 'n',
       origin: 'o',
       title: 't',
     });
 
-    expect(signature).toBe('["n","t","d","o",{"a":[{"x":null,"y":true}],"z":{"a":2,"b":1}}]');
+    expect(signature).toBe(
+      '["n","t","d","o",{"alpha":[{"xray":null,"yankee":true}],"zeta":{"alpha":2,"beta":1}}]'
+    );
+  });
+
+  it('sorts integer-index schema keys first in numeric order when building the signature', () => {
+    const signature = buildWebMcpDefinitionSignature({
+      description: 'd',
+      inputSchema: {
+        $defs: { '1': null, alpha: 1 },
+        '10': { '2': 2, beta: 1 },
+        '2': true,
+      },
+      name: 'n',
+      origin: 'o',
+      title: 't',
+    });
+
+    // Integer-index keys enumerate numerically, then remaining keys lexicographically,
+    // Matching JSON.stringify(Object.fromEntries(sortedEntries)).
+    expect(signature).toBe(
+      '["n","t","d","o",{"2":true,"10":{"2":2,"beta":1},"$defs":{"1":null,"alpha":1}}]'
+    );
   });
 
   it('builds the definition signature from the tool definition', () => {

@@ -27,6 +27,7 @@ import type {
   TabEvalSend,
   TabIsolatedWorldCache,
 } from './tab-debugger';
+import { buildWebMcpDefinitionSignature } from './web-mcp-tools';
 
 const createEvalSend = ({
   createWorld = () => ({ executionContextId: 17 }),
@@ -1681,6 +1682,44 @@ describe('tab debugger helpers', () => {
         definitionSignature: webMcpDefinitionSignature({
           description: 'D',
           inputSchema: '{"type":"object"}',
+          name: 'double',
+          origin: 'https://example.com',
+          title: 'Double',
+        }),
+        documentId: 'doc-1',
+        scriptingApi: createWebMcpScriptingApi(),
+        tabId: 7,
+        toolName: 'double',
+      })
+    ).resolves.toStrictEqual({ ok: true, value: '{"doubled":42}' });
+  });
+
+  it('matches the extension signature for a schema with integer-index keys', async () => {
+    const inputSchema = {
+      $defs: { '1': null, alpha: 1 },
+      '10': { '2': 2, beta: 1 },
+      '2': true,
+    };
+    setModelContext({
+      executeTool: () => resolved('{"doubled":42}'),
+      getTools: () =>
+        resolved([
+          {
+            description: 'D',
+            inputSchema: JSON.stringify(inputSchema),
+            name: 'double',
+            origin: 'https://example.com',
+            title: 'Double',
+          },
+        ]),
+    });
+
+    await expect(
+      executeWebMcpToolInTab({
+        arguments: '{}',
+        definitionSignature: buildWebMcpDefinitionSignature({
+          description: 'D',
+          inputSchema,
           name: 'double',
           origin: 'https://example.com',
           title: 'Double',

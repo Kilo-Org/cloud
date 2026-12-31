@@ -2044,7 +2044,7 @@ describe('browser-tool-page-actions', () => {
         origin: 'https://example.com',
         title: 'Do thing',
       } satisfies WebMcpToolDescriptor;
-      const filler = Array.from({ length: 128 }, (_, index) => ({
+      const filler = Array.from({ length: 128 }, (_unused, index) => ({
         description: 'Filler',
         inputSchema: { properties: {}, type: 'object' },
         name: `filler_${index}`,

@@ -115,18 +115,33 @@ const buildDescription = (title: string, description: string): string => {
 const isWebMcpGatewayToolName = (name: string): name is WebMcpGatewayToolName =>
   pageNamePattern.test(name) && !isReservedName(name);
 
+// JSON.stringify enumerates integer-index keys first in ascending numeric order.
+const arrayIndexKey = (key: string): number => {
+  const index = Number(key);
+
+  return index >= 0 && index <= 4_294_967_294 && String(index) === key
+    ? index
+    : Number.MAX_SAFE_INTEGER;
+};
+
+const compareCanonicalKeys = (left: string, right: string): number => {
+  const leftOrder = arrayIndexKey(left);
+  const rightOrder = arrayIndexKey(right);
+
+  return leftOrder - rightOrder || (left < right ? -1 : Number(left > right));
+};
+
 /*
  * The signature is compared against one rebuilt inside the page, and extension
- * messaging reorders object keys, so both sides sort keys before comparing:
- * JSON key order is not part of a tool definition. This emits the sorted JSON
- * directly instead of deep-copying the schema graph first.
+ * messaging reorders object keys, so both sides sort keys before comparing.
+ * This emits the sorted JSON directly instead of deep-copying the schema graph.
  */
 const canonicalizeJson = (value: unknown): string | undefined => {
   if (Array.isArray(value)) {
     const entries: string[] = [];
 
-    for (let index = 0; index < value.length; index += 1) {
-      entries.push(canonicalizeJson(value[index]) ?? 'null');
+    for (const entry of value) {
+      entries.push(canonicalizeJson(entry) ?? 'null');
     }
 
     return `[${entries.join(',')}]`;
@@ -140,7 +155,7 @@ const canonicalizeJson = (value: unknown): string | undefined => {
   const entries: string[] = [];
 
   for (const [key, entry] of Object.entries(value).toSorted(([left], [right]) =>
-    left < right ? -1 : Number(left > right)
+    compareCanonicalKeys(left, right)
   )) {
     const serialized = canonicalizeJson(entry);
 
@@ -153,15 +168,8 @@ const canonicalizeJson = (value: unknown): string | undefined => {
 };
 
 const buildNormalizedWebMcpDefinitionSignature = (
-  name: string,
-  title: string,
-  description: string,
-  origin: string,
-  inputSchema: Record<string, unknown> | undefined
-): string =>
-  canonicalizeJson([name, title, description, origin, inputSchema]) ??
-  // The top-level argument is an array, so canonicalizeJson always returns a string.
-  'null';
+  definition: readonly [string, string, string, string, Record<string, unknown> | undefined]
+): string => canonicalizeJson(definition) ?? 'null';
 
 export const buildWebMcpDefinitionSignature = ({
   description,
@@ -176,13 +184,13 @@ export const buildWebMcpDefinitionSignature = ({
   readonly origin: string;
   readonly title: string;
 }): string =>
-  buildNormalizedWebMcpDefinitionSignature(
+  buildNormalizedWebMcpDefinitionSignature([
     normalizeString(name),
     normalizeString(title),
     normalizeString(description),
     normalizeString(origin),
-    normalizeInputSchema(inputSchema)
-  );
+    normalizeInputSchema(inputSchema),
+  ]);
 
 export const buildWebMcpToolDefinitions = ({
   tabId,
@@ -222,44 +230,42 @@ export const buildWebMcpToolDefinitions = ({
   for (const tool of tools) {
     const name = normalizeString(tool.name);
 
-    if (toolName !== undefined && name !== toolName) {
-      continue;
-    }
+    if (toolName === undefined || name === toolName) {
+      const normalized = normalizeBoundedWebMcpTool(tool, name);
+      const hasInvalidName = !isWebMcpGatewayToolName(name) || seenNames.has(name);
+      const hasUnverifiedOrigin =
+        normalized === undefined ||
+        normalized.origin === '' ||
+        normalized.origin !== verifiedTabOrigin;
 
-    const normalized = normalizeBoundedWebMcpTool(tool, name);
-    const hasInvalidName = !isWebMcpGatewayToolName(name) || seenNames.has(name);
-    const hasUnverifiedOrigin =
-      normalized === undefined ||
-      normalized.origin === '' ||
-      normalized.origin !== verifiedTabOrigin;
+      if (normalized === undefined || hasInvalidName || hasUnverifiedOrigin) {
+        omittedNames.push(name);
+      } else {
+        seenNames.add(name);
 
-    if (normalized === undefined || hasInvalidName || hasUnverifiedOrigin) {
-      omittedNames.push(name);
-    } else {
-      seenNames.add(name);
+        const definitionSignature = buildNormalizedWebMcpDefinitionSignature([
+          normalized.name,
+          normalized.title,
+          normalized.description,
+          normalized.origin,
+          normalized.inputSchema,
+        ]);
 
-      const definitionSignature = buildNormalizedWebMcpDefinitionSignature(
-        normalized.name,
-        normalized.title,
-        normalized.description,
-        normalized.origin,
-        normalized.inputSchema
-      );
-
-      routes.set(name, {
-        definitionSignature,
-        documentId,
-        origin: verifiedTabOrigin,
-        tabId,
-      });
-      gatewayTools.push({
-        function: {
-          description: buildDescription(normalized.title, normalized.description),
-          name,
-          parameters: normalized.inputSchema,
-        },
-        type: 'function',
-      });
+        routes.set(name, {
+          definitionSignature,
+          documentId,
+          origin: verifiedTabOrigin,
+          tabId,
+        });
+        gatewayTools.push({
+          function: {
+            description: buildDescription(normalized.title, normalized.description),
+            name,
+            parameters: normalized.inputSchema,
+          },
+          type: 'function',
+        });
+      }
     }
   }
 

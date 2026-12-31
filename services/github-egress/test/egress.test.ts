@@ -113,6 +113,25 @@ function setup(
   };
 }
 
+/** Avoids async STS verification consuming the short real-time deadlines in deadline tests. */
+function passThroughVerifiers(caller: string = CALLER): EgressVerifier[] {
+  return [
+    {
+      environment: 'production',
+      audience: GITHUB_EGRESS_REST_AUDIENCE,
+      verifier: {
+        verify: async () => ({
+          ok: true,
+          credential: 'access_token',
+          issuerKind: 'sts',
+          claims: {},
+          caller: { kind: 'service', workload: caller },
+        }),
+      } as unknown as EgressVerifier['verifier'],
+    },
+  ];
+}
+
 let issuer: TestIssuer;
 let restToken: string;
 let gitToken: string;
@@ -1135,58 +1154,95 @@ describe('upstream failures', () => {
   });
 
   it('enforces the overall deadline during upstream forwarding and returns the typed timeout', async () => {
-    let signalAborted = false;
-    const { egress, lines } = setup({
-      requestDeadlineMs: 30,
-      forward: request =>
-        new Promise((_resolve, reject) => {
-          request.signal.addEventListener(
-            'abort',
-            () => {
-              signalAborted = true;
-              reject(new UpstreamError('aborted'));
-            },
-            { once: true }
-          );
-        }),
-    });
-    const response = await egress(request());
+    vi.useFakeTimers();
+    try {
+      let signalAborted = false;
+      const forwardEntered = Promise.withResolvers<void>();
+      const { egress, lines } = setup({
+        requestDeadlineMs: 30,
+        verifiers: passThroughVerifiers(),
+        forward: request => {
+          forwardEntered.resolve();
+          return new Promise((_resolve, reject) => {
+            request.signal.addEventListener(
+              'abort',
+              () => {
+                signalAborted = true;
+                reject(new UpstreamError('aborted'));
+              },
+              { once: true }
+            );
+          });
+        },
+      });
+      const pending = egress(request());
+      await forwardEntered.promise;
+      vi.advanceTimersByTime(31);
+      const response = await pending;
 
-    expect(response.status).toBe(504);
-    expect(response.headers.get(GITHUB_EGRESS_REFUSAL_HEADER)).toBe('egress_timeout');
-    expect(lines[1]).toMatchObject({ reason: 'egress_timeout', code: 'upstream_timeout' });
-    expect(signalAborted).toBe(true);
+      expect(response.status).toBe(504);
+      expect(response.headers.get(GITHUB_EGRESS_REFUSAL_HEADER)).toBe('egress_timeout');
+      expect(lines[1]).toMatchObject({ reason: 'egress_timeout', code: 'upstream_timeout' });
+      expect(signalAborted).toBe(true);
+    } finally {
+      vi.useRealTimers();
+    }
   });
 
   it('returns the typed timeout when upstream forwarding ignores the abort signal', async () => {
-    const { egress, lines } = setup({
-      requestDeadlineMs: 30,
-      forward: () => new Promise<UpstreamResponse>(() => undefined),
-    });
-    const response = await egress(request());
+    vi.useFakeTimers();
+    try {
+      const forwardEntered = Promise.withResolvers<void>();
+      const { egress, lines } = setup({
+        requestDeadlineMs: 30,
+        verifiers: passThroughVerifiers(),
+        forward: () => {
+          forwardEntered.resolve();
+          return new Promise<UpstreamResponse>(() => undefined);
+        },
+      });
+      const pending = egress(request());
+      await forwardEntered.promise;
+      vi.advanceTimersByTime(31);
+      const response = await pending;
 
-    expect(response.status).toBe(504);
-    expect(response.headers.get(GITHUB_EGRESS_REFUSAL_HEADER)).toBe('egress_timeout');
-    expect(lines[1]).toMatchObject({ reason: 'egress_timeout', code: 'upstream_timeout' });
+      expect(response.status).toBe(504);
+      expect(response.headers.get(GITHUB_EGRESS_REFUSAL_HEADER)).toBe('egress_timeout');
+      expect(lines[1]).toMatchObject({ reason: 'egress_timeout', code: 'upstream_timeout' });
+    } finally {
+      vi.useRealTimers();
+    }
   });
 
   it('destroys a response body that resolves after the deadline', async () => {
-    const body = new PassThrough();
-    let resolveForward: ((response: UpstreamResponse) => void) | undefined;
-    const { egress } = setup({
-      requestDeadlineMs: 20,
-      forward: () =>
-        new Promise<UpstreamResponse>(resolve => {
-          resolveForward = resolve;
-        }),
-    });
-    const response = await egress(request());
+    vi.useFakeTimers();
+    try {
+      const body = new PassThrough();
+      let resolveForward: ((response: UpstreamResponse) => void) | undefined;
+      const forwardEntered = Promise.withResolvers<void>();
+      const { egress } = setup({
+        requestDeadlineMs: 20,
+        verifiers: passThroughVerifiers(),
+        forward: () => {
+          forwardEntered.resolve();
+          return new Promise<UpstreamResponse>(resolve => {
+            resolveForward = resolve;
+          });
+        },
+      });
+      const pending = egress(request());
+      await forwardEntered.promise;
+      vi.advanceTimersByTime(21);
+      const response = await pending;
 
-    expect(response.status).toBe(504);
-    resolveForward?.(responseOf(body));
-    await Promise.resolve();
-    await Promise.resolve();
-    expect(body.destroyed).toBe(true);
+      expect(response.status).toBe(504);
+      resolveForward?.(responseOf(body));
+      await Promise.resolve();
+      await Promise.resolve();
+      expect(body.destroyed).toBe(true);
+    } finally {
+      vi.useRealTimers();
+    }
   });
 
   it('does not invoke STS verification when the deadline has already elapsed', async () => {

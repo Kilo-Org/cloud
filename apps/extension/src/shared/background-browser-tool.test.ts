@@ -1,4 +1,4 @@
-/* eslint-disable max-lines, require-await, typescript-eslint/require-await, unicorn/no-useless-undefined -- Fake extension runtime returns verbatim responses for assertions. */
+/* eslint-disable import/max-dependencies, max-lines, require-await, typescript-eslint/require-await, unicorn/no-useless-undefined -- Fake extension runtime returns verbatim responses for assertions; the lease cleanup test reads the persisted snapshot key. */
 import { describe, expect, it, vi } from 'vitest';
 import { z } from 'zod';
 import {
@@ -21,6 +21,7 @@ import type {
 } from '@/src/shared/tab-debugger';
 import type { BrowserDownloadsApi } from '@/src/shared/browser-runtime';
 import type { BrowserTabGroupsApi } from '@/src/shared/browser-tab-groups';
+import type { BrowserCaller } from '@/src/shared/browser-caller';
 import { startDownloadHold } from '@/src/shared/browser-download-hold-host';
 import { storage } from '#imports';
 import { TAB_LEASES_STORAGE_KEY } from '@/src/shared/browser-tab-leases';
@@ -760,6 +761,14 @@ describe('background tab-group event wiring', () => {
 });
 
 describe('idle caller cleanup messages', () => {
+  const cleanupRequestFor = (
+    caller: BrowserCaller,
+    type: typeof RELEASE_BROWSER_CALLER_MESSAGE | typeof DISPOSE_BROWSER_CALLER_MESSAGE
+  ): TabDebuggerRequest =>
+    type === RELEASE_BROWSER_CALLER_MESSAGE
+      ? { caller, type: RELEASE_BROWSER_CALLER_MESSAGE }
+      : { caller, type: DISPOSE_BROWSER_CALLER_MESSAGE };
+
   const trackedTabsApi = (tabs: Map<number, BrowserTabInfo>) => {
     const listeners = { created: 0, groupRemoved: 0, removed: 0, updated: 0 };
     const base = createFakeTabsApi(tabs);
@@ -886,13 +895,9 @@ describe('idle caller cleanup messages', () => {
     });
 
     try {
-      const cleanupRequest: TabDebuggerRequest =
-        type === RELEASE_BROWSER_CALLER_MESSAGE
-          ? { caller: persistedCaller, type: RELEASE_BROWSER_CALLER_MESSAGE }
-          : { caller: persistedCaller, type: DISPOSE_BROWSER_CALLER_MESSAGE };
       const cleanup = await handleTabDebuggerRequest({
         debuggerApi,
-        request: cleanupRequest,
+        request: cleanupRequestFor(persistedCaller, type),
         scriptingApi: undefined,
         tabGroupsApi,
         tabsApi,

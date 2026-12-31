@@ -49,7 +49,6 @@ import {
   type GitHubPrRef,
   type ProviderPrPlatform,
   type ProviderPrScope,
-  providerPrTriple,
 } from '@/lib/pr-review/provider-pr-ref';
 import {
   providerFingerprintInput,
@@ -57,6 +56,11 @@ import {
   providerWriteIdentity,
 } from '@/lib/pr-review/provider-write-identity';
 import { type ReviewWriteRef, useReviewWriteScope } from '@/lib/pr-review/use-pr-review-mutations';
+import {
+  buildPrChecksQueryKey,
+  buildPrFilesQueryKey,
+  buildPrOverviewQueryKey,
+} from '@/lib/pr-review/provider-pr-queries';
 import { reconcileFirstPage } from '@/lib/query/infinite-retention';
 import { MUTATE_WHILE_OFFLINE } from '@/lib/query/settle-while-offline';
 import {
@@ -134,34 +138,12 @@ type AutoMergeOutcome =
 
 type Trpc = ReturnType<typeof useTRPC>;
 
-function prOverviewKey(trpc: Trpc, scope: ProviderPrScope) {
-  if (scope.ref.platform === 'github') {
-    return trpc.githubPrReview.getPullRequest.queryKey(providerPrTriple(scope.ref));
-  }
-  return trpc.providerReview.getPullRequest.queryKey(providerWriteIdentity(scope));
-}
-
 function buildPrMutationKeys(trpc: Trpc, scope: ProviderPrScope, expectedHeadSha: string) {
-  const overview = prOverviewKey(trpc, scope);
-  if (scope.ref.platform === 'github') {
-    const triple = providerPrTriple(scope.ref);
-    return {
-      overview,
-      checks: trpc.githubPrReview.listChecks.queryKey({
-        owner: triple.owner,
-        repo: triple.repo,
-        ref: expectedHeadSha,
-      }),
-      files: trpc.githubPrReview.listFiles.infiniteQueryKey(triple),
-      retireStaleChecks: true as const,
-    };
-  }
-  const identity = providerWriteIdentity(scope);
   return {
-    overview,
-    checks: trpc.providerReview.listChecks.queryKey(identity),
-    files: trpc.providerReview.listFiles.infiniteQueryKey(identity),
-    retireStaleChecks: false as const,
+    overview: buildPrOverviewQueryKey(trpc, scope),
+    checks: buildPrChecksQueryKey(trpc, scope, expectedHeadSha),
+    files: buildPrFilesQueryKey(trpc, scope),
+    retireStaleChecks: scope.ref.platform === 'github',
   };
 }
 
@@ -454,7 +436,7 @@ function useAutoMergeMutation<T extends AutoMergeIntent>(
   const trpc = useTRPC();
   const queryClient = useQueryClient();
   const scope = useReviewWriteScope(ref);
-  const overviewKey = prOverviewKey(trpc, scope);
+  const overviewKey = buildPrOverviewQueryKey(trpc, scope);
   const { getKey, rotateKey } = useHoistedOperationKey();
   const isEnable = intent === 'enable_auto_merge';
 

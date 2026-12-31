@@ -1848,12 +1848,7 @@ async function loadContentTextsByIds(
 ): Promise<Map<string, string>> {
   const unique = [...new Set(ids)];
   if (!unique.length) return new Map();
-  try {
-    return await readKFactoryContentTexts(db, store, ownerId, unique);
-  } catch (error) {
-    if (error instanceof KFactoryContentUnavailableError) return new Map();
-    throw error;
-  }
+  return loadReadyTaskContentTextsBestEffort(db, store, ownerId, unique);
 }
 
 export async function listKFactoryTaskTree(

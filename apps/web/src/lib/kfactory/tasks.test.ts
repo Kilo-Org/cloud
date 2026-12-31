@@ -517,6 +517,50 @@ describe('KFactory prompt-first tasks with real PostgreSQL', () => {
     ).toBeNull();
   });
 
+  it('keeps healthy task and milestone titles when one content version is unavailable', async () => {
+    const { store, objects } = memoryStore();
+    const ownerId = `owner-${randomUUID()}`;
+    const pin = await createConfigurationPin(db, store, ownerId);
+    const healthy = await appliedTaskCreate(db, store, ownerId, {
+      ...pin,
+      prompt: 'Healthy task title.',
+      milestones: [{ id: 'm1', plan: 'Healthy milestone plan.' }],
+    });
+    const broken = await appliedTaskCreate(db, store, ownerId, {
+      ...pin,
+      prompt: 'Broken task title.',
+      milestones: [{ id: 'm1', plan: 'Broken milestone plan.' }],
+    });
+    const [revision] = await db
+      .select({ promptContentId: taskRevisions.promptContentId })
+      .from(taskRevisions)
+      .where(eq(taskRevisions.id, broken.currentRevisionId));
+    const [milestone] = await db
+      .select({ planContentId: taskRevisionMilestones.planContentId })
+      .from(taskRevisionMilestones)
+      .where(
+        and(
+          eq(taskRevisionMilestones.revisionId, broken.currentRevisionId),
+          eq(taskRevisionMilestones.milestoneId, 'm1')
+        )
+      );
+    if (!revision || !milestone?.planContentId) throw new Error('Expected task content IDs');
+    objects.delete(`content/${revision.promptContentId}`);
+    objects.delete(`content/${milestone.planContentId}`);
+
+    const tree = await listKFactoryTaskTree(db, store, ownerId);
+    const healthyItem = tree.find(item => item.id === healthy.id);
+    const brokenItem = tree.find(item => item.id === broken.id);
+    expect(healthyItem).toMatchObject({
+      title: 'Healthy task title.',
+      milestones: [{ id: 'm1', title: 'Healthy milestone plan.' }],
+    });
+    expect(brokenItem).toMatchObject({
+      title: 'Untitled task',
+      milestones: [{ id: 'm1', title: 'Untitled milestone' }],
+    });
+  });
+
   it('orders task tree milestones by position rather than id', async () => {
     const { store } = memoryStore();
     const ownerId = `owner-${randomUUID()}`;

@@ -115,6 +115,20 @@ test('a leaf change selects only the leaf', () => {
   });
 });
 
+test('a canonical EAS targets manifest change selects the mobile app and env-config checks', () => {
+  const result = selectAffected({
+    items: [
+      workspace('kilo-app', 'apps/mobile'),
+      workspace('@kilocode/env-config', 'packages/env-config'),
+    ],
+    changedFiles: ['config/env/targets.yaml'],
+    dependencyDirs: [],
+    references: [],
+  });
+  assert.equal(result.full, false);
+  assert.deepEqual(result.packages, ['@kilocode/env-config', 'kilo-app']);
+});
+
 test('every EXTRA_TEST_INPUTS test file exists in the repository', () => {
   const root = dirname(dirname(fileURLToPath(import.meta.url)));
   for (const [, , files] of EXTRA_TEST_INPUTS) {

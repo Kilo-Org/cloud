@@ -54,13 +54,20 @@ const targetsSchema = z.object({
   }),
 });
 
+function defaultTargetsPath(env = process.env) {
+  const candidates = [
+    fileURLToPath(new URL('../config/env/targets.yaml', import.meta.url)),
+    resolve(process.cwd(), 'config/env/targets.yaml'),
+    resolve(process.cwd(), 'target-repo/config/env/targets.yaml'),
+  ];
+  if (env.GITHUB_WORKSPACE) {
+    candidates.push(resolve(env.GITHUB_WORKSPACE, 'target-repo/config/env/targets.yaml'));
+  }
+  return candidates.find(existsSync) ?? candidates[0];
+}
+
 export function loadEasMobileProjectId(targetsPath) {
-  const adjacent = fileURLToPath(new URL('../config/env/targets.yaml', import.meta.url));
-  const resolved =
-    targetsPath ??
-    (existsSync(adjacent)
-      ? adjacent
-      : resolve(process.cwd(), 'target-repo/config/env/targets.yaml'));
+  const resolved = targetsPath ?? defaultTargetsPath();
   let source;
   try {
     source = readFileSync(resolved, 'utf8');

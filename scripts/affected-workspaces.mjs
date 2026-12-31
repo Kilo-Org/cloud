@@ -143,6 +143,10 @@ const EXTRA_CHECK_INPUTS = [
   // services/sts/test/repo/policy-files.test.ts and worker/cloud-workflow-files.ts
   // inspect kilo-app-ci.yml without needing a repo-wide full check or STS redeploy.
   [/^\.github\/workflows\/kilo-app-ci\.yml$/, 'services/sts'],
+  // The mobile app config and its unit tests read the canonical EAS project ID
+  // from this manifest, so a manifest change must run the app's checks even
+  // when the env-config ownership table is the only other attribution.
+  [/^config\/env\/targets\.yaml$/, 'apps/mobile'],
 ];
 
 // [pattern, workspace, test files]: files whose change affects only tests in a

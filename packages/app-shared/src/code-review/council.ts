@@ -79,3 +79,7 @@ export const DEFAULT_COUNCIL_AGGREGATION_STRATEGY: CouncilAggregationStrategy = 
 /** Caps on the optional label gate; the config UI enforces the same bounds. */
 export const COUNCIL_MAX_REQUIRED_LABELS = 20;
 export const COUNCIL_REQUIRED_LABEL_MAX_LENGTH = 100;
+
+/** Finding severity scale; the persisted enum is defined from this list. */
+export const COUNCIL_FINDING_SEVERITIES = ['critical', 'warning', 'suggestion', 'nitpick'] as const;
+export type CouncilFindingSeverity = (typeof COUNCIL_FINDING_SEVERITIES)[number];

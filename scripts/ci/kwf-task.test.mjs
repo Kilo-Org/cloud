@@ -601,7 +601,7 @@ test('resolveTaskCommand rejects unknown kinds, shell strings and invalid shard 
   rejects({ kind: 'mobile-test-shard', shard: 25, total: 24 }, /out of range/);
   rejects({ kind: 'mobile-test-shard', shard: 1, total: 23 }, /total must be 24/);
   rejects({ kind: 'extension-e2e-shard', shard: 5, total: 4 }, /out of range/);
-  rejects({ kind: 'web-test-shard', mode: 'full', shard: 57, shardTotal: 56 }, /1\.\.56/);
+  rejects({ kind: 'web-test-shard', mode: 'full', shard: 73, shardTotal: 72 }, /1\.\.72/);
   rejects(
     { kind: 'web-test-shard', mode: 'related', files: ['../etc/passwd'] },
     /safe relative path/
@@ -2237,7 +2237,7 @@ test('repo-guards stays zero-install while node task kinds install first', () =>
     ['format-check', {}],
     ['lint-group', { group: 'web-1', affected: affectedFixture }],
     ['typecheck-group', { group: 'web', affected: affectedFixture }],
-    ['web-test-shard', { mode: 'full', shard: 1, shardTotal: 56 }],
+    ['web-test-shard', { mode: 'full', shard: 1, shardTotal: 72 }],
     ['mobile-typecheck', { trpcOnly: false }],
     ['mobile-lint', {}],
     ['mobile-test-shard', { shard: 1, total: 24 }],

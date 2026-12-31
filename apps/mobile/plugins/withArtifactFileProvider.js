@@ -119,11 +119,33 @@ function withFileProviderSourceFiles(config) {
   ]);
 }
 
+function projectHasSourceFile(xcodeProject, fileName) {
+  const fileRefs = xcodeProject.hash?.project?.objects?.PBXFileReference ?? {};
+  return Object.values(fileRefs).some(ref => {
+    if (!ref || typeof ref !== 'object' || ref.isa !== 'PBXFileReference') {
+      return false;
+    }
+    const refPath = typeof ref.path === 'string' ? ref.path : '';
+    return ref.basename === fileName || refPath === fileName || refPath.endsWith(`/${fileName}`);
+  });
+}
+
 function withFileProviderTarget(config) {
   return withXcodeProject(config, projectConfig => {
     const xcodeProject = projectConfig.modResults;
-    if (xcodeProject.pbxTargetByName(TARGET_NAME)) {
-      // Prebuild can run over a tree a previous pass already extended.
+    const existingTarget = xcodeProject.pbxTargetByName(TARGET_NAME);
+    if (existingTarget) {
+      // Prebuild can run over a tree a previous pass already extended. Add any
+      // source files introduced after that pass so the target compiles without
+      // requiring a clean prebuild.
+      for (const fileName of sourceFileNames().filter(name => name.endsWith('.swift'))) {
+        if (!projectHasSourceFile(xcodeProject, fileName)) {
+          xcodeProject.addSourceFile(`${TARGET_NAME}/${fileName}`, {
+            target: existingTarget.uuid,
+            group: TARGET_NAME,
+          });
+        }
+      }
       return projectConfig;
     }
     const groupName = 'Embed Foundation Extensions';

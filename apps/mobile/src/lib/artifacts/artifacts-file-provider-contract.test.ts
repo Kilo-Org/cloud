@@ -221,9 +221,11 @@ describe('artifacts File Provider extension contract', () => {
     const lockStateBody = swiftFunctionBody('static func isWithheld(now: Date = Date()) -> Bool {');
     const holderCall = lockStateBody.indexOf('return !isVisibleLockHeld()');
     expect(holderCall).toBeGreaterThan(-1);
-    expect(holderCall).toBeGreaterThan(
-      lockStateBody.indexOf('if defaults.object(forKey: backgroundedAtMsKey) != nil {')
+    const backgroundedBranch = lockStateBody.indexOf(
+      'if defaults.object(forKey: ArtifactLockTerms.backgroundedAtMsKey) != nil {'
     );
+    expect(backgroundedBranch).toBeGreaterThan(-1);
+    expect(holderCall).toBeGreaterThan(backgroundedBranch);
 
     const holderBody = swiftFunctionBody('private static func isVisibleLockHeld() -> Bool {');
     expect(holderBody).toContain('let appGroupIdentifier = ArtifactMirror.appGroupIdentifier');
@@ -713,7 +715,7 @@ describe('artifacts File Provider target plugin contract', () => {
     );
   });
 
-  it('creates the target once across repeated non-clean prebuilds', () => {
+  it('creates the target once and registers newly added sources on non-clean prebuilds', () => {
     const targets = new Map<string, object>();
     const helpers = Object.fromEntries(XCODE_HELPERS.map(name => [name, vi.fn()]));
     helpers.addToPbxNativeTargetSection?.mockImplementation(
@@ -723,10 +725,17 @@ describe('artifacts File Provider target plugin contract', () => {
         return target;
       }
     );
+    const fileRefs: Record<string, object> = {};
+    const addSourceFile = vi.fn((filePath: string) => {
+      const fileName = filePath.split('/').at(-1) ?? filePath;
+      fileRefs[fileName] = { isa: 'PBXFileReference', path: fileName };
+    });
     const config = {
       modResults: {
         pbxTargetByName: (name: string) => targets.get(name),
         generateUuid: vi.fn(() => 'target-uuid'),
+        hash: { project: { objects: { PBXFileReference: fileRefs } } },
+        addSourceFile,
       },
     };
     type Config = typeof config;
@@ -765,11 +774,35 @@ describe('artifacts File Provider target plugin contract', () => {
     for (const helper of Object.values(helpers)) {
       expect(helper).toHaveBeenCalledOnce();
     }
+    const buildPhasesOptions = helpers.addBuildPhases?.mock.calls[0]?.[1] as {
+      widgetFiles: string[];
+    };
+    expect(buildPhasesOptions.widgetFiles).toContain('ArtifactLockTerms.swift');
+    const pbxGroupOptions = helpers.addPbxGroup?.mock.calls[0]?.[1] as {
+      widgetFiles: string[];
+    };
+    expect(pbxGroupOptions.widgetFiles).toContain('ArtifactLockTerms.swift');
+
+    // A prebuild over a tree generated before the shared lock terms landed
+    // already has the target and its extension source, but not the shared file.
+    fileRefs['ArtifactsFileProviderExtension.swift'] = {
+      isa: 'PBXFileReference',
+      path: 'ArtifactsFileProviderExtension.swift',
+    };
     pluginModule.exports(first);
     for (const helper of Object.values(helpers)) {
       expect(helper).toHaveBeenCalledOnce();
     }
+    expect(addSourceFile).toHaveBeenCalledOnce();
+    expect(addSourceFile).toHaveBeenCalledWith('ArtifactsFileProvider/ArtifactLockTerms.swift', {
+      target: 'target-uuid',
+      group: 'ArtifactsFileProvider',
+    });
     expect(config.modResults.generateUuid).toHaveBeenCalledOnce();
+
+    // Once registered, another non-clean prebuild leaves the source list alone.
+    pluginModule.exports(first);
+    expect(addSourceFile).toHaveBeenCalledOnce();
   });
 
   it('targets the extension the plist and the entitlements describe', () => {

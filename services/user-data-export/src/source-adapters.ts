@@ -1343,7 +1343,6 @@ const IMPACT_ADVOCATE_REWARD_REDEMPTION_FIELDS: Record<string, (value: unknown) 
 /** Cursor first, then the declared fields. */
 const IMPACT_ADVOCATE_REWARD_REDEMPTION_COLUMNS = [
   'id',
-  'beneficiary_user_id',
   ...Object.keys(IMPACT_ADVOCATE_REWARD_REDEMPTION_FIELDS),
 ];
 
@@ -3950,11 +3949,30 @@ export type WarehouseTableRequirement = {
   dependencies?: readonly { table: string; requiredColumns: readonly string[] }[];
 };
 
-const OWNER_SCOPE_COLUMNS: ReadonlySet<string> = new Set(Object.values(SCOPE_COLUMNS));
+/**
+ * The owner column each single-subject predicate filters on, and which subject it
+ * belongs to. Most predicates use the standard user/organization owner columns; a
+ * source whose table names its owner column differently (such as reward redemptions'
+ * `beneficiary_user_id`) declares it here so the probe requires it for the right subject
+ * without listing it in the SELECT list.
+ */
+const SCOPE_PREDICATE_OWNER_COLUMNS: Partial<
+  Record<ScopePredicate, { subject: keyof typeof SCOPE_COLUMNS; column: string }>
+> = {
+  [ownerScopePredicate('user')]: { subject: 'user', column: SCOPE_COLUMNS.user },
+  [ownerScopePredicate('organization')]: {
+    subject: 'organization',
+    column: SCOPE_COLUMNS.organization,
+  },
+  [IMPACT_ADVOCATE_REWARD_REDEMPTION_SCOPE]: {
+    subject: 'user',
+    column: 'beneficiary_user_id',
+  },
+};
 
-const SUBJECT_SCOPE_PREDICATES: ReadonlySet<ScopePredicate> = new Set([
-  ownerScopePredicate('user'),
-  ownerScopePredicate('organization'),
+const OWNER_SCOPE_COLUMNS: ReadonlySet<string> = new Set([
+  ...Object.values(SCOPE_COLUMNS),
+  ...Object.values(SCOPE_PREDICATE_OWNER_COLUMNS).flatMap(owner => (owner ? [owner.column] : [])),
 ]);
 
 function uniqueColumns(columns: readonly string[]): string[] {
@@ -3970,6 +3988,14 @@ for (const definition of Object.values(sourceQueryDefinitions)) {
 
 const warehouseTableMetadata = [...sourceDefinitionsByTable].map(([table, definitions]) => {
   const columns = uniqueColumns(definitions.flatMap(definition => definition.columns));
+  const ownerColumnsBySubject: Record<keyof typeof SCOPE_COLUMNS, Set<string>> = {
+    user: new Set(),
+    organization: new Set(),
+  };
+  for (const definition of definitions) {
+    const owner = SCOPE_PREDICATE_OWNER_COLUMNS[definition.scope];
+    if (owner) ownerColumnsBySubject[owner.subject].add(owner.column);
+  }
   const dependencyColumns = new Map<string, Set<string>>();
   for (const definition of definitions) {
     for (const dependency of definition.dependencies ?? []) {
@@ -3982,7 +4008,13 @@ const warehouseTableMetadata = [...sourceDefinitionsByTable].map(([table, defini
     table,
     ownerColumns: columns.filter(column => OWNER_SCOPE_COLUMNS.has(column)),
     nonOwnerColumns: columns.filter(column => !OWNER_SCOPE_COLUMNS.has(column)),
-    subjectScoped: definitions.some(definition => SUBJECT_SCOPE_PREDICATES.has(definition.scope)),
+    ownerColumnsBySubject: {
+      user: [...ownerColumnsBySubject.user],
+      organization: [...ownerColumnsBySubject.organization],
+    },
+    subjectScoped: definitions.some(
+      definition => SCOPE_PREDICATE_OWNER_COLUMNS[definition.scope] !== undefined
+    ),
     dependencies: [...dependencyColumns].map(([dependencyTable, required]) => ({
       table: dependencyTable,
       requiredColumns: [...required],
@@ -4043,10 +4075,7 @@ export function warehouseRequirements(
       const metadata = warehouseTableMetadataByTable.get(table);
       if (!metadata) return { table, requiredColumns: [] };
       const ownerColumns = metadata.subjectScoped
-        ? [SCOPE_COLUMNS.user, SCOPE_COLUMNS.organization].filter(
-            column =>
-              column === SCOPE_COLUMNS[subjectType] || metadata.ownerColumns.includes(column)
-          )
+        ? uniqueColumns([...metadata.ownerColumnsBySubject[subjectType], ...metadata.ownerColumns])
         : metadata.ownerColumns;
       return {
         table,

@@ -2685,14 +2685,23 @@ describe('source adapters', () => {
   });
 
   it('requires the reward redemption owner column when probing availability', () => {
-    const requirements = new Map(
+    const userRequirements = new Map(
       warehouseRequirements(harness().adapters, 'user').map(item => [
         item.table,
         item.requiredColumns,
       ])
     );
-    expect(requirements.get('impact_advocate_reward_redemptions')).toEqual(
+    expect(userRequirements.get('impact_advocate_reward_redemptions')).toEqual(
       expect.arrayContaining(['beneficiary_user_id', 'id'])
+    );
+    const organizationRequirements = new Map(
+      warehouseRequirements(harness().adapters, 'organization').map(item => [
+        item.table,
+        item.requiredColumns,
+      ])
+    );
+    expect(organizationRequirements.get('impact_advocate_reward_redemptions')).not.toContain(
+      'beneficiary_user_id'
     );
   });
 

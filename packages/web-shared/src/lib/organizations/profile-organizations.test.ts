@@ -10,7 +10,7 @@ import {
   organizations,
 } from '@kilocode/db/schema';
 import { insertTestUser } from '@kilocode/web-shared/tests/helpers/user.helper';
-import { eq, inArray } from 'drizzle-orm';
+import { eq, inArray, sql } from 'drizzle-orm';
 import {
   getProfileOrganizations,
   profileOrganizationsFromRows,
@@ -475,6 +475,25 @@ describe('readClientProfileOrganizationRows enrollment', () => {
       expect(resolveNamedPolicyClientContext(disabledRow ? [disabledRow] : []).enrollment).toEqual([
         { id: organizationId, managed: false },
       ]);
+
+      const invalidByok = {
+        organization_features: {
+          org_permission_policy: [organizationId],
+          byok_private_providers: null,
+        },
+      };
+      await db
+        .update(ai_gateway_config)
+        .set({ config: invalidByok })
+        .where(eq(ai_gateway_config.id, 1));
+      const invalidGateRow = await readRow();
+      expect(invalidGateRow).toMatchObject({ permissionPolicyGate: 'invalid' });
+      expect(() => resolveNamedPolicyClientContext(invalidGateRow ? [invalidGateRow] : [])).toThrow(
+        'Gateway organization features configuration is invalid.'
+      );
+
+      await db.execute(sql`UPDATE ai_gateway_config SET config = 'null'::jsonb WHERE id = 1`);
+      await expect(readRow()).resolves.toMatchObject({ permissionPolicyGate: 'disabled' });
     } finally {
       await db.delete(ai_gateway_config).where(eq(ai_gateway_config.id, 1));
       if (organizationId) {

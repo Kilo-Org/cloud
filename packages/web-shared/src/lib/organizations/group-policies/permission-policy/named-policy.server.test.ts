@@ -1387,6 +1387,153 @@ describe('named policy v2 member snapshot', () => {
     ).rejects.toThrow();
   });
 
+  it('shares full gateway feature schema validation across enrollment, diagnostics, and compatibility checks', async () => {
+    const access = await createOrganization();
+    const { organizationId } = access;
+    const [policy] = await seedPolicies(organizationId, {
+      kind: 'agent_permissions',
+      name: 'Gate-shaped policy',
+      document: {},
+    });
+    await db.insert(organization_default_policy_links).values(policyLink(policy));
+    const setConfig = async (config: Record<string, unknown>) => {
+      await db.insert(ai_gateway_config).values({ config }).onConflictDoUpdate({
+        target: ai_gateway_config.id,
+        set: { config },
+      });
+    };
+    const neutral = {
+      schema_version: 1,
+      organization_id: organizationId,
+      managed: false,
+      revision: 0,
+      max_age_seconds: 300,
+      policy: {},
+    };
+    const managed = {
+      ...managedEnvelope(organizationId),
+      policy: { agent_permissions: { layers: [{ schema_version: 2 }] } },
+    };
+    const cases: Array<{
+      label: string;
+      setConfig: () => Promise<void>;
+      expected: 'enabled' | 'disabled' | 'invalid';
+    }> = [
+      {
+        label: 'valid feature lists',
+        setConfig: () =>
+          setConfig({
+            organization_features: {
+              org_permission_policy: [organizationId],
+              byok_private_providers: ['other-organization'],
+            },
+          }),
+        expected: 'enabled',
+      },
+      {
+        label: 'unknown feature keys ignored',
+        setConfig: () =>
+          setConfig({
+            organization_features: {
+              org_permission_policy: [organizationId],
+              gateway_settings: null,
+            },
+          }),
+        expected: 'enabled',
+      },
+      {
+        label: 'malformed byok feature list',
+        setConfig: () =>
+          setConfig({
+            organization_features: {
+              org_permission_policy: [organizationId],
+              byok_private_providers: null,
+            },
+          }),
+        expected: 'invalid',
+      },
+      {
+        label: 'non-string byok feature entry',
+        setConfig: () =>
+          setConfig({
+            organization_features: {
+              org_permission_policy: [organizationId],
+              byok_private_providers: [1],
+            },
+          }),
+        expected: 'invalid',
+      },
+      {
+        label: 'malformed org_permission_policy list',
+        setConfig: () => setConfig({ organization_features: { org_permission_policy: null } }),
+        expected: 'invalid',
+      },
+      {
+        label: 'missing organization_features key',
+        setConfig: () => setConfig({}),
+        expected: 'disabled',
+      },
+      {
+        label: 'JSON null config',
+        setConfig: async () => {
+          await db.execute(
+            sql`INSERT INTO ai_gateway_config (id, config) VALUES (1, 'null'::jsonb) ON CONFLICT (id) DO UPDATE SET config = 'null'::jsonb`
+          );
+        },
+        expected: 'disabled',
+      },
+      {
+        label: 'missing gateway config row',
+        setConfig: async () => {
+          await db.delete(ai_gateway_config).where(eq(ai_gateway_config.id, 1));
+        },
+        expected: 'disabled',
+      },
+    ];
+
+    for (const testCase of cases) {
+      await testCase.setConfig();
+      if (testCase.expected === 'enabled') {
+        await expect(
+          getNamedPolicyV2MemberSnapshot({ organizationId, kiloUserId: member })
+        ).resolves.toEqual(managed);
+        await expect(
+          getNamedPolicyDiagnostics(access, { kiloUserId: member })
+        ).resolves.toMatchObject({
+          response: { schema_version: 2, managed: true },
+          organizationLocksEnabled: true,
+        });
+        await expect(
+          db.transaction(tx => assertNamedPolicyMembersCompatible(tx, organizationId, [member]))
+        ).resolves.toBeUndefined();
+      } else if (testCase.expected === 'disabled') {
+        await expect(
+          getNamedPolicyV2MemberSnapshot({ organizationId, kiloUserId: member })
+        ).resolves.toEqual(neutral);
+        await expect(
+          getNamedPolicyDiagnostics(access, { kiloUserId: member })
+        ).resolves.toMatchObject({
+          response: { schema_version: 1, managed: false, revision: 0 },
+          organizationLocksEnabled: false,
+          sources: { defaultPolicies: [], groups: [] },
+        });
+        await expect(
+          db.transaction(tx => assertNamedPolicyMembersCompatible(tx, organizationId, [member]))
+        ).resolves.toBeUndefined();
+      } else {
+        await expect(
+          getNamedPolicyV2MemberSnapshot({ organizationId, kiloUserId: member })
+        ).rejects.toMatchObject({ code: 'INTERNAL_SERVER_ERROR' });
+        await expect(
+          getNamedPolicyDiagnostics(access, { kiloUserId: member })
+        ).rejects.toMatchObject({ code: 'INTERNAL_SERVER_ERROR' });
+        await expect(
+          db.transaction(tx => assertNamedPolicyMembersCompatible(tx, organizationId, [member]))
+        ).rejects.toMatchObject({ code: 'INTERNAL_SERVER_ERROR' });
+      }
+    }
+  });
+
   it('returns a neutral v1 envelope for an enabled organization with no applicable assignments', async () => {
     const access = await createOrganization();
     const { organizationId } = access;

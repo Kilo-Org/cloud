@@ -2,18 +2,15 @@ import 'server-only';
 
 import { TRPCError } from '@trpc/server';
 import { eq } from 'drizzle-orm';
-import { organization_groups, type Organization } from '@kilocode/db/schema';
+import { ai_gateway_config, organization_groups, type Organization } from '@kilocode/db/schema';
 import type {
   OrganizationGroupAgentPermissionsPolicy,
   OrganizationGroupPolicy,
 } from '@kilocode/db/schema-types';
-import {
-  isOrganizationFeatureEnabled,
-  readOrganizationFeatures,
-} from '@kilocode/web-shared/lib/ai-gateway/organization-features';
 import { db, type DrizzleTransaction } from '@kilocode/web-shared/lib/drizzle';
 import { getOrganizationGroupPolicyContext } from '@kilocode/web-shared/lib/organizations/organization-group-policy-context.server';
 import { parseGroupPolicies } from '../organization-group-policies.server';
+import { organizationPermissionPolicyFeatureGateSql } from './named-policy-enrollment.server';
 import {
   isOrganizationPermissionPolicyType,
   MemberPermissionPolicySchema,
@@ -25,11 +22,18 @@ export async function isOrganizationPermissionPolicyEnabled(
   organizationId: string,
   tx: DrizzleTransaction
 ): Promise<boolean> {
-  return isOrganizationFeatureEnabled(
-    await readOrganizationFeatures(tx),
-    'org_permission_policy',
-    organizationId
-  );
+  const [row] = await tx
+    .select({ gate: organizationPermissionPolicyFeatureGateSql(organizationId) })
+    .from(ai_gateway_config)
+    .where(eq(ai_gateway_config.id, 1));
+  const gate = row?.gate ?? 'disabled';
+  if (gate === 'invalid') {
+    throw new TRPCError({
+      code: 'INTERNAL_SERVER_ERROR',
+      message: 'Gateway organization features configuration is invalid.',
+    });
+  }
+  return gate === 'enabled';
 }
 
 async function resolveManaged(

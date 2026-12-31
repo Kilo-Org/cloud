@@ -33,34 +33,50 @@ export function applicableNamedPolicyLinksSql(
       AND ${organization_group_memberships.kilo_user_id} = ${kiloUserId}`;
 }
 
+/**
+ * Feature gate state from the shared gateway configuration. It mirrors
+ * GatewayOrganizationFeaturesConfigSchema parsing: a JSON null config defaults
+ * to disabled, non-object configs and malformed feature lists are invalid,
+ * both feature lists must be arrays of strings, and unknown keys are ignored.
+ */
+export function organizationPermissionPolicyFeatureGateSql(
+  organizationId: SQLWrapper | string
+): SQL<NamedPolicyGateState> {
+  const config = ai_gateway_config.config;
+  const features = sql`${config} -> 'organization_features'`;
+  return sql<NamedPolicyGateState>`CASE
+    WHEN ${config} IS NULL OR jsonb_typeof(${config}) = 'null' THEN 'disabled'
+    WHEN jsonb_typeof(${config}) <> 'object' THEN 'invalid'
+    WHEN NOT (${config} ? 'organization_features') THEN 'disabled'
+    WHEN jsonb_typeof(${features}) <> 'object' THEN 'invalid'
+    WHEN jsonb_typeof((${features}) -> 'byok_private_providers') <> 'array' THEN 'invalid'
+    WHEN EXISTS (
+      SELECT 1
+      FROM jsonb_array_elements((${features}) -> 'byok_private_providers') AS entries(entry)
+      WHERE jsonb_typeof(entry) <> 'string'
+    ) THEN 'invalid'
+    WHEN jsonb_typeof((${features}) -> 'org_permission_policy') <> 'array' THEN 'invalid'
+    WHEN EXISTS (
+      SELECT 1
+      FROM jsonb_array_elements((${features}) -> 'org_permission_policy') AS entries(entry)
+      WHERE jsonb_typeof(entry) <> 'string'
+    ) THEN 'invalid'
+    WHEN NOT ((${features}) ? 'org_permission_policy') THEN 'disabled'
+    WHEN EXISTS (
+      SELECT 1
+      FROM jsonb_array_elements((${features}) -> 'org_permission_policy') AS entries(entry)
+      WHERE lower(entry #>> '{}') = lower(${organizationId}::text)
+    ) THEN 'enabled'
+    ELSE 'disabled'
+  END`;
+}
+
 export function organizationPermissionPolicyGateSql(
   organizationId: SQLWrapper | string
 ): SQL<NamedPolicyGateState> {
   return sql<NamedPolicyGateState>`CASE
     WHEN ${organizations.plan} = 'enterprise' THEN COALESCE((
-      SELECT CASE
-        WHEN jsonb_typeof(${ai_gateway_config.config}) <> 'object' THEN 'invalid'
-        WHEN NOT (${ai_gateway_config.config} ? 'organization_features') THEN 'disabled'
-        WHEN jsonb_typeof(${ai_gateway_config.config} -> 'organization_features') <> 'object' THEN 'invalid'
-        WHEN NOT (${ai_gateway_config.config} -> 'organization_features' ? 'org_permission_policy') THEN 'disabled'
-        WHEN jsonb_typeof(${ai_gateway_config.config} -> 'organization_features' -> 'org_permission_policy') <> 'array'
-          THEN 'invalid'
-        WHEN EXISTS (
-          SELECT 1
-          FROM jsonb_array_elements(
-            ${ai_gateway_config.config} -> 'organization_features' -> 'org_permission_policy'
-          ) AS entries(entry)
-          WHERE jsonb_typeof(entry) <> 'string'
-        ) THEN 'invalid'
-        WHEN EXISTS (
-          SELECT 1
-          FROM jsonb_array_elements(
-            ${ai_gateway_config.config} -> 'organization_features' -> 'org_permission_policy'
-          ) AS entries(entry)
-          WHERE lower(entry #>> '{}') = lower(${organizationId}::text)
-        ) THEN 'enabled'
-        ELSE 'disabled'
-      END
+      SELECT ${organizationPermissionPolicyFeatureGateSql(organizationId)}
       FROM ${ai_gateway_config}
       WHERE ${ai_gateway_config.id} = 1
     ), 'disabled')

@@ -1572,6 +1572,46 @@ test('does not classify Enterprise organizations as unmanaged when enrollment ca
     ...legacyProfile,
     clientContext: { status: 'unavailable' },
   });
+
+  await db
+    .update(ai_gateway_config)
+    .set({
+      config: {
+        organization_features: {
+          org_permission_policy: [organizationId],
+          byok_private_providers: null,
+        },
+      },
+    })
+    .where(eq(ai_gateway_config.id, 1));
+  expect(await (await requestProfile({ token })).json()).toEqual({
+    ...legacyProfile,
+    clientContext: { status: 'unavailable' },
+  });
+  const invalidFeatureGate = await request({ token });
+  expect(invalidFeatureGate.status).toBe(500);
+  expect(invalidFeatureGate.headers.get('ETag')).toBeNull();
+
+  await db.execute(sql`UPDATE ai_gateway_config SET config = 'null'::jsonb WHERE id = 1`);
+  const nullConfigProfile = await requestProfile({ token });
+  expect(nullConfigProfile.status).toBe(200);
+  expect(await nullConfigProfile.json()).toMatchObject({
+    clientContext: {
+      status: 'available',
+      lockedOrganizationId: null,
+      organizations: expect.arrayContaining([{ id: organizationId, managed: false }]),
+    },
+  });
+  const nullConfigPolicy = await request({ token });
+  expect(nullConfigPolicy.status).toBe(200);
+  expect(await nullConfigPolicy.json()).toEqual({
+    schema_version: 1,
+    organization_id: organizationId,
+    revision: 0,
+    max_age_seconds: 300,
+    managed: false,
+    policy: {},
+  });
 });
 
 test('locks only affected members of allowlisted organizations without changing the policy document', async () => {

@@ -17,10 +17,6 @@ import {
   organizations,
   type Organization,
 } from '@kilocode/db/schema';
-import {
-  isOrganizationFeatureEnabled,
-  readOrganizationFeatures,
-} from '@kilocode/web-shared/lib/ai-gateway/organization-features';
 import { db, type DrizzleTransaction } from '@kilocode/web-shared/lib/drizzle';
 import {
   activeOrganizationAccessSql,
@@ -365,17 +361,6 @@ async function assertAttachedPoliciesFit(tx: DrizzleTransaction, organizationId:
   }
 }
 
-function memberPolicyState(
-  membership: { plan: Organization['plan'] },
-  features: Awaited<ReturnType<typeof readOrganizationFeatures>>,
-  organizationId: string
-) {
-  return (
-    membership.plan === 'enterprise' &&
-    isOrganizationFeatureEnabled(features, 'org_permission_policy', organizationId)
-  );
-}
-
 const memberAttachedPoliciesSchema = z.array(
   z.strictObject({
     id: z.string().nullable(),
@@ -570,8 +555,7 @@ export async function assertNamedPolicyMembersCompatible(
   if (!memberships.some(({ plan }) => plan === 'enterprise')) {
     return;
   }
-  const features = await readOrganizationFeatures(tx);
-  if (!memberships.some(({ plan }) => memberPolicyState({ plan }, features, organizationId))) {
+  if (!(await isOrganizationPermissionPolicyEnabled(organizationId, tx))) {
     return;
   }
   const policyRevision = await getRevision(tx, organizationId);

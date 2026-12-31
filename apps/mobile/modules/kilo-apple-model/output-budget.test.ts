@@ -16,6 +16,13 @@ const moduleSource = readFileSync(
 
 const normalizedModuleSource = moduleSource.replaceAll(/\s+/g, ' ').replaceAll(/\s*\.\s*/g, '.');
 
+const requestIdentityContract = JSON.parse(
+  readFileSync(new URL('request-identity-contract.json', import.meta.url), 'utf8')
+) as {
+  readonly constants: { offset: number; prime: number; alt: number; mix: number };
+  readonly vectors: readonly { readonly name: string; readonly identity: string }[];
+};
+
 // Every budget marker below must sit inside the function that owns it, so a
 // marker cannot pass because a different function happens to use the same API.
 // No marker is meant to hold anywhere in the module. A missing function fails
@@ -36,11 +43,12 @@ type SwiftCheck = {
   readonly prefix: string;
   readonly binaryName: string;
   readonly sources: readonly string[];
+  readonly args?: readonly string[];
 };
 
 function runSwiftChecks(
   [command, ...compilerArgs]: SwiftToolchain,
-  { prefix, binaryName, sources }: SwiftCheck
+  { prefix, binaryName, sources, args = [] }: SwiftCheck
 ): void {
   const directory = mkdtempSync(join(tmpdir(), prefix));
   const binary = join(directory, binaryName);
@@ -52,7 +60,7 @@ function runSwiftChecks(
       '-o',
       binary,
     ]);
-    expect(execFileSync(binary, { encoding: 'utf8' })).toContain('all checks passed');
+    expect(execFileSync(binary, [...args], { encoding: 'utf8' })).toContain('all checks passed');
   } finally {
     rmSync(directory, { recursive: true, force: true });
   }
@@ -123,6 +131,46 @@ it('uses the counted transcript budget for generation and reported truncation', 
   expect(budgetSource).toContain('static func compositionIsExact(');
   expect(budgetSource).toContain('static func requestIdentity(');
 
+  const identityStart = budgetSource.indexOf('static func requestIdentity(');
+  const identityEnd = budgetSource.indexOf('static func inputPlan(', identityStart);
+  const identitySource = budgetSource.slice(identityStart, identityEnd);
+  const normalizedIdentitySource = identitySource.replaceAll(/\s+/g, ' ');
+  const { offset, prime, alt, mix } = requestIdentityContract.constants;
+  expect(normalizedIdentitySource).toContain(`var low: UInt32 = ${offset}`);
+  expect(normalizedIdentitySource).toContain(`var high: UInt32 = ${offset} ^ ${alt}`);
+  expect(normalizedIdentitySource).toContain(`&* ${prime}`);
+  expect(normalizedIdentitySource).toContain(`&+ ${mix}`);
+  const identityFeedStart = identitySource.indexOf('feedString(system)');
+  expect(identityFeedStart).toBeGreaterThan(-1);
+  expect(
+    [
+      ...identitySource
+        .slice(identityFeedStart)
+        .matchAll(/feedString\([^)]+\)|mix\(UInt32\([^)]+\)\)/g),
+    ].map(match => match[0])
+  ).toEqual([
+    'feedString(system)',
+    'mix(UInt32(tools.count))',
+    'feedString(tool.name)',
+    'feedString(tool.description)',
+    'feedString(tool.parameters)',
+    'mix(UInt32(messages.count))',
+    'feedString(message.role)',
+    'feedString(message.text)',
+    'mix(UInt32(message.images.count))',
+    'feedString(image.media)',
+    'feedString(image.data)',
+    'mix(UInt32(message.calls.count))',
+    'feedString(call.id)',
+    'feedString(call.name)',
+    'feedString(call.arguments)',
+    'feedString(message.callId)',
+    'feedString(message.name)',
+  ]);
+  expect(
+    requestIdentityContract.vectors.find(vector => vector.name === 'canonical')?.identity
+  ).toBe('a2e4cec8fa2ef9a0');
+
   const inputTokensSource = swiftFunctionSource('inputTokens');
   expect(inputTokensSource).toContain('AppleModelBudget.inputPlan');
   expect(inputTokensSource).toContain('tokenCount(for: Array(consumed[start...]))');
@@ -176,6 +224,7 @@ if (toolchain === undefined) {
       prefix: 'apple-model-budget-',
       binaryName: 'budget-tests',
       sources: ['ios/AppleModelBudget.swift', 'tests/AppleModelBudgetTests.swift'],
+      args: [fileURLToPath(new URL('request-identity-contract.json', import.meta.url))],
     });
   });
 

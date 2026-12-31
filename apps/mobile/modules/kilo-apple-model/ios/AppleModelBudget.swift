@@ -84,7 +84,7 @@ enum AppleModelBudget {
 
     func mix(_ value: UInt32) {
       low = (low ^ value) &* 16777619
-      high = (high ^ (value &+ 0x85ebca6b)) &* 16777619
+      high = (high ^ (value &+ 2246822507)) &* 16777619
     }
 
     func feedString(_ value: String) {

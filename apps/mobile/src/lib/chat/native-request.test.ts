@@ -1,3 +1,5 @@
+import { readFileSync } from 'node:fs';
+
 import { type ModelRequest, type ToolDefinition } from '@kilocode/harness-sdk';
 import { beforeEach, describe, expect, it, vi } from 'vitest';
 
@@ -7,6 +9,7 @@ import {
   NATIVE_TOOL_SCHEMA_CACHE_MAX_KEY_LENGTH,
   NATIVE_TOOL_SCHEMA_CACHE_TTL_MS,
   nativeRequest,
+  type NativeRequest,
   nativeRequestAccounting,
 } from './native-request';
 import type * as NativeToolSchema from './native-tool-schema';
@@ -81,22 +84,96 @@ beforeEach(() => {
 });
 
 describe('the native request identity', () => {
-  it('matches the shared canonical vector', () => {
-    expect(
-      nativeRequestAccounting({
-        id: 'canonical',
-        system: 'Be brief.',
-        maxTokens: 1000,
-        tools: [{ name: 'time', description: 'Current time', parameters: '{}' }],
-        messages: [
-          { role: 'user', text: 'Hi' },
-          { role: 'toolCalls', calls: [{ id: 'c1', name: 'time', arguments: '{}' }] },
-          { role: 'toolOutput', callId: 'c1', name: 'time', text: 'noon' },
-        ],
-      })
-    ).toBe('a2e4cec8fa2ef9a0');
+  const contract = JSON.parse(
+    readFileSync(
+      new URL('../../../modules/kilo-apple-model/request-identity-contract.json', import.meta.url),
+      'utf8'
+    )
+  ) as {
+    readonly constants: { offset: number; prime: number; alt: number; mix: number };
+    readonly vectors: readonly ContractVector[];
+  };
+  const identities = new Map(contract.vectors.map(vector => [vector.name, vector.identity]));
+
+  function toNativeRequest(vector: ContractVector): NativeRequest {
+    return {
+      id: vector.name,
+      system: vector.system ?? '',
+      maxTokens: 1000,
+      tools: (vector.tools ?? []).map(tool => ({
+        name: tool.name,
+        description: tool.description,
+        parameters: tool.parameters,
+      })),
+      messages: (vector.messages ?? []).map(message => {
+        if (message.role === 'toolCalls') {
+          return { role: 'toolCalls' as const, calls: message.calls ?? [] };
+        }
+        if (message.role === 'toolOutput') {
+          return {
+            role: 'toolOutput' as const,
+            callId: message.callId ?? '',
+            name: message.name ?? '',
+            text: message.text ?? '',
+          };
+        }
+        const role = message.role === 'assistant' ? ('assistant' as const) : ('user' as const);
+        const text = message.text ?? '';
+        return message.images === undefined
+          ? { role, text }
+          : { role, text, images: message.images };
+      }),
+    };
+  }
+
+  it('matches every shared contract vector and its distinctness relations', () => {
+    for (const vector of contract.vectors) {
+      const identity = nativeRequestAccounting(toNativeRequest(vector));
+      expect(identity, vector.name).toBe(vector.identity);
+      for (const other of vector.distinctFrom ?? []) {
+        expect(identity, `${vector.name} != ${other}`).not.toBe(identities.get(other));
+      }
+      for (const other of vector.sameAs ?? []) {
+        expect(identity, `${vector.name} == ${other}`).toBe(identities.get(other));
+      }
+    }
+    expect(identities.get('canonical')).toBe('a2e4cec8fa2ef9a0');
+  });
+
+  it('keeps its hash constants aligned with the shared contract', () => {
+    const source = readFileSync(new URL('native-request.ts', import.meta.url), 'utf8');
+    const { offset, prime, alt, mix } = contract.constants;
+    expect(source).toContain(`const HASH_OFFSET = ${offset};`);
+    expect(source).toContain(`const HASH_PRIME = ${prime};`);
+    expect(source).toContain(`const HASH_ALT = ${alt};`);
+    expect(source).toContain(`v + ${mix}`);
   });
 });
+
+type ContractVector = {
+  readonly name: string;
+  readonly distinctFrom?: readonly string[];
+  readonly sameAs?: readonly string[];
+  readonly system?: string;
+  readonly tools?: readonly {
+    readonly name: string;
+    readonly description: string;
+    readonly parameters: string;
+  }[];
+  readonly messages?: readonly {
+    readonly role: string;
+    readonly text?: string;
+    readonly images?: readonly { readonly media: string; readonly data: string }[];
+    readonly calls?: readonly {
+      readonly id: string;
+      readonly name: string;
+      readonly arguments: string;
+    }[];
+    readonly callId?: string;
+    readonly name?: string;
+  }[];
+  readonly identity: string;
+};
 
 describe('the converted native tool schema cache', () => {
   it('returns the same tools and tools-field omission as the uncached conversion', () => {

@@ -1,0 +1,975 @@
+{
+  "constants": {
+    "offset": 2166136261,
+    "prime": 16777619,
+    "alt": 2654435769,
+    "mix": 2246822507
+  },
+  "vectors": [
+    {
+      "name": "empty",
+      "system": "",
+      "tools": [],
+      "messages": [],
+      "identity": "4ab0f7b72003b343"
+    },
+    {
+      "name": "canonical",
+      "system": "Be brief.",
+      "tools": [
+        {
+          "name": "time",
+          "description": "Current time",
+          "parameters": "{}"
+        }
+      ],
+      "messages": [
+        {
+          "role": "user",
+          "text": "Hi"
+        },
+        {
+          "role": "toolCalls",
+          "calls": [
+            {
+              "id": "c1",
+              "name": "time",
+              "arguments": "{}"
+            }
+          ]
+        },
+        {
+          "role": "toolOutput",
+          "callId": "c1",
+          "name": "time",
+          "text": "noon"
+        }
+      ],
+      "identity": "a2e4cec8fa2ef9a0"
+    },
+    {
+      "name": "unicode-scalars",
+      "system": "héllo 👋🏽 é",
+      "tools": [],
+      "messages": [
+        {
+          "role": "user",
+          "text": "😀 á"
+        }
+      ],
+      "identity": "658a9cf0835f67d3"
+    },
+    {
+      "name": "unicode-combining-difference",
+      "distinctFrom": ["unicode-combining-explicit"],
+      "system": "é",
+      "tools": [],
+      "messages": [],
+      "identity": "612daa6b1260ce15"
+    },
+    {
+      "name": "unicode-combining-explicit",
+      "distinctFrom": ["unicode-combining-difference"],
+      "system": "é",
+      "tools": [],
+      "messages": [],
+      "identity": "66446597a084a32a"
+    },
+    {
+      "name": "images",
+      "system": "",
+      "messages": [
+        {
+          "role": "user",
+          "text": "look",
+          "images": [
+            {
+              "media": "image/png",
+              "data": "AAEC"
+            },
+            {
+              "media": "image/jpeg",
+              "data": "+/=="
+            }
+          ]
+        }
+      ],
+      "identity": "458ef850f8868f93"
+    },
+    {
+      "name": "multiple-tools-and-calls",
+      "system": "sys",
+      "tools": [
+        {
+          "name": "a",
+          "description": "first",
+          "parameters": "{\"type\":\"object\"}"
+        },
+        {
+          "name": "b",
+          "description": "second",
+          "parameters": "{\"type\":\"string\"}"
+        }
+      ],
+      "messages": [
+        {
+          "role": "toolCalls",
+          "calls": [
+            {
+              "id": "c1",
+              "name": "a",
+              "arguments": "{\"x\":1}"
+            },
+            {
+              "id": "c2",
+              "name": "b",
+              "arguments": "{\"y\":2}"
+            }
+          ]
+        }
+      ],
+      "identity": "5ac578d2a4bde39d"
+    },
+    {
+      "name": "defaults-omitted",
+      "system": "",
+      "tools": [],
+      "messages": [
+        {
+          "role": "user"
+        }
+      ],
+      "identity": "ee0086697a242b87"
+    },
+    {
+      "name": "defaults-explicit",
+      "sameAs": ["defaults-omitted"],
+      "system": "",
+      "tools": [],
+      "messages": [
+        {
+          "role": "user",
+          "text": "",
+          "images": [],
+          "calls": [],
+          "callId": "",
+          "name": ""
+        }
+      ],
+      "identity": "ee0086697a242b87"
+    },
+    {
+      "name": "system-changed",
+      "distinctFrom": ["canonical"],
+      "system": "Be brief!",
+      "tools": [
+        {
+          "name": "time",
+          "description": "Current time",
+          "parameters": "{}"
+        }
+      ],
+      "messages": [
+        {
+          "role": "user",
+          "text": "Hi"
+        },
+        {
+          "role": "toolCalls",
+          "calls": [
+            {
+              "id": "c1",
+              "name": "time",
+              "arguments": "{}"
+            }
+          ]
+        },
+        {
+          "role": "toolOutput",
+          "callId": "c1",
+          "name": "time",
+          "text": "noon"
+        }
+      ],
+      "identity": "dd60edbb52b61b99"
+    },
+    {
+      "name": "tool-count-changed",
+      "distinctFrom": ["canonical"],
+      "system": "Be brief.",
+      "tools": [
+        {
+          "name": "time",
+          "description": "Current time",
+          "parameters": "{}"
+        },
+        {
+          "name": "extra",
+          "description": "",
+          "parameters": ""
+        }
+      ],
+      "messages": [
+        {
+          "role": "user",
+          "text": "Hi"
+        },
+        {
+          "role": "toolCalls",
+          "calls": [
+            {
+              "id": "c1",
+              "name": "time",
+              "arguments": "{}"
+            }
+          ]
+        },
+        {
+          "role": "toolOutput",
+          "callId": "c1",
+          "name": "time",
+          "text": "noon"
+        }
+      ],
+      "identity": "976ba0f4c6ae922c"
+    },
+    {
+      "name": "tool-name-changed",
+      "distinctFrom": ["canonical"],
+      "system": "Be brief.",
+      "tools": [
+        {
+          "name": "clock",
+          "description": "Current time",
+          "parameters": "{}"
+        }
+      ],
+      "messages": [
+        {
+          "role": "user",
+          "text": "Hi"
+        },
+        {
+          "role": "toolCalls",
+          "calls": [
+            {
+              "id": "c1",
+              "name": "time",
+              "arguments": "{}"
+            }
+          ]
+        },
+        {
+          "role": "toolOutput",
+          "callId": "c1",
+          "name": "time",
+          "text": "noon"
+        }
+      ],
+      "identity": "a9a063c223dfdfdf"
+    },
+    {
+      "name": "tool-description-changed",
+      "distinctFrom": ["canonical"],
+      "system": "Be brief.",
+      "tools": [
+        {
+          "name": "time",
+          "description": "Current UTC time",
+          "parameters": "{}"
+        }
+      ],
+      "messages": [
+        {
+          "role": "user",
+          "text": "Hi"
+        },
+        {
+          "role": "toolCalls",
+          "calls": [
+            {
+              "id": "c1",
+              "name": "time",
+              "arguments": "{}"
+            }
+          ]
+        },
+        {
+          "role": "toolOutput",
+          "callId": "c1",
+          "name": "time",
+          "text": "noon"
+        }
+      ],
+      "identity": "5e6d9536bbecdafa"
+    },
+    {
+      "name": "tool-parameters-changed",
+      "distinctFrom": ["canonical"],
+      "system": "Be brief.",
+      "tools": [
+        {
+          "name": "time",
+          "description": "Current time",
+          "parameters": "{\"type\":\"object\"}"
+        }
+      ],
+      "messages": [
+        {
+          "role": "user",
+          "text": "Hi"
+        },
+        {
+          "role": "toolCalls",
+          "calls": [
+            {
+              "id": "c1",
+              "name": "time",
+              "arguments": "{}"
+            }
+          ]
+        },
+        {
+          "role": "toolOutput",
+          "callId": "c1",
+          "name": "time",
+          "text": "noon"
+        }
+      ],
+      "identity": "63f77966a1b4be09"
+    },
+    {
+      "name": "tool-omitted-vs-empty",
+      "distinctFrom": ["canonical"],
+      "system": "Be brief.",
+      "tools": [
+        {
+          "name": "",
+          "description": "",
+          "parameters": ""
+        }
+      ],
+      "messages": [
+        {
+          "role": "user",
+          "text": "Hi"
+        },
+        {
+          "role": "toolCalls",
+          "calls": [
+            {
+              "id": "c1",
+              "name": "time",
+              "arguments": "{}"
+            }
+          ]
+        },
+        {
+          "role": "toolOutput",
+          "callId": "c1",
+          "name": "time",
+          "text": "noon"
+        }
+      ],
+      "identity": "856065c7d4b8fb37"
+    },
+    {
+      "name": "message-role-changed",
+      "distinctFrom": ["canonical"],
+      "system": "Be brief.",
+      "tools": [
+        {
+          "name": "time",
+          "description": "Current time",
+          "parameters": "{}"
+        }
+      ],
+      "messages": [
+        {
+          "role": "assistant",
+          "text": "Hi"
+        },
+        {
+          "role": "toolCalls",
+          "calls": [
+            {
+              "id": "c1",
+              "name": "time",
+              "arguments": "{}"
+            }
+          ]
+        },
+        {
+          "role": "toolOutput",
+          "callId": "c1",
+          "name": "time",
+          "text": "noon"
+        }
+      ],
+      "identity": "7a6195de8cbc82fb"
+    },
+    {
+      "name": "message-text-changed",
+      "distinctFrom": ["canonical"],
+      "system": "Be brief.",
+      "tools": [
+        {
+          "name": "time",
+          "description": "Current time",
+          "parameters": "{}"
+        }
+      ],
+      "messages": [
+        {
+          "role": "user",
+          "text": "Hello"
+        },
+        {
+          "role": "toolCalls",
+          "calls": [
+            {
+              "id": "c1",
+              "name": "time",
+              "arguments": "{}"
+            }
+          ]
+        },
+        {
+          "role": "toolOutput",
+          "callId": "c1",
+          "name": "time",
+          "text": "noon"
+        }
+      ],
+      "identity": "4bc49b86794f9019"
+    },
+    {
+      "name": "message-count-changed",
+      "distinctFrom": ["canonical"],
+      "system": "Be brief.",
+      "tools": [
+        {
+          "name": "time",
+          "description": "Current time",
+          "parameters": "{}"
+        }
+      ],
+      "messages": [
+        {
+          "role": "user",
+          "text": "Hi"
+        },
+        {
+          "role": "toolCalls",
+          "calls": [
+            {
+              "id": "c1",
+              "name": "time",
+              "arguments": "{}"
+            }
+          ]
+        },
+        {
+          "role": "toolOutput",
+          "callId": "c1",
+          "name": "time",
+          "text": "noon"
+        },
+        {
+          "role": "user",
+          "text": ""
+        }
+      ],
+      "identity": "d3549b386a13468e"
+    },
+    {
+      "name": "message-order-changed",
+      "distinctFrom": ["canonical"],
+      "system": "Be brief.",
+      "tools": [
+        {
+          "name": "time",
+          "description": "Current time",
+          "parameters": "{}"
+        }
+      ],
+      "messages": [
+        {
+          "role": "toolOutput",
+          "callId": "c1",
+          "name": "time",
+          "text": "noon"
+        },
+        {
+          "role": "toolCalls",
+          "calls": [
+            {
+              "id": "c1",
+              "name": "time",
+              "arguments": "{}"
+            }
+          ]
+        },
+        {
+          "role": "user",
+          "text": "Hi"
+        }
+      ],
+      "identity": "30af3c3c19ea3e84"
+    },
+    {
+      "name": "call-id-changed",
+      "distinctFrom": ["canonical"],
+      "system": "Be brief.",
+      "tools": [
+        {
+          "name": "time",
+          "description": "Current time",
+          "parameters": "{}"
+        }
+      ],
+      "messages": [
+        {
+          "role": "user",
+          "text": "Hi"
+        },
+        {
+          "role": "toolCalls",
+          "calls": [
+            {
+              "id": "c2",
+              "name": "time",
+              "arguments": "{}"
+            }
+          ]
+        },
+        {
+          "role": "toolOutput",
+          "callId": "c1",
+          "name": "time",
+          "text": "noon"
+        }
+      ],
+      "identity": "7d99f3b916bcc643"
+    },
+    {
+      "name": "call-name-changed",
+      "distinctFrom": ["canonical"],
+      "system": "Be brief.",
+      "tools": [
+        {
+          "name": "time",
+          "description": "Current time",
+          "parameters": "{}"
+        }
+      ],
+      "messages": [
+        {
+          "role": "user",
+          "text": "Hi"
+        },
+        {
+          "role": "toolCalls",
+          "calls": [
+            {
+              "id": "c1",
+              "name": "clock",
+              "arguments": "{}"
+            }
+          ]
+        },
+        {
+          "role": "toolOutput",
+          "callId": "c1",
+          "name": "time",
+          "text": "noon"
+        }
+      ],
+      "identity": "1a835bb00db7500d"
+    },
+    {
+      "name": "call-arguments-changed",
+      "distinctFrom": ["canonical"],
+      "system": "Be brief.",
+      "tools": [
+        {
+          "name": "time",
+          "description": "Current time",
+          "parameters": "{}"
+        }
+      ],
+      "messages": [
+        {
+          "role": "user",
+          "text": "Hi"
+        },
+        {
+          "role": "toolCalls",
+          "calls": [
+            {
+              "id": "c1",
+              "name": "time",
+              "arguments": "{\"a\":1}"
+            }
+          ]
+        },
+        {
+          "role": "toolOutput",
+          "callId": "c1",
+          "name": "time",
+          "text": "noon"
+        }
+      ],
+      "identity": "bbdc626b58c03914"
+    },
+    {
+      "name": "call-output-text-changed",
+      "distinctFrom": ["canonical"],
+      "system": "Be brief.",
+      "tools": [
+        {
+          "name": "time",
+          "description": "Current time",
+          "parameters": "{}"
+        }
+      ],
+      "messages": [
+        {
+          "role": "user",
+          "text": "Hi"
+        },
+        {
+          "role": "toolCalls",
+          "calls": [
+            {
+              "id": "c1",
+              "name": "time",
+              "arguments": "{}"
+            }
+          ]
+        },
+        {
+          "role": "toolOutput",
+          "callId": "c1",
+          "name": "time",
+          "text": "midnight"
+        }
+      ],
+      "identity": "d342554ab115dcce"
+    },
+    {
+      "name": "call-output-callId-changed",
+      "distinctFrom": ["canonical"],
+      "system": "Be brief.",
+      "tools": [
+        {
+          "name": "time",
+          "description": "Current time",
+          "parameters": "{}"
+        }
+      ],
+      "messages": [
+        {
+          "role": "user",
+          "text": "Hi"
+        },
+        {
+          "role": "toolCalls",
+          "calls": [
+            {
+              "id": "c1",
+              "name": "time",
+              "arguments": "{}"
+            }
+          ]
+        },
+        {
+          "role": "toolOutput",
+          "callId": "c2",
+          "name": "time",
+          "text": "noon"
+        }
+      ],
+      "identity": "7cfc40734ca6b2f9"
+    },
+    {
+      "name": "call-output-name-changed",
+      "distinctFrom": ["canonical"],
+      "system": "Be brief.",
+      "tools": [
+        {
+          "name": "time",
+          "description": "Current time",
+          "parameters": "{}"
+        }
+      ],
+      "messages": [
+        {
+          "role": "user",
+          "text": "Hi"
+        },
+        {
+          "role": "toolCalls",
+          "calls": [
+            {
+              "id": "c1",
+              "name": "time",
+              "arguments": "{}"
+            }
+          ]
+        },
+        {
+          "role": "toolOutput",
+          "callId": "c1",
+          "name": "clock",
+          "text": "noon"
+        }
+      ],
+      "identity": "0fb3b71062027979"
+    },
+    {
+      "name": "field-order-callId-name",
+      "distinctFrom": ["canonical"],
+      "system": "Be brief.",
+      "tools": [
+        {
+          "name": "time",
+          "description": "Current time",
+          "parameters": "{}"
+        }
+      ],
+      "messages": [
+        {
+          "role": "user",
+          "text": "Hi"
+        },
+        {
+          "role": "toolCalls",
+          "calls": [
+            {
+              "id": "c1",
+              "name": "time",
+              "arguments": "{}"
+            }
+          ]
+        },
+        {
+          "role": "toolOutput",
+          "callId": "time",
+          "name": "c1",
+          "text": "noon"
+        }
+      ],
+      "identity": "9e0acaaa3c911e06"
+    },
+    {
+      "name": "field-order-name-callId",
+      "system": "Be brief.",
+      "tools": [
+        {
+          "name": "time",
+          "description": "Current time",
+          "parameters": "{}"
+        }
+      ],
+      "messages": [
+        {
+          "role": "user",
+          "text": "Hi"
+        },
+        {
+          "role": "toolCalls",
+          "calls": [
+            {
+              "id": "c1",
+              "name": "time",
+              "arguments": "{}"
+            }
+          ]
+        },
+        {
+          "role": "toolOutput",
+          "callId": "c1",
+          "name": "time",
+          "text": "noon"
+        }
+      ],
+      "identity": "a2e4cec8fa2ef9a0"
+    },
+    {
+      "name": "image-media-changed",
+      "distinctFrom": ["images"],
+      "system": "",
+      "messages": [
+        {
+          "role": "user",
+          "text": "look",
+          "images": [
+            {
+              "media": "image/webp",
+              "data": "AAEC"
+            },
+            {
+              "media": "image/jpeg",
+              "data": "+/=="
+            }
+          ]
+        }
+      ],
+      "identity": "61d1ab0a3da3ad1e"
+    },
+    {
+      "name": "image-data-changed",
+      "distinctFrom": ["images"],
+      "system": "",
+      "messages": [
+        {
+          "role": "user",
+          "text": "look",
+          "images": [
+            {
+              "media": "image/png",
+              "data": "AAED"
+            },
+            {
+              "media": "image/jpeg",
+              "data": "+/=="
+            }
+          ]
+        }
+      ],
+      "identity": "19cc52a3e6a932c6"
+    },
+    {
+      "name": "image-count-changed",
+      "distinctFrom": ["images"],
+      "system": "",
+      "messages": [
+        {
+          "role": "user",
+          "text": "look",
+          "images": [
+            {
+              "media": "image/png",
+              "data": "AAEC"
+            },
+            {
+              "media": "image/jpeg",
+              "data": "+/=="
+            },
+            {
+              "media": "image/gif",
+              "data": "R0lGOD=="
+            }
+          ]
+        }
+      ],
+      "identity": "11a966d66e494520"
+    },
+    {
+      "name": "multiple-call-id-changed",
+      "distinctFrom": ["multiple-tools-and-calls"],
+      "system": "sys",
+      "tools": [
+        {
+          "name": "a",
+          "description": "first",
+          "parameters": "{\"type\":\"object\"}"
+        },
+        {
+          "name": "b",
+          "description": "second",
+          "parameters": "{\"type\":\"string\"}"
+        }
+      ],
+      "messages": [
+        {
+          "role": "toolCalls",
+          "calls": [
+            {
+              "id": "c1",
+              "name": "a",
+              "arguments": "{\"x\":1}"
+            },
+            {
+              "id": "c3",
+              "name": "b",
+              "arguments": "{\"y\":2}"
+            }
+          ]
+        }
+      ],
+      "identity": "327f8ad51f879d2c"
+    },
+    {
+      "name": "multiple-tool-order-changed",
+      "distinctFrom": ["multiple-tools-and-calls"],
+      "system": "sys",
+      "tools": [
+        {
+          "name": "b",
+          "description": "second",
+          "parameters": "{\"type\":\"string\"}"
+        },
+        {
+          "name": "a",
+          "description": "first",
+          "parameters": "{\"type\":\"object\"}"
+        }
+      ],
+      "messages": [
+        {
+          "role": "toolCalls",
+          "calls": [
+            {
+              "id": "c1",
+              "name": "a",
+              "arguments": "{\"x\":1}"
+            },
+            {
+              "id": "c2",
+              "name": "b",
+              "arguments": "{\"y\":2}"
+            }
+          ]
+        }
+      ],
+      "identity": "1b97da0c0eb77a3f"
+    },
+    {
+      "name": "multiple-calls-order-changed",
+      "distinctFrom": ["multiple-tools-and-calls"],
+      "system": "sys",
+      "tools": [
+        {
+          "name": "a",
+          "description": "first",
+          "parameters": "{\"type\":\"object\"}"
+        },
+        {
+          "name": "b",
+          "description": "second",
+          "parameters": "{\"type\":\"string\"}"
+        }
+      ],
+      "messages": [
+        {
+          "role": "toolCalls",
+          "calls": [
+            {
+              "id": "c2",
+              "name": "b",
+              "arguments": "{\"y\":2}"
+            },
+            {
+              "id": "c1",
+              "name": "a",
+              "arguments": "{\"x\":1}"
+            }
+          ]
+        }
+      ],
+      "identity": "b946ed2e2ff735f9"
+    }
+  ]
+}

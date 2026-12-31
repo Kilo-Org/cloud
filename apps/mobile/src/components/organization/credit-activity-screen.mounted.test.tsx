@@ -103,15 +103,13 @@ vi.mock('@/lib/hooks/use-route-foreground-refresh', () => ({
 }));
 
 const trpc = vi.hoisted(() => {
-  const creditTransactionsPrefix = [
-    ['organizations', 'creditTransactionsPage', 'sentinel'],
-  ] as const;
+  const creditPrefix = [['organizations', 'creditTransactionsPage', 'sentinel']] as const;
   return {
-    creditTransactionsPrefix,
+    creditPrefix,
     proxy: {
       organizations: {
         creditTransactionsPage: {
-          pathFilter: () => ({ queryKey: creditTransactionsPrefix }),
+          pathFilter: () => ({ queryKey: creditPrefix }),
         },
       },
     },
@@ -318,7 +316,7 @@ describe('OrganizationCreditActivityScreen foreground refresh', () => {
 
     expect(useRouteForegroundRefresh).toHaveBeenCalledTimes(1);
     const [keys, options] = vi.mocked(useRouteForegroundRefresh).mock.calls[0] ?? [];
-    expect(keys).toEqual([trpc.creditTransactionsPrefix]);
+    expect(keys).toEqual([trpc.creditPrefix]);
     const onRefresh = options?.onRefresh;
     if (!onRefresh) {
       throw new Error('foreground refresh onRefresh handler not registered');
@@ -341,7 +339,7 @@ describe('OrganizationCreditActivityScreen foreground refresh', () => {
     // page-one reconcile asks for the start cursor once; a plain invalidation
     // over the cached page count would replay every retained page, and a no-op
     // handler would request nothing at all.
-    const creditPrefix = trpc.creditTransactionsPrefix;
+    const creditPrefix = trpc.creditPrefix;
     const creditQueryKey = [...creditPrefix, { input: { organizationId: 'org-1' } }] as const;
     const calls: number[] = [];
     const gate: { release?: () => void } = {};

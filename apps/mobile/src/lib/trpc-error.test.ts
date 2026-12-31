@@ -1,13 +1,35 @@
 import { CONTROL_PLANE_TIMEOUT_MESSAGE } from '@kilocode/app-shared/control-plane';
+import { GUARDRAILS_UNAVAILABLE_MESSAGE } from '@kilocode/app-shared/organizations';
 import { RequestDeadlineError } from '@kilocode/event-service';
 import { describe, expect, it } from 'vitest';
 
 import {
   isAccountBlockedTrpcError,
   isControlPlaneTimeout,
+  isGuardrailsUnavailableError,
+  isGuardrailsUnavailableRefusal,
+  isPermissionDeniedError,
   readTrpcServerMessage,
   trpcErrorVariant,
 } from '@/lib/trpc-error';
+
+describe('guardrails unavailable refusal', () => {
+  it('matches the shared refusal message only for FORBIDDEN', () => {
+    expect(isGuardrailsUnavailableRefusal('FORBIDDEN', GUARDRAILS_UNAVAILABLE_MESSAGE)).toBe(true);
+    expect(isGuardrailsUnavailableRefusal('UNAUTHORIZED', GUARDRAILS_UNAVAILABLE_MESSAGE)).toBe(
+      false
+    );
+    expect(isGuardrailsUnavailableRefusal('FORBIDDEN', 'Organization not found')).toBe(false);
+  });
+
+  it('classifies the refusal as unavailable rather than a permission loss', () => {
+    const refusal = {
+      shape: { data: { code: 'FORBIDDEN', message: GUARDRAILS_UNAVAILABLE_MESSAGE } },
+    };
+    expect(isGuardrailsUnavailableError(refusal)).toBe(true);
+    expect(isPermissionDeniedError(refusal)).toBe(false);
+  });
+});
 
 /** The shape the tRPC client rejects with once it has a server answer. */
 function trpcCode(code: string): unknown {

@@ -5,6 +5,7 @@ import {
   ENKRYPT_CONFIGURABLE_INPUT_DETECTOR_IDS,
   ENKRYPT_DETECTOR_LIMITS,
   ENKRYPT_PII_GROUPS,
+  GUARDRAILS_UNAVAILABLE_MESSAGE,
   ENKRYPT_REVISE_DETECTOR_ACTIONS,
   ENKRYPT_RULE_FRAMEWORKS,
   enkryptGuardrailsConfigKey,
@@ -37,6 +38,14 @@ describe('Enkrypt guardrail constants', () => {
       ENKRYPT_CONFIGURABLE_INPUT_DETECTOR_IDS.length
     );
     expect(new Set(ENKRYPT_PII_GROUPS).size).toBe(ENKRYPT_PII_GROUPS.length);
+  });
+});
+
+describe('GUARDRAILS_UNAVAILABLE_MESSAGE', () => {
+  it('publishes the canonical refusal message', () => {
+    expect(GUARDRAILS_UNAVAILABLE_MESSAGE).toBe(
+      'AI Guardrails is not available for this organization.'
+    );
   });
 });
 

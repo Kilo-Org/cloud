@@ -2,6 +2,10 @@ import * as z from 'zod';
 
 export type KiloEncryptOrganizationSettings = { kilo_encrypt?: boolean | null } | null | undefined;
 
+/** The refusal returned when an organization does not have AI Guardrails enabled. */
+export const GUARDRAILS_UNAVAILABLE_MESSAGE =
+  'AI Guardrails is not available for this organization.';
+
 /**
  * Whether Kilo admins granted the organization the AI Guardrails feature (`settings.kilo_encrypt`).
  * Off unless explicitly enabled.

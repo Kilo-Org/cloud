@@ -11,6 +11,7 @@ import { i18n } from '@/i18n';
 import { ROW_TARGET_CLASS } from '@/lib/a11y/tap-target';
 import { type SessionComputeCharges } from '@/lib/session-compute-total';
 import { type SessionContextInfo } from '@/lib/session-context-info';
+import { waitFor } from '@/test/render-with-providers';
 
 import { type SessionAutoApproveState } from './session-auto-approve';
 import { SessionContextSheet } from './session-context-sheet';
@@ -773,9 +774,7 @@ it('opens the changes route with only the session id', async () => {
     organizationId: '00000000-0000-4000-8000-000000000001',
   });
   pressByTestID(renderer, 'session-context-sheet-view-changes');
-  await act(async () => {
-    await Promise.resolve();
-  });
+  await waitFor(() => routerPush.mock.calls.length > 0);
   expect(routerPush).toHaveBeenCalledWith({
     pathname: '/(app)/session-changes/[session-id]',
     params: { 'session-id': 'ses-123' },
@@ -786,9 +785,7 @@ it('omits any route scope while the session row is unresolved', async () => {
   holder.utsUserId = 'fixture-user';
   const renderer = await mountSheet({ cloudAgentSessionId: undefined });
   pressByTestID(renderer, 'session-context-sheet-view-changes');
-  await act(async () => {
-    await Promise.resolve();
-  });
+  await waitFor(() => routerPush.mock.calls.length > 0);
   expect(routerPush).toHaveBeenCalledWith({
     pathname: '/(app)/session-changes/[session-id]',
     params: { 'session-id': 'ses-123' },

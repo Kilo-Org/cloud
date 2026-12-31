@@ -10,6 +10,7 @@ import { renderWithProviders, waitFor } from '@/test/render-with-providers';
 // session from one with a Cloud Agent.
 const requests = vi.hoisted(() => ({
   getWithRuntimeState: vi.fn(),
+  getWorktreeChanges: vi.fn(),
   fetchDiff: vi.fn(),
   webDiff: vi.fn(),
 }));
@@ -27,7 +28,12 @@ vi.mock('@/lib/session-ingest-diff', () => ({
 }));
 
 vi.mock('@/lib/trpc', () => ({
-  trpcClient: {},
+  trpcClient: {
+    cloudAgentNext: { getWorktreeChanges: { query: requests.getWorktreeChanges } },
+    organizations: {
+      cloudAgentNext: { getWorktreeChanges: { query: requests.getWorktreeChanges } },
+    },
+  },
   useTRPC: () => ({
     cliSessionsV2: {
       getWithRuntimeState: {
@@ -88,6 +94,8 @@ beforeEach(() => {
     organization_id: null,
     runtimeState: null,
   });
+  requests.getWorktreeChanges.mockReset();
+  requests.getWorktreeChanges.mockResolvedValue({ snapshot: null });
   requests.fetchDiff.mockReset();
   requests.webDiff.mockReset();
 });
@@ -195,6 +203,7 @@ describe('the change view of a personal session', () => {
     });
     await waitFor(() => holder.current?.cloudAgentSessionId === 'ca-1');
     expect(requests.fetchDiff).not.toHaveBeenCalled();
+    expect(requests.getWorktreeChanges).toHaveBeenCalledTimes(1);
   });
 
   it('keeps the Web read for a build without a UTS identity', async () => {

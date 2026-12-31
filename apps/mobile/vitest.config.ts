@@ -61,6 +61,7 @@ export default defineConfig({
             // pnpm patches modify packages at unchanged versions, which runtime
             // package tracking cannot detect. Globs resolve from this config root.
             '**': [
+              '../../config/env/targets.yaml',
               '../../patches/**',
               '../../pnpm-workspace.yaml',
               '.env',

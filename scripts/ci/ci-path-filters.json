@@ -94,6 +94,7 @@
   "mobile_diagram_host": [
     ".github/actions/ci-tools/**",
     "apps/mobile/src/components/agents/markdown-mermaid*",
+    "apps/mobile/src/components/agents/mermaid-host-protocol.ts",
     "apps/mobile/assets/vendor/mermaid-*",
     "apps/web/tests/mobile-mermaid-host/**",
     "apps/web/playwright.mobile-mermaid.config.ts",

@@ -744,6 +744,15 @@ test('a setup-only change selects jobs with independent install filters', () => 
   assert.deepEqual(JSON.parse(outputs.uts_postgres_suites), ['migration-gate']);
 });
 
+test('a change to the shared mermaid host protocol runs the diagram host job', () => {
+  const outputs = evaluateFilters({
+    changedFiles: ['apps/mobile/src/components/agents/mermaid-host-protocol.ts'],
+    baseValid: true,
+    eventName: 'pull_request',
+  });
+  assert.equal(outputs.mobile_diagram_host, 'true');
+});
+
 test('a change to the web Jest config alone runs the wiring suites that hold these guards', () => {
   for (const eventName of ['pull_request', 'merge_group', 'push']) {
     assert.equal(

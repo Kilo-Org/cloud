@@ -262,11 +262,11 @@ export const MarkdownMermaid = memo(function MarkdownMermaid({
   // What the page should be painting. The load handler and the color effect both
   // read it, so the injection that follows a load carries the colors in effect by
   // then instead of the ones a prop had while the page was loading.
-  const wantedRender = useRef({
-    source,
-    dark,
-    background: palette.diagramSurface,
-    themeVariables,
+  const wantedRender = useRef<RenderState>({
+    [RENDER_STATE_KEY.SOURCE]: source,
+    [RENDER_STATE_KEY.DARK]: dark,
+    [RENDER_STATE_KEY.BACKGROUND]: palette.diagramSurface,
+    [RENDER_STATE_KEY.THEME_VARIABLES]: themeVariables,
   });
   // The source whose diagram the loaded page is drawing, or `null` while the
   // page is loading or has failed. A color change may redraw a loaded page; a
@@ -333,7 +333,12 @@ export const MarkdownMermaid = memo(function MarkdownMermaid({
   // changes, instead of reloading it: the vendored script is then read once per
   // diagram rather than once per palette change.
   useEffect(() => {
-    wantedRender.current = { source, dark, background: palette.diagramSurface, themeVariables };
+    wantedRender.current = {
+      [RENDER_STATE_KEY.SOURCE]: source,
+      [RENDER_STATE_KEY.DARK]: dark,
+      [RENDER_STATE_KEY.BACKGROUND]: palette.diagramSurface,
+      [RENDER_STATE_KEY.THEME_VARIABLES]: themeVariables,
+    };
     if (loadedSource.current === source) {
       injectWantedRender();
     }

@@ -43,8 +43,8 @@ describe('migrateLocalDatabase', () => {
   it('creates current partitions beyond the migration snapshots', async () => {
     const client = new Client();
     const statements: string[] = [];
-    client.query = jest.fn().mockImplementation(async ({ text }: QueryConfig) => {
-      statements.push(text);
+    client.query = jest.fn().mockImplementation(async (query: string | QueryConfig) => {
+      statements.push(typeof query === 'string' ? query : query.text);
       return { rows: [] };
     });
     jest.useFakeTimers({ now: new Date('2027-01-15T12:00:00Z') });

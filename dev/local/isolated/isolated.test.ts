@@ -73,6 +73,9 @@ async function freePorts(count: number): Promise<number[]> {
 void test('offset collision checks and loopback origin validation', () => {
   assert.equal(offsetCollidesWithBasePorts(10), true);
   assert.equal(offsetCollidesWithBasePorts(100), true);
+  assert.equal(offsetCollidesWithBasePorts(1010), true);
+  assert.equal(offsetCollidesWithBasePorts(18), true);
+  assert.equal(offsetsCollide(200, 1210), true);
   assert.equal(offsetCollidesWithBasePorts(200), false);
   assert.equal(offsetsCollide(100, 200), true);
   assert.equal(offsetsCollide(300, 310), true);

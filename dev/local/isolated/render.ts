@@ -58,6 +58,11 @@ export function buildToolEnv(parentEnv: NodeJS.ProcessEnv = process.env): Record
     'DOCKER_TLS',
     'DOCKER_TLS_VERIFY',
     'DOCKER_DEFAULT_PLATFORM',
+    'KILO_TURBOPACK_MEMORY_EVICTION',
+    'KILO_DOCKER_CGROUP',
+    'KILO_STARTUP_REAL_DOCKER',
+    'WRANGLER_DOCKER_BIN',
+    'WRANGLER_CI_OVERRIDE_NETWORK_MODE_HOST',
   ]) {
     const value = parentEnv[key];
     if (value !== undefined) env[key] = value;

@@ -1,14 +1,10 @@
 import { resolve } from 'node:path';
 import { fileURLToPath, URL } from 'node:url';
-import { z } from 'zod';
+import { readLocalPortOffset } from '../port-offset';
 
-const portOffsetSchema = z.coerce.number().int().min(0).max(5000);
+export { readLocalPortOffset };
+
 const LOCAL_HOST = 'localhost';
-
-export function readLocalPortOffset(env: Record<string, string | undefined> = process.env): number {
-  const offset = env.KILO_PORT_OFFSET;
-  return offset === 'auto' ? 0 : portOffsetSchema.parse(offset ?? 0);
-}
 
 export function localServiceOrigin(port: number, offset: number): string {
   return `http://${LOCAL_HOST}:${port + offset}`;
@@ -22,7 +18,7 @@ export type LocalAuthOrigins = {
   identityDbPort: number;
 };
 
-export function localAuthOrigins(offset: number): LocalAuthOrigins {
+export function localAuthOrigins(offset: number = readLocalPortOffset()): LocalAuthOrigins {
   return {
     stsOrigin: localServiceOrigin(8825, offset),
     managerOrigin: localServiceOrigin(8826, offset),
@@ -65,5 +61,3 @@ export function identityRolePasswords(
 }
 
 export const authDir = localAuthDir();
-export const { stsOrigin, managerOrigin, utsOrigin, feedOrigin } =
-  localAuthOrigins(readLocalPortOffset());

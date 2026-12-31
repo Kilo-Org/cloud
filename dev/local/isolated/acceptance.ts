@@ -276,7 +276,7 @@ async function main(): Promise<void> {
   }
 }
 
-if (import.meta.main) {
+if (process.argv[1] && resolve(process.argv[1]) === import.meta.filename) {
   void main().catch(error => {
     console.error(error);
     process.exitCode = 1;

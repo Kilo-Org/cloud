@@ -4,7 +4,7 @@ import os from 'node:os';
 import path from 'node:path';
 import test from 'node:test';
 
-import { authDir, readLocalPortOffset } from './auth/paths';
+import { authDir, localAuthOrigins, readLocalPortOffset } from './auth/paths';
 import { rewriteLocalBasePorts } from './local-ports';
 import {
   applyPortOffset,
@@ -42,8 +42,7 @@ test('never assigns default ports to a secondary worktree', () => {
   assert.equal(computePortOffset({ explicit: 'auto', isPrimary: false, slug: 'd' }), 5000);
 });
 
-test('auth accepts auto before the CLI resolves the numeric session offset', () => {
-  assert.equal(readLocalPortOffset({ KILO_PORT_OFFSET: 'auto' }), 0);
+void test('auth validates explicit session offsets', () => {
   assert.equal(readLocalPortOffset({ KILO_PORT_OFFSET: '5000' }), 5000);
   assert.throws(() => readLocalPortOffset({ KILO_PORT_OFFSET: '5001' }));
   assert.throws(() => readLocalPortOffset({ KILO_PORT_OFFSET: 'invalid' }));
@@ -113,21 +112,34 @@ test('an explicit port offset beats the persisted manifest offset', () => {
   );
 });
 
-test('reads the persisted offset back from the running-stack manifest', () => {
+void test('standalone auth follows the manifest and then the offset selected by a re-probe', () => {
   const dir = fs.mkdtempSync(path.join(os.tmpdir(), 'kilo-manifest-'));
   try {
     const manifestPath = path.join(dir, 'dev', 'logs', 'manifest.json');
     fs.mkdirSync(path.dirname(manifestPath), { recursive: true });
+    fs.writeFileSync(manifestPath, '{"portOffset":"garbage"}');
+    assert.equal(readPersistedPortOffset(dir), undefined);
+    assert.equal(readPersistedPortOffset(path.join(dir, 'missing')), undefined);
+
     fs.writeFileSync(
       manifestPath,
       JSON.stringify({ session: 'kilo-dev', portOffset: 700, services: [] })
     );
     assert.equal(readPersistedPortOffset(dir), 700);
+    assert.equal(readLocalPortOffset({}, dir), 700);
+    assert.equal(readLocalPortOffset({ KILO_PORT_OFFSET: 'auto' }, dir), 700);
 
-    fs.writeFileSync(manifestPath, '{"portOffset":"garbage"}');
-    assert.equal(readPersistedPortOffset(dir), undefined);
-
-    assert.equal(readPersistedPortOffset(path.join(dir, 'missing')), undefined);
+    writePersistedPortOffset(dir, 900);
+    assert.deepEqual(localAuthOrigins(readLocalPortOffset({ KILO_PORT_OFFSET: 'auto' }, dir)), {
+      stsOrigin: 'http://localhost:9725',
+      managerOrigin: 'http://localhost:9726',
+      utsOrigin: 'http://localhost:9700',
+      feedOrigin: 'http://localhost:9701',
+      identityDbPort: 56332,
+    });
+    assert.equal(readLocalPortOffset({}, dir), 900);
+    assert.equal(readLocalPortOffset({ KILO_PORT_OFFSET: '0' }, dir), 0);
+    assert.equal(readLocalPortOffset({ KILO_PORT_OFFSET: '1200' }, dir), 1200);
   } finally {
     fs.rmSync(dir, { recursive: true, force: true });
   }

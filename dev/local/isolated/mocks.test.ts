@@ -1,4 +1,5 @@
 import assert from 'node:assert/strict';
+import { spawnSync } from 'node:child_process';
 import { once } from 'node:events';
 import { mkdir, mkdtemp, rm, writeFile } from 'node:fs/promises';
 import { request, type IncomingMessage } from 'node:http';
@@ -15,6 +16,23 @@ const mockInput = {
   apiToken: 'mock-token',
   stripeWebhookSecret: 'mock-webhook-secret',
 };
+
+void test('direct acceptance invocation requires a runtime bundle', () => {
+  const result = spawnSync(
+    process.execPath,
+    ['--import', 'tsx', join(import.meta.dirname, 'acceptance.ts')],
+    {
+      env: { PATH: process.env.PATH },
+      encoding: 'utf8',
+      timeout: 15_000,
+    }
+  );
+  assert.equal(result.status, 1);
+  assert.match(
+    result.stderr,
+    /KILO_ACCEPTANCE_BUNDLE must point at a verified local runtime bundle/
+  );
+});
 
 async function mocksFor(t: TestContext): Promise<BoundaryMocks> {
   const mocks = await startBoundaryMocks(mockInput);

@@ -46,10 +46,12 @@ void test('Next generates project files in each instance without touching shared
     mkdirSync(join(worktreeRoot, dir), { recursive: true });
   }
   writeFileSync(join(app, 'tsconfig.json'), '{}');
+  writeFileSync(join(app, '.env'), 'POSTGRES_CONNECT_TIMEOUT=30');
   writeFileSync(join(app, '.env.local'), '');
   for (const stateRoot of [join(worktreeRoot, 'a'), join(worktreeRoot, 'b')]) {
     const directory = prepareNextApp({ worktreeRoot, stateRoot }, 'web');
     assert.equal(readFileSync(join(directory, 'tsconfig.json'), 'utf8'), '{}');
+    assert.equal(readFileSync(join(directory, '.env'), 'utf8'), 'POSTGRES_CONNECT_TIMEOUT=30');
     assert.ok(!existsSync(join(directory, '.env.local')));
     writeFileSync(join(directory, 'tsconfig.json'), stateRoot);
     writeFileSync(join(directory, 'next-env.d.ts'), stateRoot);
@@ -96,11 +98,98 @@ void test('crash recovery verifies an orphaned listener in its wrapper group and
   assert.equal(readFileSync(service.logPath, 'utf8').trim(), 'isolated');
   assert.equal(await probeHttp(service.origin), true);
   assert.deepEqual(JSON.parse(readFileSync(join(plan.root, 'pids.json'), 'utf8')), runtime);
+
+  const sibling = startLongRunning({
+    name: 'sibling',
+    cwd: plan.root,
+    command: process.execPath,
+    args: ['-e', 'setInterval(() => {}, 60000)'],
+    env: {},
+    logPath: join(plan.logsDir, 'sibling.log'),
+    port: plan.ports.uts,
+    origin: plan.origins.uts,
+  });
+  t.after(() => {
+    if (sibling.child.signalCode === null) sibling.child.kill('SIGKILL');
+  });
+  recordService(plan.root, runtime, sibling);
+  const siblingExit = once(sibling.child, 'exit');
+  const path = process.env.PATH;
+  writeFileSync(join(worktreeRoot, 'lsof'), '#!/bin/sh\nexit 1\n', { mode: 0o700 });
+  try {
+    process.env.PATH = `${worktreeRoot}:${path}`;
+    await assert.rejects(stopServiceGroups(runtime), (error: unknown) => {
+      assert.ok(error instanceof AggregateError);
+      assert.match(error.errors[0].message, /Cannot verify the listener/);
+      return true;
+    });
+  } finally {
+    process.env.PATH = path;
+  }
+  assert.deepEqual(await siblingExit, [null, 'SIGTERM']);
+  assert.equal(await probeHttp(service.origin), true);
   await stopServiceGroups(runtime, 100);
   assert.equal(await probeHttp(service.origin), false);
   const owner = { ...plan, ownerToken: plan.secrets.ownershipToken };
   await cleanupIsolatedInstance(owner);
   await cleanupIsolatedInstance(owner);
+  assert.ok(!existsSync(plan.leasePath));
+});
+
+void test('interrupted startup releases an owned lease without deleting malformed recovery records', async t => {
+  const worktreeRoot = worktree(t);
+  const bundleDir = await tempBundle(worktreeRoot);
+  for (const file of [undefined, 'connection.json', 'pids.json']) {
+    const plan = await planIsolatedEnvironment({ worktreeRoot, bundleDir });
+    writeIsolatedPlanFiles(plan);
+    if (file === 'pids.json') writeConnectionDescriptor(plan);
+    if (file) writeFileSync(join(plan.root, file), '{');
+    const owner = { ...plan, ownerToken: plan.secrets.ownershipToken };
+    await assert.rejects(cleanupIsolatedInstance(owner), file ? SyntaxError : { code: 'ENOENT' });
+    assert.ok(existsSync(plan.ownershipPath));
+    assert.ok(!existsSync(plan.leasePath));
+  }
+});
+
+void test('missing-root cleanup releases only a lease authenticated by the original token', async t => {
+  const worktreeRoot = worktree(t);
+  const bundleDir = await tempBundle(worktreeRoot);
+  const input = { worktreeRoot, bundleDir, instanceId: 'iso-retry' };
+  const plan = await planIsolatedEnvironment(input);
+  const owner = { ...plan, ownerToken: plan.secrets.ownershipToken };
+  await cleanupIsolatedInstance({ ...owner, ownerToken: 'wrong' });
+  assert.ok(existsSync(plan.leasePath));
+  await cleanupIsolatedInstance(owner);
+  assert.ok(!existsSync(plan.leasePath));
+  const next = await planIsolatedEnvironment({ ...input, portOffset: plan.portOffset });
+  await cleanupIsolatedInstance(owner);
+  assert.ok(existsSync(next.leasePath));
+  await cleanupIsolatedInstance({ ...next, ownerToken: next.secrets.ownershipToken });
+  assert.ok(!existsSync(next.leasePath));
+});
+
+void test('a lease release failure leaves the owned root available for retry', async t => {
+  const worktreeRoot = worktree(t);
+  const plan = await planIsolatedEnvironment({
+    worktreeRoot,
+    bundleDir: await tempBundle(worktreeRoot),
+  });
+  writeIsolatedPlanFiles(plan);
+  writeConnectionDescriptor(plan);
+  writeFileSync(
+    join(plan.root, 'pids.json'),
+    JSON.stringify({ dockerStarted: false, processes: [] })
+  );
+  const owner = { ...plan, ownerToken: plan.secrets.ownershipToken };
+  const lease = readFileSync(plan.leasePath);
+  rmSync(plan.leasePath);
+  mkdirSync(plan.leasePath);
+  await assert.rejects(cleanupIsolatedInstance(owner), /Expected a regular lease file/);
+  assert.ok(existsSync(plan.ownershipPath));
+  rmSync(plan.leasePath, { recursive: true });
+  writeFileSync(plan.leasePath, lease);
+  await cleanupIsolatedInstance(owner);
+  assert.ok(!existsSync(plan.root));
   assert.ok(!existsSync(plan.leasePath));
 });
 

@@ -8,6 +8,8 @@ import {
   mkdirSync,
   openSync,
   readFileSync,
+  readdirSync,
+  readlinkSync,
   renameSync,
   rmSync,
   symlinkSync,
@@ -21,8 +23,10 @@ import { readRuntimeLocalStateVars } from '../../../services/cloud-agent-next/sc
 import { startBoundaryMocks, type BoundaryMocks } from './mocks';
 import {
   assertOwnsRoot,
+  DescriptorOwnershipError,
   planIsolatedEnvironment,
   readOwnedConnectionDescriptor,
+  releaseMissingRootLease,
   releasePortOffsetLease,
   writeConnectionDescriptor,
   writeIsolatedPlanFiles,
@@ -212,6 +216,7 @@ export function prepareNextApp(
   const directory = join(plan.stateRoot, 'apps', app);
   mkdirSync(directory, { recursive: true, mode: 0o700 });
   copyFileSync(join(source, 'tsconfig.json'), join(directory, 'tsconfig.json'));
+  if (app === 'web') symlinkSync(join(source, '.env'), join(directory, '.env'));
   // Turbopack resolves symlinked src/app routes back to the shared project's type files.
   cpSync(join(source, 'src'), join(directory, 'src'), {
     recursive: true,
@@ -380,64 +385,120 @@ export function recordService(root: string, record: RuntimeRecord, service: Runn
   }
 }
 
+function groupOwnsListener(group: Map<number, string>, port: number): boolean {
+  const listeners = spawnSync('lsof', ['-nP', `-iTCP:${port}`, '-sTCP:LISTEN', '-t'], {
+    env: buildToolEnv(),
+    encoding: 'utf8',
+    timeout: 5000,
+  });
+  if (listeners.status === 1) return false;
+  if (listeners.status === 0) {
+    return listeners.stdout
+      .trim()
+      .split(/\s+/)
+      .some(pid => group.has(Number(pid)));
+  }
+  if (
+    process.platform !== 'linux' ||
+    !listeners.error ||
+    !('code' in listeners.error) ||
+    listeners.error.code !== 'ENOENT'
+  ) {
+    throw (
+      listeners.error ??
+      new Error(`Listener lookup failed for port ${port}: ${listeners.status ?? listeners.signal}`)
+    );
+  }
+
+  // Minimal Linux runners lack lsof. Match the listening socket inode, not just the open port.
+  const sockets = new Set<string>();
+  for (const table of ['/proc/net/tcp', '/proc/net/tcp6']) {
+    if (!existsSync(table)) continue;
+    for (const line of readFileSync(table, 'utf8').split('\n')) {
+      const fields = line.trim().split(/\s+/);
+      if (fields[3] === '0A' && Number.parseInt(fields[1].split(':')[1], 16) === port) {
+        sockets.add(`socket:[${fields[9]}]`);
+      }
+    }
+  }
+  for (const pid of group.keys()) {
+    const dir = `/proc/${pid}/fd`;
+    if (!existsSync(dir)) continue;
+    for (const fd of readdirSync(dir)) {
+      try {
+        if (sockets.has(readlinkSync(join(dir, fd)))) return true;
+      } catch (error) {
+        if (!(error instanceof Error && 'code' in error && error.code === 'ENOENT')) throw error;
+      }
+    }
+  }
+  return false;
+}
+
 export async function stopServiceGroups(record: RuntimeRecord, graceMs = 8000): Promise<void> {
   if (!record.processes.length) return;
   const groups = processGroups();
+  const failures: unknown[] = [];
   let owned = record.processes.filter(({ pid, port, startedAt }) => {
-    const group = groups.get(pid);
-    if (!group) return false;
-    if (group.has(process.pid)) throw new Error('Refusing to stop the current process group');
-    if (group.has(pid)) {
-      if (group.get(pid) !== startedAt) throw new Error(`Process group ${pid} was reused`);
-    } else {
-      // A detached wrapper can exit before its Wrangler/workerd listener.
-      const listeners = execFileSync('lsof', ['-nP', `-iTCP:${port}`, '-sTCP:LISTEN', '-t'], {
-        env: buildToolEnv(),
-        encoding: 'utf8',
-        timeout: 5000,
-      });
-      if (
-        !listeners
-          .trim()
-          .split(/\s+/)
-          .some(listener => group.has(Number(listener)))
-      ) {
+    try {
+      const group = groups.get(pid);
+      if (!group) return false;
+      if (group.has(process.pid)) throw new Error('Refusing to stop the current process group');
+      if (group.has(pid)) {
+        if (group.get(pid) !== startedAt) throw new Error(`Process group ${pid} was reused`);
+      } else if (!groupOwnsListener(group, port)) {
         throw new Error(`Cannot verify the listener for process group ${pid}`);
       }
+      return true;
+    } catch (error) {
+      failures.push(error);
+      return false;
     }
-    return true;
   });
   for (const [signal, timeout] of [
     ['SIGTERM', graceMs],
     ['SIGKILL', 2000],
   ] as const) {
-    for (const { pid } of owned) signalGroup(pid, signal);
+    if (!owned.length) break;
+    for (const { pid } of owned) {
+      try {
+        signalGroup(pid, signal);
+      } catch (error) {
+        failures.push(error);
+      }
+    }
     const deadline = Date.now() + timeout;
     while (Date.now() < deadline) {
       const current = processGroups();
-      for (const { pid, startedAt } of owned) {
+      owned = owned.filter(({ pid, startedAt }) => {
         const leader = current.get(pid)?.get(pid);
-        if (leader && leader !== startedAt) throw new Error(`Process group ${pid} was reused`);
-      }
-      owned = owned.filter(({ pid }) => current.has(pid));
-      if (!owned.length) return;
+        if (leader && leader !== startedAt) {
+          failures.push(new Error(`Process group ${pid} was reused`));
+          return false;
+        }
+        return current.has(pid);
+      });
+      if (!owned.length) break;
       await delay(100);
     }
   }
-  throw new Error('Isolated service processes are still running after SIGKILL');
+  if (owned.length)
+    failures.push(new Error('Isolated service processes are still running after SIGKILL'));
+  if (failures.length) throw new AggregateError(failures, 'Failed to stop isolated service groups');
 }
 
 type CleanupInput = { worktreeRoot: string; root: string; instanceId: string; ownerToken: string };
 
 async function teardown(
   owner: CleanupInput,
-  descriptor: ConnectionDescriptor,
-  runtime: RuntimeRecord,
-  mocks?: BoundaryMocks
+  live?: { descriptor: ConnectionDescriptor; runtime: RuntimeRecord; mocks?: BoundaryMocks }
 ): Promise<void> {
-  const { worktreeRoot, root, instanceId, portOffset } = descriptor;
+  const ownership = assertOwnsRoot(owner);
+  const { worktreeRoot, root, instanceId } = owner;
+  const { portOffset } = ownership;
+  let release = true;
   try {
-    assertOwnsRoot(owner);
+    const { descriptor, runtime, mocks } = live ?? recoverInstance(owner);
     const steps: Array<() => void | Promise<void>> = [() => stopServiceGroups(runtime)];
     if (mocks) steps.push(() => mocks.close());
     if (runtime.dockerStarted) {
@@ -455,18 +516,29 @@ async function teardown(
       }
     }
     if (failures.length) throw new AggregateError(failures, `Failed to clean up ${instanceId}`);
-    assertOwnsRoot(owner);
-    rmSync(root, { recursive: true });
+  } catch (error) {
+    // A conflicting descriptor is not evidence of an interrupted write by this owner.
+    if (error instanceof DescriptorOwnershipError) release = false;
+    throw error;
   } finally {
-    releasePortOffsetLease({
-      worktreeRoot,
-      root,
-      instanceId,
-      portOffset,
-      descriptor,
-      leasePath: join(worktreeRoot, '.wrangler', 'isolated', 'leases', `offset-${portOffset}.json`),
-    });
+    if (release)
+      releasePortOffsetLease({
+        worktreeRoot,
+        root,
+        instanceId,
+        portOffset,
+        descriptor: ownership,
+        leasePath: join(
+          worktreeRoot,
+          '.wrangler',
+          'isolated',
+          'leases',
+          `offset-${portOffset}.json`
+        ),
+      });
   }
+  assertOwnsRoot(owner);
+  rmSync(root, { recursive: true });
 }
 
 export async function startIsolatedEnvironment(input: {
@@ -501,7 +573,7 @@ export async function startIsolatedEnvironment(input: {
   const certsDir = join(plan.root, 'certs');
   let stopping: Promise<void> | undefined;
   const stop = () => {
-    stopping ??= teardown(owner, plan.descriptor, runtime, mocks).catch(error => {
+    stopping ??= teardown(owner, { descriptor: plan.descriptor, runtime, mocks }).catch(error => {
       stopping = undefined;
       throw error;
     });
@@ -936,12 +1008,7 @@ export async function startIsolatedEnvironment(input: {
   }
 }
 
-/**
- * Stops an instance using only its root record, for callers that no longer hold the process
- * handles (or a second cleanup pass after a crash). Refuses roots whose ownership doesn't match.
- */
-export async function cleanupIsolatedInstance(input: CleanupInput): Promise<void> {
-  if (!existsSync(input.root)) return;
+function recoverInstance(input: CleanupInput) {
   const descriptor = readOwnedConnectionDescriptor(input);
   const runtime = runtimeRecord.parse(
     JSON.parse(readFileSync(join(input.root, 'pids.json'), 'utf8'))
@@ -949,5 +1016,13 @@ export async function cleanupIsolatedInstance(input: CleanupInput): Promise<void
   if (runtime.processes.some(({ port }) => !Object.values(descriptor.ports).includes(port))) {
     throw new Error('Recorded process does not belong to this instance');
   }
-  await teardown(input, descriptor, runtime);
+  return { descriptor, runtime, mocks: undefined };
+}
+
+export async function cleanupIsolatedInstance(input: CleanupInput): Promise<void> {
+  if (!existsSync(input.root)) {
+    releaseMissingRootLease(input);
+    return;
+  }
+  await teardown(input);
 }

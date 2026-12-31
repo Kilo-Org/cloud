@@ -45,6 +45,11 @@ void test('isolated children inherit tooling but not parent credentials or deplo
     PNPM_HOME: '/local/pnpm',
     DOCKER_HOST: 'unix:///local/docker.sock',
     DOCKER_CONTEXT: 'local',
+    KILO_TURBOPACK_MEMORY_EVICTION: 'full',
+    KILO_DOCKER_CGROUP: '/local/cgroup',
+    KILO_STARTUP_REAL_DOCKER: '/usr/bin/docker',
+    WRANGLER_DOCKER_BIN: '/local/bin/sandbox-docker.cjs',
+    WRANGLER_CI_OVERRIDE_NETWORK_MODE_HOST: '1',
   };
   const excluded = [
     'VERCEL',

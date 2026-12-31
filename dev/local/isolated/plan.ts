@@ -1,4 +1,4 @@
-import { randomBytes } from 'node:crypto';
+import { createHash, randomBytes } from 'node:crypto';
 import { connect, createServer } from 'node:net';
 import {
   existsSync,
@@ -13,6 +13,7 @@ import {
 import { basename, dirname, join, relative, resolve, isAbsolute } from 'node:path';
 import { isDeepStrictEqual } from 'node:util';
 import { z } from 'zod';
+import { LOCAL_BASE_PORTS } from '../local-ports';
 import { withProcessLock } from '../process-lock';
 import {
   expectedSandboxRuntimeVersions,
@@ -60,7 +61,7 @@ export const ISOLATED_MOCK_SERVICES = {
 export type IsolatedMockServiceName = keyof typeof ISOLATED_MOCK_SERVICES;
 
 const basePorts = { ...ISOLATED_BASE_PORTS, ...ISOLATED_MOCK_SERVICES };
-const basePortValues = Object.values(basePorts);
+const basePortValues = [...new Set([...LOCAL_BASE_PORTS, ...Object.values(basePorts)])];
 const basePortDifferences = new Set<number>(
   basePortValues.flatMap(left => basePortValues.map(right => Math.abs(left - right)))
 );
@@ -346,6 +347,7 @@ const leaseRecordSchema = z
     instanceId: instanceIdSchema,
     root: z.string().min(1),
     pid: z.number().int().positive().max(2_147_483_647).optional(),
+    ownerDigest: z.string().length(64).optional(),
     createdAt: z.string().datetime(),
   })
   .strict();
@@ -447,6 +449,7 @@ export async function claimPortOffsetLease(input: {
   instanceId: string;
   root: string;
   preferredOffset?: number;
+  ownerToken?: string;
 }): Promise<{ offset: number; leasePath: string; createdAt: string }> {
   assertSafeInstanceRoot(input.worktreeRoot, input.root);
   if (existsSync(input.root)) throw new Error(`Instance root already exists: ${input.root}`);
@@ -498,6 +501,8 @@ export async function claimPortOffsetLease(input: {
           instanceId: input.instanceId,
           root: input.root,
           pid: process.pid,
+          ownerDigest:
+            input.ownerToken && createHash('sha256').update(input.ownerToken).digest('hex'),
           createdAt: new Date().toISOString(),
         };
         writeFileSync(leasePath, `${JSON.stringify(record)}\n`, { flag: 'wx', mode: 0o600 });
@@ -548,6 +553,25 @@ export function releasePortOffsetLease(plan: LeaseOwner): void {
   });
 }
 
+// The root and its ownership record may already be gone after an interrupted teardown.
+export function releaseMissingRootLease(input: RootOwner): void {
+  assertSafeInstanceRoot(input.worktreeRoot, input.root);
+  if (!existsSync(leasesDirectory(input.worktreeRoot))) return;
+  const digest = createHash('sha256').update(input.ownerToken).digest('hex');
+  withLeaseLock(input.worktreeRoot, dir => {
+    if (existsSync(input.root)) return;
+    for (const { path, record } of readLeases(dir)) {
+      if (
+        record?.root === input.root &&
+        record.instanceId === input.instanceId &&
+        record.ownerDigest === digest
+      ) {
+        unlinkSync(path);
+      }
+    }
+  });
+}
+
 function environmentNames(instanceId: string): EnvironmentNames {
   const shortId = instanceId.slice(-8);
   const composeProject = instanceId.replace(/^iso-/, 'kilo-iso-').slice(0, 63);
@@ -586,11 +610,13 @@ export async function planIsolatedEnvironment(input: {
     input.instanceId ?? `iso-${instanceSlug(input.label)}-${randomBytes(4).toString('hex')}`
   );
   const root = input.root ?? join(worktreeRoot, '.wrangler', 'isolated', instanceId);
+  const secrets = generateSecrets();
   const lease = await claimPortOffsetLease({
     worktreeRoot,
     instanceId,
     root,
     preferredOffset: input.portOffset,
+    ownerToken: secrets.ownershipToken,
   });
   const portOffset = lease.offset;
 
@@ -623,7 +649,6 @@ export async function planIsolatedEnvironment(input: {
   for (const [name, origin] of Object.entries(origins)) assertLoopbackOrigin(origin, name);
 
   const names = environmentNames(instanceId);
-  const secrets = generateSecrets();
   const stateRoot = join(root, 'state');
   const createdAt = lease.createdAt;
   const deviations = [...DECLARED_ISOLATED_DEVIATIONS];
@@ -756,6 +781,8 @@ export function assertOwnsRoot(input: RootOwner): OwnershipRecord {
   return record;
 }
 
+export class DescriptorOwnershipError extends Error {}
+
 export function readOwnedConnectionDescriptor(input: RootOwner): ConnectionDescriptor {
   const owner = assertOwnsRoot(input);
   const descriptor = readConnectionDescriptor(join(input.root, 'connection.json'));
@@ -772,7 +799,7 @@ export function readOwnedConnectionDescriptor(input: RootOwner): ConnectionDescr
     !isDeepStrictEqual(descriptor.names, environmentNames(owner.instanceId)) ||
     !isDeepStrictEqual(descriptor.ports, shiftedPorts(owner.portOffset))
   ) {
-    throw new Error(
+    throw new DescriptorOwnershipError(
       `Refusing to clean up ${input.root}: connection descriptor does not match ownership`
     );
   }

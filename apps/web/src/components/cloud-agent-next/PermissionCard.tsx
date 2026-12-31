@@ -100,7 +100,11 @@ export function PermissionCard({
         )}
 
         {/* Error */}
-        {error && <div className="text-xs text-red-500">{error}</div>}
+        {error && (
+          <div role="alert" className="text-xs text-red-500">
+            {error}
+          </div>
+        )}
 
         {/* Action buttons */}
         <div className="flex items-center gap-2">

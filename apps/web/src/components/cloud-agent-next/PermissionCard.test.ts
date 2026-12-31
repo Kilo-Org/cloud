@@ -187,8 +187,11 @@ describe('PermissionCard display text', () => {
       button => button.textContent === 'Allow Once'
     );
     if (!button) throw new Error('Allow Once button missing');
+    expect(dom.container.querySelector('[role="alert"]')).toBeNull();
     await act(async () => button.click());
     expect(respondToPermission).toHaveBeenCalledWith('perm_1', 'once');
+    const alert = dom.container.querySelector('[role="alert"]');
+    expect(alert?.textContent).toContain(message);
     expect(dom.container.textContent).toContain(message);
     expect(dom.container.textContent).toContain('git status');
     expect(button.disabled).toBe(false);

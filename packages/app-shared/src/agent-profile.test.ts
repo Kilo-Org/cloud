@@ -12,6 +12,8 @@ import {
   dedupeCustomModeOptions,
   DIRECT_CLOUD_AGENT_MODES,
   ensureSelectedCustomModeOption,
+  formatMcpCommand,
+  formatMcpRecord,
   INSTRUCTION_NAME_PATTERN,
   INTERNAL_CLOUD_AGENT_MODES,
   isAgentVisibleInPicker,
@@ -45,9 +47,12 @@ import {
   MAX_SKILL_NAME_LENGTH,
   mcpLocalConfigInputSchema,
   mcpServerFullInputSchema,
+  MASKED_SECRET_VALUE,
   mergePermissions,
   parseSkillFrontmatter,
   normalizeLegacyAgentMode,
+  parseMcpCommand,
+  parseMcpRecord,
   PERMISSION_TOOLS,
   readDisabledTools,
   readWholeToolAction,
@@ -58,6 +63,7 @@ import {
   type PermissionTool,
   type ProfileSelectorProfile,
   validateInstructionName,
+  validateMcpUrl,
 } from './agent-profile';
 
 describe('config import contract', () => {
@@ -474,6 +480,35 @@ describe('MCP server input contract', () => {
     expect(badName.error?.issues[0]?.message).toBe(
       'Name must contain only letters, numbers, underscores, and dashes'
     );
+  });
+
+  it('validates remote URLs with the canonical schema and form error order', () => {
+    expect(validateMcpUrl('  ')).toBe('url-required');
+    expect(validateMcpUrl('not a url')).toBe('url-invalid');
+    expect(validateMcpUrl('https://example.com:99999/mcp')).toBe('url-invalid');
+    expect(validateMcpUrl(`https://example.com/${'a'.repeat(2048)}`)).toBe('url-too-long');
+    expect(validateMcpUrl(' https://example.com/mcp ')).toBeNull();
+  });
+
+  it('round-trips MCP command arguments including empty, quoted, and escaped values', () => {
+    const parts = ['tool', '--label=foo bar', 'say "hi"', '', String.raw`C:\path\to`];
+    expect(parseMcpCommand(formatMcpCommand(parts))).toEqual(parts);
+    expect(parseMcpCommand('  npx   @example/mcp  --flag ')).toEqual([
+      'npx',
+      '@example/mcp',
+      '--flag',
+    ]);
+  });
+
+  it('parses and formats masked MCP JSON records', () => {
+    expect(parseMcpRecord('   ')).toEqual({ ok: true, value: undefined });
+    expect(parseMcpRecord('{"PORT":8080}').ok).toBe(false);
+    expect(parseMcpRecord('[]').ok).toBe(false);
+    const record = { API_KEY: MASKED_SECRET_VALUE, NODE_ENV: 'production' };
+    expect(formatMcpRecord(record)).toBe(JSON.stringify(record, null, 2));
+    expect(parseMcpRecord(formatMcpRecord(record))).toEqual({ ok: true, value: record });
+    expect(formatMcpRecord(undefined)).toBe('');
+    expect(MASKED_SECRET_VALUE).toBe('\u2022\u2022\u2022\u2022');
   });
 });
 

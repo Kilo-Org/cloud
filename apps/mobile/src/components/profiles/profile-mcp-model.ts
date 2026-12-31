@@ -14,6 +14,8 @@
  */
 
 import {
+  formatMcpCommand,
+  formatMcpRecord,
   MAX_MCP_COMMAND_ARG_LENGTH,
   MAX_MCP_COMMAND_ARGS,
   MAX_MCP_ENV_OR_HEADER_KEY_LENGTH,
@@ -21,12 +23,18 @@ import {
   MAX_MCP_ENV_OR_HEADERS,
   MAX_MCP_SERVER_NAME_LENGTH,
   MAX_MCP_TIMEOUT_MS,
-  MAX_MCP_URL_LENGTH,
   MCP_SERVER_NAME_PATTERN,
+  type McpServerInput,
   MIN_MCP_TIMEOUT_MS,
+  parseMcpCommand,
+  parseMcpRecord,
+  validateMcpUrl,
 } from '@kilocode/app-shared/agent-profile';
 
-import { formatRecord, parseRecord } from '@/components/profiles/mcp-json';
+export {
+  formatMcpCommand as formatCommand,
+  parseMcpCommand as commandParts,
+} from '@kilocode/app-shared/agent-profile';
 
 /** The fields of an MCP server the screen reads. Structural, so tests are easy. */
 export type McpServerSource = Readonly<{
@@ -71,7 +79,7 @@ export function countSecretValues(server: McpServerSource): number {
 /** The command line (local) or URL (remote) the row shows under the name. */
 export function mcpServerSummary(server: McpServerSource): string {
   if (server.type === 'local') {
-    return formatCommand(server.config.command ?? []);
+    return formatMcpCommand(server.config.command ?? []);
   }
   return server.config.url ?? '';
 }
@@ -120,16 +128,14 @@ export function initialMcpFormState(server?: McpServerSource): McpFormState {
     name: server.name,
     type: server.type,
     enabled: server.enabled,
-    command: server.type === 'local' ? formatCommand(server.config.command ?? []) : '',
+    command: server.type === 'local' ? formatMcpCommand(server.config.command ?? []) : '',
     url: server.type === 'remote' ? (server.config.url ?? '') : '',
-    configJson: formatRecord(
+    configJson: formatMcpRecord(
       server.type === 'local' ? server.config.environment : server.config.headers
     ),
     timeout: server.timeout === null ? '' : String(server.timeout),
   };
 }
-
-const URL_PATTERN = /^[a-z][a-z0-9+.-]*:\/\/\S+$/i;
 
 export type McpFormError =
   | 'name-required'
@@ -143,64 +149,6 @@ export type McpFormError =
   | 'timeout-invalid'
   | 'json-invalid'
   | 'record-too-large';
-
-/**
- * Split a command line back into the argument array the server stores. A
- * double-quoted run keeps its spaces (and a backslash escapes the next
- * character inside it), so `tool "--label=foo bar"` round-trips to two
- * arguments instead of three. Anything unquoted splits on whitespace as before.
- */
-export function commandParts(command: string): string[] {
-  const parts: string[] = [];
-  let current = '';
-  let hasToken = false;
-  let quoted = false;
-  for (let index = 0; index < command.length; index += 1) {
-    const char = command[index] ?? '';
-    if (quoted && char === '\\' && index + 1 < command.length) {
-      index += 1;
-      current += command[index];
-      hasToken = true;
-    } else if (char === '"') {
-      quoted = !quoted;
-      // A quoted empty run is a real empty argument, unlike a bare blank run.
-      hasToken = true;
-    } else if (!quoted && /\s/.test(char)) {
-      if (hasToken) {
-        parts.push(current);
-      }
-      current = '';
-      hasToken = false;
-    } else {
-      current += char;
-      hasToken = true;
-    }
-  }
-  if (hasToken) {
-    parts.push(current);
-  }
-  return parts;
-}
-
-/** The escaped forms a quoted command argument carries, spelled without escaping. */
-const ESCAPED_BACKSLASH = String.raw`\\`;
-const ESCAPED_QUOTE = String.raw`\"`;
-
-/**
- * Render a command array as one editable line. Only an argument that would
- * lose its boundary — one holding whitespace, a quote or a backslash, or an
- * empty argument — is quoted and escaped, so the common command reads as
- * plain text while `commandParts` recovers every argument exactly.
- */
-export function formatCommand(parts: readonly string[]): string {
-  return parts
-    .map(part =>
-      part.length === 0 || /[\s"\\]/.test(part)
-        ? `"${part.replaceAll('\\', ESCAPED_BACKSLASH).replaceAll('"', ESCAPED_QUOTE)}"`
-        : part
-    )
-    .join(' ');
-}
 
 function parseTimeout(raw: string): number | undefined | null {
   const trimmed = raw.trim();
@@ -243,7 +191,7 @@ export function validateMcpForm(
     return 'name-conflict';
   }
   if (state.type === 'local') {
-    const args = commandParts(state.command);
+    const args = parseMcpCommand(state.command);
     if (args.length === 0) {
       return 'command-required';
     }
@@ -254,21 +202,15 @@ export function validateMcpForm(
       return 'command-too-long';
     }
   } else {
-    const url = state.url.trim();
-    if (url.length === 0) {
-      return 'url-required';
-    }
-    if (!URL_PATTERN.test(url)) {
-      return 'url-invalid';
-    }
-    if (url.length > MAX_MCP_URL_LENGTH) {
-      return 'url-too-long';
+    const urlError = validateMcpUrl(state.url);
+    if (urlError !== null) {
+      return urlError;
     }
   }
   if (parseTimeout(state.timeout) === null) {
     return 'timeout-invalid';
   }
-  const record = parseRecord(state.configJson);
+  const record = parseMcpRecord(state.configJson);
   if (!record.ok) {
     return 'json-invalid';
   }
@@ -289,21 +231,7 @@ export function validateMcpForm(
 }
 
 /** The payload the MCP mutations send; mirrors the server's server input. */
-export type McpServerPayload =
-  | {
-      type: 'local';
-      name: string;
-      enabled: boolean;
-      timeout?: number;
-      config: { command: string[]; environment?: Record<string, string> };
-    }
-  | {
-      type: 'remote';
-      name: string;
-      enabled: boolean;
-      timeout?: number;
-      config: { url: string; headers?: Record<string, string> };
-    };
+export type McpServerPayload = McpServerInput;
 
 /**
  * Build the mutation payload from a validated form. Only call after
@@ -312,7 +240,7 @@ export type McpServerPayload =
 export function buildMcpServerPayload(state: McpFormState): McpServerPayload {
   const name = state.name.trim();
   const timeout = parseTimeout(state.timeout);
-  const record = parseRecord(state.configJson);
+  const record = parseMcpRecord(state.configJson);
   const values = record.ok ? record.value : undefined;
   if (state.type === 'local') {
     return {
@@ -321,7 +249,7 @@ export function buildMcpServerPayload(state: McpFormState): McpServerPayload {
       enabled: state.enabled,
       ...(timeout == null ? {} : { timeout }),
       config: {
-        command: commandParts(state.command),
+        command: parseMcpCommand(state.command),
         ...(values === undefined ? {} : { environment: values }),
       },
     };

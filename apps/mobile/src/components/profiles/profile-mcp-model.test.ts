@@ -195,6 +195,9 @@ describe('validateMcpForm', () => {
     expect(validateMcpForm(formState({ type: 'remote', url: '' }))).toBe('url-required');
     expect(validateMcpForm(formState({ type: 'remote', url: 'not a url' }))).toBe('url-invalid');
     expect(
+      validateMcpForm(formState({ type: 'remote', url: 'https://example.com:99999/mcp' }))
+    ).toBe('url-invalid');
+    expect(
       validateMcpForm(formState({ type: 'remote', url: 'https://example.com/mcp' }))
     ).toBeNull();
   });

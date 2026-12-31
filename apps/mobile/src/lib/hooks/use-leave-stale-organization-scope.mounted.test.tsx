@@ -5,11 +5,18 @@ import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 
 import { NavigationContext } from 'expo-router/build/react-navigation/core/NavigationContext';
 
+import AuditLogRoute from '@/app/(app)/(tabs)/(3_profile)/organization/audit-log';
 import CreditActivityRoute from '@/app/(app)/(tabs)/(3_profile)/organization/credit-activity';
+import GroupFormRoute from '@/app/(app)/(tabs)/(3_profile)/organization/group-form';
+import GroupsRoute from '@/app/(app)/(tabs)/(3_profile)/organization/groups';
 import GuardrailsRoute from '@/app/(app)/(tabs)/(3_profile)/organization/guardrails';
 import InviteMemberRoute from '@/app/(app)/(tabs)/(3_profile)/organization/invite-member';
 import InvoicesRoute from '@/app/(app)/(tabs)/(3_profile)/organization/invoices';
 import MembersRoute from '@/app/(app)/(tabs)/(3_profile)/organization/members';
+import ModeFormRoute from '@/app/(app)/(tabs)/(3_profile)/organization/mode-form';
+import ModesRoute from '@/app/(app)/(tabs)/(3_profile)/organization/modes';
+import ProvidersAndModelsRoute from '@/app/(app)/(tabs)/(3_profile)/organization/providers-and-models';
+import RequestLogsRoute from '@/app/(app)/(tabs)/(3_profile)/organization/request-logs';
 import { ORGANIZATION_HUB_PATH } from '@/lib/organization-navigation';
 import { OrganizationProvider, useOrganization } from '@/lib/organization-context';
 import { ORGANIZATION_STORAGE_KEY } from '@/lib/storage-keys';
@@ -97,6 +104,27 @@ vi.mock('@/components/organization/credit-activity-screen', () => ({
 }));
 vi.mock('@/components/organization/guardrails-screen', () => ({
   OrganizationGuardrailsScreen: 'OrganizationGuardrailsScreen',
+}));
+vi.mock('@/components/organization/modes-screen', () => ({
+  OrganizationModesScreen: 'OrganizationModesScreen',
+}));
+vi.mock('@/components/organization/mode-form-screen', () => ({
+  OrganizationModeFormScreen: 'OrganizationModeFormScreen',
+}));
+vi.mock('@/components/organization/providers-and-models-screen', () => ({
+  OrganizationProvidersAndModelsScreen: 'OrganizationProvidersAndModelsScreen',
+}));
+vi.mock('@/components/organization/request-logs-screen', () => ({
+  OrganizationRequestLogsScreen: 'OrganizationRequestLogsScreen',
+}));
+vi.mock('@/components/organization/audit-log-screen', () => ({
+  OrganizationAuditLogScreen: 'OrganizationAuditLogScreen',
+}));
+vi.mock('@/components/organization/groups-screen', () => ({
+  OrganizationGroupsScreen: 'OrganizationGroupsScreen',
+}));
+vi.mock('@/components/organization/group-form-screen', () => ({
+  OrganizationGroupFormScreen: 'OrganizationGroupFormScreen',
 }));
 
 function AccountSwitchProbe() {
@@ -261,6 +289,41 @@ describe('an organization screen after an account switch', () => {
     expect(router.dismissTo).not.toHaveBeenCalled();
     expect(router.back).not.toHaveBeenCalled();
     expect(screensOnScreen(ui, 'OrganizationGuardrailsScreen')).toBe(1);
+  });
+
+  it.each([
+    ['modes', ModesRoute, 'OrganizationModesScreen'],
+    ['mode form', ModeFormRoute, 'OrganizationModeFormScreen'],
+    ['providers and models', ProvidersAndModelsRoute, 'OrganizationProvidersAndModelsScreen'],
+    ['request logs', RequestLogsRoute, 'OrganizationRequestLogsScreen'],
+    ['audit log', AuditLogRoute, 'OrganizationAuditLogScreen'],
+    ['groups', GroupsRoute, 'OrganizationGroupsScreen'],
+    ['group form', GroupFormRoute, 'OrganizationGroupFormScreen'],
+  ])('leaves the %s route opened under the previous organization', async (_, route, screen) => {
+    const ui = await mountRoute(route, screen);
+
+    await switchAccountTo(ORG_B);
+
+    expect(router.dismissTo).toHaveBeenCalledWith(ORGANIZATION_HUB_PATH);
+    expect(screensOnScreen(ui, screen)).toBe(0);
+  });
+
+  it.each([
+    ['modes', ModesRoute, 'OrganizationModesScreen'],
+    ['mode form', ModeFormRoute, 'OrganizationModeFormScreen'],
+    ['providers and models', ProvidersAndModelsRoute, 'OrganizationProvidersAndModelsScreen'],
+    ['request logs', RequestLogsRoute, 'OrganizationRequestLogsScreen'],
+    ['audit log', AuditLogRoute, 'OrganizationAuditLogScreen'],
+    ['groups', GroupsRoute, 'OrganizationGroupsScreen'],
+    ['group form', GroupFormRoute, 'OrganizationGroupFormScreen'],
+  ])('keeps the %s route when the organization did not change', async (_, route, screen) => {
+    const ui = await mountRoute(route, screen);
+
+    await switchAccountTo(ORG_A);
+
+    expect(router.dismissTo).not.toHaveBeenCalled();
+    expect(router.back).not.toHaveBeenCalled();
+    expect(screensOnScreen(ui, screen)).toBe(1);
   });
 
   it('reads the stored account before deciding, so a cold start never dismisses', async () => {

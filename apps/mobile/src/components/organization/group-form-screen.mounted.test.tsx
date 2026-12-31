@@ -138,6 +138,10 @@ vi.mock('@/lib/hooks/use-repair-organization-route-stack', () => ({
   },
 }));
 
+vi.mock('@/lib/hooks/use-leave-stale-organization-scope', () => ({
+  useLeaveStaleOrganizationScope: () => false,
+}));
+
 function findByType(root: ReactTestInstance, type: string): ReactTestInstance[] {
   return root.findAll(node => typeof node.type === 'string' && (node.type as string) === type);
 }

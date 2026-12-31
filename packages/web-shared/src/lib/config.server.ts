@@ -118,6 +118,10 @@ export function isScheduledAutoRoutingUsageBuildEnabled(): boolean {
   return getEnvVariable('AUTO_ROUTING_USAGE_SCHEDULED_BUILDS_ENABLED') === 'true';
 }
 
+export function isScheduledManualLabelUsageBuildEnabled(): boolean {
+  return getEnvVariable('MANUAL_LABEL_USAGE_SCHEDULED_BUILDS_ENABLED') === 'true';
+}
+
 // Milvus/Zilliz Cloud configuration
 export const MILVUS_ADDRESS = getEnvVariable('MILVUS_ADDRESS');
 

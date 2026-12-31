@@ -111,6 +111,7 @@ import {
   github_branch_pull_requests,
   manual_request_labels,
   manual_request_label_attempts,
+  manual_request_label_usage_hourly,
   code_review_feedback_events,
   code_review_memory_proposals,
   user_github_app_tokens,
@@ -551,6 +552,7 @@ describe('User', () => {
     await db.delete(github_app_installations);
     await db.delete(byoc_connections);
     await db.delete(enkrypt_usage_v2);
+    await db.delete(manual_request_label_usage_hourly);
     await db.delete(manual_request_label_attempts);
     await db.delete(manual_request_labels);
     await db.delete(support_access_grant_events);
@@ -4601,6 +4603,43 @@ describe('User', () => {
   describe('anonymizeCloudUserData', () => {
     const userId = 'oauth/google/Legacy.User';
     const deletedEmail = `deleted+${userId}@deleted.invalid`;
+
+    it('should delete labelled manual usage rollup rows and keep another user’s', async () => {
+      const user = await insertTestUser();
+      const otherUser = await insertTestUser();
+      const row = (userNumericId: number, hour: string) => ({
+        hour,
+        user_numeric_id: userNumericId,
+        task_type: 1,
+        input_tokens: 1,
+        output_tokens: 1,
+        cache_write_tokens: 0,
+        cache_hit_tokens: 0,
+        cost_microdollars: 10,
+        market_cost_microdollars: 0,
+        latency_ms_sum: 0,
+        generation_time_ms_sum: 0,
+        request_count: 1,
+        error_count: 0,
+        cancelled_count: 0,
+        latency_count: 0,
+        generation_time_count: 0,
+      });
+      await db
+        .insert(manual_request_label_usage_hourly)
+        .values([
+          row(user.user_numeric_id, '2026-12-10T14:00:00.000Z'),
+          row(user.user_numeric_id, '2026-12-10T15:00:00.000Z'),
+          row(otherUser.user_numeric_id, '2026-12-10T14:00:00.000Z'),
+        ]);
+
+      await withWebAuthorityWriter(tx => anonymizeCloudUserData(tx, user.id));
+
+      const rows = await db
+        .select({ userNumericId: manual_request_label_usage_hourly.user_numeric_id })
+        .from(manual_request_label_usage_hourly);
+      expect(rows).toEqual([{ userNumericId: otherUser.user_numeric_id }]);
+    });
 
     it('erases closed-turn attribution only for the deleted account', async () => {
       const user = await insertTestUser();

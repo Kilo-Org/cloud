@@ -149,16 +149,12 @@ export function nativeRequestAccounting(native: NativeRequest): string {
     high = Math.imul(high ^ ((v + 2246822507) >>> 0), HASH_PRIME) >>> 0;
   };
   const feedString = (value = ''): void => {
-    const text = value;
-    let count = 0;
-    for (let index = 0; index < text.length;) {
-      // Advance by a full scalar, matching Swift's unicodeScalars.
-      const codePoint = text.codePointAt(index) ?? 0;
-      index += codePoint > 65535 ? 2 : 1;
-      count += 1;
-    }
-    mix(count);
-    for (const scalar of text) {
+    // Spreading a string yields whole Unicode scalars, matching Swift's
+    // unicodeScalars for supplementary code points.
+    // eslint-disable-next-line typescript/no-misused-spread
+    const scalars = [...value];
+    mix(scalars.length);
+    for (const scalar of scalars) {
       mix(scalar.codePointAt(0) ?? 0);
     }
   };

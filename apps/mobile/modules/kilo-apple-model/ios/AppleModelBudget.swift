@@ -72,8 +72,8 @@ enum AppleModelBudget {
 
   // A stable request identity lets resumed rounds prove that the JavaScript
   // request being counted is the same transcript the native session holds.
-  // Counts or entry lengths alone are not identity: a changed request can have
-  // the same number of entries.
+  // Field order and Unicode scalar counting must stay in sync with
+  // nativeRequestAccounting, verified by tests/request-identity-vectors.json.
   static func requestIdentity(
     system: String,
     tools: [AppleModelAccountingTool],

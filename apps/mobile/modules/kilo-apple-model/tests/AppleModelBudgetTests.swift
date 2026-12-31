@@ -1,3 +1,39 @@
+import Foundation
+
+private struct RequestIdentityVector: Decodable {
+  struct Tool: Decodable {
+    let name: String
+    let description: String
+    let parameters: String
+  }
+
+  struct Image: Decodable {
+    let media: String
+    let data: String
+  }
+
+  struct Call: Decodable {
+    let id: String
+    let name: String
+    let arguments: String
+  }
+
+  struct Message: Decodable {
+    let role: String
+    let text: String?
+    let images: [Image]?
+    let calls: [Call]?
+    let callId: String?
+    let name: String?
+  }
+
+  let name: String
+  let system: String
+  let tools: [Tool]
+  let messages: [Message]
+  let digest: String
+}
+
 @main struct AppleModelBudgetTests {
   static func main() {
     precondition(AppleModelBudget.outputCeiling(contextSize: 4096) == 2048)
@@ -16,34 +52,41 @@
       }
     }
 
-    // The request identity matches the JavaScript canonical hash and changes
-    // whenever any field of the request input changes.
-    let tools = [
-      AppleModelAccountingTool(name: "time", description: "Current time", parameters: "{}")
-    ]
-    let messages = [
-      AppleModelAccountingMessage(role: "user", text: "Hi"),
-      AppleModelAccountingMessage(
-        role: "toolCalls",
-        calls: [AppleModelAccountingCall(id: "c1", name: "time", arguments: "{}")]
-      ),
-      AppleModelAccountingMessage(role: "toolOutput", text: "noon", callId: "c1", name: "time"),
-    ]
-    let identity = AppleModelBudget.requestIdentity(
-      system: "Be brief.", tools: tools, messages: messages
+    // The request identity matches the JavaScript canonical hash for every
+    // vector in the shared fixture.
+    let fixtureURL = URL(fileURLWithPath: #filePath)
+      .deletingLastPathComponent()
+      .appendingPathComponent("request-identity-vectors.json")
+    let vectors = try! JSONDecoder().decode(
+      [RequestIdentityVector].self, from: Data(contentsOf: fixtureURL)
     )
-    precondition(identity == "a2e4cec8fa2ef9a0")
-    precondition(
-      AppleModelBudget.requestIdentity(
-        system: "Be brief.", tools: tools,
-        messages: Array(messages.dropLast()) + [
-          AppleModelAccountingMessage(role: "toolOutput", text: "midnight", callId: "c1", name: "time")
-        ]
-      ) != identity
-    )
-    precondition(
-      AppleModelBudget.requestIdentity(system: "Be brief.", tools: [], messages: messages) != identity
-    )
+    precondition(!vectors.isEmpty)
+    for vector in vectors {
+      let tools = vector.tools.map {
+        AppleModelAccountingTool(
+          name: $0.name, description: $0.description, parameters: $0.parameters
+        )
+      }
+      let messages = vector.messages.map { message in
+        AppleModelAccountingMessage(
+          role: message.role,
+          text: message.text ?? "",
+          images: (message.images ?? []).map {
+            AppleModelAccountingImage(media: $0.media, data: $0.data)
+          },
+          calls: (message.calls ?? []).map {
+            AppleModelAccountingCall(id: $0.id, name: $0.name, arguments: $0.arguments)
+          },
+          callId: message.callId ?? "",
+          name: message.name ?? ""
+        )
+      }
+      let identity = AppleModelBudget.requestIdentity(
+        system: vector.system, tools: tools, messages: messages
+      )
+      precondition(identity == vector.digest, "identity mismatch for \(vector.name)")
+    }
+    precondition(vectors.first { $0.name == "canonical" }?.digest == "a2e4cec8fa2ef9a0")
 
     // Reuse is limited to the exact counted prefix, never to an equal length.
     let counted = AppleModelCountedInput(tokens: 100, entryKeys: ["a", "b"])

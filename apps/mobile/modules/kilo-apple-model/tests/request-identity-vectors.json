@@ -1,0 +1,77 @@
+[
+  {
+    "name": "canonical",
+    "system": "Be brief.",
+    "tools": [
+      {
+        "name": "time",
+        "description": "Current time",
+        "parameters": "{}"
+      }
+    ],
+    "messages": [
+      { "role": "user", "text": "Hi" },
+      {
+        "role": "toolCalls",
+        "calls": [{ "id": "c1", "name": "time", "arguments": "{}" }]
+      },
+      { "role": "toolOutput", "callId": "c1", "name": "time", "text": "noon" }
+    ],
+    "digest": "a2e4cec8fa2ef9a0"
+  },
+  {
+    "name": "all fields with images, multiple calls, and supplementary unicode",
+    "system": "System 🔊 𝄞",
+    "tools": [
+      {
+        "name": "lookup",
+        "description": "Looks up a query 🗂️",
+        "parameters": "{\"type\":\"object\",\"properties\":{\"q\":{\"type\":\"string\"}}}"
+      },
+      {
+        "name": "time",
+        "description": "Current time",
+        "parameters": "{}"
+      }
+    ],
+    "messages": [
+      {
+        "role": "user",
+        "text": "Look at this",
+        "images": [
+          { "media": "image/png", "data": "iVBORw0KGgo=" },
+          { "media": "image/jpeg", "data": "/9j/" }
+        ]
+      },
+      { "role": "assistant", "text": "Checking 📚" },
+      {
+        "role": "toolCalls",
+        "calls": [
+          { "id": "call-1", "name": "lookup", "arguments": "{\"q\":\"é\"}" },
+          { "id": "call-2", "name": "time", "arguments": "{}" }
+        ]
+      },
+      {
+        "role": "toolOutput",
+        "callId": "call-1",
+        "name": "lookup",
+        "text": "result ✅"
+      }
+    ],
+    "digest": "8dbbea12bbe07b29"
+  },
+  {
+    "name": "unicode scalar counts",
+    "system": "a𝄞e\u0301👨‍👩‍👧‍👦",
+    "tools": [],
+    "messages": [{ "role": "assistant", "text": "𐐷😀" }],
+    "digest": "d7f780d352d21eab"
+  },
+  {
+    "name": "empty input",
+    "system": "",
+    "tools": [],
+    "messages": [],
+    "digest": "4ab0f7b72003b343"
+  }
+]

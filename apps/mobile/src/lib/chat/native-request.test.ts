@@ -1,11 +1,13 @@
 import { type ModelRequest, type ToolDefinition } from '@kilocode/harness-sdk';
 import { beforeEach, describe, expect, it, vi } from 'vitest';
 
+import requestIdentityVectorsJson from '../../../modules/kilo-apple-model/tests/request-identity-vectors.json';
 import {
   clearNativeToolSchemaCache,
   NATIVE_TOOL_SCHEMA_CACHE_MAX_ENTRIES,
   NATIVE_TOOL_SCHEMA_CACHE_MAX_KEY_LENGTH,
   NATIVE_TOOL_SCHEMA_CACHE_TTL_MS,
+  type NativeRequest,
   nativeRequest,
   nativeRequestAccounting,
 } from './native-request';
@@ -80,21 +82,32 @@ beforeEach(() => {
   vi.useRealTimers();
 });
 
+type RequestIdentityVector = Pick<NativeRequest, 'system' | 'tools' | 'messages'> & {
+  readonly name: string;
+  readonly digest: string;
+};
+
+const requestIdentityVectors =
+  requestIdentityVectorsJson as unknown as readonly RequestIdentityVector[];
+
 describe('the native request identity', () => {
-  it('matches the shared canonical vector', () => {
-    expect(
-      nativeRequestAccounting({
-        id: 'canonical',
-        system: 'Be brief.',
-        maxTokens: 1000,
-        tools: [{ name: 'time', description: 'Current time', parameters: '{}' }],
-        messages: [
-          { role: 'user', text: 'Hi' },
-          { role: 'toolCalls', calls: [{ id: 'c1', name: 'time', arguments: '{}' }] },
-          { role: 'toolOutput', callId: 'c1', name: 'time', text: 'noon' },
-        ],
-      })
-    ).toBe('a2e4cec8fa2ef9a0');
+  it('matches every shared canonical vector', () => {
+    expect(requestIdentityVectors.length).toBeGreaterThan(0);
+    for (const vector of requestIdentityVectors) {
+      expect(
+        nativeRequestAccounting({
+          id: vector.name,
+          system: vector.system,
+          maxTokens: 1000,
+          tools: vector.tools,
+          messages: vector.messages,
+        }),
+        vector.name
+      ).toBe(vector.digest);
+    }
+    expect(requestIdentityVectors.find(vector => vector.name === 'canonical')?.digest).toBe(
+      'a2e4cec8fa2ef9a0'
+    );
   });
 });
 

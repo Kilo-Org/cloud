@@ -1,5 +1,4 @@
 import { Portal } from '@rn-primitives/portal';
-import { usePathname, useSegments } from 'expo-router';
 import { useRef } from 'react';
 import { View, type ViewInstance, type ViewStyle } from 'react-native';
 import { useKeyboardState } from 'react-native-keyboard-controller';
@@ -9,7 +8,6 @@ import { Toaster } from 'sonner-native';
 import { useSheetToastClearance } from '@/components/sheet-toast-host';
 import { CheckCircle2, Info, Loader, TriangleAlert, XCircle } from '@/components/ui/icons';
 import { useThemeColors } from '@/lib/hooks/use-theme-colors';
-import { shouldHideTabBar } from '@/lib/tab-bar-layout';
 import { useRenderedTabBarHeight } from '@/lib/tab-bar-clearance';
 import { getToastBottomOffset } from '@/lib/toast-offset';
 import { useToastHost } from '@/lib/toast-host';
@@ -135,24 +133,13 @@ function RootToaster() {
   // navigation bar left the toast's last line behind the IME's navigation row
   // (2026-09-20 review finding). `lib/toast-offset.ts` stays platform-free.
   const keyboardOcclusion = useKeyboardState(state => state.height);
-  const segments = useSegments();
-  const pathname = usePathname();
   // The floating tab bar is an absolute overlay over the screen bottom, so it
-  // never appears in the reported bottom inset and a toast anchored to the
-  // inset landed over the tab icons (2026-09-19 visual spot check, p1). It
-  // renders exactly when the focused route sits inside the tabs navigator and
-  // `shouldHideTabBar` does not hide it — the same predicate the bar's own
-  // layout uses — so the toast clears it only while it is actually on screen;
-  // a screen pushed over the tabs (agent-chat, pr-review) or the auth flow
-  // keeps the toast at its resting offset. The bar publishes the height it
-  // renders (it carries the bar's small Android-only extra padding and the
-  // lines its labels reserve), so the toast cannot disagree with what is on
-  // screen. See `lib/toast-offset.ts`.
-  const renderedTabBarHeight = useRenderedTabBarHeight();
-  const tabBarHeight =
-    (segments as readonly string[]).includes('(tabs)') && !shouldHideTabBar(pathname, segments)
-      ? (renderedTabBarHeight ?? 0)
-      : 0;
+  // never appears in the reported bottom inset. The tabs layout publishes the
+  // height it actually renders (or null when hidden), so the toast clears
+  // exactly what is on screen — including a form sheet over a tab root — and
+  // stays at its resting offset when no bar is published.
+  // See `lib/toast-offset.ts`.
+  const tabBarHeight = useRenderedTabBarHeight() ?? 0;
 
   return (
     <ThemedToaster

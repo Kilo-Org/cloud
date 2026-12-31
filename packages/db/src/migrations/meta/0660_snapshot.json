@@ -36674,6 +36674,22 @@
           "method": "btree",
           "with": {}
         },
+        "UQ_organizations_live_sales_demo_per_owner_v2": {
+          "name": "UQ_organizations_live_sales_demo_per_owner_v2",
+          "columns": [
+            {
+              "expression": "created_by_kilo_user_id",
+              "isExpression": false,
+              "asc": true,
+              "nulls": "last"
+            }
+          ],
+          "isUnique": true,
+          "where": "COALESCE(\"organizations\".\"settings\"->'is_sales_demo' = 'true'::jsonb, false) AND \"organizations\".\"deleted_at\" IS NULL",
+          "concurrently": true,
+          "method": "btree",
+          "with": {}
+        },
         "UQ_organizations_directory_group_id": {
           "name": "UQ_organizations_directory_group_id",
           "columns": [
@@ -55906,94 +55922,6 @@
       "uniqueConstraints": {},
       "policies": {},
       "checkConstraints": {},
-      "isRLSEnabled": false
-    },
-    "public.impact_attribution_touch_markers": {
-      "name": "impact_attribution_touch_markers",
-      "schema": "",
-      "columns": {
-        "user_id": {
-          "name": "user_id",
-          "type": "text",
-          "primaryKey": false,
-          "notNull": true
-        },
-        "product": {
-          "name": "product",
-          "type": "text",
-          "primaryKey": false,
-          "notNull": true,
-          "default": "'kiloclaw'"
-        },
-        "first_touched_at": {
-          "name": "first_touched_at",
-          "type": "timestamp with time zone",
-          "primaryKey": false,
-          "notNull": true
-        },
-        "created_at": {
-          "name": "created_at",
-          "type": "timestamp with time zone",
-          "primaryKey": false,
-          "notNull": true,
-          "default": "now()"
-        }
-      },
-      "indexes": {
-        "IDX_impact_attribution_touch_markers_product_user_id": {
-          "name": "IDX_impact_attribution_touch_markers_product_user_id",
-          "columns": [
-            {
-              "expression": "product",
-              "isExpression": false,
-              "asc": true,
-              "nulls": "last"
-            },
-            {
-              "expression": "user_id",
-              "isExpression": false,
-              "asc": true,
-              "nulls": "last"
-            }
-          ],
-          "isUnique": false,
-          "concurrently": false,
-          "method": "btree",
-          "with": {}
-        }
-      },
-      "foreignKeys": {
-        "impact_attribution_touch_markers_user_id_kilocode_users_id_fk": {
-          "name": "impact_attribution_touch_markers_user_id_kilocode_users_id_fk",
-          "tableFrom": "impact_attribution_touch_markers",
-          "tableTo": "kilocode_users",
-          "columnsFrom": [
-            "user_id"
-          ],
-          "columnsTo": [
-            "id"
-          ],
-          "onDelete": "cascade",
-          "onUpdate": "cascade"
-        }
-      },
-      "compositePrimaryKeys": {
-        "impact_attribution_touch_markers_user_id_product_pk": {
-          "name": "impact_attribution_touch_markers_user_id_product_pk",
-          "columns": [
-            "user_id",
-            "product"
-          ]
-        }
-      },
-      "uniqueConstraints": {},
-      "policies": {},
-      "checkConstraints": {
-        "impact_attribution_touch_markers_product_check": {
-          "name": "impact_attribution_touch_markers_product_check",
-          "value": "\"impact_attribution_touch_markers\".\"product\" IN ('kiloclaw', 'kilo_pass')"
-        }
-      },
       "isRLSEnabled": false
     }
   },

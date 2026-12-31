@@ -135,20 +135,36 @@ it('clears the floating tab bar while the layout publishes its height', async ()
 });
 
 /**
- * The tabs layout publishes `null` when the bar is hidden or unmounted (for
- * example a Chat conversation), so the toast uses the resting offset even on a
- * tab root route.
+ * A Chat conversation hides the in-tab bar (`shouldHideTabBar`), so the tabs
+ * layout publishes no rendered height and the toast uses the resting offset.
  */
 it('keeps the resting offset when the layout publishes no tab bar height', async () => {
   platform.OS = 'android';
-  route.segments = ['(app)', '(tabs)', '(3_profile)'];
-  route.pathname = '/profile';
-  publishRenderedTabBarHeight(null);
+  route.segments = ['(app)', '(tabs)', '(4_chat)', '[id]'];
+  route.pathname = '/chat-1';
   await mount();
 
   const toasters = unlockRoot().findAllByType('Toaster' as ElementType);
 
   expect(toasters[0]?.props.offset).toBe(MIN_BOTTOM_CHROME_HEIGHT + TOAST_BOTTOM_GAP);
+});
+
+/**
+ * A form sheet presented over a tab root leaves the tabs layout's bar rendered
+ * and publishing its height while the route segments no longer include the
+ * tabs group. The toaster must trust the published height directly rather than
+ * re-deriving visibility from the route.
+ */
+it('clears the published tab bar height during a form sheet presentation', async () => {
+  platform.OS = 'android';
+  route.segments = ['(app)', 'settings'];
+  route.pathname = '/settings';
+  publishRenderedTabBarHeight(120);
+  await mount();
+
+  const toasters = unlockRoot().findAllByType('Toaster' as ElementType);
+
+  expect(toasters[0]?.props.offset).toBe(120 + TOAST_BOTTOM_GAP);
 });
 
 /**

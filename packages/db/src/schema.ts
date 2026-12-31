@@ -4657,6 +4657,12 @@ export const organizations = pgTable(
       .where(
         sql`(${table.settings}->>'is_sales_demo')::boolean = true AND ${table.deleted_at} IS NULL`
       ),
+    uniqueIndex('UQ_organizations_live_sales_demo_per_owner_v2')
+      .on(table.created_by_kilo_user_id)
+      .where(
+        sql`COALESCE(${table.settings}->'is_sales_demo' = 'true'::jsonb, false) AND ${table.deleted_at} IS NULL`
+      )
+      .concurrently(),
     // Directory Sync lookups resolve an organization from a webhook payload, so each
     // binding column is probed by value. The predicates keep these indexes to the few
     // directory-synced rows; `deleted_at IS NULL` lets a soft-deleted organization

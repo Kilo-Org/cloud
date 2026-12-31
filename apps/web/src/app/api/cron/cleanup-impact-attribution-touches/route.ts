@@ -40,17 +40,16 @@ export async function GET(request: Request) {
       })
     );
 
+    const cutoffDate = new Date(now.getTime() - IMPACT_ATTRIBUTION_TOUCH_CLEANUP_GRACE_MS);
     return NextResponse.json({
       deletedCount,
       batchSize: IMPACT_ATTRIBUTION_TOUCH_CLEANUP_BATCH_SIZE,
       batchesRun,
       hasMore,
       timedOut,
-      cutoffDate: now.toISOString(),
+      cutoffDate: cutoffDate.toISOString(),
       touchedAtCutoffDate: new Date(
-        now.getTime() -
-          IMPACT_REFERRAL_TOUCH_VALIDITY_MS -
-          IMPACT_ATTRIBUTION_TOUCH_CLEANUP_GRACE_MS
+        cutoffDate.getTime() - IMPACT_REFERRAL_TOUCH_VALIDITY_MS
       ).toISOString(),
       timestamp: new Date().toISOString(),
     });

@@ -1,0 +1,17 @@
+{
+  "mirrorDirectoryName": "artifacts",
+  "sessionsDirectoryName": "sessions",
+  "manifestFileName": "manifest.json",
+  "manifestVersion": 1,
+  "manifestKeys": {
+    "version": "version",
+    "updatedAt": "updatedAt",
+    "sessions": "sessions",
+    "id": "id",
+    "title": "title",
+    "files": "files",
+    "name": "name",
+    "mime": "mime",
+    "size": "size"
+  }
+}

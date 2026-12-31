@@ -18,9 +18,15 @@ public final class TerminalColors {
      */
     public final int[] mDefaultColors = new int[TextStyle.NUM_INDEXED_COLORS];
 
-    /** Create a new instance with default colors from the theme. */
+    /** Create a new instance with default colors from the fallback scheme. */
     public TerminalColors() {
         System.arraycopy(COLOR_SCHEME.mDefaultColors, 0, mDefaultColors, 0, TextStyle.NUM_INDEXED_COLORS);
+        reset();
+    }
+
+    /** Create a new instance with default colors seeded from the app theme. */
+    public TerminalColors(int[] defaultColors) {
+        System.arraycopy(defaultColors, 0, mDefaultColors, 0, TextStyle.NUM_INDEXED_COLORS);
         reset();
     }
 

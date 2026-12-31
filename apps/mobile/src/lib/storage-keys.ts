@@ -220,9 +220,15 @@ export const LAST_ROUTE_KEY = 'last-route';
 export const REVIEWER_SCOPE_NAMES_KEY = 'reviewer-scope-names';
 
 /**
- * Lock-accessible marker for a preference whose clear could not delete its key.
- * It records that the remaining stored value belongs to the cleared account, so
- * the next load removes it instead of exposing it to the next account.
+ * Lock-accessible registry of preferences whose clear could not delete their
+ * keys. It records that the remaining stored values belong to cleared accounts,
+ * so the next load removes them instead of exposing them to the next account.
+ */
+export const PENDING_CLEAR_REGISTRY_KEY = 'pending-clear-registry';
+
+/**
+ * Legacy per-key pending-clear marker key, retained so markers written before
+ * the shared registry can be detected and cleaned during the upgrade.
  */
 export function pendingClearMarkerKey(key: string): string {
   return `pending-clear-${key}`;

@@ -75,9 +75,8 @@ describe('resolveAnsweredRaises', () => {
 
   it('resolves a raise the tray reconciler pinned to the raw status while the row carries a timestamp', () => {
     ackSessionAttention('s1', 'permission');
-    // The tray rows reconcile with no timestamp (`(tabs)/_layout.tsx`,
-    // `remote-session-row.tsx`), so the ack pins to the raw status while the
-    // same tray row carries the server `statusUpdatedAt`.
+    // A caller that reconciles with no timestamp pins the ack to the raw
+    // status while the same row carries the server `statusUpdatedAt`.
     reconcileSessionAttention('s1', 'permission', null);
 
     expect(

@@ -226,8 +226,9 @@ describe('GET /api/cron/cleanup-impact-attribution-touches', () => {
     expect(response.status).toBe(200);
     expect(body.deletedCount).toBe(0);
     expect(body.touchedAtCutoffDate).toBe(
-      new Date(Date.parse(body.cutoffDate) - 37 * DAY_MS).toISOString()
+      new Date(Date.parse(body.cutoffDate) - 30 * DAY_MS).toISOString()
     );
+    expect(Date.parse(body.cutoffDate)).toBeLessThanOrEqual(Date.now() - 7 * DAY_MS);
     const remaining = await db.select().from(impact_attribution_touches);
     expect(remaining).toHaveLength(1);
     expect(remaining[0].opaque_tracking_value).toBe('recently-expired-within-grace');

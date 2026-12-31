@@ -7,6 +7,7 @@ import { i18n } from '@/i18n';
 import { formatClockTime } from '@/lib/format';
 import { resetNowTickersForTests } from '@/lib/hooks/now-ticker-store';
 import type * as IntlCache from '@/lib/intl-cache';
+import type * as SessionAttention from '@/lib/session-attention';
 
 import { StoredSessionRow } from './session-row';
 
@@ -45,11 +46,8 @@ vi.mock('@/lib/persist/encrypted-kv', () => ({
 }));
 vi.mock('@/lib/a11y/announce', () => ({ requestA11yFocus: vi.fn() }));
 vi.mock('@/lib/agent-session-cache', () => ({ prefetchSessionTranscript: vi.fn() }));
-vi.mock('@/lib/session-attention', () => ({
-  attentionRaiseId: (
-    statusUpdatedAt: string | null | undefined,
-    status: string | null | undefined
-  ) => statusUpdatedAt ?? status ?? null,
+vi.mock('@/lib/session-attention', async importOriginal => ({
+  ...(await importOriginal<typeof SessionAttention>()),
   isAttentionAcked: () => false,
   reconcileSessionAttention: vi.fn(),
   shouldShowNeedsInput: () => false,

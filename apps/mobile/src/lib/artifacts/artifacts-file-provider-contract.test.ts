@@ -63,6 +63,13 @@ const IOS_APP_CONTRACT: {
   fileProviderTestingModeEntitlement: string;
   fileProviderTestingInfoPlistKey: string;
 } = JSON.parse(readMobileFile('plugins/ios-app-contract.json'));
+const ARTIFACT_MIRROR_CONTRACT: {
+  mirrorDirectoryName: string;
+  sessionsDirectoryName: string;
+  manifestFileName: string;
+  manifestVersion: number;
+  manifestKeys: Record<string, string>;
+} = JSON.parse(readMobileFile('plugins/artifact-mirror-contract.json'));
 const APP_GROUP_IDENTIFIER = IOS_APP_CONTRACT.appGroupIdentifier;
 const FILE_PROVIDER_TESTING_MODE_ENTITLEMENT = IOS_APP_CONTRACT.fileProviderTestingModeEntitlement;
 const FILE_PROVIDER_TESTING_INFO_PLIST_KEY = IOS_APP_CONTRACT.fileProviderTestingInfoPlistKey;
@@ -70,6 +77,7 @@ const infoPlist = readMobileFile(`targets/${TARGET_NAME}/Info.plist`);
 const entitlements = readMobileFile(`targets/${TARGET_NAME}/${TARGET_NAME}.entitlements`);
 const extensionSource = readMobileFile(`targets/${TARGET_NAME}/${TARGET_NAME}Extension.swift`);
 const coreSource = readMobileFile(`targets/${TARGET_NAME}/ArtifactMirrorCore.swift`);
+const contractSource = readMobileFile(`targets/${TARGET_NAME}/ArtifactMirrorContract.swift`);
 const swiftSource = `${extensionSource}\n${coreSource}`;
 const pluginSource = readMobileFile('plugins/withArtifactFileProvider.js');
 const appConfigSource = readMobileFile('app.config.ts');
@@ -307,13 +315,34 @@ describe('artifacts File Provider extension contract', () => {
     );
   });
 
-  it('reads the mirror layout and manifest file the JS mirror writes', () => {
-    expect(mirrorSource).toContain(`ARTIFACT_MIRROR_MANIFEST_FILE_NAME = 'manifest.json'`);
-    expect(mirrorSource).toContain(`ARTIFACT_MIRROR_SESSIONS_DIR_NAME = 'sessions'`);
-    expect(mirrorPathsSource).toContain(`ARTIFACT_MIRROR_DIR_NAME = 'artifacts'`);
-    expect(coreSource).toContain('manifestFileName = "manifest.json"');
-    expect(coreSource).toContain('sessionsDirectoryName = "sessions"');
-    expect(coreSource).toContain('directoryName = "artifacts"');
+  it('derives the mirror layout and manifest contract from the shared JSON', () => {
+    expect(mirrorSource).toContain(
+      `ARTIFACT_MIRROR_MANIFEST_FILE_NAME = ARTIFACT_MIRROR_CONTRACT.manifestFileName`
+    );
+    expect(mirrorSource).toContain(
+      `ARTIFACT_MIRROR_SESSIONS_DIR_NAME = ARTIFACT_MIRROR_CONTRACT.sessionsDirectoryName`
+    );
+    expect(mirrorPathsSource).toContain(
+      `ARTIFACT_MIRROR_DIR_NAME = ARTIFACT_MIRROR_CONTRACT.mirrorDirectoryName`
+    );
+    expect(manifestWriterSource).toContain(
+      `ARTIFACT_MIRROR_MANIFEST_VERSION = ARTIFACT_MIRROR_CONTRACT.manifestVersion`
+    );
+    // The Swift core reads the generated contract and decodes manifests through
+    // the generated CodingKey enum instead of repeating the layout or keys.
+    expect(coreSource).toContain('directoryName = ArtifactMirrorContract.directoryName');
+    expect(coreSource).toContain(
+      'sessionsDirectoryName = ArtifactMirrorContract.sessionsDirectoryName'
+    );
+    expect(coreSource).toContain('manifestFileName = ArtifactMirrorContract.manifestFileName');
+    expect(coreSource).toContain(
+      'supportedManifestVersion = ArtifactMirrorContract.supportedManifestVersion'
+    );
+    expect(coreSource).toContain('keyedBy: ArtifactMirrorContract.ManifestKey.self');
+    expect(coreSource).not.toContain('manifestFileName = "manifest.json"');
+    expect(coreSource).not.toContain('sessionsDirectoryName = "sessions"');
+    expect(coreSource).not.toContain('directoryName = "artifacts"');
+    expect(coreSource).not.toContain('supportedManifestVersion = 1');
     // `containerURL(forSecurityApplicationGroupIdentifier:)` is the only way an
     // extension process reaches the app group container.
     expect(extensionSource).toContain('forSecurityApplicationGroupIdentifier: appGroupIdentifier');
@@ -613,6 +642,7 @@ describe('artifacts File Provider target plugin contract', () => {
       [`${sourceDirectory}/ArtifactsFileProvider.entitlements`, entitlements],
       [`${sourceDirectory}/Info.plist`, infoPlist],
       [`${sourceDirectory}/ArtifactsFileProviderExtension.swift`, ''],
+      [`${sourceDirectory}/ArtifactMirrorContract.swift`, '// stale prebuild placeholder'],
       [`${sharedDirectory}/ArtifactLockTerms.swift`, lockTermsSource],
     ]);
     const fakeFs = {
@@ -669,6 +699,9 @@ describe('artifacts File Provider target plugin contract', () => {
         if (id === './ios-app-contract.json') {
           return IOS_APP_CONTRACT;
         }
+        if (id === './artifact-mirror-contract.json') {
+          return ARTIFACT_MIRROR_CONTRACT;
+        }
         if (id === 'expo/config-plugins') {
           return {
             withDangerousMod: (input: unknown, [, mod]: [string, (value: unknown) => unknown]) => {
@@ -703,6 +736,7 @@ describe('artifacts File Provider target plugin contract', () => {
     return {
       entitlements: plist.parse(writtenEntitlements),
       info: plist.parse(writtenInfo),
+      contract: files.get(join(targetDirectory, 'ArtifactMirrorContract.swift')),
       appExtensions: result.extra?.eas?.build?.experimental?.ios?.appExtensions ?? [],
       files,
     };
@@ -772,6 +806,9 @@ describe('artifacts File Provider target plugin contract', () => {
         }
         if (id === './ios-app-contract.json') {
           return IOS_APP_CONTRACT;
+        }
+        if (id === './artifact-mirror-contract.json') {
+          return ARTIFACT_MIRROR_CONTRACT;
         }
         if (id === 'expo/config-plugins') {
           return {
@@ -890,6 +927,28 @@ describe('artifacts File Provider target plugin contract', () => {
     );
     expect(pluginSource).toContain('copyFileSync');
     expect(pluginSource).toContain('withDangerousMod');
+  });
+
+  it('generates the checked-in Swift contract from the shared JSON during prebuild', async () => {
+    const development = await applyFileProviderPlugin('development');
+    expect(development.contract).toBe(contractSource);
+    expect(contractSource).toContain('enum ArtifactMirrorContract {');
+    expect(contractSource).toContain(
+      `static let directoryName = ${JSON.stringify(ARTIFACT_MIRROR_CONTRACT.mirrorDirectoryName)}`
+    );
+    expect(contractSource).toContain(
+      `static let sessionsDirectoryName = ${JSON.stringify(ARTIFACT_MIRROR_CONTRACT.sessionsDirectoryName)}`
+    );
+    expect(contractSource).toContain(
+      `static let manifestFileName = ${JSON.stringify(ARTIFACT_MIRROR_CONTRACT.manifestFileName)}`
+    );
+    expect(contractSource).toContain(
+      `static let supportedManifestVersion = ${ARTIFACT_MIRROR_CONTRACT.manifestVersion}`
+    );
+    expect(contractSource).toContain('enum ManifestKey: String, CodingKey {');
+    for (const [key, value] of Object.entries(ARTIFACT_MIRROR_CONTRACT.manifestKeys)) {
+      expect(contractSource).toContain(`case ${key} = ${JSON.stringify(value)}`);
+    }
   });
 
   it('composes the target from the helpers expo-widgets uses', () => {

@@ -101,6 +101,7 @@ async function findAcceptedUserTouches(params: {
       and(
         eq(impact_attribution_touches.product, ImpactReferralProduct.KiloPass),
         eq(impact_attribution_touches.user_id, params.userId),
+        eq(impact_attribution_touches.is_tracking_value_accepted, true),
         lte(impact_attribution_touches.touched_at, params.convertedAt.toISOString())
       )
     )

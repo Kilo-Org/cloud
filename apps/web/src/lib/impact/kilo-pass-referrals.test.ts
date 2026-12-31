@@ -722,6 +722,32 @@ describe('Kilo Pass Impact referral conversions', () => {
     );
   });
 
+  test('unaccepted expired touches do not suppress affiliate SALE before cleanup', async () => {
+    const referee = await insertTestUser({ created_at: '2026-01-02T00:00:00.000Z' });
+    await db.insert(user_affiliate_attributions).values({
+      user_id: referee.id,
+      provider: 'impact',
+      tracking_id: '',
+    });
+    await insertTouch({
+      userId: referee.id,
+      type: 'affiliate',
+      touchedAt: '2025-12-01T00:00:00.000Z',
+      isTrackingValueAccepted: false,
+    });
+
+    const subscriptionId = await insertKiloPassSubscription({ userId: referee.id });
+    const disposition = await processInvoice({ refereeId: referee.id, subscriptionId });
+
+    expect(disposition).toEqual(
+      expect.objectContaining({
+        shouldEnqueueAffiliateSale: true,
+        winningTouchType: ImpactReferralWinningTouchType.Affiliate,
+        disqualificationReason: 'referral_affiliate_won',
+      })
+    );
+  });
+
   test('cleanup of unaccepted expired touches does not create markers or suppress affiliate SALE', async () => {
     const referee = await insertTestUser({ created_at: '2026-01-02T00:00:00.000Z' });
     await db.insert(user_affiliate_attributions).values({

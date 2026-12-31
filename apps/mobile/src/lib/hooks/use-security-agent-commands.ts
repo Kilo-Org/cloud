@@ -7,7 +7,7 @@ import {
   securityCommandIdsKey,
   type SecurityQueryScope,
 } from '@kilocode/app-shared/security-agent';
-import { useEffect, useMemo, useRef, useState } from 'react';
+import { useEffect, useMemo, useState } from 'react';
 import { type QueryClient, useQueries, useQuery, useQueryClient } from '@tanstack/react-query';
 
 import { i18n } from '@/i18n';
@@ -28,6 +28,9 @@ import { isMissingQueryProcedureError } from '@/lib/trpc-error';
 
 const COMMAND_POLL_INTERVAL_MS = 3000;
 const EMPTY_COMMANDS: readonly SecurityCommand[] = [];
+// Bound the session-pinned processed-id cache: only recent terminal/untracked
+// ids need to be remembered while the active list catches up.
+const MAX_PROCESSED_COMMAND_IDS = 500;
 
 export type SecuritySyncActivity = {
   syncRunning: boolean;
@@ -43,6 +46,25 @@ export const EMPTY_SYNC_ACTIVITY: SecuritySyncActivity = {
 
 export function securitySyncActivityKey(scope: string) {
   return ['security-agent-sync-activity', scope] as const;
+}
+
+function securityProcessedCommandIdsKey(scope: string) {
+  return ['security-agent-processed-command-ids', scope] as const;
+}
+
+function readProcessedTerminalIds(queryClient: QueryClient, scope: string): Set<string> {
+  const ids = queryClient.getQueryData<string[]>(securityProcessedCommandIdsKey(scope)) ?? [];
+  return new Set(ids);
+}
+
+function recordProcessedTerminalIds(
+  queryClient: QueryClient,
+  scope: string,
+  ids: readonly string[]
+): void {
+  queryClient.setQueryData<string[]>(securityProcessedCommandIdsKey(scope), previous =>
+    mergeTrackedCommandIds(previous ?? [], ids).slice(-MAX_PROCESSED_COMMAND_IDS)
+  );
 }
 
 export function hasActiveSyncCommand(commands: readonly SecurityCommand[] | undefined): boolean {
@@ -226,7 +248,7 @@ export function useSecurityAgentCommands(scope: string): void {
   const queryClient = useQueryClient();
   const isPersonal = isPersonalSecurityScope(scope);
   const trackedIdsKey = securityCommandIdsKey(scope);
-  const processedTerminalIdsRef = useRef<Set<string>>(new Set());
+  const processedIdsKey = securityProcessedCommandIdsKey(scope);
   const [batchUnavailable, setBatchUnavailable] = useState(batchProcedureUnavailable);
 
   const personalActive = useQuery({
@@ -255,21 +277,32 @@ export function useSecurityAgentCommands(scope: string): void {
     enabled: false,
   });
 
+  // A local-only cache slot for processed terminal ids, pinned with
+  // `gcTime: Infinity` via a disabled observer so ids survive unmounts until
+  // `queryClient.clear()` at sign-out or account switch.
+  useQuery({
+    queryKey: processedIdsKey,
+    queryFn: () => queryClient.getQueryData<string[]>(processedIdsKey) ?? [],
+    initialData: () => queryClient.getQueryData<string[]>(processedIdsKey) ?? [],
+    staleTime: Infinity,
+    gcTime: Infinity,
+    enabled: false,
+  });
+
   useEffect(() => {
     // `listActiveCommands` can lag `getCommandStatuses` and still report a terminal command as
     // active. Filtering those ids stops us re-adding one already toasted and dropped, which the
-    // `processedTerminalIdsRef` gate would otherwise strand in `trackedIds`.
+    // processed-id cache gate would otherwise strand in `trackedIds`.
+    const processedIds = readProcessedTerminalIds(queryClient, scope);
     const merged = mergeTrackedCommandIds(
-      recoveredCommands
-        .map(command => command.id)
-        .filter(id => !processedTerminalIdsRef.current.has(id)),
+      recoveredCommands.map(command => command.id).filter(id => !processedIds.has(id)),
       trackedIds
     );
     if (!sameIds(merged, trackedIds)) {
       queryClient.setQueryData(trackedIdsKey, merged);
     }
     // eslint-disable-next-line react-hooks/exhaustive-deps -- recoveredCommands is derived per render; comparing by content via sameIds avoids the loop
-  }, [recoveredCommands, trackedIds, queryClient, trackedIdsKey]);
+  }, [recoveredCommands, trackedIds, queryClient, trackedIdsKey, scope]);
 
   const useBatchPath = !batchUnavailable;
   const { batchIds, overflowBatchIds, perCommandIds } = useMemo(() => {
@@ -358,21 +391,20 @@ export function useSecurityAgentCommands(scope: string): void {
       trackedIds,
       batchChunks,
       perCommandResults,
-      processedTerminalIds: processedTerminalIdsRef.current,
+      processedTerminalIds: readProcessedTerminalIds(queryClient, scope),
     });
 
     if (terminalCommands.length === 0 && unavailableIds.length === 0) {
       return;
     }
     if (unavailableIds.length > 0) {
+      recordProcessedTerminalIds(queryClient, scope, unavailableIds);
       announcingToast.error(i18n.t('securityAgent.queuedActionUntracked'));
-      for (const id of unavailableIds) {
-        processedTerminalIdsRef.current.add(id);
-      }
     }
 
+    const terminalIds = new Set(terminalCommands.map(command => command.id));
+    recordProcessedTerminalIds(queryClient, scope, [...terminalIds]);
     for (const command of terminalCommands) {
-      processedTerminalIdsRef.current.add(command.id);
       if (command.status === 'failed') {
         announcingToast.error(getSecurityCommandFailureMessage(command));
       } else {
@@ -385,7 +417,6 @@ export function useSecurityAgentCommands(scope: string): void {
       );
     }
 
-    const terminalIds = new Set(terminalCommands.map(command => command.id));
     const completedIds = new Set([...terminalIds, ...unavailableIds]);
     queryClient.setQueryData(
       trackedIdsKey,
@@ -424,8 +455,9 @@ export function useSecurityAgentCommands(scope: string): void {
         addPolled([query.data]);
       }
     }
+    const processedIds = readProcessedTerminalIds(queryClient, scope);
     const recovered = recoveredCommands.filter(
-      command => !processedTerminalIdsRef.current.has(command.id) && !polledById.has(command.id)
+      command => !processedIds.has(command.id) && !polledById.has(command.id)
     );
     const syncRunning = hasActiveSyncCommand([...polledById.values(), ...recovered]);
     const updatedAt = Math.max(

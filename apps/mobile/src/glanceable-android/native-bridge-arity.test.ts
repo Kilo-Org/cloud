@@ -273,12 +273,16 @@ describe('ActiveAgentsLiveUpdate durable write queue', () => {
     expect(coalescer).toContain(
       'pending = PendingSnapshot(context, snapshot, expiresAt, redrawTimes)'
     );
+    expect(coalescer).toContain('latestSnapshot = snapshot');
+    expect(coalescer).toContain('fun latest(): String? = latestSnapshot');
+    expect(coalescer).toMatch(/if \(latestSnapshot == failedSnapshot\) \{\s*latestSnapshot = null/);
     expect(coalescer).toContain('if (scheduled) {');
     expect(coalescer).toContain('scheduled = true');
     expect(coalescer.match(/DurableWrites\.queue\.execute/g) ?? []).toHaveLength(1);
     expect(coalescer).toMatch(/while \(true\) \{\s*val next = takePending\(\) \?: return/);
     expect(coalescer).toMatch(/if \(item == null\) \{\s*scheduled = false/);
     expect(coalescer).toContain('DurableWrites.durable {');
+    expect(coalescer).toContain('if (!committed) {');
   });
 
   it('hands the redraw boundaries through the same latest-state coalescer', () => {
@@ -286,7 +290,7 @@ describe('ActiveAgentsLiveUpdate durable write queue', () => {
     expect(write, 'setWidgetSnapshotWithRedraw must stay a synchronous Function').toMatch(
       /^Function\("setWidgetSnapshotWithRedraw"\)/
     );
-    expect(write).toContain('widgetSnapshot = snapshot');
+    expect(write).not.toContain('widgetSnapshot');
     expect(write).toContain(
       'WidgetSnapshotWriteQueue.submit(context, snapshot, expiresAt.toLong(), redrawTimes)'
     );
@@ -298,17 +302,20 @@ describe('ActiveAgentsLiveUpdate durable write queue', () => {
 
   it('answers a read with the write the JS side last issued', () => {
     const write = registration('setWidgetSnapshot');
-    expect(write, 'setWidgetSnapshot must record the snapshot it carries').toMatch(
-      /widgetSnapshot\s*=\s*snapshot/
+    expect(write, 'setWidgetSnapshot must submit to the queue that owns the overlay').toContain(
+      'WidgetSnapshotWriteQueue.submit(context, snapshot, expiresAt.toLong())'
+    );
+    expect(MODULE_SOURCE, 'the module must not keep a per-instance overlay').not.toContain(
+      'private var widgetSnapshot'
     );
 
     const read = registration('getWidgetSnapshot');
     expect(read, 'getWidgetSnapshot must stay a synchronous Function').toMatch(
       /^Function\("getWidgetSnapshot"\)/
     );
-    const recorded = read.indexOf('widgetSnapshot');
+    const recorded = read.indexOf('WidgetSnapshotWriteQueue.latest()');
     const fallback = read.indexOf('ActiveAgentsDeadlineReceiver.getWidgetSnapshot(');
-    expect(recorded, 'getWidgetSnapshot must consult the recorded snapshot').toBeGreaterThan(-1);
+    expect(recorded, 'getWidgetSnapshot must consult the queue overlay').toBeGreaterThan(-1);
     expect(fallback, 'getWidgetSnapshot must fall back to persisted storage').toBeGreaterThan(-1);
     expect(
       recorded,

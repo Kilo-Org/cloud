@@ -43,6 +43,7 @@ const {
 const TARGET_NAME = 'ArtifactsFileProvider';
 const BUNDLE_IDENTIFIER = 'com.kilocode.kiloapp.ArtifactsFileProvider';
 const IOS_APP_CONTRACT = require('./ios-app-contract.json');
+const ARTIFACT_MIRROR_CONTRACT = require('./artifact-mirror-contract.json');
 // The group the app already carries (expo-widgets' withAppGroupEntitlements) and
 // the one `src/lib/artifacts/artifact-mirror-paths.ts` mirrors into.
 const APP_GROUP_IDENTIFIER = IOS_APP_CONTRACT.appGroupIdentifier;
@@ -52,6 +53,31 @@ const isProductionBuild = process.env.EAS_BUILD_PROFILE === 'production';
 const unquote = value => String(value ?? '').replaceAll('"', '');
 
 const SOURCE_DIRECTORY = path.join(__dirname, '..', 'targets', TARGET_NAME);
+const CONTRACT_FILE = 'ArtifactMirrorContract.swift';
+
+function generateArtifactMirrorContractSwift(contract = ARTIFACT_MIRROR_CONTRACT) {
+  const { manifestKeys } = contract;
+  return [
+    'import Foundation',
+    '',
+    '/// Generated from plugins/artifact-mirror-contract.json by withArtifactFileProvider.js.',
+    '/// Keep the checked-in copy in sync; prebuild rewrites the extension copy.',
+    'enum ArtifactMirrorContract {',
+    `  static let directoryName = ${JSON.stringify(contract.mirrorDirectoryName)}`,
+    `  static let sessionsDirectoryName = ${JSON.stringify(contract.sessionsDirectoryName)}`,
+    `  static let manifestFileName = ${JSON.stringify(contract.manifestFileName)}`,
+    `  static let supportedManifestVersion = ${contract.manifestVersion}`,
+    '',
+    '  enum ManifestKey: String, CodingKey {',
+    ...Object.entries(manifestKeys).map(
+      ([name, value]) => `    case ${name} = ${JSON.stringify(value)}`
+    ),
+    '  }',
+    '}',
+    '',
+  ].join('\n');
+}
+
 // The shared lock terms live with the app module, whose CocoaPod compiles
 // them; the extension target gets its own copy alongside its committed files.
 const SHARED_SOURCE_DIRECTORY = path.join(__dirname, '..', 'modules', 'artifacts-provider', 'ios');
@@ -91,6 +117,10 @@ function withFileProviderSourceFiles(config) {
       for (const file of sourceFiles()) {
         fs.copyFileSync(file.sourcePath, path.join(targetDirectory, file.name));
       }
+      fs.writeFileSync(
+        path.join(targetDirectory, CONTRACT_FILE),
+        generateArtifactMirrorContractSwift()
+      );
       // Apple does not grant the testing-mode capability on distribution
       // profiles, so production builds never emit it. Both the extension's
       // entitlements and its Info.plist are regenerated from the shared
@@ -283,3 +313,5 @@ module.exports = function withArtifactFileProvider(config) {
     withFileProviderPodsLinking(withFileProviderSourceFiles(withFileProviderTarget(config)))
   );
 };
+
+module.exports.generateArtifactMirrorContractSwift = generateArtifactMirrorContractSwift;

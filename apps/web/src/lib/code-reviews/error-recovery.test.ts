@@ -25,6 +25,13 @@ describe('getCodeReviewFailureRecovery', () => {
     });
   });
 
+  it('rejects a whitespace-only repository name', () => {
+    const whitespaceMessage =
+      'GitLab rejected the connected credential while preparing this review of    . Reconnect the GitLab integration, then retry.';
+    expect(getCodeReviewFailureRecovery(whitespaceMessage)).toBeNull();
+    expect(getCodeReviewFailureRecovery(`Dispatch failed: ${whitespaceMessage}`)).toBeNull();
+  });
+
   it.each([null, undefined, '', 'Some unrelated failure'])(
     'returns null for messages that are not GitLab credential rejections (%p)',
     message => {

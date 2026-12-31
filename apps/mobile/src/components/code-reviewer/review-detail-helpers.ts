@@ -6,6 +6,7 @@ import {
   CODE_REVIEW_DISPATCH_SERVICE_UNAVAILABLE_MESSAGE,
   type CodeReviewCancellationCause,
   isCodeReviewActionRequiredReason,
+  isGitLabReviewCredentialRejectedMessage,
   isInFlightReviewStatus,
 } from '@kilocode/app-shared/code-review';
 import { i18n } from '@/i18n';
@@ -43,34 +44,7 @@ export type ReviewConclusionCopy = {
   namesRecovery: boolean;
 };
 
-const REJECTED_PREFIX = 'GitLab rejected the connected credential while preparing this review of ';
-const REJECTED_SUFFIX = '. Reconnect the GitLab integration, then retry.';
-const DISPATCH_PREFIX = 'Dispatch failed: ';
-
-/**
- * Whether a stored review error message came from a rejected GitLab
- * credential. Dispatch persists the message with a `Dispatch failed: ` prefix
- * while some surfaces store it verbatim, so both forms are accepted; the
- * repository name must also be non-empty.
- */
-export function isRejectedGitLabCredentialError(message: string | null | undefined): boolean {
-  if (!message) {
-    return false;
-  }
-  const detail = message.startsWith(DISPATCH_PREFIX)
-    ? message.slice(DISPATCH_PREFIX.length)
-    : message;
-  const minimumLength = REJECTED_PREFIX.length + REJECTED_SUFFIX.length;
-  if (
-    detail.length < minimumLength ||
-    !detail.startsWith(REJECTED_PREFIX) ||
-    !detail.endsWith(REJECTED_SUFFIX)
-  ) {
-    return false;
-  }
-  const repository = detail.slice(REJECTED_PREFIX.length, -REJECTED_SUFFIX.length);
-  return repository.trim().length > 0;
-}
+export { isGitLabReviewCredentialRejectedMessage as isRejectedGitLabCredentialError };
 
 // The conclusion sentence for a failed review, and whether that sentence already
 // carries its next step. Most paths end with their own instruction — an
@@ -89,7 +63,7 @@ export function reviewFailureCopy(
   if (isCodeReviewActionRequiredReason(terminalReason)) {
     return { message: t(ACTION_REQUIRED_KEYS[terminalReason].description), namesRecovery: true };
   }
-  if (isRejectedGitLabCredentialError(errorMessage)) {
+  if (isGitLabReviewCredentialRejectedMessage(errorMessage)) {
     return {
       message: t('codeReviewer.reviewDetail.gitlabCredentialRejected'),
       namesRecovery: true,

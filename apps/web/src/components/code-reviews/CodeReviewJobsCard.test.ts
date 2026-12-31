@@ -448,6 +448,39 @@ describe('CodeReviewJobsCard', () => {
     expect(findButton(dom.container, 'Retry')).toBeDefined();
   });
 
+  it('renders GitLab project access guidance for a generic dispatch failure using the review repository', async () => {
+    await render(
+      'gitlab',
+      {
+        isLoading: false,
+        data: {
+          success: true,
+          reviews: [
+            {
+              ...REVIEW,
+              platform: 'gitlab',
+              status: 'failed',
+              terminal_reason: 'gitlab_project_access_required',
+              error_message:
+                'Dispatch failed: Code Reviewer was disabled because Kilo cannot create a GitLab Project Access Token for this project. Grant Maintainer access or enable Project Access Tokens in GitLab, then enable Code Reviewer again.',
+              repo_full_name: 'group/two',
+              pr_title: 'GitLab merge request',
+            },
+          ],
+          total: 1,
+          hasMore: false,
+        },
+      },
+      'org-1'
+    );
+
+    expect(dom.container.textContent).toContain('for group/two');
+    expect(dom.container.textContent).toContain(
+      'Grant Maintainer access or enable Project Access Tokens in GitLab'
+    );
+    expect(dom.container.textContent).not.toContain('for this project');
+  });
+
   it('renders authored GitLab project access guidance and settings link for a failed review', async () => {
     await render(
       'gitlab',

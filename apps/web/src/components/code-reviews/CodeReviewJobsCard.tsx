@@ -797,10 +797,16 @@ export function CodeReviewJobsCard({
               const actionRequiredReason = isCodeReviewActionRequiredReason(review.terminal_reason)
                 ? review.terminal_reason
                 : null;
+              const actionRequiredGitLabProjectName =
+                actionRequiredReason === 'gitlab_project_access_required' &&
+                review.platform === 'gitlab'
+                  ? (getGitLabProjectAccessRequiredProjectName(review.error_message) ??
+                    review.repo_full_name)
+                  : undefined;
               const actionRequiredCopy = actionRequiredReason
                 ? getCodeReviewActionRequiredCopy(
                     actionRequiredReason,
-                    getGitLabProjectAccessRequiredProjectName(review.error_message)
+                    actionRequiredGitLabProjectName
                   )
                 : null;
               const actionRequiredRecoveryHref = actionRequiredReason

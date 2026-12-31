@@ -45,8 +45,14 @@ export type BootstrapDecisionInput = {
   restoreFailed: boolean;
 };
 
+export type StartupErrorSurface = 'language-reload' | 'restore' | 'user' | 'consent' | null;
+
 export type BootstrapDecision = {
   tag: BootstrapDecisionTag;
+  /** The one canonical startup error surface, chosen by the same precedence
+   *  as routing: language > restore > user > consent. User and consent require
+   *  a token; restore is independent of loading so a retry keeps it held. */
+  errorSurface: StartupErrorSurface;
   hasUserBootstrapError: boolean;
   hasConsentBootstrapError: boolean;
   hasLanguageReloadError: boolean;
@@ -55,9 +61,29 @@ export type BootstrapDecision = {
   hidden: boolean;
 };
 
+function resolveErrorSurface(input: BootstrapDecisionInput): StartupErrorSurface {
+  if (input.languageReloadFailed) {
+    return 'language-reload';
+  }
+  if (input.restoreFailed) {
+    return 'restore';
+  }
+  if (!input.hasToken) {
+    return null;
+  }
+  if (input.userIdError) {
+    return 'user';
+  }
+  if (input.consentCheckError) {
+    return 'consent';
+  }
+  return null;
+}
+
 // Order mirrors the auth effect's if-chain exactly: earlier branches win.
 function resolveBootstrapTag(input: BootstrapDecisionInput): BootstrapDecisionTag {
-  if (input.languageReloadFailed) {
+  const errorSurface = resolveErrorSurface(input);
+  if (errorSurface === 'language-reload') {
     return 'settle-language-error';
   }
   if (input.isLoading) {
@@ -72,16 +98,16 @@ function resolveBootstrapTag(input: BootstrapDecisionInput): BootstrapDecisionTa
   // Ahead of the login branch on purpose: a failed credential read leaves
   // `hasToken` false, so `redirect-login` must not fire under the error
   // screen and route a still-signed-in person to login.
-  if (input.restoreFailed) {
+  if (errorSurface === 'restore') {
     return 'settle-restore-error';
   }
   if (!input.hasToken) {
     return input.inAuthGroup ? 'settle-login' : 'redirect-login';
   }
-  if (input.userIdError) {
+  if (errorSurface === 'user') {
     return 'settle-user-error';
   }
-  if (input.consentCheckError) {
+  if (errorSurface === 'consent') {
     return 'settle-consent-error';
   }
   if (input.userIdLoading || !input.consentChecked) {
@@ -177,12 +203,12 @@ export function isBootstrapShellReady(input: BootstrapDecisionInput): boolean {
 }
 
 export function resolveBootstrapDecision(input: BootstrapDecisionInput): BootstrapDecision {
-  const hasUserBootstrapError = input.hasToken && input.userIdError;
-  const hasConsentBootstrapError = input.hasToken && input.consentCheckError;
-  const hasLanguageReloadError = input.languageReloadFailed;
-  const hasRestoreError = input.restoreFailed;
-  const hasBootstrapError =
-    hasUserBootstrapError || hasConsentBootstrapError || hasLanguageReloadError || hasRestoreError;
+  const errorSurface = resolveErrorSurface(input);
+  const hasUserBootstrapError = errorSurface === 'user';
+  const hasConsentBootstrapError = errorSurface === 'consent';
+  const hasLanguageReloadError = errorSurface === 'language-reload';
+  const hasRestoreError = errorSurface === 'restore';
+  const hasBootstrapError = errorSurface !== null;
   const consentLoading =
     input.hasToken &&
     !input.consentChecked &&
@@ -200,15 +226,11 @@ export function resolveBootstrapDecision(input: BootstrapDecisionInput): Bootstr
     !input.isLoading &&
     (needsForceUpdate ||
       (!showingForceUpdate && (needsAuth || needsAppRedirect || needsConsentRedirect)));
-  const hidden =
-    !hasLanguageReloadError &&
-    !hasRestoreError &&
-    !hasUserBootstrapError &&
-    !hasConsentBootstrapError &&
-    (input.isLoading || needsRedirect || consentLoading);
+  const hidden = errorSurface === null && (input.isLoading || needsRedirect || consentLoading);
 
   return {
     tag: resolveBootstrapTag(input),
+    errorSurface,
     hasUserBootstrapError,
     hasConsentBootstrapError,
     hasLanguageReloadError,

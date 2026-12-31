@@ -870,13 +870,7 @@ function RootLayoutNav({
   // initialised — returning null unmounts it and breaks router.replace.
   // The native splash screen covers everything during initial load, and
   // opacity 0 hides the wrong screen during redirects.
-  const {
-    hasUserBootstrapError,
-    hasConsentBootstrapError,
-    hasRestoreError,
-    hasBootstrapError,
-    hidden,
-  } = decision;
+  const { errorSurface, hasRestoreError, hasBootstrapError, hidden } = decision;
 
   // Post-startup hidden windows (a sign-in's redirect + consent check, a
   // sign-out's redirect to login) have no splash over them, so the hidden
@@ -1020,7 +1014,7 @@ function RootLayoutNav({
   // these branches: an early return would unmount the tree under the person,
   // while the overlay's Sign out actions clear the flag and let the bootstrap's
   // settled route show again.
-  if (hasUserBootstrapError && bootstrapErrorOwnsScreen && !showBlockedAccountError) {
+  if (errorSurface === 'user' && bootstrapErrorOwnsScreen && !showBlockedAccountError) {
     return (
       <BootstrapErrorScreen
         title={t('bootstrap.couldNotLoadAccount')}
@@ -1037,7 +1031,7 @@ function RootLayoutNav({
     );
   }
 
-  if (hasConsentBootstrapError && bootstrapErrorOwnsScreen && !showBlockedAccountError) {
+  if (errorSurface === 'consent' && bootstrapErrorOwnsScreen && !showBlockedAccountError) {
     return (
       <BootstrapErrorScreen
         title={t('bootstrap.couldNotLoadPrivacy')}
@@ -1056,7 +1050,7 @@ function RootLayoutNav({
     );
   }
 
-  if (languageReloadFailed) {
+  if (errorSurface === 'language-reload') {
     return (
       <LanguageReloadErrorScreen
         onRetry={() => {

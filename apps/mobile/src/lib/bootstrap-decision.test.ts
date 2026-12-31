@@ -238,6 +238,74 @@ describe('resolveBootstrapDecision derivations', () => {
     ).toBe(false);
   });
 
+  it('derives one canonical errorSurface using language > restore > user > consent', () => {
+    expect(resolveBootstrapDecision(ready).errorSurface).toBeNull();
+    expect(resolveBootstrapDecision({ ...ready, userIdError: true }).errorSurface).toBe('user');
+    expect(resolveBootstrapDecision({ ...ready, consentCheckError: true }).errorSurface).toBe(
+      'consent'
+    );
+    expect(
+      resolveBootstrapDecision({ ...ready, userIdError: true, hasToken: false }).errorSurface
+    ).toBeNull();
+    expect(
+      resolveBootstrapDecision({ ...ready, consentCheckError: true, hasToken: false }).errorSurface
+    ).toBeNull();
+    expect(resolveBootstrapDecision({ ...ready, restoreFailed: true }).errorSurface).toBe(
+      'restore'
+    );
+    expect(
+      resolveBootstrapDecision({ ...ready, restoreFailed: true, isLoading: true }).errorSurface
+    ).toBe('restore');
+    expect(
+      resolveBootstrapDecision({
+        ...ready,
+        userIdError: true,
+        consentCheckError: true,
+      }).errorSurface
+    ).toBe('user');
+    expect(
+      resolveBootstrapDecision({
+        ...ready,
+        restoreFailed: true,
+        userIdError: true,
+      }).errorSurface
+    ).toBe('restore');
+    expect(
+      resolveBootstrapDecision({
+        ...ready,
+        languageReloadFailed: true,
+        restoreFailed: true,
+        userIdError: true,
+        consentCheckError: true,
+      }).errorSurface
+    ).toBe('language-reload');
+  });
+
+  it('selects the tag from the same canonical error surface', () => {
+    expect(
+      resolveBootstrapDecision({
+        ...ready,
+        languageReloadFailed: true,
+        userIdError: true,
+        consentCheckError: true,
+      }).tag
+    ).toBe('settle-language-error');
+    expect(
+      resolveBootstrapDecision({ ...ready, userIdError: true, consentCheckError: true }).tag
+    ).toBe('settle-user-error');
+  });
+
+  it('derives hasConsentBootstrapError from token and consent error', () => {
+    expect(resolveBootstrapDecision(ready).hasConsentBootstrapError).toBe(false);
+    expect(
+      resolveBootstrapDecision({ ...ready, consentCheckError: true }).hasConsentBootstrapError
+    ).toBe(true);
+    expect(
+      resolveBootstrapDecision({ ...ready, consentCheckError: true, hasToken: false })
+        .hasConsentBootstrapError
+    ).toBe(false);
+  });
+
   it('derives hasBootstrapError as the union of both error flags', () => {
     expect(resolveBootstrapDecision(ready).hasBootstrapError).toBe(false);
     expect(resolveBootstrapDecision({ ...ready, userIdError: true }).hasBootstrapError).toBe(true);

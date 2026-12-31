@@ -755,6 +755,35 @@ describe('account boundary', () => {
     });
   });
 
+  it('keeps a failed delta save pending when sign-out outlasts the debounce', () => {
+    vi.useFakeTimers();
+    seedReviewConfigCache([1, 2]);
+    const key = `${PERSONAL_SCOPE}:github`;
+    const { toggleRepo, deltaOptions } = getToggleRepo(PERSONAL_SCOPE, 'github');
+
+    toggleRepo(3);
+    vi.advanceTimersByTime(REPO_SELECTION_DEBOUNCE_MS);
+    const vars = mutateMock.mock.calls[0]?.[0] as RepoSelectionSaveVars;
+
+    setSignOutActive(true);
+    deltaOptions.onError?.(new Error('Network unreachable'), vars);
+    vi.advanceTimersByTime(REPO_SELECTION_DEBOUNCE_MS * 2);
+
+    const sender = getRepoSelectionSender(key, currentAuthEpoch());
+    expect(sender.pendingSelection).toEqual([1, 2, 3]);
+    expect(mutateMock).toHaveBeenCalledTimes(1);
+
+    setSignOutActive(false);
+    vi.advanceTimersByTime(REPO_SELECTION_DEBOUNCE_MS);
+    expect(mutateMock).toHaveBeenCalledTimes(2);
+    expect(mutateMock.mock.calls[1]?.[0]).toMatchObject({
+      add: [3],
+      remove: [],
+      optimisticSelection: [1, 2, 3],
+    });
+    expect(reviewConfigCache?.selectedRepositoryIds).toEqual([1, 2, 3]);
+  });
+
   it('keeps the fetched selection when a refetch arrives under a later epoch', () => {
     vi.useFakeTimers();
     seedReviewConfigCache([1, 2]);

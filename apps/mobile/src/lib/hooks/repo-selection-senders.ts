@@ -1,3 +1,4 @@
+import { isCurrentAuthEpoch } from '@/lib/auth/auth-epoch';
 import {
   clearReviewConfigSaveAuxSlot,
   getReviewConfigSaveSender,
@@ -290,6 +291,20 @@ export function scheduleSend(sender: RepoSelectionSender): void {
   sender.timer = setTimeout(() => {
     sender.timer = null;
     notifyReviewConfigSaveState();
+    if (!isCurrentAuthEpoch(sender.epoch)) {
+      sender.pendingSelection = null;
+      sender.inFlight = [];
+      notifyReviewConfigSaveState();
+      return;
+    }
+    // A sign-out attempt may abort before the epoch changes, so keep the
+    // pending intent and retry after the debounce instead of dropping it.
+    if (!isReviewConfigSaveEpochCurrent(sender.epoch)) {
+      if (sender.pendingSelection !== null) {
+        scheduleSend(sender);
+      }
+      return;
+    }
     dispatchRepoSelectionSend(sender);
   }, REVIEW_CONFIG_SAVE_DEBOUNCE_MS);
   notifyReviewConfigSaveState();

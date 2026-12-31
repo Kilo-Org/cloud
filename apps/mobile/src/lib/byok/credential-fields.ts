@@ -1,8 +1,11 @@
 import {
+  type AzureCredentials,
+  type BedrockCredentials,
   getStructuredCredentialKind,
   type StructuredCredentialKind,
   type StructuredCredentialProblem,
   validateStructuredCredential,
+  type VertexCredentials,
 } from '@kilocode/app-shared/byok-credentials';
 
 import { canonicalPrivateKey, type PrivateKeyCause } from './private-key';
@@ -15,16 +18,13 @@ import { canonicalPrivateKey, type PrivateKeyCause } from './private-key';
  */
 export type BedrockAuthMode = 'apiKey' | 'accessKeys';
 
-export type CredentialFieldId =
-  | 'apiKey'
-  | 'resourceName'
-  | 'region'
-  | 'accessKeyId'
-  | 'secretAccessKey'
-  | 'project'
-  | 'location'
-  | 'clientEmail'
-  | 'privateKey';
+type KeysOfUnion<T> = T extends unknown ? keyof T : never;
+
+export type CredentialFieldId = Exclude<
+  | KeysOfUnion<AzureCredentials | BedrockCredentials | VertexCredentials>
+  | keyof VertexCredentials['googleCredentials'],
+  'modelMappings' | 'googleCredentials'
+>;
 
 /** The values typed into one form, keyed by the credential's own field. */
 export type CredentialDraft = Partial<Record<CredentialFieldId, string>>;
@@ -32,7 +32,7 @@ export type CredentialDraft = Partial<Record<CredentialFieldId, string>>;
 export type CredentialValues = Readonly<CredentialDraft>;
 
 /** One Azure custom deployment: a gateway model slug served by a deployment id. */
-export type ModelMapping = Readonly<{ gatewayModelSlug: string; customModelId: string }>;
+export type ModelMapping = Readonly<NonNullable<AzureCredentials['modelMappings']>[number]>;
 
 type CredentialField = Readonly<{
   id: CredentialFieldId;
@@ -67,7 +67,6 @@ const REGION_FIELD: CredentialField = {
   secret: false,
   labelKey: 'profile.providerKeys.region',
 };
-
 const AZURE_FORM: CredentialForm = {
   kind: 'azure',
   fields: [
@@ -203,17 +202,17 @@ export function credentialPayload(input: {
       return {
         apiKey: value('apiKey'),
         resourceName: value('resourceName'),
-        ...(input.modelMappings.length > 0 ? { modelMappings: input.modelMappings } : {}),
-      };
+        ...(input.modelMappings.length > 0 ? { modelMappings: [...input.modelMappings] } : {}),
+      } satisfies AzureCredentials;
     }
     case 'bedrock': {
       return input.mode === 'apiKey'
-        ? { apiKey: value('apiKey'), region: value('region') }
-        : {
+        ? ({ apiKey: value('apiKey'), region: value('region') } satisfies BedrockCredentials)
+        : ({
             accessKeyId: value('accessKeyId'),
             secretAccessKey: value('secretAccessKey'),
             region: value('region'),
-          };
+          } satisfies BedrockCredentials);
     }
     case 'vertex': {
       const { googleCredentials, ...rest } = vertexCredential(input.values);
@@ -227,7 +226,7 @@ export function credentialPayload(input: {
           clientEmail: googleCredentials.clientEmail,
           privateKey: stored.tag === 'key' ? stored.pem : value('privateKey'),
         },
-      };
+      } satisfies VertexCredentials;
     }
     case null: {
       return {};

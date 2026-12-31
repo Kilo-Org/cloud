@@ -66,15 +66,39 @@ function boundedString(
 }
 
 const boundedText = (maxChars: number) => boundedString(maxChars, warehouseText);
-const boundedJson = (maxChars: number) => boundedString(maxChars, jsonValue);
+
+/**
+ * Cap a serialized JSON field to a fixed number of UTF-16 code units without ever
+ * emitting malformed JSON. A value within the cap is preserved verbatim; a longer value
+ * is replaced by a small valid JSON wrapper carrying a preview and an explicit
+ * `truncated` flag, shrunk until the wrapper itself fits the cap.
+ */
+function boundedJson(maxChars: number): (value: unknown) => string | null {
+  return value => {
+    const text = jsonValue(value);
+    if (text === null || text.length <= maxChars) return text;
+    let previewLength = Math.max(0, maxChars - FIELD_TRUNCATION_MARKER.length);
+    for (;;) {
+      const preview = `${text.slice(0, previewLength)}${FIELD_TRUNCATION_MARKER}`;
+      const wrapped = JSON.stringify({ truncated: true, preview });
+      if (wrapped.length <= maxChars) return wrapped;
+      if (previewLength === 0) return JSON.stringify({ truncated: true });
+      previewLength = Math.max(0, previewLength - (wrapped.length - maxChars));
+    }
+  };
+}
 
 /**
  * Worst-case serialized bytes for one row of a source whose fields are bounded by the
  * supplied limits. NUL is the widest single-character JSON escape, so a value of that
  * length also covers every quote, slash and control-character expansion.
  */
-function worstCaseRowBytes(source: string, fieldLimits: Readonly<Record<string, number>>): number {
-  const id = '00000000-0000-4000-8000-000000000000';
+function worstCaseRowBytes(
+  source: string,
+  fieldLimits: Readonly<Record<string, number>>,
+  idMaxChars = 0
+): number {
+  const id = idMaxChars > 0 ? '\u0000'.repeat(idMaxChars) : '00000000-0000-4000-8000-000000000000';
   const records = Object.entries(fieldLimits).map(([field, maxChars]) => ({
     source,
     id,
@@ -84,8 +108,15 @@ function worstCaseRowBytes(source: string, fieldLimits: Readonly<Record<string, 
   return new TextEncoder().encode(JSON.stringify(records)).byteLength;
 }
 
-function budgetedPageSize(source: string, fieldLimits: Readonly<Record<string, number>>): number {
-  return Math.max(1, Math.floor(PAGE_BYTE_BUDGET / worstCaseRowBytes(source, fieldLimits)));
+function budgetedPageSize(
+  source: string,
+  fieldLimits: Readonly<Record<string, number>>,
+  idMaxChars = 0
+): number {
+  return Math.max(
+    1,
+    Math.floor(PAGE_BYTE_BUDGET / worstCaseRowBytes(source, fieldLimits, idMaxChars))
+  );
 }
 
 /**
@@ -854,15 +885,15 @@ const todoItemSessionQuery = compositeTextPageQuery({
  * `USER_ONLY_SOURCES`.
  */
 const BOT_REQUEST_FIELD_LIMITS = {
-  platform: 1_024,
-  platform_thread_id: 1_024,
-  platform_message_id: 1_024,
-  user_message: 65_536,
-  status: 1_024,
-  error_message: 8_000,
-  model_used: 1_024,
-  steps: 131_072,
-  cloud_agent_session_id: 1_024,
+  platform: 512,
+  platform_thread_id: 512,
+  platform_message_id: 512,
+  user_message: 12_000,
+  status: 512,
+  error_message: 2_000,
+  model_used: 512,
+  steps: 16_000,
+  cloud_agent_session_id: 512,
   response_time_ms: 32,
 } as const;
 
@@ -901,20 +932,20 @@ LIMIT $3`,
  * `USER_ONLY_SOURCES`.
  */
 const BOT_REQUEST_CLOUD_AGENT_SESSION_FIELD_LIMITS = {
-  bot_request_id: 1_024,
-  spawn_group_id: 1_024,
-  cloud_agent_session_id: 1_024,
-  kilo_session_id: 1_024,
-  execution_id: 1_024,
-  status: 1_024,
-  mode: 1_024,
-  github_repo: 1_024,
-  gitlab_project: 1_024,
+  bot_request_id: 512,
+  spawn_group_id: 512,
+  cloud_agent_session_id: 512,
+  kilo_session_id: 512,
+  execution_id: 512,
+  status: 512,
+  mode: 512,
+  github_repo: 512,
+  gitlab_project: 512,
   callback_step: 32,
-  error_message: 8_000,
-  final_message: 65_536,
+  error_message: 2_000,
+  final_message: 24_576,
   final_message_fetched_at: 32,
-  final_message_error: 8_000,
+  final_message_error: 2_000,
   terminal_at: 32,
   continuation_started_at: 32,
 } as const;
@@ -1041,12 +1072,27 @@ LIMIT $2`,
  * as in briefing snapshots, and `context_key` identifies the context. See
  * `USER_ONLY_SOURCES`.
  */
+const AGENT_BRIEFING_CONTEXT_PREFERENCE_FIELD_LIMITS = {
+  context_key: 512,
+  // A boolean's widest serialized form (`false`) is five bytes.
+  enabled: 5,
+  model: 512,
+  max_duration_seconds: 32,
+  max_spend_microdollars: 32,
+} as const;
+
 const AGENT_BRIEFING_CONTEXT_PREFERENCE_FIELDS = {
-  context_key: warehouseText,
+  context_key: boundedText(AGENT_BRIEFING_CONTEXT_PREFERENCE_FIELD_LIMITS.context_key),
   enabled: warehouseBoolean,
-  model: warehouseText,
-  max_duration_seconds: warehouseIntegerText,
-  max_spend_microdollars: warehouseIntegerText,
+  model: boundedText(AGENT_BRIEFING_CONTEXT_PREFERENCE_FIELD_LIMITS.model),
+  max_duration_seconds: boundedString(
+    AGENT_BRIEFING_CONTEXT_PREFERENCE_FIELD_LIMITS.max_duration_seconds,
+    warehouseIntegerText
+  ),
+  max_spend_microdollars: boundedString(
+    AGENT_BRIEFING_CONTEXT_PREFERENCE_FIELD_LIMITS.max_spend_microdollars,
+    warehouseIntegerText
+  ),
 } satisfies FieldReaderMap;
 
 const AGENT_BRIEFING_CONTEXT_PREFERENCE_COLUMNS = Object.keys(
@@ -2203,6 +2249,16 @@ const BOT_REQUEST_CLOUD_AGENT_SESSION_PAGE_SIZE = budgetedPageSize(
 );
 
 /**
+ * `context_key` doubles as the record id and its reader caps it too, so the worst-case
+ * row accounts for both the field and the id envelope.
+ */
+const AGENT_BRIEFING_CONTEXT_PREFERENCE_PAGE_SIZE = budgetedPageSize(
+  'agent_briefing_context_preferences',
+  AGENT_BRIEFING_CONTEXT_PREFERENCE_FIELD_LIMITS,
+  AGENT_BRIEFING_CONTEXT_PREFERENCE_FIELD_LIMITS.context_key
+);
+
+/**
  * Briefing snapshots carry `facts` and `summary` JSON capped at 48 KB each
  * (`BRIEFING_MAX_SNAPSHOT_BYTES`), so five rows stay well within the 2 MB page budget.
  */
@@ -2363,9 +2419,10 @@ type BotRequestCloudAgentSessionRow = { id: string } & FieldValues<
 >;
 type AgentBriefingSnapshotRow = { id: string } & FieldValues<typeof AGENT_BRIEFING_SNAPSHOT_FIELDS>;
 type AgentBriefingPreferencesRow = FieldValues<typeof AGENT_BRIEFING_PREFERENCES_FIELDS>;
-type AgentBriefingContextPreferenceRow = { id: string } & FieldValues<
-  typeof AGENT_BRIEFING_CONTEXT_PREFERENCE_FIELDS
->;
+type AgentBriefingContextPreferenceRow = {
+  id: string;
+  rawContextKey: string;
+} & FieldValues<typeof AGENT_BRIEFING_CONTEXT_PREFERENCE_FIELDS>;
 type DeploymentEventRow = FieldValues<typeof DEPLOYMENT_EVENT_FIELDS> & {
   event_id: string;
 };
@@ -4184,6 +4241,7 @@ export function createSourceAdapters(queries: SourceAdapterQueries): SourceAdapt
     },
     {
       ...sourceAdapterIdentity('agent_briefing_context_preferences'),
+      pageSize: AGENT_BRIEFING_CONTEXT_PREFERENCE_PAGE_SIZE,
       async readPage(input): Promise<SourcePage> {
         // Unreachable: `USER_ONLY_SOURCES` drops this source before an organization
         // export reaches a read. Per-context briefing preferences belong to the individual.
@@ -4195,10 +4253,15 @@ export function createSourceAdapters(queries: SourceAdapterQueries): SourceAdapt
           agentBriefingContextPreferencesUserQuery.query,
           [subjectScopeValue(input.subject), after, input.limit]
         ).then(result =>
-          result.map(row => ({
-            id: requiredString(row.context_key, 'context_key'),
-            ...readFields(AGENT_BRIEFING_CONTEXT_PREFERENCE_FIELDS, row),
-          }))
+          result.map(row => {
+            const rawContextKey = requiredString(row.context_key, 'context_key');
+            const fields = readFields(AGENT_BRIEFING_CONTEXT_PREFERENCE_FIELDS, row);
+            return {
+              rawContextKey,
+              id: fields.context_key ?? rawContextKey,
+              ...fields,
+            };
+          })
         );
         return {
           records: rows.flatMap(row =>
@@ -4209,7 +4272,7 @@ export function createSourceAdapters(queries: SourceAdapterQueries): SourceAdapt
               row,
             })
           ),
-          nextCursor: nextKeyCursor(rows, input.limit, row => [row.id]),
+          nextCursor: nextKeyCursor(rows, input.limit, row => [row.rawContextKey]),
         };
       },
     },

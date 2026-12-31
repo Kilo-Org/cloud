@@ -4231,7 +4231,7 @@ describe('bot request and briefing export sources', () => {
       response_time_ms: '1234',
     });
     expect(page?.nextCursor).toEqual({ key: ['00000000-0000-4000-8000-000000000001'] });
-    expect(requireAdapter(adapters, 'bot_requests').pageSize).toBe(1);
+    expect(requireAdapter(adapters, 'bot_requests').pageSize).toBe(10);
   });
 
   it('exports bot request cloud agent sessions through the parent request scope', async () => {
@@ -4279,7 +4279,7 @@ describe('bot request and briefing export sources', () => {
       continuation_started_at: '2026-01-05T00:00:00.000Z',
     });
     expect(page?.nextCursor).toEqual({ key: ['00000000-0000-4000-8000-000000000004'] });
-    expect(requireAdapter(adapters, 'bot_request_cloud_agent_sessions').pageSize).toBe(3);
+    expect(requireAdapter(adapters, 'bot_request_cloud_agent_sessions').pageSize).toBe(10);
   });
 
   it('exports agent briefing snapshots without internal scheduling columns', async () => {
@@ -4438,6 +4438,65 @@ describe('bot request and briefing export sources', () => {
       },
     ]);
     expect(page?.nextCursor).toEqual({ key: ['synthetic-context'] });
+    const adapter = requireAdapter(adapters, 'agent_briefing_context_preferences');
+    expect(adapter.pageSize).toBeGreaterThan(1);
+  });
+
+  it('keeps per-context briefing preference pages within the 2 MB serialized page budget', async () => {
+    const hugeNul = '\u0000'.repeat(500_000);
+    const { adapters } = harness([
+      {
+        ...AGENT_BRIEFING_CONTEXT_PREFERENCE_ROW,
+        context_key: hugeNul,
+        model: hugeNul,
+      },
+    ]);
+    const adapter = requireAdapter(adapters, 'agent_briefing_context_preferences');
+    const page = await adapter.readPage?.({
+      ...READ_PAGE_INPUT,
+      limit: adapter.pageSize ?? 100,
+    });
+    const records = page?.records ?? [];
+
+    expect(records).toHaveLength(5);
+    const byField = new Map(records.map(record => [record.field, record.value]));
+    for (const field of ['context_key', 'model']) {
+      const value = byField.get(field);
+      expect(typeof value).toBe('string');
+      expect(String(value).length).toBeLessThan(hugeNul.length);
+      expect(String(value)).toContain('truncated');
+    }
+    const pageSize = adapter.pageSize ?? Infinity;
+    expect(pageSize).toBeLessThanOrEqual(400);
+    expect(pageSize * Buffer.byteLength(JSON.stringify(records))).toBeLessThanOrEqual(
+      2 * 1024 * 1024
+    );
+  });
+
+  it('exports bot request steps as valid JSON after truncation', async () => {
+    const longSteps = Array.from({ length: 2_000 }, (_, index) => ({
+      step: index,
+      detail: 'synthetic-step-detail'.repeat(4),
+    }));
+    const { adapters } = harness([{ ...BOT_REQUEST_ROW, steps: longSteps }]);
+    const adapter = requireAdapter(adapters, 'bot_requests');
+    const page = await adapter.readPage?.({
+      ...READ_PAGE_INPUT,
+      limit: adapter.pageSize ?? 100,
+    });
+    const stepsRecord = page?.records.find(record => record.field === 'steps');
+    const steps = String(stepsRecord?.value);
+
+    expect(steps.length).toBeLessThanOrEqual(16_000);
+    expect(steps).toContain('truncated');
+    expect(JSON.parse(steps)).toMatchObject({ truncated: true });
+
+    const short = await requireAdapter(
+      harness([{ ...BOT_REQUEST_ROW, steps: [{ step: 'short' }] }]).adapters,
+      'bot_requests'
+    ).readPage?.({ ...READ_PAGE_INPUT, limit: 1 });
+    const shortSteps = short?.records.find(record => record.field === 'steps')?.value;
+    expect(shortSteps).toBe('[{"step":"short"}]');
   });
 
   it.each([
@@ -4621,6 +4680,7 @@ describe('bot request and briefing export sources', () => {
       expect(records).toHaveLength(fieldCount);
       const worstRowBytes = Buffer.byteLength(JSON.stringify(records));
       const pageSize = adapter.pageSize ?? Infinity;
+      expect(pageSize).toBeGreaterThanOrEqual(5);
       expect(pageSize).toBeLessThanOrEqual(10);
       expect(pageSize * worstRowBytes).toBeLessThanOrEqual(2 * 1024 * 1024);
 
@@ -4632,6 +4692,9 @@ describe('bot request and briefing export sources', () => {
         expect(typeof value).toBe('string');
         expect(String(value).length).toBeLessThan(hugeNul.length);
         expect(String(value)).toContain('truncated');
+      }
+      if (name === 'bot_requests') {
+        expect(() => JSON.parse(String(byField.get('steps')))).not.toThrow();
       }
     }
   );

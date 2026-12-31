@@ -657,6 +657,14 @@ describe('restore cleanup batching', () => {
 });
 
 describe('coalesced scope writes', () => {
+  it('waits for queued mutations before a public read returns the persisted state', async () => {
+    rememberSessionCardScope('session-1', CTX);
+
+    const stored = await readSessionCardScopes();
+
+    expect(stored?.get('session-1')).toMatchObject({ ...CTX });
+  });
+
   it('applies a burst of queued mutations with one read and one write in FIFO order', async () => {
     const { reads, writes, store } = countingStore();
     _setSessionCardScopeStoreForTests(store);

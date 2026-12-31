@@ -118,7 +118,7 @@ async function flushPendingMutations(generation: number): Promise<void> {
         return;
       }
       // eslint-disable-next-line no-await-in-loop -- one read per coalesced batch, in order
-      const scopes = await readSessionCardScopes();
+      const scopes = await readStoredScopes();
       if (generation !== flushGeneration) {
         return;
       }
@@ -162,11 +162,7 @@ function enqueue(mutate: ScopeMutation): void {
   writes = flushPendingMutations(generation);
 }
 
-/**
- * The scope recorded for each followed session, or null when the records
- * cannot be read now. A null answer leaves the cards as they are.
- */
-export async function readSessionCardScopes(): Promise<Map<string, SessionCardRecord> | null> {
+async function readStoredScopes(): Promise<Map<string, SessionCardRecord> | null> {
   const stored = await readGatedValueForUpdate(getSecureStore, SESSION_CARD_SCOPE_KEY);
   // A locked device reads as unconfirmed, not as empty: an empty map here would
   // make every followed card out of scope and end it.
@@ -193,6 +189,15 @@ export async function readSessionCardScopes(): Promise<Map<string, SessionCardRe
   } catch {
     return null;
   }
+}
+
+/**
+ * The scope recorded for each followed session, or null when the records
+ * cannot be read now. A null answer leaves the cards as they are.
+ */
+export async function readSessionCardScopes(): Promise<Map<string, SessionCardRecord> | null> {
+  await writes;
+  return readStoredScopes();
 }
 
 async function writeStored(scopes: Map<string, SessionCardRecord>): Promise<void> {

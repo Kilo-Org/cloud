@@ -1536,6 +1536,8 @@ export const SENSITIVE_TYPING_PROBE_FUNCTION = `function () {
     } catch (error) {
       focus = null;
     }
+  } else {
+    focus = { deferred: true };
   }
   return { focus: focus, target: target };
 }`;
@@ -2233,10 +2235,11 @@ const classifyCombinedTypingResponse = (
 
   const { focus, target } = parsed;
   const focusHandle = isRecord(focus) && focus['handle'] === true;
+  const focusDeferred = isRecord(focus) && focus['deferred'] === true;
 
   if (
     (target !== null && !isString(target)) ||
-    (focus !== null && !isString(focus) && !focusHandle)
+    (focus !== null && !isString(focus) && !focusHandle && !focusDeferred)
   ) {
     return malformedTypingProbe();
   }
@@ -2249,7 +2252,7 @@ const classifyCombinedTypingResponse = (
     return { focus: classifyProbeValue(focus), target: targetVerdict };
   }
 
-  if (focusHandle) {
+  if (focusHandle || focusDeferred) {
     return classifyFocusedElement(session, frameId).then(focusVerdict => ({
       focus: focusVerdict,
       target: targetVerdict,

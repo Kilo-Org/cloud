@@ -238,6 +238,35 @@ describe('combined typing classification', () => {
     ]);
   });
 
+  it('classifies main-frame focus when the target lives in another frame', async () => {
+    const { sends, session } = createSession(
+      targetHandlers({
+        'Runtime.callFunctionOn': () => ({
+          result: { value: JSON.stringify({ focus: { deferred: true }, target: CLEAN }) },
+        }),
+        'Runtime.evaluate': () => ({ result: { value: CLEAN } }),
+        'Runtime.releaseObject': () => ({}),
+      })
+    );
+
+    await expect(
+      classifyTypingTargetAndFocus(session, 'e12', 'main', {
+        backendNodeId: 12,
+        kind: 'ref',
+        objectId: 'obj-9',
+        ref: 'e12',
+      })
+    ).resolves.toStrictEqual({
+      focus: { kind: 'plain' },
+      target: { kind: 'plain' },
+    });
+    expect(sends.map(entry => entry.method)).toStrictEqual([
+      'Runtime.callFunctionOn',
+      'Page.createIsolatedWorld',
+      'Runtime.evaluate',
+    ]);
+  });
+
   it('fails closed on a malformed or incomplete combined payload', async () => {
     const responses = [
       '{',

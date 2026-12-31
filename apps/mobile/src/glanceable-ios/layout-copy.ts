@@ -12,6 +12,7 @@ import { localeOrEnglish, numberFormat } from '@/lib/intl-cache';
 
 import HOME_WIDGET_CONTRACT from '../../plugins/home-widget-contract.json';
 import { GLANCEABLE_APPROVE_TARGET } from './approve-target';
+import { COPY_PLACEHOLDER } from './widget-placeholders';
 
 /**
  * Translated copy for the stringified `'widget'` layouts.
@@ -23,15 +24,6 @@ import { GLANCEABLE_APPROVE_TARGET } from './approve-target';
  * background push would draw English on a localized device. The copy is
  * therefore baked into the layout source at registration.
  */
-
-/**
- * The token the `'widget'` layouts carry until `withGlanceableCopy` resolves
- * it. Each layout repeats this literal inline rather than importing it: the
- * widget transform stringifies the layout source, so an imported binding would
- * be an undefined global in the widget process. `layout-copy.test.ts` keeps
- * the copies equal.
- */
-const COPY_PLACEHOLDER = '__KILO_GLANCEABLE_COPY__';
 
 /**
  * Every layout string in the active language, plus the language tag itself.

@@ -5,11 +5,14 @@ import { join } from 'node:path';
 import { describe, expect, it, vi } from 'vitest';
 
 import { withWidgetLogo } from './widget-logo';
+import {
+  GLANCEABLE_LAYOUTS,
+  GLANCEABLE_PLACEHOLDER_TOKENS,
+  GLYPH_PLACEHOLDER as GLYPH,
+  LOGO_PLACEHOLDER as MARK,
+} from './widget-placeholders';
 
 vi.mock('expo-widgets', () => ({ widgetsDirectory: 'file:///group/ExpoWidgets/' }));
-
-const MARK = '__KILO_WIDGET_LOGO_URI__';
-const GLYPH = '__KILO_WIDGET_GLYPH_URI__';
 
 const read = (file: string) => readFileSync(join(__dirname, file), 'utf8');
 
@@ -21,16 +24,27 @@ const read = (file: string) => readFileSync(join(__dirname, file), 'utf8');
  * transform runs under vitest.
  */
 describe('widget logo placeholders', () => {
-  it('match the tokens widget-logo.ts replaces', () => {
-    const source = read('widget-logo.ts');
-    expect(source).toContain(`'${MARK}'`);
-    expect(source).toContain(`'${GLYPH}'`);
+  it('are defined by the canonical placeholder module', () => {
+    expect(GLANCEABLE_PLACEHOLDER_TOKENS.logo).toBe(MARK);
+    expect(GLANCEABLE_PLACEHOLDER_TOKENS.glyph).toBe(GLYPH);
   });
 
-  it('are literals in each layout that draws them', () => {
-    expect(read('active-agents-widget.tsx')).toContain(`= '${MARK}'`);
-    expect(read('active-agents-widget.tsx')).toContain(`= '${GLYPH}'`);
-    expect(read('active-agents-live-activity.tsx')).toContain(`= '${MARK}'`);
+  for (const { file, tokens } of GLANCEABLE_LAYOUTS) {
+    if (tokens.includes('logo')) {
+      it(`uses the logo literal in ${file}`, () => {
+        expect(read(file)).toContain(`= '${MARK}'`);
+      });
+    }
+    if (tokens.includes('glyph')) {
+      it(`uses the glyph literal in ${file}`, () => {
+        expect(read(file)).toContain(`= '${GLYPH}'`);
+      });
+    }
+  }
+
+  it('covers the session card layout logo', () => {
+    const session = GLANCEABLE_LAYOUTS.find(layout => layout.file === 'session-live-activity.tsx');
+    expect(session?.tokens).toContain('logo');
   });
 
   it('resolve to the app-group copies in a stringified layout', () => {

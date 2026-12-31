@@ -3,6 +3,8 @@ import { widgetsDirectory } from 'expo-widgets';
 // eslint-disable-next-line no-restricted-imports -- the asset resolver's type, not the Image component
 import type * as ReactNative from 'react-native';
 
+import { GLYPH_PLACEHOLDER, LOGO_PLACEHOLDER } from './widget-placeholders';
+
 /**
  * The Kilo mark the Live Activity and the widgets draw, in two forms: the full
  * mark (yellow tile, black glyphs) and a glyph-only template (white glyphs on
@@ -20,9 +22,6 @@ import type * as ReactNative from 'react-native';
 // (nil without an app group) and the module stub is empty on Android, so the
 // value really is nullable or empty. Empty means no copies and empty URIs.
 const appGroupDirectory = (widgetsDirectory as string | null) ?? '';
-
-const LOGO_PLACEHOLDER = '__KILO_WIDGET_LOGO_URI__';
-const GLYPH_PLACEHOLDER = '__KILO_WIDGET_GLYPH_URI__';
 
 /**
  * Each layout placeholder, the app-group file name that replaces it, and the

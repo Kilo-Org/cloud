@@ -13,10 +13,11 @@ import { LAUNCHER_SESSION_URL_PREFIX } from '@/lib/launcher-surfaces';
 
 import { GLANCEABLE_APPROVE_TARGET } from './approve-target';
 import { glanceableLayoutCopy, withGlanceableCopy } from './layout-copy';
-
-const PLACEHOLDER = '__KILO_GLANCEABLE_COPY__';
-const LAYOUT_FILE = 'active-agents-live-activity.tsx';
-const LAYOUT_FILES = [LAYOUT_FILE, 'active-agents-widget.tsx'];
+import {
+  GLANCEABLE_LAYOUTS,
+  GLANCEABLE_PLACEHOLDER_TOKENS,
+  COPY_PLACEHOLDER as PLACEHOLDER,
+} from './widget-placeholders';
 
 const read = (file: string) => readFileSync(join(__dirname, file), 'utf8');
 
@@ -31,15 +32,19 @@ const untransformedLayout = () => null;
  * transform runs under vitest.
  */
 describe('glanceable layout copy placeholder', () => {
-  it('matches the token layout-copy.ts replaces', () => {
-    expect(read('layout-copy.ts')).toContain(`= '${PLACEHOLDER}'`);
+  it('is defined by the canonical placeholder module', () => {
+    expect(GLANCEABLE_PLACEHOLDER_TOKENS.copy).toBe(PLACEHOLDER);
   });
 
-  for (const file of LAYOUT_FILES) {
+  for (const { file } of GLANCEABLE_LAYOUTS.filter(layout => layout.tokens.includes('copy'))) {
     it(`is a literal in ${file}`, () => {
       expect(read(file)).toContain(`= '${PLACEHOLDER}'`);
     });
   }
+
+  it('covers the session card layout', () => {
+    expect(GLANCEABLE_LAYOUTS.map(layout => layout.file)).toContain('session-live-activity.tsx');
+  });
 });
 
 describe('withGlanceableCopy', () => {

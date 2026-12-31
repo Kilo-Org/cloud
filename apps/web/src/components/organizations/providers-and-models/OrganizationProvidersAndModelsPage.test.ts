@@ -194,62 +194,61 @@ jest.mock('@/components/ui/tabs', () => {
 });
 jest.mock('@/components/SetPageTitle', () => ({ SetPageTitle: () => null }));
 jest.mock('./ModelsTab', () => ({
-  ModelsTab: ({
-    canEdit,
-    newModelsDisabledByDefault,
-  }: {
+  ModelsTab: (props: {
     canEdit: boolean;
     newModelsDisabledByDefault: boolean;
-  }) =>
-    createElement('output', {
+    onOpenModelDetails: (modelId: string) => void;
+  }) => {
+    return createElement('output', {
       'data-tab': 'models',
-      'data-canedit': String(canEdit),
-      'data-new-models-disabled-by-default': String(newModelsDisabledByDefault),
-    }),
+      'data-canedit': String(props.canEdit),
+      'data-new-models-disabled-by-default': String(props.newModelsDisabledByDefault),
+    });
+  },
 }));
 jest.mock('./ProvidersTab', () => ({
-  ProvidersTab: ({ canEdit }: { canEdit: boolean }) =>
-    createElement('output', { 'data-tab': 'providers', 'data-canedit': String(canEdit) }),
+  ProvidersTab: (props: {
+    canEdit: boolean;
+    onOpenProviderDetails: (providerSlug: string) => void;
+  }) => {
+    return createElement('output', {
+      'data-tab': 'providers',
+      'data-canedit': String(props.canEdit),
+    });
+  },
 }));
 jest.mock('./ModelDetailsDialog', () => ({
-  ModelDetailsDialog: ({
-    canEdit,
-    dataRegion,
-    infoBaseModel,
-    footer,
-  }: {
+  ModelDetailsDialog: (props: {
     canEdit: boolean;
     dataRegion: string | null;
     infoBaseModel: { context_length: number | null } | null;
     footer: React.ReactNode;
-  }) =>
-    createElement(
+  }) => {
+    return createElement(
       'output',
       {
         'data-dialog': 'model',
-        'data-canedit': String(canEdit),
-        'data-context': infoBaseModel?.context_length ?? 'unknown',
-        'data-region': dataRegion ?? 'global',
+        'data-canedit': String(props.canEdit),
+        'data-context': props.infoBaseModel?.context_length ?? 'unknown',
+        'data-region': props.dataRegion ?? 'global',
       },
-      footer
-    ),
+      props.footer
+    );
+  },
 }));
 jest.mock('./ProviderDetailsDialog', () => ({
-  ProviderDetailsDialog: ({
-    canEdit,
-    infoProviderModels,
-    footer,
-  }: {
+  ProviderDetailsDialog: (props: {
     canEdit: boolean;
     infoProviderModels: { modelId: string; variantId: string }[];
     footer: React.ReactNode;
-  }) =>
-    createElement(
+  }) => {
+    return createElement(
       'output',
-      { 'data-dialog': 'provider', 'data-canedit': String(canEdit) },
-      infoProviderModels.map(({ modelId, variantId }) => `[${variantId} policy=${modelId}]`),
-      footer
-    ),
+      { 'data-dialog': 'provider', 'data-canedit': String(props.canEdit) },
+      props.infoProviderModels.map(({ modelId, variantId }) => `[${variantId} policy=${modelId}]`),
+      props.footer
+    );
+  },
 }));
 jest.mock('./AdvancedPoliciesTab', () => ({
   AdvancedPoliciesTab: ({ canEdit }: { canEdit: boolean }) =>

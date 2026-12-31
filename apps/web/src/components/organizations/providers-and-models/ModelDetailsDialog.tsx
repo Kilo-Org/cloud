@@ -1,4 +1,4 @@
-import type { ReactNode } from 'react';
+import { useRef, type ComponentProps, type ReactNode } from 'react';
 import type { OrganizationDataRegion } from '@kilocode/db/schema-types';
 import {
   Dialog,
@@ -45,6 +45,7 @@ export function ModelDetailsDialog({
   onToggleModelAllowed,
   onToggleProviderEnabled,
   onClose,
+  onCloseAutoFocus,
   footer,
 }: {
   showGatewayAvailability: boolean;
@@ -65,11 +66,29 @@ export function ModelDetailsDialog({
   onToggleModelAllowed: (modelId: string, nextAllowed: boolean) => void;
   onToggleProviderEnabled: (providerSlug: string, nextEnabled: boolean) => void;
   onClose: () => void;
+  onCloseAutoFocus?: ComponentProps<typeof DialogContent>['onCloseAutoFocus'];
   footer?: ReactNode;
 }) {
+  const previouslyFocusedRef = useRef<HTMLElement | null>(null);
   return (
     <Dialog open={open} onOpenChange={nextOpen => (nextOpen ? null : onClose())}>
-      <DialogContent className="flex max-h-[85vh] max-w-3xl flex-col max-lg:p-4">
+      <DialogContent
+        className="flex max-h-[85vh] max-w-3xl flex-col max-lg:p-4"
+        onOpenAutoFocus={() => {
+          const activeElement = document.activeElement;
+          previouslyFocusedRef.current =
+            activeElement instanceof HTMLElement ? activeElement : null;
+        }}
+        onCloseAutoFocus={event => {
+          onCloseAutoFocus?.(event);
+          const previouslyFocused = previouslyFocusedRef.current;
+          previouslyFocusedRef.current = null;
+          if (event.defaultPrevented) return;
+          if (!previouslyFocused?.isConnected) return;
+          event.preventDefault();
+          previouslyFocused.focus();
+        }}
+      >
         <DialogHeader className="text-left wrap-anywhere">
           <div className="flex flex-wrap items-center gap-3 pr-9">
             <DialogTitle className="leading-none">

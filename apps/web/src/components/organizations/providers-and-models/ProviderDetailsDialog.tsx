@@ -32,7 +32,15 @@ import type {
   ProviderModelRow,
   ProviderRow,
 } from '@/components/organizations/providers-and-models/providersAndModels.types';
-import { memo, useLayoutEffect, useMemo, useRef, useState, type ReactNode } from 'react';
+import {
+  memo,
+  useLayoutEffect,
+  useMemo,
+  useRef,
+  useState,
+  type ComponentProps,
+  type ReactNode,
+} from 'react';
 import { ProviderCountry } from './ProviderCountry';
 import { getProviderDescription } from './providerDescriptions';
 import { ProviderLogo } from './ProviderLogo';
@@ -136,6 +144,7 @@ export function ProviderDetailsDialog({
   onToggleModelAllowed,
   onSetModelsAllowed,
   onClose,
+  onCloseAutoFocus,
   footer,
 }: {
   open: boolean;
@@ -151,8 +160,10 @@ export function ProviderDetailsDialog({
   onToggleModelAllowed: (modelId: string, nextAllowed: boolean) => void;
   onSetModelsAllowed: (modelIds: ReadonlyArray<string>, nextAllowed: boolean) => void;
   onClose: () => void;
+  onCloseAutoFocus?: ComponentProps<typeof DialogContent>['onCloseAutoFocus'];
   footer?: ReactNode;
 }) {
+  const previouslyFocusedRef = useRef<HTMLElement | null>(null);
   // The dialog portal mounts its content after this component's first layout effects, so
   // keep the scroll container in state to rerun them once it exists.
   const [scrollElement, setScrollElement] = useState<HTMLDivElement | null>(null);
@@ -300,7 +311,23 @@ export function ProviderDetailsDialog({
 
   return (
     <Dialog open={open} onOpenChange={nextOpen => (nextOpen ? null : onClose())}>
-      <DialogContent className="flex max-h-[85vh] max-w-4xl flex-col max-lg:p-4">
+      <DialogContent
+        className="flex max-h-[85vh] max-w-4xl flex-col max-lg:p-4"
+        onOpenAutoFocus={() => {
+          const activeElement = document.activeElement;
+          previouslyFocusedRef.current =
+            activeElement instanceof HTMLElement ? activeElement : null;
+        }}
+        onCloseAutoFocus={event => {
+          onCloseAutoFocus?.(event);
+          const previouslyFocused = previouslyFocusedRef.current;
+          previouslyFocusedRef.current = null;
+          if (event.defaultPrevented) return;
+          if (!previouslyFocused?.isConnected) return;
+          event.preventDefault();
+          previouslyFocused.focus();
+        }}
+      >
         <DialogHeader className="text-left wrap-anywhere">
           <div className="flex items-center gap-3 max-sm:flex-wrap max-sm:pr-9">
             {infoProvider && <ProviderLogo provider={infoProvider} className="size-6" />}

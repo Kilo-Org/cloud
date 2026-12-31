@@ -1,6 +1,6 @@
 'use client';
 
-import { useCallback, useEffect, useMemo, useState } from 'react';
+import { useCallback, useEffect, useMemo, useRef, useState } from 'react';
 import type { OrganizationSettings } from '@kilocode/db/schema-types';
 import type { Organization } from '@kilocode/db/schema';
 import type { OrganizationRole } from '@kilocode/web-shared/lib/organizations/organization-types';
@@ -186,6 +186,28 @@ function EnterpriseModelAccess({
     openRouterModels,
     openRouterProviders,
   });
+
+  const modelDetailsTriggerRef = useRef<HTMLElement | null>(null);
+  const providerDetailsTriggerRef = useRef<HTMLElement | null>(null);
+  const contentRef = useRef<HTMLDivElement>(null);
+  const captureActiveElement = useCallback((): HTMLElement | null => {
+    const activeElement = document.activeElement;
+    return activeElement instanceof HTMLElement ? activeElement : null;
+  }, []);
+  const handleOpenModelDetails = useCallback(
+    (modelId: string) => {
+      modelDetailsTriggerRef.current = captureActiveElement();
+      actions.setInfoModelId(modelId);
+    },
+    [actions, captureActiveElement]
+  );
+  const handleOpenProviderDetails = useCallback(
+    (providerSlug: string) => {
+      providerDetailsTriggerRef.current = captureActiveElement();
+      actions.setInfoProviderSlug(providerSlug);
+    },
+    [actions, captureActiveElement]
+  );
 
   const preferredModels = usePreferredModels();
   const preferredIndexByModelId = useMemo(() => {
@@ -520,7 +542,7 @@ function EnterpriseModelAccess({
     ) : null;
 
   return (
-    <>
+    <div ref={contentRef} tabIndex={-1} className="flex w-full flex-col gap-y-8 outline-none">
       {isByokRulesError && !kiloByokOnlyProviderRules && (
         <div className="flex flex-wrap items-center gap-3 text-sm" role="alert">
           Unable to load which models need your own API key (BYOK). Privacy details are hidden and
@@ -570,7 +592,7 @@ function EnterpriseModelAccess({
               showOpenRouterRequired={showGatewayAvailability}
               onToggleModelAllowed={handleToggleModelAllowed}
               onSetModelsAllowed={handleSetModelsAllowed}
-              onOpenModelDetails={actions.setInfoModelId}
+              onOpenModelDetails={handleOpenModelDetails}
               newModelsDisabledByDefault={disableNewModels}
             />
           )}
@@ -600,7 +622,7 @@ function EnterpriseModelAccess({
                 if (canEditLists)
                   dispatch({ type: 'SET_PROVIDERS_ENABLED', providerSlugs, nextEnabled });
               }}
-              onOpenProviderDetails={actions.setInfoProviderSlug}
+              onOpenProviderDetails={handleOpenProviderDetails}
             />
           )}
         </TabsContent>
@@ -651,6 +673,18 @@ function EnterpriseModelAccess({
         onToggleModelAllowed={handleToggleModelAllowed}
         onToggleProviderEnabled={handleToggleProviderEnabled}
         onClose={() => actions.setInfoModelId(null)}
+        onCloseAutoFocus={event => {
+          event.preventDefault();
+          const trigger = modelDetailsTriggerRef.current;
+          modelDetailsTriggerRef.current = null;
+          // Toggling Enabled with "Show enabled only" active can unmount the row
+          // that opened the dialog, so fall back to the stable page container.
+          if (trigger?.isConnected) {
+            trigger.focus();
+          } else {
+            contentRef.current?.focus();
+          }
+        }}
         footer={dialogFooter}
       />
 
@@ -668,6 +702,16 @@ function EnterpriseModelAccess({
         onToggleModelAllowed={handleToggleModelAllowed}
         onSetModelsAllowed={handleSetModelsAllowed}
         onClose={() => actions.setInfoProviderSlug(null)}
+        onCloseAutoFocus={event => {
+          event.preventDefault();
+          const trigger = providerDetailsTriggerRef.current;
+          providerDetailsTriggerRef.current = null;
+          if (trigger?.isConnected) {
+            trigger.focus();
+          } else {
+            contentRef.current?.focus();
+          }
+        }}
         footer={dialogFooter}
       />
 
@@ -677,6 +721,6 @@ function EnterpriseModelAccess({
         }
         {...changeActions}
       />
-    </>
+    </div>
   );
 }

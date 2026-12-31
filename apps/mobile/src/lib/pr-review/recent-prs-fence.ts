@@ -5,17 +5,6 @@ import {
   writePendingClearMarker,
 } from '@/lib/auth/secure-store-value';
 import { chainSave } from '@/lib/hooks/save-chain';
-import { PR_REVIEW_RECENTS_KEY } from '@/lib/storage-keys';
-
-import {
-  CLEAR_FENCE_CHAIN_KEY,
-  CLEAR_FENCE_KEY,
-  CLEAR_FENCE_SCOPE,
-  CLEAR_PENDING_MARKER_KEY,
-  DURABLE_LEGACY_MIGRATION_MARKER_KEY,
-  LEGACY_MIGRATION_MARKER_KEY,
-  LEGACY_MIGRATION_SCOPE,
-} from './recent-prs-model';
 
 /** The encrypted-KV calls this module uses, kept structural so the lazy import
  * never pulls the native SQLCipher chain into this module's types. */
@@ -26,10 +15,45 @@ export type RecentPrsKv = {
   listEntries: (scope: string) => Promise<{ k: string; updatedAt: number }[]>;
 };
 
+/**
+ * Storage identity for one PR-review persistent store's account-boundary
+ * protocol. Derived from the store's primary storage key so every durable
+ * marker, fallback KV scope, and fence chain key stays byte-for-byte stable.
+ */
+export type PrReviewFenceStore = {
+  readonly storageKey: string;
+  readonly legacyMigrationScope: string;
+  readonly legacyMigrationMarkerKey: string;
+  readonly durableLegacyMigrationMarkerKey: string;
+  readonly clearPendingMarkerKey: string;
+  readonly clearFenceScope: string;
+  readonly clearFenceKey: string;
+  readonly clearFenceChainKey: string;
+  readonly inspectedScopes: readonly string[];
+};
+
+export function createPrReviewFenceStore(
+  storageKey: string,
+  extraInspectedScopes: readonly string[] = []
+): PrReviewFenceStore {
+  return {
+    storageKey,
+    legacyMigrationScope: `${storageKey}:legacy-migration`,
+    legacyMigrationMarkerKey: 'migrated',
+    durableLegacyMigrationMarkerKey: `${storageKey}-legacy-migration-done`,
+    clearPendingMarkerKey: `${storageKey}-clear-pending`,
+    clearFenceScope: `${storageKey}:clear-fence`,
+    clearFenceKey: 'pending',
+    clearFenceChainKey: `${storageKey}:clear-fence-chain`,
+    inspectedScopes: [storageKey, ...extraInspectedScopes],
+  };
+}
+
 export async function readLegacyMigrationMarker(
-  kv: RecentPrsKv
+  kv: RecentPrsKv,
+  store: PrReviewFenceStore
 ): Promise<'present' | 'absent' | 'unreadable'> {
-  const durable = await readPendingClearMarker(DURABLE_LEGACY_MIGRATION_MARKER_KEY);
+  const durable = await readPendingClearMarker(store.durableLegacyMigrationMarkerKey);
   if (durable.status === 'unreadable') {
     // A marker that cannot be read cannot prove the legacy blob was already
     // consumed; fail closed instead of replaying it over newer state.
@@ -39,7 +63,7 @@ export async function readLegacyMigrationMarker(
     return 'present';
   }
   try {
-    return (await kv.getItem(LEGACY_MIGRATION_SCOPE, LEGACY_MIGRATION_MARKER_KEY)) !== null
+    return (await kv.getItem(store.legacyMigrationScope, store.legacyMigrationMarkerKey)) !== null
       ? 'present'
       : 'absent';
   } catch {
@@ -47,15 +71,18 @@ export async function readLegacyMigrationMarker(
   }
 }
 
-export async function markLegacyMigration(kv: RecentPrsKv | null): Promise<boolean> {
-  if (await writePendingClearMarker(DURABLE_LEGACY_MIGRATION_MARKER_KEY)) {
+export async function markLegacyMigration(
+  kv: RecentPrsKv | null,
+  store: PrReviewFenceStore
+): Promise<boolean> {
+  if (await writePendingClearMarker(store.durableLegacyMigrationMarkerKey)) {
     return true;
   }
   if (!kv) {
     return false;
   }
   try {
-    await kv.setItem(LEGACY_MIGRATION_SCOPE, LEGACY_MIGRATION_MARKER_KEY, '1');
+    await kv.setItem(store.legacyMigrationScope, store.legacyMigrationMarkerKey, '1');
     return true;
   } catch {
     return false;
@@ -64,18 +91,21 @@ export async function markLegacyMigration(kv: RecentPrsKv | null): Promise<boole
 
 // Persists the clear fence in the durable SecureStore marker, falling back to
 // a separate encrypted-KV scope when the keychain refuses the write. The
-// fence scope survives `clearScope(PR_REVIEW_RECENTS_KEY)`, so a failed scope
+// fence scope survives the store's `clearScope(storageKey)`, so a failed scope
 // clear cannot delete the record that proves it failed.
-export function writeClearFence(kv: RecentPrsKv | null): Promise<boolean> {
-  return chainSave(CLEAR_FENCE_CHAIN_KEY, async () => {
-    if (await writePendingClearMarker(CLEAR_PENDING_MARKER_KEY)) {
+export function writeClearFence(
+  kv: RecentPrsKv | null,
+  store: PrReviewFenceStore
+): Promise<boolean> {
+  return chainSave(store.clearFenceChainKey, async () => {
+    if (await writePendingClearMarker(store.clearPendingMarkerKey)) {
       return true;
     }
     if (!kv) {
       return false;
     }
     try {
-      await kv.setItem(CLEAR_FENCE_SCOPE, CLEAR_FENCE_KEY, '1');
+      await kv.setItem(store.clearFenceScope, store.clearFenceKey, '1');
       return true;
     } catch {
       return false;
@@ -83,10 +113,13 @@ export function writeClearFence(kv: RecentPrsKv | null): Promise<boolean> {
   });
 }
 
-type ClearFenceStatus = 'present' | 'absent' | 'unreadable';
+export type ClearFenceStatus = 'present' | 'absent' | 'unreadable';
 
-export async function readClearFence(kv: RecentPrsKv | null): Promise<ClearFenceStatus> {
-  const durable = await readPendingClearMarker(CLEAR_PENDING_MARKER_KEY);
+export async function readClearFence(
+  kv: RecentPrsKv | null,
+  store: PrReviewFenceStore
+): Promise<ClearFenceStatus> {
+  const durable = await readPendingClearMarker(store.clearPendingMarkerKey);
   if (durable.status === 'unreadable') {
     return 'unreadable';
   }
@@ -97,7 +130,7 @@ export async function readClearFence(kv: RecentPrsKv | null): Promise<ClearFence
     return 'absent';
   }
   try {
-    const fallback = await kv.getItem(CLEAR_FENCE_SCOPE, CLEAR_FENCE_KEY);
+    const fallback = await kv.getItem(store.clearFenceScope, store.clearFenceKey);
     return fallback !== null ? 'present' : 'absent';
   } catch {
     return 'unreadable';
@@ -113,13 +146,14 @@ export async function readClearFence(kv: RecentPrsKv | null): Promise<ClearFence
 // clear's fence.
 export function clearClearFence(
   kv: RecentPrsKv | null,
+  store: PrReviewFenceStore,
   isStale: () => boolean = () => false
 ): Promise<boolean> {
-  return chainSave(CLEAR_FENCE_CHAIN_KEY, async () => {
+  return chainSave(store.clearFenceChainKey, async () => {
     if (isStale()) {
       return false;
     }
-    const durable = await readPendingClearMarker(CLEAR_PENDING_MARKER_KEY);
+    const durable = await readPendingClearMarker(store.clearPendingMarkerKey);
     if (isStale()) {
       return false;
     }
@@ -134,7 +168,7 @@ export function clearClearFence(
     }
     let fencePresent = false;
     try {
-      fencePresent = (await kv.getItem(CLEAR_FENCE_SCOPE, CLEAR_FENCE_KEY)) !== null;
+      fencePresent = (await kv.getItem(store.clearFenceScope, store.clearFenceKey)) !== null;
     } catch {
       return false;
     }
@@ -143,7 +177,7 @@ export function clearClearFence(
     }
     let durableCleared = true;
     if (durable.value !== null) {
-      durableCleared = await deletePendingClearMarker(CLEAR_PENDING_MARKER_KEY);
+      durableCleared = await deletePendingClearMarker(store.clearPendingMarkerKey);
     }
     if (isStale()) {
       return false;
@@ -152,7 +186,7 @@ export function clearClearFence(
       return durableCleared;
     }
     try {
-      await kv.clearScope(CLEAR_FENCE_SCOPE);
+      await kv.clearScope(store.clearFenceScope);
       return durableCleared;
     } catch {
       return false;
@@ -162,24 +196,30 @@ export function clearClearFence(
 
 export type ClearedScopeStatus = 'empty' | 'non-empty' | 'unreadable';
 
-// Proves whether a fence-protected clear actually landed: no recents entry
-// survived in the KV scope and no legacy blob survived in SecureStore. Without
-// KV the scope cannot be inspected, and any read failure cannot prove the
-// previous account's data is gone; both report `unreadable` so callers fail
+// Proves whether a fence-protected clear actually landed: no entry survived in
+// the store's inspected KV scopes and no legacy blob survived in SecureStore.
+// Without KV the scopes cannot be inspected, and any read failure cannot prove
+// the previous account's data is gone; both report `unreadable` so callers fail
 // closed transiently instead of latching or removing the fence.
-export async function clearedScopeStatus(kv: RecentPrsKv | null): Promise<ClearedScopeStatus> {
+export async function clearedScopeStatus(
+  kv: RecentPrsKv | null,
+  store: PrReviewFenceStore
+): Promise<ClearedScopeStatus> {
   if (!kv) {
     return 'unreadable';
   }
   try {
-    const entries = await kv.listEntries(PR_REVIEW_RECENTS_KEY);
-    if (entries.length > 0) {
-      return 'non-empty';
+    for (const scope of store.inspectedScopes) {
+      // eslint-disable-next-line no-await-in-loop -- inspect each scope in order and stop at the first survivor
+      const entries = await kv.listEntries(scope);
+      if (entries.length > 0) {
+        return 'non-empty';
+      }
     }
   } catch {
     return 'unreadable';
   }
-  const legacy = await readStoredValueForUpdate(PR_REVIEW_RECENTS_KEY);
+  const legacy = await readStoredValueForUpdate(store.storageKey);
   if (legacy.status === 'unreadable') {
     return 'unreadable';
   }

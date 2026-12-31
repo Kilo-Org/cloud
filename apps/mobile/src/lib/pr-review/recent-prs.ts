@@ -11,6 +11,7 @@ import { reportableError } from '@/lib/telemetry/reportable-error';
 import {
   clearClearFence,
   clearedScopeStatus,
+  createPrReviewFenceStore,
   markLegacyMigration,
   readClearFence,
   readLegacyMigrationMarker,
@@ -31,6 +32,7 @@ export { providerRefFromRecentPr, type RecentPr, type RecentPrRef } from './rece
 export { recentPrKey };
 
 const KV_CLEAR_RETRY_DELAYS_MS = [250, 500, 1000] as const;
+const FENCE_STORE = createPrReviewFenceStore(PR_REVIEW_RECENTS_KEY);
 
 let kvModulePromise: Promise<RecentPrsKv | null> | null = null;
 
@@ -121,7 +123,7 @@ async function reconcileClearFence(
   startClearEpoch: number,
   kv: RecentPrsKv | null
 ): Promise<boolean> {
-  const fence = await readClearFence(kv);
+  const fence = await readClearFence(kv, FENCE_STORE);
   if (startClearEpoch !== clearEpoch) {
     return true;
   }
@@ -137,7 +139,7 @@ async function reconcileClearFence(
   // A fence survived. If the data it guarded is actually gone, the clear
   // landed (only its marker outlived it) and the stale fence must not block
   // the next account's reads; remove it and continue.
-  const cleared = await clearedScopeStatus(kv);
+  const cleared = await clearedScopeStatus(kv, FENCE_STORE);
   if (startClearEpoch !== clearEpoch) {
     return true;
   }
@@ -152,7 +154,7 @@ async function reconcileClearFence(
     clearMarkerChecked = true;
     return true;
   }
-  if (!(await clearClearFence(kv, () => startClearEpoch !== clearEpoch))) {
+  if (!(await clearClearFence(kv, FENCE_STORE, () => startClearEpoch !== clearEpoch))) {
     return true;
   }
   if (startClearEpoch !== clearEpoch) {
@@ -212,7 +214,7 @@ async function migrateLegacy(
     legacyMigrationDone = true;
     return 'ok';
   }
-  const marker = await readLegacyMigrationMarker(kv);
+  const marker = await readLegacyMigrationMarker(kv, FENCE_STORE);
   if (marker === 'unreadable') {
     return 'error';
   }
@@ -246,7 +248,7 @@ async function migrateLegacy(
     if (fenced(startClearEpoch)) {
       return 'ok';
     }
-    if (!(await markLegacyMigration(kv))) {
+    if (!(await markLegacyMigration(kv, FENCE_STORE))) {
       return 'error';
     }
   }
@@ -497,10 +499,10 @@ export async function clearRecentPrs(): Promise<void> {
         clearBlocked = true;
         clearMarkerChecked = true;
         legacyMigrationDone = true;
-        const clearFencePersisted = await writeClearFence(kv);
+        const clearFencePersisted = await writeClearFence(kv, FENCE_STORE);
         let legacyMarkerPersisted = true;
         if (legacyDeleteFailed) {
-          legacyMarkerPersisted = await markLegacyMigration(kv);
+          legacyMarkerPersisted = await markLegacyMigration(kv, FENCE_STORE);
         }
         if (!clearFencePersisted || !legacyMarkerPersisted) {
           captureTelemetry({
@@ -522,7 +524,7 @@ export async function clearRecentPrs(): Promise<void> {
       // markers. A refused marker removal leaves the fence in place, so the
       // fence check stays unchecked: the next read or mutation retries
       // removal instead of writing new entries under the surviving fence.
-      const fenceCleared = await clearClearFence(kv);
+      const fenceCleared = await clearClearFence(kv, FENCE_STORE);
       clearBlocked = false;
       clearMarkerChecked = fenceCleared;
       legacyMigrationDone = true;

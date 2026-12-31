@@ -1,6 +1,7 @@
 /* eslint-disable max-lines -- one suite covers auth-boundary decisions across session operations. */
 import { beforeEach, describe, expect, it, vi } from 'vitest';
 
+import { setActiveAccountUserId } from '@/lib/auth/active-account-state';
 import { setSignOutActive } from '@/lib/auth/sign-out-state';
 import { SSH_SESSION_OWNER_KEY } from '@/lib/storage-keys';
 import { type SshHost } from '../hosts';
@@ -14,7 +15,7 @@ import {
   submitPassword,
   submitPrompts,
 } from './manager';
-import { clearSshSessionOwner, recordSshSessionOwner, setActiveSshAccountUserId } from './owner';
+import { clearSshSessionOwner, recordSshSessionOwner } from './owner';
 import { handleDisconnect } from './server-requests';
 import { clearSessions, patchSession, sessionById, writeSession } from './session-store';
 import { type LiveSession } from './live';
@@ -123,7 +124,7 @@ beforeEach(async () => {
   vi.clearAllMocks();
   setSignOutActive(false);
   state.signOutActive = false;
-  setActiveSshAccountUserId('user-a');
+  setActiveAccountUserId('user-a');
   await clearSshSessionOwner();
   state.secureStore.clear();
   state.live.clear();
@@ -207,7 +208,7 @@ describe('account boundary guards in SSH session manager', () => {
   it('records the active account as owner when opening a session', async () => {
     state.live.clear();
     clearSessions();
-    setActiveSshAccountUserId('user-a');
+    setActiveAccountUserId('user-a');
 
     const id = openSession(HOST);
 

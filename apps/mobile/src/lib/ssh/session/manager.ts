@@ -1,3 +1,4 @@
+import { getActiveAccountUserId } from '@/lib/auth/active-account-state';
 import { currentAuthEpoch } from '@/lib/auth/auth-epoch';
 import { isSignOutActive } from '@/lib/auth/sign-out-state';
 
@@ -25,11 +26,7 @@ import {
   disconnectSequentially,
   rejectHostKeyQuietlySync,
 } from './native-teardown';
-import {
-  clearCurrentSshSessionOwner,
-  getActiveSshAccountUserId,
-  recordSshSessionOwner,
-} from './owner';
+import { clearCurrentSshSessionOwner, recordSshSessionOwner } from './owner';
 import {
   answerPrompts,
   handleDisconnect,
@@ -53,7 +50,7 @@ export function openSession(host: SshHost): string {
   if (isSignOutActive()) {
     return id;
   }
-  const activeUserId = getActiveSshAccountUserId();
+  const activeUserId = getActiveAccountUserId();
   if (activeUserId !== null) {
     void recordSshSessionOwner(activeUserId);
   }

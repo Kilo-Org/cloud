@@ -2,9 +2,11 @@ import { isProtectedDataAvailable } from '@/lib/protected-data';
 import { SSH_SESSION_OWNER_KEY } from '@/lib/storage-keys';
 
 /**
- * Tracks which authenticated account owns live native SSH sessions.
+ * Tracks which authenticated account owns live native SSH sessions. The
+ * currently signed-in account itself lives in
+ * `@/lib/auth/active-account-state`; this module owns only the durable owner
+ * mirror and pre-runtime verification state.
  *
- * - `activeAccountUserId`: the user currently signed into the app.
  * - `preRuntimeOwnerState`: the persisted owner read from SecureStore before
  *   this JavaScript runtime ever overwrites {@link SSH_SESSION_OWNER_KEY}.
  * - `preRuntimeVerified`: stays `false` until initial rehydration finishes
@@ -22,7 +24,6 @@ type OwnerState =
   | { readonly kind: 'unknown' }
   | { readonly kind: 'known'; readonly userId: string | null };
 
-let activeAccountUserId: string | null = null;
 let preRuntimeOwnerState: OwnerState = { kind: 'unknown' };
 let persistedOwnerState: OwnerState = { kind: 'unknown' };
 let preRuntimeLoad: Promise<string | null> | null = null;
@@ -78,16 +79,6 @@ export function captureSshSessionOwnerClearGeneration(): number {
 /** Returns whether no clear has started since `generation` was captured. */
 export function isSshSessionOwnerClearCurrent(generation: number): boolean {
   return generation === clearGeneration;
-}
-
-/** Updates the currently signed-in account id used to stamp new SSH sessions. */
-export function setActiveSshAccountUserId(userId: string | null | undefined): void {
-  activeAccountUserId = normalizeUserId(userId);
-}
-
-/** Returns the currently signed-in account id, or `null` when signed out. */
-export function getActiveSshAccountUserId(): string | null {
-  return activeAccountUserId;
 }
 
 function chainMirror(operation: () => Promise<void>): Promise<void> {

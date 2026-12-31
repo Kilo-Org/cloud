@@ -806,6 +806,141 @@ describe('browser_find', () => {
     expect(String(result.ok ? result.value : '')).toContain('Found 2 match(es)');
   });
 
+  it('scopes hidden-text probes to matching lines, their ancestors, and following context', async () => {
+    const probes: string[][] = [];
+    const { session: baseSession } = createSession({
+      axNodes: [
+        axNode({ childIds: ['2', '9'], nodeId: '1', role: 'generic' }),
+        axNode({
+          childIds: ['3', '4', '5', '6', '7'],
+          name: 'Panel',
+          nodeId: '2',
+          role: 'generic',
+        }),
+        axNode({ backendDOMNodeId: 11, name: 'Find me', nodeId: '3', role: 'button' }),
+        axNode({ backendDOMNodeId: 12, name: 'Following one', nodeId: '4', role: 'StaticText' }),
+        axNode({ backendDOMNodeId: 13, name: 'Following two', nodeId: '5', role: 'StaticText' }),
+        axNode({ backendDOMNodeId: 14, name: 'Following three', nodeId: '6', role: 'StaticText' }),
+        axNode({ backendDOMNodeId: 15, name: 'Following four', nodeId: '7', role: 'StaticText' }),
+        axNode({ backendDOMNodeId: 16, name: 'Unrelated', nodeId: '9', role: 'StaticText' }),
+      ],
+      frameTree: MAIN_ONLY_FRAME_TREE,
+      runtimeResult: expression => {
+        const match = /var CANDIDATES = new Set\((\[.*?\])\);/u.exec(expression);
+
+        if (match !== null) {
+          probes.push(JSON.parse(match[1] ?? '[]') as string[]);
+        }
+
+        return { result: { value: JSON.stringify({ hidden: [], values: [] }) } };
+      },
+    });
+    const session: BrowserToolPageSession = {
+      ...baseSession,
+      send: (method, params) =>
+        method === 'Page.createIsolatedWorld'
+          ? Promise.resolve({ executionContextId: 5 })
+          : baseSession.send(method, params),
+    };
+    const result = await runReadBrowserTool('browser_find', { text: 'find me' }, session, {
+      agentScope: { readableOrigins: ['https://app.example.com'] },
+    });
+
+    expect(result.ok ? String(result.value) : '').toContain('Found 1 match(es)');
+    expect(probes).toStrictEqual([
+      ['Find me', 'Panel', 'Following one', 'Following two', 'Following three'],
+    ]);
+  });
+
+  it('drops a hidden match and checks context lines that slide in after hidden lines', async () => {
+    const probes: string[][] = [];
+    const hidden = new Set(['Hidden one', 'Hidden two', 'Hidden three', 'Hidden match']);
+    const { session: baseSession } = createSession({
+      axNodes: [
+        axNode({ childIds: ['2'], nodeId: '1', role: 'generic' }),
+        axNode({
+          childIds: ['3', '4', '5', '6', '7', '8', '9', '10', '11', '12'],
+          name: 'Panel',
+          nodeId: '2',
+          role: 'generic',
+        }),
+        axNode({ backendDOMNodeId: 11, name: 'Find me', nodeId: '3', role: 'button' }),
+        axNode({ backendDOMNodeId: 12, name: 'Hidden one', nodeId: '4', role: 'StaticText' }),
+        axNode({ backendDOMNodeId: 13, name: 'Hidden two', nodeId: '5', role: 'StaticText' }),
+        axNode({ backendDOMNodeId: 14, name: 'Hidden three', nodeId: '6', role: 'StaticText' }),
+        axNode({
+          backendDOMNodeId: 15,
+          name: 'Visible slide one',
+          nodeId: '7',
+          role: 'StaticText',
+        }),
+        axNode({
+          backendDOMNodeId: 16,
+          name: 'Visible slide two',
+          nodeId: '8',
+          role: 'StaticText',
+        }),
+        axNode({
+          backendDOMNodeId: 17,
+          name: 'Visible slide three',
+          nodeId: '9',
+          role: 'StaticText',
+        }),
+        axNode({
+          backendDOMNodeId: 18,
+          name: 'Visible slide four',
+          nodeId: '10',
+          role: 'StaticText',
+        }),
+        axNode({ backendDOMNodeId: 19, name: 'Hidden match', nodeId: '11', role: 'button' }),
+        axNode({ backendDOMNodeId: 20, name: 'Second match', nodeId: '12', role: 'button' }),
+      ],
+      frameTree: MAIN_ONLY_FRAME_TREE,
+      runtimeResult: expression => {
+        const match = /var CANDIDATES = new Set\((\[.*?\])\);/u.exec(expression);
+        let candidates: string[] = [];
+
+        if (match !== null) {
+          candidates = JSON.parse(match[1] ?? '[]') as string[];
+          probes.push(candidates);
+        }
+
+        return {
+          result: {
+            value: JSON.stringify({
+              hidden: candidates.filter(name => hidden.has(name)),
+              values: [],
+            }),
+          },
+        };
+      },
+    });
+    const session: BrowserToolPageSession = {
+      ...baseSession,
+      send: (method, params) =>
+        method === 'Page.createIsolatedWorld'
+          ? Promise.resolve({ executionContextId: 5 })
+          : baseSession.send(method, params),
+    };
+    const result = await runReadBrowserTool(
+      'browser_find',
+      { regex: '/Find me|match/u' },
+      session,
+      { agentScope: { readableOrigins: ['https://app.example.com'] } }
+    );
+    const text = result.ok ? String(result.value) : '';
+
+    expect(text).toContain('Found 2 match(es)');
+    expect(text).toContain('Find me');
+    expect(text).toContain('Visible slide one');
+    expect(text).toContain('Second match');
+    expect(text).not.toContain('Hidden one');
+    expect(text).not.toContain('Hidden match');
+    expect(probes.length).toBeGreaterThan(1);
+    expect(probes.flat()).toContain('Visible slide one');
+    expect(probes.flat()).not.toContain('Visible slide four');
+  });
+
   it('returns a successful no-match result', async () => {
     const { session } = createSession();
     const result = await runReadBrowserTool('browser_find', { text: 'nothing-here' }, session);

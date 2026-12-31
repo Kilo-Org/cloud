@@ -1,4 +1,4 @@
-/* eslint-disable max-lines, require-await -- the suite covers frame tree reading, scoped snapshots, masking, and filtering against one fake CDP session whose channel is async by contract. */
+/* eslint-disable jest/no-conditional-in-test, max-lines, require-await, typescript-eslint/no-unsafe-assignment, typescript-eslint/no-unsafe-type-assertion -- the suite covers frame tree reading, scoped snapshots, masking, and filtering against one fake CDP session whose channel is async by contract. */
 import { describe, expect, it } from 'vitest';
 import {
   UNCHECKED_TEXT_NOTE,
@@ -660,6 +660,110 @@ describe('scoped snapshot', () => {
 
     expect(view.text).not.toContain('- button "Submit"');
     expect(view.text).toContain('- text: card marker-42');
+  });
+
+  it('probes only selected hidden-text candidates and expands when a context line slides in', async () => {
+    const probeCandidates: string[][] = [];
+    const hidden = new Set(['hidden context', 'slid-in context']);
+    const session = createFakeSession({
+      ...snapshotHandlers(CHILD_TREE),
+      'Accessibility.getFullAXTree': () => ({
+        nodes: [
+          { childIds: ['2', '3', '4', '5'], nodeId: '1', role: { value: 'RootWebArea' } },
+          {
+            backendDOMNodeId: 31,
+            name: { value: 'First match' },
+            nodeId: '2',
+            role: { value: 'button' },
+          },
+          {
+            backendDOMNodeId: 32,
+            name: { value: 'hidden context' },
+            nodeId: '3',
+            role: { value: 'StaticText' },
+          },
+          {
+            backendDOMNodeId: 33,
+            name: { value: 'slid-in context' },
+            nodeId: '4',
+            role: { value: 'StaticText' },
+          },
+          {
+            backendDOMNodeId: 34,
+            name: { value: 'last line' },
+            nodeId: '5',
+            role: { value: 'StaticText' },
+          },
+        ],
+      }),
+      'DOM.getFrameOwner': () => ({ backendNodeId: 10 }),
+      'Page.getFrameTree': () => frameTreePayload(FRAMES.slice(0, 1)),
+      'Runtime.evaluate': params => {
+        const expression = String(params?.['expression']);
+        const match = /var CANDIDATES = new Set\((\[.*?\])\);/u.exec(expression);
+
+        if (match !== null) {
+          const candidates = JSON.parse(match[1] ?? '[]') as string[];
+          probeCandidates.push(candidates);
+
+          return {
+            result: {
+              value: JSON.stringify({
+                hidden: candidates.filter(name => hidden.has(name)),
+                values: [],
+              }),
+            },
+          };
+        }
+
+        return { result: { value: '{"values":[]}' } };
+      },
+    });
+
+    const view = await captureAgentSnapshotView(
+      session,
+      { readableOrigins: ['https://app.example.com'] },
+      {
+        hiddenTextCandidates: lines =>
+          [lines[0], lines[1], lines.at(-1)]
+            .map(line => line?.name ?? '')
+            .filter(name => name !== ''),
+      }
+    );
+
+    expect(probeCandidates).toStrictEqual([
+      ['First match', 'hidden context', 'last line'],
+      ['slid-in context'],
+    ]);
+    expect(view.text).toContain('First match');
+    expect(view.text).toContain('last line');
+    expect(view.text).not.toContain('hidden context');
+    expect(view.text).not.toContain('slid-in context');
+  });
+
+  it('runs no hidden-text probe or unchecked note when a selector returns no candidates', async () => {
+    const expressions: string[] = [];
+    const session = createFakeSession({
+      ...snapshotHandlers(CHILD_TREE),
+      'DOM.getFrameOwner': () => ({ backendNodeId: 10 }),
+      'Runtime.evaluate': params => {
+        expressions.push(String(params?.['expression']));
+
+        return {
+          result: { value: JSON.stringify({ hidden: [], truncated: true, values: [] }) },
+        };
+      },
+    });
+
+    const view = await captureAgentSnapshotView(
+      session,
+      { readableOrigins: ['https://app.example.com', 'https://pay.example.com'] },
+      { hiddenTextCandidates: () => [] }
+    );
+
+    expect(expressions.some(expression => expression.includes('CANDIDATES'))).toBe(false);
+    expect(view.uncheckedTextNote).toBeUndefined();
+    expect(view.text).toContain('Submit');
   });
 
   it('runs no hidden-text probe when the snapshot prints no name', async () => {

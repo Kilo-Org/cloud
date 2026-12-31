@@ -538,6 +538,53 @@ const describeFindLine = (line: BrowserAriaSnapshotLine): string => {
   return line.name === '' ? line.role : `${line.role} '${line.name}'`;
 };
 
+/**
+ * Names `browser_find` may display or search for: every matching line, its
+ * ancestors, the following context lines, and the line a truncated search
+ * stops at. Matching every raw line (not only the printed cap) keeps a hidden
+ * match from displacing a later one into the result unchecked.
+ */
+const findHiddenTextCandidates =
+  (matches: (text: string) => boolean) =>
+  (lines: readonly BrowserAriaSnapshotLine[], truncated: boolean): readonly string[] => {
+    const names: string[] = [];
+    const seen = new Set<string>();
+    const add = (line: BrowserAriaSnapshotLine | undefined): void => {
+      if (line === undefined) {
+        return;
+      }
+
+      const name = line.name.trim();
+
+      if (name !== '' && !seen.has(name)) {
+        seen.add(name);
+        names.push(name);
+      }
+    };
+
+    for (let index = 0; index < lines.length; index += 1) {
+      const line = lines[index];
+
+      if (line !== undefined && matches(findableLineText(line))) {
+        add(line);
+
+        for (const ancestor of collectAncestors(lines, index)) {
+          add(ancestor);
+        }
+
+        for (let offset = 1; offset <= MAX_BROWSER_TOOL_FIND_CONTEXT_LINES; offset += 1) {
+          add(lines[index + offset]);
+        }
+      }
+    }
+
+    if (truncated) {
+      add(lines.at(-1));
+    }
+
+    return names;
+  };
+
 const renderFindSnippet = (lines: readonly BrowserAriaSnapshotLine[], index: number): string => {
   const match = lines[index];
 
@@ -583,10 +630,15 @@ const snapshotRootFrameId = async (
  * `mergeRefs` keeps the refs earlier snapshots registered: a find reads the same
  * tree, and like Playwright MCP a ref stays valid until the next snapshot.
  */
+// eslint-disable-next-line max-params -- deps, capture options, ref merging, and the optional hidden-text selector stay explicit
 const captureScopedSnapshot = async (
   deps: BrowserReadActionDeps,
   options: BrowserSnapshotCaptureOptions,
-  mergeRefs = false
+  mergeRefs = false,
+  hiddenTextCandidates?: (
+    lines: readonly BrowserAriaSnapshotLine[],
+    truncated: boolean
+  ) => readonly string[]
 ): Promise<BrowserAriaSnapshotCapture> => {
   if (deps.agentScope === undefined) {
     return captureBrowserAriaSnapshot(deps.session, options, { mergeRefs });
@@ -604,6 +656,7 @@ const captureScopedSnapshot = async (
     mergeRefs: mergeRefs || target !== '',
     ...(rootFrameId === undefined ? {} : { rootFrameId }),
     readFrames,
+    ...(hiddenTextCandidates === undefined ? {} : { hiddenTextCandidates }),
   });
 };
 
@@ -925,7 +978,9 @@ const browserFindHandler: BrowserReadActionHandler = async (arguments_, deps) =>
     return fail('Invalid arguments for browser_find: provide either text or regex, not both.');
   }
 
-  const pattern = regex === undefined ? literalPattern(text ?? '') : compileFindPattern(regex);
+  const compilePattern = (): SearchPattern =>
+    regex === undefined ? literalPattern(text ?? '') : compileFindPattern(regex);
+  const pattern = compilePattern();
 
   if (!pattern.ok) {
     return fail(
@@ -935,11 +990,15 @@ const browserFindHandler: BrowserReadActionHandler = async (arguments_, deps) =>
     );
   }
 
+  // Candidate selection gets its own matcher so it cannot spend the search's own time budget or pattern state.
+  const selectionPattern = compilePattern();
+
   // A search reads far more of the tree than one snapshot prints: a match past those lines still needs its ref, and its refs merge into the registry whatever the target.
   const capture = await captureScopedSnapshot(
     deps,
     { maxLines: MAX_BROWSER_TOOL_FIND_LINES },
-    true
+    true,
+    findHiddenTextCandidates(selectionPattern.ok ? selectionPattern.test : pattern.test)
   );
   const matches: number[] = [];
 

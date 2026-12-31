@@ -176,15 +176,23 @@ function nativeConnectConfig(options: ConnectOptions): NativeConnectConfig {
 }
 
 function nativeAuth(auth: ConnectOptions['auth']): NativeAuth {
-  if (auth.type === 'password') {
-    return { type: 'password', password: auth.password };
+  switch (auth.type) {
+    case 'password': {
+      return { type: 'password', password: auth.password };
+    }
+    case 'key': {
+      return {
+        type: 'key',
+        privateKeyOpenssh: auth.privateKeyOpenssh,
+        passphrase: auth.passphrase ?? null,
+      };
+    }
+    case 'keyboardInteractive': {
+      return { type: 'keyboardInteractive' };
+    }
+    default: {
+      const unsupported: never = auth;
+      throw new Error(`Unsupported SSH auth type: ${String(unsupported)}`);
+    }
   }
-  if (auth.type === 'key') {
-    return {
-      type: 'key',
-      privateKeyOpenssh: auth.privateKeyOpenssh,
-      passphrase: auth.passphrase ?? null,
-    };
-  }
-  return { type: 'keyboardInteractive' };
 }

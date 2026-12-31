@@ -2019,4 +2019,74 @@ describe('TriggerForm webhook URL copy accessibility', () => {
     root = undefined;
     expect(jest.getTimerCount()).toBe(0);
   });
+
+  it('ignores stale overlapping copy outcomes and lets the latest copy own the timer', async () => {
+    let rejectFirst!: (error: Error) => void;
+    const first = new Promise<void>((_resolve, reject) => {
+      rejectFirst = reject;
+    });
+    const second = Promise.resolve();
+    let resolveThird!: () => void;
+    const third = new Promise<void>(resolve => {
+      resolveThird = resolve;
+    });
+    const fourth = Promise.reject(new Error('clipboard unavailable'));
+    fourth.catch(() => {});
+    const writeText = jest
+      .fn<(url: string) => Promise<void>>()
+      .mockReturnValueOnce(first)
+      .mockReturnValueOnce(second)
+      .mockReturnValueOnce(third)
+      .mockReturnValueOnce(fourth);
+    installClipboard(writeText);
+    const { container } = render();
+    const button = getCopyButton(container);
+
+    await act(async () => {
+      button.click();
+      button.click();
+      await Promise.resolve();
+      await Promise.resolve();
+      await Promise.resolve();
+    });
+    expect(writeText).toHaveBeenCalledTimes(2);
+    expect(getStatus(container).textContent).toBe('Webhook URL copied to clipboard');
+    expect(jest.getTimerCount()).toBe(1);
+
+    await act(async () => {
+      rejectFirst(new Error('stale clipboard failure'));
+      await Promise.resolve();
+      await Promise.resolve();
+      await Promise.resolve();
+    });
+    expect(getStatus(container).textContent).toBe('Webhook URL copied to clipboard');
+    expect(jest.getTimerCount()).toBe(1);
+
+    act(() => {
+      jest.advanceTimersByTime(2000);
+    });
+    expect(getStatus(container).textContent).toBe('');
+
+    await act(async () => {
+      button.click();
+      button.click();
+      await Promise.resolve();
+      await Promise.resolve();
+      await Promise.resolve();
+    });
+    expect(writeText).toHaveBeenCalledTimes(4);
+    expect(button.getAttribute('aria-label')).toBe('Copy webhook URL');
+    expect(jest.getTimerCount()).toBe(0);
+
+    await act(async () => {
+      resolveThird();
+      await Promise.resolve();
+      await Promise.resolve();
+      await Promise.resolve();
+      await Promise.resolve();
+    });
+    expect(button.getAttribute('aria-label')).toBe('Copy webhook URL');
+    expect(getStatus(container).textContent).toBe('');
+    expect(jest.getTimerCount()).toBe(0);
+  });
 });

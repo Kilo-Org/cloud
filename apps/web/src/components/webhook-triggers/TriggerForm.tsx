@@ -1586,6 +1586,7 @@ const WebhookUrlDisplay = memo(function WebhookUrlDisplay({ url, onCopy }: Webho
   const [copied, setCopied] = useState(false);
   const resetTimer = useRef<ReturnType<typeof setTimeout> | undefined>(undefined);
   const mounted = useRef(true);
+  const copyRequest = useRef(0);
 
   useEffect(() => {
     mounted.current = true;
@@ -1599,12 +1600,13 @@ const WebhookUrlDisplay = memo(function WebhookUrlDisplay({ url, onCopy }: Webho
   }, []);
 
   const handleCopy = useCallback(async () => {
+    const request = ++copyRequest.current;
+    const succeeded = await onCopy();
+    if (!mounted.current || request !== copyRequest.current) return;
     if (resetTimer.current !== undefined) {
       clearTimeout(resetTimer.current);
       resetTimer.current = undefined;
     }
-    const succeeded = await onCopy();
-    if (!mounted.current) return;
     if (!succeeded) {
       setCopied(false);
       return;

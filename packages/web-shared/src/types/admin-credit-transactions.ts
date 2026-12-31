@@ -14,6 +14,7 @@ export const AdminCreditTransactionSchema = z.object({
   consumed_microdollars: z.number().optional(),
   retired_microdollars: z.number().optional(),
   is_closed: z.boolean().optional(),
+  can_edit_expiry: z.boolean().optional(),
   created_at: z.string().datetime(),
   created_by_kilo_user_id: z.string().nullable(),
   created_by_user_name: z.string().nullable(),

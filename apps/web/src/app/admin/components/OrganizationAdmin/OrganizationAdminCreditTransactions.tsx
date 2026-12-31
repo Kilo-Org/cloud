@@ -57,20 +57,6 @@ const NON_RETRYABLE_TRPC_CODES: Record<string, true> = {
   UNPROCESSABLE_CONTENT: true,
 };
 
-function isEligibleForExpiryEdit(transaction: AdminCreditTransaction): boolean {
-  const consumed = transaction.consumed_microdollars ?? 0;
-  const retired = transaction.retired_microdollars ?? 0;
-  return (
-    transaction.amount_microdollars > 0 &&
-    transaction.is_free &&
-    (transaction.paid_credit_policy ?? null) === null &&
-    transaction.stripe_payment_id === null &&
-    !transaction.is_closed &&
-    consumed + retired < transaction.amount_microdollars &&
-    (transaction.expiry_date === null || new Date(transaction.expiry_date).getTime() > Date.now())
-  );
-}
-
 function classifyExpiryUpdateError(error: unknown): { message: string; retryable: boolean } {
   const message =
     error instanceof Error && error.message.trim().length > 0
@@ -268,18 +254,12 @@ export function OrganizationAdminCreditTransactions({
     });
   };
 
-  const resolvedTargetExpiryIso =
-    editDialog.status === 'closed'
-      ? null
-      : editDialog.neverExpire
-        ? null
-        : editDialog.expirationDate
-          ? new Date(editDialog.expirationDate).toISOString()
-          : null;
-
   const isEditUnchanged =
     editDialog.status !== 'closed' &&
-    resolvedTargetExpiryIso === editDialog.transaction.expiry_date;
+    (editDialog.neverExpire
+      ? editDialog.transaction.expiry_date === null
+      : editDialog.transaction.expiry_date !== null &&
+        editDialog.expirationDate === editDialog.transaction.expiry_date.slice(0, 10));
 
   const isEditFormValid =
     editDialog.status === 'editing' &&
@@ -472,7 +452,7 @@ export function OrganizationAdminCreditTransactions({
                       Expires: {formatDate(transaction.expiry_date)}
                     </p>
                   ) : (
-                    isEligibleForExpiryEdit(transaction) && (
+                    transaction.can_edit_expiry && (
                       <p className="text-muted-foreground text-xs">Expires: Never</p>
                     )
                   )}
@@ -486,7 +466,7 @@ export function OrganizationAdminCreditTransactions({
                       </p>
                     )}
                   </div>
-                  {isEligibleForExpiryEdit(transaction) && (
+                  {transaction.can_edit_expiry && (
                     <Tooltip>
                       <TooltipTrigger asChild>
                         <span className="inline-flex">

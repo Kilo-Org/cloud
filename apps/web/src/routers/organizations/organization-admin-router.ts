@@ -124,6 +124,7 @@ import {
   recordAdminAction,
   setAdminAuditTarget,
 } from '@kilocode/web-shared/lib/admin/admin-action-audit';
+import { redactEmailAddressesInAuditText } from '@kilocode/web-shared/lib/redact-email-addresses-in-text';
 import { getAdminCreditTransactionsForOrganization } from '@kilocode/web-shared/lib/creditTransactions';
 import {
   assertOrganizationHierarchyChangeAllowed,
@@ -1726,7 +1727,7 @@ export const organizationAdminRouter = createTRPCRouter({
         previousExpiryDate: updated.previousExpiryDate,
         expiryDate: updated.expiryDate,
         remainingMicrodollars: updated.remainingMicrodollars,
-        ...(reason ? { reason } : {}),
+        ...(reason ? { reason: redactEmailAddressesInAuditText(reason) } : {}),
       });
 
       return {

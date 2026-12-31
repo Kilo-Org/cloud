@@ -32,6 +32,7 @@ import {
   uts_web_authority_versions,
 } from '@kilocode/db/schema';
 import { eq, and, inArray, lt, sql } from 'drizzle-orm';
+import { reconcileCreditExpirationsInTransaction } from '@kilocode/db/credit-expiration';
 import { insertTestUser } from '@kilocode/web-shared/tests/helpers/user.helper';
 import { createTestOrganization } from '@kilocode/web-shared/tests/helpers/organization.helper';
 import { clearUtsCopyFixtures } from '@/tests/helpers/uts-copy-fixtures';
@@ -1348,7 +1349,7 @@ describe('organization admin router', () => {
         organizationId: testOrganization.id,
         transactionId: bonusLot.id,
         expiry_date: correctedBonusExpiry,
-        reason: 'Correct typo from Dec 31 to Jan 31',
+        reason: 'Correct typo requested by customer@example.com',
       });
 
       expect(result).toMatchObject({
@@ -1408,8 +1409,26 @@ describe('organization admin router', () => {
         previousExpiryDate: mistakenBonusExpiry,
         expiryDate: correctedBonusExpiry,
         remainingMicrodollars: 2_450_000_000,
-        reason: 'Correct typo from Dec 31 to Jan 31',
+        reason: 'Correct typo requested by [redacted-email]',
       });
+
+      // Advancing past correctedBonusExpiry expires only the edited bonus lot; paid lot stays intact.
+      await db.transaction(tx =>
+        reconcileCreditExpirationsInTransaction(
+          { type: 'organization', id: testOrganization.id },
+          tx,
+          new Date(new Date(correctedBonusExpiry).getTime() + 1000)
+        )
+      );
+      const [orgAfterExpiry] = await db
+        .select({
+          microdollars_balance: organizations.microdollars_balance,
+          next_credit_expiration_at: organizations.next_credit_expiration_at,
+        })
+        .from(organizations)
+        .where(eq(organizations.id, testOrganization.id));
+      expect(orgAfterExpiry.microdollars_balance).toBe(650_000_000);
+      expect(new Date(orgAfterExpiry.next_credit_expiration_at!).toISOString()).toBe(paidExpiry);
     });
 
     it('normalizes lots before extending expiry later so prior spend is not shifted onto other lots', async () => {
@@ -1667,6 +1686,69 @@ describe('organization admin router', () => {
           expiry_date: null,
         })
       ).rejects.toThrow('Credit management access required');
+
+      // Pre-policy purchased Kilo Pass base lot (is_free=true, null policy/source) rejected
+      const [legacyKpoBase] = await db
+        .insert(credit_transactions)
+        .values({
+          organization_id: testOrganization.id,
+          kilo_user_id: adminUser.id,
+          amount_microdollars: 4_900_000_000,
+          is_free: true,
+          paid_credit_policy: null,
+          credit_source: null,
+          credit_category: 'kpo:base:legacy-snapshot-1',
+          description: 'Kilo Pass organization base issuance',
+          expiry_date: null,
+          original_baseline_microdollars_used: 0,
+          expiration_baseline_microdollars_used: 0,
+        })
+        .returning();
+
+      // Pre-policy parent-to-child transfer with null credit_source rejected
+      const [legacyTransferIn] = await db
+        .insert(credit_transactions)
+        .values({
+          organization_id: testOrganization.id,
+          kilo_user_id: adminUser.id,
+          amount_microdollars: 1_000_000_000,
+          is_free: true,
+          paid_credit_policy: null,
+          credit_source: null,
+          credit_category: 'parent_to_child_transfer_in',
+          description: 'Legacy transfer from parent',
+          expiry_date: null,
+          original_baseline_microdollars_used: 0,
+          expiration_baseline_microdollars_used: 0,
+        })
+        .returning();
+
+      await expect(
+        caller.organizations.admin.updateCreditExpiry({
+          organizationId: testOrganization.id,
+          transactionId: legacyKpoBase.id,
+          expiry_date: futureExpiry,
+        })
+      ).rejects.toMatchObject({ code: 'BAD_REQUEST' });
+
+      await expect(
+        caller.organizations.admin.updateCreditExpiry({
+          organizationId: testOrganization.id,
+          transactionId: legacyTransferIn.id,
+          expiry_date: futureExpiry,
+        })
+      ).rejects.toMatchObject({ code: 'BAD_REQUEST' });
+
+      const listWithLegacy = await caller.organizations.admin.creditTransactions({
+        organizationId: testOrganization.id,
+        limit: 20,
+      });
+      expect(listWithLegacy.transactions.find(tx => tx.id === legacyKpoBase.id)?.can_edit_expiry).toBe(
+        false
+      );
+      expect(
+        listWithLegacy.transactions.find(tx => tx.id === legacyTransferIn.id)?.can_edit_expiry
+      ).toBe(false);
 
       // Transaction belonging to another org rejected as NOT_FOUND
       const otherOrg = await createTestOrganization('Other Org For Expiry Test', adminUser.id, 0);

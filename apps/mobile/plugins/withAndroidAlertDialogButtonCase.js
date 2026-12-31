@@ -1,5 +1,5 @@
 const { withAndroidStyles } = require('expo/config-plugins');
-const { setStyleItem: setItem } = require('./android-style-helpers');
+const { requireAppTheme, setStyleItem: setItem } = require('./android-style-helpers');
 const {
   ANDROID_ALERT_DIALOG_BUTTON_STYLE_NAME,
   ensureAndroidAlertDialogButtonStyle,
@@ -60,7 +60,6 @@ const {
  * native sheets and alerts; confirm destructive actions with `Alert.alert()`).
  */
 
-const THEME_NAME = 'AppTheme';
 const BUTTON_BAR_STYLE_ITEMS = [
   'buttonBarPositiveButtonStyle',
   'buttonBarNegativeButtonStyle',
@@ -70,10 +69,7 @@ const BUTTON_BAR_STYLE_ITEMS = [
 function withAlertDialogButtonCaseStyles(config) {
   return withAndroidStyles(config, config => {
     const themes = config.modResults.resources.style ?? [];
-    const appTheme = themes.find(theme => theme.$?.name === THEME_NAME);
-    if (!appTheme) {
-      return config;
-    }
+    const appTheme = requireAppTheme(themes, 'withAndroidAlertDialogButtonCase');
     ensureAndroidAlertDialogButtonStyle(themes);
     for (const item of BUTTON_BAR_STYLE_ITEMS) {
       setItem(appTheme, item, `@style/${ANDROID_ALERT_DIALOG_BUTTON_STYLE_NAME}`);

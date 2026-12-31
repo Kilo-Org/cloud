@@ -178,7 +178,8 @@ describe('TodoNotesSection', () => {
     });
 
     const input = renderer.root.find(node => isHost(node, 'TextInput'));
-    expect(input.props.value).toBe('# Updated elsewhere');
+    expect(input.props.defaultValue).toBe('# Updated elsewhere');
+    expect(input.props.value).toBeUndefined();
 
     const done = renderer.root.find(
       node =>
@@ -211,7 +212,8 @@ describe('TodoNotesSection', () => {
     });
 
     const input = renderer.root.find(node => isHost(node, 'TextInput'));
-    expect(input.props.value).toBe('# Changed while editing');
+    expect(input.props.defaultValue).toBe('# Changed while editing');
+    expect(input.props.value).toBeUndefined();
   });
 
   it('keeps the empty-state prompt as its own button that opens the editor', () => {

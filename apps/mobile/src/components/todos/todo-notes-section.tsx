@@ -1,4 +1,4 @@
-import { useEffect, useState } from 'react';
+import { useRef, useState } from 'react';
 import { useTranslation } from 'react-i18next';
 import { Pressable, TextInput, View } from 'react-native';
 
@@ -14,12 +14,10 @@ import { cn } from '@/lib/utils';
 
 /** The editor: the purpose prompt as placeholder, Markdown support as optional help beside it. */
 function TodoNotesEditor({
-  value,
-  onChangeText,
+  notesRef,
   onSave,
 }: Readonly<{
-  value: string;
-  onChangeText: (text: string) => void;
+  notesRef: { current: string };
   onSave: () => void;
 }>) {
   const { t } = useTranslation();
@@ -29,8 +27,10 @@ function TodoNotesEditor({
       <TextInput
         autoFocus
         multiline
-        value={value}
-        onChangeText={onChangeText}
+        defaultValue={notesRef.current}
+        onChangeText={text => {
+          notesRef.current = text;
+        }}
         onEndEditing={onSave}
         maxLength={TODO_NOTES_MAX_LENGTH}
         accessibilityLabel={t('todos.item.notes')}
@@ -74,22 +74,29 @@ export function TodoNotesSection({
   update,
 }: Readonly<{ todo: TodoItemDetail; update: TodoItemMutations['update'] }>) {
   const { t } = useTranslation();
+  const notes = todo.notes ?? '';
+  const notesRef = useRef(notes);
+  const seededKeyRef = useRef(`${todo.id}\u0000${notes}`);
   const [editing, setEditing] = useState(false);
-  const [draft, setDraft] = useState(todo.notes ?? '');
-  const savedNotes = (todo.notes ?? '').trim();
+  const savedNotes = notes.trim();
   const hasNotes = savedNotes.length > 0;
+  const editorKey = `${todo.id}\u0000${notes}`;
 
-  useEffect(() => {
-    setDraft(todo.notes ?? '');
-  }, [todo.notes]);
+  // Re-seed the uncontrolled editor during render when the saved notes or the
+  // item change, before TextInput mounts with its defaultValue. iOS drops
+  // keystrokes and breaks IME composition when state drives `value`.
+  if (seededKeyRef.current !== editorKey) {
+    seededKeyRef.current = editorKey;
+    notesRef.current = notes;
+  }
 
   function saveNotes() {
     setEditing(false);
-    const notes = draft.trim();
-    if (notes === savedNotes) {
+    const trimmed = notesRef.current.trim();
+    if (trimmed === savedNotes) {
       return;
     }
-    update.mutate({ id: todo.id, notes: notes.length > 0 ? notes : null });
+    update.mutate({ id: todo.id, notes: trimmed.length > 0 ? trimmed : null });
   }
 
   let actionLabel = t('todos.item.addNotes');
@@ -109,20 +116,20 @@ export function TodoNotesSection({
           if (editing) {
             saveNotes();
           } else {
-            setDraft(todo.notes ?? '');
+            notesRef.current = notes;
             setEditing(true);
           }
         }}
       />
       <View className="px-4">
         {editing ? (
-          <TodoNotesEditor value={draft} onChangeText={setDraft} onSave={saveNotes} />
+          <TodoNotesEditor key={editorKey} notesRef={notesRef} onSave={saveNotes} />
         ) : (
           <TodoNotesBody
             hasNotes={hasNotes}
-            notes={todo.notes ?? ''}
+            notes={notes}
             onEdit={() => {
-              setDraft(todo.notes ?? '');
+              notesRef.current = notes;
               setEditing(true);
             }}
           />

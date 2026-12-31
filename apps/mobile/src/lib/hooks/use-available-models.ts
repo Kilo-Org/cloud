@@ -36,8 +36,6 @@ import { lookup } from '@/lib/utils';
 import { ModelCatalogFetchError, parseCatalogResponse } from './model-catalog-read';
 import { AVAILABLE_MODELS_QUERY_PREFIX } from './available-models-query-keys';
 
-export { AVAILABLE_MODELS_QUERY_PREFIX };
-
 const THINKING_EFFORT_KEYS = {
   none: 'models.thinkingEffort.none',
   minimal: 'models.thinkingEffort.minimal',

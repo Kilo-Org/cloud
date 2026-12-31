@@ -314,8 +314,7 @@ after(() => {
 test('every emitted plan task input resolves through the fixed dispatcher allowlist', () => {
   const { dir, base, git } = fixture;
 
-  // Full push plan: covers every planner-emitted task kind including build,
-  // hosted/isolated obligations and catalog-main.
+  // Full push plan: covers every planner-emitted task kind including build.
   writeFileSync(join(dir, 'scripts/ci/kwf-plan.mjs'), '// touched planner\n');
   const routerPath = join(dir, 'apps/web/src/routers/example.ts');
   mkdirSync(dirname(routerPath), { recursive: true });
@@ -356,12 +355,16 @@ test('every emitted plan task input resolves through the fixed dispatcher allowl
     'mobile-i18n-catalogs',
     'mobile-check-unused',
     'extension-verify',
-    'catalog-main',
   ]) {
     assert.ok(kinds.has(kind), `full plan emits ${kind}`);
   }
+  assert.ok(!kinds.has('catalog-main'), 'catalog-main is delegated to GHA kilo-mcp-catalog.yml');
   const hosted = [...resolvedFull.values()].filter(command => !command.supported);
-  assert.ok(hosted.length > 0, 'hosted/isolated obligations are explicit and unsupported');
+  assert.equal(
+    hosted.length,
+    0,
+    'hosted/isolated obligations stay on GitHub Actions instead of native tasks'
+  );
   assert.ok(
     !kinds.has('extension-e2e-shard'),
     'hosted extension e2e stays on GitHub Actions instead of native tasks'

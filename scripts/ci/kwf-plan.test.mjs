@@ -466,14 +466,14 @@ const CASES = [
     event: 'push',
     forceFull: true,
     mutate: { 'packages/db/src/index.ts': 'export const db = 3;\n' },
-    catalog: ['catalog/main-publish'],
+    catalog: [],
     spot: plan => {
       const suites = normalizeSuites(plan);
       assert.equal(suites['kilo-app-ci'].obligations.length, MOBILE_IDENTITIES.length);
       assert.equal(suites['extension-ci'].obligations.length, NATIVE_EXTENSION_IDENTITIES.length);
       assert.equal(suites.ci.obligations.filter(id => id.startsWith('web-test/shard-')).length, 56);
-      assert.equal(suites['kilo-mcp-catalog'].disposition, 'unsupported');
-      assert.deepEqual(suites['kilo-mcp-catalog'].obligations, ['catalog/main-publish']);
+      assert.equal(suites['kilo-mcp-catalog'].disposition, 'not_applicable');
+      assert.deepEqual(suites['kilo-mcp-catalog'].obligations, []);
     },
   },
   {
@@ -1184,8 +1184,8 @@ test('extension-ci runs verify natively while its Chrome e2e and catalog main pu
     });
     assert.deepEqual(validateNativePlan(mainPlan), { ok: true, problems: [] });
     const mainSuites = normalizeSuites(mainPlan);
-    assert.equal(mainSuites['kilo-mcp-catalog'].disposition, 'unsupported');
-    assert.deepEqual(mainSuites['kilo-mcp-catalog'].obligations, ['catalog/main-publish']);
+    assert.equal(mainSuites['kilo-mcp-catalog'].disposition, 'not_applicable');
+    assert.deepEqual(mainSuites['kilo-mcp-catalog'].obligations, []);
     assert.equal(mainSuites.ci.disposition, 'execute');
   } finally {
     git(['reset', '--quiet', '--hard', base]);

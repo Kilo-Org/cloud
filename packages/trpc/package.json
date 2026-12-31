@@ -36,7 +36,7 @@
     "@types/node": "catalog:",
     "tsrs": "catalog:",
     "@typescript/typescript6": "6.0.2",
-    "rollup": "4.68.2",
+    "rollup": "5.0.1",
     "rollup-plugin-dts": "6.5.1",
     "server-only": "0.0.1",
     "typescript": "catalog:"

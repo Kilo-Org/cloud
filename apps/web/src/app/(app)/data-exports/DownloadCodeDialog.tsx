@@ -132,7 +132,6 @@ export function DownloadCodeDialog({
             }
             inputMode="numeric"
             autoComplete="one-time-code"
-            autoFocus
             maxLength={DOWNLOAD_CODE_LENGTH}
             aria-describedby={errorMessage ? CODE_ERROR_ID : CODE_HINT_ID}
             aria-invalid={errorMessage !== null}

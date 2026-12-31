@@ -178,6 +178,11 @@ describe('DownloadCodeDialog focus return', () => {
     cleanup = dom.cleanup;
     const { createRoot } = await import('react-dom/client');
     const { DownloadCodeDialog } = await import('./DownloadCodeDialog');
+    const opener = document.createElement('button');
+    const other = document.createElement('button');
+    document.body.append(opener, other);
+    opener.focus();
+
     await act(async () => {
       root = createRoot(dom.container);
       root.render(
@@ -197,12 +202,18 @@ describe('DownloadCodeDialog focus return', () => {
     });
     expect(findButton(dom.container, 'Download export')).toBeTruthy();
 
-    const opener = document.createElement('button');
-    const other = document.createElement('button');
-    document.body.append(opener, other);
+    const codeInput = dom.container.querySelector('#data-export-download-code');
+    if (!(codeInput instanceof HTMLElement)) throw new Error('Missing code input');
 
-    opener.focus();
+    // React commits autoFocus before Radix's FocusScope runs onOpenAutoFocus, so the
+    // input must not steal focus during mount or the opener capture would be wrong.
+    expect(document.activeElement).toBe(opener);
+    expect(document.activeElement).not.toBe(codeInput);
+
+    // Radix runs onOpenAutoFocus before moving focus to the first tabbable element.
     act(() => mockDialogContentFocusProps?.onOpenAutoFocus?.());
+    codeInput.focus();
+    expect(document.activeElement).toBe(codeInput);
     const restoreEvent = { preventDefault: jest.fn() };
     act(() => mockDialogContentFocusProps?.onCloseAutoFocus?.(restoreEvent));
     expect(restoreEvent.preventDefault).toHaveBeenCalledTimes(1);

@@ -13,16 +13,25 @@ import {
 } from './database';
 import { newId } from './id';
 
-const METADATA_COLUMNS = sshSelectColumns(sshKeys, ['privateKeyOpenssh', 'passphrase']);
+// Keep this an allowlist: any new sensitive column on ssh_keys stays out of
+// metadata projections unless it is deliberately added here.
+const KEY_METADATA_FIELDS = {
+  id: true,
+  label: true,
+  algorithm: true,
+  source: true,
+  publicKeyOpenssh: true,
+  fingerprintSha256: true,
+  createdAt: true,
+} as const;
+
+const METADATA_COLUMNS = sshSelectColumns(sshKeys, [], Object.keys(KEY_METADATA_FIELDS));
 
 const COLUMNS = sshSelectColumns(sshKeys);
 
 const keyRowSchema = sshRowSchema(sshKeys);
 
-const keyMetadataSchema = keyRowSchema.omit({
-  privateKeyOpenssh: true,
-  passphrase: true,
-});
+const keyMetadataSchema = keyRowSchema.pick(KEY_METADATA_FIELDS);
 
 export type SshKeyMetadata = z.infer<typeof keyMetadataSchema>;
 

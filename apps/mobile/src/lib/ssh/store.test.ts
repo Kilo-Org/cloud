@@ -472,6 +472,42 @@ describe('schema-derived SSH metadata', () => {
     expect(hostSchema.parse(hostRow)).toMatchObject({ tmuxAttach: true });
     expect(() => hostSchema.parse({ ...hostRow, authMethod: 'invalid' })).toThrow();
   });
+
+  it('reads fractional timestamps accepted by write paths', () => {
+    const createdKey = createKey(db, keyInput('fractional'), 1_000.5);
+    const createdHost = createHost(
+      db,
+      hostInput('fractional', { lastConnectedAt: 2_000.5 }),
+      1_000.5
+    );
+    const trusted = trustHostKey(
+      db,
+      {
+        hostPattern: 'fractional.example.com',
+        keyAlgorithm: 'ed25519',
+        publicKeyBase64: 'AAAA',
+        fingerprintSha256: 'SHA256:fractional',
+      },
+      3_000.5
+    );
+    const snippet = createSnippet(db, { label: 'fractional', command: 'pwd' }, 4_000.5);
+
+    expect(createdKey.createdAt).toBe(1_000.5);
+    expect(listKeys(db)[0]?.createdAt).toBe(1_000.5);
+    expect(listHosts(db)[0]).toMatchObject({
+      id: createdHost.id,
+      createdAt: 1_000.5,
+      updatedAt: 1_000.5,
+      lastConnectedAt: 2_000.5,
+    });
+    expect(listKnownHosts(db)[0]?.addedAt).toBe(trusted.addedAt);
+    expect(trusted.addedAt).toBe(3_000.5);
+    expect(listSnippets(db)[0]).toMatchObject({
+      id: snippet.id,
+      createdAt: 4_000.5,
+      updatedAt: 4_000.5,
+    });
+  });
 });
 
 describe('account isolation', () => {
@@ -611,25 +647,34 @@ describe('account isolation', () => {
 
   it('claims, purges, and wipes legacy forwards', () => {
     const accountA = createSshTestDatabase('account-a');
-    const accountB: SshDatabase = { ...accountA, accountId: 'account-b' };
-    const target = createHost(accountB, hostInput('target'));
     const legacyForwardCount = () =>
       accountA.getAllSync<{ count: number }>(
         "select count(*) as count from ssh_forwards where account_id = ''",
         []
       )[0]?.count ?? 0;
+    const insertLegacyHost = (id: string) => {
+      accountA.runSync(
+        `insert into ssh_hosts (
+          id, account_id, label, hostname, port, username, auth_method, tmux_attach,
+          sort_order, created_at, updated_at
+        ) values (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`,
+        [id, '', id, `${id}.example.com`, 22, 'igor', 'password', 0, 0, 1, 1]
+      );
+    };
     const insertLegacyForward = (id: string, bindPort: number) => {
       accountA.runSync(
         `insert into ssh_forwards (
           id, account_id, host_id, direction, bind_host, bind_port,
           destination_host, destination_port, auto_start, label
         ) values (?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`,
-        [id, '', target.id, 'local', '127.0.0.1', bindPort, 'localhost', 80, 0, id]
+        [id, '', 'legacy-host', 'local', '127.0.0.1', bindPort, 'localhost', 80, 0, id]
       );
     };
 
+    insertLegacyHost('legacy-host');
     insertLegacyForward('legacy-claimed', 20_001);
     claimLegacySshRows(accountA, 'account-a');
+    expect(getHost(accountA, 'legacy-host')?.label).toBe('legacy-host');
     expect(listForwards(accountA).map(row => row.id)).toEqual(['legacy-claimed']);
     expect(legacyForwardCount()).toBe(0);
 

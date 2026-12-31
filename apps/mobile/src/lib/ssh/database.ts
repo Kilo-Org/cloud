@@ -120,6 +120,8 @@ const SSH_TABLES_CHILD_FIRST = discoverSshTables();
 // eslint-disable-next-line unicorn/no-array-reverse -- Hermes lacks toReversed()
 const SSH_TABLES_PARENT_FIRST = [...SSH_TABLES_CHILD_FIRST].reverse();
 
+const TIMESTAMP_PROPERTIES = new Set(['createdAt', 'updatedAt', 'addedAt', 'lastConnectedAt']);
+
 const SSH_TABLE_SCHEMAS: ReadonlyMap<SQLiteTable, z.ZodTypeAny> = (() => {
   const schemas = new Map<SQLiteTable, z.ZodTypeAny>();
   for (const table of SSH_TABLES_CHILD_FIRST) {
@@ -137,7 +139,12 @@ const SSH_TABLE_SCHEMAS: ReadonlyMap<SQLiteTable, z.ZodTypeAny> = (() => {
         } else if (column.dataType === 'string') {
           schema = z.string();
         } else if (column.dataType === 'number') {
-          schema = z.number().int();
+          // Write paths accept any finite timestamp (for example backup imports),
+          // and SQLite keeps fractional values in INTEGER-affinity columns, so
+          // timestamp columns must not reject them when rows are read back.
+          schema = TIMESTAMP_PROPERTIES.has(column.property)
+            ? z.number().finite()
+            : z.number().int();
         } else if (column.dataType === 'boolean') {
           schema = z.boolean();
         }
@@ -289,14 +296,20 @@ export function claimLegacySshRows(db: SshDatabase, accountId: string | null | u
  * definition. The account column is always scoped separately and never
  * projected as part of the public row shape.
  */
-export function sshSelectColumns(table: SQLiteTable, omit: readonly string[] = []): string {
+export function sshSelectColumns(
+  table: SQLiteTable,
+  omit: readonly string[] = [],
+  include?: readonly string[]
+): string {
   const omitted = new Set<string>(omit);
+  const included = include === undefined ? undefined : new Set<string>(include);
   return sshTableMetadata(table)
     .columns.filter(
       column =>
         column.property !== 'accountId' &&
         !omitted.has(column.property) &&
-        !omitted.has(column.sqlName)
+        !omitted.has(column.sqlName) &&
+        (included === undefined || included.has(column.property) || included.has(column.sqlName))
     )
     .map(column =>
       column.sqlName === column.property

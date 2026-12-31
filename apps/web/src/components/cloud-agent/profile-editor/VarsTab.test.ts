@@ -72,7 +72,7 @@ describe('VarsTab bulk save', () => {
     cleanup = undefined;
   });
 
-  async function renderTab() {
+  async function renderTab(vars: ComponentProps<typeof VarsTabComponent>['vars'] = []) {
     const mutations = {
       setVars: { mutateAsync: setVars },
       setVar: { mutateAsync: setVar },
@@ -82,7 +82,7 @@ describe('VarsTab bulk save', () => {
       root?.render(
         createElement(VarsTab, {
           profileId: 'test-profile',
-          vars: [],
+          vars,
           mutations,
           readOnly: false,
         })
@@ -161,5 +161,39 @@ describe('VarsTab bulk save', () => {
     const inputs = tab.querySelectorAll<HTMLInputElement>('input');
     expect(inputs[0]?.value).toBe('FIRST');
     expect(inputs[1]?.value).toBe('one');
+  });
+
+  it('labels the visibility toggle and switches the input type', async () => {
+    const tab = await renderTab([
+      {
+        key: 'API_KEY',
+        value: 'secret',
+        isSecret: true,
+        createdAt: '2026-01-01T00:00:00.000Z',
+        updatedAt: '2026-01-01T00:00:00.000Z',
+      },
+    ]);
+
+    await click(tab, 'Edit');
+    const toggle = tab.querySelector<HTMLButtonElement>('button[aria-label="Show value"]');
+    expect(toggle).not.toBeNull();
+    const input = tab.querySelector<HTMLInputElement>('input');
+    expect(input?.type).toBe('password');
+
+    await act(async () => {
+      toggle?.click();
+    });
+
+    expect(tab.querySelector('button[aria-label="Show value"]')).toBeNull();
+    const hideToggle = tab.querySelector<HTMLButtonElement>('button[aria-label="Hide value"]');
+    expect(hideToggle).not.toBeNull();
+    expect(input?.type).toBe('text');
+
+    await act(async () => {
+      hideToggle?.click();
+    });
+
+    expect(tab.querySelector('button[aria-label="Show value"]')).not.toBeNull();
+    expect(input?.type).toBe('password');
   });
 });

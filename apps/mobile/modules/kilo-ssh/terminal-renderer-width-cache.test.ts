@@ -25,6 +25,14 @@ const terminalViewSource = stripJavaComments(
     'utf8'
   )
 );
+const fontSizeHookSource = readFileSync(
+  new URL('../../src/lib/hooks/use-terminal-font-size.ts', import.meta.url),
+  'utf8'
+);
+const iosTerminalViewSource = readFileSync(
+  new URL('ios/Terminal/ReactNativeSshTerminalView.swift', import.meta.url),
+  'utf8'
+);
 
 function stripJavaComments(source: string): string {
   let result = '';
@@ -1200,5 +1208,37 @@ describe('Android terminal font prop updates', () => {
     expect(harness.terminal.calls).toEqual(['setTextSize:28', 'setTextSize:72', 'setTextSize:70']);
     expect(harness.events).toHaveLength(3);
     expect(harness.state.fontSizePx).toBe(70);
+  });
+
+  it('keeps the JS font-size bounds aligned with the native views', () => {
+    const extractNumber = (source: string, pattern: RegExp): number => {
+      const match = pattern.exec(source);
+      if (!match) throw new Error(`Missing font-size constant matching ${pattern}`);
+      return Number(match[1]);
+    };
+    const jsMin = extractNumber(fontSizeHookSource, /MIN_TERMINAL_FONT_SIZE = (\d+(?:\.\d+)?)/);
+    const jsMax = extractNumber(fontSizeHookSource, /MAX_TERMINAL_FONT_SIZE = (\d+(?:\.\d+)?)/);
+    const jsDefault = extractNumber(
+      fontSizeHookSource,
+      /DEFAULT_TERMINAL_FONT_SIZE = (\d+(?:\.\d+)?)/
+    );
+    const androidMin = extractKotlinDoubleConstant(terminalViewSource, 'MIN_FONT_SIZE_DP');
+    const androidMax = extractKotlinDoubleConstant(terminalViewSource, 'MAX_FONT_SIZE_DP');
+    const iosMin = extractNumber(
+      iosTerminalViewSource,
+      /let minFontSize: CGFloat = (\d+(?:\.\d+)?)/
+    );
+    const iosMax = extractNumber(
+      iosTerminalViewSource,
+      /let maxFontSize: CGFloat = (\d+(?:\.\d+)?)/
+    );
+
+    expect(jsMin).toBe(7);
+    expect(jsMax).toBe(36);
+    expect(jsDefault).toBe(13);
+    expect(jsMin).toBe(androidMin);
+    expect(jsMin).toBe(iosMin);
+    expect(jsMax).toBe(androidMax);
+    expect(jsMax).toBe(iosMax);
   });
 });

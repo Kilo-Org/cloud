@@ -3,8 +3,8 @@ import { useSyncExternalStore } from 'react';
 import { createSecureStorePreference } from '@/lib/hooks/secure-store-preference';
 import { SSH_TERMINAL_FONT_SIZE_KEY } from '@/lib/storage-keys';
 
-const MIN_TERMINAL_FONT_SIZE = 9;
-const MAX_TERMINAL_FONT_SIZE = 28;
+const MIN_TERMINAL_FONT_SIZE = 7;
+const MAX_TERMINAL_FONT_SIZE = 36;
 const DEFAULT_TERMINAL_FONT_SIZE = 13;
 
 /** A stored size, clamped to what the terminal can lay out. */

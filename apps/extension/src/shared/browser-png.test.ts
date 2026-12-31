@@ -546,6 +546,58 @@ describe('base64 png re-deflate', () => {
     expect(delays.some(delay => delay === 0)).toBe(true);
   });
 
+  it('yields while stripping whitespace from large payloads before decoding', async () => {
+    const extra = Buffer.alloc(700_000, 0x62);
+    const fast = writeRgbPng({
+      extraChunks: [pngChunk('tEXt', extra)],
+      level: 0,
+      size: { height: 32, width: 32 },
+    });
+    const base64 = withBase64Whitespace(Buffer.from(fast).toString('base64'));
+    const timeoutSpy = vi.spyOn(globalThis, 'setTimeout');
+    const nativeAtob = globalThis.atob;
+    let yieldsBeforeFirstAtob = -1;
+
+    vi.stubGlobal('atob', (input: string) => {
+      if (yieldsBeforeFirstAtob === -1) {
+        yieldsBeforeFirstAtob = timeoutSpy.mock.calls.length;
+      }
+
+      return nativeAtob(input);
+    });
+
+    try {
+      await recompressPngBase64(base64);
+    } finally {
+      vi.unstubAllGlobals();
+      timeoutSpy.mockRestore();
+    }
+
+    expect(yieldsBeforeFirstAtob).toBeGreaterThan(0);
+  });
+
+  it('rejects malformed trailing padding on otherwise valid base64 PNGs', async () => {
+    const fast = writeRgbPng({
+      extraChunks: [pngChunk('tEXt', Buffer.alloc(2))],
+      level: 0,
+    });
+    const valid = Buffer.from(fast).toString('base64');
+    const malformed = valid.slice(0, -1);
+
+    expect(valid.endsWith('==')).toBe(true);
+    expect(malformed.endsWith('=')).toBe(true);
+
+    const atobSpy = vi.spyOn(globalThis, 'atob');
+
+    try {
+      await expect(recompressPngBase64(malformed)).resolves.toBe(malformed);
+      expect(atobSpy).not.toHaveBeenCalled();
+      await expect(recompressPngBase64(valid)).resolves.not.toBe(valid);
+    } finally {
+      atobSpy.mockRestore();
+    }
+  });
+
   it('re-deflates speed-compressed PNGs with empty and one-byte leading IDAT chunks', async () => {
     const fast = withLeadingIdatChunks(writeRgbPng({ level: 1 }), [0, 1]);
     const recompressed = await recompressPngBase64(fast.toString('base64'));

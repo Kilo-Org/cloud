@@ -315,8 +315,33 @@ const encodeBase64 = async (bytes: Uint8Array): Promise<string> => {
 };
 
 const decodeBase64 = async (base64: string): Promise<Uint8Array<ArrayBuffer>> => {
-  const compact = base64.replace(/[\t\n\f\r ]+/g, '');
-  const remainder = compact.length % 4;
+  const consume = createByteBudget();
+  let compactLength = 0;
+  let lastChar = -1;
+  let secondLastChar = -1;
+
+  // Count compact characters and inspect trailing padding in bounded slices so
+  // whitespace stripping stays within the yield budget too.
+  for (let start = 0; start < base64.length; start += BASE64_CHUNK_CHARS) {
+    const end = Math.min(start + BASE64_CHUNK_CHARS, base64.length);
+
+    for (let index = start; index < end; index += 1) {
+      const code = base64.charCodeAt(index);
+
+      if (!isBase64Whitespace(code)) {
+        secondLastChar = lastChar;
+        lastChar = code;
+        compactLength += 1;
+      }
+    }
+
+    if (consume(end - start)) {
+      // eslint-disable-next-line no-await-in-loop -- Yield on a bounded byte budget so the worker stays responsive.
+      await yieldToMacrotask();
+    }
+  }
+
+  const remainder = compactLength % 4;
 
   if (remainder === 1) {
     throw new RangeError('invalid base64 length');
@@ -324,21 +349,22 @@ const decodeBase64 = async (base64: string): Promise<Uint8Array<ArrayBuffer>> =>
 
   let padding = 0;
 
-  if (compact.endsWith('==')) {
-    padding = 2;
-  } else if (compact.endsWith('=')) {
-    padding = 1;
-  }
-  const bytes = new Uint8Array(Math.floor((compact.length * 3) / 4) - padding);
-  const consume = createByteBudget();
-  let output = 0;
+  if (lastChar === BASE64_PAD) {
+    // Padding is only valid on a complete group, and an unpadded remainder gets
+    // its padding synthesized below rather than combined with input padding.
+    if (remainder !== 0) {
+      throw new RangeError('invalid base64 padding');
+    }
 
-  for (let start = 0; start < compact.length; start += BASE64_CHUNK_CHARS) {
-    const end = Math.min(start + BASE64_CHUNK_CHARS, compact.length);
-    const chunk = compact.slice(start, end);
-    const binary = atob(
-      end === compact.length && remainder !== 0 ? chunk + '='.repeat(4 - remainder) : chunk
-    );
+    padding = secondLastChar === BASE64_PAD ? 2 : 1;
+  }
+
+  const bytes = new Uint8Array(Math.floor((compactLength * 3) / 4) - padding);
+  let output = 0;
+  let pending = '';
+
+  const decodeChunk = (chunk: string, isFinal: boolean): void => {
+    const binary = atob(isFinal && remainder !== 0 ? chunk + '='.repeat(4 - remainder) : chunk);
 
     if (output + binary.length > bytes.length) {
       throw new RangeError('invalid base64 length');
@@ -352,11 +378,30 @@ const decodeBase64 = async (base64: string): Promise<Uint8Array<ArrayBuffer>> =>
     }
 
     output += binary.length;
+  };
 
-    if (consume(binary.length)) {
+  // Strip whitespace and decode in bounded slices instead of compacting the
+  // entire payload up front.
+  for (let start = 0; start < base64.length; start += BASE64_CHUNK_CHARS) {
+    const end = Math.min(start + BASE64_CHUNK_CHARS, base64.length);
+
+    pending += base64.slice(start, end).replace(/[\t\n\f\r ]+/g, '');
+
+    while (pending.length >= BASE64_CHUNK_CHARS) {
+      const chunk = pending.slice(0, BASE64_CHUNK_CHARS);
+
+      pending = pending.slice(BASE64_CHUNK_CHARS);
+      decodeChunk(chunk, false);
+    }
+
+    if (consume(end - start)) {
       // eslint-disable-next-line no-await-in-loop -- Yield on a bounded byte budget so the worker stays responsive.
       await yieldToMacrotask();
     }
+  }
+
+  if (pending.length > 0) {
+    decodeChunk(pending, true);
   }
 
   if (output !== bytes.length) {

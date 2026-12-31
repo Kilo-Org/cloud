@@ -32,6 +32,7 @@ class ReactNativeSshTerminalView(context: Context, appContext: AppContext) : Exp
   private var fontSizePx = dpSize(DEFAULT_FONT_SIZE_DP)
   private var appliedFontFamily: String? = null
   private var theme = TerminalTheme()
+  private var themedEmulator: TerminalEmulator? = null
   private var appliedColumns = 0
   private var appliedRows = 0
   private var scaleAccumulator = 1f
@@ -99,6 +100,7 @@ class ReactNativeSshTerminalView(context: Context, appContext: AppContext) : Exp
     transport,
     TerminalSessionClientBridge(this),
     TRANSCRIPT_ROWS,
+    theme.defaultColors(),
   )
 
   init {
@@ -157,6 +159,7 @@ class ReactNativeSshTerminalView(context: Context, appContext: AppContext) : Exp
     this.theme = theme
     terminal.setSelectionColor(theme.selection)
     session.emulator?.let { theme.applyTo(it) }
+    themedEmulator = session.emulator
     terminal.invalidate()
   }
 
@@ -205,7 +208,10 @@ class ReactNativeSshTerminalView(context: Context, appContext: AppContext) : Exp
 
   internal fun onEmulatorReady() {
     val emulator = session.emulator ?: return
-    theme.applyTo(emulator)
+    if (emulator !== themedEmulator) {
+      theme.applyTo(emulator)
+      themedEmulator = emulator
+    }
     emulator.setCursorStyle()
     terminal.invalidate()
 
@@ -294,7 +300,12 @@ class ReactNativeSshTerminalView(context: Context, appContext: AppContext) : Exp
 
     if (next != null && transportClosed) {
       transportClosed = false
-      session = TerminalSession(transport, TerminalSessionClientBridge(this), TRANSCRIPT_ROWS)
+      session = TerminalSession(
+        transport,
+        TerminalSessionClientBridge(this),
+        TRANSCRIPT_ROWS,
+        theme.defaultColors(),
+      )
       terminal.attachSession(session)
       appliedColumns = 0
       appliedRows = 0

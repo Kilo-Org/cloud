@@ -113,6 +113,7 @@ import {
 } from '@/lib/pr-review/provider-pr-ref';
 import { useReplyFocusScroll } from '@/lib/pr-review/discussion/use-reply-focus-scroll';
 import { selectDiscussionTabView } from '@/components/pr-review/pr-review-discussion-tab-view';
+import { prReviewQueryKeepsCachedData } from '@/lib/pr-review/classify-pr-review-query-state';
 import { useDetailScreenBottomPadding, useStyleSideInsets } from '@/lib/screen-insets';
 import { announcingToast } from '@/lib/a11y/announcing-toast';
 import {
@@ -370,9 +371,8 @@ export function PrReviewDiscussionTab({
   // the connection is not a reason to drop what the reader already had.
   const retainedContentError =
     !isEmpty &&
-    (firstPageErrorState?.kind === 'retryable' ||
-      firstPageErrorState?.kind === 'service-unavailable' ||
-      firstPageErrorState?.kind === 'offline');
+    firstPageErrorState != null &&
+    prReviewQueryKeepsCachedData(firstPageErrorState.kind);
   const view = selectDiscussionTabView({
     firstPageErrorState: retainedContentError ? null : firstPageErrorState,
     isPending: query.isPending && isEmpty,

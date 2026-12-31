@@ -518,7 +518,6 @@ export function useAgentAttachmentUpload(
   useEffect(() => {
     isMountedRef.current = true;
     const handles = cancelHandlesRef.current;
-    const liveIds = liveIdsRef.current;
     const pendingProgress = pendingProgressRef.current;
     const activeAttempts = activeAttemptsRef.current;
     const store = progressStore;
@@ -527,7 +526,7 @@ export function useAgentAttachmentUpload(
       // Invalidate the live ids before cancelling so a cancel-triggered
       // rejection in `uploadOne` is suppressed by the catch's `liveIdsRef`
       // guard: unmount must emit no toast and flip no state.
-      liveIds.clear();
+      liveIdsRef.current.clear();
       for (const id of handles.keys()) {
         cancelUpload(id);
       }
@@ -550,6 +549,9 @@ export function useAgentAttachmentUpload(
         return;
       }
       attachmentsRef.current = next;
+      // Derive the live-id set from the committed list so every path that
+      // adds, restores, replaces, or clears chips stays in exact sync.
+      liveIdsRef.current = new Set(next.map(item => item.id));
       setAttachments(next);
     },
     []
@@ -983,7 +985,6 @@ export function useAgentAttachmentUpload(
       // in `startUpload`, and success/error states already exist in that path.
       // A strip-failed or local-delivery image never uploads.
       for (const addition of kept) {
-        liveIdsRef.current.add(addition.id);
         // A local image is read at send time and never uploads.
         if (addition.metadataStripFailed !== true && delivery === 'upload') {
           void startUpload(addition, pathRef.current);
@@ -1035,7 +1036,6 @@ export function useAgentAttachmentUpload(
     (id: string) => {
       cancelUpload(id);
       progressStore.delete(id);
-      liveIdsRef.current.delete(id);
       const chip = attachmentsRef.current.find(item => item.id === id);
       if (chip?.localFileOwned) {
         deleteCacheOwnedFile(chip.localUri);
@@ -1137,7 +1137,6 @@ export function useAgentAttachmentUpload(
     for (const id of liveIdsRef.current) {
       cancelUpload(id);
     }
-    liveIdsRef.current.clear();
     for (const chip of attachmentsRef.current) {
       if (chip.localFileOwned) {
         deleteCacheOwnedFile(chip.localUri);
@@ -1358,7 +1357,6 @@ export function useAgentAttachmentUpload(
       for (const id of liveIdsRef.current) {
         cancelUpload(id);
       }
-      liveIdsRef.current.clear();
       progressStore.clear();
       commitAttachments(() => additions);
       // Release the displaced pending rows in one best-effort batch so they
@@ -1386,7 +1384,6 @@ export function useAgentAttachmentUpload(
     for (const id of liveIdsRef.current) {
       cancelUpload(id);
     }
-    liveIdsRef.current.clear();
     progressStore.clear();
     commitAttachments(() => []);
   }, [cancelUpload, commitAttachments, progressStore]);

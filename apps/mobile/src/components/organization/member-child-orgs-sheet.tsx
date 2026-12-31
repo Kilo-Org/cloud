@@ -16,6 +16,7 @@ import { PreferenceRow } from '@/components/ui/preference-row';
 import { RowGroup } from '@/components/ui/row-group';
 import { RowSkeleton } from '@/components/ui/row-skeleton';
 import { Text } from '@/components/ui/text';
+import { roleLabel } from '@/components/organization/member-row';
 import { notificationHaptic } from '@/lib/haptics';
 import { useOrganizationMutations } from '@/lib/hooks/use-organization-mutations';
 import {
@@ -55,13 +56,6 @@ type MemberChildOrgsViewProps = Readonly<{
   phase: MemberChildOrgsPhase;
   onCancel: () => void;
 }>;
-
-const ROLE_LABEL_KEYS = {
-  owner: 'organization.members.roles.owner',
-  admin: 'organization.members.roles.admin',
-  member: 'organization.members.roles.member',
-  billing_manager: 'organization.members.roles.billingManager',
-} as const satisfies Record<OrgRole, string>;
 
 const SKELETON_ROWS = [0, 1, 2] as const;
 
@@ -167,7 +161,7 @@ function MemberChildOrgsForm({
                   lockedRole === undefined
                     ? undefined
                     : t('organization.memberChildOrgs.roleInChildTeam', {
-                        role: t(ROLE_LABEL_KEYS[lockedRole]),
+                        role: roleLabel(lockedRole),
                       })
                 }
                 value={selectedIds.has(child.id)}

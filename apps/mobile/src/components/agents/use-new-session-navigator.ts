@@ -1,10 +1,8 @@
-import { useCallback, useRef } from 'react';
+import { useCallback } from 'react';
 import { type Href, useFocusEffect, useRouter } from 'expo-router';
 
-import {
-  type AgentSessionNavGuardState,
-  claimAgentPush,
-} from '@/components/agents/agent-session-nav-guard';
+import { claimAgentPush } from '@/components/agents/agent-session-nav-guard';
+import { useAgentSessionNavGuardState } from '@/components/agents/agent-session-nav-guard-context';
 import { getNewAgentSessionPath } from '@/components/agents/session-list-routes';
 
 /**
@@ -20,17 +18,19 @@ import { getNewAgentSessionPath } from '@/components/agents/session-list-routes'
  */
 export function useNewSessionNavigator() {
   const router = useRouter();
-  const guardRef = useRef<AgentSessionNavGuardState>({ lastPushAt: 0 });
+  const { state: guardState, hasProvider } = useAgentSessionNavGuardState();
 
   useFocusEffect(
     useCallback(() => {
-      guardRef.current.lastPushAt = 0;
-    }, [])
+      if (!hasProvider) {
+        guardState.lastPushAt = 0;
+      }
+    }, [guardState, hasProvider])
   );
 
   const beginNewSessionNavigation = useCallback(
-    () => claimAgentPush(guardRef.current, Date.now()),
-    []
+    () => claimAgentPush(guardState, Date.now()),
+    [guardState]
   );
 
   // A push the navigator dropped leaves nothing for the window to protect, so
@@ -38,8 +38,8 @@ export function useNewSessionNavigator() {
   // a dropped push from an accepted one releases the window early; every other
   // entry point keeps the plain guard, which clears on the caller's next focus.
   const resetNewSessionGuard = useCallback(() => {
-    guardRef.current.lastPushAt = 0;
-  }, []);
+    guardState.lastPushAt = 0;
+  }, [guardState]);
 
   const openNewSessionHref = useCallback(
     (href: Href) => {

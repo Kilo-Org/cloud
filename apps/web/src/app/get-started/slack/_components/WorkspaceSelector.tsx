@@ -202,12 +202,16 @@ export function WorkspaceSelector({ onSelect }: WorkspaceSelectorProps) {
                         value={newOrgName}
                         onChange={e => setNewOrgName(e.target.value)}
                         autoFocus
+                        aria-invalid={createError ? true : undefined}
+                        aria-describedby={createError ? 'org-name-error' : undefined}
                       />
                     </div>
 
                     <AnimatePresence>
                       {createError && (
                         <motion.div
+                          id="org-name-error"
+                          role="alert"
                           initial={{ opacity: 0, height: 0 }}
                           animate={{ opacity: 1, height: 'auto' }}
                           exit={{ opacity: 0, height: 0 }}

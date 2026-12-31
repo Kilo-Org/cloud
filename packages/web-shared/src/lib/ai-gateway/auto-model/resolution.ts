@@ -413,7 +413,8 @@ export async function resolveAutoModel(
           // A healthy OpenRouter route already keeps this candidate usable.
           if (openRouterAvailable && !cooling.has('openrouter')) return true;
           const vercelServed =
-            (await isVercelRoutingEnabledForModel(candidate.model)) &&
+            (params.openRouterDisabled === true ||
+              (await isVercelRoutingEnabledForModel(candidate.model))) &&
             (await isVercelModel(candidate.model));
           if (vercelServed) servingGateways.push('vercel');
         } else if (entry.vercelServed) {

@@ -118,13 +118,19 @@ function evaluate(predicate: SQL | undefined, fixture: Fixture): boolean {
     }
 
     const compiled = dialect.sqlToQuery(predicate);
+    const sqlText = compiled.sql.replace(/\$(\d+)/g, '?$1');
     const select = database.prepare(`
-      SELECT (${compiled.sql.replace(/\$(\d+)/g, '?$1')}) AS eligible
+      SELECT (${sqlText}) AS eligible
       FROM platform_integrations
       LEFT JOIN github_app_installations
         ON platform_integrations.github_installation_id = github_app_installations.id
     `);
-    const row = select.get(...(compiled.params as string[])) as { eligible: number | null };
+    const bindings: Record<string, string> = {};
+    for (const match of sqlText.matchAll(/\?(\d+)/g)) {
+      const position = Number(match[1]);
+      bindings[`?${position}`] = compiled.params[position - 1] as string;
+    }
+    const row = select.get(bindings) as { eligible: number | null };
     return Boolean(row.eligible);
   } finally {
     database.close();
@@ -320,6 +326,69 @@ describe('canonicalOrLegacyGitHubInstallationSql', () => {
         canonical: { ...healthyCanonical, github_app_type: 'lite' },
       })
     ).toBe(true);
+  });
+
+  it('accepts an unbound legacy association when the only canonical row has a different installation identity', () => {
+    expect(
+      evaluate(canonicalOrLegacyGitHubInstallationSql({ allowAuthenticationRecovery: true }), {
+        association: unboundLegacyAssociation,
+        canonical: { ...healthyCanonical, installation_id: '200' },
+      })
+    ).toBe(true);
+  });
+
+  it.each<[string, CanonicalInstallationRow]>([
+    [
+      'suspended',
+      {
+        ...healthyCanonical,
+        lifecycle_state: 'suspended',
+        suspended_at: '2026-01-01T00:00:00.000Z',
+      },
+    ],
+    [
+      'deleted',
+      {
+        ...healthyCanonical,
+        lifecycle_state: 'deleted',
+        deleted_at: '2026-01-01T00:00:00.000Z',
+      },
+    ],
+  ])(
+    'rejects an unbound legacy association when the matching canonical row is %s',
+    (_label, canonical) => {
+      expect(
+        evaluate(canonicalOrLegacyGitHubInstallationSql({ allowAuthenticationRecovery: true }), {
+          association: unboundLegacyAssociation,
+          canonical,
+        })
+      ).toBe(false);
+    }
+  );
+
+  it('accepts matching lite canonical installations and rejects unbound lite legacy associations', () => {
+    const liteCanonical = { ...healthyCanonical, github_app_type: 'lite' as const };
+    const liteLinked = { ...linkedAssociation, github_app_type: 'lite' as const };
+    const liteLegacy = { ...unboundLegacyAssociation, github_app_type: 'lite' as const };
+
+    expect(
+      evaluate(healthyCanonicalGitHubInstallationSql(), {
+        association: liteLinked,
+        canonical: liteCanonical,
+      })
+    ).toBe(true);
+    expect(
+      evaluate(canonicalOrLegacyGitHubInstallationSql(), {
+        association: liteLinked,
+        canonical: liteCanonical,
+      })
+    ).toBe(true);
+    expect(
+      evaluate(canonicalOrLegacyGitHubInstallationSql(), {
+        association: liteLegacy,
+        canonical: liteCanonical,
+      })
+    ).toBe(false);
   });
 
   it('defaults a missing association app type to standard', () => {

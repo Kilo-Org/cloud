@@ -14,6 +14,9 @@ jest.mock('@/lib/bot-identity', () => {
   };
 });
 jest.mock('@kilocode/db/external-side-effect-outbox', () => ({
+  BOT_IDENTITY_PURGE_MALFORMED_ERROR: jest.requireActual<typeof OutboxModule>(
+    '@kilocode/db/external-side-effect-outbox'
+  ).BOT_IDENTITY_PURGE_MALFORMED_ERROR,
   claimDueBotIdentityLinkPurges: jest.fn(),
   deleteBotIdentityLinkPurge: jest.fn(),
   markInviteEmailFailed: jest.fn(),

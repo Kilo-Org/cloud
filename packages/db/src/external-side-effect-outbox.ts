@@ -79,6 +79,12 @@ export const EXTERNAL_SIDE_EFFECT_OUTBOX_PENDING_RETENTION_DAYS = 30;
 /** Maximum rows deleted per retention branch in one maintenance pass. */
 export const EXTERNAL_SIDE_EFFECT_OUTBOX_PURGE_LIMIT = DEFAULT_OUTBOX_PURGE_LIMIT;
 
+/** `last_error` sentinels recorded when an erasure outbox row cannot be decoded. */
+export const BOT_IDENTITY_PURGE_MALFORMED_ERROR = 'bot_identity_purge_malformed';
+export const WEBHOOK_TRIGGER_ERASURE_MALFORMED_ERROR = 'webhook_trigger_erasure_malformed';
+export const KFACTORY_ORGANIZATION_ERASURE_MALFORMED_ERROR =
+  'kfactory_organization_erasure_malformed';
+
 // ----- connection types ------------------------------------------------------
 
 export type SideEffectOutboxTransaction = PgTransaction<
@@ -562,15 +568,15 @@ export async function purgeExpiredExternalSideEffectOutbox(
             )
             OR (
               ${external_side_effect_outbox.operation} = 'purge_bot_identity_links'
-              AND ${external_side_effect_outbox.last_error} = 'bot_identity_purge_malformed'
+              AND ${external_side_effect_outbox.last_error} = ${BOT_IDENTITY_PURGE_MALFORMED_ERROR}
             )
             OR (
               ${external_side_effect_outbox.operation} = 'purge_webhook_triggers'
-              AND ${external_side_effect_outbox.last_error} = 'webhook_trigger_erasure_malformed'
+              AND ${external_side_effect_outbox.last_error} = ${WEBHOOK_TRIGGER_ERASURE_MALFORMED_ERROR}
             )
             OR (
               ${external_side_effect_outbox.operation} = 'purge_kfactory_organization'
-              AND ${external_side_effect_outbox.last_error} = 'kfactory_organization_erasure_malformed'
+              AND ${external_side_effect_outbox.last_error} = ${KFACTORY_ORGANIZATION_ERASURE_MALFORMED_ERROR}
             )
           )
         ORDER BY ${external_side_effect_outbox.created_at} ASC, ${external_side_effect_outbox.id} ASC
@@ -781,7 +787,7 @@ export async function rearmFailedBotIdentityLinkPurges(
   return rearmFailedErasureRows(
     database,
     BOT_IDENTITY_PURGE_OPERATION,
-    'bot_identity_purge_malformed'
+    BOT_IDENTITY_PURGE_MALFORMED_ERROR
   );
 }
 
@@ -1003,7 +1009,7 @@ export async function rearmFailedWebhookTriggerErasures(
   return rearmFailedErasureRows(
     database,
     WEBHOOK_TRIGGER_ERASURE_OPERATION,
-    'webhook_trigger_erasure_malformed'
+    WEBHOOK_TRIGGER_ERASURE_MALFORMED_ERROR
   );
 }
 
@@ -1094,6 +1100,6 @@ export async function rearmFailedKFactoryOrganizationErasures(
   return rearmFailedErasureRows(
     database,
     KFACTORY_ORGANIZATION_ERASURE_OPERATION,
-    'kfactory_organization_erasure_malformed'
+    KFACTORY_ORGANIZATION_ERASURE_MALFORMED_ERROR
   );
 }

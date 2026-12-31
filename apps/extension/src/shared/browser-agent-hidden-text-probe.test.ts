@@ -65,6 +65,7 @@ const UNSCOPED_HIDDEN_TEXT_PROBE = `(() => {
 })()`;
 
 interface ProbePage {
+  readonly document: Document;
   /** Every distinct collapsed text in the page: the names a snapshot of it could print. */
   readonly texts: readonly string[];
   /** Runs one probe expression in the page; returns its hidden texts and the work it did. */
@@ -231,6 +232,7 @@ const probePage = (
   }
 
   return {
+    document,
     elementCount: document.querySelectorAll('*').length,
     run: expression => {
       let getComputedStyleCalls = 0;
@@ -824,6 +826,28 @@ describe('reading a frame’s hidden text', () => {
     expect(sends.slice(sendsBeforeSecondRead)).toStrictEqual(['Runtime.evaluate']);
   });
 
+  it('rediscovers closed roots after the document mutates', async () => {
+    const page = probePage('<p>Visible one</p>');
+    const sends: string[] = [];
+    const send = noClosedRootsSend(page, sends);
+    const probeWorlds = createIsolatedWorldCache();
+
+    await expect(
+      readFrameHiddenText({ probeWorlds, send }, 'main', ['Visible one'])
+    ).resolves.toStrictEqual(new Set());
+    expect(closedRootDiscoveryCalls(sends)).toBe(1);
+
+    const added = page.document.createElement('div');
+
+    added.textContent = 'Added';
+    page.document.body.append(added);
+
+    await expect(
+      readFrameHiddenText({ probeWorlds, send }, 'main', ['Visible one'])
+    ).resolves.toStrictEqual(new Set());
+    expect(closedRootDiscoveryCalls(sends)).toBe(2);
+  });
+
   it('rediscovers closed roots after the cache TTL expires', async () => {
     const page = probePage('<p>Visible one</p>');
     const sends: string[] = [];
@@ -859,6 +883,36 @@ describe('reading a frame’s hidden text', () => {
     ).resolves.toStrictEqual(new Set());
     expect(closedRootDiscoveryCalls(sends)).toBe(2);
     expect(sends.filter(method => method === 'Page.createIsolatedWorld')).toHaveLength(2);
+  });
+
+  it('does not reuse closed-root absence after a failed scan', async () => {
+    const page = probePage('<p>Visible one</p>');
+    const sends: string[] = [];
+    const rootSend = closedRootSend(page, () => {});
+    let failResolve = true;
+    const send = (method: string, params: Record<string, unknown> = {}) => {
+      sends.push(method);
+
+      if (method === 'DOM.resolveNode' && failResolve) {
+        failResolve = false;
+        return Promise.reject(new Error('transient debugger failure'));
+      }
+
+      return rootSend(method, params);
+    };
+    const probeWorlds = createIsolatedWorldCache();
+
+    await expect(
+      readFrameHiddenText({ probeWorlds, send }, 'main', ['Visible one'])
+    ).resolves.toStrictEqual(new Set(['Visible one']));
+    const describesBeforeSecondRead = sends.filter(method => method === 'DOM.describeNode').length;
+
+    await expect(
+      readFrameHiddenText({ probeWorlds, send }, 'main', ['Visible one'])
+    ).resolves.toStrictEqual(new Set());
+    expect(sends.filter(method => method === 'DOM.describeNode').length).toBeGreaterThan(
+      describesBeforeSecondRead
+    );
   });
 
   it('keeps closed-root discovery for unread shadow hosts while walking open roots', () => {

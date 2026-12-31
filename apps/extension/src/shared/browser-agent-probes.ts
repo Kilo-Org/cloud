@@ -104,13 +104,21 @@ export interface IsolatedWorldCache {
   /** Returns the tab's cached main frame id, if still live. */
   readonly peekMainFrameId: () => string | undefined;
   /**
-   * Whether this frame's closed shadow roots were exhaustively read recently
-   * enough that the frame is known to have none. Expires independently of the
-   * world entry, so a page that later attaches a closed root is rescanned.
+   * Whether this frame's closed shadow roots were exhaustively read at the given
+   * document revision recently enough that the frame is known to have none.
+   * Expires independently of the world entry, and a different revision
+   * invalidates the cached absence, so a page that later attaches a closed root
+   * is rescanned.
    */
-  readonly closedRootsAbsent: (frameId: string, sessionId?: string) => boolean;
-  /** Records that an exhaustive closed-root search of this frame found none. */
-  readonly rememberClosedRootsAbsent: (frameId: string, sessionId?: string) => void;
+  readonly closedRootsAbsent: (frameId: string, revision: number, sessionId?: string) => boolean;
+  /** Records that an exhaustive closed-root search of this frame found none at `revision`. */
+  readonly rememberClosedRootsAbsent: (
+    frameId: string,
+    revision: number,
+    sessionId?: string
+  ) => void;
+  /** Drops cached closed-root absence for every frame in `sessionId`, e.g. after a shadow root attaches. */
+  readonly forgetClosedRootsAbsence: (sessionId?: string) => void;
   /** Remembers the tab's main frame id from a `Page.getFrameTree` reply. */
   readonly rememberMainFrameId: (frameId: string) => void;
   /**
@@ -128,6 +136,7 @@ interface CachedWorldEntry {
   readonly frameId: string;
   readonly sessionId: string | undefined;
   closedRootsAbsentUntil: number | undefined;
+  closedRootsAbsentRevision: number | undefined;
 }
 
 interface InFlightWorldEntry {
@@ -315,6 +324,7 @@ export const createIsolatedWorldCache = ({
       if (executionContextId !== null && !entry.cancelled) {
         entries.delete(key);
         entries.set(key, {
+          closedRootsAbsentRevision: undefined,
           closedRootsAbsentUntil: undefined,
           executionContextId,
           expiresAt: now() + ttlMs,
@@ -350,10 +360,22 @@ export const createIsolatedWorldCache = ({
   };
 
   return {
-    closedRootsAbsent: (frameId, sessionId) => {
+    closedRootsAbsent: (frameId, revision, sessionId) => {
       const entry = liveEntry(frameId, sessionId);
 
-      return entry?.closedRootsAbsentUntil !== undefined && entry.closedRootsAbsentUntil > now();
+      return (
+        entry?.closedRootsAbsentUntil !== undefined &&
+        entry.closedRootsAbsentUntil > now() &&
+        entry.closedRootsAbsentRevision === revision
+      );
+    },
+    forgetClosedRootsAbsence: sessionId => {
+      for (const entry of entries.values()) {
+        if (entry.sessionId === sessionId) {
+          entry.closedRootsAbsentRevision = undefined;
+          entry.closedRootsAbsentUntil = undefined;
+        }
+      }
     },
     evict: (frameId, sessionId, executionContextId) => {
       const key = keyOf(frameId, sessionId);
@@ -405,10 +427,11 @@ export const createIsolatedWorldCache = ({
     obtainMainFrameId,
     peek,
     peekMainFrameId,
-    rememberClosedRootsAbsent: (frameId, sessionId) => {
+    rememberClosedRootsAbsent: (frameId, revision, sessionId) => {
       const entry = liveEntry(frameId, sessionId);
 
       if (entry !== undefined) {
+        entry.closedRootsAbsentRevision = revision;
         entry.closedRootsAbsentUntil = now() + CLOSED_ROOTS_CACHE_TTL_MS;
       }
     },
@@ -755,6 +778,28 @@ const SHADOW_HOSTABLE_LOCAL_NAMES: readonly string[] = [
  * a candidate counts as hidden only because the scan stopped before it.
  */
 export const hiddenTextProbeExpression = (candidates: readonly string[]): string => `(() => {
+  var REVISION = null;
+  var documentState = globalThis.__kiloDocumentState;
+  var Observer = typeof MutationObserver === 'function' ? MutationObserver : window.MutationObserver;
+  if (typeof Observer === 'function') {
+    if (documentState === undefined || documentState.document !== document) {
+      if (documentState !== undefined) { documentState.observer.disconnect(); }
+      documentState = {
+        document: document,
+        observer: new Observer(function () {}),
+        revision: 0
+      };
+      documentState.observer.observe(document, {
+        attributes: true,
+        childList: true,
+        characterData: true,
+        subtree: true
+      });
+      globalThis.__kiloDocumentState = documentState;
+    }
+    if (documentState.observer.takeRecords().length > 0) { documentState.revision += 1; }
+    REVISION = documentState.revision;
+  }
   var CANDIDATES = new Set(${JSON.stringify(candidates)});
   var MAX_TEXT_NODES = ${MAX_HIDDEN_TEXT_NODES};
   var HIDDEN = [];
@@ -1003,11 +1048,12 @@ export const hiddenTextProbeExpression = (candidates: readonly string[]): string
   CANDIDATES.forEach(function (candidate) {
     if (candidate !== '' && (seen.has(candidate) || visible.has(candidate))) { proven += 1; }
   });
-  return JSON.stringify({ hidden: HIDDEN, truncated: HIDDEN.length > found, unproven: !truncated && (unreadHost || proven < candidateCount) });
+  return JSON.stringify({ hidden: HIDDEN, revision: REVISION, truncated: HIDDEN.length > found, unproven: !truncated && (unreadHost || proven < candidateCount) });
 })()`;
 
 interface HiddenTextPayload {
   readonly hidden?: readonly string[] | undefined;
+  readonly revision?: number | undefined;
   readonly truncated: boolean;
   readonly unproven: boolean;
 }
@@ -1018,14 +1064,20 @@ const parseHiddenTextPayload: PayloadParser<HiddenTextPayload> = value => {
   }
 
   const { hidden } = value;
+  const revision = isNumber(value['revision']) ? value['revision'] : undefined;
   const truncated = value['truncated'] === true;
   const unproven = value['unproven'] === true;
+  const base = {
+    ...(revision === undefined ? {} : { revision }),
+    truncated,
+    unproven,
+  };
 
   if (hidden === undefined) {
-    return { truncated, unproven };
+    return base;
   }
 
-  return isStringArray(hidden) ? { hidden, truncated, unproven } : undefined;
+  return isStringArray(hidden) ? { ...base, hidden } : undefined;
 };
 
 const recordsIn = (list: unknown): readonly Record<string, unknown>[] =>
@@ -1079,11 +1131,15 @@ interface ClosedRootRead {
   readonly sessionId: string | undefined;
 }
 
-/** Hands one closed shadow root to the probe's world. `large` is one the search has too few nodes left to read. */
+/**
+ * Hands one closed shadow root to the probe's world. `large` is one the search
+ * has too few nodes left to read; `failed` means the debugger could not hand it
+ * over, so the search did not verify anything.
+ */
 const keepClosedRoot = async (
   { contextId, objectGroup, session, sessionId }: ClosedRootRead,
   backendNodeId: number
-): Promise<'gone' | 'kept' | 'large'> => {
+): Promise<'failed' | 'kept' | 'large'> => {
   const objectId = remoteObjectIdOf(
     await session.send(
       'DOM.resolveNode',
@@ -1094,7 +1150,7 @@ const keepClosedRoot = async (
   );
 
   if (objectId === undefined) {
-    return 'gone';
+    return 'failed';
   }
 
   const answer: unknown = await session.send(
@@ -1109,9 +1165,12 @@ const keepClosedRoot = async (
 /**
  * Hands the frame's closed shadow roots to the probe's world, one level of
  * shadow roots at a time: every tree is counted before the debugger serializes
- * it. `unread` is a frame too large to look for all of them in.
+ * it. `unread` is a frame too large to look for all of them in; `failed` is a
+ * debugger call that rejected, so absence was not verified.
  */
-const keepClosedRoots = async (read: ClosedRootRead): Promise<'kept' | 'none' | 'unread'> => {
+const keepClosedRoots = async (
+  read: ClosedRootRead
+): Promise<'failed' | 'kept' | 'none' | 'unread'> => {
   const { contextId, objectGroup, session, sessionId } = read;
   const documentId = remoteObjectIdOf(
     await session.send(
@@ -1147,6 +1206,10 @@ const keepClosedRoots = async (read: ClosedRootRead): Promise<'kept' | 'none' | 
         return shadowRootsIn(isRecord(response) ? response['node'] : undefined);
       })
     );
+    if (described.some(result => result.status === 'rejected')) {
+      return 'failed';
+    }
+
     const roots = described.flatMap(result => (result.status === 'fulfilled' ? result.value : []));
     // eslint-disable-next-line no-await-in-loop -- a closed root is counted before the next level reads it
     const counted = await Promise.allSettled(
@@ -1159,21 +1222,25 @@ const keepClosedRoots = async (read: ClosedRootRead): Promise<'kept' | 'none' | 
     const next: Record<string, unknown>[] = [];
 
     for (const result of counted) {
-      if (result.status === 'fulfilled') {
-        const { backendNodeId, state } = result.value;
-
-        if (state === 'large') {
-          return 'unread';
-        }
-
-        if (state === 'kept') {
-          answer = 'kept';
-        }
-
-        if (state !== 'gone') {
-          next.push({ backendNodeId });
-        }
+      if (result.status !== 'fulfilled') {
+        return 'failed';
       }
+
+      const { backendNodeId, state } = result.value;
+
+      if (state === 'failed') {
+        return 'failed';
+      }
+
+      if (state === 'large') {
+        return 'unread';
+      }
+
+      if (state === 'kept') {
+        answer = 'kept';
+      }
+
+      next.push({ backendNodeId });
     }
 
     trees = next;
@@ -1206,10 +1273,11 @@ interface HiddenNames {
  * the two answers, so a name either one found hidden stays hidden. The roots
  * are read only when the first answer left a printed name unproven, because
  * naming them reads the whole document. A frame an earlier read checked within
- * the cache TTL pays no scan unless a closed root was found there, and the
- * cache is invalidated with its isolated world when the document changes. In
- * a frame too large for that, any name can be one a closed root hides, so all
- * of them count as hidden.
+ * the cache TTL pays no scan unless a closed root was found there or the page
+ * mutated since the scan; the cache is also invalidated with its isolated
+ * world when the document changes. In a frame too large for that, or one whose
+ * scan failed, any name can be one a closed root hides, so all of them count as
+ * hidden.
  */
 const hiddenNamesOf = async ({
   candidates,
@@ -1228,8 +1296,12 @@ const hiddenNamesOf = async ({
   let unchecked = first?.truncated === true;
   const cache = isolatedWorldCacheOf(session);
   const contextId = first?.unproven === true ? cache.peek(frameId, sessionId) : undefined;
+  const revision = first?.revision;
 
-  if (contextId === undefined || cache.closedRootsAbsent(frameId, sessionId)) {
+  if (
+    contextId === undefined ||
+    (revision !== undefined && cache.closedRootsAbsent(frameId, revision, sessionId))
+  ) {
     return { names: hidden, unchecked };
   }
 
@@ -1244,12 +1316,12 @@ const hiddenNamesOf = async ({
   try {
     const roots = await keepClosedRoots(read);
 
-    if (roots === 'unread') {
+    if (roots === 'unread' || roots === 'failed') {
       return { names: new Set(candidates), unchecked: true };
     }
 
-    if (roots === 'none') {
-      cache.rememberClosedRootsAbsent(frameId, sessionId);
+    if (roots === 'none' && revision !== undefined) {
+      cache.rememberClosedRootsAbsent(frameId, revision, sessionId);
     }
 
     if (roots === 'kept') {

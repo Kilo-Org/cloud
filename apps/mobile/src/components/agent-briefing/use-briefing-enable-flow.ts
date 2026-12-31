@@ -1,9 +1,9 @@
 import { Alert, AppState } from 'react-native';
 import { useTranslation } from 'react-i18next';
-import { toast } from 'sonner-native';
 
 import { type BriefingEstimate } from '@kilocode/app-shared/agent-briefing';
 
+import { announcingToast } from '@/lib/a11y/announcing-toast';
 import { currentAuthEpoch, isCurrentAuthEpoch } from '@/lib/auth/auth-epoch';
 import { useSurfaceFeedback } from '@/lib/hooks/use-surface-feedback';
 import { type SurfaceAttempt } from '@/lib/surface-feedback';
@@ -64,7 +64,7 @@ export function useBriefingEnableFlow() {
     input: BriefingEnableFlowInput
   ): Promise<void> => {
     if (!input.valid) {
-      toast.error(t('agentBriefing.invalidSafeguards'));
+      announcingToast.error(t('agentBriefing.invalidSafeguards'));
       attempt.abandon();
       return;
     }
@@ -84,7 +84,7 @@ export function useBriefingEnableFlow() {
     }
     const confirmed = result.data;
     if (!confirmed?.canGenerate) {
-      toast.error(t(briefingEstimateUnavailableKey(confirmed?.unavailableReason)));
+      announcingToast.error(t(briefingEstimateUnavailableKey(confirmed?.unavailableReason)));
       attempt.abandon();
       return;
     }

@@ -135,9 +135,11 @@ export function BriefingEstimateLine({ quote }: { readonly quote: BriefingEstima
     }
     case 'unavailable': {
       return (
-        <Text className="text-xs text-muted-foreground">
-          {t(briefingEstimateUnavailableKey(quote.quote.unavailableReason))}
-        </Text>
+        <AccessibleStatus
+          message={t(briefingEstimateUnavailableKey(quote.quote.unavailableReason))}
+          tone="status"
+          className="text-xs"
+        />
       );
     }
     case 'quoted': {

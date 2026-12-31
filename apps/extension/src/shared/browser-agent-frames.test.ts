@@ -504,6 +504,84 @@ describe('scoped snapshot', () => {
     expect(capture.withheldFrames).toStrictEqual([]);
   });
 
+  it('defers scoped snapshot text rendering until first access and memoizes it', async () => {
+    const session = createFakeSession({
+      ...snapshotHandlers(CHILD_TREE),
+      'DOM.getFrameOwner': () => ({ backendNodeId: 10 }),
+    });
+
+    const capture = await captureAgentAriaSnapshot(session, {
+      readableOrigins: ['https://app.example.com', 'https://pay.example.com'],
+    });
+    const [first] = capture.lines;
+    let renders = 0;
+
+    Object.defineProperty(capture.lines, 0, {
+      configurable: true,
+      enumerable: true,
+      value: {
+        ...first!,
+        get name() {
+          renders += 1;
+
+          return 'Deferred';
+        },
+      },
+      writable: true,
+    });
+    expect(renders).toBe(0);
+    expect(capture.text).toContain('Deferred');
+    expect(renders).toBe(1);
+
+    Object.defineProperty(capture.lines, 0, {
+      configurable: true,
+      enumerable: true,
+      value: { ...first!, name: 'Changed' },
+      writable: true,
+    });
+    expect(capture.text).toContain('Deferred');
+    expect(renders).toBe(1);
+  });
+
+  it('defers agent view text rendering and masking until first access', async () => {
+    const session = createFakeSession({
+      ...snapshotHandlers(CHILD_TREE),
+      'DOM.getFrameOwner': () => ({ backendNodeId: 10 }),
+    });
+
+    const view = await captureAgentSnapshotView(session, {
+      readableOrigins: ['https://app.example.com', 'https://pay.example.com'],
+    });
+    const [first] = view.lines;
+    let renders = 0;
+
+    Object.defineProperty(view.lines, 0, {
+      configurable: true,
+      enumerable: true,
+      value: {
+        ...first!,
+        get name() {
+          renders += 1;
+
+          return 'Deferred';
+        },
+      },
+      writable: true,
+    });
+    expect(renders).toBe(0);
+    expect(view.text).toContain('Deferred');
+    expect(renders).toBe(1);
+
+    Object.defineProperty(view.lines, 0, {
+      configurable: true,
+      enumerable: true,
+      value: { ...first!, name: 'Changed' },
+      writable: true,
+    });
+    expect(view.text).toContain('Deferred');
+    expect(renders).toBe(1);
+  });
+
   it('drops hidden text and masks password values before the text leaves', async () => {
     const session = createFakeSession({
       ...snapshotHandlers({

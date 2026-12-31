@@ -408,7 +408,8 @@ const renderSnapshotLine = (line: BrowserAriaSnapshotLine): string => {
     return `${indent}- text: ${line.name}`;
   }
 
-  const name = line.name === '' ? '' : ` "${line.name.replaceAll('"', '')}"`;
+  const rawName = line.name;
+  const name = rawName === '' ? '' : ` "${rawName.replaceAll('"', '')}"`;
   const ref = line.ref === undefined ? '' : ` [ref=${line.ref}]`;
   const attributes = line.attributes ?? '';
   const box = line.box === undefined ? '' : ` [${line.box}]`;
@@ -420,6 +421,22 @@ export const renderBrowserAriaSnapshotLine = renderSnapshotLine;
 
 export const renderBrowserAriaSnapshot = (snapshot: BrowserAriaSnapshot): string =>
   snapshot.lines.map(line => renderSnapshotLine(line)).join('\n');
+
+/** Defines a memoized `text` getter so callers that only read lines never pay for rendering. */
+const defineLazyText = <Capture extends object>(
+  capture: Capture,
+  computeText: () => string
+): Capture & { readonly text: string } => {
+  let cached: string | undefined = undefined;
+
+  return {
+    ...capture,
+    get text() {
+      cached ??= computeText();
+      return cached;
+    },
+  };
+};
 
 interface BrowserAriaBuildOptions {
   readonly depth?: number;
@@ -1344,20 +1361,24 @@ export const captureBrowserAriaSnapshot = async (
     merge: targeted || registration.mergeRefs === true,
   });
 
-  const body =
-    resolvedSnapshot.lines.length === 0
-      ? '(no accessibility nodes)'
-      : renderBrowserAriaSnapshot(resolvedSnapshot);
-  const text = resolvedSnapshot.truncated
-    ? `${body}\n... (snapshot truncated at ${String(options.maxLines ?? MAX_BROWSER_TOOL_SNAPSHOT_LINES)} lines)`
-    : body;
+  return defineLazyText(
+    {
+      lines: resolvedSnapshot.lines,
+      refs: resolvedSnapshot.refs,
+      truncated: resolvedSnapshot.truncated,
+    },
+    () => {
+      const body =
+        resolvedSnapshot.lines.length === 0
+          ? '(no accessibility nodes)'
+          : renderBrowserAriaSnapshot(resolvedSnapshot);
+      const text = resolvedSnapshot.truncated
+        ? `${body}\n... (snapshot truncated at ${String(options.maxLines ?? MAX_BROWSER_TOOL_SNAPSHOT_LINES)} lines)`
+        : body;
 
-  return {
-    lines: resolvedSnapshot.lines,
-    refs: resolvedSnapshot.refs,
-    text: boundBrowserToolText(text),
-    truncated: resolvedSnapshot.truncated,
-  };
+      return boundBrowserToolText(text);
+    }
+  );
 };
 
 /** Evaluates an expression in the page and returns its value when it is a string. */

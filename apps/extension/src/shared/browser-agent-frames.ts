@@ -918,7 +918,8 @@ const renderLine = (line: AgentSnapshotLine): string => {
     return `${indent}- text: ${line.name}`;
   }
 
-  const name = line.name === '' ? '' : ` "${line.name.replaceAll('"', '')}"`;
+  const rawName = line.name;
+  const name = rawName === '' ? '' : ` "${rawName.replaceAll('"', '')}"`;
   const ref = line.ref === undefined ? '' : ` [ref=${line.ref}]`;
   const attributes = line.attributes === undefined ? '' : ` ${line.attributes}`;
 
@@ -927,6 +928,22 @@ const renderLine = (line: AgentSnapshotLine): string => {
 
 /** The line renderer shared with the plain snapshot path; exported so the agent format stays one format. */
 export const renderAgentSnapshotLine = renderLine;
+
+/** Defines a memoized `text` getter so callers that only read lines never pay for rendering. */
+const defineLazyText = <Capture extends { readonly lines: readonly AgentSnapshotLine[] }>(
+  capture: Capture,
+  computeText: () => string
+): Capture & { readonly text: string } => {
+  let cached: string | undefined = undefined;
+
+  return {
+    ...capture,
+    get text() {
+      cached ??= computeText();
+      return cached;
+    },
+  };
+};
 
 const markFrameSubtreeUnreadable = (input: {
   readonly frames: readonly BrowserAgentFrame[];
@@ -1095,15 +1112,17 @@ export const captureAgentAriaSnapshot = async (
       withheld: new Map(),
     });
 
-    return {
-      childSessions: inventory.childSessions,
-      lines: unframed.lines,
-      readableFrameIds: [],
-      refs: unframed.refs,
-      text: unframed.lines.map(renderLine).join('\n'),
-      truncated: unframed.truncated,
-      withheldFrames: [],
-    };
+    return defineLazyText(
+      {
+        childSessions: inventory.childSessions,
+        lines: unframed.lines,
+        readableFrameIds: [],
+        refs: unframed.refs,
+        truncated: unframed.truncated,
+        withheldFrames: [],
+      },
+      () => unframed.lines.map(renderLine).join('\n')
+    );
   }
 
   const withheld = withheldFramesOf(frames, scope.readableOrigins);
@@ -1303,28 +1322,32 @@ export const captureAgentAriaSnapshot = async (
     );
   }
 
-  const body =
-    lines.length === 0
-      ? '(no accessibility nodes)'
-      : lines.map(line => renderLine(line)).join('\n');
-  const text = snapshot.truncated
-    ? `${body}\n... (snapshot truncated at ${String(options.maxLines ?? MAX_BROWSER_TOOL_SNAPSHOT_LINES)} lines)`
-    : body;
+  return defineLazyText(
+    {
+      childSessions: inventory.childSessions,
+      lines,
+      readableFrameIds: [
+        root.id,
+        ...readableTreeFrames
+          .filter(frame => !unreadableFrameIds.has(frame.id))
+          .map(frame => frame.id),
+      ],
+      refs,
+      truncated: snapshot.truncated,
+      withheldFrames: scopedWithheld.map(frame => frame.origin),
+    },
+    () => {
+      const body =
+        lines.length === 0
+          ? '(no accessibility nodes)'
+          : lines.map(line => renderLine(line)).join('\n');
+      const text = snapshot.truncated
+        ? `${body}\n... (snapshot truncated at ${String(options.maxLines ?? MAX_BROWSER_TOOL_SNAPSHOT_LINES)} lines)`
+        : body;
 
-  return {
-    childSessions: inventory.childSessions,
-    lines,
-    readableFrameIds: [
-      root.id,
-      ...readableTreeFrames
-        .filter(frame => !unreadableFrameIds.has(frame.id))
-        .map(frame => frame.id),
-    ],
-    refs,
-    text,
-    truncated: snapshot.truncated,
-    withheldFrames: scopedWithheld.map(frame => frame.origin),
-  };
+      return text;
+    }
+  );
 };
 
 /* ------------------------------------------------------------------ */
@@ -1993,27 +2016,32 @@ export const captureAgentSnapshotView = async (
 
   session.registerRefs(capture.refs, { merge: options.mergeRefs === true });
 
-  const body =
-    lines.length === 0
-      ? '(no accessibility nodes)'
-      : lines.map(line => renderLine(line)).join('\n');
   const unchecked = frameProbes.some(probe => probe.hiddenTextUnchecked === true);
-  const checked = unchecked ? `${body}\n${UNCHECKED_TEXT_NOTE}` : body;
-  const text = capture.truncated
-    ? `${checked}\n... (snapshot truncated at ${String(options.maxLines ?? MAX_BROWSER_TOOL_SNAPSHOT_LINES)} lines)`
-    : checked;
 
-  return {
-    ...(capture.childSessions === undefined ? {} : { childSessions: capture.childSessions }),
-    hasWithheldFrames: capture.withheldFrames.length > 0,
-    lines,
-    readableFrameIds: capture.readableFrameIds,
-    refs: capture.refs,
-    text: mask(text),
-    truncated: capture.truncated,
-    ...(unchecked ? { uncheckedTextNote: UNCHECKED_TEXT_NOTE } : {}),
-    withheldFrames: capture.withheldFrames,
-  };
+  return defineLazyText(
+    {
+      ...(capture.childSessions === undefined ? {} : { childSessions: capture.childSessions }),
+      hasWithheldFrames: capture.withheldFrames.length > 0,
+      lines,
+      readableFrameIds: capture.readableFrameIds,
+      refs: capture.refs,
+      truncated: capture.truncated,
+      ...(unchecked ? { uncheckedTextNote: UNCHECKED_TEXT_NOTE } : {}),
+      withheldFrames: capture.withheldFrames,
+    },
+    () => {
+      const body =
+        lines.length === 0
+          ? '(no accessibility nodes)'
+          : lines.map(line => renderLine(line)).join('\n');
+      const checked = unchecked ? `${body}\n${UNCHECKED_TEXT_NOTE}` : body;
+      const text = capture.truncated
+        ? `${checked}\n... (snapshot truncated at ${String(options.maxLines ?? MAX_BROWSER_TOOL_SNAPSHOT_LINES)} lines)`
+        : checked;
+
+      return mask(text);
+    }
+  );
 };
 
 export interface AgentScreenshotGeometry {

@@ -9,7 +9,11 @@ import {
   readPageBoolean,
   renderBrowserAriaSnapshot,
 } from './browser-tool-snapshot';
-import type { BrowserAriaNode, BrowserToolPageSession } from './browser-tool-snapshot';
+import type {
+  BrowserAriaNode,
+  BrowserAriaSnapshotLine,
+  BrowserToolPageSession,
+} from './browser-tool-snapshot';
 import type { BrowserToolRefEntry } from './browser-tool-session';
 
 interface RecordedCommand {
@@ -358,6 +362,31 @@ describe('captureBrowserAriaSnapshot', () => {
       [{ backendNodeId: 12, ref: 'e12' }],
       [{ backendNodeId: 12, ref: 'e12' }],
     ]);
+  });
+
+  it('defers text rendering until first access and memoizes it per capture', async () => {
+    const { session } = createFakeSession({ axNodes: SAMPLE_TREE });
+
+    const capture = await captureBrowserAriaSnapshot(session, {});
+    const lines = capture.lines as unknown as BrowserAriaSnapshotLine[];
+    const [first] = lines;
+    let renders = 0;
+
+    lines[0] = {
+      ...first!,
+      get name() {
+        renders += 1;
+
+        return 'Deferred';
+      },
+    };
+    expect(renders).toBe(0);
+    expect(capture.text).toBe(['- heading "Deferred"', '- button "Submit" [ref=e12]'].join('\n'));
+    expect(renders).toBe(1);
+
+    lines[0] = { ...first!, name: 'Changed' };
+    expect(capture.text).toBe(['- heading "Deferred"', '- button "Submit" [ref=e12]'].join('\n'));
+    expect(renders).toBe(1);
   });
 
   it('adds viewport-relative boxes when boxes is true', async () => {

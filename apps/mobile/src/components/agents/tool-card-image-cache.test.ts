@@ -354,7 +354,7 @@ describe('cacheToolAttachment', () => {
     });
 
     await vi.waitFor(() => {
-      expect(getToolCardImageUri('part-send')).toBe(
+      expect(getToolCardImageUri('part-send', 'file')).toBe(
         'file:///cache/tool-card-images/part-send-report.pdf'
       );
     });
@@ -368,6 +368,27 @@ describe('cacheToolAttachment', () => {
     //  → 'part-send-report.pdf' (after sanitization)
     expect(file?.filename).toMatch(/^part-send-report\.pdf\.tmp-\d+$/);
     expect(file?.written).toEqual({ content: 'QUJD', encoding: 'base64' });
+  });
+
+  it('caches image and file attachments for the same part id independently', async () => {
+    cacheToolAttachment('part-mixed', {
+      mime: 'image/png',
+      dataUrl: 'data:image/png;base64,QUFB',
+    });
+    cacheToolAttachment('part-mixed', {
+      mime: 'application/pdf',
+      dataUrl: 'data:application/pdf;base64,QUJD',
+      filename: 'report.pdf',
+    });
+
+    await vi.waitFor(() => {
+      expect(getToolCardImageUri('part-mixed')).toBe(
+        'file:///cache/tool-card-images/part-mixed.png'
+      );
+      expect(getToolCardImageUri('part-mixed', 'file')).toBe(
+        'file:///cache/tool-card-images/part-mixed-report.pdf'
+      );
+    });
   });
 
   it('uses extension-based naming when no filename is provided (image fallback)', async () => {

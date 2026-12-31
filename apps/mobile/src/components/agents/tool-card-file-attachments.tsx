@@ -43,8 +43,8 @@ function FileChip({
   const colors = useThemeColors();
   const { t } = useTranslation();
   const untrusted = useIsUntrustedTranscript();
-  const uri = useToolCardImageUri(partId, !untrusted);
-  const pending = !untrusted && uri === undefined && isToolCardImagePending(partId);
+  const uri = useToolCardImageUri(partId, !untrusted, 'file');
+  const pending = !untrusted && uri === undefined && isToolCardImagePending(partId, 'file');
 
   // One row body for every cache state: the filename keeps its line, and the
   // subtitle names either the mime type or why the bytes are missing.
@@ -132,9 +132,10 @@ export function ToolCardFileAttachments({ part }: Readonly<{ part: ToolPart }>) 
   }
 
   // Render only the first non-image attachment: the cache keeps the first
-  // attachment's bytes per part id (see tool-card-image-cache.ts). A second
-  // chip would share the first file's bytes under the second file's name and
-  // would duplicate the unavailable row on a cache miss.
+  // file attachment's bytes per part id, independently of any image attachment
+  // (see tool-card-image-cache.ts). A second file chip would share the first
+  // file's bytes under the second file's name and would duplicate the
+  // unavailable row on a cache miss.
   const first = attachments[0];
   if (!first) {
     return null;

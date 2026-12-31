@@ -243,12 +243,13 @@ function PartDetailSheetBody({
 }>) {
   const { toolPart, resultModel, readDisplay, todoModel, patchModel } =
     usePartDetailSheetModels(part);
-  const attachmentUri = useToolCardImageUri(part.id, !untrusted);
+  const imageUri = useToolCardImageUri(part.id, !untrusted);
+  const fileUri = useToolCardImageUri(part.id, !untrusted, 'file');
   const imageFailed =
-    failedImage !== null && failedImage.partId === part.id && failedImage.uri === attachmentUri;
+    failedImage !== null && failedImage.partId === part.id && failedImage.uri === imageUri;
   const centered =
     !previewed &&
-    shouldCenterPartDetail(part, attachmentUri !== undefined, {
+    shouldCenterPartDetail(part, imageUri !== undefined || fileUri !== undefined, {
       imageFailed,
       resultModel,
       readDisplay,

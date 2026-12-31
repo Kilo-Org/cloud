@@ -192,7 +192,7 @@ describe('creditExpirationClosureKind', () => {
 });
 
 describe('creditOwnerOf', () => {
-  it('maps an organization id to an organization owner and otherwise the user owner', () => {
+  it('maps a non-null organization id to an organization owner and nullish ids to the user owner', () => {
     expect(creditOwnerOf({ organization_id: 'org-1', kilo_user_id: 'user-1' })).toEqual({
       type: 'organization',
       id: 'org-1',
@@ -200,6 +200,19 @@ describe('creditOwnerOf', () => {
     expect(creditOwnerOf({ organization_id: null, kilo_user_id: 'user-1' })).toEqual({
       type: 'user',
       id: 'user-1',
+    });
+    expect(
+      creditOwnerOf({
+        organization_id: undefined as unknown as string | null,
+        kilo_user_id: 'user-1',
+      })
+    ).toEqual({
+      type: 'user',
+      id: 'user-1',
+    });
+    expect(creditOwnerOf({ organization_id: '', kilo_user_id: 'user-1' })).toEqual({
+      type: 'organization',
+      id: '',
     });
   });
 });

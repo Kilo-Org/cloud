@@ -567,7 +567,7 @@ type OwnerColumns = { organization_id: AnyPgColumn; kilo_user_id: AnyPgColumn };
 type CreditOwnerRow = Pick<CreditTransaction, 'organization_id' | 'kilo_user_id'>;
 
 export function creditOwnerOf(row: CreditOwnerRow): CreditOwner {
-  return row.organization_id !== null
+  return row.organization_id != null
     ? { type: 'organization', id: row.organization_id }
     : { type: 'user', id: row.kilo_user_id };
 }

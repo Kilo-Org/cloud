@@ -1,5 +1,8 @@
 // generated from system-search-contract.json; do not edit by hand.
 
+export const SYSTEM_SEARCH_APP_SCHEME_PREFIX = 'kiloapp://';
+export const SYSTEM_SEARCH_APP_GROUP_PREFIX = '/(app)/';
+
 export const SYSTEM_SEARCH_TIMEOUT_ERROR_CODE = 'ERR_SYSTEM_SEARCH_TIMEOUT';
 export const SYSTEM_SEARCH_UNRESOLVED_ERROR_CODE = 'ERR_SYSTEM_SEARCH_UNRESOLVED';
 

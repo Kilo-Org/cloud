@@ -414,6 +414,7 @@ describe('the smallest-file cache', () => {
     const second = loadRepoGgufFiles(REPO, REVISION, signal);
     expect(fetchMock).toHaveBeenCalledTimes(2);
 
+    await expect(first).rejects.toMatchObject({ name: 'AbortError' });
     stale.resolve(
       Response.json([
         {
@@ -424,8 +425,6 @@ describe('the smallest-file cache', () => {
         },
       ])
     );
-    const staleFiles = await first;
-    expect(staleFiles.map(file => file.path)).toEqual(['Stale-Q4_K_M.gguf']);
 
     const third = loadRepoGgufFiles(REPO, REVISION, signal);
     expect(fetchMock).toHaveBeenCalledTimes(2);
@@ -453,8 +452,8 @@ describe('the smallest-file cache', () => {
     const second = loadRepoGgufFiles(REPO, REVISION, signal);
     expect(fetchMock).toHaveBeenCalledTimes(2);
 
+    await expect(first).rejects.toMatchObject({ name: 'AbortError' });
     stale.resolve(okResponse());
-    await first;
     const third = loadRepoGgufFiles(REPO, REVISION, signal);
     expect(fetchMock).toHaveBeenCalledTimes(2);
 

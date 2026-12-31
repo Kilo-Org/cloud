@@ -799,7 +799,7 @@ describe('SessionMessageList anchor reporting', () => {
 
   type AnchorProps = Parameters<typeof SessionMessageList<SessionTranscriptItem>>[0];
 
-  function mountAnchorList(overrides: Partial<AnchorProps>): void {
+  function mountAnchorList(overrides: Partial<AnchorProps>): TestRenderer.ReactTestRenderer {
     const ref: { current: TestRenderer.ReactTestRenderer | undefined } = { current: undefined };
     act(() => {
       ref.current = TestRenderer.create(
@@ -815,6 +815,7 @@ describe('SessionMessageList anchor reporting', () => {
       throw new Error('renderer was not created');
     }
     mounted.push(renderer);
+    return renderer;
   }
 
   function anchorViewabilityHandler() {
@@ -967,6 +968,47 @@ describe('SessionMessageList anchor reporting', () => {
       vi.advanceTimersByTime(1000);
     });
     expect(onAnchorChange).toHaveBeenCalledTimes(1);
+  });
+
+  it('drops a scheduled report when a newer resume link is adopted', () => {
+    vi.useFakeTimers();
+    const onAnchorChange = vi.fn<(messageId: string) => void>();
+    const first = resumeItem('msg-1');
+    const second = resumeItem('msg-2');
+    const renderer = mountAnchorList({
+      items: [first, second],
+      resumeAt: 'msg-1',
+      onAnchorChange,
+    });
+
+    fireViewability([{ item: first, index: 0 }]);
+    expect(onAnchorChange).toHaveBeenCalledTimes(1);
+    expect(onAnchorChange).toHaveBeenLastCalledWith('msg-1');
+
+    // The viewport moves on long enough ago to schedule a coalesced report...
+    act(() => {
+      vi.advanceTimersByTime(500);
+    });
+    fireViewability([{ item: second, index: 1 }]);
+    expect(onAnchorChange).toHaveBeenCalledTimes(1);
+
+    // ...then a resume link arrives. The pending report describes the
+    // pre-link viewport and must not overwrite the adopted anchor.
+    act(() => {
+      renderer.update(
+        createElement(SessionMessageList<SessionTranscriptItem>, {
+          ...anchorBaseProps,
+          items: [first, second],
+          resumeAt: 'msg-2',
+          onAnchorChange,
+        })
+      );
+    });
+    act(() => {
+      vi.advanceTimersByTime(1000);
+    });
+    expect(onAnchorChange).toHaveBeenCalledTimes(1);
+    expect(onAnchorChange).toHaveBeenLastCalledWith('msg-1');
   });
 });
 

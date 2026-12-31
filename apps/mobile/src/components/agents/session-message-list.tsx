@@ -261,7 +261,7 @@ export function SessionMessageList<T>({
 
   // Report the viewport's topmost message to the host. Absent `onAnchorChange`,
   // nothing is wired: no viewability callback, no config.
-  const anchorReport = useSessionListAnchorReport<T>({ sessionId, onAnchorChange });
+  const anchorReport = useSessionListAnchorReport<T>({ sessionId, resumeAt, onAnchorChange });
 
   // The host's send path takes the position over through the counter. A list
   // that mounts following the tail adopts the mount value as already handled:

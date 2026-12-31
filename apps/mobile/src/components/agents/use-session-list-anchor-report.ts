@@ -55,9 +55,11 @@ type SessionListAnchorReport<T> = {
  */
 export function useSessionListAnchorReport<T>({
   sessionId,
+  resumeAt,
   onAnchorChange,
 }: {
   readonly sessionId: string;
+  readonly resumeAt?: string | null;
   readonly onAnchorChange?: (messageId: string) => void;
 }): SessionListAnchorReport<T> {
   const onAnchorChangeRef = useRef(onAnchorChange);
@@ -116,6 +118,17 @@ export function useSessionListAnchorReport<T>({
       anchorReportTimerRef.current = null;
     }
   }, [sessionId]);
+  // A resume link adopted while mounted replaces the host's anchor. Drop any
+  // coalesced report for the pre-link viewport so it cannot fire later and
+  // overwrite the new anchor; the last reported id is kept so an unchanged row
+  // is not re-reported.
+  useEffect(() => {
+    pendingAnchorIdRef.current = null;
+    if (anchorReportTimerRef.current !== null) {
+      clearTimeout(anchorReportTimerRef.current);
+      anchorReportTimerRef.current = null;
+    }
+  }, [resumeAt]);
   useEffect(
     () => () => {
       if (anchorReportTimerRef.current !== null) {

@@ -14,8 +14,11 @@ import {
   performChatLinkActionAfterSheet,
 } from './chat-link-actions';
 
+const announceForAccessibility = vi.hoisted(() => vi.fn());
+
 vi.mock('expo-clipboard', () => ({ setStringAsync: vi.fn() }));
 vi.mock('react-native', () => ({
+  AccessibilityInfo: { announceForAccessibility },
   Share: { share: vi.fn(), dismissedAction: 'dismissedAction', sharedAction: 'sharedAction' },
 }));
 vi.mock('sonner-native', () => ({
@@ -101,6 +104,7 @@ describe('chat link actions', () => {
     expect(toast.success).toHaveBeenCalledWith('Link copied', {
       duration: expect.any(Number),
     });
+    expect(announceForAccessibility).toHaveBeenCalledWith('Link copied');
     const options = vi.mocked(toast.success).mock.calls[0]?.[1];
     if (!options || typeof options.duration !== 'number') {
       throw new Error('Expected a toast duration');
@@ -118,6 +122,7 @@ describe('chat link actions', () => {
     expect(toast.error).toHaveBeenCalledWith('Could not copy link', {
       action: { label: 'Try again', onClick: expect.any(Function) },
     });
+    expect(announceForAccessibility).toHaveBeenCalledWith('Could not copy link');
     const options = vi.mocked(toast.error).mock.calls[0]?.[1];
     if (!options?.action || typeof options.action !== 'object' || !('onClick' in options.action)) {
       throw new Error('Expected retry action');
@@ -140,6 +145,7 @@ describe('chat link actions', () => {
     expect(toast.error).toHaveBeenCalledWith('Could not copy link', {
       action: { label: 'Try again', onClick: expect.any(Function) },
     });
+    expect(announceForAccessibility).toHaveBeenCalledWith('Could not copy link');
   });
 
   it('shares the exact URL without treating dismissal as failure', async () => {
@@ -161,6 +167,7 @@ describe('chat link actions', () => {
     expect(toast.error).toHaveBeenCalledWith('Could not share link', {
       action: { label: 'Try again', onClick: expect.any(Function) },
     });
+    expect(announceForAccessibility).toHaveBeenCalledWith('Could not share link');
     const options = vi.mocked(toast.error).mock.calls[0]?.[1];
     if (!options?.action || typeof options.action !== 'object' || !('onClick' in options.action)) {
       throw new Error('Expected retry action');

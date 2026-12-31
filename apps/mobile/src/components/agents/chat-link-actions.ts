@@ -1,8 +1,8 @@
 import * as Clipboard from 'expo-clipboard';
 import { Share } from 'react-native';
-import { toast } from 'sonner-native';
 
 import { i18n } from '@/i18n';
+import { announcingToast } from '@/lib/a11y/announcing-toast';
 import { openExternalUrl } from '@/lib/external-link';
 
 import { COPY_TOAST_DURATION_MS } from './copy-toast-duration';
@@ -60,7 +60,7 @@ export function getSelectedChatLinkAction(
 }
 
 function showRetryableError(message: string, retry: () => Promise<void>) {
-  toast.error(message, {
+  announcingToast.error(message, {
     action: {
       label: i18n.t('common.tryAgain'),
       onClick: () => {
@@ -109,7 +109,7 @@ export async function performChatLinkAction(action: ChatLinkAction, href: string
       // Same duration as every other clipboard confirmation: on Android the
       // system clipboard preview covers the bottom-center toast region for
       // ~6s, so a default-length toast would be hidden for its whole life.
-      toast.success(i18n.t('agentChat.chatLink.linkCopied'), {
+      announcingToast.success(i18n.t('agentChat.chatLink.linkCopied'), {
         duration: COPY_TOAST_DURATION_MS,
       });
     } catch {

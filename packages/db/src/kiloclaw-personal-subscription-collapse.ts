@@ -218,18 +218,25 @@ type PersonalSubscriptionCollapseProtectionShape = Pick<
 /**
  * Whether a personal subscription row carries entitlement or billing authority
  * that a destroy collapse must never drop or demote. Only terminal,
- * non-granting rows (`canceled` / `unpaid`) with no Stripe subscription,
- * Stripe schedule, or scheduled plan transition are safe to collapse away.
+ * non-granting rows (`canceled` / `unpaid`) or expired non-granting trialing
+ * rows with no Stripe subscription, Stripe schedule, or scheduled plan
+ * transition are safe to collapse away.
  */
 function isProtectedPersonalSubscriptionRow(
-  row: PersonalSubscriptionCollapseProtectionShape
+  row: PersonalSubscriptionCollapseProtectionShape,
+  now: Date
 ): boolean {
-  if (row.status !== 'canceled' && row.status !== 'unpaid') return true;
-  if (row.stripe_subscription_id !== null) return true;
-  if (row.stripe_schedule_id !== null) return true;
-  if (row.scheduled_plan !== null) return true;
-  if (row.pending_conversion) return true;
-  return false;
+  if (
+    row.stripe_subscription_id !== null ||
+    row.stripe_schedule_id !== null ||
+    row.scheduled_plan !== null ||
+    row.pending_conversion
+  ) {
+    return true;
+  }
+  if (row.status === 'canceled' || row.status === 'unpaid') return false;
+  if (row.status === 'trialing') return isAccessGrantingSubscription(row, now);
+  return true;
 }
 
 function getHeadSelectionPriority(
@@ -237,7 +244,9 @@ function getHeadSelectionPriority(
   now: Date
 ): number {
   const protectedBonus =
-    row.transferred_to_subscription_id === null && isProtectedPersonalSubscriptionRow(row) ? 5 : 0;
+    row.transferred_to_subscription_id === null && isProtectedPersonalSubscriptionRow(row, now)
+      ? 5
+      : 0;
   if (row.stripe_subscription_id !== null) {
     return protectedBonus + 4;
   }
@@ -513,7 +522,7 @@ export async function collapseOrphanPersonalSubscriptionsOnDestroy(params: {
   const currentRows = getCurrentRows(attachedPersonalRows);
   const aliveCurrentRows = getAliveCurrentRows(attachedPersonalRows);
   const conflictingAliveRows = aliveCurrentRows.filter(row =>
-    isProtectedPersonalSubscriptionRow(row.subscription)
+    isProtectedPersonalSubscriptionRow(row.subscription, now)
   );
   const aliveRowsAfterDestroy = aliveCurrentRows.filter(
     row => row.instance?.id !== params.destroyedInstanceId
@@ -521,7 +530,7 @@ export async function collapseOrphanPersonalSubscriptionsOnDestroy(params: {
   const destroyedInstanceHasProtectedCurrentRow = currentRows.some(
     row =>
       row.instance?.id === params.destroyedInstanceId &&
-      isProtectedPersonalSubscriptionRow(row.subscription)
+      isProtectedPersonalSubscriptionRow(row.subscription, now)
   );
   const hasMultipleProtectedAliveRows = conflictingAliveRows.length > 1;
 
@@ -561,7 +570,7 @@ export async function collapseOrphanPersonalSubscriptionsOnDestroy(params: {
     update =>
       attachedPersonalSubscriptionIds.has(update.before.id) &&
       update.transferredToSubscriptionId !== null &&
-      isProtectedPersonalSubscriptionRow(update.before)
+      isProtectedPersonalSubscriptionRow(update.before, now)
   );
 
   if (demotionCandidate) {
@@ -649,14 +658,15 @@ export async function markInstanceDestroyedWithPersonalSubscriptionCollapse(para
   }
 
   if (instanceBefore.organizationId === null) {
+    const now = new Date();
     const aliveCurrentRows = getAliveCurrentRows(lockedPersonalRows);
     const conflictingAliveRows = aliveCurrentRows.filter(row =>
-      isProtectedPersonalSubscriptionRow(row.subscription)
+      isProtectedPersonalSubscriptionRow(row.subscription, now)
     );
     const targetInstanceHasProtectedRow = aliveCurrentRows.some(
       row =>
         row.instance?.id === params.instanceId &&
-        isProtectedPersonalSubscriptionRow(row.subscription)
+        isProtectedPersonalSubscriptionRow(row.subscription, now)
     );
     const hasOtherAliveRow = aliveCurrentRows.some(row => row.instance?.id !== params.instanceId);
     const hasMultipleProtectedAliveRows = conflictingAliveRows.length > 1;

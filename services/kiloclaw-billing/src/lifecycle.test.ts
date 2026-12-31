@@ -77,6 +77,7 @@ type SelectBuilder = {
   leftJoin: ReturnType<typeof vi.fn>;
   where: ReturnType<typeof vi.fn>;
   orderBy: ReturnType<typeof vi.fn>;
+  for: ReturnType<typeof vi.fn>;
   limit: ReturnType<typeof vi.fn>;
   then: Promise<unknown[]>['then'];
 };
@@ -137,6 +138,7 @@ function createMockDb(
       leftJoin: vi.fn(() => builder),
       where: vi.fn(() => builder),
       orderBy: vi.fn(() => builder),
+      for: vi.fn(() => builder),
       limit: vi.fn(async () => rows),
       then: promise.then.bind(promise),
     };
@@ -3720,6 +3722,7 @@ describe('instance destruction sweep', () => {
     const { db, updates, txUpdates, inserts, deletes, selectBuilders } = createMockDb([
       [candidate],
       [candidate],
+      [],
       [
         {
           id: instanceId,
@@ -3811,6 +3814,7 @@ describe('instance destruction sweep', () => {
     const { db, updates, txUpdates, inserts, deletes } = createMockDb([
       [firstCandidate, secondCandidate],
       [firstCandidate],
+      [],
       [
         {
           id: firstInstanceId,
@@ -3825,6 +3829,7 @@ describe('instance destruction sweep', () => {
       [],
       [{ id: 'sub-1', user_id: 'user-1', instance_id: firstInstanceId }],
       [secondCandidate],
+      [],
       [
         {
           id: secondInstanceId,
@@ -3913,6 +3918,7 @@ describe('instance destruction sweep', () => {
     const { db, updates, txUpdates, inserts, deletes } = createMockDb([
       [candidate],
       [candidate],
+      [],
       [
         {
           id: instanceId,
@@ -3996,6 +4002,7 @@ describe('instance destruction sweep', () => {
     const { db, updates, txUpdates, inserts, deletes } = createMockDb([
       [candidate],
       [candidate],
+      [],
       [
         {
           id: instanceId,

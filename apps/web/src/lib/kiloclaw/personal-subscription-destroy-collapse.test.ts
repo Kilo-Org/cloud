@@ -1869,6 +1869,88 @@ describe('personal subscription destroy collapse', () => {
     });
   });
 
+  it('collapses an expired non-granting trialing row on a destroyed instance without refusing demotion', async () => {
+    const user = await insertTestUser({
+      google_user_email: 'destroy-expired-trial-collapse@example.com',
+    });
+
+    const expiredInstanceId = crypto.randomUUID();
+    const canceledInstanceId = crypto.randomUUID();
+    const expiredSubscriptionId = crypto.randomUUID();
+    const canceledSubscriptionId = crypto.randomUUID();
+
+    await insertPersonalInstance({
+      id: expiredInstanceId,
+      userId: user.id,
+      createdAt: '2026-04-01T00:00:00.000Z',
+      destroyedAt: '2026-04-02T00:00:00.000Z',
+    });
+    await insertPersonalInstance({
+      id: canceledInstanceId,
+      userId: user.id,
+      createdAt: '2026-04-01T00:00:02.000Z',
+    });
+
+    await insertPersonalSubscription({
+      id: expiredSubscriptionId,
+      userId: user.id,
+      instanceId: expiredInstanceId,
+      createdAt: '2026-04-01T00:00:00.000Z',
+      plan: 'trial',
+      status: 'trialing',
+      trialEndsAt: '2020-01-01T00:00:00.000Z',
+    });
+    await insertPersonalSubscription({
+      id: canceledSubscriptionId,
+      userId: user.id,
+      instanceId: canceledInstanceId,
+      createdAt: '2026-04-01T00:00:02.000Z',
+      plan: 'trial',
+      status: 'canceled',
+      suspendedAt: '2026-04-01T00:05:02.000Z',
+    });
+
+    await db.transaction(async tx => {
+      await markInstanceDestroyedWithPersonalSubscriptionCollapse({
+        actor: TEST_ACTOR,
+        executor: tx,
+        instanceId: canceledInstanceId,
+        reason: DESTROY_REASON,
+        userId: user.id,
+      });
+    });
+
+    await expectCurrentHead({ subscriptionId: canceledSubscriptionId, userId: user.id });
+
+    const subscriptions = await listUserSubscriptions(user.id);
+    expectTransferredToTargets(subscriptions, {
+      [expiredSubscriptionId]: canceledSubscriptionId,
+      [canceledSubscriptionId]: null,
+    });
+    await expectChangeLogsForSubscriptions([
+      {
+        subscriptionId: expiredSubscriptionId,
+        action: 'reassigned',
+        reason: DESTROY_REASON,
+        beforeTransferredTo: null,
+        afterTransferredTo: canceledSubscriptionId,
+        beforePlan: 'trial',
+        beforeStatus: 'trialing',
+      },
+    ]);
+    expectCollapseStructuredLog({
+      userId: user.id,
+      destroyedInstanceId: canceledInstanceId,
+      rowCountTotal: 2,
+      rowCountAlive: 0,
+      headSubscriptionId: canceledSubscriptionId,
+      headPlan: 'trial',
+      headStatus: 'canceled',
+      headStripeSubscriptionId: null,
+      updateCount: 1,
+    });
+  });
+
   it('refuses to destroy a protected row instance while another alive personal row exists', async () => {
     const user = await insertTestUser({
       google_user_email: 'destroy-refuse-protected-while-other-alive@example.com',

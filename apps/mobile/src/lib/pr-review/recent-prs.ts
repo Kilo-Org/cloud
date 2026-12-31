@@ -8,13 +8,13 @@ import { PR_REVIEW_RECENTS_KEY } from '@/lib/storage-keys';
 import { captureTelemetry } from '@/lib/telemetry/error-sink';
 import { reportableError } from '@/lib/telemetry/reportable-error';
 
+import { type LegacyMigrationStatus } from './pr-review-store-fence';
 import {
   clearClearFence,
-  clearedScopeStatus,
   markLegacyMigration,
-  readClearFence,
   readLegacyMigrationMarker,
   type RecentPrsKv,
+  recentsStoreFence,
   writeClearFence,
 } from './recent-prs-fence';
 import {
@@ -29,8 +29,6 @@ import {
 
 export { providerRefFromRecentPr, type RecentPr, type RecentPrRef } from './recent-prs-model';
 export { recentPrKey };
-
-const KV_CLEAR_RETRY_DELAYS_MS = [250, 500, 1000] as const;
 
 let kvModulePromise: Promise<RecentPrsKv | null> | null = null;
 
@@ -47,31 +45,7 @@ function loadKv(): Promise<RecentPrsKv | null> {
   return kvModulePromise;
 }
 
-// Account-boundary epoch: `clearRecentPrs` bumps it synchronously so any read,
-// migration, or queued mutation started before a clear discards its work.
-let clearEpoch = 0;
-let clearsInFlight = 0;
-// Fail-closed latch for a clear that could not confirm both deletions.
-// eslint-disable-next-line typescript/no-inferrable-types -- explicit boolean keeps the mutable latch from narrowing to false across awaits
-let clearBlocked: boolean = false;
-// eslint-disable-next-line typescript/no-inferrable-types -- explicit boolean keeps the mutable flag from narrowing to false across awaits
-let legacyMigrationDone: boolean = false;
-let legacyMigrationPromise: Promise<LegacyMigrationStatus> | null = null;
-// Whether the durable clear-pending marker has been checked for this process
-// (or superseded by a successful clear). Absence is memoized so hot reads do
-// not hit the keychain; a later clear resets it.
-let clearMarkerChecked = false;
-
-// Single-flight reconciliation of a durable clear fence. Concurrent readers
-// and mutations share one in-flight check so a mutation cannot clear a stale
-// fence and publish a new entry while another caller's reconciliation is still
-// inspecting the scope and would misread that entry as surviving prior-account
-// data and latch `clearBlocked`.
-type ClearFenceReconciliation = {
-  readonly epoch: number;
-  readonly promise: Promise<boolean>;
-};
-let clearFenceReconciliation: ClearFenceReconciliation | null = null;
+const storeFence = recentsStoreFence;
 
 const recentPrChangeListeners = new Set<() => void>();
 
@@ -102,8 +76,6 @@ type RecentPrsRead =
   | { readonly status: 'ok'; readonly recents: RecentPr[] }
   | { readonly status: 'unreadable' };
 
-type LegacyMigrationStatus = 'ok' | 'unreadable' | 'error';
-
 function reportKvFailure(operation: 'read' | 'write', error: unknown): void {
   captureTelemetry({
     error: reportableError(error),
@@ -113,103 +85,25 @@ function reportKvFailure(operation: 'read' | 'write', error: unknown): void {
   });
 }
 
-function fenced(startClearEpoch: number): boolean {
-  return startClearEpoch !== clearEpoch || clearBlocked || clearsInFlight > 0;
-}
-
-async function reconcileClearFence(
-  startClearEpoch: number,
-  kv: RecentPrsKv | null
-): Promise<boolean> {
-  const fence = await readClearFence(kv);
-  if (startClearEpoch !== clearEpoch) {
-    return true;
-  }
-  if (fence === 'unreadable') {
-    // The fence cannot prove the previous clear landed; fail closed and retry
-    // the read on a later call.
-    return true;
-  }
-  if (fence === 'absent') {
-    clearMarkerChecked = true;
-    return false;
-  }
-  // A fence survived. If the data it guarded is actually gone, the clear
-  // landed (only its marker outlived it) and the stale fence must not block
-  // the next account's reads; remove it and continue.
-  const cleared = await clearedScopeStatus(kv);
-  if (startClearEpoch !== clearEpoch) {
-    return true;
-  }
-  if (clearBlocked || clearMarkerChecked) {
-    return clearBlocked;
-  }
-  if (cleared === 'unreadable') {
-    return true;
-  }
-  if (cleared === 'non-empty') {
-    clearBlocked = true;
-    clearMarkerChecked = true;
-    return true;
-  }
-  if (!(await clearClearFence(kv, () => startClearEpoch !== clearEpoch))) {
-    return true;
-  }
-  if (startClearEpoch !== clearEpoch) {
-    return true;
-  }
-  clearMarkerChecked = true;
-  return false;
-}
-
-async function trackClearFenceReconciliation(entry: ClearFenceReconciliation): Promise<boolean> {
-  try {
-    return await entry.promise;
-  } finally {
-    if (clearFenceReconciliation === entry) {
-      clearFenceReconciliation = null;
-    }
-  }
-}
-
-function isClearBlocked(startClearEpoch: number, kv: RecentPrsKv | null): Promise<boolean> {
-  if (startClearEpoch !== clearEpoch || clearBlocked) {
-    return Promise.resolve(true);
-  }
-  if (clearMarkerChecked) {
-    return Promise.resolve(false);
-  }
-  const inFlight = clearFenceReconciliation;
-  if (inFlight?.epoch === clearEpoch) {
-    return inFlight.promise;
-  }
-  const entry: ClearFenceReconciliation = {
-    epoch: clearEpoch,
-    promise: reconcileClearFence(startClearEpoch, kv),
-  };
-  clearFenceReconciliation = entry;
-  return trackClearFenceReconciliation(entry);
-}
-
 // Runs inside the per-key chain slot (a write's own slot or the read's
 // migration slot), so the legacy blob migrates at most once and never
 // overwrites newer KV state.
-async function migrateLegacy(
+async function migrateLegacyValue(
   kv: RecentPrsKv,
   startClearEpoch: number
 ): Promise<LegacyMigrationStatus> {
-  if (legacyMigrationDone || fenced(startClearEpoch)) {
+  if (storeFence.isLegacyMigrationDone() || storeFence.isFenced(startClearEpoch)) {
     return 'ok';
   }
   const read = await readStoredValueForUpdate(PR_REVIEW_RECENTS_KEY);
   if (read.status === 'unreadable') {
     return 'unreadable';
   }
-  if (fenced(startClearEpoch)) {
+  if (storeFence.isFenced(startClearEpoch)) {
     return 'ok';
   }
   if (read.value === null || read.value.length === 0) {
-    legacyMigrationDone = true;
+    storeFence.markLegacyMigrationDone();
     return 'ok';
   }
   const marker = await readLegacyMigrationMarker(kv);
@@ -217,16 +111,16 @@ async function migrateLegacy(
     return 'error';
   }
   if (marker === 'present') {
-    legacyMigrationDone = true;
+    storeFence.markLegacyMigrationDone();
     return 'ok';
   }
-  if (fenced(startClearEpoch)) {
+  if (storeFence.isFenced(startClearEpoch)) {
     return 'ok';
   }
   const legacyRecents = parseRecents(read.value).slice(0, RECENT_PR_LIMIT);
   try {
     const existing = await kv.getItem(PR_REVIEW_RECENTS_KEY, RECENTS_ENTRY_KEY);
-    if (fenced(startClearEpoch)) {
+    if (storeFence.isFenced(startClearEpoch)) {
       return 'ok';
     }
     if (existing === null) {
@@ -235,7 +129,7 @@ async function migrateLegacy(
   } catch {
     return 'error';
   }
-  if (fenced(startClearEpoch)) {
+  if (storeFence.isFenced(startClearEpoch)) {
     return 'ok';
   }
   try {
@@ -243,17 +137,17 @@ async function migrateLegacy(
   } catch {
     // The recents landed in KV; record a durable marker so a failed legacy-key
     // delete cannot replay this blob over newer state on the next launch.
-    if (fenced(startClearEpoch)) {
+    if (storeFence.isFenced(startClearEpoch)) {
       return 'ok';
     }
     if (!(await markLegacyMigration(kv))) {
       return 'error';
     }
   }
-  if (fenced(startClearEpoch)) {
+  if (storeFence.isFenced(startClearEpoch)) {
     return 'ok';
   }
-  legacyMigrationDone = true;
+  storeFence.markLegacyMigrationDone();
   return 'ok';
 }
 
@@ -261,25 +155,13 @@ function migrateLegacyForRead(
   kv: RecentPrsKv,
   startClearEpoch: number
 ): Promise<LegacyMigrationStatus> {
-  if (legacyMigrationDone) {
-    return Promise.resolve('ok');
-  }
-  if (legacyMigrationPromise) {
-    return legacyMigrationPromise;
-  }
-  const attempt = chainSave(PR_REVIEW_RECENTS_KEY, () => migrateLegacy(kv, startClearEpoch));
-  legacyMigrationPromise = attempt;
-  // eslint-disable-next-line eslint-plugin-promise/prefer-await-to-then -- clear the single-flight slot when this attempt settles
-  void attempt.finally(() => {
-    if (legacyMigrationPromise === attempt) {
-      legacyMigrationPromise = null;
-    }
-  });
-  return attempt;
+  return storeFence.migrateLegacyForRead(startClearEpoch, () =>
+    chainSave(PR_REVIEW_RECENTS_KEY, () => migrateLegacyValue(kv, startClearEpoch))
+  );
 }
 
 async function readRecentsFromKv(kv: RecentPrsKv, startClearEpoch: number): Promise<RecentPrsRead> {
-  if (fenced(startClearEpoch)) {
+  if (storeFence.isFenced(startClearEpoch)) {
     return { status: 'unreadable' };
   }
   let raw: string | null = null;
@@ -289,22 +171,25 @@ async function readRecentsFromKv(kv: RecentPrsKv, startClearEpoch: number): Prom
     reportKvFailure('read', error);
     return { status: 'unreadable' };
   }
-  if (fenced(startClearEpoch)) {
+  if (storeFence.isFenced(startClearEpoch)) {
     return { status: 'unreadable' };
   }
   return { status: 'ok', recents: parseRecents(raw) };
 }
 
 async function readRecents(): Promise<RecentPrsRead> {
-  if (clearBlocked || clearsInFlight > 0) {
+  if (storeFence.isClearLatched() || storeFence.isClearInFlight()) {
     return { status: 'unreadable' };
   }
-  const startClearEpoch = clearEpoch;
+  const startClearEpoch = storeFence.getClearEpoch();
   const kv = await loadKv();
-  if (!kv || fenced(startClearEpoch)) {
+  if (!kv || storeFence.isFenced(startClearEpoch)) {
     return { status: 'unreadable' };
   }
-  if ((await isClearBlocked(startClearEpoch, kv)) || fenced(startClearEpoch)) {
+  if (
+    (await storeFence.isClearBlocked(startClearEpoch, kv)) ||
+    storeFence.isFenced(startClearEpoch)
+  ) {
     return { status: 'unreadable' };
   }
   const migration = await migrateLegacyForRead(kv, startClearEpoch);
@@ -319,7 +204,7 @@ async function writeRecents(
   recents: RecentPr[],
   startClearEpoch: number
 ): Promise<boolean> {
-  if (fenced(startClearEpoch)) {
+  if (storeFence.isFenced(startClearEpoch)) {
     return false;
   }
   try {
@@ -328,7 +213,7 @@ async function writeRecents(
     reportKvFailure('write', error);
     return false;
   }
-  return !fenced(startClearEpoch);
+  return !storeFence.isFenced(startClearEpoch);
 }
 
 export async function getRecentPrs(): Promise<RecentPr[]> {
@@ -356,28 +241,31 @@ async function readRecentsForUpdate(): Promise<RecentPr[] | undefined> {
 }
 
 function notifyRecentPrsChangedIfCurrent(startClearEpoch: number): void {
-  if (!fenced(startClearEpoch)) {
+  if (!storeFence.isFenced(startClearEpoch)) {
     notifyRecentPrsChanged();
   }
 }
 
 async function mutateRecents(mutate: (recents: RecentPr[]) => RecentPr[] | null): Promise<void> {
-  if (clearBlocked) {
+  if (storeFence.isClearLatched()) {
     return;
   }
-  const startClearEpoch = clearEpoch;
+  const startClearEpoch = storeFence.getClearEpoch();
   await writeAccountMetadata(PR_REVIEW_RECENTS_KEY, async () => {
-    if (fenced(startClearEpoch)) {
+    if (storeFence.isFenced(startClearEpoch)) {
       return;
     }
     const kv = await loadKv();
-    if (!kv || fenced(startClearEpoch)) {
+    if (!kv || storeFence.isFenced(startClearEpoch)) {
       return;
     }
-    if ((await isClearBlocked(startClearEpoch, kv)) || fenced(startClearEpoch)) {
+    if (
+      (await storeFence.isClearBlocked(startClearEpoch, kv)) ||
+      storeFence.isFenced(startClearEpoch)
+    ) {
       return;
     }
-    const migration = await migrateLegacy(kv, startClearEpoch);
+    const migration = await migrateLegacyValue(kv, startClearEpoch);
     if (migration !== 'ok') {
       return;
     }
@@ -432,40 +320,11 @@ export function markRecentPrFailed(ref: RecentPrRef): Promise<void> {
   });
 }
 
-async function delayMs(ms: number): Promise<void> {
-  const { promise, resolve } = Promise.withResolvers<undefined>();
-  setTimeout(() => {
-    resolve(undefined);
-  }, ms);
-  await promise;
-}
-
-// Mirrors deleteStoredValueWithRetry's cadence: a scope clear that gives up
-// after one attempt leaves durable entries behind for the next account to read.
-async function clearKvScopeWithRetry(kv: RecentPrsKv): Promise<void> {
-  for (const retryDelayMs of KV_CLEAR_RETRY_DELAYS_MS) {
-    try {
-      // eslint-disable-next-line no-await-in-loop -- retry cadence: each attempt must settle before the next backoff
-      await kv.clearScope(PR_REVIEW_RECENTS_KEY);
-      return;
-    } catch {
-      // eslint-disable-next-line no-await-in-loop -- backoff between attempts
-      await delayMs(retryDelayMs);
-    }
-  }
-  await kv.clearScope(PR_REVIEW_RECENTS_KEY);
-}
-
 export async function clearRecentPrs(): Promise<void> {
   // Fence first: a concurrent read must not return the prior account's entries
   // while deletion is in flight, and a concurrent migration must not
   // repopulate the scope.
-  clearsInFlight += 1;
-  clearEpoch += 1;
-  clearMarkerChecked = false;
-  clearFenceReconciliation = null;
-  legacyMigrationDone = true;
-  legacyMigrationPromise = null;
+  storeFence.beginClear();
   try {
     await chainSave(PR_REVIEW_RECENTS_KEY, async () => {
       const kv = await loadKv();
@@ -478,7 +337,7 @@ export async function clearRecentPrs(): Promise<void> {
         recordFailure(new Error('encrypted-kv unavailable'));
       } else {
         try {
-          await clearKvScopeWithRetry(kv);
+          await storeFence.clearKvScopeWithRetry(kv);
         } catch (error) {
           recordFailure(error);
         }
@@ -494,9 +353,7 @@ export async function clearRecentPrs(): Promise<void> {
         // Fail closed in this process and persist the fence for the next
         // launch: the surviving entries belong to the cleared account, and a
         // surviving legacy blob must never migrate into the cleared scope.
-        clearBlocked = true;
-        clearMarkerChecked = true;
-        legacyMigrationDone = true;
+        storeFence.blockClear();
         const clearFencePersisted = await writeClearFence(kv);
         let legacyMarkerPersisted = true;
         if (legacyDeleteFailed) {
@@ -523,9 +380,7 @@ export async function clearRecentPrs(): Promise<void> {
       // fence check stays unchecked: the next read or mutation retries
       // removal instead of writing new entries under the surviving fence.
       const fenceCleared = await clearClearFence(kv);
-      clearBlocked = false;
-      clearMarkerChecked = fenceCleared;
-      legacyMigrationDone = true;
+      storeFence.releaseClear(fenceCleared);
       if (!fenceCleared) {
         captureTelemetry({
           error: new Error('recent-prs clear fence could not be removed'),
@@ -536,7 +391,7 @@ export async function clearRecentPrs(): Promise<void> {
       }
     });
   } finally {
-    clearsInFlight -= 1;
+    storeFence.endClear();
   }
   notifyRecentPrsChanged();
 }
@@ -546,12 +401,6 @@ export async function clearRecentPrs(): Promise<void> {
  * test that swaps the fake stores gets a fresh read.
  */
 export function resetRecentPrsCacheForTests(): void {
-  clearEpoch += 1;
-  clearsInFlight = 0;
-  clearBlocked = false;
-  clearMarkerChecked = false;
-  clearFenceReconciliation = null;
-  legacyMigrationDone = false;
-  legacyMigrationPromise = null;
+  storeFence.resetForTests();
   kvModulePromise = null;
 }

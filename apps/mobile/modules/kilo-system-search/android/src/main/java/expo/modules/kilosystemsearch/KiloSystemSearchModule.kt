@@ -100,18 +100,12 @@ private val MOVED_HREF_PREFIXES = listOf(
 )
 private const val GLOBAL_SEARCH_PACKAGE = "com.google.android.googlequicksearchbox"
 private const val PAGE_SIZE = 100
-private const val TIMEOUT_SECONDS = 30L
-private const val TIMEOUT_MESSAGE = "The system search index did not respond."
 
-// The iOS module rejects a timed-out index call with the same code, so
-// JavaScript can tell an index that did not answer from a call that failed.
-private const val TIMEOUT_CODE = "ERR_SYSTEM_SEARCH_TIMEOUT"
-
-// A picked identifier that could not be resolved because the index could not be
-// read. Its own code, not a null answer, so JavaScript can tell "the tap could
-// not be opened yet" from "nothing was tapped" and keep the tap for a retry.
-private const val UNRESOLVED_CODE = "ERR_SYSTEM_SEARCH_UNRESOLVED"
-private const val UNRESOLVED_MESSAGE = "The system search index could not resolve this result."
+// Timeout and error codes come from SystemSearchContract, generated from
+// system-search-contract.json. The iOS module shares the same generated values,
+// so JavaScript can tell an index that did not answer from a call that failed,
+// and a picked identifier that could not be resolved yet from "nothing was
+// tapped" so it can keep the tap for a retry.
 
 /**
  * One indexed entity, as JavaScript hands it across.
@@ -547,7 +541,11 @@ class KiloSystemSearchModule : Module() {
       // the store's own exceptions and its timeout alike — so the app can tell
       // it from "nothing was tapped" and offer the tap again.
       Log.w(TAG, "Could not read the system search index to resolve a picked result.", error)
-      throw CodedException(UNRESOLVED_CODE, UNRESOLVED_MESSAGE, error)
+      throw CodedException(
+        SystemSearchContract.UNRESOLVED_CODE,
+        SystemSearchContract.UNRESOLVED_MESSAGE,
+        error
+      )
     }
     if (identifier.startsWith(APP_SCHEME_PREFIX)) {
       return identifier.takeIf { link -> stored.any { it.route == link } }
@@ -1248,7 +1246,8 @@ private fun jetpackDocument(document: IndexedDocument): JetpackDocument {
 private fun platformFailure(code: Int, message: String?): Throwable =
   CodedException(message ?: "The system search index failed with code $code.")
 
-private fun timeoutFailure(): CodedException = CodedException(TIMEOUT_CODE, TIMEOUT_MESSAGE, null)
+private fun timeoutFailure(): CodedException =
+  CodedException(SystemSearchContract.TIMEOUT_CODE, SystemSearchContract.TIMEOUT_MESSAGE, null)
 
 private fun awaitPlatformDocuments(
   start: (BatchResultCallback<String, GenericDocument>) -> Unit
@@ -1273,7 +1272,7 @@ private fun awaitPlatformDocuments(
       latch.countDown()
     }
   })
-  if (!latch.await(TIMEOUT_SECONDS, TimeUnit.SECONDS)) throw timeoutFailure()
+  if (!latch.await(SystemSearchContract.TIMEOUT_SECONDS, TimeUnit.SECONDS)) throw timeoutFailure()
   failure?.let { throw it }
   return values
 }
@@ -1290,7 +1289,7 @@ private fun <T> awaitPlatformResult(start: (Consumer<AppSearchResult<T>>) -> Uni
     }
     latch.countDown()
   }
-  if (!latch.await(TIMEOUT_SECONDS, TimeUnit.SECONDS)) throw timeoutFailure()
+  if (!latch.await(SystemSearchContract.TIMEOUT_SECONDS, TimeUnit.SECONDS)) throw timeoutFailure()
   failure?.let { throw it }
   return value ?: throw CodedException("The system search index returned no result.")
 }
@@ -1306,7 +1305,7 @@ private fun awaitPlatformCompletion(start: (Consumer<AppSearchResult<Void>>) -> 
     }
     latch.countDown()
   }
-  if (!latch.await(TIMEOUT_SECONDS, TimeUnit.SECONDS)) throw timeoutFailure()
+  if (!latch.await(SystemSearchContract.TIMEOUT_SECONDS, TimeUnit.SECONDS)) throw timeoutFailure()
   failure?.let { throw it }
 }
 
@@ -1335,12 +1334,12 @@ private fun awaitPlatformBatch(start: (BatchResultCallback<String, Void>) -> Uni
       latch.countDown()
     }
   })
-  if (!latch.await(TIMEOUT_SECONDS, TimeUnit.SECONDS)) throw timeoutFailure()
+  if (!latch.await(SystemSearchContract.TIMEOUT_SECONDS, TimeUnit.SECONDS)) throw timeoutFailure()
   failure?.let { throw it }
 }
 
 private fun <T> ListenableFuture<T>.awaitFuture(): T = try {
-  get(TIMEOUT_SECONDS, TimeUnit.SECONDS)
+  get(SystemSearchContract.TIMEOUT_SECONDS, TimeUnit.SECONDS)
 } catch (error: ExecutionException) {
   throw error.cause ?: error
 } catch (error: TimeoutException) {

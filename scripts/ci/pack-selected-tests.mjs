@@ -19,11 +19,10 @@ export const PACKED_CONCURRENCY = 2;
 export const VENDOR_CONCURRENCY = 1;
 // Lane budget in seconds. At 70s a packed job ran 68-70s of tests plus
 // ~20s of setup and wait, so a typical PR paid ~90s for its slowest bin.
-// At 30s non-workerd workspaces pack into fewer bins (saving runner slots on
-// full/broad runs while staying under 45s wall time); the workerd suites and
-// any member heavier than the target still run solo in their lane (see
-// packMatrix).
-export const TARGET_LANE_SECONDS = 30;
+// At 22s heavy workspaces run in their own lane instead of stacking behind
+// each other; the workerd suites and any member heavier than the target still
+// run solo in their lane (see packMatrix).
+export const TARGET_LANE_SECONDS = 22;
 export const MIN_PACKED_ROWS = 10;
 export const UNKNOWN_WEIGHT_SECONDS = 45;
 export const PACKED_TIMEOUT_MINUTES = 30;
@@ -78,7 +77,7 @@ export const WEIGHTS = {};
     put('cloudflare-uts', `shard-${i + 1}`, s)
   );
   put('cloudflare-uts', 'repo-script', 90);
-  [54, 48, 63, 21].forEach((s, i) => put('auto-routing-benchmark', `vitest-${i + 1}`, s));
+  [54, 48, 63, 30].forEach((s, i) => put('auto-routing-benchmark', `vitest-${i + 1}`, s));
   put('auto-routing-benchmark', 'deploy', 59);
   [50, 55, 34].forEach((s, i) => put('kilo-chat', `shard-${i + 1}`, s));
   put('cloudflare-session-sync', 'shard-1', 48);
@@ -310,14 +309,20 @@ export function packingEnabled(env = process.env, warn = () => {}) {
   return env.GITHUB_EVENT_NAME === 'pull_request' || env.GITHUB_EVENT_NAME === 'merge_group';
 }
 
-function minLanesForWeights(weights, target) {
-  const lanes = [];
-  for (const w of [...weights].sort((a, b) => b - a)) {
-    const idx = lanes.findIndex(load => load + w <= target);
-    if (idx === -1) lanes.push(w);
-    else lanes[idx] += w;
+function countFfdLanes(rows, target) {
+  const loads = [];
+  for (const row of [...rows].sort((a, b) => b.weight - a.weight)) {
+    const idx = loads.findIndex(load => load + row.weight <= target);
+    if (idx >= 0) loads[idx] += row.weight;
+    else loads.push(row.weight);
   }
-  return lanes.length;
+  return loads.length;
+}
+function minLanesForWeights(weights, target) {
+  return countFfdLanes(
+    weights.map(weight => ({ weight })),
+    target
+  );
 }
 
 export function packMatrix(
@@ -372,8 +377,8 @@ export function packMatrix(
     );
     maxSameWorkspaceBins = Math.max(maxSameWorkspaceBins, count + lightBinsForWorkspace);
   }
-  const lightTotal = light.reduce((a, m) => a + memberWeight(m), 0);
-  const lightLanes = Math.ceil(lightTotal / TARGET_LANE_SECONDS);
+  const lightRows = light.map(member => ({ weight: memberWeight(member) }));
+  const lightLanes = countFfdLanes(lightRows, TARGET_LANE_SECONDS);
   const binsForLanes = Math.ceil((heavyCount + lightLanes) / 2);
   let maxLightWorkspaceBins = 0;
   for (const list of lightWeightsByWorkspace.values())

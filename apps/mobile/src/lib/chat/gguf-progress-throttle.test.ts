@@ -38,12 +38,9 @@ function activeDownload(overrides: Partial<GgufActiveDownload> = {}): GgufActive
     ],
     step: 0,
     done: 0,
-    phase: 'downloading',
+    state: 'downloading',
     written: 0,
     total: 1000,
-    stop: undefined,
-    resuming: false,
-    pausing: false,
     restarted: false,
     attempts: 1,
     task: {

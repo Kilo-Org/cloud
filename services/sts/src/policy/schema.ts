@@ -743,7 +743,7 @@ const BOUNCER_PLAN = {
   environment: 'bouncer-plan',
   events: ['schedule'],
   secrets: ['BOUNCER_DEPLOY_AXIOM_QUERY_TOKEN'],
-  localOnlySecrets: ['BOUNCER_DEPLOY_AXIOM_QUERY_TOKEN'],
+  localOnlySecrets: [],
   ttlSeconds: 540,
   maxActive: 1,
   maxPerHour: 12,
@@ -2254,7 +2254,7 @@ function matchesCustomDomainDeployIdentity(policy: Policy): boolean {
         'KWF_SLACK_ALERT_WEBHOOK_URL',
         'BOUNCER_DEPLOY_AXIOM_QUERY_TOKEN',
       ]) &&
-      sameList(policy.localOnlySecrets ?? [], ['BOUNCER_DEPLOY_AXIOM_QUERY_TOKEN'])
+      (policy.localOnlySecrets ?? []).length === 0
     );
   }
   return (

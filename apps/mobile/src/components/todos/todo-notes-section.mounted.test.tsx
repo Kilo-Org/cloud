@@ -156,6 +156,66 @@ describe('TodoNotesSection', () => {
     expect(mutation.mutate).toHaveBeenCalledWith({ id: 'item-1', notes: '# Updated' });
   });
 
+  it('seeds the editor from the latest notes and does not submit them as changes', () => {
+    const renderer = renderNotes(NOTES);
+    mutation.mutate.mockClear();
+    act(() => {
+      renderer.update(
+        createElement(TodoNotesSection, {
+          todo: todoWithNotes('# Updated elsewhere'),
+          update: mutation as unknown as Parameters<typeof TodoNotesSection>[0]['update'],
+        })
+      );
+    });
+
+    const edit = renderer.root.find(
+      node =>
+        node.props.accessibilityRole === 'button' &&
+        node.props.accessibilityLabel === i18n.t('chat.messageActions.edit')
+    );
+    act(() => {
+      (edit.props.onPress as () => void)();
+    });
+
+    const input = renderer.root.find(node => isHost(node, 'TextInput'));
+    expect(input.props.defaultValue).toBe('# Updated elsewhere');
+    expect(input.props.value).toBeUndefined();
+
+    const done = renderer.root.find(
+      node =>
+        node.props.accessibilityRole === 'button' &&
+        node.props.accessibilityLabel === i18n.t('common.done')
+    );
+    act(() => {
+      (done.props.onPress as () => void)();
+    });
+    expect(mutation.mutate).not.toHaveBeenCalled();
+  });
+
+  it('re-seeds an open editor when the notes change', () => {
+    const renderer = renderNotes(NOTES);
+    const edit = renderer.root.find(
+      node =>
+        node.props.accessibilityRole === 'button' &&
+        node.props.accessibilityLabel === i18n.t('chat.messageActions.edit')
+    );
+    act(() => {
+      (edit.props.onPress as () => void)();
+    });
+    act(() => {
+      renderer.update(
+        createElement(TodoNotesSection, {
+          todo: todoWithNotes('# Changed while editing'),
+          update: mutation as unknown as Parameters<typeof TodoNotesSection>[0]['update'],
+        })
+      );
+    });
+
+    const input = renderer.root.find(node => isHost(node, 'TextInput'));
+    expect(input.props.defaultValue).toBe('# Changed while editing');
+    expect(input.props.value).toBeUndefined();
+  });
+
   it('keeps the empty-state prompt as its own button that opens the editor', () => {
     const renderer = renderNotes('');
 

@@ -13,6 +13,7 @@ permissions:
   contents: read
   actions: read
   deployments: read
+  checks: read
 
 concurrency:
   group: deploy-production
@@ -442,6 +443,7 @@ jobs:
     permissions:
       contents: read
       actions: read
+      checks: read
       id-token: write
     uses: ./.github/workflows/deploy-workers.yml
     with:
@@ -610,6 +612,7 @@ jobs:
     permissions:
       contents: read
       actions: read
+      checks: read
       id-token: write
     uses: ./.github/workflows/deploy-workers.yml
     with:

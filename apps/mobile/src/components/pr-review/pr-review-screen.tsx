@@ -11,7 +11,6 @@ import { OrganizationBoundary } from '@/components/organization/organization-bou
 import { PrReviewDiscussionTab } from '@/components/pr-review/pr-review-discussion-tab';
 import { PrReviewFilesTab } from '@/components/pr-review/pr-review-files-tab';
 import { PrReviewOverview } from '@/components/pr-review/pr-review-overview';
-import { providerPrSheetHref } from '@/components/pr-review/pr-review-provider-sheet-href';
 import {
   type PrReviewTabId,
   PrReviewTabSelector,
@@ -32,6 +31,7 @@ import {
 } from '@/lib/pr-review/pr-review-inbox-back';
 import { selectOverviewWebUrl, useProviderPrQueries } from '@/lib/pr-review/provider-pr-queries';
 import {
+  providerPrSheetHref,
   providerPrTriple,
   providerPrWebUrl,
   ProviderPrWebUrlProvider,

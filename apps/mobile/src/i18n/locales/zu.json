@@ -2496,7 +2496,10 @@
       "eligibilityLimitedTitle": "Amamodeli amahhala ayatholakala",
       "eligibilityLimitedDescription": "Ibhalansi yakho ingu-{{balance}}. I-Cloud Agent idinga okungenani u-{{minimum}} ukuze isebenzise wonke amamodeli; amamodeli amahhala kanye namamodeli okuletha owakho ukhiye ahlala etholakala.",
       "limitedAccessModelBlocked": "Imodeli ekhethiwe idinga amakhredithi. Khetha imodeli yamahhala noma ye-BYOK ukuze uqale.",
-      "limitedAccessPinnedModelBlocked": "Le agent isebenzisa imodeli ekhokhelwayo. Khetha imodeli yamahhala noma ye-BYOK noma enye i-agent ukuze uqale."
+      "limitedAccessPinnedModelBlocked": "Le agent isebenzisa imodeli ekhokhelwayo. Khetha imodeli yamahhala noma ye-BYOK noma enye i-agent ukuze uqale.",
+      "githubIdentityHintBody": "Qopha njengawe esikhundleni se-Kilo bot.",
+      "githubIdentityHintConnect": "Setha ubunikazi",
+      "githubIdentityHintDismiss": "Xosha iseluleko sobunikazi"
     },
     "environment": {
       "loadingEnvironments": "Kulayishwa izindawo zokusebenza",
@@ -3977,7 +3980,15 @@
         "mcp": "Sebenzisa i-MCP",
         "read": "Funda amafayela"
       },
-      "whenToUseLabel": "Nini usebenzisa le modi"
+      "whenToUseLabel": "Nini usebenzisa le modi",
+      "builtInLockedHint": "Amamodi akhelwe ngaphakathi agcina igama lawo nesihlonzi.",
+      "builtInSection": "Amamodi akhelwe ngaphakathi",
+      "customSection": "Amamodi enhlangano angokwezifiso",
+      "revertAction": "Buyisela kokumisiwe",
+      "revertMessage": "Izilungiselelo ezakhelwe ngaphakathi ziyabuya kubo bonke abantu kule nhlangano. Umzila wangokwezifiso uyagcinwa.",
+      "revertTitle": "Buyisela le modi?",
+      "statusDefault": "Okumisiwe okwakhelwe ngaphakathi",
+      "statusOverridden": "Kushintshiwe"
     },
     "groups": {
       "create": "Iqembu elisha",

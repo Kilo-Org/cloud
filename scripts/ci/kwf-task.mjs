@@ -28,6 +28,7 @@ import { isMainModule } from '../validate.mjs';
 import { WIRING_SHARD_COUNT } from '../ci-wiring-suites.mjs';
 import { CAN_TARGETED_TEST_PATTERNS, isValidCloudAgentRows } from './cloud-agent-plan.mjs';
 import { DB_SUITES } from './full-inventory.mjs';
+import { FULL_WEB_SHARDS } from './match-path-filters.mjs';
 import {
   MAX_BINS,
   MAX_MEMBERS_PER_BIN,
@@ -708,7 +709,8 @@ function buildCommands(kind, input, options = {}) {
         if (input.files !== undefined) fail('full web-test-shard must not carry files');
         const shard = requirePositiveInt(input.shard, 'shard');
         const total = requirePositiveInt(input.shardTotal, 'shardTotal');
-        if (total !== 56 || shard > total) fail('full web-test-shard must use 1..56 shards');
+        if (total !== FULL_WEB_SHARDS.length || shard > total)
+          fail(`full web-test-shard must use 1..${FULL_WEB_SHARDS.length} shards`);
         return {
           steps: [
             step('node', [
@@ -722,7 +724,7 @@ function buildCommands(kind, input, options = {}) {
               '--filter',
               'web',
               'test',
-              `--shard=${shard}/56`,
+              `--shard=${shard}/${FULL_WEB_SHARDS.length}`,
             ]),
           ],
         };
@@ -961,8 +963,14 @@ function buildCommands(kind, input, options = {}) {
       const trpcOnly = input.trpcOnly ?? false;
       requireBoolean(trpcOnly, 'trpcOnly');
       const steps = [
-        step('pnpm', ['--filter', '@kilocode/trpc', 'run', 'build']),
-        step('pnpm', ['--filter', '@kilocode/harness-sdk', 'run', 'build']),
+        step('pnpm', [
+          '--filter',
+          '@kilocode/trpc',
+          '--filter',
+          '@kilocode/harness-sdk',
+          'run',
+          'build',
+        ]),
         step('pnpm', ['--filter', 'kilo-app', 'exec', 'expo', 'customize', 'tsconfig.json']),
         step(
           ...fixedNodeEval(
@@ -982,9 +990,16 @@ function buildCommands(kind, input, options = {}) {
       validateInputFields(input, []);
       return {
         steps: [
-          step('pnpm', ['--filter', '@kilocode/trpc', 'run', 'build']),
-          step('pnpm', ['--filter', '@kilocode/harness-sdk', 'run', 'build']),
-          step('./node_modules/.bin/oxlint', [
+          step('pnpm', [
+            '--filter',
+            '@kilocode/trpc',
+            '--filter',
+            '@kilocode/harness-sdk',
+            'run',
+            'build',
+          ]),
+          step('node', [
+            'scripts/ci/kwf-oxlint-parallel.mjs',
             '--config',
             'apps/mobile/.oxlintrc.json',
             'apps/mobile/src',
@@ -993,7 +1008,7 @@ function buildCommands(kind, input, options = {}) {
         ],
       };
     case 'mobile-test-shard': {
-      const shard = validateShardInput(input, { total: 16, label: 'mobile-test' });
+      const shard = validateShardInput(input, { total: 24, label: 'mobile-test' });
       const steps = [step('pnpm', ['--filter', '@kilocode/harness-sdk', 'run', 'build'])];
       if (shard.shard === 1) {
         steps.push(step('pnpm', ['--filter', 'kilo-app', 'run', 'assert:all']));
@@ -1011,7 +1026,7 @@ function buildCommands(kind, input, options = {}) {
           'kilo-app',
           'run',
           'test:vitest',
-          `--shard=${shard.shard}/16`,
+          `--shard=${shard.shard}/24`,
         ])
       );
       return { steps };
@@ -1419,6 +1434,7 @@ export function parseFailureAnnotations(output, cwd = process.cwd(), repoRoot = 
       message: text,
     });
   };
+  let oxlintDiagnostic = null;
   for (const raw of stripAnsi(output).split(/\r?\n/)) {
     const line = raw.trimEnd();
     let match = /^(.+?)\((\d+),(\d+)\):\s*(error|warning)\s+(.+)$/.exec(line);
@@ -1430,6 +1446,37 @@ export function parseFailureAnnotations(output, cwd = process.cwd(), repoRoot = 
     if (match) {
       add(match[1], Number(match[2]), Number(match[3]), match[4] ?? 'error', match[5]);
       continue;
+    }
+    match = /^\s*(×|✗|✖)\s+(.+)$/.exec(line);
+    if (match) {
+      const target = /([A-Za-z0-9_.@()[\]/-]+\.(?:ts|tsx|js|jsx|mjs|cjs)):(\d+):(\d+)/.exec(line);
+      if (target) {
+        add(target[1], Number(target[2]), Number(target[3]), 'error', match[2]);
+        continue;
+      }
+    }
+    match = /^\s*([x×!⚠])\s+(\S.*)$/.exec(line);
+    if (match) {
+      oxlintDiagnostic = {
+        level: match[1] === '!' || match[1] === '⚠' ? 'warning' : 'error',
+        message: match[2],
+      };
+      continue;
+    }
+    if (oxlintDiagnostic) {
+      const location = /^\s*(?:,-|╭─)\[(.+):(\d+):(\d+)\]$/.exec(line);
+      if (location) {
+        add(
+          location[1],
+          Number(location[2]),
+          Number(location[3]),
+          oxlintDiagnostic.level,
+          oxlintDiagnostic.message
+        );
+        oxlintDiagnostic = null;
+        continue;
+      }
+      if (line.trim() === '') oxlintDiagnostic = null;
     }
     if (/^\s+at\s+/.test(line)) {
       const trimmed = line.trim();
@@ -1448,11 +1495,6 @@ export function parseFailureAnnotations(output, cwd = process.cwd(), repoRoot = 
       const path = match[1].split(/\s+/)[0];
       add(path, 1, 1, 'error', 'test suite failed');
       continue;
-    }
-    match = /^\s*(×|✗|✖)\s+(.+)$/.exec(line);
-    if (match) {
-      const target = /([A-Za-z0-9_.@()[\]/-]+\.(?:ts|tsx|js|jsx|mjs|cjs)):(\d+):(\d+)/.exec(line);
-      if (target) add(target[1], Number(target[2]), Number(target[3]), 'error', match[2]);
     }
   }
   return annotations.slice(0, MAX_ANNOTATIONS);

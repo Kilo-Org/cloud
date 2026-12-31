@@ -1934,7 +1934,10 @@
       "eligibilityLimitedTitle": "Gratis modellen beschikbaar",
       "eligibilityLimitedDescription": "Je saldo is {{balance}}. Cloud Agent heeft minimaal {{minimum}} nodig om alle modellen te gebruiken; gratis en BYOK-modellen blijven beschikbaar.",
       "limitedAccessModelBlocked": "Het geselecteerde model vereist tegoed. Kies een gratis of BYOK-model om te starten.",
-      "limitedAccessPinnedModelBlocked": "Deze agent gebruikt een betaald model. Kies een gratis of BYOK-model of een andere agent om te starten."
+      "limitedAccessPinnedModelBlocked": "Deze agent gebruikt een betaald model. Kies een gratis of BYOK-model of een andere agent om te starten.",
+      "githubIdentityHintBody": "Commit als jezelf in plaats van als de Kilo-bot.",
+      "githubIdentityHintConnect": "Identiteit instellen",
+      "githubIdentityHintDismiss": "Identiteitshint sluiten"
     },
     "environment": {
       "loadingEnvironments": "Omgevingen laden",
@@ -3981,7 +3984,15 @@
         "mcp": "MCP gebruiken",
         "read": "Bestanden lezen"
       },
-      "whenToUseLabel": "Wanneer je deze modus gebruikt"
+      "whenToUseLabel": "Wanneer je deze modus gebruikt",
+      "builtInLockedHint": "Ingebouwde modi behouden hun naam en identificatie.",
+      "builtInSection": "Ingebouwde modi",
+      "customSection": "Aangepaste organisatiemodi",
+      "revertAction": "Terugzetten naar standaard",
+      "revertMessage": "De ingebouwde instellingen worden voor iedereen in deze organisatie hersteld. De aangepaste route blijft behouden.",
+      "revertTitle": "Deze modus terugzetten?",
+      "statusDefault": "Ingebouwde standaard",
+      "statusOverridden": "Overschreven"
     },
     "groups": {
       "create": "Nieuwe groep",

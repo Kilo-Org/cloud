@@ -2496,7 +2496,10 @@
       "eligibilityLimitedTitle": "නොමිලේ මාදිලි ලබා ගත හැක",
       "eligibilityLimitedDescription": "ඔබේ ශේෂය {{balance}} යි. සියලුම මාදිලි භාවිත කිරීමට Cloud Agent සඳහා අවම වශයෙන් {{minimum}} අවශ්‍යයි; නොමිලේ සහ ඔබේම යතුර ගෙන එන (BYOK) මාදිලි තවදුරටත් ලබා ගත හැක.",
       "limitedAccessModelBlocked": "තෝරාගත් මාදිලියට ක්‍රෙඩිට් අවශ්‍යයි. ආරම්භ කිරීමට නොමිලේ හෝ BYOK මාදිලියක් තෝරන්න.",
-      "limitedAccessPinnedModelBlocked": "මෙම ඒජන්තය ගෙවන මාදිලියක් භාවිත කරයි. ආරම්භ කිරීමට නොමිලේ හෝ BYOK මාදිලියක් හෝ වෙනත් ඒජන්තයක් තෝරන්න."
+      "limitedAccessPinnedModelBlocked": "මෙම ඒජන්තය ගෙවන මාදිලියක් භාවිත කරයි. ආරම්භ කිරීමට නොමිලේ හෝ BYOK මාදිලියක් හෝ වෙනත් ඒජන්තයක් තෝරන්න.",
+      "githubIdentityHintBody": "Kilo බොට් වෙනුවට ඔබ වශයෙන් කමිට් කරන්න.",
+      "githubIdentityHintConnect": "අනන්‍යතාව සකසන්න",
+      "githubIdentityHintDismiss": "අනන්‍යතා ඉඟිය ඉවත් කරන්න"
     },
     "environment": {
       "loadingEnvironments": "පරිසර පූරණය වෙමින්",
@@ -3977,7 +3980,15 @@
         "mcp": "MCP භාවිතා කරන්න",
         "read": "ගොනු කියවන්න"
       },
-      "whenToUseLabel": "මෙම ප්‍රකාරය භාවිතා කළ යුතු අවස්ථා"
+      "whenToUseLabel": "මෙම ප්‍රකාරය භාවිතා කළ යුතු අවස්ථා",
+      "builtInLockedHint": "ආවේණික ප්‍රකාර ඒවායේ නම සහ හැඳුනුම්කාරකය රඳවා ගනී.",
+      "builtInSection": "ආවේණික ප්‍රකාර",
+      "customSection": "අභිරුචි සංවිධාන ප්‍රකාර",
+      "revertAction": "පෙරනිමියට ආපසු ගන්න",
+      "revertMessage": "මෙම සංවිධානයේ සෑම කෙනෙකුටම ආවේණික සැකසීම් නැවත ලැබේ. අභිරුචි මාර්ගය රඳවා ගනී.",
+      "revertTitle": "මෙම ප්‍රකාරය ආපසු ගන්නද?",
+      "statusDefault": "ආවේණික පෙරනිමිය",
+      "statusOverridden": "අභිබවා ඇත"
     },
     "groups": {
       "create": "නව කණ්ඩායම",

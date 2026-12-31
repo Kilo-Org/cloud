@@ -74,6 +74,15 @@ export const STATE_ACTION_TARGET_DP = 48;
 export const STATE_ACTION_CLASS = 'min-h-[48px]';
 
 /**
+ * The vertical padding a state action's compact `sm` Button frame adds above
+ * and below its label (`py-1.5`, 5.25dp a side at NativeWind's 14pt rem,
+ * 10.5dp total). `COMPACT_BUTTON_FRAME_CLASS` owns the class; the empty-state
+ * layout estimator reads this dp value so a scaled label's action height
+ * follows the rendered frame.
+ */
+export const STATE_ACTION_VERTICAL_PADDING_DP = 10.5;
+
+/**
  * The frame an interactive row or segment renders on its own pressable node —
  * a selection row, a menu row, a disclosure row, a picker row. A row sized by
  * its content reports that content's height, and `hitSlop` widens the touch

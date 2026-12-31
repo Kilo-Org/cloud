@@ -19,12 +19,7 @@ import { type PendingLinkOffer } from '@/lib/auth/native-auth-contract';
 import { pendingLinkOptions } from '@/lib/auth/pending-link';
 import { type EmailCodeRefusal, useNativeAuth } from '@/lib/auth/use-native-auth';
 import { passkeysSupported } from '@/lib/auth/passkey-client';
-import {
-  beginLoginEmail,
-  holdLoginEmail,
-  holdSsoRecovery,
-  type SsoRecoveryDraft,
-} from '@/lib/login-draft';
+import { beginLoginEmail, holdSsoRecovery, readLoginDraft } from '@/lib/login-draft';
 import { type LegalDocument } from '@/lib/legal-document';
 import { ltrValueTextStyle } from '@/lib/rtl-text';
 import { cn } from '@/lib/utils';
@@ -41,8 +36,6 @@ const survivesCodeStepRetry = (refusal: EmailCodeRefusal | undefined) =>
 
 export function IdleAuth({
   start,
-  initialEmail = '',
-  initialSsoRecovery = null,
   compact = false,
   header,
   onBusyChange,
@@ -54,8 +47,6 @@ export function IdleAuth({
   onBelowFieldHeightChange,
 }: Readonly<{
   start: (mode: 'signin' | 'sso', email?: string, pendingLinkToken?: string) => Promise<void>;
-  initialEmail?: string;
-  initialSsoRecovery?: SsoRecoveryDraft | null;
   /** Tightens the vertical rhythm on short viewports so the legal footer stays in view. */
   compact?: boolean;
   /** The brand lockup (and any shell notice) shown above the sign-in step. */
@@ -123,11 +114,13 @@ export function IdleAuth({
   const verifyAttemptRef = useRef(0);
   const [appleAvailable, setAppleAvailable] = useState(false);
   const [browserAuthStarting, setBrowserAuthStarting] = useState(false);
-  const emailRef = useRef(initialEmail);
   // Derived emphasis only: the field stays uncontrolled, so this boolean tracks
   // whether it holds non-whitespace text without owning its value.
-  const [hasEmail, setHasEmail] = useState(/\S/.test(initialEmail));
+  const [hasEmail, setHasEmail] = useState(() => /\S/.test(readLoginDraft().email));
   const browserAuthStartingRef = useRef(false);
+  // A restored SSO-recovery draft must reach the hook before the sync effect may
+  // clear it back to null in the draft store.
+  const ssoRecoveryRestorePendingRef = useRef(false);
 
   const reportBelowFieldHeight = useCallback(
     (height: number) => {
@@ -207,24 +200,22 @@ export function IdleAuth({
 
   // Restore an SSO-recovery banner that survived an RTL language reload.
   useEffect(() => {
-    if (initialSsoRecovery) {
-      handleSsoError(initialSsoRecovery.email, initialSsoRecovery.ssoOrganizationId);
+    const restored = readLoginDraft().ssoRecovery;
+    if (restored) {
+      ssoRecoveryRestorePendingRef.current = true;
+      handleSsoError(restored.email, restored.ssoOrganizationId);
     }
     // eslint-disable-next-line react-hooks/exhaustive-deps -- one-shot restore on mount
   }, []);
 
-  // Seed the module-level email draft so a restored email survives a second
-  // RTL reload (the first reload restores it into the field, but only a
-  // change event re-seeds the draft).
-  useEffect(() => {
-    if (initialEmail) {
-      holdLoginEmail(initialEmail);
-    }
-    // eslint-disable-next-line react-hooks/exhaustive-deps -- one-shot seed on mount
-  }, []);
-
   // Keep the module-level draft in sync so an RTL reload can persist it.
   useEffect(() => {
+    if (ssoRecoveryRestorePendingRef.current) {
+      if (ssoRecovery === null) {
+        return;
+      }
+      ssoRecoveryRestorePendingRef.current = false;
+    }
     holdSsoRecovery(ssoRecovery);
   }, [ssoRecovery]);
 
@@ -249,7 +240,7 @@ export function IdleAuth({
   const showDivider = showApple || googleConfigured || showPasskey;
   const authBusy = busy !== undefined || browserAuthStarting;
   // The code step for a pending link goes to the existing account's address, not the typed one.
-  const otpEmail = pendingLink ? pendingLink.email : emailRef.current;
+  const otpEmail = pendingLink ? pendingLink.email : readLoginDraft().email;
 
   // Report the form's busy state to the login shell so it can disable the
   // language Globe while the OTP form, the pending-link screen, or a busy auth
@@ -267,8 +258,8 @@ export function IdleAuth({
     setBrowserAuthStarting(true);
     onSignInStart?.();
     try {
-      // Read the live ref at press time: typing updates emailRef without re-rendering IdleAuth.
-      const currentEmail = pendingLink ? pendingLink.email : emailRef.current;
+      // Read the live draft at press time: typing updates login-draft without re-rendering IdleAuth.
+      const currentEmail = pendingLink ? pendingLink.email : readLoginDraft().email;
       await start('signin', currentEmail, pendingLink?.token);
     } finally {
       browserAuthStartingRef.current = false;
@@ -501,23 +492,21 @@ export function IdleAuth({
           // sits on the label's right start edge in RTL; only its characters
           // and cursor keep LTR order.
           style={ltrValueTextStyle()}
-          // Seed from the live ref, not the mount-time draft: the field remounts
-          // when an address error (or SSO recovery) returns the view from OTP, and
-          // an uncontrolled field reads `defaultValue` only on mount. Using the
-          // ref keeps the rejected address visible under its own error instead of
-          // blanking the field while `emailRef` still holds it.
-          defaultValue={emailRef.current || undefined}
+          // Seed from the live draft: the field remounts when an address error
+          // (or SSO recovery) returns the view from OTP, and an uncontrolled
+          // field reads `defaultValue` only on mount. Reading the store keeps
+          // the rejected address visible under its own error.
+          defaultValue={readLoginDraft().email || undefined}
           // Small-phone IME (Defect B / QB-A1): the IME's Go key must submit
           // the same way the "Continue" button does, instead of only
           // dismissing the keyboard as `actionDone` previously did.
           returnKeyType="go"
           onSubmitEditing={() => {
             if (!authBusy) {
-              void handleSendCode(emailRef.current);
+              void handleSendCode(readLoginDraft().email);
             }
           }}
           onChangeText={value => {
-            emailRef.current = value;
             setHasEmail(/\S/.test(value));
             // Clear the validation message as soon as the user starts fixing it.
             clearEmailError();
@@ -556,7 +545,7 @@ export function IdleAuth({
             className={hasEmail || busy === 'otp-send' ? undefined : 'bg-muted shadow-none'}
             disabled={authBusy}
             loading={busy === 'otp-send'}
-            onPress={() => void handleSendCode(emailRef.current)}
+            onPress={() => void handleSendCode(readLoginDraft().email)}
             accessibilityLabel={t('login.continueWithEmail')}
           >
             <Text

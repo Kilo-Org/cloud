@@ -1032,6 +1032,54 @@ describe('BitbucketAuthorizationService KMS credentials', () => {
     return fetchMock;
   }
 
+  it('reads provider client values before opening the refresh-lease transaction', async () => {
+    const kms = fakeKmsBinding();
+    database.row = await kmsRow(kms, { expiresInMs: -1 });
+    database.returnedCredential = {
+      ...credential(2 * 60 * 60 * 1000),
+      credential_version: 2,
+      last_used_at: new Date().toISOString(),
+    };
+    stubBitbucketRefresh();
+    const stsReadDepths: number[] = [];
+    const baseSts = testSts({ BITBUCKET_CLIENT_SECRET: 'fixture-value' });
+    const sts = {
+      ...baseSts,
+      getBundle: async (...args: Parameters<typeof baseSts.getBundle>) => {
+        stsReadDepths.push(database.depth);
+        return baseSts.getBundle(...args);
+      },
+    };
+
+    await expect(
+      kmsService({
+        ...noRsaWriterKey,
+        KMS_GCP: kms.binding,
+        STS: sts,
+      }).getAuthorization({ userId: 'user-1' }, BITBUCKET_CLOUD_AGENT_MINIMUM_VALIDITY_MS)
+    ).resolves.toMatchObject({ status: 'available', token: 'next-access-token' });
+    expect(stsReadDepths).toEqual([0]);
+  });
+
+  it('does not claim a refresh lease when client configuration is missing', async () => {
+    const kms = fakeKmsBinding();
+    database.row = await kmsRow(kms, { expiresInMs: -1 });
+    const fetchMock = vi.fn();
+    vi.stubGlobal('fetch', fetchMock);
+
+    await expect(
+      kmsService({
+        KMS_GCP: kms.binding,
+        BITBUCKET_CLIENT_ID: '',
+        ...noRsaWriterKey,
+        STS: testSts({ BITBUCKET_CLIENT_SECRET: 'fixture-value' }),
+      }).getAuthorization({ userId: 'user-1' }, BITBUCKET_CLOUD_AGENT_MINIMUM_VALIDITY_MS)
+    ).resolves.toEqual({ status: 'temporarily_unavailable' });
+    expect(database.leaseClaims).toBe(0);
+    expect(database.leaseReleases).toBe(0);
+    expect(fetchMock).not.toHaveBeenCalled();
+  });
+
   it('reuses the freshly refreshed KMS access token without a second decrypt or fence select', async () => {
     const kms = fakeKmsBinding();
     const row = await kmsRow(kms, { expiresInMs: -1 });

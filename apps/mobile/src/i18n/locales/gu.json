@@ -2496,7 +2496,10 @@
       "eligibilityLimitedTitle": "મફત મોડેલ ઉપલબ્ધ છે",
       "eligibilityLimitedDescription": "તમારું બેલેન્સ {{balance}} છે. બધા મોડેલનો ઉપયોગ કરવા માટે Cloud Agentને ઓછામાં ઓછું {{minimum}} જરૂરી છે; મફત અને તમારી પોતાની કીવાળાં મોડેલ ઉપલબ્ધ રહેશે.",
       "limitedAccessModelBlocked": "પસંદ કરેલા મોડેલને ક્રેડિટ જરૂરી છે. શરૂ કરવા માટે મફત અથવા BYOK મોડેલ પસંદ કરો.",
-      "limitedAccessPinnedModelBlocked": "આ એજન્ટ પેઇડ મોડેલનો ઉપયોગ કરે છે. શરૂ કરવા માટે મફત અથવા BYOK મોડેલ અથવા બીજો એજન્ટ પસંદ કરો."
+      "limitedAccessPinnedModelBlocked": "આ એજન્ટ પેઇડ મોડેલનો ઉપયોગ કરે છે. શરૂ કરવા માટે મફત અથવા BYOK મોડેલ અથવા બીજો એજન્ટ પસંદ કરો.",
+      "githubIdentityHintBody": "Kilo બોટને બદલે તમારી જાત તરીકે કમિટ કરો.",
+      "githubIdentityHintConnect": "ઓળખ સેટ કરો",
+      "githubIdentityHintDismiss": "ઓળખ સંકેત છોડી દો"
     },
     "environment": {
       "loadingEnvironments": "કાર્યપરિસરો લોડ થઈ રહ્યા છે",
@@ -3977,7 +3980,15 @@
         "mcp": "MCP વાપરો",
         "read": "ફાઇલો વાંચો"
       },
-      "whenToUseLabel": "આ મોડ ક્યારે વાપરવો"
+      "whenToUseLabel": "આ મોડ ક્યારે વાપરવો",
+      "builtInLockedHint": "બિલ્ટ-ઇન મોડ્સ તેમનું નામ અને આઇડેન્ટિફાયર જાળવી રાખે છે.",
+      "builtInSection": "બિલ્ટ-ઇન મોડ્સ",
+      "customSection": "કસ્ટમ સંસ્થા મોડ્સ",
+      "revertAction": "ડિફૉલ્ટ પર પાછા ફરો",
+      "revertMessage": "બિલ્ટ-ઇન સેટિંગ્સ આ સંસ્થાના દરેક વ્યક્તિ માટે પાછાં આવે છે. કસ્ટમ રૂટ સાચવેલો રહે છે.",
+      "revertTitle": "આ મોડ પાછો લાવવો છે?",
+      "statusDefault": "બિલ્ટ-ઇન ડિફૉલ્ટ",
+      "statusOverridden": "ઓવરરાઇડ કરેલું"
     },
     "groups": {
       "create": "નવું ગ્રુપ",

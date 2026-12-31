@@ -1934,7 +1934,10 @@
       "eligibilityLimitedTitle": "Có sẵn mô hình miễn phí",
       "eligibilityLimitedDescription": "Số dư của bạn là {{balance}}. Cloud Agent cần tối thiểu {{minimum}} để sử dụng tất cả mô hình; mô hình miễn phí và mô hình dùng khóa của riêng bạn vẫn khả dụng.",
       "limitedAccessModelBlocked": "Mô hình đã chọn cần tín dụng. Hãy chọn mô hình miễn phí hoặc mô hình dùng khóa riêng để bắt đầu.",
-      "limitedAccessPinnedModelBlocked": "Tác nhân này sử dụng mô hình trả phí. Hãy chọn mô hình miễn phí hoặc mô hình dùng khóa riêng, hoặc chọn tác nhân khác để bắt đầu."
+      "limitedAccessPinnedModelBlocked": "Tác nhân này sử dụng mô hình trả phí. Hãy chọn mô hình miễn phí hoặc mô hình dùng khóa riêng, hoặc chọn tác nhân khác để bắt đầu.",
+      "githubIdentityHintBody": "Ghi nhận với tư cách chính bạn thay vì bot Kilo.",
+      "githubIdentityHintConnect": "Thiết lập danh tính",
+      "githubIdentityHintDismiss": "Bỏ qua gợi ý danh tính"
     },
     "environment": {
       "loadingEnvironments": "Đang tải môi trường",
@@ -3981,7 +3984,15 @@
         "mcp": "Dùng MCP",
         "read": "Đọc tệp"
       },
-      "whenToUseLabel": "Khi nào dùng chế độ này"
+      "whenToUseLabel": "Khi nào dùng chế độ này",
+      "builtInLockedHint": "Các chế độ tích hợp sẵn giữ nguyên tên và mã định danh.",
+      "builtInSection": "Chế độ tích hợp sẵn",
+      "customSection": "Chế độ tổ chức tùy chỉnh",
+      "revertAction": "Khôi phục về mặc định",
+      "revertMessage": "Cài đặt tích hợp sẵn sẽ trở lại cho mọi người trong tổ chức này. Tuyến tùy chỉnh được giữ nguyên.",
+      "revertTitle": "Khôi phục chế độ này?",
+      "statusDefault": "Mặc định có sẵn",
+      "statusOverridden": "Đã ghi đè"
     },
     "groups": {
       "create": "Nhóm mới",

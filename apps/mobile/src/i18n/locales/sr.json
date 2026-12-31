@@ -2549,7 +2549,10 @@
       "eligibilityLimitedTitle": "Besplatni modeli su dostupni",
       "eligibilityLimitedDescription": "Tvoje stanje je {{balance}}. Cloud Agent zahteva minimum od {{minimum}} da bi koristio sve modele; besplatni i BYOK modeli ostaju dostupni.",
       "limitedAccessModelBlocked": "Izabrani model zahteva kredite. Izaberi besplatan ili BYOK model da započneš.",
-      "limitedAccessPinnedModelBlocked": "Ovaj agent koristi plaćeni model. Izaberi besplatan ili BYOK model ili drugog agenta da započneš."
+      "limitedAccessPinnedModelBlocked": "Ovaj agent koristi plaćeni model. Izaberi besplatan ili BYOK model ili drugog agenta da započneš.",
+      "githubIdentityHintBody": "Komituj u svoje ime umesto Kilo bota.",
+      "githubIdentityHintConnect": "Podesi identitet",
+      "githubIdentityHintDismiss": "Odbaci nagoveštaj identiteta"
     },
     "environment": {
       "loadingEnvironments": "Učitavanje okruženja",
@@ -4049,7 +4052,15 @@
         "mcp": "Koristi MCP",
         "read": "Čitaj datoteke"
       },
-      "whenToUseLabel": "Kada koristiti ovaj režim"
+      "whenToUseLabel": "Kada koristiti ovaj režim",
+      "builtInLockedHint": "Ugrađeni režimi zadržavaju svoj naziv i identifikator.",
+      "builtInSection": "Ugrađeni režimi",
+      "customSection": "Prilagođeni režimi organizacije",
+      "revertAction": "Vrati na podrazumevano",
+      "revertMessage": "Ugrađena podešavanja se vraćaju za sve u ovoj organizaciji. Prilagođena ruta se čuva.",
+      "revertTitle": "Vratiti ovaj režim?",
+      "statusDefault": "Ugrađeno podrazumevano",
+      "statusOverridden": "Nadjačano"
     },
     "groups": {
       "create": "Nova grupa",

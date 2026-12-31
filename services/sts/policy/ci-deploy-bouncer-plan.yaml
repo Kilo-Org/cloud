@@ -12,7 +12,7 @@ identity:
   requireRefProtected: true
   directWorkflow: true
   events: [schedule]
-localOnlySecrets: [BOUNCER_DEPLOY_AXIOM_QUERY_TOKEN]
+secrets: [BOUNCER_DEPLOY_AXIOM_QUERY_TOKEN]
 dynamic:
   - grant: cloudflare-deploy
     permissionSet: bouncer-deploy-plan

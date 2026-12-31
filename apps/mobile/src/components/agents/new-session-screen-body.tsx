@@ -11,6 +11,8 @@ import { createRemoteModelOverride } from '@kilocode/cloud-agent-sdk/session-mod
 import { EnvironmentSheet } from '@/components/agents/environment-sheet';
 import { NewSessionCloudEnvironmentRow } from '@/components/agents/new-session-cloud-environment-row';
 import { NewSessionConfigureForm } from '@/components/agents/new-session-configure-form';
+import { NewSessionGitHubIdentityHint } from '@/components/agents/new-session-github-identity-hint';
+import { useNewSessionGitHubIdentityHint } from '@/components/agents/new-session-github-identity-hint-state';
 import {
   isStoredRepoSelectionGone,
   resetSelectedBranchOverrides,
@@ -225,6 +227,9 @@ export function NewSessionScreenBody() {
   // Start is never a silent no-op; a retryable one keeps the Retry control.
   const [cloudCreateError, setCloudCreateError] = useState<CloudCreateFailure | null>(null);
   const [hasPrompt, setHasPrompt] = useState(false);
+  // The settled signal is latched once the repository region paints so a later
+  // pending read (for example a refetch) never unmounts rows already on screen.
+  const [repositoryRegionSettled, setRepositoryRegionSettled] = useState(false);
   // The profile picked for THIS session; null keeps the effective default.
   const [overrideProfileId, setOverrideProfileId] = useState<string | null>(null);
   // The manual env vars and setup commands typed under Advanced Configuration.
@@ -547,6 +552,7 @@ export function NewSessionScreenBody() {
     repoSeedPending,
     isSeededRepoSelection,
     storedRepoSeedPending,
+    routeRepoSeedApplied,
   } = useNewSessionPrefillTargets({
     repositories,
     reposSettled,
@@ -576,6 +582,11 @@ export function NewSessionScreenBody() {
     }
     return findRepositoryBySelectionKey(repositories, selectedRepo) ?? null;
   }, [repositories, selectedRepo]);
+  const githubIdentityHint = useNewSessionGitHubIdentityHint({
+    selectedRepo: selectedRepository?.fullName ?? '',
+    selectedPlatform: selectedRepository?.platform ?? null,
+    isCloneEntry,
+  });
 
   // The cloud environment of this repository: the environments that contain
   // it, the remembered pick among several, and each one's snapshot build. A
@@ -653,13 +664,19 @@ export function NewSessionScreenBody() {
   // branch row), so the form paints the cards and the rows below the section on
   // this one signal instead of letting a late card push those rows down.
   const { hasLoaded: connectCtasLoaded } = useCollapsedConnectCtas();
-  const repositoryRegionSettled = isRepositoryRegionSettled({
+  const repositoryRegionInputsSettled = isRepositoryRegionSettled({
     providerQueriesResolved,
     connectCtasLoaded,
     draftSettled: repositoryDraft.settled,
     seedPending: repoSeedPending,
+    seedApplying: storedRepoSeedPending || routeRepoSeedApplied,
     storedSelectionGone: dropUnresolvedRepo,
+    githubIdentityHintReady: githubIdentityHint.ready,
   });
+  if (!repositoryRegionSettled && repositoryRegionInputsSettled) {
+    setRepositoryRegionSettled(true);
+  }
+  const resolvedRepositoryRegionSettled = repositoryRegionSettled || repositoryRegionInputsSettled;
 
   // One state for the profile read's share of the Start gate. Built once here:
   // the Start gate and the blocked-reason helper read the same value, so an
@@ -1601,7 +1618,7 @@ export function NewSessionScreenBody() {
           autoFocusPrompt={autoFocusPrompt}
           groups={groups}
           isRetrying={isRetrying}
-          repositoryRegionSettled={repositoryRegionSettled}
+          repositoryRegionSettled={resolvedRepositoryRegionSettled}
           onChangeRepo={handleRepoChange}
           onConnectProvider={openIntegration}
           connectingProvider={connectingProvider}
@@ -1610,6 +1627,15 @@ export function NewSessionScreenBody() {
           recents={recents}
           selectedRepo={selectedRepo}
           organizationId={organizationId}
+          githubIdentityHint={
+            <NewSessionGitHubIdentityHint
+              selectedRepo={selectedRepository?.fullName ?? ''}
+              selectedPlatform={selectedRepository?.platform ?? null}
+              settled={resolvedRepositoryRegionSettled}
+              isCloneEntry={isCloneEntry}
+              identity={githubIdentityHint}
+            />
+          }
           profile={profile}
           isProfileLoading={isProfileLoading}
           isProfileError={isProfileError}

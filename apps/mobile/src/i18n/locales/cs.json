@@ -2602,7 +2602,10 @@
       "eligibilityLimitedTitle": "K dispozici jsou bezplatné modely",
       "eligibilityLimitedDescription": "Váš zůstatek je {{balance}}. Cloud Agent vyžaduje minimálně {{minimum}} k používání všech modelů; modely zdarma a modely BYOK zůstávají dostupné.",
       "limitedAccessModelBlocked": "Vybraný model vyžaduje kredity. Pro spuštění vyberte model zdarma nebo BYOK.",
-      "limitedAccessPinnedModelBlocked": "Tento agent používá placený model. Pro spuštění vyberte model zdarma nebo BYOK, případně jiného agenta."
+      "limitedAccessPinnedModelBlocked": "Tento agent používá placený model. Pro spuštění vyberte model zdarma nebo BYOK, případně jiného agenta.",
+      "githubIdentityHintBody": "Vytvářejte commity pod svou identitou, nikoli jako bot Kilo.",
+      "githubIdentityHintConnect": "Nastavit identitu",
+      "githubIdentityHintDismiss": "Skrýt nápovědu k identitě"
     },
     "environment": {
       "loadingEnvironments": "Načítání prostředí",
@@ -4121,7 +4124,15 @@
         "mcp": "Používat MCP",
         "read": "Číst soubory"
       },
-      "whenToUseLabel": "Kdy tento režim použít"
+      "whenToUseLabel": "Kdy tento režim použít",
+      "builtInLockedHint": "Vestavěné režimy si zachovají svůj název a identifikátor.",
+      "builtInSection": "Vestavěné režimy",
+      "customSection": "Vlastní režimy organizace",
+      "revertAction": "Obnovit výchozí",
+      "revertMessage": "Vestavěná nastavení se vrátí pro všechny v této organizaci. Vlastní trasa zůstane zachována.",
+      "revertTitle": "Obnovit tento režim?",
+      "statusDefault": "Vestavěné výchozí",
+      "statusOverridden": "Přepsáno"
     },
     "groups": {
       "create": "Nová skupina",

@@ -2448,7 +2448,10 @@
       "eligibilityLimitedTitle": "มีโมเดลฟรีให้ใช้งาน",
       "eligibilityLimitedDescription": "ยอดคงเหลือของคุณคือ {{balance}} Cloud Agent ต้องมียอดขั้นต่ำ {{minimum}} เพื่อใช้โมเดลทั้งหมด; โมเดลฟรีและโมเดลแบบ BYOK ยังคงใช้งานได้",
       "limitedAccessModelBlocked": "โมเดลที่เลือกต้องใช้เครดิต เลือกโมเดลฟรีหรือ BYOK เพื่อเริ่มต้น",
-      "limitedAccessPinnedModelBlocked": "เอเจนต์นี้ใช้โมเดลแบบชำระเงิน เลือกโมเดลฟรีหรือ BYOK หรือเอเจนต์อื่นเพื่อเริ่มต้น"
+      "limitedAccessPinnedModelBlocked": "เอเจนต์นี้ใช้โมเดลแบบชำระเงิน เลือกโมเดลฟรีหรือ BYOK หรือเอเจนต์อื่นเพื่อเริ่มต้น",
+      "githubIdentityHintBody": "คอมมิตในชื่อของคุณเองแทนที่จะเป็นบอท Kilo",
+      "githubIdentityHintConnect": "ตั้งค่าตัวตน",
+      "githubIdentityHintDismiss": "ปิดคำแนะนำตัวตน"
     },
     "environment": {
       "loadingEnvironments": "กำลังโหลดสภาพแวดล้อม",
@@ -3912,7 +3915,15 @@
         "mcp": "ใช้ MCP",
         "read": "อ่านไฟล์"
       },
-      "whenToUseLabel": "เมื่อใดควรใช้โหมดนี้"
+      "whenToUseLabel": "เมื่อใดควรใช้โหมดนี้",
+      "builtInLockedHint": "โหมดในตัวจะคงชื่อและตัวระบุไว้",
+      "builtInSection": "โหมดในตัว",
+      "customSection": "โหมดกำหนดเองขององค์กร",
+      "revertAction": "คืนค่าเป็นค่าเริ่มต้น",
+      "revertMessage": "การตั้งค่าในตัวจะกลับมาสำหรับทุกคนในองค์กรนี้ เส้นทางแบบกำหนดเองยังคงอยู่",
+      "revertTitle": "คืนค่าโหมดนี้หรือไม่",
+      "statusDefault": "ค่าเริ่มต้นในตัว",
+      "statusOverridden": "ถูกแทนที่"
     },
     "groups": {
       "create": "กลุ่มใหม่",

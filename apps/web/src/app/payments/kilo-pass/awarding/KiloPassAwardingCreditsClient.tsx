@@ -316,189 +316,182 @@ export function KiloPassAwardingCreditsClient() {
     activateCheckoutHosting.mutate({ sessionId: checkoutSessionId });
   }
 
+  let politeAnnouncement = '';
+  let alertAnnouncement = '';
+  let content: React.ReactNode;
+
   if (checkoutStateIsError) {
-    return (
-      <PageContainer>
-        <div className="flex min-h-[70vh] items-center justify-center">
-          <Card className="w-full max-w-xl">
-            <CardHeader>
-              <CardTitle className="flex items-center gap-2">
-                <AlertTriangle className="h-5 w-5" />
-                Something went wrong
-              </CardTitle>
-            </CardHeader>
-            <CardContent className="grid gap-4">
-              <div className="text-muted-foreground text-sm">
-                We couldn't confirm your subscription status. This is usually temporary.
-              </div>
+    alertAnnouncement = "Something went wrong. We couldn't confirm your subscription status.";
+    content = (
+      <div className="flex min-h-[70vh] items-center justify-center">
+        <Card className="w-full max-w-xl">
+          <CardHeader>
+            <CardTitle className="flex items-center gap-2">
+              <AlertTriangle className="h-5 w-5" />
+              Something went wrong
+            </CardTitle>
+          </CardHeader>
+          <CardContent className="grid gap-4">
+            <div className="text-muted-foreground text-sm">
+              We couldn't confirm your subscription status. This is usually temporary.
+            </div>
 
-              <div className="flex flex-wrap gap-2">
-                <Button
-                  type="button"
-                  disabled={checkoutStateIsFetching}
-                  onClick={() => {
-                    void refetchCheckoutState();
-                  }}
-                >
-                  {checkoutStateIsFetching ? 'Retrying…' : 'Try again'}
-                </Button>
-                <Button
-                  type="button"
-                  variant="outline"
-                  onClick={() => router.replace(fallbackDestination)}
-                >
-                  {fallbackLabel}
-                </Button>
-              </div>
+            <div className="flex flex-wrap gap-2">
+              <Button
+                type="button"
+                disabled={checkoutStateIsFetching}
+                onClick={() => {
+                  void refetchCheckoutState();
+                }}
+              >
+                {checkoutStateIsFetching ? 'Retrying…' : 'Try again'}
+              </Button>
+              <Button
+                type="button"
+                variant="outline"
+                onClick={() => router.replace(fallbackDestination)}
+              >
+                {fallbackLabel}
+              </Button>
+            </div>
 
-              <div className="text-muted-foreground text-sm">
-                If this keeps happening, contact support at{' '}
-                <a href="https://kilo.ai/support" className="text-primary underline">
-                  https://kilo.ai/support
-                </a>
-                .
-              </div>
-            </CardContent>
-          </Card>
-        </div>
-      </PageContainer>
+            <div className="text-muted-foreground text-sm">
+              If this keeps happening, contact support at{' '}
+              <a href="https://kilo.ai/support" className="text-primary underline">
+                https://kilo.ai/support
+              </a>
+              .
+            </div>
+          </CardContent>
+        </Card>
+      </div>
     );
-  }
+  } else if (didTimeout && !isReady) {
+    politeAnnouncement = "Still processing. We haven't finished awarding your credits yet.";
+    content = (
+      <div className="flex min-h-[70vh] items-center justify-center">
+        <Card className="w-full max-w-xl">
+          <CardHeader>
+            <CardTitle className="flex items-center gap-2">
+              <AlertTriangle className="h-5 w-5" />
+              Still processing
+            </CardTitle>
+          </CardHeader>
+          <CardContent className="grid gap-4">
+            <div className="text-muted-foreground text-sm">
+              We haven't finished awarding your credits yet. Your payment may still be processing on
+              Stripe.
+            </div>
 
-  if (didTimeout && !isReady) {
-    return (
-      <PageContainer>
-        <div className="flex min-h-[70vh] items-center justify-center">
-          <Card className="w-full max-w-xl">
-            <CardHeader>
-              <CardTitle className="flex items-center gap-2">
-                <AlertTriangle className="h-5 w-5" />
-                Still processing
-              </CardTitle>
-            </CardHeader>
-            <CardContent className="grid gap-4">
-              <div className="text-muted-foreground text-sm">
-                We haven't finished awarding your credits yet. Your payment may still be processing
-                on Stripe.
-              </div>
+            <div className="flex flex-wrap gap-2">
+              <Button
+                type="button"
+                variant="outline"
+                onClick={() => router.replace(fallbackDestination)}
+              >
+                {fallbackLabel}
+              </Button>
+            </div>
 
-              <div className="flex flex-wrap gap-2">
-                <Button
-                  type="button"
-                  variant="outline"
-                  onClick={() => router.replace(fallbackDestination)}
-                >
-                  {fallbackLabel}
-                </Button>
-              </div>
-
-              <div className="text-muted-foreground text-sm">
-                If your credits don't show up, contact support at{' '}
-                <a href="https://kilo.ai/support" className="text-primary underline">
-                  https://kilo.ai/support
-                </a>
-                .
-              </div>
-            </CardContent>
-          </Card>
-        </div>
-      </PageContainer>
+            <div className="text-muted-foreground text-sm">
+              If your credits don't show up, contact support at{' '}
+              <a href="https://kilo.ai/support" className="text-primary underline">
+                https://kilo.ai/support
+              </a>
+              .
+            </div>
+          </CardContent>
+        </Card>
+      </div>
     );
-  }
-
-  // KiloClaw auto-activation: show progress steps
-  if (isClawAutoActivation) {
-    // Enrollment error: show fallback with manual activation option
+  } else if (isClawAutoActivation) {
+    // KiloClaw auto-activation: show progress steps
     if (hostingRecovery) {
-      return (
-        <PageContainer>
-          <div className="flex min-h-[70vh] items-center justify-center">
-            <Card className="w-full max-w-xl">
-              <CardHeader>
-                <CardTitle className="flex items-center gap-2">
-                  <AlertTriangle className="h-5 w-5" />
-                  {hostingRecovery.title}
-                </CardTitle>
-              </CardHeader>
-              <CardContent className="grid gap-4">
-                <div className="text-muted-foreground text-sm">{hostingRecovery.description}</div>
-                {showWelcomePromoIneligibleNotice ? <WelcomePromoIneligibleNotice /> : null}
-                <div className="flex flex-wrap gap-2">
-                  {hostingRecovery.canRetry ? (
-                    <Button
-                      type="button"
-                      disabled={activateCheckoutHosting.isPending}
-                      onClick={retryCreditFundedHostingActivation}
-                    >
-                      {activateCheckoutHosting.isPending
-                        ? 'Retrying credit activation…'
-                        : 'Retry credit-funded activation'}
-                    </Button>
-                  ) : null}
-                  {hostingRecovery.destination && hostingRecovery.destinationLabel ? (
-                    <Button
-                      type="button"
-                      variant={hostingRecovery.canRetry ? 'outline' : 'default'}
-                      onClick={() => {
-                        if (hostingRecovery.destination) {
-                          router.replace(hostingRecovery.destination);
-                        }
-                      }}
-                    >
-                      {hostingRecovery.destinationLabel}
-                    </Button>
-                  ) : null}
-                </div>
-                {hostingRecovery.showSupport ? (
-                  <div className="text-muted-foreground text-sm">
-                    If this keeps happening, contact support at{' '}
-                    <a href="https://kilo.ai/support" className="text-primary underline">
-                      https://kilo.ai/support
-                    </a>
-                    .
-                  </div>
-                ) : null}
-              </CardContent>
-            </Card>
-          </div>
-        </PageContainer>
-      );
-    }
-
-    // Activation complete
-    if (activationStep === 'done') {
-      const secondsToShow = redirectSecondsRemaining ?? REDIRECT_SECONDS;
-      return (
-        <PageContainer>
-          <div className="flex min-h-[70vh] items-center justify-center">
-            <Card className="w-full max-w-xl">
-              <CardHeader>
-                <CardTitle className="flex items-center gap-2">
-                  <CheckCircle2 className="h-5 w-5 text-green-500" />
-                  Hosting activated
-                </CardTitle>
-              </CardHeader>
-              <CardContent className="grid gap-4">
-                <ActivationSteps current="done" />
-                {showWelcomePromoIneligibleNotice ? <WelcomePromoIneligibleNotice /> : null}
-                <div className="flex flex-wrap items-center gap-3">
-                  <Button type="button" onClick={() => router.replace('/claw')}>
-                    Continue to KiloClaw
+      // Enrollment error: show fallback with manual activation option
+      alertAnnouncement = `${hostingRecovery.title}. ${hostingRecovery.description}`;
+      content = (
+        <div className="flex min-h-[70vh] items-center justify-center">
+          <Card className="w-full max-w-xl">
+            <CardHeader>
+              <CardTitle className="flex items-center gap-2">
+                <AlertTriangle className="h-5 w-5" />
+                {hostingRecovery.title}
+              </CardTitle>
+            </CardHeader>
+            <CardContent className="grid gap-4">
+              <div className="text-muted-foreground text-sm">{hostingRecovery.description}</div>
+              {showWelcomePromoIneligibleNotice ? <WelcomePromoIneligibleNotice /> : null}
+              <div className="flex flex-wrap gap-2">
+                {hostingRecovery.canRetry ? (
+                  <Button
+                    type="button"
+                    disabled={activateCheckoutHosting.isPending}
+                    onClick={retryCreditFundedHostingActivation}
+                  >
+                    {activateCheckoutHosting.isPending
+                      ? 'Retrying credit activation…'
+                      : 'Retry credit-funded activation'}
                   </Button>
-                  <div className="text-muted-foreground text-sm">
-                    Redirecting in {secondsToShow} seconds.
-                  </div>
+                ) : null}
+                {hostingRecovery.destination && hostingRecovery.destinationLabel ? (
+                  <Button
+                    type="button"
+                    variant={hostingRecovery.canRetry ? 'outline' : 'default'}
+                    onClick={() => {
+                      if (hostingRecovery.destination) {
+                        router.replace(hostingRecovery.destination);
+                      }
+                    }}
+                  >
+                    {hostingRecovery.destinationLabel}
+                  </Button>
+                ) : null}
+              </div>
+              {hostingRecovery.showSupport ? (
+                <div className="text-muted-foreground text-sm">
+                  If this keeps happening, contact support at{' '}
+                  <a href="https://kilo.ai/support" className="text-primary underline">
+                    https://kilo.ai/support
+                  </a>
+                  .
                 </div>
-              </CardContent>
-            </Card>
-          </div>
-        </PageContainer>
+              ) : null}
+            </CardContent>
+          </Card>
+        </div>
       );
-    }
-
-    // In-progress activation steps
-    return (
-      <PageContainer>
+    } else if (activationStep === 'done') {
+      // Activation complete
+      const secondsToShow = redirectSecondsRemaining ?? REDIRECT_SECONDS;
+      politeAnnouncement = `Hosting activated. Redirecting in ${REDIRECT_SECONDS} seconds.`;
+      content = (
+        <div className="flex min-h-[70vh] items-center justify-center">
+          <Card className="w-full max-w-xl">
+            <CardHeader>
+              <CardTitle className="flex items-center gap-2">
+                <CheckCircle2 className="h-5 w-5 text-green-500" />
+                Hosting activated
+              </CardTitle>
+            </CardHeader>
+            <CardContent className="grid gap-4">
+              <ActivationSteps current="done" />
+              {showWelcomePromoIneligibleNotice ? <WelcomePromoIneligibleNotice /> : null}
+              <div className="flex flex-wrap items-center gap-3">
+                <Button type="button" onClick={() => router.replace('/claw')}>
+                  Continue to KiloClaw
+                </Button>
+                <div className="text-muted-foreground text-sm">
+                  Redirecting in {secondsToShow} seconds.
+                </div>
+              </div>
+            </CardContent>
+          </Card>
+        </div>
+      );
+    } else {
+      // In-progress activation steps
+      politeAnnouncement = 'Setting up your hosting';
+      content = (
         <div className="flex min-h-[70vh] items-center justify-center">
           <Card className="w-full max-w-xl">
             <CardHeader>
@@ -512,59 +505,65 @@ export function KiloPassAwardingCreditsClient() {
             </CardContent>
           </Card>
         </div>
-      </PageContainer>
-    );
-  }
-
-  // Standard (non-KiloClaw) flow: credits awarded
-  if (isReady) {
+      );
+    }
+  } else if (isReady) {
+    // Standard (non-KiloClaw) flow: credits awarded
     const secondsToShow = redirectSecondsRemaining ?? REDIRECT_SECONDS;
+    politeAnnouncement = `Credits awarded. Redirecting to profile in ${REDIRECT_SECONDS} seconds.`;
+    content = (
+      <div className="flex min-h-[70vh] items-center justify-center">
+        <Card className="w-full max-w-xl">
+          <CardHeader>
+            <CardTitle className="flex items-center gap-2">
+              <CheckCircle2 className="h-5 w-5" />
+              Credits awarded
+            </CardTitle>
+          </CardHeader>
+          <CardContent className="grid gap-4">
+            <div className="text-muted-foreground text-sm">
+              Your Kilo Pass is active and your credits are ready.
+            </div>
 
-    return (
-      <PageContainer>
-        <div className="flex min-h-[70vh] items-center justify-center">
-          <Card className="w-full max-w-xl">
-            <CardHeader>
-              <CardTitle className="flex items-center gap-2">
-                <CheckCircle2 className="h-5 w-5" />
-                Credits awarded
-              </CardTitle>
-            </CardHeader>
-            <CardContent className="grid gap-4">
+            {showWelcomePromoIneligibleNotice ? <WelcomePromoIneligibleNotice /> : null}
+
+            <div className="flex flex-wrap items-center gap-3">
+              <Button type="button" onClick={() => router.replace('/profile')}>
+                Continue to profile
+              </Button>
               <div className="text-muted-foreground text-sm">
-                Your Kilo Pass is active and your credits are ready.
+                Redirecting to profile in {secondsToShow} seconds.
               </div>
-
-              {showWelcomePromoIneligibleNotice ? <WelcomePromoIneligibleNotice /> : null}
-
-              <div className="flex flex-wrap items-center gap-3">
-                <Button type="button" onClick={() => router.replace('/profile')}>
-                  Continue to profile
-                </Button>
-                <div className="text-muted-foreground text-sm">
-                  Redirecting to profile in {secondsToShow} seconds.
-                </div>
-              </div>
-            </CardContent>
-          </Card>
-        </div>
-      </PageContainer>
+            </div>
+          </CardContent>
+        </Card>
+      </div>
     );
-  }
+  } else {
+    const loaderTitle = hasSubscription ? 'Awarding your credits' : 'Finalizing your subscription';
+    const loaderDescription = hasSubscription
+      ? 'This can take a few seconds while we confirm payment and issue credits.'
+      : 'This can take a few seconds while Stripe confirms your checkout.';
 
-  const loaderTitle = hasSubscription ? 'Awarding your credits' : 'Finalizing your subscription';
-  const loaderDescription = hasSubscription
-    ? 'This can take a few seconds while we confirm payment and issue credits.'
-    : 'This can take a few seconds while Stripe confirms your checkout.';
-
-  return (
-    <PageContainer>
+    content = (
       <div className="flex min-h-screen flex-col items-center justify-center gap-6">
         <BigLoader title={loaderTitle} />
         <div className="text-muted-foreground max-w-xl text-center text-sm">
           {loaderDescription}
         </div>
       </div>
+    );
+  }
+
+  return (
+    <PageContainer>
+      <div role="status" aria-live="polite" aria-atomic="true" className="sr-only">
+        {politeAnnouncement}
+      </div>
+      <div role="alert" aria-atomic="true" className="sr-only">
+        {alertAnnouncement}
+      </div>
+      {content}
     </PageContainer>
   );
 }

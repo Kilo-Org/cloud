@@ -2496,7 +2496,10 @@
       "eligibilityLimitedTitle": "Gratis modeller tilgængelige",
       "eligibilityLimitedDescription": "Din saldo er {{balance}}. Cloud Agent kræver mindst {{minimum}} for at bruge alle modeller; gratis og BYOK-modeller er fortsat tilgængelige.",
       "limitedAccessModelBlocked": "Den valgte model kræver kreditter. Vælg en gratis eller BYOK-model for at starte.",
-      "limitedAccessPinnedModelBlocked": "Denne agent bruger en betalt model. Vælg en gratis eller BYOK-model eller en anden agent for at starte."
+      "limitedAccessPinnedModelBlocked": "Denne agent bruger en betalt model. Vælg en gratis eller BYOK-model eller en anden agent for at starte.",
+      "githubIdentityHintBody": "Foretag commit som dig selv i stedet for Kilo-botten.",
+      "githubIdentityHintConnect": "Opsæt identitet",
+      "githubIdentityHintDismiss": "Luk identitetstip"
     },
     "environment": {
       "loadingEnvironments": "Indlæser miljøer",
@@ -3977,7 +3980,15 @@
         "mcp": "Brug MCP",
         "read": "Læs filer"
       },
-      "whenToUseLabel": "Hvornår skal denne tilstand bruges"
+      "whenToUseLabel": "Hvornår skal denne tilstand bruges",
+      "builtInLockedHint": "Indbyggede tilstande beholder deres navn og identifikator.",
+      "builtInSection": "Indbyggede tilstande",
+      "customSection": "Brugerdefinerede organisationstilstande",
+      "revertAction": "Gendan standard",
+      "revertMessage": "De indbyggede indstillinger gendannes for alle i denne organisation. Den brugerdefinerede rute bevares.",
+      "revertTitle": "Gendan denne tilstand?",
+      "statusDefault": "Indbygget standard",
+      "statusOverridden": "Tilsidesat"
     },
     "groups": {
       "create": "Ny gruppe",

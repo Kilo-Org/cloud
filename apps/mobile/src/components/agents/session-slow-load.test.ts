@@ -175,6 +175,27 @@ describe('useSessionSlowLoadPhase', () => {
     probe.unmount();
   });
 
+  it('restarts the grace period when a new open begins while stalled', async () => {
+    let input: SessionSlowLoadPhaseInput = { ...STALLED, openStartedAt: 0 };
+    const probe = await renderPhaseHook(() => input);
+    act(() => {
+      vi.advanceTimersByTime(SESSION_SLOW_LOAD_MS);
+    });
+    expect(probe.phase()).toBe('slow');
+    input = { ...STALLED, openStartedAt: SESSION_SLOW_LOAD_MS };
+    probe.rerender();
+    expect(probe.phase()).toBe('loading');
+    act(() => {
+      vi.advanceTimersByTime(SESSION_SLOW_LOAD_MS - 1);
+    });
+    expect(probe.phase()).toBe('loading');
+    act(() => {
+      vi.advanceTimersByTime(1);
+    });
+    expect(probe.phase()).toBe('slow');
+    probe.unmount();
+  });
+
   it('clears the pending threshold when content arrives', async () => {
     let input: SessionSlowLoadPhaseInput = STALLED;
     const probe = await renderPhaseHook(() => input);

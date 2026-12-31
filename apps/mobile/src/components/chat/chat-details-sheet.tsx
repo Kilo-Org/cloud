@@ -26,16 +26,11 @@ import { formatDate, formatPercent } from '@/lib/format';
 import { thinkingEffortLabel } from '@/lib/hooks/use-available-models';
 import { type SessionModelOption } from '@/lib/hooks/use-session-model-options';
 import { SCREEN_BODY_CLASS } from '@/lib/layout';
+import { type SessionContextInfo } from '@/lib/session-context-info';
 import { cn, parseTimestamp } from '@/lib/utils';
 
 import { backendLabel, modelCostLabel, ModelsSection, ToolsSection } from './chat-details-sections';
-import {
-  chatContextInfo,
-  type ChatCost,
-  chatCost,
-  chatModelUsages,
-  modelNameOf,
-} from './chat-details-state';
+import { type ChatCost, type ChatModelUsage, modelNameOf } from './chat-details-state';
 import { type McpSettings } from './mcp-settings-sheet';
 
 type ChatDetailsSheetProps = {
@@ -48,6 +43,9 @@ type ChatDetailsSheetProps = {
   backends: readonly StoredChatBackend[];
   mcp: McpSettings;
   organizationId?: string;
+  info: SessionContextInfo | undefined;
+  usages: readonly ChatModelUsage[];
+  cost: ChatCost;
 };
 
 const SHEET_RING_SIZE = 96;
@@ -109,15 +107,15 @@ function ChatDetailsSheetBody({
   mcp,
   organizationId,
   onDismiss,
+  info,
+  usages,
+  cost,
 }: Readonly<ChatDetailsSheetProps & { onDismiss: () => void }>) {
   const { t } = useTranslation();
   const insets = useSafeAreaInsets();
   const imagesSupported = useTargetSupportsImages(model, organizationId);
-  const info = chatContextInfo(model, record.prompted, modelOptions);
   const content = getContextSheetContent(info, null);
   const tone = getContextTone(info?.percentage);
-  const usages = chatModelUsages(record.usage, modelOptions);
-  const cost = chatCost(usages.map(one => one.cost));
   const costNote = chatCostNote(cost, t);
   const total = totalUsage(record.usage);
   const onDevice =

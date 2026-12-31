@@ -1,7 +1,7 @@
 import { AlertCircle, Share, X } from '@/components/ui/icons';
 import { useCallback, useEffect, useState } from 'react';
 import { useTranslation } from 'react-i18next';
-import { type LayoutChangeEvent, Platform, Pressable, View } from 'react-native';
+import { type LayoutChangeEvent, Pressable, View } from 'react-native';
 import { GestureHandlerRootView } from 'react-native-gesture-handler';
 import { useSafeAreaInsets } from 'react-native-safe-area-context';
 import { useSideInsetStyle } from '@/lib/screen-insets';
@@ -13,6 +13,7 @@ import { StateSurface } from '@/components/centered-state-surface';
 import { AccessibleStatus } from '@/components/ui/accessible-status';
 import { Image } from '@/components/ui/image';
 import { Sheet } from '@/components/ui/sheet';
+import { useFullWindowSheetTopInset } from '@/lib/form-sheet';
 import { useThemeColors } from '@/lib/hooks/use-theme-colors';
 
 /**
@@ -57,11 +58,9 @@ export function ImageViewer({
   onShare,
 }: ImageViewerProps) {
   const colors = useThemeColors();
-  const insets = useSafeAreaInsets();
+  const { bottom: bottomInset } = useSafeAreaInsets();
   const { t } = useTranslation();
-  // iOS presents the sheet below the status bar; Android expands it over the
-  // status bar, so only Android pads the header by the top inset.
-  const headerTopInset = Platform.OS === 'ios' ? 0 : insets.top;
+  const headerTopInset = useFullWindowSheetTopInset();
 
   // Landscape side safe areas (notch/Dynamic Island, Android cutouts) shift the
   // header row off the sensor on this full-screen modal. They go on an inner
@@ -112,6 +111,7 @@ export function ImageViewer({
     <Sheet
       visible={visible}
       onClose={onClose}
+      contentOwnsTopInset
       snapPoints={VIEWER_SNAP_POINTS}
       showHandle={false}
       background={colors.background}
@@ -194,7 +194,7 @@ export function ImageViewer({
         {shareError ? (
           <View
             className="absolute inset-x-0 items-center px-6"
-            style={{ bottom: insets.bottom + 16 }}
+            style={{ bottom: bottomInset + 16 }}
           >
             <View className="rounded-md bg-neutral-900/90 px-4 py-2 dark:bg-neutral-100/90">
               <AccessibleStatus

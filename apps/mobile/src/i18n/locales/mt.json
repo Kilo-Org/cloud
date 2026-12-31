@@ -2655,7 +2655,10 @@
       "eligibilityLimitedTitle": "Mudelli b'xejn disponibbli",
       "eligibilityLimitedDescription": "Il-bilanċ tiegħek huwa {{balance}}. Cloud Agent jeħtieġ minimu ta' {{minimum}} biex juża l-mudelli kollha; il-mudelli b'xejn u l-mudelli BYOK jibqgħu disponibbli.",
       "limitedAccessModelBlocked": "Il-mudell magħżul jeħtieġ krediti. Agħżel mudell b'xejn jew BYOK biex tibda.",
-      "limitedAccessPinnedModelBlocked": "Dan l-aġent juża mudell imħallas. Agħżel mudell b'xejn jew BYOK jew aġent ieħor biex tibda."
+      "limitedAccessPinnedModelBlocked": "Dan l-aġent juża mudell imħallas. Agħżel mudell b'xejn jew BYOK jew aġent ieħor biex tibda.",
+      "githubIdentityHintBody": "Irrèġistra bħala int stess minflok il-bot ta' Kilo.",
+      "githubIdentityHintConnect": "Issettja l-identità",
+      "githubIdentityHintDismiss": "Warrab il-parir tal-identità"
     },
     "environment": {
       "loadingEnvironments": "Qed jitgħabbew l-ambjenti",
@@ -4193,7 +4196,15 @@
         "mcp": "Uża MCP",
         "read": "Aqra fajls"
       },
-      "whenToUseLabel": "Meta tuża dan il-mod"
+      "whenToUseLabel": "Meta tuża dan il-mod",
+      "builtInLockedHint": "Il-modi integrati jżommu isimhom u l-identifikatur tagħhom.",
+      "builtInSection": "Modi integrati",
+      "customSection": "Modi personalizzati tal-organizzazzjoni",
+      "revertAction": "Irreġġa' lura għall-default",
+      "revertMessage": "Is-settings integrati jerġgħu lura għal kulħadd f'din l-organizzazzjoni. Ir-rotta personalizzata tinżamm.",
+      "revertTitle": "Irreġġa' lura dan il-mod?",
+      "statusDefault": "Default integrat",
+      "statusOverridden": "Mibdul"
     },
     "groups": {
       "create": "Grupp ġdid",

@@ -2496,7 +2496,10 @@
       "eligibilityLimitedTitle": "უფასო მოდელები ხელმისაწვდომია",
       "eligibilityLimitedDescription": "თქვენი ბალანსია {{balance}}. ყველა მოდელის გამოსაყენებლად Cloud Agent-ს მინიმუმ {{minimum}} სჭირდება; უფასო და საკუთარი გასაღების მქონე მოდელები ხელმისაწვდომი რჩება.",
       "limitedAccessModelBlocked": "არჩეულ მოდელს კრედიტები სჭირდება. დასაწყებად აირჩიეთ უფასო ან BYOK მოდელი.",
-      "limitedAccessPinnedModelBlocked": "ეს აგენტი ფასიან მოდელს იყენებს. დასაწყებად აირჩიეთ უფასო ან BYOK მოდელი, ან სხვა აგენტი."
+      "limitedAccessPinnedModelBlocked": "ეს აგენტი ფასიან მოდელს იყენებს. დასაწყებად აირჩიეთ უფასო ან BYOK მოდელი, ან სხვა აგენტი.",
+      "githubIdentityHintBody": "გააკეთეთ კომიტი საკუთარი სახელით, Kilo ბოტის ნაცვლად.",
+      "githubIdentityHintConnect": "იდენტობის დაყენება",
+      "githubIdentityHintDismiss": "იდენტობის მინიშნების დახურვა"
     },
     "environment": {
       "loadingEnvironments": "გარემოები იტვირთება",
@@ -3977,7 +3980,15 @@
         "mcp": "MCP-ის გამოყენება",
         "read": "ფაილების კითხვა"
       },
-      "whenToUseLabel": "როდის გამოვიყენოთ ეს რეჟიმი"
+      "whenToUseLabel": "როდის გამოვიყენოთ ეს რეჟიმი",
+      "builtInLockedHint": "ჩაშენებული რეჟიმები ინარჩუნებენ სახელსა და იდენტიფიკატორს.",
+      "builtInSection": "ჩაშენებული რეჟიმები",
+      "customSection": "ორგანიზაციის მორგებული რეჟიმები",
+      "revertAction": "ნაგულისხმევზე დაბრუნება",
+      "revertMessage": "ჩაშენებული პარამეტრები ამ ორგანიზაციის ყველასთვის აღდგება. მორგებული მარშრუტი შენარჩუნდება.",
+      "revertTitle": "დავაბრუნოთ ეს რეჟიმი?",
+      "statusDefault": "ჩაშენებული ნაგულისხმევი",
+      "statusOverridden": "გადაფარული"
     },
     "groups": {
       "create": "ახალი ჯგუფი",

@@ -2602,7 +2602,10 @@
       "eligibilityLimitedTitle": "Brezplačni modeli so na voljo",
       "eligibilityLimitedDescription": "Tvoje stanje je {{balance}}. Cloud Agent potrebuje najmanj {{minimum}} za uporabo vseh modelov; brezplačni modeli in modeli z lastnim ključem ostanejo na voljo.",
       "limitedAccessModelBlocked": "Izbrani model potrebuje kredite. Za začetek izberi brezplačen model ali model z lastnim ključem.",
-      "limitedAccessPinnedModelBlocked": "Ta agent uporablja plačljiv model. Za začetek izberi brezplačen model, model z lastnim ključem ali drugega agenta."
+      "limitedAccessPinnedModelBlocked": "Ta agent uporablja plačljiv model. Za začetek izberi brezplačen model, model z lastnim ključem ali drugega agenta.",
+      "githubIdentityHintBody": "Uveljavi pod svojim imenom namesto kot bot Kilo.",
+      "githubIdentityHintConnect": "Nastavi identiteto",
+      "githubIdentityHintDismiss": "Opusti namig o identiteti"
     },
     "environment": {
       "loadingEnvironments": "Nalaganje okolij",
@@ -4121,7 +4124,15 @@
         "mcp": "Uporabi MCP",
         "read": "Beri datoteke"
       },
-      "whenToUseLabel": "Kdaj uporabiti ta način"
+      "whenToUseLabel": "Kdaj uporabiti ta način",
+      "builtInLockedHint": "Vgrajeni načini ohranijo svoje ime in identifikator.",
+      "builtInSection": "Vgrajeni načini",
+      "customSection": "Načini po meri organizacije",
+      "revertAction": "Povrni na privzeto",
+      "revertMessage": "Vgrajene nastavitve se povrnejo za vse v tej organizaciji. Pot po meri se ohrani.",
+      "revertTitle": "Povrniti ta način?",
+      "statusDefault": "Vgrajeno privzeto",
+      "statusOverridden": "Povozjeno"
     },
     "groups": {
       "create": "Nova skupina",

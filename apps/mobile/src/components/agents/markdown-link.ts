@@ -3,11 +3,7 @@ import { type AccessibilityActionInfo } from 'react-native';
 
 import { i18n } from '@/i18n';
 
-const URL_HOST_PATTERN = /^[a-z][a-z\d+.-]*:\/\/([^/?#]+)/i;
-
-function getUrlHost(href: string): string | null {
-  return URL_HOST_PATTERN.exec(href)?.[1] ?? null;
-}
+import { formatLinkHost } from './markdown-link-url';
 
 /** Accessible label for a markdown link: explicit title, else visible link text, else the URL host. */
 export function resolveLinkAccessibilityLabel(
@@ -21,7 +17,11 @@ export function resolveLinkAccessibilityLabel(
   if (!Array.isArray(children) && children.trim()) {
     return children.trim();
   }
-  return getUrlHost(href) ?? href;
+  const host = formatLinkHost(href);
+  if (host) {
+    return host;
+  }
+  return href;
 }
 
 export function getLinkAccessibilityActions(

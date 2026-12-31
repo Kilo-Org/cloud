@@ -46,8 +46,8 @@ import Animated, {
 } from 'react-native-reanimated';
 import { usePreventRemove } from 'expo-router';
 import { useSafeAreaInsets } from 'react-native-safe-area-context';
-import { toast } from 'sonner-native';
 
+import { announcingToast } from '@/lib/a11y/announcing-toast';
 import { useLiveFontScale } from '@/lib/font-scale/system-font-scale-context';
 import { i18n } from '@/i18n';
 import { AttachmentPreviewStrip } from '@/components/agents/attachment-preview-strip';
@@ -90,7 +90,10 @@ import {
   ChatComposerMeasure,
   type ChatComposerMeasureHandle,
 } from '@/components/agents/chat-composer-measure';
-import { resolveChatComposerControlState } from '@/components/agents/chat-composer-input-state';
+import {
+  isChatComposerControlLocked,
+  resolveChatComposerControlState,
+} from '@/components/agents/chat-composer-input-state';
 import { useReturnSendsMessagePreference } from '@/lib/hooks/use-return-sends-message-preference';
 import { selectReducedMotionEntrance, useMotionPolicy } from '@/lib/a11y/motion';
 import {
@@ -758,8 +761,7 @@ export function ChatComposer({
   // `isStreaming` is intentionally NOT a composer gate (see
   // `chat-composer-input-state.ts`); the user must remain able to type and
   // send while the agent runs.
-  const toolbarDisabled = disabled || sendDisabled || isSending;
-  const voiceDisabled = toolbarDisabled;
+  const voiceDisabled = isChatComposerControlLocked(disabled, sendDisabled, isSending);
 
   // One place text is written into the live input from an external caller
   // (slash-command select, Retry / Copy to composer). Sets text, selection,
@@ -1052,7 +1054,9 @@ export function ChatComposer({
       });
     },
     onFailure: reason => {
-      toast.error(clipboardPasteFailureMessage(reason) ?? describeClassificationFailure(reason));
+      announcingToast.error(
+        clipboardPasteFailureMessage(reason) ?? describeClassificationFailure(reason)
+      );
     },
     maxBytes: AGENT_ATTACHMENT_MAX_BYTES,
   });
@@ -1259,19 +1263,17 @@ export function ChatComposer({
     ).length;
     if (
       (trimmed.length === 0 && sendableAttachmentsCount === 0) ||
-      disabled ||
-      sendDisabled ||
-      isSending
+      isChatComposerControlLocked(disabled, sendDisabled, isSending)
     ) {
       return;
     }
     if (upload.hasFailedAttachments) {
-      toast.error(i18n.t('agentChat.composer.removeFailedAttachments'));
+      announcingToast.error(i18n.t('agentChat.composer.removeFailedAttachments'));
       return;
     }
     // The model changed after the images were attached, to one that reads none.
     if (!attachmentsEnabled && attachmentDelivery === 'local' && upload.attachments.length > 0) {
-      toast.error(i18n.t('agentChat.composer.modelCannotReadImages'));
+      announcingToast.error(i18n.t('agentChat.composer.modelCannotReadImages'));
       return;
     }
 
@@ -1331,7 +1333,7 @@ export function ChatComposer({
           // by `hasFailedAttachments`, and an upload failure already toasted in
           // `startUpload`.
           if (upload.isUploading) {
-            toast.error(i18n.t('agentChat.composer.waitForUploads'));
+            announcingToast.error(i18n.t('agentChat.composer.waitForUploads'));
           }
           return;
         }

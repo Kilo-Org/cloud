@@ -2496,7 +2496,10 @@
       "eligibilityLimitedTitle": "وړیا ماډلونه شتون لري",
       "eligibilityLimitedDescription": "ستاسو بیلانس {{balance}} دی. Cloud Agent د ټولو ماډلونو کارولو لپاره لږ تر لږه {{minimum}} غواړي؛ وړیا او BYOK ماډلونه لاهم شتون لري.",
       "limitedAccessModelBlocked": "ټاکل شوی ماډل کریډیټ غواړي. د پیل لپاره وړیا یا BYOK ماډل وټاکئ.",
-      "limitedAccessPinnedModelBlocked": "دا ایجنټ یو تادیه شوی ماډل کاروي. د پیل لپاره وړیا یا BYOK ماډل یا بل ایجنټ وټاکئ."
+      "limitedAccessPinnedModelBlocked": "دا ایجنټ یو تادیه شوی ماډل کاروي. د پیل لپاره وړیا یا BYOK ماډل یا بل ایجنټ وټاکئ.",
+      "githubIdentityHintBody": "د Kilo بوټ پر ځای په خپل نوم کمیټ وکړئ.",
+      "githubIdentityHintConnect": "پیژندنه تنظیم کړئ",
+      "githubIdentityHintDismiss": "د پیژندنې نښه بند کړئ"
     },
     "environment": {
       "loadingEnvironments": "چاپېریالونه بارېږي",
@@ -3977,7 +3980,15 @@
         "mcp": "MCP وکاروئ",
         "read": "فایلونه ولولئ"
       },
-      "whenToUseLabel": "دا حالت کله وکاروئ"
+      "whenToUseLabel": "دا حالت کله وکاروئ",
+      "builtInLockedHint": "داخلي حالتونه خپل نوم او پېژندونکی ساتي.",
+      "builtInSection": "داخلي حالتونه",
+      "customSection": "د سازمان ځانګړي حالتونه",
+      "revertAction": "اصلي حالت ته بیرته راګرځول",
+      "revertMessage": "داخلي تنظیمات د دې سازمان هر چا ته بیرته راځي. ځانګړی مسیر ساتل کېږي.",
+      "revertTitle": "دا حالت بیرته راوګرځو؟",
+      "statusDefault": "داخلي اصلي حالت",
+      "statusOverridden": "بدل شوی"
     },
     "groups": {
       "create": "نوې ډله",

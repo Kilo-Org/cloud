@@ -1,10 +1,12 @@
-/**
- * The transfer progress sink, split out of `gguf-downloads.ts` so the store keeps
- * the download's lifecycle and this module keeps what one byte report may change.
- */
+/** The transfer progress sink: the store owns lifecycle, this module owns byte reports. */
 
 import { type GgufStorage, STORAGE_HEADROOM_BYTES } from './gguf-records';
 import { type GgufActiveDownload as Active, currentTransfer } from './gguf-transfers';
+
+function acceptsProgress(download: Active): boolean {
+  const { state } = download;
+  return state === 'downloading' || state === 'pausing' || state === 'resuming';
+}
 
 /** The byte counts a native transfer reports. */
 type TransferProgress = { readonly bytesWritten: number; readonly totalBytes: number };
@@ -29,8 +31,8 @@ type GgufProgressReporter = {
 
 /**
  * Build the progress handler. A report is accepted only for the download that is
- * still active and still downloading, and a first stated length that does not fit
- * on the device ends the transfer rather than filling the disk.
+ * still active and still accepting bytes, and a first stated length that does not
+ * fit on the device ends the transfer rather than filling the disk.
  *
  * Native callbacks can arrive far faster than a view can render, so progress is
  * published on a leading edge and then at most once per interval with the latest
@@ -65,7 +67,7 @@ export function createProgressReporter(input: ProgressReporterInput): GgufProgre
           !flush ||
           latest === undefined ||
           input.activeDownload() !== latest ||
-          latest.phase !== 'downloading'
+          !acceptsProgress(latest)
         ) {
           return;
         }
@@ -90,12 +92,14 @@ export function createProgressReporter(input: ProgressReporterInput): GgufProgre
         if (
           current === undefined ||
           input.activeDownload() !== current ||
-          current.phase !== 'downloading'
+          !acceptsProgress(current)
         ) {
           return;
         }
         // Bytes arriving after a resume mean the server accepted it.
-        current.resuming = false;
+        if (current.state === 'resuming') {
+          current.state = 'downloading';
+        }
         const { expected } = currentTransfer(current);
         const firstLength = current.total <= 0 && progress.totalBytes > 0;
         current.written = progress.bytesWritten;
@@ -103,7 +107,7 @@ export function createProgressReporter(input: ProgressReporterInput): GgufProgre
         if (firstLength && expected === undefined) {
           const room = input.storage.freeBytes();
           if (room < current.total - current.written + STORAGE_HEADROOM_BYTES) {
-            current.stop = 'space';
+            current.state = 'low-space';
             cancel();
             current.task.cancel();
             return;

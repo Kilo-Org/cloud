@@ -1,7 +1,7 @@
 /* eslint-disable max-lines -- one hook owns section CRUD, optimistic toggle/reorder bursts, and invalidation contracts */
 import { useMutation, useQueryClient } from '@tanstack/react-query';
-import { toast } from 'sonner-native';
 
+import { announcingToast } from '@/lib/a11y/announcing-toast';
 import { agentProfileMutationErrorMessage } from '@/lib/agent-profile-error-copy';
 import { currentAuthEpoch, isCurrentAuthEpoch } from '@/lib/auth/auth-epoch';
 import {
@@ -11,8 +11,12 @@ import {
   invalidateAgentProfileSection,
   invalidateAgentProfileSectionToggle,
   invalidateAgentProfileSummary,
+  markOptimisticBurstDirty,
   type OptimisticMutationContext,
   rollbackOptimisticMutation,
+  scopedMutationKey,
+  settleOptimisticBurst,
+  trackOptimisticBurst,
   withOrganization,
   withRowEnabled,
 } from '@/lib/hooks/agent-profile-mutation-helpers';
@@ -31,34 +35,11 @@ import { useTRPC } from '@/lib/trpc';
 const MCP_MUTATION_KEY = 'agentProfiles:mcp';
 const KILO_COMMAND_MUTATION_KEY = 'agentProfiles:kiloCommand';
 
-/** In-flight optimistic section writes for one profile region. */
-type SectionToggleBurst = {
-  epoch: number;
-  pending: Set<number>;
-  dirty: boolean;
-};
-
 type SectionToggleContext = OptimisticMutationContext & {
   mutationKey: string;
   epoch: number;
   section: AgentProfileSection;
 };
-
-/**
- * Shared across mounted hook instances so a failure in one instance's burst
- * still reaches the latest mutation's reconciliation in another. Keys include
- * the account epoch (on the burst), organization, profile, and mutation region
- * so unrelated profiles or accounts never coalesce into one reconciliation.
- */
-const sectionToggleBursts = new Map<string, SectionToggleBurst>();
-
-function sectionMutationKey(
-  mutationKeyBase: string,
-  organizationId: string | undefined,
-  profileId: string
-): string {
-  return `${mutationKeyBase}:${organizationId ?? 'personal'}:${profileId}`;
-}
 
 /**
  * Reorder the local kilo commands to match `orderedIds`. Ids the server no
@@ -120,23 +101,18 @@ export function useAgentProfileSectionMutations(organizationId?: string) {
     });
   };
   const toastError = (error: { message: string }) => {
-    toast.error(agentProfileMutationErrorMessage(error.message));
+    announcingToast.error(agentProfileMutationErrorMessage(error.message));
   };
   /** Settles one optimistic write and reconciles the region once it drains dirty. */
   const settleSectionToggle = (context: SectionToggleContext, variables: { profileId: string }) => {
-    const burst = sectionToggleBursts.get(context.mutationKey);
-    if (!burst || burst.epoch !== context.epoch) {
-      return;
-    }
-    burst.pending.delete(context.generation);
-    if (burst.pending.size > 0) {
-      return;
-    }
-    sectionToggleBursts.delete(context.mutationKey);
-    if (!burst.dirty || !isCurrentAuthEpoch(context.epoch)) {
-      return;
-    }
-    invalidateToggle(context.section, variables.profileId);
+    settleOptimisticBurst({
+      mutationKey: context.mutationKey,
+      generation: context.generation,
+      epoch: context.epoch,
+      onDirty: () => {
+        invalidateToggle(context.section, variables.profileId);
+      },
+    });
   };
   const handleSectionToggleError = (
     error: { message: string },
@@ -151,10 +127,10 @@ export function useAgentProfileSectionMutations(organizationId?: string) {
         // toggle key), and an ambiguous failure may have committed
         // server-side. Reconcile with server truth instead of trusting the
         // rollback alone.
-        const burst = sectionToggleBursts.get(context.mutationKey);
-        if (burst?.epoch === context.epoch) {
-          burst.dirty = true;
-        } else if (isCurrentAuthEpoch(context.epoch)) {
+        if (
+          !markOptimisticBurstDirty(context.mutationKey, context.epoch) &&
+          isCurrentAuthEpoch(context.epoch)
+        ) {
           invalidateToggle(context.section, variables.profileId);
         }
       } else if (isLatestMutationGenerationForAccount(context.mutationKey, context.generation)) {
@@ -164,10 +140,7 @@ export function useAgentProfileSectionMutations(organizationId?: string) {
       } else if (isCurrentAuthEpoch(context.epoch)) {
         // A newer write for the same region owns the cache; mark the burst
         // dirty so the latest generation reconciles when it settles.
-        const burst = sectionToggleBursts.get(context.mutationKey);
-        if (burst?.epoch === context.epoch) {
-          burst.dirty = true;
-        }
+        markOptimisticBurstDirty(context.mutationKey, context.epoch);
       }
       settleSectionToggle(context, variables);
     }
@@ -179,15 +152,7 @@ export function useAgentProfileSectionMutations(organizationId?: string) {
     section: AgentProfileSection
   ): SectionToggleContext => {
     const epoch = currentAuthEpoch();
-    const existingBurst = sectionToggleBursts.get(mutationKey);
-    const burst: SectionToggleBurst =
-      existingBurst?.epoch === epoch
-        ? existingBurst
-        : { epoch, pending: new Set<number>(), dirty: false };
-    burst.pending.add(context.generation);
-    if (burst !== existingBurst) {
-      sectionToggleBursts.set(mutationKey, burst);
-    }
+    trackOptimisticBurst(mutationKey, context.generation, epoch);
     return { ...context, mutationKey, epoch, section };
   };
   // `networkMode: 'always'` keeps a section save settling while the online
@@ -276,7 +241,7 @@ export function useAgentProfileSectionMutations(organizationId?: string) {
       trpc.agentProfiles.setMcpEnabled.mutationOptions({
         ...callbacks,
         onMutate: async variables => {
-          const mutationKey = sectionMutationKey(
+          const mutationKey = scopedMutationKey(
             MCP_MUTATION_KEY,
             organizationId,
             variables.profileId
@@ -307,7 +272,7 @@ export function useAgentProfileSectionMutations(organizationId?: string) {
       trpc.agentProfiles.setKiloCommandEnabled.mutationOptions({
         ...callbacks,
         onMutate: async variables => {
-          const mutationKey = sectionMutationKey(
+          const mutationKey = scopedMutationKey(
             KILO_COMMAND_MUTATION_KEY,
             organizationId,
             variables.profileId
@@ -338,7 +303,7 @@ export function useAgentProfileSectionMutations(organizationId?: string) {
       trpc.agentProfiles.reorderKiloCommands.mutationOptions({
         ...callbacks,
         onMutate: async variables => {
-          const mutationKey = sectionMutationKey(
+          const mutationKey = scopedMutationKey(
             KILO_COMMAND_MUTATION_KEY,
             organizationId,
             variables.profileId

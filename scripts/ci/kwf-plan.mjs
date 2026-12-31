@@ -13,7 +13,7 @@ import { fileURLToPath } from 'node:url';
 
 import { isMainModule } from '../validate.mjs';
 import { packCloudAgentParts } from './cloud-agent-plan.mjs';
-import { evaluateFilters, matchesFilterPattern } from './match-path-filters.mjs';
+import { FULL_WEB_SHARDS, evaluateFilters, matchesFilterPattern } from './match-path-filters.mjs';
 import { DB_SUITES } from './full-inventory.mjs';
 import { logicalId, packMatrix } from './pack-selected-tests.mjs';
 import { isValidCommit } from './resolve-base-sha.mjs';
@@ -51,10 +51,28 @@ const INPUT_KEYS = new Set([
 
 const WORKSPACE_MEMBER_RE = /^[A-Za-z0-9._@/-]+$/;
 const SAFE_PATH_RE = /^[A-Za-z0-9._@()[\]/-]+$/;
+export const RELATED_WEB_SOURCE_SHARD_TOTAL = 4;
+const WEB_TEST_FILE_RE = /\.(test|spec)\.[cm]?[jt]sx?$/i;
 const ROOT_PROJECT = 'kilocode-monorepo';
 const PNPM_STORE_ENV = 'PNPM_STORE_DIR';
 
 const UNSAFE_DISPOSITION_PROFILES = new Set(['isolated', 'hosted']);
+
+// ci obligations that need GitHub Actions capabilities the native sandbox does
+// not provide: GitHub OIDC, nested Docker/sudo, dual privileged PostgreSQL
+// services, Rust+sshd, or hosted Rust/Chromium runners. ci.yml still enforces
+// them; the native plan stays execute for every other ci obligation.
+export const GHA_DELEGATED_CI_OBLIGATIONS = Object.freeze([
+  'dedicated/vercel-firewall-rules',
+  'dedicated/browser-acl',
+  'dedicated/sts-db-lease-postgres',
+  'uts-postgres/migration-gate',
+  'dedicated/mobile-ssh-rust-integration',
+  'dedicated/mobile-diagram-host',
+  'dedicated/mobile-ssh-rust',
+]);
+
+const GHA_DELEGATED_CI_OBLIGATION_SET = new Set(GHA_DELEGATED_CI_OBLIGATIONS);
 
 const TIMEOUT_SECONDS = Object.freeze({
   repoChecks: 900,
@@ -584,7 +602,7 @@ function buildTasksFromObligations({
   filters,
   mobile,
 }) {
-  const rows = doc.obligations;
+  const rows = doc.obligations.filter(row => !GHA_DELEGATED_CI_OBLIGATION_SET.has(row.id));
   const tasks = [];
   const usedKeys = new Set();
   const seenRawKeys = new Set();
@@ -695,23 +713,8 @@ function buildTasksFromObligations({
   for (const row of rows.filter(entry => entry.family === 'web-test')) {
     if (row.id.startsWith('web-test/shard-')) {
       const shard = Number(row.id.slice('web-test/shard-'.length));
-      if (!Number.isInteger(shard) || shard < 1 || shard > 56) {
+      if (!Number.isInteger(shard) || shard < 1 || shard > FULL_WEB_SHARDS.length) {
         fail(`invalid web shard obligation ${row.id}`);
-      }
-      addTask({
-        key: `ci/${row.id}`,
-        suite: 'ci',
-        profile: row.profile.lane,
-        obligations: [row.id],
-        timeoutSeconds: TIMEOUT_SECONDS.webTest,
-        input: { kind: 'web-test-shard', mode: 'full', shard, shardTotal: 56 },
-      });
-      continue;
-    }
-    if (row.id.startsWith('web-test/file:')) {
-      const file = row.id.slice('web-test/file:'.length);
-      if (!SAFE_PATH_RE.test(file) || file.startsWith('/') || file.split('/').includes('..')) {
-        fail(`invalid web test file ${file}`);
       }
       addTask({
         key: `ci/${row.id}`,
@@ -721,12 +724,37 @@ function buildTasksFromObligations({
         timeoutSeconds: TIMEOUT_SECONDS.webTest,
         input: {
           kind: 'web-test-shard',
-          mode: 'related',
-          files: [file],
-          shard: 1,
-          shardTotal: 1,
+          mode: 'full',
+          shard,
+          shardTotal: FULL_WEB_SHARDS.length,
         },
       });
+      continue;
+    }
+    if (row.id.startsWith('web-test/file:')) {
+      const file = row.id.slice('web-test/file:'.length);
+      if (!SAFE_PATH_RE.test(file) || file.startsWith('/') || file.split('/').includes('..')) {
+        fail(`invalid web test file ${file}`);
+      }
+      const isTestFile = WEB_TEST_FILE_RE.test(file) || file.includes('/__tests__/');
+      const shardTotal = isTestFile ? 1 : RELATED_WEB_SOURCE_SHARD_TOTAL;
+      for (let shard = 1; shard <= shardTotal; shard++) {
+        const obligation = shardTotal === 1 ? row.id : `${row.id}/shard-${shard}`;
+        addTask({
+          key: `ci/${obligation}`,
+          suite: 'ci',
+          profile: row.profile.lane,
+          obligations: [obligation],
+          timeoutSeconds: TIMEOUT_SECONDS.webTest,
+          input: {
+            kind: 'web-test-shard',
+            mode: 'related',
+            files: [file],
+            shard,
+            shardTotal,
+          },
+        });
+      }
       continue;
     }
     fail(`unknown web-test obligation ${row.id}`);
@@ -961,7 +989,7 @@ function makeMobileTask(row, addTask, mobile) {
   if (!match) fail(`unknown mobile obligation ${id}`);
   const shard = Number(match[1]);
   const total = Number(match[2]);
-  if (shard < 1 || total !== 16 || shard > total) {
+  if (shard < 1 || total !== 24 || shard > total) {
     fail(`invalid mobile test shard obligation ${id}`);
   }
   addTask({
@@ -1008,20 +1036,9 @@ function makeExtensionTasks(rows, addTask) {
 
 function makeCatalogTasks({ catalogSelection, event }, addTask) {
   const { catalog, tooling } = catalogSelection;
-  if (event === 'merge_group' || (!catalog && !tooling)) return;
-  if (event === 'push') {
-    if (!catalog) return;
-    addTask({
-      key: 'kilo-mcp-catalog/catalog/main-publish',
-      suite: 'kilo-mcp-catalog',
-      profile: 'hosted',
-      requires: [],
-      obligations: ['catalog/main-publish'],
-      timeoutSeconds: TIMEOUT_SECONDS.catalogMain,
-      input: { kind: 'catalog-main', catalog, tooling },
-    });
-    return;
-  }
+  // catalog/main-publish requires production catalog/Vectorize OIDC credentials
+  // and runs exclusively via GHA kilo-mcp-catalog.yml on push:main.
+  if (event === 'merge_group' || event === 'push' || (!catalog && !tooling)) return;
   addTask({
     key: 'kilo-mcp-catalog/catalog/pr',
     suite: 'kilo-mcp-catalog',
@@ -1333,6 +1350,18 @@ export function validateNativePlan(plan) {
         }
       } catch {
         problems.push(`task ${task.key} input is not JSON-serializable`);
+      }
+      if (task.input.kind === 'web-test-shard') {
+        const { shard, shardTotal } = task.input;
+        if (
+          !Number.isInteger(shard) ||
+          !Number.isInteger(shardTotal) ||
+          shardTotal < 1 ||
+          shard < 1 ||
+          shard > shardTotal
+        ) {
+          problems.push(`task ${task.key} has invalid web-test-shard shard ${shard}/${shardTotal}`);
+        }
       }
     }
   }

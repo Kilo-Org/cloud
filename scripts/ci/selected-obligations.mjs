@@ -557,8 +557,8 @@ function dedicatedRows({
   const rows = [];
   const add = (id, reason = 'dedicated-filter') =>
     rows.push(makeRow('dedicated', `dedicated/${id}`, reason));
-  // format-check and repo-guards have no `if` and no `needs` in ci.yml: they
-  // run on every run, including a reused main tree.
+  // format-check and repo-guards wait for `changes` and gate on the emergency
+  // legacy-shard switch or full mode; they belong to every selection when enabled.
   add('format-check', 'broad-fallback');
   add('repo-guards', 'broad-fallback');
   if (on('browser_acl') && !mainReused) add('browser-acl');
@@ -819,7 +819,7 @@ export function buildSelectedObligations(input = {}) {
     );
   }
 
-  // Web tests. Full mode fans out to the 56 shards; related modes name the
+  // Web tests. Full mode fans out to the 72 shards; related modes name the
   // related files (plus the source guards Jest cannot discover) before the
   // shard packing Jest --shard performs.
   const webFromTestOnly =
@@ -853,7 +853,9 @@ export function buildSelectedObligations(input = {}) {
         (shards.length !== FULL_WEB_SHARDS.length ||
           shards.some((shard, index) => shard !== FULL_WEB_SHARDS[index]))
       ) {
-        fail('filters.web_test_shards must be the 56 known shards in full web mode');
+        fail(
+          `filters.web_test_shards must be the ${FULL_WEB_SHARDS.length} known shards in full web mode`
+        );
       }
       for (const shard of shards) {
         add(makeRow('web-test', `web-test/shard-${shard}`, 'broad-fallback'));
@@ -1002,7 +1004,7 @@ export function buildSelectedObligations(input = {}) {
   // A row with a file list survives only when one of its files still
   // differs from the base. A row without one survives only when one of
   // the prior document's changed files still differs. A broad document
-  // replaces earlier rows outright, and a full 56-shard web selection
+  // replaces earlier rows outright, and a full 72-shard web selection
   // replaces earlier web file rows. File lists merged from earlier rows
   // keep only files that still differ from the base.
   const changedSet = new Set(changedFiles);

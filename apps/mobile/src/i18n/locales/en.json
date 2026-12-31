@@ -2599,7 +2599,10 @@
       "manualOverrides": "Manual overrides",
       "openSettingsToReview": "Open Settings to review",
       "profileSelection": "Profile selection",
-      "profileLayerAccessibility": "{{label}}: {{detail}}"
+      "profileLayerAccessibility": "{{label}}: {{detail}}",
+      "githubIdentityHintBody": "Commit as yourself instead of the Kilo bot.",
+      "githubIdentityHintConnect": "Set up identity",
+      "githubIdentityHintDismiss": "Dismiss identity hint"
     },
     "environment": {
       "loadingEnvironments": "Loading environments",
@@ -4071,7 +4074,10 @@
       "requests": "Requests"
     },
     "modes": {
+      "builtInLockedHint": "Built-in modes keep their name and identifier.",
+      "builtInSection": "Built-in modes",
       "create": "New mode",
+      "customSection": "Custom organization modes",
       "deleteAction": "Delete mode",
       "deleteMessage": "The mode is removed for everyone in this organization. A mode that replaces a built-in one goes back to the built-in settings.",
       "deleteTitle": "Delete this mode?",
@@ -4091,8 +4097,13 @@
       "restrictionInvalid": "Enter a valid regular expression.",
       "restrictionLabel": "Restriction label",
       "restrictionPattern": "File restriction",
+      "revertAction": "Revert to default",
+      "revertMessage": "The built-in settings return for everyone in this organization. The custom route is preserved.",
+      "revertTitle": "Revert this mode?",
       "roleLabel": "Role definition",
       "roleRequired": "Describe what this mode does.",
+      "statusDefault": "Built-in default",
+      "statusOverridden": "Overridden",
       "tool": {
         "browser": "Use browser",
         "command": "Run commands",

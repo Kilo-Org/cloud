@@ -1934,7 +1934,10 @@
       "eligibilityLimitedTitle": "Ücretsiz modeller kullanılabilir",
       "eligibilityLimitedDescription": "Bakiyeniz {{balance}}. Tüm modelleri kullanmak için Cloud Agent en az {{minimum}} gerektirir; ücretsiz ve kendi anahtarınızı getirdiğiniz modeller kullanılabilir olmaya devam eder.",
       "limitedAccessModelBlocked": "Seçilen model kredi gerektiriyor. Başlamak için ücretsiz veya BYOK model seçin.",
-      "limitedAccessPinnedModelBlocked": "Bu agent ücretli bir model kullanıyor. Başlamak için ücretsiz veya BYOK bir model ya da başka bir agent seçin."
+      "limitedAccessPinnedModelBlocked": "Bu agent ücretli bir model kullanıyor. Başlamak için ücretsiz veya BYOK bir model ya da başka bir agent seçin.",
+      "githubIdentityHintBody": "Kilo botu yerine kendin olarak işle.",
+      "githubIdentityHintConnect": "Kimliği ayarla",
+      "githubIdentityHintDismiss": "Kimlik ipucunu kapat"
     },
     "environment": {
       "loadingEnvironments": "Ortamlar yükleniyor",
@@ -3981,7 +3984,15 @@
         "mcp": "MCP kullan",
         "read": "Dosyaları oku"
       },
-      "whenToUseLabel": "Bu mod ne zaman kullanılmalı"
+      "whenToUseLabel": "Bu mod ne zaman kullanılmalı",
+      "builtInLockedHint": "Yerleşik modlar adlarını ve kimliklerini korur.",
+      "builtInSection": "Yerleşik modlar",
+      "customSection": "Özel kuruluş modları",
+      "revertAction": "Varsayılana geri döndür",
+      "revertMessage": "Yerleşik ayarlar bu kuruluştaki herkes için geri gelir. Özel rota korunur.",
+      "revertTitle": "Bu mod geri döndürülsün mü?",
+      "statusDefault": "Yerleşik varsayılan",
+      "statusOverridden": "Üzerine yazıldı"
     },
     "groups": {
       "create": "Yeni grup",

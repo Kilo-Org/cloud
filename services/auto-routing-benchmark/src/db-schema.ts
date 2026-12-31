@@ -183,6 +183,12 @@ export const benchmarkRuns = sqliteTable(
     index('IX_benchmark_runs_decider_settled_engine_started')
       .on(table.router, table.engine_identity, table.started_at, table.id, table.kind, table.status)
       .where(sql`${table.kind} = 'decider' AND ${table.status} IN ('completed', 'failed')`),
+    // Pending-output recovery sweeps one engine's decider runs, whatever their status.
+    index('IX_benchmark_runs_decider_router_engine')
+      .on(table.router, table.engine_identity, table.id, table.status)
+      .where(
+        sql`${table.kind} = 'decider' AND ${table.status} IN ('running', 'completed', 'failed')`
+      ),
   ]
 );
 

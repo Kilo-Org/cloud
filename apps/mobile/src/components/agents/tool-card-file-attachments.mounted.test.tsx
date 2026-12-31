@@ -6,6 +6,7 @@ import { act, TestRenderer } from '@/test/renderer';
 import { toast } from 'sonner-native';
 import { beforeEach, describe, expect, it, vi } from 'vitest';
 
+import { announceForA11y } from '@/lib/a11y/announce';
 import { getShareFailureKind, shareLocalFile } from '@/lib/share-remote-file';
 
 import { ToolCardFileAttachments } from './tool-card-file-attachments';
@@ -97,6 +98,7 @@ vi.mock('@/lib/hooks/use-theme-colors', () => ({
   useThemeColors: () => ({ mutedForeground: '#666666' }),
 }));
 vi.mock('sonner-native', () => ({ toast: { error: vi.fn() } }));
+vi.mock('@/lib/a11y/announce', () => ({ announceForA11y: vi.fn() }));
 
 function makeAttachment(id: string, mime: string, url: string): FilePart {
   return {
@@ -252,10 +254,33 @@ describe('ToolCardFileAttachments mounted', () => {
 
     expect(shareLocalFile).toHaveBeenCalledTimes(1);
     expect(shareLocalFile).toHaveBeenCalledWith(
-      'file:///cache/tool-card-images/part-1-report.pdf',
+      'file:///cache/tool-card-images/file-part-1-report.pdf',
       {
         mimeType: 'application/pdf',
       }
+    );
+
+    await unmount(renderer);
+  });
+
+  it('shares the file attachment URI when the same part also has an image attachment', async () => {
+    cacheToolAttachment('part-1', {
+      mime: 'image/png',
+      dataUrl: 'data:image/png;base64,QUFB',
+    });
+    await flushCacheWrites();
+    await seedFileCache();
+
+    const imageAttachment = makeAttachment('att-image', 'image/png', '');
+    const renderer = await mount(makeToolPart('send_file', [imageAttachment, reportPdf]));
+    const root = renderer.root;
+
+    expect(shareButtons(root)).toHaveLength(1);
+    await pressShare(root);
+
+    expect(shareLocalFile).toHaveBeenCalledWith(
+      'file:///cache/tool-card-images/file-part-1-report.pdf',
+      { mimeType: 'application/pdf' }
     );
 
     await unmount(renderer);
@@ -385,7 +410,8 @@ describe('ToolCardFileAttachments mounted', () => {
 
     await pressShare(root);
 
-    expect(toast.error).toHaveBeenCalledWith('Failed to share file. Please try again.');
+    expect(toast.error).toHaveBeenCalledWith('Failed to share file. Please try again.', undefined);
+    expect(announceForA11y).toHaveBeenCalledWith('Failed to share file. Please try again.');
 
     await unmount(renderer);
   });
@@ -402,7 +428,11 @@ describe('ToolCardFileAttachments mounted', () => {
 
     await pressShare(root);
 
-    expect(toast.error).toHaveBeenCalledWith('File sharing is not available on this device.');
+    expect(toast.error).toHaveBeenCalledWith(
+      'File sharing is not available on this device.',
+      undefined
+    );
+    expect(announceForA11y).toHaveBeenCalledWith('File sharing is not available on this device.');
 
     await unmount(renderer);
   });
@@ -419,7 +449,11 @@ describe('ToolCardFileAttachments mounted', () => {
 
     await pressShare(root);
 
-    expect(toast.error).toHaveBeenCalledWith('This file is no longer available to download');
+    expect(toast.error).toHaveBeenCalledWith(
+      'This file is no longer available to download',
+      undefined
+    );
+    expect(announceForA11y).toHaveBeenCalledWith('This file is no longer available to download');
 
     await unmount(renderer);
   });
@@ -435,7 +469,8 @@ describe('ToolCardFileAttachments mounted', () => {
 
     await pressShare(root);
 
-    expect(toast.error).toHaveBeenCalledWith('Share failed');
+    expect(toast.error).toHaveBeenCalledWith('Share failed', undefined);
+    expect(announceForA11y).toHaveBeenCalledWith('Share failed');
 
     await unmount(renderer);
   });

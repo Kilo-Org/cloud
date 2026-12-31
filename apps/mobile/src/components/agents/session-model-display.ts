@@ -1,7 +1,9 @@
 import { type SessionModelOption } from '@/lib/hooks/use-session-model-options';
-
-/** The provider id Kilo's own gateway catalog rows are matched and named by. */
-export const KILO_PROVIDER_ID = 'kilo';
+import {
+  findMatchingModelOption,
+  KILO_PROVIDER_ID,
+  resolveModelOptionIdentity,
+} from '@/lib/model-id';
 
 /**
  * Name a resolved model from an already-matched catalog option, falling back
@@ -25,7 +27,7 @@ export function resolveModelDisplay(
   modelID: string,
   options: readonly SessionModelOption[]
 ) {
-  const match = findMatchingOption(providerID, modelID, options);
+  const match = findMatchingModelOption(providerID, modelID, options);
   return {
     model: modelDisplayNameFromMatch(modelID, match),
     provider: match?.provider?.name ?? (providerID === KILO_PROVIDER_ID ? 'Kilo' : providerID),
@@ -88,28 +90,14 @@ export function resolveSelectionModelDisplay(
   }
   // A gateway row carries no `modelRef`: its model is a Kilo catalog id, which
   // the lookup matches through `showGatewayMetadata` and names 'Kilo'.
-  const providerID = option.modelRef?.providerID ?? KILO_PROVIDER_ID;
-  const modelID = option.modelRef?.modelID ?? option.id;
-  return {
-    model: friendlyModelName(providerID, modelID, options) || option.displayId,
-    provider: resolveModelProviderName(providerID, modelID, options),
+  const identity = resolveModelOptionIdentity(option, KILO_PROVIDER_ID) ?? {
+    providerID: KILO_PROVIDER_ID,
+    modelID: option.id,
   };
-}
-
-/**
- * Find the catalog option matching a (providerID, modelID) pair. Matches via
- * the modelRef when present, or via the kilo-auto gateway metadata path.
- */
-export function findMatchingOption(
-  providerID: string,
-  modelID: string,
-  options: readonly SessionModelOption[]
-): SessionModelOption | undefined {
-  return options.find(
-    option =>
-      (option.modelRef?.providerID === providerID && option.modelRef.modelID === modelID) ||
-      (providerID === KILO_PROVIDER_ID && option.showGatewayMetadata && option.id === modelID)
-  );
+  return {
+    model: friendlyModelName(identity.providerID, identity.modelID, options) || option.displayId,
+    provider: resolveModelProviderName(identity.providerID, identity.modelID, options),
+  };
 }
 
 /**

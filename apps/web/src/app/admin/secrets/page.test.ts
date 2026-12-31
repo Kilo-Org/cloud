@@ -1,4 +1,5 @@
 import { afterEach, beforeEach, describe, expect, it, jest } from '@jest/globals';
+import { SECRET_CRUD_CONFIRM_RETURN_PARAMS, SECRET_CRUD_DECISIONS } from '@kilocode/sts-contracts';
 import { createRequire } from 'node:module';
 import React, { act, createElement, type ComponentProps, type ReactNode } from 'react';
 import type { Root } from 'react-dom/client';
@@ -1881,7 +1882,7 @@ describe('AdminSecretsPage production creation guidance', () => {
     Object.defineProperty(window, 'location', {
       configurable: true,
       value: {
-        hash: '#confirm_code=code123&request_id=req-1&decision=approve',
+        hash: `#${SECRET_CRUD_CONFIRM_RETURN_PARAMS.confirmCode}=code123&${SECRET_CRUD_CONFIRM_RETURN_PARAMS.requestId}=req-1&${SECRET_CRUD_CONFIRM_RETURN_PARAMS.decision}=${SECRET_CRUD_DECISIONS[0]}`,
         search: '',
         pathname: '/admin/secrets',
       },
@@ -1895,7 +1896,7 @@ describe('AdminSecretsPage production creation guidance', () => {
       value: {
         getItem: (name: string) =>
           name === 'secret-crud-nonce:req-1'
-            ? JSON.stringify({ nonce: 'nonce-value', decision: 'approve' })
+            ? JSON.stringify({ nonce: 'nonce-value', decision: SECRET_CRUD_DECISIONS[0] })
             : null,
         removeItem: () => undefined,
       },
@@ -1907,11 +1908,14 @@ describe('AdminSecretsPage production creation guidance', () => {
     expect(mockToastError).not.toHaveBeenCalledWith('request_not_pending');
   });
 
-  function returnFromConfirmation(decision: string, stored: { decision: string }) {
+  function returnFromConfirmation(
+    decision: (typeof SECRET_CRUD_DECISIONS)[number],
+    stored: { decision: (typeof SECRET_CRUD_DECISIONS)[number] }
+  ) {
     Object.defineProperty(window, 'location', {
       configurable: true,
       value: {
-        hash: `#confirm_code=code123&request_id=req-1&decision=${decision}`,
+        hash: `#${SECRET_CRUD_CONFIRM_RETURN_PARAMS.confirmCode}=code123&${SECRET_CRUD_CONFIRM_RETURN_PARAMS.requestId}=req-1&${SECRET_CRUD_CONFIRM_RETURN_PARAMS.decision}=${decision}`,
         search: '',
         pathname: '/admin/secrets',
       },
@@ -1935,7 +1939,9 @@ describe('AdminSecretsPage production creation guidance', () => {
   }
 
   it('ignores a returned confirmation for a decision this tab did not start, keeping its nonce', () => {
-    const removeItem = returnFromConfirmation('reject', { decision: 'approve' });
+    const removeItem = returnFromConfirmation(SECRET_CRUD_DECISIONS[1], {
+      decision: SECRET_CRUD_DECISIONS[0],
+    });
     renderPage();
 
     expect(
@@ -1948,7 +1954,9 @@ describe('AdminSecretsPage production creation guidance', () => {
   });
 
   it('redeems a matching return with the stored nonce and keeps it until redemption settles', () => {
-    const removeItem = returnFromConfirmation('approve', { decision: 'approve' });
+    const removeItem = returnFromConfirmation(SECRET_CRUD_DECISIONS[0], {
+      decision: SECRET_CRUD_DECISIONS[0],
+    });
     renderPage();
 
     expect(mockMutateCalls).toContainEqual({

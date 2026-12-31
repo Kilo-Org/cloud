@@ -2496,7 +2496,10 @@
       "eligibilityLimitedTitle": "Doako modeloak erabilgarri",
       "eligibilityLimitedDescription": "Zure saldoa {{balance}} da. Cloud Agent-ek gutxienez {{minimum}} behar du modelo guztiak erabiltzeko; doako modeloak eta BYOK modeloak erabilgarri izaten jarraitzen dute.",
       "limitedAccessModelBlocked": "Aukeratutako modeloak kredituak behar ditu. Hasteko, aukeratu doako modelo bat edo BYOK modelo bat.",
-      "limitedAccessPinnedModelBlocked": "Agente honek ordainpeko modelo bat erabiltzen du. Hasteko, aukeratu doako modelo bat, BYOK modelo bat edo beste agente bat."
+      "limitedAccessPinnedModelBlocked": "Agente honek ordainpeko modelo bat erabiltzen du. Hasteko, aukeratu doako modelo bat, BYOK modelo bat edo beste agente bat.",
+      "githubIdentityHintBody": "Egin commita zure izenean, Kilo botaren ordez.",
+      "githubIdentityHintConnect": "Konfiguratu identitatea",
+      "githubIdentityHintDismiss": "Baztertu identitate-argibidea"
     },
     "environment": {
       "loadingEnvironments": "Inguruneak kargatzen",
@@ -3977,7 +3980,15 @@
         "mcp": "MCP erabili",
         "read": "Fitxategiak irakurri"
       },
-      "whenToUseLabel": "Noiz erabili modu hau"
+      "whenToUseLabel": "Noiz erabili modu hau",
+      "builtInLockedHint": "Modu integratuek beren izena eta identifikatzailea gordetzen dituzte.",
+      "builtInSection": "Modu integratuak",
+      "customSection": "Erakunde-modu pertsonalizatuak",
+      "revertAction": "Berrezarri lehenespenera",
+      "revertMessage": "Ezarpen integratuak erakunde honetako guztientzat leheneratzen dira. Bide pertsonalizatua gordetzen da.",
+      "revertTitle": "Modu hau lehenespenera berrezarri?",
+      "statusDefault": "Lehenetsitako barneratua",
+      "statusOverridden": "Gainidatzita"
     },
     "groups": {
       "create": "Talde berria",

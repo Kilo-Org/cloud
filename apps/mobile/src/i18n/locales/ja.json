@@ -1908,7 +1908,10 @@
       "eligibilityLimitedTitle": "無料モデルが利用可能",
       "eligibilityLimitedDescription": "残高は{{balance}}です。Cloud Agentで全モデルを利用するには最低{{minimum}}が必要です。無料モデルとBYOKモデルは引き続き利用できます。",
       "limitedAccessModelBlocked": "選択したモデルにはクレジットが必要です。開始するには、無料モデルまたはBYOKモデルを選択してください。",
-      "limitedAccessPinnedModelBlocked": "このエージェントは有料モデルを使用しています。開始するには、無料モデルもしくはBYOKモデル、または別のエージェントを選択してください。"
+      "limitedAccessPinnedModelBlocked": "このエージェントは有料モデルを使用しています。開始するには、無料モデルもしくはBYOKモデル、または別のエージェントを選択してください。",
+      "githubIdentityHintBody": "Kiloボットの代わりに、自分自身としてコミットします。",
+      "githubIdentityHintConnect": "IDを設定",
+      "githubIdentityHintDismiss": "IDのヒントを閉じる"
     },
     "environment": {
       "loadingEnvironments": "環境を読み込み中",
@@ -3916,7 +3919,15 @@
         "mcp": "MCP を使用",
         "read": "ファイルを読み取る"
       },
-      "whenToUseLabel": "このモードを使用するタイミング"
+      "whenToUseLabel": "このモードを使用するタイミング",
+      "builtInLockedHint": "組み込みモードは名前と識別子を保持します。",
+      "builtInSection": "組み込みモード",
+      "customSection": "カスタム組織モード",
+      "revertAction": "デフォルトに戻す",
+      "revertMessage": "この組織の全員に組み込みの設定が適用されます。カスタムルートは保持されます。",
+      "revertTitle": "このモードを元に戻しますか？",
+      "statusDefault": "組み込みのデフォルト",
+      "statusOverridden": "オーバーライド済み"
     },
     "groups": {
       "create": "グループを作成",

@@ -95,6 +95,26 @@ describe('getStripeClient', () => {
     expect(stripeConstructor()).not.toHaveBeenCalled();
   });
 
+  it.each([
+    ['http://localhost', 80],
+    ['http://localhost:80', 80],
+    ['http://localhost:12111', 12111],
+  ])('uses the HTTP port for %s', async (origin, port) => {
+    const env = jest.replaceProperty(process, 'env', {
+      ...process.env,
+      STRIPE_API_BASE_URL: origin,
+    });
+    try {
+      await client.getStripeClient();
+      expect(stripeConstructor()).toHaveBeenCalledWith(
+        expect.any(String),
+        expect.objectContaining({ host: 'localhost', port, protocol: 'http' })
+      );
+    } finally {
+      env.restore();
+    }
+  });
+
   it('retries transient Stripe failures more than the SDK default, within a bound', async () => {
     await client.getStripeClient();
 

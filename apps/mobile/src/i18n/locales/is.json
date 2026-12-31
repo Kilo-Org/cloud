@@ -2496,7 +2496,10 @@
       "eligibilityLimitedTitle": "Ókeypis líkön tiltæk",
       "eligibilityLimitedDescription": "Inneignin þín er {{balance}}. Cloud Agent þarf að minnsta kosti {{minimum}} til að nota öll líkön; ókeypis líkön og BYOK-líkön (með eigin lykli) eru áfram tiltæk.",
       "limitedAccessModelBlocked": "Valda líkanið þarf inneign. Veldu ókeypis líkan eða BYOK-líkan til að byrja.",
-      "limitedAccessPinnedModelBlocked": "Þessi umboðsmaður notar greitt líkan. Veldu ókeypis líkan eða BYOK-líkan eða annan umboðsmann til að byrja."
+      "limitedAccessPinnedModelBlocked": "Þessi umboðsmaður notar greitt líkan. Veldu ókeypis líkan eða BYOK-líkan eða annan umboðsmann til að byrja.",
+      "githubIdentityHintBody": "Skráðu sem þú sjálf/ur í stað Kilo-botans.",
+      "githubIdentityHintConnect": "Setja upp auðkenni",
+      "githubIdentityHintDismiss": "Hunsa vísbendingu um auðkenni"
     },
     "environment": {
       "loadingEnvironments": "Hleður umhverfum",
@@ -3977,7 +3980,15 @@
         "mcp": "Nota MCP",
         "read": "Lesa skrár"
       },
-      "whenToUseLabel": "Hvenær á að nota þennan ham"
+      "whenToUseLabel": "Hvenær á að nota þennan ham",
+      "builtInLockedHint": "Innbyggðir hamir halda nafni og auðkenni.",
+      "builtInSection": "Innbyggðir hamir",
+      "customSection": "Sérsniðnir félagshamir",
+      "revertAction": "Endurstilla á sjálfgefið",
+      "revertMessage": "Innbyggðu stillingarnar koma aftur fyrir alla í þessu félagi. Sérsniðna leiðin er varðveitt.",
+      "revertTitle": "Endurstilla þennan ham?",
+      "statusDefault": "Innbyggt sjálfgefið",
+      "statusOverridden": "Yfirskrifað"
     },
     "groups": {
       "create": "Nýr hópur",

@@ -962,7 +962,7 @@ describe('manual sync lease dispositions', () => {
     expect(retry).not.toHaveBeenCalled();
   });
 
-  it('releases the owner lease on the final delivery attempt before retrying', async () => {
+  it('releases the owner lease on the final delivery attempt before acknowledging the terminal command', async () => {
     const info = vi.spyOn(console, 'info').mockImplementation(() => undefined);
     vi.mocked(getWorkerDb).mockReturnValue(workerDbStub());
     vi.mocked(syncOwner).mockRejectedValue(new Error('sync failed'));
@@ -981,9 +981,10 @@ describe('manual sync lease dispositions', () => {
       1
     );
     expect(vi.mocked(releaseOwnerSyncLease).mock.invocationCallOrder[0]).toBeLessThan(
-      retry.mock.invocationCallOrder[0] ?? Infinity
+      ack.mock.invocationCallOrder[0] ?? Infinity
     );
-    expect(retry).toHaveBeenCalledTimes(1);
+    expect(ack).toHaveBeenCalledTimes(1);
+    expect(retry).not.toHaveBeenCalled();
     expect(
       info.mock.calls.some(
         ([message, meta]) =>
@@ -994,7 +995,7 @@ describe('manual sync lease dispositions', () => {
     info.mockRestore();
   });
 
-  it('records exhaustion and still retries when the final-attempt lease release throws', async () => {
+  it('records exhaustion and acknowledges when the final-attempt lease release throws', async () => {
     const errorLog = vi.spyOn(console, 'error').mockImplementation(() => undefined);
     const workerDb = workerDbStub();
     vi.mocked(getWorkerDb).mockReturnValue(workerDb);
@@ -1029,9 +1030,9 @@ describe('manual sync lease dispositions', () => {
     );
     expect(
       vi.mocked(markSecurityAgentCommandRetriesExhausted).mock.invocationCallOrder[0]
-    ).toBeLessThan(retry.mock.invocationCallOrder[0] ?? Infinity);
-    expect(retry).toHaveBeenCalledTimes(1);
-    expect(ack).not.toHaveBeenCalled();
+    ).toBeLessThan(ack.mock.invocationCallOrder[0] ?? Infinity);
+    expect(ack).toHaveBeenCalledTimes(1);
+    expect(retry).not.toHaveBeenCalled();
     errorLog.mockRestore();
   });
 

@@ -116,11 +116,11 @@ internal object SessionNotifications {
   private fun cancelWithEditor(
     context: Context,
     sessionId: String,
-    editor: SharedPreferences.Editor
+    editor: SharedPreferences.Editor,
+    card: SessionNotificationCard? = storedCard(context, sessionId)
   ) {
-    // Read the card first: its own deep link and approval key are what name the
-    // Open and Approve records, and the removal below drops them.
-    val card = storedCard(context, sessionId)
+    // The caller passes the card when the stored entry cannot be read, so a
+    // corrupt entry still retires the Open and Approve records it can name.
     manager(context).cancel(
       SessionNotificationIdentity.tag(sessionId),
       SessionNotificationIdentity.NOTIFICATION_ID
@@ -550,6 +550,43 @@ internal object SessionNotifications {
     post(context, SessionNotificationCard().apply { fillFromJson(json) }, 0, force = true)
   }
 
+  /**
+   * Clear Approve from a restored card when it still shows the answered request,
+   * then repost the card so the old Approve record is retired. A newer ask keeps
+   * its action untouched.
+   */
+  fun clearApproval(context: Context, sessionId: String, approvalKey: String) {
+    val stored = state(context).getString(KEY_PREFIX + sessionId, null) ?: return
+    val json = try {
+      JSONObject(stored)
+    } catch (error: JSONException) {
+      // A corrupt entry cannot name its card's deep link, but the answered ask
+      // is known from the caller and still names its Approve record. Leaving the
+      // entry stored would make every later clear fail the same way, so retire
+      // the card and that record, and forget the entry so a later post or cancel
+      // starts clean.
+      val editor = state(context).edit()
+      cancelWithEditor(
+        context,
+        sessionId,
+        editor,
+        card = SessionNotificationCard().apply { this.approvalKey = approvalKey }
+      )
+      editor.commitOrReport("Cannot forget the unreadable session card")
+      return
+    }
+    if (json.has(FINISHED_UNTIL)) {
+      return
+    }
+    val card = SessionNotificationCard().apply { fillFromJson(json) }
+    if (card.approvalKey != approvalKey) {
+      return
+    }
+    card.approvalKey = null
+    card.approveLabel = null
+    post(context, card, 0, force = true)
+  }
+
   private fun quietIntent(context: Context, sessionId: String, quietAtMs: Long): PendingIntent =
     PendingIntent.getBroadcast(
       context,
@@ -672,7 +709,7 @@ internal object SessionNotifications {
     context.getSystemService(Context.NOTIFICATION_SERVICE) as NotificationManager
 
   /** Stored beside a finished card: the epoch time its window ends. */
-  private const val FINISHED_UNTIL = "finishedUntil"
+  private const val FINISHED_UNTIL = BuildConfig.SESSION_CARD_FINISHED_UNTIL_KEY
 
   // One request code per action kind. The session is named by each Intent's
   // data URI, so the code only has to separate the actions of one session.
@@ -705,50 +742,51 @@ class SessionNotificationCard : Record {
   @Field var color: String = CardStyle.PRIMARY_DAY
 
   fun toJson(): JSONObject = JSONObject().apply {
-    put("sessionId", sessionId)
+    val absent = BuildConfig.SESSION_CARD_ABSENT_OPTIONAL_STRING
+    put(BuildConfig.SESSION_CARD_KEY_SESSION_ID, sessionId)
     // Kept so a restore can place the card in the account it was followed in;
     // never drawn (spec "Android: privacy").
-    put("userId", userId ?: "")
-    put("organizationId", organizationId ?: "")
-    put("title", title)
-    put("text", text)
-    put("subText", subText ?: "")
-    put("expandedText", expandedText ?: "")
-    put("compactText", compactText ?: "")
-    put("openLabel", openLabel)
-    put("openUrl", openUrl)
-    put("approveLabel", approveLabel ?: "")
-    put("approvalKey", approvalKey ?: "")
-    put("whenMs", whenMs)
-    put("chronometer", chronometer)
-    put("quietAtMs", quietAtMs)
-    put("quietWhenMs", quietWhenMs)
-    put("quietText", quietText ?: "")
-    put("promotion", promotion)
-    put("color", color)
+    put(BuildConfig.SESSION_CARD_KEY_USER_ID, userId ?: absent)
+    put(BuildConfig.SESSION_CARD_KEY_ORGANIZATION_ID, organizationId ?: absent)
+    put(BuildConfig.SESSION_CARD_KEY_TITLE, title)
+    put(BuildConfig.SESSION_CARD_KEY_TEXT, text)
+    put(BuildConfig.SESSION_CARD_KEY_SUB_TEXT, subText ?: absent)
+    put(BuildConfig.SESSION_CARD_KEY_EXPANDED_TEXT, expandedText ?: absent)
+    put(BuildConfig.SESSION_CARD_KEY_COMPACT_TEXT, compactText ?: absent)
+    put(BuildConfig.SESSION_CARD_KEY_OPEN_LABEL, openLabel)
+    put(BuildConfig.SESSION_CARD_KEY_OPEN_URL, openUrl)
+    put(BuildConfig.SESSION_CARD_KEY_APPROVE_LABEL, approveLabel ?: absent)
+    put(BuildConfig.SESSION_CARD_KEY_APPROVAL_KEY, approvalKey ?: absent)
+    put(BuildConfig.SESSION_CARD_KEY_WHEN_MS, whenMs)
+    put(BuildConfig.SESSION_CARD_KEY_CHRONOMETER, chronometer)
+    put(BuildConfig.SESSION_CARD_KEY_QUIET_AT_MS, quietAtMs)
+    put(BuildConfig.SESSION_CARD_KEY_QUIET_WHEN_MS, quietWhenMs)
+    put(BuildConfig.SESSION_CARD_KEY_QUIET_TEXT, quietText ?: absent)
+    put(BuildConfig.SESSION_CARD_KEY_PROMOTION, promotion)
+    put(BuildConfig.SESSION_CARD_KEY_COLOR, color)
   }
 
   /** Read the shape `toJson` writes; the readable half of the persisted pair. */
   fun fillFromJson(json: JSONObject) {
-    userId = optionalString(json, "userId")
-    organizationId = optionalString(json, "organizationId")
-    subText = optionalString(json, "subText")
-    expandedText = optionalString(json, "expandedText")
-    compactText = optionalString(json, "compactText")
-    approveLabel = optionalString(json, "approveLabel")
-    approvalKey = optionalString(json, "approvalKey")
-    sessionId = json.optString("sessionId")
-    title = json.optString("title")
-    text = json.optString("text")
-    openLabel = json.optString("openLabel")
-    openUrl = json.optString("openUrl")
-    whenMs = json.optDouble("whenMs", 0.0)
-    chronometer = json.optBoolean("chronometer")
-    quietAtMs = json.optDouble("quietAtMs", 0.0)
-    quietWhenMs = json.optDouble("quietWhenMs", 0.0)
-    quietText = optionalString(json, "quietText")
-    promotion = json.optBoolean("promotion")
-    color = optionalString(json, "color") ?: CardStyle.PRIMARY_DAY
+    userId = optionalString(json, BuildConfig.SESSION_CARD_KEY_USER_ID)
+    organizationId = optionalString(json, BuildConfig.SESSION_CARD_KEY_ORGANIZATION_ID)
+    subText = optionalString(json, BuildConfig.SESSION_CARD_KEY_SUB_TEXT)
+    expandedText = optionalString(json, BuildConfig.SESSION_CARD_KEY_EXPANDED_TEXT)
+    compactText = optionalString(json, BuildConfig.SESSION_CARD_KEY_COMPACT_TEXT)
+    approveLabel = optionalString(json, BuildConfig.SESSION_CARD_KEY_APPROVE_LABEL)
+    approvalKey = optionalString(json, BuildConfig.SESSION_CARD_KEY_APPROVAL_KEY)
+    sessionId = json.optString(BuildConfig.SESSION_CARD_KEY_SESSION_ID)
+    title = json.optString(BuildConfig.SESSION_CARD_KEY_TITLE)
+    text = json.optString(BuildConfig.SESSION_CARD_KEY_TEXT)
+    openLabel = json.optString(BuildConfig.SESSION_CARD_KEY_OPEN_LABEL)
+    openUrl = json.optString(BuildConfig.SESSION_CARD_KEY_OPEN_URL)
+    whenMs = json.optDouble(BuildConfig.SESSION_CARD_KEY_WHEN_MS, 0.0)
+    chronometer = json.optBoolean(BuildConfig.SESSION_CARD_KEY_CHRONOMETER)
+    quietAtMs = json.optDouble(BuildConfig.SESSION_CARD_KEY_QUIET_AT_MS, 0.0)
+    quietWhenMs = json.optDouble(BuildConfig.SESSION_CARD_KEY_QUIET_WHEN_MS, 0.0)
+    quietText = optionalString(json, BuildConfig.SESSION_CARD_KEY_QUIET_TEXT)
+    promotion = json.optBoolean(BuildConfig.SESSION_CARD_KEY_PROMOTION)
+    color = optionalString(json, BuildConfig.SESSION_CARD_KEY_COLOR) ?: CardStyle.PRIMARY_DAY
   }
 
   /**
@@ -776,6 +814,6 @@ class SessionNotificationCard : Record {
    */
   private fun optionalString(json: JSONObject, key: String): String? {
     if (json.isNull(key)) return null
-    return json.optString(key).ifEmpty { null }
+    return json.optString(key).takeUnless { it == BuildConfig.SESSION_CARD_ABSENT_OPTIONAL_STRING }
   }
 }

@@ -30,6 +30,15 @@ describe('designGateFixtureRoute', () => {
     }
   );
 
+  it.each(['list', 'list-empty-custom', 'edit-builtin-default', 'edit-builtin-overridden'])(
+    'routes the organization modes fixture state %s',
+    state => {
+      expect(designGateFixtureRoute(`/dev/org-modes-fixture/${state}`)).toBe(
+        `/(auth)/org-modes-fixture?state=${state}`
+      );
+    }
+  );
+
   it.each(['multi-running', 'multi-completed-fallback', 'open', 'single'])(
     'routes the Code Reviewer attempt picker fixture state %s',
     state => {

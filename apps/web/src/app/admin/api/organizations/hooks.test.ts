@@ -71,6 +71,7 @@ jest.mock('@/lib/trpc/utils', () => {
           addMember: proc(['organizations', 'admin', 'addMember']),
           updateCreatedBy: proc(['organizations', 'admin', 'updateCreatedBy']),
           grantCredit: proc(['organizations', 'admin', 'grantCredit']),
+          updateCreditExpiry: proc(['organizations', 'admin', 'updateCreditExpiry']),
           nullifyCredits: proc(['organizations', 'admin', 'nullifyCredits']),
           creditTransactions: proc(['organizations', 'admin', 'creditTransactions']),
           updateFreeTrialEndAt: proc(['organizations', 'admin', 'updateFreeTrialEndAt']),
@@ -1026,6 +1027,36 @@ describe('admin organization mutation cache invalidation', () => {
       { input: { organizationId: 'org-1' }, type: 'query' },
     ]);
     expectQueryInvalidated(organizationDetailsQueryKey);
+    expectQueryNotInvalidated(otherOrganizationDetailsQueryKey);
+    expectNoLegacyOrganizationKeys();
+  });
+
+  it('invalidates organization credit and expiration queries after updating a credit expiry date', () => {
+    seedQuery(organizationCreditsQueryKey);
+    seedQuery(organizationExpiringCreditsQueryKey);
+    seedQuery(otherOrganizationDetailsQueryKey);
+    const mutation = readMutationOptions(() => adminHooks.useUpdateOrganizationCreditExpiry());
+
+    mutation.onSuccess?.(undefined, {
+      organizationId: 'org-1',
+      transactionId: '00000000-0000-4000-8000-000000000001',
+      expiry_date: null,
+    });
+
+    expect(invalidatedKeys()).toContainEqual([
+      ['organizations', 'admin', 'creditTransactions'],
+      { input: { organizationId: 'org-1' }, type: 'query' },
+    ]);
+    expect(invalidatedKeys()).toContainEqual([
+      ['organizations', 'admin', 'nextCreditExpiration'],
+      { input: { organizationId: 'org-1' }, type: 'query' },
+    ]);
+    expect(invalidatedKeys()).toContainEqual([
+      ['organizations', 'getCreditBlocks'],
+      { input: { organizationId: 'org-1' }, type: 'query' },
+    ]);
+    expectQueryInvalidated(organizationCreditsQueryKey);
+    expectQueryInvalidated(organizationExpiringCreditsQueryKey);
     expectQueryNotInvalidated(otherOrganizationDetailsQueryKey);
     expectNoLegacyOrganizationKeys();
   });

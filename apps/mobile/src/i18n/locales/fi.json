@@ -2496,7 +2496,10 @@
       "eligibilityLimitedTitle": "Ilmaiset mallit käytettävissä",
       "eligibilityLimitedDescription": "Saldosi on {{balance}}. Cloud Agent tarvitsee vähintään {{minimum}} käyttääkseen kaikkia malleja; ilmaiset mallit ja omalla avaimella käytettävät mallit pysyvät käytettävissä.",
       "limitedAccessModelBlocked": "Valittu malli vaatii krediittejä. Aloita valitsemalla ilmainen tai BYOK-malli.",
-      "limitedAccessPinnedModelBlocked": "Tämä agentti käyttää maksullista mallia. Aloita valitsemalla ilmainen tai BYOK-malli tai toinen agentti."
+      "limitedAccessPinnedModelBlocked": "Tämä agentti käyttää maksullista mallia. Aloita valitsemalla ilmainen tai BYOK-malli tai toinen agentti.",
+      "githubIdentityHintBody": "Tee muutostallennus omana itsenäsi Kilo-botin sijaan.",
+      "githubIdentityHintConnect": "Määritä identiteetti",
+      "githubIdentityHintDismiss": "Hylkää identiteettivihje"
     },
     "environment": {
       "loadingEnvironments": "Ladataan ympäristöjä",
@@ -3977,7 +3980,15 @@
         "mcp": "Käytä MCP:tä",
         "read": "Lue tiedostoja"
       },
-      "whenToUseLabel": "Milloin tätä tilaa käytetään"
+      "whenToUseLabel": "Milloin tätä tilaa käytetään",
+      "builtInLockedHint": "Sisäänrakennetut tilat säilyttävät nimensä ja tunnisteensa.",
+      "builtInSection": "Sisäänrakennetut tilat",
+      "customSection": "Mukautetut organisaatiotilat",
+      "revertAction": "Palauta oletus",
+      "revertMessage": "Sisäänrakennetut asetukset palautuvat kaikille tässä organisaatiossa. Mukautettu reitti säilytetään.",
+      "revertTitle": "Palautetaanko tämä tila?",
+      "statusDefault": "Sisäänrakennettu oletus",
+      "statusOverridden": "Ohitettu"
     },
     "groups": {
       "create": "Uusi ryhmä",

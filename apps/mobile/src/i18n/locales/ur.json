@@ -2496,7 +2496,10 @@
       "eligibilityLimitedTitle": "مفت ماڈلز دستیاب ہیں",
       "eligibilityLimitedDescription": "آپ کا بیلنس {{balance}} ہے۔ تمام ماڈلز استعمال کرنے کے لیے Cloud Agent کو کم از کم {{minimum}} درکار ہے؛ مفت اور اپنی کلید لانے والے ماڈلز دستیاب رہیں گے۔",
       "limitedAccessModelBlocked": "منتخب کردہ ماڈل کو کریڈٹس درکار ہیں۔ شروع کرنے کے لیے مفت یا BYOK ماڈل منتخب کریں۔",
-      "limitedAccessPinnedModelBlocked": "یہ ایجنٹ ایک بامعاوضہ ماڈل استعمال کرتا ہے۔ شروع کرنے کے لیے مفت یا BYOK ماڈل یا کوئی دوسرا ایجنٹ منتخب کریں۔"
+      "limitedAccessPinnedModelBlocked": "یہ ایجنٹ ایک بامعاوضہ ماڈل استعمال کرتا ہے۔ شروع کرنے کے لیے مفت یا BYOK ماڈل یا کوئی دوسرا ایجنٹ منتخب کریں۔",
+      "githubIdentityHintBody": "Kilo بوٹ کی بجائے خود اپنے طور پر کمٹ کریں۔",
+      "githubIdentityHintConnect": "شناخت سیٹ اپ کریں",
+      "githubIdentityHintDismiss": "شناخت کے اشارے کو بند کریں"
     },
     "environment": {
       "loadingEnvironments": "ماحول لوڈ ہو رہے ہیں",
@@ -3977,7 +3980,15 @@
         "mcp": "MCP استعمال کریں",
         "read": "فائلیں پڑھیں"
       },
-      "whenToUseLabel": "یہ موڈ کب استعمال کریں"
+      "whenToUseLabel": "یہ موڈ کب استعمال کریں",
+      "builtInLockedHint": "بلٹ اِن موڈز اپنا نام اور شناخت کنندہ برقرار رکھتے ہیں۔",
+      "builtInSection": "بلٹ اِن موڈز",
+      "customSection": "تنظیم کے حسب ضرورت موڈز",
+      "revertAction": "ڈیفالٹ پر واپس کریں",
+      "revertMessage": "بلٹ اِن ترتیبات اس تنظیم میں ہر ایک کے لیے واپس آ جائیں گی۔ حسب ضرورت روٹ محفوظ رہے گا۔",
+      "revertTitle": "اس موڈ کو واپس کریں؟",
+      "statusDefault": "بلٹ اِن ڈیفالٹ",
+      "statusOverridden": "اوور رائیڈ شدہ"
     },
     "groups": {
       "create": "نیا گروپ",

@@ -2496,7 +2496,10 @@
       "eligibilityLimitedTitle": "ነጻ ሞዴሎች ይገኛሉ",
       "eligibilityLimitedDescription": "የእርስዎ ቀሪ ሂሳብ {{balance}} ነው። Cloud Agent ሁሉንም ሞዴሎች ለመጠቀም ቢያንስ {{minimum}} ያስፈልገዋል፤ ነጻ እና BYOK ሞዴሎች አሁንም ይገኛሉ።",
       "limitedAccessModelBlocked": "የተመረጠው ሞዴል ክሬዲት ይፈልጋል። ለመጀመር ነጻ ወይም BYOK ሞዴል ይምረጡ።",
-      "limitedAccessPinnedModelBlocked": "ይህ ኤጀንት ክፍያ የሚጠይቅ ሞዴል ይጠቀማል። ለመጀመር ነጻ ወይም BYOK ሞዴል ወይም ሌላ ኤጀንት ይምረጡ።"
+      "limitedAccessPinnedModelBlocked": "ይህ ኤጀንት ክፍያ የሚጠይቅ ሞዴል ይጠቀማል። ለመጀመር ነጻ ወይም BYOK ሞዴል ወይም ሌላ ኤጀንት ይምረጡ።",
+      "githubIdentityHintBody": "ከKilo ቦት ይልቅ እንደ ራስዎ ይመዝገቡ።",
+      "githubIdentityHintConnect": "ማንነትዎን ያዋቅሩ",
+      "githubIdentityHintDismiss": "የማንነት ፍንጩን ዝለሉ"
     },
     "environment": {
       "loadingEnvironments": "የሥራ አካባቢዎችን በመጫን ላይ",
@@ -3977,7 +3980,15 @@
         "mcp": "MCP ተጠቀም",
         "read": "ፋይሎችን አንብብ"
       },
-      "whenToUseLabel": "ይህን ሁነታ መቼ መጠቀም እንዳለበት"
+      "whenToUseLabel": "ይህን ሁነታ መቼ መጠቀም እንዳለበት",
+      "builtInLockedHint": "አብሮ የተሰሩ ሁነታዎች ስማቸውንና መለያቸውን ይጠብቃሉ።",
+      "builtInSection": "አብሮ የተሰሩ ሁነታዎች",
+      "customSection": "ብጁ የድርጅት ሁነታዎች",
+      "revertAction": "ወደ ነባሪ መመለስ",
+      "revertMessage": "የአብሮ የተሰሩ ቅንብሮች ለዚህ ድርጅት ሁሉም ሰው ይመለሳሉ። ብጁ መንገዱ ይጠበቃል።",
+      "revertTitle": "ይህን ሁነታ ይመልሱ?",
+      "statusDefault": "አብሮ የተሰራ ነባሪ",
+      "statusOverridden": "ተሻርቷል"
     },
     "groups": {
       "create": "አዲስ ቡድን",

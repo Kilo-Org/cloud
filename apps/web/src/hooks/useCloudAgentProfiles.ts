@@ -37,6 +37,7 @@ import type {
   ProfileOwnerType,
   ProfileOverview,
   ProfileResponse,
+  ProfileSelectorSummary,
   ProfileSkillResponse,
   ProfileSummary,
   ProfileSummaryWithOwner,
@@ -55,6 +56,7 @@ export type {
   ProfileMetadataWithOwner,
   ProfileOwnerType,
   ProfileOverview,
+  ProfileSelectorSummary,
   ProfileSummary,
   ProfileSummaryWithOwner,
 };
@@ -125,6 +127,25 @@ export function useProfileMetadata(options: UseProfilesOptions = {}) {
 
   return useQuery(
     trpc.agentProfiles.listMetadata.queryOptions(
+      { organizationId },
+      {
+        enabled,
+        staleTime: CLOUD_AGENT_METADATA_STALE_TIME,
+        gcTime: CLOUD_AGENT_METADATA_STALE_TIME,
+      }
+    )
+  );
+}
+
+/**
+ * Hook to fetch profile selector summaries with only variable and command counts.
+ */
+export function useProfileSelectorSummaries(options: UseProfilesOptions = {}) {
+  const { organizationId, enabled = true } = options;
+  const trpc = useTRPC();
+
+  return useQuery(
+    trpc.agentProfiles.listSelectorSummaries.queryOptions(
       { organizationId },
       {
         enabled,
@@ -450,6 +471,11 @@ function patchCachedProfileUpdate(
   patchCachedQueryData<ProfileMetadata[]>(
     queryClient,
     trpc.agentProfiles.listMetadata.queryKey({ organizationId: ownerOrganizationId }),
+    data => patchProfileMetadataList(data, variables, updatedAt)
+  );
+  patchCachedQueryData<ProfileSelectorSummary[]>(
+    queryClient,
+    trpc.agentProfiles.listSelectorSummaries.queryKey({ organizationId: ownerOrganizationId }),
     data => patchProfileMetadataList(data, variables, updatedAt)
   );
   patchCachedCombinedProfileQueries<CombinedProfileMetadataCache>(
@@ -1206,6 +1232,9 @@ export function useProfileMutations(options: UseProfileMutationsOptions = {}) {
         queryKey: trpc.agentProfiles.listMetadata.queryKey({ organizationId }),
       }),
       queryClient.invalidateQueries({
+        queryKey: trpc.agentProfiles.listSelectorSummaries.queryKey({ organizationId }),
+      }),
+      queryClient.invalidateQueries({
         queryKey: trpc.agentProfiles.listCombined.queryKey(),
       }),
       queryClient.invalidateQueries({
@@ -1371,6 +1400,12 @@ export function useCombinedProfileMutations(options: UseCombinedProfileMutations
       queryClient.invalidateQueries({
         queryKey: trpc.agentProfiles.listMetadata.queryKey({ organizationId: undefined }),
       }),
+      queryClient.invalidateQueries({
+        queryKey: trpc.agentProfiles.listSelectorSummaries.queryKey({ organizationId }),
+      }),
+      queryClient.invalidateQueries({
+        queryKey: trpc.agentProfiles.listSelectorSummaries.queryKey({ organizationId: undefined }),
+      }),
     ]);
   };
 
@@ -1488,6 +1523,9 @@ export function useBindRepoMutation(organizationId?: string) {
           queryClient.invalidateQueries({
             queryKey: trpc.agentProfiles.listMetadata.queryKey({ organizationId }),
           }),
+          queryClient.invalidateQueries({
+            queryKey: trpc.agentProfiles.listSelectorSummaries.queryKey({ organizationId }),
+          }),
           ...(organizationId
             ? [
                 queryClient.invalidateQueries({
@@ -1524,6 +1562,9 @@ export function useUnbindRepoMutation(organizationId?: string) {
           }),
           queryClient.invalidateQueries({
             queryKey: trpc.agentProfiles.listMetadata.queryKey({ organizationId }),
+          }),
+          queryClient.invalidateQueries({
+            queryKey: trpc.agentProfiles.listSelectorSummaries.queryKey({ organizationId }),
           }),
           ...(organizationId
             ? [

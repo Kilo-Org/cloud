@@ -15,7 +15,10 @@ import {
 import { reconcileCreditExpirationsInTransaction } from '@kilocode/db/credit-expiration';
 import { resolvePaidCreditPolicy } from '@kilocode/web-shared/lib/paidCreditPolicy';
 import { getPaidCreditTerms } from '@kilocode/web-shared/lib/paidCreditPolicy.server';
-import { retireCreditBalance } from '@kilocode/web-shared/lib/creditAdjustments';
+import {
+  retireCreditBalance,
+  updatePromotionalCreditExpiry,
+} from '@kilocode/web-shared/lib/creditAdjustments';
 import { recordRefundDebtRepayment } from '@kilocode/db/credit-refund-repayments';
 import {
   organizations,
@@ -51,8 +54,11 @@ import { alias } from 'drizzle-orm/pg-core';
 import type { PgColumn } from 'drizzle-orm/pg-core';
 import * as z from 'zod';
 import {
+  KILO_PASS_CADENCES,
   KILO_PASS_ORG_AGREEMENT_STATES,
   KILO_PASS_ORG_PROCESSING_CONDITIONS,
+  KILO_PASS_TIERS,
+  getKiloPassTierDisplayName,
 } from '@kilocode/app-shared/commerce';
 import {
   AdminCreditTransactionSchema,
@@ -91,7 +97,6 @@ import { invalidateProfileRedirectPathCache } from '@kilocode/web-shared/lib/org
 import { invalidateOrganizationSsoPolicyCache } from '@kilocode/web-shared/lib/organizations/organization-sso-policy-cache';
 import { invalidateCreditCategoryStatsCache } from '@/lib/admin/credit-category-stats';
 import { hasVisibleText } from '@kilocode/app-shared/text';
-import { KILO_PASS_TIERS, getKiloPassTierDisplayName } from '@kilocode/app-shared/commerce';
 import {
   getOrCreateStripeCustomerIdForOrganization,
   syncOrganizationStripeRootMetadata,
@@ -119,6 +124,7 @@ import {
   recordAdminAction,
   setAdminAuditTarget,
 } from '@kilocode/web-shared/lib/admin/admin-action-audit';
+import { redactEmailAddressesInAuditText } from '@kilocode/web-shared/lib/redact-email-addresses-in-text';
 import { getAdminCreditTransactionsForOrganization } from '@kilocode/web-shared/lib/creditTransactions';
 import {
   assertOrganizationHierarchyChangeAllowed,
@@ -272,7 +278,7 @@ const ClearKiloPassPaymentReviewInputSchema = OrganizationIdInputSchema.extend({
   reason: z.string().trim().min(3).max(500),
 });
 
-const AdminOrganizationKiloPassSummarySchema = z.object({
+export const AdminOrganizationKiloPassSummarySchema = z.object({
   managedByOrganization: z.object({ id: z.uuid(), name: z.string() }),
   agreement: z
     .object({
@@ -280,7 +286,7 @@ const AdminOrganizationKiloPassSummarySchema = z.object({
       processingCondition: z.enum(KILO_PASS_ORG_PROCESSING_CONDITIONS),
       tier: z.enum(KILO_PASS_TIERS),
       tierName: z.string().min(1),
-      cadence: z.enum(['monthly', 'yearly']),
+      cadence: z.enum(KILO_PASS_CADENCES),
       purchasedPassCapacity: z.number().int().nonnegative(),
       paidUntil: z.iso.datetime().nullable(),
       providerSubscriptionId: z.string().nullable(),
@@ -364,6 +370,28 @@ export const GrantCreditInputSchema = OrganizationIdInputSchema.extend({
 const GrantCreditOutputSchema = z.object({
   message: z.string(),
   amount_usd: z.number(),
+});
+
+export const UpdateCreditExpiryInputSchema = OrganizationIdInputSchema.extend({
+  transactionId: z.uuid().transform(id => id.toLowerCase()),
+  expiry_date: z.string().datetime().nullable(),
+  reason: z.string().trim().max(500).optional(),
+}).superRefine((data, ctx) => {
+  if (data.expiry_date !== null && new Date(data.expiry_date).getTime() <= Date.now()) {
+    ctx.addIssue({
+      code: z.ZodIssueCode.custom,
+      message: 'Expiry date must be in the future',
+      path: ['expiry_date'],
+    });
+  }
+});
+
+const UpdateCreditExpiryOutputSchema = z.object({
+  transactionId: z.string(),
+  previous_expiry_date: z.string().datetime().nullable(),
+  expiry_date: z.string().datetime().nullable(),
+  remaining_microdollars: z.number(),
+  message: z.string(),
 });
 
 const NullifyCreditsInputSchema = OrganizationIdInputSchema.extend({
@@ -1628,6 +1656,88 @@ export const organizationAdminRouter = createTRPCRouter({
       return {
         message: `Successfully granted $${amount_usd} credits to organization ${existingOrg.name}`,
         amount_usd,
+      };
+    }),
+
+  updateCreditExpiry: creditManagerProcedure
+    .meta({
+      adminAudit: {
+        kind: 'declarative',
+        action: 'organization.credit.expiry.update',
+        target: inputFieldTarget('organization', 'organizationId'),
+      },
+    })
+    .input(UpdateCreditExpiryInputSchema)
+    .output(UpdateCreditExpiryOutputSchema)
+    .mutation(async ({ input }) => {
+      const { organizationId, transactionId, expiry_date } = input;
+      const reason = input.reason && input.reason.length > 0 ? input.reason : undefined;
+
+      const existingOrg = await getOrganizationById(organizationId);
+      if (!existingOrg) {
+        throw new TRPCError({
+          code: 'NOT_FOUND',
+          message: 'Organization not found',
+        });
+      }
+
+      const updated = await db.transaction(async tx => {
+        const result = await updatePromotionalCreditExpiry(tx, {
+          owner: { type: 'organization', id: organizationId },
+          transactionId,
+          expiryDate: expiry_date,
+        });
+
+        if (!result.ok) {
+          switch (result.reason) {
+            case 'not_found':
+              throw new TRPCError({
+                code: 'NOT_FOUND',
+                message: 'Credit transaction not found for this organization',
+              });
+            case 'not_promotional_grant':
+              throw new TRPCError({
+                code: 'BAD_REQUEST',
+                message:
+                  'Only positive promotional credit grants can have their expiration updated',
+              });
+            case 'already_closed':
+              throw new TRPCError({
+                code: 'BAD_REQUEST',
+                message: 'This credit grant has already expired or been closed',
+              });
+            case 'fully_consumed':
+              throw new TRPCError({
+                code: 'BAD_REQUEST',
+                message: 'This credit grant has no remaining balance to update',
+              });
+            case 'expiry_in_past':
+              throw new TRPCError({
+                code: 'BAD_REQUEST',
+                message: 'Expiry date must be in the future',
+              });
+          }
+        }
+
+        return result;
+      });
+
+      addAdminAuditMetadata({
+        transactionId,
+        previousExpiryDate: updated.previousExpiryDate,
+        expiryDate: updated.expiryDate,
+        remainingMicrodollars: updated.remainingMicrodollars,
+        ...(reason ? { reason: redactEmailAddressesInAuditText(reason) } : {}),
+      });
+
+      return {
+        transactionId,
+        previous_expiry_date: updated.previousExpiryDate,
+        expiry_date: updated.expiryDate,
+        remaining_microdollars: updated.remainingMicrodollars,
+        message: updated.expiryDate
+          ? `Updated credit expiration to ${updated.expiryDate.slice(0, 10)}`
+          : 'Removed expiration date from credit grant',
       };
     }),
 

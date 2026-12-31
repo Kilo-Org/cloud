@@ -32,6 +32,7 @@ type TreeCacheEntry = { readonly files: readonly HfFile[]; readonly storedAt: nu
 type PendingTreeFetch = {
   readonly controller: AbortController;
   readonly promise: Promise<readonly HfFile[]>;
+  readonly reject: (reason: Error) => void;
   subscribers: number;
   settled: boolean;
 };
@@ -82,7 +83,7 @@ function writeTreeCache(key: string, files: readonly HfFile[]): void {
   }
 }
 
-/** Drops every cached tree for one repository, whatever its revision. */
+/** Drops every cached tree for one repository and aborts its in-flight fetches. */
 export function invalidateSmallestDownload(id: string): void {
   const prefix = `${id}\u0000`;
   for (const key of cache.keys()) {
@@ -90,11 +91,23 @@ export function invalidateSmallestDownload(id: string): void {
       cache.delete(key);
     }
   }
+  for (const [key, entry] of inFlight) {
+    if (key.startsWith(prefix)) {
+      inFlight.delete(key);
+      entry.controller.abort();
+      entry.reject(abortReason(entry.controller.signal));
+    }
+  }
 }
 
-/** Drops every cached tree. */
+/** Drops every cached tree and aborts every in-flight fetch. */
 export function clearSmallestDownloadCache(): void {
   cache.clear();
+  for (const entry of inFlight.values()) {
+    entry.controller.abort();
+    entry.reject(abortReason(entry.controller.signal));
+  }
+  inFlight.clear();
 }
 
 const abortReason = (signal: AbortSignal): Error =>
@@ -147,7 +160,13 @@ async function waitForTree(
 function startTreeFetch(id: string, revision: string, key: string): PendingTreeFetch {
   const controller = new AbortController();
   const { promise, resolve, reject } = Promise.withResolvers<readonly HfFile[]>();
-  const entry: PendingTreeFetch = { controller, promise, subscribers: 0, settled: false };
+  const entry: PendingTreeFetch = {
+    controller,
+    promise,
+    reject,
+    subscribers: 0,
+    settled: false,
+  };
   inFlight.set(key, entry);
   const awaitWithoutUnhandledRejection = async (): Promise<void> => {
     try {
@@ -165,7 +184,9 @@ function startTreeFetch(id: string, revision: string, key: string): PendingTreeF
         throw abortReason(controller.signal);
       }
       const files = readGgufFiles(tree.body);
-      writeTreeCache(key, files);
+      if (inFlight.get(key) === entry) {
+        writeTreeCache(key, files);
+      }
       resolve(files);
     } catch (error) {
       reject(error);

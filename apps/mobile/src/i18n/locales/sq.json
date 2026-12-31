@@ -2496,7 +2496,10 @@
       "eligibilityLimitedTitle": "Modele falas të disponueshme",
       "eligibilityLimitedDescription": "Bilanci yt është {{balance}}. Cloud Agent kërkon një minimum prej {{minimum}} për të përdorur të gjitha modelet; modelet falas dhe BYOK mbeten të disponueshme.",
       "limitedAccessModelBlocked": "Modeli i zgjedhur kërkon kredite. Zgjidh një model falas ose BYOK për të filluar.",
-      "limitedAccessPinnedModelBlocked": "Ky agjent përdor një model me pagesë. Zgjidh një model falas ose BYOK, ose një agjent tjetër për të filluar."
+      "limitedAccessPinnedModelBlocked": "Ky agjent përdor një model me pagesë. Zgjidh një model falas ose BYOK, ose një agjent tjetër për të filluar.",
+      "githubIdentityHintBody": "Bëj commit si vetja jote në vend të botit Kilo.",
+      "githubIdentityHintConnect": "Konfiguro identitetin",
+      "githubIdentityHintDismiss": "Hiq sugjerimin e identitetit"
     },
     "environment": {
       "loadingEnvironments": "Po ngarkohen mjediset",
@@ -3977,7 +3980,15 @@
         "mcp": "Përdor MCP",
         "read": "Lexo skedarët"
       },
-      "whenToUseLabel": "Kur ta përdorësh këtë mënyrë"
+      "whenToUseLabel": "Kur ta përdorësh këtë mënyrë",
+      "builtInLockedHint": "Mënyrat e integruara mbajnë emrin dhe identifikuesin e tyre.",
+      "builtInSection": "Mënyrat e integruara",
+      "customSection": "Mënyrat e personalizuara të organizatës",
+      "revertAction": "Kthehu te parazgjedhja",
+      "revertMessage": "Cilësimet e integruara kthehen për të gjithë në këtë organizatë. Rruga e personalizuar ruhet.",
+      "revertTitle": "Të kthehet kjo mënyrë?",
+      "statusDefault": "Parazgjedhja e integruar",
+      "statusOverridden": "E mbivendosur"
     },
     "groups": {
       "create": "Grup i ri",

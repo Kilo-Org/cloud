@@ -2602,7 +2602,10 @@
       "eligibilityLimitedTitle": "Modelos gratuitos disponíveis",
       "eligibilityLimitedDescription": "O seu saldo é {{balance}}. O Cloud Agent precisa de um mínimo de {{minimum}} para usar todos os modelos; os modelos gratuitos e os modelos com a sua própria chave continuam disponíveis.",
       "limitedAccessModelBlocked": "O modelo selecionado precisa de créditos. Escolha um modelo gratuito ou BYOK para começar.",
-      "limitedAccessPinnedModelBlocked": "Este agente usa um modelo pago. Escolha um modelo gratuito ou BYOK, ou outro agente, para começar."
+      "limitedAccessPinnedModelBlocked": "Este agente usa um modelo pago. Escolha um modelo gratuito ou BYOK, ou outro agente, para começar.",
+      "githubIdentityHintBody": "Faça commit como você mesmo em vez do bot Kilo.",
+      "githubIdentityHintConnect": "Configurar identidade",
+      "githubIdentityHintDismiss": "Dispensar sugestão de identidade"
     },
     "environment": {
       "loadingEnvironments": "A carregar ambientes",
@@ -4121,7 +4124,15 @@
         "mcp": "Utilizar MCP",
         "read": "Ler ficheiros"
       },
-      "whenToUseLabel": "Quando utilizar este modo"
+      "whenToUseLabel": "Quando utilizar este modo",
+      "builtInLockedHint": "Os modos incorporados mantêm o nome e o identificador.",
+      "builtInSection": "Modos incorporados",
+      "customSection": "Modos personalizados da organização",
+      "revertAction": "Reverter para a predefinição",
+      "revertMessage": "As definições incorporadas são repostas para todos nesta organização. A rota personalizada é preservada.",
+      "revertTitle": "Reverter este modo?",
+      "statusDefault": "Predefinição incorporada",
+      "statusOverridden": "Substituído"
     },
     "groups": {
       "create": "Novo grupo",

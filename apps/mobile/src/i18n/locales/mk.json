@@ -2496,7 +2496,10 @@
       "eligibilityLimitedTitle": "Достапни бесплатни модели",
       "eligibilityLimitedDescription": "Твоето салдо е {{balance}}. На Cloud Agent му е потребно минимум {{minimum}} за да ги користи сите модели; бесплатните модели и моделите со сопствен клуч остануваат достапни.",
       "limitedAccessModelBlocked": "Избраниот модел бара кредити. Избери бесплатен или BYOK модел за да започнеш.",
-      "limitedAccessPinnedModelBlocked": "Овој агент користи платен модел. Избери бесплатен или BYOK модел или друг агент за да започнеш."
+      "limitedAccessPinnedModelBlocked": "Овој агент користи платен модел. Избери бесплатен или BYOK модел или друг агент за да започнеш.",
+      "githubIdentityHintBody": "Комитирај како себе наместо како ботот на Kilo.",
+      "githubIdentityHintConnect": "Постави идентитет",
+      "githubIdentityHintDismiss": "Отфрли го советот за идентитет"
     },
     "environment": {
       "loadingEnvironments": "Се вчитуваат околините",
@@ -3977,7 +3980,15 @@
         "mcp": "Користи MCP",
         "read": "Читај датотеки"
       },
-      "whenToUseLabel": "Кога да се користи овој режим"
+      "whenToUseLabel": "Кога да се користи овој режим",
+      "builtInLockedHint": "Вградените режими го задржуваат своето име и идентификатор.",
+      "builtInSection": "Вградени режими",
+      "customSection": "Прилагодени режими на организацијата",
+      "revertAction": "Врати на стандардно",
+      "revertMessage": "Вградените поставки се враќаат за сите во оваа организација. Прилагодената патека се зачувува.",
+      "revertTitle": "Да се врати овој режим?",
+      "statusDefault": "Вградено стандардно",
+      "statusOverridden": "Изменето"
     },
     "groups": {
       "create": "Нова група",

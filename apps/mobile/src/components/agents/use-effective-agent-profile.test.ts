@@ -3,6 +3,7 @@ import { act, TestRenderer } from '@/test/renderer';
 import { beforeEach, describe, expect, it, vi } from 'vitest';
 import { useQuery } from '@tanstack/react-query';
 
+import { type AgentProfileOwnerType } from '@/lib/hooks/agent-profile-types';
 import { useEffectiveAgentProfile } from './use-effective-agent-profile';
 
 // The hook module imports the tRPC client (which pulls in react-native via
@@ -29,6 +30,7 @@ vi.mock('@tanstack/react-query', () => ({
 vi.mock('sonner-native', () => ({
   toast: {},
 }));
+vi.mock('react-native', () => ({ AccessibilityInfo: { announceForAccessibility: vi.fn() } }));
 
 type ProfileSummary = {
   id: string;
@@ -45,7 +47,7 @@ type ProfileSummary = {
   kiloCommandCount: number;
 };
 
-type ProfileWithOwner = ProfileSummary & { ownerType: 'organization' | 'user' };
+type ProfileWithOwner = ProfileSummary & { ownerType: AgentProfileOwnerType };
 
 function profile(overrides: Partial<ProfileSummary> & { id: string }): ProfileSummary {
   return {
@@ -64,7 +66,7 @@ function profile(overrides: Partial<ProfileSummary> & { id: string }): ProfileSu
   };
 }
 
-function withOwner(p: ProfileSummary, ownerType: 'organization' | 'user'): ProfileWithOwner {
+function withOwner(p: ProfileSummary, ownerType: AgentProfileOwnerType): ProfileWithOwner {
   return { ...p, ownerType };
 }
 

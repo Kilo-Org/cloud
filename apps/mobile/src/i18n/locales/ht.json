@@ -2496,7 +2496,10 @@
       "eligibilityLimitedTitle": "Modèl gratis disponib",
       "eligibilityLimitedDescription": "Balans ou se {{balance}}. Cloud Agent bezwen omwen {{minimum}} pou itilize tout modèl yo; modèl gratis ak modèl BYOK (pote kle pa ou) rete disponib.",
       "limitedAccessModelBlocked": "Modèl ou chwazi a bezwen kredi. Chwazi yon modèl gratis oswa yon modèl BYOK pou kòmanse.",
-      "limitedAccessPinnedModelBlocked": "Ajan sa a itilize yon modèl peye. Chwazi yon modèl gratis oswa yon modèl BYOK, oswa yon lòt ajan pou kòmanse."
+      "limitedAccessPinnedModelBlocked": "Ajan sa a itilize yon modèl peye. Chwazi yon modèl gratis oswa yon modèl BYOK, oswa yon lòt ajan pou kòmanse.",
+      "githubIdentityHintBody": "Anrejistre kòm tèt ou olye de bot Kilo a.",
+      "githubIdentityHintConnect": "Konfigire idantite",
+      "githubIdentityHintDismiss": "Fèmen endikasyon idantite a"
     },
     "environment": {
       "loadingEnvironments": "Ap chaje anviwònman yo",
@@ -3977,7 +3980,15 @@
         "mcp": "Sèvi ak MCP",
         "read": "Li fichye"
       },
-      "whenToUseLabel": "Ki lè pou sèvi ak mòd sa a"
+      "whenToUseLabel": "Ki lè pou sèvi ak mòd sa a",
+      "builtInLockedHint": "Mode entegre yo kenbe non yo ak idantifyan yo.",
+      "builtInSection": "Mode entegre yo",
+      "customSection": "Mode òganizasyon pèsonalize",
+      "revertAction": "Retounen nan default",
+      "revertMessage": "Paramèt entegre yo retounen pou tout moun nan òganizasyon sa a. Wout pèsonalize a konsève.",
+      "revertTitle": "Retounen mode sa a?",
+      "statusDefault": "Default entegre",
+      "statusOverridden": "Ranplase"
     },
     "groups": {
       "create": "Nouvo gwoup",

@@ -1,4 +1,5 @@
 import assert from 'node:assert/strict';
+import { execFileSync } from 'node:child_process';
 import { readFileSync } from 'node:fs';
 import path from 'node:path';
 import { fileURLToPath } from 'node:url';
@@ -9,6 +10,48 @@ import { localFactoryIdentityVars } from './state.js';
 import { localWorkers, renderLocalWorker } from './worker.js';
 
 const repoRoot = path.resolve(path.dirname(fileURLToPath(import.meta.url)), '../../..');
+
+void test('identity Postgres uses the session offset unless its port and container are supplied', () => {
+  const launch = (env: NodeJS.ProcessEnv) =>
+    execFileSync(
+      'bash',
+      [
+        '-c',
+        'exec 3>&1; bash() { echo "$UTS_PG_CONTAINER:$UTS_PG_PORT" >&3; exit; }; source "$0"',
+        path.join(repoRoot, 'dev/local/auth/identity-db.sh'),
+      ],
+      { encoding: 'utf8', env }
+    ).trim();
+
+  assert.equal(launch({ KILO_PORT_OFFSET: 'auto' }), 'kilo-dev-identity-postgres:55432');
+  assert.equal(launch({ KILO_PORT_OFFSET: '100' }), 'kilo-dev-identity-postgres-100:55532');
+  assert.equal(
+    launch({ KILO_PORT_OFFSET: '100', UTS_PG_PORT: '56000', UTS_PG_CONTAINER: 'isolated' }),
+    'isolated:56000'
+  );
+});
+
+void test('offset origins are not shifted again when they overlap another service base port', () => {
+  const uts = renderLocalWorker(path.join(repoRoot, 'services/uts'), 100);
+  assert.partialDeepStrictEqual(uts, {
+    dev: { port: 8900 },
+    vars: { WEBAUTHN_ORIGINS: 'http://localhost:8900' },
+  });
+  const mcp = renderLocalWorker(path.join(repoRoot, 'services/kilo-mcp'), 100);
+  assert.partialDeepStrictEqual(mcp, {
+    vars: { UTS_TOKEN_ENDPOINT: 'http://localhost:8900/token' },
+  });
+  const webhook = renderLocalWorker(path.join(repoRoot, 'services/webhook-agent-ingest'), 1);
+  assert.partialDeepStrictEqual(webhook, {
+    dev: { port: 8794 },
+    vars: {
+      KILOCLAW_API_URL: 'http://localhost:8796',
+      WEBHOOK_AGENT_URL: 'http://localhost:8794',
+      STS_ISSUER: 'http://localhost:8826',
+      STS_RESOURCE_ORIGIN: 'http://localhost:8794',
+    },
+  });
+});
 
 void test('local broker uses the same caller key as each generated Worker binding', () => {
   const sts = renderLocalWorker(path.join(repoRoot, 'services/sts'), 0);

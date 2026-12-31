@@ -2496,7 +2496,10 @@
       "eligibilityLimitedTitle": "मोफत मॉडेल उपलब्ध आहेत",
       "eligibilityLimitedDescription": "तुमची शिल्लक {{balance}} आहे. सर्व मॉडेल वापरण्यासाठी Cloud Agent ला किमान {{minimum}} आवश्यक आहे; मोफत आणि BYOK मॉडेल उपलब्ध राहतील.",
       "limitedAccessModelBlocked": "निवडलेल्या मॉडेलला क्रेडिट आवश्यक आहेत. सुरू करण्यासाठी मोफत किंवा BYOK मॉडेल निवडा.",
-      "limitedAccessPinnedModelBlocked": "हा एजंट सशुल्क मॉडेल वापरतो. सुरू करण्यासाठी मोफत किंवा BYOK मॉडेल किंवा दुसरा एजंट निवडा."
+      "limitedAccessPinnedModelBlocked": "हा एजंट सशुल्क मॉडेल वापरतो. सुरू करण्यासाठी मोफत किंवा BYOK मॉडेल किंवा दुसरा एजंट निवडा.",
+      "githubIdentityHintBody": "Kilo बॉटऐवजी स्वतःच्या नावाने कमिट करा.",
+      "githubIdentityHintConnect": "ओळख सेट करा",
+      "githubIdentityHintDismiss": "ओळख सूचना बंद करा"
     },
     "environment": {
       "loadingEnvironments": "कार्यपरिसर लोड होत आहेत",
@@ -3977,7 +3980,15 @@
         "mcp": "MCP वापरा",
         "read": "फाइल्स वाचा"
       },
-      "whenToUseLabel": "हा मोड कधी वापरायचा"
+      "whenToUseLabel": "हा मोड कधी वापरायचा",
+      "builtInLockedHint": "अंगभूत मोड त्यांचे नाव आणि ओळखकारक ठेवतात.",
+      "builtInSection": "अंगभूत मोड",
+      "customSection": "सानुकूल संस्था मोड",
+      "revertAction": "डीफॉल्टवर परत करा",
+      "revertMessage": "या संस्थेतील प्रत्येकासाठी अंगभूत सेटिंग्ज परत येतात. सानुकूल मार्ग राखला जातो.",
+      "revertTitle": "हा मोड परत करायचा?",
+      "statusDefault": "अंगभूत डीफॉल्ट",
+      "statusOverridden": "ओव्हरराइड केलेला"
     },
     "groups": {
       "create": "नवीन गट",

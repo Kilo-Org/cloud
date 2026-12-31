@@ -62,6 +62,10 @@ vi.mock('sonner-native', () => ({
   toast: { error: toastError },
 }));
 
+vi.mock('react-native', () => ({
+  AccessibilityInfo: { announceForAccessibility: vi.fn() },
+}));
+
 vi.mock('@/lib/agent-session-cache', () => ({
   invalidateAgentSessionQueries,
 }));

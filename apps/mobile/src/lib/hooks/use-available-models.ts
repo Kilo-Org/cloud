@@ -248,11 +248,13 @@ export async function fetchOrgDefaults(
 
 // ── Gateway catalog ──────────────────────────────────────────────────
 
+export const AVAILABLE_MODELS_QUERY_PREFIX = ['available-models'] as const;
+
 export function availableModelsQueryKey(
   organizationId: string | undefined,
   audience: OrganizationModelAudience = 'member'
 ) {
-  return ['available-models', organizationId, audience] as const;
+  return [...AVAILABLE_MODELS_QUERY_PREFIX, organizationId, audience] as const;
 }
 
 const availableModelsScopeSchema = z.string().nullable().optional();

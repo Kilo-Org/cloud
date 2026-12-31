@@ -385,6 +385,135 @@ describe('AIAdoptionChart keyboard activation', () => {
   });
 });
 
+describe('AIAdoptionChart metric help tooltips', () => {
+  it('renders labeled, focusable button triggers with hidden icons for every metric', () => {
+    mountChart();
+    const container = mounted!.container;
+
+    const expectedLabels: Record<string, string> = {
+      Total: 'About Total',
+      Frequency: 'About Frequency',
+      Depth: 'About Depth',
+      Coverage: 'About Coverage',
+    };
+    const buttons = Array.from(
+      container.querySelectorAll('.ai-adoption-timeline button[aria-label]')
+    );
+    expect(buttons).toHaveLength(4);
+    expect(buttons.map(button => button.getAttribute('aria-label'))).toEqual(
+      Object.values(expectedLabels)
+    );
+
+    for (const button of buttons) {
+      expect(button.tagName).toBe('BUTTON');
+      expect(button.getAttribute('type')).toBe('button');
+      expect(button.getAttribute('aria-label')).toBeTruthy();
+      expect(button.className).toContain('focus-visible:ring-2');
+      expect(button.className).toContain('focus-visible:outline-none');
+      expect(button.className).toContain('cursor-help');
+      const icon = button.querySelector('svg');
+      expect(icon).not.toBeNull();
+      expect(icon!.getAttribute('aria-hidden')).toBe('true');
+      expect(icon!.getAttribute('class')).toContain('h-3');
+      expect(icon!.getAttribute('class')).toContain('w-3');
+    }
+  });
+
+  it('stops click and activation-key propagation from help buttons inside trend cards', () => {
+    mountChart();
+    const container = mounted!.container;
+
+    for (const metric of ['frequency', 'depth', 'coverage'] as const) {
+      const card = trendCard(container, metric);
+      const button = card.querySelector('button[aria-label]');
+      expect(button).not.toBeNull();
+
+      const click = {
+        stopPropagation: jest.fn(),
+        preventDefault: jest.fn(),
+      };
+      act(() => {
+        reactProps(button!).onClick(click);
+      });
+      expect(click.stopPropagation).toHaveBeenCalledTimes(1);
+
+      for (const key of ['Enter', ' '] as const) {
+        const stopPropagation = jest.fn();
+        const preventDefault = jest.fn();
+        act(() => {
+          reactProps(button!).onKeyDown({
+            key,
+            stopPropagation,
+            preventDefault,
+          });
+        });
+        expect(stopPropagation).toHaveBeenCalledTimes(1);
+      }
+
+      expect(mockDrawerState).toEqual({ open: false, metric: null });
+      expect(reactProps(card).onClick).toBeDefined();
+      expect(reactProps(card).onKeyDown).toBeDefined();
+    }
+  });
+
+  it('does not swallow non-activation keydowns so Escape and Tab still bubble', () => {
+    mountChart();
+    const container = mounted!.container;
+
+    for (const metric of ['frequency', 'depth', 'coverage'] as const) {
+      const card = trendCard(container, metric);
+      const button = card.querySelector('button[aria-label]');
+      expect(button).not.toBeNull();
+
+      for (const key of ['Escape', 'Tab', 'a'] as const) {
+        const stopPropagation = jest.fn();
+        const preventDefault = jest.fn();
+        const documentKeydown = jest.fn();
+
+        act(() => {
+          reactProps(button!).onKeyDown({
+            key,
+            stopPropagation,
+            preventDefault,
+          });
+          if (stopPropagation.mock.calls.length === 0) {
+            reactProps(card).onKeyDown({ key, stopPropagation, preventDefault });
+            if (stopPropagation.mock.calls.length === 0) {
+              documentKeydown({ key });
+            }
+          }
+        });
+
+        expect(stopPropagation).not.toHaveBeenCalled();
+        expect(preventDefault).not.toHaveBeenCalled();
+        expect(documentKeydown).toHaveBeenCalledTimes(1);
+        expect(mockDrawerState).toEqual({ open: false, metric: null });
+      }
+    }
+  });
+
+  it('keeps every help trigger keyboard-reachable in DOM order without negative tabindex', () => {
+    mountChart();
+    const container = mounted!.container;
+
+    const buttons = Array.from(
+      container.querySelectorAll('.ai-adoption-timeline button[aria-label]')
+    );
+    expect(buttons).toHaveLength(4);
+    for (const button of buttons) {
+      expect(button.getAttribute('disabled')).toBeNull();
+      expect(button.getAttribute('tabindex')).toBeNull();
+      expect(button.getAttribute('aria-label')?.trim()).toBeTruthy();
+    }
+    expect(buttons.map(button => button.getAttribute('aria-label'))).toEqual([
+      'About Total',
+      'About Frequency',
+      'About Depth',
+      'About Coverage',
+    ]);
+  });
+});
+
 describe('AIAdoptionChart period control visibility', () => {
   it('renders periodControl in loading, unavailable, and ready states', () => {
     const states = [

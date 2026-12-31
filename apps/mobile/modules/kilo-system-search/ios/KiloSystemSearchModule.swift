@@ -59,8 +59,10 @@ public final class KiloSystemSearchModule: Module {
   /// or a completion that never arrives would wedge every later apply and clear
   /// for the process's life. Mirrors the Android module's
   /// `latch.await(TIMEOUT_SECONDS, …)`.
-  private static let indexTimeout: DispatchTimeInterval = .seconds(30)
-  private static let timeoutMessage = "The system search index did not respond."
+  private static let indexTimeout: DispatchTimeInterval = .seconds(
+    SystemSearchContract.timeoutSeconds
+  )
+  private static let timeoutMessage = SystemSearchContract.timeoutMessage
 
   public func definition() -> ModuleDefinition {
     Name("KiloSystemSearch")
@@ -198,9 +200,9 @@ public final class KiloSystemSearchModule: Module {
 
   private static func indexTimeoutError() -> Exception {
     Exception(
-      name: "ERR_SYSTEM_SEARCH_TIMEOUT",
+      name: SystemSearchContract.timeoutErrorCode,
       description: timeoutMessage,
-      code: "ERR_SYSTEM_SEARCH_TIMEOUT"
+      code: SystemSearchContract.timeoutErrorCode
     )
   }
 

@@ -4,6 +4,8 @@ import { z } from 'zod';
 
 import { gatewayOrigin } from '@/lib/auth/uts-api';
 
+import { TRANSCRIPTION_REQUEST_TIMEOUT_MS } from '../voice-input-timeouts';
+
 /**
  * The single Kilo gateway entry point for voice transcription. Every call to
  * the gateway for a recording lives here so the request shape (multipart file
@@ -16,7 +18,7 @@ import { gatewayOrigin } from '@/lib/auth/uts-api';
  * without loading it into JS memory.
  */
 
-export const TRANSCRIPTION_REQUEST_TIMEOUT_MS = 30_000;
+export { TRANSCRIPTION_REQUEST_TIMEOUT_MS };
 
 const GATEWAY_TRANSCRIPTIONS_PATH = '/api/v1/audio/transcriptions';
 const FEATURE_VALUE: FeatureValue = 'mobile-voice-input';
@@ -53,6 +55,27 @@ export type TranscriptionClassification =
   | 'auth'
   | 'server'
   | 'invalid-response';
+
+export type TranscriptionFailureClassification = Exclude<TranscriptionClassification, 'success'>;
+
+/**
+ * The canonical mapping from transcription failure classification to the
+ * voice-input error code emitted by the gateway engine and classified by the
+ * controller. Exhaustive over every failure classification.
+ */
+export const TRANSCRIPTION_FAILURE_ERROR_CODES = {
+  'no-speech': 'no-speech',
+  unreachable: 'gateway-unreachable',
+  timeout: 'gateway-timeout',
+  'model-unavailable': 'gateway-model-unavailable',
+  auth: 'gateway-auth',
+  server: 'gateway-server',
+  'invalid-response': 'gateway-invalid-response',
+} as const satisfies Record<TranscriptionFailureClassification, string>;
+
+export type GatewayVoiceInputErrorCode =
+  | (typeof TRANSCRIPTION_FAILURE_ERROR_CODES)[TranscriptionFailureClassification]
+  | 'gateway-no-model';
 
 const MODEL_UNAVAILABLE_STATUSES = new Set([400, 404, 410, 422]);
 const AUTH_STATUSES = new Set([401, 403]);

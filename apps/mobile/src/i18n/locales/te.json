@@ -2498,7 +2498,10 @@
       "eligibilityLimitedTitle": "ఉచిత మోడల్స్ అందుబాటులో ఉన్నాయి",
       "eligibilityLimitedDescription": "మీ బ్యాలెన్స్ {{balance}}. అన్ని మోడల్స్‌ను ఉపయోగించడానికి Cloud Agent కి కనీసం {{minimum}} అవసరం; ఉచిత మరియు మీ స్వంత కీ (BYOK) మోడల్స్ అందుబాటులో ఉంటాయి.",
       "limitedAccessModelBlocked": "ఎంచుకున్న మోడల్‌కు క్రెడిట్లు అవసరం. ప్రారంభించడానికి ఉచిత లేదా BYOK మోడల్‌ను ఎంచుకోండి.",
-      "limitedAccessPinnedModelBlocked": "ఈ ఏజెంట్ చెల్లింపు మోడల్‌ను ఉపయోగిస్తుంది. ప్రారంభించడానికి ఉచిత లేదా BYOK మోడల్ లేదా మరో ఏజెంట్‌ను ఎంచుకోండి."
+      "limitedAccessPinnedModelBlocked": "ఈ ఏజెంట్ చెల్లింపు మోడల్‌ను ఉపయోగిస్తుంది. ప్రారంభించడానికి ఉచిత లేదా BYOK మోడల్ లేదా మరో ఏజెంట్‌ను ఎంచుకోండి.",
+      "githubIdentityHintBody": "Kilo బాట్‌కు బదులుగా మీరే కమిట్ చేయండి.",
+      "githubIdentityHintConnect": "గుర్తింపును సెట్ చేయండి",
+      "githubIdentityHintDismiss": "గుర్తింపు సూచనను తీసివేయండి"
     },
     "environment": {
       "loadingEnvironments": "వాతావరణాలను లోడ్ చేస్తోంది",
@@ -3979,7 +3982,15 @@
         "mcp": "MCP ఉపయోగించండి",
         "read": "ఫైల్‌లు చదవండి"
       },
-      "whenToUseLabel": "ఈ మోడ్‌ను ఎప్పుడు ఉపయోగించాలి"
+      "whenToUseLabel": "ఈ మోడ్‌ను ఎప్పుడు ఉపయోగించాలి",
+      "builtInLockedHint": "బిల్ట్-ఇన్ మోడ్‌లు వాటి పేరు మరియు ఐడెంటిఫైయర్‌ను ఉంచుతాయి.",
+      "builtInSection": "బిల్ట్-ఇన్ మోడ్‌లు",
+      "customSection": "కస్టమ్ సంస్థ మోడ్‌లు",
+      "revertAction": "డిఫాల్ట్‌కి తిరిగి మార్చు",
+      "revertMessage": "ఈ సంస్థలోని ప్రతిఒక్కరికీ బిల్ట్-ఇన్ సెట్టింగ్‌లు తిరిగి వస్తాయి. కస్టమ్ రూట్ భద్రపరచబడుతుంది.",
+      "revertTitle": "ఈ మోడ్‌ను తిరిగి మార్చాలా?",
+      "statusDefault": "బిల్ట్-ఇన్ డిఫాల్ట్",
+      "statusOverridden": "ఓవర్‌రైడ్ చేయబడింది"
     },
     "groups": {
       "create": "కొత్త గ్రూప్",

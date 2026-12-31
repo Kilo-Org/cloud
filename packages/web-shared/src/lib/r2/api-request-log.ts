@@ -4,13 +4,7 @@ import {
   NoSuchKey,
   PutObjectCommand,
 } from '@aws-sdk/client-s3';
-import { z } from 'zod';
-import type { ApiRequestLog2 } from '@kilocode/db/schema';
-import { ENKRYPT_GUARDRAIL_DIRECTIONS } from '@kilocode/usage-contracts';
-import {
-  EnkryptScanKindSchema,
-  EnkryptScanPartSchema,
-} from '@kilocode/web-shared/lib/ai-gateway/enkrypt-guardrail/report';
+import type { ApiRequestLogBlob } from '@kilocode/db/schema-types';
 import { getEnvVariable } from '@kilocode/web-shared/lib/dotenvx';
 import { createR2ClientReader } from '@kilocode/web-shared/lib/r2/create-client-reader';
 import {
@@ -19,45 +13,12 @@ import {
 } from '@kilocode/web-shared/lib/r2/error-diagnostics';
 import { readServerSecrets } from '@kilocode/web-shared/lib/server-secret';
 
-const enkryptRequestLogSchema = z.object({
-  guardrail: z.enum(ENKRYPT_GUARDRAIL_DIRECTIONS),
-  scan: EnkryptScanKindSchema,
-  part: EnkryptScanPartSchema,
-  /** Which of the input part's chunks the call scanned; each chunk is scanned by its own calls. */
-  chunk: z.object({ index: z.number(), count: z.number() }).optional(),
-  request: z.object({
-    text: z.string(),
-    detectors: z.record(z.string(), z.unknown()),
-    user_metadata: z.object({ organization_id: z.string() }),
-  }),
-  response: z.string().nullable(),
-  response_truncated: z.boolean().optional(),
-  status_code: z.number().nullable(),
-  error: z.string().nullable(),
-});
-
-export type EnkryptRequestLog = z.infer<typeof enkryptRequestLogSchema>;
-
-export const apiRequestLogBlobSchema = z.object({
-  version: z.literal(2),
-  request: z.record(z.string(), z.unknown()),
-  response: z.string().nullable(),
-  /** The stored response is a prefix; this does not indicate an upstream error. */
-  response_truncated: z.boolean().optional(),
-  error: z.record(z.string(), z.unknown()).nullable(),
-  enkrypt: z.array(enkryptRequestLogSchema).optional(),
-});
-
-export type ApiRequestLogBlob = z.infer<typeof apiRequestLogBlobSchema>;
-
-/** `YYYY/MM/DD/<id>.json`, using the UTC date of `created_at`. */
-export function apiRequestLogBlobKey({
-  id,
-  created_at,
-}: Pick<ApiRequestLog2, 'id' | 'created_at'>): string {
-  const date = new Date(created_at).toISOString().slice(0, 10).replaceAll('-', '/');
-  return `${date}/${id}.json`;
-}
+export {
+  apiRequestLogBlobKey,
+  apiRequestLogBlobSchema,
+  type ApiRequestLogBlob,
+  type EnkryptRequestLog,
+} from '@kilocode/db/schema-types';
 
 let storageBucket: string | undefined;
 

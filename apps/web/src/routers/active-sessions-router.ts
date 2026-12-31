@@ -18,13 +18,13 @@ import {
   personalUtsBearerSsoContext,
   resolveEffectiveOrganizationSsoPoliciesFromRows,
   type EffectiveOrganizationSsoPolicy,
-  type SsoProof,
 } from '@kilocode/web-shared/lib/organizations/organization-sso-policy';
 import { failClosedOrganizationSsoContext } from '@kilocode/web-shared/lib/organizations/organization-sso-context';
 import {
   ORGANIZATION_SSO_UNAVAILABLE_MESSAGE,
   resolveEffectiveOrganizationSsoPoliciesOrThrow,
   ssoProofFromContext,
+  type OrganizationSsoProofContext,
 } from '@/lib/organizations/organization-sso-admission';
 import {
   loadEffectiveMembershipSsoRows,
@@ -383,14 +383,6 @@ type SessionIngestBrowserContext = {
   utsBrowserSession?: RequestSessionMintSession;
 };
 
-export type OrganizationSsoContext = {
-  userBearerFamily?: 'uts';
-  utsInteractiveSso?: { amr: readonly string[] | undefined; ssoOrganizationId?: string };
-  signedOrganizationId?: string;
-  utsSignedOrganizationId?: string;
-  browserSso?: { ssoOrganizationId?: string; workosOrganizationId?: string };
-};
-
 /**
  * Checks organization membership and live SSO policy concurrently. Membership is
  * awaited first so a denied caller answers with the membership error without
@@ -398,7 +390,7 @@ export type OrganizationSsoContext = {
  * succeeds, and settling it avoids unhandled rejections.
  */
 async function assertMemberOrganizationAccessAndSso(
-  ctx: { user: { id: string } } & OrganizationSsoContext,
+  ctx: { user: { id: string } } & OrganizationSsoProofContext,
   organizationId: string,
   ssoContext: Parameters<typeof assertOrganizationSso>[0] = failClosedOrganizationSsoContext(ctx)
 ): Promise<void> {
@@ -406,10 +398,6 @@ async function assertMemberOrganizationAccessAndSso(
   await ensureMemberOrganizationAccess(ctx.user, organizationId);
   const sso = await ssoSettled;
   if (!sso.ok) throw sso.error;
-}
-
-export function organizationSsoProof(ctx: OrganizationSsoContext): SsoProof {
-  return ssoProofFromContext(ctx);
 }
 
 function organizationSsoUnavailable(cause?: unknown): TRPCError {
@@ -532,10 +520,10 @@ async function loadAccountWideOrganizationSso(
  * organization omitted from the map must fail closed instead of being skipped.
  */
 function assertAccountWideSsoPolicies(
-  ctx: OrganizationSsoContext,
+  ctx: OrganizationSsoProofContext,
   accountWide: AccountWideOrganizationSso
 ): void {
-  const proof = organizationSsoProof(ctx);
+  const proof = ssoProofFromContext(ctx);
   for (const organizationId of accountWide.organizationIds) {
     const policy = accountWide.policies.get(organizationId.toLowerCase());
     if (policy === undefined || !admitsSsoPolicy(policy, proof)) {
@@ -560,7 +548,7 @@ function preloadedSsoFailure(error: unknown): TRPCError {
  * instead of resolving them a second time.
  */
 async function assertAccountWideOrganizationSso(
-  ctx: OrganizationSsoContext & { user: { id: string } },
+  ctx: OrganizationSsoProofContext & { user: { id: string } },
   deadlineAt?: number
 ): Promise<AccountWideOrganizationSso> {
   const accountWide = await loadAccountWideOrganizationSso(ctx.user.id, deadlineAt);
@@ -576,7 +564,7 @@ async function assertAccountWideOrganizationSso(
  * credential does not satisfy.
  */
 async function filterActiveSessionsByOrganizationSso(
-  ctx: OrganizationSsoContext & { user: { id: string } },
+  ctx: OrganizationSsoProofContext & { user: { id: string } },
   sessions: ActiveSession[],
   deadlineAt?: number,
   preloadedSso?: PreloadedSso
@@ -627,7 +615,7 @@ async function filterActiveSessionsByOrganizationSso(
     }
   }
   const resolvedPolicies = policies ?? new Map<string, EffectiveOrganizationSsoPolicy>();
-  const proof = organizationSsoProof(ctx);
+  const proof = ssoProofFromContext(ctx);
   return sessions.filter(session => {
     if (typeof session.organizationId !== 'string') return true;
     const policy = resolvedPolicies.get(session.organizationId.toLowerCase());

@@ -2496,7 +2496,10 @@
       "eligibilityLimitedTitle": "Moodeelada bilaashka ah way diyaar yihiin",
       "eligibilityLimitedDescription": "Hadhaagaaga waa {{balance}}. Cloud Agent wuxuu u baahan yahay ugu yaraan {{minimum}} si uu u isticmaalo dhammaan moodeelada; moodeelada bilaashka ah iyo kuwa key-gaaga adigu keenayo weli way diyaar yihiin.",
       "limitedAccessModelBlocked": "Moodeelka la doortay wuxuu u baahan yahay lacagta isticmaalka. Dooro moodeel bilaash ah ama BYOK si aad u bilowdo.",
-      "limitedAccessPinnedModelBlocked": "Wakiilkani wuxuu isticmaalaa moodeel lacag ah. Dooro moodeel bilaash ah ama BYOK ama wakiil kale si aad u bilowdo."
+      "limitedAccessPinnedModelBlocked": "Wakiilkani wuxuu isticmaalaa moodeel lacag ah. Dooro moodeel bilaash ah ama BYOK ama wakiil kale si aad u bilowdo.",
+      "githubIdentityHintBody": "U diiwaangeliso sida adiga laftaada halkii Kilo bot.",
+      "githubIdentityHintConnect": "Deji aqoonsiga",
+      "githubIdentityHintDismiss": "Iska dhaaf tilmaanta aqoonsiga"
     },
     "environment": {
       "loadingEnvironments": "Deegaannada waa la soo rarayaa",
@@ -3977,7 +3980,15 @@
         "mcp": "Isticmaal MCP",
         "read": "Akhri faylasha"
       },
-      "whenToUseLabel": "Goorta la isticmaalo qaabkan"
+      "whenToUseLabel": "Goorta la isticmaalo qaabkan",
+      "builtInLockedHint": "Qaababka lagu dhex dhisay waxay haystaan magacooda iyo aqoonsigooda.",
+      "builtInSection": "Qaababka lagu dhex dhisay",
+      "customSection": "Qaababka ururka ee gaarka ah",
+      "revertAction": "Ku celi caadiga",
+      "revertMessage": "Dejinta lagu dhex dhisay waxay u soo noqonaysaa qof kasta oo ururkan ku jira. Jidka gaarka ah waa la ilaaliyay.",
+      "revertTitle": "Ma celinayaa qaabkan?",
+      "statusDefault": "Caadi lagu dhex dhisay",
+      "statusOverridden": "La beddelay"
     },
     "groups": {
       "create": "Koox cusub",

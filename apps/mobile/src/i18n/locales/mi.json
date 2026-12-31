@@ -2496,7 +2496,10 @@
       "eligibilityLimitedTitle": "Ngā tauira kore utu e wātea ana",
       "eligibilityLimitedDescription": "Ko tō toenga {{balance}}. Me whai a Cloud Agent i te mōkito {{minimum}} hei whakamahi i ngā tauira katoa; ka wātea tonu ngā tauira kore utu me ngā tauira kawea mai tō ake kī.",
       "limitedAccessModelBlocked": "Me whai moni tōmua te tauira kua tīpakohia. Kōwhiria tētahi tauira kore utu, tauira BYOK rānei hei tīmata.",
-      "limitedAccessPinnedModelBlocked": "Ka whakamahi tēnei māngai i tētahi tauira utu. Kōwhiria tētahi tauira kore utu, tauira BYOK rānei, tētahi atu māngai rānei hei tīmata."
+      "limitedAccessPinnedModelBlocked": "Ka whakamahi tēnei māngai i tētahi tauira utu. Kōwhiria tētahi tauira kore utu, tauira BYOK rānei, tētahi atu māngai rānei hei tīmata.",
+      "githubIdentityHintBody": "Whakapūmautia hei koe ake, kaua hei te pūti Kilo.",
+      "githubIdentityHintConnect": "Whakarite tuakiri",
+      "githubIdentityHintDismiss": "Whakakore i te tohu tuakiri"
     },
     "environment": {
       "loadingEnvironments": "Kei te uta i ngā taiao",
@@ -3977,7 +3980,15 @@
         "mcp": "Whakamahi MCP",
         "read": "Pānui kōnae"
       },
-      "whenToUseLabel": "Te wā e whakamahia ai tēnei aratau"
+      "whenToUseLabel": "Te wā e whakamahia ai tēnei aratau",
+      "builtInLockedHint": "Ka pupuri ngā aratau whakauru i ō rātou ingoa me ō rātou tohu tautuhi.",
+      "builtInSection": "Ngā aratau whakauru",
+      "customSection": "Ngā aratau rōpū kua whakaritea",
+      "revertAction": "Whakahokia ki te taunoa",
+      "revertMessage": "Ka hoki ngā tautuhinga whakauru mō te katoa o tēnei rōpū. Ka pupuritia te ara ritenga.",
+      "revertTitle": "Whakahokia tēnei aratau?",
+      "statusDefault": "Taunoa ā-roto",
+      "statusOverridden": "Kua turakina"
     },
     "groups": {
       "create": "Kāhui hou",

@@ -2448,7 +2448,10 @@
       "eligibilityLimitedTitle": "Model percuma tersedia",
       "eligibilityLimitedDescription": "Baki anda ialah {{balance}}. Cloud Agent memerlukan minimum {{minimum}} untuk menggunakan semua model; model percuma dan BYOK kekal tersedia.",
       "limitedAccessModelBlocked": "Model yang dipilih memerlukan kredit. Pilih model percuma atau BYOK untuk bermula.",
-      "limitedAccessPinnedModelBlocked": "Ejen ini menggunakan model berbayar. Pilih model percuma atau BYOK atau ejen lain untuk bermula."
+      "limitedAccessPinnedModelBlocked": "Ejen ini menggunakan model berbayar. Pilih model percuma atau BYOK atau ejen lain untuk bermula.",
+      "githubIdentityHintBody": "Komit sebagai diri anda sendiri dan bukannya bot Kilo.",
+      "githubIdentityHintConnect": "Sediakan identiti",
+      "githubIdentityHintDismiss": "Tutup petunjuk identiti"
     },
     "environment": {
       "loadingEnvironments": "Memuatkan persekitaran",
@@ -3912,7 +3915,15 @@
         "mcp": "Gunakan MCP",
         "read": "Baca fail"
       },
-      "whenToUseLabel": "Bila hendak menggunakan mod ini"
+      "whenToUseLabel": "Bila hendak menggunakan mod ini",
+      "builtInLockedHint": "Mod terbina dalam mengekalkan nama dan pengecamnya.",
+      "builtInSection": "Mod terbina dalam",
+      "customSection": "Mod organisasi tersuai",
+      "revertAction": "Kembalikan ke lalai",
+      "revertMessage": "Tetapan terbina dalam dikembalikan untuk semua orang dalam organisasi ini. Laluan tersuai dikekalkan.",
+      "revertTitle": "Kembalikan mod ini?",
+      "statusDefault": "Lalai terbina dalam",
+      "statusOverridden": "Ditindih"
     },
     "groups": {
       "create": "Kumpulan baharu",

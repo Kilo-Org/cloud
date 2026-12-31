@@ -2,9 +2,10 @@ import { createPublicKey, randomBytes, verify } from 'node:crypto';
 import { createServer } from 'node:http';
 import { z } from 'zod';
 import { localWorkloads } from './local-workloads';
-import { managerOrigin, stsOrigin } from './paths';
+import { localAuthOrigins } from './paths';
 import { localFixtureValues } from './state';
 
+const { managerOrigin, stsOrigin } = localAuthOrigins();
 const loginSchema = z.object({ identityId: z.literal('sts-local'), jwt: z.string().max(4096) });
 const headerSchema = z.object({ alg: z.literal('ES256'), kid: z.string() });
 const claimsSchema = z.object({

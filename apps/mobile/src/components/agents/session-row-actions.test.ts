@@ -2,9 +2,14 @@ import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 import { sessionResumeUrl } from '@kilocode/app-shared/universal-links';
 import * as Clipboard from 'expo-clipboard';
 import * as Haptics from 'expo-haptics';
+import { toast } from 'sonner-native';
 
+import { i18n } from '@/i18n';
+
+import { COPY_TOAST_DURATION_MS } from './copy-toast-duration';
 import {
   buildSessionActionMenuItems,
+  copySessionId,
   copySessionLink,
   showRenamePrompt,
 } from './session-row-actions';
@@ -29,6 +34,26 @@ vi.mock('expo-haptics', () => ({
   NotificationFeedbackType: { Success: 'success', Warning: 'warning' },
 }));
 vi.mock('sonner-native', () => ({ toast: { success: vi.fn(), error: vi.fn() } }));
+
+describe('copySessionId', () => {
+  beforeEach(() => {
+    vi.clearAllMocks();
+  });
+
+  it('confirms through the extended-duration toast', async () => {
+    vi.mocked(Clipboard.setStringAsync).mockResolvedValue(true);
+
+    await expect(copySessionId('ses-1')).resolves.toBe(true);
+
+    expect(Clipboard.setStringAsync).toHaveBeenCalledWith('ses-1');
+    expect(Haptics.notificationAsync).toHaveBeenCalledWith(
+      Haptics.NotificationFeedbackType.Success
+    );
+    expect(toast.success).toHaveBeenCalledWith(i18n.t('agents.sessionRow.idCopied'), {
+      duration: COPY_TOAST_DURATION_MS,
+    });
+  });
+});
 
 describe('copySessionLink', () => {
   beforeEach(() => {

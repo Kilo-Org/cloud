@@ -161,25 +161,31 @@ const layout: LiveActivityComponent<ContentState> = (props, activityEnvironment)
 
   // Rank order: what the user must act on, then what is making progress, then
   // what will wake, then what is only connected. One number leads every
-  // presentation, so this ranking decides what a glance says.
-  const countLines = [
-    {
-      kind: 'needsInput',
-      label: COPY.needsInput ?? 'Needs input',
-      count: props.needsInput ?? 0,
-    },
-    {
-      kind: 'running',
-      label: COPY.running ?? 'Working',
-      count: props.running ?? 0,
-    },
-    {
-      kind: 'scheduled',
-      label: COPY.scheduled ?? 'Scheduled',
-      count: props.scheduled ?? 0,
-    },
-    { kind: 'idle', label: COPY.idle ?? 'Idle', count: props.idle ?? 0 },
-  ] as const;
+  // presentation, so this ranking decides what a glance says. The canonical
+  // order arrives in `COPY.statusRank`; the fallback keeps an untransformed
+  // layout's labels and order unchanged.
+  type StatusKind = 'needsInput' | 'running' | 'scheduled' | 'idle';
+  const defaultRank: StatusKind[] = ['needsInput', 'running', 'scheduled', 'idle'];
+  const labels = {
+    needsInput: COPY.needsInput ?? 'Needs input',
+    running: COPY.running ?? 'Working',
+    scheduled: COPY.scheduled ?? 'Scheduled',
+    idle: COPY.idle ?? 'Idle',
+  } satisfies Record<StatusKind, string>;
+  const bakedRank = (COPY.statusRank ?? '')
+    .split(',')
+    .filter((kind): kind is StatusKind => defaultRank.some(rankKind => rankKind === kind));
+  const rank: StatusKind[] = [];
+  for (const kind of [...bakedRank, ...defaultRank]) {
+    if (!rank.includes(kind)) {
+      rank.push(kind);
+    }
+  }
+  const countLines: { kind: StatusKind; label: string; count: number }[] = rank.map(kind => ({
+    kind,
+    label: labels[kind],
+    count: props[kind] ?? 0,
+  }));
   const primary = countLines.find(line => line.count > 0) ?? null;
   const others = countLines
     .filter(line => line.count > 0 && line !== primary)

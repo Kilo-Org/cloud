@@ -20,14 +20,16 @@ export type FavoritesContext = {
   unseededScopeKeys: QueryKey[];
 };
 
-const FAVORITES_GENERATION_KEY = 'model-preferences-favorites-generation';
+// Favorites span every cached scope, so one generation key covers the whole
+// burst and stays independent of any single scope's last-selected stamp.
+export const FAVORITES_GENERATION_KEY = 'model-preferences-favorites-generation';
 // Shared across every mounted hook instance so a failure in one instance's
 // burst still reaches the latest mutation's reconciliation in another.
 // The epoch ties the marker to the account that recorded it.
 let favoritesDirtyEpoch: number | null = null;
 let favoritesSupersededEpoch: number | null = null;
 
-function sameFavorites(left: string[], right: string[]): boolean {
+export function sameFavorites(left: string[], right: string[]): boolean {
   return left === right || (left.length === right.length && left.every((id, i) => id === right[i]));
 }
 

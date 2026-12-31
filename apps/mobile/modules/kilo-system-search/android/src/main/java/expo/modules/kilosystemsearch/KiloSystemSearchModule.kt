@@ -87,30 +87,16 @@ private const val PROPERTY_DESCRIPTION = "description"
 private const val PROPERTY_KEYWORDS = "keywords"
 private const val PROPERTY_FINGERPRINT = "fingerprint"
 private const val PROPERTY_ROUTE = "route"
-private const val APP_SCHEME_PREFIX = "kiloapp://"
-private const val APP_GROUP_PREFIX = "/(app)/"
+private const val APP_SCHEME_PREFIX = SystemSearchContract.APP_SCHEME_PREFIX
+private const val APP_GROUP_PREFIX = SystemSearchContract.APP_GROUP_PREFIX
 
-// Prefixes of ids the app indexed before a family's route moved, paired as
-// (legacy in-app href prefix, canonical in-app href prefix). Mirrors
-// `MOVED_HREF_PREFIXES` in `src/lib/system-search-families.ts`: an entry
-// indexed before the move keeps the legacy id until the next sync replaces it,
-// so a tap on its canonical link must still find the stored document.
-private val MOVED_HREF_PREFIXES = listOf(
-  "/(app)/(tabs)/(3_profile)/security-agent/" to "/(app)/security-agent/",
-)
 private const val GLOBAL_SEARCH_PACKAGE = "com.google.android.googlequicksearchbox"
 private const val PAGE_SIZE = 100
-private const val TIMEOUT_SECONDS = 30L
-private const val TIMEOUT_MESSAGE = "The system search index did not respond."
 
-// The iOS module rejects a timed-out index call with the same code, so
-// JavaScript can tell an index that did not answer from a call that failed.
-private const val TIMEOUT_CODE = "ERR_SYSTEM_SEARCH_TIMEOUT"
-
-// A picked identifier that could not be resolved because the index could not be
-// read. Its own code, not a null answer, so JavaScript can tell "the tap could
-// not be opened yet" from "nothing was tapped" and keep the tap for a retry.
-private const val UNRESOLVED_CODE = "ERR_SYSTEM_SEARCH_UNRESOLVED"
+// Android rejects a picked identifier whose index read failed with
+// `SystemSearchContract.UNRESOLVED_ERROR_CODE`, so JavaScript can tell a tap it
+// can retry from a call that failed. This is an Android-only code; the iOS
+// module does not reject unresolved picks with it.
 private const val UNRESOLVED_MESSAGE = "The system search index could not resolve this result."
 
 /**
@@ -388,16 +374,44 @@ class KiloSystemSearchModule : Module() {
    * AppSearch, so its ledger is discarded instead of kept.
    */
   private fun clearLocked() {
+    // Drop the pending slot and spend the launch tap before waiting on
+    // `indexLock`: an in-flight index operation can hold that lock across
+    // AppSearch calls, and a concurrent consume runs without it.
+    clearPendingRouteState()
     synchronized(indexLock) {
       val preferences = requirePreferences()
       try {
-        backend.clear()
-      } catch (error: Throwable) {
-        discardLedger(preferences)
-        throw error
+        try {
+          backend.clear()
+        } catch (error: Throwable) {
+          discardLedger(preferences)
+          throw error
+        }
+        persistLedger(preferences, FingerprintLedger.empty())
+        ledgerCache.invalidate()
+      } finally {
+        clearPendingRouteState()
       }
-      persistLedger(preferences, FingerprintLedger.empty())
-      ledgerCache.invalidate()
+    }
+  }
+
+  /**
+   * Drops the single-shot pending-route slot and spends the launch tap.
+   *
+   * Called before an index clear and again on every exit path, so a tap
+   * arriving while the wipe is in flight cannot outlive sign-out.
+   */
+  private fun clearPendingRouteState() {
+    val preferences = appContext.reactContext
+      ?.getSharedPreferences(PREFERENCES_NAME, Context.MODE_PRIVATE)
+    synchronized(pendingRouteLock) {
+      launchIntentRead = true
+      appContext.currentActivity?.intent?.let { intent ->
+        if (pickedIdentifier(intent) != null) {
+          intent.data = null
+        }
+      }
+      preferences?.edit()?.removePendingRoute()?.apply()
     }
   }
 
@@ -463,7 +477,9 @@ class KiloSystemSearchModule : Module() {
     val resolved = resolveRoute(route.identifier)
     route.dropSlot?.let { clearPendingRoute(it.identifier) }
     if (route.spendLaunch) {
-      launchIntentRead = true
+      synchronized(pendingRouteLock) {
+        launchIntentRead = true
+      }
     }
     return resolved
   }
@@ -474,12 +490,12 @@ class KiloSystemSearchModule : Module() {
    * giving up then would forfeit the launch tap for the rest of the process's
    * life.
    */
-  private fun readLaunchTap(): LaunchTap {
+  private fun readLaunchTap(): LaunchTap = synchronized(pendingRouteLock) {
     if (launchIntentRead) {
-      return LaunchTap.Spent
+      return@synchronized LaunchTap.Spent
     }
-    val intent = appContext.currentActivity?.intent ?: return LaunchTap.Unavailable
-    return pickedIdentifier(intent)?.let { LaunchTap.Picked(it) } ?: LaunchTap.Spent
+    val intent = appContext.currentActivity?.intent ?: return@synchronized LaunchTap.Unavailable
+    pickedIdentifier(intent)?.let { LaunchTap.Picked(it) } ?: LaunchTap.Spent
   }
 
   /**
@@ -547,7 +563,7 @@ class KiloSystemSearchModule : Module() {
       // the store's own exceptions and its timeout alike — so the app can tell
       // it from "nothing was tapped" and offer the tap again.
       Log.w(TAG, "Could not read the system search index to resolve a picked result.", error)
-      throw CodedException(UNRESOLVED_CODE, UNRESOLVED_MESSAGE, error)
+      throw CodedException(SystemSearchContract.UNRESOLVED_ERROR_CODE, UNRESOLVED_MESSAGE, error)
     }
     if (identifier.startsWith(APP_SCHEME_PREFIX)) {
       return identifier.takeIf { link -> stored.any { it.route == link } }
@@ -562,13 +578,23 @@ class KiloSystemSearchModule : Module() {
     return matched?.route?.takeIf { it.isNotEmpty() } ?: matched?.id ?: identifier
   }
 
+  /**
+   * Whether `id` contains `prefix` at `offset` ending on a segment boundary, so
+   * a sibling route such as `…/security-agent-extra` is not matched.
+   */
+  private fun matchesSegmentPrefix(id: String, prefix: String, offset: Int): Boolean {
+    if (!id.startsWith(prefix, offset)) return false
+    val end = offset + prefix.length
+    return end == id.length || id[end] == '/' || id[end] == '?'
+  }
+
   /** Rewrites a legacy moved-prefix href, bare or inside a qualified id, to the route shown today. */
   private fun canonicalMovedHref(id: String): String {
     val qualifiedSeparator = id.indexOf('#')
     val offset = if (id.startsWith(APP_GROUP_PREFIX)) 0 else if (qualifiedSeparator >= 0) qualifiedSeparator + 1 else -1
     if (offset < 0) return id
-    for ((legacy, canonical) in MOVED_HREF_PREFIXES) {
-      if (id.startsWith(legacy, offset)) {
+    for ((legacy, canonical) in SystemSearchContract.MOVED_HREF_PREFIXES) {
+      if (matchesSegmentPrefix(id, legacy, offset)) {
         return id.substring(0, offset) + canonical + id.substring(offset + legacy.length)
       }
     }
@@ -599,8 +625,8 @@ class KiloSystemSearchModule : Module() {
     // An entry indexed before its family's route moved is stored under its
     // legacy id, so include that id when the canonical href is a candidate.
     for (candidate in candidates.toList()) {
-      for ((legacy, canonical) in MOVED_HREF_PREFIXES) {
-        if (candidate.startsWith(canonical)) {
+      for ((legacy, canonical) in SystemSearchContract.MOVED_HREF_PREFIXES) {
+        if (matchesSegmentPrefix(candidate, canonical, 0)) {
           candidates += legacy + candidate.removePrefix(canonical)
         }
       }
@@ -1083,94 +1109,30 @@ private fun jetpackSchemaRequest(): JetpackSetSchemaRequest = JetpackSetSchemaRe
   .setForceOverride(true)
   .build()
 
+/** One field of the shared AppSearch schema, independent of the SDK in use. */
+private data class SchemaField(
+  val name: String,
+  val repeated: Boolean,
+  val searchable: Boolean
+)
+
+// The single definition of the KiloSystemSearchEntity schema, shared by the
+// platform (API 31+) and Jetpack (below 31) stores so neither can drift.
+private val SCHEMA_FIELDS = listOf(
+  SchemaField(PROPERTY_ID, repeated = false, searchable = false),
+  SchemaField(PROPERTY_TITLE, repeated = false, searchable = true),
+  SchemaField(PROPERTY_DESCRIPTION, repeated = false, searchable = true),
+  SchemaField(PROPERTY_KEYWORDS, repeated = true, searchable = true),
+  SchemaField(PROPERTY_FINGERPRINT, repeated = false, searchable = false),
+  SchemaField(PROPERTY_ROUTE, repeated = false, searchable = false)
+)
+
 private fun platformSchema(): AppSearchSchema = AppSearchSchema.Builder(SCHEMA_TYPE)
-  .addProperty(
-    platformStringProperty(
-      PROPERTY_ID,
-      AppSearchSchema.PropertyConfig.CARDINALITY_OPTIONAL,
-      AppSearchSchema.StringPropertyConfig.INDEXING_TYPE_NONE
-    )
-  )
-  .addProperty(
-    platformStringProperty(
-      PROPERTY_TITLE,
-      AppSearchSchema.PropertyConfig.CARDINALITY_OPTIONAL,
-      AppSearchSchema.StringPropertyConfig.INDEXING_TYPE_PREFIXES
-    )
-  )
-  .addProperty(
-    platformStringProperty(
-      PROPERTY_DESCRIPTION,
-      AppSearchSchema.PropertyConfig.CARDINALITY_OPTIONAL,
-      AppSearchSchema.StringPropertyConfig.INDEXING_TYPE_PREFIXES
-    )
-  )
-  .addProperty(
-    platformStringProperty(
-      PROPERTY_KEYWORDS,
-      AppSearchSchema.PropertyConfig.CARDINALITY_REPEATED,
-      AppSearchSchema.StringPropertyConfig.INDEXING_TYPE_PREFIXES
-    )
-  )
-  .addProperty(
-    platformStringProperty(
-      PROPERTY_FINGERPRINT,
-      AppSearchSchema.PropertyConfig.CARDINALITY_OPTIONAL,
-      AppSearchSchema.StringPropertyConfig.INDEXING_TYPE_NONE
-    )
-  )
-  .addProperty(
-    platformStringProperty(
-      PROPERTY_ROUTE,
-      AppSearchSchema.PropertyConfig.CARDINALITY_OPTIONAL,
-      AppSearchSchema.StringPropertyConfig.INDEXING_TYPE_NONE
-    )
-  )
+  .apply { SCHEMA_FIELDS.forEach { addProperty(platformStringProperty(it)) } }
   .build()
 
 private fun jetpackSchema(): JetpackSchema = JetpackSchema.Builder(SCHEMA_TYPE)
-  .addProperty(
-    jetpackStringProperty(
-      PROPERTY_ID,
-      JetpackSchema.PropertyConfig.CARDINALITY_OPTIONAL,
-      JetpackSchema.StringPropertyConfig.INDEXING_TYPE_NONE
-    )
-  )
-  .addProperty(
-    jetpackStringProperty(
-      PROPERTY_TITLE,
-      JetpackSchema.PropertyConfig.CARDINALITY_OPTIONAL,
-      JetpackSchema.StringPropertyConfig.INDEXING_TYPE_PREFIXES
-    )
-  )
-  .addProperty(
-    jetpackStringProperty(
-      PROPERTY_DESCRIPTION,
-      JetpackSchema.PropertyConfig.CARDINALITY_OPTIONAL,
-      JetpackSchema.StringPropertyConfig.INDEXING_TYPE_PREFIXES
-    )
-  )
-  .addProperty(
-    jetpackStringProperty(
-      PROPERTY_KEYWORDS,
-      JetpackSchema.PropertyConfig.CARDINALITY_REPEATED,
-      JetpackSchema.StringPropertyConfig.INDEXING_TYPE_PREFIXES
-    )
-  )
-  .addProperty(
-    jetpackStringProperty(
-      PROPERTY_FINGERPRINT,
-      JetpackSchema.PropertyConfig.CARDINALITY_OPTIONAL,
-      JetpackSchema.StringPropertyConfig.INDEXING_TYPE_NONE
-    )
-  )
-  .addProperty(
-    jetpackStringProperty(
-      PROPERTY_ROUTE,
-      JetpackSchema.PropertyConfig.CARDINALITY_OPTIONAL,
-      JetpackSchema.StringPropertyConfig.INDEXING_TYPE_NONE
-    )
-  )
+  .apply { SCHEMA_FIELDS.forEach { addProperty(jetpackStringProperty(it)) } }
   .build()
 
 // A searchable property must name its tokenizer: the platform builder defaults
@@ -1178,77 +1140,91 @@ private fun jetpackSchema(): JetpackSchema = JetpackSchema.Builder(SCHEMA_TYPE)
 // INDEXING_TYPE_NONE with it, which fails `setSchema` for the whole database.
 // (`IllegalStateException: Cannot set TOKENIZER_TYPE_NONE with an indexing type
 // other than INDEXING_TYPE_NONE.`, seen on the API 35 emulator.)
-private fun platformStringProperty(name: String, cardinality: Int, indexingType: Int): AppSearchSchema.PropertyConfig {
-  val builder = AppSearchSchema.StringPropertyConfig.Builder(name)
-    .setCardinality(cardinality)
-    .setIndexingType(indexingType)
-  if (indexingType != AppSearchSchema.StringPropertyConfig.INDEXING_TYPE_NONE) {
+private fun platformStringProperty(field: SchemaField): AppSearchSchema.PropertyConfig {
+  val builder = AppSearchSchema.StringPropertyConfig.Builder(field.name)
+    .setCardinality(
+      if (field.repeated) AppSearchSchema.PropertyConfig.CARDINALITY_REPEATED
+      else AppSearchSchema.PropertyConfig.CARDINALITY_OPTIONAL
+    )
+    .setIndexingType(
+      if (field.searchable) AppSearchSchema.StringPropertyConfig.INDEXING_TYPE_PREFIXES
+      else AppSearchSchema.StringPropertyConfig.INDEXING_TYPE_NONE
+    )
+  if (field.searchable) {
     builder.setTokenizerType(AppSearchSchema.StringPropertyConfig.TOKENIZER_TYPE_PLAIN)
   }
   return builder.build()
 }
 
-private fun jetpackStringProperty(name: String, cardinality: Int, indexingType: Int): JetpackSchema.PropertyConfig {
-  val builder = JetpackSchema.StringPropertyConfig.Builder(name)
-    .setCardinality(cardinality)
-    .setIndexingType(indexingType)
-  if (indexingType != JetpackSchema.StringPropertyConfig.INDEXING_TYPE_NONE) {
+private fun jetpackStringProperty(field: SchemaField): JetpackSchema.PropertyConfig {
+  val builder = JetpackSchema.StringPropertyConfig.Builder(field.name)
+    .setCardinality(
+      if (field.repeated) JetpackSchema.PropertyConfig.CARDINALITY_REPEATED
+      else JetpackSchema.PropertyConfig.CARDINALITY_OPTIONAL
+    )
+    .setIndexingType(
+      if (field.searchable) JetpackSchema.StringPropertyConfig.INDEXING_TYPE_PREFIXES
+      else JetpackSchema.StringPropertyConfig.INDEXING_TYPE_NONE
+    )
+  if (field.searchable) {
     builder.setTokenizerType(JetpackSchema.StringPropertyConfig.TOKENIZER_TYPE_PLAIN)
   }
   return builder.build()
 }
 
-/** The stored shape of one platform document, or null without a fingerprint. */
-private fun storedPlatformDocument(document: GenericDocument): StoredDocument? {
-  val fingerprint = document.getPropertyString(PROPERTY_FINGERPRINT) ?: return null
+/** The stored shape of a document, or null without a fingerprint. */
+private fun storedDocument(documentId: String, property: (String) -> String?): StoredDocument? {
+  val fingerprint = property(PROPERTY_FINGERPRINT) ?: return null
   return StoredDocument(
-    id = document.getPropertyString(PROPERTY_ID) ?: document.id,
+    id = property(PROPERTY_ID) ?: documentId,
     fingerprint = fingerprint,
-    route = document.getPropertyString(PROPERTY_ROUTE) ?: ""
+    route = property(PROPERTY_ROUTE) ?: ""
   )
 }
 
-/** The stored shape of one Jetpack document, or null without a fingerprint. */
-private fun storedJetpackDocument(document: JetpackDocument): StoredDocument? {
-  val fingerprint = document.getPropertyString(PROPERTY_FINGERPRINT) ?: return null
-  return StoredDocument(
-    id = document.getPropertyString(PROPERTY_ID) ?: document.id,
-    fingerprint = fingerprint,
-    route = document.getPropertyString(PROPERTY_ROUTE) ?: ""
-  )
+private fun storedPlatformDocument(document: GenericDocument): StoredDocument? =
+  storedDocument(document.id) { document.getPropertyString(it) }
+
+private fun storedJetpackDocument(document: JetpackDocument): StoredDocument? =
+  storedDocument(document.id) { document.getPropertyString(it) }
+
+/** Writes the shared document properties through either SDK builder. */
+private fun setDocumentProperties(
+  document: IndexedDocument,
+  setProperty: (String, Array<String>) -> Unit
+) {
+  setProperty(PROPERTY_ID, arrayOf(document.id))
+  setProperty(PROPERTY_TITLE, arrayOf(document.title))
+  setProperty(PROPERTY_DESCRIPTION, arrayOf(document.description))
+  if (document.keywords.isNotEmpty()) {
+    setProperty(PROPERTY_KEYWORDS, document.keywords.toTypedArray())
+  }
+  setProperty(PROPERTY_FINGERPRINT, arrayOf(document.fingerprint))
+  setProperty(PROPERTY_ROUTE, arrayOf(document.route))
 }
 
 private fun platformDocument(document: IndexedDocument): GenericDocument {
   val builder = GenericDocument.Builder<GenericDocument.Builder<*>>(NAMESPACE, document.id, SCHEMA_TYPE)
-  builder.setPropertyString(PROPERTY_ID, document.id)
-  builder.setPropertyString(PROPERTY_TITLE, document.title)
-  builder.setPropertyString(PROPERTY_DESCRIPTION, document.description)
-  if (document.keywords.isNotEmpty()) {
-    builder.setPropertyString(PROPERTY_KEYWORDS, *document.keywords.toTypedArray())
-  }
-  builder.setPropertyString(PROPERTY_FINGERPRINT, document.fingerprint)
-  builder.setPropertyString(PROPERTY_ROUTE, document.route)
+  setDocumentProperties(document) { name, values -> builder.setPropertyString(name, *values) }
   return builder.build()
 }
 
 private fun jetpackDocument(document: IndexedDocument): JetpackDocument {
   val builder =
     JetpackDocument.Builder<JetpackDocument.Builder<*>>(NAMESPACE, document.id, SCHEMA_TYPE)
-  builder.setPropertyString(PROPERTY_ID, document.id)
-  builder.setPropertyString(PROPERTY_TITLE, document.title)
-  builder.setPropertyString(PROPERTY_DESCRIPTION, document.description)
-  if (document.keywords.isNotEmpty()) {
-    builder.setPropertyString(PROPERTY_KEYWORDS, *document.keywords.toTypedArray())
-  }
-  builder.setPropertyString(PROPERTY_FINGERPRINT, document.fingerprint)
-  builder.setPropertyString(PROPERTY_ROUTE, document.route)
+  setDocumentProperties(document) { name, values -> builder.setPropertyString(name, *values) }
   return builder.build()
 }
 
 private fun platformFailure(code: Int, message: String?): Throwable =
   CodedException(message ?: "The system search index failed with code $code.")
 
-private fun timeoutFailure(): CodedException = CodedException(TIMEOUT_CODE, TIMEOUT_MESSAGE, null)
+private fun timeoutFailure(): CodedException =
+  CodedException(
+    SystemSearchContract.TIMEOUT_ERROR_CODE,
+    SystemSearchContract.TIMEOUT_MESSAGE,
+    null
+  )
 
 private fun awaitPlatformDocuments(
   start: (BatchResultCallback<String, GenericDocument>) -> Unit
@@ -1273,7 +1249,7 @@ private fun awaitPlatformDocuments(
       latch.countDown()
     }
   })
-  if (!latch.await(TIMEOUT_SECONDS, TimeUnit.SECONDS)) throw timeoutFailure()
+  if (!latch.await(SystemSearchContract.TIMEOUT_SECONDS, TimeUnit.SECONDS)) throw timeoutFailure()
   failure?.let { throw it }
   return values
 }
@@ -1290,7 +1266,7 @@ private fun <T> awaitPlatformResult(start: (Consumer<AppSearchResult<T>>) -> Uni
     }
     latch.countDown()
   }
-  if (!latch.await(TIMEOUT_SECONDS, TimeUnit.SECONDS)) throw timeoutFailure()
+  if (!latch.await(SystemSearchContract.TIMEOUT_SECONDS, TimeUnit.SECONDS)) throw timeoutFailure()
   failure?.let { throw it }
   return value ?: throw CodedException("The system search index returned no result.")
 }
@@ -1306,7 +1282,7 @@ private fun awaitPlatformCompletion(start: (Consumer<AppSearchResult<Void>>) -> 
     }
     latch.countDown()
   }
-  if (!latch.await(TIMEOUT_SECONDS, TimeUnit.SECONDS)) throw timeoutFailure()
+  if (!latch.await(SystemSearchContract.TIMEOUT_SECONDS, TimeUnit.SECONDS)) throw timeoutFailure()
   failure?.let { throw it }
 }
 
@@ -1335,12 +1311,12 @@ private fun awaitPlatformBatch(start: (BatchResultCallback<String, Void>) -> Uni
       latch.countDown()
     }
   })
-  if (!latch.await(TIMEOUT_SECONDS, TimeUnit.SECONDS)) throw timeoutFailure()
+  if (!latch.await(SystemSearchContract.TIMEOUT_SECONDS, TimeUnit.SECONDS)) throw timeoutFailure()
   failure?.let { throw it }
 }
 
 private fun <T> ListenableFuture<T>.awaitFuture(): T = try {
-  get(TIMEOUT_SECONDS, TimeUnit.SECONDS)
+  get(SystemSearchContract.TIMEOUT_SECONDS, TimeUnit.SECONDS)
 } catch (error: ExecutionException) {
   throw error.cause ?: error
 } catch (error: TimeoutException) {

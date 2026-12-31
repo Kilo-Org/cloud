@@ -2496,7 +2496,10 @@
       "eligibilityLimitedTitle": "Gratismodeller tillgängliga",
       "eligibilityLimitedDescription": "Ditt saldo är {{balance}}. Cloud Agent kräver minst {{minimum}} för att använda alla modeller; gratismodeller och BYOK-modeller finns fortfarande tillgängliga.",
       "limitedAccessModelBlocked": "Den valda modellen kräver krediter. Välj en gratismodell eller BYOK-modell för att komma igång.",
-      "limitedAccessPinnedModelBlocked": "Den här agenten använder en betald modell. Välj en gratismodell, en BYOK-modell eller en annan agent för att komma igång."
+      "limitedAccessPinnedModelBlocked": "Den här agenten använder en betald modell. Välj en gratismodell, en BYOK-modell eller en annan agent för att komma igång.",
+      "githubIdentityHintBody": "Committa som dig själv i stället för Kilo-boten.",
+      "githubIdentityHintConnect": "Konfigurera identitet",
+      "githubIdentityHintDismiss": "Stäng identitetstipset"
     },
     "environment": {
       "loadingEnvironments": "Läser in miljöer",
@@ -3977,7 +3980,15 @@
         "mcp": "Använd MCP",
         "read": "Läs filer"
       },
-      "whenToUseLabel": "När läget ska användas"
+      "whenToUseLabel": "När läget ska användas",
+      "builtInLockedHint": "Inbyggda lägen behåller sitt namn och sin identifierare.",
+      "builtInSection": "Inbyggda lägen",
+      "customSection": "Anpassade organisationslägen",
+      "revertAction": "Återställ till standard",
+      "revertMessage": "De inbyggda inställningarna återställs för alla i den här organisationen. Den anpassade rutten bevaras.",
+      "revertTitle": "Återställ det här läget?",
+      "statusDefault": "Inbyggd standard",
+      "statusOverridden": "Åsidosatt"
     },
     "groups": {
       "create": "Ny grupp",

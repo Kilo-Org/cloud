@@ -2549,7 +2549,10 @@
       "eligibilityLimitedTitle": "Pieejami bezmaksas modeļi",
       "eligibilityLimitedDescription": "Tavs atlikums ir {{balance}}. Cloud Agent nepieciešams vismaz {{minimum}}, lai izmantotu visus modeļus; bezmaksas un BYOK modeļi joprojām ir pieejami.",
       "limitedAccessModelBlocked": "Izvēlētajam modelim nepieciešami kredīti. Lai sāktu, izvēlies bezmaksas vai BYOK modeli.",
-      "limitedAccessPinnedModelBlocked": "Šis aģents izmanto maksas modeli. Lai sāktu, izvēlies bezmaksas vai BYOK modeli vai citu aģentu."
+      "limitedAccessPinnedModelBlocked": "Šis aģents izmanto maksas modeli. Lai sāktu, izvēlies bezmaksas vai BYOK modeli vai citu aģentu.",
+      "githubIdentityHintBody": "Fiksē izmaiņas savā vārdā, nevis kā Kilo bots.",
+      "githubIdentityHintConnect": "Iestatīt identitāti",
+      "githubIdentityHintDismiss": "Aizvērt identitātes norādi"
     },
     "environment": {
       "loadingEnvironments": "Ielādē vides",
@@ -4049,7 +4052,15 @@
         "mcp": "Izmantot MCP",
         "read": "Lasīt failus"
       },
-      "whenToUseLabel": "Kad izmantot šo režīmu"
+      "whenToUseLabel": "Kad izmantot šo režīmu",
+      "builtInLockedHint": "Iebūvētie režīmi saglabā savu nosaukumu un identifikatoru.",
+      "builtInSection": "Iebūvētie režīmi",
+      "customSection": "Organizācijas pielāgotie režīmi",
+      "revertAction": "Atjaunot noklusējuma iestatījumus",
+      "revertMessage": "Iebūvētie iestatījumi tiek atjaunoti visiem šīs organizācijas lietotājiem. Pielāgotais maršruts tiek saglabāts.",
+      "revertTitle": "Atjaunot šo režīmu?",
+      "statusDefault": "Iebūvētais noklusējums",
+      "statusOverridden": "Pārrakstīts"
     },
     "groups": {
       "create": "Jauna grupa",

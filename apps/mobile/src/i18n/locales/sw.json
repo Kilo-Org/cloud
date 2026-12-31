@@ -2496,7 +2496,10 @@
       "eligibilityLimitedTitle": "Modeli za bure zinapatikana",
       "eligibilityLimitedDescription": "Salio lako ni {{balance}}. Cloud Agent inahitaji angalau {{minimum}} ili kutumia modeli zote; modeli za bure na za kutumia ufunguo wako mwenyewe zinaendelea kupatikana.",
       "limitedAccessModelBlocked": "Modeli iliyochaguliwa inahitaji salio. Chagua modeli ya bure au ya BYOK ili uanze.",
-      "limitedAccessPinnedModelBlocked": "Wakala huyu anatumia modeli ya kulipia. Chagua modeli ya bure au ya BYOK au wakala mwingine ili uanze."
+      "limitedAccessPinnedModelBlocked": "Wakala huyu anatumia modeli ya kulipia. Chagua modeli ya bure au ya BYOK au wakala mwingine ili uanze.",
+      "githubIdentityHintBody": "Hifadhi kama wewe mwenyewe badala ya bot ya Kilo.",
+      "githubIdentityHintConnect": "Sanidi utambulisho",
+      "githubIdentityHintDismiss": "Ondoa kidokezo cha utambulisho"
     },
     "environment": {
       "loadingEnvironments": "Inapakia mazingira",
@@ -3977,7 +3980,15 @@
         "mcp": "Tumia MCP",
         "read": "Soma faili"
       },
-      "whenToUseLabel": "Wakati wa kutumia hali hii"
+      "whenToUseLabel": "Wakati wa kutumia hali hii",
+      "builtInLockedHint": "Hali zilizojengwa ndani hubaki na jina na kitambulisho chao.",
+      "builtInSection": "Hali zilizojengwa ndani",
+      "customSection": "Hali maalum za shirika",
+      "revertAction": "Rejesha kwenye chaguo-msingi",
+      "revertMessage": "Mipangilio iliyojengwa ndani hurudi kwa kila mtu katika shirika hili. Njia maalum huhifadhiwa.",
+      "revertTitle": "Rejesha hali hii?",
+      "statusDefault": "Chaguo-msingi kilichojengwa ndani",
+      "statusOverridden": "Imebadilishwa"
     },
     "groups": {
       "create": "Kikundi kipya",

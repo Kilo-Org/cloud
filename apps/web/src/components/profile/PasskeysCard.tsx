@@ -278,6 +278,7 @@ export function PasskeysCard({
             </DialogDescription>
           </DialogHeader>
           <Input
+            aria-label="Passkey name"
             value={renameName}
             maxLength={64}
             placeholder="My laptop"

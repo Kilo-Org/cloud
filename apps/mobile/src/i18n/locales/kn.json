@@ -2496,7 +2496,10 @@
       "eligibilityLimitedTitle": "ಉಚಿತ ಮಾದರಿಗಳು ಲಭ್ಯವಿವೆ",
       "eligibilityLimitedDescription": "ನಿಮ್ಮ ಬ್ಯಾಲೆನ್ಸ್ {{balance}}. ಎಲ್ಲಾ ಮಾದರಿಗಳನ್ನು ಬಳಸಲು Cloud Agent ಗೆ ಕನಿಷ್ಠ {{minimum}} ಅಗತ್ಯವಿದೆ; ಉಚಿತ ಮತ್ತು BYOK ಮಾದರಿಗಳು ಲಭ್ಯವಿರುತ್ತವೆ.",
       "limitedAccessModelBlocked": "ಆಯ್ಕೆಮಾಡಿದ ಮಾದರಿಗೆ ಕ್ರೆಡಿಟ್‌ಗಳ ಅಗತ್ಯವಿದೆ. ಪ್ರಾರಂಭಿಸಲು ಉಚಿತ ಅಥವಾ BYOK ಮಾದರಿಯನ್ನು ಆಯ್ಕೆಮಾಡಿ.",
-      "limitedAccessPinnedModelBlocked": "ಈ ಏಜೆಂಟ್ ಪಾವತಿಸಿದ ಮಾದರಿಯನ್ನು ಬಳಸುತ್ತದೆ. ಪ್ರಾರಂಭಿಸಲು ಉಚಿತ ಅಥವಾ BYOK ಮಾದರಿಯನ್ನು ಅಥವಾ ಇನ್ನೊಂದು ಏಜೆಂಟ್ ಅನ್ನು ಆಯ್ಕೆಮಾಡಿ."
+      "limitedAccessPinnedModelBlocked": "ಈ ಏಜೆಂಟ್ ಪಾವತಿಸಿದ ಮಾದರಿಯನ್ನು ಬಳಸುತ್ತದೆ. ಪ್ರಾರಂಭಿಸಲು ಉಚಿತ ಅಥವಾ BYOK ಮಾದರಿಯನ್ನು ಅಥವಾ ಇನ್ನೊಂದು ಏಜೆಂಟ್ ಅನ್ನು ಆಯ್ಕೆಮಾಡಿ.",
+      "githubIdentityHintBody": "Kilo ಬಾಟ್‌ನ ಬದಲಾಗಿ ನೀವೇ ಕಮಿಟ್ ಮಾಡಿ.",
+      "githubIdentityHintConnect": "ಗುರುತನ್ನು ಹೊಂದಿಸಿ",
+      "githubIdentityHintDismiss": "ಗುರುತಿನ ಸೂಚನೆಯನ್ನು ಮುಚ್ಚಿ"
     },
     "environment": {
       "loadingEnvironments": "ಪರಿಸರಗಳನ್ನು ಲೋಡ್ ಮಾಡಲಾಗುತ್ತಿದೆ",
@@ -3977,7 +3980,15 @@
         "mcp": "MCP ಬಳಸಿ",
         "read": "ಫೈಲ್‌ಗಳನ್ನು ಓದಿ"
       },
-      "whenToUseLabel": "ಈ ಮೋಡ್ ಯಾವಾಗ ಬಳಸಬೇಕು"
+      "whenToUseLabel": "ಈ ಮೋಡ್ ಯಾವಾಗ ಬಳಸಬೇಕು",
+      "builtInLockedHint": "ಅಂತರ್ಗತ ಮೋಡ್‌ಗಳು ತಮ್ಮ ಹೆಸರು ಮತ್ತು ಗುರುತಿಸುವಿಕೆಯನ್ನು ಉಳಿಸಿಕೊಳ್ಳುತ್ತವೆ.",
+      "builtInSection": "ಅಂತರ್ಗತ ಮೋಡ್‌ಗಳು",
+      "customSection": "ಸಂಸ್ಥೆಯ ಕಸ್ಟಮ್ ಮೋಡ್‌ಗಳು",
+      "revertAction": "ಡೀಫಾಲ್ಟ್‌ಗೆ ಹಿಂತಿರುಗಿಸಿ",
+      "revertMessage": "ಈ ಸಂಸ್ಥೆಯಲ್ಲಿರುವ ಪ್ರತಿಯೊಬ್ಬರಿಗೂ ಅಂತರ್ಗತ ಸೆಟ್ಟಿಂಗ್‌ಗಳು ಮರಳುತ್ತವೆ. ಕಸ್ಟಮ್ ಮಾರ್ಗವನ್ನು ಉಳಿಸಲಾಗುತ್ತದೆ.",
+      "revertTitle": "ಈ ಮೋಡ್ ಅನ್ನು ಹಿಂತಿರುಗಿಸುವುದೇ?",
+      "statusDefault": "ಅಂತರ್ನಿರ್ಮಿತ ಡೀಫಾಲ್ಟ್",
+      "statusOverridden": "ಅತಿಕ್ರಮಿಸಲಾಗಿದೆ"
     },
     "groups": {
       "create": "ಹೊಸ ಗುಂಪು",

@@ -2451,7 +2451,10 @@
       "eligibilityLimitedTitle": "Ihe nlereanya n'efu dị",
       "eligibilityLimitedDescription": "Ego fọdụrụ gị bụ {{balance}}. Cloud Agent chọrọ opeaka mpe {{minimum}} iji ihe nlereanya niile; ihe nlereanya n'efu na nke ị na-eweta igodo gị ka ga-adị.",
       "limitedAccessModelBlocked": "Ihe nlereanya ahọpụtara chọrọ ego ojiji. Họrọ ihe nlereanya n'efu ma ọ bụ BYOK iji bido.",
-      "limitedAccessPinnedModelBlocked": "Agent a na-eji ihe nlereanya a na-akwụ ụgwọ. Họrọ ihe nlereanya n'efu ma ọ bụ BYOK ma ọ bụ agent ọzọ iji bido."
+      "limitedAccessPinnedModelBlocked": "Agent a na-eji ihe nlereanya a na-akwụ ụgwọ. Họrọ ihe nlereanya n'efu ma ọ bụ BYOK ma ọ bụ agent ọzọ iji bido.",
+      "githubIdentityHintBody": "Chekwa dị ka onwe gị kama ịbụ Kilo bot.",
+      "githubIdentityHintConnect": "Hazie njirimara",
+      "githubIdentityHintDismiss": "Mechie ntụnye njirimara"
     },
     "environment": {
       "loadingEnvironments": "Na-ebuli ebe ọrụ",
@@ -3916,7 +3919,15 @@
         "mcp": "Jiri MCP",
         "read": "Gụọ faịlụ"
       },
-      "whenToUseLabel": "Mgbe a ga-eji ụdị ọrụ a"
+      "whenToUseLabel": "Mgbe a ga-eji ụdị ọrụ a",
+      "builtInLockedHint": "Ọnọdụ arụnyere n'ime na-edebe aha na njirimara ha.",
+      "builtInSection": "Ọnọdụ arụnyere n'ime",
+      "customSection": "Ọnọdụ òtù ahaziri ahazi",
+      "revertAction": "Lagha na ndabara",
+      "revertMessage": "Ntọala arụnyere n'ime na-alaghachi nye onye ọ bụla n'òtù a. A na-edebe ụzọ ahaziri ahazi.",
+      "revertTitle": "Lagha ọnọdụ a?",
+      "statusDefault": "Ndabara arụnyere n'ime",
+      "statusOverridden": "Emegharịala"
     },
     "groups": {
       "create": "Ìgwè ọhụrụ",

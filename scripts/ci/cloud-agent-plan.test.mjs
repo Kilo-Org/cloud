@@ -94,10 +94,12 @@ const fullRows = [
   'workers-47',
   'workers-48',
   'wrapper-process',
-  'wrapper-other-1+wrapper-other-8',
-  'wrapper-other-2+wrapper-other-6',
-  'wrapper-other-3+wrapper-other-4',
-  'wrapper-other-5+wrapper-other-7',
+  'wrapper-other-1+wrapper-other-6',
+  'wrapper-other-2',
+  'wrapper-other-3',
+  'wrapper-other-4',
+  'wrapper-other-5',
+  'wrapper-other-7+wrapper-other-8',
   'other',
   'other-pg-1',
   'other-pg-2',
@@ -479,7 +481,7 @@ test('main push selection is unchanged', () => {
 
 const plannerScript = fileURLToPath(new URL('./cloud-agent-plan.mjs', import.meta.url));
 
-test('a change only to the Cloud Agent runner script selects all 65 rows for every event', () => {
+test('a change only to the Cloud Agent runner script selects all 67 rows for every event', () => {
   const root = mkdtempSync(join(tmpdir(), 'cloud-agent-runner-filter-'));
   const scriptFile = 'scripts/ci/run-cloud-agent-parts.sh';
   try {
@@ -1119,13 +1121,16 @@ test('full expansion is unchanged', () => {
     readFileSync(new URL('../../.github/workflows/ci.yml', import.meta.url), 'utf8')
   );
   const job = workflow.jobs['cloud-agent-next'];
-  assert.equal(job.if, "needs.changes.outputs.cloud_agent_next_rows != '[]'");
+  assert.equal(
+    job.if,
+    "(vars.CI_LEGACY_GHA_SHARDS == 'true' || needs.changes.outputs.force_full == 'true') && needs.changes.outputs.cloud_agent_next_rows != '[]'"
+  );
   assert.equal(
     job.strategy.matrix.part,
     '${{ fromJSON(needs.changes.outputs.cloud_agent_next_rows) }}'
   );
   assert.equal(job.name, 'cloud-agent-next (${{ matrix.part }})');
-  assert.equal(fullRows.length, 65);
+  assert.equal(fullRows.length, 67);
   assert.equal(new Set(logicalPartsFromRows(fullRows)).size, 69);
   assert.deepEqual(
     [...new Set(logicalPartsFromRows(fullRows))].sort(),
@@ -1246,7 +1251,7 @@ test('planner row validator rejects non-arrays, malformed rows, and duplicate lo
   }
 });
 
-test('cloud-agent-next full plan exposes 65 physical rows for 69 logical obligations', () => {
+test('cloud-agent-next full plan exposes 67 physical rows for 69 logical obligations', () => {
   const plan = planCloudAgentParts({
     eventName: 'merge_group',
     baseValid: true,
@@ -1255,8 +1260,8 @@ test('cloud-agent-next full plan exposes 65 physical rows for 69 logical obligat
     affected: {},
   });
   assert.deepEqual(plan.rows, fullRows);
-  assert.equal(plan.rows.length, 65);
-  assert.deepEqual(new Set(plan.rows).size, 65);
+  assert.equal(plan.rows.length, 67);
+  assert.deepEqual(new Set(plan.rows).size, 67);
   assert.deepEqual(logicalPartsFromRows(plan.rows).sort(), [...CLOUD_AGENT_FULL_PARTS].sort());
   assert.equal(new Set(logicalPartsFromRows(plan.rows)).size, 69);
 });
@@ -1428,7 +1433,7 @@ test('Cloud Agent planner command line validates CLOUD_AGENT_LANES and selects l
   }
 });
 
-test('full planner CLI emits 65 physical rows covering 69 logical obligations', () => {
+test('full planner CLI emits 67 physical rows covering 69 logical obligations', () => {
   const result = spawnSync(process.execPath, [plannerScript], {
     input: '{}',
     encoding: 'utf8',
@@ -1450,9 +1455,9 @@ test('full planner CLI emits 65 physical rows covering 69 logical obligations', 
   const parts = JSON.parse(outputs.parts);
   const rows = JSON.parse(outputs.rows);
   assert.equal(parts.length, 69);
-  assert.equal(rows.length, 65);
+  assert.equal(rows.length, 67);
   assert.deepEqual(rows, fullRows);
-  assert.equal(new Set(rows).size, 65);
+  assert.equal(new Set(rows).size, 67);
   const logical = logicalPartsFromRows(rows);
   assert.equal(logical.length, 69);
   assert.equal(new Set(logical).size, 69);
@@ -1530,14 +1535,15 @@ test('duration packing covers each part once within the cap and its family', () 
   assert.equal(cloudAgentRowSeconds('workers-1+workers-2'), Number.POSITIVE_INFINITY);
 });
 
-test('wrapper-other packs into four rows under its 50s target', () => {
-  assert.equal(CLOUD_AGENT_WRAPPER_PACK_TARGET_SECONDS, 50);
+test('wrapper-other packs into six rows under its 35s target', () => {
+  assert.equal(CLOUD_AGENT_WRAPPER_PACK_TARGET_SECONDS, 35);
   assert.equal(CLOUD_AGENT_PACK_TARGET_SECONDS, 22);
   const wrapperParts = CLOUD_AGENT_FULL_PARTS.filter(part => part.startsWith('wrapper-other-'));
   const rows = packCloudAgentParts(wrapperParts);
-  assert.ok(rows.length <= 4, `wrapper-other rows ${rows.length} <= 4`);
-  assert.equal(rows.length, 4);
+  assert.equal(rows.length, 6);
+  assert.ok(rows.includes('wrapper-other-2'), 'wrapper-other-2 runs solo');
   for (const row of rows) {
+    if (!row.includes('+')) continue;
     assert.ok(
       cloudAgentRowSeconds(row) <= CLOUD_AGENT_WRAPPER_PACK_TARGET_SECONDS,
       `${row} stays at or under the wrapper-other target`
@@ -1967,7 +1973,7 @@ test('laned rows run sequentially when lanes are inactive', async t => {
         `${testCase.row} parts ${testCase.shards[i]} and ${testCase.shards[i + 1]} overlapped`
       );
     }
-    for (const [partIndex, shard] of testCase.shards.entries()) {
+    for (const [partIndex, _shard] of testCase.shards.entries()) {
       assert.equal(logs[partIndex].suffix, '', `${testCase.row} must not set a lane cache suffix`);
     }
     assert.deepEqual(
@@ -2106,17 +2112,16 @@ test('partial lane completion keeps one result row per logical part on cancellat
     ].join('\n')
   );
   chmodSync(join(bin, 'pnpm'), 0o755);
-  let stubPid;
-  let child;
+  const handles = { stubPid: undefined, child: undefined };
   t.after(() => {
-    if (child && child.exitCode === null && child.signalCode === null) {
+    if (handles.child && handles.child.exitCode === null && handles.child.signalCode === null) {
       try {
-        child.kill('SIGKILL');
+        handles.child.kill('SIGKILL');
       } catch {
         /* already gone */
       }
     }
-    let pid = stubPid;
+    let pid = handles.stubPid;
     if (!Number.isInteger(pid) || pid <= 0) {
       try {
         pid = Number(readFileSync(join(dir, 'pid-2'), 'utf8').trim());
@@ -2152,26 +2157,26 @@ test('partial lane completion keeps one result row per logical part on cancellat
   };
   delete env.CLOUD_AGENT_ROW_DISPLAY;
   delete env.CLOUD_AGENT_VITE_CACHE_SUFFIX;
-  child = spawn('bash', [script], {
+  handles.child = spawn('bash', [script], {
     cwd: repoRoot,
     env,
     stdio: ['ignore', 'pipe', 'pipe'],
   });
   let stderr = '';
-  child.stderr.setEncoding('utf8');
-  child.stderr.on('data', chunk => {
+  handles.child.stderr.setEncoding('utf8');
+  handles.child.stderr.on('data', chunk => {
     stderr += chunk;
   });
-  child.stdout.resume();
-  const exited = new Promise(resolve => child.on('close', resolve));
+  handles.child.stdout.resume();
+  const exited = new Promise(resolve => handles.child.on('close', resolve));
   await new Promise((resolve, reject) => {
-    let watcher;
+    const watcher = { handle: undefined };
     let done = false;
     const finish = (error, value) => {
       if (done) return;
       done = true;
       clearTimeout(timer);
-      watcher?.close();
+      watcher.handle?.close();
       if (error) reject(error);
       else resolve(value);
     };
@@ -2193,14 +2198,14 @@ test('partial lane completion keeps one result row per logical part on cancellat
       () => finish(new Error('lane 0 never recorded its passed result')),
       15000
     );
-    watcher = watch(dir, check);
+    watcher.handle = watch(dir, check);
     exited.then(code =>
       finish(new Error(`runner exited ${code} before lane 0 recorded its result`))
     );
     check();
   });
-  stubPid = await waitForStubPid(dir, 2);
-  child.kill('SIGTERM');
+  handles.stubPid = await waitForStubPid(dir, 2);
+  handles.child.kill('SIGTERM');
   let timer;
   const code = await Promise.race([
     exited,
@@ -2211,13 +2216,17 @@ test('partial lane completion keeps one result row per logical part on cancellat
   clearTimeout(timer);
   if (code !== 143) {
     try {
-      child.kill('SIGKILL');
+      handles.child.kill('SIGKILL');
     } catch {
       /* already gone */
     }
   }
   assert.equal(code, 143, stderr);
-  assert.throws(() => process.kill(stubPid, 0), /ESRCH/, `lane 2 stub ${stubPid} is gone`);
+  assert.throws(
+    () => process.kill(handles.stubPid, 0),
+    /ESRCH/,
+    `lane 2 stub ${handles.stubPid} is gone`
+  );
   const summaryLines = readFileSync(summary, 'utf8').trimEnd().split('\n');
   assert.equal(
     summaryLines.filter(line => line === '| Physical job | Logical part | Result |').length,

@@ -32,6 +32,8 @@ export const NOTIFICATION_PROMPT_SEEN_KEY = 'notification-prompt-seen';
 export const ANDROID_NOTIFICATION_CHANNELS_MARKER_KEY = 'android-notification-channels-marker';
 /** The user chose Not now on the iOS install-attribution pre-prompt; do not ask again. */
 export const TRACKING_PROMPT_DISMISSED_KEY = 'tracking-prompt-dismissed';
+/** Dismissal of the GitHub identity hint under the New Session repository field. */
+export const GITHUB_IDENTITY_HINT_DISMISSED_KEY = 'github-identity-hint-dismissed';
 /** Last "Run on" destination on the new-agent screen. Empty means Cloud Agent. */
 export const LAST_RUN_ON_DESTINATION_KEY = 'last-run-on-destination';
 export const CONSENT_USER_KEY_PREFIX = 'consent-accepted-';
@@ -220,9 +222,15 @@ export const LAST_ROUTE_KEY = 'last-route';
 export const REVIEWER_SCOPE_NAMES_KEY = 'reviewer-scope-names';
 
 /**
- * Lock-accessible marker for a preference whose clear could not delete its key.
- * It records that the remaining stored value belongs to the cleared account, so
- * the next load removes it instead of exposing it to the next account.
+ * Lock-accessible registry of preferences whose clear could not delete their
+ * keys. It records that the remaining stored values belong to cleared accounts,
+ * so the next load removes them instead of exposing them to the next account.
+ */
+export const PENDING_CLEAR_REGISTRY_KEY = 'pending-clear-registry';
+
+/**
+ * Legacy per-key pending-clear marker key, retained so markers written before
+ * the shared registry can be detected and cleaned during the upgrade.
  */
 export function pendingClearMarkerKey(key: string): string {
   return `pending-clear-${key}`;

@@ -1340,4 +1340,152 @@ describe('impact referral participant registration dispatch', () => {
       expect(fetchMock).not.toHaveBeenCalled();
     });
   });
+
+  describe('retention cleanup', () => {
+    const NOW = new Date('2026-12-31T00:00:00.000Z');
+    const OLD = new Date(NOW.getTime() - 91 * 24 * 60 * 60 * 1000).toISOString();
+    const RECENT = new Date(NOW.getTime() - 10 * 24 * 60 * 60 * 1000).toISOString();
+
+    async function insertParticipant(
+      user: Awaited<ReturnType<typeof insertTestUser>>,
+      registrationState: 'pending' | 'registered' | 'retrying' | 'failed'
+    ) {
+      const [participant] = await db
+        .insert(impact_advocate_participants)
+        .values({
+          program_key: 'kilo_pass',
+          user_id: user.id,
+          advocate_id: user.google_user_email,
+          advocate_account_id: user.google_user_email,
+          registration_state: registrationState,
+        })
+        .returning({ id: impact_advocate_participants.id });
+      return participant.id;
+    }
+
+    async function insertAttempt(input: {
+      participantId: string;
+      deliveryState: 'queued' | 'sending' | 'succeeded' | 'failed';
+      updatedAt: string;
+      opaqueCookieValue?: string | null;
+      requestPayload?: Record<string, unknown> | null;
+    }) {
+      await db.insert(impact_advocate_registration_attempts).values({
+        program_key: 'kilo_pass',
+        participant_id: input.participantId,
+        dedupe_key: crypto.randomUUID(),
+        cookie_value_length: input.opaqueCookieValue?.length ?? 0,
+        opaque_cookie_value: input.opaqueCookieValue ?? null,
+        delivery_state: input.deliveryState,
+        request_payload: input.requestPayload ?? null,
+        updated_at: input.updatedAt,
+      });
+    }
+
+    it('deletes only expired succeeded and non-retrying failed attempts', async () => {
+      const registeredId = await insertParticipant(await insertTestUser(), 'registered');
+      const failedId = await insertParticipant(await insertTestUser(), 'failed');
+      const retryingId = await insertParticipant(await insertTestUser(), 'retrying');
+
+      await insertAttempt({
+        participantId: registeredId,
+        deliveryState: 'succeeded',
+        updatedAt: OLD,
+        opaqueCookieValue: 'expired-success-cookie',
+      });
+      await insertAttempt({
+        participantId: failedId,
+        deliveryState: 'failed',
+        updatedAt: OLD,
+        opaqueCookieValue: 'expired-failure-cookie',
+      });
+      await insertAttempt({
+        participantId: registeredId,
+        deliveryState: 'succeeded',
+        updatedAt: RECENT,
+        opaqueCookieValue: 'recent-success-cookie',
+      });
+      await insertAttempt({
+        participantId: registeredId,
+        deliveryState: 'queued',
+        updatedAt: OLD,
+        opaqueCookieValue: 'old-queued-cookie',
+      });
+      await insertAttempt({
+        participantId: registeredId,
+        deliveryState: 'sending',
+        updatedAt: OLD,
+        opaqueCookieValue: 'old-sending-cookie',
+      });
+      await insertAttempt({
+        participantId: retryingId,
+        deliveryState: 'failed',
+        updatedAt: OLD,
+        opaqueCookieValue: 'retrying-failure-cookie',
+      });
+
+      const { cleanupExpiredImpactAdvocateRegistrationAttempts } =
+        await import('@/lib/impact/referral');
+      const outcome = await cleanupExpiredImpactAdvocateRegistrationAttempts({ now: NOW });
+
+      expect(outcome).toEqual({
+        deletedCount: 2,
+        batchesRun: 1,
+        hasMore: false,
+        timedOut: false,
+      });
+      const remaining = await db.select().from(impact_advocate_registration_attempts);
+      expect(remaining.map(row => row.opaque_cookie_value).sort()).toEqual([
+        'old-queued-cookie',
+        'old-sending-cookie',
+        'recent-success-cookie',
+        'retrying-failure-cookie',
+      ]);
+    });
+
+    it('does not emit registration attempt payloads or cookies to debug logs', async () => {
+      const previousDebugFlag = process.env.IMPACT_REFERRAL_DEBUG;
+      process.env.IMPACT_REFERRAL_DEBUG = 'true';
+      const logSpy = jest.spyOn(console, 'log').mockImplementation(() => undefined);
+      const errorSpy = jest.spyOn(console, 'error').mockImplementation(() => undefined);
+      try {
+        const fetchMock = jest
+          .fn<typeof fetch>()
+          .mockResolvedValue(new Response('{"error":"canary"}', { status: 400 }));
+        global.fetch = fetchMock;
+
+        const canaryEmail = 'canary-registration@example.test';
+        const canaryCookie = 'canary-tracking-cookie-value';
+        const user = await insertTestUser({
+          google_user_email: canaryEmail,
+          normalized_email: canaryEmail,
+        });
+
+        const {
+          dispatchQueuedImpactAdvocateRegistrationAttempts,
+          queueImpactAdvocateParticipantRegistration,
+        } = await import('@/lib/impact/referral');
+        await queueImpactAdvocateParticipantRegistration({
+          user,
+          referralTouch: buildReferralTouch(canaryCookie),
+          locale: 'en-US',
+          countryCode: 'US',
+        });
+        await dispatchQueuedImpactAdvocateRegistrationAttempts();
+
+        expect(logSpy.mock.calls.some(call => call[0] === '[impact-referral-debug]')).toBe(true);
+        const emitted = JSON.stringify([...logSpy.mock.calls, ...errorSpy.mock.calls]);
+        expect(emitted).not.toContain(canaryEmail);
+        expect(emitted).not.toContain(canaryCookie);
+      } finally {
+        logSpy.mockRestore();
+        errorSpy.mockRestore();
+        if (previousDebugFlag === undefined) {
+          delete process.env.IMPACT_REFERRAL_DEBUG;
+        } else {
+          process.env.IMPACT_REFERRAL_DEBUG = previousDebugFlag;
+        }
+      }
+    });
+  });
 });

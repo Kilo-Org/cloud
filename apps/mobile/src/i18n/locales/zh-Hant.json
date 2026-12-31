@@ -1909,7 +1909,10 @@
       "eligibilityLimitedTitle": "免費模型可用",
       "eligibilityLimitedDescription": "你的餘額為 {{balance}}。Cloud Agent 需要至少 {{minimum}} 才能使用所有模型；免費及自備金鑰（BYOK）模型仍可使用。",
       "limitedAccessModelBlocked": "所選模型需要點數。請選擇免費或 BYOK 模型以開始。",
-      "limitedAccessPinnedModelBlocked": "此代理使用付費模型。請選擇免費或 BYOK 模型，或選擇其他代理以開始。"
+      "limitedAccessPinnedModelBlocked": "此代理使用付費模型。請選擇免費或 BYOK 模型，或選擇其他代理以開始。",
+      "githubIdentityHintBody": "以你自己而非 Kilo 機器人的身分提交。",
+      "githubIdentityHintConnect": "設定身分",
+      "githubIdentityHintDismiss": "關閉身分提示"
     },
     "environment": {
       "loadingEnvironments": "正在載入環境",
@@ -3916,7 +3919,15 @@
         "mcp": "使用 MCP",
         "read": "讀取檔案"
       },
-      "whenToUseLabel": "何時使用此模式"
+      "whenToUseLabel": "何時使用此模式",
+      "builtInLockedHint": "內建模式會保留其名稱與識別碼。",
+      "builtInSection": "內建模式",
+      "customSection": "自訂組織模式",
+      "revertAction": "還原為預設",
+      "revertMessage": "內建設定會為此組織中的所有人還原。自訂路由會保留。",
+      "revertTitle": "要還原此模式嗎？",
+      "statusDefault": "內建預設",
+      "statusOverridden": "已覆寫"
     },
     "groups": {
       "create": "新增群組",

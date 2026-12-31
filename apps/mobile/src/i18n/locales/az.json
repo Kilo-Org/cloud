@@ -2496,7 +2496,10 @@
       "eligibilityLimitedTitle": "Pulsuz modellər əlçatandır",
       "eligibilityLimitedDescription": "Balansınız: {{balance}}. Bütün modellərdən istifadə etmək üçün Cloud Agent minimum {{minimum}} tələb edir; pulsuz və BYOK modelləri əlçatan qalır.",
       "limitedAccessModelBlocked": "Seçilmiş model kredit tələb edir. Başlamaq üçün pulsuz və ya BYOK model seç.",
-      "limitedAccessPinnedModelBlocked": "Bu agent ödənişli modeldən istifadə edir. Başlamaq üçün pulsuz və ya BYOK model, yaxud başqa agent seç."
+      "limitedAccessPinnedModelBlocked": "Bu agent ödənişli modeldən istifadə edir. Başlamaq üçün pulsuz və ya BYOK model, yaxud başqa agent seç.",
+      "githubIdentityHintBody": "Kilo botu əvəzinə özün kimi commit et.",
+      "githubIdentityHintConnect": "Kimliyi qur",
+      "githubIdentityHintDismiss": "Kimlik ipucunu bağla"
     },
     "environment": {
       "loadingEnvironments": "Mühitlər yüklənir",
@@ -3977,7 +3980,15 @@
         "mcp": "MCP-dən istifadə et",
         "read": "Faylları oxu"
       },
-      "whenToUseLabel": "Bu rejim nə vaxt istifadə edilməlidir"
+      "whenToUseLabel": "Bu rejim nə vaxt istifadə edilməlidir",
+      "builtInLockedHint": "Daxili rejimlər öz adını və identifikatorunu saxlayır.",
+      "builtInSection": "Daxili rejimlər",
+      "customSection": "Xüsusi təşkilat rejimləri",
+      "revertAction": "Standart vəziyyətə qaytar",
+      "revertMessage": "Daxili ayarlar bu təşkilatdakı hər kəs üçün geri qaytarılır. Xüsusi marşrut saxlanılır.",
+      "revertTitle": "Bu rejim geri qaytarılsın?",
+      "statusDefault": "Daxili standart",
+      "statusOverridden": "Dəyişdirilmiş"
     },
     "groups": {
       "create": "Yeni qrup",

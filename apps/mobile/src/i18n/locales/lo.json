@@ -2451,7 +2451,10 @@
       "eligibilityLimitedTitle": "ມີໂມເດວຟຣີໃຫ້ໃຊ້",
       "eligibilityLimitedDescription": "ຍອດເງິນຂອງທ່ານແມ່ນ {{balance}}. Cloud Agent ຕ້ອງການຢ່າງໜ້ອຍ {{minimum}} ເພື່ອໃຊ້ໂມເດວທັງໝົດ; ໂມເດວຟຣີ ແລະ ໂມເດວ BYOK ຍັງໃຊ້ໄດ້ຢູ່.",
       "limitedAccessModelBlocked": "ໂມເດວທີ່ເລືອກຕ້ອງໃຊ້ເຄຣດິດ. ເລືອກໂມເດວຟຣີ ຫຼື BYOK ເພື່ອເລີ່ມຕົ້ນ.",
-      "limitedAccessPinnedModelBlocked": "ຕົວແທນນີ້ໃຊ້ໂມເດວແບບເສຍເງິນ. ເລືອກໂມເດວຟຣີ ຫຼື BYOK ຫຼືຕົວແທນອື່ນເພື່ອເລີ່ມຕົ້ນ."
+      "limitedAccessPinnedModelBlocked": "ຕົວແທນນີ້ໃຊ້ໂມເດວແບບເສຍເງິນ. ເລືອກໂມເດວຟຣີ ຫຼື BYOK ຫຼືຕົວແທນອື່ນເພື່ອເລີ່ມຕົ້ນ.",
+      "githubIdentityHintBody": "ບັນທຶກໃນນາມຕົວເອງແທນບອດ Kilo.",
+      "githubIdentityHintConnect": "ຕັ້ງຄ່າຕົວຕົນ",
+      "githubIdentityHintDismiss": "ປິດຄຳແນະນຳຕົວຕົນ"
     },
     "environment": {
       "loadingEnvironments": "ກຳລັງໂຫຼດສະພາບແວດລ້ອມ",
@@ -3915,7 +3918,15 @@
         "mcp": "ໃຊ້ MCP",
         "read": "ອ່ານໄຟລ໌"
       },
-      "whenToUseLabel": "ເມື່ອໃດຄວນໃຊ້ໂໝດນີ້"
+      "whenToUseLabel": "ເມື່ອໃດຄວນໃຊ້ໂໝດນີ້",
+      "builtInLockedHint": "ໂໝດທີ່ມີມາໃນລະບົບຈະຮັກສາຊື່ ແລະ ຕົວລະບຸຂອງໂໝດໄວ້.",
+      "builtInSection": "ໂໝດທີ່ມີມາໃນລະບົບ",
+      "customSection": "ໂໝດອົງກອນແບບກຳນົດເອງ",
+      "revertAction": "ກັບຄືນສູ່ຄ່າເລີ່ມຕົ້ນ",
+      "revertMessage": "ການຕັ້ງຄ່າທີ່ມີມາໃນລະບົບຈະກັບຄືນສຳລັບທຸກຄົນໃນອົງກອນນີ້. ເສັ້ນທາງແບບກຳນົດເອງຈະຖືກຮັກສາໄວ້.",
+      "revertTitle": "ກັບຄືນໂໝດນີ້ບໍ?",
+      "statusDefault": "ຄ່າເລີ່ມຕົ້ນທີ່ມີມາໃນລະບົບ",
+      "statusOverridden": "ຖືກຂຽນທັບ"
     },
     "groups": {
       "create": "ກຸ່ມໃໝ່",

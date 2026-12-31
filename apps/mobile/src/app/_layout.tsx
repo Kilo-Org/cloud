@@ -86,6 +86,7 @@ import { drainStartupTimings } from '@/lib/startup-drain';
 import { isStartupComplete, markStartup, markStartupComplete } from '@/lib/startup-timing';
 import { useAnalyticsConsentGate } from '@/lib/hooks/use-analytics-consent-gate';
 import { useRootConsentGate } from '@/lib/hooks/use-root-consent-gate';
+import { RootConsentGateAcceptedContext } from '@/lib/root-consent-gate-context';
 import { useForceUpdate } from '@/lib/hooks/use-force-update';
 import {
   CONSENT_ROUTE_HREF,
@@ -100,7 +101,7 @@ import { useRestoreErrorHold } from '@/lib/hooks/use-restore-error-hold';
 import { useScreenTracking } from '@/lib/hooks/use-screen-tracking';
 import { useSystemSearchOpenListener } from '@/lib/hooks/use-system-search-open-listener';
 import { useNavigationTheme } from '@/lib/hooks/use-navigation-theme';
-import { applyThemePreference, useThemePreference } from '@/lib/hooks/use-theme-preference';
+import { useThemePreference } from '@/lib/hooks/use-theme-preference';
 import { i18n } from '@/i18n';
 import { clearDirectionAttemptAsync } from '@/i18n/direction-attempt';
 import { retryLanguageStartupDirectionAsync } from '@/i18n/startup-direction-run';
@@ -262,7 +263,7 @@ function RootLayoutNav({
   // The gated pending-deep-link consumer below switches to the tapped
   // notification's organization through this provider before it navigates.
   const { setOrganizationId, retry: retryOrganization } = useOrganization();
-  const { preference: themePreference, hasLoaded: themeHasLoaded } = useThemePreference();
+  const { hasLoaded: themeHasLoaded } = useThemePreference();
   const { hasLoaded: languageHasLoaded } = useLanguagePreference();
   const { t } = useTranslation();
   const {
@@ -345,6 +346,7 @@ function RootLayoutNav({
     consentCheckError,
     retry: retryConsentCheck,
   } = useRootConsentGate({ hasSession, accountUserId });
+  const consentAccepted = consentChecked && !needsConsent;
   // A recreated activity has no splash once this runtime completed startup.
   const [startupFinished, setStartupFinished] = useState(isStartupComplete);
   // Reactive snapshot so the drain effect re-triggers when the PostHog
@@ -450,12 +452,6 @@ function RootLayoutNav({
       markStartup('consent_ready');
     }
   }, [authLoading, fontsReady, themeHasLoaded, hasSession, identityLoading, consentChecked]);
-
-  useEffect(() => {
-    if (themeHasLoaded) {
-      applyThemePreference(themePreference);
-    }
-  }, [themeHasLoaded, themePreference]);
 
   // The startup language preparation: one pass per preference load, plus the
   // deferred readiness-driven return navigation (both effects moved into the
@@ -870,13 +866,7 @@ function RootLayoutNav({
   // initialised — returning null unmounts it and breaks router.replace.
   // The native splash screen covers everything during initial load, and
   // opacity 0 hides the wrong screen during redirects.
-  const {
-    hasUserBootstrapError,
-    hasConsentBootstrapError,
-    hasRestoreError,
-    hasBootstrapError,
-    hidden,
-  } = decision;
+  const { errorSurface, hasBootstrapError, hidden } = decision;
 
   // Post-startup hidden windows (a sign-in's redirect + consent check, a
   // sign-out's redirect to login) have no splash over them, so the hidden
@@ -903,23 +893,6 @@ function RootLayoutNav({
   // `wrapperObscured`, and the same signal drives the entry announcement: the
   // login screen is the deterministic entry context in both cases.
   const wrapperObscured = hidden || signingOutWindow;
-
-  // The restore-error surface is settled, but a successful Retry does not
-  // reveal the app immediately: the token publish, the user fetch, and the
-  // consent check still run behind the loading gate, and the splash overlay
-  // that covers a cold start's hidden window is already gone (startup
-  // completed when the error settled). Dropping the error screen the moment
-  // `restoreFailed` clears would expose that hidden window as a blank frame
-  // before Home. `useRestoreErrorHold` latches the settled surface: it stays
-  // mounted while the retried bootstrap finishes, and the layout effect
-  // releases it only when the gate actually reveals the tree (`hidden` flips
-  // false) or sign-out begins the escape hatch — released in a layout effect,
-  // so the error screen and the revealed tree swap inside one paint.
-  const showRestoreError = useRestoreErrorHold({
-    hasRestoreError,
-    hidden,
-    isSigningOut,
-  });
 
   // Sign-out from either error screen below outranks the error: the failure
   // belongs to the account being revoked, and its Sign out starts the teardown
@@ -962,6 +935,24 @@ function RootLayoutNav({
       ? blockedAccountExplanation
       : null;
   const showBlockedAccountError = blockedAccountReason !== null;
+
+  // The restore-error surface is settled, but a successful Retry does not
+  // reveal the app immediately: the token publish, the user fetch, and the
+  // consent check still run behind the loading gate, and the splash overlay
+  // that covers a cold start's hidden window is already gone (startup
+  // completed when the error settled). Dropping the error screen the moment
+  // `restoreFailed` clears would expose that hidden window as a blank frame
+  // before Home. `useRestoreErrorHold` latches the settled surface: it stays
+  // mounted while the retried bootstrap finishes, and the layout effect
+  // releases it only when the gate actually reveals the tree (`hidden` flips
+  // false) or sign-out begins the escape hatch — released in a layout effect,
+  // so the error screen and the revealed tree swap inside one paint.
+  const showRestoreError = useRestoreErrorHold({
+    hasRestoreError:
+      errorSurface === 'restore' && bootstrapErrorOwnsScreen && !showBlockedAccountError,
+    hidden,
+    isSigningOut,
+  });
 
   // The wait surface (or the held restore or blocked surface) covers the tree:
   // it leaves both accessibility trees, stops taking touches, and paints
@@ -1020,7 +1011,7 @@ function RootLayoutNav({
   // these branches: an early return would unmount the tree under the person,
   // while the overlay's Sign out actions clear the flag and let the bootstrap's
   // settled route show again.
-  if (hasUserBootstrapError && bootstrapErrorOwnsScreen && !showBlockedAccountError) {
+  if (errorSurface === 'user' && bootstrapErrorOwnsScreen && !showBlockedAccountError) {
     return (
       <BootstrapErrorScreen
         title={t('bootstrap.couldNotLoadAccount')}
@@ -1037,7 +1028,7 @@ function RootLayoutNav({
     );
   }
 
-  if (hasConsentBootstrapError && bootstrapErrorOwnsScreen && !showBlockedAccountError) {
+  if (errorSurface === 'consent' && bootstrapErrorOwnsScreen && !showBlockedAccountError) {
     return (
       <BootstrapErrorScreen
         title={t('bootstrap.couldNotLoadPrivacy')}
@@ -1056,7 +1047,7 @@ function RootLayoutNav({
     );
   }
 
-  if (languageReloadFailed) {
+  if (errorSurface === 'language' && bootstrapErrorOwnsScreen && !showBlockedAccountError) {
     return (
       <LanguageReloadErrorScreen
         onRetry={() => {
@@ -1076,9 +1067,9 @@ function RootLayoutNav({
     );
   }
 
-  // Placed after the language block so the render order matches the decision
-  // tag chain. The user and consent errors above cannot co-occur with this
-  // one: both require a token, and a failed credential read has none.
+  // Rendered through the canonical `errorSurface`, whose precedence matches
+  // the decision tag chain. The user and consent errors above cannot co-occur
+  // with this one: both require a token, and a failed credential read has none.
   //
   // The stored session could not be read, so it is not known to be gone: the
   // person is asked to retry, never presented as signed out. A retry holds
@@ -1116,7 +1107,9 @@ function RootLayoutNav({
         className={`flex-1 bg-background ${obscureTree ? 'opacity-0' : 'opacity-100'}`}
         pointerEvents={obscureTree ? 'none' : 'auto'}
       >
-        <Slot />
+        <RootConsentGateAcceptedContext.Provider value={consentAccepted}>
+          <Slot />
+        </RootConsentGateAcceptedContext.Provider>
       </View>
       {shouldShowBootstrapLoadingSurface({
         showBootstrapLoading,

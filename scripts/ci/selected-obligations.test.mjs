@@ -66,7 +66,7 @@ function jobIf(text, job) {
 }
 
 function jobMatrixShards(text, job) {
-  const match = jobBlock(text, job).match(/^\s+shard: \[([0-9, ]+)\]/m);
+  const match = jobBlock(text, job).match(/^\s+shard:\s*\[([0-9, ]+)\]/m);
   assert.ok(match, `matrix shard list for ${job} not found`);
   return match[1].split(',').map(entry => Number(entry.trim()));
 }
@@ -383,12 +383,17 @@ const DATA_SESSION_INGEST_ENV_EXPR = extractEnvExpr(WORKSPACES_STEP_BLOCK, 'DATA
 
 const REVIEWED_RULES = [
   {
-    rule: 'format-check and repo-guards have no if and no needs, so they run on every run',
+    rule: 'format-check and repo-guards wait for changes and gate on the legacy switch or full mode',
     check: () => {
       for (const job of ['format-check', 'repo-guards']) {
         const block = jobBlock(CI_TEXT, job);
-        assert.doesNotMatch(block, /^ {4}if:/m, `${job} gained an if`);
-        assert.doesNotMatch(block, /^ {4}needs:/m, `${job} gained needs`);
+        assert.match(block, /^ {4}needs: changes$/m, `${job} must wait for changes`);
+        assert.match(
+          block,
+          /^ {4}if: vars\.CI_LEGACY_GHA_SHARDS == 'true' \|\| needs\.changes\.outputs\.force_full == 'true'$/m,
+          `${job} must gate on the legacy switch or full mode`
+        );
+        assert.doesNotMatch(block, /CI_DEPLOY_GATE/i, `${job} must not read CI_DEPLOY_GATE`);
       }
     },
   },
@@ -1193,7 +1198,10 @@ function runCase(fixture, scratchDir, caseDef) {
         },
       },
     },
-    vars: { VERCEL_FIREWALL_PR_OIDC_POLICY_ID: opts.policy ? 'policy-id' : '' },
+    vars: {
+      VERCEL_FIREWALL_PR_OIDC_POLICY_ID: opts.policy ? 'policy-id' : '',
+      CI_LEGACY_GHA_SHARDS: 'true',
+    },
     needs: { changes: { outputs: changesOutputs } },
   };
   const mobileCtx = {
@@ -1233,7 +1241,8 @@ function runCase(fixture, scratchDir, caseDef) {
     (oracle[family] ??= new Map()).set(id, extra);
   };
 
-  // format-check and repo-guards run unconditionally (reviewed table).
+  // format-check and repo-guards gate only on the emergency legacy-shard switch,
+  // which this oracle turns on to evaluate the legacy matrix (reviewed table).
   oracleAdd('dedicated', 'dedicated/format-check');
   oracleAdd('dedicated', 'dedicated/repo-guards');
 
@@ -2357,7 +2366,7 @@ const malformedInputs = [
         web_test_shards: '[1]',
       },
     }),
-    /56 known shards/,
+    /72 known shards/,
   ],
   [
     'empty web file list when web is selected',
@@ -2556,7 +2565,7 @@ test('strict inputs: affected.base_valid false widens even when baseValid is tru
     })
   );
   assert.equal(doc.event.baseValid, false);
-  assert.equal(rowsByFamily(doc, 'web-test').length, 56);
+  assert.equal(rowsByFamily(doc, 'web-test').length, 72);
 });
 
 test('full mode ignores caller-supplied narrow plans', () => {
@@ -2572,7 +2581,7 @@ test('full mode ignores caller-supplied narrow plans', () => {
     })
   );
   assert.equal(doc.event.full, true);
-  assert.equal(rowsByFamily(doc, 'web-test').length, 56);
+  assert.equal(rowsByFamily(doc, 'web-test').length, 72);
   assert.equal(rowsByFamily(doc, 'cloud-agent-next').length, 69);
   assert.ok(rowsByFamily(doc, 'typecheck').length > 0);
 });
@@ -2587,7 +2596,7 @@ test('unknown event emits the full set and ignores narrow plans', () => {
     })
   );
   assert.equal(doc.event.full, true);
-  assert.equal(rowsByFamily(doc, 'web-test').length, 56);
+  assert.equal(rowsByFamily(doc, 'web-test').length, 72);
   assert.equal(rowsByFamily(doc, 'cloud-agent-next').length, 69);
   assert.deepEqual(validateSelectedObligations(doc), { ok: true, problems: [] });
 });
@@ -2602,14 +2611,14 @@ test('invalid base ignores caller-supplied narrow plans', () => {
     })
   );
   assert.equal(rowsByFamily(doc, 'cloud-agent-next').length, 69);
-  assert.equal(rowsByFamily(doc, 'web-test').length, 56);
+  assert.equal(rowsByFamily(doc, 'web-test').length, 72);
 });
 
 test('mobile and extension selections absent emit every identity, including on merge_group', () => {
   const doc = buildSelectedObligations(
     baseInput({ eventName: 'merge_group', mobile: undefined, extension: undefined })
   );
-  assert.equal(rowsByFamily(doc, 'mobile').length, 21);
+  assert.equal(rowsByFamily(doc, 'mobile').length, 29);
   assert.equal(rowsByFamily(doc, 'extension').length, 6);
 });
 
@@ -2625,7 +2634,7 @@ test('mobile and extension absent emit every identity even when the main tree wa
       workspaceRows: undefined,
     })
   );
-  assert.equal(rowsByFamily(doc, 'mobile').length, 21);
+  assert.equal(rowsByFamily(doc, 'mobile').length, 29);
   assert.equal(rowsByFamily(doc, 'extension').length, 6);
   assert.deepEqual(rowsByFamily(doc, 'dedicated').sort(), [
     'dedicated/format-check',
@@ -2918,9 +2927,9 @@ test('full mode ignores narrow mobile, extension and KWF selections', () => {
       extension: { extension: false, extensionE2e: false, forceFull: false },
     })
   );
-  assert.equal(rowsByFamily(doc, 'mobile').length, 21);
+  assert.equal(rowsByFamily(doc, 'mobile').length, 29);
   assert.equal(rowsByFamily(doc, 'extension').length, 6);
-  assert.equal(rowsByFamily(doc, 'web-test').length, 56);
+  assert.equal(rowsByFamily(doc, 'web-test').length, 72);
   assert.ok(rowsByFamily(doc, 'typecheck').length > 0);
 });
 
@@ -2939,7 +2948,7 @@ test('unknown event ignores narrow mobile and extension selections', () => {
       extension: { extension: false, extensionE2e: false, forceFull: false },
     })
   );
-  assert.equal(rowsByFamily(doc, 'mobile').length, 21);
+  assert.equal(rowsByFamily(doc, 'mobile').length, 29);
   assert.equal(rowsByFamily(doc, 'extension').length, 6);
 });
 
@@ -2951,7 +2960,7 @@ test('union keeps file-less earlier rows whose changed files still differ', () =
       affected: emptyAffected({ dirs: ['apps/web'], packages: ['web'] }),
     })
   );
-  assert.equal(rowsByFamily(first, 'web-test').length, 56);
+  assert.equal(rowsByFamily(first, 'web-test').length, 72);
   const second = buildSelectedObligations(
     baseInput({
       eventName: 'merge_group',
@@ -3046,7 +3055,7 @@ test('union keeps workspace rows that list only the reader test while its cause 
   );
 });
 
-test('union drops web file rows when all 56 shards survive and targeted rows when all parts survive', () => {
+test('union drops web file rows when all 72 shards survive and targeted rows when all parts survive', () => {
   const first = buildSelectedObligations(
     baseInput({
       eventName: 'merge_group',
@@ -3066,7 +3075,7 @@ test('union drops web file rows when all 56 shards survive and targeted rows whe
   assert.ok(web.includes('web-test/shard-1'), 'earlier shards survive');
   assert.ok(
     !web.some(id => id.startsWith('web-test/file:')),
-    'file rows drop when all 56 shards are present'
+    'file rows drop when all 72 shards are present'
   );
 
   const agentFirst = buildSelectedObligations(
@@ -3240,7 +3249,7 @@ test('full mode replaces earlier file rows', () => {
     })
   );
   const web = rowsByFamily(full, 'web-test');
-  assert.equal(web.length, 56);
+  assert.equal(web.length, 72);
   assert.ok(web.every(id => id.startsWith('web-test/shard-')));
 });
 

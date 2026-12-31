@@ -49,6 +49,7 @@ vi.mock('@/lib/trpc', () => {
 });
 
 vi.mock('sonner-native', () => ({ toast: { error: vi.fn() } }));
+vi.mock('react-native', () => ({ AccessibilityInfo: { announceForAccessibility: vi.fn() } }));
 
 // ── Helpers ────────────────────────────────────────────────────────────────
 

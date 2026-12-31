@@ -31,6 +31,7 @@ import { bumpAuthEpoch } from '@/lib/auth/auth-epoch';
 import { setSignOutActive } from '@/lib/auth/sign-out-state';
 import { type ActiveSession } from '@/lib/hooks/use-agent-sessions';
 import { createKiloAppQueryClient, getActiveSessionsQueryMetadata } from '@/lib/query-client';
+import type * as SessionAttention from '@/lib/session-attention';
 
 const state = vi.hoisted(() => ({
   organizationId: null as string | null,
@@ -86,9 +87,11 @@ vi.mock('@/components/agents/remote-session-exit-alert', () => ({
 vi.mock('@/lib/a11y/announcing-toast', () => ({
   announcingToast: { error: vi.fn(), success: vi.fn() },
 }));
-vi.mock('@/lib/session-attention', () => ({
+const reconcileSessionAttention = vi.hoisted(() => vi.fn());
+vi.mock('@/lib/session-attention', async importOriginal => ({
+  ...(await importOriginal<typeof SessionAttention>()),
   isAttentionAcked: () => false,
-  reconcileSessionAttention: vi.fn(),
+  reconcileSessionAttention,
   shouldShowNeedsInput: () => false,
   useSessionAttentionHydration: () => 'ready',
   useSessionAttentionRevision: () => 0,
@@ -170,6 +173,7 @@ beforeEach(() => {
   vi.mocked(Haptics.impactAsync).mockClear();
   vi.mocked(prefetchSessionTranscript).mockClear();
   vi.mocked(requestA11yFocus).mockClear();
+  reconcileSessionAttention.mockClear();
   closeSessionPreviewStore();
   releaseSessionPreviewStore();
   client = createKiloAppQueryClient();
@@ -197,6 +201,19 @@ afterEach(async () => {
   setSignOutActive(false);
   closeSessionPreviewStore();
   releaseSessionPreviewStore();
+});
+
+describe('attention reconciliation', () => {
+  it('reconciles with the row status time so a same-status re-raise is tracked', async () => {
+    const statusUpdatedAt = '2026-09-18T21:00:00.000Z';
+    await render({ ...session, status: 'permission', statusUpdatedAt });
+
+    expect(reconcileSessionAttention).toHaveBeenCalledWith(
+      session.id,
+      'permission',
+      statusUpdatedAt
+    );
+  });
 });
 
 describe('row title', () => {

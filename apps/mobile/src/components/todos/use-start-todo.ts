@@ -7,7 +7,7 @@ import { useTranslation } from 'react-i18next';
 import { toast } from 'sonner-native';
 
 import { appendNewSessionPrefill } from '@/components/agents/new-session-prefill';
-import { NEW_SESSION_PATH } from '@/components/agents/session-list-routes';
+import { getNewAgentSessionPath } from '@/components/agents/session-list-routes';
 import { useAgentSessionNavigator } from '@/components/agents/use-agent-session-navigator';
 import { useNewSessionNavigator } from '@/components/agents/use-new-session-navigator';
 import { i18n } from '@/i18n';
@@ -24,26 +24,23 @@ import {
   getTodoStartsSnapshot,
   subscribeTodoStarts,
 } from '@/lib/todos/todo-start-store';
-import { type TodoList } from '@/lib/todos/todo-types';
+import { type TodoListDefaults } from '@/lib/todos/todo-types';
 import { billingActionFor, billingHrefFor } from '@/lib/trial-refusal';
 import { useTRPC } from '@/lib/trpc';
 
 type StartableTodo = { id: string; title: string; notes: string | null };
-type StartDefaults = Pick<TodoList, 'organizationId' | 'gitUrl' | 'mode' | 'model' | 'variant'>;
 
 /** What the to-do screens get from `useStartTodo`. */
 export type StartTodoControls = {
-  review: (todo: StartableTodo, list: StartDefaults) => void;
-  startNow: (todo: StartableTodo, list: StartDefaults) => Promise<void>;
+  review: (todo: StartableTodo, list: TodoListDefaults) => void;
+  startNow: (todo: StartableTodo, list: TodoListDefaults) => Promise<void>;
   /** Whether this to-do's start is in flight, for its row's spinner and control. */
   isStarting: (todoId: string) => boolean;
 };
 
 /** The new-session route prefilled from a to-do and its list's defaults. */
-function todoNewSessionHref(todo: StartableTodo, list: StartDefaults): Href {
-  const base = list.organizationId
-    ? `${NEW_SESSION_PATH}?organizationId=${encodeURIComponent(list.organizationId)}`
-    : NEW_SESSION_PATH;
+function todoNewSessionHref(todo: StartableTodo, list: TodoListDefaults): Href {
+  const base = getNewAgentSessionPath(list.organizationId);
   return appendNewSessionPrefill(base, {
     repo: list.gitUrl ?? undefined,
     mode: list.mode ?? undefined,
@@ -81,14 +78,14 @@ export function useStartTodo(): StartTodoControls {
   );
 
   const review = useCallback(
-    (todo: StartableTodo, list: StartDefaults) => {
+    (todo: StartableTodo, list: TodoListDefaults) => {
       openNewSessionHref(todoNewSessionHref(todo, list));
     },
     [openNewSessionHref]
   );
 
   const startNow = useCallback(
-    async (todo: StartableTodo, list: StartDefaults) => {
+    async (todo: StartableTodo, list: TodoListDefaults) => {
       if (!list.gitUrl) {
         review(todo, list);
         return;

@@ -1934,7 +1934,10 @@
       "eligibilityLimitedTitle": "मुफ़्त मॉडल उपलब्ध हैं",
       "eligibilityLimitedDescription": "आपका बैलेंस {{balance}} है। सभी मॉडल उपयोग करने के लिए Cloud Agent को कम से कम {{minimum}} चाहिए; मुफ़्त और BYOK मॉडल उपलब्ध रहते हैं।",
       "limitedAccessModelBlocked": "चुने गए मॉडल के लिए क्रेडिट चाहिए। शुरू करने के लिए मुफ़्त या BYOK मॉडल चुनें।",
-      "limitedAccessPinnedModelBlocked": "यह एजेंट एक सशुल्क मॉडल का उपयोग करता है। शुरू करने के लिए मुफ़्त या BYOK मॉडल या दूसरा एजेंट चुनें।"
+      "limitedAccessPinnedModelBlocked": "यह एजेंट एक सशुल्क मॉडल का उपयोग करता है। शुरू करने के लिए मुफ़्त या BYOK मॉडल या दूसरा एजेंट चुनें।",
+      "githubIdentityHintBody": "Kilo बॉट के बजाय खुद के रूप में कमिट करें।",
+      "githubIdentityHintConnect": "पहचान सेट करें",
+      "githubIdentityHintDismiss": "पहचान संकेत हटाएँ"
     },
     "environment": {
       "loadingEnvironments": "एनवायरनमेंट लोड हो रहे हैं",
@@ -3981,7 +3984,15 @@
         "mcp": "MCP इस्तेमाल करें",
         "read": "फ़ाइलें पढ़ें"
       },
-      "whenToUseLabel": "यह मोड कब इस्तेमाल करें"
+      "whenToUseLabel": "यह मोड कब इस्तेमाल करें",
+      "builtInLockedHint": "बिल्ट-इन मोड अपना नाम और पहचानकर्ता बनाए रखते हैं।",
+      "builtInSection": "बिल्ट-इन मोड",
+      "customSection": "कस्टम संगठन मोड",
+      "revertAction": "डिफ़ॉल्ट पर वापस लाएँ",
+      "revertMessage": "बिल्ट-इन सेटिंग्स इस संगठन के सभी लोगों के लिए वापस आ जाएँगी। कस्टम रूट सुरक्षित रहेगा।",
+      "revertTitle": "इस मोड को वापस लाएँ?",
+      "statusDefault": "बिल्ट-इन डिफ़ॉल्ट",
+      "statusOverridden": "ओवरराइड"
     },
     "groups": {
       "create": "नया ग्रुप",

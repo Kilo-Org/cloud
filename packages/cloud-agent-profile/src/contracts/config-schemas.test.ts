@@ -16,6 +16,7 @@ import {
   createProfileBodySchema,
   environmentRepositorySelectionSchema,
   environmentRepositorySelectionListSchema,
+  environmentRepositoryFilterSchema,
 } from '../index';
 import * as canonical from './config-schemas';
 
@@ -155,6 +156,31 @@ describe('environment input contracts', () => {
       environmentRepositorySelectionListSchema.safeParse(
         repositories(ENVIRONMENT_LIMITS.MAX_REPOSITORIES + 1)
       ).success
+    ).toBe(false);
+  });
+
+  test('accept repository filters with optional Bitbucket fullName bounds', () => {
+    const github = { platform: 'github' as const, fullName: 'acme/widgets' };
+    const gitlab = { platform: 'gitlab' as const, projectPath: 'group/project' };
+    const bitbucketWithoutName = {
+      platform: 'bitbucket' as const,
+      workspaceUuid: ID,
+      repositoryUuid: '00000000-0000-4000-8000-000000000002',
+    };
+    const bitbucketWithName = { ...bitbucketWithoutName, fullName: 'team/repo' };
+
+    for (const filter of [github, gitlab, bitbucketWithoutName]) {
+      expect(environmentRepositoryFilterSchema.safeParse(filter).success).toBe(true);
+    }
+    expect(environmentRepositoryFilterSchema.parse(bitbucketWithName)).toEqual(bitbucketWithName);
+    expect(
+      environmentRepositoryFilterSchema.safeParse({ ...bitbucketWithName, fullName: '' }).success
+    ).toBe(false);
+    expect(
+      environmentRepositoryFilterSchema.safeParse({
+        ...bitbucketWithName,
+        fullName: 'x'.repeat(501),
+      }).success
     ).toBe(false);
   });
 

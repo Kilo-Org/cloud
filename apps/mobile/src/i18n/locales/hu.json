@@ -2496,7 +2496,10 @@
       "eligibilityLimitedTitle": "Ingyenes modellek érhetők el",
       "eligibilityLimitedDescription": "Az egyenleged: {{balance}}. A Cloud Agentnek legalább {{minimum}} szükséges az összes modell használatához; az ingyenes és a saját kulcsos (BYOK) modellek továbbra is elérhetők.",
       "limitedAccessModelBlocked": "A kiválasztott modell kreditet igényel. A kezdéshez válassz ingyenes vagy BYOK modellt.",
-      "limitedAccessPinnedModelBlocked": "Ez az ügynök fizetős modellt használ. A kezdéshez válassz ingyenes vagy BYOK modellt, vagy egy másik ügynököt."
+      "limitedAccessPinnedModelBlocked": "Ez az ügynök fizetős modellt használ. A kezdéshez válassz ingyenes vagy BYOK modellt, vagy egy másik ügynököt.",
+      "githubIdentityHintBody": "Véglegesíts a saját nevedben a Kilo bot helyett.",
+      "githubIdentityHintConnect": "Identitás beállítása",
+      "githubIdentityHintDismiss": "Identitási tipp elrejtése"
     },
     "environment": {
       "loadingEnvironments": "Környezetek betöltése",
@@ -3977,7 +3980,15 @@
         "mcp": "MCP használata",
         "read": "Fájlok olvasása"
       },
-      "whenToUseLabel": "Mikor használja ezt a módot"
+      "whenToUseLabel": "Mikor használja ezt a módot",
+      "builtInLockedHint": "A beépített módok megtartják a nevüket és azonosítójukat.",
+      "builtInSection": "Beépített módok",
+      "customSection": "Egyéni szervezeti módok",
+      "revertAction": "Alapértelmezett visszaállítása",
+      "revertMessage": "A beépített beállítások visszaállnak a szervezet minden tagja számára. Az egyéni útvonal megmarad.",
+      "revertTitle": "Visszaállítja ezt a módot?",
+      "statusDefault": "Beépített alapértelmezett",
+      "statusOverridden": "Felülírva"
     },
     "groups": {
       "create": "Új csoport",

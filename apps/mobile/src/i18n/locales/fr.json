@@ -1853,7 +1853,10 @@
       "eligibilityLimitedTitle": "Modèles gratuits disponibles",
       "eligibilityLimitedDescription": "Votre solde est de {{balance}}. Cloud Agent nécessite au moins {{minimum}} pour utiliser tous les modèles. Les modèles gratuits et BYOK restent disponibles.",
       "limitedAccessModelBlocked": "Le modèle sélectionné nécessite des crédits. Choisissez un modèle gratuit ou BYOK pour commencer.",
-      "limitedAccessPinnedModelBlocked": "Cet agent utilise un modèle payant. Choisissez un modèle gratuit, un modèle BYOK ou un autre agent pour commencer."
+      "limitedAccessPinnedModelBlocked": "Cet agent utilise un modèle payant. Choisissez un modèle gratuit, un modèle BYOK ou un autre agent pour commencer.",
+      "githubIdentityHintBody": "Validez en votre nom plutôt qu'en tant que bot Kilo.",
+      "githubIdentityHintConnect": "Configurer l'identité",
+      "githubIdentityHintDismiss": "Ignorer l'indication d'identité"
     },
     "environment": {
       "loadingEnvironments": "Chargement des environnements",
@@ -4053,7 +4056,15 @@
         "mcp": "Utiliser MCP",
         "read": "Lire des fichiers"
       },
-      "whenToUseLabel": "Quand utiliser ce mode"
+      "whenToUseLabel": "Quand utiliser ce mode",
+      "builtInLockedHint": "Les modes intégrés conservent leur nom et leur identifiant.",
+      "builtInSection": "Modes intégrés",
+      "customSection": "Modes d'organisation personnalisés",
+      "revertAction": "Revenir à la valeur par défaut",
+      "revertMessage": "Les paramètres intégrés sont rétablis pour tous les membres de cette organisation. La route personnalisée est conservée.",
+      "revertTitle": "Rétablir ce mode ?",
+      "statusDefault": "Par défaut intégré",
+      "statusOverridden": "Surchargé"
     },
     "groups": {
       "create": "Nouveau groupe",

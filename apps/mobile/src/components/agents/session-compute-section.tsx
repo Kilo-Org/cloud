@@ -98,8 +98,21 @@ function rateLabel(rate: SessionComputeRate): string | null {
     return null;
   }
   const descriptor = SANDBOX_DESCRIPTOR_BY_COMPUTE_INSTANCE[instance];
-  const translationKey = `cloudAgent.compute.${descriptor.label.toLowerCase()}Sandbox`;
-  return i18n.exists(translationKey) ? i18n.t(translationKey) : descriptor.label;
+  switch (descriptor.label) {
+    case 'Medium': {
+      return i18n.exists('cloudAgent.compute.mediumSandbox')
+        ? i18n.t('cloudAgent.compute.mediumSandbox')
+        : descriptor.label;
+    }
+    case 'Large': {
+      return i18n.exists('cloudAgent.compute.largeSandbox')
+        ? i18n.t('cloudAgent.compute.largeSandbox')
+        : descriptor.label;
+    }
+    default: {
+      return descriptor.label;
+    }
+  }
 }
 
 /**

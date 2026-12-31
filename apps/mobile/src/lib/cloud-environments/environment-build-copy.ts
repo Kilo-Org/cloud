@@ -94,10 +94,11 @@ export function buildFailureText(reason: string | null, t: TFunction): string | 
  */
 export function buildSummaryLabel(
   status: EnvironmentBuildStatusRow | undefined,
-  t: TFunction
+  t: TFunction,
+  failed = false
 ): string {
   if (status === undefined) {
-    return t('common.loading');
+    return failed ? t('agentChat.environment.couldNotLoadBuild') : t('common.loading');
   }
   if (!status.supported) {
     return t('agentChat.environment.buildUnavailableShort');

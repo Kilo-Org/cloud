@@ -183,8 +183,19 @@ describe('buildFailureText', () => {
 describe('buildSummaryLabel', () => {
   it('waits, then reads an unsupported provider before any build', () => {
     expect(buildSummaryLabel(undefined, t)).toBe('common.loading');
+    expect(buildSummaryLabel(undefined, t, false)).toBe('common.loading');
+    expect(buildSummaryLabel(undefined, t, true)).toBe('agentChat.environment.couldNotLoadBuild');
     expect(buildSummaryLabel(status({ supported: false }), t)).toBe(
       'agentChat.environment.buildUnavailableShort'
+    );
+  });
+
+  it('keeps a retained status while a failed refresh is reported', () => {
+    expect(buildSummaryLabel(status({ published }), t, true)).toBe(
+      'agentChat.environment.buildSucceeded'
+    );
+    expect(buildSummaryLabel(status({ latestBuild: build({ state: 'failed' }) }), t, true)).toBe(
+      'common.failed'
     );
   });
 

@@ -210,8 +210,7 @@ function EnvironmentListRow({
 }) {
   const { t } = useTranslation();
   const colors = useThemeColors();
-  const buildLine =
-    statusFailed && status === undefined ? t('common.unknown') : buildSummaryLabel(status, t);
+  const buildLine = buildSummaryLabel(status, t, statusFailed);
   return (
     <View className="flex-row items-center border-b-[0.5px] border-hair-soft">
       <Pressable

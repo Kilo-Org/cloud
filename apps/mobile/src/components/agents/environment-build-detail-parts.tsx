@@ -7,7 +7,10 @@ import { Card } from '@/components/ui/card';
 import { ChevronDown, ChevronUp } from '@/components/ui/icons';
 import { Text } from '@/components/ui/text';
 import { ROW_TARGET_CLASS } from '@/lib/a11y/tap-target';
-import { type EnvironmentBuildAction } from '@/lib/cloud-environments/environment-build-copy';
+import {
+  buildSummaryLabel,
+  type EnvironmentBuildAction,
+} from '@/lib/cloud-environments/environment-build-copy';
 import { useThemeColors } from '@/lib/hooks/use-theme-colors';
 import { cn } from '@/lib/utils';
 
@@ -17,12 +20,11 @@ const LOGS_MAX_WINDOW_FRACTION = 0.3;
 /** The build state before the first read settles, or its failure with a retry. */
 export function BuildStatusPending({ failed, onRetry }: { failed: boolean; onRetry: () => void }) {
   const { t } = useTranslation();
+  const message = buildSummaryLabel(undefined, t, failed);
   if (failed) {
     return (
       <View className="gap-2">
-        <Text className="text-sm text-destructive">
-          {t('agentChat.environment.couldNotLoadBuild')}
-        </Text>
+        <Text className="text-sm text-destructive">{message}</Text>
         <Button variant="outline" size="sm" onPress={onRetry}>
           <Text>{t('common.retry')}</Text>
         </Button>
@@ -32,7 +34,7 @@ export function BuildStatusPending({ failed, onRetry }: { failed: boolean; onRet
   return (
     <View className="flex-row items-center gap-2">
       <ActivityIndicator />
-      <Text className="text-sm text-muted-foreground">{t('common.loading')}</Text>
+      <Text className="text-sm text-muted-foreground">{message}</Text>
     </View>
   );
 }

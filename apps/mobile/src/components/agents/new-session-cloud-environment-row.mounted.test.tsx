@@ -169,6 +169,39 @@ describe('NewSessionCloudEnvironmentRow picker entry', () => {
     expect(values).not.toContain(i18n.t('common.loading'));
   });
 
+  it('keeps a retained build status visible when a refresh fails', () => {
+    const root = renderRow({
+      selection: SELECTED,
+      buildStatusFailed: true,
+      buildStatus: {
+        environmentId: ENVIRONMENT.id,
+        supported: true,
+        unsupportedReason: null,
+        configurationRevision: 1,
+        activeBuild: null,
+        latestBuild: null,
+        published: {
+          buildId: '33333333-3333-4333-8333-333333333333',
+          revision: 1,
+          sourceCommit: null,
+          sourceBranch: null,
+          capturedAt: 1,
+          size: null,
+          setupDurationMs: 1,
+          stale: null,
+          expiresAt: 2,
+        },
+        automaticBackoff: null,
+        sessionPreparationBudgetMs: 600_000,
+      },
+    });
+    const values = renderedTexts(root);
+
+    expect(values).toContain('Mobile parity lab');
+    expect(values).toContain(i18n.t('agentChat.environment.buildSucceeded'));
+    expect(values).not.toContain(i18n.t('agentChat.environment.couldNotLoadBuild'));
+  });
+
   it('renders no picker for a repository without environments and retries a failed list', () => {
     const onRetry = vi.fn<() => void>();
     const root = renderRow({ selection: { status: 'none' }, onRetry });

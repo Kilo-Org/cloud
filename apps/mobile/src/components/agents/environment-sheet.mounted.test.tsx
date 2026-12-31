@@ -3,6 +3,7 @@ import { afterEach, describe, expect, it, vi } from 'vitest';
 import { TestRenderer } from '@/test/renderer';
 import { i18n } from '@/i18n';
 import { ROW_TARGET_CLASS } from '@/lib/a11y/tap-target';
+import { type EnvironmentBuildStatusRow } from '@/lib/cloud-environments/environment-build-copy';
 import { type EnvironmentSummaryRow } from '@/lib/cloud-environments/environment-selection';
 
 import { EnvironmentSheet } from './environment-sheet';
@@ -54,7 +55,13 @@ afterEach(() => {
   renderer = undefined;
 });
 
-function renderSheet(overrides: { selectedEnvironmentId?: string | null } = {}) {
+function renderSheet(
+  overrides: {
+    selectedEnvironmentId?: string | null;
+    buildStatusFor?: (environmentId: string) => EnvironmentBuildStatusRow | undefined;
+    buildStatusFailedFor?: (environmentId: string) => boolean;
+  } = {}
+) {
   const onChoose = vi.fn<(environmentId: string) => void>();
   const onClose = vi.fn<() => void>();
   const element = (
@@ -65,8 +72,8 @@ function renderSheet(overrides: { selectedEnvironmentId?: string | null } = {}) 
       selectedEnvironmentId={overrides.selectedEnvironmentId ?? ENVIRONMENT.id}
       repositoryLabel="picker-lab/private-repo"
       organizationId={undefined}
-      buildStatusFor={() => undefined}
-      buildStatusFailedFor={() => false}
+      buildStatusFor={overrides.buildStatusFor ?? (() => undefined)}
+      buildStatusFailedFor={overrides.buildStatusFailedFor ?? (() => false)}
       onRetryBuildStatus={vi.fn<() => void>()}
       onChoose={onChoose}
     />
@@ -121,7 +128,47 @@ function pressBuildDetails(root: TestRenderer.ReactTestInstance, environmentId: 
   });
 }
 
+function renderedTexts(root: TestRenderer.ReactTestInstance): string[] {
+  return root
+    .findAll(node => (node.type as string) === 'Text')
+    .flatMap(node => node.children.filter((child): child is string => typeof child === 'string'));
+}
+
 describe('EnvironmentSheet', () => {
+  it('says a failed build-status read could not load instead of unknown', () => {
+    const { root } = renderSheet({
+      buildStatusFailedFor: environmentId => environmentId === OTHER_ENVIRONMENT.id,
+    });
+    const values = renderedTexts(root);
+
+    expect(values).toContain(i18n.t('agentChat.environment.couldNotLoadBuild'));
+    expect(values).not.toContain(i18n.t('common.unknown'));
+  });
+
+  it('shows a retained build status when its refresh fails', () => {
+    const { root } = renderSheet({
+      buildStatusFor: environmentId =>
+        environmentId === OTHER_ENVIRONMENT.id
+          ? {
+              environmentId,
+              supported: true,
+              unsupportedReason: null,
+              configurationRevision: 1,
+              activeBuild: null,
+              latestBuild: null,
+              published: null,
+              automaticBackoff: null,
+              sessionPreparationBudgetMs: 600_000,
+            }
+          : undefined,
+      buildStatusFailedFor: environmentId => environmentId === OTHER_ENVIRONMENT.id,
+    });
+    const values = renderedTexts(root);
+
+    expect(values).toContain(i18n.t('agentChat.environment.buildNotBuilt'));
+    expect(values).not.toContain(i18n.t('agentChat.environment.couldNotLoadBuild'));
+  });
+
   it('chooses only from a list row press, and closes with it', () => {
     const { root, onChoose, onClose } = renderSheet();
 

@@ -54,10 +54,7 @@ function selectedBuildDetail({
   if (isError) {
     return t('agentChat.environment.couldNotLoadEnvironments');
   }
-  if (buildStatusFailed) {
-    return t('agentChat.environment.couldNotLoadBuild');
-  }
-  return buildSummaryLabel(buildStatus, t);
+  return buildSummaryLabel(buildStatus, t, buildStatusFailed);
 }
 
 /**

@@ -2301,6 +2301,9 @@ describe('setupNotificationBackgroundHandler', () => {
     // A successful apply delivered new sink data, so the executor reports
     // NewData (0), not NoData (1), which throttles iOS content-available wakes.
     expect(result).toBe(0);
+    // The warm executor runs the same headless preparation as the entry
+    // registration, reading the notification permission before applying.
+    expect(mocks.getPermissionsAsync).toHaveBeenCalled();
     // The rebased revision proves the restored fence and the single apply code
     // path ran, not a duplicated one.
     expect(sink.publish).toHaveBeenCalledWith(expect.objectContaining({ revision: 2 }));
@@ -3922,6 +3925,10 @@ describe('cold iOS background delivery', () => {
     // headless start discovers them through the background runner.
     registry.registerGlanceableSink(persist.persistGlanceableSink);
     registry.registerGlanceableSink(sink.iosSink);
+    // The headless preparation's platform-sink loader resolves the app alias
+    // through Metro, which the pure project does not; the sinks are registered
+    // above, so keep the loader inert.
+    notifications._setGlanceableSinksLoaderForTests(() => undefined);
     notifications.setupNotificationBackgroundHandler();
     const executor = mocks.defineTask.mock.calls[0]?.[1] as (body: {
       data: { notification: null; data: { dataString: string } };

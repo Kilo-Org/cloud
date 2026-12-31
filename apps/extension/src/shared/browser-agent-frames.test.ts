@@ -473,6 +473,29 @@ describe('scoped snapshot', () => {
     expect(capture.withheldFrames).toStrictEqual([]);
   });
 
+  it('tags refs from an unparameterized fallback with the main frame', async () => {
+    const session = createFakeSession({
+      'Accessibility.getFullAXTree': params =>
+        params?.['frameId'] === undefined ? MAIN_TREE : undefined,
+      'DOM.getFrameOwner': () => ({ backendNodeId: 10 }),
+      'Page.createIsolatedWorld': () => ({ executionContextId: 5 }),
+      'Page.getFrameTree': () => frameTreePayload(FRAMES),
+      'Runtime.evaluate': () => ({ result: { value: '{"hidden":[],"values":[]}' } }),
+    });
+
+    const capture = await captureAgentAriaSnapshot(
+      session,
+      { readableOrigins: ['https://app.example.com', 'https://pay.example.com'] },
+      { rootFrameId: 'f1' }
+    );
+
+    expect(capture.refs).toContainEqual({
+      backendNodeId: 2,
+      cdpFrameId: 'main',
+      ref: 'e2',
+    });
+  });
+
   it('fails closed when the targeted frame itself is withheld', async () => {
     const session = createFakeSession({
       ...snapshotHandlers(CHILD_TREE),

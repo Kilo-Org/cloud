@@ -283,12 +283,12 @@ async function compilePolicies() {
     documents[file] = document;
   }
   resolveCloudflareDerivedScriptTags(documents);
-  writeFileSync(compiledPoliciesPath, `${JSON.stringify(documents, null, 2)}\n`);
-  writeFileSync(
-    workerSecretsPath,
-    renderWorkerSecretsModule(deriveWorkerSecretPolicyGrants(documents))
-  );
-  writeFileSync(appPolicyGrantsPath, renderAppPolicyGrantsModule(deriveAppPolicyGrants(documents)));
+  const compiledPolicies = `${JSON.stringify(documents, null, 2)}\n`;
+  const workerSecretsModule = renderWorkerSecretsModule(deriveWorkerSecretPolicyGrants(documents));
+  const appPolicyGrantsModule = renderAppPolicyGrantsModule(deriveAppPolicyGrants(documents));
+  writeFileSync(compiledPoliciesPath, compiledPolicies);
+  writeFileSync(workerSecretsPath, workerSecretsModule);
+  writeFileSync(appPolicyGrantsPath, appPolicyGrantsModule);
 }
 
 if (process.argv[1] && import.meta.url === pathToFileURL(resolve(process.argv[1])).href) {

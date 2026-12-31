@@ -457,6 +457,41 @@ environmentGrants:
     }
   });
 
+  it('fails without overwriting any generated output when app policy grants are invalid', () => {
+    const root = createCompilerWorkspace();
+    try {
+      const compiledPath = join(root, 'services/sts/src/policy/compiled.generated.json');
+      const workerSecretsPath = join(
+        root,
+        'packages/sts-contracts/src/worker-secrets.generated.ts'
+      );
+      const appPolicyGrantsPath = join(
+        root,
+        'packages/sts-contracts/src/app-policy-grants.generated.ts'
+      );
+      const sentinels = {
+        [compiledPath]: '{"sentinel": true}\n',
+        [workerSecretsPath]: '// worker secrets sentinel\n',
+        [appPolicyGrantsPath]: '// app policy grants sentinel\n',
+      };
+      for (const [path, sentinel] of Object.entries(sentinels)) writeFileSync(path, sentinel);
+      writeFileSync(
+        join(root, 'services/sts/policy/invalid-bouncer.yaml'),
+        'workload: invalid-bouncer\nscopes:\n  - bouncer:read\n'
+      );
+      const result = runPolicyCompiler(root);
+      expect(result.status).not.toBe(0);
+      expect(result.stderr).toContain(
+        'invalid-bouncer.yaml: Bouncer scopes are only allowed in environmentGrants.production'
+      );
+      for (const [path, sentinel] of Object.entries(sentinels)) {
+        expect(readFileSync(path, 'utf8')).toBe(sentinel);
+      }
+    } finally {
+      rmSync(root, { recursive: true, force: true });
+    }
+  });
+
   it('resolves reserved script tags only for their owning dedicated deploy workload', () => {
     const sources = shippedPolicySources();
     const documents = parsePolicySources(sources);

@@ -600,7 +600,7 @@ for (const caseDef of CASES) {
     const expectedCi = expectedDoc.obligations
       .filter(row => row.family !== 'mobile' && row.family !== 'extension')
       .map(row => row.id)
-      .filter(id => !GHA_DELEGATED_CI_OBLIGATIONS.has(id))
+      .filter(id => !GHA_DELEGATED_CI_OBLIGATIONS.includes(id))
       .sort();
     const expectedMobile = rowsByFamily(expectedDoc, 'mobile').sort();
     const expectedExtension = rowsByFamily(expectedDoc, 'extension').sort();
@@ -1077,9 +1077,9 @@ test('GHA-delegated CI obligations stay on GHA without poisoning suite ci', () =
     );
     const filters = evaluateFilters({
       changedFiles: Object.keys(mutate),
-      baseValid: false,
+      baseValid: true,
       mainReused: false,
-      full: true,
+      full: false,
       eventName: 'pull_request',
     });
     for (const name of [

@@ -60,17 +60,17 @@ const UNSAFE_DISPOSITION_PROFILES = new Set(['isolated', 'hosted']);
 // not provide: GitHub OIDC, nested Docker/sudo, dual privileged PostgreSQL
 // services, Rust+sshd, or hosted Rust/Chromium runners. ci.yml still enforces
 // them; the native plan stays execute for every other ci obligation.
-export const GHA_DELEGATED_CI_OBLIGATIONS = Object.freeze(
-  new Set([
-    'dedicated/vercel-firewall-rules',
-    'dedicated/browser-acl',
-    'dedicated/sts-db-lease-postgres',
-    'uts-postgres/migration-gate',
-    'dedicated/mobile-ssh-rust-integration',
-    'dedicated/mobile-diagram-host',
-    'dedicated/mobile-ssh-rust',
-  ])
-);
+export const GHA_DELEGATED_CI_OBLIGATIONS = Object.freeze([
+  'dedicated/vercel-firewall-rules',
+  'dedicated/browser-acl',
+  'dedicated/sts-db-lease-postgres',
+  'uts-postgres/migration-gate',
+  'dedicated/mobile-ssh-rust-integration',
+  'dedicated/mobile-diagram-host',
+  'dedicated/mobile-ssh-rust',
+]);
+
+const GHA_DELEGATED_CI_OBLIGATION_SET = new Set(GHA_DELEGATED_CI_OBLIGATIONS);
 
 const TIMEOUT_SECONDS = Object.freeze({
   repoChecks: 900,
@@ -600,7 +600,7 @@ function buildTasksFromObligations({
   filters,
   mobile,
 }) {
-  const rows = doc.obligations.filter(row => !GHA_DELEGATED_CI_OBLIGATIONS.has(row.id));
+  const rows = doc.obligations.filter(row => !GHA_DELEGATED_CI_OBLIGATION_SET.has(row.id));
   const tasks = [];
   const usedKeys = new Set();
   const seenRawKeys = new Set();

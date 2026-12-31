@@ -11,10 +11,12 @@ import {
   MAX_CACHED_MIRROR_ROOTS,
   mirrorSessionDir,
   readArtifactMirror,
+  readArtifactMirrorSnapshot,
 } from '@/lib/artifacts/artifact-mirror';
 import {
   ARTIFACT_MIRROR_MANIFEST_VERSION,
   type ArtifactMirrorManifest,
+  serializeArtifactMirrorManifest,
 } from '@/lib/artifacts/artifact-mirror-manifest';
 import {
   currentMirrorVerificationGeneration,
@@ -55,6 +57,7 @@ const fakeFs = vi.hoisted(() => {
   const nodes = new Map<string, FakeNode>();
   const operations: string[] = [];
   const listCalls: string[] = [];
+  const textSyncCalls: string[] = [];
   // The document the mirror must replace rather than write in place, and what
   // it did to it. A case seeds fixtures through `seedFile`, which bypasses the
   // guard; `beforeEach` arms the guard for the mirror's own writes.
@@ -148,6 +151,7 @@ const fakeFs = vi.hoisted(() => {
         writeNode(uri, content);
       },
       textSync() {
+        textSyncCalls.push(uri);
         const node = nodes.get(uri);
         if (node?.kind !== 'file') {
           throw new Error(`not a file: ${uri}`);
@@ -210,6 +214,7 @@ const fakeFs = vi.hoisted(() => {
     appGroup,
     operations,
     listCalls,
+    textSyncCalls,
     directIndexWrites,
     indexReplacements,
     setAppGroup: (available: boolean) => {
@@ -257,6 +262,7 @@ const fakeFs = vi.hoisted(() => {
       nodes.clear();
       operations.length = 0;
       listCalls.length = 0;
+      textSyncCalls.length = 0;
       directIndexWrites.length = 0;
       indexReplacements.length = 0;
       refusedDeletes.clear();
@@ -816,6 +822,20 @@ describe('readArtifactMirror', () => {
     expect(readArtifactMirror()).toEqual(snapshot);
   });
 
+  it('returns the raw index bytes alongside the parsed manifest in one read', () => {
+    const snapshot = snapshotOf([{ id: 's1', files: ['f1'] }]);
+    const raw = JSON.stringify(snapshot, null, 2);
+    fakeFs.seedFile(MANIFEST_URI, raw);
+    fakeFs.textSyncCalls.length = 0;
+
+    expect(readArtifactMirrorSnapshot()).toEqual({ bytes: raw, manifest: snapshot });
+    expect(fakeFs.textSyncCalls).toEqual([MANIFEST_URI]);
+
+    fakeFs.seedFile(MANIFEST_URI, '{ not json');
+    expect(readArtifactMirrorSnapshot()).toEqual({ bytes: '{ not json', manifest: null });
+    expect(readArtifactMirror()).toBeNull();
+  });
+
   it('reads a missing, unparseable, unknown-version, or unreadable manifest as absent', () => {
     expect(readArtifactMirror()).toBeNull();
 
@@ -828,6 +848,58 @@ describe('readArtifactMirror', () => {
     fakeFs.seedFile(MANIFEST_URI, JSON.stringify(snapshotOf([{ id: 's1' }])));
     fakeFs.setAppGroup(false);
     expect(readArtifactMirror()).toBeNull();
+  });
+});
+
+describe('applyArtifactSnapshot precomputed index bytes', () => {
+  it('uses precomputed canonical bytes and the already-read index without serializing or re-reading', () => {
+    const manifest = snapshotOf([{ id: 's1', files: ['f1'] }]);
+    const bytes = serializeArtifactMirrorManifest(manifest);
+    fakeFs.seedFile(MANIFEST_URI, bytes);
+    fakeFs.textSyncCalls.length = 0;
+    const stringify = vi.spyOn(JSON, 'stringify');
+    try {
+      applyArtifactSnapshot(manifest, {
+        manifestBytes: bytes,
+        existingManifestBytes: bytes,
+      });
+
+      const manifestSerializations = stringify.mock.calls.filter(
+        ([value]) =>
+          typeof value === 'object' && value !== null && 'version' in value && 'sessions' in value
+      );
+      expect(manifestSerializations).toHaveLength(0);
+      expect(fakeFs.textSyncCalls).toEqual([]);
+      expect(fakeFs.readFile(MANIFEST_URI)).toBe(bytes);
+    } finally {
+      stringify.mockRestore();
+    }
+  });
+
+  it('still filters unsafe ids when the caller precomputed bytes for the unsanitized manifest', () => {
+    const manifest = snapshotOf([
+      { id: '../../escaped', files: ['f1'] },
+      { id: 's1', files: ['../bad', 'keep'] },
+    ]);
+    const bytes = serializeArtifactMirrorManifest(manifest);
+
+    applyArtifactSnapshot(manifest, { manifestBytes: bytes, existingManifestBytes: null });
+
+    expect(readArtifactMirror()).toEqual(snapshotOf([{ id: 's1', files: ['keep'] }]));
+  });
+
+  it('keeps the disk comparison fallback for direct callers without precomputed bytes', () => {
+    const manifest = snapshotOf([{ id: 's1', files: ['f1'] }]);
+    const bytes = serializeArtifactMirrorManifest(manifest);
+    applyArtifactSnapshot(manifest);
+    fakeFs.textSyncCalls.length = 0;
+    fakeFs.indexReplacements.length = 0;
+
+    applyArtifactSnapshot(manifest, { forceRepair: true });
+
+    expect(fakeFs.textSyncCalls).toEqual([MANIFEST_URI]);
+    expect(fakeFs.indexReplacements).toHaveLength(0);
+    expect(fakeFs.readFile(MANIFEST_URI)).toBe(bytes);
   });
 });
 

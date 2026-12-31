@@ -1,3 +1,4 @@
+/* eslint-disable max-lines -- the mirror owns the on-disk layout, atomic index writes, stale-entry pruning, and repair caching as one cohesive unit */
 import { Directory, File } from 'expo-file-system';
 import { z } from 'zod';
 
@@ -103,9 +104,29 @@ export function isMirrorEntryName(id: string): boolean {
 }
 
 /**
- * The mirror's index, or `null` when there is none (or it cannot be read).
+ * The raw bytes of the on-disk index together with their parsed form.
+ * `manifest` is null when the document is unparseable or invalid; `bytes` is
+ * the raw document that was read.
  */
-export function readArtifactMirror(): ArtifactMirrorManifest | null {
+export type ArtifactMirrorSnapshot = {
+  bytes: string;
+  manifest: ArtifactMirrorManifest | null;
+};
+
+/** Options the sync path passes to avoid serializing and re-reading the index. */
+export type ApplyArtifactSnapshotOptions = {
+  forceRepair?: boolean;
+  /** Canonical bytes of the sanitized manifest, when the caller computed them. */
+  manifestBytes?: string;
+  /** Raw bytes of the index the caller already read, or null when there was none. */
+  existingManifestBytes?: string | null;
+};
+
+/**
+ * The mirror's index plus the raw bytes read from disk, or `null` when there
+ * is no readable index. The bytes are read exactly once.
+ */
+export function readArtifactMirrorSnapshot(): ArtifactMirrorSnapshot | null {
   const root = artifactMirrorRoot();
   if (root === null) {
     return null;
@@ -115,10 +136,18 @@ export function readArtifactMirror(): ArtifactMirrorManifest | null {
     if (!manifestFile.exists) {
       return null;
     }
-    return parseArtifactMirrorManifest(manifestFile.textSync());
+    const bytes = manifestFile.textSync();
+    return { bytes, manifest: parseArtifactMirrorManifest(bytes) };
   } catch {
     return null;
   }
+}
+
+/**
+ * The mirror's index, or `null` when there is none (or it cannot be read).
+ */
+export function readArtifactMirror(): ArtifactMirrorManifest | null {
+  return readArtifactMirrorSnapshot()?.manifest ?? null;
 }
 
 /**
@@ -180,7 +209,7 @@ export function mirrorSessionDir(sessionId: string): Directory | null {
  */
 export function applyArtifactSnapshot(
   manifest: ArtifactMirrorManifest,
-  options: { forceRepair?: boolean } = {}
+  options: ApplyArtifactSnapshotOptions = {}
 ): boolean {
   const root = artifactMirrorRoot();
   if (root === null) {
@@ -190,20 +219,30 @@ export function applyArtifactSnapshot(
   try {
     rootUri = root.uri;
     const safeSessions: ArtifactMirrorSession[] = [];
+    let filtered = false;
     for (const session of manifest.sessions) {
       if (isSafeMirrorPathSegment(session.id) && isMirrorEntryName(session.id)) {
+        const files = session.files.filter(
+          file => isSafeMirrorPathSegment(file.id) && isMirrorEntryName(file.id)
+        );
+        if (files.length !== session.files.length) {
+          filtered = true;
+        }
         safeSessions.push({
           id: session.id,
           title: session.title,
           updatedAt: session.updatedAt,
-          files: session.files.filter(
-            file => isSafeMirrorPathSegment(file.id) && isMirrorEntryName(file.id)
-          ),
+          files,
         });
+      } else {
+        filtered = true;
       }
     }
     const safeManifest: ArtifactMirrorManifest = { ...manifest, sessions: safeSessions };
-    const bytes = serializeArtifactMirrorManifest(safeManifest);
+    const bytes =
+      !filtered && options.manifestBytes !== undefined
+        ? options.manifestBytes
+        : serializeArtifactMirrorManifest(safeManifest);
     const sessionsDirectory = new Directory(root, ARTIFACT_MIRROR_SESSIONS_DIR_NAME);
     const manifestFile = new File(root, ARTIFACT_MIRROR_MANIFEST_FILE_NAME);
     const now = Date.now();
@@ -256,7 +295,7 @@ export function applyArtifactSnapshot(
         }
       }
 
-      writeManifest(root, bytes);
+      writeManifest(root, bytes, options.existingManifestBytes);
       if (complete) {
         mirrorVerifications.set(rootUri, {
           bytes,
@@ -297,7 +336,7 @@ export function applyArtifactSnapshot(
     const prunedSessions = pruneStaleEntries(sessionsDirectory, liveSessionIds);
     repaired = prunedSessions.pruned || repaired;
     complete = complete && prunedSessions.complete;
-    writeManifest(root, bytes);
+    writeManifest(root, bytes, options.existingManifestBytes);
     if (complete) {
       rememberVerification(rootUri, { bytes, verifiedAt: now, sessionFiles });
     } else {
@@ -344,9 +383,17 @@ export function clearArtifactMirror(): void {
  * reader holding `manifest.json` never sees a half-written document. An
  * unchanged index is left alone, keeping the bytes (and the mtime) identical.
  */
-function writeManifest(root: Directory, bytes: string): void {
+function writeManifest(
+  root: Directory,
+  bytes: string,
+  existingManifestBytes?: string | null
+): void {
   const target = new File(root, ARTIFACT_MIRROR_MANIFEST_FILE_NAME);
-  if (target.exists && target.textSync() === bytes) {
+  if (existingManifestBytes !== undefined) {
+    if (existingManifestBytes === bytes) {
+      return;
+    }
+  } else if (target.exists && target.textSync() === bytes) {
     return;
   }
 

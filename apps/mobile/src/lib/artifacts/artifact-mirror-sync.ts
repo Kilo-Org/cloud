@@ -20,15 +20,18 @@ import {
 } from '@/lib/artifacts/artifact-crawl';
 import {
   applyArtifactSnapshot,
+  type ApplyArtifactSnapshotOptions,
+  type ArtifactMirrorSnapshot,
   isMirrorEntryName,
   isSafeMirrorPathSegment,
   mirrorSessionDir,
-  readArtifactMirror,
+  readArtifactMirrorSnapshot,
 } from '@/lib/artifacts/artifact-mirror';
 import {
   ARTIFACT_MIRROR_MANIFEST_VERSION,
   type ArtifactMirrorManifest,
   type ArtifactMirrorSession,
+  hasSameArtifactMirrorContent,
   selectSessionsWithinBudget,
   serializeArtifactMirrorManifest,
 } from '@/lib/artifacts/artifact-mirror-manifest';
@@ -175,7 +178,10 @@ export type ArtifactMirrorSyncDeps = Partial<ArtifactCrawlDeps> & {
    * result is the tree-repair report: whether the applied snapshot created or
    * pruned an entry, which is a change the index bytes cannot show.
    */
-  applySnapshot: (manifest: ArtifactMirrorManifest) => boolean;
+  applySnapshot: (
+    manifest: ArtifactMirrorManifest,
+    options?: ApplyArtifactSnapshotOptions
+  ) => boolean;
   /** The folder for one session's files, or null with no browsable container. */
   mirrorSessionDir: (sessionId: string) => Directory | null;
   /** Tells the platform provider the tree changed. */
@@ -183,8 +189,8 @@ export type ArtifactMirrorSyncDeps = Partial<ArtifactCrawlDeps> & {
   readState: (scope: string, key: string) => Promise<string | null>;
   /** Reads many state rows in one scope, returning only the keys that are present. */
   readStateItems: (scope: string, keys: readonly string[]) => Promise<Map<string, string>>;
-  /** The index currently on disk, or null when there is none. */
-  readSnapshot: () => ArtifactMirrorManifest | null;
+  /** The index currently on disk with its raw bytes, or null when there is none. */
+  readSnapshot: () => ArtifactMirrorSnapshot | ArtifactMirrorManifest | null;
   /** Removes many state rows in one scope. Empty input is a no-op. */
   removeStateItems: (scope: string, keys: readonly string[]) => Promise<void>;
   /** Lists the key names in one scope, without their values. */
@@ -227,7 +233,7 @@ const DEFAULT_DEPS: ArtifactMirrorSyncDeps = {
   notify: notifyArtifactsChanged,
   readState: (scope, key) => encryptedKv.getItem(scope, key),
   readStateItems: (scope, keys) => encryptedKv.getItems(scope, keys),
-  readSnapshot: readArtifactMirror,
+  readSnapshot: readArtifactMirrorSnapshot,
   removeStateItems: (scope, keys) => encryptedKv.removeItems(scope, keys),
   writeStateItems: (scope, items) => encryptedKv.setItems(scope, items),
   resolveUserId: () => readCachedUserId(queryClient),
@@ -470,16 +476,17 @@ async function runSyncOnce(
     }
 
     const snapshot = applyByteBudget(rows, run);
-    // The index already on disk, read once: comparing against it is what lets an
-    // unchanged tree keep its bytes (and its `updatedAt`) instead of being
-    // rewritten and re-announced every run.
-    const previous = deps.readSnapshot();
+    // The index already on disk, read once with its raw bytes: comparing against
+    // it is what lets an unchanged tree keep its bytes (and its `updatedAt`)
+    // instead of being rewritten and re-announced every run.
+    const previousSnapshot = normalizeReadSnapshot(deps.readSnapshot());
+    const previous = previousSnapshot?.manifest ?? null;
     const candidate: ArtifactMirrorManifest = {
       version: ARTIFACT_MIRROR_MANIFEST_VERSION,
       updatedAt: new Date(now).toISOString(),
       sessions: snapshot,
     };
-    const changed = previous === null || !hasSameContent(previous, candidate);
+    const changed = previous === null || !hasSameArtifactMirrorContent(previous, candidate);
     // An unchanged tree is published with the stamp already on disk, so the
     // serialized bytes match the document `writeManifest` finds there and its
     // unchanged-bytes guard leaves the file untouched. The snapshot is applied
@@ -487,7 +494,11 @@ async function runSyncOnce(
     // skipping it would leave a pruned session's folder behind.
     const published: ArtifactMirrorManifest =
       previous !== null && !changed ? { ...candidate, updatedAt: previous.updatedAt } : candidate;
-    const repaired = deps.applySnapshot(published);
+    const manifestBytes = serializeArtifactMirrorManifest(published);
+    const repaired = deps.applySnapshot(published, {
+      manifestBytes,
+      existingManifestBytes: previousSnapshot?.bytes ?? null,
+    });
     if (repaired) {
       clearMirrorVerifications();
       run.pendingVerifications.clear();
@@ -576,16 +587,20 @@ async function runSyncOnce(
 }
 
 /**
- * Whether two indexes describe the same tree, ignoring their `updatedAt`. The
- * canonical serializer decides it so there is one comparison format: anything
- * it does not write (a field both sides lack, key order) cannot make a run
- * announce a change the bytes on disk would not show.
+ * Normalize a snapshot read result. The production seam returns the manifest
+ * with the raw bytes; test overrides that still return a bare manifest keep
+ * working by using its canonical serialization as the bytes.
  */
-function hasSameContent(a: ArtifactMirrorManifest, b: ArtifactMirrorManifest): boolean {
-  return (
-    serializeArtifactMirrorManifest({ ...a, updatedAt: '' }) ===
-    serializeArtifactMirrorManifest({ ...b, updatedAt: '' })
-  );
+function normalizeReadSnapshot(
+  snapshot: ArtifactMirrorSnapshot | ArtifactMirrorManifest | null
+): ArtifactMirrorSnapshot | null {
+  if (snapshot === null) {
+    return null;
+  }
+  if ('bytes' in snapshot && 'manifest' in snapshot) {
+    return snapshot;
+  }
+  return { bytes: serializeArtifactMirrorManifest(snapshot), manifest: snapshot };
 }
 
 /** The context a failed run needs to stamp its attempt. */

@@ -16,9 +16,16 @@ import {
   resetArtifactMirrorSyncState,
   syncArtifactMirror,
 } from '@/lib/artifacts/artifact-mirror-sync';
-import { clearArtifactMirror } from '@/lib/artifacts/artifact-mirror';
+import {
+  type ApplyArtifactSnapshotOptions,
+  type ArtifactMirrorSnapshot,
+  clearArtifactMirror,
+} from '@/lib/artifacts/artifact-mirror';
 import { MAX_ARTIFACT_BYTES } from '@/lib/artifacts/artifact-crawl';
-import { type ArtifactMirrorManifest } from '@/lib/artifacts/artifact-mirror-manifest';
+import {
+  type ArtifactMirrorManifest,
+  serializeArtifactMirrorManifest,
+} from '@/lib/artifacts/artifact-mirror-manifest';
 import { ARTIFACT_MIRROR_VERIFICATION_TTL_MS } from '@/lib/artifacts/artifact-mirror-verification';
 import { bumpAuthEpoch } from '@/lib/auth/auth-epoch';
 import { setSignOutActive } from '@/lib/auth/sign-out-state';
@@ -284,6 +291,8 @@ function setFiles(h: ReturnType<typeof harness>, sessionId: string, files: FileI
 function harness(overrides: Partial<ArtifactMirrorSyncDeps> = {}) {
   const store = new Map<string, string>();
   const applied: ArtifactMirrorManifest[] = [];
+  const applyOptions: (ApplyArtifactSnapshotOptions | undefined)[] = [];
+  let appliedBytes: string | null = null;
   // What the snapshot reports about the tree it found. This suite keeps paths in
   // a set, not a real tree, so a case that needs the snapshot to have repaired
   // something says so instead of modelling the repair; anything else gets the
@@ -348,8 +357,10 @@ function harness(overrides: Partial<ArtifactMirrorSyncDeps> = {}) {
   );
 
   const deps: ArtifactMirrorSyncDeps = {
-    applySnapshot: manifest => {
+    applySnapshot: (manifest, options) => {
       applied.push(manifest);
+      applyOptions.push(options);
+      appliedBytes = options?.manifestBytes ?? serializeArtifactMirrorManifest(manifest);
       return repaired;
     },
     downloadFile,
@@ -365,7 +376,16 @@ function harness(overrides: Partial<ArtifactMirrorSyncDeps> = {}) {
     // The index on disk is whatever the last applied snapshot set it to: the
     // mirror writes exactly the bytes it was handed, so a second run sees the
     // first run's manifest the way the device would.
-    readSnapshot: (): ArtifactMirrorManifest | null => applied.at(-1) ?? null,
+    readSnapshot: (): ArtifactMirrorSnapshot | null => {
+      const manifest = applied.at(-1);
+      if (manifest === undefined) {
+        return null;
+      }
+      return {
+        bytes: appliedBytes ?? serializeArtifactMirrorManifest(manifest),
+        manifest,
+      };
+    },
     removeStateItems,
     resolveUserId: () => USER_ID,
     writeStateItems,
@@ -374,6 +394,7 @@ function harness(overrides: Partial<ArtifactMirrorSyncDeps> = {}) {
 
   return {
     applied,
+    applyOptions,
     deps,
     downloadFile,
     downloads,
@@ -2813,6 +2834,52 @@ describe('syncArtifactMirror manifest stability', () => {
     expect(sessionIds(h.lastManifest())).toEqual(['s1']);
     expect(h.lastManifest().updatedAt).toBe(pruned.updatedAt);
     expect(h.notify).toHaveBeenCalledTimes(2);
+  });
+});
+
+describe('syncArtifactMirror manifest publication work', () => {
+  it('reads the raw index once, serializes the published manifest once, and passes both to the writer', async () => {
+    const h = harness();
+    h.sessions.push({ id: 's1', updatedAt: T1 });
+    setFiles(h, 's1', [{ id: 'f1', size: 10, url: `${STORAGE_ORIGIN}/f1` }]);
+
+    await syncArtifactMirror({ deps: h.deps });
+    const first = h.lastManifest();
+    const canonical = serializeArtifactMirrorManifest(first);
+    expect(h.applyOptions[0]).toEqual({
+      manifestBytes: canonical,
+      existingManifestBytes: null,
+    });
+
+    const rawNonCanonical = JSON.stringify(first, null, 2);
+    const readSnapshot = vi.fn((): ArtifactMirrorSnapshot => ({
+      bytes: rawNonCanonical,
+      manifest: first,
+    }));
+    h.deps.readSnapshot = readSnapshot;
+    h.setNow(NOW + MIRROR_SYNC_MIN_INTERVAL_MS);
+    const stringify = vi.spyOn(JSON, 'stringify');
+    try {
+      await syncArtifactMirror({ deps: h.deps });
+
+      expect(readSnapshot).toHaveBeenCalledOnce();
+      expect(h.lastManifest().updatedAt).toBe(first.updatedAt);
+      expect(h.applyOptions[1]).toEqual({
+        manifestBytes: canonical,
+        existingManifestBytes: rawNonCanonical,
+      });
+      const manifestSerializations = stringify.mock.calls.filter(([value]) => {
+        if (typeof value !== 'object' || value === null) {
+          return false;
+        }
+        const record = value as Record<string, unknown>;
+        return 'version' in record && 'sessions' in record && !('cursor' in record);
+      });
+      expect(manifestSerializations).toHaveLength(1);
+      expect(h.notify).toHaveBeenCalledOnce();
+    } finally {
+      stringify.mockRestore();
+    }
   });
 });
 

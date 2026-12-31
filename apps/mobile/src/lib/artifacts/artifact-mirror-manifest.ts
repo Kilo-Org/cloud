@@ -119,6 +119,46 @@ export function serializeArtifactMirrorManifest(manifest: ArtifactMirrorManifest
 }
 
 /**
+ * Whether two indexes describe the same tree, ignoring the manifest's
+ * `updatedAt`. Compares exactly the fields {@link serializeArtifactMirrorManifest}
+ * writes, so it agrees with comparing the canonical forms without allocating
+ * both strings.
+ */
+export function hasSameArtifactMirrorContent(
+  a: ArtifactMirrorManifest,
+  b: ArtifactMirrorManifest
+): boolean {
+  if (a.sessions.length !== b.sessions.length) {
+    return false;
+  }
+  for (const [index, aSession] of a.sessions.entries()) {
+    const bSession = b.sessions[index];
+    if (
+      bSession === undefined ||
+      aSession.id !== bSession.id ||
+      aSession.title !== bSession.title ||
+      aSession.updatedAt !== bSession.updatedAt ||
+      aSession.files.length !== bSession.files.length
+    ) {
+      return false;
+    }
+    for (const [fileIndex, aFile] of aSession.files.entries()) {
+      const bFile = bSession.files[fileIndex];
+      if (
+        bFile === undefined ||
+        aFile.id !== bFile.id ||
+        aFile.name !== bFile.name ||
+        aFile.mime !== bFile.mime ||
+        aFile.size !== bFile.size
+      ) {
+        return false;
+      }
+    }
+  }
+  return true;
+}
+
+/**
  * Turn an agent-supplied name into a display name a file browser can show.
  *
  * Only the manifest ever holds this string (the on-disk name is the opaque file

@@ -3,7 +3,7 @@
 // before the write is dispatched. Cancel/dismiss stays live while only this
 // gate is in flight, and locks once the actual write is pending.
 
-import { useRef, useState } from 'react';
+import { useEffect, useRef, useState } from 'react';
 import { useTranslation } from 'react-i18next';
 
 import { ensureTermsAcceptedOutcome } from '@/components/pr-review/discussion/reply-input';
@@ -30,6 +30,14 @@ export function useTermsGate(userId: string | undefined): TermsGate {
   // dismissal abandons it so the continuation leaves nothing to write.
   const gateAttemptRef = useRef<SurfaceAttempt<PrInlineFailure> | null>(null);
 
+  useEffect(
+    () => () => {
+      gateAttemptRef.current?.abandon();
+      gateAttemptRef.current = null;
+    },
+    []
+  );
+
   function cancelGate() {
     gateAttemptRef.current?.abandon();
     gateAttemptRef.current = null;
@@ -40,15 +48,18 @@ export function useTermsGate(userId: string | undefined): TermsGate {
     setAwaitingGate(true);
     gateAttemptRef.current = attempt;
     const outcome = await ensureTermsAcceptedOutcome({ userId });
+    if (!attempt.owns()) {
+      // Dismissed (or unmounted) while the gate ran: no write may be dispatched.
+      if (gateAttemptRef.current === attempt) {
+        gateAttemptRef.current = null;
+      }
+      return false;
+    }
     // A newer attempt may own the slot by now (the user cancelled this one and
     // started another while this gate was pending): only the owner clears it.
     if (gateAttemptRef.current === attempt) {
       gateAttemptRef.current = null;
       setAwaitingGate(false);
-    }
-    if (!attempt.owns()) {
-      // Dismissed (or unmounted) while the gate ran: no write may be dispatched.
-      return false;
     }
     if (outcome.kind === 'dismissed') {
       attempt.abandon();

@@ -8,7 +8,7 @@ import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 
 import { i18n } from '@/i18n';
 import { act, type ReactTestRenderer, TestRenderer } from '@/test/renderer';
-import { type SurfaceFeedback } from '@/lib/surface-feedback';
+import { type SurfaceAttempt, type SurfaceFeedback } from '@/lib/surface-feedback';
 import { type PrInlineFailure } from '@/lib/pr-review/inline-failure';
 import { useSurfaceFeedback } from '@/lib/hooks/use-surface-feedback';
 
@@ -28,6 +28,7 @@ type ProbeProps = {
   feedback: SurfaceFeedback<PrInlineFailure>;
   cancelGate: () => void;
   startGate: () => Promise<boolean> | null;
+  startRawGate: (attempt: SurfaceAttempt<PrInlineFailure>) => Promise<boolean>;
   startWrite: () => void;
 };
 
@@ -48,6 +49,7 @@ function Harness() {
       }
       return runGate(attempt);
     },
+    startRawGate: attempt => runGate(attempt),
     startWrite: () => {
       begin();
     },
@@ -180,6 +182,36 @@ describe('useTermsGate', () => {
       throw new Error('expected a bad-request failure');
     }
     expect(probe(renderer).awaitingGate).toBe(false);
+  });
+
+  it('abandons an in-flight gate attempt when the surface unmounts', async () => {
+    const pending = Promise.withResolvers<{ kind: string }>();
+    gate.ensureTermsAcceptedOutcome.mockReturnValueOnce(pending.promise);
+    let live = true;
+    const abandon = vi.fn(() => {
+      live = false;
+      return true;
+    });
+    const attempt: SurfaceAttempt<PrInlineFailure> = {
+      succeed: vi.fn(() => true),
+      fail: vi.fn(() => true),
+      abandon,
+      owns: () => live,
+    };
+    const renderer = mount();
+
+    let result = Promise.resolve(false);
+    act(() => {
+      result = probe(renderer).startRawGate(attempt);
+    });
+    act(() => {
+      renderer.unmount();
+    });
+    mounted.splice(mounted.indexOf(renderer), 1);
+    expect(abandon).toHaveBeenCalledTimes(1);
+
+    pending.resolve({ kind: 'accepted' });
+    expect(await result).toBe(false);
   });
 
   it('abandons the attempt without feedback when the Terms gate is dismissed', async () => {

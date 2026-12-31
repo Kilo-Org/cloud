@@ -130,10 +130,15 @@ function mountAutoOpen(
 }
 
 // Re-render the same root: the component instance (and its once-only ref) is
-// preserved, so this exercises "later renders must not re-open the tour".
-function rerender(renderer: TestRenderer.ReactTestRenderer) {
+// preserved, so this exercises "later renders must not re-open the tour". The
+// gate account defaults to the active user; pass it explicitly to model a
+// snapshot that still describes the previous account during a switch.
+function rerender(
+  renderer: TestRenderer.ReactTestRenderer,
+  gateAccountUserId: string | null = state.userId ?? null
+) {
   act(() => {
-    renderer.update(renderAutoOpen(state.userId ?? null));
+    renderer.update(renderAutoOpen(gateAccountUserId));
   });
 }
 
@@ -418,17 +423,18 @@ describe('TourAutoOpen', () => {
     usage.calls = [];
 
     // Switch accounts in place with the usage read ready: the previous account's
-    // accepted status must not leak into the new account's synchronous render
-    // and enable the query before the consent read resolves.
-    consentGate.status = 'needs-consent';
+    // accepted snapshot is still tagged to that account, so it must not leak
+    // into the new account's synchronous render and enable the query before the
+    // consent read resolves.
     state.userId = 'user-2';
     usage.isLoaded = true;
-    rerender(renderer);
+    rerender(renderer, 'user-1');
     expect(usage.calls.some(call => call.enabled && call.userId === 'user-2')).toBe(false);
     // The switch rejects the launch claim and spends the attempt.
     expect(boot.spent).toBe(true);
 
     await flushConsentRead();
+    rerender(renderer, 'user-2');
     expect(usage.calls.some(call => call.enabled && call.userId === 'user-2')).toBe(false);
     expect(routerPush).not.toHaveBeenCalled();
     expect(boot.spent).toBe(true);

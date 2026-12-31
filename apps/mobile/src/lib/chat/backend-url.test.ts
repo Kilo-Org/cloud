@@ -41,6 +41,18 @@ describe('backend API root policy', () => {
   });
 
   it.each([
+    '0.0.0.0',
+    '169.254.169.254',
+    '100.64.0.1',
+    '[::]',
+    'foo.internal',
+    'foo.localdomain',
+    'foo.arpa',
+  ])('refuses reserved or non-approved HTTP host even with approval: %s', host => {
+    expect(() => normalizeBackendUrl(`http://${host}/v1`, true)).toThrow('publicHttp');
+  });
+
+  it.each([
     'https://user:secret@example.com/v1',
     'https://example.com/v1?key=secret',
     'https://example.com/v1?',

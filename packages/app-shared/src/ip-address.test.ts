@@ -2,6 +2,7 @@ import { describe, expect, it } from 'vitest';
 
 import {
   isIpAddress,
+  isLocalHostname,
   isPrivateHostname,
   isPublicIp,
   PRIVATE_HOSTNAME_SUFFIXES,
@@ -53,6 +54,46 @@ describe('isPublicIp', () => {
       expect(isPublicIp(address)).toBe(false);
     }
   );
+});
+
+describe('isLocalHostname', () => {
+  it.each([
+    'localhost',
+    'service.localhost',
+    'model.local',
+    dotted(127, 0, 0, 1),
+    dotted(10, 1, 2, 3),
+    dotted(172, 16, 0, 1),
+    dotted(172, 31, 255, 255),
+    dotted(192, 168, 1, 3),
+    '::1',
+    '[::1]',
+    'fd12::1',
+    'fc00::1',
+    'fe80::1',
+    'febf::1',
+  ])('accepts local host %s', hostname => {
+    expect(isLocalHostname(hostname)).toBe(true);
+  });
+
+  it.each([
+    dotted(0, 0, 0, 0),
+    dotted(169, 254, 169, 254),
+    dotted(100, 64, 0, 1),
+    dotted(172, 15, 0, 1),
+    dotted(172, 32, 0, 1),
+    dotted(192, 169, 0, 1),
+    '::',
+    '2001:db8::1',
+    'foo.internal',
+    'foo.localdomain',
+    'foo.arpa',
+    'localhost.attacker.com',
+    'model.local.attacker.com',
+    'example.com',
+  ])('rejects non-local host %s', hostname => {
+    expect(isLocalHostname(hostname)).toBe(false);
+  });
 });
 
 describe('isPrivateHostname', () => {

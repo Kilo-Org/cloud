@@ -108,7 +108,8 @@ export async function applyReportedSessionTitle(
   // atomic: a real title (user rename or generated title) that commits after
   // this request's read still wins. Without this predicate a late or retried
   // placeholder report would overwrite it via the ownership-only WHERE clause.
-  const placeholderOnly = sql`(${cli_sessions_v2.title} is null or ${cli_sessions_v2.title} ~ ${DEFAULT_SESSION_TITLE_PATTERN.source})`;
+  // Trim the stored title to mirror `isDefaultSessionTitle`.
+  const placeholderOnly = sql`(${cli_sessions_v2.title} is null or btrim(${cli_sessions_v2.title}) ~ ${DEFAULT_SESSION_TITLE_PATTERN.source})`;
 
   const writeWhere = generated
     ? and(

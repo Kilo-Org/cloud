@@ -184,6 +184,35 @@ describe('applyReportedSessionTitle', () => {
     ).resolves.toEqual({ kind: 'applied', row: generatedRow });
   });
 
+  it('matches padded placeholders in the atomic update predicate', async () => {
+    const generatedRow = { ...RETURNED_ROW, title: 'Generated title' };
+    const { db, queries } = makeDb({
+      existing: { title: `  ${PLACEHOLDER}  `, updated_at: EXISTING_UPDATED_AT },
+      updatedRows: [generatedRow],
+    });
+
+    await expect(
+      applyReportedSessionTitle(db, { ...baseParams, input: input('Generated title', true) })
+    ).resolves.toEqual({ kind: 'applied', row: generatedRow });
+    expect(queries).toHaveLength(2);
+    expect(queries[1]!.sql).toMatch(/btrim\("cli_sessions_v2"\."title"\)\s*~\s*\$\d+/);
+  });
+
+  it('matches padded placeholders in the atomic update predicate for placeholder reports', async () => {
+    const { db, queries } = makeDb({
+      existing: { title: `  ${PLACEHOLDER}  `, updated_at: EXISTING_UPDATED_AT },
+    });
+
+    await expect(
+      applyReportedSessionTitle(db, {
+        ...baseParams,
+        input: input(` ${PLACEHOLDER} `, false),
+      })
+    ).resolves.toEqual({ kind: 'applied', row: RETURNED_ROW });
+    expect(queries).toHaveLength(2);
+    expect(queries[1]!.sql).toMatch(/btrim\("cli_sessions_v2"\."title"\)\s*~\s*\$\d+/);
+  });
+
   it('requires active organization access in both the read and write predicates', async () => {
     const { db, queries } = makeDb({
       existing: { title: PLACEHOLDER, updated_at: EXISTING_UPDATED_AT },

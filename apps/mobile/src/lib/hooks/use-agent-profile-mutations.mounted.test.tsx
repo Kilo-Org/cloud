@@ -33,6 +33,7 @@ vi.mock('@/lib/trpc', async () => {
   };
 });
 vi.mock('sonner-native', () => ({ toast: { error: vi.fn() } }));
+vi.mock('react-native', () => ({ AccessibilityInfo: { announceForAccessibility: vi.fn() } }));
 
 const responses: Record<string, unknown> = {
   'agentProfiles.list': [],

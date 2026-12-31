@@ -30,6 +30,7 @@ vi.mock('@tanstack/react-query', () => ({
 vi.mock('sonner-native', () => ({
   toast: {},
 }));
+vi.mock('react-native', () => ({ AccessibilityInfo: { announceForAccessibility: vi.fn() } }));
 
 type ProfileSummary = {
   id: string;

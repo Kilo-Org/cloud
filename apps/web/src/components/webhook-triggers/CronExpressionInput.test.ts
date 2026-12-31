@@ -165,18 +165,27 @@ describe('CronExpressionInput accessibility', () => {
     const { container, input, changeInput } = renderInput({ initialValue: '0 9 * * *' });
 
     expect(input().getAttribute('aria-describedby')).toBe('cronExpressionHelp');
+    const initialHelp = container.querySelector('#cronExpressionHelp');
+    expect(initialHelp).not.toBeNull();
 
     changeInput('bad');
 
     expect(input().getAttribute('aria-invalid')).toBe('true');
     expect(input().getAttribute('aria-describedby')).toBe('cronExpressionError');
-    expect(container.querySelector('#cronExpressionError')?.getAttribute('role')).toBe('alert');
+    const error = container.querySelector('#cronExpressionError');
+    expect(error?.getAttribute('role')).toBe('alert');
     expect(container.querySelector('#cronExpressionHelp')).toBeNull();
+    // The alert must be mounted as a fresh live region rather than reusing the
+    // help paragraph node, which some screen readers would not announce.
+    expect(error).not.toBe(initialHelp);
 
     changeInput('0 9 * * *');
 
     expect(input().getAttribute('aria-invalid')).toBe('false');
     expect(input().getAttribute('aria-describedby')).toBe('cronExpressionHelp');
     expect(container.querySelector('[role="alert"]')).toBeNull();
+    const restoredHelp = container.querySelector('#cronExpressionHelp');
+    expect(restoredHelp).not.toBeNull();
+    expect(restoredHelp).not.toBe(error);
   });
 });

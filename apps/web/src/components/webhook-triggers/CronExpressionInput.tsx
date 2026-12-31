@@ -80,6 +80,7 @@ export const CronExpressionInput = memo(function CronExpressionInput({
 
       {error ? (
         <p
+          key="cronExpressionError"
           id="cronExpressionError"
           role="alert"
           className="flex items-start gap-1 text-xs text-red-400"
@@ -89,7 +90,11 @@ export const CronExpressionInput = memo(function CronExpressionInput({
         </p>
       ) : (
         !compact && (
-          <p id="cronExpressionHelp" className="text-muted-foreground text-xs">
+          <p
+            key="cronExpressionHelp"
+            id="cronExpressionHelp"
+            className="text-muted-foreground text-xs"
+          >
             5 fields: minute (0-59), hour (0-23), day (1-31), month (1-12), weekday (0-6, Sun=0)
           </p>
         )

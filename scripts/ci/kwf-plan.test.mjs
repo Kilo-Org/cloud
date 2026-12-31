@@ -1,6 +1,7 @@
 import assert from 'node:assert/strict';
 import { execFileSync } from 'node:child_process';
 import {
+  chmodSync,
   existsSync,
   mkdirSync,
   mkdtempSync,
@@ -18,6 +19,7 @@ import { EXTENSION_IDENTITIES, MOBILE_IDENTITIES } from './full-inventory.mjs';
 import { evaluateFilters, matchesFilterPattern } from './match-path-filters.mjs';
 import { buildSelectedObligations, rowsByFamily } from './selected-obligations.mjs';
 import { buildNativePlan, validateNativePlan } from './kwf-plan.mjs';
+import { resolveTaskCommand } from './kwf-task.mjs';
 
 const repoRoot = resolve(dirname(fileURLToPath(import.meta.url)), '..', '..');
 const readRepo = rel => readFileSync(join(repoRoot, rel), 'utf8');
@@ -113,6 +115,7 @@ const FIXTURE_WORKSPACES = [
   ['services/session-sync', 'cloudflare-session-sync', []],
   ['services/sts', 'cloudflare-sts', []],
   ['services/uts', 'cloudflare-uts', []],
+  ['services/kilo-mcp', 'kilo-mcp', []],
   ['services/auto-routing-benchmark', 'auto-routing-benchmark', []],
 ];
 
@@ -124,7 +127,7 @@ const COPIED_SCRIPTS = [
   'scripts/ci/resolve-base-sha.mjs',
 ];
 
-function makeFixture(root) {
+function makeFixture(root, { linkNodeModules = true, withLockfile = false } = {}) {
   const dir = join(root, 'repo');
   mkdirSync(dir, { recursive: true });
   const write = (rel, body) => {
@@ -134,12 +137,20 @@ function makeFixture(root) {
   };
   for (const rel of COPIED_SCRIPTS) write(rel, readRepo(rel));
   const modules = join(repoRoot, 'node_modules');
-  if (existsSync(modules)) symlinkSync(modules, join(dir, 'node_modules'), 'dir');
+  if (linkNodeModules && existsSync(modules)) {
+    symlinkSync(modules, join(dir, 'node_modules'), 'dir');
+  }
   write('.gitignore', 'node_modules\n');
   write(
     'package.json',
     `${JSON.stringify({ name: 'kilocode-monorepo', private: true, scripts: {} }, null, 2)}\n`
   );
+  if (withLockfile) {
+    write(
+      'pnpm-lock.yaml',
+      "lockfileVersion: '9.0'\nimporters:\n  .: {}\n  packages/harness-sdk: {}\nsnapshots: {}\npackages: {}\n"
+    );
+  }
   write(
     'pnpm-workspace.yaml',
     `packages:\n${FIXTURE_WORKSPACES.map(([ws]) => `  - '${ws}'`).join('\n')}\n`
@@ -837,6 +848,215 @@ test('invalid base selection keeps baseValid false and does not force full ident
     assert.ok(!suites['extension-ci'].obligations.includes('extension/verify'));
     assert.ok(suites['extension-ci'].obligations.includes('extension/e2e-chrome-1/4'));
   } finally {
+    rmSync(root, { recursive: true, force: true });
+  }
+});
+
+test('standalone workspaces stay native unless they need the host Python venv', () => {
+  const { dir, base, git } = fixture;
+  const planFor = (name, mutate) => {
+    git(['reset', '--quiet', '--hard', base]);
+    git(['clean', '--quiet', '-f']);
+    for (const [rel, body] of Object.entries(mutate)) {
+      const target = join(dir, rel);
+      mkdirSync(dirname(target), { recursive: true });
+      writeFileSync(target, body);
+    }
+    git(['add', '-A']);
+    git(['commit', '--quiet', '-m', name]);
+    const headSha = git(['rev-parse', 'HEAD']).trim();
+    return buildNativePlan(
+      {
+        version: 1,
+        event: 'pull_request',
+        repo: 'Kilo-Org/cloud',
+        testedSha: headSha,
+        baseSha: base,
+        policySha: base,
+        prNumber: 11,
+      },
+      { cwd: dir, policyRoot: repoRoot }
+    );
+  };
+  try {
+    const mcpPlan = planFor('kilo-mcp change', {
+      'services/kilo-mcp/src/index.ts': 'export const mcp = 2;\n',
+    });
+    const mcpTask = mcpPlan.tasks.find(task =>
+      task.input.members?.some(member => member.name === 'kilo-mcp')
+    );
+    assert.ok(mcpTask, 'kilo-mcp workspace task exists');
+    assert.equal(mcpTask.profile, 'normal');
+    assert.equal(resolveTaskCommand(mcpTask).supported, true);
+    assert.equal(
+      normalizeSuites(mcpPlan).ci.disposition,
+      'execute',
+      'kilo-mcp does not poison suite ci as unsupported'
+    );
+
+    const utsPlan = planFor('cloudflare-uts repo-script change', {
+      'services/uts/test/repo/example.test.ts': 'export const repo = 2;\n',
+    });
+    const utsTask = utsPlan.tasks.find(task =>
+      task.input.members?.some(
+        member => member.name === 'cloudflare-uts' && member.suite === 'repo-script'
+      )
+    );
+    assert.ok(utsTask, 'cloudflare-uts repo-script task exists');
+    assert.equal(utsTask.profile, 'normal');
+    assert.equal(resolveTaskCommand(utsTask).supported, true);
+    assert.equal(
+      normalizeSuites(utsPlan).ci.disposition,
+      'execute',
+      'cloudflare-uts repo-script does not poison suite ci as unsupported'
+    );
+
+    const pythonPlan = planFor('auto-routing-benchmark change', {
+      'services/auto-routing-benchmark/src/index.ts': 'export const bench = 2;\n',
+    });
+    const pythonTask = pythonPlan.tasks.find(task =>
+      task.input.members?.some(
+        member => member.name === 'auto-routing-benchmark' && member.suite === 'python'
+      )
+    );
+    assert.ok(pythonTask, 'auto-routing-benchmark python task exists');
+    assert.equal(pythonTask.profile, 'isolated');
+    assert.equal(resolveTaskCommand(pythonTask).supported, false);
+    assert.equal(
+      normalizeSuites(pythonPlan).ci.disposition,
+      'unsupported',
+      'the host Python suite keeps suite ci unsupported when triggered'
+    );
+  } finally {
+    git(['reset', '--quiet', '--hard', base]);
+    git(['clean', '--quiet', '-f']);
+  }
+});
+
+const FAKE_PLAN_PNPM_SOURCE = `#!${process.execPath}
+const { appendFileSync, existsSync, mkdirSync, symlinkSync } = require('node:fs');
+const { join } = require('node:path');
+const args = process.argv.slice(2);
+appendFileSync(process.env.FAKE_PNPM_LOG, JSON.stringify(args) + '\\n');
+if (args[0] === '--filter') {
+  if (args.includes('--offline') && process.env.FAKE_PNPM_FAIL_OFFLINE === '1') process.exit(1);
+  const targetRoot = join(process.cwd(), 'node_modules');
+  mkdirSync(targetRoot, { recursive: true });
+  const target = join(targetRoot, 'js-yaml');
+  if (!existsSync(target)) symlinkSync(process.env.FAKE_PNPM_JS_YAML, target, 'dir');
+}
+process.exit(0);
+`;
+
+test('manifest pull requests install root dependencies only when js-yaml is missing', () => {
+  const root = mkdtempSync(join(tmpdir(), 'kwf-plan-manifests-'));
+  const savedPath = process.env.PATH;
+  const savedStore = process.env.PNPM_STORE_DIR;
+  const savedLog = process.env.FAKE_PNPM_LOG;
+  const savedJsYaml = process.env.FAKE_PNPM_JS_YAML;
+  const savedFailOffline = process.env.FAKE_PNPM_FAIL_OFFLINE;
+  try {
+    const { dir, base, git } = makeFixture(root, {
+      linkNodeModules: false,
+      withLockfile: true,
+    });
+    const binDir = join(root, 'bin');
+    mkdirSync(binDir, { recursive: true });
+    const pnpmPath = join(binDir, 'pnpm');
+    writeFileSync(pnpmPath, FAKE_PLAN_PNPM_SOURCE);
+    chmodSync(pnpmPath, 0o755);
+    const storeDir = join(root, 'store');
+    mkdirSync(storeDir, { recursive: true });
+    const logPath = join(root, 'pnpm.log');
+    writeFileSync(logPath, '');
+    process.env.PATH = `${binDir}:${savedPath ?? ''}`;
+    process.env.PNPM_STORE_DIR = storeDir;
+    process.env.FAKE_PNPM_LOG = logPath;
+    process.env.FAKE_PNPM_JS_YAML = join(repoRoot, 'node_modules', 'js-yaml');
+    delete process.env.FAKE_PNPM_FAIL_OFFLINE;
+
+    const lockfile = [
+      "lockfileVersion: '9.0'",
+      'importers:',
+      '  .: {}',
+      '  packages/harness-sdk: {}',
+      'snapshots: {}',
+      'packages: {}',
+      '',
+    ].join('\n');
+    const runPlan = (name, mutate) => {
+      git(['reset', '--quiet', '--hard', base]);
+      git(['clean', '--quiet', '-f']);
+      rmSync(join(dir, 'node_modules'), { recursive: true, force: true });
+      for (const [rel, body] of Object.entries(mutate)) {
+        const target = join(dir, rel);
+        mkdirSync(dirname(target), { recursive: true });
+        writeFileSync(target, body);
+      }
+      git(['add', '-A']);
+      git(['commit', '--quiet', '-m', name]);
+      const headSha = git(['rev-parse', 'HEAD']).trim();
+      return buildNativePlan(
+        {
+          version: 1,
+          event: 'pull_request',
+          repo: 'Kilo-Org/cloud',
+          testedSha: headSha,
+          baseSha: base,
+          policySha: base,
+          prNumber: 3,
+        },
+        { cwd: dir, policyRoot: repoRoot }
+      );
+    };
+    const invocations = () =>
+      readFileSync(logPath, 'utf8')
+        .trim()
+        .split('\n')
+        .filter(Boolean)
+        .map(line => JSON.parse(line));
+    const baseArgs = [
+      '--filter',
+      'kilocode-monorepo',
+      'install',
+      '--frozen-lockfile',
+      '--ignore-scripts',
+    ];
+
+    runPlan('lockfile change', { 'pnpm-lock.yaml': `# manifest change\n${lockfile}` });
+    assert.deepEqual(
+      invocations(),
+      [[...baseArgs, '--offline', '--store-dir', storeDir]],
+      'manifest PR uses the mounted store offline first'
+    );
+    assert.ok(existsSync(join(dir, 'node_modules', 'js-yaml', 'package.json')));
+
+    writeFileSync(logPath, '');
+    process.env.FAKE_PNPM_FAIL_OFFLINE = '1';
+    runPlan('lockfile change fallback', { 'pnpm-lock.yaml': `# fallback\n${lockfile}` });
+    assert.deepEqual(
+      invocations(),
+      [[...baseArgs, '--offline', '--store-dir', storeDir], baseArgs],
+      'offline failure retries online once without the store flags'
+    );
+    delete process.env.FAKE_PNPM_FAIL_OFFLINE;
+
+    writeFileSync(logPath, '');
+    runPlan('source change', {
+      'packages/shared/src/index.ts': 'export const value = 3;\n',
+    });
+    assert.deepEqual(invocations(), [], 'normal source PRs never run a root install');
+  } finally {
+    if (savedPath === undefined) delete process.env.PATH;
+    else process.env.PATH = savedPath;
+    if (savedStore === undefined) delete process.env.PNPM_STORE_DIR;
+    else process.env.PNPM_STORE_DIR = savedStore;
+    if (savedLog === undefined) delete process.env.FAKE_PNPM_LOG;
+    else process.env.FAKE_PNPM_LOG = savedLog;
+    if (savedJsYaml === undefined) delete process.env.FAKE_PNPM_JS_YAML;
+    else process.env.FAKE_PNPM_JS_YAML = savedJsYaml;
+    if (savedFailOffline === undefined) delete process.env.FAKE_PNPM_FAIL_OFFLINE;
+    else process.env.FAKE_PNPM_FAIL_OFFLINE = savedFailOffline;
     rmSync(root, { recursive: true, force: true });
   }
 });

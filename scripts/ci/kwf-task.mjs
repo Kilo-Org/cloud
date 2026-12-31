@@ -3,9 +3,22 @@
 // an allowlisted task kind and validated scalar fields; every command is built
 // here as an explicit argv array and spawned with shell: false.
 import { spawn } from 'node:child_process';
-import { accessSync, constants, readFileSync, statSync, writeFileSync } from 'node:fs';
+import { randomBytes } from 'node:crypto';
+import {
+  accessSync,
+  constants,
+  cpSync,
+  existsSync,
+  mkdirSync,
+  readFileSync,
+  readdirSync,
+  renameSync,
+  rmSync,
+  statSync,
+  writeFileSync,
+} from 'node:fs';
 import { tmpdir } from 'node:os';
-import { relative, resolve } from 'node:path';
+import { isAbsolute, relative, resolve } from 'node:path';
 import { StringDecoder } from 'node:string_decoder';
 
 import { LINT_GROUPS, PACKAGE_TYPECHECK_GROUPS } from '../affected-workspaces.mjs';
@@ -72,6 +85,9 @@ const SEED_MANIFEST_ENV = 'KWF_SEED_MANIFEST_PATH';
 const SEED_STORE_ENV = 'KWF_SEED_STORE_DIR';
 const DEFAULT_SEED_MANIFEST_PATH = '/run/kwf-seed/manifest.json';
 const DEFAULT_SEED_STORE_DIR = '/run/kwf-seed/store';
+const TTSC_PLUGIN_CACHE_ENV = 'KWF_TTSC_PLUGIN_CACHE_DIR';
+const TTSC_PLUGIN_KEY_RE = /^[0-9a-f]{64}$/;
+const TTSC_CACHE_RACE_CODES = new Set(['EEXIST', 'ENOTEMPTY', 'ENOTDIR']);
 const ROOT_PROJECT = 'kilocode-monorepo';
 const WEB_INSTALL_FILTERS = Object.freeze(['web...', ROOT_PROJECT]);
 const MOBILE_INSTALL_FILTERS = Object.freeze(['kilo-app...', ROOT_PROJECT]);
@@ -123,6 +139,69 @@ function seedStatus(options = {}) {
     return { available: true, storeDir };
   } catch {
     return { available: false };
+  }
+}
+
+function ttscPluginCacheDir() {
+  const configured = process.env[TTSC_PLUGIN_CACHE_ENV];
+  if (typeof configured !== 'string' || configured === '' || !isAbsolute(configured)) return null;
+  try {
+    return statSync(configured).isDirectory() ? configured : null;
+  } catch {
+    return null;
+  }
+}
+
+function ttscCacheWarning(message) {
+  process.stderr.write(`kwf-task: ttsc plugin cache: ${message}\n`);
+}
+
+async function pluginCacheKeyFor(workDir) {
+  const { pluginKey } = await import('../ttsc-plugin-key.mjs');
+  const key = pluginKey(workDir);
+  if (typeof key !== 'string' || !TTSC_PLUGIN_KEY_RE.test(key)) {
+    throw new Error('plugin key must be a 64-character hex digest');
+  }
+  return key;
+}
+
+function restoreTtscPlugins(workDir, cacheDir, key) {
+  const entryDir = resolve(cacheDir, key);
+  if (!existsSync(resolve(entryDir, '.ready'))) return;
+  const cachedPlugins = resolve(entryDir, 'plugins');
+  if (!existsSync(cachedPlugins)) return;
+  const destination = resolve(workDir, 'node_modules', '.cache', 'ttsc', 'plugins');
+  mkdirSync(destination, { recursive: true });
+  cpSync(cachedPlugins, destination, { recursive: true });
+}
+
+function publishTtscPlugins(workDir, cacheDir, key) {
+  const entryDir = resolve(cacheDir, key);
+  if (existsSync(resolve(entryDir, '.ready'))) return;
+  const source = resolve(workDir, 'node_modules', '.cache', 'ttsc', 'plugins');
+  let entries;
+  try {
+    entries = readdirSync(source);
+  } catch {
+    return;
+  }
+  if (entries.length === 0) return;
+  const tmpDir = resolve(cacheDir, `.tmp-${key}-${process.pid}-${randomBytes(6).toString('hex')}`);
+  try {
+    mkdirSync(cacheDir, { recursive: true });
+    mkdirSync(tmpDir, { recursive: true });
+    cpSync(source, resolve(tmpDir, 'plugins'), { recursive: true });
+    writeFileSync(resolve(tmpDir, '.ready'), '');
+    renameSync(tmpDir, entryDir);
+  } catch (error) {
+    if (error && TTSC_CACHE_RACE_CODES.has(error.code)) return;
+    ttscCacheWarning(`publish skipped: ${error instanceof Error ? error.message : String(error)}`);
+  } finally {
+    try {
+      rmSync(tmpDir, { recursive: true, force: true });
+    } catch {
+      // Best-effort cleanup of a failed staging directory.
+    }
   }
 }
 
@@ -1646,6 +1725,9 @@ export async function executeTask(
     CI: 'true',
     COREPACK_ENABLE_STRICT: process.env.COREPACK_ENABLE_STRICT ?? '0',
   };
+  const pluginCacheDir = ttscPluginCacheDir();
+  let pluginCacheKey = null;
+  let pluginCacheAttempted = false;
   for (const current of resolved.steps) {
     if (externalTerminationSignal !== null) {
       status = 'error';
@@ -1727,6 +1809,32 @@ export async function executeTask(
         exitCode = outcome.code ?? 1;
       }
       break;
+    }
+    if (
+      pluginCacheDir !== null &&
+      !pluginCacheAttempted &&
+      current.command === 'pnpm' &&
+      current.args[0] === 'install'
+    ) {
+      pluginCacheAttempted = true;
+      try {
+        pluginCacheKey = await pluginCacheKeyFor(workDir);
+        restoreTtscPlugins(workDir, pluginCacheDir, pluginCacheKey);
+      } catch (error) {
+        pluginCacheKey = null;
+        ttscCacheWarning(
+          `restore skipped: ${error instanceof Error ? error.message : String(error)}`
+        );
+      }
+    }
+  }
+  if (pluginCacheDir !== null && pluginCacheKey !== null) {
+    try {
+      publishTtscPlugins(workDir, pluginCacheDir, pluginCacheKey);
+    } catch (error) {
+      ttscCacheWarning(
+        `publish skipped: ${error instanceof Error ? error.message : String(error)}`
+      );
     }
   }
   const annotations =

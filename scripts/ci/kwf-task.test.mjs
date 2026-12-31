@@ -6,6 +6,7 @@ import {
   mkdirSync,
   mkdtempSync,
   readFileSync,
+  readdirSync,
   rmSync,
   writeFileSync,
 } from 'node:fs';
@@ -44,6 +45,7 @@ const TASK_FIXTURE_WORKSPACES = [
   ['services/session-sync', 'cloudflare-session-sync', []],
   ['services/sts', 'cloudflare-sts', []],
   ['services/uts', 'cloudflare-uts', []],
+  ['services/kilo-mcp', 'kilo-mcp', []],
   ['services/auto-routing', 'auto-routing', []],
   ['services/auto-routing-benchmark', 'auto-routing-benchmark', []],
 ];
@@ -178,6 +180,79 @@ function writeValidSeed(dir) {
   return { manifestPath, storeDir, versionDir };
 }
 
+function writePluginCacheFixtureFiles(workDir) {
+  const write = (rel, body) => {
+    const target = join(workDir, rel);
+    mkdirSync(dirname(target), { recursive: true });
+    writeFileSync(target, body);
+  };
+  write('.github/actions/ttsc-plugin-cache/action.yml', 'name: fixture\n');
+  write('scripts/ttsc-plugin-key.mjs', '// fixture\n');
+  write('scripts/build-key-inputs.mjs', '// fixture\n');
+  write('pnpm-workspace.yaml', "packages:\n  - 'packages/*'\n");
+  write(
+    'pnpm-lock.yaml',
+    [
+      "lockfileVersion: '9.0'",
+      'importers:',
+      '  packages/harness-sdk:',
+      '    dependencies:',
+      '      ttsc: 1.0.0',
+      '      typia: 1.0.0',
+      "      '@ttsc/unplugin': 1.0.0",
+      '      typescript: 1.0.0',
+      'snapshots:',
+      '  ttsc@1.0.0: {}',
+      '  typia@1.0.0: {}',
+      "  '@ttsc/unplugin@1.0.0': {}",
+      '  typescript@1.0.0: {}',
+      'packages:',
+      '  ttsc@1.0.0: {}',
+      '  typia@1.0.0: {}',
+      "  '@ttsc/unplugin@1.0.0': {}",
+      '  typescript@1.0.0: {}',
+      '',
+    ].join('\n')
+  );
+}
+
+function makePluginCacheWorkDir(name, body) {
+  const workDir = join(rootDir, name);
+  mkdirSync(workDir, { recursive: true });
+  writePluginCacheFixtureFiles(workDir);
+  writeFileSync(
+    join(workDir, 'package.json'),
+    `${JSON.stringify(
+      {
+        name: `${name}-fixture`,
+        private: true,
+        scripts: { 'format:check': 'node plugins.js' },
+      },
+      null,
+      2
+    )}\n`
+  );
+  writeFileSync(join(workDir, 'plugins.js'), body);
+  return workDir;
+}
+
+function withPluginCacheEnv(cacheDir, callback) {
+  const previous = process.env.KWF_TTSC_PLUGIN_CACHE_DIR;
+  process.env.KWF_TTSC_PLUGIN_CACHE_DIR = cacheDir;
+  const restore = () => {
+    if (previous === undefined) delete process.env.KWF_TTSC_PLUGIN_CACHE_DIR;
+    else process.env.KWF_TTSC_PLUGIN_CACHE_DIR = previous;
+  };
+  try {
+    const result = callback();
+    if (result && typeof result.then === 'function') return result.finally(restore);
+    restore();
+    return result;
+  } catch (error) {
+    restore();
+    throw error;
+  }
+}
 function withSeedEnv(manifestPath, storeDir, callback) {
   const previousManifest = process.env.KWF_SEED_MANIFEST_PATH;
   const previousStore = process.env.KWF_SEED_STORE_DIR;
@@ -287,8 +362,23 @@ test('every emitted plan task input resolves through the fixed dispatcher allowl
     )
   );
   assert.ok(pythonTask, 'full plan includes the auto-routing-benchmark python suite');
+  assert.equal(pythonTask.profile, 'isolated');
   assert.equal(resolvedFull.get(pythonTask.key).supported, false);
   assert.match(resolvedFull.get(pythonTask.key).unsupportedReason, /profile isolated|Python/i);
+  const mcpTask = fullPlan.tasks.find(task =>
+    task.input.members?.some(member => member.name === 'kilo-mcp')
+  );
+  assert.ok(mcpTask, 'full plan includes the kilo-mcp workspace');
+  assert.equal(mcpTask.profile, 'normal');
+  assert.equal(resolvedFull.get(mcpTask.key).supported, true);
+  const utsRepoTask = fullPlan.tasks.find(task =>
+    task.input.members?.some(
+      member => member.name === 'cloudflare-uts' && member.suite === 'repo-script'
+    )
+  );
+  assert.ok(utsRepoTask, 'full plan includes the cloudflare-uts repo-script suite');
+  assert.equal(utsRepoTask.profile, 'normal');
+  assert.equal(resolvedFull.get(utsRepoTask.key).supported, true);
 
   // Pull request catalog plan also emits catalog-pr and a related web shard.
   git(['reset', '--quiet', '--hard', base]);
@@ -348,7 +438,8 @@ test('every emitted plan task input resolves through the fixed dispatcher allowl
   for (const task of extPlan.tasks.filter(entry =>
     entry.input.members?.some(member => member.name === 'kilo-extension')
   )) {
-    assert.equal(resolvedExt.get(task.key).supported, false);
+    assert.equal(task.profile, 'normal');
+    assert.equal(resolvedExt.get(task.key).supported, true);
   }
   const extensionShard = resolveTaskCommand(
     {
@@ -1976,4 +2067,83 @@ process.exit(0);
     !absent.invocations[0].some(arg => arg.startsWith('--config.store-dir=')),
     'seed-absent install has no store directory'
   );
+});
+
+test('executeTask restores and atomically publishes the keyed ttsc plugin cache', async () => {
+  const cacheDir = join(rootDir, 'ttsc-cache');
+  mkdirSync(cacheDir, { recursive: true });
+  const publishBody = [
+    "const { mkdirSync, writeFileSync } = require('node:fs');",
+    "mkdirSync('node_modules/.cache/ttsc/plugins', { recursive: true });",
+    'writeFileSync(\'node_modules/.cache/ttsc/plugins/compiled-plugin.json\', \'{"kind":"plugin"}\\n\');',
+    "console.log('built plugin');",
+    '',
+  ].join('\n');
+  const restoreBody = [
+    "const { existsSync, readFileSync } = require('node:fs');",
+    "const file = 'node_modules/.cache/ttsc/plugins/compiled-plugin.json';",
+    "console.log(existsSync(file) ? `restored:${readFileSync(file, 'utf8').trim()}` : 'restored-miss');",
+    '',
+  ].join('\n');
+
+  const publisher = makePluginCacheWorkDir('ttsc-publish', publishBody);
+  const publishResult = await withPluginCacheEnv(cacheDir, () =>
+    executeTask(installTask({ kind: 'format-check' }), { cwd: publisher, stream: false })
+  );
+  assert.equal(publishResult.status, 'success');
+  assert.ok(publishResult.outputTail.includes('built plugin'));
+  const { pluginKey } = await import('../ttsc-plugin-key.mjs');
+  const key = pluginKey(publisher);
+  const entryDir = join(cacheDir, key);
+  assert.equal(existsSync(join(entryDir, '.ready')), true);
+  assert.equal(
+    readFileSync(join(entryDir, 'plugins', 'compiled-plugin.json'), 'utf8'),
+    '{"kind":"plugin"}\n'
+  );
+  assert.ok(
+    readdirSync(cacheDir).every(entry => !entry.startsWith(`.tmp-${key}-`)),
+    'publish removes its staging directory'
+  );
+
+  const reader = makePluginCacheWorkDir('ttsc-restore', restoreBody);
+  const restoreResult = await withPluginCacheEnv(cacheDir, () =>
+    executeTask(installTask({ kind: 'format-check' }), { cwd: reader, stream: false })
+  );
+  assert.equal(restoreResult.status, 'success');
+  assert.ok(restoreResult.outputTail.includes('restored:{"kind":"plugin"}'));
+
+  // A concurrent publisher that left the entry directory without .ready makes
+  // renameSync fail with EEXIST/ENOTEMPTY; the task must still pass and clean up.
+  rmSync(join(entryDir, '.ready'), { force: true });
+  writeFileSync(join(entryDir, 'stale.txt'), 'stale\n');
+  const racer = makePluginCacheWorkDir('ttsc-race', publishBody);
+  const raceResult = await withPluginCacheEnv(cacheDir, () =>
+    executeTask(installTask({ kind: 'format-check' }), { cwd: racer, stream: false })
+  );
+  assert.equal(raceResult.status, 'success');
+  assert.ok(
+    readdirSync(cacheDir).every(entry => !entry.startsWith(`.tmp-${key}-`)),
+    'racing publish cleans up its staging directory'
+  );
+
+  // Key computation failures stay fail-open: the passing task still succeeds.
+  const broken = join(rootDir, 'ttsc-broken');
+  mkdirSync(broken, { recursive: true });
+  writeFileSync(
+    join(broken, 'package.json'),
+    `${JSON.stringify(
+      {
+        name: 'ttsc-broken-fixture',
+        private: true,
+        scripts: { 'format:check': 'node ok.js' },
+      },
+      null,
+      2
+    )}\n`
+  );
+  writeFileSync(join(broken, 'ok.js'), "console.log('broken ok');\n");
+  const brokenResult = await withPluginCacheEnv(cacheDir, () =>
+    executeTask(installTask({ kind: 'format-check' }), { cwd: broken, stream: false })
+  );
+  assert.equal(brokenResult.status, 'success');
 });

@@ -128,6 +128,13 @@ export function formatCents(amount: number, currency: string = 'USD') {
 }
 
 export {
+  parseAuthorizationRedirect,
+  remoteMcpOAuthClientSchema,
+  remoteMcpOAuthTokensSchema,
+  RemoteMcpOAuthRedirectError,
+} from './remote-mcp-oauth';
+
+export {
   normalizeRemoteMcpUrl,
   RemoteMcpUrlError,
   sameRemoteMcpEndpoint,

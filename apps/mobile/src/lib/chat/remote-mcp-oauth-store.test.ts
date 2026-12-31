@@ -179,4 +179,30 @@ describe('matching a remote MCP server OAuth state to its endpoint', () => {
 
     expect(await store.readRemoteMcpOAuth('demo', 'https://other.example')).toBeUndefined();
   });
+
+  it('keeps extra OAuth fields and rejects empty token or client strings', async () => {
+    const answer = heldDiskRead(
+      JSON.stringify({
+        demo: {
+          url: SERVER.url,
+          tokens: { access_token: 'access', token_type: 'Bearer', extra: 'kept' },
+          client: { client_id: 'client', future_field: true },
+        },
+        empty: {
+          url: SERVER.url,
+          tokens: { access_token: '', token_type: 'Bearer' },
+          client: { client_id: '' },
+        },
+      })
+    );
+    const { store } = await fresh();
+    answer();
+
+    expect(await store.readRemoteMcpOAuth('demo', SERVER.url)).toEqual({
+      url: SERVER.url,
+      tokens: { access_token: 'access', token_type: 'Bearer', extra: 'kept' },
+      client: { client_id: 'client', future_field: true },
+    });
+    expect(await store.readRemoteMcpOAuth('empty', SERVER.url)).toBeUndefined();
+  });
 });

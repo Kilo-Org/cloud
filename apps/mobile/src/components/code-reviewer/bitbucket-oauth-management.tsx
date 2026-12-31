@@ -18,36 +18,18 @@ import { useSurfaceFeedback } from '@/lib/hooks/use-surface-feedback';
 import { SCREEN_BODY_CLASS } from '@/lib/layout';
 import { readTrpcServerMessage } from '@/lib/trpc-error';
 
-type OAuthIntegrationStatus = Extract<BitbucketIntegrationStatus, { method: 'oauth' }>;
-
-/**
- * The two OAuth states that still need a person to finish recovering the
- * connection: choosing a workspace the authorization may use, or disconnecting
- * and reconnecting an authorization whose credential no longer works.
- */
-type OAuthAttentionNarrowStatus = Extract<
-  OAuthIntegrationStatus,
-  { status: 'workspace_selection_required' | 'reconnect_required' }
->;
-
 type WorkspaceSelectionStatus = Extract<
-  OAuthIntegrationStatus,
-  { status: 'workspace_selection_required' }
+  BitbucketIntegrationStatus,
+  { method: 'oauth'; status: 'workspace_selection_required' }
 >;
-type ReconnectRequiredStatus = Extract<OAuthIntegrationStatus, { status: 'reconnect_required' }>;
+type ReconnectRequiredStatus = Extract<
+  BitbucketIntegrationStatus,
+  { method: 'oauth'; status: 'reconnect_required' }
+>;
 
 export type BitbucketOAuthAttentionStatus =
   | (Omit<WorkspaceSelectionStatus, 'integrationId'> & { integrationId: string | null })
   | (Omit<ReconnectRequiredStatus, 'integrationId'> & { integrationId: string | null });
-
-export function isBitbucketOAuthAttentionStatus(
-  status: BitbucketIntegrationStatus | undefined
-): status is OAuthAttentionNarrowStatus {
-  return (
-    status?.method === 'oauth' &&
-    (status.status === 'workspace_selection_required' || status.status === 'reconnect_required')
-  );
-}
 
 function workspaceKey(workspace: { uuid: string; slug: string }): string {
   return `${workspace.uuid}:${workspace.slug}`;

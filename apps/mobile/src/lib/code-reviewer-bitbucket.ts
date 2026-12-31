@@ -51,6 +51,23 @@ export function readBitbucketToken(value: string): BitbucketTokenField {
 export type BitbucketIntegrationStatus = RouterOutputs['organizations']['bitbucket']['getStatus'];
 
 /**
+ * The two OAuth states that still need a person to finish recovering the
+ * connection: choosing a workspace the authorization may use, or disconnecting
+ * and reconnecting an authorization whose credential no longer works.
+ */
+export function isBitbucketOAuthAttentionStatus(
+  status: BitbucketIntegrationStatus | undefined
+): status is Extract<
+  BitbucketIntegrationStatus,
+  { method: 'oauth'; status: 'workspace_selection_required' | 'reconnect_required' }
+> {
+  return (
+    status?.method === 'oauth' &&
+    (status.status === 'workspace_selection_required' || status.status === 'reconnect_required')
+  );
+}
+
+/**
  * The one fact a repair needs from an existing integration: which method
  * authorized it. A workspace access token is what this app replaces; an OAuth
  * authorization is not a connection the token form can touch.
@@ -268,8 +285,7 @@ export function classifyBitbucketConnection(input: {
 
   // Rule 2/3 — an OAuth authorization answers for the whole organization.
   if (status.data?.method === 'oauth') {
-    const oauthStatus = status.data.status;
-    if (oauthStatus === 'connected') {
+    if (status.data.status === 'connected') {
       return {
         kind: 'oauth-connected',
         workspace: {
@@ -278,7 +294,7 @@ export function classifyBitbucketConnection(input: {
         },
       };
     }
-    if (oauthStatus === 'workspace_selection_required' || oauthStatus === 'reconnect_required') {
+    if (isBitbucketOAuthAttentionStatus(status.data)) {
       return { kind: 'oauth-attention' };
     }
     // `not_connected` under `method: 'oauth'` cannot occur from the server

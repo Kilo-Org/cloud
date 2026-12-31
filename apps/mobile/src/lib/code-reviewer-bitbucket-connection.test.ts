@@ -5,6 +5,7 @@ import {
   type BitbucketReadiness,
   bitbucketRowStatus,
   classifyBitbucketConnection,
+  isBitbucketOAuthAttentionStatus,
 } from './code-reviewer-bitbucket';
 
 /**
@@ -258,6 +259,35 @@ describe('classifyBitbucketConnection', () => {
         status: { ...settled(), data: status({ method: 'workspace_access_token' }) },
       })
     ).toEqual({ kind: 'not-connected', readiness: undefined });
+  });
+});
+
+describe('isBitbucketOAuthAttentionStatus', () => {
+  it.each(['workspace_selection_required', 'reconnect_required'] as const)(
+    'recognizes the OAuth %s recovery state',
+    state => {
+      expect(isBitbucketOAuthAttentionStatus(status({ status: state }))).toBe(true);
+    }
+  );
+
+  it('rejects an OAuth connection that needs no recovery', () => {
+    expect(isBitbucketOAuthAttentionStatus(status({ status: 'connected' }))).toBe(false);
+  });
+
+  it('rejects an OAuth status without a connection', () => {
+    expect(isBitbucketOAuthAttentionStatus(status({ status: 'not_connected' }))).toBe(false);
+  });
+
+  it('rejects a workspace access token connection', () => {
+    expect(
+      isBitbucketOAuthAttentionStatus(
+        status({ method: 'workspace_access_token', status: 'connected' })
+      )
+    ).toBe(false);
+  });
+
+  it('rejects an undefined status', () => {
+    expect(isBitbucketOAuthAttentionStatus(undefined)).toBe(false);
   });
 });
 

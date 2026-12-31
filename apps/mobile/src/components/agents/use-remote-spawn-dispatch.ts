@@ -1,5 +1,7 @@
+/* eslint-disable max-lines -- dispatch glue stays in one hook so the spawn state machine is not split. */
 import { useCallback, useRef, useState } from 'react';
 import { type Href } from 'expo-router';
+import { COMMAND_TIMEOUT_MS } from '@kilocode/cloud-agent-sdk';
 
 import {
   type RemoteSpawnController,
@@ -36,12 +38,11 @@ import { useBillingAction, useCanManageBilling } from '@/lib/trial-refusal';
 export type { RemoteSpawnFailure, UseRemoteSpawnDispatchArgs, UseRemoteSpawnDispatchResult };
 
 /**
- * Budget for a remote spawn attempt to settle before the form stops showing
- * the busy button and offers the retry. Matches the SDK's own command
- * timeout (`COMMAND_TIMEOUT_MS` in `@kilocode/cloud-agent-sdk`), so the
- * watchdog fires only once the transport timeout has also run out.
+ * Budget for a remote spawn attempt to settle before the retry is offered,
+ * derived from the SDK command timeout so the watchdog fires after the
+ * transport timeout has run out.
  */
-export const REMOTE_SPAWN_START_DEADLINE_MS = 30_000;
+export const REMOTE_SPAWN_START_DEADLINE_MS = COMMAND_TIMEOUT_MS;
 
 /**
  * Wires `useRemoteInstanceSpawn` into the route's existing state and

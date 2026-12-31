@@ -15,7 +15,7 @@ import {
   type WebInboundMessage,
 } from './schemas';
 
-const COMMAND_TIMEOUT_MS = 30_000;
+export const COMMAND_TIMEOUT_MS = 30_000;
 const GENERIC_COMMAND_ERROR_MESSAGE = 'Command failed';
 export const VIEWER_PING_INTERVAL_MS = 20_000;
 export const VIEWER_PONG_TIMEOUT_MS = 10_000;

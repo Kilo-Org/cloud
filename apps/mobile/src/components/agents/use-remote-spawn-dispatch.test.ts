@@ -1,6 +1,7 @@
 /* eslint-disable max-lines -- spawn-input, navigation, and admission suites share the hook harness. */
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 import { type KiloSessionId, type ModelSelection } from '@kilocode/cloud-agent-sdk';
+import type * as CloudAgentSdk from '@kilocode/cloud-agent-sdk';
 import { CommandDeliveredError } from '@kilocode/cloud-agent-sdk/user-web-connection';
 
 import type * as ReactI18next from 'react-i18next';
@@ -24,6 +25,12 @@ import {
   REMOTE_SPAWN_START_DEADLINE_MS,
   useRemoteSpawnDispatch,
 } from './use-remote-spawn-dispatch';
+
+const mockedCommandTimeoutMs = vi.hoisted(() => 45_321);
+vi.mock('@kilocode/cloud-agent-sdk', async importOriginal => {
+  const original = await importOriginal<typeof CloudAgentSdk>();
+  return { ...original, COMMAND_TIMEOUT_MS: mockedCommandTimeoutMs };
+});
 
 const spawnMock = vi.hoisted(() =>
   vi.fn(async (): Promise<CreateSessionOutcome> => {
@@ -1403,6 +1410,10 @@ describe('useRemoteSpawnDispatch stall watchdog', () => {
 
   afterEach(() => {
     vi.useRealTimers();
+  });
+
+  it('derives the watchdog deadline from the SDK command timeout', () => {
+    expect(REMOTE_SPAWN_START_DEADLINE_MS).toBe(mockedCommandTimeoutMs);
   });
 
   it('releases the busy button and renders the retryable failure when the spawn outlives the budget', async () => {

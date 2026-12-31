@@ -37,9 +37,9 @@ import { getDefaultGatewayModelId } from '@/src/shared/default-gateway-model';
 import { isGatewayModelId } from '@/src/shared/model-picker-rows';
 import {
   activeSessionsQueryKey,
+  clearSessionHistoryCache,
   cliInstancesQueryKey,
   MODEL_PREFERENCES_QUERY_ROOT,
-  sessionHistoryQueryKey,
   sessionRepositoriesQueryKey,
 } from '@/src/shared/side-panel-query-options';
 import { thinkingEffortLabel } from '@/src/shared/kilo-api-client';
@@ -864,16 +864,13 @@ export const AgentsNewSession = ({
       }
 
       /* Active sessions are excluded from History, so invalidate the active list
-         immediately but only mark cached history stale. A later History mount
-         then picks up the new session without serially refetching loaded pages
-         while the session is still active. */
+         immediately. Drop cached history pages for this scope rather than
+         marking them stale, so the next History mount fetches only the first
+         page instead of serially refetching every loaded page. */
       void queryClient.invalidateQueries({
         queryKey: activeSessionsQueryKey({ organizationId, token }),
       });
-      void queryClient.invalidateQueries({
-        queryKey: sessionHistoryQueryKey({ organizationId, token }),
-        refetchType: 'none',
-      });
+      clearSessionHistoryCache(queryClient, { organizationId, token });
 
       captureEvent(CONVERSATION_CREATED_EVENT, { mode: 'agents' });
       setIsSubmitting(false);

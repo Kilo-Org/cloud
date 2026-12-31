@@ -69,6 +69,18 @@ export const activeSessionsQueryKey = ({ organizationId, token }: AgentsQuerySco
 export const sessionHistoryQueryKey = ({ organizationId, token }: AgentsQueryScope) =>
   [AGENTS_QUERY_ROOT, 'session-history', token, organizationId] as const;
 
+/**
+ * Drops only the cached history pages for this scope. Keeping the pages
+ * marked stale would make the next History mount refetch every loaded page
+ * sequentially instead of loading a fresh first page.
+ */
+export const clearSessionHistoryCache = (
+  queryClient: Pick<QueryClient, 'removeQueries'>,
+  scope: AgentsQueryScope
+): void => {
+  queryClient.removeQueries({ queryKey: sessionHistoryQueryKey(scope) });
+};
+
 export const sessionSearchQueryKey = ({ organizationId, token }: AgentsQueryScope, query: string) =>
   [AGENTS_QUERY_ROOT, 'session-search', token, organizationId, query] as const;
 

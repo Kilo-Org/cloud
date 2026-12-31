@@ -170,14 +170,22 @@ const setVirtualWindowStart = (windowStart: number): void => {
 };
 
 describe('new session form', () => {
-  it('invalidates active sessions and marks cached history stale without refetching after cloud creation', async () => {
+  it('invalidates active sessions and drops cached history pages after cloud creation', async () => {
     setupVirtualizerMock();
     prepareSessionMutate.mockReset();
     prepareSessionMutate.mockResolvedValue({ kiloSessionId: 'session-1' });
     repositories = [{ fullName: 'org/repo', id: 1, name: 'repo', private: false }];
     const queryClient = makeQueryClient();
     const historyKey = sessionHistoryQueryKey({ organizationId: null, token: 'token-a' });
+    const otherHistoryKey = sessionHistoryQueryKey({
+      organizationId: 'org-other',
+      token: 'token-a',
+    });
     queryClient.setQueryData(historyKey, {
+      pageParams: [undefined],
+      pages: [{ cliSessions: [], nextCursor: null }],
+    });
+    queryClient.setQueryData(otherHistoryKey, {
       pageParams: [undefined],
       pages: [{ cliSessions: [], nextCursor: null }],
     });
@@ -205,13 +213,12 @@ describe('new session form', () => {
     const invalidatedKeys = invalidateSpy.mock.calls.map(([filters]) => filters?.queryKey);
     expect(invalidatedKeys).toStrictEqual([
       activeSessionsQueryKey({ organizationId: null, token: 'token-a' }),
-      historyKey,
     ]);
-    expect(invalidateSpy).toHaveBeenCalledWith({
-      queryKey: historyKey,
-      refetchType: 'none',
+    expect(queryClient.getQueryData(historyKey)).toBeUndefined();
+    expect(queryClient.getQueryData(otherHistoryKey)).toStrictEqual({
+      pageParams: [undefined],
+      pages: [{ cliSessions: [], nextCursor: null }],
     });
-    expect(queryClient.getQueryState(historyKey)?.isInvalidated).toBe(true);
   });
 
   it('renders a bounded window of repository options and keeps filtering and selection working', async () => {

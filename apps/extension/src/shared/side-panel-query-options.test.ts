@@ -3,6 +3,7 @@ import { QueryClient, QueryObserver } from '@tanstack/react-query';
 import { describe, expect, it, vi } from 'vitest';
 import {
   activeSessionsQueryKey,
+  clearSessionHistoryCache,
   cliInstancesQueryKey,
   createSidePanelQueryClient,
   getAuthValidationQueryKey,
@@ -110,6 +111,24 @@ describe('agents query keys', () => {
     expect(cliInstancesQueryKey(personalFirst)).not.toStrictEqual(
       cliInstancesQueryKey(personalSecond)
     );
+  });
+
+  it('drops only the matching scoped history cache entries', () => {
+    const queryClient = new QueryClient();
+    const targetKey = sessionHistoryQueryKey(personalFirst);
+    const otherTokenKey = sessionHistoryQueryKey(personalSecond);
+    const otherOrgKey = sessionHistoryQueryKey({ organizationId: 'org-123', token: 'token-a' });
+    const activeKey = activeSessionsQueryKey(personalFirst);
+    for (const key of [targetKey, otherTokenKey, otherOrgKey, activeKey]) {
+      queryClient.setQueryData(key, { pages: [] });
+    }
+
+    clearSessionHistoryCache(queryClient, personalFirst);
+
+    expect(queryClient.getQueryData(targetKey)).toBeUndefined();
+    expect(queryClient.getQueryData(otherTokenKey)).toStrictEqual({ pages: [] });
+    expect(queryClient.getQueryData(otherOrgKey)).toStrictEqual({ pages: [] });
+    expect(queryClient.getQueryData(activeKey)).toStrictEqual({ pages: [] });
   });
 
   it('clears the agents namespaces and keeps unrelated cache entries', () => {

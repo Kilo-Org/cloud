@@ -1,4 +1,5 @@
-import { SUPPORT_EMAIL } from '@kilocode/app-shared/support';
+import { SUPPORT_EMAIL, SUPPORT_INSTALL_URLS } from '@kilocode/app-shared/support';
+import { type ParseKeys } from 'i18next';
 import { useTranslation } from 'react-i18next';
 import { View } from 'react-native';
 
@@ -13,6 +14,44 @@ import { Text } from '@/components/ui/text';
 import { openExternalUrl } from '@/lib/external-link';
 import { SCREEN_BODY_CLASS } from '@/lib/layout';
 import { PROFILE_TAB_HREF } from '@/lib/profile-navigation';
+
+const INSTALL_ROWS = [
+  {
+    icon: Monitor,
+    titleKey: 'support.desktop' as ParseKeys,
+    subtitleKey: 'support.desktopSubtitle' as ParseKeys,
+    subtitleNumberOfLines: 2,
+    url: SUPPORT_INSTALL_URLS.desktop,
+  },
+  {
+    icon: Code,
+    titleKey: 'support.vscode' as ParseKeys,
+    subtitleKey: 'support.vscodeSubtitle' as ParseKeys,
+    subtitleNumberOfLines: 2,
+    url: SUPPORT_INSTALL_URLS.vscode,
+  },
+  {
+    icon: Code,
+    titleKey: 'support.jetbrains' as ParseKeys,
+    subtitleKey: 'support.jetbrainsSubtitle' as ParseKeys,
+    subtitleNumberOfLines: 2,
+    url: SUPPORT_INSTALL_URLS.jetbrains,
+  },
+  {
+    icon: Terminal,
+    titleKey: 'agentChat.sessionFilter.platformCli' as ParseKeys,
+    subtitleKey: 'support.cliSubtitle' as ParseKeys,
+    subtitleNumberOfLines: undefined,
+    url: SUPPORT_INSTALL_URLS.cli,
+  },
+  {
+    icon: Globe,
+    titleKey: 'support.allOptions' as ParseKeys,
+    subtitleKey: undefined,
+    subtitleNumberOfLines: undefined,
+    url: SUPPORT_INSTALL_URLS.allOptions,
+  },
+];
 
 /**
  * Support and install options, matching the web SupportCard: a support email
@@ -48,64 +87,19 @@ export function SupportScreen() {
 
         <Section label={t('support.installTitle')}>
           <RowGroup leadingTile>
-            <ConfigureRow
-              icon={Monitor}
-              title={t('support.desktop')}
-              subtitle={t('support.desktopSubtitle')}
-              subtitleNumberOfLines={2}
-              hue="sage"
-              onPress={() => {
-                void openExternalUrl('https://kilo.ai/install#desktop-downloads', {
-                  label: t('support.desktop'),
-                });
-              }}
-            />
-            <ConfigureRow
-              icon={Code}
-              title={t('support.vscode')}
-              subtitle={t('support.vscodeSubtitle')}
-              subtitleNumberOfLines={2}
-              hue="sage"
-              onPress={() => {
-                void openExternalUrl(
-                  'https://marketplace.visualstudio.com/items?itemName=kilocode.kilo-code',
-                  { label: t('support.vscode') }
-                );
-              }}
-            />
-            <ConfigureRow
-              icon={Code}
-              title={t('support.jetbrains')}
-              subtitle={t('support.jetbrainsSubtitle')}
-              subtitleNumberOfLines={2}
-              hue="sage"
-              onPress={() => {
-                void openExternalUrl('https://plugins.jetbrains.com/plugin/28350-kilo-code', {
-                  label: t('support.jetbrains'),
-                });
-              }}
-            />
-            <ConfigureRow
-              icon={Terminal}
-              title={t('agentChat.sessionFilter.platformCli')}
-              subtitle={t('support.cliSubtitle')}
-              hue="sage"
-              onPress={() => {
-                void openExternalUrl('https://kilo.ai/install#cli', {
-                  label: t('agentChat.sessionFilter.platformCli'),
-                });
-              }}
-            />
-            <ConfigureRow
-              icon={Globe}
-              title={t('support.allOptions')}
-              hue="sage"
-              onPress={() => {
-                void openExternalUrl('https://kilo.ai/install', {
-                  label: t('support.allOptions'),
-                });
-              }}
-            />
+            {INSTALL_ROWS.map(row => (
+              <ConfigureRow
+                key={row.titleKey}
+                icon={row.icon}
+                title={t(row.titleKey)}
+                subtitle={row.subtitleKey ? t(row.subtitleKey) : undefined}
+                subtitleNumberOfLines={row.subtitleNumberOfLines}
+                hue="sage"
+                onPress={() => {
+                  void openExternalUrl(row.url, { label: t(row.titleKey) });
+                }}
+              />
+            ))}
           </RowGroup>
         </Section>
       </TabScreenScrollView>

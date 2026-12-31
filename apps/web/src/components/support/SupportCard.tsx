@@ -1,6 +1,6 @@
 'use client';
 
-import { SUPPORT_EMAIL } from '@kilocode/app-shared/support';
+import { SUPPORT_EMAIL, SUPPORT_INSTALL_URLS } from '@kilocode/app-shared/support';
 import { Card, CardContent, CardHeader, CardTitle } from '@/components/ui/card';
 import { Button } from '@/components/ui/button';
 import { OpenInExtensionButton } from '@/components/auth/OpenInExtensionButton';
@@ -73,11 +73,7 @@ export function SupportCard({
           <p className="text-muted-foreground text-sm">{installLead}</p>
           <div className="space-y-2">
             <Button asChild variant={downloadActionVariant} className="h-9 w-full sm:w-auto">
-              <Link
-                href="https://kilo.ai/install#desktop-downloads"
-                target="_blank"
-                rel="noopener noreferrer"
-              >
+              <Link href={SUPPORT_INSTALL_URLS.desktop} target="_blank" rel="noopener noreferrer">
                 <Monitor className="h-4 w-4 shrink-0" />
                 Download Kilo Desktop
               </Link>
@@ -118,11 +114,7 @@ export function SupportCard({
               {normalizedLastUsed === 'vscode' && <LastUsedBadge />}
             </OpenInExtensionButton>
             <Button asChild variant="outline" className="h-9">
-              <Link
-                href="https://plugins.jetbrains.com/plugin/28350-kilo-code"
-                target="_blank"
-                rel="noopener noreferrer"
-              >
+              <Link href={SUPPORT_INSTALL_URLS.jetbrains} target="_blank" rel="noopener noreferrer">
                 <Image
                   src="/logos/idea.svg"
                   alt="JetBrains"
@@ -135,7 +127,7 @@ export function SupportCard({
               </Link>
             </Button>
             <Button asChild variant="outline" className="h-9">
-              <Link href="https://kilo.ai/install#cli" target="_blank" rel="noopener noreferrer">
+              <Link href={SUPPORT_INSTALL_URLS.cli} target="_blank" rel="noopener noreferrer">
                 <Terminal className="h-4 w-4 shrink-0" />
                 <span>CLI</span>
                 {normalizedLastUsed === 'cli' && <LastUsedBadge />}
@@ -143,7 +135,7 @@ export function SupportCard({
             </Button>
           </div>
           <Link
-            href="https://kilo.ai/install"
+            href={SUPPORT_INSTALL_URLS.allOptions}
             target="_blank"
             rel="noopener noreferrer"
             className="text-primary text-sm font-medium hover:underline"

@@ -34,6 +34,7 @@ import {
 } from '@/lib/organizations/onboarding-steps';
 import type { OrganizationRole } from '@kilocode/web-shared/lib/organizations/organization-types';
 import { canManageOrganizationBilling } from '@kilocode/app-shared/organizations';
+import { SUPPORT_INSTALL_URLS } from '@kilocode/app-shared/support';
 import { Alert, AlertDescription, AlertTitle } from '@/components/ui/alert';
 import { Button } from '@/components/ui/button';
 import { Card, CardContent, CardHeader } from '@/components/ui/card';
@@ -872,7 +873,7 @@ function CompletionScreen({
                   </OpenInExtensionButton>
                   <Button asChild variant="outline" className="min-h-control-touch sm:min-h-0">
                     <a
-                      href="https://plugins.jetbrains.com/plugin/28350-kilo-code"
+                      href={SUPPORT_INSTALL_URLS.jetbrains}
                       target="_blank"
                       rel="noopener noreferrer"
                     >
@@ -881,7 +882,7 @@ function CompletionScreen({
                     </a>
                   </Button>
                   <Button asChild variant="outline" className="min-h-control-touch sm:min-h-0">
-                    <a href="https://kilo.ai/install#cli" target="_blank" rel="noopener noreferrer">
+                    <a href={SUPPORT_INSTALL_URLS.cli} target="_blank" rel="noopener noreferrer">
                       <Terminal className="size-4" />
                       Install CLI
                     </a>

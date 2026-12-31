@@ -40,7 +40,6 @@ import {
   type UpdateCustomRouterRequest,
 } from '@kilocode/auto-routing-contracts';
 import { ORGANIZATION_BILLING_ROLES } from '@kilocode/app-shared/organizations';
-import { admitsSsoPolicy, NO_SSO_PROOF } from '@kilocode/app-shared/organizations/sso-policy';
 import { ORGANIZATION_ID_HEADER } from '@kilocode/web-shared/lib/constants';
 import {
   auto_routing_custom_routers,
@@ -72,7 +71,6 @@ import {
   type CustomRouterOwner,
 } from '@kilocode/web-shared/lib/ai-gateway/custom-routers';
 import { db, type DrizzleTransaction } from '@kilocode/web-shared/lib/drizzle';
-import { resolveCachedOrganizationSsoPolicy } from '@kilocode/web-shared/lib/organizations/organization-sso-policy-cache';
 import { requireActiveSubscriptionOrTrial } from '@kilocode/web-shared/lib/organizations/trial-middleware';
 import { getRedisClient } from '@kilocode/web-shared/lib/redis';
 import { autoRoutingCustomRouterBenchmarkLockRedisKey } from '@kilocode/web-shared/lib/redis-keys';
@@ -94,6 +92,10 @@ import { and, eq, sql } from 'drizzle-orm';
 import { NextResponse, type NextRequest } from 'next/server';
 import * as z from 'zod';
 import { buildEligibleCatalog, type EligibleCatalog } from '@/lib/auto-routing-pool-validation';
+import {
+  enforceLegacyHumanBearerOrganizationSso,
+  isLegacyHumanBearerCredential,
+} from '@/lib/organizations/organization-sso-admission';
 
 // The entry bounds count UTF-16 code units while this limit counts UTF-8 bytes, so it carries
 // headroom above the ASCII size of a maximal router.
@@ -297,35 +299,39 @@ async function resolveRequestContext(
     }
     throw error;
   }
-  // Legacy human Kilo API bearer tokens carry neither browser SSO provenance nor a UTS
+  // Legacy human Kilo API credentials carry neither browser SSO provenance nor a UTS
   // interactive grant, so ensureOrganizationAccess returns before evaluating the
   // organization's live SSO policy. Enforce it here, after membership and credential-tenant
   // checks have passed.
-  const isLegacyHumanBearer =
-    access.browserSso === undefined &&
-    auth.userBearerFamily !== 'uts' &&
-    (auth.credential === undefined || auth.credential === 'human_bearer') &&
-    !auth.user.is_bot &&
-    auth.botId === undefined &&
-    auth.cloudAgentAuthority === undefined &&
-    !auth.internalApiUse;
-  if (isLegacyHumanBearer) {
-    let policy: Awaited<ReturnType<typeof resolveCachedOrganizationSsoPolicy>>;
+  if (
+    isLegacyHumanBearerCredential({
+      user: auth.user,
+      credential: auth.credential,
+      userBearerFamily: auth.userBearerFamily,
+      browserSso: access.browserSso,
+      botId: auth.botId,
+      cloudAgentAuthority: auth.cloudAgentAuthority,
+      internalApiUse: auth.internalApiUse,
+    })
+  ) {
     try {
-      policy = await resolveCachedOrganizationSsoPolicy(organizationId);
-    } catch {
-      return NextResponse.json(
-        {
-          error: {
-            code: 'internal_error',
-            message: 'Organization SSO policy is unavailable',
+      await enforceLegacyHumanBearerOrganizationSso(organizationId);
+    } catch (error) {
+      if (error instanceof TRPCError && error.code === 'SERVICE_UNAVAILABLE') {
+        return NextResponse.json(
+          {
+            error: {
+              code: 'internal_error',
+              message: error.message,
+            },
           },
-        },
-        { status: 503 }
-      );
-    }
-    if (!admitsSsoPolicy(policy, NO_SSO_PROOF)) {
-      throw new CustomRouterApiError('forbidden', 'This organization requires SSO sign-in');
+          { status: 503 }
+        );
+      }
+      if (error instanceof TRPCError && error.code === 'FORBIDDEN') {
+        throw new CustomRouterApiError('forbidden', error.message);
+      }
+      throw error;
     }
   }
   return {

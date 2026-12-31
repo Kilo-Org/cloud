@@ -40,6 +40,10 @@ import {
   ensureOrganizationAccess,
 } from '@kilocode/web-shared/routers/organizations/utils';
 import { captureException } from '@sentry/nextjs';
+import {
+  enforceLegacyHumanBearerOrganizationSso,
+  isLegacyHumanBearerCredential,
+} from '@/lib/organizations/organization-sso-admission';
 import { TRPCError } from '@trpc/server';
 import * as z from 'zod';
 import {
@@ -94,6 +98,9 @@ async function resolveOwner(
   assertSignedOrganizationScope(ctx, canonicalOrganizationId);
   if (!canonicalOrganizationId) return { type: 'user', id: ctx.user.id };
   const role = await ensureOrganizationAccess(ctx, canonicalOrganizationId);
+  if (isLegacyHumanBearerCredential(ctx)) {
+    await enforceLegacyHumanBearerOrganizationSso(canonicalOrganizationId);
+  }
   if (action === 'start' && !canManageOrganization(role)) {
     throw new TRPCError({
       code: 'FORBIDDEN',

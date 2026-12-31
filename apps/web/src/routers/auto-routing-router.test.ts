@@ -7,7 +7,12 @@ import {
   type ClientEvalResultUpload,
   type CustomRouterDecideRequest,
 } from '@kilocode/auto-routing-contracts';
-import { auto_routing_custom_routers, type Organization, type User } from '@kilocode/db/schema';
+import {
+  auto_routing_custom_routers,
+  organization_sso_domains,
+  type Organization,
+  type User,
+} from '@kilocode/db/schema';
 import {
   getAutoRoutingClassifierModel,
   getAutoRoutingMode,
@@ -20,6 +25,7 @@ import {
 } from '@kilocode/web-shared/lib/ai-gateway/auto-routing-benchmark-admin-client';
 import { cleanupDbForTest, db } from '@kilocode/web-shared/lib/drizzle';
 import { addUserToOrganization } from '@kilocode/web-shared/lib/organizations/organizations';
+import { invalidateAllOrganizationSsoPolicyCache } from '@kilocode/web-shared/lib/organizations/organization-sso-policy-cache';
 import { requireActiveSubscriptionOrTrial } from '@kilocode/web-shared/lib/organizations/trial-middleware';
 import type { TRPCContext } from '@kilocode/web-shared/lib/trpc/init';
 import { createTestOrganization } from '@kilocode/web-shared/tests/helpers/organization.helper';
@@ -224,6 +230,7 @@ describe('autoRouting router', () => {
   beforeEach(async () => {
     jest.resetAllMocks();
     invalidatePlatformMeasurementsCache();
+    invalidateAllOrganizationSsoPolicyCache();
     user = await insertTestUser();
     mockedStatus.mockResolvedValue({ status: 200, body: { entries: [] } } as never);
     mockedPlatform.mockResolvedValue({
@@ -402,6 +409,81 @@ describe('autoRouting router', () => {
         name: 'Cross tenant',
       })
     ).rejects.toMatchObject({ code: 'FORBIDDEN' });
+  });
+
+  test('enforces organization SSO policy for legacy API credential router and mode calls', async () => {
+    const organization = await createTestOrganization('Legacy SSO Routers', user.id, 0);
+    await db.insert(organization_sso_domains).values({
+      organization_id: organization.id,
+      domain: 'legacy-bearer-routers.example.test',
+    });
+    await insertRouter({ organizationId: organization.id, slug: 'team' });
+    const legacyCredential = {
+      credential: 'human_bearer' as const,
+      authViaToken: true,
+      signedOrganizationId: organization.id,
+    };
+    const caller = callerFor(user, legacyCredential);
+    const cliCaller = cliCallerFor(user, legacyCredential);
+    const organizationId = organization.id;
+    const entry = clientEntry('qwen3:14b');
+
+    const calls = [
+      () => caller.listCustomRouters({ organizationId }),
+      () => caller.getCustomRouter({ scope: 'org', slug: 'team', organizationId }),
+      () =>
+        caller.createCustomRouter({
+          ...routerInput({ scope: 'org', slug: 'another', name: 'Another' }),
+          organizationId,
+        }),
+      () =>
+        caller.updateCustomRouter({
+          scope: 'org',
+          slug: 'team',
+          organizationId,
+          name: 'Renamed',
+        }),
+      () => caller.deleteCustomRouter({ scope: 'org', slug: 'team', organizationId }),
+      () =>
+        caller.registerClientEntry({
+          scope: 'org',
+          slug: 'team',
+          organizationId,
+          entry,
+        }),
+      () =>
+        caller.removeClientEntry({
+          scope: 'org',
+          slug: 'team',
+          organizationId,
+          provider: entry.provider,
+          model: entry.model,
+        }),
+      () => caller.getMode({ organizationId }),
+      () => caller.setMode({ organizationId, mode: 'cheapest' }),
+      () =>
+        cliCaller.customRouterDecide({
+          ...decideInput({ model: 'kilo-auto/custom/org/team' }),
+          organizationId,
+        }),
+      () =>
+        cliCaller.customRouterEvalPlan({
+          organizationId,
+          routerId: ROUTER_ID,
+        }),
+    ];
+
+    for (const call of calls) {
+      await expect(call()).rejects.toMatchObject({
+        code: 'FORBIDDEN',
+        message: 'This organization requires SSO sign-in',
+      });
+    }
+    expect(mockedGetMode).not.toHaveBeenCalled();
+    expect(mockedUpdateMode).not.toHaveBeenCalled();
+    expect(mockedDecide).not.toHaveBeenCalled();
+    expect(mockedEvalPlan).not.toHaveBeenCalled();
+    expect(await db.select().from(auto_routing_custom_routers)).toHaveLength(1);
   });
 
   test('explains a blocked classifier to organization members only', async () => {

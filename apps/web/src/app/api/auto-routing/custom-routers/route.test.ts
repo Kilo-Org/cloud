@@ -2616,7 +2616,7 @@ describe('/api/auto-routing/custom-routers', () => {
     });
   });
 
-  describe('organization SSO policy for legacy human bearers', () => {
+  describe('organization SSO policy for legacy API credentials', () => {
     const ORGANIZATION_ID_HEADER = 'x-kilocode-organizationid';
 
     function signInLegacyBearer(authUser: User, signedOrganizationId?: string) {
@@ -2628,7 +2628,7 @@ describe('/api/auto-routing/custom-routers', () => {
       } as never);
     }
 
-    test('rejects legacy human bearer tokens on SSO-required and misconfigured organizations before reading or mutating routers', async () => {
+    test('rejects legacy API credentials on SSO-required and misconfigured organizations before reading or mutating routers', async () => {
       const organization = await createTestOrganization('SSO enforced routers', user.id, 0);
       const query = `?organizationId=${organization.id.toUpperCase()}`;
       const policies = [
@@ -2708,7 +2708,7 @@ describe('/api/auto-routing/custom-routers', () => {
       expect(mockedRequireActiveSubscription).not.toHaveBeenCalled();
     });
 
-    test('rejects an unbound legacy human bearer selecting an organization by header', async () => {
+    test('rejects an unbound legacy API credential selecting an organization by header', async () => {
       const organization = await createTestOrganization('Header SSO routers', user.id, 0);
       mockedGetUserFromAuth.mockResolvedValue({
         user,
@@ -2751,7 +2751,7 @@ describe('/api/auto-routing/custom-routers', () => {
       expect(mockedRequireActiveSubscription).not.toHaveBeenCalled();
     });
 
-    test('fails closed with 503 when a legacy bearer organization SSO policy cannot be resolved', async () => {
+    test('fails closed with 503 when a legacy API credential organization SSO policy cannot be resolved', async () => {
       const organization = await createTestOrganization('SSO unavailable routers', user.id, 0);
       signInLegacyBearer(user, organization.id);
       mockResolveSsoPolicy.mockRejectedValue(new Error('policy lookup failed'));

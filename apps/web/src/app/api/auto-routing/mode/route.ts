@@ -3,9 +3,6 @@ import {
   AutoRoutingModeResponseSchema,
   type AutoRoutingModeOwnerQuery,
 } from '@kilocode/auto-routing-contracts';
-import { admitsSsoPolicy, NO_SSO_PROOF } from '@kilocode/app-shared/organizations/sso-policy';
-import { resolveCachedOrganizationSsoPolicy } from '@kilocode/web-shared/lib/organizations/organization-sso-policy-cache';
-import { TRPCError } from '@trpc/server';
 import { NextResponse, type NextRequest } from 'next/server';
 import * as z from 'zod';
 import {
@@ -13,6 +10,10 @@ import {
   updateAutoRoutingMode,
 } from '@kilocode/web-shared/lib/ai-gateway/auto-routing-admin-client';
 import { BoundedJsonTooLargeError, readBoundedJson } from '@/lib/auth/bounded-json';
+import {
+  enforceLegacyHumanBearerOrganizationSso,
+  isLegacyHumanBearerCredential,
+} from '@/lib/organizations/organization-sso-admission';
 import { getUserFromAuth } from '@kilocode/web-shared/lib/user/server';
 import {
   KILO_API_UTS_SCOPES,
@@ -111,30 +112,18 @@ async function resolveOwner(
     // interactive grant, so ensureOrganizationAccess returns before evaluating the
     // organization's live SSO policy. Enforce it here, after membership and credential-tenant
     // checks have passed.
-    const isLegacyHumanBearer =
-      access.browserSso === undefined &&
-      auth.userBearerFamily !== 'uts' &&
-      (auth.credential === undefined || auth.credential === 'human_bearer') &&
-      !auth.user.is_bot &&
-      auth.botId === undefined &&
-      auth.cloudAgentAuthority === undefined &&
-      !auth.internalApiUse;
-    if (isLegacyHumanBearer) {
-      let policy: Awaited<ReturnType<typeof resolveCachedOrganizationSsoPolicy>>;
-      try {
-        policy = await resolveCachedOrganizationSsoPolicy(trustedOrganizationId.toLowerCase());
-      } catch {
-        throw new TRPCError({
-          code: 'SERVICE_UNAVAILABLE',
-          message: 'Organization SSO policy is unavailable',
-        });
-      }
-      if (!admitsSsoPolicy(policy, NO_SSO_PROOF)) {
-        throw new TRPCError({
-          code: 'FORBIDDEN',
-          message: 'This organization requires SSO sign-in',
-        });
-      }
+    if (
+      isLegacyHumanBearerCredential({
+        user: auth.user,
+        credential: auth.credential,
+        userBearerFamily: auth.userBearerFamily,
+        browserSso: access.browserSso,
+        botId: auth.botId,
+        cloudAgentAuthority: auth.cloudAgentAuthority,
+        internalApiUse: auth.internalApiUse,
+      })
+    ) {
+      await enforceLegacyHumanBearerOrganizationSso(trustedOrganizationId.toLowerCase());
     }
   } catch (error) {
     const response = trpcErrorResponse(error);

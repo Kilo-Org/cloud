@@ -10,6 +10,7 @@ import {
   resolveEffectiveOrganizationSsoPolicies,
   resolveEffectiveOrganizationSsoPolicy,
 } from '@kilocode/web-shared/lib/organizations/organization-sso-policy';
+import { resolveCachedOrganizationSsoPolicy } from '@kilocode/web-shared/lib/organizations/organization-sso-policy-cache';
 import { TRPCError } from '@trpc/server';
 import { NextResponse } from 'next/server';
 
@@ -53,6 +54,58 @@ export function browserSsoProofFromAuth(auth: BrowserSessionSsoAuth): SsoProof {
     kiloSourceOrganizationId: auth.ssoSourceOrganizationId,
     workosOrganizationId: auth.browserSessionSsoOrganization,
   });
+}
+
+/** Sign-in facts needed to identify a legacy human API credential. */
+export type LegacyHumanBearerContext = {
+  user: { is_bot: boolean };
+  credential?: string;
+  userBearerFamily?: 'uts';
+  browserSso?: { ssoOrganizationId?: string; workosOrganizationId?: string };
+  botId?: string;
+  cloudAgentAuthority?: unknown;
+  internalApiUse?: boolean;
+};
+
+/**
+ * Whether the request authenticated with a legacy human Kilo API credential. Such credentials
+ * carry neither browser-session SSO provenance nor a UTS grant, so organization admission
+ * skips their live SSO policy unless the route enforces it explicitly.
+ */
+export function isLegacyHumanBearerCredential(ctx: LegacyHumanBearerContext): boolean {
+  return (
+    ctx.browserSso === undefined &&
+    ctx.userBearerFamily !== 'uts' &&
+    (ctx.credential === undefined || ctx.credential === 'human_bearer') &&
+    !ctx.user.is_bot &&
+    ctx.botId === undefined &&
+    ctx.cloudAgentAuthority === undefined &&
+    !ctx.internalApiUse
+  );
+}
+
+/**
+ * Applies the organization's live SSO policy to a legacy human API credential. Fails closed
+ * when the policy cannot be read.
+ */
+export async function enforceLegacyHumanBearerOrganizationSso(
+  organizationId: string
+): Promise<void> {
+  let policy: EffectiveOrganizationSsoPolicy;
+  try {
+    policy = await resolveCachedOrganizationSsoPolicy(organizationId);
+  } catch {
+    throw new TRPCError({
+      code: 'SERVICE_UNAVAILABLE',
+      message: ORGANIZATION_SSO_UNAVAILABLE_MESSAGE,
+    });
+  }
+  if (!admitsSsoPolicy(policy, NO_SSO_PROOF)) {
+    throw new TRPCError({
+      code: 'FORBIDDEN',
+      message: 'This organization requires SSO sign-in',
+    });
+  }
 }
 
 /** The caller's verified SSO provenance, as the SSO policy admits it. */

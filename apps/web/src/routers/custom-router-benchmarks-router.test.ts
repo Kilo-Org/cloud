@@ -8,6 +8,7 @@ import {
 import {
   auto_routing_custom_routers,
   organization_memberships,
+  organization_sso_domains,
   type User,
 } from '@kilocode/db/schema';
 import {
@@ -20,6 +21,7 @@ import {
   startPaidBenchmark,
 } from '@kilocode/web-shared/lib/ai-gateway/auto-routing-benchmark-admin-client';
 import { cleanupDbForTest, db } from '@kilocode/web-shared/lib/drizzle';
+import { invalidateAllOrganizationSsoPolicyCache } from '@kilocode/web-shared/lib/organizations/organization-sso-policy-cache';
 import { createTestOrganization } from '@kilocode/web-shared/tests/helpers/organization.helper';
 import { insertTestUser } from '@kilocode/web-shared/tests/helpers/user.helper';
 import { eq, sql } from 'drizzle-orm';
@@ -222,6 +224,7 @@ describe('customRouterBenchmarks', () => {
 
   beforeEach(async () => {
     jest.resetAllMocks();
+    invalidateAllOrganizationSsoPolicyCache();
     user = await insertTestUser();
     mockGetRedisClient.mockRejectedValue(new Error('Redis is unavailable in tests'));
     mockedQuote.mockResolvedValue({ ok: true, body: { status: 'empty' } });
@@ -623,6 +626,49 @@ describe('customRouterBenchmarks', () => {
     expect(personalRow.owned_by_user_id).toBe(user.id);
     expect(organizationRow.owned_by_organization_id).toBe(organization.id);
     expect(otherRow.owned_by_organization_id).toBe(otherOrganization.id);
+  });
+
+  test('enforces organization SSO policy for legacy API credential benchmark calls', async () => {
+    const organization = await createTestOrganization('Legacy SSO Benchmarks', user.id, 0);
+    await db.insert(organization_sso_domains).values({
+      organization_id: organization.id,
+      domain: 'legacy-bearer-benchmarks.example.test',
+    });
+    await createRouter({ organizationId: organization.id, slug: 'team' });
+    const caller = await createScopedCallerForUser(user.id, {
+      signedOrganizationId: organization.id,
+    });
+    const organizationId = organization.id;
+
+    const calls = [
+      () => caller.customRouterBenchmarks.table({ slug: 'team', organizationId }),
+      () =>
+        caller.customRouterBenchmarks.blockedModels({
+          organizationId,
+          models: [SONNET],
+          baseRouter: 'efficient',
+        }),
+      () => caller.customRouterBenchmarks.quote({ slug: 'team', organizationId }),
+      () => caller.customRouterBenchmarks.progress({ slug: 'team', organizationId }),
+      () =>
+        caller.customRouterBenchmarks.pause({
+          slug: 'team',
+          organizationId,
+          requestId: REQUEST_ID,
+        }),
+    ];
+
+    for (const call of calls) {
+      await expect(call()).rejects.toMatchObject({
+        code: 'FORBIDDEN',
+        message: 'This organization requires SSO sign-in',
+      });
+    }
+    expect(mockedTable).not.toHaveBeenCalled();
+    expect(mockedBlocked).not.toHaveBeenCalled();
+    expect(mockedQuote).not.toHaveBeenCalled();
+    expect(mockedProgress).not.toHaveBeenCalled();
+    expect(mockedPause).not.toHaveBeenCalled();
   });
 
   test('rejects organization scope for a personal-only credential and keeps personal calls', async () => {

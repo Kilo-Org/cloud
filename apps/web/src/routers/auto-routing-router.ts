@@ -60,6 +60,10 @@ import { TRPCError } from '@trpc/server';
 import * as z from 'zod';
 import { generateApiToken, TOKEN_EXPIRY } from '@/lib/auth/kilo-token-signing';
 import {
+  enforceLegacyHumanBearerOrganizationSso,
+  isLegacyHumanBearerCredential,
+} from '@/lib/organizations/organization-sso-admission';
+import {
   customRouterDecideWithWorker,
   customRouterEvalCaseWithWorker,
   customRouterEvalPlanWithWorker,
@@ -218,6 +222,9 @@ async function resolveCustomRouterContext(
       access === 'write'
         ? await ensureOrganizationAccess(ctx, canonicalOrganizationId, ORGANIZATION_BILLING_ROLES)
         : await ensureOrganizationAccess(ctx, canonicalOrganizationId);
+    if (isLegacyHumanBearerCredential(ctx)) {
+      await enforceLegacyHumanBearerOrganizationSso(canonicalOrganizationId);
+    }
     organization = {
       id: canonicalOrganizationId,
       canEdit: access === 'write' || canManageOrganizationBilling(role),
@@ -254,6 +261,9 @@ async function resolveCustomRouterCliCaller(
     } else {
       await ensureOrganizationAccess(ctx, canonicalOrganizationId);
     }
+    if (isLegacyHumanBearerCredential(ctx)) {
+      await enforceLegacyHumanBearerOrganizationSso(canonicalOrganizationId);
+    }
   }
   // The Worker custom-router routes accept only a Worker UTS scope or a legacy Kilo
   // token carrying the user's pepper; a web tRPC UTS or MCP token (`kilo-api`
@@ -280,6 +290,9 @@ async function resolveModeOwner(
     await ensureOrganizationAccess(ctx, canonicalOrganizationId, ORGANIZATION_BILLING_ROLES);
   } else {
     await ensureOrganizationAccess(ctx, canonicalOrganizationId);
+  }
+  if (isLegacyHumanBearerCredential(ctx)) {
+    await enforceLegacyHumanBearerOrganizationSso(canonicalOrganizationId);
   }
   return { ownerType: 'org', ownerId: canonicalOrganizationId };
 }

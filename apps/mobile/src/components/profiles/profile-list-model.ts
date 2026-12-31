@@ -10,6 +10,8 @@
 
 import { type TFunction } from 'i18next';
 
+import { isEffectiveProfileSelectorDefault } from '@kilocode/app-shared/agent-profile';
+
 import {
   formatProfileCountItems,
   type ProfileCountCounts,
@@ -17,11 +19,6 @@ import {
 } from '@/lib/profile-count-labels';
 
 export type ProfileSectionKey = 'organization' | 'personal';
-
-export type ProfileDefaultSource = {
-  id: string;
-  isDefault: boolean;
-};
 
 export type ProfileSection<TProfile> = {
   key: ProfileSectionKey;
@@ -117,22 +114,6 @@ export function buildProfileSections<TProfile>({
   return sections;
 }
 
-/**
- * Whether `profile` is the profile a session would auto-load.
- *
- * `effectiveDefaultId` is already resolved by the server
- * (`agent-profiles-router.ts` `listCombined`: personal default wins over org
- * default) or by `useAgentProfileList` for a personal context. When it is null
- * no default is resolved, so fall back to the profile's own flag — the same
- * rule the web list uses for a personal context.
- */
-export function isEffectiveDefault(
-  profile: ProfileDefaultSource,
-  effectiveDefaultId: string | null
-): boolean {
-  return effectiveDefaultId === null ? profile.isDefault : profile.id === effectiveDefaultId;
-}
-
 function rowPosition(index: number, count: number): ProfileListRowPosition {
   if (count === 1) {
     return 'only';
@@ -176,11 +157,14 @@ function profileAccessibilityLabel({
  */
 export function buildProfileListItems<TProfile extends ProfileListRowSource>({
   sections,
+  organizationId,
   effectiveDefaultId,
   t,
   ownerLabel,
 }: Readonly<{
   sections: readonly ProfileSection<TProfile>[];
+  /** The organization scope; `undefined` is a personal context. */
+  organizationId: string | undefined;
   effectiveDefaultId: string | null;
   t: TFunction;
   ownerLabel: (owner: ProfileSectionKey) => string;
@@ -199,7 +183,11 @@ export function buildProfileListItems<TProfile extends ProfileListRowSource>({
       }
       for (const [index, profile] of section.profiles.entries()) {
         const subtitle = formatProfileCountItems(t, profileCountItems(profile)).join(' · ');
-        const isDefault = isEffectiveDefault(profile, effectiveDefaultId);
+        const isDefault = isEffectiveProfileSelectorDefault(
+          profile,
+          organizationId,
+          effectiveDefaultId
+        );
         items.push({
           kind: 'profile',
           key: `profile:${profile.id}`,

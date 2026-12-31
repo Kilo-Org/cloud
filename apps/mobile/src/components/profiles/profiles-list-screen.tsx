@@ -144,8 +144,9 @@ export function ProfilesListScreen({
   const ownerLabel = useProfileOwnerLabel();
   const colors = useThemeColors();
   const { frameStyle, measureFrame } = useTabScreenFrame();
-  const { organizationId, isLoaded } = useOrganization();
-  const isOrgContext = organizationId != null;
+  const { organizationId: storedOrganizationId, isLoaded } = useOrganization();
+  const organizationId = storedOrganizationId ?? undefined;
+  const isOrgContext = organizationId !== undefined;
   const {
     orgProfiles,
     personalProfiles,
@@ -155,7 +156,7 @@ export function ProfilesListScreen({
     error,
     isRefetching,
     refetch,
-  } = useAgentProfileList(organizationId ?? undefined, { enabled: isLoaded });
+  } = useAgentProfileList(organizationId, { enabled: isLoaded });
   // Reactive: a connectivity commit re-renders the error variant selection.
   const committedConnectivity = useCommittedConnectivityStatus();
   // An access outcome is terminal: naming it keeps the screen from reporting a
@@ -170,8 +171,8 @@ export function ProfilesListScreen({
     [orgProfiles, personalProfiles, isOrgContext]
   );
   const items = useMemo(
-    () => buildProfileListItems({ sections, effectiveDefaultId, t, ownerLabel }),
-    [sections, effectiveDefaultId, t, ownerLabel]
+    () => buildProfileListItems({ sections, organizationId, effectiveDefaultId, t, ownerLabel }),
+    [sections, organizationId, effectiveDefaultId, t, ownerLabel]
   );
   // Wait for the stored organization before choosing the list context, so a
   // personal list never flashes before the organization list.
@@ -206,7 +207,7 @@ export function ProfilesListScreen({
    * `openedFrom`, which is what opts a caller out of that repair.
    */
   const openRepoBindings = useCallback(() => {
-    router.push(getRepoBindingsPath({ organizationId: organizationId ?? undefined, stack }));
+    router.push(getRepoBindingsPath({ organizationId, stack }));
   }, [router, organizationId, stack]);
 
   const renderItem = useCallback(

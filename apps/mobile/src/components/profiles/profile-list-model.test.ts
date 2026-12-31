@@ -4,7 +4,6 @@ import { describe, expect, it } from 'vitest';
 import {
   buildProfileListItems,
   buildProfileSections,
-  isEffectiveDefault,
 } from '@/components/profiles/profile-list-model';
 
 type TestProfile = {
@@ -112,26 +111,81 @@ describe('buildProfileSections', () => {
   });
 });
 
-describe('isEffectiveDefault', () => {
-  it('marks only the profile that matches the resolved effective default', () => {
-    expect(isEffectiveDefault(personalProfile, 'personal-profile')).toBe(true);
-    expect(isEffectiveDefault(orgProfile, 'personal-profile')).toBe(false);
+describe('effective-default marking', () => {
+  it('does not mark an organization profile flagged isDefault when no effective default is resolved', () => {
+    const orgDefault = profile({ id: 'org-default', name: 'Org default', isDefault: true });
+    const sections = buildProfileSections({
+      orgProfiles: [orgDefault],
+      personalProfiles: [],
+      isOrgContext: true,
+    });
+
+    const items = buildProfileListItems({
+      sections,
+      organizationId: 'org-1',
+      effectiveDefaultId: null,
+      t,
+      ownerLabel,
+    });
+
+    const row = items.find(item => item.kind === 'profile');
+    expect(row).toMatchObject({
+      isDefault: false,
+      accessibilityLabel: 'Org default, Opens the profile',
+    });
   });
 
-  it('lets a personal default win over an org default', () => {
-    // The server resolves `effectiveDefaultId` as personal default ?? org
-    // default; both profiles carry `isDefault` locally.
-    const orgDefault = profile({ id: 'org-default', isDefault: true });
-    const personalDefault = profile({ id: 'personal-default', isDefault: true });
-    const effectiveDefaultId = personalDefault.id;
+  it('marks the organization profile matching the resolved effective default', () => {
+    const orgDefault = profile({ id: 'org-default', name: 'Org default', isDefault: true });
+    const personalDefault = profile({
+      id: 'personal-default',
+      name: 'Personal default',
+      isDefault: true,
+    });
+    const sections = buildProfileSections({
+      orgProfiles: [orgDefault],
+      personalProfiles: [personalDefault],
+      isOrgContext: true,
+    });
 
-    expect(isEffectiveDefault(personalDefault, effectiveDefaultId)).toBe(true);
-    expect(isEffectiveDefault(orgDefault, effectiveDefaultId)).toBe(false);
+    const items = buildProfileListItems({
+      sections,
+      organizationId: 'org-1',
+      effectiveDefaultId: personalDefault.id,
+      t,
+      ownerLabel,
+    });
+
+    const rows = items.filter(item => item.kind === 'profile');
+    expect(rows.map(row => [row.profile.id, row.isDefault])).toEqual([
+      ['org-default', false],
+      ['personal-default', true],
+    ]);
   });
 
-  it('falls back to the profile flag when no default is resolved', () => {
-    expect(isEffectiveDefault(profile({ id: 'a', isDefault: true }), null)).toBe(true);
-    expect(isEffectiveDefault(profile({ id: 'b' }), null)).toBe(false);
+  it('resolves personal-context defaults from the profile flag', () => {
+    const sections = buildProfileSections({
+      orgProfiles: [],
+      personalProfiles: [
+        profile({ id: 'a', name: 'A', isDefault: true }),
+        profile({ id: 'b', name: 'B' }),
+      ],
+      isOrgContext: false,
+    });
+
+    const items = buildProfileListItems({
+      sections,
+      organizationId: undefined,
+      effectiveDefaultId: null,
+      t,
+      ownerLabel,
+    });
+
+    const rows = items.filter(item => item.kind === 'profile');
+    expect(rows.map(row => [row.profile.id, row.isDefault])).toEqual([
+      ['a', true],
+      ['b', false],
+    ]);
   });
 });
 
@@ -161,6 +215,7 @@ describe('buildProfileListItems', () => {
 
     const items = buildProfileListItems({
       sections,
+      organizationId: 'org-1',
       effectiveDefaultId: personalFirst.id,
       t,
       ownerLabel,
@@ -232,6 +287,7 @@ describe('buildProfileListItems', () => {
 
     const items = buildProfileListItems({
       sections,
+      organizationId: undefined,
       effectiveDefaultId: null,
       t,
       ownerLabel,
@@ -258,6 +314,7 @@ describe('buildProfileListItems', () => {
 
     const items = buildProfileListItems({
       sections: [],
+      organizationId: undefined,
       effectiveDefaultId: null,
       t: countingTranslate,
       ownerLabel: () => {
@@ -289,6 +346,7 @@ describe('buildProfileListItems', () => {
 
     const items = buildProfileListItems({
       sections,
+      organizationId: undefined,
       effectiveDefaultId: null,
       t: countingTranslate,
       ownerLabel,

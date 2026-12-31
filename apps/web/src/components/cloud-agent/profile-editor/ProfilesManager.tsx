@@ -19,6 +19,7 @@ import {
 } from '@/hooks/useCloudAgentProfiles';
 import { ProfileDetailPane } from './ProfileDetailPane';
 import { TRPCClientError } from '@trpc/client';
+import { isEffectiveProfileSelectorDefault } from '@kilocode/app-shared/agent-profile';
 
 type ProfilesManagerProps = {
   owner: ProfileOwnerType;
@@ -142,7 +143,11 @@ export function ProfilesManager({
   };
 
   const isEffectiveDefault = (profile: ProfileMetadataWithOwner) =>
-    organizationId ? profile.id === effectiveDefaultId : profile.isDefault;
+    isEffectiveProfileSelectorDefault(
+      profile,
+      organizationId || undefined,
+      effectiveDefaultId ?? null
+    );
 
   return (
     <div className="flex min-h-0 flex-1 flex-col md:flex-row">

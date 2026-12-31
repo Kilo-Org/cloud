@@ -79,6 +79,9 @@
               "type": "null"
             }
           ]
+        },
+        "timeZone": {
+          "type": "string"
         }
       },
       "required": [
@@ -88,9 +91,10 @@
     "tags": [
       "activesessions",
       "widgetsnapshot",
-      "organizationid"
+      "organizationid",
+      "timezone"
     ],
-    "searchBlob": "activeSessions.widgetSnapshot Get the home widget snapshot of active agents and sessions for the current user, optionally scoped to an organization, for rendering a glanceable dashboard widget. Use this to fetch the widget's data payload. activesessions widgetsnapshot organizationid organizationId"
+    "searchBlob": "activeSessions.widgetSnapshot Get the home widget snapshot of active agents and sessions for the current user, optionally scoped to an organization, for rendering a glanceable dashboard widget. Use this to fetch the widget's data payload. activesessions widgetsnapshot organizationid timezone organizationId timeZone"
   },
   "agentBriefing.dismiss": {
     "path": "agentBriefing.dismiss",

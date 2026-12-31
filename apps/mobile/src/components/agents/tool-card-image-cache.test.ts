@@ -12,6 +12,8 @@ import {
   getToolCardImageUri,
   isToolCardImagePending,
   MAX_CACHED_ATTACHMENTS,
+  toolAttachmentCacheKey,
+  toolAttachmentKindForMime,
   useToolCardImageUri,
 } from '@/components/agents/tool-card-image-cache';
 import { stripDataUrlBase64Prefix } from '@/lib/base64-data-url';
@@ -188,6 +190,24 @@ function mockTempWrite(write: () => Promise<void>): void {
     return existing;
   });
 }
+
+describe('toolAttachmentKindForMime', () => {
+  it('classifies image mimes separately from file mimes', () => {
+    expect(toolAttachmentKindForMime('image/png')).toBe('image');
+    expect(toolAttachmentKindForMime('application/pdf')).toBe('file');
+    expect(toolAttachmentKindForMime('text/plain')).toBe('file');
+  });
+});
+
+describe('toolAttachmentCacheKey', () => {
+  it('keeps the legacy bare part id for images and namespaces files', () => {
+    expect(toolAttachmentCacheKey('part-1', 'image')).toBe('part-1');
+    expect(toolAttachmentCacheKey('part-1', 'file')).toBe('file\0part-1');
+    expect(toolAttachmentCacheKey('part-1', 'file')).not.toBe(
+      toolAttachmentCacheKey('part-1', 'image')
+    );
+  });
+});
 
 describe('extensionForImageMime', () => {
   it('maps png and jpeg, and passes other subtypes through', () => {

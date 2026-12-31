@@ -5,6 +5,65 @@ import FoundationModels
 import ImageIO
 import os
 
+// Stable status and reason codes shared with the TypeScript contract.
+private enum AppleModelStatus {
+  static let available = "available"
+  static let unavailable = "unavailable"
+  static let downloadable = "downloadable"
+  static let downloading = "downloading"
+}
+
+private enum AppleModelReason {
+  static let aicoreIncompatible = "aicore_incompatible"
+  static let appleIntelligenceDisabled = "apple_intelligence_disabled"
+  static let backgroundUseBlocked = "background_use_blocked"
+  static let batteryQuotaExceeded = "battery_quota_exceeded"
+  static let busy = "busy"
+  static let cancelled = "cancelled"
+  static let checkFailed = "check_failed"
+  static let contextExceeded = "context_exceeded"
+  static let contextWindowExceeded = "context_window_exceeded"
+  static let deviceNotEligible = "device_not_eligible"
+  static let downloadIncomplete = "download_incomplete"
+  static let emptyResponse = "empty_response"
+  static let generationFailed = "generation_failed"
+  static let generationStopped = "generation_stopped"
+  static let guardrailViolation = "guardrail_violation"
+  static let imagesUnsupported = "images_unsupported"
+  static let incompleteResponse = "incomplete_response"
+  static let insufficientStorage = "insufficient_storage"
+  static let invalidImage = "invalid_image"
+  static let invalidMaxTokens = "invalid_max_tokens"
+  static let invalidRequest = "invalid_request"
+  static let invalidResponse = "invalid_response"
+  static let missingTerminalEvent = "missing_terminal_event"
+  static let modelDownloadRequired = "model_download_required"
+  static let modelDownloading = "model_downloading"
+  static let modelNotReady = "model_not_ready"
+  static let modelUnavailable = "model_unavailable"
+  static let modelsUnreadable = "models_unreadable"
+  static let nonAppendOnlyStream = "non_append_only_stream"
+  static let providerError = "provider_error"
+  static let rateLimited = "rate_limited"
+  static let refusal = "refusal"
+  static let released = "released"
+  static let requestProcessingFailed = "request_processing_failed"
+  static let requestTooSmall = "request_too_small"
+  static let responseProcessingFailed = "response_processing_failed"
+  static let systemUpdateRequired = "system_update_required"
+  static let timeout = "timeout"
+  static let tokenCountUnavailable = "token_count_unavailable"
+  static let tokenGenerationFailed = "token_generation_failed"
+  static let tooManyImages = "too_many_images"
+  static let toolCallUnmatched = "tool_call_unmatched"
+  static let toolRoundMissing = "tool_round_missing"
+  static let toolsClosed = "tools_closed"
+  static let toolsRefused = "tools_refused"
+  static let unsupportedLanguage = "unsupported_language"
+  static let unsupportedOs = "unsupported_os"
+  static let unsupportedSchema = "unsupported_schema"
+}
+
 // Records are decoded once by Expo and never mutated after crossing into the
 // engine actor. No transcript, session, or generated text is stored: a request
 // lives only until its answer ends. A request that calls tools stays open while
@@ -192,9 +251,10 @@ private actor AppleModelEngine {
   func availability() -> [String: Any] {
     guard #available(iOS 26.0, *) else {
       return [
-        "status": "unavailable", "reason": "unsupported_os", "modelId": modelId,
-        "contextWindow": 0, "maxOutputTokens": 0, "systemInstructions": false,
-        "tokenCounting": false, "tools": false, "accounting": true,
+        "status": AppleModelStatus.unavailable, "reason": AppleModelReason.unsupportedOs,
+        "modelId": modelId, "contextWindow": 0, "maxOutputTokens": 0,
+        "systemInstructions": false, "tokenCounting": false, "images": false,
+        "tools": false, "accounting": true,
       ]
     }
     let model = SystemLanguageModel.default
@@ -202,8 +262,8 @@ private actor AppleModelEngine {
     let contextSize = Self.contextSize(model)
     // Tool calling is part of every Foundation Models release (the Tool protocol, iOS 26).
     var result: [String: Any] = [
-      "status": reason == nil ? "available" : "unavailable", "modelId": modelId,
-      "contextWindow": contextSize,
+      "status": reason == nil ? AppleModelStatus.available : AppleModelStatus.unavailable,
+      "modelId": modelId, "contextWindow": contextSize,
       "maxOutputTokens": AppleModelBudget.outputCeiling(contextSize: contextSize),
       "systemInstructions": true, "tokenCounting": false,
       "images": Self.readsImages(model), "tools": true, "accounting": true,
@@ -216,7 +276,7 @@ private actor AppleModelEngine {
   func countTokens(_ request: AppleModelRequest) async throws -> Int {
     do {
       guard #available(iOS 26.4, *) else {
-        throw AppleModelFailure(reason: "token_count_unavailable")
+        throw AppleModelFailure(reason: AppleModelReason.tokenCountUnavailable)
       }
       let model = SystemLanguageModel.default
       if let reason = Self.unavailableReason(model) { throw AppleModelFailure(reason: reason) }
@@ -248,8 +308,10 @@ private actor AppleModelEngine {
          open.announced, open.results == nil {
         await stop(current)
       }
-      guard active == nil else { throw AppleModelFailure(reason: "busy") }
-      guard #available(iOS 26.0, *) else { throw AppleModelFailure(reason: "unsupported_os") }
+      guard active == nil else { throw AppleModelFailure(reason: AppleModelReason.busy) }
+      guard #available(iOS 26.0, *) else {
+        throw AppleModelFailure(reason: AppleModelReason.unsupportedOs)
+      }
       let model = SystemLanguageModel.default
       if let reason = Self.unavailableReason(model) { throw AppleModelFailure(reason: reason) }
       try Self.validate(request, model: model, promptLast: true)
@@ -279,12 +341,12 @@ private actor AppleModelEngine {
   func resume(_ id: String, results: [AppleToolResult]) throws {
     guard let current = active, current.id == id, var open = round,
           open.token == current.token, open.results == nil else {
-      throw AppleModelFailure(reason: "tool_round_missing")
+      throw AppleModelFailure(reason: AppleModelReason.toolRoundMissing)
     }
     var bodies: [String: String] = [:]
     for result in results { bodies[result.callId] = result.body }
     guard open.calls.allSatisfy({ bodies[$0.id] != nil }) else {
-      throw AppleModelFailure(reason: "invalid_request")
+      throw AppleModelFailure(reason: AppleModelReason.invalidRequest)
     }
     let waiting = open.waiting
     open.results = bodies
@@ -513,12 +575,12 @@ private actor AppleModelEngine {
       throw CancellationError()
     }
     if retry.replaying {
-      throw AppleModelFailure(reason: "tools_closed")
+      throw AppleModelFailure(reason: AppleModelReason.toolsClosed)
     }
     // The session records the turn's calls before it runs them. A call that
     // is not in the newest entry cannot be named to JavaScript.
     guard let entry = newestCalls(in: reference) else {
-      throw AppleModelFailure(reason: "tool_call_unmatched")
+      throw AppleModelFailure(reason: AppleModelReason.toolCallUnmatched)
     }
     if round?.token != token || round?.entryID != entry.id {
       round = ToolRound(token: token, entryID: entry.id, calls: entry.calls)
@@ -540,7 +602,7 @@ private actor AppleModelEngine {
       recordToolRound(entry.calls)
     }
     guard let open = round, let call = open.index.claim(name: name, arguments: arguments) else {
-      throw AppleModelFailure(reason: "tool_call_unmatched")
+      throw AppleModelFailure(reason: AppleModelReason.toolCallUnmatched)
     }
     if let body = open.results?[call.id] { return body }
     return try await withTaskCancellationHandler {
@@ -629,7 +691,7 @@ private actor AppleModelEngine {
           // Compare UTF-8 rather than grapheme counts: a later snapshot may add a
           // combining mark to the previous snapshot's final displayed character.
           guard let delta = AppleModelStreamDelta.appendOnlyDelta(from: output, to: next) else {
-            throw AppleModelFailure(reason: "non_append_only_stream")
+            throw AppleModelFailure(reason: AppleModelReason.nonAppendOnlyStream)
           }
           output = next
           if !delta.isEmpty {
@@ -638,7 +700,7 @@ private actor AppleModelEngine {
           }
         }
         guard !output.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty else {
-          throw AppleModelFailure(reason: "empty_response")
+          throw AppleModelFailure(reason: AppleModelReason.emptyResponse)
         }
         break
       } catch {
@@ -657,7 +719,7 @@ private actor AppleModelEngine {
         // at resume, before any continuation returned them to Foundation Models.
         var restored = try Self.entries(request, tools: [])
         guard case .prompt(let question) = restored.removeLast() else {
-          throw AppleModelFailure(reason: "invalid_request")
+          throw AppleModelFailure(reason: AppleModelReason.invalidRequest)
         }
         let results = retry.completedRounds.flatMap { calls in
           calls.map { ["tool": $0.name, "arguments": $0.arguments, "output": $0.body] }
@@ -751,7 +813,7 @@ private actor AppleModelEngine {
     }
     guard let limit = AppleModelBudget.responseLimit(
       requested: request.maxTokens, contextSize: contextSize(model), inputTokens: inputTokens
-    ) else { throw AppleModelFailure(reason: "context_window_exceeded") }
+    ) else { throw AppleModelFailure(reason: AppleModelReason.contextWindowExceeded) }
     return AppleModelResponseLimit(tokens: limit, counted: counted)
   }
 
@@ -767,10 +829,10 @@ private actor AppleModelEngine {
           !promptLast || request.messages.last?.role == "user",
           request.messages.allSatisfy({ roles.contains($0.role) }),
           request.messages.allSatisfy({ $0.role == "user" || $0.images.isEmpty }) else {
-      throw AppleModelFailure(reason: "invalid_request")
+      throw AppleModelFailure(reason: AppleModelReason.invalidRequest)
     }
     if !readsImages(model), request.messages.contains(where: { !$0.images.isEmpty }) {
-      throw AppleModelFailure(reason: "images_unsupported")
+      throw AppleModelFailure(reason: AppleModelReason.imagesUnsupported)
     }
   }
 
@@ -857,7 +919,7 @@ private actor AppleModelEngine {
         guard image.media.hasPrefix("image/"), let data = Data(base64Encoded: image.data),
               let source = CGImageSourceCreateWithData(data as CFData, nil),
               let cgImage = CGImageSourceCreateImageAtIndex(source, 0, nil) else {
-          throw AppleModelFailure(reason: "invalid_image")
+          throw AppleModelFailure(reason: AppleModelReason.invalidImage)
         }
         let properties = CGImageSourceCopyPropertiesAtIndex(source, 0, nil) as? [CFString: Any]
         let orientation = (properties?[kCGImagePropertyOrientation] as? UInt32)
@@ -906,40 +968,40 @@ private actor AppleModelEngine {
     case .available: return nil
     case .unavailable(let reason):
       switch reason {
-      case .deviceNotEligible: return "device_not_eligible"
-      case .appleIntelligenceNotEnabled: return "apple_intelligence_disabled"
-      case .modelNotReady: return "model_not_ready"
-      @unknown default: return "model_unavailable"
+      case .deviceNotEligible: return AppleModelReason.deviceNotEligible
+      case .appleIntelligenceNotEnabled: return AppleModelReason.appleIntelligenceDisabled
+      case .modelNotReady: return AppleModelReason.modelNotReady
+      @unknown default: return AppleModelReason.modelUnavailable
       }
     }
   }
 
 
   private static func safeReason(_ error: Error) -> String {
-    if error is CancellationError { return "cancelled" }
+    if error is CancellationError { return AppleModelReason.cancelled }
     if let error = error as? AppleModelFailure { return error.reason }
     let failure = error as NSError
     if failure.domain == "FoundationModels.LanguageModelSession.GenerationError",
        let underlying = failure.userInfo[NSMultipleUnderlyingErrorsKey] as? [NSError],
        underlying.contains(where: { $0.domain == "com.apple.tokengeneration" && $0.code == 10 }) {
-      return "token_generation_failed"
+      return AppleModelReason.tokenGenerationFailed
     }
     #if KILO_FOUNDATION_MODELS_USAGE
     if #available(iOS 27.0, *) {
       if let error = error as? LanguageModelError {
         switch error {
-        case .contextSizeExceeded: return "context_window_exceeded"
-        case .rateLimited: return "rate_limited"
-        case .guardrailViolation: return "guardrail_violation"
-        case .refusal: return "refusal"
-        case .unsupportedLanguageOrLocale: return "unsupported_language"
-        case .timeout: return "timeout"
-        default: return "generation_failed"
+        case .contextSizeExceeded: return AppleModelReason.contextWindowExceeded
+        case .rateLimited: return AppleModelReason.rateLimited
+        case .guardrailViolation: return AppleModelReason.guardrailViolation
+        case .refusal: return AppleModelReason.refusal
+        case .unsupportedLanguageOrLocale: return AppleModelReason.unsupportedLanguage
+        case .timeout: return AppleModelReason.timeout
+        default: return AppleModelReason.generationFailed
         }
       }
-      if error is SystemLanguageModel.Error { return "model_not_ready" }
+      if error is SystemLanguageModel.Error { return AppleModelReason.modelNotReady }
       if let error = error as? LanguageModelSession.Error, error == .concurrentRequests {
-        return "busy"
+        return AppleModelReason.busy
       }
     }
     #endif
@@ -949,18 +1011,18 @@ private actor AppleModelEngine {
     }
     if #available(iOS 26.0, *), let error = error as? LanguageModelSession.GenerationError {
       switch error {
-      case .exceededContextWindowSize: return "context_window_exceeded"
-      case .assetsUnavailable: return "model_not_ready"
-      case .guardrailViolation: return "guardrail_violation"
-      case .refusal: return "refusal"
-      case .unsupportedLanguageOrLocale: return "unsupported_language"
-      case .rateLimited: return "rate_limited"
-      case .concurrentRequests: return "busy"
-      default: return "generation_failed"
+      case .exceededContextWindowSize: return AppleModelReason.contextWindowExceeded
+      case .assetsUnavailable: return AppleModelReason.modelNotReady
+      case .guardrailViolation: return AppleModelReason.guardrailViolation
+      case .refusal: return AppleModelReason.refusal
+      case .unsupportedLanguageOrLocale: return AppleModelReason.unsupportedLanguage
+      case .rateLimited: return AppleModelReason.rateLimited
+      case .concurrentRequests: return AppleModelReason.busy
+      default: return AppleModelReason.generationFailed
       }
     }
     // Never expose a provider exception's debugDescription, prompt, or output.
-    return "generation_failed"
+    return AppleModelReason.generationFailed
   }
 }
 
@@ -1033,7 +1095,7 @@ private extension ToolSchema {
     case "boolean":
       return DynamicGenerationSchema(type: Bool.self)
     case "array":
-      guard let items else { throw AppleModelFailure(reason: "unsupported_schema") }
+      guard let items else { throw AppleModelFailure(reason: AppleModelReason.unsupportedSchema) }
       return DynamicGenerationSchema(
         arrayOf: try items.dynamic(
           name: name + "_item",
@@ -1058,7 +1120,7 @@ private extension ToolSchema {
         }
       )
     default:
-      throw AppleModelFailure(reason: "unsupported_schema")
+      throw AppleModelFailure(reason: AppleModelReason.unsupportedSchema)
     }
   }
 }

@@ -75,7 +75,7 @@ describe('MlKitPromptBackend preflight concurrency', () => {
   it('keeps the token budget and context limit semantics', () => {
     expect(GENERATE).toContain('val room = tokenLimit.toLong() - inputTokens');
     expect(GENERATE).toContain('inputTokens > MAX_INPUT_TOKENS || room < 1');
-    expect(GENERATE).toContain('throw ModelFailure("context_exceeded")');
+    expect(GENERATE).toContain('throw ModelFailure(ModelReason.CONTEXT_EXCEEDED)');
     expect(GENERATE).toContain('minOf(request.maxTokens.toLong(), room).toInt()');
   });
 

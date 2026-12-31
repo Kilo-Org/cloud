@@ -23,7 +23,11 @@ import {
 import { contextWindowFor, templateSupportsThinking, templateSupportsTools } from './gguf-template';
 import { THINKING_SWITCH_VARIANTS } from './effort';
 import { type LocalModelProvider } from './local-models';
-import { type NativeAvailability } from './native-model-client';
+import {
+  NATIVE_MODEL_REASONS,
+  NATIVE_MODEL_STATUSES,
+  type NativeAvailability,
+} from './native-model-contract';
 
 const INDEX = 'models.json';
 
@@ -191,14 +195,18 @@ function ggufAvailability(): Promise<NativeAvailability> {
     // library: the copy has to name the failed check, not a model that is gone.
     return Promise.resolve({
       ...NO_LIMITS,
-      status: 'unavailable',
-      reason: 'models_unreadable',
+      status: NATIVE_MODEL_STATUSES.unavailable,
+      reason: NATIVE_MODEL_REASONS.modelsUnreadable,
     });
   }
   return Promise.resolve(
     snapshot.models.length > 0
-      ? { ...NO_LIMITS, status: 'available' }
-      : { ...NO_LIMITS, status: 'unavailable', reason: 'model_unavailable' }
+      ? { ...NO_LIMITS, status: NATIVE_MODEL_STATUSES.available }
+      : {
+          ...NO_LIMITS,
+          status: NATIVE_MODEL_STATUSES.unavailable,
+          reason: NATIVE_MODEL_REASONS.modelUnavailable,
+        }
   );
 }
 

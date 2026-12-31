@@ -1,6 +1,7 @@
 import { ModelError } from '@kilocode/harness-sdk';
 
 import { LocalModelError, type LocalModelProblem, localModelProblemKey } from './local-model-error';
+import { NATIVE_MODEL_REASONS, NATIVE_MODEL_STATUSES } from './native-model-contract';
 
 type NativeModelProvider = 'apple' | 'android';
 
@@ -23,31 +24,31 @@ type NativeReasonEntry = {
  * empty-library copy would misdescribe it.
  */
 const NATIVE_REASONS = {
-  model_download_required: { problem: 'downloadRequired' },
-  model_downloading: { problem: 'downloading' },
-  model_not_ready: { problem: 'preparing' },
-  system_update_required: { problem: 'updateRequired' },
-  aicore_incompatible: { problem: 'updateRequired' },
-  apple_intelligence_disabled: { problem: 'settingsOff' },
-  device_not_eligible: { problem: 'ineligible' },
-  battery_quota_exceeded: { problem: 'quotaExhausted' },
-  check_failed: { problem: 'checkFailed' },
-  models_unreadable: { problem: 'checkFailed' },
-  unsupported_os: {
+  [NATIVE_MODEL_REASONS.modelDownloadRequired]: { problem: 'downloadRequired' },
+  [NATIVE_MODEL_REASONS.modelDownloading]: { problem: 'downloading' },
+  [NATIVE_MODEL_REASONS.modelNotReady]: { problem: 'preparing' },
+  [NATIVE_MODEL_REASONS.systemUpdateRequired]: { problem: 'updateRequired' },
+  [NATIVE_MODEL_REASONS.aicoreIncompatible]: { problem: 'updateRequired' },
+  [NATIVE_MODEL_REASONS.appleIntelligenceDisabled]: { problem: 'settingsOff' },
+  [NATIVE_MODEL_REASONS.deviceNotEligible]: { problem: 'ineligible' },
+  [NATIVE_MODEL_REASONS.batteryQuotaExceeded]: { problem: 'quotaExhausted' },
+  [NATIVE_MODEL_REASONS.checkFailed]: { problem: 'checkFailed' },
+  [NATIVE_MODEL_REASONS.modelsUnreadable]: { problem: 'checkFailed' },
+  [NATIVE_MODEL_REASONS.unsupportedOs]: {
     problem: 'unavailable',
     providerKeys: {
       apple: 'modelChat.localModels.reasons.unsupportedOs',
       android: 'modelChat.localModels.reasons.androidUnsupportedOs',
     },
   },
-  model_unavailable: {
+  [NATIVE_MODEL_REASONS.modelUnavailable]: {
     problem: 'unavailable',
     providerKeys: {
       android: 'modelChat.localModels.reasons.androidModelUnavailable',
     },
   },
-  busy: { problem: 'busy' },
-  background_use_blocked: { problem: 'background' },
+  [NATIVE_MODEL_REASONS.busy]: { problem: 'busy' },
+  [NATIVE_MODEL_REASONS.backgroundUseBlocked]: { problem: 'background' },
 } as const satisfies Record<string, NativeReasonEntry>;
 
 function reasonEntry(reason: string | undefined): NativeReasonEntry | undefined {
@@ -80,13 +81,13 @@ type NativeAvailabilityResolution =
 function resolveNativeAvailability(
   availability: NativeAvailabilityLike
 ): NativeAvailabilityResolution {
-  if (availability.status === 'available') {
+  if (availability.status === NATIVE_MODEL_STATUSES.available) {
     return { kind: 'available' };
   }
-  if (availability.status === 'downloadable') {
+  if (availability.status === NATIVE_MODEL_STATUSES.downloadable) {
     return { kind: 'problem', problem: 'downloadRequired' };
   }
-  if (availability.status === 'downloading') {
+  if (availability.status === NATIVE_MODEL_STATUSES.downloading) {
     return { kind: 'problem', problem: 'downloading' };
   }
   const { reason } = availability;

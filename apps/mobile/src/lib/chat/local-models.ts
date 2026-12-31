@@ -10,11 +10,16 @@ import { Platform } from 'react-native';
 import { type LocalProvider, localTargetId } from './backend-target';
 import { ggufModelProvider } from './gguf-models';
 import {
-  type NativeAvailability,
   type NativeModelBridge,
   nativeModelClient,
   type NativeModelEvent,
 } from './native-model-client';
+import {
+  NATIVE_MODEL_REASONS,
+  type NativeAvailability,
+  sameAvailability,
+  unavailableAvailability,
+} from './native-model-contract';
 import { omittedToolsCached } from './native-tool-omission-cache';
 
 /** One on-device provider. The harness still owns the conversation; this supplies inference. */
@@ -77,14 +82,7 @@ type SystemModelModule = InstanceType<
  * missing. The reason says the check failed, so its copy never claims the
  * device cannot run the model.
  */
-const UNANSWERED: NativeAvailability = {
-  status: 'unavailable',
-  reason: 'check_failed',
-  modelId: '',
-  contextWindow: 0,
-  maxOutputTokens: 0,
-  systemInstructions: false,
-};
+const UNANSWERED: NativeAvailability = unavailableAvailability(NATIVE_MODEL_REASONS.checkFailed);
 
 const known = new Map<SystemProvider, NativeAvailability>();
 let statuses: readonly LocalModelStatus[] = [];
@@ -101,21 +99,6 @@ function systemFacts(availability: NativeAvailability | undefined): ModelFacts {
       ? {}
       : { maxOutputTokens: availability.maxOutputTokens }),
   };
-}
-
-function sameAvailability(a: NativeAvailability, b: NativeAvailability): boolean {
-  return (
-    a.status === b.status &&
-    a.reason === b.reason &&
-    a.modelId === b.modelId &&
-    a.contextWindow === b.contextWindow &&
-    a.maxOutputTokens === b.maxOutputTokens &&
-    a.systemInstructions === b.systemInstructions &&
-    a.tokenCounting === b.tokenCounting &&
-    a.images === b.images &&
-    a.maxImages === b.maxImages &&
-    a.tools === b.tools
-  );
 }
 
 function systemModelProvider(

@@ -9,6 +9,11 @@ import {
 import { Cause, Effect, Queue, Stream } from 'effect';
 import { z } from 'zod';
 
+import {
+  NATIVE_MODEL_REASONS,
+  NATIVE_MODEL_STATUSES,
+  type NativeAvailability,
+} from './native-model-contract';
 import { nativeAvailabilityFailure, nativeModelFailure } from './native-model-error';
 import { cancelNative, openProvider, type Provider } from './native-round-slot';
 import { estimatedTokens, inputTokensOf } from './native-model-usage';
@@ -24,25 +29,7 @@ import {
 } from './native-request';
 
 export { IMAGE_NOT_SENT } from './native-request';
-
-/** What an on-device provider says about itself. Reasons are stable codes, never raw text. */
-export type NativeAvailability = {
-  readonly status: 'available' | 'unavailable' | 'downloadable' | 'downloading';
-  readonly reason?: string;
-  readonly modelId: string;
-  readonly contextWindow: number;
-  readonly maxOutputTokens: number;
-  readonly systemInstructions: boolean;
-  readonly tokenCounting?: boolean;
-  /** The model reads image parts. Absent means it reads none. */
-  readonly images?: boolean;
-  /** The most images one request can carry. Absent means no fixed limit. */
-  readonly maxImages?: number;
-  /** True when the module runs the harness tool loop. Absent means text only. */
-  readonly tools?: boolean;
-  /** True when the module accepts request accounting identity on resumed tool results. */
-  readonly accounting?: boolean;
-};
+export { type NativeAvailability } from './native-model-contract';
 
 export type NativeModelEvent =
   | { readonly id: string; readonly kind: 'delta'; readonly text: string }
@@ -87,7 +74,7 @@ const codedRejection = z.object({ code: z.string() });
 const TOOLS_CLOSED =
   'No tool can run for the rest of this answer. Answer now with the results you already have.';
 
-const TRANSIENT_REASON = 'token_generation_failed';
+const TRANSIENT_REASON = NATIVE_MODEL_REASONS.tokenGenerationFailed;
 let sequence = 0;
 
 function nextRequestId(): string {
@@ -134,7 +121,7 @@ function answer(
     // request has nothing that answers it. Refuse rather than cancel it or
     // steal its slot. The slot is untouched for the round that owns it.
     if (held !== undefined && resumption === undefined && !abandoned) {
-      return Effect.fail(nativeModelFailure('busy', false));
+      return Effect.fail(nativeModelFailure(NATIVE_MODEL_REASONS.busy, false));
     }
     // The round this request answers — or replaces — starts here, so the bridge
     // is free again until that round asks for tools itself.
@@ -161,7 +148,7 @@ function answer(
     };
     const failOrRetry = (reason: string | undefined) => {
       if (
-        (reason === TRANSIENT_REASON || reason === 'empty_response') &&
+        (reason === TRANSIENT_REASON || reason === NATIVE_MODEL_REASONS.emptyResponse) &&
         output === '' &&
         retries > 0
       ) {
@@ -173,7 +160,7 @@ function answer(
     };
     const finish = async (done: Extract<NativeModelEvent, { kind: 'done' }>) => {
       if (!hasPreviousText && output.trim() === '') {
-        fail('empty_response');
+        fail(NATIVE_MODEL_REASONS.emptyResponse);
         return;
       }
       state = 'finishing';
@@ -231,7 +218,7 @@ function answer(
     let refused = false;
     const refuse = async (calls: readonly NativeToolCall[]) => {
       if (refused) {
-        fail('tools_refused');
+        fail(NATIVE_MODEL_REASONS.toolsRefused);
         await cancelNative(bridge, id);
         return;
       }
@@ -281,7 +268,7 @@ function answer(
         // with none is a bridge defect: failing is what releases the caller
         // instead of leaving the answer streaming forever.
         if (state === 'running') {
-          fail('missing_terminal_event');
+          fail(NATIVE_MODEL_REASONS.missingTerminalEvent);
         }
       } catch (error) {
         rejected(error);
@@ -348,10 +335,10 @@ export function nativeModelClient(bridge: NativeModelBridge): ModelClientService
             const availability = await bridge.availability();
             return availability;
           },
-          catch: () => nativeModelFailure('check_failed', false),
+          catch: () => nativeModelFailure(NATIVE_MODEL_REASONS.checkFailed, false),
         }).pipe(
           Effect.filterOrFail(
-            availability => availability.status === 'available',
+            availability => availability.status === NATIVE_MODEL_STATUSES.available,
             availability => nativeAvailabilityFailure(availability)
           ),
           Effect.map(availability => answer(provider, availability, request))

@@ -110,8 +110,42 @@ describe('UTS issuer', () => {
     expect(minted.status).toBe(200);
   });
 
+  it.each([1025, 4096])('accepts and mints a valid %i-byte JSON body', async maxBytes => {
+    jest.mocked(mintFromRequestSession).mockResolvedValue({
+      kind: 'issued',
+      token: 'uts-token',
+      claims: fixtureBrowserMintClaims(),
+      expiresAt: 'expiry',
+    });
+    const json = JSON.stringify({ scope: 'kilo-gateway:inference' });
+    const body = ' '.repeat(maxBytes - json.length) + json;
+
+    const response = await post(body);
+
+    expect(response.status).toBe(200);
+    expect(await response.json()).toMatchObject({
+      token: 'uts-token',
+      organizationId: 'org',
+      scope: 'kilo-gateway:inference',
+    });
+    expect(mockGetAuthorizedOrgContext).toHaveBeenCalled();
+    expect(mintFromRequestSession).toHaveBeenCalled();
+  });
+
   it('refuses an oversized body before authorizing or minting', async () => {
     const response = await post(JSON.stringify({ scope: 'x'.repeat(5_000) }));
+
+    expect(response.status).toBe(413);
+    expect(await response.json()).toEqual({ error: 'payload_too_large' });
+    expect(mockGetAuthorizedOrgContext).not.toHaveBeenCalled();
+    expect(mintFromRequestSession).not.toHaveBeenCalled();
+  });
+
+  it('refuses a valid JSON body one byte over the 4 KiB limit', async () => {
+    const json = JSON.stringify({ scope: 'kilo-gateway:inference' });
+    const body = ' '.repeat(4097 - json.length) + json;
+
+    const response = await post(body);
 
     expect(response.status).toBe(413);
     expect(await response.json()).toEqual({ error: 'payload_too_large' });

@@ -14,8 +14,14 @@ import {
   unsupportedResourceScope,
 } from '@/lib/auth/browser-resource-token-response';
 
+const MAX_ORG_RESOURCE_TOKEN_BODY_BYTES = 4 * 1024;
+
 export async function POST(request: NextRequest, { params }: { params: Promise<{ id: string }> }) {
-  const admission = await readResourceTokenScope(request, orgResourceScopes());
+  const admission = await readResourceTokenScope(
+    request,
+    orgResourceScopes(),
+    MAX_ORG_RESOURCE_TOKEN_BODY_BYTES
+  );
   if (!admission.ok) return admission.response;
   return issueUtsOrganizationResourceToken(request, (await params).id, admission.scope);
 }

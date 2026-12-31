@@ -35,7 +35,11 @@ export function resourceTokenRefusal(
   return response;
 }
 
-export async function readResourceTokenScope(request: NextRequest, scopes: readonly string[]) {
+export async function readResourceTokenScope(
+  request: NextRequest,
+  scopes: readonly string[],
+  maxBytes: number = RESOURCE_TOKEN_BODY_MAX_BYTES
+) {
   const refuse = (response: NextResponse) => ({ ok: false as const, response });
   if (!isSameOriginRequest(request)) return refuse(resourceTokenRefusal('invalid_origin', 403));
   if (request.headers.has('authorization')) {
@@ -43,7 +47,7 @@ export async function readResourceTokenScope(request: NextRequest, scopes: reado
   }
   let body: unknown;
   try {
-    body = await readBoundedJson(request, RESOURCE_TOKEN_BODY_MAX_BYTES);
+    body = await readBoundedJson(request, maxBytes);
   } catch (error) {
     if (error instanceof BoundedJsonTooLargeError) {
       return refuse(resourceTokenRefusal('payload_too_large', 413));

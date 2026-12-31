@@ -4,6 +4,8 @@ import { z } from 'zod';
 
 import { gatewayOrigin } from '@/lib/auth/uts-api';
 
+import { type GatewayVoiceInputErrorCode } from '../voice-input-state';
+
 /**
  * The single Kilo gateway entry point for voice transcription. Every call to
  * the gateway for a recording lives here so the request shape (multipart file
@@ -53,6 +55,24 @@ export type TranscriptionClassification =
   | 'auth'
   | 'server'
   | 'invalid-response';
+
+export type TranscriptionFailureClassification = Exclude<
+  TranscriptionClassification,
+  'success' | 'no-speech'
+>;
+
+/**
+ * Exhaustive mapping from a failed transcription classification to the
+ * user-facing gateway error code the voice-input classifier handles.
+ */
+export const GATEWAY_ERROR_CODES = {
+  unreachable: 'gateway-unreachable',
+  timeout: 'gateway-timeout',
+  'model-unavailable': 'gateway-model-unavailable',
+  auth: 'gateway-auth',
+  server: 'gateway-server',
+  'invalid-response': 'gateway-invalid-response',
+} satisfies Record<TranscriptionFailureClassification, GatewayVoiceInputErrorCode>;
 
 const MODEL_UNAVAILABLE_STATUSES = new Set([400, 404, 410, 422]);
 const AUTH_STATUSES = new Set([401, 403]);

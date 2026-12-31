@@ -134,7 +134,27 @@ export function classifyVoiceInputPermission(
   };
 }
 
+const GATEWAY_ERROR_FEEDBACK = {
+  'gateway-unreachable': ['none', 'voiceInput.gatewayUnreachable', true],
+  'gateway-timeout': ['none', 'voiceInput.gatewayTimeout', true],
+  'gateway-model-unavailable': [
+    'open-transcription-settings',
+    'voiceInput.gatewayModelUnavailable',
+    false,
+  ],
+  'gateway-auth': ['none', 'voiceInput.gatewaySignInRequired', false],
+  'gateway-no-model': ['open-transcription-settings', 'voiceInput.gatewayNoModel', false],
+  'gateway-server': ['none', 'voiceInput.stopped', true],
+  'gateway-invalid-response': ['none', 'voiceInput.stopped', true],
+} as const satisfies Record<string, readonly [VoiceInputFeedback['action'], string, boolean]>;
+
+export type GatewayVoiceInputErrorCode = keyof typeof GATEWAY_ERROR_FEEDBACK;
+
 export function classifyVoiceInputError(code: string): VoiceInputFeedback {
+  if (Object.hasOwn(GATEWAY_ERROR_FEEDBACK, code)) {
+    const [action, message, retryable] = GATEWAY_ERROR_FEEDBACK[code as GatewayVoiceInputErrorCode];
+    return { action, availability: 'available', message: i18n.t(message), retryable };
+  }
   switch (code) {
     case 'no-speech':
     case 'speech-timeout': {
@@ -150,54 +170,6 @@ export function classifyVoiceInputError(code: string): VoiceInputFeedback {
         action: 'none',
         availability: 'available',
         message: i18n.t('voiceInput.needsConnection'),
-        retryable: true,
-      };
-    }
-    case 'gateway-unreachable': {
-      return {
-        action: 'none',
-        availability: 'available',
-        message: i18n.t('voiceInput.gatewayUnreachable'),
-        retryable: true,
-      };
-    }
-    case 'gateway-timeout': {
-      return {
-        action: 'none',
-        availability: 'available',
-        message: i18n.t('voiceInput.gatewayTimeout'),
-        retryable: true,
-      };
-    }
-    case 'gateway-model-unavailable': {
-      return {
-        action: 'open-transcription-settings',
-        availability: 'available',
-        message: i18n.t('voiceInput.gatewayModelUnavailable'),
-        retryable: false,
-      };
-    }
-    case 'gateway-auth': {
-      return {
-        action: 'none',
-        availability: 'available',
-        message: i18n.t('voiceInput.gatewaySignInRequired'),
-        retryable: false,
-      };
-    }
-    case 'gateway-no-model': {
-      return {
-        action: 'open-transcription-settings',
-        availability: 'available',
-        message: i18n.t('voiceInput.gatewayNoModel'),
-        retryable: false,
-      };
-    }
-    case 'gateway-server': {
-      return {
-        action: 'none',
-        availability: 'available',
-        message: i18n.t('voiceInput.stopped'),
         retryable: true,
       };
     }

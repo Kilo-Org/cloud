@@ -8,12 +8,16 @@ import {
   type VoiceInputNativePermission,
   type VoiceInputNativeStartOptions,
 } from '../voice-input-controller';
+import { type GatewayVoiceInputErrorCode } from '../voice-input-state';
 import {
   classifyTranscriptionFailure,
+  GATEWAY_ERROR_CODES,
   transcribeRecording,
   type TranscribeRecordingInput,
   type TranscribeRecordingResult,
 } from './gateway-transcription-client';
+
+type GatewayVoiceInputEngineErrorCode = GatewayVoiceInputErrorCode | 'client' | 'no-speech';
 
 /**
  * How long one recording segment lasts before the engine stops the current
@@ -93,7 +97,7 @@ type GatewayCredentials = {
 type SegmentOutcome =
   | { kind: 'result'; text: string }
   | { kind: 'empty' }
-  | { kind: 'error'; code: string };
+  | { kind: 'error'; code: GatewayVoiceInputEngineErrorCode };
 
 type SegmentTask = {
   sequence: number;
@@ -103,7 +107,7 @@ type SegmentTask = {
 
 type CredentialsResolution =
   | { status: 'ok'; credentials: GatewayCredentials }
-  | { status: 'error'; code: string }
+  | { status: 'error'; code: GatewayVoiceInputEngineErrorCode }
   | { status: 'aborted' };
 
 type GatewaySession = {
@@ -371,7 +375,7 @@ export function createGatewayVoiceInputEngine(deps: GatewayVoiceInputEngineDeps)
    * any recorder the session still owns is discarded: a failure can land
    * between rotations, when a fresh segment is already recording.
    */
-  const fail = (current: GatewaySession, code: string): void => {
+  const fail = (current: GatewaySession, code: GatewayVoiceInputEngineErrorCode): void => {
     if (stale(current)) {
       return;
     }
@@ -573,19 +577,17 @@ export function createGatewayVoiceInputEngine(deps: GatewayVoiceInputEngineDeps)
       return 'aborted';
     }
     const classification = classifyTranscriptionFailure(result);
-    if (classification === 'success' && result.ok && result.text.trim() !== '') {
-      return { kind: 'result', text: result.text };
+    if (classification === 'success') {
+      return result.ok && result.text.trim() !== ''
+        ? { kind: 'result', text: result.text }
+        : { kind: 'empty' };
     }
     if (classification === 'no-speech') {
       // An empty segment is skipped silently; `stop()` reports no-speech
       // only when the whole session produced nothing.
       return { kind: 'empty' };
     }
-    // 'unreachable' | 'timeout' | 'model-unavailable' | 'auth' | 'server' |
-    // 'invalid-response' → 'gateway-unreachable' | 'gateway-timeout' |
-    // 'gateway-model-unavailable' | 'gateway-auth' | 'gateway-server' |
-    // 'gateway-invalid-response' — the codes voice-input-state classifies.
-    return { kind: 'error', code: `gateway-${classification}` };
+    return { kind: 'error', code: GATEWAY_ERROR_CODES[classification] };
   };
 
   /** Record the earliest failed sequence and discard everything after it. */
@@ -615,7 +617,7 @@ export function createGatewayVoiceInputEngine(deps: GatewayVoiceInputEngineDeps)
   };
 
   /** Terminalize an upload failure once every earlier result has emitted. */
-  const failOrdered = (current: GatewaySession, code: string): void => {
+  const failOrdered = (current: GatewaySession, code: GatewayVoiceInputEngineErrorCode): void => {
     if (stale(current)) {
       return;
     }

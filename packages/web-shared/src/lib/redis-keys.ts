@@ -43,6 +43,10 @@ export const partnerUpstreamErrorRedisKey = (digest: string) =>
 export const freeModelUpstreamErrorRedisKey = (digest: string) =>
   redisKey(`free-model-upstream-error:v1:${digest}`);
 
+/** `digest` is a hex SHA-256 over the model and gateway; see `free-model-upstream-error-cache.ts`. */
+export const freeModelUpstreamStrikeRedisKey = (digest: string) =>
+  redisKey(`free-model-upstream-strike:v1:${digest}`);
+
 /** Enkrypt guardrail calls started in one minute; `minute` counts minutes since the Unix epoch. */
 export const enkryptCallsMinuteRedisKey = (minute: number) =>
   redisKey(`enkrypt:calls:v1:${minute}`);

@@ -27,11 +27,7 @@ jest.mock('undici', () => {
   };
 });
 
-import {
-  clearUpstreamConnectionCache,
-  UPSTREAM_HEADERS_TIMEOUT_MS,
-  upstreamDispatcherFor,
-} from './upstream-connection';
+import { clearUpstreamConnectionCache, upstreamDispatcherFor } from './upstream-connection';
 
 const { __mockAgentOptions: agentOptions, __mockPoolOptions: poolOptions } = jest.requireMock<{
   __mockAgentOptions: unknown[];
@@ -54,21 +50,15 @@ afterEach(() => {
 });
 
 describe('upstream connection header timeout', () => {
-  it('caps header waits well below undici’s 300s default', () => {
-    expect(UPSTREAM_HEADERS_TIMEOUT_MS).toBe(90_000);
-    expect(UPSTREAM_HEADERS_TIMEOUT_MS).toBeLessThan(300_000);
-  });
-
-  it('applies the bounded headers timeout to the default host agent', () => {
+  it('leaves undici’s 300s default headers timeout on the default host agent', () => {
     upstreamDispatcherFor('pinned.example', [PUBLIC_IPV4], checkExpiry());
 
-    expect(agentOptions).toEqual([
-      expect.objectContaining({ headersTimeout: UPSTREAM_HEADERS_TIMEOUT_MS, connections: 64 }),
-    ]);
+    expect(agentOptions).toEqual([expect.objectContaining({ connections: 64 })]);
+    expect(agentOptions[0]).not.toHaveProperty('headersTimeout');
   });
 
   it.each(['platform-primary', 'platform-secondary'] as const)(
-    'applies the bounded headers timeout to the %s platform pool',
+    'leaves undici’s 300s default headers timeout on the %s platform pool',
     tier => {
       upstreamDispatcherFor(
         'platform.example',
@@ -78,9 +68,8 @@ describe('upstream connection header timeout', () => {
         'https://platform.example'
       );
 
-      expect(poolOptions).toEqual([
-        expect.objectContaining({ headersTimeout: UPSTREAM_HEADERS_TIMEOUT_MS }),
-      ]);
+      expect(poolOptions).toHaveLength(1);
+      expect(poolOptions[0]).not.toHaveProperty('headersTimeout');
     }
   );
 });

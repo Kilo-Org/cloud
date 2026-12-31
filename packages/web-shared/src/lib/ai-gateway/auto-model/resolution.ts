@@ -44,7 +44,10 @@ import {
   readAutoFreeStickyModel,
   type AutoFreeStickiness,
 } from '@kilocode/web-shared/lib/ai-gateway/auto-model/auto-free-stickiness';
-import { getCoolingDownFreeModels } from '@kilocode/web-shared/lib/ai-gateway/providers/free-model-upstream-error-cache';
+import {
+  getFreeModelCooldownGateways,
+  type FreeModelGateway,
+} from '@kilocode/web-shared/lib/ai-gateway/providers/free-model-upstream-error-cache';
 import {
   getOpenRouterChatModelIdsFromDatabase,
   resolveOpenRouterModelAlias,
@@ -96,38 +99,62 @@ type ResolveAutoModelParams = {
  * Vercel. Public custom LLMs are eligible when they serve the
  * current `apiKind`; when `apiKind` is null no API-kind filtering is applied.
  */
+type EligibleAutoFreeCandidate = {
+  candidate: AutoFreeModel;
+  openRouterServed: boolean;
+  /** Vercel eligibility when known up front; null until a cooling check needs it. */
+  vercelServed: boolean | null;
+};
+
+const FALLBACK_AUTO_FREE_CANDIDATE: EligibleAutoFreeCandidate = {
+  candidate: AUTO_FREE_FALLBACK_MODEL,
+  openRouterServed: true,
+  vercelServed: false,
+};
+
 async function getEligibleAutoFreeModels(
   apiKind: GatewayRequest['kind'] | null
-): Promise<ReadonlyArray<AutoFreeModel>> {
+): Promise<ReadonlyArray<EligibleAutoFreeCandidate>> {
   const configuredModels = await getConfiguredAutoFreeModels();
-  if (!configuredModels) return [AUTO_FREE_FALLBACK_MODEL];
+  if (!configuredModels) return [FALLBACK_AUTO_FREE_CANDIDATE];
 
   const [openRouterModels, customLlmsById] = await Promise.all([
     getOpenRouterChatModelIdsFromDatabase(),
     getCustomLlmsById(),
   ]);
-  const isEligible = async ({ model, weight }: AutoFreeModel) => {
-    if (weight === 0) return false;
+  const classify = async (
+    candidate: AutoFreeModel
+  ): Promise<EligibleAutoFreeCandidate | null> => {
+    const { model, weight } = candidate;
+    if (weight === 0) return null;
     const customLlm = customLlmsById.get(model.toLowerCase());
-    if (!(await isAutoFreeEligibleModelId(model, customLlm))) return false;
+    if (!(await isAutoFreeEligibleModelId(model, customLlm))) return null;
     if (customLlm) {
-      return apiKind === null || getCustomLlmApiKinds(customLlm.definition).includes(apiKind);
+      return apiKind === null || getCustomLlmApiKinds(customLlm.definition).includes(apiKind)
+        ? { candidate, openRouterServed: false, vercelServed: false }
+        : null;
     }
-    return (
-      openRouterModels.has(model) ||
-      ((await isVercelRoutingEnabledForModel(model)) && (await isVercelModel(model)))
-    );
+    if (openRouterModels.has(model)) {
+      return { candidate, openRouterServed: true, vercelServed: null };
+    }
+    const vercelServed =
+      (await isVercelRoutingEnabledForModel(model)) && (await isVercelModel(model));
+    return vercelServed
+      ? { candidate, openRouterServed: false, vercelServed: true }
+      : null;
   };
-  const eligible = await Promise.all(configuredModels.map(isEligible));
-  const eligibleModels = configuredModels.filter((_model, index) => eligible[index]);
-  return eligibleModels.length > 0 ? eligibleModels : [AUTO_FREE_FALLBACK_MODEL];
+  const classified = await Promise.all(configuredModels.map(classify));
+  const eligible = classified.filter(
+    (entry): entry is EligibleAutoFreeCandidate => entry !== null
+  );
+  return eligible.length > 0 ? eligible : [FALLBACK_AUTO_FREE_CANDIDATE];
 }
 
 export async function getAutoFreeCandidates(
   apiKind: GatewayRequest['kind'] | null
 ): Promise<ReadonlyArray<string>> {
   const models = await getEligibleAutoFreeModels(apiKind);
-  return models.map(({ model }) => model).toSorted();
+  return models.map(({ candidate }) => candidate.model).toSorted();
 }
 
 type OrganizationAutoContext = {
@@ -355,47 +382,59 @@ export async function resolveAutoModel(
     const isCandidateAllowed = params.isAutoFreeCandidateAllowed;
     if (isCandidateAllowed) {
       const decisions = await Promise.all(
-        candidates.map(async candidate => ({
-          candidate,
-          allowed: await isCandidateAllowed(candidate.model),
+        candidates.map(async entry => ({
+          entry,
+          allowed: await isCandidateAllowed(entry.candidate.model),
         }))
       );
-      candidates = decisions
-        .filter(decision => decision.allowed)
-        .map(decision => decision.candidate);
+      candidates = decisions.filter(decision => decision.allowed).map(decision => decision.entry);
       if (
         candidates.length === 0 &&
-        !decisions.some(decision => decision.candidate.model === AUTO_FREE_FALLBACK_MODEL.model) &&
+        !decisions.some(
+          decision => decision.entry.candidate.model === AUTO_FREE_FALLBACK_MODEL.model
+        ) &&
         (await isCandidateAllowed(AUTO_FREE_FALLBACK_MODEL.model))
       ) {
-        candidates = [AUTO_FREE_FALLBACK_MODEL];
+        candidates = [FALLBACK_AUTO_FREE_CANDIDATE];
       }
     }
     if (candidates.length === 0) {
       return { kind: 'no_free_models_available' };
     }
-    const coolingDown = await getCoolingDownFreeModels([
-      ...candidates.map(candidate => candidate.model),
-      AUTO_FREE_FALLBACK_MODEL.model,
-    ]);
-    if (coolingDown.size > 0) {
-      candidates = candidates.filter(candidate => !coolingDown.has(candidate.model.toLowerCase()));
-      if (candidates.length === 0) {
-        const fallbackAllowed =
-          !isCandidateAllowed || (await isCandidateAllowed(AUTO_FREE_FALLBACK_MODEL.model));
-        if (fallbackAllowed && !coolingDown.has(AUTO_FREE_FALLBACK_MODEL.model.toLowerCase())) {
-          candidates = [AUTO_FREE_FALLBACK_MODEL];
+    const policyAllowed = candidates;
+    const coolingGateways = await getFreeModelCooldownGateways(
+      policyAllowed.map(({ candidate }) => candidate.model)
+    );
+    const health = await Promise.all(
+      policyAllowed.map(async entry => {
+        const { candidate } = entry;
+        const cooling = coolingGateways.get(candidate.model.toLowerCase());
+        if (!cooling || cooling.size === 0) return true;
+        const servingGateways: FreeModelGateway[] = [];
+        if (entry.openRouterServed) servingGateways.push('openrouter');
+        if (entry.vercelServed === null) {
+          // A healthy OpenRouter route already keeps this candidate usable.
+          if (entry.openRouterServed && !cooling.has('openrouter')) return true;
+          const vercelServed =
+            (await isVercelRoutingEnabledForModel(candidate.model)) &&
+            (await isVercelModel(candidate.model));
+          if (vercelServed) servingGateways.push('vercel');
+        } else if (entry.vercelServed) {
+          servingGateways.push('vercel');
         }
-      }
-    }
-    if (candidates.length === 0) {
-      return { kind: 'no_free_models_available' };
-    }
+        return !(servingGateways.length > 0 && servingGateways.every(gateway => cooling.has(gateway)));
+      })
+    );
+    const healthy = policyAllowed.filter((_, index) => health[index]);
+    // Keep the policy-allowed list when every candidate is cooling rather than refusing outright:
+    // the cooldown is best-effort routing memory, not a hard availability decision.
+    if (healthy.length > 0) candidates = healthy;
     // Stay on the model that last answered while it is still a candidate.
     const stickyModel = await stickyModelPromise;
+    const stickyEntry = candidates.find(({ candidate }) => candidate.model === stickyModel);
     const selectedCandidate =
-      candidates.find(candidate => candidate.model === stickyModel) ??
-      selectAutoFreeCandidate(candidates);
+      stickyEntry?.candidate ??
+      selectAutoFreeCandidate(candidates.map(({ candidate }) => candidate));
     return selectedCandidate
       ? {
           kind: 'ok',

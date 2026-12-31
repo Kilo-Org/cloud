@@ -3,6 +3,7 @@ import { errorExceptInTest } from '@kilocode/web-shared/lib/utils.server';
 import { OPENROUTER } from './definitions/openrouter';
 import type { OpenRouterChatCompletionRequest } from './openrouter/types';
 import {
+  STREAM_HEADERS_TIMEOUT_MS,
   UPSTREAM_DURATION_BUDGET_MS,
   UpstreamTimeoutError,
   upstreamRequest,
@@ -108,6 +109,7 @@ describe('upstreamRequest duration budget', () => {
 
   afterEach(() => {
     global.fetch = originalFetch;
+    jest.useRealTimers();
     jest.restoreAllMocks();
   });
 
@@ -119,7 +121,7 @@ describe('upstreamRequest duration budget', () => {
     budgetTimer.abort();
     const result = await pending;
 
-    // The only gateway timer is the total budget; the pools' undici headersTimeout bounds the header wait.
+    // The only timer here is the total budget; streamed requests also arm their own header timer.
     expect(AbortSignal.timeout).toHaveBeenCalledTimes(1);
     expect(AbortSignal.timeout).toHaveBeenCalledWith(UPSTREAM_DURATION_BUDGET_MS);
     expect(mockErrorExceptInTest).toHaveBeenCalledWith(
@@ -250,6 +252,74 @@ describe('upstreamRequest duration budget', () => {
       message:
         'The upstream provider did not send response headers before the gateway timeout. (request id: iad1::request-id)',
     });
+  });
+
+  it('allows a non-streamed request whose headers arrive after the stream header timeout', async () => {
+    jest.useFakeTimers();
+    const fetchStarted = Promise.withResolvers<void>();
+    const fetchResult = Promise.withResolvers<Response>();
+    global.fetch = jest.fn(() => {
+      fetchStarted.resolve();
+      return fetchResult.promise;
+    });
+
+    const pending = request(false);
+    await fetchStarted.promise;
+    await jest.advanceTimersByTimeAsync(STREAM_HEADERS_TIMEOUT_MS + 5_000);
+    expect(mockErrorExceptInTest).not.toHaveBeenCalled();
+    fetchResult.resolve(new Response('{}', { status: 200 }));
+
+    const result = await pending;
+    expect(result.type).toBe('success');
+  });
+
+  it('aborts a streamed request with no headers after the stream header timeout', async () => {
+    jest.useFakeTimers();
+    const fetchStarted = Promise.withResolvers<void>();
+    global.fetch = jest.fn((_input: RequestInfo | URL, init?: RequestInit) => {
+      const fetchResult = Promise.withResolvers<Response>();
+      const signal = signalFrom(init);
+      signal.addEventListener('abort', () => fetchResult.reject(signal.reason), { once: true });
+      fetchStarted.resolve();
+      return fetchResult.promise;
+    });
+
+    const pending = request(true);
+    await fetchStarted.promise;
+    await jest.advanceTimersByTimeAsync(STREAM_HEADERS_TIMEOUT_MS);
+    const result = await pending;
+
+    expect(mockErrorExceptInTest).toHaveBeenCalledWith(
+      '[upstreamRequest] gateway timeout after 90000ms waiting for upstream response headers',
+      { vercelRequestId: 'iad1::request-id', phase: 'headers' }
+    );
+    expect(mockErrorExceptInTest).toHaveBeenCalledWith(
+      'AI gateway upstream fetch failed',
+      expect.objectContaining({ failureFamily: 'headers_timeout' })
+    );
+    if (result.type !== 'error') throw new Error('expected an error result');
+    expect(result.response.status).toBe(503);
+    expect(result.fetchFailure).toEqual({ timedOut: true });
+  });
+
+  it('clears the stream header timer once headers arrive', async () => {
+    jest.useFakeTimers();
+    const fetchStarted = Promise.withResolvers<void>();
+    const fetchResult = Promise.withResolvers<Response>();
+    global.fetch = jest.fn(() => {
+      fetchStarted.resolve();
+      return fetchResult.promise;
+    });
+
+    const pending = request(true);
+    await fetchStarted.promise;
+    await jest.advanceTimersByTimeAsync(10_000);
+    fetchResult.resolve(new Response('{}', { status: 200 }));
+    const result = await pending;
+    expect(result.type).toBe('success');
+
+    await jest.advanceTimersByTimeAsync(STREAM_HEADERS_TIMEOUT_MS * 2);
+    expect(mockErrorExceptInTest).not.toHaveBeenCalled();
   });
 
   it('aborts at a smaller budget an earlier attempt left', async () => {

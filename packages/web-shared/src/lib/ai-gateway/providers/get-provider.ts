@@ -862,11 +862,28 @@ async function selectProvider(
   }
 
   let kiloGateway: Promise<'vercel' | 'openrouter'> | undefined;
+  const openRouterServesAllowedProvider = async (): Promise<boolean> => {
+    const openRouterModelId = (await resolveOpenRouterModelAlias(requestedModel)).toLowerCase();
+    const [openRouterModelIds, openRouterModels, providerConfig] = await Promise.all([
+      getOpenRouterChatModelIdsFromDatabase(),
+      getOpenRouterModelsMetadataFromDatabase(),
+      input.getRoutingProviderConfig(),
+    ]);
+    if (!openRouterModelIds.has(openRouterModelId)) return false;
+    if (!Object.hasOwn(openRouterModels, openRouterModelId)) return false;
+    const model = openRouterModels[openRouterModelId];
+    if (!model) return false;
+    const preferences = compileProviderPreferences(
+      withIgnoredProviders(providerConfig, input.kiloIgnoredProviders ?? [])
+    );
+    return model.endpoints.some(({ tag }) => !tag || preferences.allows(tag));
+  };
   /**
    * The gateway of Kilo's own route for the request. A free model cooling down on
    * Vercel may use Kilo's OpenRouter route instead when the organization allows
-   * OpenRouter and the OpenRouter catalog serves the model; every provider policy
-   * still applies to that route. Paid models keep the configured gateway choice.
+   * OpenRouter, the OpenRouter catalog serves the model, and at least one of its
+   * endpoints satisfies the effective provider preferences. Paid models keep the
+   * configured gateway choice.
    */
   const preferredKiloGateway = async (): Promise<'vercel' | 'openrouter'> => {
     const routesToVercel = await shouldRouteToVercel(
@@ -888,9 +905,7 @@ async function selectProvider(
       preferred === 'vercel' &&
       !(input.openRouterDisabled ?? false) &&
       (await isFreeModelUpstreamCoolingDown(requestedModel, 'vercel')) &&
-      (await getOpenRouterChatModelIdsFromDatabase()).has(
-        await resolveOpenRouterModelAlias(requestedModel)
-      )
+      (await openRouterServesAllowedProvider())
     ) {
       return 'openrouter';
     }

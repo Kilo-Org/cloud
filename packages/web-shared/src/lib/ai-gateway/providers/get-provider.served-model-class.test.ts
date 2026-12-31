@@ -47,7 +47,7 @@ jest.mock('@kilocode/web-shared/lib/ai-gateway/providers/free-model-upstream-err
   isFreeGatewayRoute: (model: string, providerType: string) =>
     model.length > 0 && (providerType === 'openrouter' || providerType === 'vercel'),
   isFreeModelUpstreamCoolingDown: jest.fn().mockResolvedValue(false),
-  rememberFreeModelUpstreamError: jest.fn(),
+  recordFreeModelUpstream503: jest.fn(),
 }));
 jest.mock('@kilocode/web-shared/lib/ai-gateway/openai-chatgpt/store', () => ({
   getOpenAiChatGptStoredConnection: jest.fn().mockResolvedValue(null),

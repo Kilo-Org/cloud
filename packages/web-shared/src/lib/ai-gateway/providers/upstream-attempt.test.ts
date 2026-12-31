@@ -31,7 +31,7 @@ jest.mock('./preferred-provider-order-config', () => ({
 jest.mock('./free-model-upstream-error-cache', () => ({
   ...jest.requireActual('./free-model-upstream-error-cache'),
   isFreeModelUpstreamCoolingDown: jest.fn(async () => false),
-  rememberFreeModelUpstreamError: jest.fn(),
+  recordFreeModelUpstream503: jest.fn(),
 }));
 jest.mock('@kilocode/web-shared/lib/ai-gateway/claude-billing/store', () => {
   const actual = jest.requireActual('@kilocode/web-shared/lib/ai-gateway/claude-billing/store');
@@ -84,7 +84,7 @@ import { upstreamRequest, type UpstreamFetchResult } from './upstream-request';
 import { sendUpstreamAttempt } from './upstream-attempt';
 import {
   isFreeModelUpstreamCoolingDown,
-  rememberFreeModelUpstreamError,
+  recordFreeModelUpstream503,
 } from './free-model-upstream-error-cache';
 import * as claudeBillingStore from '@kilocode/web-shared/lib/ai-gateway/claude-billing/store';
 
@@ -121,7 +121,7 @@ describe('bounded spending provider enforcement', () => {
     jest.mocked(applyProviderSpecificLogic).mockResolvedValue(undefined);
     jest.mocked(upstreamRequest).mockClear();
     jest.mocked(isFreeModelUpstreamCoolingDown).mockReset().mockResolvedValue(false);
-    jest.mocked(rememberFreeModelUpstreamError).mockReset();
+    jest.mocked(recordFreeModelUpstream503).mockReset();
     jest.mocked(isValidOpenRouterModelId).mockResolvedValue(true);
     jest.mocked(isValidVercelModelId).mockResolvedValue(true);
     jest.mocked(getOpenRouterModelsMetadataFromDatabase).mockResolvedValue({ [model.id]: model });
@@ -140,7 +140,8 @@ describe('bounded spending provider enforcement', () => {
     availableBalanceMicrodollars = 2_000_000,
     isFree = false,
     providerFields: Partial<Provider> = {},
-    upstreamResult?: UpstreamFetchResult
+    upstreamResult?: UpstreamFetchResult,
+    requestProvider: Record<string, unknown> | null = { only: ['expensive-route'] }
   ) {
     jest.mocked(upstreamRequest).mockResolvedValue(
       (upstreamResult ?? {
@@ -164,7 +165,7 @@ describe('bounded spending provider enforcement', () => {
           messages: [{ role: 'user', content: 'Evidence' }],
           max_tokens: 64,
           stream: false,
-          provider: { only: ['expensive-route'] },
+          ...(requestProvider ? { provider: requestProvider } : {}),
         },
       } as never,
       fraudHeaders: {} as never,
@@ -295,7 +296,7 @@ describe('bounded spending provider enforcement', () => {
 
     expect(isFreeModelUpstreamCoolingDown).toHaveBeenCalledWith(model.id, 'openrouter');
     expect(upstreamRequest).not.toHaveBeenCalled();
-    expect(rememberFreeModelUpstreamError).not.toHaveBeenCalled();
+    expect(recordFreeModelUpstream503).not.toHaveBeenCalled();
     expect(result).toMatchObject({ type: 'error', notInvoked: true });
     if (result.type !== 'error') throw new Error('expected an error result');
     expect(result.response.status).toBe(503);
@@ -308,17 +309,17 @@ describe('bounded spending provider enforcement', () => {
   it.each(nonFreeRows)(
     'does not consult or update the free cooldown for a %s route',
     async (_, providerId, userByok, isFree) => {
-      const result = await attempt(providerId, userByok, 2_000_000, isFree);
+      const result = await attempt(providerId, userByok, 2_000_000, isFree, {}, undefined, null);
 
       expect(result.type).toBe('success');
       expect(isFreeModelUpstreamCoolingDown).not.toHaveBeenCalled();
-      expect(rememberFreeModelUpstreamError).not.toHaveBeenCalled();
+      expect(recordFreeModelUpstream503).not.toHaveBeenCalled();
       expect(upstreamRequest).toHaveBeenCalledTimes(1);
     }
   );
 
   it.each(['openrouter', 'vercel'] as const)(
-    'remembers an upstream 503 for a free Kilo %s gateway route',
+    'records an upstream 503 strike for a free Kilo %s gateway route',
     async providerId => {
       const result = await attempt(
         providerId,
@@ -329,20 +330,67 @@ describe('bounded spending provider enforcement', () => {
         {
           type: 'success',
           response: jsonResponse(503, { error: { message: 'No available provider' } }),
-        }
+        },
+        null
       );
 
       expect(result.type).toBe('success');
-      expect(rememberFreeModelUpstreamError).toHaveBeenCalledWith(model.id, providerId);
+      expect(recordFreeModelUpstream503).toHaveBeenCalledWith(model.id, providerId);
     }
   );
+
+  const callerRestrictionRows: ReadonlyArray<[string, Record<string, unknown>]> = [
+    ['only', { only: ['caller-provider'] }],
+    ['ignore', { ignore: ['caller-provider'] }],
+    ['zdr', { zdr: true }],
+    ['data_collection deny', { data_collection: 'deny' }],
+  ];
+  it.each(callerRestrictionRows)(
+    'does not record a strike for a 503 with caller provider %s restriction',
+    async (_, providerConfig) => {
+      const result = await attempt(
+        'openrouter',
+        null,
+        0,
+        true,
+        {},
+        {
+          type: 'success',
+          response: jsonResponse(503, { error: { message: 'No available provider' } }),
+        },
+        providerConfig
+      );
+
+      expect(result.type).toBe('success');
+      expect(recordFreeModelUpstream503).not.toHaveBeenCalled();
+    }
+  );
+
+  it('does not record a strike for a gateway-generated fetch failure 503', async () => {
+    const result = await attempt(
+      'openrouter',
+      null,
+      0,
+      true,
+      {},
+      {
+        type: 'error',
+        response: jsonResponse(503, { error: 'upstream unreachable' }) as never,
+        fetchFailure: { timedOut: true },
+      },
+      null
+    );
+
+    expect(result.type).toBe('error');
+    expect(recordFreeModelUpstream503).not.toHaveBeenCalled();
+  });
 
   const paidRows: ReadonlyArray<[string, string, BYOKResult[] | null, boolean]> = [
     ['paid', 'openrouter', null, false],
     ['BYOK', 'vercel', [{ decryptedAPIKey: 'key', providerId: 'openrouter' }], true],
   ];
   it.each(paidRows)(
-    'does not remember an upstream 503 for a %s route',
+    'does not record an upstream 503 for a %s route',
     async (_, providerId, userByok, isFree) => {
       const result = await attempt(
         providerId,
@@ -353,11 +401,12 @@ describe('bounded spending provider enforcement', () => {
         {
           type: 'success',
           response: jsonResponse(503, { error: { message: 'No available provider' } }),
-        }
+        },
+        null
       );
 
       expect(result.type).toBe('success');
-      expect(rememberFreeModelUpstreamError).not.toHaveBeenCalled();
+      expect(recordFreeModelUpstream503).not.toHaveBeenCalled();
     }
   );
 

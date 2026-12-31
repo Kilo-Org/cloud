@@ -63,8 +63,9 @@ import { isLikelySubscription } from '@kilocode/web-shared/lib/ai-gateway/provid
 import {
   isFreeModelUpstreamCoolingDown,
   isFreeGatewayRoute,
-  rememberFreeModelUpstreamError,
+  recordFreeModelUpstream503,
 } from '@kilocode/web-shared/lib/ai-gateway/providers/free-model-upstream-error-cache';
+import { isRecord } from '@kilocode/web-shared/lib/ai-gateway/providers/json-schema-traversal';
 import { isValidOpenRouterModelId } from '@kilocode/web-shared/lib/ai-gateway/providers/gateway-models-cache';
 import { isValidVercelModelId } from '@kilocode/web-shared/lib/ai-gateway/providers/vercel';
 import type { GatewayRequest } from '@kilocode/web-shared/lib/ai-gateway/providers/openrouter/types';
@@ -138,6 +139,17 @@ async function gatewayServesModel(provider: Provider, requestedModel: string) {
   }
 }
 
+function hasCallerProviderRestrictions(request: GatewayRequest): boolean {
+  const provider = request.body.provider;
+  if (!isRecord(provider)) return false;
+  return (
+    (Array.isArray(provider.only) && provider.only.length > 0) ||
+    (Array.isArray(provider.ignore) && provider.ignore.length > 0) ||
+    provider.zdr === true ||
+    provider.data_collection === 'deny'
+  );
+}
+
 /** Sends one route's attempt and mutates the request with provider-specific transforms. */
 export async function sendUpstreamAttempt({
   providerContext,
@@ -168,16 +180,20 @@ export async function sendUpstreamAttempt({
     return { type: 'unknown-gateway-model' };
   }
 
-  const remembersFreeFailure =
+  const usesFreeGatewayRoute =
     providerContext.isFree &&
     providerContext.userByok === null &&
     isFreeGatewayRoute(requestedModel, providerContext.provider.type);
   if (
-    remembersFreeFailure &&
+    usesFreeGatewayRoute &&
     (await isFreeModelUpstreamCoolingDown(requestedModel, providerContext.provider.type))
   ) {
     return { type: 'error', response: temporarilyUnavailableResponse(), notInvoked: true };
   }
+  // A global cooldown is only safe from unrestricted caller traffic: a caller-specific provider
+  // filter that makes the upstream answer 503 must not cool the model down for everyone else.
+  const recordsFreeModelFailure =
+    usesFreeGatewayRoute && !hasCallerProviderRestrictions(request);
 
   const extraHeaders: Record<string, string> = {};
   try {
@@ -255,12 +271,7 @@ export async function sendUpstreamAttempt({
     durationBudgetMs: upstreamDurationBudgetMs,
   };
   let result = await upstreamRequest(upstream);
-  if (result.type === 'error') {
-    if (!result.notInvoked && result.response.status === 503 && remembersFreeFailure) {
-      rememberFreeModelUpstreamError(requestedModel, providerContext.provider.type);
-    }
-    return result;
-  }
+  if (result.type === 'error') return result;
 
   const { provider } = providerContext;
   const accessToken = extraHeaders[OPENAI_ON_BEHALF_OF_TOKEN_HEADER];
@@ -300,9 +311,6 @@ export async function sendUpstreamAttempt({
       result = await upstreamRequest({ ...upstream, durationBudgetMs });
       // The first attempt was dialled even if the retry never opened a connection.
       if (result.type === 'error') {
-        if (!result.notInvoked && result.response.status === 503 && remembersFreeFailure) {
-          rememberFreeModelUpstreamError(requestedModel, providerContext.provider.type);
-        }
         return { type: 'error', response: result.response };
       }
       probe =
@@ -358,8 +366,8 @@ export async function sendUpstreamAttempt({
     }
   }
 
-  if (result.response.status === 503 && remembersFreeFailure) {
-    rememberFreeModelUpstreamError(requestedModel, providerContext.provider.type);
+  if (result.response.status === 503 && recordsFreeModelFailure) {
+    recordFreeModelUpstream503(requestedModel, providerContext.provider.type);
   }
   return {
     type: 'success',

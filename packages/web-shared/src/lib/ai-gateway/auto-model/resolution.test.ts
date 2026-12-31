@@ -4,6 +4,7 @@ import type { GatewayModelMap } from '@kilocode/web-shared/lib/ai-gateway/provid
 import type * as AutoFreeConfigModule from '@kilocode/web-shared/lib/ai-gateway/auto-model/auto-free-config';
 import type * as AutoFreeStickinessModule from '@kilocode/web-shared/lib/ai-gateway/auto-model/auto-free-stickiness';
 import type * as FreeModelUpstreamErrorCacheModule from '@kilocode/web-shared/lib/ai-gateway/providers/free-model-upstream-error-cache';
+import type { FreeModelGateway } from '@kilocode/web-shared/lib/ai-gateway/providers/free-model-upstream-error-cache';
 
 const claudeReasoning: GatewayModelMap[string]['reasoning'] = {
   mandatory: false,
@@ -57,7 +58,11 @@ jest.mock('@kilocode/web-shared/lib/ai-gateway/providers/free-model-upstream-err
   ...jest.requireActual<typeof FreeModelUpstreamErrorCacheModule>(
     '@kilocode/web-shared/lib/ai-gateway/providers/free-model-upstream-error-cache'
   ),
-  getCoolingDownFreeModels: jest.fn(async () => new Set<string>()),
+  getFreeModelCooldownGateways: jest.fn(async () => new Map()),
+}));
+jest.mock('@kilocode/web-shared/lib/ai-gateway/providers/vercel', () => ({
+  isVercelModel: jest.fn(async (model: string) => model === 'dual/model:free'),
+  isVercelRoutingEnabledForModel: jest.fn(async () => true),
 }));
 
 jest.mock('@kilocode/web-shared/lib/ai-gateway/custom-routers', () => ({
@@ -132,7 +137,7 @@ const { autoFreeStickyKey, readAutoFreeStickyModel: mockedReadAutoFreeStickyMode
 const { findCustomRouter: mockedFindCustomRouter } = jest.requireMock<
   jest.Mocked<typeof CustomRouters>
 >('@kilocode/web-shared/lib/ai-gateway/custom-routers');
-const { getCoolingDownFreeModels: mockedGetCoolingDownFreeModels } = jest.requireMock<
+const { getFreeModelCooldownGateways: mockedGetFreeModelCooldownGateways } = jest.requireMock<
   jest.Mocked<typeof FreeModelUpstreamErrorCacheModule>
 >('@kilocode/web-shared/lib/ai-gateway/providers/free-model-upstream-error-cache');
 
@@ -1029,13 +1034,18 @@ describe('resolveAutoModel — kilo-auto/free branch', () => {
     });
   });
 
-  it('routes around a free model cooling down on a gateway', async () => {
+  it('routes around a free model cooling down on every gateway that serves it', async () => {
     mockedGetConfiguredAutoFreeModels.mockResolvedValue([
       { model: 'nvidia/nemotron-3-ultra-550b-a55b:free', weight: 100, reasoning: {} },
       { model: 'poolside/laguna-s-2.1:free', weight: 1, reasoning: { enabled: true } },
     ]);
-    mockedGetCoolingDownFreeModels.mockResolvedValueOnce(
-      new Set(['nvidia/nemotron-3-ultra-550b-a55b:free'])
+    mockedGetFreeModelCooldownGateways.mockResolvedValueOnce(
+      new Map([
+        [
+          'nvidia/nemotron-3-ultra-550b-a55b:free',
+          new Set<FreeModelGateway>(['openrouter']),
+        ],
+      ])
     );
 
     const result = await resolveAutoModel(
@@ -1055,7 +1065,9 @@ describe('resolveAutoModel — kilo-auto/free branch', () => {
       { model: 'poolside/laguna-s-2.1:free', weight: 1, reasoning: {} },
     ]);
     mockedReadAutoFreeStickyModel.mockReset().mockResolvedValueOnce('poolside/laguna-s-2.1:free');
-    mockedGetCoolingDownFreeModels.mockResolvedValueOnce(new Set(['poolside/laguna-s-2.1:free']));
+    mockedGetFreeModelCooldownGateways.mockResolvedValueOnce(
+      new Map([['poolside/laguna-s-2.1:free', new Set<FreeModelGateway>(['openrouter'])]])
+    );
 
     const result = await resolveAutoModel(
       {
@@ -1073,9 +1085,13 @@ describe('resolveAutoModel — kilo-auto/free branch', () => {
     });
   });
 
-  it('falls back to openrouter/free when every configured model is cooling down', async () => {
-    mockedGetCoolingDownFreeModels.mockResolvedValueOnce(
-      new Set(['nvidia/nemotron-3-ultra-550b-a55b:free', 'poolside/laguna-s-2.1:free'])
+  it('keeps a candidate when only one of its gateways is cooling down', async () => {
+    mockedGetOpenRouterChatModelIds.mockResolvedValue(new Set(['dual/model:free']));
+    mockedGetConfiguredAutoFreeModels.mockResolvedValue([
+      { model: 'dual/model:free', weight: 1, reasoning: { enabled: true } },
+    ]);
+    mockedGetFreeModelCooldownGateways.mockResolvedValueOnce(
+      new Map([['dual/model:free', new Set<FreeModelGateway>(['openrouter'])]])
     );
 
     const result = await resolveAutoModel(
@@ -1085,25 +1101,36 @@ describe('resolveAutoModel — kilo-auto/free branch', () => {
 
     expect(result).toEqual({
       kind: 'ok',
-      resolved: { model: 'openrouter/free', reasoning: { enabled: true } },
+      resolved: { model: 'dual/model:free', reasoning: { enabled: true } },
     });
   });
 
-  it('reports no free models when every candidate and the fallback are cooling down', async () => {
-    mockedGetCoolingDownFreeModels.mockResolvedValueOnce(
-      new Set([
-        'nvidia/nemotron-3-ultra-550b-a55b:free',
-        'poolside/laguna-s-2.1:free',
-        'openrouter/free',
-      ])
+  it('keeps policy-allowed candidates and attempts upstream when every candidate is cooling down', async () => {
+    mockedGetConfiguredAutoFreeModels.mockResolvedValue([
+      { model: 'poolside/laguna-s-2.1:free', weight: 1, reasoning: { enabled: true } },
+    ]);
+    const isAutoFreeCandidateAllowed = jest.fn(
+      async (modelId: string) => modelId === 'poolside/laguna-s-2.1:free'
+    );
+    mockedGetFreeModelCooldownGateways.mockResolvedValueOnce(
+      new Map([['poolside/laguna-s-2.1:free', new Set<FreeModelGateway>(['openrouter'])]])
     );
 
     const result = await resolveAutoModel(
-      { ...baseParams, model: KILO_AUTO_FREE_MODEL.id, apiKind: 'chat_completions' },
+      {
+        ...baseParams,
+        model: KILO_AUTO_FREE_MODEL.id,
+        apiKind: 'chat_completions',
+        isAutoFreeCandidateAllowed,
+      },
       zeroBalancePromise
     );
 
-    expect(result).toEqual({ kind: 'no_free_models_available' });
+    expect(result).toEqual({
+      kind: 'ok',
+      resolved: { model: 'poolside/laguna-s-2.1:free', reasoning: { enabled: true } },
+    });
+    expect(isAutoFreeCandidateAllowed).toHaveBeenCalledWith('poolside/laguna-s-2.1:free');
   });
 });
 

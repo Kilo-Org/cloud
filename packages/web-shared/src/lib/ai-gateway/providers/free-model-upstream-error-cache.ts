@@ -1,4 +1,7 @@
-import { freeModelUpstreamErrorRedisKey } from '@kilocode/web-shared/lib/redis-keys';
+import {
+  freeModelUpstreamErrorRedisKey,
+  freeModelUpstreamStrikeRedisKey,
+} from '@kilocode/web-shared/lib/redis-keys';
 import {
   readSessionCache,
   sessionCacheDigest,
@@ -9,19 +12,28 @@ import type { ProviderType } from '@kilocode/web-shared/lib/ai-gateway/providers
 const CACHE = 'free-model-upstream-error-cache';
 const GATEWAYS = ['openrouter', 'vercel'] as const;
 
-/** How long a free or stealth model stays cooled down after its upstream answered 503. */
+/** How long a free or stealth model stays cooled down after enough upstream 503s. */
 export const FREE_MODEL_UPSTREAM_ERROR_TTL_SECONDS = 60;
+/** The qualifying upstream 503 window and threshold before a cooldown activates. */
+export const FREE_MODEL_UPSTREAM_STRIKE_WINDOW_SECONDS = 30;
+export const FREE_MODEL_UPSTREAM_STRIKE_THRESHOLD = 3;
 
-type FreeModelGateway = (typeof GATEWAYS)[number];
-
-function isFreeModelGateway(providerType: ProviderType): providerType is FreeModelGateway {
-  return providerType === 'openrouter' || providerType === 'vercel';
-}
+export type FreeModelGateway = (typeof GATEWAYS)[number];
 
 function cacheKey(model: string, gateway: FreeModelGateway) {
   return freeModelUpstreamErrorRedisKey(
     sessionCacheDigest(['free-model-upstream-error', model.toLowerCase(), gateway])
   );
+}
+
+function strikeKey(model: string, gateway: FreeModelGateway) {
+  return freeModelUpstreamStrikeRedisKey(
+    sessionCacheDigest(['free-model-upstream-strike', model.toLowerCase(), gateway])
+  );
+}
+
+function isFreeModelGateway(providerType: ProviderType): providerType is FreeModelGateway {
+  return providerType === 'openrouter' || providerType === 'vercel';
 }
 
 /** Whether the model/gateway pair is a free route the cooldown applies to. */
@@ -33,17 +45,24 @@ export function isFreeGatewayRoute(
 }
 
 /**
- * Remembers that a free or stealth model's upstream gateway failed with 503. The cooldown is
- * scoped to the model and gateway, so a BYOK or custom route never affects Kilo's shared route
- * and a healthy alternate gateway can still serve the same model. Writes run after the response;
- * a lost write only means the next request tries upstream again.
+ * Records one qualifying upstream HTTP 503 for a free or stealth model. A single failure does not
+ * trip the global cooldown: three failures within 30 seconds increment a Redis strike counter,
+ * and only reaching the threshold writes the short cooldown key. The cooldown is scoped to the
+ * model and gateway, so a BYOK or custom route never affects Kilo's shared route and a healthy
+ * alternate gateway can still serve the same model. Writes run after the response; a Redis error
+ * or lost write only means the next request tries upstream again.
  */
-export function rememberFreeModelUpstreamError(model: string, providerType: ProviderType): void {
+export function recordFreeModelUpstream503(model: string, providerType: ProviderType): void {
   if (!isFreeGatewayRoute(model, providerType)) return;
-  const key = cacheKey(model, providerType);
-  writeSessionCacheAfterResponse(CACHE, redis =>
-    redis.set(key, '1', { ex: FREE_MODEL_UPSTREAM_ERROR_TTL_SECONDS })
-  );
+  const cooldownKey = cacheKey(model, providerType);
+  const currentStrikeKey = strikeKey(model, providerType);
+  writeSessionCacheAfterResponse(CACHE, async redis => {
+    const strikes = await redis.incr(currentStrikeKey);
+    await redis.expire(currentStrikeKey, FREE_MODEL_UPSTREAM_STRIKE_WINDOW_SECONDS);
+    if (strikes >= FREE_MODEL_UPSTREAM_STRIKE_THRESHOLD) {
+      await redis.set(cooldownKey, '1', { ex: FREE_MODEL_UPSTREAM_ERROR_TTL_SECONDS });
+    }
+  });
 }
 
 /**
@@ -60,29 +79,35 @@ export async function isFreeModelUpstreamCoolingDown(
 }
 
 /**
- * The lowercased models in `models` cooling down on any Kilo gateway. Runs one bounded replica
- * read for the whole candidate list so auto-free routing can route around an unhealthy model.
+ * The lowercased models in `models` with the gateways currently cooling down, from one bounded
+ * replica read. Auto-free routing routes around a candidate only when every gateway that can
+ * serve it appears in its cooling set.
  */
-export async function getCoolingDownFreeModels(
+export async function getFreeModelCooldownGateways(
   models: readonly string[]
-): Promise<ReadonlySet<string>> {
+): Promise<ReadonlyMap<string, ReadonlySet<FreeModelGateway>>> {
   const unique = [...new Set(models.map(model => model.toLowerCase()).filter(Boolean))];
-  if (unique.length === 0) return new Set();
+  if (unique.length === 0) return new Map();
   const entries = unique.flatMap(model =>
-    GATEWAYS.map(gateway => ({ model, key: cacheKey(model, gateway) }))
+    GATEWAYS.map(gateway => ({ model, gateway, key: cacheKey(model, gateway) }))
   );
   const values = await readSessionCache(
     CACHE,
     redis => redis.mget(entries.map(entry => entry.key)),
     []
   );
-  const cooling = new Set<string>();
+  const cooling = new Map<string, Set<FreeModelGateway>>();
   if (!Array.isArray(values)) return cooling;
   values.forEach((value, index) => {
-    if (value !== null && value !== undefined) {
-      const entry = entries[index];
-      if (entry) cooling.add(entry.model);
+    if (value === null || value === undefined) return;
+    const entry = entries[index];
+    if (!entry) return;
+    let gateways = cooling.get(entry.model);
+    if (!gateways) {
+      gateways = new Set();
+      cooling.set(entry.model, gateways);
     }
+    gateways.add(entry.gateway);
   });
   return cooling;
 }

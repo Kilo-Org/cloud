@@ -4,16 +4,18 @@ import { getDeferredRedisClient, getReplicaReadRedisClient } from '@kilocode/web
 import type { RedisClient } from '@kilocode/web-shared/lib/redis';
 import {
   FREE_MODEL_UPSTREAM_ERROR_TTL_SECONDS,
-  getCoolingDownFreeModels,
+  FREE_MODEL_UPSTREAM_STRIKE_THRESHOLD,
+  FREE_MODEL_UPSTREAM_STRIKE_WINDOW_SECONDS,
+  getFreeModelCooldownGateways,
   isFreeGatewayRoute,
   isFreeModelUpstreamCoolingDown,
-  rememberFreeModelUpstreamError,
+  recordFreeModelUpstream503,
 } from './free-model-upstream-error-cache';
 
 jest.mock('next/server', () => ({ after: jest.fn() }));
 jest.mock('@kilocode/web-shared/lib/redis', () => {
   const replicaReadClient = { exists: jest.fn(), mget: jest.fn() };
-  const deferredRedisClient = { set: jest.fn() };
+  const deferredRedisClient = { set: jest.fn(), incr: jest.fn(), expire: jest.fn() };
   return {
     replicaReadClient,
     deferredRedisClient,
@@ -35,6 +37,8 @@ const mockedGetDeferredRedisClient = jest.mocked(getDeferredRedisClient);
 const mockedExists = jest.mocked(replicaReadClient.exists);
 const mockedMget = jest.mocked(replicaReadClient.mget);
 const mockedSet = jest.mocked(deferredRedisClient.set);
+const mockedIncr = jest.mocked(deferredRedisClient.incr);
+const mockedExpire = jest.mocked(deferredRedisClient.expire);
 
 async function runAfterTasks() {
   for (const [task] of mockedAfter.mock.calls) {
@@ -64,32 +68,64 @@ describe('isFreeGatewayRoute', () => {
   );
 });
 
-describe('rememberFreeModelUpstreamError', () => {
-  it('writes the cooldown after the response with a short TTL under a hashed key', async () => {
-    mockedSet.mockResolvedValue('OK');
+describe('recordFreeModelUpstream503', () => {
+  it('records a strike without activating a cooldown for a single 503', async () => {
+    mockedIncr.mockResolvedValue(1);
 
-    rememberFreeModelUpstreamError('Vendor/Model:free', 'openrouter');
-    expect(mockedSet).not.toHaveBeenCalled();
+    recordFreeModelUpstream503('Vendor/Model:free', 'openrouter');
+    expect(mockedIncr).not.toHaveBeenCalled();
     await runAfterTasks();
 
+    const strikeKey = expect.stringMatching(/^free-model-upstream-strike:v1:[0-9a-f]{64}$/);
+    expect(mockedIncr).toHaveBeenCalledWith(strikeKey);
+    expect(mockedExpire).toHaveBeenCalledWith(strikeKey, FREE_MODEL_UPSTREAM_STRIKE_WINDOW_SECONDS);
+    expect(mockedSet).not.toHaveBeenCalled();
+    expect(FREE_MODEL_UPSTREAM_STRIKE_THRESHOLD).toBe(3);
+    expect(FREE_MODEL_UPSTREAM_STRIKE_WINDOW_SECONDS).toBe(30);
+    expect(mockedGetDeferredRedisClient).toHaveBeenCalledTimes(1);
+  });
+
+  it('activates the cooldown after three qualifying 503s', async () => {
+    mockedIncr
+      .mockResolvedValueOnce(1)
+      .mockResolvedValueOnce(2)
+      .mockResolvedValueOnce(3);
+
+    recordFreeModelUpstream503('vendor/model:free', 'openrouter');
+    recordFreeModelUpstream503('vendor/model:free', 'openrouter');
+    recordFreeModelUpstream503('vendor/model:free', 'openrouter');
+    await runAfterTasks();
+
+    expect(mockedIncr).toHaveBeenCalledTimes(3);
+    expect(mockedExpire).toHaveBeenCalledTimes(3);
+    expect(mockedSet).toHaveBeenCalledTimes(1);
     expect(mockedSet).toHaveBeenCalledWith(
       expect.stringMatching(/^free-model-upstream-error:v1:[0-9a-f]{64}$/),
       '1',
       { ex: FREE_MODEL_UPSTREAM_ERROR_TTL_SECONDS }
     );
     expect(FREE_MODEL_UPSTREAM_ERROR_TTL_SECONDS).toBe(60);
-    expect(mockedGetDeferredRedisClient).toHaveBeenCalledTimes(1);
+  });
+
+  it('does not activate the cooldown below the strike threshold', async () => {
+    mockedIncr.mockResolvedValue(2);
+
+    recordFreeModelUpstream503('vendor/model:free', 'vercel');
+    await runAfterTasks();
+
+    expect(mockedSet).not.toHaveBeenCalled();
   });
 
   it('keys the model and gateway separately without exposing the model id', async () => {
-    mockedSet.mockResolvedValue('OK');
-    rememberFreeModelUpstreamError('vendor/model:free', 'openrouter');
-    rememberFreeModelUpstreamError('vendor/model:free', 'vercel');
-    rememberFreeModelUpstreamError('vendor/other:free', 'openrouter');
+    mockedIncr.mockResolvedValue(1);
+    recordFreeModelUpstream503('vendor/model:free', 'openrouter');
+    recordFreeModelUpstream503('vendor/model:free', 'vercel');
+    recordFreeModelUpstream503('vendor/other:free', 'openrouter');
     await runAfterTasks();
 
-    const keys = mockedSet.mock.calls.map(([key]) => key);
+    const keys = mockedIncr.mock.calls.map(([key]) => key);
     expect(new Set(keys).size).toBe(3);
+    for (const key of keys) expect(key).toMatch(/^free-model-upstream-strike:v1:[0-9a-f]{64}$/);
     expect(keys.join(' ')).not.toContain('vendor/model');
   });
 
@@ -98,15 +134,16 @@ describe('rememberFreeModelUpstreamError', () => {
     ['vendor/model:free', 'custom'],
     ['vendor/model:free', 'partner'],
   ] as const)('writes nothing for %s on %s', (model, providerType) => {
-    rememberFreeModelUpstreamError(model, providerType);
+    recordFreeModelUpstream503(model, providerType);
     expect(mockedAfter).not.toHaveBeenCalled();
   });
 
-  it('treats a lost write as non-fatal', async () => {
-    mockedSet.mockRejectedValue(new Error('redis down'));
+  it('fails open when Redis errors', async () => {
+    mockedIncr.mockRejectedValue(new Error('redis down'));
 
-    rememberFreeModelUpstreamError('vendor/model:free', 'openrouter');
+    recordFreeModelUpstream503('vendor/model:free', 'openrouter');
     await expect(runAfterTasks()).resolves.toBeUndefined();
+    expect(mockedSet).not.toHaveBeenCalled();
   });
 });
 
@@ -152,17 +189,18 @@ describe('isFreeModelUpstreamCoolingDown', () => {
   });
 });
 
-describe('getCoolingDownFreeModels', () => {
+describe('getFreeModelCooldownGateways', () => {
   it('reads both gateways for each unique model in one replica read', async () => {
     mockedMget.mockResolvedValue(['1', null, null, '1']);
 
-    const cooling = await getCoolingDownFreeModels([
+    const cooling = await getFreeModelCooldownGateways([
       'Vendor/A:free',
       'vendor/a:free',
       'vendor/b:free',
     ]);
 
-    expect([...cooling]).toEqual(['vendor/a:free', 'vendor/b:free']);
+    expect(cooling.get('vendor/a:free')).toEqual(new Set(['openrouter']));
+    expect(cooling.get('vendor/b:free')).toEqual(new Set(['vercel']));
     expect(mockedGetReplicaReadRedisClient).toHaveBeenCalledTimes(1);
     expect(mockedMget).toHaveBeenCalledWith([
       expect.stringMatching(/^free-model-upstream-error:v1:[0-9a-f]{64}$/),
@@ -172,20 +210,28 @@ describe('getCoolingDownFreeModels', () => {
     ]);
   });
 
-  it('returns an empty set when nothing is cooling down', async () => {
-    mockedMget.mockResolvedValue([null, null]);
+  it('reports every cooling gateway for a model', async () => {
+    mockedMget.mockResolvedValue(['1', '1']);
 
-    await expect(getCoolingDownFreeModels(['vendor/a:free'])).resolves.toEqual(new Set());
+    const cooling = await getFreeModelCooldownGateways(['vendor/a:free']);
+
+    expect(cooling.get('vendor/a:free')).toEqual(new Set(['openrouter', 'vercel']));
   });
 
-  it('returns an empty set without Redis for no models', async () => {
-    await expect(getCoolingDownFreeModels([])).resolves.toEqual(new Set());
+  it('returns an empty map when nothing is cooling down', async () => {
+    mockedMget.mockResolvedValue([null, null]);
+
+    await expect(getFreeModelCooldownGateways(['vendor/a:free'])).resolves.toEqual(new Map());
+  });
+
+  it('returns an empty map without Redis for no models', async () => {
+    await expect(getFreeModelCooldownGateways([])).resolves.toEqual(new Map());
     expect(mockedGetReplicaReadRedisClient).not.toHaveBeenCalled();
   });
 
   it('treats Redis trouble as no cooldowns', async () => {
     mockedMget.mockRejectedValue(new Error('redis down'));
 
-    await expect(getCoolingDownFreeModels(['vendor/a:free'])).resolves.toEqual(new Set());
+    await expect(getFreeModelCooldownGateways(['vendor/a:free'])).resolves.toEqual(new Map());
   });
 });

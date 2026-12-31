@@ -57,14 +57,6 @@ const UPSTREAM_AGENT_MAX_ENTRIES = 64;
 const UPSTREAM_DEFAULT_CONNECTIONS_PER_HOST = 64;
 const UPSTREAM_PLATFORM_MAX_TOTAL_CONNECTIONS = 512;
 
-/**
- * How long a request waits for upstream response headers before undici fails it
- * with `UND_ERR_HEADERS_TIMEOUT`. Undici's 300s default held a stuck upstream
- * request (and its Lambda memory) for five minutes; 90s still leaves streaming
- * reasoning models time to return their first response headers.
- */
-export const UPSTREAM_HEADERS_TIMEOUT_MS = 90_000;
-
 const PLATFORM_CONNECTIONS_BY_TIER: Readonly<Record<Exclude<UpstreamPoolTier, 'default'>, number>> =
   {
     'platform-primary': 384,
@@ -175,7 +167,6 @@ export function upstreamDispatcherFor(
       const pool = new Pool(poolOrigin, {
         connect: { lookup: lookupPinnedUpstreamAddress },
         connections: requestedConnections,
-        headersTimeout: UPSTREAM_HEADERS_TIMEOUT_MS,
       });
       platformDispatchers.set(poolKey, pool);
       allocatedPlatformConnections += requestedConnections;
@@ -195,7 +186,6 @@ export function upstreamDispatcherFor(
   const agent = new Agent({
     connect: { lookup: lookupPinnedUpstreamAddress },
     connections: UPSTREAM_DEFAULT_CONNECTIONS_PER_HOST,
-    headersTimeout: UPSTREAM_HEADERS_TIMEOUT_MS,
   });
   defaultDispatchers.set(normalized, agent);
   while (defaultDispatchers.size > UPSTREAM_AGENT_MAX_ENTRIES) {

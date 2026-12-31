@@ -6,6 +6,7 @@ import {
   widgetStoreClassApplied,
 } from '@/lib/auth/secure-store-gated';
 import { isSignOutActive } from '@/lib/auth/sign-out-state';
+import { isProtectedDataAvailable } from '@/lib/protected-data';
 import { awaitSaveChain, chainSave, hasInFlightSave } from '@/lib/hooks/save-chain';
 import {
   decodeOrganizationSelection,
@@ -96,10 +97,11 @@ export type GatedOrganizationSelectionRead =
  * Reads the canonical selection through a lock-accessible gated store, keeping
  * the class-marker proof of absence and the unreadable-versus-absent
  * distinction while sharing the selection write synchronization. The legacy
- * Personal marker is deliberately not read here: it was written under the
- * default class, so a locked device would report the whole selection as
- * unreadable, and its only possible meaning (Personal) is already the scope
- * callers derive from an absent canonical value.
+ * Personal marker is only consulted while the device is unlocked: it was
+ * written under the default class, so a locked device cannot prove it, and its
+ * only possible meaning (Personal) is already the scope callers derive from an
+ * absent canonical value. A readable legacy marker still decodes identically
+ * to the canonical Personal sentinel for older installs.
  */
 export function readGatedOrganizationSelection(
   resolveStore: () => GatedReadStore,
@@ -122,7 +124,24 @@ export function readGatedOrganizationSelection(
     if (isStale()) {
       throw STALE_SELECTION_READ;
     }
-    return { status: 'value', selection: decodeOrganizationSelection(canonical.value) };
+    let legacyMarker: string | null = null;
+    if (canonical.value === null && isProtectedDataAvailable()) {
+      const legacy = await readGatedValueForUpdate(
+        resolveStore,
+        ORGANIZATION_PERSONAL_STORAGE_KEY,
+        checkClass
+      );
+      if (legacy.status === 'value') {
+        legacyMarker = legacy.value;
+      }
+      if (isStale()) {
+        throw STALE_SELECTION_READ;
+      }
+    }
+    return {
+      status: 'value',
+      selection: decodeOrganizationSelection(canonical.value, legacyMarker),
+    };
   });
 }
 

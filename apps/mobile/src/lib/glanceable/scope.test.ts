@@ -5,7 +5,10 @@ import {
   WIDGET_STORE_CLASS_MARKER,
 } from '@/lib/auth/secure-store-gated';
 import { PERSONAL_ORGANIZATION_SELECTION_MARKER } from '@/lib/organization-selection-value';
-import { writeOrganizationSelection } from '@/lib/organization-selection-storage';
+import {
+  readGatedOrganizationSelection,
+  writeOrganizationSelection,
+} from '@/lib/organization-selection-storage';
 import { setProtectedDataAvailable } from '@/lib/protected-data';
 import {
   ACTIVE_USER_ID_KEY,
@@ -290,6 +293,19 @@ describe('readSignedInScope', () => {
       organizationId: null,
     });
     expect(mocks.getItemAsync).not.toHaveBeenCalledWith(ORGANIZATION_PERSONAL_STORAGE_KEY);
+  });
+
+  it('keeps the legacy Personal marker readable while the device is unlocked', async () => {
+    answers({
+      [ACTIVE_USER_ID_KEY]: 'u1',
+      [ORGANIZATION_PERSONAL_STORAGE_KEY]: PERSONAL_ORGANIZATION_SELECTION_MARKER,
+    });
+
+    await expect(readGatedOrganizationSelection(() => keychain)).resolves.toEqual({
+      status: 'value',
+      selection: { kind: 'personal' },
+    });
+    expect(mocks.getItemAsync).toHaveBeenCalledWith(ORGANIZATION_PERSONAL_STORAGE_KEY);
   });
 
   it('does not read a null organization id as the personal scope before the upgrade', async () => {

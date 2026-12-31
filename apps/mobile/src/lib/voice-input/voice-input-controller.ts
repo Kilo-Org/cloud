@@ -16,6 +16,7 @@ import {
   type VoiceInputSessionController,
   withFailedPhase,
 } from './voice-input-listeners';
+import { TRANSCRIPTION_REQUEST_TIMEOUT_MS } from './voice-input-timeouts';
 import {
   acquirePermission,
   createTerminal,
@@ -98,7 +99,7 @@ export type VoiceInputStartOptions = {
  * (`TRANSCRIPTION_REQUEST_TIMEOUT_MS`) is the longest a healthy request can
  * take without reporting anything.
  */
-const VOICE_INPUT_TERMINAL_TIMEOUT_MS = 60_000;
+const VOICE_INPUT_TERMINAL_TIMEOUT_MS = 2 * TRANSCRIPTION_REQUEST_TIMEOUT_MS;
 
 export function createVoiceInputController(native: VoiceInputNative) {
   let availability: VoiceInputAvailability = native.isRecognitionAvailable()

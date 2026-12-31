@@ -1,6 +1,7 @@
 import { describe, expect, it, vi } from 'vitest';
 
 import { createVoiceInputController } from './voice-input-controller';
+import { TRANSCRIPTION_REQUEST_TIMEOUT_MS } from './voice-input-timeouts';
 import {
   createVoiceInputNativeHarness,
   makeStartOptions,
@@ -12,7 +13,7 @@ import {
  * releases the caller: the compose send lock awaits exactly this promise, and
  * the next start waits on the previous session settling.
  */
-const BOUND_MS = 60_000;
+const BOUND_MS = 2 * TRANSCRIPTION_REQUEST_TIMEOUT_MS;
 
 function build() {
   const harness = createVoiceInputNativeHarness();

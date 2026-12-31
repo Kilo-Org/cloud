@@ -97,17 +97,6 @@ vi.mock('react-i18next', () => ({
 }));
 vi.mock('@tanstack/react-query', () => ({
   useQuery: (options: Record<string, unknown>) => {
-    if (options.__query === 'summaryStatus') {
-      state.statusOptions = options as unknown as typeof state.statusOptions;
-      return {
-        data: state.statusData ?? options.initialData,
-        error: state.statusError,
-        isPending: false,
-        isError: state.statusError !== undefined,
-        isFetching: state.statusFetching,
-        refetch: vi.fn(),
-      };
-    }
     state.options = options as unknown as typeof state.options;
     return {
       data: state.report,
@@ -119,7 +108,27 @@ vi.mock('@tanstack/react-query', () => ({
       dataUpdatedAt: state.dataUpdatedAt,
     };
   },
-  useQueryClient: () => ({ removeQueries: state.removeQueries }),
+  useQueries: ({ queries }: { queries: Record<string, unknown>[] }) => {
+    const options = queries[0];
+    if (!options) {
+      return [];
+    }
+    state.statusOptions = options as unknown as typeof state.statusOptions;
+    return [
+      {
+        data: state.statusData ?? options.initialData,
+        error: state.statusError,
+        isPending: false,
+        isError: state.statusError !== undefined,
+        isFetching: state.statusFetching,
+        refetch: vi.fn(),
+      },
+    ];
+  },
+  useQueryClient: () => ({
+    removeQueries: state.removeQueries,
+    getQueryState: () => ({ error: state.statusError }),
+  }),
 }));
 vi.mock('@/lib/a11y/announcing-toast', () => ({ announcingToast: announce }));
 // The failed read mark used to raise a bare `sonner-native` toast; spy on it so

@@ -1498,6 +1498,86 @@ test('scanCommitRange keeps unverified GitLab findings in comments', t => {
   );
 });
 
+test('scanCommitRange ignores unverified GitLab findings embedded in schema snapshot identifiers', t => {
+  const fakeBin = fakeContentScannerBin(t, {
+    patterns: [
+      {
+        require: [GL_KEYWORD, SAMPLE_IDENT],
+        raw: SAMPLE_IDENT,
+        rawV2: `${SAMPLE_IDENT}https://example.test`,
+      },
+    ],
+  });
+  const scan = (repoDir, base, head, trufflehogBin = fakeBin) =>
+    scanCommitRange({
+      repoDir,
+      base,
+      head,
+      excludePaths: '',
+      results: 'verified,unknown',
+      noVerification: true,
+      trufflehogBin,
+    });
+
+  const embeddedRepo = makeRepo(t);
+  const embeddedBase = commitFile(embeddedRepo, 'README.md', 'base\n', 'init');
+  const embeddedHead = commitFile(
+    embeddedRepo,
+    'packages/db/src/migrations/meta/0592_snapshot.json',
+    `{"provider": "${GL_KEYWORD}", "constraint": "UQ_table_${SAMPLE_IDENT}_id"}\n`,
+    'add schema snapshot with embedded identifier'
+  );
+  assert.equal(
+    scan(embeddedRepo, embeddedBase, embeddedHead),
+    0,
+    'a snake_case token embedded in a longer schema identifier is not a credential'
+  );
+
+  const standaloneRepo = makeRepo(t);
+  const standaloneBase = commitFile(standaloneRepo, 'README.md', 'base\n', 'init');
+  const standaloneHead = commitFile(
+    standaloneRepo,
+    'packages/db/src/migrations/meta/0592_snapshot.json',
+    `{"provider": "${GL_KEYWORD}", "value": "${SAMPLE_IDENT}"}\n`,
+    'add schema snapshot with standalone token'
+  );
+  assert.equal(
+    scan(standaloneRepo, standaloneBase, standaloneHead),
+    183,
+    'a standalone token in a schema snapshot must still fail the scan'
+  );
+
+  const otherJsonRepo = makeRepo(t);
+  const otherJsonBase = commitFile(otherJsonRepo, 'README.md', 'base\n', 'init');
+  const otherJsonHead = commitFile(
+    otherJsonRepo,
+    'config/schema.json',
+    `{"provider": "${GL_KEYWORD}", "constraint": "UQ_table_${SAMPLE_IDENT}_id"}\n`,
+    'add non-migration json'
+  );
+  assert.equal(
+    scan(otherJsonRepo, otherJsonBase, otherJsonHead),
+    183,
+    'non-snapshot JSON must not use the snapshot-identifier exemption'
+  );
+
+  const verifiedBin = fakeContentScannerBin(t, {
+    verified: true,
+    patterns: [
+      {
+        require: [GL_KEYWORD, SAMPLE_IDENT],
+        raw: SAMPLE_IDENT,
+        rawV2: `${SAMPLE_IDENT}https://example.test`,
+      },
+    ],
+  });
+  assert.equal(
+    scan(embeddedRepo, embeddedBase, embeddedHead, verifiedBin),
+    183,
+    'verified findings must never be suppressed'
+  );
+});
+
 test('scanCommitRange classifies identifiers using parser-aware lexical context', t => {
   const identifier = ['Git', 'Lab', 'Forge', 'Grant', 'State'].join('');
   const fakeBin = fakeContentScannerBin(t, {

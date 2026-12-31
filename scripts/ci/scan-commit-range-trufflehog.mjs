@@ -275,34 +275,36 @@ function runTrufflehogFilesystem(
       loadBaseFindings(args, baseSha, neededPaths, baseFindingsCache);
     }
   }
+  const readSourceContents = relPath => {
+    const commits = sourceCommits.get(relPath);
+    if (commits === undefined || commits.size === 0) return null;
+    const contents = [];
+    for (const commit of commits) {
+      const cacheKey = `${commit}:${relPath}`;
+      let content;
+      if (sourceContentCache.has(cacheKey)) {
+        content = sourceContentCache.get(cacheKey);
+      } else {
+        try {
+          content = git(args.repoDir, ['show', cacheKey]);
+        } catch {
+          content = null;
+        }
+        sourceContentCache.set(cacheKey, content);
+      }
+      if (content === null) return null;
+      contents.push(content);
+    }
+    return contents;
+  };
   let unsuppressed = 0;
   for (const { line, finding } of entries) {
     if (
       finding !== null &&
       scanCompleted &&
       (findingAlreadyInBase(finding, baseFindingsCache) ||
-        isUnverifiedGitLabSourceIdentifier(finding, scanDir, relPath => {
-          const commits = sourceCommits.get(relPath);
-          if (commits === undefined || commits.size === 0) return null;
-          const contents = [];
-          for (const commit of commits) {
-            const cacheKey = `${commit}:${relPath}`;
-            let content;
-            if (sourceContentCache.has(cacheKey)) {
-              content = sourceContentCache.get(cacheKey);
-            } else {
-              try {
-                content = git(args.repoDir, ['show', cacheKey]);
-              } catch {
-                content = null;
-              }
-              sourceContentCache.set(cacheKey, content);
-            }
-            if (content === null) return null;
-            contents.push(content);
-          }
-          return contents;
-        }))
+        isUnverifiedGitLabSourceIdentifier(finding, scanDir, readSourceContents) ||
+        isUnverifiedGitLabSnapshotIdentifier(finding, readSourceContents))
     ) {
       continue;
     }
@@ -945,6 +947,49 @@ function isUnverifiedGitLabSourceIdentifier(finding, scanDir, readSources) {
   return sawCode;
 }
 
+const SNAKE_CASE_IDENTIFIER_RE = /^[a-z][a-z0-9_]*$/u;
+const SNAPSHOT_IDENTIFIER_RE = /^[A-Za-z_][A-Za-z0-9_]*$/u;
+const SNAPSHOT_IDENTIFIER_CHAR_RE = /[A-Za-z0-9_]/u;
+
+/**
+ * Generated Drizzle schema snapshots contain long snake_case SQL identifiers.
+ * TruffleHog splits files into chunks, so a chunk boundary can cut an
+ * identifier such as `owned_by_organization_id` and make the legacy GitLab
+ * detector report the prefix as a credential. An unverified plain finding is
+ * only discarded for a generated snapshot when every occurrence of the raw
+ * snake_case token is embedded in a larger identifier; standalone values and
+ * identifiers with token punctuation still fail closed.
+ */
+function isUnverifiedGitLabSnapshotIdentifier(finding, readSources) {
+  if (finding?.Verified !== false) return false;
+  if (finding?.DecoderName !== 'PLAIN') return false;
+  const detector =
+    typeof finding?.DetectorName === 'string' ? finding.DetectorName.toLowerCase() : '';
+  if (!detector.startsWith('gitlab')) return false;
+  if (typeof finding?.Raw !== 'string' || !SNAKE_CASE_IDENTIFIER_RE.test(finding.Raw)) return false;
+  const relPath = normalizeFindingPath(finding);
+  if (relPath === null || !GENERATED_SNAPSHOT_PATH_RE.test(relPath)) return false;
+  const contents = readSources(relPath);
+  if (contents === null || contents.length === 0) return false;
+  let sawEmbeddedIdentifier = false;
+  for (const content of contents) {
+    for (
+      let index = content.indexOf(finding.Raw);
+      index !== -1;
+      index = content.indexOf(finding.Raw, index + finding.Raw.length)
+    ) {
+      let start = index;
+      while (start > 0 && SNAPSHOT_IDENTIFIER_CHAR_RE.test(content[start - 1])) start -= 1;
+      let end = index + finding.Raw.length;
+      while (end < content.length && SNAPSHOT_IDENTIFIER_CHAR_RE.test(content[end])) end += 1;
+      const identifier = content.slice(start, end);
+      if (identifier === finding.Raw || !SNAPSHOT_IDENTIFIER_RE.test(identifier)) return false;
+      sawEmbeddedIdentifier = true;
+    }
+  }
+  return sawEmbeddedIdentifier;
+}
+
 /**
  * Returns true if creating a file at `targetPath` under `scanDir` would collide
  * with an existing directory at `targetPath` or an existing non-directory along
@@ -1218,7 +1263,7 @@ export function scanCommitRange(args) {
           if (addedText.length > 0) {
             mkdirSync(dirname(target), { recursive: true });
             appendFileSync(target, addedText);
-            if (SOURCE_CODE_PATH_RE.test(relPath)) {
+            if (SOURCE_CODE_PATH_RE.test(relPath) || GENERATED_SNAPSHOT_PATH_RE.test(relPath)) {
               let commits = sourceCommits.get(relPath);
               if (commits === undefined) {
                 commits = new Set();

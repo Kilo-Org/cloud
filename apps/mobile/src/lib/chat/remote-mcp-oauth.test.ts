@@ -103,13 +103,28 @@ afterEach(() => {
 });
 
 describe('the authorization redirect', () => {
+  const codeOf = (query: string) => authorizationCodeOf(`kiloapp:///remote-mcp?${query}`, 's');
+
   it('accepts only the matching code and surfaces the server error', () => {
-    const codeOf = (query: string) => authorizationCodeOf(`kiloapp:///remote-mcp?${query}`, 's');
     expect(codeOf('code=abc&state=s')).toBe('abc');
-    expect(() => codeOf('code=abc&state=other')).toThrow('another request');
+    expect(() => codeOf('code=abc&state=other')).toThrow('state did not match');
     expect(() => codeOf('error=access_denied&error_description=Denied&state=s')).toThrow(
       'access_denied: Denied'
     );
+  });
+
+  it('rejects invalid state before inspecting an OAuth error', () => {
+    expect(() => codeOf('error=access_denied&state=other')).toThrow(/state/iu);
+    expect(() => authorizationCodeOf('kiloapp:///remote-mcp?code=abc&state=s', '')).toThrow(
+      /state/iu
+    );
+  });
+
+  it('rejects duplicate state and missing, duplicate, or empty code parameters', () => {
+    expect(() => codeOf('code=abc&state=s&state=s')).toThrow(/multiple state/iu);
+    expect(() => codeOf('state=s&code=a&code=b')).toThrow(/multiple code/iu);
+    expect(() => codeOf('state=s&code=')).toThrow(/empty code/iu);
+    expect(() => codeOf('state=s')).toThrow(/include a code/iu);
   });
 });
 

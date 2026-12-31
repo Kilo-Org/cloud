@@ -135,6 +135,13 @@ export {
 } from './remote-mcp-url';
 
 export {
+  RemoteMcpOAuthRedirectError,
+  parseAuthorizationRedirect,
+  remoteMcpOAuthClientSchema,
+  remoteMcpOAuthTokensSchema,
+} from './remote-mcp-oauth';
+
+export {
   AGENT_MODE_MAX_LENGTH,
   AGENT_MODE_PATTERN,
   MIN_WEBHOOK_SECRET_LENGTH,

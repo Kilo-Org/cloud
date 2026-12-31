@@ -188,4 +188,30 @@ describe('matching a remote MCP server OAuth state to its endpoint', () => {
 
     expect(await store.readRemoteMcpOAuth('demo', 'https://other.example')).toBeUndefined();
   });
+
+  it('rejects empty token or client strings and preserves extra SDK fields', async () => {
+    const answer = heldDiskRead(
+      JSON.stringify({
+        empty: {
+          url: 'https://demo.example/mcp',
+          tokens: { access_token: '', token_type: 'Bearer' },
+          client: { client_id: '' },
+        },
+        extra: {
+          url: 'https://demo.example/mcp',
+          tokens: { ...TOKENS, audience: 'mcp' },
+          client: { ...CLIENT, redirect_uris: ['kiloapp:///remote-mcp'] },
+        },
+      })
+    );
+    const { store } = await fresh();
+    answer();
+
+    expect(await store.readRemoteMcpOAuth('empty', 'https://demo.example/mcp')).toBeUndefined();
+    expect(await store.readRemoteMcpOAuth('extra', 'https://demo.example/mcp')).toEqual({
+      url: 'https://demo.example/mcp',
+      tokens: { ...TOKENS, audience: 'mcp' },
+      client: { ...CLIENT, redirect_uris: ['kiloapp:///remote-mcp'] },
+    });
+  });
 });

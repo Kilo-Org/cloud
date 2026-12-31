@@ -504,12 +504,15 @@ describe('SignedInView Agents panel mounting', () => {
       onDeleteConversation: () => {},
       onOpenConversation: () => {},
     });
+    state.fetchOrganizations = () => Promise.resolve([{ id: 'org-1', name: 'Acme' }]);
 
     const view = renderSignedInView();
 
     await waitFor(() => {
       expect(screen.queryByTestId('agent-chat-panel')).not.toBeNull();
       expect(screen.queryByRole('button', { name: 'History' })).not.toBeNull();
+      // Wait for the organization query to settle so its render is part of the baseline.
+      expect(screen.queryByTestId('select-org-1')).not.toBeNull();
     });
     const historyButton = screen.getByRole('button', { name: 'History' });
     const { headerRenders } = state;

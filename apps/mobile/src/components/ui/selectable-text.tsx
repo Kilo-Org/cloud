@@ -99,7 +99,9 @@ export function SelectableText({
       style={style}
       direction="auto"
       selectable
-      accessibilityLabel={accessibilityLabel}
+      accessibilityLabel={
+        accessibilityLabel === undefined ? undefined : [accessibilityLabel, children].join(', ')
+      }
       accessibilityHint={accessibilityHint}
       onLayout={onLayout}
     >

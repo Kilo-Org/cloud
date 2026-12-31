@@ -141,7 +141,10 @@ describe('SelectableText on Android', () => {
     expect(text?.props.children).toBe('قيمة للنسخ');
     expect(text?.props.onLayout).toBe(sentinelOnLayout);
     expect(text?.props.style).toEqual(style);
-    expect(text?.props.accessibilityLabel).toBe('Selected command');
+    // Android maps the label to `contentDescription`, which replaces the text
+    // node's own content for TalkBack, so the value joins the caller's label.
+    expect(text?.props.accessibilityLabel).toContain('Selected command');
+    expect(text?.props.accessibilityLabel).toContain('قيمة للنسخ');
     expect(text?.props.accessibilityHint).toBe('Copies the value');
     // The Android copy must match the iOS copy of the same value, so the value
     // names its own base direction and no RTL base mark joins the selection.
@@ -158,5 +161,11 @@ describe('SelectableText on Android', () => {
     const className = findHost(renderer, 'Text')?.props.className as string;
     expect(className).toContain('font-medium');
     expect(className).toContain('p-0');
+  });
+
+  it('leaves the accessibility label undefined when the caller omits it', async () => {
+    const renderer = await renderSelectableText('unlabeled');
+
+    expect(findHost(renderer, 'Text')?.props.accessibilityLabel).toBeUndefined();
   });
 });

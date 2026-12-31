@@ -3,7 +3,10 @@ import type { SQL } from 'drizzle-orm';
 import { PgDialect } from 'drizzle-orm/pg-core';
 import { getWorkerDb } from '@kilocode/db/client';
 import { cloud_agent_session_runs, cloud_agent_sessions } from '@kilocode/db/schema';
-import type { CloudAgentRunStateReport } from '@kilocode/worker-utils/cloud-agent-queue-report';
+import {
+  CLOUD_AGENT_REPORT_RETENTION_DAYS,
+  type CloudAgentRunStateReport,
+} from '@kilocode/worker-utils/cloud-agent-queue-report';
 import {
   CLOUD_AGENT_RETENTION_BATCH_SIZE,
   createCloudAgentReportStore,
@@ -1530,9 +1533,11 @@ describe('cloud agent reporting store', () => {
     const fake = makeDb([[{ createdAt }]]);
     const store = createCloudAgentReportStore(fake.db as never);
     expect(await store.saveReport(failedReport, occurredAt)).toEqual(
-      age < 90 ? { outcome: 'applied', kiloSessionId: null } : { outcome: 'expired' }
+      age < CLOUD_AGENT_REPORT_RETENTION_DAYS
+        ? { outcome: 'applied', kiloSessionId: null }
+        : { outcome: 'expired' }
     );
-    expect(fake.inserts).toHaveLength(age < 90 ? 1 : 0);
+    expect(fake.inserts).toHaveLength(age < CLOUD_AGENT_REPORT_RETENTION_DAYS ? 1 : 0);
   });
 
   it('clears expired diagnostic pairs and purges rows older than 90 days in bounded batches', async () => {

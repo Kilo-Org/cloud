@@ -1,6 +1,7 @@
 import { db } from '@kilocode/web-shared/lib/drizzle';
 import { createTRPCRouter } from '@kilocode/web-shared/lib/trpc/init';
 import { createCallerForRouter, type CallerForRouterOptions } from '@/routers/router-test-caller';
+import { CLOUD_AGENT_REPORT_RETENTION_DAYS } from '@kilocode/worker-utils/cloud-agent-queue-report';
 import { cloudAgentNextFailuresRouter } from './cloud-agent-next-failures-router';
 import { insertTestUser } from '@kilocode/web-shared/tests/helpers/user.helper';
 import {
@@ -201,7 +202,7 @@ describe('cloudAgentNextFailuresRouter', () => {
       expect(result.session.title).toBe('=Failures report');
       expect(result.session.gitUrl).toBe('https://github.com/example/repo');
       expect(result.retention).toEqual({
-        runWindowDays: 90,
+        runWindowDays: CLOUD_AGENT_REPORT_RETENTION_DAYS,
         diagnosticDays: 30,
         historyRunLimit: 50,
       });

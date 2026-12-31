@@ -402,6 +402,30 @@ describe('GET /api/profile/balance', () => {
     expectBalanceReadFromReplica(orgId, user);
   });
 
+  it('admits a source organization alone when the required policy matches', async () => {
+    const orgId = randomUUID();
+    mockedGetUserFromAuth.mockResolvedValue({
+      user,
+      authFailedResponse: null,
+      organizationId: orgId,
+      ssoSourceOrganizationId: orgId.toUpperCase(),
+    });
+    mockedResolveEffectiveOrganizationSsoPolicy.mockResolvedValue({
+      status: 'required',
+      organizationId: orgId,
+      source: 'self',
+      sourceOrganizationId: orgId,
+      domains: ['example.com'],
+    });
+    mockedGetProfileBalance.mockResolvedValue(13);
+
+    const response = await GET(new NextRequest('https://example.test/api/profile/balance'));
+
+    expect(response.status).toBe(200);
+    expect(await response.json()).toEqual({ balance: 13, isDepleted: false });
+    expectBalanceReadFromReplica(orgId, user);
+  });
+
   it('admits a browser session whose source organization provenance matches a direct-parent SSO policy', async () => {
     const orgId = randomUUID();
     const parentOrgId = randomUUID();

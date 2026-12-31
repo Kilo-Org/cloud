@@ -67,6 +67,7 @@ import {
   rollbackAgentPushOptimistic,
 } from '@/lib/hooks/agent-push-preference';
 import {
+  DEVICE_PUSH_TOKEN_QUERY_KEY,
   NOTIFICATION_PERMISSION_QUERY_KEY,
   type PushTokenEntry,
   useNotificationMasterGate,
@@ -494,6 +495,7 @@ export function NotificationsScreen({ settingsTarget }: Readonly<SettingsTargetP
       },
       onSettled: () => {
         void queryClient.invalidateQueries({ queryKey: pushTokensQueryKey });
+        void queryClient.invalidateQueries({ queryKey: DEVICE_PUSH_TOKEN_QUERY_KEY });
       },
       // One fixed cache entry, so a single static scope id serializes the
       // network call (rule 2).

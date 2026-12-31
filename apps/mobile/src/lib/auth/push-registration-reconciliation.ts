@@ -10,6 +10,7 @@ import {
   hasPendingPushUnregister,
 } from '@/lib/auth/logout-reconciliation';
 import { getResolvedLanguage } from '@/lib/hooks/use-language-preference';
+import { DEVICE_PUSH_TOKEN_QUERY_KEY } from '@/lib/hooks/use-notification-master-gate';
 import {
   emitNotificationTokenUpdated,
   getDevicePushTokenOutcome,
@@ -201,6 +202,7 @@ async function runReconciliation(userId: string, locale: string): Promise<PushRe
   // the spacing skip and retries instead of waiting out the window.
   lastAttemptLocale = locale;
   void queryClient.invalidateQueries({ queryKey: trpcOptions.user.getMyPushTokens.queryKey() });
+  void queryClient.invalidateQueries({ queryKey: DEVICE_PUSH_TOKEN_QUERY_KEY });
   return { kind: 'registered' };
 }
 

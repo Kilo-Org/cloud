@@ -58,6 +58,9 @@ vi.mock('@/lib/query-client', () => ({
   queryClient: queryClientMock,
 }));
 vi.mock('@/lib/hooks/use-language-preference', () => languageMock);
+vi.mock('@/lib/hooks/use-notification-master-gate', () => ({
+  DEVICE_PUSH_TOKEN_QUERY_KEY: ['devicePushToken'],
+}));
 // The slice's side-effect import registers iOS activity-token delivery and
 // transitively loads expo-widgets / @expo/ui; this suite exercises
 // push-token reconciliation only, so stub the side effect instead of
@@ -251,7 +254,10 @@ describe('attemptPushRegistrationReconciliation', () => {
       appVersion: '1.0.4',
       locale: 'en',
     });
-    expect(queryClientMock.invalidateQueries).toHaveBeenCalledTimes(1);
+    expect(queryClientMock.invalidateQueries).toHaveBeenCalledTimes(2);
+    expect(queryClientMock.invalidateQueries).toHaveBeenCalledWith({
+      queryKey: ['devicePushToken'],
+    });
   });
 
   it('returns register-failed when the token lookup query rejects', async () => {
@@ -585,6 +591,11 @@ describe('subscribeToPushTokenRotation', () => {
         platform: 'ios',
         appVersion: '1.0.4',
         locale: 'en',
+      });
+    });
+    await vi.waitFor(() => {
+      expect(queryClientMock.invalidateQueries).toHaveBeenCalledWith({
+        queryKey: ['devicePushToken'],
       });
     });
 

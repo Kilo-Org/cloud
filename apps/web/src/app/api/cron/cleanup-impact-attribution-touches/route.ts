@@ -8,6 +8,7 @@ import {
 import { cronAuthorizationRefusal } from '@/lib/cron-auth';
 import {
   IMPACT_ATTRIBUTION_TOUCH_CLEANUP_BATCH_SIZE,
+  IMPACT_ATTRIBUTION_TOUCH_CLEANUP_GRACE_MS,
   cleanupExpiredImpactAttributionTouches,
 } from '@/lib/impact/referral';
 import { IMPACT_REFERRAL_TOUCH_VALIDITY_MS } from '@/lib/impact/referral-utils';
@@ -47,7 +48,9 @@ export async function GET(request: Request) {
       timedOut,
       cutoffDate: now.toISOString(),
       touchedAtCutoffDate: new Date(
-        now.getTime() - IMPACT_REFERRAL_TOUCH_VALIDITY_MS
+        now.getTime() -
+          IMPACT_REFERRAL_TOUCH_VALIDITY_MS -
+          IMPACT_ATTRIBUTION_TOUCH_CLEANUP_GRACE_MS
       ).toISOString(),
       timestamp: new Date().toISOString(),
     });

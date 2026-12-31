@@ -15,6 +15,7 @@ jest.mock('@kilocode/worker-utils/scheduled-job-observability', () => ({
 }));
 
 import {
+  impact_attribution_touch_markers,
   impact_attribution_touches,
   impact_referral_conversions,
   impact_referrals,
@@ -54,8 +55,8 @@ function buildTouch(overrides: Partial<typeof impact_attribution_touches.$inferI
     provider: ImpactAttributionTouchProvider.ImpactAdvocate,
     tracking_value_length: 8,
     is_tracking_value_accepted: true,
-    touched_at: isoFromNow(-31 * DAY_MS),
-    expires_at: isoFromNow(-1 * DAY_MS),
+    touched_at: isoFromNow(-40 * DAY_MS),
+    expires_at: isoFromNow(-10 * DAY_MS),
     ...overrides,
   };
 }
@@ -147,6 +148,89 @@ describe('GET /api/cron/cleanup-impact-attribution-touches', () => {
       'recent-opaque-tracking',
       'skewed-expires-but-valid-window',
     ]);
+  });
+
+  it('records a marker only for accepted expired touches', async () => {
+    const owner = await insertTestUser();
+    const unacceptedOwner = await insertTestUser();
+    const expiredTouchedAt = isoFromNow(-40 * DAY_MS);
+    await db.insert(impact_attribution_touches).values([
+      buildTouch({
+        user_id: owner.id,
+        opaque_tracking_value: 'accepted-expired-touch',
+        is_tracking_value_accepted: true,
+        touched_at: expiredTouchedAt,
+      }),
+      buildTouch({
+        user_id: unacceptedOwner.id,
+        opaque_tracking_value: 'unaccepted-expired-touch',
+        is_tracking_value_accepted: false,
+      }),
+    ]);
+
+    const response = await GET(makeRequest());
+    const body = await response.json();
+
+    expect(response.status).toBe(200);
+    expect(body.deletedCount).toBe(2);
+    const markers = await db.select().from(impact_attribution_touch_markers);
+    expect(markers).toHaveLength(1);
+    expect(markers[0].user_id).toBe(owner.id);
+    expect(markers[0].product).toBe(ImpactReferralProduct.KiloClaw);
+    expect(new Date(markers[0].first_touched_at).getTime()).toBe(
+      new Date(expiredTouchedAt).getTime()
+    );
+  });
+
+  it('keeps the earliest touched_at when merging markers across cleanup batches', async () => {
+    const owner = await insertTestUser();
+    await db.insert(impact_attribution_touch_markers).values({
+      user_id: owner.id,
+      product: ImpactReferralProduct.KiloClaw,
+      first_touched_at: isoFromNow(-50 * DAY_MS),
+    });
+    const laterTouchedAt = isoFromNow(-38 * DAY_MS);
+    await db.insert(impact_attribution_touches).values(
+      buildTouch({
+        user_id: owner.id,
+        opaque_tracking_value: 'accepted-expired-after-existing-marker',
+        touched_at: laterTouchedAt,
+      })
+    );
+
+    const response = await GET(makeRequest());
+    const body = await response.json();
+
+    expect(response.status).toBe(200);
+    expect(body.deletedCount).toBe(1);
+    const [marker] = await db.select().from(impact_attribution_touch_markers);
+    expect(new Date(marker.first_touched_at).getTime()).toBeLessThan(
+      new Date(laterTouchedAt).getTime()
+    );
+  });
+
+  it('keeps recently expired touches through the webhook retry grace window', async () => {
+    const owner = await insertTestUser();
+    await db.insert(impact_attribution_touches).values(
+      buildTouch({
+        user_id: owner.id,
+        opaque_tracking_value: 'recently-expired-within-grace',
+        touched_at: isoFromNow(-31 * DAY_MS),
+        expires_at: isoFromNow(-1 * DAY_MS),
+      })
+    );
+
+    const response = await GET(makeRequest());
+    const body = await response.json();
+
+    expect(response.status).toBe(200);
+    expect(body.deletedCount).toBe(0);
+    expect(body.touchedAtCutoffDate).toBe(
+      new Date(Date.parse(body.cutoffDate) - 37 * DAY_MS).toISOString()
+    );
+    const remaining = await db.select().from(impact_attribution_touches);
+    expect(remaining).toHaveLength(1);
+    expect(remaining[0].opaque_tracking_value).toBe('recently-expired-within-grace');
   });
 
   it('keeps referral and conversion history when deleting a linked expired touch', async () => {

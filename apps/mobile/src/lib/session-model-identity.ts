@@ -3,7 +3,7 @@ import { type SessionModelOption } from './hooks/use-session-model-options';
 /** The provider id Kilo's own gateway catalog rows are matched and named by. */
 export const KILO_PROVIDER_ID = 'kilo';
 
-export type ModelIdentity = { providerID: string; modelID: string };
+type ModelIdentity = { providerID: string; modelID: string };
 
 /**
  * A catalog option's canonical (providerID, modelID) identity: its explicit
@@ -21,7 +21,7 @@ export function modelOptionIdentity(option: SessionModelOption): ModelIdentity |
   return null;
 }
 
-export function modelIdentityKey(providerID: string, modelID: string): string {
+function modelIdentityKey(providerID: string, modelID: string): string {
   return `r:${providerID}\u0000${modelID}`;
 }
 

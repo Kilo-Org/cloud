@@ -6,8 +6,6 @@ import {
   modelOptionIdentityKeys,
 } from '@/lib/session-model-identity';
 
-export { KILO_PROVIDER_ID } from '@/lib/session-model-identity';
-
 /**
  * Name a resolved model from an already-matched catalog option, falling back
  * to the raw model ID with trailing date suffixes stripped.

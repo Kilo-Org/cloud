@@ -313,6 +313,23 @@ describe('model option identity', () => {
     expect(findMatchingOption('anthropic', 'claude-sonnet-4', [cli, gateway])).toBe(cli);
   });
 
+  it('registers gateway aliases for gateway-enabled modelRef rows and gates them to Kilo', () => {
+    const gatewayAliasedCli: SessionModelOption = {
+      ...cli,
+      id: 'kilo-auto/efficient',
+      showGatewayMetadata: true,
+    };
+    expect(findMatchingOption('kilo', 'kilo-auto/efficient', [gatewayAliasedCli])).toBe(
+      gatewayAliasedCli
+    );
+    expect(
+      findMatchingOption('deepseek', 'kilo-auto/efficient', [gatewayAliasedCli])
+    ).toBeUndefined();
+    expect(findMatchingOption('anthropic', 'claude-sonnet-4', [gatewayAliasedCli])).toBe(
+      gatewayAliasedCli
+    );
+  });
+
   it('keeps first-match precedence for overlapping identity keys', () => {
     const second = { ...gateway };
     expect(findMatchingOption('kilo', 'kilo-auto/efficient', [gateway, second])).toBe(gateway);

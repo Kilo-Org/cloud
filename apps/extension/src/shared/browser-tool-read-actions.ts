@@ -326,34 +326,39 @@ const pageTextWaitExpression = (options: {
       registry[waitId] = {
         cancel: () => finish("timeout"),
       };
-      const recheck = () => {
-        try {
-          if (check() === wantPresent) finish("satisfied");
-        } catch {
-          finish("stale");
+      try {
+        const recheck = () => {
+          try {
+            if (check() === wantPresent) finish("satisfied");
+          } catch {
+            finish("stale");
+          }
+        };
+        if (typeof MutationObserver === "function") {
+          observer = new MutationObserver(recheck);
+          try {
+            observer.observe(document, {
+              attributes: true,
+              characterData: true,
+              childList: true,
+              subtree: true,
+            });
+          } catch {
+            observer.disconnect();
+            observer = undefined;
+          }
         }
-      };
-      if (typeof MutationObserver === "function") {
-        observer = new MutationObserver(recheck);
-        try {
-          observer.observe(document, {
-            attributes: true,
-            characterData: true,
-            childList: true,
-            subtree: true,
-          });
-        } catch {
-          observer.disconnect();
-          observer = undefined;
+        const win = document.defaultView || root;
+        if (win && win.addEventListener) {
+          pageHideListener = () => finish("stale");
+          win.addEventListener("pagehide", pageHideListener);
         }
+        pollTimer = setInterval(recheck, pollIntervalMs);
+        deadlineTimer = setTimeout(() => finish("timeout"), timeoutMs);
+      } catch (error) {
+        cleanup();
+        throw error;
       }
-      const win = document.defaultView || root;
-      if (win && win.addEventListener) {
-        pageHideListener = () => finish("stale");
-        win.addEventListener("pagehide", pageHideListener);
-      }
-      pollTimer = setInterval(recheck, pollIntervalMs);
-      deadlineTimer = setTimeout(() => finish("timeout"), timeoutMs);
     });
   })()`;
 };
@@ -397,6 +402,7 @@ const isNavigationFailureMessage = (message: string): boolean => {
     lower.includes('execution context was destroyed') ||
     lower.includes('execution context is not available') ||
     lower.includes('cannot find context') ||
+    lower.includes('cannot find default execution context') ||
     lower.includes('inspected target navigated') ||
     lower.includes('target navigated') ||
     lower.includes('frame was removed')

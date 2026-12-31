@@ -2098,14 +2098,20 @@ class FakeWaitPage {
     options: {
       readonly fallbackResult?: (expression: string) => Record<string, unknown>;
       readonly sendError?: Error;
+      readonly setupError?: Error;
     } = {}
   ) {
     this.document = new FakeWaitDocument(initialText, this.window);
 
     const pageSetTimeout = (callback: () => void, delay?: number): number =>
       this.throttlePageTimers ? -1 : this.clock.setTimeout(callback, delay ?? 0);
-    const pageSetInterval = (callback: () => void, delay?: number): number =>
-      this.throttlePageTimers ? -1 : this.clock.setInterval(callback, delay ?? 0);
+    const pageSetInterval = (callback: () => void, delay?: number): number => {
+      if (options.setupError !== undefined) {
+        throw options.setupError;
+      }
+
+      return this.throttlePageTimers ? -1 : this.clock.setInterval(callback, delay ?? 0);
+    };
     const pageClearTimeout = (id: number): void => {
       this.clock.clearTimeout(id);
     };
@@ -2674,6 +2680,29 @@ describe('browser_wait_for', () => {
     expect(result.ok).toBe(true);
     expect(page.commands.filter(command => command.method === 'Runtime.evaluate')).toHaveLength(2);
     expect(page.clock.now).toBe(1);
+  });
+
+  it('retries after Chrome reports a missing default execution context', async () => {
+    const page = new FakeWaitPage('Ready');
+    page.failNextEvaluation(new Error('Cannot find default execution context'));
+    const result = await runFakeWait(page, () =>
+      runReadBrowserTool('browser_wait_for', { text: 'Ready' }, page.session, waitOptions(page))
+    );
+
+    expect(result.ok).toBe(true);
+    expect(page.commands.filter(command => command.method === 'Runtime.evaluate')).toHaveLength(2);
+  });
+
+  it('cleans up page-side state when wait setup throws', async () => {
+    const page = new FakeWaitPage('Loading', { setupError: new Error('Setup exploded') });
+    const result = await runFakeWait(page, () =>
+      runReadBrowserTool('browser_wait_for', { text: 'Ready' }, page.session, waitOptions(page))
+    );
+
+    expect(result).toMatchObject({ ok: false, error: 'Setup exploded' });
+    expect(page.observerCount()).toBe(0);
+    expect(page.pageHideListenerCount()).toBe(0);
+    expect(page.rootRegistrySize()).toBe(0);
   });
 
   it('does not hang past the host deadline when page timers are throttled and cleans up', async () => {

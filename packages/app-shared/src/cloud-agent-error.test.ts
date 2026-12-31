@@ -10,6 +10,7 @@ import {
   CLOUD_AGENT_WORKSPACE_FAILURE_MESSAGES,
   isCloudAgentModelCatalogUnavailableMessage,
   isCloudAgentRefusalStatus,
+  isGatewayCreditsRefusal,
   isTerminalCloudAgentAccessError,
   readCloudAgentErrorFields,
   sessionReadUnavailableMessage,
@@ -74,6 +75,32 @@ describe('isCloudAgentRefusalStatus', () => {
 
   it.each([418, 700])('does not treat unmapped status %i as a refusal', status => {
     expect(isCloudAgentRefusalStatus(status)).toBe(false);
+  });
+});
+
+describe('isGatewayCreditsRefusal', () => {
+  it.each([
+    ['usage_limit_exceeded', true],
+    ['insufficient_credits', true],
+    ['byok_error', false],
+  ] as const)('recognizes a refusal body naming %s as %s', (errorType, expected) => {
+    const body = JSON.stringify({ error_type: errorType });
+    expect(isGatewayCreditsRefusal(402, body)).toBe(expected);
+    expect(isGatewayCreditsRefusal(402, JSON.parse(body) as unknown)).toBe(expected);
+  });
+
+  it.each([
+    ['absent', undefined],
+    ['non-JSON', 'not json'],
+    ['null', 'null'],
+  ] as const)('does not classify a 402 whose body is %s as a credits refusal', (_label, body) => {
+    expect(isGatewayCreditsRefusal(402, body)).toBe(false);
+  });
+
+  it('requires both the 402 status and a credit error type', () => {
+    const body = JSON.stringify({ error_type: 'usage_limit_exceeded' });
+    expect(isGatewayCreditsRefusal(401, body)).toBe(false);
+    expect(isGatewayCreditsRefusal(undefined, body)).toBe(false);
   });
 });
 

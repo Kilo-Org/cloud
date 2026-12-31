@@ -1,5 +1,5 @@
 import { type MessageDeliveryState, type MessageInfo } from '@kilocode/cloud-agent-sdk';
-import { z } from 'zod';
+import { isGatewayCreditsRefusal } from '@kilocode/app-shared/cloud-agent-error';
 
 import { i18n } from '@/i18n';
 
@@ -151,45 +151,20 @@ function assistantErrorMarkedNonRetryable(
 }
 
 /**
- * The HTTP status the Kilo AI gateway answers a paid request with when the
- * account cannot pay (no balance, no allowance). See
- * `usageLimitExceededResponse` in packages/web-shared (`credits-blocked-responses.ts`).
- */
-const PAYMENT_REQUIRED = 402;
-
-/**
- * What a gateway credit block names in the refusal body. A 402 alone does not
- * say whose bill it is: an upstream provider's payment refusal passes through
- * the gateway with the same status and names no credit type of its own.
- */
-const gatewayCreditRefusalSchema = z.object({
-  error_type: z.enum(['usage_limit_exceeded', 'insufficient_credits']),
-});
-
-/**
  * Whether this `APIError` is the gateway's own block on the account's credits,
- * rather than a provider refusal passed through: the same rule
- * `paymentRequired` in `lib/chat/backend-target.ts` applies to a model send.
- * Only this failure resolves without spending — the account's balance is the
- * recovery, not the request — so it is the one non-retryable refusal that
- * offers an action that can settle it.
+ * rather than a provider refusal passed through: the shared rule
+ * `isGatewayCreditsRefusal` also applies to a model send. Only this failure
+ * resolves without spending — the account's balance is the recovery, not the
+ * request — so it is the one non-retryable refusal that offers an action that
+ * can settle it.
  */
 function assistantCreditsRefusal(
   error: Extract<MessageInfo, { role: 'assistant' }>['error']
 ): boolean {
-  if (error?.name !== 'APIError' || error.data.statusCode !== PAYMENT_REQUIRED) {
+  if (error?.name !== 'APIError') {
     return false;
   }
-  const body = error.data.responseBody;
-  if (body === undefined) {
-    return false;
-  }
-  try {
-    return gatewayCreditRefusalSchema.safeParse(JSON.parse(body)).success;
-  } catch {
-    // A body that is not JSON names no gateway credit block.
-    return false;
-  }
+  return isGatewayCreditsRefusal(error.data.statusCode, error.data.responseBody);
 }
 
 /**

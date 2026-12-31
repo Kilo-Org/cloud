@@ -716,6 +716,58 @@ describe('file diagnostics', () => {
     ]);
   });
 
+  it('bounds the segmenter input and output for huge or single-cluster messages', () => {
+    const huge = 'a'.repeat(100_000);
+    expect(readToolDiagnostics({ 'a.ts': [{ severity: 1, message: huge }] }, 'a.ts')).toEqual([
+      { severity: 1, message: `${'a'.repeat(400)}…` },
+    ]);
+
+    const giantCluster = `a${'\u0301'.repeat(100_000)}`;
+    const [diagnostic] = readToolDiagnostics(
+      { 'a.ts': [{ severity: 1, message: giantCluster }] },
+      'a.ts'
+    );
+    if (!diagnostic) throw new Error('expected a diagnostic');
+    expect(diagnostic.message).toBe('…');
+    expect(diagnostic.message.length).toBeLessThanOrEqual(400 * 64 + 1);
+  });
+
+  it('keeps clusters whole without Intl.Segmenter and still bounds the output', () => {
+    const originalSegmenter = Intl.Segmenter;
+    Object.defineProperty(Intl, 'Segmenter', {
+      configurable: true,
+      writable: true,
+      value: undefined,
+    });
+    try {
+      const atBoundary = `${'a'.repeat(399)}e\u0301b`;
+      const family = '\u{1F468}\u200D\u{1F469}\u200D\u{1F467}';
+      const withFlag = `${'a'.repeat(398)}${family}\u{1F1F7}\u{1F1F8}b`;
+      expect(
+        readToolDiagnostics(
+          {
+            'a.ts': [
+              { severity: 1, message: atBoundary },
+              { severity: 1, message: withFlag },
+              { severity: 1, message: `a${'\u0301'.repeat(100_000)}` },
+            ],
+          },
+          'a.ts'
+        )
+      ).toEqual([
+        { severity: 1, message: `${'a'.repeat(399)}e\u0301…` },
+        { severity: 1, message: `${'a'.repeat(398)}${family}\u{1F1F7}\u{1F1F8}…` },
+        { severity: 1, message: '…' },
+      ]);
+    } finally {
+      Object.defineProperty(Intl, 'Segmenter', {
+        configurable: true,
+        writable: true,
+        value: originalSegmenter,
+      });
+    }
+  });
+
   it('accepts only plain records and looks paths up without consulting the prototype', () => {
     const filePath = 'src/a.ts';
     expect(readToolDiagnostics(new Date(), filePath)).toEqual([]);

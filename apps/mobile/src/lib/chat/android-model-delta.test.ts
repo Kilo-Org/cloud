@@ -57,11 +57,27 @@ describe('Android model delta coalescing', () => {
     expect(complete).toBeGreaterThan(flush);
   });
 
-  it('cancels pending deltas before emitting an error and in the finally block', () => {
-    const cancel = FAIL.indexOf('cancelPendingDelta(operation)');
+  it('flushes pending deltas for provider errors but discards them on cancel and stop', () => {
+    const providerFailure = segment(START_OPERATION, '} catch (error: Exception) {', '} finally {');
+    expect(providerFailure).toContain('flushPending = true');
+    const decision = FAIL.indexOf('flushPendingDelta(operation)');
+    const discard = FAIL.indexOf('cancelPendingDelta(operation)');
     const errorEvent = FAIL.indexOf('"kind" to "error"');
-    expect(cancel).toBeGreaterThan(-1);
-    expect(errorEvent).toBeGreaterThan(cancel);
+    expect(decision).toBeGreaterThan(-1);
+    expect(discard).toBeGreaterThan(decision);
+    expect(errorEvent).toBeGreaterThan(discard);
+    expect(FAIL).toContain(
+      'if (flushPending) flushPendingDelta(operation) else cancelPendingDelta(operation)'
+    );
+    const cancelExit = segment(
+      START_OPERATION,
+      '} catch (error: CancellationException) {',
+      '} catch (error: Exception)'
+    );
+    expect(cancelExit).not.toContain('flushPending = true');
+    const stop = segment(MODULE_SOURCE, 'private fun stopActive(', 'private fun fail(');
+    expect(stop).toContain('fail(operation, reason)');
+    expect(stop).not.toContain('flushPending');
     const cleanup = segment(START_OPERATION, '} finally {', '\n    }\n  }');
     expect(cleanup).toContain('cancelPendingDelta(operation)');
     expect(cleanup.indexOf('cancelPendingDelta(operation)')).toBeLessThan(

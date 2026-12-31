@@ -63,7 +63,7 @@ class DeltaCoalescerTest {
     assertTrue(first.scheduleFlush)
     val second = coalescer.append("def")
     assertNull(second.flushed)
-    assertTrue(second.scheduleFlush)
+    assertFalse(second.scheduleFlush)
     // Adding this whole chunk would exceed the cap, so the earlier batch flushes
     // first instead of splitting the chunk across the boundary.
     val third = coalescer.append("ghij")

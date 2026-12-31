@@ -146,8 +146,12 @@ class KiloAndroidModelModule : Module() {
       } catch (error: CancellationException) {
         fail(operation, "cancelled")
       } catch (error: Exception) {
-        fail(operation, (error as? ModelFailure)?.reason
-          ?: operation.backend?.classify(error) ?: "provider_error")
+        fail(
+          operation,
+          (error as? ModelFailure)?.reason
+            ?: operation.backend?.classify(error) ?: "provider_error",
+          flushPending = true
+        )
       } finally {
         cancelPendingDelta(operation)
         close(operation)
@@ -199,10 +203,10 @@ class KiloAndroidModelModule : Module() {
     active = null
   }
 
-  private fun fail(operation: Operation, reason: String) {
+  private fun fail(operation: Operation, reason: String, flushPending: Boolean = false) {
     if (operation.terminal) return
     operation.terminal = true
-    cancelPendingDelta(operation)
+    if (flushPending) flushPendingDelta(operation) else cancelPendingDelta(operation)
     operation.id?.let { id ->
       sendEvent("onModelEvent", mapOf("id" to id, "kind" to "error", "reason" to reason))
     }

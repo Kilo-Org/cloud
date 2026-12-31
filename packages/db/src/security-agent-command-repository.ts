@@ -1,4 +1,10 @@
 import { and, desc, eq, inArray, lt, sql } from 'drizzle-orm';
+import {
+  isTerminalSecurityCommandStatus,
+  SECURITY_COMMAND_ACTIVE_STATUS_SQL,
+  SECURITY_COMMAND_FAILURE_RESULT_CODE,
+  SECURITY_COMMAND_TERMINAL_STATUS_SQL,
+} from '@kilocode/app-shared/security-agent';
 import type { WorkerDb } from './client';
 import {
   security_agent_commands,
@@ -45,7 +51,8 @@ export function isTerminalSecurityAgentCommandTransitionOutcome(
   outcome: SecurityAgentCommandTransitionOutcome
 ): outcome is { transitioned: false; command: SecurityAgentCommand } {
   return (
-    !outcome.transitioned && Boolean(outcome.command && isTerminalStatus(outcome.command.status))
+    !outcome.transitioned &&
+    Boolean(outcome.command && isTerminalSecurityCommandStatus(outcome.command.status))
   );
 }
 
@@ -69,10 +76,6 @@ function ownerWhere(owner: SecurityAgentCommandOwner) {
   return owner.type === 'org'
     ? eq(security_agent_commands.owned_by_organization_id, owner.id)
     : eq(security_agent_commands.owned_by_user_id, owner.id);
-}
-
-function isTerminalStatus(status: SecurityAgentCommandStatus): boolean {
-  return status === 'succeeded' || status === 'failed' || status === 'no_op';
 }
 
 function commandInsertValues(input: CreateSecurityAgentCommandInput, operationKey?: string) {
@@ -158,7 +161,7 @@ export async function transitionSecurityAgentCommand(
         input.status === 'running'
           ? sql`COALESCE(${security_agent_commands.started_at}, now())`
           : undefined,
-      completed_at: isTerminalStatus(input.status) ? sql`now()` : null,
+      completed_at: isTerminalSecurityCommandStatus(input.status) ? sql`now()` : null,
       updated_at: sql`now()`,
     })
     .where(
@@ -197,7 +200,7 @@ export async function markSecurityAgentCommandQueueAdmissionFailed(
     commandId,
     fromStatuses: ['accepted'],
     status: 'failed',
-    resultCode: 'QUEUE_ADMISSION_FAILED',
+    resultCode: SECURITY_COMMAND_FAILURE_RESULT_CODE.QUEUE_ADMISSION_FAILED,
     lastErrorRedacted,
   });
 }
@@ -210,7 +213,7 @@ export async function markSecurityAgentCommandRetriesExhausted(
     commandId,
     fromStatuses: ['accepted', 'running'],
     status: 'failed',
-    resultCode: 'QUEUE_RETRIES_EXHAUSTED',
+    resultCode: SECURITY_COMMAND_FAILURE_RESULT_CODE.QUEUE_RETRIES_EXHAUSTED,
     lastErrorRedacted: 'Queue command failed after maximum delivery attempts',
   });
 }
@@ -250,7 +253,10 @@ export async function listActiveSecurityAgentCommandsForOwner(
     .select()
     .from(security_agent_commands)
     .where(
-      and(ownerWhere(owner), sql`${security_agent_commands.status} IN ('accepted', 'running')`)
+      and(
+        ownerWhere(owner),
+        sql`${security_agent_commands.status} IN (${sql.raw(SECURITY_COMMAND_ACTIVE_STATUS_SQL)})`
+      )
     )
     .orderBy(desc(security_agent_commands.created_at))
     .limit(limit);
@@ -264,7 +270,7 @@ export async function reconcileStaleSecurityAgentCommands(
     .update(security_agent_commands)
     .set({
       status: 'failed',
-      result_code: 'COMMAND_STALLED',
+      result_code: SECURITY_COMMAND_FAILURE_RESULT_CODE.COMMAND_STALLED,
       last_error_redacted: 'Queue command did not start before reconciliation timeout',
       completed_at: sql`now()`,
       updated_at: sql`now()`,
@@ -281,7 +287,7 @@ export async function reconcileStaleSecurityAgentCommands(
     .update(security_agent_commands)
     .set({
       status: 'failed',
-      result_code: 'COMMAND_STALLED',
+      result_code: SECURITY_COMMAND_FAILURE_RESULT_CODE.COMMAND_STALLED,
       last_error_redacted: 'Queue command did not complete before reconciliation timeout',
       completed_at: sql`now()`,
       updated_at: sql`now()`,
@@ -310,7 +316,7 @@ export async function deleteRetainedSecurityAgentCommands(
     ${security_agent_commands.id} IN (
       SELECT id
       FROM security_agent_commands
-      WHERE status IN ('succeeded', 'failed', 'no_op')
+      WHERE status IN (${sql.raw(SECURITY_COMMAND_TERMINAL_STATUS_SQL)})
         AND updated_at < ${terminalBefore.toISOString()}
       LIMIT ${limit}
       FOR UPDATE SKIP LOCKED

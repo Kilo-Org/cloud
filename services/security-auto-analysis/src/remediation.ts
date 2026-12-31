@@ -3,6 +3,7 @@ import { getWorkerDb, type WorkerDb } from '@kilocode/db/client';
 import {
   organizationWorkflowGitHubConnectionSql,
   organizationWorkflowGitHubPreferenceSql,
+  SECURITY_COMMAND_FAILURE_RESULT_CODE,
   transitionSecurityAgentCommand,
 } from '@kilocode/db';
 import {
@@ -581,7 +582,7 @@ async function markAttemptQueueAdmissionFailed(db: WorkerDb, attemptId: string):
       .update(security_remediation_attempts)
       .set({
         status: 'failed',
-        failure_code: 'QUEUE_ADMISSION_FAILED',
+        failure_code: SECURITY_COMMAND_FAILURE_RESULT_CODE.QUEUE_ADMISSION_FAILED,
         last_error_redacted: 'Queue admission failed',
         completed_at: sql`now()`,
         updated_at: sql`now()`,
@@ -635,7 +636,7 @@ async function markAttemptQueueAdmissionFailed(db: WorkerDb, attemptId: string):
       .update(security_remediations)
       .set({
         status: 'failed',
-        failure_code: 'QUEUE_ADMISSION_FAILED',
+        failure_code: SECURITY_COMMAND_FAILURE_RESULT_CODE.QUEUE_ADMISSION_FAILED,
         outcome_summary: 'Queue admission failed',
         completed_at: sql`now()`,
         updated_at: sql`now()`,
@@ -651,9 +652,9 @@ async function markAttemptQueueAdmissionFailed(db: WorkerDb, attemptId: string):
         beforeState: { remediation_status: 'queued' },
         afterState: {
           remediation_status: 'failed',
-          failure_code: 'QUEUE_ADMISSION_FAILED',
+          failure_code: SECURITY_COMMAND_FAILURE_RESULT_CODE.QUEUE_ADMISSION_FAILED,
         },
-        metadata: { failure_code: 'QUEUE_ADMISSION_FAILED' },
+        metadata: { failure_code: SECURITY_COMMAND_FAILURE_RESULT_CODE.QUEUE_ADMISSION_FAILED },
       });
     }
   });

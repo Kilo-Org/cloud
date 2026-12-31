@@ -4,6 +4,7 @@ import {
   isTerminalSecurityAgentCommandTransitionOutcome,
   markSecurityAgentCommandRetriesExhausted,
   requireSecurityAgentCommandTransitionOrTerminal,
+  SECURITY_COMMAND_FAILURE_RESULT_CODE,
   transitionSecurityAgentCommandWithCurrentState,
   type SecurityAgentCommandTransitionOutcome,
 } from '@kilocode/db';
@@ -223,7 +224,7 @@ export async function resolveManualAnalysisPrerequisites(params: {
   const resolvedRepository = repository.value;
   if (!resolvedRepository) {
     await params.settleRepositoryFailure({
-      failureCode: 'GITHUB_TOKEN_UNAVAILABLE',
+      failureCode: SECURITY_COMMAND_FAILURE_RESULT_CODE.GITHUB_TOKEN_UNAVAILABLE,
       errorMessage: 'GitHub token unavailable',
     });
     await releaseOrphanedStartReservation(params.db, params.finding.id);
@@ -533,12 +534,15 @@ export async function processManualAnalysisStart(params: {
         type: 'start-failed',
         errorMessage: error.message,
         queueStatus: 'failed',
-        failureCode: 'INSUFFICIENT_CREDITS',
+        failureCode: SECURITY_COMMAND_FAILURE_RESULT_CODE.INSUFFICIENT_CREDITS,
         incrementAttempt: false,
         nextRetryAt: null,
       },
     });
-    return { status: 'failed', resultCode: 'INSUFFICIENT_CREDITS' };
+    return {
+      status: 'failed',
+      resultCode: SECURITY_COMMAND_FAILURE_RESULT_CODE.INSUFFICIENT_CREDITS,
+    };
   }
   if (!result.started) {
     if (result.failureNeedsLifecycleTransition) {
@@ -629,13 +633,22 @@ function manualAnalysisCommandTerminalState(result: {
     case 'duplicate':
       return { status: 'no_op', resultCode: 'ALREADY_IN_PROGRESS' };
     case 'owner-cap':
-      return { status: 'failed', resultCode: 'OWNER_CAP_REACHED' };
+      return {
+        status: 'failed',
+        resultCode: SECURITY_COMMAND_FAILURE_RESULT_CODE.OWNER_CAP_REACHED,
+      };
     case 'finding-missing':
-      return { status: 'failed', resultCode: 'FINDING_UNAVAILABLE' };
+      return {
+        status: 'failed',
+        resultCode: SECURITY_COMMAND_FAILURE_RESULT_CODE.FINDING_UNAVAILABLE,
+      };
     case 'actor-missing':
       return { status: 'failed', resultCode: 'ACTOR_RESOLUTION_FAILED' };
     case 'token-missing':
-      return { status: 'failed', resultCode: 'GITHUB_TOKEN_UNAVAILABLE' };
+      return {
+        status: 'failed',
+        resultCode: SECURITY_COMMAND_FAILURE_RESULT_CODE.GITHUB_TOKEN_UNAVAILABLE,
+      };
     case 'failed':
       return { status: 'failed', resultCode: result.resultCode ?? 'ANALYSIS_LAUNCH_FAILED' };
   }
@@ -859,7 +872,9 @@ export async function consumeManualAnalysisBatch(
         command_type: 'start_analysis',
         owner_type: parsed.data.owner.organizationId ? 'org' : 'user',
         attempts: message.attempts,
-        result_code: exhaustionOutcome?.transitioned ? 'QUEUE_RETRIES_EXHAUSTED' : undefined,
+        result_code: exhaustionOutcome?.transitioned
+          ? SECURITY_COMMAND_FAILURE_RESULT_CODE.QUEUE_RETRIES_EXHAUSTED
+          : undefined,
         error_type: error instanceof Error ? error.name : 'UnknownError',
         ...traceLogFields(trace),
       });

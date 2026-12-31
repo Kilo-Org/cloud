@@ -6,6 +6,7 @@
 import { describe, expect, it } from '@jest/globals';
 import type { SQL } from 'drizzle-orm';
 import { PgDialect, getTableConfig } from 'drizzle-orm/pg-core';
+import { SECURITY_COMMAND_FAILURE_RESULT_CODES } from '@kilocode/app-shared/security-agent';
 import type { WorkerDb } from './client';
 import * as schema from './schema';
 import {
@@ -14,6 +15,7 @@ import {
   readMigrationSql,
   type WhereQuery,
 } from './__tests__/migration-test-helpers';
+import { SECURITY_COMMAND_FAILURE_RESULT_CODE } from './index';
 import {
   DEFAULT_RETAINED_SECURITY_AGENT_COMMAND_DELETE_LIMIT,
   deleteRetainedSecurityAgentCommands,
@@ -67,6 +69,15 @@ function recordingDeleteDb(rowCount: number | null) {
 }
 
 describe('security_agent_commands active partial indexes', () => {
+  it('re-exports the shared failure result code constants from @kilocode/db', () => {
+    expect(Object.keys(SECURITY_COMMAND_FAILURE_RESULT_CODE).sort()).toEqual(
+      [...SECURITY_COMMAND_FAILURE_RESULT_CODES].sort()
+    );
+    expect(SECURITY_COMMAND_FAILURE_RESULT_CODE.QUEUE_ADMISSION_FAILED).toBe(
+      'QUEUE_ADMISSION_FAILED'
+    );
+  });
+
   it('declares both active-status indexes as concurrent partial indexes ordered by created_at desc', () => {
     const indexes = detailedIndexDefinitions(schema.security_agent_commands);
 

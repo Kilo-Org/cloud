@@ -82,6 +82,11 @@ import {
   type AnyPgColumn,
 } from 'drizzle-orm/pg-core';
 import { isNotNull, isNull, sql, type SQL } from 'drizzle-orm';
+import {
+  SECURITY_COMMAND_ACTIVE_STATUS_SQL,
+  SECURITY_COMMAND_STATUS_SQL,
+  type SecurityCommandStatus,
+} from '@kilocode/app-shared/security-agent';
 import { matchesUsageIdTimeSql } from './manual-request-label-time';
 import * as z from 'zod';
 import { EGRESS_MODES } from '@kilocode/session-ingest-contracts';
@@ -11275,7 +11280,7 @@ export type SecurityAgentCommandOrigin =
   | 'dashboard_refresh'
   | 'enable_initial_sync'
   | 'settings_include_existing';
-export type SecurityAgentCommandStatus = 'accepted' | 'running' | 'succeeded' | 'failed' | 'no_op';
+export type SecurityAgentCommandStatus = SecurityCommandStatus;
 
 export const security_agent_commands = pgTable(
   'security_agent_commands',
@@ -11328,7 +11333,7 @@ export const security_agent_commands = pgTable(
     ),
     check(
       'security_agent_commands_status_check',
-      sql`${table.status} IN ('accepted', 'running', 'succeeded', 'failed', 'no_op')`
+      sql`${table.status} IN (${sql.raw(SECURITY_COMMAND_STATUS_SQL)})`
     ),
     index('idx_security_agent_commands_org_created').on(
       table.owned_by_organization_id,
@@ -11347,13 +11352,13 @@ export const security_agent_commands = pgTable(
       .on(table.owned_by_organization_id, table.created_at.desc().nullsFirst())
       .concurrently()
       .where(
-        sql`${table.owned_by_organization_id} IS NOT NULL AND ${table.status} IN ('accepted', 'running')`
+        sql`${table.owned_by_organization_id} IS NOT NULL AND ${table.status} IN (${sql.raw(SECURITY_COMMAND_ACTIVE_STATUS_SQL)})`
       ),
     index('idx_security_agent_commands_user_active_created')
       .on(table.owned_by_user_id, table.created_at.desc().nullsFirst())
       .concurrently()
       .where(
-        sql`${table.owned_by_user_id} IS NOT NULL AND ${table.status} IN ('accepted', 'running')`
+        sql`${table.owned_by_user_id} IS NOT NULL AND ${table.status} IN (${sql.raw(SECURITY_COMMAND_ACTIVE_STATUS_SQL)})`
       ),
     // Retry identity, one index per owner branch: an operation key is unique
     // per owner only, and the owner column of the other branch is NULL, which

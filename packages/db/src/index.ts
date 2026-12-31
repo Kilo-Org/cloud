@@ -119,6 +119,10 @@ export {
 export { unblockedAccountSql, type AccountBlockRelation } from './account-blocked';
 export { isBlockedAccount, type AccountBlockFields } from '@kilocode/app-shared/auth';
 export {
+  SECURITY_COMMAND_FAILURE_RESULT_CODE,
+  type SecurityCommandFailureResultCode,
+} from '@kilocode/app-shared/security-agent';
+export {
   activeOrganizationOwnerSql,
   unblockedOrganizationOwnerRecipientSql,
 } from './organization-owner-recipient';

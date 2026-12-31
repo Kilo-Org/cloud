@@ -5,9 +5,18 @@ import {
   getSecurityCommandFailureMessage,
   getSecurityCommandInvalidationScopes,
   isActiveSecurityCommand,
+  isActiveSecurityCommandStatus,
+  isTerminalSecurityCommandStatus,
   mergeTrackedCommandIds,
+  SECURITY_COMMAND_ACTIVE_STATUS_SQL,
+  SECURITY_COMMAND_ACTIVE_STATUSES,
+  SECURITY_COMMAND_FAILURE_RESULT_CODE,
   SECURITY_COMMAND_FAILURE_RESULT_CODES,
   SECURITY_COMMAND_STATUS_BATCH_LIMIT,
+  SECURITY_COMMAND_STATUS_SQL,
+  SECURITY_COMMAND_STATUSES,
+  SECURITY_COMMAND_TERMINAL_STATUS_SQL,
+  SECURITY_COMMAND_TERMINAL_STATUSES,
   SECURITY_COMMAND_TYPES,
   type SecurityCommand,
 } from './commands';
@@ -30,6 +39,40 @@ describe('security agent command helpers', () => {
     expect(isActiveSecurityCommand(command({ status: 'accepted' }))).toBe(true);
     expect(isActiveSecurityCommand(command({ status: 'running' }))).toBe(true);
     expect(isActiveSecurityCommand(command({ status: 'succeeded' }))).toBe(false);
+  });
+
+  it('derives canonical status SQL literals and predicates from one status list', () => {
+    expect(SECURITY_COMMAND_STATUSES).toEqual([
+      'accepted',
+      'running',
+      'succeeded',
+      'failed',
+      'no_op',
+    ]);
+    expect(SECURITY_COMMAND_ACTIVE_STATUSES).toEqual(['accepted', 'running']);
+    expect(SECURITY_COMMAND_TERMINAL_STATUSES).toEqual(['succeeded', 'failed', 'no_op']);
+    expect(SECURITY_COMMAND_STATUS_SQL).toBe(
+      "'accepted', 'running', 'succeeded', 'failed', 'no_op'"
+    );
+    expect(SECURITY_COMMAND_ACTIVE_STATUS_SQL).toBe("'accepted', 'running'");
+    expect(SECURITY_COMMAND_TERMINAL_STATUS_SQL).toBe("'succeeded', 'failed', 'no_op'");
+    for (const status of SECURITY_COMMAND_STATUSES) {
+      expect(isActiveSecurityCommandStatus(status)).toBe(
+        SECURITY_COMMAND_ACTIVE_STATUSES.includes(status as 'accepted' | 'running')
+      );
+      expect(isTerminalSecurityCommandStatus(status)).toBe(
+        SECURITY_COMMAND_TERMINAL_STATUSES.includes(status as 'succeeded' | 'failed' | 'no_op')
+      );
+    }
+  });
+
+  it('maps every curated failure result code constant to its descriptor key', () => {
+    expect(Object.keys(SECURITY_COMMAND_FAILURE_RESULT_CODE).sort()).toEqual(
+      [...SECURITY_COMMAND_FAILURE_RESULT_CODES].sort()
+    );
+    for (const resultCode of SECURITY_COMMAND_FAILURE_RESULT_CODES) {
+      expect(SECURITY_COMMAND_FAILURE_RESULT_CODE[resultCode]).toBe(resultCode);
+    }
   });
 
   it('invalidates sync data across the full web scope superset', () => {

@@ -17,7 +17,11 @@ async function migrateSchema(storage: DurableObjectStorage) {
   await migrate(drizzle(storage, { logger: false }), migrations);
 }
 
-const policy = vi.hoisted(() => ({ hosted: false, revision: 'first', moveOnPublication: false }));
+const policy = vi.hoisted(() => ({
+  hosted: false,
+  /** Simulates the session moving out of personal scope before the scoped lock acquires. */
+  movedOutOfPersonalScope: false,
+}));
 vi.mock('@kilocode/db/client', () => {
   const select = () => {
     const chain = {
@@ -47,7 +51,6 @@ vi.mock('@kilocode/db/client', () => {
           ? []
           : [
               {
-                revision: policy.revision,
                 cloudAgentSessionId: policy.hosted ? 'hosted' : null,
                 cloudAgentSessionScopeId: null,
                 cloudAgentWorktreeId: null,
@@ -60,22 +63,21 @@ vi.mock('@kilocode/db/client', () => {
     select,
     insert: () => ({
       values: () => ({
-        onConflictDoUpdate: async () => {
-          if (policy.moveOnPublication) policy.revision = 'moved';
-        },
+        onConflictDoUpdate: async () => undefined,
       }),
     }),
     execute: async () => ({
-      rows: [
-        {
-          revision: policy.revision,
-          organizationId: null,
-          cloudAgentSessionId: policy.hosted ? 'hosted' : null,
-          cloudAgentSessionScopeId: null,
-          cloudAgentWorktreeId: null,
-          authorized: true,
-        },
-      ],
+      rows: policy.movedOutOfPersonalScope
+        ? []
+        : [
+            {
+              organizationId: null,
+              cloudAgentSessionId: policy.hosted ? 'hosted' : null,
+              cloudAgentSessionScopeId: null,
+              cloudAgentWorktreeId: null,
+              authorized: true,
+            },
+          ],
     }),
   };
   return {
@@ -217,10 +219,10 @@ it('does not certify a hosted diff even when the scoped upload is personal', asy
   }
 });
 
-it('refuses a changed session revision after the scoped publication commits', async () => {
-  const id = sessionId('scoped-revision-race');
+it('refuses a session moved out of personal scope before the scoped lock acquires', async () => {
+  const id = sessionId('scoped-lock-scope-refused');
   const stub = env.SESSION_INGEST_DO.getByName(`${kiloUserId}/${id}`);
-  policy.moveOnPublication = true;
+  policy.movedOutOfPersonalScope = true;
   try {
     const received = await stub.ingestScoped(
       [{ type: 'session_diff', data: [file] }],
@@ -236,8 +238,7 @@ it('refuses a changed session revision after the scoped publication commits', as
     expect(await stub.readPersonalSessionDiff()).toBeNull();
     expect(await stub.readSessionDiff()).not.toMatchObject({ kind: 'value', files: [file] });
   } finally {
-    policy.moveOnPublication = false;
-    policy.revision = 'first';
+    policy.movedOutOfPersonalScope = false;
   }
 });
 

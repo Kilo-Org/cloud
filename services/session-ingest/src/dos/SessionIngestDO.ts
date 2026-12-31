@@ -15,7 +15,6 @@ import {
   type SessionLiveSummary,
 } from '@kilocode/session-ingest-contracts';
 import { MAX_SESSION_MODEL_ID_LENGTH } from '@kilocode/worker-utils';
-import { sha256Hex } from '@kilocode/worker-utils/sha256';
 import {
   desc,
   eq,
@@ -38,7 +37,7 @@ import { drizzle, type DrizzleSqliteDODatabase } from 'drizzle-orm/durable-sqlit
 import { migrate } from 'drizzle-orm/durable-sqlite/migrator';
 
 import { getWorkerDb, type WorkerDb } from '@kilocode/db/client';
-import { cli_session_ingest_publications, cli_sessions_v2 } from '@kilocode/db/schema';
+import { cli_sessions_v2 } from '@kilocode/db/schema';
 import {
   isSessionRetired,
   readCommittedSessionRetirement,
@@ -152,6 +151,7 @@ import { precedesStatusTransition, resetAttentionStatusOnCliDisconnect } from '.
 import {
   BRIEFING_MAX_INLINE_BYTES,
   BRIEFING_MAX_EXCERPT_SOURCE_ROWS,
+  briefingExcerptShouldUpdate,
   briefingExcerptUpdate,
   buildBriefingExcerpt,
   completedBriefingResponse,
@@ -476,13 +476,20 @@ export async function persistLiveSessionColumns(
     live_summary?: SQL;
     briefing_excerpt?: SQL;
   } = {};
+  const changeGuards: SQL[] = [];
 
   if (columns.costMicrodollars !== undefined) {
     set.total_cost_microdollars = higherTotalCostMicrodollars(columns.costMicrodollars);
+    changeGuards.push(
+      sql`(${cli_sessions_v2.total_cost_microdollars} IS NULL OR ${cli_sessions_v2.total_cost_microdollars} < ${columns.costMicrodollars})`
+    );
   }
 
   if (columns.lastActivityAtIso !== undefined) {
     set.last_activity_at = laterLastActivityAt(columns.lastActivityAtIso);
+    changeGuards.push(
+      sql`(${cli_sessions_v2.last_activity_at} IS NULL OR ${cli_sessions_v2.last_activity_at} < ${columns.lastActivityAtIso})`
+    );
   }
 
   if (columns.liveSummary !== undefined) {
@@ -495,27 +502,35 @@ export async function persistLiveSessionColumns(
       THEN ${JSON.stringify(summary)}::jsonb
       ELSE ${cli_sessions_v2.live_summary}
     END`;
+    changeGuards.push(
+      sql`((${cli_sessions_v2.last_activity_at} IS NULL OR ${cli_sessions_v2.last_activity_at} <= ${atIso}) AND ${cli_sessions_v2.live_summary} IS DISTINCT FROM ${JSON.stringify(summary)}::jsonb)`
+    );
   }
 
   if (columns.briefingExcerpt !== undefined) {
     const { excerpt, receivedAtIso } = columns.briefingExcerpt;
     set.briefing_excerpt = briefingExcerptUpdate(excerpt, receivedAtIso);
+    changeGuards.push(briefingExcerptShouldUpdate(excerpt, receivedAtIso));
   }
 
   if (Object.keys(set).length === 0) return true;
 
   const db = getWorkerDb(connectionString);
-  const update = (writer: Pick<typeof db, 'update'>) =>
+  const update = (writer: Pick<typeof db, 'update' | 'select'>) =>
     writer
       .update(cli_sessions_v2)
       .set(set)
       .where(
-        and(eq(cli_sessions_v2.session_id, sessionId), eq(cli_sessions_v2.kilo_user_id, kiloUserId))
+        and(
+          eq(cli_sessions_v2.session_id, sessionId),
+          eq(cli_sessions_v2.kilo_user_id, kiloUserId),
+          or(...changeGuards)
+        )
       );
   let updatedSession:
     | { worktreeId: string | null; organizationId: string | null; parentSessionId: string | null }
     | undefined;
-  const runUpdate = async (writer: Pick<typeof db, 'update'>) => {
+  const runUpdate = async (writer: Pick<typeof db, 'update' | 'select'>) => {
     if (!columns.lastActivityAtIso && !onPersistedSession) {
       await update(writer);
       return;
@@ -526,7 +541,33 @@ export async function persistLiveSessionColumns(
       parentSessionId: cli_sessions_v2.parent_session_id,
     });
     updatedSession = row;
-    if (row && onPersistedSession) {
+    if (!row) {
+      // The UPDATE matched no row because every guarded column was already
+      // current. Re-resolve the session so the onPersistedSession callback still
+      // fires and a stale worktree activity is healed below. `NOW()` forces a
+      // cache-miss through Hyperdrive, so this read observes its own write.
+      const [existing] = await writer
+        .select({
+          worktreeId: cli_sessions_v2.cloud_agent_worktree_id,
+          organizationId: cli_sessions_v2.organization_id,
+          parentSessionId: cli_sessions_v2.parent_session_id,
+          readAt: sql<string>`NOW()`,
+        })
+        .from(cli_sessions_v2)
+        .where(
+          and(
+            eq(cli_sessions_v2.session_id, sessionId),
+            eq(cli_sessions_v2.kilo_user_id, kiloUserId)
+          )
+        )
+        .limit(1);
+      updatedSession = existing;
+      if (existing && onPersistedSession) {
+        onPersistedSession({ organizationId: existing.organizationId });
+      }
+      return;
+    }
+    if (onPersistedSession) {
       onPersistedSession({ organizationId: row.organizationId });
     }
   };
@@ -534,7 +575,15 @@ export async function persistLiveSessionColumns(
     await runUpdate(db);
   } else {
     const updated = await db.transaction(async tx => {
-      if (!(await lockScopedUploadAccess(tx, kiloUserId, sessionId, expectedOrganizationId))) {
+      if (
+        !(await lockScopedUploadAccess(
+          tx,
+          kiloUserId,
+          sessionId,
+          expectedOrganizationId,
+          'no key update'
+        ))
+      ) {
         return false;
       }
       await runUpdate(tx);
@@ -857,8 +906,8 @@ export class SessionIngestDO extends DurableObject<Env> {
    * Runs one scoped upload transaction. Only a transport failure of the
    * retirement read repeats, once, on a fresh connection: `getWorkerDb`
    * builds a new single-use pool per call, and the read precedes the
-   * publication upsert and the live write, so nothing ambiguous replays.
-   * Every other failure (lock, upsert, live write, commit) propagates as-is.
+   * synchronous live write, so nothing ambiguous replays.
+   * Every other failure (lock, live write, commit) propagates as-is.
    */
   private async runScopedUploadTransaction<T>(
     kiloUserId: string,
@@ -963,115 +1012,57 @@ export class SessionIngestDO extends DurableObject<Env> {
       this.cleanupRefusedScopedR2References(r2References);
       return { accepted: false, reason: 'deleted', changes: [] };
     }
-    const manifestSha256 = await sha256Hex(
-      JSON.stringify({ payload, ingestVersion, ingestedAt, r2References, personalUpload })
-    );
-
-    let publicationRetired = false;
-    const published = await this.runScopedUploadTransaction(
+    const result: IngestResult = await this.ingestBatch(
+      payload,
       kiloUserId,
       sessionId,
-      (db, checkRetired) =>
-        db.transaction(async tx => {
-          publicationRetired = false;
-          const authorization = await lockScopedUploadAccess(
-            tx,
-            kiloUserId,
-            sessionId,
-            expectedOrganizationId
-          );
-          // The row lock above serializes against a delete committing its retirement
-          // rows, so this read on the transaction's own connection cannot miss a
-          // retirement that committed while this ingest waited for the lock. It runs
-          // before the authorization rejection because a completed delete already
-          // removed the session row the lock looks for, leaving only the retirement
-          // row: that batch is 'deleted', not 'scope_changed'.
-          if (await checkRetired(tx)) {
-            publicationRetired = true;
-            return 'retired' as const;
-          }
-          if (!authorization) return false;
-          const manifest = {
-            publication_id: crypto.randomUUID(),
-            organization_id: expectedOrganizationId,
-            manifest_sha256: manifestSha256,
-          };
-          await tx
-            .insert(cli_session_ingest_publications)
-            .values({ session_id: sessionId, kilo_user_id: kiloUserId, ...manifest })
-            .onConflictDoUpdate({
-              target: [
-                cli_session_ingest_publications.session_id,
-                cli_session_ingest_publications.kilo_user_id,
-              ],
-              set: manifest,
-            });
-          return authorization;
-        })
-    ).catch((error: unknown) => {
-      // A confirmed retirement ran no publication upsert, so a failure closing
-      // this read-only transaction cannot make the batch ambiguous.
-      if (publicationRetired) return 'retired' as const;
-      throw error;
-    });
-    if (published === 'retired') {
-      if (!this.schemaReady) await this.ensureMigrated();
-      writeIngestMetaValue(this.db, 'deleted', 'true');
-    }
-    // An acknowledged writer commit authorizes this exact in-memory batch. A failed or
-    // ambiguous commit cannot fall through to the live transcript.
-    // Reacquire the same row revision and hold its lock through the synchronous SQLite write.
-    const result: IngestResult =
-      published === 'retired'
-        ? { accepted: false, reason: 'deleted', changes: [] }
-        : published
-          ? await this.ingestBatch(
-              payload,
-              kiloUserId,
-              sessionId,
-              ingestVersion,
-              ingestedAt,
-              r2References,
-              expectedOrganizationId,
-              published.personalDiffEligible ? personalUpload : undefined,
-              async apply => {
-                let confirmedRetired = false;
-                const applied = await this.runScopedUploadTransaction(
-                  kiloUserId,
-                  sessionId,
-                  (db, checkRetired) =>
-                    db.transaction(async tx => {
-                      confirmedRetired = false;
-                      const current = await lockScopedUploadAccess(
-                        tx,
-                        kiloUserId,
-                        sessionId,
-                        expectedOrganizationId
-                      );
-                      if (await checkRetired(tx)) {
-                        confirmedRetired = true;
-                        return false;
-                      }
-                      if (current === false || current.revision !== published.revision) {
-                        return false;
-                      }
-                      return apply();
-                    })
-                ).catch((error: unknown) => {
-                  // The retirement is a committed row this transaction only read,
-                  // and `apply` never ran, so a failure closing the read-only
-                  // transaction cannot make the batch ambiguous: it is refused
-                  // as deleted. Any other failure keeps its original contract.
-                  if (confirmedRetired) return false;
-                  throw error;
-                });
-                // Outside the transaction's catch above, so a SQLite marker
-                // failure propagates instead of reading as 'scope_changed'.
-                if (confirmedRetired) writeIngestMetaValue(this.db, 'deleted', 'true');
-                return applied;
+      ingestVersion,
+      ingestedAt,
+      r2References,
+      expectedOrganizationId,
+      personalUpload,
+      async apply => {
+        let confirmedRetired = false;
+        const applied = await this.runScopedUploadTransaction(
+          kiloUserId,
+          sessionId,
+          (db, checkRetired) =>
+            db.transaction(async tx => {
+              confirmedRetired = false;
+              const authorization = await lockScopedUploadAccess(
+                tx,
+                kiloUserId,
+                sessionId,
+                expectedOrganizationId,
+                'share'
+              );
+              // The row lock above serializes against a delete committing its retirement
+              // rows, so this read on the transaction's own connection cannot miss a
+              // retirement that committed while this ingest waited for the lock. It runs
+              // before the authorization rejection because a completed delete already
+              // removed the session row the lock looks for, leaving only the retirement
+              // row: that batch is 'deleted', not 'scope_changed'.
+              if (await checkRetired(tx)) {
+                confirmedRetired = true;
+                return false;
               }
-            )
-          : { accepted: false, reason: 'scope_changed', changes: [] };
+              if (authorization === false) return false;
+              return apply(authorization.personalDiffEligible);
+            })
+        ).catch((error: unknown) => {
+          // The retirement is a committed row this transaction only read,
+          // and `apply` never ran, so a failure closing the read-only
+          // transaction cannot make the batch ambiguous: it is refused
+          // as deleted. Any other failure keeps its original contract.
+          if (confirmedRetired) return false;
+          throw error;
+        });
+        // Outside the transaction's catch above, so a SQLite marker
+        // failure propagates instead of reading as 'scope_changed'.
+        if (confirmedRetired) writeIngestMetaValue(this.db, 'deleted', 'true');
+        return applied;
+      }
+    );
 
     if (!result.accepted) this.cleanupRefusedScopedR2References(r2References);
     return result;
@@ -1121,7 +1112,7 @@ export class SessionIngestDO extends DurableObject<Env> {
     r2References?: Record<string, string>,
     expectedOrganizationId?: string | null,
     personalUpload?: true | { uploadKey: string },
-    withLiveWriteLock?: (apply: () => boolean) => Promise<boolean>
+    withLiveWriteLock?: (apply: (personalDiffEligible: boolean) => boolean) => Promise<boolean>
   ): Promise<IngestResult> {
     const diffCandidate =
       personalUpload && ingestedAt !== undefined
@@ -1204,7 +1195,10 @@ export class SessionIngestDO extends DurableObject<Env> {
     // The stored rows and the running cost total commit together. A request that fails after
     // storing rows must not leave their contributions missing from the total: a retried batch
     // replaces identical rows, so it moves nothing, and a total that exists is never re-seeded.
-    const writeLiveRows = () => {
+    // The unscoped `ingest` path passes `true` explicitly: no scoped lock narrowed eligibility.
+    const writeLiveRows = (personalDiffEligible: boolean) => {
+      const effectivePersonalUpload = personalDiffEligible ? personalUpload : undefined;
+      const effectiveProvenVersion = personalDiffEligible ? provenVersion : null;
       if (withLiveWriteLock && this.isDeleted()) return false;
       // A concurrent cleanup can retire a staged replay between the stage RPC and this write.
       // The key must never become the live diff after its body was handed to retirement.
@@ -1477,13 +1471,14 @@ export class SessionIngestDO extends DurableObject<Env> {
       }
       if (storedItems.some(item => item.type === 'session_diff')) {
         const version =
-          provenVersion &&
+          effectiveProvenVersion &&
           diffCandidate &&
           storedItems.includes(diffCandidate) &&
           this.isPersonalDiffSession()
-            ? provenVersion
+            ? effectiveProvenVersion
             : null;
-        const pendingUpload = typeof personalUpload === 'object' ? personalUpload : undefined;
+        const pendingUpload =
+          typeof effectivePersonalUpload === 'object' ? effectivePersonalUpload : undefined;
         const exactReplay =
           pendingUpload !== undefined &&
           version !== null &&
@@ -1517,7 +1512,7 @@ export class SessionIngestDO extends DurableObject<Env> {
           });
           writeIngestMetaIfChanged(this.db, {
             key: 'provenPersonalDiffVersion',
-            incomingValue: personalUpload === true ? version : null,
+            incomingValue: effectivePersonalUpload === true ? version : null,
           });
           writeIngestMetaIfChanged(this.db, {
             key: 'provenPersonalDiffUpload',
@@ -1550,8 +1545,8 @@ export class SessionIngestDO extends DurableObject<Env> {
       activityInFlightClaimed = false;
       this.activityPersistInFlightCount = Math.max(0, this.activityPersistInFlightCount - 1);
     };
-    const applyLiveRows = () => {
-      const ok = this.ctx.storage.transactionSync(writeLiveRows);
+    const applyLiveRows = (personalDiffEligible: boolean) => {
+      const ok = this.ctx.storage.transactionSync(() => writeLiveRows(personalDiffEligible));
       // Mark activity as in flight synchronously when rows commit to SQLite,
       // before any post-commit await (scoped Postgres COMMIT or scheduleAlarm)
       // can let a concurrent ingest observe stored rows with null activity meta.
@@ -1562,7 +1557,9 @@ export class SessionIngestDO extends DurableObject<Env> {
       return ok;
     };
     try {
-      const applied = withLiveWriteLock ? await withLiveWriteLock(applyLiveRows) : applyLiveRows();
+      const applied = withLiveWriteLock
+        ? await withLiveWriteLock(applyLiveRows)
+        : applyLiveRows(true);
       if (!applied) {
         return {
           accepted: false,

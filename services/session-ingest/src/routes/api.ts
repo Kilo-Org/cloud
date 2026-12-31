@@ -1119,7 +1119,13 @@ api.post(
           // A runtime root registers only in its token's tenant, and an organization tenant needs
           // the owner's live membership; otherwise nothing this statement wrote survives.
           if (
-            !(await lockScopedUploadAccess(tx, kiloUserId, body.sessionId, runtime.organizationId))
+            !(await lockScopedUploadAccess(
+              tx,
+              kiloUserId,
+              body.sessionId,
+              runtime.organizationId,
+              'share'
+            ))
           ) {
             throw new RuntimeTenantRefused();
           }
@@ -2964,7 +2970,13 @@ api.post('/session/:sessionId/title', bodyLimit({ maxSize: 1024 }), async c => {
           }),
         })
       : await db.transaction(async tx =>
-          (await lockScopedUploadAccess(tx, kiloUserId, parsed.data, runtime.organizationId))
+          (await lockScopedUploadAccess(
+            tx,
+            kiloUserId,
+            parsed.data,
+            runtime.organizationId,
+            'no key update'
+          ))
             ? await applyReportedSessionTitle(tx, {
                 sessionId: parsed.data,
                 kiloUserId,

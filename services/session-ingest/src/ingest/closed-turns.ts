@@ -83,13 +83,24 @@ export async function recordClosedTurns(
     return await db.transaction(async tx => {
       const access =
         expectedOrganizationId === undefined
-          ? await lockSessionUploadAccess(tx, kiloUserId, sessionId)
-          : await lockScopedUploadAccess(tx, kiloUserId, sessionId, expectedOrganizationId);
+          ? await lockSessionUploadAccess(tx, kiloUserId, sessionId, 'share')
+          : await lockScopedUploadAccess(
+              tx,
+              kiloUserId,
+              sessionId,
+              expectedOrganizationId,
+              'share'
+            );
       if (!access) {
         console.info({ event: 'closed_turns_not_recorded', reason: 'upload_access_refused' });
         return 0;
       }
-      const turns = firstClosePerTurn(closedTurns);
+      // Deduplicate first (first close per turn wins), then sort ascending by turn
+      // message id so concurrent same-session transactions acquire the closed-turn
+      // unique-key locks in identical order and cannot deadlock (40P01).
+      const turns = firstClosePerTurn(closedTurns).sort((a, b) =>
+        a.turnMessageId < b.turnMessageId ? -1 : a.turnMessageId > b.turnMessageId ? 1 : 0
+      );
       let inserted = 0;
       for (let start = 0; start < turns.length; start += CLOSED_TURN_INSERT_BATCH_SIZE) {
         const rows = await tx

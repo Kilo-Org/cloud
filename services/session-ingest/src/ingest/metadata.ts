@@ -268,7 +268,8 @@ export async function applyMetadataChanges(
         tx,
         kiloUserId,
         sessionId,
-        expectedOrganizationId
+        expectedOrganizationId,
+        'no key update'
       );
       if (!access) return null;
       if (typeof expectedOrganizationId === 'string') {
@@ -344,7 +345,7 @@ export async function applyMetadataChanges(
       }
     }
 
-    const [currentRow] = await selectCurrentRow().for('update');
+    const [currentRow] = await selectCurrentRow().for('no key update');
     if (
       !currentRow ||
       (expectedCloudAgentSessionId !== undefined &&
@@ -1024,7 +1025,7 @@ export async function resetAttentionStatusOnCliDisconnect(
         and(eq(cli_sessions_v2.session_id, sessionId), eq(cli_sessions_v2.kilo_user_id, kiloUserId))
       )
       .limit(1)
-      .for('update');
+      .for('no key update');
 
     if (!statusRow) return null;
 

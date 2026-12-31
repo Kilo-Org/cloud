@@ -13,7 +13,7 @@ const dbClientMocks = vi.hoisted(() => ({
 
 const fenceMocks = vi.hoisted(() => ({
   isSessionRetired: vi.fn(),
-  readCommittedSessionRetirement: vi.fn(async () => false),
+  readCommittedSessionRetirement: vi.fn(),
 }));
 
 const scopedMocks = vi.hoisted(() => ({
@@ -67,7 +67,6 @@ function loggedLines(spy: { mock: { calls: unknown[][] } }): Array<Record<string
 }
 
 type HarnessOptions = {
-  failPublication?: boolean;
   failApply?: boolean;
   /** 1-based overall transaction number whose commit (after its callback) rejects. */
   failTransactionAfter?: number;
@@ -118,34 +117,26 @@ function makeHarness(
     })),
   };
 
-  const publicationInserts: unknown[] = [];
-  const publicationFailure = transportFailure('58000');
+  /** The transaction-wide upsert the publication used to perform. It must never run now. */
+  const pgUpserts: unknown[] = [];
   const applyFailure = transportFailure('58000');
   const commitFailure = new Error('transaction commit failed');
   const rollbackFailure = new Error('rollback failed');
-  const txs: Array<{
-    insert: () => {
-      values: (values: unknown) => { onConflictDoUpdate: () => Promise<void> };
-    };
-  }> = [];
+  const txHandles: unknown[] = [];
   let transactionCount = 0;
   dbClientMocks.getWorkerDb.mockReset();
   dbClientMocks.getWorkerDb.mockImplementation(() => ({
-    transaction: async (run: (inner: (typeof txs)[number]) => Promise<unknown>) => {
+    transaction: async (run: (inner: unknown) => Promise<unknown>) => {
       transactionCount += 1;
       const tx = {
         insert: () => ({
           values: (values: unknown) => {
-            publicationInserts.push(values);
-            return {
-              onConflictDoUpdate: async () => {
-                if (options.failPublication) throw publicationFailure;
-              },
-            };
+            pgUpserts.push(values);
+            return { onConflictDoUpdate: async () => undefined };
           },
         }),
       };
-      txs.push(tx);
+      txHandles.push(tx);
       let result: unknown;
       try {
         result = await run(tx);
@@ -171,14 +162,22 @@ function makeHarness(
   fenceMocks.readCommittedSessionRetirement.mockClear();
 
   const authorizedQueue = [...authorizedByCall];
+  const lockCalls: Array<{ mode: unknown; sessionId: string; organizationId: string | null }> = [];
   scopedMocks.lockScopedUploadAccess.mockReset();
-  scopedMocks.lockScopedUploadAccess.mockImplementation(async (tx: unknown) => {
-    lockedTxHandles.add(tx);
-    const authorized = authorizedQueue.shift() ?? true;
-    return authorized
-      ? { organizationId: null, revision: 'rev-1', personalDiffEligible: false }
-      : false;
-  });
+  scopedMocks.lockScopedUploadAccess.mockImplementation(
+    async (
+      tx: unknown,
+      _kiloUserId: string,
+      sessionId: string,
+      organizationId: string | null,
+      mode: unknown
+    ) => {
+      lockedTxHandles.add(tx);
+      lockCalls.push({ mode, sessionId, organizationId });
+      const authorized = authorizedQueue.shift() ?? true;
+      return authorized ? { organizationId: null, personalDiffEligible: false } : false;
+    }
+  );
 
   const deletions: string[][] = [];
   const pending: Promise<unknown>[] = [];
@@ -207,20 +206,19 @@ function makeHarness(
 
   return {
     doInstance: new SessionIngestDO(state, env),
-    txs,
+    txHandles,
     meta,
     itemInserts,
-    publicationInserts,
+    pgUpserts,
+    lockCalls,
     deletions,
-    publicationFailure,
     applyFailure,
-    rollbackFailure,
     deletedMarkerFailure,
     settle: () => Promise.all(pending),
   };
 }
 
-describe('SessionIngestDO scoped ingest retirement inside the upload transactions', () => {
+describe('SessionIngestDO scoped ingest retirement inside the upload transaction', () => {
   let warn: ReturnType<typeof vi.spyOn>;
   let errorLog: ReturnType<typeof vi.spyOn>;
 
@@ -234,7 +232,7 @@ describe('SessionIngestDO scoped ingest retirement inside the upload transaction
     errorLog.mockRestore();
   });
 
-  it('refuses a session retired before the publication, without a standalone read', async () => {
+  it('refuses a retired session with one share lock and no publication upsert', async () => {
     const harness = makeHarness([true]);
 
     await expect(
@@ -250,47 +248,17 @@ describe('SessionIngestDO scoped ingest retirement inside the upload transaction
 
     expect(fenceMocks.readCommittedSessionRetirement).not.toHaveBeenCalled();
     expect(fenceMocks.isSessionRetired).toHaveBeenCalledTimes(1);
-    expect(fenceMocks.isSessionRetired).toHaveBeenCalledWith(harness.txs[0], 'usr_1', 'ses_1');
+    expect(fenceMocks.isSessionRetired).toHaveBeenCalledWith(
+      harness.txHandles[0],
+      'usr_1',
+      'ses_1'
+    );
     expect(scopedMocks.lockScopedUploadAccess).toHaveBeenCalledTimes(1);
-    // The retirement is observed before the publication upsert runs.
-    expect(harness.publicationInserts).toEqual([]);
-    expect(harness.itemInserts).toEqual([]);
-    expect(harness.meta.get('deleted')).toBe('true');
-    expect(harness.doInstance.isDeleted()).toBe(true);
-  });
-
-  it('refuses a session retired after publication, without writing live rows', async () => {
-    const harness = makeHarness([false, true]);
-
-    await expect(
-      harness.doInstance.ingestScoped(
-        [{ type: 'session_open', data: {} }],
-        'usr_1',
-        'ses_1',
-        1,
-        Date.now(),
-        null
-      )
-    ).resolves.toEqual({ accepted: false, reason: 'deleted', changes: [] });
-
-    expect(fenceMocks.readCommittedSessionRetirement).not.toHaveBeenCalled();
-    expect(fenceMocks.isSessionRetired).toHaveBeenCalledTimes(2);
-    expect(fenceMocks.isSessionRetired).toHaveBeenNthCalledWith(
-      1,
-      harness.txs[0],
-      'usr_1',
-      'ses_1'
-    );
-    expect(fenceMocks.isSessionRetired).toHaveBeenNthCalledWith(
-      2,
-      harness.txs[1],
-      'usr_1',
-      'ses_1'
-    );
-    expect(harness.txs[0]).not.toBe(harness.txs[1]);
-    expect(scopedMocks.lockScopedUploadAccess).toHaveBeenCalledTimes(2);
-    expect(harness.publicationInserts).toHaveLength(1);
-    // The second transaction observes the retirement before `apply` runs.
+    expect(harness.lockCalls).toEqual([
+      { mode: 'share', sessionId: 'ses_1', organizationId: null },
+    ]);
+    // The single transaction upserts nothing.
+    expect(harness.pgUpserts).toEqual([]);
     expect(harness.itemInserts).toEqual([]);
     expect(harness.meta.get('deleted')).toBe('true');
     expect(harness.doInstance.isDeleted()).toBe(true);
@@ -314,32 +282,16 @@ describe('SessionIngestDO scoped ingest retirement inside the upload transaction
 
     expect(fenceMocks.readCommittedSessionRetirement).not.toHaveBeenCalled();
     expect(fenceMocks.isSessionRetired).toHaveBeenCalledTimes(1);
-    expect(fenceMocks.isSessionRetired).toHaveBeenCalledWith(harness.txs[0], 'usr_1', 'ses_1');
+    expect(fenceMocks.isSessionRetired).toHaveBeenCalledWith(
+      harness.txHandles[0],
+      'usr_1',
+      'ses_1'
+    );
     expect(scopedMocks.lockScopedUploadAccess).toHaveBeenCalledTimes(1);
-    expect(harness.publicationInserts).toEqual([]);
-    expect(harness.itemInserts).toEqual([]);
-    expect(harness.meta.get('deleted')).toBe('true');
-    expect(harness.doInstance.isDeleted()).toBe(true);
-  });
-
-  it('reports deleted when the session row disappears between publication and the live write', async () => {
-    const harness = makeHarness([false, true], [true, false]);
-
-    await expect(
-      harness.doInstance.ingestScoped(
-        [{ type: 'session_open', data: {} }],
-        'usr_1',
-        'ses_1',
-        1,
-        Date.now(),
-        null
-      )
-    ).resolves.toEqual({ accepted: false, reason: 'deleted', changes: [] });
-
-    expect(fenceMocks.readCommittedSessionRetirement).not.toHaveBeenCalled();
-    expect(fenceMocks.isSessionRetired).toHaveBeenCalledTimes(2);
-    expect(scopedMocks.lockScopedUploadAccess).toHaveBeenCalledTimes(2);
-    expect(harness.publicationInserts).toHaveLength(1);
+    expect(harness.lockCalls).toEqual([
+      { mode: 'share', sessionId: 'ses_1', organizationId: null },
+    ]);
+    expect(harness.pgUpserts).toEqual([]);
     expect(harness.itemInserts).toEqual([]);
     expect(harness.meta.get('deleted')).toBe('true');
     expect(harness.doInstance.isDeleted()).toBe(true);
@@ -361,17 +313,18 @@ describe('SessionIngestDO scoped ingest retirement inside the upload transaction
 
     // One `getWorkerDb` (one fresh single-use pool) and one lock per attempt.
     expect(dbClientMocks.getWorkerDb).toHaveBeenCalledTimes(2);
-    expect(harness.txs).toHaveLength(2);
-    expect(harness.txs[0]).not.toBe(harness.txs[1]);
+    expect(harness.txHandles).toHaveLength(2);
+    expect(harness.txHandles[0]).not.toBe(harness.txHandles[1]);
     expect(scopedMocks.lockScopedUploadAccess).toHaveBeenCalledTimes(2);
+    expect(harness.lockCalls.map(call => call.mode)).toEqual(['share', 'share']);
     expect(fenceMocks.isSessionRetired).toHaveBeenCalledTimes(2);
     expect(fenceMocks.isSessionRetired).toHaveBeenNthCalledWith(
       2,
-      harness.txs[1],
+      harness.txHandles[1],
       'usr_1',
       'ses_1'
     );
-    expect(harness.publicationInserts).toEqual([]);
+    expect(harness.pgUpserts).toEqual([]);
     expect(harness.doInstance.isDeleted()).toBe(true);
     expect(loggedLines(warn)).toEqual([
       {
@@ -403,7 +356,7 @@ describe('SessionIngestDO scoped ingest retirement inside the upload transaction
 
     expect(dbClientMocks.getWorkerDb).toHaveBeenCalledTimes(2);
     expect(fenceMocks.isSessionRetired).toHaveBeenCalledTimes(2);
-    expect(harness.publicationInserts).toEqual([]);
+    expect(harness.pgUpserts).toEqual([]);
     expect(harness.doInstance.isDeleted()).toBe(false);
     expect(loggedLines(warn)).toHaveLength(1);
     expect(loggedLines(errorLog)).toEqual([
@@ -418,29 +371,8 @@ describe('SessionIngestDO scoped ingest retirement inside the upload transaction
     ]);
   });
 
-  it('does not repeat a publication failure, even with a transport shape', async () => {
-    const harness = makeHarness([false], [], { failPublication: true });
-
-    await expect(
-      harness.doInstance.ingestScoped(
-        [{ type: 'session_open', data: {} }],
-        'usr_1',
-        'ses_1',
-        1,
-        Date.now(),
-        null
-      )
-    ).rejects.toBe(harness.publicationFailure);
-
-    expect(dbClientMocks.getWorkerDb).toHaveBeenCalledTimes(1);
-    expect(harness.txs).toHaveLength(1);
-    expect(fenceMocks.isSessionRetired).toHaveBeenCalledTimes(1);
-    expect(harness.publicationInserts).toHaveLength(1);
-    expect(warn).not.toHaveBeenCalled();
-  });
-
   it('does not repeat a live-write failure, even with a transport shape', async () => {
-    const harness = makeHarness([false, false], [], { failApply: true });
+    const harness = makeHarness([false], [], { failApply: true });
 
     await expect(
       harness.doInstance.ingestScoped(
@@ -453,11 +385,12 @@ describe('SessionIngestDO scoped ingest retirement inside the upload transaction
       )
     ).rejects.toBe(harness.applyFailure);
 
-    // The publication transaction and the live-write transaction ran once each.
-    expect(dbClientMocks.getWorkerDb).toHaveBeenCalledTimes(2);
-    expect(harness.txs).toHaveLength(2);
-    expect(fenceMocks.isSessionRetired).toHaveBeenCalledTimes(2);
-    expect(harness.publicationInserts).toHaveLength(1);
+    // One transaction: the lock, the retirement read, and the live write all
+    // share it, so the failure is not repeated.
+    expect(dbClientMocks.getWorkerDb).toHaveBeenCalledTimes(1);
+    expect(harness.txHandles).toHaveLength(1);
+    expect(fenceMocks.isSessionRetired).toHaveBeenCalledTimes(1);
+    expect(harness.pgUpserts).toEqual([]);
     expect(warn).not.toHaveBeenCalled();
   });
 
@@ -485,8 +418,8 @@ describe('SessionIngestDO scoped ingest retirement inside the upload transaction
     expect(scopedMocks.lockScopedUploadAccess).not.toHaveBeenCalled();
   });
 
-  it('reports deleted and cleans up when closing the retired live-write transaction fails', async () => {
-    const harness = makeHarness([false, true], [], { failTransactionAfter: 2 });
+  it('reports deleted and cleans up when closing the retired upload transaction fails', async () => {
+    const harness = makeHarness([true], [], { failTransactionAfter: 1 });
 
     await expect(
       harness.doInstance.ingestScoped(
@@ -502,7 +435,7 @@ describe('SessionIngestDO scoped ingest retirement inside the upload transaction
     await harness.settle();
 
     expect(harness.deletions).toEqual([['ref/orphan']]);
-    expect(harness.publicationInserts).toHaveLength(1);
+    expect(harness.pgUpserts).toEqual([]);
     expect(harness.itemInserts).toEqual([]);
     expect(harness.doInstance.isDeleted()).toBe(true);
   });
@@ -524,9 +457,9 @@ describe('SessionIngestDO scoped ingest retirement inside the upload transaction
     ).resolves.toEqual({ accepted: false, reason: 'deleted', changes: [] });
 
     expect(dbClientMocks.getWorkerDb).toHaveBeenCalledTimes(2);
-    expect(harness.txs).toHaveLength(2);
-    expect(harness.txs[0]).not.toBe(harness.txs[1]);
-    expect(harness.publicationInserts).toEqual([]);
+    expect(harness.txHandles).toHaveLength(2);
+    expect(harness.txHandles[0]).not.toBe(harness.txHandles[1]);
+    expect(harness.pgUpserts).toEqual([]);
     expect(harness.doInstance.isDeleted()).toBe(true);
     expect(loggedLines(warn)).toEqual([
       {
@@ -574,30 +507,8 @@ describe('SessionIngestDO scoped ingest retirement inside the upload transaction
     expect(serializedLogs).not.toContain('rollback failed');
   });
 
-  it('reports deleted and cleans up when closing the retired publication transaction fails', async () => {
-    const harness = makeHarness([true], [], { failTransactionAfter: 1 });
-
-    await expect(
-      harness.doInstance.ingestScoped(
-        [{ type: 'session_open', data: {} }],
-        'usr_1',
-        'ses_1',
-        1,
-        Date.now(),
-        null,
-        { item_1: 'ref/orphan' }
-      )
-    ).resolves.toEqual({ accepted: false, reason: 'deleted', changes: [] });
-    await harness.settle();
-
-    expect(harness.deletions).toEqual([['ref/orphan']]);
-    expect(harness.publicationInserts).toEqual([]);
-    expect(harness.itemInserts).toEqual([]);
-    expect(harness.doInstance.isDeleted()).toBe(true);
-  });
-
   it('propagates a SQLite deletion-marker failure after a retired live write', async () => {
-    const harness = makeHarness([false, true], [], { failDeletedMarker: true });
+    const harness = makeHarness([true], [], { failDeletedMarker: true });
 
     await expect(
       harness.doInstance.ingestScoped(
@@ -610,7 +521,7 @@ describe('SessionIngestDO scoped ingest retirement inside the upload transaction
       )
     ).rejects.toBe(harness.deletedMarkerFailure);
 
-    expect(harness.publicationInserts).toHaveLength(1);
+    expect(harness.pgUpserts).toEqual([]);
     expect(harness.itemInserts).toEqual([]);
     expect(harness.meta.has('deleted')).toBe(false);
   });

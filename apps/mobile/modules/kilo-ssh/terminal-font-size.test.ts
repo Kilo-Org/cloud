@@ -60,8 +60,8 @@ describe('terminal font size contract', () => {
     expect(swiftConstant(iosSource, 'defaultFontSize')).toBe(DEFAULT_TERMINAL_FONT_SIZE);
   });
 
-  it('imports the preference hook bounds from the canonical contract', () => {
-    expect(hookSource).toContain("from '../../../modules/kilo-ssh/src/terminal/terminal-font'");
+  it('imports the preference hook bounds from the canonical module entrypoint', () => {
+    expect(hookSource).toContain("from '../../../modules/kilo-ssh/src'");
     expect(hookSource).not.toMatch(/const (?:MIN|MAX|DEFAULT)_TERMINAL_FONT_SIZE\s*=/);
   });
 });

@@ -1,5 +1,13 @@
-import { sql, type SQL } from 'drizzle-orm';
+import { eq, sql, type SQL } from 'drizzle-orm';
+import { alias } from 'drizzle-orm/pg-core';
 import { ORGANIZATION_MANAGE_ROLES } from '@kilocode/app-shared/organizations';
+
+import {
+  inheritedParentMembershipJoinCondition,
+  liveOrganizationCondition,
+  membershipCondition,
+} from './organization-membership';
+import { organization_memberships, organizations } from './schema';
 
 /**
  * Who may export an organization's data, as one predicate shared by everything that
@@ -23,10 +31,10 @@ import { ORGANIZATION_MANAGE_ROLES } from '@kilocode/app-shared/organizations';
  */
 export const ORGANIZATION_EXPORT_ROLES = ORGANIZATION_MANAGE_ROLES;
 
-const EXPORT_ROLES_SQL = sql.join(
-  ORGANIZATION_EXPORT_ROLES.map(role => sql`${role}`),
-  sql`, `
-);
+const exportAccessOrganization = alias(organizations, 'export_access_org');
+const exportAccessDirect = alias(organization_memberships, 'export_access_direct');
+const exportAccessParentMembership = alias(organization_memberships, 'export_access_parent');
+const exportAccessParentOrganization = alias(organizations, 'export_access_parent_org');
 
 /**
  * True when `kiloUserId` currently holds an export role on the organization named by
@@ -42,24 +50,33 @@ const EXPORT_ROLES_SQL = sql.join(
  */
 export function organizationExportAccess(input: { kiloUserId: string; organizationId: SQL }): SQL {
   return sql`EXISTS (
-    SELECT 1 FROM organizations export_access_org
-    WHERE export_access_org.id = ${input.organizationId}
-      AND export_access_org.deleted_at IS NULL
+    SELECT 1 FROM ${organizations} AS ${exportAccessOrganization}
+    WHERE ${eq(exportAccessOrganization.id, input.organizationId)}
+      AND ${liveOrganizationCondition(exportAccessOrganization)}
       AND (
         EXISTS (
-          SELECT 1 FROM organization_memberships export_access_direct
-          WHERE export_access_direct.organization_id = export_access_org.id
-            AND export_access_direct.kilo_user_id = ${input.kiloUserId}
-            AND export_access_direct.role IN (${EXPORT_ROLES_SQL})
+          SELECT 1 FROM ${organization_memberships} AS ${exportAccessDirect}
+          WHERE ${membershipCondition(
+            exportAccessDirect,
+            exportAccessOrganization.id,
+            input.kiloUserId,
+            ORGANIZATION_EXPORT_ROLES
+          )}
         )
         OR EXISTS (
-          SELECT 1 FROM organization_memberships export_access_parent
-          JOIN organizations export_access_parent_org
-            ON export_access_parent_org.id = export_access_parent.organization_id
-          WHERE export_access_parent.organization_id = export_access_org.parent_organization_id
-            AND export_access_parent.kilo_user_id = ${input.kiloUserId}
-            AND export_access_parent.role IN (${EXPORT_ROLES_SQL})
-            AND export_access_parent_org.deleted_at IS NULL
+          SELECT 1 FROM ${organization_memberships} AS ${exportAccessParentMembership}
+          INNER JOIN ${organizations} AS ${exportAccessParentOrganization}
+            ON ${eq(
+              exportAccessParentOrganization.id,
+              exportAccessParentMembership.organization_id
+            )}
+          WHERE ${inheritedParentMembershipJoinCondition(
+            exportAccessParentMembership,
+            exportAccessOrganization,
+            input.kiloUserId,
+            ORGANIZATION_EXPORT_ROLES
+          )}
+            AND ${liveOrganizationCondition(exportAccessParentOrganization)}
         )
       )
   )`;

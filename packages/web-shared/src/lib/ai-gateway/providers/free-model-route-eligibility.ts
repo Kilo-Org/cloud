@@ -1,6 +1,4 @@
-import {
-  AUTO_FREE_FALLBACK_MODEL,
-} from '@kilocode/web-shared/lib/ai-gateway/auto-model/auto-free-config.constants';
+import { AUTO_FREE_FALLBACK_MODEL } from '@kilocode/web-shared/lib/ai-gateway/auto-model/auto-free-config.constants';
 import {
   AUTO_SMALL_FREE_MODEL_UPSTREAM_ID,
   isAutoSmallFreeModel,

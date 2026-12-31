@@ -1,9 +1,7 @@
 // @jest-needs-db
 import { beforeAll, beforeEach, describe, expect, jest, test } from '@jest/globals';
 import type { getProvider as GetProviderFn } from '@kilocode/web-shared/lib/ai-gateway/providers/get-provider';
-import type {
-  openRouterServesAllowedProvider as OpenRouterServesAllowedProviderFn,
-} from '@kilocode/web-shared/lib/ai-gateway/providers/free-model-route-eligibility';
+import type { openRouterServesAllowedProvider as OpenRouterServesAllowedProviderFn } from '@kilocode/web-shared/lib/ai-gateway/providers/free-model-route-eligibility';
 import { getProviderInput } from '@kilocode/web-shared/tests/helpers/get-provider-input.helper';
 import { firstRoute } from '@kilocode/web-shared/tests/helpers/get-provider-result.helper';
 import { AUTO_SMALL_TARGET_MODELS } from '@kilocode/web-shared/lib/ai-gateway/auto-model';

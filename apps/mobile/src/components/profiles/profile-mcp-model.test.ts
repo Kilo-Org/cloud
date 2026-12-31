@@ -1,6 +1,6 @@
 import { describe, expect, it } from 'vitest';
 
-import { MASKED_MCP_VALUE } from '@/components/profiles/mcp-json';
+import { MASKED_SECRET_VALUE } from '@kilocode/app-shared/agent-profile';
 import {
   buildMcpServerPayload,
   commandParts,
@@ -21,7 +21,7 @@ function localSource(overrides: Partial<McpServerSource> = {}): McpServerSource 
     type: 'local',
     enabled: true,
     timeout: null,
-    config: { command: ['npx', '@example/mcp'], environment: { API_KEY: MASKED_MCP_VALUE } },
+    config: { command: ['npx', '@example/mcp'], environment: { API_KEY: MASKED_SECRET_VALUE } },
     ...overrides,
   };
 }
@@ -33,7 +33,7 @@ function remoteSource(overrides: Partial<McpServerSource> = {}): McpServerSource
     type: 'remote',
     enabled: false,
     timeout: 5000,
-    config: { url: 'https://example.com/mcp', headers: { Authorization: MASKED_MCP_VALUE } },
+    config: { url: 'https://example.com/mcp', headers: { Authorization: MASKED_SECRET_VALUE } },
     ...overrides,
   };
 }
@@ -104,7 +104,7 @@ describe('initialMcpFormState', () => {
     expect(state.type).toBe('local');
     expect(state.command).toBe('npx @example/mcp');
     expect(state.url).toBe('');
-    expect(JSON.parse(state.configJson)).toEqual({ API_KEY: MASKED_MCP_VALUE });
+    expect(JSON.parse(state.configJson)).toEqual({ API_KEY: MASKED_SECRET_VALUE });
     expect(state.timeout).toBe('');
   });
 
@@ -112,7 +112,7 @@ describe('initialMcpFormState', () => {
     const state = initialMcpFormState(remoteSource());
     expect(state.type).toBe('remote');
     expect(state.url).toBe('https://example.com/mcp');
-    expect(JSON.parse(state.configJson)).toEqual({ Authorization: MASKED_MCP_VALUE });
+    expect(JSON.parse(state.configJson)).toEqual({ Authorization: MASKED_SECRET_VALUE });
     expect(state.timeout).toBe('5000');
   });
 
@@ -194,6 +194,9 @@ describe('validateMcpForm', () => {
   it('requires a parseable url for a remote server', () => {
     expect(validateMcpForm(formState({ type: 'remote', url: '' }))).toBe('url-required');
     expect(validateMcpForm(formState({ type: 'remote', url: 'not a url' }))).toBe('url-invalid');
+    expect(validateMcpForm(formState({ type: 'remote', url: 'https://example.com:abc/mcp' }))).toBe(
+      'url-invalid'
+    );
     expect(
       validateMcpForm(formState({ type: 'remote', url: 'https://example.com/mcp' }))
     ).toBeNull();

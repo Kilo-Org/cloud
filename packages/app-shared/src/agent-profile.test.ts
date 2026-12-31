@@ -43,8 +43,13 @@ import {
   MAX_PROFILE_VARS,
   MAX_SESSION_ENV_VAR_VALUE_LENGTH,
   MAX_SKILL_NAME_LENGTH,
+  MASKED_SECRET_VALUE,
+  commandParts,
+  formatCommand,
+  formatRecord,
   mcpLocalConfigInputSchema,
   mcpServerFullInputSchema,
+  parseRecord,
   mergePermissions,
   parseSkillFrontmatter,
   normalizeLegacyAgentMode,
@@ -474,6 +479,42 @@ describe('MCP server input contract', () => {
     expect(badName.error?.issues[0]?.message).toBe(
       'Name must contain only letters, numbers, underscores, and dashes'
     );
+  });
+});
+
+describe('MCP server form helpers', () => {
+  it('keeps the masked secret placeholder unchanged', () => {
+    expect(MASKED_SECRET_VALUE).toBe('\u2022\u2022\u2022\u2022');
+  });
+
+  it('parses and formats env/header JSON fragments', () => {
+    expect(parseRecord('')).toEqual({ ok: true, value: undefined });
+    expect(parseRecord('{}')).toEqual({ ok: true, value: undefined });
+    expect(parseRecord('{"API_KEY":"sk-1"}')).toEqual({ ok: true, value: { API_KEY: 'sk-1' } });
+    expect(parseRecord('{').ok).toBe(false);
+    expect(parseRecord('[1,2]').ok).toBe(false);
+    expect(parseRecord('{"PORT":8080}').ok).toBe(false);
+    expect(formatRecord(undefined)).toBe('');
+    expect(formatRecord({})).toBe('');
+    const record = { API_KEY: MASKED_SECRET_VALUE, NODE_ENV: 'production' };
+    expect(parseRecord(formatRecord(record))).toEqual({ ok: true, value: record });
+  });
+
+  it('round-trips quoted command arguments through formatCommand and commandParts', () => {
+    expect(commandParts('  npx   @example/mcp  --flag ')).toEqual([
+      'npx',
+      '@example/mcp',
+      '--flag',
+    ]);
+    expect(commandParts('   ')).toEqual([]);
+    expect(commandParts(String.raw`tool "--label=foo bar" "say \"hi\"" ""`)).toEqual([
+      'tool',
+      '--label=foo bar',
+      'say "hi"',
+      '',
+    ]);
+    const parts = ['tool', '--label=foo bar', 'say "hi"', '', String.raw`C:\path\to`];
+    expect(commandParts(formatCommand(parts))).toEqual(parts);
   });
 });
 

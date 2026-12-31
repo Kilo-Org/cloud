@@ -14,19 +14,19 @@
  */
 
 import {
-  MAX_MCP_COMMAND_ARG_LENGTH,
-  MAX_MCP_COMMAND_ARGS,
-  MAX_MCP_ENV_OR_HEADER_KEY_LENGTH,
-  MAX_MCP_ENV_OR_HEADER_VALUE_LENGTH,
-  MAX_MCP_ENV_OR_HEADERS,
-  MAX_MCP_SERVER_NAME_LENGTH,
-  MAX_MCP_TIMEOUT_MS,
-  MAX_MCP_URL_LENGTH,
-  MCP_SERVER_NAME_PATTERN,
-  MIN_MCP_TIMEOUT_MS,
+  commandParts,
+  formatCommand,
+  formatRecord,
+  mcpLocalConfigInputSchema,
+  mcpRemoteConfigInputSchema,
+  mcpRemoteUrlInputSchema,
+  type McpServerInput,
+  mcpServerNameInputSchema,
+  mcpTimeoutInputSchema,
+  parseRecord,
 } from '@kilocode/app-shared/agent-profile';
 
-import { formatRecord, parseRecord } from '@/components/profiles/mcp-json';
+export { commandParts, formatCommand };
 
 /** The fields of an MCP server the screen reads. Structural, so tests are easy. */
 export type McpServerSource = Readonly<{
@@ -129,8 +129,6 @@ export function initialMcpFormState(server?: McpServerSource): McpFormState {
   };
 }
 
-const URL_PATTERN = /^[a-z][a-z0-9+.-]*:\/\/\S+$/i;
-
 export type McpFormError =
   | 'name-required'
   | 'name-invalid'
@@ -144,74 +142,13 @@ export type McpFormError =
   | 'json-invalid'
   | 'record-too-large';
 
-/**
- * Split a command line back into the argument array the server stores. A
- * double-quoted run keeps its spaces (and a backslash escapes the next
- * character inside it), so `tool "--label=foo bar"` round-trips to two
- * arguments instead of three. Anything unquoted splits on whitespace as before.
- */
-export function commandParts(command: string): string[] {
-  const parts: string[] = [];
-  let current = '';
-  let hasToken = false;
-  let quoted = false;
-  for (let index = 0; index < command.length; index += 1) {
-    const char = command[index] ?? '';
-    if (quoted && char === '\\' && index + 1 < command.length) {
-      index += 1;
-      current += command[index];
-      hasToken = true;
-    } else if (char === '"') {
-      quoted = !quoted;
-      // A quoted empty run is a real empty argument, unlike a bare blank run.
-      hasToken = true;
-    } else if (!quoted && /\s/.test(char)) {
-      if (hasToken) {
-        parts.push(current);
-      }
-      current = '';
-      hasToken = false;
-    } else {
-      current += char;
-      hasToken = true;
-    }
-  }
-  if (hasToken) {
-    parts.push(current);
-  }
-  return parts;
-}
-
-/** The escaped forms a quoted command argument carries, spelled without escaping. */
-const ESCAPED_BACKSLASH = String.raw`\\`;
-const ESCAPED_QUOTE = String.raw`\"`;
-
-/**
- * Render a command array as one editable line. Only an argument that would
- * lose its boundary — one holding whitespace, a quote or a backslash, or an
- * empty argument — is quoted and escaped, so the common command reads as
- * plain text while `commandParts` recovers every argument exactly.
- */
-export function formatCommand(parts: readonly string[]): string {
-  return parts
-    .map(part =>
-      part.length === 0 || /[\s"\\]/.test(part)
-        ? `"${part.replaceAll('\\', ESCAPED_BACKSLASH).replaceAll('"', ESCAPED_QUOTE)}"`
-        : part
-    )
-    .join(' ');
-}
-
 function parseTimeout(raw: string): number | undefined | null {
   const trimmed = raw.trim();
   if (trimmed.length === 0) {
     return undefined;
   }
   const value = Number(trimmed);
-  if (!Number.isInteger(value) || value < MIN_MCP_TIMEOUT_MS || value > MAX_MCP_TIMEOUT_MS) {
-    return null;
-  }
-  return value;
+  return mcpTimeoutInputSchema.safeParse(value).success ? value : null;
 }
 
 /**
@@ -236,7 +173,7 @@ export function validateMcpForm(
   if (name.length === 0) {
     return 'name-required';
   }
-  if (name.length > MAX_MCP_SERVER_NAME_LENGTH || !MCP_SERVER_NAME_PATTERN.test(name)) {
+  if (!mcpServerNameInputSchema.safeParse(name).success) {
     return 'name-invalid';
   }
   if (otherNames.some(other => other === name)) {
@@ -247,10 +184,7 @@ export function validateMcpForm(
     if (args.length === 0) {
       return 'command-required';
     }
-    if (
-      args.length > MAX_MCP_COMMAND_ARGS ||
-      args.some(argument => argument.length > MAX_MCP_COMMAND_ARG_LENGTH)
-    ) {
+    if (!mcpLocalConfigInputSchema.safeParse({ command: args }).success) {
       return 'command-too-long';
     }
   } else {
@@ -258,10 +192,10 @@ export function validateMcpForm(
     if (url.length === 0) {
       return 'url-required';
     }
-    if (!URL_PATTERN.test(url)) {
+    if (!mcpRemoteUrlInputSchema.safeParse(url).success) {
       return 'url-invalid';
     }
-    if (url.length > MAX_MCP_URL_LENGTH) {
+    if (!mcpRemoteConfigInputSchema.shape.url.safeParse(url).success) {
       return 'url-too-long';
     }
   }
@@ -273,15 +207,11 @@ export function validateMcpForm(
     return 'json-invalid';
   }
   if (record.value !== undefined) {
-    const entries = Object.entries(record.value);
-    if (
-      entries.length > MAX_MCP_ENV_OR_HEADERS ||
-      entries.some(
-        ([key, value]) =>
-          key.length > MAX_MCP_ENV_OR_HEADER_KEY_LENGTH ||
-          value.length > MAX_MCP_ENV_OR_HEADER_VALUE_LENGTH
-      )
-    ) {
+    const recordSchema =
+      state.type === 'local'
+        ? mcpLocalConfigInputSchema.shape.environment
+        : mcpRemoteConfigInputSchema.shape.headers;
+    if (!recordSchema.safeParse(record.value).success) {
       return 'record-too-large';
     }
   }
@@ -289,21 +219,7 @@ export function validateMcpForm(
 }
 
 /** The payload the MCP mutations send; mirrors the server's server input. */
-export type McpServerPayload =
-  | {
-      type: 'local';
-      name: string;
-      enabled: boolean;
-      timeout?: number;
-      config: { command: string[]; environment?: Record<string, string> };
-    }
-  | {
-      type: 'remote';
-      name: string;
-      enabled: boolean;
-      timeout?: number;
-      config: { url: string; headers?: Record<string, string> };
-    };
+export type McpServerPayload = McpServerInput;
 
 /**
  * Build the mutation payload from a validated form. Only call after

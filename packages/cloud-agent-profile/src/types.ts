@@ -60,7 +60,7 @@ export type ProfileMcpServerResponse = z.infer<typeof profileMcpServerResponseSc
 export type McpServerConfigFragment = z.infer<typeof mcpServerConfigFragmentSchema>;
 
 /** Placeholder returned in place of encrypted env/header values on GET responses. */
-export const MASKED_SECRET_VALUE = '\u2022\u2022\u2022\u2022';
+export { MASKED_SECRET_VALUE } from '@kilocode/app-shared/agent-profile';
 
 /** Skill response (as returned from the API). Includes raw markdown since the markdown *is* the artifact. */
 export type ProfileSkillResponse = z.infer<typeof profileSkillResponseSchema>;

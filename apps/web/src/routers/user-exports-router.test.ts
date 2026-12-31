@@ -1421,6 +1421,29 @@ describe('user exports organization scope and SSO policy', () => {
         issuedAt: Date.now(),
         expiresAt: Date.now() + 60_000,
       },
+      // Non-interactive UTS grant metadata does not supply browser SSO proof.
+      browserSso: { ssoOrganizationId: crypto.randomUUID() },
+    });
+
+    expect((await caller.exportableOrganizations()).organizations.map(item => item.id)).toContain(
+      organization.id
+    );
+    expect((await caller.list()).exports.map(record => record.id)).toContain(exportId);
+  });
+
+  it('ignores browser SSO metadata on a non-interactive UTS grant', async () => {
+    const organization = await createSsoOrganization('Export SSO Grant UTS Browser', owner.id);
+    const exportId = await insertReadyOrganizationExport(owner.id, organization.id);
+    const caller = userExportsRouter.createCaller({
+      user: owner,
+      authViaToken: true,
+      userBearerFamily: 'uts',
+      browserSso: { ssoOrganizationId: organization.id },
+      utsGrant: {
+        sid: 'export-test-grant-browser-session',
+        issuedAt: Date.now(),
+        expiresAt: Date.now() + 60_000,
+      },
     });
 
     expect((await caller.exportableOrganizations()).organizations.map(item => item.id)).toContain(

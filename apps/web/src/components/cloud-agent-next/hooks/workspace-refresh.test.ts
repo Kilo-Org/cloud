@@ -1,5 +1,6 @@
 import {
   InfiniteQueryObserver,
+  notifyManager,
   onlineManager,
   QueryClient,
   QueryObserver,
@@ -63,6 +64,39 @@ it('cancels pending work on disposal and reports failures', async () => {
   coordinator.dispose();
   await jest.advanceTimersByTimeAsync(300);
   expect(refresh).toHaveBeenCalledTimes(1);
+});
+
+it('invalidates all matched queries inside a single notification batch', async () => {
+  const queryClient = new QueryClient({
+    defaultOptions: { queries: { retry: false, staleTime: Infinity } },
+  });
+  queryClient.setQueryData(['workspaceChats', 'one'], { value: 1 });
+  queryClient.setQueryData(['workspaceChats', 'two'], { value: 2 });
+  const queries = queryClient.getQueryCache().findAll({ queryKey: ['workspaceChats'] });
+  const invalidateSpies = queries.map(query => jest.spyOn(query, 'invalidate'));
+
+  const originalBatch = notifyManager.batch.bind(notifyManager);
+  let depth = 0;
+  let outerBatchCalls = 0;
+  const batchSpy = jest.spyOn(notifyManager, 'batch').mockImplementation(callback => {
+    if (depth === 0) outerBatchCalls++;
+    depth++;
+    try {
+      return originalBatch(callback);
+    } finally {
+      depth--;
+    }
+  });
+
+  try {
+    await refreshWorkspaceTabQueries(queryClient, { queryKey: ['workspaceChats'] });
+    expect(invalidateSpies.map(spy => spy.mock.calls.length)).toEqual([1, 1]);
+    expect(outerBatchCalls).toBe(1);
+  } finally {
+    batchSpy.mockRestore();
+    invalidateSpies.forEach(spy => spy.mockRestore());
+    queryClient.clear();
+  }
 });
 
 it('refreshes only the first page of an active infinite query and resets pagination', async () => {

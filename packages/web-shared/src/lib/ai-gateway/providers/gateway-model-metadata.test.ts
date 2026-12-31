@@ -445,7 +445,11 @@ describe('readStoredGatewayModels', () => {
             provider_name: 'bedrock',
             headquarters_country: 'US',
             inference_regions: [
-              { scope: 'zone', geo_region: 'us', pricing: { prompt: '1', completion: '2' } },
+              {
+                scope: 'zone',
+                geo_region: 'us',
+                pricing: { prompt: '1', completion: '2', prompt_tiers: [{ cost: '1', min: 0 }] },
+              },
               { scope: 'global' },
               { scope: 'specific', geo_region: 'eu', provider_region: 'eu-central-1' },
             ],
@@ -464,7 +468,11 @@ describe('readStoredGatewayModels', () => {
               provider_name: 'bedrock',
               headquarters_country: 'US',
               inference_regions: [
-                { scope: 'zone', geo_region: 'us' },
+                {
+                  scope: 'zone',
+                  geo_region: 'us',
+                  pricing: { prompt: '1', completion: '2' },
+                },
                 { scope: 'global' },
                 { scope: 'specific', geo_region: 'eu', provider_region: 'eu-central-1' },
               ],

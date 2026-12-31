@@ -6,12 +6,12 @@ import {
   type AwsEc2ByocConfiguration,
 } from '@kilocode/worker-utils/aws-ec2';
 import {
+  AWS_EC2_BYOC_PROVIDER,
+  awsByocConnectionSchema,
   awsEc2ConfigurationEnvelope,
-  withAwsSetupOwner,
+  type AwsByocConnection,
 } from '@kilocode/worker-utils/aws-onboarding';
 import { AWS_BYOC_ENVELOPE_KEY_ID } from '@kilocode/worker-utils/aws-byoc';
-import { ByocSetupStatusSchema } from '@kilocode/db/schema-types';
-import { z } from 'zod';
 import { byocOwnerKey, type ByocOwner, type ByocSource } from './owner.js';
 import type { Env } from '../types.js';
 import { stsBrokerProof, readCloudAgentNextStoreSecret } from '../secrets.js';
@@ -24,20 +24,12 @@ import { cloudAgentEnvelopeKeys, openByocEnvelope } from '../kms-envelope.js';
 export { ByocAwsProviderError } from './aws-errors.js';
 export { assumeAwsKiloRole } from './aws-account-access.js';
 
-const connectionSchema = withAwsSetupOwner({
-  credentialId: z.uuid(),
-  setupStatus: ByocSetupStatusSchema,
-  credentialsEncrypted: z.unknown(),
-});
-
-type AwsByocConnection = z.infer<typeof connectionSchema>;
-
 function lookupFailure(
   stage: 'configuration' | 'internal_auth' | 'request' | 'response' | 'contract',
   detail: { httpStatus?: number; credentialReason?: string } = {}
 ) {
   logger
-    .withFields({ provider: 'aws-ec2', stage, ...detail })
+    .withFields({ provider: AWS_EC2_BYOC_PROVIDER, stage, ...detail })
     .warn('AWS BYOC connection lookup failed');
   // A failed token mint, a network error or a 5xx/429 from the backend leaves the connection
   // unknown, so the same create can succeed later. A missing base URL, a rejected request or an
@@ -58,7 +50,7 @@ export async function fetchAwsByocConnection(
   const base = env.KILOCODE_BACKEND_BASE_URL?.replace(/\/+$/, '');
   if (!base) throw lookupFailure('configuration');
   const query = new URLSearchParams({
-    provider: 'aws-ec2',
+    provider: AWS_EC2_BYOC_PROVIDER,
     ...(owner.organizationId !== undefined
       ? { organizationId: owner.organizationId }
       : { userId: owner.userId }),
@@ -92,13 +84,17 @@ export async function fetchAwsByocConnection(
     void response.body?.cancel().catch(() => undefined);
     throw new ByocAwsProviderError('byoc_credential_missing');
   }
+  if (response.status === 422) {
+    void response.body?.cancel().catch(() => undefined);
+    throw lookupFailure('contract', { httpStatus: response.status });
+  }
   if (!response.ok) {
     void response.body?.cancel().catch(() => undefined);
     throw lookupFailure('response', { httpStatus: response.status });
   }
-  let connection: z.infer<typeof connectionSchema>;
+  let connection: AwsByocConnection;
   try {
-    const parsed = connectionSchema.safeParse(JSON.parse(await readAwsResponse(response)));
+    const parsed = awsByocConnectionSchema.safeParse(JSON.parse(await readAwsResponse(response)));
     if (!parsed.success) throw new ByocAwsProviderError('byoc_aws_not_ready');
     connection = parsed.data;
   } catch (error) {

@@ -1,4 +1,4 @@
-import type { QueryClient, QueryFilters } from '@tanstack/react-query';
+import { notifyManager, type QueryClient, type QueryFilters } from '@tanstack/react-query';
 
 export const WORKSPACE_REFRESH_DELAY_MS = 300;
 export const WORKSPACE_REFRESH_BATCH_SIZE = 200;
@@ -11,7 +11,9 @@ export async function refreshWorkspaceTabQueries(
 ) {
   const cache = queryClient.getQueryCache();
   const matched = cache.findAll(filter);
-  for (const query of matched) query.invalidate();
+  notifyManager.batch(() => {
+    for (const query of matched) query.invalidate();
+  });
   const active = matched.filter(query => query.isActive());
   const results = await Promise.allSettled(
     active.map(async query => {

@@ -41,8 +41,13 @@ import {
 } from './middleware/kilo-jwt-auth';
 import { accountErasureApi, api } from './routes/api';
 import {
+  ACTIVE_SESSIONS_PATH,
   CLI_WEBSOCKET_PATH,
+  INSTANCES_ACTIVE_PATH,
   RELAY_TICKET_MINT_PATHS,
+  SCOPED_ACTIVE_SESSIONS_PATH,
+  SCOPED_INTERRUPT_PATH,
+  SCOPED_INTERRUPT_TICKET_PATH,
   SESSION_RENAME_NOTIFY_FULL_ROUTE,
 } from './routes/paths';
 import { cloudAgentSessionScopeApi } from './routes/cloud-agent-session-scope';
@@ -259,16 +264,16 @@ app.on('POST', '/api/session/:sessionId/title', selectUtsUserRoute('title'));
 // The account-wide relay ticket mints (full and subscription-only): a UTS `live.connect` grant,
 // personal by construction.
 app.on('POST', RELAY_TICKET_MINT_PATHS, selectUtsUserRoute('connect'));
-app.on('GET', '/api/sessions/active', requireWebRouteCredential('active', 'GET'));
+app.on('GET', ACTIVE_SESSIONS_PATH, requireWebRouteCredential('active', 'GET'));
 // The tenant-scoped roster is a UTS user read and has no service-credential or
 // account-wide fallback: it never reaches the legacy `/api/sessions/active` arm.
-app.on('GET', '/api/sessions/active/scoped', selectUtsActiveSessionsRoute());
+app.on('GET', SCOPED_ACTIVE_SESSIONS_PATH, selectUtsActiveSessionsRoute());
 app.on(
   'POST',
-  ['/api/sessions/active/scoped/interrupt-ticket', '/api/sessions/active/scoped/interrupt'],
+  [SCOPED_INTERRUPT_TICKET_PATH, SCOPED_INTERRUPT_PATH],
   selectUtsUserRoute('live-command')
 );
-app.on('GET', '/api/instances/active', selectUtsUserRoute('instances'));
+app.on('GET', INSTANCES_ACTIVE_PATH, selectUtsUserRoute('instances'));
 app.on(
   'POST',
   SESSION_RENAME_NOTIFY_FULL_ROUTE,

@@ -3,9 +3,10 @@ import {
   cloud_agent_environment_setup_runs as runsTable,
   cloud_agent_environment_vars as varsTable,
   cloud_agent_environments as environmentsTable,
+  environmentSetupRunDataSchema,
   type CloudAgentEnvironmentSetupRun,
 } from '@kilocode/db/schema';
-import { and, desc, eq, inArray, or, sql } from 'drizzle-orm';
+import { and, desc, eq, getTableColumns, inArray, or, sql } from 'drizzle-orm';
 import { TRPCError } from '@trpc/server';
 import {
   getEnvironmentNames,
@@ -130,7 +131,8 @@ async function setupRunResponseWithEnvironments(
   draft: EnvironmentResponse | null,
   target: EnvironmentResponse | null,
   ctx?: TRPCContext,
-  organizationId?: string
+  organizationId?: string,
+  compactToken?: string
 ) {
   let agentState: SetupRunAgentState | null = null;
   if (
@@ -176,7 +178,7 @@ async function setupRunResponseWithEnvironments(
       agentState = { kind: 'unknown' };
     }
   }
-  return toSetupRunResponse(run, draft, target, agentState);
+  return toSetupRunResponse(run, draft, target, agentState, compactToken);
 }
 
 export type SetupRunCompact = {
@@ -334,6 +336,147 @@ async function readEnvironmentTokens(
   return new Map(rows.map(row => [row.id, row.token]));
 }
 
+async function readEnvironmentNamesAndTokens(
+  ids: readonly (string | null)[],
+  owner: EnvironmentOwner
+): Promise<Map<string, { name: string; token: string }>> {
+  const uniqueIds = [...new Set(ids.filter((id): id is string => id !== null))];
+  if (uniqueIds.length === 0) return new Map();
+  const rows = await db
+    .select({
+      id: environmentsTable.id,
+      name: environmentsTable.name,
+      token: environmentTokenSql,
+    })
+    .from(environmentsTable)
+    .where(and(inArray(environmentsTable.id, uniqueIds), environmentOwnerCondition(owner)));
+  return new Map(rows.map(row => [row.id, { name: row.name, token: row.token }]));
+}
+
+function compactTokenForRow(
+  row: Pick<
+    CompactRunRow,
+    'id' | 'draftEnvironmentId' | 'targetEnvironmentId' | 'publishedEnvironmentId'
+  > & { runToken: string },
+  environmentTokens: ReadonlyMap<string, string>
+): string {
+  const targetEnvironmentId = effectiveTargetEnvironmentId(row);
+  return setupRunCompactToken({
+    runId: row.id,
+    runToken: row.runToken,
+    draftEnvironmentId: row.draftEnvironmentId,
+    draftEnvironmentToken: row.draftEnvironmentId
+      ? (environmentTokens.get(row.draftEnvironmentId) ?? null)
+      : null,
+    targetEnvironmentId,
+    targetEnvironmentToken: targetEnvironmentId
+      ? (environmentTokens.get(targetEnvironmentId) ?? null)
+      : null,
+  });
+}
+
+function parseFullRunRow<TRun extends CloudAgentEnvironmentSetupRun>(
+  row: TRun & { runToken: string }
+): { run: CloudAgentEnvironmentSetupRun; runToken: string } {
+  const { runToken, ...rawRun } = row;
+  return {
+    run: { ...rawRun, data: environmentSetupRunDataSchema.parse(rawRun.data) },
+    runToken,
+  };
+}
+
+export async function setupRunBySessionWithToken(
+  cloudAgentSessionId: string,
+  owner: EnvironmentOwner,
+  ctx?: TRPCContext,
+  organizationId?: string
+): Promise<SetupRunResponse | null> {
+  const [row] = await db
+    .select({ ...getTableColumns(runsTable), runToken: runTokenSql })
+    .from(runsTable)
+    .where(
+      and(eq(runsTable.cloud_agent_session_id, cloudAgentSessionId), setupRunOwnerCondition(owner))
+    )
+    .limit(1);
+  if (!row) return null;
+
+  const { run, runToken } = parseFullRunRow(row);
+  const draftId = environmentIdOf(run, 'draft');
+  const targetId = environmentIdOf(run, 'target');
+  // Read the environment token first so it can never be newer than the
+  // environment payload returned below; a concurrent update then makes the
+  // compact poll observe a newer token and trigger a fresh full read.
+  const environmentTokens = await readEnvironmentTokens([draftId, targetId], owner);
+  const environments = await readEnvironments([draftId, targetId], owner);
+  const compactToken = compactTokenForRow(
+    {
+      id: run.id,
+      draftEnvironmentId: draftId,
+      targetEnvironmentId: run.target_environment_id,
+      publishedEnvironmentId: run.published_environment_id,
+      runToken,
+    },
+    environmentTokens
+  );
+  const draft = draftId ? (environments.get(draftId) ?? null) : null;
+  const target = targetId ? (environments.get(targetId) ?? null) : null;
+  return setupRunResponseWithEnvironments(run, draft, target, ctx, organizationId, compactToken);
+}
+
+export async function setupRunsForEnvironmentWithTokens(
+  environmentId: string,
+  owner: EnvironmentOwner
+): Promise<SetupRunResponse[]> {
+  const rows = await db
+    .select({ ...getTableColumns(runsTable), runToken: runTokenSql })
+    .from(runsTable)
+    .where(
+      and(
+        setupRunOwnerCondition(owner),
+        or(
+          eq(runsTable.target_environment_id, environmentId),
+          eq(runsTable.draft_environment_id, environmentId),
+          eq(runsTable.published_environment_id, environmentId)
+        )
+      )
+    )
+    .orderBy(desc(runsTable.created_at))
+    .limit(20);
+  if (rows.length === 0) return [];
+
+  const parsedRows = rows.map(parseFullRunRow);
+  const environmentIds: Array<string | null> = [];
+  const names = new Map<string, string>();
+  for (const { run } of parsedRows) {
+    for (const slot of ['draft', 'target'] as const) {
+      const id = environmentIdOf(run, slot);
+      environmentIds.push(id);
+    }
+  }
+  const environmentEntries = await readEnvironmentNamesAndTokens(environmentIds, owner);
+  for (const [id, entry] of environmentEntries) {
+    names.set(id, entry.name);
+  }
+  const environmentTokens = new Map(
+    [...environmentEntries].map(([id, entry]) => [id, entry.token] as const)
+  );
+
+  return parsedRows.map(({ run, runToken }) => {
+    const draftId = environmentIdOf(run, 'draft');
+    const compactToken = compactTokenForRow(
+      {
+        id: run.id,
+        draftEnvironmentId: draftId,
+        targetEnvironmentId: run.target_environment_id,
+        publishedEnvironmentId: run.published_environment_id,
+        runToken,
+      },
+      environmentTokens
+    );
+    return toSetupRunListResponse(run, environmentNameOf(run, names), compactToken);
+  });
+}
+
 async function toCompactRuns(
   rows: readonly CompactRunRow[],
   owner: EnvironmentOwner
@@ -343,29 +486,15 @@ async function toCompactRuns(
     rows.flatMap(row => [row.draftEnvironmentId, effectiveTargetEnvironmentId(row)]),
     owner
   );
-  return rows.map(row => {
-    const targetEnvironmentId = effectiveTargetEnvironmentId(row);
-    return {
-      id: row.id,
-      status: row.status,
-      draftEnvironmentId: row.draftEnvironmentId,
-      targetEnvironmentId: row.targetEnvironmentId,
-      publishedEnvironmentId: row.publishedEnvironmentId,
-      cloudAgentSessionId: row.cloudAgentSessionId,
-      token: setupRunCompactToken({
-        runId: row.id,
-        runToken: row.runToken,
-        draftEnvironmentId: row.draftEnvironmentId,
-        draftEnvironmentToken: row.draftEnvironmentId
-          ? (environmentTokens.get(row.draftEnvironmentId) ?? null)
-          : null,
-        targetEnvironmentId,
-        targetEnvironmentToken: targetEnvironmentId
-          ? (environmentTokens.get(targetEnvironmentId) ?? null)
-          : null,
-      }),
-    };
-  });
+  return rows.map(row => ({
+    id: row.id,
+    status: row.status,
+    draftEnvironmentId: row.draftEnvironmentId,
+    targetEnvironmentId: row.targetEnvironmentId,
+    publishedEnvironmentId: row.publishedEnvironmentId,
+    cloudAgentSessionId: row.cloudAgentSessionId,
+    token: compactTokenForRow(row, environmentTokens),
+  }));
 }
 
 export async function setupRunCompact(

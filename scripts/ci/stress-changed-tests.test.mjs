@@ -485,15 +485,31 @@ test('pr-test-flake-gate path filters cover every stress runner entry', () => {
   // The dependency-closure policy the stress runner consumes must live in a
   // module whose edits trigger this workflow; otherwise policy changes bypass
   // the gate entirely.
-  const closureOwners = ['scripts/ci/run-packed-tests.mjs', 'scripts/ci/pack-selected-tests.mjs'];
-  const definitionPattern =
-    /^export\s+(?:const|function)\s+(?:EXTRA_CLOSURES|installFiltersFor)\b/m;
-  const owners = closureOwners.filter(file =>
-    definitionPattern.test(
-      readFileSync(new URL(`./${posix.basename(file)}`, import.meta.url), 'utf8')
-    )
-  );
-  assert.ok(owners.length > 0, 'dependency closure policy is defined in an owned CI module');
+  const closureOwnerFiles = [
+    'scripts/ci/run-packed-tests.mjs',
+    'scripts/ci/pack-selected-tests.mjs',
+  ];
+  const closurePolicySymbols = ['EXTRA_CLOSURES', 'installFiltersFor'];
+  const owners = [];
+  for (const symbol of closurePolicySymbols) {
+    const definitionPattern = new RegExp(`^export\\s+(?:const|function)\\s+${symbol}\\b`, 'm');
+    const symbolOwners = closureOwnerFiles.filter(file =>
+      definitionPattern.test(
+        readFileSync(new URL(`./${posix.basename(file)}`, import.meta.url), 'utf8')
+      )
+    );
+    assert.ok(
+      symbolOwners.length > 0,
+      `dependency closure policy symbol ${symbol} is defined in an owned CI module`
+    );
+    for (const owner of symbolOwners) {
+      assert.ok(
+        paths.some(pattern => posix.matchesGlob(owner, pattern)),
+        `${owner} defining ${symbol} triggers the flake gate`
+      );
+      if (!owners.includes(owner)) owners.push(owner);
+    }
+  }
   for (const required of [
     '.github/workflows/pr-test-flake-gate.yml',
     '.github/actions/ci-tools/action.yml',
@@ -501,6 +517,7 @@ test('pr-test-flake-gate path filters cover every stress runner entry', () => {
     'scripts/ci/stress-changed-tests.mjs',
     'scripts/ci/resolve-base-sha.mjs',
     'scripts/ci/run-packed-tests.mjs',
+    'scripts/ci/pack-selected-tests.mjs',
     'scripts/ci-wiring-suites.mjs',
     'scripts/validate.mjs',
     ...owners,

@@ -91,6 +91,12 @@ type RunBotAgentParams = {
    * continuations that carry no verified account identity.
    */
   actorLogin?: string;
+  /**
+   * Whether this run may register the `spawnCloudAgentSession` tool.
+   * Automated callback continuations disable it so untrusted Cloud Agent
+   * output cannot start new sessions without a fresh user message.
+   */
+  allowSpawnCloudAgentSession?: boolean;
   onSessionReady?: (params: {
     kiloSessionId: string;
     cloudAgentSessionId: string;
@@ -448,124 +454,127 @@ export async function runBotAgent(params: RunBotAgentParams): Promise<BotAgentCo
     model: provider.chatModel(modelSlug),
     instructions: systemPromptResult.value,
     stopWhen: isStepCount(remainingIterations),
-    tools: {
-      spawnCloudAgentSession: tool({
-        description: `Spawn a Cloud Agent session to perform coding tasks on ${githubRepo ? `this thread's GitHub repository (${githubRepo})` : 'a GitHub repository or GitLab project'}. The agent can make code changes, fix bugs, implement features, review/analyze code, run tests, or open PRs/MRs. Do NOT use it for questions you can answer directly.
+    tools:
+      params.allowSpawnCloudAgentSession === false
+        ? {}
+        : {
+            spawnCloudAgentSession: tool({
+              description: `Spawn a Cloud Agent session to perform coding tasks on ${githubRepo ? `this thread's GitHub repository (${githubRepo})` : 'a GitHub repository or GitLab project'}. The agent can make code changes, fix bugs, implement features, review/analyze code, run tests, or open PRs/MRs. Do NOT use it for questions you can answer directly.
 
 If the user attached images or files (PDF, Markdown, text, CSV) to their message, those attachments are automatically forwarded to the Cloud Agent session — you do not need to describe or re-upload them. Reference them in the prompt if relevant (e.g. "implement the design shown in the attached screenshot" or "use the requirements in the attached document").
 
 This tool returns an acknowledgement immediately. The final Cloud Agent result will be posted later in the same thread after the async session completes.`,
-        inputSchema: githubRepo
-          ? spawnCloudAgentInputSchema.omit({ githubRepo: true, gitlabProject: true })
-          : spawnCloudAgentInputSchema,
-        execute: async args => {
-          const spawnArgs: SpawnCloudAgentInput = githubRepo
-            ? { githubRepo, prompt: args.prompt, mode: args.mode }
-            : args;
-          let resolvedCloudAgentSessionId: string | undefined;
-          let resolvedKiloSessionId: string | undefined;
+              inputSchema: githubRepo
+                ? spawnCloudAgentInputSchema.omit({ githubRepo: true, gitlabProject: true })
+                : spawnCloudAgentInputSchema,
+              execute: async args => {
+                const spawnArgs: SpawnCloudAgentInput = githubRepo
+                  ? { githubRepo, prompt: args.prompt, mode: args.mode }
+                  : args;
+                let resolvedCloudAgentSessionId: string | undefined;
+                let resolvedKiloSessionId: string | undefined;
 
-          await params.thread.startTyping('Spawning Cloud Agent session...');
+                await params.thread.startTyping('Spawning Cloud Agent session...');
 
-          const currentStep = getNextBotCallbackStep({
-            completedStepCount,
-            completedStepsInCurrentRun: collectedSteps.length,
-          });
+                const currentStep = getNextBotCallbackStep({
+                  completedStepCount,
+                  completedStepsInCurrentRun: collectedSteps.length,
+                });
 
-          let cloudAgentToken: string;
-          try {
-            const utsCloudAgentToken = await botCloudAgentToken({
-              platform: params.platformIntegration.platform,
-              integrationId: params.platformIntegration.id,
-              providerAccountId: sourceMessage?.author.userId,
-              subject: params.user.id,
-              organizationId: params.platformIntegration.owned_by_organization_id,
-              operation: 'launch',
-            });
-            if (!utsCloudAgentToken && params.platformIntegration.platform === 'linear') {
-              await assertLinearLinkAuthorized();
-            }
-            cloudAgentToken =
-              utsCloudAgentToken ??
-              (await generateCloudAgentWorkflowToken(
-                await prepareCloudAgentWorkflowUser(params.user),
-                {
-                  organizationId: owner.type === 'org' ? owner.id : undefined,
-                  tokenSource: 'kilo-bot',
-                  createdOnPlatform: chatPlatform,
-                  expiresIn: TOKEN_EXPIRY.oneHour,
+                let cloudAgentToken: string;
+                try {
+                  const utsCloudAgentToken = await botCloudAgentToken({
+                    platform: params.platformIntegration.platform,
+                    integrationId: params.platformIntegration.id,
+                    providerAccountId: sourceMessage?.author.userId,
+                    subject: params.user.id,
+                    organizationId: params.platformIntegration.owned_by_organization_id,
+                    operation: 'launch',
+                  });
+                  if (!utsCloudAgentToken && params.platformIntegration.platform === 'linear') {
+                    await assertLinearLinkAuthorized();
+                  }
+                  cloudAgentToken =
+                    utsCloudAgentToken ??
+                    (await generateCloudAgentWorkflowToken(
+                      await prepareCloudAgentWorkflowUser(params.user),
+                      {
+                        organizationId: owner.type === 'org' ? owner.id : undefined,
+                        tokenSource: 'kilo-bot',
+                        createdOnPlatform: chatPlatform,
+                        expiresIn: TOKEN_EXPIRY.oneHour,
+                      }
+                    ));
+                } catch (error) {
+                  if (
+                    error instanceof BotCloudAgentReconnectRequired ||
+                    isLinearLinkReconnectRequired(error)
+                  ) {
+                    postedReconnectPromptToThread =
+                      (await promptReconnect()) || postedReconnectPromptToThread;
+                    return { response: error.message };
+                  }
+                  throw error;
                 }
-              ));
-          } catch (error) {
-            if (
-              error instanceof BotCloudAgentReconnectRequired ||
-              isLinearLinkReconnectRequired(error)
-            ) {
-              postedReconnectPromptToThread =
-                (await promptReconnect()) || postedReconnectPromptToThread;
-              return { response: error.message };
-            }
-            throw error;
-          }
 
-          const prSignature = await resolvePrSignature();
-          const result = await spawnCloudAgentSession(
-            spawnArgs,
-            modelSlug,
-            params.platformIntegration,
-            cloudAgentToken,
-            params.botRequestId,
-            ({ kiloSessionId, cloudAgentSessionId }) => {
-              startedCloudAgentSession = true;
-              resolvedCloudAgentSessionId = cloudAgentSessionId;
-              resolvedKiloSessionId = kiloSessionId;
-              params.onSessionReady?.({
-                kiloSessionId,
-                cloudAgentSessionId,
-                prompt: spawnArgs.prompt,
-              });
-              const sessionUrl = buildSessionUrl(kiloSessionId, owner);
-              void postSessionLinkEphemeral({
-                thread: params.thread,
-                message: params.message,
-                sessionUrl,
-                prompt: spawnArgs.prompt,
-                provider,
-                modelSlug,
-              });
-            },
-            {
-              prSignature,
-              chatPlatform,
-              currentStep,
-              attachments: params.attachments,
-              payerUserId: params.user.id,
-              requesterUserId: params.user.id,
-              actorLogin: params.actorLogin,
-              threadRepository: getGitHubRepositoryFullNameFromThread(params.thread.id),
-            }
-          );
+                const prSignature = await resolvePrSignature();
+                const result = await spawnCloudAgentSession(
+                  spawnArgs,
+                  modelSlug,
+                  params.platformIntegration,
+                  cloudAgentToken,
+                  params.botRequestId,
+                  ({ kiloSessionId, cloudAgentSessionId }) => {
+                    startedCloudAgentSession = true;
+                    resolvedCloudAgentSessionId = cloudAgentSessionId;
+                    resolvedKiloSessionId = kiloSessionId;
+                    params.onSessionReady?.({
+                      kiloSessionId,
+                      cloudAgentSessionId,
+                      prompt: spawnArgs.prompt,
+                    });
+                    const sessionUrl = buildSessionUrl(kiloSessionId, owner);
+                    void postSessionLinkEphemeral({
+                      thread: params.thread,
+                      message: params.message,
+                      sessionUrl,
+                      prompt: spawnArgs.prompt,
+                      provider,
+                      modelSlug,
+                    });
+                  },
+                  {
+                    prSignature,
+                    chatPlatform,
+                    currentStep,
+                    attachments: params.attachments,
+                    payerUserId: params.user.id,
+                    requesterUserId: params.user.id,
+                    actorLogin: params.actorLogin,
+                    threadRepository: getGitHubRepositoryFullNameFromThread(params.thread.id),
+                  }
+                );
 
-          // Persist the session link synchronously so callbacks can
-          // correlate immediately — must complete before we return. A failure
-          // propagates instead of leaving callbacks uncorrelated.
-          if (resolvedCloudAgentSessionId) {
-            await recordBotRequestCloudAgentSession({
-              botRequestId: params.botRequestId,
-              spawnGroupId,
-              cloudAgentSessionId: resolvedCloudAgentSessionId,
-              kiloSessionId: resolvedKiloSessionId,
-              mode: spawnArgs.mode,
-              githubRepo: spawnArgs.githubRepo,
-              gitlabProject: spawnArgs.gitlabProject,
-              callbackStep: currentStep,
-            });
-          }
+                // Persist the session link synchronously so callbacks can
+                // correlate immediately — must complete before we return. A failure
+                // propagates instead of leaving callbacks uncorrelated.
+                if (resolvedCloudAgentSessionId) {
+                  await recordBotRequestCloudAgentSession({
+                    botRequestId: params.botRequestId,
+                    spawnGroupId,
+                    cloudAgentSessionId: resolvedCloudAgentSessionId,
+                    kiloSessionId: resolvedKiloSessionId,
+                    mode: spawnArgs.mode,
+                    githubRepo: spawnArgs.githubRepo,
+                    gitlabProject: spawnArgs.gitlabProject,
+                    callbackStep: currentStep,
+                  });
+                }
 
-          return result;
-        },
-      }),
-    },
+                return result;
+              },
+            }),
+          },
     onStepEnd: step => {
       collectedSteps.push(serializeStep(step, completedStepCount));
       updateBotRequest(params.botRequestId, { steps: [...initialSteps, ...collectedSteps] });

@@ -486,7 +486,7 @@ export const runIsolatedAgentProbe = (
     });
   }
 
-  if (kind === 'focused') {
+  const focusedPayload = () => {
     const shadowHostableNames = new Set([
       'article',
       'aside',
@@ -540,7 +540,7 @@ export const runIsolatedAgentProbe = (
         }
 
         if (inner === null) {
-          return JSON.stringify({ frameId: frameIdOf(element) });
+          return { frameId: frameIdOf(element) };
         }
 
         current = inner;
@@ -552,14 +552,69 @@ export const runIsolatedAgentProbe = (
         if (shadowInner !== null && shadowInner !== element) {
           element = shadowInner;
         } else if (shadow === null && isUnreadableShadowHost(element, name)) {
-          return JSON.stringify({});
+          return {};
         } else {
-          return JSON.stringify({ probe: classify(element) });
+          return { probe: classify(element) };
         }
       }
     }
 
-    return JSON.stringify({});
+    return {};
+  };
+
+  if (kind === 'focused') {
+    return JSON.stringify(focusedPayload());
+  }
+
+  if (kind === 'typing') {
+    let selectorText = selector;
+    let targetFrameId = 0;
+
+    try {
+      const parsed: unknown = JSON.parse(selector);
+
+      // eslint-disable-next-line anti-slop/no-runtime-typeof -- validates a combined request parsed from JSON
+      if (parsed !== null && typeof parsed === 'object' && !Array.isArray(parsed)) {
+        // eslint-disable-next-line typescript/no-unsafe-type-assertion -- combined request fields are validated below
+        const request = parsed as {
+          readonly frameId?: unknown;
+          readonly selector?: unknown;
+        };
+
+        // eslint-disable-next-line anti-slop/no-runtime-typeof -- validates a combined request field
+        if (typeof request.selector === 'string') {
+          selectorText = request.selector;
+        }
+
+        // eslint-disable-next-line anti-slop/no-runtime-typeof -- validates a combined request field
+        if (typeof request.frameId === 'number') {
+          targetFrameId = request.frameId;
+        }
+      }
+    } catch {
+      // A malformed combined request still answers with the focus check below, failing closed on the target.
+    }
+
+    // oxlint-disable-next-line unicorn/prefer-global-this -- the content-script global is the frame's own window
+    const isMainFrame = window === window.top;
+    const isTargetFrame =
+      targetFrameId === 0 ? isMainFrame : !isMainFrame && frameIdOf(globalThis) === targetFrameId;
+    const payload: Record<string, unknown> = {};
+
+    if (isTargetFrame) {
+      const matches = document.querySelectorAll(selectorText);
+      const [element] = matches;
+
+      if (matches.length === 1 && element !== undefined) {
+        payload['target'] = classify(element);
+      }
+    }
+
+    if (isMainFrame) {
+      payload['focus'] = focusedPayload();
+    }
+
+    return JSON.stringify(payload);
   }
 
   if (kind === 'hidden-text') {

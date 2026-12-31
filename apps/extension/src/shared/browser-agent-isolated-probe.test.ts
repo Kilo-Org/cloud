@@ -9,7 +9,11 @@ import {
 } from './browser-agent-isolated-probe';
 import type { IsolatedAgentProbe, IsolatedProbeResult } from './browser-agent-isolated-probe';
 import { runIsolatedAgentProbe } from './browser-agent-isolated-probe-script';
-import { classifyFocusedElement, classifyTargetElement } from './browser-agent-probes';
+import {
+  classifyFocusedElement,
+  classifyTargetElement,
+  classifyTypingTargetAndFocus,
+} from './browser-agent-probes';
 import { readAgentFrames } from './browser-agent-frames';
 import { preflightAgentCall } from './browser-agent-gate';
 import { SENSITIVE_REASON } from './browser-agent-checks';
@@ -53,6 +57,7 @@ const runInPage = (
     'location',
     'window',
     'HTMLIFrameElement',
+    'HTMLElement',
     'globalThis',
     'kind',
     'selector',
@@ -66,6 +71,7 @@ const runInPage = (
         dom.window.location,
         dom.window,
         dom.window.HTMLIFrameElement,
+        dom.window.HTMLElement,
         {
           browser: { runtime: { getFrameId: page.frameIdOf ?? (() => -1) } },
           chrome: page.chrome,
@@ -106,7 +112,8 @@ const snapshotProbe = (): IsolatedAgentProbe => {
       case 'focused':
       case 'frame':
       case 'presence':
-      case 'target': {
+      case 'target':
+      case 'typing': {
         return Promise.resolve([]);
       }
     }
@@ -239,6 +246,21 @@ describe('isolated agent probe in the page', () => {
 
     expect(runInPage(page, 'target', { selector: '#pay' })).toStrictEqual({
       probe: { fields: [], inPaymentForm: true, paymentFormSubmit: true },
+    });
+  });
+
+  it('classifies the target and focused element in one combined typing probe', () => {
+    const page = '<form><input id="plain"><input id="pw" type="password"></form>';
+    const answer = runInPage(page, 'typing', {
+      selector: JSON.stringify({ frameId: 0, selector: '#pw' }),
+      setup: window => {
+        window.document.querySelector<HTMLInputElement>('#plain')?.focus();
+      },
+    });
+
+    expect(answer).toStrictEqual({
+      focus: { probe: { fields: [], inPaymentForm: false, paymentFormSubmit: false } },
+      target: { fields: [{ kind: 'password' }], inPaymentForm: false, paymentFormSubmit: false },
     });
   });
 
@@ -1324,6 +1346,73 @@ describe('isolated sensitive classification', () => {
       frameId: '12',
       kind: 'sensitive',
     });
+  });
+
+  it('reads target and focus from one combined probe invocation across their frames', async () => {
+    const calls: {
+      readonly frameIds: readonly number[] | undefined;
+      readonly kind: string;
+      readonly selector: string | undefined;
+    }[] = [];
+    const probe: IsolatedAgentProbe = (request, frameIds) => {
+      calls.push({ frameIds, kind: request.kind, selector: request.selector });
+
+      return Promise.resolve([
+        {
+          frameId: 4,
+          result: JSON.stringify({
+            target: { fields: [{ kind: 'password' }], paymentFormSubmit: false },
+          }),
+        },
+        {
+          frameId: 0,
+          result: JSON.stringify({ focus: { probe: { fields: [], paymentFormSubmit: false } } }),
+        },
+      ]);
+    };
+    const session = {
+      ...sessionWith(probe),
+      resolveTarget: () =>
+        Promise.resolve({
+          frameId: 4,
+          kind: 'selector' as const,
+          nodeId: 0,
+          selector: '#pw',
+        }),
+    };
+
+    const verdicts = await classifyTypingTargetAndFocus(session, '#pw', undefined, {
+      frameId: 4,
+      kind: 'selector',
+      nodeId: 0,
+      selector: '#pw',
+    });
+
+    expect(verdicts.target).toStrictEqual({
+      kind: 'sensitive',
+      reason: SENSITIVE_REASON.password,
+    });
+    expect(verdicts.focus).toStrictEqual({ kind: 'plain' });
+    expect(calls).toHaveLength(1);
+    expect(calls[0]).toMatchObject({ frameIds: [4, 0], kind: 'typing' });
+  });
+
+  it('fails closed on a missing or malformed combined probe payload', async () => {
+    const malformed: IsolatedAgentProbe = () =>
+      Promise.resolve([
+        {
+          frameId: 0,
+          result: JSON.stringify({
+            focus: { probe: { fields: [], paymentFormSubmit: false } },
+            target: 'broken',
+          }),
+        },
+      ]);
+
+    const verdicts = await classifyTypingTargetAndFocus(sessionWith(malformed), '#pw');
+
+    expect(verdicts.target.kind).not.toBe('plain');
+    expect(verdicts.focus).toStrictEqual({ kind: 'plain' });
   });
 });
 

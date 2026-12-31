@@ -2,6 +2,7 @@
 /* eslint-disable id-length, jest/no-conditional-expect, jest/no-conditional-in-test, jest/prefer-strict-equal, max-lines, no-new-func, require-await, typescript/no-implied-eval, typescript/no-unsafe-call, typescript-eslint/no-base-to-string, typescript-eslint/no-unsafe-type-assertion, typescript-eslint/require-await, unicorn/prefer-array-find, vitest/prefer-describe-function-title -- Fake CDP session records verbatim commands and runs the page-side function strings against the jsdom document; assertions check conditional error branches. */
 import { describe, expect, it } from 'vitest';
 import { z } from 'zod';
+import { SENSITIVE_TYPING_PROBE_FUNCTION } from './browser-agent-probes';
 import {
   INTERACT_BROWSER_TOOL_NAMES,
   isInteractBrowserToolName,
@@ -2128,36 +2129,15 @@ describe('agentInteractGuard target binding and pre-dispatch sensitivity re-chec
     expect(commands.some(command => command.method === 'Input.dispatchKeyEvent')).toBe(false);
   });
 
-  it('probes the focused element while the post-focus target probe is still pending', async () => {
+  it('uses one combined target-and-focus probe per slowly typed character', async () => {
     const field = attachedField();
-
-    let isolatedResolves = 0;
-    let focusIssuedWhileTargetPending = false;
     const { commands, session } = createGuardedSession({
       nodes: { '10': field },
-      onCommand: async (method, params) => {
-        if (method !== 'DOM.resolveNode' || params?.['executionContextId'] === undefined) {
-          return;
-        }
-
-        isolatedResolves += 1;
-
-        if (isolatedResolves !== 2) {
-          return;
-        }
-
-        const settled = Promise.withResolvers<void>();
-        setTimeout(settled.resolve, 0);
-        await settled.promise;
-        focusIssuedWhileTargetPending = commands.some(
-          command => command.method === 'Runtime.evaluate'
-        );
-      },
     });
 
     const typed = await runInteractBrowserTool(
       'browser_type',
-      { target: '#field', text: 'hello' },
+      { slowly: true, submit: true, target: '#field', text: 'abc' },
       session,
       {
         agentInteractGuard: {
@@ -2170,8 +2150,20 @@ describe('agentInteractGuard target binding and pre-dispatch sensitivity re-chec
     );
 
     expect(typed.ok).toBe(true);
-    expect(isolatedResolves).toBe(2);
-    expect(focusIssuedWhileTargetPending).toBe(true);
+    const combinedProbes = commands.filter(
+      command =>
+        command.method === 'Runtime.callFunctionOn' &&
+        command.params?.['functionDeclaration'] === SENSITIVE_TYPING_PROBE_FUNCTION
+    );
+    // Post-focus, three characters, and submit each verify with one combined probe.
+    expect(combinedProbes).toHaveLength(5);
+    expect(
+      commands.some(
+        command =>
+          command.method === 'Runtime.evaluate' &&
+          String(command.params?.['expression'] ?? '').includes('activeElement')
+      )
+    ).toBe(false);
   });
 
   it('reports the target error when both the target and focus become sensitive after focusing', async () => {

@@ -6,6 +6,7 @@ import {
   readIsolatedFocusProbe,
   readIsolatedSensitivePresence,
   readIsolatedTargetProbe,
+  readIsolatedTypingProbe,
 } from './browser-agent-isolated-probe';
 import type { IsolatedTargetProbeAnswer } from './browser-agent-isolated-probe';
 import { runIsolatedAgentProbe } from './browser-agent-isolated-probe-script';
@@ -1407,7 +1408,7 @@ const SHADOW_HOSTABLE_NODE_NAMES: ReadonlySet<string> = new Set([
  * shadow root) stays a node handle for `DOM.describeNode`, while an unreadable
  * custom element or non-focusable closed shadow host fails closed directly.
  */
-const FOCUSED_ELEMENT_PROBE_EXPRESSION = `(() => {
+const FOCUSED_ELEMENT_PROBE_FUNCTION = `function (probe) {
   var htmlName = function (element) {
     return element.namespaceURI === 'http://www.w3.org/1999/xhtml' ? element.localName : '';
   };
@@ -1473,7 +1474,7 @@ const FOCUSED_ELEMENT_PROBE_EXPRESSION = `(() => {
         element = inner;
         continue;
       }
-      return (${SENSITIVE_TARGET_PROBE_FUNCTION}).call(element);
+      return probe('classify', '', element);
     }
     if (!closedRootsReadable()) {
       if (name.indexOf('-') !== -1) {
@@ -1489,10 +1490,55 @@ const FOCUSED_ELEMENT_PROBE_EXPRESSION = `(() => {
         return element;
       }
     }
-    return (${SENSITIVE_TARGET_PROBE_FUNCTION}).call(element);
+    return probe('classify', '', element);
   }
   return null;
+}`;
+
+const FOCUSED_ELEMENT_PROBE_EXPRESSION = `(() => {
+  var focused = ${FOCUSED_ELEMENT_PROBE_FUNCTION};
+  var probe = ${runIsolatedAgentProbe.toString()};
+  return focused(probe);
 })()`;
+
+/**
+ * Reads and classifies the target element and the main frame's focused element
+ * in one isolated-world call on the bound target node. Focus stays on the main
+ * frame: a target in another frame (or a document that cannot read the top
+ * frame) fails closed. A focused node that needs a `DOM.describeNode` handle
+ * is marked for the caller to finish classifying.
+ */
+export const SENSITIVE_TYPING_PROBE_FUNCTION = `function () {
+  var probe = ${runIsolatedAgentProbe.toString()};
+  var target = null;
+  try {
+    target = probe('classify', '', this);
+  } catch (error) {
+    target = null;
+  }
+  var focus = null;
+  var isMainDocument = true;
+  try {
+    if (typeof window !== 'undefined' && window.top && window.top.document !== document) {
+      isMainDocument = false;
+    }
+  } catch (error) {
+    isMainDocument = false;
+  }
+  if (isMainDocument) {
+    try {
+      var focused = (${FOCUSED_ELEMENT_PROBE_FUNCTION})(probe);
+      if (typeof focused === 'string') {
+        focus = focused;
+      } else if (focused !== null) {
+        focus = { handle: true };
+      }
+    } catch (error) {
+      focus = null;
+    }
+  }
+  return { focus: focus, target: target };
+}`;
 
 interface FocusedEvaluateResult {
   readonly exceptionDetails?: unknown;
@@ -1923,6 +1969,157 @@ export type ClassifiableTarget =
       readonly selector: string;
     };
 
+type ResolvedTargetObject =
+  | { readonly objectId: string; readonly ok: true }
+  | { readonly ok: false; readonly verdict: SensitiveVerdict };
+
+/** Resolves one target to its isolated-world object handle, retrying a stale cached context once. */
+// eslint-disable-next-line max-params -- session, target, known frame, and already-resolved target stay explicit
+const resolveTargetObjectId = async (
+  session: ProbeSession,
+  target: string,
+  frameId?: string,
+  resolvedTarget?: ClassifiableTarget
+): Promise<ResolvedTargetObject> => {
+  const resolvedPromise =
+    resolvedTarget === undefined ? session.resolveTarget(target) : Promise.resolve(resolvedTarget);
+  const cache = isolatedWorldCacheOf(session);
+  let framePromise: Promise<string | undefined> | null = null;
+  let contextId: number | null = null;
+  let cached = false;
+  let contextPromise: Promise<StartedFrameContext | undefined> | null = null;
+  let resolvedFrameId = frameId;
+
+  if (frameId === undefined) {
+    const knownFrameId = cache.peekMainFrameId();
+    const warmContextId = knownFrameId === undefined ? undefined : cache.peek(knownFrameId);
+
+    if (knownFrameId !== undefined && warmContextId !== undefined) {
+      resolvedFrameId = knownFrameId;
+      contextId = warmContextId;
+      cached = true;
+    } else {
+      framePromise = mainFrameId(session);
+      contextPromise = (async () => {
+        const readyFrameId = await framePromise;
+
+        if (readyFrameId === undefined) {
+          return;
+        }
+
+        const hit = cache.peek(readyFrameId);
+
+        if (hit !== undefined) {
+          return { cached: true, executionContextId: hit };
+        }
+
+        const created = await obtainFrameWorld(session, readyFrameId);
+
+        return created === undefined ? undefined : { cached: false, executionContextId: created };
+      })();
+    }
+  } else {
+    contextId = cache.peek(frameId) ?? null;
+    cached = contextId !== null;
+
+    if (contextId === null) {
+      contextPromise = (async () => {
+        const created = await obtainFrameWorld(session, frameId);
+
+        return created === undefined ? undefined : { cached: false, executionContextId: created };
+      })();
+    }
+  }
+
+  const resolved = await resolvedPromise;
+
+  if (resolved === undefined) {
+    void contextPromise;
+    return { ok: false, verdict: { cause: 'the target did not resolve', kind: 'unknown' } };
+  }
+
+  if (resolved.kind === 'ambiguous') {
+    void contextPromise;
+    return {
+      ok: false,
+      verdict: { cause: 'the selector matches several elements', kind: 'unknown' },
+    };
+  }
+
+  if (framePromise !== null) {
+    resolvedFrameId = await framePromise;
+  }
+
+  if (resolvedFrameId === undefined) {
+    void contextPromise;
+    return { ok: false, verdict: { cause: 'the target frame could not be read', kind: 'unknown' } };
+  }
+
+  if (contextId === null && contextPromise !== null) {
+    const started = await contextPromise;
+    contextId = started?.executionContextId ?? null;
+    cached = started?.cached === true;
+  }
+
+  if (contextId === null) {
+    return {
+      ok: false,
+      verdict: { cause: 'the target frame has no isolated world', kind: 'unknown' },
+    };
+  }
+
+  let objectId: string | undefined = undefined;
+
+  // eslint-disable-next-line no-await-in-loop -- a stale cached context is retried once in a fresh world
+  for (let attempt = 0; attempt < 2; attempt += 1) {
+    try {
+      objectId = objectIdOf(
+        // eslint-disable-next-line no-await-in-loop -- see above
+        await session.send(
+          'DOM.resolveNode',
+          resolved.kind === 'ref'
+            ? { backendNodeId: resolved.backendNodeId, executionContextId: contextId }
+            : { executionContextId: contextId, nodeId: resolved.nodeId }
+        )
+      );
+      break;
+    } catch {
+      if (attempt > 0 || !cached) {
+        return {
+          ok: false,
+          verdict: { cause: 'the target could not be resolved to an object', kind: 'unknown' },
+        };
+      }
+
+      cache.evict(resolvedFrameId, undefined, contextId);
+      const freshContextId =
+        cache.peek(resolvedFrameId) ??
+        // eslint-disable-next-line no-await-in-loop -- see above
+        (await obtainFrameWorld(session, resolvedFrameId));
+
+      if (freshContextId === undefined) {
+        return {
+          ok: false,
+          verdict: { cause: 'the target frame has no isolated world', kind: 'unknown' },
+        };
+      }
+
+      contextId = freshContextId;
+
+      cached = false;
+    }
+  }
+
+  if (objectId === undefined) {
+    return {
+      ok: false,
+      verdict: { cause: 'the target could not be resolved to an object', kind: 'unknown' },
+    };
+  }
+
+  return { objectId, ok: true };
+};
+
 /**
  * Classifies one target element. It resolves and probes inside the frame's
  * isolated world, so page script cannot shadow `type`/`getAttribute`; any
@@ -1984,133 +2181,225 @@ export const classifyTargetElement = async (
       }
     }
 
-    const resolvedPromise =
-      resolvedTarget === undefined
-        ? session.resolveTarget(target)
-        : Promise.resolve(resolvedTarget);
-    const cache = isolatedWorldCacheOf(session);
-    let framePromise: Promise<string | undefined> | null = null;
-    let contextId: number | null = null;
-    let cached = false;
-    let contextPromise: Promise<StartedFrameContext | undefined> | null = null;
-    let resolvedFrameId = frameId;
+    const resolvedObject = await resolveTargetObjectId(session, target, frameId, resolvedTarget);
 
-    if (frameId === undefined) {
-      const knownFrameId = cache.peekMainFrameId();
-      const warmContextId = knownFrameId === undefined ? undefined : cache.peek(knownFrameId);
-
-      if (knownFrameId !== undefined && warmContextId !== undefined) {
-        resolvedFrameId = knownFrameId;
-        contextId = warmContextId;
-        cached = true;
-      } else {
-        framePromise = mainFrameId(session);
-        contextPromise = (async () => {
-          const readyFrameId = await framePromise;
-
-          if (readyFrameId === undefined) {
-            return;
-          }
-
-          const hit = cache.peek(readyFrameId);
-
-          if (hit !== undefined) {
-            return { cached: true, executionContextId: hit };
-          }
-
-          const created = await obtainFrameWorld(session, readyFrameId);
-
-          return created === undefined ? undefined : { cached: false, executionContextId: created };
-        })();
-      }
-    } else {
-      contextId = cache.peek(frameId) ?? null;
-      cached = contextId !== null;
-
-      if (contextId === null) {
-        contextPromise = (async () => {
-          const created = await obtainFrameWorld(session, frameId);
-
-          return created === undefined ? undefined : { cached: false, executionContextId: created };
-        })();
-      }
+    if (!resolvedObject.ok) {
+      return resolvedObject.verdict;
     }
 
-    const resolved = await resolvedPromise;
-
-    if (resolved === undefined) {
-      void contextPromise;
-      return { cause: 'the target did not resolve', kind: 'unknown' };
-    }
-
-    if (resolved.kind === 'ambiguous') {
-      void contextPromise;
-      return { cause: 'the selector matches several elements', kind: 'unknown' };
-    }
-
-    if (framePromise !== null) {
-      resolvedFrameId = await framePromise;
-    }
-
-    if (resolvedFrameId === undefined) {
-      void contextPromise;
-      return { cause: 'the target frame could not be read', kind: 'unknown' };
-    }
-
-    if (contextId === null && contextPromise !== null) {
-      const started = await contextPromise;
-      contextId = started?.executionContextId ?? null;
-      cached = started?.cached === true;
-    }
-
-    if (contextId === null) {
-      return { cause: 'the target frame has no isolated world', kind: 'unknown' };
-    }
-
-    let objectId: string | undefined = undefined;
-
-    // eslint-disable-next-line no-await-in-loop -- a stale cached context is retried once in a fresh world
-    for (let attempt = 0; attempt < 2; attempt += 1) {
-      try {
-        objectId = objectIdOf(
-          // eslint-disable-next-line no-await-in-loop -- see above
-          await session.send(
-            'DOM.resolveNode',
-            resolved.kind === 'ref'
-              ? { backendNodeId: resolved.backendNodeId, executionContextId: contextId }
-              : { executionContextId: contextId, nodeId: resolved.nodeId }
-          )
-        );
-        break;
-      } catch {
-        if (attempt > 0 || !cached) {
-          return { cause: 'the target could not be resolved to an object', kind: 'unknown' };
-        }
-
-        cache.evict(resolvedFrameId, undefined, contextId);
-        const freshContextId =
-          cache.peek(resolvedFrameId) ??
-          // eslint-disable-next-line no-await-in-loop -- see above
-          (await obtainFrameWorld(session, resolvedFrameId));
-
-        if (freshContextId === undefined) {
-          return { cause: 'the target frame has no isolated world', kind: 'unknown' };
-        }
-
-        contextId = freshContextId;
-
-        cached = false;
-      }
-    }
-
-    if (objectId === undefined) {
-      return { cause: 'the target could not be resolved to an object', kind: 'unknown' };
-    }
-
-    return await classifyObject(session, objectId, options);
+    return await classifyObject(session, resolvedObject.objectId, options);
   } catch {
     return { cause: 'the target could not be inspected', kind: 'unknown' };
   }
+};
+
+export interface TypingTargetAndFocusVerdicts {
+  readonly focus: SensitiveVerdict;
+  readonly target: SensitiveVerdict;
+}
+
+const unknownVerdict = (cause: string): SensitiveVerdict => ({ cause, kind: 'unknown' });
+
+const malformedTypingProbe = (): TypingTargetAndFocusVerdicts => ({
+  focus: unknownVerdict('the focused element could not be read'),
+  target: unknownVerdict('the probe returned no text'),
+});
+
+/** Classifies a combined target-and-focus probe response, finishing a focused node handle if needed. */
+const classifyCombinedTypingResponse = (
+  session: ProbeSession,
+  response: unknown,
+  frameId?: string
+): TypingTargetAndFocusVerdicts | Promise<TypingTargetAndFocusVerdicts> => {
+  const value = evaluateValueOf(response);
+
+  if (value === undefined) {
+    return malformedTypingProbe();
+  }
+
+  let parsed: unknown = value.value;
+
+  if (isString(parsed)) {
+    try {
+      parsed = JSON.parse(parsed);
+    } catch {
+      return malformedTypingProbe();
+    }
+  }
+
+  if (!isRecord(parsed) || !('target' in parsed) || !('focus' in parsed)) {
+    return malformedTypingProbe();
+  }
+
+  const { focus, target } = parsed;
+  const focusHandle = isRecord(focus) && focus['handle'] === true;
+
+  if (
+    (target !== null && !isString(target)) ||
+    (focus !== null && !isString(focus) && !focusHandle)
+  ) {
+    return malformedTypingProbe();
+  }
+
+  const targetVerdict = isString(target)
+    ? classifyProbeValue(target)
+    : unknownVerdict('the probe returned no text');
+
+  if (isString(focus)) {
+    return { focus: classifyProbeValue(focus), target: targetVerdict };
+  }
+
+  if (focusHandle) {
+    return classifyFocusedElement(session, frameId).then(focusVerdict => ({
+      focus: focusVerdict,
+      target: targetVerdict,
+    }));
+  }
+
+  return { focus: unknownVerdict('the focused element could not be read'), target: targetVerdict };
+};
+
+const isolatedFocusVerdict = (
+  focus:
+    | {
+        readonly frameId?: string;
+        readonly probe?: NonNullable<IsolatedTargetProbeAnswer['probe']>;
+      }
+    | undefined
+): SensitiveVerdict => {
+  if (focus === undefined) {
+    return unknownVerdict('the focused element could not be read');
+  }
+
+  if (focus.probe === undefined) {
+    return focus.frameId === undefined
+      ? unknownVerdict('the focused frame could not be identified')
+      : {
+          frameId: focus.frameId,
+          kind: 'sensitive',
+          reason: 'typing into a field inside a frame the page cannot read',
+        };
+  }
+
+  return classifyProbePayload(focus.probe);
+};
+
+// eslint-disable-next-line max-params -- session, target, known frame, and already-resolved target stay explicit
+const classifyTypingTargetAndFocusDebugger = async (
+  session: ProbeSession,
+  target: string,
+  frameId?: string,
+  resolvedTarget?: ClassifiableTarget
+): Promise<TypingTargetAndFocusVerdicts> => {
+  const runCombined = (objectId: string): Promise<TypingTargetAndFocusVerdicts> =>
+    session
+      .send('Runtime.callFunctionOn', {
+        functionDeclaration: SENSITIVE_TYPING_PROBE_FUNCTION,
+        objectId,
+        returnByValue: true,
+      })
+      // eslint-disable-next-line promise/prefer-await-to-then -- avoids an extra async frame on the per-character slow-typing path
+      .then(response => classifyCombinedTypingResponse(session, response, frameId));
+
+  try {
+    if (resolvedTarget?.kind === 'ref' && resolvedTarget.objectId !== undefined) {
+      try {
+        return await runCombined(resolvedTarget.objectId);
+      } catch {
+        // A stale or missing handle falls through to DOM.resolveNode and its fresh-world retry below.
+      }
+    }
+
+    const resolvedObject = await resolveTargetObjectId(session, target, frameId, resolvedTarget);
+
+    if (!resolvedObject.ok) {
+      return {
+        focus: unknownVerdict('the focused element could not be verified'),
+        target: resolvedObject.verdict,
+      };
+    }
+
+    return await runCombined(resolvedObject.objectId);
+  } catch {
+    return {
+      focus: unknownVerdict('the focused element could not be inspected'),
+      target: unknownVerdict('the target could not be inspected'),
+    };
+  }
+};
+
+// eslint-disable-next-line max-params -- session, probe backend, target, and already-resolved target stay explicit
+const classifyTypingTargetAndFocusIsolated = async (
+  session: ProbeSession,
+  isolatedProbe: NonNullable<ProbeSession['isolatedProbe']>,
+  target: string,
+  resolvedTarget?: ClassifiableTarget
+): Promise<TypingTargetAndFocusVerdicts> => {
+  try {
+    const resolved = resolvedTarget ?? (await session.resolveTarget(target));
+
+    if (resolved === undefined) {
+      return {
+        focus: unknownVerdict('the focused element could not be verified'),
+        target: unknownVerdict('the target did not resolve'),
+      };
+    }
+
+    if (resolved.kind === 'ambiguous') {
+      return {
+        focus: unknownVerdict('the focused element could not be verified'),
+        target: unknownVerdict('the selector matches several elements'),
+      };
+    }
+
+    if (resolved.kind !== 'selector') {
+      return {
+        focus: unknownVerdict('the focused element could not be verified'),
+        target: unknownVerdict('the target has no selector to probe'),
+      };
+    }
+
+    const answer = await readIsolatedTypingProbe(
+      isolatedProbe,
+      resolved.selector,
+      resolved.frameId
+    );
+
+    return {
+      focus: isolatedFocusVerdict(answer.focus),
+      target: classifyProbePayload(answer.target),
+    };
+  } catch {
+    return {
+      focus: unknownVerdict('the focused element could not be inspected'),
+      target: unknownVerdict('the target could not be inspected'),
+    };
+  }
+};
+
+/**
+ * Classifies the target element and the focused element together for one
+ * pre-dispatch slow-typing verification. Both backends perform one combined
+ * probe per verification; target verdicts still take precedence over focus
+ * verdicts, and any failure stays unknown (sensitive), never plain.
+ */
+// eslint-disable-next-line max-params -- session, target, known frame, and already-resolved target stay explicit
+export const classifyTypingTargetAndFocus = (
+  session: ProbeSession,
+  target: string,
+  frameId?: string,
+  resolvedTarget?: ClassifiableTarget
+): Promise<TypingTargetAndFocusVerdicts> => {
+  if (session.isolatedProbe !== undefined) {
+    return classifyTypingTargetAndFocusIsolated(
+      session,
+      session.isolatedProbe,
+      target,
+      resolvedTarget
+    );
+  }
+
+  return classifyTypingTargetAndFocusDebugger(session, target, frameId, resolvedTarget);
 };
 
 /** A non-empty argument string, or nothing when the key is absent or not a string. */

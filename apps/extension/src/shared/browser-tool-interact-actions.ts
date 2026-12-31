@@ -11,6 +11,7 @@ import {
 import {
   classifyFocusedElement,
   classifyTargetElement,
+  classifyTypingTargetAndFocus,
   RETARGET_TO_CONTROL_FUNCTION,
 } from './browser-agent-probes';
 import { KILO_BROWSER_TOOL_PREFIX } from './browser-tool-contract';
@@ -143,12 +144,24 @@ const verifyTypingTargetAndFocus = async (input: {
   readonly target: BrowserToolUniqueTarget;
   readonly targetText: string;
 }): Promise<string | undefined> => {
-  const [targetBlocked, focusBlocked] = await Promise.all([
-    verifyTargetStillPlain(input),
-    verifyFocusedStillPlain(input.session, input.guard, input.targetText),
-  ]);
+  const { guard, session, target, targetText } = input;
 
-  return targetBlocked ?? focusBlocked;
+  if (guard === undefined || isSensitiveExempt(guard, targetText)) {
+    return undefined;
+  }
+
+  const verdict = await classifyTypingTargetAndFocus(
+    session,
+    targetText,
+    guard.mainFrameId,
+    target
+  );
+
+  if (verdict.target.kind !== 'plain') {
+    return TARGET_CHANGED_SENSITIVE_ERROR;
+  }
+
+  return verdict.focus.kind === 'plain' ? undefined : FOCUSED_CHANGED_SENSITIVE_ERROR;
 };
 
 const resolveTargetOrError = async (

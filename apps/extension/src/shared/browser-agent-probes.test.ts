@@ -7,6 +7,7 @@ import {
   classifyFocusedElement,
   classifyProbeValue,
   classifyTargetElement,
+  classifyTypingTargetAndFocus,
   createIsolatedWorldCache,
   frameExecutionContext,
   invalidateIsolatedWorldCache,
@@ -203,6 +204,128 @@ describe('page-side target probe source', () => {
     expect(sends.map(entry => entry.method)).toStrictEqual([
       'Page.createIsolatedWorld',
       'Runtime.evaluate',
+    ]);
+  });
+});
+
+describe('combined typing classification', () => {
+  it('evaluates target and focus once per verification without a separate focus evaluation', async () => {
+    const combined = JSON.stringify({ focus: CLEAN, target: CLEAN });
+    const { sends, session } = createSession(
+      targetHandlers({
+        'Runtime.callFunctionOn': () => ({ result: { value: combined } }),
+      })
+    );
+    const target = { backendNodeId: 12, kind: 'ref' as const, ref: 'e12' };
+
+    await expect(
+      classifyTypingTargetAndFocus(session, 'e12', 'main', target)
+    ).resolves.toStrictEqual({
+      focus: { kind: 'plain' },
+      target: { kind: 'plain' },
+    });
+    const warmStart = sends.length;
+
+    await expect(
+      classifyTypingTargetAndFocus(session, 'e12', 'main', target)
+    ).resolves.toStrictEqual({
+      focus: { kind: 'plain' },
+      target: { kind: 'plain' },
+    });
+    expect(sends.slice(warmStart).map(entry => entry.method)).toStrictEqual([
+      'DOM.resolveNode',
+      'Runtime.callFunctionOn',
+    ]);
+  });
+
+  it('fails closed on a malformed or incomplete combined payload', async () => {
+    const responses = [
+      '{',
+      JSON.stringify({ target: CLEAN }),
+      JSON.stringify({ focus: CLEAN, target: CLEAN }),
+    ];
+    const expected = [
+      {
+        focus: { cause: 'the focused element could not be read', kind: 'unknown' },
+        target: { cause: 'the probe returned no text', kind: 'unknown' },
+      },
+      {
+        focus: { cause: 'the focused element could not be read', kind: 'unknown' },
+        target: { cause: 'the probe returned no text', kind: 'unknown' },
+      },
+      { focus: { kind: 'plain' }, target: { kind: 'plain' } },
+    ];
+
+    for (const [index, response] of responses.entries()) {
+      const { session } = createSession(
+        targetHandlers({
+          'Runtime.callFunctionOn': () => ({ result: { value: response } }),
+        })
+      );
+      // eslint-disable-next-line no-await-in-loop -- each malformed response shape is independent
+      const verdicts = await classifyTypingTargetAndFocus(session, 'e12', 'main', {
+        backendNodeId: 12,
+        kind: 'ref',
+        ref: 'e12',
+      });
+
+      expect(verdicts).toStrictEqual(expected[index]);
+    }
+  });
+
+  it('classifies target and main-frame focus from the combined page function', async () => {
+    const dom = new JSDOM(
+      '<!doctype html><body><input id="plain"><input id="pw" type="password"></body>'
+    );
+    const plain = queryElement<HTMLInputElement>(dom.window.document, '#plain');
+    const password = queryElement<HTMLInputElement>(dom.window.document, '#pw');
+    plain.focus();
+    const sends: RecordedSend[] = [];
+    const session = {
+      resolveTarget: () => Promise.resolve({ backendNodeId: 12, kind: 'ref' as const, ref: 'e12' }),
+      send: async (method: string, params: Record<string, unknown> | undefined) => {
+        sends.push({ method, params });
+
+        if (method === 'Page.createIsolatedWorld') {
+          return { executionContextId: 9 };
+        }
+
+        if (method === 'DOM.resolveNode') {
+          return { object: { objectId: 'obj-9' } };
+        }
+
+        if (method === 'Runtime.callFunctionOn') {
+          // eslint-disable-next-line eslint/no-new-func, typescript-eslint/no-implied-eval, typescript-eslint/no-unsafe-type-assertion -- runs the page-side probe source against a real DOM element
+          const factory = new Function(
+            'document',
+            'window',
+            'ShadowRoot',
+            `return (${String(params?.['functionDeclaration'])})`
+          ) as (...values: unknown[]) => (...args: unknown[]) => unknown;
+          const probeFunction = factory(dom.window.document, dom.window, dom.window.ShadowRoot);
+          const value = probeFunction.call(password);
+
+          return { result: { value } };
+        }
+
+        throw new Error(`unexpected CDP method ${method}`);
+      },
+    };
+
+    await expect(
+      classifyTypingTargetAndFocus(session, 'e12', 'main', {
+        backendNodeId: 12,
+        kind: 'ref',
+        ref: 'e12',
+      })
+    ).resolves.toStrictEqual({
+      focus: { kind: 'plain' },
+      target: { kind: 'sensitive', reason: 'typing a password' },
+    });
+    expect(sends.map(entry => entry.method)).toStrictEqual([
+      'Page.createIsolatedWorld',
+      'DOM.resolveNode',
+      'Runtime.callFunctionOn',
     ]);
   });
 });

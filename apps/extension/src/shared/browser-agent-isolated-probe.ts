@@ -21,7 +21,15 @@ import type { EvalTabResult } from './tab-debugger';
  * element, and carries the JSON candidate array for a `hidden-text` probe.
  */
 export interface IsolatedProbeRequest {
-  readonly kind: 'boxes' | 'focused' | 'frame' | 'hidden-text' | 'presence' | 'target' | 'values';
+  readonly kind:
+    | 'boxes'
+    | 'focused'
+    | 'frame'
+    | 'hidden-text'
+    | 'presence'
+    | 'target'
+    | 'typing'
+    | 'values';
   readonly selector?: string;
 }
 
@@ -86,6 +94,8 @@ const focusedPayloadSchema = z.object({
   frameId: z.number().nullable().optional(),
   probe: targetProbeSchema.optional(),
 });
+const typingTargetPayloadSchema = z.object({ target: targetProbeSchema.optional() });
+const typingFocusPayloadSchema = z.object({ focus: focusedPayloadSchema.optional() });
 const presencePayloadSchema = z.object({ closed: z.boolean(), present: z.boolean() });
 const boxSchema = z.object({
   height: z.number(),
@@ -236,6 +246,51 @@ export const readIsolatedFocusProbe = async (
   }
 
   return payload.probe === undefined ? {} : { probe: payload.probe };
+};
+
+export interface IsolatedTypingProbeAnswer {
+  readonly target?: IsolatedTargetProbe | undefined;
+  readonly focus?: { readonly frameId?: string; readonly probe?: IsolatedTargetProbe } | undefined;
+}
+
+/**
+ * The target classification and the main frame's focused classification in one
+ * probe invocation. The target frame and the main frame each contribute their
+ * own part of the combined payload; a missing or malformed part stays absent so
+ * the caller fails closed.
+ */
+export const readIsolatedTypingProbe = async (
+  probe: IsolatedAgentProbe,
+  selector: string,
+  frameId: number = MAIN_FRAME_ID
+): Promise<IsolatedTypingProbeAnswer> => {
+  const frameIds = frameId === MAIN_FRAME_ID ? [MAIN_FRAME_ID] : [frameId, MAIN_FRAME_ID];
+  const results = await runProbe(
+    probe,
+    { kind: 'typing', selector: JSON.stringify({ frameId, selector }) },
+    frameIds
+  );
+  const targetResult = results.find(answer => answer.frameId === frameId);
+  const focusResult = results.find(answer => answer.frameId === MAIN_FRAME_ID);
+  const targetPayload = parsePayload(targetResult?.result, typingTargetPayloadSchema);
+  const focusPayload = parsePayload(focusResult?.result, typingFocusPayloadSchema);
+  const focus = focusPayload?.focus;
+
+  const target = targetPayload?.target;
+  let focusAnswer: IsolatedTypingProbeAnswer['focus'] = undefined;
+
+  if (focus !== undefined) {
+    if (focus.frameId === undefined) {
+      focusAnswer = focus.probe === undefined ? {} : { probe: focus.probe };
+    } else {
+      focusAnswer = focus.frameId === null ? {} : { frameId: String(focus.frameId) };
+    }
+  }
+
+  return {
+    ...(target === undefined ? {} : { target }),
+    ...(focusAnswer === undefined ? {} : { focus: focusAnswer }),
+  };
 };
 
 /** Whether one frame holds a password, one-time-code or payment field; `unknown` when it cannot be read. */

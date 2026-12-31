@@ -1,14 +1,14 @@
 import { type ConnectionLifecycleHooks } from '@kilocode/cloud-agent-sdk';
-import { addEventListener } from '@react-native-community/netinfo';
 import { AppState, type AppStateStatus } from 'react-native';
 
-import { type ConnectivityState, connectivityStatus } from '@/lib/connectivity-online';
-import { subscribeConnectivityWithForceState } from '@/lib/force-state-fixture';
+import {
+  getCommittedConnectivityStatus,
+  subscribeCommittedConnectivityStatus,
+} from '@/lib/hooks/use-offline-banner-state';
 
 type NativeLifecycleSources = {
   getAppState: () => typeof AppState.currentState;
   onAppStateChange: (listener: (state: AppStateStatus) => void) => () => void;
-  onConnectivityChange: (listener: (state: ConnectivityState) => void) => () => void;
 };
 
 const nativeLifecycleSources: NativeLifecycleSources = {
@@ -19,10 +19,6 @@ const nativeLifecycleSources: NativeLifecycleSources = {
       subscription.remove();
     };
   },
-  onConnectivityChange: listener =>
-    __DEV__
-      ? subscribeConnectivityWithForceState(addEventListener, listener)
-      : addEventListener(listener),
 };
 
 // A socket outlives short trips out of the app (app switcher, notification
@@ -51,23 +47,14 @@ export function createNativeUserWebConnectionLifecycleHooks(
       });
     },
     onOnline: onOnline => {
-      // NetInfo replays the current connectivity to every new listener, so the
-      // first emission after subscribing is a baseline, not a recovery. Only a
-      // later offline/unknown → online transition is a real recovery. Firing on
-      // the baseline re-entered the SDK metadata-recovery retry on every failed
-      // open (the hook is re-registered per failure), an endless retry loop
-      // that kept the skeleton up and never surfaced the terminal load error.
-      let previousStatus: 'online' | 'offline' | 'unknown' | null = null;
-      return sources.onConnectivityChange(state => {
-        const status = connectivityStatus(state);
-        if (previousStatus === null) {
-          previousStatus = status;
-          return;
-        }
-        // Resume only on a real recovery: offline → online, or the first
-        // online after an unknown boot. Never while unknown, and never on
-        // unknown → offline.
-        if (status === 'online' && (previousStatus === 'offline' || previousStatus === 'unknown')) {
+      // Subscribe to the app's committed connectivity store rather than raw
+      // NetInfo, so recovery agrees with the banner and write gates. The
+      // subscription is a baseline, not a recovery: only a later offline/unknown
+      // → online transition resumes the socket.
+      let previousStatus = getCommittedConnectivityStatus();
+      return subscribeCommittedConnectivityStatus(() => {
+        const status = getCommittedConnectivityStatus();
+        if (status === 'online' && previousStatus !== 'online') {
           onOnline();
         }
         previousStatus = status;

@@ -349,56 +349,109 @@ describe('KiloPassAwardingCreditsClient polling', () => {
     }
   });
 
-  it('announces KiloClaw activation and recovery through the persistent live regions', async () => {
-    type ActivationResult = {
-      outcome: 'activated' | 'not_requested' | 'failed';
-      reason?: 'credits_not_settled';
-    };
-    await withDom(async container => {
-      const { KiloPassAwardingCreditsClient } = await loadClient();
-      let mutationOptions: { onSuccess?: (result: ActivationResult) => void } = {};
-      mockUseMutation.mockImplementation(
-        (options: { onSuccess?: (result: ActivationResult) => void }) => {
-          mutationOptions = options;
-          return { mutate: jest.fn(), isPending: false };
+  it('announces the timeout state through the persistent status region', async () => {
+    jest.useFakeTimers();
+    try {
+      await withDom(async container => {
+        const { KiloPassAwardingCreditsClient } = await loadClient();
+        const { createRoot } = await import('react-dom/client');
+        const root = createRoot(container);
+        try {
+          await act(async () => {
+            root.render(createElement(KiloPassAwardingCreditsClient));
+          });
+          const statusRegion = container.querySelector('[role="status"][aria-live="polite"]');
+          expect(statusRegion?.textContent).toBe('');
+
+          await act(async () => {
+            jest.advanceTimersByTime(90_000);
+          });
+          expect(container.querySelector('[role="status"][aria-live="polite"]')).toBe(statusRegion);
+          expect(statusRegion?.textContent).toContain('Still processing');
+          expect(container.textContent).toContain("We haven't finished awarding your credits yet");
+        } finally {
+          await act(async () => root.unmount());
         }
-      );
-      const { createRoot } = await import('react-dom/client');
-      const root = createRoot(container);
-      try {
-        await act(async () => {
-          root.render(createElement(KiloPassAwardingCreditsClient));
-        });
-        const statusRegion = container.querySelector('[role="status"][aria-live="polite"]');
-        const alertRegion = container.querySelector('[role="alert"]');
+      });
+    } finally {
+      jest.useRealTimers();
+    }
+  });
 
-        mockUseQuery.mockReturnValue({
-          data: { creditsAwarded: true, hostingIntent: 'auto' },
-          isError: false,
-          isFetching: false,
-          refetch: jest.fn(),
-        });
-        await act(async () => {
-          root.render(createElement(KiloPassAwardingCreditsClient));
-        });
-        expect(container.querySelector('[role="status"][aria-live="polite"]')).toBe(statusRegion);
-        expect(statusRegion?.textContent).toContain('Setting up your hosting');
+  it('announces KiloClaw activation and recovery through the persistent live regions', async () => {
+    jest.useFakeTimers();
+    try {
+      type ActivationResult = {
+        outcome: 'activated' | 'not_requested' | 'failed';
+        reason?: 'credits_not_settled';
+      };
+      await withDom(async container => {
+        const { KiloPassAwardingCreditsClient } = await loadClient();
+        const mutate = jest.fn();
+        let mutationOptions: { onSuccess?: (result: ActivationResult) => void } = {};
+        mockUseMutation.mockImplementation(
+          (options: { onSuccess?: (result: ActivationResult) => void }) => {
+            mutationOptions = options;
+            return { mutate, isPending: false };
+          }
+        );
+        const { createRoot } = await import('react-dom/client');
+        const root = createRoot(container);
+        try {
+          await act(async () => {
+            root.render(createElement(KiloPassAwardingCreditsClient));
+          });
+          const statusRegion = container.querySelector('[role="status"][aria-live="polite"]');
+          const alertRegion = container.querySelector('[role="alert"]');
 
-        await act(async () => {
-          mutationOptions.onSuccess?.({ outcome: 'activated' });
-        });
-        expect(container.querySelector('[role="status"][aria-live="polite"]')).toBe(statusRegion);
-        expect(statusRegion?.textContent).toContain('Hosting activated');
-        expect(statusRegion?.textContent).toContain('Redirecting in 5 seconds');
+          mockUseQuery.mockReturnValue({
+            data: { creditsAwarded: true, hostingIntent: 'auto' },
+            isError: false,
+            isFetching: false,
+            refetch: jest.fn(),
+          });
+          await act(async () => {
+            root.render(createElement(KiloPassAwardingCreditsClient));
+          });
+          expect(container.querySelector('[role="status"][aria-live="polite"]')).toBe(statusRegion);
+          expect(statusRegion?.textContent).toContain('Setting up your hosting');
 
-        await act(async () => {
-          mutationOptions.onSuccess?.({ outcome: 'failed', reason: 'credits_not_settled' });
-        });
-        expect(container.querySelector('[role="alert"]')).toBe(alertRegion);
-        expect(alertRegion?.textContent).toContain('Hosting credits are still processing');
-      } finally {
-        await act(async () => root.unmount());
-      }
-    });
+          await act(async () => {
+            mutationOptions.onSuccess?.({ outcome: 'failed', reason: 'credits_not_settled' });
+          });
+          expect(container.querySelector('[role="alert"]')).toBe(alertRegion);
+          expect(alertRegion?.textContent).toContain('Hosting credits are still processing');
+          expect(statusRegion?.textContent).toBe('');
+
+          const retryButton = Array.from(container.querySelectorAll('button')).find(candidate =>
+            candidate.textContent?.includes('Retry credit-funded activation')
+          );
+          if (!retryButton) throw new Error('Retry activation button missing');
+          await act(async () => {
+            (retryButton as HTMLButtonElement).click();
+          });
+          expect(mutate).toHaveBeenCalledTimes(2);
+          expect(alertRegion?.textContent).toBe('');
+          expect(statusRegion?.textContent).toContain('Setting up your hosting');
+
+          await act(async () => {
+            mutationOptions.onSuccess?.({ outcome: 'activated' });
+          });
+          expect(container.querySelector('[role="status"][aria-live="polite"]')).toBe(statusRegion);
+          expect(statusRegion?.textContent).toContain('Hosting activated');
+          expect(statusRegion?.textContent).toContain('Redirecting in 5 seconds');
+
+          await act(async () => {
+            jest.advanceTimersByTime(1000);
+          });
+          expect(container.textContent).toContain('Redirecting in 4 seconds');
+          expect(statusRegion?.textContent).toContain('Redirecting in 5 seconds');
+        } finally {
+          await act(async () => root.unmount());
+        }
+      });
+    } finally {
+      jest.useRealTimers();
+    }
   });
 });

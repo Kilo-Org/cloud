@@ -151,10 +151,23 @@ describe('sftp transfers', () => {
 
   it('issues a distinct transfer id after a JS reload while a transfer is pending', async () => {
     const first = Promise.withResolvers<number>();
+    const second = Promise.withResolvers<number>();
     native.sftpDownload.mockImplementation((...args: [string, string, string, string]) => {
       native.downloadIds.push(args[3]);
-      return native.downloadIds.length === 1 ? first.promise : Promise.resolve(9);
+      return native.downloadIds.length === 1 ? first.promise : second.promise;
     });
+    const listeners: ((event: {
+      transferId: string;
+      transferred: number;
+      total: number | null;
+    }) => void)[] = [];
+    const remove = vi.fn();
+    native.addListener.mockImplementation(
+      (_event: string, listener: (typeof listeners)[number]) => {
+        listeners.push(listener);
+        return { remove };
+      }
+    );
 
     const firstTransfer = download('sftp-1', '/remote/a.txt', 'file:///a.txt');
     const firstId = startedId(native.downloadIds);
@@ -162,14 +175,26 @@ describe('sftp transfers', () => {
     vi.resetModules();
     const reloaded = await import('./src/sftp');
     const onProgress = vi.fn<(progress: { transferred: number; total: number | null }) => void>();
-    await reloaded.download('sftp-2', '/remote/b.txt', 'file:///b.txt', { onProgress });
+    const secondTransfer = reloaded.download('sftp-2', '/remote/b.txt', 'file:///b.txt', {
+      onProgress,
+    });
     const secondId = native.downloadIds[1];
 
     expect(secondId).toBeDefined();
     expect(secondId).not.toBe(firstId);
 
-    first.resolve(0);
-    await expect(firstTransfer).resolves.toBe(0);
+    const [emit] = listeners;
+    if (!emit) {
+      throw new Error('the progress listener was never attached');
+    }
+    emit({ transferId: firstId, transferred: 5, total: 10 });
     expect(onProgress).not.toHaveBeenCalled();
+    expect(remove).not.toHaveBeenCalled();
+
+    first.resolve(0);
+    second.resolve(9);
+    await expect(firstTransfer).resolves.toBe(0);
+    await expect(secondTransfer).resolves.toBe(9);
+    expect(remove).toHaveBeenCalledTimes(1);
   });
 });

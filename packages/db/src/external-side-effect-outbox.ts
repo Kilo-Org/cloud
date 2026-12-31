@@ -120,10 +120,11 @@ export async function enqueueInviteEmail(
 
 /**
  * Claims due `pending` rows in a bounded batch: transitions them to `sending`
- * with `claimed_at`, ordered oldest-first, `FOR UPDATE SKIP LOCKED` so
- * concurrent drainers never double-claim. A row is due when
- * `next_attempt_at` is null or in the past. The claim is fenced on the linked
- * invitation still being valid (`accepted_at IS NULL AND expires_at > now()`),
+ * with `claimed_at`, ordered due-time-first (`next_attempt_at` with null
+ * treated as `-infinity`), then `(created_at, id)`, with
+ * `FOR UPDATE SKIP LOCKED` so concurrent drainers never double-claim. A row is
+ * due when `next_attempt_at` is null or in the past. The claim is fenced on
+ * the linked invitation still being valid (`accepted_at IS NULL AND expires_at > now()`),
  * so an invitee who accepts before the next pass, or whose invite expires in
  * retry backoff, is never emailed.
  */

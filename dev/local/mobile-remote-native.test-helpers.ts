@@ -1,11 +1,21 @@
 import assert from 'node:assert/strict';
 import { execFileSync } from 'node:child_process';
 import fs from 'node:fs';
-import os from 'node:os';
 import path from 'node:path';
 import { fileURLToPath } from 'node:url';
 
 import { artifactName } from './mobile-remote-native';
+
+const tempCacheRoot = path.join(
+  fileURLToPath(new URL('../../', import.meta.url)),
+  'node_modules',
+  '.cache'
+);
+
+function makeTempDir(prefix: string): string {
+  fs.mkdirSync(tempCacheRoot, { recursive: true });
+  return fs.mkdtempSync(path.join(tempCacheRoot, prefix));
+}
 
 export const HEAD = 'a'.repeat(40);
 export const OTHER = 'b'.repeat(40);
@@ -59,7 +69,7 @@ export function withOfflineArtifacts(
     workflow?: unknown;
   } = {}
 ): void {
-  const dir = fs.mkdtempSync(path.join(os.tmpdir(), 'kilo-native-provenance-'));
+  const dir = makeTempDir('kilo-native-provenance-');
   const logPath = path.join(dir, 'commands.jsonl');
   const unexpectedPath = path.join(dir, 'unexpected.jsonl');
   const fixture = {
@@ -216,7 +226,7 @@ export function withProducerScenario(
   scenario: ProducerScenario,
   use: (invoke: (expression: string) => string, log: () => string, dir: string) => void
 ): void {
-  const dir = fs.mkdtempSync(path.join(os.tmpdir(), 'kilo-native-producer-'));
+  const dir = makeTempDir('kilo-native-producer-');
   const logPath = path.join(dir, 'commands.jsonl');
   const unexpectedPath = path.join(dir, 'unexpected.jsonl');
   const fixture = {

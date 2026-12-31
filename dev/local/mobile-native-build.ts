@@ -1,7 +1,8 @@
-import { execFileSync } from 'node:child_process';
 import { createHash } from 'node:crypto';
 import fs from 'node:fs';
 import path from 'node:path';
+
+import { processIdentity as readProcessIdentity } from './process-identity';
 
 type NativeBuildOwner = {
   pid: number;
@@ -26,7 +27,7 @@ export async function withNativeBuildSemaphore<T>(args: NativeBuildSemaphoreArgs
   fs.mkdirSync(args.root, { recursive: true });
   const lockPath = path.join(args.root, 'native-build.lock');
   const pidAlive = args.pidAlive ?? defaultPidAlive;
-  const processIdentity = args.processIdentity ?? defaultProcessIdentity;
+  const processIdentity = args.processIdentity ?? readProcessIdentity;
   const deadline = Date.now() + (args.waitTimeoutMs ?? DEFAULT_WAIT_TIMEOUT_MS);
 
   while (true) {
@@ -212,15 +213,6 @@ function defaultPidAlive(pid: number): boolean {
     return true;
   } catch (error) {
     return hasCode(error, 'EPERM');
-  }
-}
-
-function defaultProcessIdentity(pid: number): string | undefined {
-  try {
-    const value = execFileSync('ps', ['-o', 'lstart=', '-p', String(pid)], { encoding: 'utf8' });
-    return value.replace(/\s+/g, ' ').trim() || undefined;
-  } catch {
-    return undefined;
   }
 }
 

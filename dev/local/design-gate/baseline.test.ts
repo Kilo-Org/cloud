@@ -1741,6 +1741,26 @@ async function waitForState(predicate: () => boolean, label: string): Promise<vo
   }
 }
 
+// A killed orphan can stay visible as a zombie when the container's PID 1 does
+// not reap children; it can no longer run, so it counts as terminated.
+function isLiveProcess(pid: number): boolean {
+  try {
+    process.kill(pid, 0);
+  } catch (error) {
+    if ((error as NodeJS.ErrnoException).code === 'ESRCH') return false;
+    throw error;
+  }
+  if (process.platform !== 'linux') return true;
+  try {
+    const stat = fs.readFileSync(`/proc/${pid}/stat`, 'utf8');
+    const state = stat.slice(stat.lastIndexOf(')') + 2, stat.lastIndexOf(')') + 3);
+    return state !== 'Z';
+  } catch (error) {
+    if ((error as NodeJS.ErrnoException).code === 'ENOENT') return false;
+    throw error;
+  }
+}
+
 function startProofCli(t: TestContext, repo: string, args: string[], imports: string[] = []) {
   const cli = fileURLToPath(new URL('./cli.ts', import.meta.url));
   const imported = imports.flatMap(file => ['--import', file]);
@@ -1833,15 +1853,10 @@ for (const signal of ['SIGINT', 'SIGTERM'] as const) {
       assert.equal(exited.signal, null);
       assert.equal(fs.existsSync(fixture.out), false);
       assert.equal(fixture.git('worktree', 'list', '--porcelain'), registered);
-      await waitForState(() => {
-        try {
-          process.kill(sleeperPid, 0);
-          return false;
-        } catch (error) {
-          if ((error as NodeJS.ErrnoException).code === 'ESRCH') return true;
-          throw error;
-        }
-      }, 'owned checkout hook descendant termination');
+      await waitForState(
+        () => !isLiveProcess(sleeperPid),
+        'owned checkout hook descendant termination'
+      );
       fs.unlinkSync(hook);
       const retried = await prepareProof(fixture);
       validatePreparedSource(retried, 'head', retried.head.directory);

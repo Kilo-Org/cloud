@@ -25,6 +25,7 @@ import {
   normalizeExecutionReport,
   redactSensitiveText,
 } from './execution-record.mjs';
+import { createExecutableTempDir } from './executable-temp-dir.mjs';
 
 const ignoreStdioError = () => {
   // A closed drain drops output silently; it must never crash the wrapper.
@@ -457,6 +458,16 @@ export async function runWithFlakeTelemetry({
   }
   const runnerRoot = resolve(root);
   const reportDir = mkdtempSync(join(tmpdir(), 'ci-flake-telemetry-'));
+  const runnerTmpDir = createExecutableTempDir(
+    'flake-runner-',
+    fileURLToPath(new URL('../..', import.meta.url))
+  );
+  const runnerEnv = {
+    ...env,
+    TMPDIR: runnerTmpDir,
+    TEMP: runnerTmpDir,
+    TMP: runnerTmpDir,
+  };
   const reportPath = join(reportDir, 'report.json');
   const rerunReportPath = join(reportDir, 'rerun-report.json');
   let recordsEnabled = false;
@@ -507,7 +518,7 @@ export async function runWithFlakeTelemetry({
     const startedAt1 = Date.now();
     const result1 = spawn(attempt1.command, attempt1.args, {
       cwd: resolve(cwd),
-      env,
+      env: runnerEnv,
       stdio: 'inherit',
     });
     restoreStdioBlocking();
@@ -589,7 +600,7 @@ export async function runWithFlakeTelemetry({
     }
     // The web package's test script sets NODE_ENV=test; the direct/pnpm-exec
     // rerun must keep that environment or Jest runs under the wrong config.
-    const rerunEnv = runner === 'jest' ? { ...env, NODE_ENV: 'test' } : env;
+    const rerunEnv = runner === 'jest' ? { ...runnerEnv, NODE_ENV: 'test' } : runnerEnv;
     const startedAt = Date.now();
     const result2 = spawn(rerun.command, rerun.args, {
       cwd: rerun.cwd,
@@ -740,6 +751,11 @@ export async function runWithFlakeTelemetry({
     return { kind: 'flaked_and_recovered', exitCode: 0, events };
   } finally {
     rmSync(reportDir, { recursive: true, force: true });
+    try {
+      rmSync(runnerTmpDir, { recursive: true, force: true });
+    } catch {
+      // A test may leave a read-only fixture behind; the temp cache is disposable.
+    }
   }
 }
 

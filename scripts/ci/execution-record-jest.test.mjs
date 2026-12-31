@@ -1,18 +1,10 @@
 import assert from 'node:assert/strict';
-import {
-  chmodSync,
-  existsSync,
-  mkdirSync,
-  mkdtempSync,
-  realpathSync,
-  rmSync,
-  writeFileSync,
-} from 'node:fs';
-import { tmpdir } from 'node:os';
+import { chmodSync, existsSync, mkdirSync, realpathSync, rmSync, writeFileSync } from 'node:fs';
 import { join } from 'node:path';
 import test from 'node:test';
 import { fileURLToPath } from 'node:url';
 
+import { createExecutableTempDir } from './executable-temp-dir.mjs';
 import { decodeExecutionRecordLines } from './execution-record.mjs';
 import { runWithFlakeTelemetry } from './run-with-flake-telemetry.mjs';
 
@@ -49,7 +41,7 @@ function makeFixtureProject(t, files) {
   if (realBinary === null) {
     throw new Error('required jest binary is not installed');
   }
-  const repoRoot = mkdtempSync(join(tmpdir(), 'ci-exec-jest-fixture-'));
+  const repoRoot = createExecutableTempDir('ci-exec-jest-fixture-', REPO_ROOT);
   const root = join(repoRoot, 'apps', 'web');
   mkdirSync(root, { recursive: true });
   writeFileSync(

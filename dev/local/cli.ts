@@ -83,6 +83,7 @@ import {
   waitForCloudAgentPublicTunnelCapture,
 } from './runner';
 import { shellQuote } from './shell';
+import { processIdentity } from './process-identity';
 
 const sleep = (ms: number) => new Promise<void>(r => setTimeout(r, ms));
 
@@ -183,20 +184,6 @@ function findReservedPorts(serviceNames: string[]): string[] {
     }
   }
   return reserved;
-}
-
-function processIdentity(pid: number): string | undefined {
-  try {
-    return (
-      execFileSync('ps', ['-o', 'lstart=', '-p', String(pid)], {
-        encoding: 'utf8',
-      })
-        .replace(/\s+/g, ' ')
-        .trim() || undefined
-    );
-  } catch {
-    return undefined;
-  }
 }
 
 async function acquirePortOffsetLease(

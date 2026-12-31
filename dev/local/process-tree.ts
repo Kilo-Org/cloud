@@ -1,4 +1,5 @@
 import { execFileSync } from 'node:child_process';
+import * as fs from 'node:fs';
 import * as path from 'node:path';
 
 /**
@@ -63,6 +64,37 @@ function parseProcessTable(output: string): ProcessRow[] {
  * every 500ms against a tree that is actively dying, and per-pid calls would
  * read a half-consistent tree.
  */
+function snapshotProcfs(): ProcessRow[] {
+  const rows: ProcessRow[] = [];
+  let entries: string[];
+  try {
+    entries = fs.readdirSync('/proc');
+  } catch {
+    return rows;
+  }
+  for (const entry of entries) {
+    if (!/^\d+$/.test(entry)) continue;
+    try {
+      const stat = fs.readFileSync(`/proc/${entry}/stat`, 'utf8');
+      const open = stat.indexOf('(');
+      const close = stat.lastIndexOf(')');
+      if (open === -1 || close === -1) continue;
+      const command = stat.slice(open + 1, close);
+      const ppid = Number(
+        stat
+          .slice(close + 1)
+          .trim()
+          .split(/\s+/)[1]
+      );
+      if (!Number.isInteger(ppid)) continue;
+      rows.push({ pid: Number(entry), ppid, command });
+    } catch {
+      // Processes can exit between the directory read and the stat read.
+    }
+  }
+  return rows;
+}
+
 function snapshotProcessTable(): ProcessRow[] {
   try {
     return parseProcessTable(
@@ -73,7 +105,7 @@ function snapshotProcessTable(): ProcessRow[] {
       })
     );
   } catch {
-    return [];
+    return snapshotProcfs();
   }
 }
 

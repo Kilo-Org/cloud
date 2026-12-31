@@ -10,13 +10,13 @@ import {
   rmSync,
   writeFileSync,
 } from 'node:fs';
-import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { fileURLToPath } from 'node:url';
 
 import { afterEach, expect, it } from 'vitest';
 
 const moduleDir = fileURLToPath(new URL('.', import.meta.url));
+const tempCacheRoot = join(moduleDir, '..', '..', 'node_modules', '.cache');
 const directories: string[] = [];
 
 afterEach(() => {
@@ -33,7 +33,8 @@ type RunResult = {
 };
 
 function runBuild({ cargoNdkInstalled }: { cargoNdkInstalled: boolean }): RunResult {
-  const root = mkdtempSync(join(tmpdir(), 'build-android-'));
+  mkdirSync(tempCacheRoot, { recursive: true });
+  const root = mkdtempSync(join(tempCacheRoot, 'build-android-'));
   directories.push(root);
   const home = join(root, 'home');
   const binDir = join(home, '.cargo', 'bin');

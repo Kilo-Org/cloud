@@ -9,13 +9,13 @@ import {
   rmSync,
   writeFileSync,
 } from 'node:fs';
-import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { fileURLToPath } from 'node:url';
 
 import { afterEach, expect, it } from 'vitest';
 
 const moduleDir = fileURLToPath(new URL('.', import.meta.url));
+const tempCacheRoot = join(moduleDir, '..', '..', 'node_modules', '.cache');
 const directories: string[] = [];
 
 afterEach(() => {
@@ -33,7 +33,8 @@ function runBuild(options?: { deviceTarget?: string; simTargets?: string[] }): {
 } {
   const deviceTarget = options?.deviceTarget ?? DEFAULT_DEVICE_TARGET;
   const simTargets = options?.simTargets ?? DEFAULT_SIM_TARGETS;
-  const root = mkdtempSync(join(tmpdir(), 'build-ios-'));
+  mkdirSync(tempCacheRoot, { recursive: true });
+  const root = mkdtempSync(join(tempCacheRoot, 'build-ios-'));
   directories.push(root);
   const home = join(root, 'home');
   const binDir = join(home, '.cargo', 'bin');

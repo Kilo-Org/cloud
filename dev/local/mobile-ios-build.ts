@@ -13,6 +13,7 @@ import {
 import { z } from 'zod';
 
 import { hashRootNativeInputs, withNativeBuildSemaphore } from './mobile-native-build';
+import { processIdentity as readProcessIdentity } from './process-identity';
 import { fetchIosApp, remoteNativeRequired } from './mobile-remote-native';
 
 // Compatibility dimensions hashed into the cache key. Any change must
@@ -381,7 +382,7 @@ export async function withFingerprintLock<T>(args: WithFingerprintLockArgs<T>): 
   const isActive = args.deps.isLockActive ?? defaultIsLockActive(args.deps);
   const identity =
     args.deps.processIdentity?.(process.pid) ??
-    defaultProcessIdentity(process.pid) ??
+    readProcessIdentity(process.pid) ??
     `pid-${process.pid}`;
 
   // Fast path: if a previous producer left a valid completion signal and the
@@ -484,7 +485,7 @@ async function runProducer<T>(
 
 export function defaultIsLockActive(deps: CacheLockDeps): (record: LockRecord) => boolean {
   const pidAlive = deps.pidAlive ?? defaultPidAlive;
-  const processIdentity = deps.processIdentity ?? defaultProcessIdentity;
+  const processIdentity = deps.processIdentity ?? readProcessIdentity;
   return record => {
     const alive = pidAlive(record.pid);
     const identity = processIdentity(record.pid);
@@ -593,7 +594,7 @@ function createLockRecord(key: string, identity?: string): LockRecord {
   return {
     key,
     pid: process.pid,
-    identity: identity ?? defaultProcessIdentity(process.pid) ?? `pid-${process.pid}`,
+    identity: identity ?? readProcessIdentity(process.pid) ?? `pid-${process.pid}`,
     startedAt: new Date().toISOString(),
   };
 }
@@ -662,19 +663,6 @@ function defaultPidAlive(pid: number): boolean {
       if (error.code === 'ESRCH') return false;
     }
     return false;
-  }
-}
-
-function defaultProcessIdentity(pid: number): string | undefined {
-  if (!Number.isInteger(pid) || pid <= 0) return undefined;
-  try {
-    const result = execFileSync('ps', ['-o', 'lstart=', '-p', String(pid)], {
-      encoding: 'utf8',
-    });
-    const identity = result.replace(/\s+/g, ' ').trim();
-    return identity || undefined;
-  } catch {
-    return undefined;
   }
 }
 

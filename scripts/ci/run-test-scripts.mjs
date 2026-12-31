@@ -1,9 +1,10 @@
 #!/usr/bin/env node
 import { spawn } from 'node:child_process';
-import { readdirSync, realpathSync } from 'node:fs';
+import { readdirSync, realpathSync, rmSync } from 'node:fs';
 import { availableParallelism } from 'node:os';
 import { join } from 'node:path';
 import { fileURLToPath } from 'node:url';
+import { createExecutableTempDir } from './executable-temp-dir.mjs';
 import {
   RECORD_FLUSH_MAX_MS,
   RECORD_WRITE_TIMEOUT_MS,
@@ -183,7 +184,16 @@ export async function runTestScripts({
   function runOne([name, [cmd, ...args]]) {
     return new Promise(resolve => {
       const started = Date.now();
-      const child = spawn(cmd, args, { stdio: ['ignore', 'pipe', 'pipe'] });
+      const suiteTmp = createExecutableTempDir('test-scripts-', recordContext.repoRoot);
+      const child = spawn(cmd, args, {
+        stdio: ['ignore', 'pipe', 'pipe'],
+        env: {
+          ...process.env,
+          TMPDIR: suiteTmp,
+          TEMP: suiteTmp,
+          TMP: suiteTmp,
+        },
+      });
       const chunks = [];
       child.stdout.on('data', chunk => chunks.push(chunk));
       child.stderr.on('data', chunk => chunks.push(chunk));
@@ -193,6 +203,11 @@ export async function runTestScripts({
         const status = ok ? 'PASS' : `FAIL (${signal ?? code})`;
         stdout.write(`[test:scripts] ${status} ${name} (${(elapsedMs / 1000).toFixed(1)}s)\n`);
         const output = decodeScriptOutput(chunks, ok);
+        try {
+          rmSync(suiteTmp, { recursive: true, force: true });
+        } catch {
+          // A suite may leave a read-only fixture behind; the temp cache is disposable.
+        }
         await new Promise(resolve => setImmediate(resolve));
         await emitScriptRecord({ name, code, signal, elapsedMs, ok, output });
         if (!ok) {

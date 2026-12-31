@@ -110,7 +110,7 @@ export function PrDiffFileNavigator({
   // a ref and a version counter drives the filtered list.
   const [searchVersion, setSearchVersion] = useState(0);
 
-  const { query, files, firstPageErrorState, laterPageError } = usePrReviewFileListQuery({
+  const { query, queryKey, files, firstPageErrorState, laterPageError } = usePrReviewFileListQuery({
     owner,
     repo,
     number,
@@ -121,7 +121,7 @@ export function PrDiffFileNavigator({
   // write the SAME provider-scoped set — and never a same-numbered PR's.
   const scope = useProviderPrScope({ owner, repo, number });
   const viewed = usePrReviewViewedFiles(scope.ref, headSha);
-  const fetchAll = useFetchToCompletion(query, changedFiles);
+  const fetchAll = useFetchToCompletion(query, queryKey, { files, totalFiles: changedFiles });
   // The terminal states speak the scope's provider: a GitLab merge request
   // never says "pull request", and only GitHub can blame a missing Kilo
   // GitHub App. Same selector the Files tab uses, so the two surfaces cannot

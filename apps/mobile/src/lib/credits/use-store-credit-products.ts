@@ -5,6 +5,7 @@ import { useCurrentUserId } from '@/lib/hooks/use-current-user-id';
 import { useTRPC } from '@/lib/trpc';
 import { getCreditStorefront } from './storefront';
 import {
+  getStoreCreditCatalogQueryOptions,
   getStoreCreditProductsState,
   type StoreCreditProduct,
   type StoreCreditProductListing,
@@ -111,7 +112,7 @@ export function useStoreCreditProducts(options: StoreCreditProductsOptions) {
   // fallback subscription, so both read/write the cache entry with the catalog's
   // 5-minute freshness window instead of the app's 30s default.
   const backendProductsQueryOptions = {
-    ...trpc.credits.getMobileStoreProducts.queryOptions({ supportsCreditExpiry: true }),
+    ...getStoreCreditCatalogQueryOptions(trpc),
     staleTime: STORE_CREDIT_PRODUCTS_STALE_TIME_MS,
   };
 

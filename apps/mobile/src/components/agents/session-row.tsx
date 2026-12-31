@@ -15,6 +15,7 @@ import { deviceTimeZone } from '@/lib/intl-cache';
 import {
   isAttentionAcked,
   reconcileSessionAttention,
+  sessionAttentionRaiseId,
   shouldShowNeedsInput,
   useSessionAttentionHydration,
   useSessionAttentionRevision,
@@ -185,7 +186,7 @@ export function StoredSessionRow({
 
   const revision = useSessionAttentionRevision();
   const hydration = useSessionAttentionHydration();
-  const raiseId = session.status_updated_at ?? session.status ?? null;
+  const raiseId = sessionAttentionRaiseId(session.status_updated_at, session.status);
   // The ack store answers "not acked" for every raise while it loads, so the
   // row holds its badge until the phase settles instead of drawing one that a
   // restored ack would take away.

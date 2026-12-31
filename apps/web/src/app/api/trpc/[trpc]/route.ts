@@ -27,6 +27,7 @@ const PRIVATE_NO_STORE_PATHS: ReadonlySet<string> = new Set([
   'autoRoutingAnalytics.getDailySavings',
   'autoRoutingAnalytics.getSavingsBreakdown',
   'autoRoutingAnalytics.getTurnComparison',
+  'autoRoutingAnalytics.getSavings',
 ]);
 
 /** The context creation that refused one request, and how the adapter answered it. */

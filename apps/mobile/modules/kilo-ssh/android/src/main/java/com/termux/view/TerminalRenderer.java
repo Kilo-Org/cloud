@@ -86,8 +86,9 @@ public final class TerminalRenderer {
         final int cursorShape = mEmulator.getCursorStyle();
         final long nowNanos = System.nanoTime();
 
-        if (reverseVideo)
-            canvas.drawColor(palette[TextStyle.COLOR_INDEX_FOREGROUND], PorterDuff.Mode.SRC);
+        // The emulator palette is the single source of truth for the default
+        // background, including OSC 11/111 palette updates.
+        canvas.drawColor(palette[reverseVideo ? TextStyle.COLOR_INDEX_FOREGROUND : TextStyle.COLOR_INDEX_BACKGROUND], PorterDuff.Mode.SRC);
 
         float heightOffset = mFontLineSpacingAndAscent;
         for (int row = topRow; row < endRow; row++) {

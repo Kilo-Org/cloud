@@ -385,6 +385,39 @@ describe('sales demo router', () => {
     expect(liveDemos).toHaveLength(1);
   });
 
+  it('returns CONFLICT when a retained legacy truthy demo row blocks create', async () => {
+    const caller = await createSessionCallerForUser(admin.id);
+    // Simulate legacy rows matching the retained partial unique index but not
+    // the strict v2 predicate: the strict lookup misses them, yet the legacy
+    // index still rejects the insert.
+    for (const legacyValue of ['true', 'yes']) {
+      await db
+        .update(organizations)
+        .set({
+          settings: sql`jsonb_set(${organizations.settings}, '{is_sales_demo}', to_jsonb(${legacyValue}::text))`,
+        })
+        .where(eq(organizations.id, thirdOrgId));
+
+      await expect(
+        caller.admin.salesDemo.create({ email: target3.google_user_email })
+      ).rejects.toMatchObject({
+        code: 'CONFLICT',
+        message: `ALREADY_OWNS_DEMO:${thirdOrgId}:Kilo Enterprise Demo (${target3.google_user_email})`,
+      });
+    }
+
+    const liveDemos = await db
+      .select({ id: organizations.id })
+      .from(organizations)
+      .where(
+        and(
+          eq(organizations.created_by_kilo_user_id, target3.id),
+          sql`${organizations.deleted_at} IS NULL`
+        )
+      );
+    expect(liveDemos).toEqual([{ id: thirdOrgId }]);
+  });
+
   it('resets a dirty demo org, ledgering only the real spend above seeded', async () => {
     const caller = await createSessionCallerForUser(admin.id);
 

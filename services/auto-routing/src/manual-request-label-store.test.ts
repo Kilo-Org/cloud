@@ -3,6 +3,7 @@ import { ACCOUNT_ERASURE_LOCK_KEY } from '@kilocode/db/account-erasure-lock';
 import { getTableName, type SQL } from 'drizzle-orm';
 import { PgDialect, type PgTable } from 'drizzle-orm/pg-core';
 import {
+  beginManualRequest,
   claimManualRequestLabel,
   markManualRequestLabelFailed,
   recordManualRequestLabelAttempt,
@@ -186,6 +187,27 @@ describe('manual request identity', () => {
     stepKind: 'first_step',
     turnMessageId: 'msg-1',
   } as const;
+
+  it('rejects malformed claim and usage IDs before opening a transaction', async () => {
+    await expect(beginManualRequest(db, { ...claim, requestClaim: 'invalid' })).rejects.toThrow(
+      /manual request claim/i
+    );
+    for (const overrides of [{ firstUsageId: '' }, { usageId: firstUsageId.replace('-7', '-4') }]) {
+      await expect(beginManualRequest(db, { ...claim, ...overrides })).rejects.toThrow(/UUID/i);
+    }
+  });
+
+  it('skips unusable user and claim identity before opening a transaction', async () => {
+    for (const overrides of [
+      { kiloUserId: 'user\0id' },
+      { sessionId: 'session\0id' },
+      { turnMessageId: '' },
+      { sessionId: 'a'.repeat(499) + '😀' },
+      { requestedModel: '\0'.repeat(1025) },
+    ]) {
+      await expect(beginManualRequest(db, { ...claim, ...overrides })).resolves.toBe(false);
+    }
+  });
 
   it.each(['bad\0id', 'bad\ud800', 'bad\udfff'])('skips malformed IDs before locking', async id => {
     await expect(claimManualRequestLabel(db, { ...claim, sessionId: id })).resolves.toBe(false);

@@ -338,19 +338,20 @@ describe('active-sessions-router', () => {
     });
 
     it('resolves an interactive UTS SSO proof through the canonical signed-organization field', async () => {
-      const { organizationSsoProof } = await import('./active-sessions-router');
+      const { ssoProofFromContext } =
+        await import('@/lib/organizations/organization-sso-admission');
       const canonical = randomUUID();
       const legacy = { amr: ['sso'] };
 
       expect(
-        organizationSsoProof({
+        ssoProofFromContext({
           userBearerFamily: 'uts',
           utsSignedOrganizationId: testOrganization.id,
           utsInteractiveSso: legacy,
         })
       ).toMatchObject({ kind: 'interactive', tokenOrganizationId: testOrganization.id });
       expect(
-        organizationSsoProof({
+        ssoProofFromContext({
           userBearerFamily: 'uts',
           signedOrganizationId: canonical,
           utsSignedOrganizationId: testOrganization.id,

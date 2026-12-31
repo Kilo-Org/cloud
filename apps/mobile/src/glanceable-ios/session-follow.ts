@@ -2,6 +2,7 @@
 import { SESSION_CARD_FINISHED_DISMISS_MS } from '@kilocode/app-shared/glanceable-agents-snapshot';
 import {
   buildSessionLiveActivityContentState,
+  canFollowSession,
   isFinishedSessionCardStatus,
   type SessionLiveActivityContentState,
   type SessionLiveActivityRow,
@@ -23,6 +24,7 @@ import {
 } from '@/lib/glanceable/session-activity-tokens';
 import { getGlanceableDelivery } from '@/lib/glanceable/sink-registry';
 import { launcherSessionUrl } from '@/lib/launcher-surfaces';
+import { type FollowScope } from '@/lib/glanceable/scope';
 
 import * as cardScopes from './session-card-scope';
 import {
@@ -68,7 +70,7 @@ import { liveActivitiesAllowedBySystem } from './system-switch';
  * not finish its sign-out ends there too.
  */
 
-export type SessionFollowContext = { userId: string; organizationId: string | null };
+export type SessionFollowContext = FollowScope;
 
 export type FollowResult = 'started' | 'followed' | 'refused';
 
@@ -335,10 +337,11 @@ export function followSession(
     statusSinceFallback: at,
   });
   if (
-    isFinishedSessionCardStatus(content.statusKind) ||
-    !getLiveActivityEnabled() ||
-    !getNotificationPermissionGranted() ||
-    !liveActivitiesAllowedBySystem()
+    !canFollowSession(row, {
+      liveActivityEnabled: getLiveActivityEnabled(),
+      notificationPermissionGranted: getNotificationPermissionGranted(),
+      systemAllowed: liveActivitiesAllowedBySystem(),
+    })
   ) {
     return 'refused';
   }

@@ -33,6 +33,13 @@ vi.mock('@/components/security-agent/security-agent-command-observer', () => ({
 vi.mock('@/lib/hooks/use-route-foreground-refresh', () => ({
   useRouteForegroundRefresh: () => undefined,
 }));
+// The profile layout reads the shared invoice key prefixes for its refresh
+// exclusion list; the sentinel keeps this suite off the tRPC client graph.
+const invoicesQueryKeysSentinel = vi.hoisted(() => ({
+  ORGANIZATION_INVOICES_QUERY_KEY: [['organizations', 'invoicesPageSentinel']] as const,
+  PERSONAL_INVOICES_QUERY_KEY: [['user', 'invoicesPageSentinel']] as const,
+}));
+vi.mock('@/lib/invoices-query-key', () => invoicesQueryKeysSentinel);
 // The code-reviewer layouts validate the pair once and publish it to the
 // screens below; the shared shape stands in for both halves so each layout
 // reaches its Stack.

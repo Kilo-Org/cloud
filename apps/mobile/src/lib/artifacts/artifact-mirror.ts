@@ -3,6 +3,7 @@ import { z } from 'zod';
 
 import { captureTelemetry } from '@/lib/telemetry/error-sink';
 
+import ARTIFACT_MIRROR_CONTRACT from '../../../plugins/artifact-mirror-contract.json';
 import { artifactMirrorRoot } from './artifact-mirror-paths';
 import { clearMirrorVerifications } from './artifact-mirror-verification';
 import {
@@ -28,10 +29,10 @@ import {
  */
 
 /** Index at the mirror root. */
-export const ARTIFACT_MIRROR_MANIFEST_FILE_NAME = 'manifest.json';
+export const ARTIFACT_MIRROR_MANIFEST_FILE_NAME = ARTIFACT_MIRROR_CONTRACT.manifestFileName;
 
 /** Folder holding one directory per session. */
-export const ARTIFACT_MIRROR_SESSIONS_DIR_NAME = 'sessions';
+export const ARTIFACT_MIRROR_SESSIONS_DIR_NAME = ARTIFACT_MIRROR_CONTRACT.sessionsDirectoryName;
 
 /** Index name while it is being written, before the atomic rename. */
 const MANIFEST_PART_FILE_NAME = `${ARTIFACT_MIRROR_MANIFEST_FILE_NAME}.part`;

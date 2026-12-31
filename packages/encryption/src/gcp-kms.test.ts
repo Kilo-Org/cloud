@@ -41,6 +41,7 @@ import {
 } from './gcp-kms-errors';
 import { decryptKeyedEnvelope, encryptKeyedEnvelope } from './keyed-envelope';
 import { assertEncryptedEnvelope, decryptWithPrivateKey, encryptWithPublicKey } from './encryption';
+import type * as EnvelopeConstantsModule from './envelope-constants';
 
 const KEY_NAME =
   'projects/kilo-test/locations/europe-west3/keyRings/kilo-envelopes/cryptoKeys/scm-oauth';
@@ -2064,4 +2065,51 @@ describe('Kilo Cloud KMS key catalog', () => {
         'projects/kilocode/locations/europe-west3/keyRings/kilo-envelopes/cryptoKeys/kiloclaw-env',
     });
   });
+});
+
+test('derives legacy envelope algorithm and version from ./envelope-constants', async () => {
+  vi.resetModules();
+  vi.doMock('./envelope-constants', async importOriginal => {
+    const actual = await importOriginal<typeof EnvelopeConstantsModule>();
+    return {
+      ...actual,
+      ENCRYPTED_ENVELOPE_ALGORITHM: 'test-envelope-algorithm',
+      ENCRYPTED_ENVELOPE_VERSION: 42,
+    };
+  });
+
+  try {
+    const kms = await import('./gcp-kms');
+    expect(
+      kms.isLegacyRsaEnvelope({ algorithm: 'test-envelope-algorithm', encryptedDEK: 'dek' })
+    ).toBe(true);
+    expect(kms.isLegacyRsaEnvelope({ algorithm: 'rsa-aes-256-gcm', encryptedDEK: 'dek' })).toBe(
+      false
+    );
+    expect(
+      kms.isLegacyRsaEnvelope({
+        ciphertext: { algorithm: 'test-envelope-algorithm', encryptedDEK: 'dek' },
+      })
+    ).toBe(true);
+    const schema = kms.createEncryptedEnvelopeSchema();
+    expect(
+      schema.safeParse({
+        encryptedData: 'data',
+        encryptedDEK: 'dek',
+        algorithm: 'test-envelope-algorithm',
+        version: 42,
+      }).success
+    ).toBe(true);
+    expect(
+      schema.safeParse({
+        encryptedData: 'data',
+        encryptedDEK: 'dek',
+        algorithm: 'rsa-aes-256-gcm',
+        version: 1,
+      }).success
+    ).toBe(false);
+  } finally {
+    vi.doUnmock('./envelope-constants');
+    vi.resetModules();
+  }
 });

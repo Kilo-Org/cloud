@@ -7,6 +7,7 @@ import test, { type TestContext } from 'node:test';
 import { setTimeout as delay } from 'node:timers/promises';
 import { fileURLToPath } from 'node:url';
 
+import { isLiveProcess } from '../../../scripts/ci/process-liveness.mjs';
 import {
   compareProof,
   prepareProof,
@@ -1741,25 +1742,6 @@ async function waitForState(predicate: () => boolean, label: string): Promise<vo
   }
 }
 
-/** A zombie has terminated; only its PID entry awaits a non-reaping PID 1. */
-function processHasExited(pid: number): boolean {
-  try {
-    process.kill(pid, 0);
-  } catch (error) {
-    if ((error as NodeJS.ErrnoException).code === 'ESRCH') return true;
-    throw error;
-  }
-  try {
-    const stat = fs.readFileSync(`/proc/${pid}/stat`, 'utf8');
-    return stat
-      .slice(stat.lastIndexOf(')') + 2)
-      .trimStart()
-      .startsWith('Z');
-  } catch {
-    return false;
-  }
-}
-
 function startProofCli(t: TestContext, repo: string, args: string[], imports: string[] = []) {
   const cli = fileURLToPath(new URL('./cli.ts', import.meta.url));
   const imported = imports.flatMap(file => ['--import', file]);
@@ -1852,8 +1834,11 @@ for (const signal of ['SIGINT', 'SIGTERM'] as const) {
       assert.equal(exited.signal, null);
       assert.equal(fs.existsSync(fixture.out), false);
       assert.equal(fixture.git('worktree', 'list', '--porcelain'), registered);
+      // A killed descendant can remain a zombie until its new parent reaps it
+      // when this test runs under an init that does not reap orphans; a zombie
+      // is already terminated, so only a live process keeps this wait open.
       await waitForState(
-        () => processHasExited(sleeperPid),
+        () => !isLiveProcess(sleeperPid),
         'owned checkout hook descendant termination'
       );
       fs.unlinkSync(hook);

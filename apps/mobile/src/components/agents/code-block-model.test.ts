@@ -1,12 +1,7 @@
-import { describe, expect, it, vi } from 'vitest';
+import { describe, expect, it } from 'vitest';
 
 import { chunkTokenLines, CODE_CHUNK_TOKENS } from './code-block-fence-walk';
-import {
-  createFencePrefixFingerprint,
-  FENCE_PREFIX_FINGERPRINT_MAX_CHARS,
-  matchesFencePrefixFingerprint,
-  tokenizeCodeLines,
-} from './code-block-model';
+import { isFenceContinuation, tokenizeCodeLines } from './code-block-model';
 
 describe('tokenizeCodeLines', () => {
   it('returns one token line per source line', () => {
@@ -35,70 +30,27 @@ describe('tokenizeCodeLines', () => {
   });
 });
 
-describe('fence prefix fingerprints', () => {
-  it('matches the exact text and streamed appends for short fences', () => {
-    const fingerprint = createFencePrefixFingerprint('const x = 1;');
-    expect(matchesFencePrefixFingerprint('const x = 1;', fingerprint)).toBe(true);
-    expect(matchesFencePrefixFingerprint('const x = 1;\nconst y = 2;', fingerprint)).toBe(true);
+describe('fence continuation', () => {
+  it('accepts the exact text and streamed appends', () => {
+    for (const text of ['', 'a', 'const x = 1;', 'x'.repeat(401)]) {
+      expect(isFenceContinuation(text, text)).toBe(true);
+      expect(isFenceContinuation(text, `${text}\nconst appended = true;`)).toBe(true);
+    }
   });
 
-  it('matches streamed appends and rejects shorter, changed, or replaced fences', () => {
+  it('rejects shorter, changed, or replaced fences', () => {
     const opening = 'export const header = true;\n';
     const body = Array.from({ length: 200 }, (_, index) => `const value${index} = ${index};`).join(
       '\n'
     );
     const text = `${opening}${body}`;
-    const fingerprint = createFencePrefixFingerprint(text);
-    expect(matchesFencePrefixFingerprint(text, fingerprint)).toBe(true);
-    expect(matchesFencePrefixFingerprint(`${text}\nconst appended = true;`, fingerprint)).toBe(
-      true
-    );
 
-    expect(matchesFencePrefixFingerprint(text.slice(0, -1), fingerprint)).toBe(false);
+    expect(isFenceContinuation(text, text.slice(0, -1))).toBe(false);
+    expect(isFenceContinuation(text, `${opening.replace('true', 'false')}${body}`)).toBe(false);
+    expect(isFenceContinuation(text, `${opening}${body.slice(0, -1)}x`)).toBe(false);
     expect(
-      matchesFencePrefixFingerprint(`${opening.replace('true', 'false')}${body}`, fingerprint)
+      isFenceContinuation(text, `${opening}${body.slice(0, 80)}${'x'.repeat(body.length - 80)}`)
     ).toBe(false);
-    const replacedTail = `${opening}${body.slice(0, -1)}x`;
-    expect(matchesFencePrefixFingerprint(replacedTail, fingerprint)).toBe(false);
-    const replacedBody = `${opening}${body.slice(0, 80)}${'x'.repeat(body.length - 80)}`;
-    expect(matchesFencePrefixFingerprint(replacedBody, fingerprint)).toBe(false);
-  });
-
-  it('matches its own fingerprint for every string, including the empty string', () => {
-    for (const text of ['', 'a', 'x'.repeat(FENCE_PREFIX_FINGERPRINT_MAX_CHARS), 'y'.repeat(401)]) {
-      expect(matchesFencePrefixFingerprint(text, createFencePrefixFingerprint(text))).toBe(true);
-    }
-  });
-
-  it('retains and inspects at most the fingerprint budget regardless of fence length', () => {
-    const text = Array.from({ length: 1000 }, (_, index) => `line-${index}`).join('\n');
-    expect(text.length).toBeGreaterThan(FENCE_PREFIX_FINGERPRINT_MAX_CHARS * 10);
-    const fingerprint = createFencePrefixFingerprint(text);
-    const retained = fingerprint.anchors.reduce((total, anchor) => total + anchor.slice.length, 0);
-    expect(retained).toBeLessThanOrEqual(FENCE_PREFIX_FINGERPRINT_MAX_CHARS);
-
-    const original = Reflect.get(String.prototype, 'startsWith') as (
-      this: string,
-      search: string,
-      position?: number
-    ) => boolean;
-    let inspected = 0;
-    const spy = vi
-      .spyOn(String.prototype, 'startsWith')
-      .mockImplementation(function trackedStartsWith(
-        this: string,
-        search: string,
-        position?: number
-      ) {
-        inspected += search.length;
-        return original.call(this, search, position);
-      });
-    try {
-      expect(matchesFencePrefixFingerprint(`${text}\nappended`, fingerprint)).toBe(true);
-    } finally {
-      spy.mockRestore();
-    }
-    expect(inspected).toBeLessThanOrEqual(FENCE_PREFIX_FINGERPRINT_MAX_CHARS);
   });
 });
 

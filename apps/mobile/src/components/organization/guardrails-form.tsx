@@ -31,11 +31,9 @@ import { knownServerErrorMessage } from '@/lib/server-error-copy';
  * The guardrails form: the dirty draft, its save, and the keep-editing gate.
  *
  * The web page autosaves; the phone saves on request, so a flaky connection
- * cannot half-apply a configuration. The keep-editing gate reads a ref the
- * removal handler cannot recompute, so every draft change reports the next
- * dirty state to it, the same shape mode-form's `syncDirty` uses for its
- * event-driven form; Back while the draft holds edits asks Keep editing /
- * Discard, and a settled save (or Cancel) disarms it.
+ * cannot half-apply a configuration. The keep-editing gate derives its phase
+ * from the live draft comparison on every render; Back while the draft holds
+ * edits asks Keep editing / Discard, and a settled save (or Cancel) disarms it.
  *
  * The draft also lives in the account-scoped encrypted store: a device language
  * change that flips the text direction reloads the bundle, which kills this tree
@@ -109,6 +107,7 @@ export function GuardrailsForm({
   // takes it.
   const guard = useMetadataLeaveGuard({
     enabled: true,
+    isDirty: () => dirty,
     saving,
     // A confirmed Discard is the person dropping the draft on purpose, whether
     // or not the store has answered: `clear` writes through while loading.
@@ -124,15 +123,13 @@ export function GuardrailsForm({
     }
     restoredRef.current = true;
     replaceDraft(restoredDraft);
-    guard.handleDirtyChange(!draftsEqual(restoredDraft, baseline));
     // eslint-disable-next-line react-hooks/exhaustive-deps -- see above
-  }, [restoredDraft, guard, baseline]);
+  }, [restoredDraft]);
 
   // A refetch that moved the server's configuration rebases the form, unless
   // the form holds edits of its own: those win, and the next save replaces the
-  // newer settings. The guard follows the post-rebase state: a rebased clean
-  // draft becomes `next`, so it reports clean and Back never asks; a draft
-  // that keeps its edits reports dirty against the new configuration.
+  // newer settings. A rebased clean draft becomes `next`; a draft that keeps
+  // its edits stays dirty against the new configuration.
   if (serverKey !== syncedKey) {
     setSyncedKey(serverKey);
     const next = toDraft(config);
@@ -141,7 +138,6 @@ export function GuardrailsForm({
     if (clean) {
       replaceDraft(next);
     }
-    guard.handleDirtyChange(!clean && !draftsEqual(draft, next));
   }
 
   const issues = guardrailsIssues(draft);
@@ -157,7 +153,6 @@ export function GuardrailsForm({
     // The whole draft, on every edit: a reload may follow any of them, and the
     // hook writes through while it still reports `loading`.
     formDraft.save(next);
-    guard.handleDirtyChange(!draftsEqual(next, baseline));
   };
 
   const onSave = async () => {
@@ -185,7 +180,6 @@ export function GuardrailsForm({
       // The draft became the saved record; nothing is left to restore.
       restoredRef.current = true;
       formDraft.clear();
-      guard.handleDirtyChange(false);
       attempt.succeed();
     } catch (error) {
       attempt.fail({
@@ -244,7 +238,6 @@ export function GuardrailsForm({
               touchedRef.current = true;
               formDraft.clear();
               replaceDraft(baseline);
-              guard.handleDirtyChange(false);
             }}
           >
             <Text>{t('common.cancel')}</Text>

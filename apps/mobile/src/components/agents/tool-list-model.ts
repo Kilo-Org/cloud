@@ -25,6 +25,8 @@ import {
 } from '@kilocode/session-ingest-contracts';
 
 import { toolPartInput } from './tool-part-input';
+import { type ResultRowsKind } from './tool-presentation';
+export type { ResultRowsKind };
 
 /** Rows kept per result output. Longer outputs flag `truncated`. */
 export const RESULT_ROW_CAP = 500;
@@ -50,8 +52,6 @@ export type ResultRowsModel = {
   rows: ResultRow[];
   truncated: boolean;
 };
-
-export type ResultRowsKind = 'grep' | 'glob' | 'list';
 
 const EMPTY_RESULT_LINE = 'No files found';
 const TRUNCATED_LINE_PATTERN = /\[\d+ files truncated\]/y;

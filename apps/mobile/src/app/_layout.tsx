@@ -86,6 +86,7 @@ import { drainStartupTimings } from '@/lib/startup-drain';
 import { isStartupComplete, markStartup, markStartupComplete } from '@/lib/startup-timing';
 import { useAnalyticsConsentGate } from '@/lib/hooks/use-analytics-consent-gate';
 import { useRootConsentGate } from '@/lib/hooks/use-root-consent-gate';
+import { RootConsentGateAcceptedContext } from '@/lib/root-consent-gate-context';
 import { useForceUpdate } from '@/lib/hooks/use-force-update';
 import {
   CONSENT_ROUTE_HREF,
@@ -100,7 +101,7 @@ import { useRestoreErrorHold } from '@/lib/hooks/use-restore-error-hold';
 import { useScreenTracking } from '@/lib/hooks/use-screen-tracking';
 import { useSystemSearchOpenListener } from '@/lib/hooks/use-system-search-open-listener';
 import { useNavigationTheme } from '@/lib/hooks/use-navigation-theme';
-import { applyThemePreference, useThemePreference } from '@/lib/hooks/use-theme-preference';
+import { useThemePreference } from '@/lib/hooks/use-theme-preference';
 import { i18n } from '@/i18n';
 import { clearDirectionAttemptAsync } from '@/i18n/direction-attempt';
 import { retryLanguageStartupDirectionAsync } from '@/i18n/startup-direction-run';
@@ -262,7 +263,7 @@ function RootLayoutNav({
   // The gated pending-deep-link consumer below switches to the tapped
   // notification's organization through this provider before it navigates.
   const { setOrganizationId, retry: retryOrganization } = useOrganization();
-  const { preference: themePreference, hasLoaded: themeHasLoaded } = useThemePreference();
+  const { hasLoaded: themeHasLoaded } = useThemePreference();
   const { hasLoaded: languageHasLoaded } = useLanguagePreference();
   const { t } = useTranslation();
   const {
@@ -345,6 +346,7 @@ function RootLayoutNav({
     consentCheckError,
     retry: retryConsentCheck,
   } = useRootConsentGate({ hasSession, accountUserId });
+  const consentAccepted = consentChecked && !needsConsent;
   // A recreated activity has no splash once this runtime completed startup.
   const [startupFinished, setStartupFinished] = useState(isStartupComplete);
   // Reactive snapshot so the drain effect re-triggers when the PostHog
@@ -450,12 +452,6 @@ function RootLayoutNav({
       markStartup('consent_ready');
     }
   }, [authLoading, fontsReady, themeHasLoaded, hasSession, identityLoading, consentChecked]);
-
-  useEffect(() => {
-    if (themeHasLoaded) {
-      applyThemePreference(themePreference);
-    }
-  }, [themeHasLoaded, themePreference]);
 
   // The startup language preparation: one pass per preference load, plus the
   // deferred readiness-driven return navigation (both effects moved into the
@@ -1116,7 +1112,9 @@ function RootLayoutNav({
         className={`flex-1 bg-background ${obscureTree ? 'opacity-0' : 'opacity-100'}`}
         pointerEvents={obscureTree ? 'none' : 'auto'}
       >
-        <Slot />
+        <RootConsentGateAcceptedContext.Provider value={consentAccepted}>
+          <Slot />
+        </RootConsentGateAcceptedContext.Provider>
       </View>
       {shouldShowBootstrapLoadingSurface({
         showBootstrapLoading,

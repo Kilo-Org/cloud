@@ -2,6 +2,7 @@ import { alias } from 'drizzle-orm/pg-core';
 import { and, eq, inArray, isNotNull, isNull, sql } from 'drizzle-orm';
 import {
   CREDIT_EXPIRATION_CLOSURE_CATEGORIES,
+  creditOwnerCondition,
   type ExpiringTransaction,
 } from '@kilocode/db/credit-expiration';
 import { credit_transactions } from '@kilocode/db/schema';
@@ -34,14 +35,6 @@ export async function loadOpenExpiringCreditTransactions(
     .limit(1)
     .as('closed_credit_lots');
 
-  const ownerCondition =
-    owner.type === 'user'
-      ? and(
-          eq(credit_transactions.kilo_user_id, owner.id),
-          isNull(credit_transactions.organization_id)
-        )
-      : eq(credit_transactions.organization_id, owner.id);
-
   return await fromDb
     .select({
       id: credit_transactions.id,
@@ -67,7 +60,7 @@ export async function loadOpenExpiringCreditTransactions(
     )
     .where(
       and(
-        ownerCondition,
+        creditOwnerCondition(owner),
         sql`${credit_transactions.amount_microdollars} > 0`,
         isNotNull(credit_transactions.expiry_date),
         isNull(closed.original_transaction_id)

@@ -307,6 +307,30 @@ describe('SessionNotifications', () => {
     expect(MODULE).toContain('SessionNotifications.restore(context, sessionId)');
   });
 
+  it('clears Approve only for the matching ask and reposts the stored card', () => {
+    const clear = body(NOTIFICATIONS, 'fun clearApproval(');
+    expect(clear).toContain('json.has(FINISHED_UNTIL)');
+    expect(clear).toContain('if (card.approvalKey != approvalKey)');
+    expect(clear).toContain('card.approvalKey = null');
+    expect(clear).toContain('card.approveLabel = null');
+    expect(clear).toContain('post(context, card, 0, force = true)');
+    expect(MODULE).toContain('AsyncFunction("clearSessionApproval")');
+    expect(MODULE).toContain('SessionNotifications.clearApproval(context, sessionId, approvalKey)');
+    expect(BRIDGE).toContain('clearSessionApproval(sessionId: string, approvalKey: string)');
+  });
+
+  it('retires the answered ask even when the stored entry cannot be read', () => {
+    const clear = body(NOTIFICATIONS, 'fun clearApproval(');
+    const guard = clear.indexOf('catch (error: JSONException)');
+    expect(guard, 'an unreadable entry must be caught').toBeGreaterThan(-1);
+    const recovery = clear.slice(guard);
+    expect(recovery).toContain(
+      'card = SessionNotificationCard().apply { this.approvalKey = approvalKey }'
+    );
+    expect(recovery).toContain('cancelWithEditor(');
+    expect(recovery).not.toContain('card = null');
+  });
+
   it('retires an earlier card before this post builds its own records', () => {
     // The retirement acts only on records the earlier build left, so it runs
     // before the post that builds this session's own records.
@@ -815,8 +839,22 @@ describe('ActiveAgentsDeadlineReceiver', () => {
       'Log.e(ACTIVE_AGENTS_TAG, "Cannot consume the active agents deadline")'
     );
     expect(body(DEADLINE, 'private fun replace(')).toMatch(
-      /if \(!editor\.commit\(\)\) \{\s+Log\.e\([\s\S]*?\n\s+return\n\s+\}/
+      /if \(!editor\.commit\(\)\) \{\s+Log\.e\([\s\S]*?\n\s+return false\n\s+\}/
     );
+    const replace = body(DEADLINE, 'private fun replace(');
+    expect(replace).toContain('val previousValues = preferences.all');
+    expect(replace).toContain('restorePreviousValues(preferences, previousValues, touchedKeys)');
+    expect(DEADLINE).toContain('private fun restorePreviousValues(');
+    expect(DEADLINE).toContain('for (key in keys)');
+    expect(DEADLINE).toContain('null -> restore.remove(key)');
+    expect(DEADLINE).toContain('restore.putString(key, value)');
+    expect(DEADLINE).toContain('restore.putBoolean(key, value)');
+    expect(DEADLINE).toContain('restore.apply()');
+    expect(body(DEADLINE, 'private fun replace(')).toMatch(
+      /redrawTimes: List<Long>\? = null\s*\)\s*:\s*Boolean\s*\{/
+    );
+    expect(body(DEADLINE, 'fun setWidgetSnapshot(')).toMatch(/\)\s*:\s*Boolean\s*\{/);
+    expect(body(DEADLINE, 'fun setWidgetSnapshot(')).toContain('replace(context, WIDGET');
     expect(body(DEADLINE, 'private fun expire(')).toMatch(
       /if \(!preferences\.edit\(\)[\s\S]*?commit\(\)\s*\)\s*\{\s+Log\.e\([\s\S]*?\n\s+return\n\s+\}/
     );
@@ -840,6 +878,10 @@ describe('ActiveAgentsDeadlineReceiver', () => {
     const write = body(DEADLINE, 'fun setWidgetSnapshot(');
     const replace = body(DEADLINE, 'private fun replace(');
     const redraw = body(DEADLINE, 'private fun redraw(');
+    expect(write).toContain('): Boolean {');
+    expect(replace).toContain('): Boolean {');
+    expect(replace).toContain('return false');
+    expect(replace).toContain('return true');
     expect(DEADLINE).toContain('private const val WIDGET_REDRAW = "widget-redraw"');
     expect(write).toContain('parseTimes(redrawTimesJson)');
     expect(replace).toContain('putString(REDRAW_TIMES, JSONArray(scheduledRedraws).toString())');

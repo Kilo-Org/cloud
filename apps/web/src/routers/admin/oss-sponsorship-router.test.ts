@@ -217,9 +217,13 @@ describe('OSS sponsorship router', () => {
     const caller = await createStaffCaller(true);
     const owner = await insertTestUser();
     const existingGithubUrl = 'https://github.com/example/existing-url';
-    const existingOrg = await createTestOrganization('Existing OSS fields candidate', owner.id, 0, {
-      oss_github_url: existingGithubUrl,
-    });
+    const existingOrg = await createTestOrganization(
+      'Existing OSS fields candidate',
+      owner.id,
+      0,
+      { oss_github_url: existingGithubUrl },
+      true
+    );
     const row = ossOrgRow();
     let csvOrgId: string | null = null;
     try {

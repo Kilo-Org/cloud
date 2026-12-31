@@ -8,6 +8,7 @@ import { afterEach, expect, it, vi } from 'vitest';
 
 import { parsePatch } from '@/lib/pr-review/diff/parse-patch';
 import type * as ParsePatchModule from '@/lib/pr-review/diff/parse-patch';
+import { type WorktreeReviewComment } from '@kilocode/app-shared/worktree-review';
 
 import { SessionChangesFileView } from './session-changes-file-view';
 
@@ -94,10 +95,11 @@ type LineRow = {
 
 type DiffRow = LineRow | { kind: 'hunk'; key: string; header: string };
 
-type DiffLineElement = { props: { onTap?: () => void } };
+type DiffLineElement = { props: { onTap?: () => void; isSelected?: boolean } };
 
 type FlashListProps = {
   data: DiffRow[];
+  extraData?: unknown;
   renderItem: (info: { item: DiffRow; index: number; separators: object }) => DiffLineElement;
 };
 
@@ -111,6 +113,44 @@ function flashListProps(mounted: TestRenderer.ReactTestRenderer): FlashListProps
 
 function lineRows(mounted: TestRenderer.ReactTestRenderer): LineRow[] {
   return flashListProps(mounted).data.filter((row): row is LineRow => row.kind === 'line');
+}
+
+function commentAt(lineNumber: number): WorktreeReviewComment {
+  const comment: WorktreeReviewComment = {
+    id: `comment-${lineNumber}`,
+    text: 'Comment',
+    anchor: {
+      capture: {
+        userId: 'user-1',
+        organizationId: undefined,
+        workspaceScope: 'workspace-1',
+        sourceCloudAgentSessionId: 'session-1',
+        revision: 1,
+        capturedAt: '2026-01-01T00:00:00.000Z',
+        comparison: {
+          baseRef: 'main',
+          mergeBase: 'base',
+          head: 'head',
+        },
+      },
+      path: 'src/app.ts',
+      range: { side: 'additions', startLine: lineNumber, endLine: lineNumber },
+      quote: { source: 'saved-patch', lines: [] },
+    },
+  };
+  return comment;
+}
+
+function isSelectedAt(mounted: TestRenderer.ReactTestRenderer, lineNumber: number): boolean {
+  const list = flashListProps(mounted);
+  const row = lineRows(mounted).find(
+    candidate => candidate.reviewSide === 'additions' && candidate.reviewLine === lineNumber
+  );
+  if (!row) {
+    throw new Error(`Line ${lineNumber} is missing`);
+  }
+  const rendered = list.renderItem({ item: row, index: 0, separators: {} });
+  return rendered.props.isSelected === true;
 }
 
 it('keeps deleted rows on their old line number when a new number is also present', () => {
@@ -170,6 +210,21 @@ it('reports the same anchor when a deleted row is tapped', () => {
   }
   rendered.props.onTap();
   expect(onTapLine).toHaveBeenCalledWith({ side: 'deletions', lineNumber: 2 });
+});
+
+it('invalidates diff rows when a comment moves even if the comment count is unchanged', () => {
+  const mounted = mountFileView({ comments: [commentAt(2)] });
+  expect(isSelectedAt(mounted, 2)).toBe(true);
+  expect(isSelectedAt(mounted, 1)).toBe(false);
+  const beforeExtraData = flashListProps(mounted).extraData;
+
+  act(() => {
+    mounted.update(createElement(SessionChangesFileView, props({ comments: [commentAt(1)] })));
+  });
+
+  expect(flashListProps(mounted).extraData).not.toBe(beforeExtraData);
+  expect(isSelectedAt(mounted, 1)).toBe(true);
+  expect(isSelectedAt(mounted, 2)).toBe(false);
 });
 
 it('parses a patch once on mount and emits no quote data when rows are tapped', () => {

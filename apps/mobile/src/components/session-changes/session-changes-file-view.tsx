@@ -154,6 +154,7 @@ export function SessionChangesFileView({
       ),
     [comments]
   );
+  const commentedLinesKey = useMemo(() => [...commentedLines].sort().join(','), [commentedLines]);
   // `DiffLine` is memoized on `onTap` identity, so each row keeps one handler
   // for the component's lifetime while the handler itself reads the latest
   // prop through a ref. Otherwise every state change re-renders every row.
@@ -241,7 +242,7 @@ export function SessionChangesFileView({
           data={rows}
           keyExtractor={row => row.key}
           getItemType={row => row.kind}
-          extraData={`${diffFontMetrics.scale}:${commentsDisabledReason === undefined ? 'on' : 'off'}:${comments.length}`}
+          extraData={`${diffFontMetrics.scale}:${commentsDisabledReason === undefined ? 'on' : 'off'}:${commentedLinesKey}`}
           contentContainerStyle={{ paddingBottom: bottomPadding }}
           refreshControl={refreshControl}
           renderItem={({ item }) => {

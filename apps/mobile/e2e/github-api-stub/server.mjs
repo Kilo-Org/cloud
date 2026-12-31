@@ -25,6 +25,7 @@
 import http from 'node:http';
 import fs from 'node:fs';
 import path from 'node:path';
+import PR_REVIEW_GRAPHQL_OPERATIONS from '../../../../packages/app-shared/src/pr-review/github-graphql-operations.json' with { type: 'json' };
 
 const PORT = Number(process.env.GITHUB_STUB_PORT || process.argv[2] || 0);
 const LOG_PATH =
@@ -501,10 +502,14 @@ function handleGraphql(body, res) {
     variables,
     queryPreview: typeof parsed.query === 'string' ? parsed.query.slice(0, 400) : null,
     // Full query text for D1 evidence when it is PrReviewThreads
-    query: op === 'PrReviewThreads' || op === 'PrReviewDecision' ? parsed.query : undefined,
+    query:
+      op === PR_REVIEW_GRAPHQL_OPERATIONS.PrReviewThreads ||
+      op === PR_REVIEW_GRAPHQL_OPERATIONS.PrReviewDecision
+        ? parsed.query
+        : undefined,
   });
 
-  if (op === 'PrReviewInbox') {
+  if (op === PR_REVIEW_GRAPHQL_OPERATIONS.PrReviewInbox) {
     // The inbox search is server-fixed (the web router hardcodes the query
     // string), so the local fixtures own the result: the three fixture PRs.
     const nodes = Object.entries(FIXTURES)
@@ -520,7 +525,7 @@ function handleGraphql(body, res) {
     });
   }
 
-  if (op === 'PrReviewDecision') {
+  if (op === PR_REVIEW_GRAPHQL_OPERATIONS.PrReviewDecision) {
     return json(res, 200, { data: reviewDecisionOverview });
   }
 
@@ -530,7 +535,7 @@ function handleGraphql(body, res) {
     return json(res, 200, { data: reviewDecisionOverview });
   }
 
-  if (op === 'PrReviewThreads') {
+  if (op === PR_REVIEW_GRAPHQL_OPERATIONS.PrReviewThreads) {
     const owner = variables.owner;
     const name = variables.name;
     const number = variables.number;
@@ -554,7 +559,7 @@ function handleGraphql(body, res) {
     });
   }
 
-  if (op === 'PrReviewThreadComments') {
+  if (op === PR_REVIEW_GRAPHQL_OPERATIONS.PrReviewThreadComments) {
     return json(res, 200, {
       data: {
         node: {
@@ -567,7 +572,22 @@ function handleGraphql(body, res) {
     });
   }
 
-  if (op === 'PrReviewConversationComments') {
+  if (op === PR_REVIEW_GRAPHQL_OPERATIONS.PrReviewThreadCommentsBatch) {
+    const data = {};
+    for (const key of Object.keys(variables)) {
+      const match = key.match(/^id(\d+)$/);
+      if (!match) continue;
+      data[`t${match[1]}`] = {
+        comments: {
+          pageInfo: { hasNextPage: false, endCursor: null },
+          nodes: [],
+        },
+      };
+    }
+    return json(res, 200, { data });
+  }
+
+  if (op === PR_REVIEW_GRAPHQL_OPERATIONS.PrReviewConversationComments) {
     const owner = variables.owner;
     const name = variables.name;
     const number = variables.number;
@@ -594,7 +614,7 @@ function handleGraphql(body, res) {
 
   // Stateful mutations — resolve target by scanning all fixtures (ids are unique
   // across platform keys). Mutate fixture objects in place for process lifetime.
-  if (op === 'ResolveThread') {
+  if (op === PR_REVIEW_GRAPHQL_OPERATIONS.ResolveThread) {
     const threadId = variables.input?.threadId;
     const thread = threadId ? findThreadById(threadId) : null;
     if (!thread) {
@@ -610,7 +630,7 @@ function handleGraphql(body, res) {
     });
   }
 
-  if (op === 'UnresolveThread') {
+  if (op === PR_REVIEW_GRAPHQL_OPERATIONS.UnresolveThread) {
     const threadId = variables.input?.threadId;
     const thread = threadId ? findThreadById(threadId) : null;
     if (!thread) {
@@ -626,7 +646,7 @@ function handleGraphql(body, res) {
     });
   }
 
-  if (op === 'AddReaction') {
+  if (op === PR_REVIEW_GRAPHQL_OPERATIONS.AddReaction) {
     const subjectId = variables.input?.subjectId;
     const content = variables.input?.content;
     const node = subjectId ? findCommentById(subjectId) : null;
@@ -643,7 +663,7 @@ function handleGraphql(body, res) {
     });
   }
 
-  if (op === 'RemoveReaction') {
+  if (op === PR_REVIEW_GRAPHQL_OPERATIONS.RemoveReaction) {
     const subjectId = variables.input?.subjectId;
     const content = variables.input?.content;
     const node = subjectId ? findCommentById(subjectId) : null;

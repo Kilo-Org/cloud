@@ -1,15 +1,6 @@
-import { describe, expect, it, vi } from 'vitest';
+import { describe, expect, it } from 'vitest';
 
 import { getLinkAccessibilityActions, resolveLinkAccessibilityLabel } from './markdown-link';
-
-vi.mock('react-native', () => ({ Alert: { alert: vi.fn() } }));
-vi.mock('@/lib/external-link', () => ({ openExternalUrl: vi.fn() }));
-vi.mock('sonner-native', () => ({ toast: { error: vi.fn() } }));
-vi.mock('@/lib/hooks/use-trusted-hosts', () => ({
-  getTrustedHostsHasLoaded: vi.fn(() => true),
-  isTrustedHost: vi.fn(() => false),
-  trustHost: vi.fn(),
-}));
 
 describe('resolveLinkAccessibilityLabel', () => {
   it('prefers an explicit title', () => {

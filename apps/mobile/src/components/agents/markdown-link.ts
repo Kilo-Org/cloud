@@ -3,7 +3,7 @@ import { type AccessibilityActionInfo } from 'react-native';
 
 import { i18n } from '@/i18n';
 
-import { formatLinkHost } from './markdown-link-confirm';
+import { formatLinkHost } from './markdown-link-url';
 
 /** Accessible label for a markdown link: explicit title, else visible link text, else the URL host. */
 export function resolveLinkAccessibilityLabel(

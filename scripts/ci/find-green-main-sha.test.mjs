@@ -8,6 +8,7 @@ import { fileURLToPath } from 'node:url';
 
 import {
   CHECK_RUNS_JQ,
+  CHECK_SUITE_JQ,
   KWF_PUBLISHER_APP_ID,
   WORKFLOW_RUNS_JQ,
   findLatestGreenMainSha,
@@ -33,10 +34,16 @@ const checkRun = (overrides = {}) => ({
   status: 'completed',
   conclusion: 'success',
   app: { id: KWF_PUBLISHER_APP_ID },
+  pull_requests: [],
+  check_suite: { id: 1001 },
   ...overrides,
 });
 
-function fakeGh({ workflowRuns = [], checkRunsBySha = {} } = {}) {
+function fakeGh({
+  workflowRuns = [],
+  checkRunsBySha = {},
+  checkSuitesById = { 1001: { id: 1001, head_branch: 'main' } },
+} = {}) {
   const calls = [];
   const ghApi = path => {
     calls.push(path);
@@ -44,6 +51,15 @@ function fakeGh({ workflowRuns = [], checkRunsBySha = {} } = {}) {
       const page = Number(/page=(\d+)/.exec(path)?.[1] ?? '1');
       const runs = typeof workflowRuns === 'function' ? workflowRuns(page) : workflowRuns;
       return { total_count: runs.length, workflow_runs: runs };
+    }
+    const suiteMatch = /\/check-suites\/(\d+)$/.exec(path);
+    if (suiteMatch) {
+      const suiteId = Number(suiteMatch[1]);
+      if (typeof checkSuitesById === 'function') return checkSuitesById(suiteId);
+      if (!Object.hasOwn(checkSuitesById, suiteId)) {
+        throw new Error(`unexpected check suite path: ${path}`);
+      }
+      return checkSuitesById[suiteId];
     }
     const match = /\/commits\/([0-9a-f]{40})\/check-runs\?/.exec(path);
     if (!match) throw new Error(`unexpected gh path: ${path}`);
@@ -96,7 +112,8 @@ test('accepts the newest main commit with a trusted kwf/ci Check Run', () => {
     ghApi.calls[1],
     `repos/${REPO}/commits/${newest}/check-runs?check_name=kwf%2Fci&per_page=100`
   );
-  assert.equal(ghApi.calls.length, 2);
+  assert.equal(ghApi.calls[2], `repos/${REPO}/check-suites/1001`);
+  assert.equal(ghApi.calls.length, 3);
 });
 
 test('rejects forged kwf/ci Check Runs from a foreign app id', () => {
@@ -152,6 +169,137 @@ test('rejects Check Runs that are not completed successful kwf/ci runs', () => {
     );
     assert.equal(result, legacy, `${JSON.stringify(overrides)} must not validate the commit`);
   }
+});
+
+test('rejects trusted-app Check Runs associated with pull requests', () => {
+  const newer = sha(3);
+  const legacy = sha(1);
+  const cases = [
+    checkRun({ pull_requests: [{ id: 77, number: 12, head: { ref: 'feat/foo' } }] }),
+    checkRun({ pull_requests: undefined, pull_request_count: 1 }),
+  ];
+  for (const run of cases) {
+    const ghApi = fakeGh({
+      workflowRuns: [legacyRun(legacy)],
+      checkRunsBySha: { [newer]: [run] },
+    });
+    const result = findLatestGreenMainSha(
+      { repo: REPO, workflow: 'ci.yml', ancestor: 'HEAD', checkName: 'kwf/ci' },
+      { ghApi, isAncestor: () => true, listCommits: () => [newer, legacy] }
+    );
+    assert.equal(result, legacy, 'a PR-associated Check Run must not validate the commit');
+    assert.equal(
+      ghApi.calls.some(path => path.includes('/check-suites/')),
+      false,
+      'a PR-associated Check Run needs no Check Suite lookup'
+    );
+
+    const emptyLegacy = fakeGh({
+      workflowRuns: [],
+      checkRunsBySha: { [newer]: [run] },
+    });
+    assert.equal(
+      findLatestGreenMainSha(
+        { repo: REPO, workflow: 'ci.yml', ancestor: 'HEAD', checkName: 'kwf/ci' },
+        { ghApi: emptyLegacy, isAncestor: () => true, listCommits: () => [newer] }
+      ),
+      '',
+      'a PR-associated Check Run must not select a commit'
+    );
+  }
+});
+
+test('rejects trusted-app Check Runs whose Check Suite is not on main', () => {
+  const newer = sha(3);
+  const legacy = sha(1);
+  for (const head_branch of ['feat/foo', null]) {
+    const ghApi = fakeGh({
+      workflowRuns: [legacyRun(legacy)],
+      checkRunsBySha: { [newer]: [checkRun()] },
+      checkSuitesById: { 1001: { id: 1001, head_branch } },
+    });
+    const result = findLatestGreenMainSha(
+      { repo: REPO, workflow: 'ci.yml', ancestor: 'HEAD', checkName: 'kwf/ci' },
+      { ghApi, isAncestor: () => true, listCommits: () => [newer, legacy] }
+    );
+    assert.equal(
+      result,
+      legacy,
+      `Check Suite head_branch ${JSON.stringify(head_branch)} must not validate the commit`
+    );
+    assert.equal(
+      ghApi.calls.filter(path => path.endsWith('/check-suites/1001')).length,
+      1,
+      'the matching Check Run must have its Check Suite provenance read'
+    );
+
+    const emptyLegacy = fakeGh({
+      workflowRuns: [],
+      checkRunsBySha: { [newer]: [checkRun()] },
+      checkSuitesById: { 1001: { id: 1001, head_branch } },
+    });
+    assert.equal(
+      findLatestGreenMainSha(
+        { repo: REPO, workflow: 'ci.yml', ancestor: 'HEAD', checkName: 'kwf/ci' },
+        { ghApi: emptyLegacy, isAncestor: () => true, listCommits: () => [newer] }
+      ),
+      '',
+      `Check Suite head_branch ${JSON.stringify(head_branch)} must not select a commit`
+    );
+  }
+
+  const noSuiteGh = fakeGh({
+    workflowRuns: [legacyRun(legacy)],
+    checkRunsBySha: {
+      [newer]: [checkRun({ check_suite: undefined, check_suite_id: null })],
+    },
+  });
+  assert.equal(
+    findLatestGreenMainSha(
+      { repo: REPO, workflow: 'ci.yml', ancestor: 'HEAD', checkName: 'kwf/ci' },
+      { ghApi: noSuiteGh, isAncestor: () => true, listCommits: () => [newer, legacy] }
+    ),
+    legacy,
+    'a Check Run without a positive check_suite_id must not validate the commit'
+  );
+  assert.equal(
+    noSuiteGh.calls.some(path => path.includes('/check-suites/')),
+    false,
+    'a missing check_suite_id makes no Check Suite lookup'
+  );
+});
+
+test('fails closed when the Check Suite lookup fails or is malformed', () => {
+  const newer = sha(3);
+  const failingGh = fakeGh({
+    workflowRuns: [],
+    checkRunsBySha: { [newer]: [checkRun()] },
+    checkSuitesById: () => {
+      throw new Error('HTTP 502: bad gateway');
+    },
+  });
+  assert.throws(
+    () =>
+      findLatestGreenMainSha(
+        { repo: REPO, workflow: 'ci.yml', ancestor: 'HEAD', checkName: 'kwf/ci' },
+        { ghApi: failingGh, isAncestor: () => true, listCommits: () => [newer] }
+      ),
+    /HTTP 502/
+  );
+
+  const malformedGh = fakeGh({
+    workflowRuns: [],
+    checkRunsBySha: { [newer]: [checkRun()] },
+    checkSuitesById: () => null,
+  });
+  assert.throws(
+    () =>
+      findLatestGreenMainSha(
+        { repo: REPO, workflow: 'ci.yml', ancestor: 'HEAD', checkName: 'kwf/ci' },
+        { ghApi: malformedGh, isAncestor: () => true, listCommits: () => [newer] }
+      ),
+    /Invalid check-suite response/
+  );
 });
 
 test('falls back cleanly to the latest green legacy ci.yml push run', () => {
@@ -213,7 +361,11 @@ test('exact-sha selection checks the native Check Run first and falls back to he
     'a trusted Check Run of the exact commit is accepted'
   );
   assert.deepEqual(trustedAncestors, [[target, 'HEAD']]);
-  assert.deepEqual(trustedGh.calls, [checkRunPath], 'native Check Run is the single lookup');
+  assert.deepEqual(
+    trustedGh.calls,
+    [checkRunPath, `repos/${REPO}/check-suites/1001`],
+    'the native Check Run is read first, then its Check Suite provenance'
+  );
 
   const legacyGh = fakeGh({
     workflowRuns: [legacyRun(target)],
@@ -405,9 +557,18 @@ test('hasTrustedNativeCheckSuccess checks the exact name, state, and app id', ()
     checkRun({ conclusion: 'skipped' }),
     checkRun({ conclusion: 'cancelled' }),
     checkRun({ name: 'kwf/kilo-app-ci' }),
+    checkRun({ pull_requests: [{ id: 1, number: 2 }] }),
+    checkRun({ pull_requests: undefined, pull_request_count: 1 }),
   ]) {
     assert.equal(hasTrustedNativeCheckSuccess({ check_runs: [run] }, 'kwf/ci'), false);
   }
+  assert.equal(
+    hasTrustedNativeCheckSuccess(
+      { check_runs: [checkRun({ pull_requests: undefined, pull_request_count: 0 })] },
+      'kwf/ci'
+    ),
+    true
+  );
   assert.throws(() => hasTrustedNativeCheckSuccess({}, 'kwf/ci'), /Invalid check-runs response/);
 });
 
@@ -526,7 +687,7 @@ test('the exported jq filters project raw workflow-run and check-run payloads', 
           name: 'Kilo KWF Publisher',
           owner: { login: 'Kilo-Org' },
         },
-        check_suite: { id: 1 },
+        check_suite: { id: 1001 },
         output: { title: 'ok', summary: 'ok' },
       },
       {
@@ -535,6 +696,8 @@ test('the exported jq filters project raw workflow-run and check-run payloads', 
         status: 'in_progress',
         conclusion: null,
         app: { id: 15368, slug: 'github-actions', name: 'GitHub Actions' },
+        pull_requests: [{ id: 77, number: 12 }],
+        check_suite: { id: 2002 },
       },
       {
         id: 7003,
@@ -558,12 +721,57 @@ test('the exported jq filters project raw workflow-run and check-run payloads', 
         status: 'completed',
         conclusion: 'success',
         app: { id: KWF_PUBLISHER_APP_ID },
+        pull_requests: [],
+        check_suite_id: 1001,
       },
-      { name: 'kwf/ci', status: 'in_progress', conclusion: null, app: { id: 15368 } },
-      { name: 'other', status: 'completed', conclusion: 'success', app: { id: null } },
+      {
+        name: 'kwf/ci',
+        status: 'in_progress',
+        conclusion: null,
+        app: { id: 15368 },
+        pull_requests: [{ id: 77, number: 12 }],
+        check_suite_id: 2002,
+      },
+      {
+        name: 'other',
+        status: 'completed',
+        conclusion: 'success',
+        app: { id: null },
+        pull_requests: [],
+        check_suite_id: null,
+      },
     ],
   });
   assert.equal(hasTrustedNativeCheckSuccess(checkProjected, 'kwf/ci'), true);
+
+  const rawCheckSuite = {
+    id: 1001,
+    head_branch: 'main',
+    head_sha: sha(2),
+    status: 'completed',
+    conclusion: 'success',
+    before: sha(1),
+    after: sha(2),
+    app: { id: KWF_PUBLISHER_APP_ID, slug: 'kilo-kwf-publisher' },
+    pull_requests: [],
+    created_at: '2026-01-01T00:00:00Z',
+    updated_at: '2026-01-01T00:01:00Z',
+    repository: { full_name: REPO },
+  };
+  const suiteProjected = JSON.parse(
+    execFileSync('jq', [CHECK_SUITE_JQ], {
+      input: JSON.stringify(rawCheckSuite),
+      encoding: 'utf8',
+    })
+  );
+  assert.deepEqual(suiteProjected, { id: 1001, head_branch: 'main' });
+  const nonMainSuite = JSON.parse(
+    execFileSync('jq', [CHECK_SUITE_JQ], {
+      input: JSON.stringify({ ...rawCheckSuite, id: 1002, head_branch: null }),
+      encoding: 'utf8',
+    })
+  );
+  assert.deepEqual(nonMainSuite, { id: 1002, head_branch: null });
 });
 
 test('the CLI runs the exported jq filters end to end on raw GitHub payloads', () => {
@@ -572,6 +780,7 @@ test('the CLI runs the exported jq filters end to end on raw GitHub payloads', (
   mkdirSync(bin, { recursive: true });
   const workflowPayloadPath = join(workspace, 'workflow-runs.json');
   const checkPayloadPath = join(workspace, 'check-runs.json');
+  const suitePayloadPath = join(workspace, 'check-suite.json');
   const argsPath = join(workspace, 'args');
   const script = fileURLToPath(new URL('./find-green-main-sha.mjs', import.meta.url));
   try {
@@ -625,6 +834,8 @@ test('the CLI runs the exported jq filters end to end on raw GitHub payloads', (
             status: 'completed',
             conclusion: 'success',
             app: { id: 15368, slug: 'github-actions', name: 'GitHub Actions' },
+            pull_requests: [],
+            check_suite: { id: 8 },
             output: { title: 'forged' },
           },
           {
@@ -637,6 +848,7 @@ test('the CLI runs the exported jq filters end to end on raw GitHub payloads', (
               slug: 'kilo-kwf-publisher',
               name: 'Kilo KWF Publisher',
             },
+            pull_requests: [],
             check_suite: { id: 7 },
             output: { title: 'ok' },
           },
@@ -644,9 +856,22 @@ test('the CLI runs the exported jq filters end to end on raw GitHub payloads', (
       })
     );
     writeFileSync(
+      suitePayloadPath,
+      JSON.stringify({
+        id: 7,
+        head_branch: 'main',
+        head_sha: target,
+        status: 'completed',
+        conclusion: 'success',
+        app: { id: KWF_PUBLISHER_APP_ID, slug: 'kilo-kwf-publisher' },
+        pull_requests: [],
+        repository: { full_name: REPO },
+      })
+    );
+    writeFileSync(
       join(bin, 'gh'),
       `#!/bin/sh
-printf '%s\\n' "$*" > "$GH_ARGS"
+printf '%s\\n' "$*" >> "$GH_ARGS"
 jq_expr=""
 previous=""
 for arg in "$@"; do
@@ -655,6 +880,7 @@ for arg in "$@"; do
 done
 case "$2" in
   *"/check-runs?"*) payload="$GH_CHECK_PAYLOAD" ;;
+  *"/check-suites/"*) payload="$GH_CHECK_SUITE_PAYLOAD" ;;
   *) payload="$GH_WORKFLOW_PAYLOAD" ;;
 esac
 if [ "\${GH_STUB_JQ:-}" = "1" ] && [ -n "$jq_expr" ]; then
@@ -665,8 +891,9 @@ fi
 `,
       { mode: 0o755 }
     );
-    const runCli = args =>
-      spawnSync(process.execPath, [script, ...args], {
+    const runCli = args => {
+      writeFileSync(argsPath, '');
+      return spawnSync(process.execPath, [script, ...args], {
         encoding: 'utf8',
         env: {
           ...process.env,
@@ -674,14 +901,18 @@ fi
           GH_ARGS: argsPath,
           GH_WORKFLOW_PAYLOAD: workflowPayloadPath,
           GH_CHECK_PAYLOAD: checkPayloadPath,
+          GH_CHECK_SUITE_PAYLOAD: suitePayloadPath,
           GH_STUB_JQ: '1',
         },
       });
+    };
 
     const runsResult = runCli(['--repo', REPO, '--workflow', 'ci.yml']);
     assert.equal(runsResult.status, 0, runsResult.stderr);
     assert.equal(runsResult.stdout, `${green}\n`);
-    assert.match(readFileSync(argsPath, 'utf8'), /--jq \{workflow_runs:/);
+    const runsCalls = readFileSync(argsPath, 'utf8').trim().split('\n');
+    assert.equal(runsCalls.length, 1);
+    assert.match(runsCalls[0], /--jq \{workflow_runs:/);
 
     const checkResult = runCli([
       '--repo',
@@ -695,9 +926,11 @@ fi
     ]);
     assert.equal(checkResult.status, 0, checkResult.stderr);
     assert.equal(checkResult.stdout, `${target}\n`);
-    const checkArgs = readFileSync(argsPath, 'utf8');
-    assert.match(checkArgs, /commits\/[0-9a-f]{40}\/check-runs\?check_name=kwf%2Fci/);
-    assert.match(checkArgs, /--jq \{check_runs:/);
+    const checkCalls = readFileSync(argsPath, 'utf8').trim().split('\n');
+    assert.equal(checkCalls.length, 2);
+    assert.match(checkCalls[0], /commits\/[0-9a-f]{40}\/check-runs\?check_name=kwf%2Fci/);
+    assert.match(checkCalls[0], /--jq \{check_runs:/);
+    assert.ok(checkCalls[1].endsWith(`check-suites/7 --jq ${CHECK_SUITE_JQ}`), checkCalls[1]);
   } finally {
     rmSync(workspace, { recursive: true, force: true });
   }

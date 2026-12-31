@@ -13,7 +13,8 @@ const MAX_GH_BUFFER = 64 * 1024 * 1024;
 export const WORKFLOW_RUNS_JQ =
   '{workflow_runs: [.workflow_runs[] | {head_branch, event, status, conclusion, head_sha, created_at}]}';
 export const CHECK_RUNS_JQ =
-  '{check_runs: [.check_runs[] | {name, status, conclusion, app: {id: .app.id}}]}';
+  '{check_runs: [.check_runs[] | {name, status, conclusion, app: {id: .app.id}, pull_requests: (.pull_requests // []), check_suite_id: (.check_suite.id // null)}]}';
+export const CHECK_SUITE_JQ = '{id, head_branch}';
 
 export function parseArgs(argv = process.argv.slice(2), env = process.env) {
   const options = {
@@ -84,19 +85,51 @@ export function parseArgs(argv = process.argv.slice(2), env = process.env) {
   return options;
 }
 
-export function hasTrustedNativeCheckSuccess(response, checkName) {
+function isTrustedNativeCheckRun(run, checkName) {
+  if (run === null || typeof run !== 'object') return false;
+  const noPullRequests = Array.isArray(run.pull_requests)
+    ? run.pull_requests.length === 0
+    : run.pull_request_count === 0;
+  return (
+    run.name === checkName &&
+    run.status === 'completed' &&
+    run.conclusion === 'success' &&
+    run.app?.id === KWF_PUBLISHER_APP_ID &&
+    noPullRequests
+  );
+}
+
+function trustedNativeCheckRuns(response, checkName) {
   if (!response || typeof response !== 'object' || !Array.isArray(response.check_runs)) {
     throw new Error('Invalid check-runs response: expected a check_runs array');
   }
-  return response.check_runs.some(
-    run =>
-      run !== null &&
-      typeof run === 'object' &&
-      run.name === checkName &&
-      run.status === 'completed' &&
-      run.conclusion === 'success' &&
-      run.app?.id === KWF_PUBLISHER_APP_ID
-  );
+  return response.check_runs.filter(run => isTrustedNativeCheckRun(run, checkName));
+}
+
+export function hasTrustedNativeCheckSuccess(response, checkName) {
+  return trustedNativeCheckRuns(response, checkName).length > 0;
+}
+
+function checkSuiteIdForRun(run) {
+  const suiteId = run?.check_suite_id ?? run?.check_suite?.id;
+  return Number.isSafeInteger(suiteId) && suiteId > 0 ? suiteId : null;
+}
+
+function parseCheckSuite(response, suiteId) {
+  if (!response || typeof response !== 'object' || Array.isArray(response)) {
+    throw new Error(`Invalid check-suite response for ${suiteId}: expected an object`);
+  }
+  return response;
+}
+
+function hasTrustedMainPushCheckRun(response, { repo, checkName, ghApi }) {
+  for (const run of trustedNativeCheckRuns(response, checkName)) {
+    const suiteId = checkSuiteIdForRun(run);
+    if (suiteId === null) continue;
+    const suite = parseCheckSuite(ghApi(checkSuitePath(repo, suiteId)), suiteId);
+    if (suite.head_branch === 'main') return true;
+  }
+  return false;
 }
 
 function errorDetail(error) {
@@ -110,6 +143,7 @@ function errorDetail(error) {
 function jqForPath(path) {
   if (/\/actions\/workflows\/[^/]+\/runs\?/.test(path)) return WORKFLOW_RUNS_JQ;
   if (/\/commits\/[0-9a-f]{40}\/check-runs\?/.test(path)) return CHECK_RUNS_JQ;
+  if (/\/check-suites\/\d+$/.test(path)) return CHECK_SUITE_JQ;
   throw new Error(`Unsupported GitHub API path: ${path}`);
 }
 
@@ -171,6 +205,10 @@ function exactWorkflowRunsPath(repo, workflow, sha) {
 
 function checkRunsPath(repo, sha, checkName) {
   return `repos/${repo}/commits/${sha}/check-runs?check_name=${encodeURIComponent(checkName)}&per_page=100`;
+}
+
+function checkSuitePath(repo, suiteId) {
+  return `repos/${repo}/check-suites/${suiteId}`;
 }
 
 function parseWorkflowRuns(response, workflow) {
@@ -235,7 +273,7 @@ export function findLatestGreenMainSha(options, deps = {}) {
     if (ancestor && !isAncestor(exactSha, ancestor)) return '';
     if (checkName) {
       const response = ghApi(checkRunsPath(repo, exactSha, checkName));
-      if (hasTrustedNativeCheckSuccess(response, checkName)) return exactSha;
+      if (hasTrustedMainPushCheckRun(response, { repo, checkName, ghApi })) return exactSha;
     }
     return findExactLegacyGreenMainSha({ repo, workflow, exactSha }, { ghApi });
   }
@@ -252,7 +290,7 @@ export function findLatestGreenMainSha(options, deps = {}) {
   for (const sha of commits) {
     if (sha === legacySha) return legacySha;
     const response = ghApi(checkRunsPath(repo, sha, checkName));
-    if (hasTrustedNativeCheckSuccess(response, checkName)) return sha;
+    if (hasTrustedMainPushCheckRun(response, { repo, checkName, ghApi })) return sha;
   }
   return legacySha;
 }

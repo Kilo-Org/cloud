@@ -75,6 +75,7 @@ export function EditProfileDialog({
 }: EditProfileDialogProps) {
   const trpc = useTRPC();
   const normalizedImageUrl = normalizeImageUrl(imageUrl);
+  const openerRef = useRef<HTMLElement | null>(null);
   const fileInputRef = useRef<HTMLInputElement | null>(null);
   const wasOpenRef = useRef(false);
   const prevImageUrlRef = useRef<string | null>(normalizedImageUrl);
@@ -267,7 +268,20 @@ export function EditProfileDialog({
 
   return (
     <Dialog open={open} onOpenChange={handleOpenChange}>
-      <DialogContent>
+      <DialogContent
+        onOpenAutoFocus={() => {
+          if (document.activeElement instanceof HTMLElement) {
+            openerRef.current = document.activeElement;
+          }
+        }}
+        onCloseAutoFocus={event => {
+          const opener = openerRef.current;
+          openerRef.current = null;
+          if (!opener?.isConnected || opener === document.body) return;
+          event.preventDefault();
+          opener.focus();
+        }}
+      >
         <DialogHeader>
           <DialogTitle>Edit Profile</DialogTitle>
         </DialogHeader>

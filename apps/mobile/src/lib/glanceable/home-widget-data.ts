@@ -361,6 +361,24 @@ export function getHomeWidgetDataForSnapshot(snapshot: GlanceableAgentsSnapshot)
 }
 
 /**
+ * Native Home refreshes are built by the server at revision 1 while local
+ * publisher frames advance a monotonic device revision, so revisions are not
+ * comparable across the two writers. Decide staleness on `updatedAt` first and
+ * fall back to the revision/timestamp rules only for an exact timestamp tie.
+ */
+function shouldDiscardPersistedSnapshot(
+  incoming: GlanceableAgentsSnapshot,
+  current: GlanceableAgentsSnapshot
+): boolean {
+  const incomingAt = parseTimestamp(incoming.updatedAt).getTime();
+  const currentAt = parseTimestamp(current.updatedAt).getTime();
+  if (Number.isFinite(incomingAt) && Number.isFinite(currentAt) && incomingAt !== currentAt) {
+    return incomingAt < currentAt;
+  }
+  return shouldDiscardGlanceableRevision(incoming, current);
+}
+
+/**
  * Mirror a generic glanceable snapshot into the canonical Home record. A
  * Home-shaped snapshot updates the Home snapshot, while a non-Home status
  * (waiting, stale, expired) keeps the retained Home record and stores the
@@ -390,7 +408,7 @@ export function persistGlanceableSnapshot(snapshot: GlanceableAgentsSnapshot): v
     if (
       sameScope &&
       lastData !== null &&
-      shouldDiscardGlanceableRevision(snapshot, lastData.snapshot)
+      shouldDiscardPersistedSnapshot(snapshot, lastData.snapshot)
     ) {
       // A stale generic replay must not replace a newer Home record recorded by
       // a native refresh the persist sink never saw.
@@ -408,7 +426,7 @@ export function persistGlanceableSnapshot(snapshot: GlanceableAgentsSnapshot): v
   }
   if (
     lastData.snapshot.scopeKey === snapshot.scopeKey &&
-    shouldDiscardGlanceableRevision(snapshot, lastData.snapshot)
+    shouldDiscardPersistedSnapshot(snapshot, lastData.snapshot)
   ) {
     // Keep the newer retained Home snapshot rather than attaching an older
     // generic frame that the next restore would prefer.

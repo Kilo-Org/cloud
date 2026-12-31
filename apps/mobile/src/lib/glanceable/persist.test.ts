@@ -1021,11 +1021,47 @@ describe('mirror writes', () => {
       now: NOW + 1_000,
     });
     rememberHomeWidgetData({ snapshot: newer, details });
-    const stale = snapshotFor([{ status: 'idle' }]);
+    // A local replay carries a higher device revision than the server-built
+    // Home record (revision 1) even though its updatedAt is older.
+    const stale = buildGlanceableSnapshot({
+      sessions: [{ status: 'idle' }],
+      userId: 'u1',
+      organizationId: null,
+      now: NOW,
+      previousRevision: 1,
+    });
 
     persistGlanceableSink.publish(stale);
     await _flushGlanceableMirrorForTests();
 
+    expect(stale.revision).toBeGreaterThan(newer.revision);
+    expect(JSON.parse(store.get(HOME_WIDGET_DATA_KEY) ?? 'null')).toEqual({
+      snapshot: newer,
+      details,
+    });
+  });
+
+  it('ignores a stale non-Home replay against a newer server-built Home record', async () => {
+    const newer = buildGlanceableSnapshot({
+      sessions: [{ status: 'busy' }],
+      userId: 'u1',
+      organizationId: null,
+      now: NOW + 1_000,
+    });
+    rememberHomeWidgetData({ snapshot: newer, details });
+    const stale = buildGlanceableSnapshot({
+      sessions: [{ status: 'busy' }],
+      userId: 'u1',
+      organizationId: null,
+      now: NOW,
+      previousRevision: 1,
+      status: 'stale',
+    });
+
+    persistGlanceableSink.publish(stale);
+    await _flushGlanceableMirrorForTests();
+
+    expect(stale.revision).toBeGreaterThan(newer.revision);
     expect(JSON.parse(store.get(HOME_WIDGET_DATA_KEY) ?? 'null')).toEqual({
       snapshot: newer,
       details,

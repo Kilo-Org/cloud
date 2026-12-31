@@ -18,6 +18,10 @@ import type {
   PrivilegedActionClass,
   PrivilegedTarget,
 } from '@kilocode/web-shared/lib/admin/privileged-access';
+import {
+  hashInternalReadProxyMintParams,
+  type InternalReadProxyMintBindingInput,
+} from '@kilocode/sts-contracts';
 import { derivedTargetForAdminProcedure } from '@kilocode/web-shared/lib/admin/privileged-inventory';
 import { hashStepUpBinding, hashWebSessionId } from '@kilocode/web-shared/lib/admin/step-up-store';
 import { db } from '@kilocode/web-shared/lib/drizzle';
@@ -122,20 +126,27 @@ describe.each([
 });
 
 describe('admin.readProxy.mintToken operation proof', () => {
-  it('binds allowedGrants by canonical digest and rejects mixed scopes', () => {
+  it('binds allowedGrants by canonical digest and rejects mixed scopes', async () => {
     const target = derivedTargetForAdminProcedure('admin.readProxy.mintToken');
     expect(target).not.toBeNull();
     const id = target!.id;
-    const grants = [
+    const grants: NonNullable<InternalReadProxyMintBindingInput['allowedGrants']> = [
       { bucket: 'kilocode-sessions', prefixes: ['org-2/', 'org-1/'] },
       { bucket: 'cloud-agent-runtime', prefixes: ['sessions/'] },
     ];
-    const reordered = [
+    const reordered: NonNullable<InternalReadProxyMintBindingInput['allowedGrants']> = [
       { bucket: 'cloud-agent-runtime', prefixes: ['sessions/', 'sessions/'] },
       { bucket: 'kilocode-sessions', prefixes: ['org-1/', 'org-2/'] },
     ];
     const grantsId = id({ service: 'r2', ttlDays: 7, allowedGrants: grants });
     expect(grantsId).toMatch(/^r2:grants:[0-9a-f]{64};ttl=7d$/);
+    expect(grantsId).toBe(
+      `r2:grants:${await hashInternalReadProxyMintParams({
+        service: 'r2',
+        ttlDays: 7,
+        allowedGrants: grants,
+      })};ttl=7d`
+    );
     expect(id({ service: 'r2', ttlDays: 7, allowedGrants: reordered })).toBe(grantsId);
     expect(id({ service: 'r2', ttlDays: 30, allowedGrants: grants })).not.toBe(grantsId);
     expect(id({ service: 'r2', ttlDays: 7, allowedBuckets: ['cloud-agent-runtime'] })).toBe(

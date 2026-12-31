@@ -234,16 +234,18 @@ export type InternalReadProxyMintBindingInput = {
 const MINT_BINDING_ENCODER = new TextEncoder();
 
 /**
- * Canonical SHA-256 lowercase-hex digest of the privilege-bearing parameters of one
- * internal-read-proxy mint request (`service`, `ttlDays`, `allowedBuckets`, `allowedGrants`).
- * Both Web (when requesting a bound staff token from UTS) and `internal-read-proxy` (when
- * verifying the token against the parsed mint body) compute this digest so the JWT claim stays
- * O(1) even for max-size R2 grant sets while binding every bucket and prefix exactly.
+ * Canonical JSON encoding of the privilege-bearing parameters of one internal-read-proxy mint
+ * request (`service`, `ttlDays`, `allowedBuckets`, `allowedGrants`). This is the single source of
+ * truth for mint parameter identity; both the UTS decision binding digest and the Web admin
+ * step-up target id derive from it.
  */
-export async function hashInternalReadProxyMintParams(
-  input: InternalReadProxyMintBindingInput
-): Promise<string> {
-  const canonical = JSON.stringify({
+export function canonicalInternalReadProxyMintParamsJson(input: {
+  service: string;
+  ttlDays?: number | undefined;
+  allowedBuckets?: readonly string[] | undefined;
+  allowedGrants?: readonly { bucket: string; prefixes: readonly string[] }[] | undefined;
+}): string {
+  return JSON.stringify({
     v: 1,
     service: input.service,
     ttlDays: input.ttlDays ?? INTERNAL_READ_PROXY_DEFAULT_TTL_DAYS,
@@ -259,6 +261,19 @@ export async function hashInternalReadProxyMintParams(
             }))
             .sort((a, b) => (a.bucket < b.bucket ? -1 : a.bucket > b.bucket ? 1 : 0)),
   });
+}
+
+/**
+ * Canonical SHA-256 lowercase-hex digest of the privilege-bearing parameters of one
+ * internal-read-proxy mint request (`service`, `ttlDays`, `allowedBuckets`, `allowedGrants`).
+ * Both Web (when requesting a bound staff token from UTS) and `internal-read-proxy` (when
+ * verifying the token against the parsed mint body) compute this digest so the JWT claim stays
+ * O(1) even for max-size R2 grant sets while binding every bucket and prefix exactly.
+ */
+export async function hashInternalReadProxyMintParams(
+  input: InternalReadProxyMintBindingInput
+): Promise<string> {
+  const canonical = canonicalInternalReadProxyMintParamsJson(input);
   const digest = new Uint8Array(
     await crypto.subtle.digest('SHA-256', MINT_BINDING_ENCODER.encode(canonical))
   );

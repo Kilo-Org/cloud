@@ -1,5 +1,8 @@
 import { createHash } from 'node:crypto';
-import { INTERNAL_READ_PROXY_DEFAULT_TTL_DAYS } from '@kilocode/sts-contracts';
+import {
+  INTERNAL_READ_PROXY_DEFAULT_TTL_DAYS,
+  canonicalInternalReadProxyMintParamsJson,
+} from '@kilocode/sts-contracts';
 import type { AdminActionAuditAction } from '@kilocode/db/schema-types';
 import type {
   AdminAccessSurface,
@@ -1870,7 +1873,6 @@ function readProxyMintScope(input: unknown): string | null {
   const lifetime = `;ttl=${ttlDays}d`;
   if (grants !== undefined) {
     if (!Array.isArray(grants) || grants.length === 0) return null;
-    const canonical: { bucket: string; prefixes: string[] }[] = [];
     const seen = new Set<string>();
     for (const grant of grants) {
       if (typeof grant !== 'object' || grant === null || Array.isArray(grant)) return null;
@@ -1879,13 +1881,18 @@ function readProxyMintScope(input: unknown): string | null {
       if (!Array.isArray(prefixes) || prefixes.length === 0) return null;
       if (prefixes.some(prefix => typeof prefix !== 'string')) return null;
       seen.add(bucket);
-      canonical.push({
-        bucket,
-        prefixes: [...new Set(prefixes as string[])].sort(),
-      });
     }
-    canonical.sort((a, b) => (a.bucket < b.bucket ? -1 : a.bucket > b.bucket ? 1 : 0));
-    const digest = createHash('sha256').update(JSON.stringify(canonical)).digest('hex');
+    // Derive the digest from the same canonical mint parameters UTS binds, so the proof target
+    // and the decision binding cannot drift.
+    const digest = createHash('sha256')
+      .update(
+        canonicalInternalReadProxyMintParamsJson({
+          service,
+          ttlDays,
+          allowedGrants: grants as { bucket: string; prefixes: string[] }[],
+        })
+      )
+      .digest('hex');
     return `${service}:grants:${digest}${lifetime}`;
   }
   if (buckets === undefined) return `${service}${lifetime}`;

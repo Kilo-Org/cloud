@@ -177,42 +177,127 @@ export function resolveVoiceInputLanguageSelection(
   return tag === null ? { status: 'automatic' } : { status: 'language', tag };
 }
 
-let cachedVoiceRecognitionLocales: {
+export type VoiceRecognitionLocales = {
   locales: readonly string[];
   installedLocales: readonly string[];
-} | null = null;
+};
 
-async function fetchVoiceRecognitionLocales(): Promise<{
-  locales: readonly string[];
-  installedLocales: readonly string[];
-} | null> {
-  if (cachedVoiceRecognitionLocales) {
-    return cachedVoiceRecognitionLocales;
+type Snapshot = { languages: string[]; isLoading: boolean; isError: boolean };
+
+// Mounted consumers share one probe result; subscriber state is dropped when
+// the last consumer unmounts, while successful probes stay cached.
+const INITIAL: Snapshot = { languages: [], isLoading: true, isError: false };
+
+let cachedVoiceRecognitionLocales: VoiceRecognitionLocales | null = null;
+let inFlightVoiceRecognitionLocales: Promise<VoiceRecognitionLocales | null> | null = null;
+let localesGeneration = 0;
+
+let snapshot = INITIAL;
+const listeners = new Set<() => void>();
+let subscriberLoadToken = 0;
+
+function setSnapshot(next: Snapshot): void {
+  if (
+    next.languages === snapshot.languages &&
+    next.isLoading === snapshot.isLoading &&
+    next.isError === snapshot.isError
+  ) {
+    return;
   }
+  snapshot = next;
+  for (const listener of listeners) {
+    listener();
+  }
+}
+
+async function requestSupportedLocales(): Promise<VoiceRecognitionLocales | null> {
   try {
-    const result = await ExpoSpeechRecognitionModule.getSupportedLocales({});
-    cachedVoiceRecognitionLocales = {
-      locales: result.locales,
-      installedLocales: result.installedLocales,
-    };
-    return cachedVoiceRecognitionLocales;
+    return await ExpoSpeechRecognitionModule.getSupportedLocales({});
   } catch {
     return null;
   }
 }
 
+function probeVoiceRecognitionLocales(): Promise<VoiceRecognitionLocales | null> {
+  if (cachedVoiceRecognitionLocales) {
+    return Promise.resolve(cachedVoiceRecognitionLocales);
+  }
+  if (inFlightVoiceRecognitionLocales) {
+    return inFlightVoiceRecognitionLocales;
+  }
+  const generation = localesGeneration;
+  const wrapped = (async (): Promise<VoiceRecognitionLocales | null> => {
+    const result = await requestSupportedLocales();
+    if (generation !== localesGeneration) {
+      return null;
+    }
+    inFlightVoiceRecognitionLocales = null;
+    if (result === null) {
+      return null;
+    }
+    cachedVoiceRecognitionLocales = {
+      locales: result.locales,
+      installedLocales: result.installedLocales,
+    };
+    return cachedVoiceRecognitionLocales;
+  })();
+  inFlightVoiceRecognitionLocales = wrapped;
+  return wrapped;
+}
+
 /**
- * The recognition service's supported and installed locale lists, memoized for
- * the session by `fetchVoiceRecognitionLocales`. `null` means the service call
- * failed (never cached, so a later call retries); a successful call that
- * reports zero locales is a real "no languages" answer, not an error.
+ * Memoized for the session; `null` means the call failed (never cached), while
+ * zero locales is a successful "no languages" answer.
  */
-export async function getVoiceRecognitionLocales(): Promise<{
-  locales: readonly string[];
-  installedLocales: readonly string[];
-} | null> {
-  const result = await fetchVoiceRecognitionLocales();
-  return result;
+export function getVoiceRecognitionLocales(): Promise<VoiceRecognitionLocales | null> {
+  return probeVoiceRecognitionLocales();
+}
+
+function startSubscriberLoad(): void {
+  subscriberLoadToken += 1;
+  const token = subscriberLoadToken;
+  setSnapshot({ ...snapshot, isLoading: true, isError: false });
+
+  void (async () => {
+    const result = await probeVoiceRecognitionLocales();
+    if (token !== subscriberLoadToken) {
+      return;
+    }
+    setSnapshot(
+      result === null
+        ? { languages: [], isLoading: false, isError: true }
+        : { languages: [...result.locales], isLoading: false, isError: false }
+    );
+  })();
+}
+
+export function ensureVoiceRecognitionLanguagesLoaded(): void {
+  // The initial snapshot is loading; a failed probe is retried when another
+  // consumer mounts; a successful answer (even an empty one) is shared.
+  if (snapshot.isLoading || snapshot.isError) {
+    startSubscriberLoad();
+  }
+}
+
+export function subscribeVoiceRecognitionLanguages(listener: () => void): () => void {
+  listeners.add(listener);
+  return () => {
+    listeners.delete(listener);
+    if (listeners.size === 0) {
+      subscriberLoadToken += 1;
+      snapshot = INITIAL;
+    }
+  };
+}
+
+export function getVoiceRecognitionLanguagesSnapshot(): Snapshot {
+  return snapshot;
+}
+
+export function refetchVoiceRecognitionLanguages(): void {
+  if (listeners.size > 0) {
+    invalidateVoiceRecognitionLocalesCache();
+  }
 }
 
 /**
@@ -238,7 +323,7 @@ export async function resolveVoiceInputStartLanguageTag(appLanguage: string): Pr
     ? [appLanguage, ...matchingDeviceTags]
     : [...matchingDeviceTags, appLanguage];
 
-  const supported = await fetchVoiceRecognitionLocales();
+  const supported = await probeVoiceRecognitionLocales();
   if (!supported || supported.locales.length === 0) {
     return appLanguage;
   }
@@ -300,7 +385,7 @@ export async function resolveVoiceInputSessionLanguageTag(
  * the previous on-device behavior rather than blocking a start that may work.
  */
 export async function isVoiceInputLanguageInstalledOnDevice(languageTag: string): Promise<boolean> {
-  const data = await fetchVoiceRecognitionLocales();
+  const data = await probeVoiceRecognitionLocales();
   if (!data || pickSupportedVoiceInputLanguageTag([languageTag], data.locales) === null) {
     return true;
   }
@@ -353,11 +438,25 @@ export function voiceInputLanguageLocalizedName(
  * model download: without it a successful download would stay invisible to
  * the gate for the rest of the session.
  */
-export function invalidateVoiceRecognitionLocalesCache(): void {
+function resetProbeState(): void {
+  localesGeneration += 1;
   cachedVoiceRecognitionLocales = null;
+  inFlightVoiceRecognitionLocales = null;
+  subscriberLoadToken += 1;
+}
+
+export function invalidateVoiceRecognitionLocalesCache(): void {
+  resetProbeState();
+  if (listeners.size > 0) {
+    startSubscriberLoad();
+  } else {
+    snapshot = INITIAL;
+  }
 }
 
 /** Clear the session-level supported-locale cache. For tests only. */
 export function __resetVoiceInputLanguageTagCacheForTests(): void {
-  invalidateVoiceRecognitionLocalesCache();
+  resetProbeState();
+  snapshot = INITIAL;
+  listeners.clear();
 }

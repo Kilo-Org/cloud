@@ -1,9 +1,17 @@
-/* eslint-disable import/no-nodejs-modules -- Reads the installed package and archive manifests. */
-import { execFileSync } from 'node:child_process';
-import { existsSync, mkdirSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from 'node:fs';
+/* eslint-disable import/no-nodejs-modules, max-lines -- Reads installed package manifests and verifies the packaging configuration end to end. */
+import {
+  cpSync,
+  existsSync,
+  mkdirSync,
+  mkdtempSync,
+  readFileSync,
+  rmSync,
+  symlinkSync,
+  writeFileSync,
+} from 'node:fs';
 import { createRequire } from 'node:module';
 import { tmpdir } from 'node:os';
-import { basename, dirname, join, resolve } from 'node:path';
+import { basename, dirname, join, relative, resolve, sep } from 'node:path';
 import { describe, expect, it } from 'vitest';
 import { zip as wxtZip } from 'wxt';
 
@@ -90,13 +98,32 @@ function declaresViteMajor(peerRange: string, major: number): boolean {
     .some(alternative => new RegExp(`^(?:\\^|~|>=)?${major}\\.`).test(alternative));
 }
 
+// ZIP end-of-central-directory and central-directory entry signatures.
+const END_OF_CENTRAL_DIRECTORY_SIGNATURE = 101_010_256;
+const CENTRAL_DIRECTORY_ENTRY_SIGNATURE = 33_639_248;
+
 function listArchiveEntries(zipPath: string): string[] {
-  return execFileSync('unzip', ['-Z1', zipPath], {
-    encoding: 'utf8',
-    maxBuffer: 16 * 1024 * 1024,
-  })
-    .split('\n')
-    .filter(Boolean);
+  const archive = readFileSync(zipPath);
+  let end = archive.length - 22;
+  const minEnd = Math.max(0, end - 65_535);
+  while (end >= minEnd && archive.readUInt32LE(end) !== END_OF_CENTRAL_DIRECTORY_SIGNATURE) {
+    end -= 1;
+  }
+  if (end < minEnd) {
+    throw new TypeError(`Archive has no central directory: ${zipPath}`);
+  }
+  const names: string[] = [];
+  let offset = archive.readUInt32LE(end + 16);
+  for (let count = archive.readUInt16LE(end + 10); count > 0; count -= 1) {
+    if (archive.readUInt32LE(offset) !== CENTRAL_DIRECTORY_ENTRY_SIGNATURE) {
+      throw new TypeError(`Archive has an invalid central directory entry: ${zipPath}`);
+    }
+    const nameLength = archive.readUInt16LE(offset + 28);
+    names.push(archive.toString('utf8', offset + 46, offset + 46 + nameLength));
+    offset +=
+      46 + nameLength + archive.readUInt16LE(offset + 30) + archive.readUInt16LE(offset + 32);
+  }
+  return names;
 }
 
 function loadTinyglobby(): Tinyglobby {
@@ -154,6 +181,27 @@ if (extensionName === undefined || extensionVersion === undefined) {
   throw new TypeError('Expected name and version in apps/extension/package.json');
 }
 
+const GENERATED_FIXTURE_ENTRIES = new Set([
+  'node_modules',
+  '.output',
+  '.output-e2e',
+  '.wxt',
+  'test-results',
+  'playwright-report',
+]);
+
+function copyExtensionFixture(): string {
+  const root = mkdtempSync(join(tmpdir(), 'wxt-extension-fixture-'));
+  cpSync(extensionDir, root, {
+    filter: source => {
+      const path = relative(extensionDir, source);
+      return path === '' || !GENERATED_FIXTURE_ENTRIES.has(path.split(sep)[0] ?? '');
+    },
+    recursive: true,
+  });
+  symlinkSync(join(extensionDir, 'node_modules'), join(root, 'node_modules'), 'dir');
+  return root;
+}
 /*
  * WXT must resolve to the pinned release and declare compatibility with the
  * pinned Vite major, otherwise the extension toolchain relies on an unpinned,
@@ -194,6 +242,7 @@ describe('wxt 0.21 archive configuration', () => {
     'packages the expected source and artifact archives without a mode suffix in %s mode',
     async mode => {
       const output = mkdtempSync(join(tmpdir(), 'wxt-zip-'));
+      const fixtureRoot = copyExtensionFixture();
       try {
         await withEnvironment(
           { NODE_ENV: 'production', VITE_POSTHOG_API_KEY: 'test-key' },
@@ -203,7 +252,7 @@ describe('wxt 0.21 archive configuration', () => {
               manifestVersion: 3,
               mode,
               outDir: output,
-              root: extensionDir,
+              root: fixtureRoot,
               zip: { sourcesRoot: repoRoot },
             });
             const artifactName = `${extensionName}-${extensionVersion}-firefox.zip`;
@@ -253,6 +302,7 @@ describe('wxt 0.21 archive configuration', () => {
           }
         );
       } finally {
+        rmSync(fixtureRoot, { force: true, recursive: true });
         rmSync(output, { force: true, recursive: true });
       }
     },

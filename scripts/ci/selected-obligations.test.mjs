@@ -66,7 +66,7 @@ function jobIf(text, job) {
 }
 
 function jobMatrixShards(text, job) {
-  const match = jobBlock(text, job).match(/^\s+shard: \[([0-9, ]+)\]/m);
+  const match = jobBlock(text, job).match(/^\s+shard:\s*\[([0-9, ]+)\]/m);
   assert.ok(match, `matrix shard list for ${job} not found`);
   return match[1].split(',').map(entry => Number(entry.trim()));
 }
@@ -2618,7 +2618,7 @@ test('mobile and extension selections absent emit every identity, including on m
   const doc = buildSelectedObligations(
     baseInput({ eventName: 'merge_group', mobile: undefined, extension: undefined })
   );
-  assert.equal(rowsByFamily(doc, 'mobile').length, 21);
+  assert.equal(rowsByFamily(doc, 'mobile').length, 29);
   assert.equal(rowsByFamily(doc, 'extension').length, 6);
 });
 
@@ -2634,7 +2634,7 @@ test('mobile and extension absent emit every identity even when the main tree wa
       workspaceRows: undefined,
     })
   );
-  assert.equal(rowsByFamily(doc, 'mobile').length, 21);
+  assert.equal(rowsByFamily(doc, 'mobile').length, 29);
   assert.equal(rowsByFamily(doc, 'extension').length, 6);
   assert.deepEqual(rowsByFamily(doc, 'dedicated').sort(), [
     'dedicated/format-check',
@@ -2927,7 +2927,7 @@ test('full mode ignores narrow mobile, extension and KWF selections', () => {
       extension: { extension: false, extensionE2e: false, forceFull: false },
     })
   );
-  assert.equal(rowsByFamily(doc, 'mobile').length, 21);
+  assert.equal(rowsByFamily(doc, 'mobile').length, 29);
   assert.equal(rowsByFamily(doc, 'extension').length, 6);
   assert.equal(rowsByFamily(doc, 'web-test').length, 56);
   assert.ok(rowsByFamily(doc, 'typecheck').length > 0);
@@ -2948,7 +2948,7 @@ test('unknown event ignores narrow mobile and extension selections', () => {
       extension: { extension: false, extensionE2e: false, forceFull: false },
     })
   );
-  assert.equal(rowsByFamily(doc, 'mobile').length, 21);
+  assert.equal(rowsByFamily(doc, 'mobile').length, 29);
   assert.equal(rowsByFamily(doc, 'extension').length, 6);
 });
 

@@ -5,10 +5,10 @@ import {
   mkdirSync,
   mkdtempSync,
   realpathSync,
-  rmdirSync,
   rmSync,
   writeFileSync,
 } from 'node:fs';
+import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import test from 'node:test';
 import { fileURLToPath } from 'node:url';
@@ -49,10 +49,7 @@ function makeFixtureProject(t, files) {
   if (realBinary === null) {
     throw new Error('required jest binary is not installed');
   }
-  // Jest ignores fixture files under node_modules, so this scratch root must sit at the repo root.
-  const scratchRoot = join(REPO_ROOT, '.tmp');
-  mkdirSync(scratchRoot, { recursive: true });
-  const repoRoot = mkdtempSync(join(scratchRoot, 'ci-exec-jest-fixture-'));
+  const repoRoot = mkdtempSync(join(tmpdir(), 'ci-exec-jest-fixture-'));
   const root = join(repoRoot, 'apps', 'web');
   mkdirSync(root, { recursive: true });
   writeFileSync(
@@ -64,14 +61,7 @@ function makeFixtureProject(t, files) {
     writeFileSync(join(root, name), body, 'utf8');
   }
   const binary = makeShim(root, realBinary);
-  t.after(() => {
-    rmSync(repoRoot, { recursive: true, force: true });
-    try {
-      rmdirSync(scratchRoot);
-    } catch {
-      // Another fixture still occupies the shared scratch root.
-    }
-  });
+  t.after(() => rmSync(repoRoot, { recursive: true, force: true }));
   const env = { ...process.env };
   delete env.AXIOM_API_TOKEN;
   delete env.AXIOM_CI_FLAKES_DATASET;

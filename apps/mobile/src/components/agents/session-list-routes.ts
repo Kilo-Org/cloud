@@ -11,10 +11,10 @@ export function getNewAgentSessionPath(
 ): string {
   const params: string[] = [];
   if (organizationId) {
-    params.push(`organizationId=${organizationId}`);
+    params.push(`organizationId=${encodeURIComponent(organizationId)}`);
   }
   if (options?.preselectRunOn) {
-    params.push(`preselectRunOn=${options.preselectRunOn}`);
+    params.push(`preselectRunOn=${encodeURIComponent(options.preselectRunOn)}`);
   }
   return params.length > 0 ? `${NEW_SESSION_PATH}?${params.join('&')}` : NEW_SESSION_PATH;
 }

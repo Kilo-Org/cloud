@@ -1,11 +1,13 @@
 import assert from 'node:assert/strict';
 import { execFileSync, spawn } from 'node:child_process';
 import fs from 'node:fs';
+import os from 'node:os';
 import path from 'node:path';
 import test, { type TestContext } from 'node:test';
 import { setTimeout as delay } from 'node:timers/promises';
 import { fileURLToPath } from 'node:url';
 
+import { isLiveProcess } from '../../../scripts/ci/process-liveness.mjs';
 import {
   compareProof,
   prepareProof,
@@ -25,12 +27,6 @@ import type { Finding } from './findings';
 import type { ProbeDump } from './tree';
 
 const PRODUCT = 'apps/mobile/src/components/card.tsx';
-
-function makeScratchDir(prefix: string): string {
-  const root = path.join(process.cwd(), 'node_modules', '.cache', 'kilo-test-tmp');
-  fs.mkdirSync(root, { recursive: true });
-  return fs.mkdtempSync(path.join(root, prefix));
-}
 const INTENT = 'apps/mobile/src/app/+native-intent.tsx';
 const TARGET = {
   id: 'card',
@@ -331,7 +327,7 @@ const FORMATTED_INTENT =
   'export function redirectSystemPath({\n  path,\n  initial,\n}: {\n  path: string;\n  initial: boolean;\n}): string | null {\n  return initial ? path : null;\n}\n';
 
 function syntheticRepo(t: TestContext, proofManifest = manifest, intent = INLINE_INTENT) {
-  const root = makeScratchDir('design-proof-git-');
+  const root = fs.mkdtempSync(path.join(os.tmpdir(), 'design-proof-git-'));
   t.after(() => fs.rmSync(root, { recursive: true, force: true }));
   const repo = path.join(root, 'repo');
   fs.mkdirSync(repo);
@@ -1070,7 +1066,7 @@ test('empty/missing screen coverage and escaped dump paths fail closed', async t
 });
 
 test('a target the probe could not read makes readiness inconclusive and names the cause', () => {
-  const dir = makeScratchDir('design-gate-skip-');
+  const dir = fs.mkdtempSync(path.join(os.tmpdir(), 'design-gate-skip-'));
   const readiness = targetReadiness(
     {
       cells: [{ id: 'base', screens: [] }],
@@ -1115,7 +1111,7 @@ test('manifest screen identity uses the raw segments.join producer key, not a ro
 
 /** A readiness run for one captured dump, without a full preparation. */
 function readinessRun(t: TestContext, target: { id: string; link: string }, dump: ProbeDump) {
-  const out = makeScratchDir('design-gate-ready-');
+  const out = fs.mkdtempSync(path.join(os.tmpdir(), 'design-gate-ready-'));
   t.after(() => fs.rmSync(out, { recursive: true, force: true }));
   fs.writeFileSync(path.join(out, 'screen.json'), JSON.stringify(dump));
   return {
@@ -1746,28 +1742,6 @@ async function waitForState(predicate: () => boolean, label: string): Promise<vo
   }
 }
 
-/** Whether a PID is still running rather than gone or a reaped-by-init zombie. */
-function processRunning(pid: number): boolean {
-  try {
-    process.kill(pid, 0);
-  } catch (error) {
-    if ((error as NodeJS.ErrnoException).code === 'ESRCH') return false;
-    throw error;
-  }
-  // /proc is Linux-only; elsewhere trust the signal-0 probe without zombie detection.
-  if (process.platform !== 'linux') return true;
-  try {
-    const stat = fs.readFileSync(`/proc/${pid}/stat`, 'utf8');
-    const state = stat.slice(stat.lastIndexOf(')') + 2).split(' ')[0];
-    return state !== 'Z';
-  } catch (error) {
-    // The process exited between kill(0) and reading its /proc entry.
-    const code = (error as NodeJS.ErrnoException).code;
-    if (code === 'ENOENT' || code === 'ESRCH') return false;
-    throw error;
-  }
-}
-
 function startProofCli(t: TestContext, repo: string, args: string[], imports: string[] = []) {
   const cli = fileURLToPath(new URL('./cli.ts', import.meta.url));
   const imported = imports.flatMap(file => ['--import', file]);
@@ -1860,8 +1834,11 @@ for (const signal of ['SIGINT', 'SIGTERM'] as const) {
       assert.equal(exited.signal, null);
       assert.equal(fs.existsSync(fixture.out), false);
       assert.equal(fixture.git('worktree', 'list', '--porcelain'), registered);
+      // A killed descendant can remain a zombie until its new parent reaps it
+      // when this test runs under an init that does not reap orphans; a zombie
+      // is already terminated, so only a live process keeps this wait open.
       await waitForState(
-        () => !processRunning(sleeperPid),
+        () => !isLiveProcess(sleeperPid),
         'owned checkout hook descendant termination'
       );
       fs.unlinkSync(hook);
@@ -1985,7 +1962,7 @@ test('comparison accepts an expensive capture dump instead of aborting on the do
 });
 
 test('a manifest above the document bound is still refused', t => {
-  const dir = makeScratchDir('design-gate-manifest-');
+  const dir = fs.mkdtempSync(path.join(os.tmpdir(), 'design-gate-manifest-'));
   t.after(() => fs.rmSync(dir, { recursive: true, force: true }));
   const file = path.join(dir, 'proof-manifest.json');
   fs.writeFileSync(file, JSON.stringify({ version: 1, padding: BIG_TEXT }));

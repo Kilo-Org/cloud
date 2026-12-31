@@ -1,6 +1,7 @@
 import assert from 'node:assert/strict';
 import { execFileSync } from 'node:child_process';
 import fs from 'node:fs';
+import os from 'node:os';
 import path from 'node:path';
 import { fileURLToPath } from 'node:url';
 
@@ -12,12 +13,6 @@ export const IOS_ARTIFACT = 'mobile-native-ios-ioshash';
 export const ANDROID_ARTIFACT = 'mobile-native-android-androidhash';
 export const IOS_CLAIM = 'mobile-native-claim-ios-ioshash';
 export const ANDROID_CLAIM = 'mobile-native-claim-android-androidhash';
-
-function makeScratchDir(prefix: string): string {
-  const root = path.join(process.cwd(), 'node_modules', '.cache', 'kilo-test-tmp');
-  fs.mkdirSync(root, { recursive: true });
-  return fs.mkdtempSync(path.join(root, prefix));
-}
 
 export function artifact(
   id: number,
@@ -82,7 +77,7 @@ export function runGateCli(options: {
   outputs: Record<string, string>;
   ghLog: string;
 } {
-  const dir = makeScratchDir('kilo-native-gate-');
+  const dir = fs.mkdtempSync(path.join(os.tmpdir(), 'kilo-native-gate-'));
   const bin = path.join(dir, 'bin');
   fs.mkdirSync(bin);
   const ghLog = path.join(dir, 'gh.log');

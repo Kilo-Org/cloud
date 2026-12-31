@@ -32,9 +32,10 @@ type RunResult = {
 };
 
 function runBuild({ cargoNdkInstalled }: { cargoNdkInstalled: boolean }): RunResult {
-  const scratchRoot = join(process.cwd(), 'node_modules', '.cache', 'kilo-test-tmp');
-  mkdirSync(scratchRoot, { recursive: true });
-  const root = mkdtempSync(join(scratchRoot, 'build-android-'));
+  // Keep the temp root on the workspace filesystem: the fake toolchain
+  // binaries written under it must stay executable even when TMPDIR is noexec.
+  mkdirSync(join(moduleDir, '.tmp'), { recursive: true });
+  const root = mkdtempSync(join(moduleDir, '.tmp', 'build-android-'));
   directories.push(root);
   const home = join(root, 'home');
   const binDir = join(home, '.cargo', 'bin');

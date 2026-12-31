@@ -474,7 +474,9 @@ describe('ProfilesListScreen', () => {
 
     // A default change is a real dependency change: the items are rebuilt with
     // the updated default flag.
-    Object.assign(listState, { effectiveDefaultId: 'personal-1' });
+    listState.personalProfiles = [
+      profile({ id: 'personal-1', name: 'Personal profile', varCount: 2, isDefault: true }),
+    ];
     act(() => {
       renderer.update(
         createElement(

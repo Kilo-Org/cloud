@@ -36,6 +36,7 @@ import {
   nextMutationGeneration,
 } from '@/lib/hooks/mutation-generations';
 import { classifyPrReviewMutationError } from '@/lib/pr-review/classify-pr-review-query-state';
+import { prMutationRetryableMessage } from '@/lib/pr-review/merge/pr-operation-ledger';
 import { reconcileFirstPage } from '@/lib/query/infinite-retention';
 import { trpcClient, useTRPC } from '@/lib/trpc';
 import { readTrpcErrorField } from '@/lib/trpc-error';
@@ -73,11 +74,6 @@ export type CommentCrudFailure =
   | { kind: 'terminal'; message: string }
   | { kind: 'retryable'; message: string };
 
-const RETRYABLE_KEYS = {
-  edit: 'prReview.discussion.commentEditFailed',
-  delete: 'prReview.discussion.commentDeleteFailed',
-} as const satisfies Record<CommentCrudSurface, string>;
-
 const TERMINAL_KEYS = {
   edit: 'prReview.discussion.commentEditUnavailable',
   delete: 'prReview.discussion.commentDeleteUnavailable',
@@ -114,7 +110,10 @@ export function commentCrudFailure(
   }
   const { kind } = classifyPrReviewMutationError(error);
   if (RETRYABLE_CLASSIFICATIONS.has(kind)) {
-    return { kind: 'retryable', message: i18n.t(RETRYABLE_KEYS[surface]) };
+    return {
+      kind: 'retryable',
+      message: prMutationRetryableMessage(surface === 'edit' ? 'edit-comment' : 'delete-comment'),
+    };
   }
   return { kind: 'terminal', message: i18n.t(TERMINAL_KEYS[surface]) };
 }

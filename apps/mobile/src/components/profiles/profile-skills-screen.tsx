@@ -9,6 +9,7 @@ import { EmptyState, StateAction } from '@/components/empty-state';
 import { ProfileManageSlot } from '@/components/profiles/profile-manage-slot';
 import { selectProfileReadErrorView } from '@/components/profiles/profile-read-error-view';
 import { ProfileSectionHeader } from '@/components/profiles/profile-section-header';
+import { classifyProfileSaveRefusal } from '@/components/profiles/profile-save-failure';
 import { skillRowSubtitle } from '@/components/profiles/skill-markdown';
 import { SkillFormSheet, type SkillFormSubmission } from '@/components/profiles/skill-form-sheet';
 import { QueryError } from '@/components/query-error';
@@ -39,7 +40,6 @@ import { MAX_PROFILE_SKILLS } from '@/lib/agent-profile-forms';
 import { isolateLtrBidiText } from '@/lib/bidi';
 import { SCREEN_BODY_CLASS } from '@/lib/layout';
 import { useSheetRowTapGuard } from '@/lib/hooks/use-sheet-row-tap-guard';
-import { readTrpcErrorField } from '@/lib/trpc-error';
 import { hasUsableMessage } from '@/lib/usable-error-message';
 
 /** Stable empty fallback so the derived list is not a new array each render. */
@@ -230,10 +230,11 @@ export function ProfileSkillsScreen({
       // A create the server refused at the cap, e.g. the list was stale; an
       // update never hits the cap, so its PRECONDITION_FAILED (an unmodifiable
       // skills.sh reference) keeps the generic message.
-      const limited =
-        target === null && readTrpcErrorField(error, 'code') === 'PRECONDITION_FAILED';
+      const failure = classifyProfileSaveRefusal(error, target === null, 'conflict');
       setSaveFailure(
-        limited ? skillLimitFailure() : { message: t('profiles.skillSaveFailed'), tone: 'error' }
+        failure.kind === 'limit'
+          ? skillLimitFailure()
+          : { message: t('profiles.skillSaveFailed'), tone: 'error' }
       );
       return;
     }

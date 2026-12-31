@@ -4,6 +4,7 @@ import { beforeEach, describe, expect, it, vi } from 'vitest';
 
 import { act, type ReactTestRenderer, TestRenderer } from '@/test/renderer';
 
+import { getActiveAccountUserId, setActiveAccountUserId } from '@/lib/auth/active-account-state';
 import { SshSessionRuntime } from './ssh-session-runtime';
 
 const state = vi.hoisted(() => ({
@@ -16,7 +17,6 @@ const state = vi.hoisted(() => ({
     Promise.resolve({ adopted: 0, closed: 0, orphans: 0, unmatched: 0 })
   ),
   sessionsRehydrated: true,
-  setActiveSshAccountUserId: vi.fn(),
   startSshReconnectTriggers: vi.fn(() => () => undefined),
   startSshBackgroundSessions: vi.fn(() => () => undefined),
   appStateListener: null as ((state: string) => void) | null,
@@ -41,9 +41,6 @@ vi.mock('@/lib/ssh/session/rehydrate', () => ({
 vi.mock('@/lib/ssh/session/session-store', () => ({
   sessionsRehydrated: () => state.sessionsRehydrated,
 }));
-vi.mock('@/lib/ssh/session/owner', () => ({
-  setActiveSshAccountUserId: state.setActiveSshAccountUserId,
-}));
 vi.mock('@/lib/ssh/session/reconnect-triggers', () => ({
   startSshReconnectTriggers: state.startSshReconnectTriggers,
 }));
@@ -53,6 +50,7 @@ vi.mock('@/lib/ssh/background', () => ({
 
 beforeEach(() => {
   vi.clearAllMocks();
+  setActiveAccountUserId(null);
   state.auth = { utsUserId: 'user-a', authEpoch: 1, isSigningOut: false };
   state.sessionsRehydrated = true;
   state.appStateListener = null;
@@ -73,7 +71,8 @@ async function setAppState(listener: (state: string) => void, nextState: string)
 }
 
 describe('SshSessionRuntime', () => {
-  it('binds rehydration to the active account and auth epoch', async () => {
+  it('binds rehydration to the active account and auth epoch without overwriting the active account id', async () => {
+    setActiveAccountUserId('user-canonical');
     const held: { renderer?: ReactTestRenderer } = {};
     await act(async () => {
       held.renderer = TestRenderer.create(createElement(SshSessionRuntime));
@@ -85,7 +84,9 @@ describe('SshSessionRuntime', () => {
     }
 
     try {
-      expect(state.setActiveSshAccountUserId).toHaveBeenCalledWith('user-a');
+      // A render carrying a stale account id must not overwrite the canonical
+      // account id owned by the auth boundary.
+      expect(getActiveAccountUserId()).toBe('user-canonical');
       expect(state.rehydrateSshSessions).toHaveBeenCalledExactlyOnceWith({
         ownerUserId: 'user-a',
         authEpoch: 1,
@@ -99,7 +100,7 @@ describe('SshSessionRuntime', () => {
         await Promise.resolve();
       });
 
-      expect(state.setActiveSshAccountUserId).toHaveBeenLastCalledWith('user-b');
+      expect(getActiveAccountUserId()).toBe('user-canonical');
       expect(state.rehydrateSshSessions).toHaveBeenLastCalledWith({
         ownerUserId: 'user-b',
         authEpoch: 2,

@@ -2,6 +2,7 @@
 // This import MUST stay first in each suite: the helpers register the module
 // mocks while they are evaluated.
 
+import { canManageOrganizationBilling } from '@kilocode/app-shared/organizations';
 import { createElement } from 'react';
 import { type ReactTestInstance, type ReactTestRenderer } from '@/test/renderer';
 import { vi } from 'vitest';
@@ -87,7 +88,7 @@ vi.mock('@/components/ui/text', () => ({ Text: 'Text' }));
 vi.mock('@/lib/hooks/use-organization-queries', () => ({
   useOrgBoundary: () => boundary,
   useOrgWithMembers: () => query,
-  isMoneyRole: (role: string) => role === 'owner' || role === 'billing_manager',
+  isMoneyRole: canManageOrganizationBilling,
 }));
 vi.mock('@/lib/hooks/use-organization-mutations', () => ({
   useOrganizationMutations: () => ({

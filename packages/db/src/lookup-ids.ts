@@ -1,4 +1,7 @@
-import { USAGE_DIMENSION_MAX_LENGTH } from '@kilocode/usage-contracts';
+import {
+  GATEWAY_HEADER_VALUE_MAX_LENGTH,
+  USAGE_DIMENSION_MAX_LENGTH,
+} from '@kilocode/usage-contracts';
 import { sql } from 'drizzle-orm';
 import type { NodePgQueryResultHKT } from 'drizzle-orm/node-postgres';
 import type { PgDatabase } from 'drizzle-orm/pg-core';
@@ -14,7 +17,7 @@ type Tx = Pick<PgDatabase<NodePgQueryResultHKT>, 'execute'>;
 type LookupTable = 'usage_model' | 'usage_provider' | 'usage_project';
 
 /** Session ids come from a header capped at `GATEWAY_HEADER_VALUE_MAX_LENGTH`. */
-export const USAGE_SESSION_MAX_LENGTH = 500;
+export const USAGE_SESSION_MAX_LENGTH = GATEWAY_HEADER_VALUE_MAX_LENGTH;
 
 /**
  * The `usage_session` id of a session, inserting the session when it is new. A concurrent insert

@@ -1,5 +1,7 @@
+import { type QueryClient } from '@tanstack/react-query';
 import { type inferRouterOutputs, type MobileRouter } from '@kilocode/trpc/mobile';
 
+import { type useTRPC } from '@/lib/trpc';
 import { type CreditStorefront } from './storefront';
 
 type RouterOutputs = inferRouterOutputs<MobileRouter>;
@@ -8,6 +10,46 @@ type RouterOutputs = inferRouterOutputs<MobileRouter>;
 export type BackendStoreCreditProductsResponse = RouterOutputs['credits']['getMobileStoreProducts'];
 
 export type BackendStoreCreditProduct = BackendStoreCreditProductsResponse['products'][number];
+
+/** The recovery inputs both credit-pack purchase owners derive from the catalog. */
+type StoreCreditRecoveryCatalog = {
+  appAccountToken: string;
+  appleProductIds: string[];
+  googleProductIds: string[];
+};
+
+/**
+ * Derives the account token and store SKU lists every credit-pack recovery path
+ * matches against. `recoveryGoogleProductIds` is the legacy Play catalog, so an
+ * explicit array (even empty) wins over the products' own Google ids.
+ */
+export function getStoreCreditRecoveryCatalog(
+  catalog: BackendStoreCreditProductsResponse | undefined
+): StoreCreditRecoveryCatalog {
+  return {
+    appAccountToken: catalog?.appAccountToken ?? '',
+    appleProductIds: catalog?.products.map(product => product.appleProductId) ?? [],
+    googleProductIds:
+      catalog?.recoveryGoogleProductIds ??
+      catalog?.products.map(product => product.googleProductId) ??
+      [],
+  };
+}
+
+/**
+ * Invalidates the balance and credit queries a completed purchase changes.
+ * Callers decide whether to await it; rejections propagate to the caller.
+ */
+export async function invalidateCreditPurchaseQueries(
+  queryClient: QueryClient,
+  trpc: ReturnType<typeof useTRPC>
+): Promise<void> {
+  await Promise.all([
+    queryClient.invalidateQueries(trpc.user.getContextBalance.pathFilter()),
+    queryClient.invalidateQueries(trpc.user.getCreditBlocks.pathFilter()),
+    queryClient.invalidateQueries(trpc.user.getCreditSummary.pathFilter()),
+  ]);
+}
 
 /**
  * A store product as the native SDK returns it: the store's product id plus its

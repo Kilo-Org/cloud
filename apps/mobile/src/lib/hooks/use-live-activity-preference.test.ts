@@ -1,6 +1,7 @@
 import { beforeEach, describe, expect, it, vi } from 'vitest';
 
 import { WIDGET_STORE_CLASS_MARKER } from '@/lib/auth/secure-store-gated';
+import { isPendingClearStorageKey, pendingClearStorageValue } from '@/test/pending-clear-storage';
 import { setProtectedDataAvailable } from '@/lib/protected-data';
 import { LIVE_ACTIVITY_KEY } from '@/lib/storage-keys';
 
@@ -24,6 +25,16 @@ function flushMicrotasks(): Promise<void> {
   });
 }
 
+function mockStoredValue(value: string): void {
+  getItemAsync.mockImplementation(
+    // eslint-disable-next-line typescript-eslint/promise-function-async -- the test double resolves immediately
+    (key: string) =>
+      Promise.resolve(
+        isPendingClearStorageKey(key) ? pendingClearStorageValue(key, [LIVE_ACTIVITY_KEY]) : value
+      )
+  );
+}
+
 describe('live-activity preference store', () => {
   beforeEach(() => {
     vi.resetModules();
@@ -35,7 +46,10 @@ describe('live-activity preference store', () => {
   });
 
   it('defaults to on when SecureStore returns null', async () => {
-    getItemAsync.mockResolvedValue(null);
+    // eslint-disable-next-line typescript-eslint/promise-function-async -- conflicting require-await rule
+    getItemAsync.mockImplementation((key: string) =>
+      Promise.resolve(pendingClearStorageValue(key, [LIVE_ACTIVITY_KEY]))
+    );
     const { getLiveActivityEnabled } = await import('./use-live-activity-preference');
 
     await flushMicrotasks();
@@ -44,7 +58,7 @@ describe('live-activity preference store', () => {
   });
 
   it("reads the stored string 'false' as off", async () => {
-    getItemAsync.mockResolvedValue('false');
+    mockStoredValue('false');
     const { getLiveActivityEnabled } = await import('./use-live-activity-preference');
 
     await flushMicrotasks();
@@ -67,7 +81,10 @@ describe('live-activity preference store', () => {
   });
 
   it('reports the switch unconfirmed when an absent value has no marker proof', async () => {
-    getItemAsync.mockResolvedValue(null);
+    // eslint-disable-next-line typescript-eslint/promise-function-async -- conflicting require-await rule
+    getItemAsync.mockImplementation((key: string) =>
+      Promise.resolve(pendingClearStorageValue(key, [LIVE_ACTIVITY_KEY]))
+    );
     const { whenLiveActivityPreferenceLoaded } = await import('./use-live-activity-preference');
 
     await flushMicrotasks();
@@ -80,6 +97,9 @@ describe('live-activity preference store', () => {
     try {
       getItemAsync.mockImplementation(async (key: string) => {
         await Promise.resolve();
+        if (isPendingClearStorageKey(key)) {
+          return pendingClearStorageValue(key, [LIVE_ACTIVITY_KEY]);
+        }
         return key === LIVE_ACTIVITY_KEY ? 'false' : WIDGET_STORE_CLASS_MARKER.value;
       });
       const { getLiveActivityEnabled, whenLiveActivityPreferenceLoaded } =
@@ -122,7 +142,13 @@ describe('live-activity preference store', () => {
 
   it('waits for the disk read before reporting the switch', async () => {
     const pending = Promise.withResolvers<string | null>();
-    getItemAsync.mockReturnValue(pending.promise);
+    getItemAsync.mockImplementation(
+      // eslint-disable-next-line typescript-eslint/promise-function-async -- the held read is released by the test
+      (key: string) =>
+        isPendingClearStorageKey(key)
+          ? Promise.resolve(pendingClearStorageValue(key, [LIVE_ACTIVITY_KEY]))
+          : pending.promise
+    );
     const { getLiveActivityEnabled, whenLiveActivityPreferenceLoaded } =
       await import('./use-live-activity-preference');
     let settled = false;
@@ -144,7 +170,10 @@ describe('live-activity preference store', () => {
   });
 
   it('round-trips a set through the same store a get sees', async () => {
-    getItemAsync.mockResolvedValue(null);
+    // eslint-disable-next-line typescript-eslint/promise-function-async -- conflicting require-await rule
+    getItemAsync.mockImplementation((key: string) =>
+      Promise.resolve(pendingClearStorageValue(key, [LIVE_ACTIVITY_KEY]))
+    );
     const { getLiveActivityEnabled, setLiveActivityEnabled } =
       await import('./use-live-activity-preference');
 
@@ -160,7 +189,10 @@ describe('live-activity preference store', () => {
   });
 
   it('mirrors every stored write into the sink switch', async () => {
-    getItemAsync.mockResolvedValue(null);
+    // eslint-disable-next-line typescript-eslint/promise-function-async -- conflicting require-await rule
+    getItemAsync.mockImplementation((key: string) =>
+      Promise.resolve(pendingClearStorageValue(key, [LIVE_ACTIVITY_KEY]))
+    );
     const { setLiveActivityEnabled } = await import('./use-live-activity-preference');
     const sink = await import('@/lib/glanceable/live-activity-switch');
 
@@ -174,7 +206,7 @@ describe('live-activity preference store', () => {
   });
 
   it('mirrors the stored value the disk read lands on', async () => {
-    getItemAsync.mockResolvedValue('false');
+    mockStoredValue('false');
     await import('./use-live-activity-preference');
     const sink = await import('@/lib/glanceable/live-activity-switch');
 
@@ -184,7 +216,7 @@ describe('live-activity preference store', () => {
   });
 
   it('confirms the cleared switch on a read after sign-out', async () => {
-    getItemAsync.mockResolvedValue('false');
+    mockStoredValue('false');
     const {
       clearLiveActivityPreference,
       getLiveActivityEnabled,
@@ -206,7 +238,7 @@ describe('live-activity preference store', () => {
   });
 
   it('clears back to the default and deletes the key', async () => {
-    getItemAsync.mockResolvedValue('false');
+    mockStoredValue('false');
     const { clearLiveActivityPreference, getLiveActivityEnabled } =
       await import('./use-live-activity-preference');
 

@@ -243,6 +243,30 @@ describe('scoped continuation balance', () => {
     expect(auth).not.toHaveBeenCalled();
   });
 
+  it('refuses a verified delegated actor before consulting any payer', async () => {
+    mockVerify.mockResolvedValue({
+      ok: true,
+      credential: 'access_token',
+      caller: {
+        kind: 'user',
+        clientId: 'kilo-web',
+        subject: user.id,
+        org: null,
+        actor: { sub: 'service:agent' },
+      },
+      claims: { cloud_session: sessionId, exp: 120, iat: 60, amr: ['sso'] },
+    });
+
+    const response = await POST(request());
+
+    expect(response.status).toBe(403);
+    expect(response.headers.get('cache-control')).toBe('no-store');
+    expect(findUserById).not.toHaveBeenCalled();
+    expect(queryPersonalRuntimeControlTarget).not.toHaveBeenCalled();
+    expect(balance).not.toHaveBeenCalled();
+    expect(auth).not.toHaveBeenCalled();
+  });
+
   it('dispatches the user and session lookups concurrently', async () => {
     verified(['sso']);
     let resolveUser!: (value: User) => void;

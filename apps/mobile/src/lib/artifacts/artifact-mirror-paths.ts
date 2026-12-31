@@ -1,6 +1,7 @@
 import { Directory, Paths } from 'expo-file-system';
 import { Platform } from 'react-native';
 
+import ARTIFACT_MIRROR_CONTRACT from '../../../plugins/artifact-mirror-contract.json';
 import IOS_APP_CONTRACT from '../../../plugins/ios-app-contract.json';
 
 /**
@@ -26,7 +27,7 @@ import IOS_APP_CONTRACT from '../../../plugins/ios-app-contract.json';
 export const ARTIFACT_APP_GROUP_ID = IOS_APP_CONTRACT.appGroupIdentifier;
 
 /** Folder inside the browsable container that holds the mirror. */
-export const ARTIFACT_MIRROR_DIR_NAME = 'artifacts';
+export const ARTIFACT_MIRROR_DIR_NAME = ARTIFACT_MIRROR_CONTRACT.mirrorDirectoryName;
 
 /**
  * Root of the mirror, whether or not it exists yet. `null` means this device

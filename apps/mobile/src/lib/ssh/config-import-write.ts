@@ -166,6 +166,10 @@ export function jumpOrderOf<T extends JumpNode>(nodes: readonly T[]): T[] {
   return ordered;
 }
 
+export function hostIdentity(host: SshBackup['hosts'][number]): string {
+  return JSON.stringify([host.label, host.hostname, host.port, host.username]);
+}
+
 export function prepareBackupKeyAndHostRows({
   accountId,
   incoming,
@@ -177,8 +181,6 @@ export function prepareBackupKeyAndHostRows({
   additions: SshBackup;
   existing: SshBackup;
 }) {
-  const hostIdentity = (host: SshBackup['hosts'][number]): string =>
-    JSON.stringify([host.label, host.hostname, host.port, host.username]);
   const keysByFingerprint = new Map(existing.keys.map(key => [key.fingerprintSha256, key.id]));
   const keyRows: SqlValue[][] = [];
   for (const key of additions.keys) {
@@ -210,14 +212,13 @@ export function prepareBackupKeyAndHostRows({
     incoming.keys.map(key => [key.id, keysByFingerprint.get(key.fingerprintSha256)])
   );
   const hostsByIdentity = new Map(existing.hosts.map(host => [hostIdentity(host), host.id]));
-  const createdHostIds = new Map<string, string>();
   const createdHosts: { host: SshBackup['hosts'][number]; id: string; index: number }[] = [];
   for (const host of additions.hosts) {
     const id = newId();
     hostsByIdentity.set(hostIdentity(host), id);
-    createdHostIds.set(host.id, id);
     createdHosts.push({ host, id, index: createdHosts.length });
   }
+  const createdHostIds = new Map(createdHosts.map(({ host, id }) => [host.id, id]));
   const hostIds = new Map(
     incoming.hosts.map(host => [host.id, hostsByIdentity.get(hostIdentity(host))])
   );

@@ -198,9 +198,9 @@ public final class KiloSystemSearchModule: Module {
 
   private static func indexTimeoutError() -> Exception {
     Exception(
-      name: "ERR_SYSTEM_SEARCH_TIMEOUT",
+      name: SystemSearchContract.timeoutErrorCode,
       description: timeoutMessage,
-      code: "ERR_SYSTEM_SEARCH_TIMEOUT"
+      code: SystemSearchContract.timeoutErrorCode
     )
   }
 

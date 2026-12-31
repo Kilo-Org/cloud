@@ -27,7 +27,7 @@ public final class KiloGoogleSignInModule: Module {
       let trimmedNonce = nonce.trimmingCharacters(in: .whitespacesAndNewlines)
       guard !trimmedIosId.isEmpty, !trimmedWebId.isEmpty, !trimmedNonce.isEmpty else {
         throw GoogleSignInFailure(
-          code: "ERR_GOOGLE_SIGN_IN_INVALID_ARGUMENT",
+          code: GoogleSignInErrorCodes.invalidArgument,
           description: "iOS client ID, web client ID, and nonce are required"
         )
       }
@@ -48,7 +48,7 @@ public final class KiloGoogleSignInModule: Module {
   ) async throws -> String {
     guard let presenter = topViewController() else {
       throw GoogleSignInFailure(
-        code: "ERR_GOOGLE_SIGN_IN_NO_PRESENTER",
+        code: GoogleSignInErrorCodes.noPresenter,
         description: "No presenting view controller available"
       )
     }
@@ -71,7 +71,7 @@ public final class KiloGoogleSignInModule: Module {
             nsError.code == GIDSignInError.canceled.rawValue {
             continuation.resume(
               throwing: GoogleSignInFailure(
-                code: "ERR_GOOGLE_SIGN_IN_CANCELED",
+                code: GoogleSignInErrorCodes.canceled,
                 description: "Google sign-in was canceled"
               )
             )
@@ -79,7 +79,7 @@ public final class KiloGoogleSignInModule: Module {
           }
           continuation.resume(
             throwing: GoogleSignInFailure(
-              code: "ERR_GOOGLE_SIGN_IN_FAILED",
+              code: GoogleSignInErrorCodes.failed,
               description: "Google sign-in failed"
             )
           )
@@ -93,7 +93,7 @@ public final class KiloGoogleSignInModule: Module {
         guard let idToken = tokenString, !idToken.isEmpty else {
           continuation.resume(
             throwing: GoogleSignInFailure(
-              code: "ERR_GOOGLE_SIGN_IN_MISSING_TOKEN",
+              code: GoogleSignInErrorCodes.missingToken,
               description: "Google sign-in returned no ID token"
             )
           )

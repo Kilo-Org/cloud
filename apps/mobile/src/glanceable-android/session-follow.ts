@@ -17,6 +17,7 @@ import {
   getLiveActivityEnabled,
   getNotificationPermissionGranted,
 } from '@/lib/glanceable/live-activity-switch';
+import { isSessionFollowEligible } from '@/lib/glanceable/session-follow-eligibility';
 import {
   registerAndroidSessionToken,
   registerAndroidSessionTokens,
@@ -245,9 +246,11 @@ export function followSession(
     statusSinceFallback: at,
   });
   if (
-    !isLiveKind(content.statusKind) ||
-    !getLiveActivityEnabled() ||
-    !getNotificationPermissionGranted()
+    !isSessionFollowEligible(content.statusKind, {
+      liveActivityEnabled: getLiveActivityEnabled(),
+      notificationPermissionGranted: getNotificationPermissionGranted(),
+      systemAllowed: true,
+    })
   ) {
     return 'refused';
   }

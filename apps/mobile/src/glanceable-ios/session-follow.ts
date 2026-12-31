@@ -22,6 +22,7 @@ import {
   releaseSessionActivity,
 } from '@/lib/glanceable/session-activity-tokens';
 import { getGlanceableDelivery } from '@/lib/glanceable/sink-registry';
+import { isSessionFollowEligible } from '@/lib/glanceable/session-follow-eligibility';
 import { launcherSessionUrl } from '@/lib/launcher-surfaces';
 
 import * as cardScopes from './session-card-scope';
@@ -335,10 +336,11 @@ export function followSession(
     statusSinceFallback: at,
   });
   if (
-    isFinishedSessionCardStatus(content.statusKind) ||
-    !getLiveActivityEnabled() ||
-    !getNotificationPermissionGranted() ||
-    !liveActivitiesAllowedBySystem()
+    !isSessionFollowEligible(content.statusKind, {
+      liveActivityEnabled: getLiveActivityEnabled(),
+      notificationPermissionGranted: getNotificationPermissionGranted(),
+      systemAllowed: liveActivitiesAllowedBySystem(),
+    })
   ) {
     return 'refused';
   }

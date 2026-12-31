@@ -16,6 +16,7 @@ import {
   subscribeSessionFollows,
   unfollowSession,
 } from '@/lib/glanceable/session-follow';
+import { isSessionFollowEligible } from '@/lib/glanceable/session-follow-eligibility';
 import { buildActiveSessionsTrayInput } from '@/lib/active-sessions-live';
 import {
   getNotificationPermissionGranted,
@@ -87,10 +88,11 @@ function SessionFollowControl({ sessionId }: Readonly<SessionFollowButtonProps>)
   if (
     row === undefined ||
     userId === undefined ||
-    glanceableStatusKind(row.status) === 'idle' ||
-    !liveActivityEnabled ||
-    !permissionGranted ||
-    !(Platform.OS === 'android' || liveActivitiesAllowedBySystem())
+    !isSessionFollowEligible(glanceableStatusKind(row.status), {
+      liveActivityEnabled,
+      notificationPermissionGranted: permissionGranted,
+      systemAllowed: Platform.OS === 'android' || liveActivitiesAllowedBySystem(),
+    })
   ) {
     return null;
   }

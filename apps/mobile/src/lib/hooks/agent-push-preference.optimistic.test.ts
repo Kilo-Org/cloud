@@ -95,6 +95,49 @@ describe('applyAgentPushOptimistic + rollbackAgentPushOptimistic (per-category)'
     expect(qc.getQueryData(key)).toEqual(original);
   });
 
+  it('syncs the legacy agentPushEnabled alias when flipping and rolling back agentUpdates', async () => {
+    const qc = makeQueryClient();
+    const original = fullRow({ agentUpdates: true, agentPushEnabled: true });
+    qc.setQueryData(key, original);
+
+    const context = await applyAgentPushOptimistic({
+      queryClient: qc,
+      queryKey: key,
+      next: false,
+      category: 'agentUpdates',
+    });
+    expect(readRow(qc).agentUpdates).toBe(false);
+    expect(readRow(qc).agentPushEnabled).toBe(false);
+
+    rollbackAgentPushOptimistic({ queryClient: qc, queryKey: key, context });
+    expect(qc.getQueryData(key)).toEqual(original);
+  });
+
+  it('keeps the legacy alias unchanged for other categories and preserves previews', async () => {
+    const qc = makeQueryClient();
+    const original = fullRow({
+      agentUpdates: true,
+      agentPushEnabled: true,
+      notificationPreviews: 'full',
+    });
+    qc.setQueryData(key, original);
+
+    const context = await applyAgentPushOptimistic({
+      queryClient: qc,
+      queryKey: key,
+      next: false,
+      category: 'sessionStatus',
+    });
+    const after = readRow(qc);
+    expect(after.sessionStatus).toBe(false);
+    expect(after.agentUpdates).toBe(true);
+    expect(after.agentPushEnabled).toBe(true);
+    expect(after.notificationPreviews).toBe('full');
+
+    rollbackAgentPushOptimistic({ queryClient: qc, queryKey: key, context });
+    expect(qc.getQueryData(key)).toEqual(original);
+  });
+
   it('rolls back to the previous snapshot on error', async () => {
     const qc = makeQueryClient();
     qc.setQueryData(key, fullRow({ agentAttention: true }));
@@ -123,6 +166,7 @@ describe('applyAgentPushOptimistic + rollbackAgentPushOptimistic (per-category)'
     });
     expect(context.previous).toBeUndefined();
     expect(readRow(qc).agentUpdates).toBe(false);
+    expect(readRow(qc).agentPushEnabled).toBe(false);
     expect(readRow(qc).balanceAlerts).toBe(DEFAULT_NOTIFICATION_PREFERENCE);
     expect(readRow(qc).securityFindings).toBe(DEFAULT_NOTIFICATION_PREFERENCE);
 
@@ -146,6 +190,24 @@ describe('applyAgentPushOptimistic + rollbackAgentPushOptimistic (per-category)'
         expect(qc.getQueryData(key)).toBeUndefined();
       })
     );
+  });
+
+  it('promotes a legacy snapshot to agentUpdates and restores its exact shape on rollback', async () => {
+    const qc = makeQueryClient();
+    const legacy = { agentPushEnabled: false } as const;
+    qc.setQueryData(key, legacy);
+
+    const context = await applyAgentPushOptimistic({
+      queryClient: qc,
+      queryKey: key,
+      next: true,
+      category: 'agentUpdates',
+    });
+    expect(readRow(qc).agentUpdates).toBe(true);
+    expect(readRow(qc).agentPushEnabled).toBe(true);
+
+    rollbackAgentPushOptimistic({ queryClient: qc, queryKey: key, context });
+    expect(qc.getQueryData(key)).toEqual(legacy);
   });
 
   it('preserves the legacy `agentPushEnabled`-only snapshot exactly on rollback', async () => {

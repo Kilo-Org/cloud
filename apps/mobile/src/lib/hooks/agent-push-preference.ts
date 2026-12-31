@@ -37,16 +37,12 @@ export const NOTIFICATION_CATEGORY_KEYS: readonly NotificationCategoryKey[] =
   );
 
 /** Full shape of a single row in the tRPC cache for `getNotificationPreferences`. */
-export type NotificationPreferences = Readonly<{
-  agentAttention: boolean;
-  agentUpdates: boolean;
-  sessionStatus: boolean;
-  balanceAlerts: boolean;
-  spendAlerts: boolean;
-  securityFindings: boolean;
-  agentPushEnabled: boolean;
-  notificationPreviews?: NotificationPreviews;
-}>;
+export type NotificationPreferences = Readonly<
+  Record<NotificationCategoryKey, boolean> & {
+    agentPushEnabled: boolean;
+    notificationPreviews?: NotificationPreviews;
+  }
+>;
 
 type NotificationPreferencesSnapshot =
   | NotificationPreferences
@@ -113,15 +109,26 @@ export function deriveGateSettled({
 function defaultPreferences(
   overrides: Partial<NotificationPreferences> = {}
 ): NotificationPreferences {
+  const defaults = Object.fromEntries(
+    NOTIFICATION_CATEGORY_KEYS.map(key => [key, NOTIFICATION_PREFERENCE_DEFAULTS[key]])
+  ) as Record<NotificationCategoryKey, boolean>;
   return {
-    agentAttention: NOTIFICATION_PREFERENCE_DEFAULTS.agentAttention,
-    agentUpdates: NOTIFICATION_PREFERENCE_DEFAULTS.agentUpdates,
-    sessionStatus: NOTIFICATION_PREFERENCE_DEFAULTS.sessionStatus,
-    balanceAlerts: NOTIFICATION_PREFERENCE_DEFAULTS.balanceAlerts,
-    spendAlerts: NOTIFICATION_PREFERENCE_DEFAULTS.spendAlerts,
-    securityFindings: NOTIFICATION_PREFERENCE_DEFAULTS.securityFindings,
+    ...defaults,
     agentPushEnabled: NOTIFICATION_PREFERENCE_DEFAULTS.agentUpdates,
     ...overrides,
+  };
+}
+
+/** Apply one category flip, keeping the legacy alias in sync with `agentUpdates`. */
+function applyCategoryFlip(
+  base: NotificationPreferences,
+  category: NotificationCategoryKey,
+  next: boolean
+): NotificationPreferences {
+  return {
+    ...base,
+    [category]: next,
+    ...(category === 'agentUpdates' ? { agentPushEnabled: next } : {}),
   };
 }
 
@@ -233,10 +240,7 @@ export async function applyAgentPushOptimistic(args: OptimisticArgs): Promise<Op
   if (rawPrevious === undefined) {
     // Empty cache: seed the full row with the flipped value so the optimistic
     // read is consistent across categories. The next refetch will replace it.
-    const optimistic: NotificationPreferences = {
-      ...defaultPreferences(),
-      [args.category]: args.next,
-    };
+    const optimistic = applyCategoryFlip(defaultPreferences(), args.category, args.next);
     args.queryClient.setQueryData(args.queryKey, optimistic);
     return {
       previous: undefined,
@@ -251,10 +255,7 @@ export async function applyAgentPushOptimistic(args: OptimisticArgs): Promise<Op
     // Promote the legacy snapshot into the new per-category shape (sharing the
     // `agentPushEnabled` value) before flipping the requested category.
     const promoted = readFromSnapshot(rawPrevious);
-    const optimistic: NotificationPreferences = {
-      ...promoted,
-      [args.category]: args.next,
-    };
+    const optimistic = applyCategoryFlip(promoted, args.category, args.next);
     args.queryClient.setQueryData(args.queryKey, optimistic);
     return {
       previous: rawPrevious,
@@ -266,10 +267,7 @@ export async function applyAgentPushOptimistic(args: OptimisticArgs): Promise<Op
     };
   }
   const previous = rawPrevious as NotificationPreferences;
-  const optimistic: NotificationPreferences = {
-    ...previous,
-    [args.category]: args.next,
-  };
+  const optimistic = applyCategoryFlip(previous, args.category, args.next);
   args.queryClient.setQueryData(args.queryKey, optimistic);
   return {
     previous: rawPrevious,
@@ -345,10 +343,7 @@ export function rollbackAgentPushOptimistic(args: RollbackArgs): void {
     return;
   }
   const previous = readFromSnapshot(context.previous);
-  const reverted: NotificationPreferences = {
-    ...current,
-    [context.category]: previous[context.category],
-  };
+  const reverted = applyCategoryFlip(current, context.category, previous[context.category]);
   // Reverting the only pending flip restores the pre-mutation semantic state:
   // restore the exact previous snapshot so absent and legacy shapes round-trip
   // identically instead of leaving a materialized row.

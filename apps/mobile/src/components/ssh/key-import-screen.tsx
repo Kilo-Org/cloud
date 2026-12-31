@@ -37,10 +37,7 @@ type ImportFailure =
 
 type ReadyKey = { readonly publicKey: string; readonly fingerprint: string };
 function failureMessageKey(failure: ImportFailure | null): string | null {
-  if (failure === null || failure.kind === 'wrongPassphrase') {
-    return null;
-  }
-  return failure.messageKey;
+  return failure !== null && failure.kind !== 'wrongPassphrase' ? failure.messageKey : null;
 }
 
 /**
@@ -66,6 +63,7 @@ export function SshKeyImportScreen() {
   const [picking, setPicking] = useState(false);
   const [hasText, setHasText] = useState(false);
   const [ready, setReady] = useState<ReadyKey | null>(null);
+  const [passphraseRequested, setPassphraseRequested] = useState(false);
   const failure = importAction.failure;
   const failureMessage = failureMessageKey(failure);
   const statusMessage = failureMessage === null ? null : t(failureMessage);
@@ -120,9 +118,11 @@ export function SshKeyImportScreen() {
           return;
         }
         pemRef.current = text;
+        passphraseRef.current = '';
         inputRef.current?.setNativeProps({ text });
         setHasText(text.trim().length > 0);
         setReady(null);
+        setPassphraseRequested(false);
         importAction.clearWhere(() => true);
       } catch {
         if (isCurrent()) {
@@ -188,6 +188,7 @@ export function SshKeyImportScreen() {
         return;
       }
       if (nativeErrorCode(error) === 'WrongPassphrase') {
+        setPassphraseRequested(true);
         attempt.fail({ kind: 'wrongPassphrase' });
         return;
       }
@@ -251,12 +252,14 @@ export function SshKeyImportScreen() {
                   }
                   pickSequenceRef.current += 1;
                   pemRef.current = value;
+                  passphraseRef.current = '';
                   setHasText(value.trim().length > 0);
+                  setPassphraseRequested(false);
                   importAction.clearWhere(() => true);
                 }}
               />
             </View>
-            {failure?.kind === 'wrongPassphrase' ? (
+            {passphraseRequested ? (
               <FormField
                 label={t('ssh.session.passphrase')}
                 placeholder={t('ssh.session.passphrase')}
@@ -265,7 +268,11 @@ export function SshKeyImportScreen() {
                 autoCorrect={false}
                 autoComplete="off"
                 disabled={importBusy}
-                error={t('ssh.session.reason.wrongPassphrase')}
+                error={
+                  failure?.kind === 'wrongPassphrase'
+                    ? t('ssh.session.reason.wrongPassphrase')
+                    : undefined
+                }
                 onChangeText={value => {
                   if (importBusy) {
                     return;

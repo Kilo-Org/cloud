@@ -485,6 +485,110 @@ it('does not publish a rejected save after the auth epoch changes', async () => 
   expect(buttons(renderer)[1]?.props.disabled).toBe(false);
 });
 
+it('keeps the passphrase field mounted and its value across retry', async () => {
+  const retry = deferred<ParsedKey>();
+  state.parsePrivateKey.mockRejectedValueOnce(
+    Object.assign(new Error('parse failed'), { code: 'WrongPassphrase' })
+  );
+  const renderer = mountScreen();
+  await typeKey(renderer, 'synthetic imported key');
+  await pressButton(renderer, 1);
+  expect(state.parsePrivateKey).toHaveBeenLastCalledWith('synthetic imported key', null);
+
+  const passphraseField = () =>
+    renderer.root.find(
+      node => (node.type as string) === 'FormField' && node.props.label === 'ssh.session.passphrase'
+    );
+  expect(passphraseField().props.error).toBe('ssh.session.reason.wrongPassphrase');
+  act(() => {
+    (passphraseField().props.onChangeText as (value: string) => void)('synthetic passphrase');
+  });
+
+  state.parsePrivateKey.mockReturnValueOnce(retry.promise);
+  await pressButton(renderer, 1);
+  expect(state.parsePrivateKey).toHaveBeenLastCalledWith(
+    'synthetic imported key',
+    'synthetic passphrase'
+  );
+  expect(passphraseField().props.error).toBeUndefined();
+  expect(passphraseField().props.disabled).toBe(true);
+  act(() => {
+    (passphraseField().props.onChangeText as (value: string) => void)('ignored while busy');
+  });
+
+  await act(async () => {
+    retry.reject(Object.assign(new Error('parse failed'), { code: 'WrongPassphrase' }));
+    await flush();
+  });
+  expect(passphraseField().props.error).toBe('ssh.session.reason.wrongPassphrase');
+
+  state.parsePrivateKey.mockResolvedValueOnce(parsedKey);
+  await pressButton(renderer, 1);
+  expect(state.parsePrivateKey).toHaveBeenLastCalledWith(
+    'synthetic imported key',
+    'synthetic passphrase'
+  );
+});
+
+it('clears the passphrase and hides the field when the private key is replaced', async () => {
+  state.parsePrivateKey.mockRejectedValue(
+    Object.assign(new Error('parse failed'), { code: 'WrongPassphrase' })
+  );
+  const renderer = mountScreen();
+  await typeKey(renderer, 'first key');
+  await pressButton(renderer, 1);
+
+  const passphraseFields = () =>
+    renderer.root.findAll(
+      node => (node.type as string) === 'FormField' && node.props.label === 'ssh.session.passphrase'
+    );
+  expect(passphraseFields()).toHaveLength(1);
+  const passphraseField = passphraseFields()[0];
+  if (passphraseField === undefined) {
+    throw new Error('passphrase field missing');
+  }
+  act(() => {
+    (passphraseField.props.onChangeText as (value: string) => void)('stale passphrase');
+  });
+
+  await typeKey(renderer, 'second key');
+  expect(passphraseFields()).toHaveLength(0);
+
+  state.parsePrivateKey.mockResolvedValueOnce(parsedKey);
+  await pressButton(renderer, 1);
+  expect(state.parsePrivateKey).toHaveBeenLastCalledWith('second key', null);
+});
+
+it('clears the passphrase when a picked file replaces the key', async () => {
+  state.parsePrivateKey.mockRejectedValueOnce(
+    Object.assign(new Error('parse failed'), { code: 'WrongPassphrase' })
+  );
+  const renderer = mountScreen();
+  await typeKey(renderer, 'first key');
+  await pressButton(renderer, 1);
+
+  const passphraseFields = () =>
+    renderer.root.findAll(
+      node => (node.type as string) === 'FormField' && node.props.label === 'ssh.session.passphrase'
+    );
+  expect(passphraseFields()).toHaveLength(1);
+  const passphraseField = passphraseFields()[0];
+  if (passphraseField === undefined) {
+    throw new Error('passphrase field missing');
+  }
+  act(() => {
+    (passphraseField.props.onChangeText as (value: string) => void)('stale passphrase');
+  });
+
+  state.keyText = 'picked key';
+  await pressButton(renderer, 0);
+  expect(passphraseFields()).toHaveLength(0);
+
+  state.parsePrivateKey.mockResolvedValueOnce(parsedKey);
+  await pressButton(renderer, 1);
+  expect(state.parsePrivateKey).toHaveBeenLastCalledWith('picked key', null);
+});
+
 it('does not publish a rejected parse after the screen departs', async () => {
   const parse = deferred<ParsedKey>();
   state.parsePrivateKey.mockReturnValue(parse.promise);

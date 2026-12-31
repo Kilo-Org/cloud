@@ -330,7 +330,7 @@ interface MemoriesCacheEntry {
   expiresAt: number;
   watchable: boolean;
   unwatch: (() => void) | undefined;
-  list: { value: AgentMemory[] } | undefined;
+  list: AgentMemoriesSnapshot | undefined;
   memoriesById: Map<string, CachedMemoryById> | undefined;
   legacyMemoriesById: CachedLegacyMemoriesById | undefined;
 }
@@ -482,7 +482,7 @@ const loadSnapshotWithEntry = async (
 ): Promise<AgentMemoriesSnapshot> => {
   const fresh = entry.expiresAt > Date.now();
   if (entry.watchable && fresh && entry.list !== undefined) {
-    return toSnapshot(entry.list.value);
+    return entry.list;
   }
 
   const accountGeneration = accountScopeGeneration();
@@ -492,12 +492,15 @@ const loadSnapshotWithEntry = async (
     return toSnapshot([]);
   }
 
+  const snapshot = toSnapshot(loaded);
   if (isEntryCurrent(storageArea, entry, generation)) {
-    entry.list = { value: loaded };
+    entry.list = snapshot;
+    entry.memoriesById = undefined;
+    entry.legacyMemoriesById = undefined;
     entry.expiresAt = Date.now() + AGENT_MEMORIES_CACHE_TTL_MS;
   }
 
-  return toSnapshot(loaded);
+  return snapshot;
 };
 
 export const loadAgentMemories = async (
@@ -542,10 +545,15 @@ const cacheMemoryById = (
   entry.memoriesById = values;
 };
 
+interface CachedLegacyLookup {
+  hit: boolean;
+  value: AgentMemory | undefined;
+}
+
 const lookupLegacyCachedMemory = (
   values: Map<string, AgentMemory | undefined>,
   id: string
-): { hit: boolean; value: AgentMemory | undefined } => {
+): CachedLegacyLookup => {
   if (!values.has(id)) {
     return { hit: false, value: undefined };
   }
@@ -648,9 +656,10 @@ export const loadAgentMemoryById = async (
       }
     }
     if (entry.list !== undefined) {
-      const memory = entry.list.value.find(item => item.id === id);
-      cacheMemoryById(entry, entry.list.value, id, memory);
-      return memory;
+      const memory = entry.list.byId.get(id);
+      if (memory !== undefined) {
+        return memory;
+      }
     }
   }
 
@@ -765,7 +774,7 @@ const removeLegacyMemories = async (
   }
 };
 
-const writeMemoryStore = async <Result>(
+const writeMemoryStore = <Result>(
   storageArea: AgentMemoriesStorageArea,
   scope: MemoryWriteScope,
   buildPlan: (currentIds: readonly string[]) => MemoryWritePlan<Result> | undefined
@@ -931,27 +940,14 @@ const writeMemoryStore = async <Result>(
     }
 
     try {
-      if (storageArea.setItems !== undefined) {
-        if (removeKeys.length > 0) {
-          await removeMemoryItems(storageArea, removeKeys);
-        }
-        if (!isScopeCurrent(scope)) {
-          await rollbackWrite();
-          return plan.result;
-        }
-        await storageArea.setItems([
-          { key: scope.revisionKey, value: revision },
-          ...putItems,
-          { key: scope.indexKey, value: indexValue },
-        ]);
-      } else {
-        if (removeKeys.length > 0) {
-          await removeMemoryItems(storageArea, removeKeys);
-        }
-        if (!isScopeCurrent(scope)) {
-          await rollbackWrite();
-          return plan.result;
-        }
+      if (removeKeys.length > 0) {
+        await removeMemoryItems(storageArea, removeKeys);
+      }
+      if (!isScopeCurrent(scope)) {
+        await rollbackWrite();
+        return plan.result;
+      }
+      if (storageArea.setItems === undefined) {
         for (const item of putItems) {
           if (!isScopeCurrent(scope)) {
             // eslint-disable-next-line no-await-in-loop -- rollback runs once before aborting the sequential write.
@@ -971,6 +967,12 @@ const writeMemoryStore = async <Result>(
           return plan.result;
         }
         await storageArea.setItem(scope.indexKey, indexValue);
+      } else {
+        await storageArea.setItems([
+          { key: scope.revisionKey, value: revision },
+          ...putItems,
+          { key: scope.indexKey, value: indexValue },
+        ]);
       }
     } catch (error) {
       await rollbackWrite();
@@ -1048,7 +1050,7 @@ export const deleteAgentMemory = async (
 ): Promise<void> => {
   await writeMemoryStore(storageArea, scope, currentIds => {
     if (!currentIds.includes(id)) {
-      return undefined;
+      return;
     }
     return {
       indexIds: currentIds.filter(currentId => currentId !== id),

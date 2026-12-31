@@ -34,6 +34,7 @@ import type {
 import {
   ACCOUNT_SCOPED_STORE_KEYS,
   AGENT_CONVERSATION_ITEM_STORE_KEY,
+  AGENT_MEMORY_ITEM_STORE_KEY,
   AGENT_WORKFLOW_ITEM_STORE_KEY,
   setAccountScope,
 } from '@/src/shared/account-scope';
@@ -202,6 +203,7 @@ const isStoredValue = (value: unknown): boolean => value !== null && value !== u
 
 const UNKEYED_ITEM_PREFIXES = [
   AGENT_CONVERSATION_ITEM_STORE_KEY,
+  AGENT_MEMORY_ITEM_STORE_KEY,
   AGENT_WORKFLOW_ITEM_STORE_KEY,
 ].map(key => `${key.slice('local:'.length)}::`);
 

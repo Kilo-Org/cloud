@@ -806,8 +806,9 @@ const readFirefoxMemories = async (driver: WebDriver): Promise<unknown[]> => {
     }
   }
   const legacyKey = `${AGENT_MEMORIES_KEY}:${subject}`;
-  const legacy = (await readFirefoxStorage(driver, [legacyKey]))[legacyKey];
-  return Array.isArray(legacy) ? legacy : [];
+  const legacyItems = await readFirefoxStorage(driver, [legacyKey]);
+  const legacy = z.array(z.unknown()).safeParse(legacyItems[legacyKey]);
+  return legacy.success ? legacy.data : [];
 };
 
 const parseFirefoxAccountSubject = (value: unknown): string | undefined => {

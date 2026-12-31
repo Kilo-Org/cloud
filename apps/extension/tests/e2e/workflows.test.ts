@@ -10,7 +10,6 @@ import {
   agentWorkflowSettingsSchema,
   storedWorkflowMetadataIndexSchema,
 } from '../../src/shared/agent-workflows';
-import { storedMemoryIndexSchema } from '../../src/shared/agent-memories';
 import { normalizeAgentMemories } from '../../src/shared/agent-memories-storage';
 import { normalizeAgentWorkflows } from '../../src/shared/agent-workflows-storage';
 import {
@@ -27,6 +26,9 @@ import {
   startFixtureServer,
 } from './extension-context-fixture';
 
+const storedMemoryIndexSchema = z
+  .object({ ids: z.array(z.string()), revision: z.string() })
+  .strip();
 const AGENT_WORKFLOWS_KEY = 'kiloAgentWorkflows';
 const AGENT_MEMORIES_KEY = 'kiloAgentMemories';
 const WORKFLOW_SETTINGS_KEY = 'kiloWorkflowSettings';

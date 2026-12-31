@@ -3,6 +3,7 @@ import type { StorageItemKey } from '#imports';
 import type { AgentMemory, PendingAgentMemoryDraft } from '@/src/shared/agent-memories';
 import { scopedStoreKey } from '@/src/shared/account-scope';
 import {
+  AGENT_MEMORIES_INDEX_REVISION_STORAGE_KEY,
   AGENT_MEMORIES_INDEX_STORAGE_KEY,
   AGENT_MEMORIES_STORAGE_KEY,
   PENDING_AGENT_MEMORY_DRAFT_STORAGE_KEY,
@@ -31,6 +32,7 @@ const loadMemoriesData = async (): Promise<MemoriesData> => {
 
 const getMemoryWatchKeys = (): readonly StorageItemKey[] => [
   scopedStoreKey(AGENT_MEMORIES_INDEX_STORAGE_KEY),
+  scopedStoreKey(AGENT_MEMORIES_INDEX_REVISION_STORAGE_KEY),
   scopedStoreKey(AGENT_MEMORIES_STORAGE_KEY),
   scopedStoreKey(PENDING_AGENT_MEMORY_DRAFT_STORAGE_KEY),
 ];

@@ -271,8 +271,9 @@ const readStoredMemories = async (sidePanel: Page): Promise<unknown[]> => {
     }
   }
   const legacyKey = `${AGENT_MEMORIES_KEY}:${subject}`;
-  const legacy = (await readExtensionStorage(sidePanel, [legacyKey]))[legacyKey];
-  return Array.isArray(legacy) ? legacy : [];
+  const legacyItems = await readExtensionStorage(sidePanel, [legacyKey]);
+  const legacy = z.array(z.unknown()).safeParse(legacyItems[legacyKey]);
+  return legacy.success ? legacy.data : [];
 };
 
 const findStoredMemoryByText = (

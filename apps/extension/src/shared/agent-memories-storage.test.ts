@@ -8,6 +8,7 @@ import {
   agentMemoryInputSchema,
   sanitizeMemoryPageTitle,
   storedAgentMemoriesSchema,
+  storedMemoryIndexSchema,
 } from './agent-memories';
 import type { AgentMemory, PendingAgentMemoryDraft } from './agent-memories';
 import {
@@ -234,14 +235,12 @@ describe('agent memories storage', () => {
     const first = await addAgentMemory(storage, baseInput);
     const second = await addAgentMemory(storage, { ...baseInput, text: 'second' });
 
-    const index = storage.values.get(AGENT_MEMORIES_INDEX_STORAGE_KEY);
-    expect(index).toStrictEqual({
-      ids: [first.id, second.id],
-      revision: expect.any(String),
-    });
-    expect(storage.values.get(AGENT_MEMORIES_INDEX_REVISION_STORAGE_KEY)).toBe(
-      (index as { revision: string }).revision
+    const index = storedMemoryIndexSchema.parse(
+      storage.values.get(AGENT_MEMORIES_INDEX_STORAGE_KEY)
     );
+    expect(index.ids).toStrictEqual([first.id, second.id]);
+    expect(index.revision).toBeTypeOf('string');
+    expect(storage.values.get(AGENT_MEMORIES_INDEX_REVISION_STORAGE_KEY)).toBe(index.revision);
     expect(storage.values.get(memoryItemStoreKey(null, first.id))).toStrictEqual(first);
     expect(storage.values.get(memoryItemStoreKey(null, second.id))).toStrictEqual(second);
   });
@@ -295,10 +294,9 @@ describe('agent memories storage', () => {
       legacySecond
     );
     expect(storage.values.get(memoryItemStoreKey(null, added.id))).toStrictEqual(added);
-    const index = storage.values.get(AGENT_MEMORIES_INDEX_STORAGE_KEY) as {
-      ids: string[];
-      revision: string;
-    };
+    const index = storedMemoryIndexSchema.parse(
+      storage.values.get(AGENT_MEMORIES_INDEX_STORAGE_KEY)
+    );
     expect(index.ids).toStrictEqual(['legacy-first', 'legacy-second', added.id]);
     expect(storage.values.get(AGENT_MEMORIES_INDEX_REVISION_STORAGE_KEY)).toBe(index.revision);
     await expect(loadAgentMemories(storage)).resolves.toStrictEqual([
@@ -360,6 +358,20 @@ describe('agent memories storage', () => {
 
     await expect(loadAgentMemories(storage)).resolves.toStrictEqual([]);
     await expect(loadAgentMemoryById(storage, first.id)).resolves.toStrictEqual(first);
+  });
+
+  it('falls through to the record key when a cached watchable list misses the id', async () => {
+    const memory: AgentMemory = { ...baseInput, id: 'memory-1' };
+    const values = new Map<string, unknown>([
+      [AGENT_MEMORIES_INDEX_STORAGE_KEY, { ids: ['memory-1'], revision: 'current' }],
+      [AGENT_MEMORIES_INDEX_REVISION_STORAGE_KEY, 'stale-revision'],
+      [AGENT_MEMORIES_STORAGE_KEY, []],
+      [memoryItemStoreKey(null, 'memory-1'), memory],
+    ]);
+    const { storage } = createWatchableStorage(values);
+
+    await expect(loadAgentMemories(storage)).resolves.toStrictEqual([]);
+    await expect(loadAgentMemoryById(storage, 'memory-1')).resolves.toStrictEqual(memory);
   });
 
   it('rolls back touched records and index when a write fails', async () => {
@@ -536,8 +548,10 @@ describe('agent memories storage', () => {
       const values = new Map<string, unknown>([[AGENT_MEMORIES_STORAGE_KEY, [cachedMemory]]]);
       const { callbacks, getItem, storage } = createWatchableStorage(values);
 
-      await expect(loadAgentMemories(storage)).resolves.toStrictEqual([cachedMemory]);
-      await expect(loadAgentMemories(storage)).resolves.toStrictEqual([cachedMemory]);
+      const firstLoad = await loadAgentMemories(storage);
+      const secondLoad = await loadAgentMemories(storage);
+      expect(firstLoad).toStrictEqual([cachedMemory]);
+      expect(secondLoad).toBe(firstLoad);
       await expect(loadAgentMemoryById(storage, 'cached')).resolves.toStrictEqual(cachedMemory);
       // Index read plus legacy array read, reused for repeated reads and id lookups.
       // eslint-disable-next-line vitest/prefer-called-times -- Exact read count proves the cache is shared.
@@ -560,6 +574,18 @@ describe('agent memories storage', () => {
     } finally {
       now.mockRestore();
     }
+  });
+
+  it('clears cached by-id lookups when the cached list is refreshed', async () => {
+    const values = new Map<string, unknown>();
+    const { storage } = createWatchableStorage(values);
+    const created = await addAgentMemory(storage, baseInput);
+    const updated: AgentMemory = { ...created, text: 'updated' };
+
+    await expect(loadAgentMemoryById(storage, created.id)).resolves.toStrictEqual(created);
+    values.set(memoryItemStoreKey(null, created.id), updated);
+    await expect(loadAgentMemories(storage)).resolves.toStrictEqual([updated]);
+    await expect(loadAgentMemoryById(storage, created.id)).resolves.toStrictEqual(updated);
   });
 
   it('invalidates snapshot cache on local memory mutations', async () => {

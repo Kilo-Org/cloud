@@ -35,12 +35,25 @@ vi.mock('@/lib/profile-route-stack', async importOriginal => {
   };
 });
 
+const capturedQueryPrefixes = vi.hoisted(() => ({
+  queryPrefixes: undefined as readonly (readonly unknown[])[] | undefined,
+}));
+
 // The tab's recovery boundary owns the error surface and its reads, which its
-// own suite covers. Here it must only still wrap the navigator: a screen throw
-// has to reach it while the scene gate under the Stack hides covered scenes.
+// own suite covers. Here it must only capture them and still wrap the
+// navigator: a screen throw has to reach it while the scene gate under the
+// Stack hides covered scenes.
 vi.mock('@/components/tab-stack-error-boundary', () => ({
-  TabStackErrorBoundary: ({ children }: { children: ReactElement }) =>
-    createElement('TabStackErrorBoundary', null, children),
+  TabStackErrorBoundary: ({
+    children,
+    queryPrefixes,
+  }: {
+    children: ReactElement;
+    queryPrefixes: readonly (readonly unknown[])[];
+  }) => {
+    capturedQueryPrefixes.queryPrefixes = queryPrefixes;
+    return createElement('TabStackErrorBoundary', null, children);
+  },
 }));
 vi.mock('@/components/app-unlock-screen', () => ({
   appUnlockScreenLayout: ({ children }: { children: ReactElement }) => children,
@@ -158,6 +171,7 @@ function gate(renderer: TestRenderer.ReactTestRenderer) {
 beforeEach(() => {
   scene.setFocused(true);
   appState.clear();
+  capturedQueryPrefixes.queryPrefixes = undefined;
 });
 
 it('foreground-refreshes its prefixes except infinite and security-owned reads', () => {
@@ -304,6 +318,38 @@ it('registers every canonical trigger route with the stack-repair screen options
   for (const screen of triggerScreens) {
     expect(screen.props.options).toBe(profileStackRepairScreenOptions);
   }
+  act(() => {
+    renderer.unmount();
+  });
+});
+
+it('includes every profile root in the recovery boundary query prefixes', () => {
+  const renderer = mount();
+  const roots = (capturedQueryPrefixes.queryPrefixes ?? []).flatMap(prefix =>
+    prefix.flatMap(part => (Array.isArray(part) ? String(part[0]) : String(part)))
+  );
+  expect(new Set(roots)).toEqual(
+    new Set([
+      'user',
+      'organizations',
+      'personalReviewAgent',
+      'kiloPass',
+      'agentProfiles',
+      'platformIntegrations',
+      'githubApps',
+      'codingPlans',
+      'securityAgent',
+      'codeReviews',
+      'reviewMemory',
+      'spendAlerts',
+      'cloudAgentNext',
+      'cloudEnvironments',
+      'webhookTriggers',
+      'moderation',
+      'userExports',
+      'byok',
+    ])
+  );
   act(() => {
     renderer.unmount();
   });

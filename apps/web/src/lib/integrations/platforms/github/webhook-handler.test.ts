@@ -1465,7 +1465,7 @@ describe('handleGitHubWebhook', () => {
     expect(mockGetIntegrationForOrganization).not.toHaveBeenCalled();
   });
 
-  it('returns 404 for a missing integration and 200 unavailable for an unhealthy integration on acknowledge-only events', async () => {
+  it('returns 200 for a missing integration and 200 unavailable for an unhealthy integration on acknowledge-only events', async () => {
     mockFindIntegrationRoutabilityByInstallationId.mockResolvedValueOnce(null);
     const missing = await handleGitHubWebhookWithContext(
       signedGitHubRequest('push', {
@@ -1476,7 +1476,7 @@ describe('handleGitHubWebhook', () => {
       }),
       'standard'
     );
-    expect(missing.response.status).toBe(404);
+    expect(missing.response.status).toBe(200);
     expect(await missing.response.json()).toEqual({ message: 'Integration not found' });
 
     mockFindIntegrationRoutabilityByInstallationId.mockResolvedValueOnce({
@@ -1493,6 +1493,31 @@ describe('handleGitHubWebhook', () => {
     expect(unhealthy.runtimeAuthorization).toBe('unchecked');
     expect(mockAssertGitHubInstallationRuntimeAuthorized).not.toHaveBeenCalled();
     expect(mockFindIntegrationByInstallationId).not.toHaveBeenCalled();
+  });
+
+  it('returns 200 for an unknown uninstalled installation on authorized events', async () => {
+    mockFindIntegrationByInstallationId.mockResolvedValueOnce(null);
+    const result = await handleGitHubWebhookWithContext(
+      signedGitHubRequest('pull_request', pullRequestPayload()),
+      'standard'
+    );
+    expect(result.response.status).toBe(200);
+    expect(await result.response.json()).toEqual({ message: 'Integration not found' });
+    expect(mockFindIntegrationByInstallationId).toHaveBeenCalledWith('github', '98765', 'standard');
+    expect(mockLogWebhookEvent).not.toHaveBeenCalled();
+    expect(mockAssertGitHubInstallationRuntimeAuthorized).not.toHaveBeenCalled();
+  });
+
+  it('rejects an unknown installation when the webhook signature is invalid', async () => {
+    mockVerifyGitHubWebhookSignature.mockReturnValue('invalid');
+    const result = await handleGitHubWebhookWithContext(
+      signedGitHubRequest('pull_request', pullRequestPayload()),
+      'standard'
+    );
+    expect(result.response.status).toBe(401);
+    expect(await result.response.text()).toBe('Unauthorized');
+    expect(mockFindIntegrationByInstallationId).not.toHaveBeenCalled();
+    expect(mockFindIntegrationRoutabilityByInstallationId).not.toHaveBeenCalled();
   });
 
   it('returns 500 when runtime authorization errors for a malformed push', async () => {

@@ -869,8 +869,13 @@ async function processGitHubWebhook(
       );
 
       if (!integration) {
-        console.warn(`Integration not found for installation${logSuffix}:`, installationId);
-        return NextResponse.json({ message: 'Integration not found' }, { status: 404 });
+        console.warn(`Integration not found for installation${logSuffix}`, {
+          appType,
+          eventType,
+          installationId,
+          deliveryId,
+        });
+        return NextResponse.json({ message: 'Integration not found' }, { status: 200 });
       }
 
       if (!isRoutableGitHubIntegration(integration)) {
@@ -888,8 +893,13 @@ async function processGitHubWebhook(
     );
 
     if (!integration) {
-      console.warn(`Integration not found for installation${logSuffix}:`, installationId);
-      return NextResponse.json({ message: 'Integration not found' }, { status: 404 });
+      console.warn(`Integration not found for installation${logSuffix}`, {
+        appType,
+        eventType,
+        installationId,
+        deliveryId,
+      });
+      return NextResponse.json({ message: 'Integration not found' }, { status: 200 });
     }
 
     if (!isRoutableGitHubIntegration(integration)) {

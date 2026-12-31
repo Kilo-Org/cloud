@@ -87,25 +87,54 @@ jest.mock('@/components/ui/select', () => {
       value,
       onValueChange,
       disabled,
+      children,
     }: {
       value?: string;
       onValueChange?: (value: string) => void;
       disabled?: boolean;
       children?: React.ReactNode;
     }) =>
-      React.createElement('div', {
-        'data-select': '',
-        'data-value': value,
-        'data-disabled': String(Boolean(disabled)),
-        ref: (node: Element | null) => {
-          if (node) Object.assign(node, { onValueChange });
+      React.createElement(
+        'div',
+        {
+          'data-select': '',
+          'data-value': value,
+          'data-disabled': String(Boolean(disabled)),
+          ref: (node: Element | null) => {
+            if (node) Object.assign(node, { onValueChange });
+          },
         },
-      }),
+        children
+      ),
     SelectContent: ({ children }: { children?: React.ReactNode }) =>
       React.createElement(React.Fragment, null, children),
     SelectItem: ({ value, children }: { value: string; children?: React.ReactNode }) =>
       React.createElement('option', { value }, children),
-    SelectTrigger: () => null,
+    SelectTrigger: ({
+      id,
+      className,
+      'aria-label': ariaLabel,
+      'aria-labelledby': ariaLabelledBy,
+      children,
+    }: {
+      id?: string;
+      className?: string;
+      'aria-label'?: string;
+      'aria-labelledby'?: string;
+      children?: React.ReactNode;
+    }) =>
+      React.createElement(
+        'button',
+        {
+          type: 'button',
+          role: 'combobox',
+          id,
+          className,
+          'aria-label': ariaLabel,
+          'aria-labelledby': ariaLabelledBy,
+        },
+        children
+      ),
     SelectValue: () => null,
   };
 });
@@ -411,6 +440,25 @@ describe('AutoTopUpToggle auto top-up amount state', () => {
 
       await click(dom, findButton(dom.container, 'Configure automatic top-up'));
       expect(findSelect(dom.container).getAttribute('data-value')).toBe('10000');
+    } finally {
+      if (root) act(() => root?.unmount());
+      dom.cleanup();
+    }
+  });
+
+  it('labels the enabled auto top-up amount selector for assistive technologies', async () => {
+    setAutoTopUpQuery({
+      enabled: true,
+      amountCents: 5000,
+      paymentMethod: defaultPaymentMethod,
+    });
+    const dom = installDom();
+    let root: Root | undefined;
+    try {
+      root = await render(dom.container);
+      const combobox = dom.container.querySelector('[role="combobox"]');
+      if (!combobox) throw new Error('Missing amount selector');
+      expect(combobox.getAttribute('aria-label')).toBe('Top up amount');
     } finally {
       if (root) act(() => root?.unmount());
       dom.cleanup();

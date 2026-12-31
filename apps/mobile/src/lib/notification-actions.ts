@@ -664,7 +664,9 @@ async function runAnswerAction(args: {
   if (presentation.raiseCleared) {
     // The raise is answered headless and stays answered: drop the posted marker
     // so the foreground handler no longer suppresses a newer attention push.
-    clearPostedNeedsInputNotification(data.cliSessionId);
+    // Passing the answered raise keeps a newer raise's planner row from being
+    // mistaken for the answered one.
+    clearPostedNeedsInputNotification(data.cliSessionId, data.raiseId);
   }
 
   const identities = resultIdentities(response, data);

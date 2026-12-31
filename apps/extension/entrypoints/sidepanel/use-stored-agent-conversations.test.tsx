@@ -752,9 +752,10 @@ describe('useStoredAgentConversations persistence', () => {
     const publications: StoredAgentConversationStore[] = [];
     let lastPublished = hook?.[0];
     observeHook = state => {
-      if (state[0] !== lastPublished) {
-        lastPublished = state[0];
-        publications.push(state[0]);
+      const [conversationStore] = state;
+      if (conversationStore !== lastPublished) {
+        lastPublished = conversationStore;
+        publications.push(conversationStore);
       }
     };
     try {
@@ -822,9 +823,10 @@ describe('useStoredAgentConversations persistence', () => {
     const publications: StoredAgentConversationStore[] = [];
     let lastPublished = hook?.[0];
     observeHook = state => {
-      if (state[0] !== lastPublished) {
-        lastPublished = state[0];
-        publications.push(state[0]);
+      const [conversationStore] = state;
+      if (conversationStore !== lastPublished) {
+        lastPublished = conversationStore;
+        publications.push(conversationStore);
       }
     };
     try {
@@ -1631,6 +1633,72 @@ describe('useStoredAgentConversations persistence', () => {
       { timeout: 3000 }
     );
     expect(bAttempts).toBe(5);
+  });
+
+  it('does not schedule a retry for a conversation deleted during a failed hydration read', async () => {
+    storedValues.set(conversationKey, {
+      activeConversationId: 'a',
+      conversations: [
+        { id: 'a', title: 'A', updatedAt: '2026-06-30T00:00:00.000Z' },
+        {
+          displayTitle: 'Second prompt',
+          hasUserMessage: true,
+          id: 'b',
+          title: 'B',
+          updatedAt: '2026-06-29T00:00:00.000Z',
+        },
+      ],
+      openConversationIds: ['a'],
+      version: 2,
+    });
+    storedValues.set(itemKey('a'), {
+      events: [{ id: 'a-1', role: 'user', text: 'first', type: 'message' }],
+    });
+    storedValues.set(itemKey('b'), {
+      events: [{ id: 'b-1', role: 'user', text: 'Second prompt', type: 'message' }],
+    });
+    renderHook();
+    await waitForInitialSync();
+
+    let rejectRead: ((error: Error) => void) | undefined;
+    let markReadStarted: (() => void) | undefined;
+    const readStarted = new Promise<void>(resolve => {
+      markReadStarted = resolve;
+    });
+    mockGetItems.mockImplementation(async (keys: readonly string[]) => {
+      if (keys.includes(itemKey('b'))) {
+        markReadStarted?.();
+        await new Promise<void>((_resolve, reject) => {
+          rejectRead = reject;
+        });
+      }
+      return keys.map(key => ({ key, value: storedValues.get(key) ?? null }));
+    });
+
+    vi.useFakeTimers({ toFake: ['clearTimeout', 'setTimeout'] });
+    try {
+      await act(async () => {
+        hook![1](current =>
+          openStoredConversation({
+            conversationId: 'b',
+            isActiveConversationEmpty: false,
+            store: current,
+          })
+        );
+      });
+      await readStarted;
+      await act(async () => {
+        hook![1](current => deleteStoredConversation(current, 'b'));
+        await vi.advanceTimersByTimeAsync(0);
+      });
+      await act(async () => {
+        rejectRead?.(new Error('hydration read failed'));
+        await vi.advanceTimersByTimeAsync(0);
+      });
+      expect(vi.getTimerCount()).toBe(0);
+    } finally {
+      vi.useRealTimers();
+    }
   });
 
   it('does not bypass a pending hydration retry on unrelated store updates', async () => {

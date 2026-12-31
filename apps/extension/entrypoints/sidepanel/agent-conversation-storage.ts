@@ -434,6 +434,45 @@ const toSkippedConversationMetadata = (
   skipped: true,
 });
 
+type PendingConversationHydration =
+  | {
+      readonly conversation: StoredAgentConversation;
+      readonly kind: 'loaded';
+      readonly sourceEvents: AgentConversationEvent[];
+    }
+  | { readonly kind: 'skipped'; readonly metadata: StoredConversationMetadata };
+
+const hydratePendingConversation = (
+  target: StoredAgentConversation,
+  rawItem: unknown
+): PendingConversationHydration => {
+  const parsedItem = storedConversationEventsSchema.safeParse(rawItem);
+  if (!parsedItem.success) {
+    return { kind: 'skipped', metadata: toSkippedConversationMetadata(target) };
+  }
+  const hydratedEvents = normalizeParsedConversationEvents(parsedItem.data.events);
+  const currentEventIds = new Set(target.events.map(event => event.id));
+  const mergedEvents = stripLegacyLeadingGreeting([
+    ...hydratedEvents.filter(event => !currentEventIds.has(event.id)),
+    ...target.events,
+  ]);
+  return {
+    conversation: {
+      events: mergedEvents,
+      eventsLoaded: true,
+      id: target.id,
+      ...(target.mode === undefined ? {} : { mode: target.mode }),
+      ...(target.model === undefined ? {} : { model: target.model }),
+      ...(target.selectedTabId === undefined ? {} : { selectedTabId: target.selectedTabId }),
+      ...(target.thinkingEffort === undefined ? {} : { thinkingEffort: target.thinkingEffort }),
+      title: target.title,
+      updatedAt: target.updatedAt,
+    },
+    kind: 'loaded',
+    sourceEvents: hydratedEvents,
+  };
+};
+
 const toPersistedConversationIndex = (
   store: StoredAgentConversationStore,
   skippedConversations: readonly StoredConversationMetadata[] = []
@@ -1290,70 +1329,45 @@ export const useStoredAgentConversations = ({
         );
         const hydratedById = new Map<string, StoredAgentConversation>();
         const skippedIds = new Set<string>();
-        let reservedConversationIds = latest.reservedConversationIds ?? [];
-        let nextSnapshot = persistedSnapshotRef.current;
-        let snapshotChanged = false;
+        const reservedConversationIds = new Set(latest.reservedConversationIds);
+        const nextSnapshot = persistedSnapshotRef.current;
+        const skippedConversations = new Map(
+          (nextSnapshot?.skippedConversations ?? []).map(metadata => [metadata.id, metadata])
+        );
+        const hydratedSourceEvents = new Map<string, AgentConversationEvent[]>();
         for (const { conversationId, hydrationKey, itemKey } of hydrationTargets) {
           const target = latestById.get(conversationId);
-          if (target === undefined || target.eventsLoaded !== false) {
-            hydrationRetriesRef.current.delete(hydrationKey);
-            continue;
-          }
-          const parsedItem = storedConversationEventsSchema.safeParse(items.get(itemKey));
-          if (!parsedItem.success) {
-            hydrationRetriesRef.current.delete(hydrationKey);
-            const metadata = toSkippedConversationMetadata(target);
-            if (nextSnapshot !== null) {
-              const skippedConversations = nextSnapshot.skippedConversations ?? [];
-              nextSnapshot = {
-                ...nextSnapshot,
-                indexDirty: true,
-                skippedConversations: skippedConversations.some(
-                  candidate => candidate.id === conversationId
-                )
-                  ? skippedConversations
-                  : [...skippedConversations, metadata],
-              };
-              snapshotChanged = true;
-            }
-            if (!reservedConversationIds.includes(conversationId)) {
-              reservedConversationIds = [...reservedConversationIds, conversationId];
-            }
-            skippedIds.add(conversationId);
-            continue;
-          }
-
           hydrationRetriesRef.current.delete(hydrationKey);
-          const hydratedEvents = normalizeParsedConversationEvents(parsedItem.data.events);
-          const currentEventIds = new Set(target.events.map(event => event.id));
-          const mergedEvents = stripLegacyLeadingGreeting([
-            ...hydratedEvents.filter(event => !currentEventIds.has(event.id)),
-            ...target.events,
-          ]);
-          hydratedById.set(conversationId, {
-            events: mergedEvents,
-            eventsLoaded: true,
-            id: target.id,
-            ...(target.mode === undefined ? {} : { mode: target.mode }),
-            ...(target.model === undefined ? {} : { model: target.model }),
-            ...(target.selectedTabId === undefined ? {} : { selectedTabId: target.selectedTabId }),
-            ...(target.thinkingEffort === undefined
-              ? {}
-              : { thinkingEffort: target.thinkingEffort }),
-            title: target.title,
-            updatedAt: target.updatedAt,
-          });
-          if (nextSnapshot !== null) {
-            const sourceEvents = new Map([
-              ...nextSnapshot.sourceEvents,
-              [conversationId, hydratedEvents] as const,
-            ]);
-            nextSnapshot = { ...nextSnapshot, sourceEvents };
-            snapshotChanged = true;
+          if (target !== undefined && target.eventsLoaded === false) {
+            const outcome = hydratePendingConversation(target, items.get(itemKey));
+            if (outcome.kind === 'skipped') {
+              skippedConversations.set(
+                conversationId,
+                skippedConversations.get(conversationId) ?? outcome.metadata
+              );
+              reservedConversationIds.add(conversationId);
+              skippedIds.add(conversationId);
+            } else {
+              hydratedById.set(conversationId, outcome.conversation);
+              hydratedSourceEvents.set(conversationId, outcome.sourceEvents);
+            }
           }
         }
-        if (snapshotChanged) {
-          persistedSnapshotRef.current = nextSnapshot;
+        if (nextSnapshot !== null && (skippedIds.size > 0 || hydratedSourceEvents.size > 0)) {
+          persistedSnapshotRef.current = {
+            ...nextSnapshot,
+            ...(skippedIds.size > 0
+              ? {
+                  indexDirty: true,
+                  skippedConversations: [...skippedConversations.values()],
+                }
+              : {}),
+            ...(hydratedSourceEvents.size > 0
+              ? {
+                  sourceEvents: new Map([...nextSnapshot.sourceEvents, ...hydratedSourceEvents]),
+                }
+              : {}),
+          };
         }
         if (hydratedById.size === 0 && skippedIds.size === 0) {
           return;
@@ -1368,7 +1382,7 @@ export const useStoredAgentConversations = ({
           skippedIds.size === 0
             ? { ...latest, conversations }
             : normalizeStoredConversations({
-                reservedConversationIds,
+                reservedConversationIds: [...reservedConversationIds],
                 store: {
                   ...latest,
                   conversations,
@@ -1389,7 +1403,15 @@ export const useStoredAgentConversations = ({
         ) {
           return;
         }
-        for (const { hydrationKey } of hydrationTargets) {
+        const pendingById = new Map(
+          storeRef.current.conversations.map(
+            conversation => [conversation.id, conversation] as const
+          )
+        );
+        const failedTargets = hydrationTargets.filter(
+          ({ conversationId }) => pendingById.get(conversationId)?.eventsLoaded === false
+        );
+        for (const { hydrationKey } of failedTargets) {
           const attempts = hydrationRetriesRef.current.get(hydrationKey) ?? 0;
           const nextAttempt = attempts + 1;
           hydrationRetriesRef.current.set(hydrationKey, nextAttempt);

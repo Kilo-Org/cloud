@@ -39,6 +39,14 @@ describe('child session callback prompt', () => {
     expect(parseChildSessionCallbackPrompt(prompt)).toEqual(payload);
   });
 
+  it('rejects unsupported callback statuses', () => {
+    const prompt = `${CHILD_SESSION_CALLBACK_INTRO}\n${CHILD_SESSION_CALLBACK_DATA_NOTICE}\n${JSON.stringify(
+      { ...payload, status: 'running' }
+    )}`;
+
+    expect(parseChildSessionCallbackPrompt(prompt)).toBeNull();
+  });
+
   it('keeps failure details for failed children', () => {
     const failed: ChildSessionCallbackPayload = {
       ...payload,

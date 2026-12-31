@@ -278,6 +278,8 @@ export type SlashCommandCatalogStatus = {
 
 export * from './active-session';
 export * from './cloud-agent-attachments';
+export * from './cloud-agent-child-callback';
+export * from './cloud-agent-failure-contract';
 export * from './cloud-agent-commits';
 export * from './pr-observations';
 export * from './sandbox-presentation';

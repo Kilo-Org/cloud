@@ -110,6 +110,7 @@ const mockWorkspaceSnapshotRecovery = {
 };
 const mockCloudAgentNext = {
   getAttachmentUploadUrl: mockUploadEndpoint,
+  getAttachmentUploadUrls: mockUploadEndpoint,
   getWorkspaceSnapshotRecovery: mockWorkspaceSnapshotRecovery,
 };
 const mockGetWithRuntimeState = { queryOptions: (input: unknown) => input };

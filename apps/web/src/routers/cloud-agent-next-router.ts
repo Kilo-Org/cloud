@@ -128,6 +128,7 @@ import {
   baseListPreviewServicesNextOutputSchema,
   baseListPreviewServicesNextSchema,
   cloudAgentGetAttachmentUploadUrlSchema,
+  cloudAgentGetAttachmentUploadUrlsSchema,
   cloudAgentGetAttachmentDownloadUrlSchema,
   cloudAgentReleasePendingUploadsSchema,
   baseListHostedWorkspacesNextSchema,
@@ -155,6 +156,7 @@ import {
 } from './cloud-agent-next-schemas';
 import {
   generateCloudAgentAttachmentUploadUrl,
+  generateCloudAgentAttachmentUploadUrls,
   generateCloudAgentAttachmentDownloadUrl,
 } from '@/lib/r2/cloud-agent-attachments';
 import {
@@ -1381,6 +1383,21 @@ export const cloudAgentNextRouter = createTRPCRouter({
         contentType: input.contentType,
         contentLength: input.contentLength,
         ...(input.extension ? { extension: input.extension } : {}),
+      });
+    }),
+
+  /**
+   * Batch-presign upload URLs for a message's attachments in one admission
+   * transaction, returning per-item results.
+   */
+  getAttachmentUploadUrls: personalProcedure
+    .meta({ uts: KILO_API_UTS_SCOPES.cloudAgentSessionsWrite })
+    .input(cloudAgentGetAttachmentUploadUrlsSchema)
+    .mutation(async ({ ctx, input }) => {
+      return generateCloudAgentAttachmentUploadUrls({
+        userId: ctx.user.id,
+        messageUuid: input.messageUuid,
+        items: input.items,
       });
     }),
 

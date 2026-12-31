@@ -111,6 +111,29 @@ const mockGetUploadUrl = jest.fn(
   }
 );
 
+const mockGetUploadUrls = jest.fn(
+  async (input: {
+    messageUuid: string;
+    items: { attachmentId: string; contentLength: number }[];
+  }) => {
+    const first = input.items[0];
+    if (first) {
+      mockUploadUrlRequest = {
+        messageUuid: input.messageUuid,
+        attachmentId: first.attachmentId,
+        contentLength: first.contentLength,
+      };
+    }
+    return input.items.map(item => ({
+      attachmentId: item.attachmentId,
+      ok: true as const,
+      key: `${input.messageUuid}/handoff.txt`,
+      signedUrl: 'https://uploads.test/handoff.txt',
+      expiresAt: '2099-01-01T00:00:00.000Z',
+    }));
+  }
+);
+
 function mockCreateTrpc(path: string[] = []): unknown {
   return new Proxy(function () {}, {
     get(_target, property) {
@@ -223,6 +246,9 @@ function mockMutationResult(options: { __testKind?: string }) {
   const kind = options.__testKind ?? '';
   if (kind.endsWith('releasePendingUploads')) {
     return { mutateAsync: mockReleaseMutate, isPending: false };
+  }
+  if (kind.endsWith('getAttachmentUploadUrls')) {
+    return { mutateAsync: mockGetUploadUrls, isPending: false };
   }
   if (kind.endsWith('getAttachmentUploadUrl')) {
     return { mutateAsync: mockGetUploadUrl, isPending: false };

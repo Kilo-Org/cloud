@@ -45,6 +45,33 @@ type UploadUrlInput = {
 
 type OrgUploadUrlInput = UploadUrlInput & { organizationId: string };
 
+type UploadUrlItemInput = {
+  attachmentId: string;
+  contentType: CloudAgentAttachmentAllowedType;
+  contentLength: number;
+};
+
+type UploadUrlsInput = {
+  messageUuid: string;
+  items: UploadUrlItemInput[];
+};
+
+type OrgUploadUrlsInput = UploadUrlsInput & { organizationId: string };
+
+export type CloudAgentUploadUrlBatchResultItem =
+  | {
+      attachmentId: string;
+      ok: true;
+      signedUrl: string;
+      key: string;
+      expiresAt?: string;
+    }
+  | {
+      attachmentId: string;
+      ok: false;
+      error: { code: string; message: string };
+    };
+
 type ImagePreprocessor = (
   file: File,
   options: {
@@ -61,6 +88,10 @@ export type UseCloudAgentAttachmentUploadOptions = {
   getUploadUrl?: {
     personal: (input: UploadUrlInput) => Promise<UploadUrlResult>;
     organization: (input: OrgUploadUrlInput) => Promise<UploadUrlResult>;
+  };
+  getUploadUrls?: {
+    personal: (input: UploadUrlsInput) => Promise<CloudAgentUploadUrlBatchResultItem[]>;
+    organization: (input: OrgUploadUrlsInput) => Promise<CloudAgentUploadUrlBatchResultItem[]>;
   };
 };
 
@@ -252,7 +283,7 @@ export function buildCloudAgentAttachments(
 export function useCloudAgentAttachmentUpload(
   options: UseCloudAgentAttachmentUploadOptions
 ): UseCloudAgentAttachmentUploadReturn {
-  const { messageUuid, organizationId, getUploadUrl } = options;
+  const { messageUuid, organizationId, getUploadUrl, getUploadUrls } = options;
   const [attachments, setAttachments] = useState<CloudAgentAttachmentFile[]>([]);
   const [isDragging, setIsDragging] = useState(false);
   const attachmentsRef = useRef(attachments);
@@ -329,10 +360,8 @@ export function useCloudAgentAttachmentUpload(
     [organizationId, orgReleaseMutateAsync, personalReleaseMutateAsync]
   );
 
-  const uploadAttachment = useCallback(
-    async (attachment: CloudAgentAttachmentFile) => {
-      if (uploadingIdsRef.current.has(attachment.id)) return;
-      uploadingIdsRef.current.add(attachment.id);
+  const uploadAttachmentWithPresignedUrl = useCallback(
+    async (attachment: CloudAgentAttachmentFile, result: { signedUrl: string; key: string }) => {
       const canContinue = () =>
         shouldContinueCloudAgentAttachmentUpload(
           isMountedRef.current,
@@ -350,22 +379,6 @@ export function useCloudAgentAttachmentUpload(
       };
 
       try {
-        if (!canContinue()) return;
-        updateAttachment({ status: 'uploading', progress: 0 });
-        const result = await getPresignedUrl({
-          messageUuid,
-          attachmentId: attachment.id,
-          contentType: attachment.contentType,
-          contentLength: attachment.file.size,
-        });
-        if (!canContinue()) {
-          // Remove, clear, unmount or a conversation switch cancelled this file
-          // while the presign was in flight, so no row holds the admitted key.
-          // Release it now instead of leaving it for the 24-hour reaper.
-          releasePendingUploadKeys([result.key]);
-          return;
-        }
-
         // Store the admitted object key as soon as the presign succeeds, so a
         // later remove/clear still releases the pending-ledger row even when
         // the PUT below fails or is cancelled. finalizeAttachments still
@@ -422,10 +435,158 @@ export function useCloudAgentAttachmentUpload(
         cancelledAttachmentIdsRef.current.delete(attachment.id);
       }
     },
-    [getPresignedUrl, messageUuid, releasePendingUploadKeys]
+    []
+  );
+
+  const uploadAttachment = useCallback(
+    async (attachment: CloudAgentAttachmentFile) => {
+      if (uploadingIdsRef.current.has(attachment.id)) return;
+      uploadingIdsRef.current.add(attachment.id);
+      const canContinue = () =>
+        shouldContinueCloudAgentAttachmentUpload(
+          isMountedRef.current,
+          cancelledAttachmentIdsRef.current.has(attachment.id)
+        );
+      const updateAttachment = (updates: Partial<CloudAgentAttachmentFile>) => {
+        if (!canContinue()) return;
+        setAttachments(current => {
+          const index = current.findIndex(item => item.id === attachment.id);
+          if (index === -1) return current;
+          const next = current.slice();
+          next[index] = { ...current[index], ...updates };
+          return next;
+        });
+      };
+
+      try {
+        if (!canContinue()) return;
+        updateAttachment({ status: 'uploading', progress: 0 });
+        const result = await getPresignedUrl({
+          messageUuid,
+          attachmentId: attachment.id,
+          contentType: attachment.contentType,
+          contentLength: attachment.file.size,
+        });
+        if (!canContinue()) {
+          // Remove, clear, unmount or a conversation switch cancelled this file
+          // while the presign was in flight, so no row holds the admitted key.
+          // Release it now instead of leaving it for the 24-hour reaper.
+          releasePendingUploadKeys([result.key]);
+          return;
+        }
+
+        await uploadAttachmentWithPresignedUrl(attachment, result);
+      } catch (error) {
+        if (!canContinue()) return;
+        const errorMessage = error instanceof Error ? error.message : 'Upload failed';
+        if (errorMessage !== 'Upload cancelled') {
+          toast.error(`Failed to upload file: ${errorMessage}`);
+        }
+        updateAttachment({ status: 'error', error: errorMessage });
+      } finally {
+        uploadingIdsRef.current.delete(attachment.id);
+        cancelledAttachmentIdsRef.current.delete(attachment.id);
+      }
+    },
+    [getPresignedUrl, messageUuid, releasePendingUploadKeys, uploadAttachmentWithPresignedUrl]
+  );
+
+  const uploadPreparedAttachments = useCallback(
+    async (readyAttachments: CloudAgentAttachmentFile[]) => {
+      if (!getUploadUrls) {
+        readyAttachments.forEach(attachment => {
+          void uploadAttachmentRef.current(attachment);
+        });
+        return;
+      }
+
+      const targets = readyAttachments.filter(
+        attachment => !uploadingIdsRef.current.has(attachment.id)
+      );
+      if (targets.length === 0) return;
+      targets.forEach(attachment => uploadingIdsRef.current.add(attachment.id));
+
+      const canContinue = (attachmentId: string) =>
+        shouldContinueCloudAgentAttachmentUpload(
+          isMountedRef.current,
+          cancelledAttachmentIdsRef.current.has(attachmentId)
+        );
+      const updateAttachment = (
+        attachmentId: string,
+        updates: Partial<CloudAgentAttachmentFile>
+      ) => {
+        if (!canContinue(attachmentId)) return;
+        setAttachments(current => {
+          const index = current.findIndex(item => item.id === attachmentId);
+          if (index === -1) return current;
+          const next = current.slice();
+          next[index] = { ...current[index], ...updates };
+          return next;
+        });
+      };
+
+      targets.forEach(attachment => {
+        updateAttachment(attachment.id, { status: 'uploading', progress: 0 });
+      });
+
+      try {
+        const items = targets.map(attachment => ({
+          attachmentId: attachment.id,
+          contentType: attachment.contentType,
+          contentLength: attachment.file.size,
+        }));
+        const results = organizationId
+          ? await getUploadUrls.organization({ messageUuid, items, organizationId })
+          : await getUploadUrls.personal({ messageUuid, items });
+        const resultsById = new Map(results.map(result => [result.attachmentId, result]));
+        const cancelledKeys: string[] = [];
+
+        for (const attachment of targets) {
+          const result = resultsById.get(attachment.id);
+          if (!canContinue(attachment.id)) {
+            if (result?.ok) cancelledKeys.push(result.key);
+            uploadingIdsRef.current.delete(attachment.id);
+            cancelledAttachmentIdsRef.current.delete(attachment.id);
+            continue;
+          }
+          if (!result || !result.ok) {
+            const errorMessage = result ? result.error.message : 'Upload failed';
+            toast.error(`Failed to upload file: ${errorMessage}`);
+            updateAttachment(attachment.id, { status: 'error', error: errorMessage });
+            uploadingIdsRef.current.delete(attachment.id);
+            cancelledAttachmentIdsRef.current.delete(attachment.id);
+            continue;
+          }
+          void uploadAttachmentWithPresignedUrl(attachment, result);
+        }
+
+        if (cancelledKeys.length > 0) {
+          releasePendingUploadKeys(cancelledKeys);
+        }
+      } catch (error) {
+        const errorMessage = error instanceof Error ? error.message : 'Upload failed';
+        for (const attachment of targets) {
+          if (canContinue(attachment.id)) {
+            toast.error(`Failed to upload file: ${errorMessage}`);
+            updateAttachment(attachment.id, { status: 'error', error: errorMessage });
+          }
+          uploadingIdsRef.current.delete(attachment.id);
+          cancelledAttachmentIdsRef.current.delete(attachment.id);
+        }
+      }
+    },
+    [
+      getUploadUrls,
+      messageUuid,
+      organizationId,
+      releasePendingUploadKeys,
+      uploadAttachmentWithPresignedUrl,
+    ]
   );
 
   uploadAttachmentRef.current = uploadAttachment;
+  const uploadPreparedAttachmentsRef = useRef(uploadPreparedAttachments);
+  uploadPreparedAttachmentsRef.current = uploadPreparedAttachments;
 
   const addFiles = useCallback((files: FileList | File[]) => {
     const selected = selectFilesWithinAttachmentLimit(
@@ -464,50 +625,60 @@ export function useCloudAgentAttachmentUpload(
     if (processing.length === 0) return;
     setAttachments(current => [...current, ...processing]);
 
-    processing.forEach(pending => {
-      void preprocessCloudAgentAttachmentFile(pending.file)
-        .then(processed => {
-          if (
-            !shouldContinueCloudAgentAttachmentUpload(
-              isMountedRef.current,
-              cancelledAttachmentIdsRef.current.has(pending.id)
-            )
-          ) {
-            cancelledAttachmentIdsRef.current.delete(pending.id);
-            return;
-          }
-          const previewUrl =
-            processed.kind === 'image' ? URL.createObjectURL(processed.file) : undefined;
-          if (pending.previewUrl) URL.revokeObjectURL(pending.previewUrl);
-          const readyAttachment: CloudAgentAttachmentFile = {
-            ...pending,
-            ...processed,
-            previewUrl,
-            status: 'pending',
-          };
-          setAttachments(current =>
-            current.map(item => (item.id === pending.id ? readyAttachment : item))
-          );
-          void uploadAttachmentRef.current(readyAttachment);
-        })
-        .catch(error => {
-          if (
-            !shouldContinueCloudAgentAttachmentUpload(
-              isMountedRef.current,
-              cancelledAttachmentIdsRef.current.has(pending.id)
-            )
-          ) {
-            cancelledAttachmentIdsRef.current.delete(pending.id);
-            return;
-          }
-          const errorMessage = error instanceof Error ? error.message : 'Could not process file';
-          toast.error(errorMessage);
-          setAttachments(current =>
-            current.map(item =>
-              item.id === pending.id ? { ...item, status: 'error', error: errorMessage } : item
-            )
-          );
-        });
+    void Promise.all(
+      processing.map(pending =>
+        preprocessCloudAgentAttachmentFile(pending.file)
+          .then((processed): CloudAgentAttachmentFile | null => {
+            if (
+              !shouldContinueCloudAgentAttachmentUpload(
+                isMountedRef.current,
+                cancelledAttachmentIdsRef.current.has(pending.id)
+              )
+            ) {
+              cancelledAttachmentIdsRef.current.delete(pending.id);
+              return null;
+            }
+            const previewUrl =
+              processed.kind === 'image' ? URL.createObjectURL(processed.file) : undefined;
+            if (pending.previewUrl) URL.revokeObjectURL(pending.previewUrl);
+            const readyAttachment: CloudAgentAttachmentFile = {
+              ...pending,
+              ...processed,
+              previewUrl,
+              status: 'pending',
+            };
+            setAttachments(current =>
+              current.map(item => (item.id === pending.id ? readyAttachment : item))
+            );
+            return readyAttachment;
+          })
+          .catch(error => {
+            if (
+              !shouldContinueCloudAgentAttachmentUpload(
+                isMountedRef.current,
+                cancelledAttachmentIdsRef.current.has(pending.id)
+              )
+            ) {
+              cancelledAttachmentIdsRef.current.delete(pending.id);
+              return null;
+            }
+            const errorMessage = error instanceof Error ? error.message : 'Could not process file';
+            toast.error(errorMessage);
+            setAttachments(current =>
+              current.map(item =>
+                item.id === pending.id ? { ...item, status: 'error', error: errorMessage } : item
+              )
+            );
+            return null;
+          })
+      )
+    ).then(ready => {
+      const readyAttachments = ready.filter(
+        (attachment): attachment is CloudAgentAttachmentFile => attachment !== null
+      );
+      if (readyAttachments.length > 0) {
+        void uploadPreparedAttachmentsRef.current(readyAttachments);
+      }
     });
   }, []);
 
@@ -564,11 +735,10 @@ export function useCloudAgentAttachmentUpload(
       }
     });
     setAttachments(next);
-    next
-      .filter(attachment => attachment.status === 'pending')
-      .forEach(attachment => {
-        void uploadAttachmentRef.current(attachment);
-      });
+    const pending = next.filter(attachment => attachment.status === 'pending');
+    if (pending.length > 0) {
+      void uploadPreparedAttachmentsRef.current(pending);
+    }
   }, []);
 
   const getAttachmentsData = useCallback(

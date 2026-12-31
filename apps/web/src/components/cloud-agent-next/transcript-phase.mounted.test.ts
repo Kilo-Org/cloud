@@ -64,6 +64,7 @@ const mockWorkspaceSnapshotRecovery = {
 };
 const mockCloudAgentNext = {
   getAttachmentUploadUrl: mockUploadEndpoint,
+  getAttachmentUploadUrls: mockUploadEndpoint,
   getWorkspaceSnapshotRecovery: mockWorkspaceSnapshotRecovery,
 };
 const mockTrpc = {

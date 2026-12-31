@@ -198,6 +198,12 @@ export function NewSessionPanel({ organizationId, userId }: NewSessionPanelProps
   const { mutateAsync: orgUploadUrl } = useMutation(
     trpc.organizations.cloudAgentNext.getAttachmentUploadUrl.mutationOptions()
   );
+  const { mutateAsync: personalUploadUrls } = useMutation(
+    trpc.cloudAgentNext.getAttachmentUploadUrls.mutationOptions()
+  );
+  const { mutateAsync: orgUploadUrls } = useMutation(
+    trpc.organizations.cloudAgentNext.getAttachmentUploadUrls.mutationOptions()
+  );
 
   const personalEligibilityQuery = useQuery({
     ...trpc.cloudAgentNext.checkEligibility.queryOptions(),
@@ -363,6 +369,10 @@ export function NewSessionPanel({ organizationId, userId }: NewSessionPanelProps
     getUploadUrl: {
       personal: personalUploadUrl,
       organization: orgUploadUrl,
+    },
+    getUploadUrls: {
+      personal: personalUploadUrls,
+      organization: orgUploadUrls,
     },
   });
   const isAttachmentLimitReached =

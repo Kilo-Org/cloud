@@ -21,9 +21,13 @@ import {
   CLOUD_AGENT_IMAGE_MAX_ORIGINAL_SIZE_BYTES,
 } from '@/lib/cloud-agent/constants';
 
-jest.mock('@tanstack/react-query', () => ({
-  useMutation: () => ({ mutateAsync: jest.fn() }),
-}));
+jest.mock('@tanstack/react-query', () => {
+  const mutateAsync = jest.fn(async () => ({ success: true }));
+  return {
+    useMutation: () => ({ mutateAsync }),
+    __mockMutateAsync: mutateAsync,
+  };
+});
 
 jest.mock('@/lib/trpc/utils', () => {
   const mutation = { mutationOptions: () => ({}) };
@@ -305,6 +309,131 @@ describe('cloud agent attachment upload progress', () => {
     } finally {
       await act(async () => root.unmount());
       nowSpy.mockRestore();
+      Object.assign(globalThis, previous);
+    }
+  });
+});
+
+describe('cloud agent attachment batch upload', () => {
+  it('presigns added files once per batch and releases keys cancelled in flight once', async () => {
+    const { window } = parseHTML('<html><body><div id="root"></div></body></html>');
+    let resolvePresign:
+      | ((
+          results: {
+            attachmentId: string;
+            ok: true;
+            signedUrl: string;
+            key: string;
+          }[]
+        ) => void)
+      | undefined;
+    const getUploadUrls = jest.fn(
+      (input: { messageUuid: string; items: { attachmentId: string }[] }) =>
+        new Promise<
+          {
+            attachmentId: string;
+            ok: true;
+            signedUrl: string;
+            key: string;
+          }[]
+        >(resolve => {
+          resolvePresign = results => {
+            resolve(
+              input.items.map(item => ({
+                ...results.find(result => result.attachmentId === item.attachmentId)!,
+              }))
+            );
+          };
+        })
+    );
+    class FakeXMLHttpRequest {
+      upload: Record<string, unknown> = {};
+      status = 200;
+      onload: (() => void) | null = null;
+      onerror: (() => void) | null = null;
+      onabort: (() => void) | null = null;
+      open = jest.fn();
+      setRequestHeader = jest.fn();
+      send = jest.fn();
+      abort = jest.fn(() => this.onabort?.());
+    }
+    const previous = {
+      window: globalThis.window,
+      document: globalThis.document,
+      XMLHttpRequest: globalThis.XMLHttpRequest,
+      IS_REACT_ACT_ENVIRONMENT: (globalThis as { IS_REACT_ACT_ENVIRONMENT?: boolean })
+        .IS_REACT_ACT_ENVIRONMENT,
+    };
+    Object.assign(globalThis, {
+      window,
+      document: window.document,
+      XMLHttpRequest: FakeXMLHttpRequest,
+      IS_REACT_ACT_ENVIRONMENT: true,
+    });
+    const container = window.document.getElementById('root');
+    if (!container) throw new Error('Missing test root');
+    const root = createRoot(container);
+    const mutateAsync = (
+      jest.requireMock('@tanstack/react-query') as { __mockMutateAsync: jest.Mock }
+    ).__mockMutateAsync;
+    mutateAsync.mockClear();
+    let api: ReturnType<typeof useCloudAgentAttachmentUpload> | undefined;
+    function Harness() {
+      api = useCloudAgentAttachmentUpload({
+        messageUuid: 'message-batch',
+        getUploadUrls: { personal: getUploadUrls, organization: getUploadUrls },
+      });
+      return null;
+    }
+    const flush = async () => {
+      for (let index = 0; index < 8; index += 1) {
+        await act(async () => {
+          await Promise.resolve();
+        });
+      }
+    };
+
+    try {
+      act(() => root.render(createElement(Harness)));
+      act(() =>
+        api?.addFiles([
+          createFile('notes.txt', 'text/plain'),
+          createFile('report.pdf', 'application/pdf'),
+        ])
+      );
+      await flush();
+
+      expect(getUploadUrls).toHaveBeenCalledTimes(1);
+      const request = getUploadUrls.mock.calls[0]?.[0];
+      expect(request?.messageUuid).toBe('message-batch');
+      expect(request?.items).toHaveLength(2);
+      const first = request?.items[0];
+      const second = request?.items[1];
+      if (!first || !second) throw new Error('Missing batch items');
+
+      act(() => api?.removeAttachment(first.attachmentId));
+      resolvePresign?.([
+        {
+          attachmentId: first.attachmentId,
+          ok: true,
+          signedUrl: 'https://upload.example/one',
+          key: 'user/cloud-agent/message-batch/one.txt',
+        },
+        {
+          attachmentId: second.attachmentId,
+          ok: true,
+          signedUrl: 'https://upload.example/two',
+          key: 'user/cloud-agent/message-batch/two.pdf',
+        },
+      ]);
+      await flush();
+
+      expect(mutateAsync).toHaveBeenCalledTimes(1);
+      expect(mutateAsync).toHaveBeenCalledWith({
+        objectKeys: ['user/cloud-agent/message-batch/one.txt'],
+      });
+    } finally {
+      await act(async () => root.unmount());
       Object.assign(globalThis, previous);
     }
   });

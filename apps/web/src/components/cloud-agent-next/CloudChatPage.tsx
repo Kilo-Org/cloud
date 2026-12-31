@@ -297,6 +297,12 @@ export default function CloudChatPage({
   const { mutateAsync: orgUploadUrl } = useMutation(
     trpc.organizations.cloudAgentNext.getAttachmentUploadUrl.mutationOptions()
   );
+  const { mutateAsync: personalUploadUrls } = useMutation(
+    trpc.cloudAgentNext.getAttachmentUploadUrls.mutationOptions()
+  );
+  const { mutateAsync: orgUploadUrls } = useMutation(
+    trpc.organizations.cloudAgentNext.getAttachmentUploadUrls.mutationOptions()
+  );
   const [sessionInfoOpen, setSessionInfoOpen] = useState(false);
   const sessionInfoTriggerRef = useRef<HTMLElement | null>(null);
   const [childSessionStack, setChildSessionStack] = useState<ChildSessionDrawerEntry[]>([]);
@@ -2418,6 +2424,10 @@ export default function CloudChatPage({
                                   getUploadUrl: {
                                     personal: personalUploadUrl,
                                     organization: orgUploadUrl,
+                                  },
+                                  getUploadUrls: {
+                                    personal: personalUploadUrls,
+                                    organization: orgUploadUrls,
                                   },
                                 }}
                                 favorites

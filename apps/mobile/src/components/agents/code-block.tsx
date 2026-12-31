@@ -206,23 +206,28 @@ function CodeBlockImpl({
     () => prepareMonoScrollContent(code, maxLength),
     [code, maxLength]
   );
-  // How much of the fence is mounted right now, remembered against the fence
-  // walk's source lineage rather than a copy of the source itself. The first
-  // paint mounts `CODE_FIRST_PAINT_CHUNKS` chunks — 128 lines, about a screen at
-  // this leading — so the sheet shows its header and the front of the code in
-  // the frame that opens it; the rest follows in bounded batches so no single
-  // commit carries the whole fence's spans (see `code-block-model.ts`).
+  // How much of the fence is mounted right now, remembered against the source
+  // this block last mounted. The first paint mounts `CODE_FIRST_PAINT_CHUNKS`
+  // chunks — 128 lines, about a screen at this leading — so the sheet shows
+  // its header and the front of the code in the frame that opens it; the rest
+  // follows in bounded batches so no single commit carries the whole fence's
+  // spans (see `code-block-model.ts`).
   const [mountProgress, setMountProgress] = useState<{
     generation: number | undefined;
     chunks: number;
-  }>({ generation: undefined, chunks: CODE_FIRST_PAINT_CHUNKS });
-  // A streamed fence only appends to the text it already had, so its walk keeps
-  // its generation, its mounts carry over, and the batches continue; a replaced
-  // fence (a different part, an edited message) or a language change starts a
-  // new walk generation and restarts from the bounded first paint. The walk's
-  // exact extension check is the single source of truth for both highlight
-  // resumption and mount continuity, so the component never stores or rescans
-  // the accumulated source. The reset is applied during render, not left to the
+    mountedSource: string | undefined;
+    mountedLanguage: string | null | undefined;
+  }>({
+    generation: undefined,
+    chunks: CODE_FIRST_PAINT_CHUNKS,
+    mountedSource: undefined,
+    mountedLanguage: undefined,
+  });
+  // A streamed fence only appends to the text it already had, so its previously
+  // mounted source extends to the new text, its mounts carry over, and the
+  // batches continue; a replaced fence (a different part, an edited message) or
+  // a language change does not extend the mounted source and restarts from the
+  // bounded first paint. The reset is applied during render, not left to the
   // batch effect: a replaced fence shorter than the first paint never runs that
   // effect, so its generation would stay in the state and a later fence that
   // extends the replaced-away text would match it and resume its count,
@@ -246,6 +251,8 @@ function CodeBlockImpl({
     setMountProgress({
       generation: mountedGeneration,
       chunks: mountContinued ? mountProgress.chunks : CODE_FIRST_PAINT_CHUNKS,
+      mountedSource: displayText,
+      mountedLanguage: language,
     });
   }
   const mountedChunkCount = mountedChunks.length;
@@ -274,6 +281,8 @@ function CodeBlockImpl({
       setMountProgress({
         generation: mountedGeneration,
         chunks: nextChunkMountCount(mountedChunkCount, mountedChunkCount + CODE_CHUNK_MOUNT_BATCH),
+        mountedSource: displayText,
+        mountedLanguage: language,
       });
     }, 0);
     return () => {

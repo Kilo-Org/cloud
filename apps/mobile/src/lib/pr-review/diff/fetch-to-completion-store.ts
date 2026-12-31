@@ -29,7 +29,7 @@ type FetchNextPageResult = {
   readonly hasNextPage: boolean;
 };
 
-export type FetchToCompletionQuery = {
+type FetchToCompletionQuery = {
   readonly isFetching: boolean;
   readonly hasNextPage: boolean;
   readonly data: QueryData | undefined;

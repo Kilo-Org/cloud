@@ -6,6 +6,7 @@
 // local environment.
 import { spawnSync } from 'node:child_process';
 import { mkdtempSync, readFileSync, rmSync, writeFileSync } from 'node:fs';
+import { createRequire } from 'node:module';
 import { tmpdir } from 'node:os';
 import { dirname, join } from 'node:path';
 import { fileURLToPath } from 'node:url';
@@ -66,6 +67,44 @@ function run(argv: string[], env: Record<string, string | undefined> = {}, cwd =
     env: childEnv,
   });
   return { status: result.status, output: `${result.stdout}${result.stderr}` };
+}
+
+function evaluateExpoConfig(): Record<string, unknown> {
+  const fromApp = createRequire(join(appDir, 'package.json'));
+  const fromExpo = createRequire(fromApp.resolve('expo/package.json'));
+  const cliPackagePath = fromExpo.resolve('@expo/cli/package.json');
+  const cliDir = dirname(cliPackagePath);
+  const cliPackage = JSON.parse(readFileSync(cliPackagePath, 'utf8')) as {
+    bin?: string | Record<string, string>;
+  };
+  const cliBin =
+    typeof cliPackage.bin === 'string'
+      ? cliPackage.bin
+      : typeof cliPackage.bin?.expo === 'string'
+        ? cliPackage.bin.expo
+        : Object.values(cliPackage.bin ?? {}).find(
+            (entry): entry is string => typeof entry === 'string'
+          );
+  if (cliBin === undefined) throw new Error('@expo/cli exposes no CLI entry point');
+  const childEnv: NodeJS.ProcessEnv = { ...process.env, GITHUB_ACTIONS: 'true' };
+  delete childEnv.EAS_BUILD_PROFILE;
+  const result = spawnSync(process.execPath, [join(cliDir, cliBin), 'config', '--json'], {
+    cwd: appDir,
+    encoding: 'utf8',
+    env: childEnv,
+  });
+  expect(result.status, result.stderr).toBe(0);
+  return JSON.parse(result.stdout) as Record<string, unknown>;
+}
+
+function mobileProjectIdFromManifest(): string {
+  const text = readFileSync(join(appDir, '../../config/env/targets.yaml'), 'utf8');
+  const block = /^  eas:mobile:\s*\n((?:    .*\n?)+)/m.exec(text)?.[1] ?? '';
+  const match = /^    projectId:\s*(?:&\S+\s+)?['"]?([^'"\s#]+)['"]?/m.exec(block);
+  if (match?.[1] === undefined) {
+    throw new Error('config/env/targets.yaml is missing eas:mobile.projectId');
+  }
+  return match[1];
 }
 
 /** The fixture's sole File Provider extension; the cases mutate it in place. */
@@ -345,5 +384,15 @@ describe('assert-expo-config', () => {
 
   it('exits 2 when --config has no value', () => {
     expect(run(['--config']).status).toBe(2);
+  });
+
+  it('reads extra.eas.projectId from config/env/targets.yaml', () => {
+    const config = evaluateExpoConfig();
+    const extra = config.extra as { eas?: { projectId?: unknown } };
+    const manifestProjectId = mobileProjectIdFromManifest();
+    expect(manifestProjectId).toMatch(
+      /^[0-9a-f]{8}-[0-9a-f]{4}-[1-8][0-9a-f]{3}-[89ab][0-9a-f]{3}-[0-9a-f]{12}$/i
+    );
+    expect(extra.eas?.projectId).toBe(manifestProjectId);
   });
 });

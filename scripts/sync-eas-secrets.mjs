@@ -1,7 +1,10 @@
+import { existsSync, readFileSync } from 'node:fs';
+import { dirname, resolve } from 'node:path';
+import { fileURLToPath } from 'node:url';
+import { load } from 'js-yaml';
 import { z } from 'zod';
 
 const EXPO_URL = 'https://api.expo.dev/graphql';
-const APP_ID = '2cf05e39-90b5-48a5-a8a5-e0b3423cf3f4';
 const ACCOUNT_NAME = 'kilocode';
 const NAME = 'SENTRY_AUTH_TOKEN';
 const VISIBILITY = 'SECRET';
@@ -38,18 +41,43 @@ const record = z.object({
   environments: z.array(z.string()).nullish(),
   type: z.string().nullish(),
 });
-const listData = z.object({
-  app: z.object({
-    byId: z.object({
-      id: z.literal(APP_ID),
-      ownerAccount: z.object({ name: z.literal(ACCOUNT_NAME) }),
-      environmentVariables: z.array(record),
+const listData = appId =>
+  z.object({
+    app: z.object({
+      byId: z.object({
+        id: z.literal(appId),
+        ownerAccount: z.object({ name: z.literal(ACCOUNT_NAME) }),
+        environmentVariables: z.array(record),
+      }),
     }),
-  }),
-});
+  });
 const writeData = z.object({ environmentVariable: z.object({ result: record }) });
 
 class SyncError extends Error {}
+
+// config/env/targets.yaml owns the EAS mobile project ID. In CI the script is
+// packed into a temp engine directory while the verified manifest lives under
+// target-repo/config/env/targets.yaml relative to the workspace cwd.
+function loadMobileAppId() {
+  const manifestPath = [
+    resolve(dirname(fileURLToPath(import.meta.url)), '../config/env/targets.yaml'),
+    resolve(process.cwd(), 'target-repo/config/env/targets.yaml'),
+  ].find(candidate => existsSync(candidate));
+  if (manifestPath === undefined) {
+    throw new SyncError('config/env/targets.yaml: manifest not found');
+  }
+  let manifest;
+  try {
+    manifest = load(readFileSync(manifestPath, 'utf8'));
+  } catch {
+    throw new SyncError('config/env/targets.yaml: manifest could not be read');
+  }
+  const parsed = z.uuid().safeParse(manifest?.targets?.['eas:mobile']?.projectId);
+  if (!parsed.success) {
+    throw new SyncError('config/env/targets.yaml: targets.eas:mobile.projectId must be a UUID');
+  }
+  return parsed.data;
+}
 
 async function request(fetchImpl, token, operation, query, variables, dataSchema) {
   let response;
@@ -113,7 +141,8 @@ export async function syncEasSecrets({
   const value = mode === 'apply' ? env[NAME]?.trim() : undefined;
   if (mode === 'apply' && !value) throw new SyncError(`${NAME} is required`);
 
-  const data = await request(fetchImpl, expoToken, 'list', LIST, { appId: APP_ID }, listData);
+  const appId = loadMobileAppId();
+  const data = await request(fetchImpl, expoToken, 'list', LIST, { appId }, listData(appId));
   const overlapping = data.app.byId.environmentVariables.filter(
     item =>
       item.name === NAME &&
@@ -139,7 +168,7 @@ export async function syncEasSecrets({
       ? // Pin visibility and environments so a concurrent edit cannot expose the token or widen it to non-production builds.
         { input: { id: existing.id, value, visibility: VISIBILITY, environments: ENVIRONMENTS } }
       : {
-          appId: APP_ID,
+          appId,
           input: {
             name: NAME,
             value,

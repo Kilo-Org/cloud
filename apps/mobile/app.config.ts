@@ -1,4 +1,7 @@
 import type { ExpoConfig } from 'expo/config';
+import { readFileSync } from 'node:fs';
+import { dirname, resolve } from 'node:path';
+import { fileURLToPath } from 'node:url';
 import { ANDROID_PACKAGE_NAME } from './src/lib/android-app-identity';
 import { ANDROID_DEFAULT_NOTIFICATION_CHANNEL } from './src/lib/android-notification-channels';
 import { ENV_KEYS, OPTIONAL_ENV_KEYS } from './src/lib/env-keys';
@@ -42,6 +45,84 @@ import {
 } from './src/lib/url-contract';
 
 const isProductionBuild = process.env.EAS_BUILD_PROFILE === 'production';
+
+const EAS_PROJECT_ID_PATTERN =
+  /^[0-9a-f]{8}-[0-9a-f]{4}-[1-8][0-9a-f]{3}-[89ab][0-9a-f]{3}-[0-9a-f]{12}$/i;
+
+// config/env/targets.yaml is the single source of truth for the EAS mobile
+// project ID shared by env-config reconciliation and the EAS secret sync.
+// Parse the small eas:mobile block directly so app.config.ts does not need a
+// YAML dependency, and support both CJS (__dirname) and ESM consumers of this
+// config without emitting `import.meta` syntax that Expo's CJS config loader
+// cannot parse.
+function resolveConfigDir(): string {
+  if (typeof __dirname === 'string') return __dirname;
+  const frame = /(file:\/\/[^\s)]+)/.exec(new Error().stack ?? '')?.[1];
+  if (frame !== undefined) {
+    return dirname(fileURLToPath(frame.replace(/:\d+:\d+$/, '')));
+  }
+  return process.cwd();
+}
+
+function loadEasMobileProjectId(): string {
+  const manifestPath = resolve(resolveConfigDir(), '../../config/env/targets.yaml');
+  const text = readFileSync(manifestPath, 'utf8');
+  const lines = text.split(/\r?\n/);
+  const targetIndex = lines.findIndex(line => /^  eas:mobile:\s*(?:#.*)?$/.test(line));
+  if (targetIndex === -1) {
+    throw new Error(`Missing eas:mobile target in ${manifestPath}`);
+  }
+  const anchors = new Map<string, string>();
+  for (const line of lines) {
+    const anchor = /^\s*(?:projectId|[^:#]+):\s*&([^\s#]+)\s+(.+?)\s*$/.exec(line);
+    if (!anchor || anchor[1] === undefined || anchor[2] === undefined) continue;
+    const value = parseYamlScalar(anchor[2]);
+    if (value !== undefined) anchors.set(anchor[1], value);
+  }
+  let raw: string | undefined;
+  for (let index = targetIndex + 1; index < lines.length; index += 1) {
+    const line = lines[index] ?? '';
+    if (/^\s*$/.test(line) || /^\s*#/.test(line)) continue;
+    if (!/^    /.test(line)) break;
+    const match = /^    projectId:\s*(.*?)\s*$/.exec(line);
+    if (match?.[1] !== undefined) {
+      raw = parseYamlScalar(match[1], anchors);
+      break;
+    }
+  }
+  if (raw === undefined) {
+    throw new Error(`Missing projectId for eas:mobile in ${manifestPath}`);
+  }
+  if (!EAS_PROJECT_ID_PATTERN.test(raw)) {
+    throw new Error(`Invalid eas:mobile projectId in ${manifestPath}: ${raw}`);
+  }
+  return raw;
+}
+
+function parseYamlScalar(
+  input: string,
+  anchors: ReadonlyMap<string, string> = new Map()
+): string | undefined {
+  let value = input.trim();
+  const anchor = /^&[^\s#]+\s*/.exec(value);
+  if (anchor) value = value.slice(anchor[0].length).trim();
+  if (value.startsWith('*')) {
+    const name = /^\*([^\s#]+)/.exec(value)?.[1];
+    return name === undefined ? undefined : anchors.get(name);
+  }
+  if (value.startsWith('"')) {
+    const end = value.lastIndexOf('"');
+    return end > 0 ? value.slice(1, end) : undefined;
+  }
+  if (value.startsWith("'")) {
+    const end = value.lastIndexOf("'");
+    return end > 0 ? value.slice(1, end) : undefined;
+  }
+  value = value.replace(/\s+#.*$/, '').trim();
+  return value.length > 0 ? value : undefined;
+}
+
+const EAS_MOBILE_PROJECT_ID = loadEasMobileProjectId();
 
 // The Android channel Firebase falls back to when an FCM message omits
 // `channel_id` (packages/notifications `ANDROID_NOTIFICATION_CHANNELS`). The
@@ -638,7 +719,7 @@ const config: ExpoConfig = {
     router: { headOrigin: `https://${APP_HOST}` },
     isProductionBuild,
     eas: {
-      projectId: '2cf05e39-90b5-48a5-a8a5-e0b3423cf3f4',
+      projectId: EAS_MOBILE_PROJECT_ID,
     },
   },
 };

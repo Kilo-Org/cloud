@@ -1,8 +1,15 @@
 import assert from 'node:assert/strict';
+import { mkdirSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from 'node:fs';
 import { test } from 'node:test';
+import { dirname, join } from 'node:path';
+import { fileURLToPath, pathToFileURL } from 'node:url';
+import { load as parseYaml } from 'js-yaml';
 import { syncEasSecrets } from './sync-eas-secrets.mjs';
 
 const appId = '2cf05e39-90b5-48a5-a8a5-e0b3423cf3f4';
+const scriptsDir = dirname(fileURLToPath(import.meta.url));
+const repoRoot = join(scriptsDir, '..');
+const scriptSource = readFileSync(join(scriptsDir, 'sync-eas-secrets.mjs'), 'utf8');
 const env = { EXPO_TOKEN: 'test-expo-token', SENTRY_AUTH_TOKEN: 'test-sentry-token' };
 const sentry = {
   id: 'existing-sentry',
@@ -13,7 +20,11 @@ const sentry = {
   environments: ['PRODUCTION'],
 };
 
-function standIn({ project = [sentry], accountName = 'kilocode' } = {}) {
+function standIn({
+  project = [sentry],
+  accountName = 'kilocode',
+  appId: expectedAppId = appId,
+} = {}) {
   const writes = [];
   const messages = [];
   const records = new Map(project.map(record => [record.id, { ...record }]));
@@ -23,13 +34,13 @@ function standIn({ project = [sentry], accountName = 'kilocode' } = {}) {
     assert.equal(request.redirect, 'error');
     const { query, variables } = JSON.parse(request.body);
     if (query.startsWith('\nquery')) {
-      assert.equal(variables.appId, appId);
+      assert.equal(variables.appId, expectedAppId);
       assert.doesNotMatch(query, /\bvalue\b/);
       return Response.json({
         data: {
           app: {
             byId: {
-              id: appId,
+              id: expectedAppId,
               environmentVariables: [...records.values()].map(({ value: _value, ...meta }) => meta),
               ownerAccount: { name: accountName },
             },
@@ -48,7 +59,7 @@ function standIn({ project = [sentry], accountName = 'kilocode' } = {}) {
       result = { ...existing, value: input.value };
     } else {
       assert.match(query, /result: createEnvironmentVariableForApp/);
-      assert.equal(variables.appId, appId);
+      assert.equal(variables.appId, expectedAppId);
       result = { ...input, id: 'new-sentry', scope: 'PROJECT' };
     }
     records.set(result.id, result);
@@ -204,5 +215,104 @@ test('upstream failures cannot echo secrets', async () => {
       }),
       { message: `Expo EAS create SENTRY_AUTH_TOKEN: ${expectedMessage}` }
     );
+  }
+});
+
+const temporaryAppId = '00000000-0000-4000-8000-000000000001';
+
+function writeTargetsManifest(baseDir, projectId) {
+  mkdirSync(join(baseDir, 'config', 'env'), { recursive: true });
+  writeFileSync(
+    join(baseDir, 'config', 'env', 'targets.yaml'),
+    `targets:
+  eas:mobile:
+    kind: eas
+    projectId: &eas-mobile-project-id ${projectId}
+`
+  );
+}
+
+async function importTempSyncEasSecrets(root) {
+  const engineDir = join(root, 'engine');
+  mkdirSync(engineDir, { recursive: true });
+  const scriptPath = join(engineDir, 'sync-eas-secrets.mjs');
+  writeFileSync(scriptPath, scriptSource);
+  const module = await import(pathToFileURL(scriptPath).href);
+  return module.syncEasSecrets;
+}
+
+test('the manifest declares one EAS mobile project ID across all EAS targets', () => {
+  const manifest = parseYaml(readFileSync(join(repoRoot, 'config', 'env', 'targets.yaml'), 'utf8'));
+  const projectIds = ['eas:mobile', 'eas:mobile-all', 'eas:shared', 'eas:shared-prod'].map(
+    id => manifest.targets[id].projectId
+  );
+  assert.equal(new Set(projectIds).size, 1);
+});
+
+test('sync reads the EAS mobile project ID from the manifest', async () => {
+  const root = mkdtempSync(join(scriptsDir, '.tmp-eas-sync-'));
+  try {
+    writeTargetsManifest(root, temporaryAppId);
+    const sync = await importTempSyncEasSecrets(root);
+    const { options, writes, records } = standIn({ appId: temporaryAppId, project: [] });
+    assert.equal(await sync({ ...options, mode: 'apply' }), 0);
+    assert.equal(records.get('new-sentry').id, 'new-sentry');
+    assert.equal(writes.length, 1);
+    assert.equal(writes[0].appId, temporaryAppId);
+  } finally {
+    rmSync(root, { recursive: true, force: true });
+  }
+});
+
+test('sync falls back to target-repo/config/env/targets.yaml relative to cwd', async () => {
+  const root = mkdtempSync(join(scriptsDir, '.tmp-eas-sync-'));
+  const previousCwd = process.cwd();
+  try {
+    const workDir = join(root, 'work');
+    mkdirSync(workDir, { recursive: true });
+    writeTargetsManifest(join(workDir, 'target-repo'), temporaryAppId);
+    const sync = await importTempSyncEasSecrets(root);
+    process.chdir(workDir);
+    const { options, writes } = standIn({ appId: temporaryAppId });
+    assert.equal(await sync({ ...options, mode: 'plan' }), 0);
+    assert.deepEqual(writes, []);
+  } finally {
+    process.chdir(previousCwd);
+    rmSync(root, { recursive: true, force: true });
+  }
+});
+
+test('sync rejects a missing or invalid manifest project ID before any request', async () => {
+  for (const manifest of [
+    undefined,
+    `targets:
+  eas:mobile:
+    kind: eas
+    projectId: not-a-uuid
+`,
+  ]) {
+    const root = mkdtempSync(join(scriptsDir, '.tmp-eas-sync-'));
+    const previousCwd = process.cwd();
+    try {
+      const workDir = join(root, 'work');
+      mkdirSync(workDir, { recursive: true });
+      if (manifest !== undefined) {
+        mkdirSync(join(root, 'config', 'env'), { recursive: true });
+        writeFileSync(join(root, 'config', 'env', 'targets.yaml'), manifest);
+      }
+      const sync = await importTempSyncEasSecrets(root);
+      process.chdir(workDir);
+      await assert.rejects(
+        sync({
+          env,
+          mode: 'plan',
+          fetchImpl: () => assert.fail('Unexpected Expo request'),
+        }),
+        /config\/env\/targets\.yaml/
+      );
+    } finally {
+      process.chdir(previousCwd);
+      rmSync(root, { recursive: true, force: true });
+    }
   }
 });

@@ -219,6 +219,33 @@ describe('what a page can hide from the isolated probe', () => {
 
     expect(answer).toStrictEqual({ hidden: ['Slotted text', 'Slotted child'] });
   });
+
+  it('resolves a rendered parent only for matching candidate text nodes', () => {
+    let renderedParentReads = 0;
+    const rect = { height: 20, left: 10, top: 10, width: 100 };
+    const answer = runInPage(
+      '<p>Nothing here</p><p>Also unrelated</p><p style="opacity: 0">Secret</p>',
+      'hidden-text',
+      {
+        selector: JSON.stringify(['Secret']),
+        setup: window => {
+          Object.defineProperty(window.Text.prototype, 'assignedSlot', {
+            configurable: true,
+            get() {
+              renderedParentReads += 1;
+
+              return null;
+            },
+          });
+          window.Element.prototype.getClientRects = () =>
+            [rect] as unknown as ReturnType<Element['getClientRects']>;
+        },
+      }
+    );
+
+    expect(answer).toStrictEqual({ hidden: ['Secret'] });
+    expect(renderedParentReads).toBe(1);
+  });
 });
 
 describe('isolated agent probe in the page', () => {

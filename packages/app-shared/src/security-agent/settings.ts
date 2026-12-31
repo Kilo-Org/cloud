@@ -81,6 +81,11 @@ export const ANALYSIS_MODES = ['auto', 'shallow', 'deep'] as const;
 export const AnalysisModeSchema = z.enum(ANALYSIS_MODES);
 export type AnalysisMode = z.infer<typeof AnalysisModeSchema>;
 
+/** Canonical auto-dismiss confidence thresholds shared by API, worker, web, and mobile. */
+export const AUTO_DISMISS_CONFIDENCE_THRESHOLDS = ['high', 'medium', 'low'] as const;
+export const AutoDismissConfidenceThresholdSchema = z.enum(AUTO_DISMISS_CONFIDENCE_THRESHOLDS);
+export type AutoDismissConfidenceThreshold = z.infer<typeof AutoDismissConfidenceThresholdSchema>;
+
 /**
  * Parses a raw numeric input string into a whole-day count, or `NaN` if it
  * isn't one — any day count validated as 1-365 whole days goes through here.

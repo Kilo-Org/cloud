@@ -1,6 +1,8 @@
 import {
   ANALYSIS_MODES as CANONICAL_ANALYSIS_MODES,
+  AUTO_DISMISS_CONFIDENCE_THRESHOLDS as CANONICAL_AUTO_DISMISS_CONFIDENCE_THRESHOLDS,
   AnalysisModeSchema as CanonicalAnalysisModeSchema,
+  AutoDismissConfidenceThresholdSchema as CanonicalAutoDismissConfidenceThresholdSchema,
 } from '@kilocode/app-shared/security-agent';
 import { describe, expect, it } from 'vitest';
 import {
@@ -54,10 +56,15 @@ describe('canonical security agent defaults', () => {
 });
 
 describe('canonical config enum schemas', () => {
-  it('reuses canonical analysis modes from app-shared by reference', () => {
+  it('reuses canonical config enums from app-shared by reference', () => {
     expect(ANALYSIS_MODES).toBe(CANONICAL_ANALYSIS_MODES);
     expect(AnalysisModeSchema).toBe(CanonicalAnalysisModeSchema);
+    expect(AUTO_DISMISS_CONFIDENCE_THRESHOLDS).toBe(CANONICAL_AUTO_DISMISS_CONFIDENCE_THRESHOLDS);
+    expect(AutoDismissConfidenceThresholdSchema).toBe(
+      CanonicalAutoDismissConfidenceThresholdSchema
+    );
     expect(ANALYSIS_MODES).toEqual(['auto', 'shallow', 'deep']);
+    expect(AUTO_DISMISS_CONFIDENCE_THRESHOLDS).toEqual(['high', 'medium', 'low']);
   });
 
   it('derives every schema option list from its canonical tuple', () => {

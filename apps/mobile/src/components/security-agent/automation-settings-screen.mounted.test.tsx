@@ -25,7 +25,10 @@ import {
   trackInteraction,
 } from './automation-settings-screen.mounted.test-helpers';
 
-import { SECURITY_AUTOMATION_MIN_SEVERITIES } from '@kilocode/app-shared/security-agent';
+import {
+  AUTO_DISMISS_CONFIDENCE_THRESHOLDS,
+  SECURITY_AUTOMATION_MIN_SEVERITIES,
+} from '@kilocode/app-shared/security-agent';
 import { createElement } from 'react';
 import { act, TestRenderer } from '@/test/renderer';
 import { beforeEach, describe, expect, it } from 'vitest';
@@ -283,6 +286,26 @@ describe('AutomationSettingsScreen approval gate', () => {
 
     const names = [...includeNames, ...severityNames];
     expect(new Set(names).size).toBe(4);
+  });
+
+  it('maps confidence threshold options from the shared order', () => {
+    config.data = enabledConfig({ autoDismissEnabled: true });
+    renderScreen();
+    const group = pillGroups.groups.find(
+      candidate => candidate.label === i18n.t('securityAgent.automation.confidenceThreshold')
+    );
+    expect(group?.options).toEqual(
+      AUTO_DISMISS_CONFIDENCE_THRESHOLDS.map(value => ({
+        value,
+        label: i18n.t(
+          {
+            high: 'securityAgent.automation.confidenceHighOnly',
+            medium: 'securityAgent.automation.confidenceMediumOrHigher',
+            low: 'securityAgent.automation.confidenceAny',
+          }[value]
+        ),
+      }))
+    );
   });
 
   it('maps minimum-severity options from the shared order and persists both selections', async () => {

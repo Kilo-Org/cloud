@@ -2,7 +2,9 @@ import { describe, expect, it } from 'vitest';
 
 import {
   ANALYSIS_MODES,
+  AUTO_DISMISS_CONFIDENCE_THRESHOLDS,
   AnalysisModeSchema,
+  AutoDismissConfidenceThresholdSchema,
   canManageSecurityAgent,
   getSecurityAgentAuditUrl,
   getSecurityRepositoriesInScope,
@@ -239,6 +241,23 @@ describe('isValidDayCount', () => {
     expect(SlaDayCountSchema.safeParse(0).success).toBe(false);
     expect(SlaDayCountSchema.safeParse(366).success).toBe(false);
     expect(SlaDayCountSchema.safeParse(1.5).success).toBe(false);
+  });
+});
+
+describe('canonical auto-dismiss confidence thresholds', () => {
+  it('keeps the ordered confidence threshold tuple', () => {
+    expect(AUTO_DISMISS_CONFIDENCE_THRESHOLDS).toEqual(['high', 'medium', 'low']);
+  });
+
+  it('derives the schema options from AUTO_DISMISS_CONFIDENCE_THRESHOLDS', () => {
+    expect(AutoDismissConfidenceThresholdSchema.options).toEqual([
+      ...AUTO_DISMISS_CONFIDENCE_THRESHOLDS,
+    ]);
+
+    for (const threshold of AUTO_DISMISS_CONFIDENCE_THRESHOLDS) {
+      expect(AutoDismissConfidenceThresholdSchema.parse(threshold)).toBe(threshold);
+    }
+    expect(AutoDismissConfidenceThresholdSchema.safeParse('critical').success).toBe(false);
   });
 });
 

@@ -7,5 +7,4 @@ export {
   MASKED_SECRET_VALUE as MASKED_MCP_VALUE,
   formatRecord,
   parseRecord,
-  type ParsedRecord,
 } from '@kilocode/app-shared/agent-profile';

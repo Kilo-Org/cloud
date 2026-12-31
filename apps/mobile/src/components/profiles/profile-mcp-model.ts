@@ -16,7 +16,6 @@
 import {
   commandParts,
   formatCommand,
-  formatRecord,
   mcpLocalConfigInputSchema,
   mcpRemoteConfigInputSchema,
   mcpRemoteUrlFormatSchema,
@@ -24,8 +23,9 @@ import {
   type McpServerInput,
   mcpServerNameInputSchema,
   mcpTimeoutInputSchema,
-  parseRecord,
 } from '@kilocode/app-shared/agent-profile';
+
+import { formatRecord, parseRecord } from '@/components/profiles/mcp-json';
 
 export { commandParts, formatCommand };
 

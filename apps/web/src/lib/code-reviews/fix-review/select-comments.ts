@@ -703,6 +703,12 @@ export type FixReviewSelection = {
   omittedCount: number;
   /** Automated Kilo review-bot comments awaiting explicit per-comment approval. */
   unapprovedBotCount: number;
+  /**
+   * Unapproved automated review-bot comments shown for approval on the
+   * confirmation preview. They are kept out of the prompt budget so approving
+   * one never displaces comments that the preview did not show.
+   */
+  unapprovedBotComments?: FixReviewComment[];
 };
 
 /**
@@ -726,7 +732,7 @@ export async function selectFixReviewCommentsForReview(input: {
   > | null;
   /** Approval tokens parsed from the submitted confirmation form. */
   approvedCommentTokens?: ReadonlySet<string>;
-  /** Include automated bot comments without approval for confirmation-page preview. */
+  /** Return unapproved automated bot comments separately for confirmation preview. */
   includeUnapprovedBotComments?: boolean;
   deps?: Partial<FixReviewSelectionDeps>;
 }): Promise<FixReviewSelection> {
@@ -755,21 +761,30 @@ export async function selectFixReviewCommentsForReview(input: {
       settledCommentIds,
       lookupPermission: login => client.lookupPermission(login),
       approvedCommentTokens,
-      includeUnapprovedBotComments: input.includeUnapprovedBotComments,
     });
 
-    const unapprovedBotCount =
-      input.includeUnapprovedBotComments === true
-        ? 0
-        : listing.comments.filter(
-            entry =>
-              entry.inReplyToId === null &&
-              !settledCommentIds.has(entry.id) &&
-              isKiloBotReviewComment(entry) &&
-              !approvedCommentTokens.has(computeFixReviewCommentApprovalToken(entry))
-          ).length;
+    const unapprovedBotComments = listing.comments.filter(
+      entry =>
+        entry.inReplyToId === null &&
+        !settledCommentIds.has(entry.id) &&
+        isKiloBotReviewComment(entry) &&
+        !approvedCommentTokens.has(computeFixReviewCommentApprovalToken(entry))
+    );
 
-    return { ...selectWithinPromptBudget(selected, listing.unreadCount), unapprovedBotCount };
+    return {
+      ...selectWithinPromptBudget(selected, listing.unreadCount),
+      unapprovedBotCount: unapprovedBotComments.length,
+      ...(input.includeUnapprovedBotComments === true
+        ? {
+            unapprovedBotComments: unapprovedBotComments
+              .slice(-FIX_REVIEW_MAX_COMMENTS)
+              .map(entry => ({
+                ...entry,
+                body: truncateFixReviewCommentBody(entry.body),
+              })),
+          }
+        : {}),
+    };
   } catch (error) {
     // A module-owned rejection keeps its own message and its own type.
     if (error instanceof FixReviewCredentialUnavailableError) throw error;

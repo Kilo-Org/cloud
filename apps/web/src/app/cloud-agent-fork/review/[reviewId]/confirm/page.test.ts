@@ -2,6 +2,10 @@ import { beforeAll, beforeEach, describe, expect, it, jest } from '@jest/globals
 import React from 'react';
 import type * as SelectCommentsModule from '@/lib/code-reviews/fix-review/select-comments';
 import type { FixReviewComment } from '@/lib/code-reviews/fix-review/select-comments';
+import {
+  REVIEW_FIX_SESSION_RATE_LIMIT,
+  REVIEW_FIX_SESSION_RATE_WINDOW_SECONDS,
+} from '@/lib/code-reviews/core/constants';
 
 const mockRedirect = jest.fn();
 const mockGetUserFromAuthOrRedirect = jest.fn<(url: string) => Promise<{ id: string }>>();
@@ -10,6 +14,16 @@ const mockGetCodeReviewForFixSession = jest.fn<() => Promise<ReviewFixture | nul
 const mockGetIntegrationForFixSession = jest.fn<() => Promise<IntegrationFixture | null>>();
 const mockEnsureOrganizationAccess = jest.fn<() => Promise<string>>();
 const mockAssertSignedOrganizationScope = jest.fn<() => void>();
+const mockIsSessionStartRateLimited =
+  jest.fn<
+    (input: {
+      keyPrefix: string;
+      ownerScope: string;
+      userId: string;
+      limit: number;
+      windowSeconds: number;
+    }) => Promise<boolean>
+  >();
 const mockSelectFixReviewCommentsForReview = jest.fn<
   (input: {
     repositoryFullName: string;
@@ -22,6 +36,7 @@ const mockSelectFixReviewCommentsForReview = jest.fn<
     comments: FixReviewComment[];
     omittedCount: number;
     unapprovedBotCount: number;
+    unapprovedBotComments?: FixReviewComment[];
   }>
 >();
 
@@ -63,6 +78,10 @@ jest.mock('@kilocode/web-shared/routers/organizations/utils', () => ({
 }));
 jest.mock('@/lib/code-reviews/db/code-reviews', () => ({
   getCodeReviewForFixSession: () => mockGetCodeReviewForFixSession(),
+}));
+jest.mock('@/lib/code-reviews/core/session-start-rate-limit', () => ({
+  isSessionStartRateLimited: (input: Parameters<typeof mockIsSessionStartRateLimited>[0]) =>
+    mockIsSessionStartRateLimited(input),
 }));
 jest.mock('@/lib/integrations/db/platform-integrations', () => ({
   getIntegrationForFixSession: () => mockGetIntegrationForFixSession(),
@@ -161,10 +180,12 @@ describe('confirm fix session page', () => {
     mockGetIntegrationForFixSession.mockResolvedValue(null);
     mockEnsureOrganizationAccess.mockResolvedValue('member');
     mockAssertSignedOrganizationScope.mockReturnValue(undefined);
+    mockIsSessionStartRateLimited.mockResolvedValue(false);
     mockSelectFixReviewCommentsForReview.mockResolvedValue({
       comments: [],
       omittedCount: 0,
       unapprovedBotCount: 0,
+      unapprovedBotComments: [],
     });
   });
 
@@ -204,9 +225,10 @@ describe('confirm fix session page', () => {
 
   it('shows candidate comments and unchecked approval checkboxes for automated comments', async () => {
     mockSelectFixReviewCommentsForReview.mockResolvedValue({
-      comments: [BOT_COMMENT],
+      comments: [],
       omittedCount: 0,
       unapprovedBotCount: 1,
+      unapprovedBotComments: [BOT_COMMENT],
     });
 
     const page = await renderPage();
@@ -218,12 +240,31 @@ describe('confirm fix session page', () => {
 
     expect(text).toContain(BOT_COMMENT.path);
     expect(text).toContain(BOT_COMMENT.body);
+    expect(text).toContain('Automated review comments');
     expect(checkboxes).toHaveLength(1);
     expect(checkboxes[0]?.value).toMatch(new RegExp(`^${BOT_COMMENT.id}:[a-f0-9]{64}$`));
     expect(checkboxes[0]?.defaultChecked).toBe(false);
     expect(mockSelectFixReviewCommentsForReview).toHaveBeenCalledWith(
       expect.objectContaining({ includeUnapprovedBotComments: true })
     );
+  });
+
+  it('caps comment loading with a separate per-user rate limit', async () => {
+    mockIsSessionStartRateLimited.mockResolvedValue(true);
+
+    const text = renderedText(await renderPage());
+
+    expect(text).toContain('opened this page several times in the last hour');
+    expect(text).not.toContain('Start fix session');
+    expect(text).toContain('Back to code reviews');
+    expect(mockIsSessionStartRateLimited).toHaveBeenCalledWith({
+      keyPrefix: 'review-fix-confirmation',
+      ownerScope: 'personal',
+      userId: USER_ID,
+      limit: REVIEW_FIX_SESSION_RATE_LIMIT,
+      windowSeconds: REVIEW_FIX_SESSION_RATE_WINDOW_SECONDS,
+    });
+    expect(mockSelectFixReviewCommentsForReview).not.toHaveBeenCalled();
   });
 
   it('explains the wait when the reader is over the session start cap', async () => {
@@ -257,6 +298,8 @@ describe('confirm fix session page', () => {
 
     expect(text).not.toContain('Start fix session');
     expect(text).toContain('Back to code reviews');
+    expect(text).toContain('could not load the review comments');
+    expect(text).toContain('reconnect GitHub');
   });
 
   it('denies personal reviews owned by another user', async () => {

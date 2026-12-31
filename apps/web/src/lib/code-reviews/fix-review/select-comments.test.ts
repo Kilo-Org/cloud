@@ -582,10 +582,42 @@ describe('selectFixReviewCommentsForReview', () => {
     });
 
     expect(unapproved).toEqual({ comments: [], omittedCount: 0, unapprovedBotCount: 1 });
-    expect(preview.comments.map(entry => entry.id)).toEqual([43]);
-    expect(preview.unapprovedBotCount).toBe(0);
+    expect(preview.comments).toEqual([]);
+    expect(preview.unapprovedBotComments?.map(entry => entry.id)).toEqual([43]);
+    expect(preview.unapprovedBotCount).toBe(1);
     expect(approved.comments.map(entry => entry.id)).toEqual([43]);
     expect(approved.unapprovedBotCount).toBe(0);
+  });
+
+  it('keeps unapproved automated comments out of the preview prompt budget', async () => {
+    const humans = Array.from({ length: FIX_REVIEW_MAX_COMMENTS }, (_, index) =>
+      comment({ id: index + 1, authorLogin: 'initiator' })
+    );
+    const automated = comment({
+      id: 999,
+      authorLogin: 'kiloconnect[bot]',
+      authorType: 'Bot',
+      authorId: 240665456,
+      body: 'Try this change.',
+    });
+    const client = clientFixture({
+      listComments: async () => ({ comments: [...humans, automated], unreadCount: 0 }),
+    });
+
+    const preview = await selectFixReviewCommentsForReview({
+      ...baseInput,
+      includeUnapprovedBotComments: true,
+      integration: {
+        id: 'integration-1',
+        platform_installation_id: '42',
+        github_app_type: 'standard',
+      },
+      deps: depsFixture(client),
+    });
+
+    expect(preview.comments.map(entry => entry.id)).toEqual(humans.map(entry => entry.id));
+    expect(preview.omittedCount).toBe(0);
+    expect(preview.unapprovedBotComments?.map(entry => entry.id)).toEqual([999]);
   });
 
   it('passes the installation egress client to the comment client', async () => {

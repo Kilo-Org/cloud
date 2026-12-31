@@ -26,9 +26,22 @@ import {
 } from '@/lib/code-reviews/fix-review/select-comments';
 import { getCodeReviewForFixSession } from '@/lib/code-reviews/db/code-reviews';
 import { getIntegrationForFixSession } from '@/lib/integrations/db/platform-integrations';
+import {
+  REVIEW_FIX_SESSION_RATE_LIMIT,
+  REVIEW_FIX_SESSION_RATE_WINDOW_SECONDS,
+} from '@/lib/code-reviews/core/constants';
+import { isSessionStartRateLimited } from '@/lib/code-reviews/core/session-start-rate-limit';
+
+const CONFIRMATION_RATE_LIMIT_KEY_PREFIX = 'review-fix-confirmation';
 
 type ConfirmationSetup =
-  | { ok: true; comments: FixReviewComment[] | null }
+  | {
+      ok: true;
+      status: 'ready';
+      comments: FixReviewComment[];
+      unapprovedBotComments: FixReviewComment[];
+    }
+  | { ok: true; status: 'rate_limited' | 'comments_unavailable' }
   | { ok: false; failure: ReviewFixSessionErrorCode };
 
 async function loadConfirmationComments(reviewId: string): Promise<ConfirmationSetup> {
@@ -110,6 +123,19 @@ async function loadConfirmationComments(reviewId: string): Promise<ConfirmationS
     return { ok: false, failure: FIX_SESSION_ERROR.fixSessionFailed };
   }
 
+  // Abuse cap for the GitHub reads below, keyed separately from the session
+  // start cap so reloading the preview cannot consume a user's session budget.
+  const rateLimited = await isSessionStartRateLimited({
+    keyPrefix: CONFIRMATION_RATE_LIMIT_KEY_PREFIX,
+    ownerScope: review.owned_by_organization_id ?? 'personal',
+    userId: ctx.user.id,
+    limit: REVIEW_FIX_SESSION_RATE_LIMIT,
+    windowSeconds: REVIEW_FIX_SESSION_RATE_WINDOW_SECONDS,
+  });
+  if (rateLimited) {
+    return { ok: true, status: 'rate_limited' };
+  }
+
   try {
     const selection = await selectFixReviewCommentsForReview({
       repositoryFullName: review.repo_full_name,
@@ -119,10 +145,38 @@ async function loadConfirmationComments(reviewId: string): Promise<ConfirmationS
       integration,
       includeUnapprovedBotComments: true,
     });
-    return { ok: true, comments: selection.comments };
+    return {
+      ok: true,
+      status: 'ready',
+      comments: selection.comments,
+      unapprovedBotComments: selection.unapprovedBotComments ?? [],
+    };
   } catch {
-    return { ok: true, comments: null };
+    return { ok: true, status: 'comments_unavailable' };
   }
+}
+
+function renderComment(comment: FixReviewComment) {
+  const location = comment.line === null ? comment.path : `${comment.path}:${comment.line}`;
+  return (
+    <li key={comment.id} className="rounded border p-3 text-sm">
+      <p className="text-muted-foreground text-xs">
+        {location} · {comment.authorLogin}
+      </p>
+      <p className="whitespace-pre-wrap">{comment.body}</p>
+      {isKiloBotReviewComment(comment) ? (
+        <label className="mt-2 flex items-start gap-2 text-xs">
+          <input
+            type="checkbox"
+            name="approvedComment"
+            value={computeFixReviewCommentApprovalToken(comment)}
+            defaultChecked={false}
+          />
+          <span>Approve this automated review comment</span>
+        </label>
+      ) : null}
+    </li>
+  );
 }
 
 /**
@@ -153,7 +207,8 @@ export default async function ConfirmFixSessionPage({
   if (!setup.ok) {
     redirect(getReviewFixErrorRedirectPath(setup.failure));
   }
-  const { comments } = setup;
+  const comments = setup.status === 'ready' ? setup.comments : null;
+  const unapprovedBotComments = setup.status === 'ready' ? setup.unapprovedBotComments : [];
 
   return (
     <KiloCardLayout title="Start a fix session">
@@ -183,46 +238,53 @@ export default async function ConfirmFixSessionPage({
           </AlertDescription>
         </Alert>
       ) : null}
+      {setup.status === 'rate_limited' ? (
+        <Alert variant="destructive">
+          <AlertDescription>
+            You have opened this page several times in the last hour. Try again later.
+          </AlertDescription>
+        </Alert>
+      ) : null}
+      {setup.status === 'comments_unavailable' ? (
+        <Alert variant="destructive">
+          <AlertDescription>
+            Kilo could not load the review comments for this pull request. If your GitHub connection
+            has expired, reconnect GitHub and reload this page.
+          </AlertDescription>
+        </Alert>
+      ) : null}
       <form
         method="post"
         action={getReviewFixSessionPath(reviewId)}
         className="flex flex-col gap-3"
       >
         {comments !== null ? (
-          <section className="flex flex-col gap-2">
-            <h2 className="text-sm font-medium">Review comments</h2>
-            {comments.length === 0 ? (
-              <p className="text-muted-foreground text-sm">
-                There are no review comments in scope for this session.
-              </p>
-            ) : (
-              <ul className="flex flex-col gap-3">
-                {comments.map(comment => {
-                  const location =
-                    comment.line === null ? comment.path : `${comment.path}:${comment.line}`;
-                  return (
-                    <li key={comment.id} className="rounded border p-3 text-sm">
-                      <p className="text-muted-foreground text-xs">
-                        {location} · {comment.authorLogin}
-                      </p>
-                      <p className="whitespace-pre-wrap">{comment.body}</p>
-                      {isKiloBotReviewComment(comment) ? (
-                        <label className="mt-2 flex items-start gap-2 text-xs">
-                          <input
-                            type="checkbox"
-                            name="approvedComment"
-                            value={computeFixReviewCommentApprovalToken(comment)}
-                            defaultChecked={false}
-                          />
-                          <span>Approve this automated review comment</span>
-                        </label>
-                      ) : null}
-                    </li>
-                  );
-                })}
-              </ul>
-            )}
-          </section>
+          <>
+            <section className="flex flex-col gap-2">
+              <h2 className="text-sm font-medium">Review comments</h2>
+              {comments.length === 0 && unapprovedBotComments.length === 0 ? (
+                <p className="text-muted-foreground text-sm">
+                  There are no review comments in scope for this session.
+                </p>
+              ) : null}
+              {comments.length > 0 ? (
+                <ul className="flex flex-col gap-3">
+                  {comments.map(comment => renderComment(comment))}
+                </ul>
+              ) : null}
+            </section>
+            {unapprovedBotComments.length > 0 ? (
+              <section className="flex flex-col gap-2">
+                <h2 className="text-sm font-medium">Automated review comments</h2>
+                <p className="text-muted-foreground text-sm">
+                  Approve any automated review comments you want this session to address.
+                </p>
+                <ul className="flex flex-col gap-3">
+                  {unapprovedBotComments.map(comment => renderComment(comment))}
+                </ul>
+              </section>
+            ) : null}
+          </>
         ) : null}
         {comments !== null ? (
           <>

@@ -174,6 +174,7 @@ const PR_URL = 'https://github.com/owner/repo/pull/123';
 const PR_NUMBER = 123;
 const PR_AUTHOR = 'pr-author';
 const PR_BRANCH = 'feature/widgets';
+const PR_CHECKOUT_REF = `refs/pull/${PR_NUMBER}/head`;
 const PR_HEAD_SHA = 'b1c2d3e4f5a60718293a4b5c6d7e8f9012345678';
 const CONFIGURED_BOT_MODEL = 'z-ai/glm-5.2';
 const RESOLVED_USAGE_MODEL = 'z-ai/glm-5.2-20260616';
@@ -479,7 +480,7 @@ describe('/cloud-agent-fork/review/[reviewId]', () => {
       });
       expect(mockPersonalPrepareSession).toHaveBeenCalledWith({
         githubIntegrationId: REVIEW_INTEGRATION_ID,
-        upstreamBranch: PR_BRANCH,
+        upstreamBranch: PR_CHECKOUT_REF,
         githubRepo: 'owner/repo',
         prompt: expect.any(String),
         mode: DEFAULT_CODE_REVIEW_MODE,
@@ -531,7 +532,7 @@ describe('/cloud-agent-fork/review/[reviewId]', () => {
       expect(mockPersonalPrepareSession).not.toHaveBeenCalled();
       expect(mockOrganizationPrepareSession).toHaveBeenCalledWith({
         githubIntegrationId: REVIEW_INTEGRATION_ID,
-        upstreamBranch: PR_BRANCH,
+        upstreamBranch: PR_CHECKOUT_REF,
         githubRepo: 'owner/repo',
         prompt: expect.any(String),
         mode: DEFAULT_CODE_REVIEW_MODE,
@@ -740,7 +741,7 @@ describe('/cloud-agent-fork/review/[reviewId]', () => {
       });
       expect(mockPersonalPrepareSession).toHaveBeenCalledWith({
         githubRepo: 'owner/repo',
-        upstreamBranch: PR_BRANCH,
+        upstreamBranch: PR_CHECKOUT_REF,
         prompt: expect.any(String),
         mode: DEFAULT_CODE_REVIEW_MODE,
         model: DEFAULT_BOT_MODEL,
@@ -759,7 +760,7 @@ describe('/cloud-agent-fork/review/[reviewId]', () => {
       expect(mockGetIntegrationForFixSession).toHaveBeenCalledTimes(1);
       expect(mockPersonalPrepareSession).toHaveBeenCalledWith({
         githubRepo: 'owner/repo',
-        upstreamBranch: PR_BRANCH,
+        upstreamBranch: PR_CHECKOUT_REF,
         prompt: expect.any(String),
         mode: DEFAULT_CODE_REVIEW_MODE,
         model: DEFAULT_BOT_MODEL,
@@ -928,15 +929,19 @@ describe('/cloud-agent-fork/review/[reviewId]', () => {
       expect(prompt).not.toContain(BOT_COMMENT.body);
     });
 
-    it('pins the prepared session to the trimmed pull request branch', async () => {
+    it('pins the workspace to the pull request ref and reports the trimmed source branch', async () => {
       mockSuccessfulReview({ head_ref: `  ${PR_BRANCH}  ` });
 
       const response = await submitFixSession();
 
       expect(response.status).toBe(303);
       expect(mockPersonalPrepareSession).toHaveBeenCalledWith(
-        expect.objectContaining({ upstreamBranch: PR_BRANCH })
+        expect.objectContaining({ upstreamBranch: PR_CHECKOUT_REF })
       );
+      const prompt = sessionPrompt();
+      expect(prompt).toContain(`PR branch: ${PR_BRANCH}`);
+      expect(prompt).not.toContain(`PR branch:   ${PR_BRANCH}`);
+      expect(prompt).toContain(`headRefName must equal \`${PR_BRANCH}\``);
     });
   });
 });

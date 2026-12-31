@@ -35,6 +35,7 @@ import {
 } from '@/lib/code-reviews/fix-review/select-comments';
 import { resolveBotModelSlug } from '@/lib/bot/model';
 import { getIntegrationForFixSession } from '@/lib/integrations/db/platform-integrations';
+import { getGitHubPullRequestCheckoutRef } from '@/lib/integrations/platforms/github/webhook-handlers/pull-request-checkout-ref';
 import { isSameOriginSubmission } from '@/lib/auth/same-origin';
 import { getCodeReviewForFixSession } from '@/lib/code-reviews/db/code-reviews';
 import {
@@ -239,13 +240,13 @@ export async function POST(request: NextRequest, context: RouteContext) {
     const trimmedHeadRef = review.head_ref.trim();
     const sessionInput = {
       ...(integration ? { githubIntegrationId: integration.id } : {}),
-      ...(trimmedHeadRef ? { upstreamBranch: trimmedHeadRef } : {}),
+      upstreamBranch: getGitHubPullRequestCheckoutRef(review.pr_number),
       githubRepo: review.repo_full_name,
       prompt: buildFixReviewPrompt({
         prUrl: review.pr_url,
         repositoryFullName: review.repo_full_name,
         pullNumber: review.pr_number,
-        headRef: review.head_ref,
+        headRef: trimmedHeadRef,
         headSha: review.head_sha,
         comments,
         omittedCommentCount: selection.omittedCount + droppedByFilter,

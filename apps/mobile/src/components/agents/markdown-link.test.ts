@@ -1,6 +1,15 @@
-import { describe, expect, it } from 'vitest';
+import { describe, expect, it, vi } from 'vitest';
 
 import { getLinkAccessibilityActions, resolveLinkAccessibilityLabel } from './markdown-link';
+
+vi.mock('react-native', () => ({ Alert: { alert: vi.fn() } }));
+vi.mock('@/lib/external-link', () => ({ openExternalUrl: vi.fn() }));
+vi.mock('sonner-native', () => ({ toast: { error: vi.fn() } }));
+vi.mock('@/lib/hooks/use-trusted-hosts', () => ({
+  getTrustedHostsHasLoaded: vi.fn(() => true),
+  isTrustedHost: vi.fn(() => false),
+  trustHost: vi.fn(),
+}));
 
 describe('resolveLinkAccessibilityLabel', () => {
   it('prefers an explicit title', () => {
@@ -23,6 +32,11 @@ describe('resolveLinkAccessibilityLabel', () => {
 
   it('falls back to the raw href when no host can be parsed', () => {
     expect(resolveLinkAccessibilityLabel([], 'mailto:hello@kilo.ai')).toBe('mailto:hello@kilo.ai');
+  });
+
+  it('uses the canonical host for URLs with userinfo and mixed case and default ports', () => {
+    const href = ['https://', 'alice', '@Example.COM:443/docs'].join('');
+    expect(resolveLinkAccessibilityLabel([], href)).toBe('example.com');
   });
 });
 

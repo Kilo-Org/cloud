@@ -295,6 +295,11 @@
           "minLength": 1,
           "maxLength": 100
         },
+        "initialTimezone": {
+          "type": "string",
+          "minLength": 1,
+          "maxLength": 100
+        },
         "language": {
           "type": "string",
           "minLength": 1,
@@ -321,13 +326,14 @@
       "agentbriefing",
       "updatepreferences",
       "timezone",
+      "initialtimezone",
       "language",
       "nightstart",
       "morningstart",
       "morningend",
       "notificationsenabled"
     ],
-    "searchBlob": "agentBriefing.updatePreferences Update agent briefing settings for the current user, including timezone, language, and notification windows. agentbriefing updatepreferences timezone language nightstart morningstart morningend notificationsenabled timezone language nightStart morningStart morningEnd notificationsEnabled"
+    "searchBlob": "agentBriefing.updatePreferences Update agent briefing settings for the current user, including timezone, language, and notification windows. agentbriefing updatepreferences timezone initialtimezone language nightstart morningstart morningend notificationsenabled timezone initialTimezone language nightStart morningStart morningEnd notificationsEnabled"
   },
   "agentProfiles.agents": {
     "path": "agentProfiles.agents",

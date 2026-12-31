@@ -14,6 +14,7 @@ import {
   queuedMessageAtomFamily,
   remoteMcpHydratedAtom,
   remoteMcpStoreAtom,
+  remoteMcpStoreRevisionAtom,
   runningConversationIdsAtom,
   sessionCostAtomFamily,
   streamingAssistantTextAtomFamily,
@@ -100,7 +101,7 @@ import { ConversationList } from './conversation-list';
 import { ConversationTabs } from './conversation-tabs';
 import { MessageComposer } from './message-composer';
 import { useGatewayModels } from './use-gateway-models';
-import { loadRemoteMcpStore } from '@/src/shared/remote-mcp-storage';
+import { loadRemoteMcpStoreSnapshot } from '@/src/shared/remote-mcp-storage';
 import { buildRemoteMcpToolDefinitions } from '@/src/shared/remote-mcp-tools';
 import { refreshRemoteMcpServersOnMount } from './remote-mcp-client';
 import { executeRemoteMcpToolCall } from './agent-remote-mcp-tool-runtime';
@@ -756,12 +757,14 @@ export const AgentChatPanel = ({
     const abort = new AbortController();
 
     void (async (): Promise<void> => {
-      const loaded = await loadRemoteMcpStore(storage).catch(() => null);
-      if (cancelled || loaded === null) {
+      const snapshot = await loadRemoteMcpStoreSnapshot(storage).catch(() => null);
+      if (cancelled || snapshot === null) {
         return;
       }
+      const loaded = snapshot.store;
       // Cached connected tools stay usable while the background refresh runs.
       store.set(remoteMcpStoreAtom, loaded);
+      store.set(remoteMcpStoreRevisionAtom, snapshot.revision);
       store.set(remoteMcpHydratedAtom, true);
 
       // Refresh stale enabled servers with the PLAIN global fetch (never the gateway-authed fetch — that would leak the Kilo token to a third party).
@@ -784,7 +787,19 @@ export const AgentChatPanel = ({
       if (nextServers === undefined) {
         return;
       }
-      store.set(remoteMcpStoreAtom, { servers: nextServers });
+      const refreshed = await loadRemoteMcpStoreSnapshot(storage).catch(() => null);
+      if (cancelled) {
+        return;
+      }
+      if (refreshed === null) {
+        // Keep the refreshed servers usable, but leave the revision unset.
+        // The next settings open then re-reads storage instead of trusting a mismatched pair.
+        store.set(remoteMcpStoreAtom, { servers: nextServers });
+        store.set(remoteMcpStoreRevisionAtom, undefined);
+      } else {
+        store.set(remoteMcpStoreAtom, refreshed.store);
+        store.set(remoteMcpStoreRevisionAtom, refreshed.revision);
+      }
     })();
 
     return () => {

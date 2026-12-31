@@ -44,8 +44,13 @@ const panelFixture = vi.hoisted(() => ({
   runAgentHandler: undefined as ((options: CapturedRunOptions) => Promise<void> | void) | undefined,
   runAgentOptions: undefined as CapturedRunOptions | undefined,
   hydrateStoredDrafts: vi.fn(async () => ({})),
-  loadRemoteMcpStore: vi.fn<(storage: unknown) => Promise<RemoteMcpStore>>(async () => ({
-    servers: [],
+  loadRemoteMcpStoreSnapshot: vi.fn<
+    (
+      storage: unknown
+    ) => Promise<{ readonly revision: string | undefined; readonly store: RemoteMcpStore }>
+  >(async () => ({
+    revision: undefined,
+    store: { servers: [] },
   })),
   refreshRemoteMcpServersOnMount: vi.fn<
     (options: { readonly signal: AbortSignal }) => Promise<readonly RemoteMcpServer[] | undefined>
@@ -296,7 +301,7 @@ vi.mock('@/src/shared/agent-workflows-storage', () => ({
 }));
 
 vi.mock('@/src/shared/remote-mcp-storage', () => ({
-  loadRemoteMcpStore: panelFixture.loadRemoteMcpStore,
+  loadRemoteMcpStoreSnapshot: panelFixture.loadRemoteMcpStoreSnapshot,
 }));
 
 vi.mock('@/src/shared/web-mcp-settings', () => ({
@@ -316,6 +321,7 @@ import {
   runningConversationIdsAtom,
   remoteMcpHydratedAtom,
   remoteMcpStoreAtom,
+  remoteMcpStoreRevisionAtom,
   streamingAssistantTextAtomFamily,
   streamingMessageIdAtomFamily,
   streamingThinkingMessageIdAtomFamily,
@@ -1287,8 +1293,11 @@ describe('hidden panel idle work', () => {
     panelFixture.runAgentOptions = undefined;
     panelFixture.hydrateStoredDrafts.mockReset();
     panelFixture.hydrateStoredDrafts.mockImplementation(async () => ({}));
-    panelFixture.loadRemoteMcpStore.mockReset();
-    panelFixture.loadRemoteMcpStore.mockImplementation(async () => ({ servers: [] }));
+    panelFixture.loadRemoteMcpStoreSnapshot.mockReset();
+    panelFixture.loadRemoteMcpStoreSnapshot.mockImplementation(async () => ({
+      revision: undefined,
+      store: { servers: [] },
+    }));
     panelFixture.refreshRemoteMcpServersOnMount.mockReset();
     panelFixture.refreshRemoteMcpServersOnMount.mockImplementation(async () => undefined);
     panelFixture.storageWatch.mockClear();
@@ -1309,7 +1318,7 @@ describe('hidden panel idle work', () => {
       expect(store.get(remoteMcpHydratedAtom)).toBe(false);
       expect({
         drafts: panelFixture.hydrateStoredDrafts.mock.calls.length,
-        mcpLoads: panelFixture.loadRemoteMcpStore.mock.calls.length,
+        mcpLoads: panelFixture.loadRemoteMcpStoreSnapshot.mock.calls.length,
         mcpRefreshes: panelFixture.refreshRemoteMcpServersOnMount.mock.calls.length,
         pageHideAdds: addEventListener.mock.calls.filter(([type]) => type === 'pagehide').length,
         watchers: panelFixture.storageWatch.mock.calls.length,
@@ -1381,18 +1390,22 @@ describe('hidden panel idle work', () => {
       status: 'untested' as const,
       url: 'https://mcp.example.test',
     };
-    panelFixture.loadRemoteMcpStore.mockResolvedValueOnce({ servers: [loadedServer] });
+    panelFixture.loadRemoteMcpStoreSnapshot.mockResolvedValueOnce({
+      revision: 'rev-panel',
+      store: { servers: [loadedServer] },
+    });
 
     const view = render(renderPanelWithVisibility(true));
     await waitFor(() => {
       expect(store.get(remoteMcpHydratedAtom)).toBe(true);
     });
     expect(store.get(remoteMcpStoreAtom)).toStrictEqual({ servers: [loadedServer] });
+    expect(store.get(remoteMcpStoreRevisionAtom)).toBe('rev-panel');
     view.unmount();
   });
 
   it('leaves remote MCP hydration unset when the panel load rejects', async () => {
-    panelFixture.loadRemoteMcpStore.mockRejectedValueOnce(new Error('read failed'));
+    panelFixture.loadRemoteMcpStoreSnapshot.mockRejectedValueOnce(new Error('read failed'));
 
     const view = render(renderPanelWithVisibility(true));
     await act(async () => {
@@ -1416,13 +1429,18 @@ describe('hidden panel idle work', () => {
       status: 'connected' as const,
       url: 'https://mcp.example.test',
     };
+    panelFixture.loadRemoteMcpStoreSnapshot
+      .mockResolvedValueOnce({ revision: 'rev-initial', store: { servers: [] } })
+      .mockResolvedValueOnce({ revision: 'rev-refreshed', store: { servers: [refreshedServer] } });
     panelFixture.refreshRemoteMcpServersOnMount.mockResolvedValueOnce([refreshedServer]);
 
     const view = render(renderPanelWithVisibility(true));
     await waitFor(() => {
       expect(store.get(remoteMcpStoreAtom)).toStrictEqual({ servers: [refreshedServer] });
     });
+    expect(store.get(remoteMcpStoreRevisionAtom)).toBe('rev-refreshed');
     expect(store.get(remoteMcpHydratedAtom)).toBe(true);
+    expect(panelFixture.loadRemoteMcpStoreSnapshot).toHaveBeenCalledTimes(2);
     view.unmount();
   });
 

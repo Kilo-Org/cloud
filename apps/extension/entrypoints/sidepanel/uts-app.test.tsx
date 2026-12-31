@@ -3,9 +3,11 @@
 
 import { QueryClient, QueryClientProvider } from '@tanstack/react-query';
 import { fireEvent, render, screen, waitFor } from '@testing-library/react';
+import { getDefaultStore } from 'jotai';
 import { beforeEach, describe, expect, it, vi } from 'vitest';
 import { ACCOUNT_MIGRATION_KEY } from '@/src/shared/account-lifecycle';
 import { UTS_TARGETS } from '@/src/shared/uts-target';
+import { remoteMcpHydratedAtom, remoteMcpStoreAtom } from './agent-chat-atoms';
 import { UtsApp } from './uts-app';
 
 const SUBJECT = 'subject-1';
@@ -326,6 +328,41 @@ describe('UTS panel account lifecycle', () => {
     renderApp();
 
     expect(await screen.findByText('signed in as synthetic@example.test')).toBeTruthy();
+  });
+
+  it('resets shared remote MCP state when switching grants without a cleanup barrier', async () => {
+    renderApp();
+    await screen.findByText('signed in as synthetic@example.test');
+    const store = getDefaultStore();
+    store.set(remoteMcpStoreAtom, {
+      servers: [
+        {
+          allowInSafeMode: false,
+          auth: { token: 'account-a-token', type: 'bearer' },
+          cachedTools: [],
+          displayName: 'Account A server',
+          enabled: true,
+          id: 'server-a',
+          slug: 'server-a',
+          status: 'connected',
+          url: 'https://mcp.example.test',
+        },
+      ],
+    });
+    store.set(remoteMcpHydratedAtom, true);
+    state.nextChecks = [signedIn(GRANT_2, 'other@example.test')];
+    state.stored = activeRecord(GRANT_2);
+    state.storageValues.set(
+      'local:kiloAccountOwner',
+      JSON.stringify({ grantId: GRANT_2, subject: SUBJECT })
+    );
+
+    state.channel?.dispatchEvent(new Event('message'));
+
+    expect(await screen.findByText('signed in as other@example.test')).toBeTruthy();
+    expect(state.clearAccountScopedState).not.toHaveBeenCalled();
+    expect(store.get(remoteMcpStoreAtom)).toStrictEqual({ servers: [] });
+    expect(store.get(remoteMcpHydratedAtom)).toBe(false);
   });
 
   it('unmounts the old panel before cleanup and mounts the new grant only afterwards', async () => {

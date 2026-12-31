@@ -16,6 +16,7 @@ export const ACCOUNT_STORE_KEYS = {
   memorySettings: 'local:kiloMemorySettings',
   pendingAgentMemoryDraft: 'local:kiloPendingAgentMemoryDraft',
   pendingWorkflowSave: 'local:kiloPendingWorkflowSave',
+  remoteMcpRevision: 'local:kiloRemoteMcpRevision',
   remoteMcpServers: 'local:kiloRemoteMcpServers',
   remoteMcpTools: 'local:kiloRemoteMcpTools',
   webMcpSettings: 'local:kiloWebMcpSettings',

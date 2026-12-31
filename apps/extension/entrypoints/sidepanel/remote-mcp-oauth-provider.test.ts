@@ -3,6 +3,7 @@ import { describe, expect, it, vi } from 'vitest';
 import { setAccountScope, scopedStoreKey } from '../../src/shared/account-scope';
 import type { RemoteMcpServer } from '../../src/shared/remote-mcp';
 import {
+  REMOTE_MCP_REVISION_STORAGE_KEY,
   REMOTE_MCP_STORAGE_KEY,
   updateRemoteMcpOAuthState,
   updateRemoteMcpStore,
@@ -46,15 +47,19 @@ const baseServer = (overrides: Partial<RemoteMcpServer> = {}): RemoteMcpServer =
 });
 
 const createStorage = (server: RemoteMcpServer): RemoteMcpStorageArea => {
-  let value: unknown = { servers: [server] };
+  const values = new Map<string, unknown>([[REMOTE_MCP_STORAGE_KEY, { servers: [server] }]]);
   return {
     getItem: key => {
       expect(key).toBe(REMOTE_MCP_STORAGE_KEY);
-      return value;
+      return values.get(key);
     },
     setItem: (key, next) => {
+      if (key === REMOTE_MCP_REVISION_STORAGE_KEY) {
+        values.set(key, next);
+        return;
+      }
       expect(key).toBe(REMOTE_MCP_STORAGE_KEY);
-      value = next;
+      values.set(key, next);
     },
   };
 };

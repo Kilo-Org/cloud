@@ -16,9 +16,11 @@ export const remoteMcpStoreAtom = atom<RemoteMcpStore>({ servers: [] });
 /*
  * True once the shared remote MCP store has been successfully hydrated from
  * storage for the current signed-in account. Reopening settings reuses the
- * in-memory store instead of re-reading and re-normalizing persisted schemas.
+ * in-memory store while the persisted revision still matches, instead of
+ * re-reading and re-normalizing unchanged server schemas.
  */
 export const remoteMcpHydratedAtom = atom(false);
+export const remoteMcpStoreRevisionAtom = atom<string | undefined>();
 
 /*
  * Per-conversation draft text, mirrored to storage (`local:kiloAgentDrafts`) on every edit so a
@@ -119,6 +121,7 @@ export const clearPerConversationAtoms = (): void => {
   // The shared remote MCP servers carry the previous account's credentials.
   // The next account must start from an empty store and hydrate its own.
   store.set(remoteMcpStoreAtom, { servers: [] });
+  store.set(remoteMcpStoreRevisionAtom, undefined);
   store.set(remoteMcpHydratedAtom, false);
   /*
    * Drop the active conversation store so a different account cannot read the

@@ -13,6 +13,7 @@ import {
   runningConversationIdsAtom,
   remoteMcpHydratedAtom,
   remoteMcpStoreAtom,
+  remoteMcpStoreRevisionAtom,
   sessionCostAtomFamily,
   streamingMessageIdAtomFamily,
 } from '@/entrypoints/sidepanel/agent-chat-atoms';
@@ -131,9 +132,11 @@ describe('per-conversation atom eviction', () => {
         },
       ],
     });
+    store.set(remoteMcpStoreRevisionAtom, 'rev-1');
     store.set(remoteMcpHydratedAtom, true);
     clearPerConversationAtoms();
     expect(store.get(remoteMcpStoreAtom)).toStrictEqual({ servers: [] });
+    expect(store.get(remoteMcpStoreRevisionAtom)).toBeUndefined();
     expect(store.get(remoteMcpHydratedAtom)).toBe(false);
   });
 });

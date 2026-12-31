@@ -56,6 +56,7 @@ import { checkUtsSession, signInUts, signOutUts } from '@/src/shared/uts-session
 import type { UtsSessionStatus } from '@/src/shared/uts-session';
 import type { UtsTarget } from '@/src/shared/uts-target';
 import { clearAccountScopedState } from './account-state';
+import { clearPerConversationAtoms } from './agent-chat-atoms';
 import { Shell, ShellHeader, SignedOutHeaderActions } from './auth-shell';
 import { SignedInView } from './auth-views';
 import { useAnalyticsIdentity } from './use-analytics-identity';
@@ -749,6 +750,11 @@ export function UtsApp({ target }: { readonly target: UtsTarget }): JSX.Element 
             return null;
           }
           const sameAsPanel = previousGrant?.grantId === grant.grantId;
+          if (!sameAsPanel) {
+            // Another side panel may already have cleaned storage and claimed this grant.
+            // No cleanup barrier runs here, so reset shared in-memory account state first.
+            clearPerConversationAtoms();
+          }
           if (sameAsPanel) {
             if (pending !== null) {
               return runBarrierLocked(pending, signedInState(status));

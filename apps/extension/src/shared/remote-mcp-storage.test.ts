@@ -6,10 +6,13 @@ import {
   MAX_CACHED_TOOLS_PER_SERVER,
   MAX_CACHED_TOOLS_TOTAL_BYTES,
   MAX_CACHED_TOOL_SCHEMA_BYTES,
+  REMOTE_MCP_REVISION_STORAGE_KEY,
   REMOTE_MCP_STORAGE_KEY,
   REMOTE_MCP_TOOLS_STORAGE_KEY,
   loadRemoteMcpOAuthState,
   loadRemoteMcpStore,
+  loadRemoteMcpStoreRevision,
+  loadRemoteMcpStoreSnapshot,
   normalizeRemoteMcpStore,
   remoteMcpStoreMutationVersion,
   updateRemoteMcpOAuthState,
@@ -363,7 +366,7 @@ describe('remote MCP storage', () => {
     }));
 
     expect(outcome.status).toBe('applied');
-    expect(storage.writes).toStrictEqual([REMOTE_MCP_STORAGE_KEY]);
+    expect(storage.writes).toStrictEqual([REMOTE_MCP_STORAGE_KEY, REMOTE_MCP_REVISION_STORAGE_KEY]);
   });
 
   it('migrates legacy inline cached tools when missing split keys read as null', async () => {
@@ -480,7 +483,11 @@ describe('remote MCP storage', () => {
       store: { servers: [] },
     }));
 
-    expect(storage.writes).toStrictEqual([REMOTE_MCP_TOOLS_STORAGE_KEY, REMOTE_MCP_STORAGE_KEY]);
+    expect(storage.writes).toStrictEqual([
+      REMOTE_MCP_TOOLS_STORAGE_KEY,
+      REMOTE_MCP_STORAGE_KEY,
+      REMOTE_MCP_REVISION_STORAGE_KEY,
+    ]);
     expect(storage.values.get(REMOTE_MCP_TOOLS_STORAGE_KEY)).toStrictEqual({ tools: {} });
   });
 
@@ -595,6 +602,7 @@ describe('remote MCP storage', () => {
       `get:${REMOTE_MCP_STORAGE_KEY}`,
       `get:${REMOTE_MCP_STORAGE_KEY}`,
       `set:${REMOTE_MCP_STORAGE_KEY}`,
+      `set:${REMOTE_MCP_REVISION_STORAGE_KEY}`,
     ]);
     expect(
       (
@@ -612,6 +620,62 @@ describe('remote MCP storage', () => {
     oauthOnly = false;
     const loaded = await loadRemoteMcpStore(storage);
     expect(loaded.servers[0]?.cachedTools).toStrictEqual(savedServer.cachedTools);
+  });
+
+  it('stamps a revision for every persisted change and loads a matching snapshot', async () => {
+    const storage = createStorage();
+    await expect(loadRemoteMcpStoreRevision(storage)).resolves.toBeUndefined();
+    await expect(loadRemoteMcpStoreSnapshot(storage)).resolves.toStrictEqual({
+      revision: undefined,
+      store: { servers: [] },
+    });
+
+    await updateRemoteMcpStore(storage, () => ({
+      result: undefined,
+      store: { servers: [savedServer] },
+    }));
+    const firstRevision = await loadRemoteMcpStoreRevision(storage);
+    expect(firstRevision).toBeTruthy();
+    await expect(loadRemoteMcpStoreSnapshot(storage)).resolves.toStrictEqual({
+      revision: firstRevision,
+      store: { servers: [savedServer] },
+    });
+
+    await updateRemoteMcpServerStatus(storage, savedServer.id, {
+      lastError: 'needs auth',
+      status: 'needs_auth',
+    });
+    const secondRevision = await loadRemoteMcpStoreRevision(storage);
+    expect(secondRevision).toBeTruthy();
+    expect(secondRevision).not.toBe(firstRevision);
+    const snapshot = await loadRemoteMcpStoreSnapshot(storage);
+    expect(snapshot.revision).toBe(secondRevision);
+    expect(snapshot.store.servers[0]?.status).toBe('needs_auth');
+  });
+
+  it('rolls back the store when the revision write fails', async () => {
+    const values = new Map<string, unknown>([
+      [REMOTE_MCP_STORAGE_KEY, { servers: [savedServerRecord] }],
+      [REMOTE_MCP_TOOLS_STORAGE_KEY, { tools: { [savedServer.id]: savedServer.cachedTools } }],
+    ]);
+    const storage: RemoteMcpStorageArea = {
+      getItem: key => values.get(key),
+      setItem: (key, value) => {
+        if (key === REMOTE_MCP_REVISION_STORAGE_KEY) {
+          throw new Error('revision write failed');
+        }
+        values.set(key, value);
+      },
+    };
+
+    await expect(
+      updateRemoteMcpStore(storage, () => ({
+        result: undefined,
+        store: { servers: [{ ...savedServer, displayName: 'Renamed' }] },
+      }))
+    ).rejects.toThrow('revision write failed');
+    await expect(loadRemoteMcpStore(storage)).resolves.toStrictEqual({ servers: [savedServer] });
+    expect(values.get(REMOTE_MCP_STORAGE_KEY)).toStrictEqual({ servers: [savedServerRecord] });
   });
 
   it('reports a mutation version for every persisted store change', async () => {
@@ -685,6 +749,7 @@ describe('remote MCP storage', () => {
     expect(accesses).toStrictEqual([
       `get:${REMOTE_MCP_STORAGE_KEY}`,
       `set:${REMOTE_MCP_STORAGE_KEY}`,
+      `set:${REMOTE_MCP_REVISION_STORAGE_KEY}`,
     ]);
     expect(
       (
@@ -703,6 +768,7 @@ describe('remote MCP storage', () => {
     expect(accesses).toStrictEqual([
       `get:${REMOTE_MCP_STORAGE_KEY}`,
       `set:${REMOTE_MCP_STORAGE_KEY}`,
+      `set:${REMOTE_MCP_REVISION_STORAGE_KEY}`,
       `get:${REMOTE_MCP_STORAGE_KEY}`,
     ]);
   });
@@ -1060,26 +1126,34 @@ describe('serialized store updates', () => {
     ]);
 
     saves[1]?.resolve();
+    await drainUntil(() => saves.length === 3);
+    expect(saves[2]?.key).toBe(REMOTE_MCP_REVISION_STORAGE_KEY);
+
+    saves[2]?.resolve();
     await drainUntil(() => loads.length === 4);
 
     /* The second update loads the split store the first one just saved. */
     loads[2]?.load.resolve(storedValues.get(REMOTE_MCP_STORAGE_KEY));
     loads[3]?.load.resolve(storedValues.get(REMOTE_MCP_TOOLS_STORAGE_KEY));
-    await drainUntil(() => saves.length === 3);
-    expect(saves[2]?.key).toBe(REMOTE_MCP_TOOLS_STORAGE_KEY);
+    await drainUntil(() => saves.length === 4);
+    expect(saves[3]?.key).toBe(REMOTE_MCP_TOOLS_STORAGE_KEY);
     expect(
-      Object.keys((saves[2]!.value as { readonly tools: Record<string, unknown> }).tools).toSorted()
+      Object.keys((saves[3]!.value as { readonly tools: Record<string, unknown> }).tools).toSorted()
     ).toStrictEqual(['server-a', 'server-b']);
 
-    saves[2]?.resolve();
-    await drainUntil(() => saves.length === 4);
-    expect(saves[3]?.key).toBe(REMOTE_MCP_STORAGE_KEY);
-    expect((saves[3]!.value as RemoteMcpStore).servers.map(server => server.id)).toStrictEqual([
+    saves[3]?.resolve();
+    await drainUntil(() => saves.length === 5);
+    expect(saves[4]?.key).toBe(REMOTE_MCP_STORAGE_KEY);
+    expect((saves[4]!.value as RemoteMcpStore).servers.map(server => server.id)).toStrictEqual([
       'server-a',
       'server-b',
     ]);
 
-    saves[3]?.resolve();
+    saves[4]?.resolve();
+    await drainUntil(() => saves.length === 6);
+    expect(saves[5]?.key).toBe(REMOTE_MCP_REVISION_STORAGE_KEY);
+
+    saves[5]?.resolve();
     const outcomes = await Promise.all([first, second]);
     expect(outcomes.map(outcome => outcome.status)).toStrictEqual(['applied', 'applied']);
 

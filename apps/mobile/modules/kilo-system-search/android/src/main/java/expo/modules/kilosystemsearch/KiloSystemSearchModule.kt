@@ -376,14 +376,39 @@ class KiloSystemSearchModule : Module() {
   private fun clearLocked() {
     synchronized(indexLock) {
       val preferences = requirePreferences()
+      clearPendingRouteState()
       try {
-        backend.clear()
-      } catch (error: Throwable) {
-        discardLedger(preferences)
-        throw error
+        try {
+          backend.clear()
+        } catch (error: Throwable) {
+          discardLedger(preferences)
+          throw error
+        }
+        persistLedger(preferences, FingerprintLedger.empty())
+        ledgerCache.invalidate()
+      } finally {
+        clearPendingRouteState()
       }
-      persistLedger(preferences, FingerprintLedger.empty())
-      ledgerCache.invalidate()
+    }
+  }
+
+  /**
+   * Drops the single-shot pending-route slot and spends the launch tap.
+   *
+   * Called before an index clear and again on every exit path, so a tap
+   * arriving while the wipe is in flight cannot outlive sign-out.
+   */
+  private fun clearPendingRouteState() {
+    launchIntentRead = true
+    appContext.currentActivity?.intent?.let { intent ->
+      if (pickedIdentifier(intent) != null) {
+        intent.data = null
+      }
+    }
+    val context = appContext.reactContext ?: return
+    val preferences = context.getSharedPreferences(PREFERENCES_NAME, Context.MODE_PRIVATE)
+    synchronized(pendingRouteLock) {
+      preferences.edit().removePendingRoute().apply()
     }
   }
 

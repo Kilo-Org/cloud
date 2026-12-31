@@ -341,6 +341,40 @@ describe('indexed fingerprint ledger', () => {
     expect(failureBranch).toContain('discardLedger(preferences)');
   });
 
+  it('clears the pending-route slot and spends the launch tap on clear entry and exit', () => {
+    const body = memberFunctionBody('clearLocked');
+    const entryClear = body.indexOf('clearPendingRouteState()');
+    const clearIndex = body.indexOf('backend.clear()');
+    const finallyIndex = body.indexOf('finally');
+    expect(entryClear).toBeGreaterThanOrEqual(0);
+    expect(entryClear).toBeLessThan(clearIndex);
+    expect(finallyIndex).toBeGreaterThan(clearIndex);
+    expect(body.slice(finallyIndex)).toContain('clearPendingRouteState()');
+
+    const stateBody = memberFunctionBody('clearPendingRouteState');
+    expect(stateBody).toContain('launchIntentRead = true');
+    expect(stateBody).toContain('intent.data = null');
+    expect(stateBody).toContain('synchronized(pendingRouteLock)');
+    expect(stateBody).toContain('removePendingRoute()');
+
+    const removeStart = MODULE_SOURCE.indexOf(
+      'private fun SharedPreferences.Editor.removePendingRoute()'
+    );
+    expect(removeStart).toBeGreaterThanOrEqual(0);
+    const removeBody = MODULE_SOURCE.slice(
+      removeStart,
+      MODULE_SOURCE.indexOf('\n/**', removeStart)
+    );
+    for (const key of [
+      'PENDING_ROUTE_KEY',
+      'PENDING_ROUTE_WRITTEN_AT_KEY',
+      'PENDING_ROUTE_WRITTEN_WALL_KEY',
+      'PENDING_ROUTE_BOOT_AT_KEY',
+    ]) {
+      expect(removeBody).toContain(key);
+    }
+  });
+
   it('bounds the ledger cache and invalidates it on lifecycle events', () => {
     expect(MODULE_SOURCE).toContain('entries.size > maxEntries');
     expect(MODULE_SOURCE).toContain('now() - cachedAt > ttlMs');

@@ -86,6 +86,28 @@ export const CREDIT_EXPIRATION_CLOSURE_CATEGORIES = [
   'orb_credit_expired',
   'orb_credit_voided',
 ] as const;
+export type CreditExpirationClosureKind = 'expired' | 'voided';
+const CREDIT_EXPIRATION_CLOSURE_KIND_BY_CATEGORY: Partial<
+  Record<(typeof CREDIT_EXPIRATION_CLOSURE_CATEGORIES)[number], CreditExpirationClosureKind>
+> = {
+  orb_credit_voided: 'voided',
+};
+/** How a closure-category transaction ended its grant, or null for any other category. */
+export function creditExpirationClosureKind(
+  creditCategory: string | null
+): CreditExpirationClosureKind | null {
+  if (
+    creditCategory === null ||
+    !(CREDIT_EXPIRATION_CLOSURE_CATEGORIES as readonly string[]).includes(creditCategory)
+  ) {
+    return null;
+  }
+  return (
+    CREDIT_EXPIRATION_CLOSURE_KIND_BY_CATEGORY[
+      creditCategory as (typeof CREDIT_EXPIRATION_CLOSURE_CATEGORIES)[number]
+    ] ?? 'expired'
+  );
+}
 /** Original grant IDs already closed by a closure-category transaction. */
 export function closedCreditGrantIds(
   transactions: Array<{ original_transaction_id: string | null; credit_category: string | null }>

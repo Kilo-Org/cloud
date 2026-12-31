@@ -13,6 +13,7 @@ import {
   computeCreditLotAllocations,
   closedCreditGrantIds,
   CREDIT_EXPIRATION_CLOSURE_CATEGORIES,
+  creditExpirationClosureKind,
   type ExpiringTransaction,
 } from '@kilocode/db/credit-expiration';
 import { toNonNullish } from '@/lib/utils';
@@ -213,13 +214,7 @@ export async function getCreditBlocks(
         : undefined;
       // The row's own category decides: only a closed grant expires or is
       // voided, and every other deduction is neither.
-      const expiry: 'expired' | 'voided' | null =
-        tx.credit_category != null &&
-        (CREDIT_EXPIRATION_CLOSURE_CATEGORIES as readonly string[]).includes(tx.credit_category)
-          ? tx.credit_category.includes('voided')
-            ? 'voided'
-            : 'expired'
-          : null;
+      const expiry = creditExpirationClosureKind(tx.credit_category);
       // Not every expiring source is a purchase: promotional, referral, Pass,
       // and admin credits are grants the user did not pay for directly. The
       // pair needs the grant's own free flag and recorded source to label it,

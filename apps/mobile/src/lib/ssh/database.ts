@@ -55,7 +55,7 @@ export function selectColumns<T extends SshDrizzleTable>(
     .join(', ');
 }
 
-export const booleanColumn = z
+const booleanColumn = z
   .number()
   .int()
   .transform(value => value !== 0);

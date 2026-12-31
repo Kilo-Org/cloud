@@ -1647,7 +1647,11 @@ describe('SessionDetailScreen foreground refresh scope', () => {
     );
     await mountRoute();
     const options = useRouteForegroundRefreshMock.mock.calls.at(-1)?.[1];
-    // The stale personal observer may already have fetched once while mounting.
+    // The stale personal observer fetches once while mounting; wait for that
+    // read to settle so the foreground refresh below starts its own request.
+    await vi.waitFor(() => {
+      expect(realClient.getQueryData(personalPreferenceKey)).toBe('personal preferences');
+    });
     personalFetch.mockClear();
 
     await act(async () => {

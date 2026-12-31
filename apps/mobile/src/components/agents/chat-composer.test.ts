@@ -374,12 +374,19 @@ vi.mock('@/lib/agent-attachments/use-clipboard-image-hint', () => ({
   }),
 }));
 
+const composerClipboard = vi.hoisted(() => ({
+  current: null as null | { addText?: (text: string) => void },
+}));
+
 vi.mock('@/lib/agent-attachments/use-clipboard-paste', () => ({
-  useClipboardPaste: () => ({
-    visible: false,
-    refresh: vi.fn(),
-    paste: vi.fn(),
-  }),
+  useClipboardPaste: (options: { addText?: (text: string) => void }) => {
+    composerClipboard.current = options;
+    return {
+      visible: false,
+      refresh: vi.fn(),
+      paste: vi.fn(),
+    };
+  },
 }));
 
 vi.mock('@/lib/agent-attachments/validate', () => ({
@@ -1019,6 +1026,36 @@ describe('ChatComposer return-sends wiring', () => {
     onInsertNewline();
 
     expect(refSlots.slots[0]?.current).toBe('He dear\n llo world');
+  });
+
+  it('pastes at the caret returned by a voice transcript', async () => {
+    const setNativeProps = vi.fn();
+    const render = await mount(makeProps({}));
+    const inputRefSlot = refSlots.slots[1];
+    if (inputRefSlot === undefined) {
+      throw new Error('TextInput ref slot was not mounted');
+    }
+    inputRefSlot.current = { setNativeProps };
+    requireInputRowOnChangeText(render)('Hello world');
+    const rowProps = findInputRowProps(render);
+    const onSelectionChange = rowProps?.onSelectionChange as
+      | ((event: { nativeEvent: { selection: { start: number; end: number } } }) => void)
+      | undefined;
+    if (onSelectionChange === undefined) {
+      throw new Error('ChatComposerInputRow element did not carry an onSelectionChange handler');
+    }
+    onSelectionChange({ nativeEvent: { selection: { start: 2, end: 2 } } });
+
+    const voice = voiceHookOptions.current;
+    if (voice === null) {
+      throw new Error('useVoiceInput options were not captured');
+    }
+    voice.getDraft();
+    voice.onTranscript('dear');
+
+    composerClipboard.current?.addText?.('X');
+
+    expect(refSlots.slots[0]?.current).toBe('He dearX llo world');
   });
 });
 

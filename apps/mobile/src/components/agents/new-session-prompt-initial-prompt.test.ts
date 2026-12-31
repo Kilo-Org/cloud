@@ -562,6 +562,44 @@ describe('NewSessionPrompt initialPrompt seed', () => {
     expect(onChangeTextMock).toHaveBeenLastCalledWith('fix nowX the bug');
   });
 
+  it('inserts a newline at the caret returned by a voice transcript', async () => {
+    const { NewSessionPrompt: renderPrompt } = await import('./new-session-prompt');
+    returnSendsMessage.current = true;
+    onChangeTextMock.mockClear();
+    const element = renderPrompt({
+      ...defaultProps(),
+      initialPrompt: 'fix the bug',
+    }) as Node;
+
+    const textInputProps = findElementByType(element, 'TextInput') ?? {};
+    const reportSelection = textInputProps.onSelectionChange as (event: {
+      nativeEvent: { selection: { start: number; end: number } };
+    }) => void;
+    reportSelection({ nativeEvent: { selection: { start: 4, end: 4 } } });
+
+    const voice = voiceHookOptions.current;
+    if (voice === null) {
+      throw new Error('useVoiceInput options were not captured');
+    }
+    voice.getDraft();
+    voice.onTranscript('now');
+
+    const controlsProps = findElementByType(element, renderPromptControls);
+    const controls: React.ReactElement<{ children: Node[] }> = renderPromptControls(
+      controlsProps as React.ComponentProps<typeof renderPromptControls>
+    );
+    const newline = controls.props.children[2];
+    const pressable =
+      findElementByType(
+        newline,
+        'Pressable',
+        ReactI18next.getI18n().t('agentChat.composer.insertNewline')
+      ) ?? {};
+    (pressable.onPress as () => void)();
+
+    expect(onChangeTextMock).toHaveBeenLastCalledWith('fix now\n the bug');
+  });
+
   it('drops a paste that resolves after the input stopped accepting text', async () => {
     const { NewSessionPrompt } = await import('./new-session-prompt');
 

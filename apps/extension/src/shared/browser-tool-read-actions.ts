@@ -944,6 +944,21 @@ const browserFindHandler: BrowserReadActionHandler = async (arguments_, deps) =>
     );
   }
 
+  const matchCache = new Map<string, boolean>();
+  const lineMatches = (line: BrowserAriaSnapshotLine): boolean => {
+    const lineText = findableLineText(line);
+    const cached = matchCache.get(lineText);
+
+    if (cached !== undefined) {
+      return cached;
+    }
+
+    const matched = pattern.test(lineText);
+    matchCache.set(lineText, matched);
+
+    return matched;
+  };
+
   // A search reads far more of the tree than one snapshot prints: a match past those lines still needs its ref, and its refs merge into the registry whatever the target.
   const capture = await captureScopedSnapshot(
     deps,
@@ -951,7 +966,7 @@ const browserFindHandler: BrowserReadActionHandler = async (arguments_, deps) =>
     {
       hiddenTextScope: {
         followingLines: MAX_BROWSER_TOOL_FIND_CONTEXT_LINES,
-        matches: line => pattern.test(findableLineText(line)),
+        matches: line => lineMatches(line),
       },
       mergeRefs: true,
     }
@@ -959,7 +974,7 @@ const browserFindHandler: BrowserReadActionHandler = async (arguments_, deps) =>
   const matches: number[] = [];
 
   for (const [index, line] of capture.lines.entries()) {
-    if (pattern.test(findableLineText(line))) {
+    if (lineMatches(line)) {
       matches.push(index);
     }
 

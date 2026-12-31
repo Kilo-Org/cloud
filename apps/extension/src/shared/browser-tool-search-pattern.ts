@@ -192,18 +192,25 @@ export const compileSearchPattern = (source: string, flags: string): SearchPatte
   }
 
   const compiled = pattern;
-  let deadline: number | undefined = undefined;
+  let spentMs = 0;
 
   return {
     ok: true,
     test: text => {
-      deadline ??= performance.now() + SEARCH_BUDGET_MS;
-
-      if (performance.now() > deadline) {
+      if (spentMs > SEARCH_BUDGET_MS) {
         throw new Error(SEARCH_BUDGET_ERROR);
       }
 
-      return compiled.test(text.slice(0, maxLength));
+      const started = performance.now();
+      const matched = compiled.test(text.slice(0, maxLength));
+
+      spentMs += performance.now() - started;
+
+      if (spentMs > SEARCH_BUDGET_MS) {
+        throw new Error(SEARCH_BUDGET_ERROR);
+      }
+
+      return matched;
     },
   };
 };

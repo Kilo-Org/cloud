@@ -192,6 +192,31 @@ const flushMicrotasks = async (): Promise<void> => {
 /** The next of several buffer reads, and an empty buffer after the last. */
 const nextRead = <Entry>(reads: Entry[][]): Entry[] => reads.shift() ?? [];
 
+/** Reads the candidate names a hidden-text probe expression was built for. */
+const probeCandidatesOf = (expression: string): string[] => {
+  const encoded = /var CANDIDATES = new Set\((\[.*?\])\);/u.exec(expression)?.[1];
+  const parsed: unknown = encoded === undefined ? [] : JSON.parse(encoded);
+
+  return Array.isArray(parsed)
+    ? parsed.filter((name): name is string => typeof name === 'string')
+    : [];
+};
+
+/** A probe reply reporting only the hidden names it was asked about, like the page-side probe. */
+const hiddenProbeReply = (
+  expression: string,
+  hidden: readonly string[]
+): Record<string, unknown> => ({
+  result: {
+    value: expression.includes('CANDIDATES')
+      ? JSON.stringify({
+          hidden: hidden.filter(name => probeCandidatesOf(expression).includes(name)),
+          values: [],
+        })
+      : JSON.stringify({ values: [] }),
+  },
+});
+
 const consoleMessage = (
   level: string,
   text: string,
@@ -910,6 +935,7 @@ describe('browser_find', () => {
 
   it('keeps hidden lines out of snippets even when their removal pulls later lines into context', async () => {
     const hidden = ['hidden 1', 'hidden 2', 'hidden 3', 'hidden 4'];
+    const probeExpressions: string[] = [];
     const { agentSession } = agentFindSession({
       axNodes: [
         axNode({ childIds: ['2', '3', '4', '5', '6', '7', '8'], nodeId: '1', role: 'generic' }),
@@ -931,13 +957,11 @@ describe('browser_find', () => {
           role: 'StaticText',
         }),
       ],
-      runtimeResult: expression => ({
-        result: {
-          value: expression.includes('CANDIDATES')
-            ? JSON.stringify({ hidden, values: [] })
-            : JSON.stringify({ values: [] }),
-        },
-      }),
+      runtimeResult: expression => {
+        probeExpressions.push(expression);
+
+        return hiddenProbeReply(expression, hidden);
+      },
     });
 
     const result = await runReadBrowserTool('browser_find', { text: 'Needle' }, agentSession, {
@@ -951,6 +975,14 @@ describe('browser_find', () => {
     for (const name of hidden) {
       expect(text).not.toContain(name);
     }
+
+    const hiddenProbes = probeExpressions.filter(expression => expression.includes('CANDIDATES'));
+
+    expect(hiddenProbes.length).toBeGreaterThanOrEqual(2);
+    expect(probeCandidatesOf(hiddenProbes[0] ?? '')).not.toContain('hidden 4');
+    expect(probeCandidatesOf(hiddenProbes[1] ?? '')).toContain('hidden 4');
+    expect(probeCandidatesOf(hiddenProbes[1] ?? '')).toContain('Later visible');
+    expect(probeCandidatesOf(hiddenProbes[1] ?? '')).toContain('Even later visible');
   });
 
   it('still masks sensitive values in find snippets', async () => {
@@ -994,9 +1026,17 @@ describe('browser_find', () => {
           role: 'StaticText',
         })
       ),
-      axNode({ childIds: ['match', 'after'], name: 'Toolbar', nodeId: 'group', role: 'group' }),
+      axNode({
+        childIds: ['match', 'after', 'after2', 'after3', 'far'],
+        name: 'Toolbar',
+        nodeId: 'group',
+        role: 'group',
+      }),
       axNode({ backendDOMNodeId: 11, name: 'Needle', nodeId: 'match', role: 'button' }),
       axNode({ backendDOMNodeId: 12, name: 'After context', nodeId: 'after', role: 'StaticText' }),
+      axNode({ backendDOMNodeId: 13, name: 'Context two', nodeId: 'after2', role: 'StaticText' }),
+      axNode({ backendDOMNodeId: 14, name: 'Context three', nodeId: 'after3', role: 'StaticText' }),
+      axNode({ backendDOMNodeId: 15, name: 'Far context', nodeId: 'far', role: 'StaticText' }),
     ];
     const expressions: string[] = [];
     const { agentSession } = agentFindSession({
@@ -1022,7 +1062,10 @@ describe('browser_find', () => {
     const hiddenProbes = expressions.filter(expression => expression.includes('CANDIDATES'));
 
     expect(hiddenProbes).toHaveLength(1);
-    expect(hiddenProbes[0]).toContain('new Set(["Toolbar","Needle","After context"])');
+    expect(hiddenProbes[0]).toContain(
+      'new Set(["Toolbar","Needle","After context","Context two","Context three"])'
+    );
+    expect(hiddenProbes[0]).not.toContain('Far context');
     for (const name of unrelated) {
       expect(hiddenProbes[0]).not.toContain(name);
     }
@@ -1048,6 +1091,7 @@ describe('browser_find', () => {
     ),
     axNode({ backendDOMNodeId: 99_999, name: 'Needle 777', nodeId: 'n', role: 'button' }),
   ];
+
   it('finds a match past the lines one snapshot prints, with its ref', async () => {
     const { session } = createSession({ axNodes: LONG_TREE });
     const result = await runReadBrowserTool('browser_find', { text: 'Needle 777' }, session);

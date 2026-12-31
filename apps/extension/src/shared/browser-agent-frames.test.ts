@@ -68,6 +68,20 @@ interface FakeSession {
   readonly registerRefs: (entries: readonly BrowserToolRefEntry[]) => void;
 }
 
+const hiddenProbeReply = (
+  expression: string,
+  hidden: readonly string[]
+): Record<string, unknown> => ({
+  result: {
+    value: JSON.stringify({
+      hidden: expression.includes('CANDIDATES')
+        ? hidden.filter(name => expression.includes(JSON.stringify(name)))
+        : [],
+      values: [],
+    }),
+  },
+});
+
 const createFakeSession = (
   handlers: Record<string, CdpHandler>,
   /** Out-of-process iframes the tab auto-attached, as `childFrames()` reports them. */
@@ -660,6 +674,60 @@ describe('scoped snapshot', () => {
 
     expect(view.text).not.toContain('- button "Submit"');
     expect(view.text).toContain('- text: card marker-42');
+  });
+
+  it('probes the last line of a truncated capture even when it is not a match or context line', async () => {
+    const session = createFakeSession({
+      'Accessibility.getFullAXTree': () => ({
+        nodes: [
+          { childIds: ['2', '3', '4', '5'], nodeId: '1', role: { value: 'RootWebArea' } },
+          {
+            backendDOMNodeId: 11,
+            name: { value: 'Needle' },
+            nodeId: '2',
+            role: { value: 'button' },
+          },
+          {
+            backendDOMNodeId: 12,
+            name: { value: 'After context' },
+            nodeId: '3',
+            role: { value: 'StaticText' },
+          },
+          {
+            backendDOMNodeId: 13,
+            name: { value: 'Hidden tail' },
+            nodeId: '4',
+            role: { value: 'StaticText' },
+          },
+          {
+            backendDOMNodeId: 14,
+            name: { value: 'Beyond the bound' },
+            nodeId: '5',
+            role: { value: 'StaticText' },
+          },
+        ],
+      }),
+      'Page.createIsolatedWorld': () => ({ executionContextId: 5 }),
+      'Page.getFrameTree': () => frameTreePayload([FRAMES[0]!]),
+      'Runtime.evaluate': params =>
+        hiddenProbeReply(String(params?.['expression']), ['Hidden tail']),
+    });
+    const view = await captureAgentSnapshotView(
+      session,
+      { readableOrigins: ['https://app.example.com'] },
+      {
+        hiddenTextScope: {
+          followingLines: 1,
+          matches: line => line.name === 'Needle',
+        },
+        maxLines: 3,
+      }
+    );
+
+    expect(view.truncated).toBe(true);
+    expect(view.text).toContain('After context');
+    expect(view.text).not.toContain('Hidden tail');
+    expect(view.lines.map(line => line.name)).not.toContain('Hidden tail');
   });
 
   it('runs no hidden-text probe when the snapshot prints no name', async () => {

@@ -1,4 +1,4 @@
-import { describe, expect, it } from 'vitest';
+import { describe, expect, it, vi } from 'vitest';
 import { compileSearchPattern } from './browser-tool-search-pattern';
 
 const refused = { ok: false, unsafe: true };
@@ -7,6 +7,12 @@ const matches = (source: string, flags: string, text: string): boolean => {
   const pattern = compileSearchPattern(source, flags);
 
   return pattern.ok && pattern.test(text);
+};
+
+const matchesSequence = (source: string, flags: string, texts: readonly string[]): boolean[] => {
+  const pattern = compileSearchPattern(source, flags);
+
+  return texts.map(text => pattern.ok && pattern.test(text));
 };
 
 describe('search patterns', () => {
@@ -56,5 +62,18 @@ describe('search patterns', () => {
     expect(matches(String.raw`Order #\d{4,8}.*total`, 'i', 'order #12345: Total')).toBe(true);
     expect(matches('a.*b.*c', 'u', 'a-b-d')).toBe(false);
     expect(compileSearchPattern('(', 'u')).toStrictEqual({ ok: false, unsafe: false });
+  });
+
+  it('does not count time spent between line tests against the search budget', () => {
+    const now = vi
+      .spyOn(performance, 'now')
+      .mockReturnValueOnce(1000)
+      .mockReturnValueOnce(1001)
+      .mockReturnValueOnce(60_000)
+      .mockReturnValueOnce(60_001);
+    const results = matchesSequence('needle', 'i', ['needle', 'needle']);
+    now.mockRestore();
+
+    expect(results).toStrictEqual([true, true]);
   });
 });

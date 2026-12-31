@@ -1925,8 +1925,8 @@ export interface AgentSnapshotView extends AgentSnapshotCapture {
 /**
  * Selects the snapshot lines whose names can affect a caller's output. Hidden
  * text is still removed from every line by name, but only the names of
- * matching lines, their ancestor path and the following context lines need to
- * be probed.
+ * matching lines, their ancestor path, the following context lines and the
+ * last line of a truncated capture need to be probed.
  */
 export interface AgentHiddenTextScope {
   /** Whether a line (as the caller sees it) can be one of the caller's matches. */
@@ -1935,37 +1935,93 @@ export interface AgentHiddenTextScope {
   readonly followingLines: number;
 }
 
+interface ScopedProbeSelection {
+  /** The first `followingLines` lines after each match, whose removal would extend the context. */
+  readonly contextFront: ReadonlySet<number>;
+  readonly indices: readonly number[];
+  /** The line whose name a truncated capture reports as where the caller stopped. */
+  readonly trailingIndex: number | undefined;
+}
+
 const scopedProbeIndices = (
   lines: readonly AgentSnapshotLine[],
-  scope: AgentHiddenTextScope
-): readonly number[] => {
+  scope: AgentHiddenTextScope,
+  options: {
+    readonly followingLookahead: number;
+    readonly trailingLookahead: number;
+    readonly truncated: boolean;
+  }
+): ScopedProbeSelection => {
   const indices = new Set<number>();
+  const contextFront = new Set<number>();
+  const ancestors: { readonly depth: number; readonly index: number; marked: boolean }[] = [];
+  const followingLookahead = Math.max(scope.followingLines, options.followingLookahead);
+  let coveredFollowingEnd = -1;
+  let coveredContextEnd = -1;
 
   for (const [index, line] of lines.entries()) {
-    if (!scope.matches(line)) {
-      continue;
+    let parent = ancestors.at(-1);
+
+    while (parent !== undefined && parent.depth >= line.depth) {
+      ancestors.pop();
+      parent = ancestors.at(-1);
     }
 
-    indices.add(index);
-    let { depth } = line;
+    const matched = scope.matches(line);
 
-    for (let cursor = index - 1; cursor >= 0 && depth > 0; cursor--) {
-      const ancestor = lines[cursor];
+    if (matched) {
+      indices.add(index);
 
-      if (ancestor !== undefined && ancestor.depth < depth) {
-        indices.add(cursor);
-        depth = ancestor.depth;
+      // Marked ancestors form a prefix of the stack, so each ancestor is added once.
+      for (let cursor = ancestors.length - 1; cursor >= 0; cursor--) {
+        const ancestor = ancestors[cursor];
+
+        if (ancestor === undefined || ancestor.marked) {
+          break;
+        }
+
+        ancestor.marked = true;
+        indices.add(ancestor.index);
       }
+
+      const lastFollowing = Math.min(index + followingLookahead, lines.length - 1);
+      const followingStart = Math.max(index + 1, coveredFollowingEnd + 1);
+
+      for (let cursor = followingStart; cursor <= lastFollowing; cursor++) {
+        indices.add(cursor);
+      }
+
+      coveredFollowingEnd = Math.max(coveredFollowingEnd, lastFollowing);
+
+      const contextEnd = Math.min(index + scope.followingLines, lines.length - 1);
+      const contextStart = Math.max(index + 1, coveredContextEnd + 1);
+
+      for (let cursor = contextStart; cursor <= contextEnd; cursor++) {
+        contextFront.add(cursor);
+      }
+
+      coveredContextEnd = Math.max(coveredContextEnd, contextEnd);
     }
 
-    const lastFollowing = Math.min(index + scope.followingLines, lines.length - 1);
+    ancestors.push({ depth: line.depth, index, marked: matched });
+  }
 
-    for (let cursor = index + 1; cursor <= lastFollowing; cursor++) {
+  let trailingIndex: number | undefined = undefined;
+
+  if (options.truncated && lines.length > 0) {
+    trailingIndex = lines.length - 1;
+    const firstTrailing = Math.max(0, lines.length - Math.max(1, options.trailingLookahead));
+
+    for (let cursor = firstTrailing; cursor < lines.length; cursor++) {
       indices.add(cursor);
     }
   }
 
-  return [...indices].toSorted((left, right) => left - right);
+  return {
+    contextFront,
+    indices: [...indices].toSorted((left, right) => left - right),
+    trailingIndex,
+  };
 };
 
 /**
@@ -2041,6 +2097,8 @@ export const captureAgentSnapshotView = async (
   } else {
     const { hiddenTextScope } = options;
     const probedNames = new Set<string>();
+    let followingLookahead = hiddenTextScope.followingLines;
+    let trailingLookahead = 1;
     let firstRound = true;
 
     for (;;) {
@@ -2053,18 +2111,21 @@ export const captureAgentSnapshotView = async (
           : [{ line: { ...kept, name: maskSnapshotLineName(kept, mask) }, original }];
       });
       const visibleLines = processed.map(entry => entry.line);
+      const selection = scopedProbeIndices(visibleLines, hiddenTextScope, {
+        followingLookahead,
+        trailingLookahead,
+        truncated: capture.truncated,
+      });
       const newCandidates: string[] = [];
 
-      for (const index of scopedProbeIndices(visibleLines, hiddenTextScope)) {
+      for (const index of selection.indices) {
         const original = processed[index]?.original;
         const name = original?.name.trim() ?? '';
 
-        if (name === '' || probedNames.has(name)) {
-          continue;
+        if (name !== '' && !probedNames.has(name)) {
+          probedNames.add(name);
+          newCandidates.push(name);
         }
-
-        probedNames.add(name);
-        newCandidates.push(name);
       }
 
       if (!firstRound && newCandidates.length === 0) {
@@ -2074,6 +2135,21 @@ export const captureAgentSnapshotView = async (
       firstRound = false;
       // eslint-disable-next-line no-await-in-loop -- each probe round uses the previous round's hidden names to choose the next candidates.
       await probeFrames(newCandidates);
+
+      const hiddenAt = (index: number): boolean => {
+        const name = processed[index]?.original.name.trim() ?? '';
+
+        return name !== '' && hiddenText.has(name);
+      };
+      const hiddenInContext = [...selection.contextFront].some(index => hiddenAt(index));
+
+      if (hiddenInContext) {
+        followingLookahead = Math.min(capture.lines.length, followingLookahead * 2);
+      }
+
+      if (selection.trailingIndex !== undefined && hiddenAt(selection.trailingIndex)) {
+        trailingLookahead = Math.min(visibleLines.length, trailingLookahead * 2);
+      }
     }
   }
 

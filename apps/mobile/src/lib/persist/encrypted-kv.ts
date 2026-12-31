@@ -927,11 +927,11 @@ export async function setItemWithSignal(
 
 type KvBatchItem = { readonly k: string; readonly value: string };
 
-// Each row binds four parameters (scope, k, v, updated_at). Chunking at 200
-// rows keeps a statement at 800 parameters, safely below SQLite's historical
-// 999 parameter limit while still writing a full translation batch in one
-// statement.
-const SET_ITEMS_CHUNK_SIZE = 200;
+// Each row binds five parameters (scope, k, v, updated_at, has_visible_text;
+// Drizzle renders the null flag as a bound parameter). Chunking at 199 rows
+// keeps a statement at 995 parameters, safely below SQLite's historical 999
+// parameter limit while still writing a 200-row cache batch in two statements.
+const SET_ITEMS_CHUNK_SIZE = 199;
 // Each delete chunk binds one scope parameter plus one key per entry.
 const REMOVE_ITEMS_CHUNK_SIZE = 500;
 

@@ -2265,7 +2265,9 @@ describe('kv behavior', () => {
 
   it('setItems chunks batches below the bind-parameter limit', async () => {
     await setItem('s', 'seed', 'seed');
-    const items = Array.from({ length: 401 }, (_, index) => ({
+    // A full 200-row cache batch binds five parameters per row, so 200 rows
+    // would be 1000 parameters; the chunk must split it into two statements.
+    const items = Array.from({ length: 200 }, (_, index) => ({
       k: `k-${index}`,
       value: `v-${index}`,
     }));
@@ -2273,9 +2275,10 @@ describe('kv behavior', () => {
 
     await setItems('s', items);
 
-    expect(sqlLog).toHaveLength(3);
+    expect(sqlLog).toHaveLength(2);
     await expect(getItem('s', 'k-0')).resolves.toBe('v-0');
-    await expect(getItem('s', 'k-400')).resolves.toBe('v-400');
+    await expect(getItem('s', 'k-198')).resolves.toBe('v-198');
+    await expect(getItem('s', 'k-199')).resolves.toBe('v-199');
   });
 
   it('setItems and removeItems validate and return early for empty input', async () => {

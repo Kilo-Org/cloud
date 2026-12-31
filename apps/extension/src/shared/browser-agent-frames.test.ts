@@ -724,6 +724,35 @@ describe('scoped snapshot', () => {
     expect(capture.readableFrameIds).toStrictEqual(['main']);
   });
 
+  it('fails closed when a broken session inventory also loses the owner anchor', async () => {
+    const childSessions = childSessionsThrowingFor('f1', 'child-session');
+    const calls: string[] = [];
+    const base = createFakeSession({
+      'DOM.getFrameOwner': () => ({}),
+      'Page.getFrameTree': () => frameTreePayload(FRAMES),
+    });
+    const session = createControlledAxSession({
+      base,
+      calls,
+      reads: new Map<string, ControlledAxRead>([['main', { tree: MAIN_TREE }]]),
+    });
+    const capture = await captureAgentAriaSnapshot(
+      session,
+      { readableOrigins: ['https://app.example.com', 'https://pay.example.com'] },
+      {
+        readFrames: async () => ({
+          childSessions,
+          complete: true,
+          frames: FRAMES,
+        }),
+      }
+    );
+
+    expect(capture.text).toBe('(no accessibility nodes)');
+    expect(capture.readableFrameIds).toStrictEqual([]);
+    expect(capture.withheldFrames).toStrictEqual(['https://pay.example.com']);
+  });
+
   it('drops hidden text and masks password values before the text leaves', async () => {
     const session = createFakeSession({
       ...snapshotHandlers({

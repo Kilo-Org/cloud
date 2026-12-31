@@ -968,14 +968,19 @@ const enclosingUnanchoredFrameOf = (input: {
   readonly frameId: string;
   readonly parents: ReadonlyMap<string, string | undefined>;
 }): string | undefined => {
-  const sessionRoot = ownerSessionRootOf(input.parents, input.childSessions, input.frameId);
+  try {
+    const sessionRoot = ownerSessionRootOf(input.parents, input.childSessions, input.frameId);
 
-  if (sessionRoot !== undefined) {
-    return sessionRoot;
+    if (sessionRoot !== undefined) {
+      return sessionRoot;
+    }
+
+    // An attached OOPIF runs in its own renderer process and never inlines AX nodes into the tab tree.
+    return input.childSessions.has(input.frameId) ? undefined : input.parents.get(input.frameId);
+  } catch {
+    // A broken session inventory cannot prove the enclosing document has no inlined nodes, so fail closed on its nearest frame.
+    return input.parents.get(input.frameId) ?? input.frameId;
   }
-
-  // An attached OOPIF runs in its own renderer process and never inlines AX nodes into the tab tree.
-  return input.childSessions.has(input.frameId) ? undefined : input.parents.get(input.frameId);
 };
 
 /**
@@ -1131,12 +1136,31 @@ export const captureAgentAriaSnapshot = async (
   const readableTreeFrames = descendants.filter(frame => !withheldByFrameId.has(frame.id));
   const parents = frameParentMap(frames);
 
-  const rootChannel = frameChannel({
-    childSessions: inventory.childSessions,
-    frameId: root.id,
-    parents,
-    session,
-  });
+  const rootChannel = ((): FrameChannel | undefined => {
+    try {
+      return frameChannel({
+        childSessions: inventory.childSessions,
+        frameId: root.id,
+        parents,
+        session,
+      });
+    } catch {
+      return undefined;
+    }
+  })();
+
+  if (rootChannel === undefined) {
+    // Without a usable session channel the root document cannot be read safely.
+    return {
+      childSessions: inventory.childSessions,
+      lines: [],
+      readableFrameIds: [],
+      refs: [],
+      text: '(no accessibility nodes)',
+      truncated: false,
+      withheldFrames: withheld.map(frame => frame.origin),
+    };
+  }
   const descendantIds = new Set(descendants.map(frame => frame.id));
   // Descendant trees and owner anchors depend only on the inventory and scope, so their debugger round trips overlap the root read.
   const treeReadsPromise = Promise.all(
@@ -1265,20 +1289,26 @@ export const captureAgentAriaSnapshot = async (
     ownerFramesBySession.set(sessionKey, sessionOwners);
   }
 
-  const rootSessionKey = frameSessionIdOf(parents, inventory.childSessions, root.id) ?? '';
+  const sessionIdOfFrame = (frameId: string): string | undefined => {
+    try {
+      return frameSessionIdOf(parents, inventory.childSessions, frameId);
+    } catch {
+      // A broken session inventory leaves the frame without a session-scoped owner map.
+      return undefined;
+    }
+  };
+  const rootSessionKey = sessionIdOfFrame(root.id) ?? '';
   const ownerFrameByBackendNodeId = ownerFramesBySession.get(rootSessionKey) ?? EMPTY_OWNERS;
   const ownerFramesByFrameId = new Map<string, ReadonlyMap<number, string>>();
 
   for (const frame of descendants) {
-    const sessionKey = frameSessionIdOf(parents, inventory.childSessions, frame.id) ?? '';
+    const sessionKey = sessionIdOfFrame(frame.id) ?? '';
 
     ownerFramesByFrameId.set(frame.id, ownerFramesBySession.get(sessionKey) ?? EMPTY_OWNERS);
   }
 
   const childSessionFrameIds = new Set(
-    frames
-      .filter(frame => frameSessionIdOf(parents, inventory.childSessions, frame.id) !== undefined)
-      .map(frame => frame.id)
+    frames.filter(frame => sessionIdOfFrame(frame.id) !== undefined).map(frame => frame.id)
   );
   const snapshot = buildScopedSnapshot({
     childSessionFrameIds,

@@ -661,6 +661,61 @@ describe('DismissFindingScreen dismissal CTA states', () => {
     expect(renderedTexts(root.root)).toContain(PERSISTENCE_FAILED_MESSAGE);
   });
 
+  it('keeps the CTA live for a ledger persistence failure in a non-English locale', async () => {
+    await i18n.changeLanguage('de');
+    try {
+      dismiss.isError = true;
+      dismiss.error = mapSecurityDismissOperationError(new Error(PERSISTENCE_FAILED_MESSAGE));
+      const root = renderScreen();
+      selectReason();
+
+      expect(doneDisabled()).toBe(false);
+      expect(renderedTexts(root.root)).toContain(i18n.t('common.actionNotRecorded'));
+      expect(renderedTexts(root.root)).not.toContain(PERSISTENCE_FAILED_MESSAGE);
+    } finally {
+      await i18n.changeLanguage('en');
+    }
+  });
+
+  it('keeps the CTA live for a keyed non-English draft whose stale flag says terminal', async () => {
+    await i18n.changeLanguage('de');
+    try {
+      dismissDraft.draft = {
+        reason: 'not_used',
+        comment: '',
+        lastError: i18n.t('common.actionNotRecorded'),
+        lastErrorKey: 'common.actionNotRecorded',
+        retryable: false,
+      };
+
+      const root = renderScreen();
+      selectReason();
+
+      expect(doneDisabled()).toBe(false);
+      expect(renderedTexts(root.root)).toContain(i18n.t('common.actionNotRecorded'));
+    } finally {
+      await i18n.changeLanguage('en');
+    }
+  });
+
+  it.each([true, null] as const)(
+    'disables the CTA for a terminal keyed draft with stale retryable=%s',
+    staleRetryable => {
+      dismissDraft.draft = {
+        reason: 'not_used',
+        comment: '',
+        lastError: 'boom',
+        lastErrorKey: 'securityAgent.mutations.actionBlocked',
+        retryable: staleRetryable,
+      };
+
+      renderScreen();
+      selectReason();
+
+      expect(doneDisabled()).toBe(true);
+    }
+  );
+
   it('disables the dismissal CTA and shows configuration-specific copy after a missing-configuration error', () => {
     dismiss.isError = true;
     dismiss.error = mapSecurityDismissOperationError(new Error(CONFIGURATION_ERROR_MESSAGE));
@@ -940,7 +995,7 @@ describe('DismissFindingScreen dismissal CTA states', () => {
       comment: '',
       lastError: IN_PROGRESS_COPY,
       lastErrorKey: 'securityAgent.mutations.dismissalInProgress',
-      retryable: true,
+      retryable: null,
     });
   });
 
@@ -962,7 +1017,7 @@ describe('DismissFindingScreen dismissal CTA states', () => {
       comment: '',
       lastError: SERVICE_UNAVAILABLE_COPY,
       lastErrorKey: 'securityAgent.mutations.serviceUnavailable',
-      retryable: true,
+      retryable: null,
     });
   });
 
@@ -984,7 +1039,7 @@ describe('DismissFindingScreen dismissal CTA states', () => {
       comment: '',
       lastError: CONFIGURATION_COPY,
       lastErrorKey: 'securityAgent.mutations.serviceNotConfiguredResubmit',
-      retryable: false,
+      retryable: null,
     });
   });
 

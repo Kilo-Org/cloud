@@ -195,7 +195,7 @@ const config: ExpoConfig = {
       dark: './assets/images/logo-dark.png',
       tinted: './assets/images/logo-tinted.png',
     },
-    bundleIdentifier: 'com.kilocode.kiloapp',
+    bundleIdentifier: IOS_APP_CONTRACT.bundleIdentifier,
     // Apple deprecated `UIRequiresFullScreen` in iOS 27: it no longer opts an
     // app out of resizing, it asks for discrete resizing only. `false` keeps
     // continuous resizing, which the shared geometry helpers already serve
@@ -553,7 +553,7 @@ const config: ExpoConfig = {
       'expo-widgets',
       {
         groupIdentifier: IOS_APP_CONTRACT.appGroupIdentifier,
-        bundleIdentifier: 'com.kilocode.kiloapp.ExpoWidgetsTarget',
+        bundleIdentifier: `${IOS_APP_CONTRACT.bundleIdentifier}.ExpoWidgetsTarget`,
         enablePushNotifications: true,
         widgets: [
           {

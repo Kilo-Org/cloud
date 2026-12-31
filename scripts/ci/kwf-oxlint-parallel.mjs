@@ -3,8 +3,19 @@
 // round-robin split, thread count and merged logging in
 // .github/workflows/kilo-app-ci.yml.
 import { spawn } from 'node:child_process';
-import { availableParallelism } from 'node:os';
+import {
+  closeSync,
+  existsSync,
+  mkdtempSync,
+  openSync,
+  readFileSync,
+  readSync,
+  rmSync,
+  statSync,
+} from 'node:fs';
+import { availableParallelism, tmpdir } from 'node:os';
 import { join, resolve } from 'node:path';
+import { StringDecoder } from 'node:string_decoder';
 import { fileURLToPath } from 'node:url';
 
 export function procsForCpus(cpus) {
@@ -30,43 +41,69 @@ export function parseDiscoveredFiles(stdout) {
     .filter(line => line.length > 0);
 }
 
-function runOxlint(oxlintPath, args, cwd, mergeOutput) {
+function fileSize(path) {
+  try {
+    return statSync(path).size;
+  } catch {
+    return 0;
+  }
+}
+
+function streamFileTo(path, writeOut) {
+  const fd = openSync(path, 'r');
+  const decoder = new StringDecoder('utf8');
+  const buffer = Buffer.allocUnsafe(64 * 1024);
+  let last = '';
+  try {
+    while (true) {
+      const bytes = readSync(fd, buffer, 0, buffer.length, null);
+      if (bytes <= 0) break;
+      const text = decoder.write(buffer.subarray(0, bytes));
+      if (text.length > 0) {
+        writeOut(text);
+        last = text[text.length - 1];
+      }
+    }
+    const tail = decoder.end();
+    if (tail.length > 0) {
+      writeOut(tail);
+      last = tail[tail.length - 1];
+    }
+  } finally {
+    closeSync(fd);
+  }
+  return last;
+}
+
+function runOxlintToFiles(oxlintPath, args, cwd, stdoutPath, stderrPath) {
   return new Promise(resolveRun => {
-    let stdout = '';
-    let stderr = '';
-    let output = '';
     let settled = false;
-    let child;
+    const descriptors = [];
     const finish = result => {
       if (settled) return;
       settled = true;
-      resolveRun({ stdout, stderr, output, ...result });
+      for (const fd of descriptors) {
+        try {
+          closeSync(fd);
+        } catch {
+          // The descriptor may already be closed after a synchronous spawn error.
+        }
+      }
+      resolveRun(result);
     };
+    let child;
     try {
-      child = spawn(oxlintPath, args, { cwd, stdio: ['ignore', 'pipe', 'pipe'] });
+      const stdoutFd = openSync(stdoutPath, 'w');
+      descriptors.push(stdoutFd);
+      const stderrFd = stdoutPath === stderrPath ? stdoutFd : openSync(stderrPath, 'w');
+      if (stderrFd !== stdoutFd) descriptors.push(stderrFd);
+      child = spawn(oxlintPath, args, { cwd, stdio: ['ignore', stdoutFd, stderrFd] });
     } catch (error) {
-      const message = error instanceof Error ? error.message : String(error);
-      finish({ code: 1, error: message, stderr: `${stderr}${message}\n` });
+      finish({ code: 1, error: error instanceof Error ? error.message : String(error) });
       return;
     }
-    child.stdout.setEncoding('utf8');
-    child.stderr.setEncoding('utf8');
-    child.stdout.on('data', chunk => {
-      stdout += chunk;
-      if (mergeOutput) output += chunk;
-    });
-    child.stderr.on('data', chunk => {
-      stderr += chunk;
-      if (mergeOutput) output += chunk;
-    });
     child.on('error', error => {
-      const message = error instanceof Error ? error.message : String(error);
-      finish({
-        code: 1,
-        error: message,
-        stderr: `${stderr}${message}\n`,
-        output: mergeOutput ? `${output}${message}\n` : output,
-      });
+      finish({ code: 1, error: error instanceof Error ? error.message : String(error) });
     });
     child.on('close', (code, signal) => {
       finish({ code: code ?? 1, signal });
@@ -92,63 +129,82 @@ export async function runOxlintParallel({
   ) {
     throw new Error('at least one lint target is required');
   }
-  const discovery = await runOxlint(
-    oxlintPath,
-    ['--config', configPath, '--debug=files', ...targets],
-    cwd,
-    false
-  );
-  const files = parseDiscoveredFiles(discovery.stdout);
-  if (discovery.code !== 0 || files.length === 0) {
-    writeOut('::error::oxlint file discovery failed\n');
-    if (discovery.error) writeOut(`${discovery.error}\n`);
-    writeOut(discovery.stderr);
-    return { status: 1, exitCode: 1, procs: 0, threads: 0, files, chunks: [] };
-  }
-  const procs = procsForCpus(cpus);
-  const threads = threadsForCpus(cpus, procs);
-  const chunks = splitFilesRoundRobin(files, procs);
-  const runs = await Promise.all(
-    chunks.map(async (chunkFiles, index) => {
-      if (chunkFiles.length === 0) {
-        return { index, files: chunkFiles, code: 0, output: '' };
+  const tempDir = mkdtempSync(join(tmpdir(), 'kwf-oxlint-'));
+  try {
+    const filesPath = join(tempDir, 'files');
+    const discoverErrPath = join(tempDir, 'discover.err');
+    const discovery = await runOxlintToFiles(
+      oxlintPath,
+      ['--config', configPath, '--debug=files', ...targets],
+      cwd,
+      filesPath,
+      discoverErrPath
+    );
+    const files = existsSync(filesPath)
+      ? parseDiscoveredFiles(readFileSync(filesPath, 'utf8'))
+      : [];
+    if (discovery.code !== 0 || files.length === 0) {
+      writeOut('::error::oxlint file discovery failed\n');
+      if (discovery.error) writeOut(`${discovery.error}\n`);
+      if (fileSize(discoverErrPath) > 0) streamFileTo(discoverErrPath, writeOut);
+      return { status: 1, exitCode: 1, procs: 0, threads: 0, files, chunks: [] };
+    }
+    const procs = procsForCpus(cpus);
+    const threads = threadsForCpus(cpus, procs);
+    const chunks = splitFilesRoundRobin(files, procs);
+    const runs = await Promise.all(
+      chunks.map(async (chunkFiles, index) => {
+        const logPath = join(tempDir, `lint-${index}.log`);
+        if (chunkFiles.length === 0) {
+          return { index, files: chunkFiles, code: 0, logPath, spawned: false };
+        }
+        const result = await runOxlintToFiles(
+          oxlintPath,
+          ['--config', configPath, `--threads=${threads}`, ...chunkFiles],
+          cwd,
+          logPath,
+          logPath
+        );
+        return {
+          index,
+          files: chunkFiles,
+          code: result.code,
+          error: result.error,
+          logPath,
+          spawned: true,
+        };
+      })
+    );
+    let status = 0;
+    for (const run of runs) {
+      if (run.code !== 0) status = 1;
+      if (run.spawned && fileSize(run.logPath) > 0) {
+        writeOut(`::group::oxlint chunk ${run.index}\n`);
+        const last = streamFileTo(run.logPath, writeOut);
+        if (last !== '' && last !== '\n') writeOut('\n');
+        writeOut('::endgroup::\n');
+      } else if (run.code !== 0) {
+        const reason = run.error ? run.error : run.code ? `exit code ${run.code}` : 'terminated';
+        writeOut(`::error::oxlint chunk ${run.index} failed: ${reason}\n`);
       }
-      const result = await runOxlint(
-        oxlintPath,
-        ['--config', configPath, `--threads=${threads}`, ...chunkFiles],
-        cwd,
-        true
-      );
-      return {
+    }
+    return {
+      status,
+      exitCode: status === 0 ? 0 : 1,
+      procs,
+      threads,
+      files,
+      chunks: runs.map(({ index, files: chunkFiles, code, error, spawned }) => ({
         index,
         files: chunkFiles,
-        code: result.code,
-        output: result.output,
-        error: result.error,
-      };
-    })
-  );
-  let status = 0;
-  for (const run of runs) {
-    if (run.code !== 0) status = 1;
-    if (run.output.length > 0) {
-      writeOut(`::group::oxlint chunk ${run.index}\n`);
-      writeOut(run.output);
-      if (!run.output.endsWith('\n')) writeOut('\n');
-      writeOut('::endgroup::\n');
-    } else if (run.code !== 0) {
-      const reason = run.error ? run.error : run.code ? `exit code ${run.code}` : 'terminated';
-      writeOut(`::error::oxlint chunk ${run.index} failed: ${reason}\n`);
-    }
+        code,
+        error,
+        spawned,
+      })),
+    };
+  } finally {
+    rmSync(tempDir, { recursive: true, force: true });
   }
-  return {
-    status,
-    exitCode: status === 0 ? 0 : 1,
-    procs,
-    threads,
-    files,
-    chunks: runs,
-  };
 }
 
 function parseCliArgs(argv) {

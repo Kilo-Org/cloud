@@ -1433,11 +1433,11 @@ export function parseFailureAnnotations(output, cwd = process.cwd(), repoRoot = 
       add(match[1], Number(match[2]), Number(match[3]), match[4] ?? 'error', match[5]);
       continue;
     }
-    match = /^\s*([x!])\s+([A-Za-z0-9@_./-]+\([^)]*\)):\s*(.+)$/.exec(line);
+    match = /^\s*([x!])\s+(\S.*)$/.exec(line);
     if (match) {
       oxlintDiagnostic = {
         level: match[1] === '!' ? 'warning' : 'error',
-        message: `${match[2]}: ${match[3]}`,
+        message: match[2],
       };
       continue;
     }

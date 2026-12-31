@@ -729,6 +729,7 @@ function writeFakeMobileOxlint(workDir, options = {}) {
   const {
     files = [],
     failDiscovery = false,
+    failDiscoveryAfterFiles = false,
     emptyDiscovery = false,
     failFile = null,
     barrier = 0,
@@ -755,6 +756,10 @@ if (args.includes('--debug=files')) {
   }
   if (!${JSON.stringify(emptyDiscovery)}) {
     for (const file of files) process.stdout.write(file + '\\n');
+  }
+  if (${JSON.stringify(failDiscoveryAfterFiles)}) {
+    process.stderr.write('discovery failed after listing\\n');
+    process.exit(1);
   }
   process.exit(0);
 }
@@ -817,6 +822,8 @@ test('parseFailureAnnotations parses oxlint default diagnostics', () => {
     '   ,-[apps/mobile/src/fail.ts:3:4]',
     "  ! eslint(no-unused-vars): 'unused' is declared but never used.",
     '   ,-[apps/mobile/src/warn.ts:1:2]',
+    '  x Unexpected token',
+    '   ,-[apps/mobile/src/syntax.ts:5:1]',
     '../escape.ts:1:1: error: must not surface',
   ].join('\n');
   const annotations = parseFailureAnnotations(output, '/workspace/repo');
@@ -830,9 +837,11 @@ test('parseFailureAnnotations parses oxlint default diagnostics', () => {
     [
       { path: 'apps/mobile/src/fail.ts', line: 3, column: 4, level: 'error' },
       { path: 'apps/mobile/src/warn.ts', line: 1, column: 2, level: 'warning' },
+      { path: 'apps/mobile/src/syntax.ts', line: 5, column: 1, level: 'error' },
     ]
   );
   assert.match(annotations[0].message, /no-undef/);
+  assert.match(annotations[2].message, /Unexpected token/);
 });
 
 test('oxlint parallel split mirrors workflow round-robin and thread rules', () => {
@@ -980,6 +989,66 @@ test('mobile lint parallel oxlint fails closed on discovery failure or empty fil
       `${variant} discovery never lints chunks`
     );
   }
+});
+
+test('mobile lint parallel oxlint skips empty chunks when fewer files than procs', async () => {
+  const workDir = join(rootDir, 'oxlint-parallel-sparse');
+  mkdirSync(join(workDir, 'apps/mobile/src'), { recursive: true });
+  const files = ['apps/mobile/src/alpha.ts', 'apps/mobile/src/beta.ts'];
+  const fake = writeFakeMobileOxlint(workDir, { files });
+  let captured = '';
+  const result = await runOxlintParallel({
+    cwd: workDir,
+    configPath: 'apps/mobile/.oxlintrc.json',
+    targets: ['apps/mobile/src'],
+    cpus: 8,
+    writeOut: text => {
+      captured += text;
+    },
+  });
+  assert.equal(result.status, 0);
+  assert.equal(result.procs, 4);
+  assert.equal(result.threads, 2);
+  const chunkInvocations = fake.readLog().filter(entry => entry.kind === 'chunk');
+  assert.equal(chunkInvocations.length, 2, 'only non-empty chunks spawn oxlint');
+  assert.ok(chunkInvocations.every(entry => entry.files.length === 1));
+  assert.deepEqual(
+    chunkInvocations
+      .map(entry => entry.files)
+      .flat()
+      .sort(),
+    [...files].sort()
+  );
+  assert.equal(result.chunks.filter(chunk => chunk.spawned).length, 2);
+  assert.ok(captured.includes('::group::oxlint chunk 1\n'));
+  assert.ok(captured.includes('::group::oxlint chunk 2\n'));
+  assert.ok(!captured.includes('::group::oxlint chunk 0\n'));
+  assert.ok(!captured.includes('::group::oxlint chunk 3\n'));
+});
+
+test('mobile lint parallel oxlint fails when discovery lists files and exits non-zero', async () => {
+  const workDir = join(rootDir, 'oxlint-discovery-nonzero');
+  mkdirSync(workDir, { recursive: true });
+  const fake = writeFakeMobileOxlint(workDir, {
+    files: ['apps/mobile/src/file-0.ts'],
+    failDiscoveryAfterFiles: true,
+  });
+  let captured = '';
+  const result = await runOxlintParallel({
+    cwd: workDir,
+    configPath: 'apps/mobile/.oxlintrc.json',
+    targets: ['apps/mobile/src'],
+    cpus: 8,
+    writeOut: text => {
+      captured += text;
+    },
+  });
+  assert.equal(result.status, 1);
+  assert.equal(result.exitCode, 1);
+  assert.deepEqual(result.files, ['apps/mobile/src/file-0.ts']);
+  assert.ok(captured.includes('oxlint file discovery failed'));
+  assert.ok(captured.includes('discovery failed after listing'));
+  assert.equal(fake.readLog().filter(entry => entry.kind === 'chunk').length, 0);
 });
 
 test('parseFailureAnnotations resolves frame paths against repoRoot', () => {

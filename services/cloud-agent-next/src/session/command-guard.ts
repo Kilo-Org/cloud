@@ -1055,6 +1055,15 @@ const CODE_REVIEW_REPLAY_WRITE_REDIRECT_DENIED_PATTERNS = [
   ...CODE_REVIEW_REPLAY_GIT_READ_SUBCOMMANDS.map(subcommand => `git ${subcommand}`),
 ].map(command => `${command} *>*`);
 
+// A redirect into the repository's git directory can write configuration that
+// makes an allowed git read run a program.
+const CODE_REVIEW_REPLAY_GIT_DIR_REDIRECT_DENIED_PATTERNS = [
+  '*>.git/*',
+  '*> .git/*',
+  '*>./.git/*',
+  '*> ./.git/*',
+];
+
 const SECURITY_REMEDIATION_ALLOWED_COMMANDS = [
   'ls',
   'cat',
@@ -1540,7 +1549,7 @@ export function getCommandGuardPolicy(
         ...CODE_REVIEW_REPLAY_PATH_DENIED_PATTERNS,
         ...CODE_REVIEW_REPLAY_UNIQ_TWO_OPERAND_DENIED_PATTERNS,
         ...CODE_REVIEW_REPLAY_WRITE_REDIRECT_DENIED_PATTERNS,
-        ...CODE_REVIEW_GIT_DIR_REDIRECT_DENIED_PATTERNS,
+        ...CODE_REVIEW_REPLAY_GIT_DIR_REDIRECT_DENIED_PATTERNS,
       ],
       allowedAfterOverrides: CODE_REVIEW_REPLAY_UNIQ_MULTI_SINGLE_FILE_ALLOWED_PATTERNS,
       // A shell expands `$` and a backtick before a command runs. The replay

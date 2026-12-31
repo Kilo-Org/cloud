@@ -52,6 +52,8 @@ import { authorizeBotExecution } from './session-execution.js';
 import { WEBHOOK_WORKLOAD } from '../../internal-service-auth.js';
 import {
   CODE_REVIEW_PLATFORM,
+  CODE_REVIEW_REPLAY_PLATFORM,
+  CODE_REVIEW_REPLAY_WORKLOAD,
   CODE_REVIEW_WORKLOAD,
   isCodeReviewReplayOrigin,
   isTrustedCodeReviewAllocationOrigin,
@@ -327,6 +329,7 @@ export function prepareInputToSessionCreateRequest(input: PrepareInput): Session
 /** Origins that select a specialized sandbox or billing, and the one Worker that owns each. */
 const SERVICE_OWNED_ORIGINS: ReadonlyMap<string, string> = new Map([
   [CODE_REVIEW_PLATFORM, CODE_REVIEW_WORKLOAD],
+  [CODE_REVIEW_REPLAY_PLATFORM, CODE_REVIEW_REPLAY_WORKLOAD],
   [SECURITY_AGENT_PLATFORM, 'security-auto-analysis'],
   ['security-remediation', 'security-auto-analysis'],
   ['webhook', WEBHOOK_WORKLOAD],

@@ -299,7 +299,7 @@ describe('session creation preflight', () => {
       message: 'Code-review replay derives its egress allowlist on the server',
     });
 
-    mergeProfileConfigurationMock.mockResolvedValueOnce({
+    mergeExplicitProfileConfigurationMock.mockResolvedValueOnce({
       networkSecrets: {
         TOKEN: {
           allowedHosts: ['profile.example.com'],

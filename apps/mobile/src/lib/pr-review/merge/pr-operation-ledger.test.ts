@@ -70,7 +70,7 @@ describe('mapPrOperationError', () => {
     surface => {
       const mapped = mapPrOperationError(PERSISTENCE_FAILED, surface);
       expect(mapped).toBeInstanceOf(Error);
-      expect(mapped.message).toBe(PR_OPERATION_PERSISTENCE_FAILED_MESSAGE);
+      expect(mapped.message).toBe('We could not record this action. Please try again later.');
     }
   );
 
@@ -93,7 +93,7 @@ describe('prOperationToastMessage', () => {
 
   it('returns the terminal could-not-record copy for the persistence-failure marker', () => {
     expect(prOperationToastMessage(PERSISTENCE_FAILED, 'merge')).toBe(
-      PR_OPERATION_PERSISTENCE_FAILED_MESSAGE
+      'We could not record this action. Please try again later.'
     );
   });
 

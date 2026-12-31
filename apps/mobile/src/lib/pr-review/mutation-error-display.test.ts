@@ -61,10 +61,11 @@ describe('mutationErrorDisplay', () => {
     });
   });
 
-  it('maps the persistence-failure marker to the retry-blocking kind with the honest server copy', () => {
+  it('maps the persistence-failure marker to the retry-blocking kind with the localized copy', () => {
     // The reconcile-pending persistence failure must never offer a retry CTA:
-    // it maps to the retry-blocking bad-request kind with the server's own
-    // copy (NOT the surface-specific validation copy), on both surfaces.
+    // it maps to the retry-blocking bad-request kind with the localized
+    // not-recorded copy (NOT the raw wire marker or surface validation copy), on
+    // both surfaces.
     const persistenceFailed = new Error(PR_OPERATION_PERSISTENCE_FAILED_MESSAGE);
     const classification = classifyPrReviewMutationError(persistenceFailed);
     expect(classification).toEqual({ kind: 'retryable' });
@@ -72,17 +73,17 @@ describe('mutationErrorDisplay', () => {
       mutationErrorDisplay('composer', classification, { rawError: persistenceFailed })
     ).toEqual({
       kind: 'bad-request',
-      message: PR_OPERATION_PERSISTENCE_FAILED_MESSAGE,
+      message: 'We could not record this action. Please try again later.',
     });
     expect(mutationErrorDisplay('submit', classification, { rawError: persistenceFailed })).toEqual(
       {
         kind: 'bad-request',
-        message: PR_OPERATION_PERSISTENCE_FAILED_MESSAGE,
+        message: 'We could not record this action. Please try again later.',
       }
     );
     expect(mutationErrorDisplayFromError('submit', persistenceFailed)).toEqual({
       kind: 'bad-request',
-      message: PR_OPERATION_PERSISTENCE_FAILED_MESSAGE,
+      message: 'We could not record this action. Please try again later.',
     });
   });
 

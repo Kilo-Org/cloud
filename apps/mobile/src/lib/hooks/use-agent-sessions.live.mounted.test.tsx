@@ -26,6 +26,7 @@ import {
   clearNeedsInputPresentationState,
   clearPostedNeedsInputNotification,
   getPostedNeedsInputEntry,
+  markNeedsInputReplyResult,
   readNeedsInputPresentation,
 } from '@/lib/needs-input-presentation';
 
@@ -417,7 +418,7 @@ describe('live query presentation and refresh contracts', () => {
     });
   });
 
-  it('re-alerts after an external clear drops the shared posted marker', async () => {
+  it('keeps the planner row when an external clear drops only the posted marker', async () => {
     state.mountSync = true;
     client.setQueryData(QUERY_KEY, {
       sessions: [makeCached({ id: 'ses_1', title: 'Fix the bug', status: 'question' })],
@@ -434,17 +435,23 @@ describe('live query presentation and refresh contracts', () => {
       });
       await flush();
     });
-    await waitForNotification(() => {
-      expect(state.scheduleNotificationAsync).toHaveBeenCalledTimes(2);
+    await act(async () => {
+      client.setQueryData(QUERY_KEY, {
+        sessions: [
+          makeCached({ id: 'ses_1', title: 'Fix the bug', status: 'question' }),
+          makeCached({ id: 'ses_2', status: 'running' }),
+        ],
+      });
+      await flush();
     });
-    expect(state.scheduleNotificationAsync.mock.calls[1]?.[0]).toEqual(
-      expect.objectContaining({
-        content: expect.objectContaining({ interruptionLevel: 'timeSensitive' }),
-      })
-    );
+    expect(getPostedNeedsInputEntry('ses_1')).toEqual({
+      row: expect.objectContaining({ sessionId: 'ses_1' }),
+      posted: false,
+    });
+    expect(state.scheduleNotificationAsync).toHaveBeenCalledTimes(1);
   });
 
-  it('re-alerts after an OS swipe is detected by readNeedsInputPresentation', async () => {
+  it('does not duplicate a server carrier after an OS swipe is detected', async () => {
     state.mountSync = true;
     client.setQueryData(QUERY_KEY, {
       sessions: [makeCached({ id: 'ses_1', title: 'Fix the bug', status: 'question' })],
@@ -461,14 +468,44 @@ describe('live query presentation and refresh contracts', () => {
       });
       await flush();
     });
-    await waitForNotification(() => {
-      expect(state.scheduleNotificationAsync).toHaveBeenCalledTimes(2);
+    await act(async () => {
+      client.setQueryData(QUERY_KEY, {
+        sessions: [
+          makeCached({ id: 'ses_1', title: 'Fix the bug', status: 'question' }),
+          makeCached({ id: 'ses_2', status: 'running' }),
+        ],
+      });
+      await flush();
     });
-    expect(state.scheduleNotificationAsync.mock.calls[1]?.[0]).toEqual(
-      expect.objectContaining({
-        content: expect.objectContaining({ interruptionLevel: 'timeSensitive' }),
-      })
-    );
+    expect(getPostedNeedsInputEntry('ses_1')).toEqual({
+      row: expect.objectContaining({ sessionId: 'ses_1' }),
+      posted: false,
+    });
+    expect(state.scheduleNotificationAsync).toHaveBeenCalledTimes(1);
+  });
+
+  it('dismisses the answered result and retires its reply result after an answered clear', async () => {
+    state.mountSync = true;
+    client.setQueryData(QUERY_KEY, {
+      sessions: [makeCached({ id: 'ses_1', title: 'Fix the bug', status: 'question' })],
+    });
+    await render();
+    await waitForNotification(() => {
+      expect(getPostedNeedsInputEntry('ses_1')?.posted).toBe(true);
+    });
+
+    markNeedsInputReplyResult('ses_1', 'fcm-remote-1');
+    clearPostedNeedsInputNotification('ses_1');
+    await act(async () => {
+      client.setQueryData(QUERY_KEY, {
+        sessions: [makeCached({ id: 'ses_1', title: 'Fix the bug', status: 'running' })],
+      });
+      await flush();
+    });
+    await waitForNotification(() => {
+      expect(state.dismissNotificationAsync).toHaveBeenCalledWith('needs-input:ses_1');
+      expect(state.dismissNotificationAsync).toHaveBeenCalledWith('fcm-remote-1');
+    });
   });
 
   it('does not double-post when the mount remounts', async () => {

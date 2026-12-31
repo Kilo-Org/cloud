@@ -72,6 +72,34 @@ const postedNotifications = new Map<string, PostedNeedsInputEntry>();
 // write into or resurrect rows for the next one.
 let presentationEpoch = 0;
 
+// Orders staged rows so a delayed attempt cannot replace a newer row.
+let nextSequence = 0;
+const entrySequences = new WeakMap<PostedNeedsInputEntry, number>();
+const rowSequences = new WeakMap<NeedsInputNotificationRow, number>();
+
+function createEntry(
+  row: NeedsInputNotificationRow | null,
+  posted: boolean,
+  sequence?: number
+): PostedNeedsInputEntry {
+  const resolvedSequence = sequence ?? (nextSequence += 1);
+  const entry: PostedNeedsInputEntry = { row, posted };
+  entrySequences.set(entry, resolvedSequence);
+  if (row !== null) {
+    rowSequences.set(row, resolvedSequence);
+  }
+  return entry;
+}
+
+function sequenceOf(entry: PostedNeedsInputEntry): number {
+  return entrySequences.get(entry) ?? 0;
+}
+
+/** The ordering sequence of a stored entry, used to detect stale replacements. */
+export function postedNeedsInputEntrySequence(entry: PostedNeedsInputEntry): number {
+  return sequenceOf(entry);
+}
+
 export function getNeedsInputPresentationEpoch(): number {
   return presentationEpoch;
 }
@@ -94,22 +122,115 @@ export function getPostedNeedsInputRows(): NeedsInputNotificationRow[] {
 /**
  * Record that the app's own notification for this session reached the OS. The
  * optional row keeps the posting plan's row, and a different newer staged row
- * for the same session is never clobbered by an older in-flight post.
+ * for the same session is never clobbered by an older in-flight post. When an
+ * attempt's entry is supplied, a marker is written only while that exact entry
+ * still owns the session, so an external clear or newer dismissal is never
+ * resurrected by a late publish.
  */
-export function markNeedsInputPosted(kiloSessionId: string, row?: NeedsInputNotificationRow): void {
+export function markNeedsInputPosted(kiloSessionId: string): void;
+export function markNeedsInputPosted(
+  kiloSessionId: string,
+  row: NeedsInputNotificationRow,
+  expected: PostedNeedsInputEntry
+): void;
+export function markNeedsInputPosted(
+  kiloSessionId: string,
+  row?: NeedsInputNotificationRow,
+  expected?: PostedNeedsInputEntry
+): void {
   const existing = postedNotifications.get(kiloSessionId);
-  if (row !== undefined && existing?.row != null && existing.row !== row) {
+  if (row !== undefined) {
+    if (expected === undefined || existing !== expected || existing.row !== row) {
+      return;
+    }
+  } else if (expected !== undefined && existing !== expected) {
     return;
   }
-  postedNotifications.set(kiloSessionId, {
-    row: row ?? existing?.row ?? null,
-    posted: true,
-  });
+  postedNotifications.set(
+    kiloSessionId,
+    createEntry(
+      row ?? existing?.row ?? null,
+      true,
+      existing === undefined ? undefined : sequenceOf(existing)
+    )
+  );
 }
 
-/** Drop the posted marker once the raise's presentation is gone (result or dismissal). */
+/**
+ * Drop the foreground-suppression marker once the raise's presentation is gone
+ * (result or swipe), keeping the planner row so the next plan does not re-post
+ * alongside the carrier that replaced it. Replacing the entry also invalidates
+ * any in-flight publish attempt that sampled the old entry.
+ */
 export function clearPostedNeedsInputNotification(kiloSessionId: string): void {
+  const entry = postedNotifications.get(kiloSessionId);
+  if (entry === undefined) {
+    return;
+  }
+  if (entry.row === null) {
+    postedNotifications.delete(kiloSessionId);
+    return;
+  }
+  postedNotifications.set(kiloSessionId, createEntry(entry.row, false, sequenceOf(entry)));
+}
+
+/** Remove the planner row and its marker when the raise's presentation is gone. */
+export function dropPostedNeedsInputNotification(kiloSessionId: string): void {
   postedNotifications.delete(kiloSessionId);
+}
+
+/** Put back a previously stored entry when an uncommitted publish attempt fails. */
+export function restorePostedNeedsInputEntry(
+  kiloSessionId: string,
+  entry: PostedNeedsInputEntry
+): void {
+  postedNotifications.set(kiloSessionId, entry);
+}
+
+/** Drop a failed staged entry and forget its row so a later attempt may retry it. */
+export function discardPostedNeedsInputPublish(
+  kiloSessionId: string,
+  expected: PostedNeedsInputEntry
+): void {
+  if (postedNotifications.get(kiloSessionId) !== expected) {
+    return;
+  }
+  postedNotifications.delete(kiloSessionId);
+  if (expected.row !== null) {
+    rowSequences.delete(expected.row);
+  }
+}
+
+/**
+ * Stage a publish attempt before any await, returning the entry the attempt
+ * must still own when it completes. A newer optimistic row for the session is
+ * never clobbered by an older plan.
+ */
+export function stageNeedsInputPublish(
+  row: NeedsInputNotificationRow,
+  replacesPosted = false
+): PostedNeedsInputEntry {
+  const existing = postedNotifications.get(row.sessionId);
+  if (existing !== undefined) {
+    if (existing.row === row) {
+      return existing;
+    }
+    // A row already staged by an older plan never replaces a newer entry; its
+    // identity check then aborts the publish. A genuinely new row (or one whose
+    // marker was cleared or swiped) replaces the entry.
+    const seenSequence = rowSequences.get(row);
+    if (seenSequence !== undefined && seenSequence < sequenceOf(existing)) {
+      return existing;
+    }
+  } else if (rowSequences.has(row)) {
+    // This row was already staged and its entry was since dropped by an
+    // external dismissal or newer clear. Return a detached entry so the stale
+    // attempt's ownership check aborts instead of resurrecting the row.
+    return createEntry(row, replacesPosted);
+  }
+  const entry = createEntry(row, replacesPosted && existing?.posted === true);
+  postedNotifications.set(row.sessionId, entry);
+  return entry;
 }
 
 // The result of an inline reply to a notification the app did not post (a
@@ -155,6 +276,8 @@ export async function retireNeedsInputReplyResult(
 export type NeedsInputPresentationPlan = {
   publish: readonly NeedsInputNotificationRow[];
   dismiss: readonly string[];
+  /** Session ids whose post replaces a notification already on screen. */
+  updates?: readonly string[];
 };
 
 export type NeedsInputPresentationResult = {
@@ -166,6 +289,10 @@ export type NeedsInputPresentationResult = {
 export type NeedsInputPlanCommit = {
   epoch: number;
   dropped: readonly NeedsInputNotificationRow[];
+  staged: readonly {
+    row: NeedsInputNotificationRow;
+    entry: PostedNeedsInputEntry;
+  }[];
 };
 
 /**
@@ -189,10 +316,18 @@ export function commitNeedsInputPlan(plan: NeedsInputPresentationPlan): NeedsInp
   for (const sessionId of dismissed) {
     postedNotifications.delete(sessionId);
   }
+  const updates = new Set(plan.updates);
+  const staged: { row: NeedsInputNotificationRow; entry: PostedNeedsInputEntry }[] = [];
   for (const row of plan.publish) {
-    postedNotifications.set(row.sessionId, { row, posted: false });
+    const existing = postedNotifications.get(row.sessionId);
+    // An in-place update keeps the confirmed marker until the replacement
+    // schedule settles; the old notification is still on screen under the same
+    // identifier, so a concurrent push must stay suppressed.
+    const entry = createEntry(row, updates.has(row.sessionId) && existing?.posted === true);
+    postedNotifications.set(row.sessionId, entry);
+    staged.push({ row, entry });
   }
-  return { epoch, dropped };
+  return { epoch, dropped, staged };
 }
 
 /**
@@ -212,10 +347,15 @@ export function reconcileNeedsInputPlan(
   const published = new Set(result.published);
   const dismissed = new Set(result.dismissed);
   const failedPosts = plan.publish.filter(row => !published.has(row));
+  const stagedEntries = new Map(commit.staged.map(staged => [staged.row, staged.entry] as const));
   const ownedFailedSessions = new Set<string>();
   for (const row of failedPosts) {
     const entry = postedNotifications.get(row.sessionId);
-    if (entry?.row === row) {
+    const stagedEntry = stagedEntries.get(row);
+    const stillOwned =
+      entry !== undefined &&
+      (stagedEntry === undefined ? entry.row === row : entry === stagedEntry);
+    if (stillOwned) {
       ownedFailedSessions.add(row.sessionId);
       postedNotifications.delete(row.sessionId);
     }
@@ -230,7 +370,7 @@ export function reconcileNeedsInputPlan(
       (dismissIdentifiers.has(identifier) ||
         (failedPostSessions.has(row.sessionId) && ownedFailedSessions.has(row.sessionId)));
     if (restore) {
-      postedNotifications.set(row.sessionId, { row, posted: true });
+      postedNotifications.set(row.sessionId, createEntry(row, true));
     }
   }
 }
@@ -267,7 +407,13 @@ export async function readNeedsInputPresentation(
       return 'presented';
     }
     if (postedNotifications.get(kiloSessionId) === entry) {
-      postedNotifications.delete(kiloSessionId);
+      if (entry.row === null) {
+        postedNotifications.delete(kiloSessionId);
+      } else {
+        // Keep the planner row: a server push is about to present this raise,
+        // and clearing the row would make the next plan post a duplicate.
+        postedNotifications.set(kiloSessionId, createEntry(entry.row, false, sequenceOf(entry)));
+      }
     }
     return 'absent';
   } catch {

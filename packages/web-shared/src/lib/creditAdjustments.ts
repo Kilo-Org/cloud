@@ -1091,7 +1091,9 @@ export async function updatePromotionalCreditExpiry(
       expiry_date: credit_transactions.expiry_date,
     })
     .from(credit_transactions)
-    .where(and(eq(credit_transactions.id, params.transactionId), creditOwnerCondition(params.owner)))
+    .where(
+      and(eq(credit_transactions.id, params.transactionId), creditOwnerCondition(params.owner))
+    )
     .limit(1);
 
   if (!target) {

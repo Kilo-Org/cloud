@@ -1697,7 +1697,8 @@ export const organizationAdminRouter = createTRPCRouter({
             case 'not_promotional_grant':
               throw new TRPCError({
                 code: 'BAD_REQUEST',
-                message: 'Only positive promotional credit grants can have their expiration updated',
+                message:
+                  'Only positive promotional credit grants can have their expiration updated',
               });
             case 'already_closed':
               throw new TRPCError({

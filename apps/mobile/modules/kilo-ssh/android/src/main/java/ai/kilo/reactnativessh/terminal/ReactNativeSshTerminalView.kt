@@ -109,8 +109,8 @@ class ReactNativeSshTerminalView(context: Context, appContext: AppContext) : Exp
     terminal.setTerminalViewClient(TerminalViewClientBridge(this))
     addView(terminal)
     terminal.setTextSize(fontSizePx)
-    terminal.setSelectionColor(theme.selection)
     terminal.attachSession(session)
+    applyTheme(theme)
   }
 
   override fun onAttachedToWindow() {

@@ -1344,4 +1344,60 @@ describe('Android terminal palette theme resets', () => {
     expect(colors.current[257]).toBe(0xff222222);
     expect(colors.current[0]).toBe(themeAnsi[0]);
   });
+
+  it('applies the selection color and emulator palette through applyTheme from init', () => {
+    const applyThemeSource = extractKotlinFunction(terminalViewSource, 'applyTheme');
+    const header = /^fun\s+applyTheme\s*\(\s*theme\s*:\s*TerminalTheme\s*\)/.exec(applyThemeSource);
+    if (!header) throw new Error('Unexpected applyTheme signature');
+    const body = applyThemeSource
+      .slice(applyThemeSource.indexOf('{'))
+      .replaceAll(/\bthis\.theme\s*=\s*theme\b/g, 'state.theme = theme')
+      .replace(
+        /session\.emulator\?\.let\s*\{\s*theme\.applyTo\(it\)\s*\}/,
+        'if (session.emulator != null) theme.applyTo(session.emulator)'
+      );
+    const run = new Function(
+      'state',
+      'terminal',
+      'session',
+      'theme',
+      `'use strict'; function applyTheme(theme) ${body}; applyTheme(theme);`
+    ) as (
+      stateArg: { theme: unknown },
+      terminalArg: { setSelectionColor(color: number): void; invalidate(): void },
+      sessionArg: { emulator: unknown },
+      themeArg: { selection: number; applyTo(emulator: unknown): void }
+    ) => void;
+    const state = { theme: null as unknown };
+    const calls: string[] = [];
+    const terminal = {
+      setSelectionColor(color: number) {
+        calls.push(`selection:${color}`);
+      },
+      invalidate() {
+        calls.push('invalidate');
+      },
+    };
+    const emulator = {};
+    const applied: unknown[] = [];
+    const selectionColor = 0x12345678;
+    const theme = {
+      selection: selectionColor,
+      applyTo(target: unknown) {
+        applied.push(target);
+      },
+    };
+
+    run(state, terminal, { emulator }, theme);
+
+    expect(state.theme).toBe(theme);
+    expect(calls).toEqual([`selection:${selectionColor}`, 'invalidate']);
+    expect(applied).toEqual([emulator]);
+
+    const initBlock = /init\s*\{([\s\S]*?)\n {2}\}/.exec(terminalViewSource)?.[1] ?? '';
+    const attachIndex = initBlock.indexOf('terminal.attachSession(session)');
+    const applyIndex = initBlock.indexOf('applyTheme(theme)');
+    expect(attachIndex).toBeGreaterThan(-1);
+    expect(applyIndex).toBeGreaterThan(attachIndex);
+  });
 });

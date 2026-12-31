@@ -23,7 +23,7 @@ export type GgufTransfer = {
   readonly sha256: string | undefined;
 };
 
-export type GgufDownloadState =
+type GgufDownloadState =
   | 'downloading'
   | 'pausing'
   | 'paused'

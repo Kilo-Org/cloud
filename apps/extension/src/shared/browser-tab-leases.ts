@@ -427,6 +427,10 @@ export const createTabLeaseRegistry = ({
      */
     noteReleased({ key, ...(holder?.key === key ? { tabId } : {}) });
 
+    if (!leasesLoaded && persistence !== undefined) {
+      void ready();
+    }
+
     if (holder === undefined || holder.key !== key) {
       return;
     }
@@ -634,6 +638,10 @@ export const createTabLeaseRegistry = ({
     const holder = holders.get(tabId);
 
     noteReleased({ tabId });
+
+    if (!leasesLoaded && persistence !== undefined) {
+      void ready();
+    }
 
     const owedDropped = takenBetweenCalls.delete(tabId);
 

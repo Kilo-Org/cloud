@@ -233,6 +233,60 @@ describe('tab leases', () => {
     });
   });
 
+  it('clears a stored tab lease when the tab close is the first operation on a fresh worker', async () => {
+    let stored: PersistedTabLeases = {
+      leases: [
+        { caller: panel('conversation-1'), tabId: 7, title: 'Panel' },
+        { caller: panel('conversation-2'), tabId: 8, title: 'Panel' },
+      ],
+      owedTaken: [{ sessionHandle: 'session-1', tabId: 7 }],
+    };
+    const leases = createTabLeaseRegistry({
+      persistence: {
+        read: () => Promise.resolve(stored),
+        write: snapshot => {
+          stored = snapshot;
+          return Promise.resolve();
+        },
+      },
+    });
+
+    leases.releaseTab(7);
+    await leases.flush();
+
+    expect(stored).toStrictEqual({
+      leases: [{ caller: panel('conversation-2'), tabId: 8, title: 'Panel' }],
+      owedTaken: [],
+    });
+  });
+
+  it('clears a stored lease when a single-tab release is the first operation on a fresh worker', async () => {
+    let stored: PersistedTabLeases = {
+      leases: [
+        { caller: panel('conversation-1'), tabId: 7, title: 'Panel' },
+        { caller: panel('conversation-2'), tabId: 8, title: 'Panel' },
+      ],
+      owedTaken: [],
+    };
+    const leases = createTabLeaseRegistry({
+      persistence: {
+        read: () => Promise.resolve(stored),
+        write: snapshot => {
+          stored = snapshot;
+          return Promise.resolve();
+        },
+      },
+    });
+
+    leases.release(7, panel('conversation-1'));
+    await leases.flush();
+
+    expect(stored).toStrictEqual({
+      leases: [{ caller: panel('conversation-2'), tabId: 8, title: 'Panel' }],
+      owedTaken: [],
+    });
+  });
+
   it('drops a stored session tab lease and clears the stored copy before the first acquire', async () => {
     const persistence = createPersistence([
       { caller: agent('session-1'), tabId: 7, title: 'Price check' },

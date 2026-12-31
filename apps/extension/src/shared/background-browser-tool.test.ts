@@ -254,10 +254,10 @@ const toolRequest = (call: {
 /** The persisted lease key; this file is at its import limit, so the key is spelled out. */
 const TAB_LEASES_KEY = 'session:kiloBrowserTabLeases';
 
-/** Reads a stored string entry from the fake storage map, matching `storage.session.get`. */
-const storedString = (stored: Map<string, unknown>, key: string): string | null => {
+/** Reads a stored entry from the fake storage map without a conditional inside a test body. */
+const storedItem = (stored: Map<string, unknown>, key: string): unknown => {
   const value = stored.get(key);
-  return typeof value === 'string' ? value : null;
+  return value === undefined ? null : value;
 };
 
 /** The text a browser tool answer carries, for the branches that answer with a result. */
@@ -860,7 +860,7 @@ describe('the cached browser runtime', () => {
     ]);
     const getItemSpy = vi
       .spyOn(storage, 'getItem')
-      .mockImplementation(async key => storedString(stored, key));
+      .mockImplementation(async key => storedItem(stored, key));
     const setItemSpy = vi.spyOn(storage, 'setItem').mockImplementation(async (key, value) => {
       stored.set(key, value);
     });

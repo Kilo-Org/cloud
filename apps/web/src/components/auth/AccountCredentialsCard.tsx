@@ -237,6 +237,8 @@ export function AccountCredentialsCard({
   const restoreDoneFocus = useRef(false);
   const headerCreate = useRef<HTMLButtonElement | null>(null);
   const refreshButton = useRef<HTMLButtonElement | null>(null);
+  const revokeOpenerRef = useRef<HTMLElement | null>(null);
+  const revokeConfirmedRef = useRef(false);
   const focusCreate = useCallback((field: HTMLInputElement | null) => {
     if (field && restoreCreateFocus.current) {
       restoreCreateFocus.current = false;
@@ -256,6 +258,8 @@ export function AccountCredentialsCard({
   const reset = useCallback(() => {
     restoreCreateFocus.current = false;
     restoreDoneFocus.current = false;
+    revokeOpenerRef.current = null;
+    revokeConfirmedRef.current = false;
     setSecret(undefined);
     setCopied(false);
     setRevoke(undefined);
@@ -981,8 +985,10 @@ export function AccountCredentialsCard({
                           className="min-h-11 hover:border-status-destructive-border hover:bg-status-destructive-surface hover:text-status-destructive"
                           disabled={pending}
                           aria-label={`Revoke ${key.name}`}
-                          onClick={() => {
+                          onClick={event => {
                             restoreDoneFocus.current = false;
+                            revokeOpenerRef.current = event.currentTarget;
+                            revokeConfirmedRef.current = false;
                             setRevoke(key);
                           }}
                         >
@@ -1008,7 +1014,30 @@ export function AccountCredentialsCard({
             if (!open) setRevoke(undefined);
           }}
         >
-          <AlertDialogContent>
+          <AlertDialogContent
+            onCloseAutoFocus={event => {
+              const opener = revokeOpenerRef.current;
+              const confirmed = revokeConfirmedRef.current;
+              revokeOpenerRef.current = null;
+              revokeConfirmedRef.current = false;
+              if (opener && opener.isConnected && !(opener as { disabled?: unknown }).disabled) {
+                event.preventDefault();
+                opener.focus();
+                return;
+              }
+              if (!confirmed) return;
+              const fallback = headerCreate.current ?? refreshButton.current;
+              if (fallback && fallback.isConnected && !fallback.disabled) {
+                event.preventDefault();
+                fallback.focus();
+                return;
+              }
+              if (pending) {
+                restoreDoneFocus.current = true;
+                event.preventDefault();
+              }
+            }}
+          >
             <AlertDialogHeader>
               <AlertDialogTitle>Revoke {credential}?</AlertDialogTitle>
               <AlertDialogDescription>
@@ -1021,6 +1050,7 @@ export function AccountCredentialsCard({
                 className="min-h-11"
                 variant="destructive"
                 onClick={() => {
+                  revokeConfirmedRef.current = true;
                   if (revoke) void changeKey({ action: 'revoke', id: revoke.id });
                   setRevoke(undefined);
                 }}

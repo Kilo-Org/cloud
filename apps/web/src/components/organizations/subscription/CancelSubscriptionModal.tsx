@@ -1,3 +1,6 @@
+'use client';
+
+import { useRef } from 'react';
 import { Button } from '@/components/ui/button';
 import { SUPPORT_EMAIL } from '@kilocode/app-shared/support';
 import {
@@ -21,9 +24,39 @@ export function CancelSubscriptionModal({
   onConfirm: () => void;
   isLoading: boolean;
 }) {
+  const openerRef = useRef<HTMLElement | null>(null);
+
   return (
     <Dialog open={isOpen} onOpenChange={onClose}>
-      <DialogContent className="sm:max-w-md">
+      <DialogContent
+        className="sm:max-w-md"
+        onOpenAutoFocus={() => {
+          const active = document.activeElement;
+          if (
+            active &&
+            active !== document.body &&
+            active !== document.documentElement &&
+            typeof (active as HTMLElement).focus === 'function'
+          ) {
+            openerRef.current = active as HTMLElement;
+          }
+        }}
+        onCloseAutoFocus={event => {
+          const opener = openerRef.current;
+          openerRef.current = null;
+          if (
+            !opener ||
+            !opener.isConnected ||
+            opener === document.body ||
+            opener === document.documentElement ||
+            Boolean((opener as { disabled?: unknown }).disabled)
+          ) {
+            return;
+          }
+          event.preventDefault();
+          opener.focus();
+        }}
+      >
         <DialogHeader>
           <DialogTitle className="flex items-center gap-2">
             <AlertTriangle className="h-5 w-5 text-amber-500" />

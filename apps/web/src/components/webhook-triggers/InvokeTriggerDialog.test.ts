@@ -1,4 +1,4 @@
-import { afterEach, beforeAll, describe, expect, it, jest } from '@jest/globals';
+import { afterEach, beforeAll, beforeEach, describe, expect, it, jest } from '@jest/globals';
 import { createRequire } from 'node:module';
 import React, { act, createElement } from 'react';
 import { createRoot, type Root } from 'react-dom/client';
@@ -9,11 +9,46 @@ jest.mock('@/components/ui/button', () => ({
   Button: ({ children, ...props }: React.ButtonHTMLAttributes<HTMLButtonElement>) =>
     createElement('button', props, children),
 }));
+let mockClosePrevented = false;
+let mockDialogOnOpenChange: ((open: boolean) => void) | undefined;
+const mockCloseEvent = {
+  preventDefault: () => {
+    mockClosePrevented = true;
+  },
+};
+
 jest.mock('@/components/ui/dialog', () => ({
-  Dialog: ({ children, open }: { children: React.ReactNode; open: boolean }) =>
-    open ? createElement('div', {}, children) : null,
-  DialogContent: ({ children }: { children: React.ReactNode }) =>
-    createElement('div', {}, children),
+  Dialog: ({
+    children,
+    open,
+    onOpenChange,
+  }: {
+    children: React.ReactNode;
+    open: boolean;
+    onOpenChange?: (open: boolean) => void;
+  }) => {
+    mockDialogOnOpenChange = onOpenChange;
+    return open ? createElement('div', {}, children) : null;
+  },
+  DialogContent: ({
+    children,
+    onOpenAutoFocus,
+    onCloseAutoFocus,
+  }: {
+    children: React.ReactNode;
+    onOpenAutoFocus?: () => void;
+    onCloseAutoFocus?: (event: { preventDefault: () => void }) => void;
+  }) => {
+    const callbacks = React.useRef({ onOpenAutoFocus, onCloseAutoFocus });
+    callbacks.current = { onOpenAutoFocus, onCloseAutoFocus };
+    React.useEffect(() => {
+      callbacks.current.onOpenAutoFocus?.();
+      return () => {
+        callbacks.current.onCloseAutoFocus?.(mockCloseEvent);
+      };
+    }, []);
+    return createElement('div', {}, children);
+  },
   DialogDescription: ({ children }: { children: React.ReactNode }) =>
     createElement('p', {}, children),
   DialogFooter: ({ children }: { children: React.ReactNode }) => createElement('div', {}, children),
@@ -57,8 +92,24 @@ function installDom() {
   });
   const container = parsed.document.getElementById('root');
   if (!container) throw new Error('linkedom root missing');
+  const focused: Element[] = [];
+  Object.defineProperty(parsed.document, 'activeElement', {
+    configurable: true,
+    get: () => focused.at(-1) ?? parsed.document.body,
+  });
+  Object.defineProperty(
+    (parsed.window as { HTMLElement: typeof HTMLElement }).HTMLElement.prototype,
+    'focus',
+    {
+      configurable: true,
+      value(this: Element) {
+        focused.push(this);
+      },
+    }
+  );
   return {
     container: container as HTMLElement,
+    focused,
     cleanup: () => {
       for (const [name, value] of previous) globals[name] = value;
     },
@@ -74,6 +125,11 @@ beforeAll(async () => {
 describe('InvokeTriggerDialog', () => {
   let root: Root | undefined;
   let cleanup: (() => void) | undefined;
+
+  beforeEach(() => {
+    mockClosePrevented = false;
+    mockDialogOnOpenChange = undefined;
+  });
 
   afterEach(() => {
     if (root) act(() => root?.unmount());
@@ -167,6 +223,130 @@ describe('InvokeTriggerDialog', () => {
     expect(invokeButton?.disabled).toBe(true);
     act(() => invokeButton?.click());
     expect(onConfirm).not.toHaveBeenCalled();
+  });
+
+  it('returns focus to the invoking control when closed, but not when detached or disabled', () => {
+    const dom = installDom();
+    cleanup = dom.cleanup;
+    const opener = dom.container.ownerDocument.createElement('button');
+    dom.container.ownerDocument.body.append(opener);
+    opener.focus();
+    root = createRoot(dom.container);
+    act(() =>
+      root?.render(
+        createElement(InvokeTriggerDialog, {
+          open: true,
+          triggerId: 'saved-trigger-id',
+          isInvokable: true,
+          isInvoking: false,
+          onClose: jest.fn(),
+          onConfirm: jest.fn<() => Promise<boolean>>().mockResolvedValue(true),
+        })
+      )
+    );
+
+    act(() =>
+      root?.render(
+        createElement(InvokeTriggerDialog, {
+          open: false,
+          triggerId: 'saved-trigger-id',
+          isInvokable: true,
+          isInvoking: false,
+          onClose: jest.fn(),
+          onConfirm: jest.fn<() => Promise<boolean>>().mockResolvedValue(true),
+        })
+      )
+    );
+
+    expect(mockClosePrevented).toBe(true);
+    expect(dom.container.ownerDocument.activeElement).toBe(opener);
+  });
+
+  it('restores focus after Escape dismissal when not pending', () => {
+    const dom = installDom();
+    cleanup = dom.cleanup;
+    const opener = dom.container.ownerDocument.createElement('button');
+    dom.container.ownerDocument.body.append(opener);
+    opener.focus();
+    const onClose = jest.fn();
+    root = createRoot(dom.container);
+    act(() =>
+      root?.render(
+        createElement(InvokeTriggerDialog, {
+          open: true,
+          triggerId: 'saved-trigger-id',
+          isInvokable: true,
+          isInvoking: false,
+          onClose,
+          onConfirm: jest.fn<() => Promise<boolean>>().mockResolvedValue(true),
+        })
+      )
+    );
+
+    act(() => mockDialogOnOpenChange?.(false));
+    expect(onClose).toHaveBeenCalledTimes(1);
+    act(() =>
+      root?.render(
+        createElement(InvokeTriggerDialog, {
+          open: false,
+          triggerId: 'saved-trigger-id',
+          isInvokable: true,
+          isInvoking: false,
+          onClose,
+          onConfirm: jest.fn<() => Promise<boolean>>().mockResolvedValue(true),
+        })
+      )
+    );
+
+    expect(mockClosePrevented).toBe(true);
+    expect(dom.container.ownerDocument.activeElement).toBe(opener);
+  });
+
+  it('does not touch a detached or disabled opener when closing', () => {
+    for (const mode of ['detached', 'disabled'] as const) {
+      const dom = installDom();
+      cleanup = dom.cleanup;
+      const opener = dom.container.ownerDocument.createElement('button');
+      dom.container.ownerDocument.body.append(opener);
+      opener.focus();
+      root = createRoot(dom.container);
+      act(() =>
+        root?.render(
+          createElement(InvokeTriggerDialog, {
+            open: true,
+            triggerId: 'saved-trigger-id',
+            isInvokable: true,
+            isInvoking: false,
+            onClose: jest.fn(),
+            onConfirm: jest.fn<() => Promise<boolean>>().mockResolvedValue(true),
+          })
+        )
+      );
+      const focusCount = dom.focused.length;
+      if (mode === 'detached') opener.remove();
+      else (opener as HTMLButtonElement).disabled = true;
+      mockClosePrevented = false;
+
+      act(() =>
+        root?.render(
+          createElement(InvokeTriggerDialog, {
+            open: false,
+            triggerId: 'saved-trigger-id',
+            isInvokable: true,
+            isInvoking: false,
+            onClose: jest.fn(),
+            onConfirm: jest.fn<() => Promise<boolean>>().mockResolvedValue(true),
+          })
+        )
+      );
+
+      expect(mockClosePrevented).toBe(false);
+      expect(dom.focused).toHaveLength(focusCount);
+      act(() => root?.unmount());
+      root = undefined;
+      cleanup();
+      cleanup = undefined;
+    }
   });
 
   it('keeps the dialog open after a rejected invocation and allows retrying', async () => {

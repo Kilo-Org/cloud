@@ -90,23 +90,78 @@ jest.mock('@/components/ui/select', () => {
   return { Select, SelectContent, SelectTrigger, SelectItem, SelectValue: () => null };
 });
 
-jest.mock('@/components/ui/alert-dialog', () => {
-  const Context = React.createContext(false);
+let mockAlertDialogClosePrevented = false;
+const mockAlertDialogCloseEvent = {
+  preventDefault: () => {
+    mockAlertDialogClosePrevented = true;
+  },
+};
+let mockAlertDialogOnOpenChange: ((open: boolean) => void) | undefined;
 
-  function AlertDialog({ open, children }: { open: boolean; children?: React.ReactNode }) {
-    return React.createElement(Context.Provider, { value: open }, children);
+jest.mock('@/components/ui/alert-dialog', () => {
+  const Context = React.createContext<{
+    open: boolean;
+    onOpenChange?: (open: boolean) => void;
+  }>({ open: false });
+
+  function AlertDialog({
+    open,
+    onOpenChange,
+    children,
+  }: {
+    open: boolean;
+    onOpenChange?: (open: boolean) => void;
+    children?: React.ReactNode;
+  }) {
+    mockAlertDialogOnOpenChange = onOpenChange;
+    return React.createElement(Context.Provider, { value: { open, onOpenChange } }, children);
   }
 
-  function AlertDialogContent({ children }: { children?: React.ReactNode }) {
-    return React.useContext(Context)
-      ? React.createElement('div', { role: 'dialog' }, children)
-      : null;
+  function AlertDialogContent({
+    children,
+    onOpenAutoFocus,
+    onCloseAutoFocus,
+  }: {
+    children?: React.ReactNode;
+    onOpenAutoFocus?: () => void;
+    onCloseAutoFocus?: (event: { preventDefault: () => void }) => void;
+  }) {
+    const { open } = React.useContext(Context);
+    const callbacks = React.useRef({ onOpenAutoFocus, onCloseAutoFocus });
+    callbacks.current = { onOpenAutoFocus, onCloseAutoFocus };
+    React.useEffect(() => {
+      if (!open) return undefined;
+      callbacks.current.onOpenAutoFocus?.();
+      return () => {
+        callbacks.current.onCloseAutoFocus?.(mockAlertDialogCloseEvent);
+      };
+    }, [open]);
+    return open ? React.createElement('div', { role: 'dialog' }, children) : null;
   }
 
   const block = (tag: string) =>
     function Block({ children, ...props }: Record<string, unknown> & { children?: unknown }) {
       return React.createElement(tag, props, children as React.ReactNode);
     };
+
+  function DialogButton({
+    children,
+    onClick,
+    ...props
+  }: React.ButtonHTMLAttributes<HTMLButtonElement> & { children?: React.ReactNode }) {
+    const { onOpenChange } = React.useContext(Context);
+    return React.createElement(
+      'button',
+      {
+        ...props,
+        onClick: (event: React.MouseEvent<HTMLButtonElement>) => {
+          onClick?.(event);
+          onOpenChange?.(false);
+        },
+      },
+      children
+    );
+  }
 
   return {
     AlertDialog,
@@ -115,8 +170,8 @@ jest.mock('@/components/ui/alert-dialog', () => {
     AlertDialogFooter: block('div'),
     AlertDialogTitle: block('h2'),
     AlertDialogDescription: block('p'),
-    AlertDialogCancel: block('button'),
-    AlertDialogAction: block('button'),
+    AlertDialogCancel: DialogButton,
+    AlertDialogAction: DialogButton,
   };
 });
 
@@ -135,6 +190,8 @@ beforeEach(() => {
   mockQueryResult.error = null;
   mockFetch.mockReset();
   capturedQueryOptions = undefined;
+  mockAlertDialogClosePrevented = false;
+  mockAlertDialogOnOpenChange = undefined;
   (globalThis as { fetch: unknown }).fetch = mockFetch;
 });
 
@@ -1275,6 +1332,137 @@ describe('AccountCredentialsCard create panel', () => {
       expect(form?.textContent).toContain('No organization is available for creating a token.');
       expect(button(mounted.container, 'Create token').disabled).toBe(true);
     } finally {
+      mounted.cleanup();
+    }
+  });
+});
+
+function trackFocus(container: HTMLElement) {
+  const document = container.ownerDocument;
+  const focused: Element[] = [];
+  let active: Element | null = null;
+  Object.defineProperty(document, 'activeElement', {
+    configurable: true,
+    get: () => active ?? document.body,
+  });
+  const focusOwner = Object.getPrototypeOf(container.querySelector('button')) as {
+    focus: () => void;
+  };
+  const originalFocus = focusOwner.focus;
+  const recordFocus = (element: Element) => {
+    active = element;
+    focused.push(element);
+  };
+  focusOwner.focus = function (this: Element) {
+    recordFocus(this);
+  };
+  return {
+    focused,
+    getActive: () => active,
+    restore: () => {
+      focusOwner.focus = originalFocus;
+    },
+  };
+}
+
+describe('AccountCredentialsCard revoke focus return', () => {
+  it('returns focus to the invoking Revoke button when the dialog is cancelled', () => {
+    mockQueryResult.data = { status: 'ready', keys: [ROW] };
+    const mounted = mountCard();
+    const focus = trackFocus(mounted.container);
+    try {
+      const revoke = mounted.container.querySelector(
+        'button[aria-label="Revoke MacBook CLI"]'
+      ) as HTMLButtonElement;
+      revoke.focus();
+      act(() => revoke.click());
+      expect(mounted.container.querySelector('[role="dialog"]')).not.toBeNull();
+
+      act(() => button(mounted.container, 'Cancel').click());
+
+      expect(mockAlertDialogClosePrevented).toBe(true);
+      expect(focus.getActive()).toBe(revoke);
+    } finally {
+      focus.restore();
+      mounted.cleanup();
+    }
+  });
+
+  it('returns focus to the invoking Revoke button on Escape dismissal', () => {
+    mockQueryResult.data = { status: 'ready', keys: [ROW] };
+    const mounted = mountCard();
+    const focus = trackFocus(mounted.container);
+    try {
+      const revoke = mounted.container.querySelector(
+        'button[aria-label="Revoke MacBook CLI"]'
+      ) as HTMLButtonElement;
+      revoke.focus();
+      act(() => revoke.click());
+
+      act(() => mockAlertDialogOnOpenChange?.(false));
+
+      expect(mockAlertDialogClosePrevented).toBe(true);
+      expect(focus.getActive()).toBe(revoke);
+    } finally {
+      focus.restore();
+      mounted.cleanup();
+    }
+  });
+
+  it('does not touch a detached or disabled opener on dismissal', () => {
+    for (const mode of ['detached', 'disabled'] as const) {
+      mockQueryResult.data = { status: 'ready', keys: [ROW] };
+      const mounted = mountCard();
+      const focus = trackFocus(mounted.container);
+      try {
+        const revoke = mounted.container.querySelector(
+          'button[aria-label="Revoke MacBook CLI"]'
+        ) as HTMLButtonElement;
+        revoke.focus();
+        act(() => revoke.click());
+        if (mode === 'detached') revoke.remove();
+        else revoke.disabled = true;
+        const focusCount = focus.focused.length;
+        mockAlertDialogClosePrevented = false;
+
+        act(() => button(mounted.container, 'Cancel').click());
+
+        expect(mockAlertDialogClosePrevented).toBe(false);
+        expect(focus.focused).toHaveLength(focusCount);
+      } finally {
+        focus.restore();
+        mounted.cleanup();
+      }
+    }
+  });
+
+  it('defers focus to the refresh-safe header control after confirming a revoke on a detached row', async () => {
+    mockQueryResult.data = { status: 'ready', keys: [ROW] };
+    const pendingFetch = Promise.withResolvers<unknown>();
+    mockFetch.mockImplementationOnce(() => pendingFetch.promise);
+    const mounted = mountCard();
+    const focus = trackFocus(mounted.container);
+    try {
+      const revoke = mounted.container.querySelector(
+        'button[aria-label="Revoke MacBook CLI"]'
+      ) as HTMLButtonElement;
+      act(() => revoke.click());
+      revoke.remove();
+
+      act(() => button(mounted.container, 'Revoke token').click());
+
+      expect(mockAlertDialogClosePrevented).toBe(true);
+      expect(button(mounted.container, 'New token').disabled).toBe(true);
+      expect(focus.focused).not.toContain(button(mounted.container, 'New token'));
+
+      pendingFetch.resolve({ ok: true, status: 200, json: async () => ({}) });
+      await flush();
+
+      const header = button(mounted.container, 'New token');
+      expect(header.disabled).toBe(false);
+      expect(focus.getActive()).toBe(header);
+    } finally {
+      focus.restore();
       mounted.cleanup();
     }
   });

@@ -21,6 +21,13 @@ const mockInvalidateQueries = jest.fn(async (_options: unknown) => undefined);
 const mockOnClose = jest.fn();
 const mockToastSuccess = jest.fn();
 const mockToastError = jest.fn();
+let mockDialogContentFocusProps:
+  | {
+      onOpenAutoFocus?: () => void;
+      onCloseAutoFocus?: (event: { preventDefault: () => void }) => void;
+    }
+  | undefined;
+let mockActiveElement: Element | undefined;
 
 const mockMutateAsync = jest.fn(async (input: unknown) => {
   mockMutationInputs.push(input);
@@ -63,7 +70,18 @@ jest.mock('@/components/ui/dialog', () => {
     createElement('div', null, children);
   return {
     Dialog: wrapper,
-    DialogContent: wrapper,
+    DialogContent: ({
+      children,
+      onOpenAutoFocus,
+      onCloseAutoFocus,
+    }: {
+      children?: React.ReactNode;
+      onOpenAutoFocus?: () => void;
+      onCloseAutoFocus?: (event: { preventDefault: () => void }) => void;
+    }) => {
+      mockDialogContentFocusProps = { onOpenAutoFocus, onCloseAutoFocus };
+      return createElement('div', null, children);
+    },
     DialogDescription: wrapper,
     DialogFooter: wrapper,
     DialogHeader: wrapper,
@@ -191,6 +209,20 @@ async function renderDialog() {
   const { AddMcpGuardrailDialog } = await import('./AddMcpGuardrailDialog');
   const container = document.getElementById('root');
   if (!container) throw new Error('Missing root');
+  mockActiveElement = undefined;
+  const setActive = (element: Element) => {
+    mockActiveElement = element;
+  };
+  Object.defineProperty(document, 'activeElement', {
+    configurable: true,
+    get: () => mockActiveElement ?? document.body,
+  });
+  Object.defineProperty(window.HTMLElement.prototype, 'focus', {
+    configurable: true,
+    value(this: Element) {
+      setActive(this);
+    },
+  });
   root = createRoot(container);
   await act(async () => {
     root?.render(
@@ -257,6 +289,8 @@ afterEach(async () => {
   mockToastSuccess.mockClear();
   mockToastError.mockClear();
   mockMutateAsync.mockClear();
+  mockDialogContentFocusProps = undefined;
+  mockActiveElement = undefined;
 });
 
 describe('AddMcpGuardrailDialog', () => {
@@ -363,5 +397,42 @@ describe('AddMcpGuardrailDialog', () => {
 
     const retryButton = findButton(container, 'Add 2 MCP servers');
     expect(retryButton.disabled).toBe(false);
+  });
+
+  test('restores focus to the connected opener and skips stale, detached, or body openers', async () => {
+    const container = await renderDialog();
+    const opener = document.createElement('button');
+    const other = document.createElement('button');
+    document.body.append(opener, other);
+
+    opener.focus();
+    act(() => mockDialogContentFocusProps?.onOpenAutoFocus?.());
+    const restoreEvent = { preventDefault: jest.fn() };
+    act(() => mockDialogContentFocusProps?.onCloseAutoFocus?.(restoreEvent));
+    expect(restoreEvent.preventDefault).toHaveBeenCalledTimes(1);
+    expect(document.activeElement).toBe(opener);
+
+    other.focus();
+    const staleEvent = { preventDefault: jest.fn() };
+    act(() => mockDialogContentFocusProps?.onCloseAutoFocus?.(staleEvent));
+    expect(staleEvent.preventDefault).not.toHaveBeenCalled();
+    expect(document.activeElement).toBe(other);
+
+    opener.focus();
+    act(() => mockDialogContentFocusProps?.onOpenAutoFocus?.());
+    opener.parentNode?.removeChild(opener);
+    other.focus();
+    const detachedEvent = { preventDefault: jest.fn() };
+    act(() => mockDialogContentFocusProps?.onCloseAutoFocus?.(detachedEvent));
+    expect(detachedEvent.preventDefault).not.toHaveBeenCalled();
+    expect(document.activeElement).toBe(other);
+
+    (document.body as HTMLElement).focus();
+    act(() => mockDialogContentFocusProps?.onOpenAutoFocus?.());
+    const bodyEvent = { preventDefault: jest.fn() };
+    act(() => mockDialogContentFocusProps?.onCloseAutoFocus?.(bodyEvent));
+    expect(bodyEvent.preventDefault).not.toHaveBeenCalled();
+    expect(document.activeElement).toBe(document.body);
+    expect(container).toBeTruthy();
   });
 });

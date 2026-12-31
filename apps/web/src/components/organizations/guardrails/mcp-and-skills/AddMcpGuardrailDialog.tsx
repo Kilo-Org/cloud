@@ -1,6 +1,6 @@
 'use client';
 
-import { useState } from 'react';
+import { useRef, useState } from 'react';
 import { useMutation, useQueryClient } from '@tanstack/react-query';
 import { toast } from 'sonner';
 import { Button } from '@/components/ui/button';
@@ -37,6 +37,7 @@ export function AddMcpGuardrailDialog({
   const [tab, setTab] = useState<AddTab>('kilo_marketplace');
   const [selection, setSelection] = useState<McpSelectionState>({});
   const [isAdding, setIsAdding] = useState(false);
+  const openerRef = useRef<HTMLElement | null>(null);
   const selectedEntries = Object.values(selection);
 
   const addManyMutation = useMutation(trpc.organizations.mcpGuardrails.addMany.mutationOptions());
@@ -100,7 +101,21 @@ export function AddMcpGuardrailDialog({
 
   return (
     <Dialog open onOpenChange={open => !open && !isAdding && onClose()}>
-      <DialogContent className="sm:max-w-2xl">
+      <DialogContent
+        onOpenAutoFocus={() => {
+          if (document.activeElement instanceof HTMLElement) {
+            openerRef.current = document.activeElement;
+          }
+        }}
+        onCloseAutoFocus={event => {
+          const opener = openerRef.current;
+          openerRef.current = null;
+          if (!opener?.isConnected || opener === document.body) return;
+          event.preventDefault();
+          opener.focus();
+        }}
+        className="sm:max-w-2xl"
+      >
         <DialogHeader>
           <DialogTitle>Add server</DialogTitle>
           <DialogDescription>

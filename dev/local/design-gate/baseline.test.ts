@@ -1741,6 +1741,29 @@ async function waitForState(predicate: () => boolean, label: string): Promise<vo
   }
 }
 
+/** A terminated process that its reaper has not collected is still gone. */
+function processRunning(pid: number): boolean {
+  try {
+    process.kill(pid, 0);
+  } catch (error) {
+    if ((error as NodeJS.ErrnoException).code === 'ESRCH') return false;
+    throw error;
+  }
+  if (process.platform !== 'linux') return true;
+  // Containers with a non-reaping init leave killed orphans as zombies, which
+  // signal 0 still reports as present.
+  try {
+    const stat = fs.readFileSync(`/proc/${pid}/stat`, 'utf8');
+    const state = stat.slice(stat.lastIndexOf(') ') + 2).split(' ')[0];
+    return state !== 'Z' && state !== 'X';
+  } catch (error) {
+    if ((error as NodeJS.ErrnoException).code !== 'ENOENT') throw error;
+    // Without a mounted procfs, a missing stat file proves nothing about the
+    // process; fail closed and keep waiting instead of assuming it is gone.
+    return fs.existsSync('/proc/self/stat') ? false : true;
+  }
+}
+
 function startProofCli(t: TestContext, repo: string, args: string[], imports: string[] = []) {
   const cli = fileURLToPath(new URL('./cli.ts', import.meta.url));
   const imported = imports.flatMap(file => ['--import', file]);
@@ -1833,15 +1856,10 @@ for (const signal of ['SIGINT', 'SIGTERM'] as const) {
       assert.equal(exited.signal, null);
       assert.equal(fs.existsSync(fixture.out), false);
       assert.equal(fixture.git('worktree', 'list', '--porcelain'), registered);
-      await waitForState(() => {
-        try {
-          process.kill(sleeperPid, 0);
-          return false;
-        } catch (error) {
-          if ((error as NodeJS.ErrnoException).code === 'ESRCH') return true;
-          throw error;
-        }
-      }, 'owned checkout hook descendant termination');
+      await waitForState(
+        () => !processRunning(sleeperPid),
+        'owned checkout hook descendant termination'
+      );
       fs.unlinkSync(hook);
       const retried = await prepareProof(fixture);
       validatePreparedSource(retried, 'head', retried.head.directory);

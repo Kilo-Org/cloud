@@ -224,6 +224,37 @@ describe('a sign-in attempt', () => {
     });
   });
 
+  it('keeps the held recovery banner when another address was typed before restore', async () => {
+    beginLoginEmail('stored@b.c');
+    holdSsoRecovery({ email: 'stored@b.c', ssoOrganizationId: 'org-1' });
+    await persistLoginDrafts();
+
+    const reloaded = await reload();
+    reloaded.beginLoginEmail('typed@b.c');
+
+    const recovery = { email: 'stored@b.c', ssoOrganizationId: 'org-1' };
+    await expect(reloaded.restoreLoginDrafts()).resolves.toEqual({
+      email: 'typed@b.c',
+      ssoRecovery: recovery,
+    });
+    expect(reloaded.readLoginDraft()).toEqual({ email: 'typed@b.c', ssoRecovery: recovery });
+  });
+
+  it('restores the recovery address into an empty held field before the form mounts', async () => {
+    beginLoginEmail('invited@b.c');
+    holdSsoRecovery({ email: 'invited@b.c', ssoOrganizationId: 'org-1' });
+    beginLoginEmail('');
+    await persistLoginDrafts();
+
+    const reloaded = await reload();
+    const recovery = { email: 'invited@b.c', ssoOrganizationId: 'org-1' };
+    await expect(reloaded.restoreLoginDrafts()).resolves.toEqual({
+      email: 'invited@b.c',
+      ssoRecovery: recovery,
+    });
+    expect(reloaded.readLoginDraft()).toEqual({ email: 'invited@b.c', ssoRecovery: recovery });
+  });
+
   it('deletes a legacy key and never restores it', async () => {
     stored.values.set(LOGIN_EMAIL_DRAFT_KEY, 'legacy@b.c');
     stored.values.set(

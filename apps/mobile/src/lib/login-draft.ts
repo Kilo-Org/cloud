@@ -219,14 +219,22 @@ export async function restoreLoginDrafts(): Promise<LoginDraftSnapshot> {
   }
   const held = record.kind === 'held' ? record : null;
   /* A held draft is what the screen shows next: an untyped memory that then
-     persists on unmount must write it, not the blanks it began with. */
-  if (held !== null && phase.email.length === 0 && phase.ssoRecovery === null) {
-    phase = { kind: 'attempt', email: held.email, ssoRecovery: held.ssoRecovery };
+     persists on unmount must write it, not the blanks it began with. Adopt
+     each field separately so a value typed while the read was in flight keeps
+     only its own field and cannot drop the held banner. */
+  if (held !== null) {
+    const email = phase.email.length > 0 ? phase.email : held.email;
+    const ssoRecovery = phase.ssoRecovery ?? held.ssoRecovery;
+    /* An invite seeds the empty field the same way holdSsoRecovery does, but
+       before the form mounts so the visible field, hasEmail and submit target
+       all agree on the address. */
+    phase = {
+      kind: 'attempt',
+      email: email.length > 0 ? email : (ssoRecovery?.email ?? ''),
+      ssoRecovery,
+    };
   }
-  return {
-    email: phase.email.length > 0 ? phase.email : (held?.email ?? ''),
-    ssoRecovery: phase.ssoRecovery ?? held?.ssoRecovery ?? null,
-  };
+  return { email: phase.email, ssoRecovery: phase.ssoRecovery };
 }
 
 /**

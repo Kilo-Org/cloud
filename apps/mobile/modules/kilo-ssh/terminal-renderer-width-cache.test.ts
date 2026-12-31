@@ -1031,6 +1031,23 @@ describe('Android TerminalRenderer glyph width cache', () => {
 });
 
 describe('Android TerminalRenderer row metadata rendering', () => {
+  it('paints the palette default background on normal frames and foreground on reverse video', () => {
+    const row = createRenderRow(
+      Array.from('ab', ch => ch.charCodeAt(0)),
+      [1, 1],
+      {
+        columns: 2,
+      }
+    );
+    const normal = createRenderHarness({ rows: [row], columns: 2 });
+    normal.render();
+    expect(normal.canvas.calls[0]).toBe(`drawColor:${0xff000000 + 257}:SRC`);
+
+    const reversed = createRenderHarness({ rows: [row], columns: 2, reverseVideo: true });
+    reversed.render();
+    expect(reversed.canvas.calls[0]).toBe(`drawColor:${0xff000000 + 256}:SRC`);
+  });
+
   it('renders width-1 rows from row text without WcWidth, surrogate, or metadata work', () => {
     const row = createRenderRow(
       Array.from('abcd', ch => ch.charCodeAt(0)),

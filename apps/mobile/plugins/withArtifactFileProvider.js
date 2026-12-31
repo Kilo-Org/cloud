@@ -48,7 +48,6 @@ const IOS_APP_CONTRACT = require('./ios-app-contract.json');
 const APP_GROUP_IDENTIFIER = IOS_APP_CONTRACT.appGroupIdentifier;
 const FILE_PROVIDER_TESTING_MODE_ENTITLEMENT = IOS_APP_CONTRACT.fileProviderTestingModeEntitlement;
 const FILE_PROVIDER_TESTING_INFO_PLIST_KEY = IOS_APP_CONTRACT.fileProviderTestingInfoPlistKey;
-const isProductionBuild = process.env.EAS_BUILD_PROFILE === 'production';
 
 const SOURCE_DIRECTORY = path.join(__dirname, '..', 'targets', TARGET_NAME);
 
@@ -71,6 +70,7 @@ function withFileProviderSourceFiles(config) {
   return withDangerousMod(config, [
     'ios',
     async modConfig => {
+      const isProductionBuild = modConfig.extra?.isProductionBuild === true;
       const targetDirectory = path.join(modConfig.modRequest.platformProjectRoot, TARGET_NAME);
       fs.mkdirSync(targetDirectory, { recursive: true });
       for (const name of sourceFileNames()) {
@@ -98,6 +98,8 @@ function withFileProviderSourceFiles(config) {
       };
       if (isProductionBuild) {
         delete info[FILE_PROVIDER_TESTING_INFO_PLIST_KEY];
+      } else {
+        info[FILE_PROVIDER_TESTING_INFO_PLIST_KEY] = true;
       }
       fs.writeFileSync(infoPath, plist.build(info));
       return modConfig;
@@ -181,6 +183,7 @@ function withFileProviderPodsLinking(config) {
 // which target to sign and which app group it carries. Same shape as
 // expo-widgets' `withEasConfig`.
 function withFileProviderEasConfig(config) {
+  const isProductionBuild = config.extra?.isProductionBuild === true;
   const appExtensions = config.extra?.eas?.build?.experimental?.ios?.appExtensions ?? [];
   if (appExtensions.some(extension => extension.targetName === TARGET_NAME)) {
     return config;

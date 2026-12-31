@@ -423,7 +423,8 @@ describe('artifacts File Provider extension contract', () => {
     expect(pluginSource).toContain("require('./ios-app-contract.json')");
     expect(pluginSource).toContain('IOS_APP_CONTRACT.fileProviderTestingModeEntitlement');
     expect(pluginSource).toContain('IOS_APP_CONTRACT.fileProviderTestingInfoPlistKey');
-    expect(pluginSource).toContain("process.env.EAS_BUILD_PROFILE === 'production'");
+    expect(pluginSource).not.toContain('EAS_BUILD_PROFILE');
+    expect(pluginSource).toContain('extra?.isProductionBuild === true');
     expect(pluginSource).not.toContain(
       String.raw`com\.apple\.developer\.fileprovider\.testing-mode`
     );
@@ -550,6 +551,7 @@ describe('artifacts File Provider target plugin contract', () => {
     modRequest?: { platformProjectRoot: string; projectRoot: string };
     modResults?: Record<string, unknown>;
     extra?: {
+      isProductionBuild?: boolean;
       eas?: {
         build?: {
           experimental?: {
@@ -606,7 +608,10 @@ describe('artifacts File Provider target plugin contract', () => {
     const dangerousMods: ((config: FileProviderPluginConfig) => Promise<unknown> | unknown)[] = [];
     const config: FileProviderPluginConfig = {
       modResults: {},
-      extra: { eas: { build: { experimental: { ios: { appExtensions: [] } } } } },
+      extra: {
+        isProductionBuild: profile === 'production',
+        eas: { build: { experimental: { ios: { appExtensions: [] } } } },
+      },
     };
     const pluginModule = {
       exports: (input: FileProviderPluginConfig) => input,
@@ -614,7 +619,14 @@ describe('artifacts File Provider target plugin contract', () => {
     runInNewContext(pluginSource, {
       __dirname: '/mobile/plugins',
       module: pluginModule,
-      process: { env: profile === 'production' ? { EAS_BUILD_PROFILE: 'production' } : {} },
+      // Deliberately opposite to the evaluated config flag so the plugin cannot
+      // re-derive the gate from the environment.
+      process: {
+        env:
+          profile === 'production'
+            ? { EAS_BUILD_PROFILE: 'development' }
+            : { EAS_BUILD_PROFILE: 'production' },
+      },
       require: (id: string) => {
         if (id === 'fs') {
           return fakeFs;
@@ -687,8 +699,6 @@ describe('artifacts File Provider target plugin contract', () => {
     runInNewContext(pluginSource, {
       __dirname: '/mobile/plugins',
       module: pluginModule,
-      // The plugin reads the build profile at module scope; the sandbox gets a
-      // neutral `process` so the profile gate evaluates to non-production.
       process: { env: {} },
       require: (id: string) => {
         if (id === 'fs') {
@@ -752,6 +762,7 @@ describe('artifacts File Provider target plugin contract', () => {
       NSExtension: {
         NSExtensionFileProviderDocumentGroup: APP_GROUP_IDENTIFIER,
       },
+      [FILE_PROVIDER_TESTING_INFO_PLIST_KEY]: true,
     });
     expect(development.appExtensions).toEqual([
       expect.objectContaining({

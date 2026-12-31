@@ -26,6 +26,10 @@ module.exports = function withAndroidWidgetLocalizations(config, options) {
   if (!widgetName || languages.length === 0) {
     throw new Error('withAndroidWidgetLocalizations requires `widgetName` and `languages`.');
   }
+  const missing = languages.filter(tag => !copy?.[tag]);
+  if (missing.length > 0) {
+    throw new Error(`withAndroidWidgetLocalizations: no gallery copy for ${missing.join(', ')}`);
+  }
   const labelName = widgetStringResourceName(widgetName, 'label');
   const descriptionName = widgetStringResourceName(widgetName, 'description');
 
@@ -64,9 +68,9 @@ module.exports = function withAndroidWidgetLocalizations(config, options) {
       writeLocaleStrings({
         config: cfg,
         copy: Object.fromEntries(
-          Object.entries(copy).map(([tag, entry]) => [
+          languages.map(tag => [
             tag,
-            { displayName: entry?.displayName, description: entry?.description },
+            { displayName: copy[tag]?.displayName, description: copy[tag]?.description },
           ])
         ),
         pick: entry => [

@@ -598,7 +598,10 @@ export const runIsolatedAgentProbe = (
     // oxlint-disable-next-line unicorn/prefer-global-this -- the content-script global is the frame's own window
     const isMainFrame = window === window.top;
     const isTargetFrame =
-      targetFrameId === 0 ? isMainFrame : !isMainFrame && frameIdOf(globalThis) === targetFrameId;
+      targetFrameId === 0
+        ? isMainFrame
+        : // oxlint-disable-next-line unicorn/prefer-global-this -- the content-script global is the frame's own window
+          !isMainFrame && frameIdOf(window) === targetFrameId;
     const payload: Record<string, unknown> = {};
 
     if (isTargetFrame) {

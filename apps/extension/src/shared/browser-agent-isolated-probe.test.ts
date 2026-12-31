@@ -35,6 +35,8 @@ const runInPage = (
     readonly contentType?: string;
     readonly frameIdOf?: (target: unknown) => number;
     readonly selector?: string;
+    /** Replaces the `window` passed to the probe, e.g. for a child frame whose `top` cannot be redefined. */
+    readonly window?: (window: JSDOM['window']) => unknown;
     /** Builds what markup cannot: shadow roots, layout boxes, Firefox-only element members. */
     readonly setup?: (window: JSDOM['window']) => void;
     /** Chrome's isolated-world closed-root reader, when the case tests it. */
@@ -52,6 +54,7 @@ const runInPage = (
     url: 'https://shop.example.com/cart',
   });
   page.setup?.(dom.window);
+  const probeWindow = page.window?.(dom.window) ?? dom.window;
   const run = new Function(
     'document',
     'location',
@@ -69,7 +72,7 @@ const runInPage = (
       run(
         dom.window.document,
         dom.window.location,
-        dom.window,
+        probeWindow,
         dom.window.HTMLIFrameElement,
         dom.window.HTMLElement,
         {
@@ -260,6 +263,27 @@ describe('isolated agent probe in the page', () => {
 
     expect(answer).toStrictEqual({
       focus: { probe: { fields: [], inPaymentForm: false, paymentFormSubmit: false } },
+      target: { fields: [{ kind: 'password' }], inPaymentForm: false, paymentFormSubmit: false },
+    });
+  });
+
+  it('classifies a typing target inside a child frame by its frame id', () => {
+    const page = '<form><input id="pw" type="password"></form>';
+    let frameWindow: unknown = null;
+    const answer = runInPage(page, 'typing', {
+      frameIdOf: target => {
+        expect(target).toBe(frameWindow);
+
+        return 4;
+      },
+      selector: JSON.stringify({ frameId: 4, selector: '#pw' }),
+      window: () => {
+        frameWindow = { top: {} };
+        return frameWindow;
+      },
+    });
+
+    expect(answer).toStrictEqual({
       target: { fields: [{ kind: 'password' }], inPaymentForm: false, paymentFormSubmit: false },
     });
   });

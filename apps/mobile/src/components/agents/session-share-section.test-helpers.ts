@@ -65,6 +65,7 @@ const holder = vi.hoisted(
     lastShareInput: ShareInput | null;
     lastUnshareInput: unknown;
     confirm: ShareConfirmConfig | null;
+    announcements: string[];
   } => ({
     queryState: {
       data: undefined,
@@ -86,6 +87,7 @@ const holder = vi.hoisted(
     lastShareInput: null,
     lastUnshareInput: undefined,
     confirm: null,
+    announcements: [],
   })
 );
 export { holder };
@@ -158,6 +160,11 @@ vi.mock('expo-clipboard', () => ({
   },
 }));
 vi.mock('react-native', () => ({
+  AccessibilityInfo: {
+    announceForAccessibility: (message: string) => {
+      holder.announcements.push(message);
+    },
+  },
   Platform: { OS: 'ios' },
   Pressable: 'Pressable',
   Share: {
@@ -194,6 +201,7 @@ vi.mock('react-i18next', async importOriginal => {
 });
 
 beforeEach(() => {
+  holder.announcements = [];
   holder.queryState = {
     data: undefined,
     isPending: true,

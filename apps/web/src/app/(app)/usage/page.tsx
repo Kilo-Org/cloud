@@ -4,7 +4,9 @@ import * as Sentry from '@sentry/nextjs';
 import { dehydrate, HydrationBoundary, QueryClient } from '@tanstack/react-query';
 import { createTRPCOptionsProxy } from '@trpc/tanstack-react-query';
 import { TRPCError } from '@trpc/server';
+import { resolvePersonalScopeSelection } from '@kilocode/app-shared/utils';
 import { createTRPCContext } from '@kilocode/web-shared/lib/trpc/init';
+import { getUserOrganizationsForSidebar } from '@kilocode/web-shared/lib/organizations/organizations';
 import { getServerComponentUserOrRedirect } from '@/lib/auth/server-component-auth';
 import { UsageAnalyticsDashboard } from '@/components/usage-analytics/UsageAnalyticsDashboard';
 import { ChatGptUsageLink } from '@/components/chatgpt/ChatGptUsageLink';
@@ -61,9 +63,14 @@ function toURLSearchParams(search: UsagePageSearchParams): URLSearchParams {
  * Query inputs for the personal usage overview the page renders first. Deep
  * links to an org-specific personal scope are clamped against the caller's
  * organizations list on the client, so those pages let the client fetch.
+ * The "All Usage" scope is clamped on the server as well so its prefetched
+ * query key matches the client for callers without organization memberships.
  * Other views (`compute`, `spend-alerts`) do not run the usage report queries.
  */
-function resolvePrefetchInputs(search: UsagePageSearchParams) {
+function resolvePrefetchInputs(
+  search: UsagePageSearchParams,
+  allUsagePersonalScope: 'include-orgs' | 'personal-only' = 'include-orgs'
+) {
   const state = parseDashboardStateFromParams(toURLSearchParams(search));
   const tabs = usageViewTabs({
     hasEnterpriseUsageViews: false,
@@ -85,7 +92,7 @@ function resolvePrefetchInputs(search: UsagePageSearchParams) {
     chartMetric: state.chartMetric,
     groupBy: state.groupBy,
     personalScope:
-      state.personalView === PERSONAL_VIEW_ALL_USAGE ? 'include-orgs' : 'personal-only',
+      state.personalView === PERSONAL_VIEW_ALL_USAGE ? allUsagePersonalScope : 'personal-only',
   });
 }
 
@@ -114,11 +121,29 @@ export default async function UsagePage({
     try {
       const prefetch = withUsageReadScope(
         async () => {
+          let resolvedInputs = inputs;
+          if (resolvedInputs.dashboard.personalScope === 'include-orgs') {
+            // Match the client's clamp when the caller has no organization
+            // memberships, so the prefetched key is the one the dashboard reads.
+            const organizations = await getUserOrganizationsForSidebar(user.id);
+            const resolvedPersonalView = resolvePersonalScopeSelection(
+              PERSONAL_VIEW_ALL_USAGE,
+              organizations
+            );
+            resolvedInputs =
+              resolvePrefetchInputs(
+                search,
+                resolvedPersonalView === PERSONAL_VIEW_ALL_USAGE ? 'include-orgs' : 'personal-only'
+              ) ?? resolvedInputs;
+          }
+          if (Date.now() >= deadlineAt) return;
           const ctx = await createTRPCContext({ resolvedAuth: auth });
           if (Date.now() >= deadlineAt) return;
           const trpc = createTRPCOptionsProxy({ router: rootRouter, ctx, queryClient });
           const results = await Promise.allSettled([
-            queryClient.query(trpc.usageAnalytics.getDashboard.queryOptions(inputs.dashboard)),
+            queryClient.query(
+              trpc.usageAnalytics.getDashboard.queryOptions(resolvedInputs.dashboard)
+            ),
           ]);
           for (const result of results) {
             if (

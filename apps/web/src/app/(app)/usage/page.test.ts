@@ -45,6 +45,12 @@ const mockGetServerComponentUserOrRedirect = jest.fn<
 >();
 const mockCreateTRPCContext =
   jest.fn<(opts?: { resolvedAuth?: unknown }) => Promise<Record<string, unknown>>>();
+const mockGetUserOrganizationsForSidebar =
+  jest.fn<
+    (
+      userId: string
+    ) => Promise<Array<{ organizationId: string; organizationName: string; role: string }>>
+  >();
 const mockCaptureException = jest.fn();
 const mockGetDashboard = jest.fn(async (_input: unknown) => DASHBOARD_DATA);
 const mockGetTimeseries = jest.fn(async (_input: unknown) => TIMESERIES_DATA);
@@ -79,6 +85,9 @@ jest.mock('@trpc/tanstack-react-query', () => ({
 }));
 jest.mock('@kilocode/web-shared/lib/trpc/init', () => ({
   createTRPCContext: mockCreateTRPCContext,
+}));
+jest.mock('@kilocode/web-shared/lib/organizations/organizations', () => ({
+  getUserOrganizationsForSidebar: mockGetUserOrganizationsForSidebar,
 }));
 jest.mock('@kilocode/web-shared/lib/user/server', () => ({
   getUserFromAuthOrRedirect: mockGetUserFromAuthOrRedirect,
@@ -159,6 +168,9 @@ beforeEach(() => {
     user: { id: 'user-1' },
   });
   mockCreateTRPCContext.mockResolvedValue({ user: { id: 'user-1' } });
+  mockGetUserOrganizationsForSidebar.mockResolvedValue([
+    { organizationId: 'org-1', organizationName: 'Acme', role: 'member' },
+  ]);
   mockGetDashboard.mockResolvedValue(DASHBOARD_DATA);
   mockGetTimeseries.mockResolvedValue(TIMESERIES_DATA);
   mockGetTable.mockResolvedValue(TABLE_DATA);
@@ -188,6 +200,7 @@ describe('UsagePage overview prefetch', () => {
     expect(mockCreateTRPCContext).toHaveBeenCalledWith({ resolvedAuth: AUTH });
     expect(mockDashboardQueryOptions).toHaveBeenCalledTimes(1);
     expect(mockDashboardQueryOptions).toHaveBeenCalledWith(inputs.dashboard);
+    expect(mockGetUserOrganizationsForSidebar).not.toHaveBeenCalled();
     expect(mockTimeseriesQueryOptions).not.toHaveBeenCalled();
     expect(mockTableQueryOptions).not.toHaveBeenCalled();
     expect(mockGetTimeseries).not.toHaveBeenCalled();
@@ -262,9 +275,23 @@ describe('UsagePage overview prefetch', () => {
       'filter.include.mode': 'code',
     });
 
+    expect(mockGetUserOrganizationsForSidebar).toHaveBeenCalledWith('user-1');
     expect(mockDashboardQueryOptions).toHaveBeenCalledWith(inputs.dashboard);
     expect(mockTimeseriesQueryOptions).not.toHaveBeenCalled();
     expect(mockTableQueryOptions).not.toHaveBeenCalled();
+    expect(hydratedQueryData(page, ['usageAnalytics', 'getDashboard', inputs.dashboard])).toEqual(
+      DASHBOARD_DATA
+    );
+  });
+
+  it('clamps the all-usage prefetch to personal-only without organization memberships', async () => {
+    mockGetUserOrganizationsForSidebar.mockResolvedValue([]);
+    const inputs = expectedInputs({ personalScope: 'personal-only' });
+
+    const page = await loadPageElement({ personalView: 'all-usage' });
+
+    expect(mockGetUserOrganizationsForSidebar).toHaveBeenCalledWith('user-1');
+    expect(mockDashboardQueryOptions).toHaveBeenCalledWith(inputs.dashboard);
     expect(hydratedQueryData(page, ['usageAnalytics', 'getDashboard', inputs.dashboard])).toEqual(
       DASHBOARD_DATA
     );

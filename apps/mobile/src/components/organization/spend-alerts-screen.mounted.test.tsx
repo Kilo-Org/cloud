@@ -702,6 +702,110 @@ describe('SpendAlertsScreen foreground refresh', () => {
     // matches, so the refresh would be a silent no-op.
     expect(vi.mocked(useRouteForegroundRefresh)).toHaveBeenCalledWith([[['spendAlerts']]]);
   });
+
+  it('rebases a clean form onto newer server settings and saves them', async () => {
+    const { renderer, queryClient } = await mountLoaded();
+
+    act(() => {
+      queryClient.setQueryData(
+        ['spendAlerts', 'get', {}],
+        settingsFixture({
+          rules: [
+            thresholdRule({ threshold: 40, windowHours: 168 }),
+            anomalyRule({ multiplierBasisPoints: 350, pushEnabled: true }),
+          ],
+        })
+      );
+    });
+
+    await waitFor(() => fieldByLabel(renderer, LIMIT).props.defaultValue === '40');
+    expect(fieldByLabel(renderer, MULTIPLIER).props.defaultValue).toBe('3.5');
+    expect(byType(renderer, 'SegmentedControl')[0]?.props.value).toBe('168');
+    expect(channelSwitches(renderer, i18n.t('notifications.push'))[1]?.props.value).toBe(true);
+
+    press(buttonByVariant(renderer));
+    await waitFor(() => saveMutationFn.mock.calls.length === 1);
+    const posted = saveMutationFn.mock.calls[0]?.[0] as {
+      rules: { kind: string; threshold?: number; windowHours?: number; pushEnabled?: boolean }[];
+    };
+    expect(posted.rules.find(rule => rule.kind === 'threshold')).toMatchObject({
+      threshold: 40,
+      windowHours: 168,
+    });
+    expect(posted.rules.find(rule => rule.kind === 'anomaly')).toMatchObject({
+      pushEnabled: true,
+    });
+  });
+
+  it('keeps local edits across a refetch and advances the baseline', async () => {
+    const { renderer, queryClient } = await mountLoaded();
+    const key = ['spendAlerts', 'get', {}];
+    const windowControl = () => {
+      const control = byType(renderer, 'SegmentedControl')[0];
+      if (!control) {
+        throw new Error('window control not found');
+      }
+      return control;
+    };
+
+    // Local edits across both a ref-backed field and a state-backed control.
+    type(renderer, LIMIT, '30');
+    act(() => {
+      (windowControl().props as { onChange: (value: string) => void }).onChange('168');
+    });
+    act(() => {
+      queryClient.setQueryData(
+        key,
+        settingsFixture({
+          rules: [thresholdRule({ threshold: 40, windowHours: 720 }), anomalyRule()],
+        })
+      );
+    });
+    await act(async () => {
+      await new Promise(resolve => {
+        setTimeout(resolve, 0);
+      });
+    });
+    expect(windowControl().props.value).toBe('168');
+
+    // The baseline advanced to the refetched values, so syncing local edits back
+    // to them lets the next refetch through as a clean rebase.
+    type(renderer, LIMIT, '40');
+    act(() => {
+      (windowControl().props as { onChange: (value: string) => void }).onChange('720');
+    });
+    act(() => {
+      queryClient.setQueryData(
+        key,
+        settingsFixture({
+          rules: [thresholdRule({ threshold: 50, windowHours: 720 }), anomalyRule()],
+        })
+      );
+    });
+    await waitFor(() => fieldByLabel(renderer, LIMIT).props.defaultValue === '50');
+    expect(windowControl().props.value).toBe('720');
+  });
+
+  it('keeps the saved confirmation across a clean server refetch', async () => {
+    const { renderer, queryClient } = await mountLoaded();
+
+    press(buttonByVariant(renderer));
+    await waitFor(
+      () => byType(renderer, 'AccessibleStatus')[0]?.props.message === i18n.t('spendAlerts.saved')
+    );
+
+    act(() => {
+      queryClient.setQueryData(
+        ['spendAlerts', 'get', {}],
+        settingsFixture({ rules: [thresholdRule({ threshold: 40 }), anomalyRule()] })
+      );
+    });
+
+    await waitFor(() => fieldByLabel(renderer, LIMIT).props.defaultValue === '40');
+    expect(byType(renderer, 'AccessibleStatus')[0]?.props.message).toBe(
+      i18n.t('spendAlerts.saved')
+    );
+  });
 });
 
 describe('SpendAlertsScreen retryable states', () => {

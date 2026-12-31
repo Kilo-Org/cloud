@@ -13,7 +13,7 @@ import { hashKey, useMutation, useQuery, useQueryClient } from '@tanstack/react-
 import * as Haptics from 'expo-haptics';
 import { notificationHaptic, selectionHaptic } from '@/lib/haptics';
 import { useRouter } from 'expo-router';
-import { type ReactNode, useEffect, useRef, useState } from 'react';
+import { type ReactNode, useEffect, useMemo, useRef, useState } from 'react';
 import { useTranslation } from 'react-i18next';
 import { ScrollView, View } from 'react-native';
 import { z } from 'zod';
@@ -384,30 +384,59 @@ function SpendAlertsForm({
     anomaly?.multiplierBasisPoints == null
       ? String(DEFAULT_MULTIPLIER)
       : formatNumber(anomaly.multiplierBasisPoints / 100, i18n.language, { useGrouping: false });
-  const thresholdRef = useRef(restored?.threshold ?? storedThresholdText);
-  const multiplierRef = useRef(restored?.multiplier ?? storedMultiplierText);
+  const serverWindowOption = windowOptionOr(undefined, windowOptionFor(threshold?.windowHours));
+  // The normalized server snapshot every clean form rebases onto when a
+  // foreground refetch replaces the query payload.
+  const serverSnapshot: SpendAlertsFormDraft = useMemo(
+    () => ({
+      threshold: storedThresholdText,
+      multiplier: storedMultiplierText,
+      enabled: storedEnabled,
+      thresholdEnabled: threshold?.enabled ?? true,
+      thresholdEmail: threshold?.emailEnabled ?? true,
+      thresholdPush: threshold?.pushEnabled ?? false,
+      windowOption: serverWindowOption,
+      anomalyEnabled: anomaly?.enabled ?? true,
+      anomalyEmail: anomaly?.emailEnabled ?? true,
+      anomalyPush: anomaly?.pushEnabled ?? false,
+    }),
+    [
+      storedThresholdText,
+      storedMultiplierText,
+      storedEnabled,
+      threshold?.enabled,
+      threshold?.emailEnabled,
+      threshold?.pushEnabled,
+      serverWindowOption,
+      anomaly?.enabled,
+      anomaly?.emailEnabled,
+      anomaly?.pushEnabled,
+    ]
+  );
+  const thresholdRef = useRef(restored?.threshold ?? serverSnapshot.threshold);
+  const multiplierRef = useRef(restored?.multiplier ?? serverSnapshot.multiplier);
 
-  const [enabled, setEnabled] = useState(restored?.enabled ?? storedEnabled);
+  const [enabled, setEnabled] = useState(restored?.enabled ?? serverSnapshot.enabled);
   const [thresholdEnabled, setThresholdEnabled] = useState(
-    restored?.thresholdEnabled ?? threshold?.enabled ?? true
+    restored?.thresholdEnabled ?? serverSnapshot.thresholdEnabled
   );
   const [thresholdEmail, setThresholdEmail] = useState(
-    restored?.thresholdEmail ?? threshold?.emailEnabled ?? true
+    restored?.thresholdEmail ?? serverSnapshot.thresholdEmail
   );
   const [thresholdPush, setThresholdPush] = useState(
-    restored?.thresholdPush ?? threshold?.pushEnabled ?? false
+    restored?.thresholdPush ?? serverSnapshot.thresholdPush
   );
   const [windowOption, setWindowOption] = useState<WindowOption>(() =>
-    windowOptionOr(restored?.windowOption, windowOptionFor(threshold?.windowHours))
+    windowOptionOr(restored?.windowOption, serverWindowOption)
   );
   const [anomalyEnabled, setAnomalyEnabled] = useState(
-    restored?.anomalyEnabled ?? anomaly?.enabled ?? true
+    restored?.anomalyEnabled ?? serverSnapshot.anomalyEnabled
   );
   const [anomalyEmail, setAnomalyEmail] = useState(
-    restored?.anomalyEmail ?? anomaly?.emailEnabled ?? true
+    restored?.anomalyEmail ?? serverSnapshot.anomalyEmail
   );
   const [anomalyPush, setAnomalyPush] = useState(
-    restored?.anomalyPush ?? anomaly?.pushEnabled ?? false
+    restored?.anomalyPush ?? serverSnapshot.anomalyPush
   );
   // The saved confirmation. It is rendered as a real Text node on this screen,
   // not left to the toast alone: sonner-native draws outside the accessibility
@@ -441,29 +470,85 @@ function SpendAlertsForm({
   const [formKey, setFormKey] = useState(0);
   const touchedRef = useRef(false);
   const restoredAppliedRef = useRef(restored != null);
+  const baselineRef = useRef(serverSnapshot);
+  // A draft that lands after mount writes the form once. Otherwise, when the
+  // normalized server snapshot changes, a clean form rebases onto it, while a
+  // form with local edits relative to the previous baseline keeps them and
+  // still advances the baseline.
   useEffect(() => {
-    if (restored == null || touchedRef.current || restoredAppliedRef.current) {
+    const previous = baselineRef.current;
+    const serverChanged = !areStructuredValuesEqual(previous, serverSnapshot);
+    if (serverChanged) {
+      baselineRef.current = serverSnapshot;
+    }
+    if (restored != null && !touchedRef.current && !restoredAppliedRef.current) {
+      restoredAppliedRef.current = true;
+      thresholdRef.current = restored.threshold;
+      multiplierRef.current = restored.multiplier;
+      setEnabled(restored.enabled);
+      setThresholdEnabled(restored.thresholdEnabled);
+      setThresholdEmail(restored.thresholdEmail);
+      setThresholdPush(restored.thresholdPush);
+      setWindowOption(windowOptionOr(restored.windowOption, serverWindowOption));
+      setAnomalyEnabled(restored.anomalyEnabled);
+      setAnomalyEmail(restored.anomalyEmail);
+      setAnomalyPush(restored.anomalyPush);
+      setSaved(false);
+      setCanSave(
+        !restored.enabled ||
+          ((!restored.thresholdEnabled || parseThreshold(restored.threshold) != null) &&
+            (!restored.anomalyEnabled || parseMultiplier(restored.multiplier) != null))
+      );
+      setFormKey(key => key + 1);
       return;
     }
-    restoredAppliedRef.current = true;
-    thresholdRef.current = restored.threshold;
-    multiplierRef.current = restored.multiplier;
-    setEnabled(restored.enabled);
-    setThresholdEnabled(restored.thresholdEnabled);
-    setThresholdEmail(restored.thresholdEmail);
-    setThresholdPush(restored.thresholdPush);
-    setWindowOption(windowOptionOr(restored.windowOption, windowOptionFor(threshold?.windowHours)));
-    setAnomalyEnabled(restored.anomalyEnabled);
-    setAnomalyEmail(restored.anomalyEmail);
-    setAnomalyPush(restored.anomalyPush);
-    setSaved(false);
+    if (!serverChanged) {
+      return;
+    }
+    const current: SpendAlertsFormDraft = {
+      threshold: thresholdRef.current,
+      multiplier: multiplierRef.current,
+      enabled,
+      thresholdEnabled,
+      thresholdEmail,
+      thresholdPush,
+      windowOption,
+      anomalyEnabled,
+      anomalyEmail,
+      anomalyPush,
+    };
+    if (!areStructuredValuesEqual(current, previous)) {
+      return;
+    }
+    thresholdRef.current = serverSnapshot.threshold;
+    multiplierRef.current = serverSnapshot.multiplier;
+    setEnabled(serverSnapshot.enabled);
+    setThresholdEnabled(serverSnapshot.thresholdEnabled);
+    setThresholdEmail(serverSnapshot.thresholdEmail);
+    setThresholdPush(serverSnapshot.thresholdPush);
+    setWindowOption(serverWindowOption);
+    setAnomalyEnabled(serverSnapshot.anomalyEnabled);
+    setAnomalyEmail(serverSnapshot.anomalyEmail);
+    setAnomalyPush(serverSnapshot.anomalyPush);
     setCanSave(
-      !restored.enabled ||
-        ((!restored.thresholdEnabled || parseThreshold(restored.threshold) != null) &&
-          (!restored.anomalyEnabled || parseMultiplier(restored.multiplier) != null))
+      !serverSnapshot.enabled ||
+        ((!serverSnapshot.thresholdEnabled || parseThreshold(serverSnapshot.threshold) != null) &&
+          (!serverSnapshot.anomalyEnabled || parseMultiplier(serverSnapshot.multiplier) != null))
     );
     setFormKey(key => key + 1);
-  }, [restored, threshold]);
+  }, [
+    serverSnapshot,
+    restored,
+    serverWindowOption,
+    enabled,
+    thresholdEnabled,
+    thresholdEmail,
+    thresholdPush,
+    windowOption,
+    anomalyEnabled,
+    anomalyEmail,
+    anomalyPush,
+  ]);
 
   // Every edit persists the whole form, not one field: the stored draft always
   // describes what is on screen, so the restore needs no field-by-field rules.

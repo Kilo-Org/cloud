@@ -45,6 +45,18 @@ const state = vi.hoisted((): ScreenState => ({
 }));
 export { state };
 
+/**
+ * The mocked toast adapter and download/share bridge live here rather than in
+ * each suite: the suites import these exports before the helper's mocks would
+ * otherwise register, which would load the real native-backed modules.
+ */
+const mocks = vi.hoisted(() => ({
+  announcingToast: { success: vi.fn(), error: vi.fn() },
+  shareDataExport: vi.fn(),
+}));
+export const announcingToast = mocks.announcingToast;
+export const shareDataExport = mocks.shareDataExport;
+
 /** Records the callbacks one mutation is created with, and names its mutate call. */
 function record(kind: string) {
   return (options: unknown) => {
@@ -101,11 +113,9 @@ vi.mock('@tanstack/react-query', async importOriginal => {
 vi.mock('sonner-native', () => ({
   toast: { error: state.toastError, success: vi.fn() },
 }));
-vi.mock('@/lib/a11y/announcing-toast', () => ({
-  announcingToast: { success: vi.fn(), error: vi.fn() },
-}));
+vi.mock('@/lib/a11y/announcing-toast', () => ({ announcingToast: mocks.announcingToast }));
 vi.mock('@/lib/data-export-download', () => ({
-  shareDataExport: vi.fn(),
+  shareDataExport: mocks.shareDataExport,
   getDataExportFailureMessage: () => 'Download failed',
 }));
 vi.mock('@/lib/format', () => ({ formatDate: () => 'Nov 12, 2026' }));
@@ -133,6 +143,7 @@ vi.mock('@/lib/haptics', () => ({
   selectionHaptic: () => undefined,
 }));
 vi.mock('@/components/ui/text', () => ({ Text: 'Text' }));
+vi.mock('@/components/ui/accessible-status', () => ({ AccessibleStatus: 'AccessibleStatus' }));
 vi.mock('@/components/ui/button', () => ({ Button: 'Button' }));
 vi.mock('@/components/ui/form-field', () => ({ FormField: 'FormField' }));
 vi.mock('@/components/ui/skeleton', () => ({ Skeleton: 'Skeleton' }));
@@ -176,7 +187,12 @@ export function button(root: ReactTestRenderer['root'], label: string) {
 }
 
 export function texts(root: ReactTestRenderer['root']) {
-  return root.findAll(node => Object.is(node.type, 'Text')).map(node => node.props.children);
+  return [
+    ...root.findAll(node => Object.is(node.type, 'Text')).map(node => node.props.children),
+    ...root
+      .findAll(node => Object.is(node.type, 'AccessibleStatus'))
+      .map(node => node.props.message),
+  ];
 }
 
 export function resetDataExportHarness(): void {

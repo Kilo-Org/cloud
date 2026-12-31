@@ -2,7 +2,6 @@ import { useMutation, useQuery, useQueryClient } from '@tanstack/react-query';
 import { type ReactNode, useRef, useState } from 'react';
 import { useTranslation } from 'react-i18next';
 import { View } from 'react-native';
-import { toast } from 'sonner-native';
 
 import { ExportRow } from '@/components/account/data-export-row';
 import { CenteredState } from '@/components/centered-state';
@@ -11,6 +10,7 @@ import { EmptyState } from '@/components/empty-state';
 import { QueryError } from '@/components/query-error';
 import { ScreenHeader } from '@/components/screen-header';
 import { TabScreenScrollView } from '@/components/tab-screen';
+import { AccessibleStatus } from '@/components/ui/accessible-status';
 import { Button } from '@/components/ui/button';
 import { Card } from '@/components/ui/card';
 import { FormField } from '@/components/ui/form-field';
@@ -98,7 +98,7 @@ export function DataExportScreen() {
         invalidate();
         announcingToast.success(t('profile.dataExport.requested'));
       },
-      onError: error => toast.error(error.message),
+      onError: error => announcingToast.error(error.message),
     })
   );
 
@@ -137,7 +137,7 @@ export function DataExportScreen() {
         try {
           await shareDataExport({ downloadUrl: result.downloadUrl, exportId: variables.exportId });
         } catch (error) {
-          toast.error(getDataExportFailureMessage(error));
+          announcingToast.error(getDataExportFailureMessage(error));
         }
       },
       onError: error => {
@@ -260,9 +260,7 @@ export function DataExportScreen() {
           <Text>{t('profile.dataExport.request')}</Text>
         </Button>
         {body}
-        {requestCodeError === null ? null : (
-          <Text className="text-destructive">{requestCodeError}</Text>
-        )}
+        <AccessibleStatus message={requestCodeError} />
         {openChallenge === null ? null : (
           <Card>
             <FormField
@@ -290,7 +288,7 @@ export function DataExportScreen() {
                 // The server only redeems eight digits; anything else would come
                 // back as a schema payload rather than a sentence.
                 if (!DOWNLOAD_CODE_PATTERN.test(code)) {
-                  toast.error(t('profile.dataExport.codeRequired'));
+                  announcingToast.error(t('profile.dataExport.codeRequired'));
                   return;
                 }
                 download.mutate({
@@ -303,9 +301,7 @@ export function DataExportScreen() {
               <Share size={16} color={colors.foreground} />
               <Text>{t('profile.dataExport.download')}</Text>
             </Button>
-            {openChallenge.entryError === null ? null : (
-              <Text className="text-destructive">{openChallenge.entryError}</Text>
-            )}
+            <AccessibleStatus message={openChallenge.entryError} />
           </Card>
         )}
       </TabScreenScrollView>

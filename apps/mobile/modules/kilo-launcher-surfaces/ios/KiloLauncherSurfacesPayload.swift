@@ -10,6 +10,16 @@ struct LauncherSurfacesAction: Equatable {
   let label: String
 }
 
+/** The single declaration of the payload keys shared with JS and Android. */
+private enum LauncherPayloadKey {
+  static let newAgentUrl = "newAgentUrl"
+  static let newAgentLabel = "newAgentLabel"
+  static let needsInputUrl = "needsInputUrl"
+  static let needsInputLabel = "needsInputLabel"
+  static let openLastSessionUrl = "openLastSessionUrl"
+  static let openLastSessionLabel = "openLastSessionLabel"
+}
+
 /**
  * The launcher surfaces payload frozen by the JS side
  * (`src/lib/native-launcher-surfaces.ts`): the Home Screen Quick Actions to
@@ -23,16 +33,6 @@ struct LauncherSurfacesAction: Equatable {
  * Needs input and Open last session are dynamic — Needs input exists only while
  * an agent waits — so each is present only when both its url and label arrive.
  */
-/** The single declaration of the payload keys shared with JS and Android. */
-private enum LauncherPayloadKey {
-  static let newAgentUrl = "newAgentUrl"
-  static let newAgentLabel = "newAgentLabel"
-  static let needsInputUrl = "needsInputUrl"
-  static let needsInputLabel = "needsInputLabel"
-  static let openLastSessionUrl = "openLastSessionUrl"
-  static let openLastSessionLabel = "openLastSessionLabel"
-}
-
 struct KiloLauncherSurfacesPayload: Equatable {
   let newAgent: LauncherSurfacesAction
   let needsInput: LauncherSurfacesAction?

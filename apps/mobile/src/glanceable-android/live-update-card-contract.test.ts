@@ -39,9 +39,7 @@ describe('live update card contract', () => {
         'utf8'
       )
     );
-    expect(generateKotlinSource(contract)).toBe(
-      readFileSync(new URL(`file://${KOTLIN_OUTPUT_PATH}`), 'utf8')
-    );
+    expect(generateKotlinSource(contract)).toBe(readFileSync(KOTLIN_OUTPUT_PATH, 'utf8'));
     expect(checkLiveUpdateCardContract()).toEqual([]);
   });
 
@@ -69,7 +67,7 @@ describe('live update card contract', () => {
   it('rejects inline redeclarations in the TypeScript consumer and Kotlin module', () => {
     const liveUpdateSource = readFileSync(new URL('live-update.ts', import.meta.url), 'utf8');
     expect(checkTypeScriptConsumerSource(liveUpdateSource)).toEqual([]);
-    const kotlinModule = readFileSync(new URL(`file://${KOTLIN_MODULE_PATH}`), 'utf8');
+    const kotlinModule = readFileSync(KOTLIN_MODULE_PATH, 'utf8');
     expect(checkKotlinModuleSource(kotlinModule)).toEqual([]);
 
     const tsErrors: string[] = [];
@@ -110,6 +108,13 @@ describe('live update card contract', () => {
         ],
       },
       { fields: [{ name: 'title', type: 'string', nullable: false, extra: true }] },
+      { fields: [{ name: 'class', type: 'string', nullable: false }] },
+      {
+        fields: [
+          { name: 'foo', type: 'string', nullable: false },
+          { name: 'Foo', type: 'string', nullable: false },
+        ],
+      },
     ];
     for (const raw of invalid) {
       expect(() => validateLiveUpdateCardContract(raw)).toThrow();

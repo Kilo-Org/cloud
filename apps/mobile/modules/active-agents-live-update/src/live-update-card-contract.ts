@@ -1,5 +1,6 @@
 // generated from live-update-card-contract.json; do not edit by hand.
 
+/** One card's content and actions, as the JS bridge (`live-update.ts`) sends it. */
 export type LiveUpdateCard = {
   title: string;
   text: string;

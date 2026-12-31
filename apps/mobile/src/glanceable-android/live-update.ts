@@ -23,13 +23,6 @@ import { widgetRedrawBoundaries } from './widget-boundaries';
  * importance, and Do Not Disturb override.
  */
 
-/**
- * One card: the system-template content plus its actions. A single record keeps
- * both native entry points within Expo's eight-argument `Function` limit.
- * `approveLabel` and `newAgentLabel` are null when the card omits that action.
- * The shape is generated from `live-update-card-contract.json` and shared with
- * the Kotlin `LiveUpdateCard` record.
- */
 import { type LiveUpdateCard } from '../../modules/active-agents-live-update/src/live-update-card-contract';
 
 export type { LiveUpdateCard };

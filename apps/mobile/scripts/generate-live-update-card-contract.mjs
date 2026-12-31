@@ -31,6 +31,44 @@ export const KOTLIN_MODULE_PATH = join(androidDir, 'ActiveAgentsLiveUpdateModule
 
 const FIELD_NAME_PATTERN = /^[A-Za-z_][A-Za-z0-9_]*$/;
 const FIELD_TYPES = new Set(['string', 'boolean']);
+const KOTLIN_HARD_KEYWORDS = new Set([
+  'as',
+  'break',
+  'class',
+  'continue',
+  'do',
+  'else',
+  'false',
+  'for',
+  'fun',
+  'if',
+  'in',
+  'interface',
+  'is',
+  'null',
+  'object',
+  'package',
+  'return',
+  'super',
+  'this',
+  'throw',
+  'true',
+  'try',
+  'typealias',
+  'typeof',
+  'val',
+  'var',
+  'when',
+  'while',
+]);
+
+/** The JVM getter a Kotlin property derives, used to reject case-insensitive collisions. */
+function kotlinGetterName(name) {
+  if (/^is[A-Z]/.test(name)) {
+    return name;
+  }
+  return `get${name.charAt(0).toUpperCase()}${name.slice(1)}`;
+}
 
 function displayPath(path) {
   return relative(mobileDir, path);
@@ -49,6 +87,7 @@ export function validateLiveUpdateCardContract(raw, source = displayPath(MANIFES
     throw new Error(`${source}: fields must be a non-empty array`);
   }
   const seen = new Set();
+  const getters = new Map();
   for (const [index, field] of fields.entries()) {
     if (field === null || typeof field !== 'object' || Array.isArray(field)) {
       throw new Error(`${source}: fields[${index}] must be an object`);
@@ -66,6 +105,17 @@ export function validateLiveUpdateCardContract(raw, source = displayPath(MANIFES
       throw new Error(`${source}: duplicate field ${name}`);
     }
     seen.add(name);
+    if (KOTLIN_HARD_KEYWORDS.has(name)) {
+      throw new Error(`${source}: field ${name} must not be a Kotlin keyword`);
+    }
+    const getter = kotlinGetterName(name);
+    const existing = getters.get(getter);
+    if (existing !== undefined) {
+      throw new Error(
+        `${source}: fields ${existing} and ${name} both derive the JVM getter ${getter}`
+      );
+    }
+    getters.set(getter, name);
     if (!FIELD_TYPES.has(type)) {
       throw new Error(`${source}: ${name}.type must be string or boolean`);
     }
@@ -88,6 +138,7 @@ export function generateTypeScriptSource(contract) {
   return [
     '// generated from live-update-card-contract.json; do not edit by hand.',
     '',
+    "/** One card's content and actions, as the JS bridge (`live-update.ts`) sends it. */",
     'export type LiveUpdateCard = {',
     ...lines,
     '};',
@@ -128,6 +179,15 @@ function checkFileMatches(path, expected, errors) {
   }
 }
 
+function readSource(path, errors) {
+  try {
+    return readFileSync(path, 'utf8');
+  } catch {
+    errors.push(`${displayPath(path)}: missing source file`);
+    return null;
+  }
+}
+
 export function checkTypeScriptConsumerSource(source, errors = []) {
   if (
     !source.includes("from '../../modules/active-agents-live-update/src/live-update-card-contract'")
@@ -165,8 +225,14 @@ export function checkLiveUpdateCardContract() {
   const errors = [];
   checkFileMatches(TYPESCRIPT_OUTPUT_PATH, generateTypeScriptSource(contract), errors);
   checkFileMatches(KOTLIN_OUTPUT_PATH, generateKotlinSource(contract), errors);
-  checkTypeScriptConsumerSource(readFileSync(TYPESCRIPT_CONSUMER_PATH, 'utf8'), errors);
-  checkKotlinModuleSource(readFileSync(KOTLIN_MODULE_PATH, 'utf8'), errors);
+  const typescriptConsumer = readSource(TYPESCRIPT_CONSUMER_PATH, errors);
+  if (typescriptConsumer !== null) {
+    checkTypeScriptConsumerSource(typescriptConsumer, errors);
+  }
+  const kotlinModule = readSource(KOTLIN_MODULE_PATH, errors);
+  if (kotlinModule !== null) {
+    checkKotlinModuleSource(kotlinModule, errors);
+  }
   return errors;
 }
 

@@ -1,5 +1,5 @@
 import { expect } from '@playwright/test';
-import type { BrowserContext, Page } from '@playwright/test';
+import type { BrowserContext, Locator, Page } from '@playwright/test';
 import { seedExtensionAuth } from './extension-context-fixture';
 
 export const openAuthedSidePanel = async (
@@ -22,3 +22,11 @@ export const switchToDangerMode = async (sidePanel: Page): Promise<void> => {
 
 export const toolPanel = (sidePanel: Page, title: string, status: 'completed' | 'failed') =>
   sidePanel.getByText(`${title} ${status}`).locator('xpath=ancestor::details[1]');
+
+export const expandToolPanel = async (panel: Locator): Promise<void> => {
+  await expect(panel).toBeVisible();
+  if ((await panel.getAttribute('open')) === null) {
+    await panel.locator('summary').click();
+  }
+  await expect(panel).toHaveAttribute('open', '');
+};

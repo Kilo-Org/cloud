@@ -14,6 +14,7 @@ import {
   navigateToAgentsMode,
 } from './agents-fixture';
 import type { AgentsFixtureOptions } from './agents-fixture';
+import { expandToolPanel } from './side-panel-e2e-helpers';
 
 const setupAgentsTest = async (mockOptions?: AgentsFixtureOptions) => {
   const { context, extensionId, userDataDir } = await launchExtensionContext();
@@ -198,7 +199,7 @@ test('Agents transcript renders tool, reasoning, and code with the browser compo
     await expect(showMore).toHaveAttribute('aria-expanded', 'false');
 
     // Expanding the tool panel shows Arguments, the tool's title, and Result.
-    await readPanel.locator('summary').click();
+    await expandToolPanel(readPanel);
     await expect(readPanel.getByText('Arguments')).toBeVisible();
     await expect(readPanel.getByText('src/auth.ts').first()).toBeVisible();
     await expect(readPanel.getByText('Result')).toBeVisible();
@@ -208,6 +209,7 @@ test('Agents transcript renders tool, reasoning, and code with the browser compo
       .locator('details.bg-surface-inset')
       .filter({ hasText: 'browser_screenshot completed' });
     await expect(shotPanel).toBeVisible({ timeout: 10_000 });
+    await expandToolPanel(shotPanel);
     await expect(shotPanel.locator('img')).toHaveAttribute('src', /^data:image\/png;base64,/u);
     // The image replaced the tool's text output, so the panel never shows it.
     await expect(shotPanel).not.toContainText('captured');

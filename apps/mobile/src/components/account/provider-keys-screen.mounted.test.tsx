@@ -556,6 +556,51 @@ describe('ProviderKeysScreen', () => {
     expect(announcingToast.error).toHaveBeenCalledWith('The key test failed. Try again.');
   });
 
+  it('announces each provider-key mutation failure', async () => {
+    state.keys = [
+      catalogKey(),
+      catalogKey({ id: 'key-2', provider_id: 'groq', provider_name: 'Groq' }),
+    ];
+    state.queryData = state.keys.map(row => ({ ...row }));
+    await mount();
+
+    const toggleInput = { id: 'key-1', is_enabled: false };
+    const setEnabled = mutationFor('setEnabled');
+    const toggleContext = await setEnabled.onMutate?.(toggleInput);
+    await act(async () => {
+      await setEnabled.onError?.(new Error('toggle failed'), toggleInput, toggleContext);
+    });
+    expect(announcingToast.error).toHaveBeenLastCalledWith('toggle failed');
+
+    const catalogInput = { id: 'key-1', serve_catalog_models: true };
+    const setCatalogMode = mutationFor('setCatalogMode');
+    const catalogContext = await setCatalogMode.onMutate?.(catalogInput);
+    await act(async () => {
+      await setCatalogMode.onError?.(
+        new Error('catalog mode failed'),
+        catalogInput,
+        catalogContext
+      );
+    });
+    expect(announcingToast.error).toHaveBeenLastCalledWith('catalog mode failed');
+
+    const reorderInput = { keyIds: ['key-2', 'key-1'] };
+    const reorder = latestMutationFor('reorder');
+    const reorderContext = await reorder.onMutate?.(reorderInput);
+    await act(async () => {
+      await reorder.onError?.(new Error('Priority save failed'), reorderInput, reorderContext);
+    });
+    expect(announcingToast.error).toHaveBeenLastCalledWith('Priority save failed');
+
+    const deleteInput = { id: 'key-1' };
+    const remove = mutationFor('delete');
+    const deleteContext = await remove.onMutate?.(deleteInput);
+    await act(async () => {
+      await remove.onError?.(new Error('delete failed'), deleteInput, deleteContext);
+    });
+    expect(announcingToast.error).toHaveBeenLastCalledWith('delete failed');
+  });
+
   it.each([
     ['incomplete', 'The provider ended the test before it finished. Try again.'],
     ['unsupported-provider', 'This provider is no longer supported. Remove the key.'],
@@ -1815,7 +1860,7 @@ describe('ProviderKeysScreen', () => {
       await setCatalogMode.onError?.(new Error('catalog mode failed'), input, context);
     });
 
-    expect(state.toastError).toHaveBeenCalledWith('catalog mode failed');
+    expect(announcingToast.error).toHaveBeenCalledWith('catalog mode failed');
     expect(state.queryData.find(row => row.id === 'key-1')?.serve_catalog_models).toBe(false);
   });
 
@@ -2162,7 +2207,7 @@ describe('ProviderKeysScreen', () => {
     });
 
     expect(state.client.invalidateQueries).toHaveBeenCalledWith({ queryKey: [] });
-    expect(state.toastError).toHaveBeenCalledWith('Your API keys changed');
+    expect(announcingToast.error).toHaveBeenCalledWith('Your API keys changed');
   });
 
   it('reorders the cached keys immediately and replaces them with the server order', async () => {
@@ -2241,7 +2286,7 @@ describe('ProviderKeysScreen', () => {
     });
 
     expect(state.queryData.map(row => row.id)).toEqual(['key-1', 'key-2b', 'chatgpt-1']);
-    expect(state.toastError).toHaveBeenCalledWith('Priority save failed');
+    expect(announcingToast.error).toHaveBeenCalledWith('Priority save failed');
   });
 
   it('reconciles instead of rolling back when the list is stale during a failed reorder', async () => {
@@ -2275,7 +2320,7 @@ describe('ProviderKeysScreen', () => {
     });
 
     expect(state.client.invalidateQueries).toHaveBeenCalledWith({ queryKey: [] });
-    expect(state.toastError).toHaveBeenCalledWith('Priority save failed');
+    expect(announcingToast.error).toHaveBeenCalledWith('Priority save failed');
   });
 
   it('drops a reorder whose auth epoch changes while cancellation is pending', async () => {

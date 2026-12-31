@@ -59,6 +59,7 @@ const notification = vi.hoisted(() => vi.fn());
 vi.mock('expo-haptics', () => ({
   NotificationFeedbackType: { Success: 'success' },
 }));
+vi.mock('expo-router', () => ({ useRouter: () => ({ push: vi.fn() }) }));
 vi.mock('react-native', () => ({ View: 'View' }));
 vi.mock('@/components/centered-state', () => ({ CenteredState: 'CenteredState' }));
 vi.mock('@/components/empty-state', () => ({ EmptyState: 'EmptyState' }));

@@ -99,7 +99,9 @@ const mocks = vi.hoisted(() => {
     native: {
       isPromotionCapable,
       start: vi.fn(post),
+      startWithNeedsInput: vi.fn(post),
       update: vi.fn(postUpdate),
+      updateWithNeedsInput: vi.fn(postUpdate),
       end: vi.fn(() => {
         notification = null;
         notificationDeadline = null;
@@ -275,8 +277,8 @@ beforeEach(() => {
   delivery.unregisterTokens.mockClear();
   mocks.native.isPromotionCapable.mockReturnValue(true);
   mocks.native.end();
-  mocks.native.start.mockClear();
-  mocks.native.update.mockClear();
+  mocks.native.startWithNeedsInput.mockClear();
+  mocks.native.updateWithNeedsInput.mockClear();
   mocks.native.end.mockClear();
   mocks.ensureAndroidNotificationChannels.mockClear();
   mocks.requestWidgetUpdate.mockClear();
@@ -344,9 +346,9 @@ describe('androidSink start and update', () => {
       alerting: false,
       promotion: true,
     });
-    expect(mocks.native.start).toHaveBeenCalledTimes(1);
-    expect(mocks.native.update).toHaveBeenCalledTimes(2);
-    expect(mocks.native.start).toHaveBeenCalledWith(
+    expect(mocks.native.startWithNeedsInput).toHaveBeenCalledTimes(1);
+    expect(mocks.native.updateWithNeedsInput).toHaveBeenCalledTimes(2);
+    expect(mocks.native.startWithNeedsInput).toHaveBeenCalledWith(
       expect.objectContaining({
         title: '2 Needs input',
         text: '4 Working · 3 Idle',
@@ -360,7 +362,7 @@ describe('androidSink start and update', () => {
       true,
       true
     );
-    expect(mocks.native.update).toHaveBeenLastCalledWith(
+    expect(mocks.native.updateWithNeedsInput).toHaveBeenLastCalledWith(
       expect.objectContaining({
         title: '4 Working',
         text: '',
@@ -384,7 +386,7 @@ describe('androidSink start and update', () => {
 
     androidSink.startOrUpdate({ ...needsInput, revision: 2 }, CTX);
     await flushAsync();
-    expect(mocks.native.update).toHaveBeenLastCalledWith(
+    expect(mocks.native.updateWithNeedsInput).toHaveBeenLastCalledWith(
       expect.objectContaining({
         openLabel: i18n.t('glanceable.openSession'),
         openUrl: 'kiloapp:///cloud/sessions',
@@ -403,7 +405,7 @@ describe('androidSink start and update', () => {
     await flushAsync();
 
     expect(mocks.getNotification()).toMatchObject({ channelId: 'agent-progress', alerting: false });
-    expect(mocks.native.start).toHaveBeenCalledWith(
+    expect(mocks.native.startWithNeedsInput).toHaveBeenCalledWith(
       expect.objectContaining({
         openLabel: i18n.t('glanceable.openSession'),
         openUrl: 'kiloapp:///cloud/sessions',
@@ -426,7 +428,7 @@ describe('androidSink start and update', () => {
     // No card: only work that is running or waiting on the user is worth an
     // ongoing notification, because the card has no opt-in the way a placed
     // widget does.
-    expect(mocks.native.start).not.toHaveBeenCalled();
+    expect(mocks.native.startWithNeedsInput).not.toHaveBeenCalled();
     expect(mocks.getNotification()).toBeNull();
     // The widget is the surface that keeps showing idle work.
     expect(getCurrentWidgetProps()?.countLines.find(line => line.kind === 'idle')?.count).toBe('1');
@@ -438,7 +440,7 @@ describe('androidSink start and update', () => {
     androidSink.startOrUpdate({ ...MIXED, revision: 2, needsInput: 1 }, CTX);
     await flushAsync();
 
-    expect(mocks.native.update).toHaveBeenLastCalledWith(
+    expect(mocks.native.updateWithNeedsInput).toHaveBeenLastCalledWith(
       expect.objectContaining({
         openLabel: i18n.t('glanceable.openSession'),
         openUrl: 'kiloapp:///cloud/sessions',
@@ -465,7 +467,7 @@ describe('androidSink start and update', () => {
     androidSink.startOrUpdate(next, CTX);
     await flushAsync();
 
-    expect(mocks.native.start).toHaveBeenCalledWith(
+    expect(mocks.native.startWithNeedsInput).toHaveBeenCalledWith(
       expect.objectContaining({
         openLabel: i18n.t('glanceable.openSession'),
         openUrl: 'kiloapp:///cloud/sessions',
@@ -490,7 +492,7 @@ describe('androidSink start and update', () => {
     androidSink.startOrUpdate(next, CTX);
     await flushAsync();
 
-    expect(mocks.native.start).toHaveBeenCalledWith(
+    expect(mocks.native.startWithNeedsInput).toHaveBeenCalledWith(
       expect.objectContaining({
         openLabel: i18n.t('glanceable.openSession'),
         openUrl: 'kiloapp:///cloud/sessions',
@@ -517,13 +519,13 @@ describe('androidSink start and update', () => {
     androidSink.publish(next);
     androidSink.startOrUpdate(next, CTX);
     await flushAsync();
-    expect(mocks.native.start).not.toHaveBeenCalled();
+    expect(mocks.native.startWithNeedsInput).not.toHaveBeenCalled();
 
     // eslint-disable-next-line promise-function-async, prefer-await-to-then -- tension between lint rules
     _setPermissionReaderForTests(() => Promise.resolve('granted'));
     await handleAppStateActive();
 
-    expect(mocks.native.start).toHaveBeenCalledWith(
+    expect(mocks.native.startWithNeedsInput).toHaveBeenCalledWith(
       expect.objectContaining({
         openLabel: i18n.t('glanceable.openSession'),
         openUrl: 'kiloapp:///cloud/sessions',
@@ -551,7 +553,7 @@ describe('androidSink start and update', () => {
     androidSink.startOrUpdate(next, CTX);
     await flushAsync();
 
-    expect(mocks.native.start).toHaveBeenCalledWith(
+    expect(mocks.native.startWithNeedsInput).toHaveBeenCalledWith(
       expect.objectContaining({
         openLabel: i18n.t('glanceable.openSession'),
         openUrl: 'kiloapp:///cloud/sessions',
@@ -571,7 +573,7 @@ describe('androidSink start and update', () => {
 
     expect(mocks.ensureAndroidNotificationChannels).toHaveBeenCalledTimes(1);
     expect(mocks.ensureAndroidNotificationChannels.mock.invocationCallOrder[0]).toBeLessThan(
-      mocks.native.start.mock.invocationCallOrder[0] ?? Number.POSITIVE_INFINITY
+      mocks.native.startWithNeedsInput.mock.invocationCallOrder[0] ?? Number.POSITIVE_INFINITY
     );
   });
 
@@ -585,14 +587,14 @@ describe('androidSink start and update', () => {
     await flushAsync();
 
     expect(mocks.ensureAndroidNotificationChannels).toHaveBeenCalledTimes(2);
-    expect(mocks.native.start).not.toHaveBeenCalled();
-    expect(mocks.native.update).not.toHaveBeenCalled();
+    expect(mocks.native.startWithNeedsInput).not.toHaveBeenCalled();
+    expect(mocks.native.updateWithNeedsInput).not.toHaveBeenCalled();
 
     channels.resolve(true);
     await flushAsync();
 
-    expect(mocks.native.start).toHaveBeenCalledTimes(1);
-    expect(mocks.native.update).toHaveBeenCalledTimes(1);
+    expect(mocks.native.startWithNeedsInput).toHaveBeenCalledTimes(1);
+    expect(mocks.native.updateWithNeedsInput).toHaveBeenCalledTimes(1);
     expect(mocks.getNotification()).toMatchObject({
       title: '4 Working',
       text: '3 Idle',
@@ -606,14 +608,14 @@ describe('androidSink start and update', () => {
     androidSink.startOrUpdate(MIXED, CTX);
     await flushAsync();
 
-    expect(mocks.native.start).not.toHaveBeenCalled();
+    expect(mocks.native.startWithNeedsInput).not.toHaveBeenCalled();
     expect(delivery.registerTokens).not.toHaveBeenCalled();
 
     mocks.ensureAndroidNotificationChannels.mockResolvedValue(true);
     void handleAppStateActive();
     await flushAsync();
 
-    expect(mocks.native.start).toHaveBeenCalledTimes(1);
+    expect(mocks.native.startWithNeedsInput).toHaveBeenCalledTimes(1);
     expect(delivery.registerTokens).toHaveBeenCalledTimes(1);
   });
 
@@ -629,13 +631,13 @@ describe('androidSink start and update', () => {
     channels.resolve(false);
     await flushAsync();
 
-    expect(mocks.native.start).not.toHaveBeenCalled();
+    expect(mocks.native.startWithNeedsInput).not.toHaveBeenCalled();
     expect(delivery.registerTokens).not.toHaveBeenCalled();
 
     // The cleared start stays cleared: a later foreground posts nothing.
     void handleAppStateActive();
     await flushAsync();
-    expect(mocks.native.start).not.toHaveBeenCalled();
+    expect(mocks.native.startWithNeedsInput).not.toHaveBeenCalled();
   });
 
   it('keeps the full summary when the device cannot promote', async () => {
@@ -672,8 +674,8 @@ describe('androidSink start and update', () => {
       alerting: false,
       promotion: true,
     });
-    expect(mocks.native.start).toHaveBeenCalledTimes(1);
-    expect(mocks.native.update).toHaveBeenCalledTimes(1);
+    expect(mocks.native.startWithNeedsInput).toHaveBeenCalledTimes(1);
+    expect(mocks.native.updateWithNeedsInput).toHaveBeenCalledTimes(1);
   });
 
   it('does not start ongoing when notification permission is denied', async () => {
@@ -682,8 +684,8 @@ describe('androidSink start and update', () => {
     androidSink.startOrUpdate(snapshotFor([{ status: 'busy' }], 0), CTX);
     await flushAsync();
 
-    expect(mocks.native.start).not.toHaveBeenCalled();
-    expect(mocks.native.update).not.toHaveBeenCalled();
+    expect(mocks.native.startWithNeedsInput).not.toHaveBeenCalled();
+    expect(mocks.native.updateWithNeedsInput).not.toHaveBeenCalled();
   });
 
   it('does not post after endImmediate during an in-flight permission check', async () => {
@@ -697,8 +699,8 @@ describe('androidSink start and update', () => {
     deferred.resolve('granted');
     await flushAsync();
 
-    expect(mocks.native.start).not.toHaveBeenCalled();
-    expect(mocks.native.update).not.toHaveBeenCalled();
+    expect(mocks.native.startWithNeedsInput).not.toHaveBeenCalled();
+    expect(mocks.native.updateWithNeedsInput).not.toHaveBeenCalled();
   });
 
   it('starts once permission is later granted for eligible work', async () => {
@@ -706,13 +708,13 @@ describe('androidSink start and update', () => {
     _setPermissionReaderForTests(() => Promise.resolve('denied'));
     androidSink.startOrUpdate(snapshotFor([{ status: 'busy' }], 0), CTX);
     await flushAsync();
-    expect(mocks.native.start).not.toHaveBeenCalled();
+    expect(mocks.native.startWithNeedsInput).not.toHaveBeenCalled();
 
     // eslint-disable-next-line promise-function-async, prefer-await-to-then -- tension between lint rules
     _setPermissionReaderForTests(() => Promise.resolve('granted'));
     androidSink.startOrUpdate(snapshotFor([{ status: 'busy' }], 1), CTX);
     await flushAsync();
-    expect(mocks.native.start).toHaveBeenCalledTimes(1);
+    expect(mocks.native.startWithNeedsInput).toHaveBeenCalledTimes(1);
   });
 
   it('discards an older revision without overwriting the latest', async () => {
@@ -720,12 +722,12 @@ describe('androidSink start and update', () => {
     await flushAsync();
     androidSink.startOrUpdate(snapshotFor([{ status: 'busy' }], 5), CTX);
     await flushAsync();
-    expect(mocks.native.start).toHaveBeenCalledTimes(1);
-    expect(mocks.native.update).toHaveBeenCalledTimes(1);
+    expect(mocks.native.startWithNeedsInput).toHaveBeenCalledTimes(1);
+    expect(mocks.native.updateWithNeedsInput).toHaveBeenCalledTimes(1);
 
     androidSink.startOrUpdate(snapshotFor([{ status: 'busy' }], 4), CTX);
     await flushAsync();
-    expect(mocks.native.update).toHaveBeenCalledTimes(1);
+    expect(mocks.native.updateWithNeedsInput).toHaveBeenCalledTimes(1);
   });
 
   it.each([
@@ -739,8 +741,8 @@ describe('androidSink start and update', () => {
     await flushAsync();
 
     expect(mocks.getNotification()).toBeNull();
-    expect(mocks.native.start).not.toHaveBeenCalled();
-    expect(mocks.native.update).not.toHaveBeenCalled();
+    expect(mocks.native.startWithNeedsInput).not.toHaveBeenCalled();
+    expect(mocks.native.updateWithNeedsInput).not.toHaveBeenCalled();
   });
 
   it('registers the android_ongoing token on a successful start', async () => {
@@ -779,7 +781,7 @@ describe('androidSink approve action', () => {
     expect(mocks.getNotification()?.approveLabel).toBe(i18n.t('common.approve'));
     expect(mocks.getNotification()?.approveSessionId).toBe('ses_approve');
     expect(mocks.getNotification()?.approvePermissionId).toBe('perm_1');
-    expect(mocks.native.start).toHaveBeenCalledWith(
+    expect(mocks.native.startWithNeedsInput).toHaveBeenCalledWith(
       expect.objectContaining({
         title: '1 Needs input',
         text: '',
@@ -801,7 +803,7 @@ describe('androidSink approve action', () => {
     androidSink.startOrUpdate(snapshotFor([{ status: 'busy' }], 1), CTX);
     await flushAsync();
     expect(mocks.getNotification()?.approveLabel).toBeNull();
-    expect(mocks.native.update).toHaveBeenLastCalledWith(
+    expect(mocks.native.updateWithNeedsInput).toHaveBeenLastCalledWith(
       expect.objectContaining({
         title: '1 Working',
         text: '',
@@ -823,13 +825,13 @@ describe('androidSink approve action', () => {
     _setPermissionReaderForTests(() => Promise.resolve('denied'));
     androidSink.startOrUpdate(PERMISSION, CTX);
     await flushAsync();
-    expect(mocks.native.start).not.toHaveBeenCalled();
+    expect(mocks.native.startWithNeedsInput).not.toHaveBeenCalled();
 
     // eslint-disable-next-line promise-function-async, prefer-await-to-then -- tension between lint rules
     _setPermissionReaderForTests(() => Promise.resolve('granted'));
     await handleAppStateActive();
 
-    expect(mocks.native.start).toHaveBeenCalledWith(
+    expect(mocks.native.startWithNeedsInput).toHaveBeenCalledWith(
       expect.objectContaining({
         title: '1 Needs input',
         text: '',
@@ -850,7 +852,7 @@ describe('androidSink approve action', () => {
     androidSink.startOrUpdate(snapshotFor([{ status: 'question' }], 0), CTX);
     await flushAsync();
     expect(mocks.getNotification()?.approveLabel).toBeNull();
-    expect(mocks.native.start).toHaveBeenCalledWith(
+    expect(mocks.native.startWithNeedsInput).toHaveBeenCalledWith(
       expect.objectContaining({
         title: '1 Needs input',
         text: '',
@@ -879,7 +881,7 @@ describe('androidSink approve action', () => {
     recordWaitingAsk(waitingAsk({ kiloSessionId: 'ses_late' }));
     androidSink.publish(snapshotFor([{ status: 'permission' }], 1));
     expect(mocks.getNotification()?.approveLabel).toBe(i18n.t('common.approve'));
-    expect(mocks.native.update).toHaveBeenLastCalledWith(
+    expect(mocks.native.updateWithNeedsInput).toHaveBeenLastCalledWith(
       expect.objectContaining({
         title: '1 Needs input',
         text: '',
@@ -908,7 +910,7 @@ describe('androidSink approve action', () => {
     androidSink.publish(snapshotFor([], 1));
 
     expect(mocks.getNotification()?.approveLabel).toBeNull();
-    expect(mocks.native.update).toHaveBeenLastCalledWith(
+    expect(mocks.native.updateWithNeedsInput).toHaveBeenLastCalledWith(
       expect.objectContaining({
         title: 'No agents waiting',
         text: '',
@@ -932,13 +934,13 @@ describe('androidSink app-state retry', () => {
     const snapshot = snapshotFor([{ status: 'busy' }], 0);
     androidSink.startOrUpdate(snapshot, CTX);
     await flushAsync();
-    expect(mocks.native.start).not.toHaveBeenCalled();
+    expect(mocks.native.startWithNeedsInput).not.toHaveBeenCalled();
 
     // eslint-disable-next-line promise-function-async, prefer-await-to-then -- tension between lint rules
     _setPermissionReaderForTests(() => Promise.resolve('granted'));
     await handleAppStateActive();
 
-    expect(mocks.native.start).toHaveBeenCalledTimes(1);
+    expect(mocks.native.startWithNeedsInput).toHaveBeenCalledTimes(1);
     expect(delivery.registerTokens).toHaveBeenCalledWith(snapshot, CTX.organizationId, CTX.userId);
   });
 
@@ -950,7 +952,7 @@ describe('androidSink app-state retry', () => {
 
     await handleAppStateActive();
 
-    expect(mocks.native.start).not.toHaveBeenCalled();
+    expect(mocks.native.startWithNeedsInput).not.toHaveBeenCalled();
     expect(delivery.registerTokens).not.toHaveBeenCalled();
   });
 
@@ -967,7 +969,7 @@ describe('androidSink app-state retry', () => {
     _setPermissionReaderForTests(() => Promise.resolve('granted'));
     await handleAppStateActive();
 
-    expect(mocks.native.start).toHaveBeenCalledTimes(1);
+    expect(mocks.native.startWithNeedsInput).toHaveBeenCalledTimes(1);
     expect(mocks.getNotification()).toMatchObject({
       title: '1 Needs input',
       text: '1 Working',
@@ -988,7 +990,7 @@ describe('androidSink app-state retry', () => {
     _setPermissionReaderForTests(() => Promise.resolve('granted'));
     await handleAppStateActive();
 
-    expect(mocks.native.start).not.toHaveBeenCalled();
+    expect(mocks.native.startWithNeedsInput).not.toHaveBeenCalled();
     expect(delivery.registerTokens).not.toHaveBeenCalled();
   });
 
@@ -1164,8 +1166,8 @@ describe('renderStoredSnapshotWithNotice', () => {
     await renderStoredSnapshotWithNotice(CTX);
 
     expect(mocks.native.getWidgetSnapshot).toHaveBeenCalled();
-    expect(mocks.native.start).toHaveBeenCalledTimes(1);
-    expect(mocks.native.start).toHaveBeenCalledWith(
+    expect(mocks.native.startWithNeedsInput).toHaveBeenCalledTimes(1);
+    expect(mocks.native.startWithNeedsInput).toHaveBeenCalledWith(
       expect.objectContaining({
         title: '2 Needs input',
         text: 'Approval failed',
@@ -1179,7 +1181,7 @@ describe('renderStoredSnapshotWithNotice', () => {
       true,
       true
     );
-    expect(mocks.native.update).not.toHaveBeenCalled();
+    expect(mocks.native.updateWithNeedsInput).not.toHaveBeenCalled();
   });
 
   it('renders the failure line after the stored snapshot expired, while the card stays', async () => {
@@ -1193,7 +1195,7 @@ describe('renderStoredSnapshotWithNotice', () => {
 
     await renderStoredSnapshotWithNotice(CTX);
 
-    expect(mocks.native.start).toHaveBeenCalledTimes(1);
+    expect(mocks.native.startWithNeedsInput).toHaveBeenCalledTimes(1);
     expect(mocks.getNotification()).toMatchObject({
       title: '2 Needs input',
       text: 'Approval failed',
@@ -1206,14 +1208,14 @@ describe('renderStoredSnapshotWithNotice', () => {
     androidSink.publish(MIXED);
     androidSink.startOrUpdate(MIXED, CTX);
     await flushAsync();
-    expect(mocks.native.start).toHaveBeenCalledTimes(1);
-    mocks.native.start.mockClear();
+    expect(mocks.native.startWithNeedsInput).toHaveBeenCalledTimes(1);
+    mocks.native.startWithNeedsInput.mockClear();
 
     setGlanceableActionNotice('Approval failed');
     await renderStoredSnapshotWithNotice(CTX);
 
-    expect(mocks.native.start).not.toHaveBeenCalled();
-    expect(mocks.native.update).toHaveBeenCalledTimes(1);
+    expect(mocks.native.startWithNeedsInput).not.toHaveBeenCalled();
+    expect(mocks.native.updateWithNeedsInput).toHaveBeenCalledTimes(1);
     expect(mocks.getNotification()).toMatchObject({
       title: '2 Needs input',
       text: 'Approval failed',
@@ -1226,15 +1228,15 @@ describe('renderStoredSnapshotWithNotice', () => {
     androidSink.publish(MIXED);
     androidSink.startOrUpdate(MIXED, CTX);
     await flushAsync();
-    expect(mocks.native.start).toHaveBeenCalledTimes(1);
-    mocks.native.start.mockClear();
+    expect(mocks.native.startWithNeedsInput).toHaveBeenCalledTimes(1);
+    mocks.native.startWithNeedsInput.mockClear();
 
     setGlanceableActionNotice('Approval failed');
     vi.setSystemTime(NOW + 28_800_001);
     await renderStoredSnapshotWithNotice(CTX);
 
-    expect(mocks.native.start).not.toHaveBeenCalled();
-    expect(mocks.native.update).toHaveBeenCalledTimes(1);
+    expect(mocks.native.startWithNeedsInput).not.toHaveBeenCalled();
+    expect(mocks.native.updateWithNeedsInput).toHaveBeenCalledTimes(1);
     expect(mocks.getNotification()).toMatchObject({
       title: '2 Needs input',
       text: 'Approval failed',
@@ -1263,8 +1265,8 @@ describe('renderStoredSnapshotWithNotice', () => {
     await renderStoredSnapshotWithNotice(CTX);
 
     expect(mocks.native.getWidgetSnapshot).toHaveBeenCalled();
-    expect(mocks.native.start).not.toHaveBeenCalled();
-    expect(mocks.native.update).not.toHaveBeenCalled();
+    expect(mocks.native.startWithNeedsInput).not.toHaveBeenCalled();
+    expect(mocks.native.updateWithNeedsInput).not.toHaveBeenCalled();
   });
 });
 
@@ -1414,8 +1416,8 @@ describe('androidSink widget publish and end', () => {
   it('does not update the notification from publish before it has started', () => {
     androidSink.publish(snapshotFor([], 1));
 
-    expect(mocks.native.start).not.toHaveBeenCalled();
-    expect(mocks.native.update).not.toHaveBeenCalled();
+    expect(mocks.native.startWithNeedsInput).not.toHaveBeenCalled();
+    expect(mocks.native.updateWithNeedsInput).not.toHaveBeenCalled();
   });
 
   it('dismisses a leftover native notification for an ineligible snapshot', () => {
@@ -1553,7 +1555,7 @@ describe('androidSink widget publish and end', () => {
     androidSink.startOrUpdate(MIXED, CTX);
     await flushAsync();
     const empty = snapshotFor([], 1);
-    mocks.native.update.mockImplementationOnce(() => {
+    mocks.native.updateWithNeedsInput.mockImplementationOnce(() => {
       throw new Error('Cannot persist the active agents notification timeout');
     });
 
@@ -1644,7 +1646,7 @@ describe('handleAppStateActive', () => {
       await handleAppStateActive();
 
       expect(mocks.alert).not.toHaveBeenCalled();
-      expect(mocks.native.start).not.toHaveBeenCalled();
+      expect(mocks.native.startWithNeedsInput).not.toHaveBeenCalled();
     }
   );
 

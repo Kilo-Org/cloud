@@ -21,7 +21,9 @@ const mocks = vi.hoisted(() => ({
   native: {
     isPromotionCapable: vi.fn(() => true),
     start: vi.fn(),
+    startWithNeedsInput: vi.fn(),
     update: vi.fn(),
+    updateWithNeedsInput: vi.fn(),
     end: vi.fn(),
     setWidgetSnapshot: vi.fn(),
     setWidgetSnapshotWithRedraw: vi.fn(),
@@ -73,7 +75,9 @@ beforeEach(() => {
   homeStore.setItemAsync.mockClear();
   mocks.native.isPromotionCapable.mockReturnValue(true);
   mocks.native.start.mockClear();
+  mocks.native.startWithNeedsInput.mockClear();
   mocks.native.update.mockClear();
+  mocks.native.updateWithNeedsInput.mockClear();
   mocks.native.end.mockClear();
   mocks.native.setWidgetSnapshot.mockClear();
   mocks.native.setWidgetSnapshotWithRedraw.mockClear();
@@ -163,16 +167,29 @@ describe('live-update bridge argument shape', () => {
   it('forwards the card record, channel, alert, promotion gate and explicit needs-input flag on start', () => {
     start(CARD, 'needs-input', true, true);
 
-    expect(mocks.native.start).toHaveBeenCalledTimes(1);
-    expect(mocks.native.start).toHaveBeenCalledWith(CARD, 'needs-input', true, true, true);
+    expect(mocks.native.startWithNeedsInput).toHaveBeenCalledTimes(1);
+    expect(mocks.native.start).not.toHaveBeenCalled();
+    expect(mocks.native.startWithNeedsInput).toHaveBeenCalledWith(
+      CARD,
+      'needs-input',
+      true,
+      true,
+      true
+    );
   });
 
   it('defaults the update timeout to zero and forwards an explicit one with the needs-input flag', () => {
     update(CARD, 'agent-progress', false);
-    expect(mocks.native.update).toHaveBeenLastCalledWith(CARD, 'agent-progress', false, 0, null);
+    expect(mocks.native.update).toHaveBeenLastCalledWith(CARD, 'agent-progress', false, 0);
 
     update(CARD, 'needs-input', true, 8000, true);
-    expect(mocks.native.update).toHaveBeenLastCalledWith(CARD, 'needs-input', true, 8000, true);
+    expect(mocks.native.updateWithNeedsInput).toHaveBeenLastCalledWith(
+      CARD,
+      'needs-input',
+      true,
+      8000,
+      true
+    );
   });
 
   it('mirrors the native promotion gate on start and leaves it to the native update', () => {
@@ -180,10 +197,39 @@ describe('live-update bridge argument shape', () => {
     start(CARD, 'agent-progress', false, false);
     update(CARD, 'agent-progress', false, 0, false);
 
-    expect(mocks.native.start).toHaveBeenCalledWith(CARD, 'agent-progress', false, false, false);
+    expect(mocks.native.startWithNeedsInput).toHaveBeenCalledWith(
+      CARD,
+      'agent-progress',
+      false,
+      false,
+      false
+    );
     // The native `update` carries the terminal timeout and reads the promotion
     // gate from its own `isPromotionCapable()`.
-    expect(mocks.native.update).toHaveBeenCalledWith(CARD, 'agent-progress', false, 0, false);
+    expect(mocks.native.updateWithNeedsInput).toHaveBeenCalledWith(
+      CARD,
+      'agent-progress',
+      false,
+      0,
+      false
+    );
+  });
+
+  it('keeps the four-argument bridge for builds without the explicit-flag entry points', () => {
+    const withStart = mocks.native.startWithNeedsInput;
+    const withUpdate = mocks.native.updateWithNeedsInput;
+    Reflect.deleteProperty(mocks.native, 'startWithNeedsInput');
+    Reflect.deleteProperty(mocks.native, 'updateWithNeedsInput');
+    try {
+      start(CARD, 'needs-input', true, true);
+      update(CARD, 'needs-input', true, 8000, true);
+
+      expect(mocks.native.start).toHaveBeenCalledWith(CARD, 'needs-input', true, true);
+      expect(mocks.native.update).toHaveBeenCalledWith(CARD, 'needs-input', true, 8000);
+    } finally {
+      mocks.native.startWithNeedsInput = withStart;
+      mocks.native.updateWithNeedsInput = withUpdate;
+    }
   });
 
   it('ends the notification through the native module', () => {

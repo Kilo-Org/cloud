@@ -94,7 +94,17 @@ class ActiveAgentsLiveUpdateModule : Module() {
     // `DurableWrites.durable` logs a failure instead of letting it become an
     // unhandled rejection. The queue is the receivers' too: a card write from a
     // broadcast lands in the same one order as a write from here.
-    AsyncFunction("start") { card: LiveUpdateCard, channelId: String, alerting: Boolean, promotion: Boolean, needsInput: Boolean? ->
+    // Expo Modules requires the caller to supply every declared argument, so
+    // the original four-argument entry points stay for older JS bundles and
+    // fall back to the channel-id kind marker. Newer JS bundles feature-detect
+    // the explicit-flag variants below.
+    AsyncFunction("start") { card: LiveUpdateCard, channelId: String, alerting: Boolean, promotion: Boolean ->
+      DurableWrites.durable {
+        post(card, channelId, alerting, promotion, 0, null)
+      }
+    }.runOnQueue(moduleQueue)
+
+    AsyncFunction("startWithNeedsInput") { card: LiveUpdateCard, channelId: String, alerting: Boolean, promotion: Boolean, needsInput: Boolean ->
       DurableWrites.durable {
         post(card, channelId, alerting, promotion, 0, needsInput)
       }
@@ -104,7 +114,13 @@ class ActiveAgentsLiveUpdateModule : Module() {
     // flag. The flag is redundant on this path: `post` gates promotion on
     // `PromotionGate.capable(context)` itself, which is the value the JS side
     // passes.
-    AsyncFunction("update") { card: LiveUpdateCard, channelId: String, alerting: Boolean, timeoutMs: Double, needsInput: Boolean? ->
+    AsyncFunction("update") { card: LiveUpdateCard, channelId: String, alerting: Boolean, timeoutMs: Double ->
+      DurableWrites.durable {
+        post(card, channelId, alerting, PromotionGate.capable(context), timeoutMs.toLong(), null)
+      }
+    }.runOnQueue(moduleQueue)
+
+    AsyncFunction("updateWithNeedsInput") { card: LiveUpdateCard, channelId: String, alerting: Boolean, timeoutMs: Double, needsInput: Boolean ->
       DurableWrites.durable {
         post(card, channelId, alerting, PromotionGate.capable(context), timeoutMs.toLong(), needsInput)
       }

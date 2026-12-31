@@ -120,7 +120,9 @@ describe('ActiveAgentsLiveUpdate native bridge arity', () => {
       'isPromotionCapable',
       'isDeviceLocked',
       'start',
+      'startWithNeedsInput',
       'update',
+      'updateWithNeedsInput',
       'end',
       'setWidgetSnapshot',
       'setWidgetSnapshotWithRedraw',
@@ -138,7 +140,9 @@ describe('ActiveAgentsLiveUpdate native bridge arity', () => {
 
   it('passes exactly the arguments the native Function declares', () => {
     expect(bridgedArity('start')).toBe(declaredArity('start'));
+    expect(bridgedArity('startWithNeedsInput')).toBe(declaredArity('startWithNeedsInput'));
     expect(bridgedArity('update')).toBe(declaredArity('update'));
+    expect(bridgedArity('updateWithNeedsInput')).toBe(declaredArity('updateWithNeedsInput'));
     expect(bridgedArity('setWidgetSnapshot')).toBe(declaredArity('setWidgetSnapshot'));
     expect(bridgedArity('setWidgetSnapshotWithRedraw')).toBe(
       declaredArity('setWidgetSnapshotWithRedraw')
@@ -146,19 +150,26 @@ describe('ActiveAgentsLiveUpdate native bridge arity', () => {
     expect(declaredArity('setWidgetSnapshotWithRedraw')).toBe(3);
   });
 
-  it('passes the explicit needs-input flag alongside the legacy channel-id fallback', () => {
+  it('keeps the four-argument entry points and adds feature-detected explicit-flag variants', () => {
     for (const name of ['start', 'update']) {
-      const block = registration(name);
-      expect(block, `${name} must accept the optional needs-input flag`).toMatch(
-        /needsInput: Boolean\? ->/
+      expect(declaredArity(name), `${name} must keep its legacy arity`).toBe(4);
+      expect(registration(name), `${name} must not require an extra argument`).not.toContain(
+        'needsInput: Boolean'
       );
+    }
+    for (const name of ['startWithNeedsInput', 'updateWithNeedsInput']) {
+      expect(declaredArity(name), `${name} must take the explicit flag`).toBe(5);
+      expect(registration(name), `${name} must accept the flag`).toMatch(/needsInput: Boolean ->/);
+      expect(bridgedArity(name), `${name} must match the bridge`).toBe(5);
     }
     expect(MODULE_SOURCE).toContain('needsInput ?: (channelId == NEEDS_INPUT_CHANNEL_ID)');
     expect(SINK_SOURCE).toContain("const needsInput = kind === 'needs-input'");
+    expect(BRIDGE_SOURCE).toMatch(/nativeModule\?\.startWithNeedsInput !== undefined/);
+    expect(BRIDGE_SOURCE).toMatch(/nativeModule\?\.updateWithNeedsInput !== undefined/);
     expect(BRIDGE_SOURCE).toMatch(
-      /nativeModule\?\.start\([^)]*isPromotionCapable\(\), needsInput \?\? null\)/
+      /nativeModule\?\.start\(card, channelId, alerting, isPromotionCapable\(\)\)/
     );
-    expect(BRIDGE_SOURCE).toMatch(/nativeModule\?\.update\([^)]*timeoutMs, needsInput \?\? null\)/);
+    expect(BRIDGE_SOURCE).toMatch(/nativeModule\?\.update\(card, channelId, alerting, timeoutMs\)/);
   });
 
   it('exposes the device-lock read synchronously with no arguments', () => {

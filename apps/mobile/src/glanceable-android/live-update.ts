@@ -51,15 +51,27 @@ type LiveUpdateNativeModule = {
     card: LiveUpdateCard,
     channelId: AndroidNotificationChannelId,
     alerting: boolean,
+    promotion: boolean
+  ): void;
+  startWithNeedsInput?(
+    card: LiveUpdateCard,
+    channelId: AndroidNotificationChannelId,
+    alerting: boolean,
     promotion: boolean,
-    needsInput?: boolean | null
+    needsInput: boolean
   ): void;
   update(
     card: LiveUpdateCard,
     channelId: AndroidNotificationChannelId,
     alerting: boolean,
+    timeoutMs: number
+  ): void;
+  updateWithNeedsInput?(
+    card: LiveUpdateCard,
+    channelId: AndroidNotificationChannelId,
+    alerting: boolean,
     timeoutMs: number,
-    needsInput?: boolean | null
+    needsInput: boolean
   ): void;
   end(): void;
   setWidgetSnapshot(snapshot: string, expiresAt: number): void;
@@ -153,7 +165,14 @@ export function start(
   alerting: boolean,
   needsInput?: boolean
 ): void {
-  nativeModule?.start(card, channelId, alerting, isPromotionCapable(), needsInput ?? null);
+  // The original four-argument native entry point stays for older builds;
+  // newer builds expose the explicit-flag variant. An omitted flag keeps the
+  // legacy channel-id inference.
+  if (needsInput !== undefined && nativeModule?.startWithNeedsInput !== undefined) {
+    nativeModule.startWithNeedsInput(card, channelId, alerting, isPromotionCapable(), needsInput);
+    return;
+  }
+  nativeModule?.start(card, channelId, alerting, isPromotionCapable());
 }
 
 // eslint-disable-next-line max-params -- the card, its kind's channel and alert, its native terminal timeout, and its kind's needs-input decision
@@ -166,7 +185,11 @@ export function update(
 ): void {
   // The native `update` carries the terminal timeout instead of the promotion
   // flag; it reads the promotion gate from its own `isPromotionCapable()`.
-  nativeModule?.update(card, channelId, alerting, timeoutMs, needsInput ?? null);
+  if (needsInput !== undefined && nativeModule?.updateWithNeedsInput !== undefined) {
+    nativeModule.updateWithNeedsInput(card, channelId, alerting, timeoutMs, needsInput);
+    return;
+  }
+  nativeModule?.update(card, channelId, alerting, timeoutMs);
 }
 
 export function end(): void {

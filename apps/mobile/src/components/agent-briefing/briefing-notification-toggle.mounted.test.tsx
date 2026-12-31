@@ -28,6 +28,7 @@ type MutationOptions = {
 
 const mutate = vi.hoisted(() => vi.fn());
 const toastError = vi.hoisted(() => vi.fn());
+const announceForAccessibility = vi.hoisted(() => vi.fn());
 const preferencesRead = vi.hoisted(() => ({ isError: false, refetch: vi.fn() }));
 const push = vi.hoisted(() => vi.fn());
 const mutationState = vi.hoisted(() => ({ options: undefined as MutationOptions | undefined }));
@@ -91,13 +92,18 @@ beforeEach(() => {
   queryClient.setQueryData.mockReset();
   queryClient.invalidateQueries.mockReset();
   toastError.mockReset();
+  announceForAccessibility.mockReset();
   mutationState.options = undefined;
 });
 afterEach(() => {
   network.offline = false;
 });
 
-vi.mock('react-native', () => ({ View: 'View', ActivityIndicator: 'ActivityIndicator' }));
+vi.mock('react-native', () => ({
+  View: 'View',
+  ActivityIndicator: 'ActivityIndicator',
+  AccessibilityInfo: { announceForAccessibility },
+}));
 vi.mock('expo-router', () => ({ useRouter: () => ({ push }) }));
 vi.mock('react-i18next', () => ({
   useTranslation: () => ({
@@ -438,7 +444,8 @@ it('rolls back and invalidates cached preferences when saving fails', async () =
   options.onSettled?.(undefined, new Error('save failed'), context);
 
   expect(queryClient.setQueryData).toHaveBeenCalledWith(PREFERENCES_KEY, preferencesState.base);
-  expect(toastError).toHaveBeenCalledWith('common.couldNotSaveSetting');
+  expect(toastError).toHaveBeenCalledWith('common.couldNotSaveSetting', undefined);
+  expect(announceForAccessibility).toHaveBeenCalledWith('common.couldNotSaveSetting');
   expect(queryClient.invalidateQueries).toHaveBeenCalledTimes(1);
   expect(queryClient.invalidateQueries).toHaveBeenCalledWith({ queryKey: PREFERENCES_KEY });
 

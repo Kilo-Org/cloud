@@ -13,8 +13,15 @@ const MAX_GH_BUFFER = 64 * 1024 * 1024;
 export const WORKFLOW_RUNS_JQ =
   '{workflow_runs: [.workflow_runs[] | {head_branch, event, status, conclusion, head_sha, created_at}]}';
 export const CHECK_RUNS_JQ =
-  '{check_runs: [.check_runs[] | {name, status, conclusion, app: {id: .app.id}, pull_requests: (.pull_requests // []), check_suite_id: (.check_suite.id // null)}]}';
+  '{check_runs: [.check_runs[] | {name, status, conclusion, app: {id: .app.id}, pull_requests, check_suite_id: (.check_suite.id // null)}]}';
 export const CHECK_SUITE_JQ = '{id, head_branch}';
+
+export function isTrustedMainSuiteBranch(headBranch) {
+  return (
+    headBranch === 'main' ||
+    (typeof headBranch === 'string' && headBranch.startsWith('gh-readonly-queue/main/'))
+  );
+}
 
 export function parseArgs(argv = process.argv.slice(2), env = process.env) {
   const options = {
@@ -87,15 +94,13 @@ export function parseArgs(argv = process.argv.slice(2), env = process.env) {
 
 function isTrustedNativeCheckRun(run, checkName) {
   if (run === null || typeof run !== 'object') return false;
-  const noPullRequests = Array.isArray(run.pull_requests)
-    ? run.pull_requests.length === 0
-    : run.pull_request_count === 0;
   return (
     run.name === checkName &&
     run.status === 'completed' &&
     run.conclusion === 'success' &&
     run.app?.id === KWF_PUBLISHER_APP_ID &&
-    noPullRequests
+    Array.isArray(run.pull_requests) &&
+    run.pull_requests.length === 0
   );
 }
 
@@ -127,7 +132,7 @@ function hasTrustedMainPushCheckRun(response, { repo, checkName, ghApi }) {
     const suiteId = checkSuiteIdForRun(run);
     if (suiteId === null) continue;
     const suite = parseCheckSuite(ghApi(checkSuitePath(repo, suiteId)), suiteId);
-    if (suite.head_branch === 'main') return true;
+    if (isTrustedMainSuiteBranch(suite.head_branch)) return true;
   }
   return false;
 }

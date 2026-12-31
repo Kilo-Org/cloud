@@ -13,6 +13,7 @@ import {
   WORKFLOW_RUNS_JQ,
   findLatestGreenMainSha,
   hasTrustedNativeCheckSuccess,
+  isTrustedMainSuiteBranch,
   parseArgs,
 } from './find-green-main-sha.mjs';
 
@@ -174,10 +175,7 @@ test('rejects Check Runs that are not completed successful kwf/ci runs', () => {
 test('rejects trusted-app Check Runs associated with pull requests', () => {
   const newer = sha(3);
   const legacy = sha(1);
-  const cases = [
-    checkRun({ pull_requests: [{ id: 77, number: 12, head: { ref: 'feat/foo' } }] }),
-    checkRun({ pull_requests: undefined, pull_request_count: 1 }),
-  ];
+  const cases = [checkRun({ pull_requests: [{ id: 77, number: 12, head: { ref: 'feat/foo' } }] })];
   for (const run of cases) {
     const ghApi = fakeGh({
       workflowRuns: [legacyRun(legacy)],
@@ -209,10 +207,46 @@ test('rejects trusted-app Check Runs associated with pull requests', () => {
   }
 });
 
+test('accepts a Check Suite from the main merge queue branch', () => {
+  const newer = sha(3);
+  const legacy = sha(1);
+  const mergeQueueBranch =
+    'gh-readonly-queue/main/pr-27126-4b6437480e6913f3be28afbd0e1a0d299cde74f5';
+  for (const head_branch of ['main', mergeQueueBranch]) {
+    const ghApi = fakeGh({
+      workflowRuns: [legacyRun(legacy)],
+      checkRunsBySha: { [newer]: [checkRun()] },
+      checkSuitesById: { 1001: { id: 1001, head_branch } },
+    });
+    const result = findLatestGreenMainSha(
+      { repo: REPO, workflow: 'ci.yml', ancestor: 'HEAD', checkName: 'kwf/ci' },
+      { ghApi, isAncestor: () => true, listCommits: () => [newer, legacy] }
+    );
+    assert.equal(result, newer, `${head_branch} must validate its main commit`);
+    assert.equal(
+      ghApi.calls.filter(path => path.endsWith('/check-suites/1001')).length,
+      1,
+      'the matching Check Run must have its Check Suite provenance read'
+    );
+  }
+  assert.equal(isTrustedMainSuiteBranch('main'), true);
+  assert.equal(isTrustedMainSuiteBranch(mergeQueueBranch), true);
+  for (const head_branch of [
+    'gh-readonly-queue/other/pr-1',
+    'feat/main',
+    'gh-readonly-queue/main',
+    '',
+    null,
+    undefined,
+  ]) {
+    assert.equal(isTrustedMainSuiteBranch(head_branch), false, `${head_branch} must be rejected`);
+  }
+});
+
 test('rejects trusted-app Check Runs whose Check Suite is not on main', () => {
   const newer = sha(3);
   const legacy = sha(1);
-  for (const head_branch of ['feat/foo', null]) {
+  for (const head_branch of ['feat/foo', 'feat/main', 'gh-readonly-queue/other/pr-1', null]) {
     const ghApi = fakeGh({
       workflowRuns: [legacyRun(legacy)],
       checkRunsBySha: { [newer]: [checkRun()] },
@@ -267,6 +301,21 @@ test('rejects trusted-app Check Runs whose Check Suite is not on main', () => {
     false,
     'a missing check_suite_id makes no Check Suite lookup'
   );
+});
+
+test('rejects missing or null pull_requests and ignores pull_request_count', () => {
+  for (const run of [
+    checkRun({ pull_requests: undefined }),
+    checkRun({ pull_requests: undefined, pull_request_count: 0 }),
+    checkRun({ pull_requests: null }),
+    checkRun({ pull_requests: null, pull_request_count: 0 }),
+  ]) {
+    assert.equal(
+      hasTrustedNativeCheckSuccess({ check_runs: [run] }, 'kwf/ci'),
+      false,
+      'pull_requests must be an explicit empty array'
+    );
+  }
 });
 
 test('fails closed when the Check Suite lookup fails or is malformed', () => {
@@ -558,17 +607,12 @@ test('hasTrustedNativeCheckSuccess checks the exact name, state, and app id', ()
     checkRun({ conclusion: 'cancelled' }),
     checkRun({ name: 'kwf/kilo-app-ci' }),
     checkRun({ pull_requests: [{ id: 1, number: 2 }] }),
-    checkRun({ pull_requests: undefined, pull_request_count: 1 }),
+    checkRun({ pull_requests: null }),
+    checkRun({ pull_requests: undefined }),
+    checkRun({ pull_requests: undefined, pull_request_count: 0 }),
   ]) {
     assert.equal(hasTrustedNativeCheckSuccess({ check_runs: [run] }, 'kwf/ci'), false);
   }
-  assert.equal(
-    hasTrustedNativeCheckSuccess(
-      { check_runs: [checkRun({ pull_requests: undefined, pull_request_count: 0 })] },
-      'kwf/ci'
-    ),
-    true
-  );
   assert.throws(() => hasTrustedNativeCheckSuccess({}, 'kwf/ci'), /Invalid check-runs response/);
 });
 
@@ -688,6 +732,7 @@ test('the exported jq filters project raw workflow-run and check-run payloads', 
           owner: { login: 'Kilo-Org' },
         },
         check_suite: { id: 1001 },
+        pull_requests: [],
         output: { title: 'ok', summary: 'ok' },
       },
       {
@@ -737,7 +782,7 @@ test('the exported jq filters project raw workflow-run and check-run payloads', 
         status: 'completed',
         conclusion: 'success',
         app: { id: null },
-        pull_requests: [],
+        pull_requests: null,
         check_suite_id: null,
       },
     ],

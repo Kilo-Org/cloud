@@ -2,6 +2,7 @@
 import { SESSION_CARD_FINISHED_DISMISS_MS } from '@kilocode/app-shared/glanceable-agents-snapshot';
 import {
   buildSessionLiveActivityContentState,
+  canFollowSession,
   isFinishedSessionCardStatus,
   SESSION_LIVE_ACTIVITY_CONTENT_STATE_FIELDS,
   type SessionLiveActivityContentState,
@@ -258,9 +259,11 @@ export function followSession(
     statusSinceFallback: at,
   });
   if (
-    !isLiveKind(content.statusKind) ||
-    !getLiveActivityEnabled() ||
-    !getNotificationPermissionGranted()
+    !canFollowSession(row, {
+      liveActivityEnabled: getLiveActivityEnabled(),
+      notificationPermissionGranted: getNotificationPermissionGranted(),
+      systemAllowed: true,
+    })
   ) {
     return 'refused';
   }

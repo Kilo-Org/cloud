@@ -52,7 +52,7 @@ import { useTRPC } from '@/lib/trpc';
 import { cn } from '@/lib/utils';
 import { type CreditPurchaseWait, useCreditNativeIap } from './credit-native-iap-owner';
 import { CreditUnresolvedPurchaseNotice } from './credit-unresolved-purchase-notice';
-import { CreditExpiryNote } from './credit-expiry-note';
+import { CreditsNoteSlot } from './credits-note-slot';
 
 /**
  * The room the scroller keeps at its end for the floating purchase error.
@@ -81,13 +81,6 @@ const PURCHASE_ERROR_ICON_SIZE = 16;
  * cap, and it scales with the system font size.
  */
 const BALANCE_AMOUNT_LINE_HEIGHT = 28.2;
-const EXPIRY_LINE_HEIGHT = 14.1;
-const EXPIRY_CAPTION_LINES = 2;
-
-/** The caption's floor at a font scale: a raised scale fits fewer characters per line. */
-function expiryCaptionFloor(fontScale: number): number {
-  return Math.ceil(EXPIRY_CAPTION_LINES * fontScale) * EXPIRY_LINE_HEIGHT * fontScale;
-}
 
 /** Reserved pack-row space while the store connects, so rows never jump in. */
 const PACK_SKELETON_ROWS = 4;
@@ -318,26 +311,6 @@ export function CreditPurchaseScreen() {
     );
   };
 
-  const renderExpirySlot = () => {
-    // Every state paints one caption: the sentence, the "no expiring credits"
-    // line the Profile credits card also shows, "expiry unavailable" when the
-    // read fails, or the skeleton. A longer locale wraps the caption and grows
-    // the card instead of truncating it.
-    if (creditSummaryQuery.isError) {
-      return <Text variant="caption">{t('credits.expiryUnavailable')}</Text>;
-    }
-    if (creditSummaryQuery.isPending) {
-      return <Skeleton className="h-3 w-40 max-w-full rounded" />;
-    }
-    return (
-      <CreditExpiryNote
-        creditBlocks={creditSummaryQuery.data.expiringCreditGroups}
-        hiddenAmount={hideBalanceAmount ? HIDDEN_BALANCE : undefined}
-        emptyMessage={t('credits.noExpiringCredits')}
-      />
-    );
-  };
-
   return (
     <View className={cn('flex-1', surfaceClass)} testID="credit-purchase-screen">
       {/* The route is a modal (an iOS page sheet), so its header is the sheet
@@ -379,19 +352,26 @@ export function CreditPurchaseScreen() {
               >
                 {renderBalanceValue()}
               </View>
-              <View
+              {/* The slot paints text only and holds nothing to press, so it
+                  stays out of touch dispatch: it is the card's later sibling
+                  under the amount, and a view that takes a point back would
+                  swallow the failed read's retry target wherever the two
+                  overlap. */}
+              <CreditsNoteSlot
                 className="justify-center"
-                // The slot paints text only and holds nothing to press, so it
-                // stays out of touch dispatch: it is the card's later sibling
-                // under the amount, and a view that takes a point back would
-                // swallow the failed read's retry target wherever the two
-                // overlap.
                 pointerEvents="none"
-                style={{ minHeight: expiryCaptionFloor(fontScale) }}
-                testID="credit-expiry-slot"
-              >
-                {renderExpirySlot()}
-              </View>
+                slotTestID="credit-expiry-slot"
+                failed={creditSummaryQuery.isError}
+                pending={creditSummaryQuery.isPending}
+                creditBlocks={
+                  creditSummaryQuery.isSuccess
+                    ? creditSummaryQuery.data.expiringCreditGroups
+                    : undefined
+                }
+                hiddenAmount={hideBalanceAmount ? HIDDEN_BALANCE : undefined}
+                emptyMessage={t('credits.noExpiringCredits')}
+                fontScale={fontScale}
+              />
             </Card>
           </Section>
 

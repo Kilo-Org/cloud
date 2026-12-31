@@ -6753,6 +6753,36 @@
           "method": "btree",
           "with": {}
         },
+        "idx_cli_sessions_forked_from": {
+          "name": "idx_cli_sessions_forked_from",
+          "columns": [
+            {
+              "expression": "forked_from",
+              "isExpression": false,
+              "asc": true,
+              "nulls": "last"
+            }
+          ],
+          "isUnique": false,
+          "concurrently": false,
+          "method": "btree",
+          "with": {}
+        },
+        "idx_cli_sessions_parent_session_id": {
+          "name": "idx_cli_sessions_parent_session_id",
+          "columns": [
+            {
+              "expression": "parent_session_id",
+              "isExpression": false,
+              "asc": true,
+              "nulls": "last"
+            }
+          ],
+          "isUnique": false,
+          "concurrently": false,
+          "method": "btree",
+          "with": {}
+        },
         "IDX_cli_sessions_user_org_updated": {
           "name": "IDX_cli_sessions_user_org_updated",
           "columns": [
@@ -6804,36 +6834,6 @@
           ],
           "isUnique": false,
           "concurrently": true,
-          "method": "btree",
-          "with": {}
-        },
-        "idx_cli_sessions_forked_from": {
-          "name": "idx_cli_sessions_forked_from",
-          "columns": [
-            {
-              "expression": "forked_from",
-              "isExpression": false,
-              "asc": true,
-              "nulls": "last"
-            }
-          ],
-          "isUnique": false,
-          "concurrently": false,
-          "method": "btree",
-          "with": {}
-        },
-        "idx_cli_sessions_parent_session_id": {
-          "name": "idx_cli_sessions_parent_session_id",
-          "columns": [
-            {
-              "expression": "parent_session_id",
-              "isExpression": false,
-              "asc": true,
-              "nulls": "last"
-            }
-          ],
-          "isUnique": false,
-          "concurrently": false,
           "method": "btree",
           "with": {}
         }
@@ -7495,60 +7495,6 @@
           "method": "btree",
           "with": {}
         },
-        "IDX_cli_sessions_v2_user_org_updated": {
-          "name": "IDX_cli_sessions_v2_user_org_updated",
-          "columns": [
-            {
-              "expression": "kilo_user_id",
-              "isExpression": false,
-              "asc": true,
-              "nulls": "last"
-            },
-            {
-              "expression": "organization_id",
-              "isExpression": false,
-              "asc": true,
-              "nulls": "last"
-            },
-            {
-              "expression": "updated_at",
-              "isExpression": false,
-              "asc": false,
-              "nulls": "first"
-            }
-          ],
-          "isUnique": false,
-          "concurrently": true,
-          "method": "btree",
-          "with": {}
-        },
-        "IDX_cli_sessions_v2_user_org_created": {
-          "name": "IDX_cli_sessions_v2_user_org_created",
-          "columns": [
-            {
-              "expression": "kilo_user_id",
-              "isExpression": false,
-              "asc": true,
-              "nulls": "last"
-            },
-            {
-              "expression": "organization_id",
-              "isExpression": false,
-              "asc": true,
-              "nulls": "last"
-            },
-            {
-              "expression": "created_at",
-              "isExpression": false,
-              "asc": false,
-              "nulls": "first"
-            }
-          ],
-          "isUnique": false,
-          "concurrently": true,
-          "method": "btree",
-          "with": {}
-        },
         "IDX_cli_sessions_v2_user_session": {
           "name": "IDX_cli_sessions_v2_user_session",
           "columns": [
@@ -8015,6 +7961,60 @@
           "method": "btree",
           "with": {}
         },
+        "IDX_cli_sessions_v2_user_org_updated": {
+          "name": "IDX_cli_sessions_v2_user_org_updated",
+          "columns": [
+            {
+              "expression": "kilo_user_id",
+              "isExpression": false,
+              "asc": true,
+              "nulls": "last"
+            },
+            {
+              "expression": "organization_id",
+              "isExpression": false,
+              "asc": true,
+              "nulls": "last"
+            },
+            {
+              "expression": "updated_at",
+              "isExpression": false,
+              "asc": false,
+              "nulls": "first"
+            }
+          ],
+          "isUnique": false,
+          "concurrently": true,
+          "method": "btree",
+          "with": {}
+        },
+        "IDX_cli_sessions_v2_user_org_created": {
+          "name": "IDX_cli_sessions_v2_user_org_created",
+          "columns": [
+            {
+              "expression": "kilo_user_id",
+              "isExpression": false,
+              "asc": true,
+              "nulls": "last"
+            },
+            {
+              "expression": "organization_id",
+              "isExpression": false,
+              "asc": true,
+              "nulls": "last"
+            },
+            {
+              "expression": "created_at",
+              "isExpression": false,
+              "asc": false,
+              "nulls": "first"
+            }
+          ],
+          "isUnique": false,
+          "concurrently": true,
+          "method": "btree",
+          "with": {}
+        },
         "IDX_cli_sessions_v2_worktree_owner_org_pr_refresh": {
           "name": "IDX_cli_sessions_v2_worktree_owner_org_pr_refresh",
           "columns": [
@@ -8044,8 +8044,8 @@
             },
             {
               "expression": "updated_at",
-              "isExpression": false,
               "asc": false,
+              "isExpression": false,
               "nulls": "first"
             },
             {
@@ -9054,28 +9054,6 @@
           "method": "btree",
           "with": {}
         },
-        "idx_cloud_agent_code_reviews_user_created_at": {
-          "name": "idx_cloud_agent_code_reviews_user_created_at",
-          "columns": [
-            {
-              "expression": "owned_by_user_id",
-              "isExpression": false,
-              "asc": true,
-              "nulls": "last"
-            },
-            {
-              "expression": "created_at",
-              "isExpression": false,
-              "asc": false,
-              "nulls": "first"
-            }
-          ],
-          "isUnique": false,
-          "where": "\"cloud_agent_code_reviews\".\"owned_by_user_id\" IS NOT NULL",
-          "concurrently": true,
-          "method": "btree",
-          "with": {}
-        },
         "idx_cloud_agent_code_reviews_org_platform_status": {
           "name": "idx_cloud_agent_code_reviews_org_platform_status",
           "columns": [
@@ -9100,6 +9078,28 @@
           ],
           "isUnique": false,
           "where": "\"cloud_agent_code_reviews\".\"owned_by_organization_id\" IS NOT NULL",
+          "concurrently": true,
+          "method": "btree",
+          "with": {}
+        },
+        "idx_cloud_agent_code_reviews_user_created_at": {
+          "name": "idx_cloud_agent_code_reviews_user_created_at",
+          "columns": [
+            {
+              "expression": "owned_by_user_id",
+              "isExpression": false,
+              "asc": true,
+              "nulls": "last"
+            },
+            {
+              "expression": "created_at",
+              "isExpression": false,
+              "asc": false,
+              "nulls": "first"
+            }
+          ],
+          "isUnique": false,
+          "where": "\"cloud_agent_code_reviews\".\"owned_by_user_id\" IS NOT NULL",
           "concurrently": true,
           "method": "btree",
           "with": {}
@@ -11446,8 +11446,8 @@
             },
             {
               "expression": "coalesce(\"queued_at\", \"terminal_at\") DESC",
-              "asc": true,
               "isExpression": true,
+              "asc": true,
               "nulls": "last"
             }
           ],
@@ -16730,11 +16730,96 @@
         }
       },
       "indexes": {
+        "IDX_credit_transactions_category_free_created": {
+          "name": "IDX_credit_transactions_category_free_created",
+          "columns": [
+            {
+              "expression": "credit_category",
+              "isExpression": false,
+              "asc": true,
+              "nulls": "last"
+            },
+            {
+              "expression": "created_at",
+              "isExpression": false,
+              "asc": false,
+              "nulls": "first"
+            }
+          ],
+          "isUnique": false,
+          "where": "\"credit_transactions\".\"is_free\" = true",
+          "concurrently": true,
+          "method": "btree",
+          "with": {}
+        },
+        "IDX_credit_transactions_category_stats_cover": {
+          "name": "IDX_credit_transactions_category_stats_cover",
+          "columns": [
+            {
+              "expression": "credit_category",
+              "isExpression": false,
+              "asc": true,
+              "nulls": "last"
+            },
+            {
+              "expression": "kilo_user_id",
+              "isExpression": false,
+              "asc": true,
+              "nulls": "last"
+            },
+            {
+              "expression": "created_at",
+              "isExpression": false,
+              "asc": true,
+              "nulls": "last"
+            },
+            {
+              "expression": "amount_microdollars",
+              "isExpression": false,
+              "asc": true,
+              "nulls": "last"
+            }
+          ],
+          "isUnique": false,
+          "concurrently": true,
+          "method": "btree",
+          "with": {}
+        },
+        "IDX_credit_transactions_coinbase_credit_block_id": {
+          "name": "IDX_credit_transactions_coinbase_credit_block_id",
+          "columns": [
+            {
+              "expression": "coinbase_credit_block_id",
+              "isExpression": false,
+              "asc": true,
+              "nulls": "last"
+            }
+          ],
+          "isUnique": true,
+          "concurrently": false,
+          "method": "btree",
+          "with": {}
+        },
         "IDX_credit_transactions_created_at": {
           "name": "IDX_credit_transactions_created_at",
           "columns": [
             {
               "expression": "created_at",
+              "isExpression": false,
+              "asc": true,
+              "nulls": "last"
+            }
+          ],
+          "isUnique": false,
+          "concurrently": false,
+          "method": "btree",
+          "with": {}
+        },
+        "IDX_credit_transactions_credit_category": {
+          "name": "IDX_credit_transactions_credit_category",
+          "columns": [
+            {
+              "expression": "credit_category",
               "isExpression": false,
               "asc": true,
               "nulls": "last"
@@ -16775,83 +16860,36 @@
           "method": "btree",
           "with": {}
         },
-        "IDX_credit_transactions_credit_category": {
-          "name": "IDX_credit_transactions_credit_category",
-          "columns": [
-            {
-              "expression": "credit_category",
-              "isExpression": false,
-              "asc": true,
-              "nulls": "last"
-            }
-          ],
-          "isUnique": false,
-          "concurrently": false,
-          "method": "btree",
-          "with": {}
-        },
-        "IDX_credit_transactions_stripe_payment_id": {
-          "name": "IDX_credit_transactions_stripe_payment_id",
-          "columns": [
-            {
-              "expression": "stripe_payment_id",
-              "isExpression": false,
-              "asc": true,
-              "nulls": "last"
-            }
-          ],
-          "isUnique": true,
-          "concurrently": false,
-          "method": "btree",
-          "with": {}
-        },
-        "IDX_credit_transactions_original_transaction_id": {
-          "name": "IDX_credit_transactions_original_transaction_id",
-          "columns": [
-            {
-              "expression": "original_transaction_id",
-              "isExpression": false,
-              "asc": true,
-              "nulls": "last"
-            }
-          ],
-          "isUnique": true,
-          "concurrently": false,
-          "method": "btree",
-          "with": {}
-        },
-        "IDX_credit_transactions_coinbase_credit_block_id": {
-          "name": "IDX_credit_transactions_coinbase_credit_block_id",
-          "columns": [
-            {
-              "expression": "coinbase_credit_block_id",
-              "isExpression": false,
-              "asc": true,
-              "nulls": "last"
-            }
-          ],
-          "isUnique": true,
-          "concurrently": false,
-          "method": "btree",
-          "with": {}
-        },
-        "IDX_credit_transactions_organization_id": {
-          "name": "IDX_credit_transactions_organization_id",
+        "IDX_credit_transactions_org_created_id_desc": {
+          "name": "IDX_credit_transactions_org_created_id_desc",
           "columns": [
             {
               "expression": "organization_id",
               "isExpression": false,
               "asc": true,
               "nulls": "last"
+            },
+            {
+              "expression": "created_at",
+              "isExpression": false,
+              "asc": false,
+              "nulls": "first"
+            },
+            {
+              "expression": "id",
+              "isExpression": false,
+              "asc": false,
+              "nulls": "first"
             }
           ],
           "isUnique": false,
-          "concurrently": false,
+          "where": "\"credit_transactions\".\"organization_id\" IS NOT NULL",
+          "concurrently": true,
           "method": "btree",
           "with": {}
         },
-        "IDX_credit_transactions_org_visible_created_id": {
-          "name": "IDX_credit_transactions_org_visible_created_id",
+        "IDX_credit_transactions_org_negative_created": {
+          "name": "IDX_credit_transactions_org_negative_created",
           "columns": [
             {
               "expression": "organization_id",
@@ -16864,81 +16902,48 @@
               "isExpression": false,
               "asc": true,
               "nulls": "last"
-            },
-            {
-              "expression": "id",
-              "isExpression": false,
-              "asc": true,
-              "nulls": "last"
             }
           ],
           "isUnique": false,
-          "where": "\"credit_transactions\".\"organization_id\" IS NOT NULL AND (\"credit_transactions\".\"credit_category\" IS NULL OR \"credit_transactions\".\"credit_category\" NOT LIKE 'kpo:consumption:%')",
-          "concurrently": true,
-          "method": "btree",
-          "with": {}
-        },
-        "IDX_credit_transactions_source_transaction_id": {
-          "name": "IDX_credit_transactions_source_transaction_id",
-          "columns": [
-            {
-              "expression": "source_transaction_id",
-              "isExpression": false,
-              "asc": true,
-              "nulls": "last"
-            }
-          ],
-          "isUnique": false,
-          "concurrently": true,
-          "method": "btree",
-          "with": {}
-        },
-        "IDX_credit_transactions_unique_category": {
-          "name": "IDX_credit_transactions_unique_category",
-          "columns": [
-            {
-              "expression": "kilo_user_id",
-              "isExpression": false,
-              "asc": true,
-              "nulls": "last"
-            },
-            {
-              "expression": "credit_category",
-              "isExpression": false,
-              "asc": true,
-              "nulls": "last"
-            }
-          ],
-          "isUnique": true,
-          "where": "\"credit_transactions\".\"check_category_uniqueness\" = TRUE",
+          "where": "\"credit_transactions\".\"amount_microdollars\" < 0 AND \"credit_transactions\".\"organization_id\" IS NOT NULL",
           "concurrently": false,
           "method": "btree",
           "with": {}
         },
-        "IDX_credit_transactions_user_refund_principal": {
-          "name": "IDX_credit_transactions_user_refund_principal",
+        "IDX_credit_transactions_org_paid_positive": {
+          "name": "IDX_credit_transactions_org_paid_positive",
           "columns": [
             {
-              "expression": "kilo_user_id",
-              "isExpression": false,
-              "asc": true,
-              "nulls": "last"
-            },
-            {
-              "expression": "created_at",
-              "isExpression": false,
-              "asc": true,
-              "nulls": "last"
-            },
-            {
-              "expression": "id",
+              "expression": "organization_id",
               "isExpression": false,
               "asc": true,
               "nulls": "last"
             }
           ],
           "isUnique": false,
-          "where": "\"credit_transactions\".\"organization_id\" IS NULL AND \"credit_transactions\".\"refund_principal_microdollars\" IS NOT NULL",
+          "where": "\"credit_transactions\".\"organization_id\" IS NOT NULL AND \"credit_transactions\".\"is_free\" = false AND \"credit_transactions\".\"amount_microdollars\" > 0",
+          "concurrently": true,
+          "method": "btree",
+          "with": {}
+        },
+        "IDX_credit_transactions_org_positive_expiry": {
+          "name": "IDX_credit_transactions_org_positive_expiry",
+          "columns": [
+            {
+              "expression": "organization_id",
+              "isExpression": false,
+              "asc": true,
+              "nulls": "last"
+            },
+            {
+              "expression": "expiry_date",
+              "isExpression": false,
+              "asc": true,
+              "nulls": "last"
+            }
+          ],
+          "isUnique": false,
+          "where": "\"credit_transactions\".\"organization_id\" IS NOT NULL AND \"credit_transactions\".\"amount_microdollars\" > 0",
           "concurrently": true,
           "method": "btree",
           "with": {}
@@ -16971,6 +16976,138 @@
           "method": "btree",
           "with": {}
         },
+        "IDX_credit_transactions_org_visible_created_id": {
+          "name": "IDX_credit_transactions_org_visible_created_id",
+          "columns": [
+            {
+              "expression": "organization_id",
+              "isExpression": false,
+              "asc": true,
+              "nulls": "last"
+            },
+            {
+              "expression": "created_at",
+              "isExpression": false,
+              "asc": true,
+              "nulls": "last"
+            },
+            {
+              "expression": "id",
+              "isExpression": false,
+              "asc": true,
+              "nulls": "last"
+            }
+          ],
+          "isUnique": false,
+          "where": "\"credit_transactions\".\"organization_id\" IS NOT NULL AND (\"credit_transactions\".\"credit_category\" IS NULL OR \"credit_transactions\".\"credit_category\" NOT LIKE 'kpo:consumption:%')",
+          "concurrently": true,
+          "method": "btree",
+          "with": {}
+        },
+        "IDX_credit_transactions_organization_id": {
+          "name": "IDX_credit_transactions_organization_id",
+          "columns": [
+            {
+              "expression": "organization_id",
+              "isExpression": false,
+              "asc": true,
+              "nulls": "last"
+            }
+          ],
+          "isUnique": false,
+          "concurrently": false,
+          "method": "btree",
+          "with": {}
+        },
+        "IDX_credit_transactions_original_transaction_id": {
+          "name": "IDX_credit_transactions_original_transaction_id",
+          "columns": [
+            {
+              "expression": "original_transaction_id",
+              "isExpression": false,
+              "asc": true,
+              "nulls": "last"
+            }
+          ],
+          "isUnique": true,
+          "concurrently": false,
+          "method": "btree",
+          "with": {}
+        },
+        "IDX_credit_transactions_source_transaction_id": {
+          "name": "IDX_credit_transactions_source_transaction_id",
+          "columns": [
+            {
+              "expression": "source_transaction_id",
+              "isExpression": false,
+              "asc": true,
+              "nulls": "last"
+            }
+          ],
+          "isUnique": false,
+          "concurrently": true,
+          "method": "btree",
+          "with": {}
+        },
+        "IDX_credit_transactions_stripe_payment_id": {
+          "name": "IDX_credit_transactions_stripe_payment_id",
+          "columns": [
+            {
+              "expression": "stripe_payment_id",
+              "isExpression": false,
+              "asc": true,
+              "nulls": "last"
+            }
+          ],
+          "isUnique": true,
+          "concurrently": false,
+          "method": "btree",
+          "with": {}
+        },
+        "IDX_credit_transactions_unique_category": {
+          "name": "IDX_credit_transactions_unique_category",
+          "columns": [
+            {
+              "expression": "kilo_user_id",
+              "isExpression": false,
+              "asc": true,
+              "nulls": "last"
+            },
+            {
+              "expression": "credit_category",
+              "isExpression": false,
+              "asc": true,
+              "nulls": "last"
+            }
+          ],
+          "isUnique": true,
+          "where": "\"credit_transactions\".\"check_category_uniqueness\" = TRUE",
+          "concurrently": false,
+          "method": "btree",
+          "with": {}
+        },
+        "IDX_credit_transactions_user_category": {
+          "name": "IDX_credit_transactions_user_category",
+          "columns": [
+            {
+              "expression": "kilo_user_id",
+              "isExpression": false,
+              "asc": true,
+              "nulls": "last"
+            },
+            {
+              "expression": "credit_category",
+              "isExpression": false,
+              "asc": true,
+              "nulls": "last"
+            }
+          ],
+          "isUnique": false,
+          "where": "\"credit_transactions\".\"credit_category\" IS NOT NULL",
+          "concurrently": true,
+          "method": "btree",
+          "with": {}
+        },
         "IDX_credit_transactions_user_kiloclaw_hosting_created": {
           "name": "IDX_credit_transactions_user_kiloclaw_hosting_created",
           "columns": [
@@ -16999,66 +17136,6 @@
           "method": "btree",
           "with": {}
         },
-        "IDX_credit_transactions_org_paid_positive": {
-          "name": "IDX_credit_transactions_org_paid_positive",
-          "columns": [
-            {
-              "expression": "organization_id",
-              "isExpression": false,
-              "asc": true,
-              "nulls": "last"
-            }
-          ],
-          "isUnique": false,
-          "where": "\"credit_transactions\".\"organization_id\" IS NOT NULL AND \"credit_transactions\".\"is_free\" = false AND \"credit_transactions\".\"amount_microdollars\" > 0",
-          "concurrently": true,
-          "method": "btree",
-          "with": {}
-        },
-        "IDX_credit_transactions_user_positive_expiry": {
-          "name": "IDX_credit_transactions_user_positive_expiry",
-          "columns": [
-            {
-              "expression": "kilo_user_id",
-              "isExpression": false,
-              "asc": true,
-              "nulls": "last"
-            },
-            {
-              "expression": "expiry_date",
-              "isExpression": false,
-              "asc": true,
-              "nulls": "last"
-            }
-          ],
-          "isUnique": false,
-          "where": "\"credit_transactions\".\"organization_id\" IS NULL AND \"credit_transactions\".\"amount_microdollars\" > 0",
-          "concurrently": true,
-          "method": "btree",
-          "with": {}
-        },
-        "IDX_credit_transactions_org_positive_expiry": {
-          "name": "IDX_credit_transactions_org_positive_expiry",
-          "columns": [
-            {
-              "expression": "organization_id",
-              "isExpression": false,
-              "asc": true,
-              "nulls": "last"
-            },
-            {
-              "expression": "expiry_date",
-              "isExpression": false,
-              "asc": true,
-              "nulls": "last"
-            }
-          ],
-          "isUnique": false,
-          "where": "\"credit_transactions\".\"organization_id\" IS NOT NULL AND \"credit_transactions\".\"amount_microdollars\" > 0",
-          "concurrently": true,
-          "method": "btree",
-          "with": {}
-        },
         "IDX_credit_transactions_user_negative_created": {
           "name": "IDX_credit_transactions_user_negative_created",
           "columns": [
@@ -17081,33 +17158,11 @@
           "method": "btree",
           "with": {}
         },
-        "IDX_credit_transactions_org_negative_created": {
-          "name": "IDX_credit_transactions_org_negative_created",
+        "IDX_credit_transactions_user_paid_positive_created_id": {
+          "name": "IDX_credit_transactions_user_paid_positive_created_id",
           "columns": [
             {
-              "expression": "organization_id",
-              "isExpression": false,
-              "asc": true,
-              "nulls": "last"
-            },
-            {
-              "expression": "created_at",
-              "isExpression": false,
-              "asc": true,
-              "nulls": "last"
-            }
-          ],
-          "isUnique": false,
-          "where": "\"credit_transactions\".\"amount_microdollars\" < 0 AND \"credit_transactions\".\"organization_id\" IS NOT NULL",
-          "concurrently": false,
-          "method": "btree",
-          "with": {}
-        },
-        "IDX_credit_transactions_category_free_created": {
-          "name": "IDX_credit_transactions_category_free_created",
-          "columns": [
-            {
-              "expression": "credit_category",
+              "expression": "kilo_user_id",
               "isExpression": false,
               "asc": true,
               "nulls": "last"
@@ -17116,39 +17171,17 @@
               "expression": "created_at",
               "isExpression": false,
               "asc": false,
-              "nulls": "first"
-            }
-          ],
-          "isUnique": false,
-          "where": "\"credit_transactions\".\"is_free\" = true",
-          "concurrently": true,
-          "method": "btree",
-          "with": {}
-        },
-        "IDX_credit_transactions_org_created_id_desc": {
-          "name": "IDX_credit_transactions_org_created_id_desc",
-          "columns": [
-            {
-              "expression": "organization_id",
-              "isExpression": false,
-              "asc": true,
               "nulls": "last"
-            },
-            {
-              "expression": "created_at",
-              "isExpression": false,
-              "asc": false,
-              "nulls": "first"
             },
             {
               "expression": "id",
               "isExpression": false,
               "asc": false,
-              "nulls": "first"
+              "nulls": "last"
             }
           ],
           "isUnique": false,
-          "where": "\"credit_transactions\".\"organization_id\" IS NOT NULL",
+          "where": "\"credit_transactions\".\"organization_id\" IS NULL AND \"credit_transactions\".\"is_free\" = false AND \"credit_transactions\".\"amount_microdollars\" > 0",
           "concurrently": true,
           "method": "btree",
           "with": {}
@@ -17215,8 +17248,8 @@
           "method": "btree",
           "with": {}
         },
-        "IDX_credit_transactions_user_category": {
-          "name": "IDX_credit_transactions_user_category",
+        "IDX_credit_transactions_user_positive_expiry": {
+          "name": "IDX_credit_transactions_user_positive_expiry",
           "columns": [
             {
               "expression": "kilo_user_id",
@@ -17225,20 +17258,20 @@
               "nulls": "last"
             },
             {
-              "expression": "credit_category",
+              "expression": "expiry_date",
               "isExpression": false,
               "asc": true,
               "nulls": "last"
             }
           ],
           "isUnique": false,
-          "where": "\"credit_transactions\".\"credit_category\" IS NOT NULL",
+          "where": "\"credit_transactions\".\"organization_id\" IS NULL AND \"credit_transactions\".\"amount_microdollars\" > 0",
           "concurrently": true,
           "method": "btree",
           "with": {}
         },
-        "IDX_credit_transactions_user_paid_positive_created_id": {
-          "name": "IDX_credit_transactions_user_paid_positive_created_id",
+        "IDX_credit_transactions_user_refund_principal": {
+          "name": "IDX_credit_transactions_user_refund_principal",
           "columns": [
             {
               "expression": "kilo_user_id",
@@ -17249,79 +17282,18 @@
             {
               "expression": "created_at",
               "isExpression": false,
-              "asc": false,
+              "asc": true,
               "nulls": "last"
             },
             {
               "expression": "id",
               "isExpression": false,
-              "asc": false,
-              "nulls": "last"
-            }
-          ],
-          "isUnique": false,
-          "where": "\"credit_transactions\".\"organization_id\" IS NULL AND \"credit_transactions\".\"is_free\" = false AND \"credit_transactions\".\"amount_microdollars\" > 0",
-          "concurrently": true,
-          "method": "btree",
-          "with": {}
-        },
-        "IDX_credit_transactions_category_stats_cover": {
-          "name": "IDX_credit_transactions_category_stats_cover",
-          "columns": [
-            {
-              "expression": "credit_category",
-              "isExpression": false,
-              "asc": true,
-              "nulls": "last"
-            },
-            {
-              "expression": "kilo_user_id",
-              "isExpression": false,
-              "asc": true,
-              "nulls": "last"
-            },
-            {
-              "expression": "created_at",
-              "isExpression": false,
-              "asc": true,
-              "nulls": "last"
-            },
-            {
-              "expression": "amount_microdollars",
-              "isExpression": false,
               "asc": true,
               "nulls": "last"
             }
           ],
           "isUnique": false,
-          "concurrently": true,
-          "method": "btree",
-          "with": {}
-        },
-        "IDX_credit_transactions_user_free_created_category": {
-          "name": "IDX_credit_transactions_user_free_created_category",
-          "columns": [
-            {
-              "expression": "kilo_user_id",
-              "isExpression": false,
-              "asc": true,
-              "nulls": "last"
-            },
-            {
-              "expression": "created_at",
-              "isExpression": false,
-              "asc": true,
-              "nulls": "last"
-            },
-            {
-              "expression": "credit_category",
-              "isExpression": false,
-              "asc": true,
-              "nulls": "last"
-            }
-          ],
-          "isUnique": false,
-          "where": "\"credit_transactions\".\"is_free\" = true",
+          "where": "\"credit_transactions\".\"organization_id\" IS NULL AND \"credit_transactions\".\"refund_principal_microdollars\" IS NOT NULL",
           "concurrently": true,
           "method": "btree",
           "with": {}
@@ -19164,70 +19136,6 @@
         }
       },
       "indexes": {
-        "UQ_external_side_effect_outbox_invitation_id": {
-          "name": "UQ_external_side_effect_outbox_invitation_id",
-          "columns": [
-            {
-              "expression": "invitation_id",
-              "isExpression": false,
-              "asc": true,
-              "nulls": "last"
-            }
-          ],
-          "isUnique": true,
-          "concurrently": false,
-          "method": "btree",
-          "with": {}
-        },
-        "IDX_external_side_effect_outbox_status_next_attempt_at": {
-          "name": "IDX_external_side_effect_outbox_status_next_attempt_at",
-          "columns": [
-            {
-              "expression": "status",
-              "isExpression": false,
-              "asc": true,
-              "nulls": "last"
-            },
-            {
-              "expression": "next_attempt_at",
-              "isExpression": false,
-              "asc": true,
-              "nulls": "last"
-            }
-          ],
-          "isUnique": false,
-          "concurrently": false,
-          "method": "btree",
-          "with": {}
-        },
-        "IDX_external_side_effect_outbox_pending_claim": {
-          "name": "IDX_external_side_effect_outbox_pending_claim",
-          "columns": [
-            {
-              "expression": "operation",
-              "isExpression": false,
-              "asc": true,
-              "nulls": "last"
-            },
-            {
-              "expression": "created_at",
-              "isExpression": false,
-              "asc": true,
-              "nulls": "last"
-            },
-            {
-              "expression": "id",
-              "isExpression": false,
-              "asc": true,
-              "nulls": "last"
-            }
-          ],
-          "isUnique": false,
-          "where": "\"external_side_effect_outbox\".\"status\" = 'pending'",
-          "concurrently": true,
-          "method": "btree",
-          "with": {}
-        },
         "IDX_external_side_effect_outbox_delivered_purge": {
           "name": "IDX_external_side_effect_outbox_delivered_purge",
           "columns": [
@@ -19244,11 +19152,11 @@
           "method": "btree",
           "with": {}
         },
-        "IDX_external_side_effect_outbox_failed_purge": {
-          "name": "IDX_external_side_effect_outbox_failed_purge",
+        "IDX_external_side_effect_outbox_failed_operation": {
+          "name": "IDX_external_side_effect_outbox_failed_operation",
           "columns": [
             {
-              "expression": "created_at",
+              "expression": "operation",
               "isExpression": false,
               "asc": true,
               "nulls": "last"
@@ -19260,11 +19168,11 @@
           "method": "btree",
           "with": {}
         },
-        "IDX_external_side_effect_outbox_failed_operation": {
-          "name": "IDX_external_side_effect_outbox_failed_operation",
+        "IDX_external_side_effect_outbox_failed_purge": {
+          "name": "IDX_external_side_effect_outbox_failed_purge",
           "columns": [
             {
-              "expression": "operation",
+              "expression": "created_at",
               "isExpression": false,
               "asc": true,
               "nulls": "last"
@@ -19317,6 +19225,70 @@
           "isUnique": false,
           "where": "\"external_side_effect_outbox\".\"operation\" = 'send_org_invite_email' AND \"external_side_effect_outbox\".\"status\" IN ('delivered', 'failed') AND (coalesce(\"external_side_effect_outbox\".\"payload\"->>'redacted', 'false') <> 'true' OR \"external_side_effect_outbox\".\"last_error\" IS NOT NULL)",
           "concurrently": true,
+          "method": "btree",
+          "with": {}
+        },
+        "IDX_external_side_effect_outbox_pending_claim": {
+          "name": "IDX_external_side_effect_outbox_pending_claim",
+          "columns": [
+            {
+              "expression": "operation",
+              "isExpression": false,
+              "asc": true,
+              "nulls": "last"
+            },
+            {
+              "expression": "created_at",
+              "isExpression": false,
+              "asc": true,
+              "nulls": "last"
+            },
+            {
+              "expression": "id",
+              "isExpression": false,
+              "asc": true,
+              "nulls": "last"
+            }
+          ],
+          "isUnique": false,
+          "where": "\"external_side_effect_outbox\".\"status\" = 'pending'",
+          "concurrently": true,
+          "method": "btree",
+          "with": {}
+        },
+        "IDX_external_side_effect_outbox_status_next_attempt_at": {
+          "name": "IDX_external_side_effect_outbox_status_next_attempt_at",
+          "columns": [
+            {
+              "expression": "status",
+              "isExpression": false,
+              "asc": true,
+              "nulls": "last"
+            },
+            {
+              "expression": "next_attempt_at",
+              "isExpression": false,
+              "asc": true,
+              "nulls": "last"
+            }
+          ],
+          "isUnique": false,
+          "concurrently": false,
+          "method": "btree",
+          "with": {}
+        },
+        "UQ_external_side_effect_outbox_invitation_id": {
+          "name": "UQ_external_side_effect_outbox_invitation_id",
+          "columns": [
+            {
+              "expression": "invitation_id",
+              "isExpression": false,
+              "asc": true,
+              "nulls": "last"
+            }
+          ],
+          "isUnique": true,
+          "concurrently": false,
           "method": "btree",
           "with": {}
         }
@@ -29900,28 +29872,6 @@
           "method": "btree",
           "with": {}
         },
-        "IDX_kilocode_users_next_credit_expiration_at_id": {
-          "name": "IDX_kilocode_users_next_credit_expiration_at_id",
-          "columns": [
-            {
-              "expression": "next_credit_expiration_at",
-              "isExpression": false,
-              "asc": true,
-              "nulls": "last"
-            },
-            {
-              "expression": "id",
-              "isExpression": false,
-              "asc": true,
-              "nulls": "last"
-            }
-          ],
-          "isUnique": false,
-          "where": "\"kilocode_users\".\"next_credit_expiration_at\" IS NOT NULL",
-          "concurrently": true,
-          "method": "btree",
-          "with": {}
-        },
         "IDX_kilocode_users_blocked_at": {
           "name": "IDX_kilocode_users_blocked_at",
           "columns": [
@@ -30143,28 +30093,6 @@
           "method": "btree",
           "with": {}
         },
-        "IDX_kilocode_users_active_non_admin_email_domain_email": {
-          "name": "IDX_kilocode_users_active_non_admin_email_domain_email",
-          "columns": [
-            {
-              "expression": "email_domain",
-              "isExpression": false,
-              "asc": true,
-              "nulls": "last"
-            },
-            {
-              "expression": "google_user_email",
-              "isExpression": false,
-              "asc": true,
-              "nulls": "last"
-            }
-          ],
-          "isUnique": false,
-          "where": "\"kilocode_users\".\"blocked_at\" IS NULL AND (\"kilocode_users\".\"blocked_reason\" IS NULL OR \"kilocode_users\".\"blocked_reason\" = '') AND \"kilocode_users\".\"is_admin\" = false",
-          "concurrently": true,
-          "method": "btree",
-          "with": {}
-        },
         "IDX_kilocode_users_stripe_customer_id": {
           "name": "IDX_kilocode_users_stripe_customer_id",
           "columns": [
@@ -30256,6 +30184,50 @@
           ],
           "isUnique": false,
           "where": "\"kilocode_users\".\"id\" LIKE 'bot-internal-%'",
+          "concurrently": true,
+          "method": "btree",
+          "with": {}
+        },
+        "IDX_kilocode_users_next_credit_expiration_at_id": {
+          "name": "IDX_kilocode_users_next_credit_expiration_at_id",
+          "columns": [
+            {
+              "expression": "next_credit_expiration_at",
+              "isExpression": false,
+              "asc": true,
+              "nulls": "last"
+            },
+            {
+              "expression": "id",
+              "isExpression": false,
+              "asc": true,
+              "nulls": "last"
+            }
+          ],
+          "isUnique": false,
+          "where": "\"kilocode_users\".\"next_credit_expiration_at\" IS NOT NULL",
+          "concurrently": true,
+          "method": "btree",
+          "with": {}
+        },
+        "IDX_kilocode_users_active_non_admin_email_domain_email": {
+          "name": "IDX_kilocode_users_active_non_admin_email_domain_email",
+          "columns": [
+            {
+              "expression": "email_domain",
+              "isExpression": false,
+              "asc": true,
+              "nulls": "last"
+            },
+            {
+              "expression": "google_user_email",
+              "isExpression": false,
+              "asc": true,
+              "nulls": "last"
+            }
+          ],
+          "isUnique": false,
+          "where": "\"kilocode_users\".\"blocked_at\" IS NULL AND (\"kilocode_users\".\"blocked_reason\" IS NULL OR \"kilocode_users\".\"blocked_reason\" = '') AND \"kilocode_users\".\"is_admin\" = false",
           "concurrently": true,
           "method": "btree",
           "with": {}
@@ -30614,8 +30586,8 @@
           "columns": [
             {
               "expression": "(case when strpos(lower(btrim(\"email\", chr(9) || chr(10) || chr(11) || chr(12) || chr(13) || chr(32))), '@') = 0 then lower(btrim(\"email\", chr(9) || chr(10) || chr(11) || chr(12) || chr(13) || chr(32))) when split_part(lower(btrim(\"email\", chr(9) || chr(10) || chr(11) || chr(12) || chr(13) || chr(32))), '@', -1) in ('gmail.com', 'googlemail.com') then regexp_replace((case when left(left(lower(btrim(\"email\", chr(9) || chr(10) || chr(11) || chr(12) || chr(13) || chr(32))), length(lower(btrim(\"email\", chr(9) || chr(10) || chr(11) || chr(12) || chr(13) || chr(32)))) - length(split_part(lower(btrim(\"email\", chr(9) || chr(10) || chr(11) || chr(12) || chr(13) || chr(32))), '@', -1)) - 1), 1) = '+' then left(lower(btrim(\"email\", chr(9) || chr(10) || chr(11) || chr(12) || chr(13) || chr(32))), length(lower(btrim(\"email\", chr(9) || chr(10) || chr(11) || chr(12) || chr(13) || chr(32)))) - length(split_part(lower(btrim(\"email\", chr(9) || chr(10) || chr(11) || chr(12) || chr(13) || chr(32))), '@', -1)) - 1) else split_part(left(lower(btrim(\"email\", chr(9) || chr(10) || chr(11) || chr(12) || chr(13) || chr(32))), length(lower(btrim(\"email\", chr(9) || chr(10) || chr(11) || chr(12) || chr(13) || chr(32)))) - length(split_part(lower(btrim(\"email\", chr(9) || chr(10) || chr(11) || chr(12) || chr(13) || chr(32))), '@', -1)) - 1), '+', 1) end), '^(\\.+)$|\\.', '\\1', 'g') || '@gmail.com' else (case when left(left(lower(btrim(\"email\", chr(9) || chr(10) || chr(11) || chr(12) || chr(13) || chr(32))), length(lower(btrim(\"email\", chr(9) || chr(10) || chr(11) || chr(12) || chr(13) || chr(32)))) - length(split_part(lower(btrim(\"email\", chr(9) || chr(10) || chr(11) || chr(12) || chr(13) || chr(32))), '@', -1)) - 1), 1) = '+' then left(lower(btrim(\"email\", chr(9) || chr(10) || chr(11) || chr(12) || chr(13) || chr(32))), length(lower(btrim(\"email\", chr(9) || chr(10) || chr(11) || chr(12) || chr(13) || chr(32)))) - length(split_part(lower(btrim(\"email\", chr(9) || chr(10) || chr(11) || chr(12) || chr(13) || chr(32))), '@', -1)) - 1) else split_part(left(lower(btrim(\"email\", chr(9) || chr(10) || chr(11) || chr(12) || chr(13) || chr(32))), length(lower(btrim(\"email\", chr(9) || chr(10) || chr(11) || chr(12) || chr(13) || chr(32)))) - length(split_part(lower(btrim(\"email\", chr(9) || chr(10) || chr(11) || chr(12) || chr(13) || chr(32))), '@', -1)) - 1), '+', 1) end) || '@' || split_part(lower(btrim(\"email\", chr(9) || chr(10) || chr(11) || chr(12) || chr(13) || chr(32))), '@', -1) end)",
-              "asc": true,
               "isExpression": true,
+              "asc": true,
               "nulls": "last"
             }
           ],
@@ -34734,21 +34706,9 @@
         }
       },
       "indexes": {
-        "IDX_org_mcp_connect_events_org_identity": {
-          "name": "IDX_org_mcp_connect_events_org_identity",
+        "IDX_org_mcp_connect_events_created_at": {
+          "name": "IDX_org_mcp_connect_events_created_at",
           "columns": [
-            {
-              "expression": "organization_id",
-              "isExpression": false,
-              "asc": true,
-              "nulls": "last"
-            },
-            {
-              "expression": "identity_key",
-              "isExpression": false,
-              "asc": true,
-              "nulls": "last"
-            },
             {
               "expression": "created_at",
               "isExpression": false,
@@ -34782,9 +34742,21 @@
           "method": "btree",
           "with": {}
         },
-        "IDX_org_mcp_connect_events_created_at": {
-          "name": "IDX_org_mcp_connect_events_created_at",
+        "IDX_org_mcp_connect_events_org_identity": {
+          "name": "IDX_org_mcp_connect_events_org_identity",
           "columns": [
+            {
+              "expression": "organization_id",
+              "isExpression": false,
+              "asc": true,
+              "nulls": "last"
+            },
+            {
+              "expression": "identity_key",
+              "isExpression": false,
+              "asc": true,
+              "nulls": "last"
+            },
             {
               "expression": "created_at",
               "isExpression": false,
@@ -34797,8 +34769,8 @@
           "method": "btree",
           "with": {}
         },
-        "IDX_org_mcp_connect_events_org_identity_decision_client_user": {
-          "name": "IDX_org_mcp_connect_events_org_identity_decision_client_user",
+        "IDX_org_mcp_connect_events_org_identity_dec_client_user_created": {
+          "name": "IDX_org_mcp_connect_events_org_identity_dec_client_user_created",
           "columns": [
             {
               "expression": "organization_id",
@@ -34826,6 +34798,12 @@
             },
             {
               "expression": "kilo_user_id",
+              "isExpression": false,
+              "asc": true,
+              "nulls": "last"
+            },
+            {
+              "expression": "created_at",
               "isExpression": false,
               "asc": true,
               "nulls": "last"
@@ -34875,8 +34853,8 @@
           "method": "btree",
           "with": {}
         },
-        "IDX_org_mcp_connect_events_org_identity_dec_client_user_created": {
-          "name": "IDX_org_mcp_connect_events_org_identity_dec_client_user_created",
+        "IDX_org_mcp_connect_events_org_identity_decision_client_user": {
+          "name": "IDX_org_mcp_connect_events_org_identity_decision_client_user",
           "columns": [
             {
               "expression": "organization_id",
@@ -34904,12 +34882,6 @@
             },
             {
               "expression": "kilo_user_id",
-              "isExpression": false,
-              "asc": true,
-              "nulls": "last"
-            },
-            {
-              "expression": "created_at",
               "isExpression": false,
               "asc": true,
               "nulls": "last"
@@ -36686,28 +36658,6 @@
           "method": "btree",
           "with": {}
         },
-        "IDX_organizations_next_credit_expiration_at_id": {
-          "name": "IDX_organizations_next_credit_expiration_at_id",
-          "columns": [
-            {
-              "expression": "next_credit_expiration_at",
-              "isExpression": false,
-              "asc": true,
-              "nulls": "last"
-            },
-            {
-              "expression": "id",
-              "isExpression": false,
-              "asc": true,
-              "nulls": "last"
-            }
-          ],
-          "isUnique": false,
-          "where": "\"organizations\".\"next_credit_expiration_at\" IS NOT NULL",
-          "concurrently": true,
-          "method": "btree",
-          "with": {}
-        },
         "UQ_organizations_live_sales_demo_per_owner": {
           "name": "UQ_organizations_live_sales_demo_per_owner",
           "columns": [
@@ -36721,22 +36671,6 @@
           "isUnique": true,
           "where": "(\"organizations\".\"settings\"->>'is_sales_demo')::boolean = true AND \"organizations\".\"deleted_at\" IS NULL",
           "concurrently": false,
-          "method": "btree",
-          "with": {}
-        },
-        "UQ_organizations_live_sales_demo_per_owner_v2": {
-          "name": "UQ_organizations_live_sales_demo_per_owner_v2",
-          "columns": [
-            {
-              "expression": "created_by_kilo_user_id",
-              "isExpression": false,
-              "asc": true,
-              "nulls": "last"
-            }
-          ],
-          "isUnique": true,
-          "where": "COALESCE(\"organizations\".\"settings\"->'is_sales_demo' = 'true'::jsonb, false) AND \"organizations\".\"deleted_at\" IS NULL",
-          "concurrently": true,
           "method": "btree",
           "with": {}
         },
@@ -36836,28 +36770,6 @@
           "method": "btree",
           "with": {}
         },
-        "IDX_organizations_active_oss_sponsorship_created_at_id": {
-          "name": "IDX_organizations_active_oss_sponsorship_created_at_id",
-          "columns": [
-            {
-              "expression": "created_at",
-              "isExpression": false,
-              "asc": false,
-              "nulls": "first"
-            },
-            {
-              "expression": "id",
-              "isExpression": false,
-              "asc": false,
-              "nulls": "first"
-            }
-          ],
-          "isUnique": false,
-          "where": "\"organizations\".\"settings\"->>'oss_sponsorship_tier' IS NOT NULL AND \"organizations\".\"deleted_at\" IS NULL",
-          "concurrently": true,
-          "method": "btree",
-          "with": {}
-        },
         "IDX_organizations_live_enterprise_id": {
           "name": "IDX_organizations_live_enterprise_id",
           "columns": [
@@ -36886,6 +36798,66 @@
           ],
           "isUnique": false,
           "where": "\"organizations\".\"deleted_at\" IS NULL",
+          "concurrently": true,
+          "method": "btree",
+          "with": {}
+        },
+        "IDX_organizations_next_credit_expiration_at_id": {
+          "name": "IDX_organizations_next_credit_expiration_at_id",
+          "columns": [
+            {
+              "expression": "next_credit_expiration_at",
+              "isExpression": false,
+              "asc": true,
+              "nulls": "last"
+            },
+            {
+              "expression": "id",
+              "isExpression": false,
+              "asc": true,
+              "nulls": "last"
+            }
+          ],
+          "isUnique": false,
+          "where": "\"organizations\".\"next_credit_expiration_at\" IS NOT NULL",
+          "concurrently": true,
+          "method": "btree",
+          "with": {}
+        },
+        "IDX_organizations_active_oss_sponsorship_created_at_id": {
+          "name": "IDX_organizations_active_oss_sponsorship_created_at_id",
+          "columns": [
+            {
+              "expression": "created_at",
+              "isExpression": false,
+              "asc": false,
+              "nulls": "first"
+            },
+            {
+              "expression": "id",
+              "isExpression": false,
+              "asc": false,
+              "nulls": "first"
+            }
+          ],
+          "isUnique": false,
+          "where": "\"organizations\".\"settings\"->>'oss_sponsorship_tier' IS NOT NULL AND \"organizations\".\"deleted_at\" IS NULL",
+          "concurrently": true,
+          "method": "btree",
+          "with": {}
+        },
+        "UQ_organizations_live_sales_demo_per_owner_v2": {
+          "name": "UQ_organizations_live_sales_demo_per_owner_v2",
+          "columns": [
+            {
+              "expression": "created_by_kilo_user_id",
+              "isExpression": false,
+              "asc": true,
+              "nulls": "last"
+            }
+          ],
+          "isUnique": true,
+          "where": "COALESCE(\"organizations\".\"settings\"->'is_sales_demo' = 'true'::jsonb, false) AND \"organizations\".\"deleted_at\" IS NULL",
           "concurrently": true,
           "method": "btree",
           "with": {}
@@ -48018,22 +47990,6 @@
           "concurrently": true,
           "method": "btree",
           "with": {}
-        },
-        "IDX_stripe_service_fee_assessments_settled_at": {
-          "name": "IDX_stripe_service_fee_assessments_settled_at",
-          "columns": [
-            {
-              "expression": "settled_at",
-              "isExpression": false,
-              "asc": true,
-              "nulls": "last"
-            }
-          ],
-          "isUnique": false,
-          "where": "\"stripe_service_fee_assessments\".\"settled_at\" IS NOT NULL",
-          "concurrently": true,
-          "method": "btree",
-          "with": {}
         }
       },
       "foreignKeys": {
@@ -51064,8 +51020,8 @@
           "columns": [
             {
               "expression": "lower(btrim(\"provider_account_id\"))",
-              "asc": true,
               "isExpression": true,
+              "asc": true,
               "nulls": "last"
             }
           ],
@@ -55966,6 +55922,94 @@
       "uniqueConstraints": {},
       "policies": {},
       "checkConstraints": {},
+      "isRLSEnabled": false
+    },
+    "public.impact_attribution_touch_markers": {
+      "name": "impact_attribution_touch_markers",
+      "schema": "",
+      "columns": {
+        "user_id": {
+          "name": "user_id",
+          "type": "text",
+          "primaryKey": false,
+          "notNull": true
+        },
+        "product": {
+          "name": "product",
+          "type": "text",
+          "primaryKey": false,
+          "notNull": true,
+          "default": "'kiloclaw'"
+        },
+        "first_touched_at": {
+          "name": "first_touched_at",
+          "type": "timestamp with time zone",
+          "primaryKey": false,
+          "notNull": true
+        },
+        "created_at": {
+          "name": "created_at",
+          "type": "timestamp with time zone",
+          "primaryKey": false,
+          "notNull": true,
+          "default": "now()"
+        }
+      },
+      "indexes": {
+        "IDX_impact_attribution_touch_markers_product_user_id": {
+          "name": "IDX_impact_attribution_touch_markers_product_user_id",
+          "columns": [
+            {
+              "expression": "product",
+              "isExpression": false,
+              "asc": true,
+              "nulls": "last"
+            },
+            {
+              "expression": "user_id",
+              "isExpression": false,
+              "asc": true,
+              "nulls": "last"
+            }
+          ],
+          "isUnique": false,
+          "concurrently": false,
+          "method": "btree",
+          "with": {}
+        }
+      },
+      "foreignKeys": {
+        "impact_attribution_touch_markers_user_id_kilocode_users_id_fk": {
+          "name": "impact_attribution_touch_markers_user_id_kilocode_users_id_fk",
+          "tableFrom": "impact_attribution_touch_markers",
+          "tableTo": "kilocode_users",
+          "columnsFrom": [
+            "user_id"
+          ],
+          "columnsTo": [
+            "id"
+          ],
+          "onDelete": "cascade",
+          "onUpdate": "cascade"
+        }
+      },
+      "compositePrimaryKeys": {
+        "impact_attribution_touch_markers_user_id_product_pk": {
+          "name": "impact_attribution_touch_markers_user_id_product_pk",
+          "columns": [
+            "user_id",
+            "product"
+          ]
+        }
+      },
+      "uniqueConstraints": {},
+      "policies": {},
+      "checkConstraints": {
+        "impact_attribution_touch_markers_product_check": {
+          "name": "impact_attribution_touch_markers_product_check",
+          "value": "\"impact_attribution_touch_markers\".\"product\" IN ('kiloclaw', 'kilo_pass')"
+        }
+      },
       "isRLSEnabled": false
     }
   },

@@ -2,6 +2,9 @@ import { createElement } from 'react';
 import { act, TestRenderer } from '@/test/renderer';
 import { beforeEach, describe, expect, it, vi } from 'vitest';
 
+import { useRootConsentGate } from '@/lib/hooks/use-root-consent-gate';
+import { RootConsentGateAcceptedContext } from '@/lib/root-consent-gate-context';
+
 import { TourAutoOpen } from './tour-auto-open';
 
 const routerPush = vi.hoisted(() => vi.fn());
@@ -112,10 +115,33 @@ vi.mock('@/lib/consent', () => ({
     consentGate.subscribe(listener),
 }));
 
+vi.mock('@/lib/telemetry/secure-store-events', () => ({
+  isKeychainInteractionRefused: () => false,
+}));
+
+vi.mock('@sentry/react-native', () => ({
+  captureException: vi.fn(),
+}));
+
+// TourAutoOpen consumes the root consent gate's accepted state through the
+// shared context; mount the real root hook as the provider so these cases
+// exercise its fenced read and subscription wiring.
+function ConsentHarness() {
+  const { consentChecked, needsConsent } = useRootConsentGate({
+    hasSession: Boolean(state.userId),
+    accountUserId: state.userId,
+  });
+  return createElement(
+    RootConsentGateAcceptedContext.Provider,
+    { value: consentChecked && !needsConsent },
+    createElement(TourAutoOpen)
+  );
+}
+
 function mountAutoOpen(): TestRenderer.ReactTestRenderer {
   const ref: { current: TestRenderer.ReactTestRenderer | undefined } = { current: undefined };
   act(() => {
-    ref.current = TestRenderer.create(createElement(TourAutoOpen));
+    ref.current = TestRenderer.create(createElement(ConsentHarness));
   });
   const renderer = ref.current;
   if (!renderer) {
@@ -128,7 +154,7 @@ function mountAutoOpen(): TestRenderer.ReactTestRenderer {
 // preserved, so this exercises "later renders must not re-open the tour".
 function rerender(renderer: TestRenderer.ReactTestRenderer) {
   act(() => {
-    renderer.update(createElement(TourAutoOpen));
+    renderer.update(createElement(ConsentHarness));
   });
 }
 

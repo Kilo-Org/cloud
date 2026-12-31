@@ -10,8 +10,8 @@
   },
   "movedHrefPrefixes": [
     {
-      "from": "/(app)/(tabs)/(3_profile)/security-agent/",
-      "to": "/(app)/security-agent/"
+      "from": "/(app)/(tabs)/(3_profile)/security-agent",
+      "to": "/(app)/security-agent"
     }
   ]
 }

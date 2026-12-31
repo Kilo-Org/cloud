@@ -29,10 +29,14 @@ export const FINDING_HREF_PREFIX = SYSTEM_SEARCH_FINDING_HREF_PREFIX;
  */
 const MOVED_HREF_PREFIXES = SYSTEM_SEARCH_MOVED_HREF_PREFIXES;
 
+function matchesSegmentPrefix(path: string, prefix: string): boolean {
+  return path === prefix || path.startsWith(`${prefix}/`) || path.startsWith(`${prefix}?`);
+}
+
 /** An indexed id at the route the app shows today. */
 export function canonicalSystemSearchId(id: string): string {
   for (const [from, to] of MOVED_HREF_PREFIXES) {
-    if (id.startsWith(from)) {
+    if (matchesSegmentPrefix(id, from)) {
       return `${to}${id.slice(from.length)}`;
     }
   }
@@ -80,6 +84,6 @@ export function isSystemSearchFamilyLink(url: string): boolean {
   // An id indexed before its family moved is still delivered at its old route.
   return (
     INDEXED_LINK_PREFIXES.some(prefix => path.startsWith(prefix)) ||
-    MOVED_HREF_PREFIXES.some(([from]) => `/${path}`.startsWith(from))
+    MOVED_HREF_PREFIXES.some(([from]) => matchesSegmentPrefix(`/${path}`, from))
   );
 }

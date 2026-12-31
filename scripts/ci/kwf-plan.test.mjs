@@ -444,14 +444,14 @@ const CASES = [
     event: 'push',
     forceFull: true,
     mutate: { 'packages/db/src/index.ts': 'export const db = 3;\n' },
-    catalog: ['catalog/main-publish'],
+    catalog: [],
     spot: plan => {
       const suites = normalizeSuites(plan);
       assert.equal(suites['kilo-app-ci'].obligations.length, MOBILE_IDENTITIES.length);
       assert.equal(suites['extension-ci'].obligations.length, EXTENSION_IDENTITIES.length);
       assert.equal(suites.ci.obligations.filter(id => id.startsWith('web-test/shard-')).length, 56);
-      assert.equal(suites['kilo-mcp-catalog'].disposition, 'unsupported');
-      assert.deepEqual(suites['kilo-mcp-catalog'].obligations, ['catalog/main-publish']);
+      assert.equal(suites['kilo-mcp-catalog'].disposition, 'not_applicable');
+      assert.deepEqual(suites['kilo-mcp-catalog'].obligations, []);
     },
   },
   {
@@ -1098,7 +1098,7 @@ test('GHA-delegated CI obligations stay on GHA without poisoning suite ci', () =
   }
 });
 
-test('extension-ci and kilo-mcp-catalog main publish stay unsupported', () => {
+test('extension-ci stays unsupported while kilo-mcp-catalog main publish is delegated to GHA', () => {
   const { dir, base, git } = fixture;
   const buildFor = ({ name, mutate, event, forceFull = false }) => {
     git(['reset', '--quiet', '--hard', base]);
@@ -1154,8 +1154,8 @@ test('extension-ci and kilo-mcp-catalog main publish stay unsupported', () => {
     });
     assert.deepEqual(validateNativePlan(mainPlan), { ok: true, problems: [] });
     const mainSuites = normalizeSuites(mainPlan);
-    assert.equal(mainSuites['kilo-mcp-catalog'].disposition, 'unsupported');
-    assert.deepEqual(mainSuites['kilo-mcp-catalog'].obligations, ['catalog/main-publish']);
+    assert.equal(mainSuites['kilo-mcp-catalog'].disposition, 'not_applicable');
+    assert.deepEqual(mainSuites['kilo-mcp-catalog'].obligations, []);
     assert.equal(mainSuites.ci.disposition, 'execute');
   } finally {
     git(['reset', '--quiet', '--hard', base]);

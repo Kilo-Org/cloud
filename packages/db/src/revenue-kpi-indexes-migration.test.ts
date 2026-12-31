@@ -14,10 +14,10 @@ import {
   readSnapshot,
 } from './__tests__/migration-test-helpers';
 
-const MIGRATION_TAG = '0661_revenue_kpi_indexes';
-const PREVIOUS_TAG = '0660_organizations_live_sales_demo_per_owner_v2';
-const PREVIOUS_ID = '00000000-0000-4000-8000-000000000660';
-const SNAPSHOT_ID = '00000000-0000-4000-8000-000000000661';
+const MIGRATION_TAG = '0663_revenue_kpi_indexes';
+const PREVIOUS_TAG = '0662_organization_audit_logs_org_created_index';
+const PREVIOUS_ID = '00000000-0000-4000-8000-000000000662';
+const SNAPSHOT_ID = '00000000-0000-4000-8000-000000000663';
 
 const USER_FREE_INDEX = 'IDX_credit_transactions_user_free_created_category';
 const USER_FREE_PREDICATE = '"credit_transactions"."is_free" = true';
@@ -90,7 +90,7 @@ describe('revenue KPI concurrent partial indexes migration', () => {
     const entry = journal.entries.find(candidate => candidate.tag === MIGRATION_TAG);
     expect(entry).toBeDefined();
     if (!entry) throw new Error('missing journal entry');
-    expect(entry.idx).toBe(661);
+    expect(entry.idx).toBe(663);
     const previous = journal.entries.find(candidate => candidate.idx === entry.idx - 1);
     if (!previous) throw new Error('missing previous journal entry');
     expect(previous.tag).toBe(PREVIOUS_TAG);

@@ -16,23 +16,36 @@ const FUNDED_NOTE_LINES = 2;
 
 type CreditsNoteSlotProps = Readonly<{
   /** The member amount's scope caption; null when the amount is the organization's own. */
-  readonly scope: ReactNode;
+  readonly scope?: ReactNode;
   /** The credits read failed, so no expiry can be named. */
   readonly failed: boolean;
-  /**
-   * The identity read failed while the organization's amount still paints from
-   * its membership row, so this slot carries the way back to the credits.
-   */
-  readonly retryable: boolean;
   /** The credits read has not answered yet. */
   readonly pending: boolean;
   /** Absent while the credits read is pending or failed, so no expiry is named. */
   readonly creditBlocks?: ComponentProps<typeof CreditExpiryNote>['creditBlocks'];
   readonly hiddenAmount: string | undefined;
   readonly emptyMessage: string;
-  readonly onRetry: () => void;
   readonly fontScale: number;
-}>;
+  /** The expiry slot's host frame, for callers that center it or keep it touch-transparent. */
+  readonly className?: string;
+  readonly pointerEvents?: ComponentProps<typeof View>['pointerEvents'];
+  readonly slotTestID?: string;
+}> &
+  (
+    | Readonly<{
+        /**
+         * The identity read failed while the organization's amount still paints
+         * from its membership row, so this slot carries the way back to the
+         * credits.
+         */
+        readonly retryable: boolean;
+        readonly onRetry: () => void;
+      }>
+    | Readonly<{
+        readonly retryable?: false;
+        readonly onRetry?: never;
+      }>
+  );
 
 /**
  * The note under the credits amount: the member's scope caption, then the
@@ -59,24 +72,24 @@ type CreditsNoteSlotProps = Readonly<{
  * the two-caption-line reserve holds it — the card does not grow when the
  * branch paints.
  */
-export function CreditsNoteSlot({
-  scope,
-  failed,
-  retryable,
-  pending,
-  creditBlocks,
-  hiddenAmount,
-  emptyMessage,
-  onRetry,
-  fontScale,
-}: CreditsNoteSlotProps) {
+export function CreditsNoteSlot(props: CreditsNoteSlotProps) {
+  const {
+    scope,
+    failed,
+    pending,
+    creditBlocks,
+    hiddenAmount,
+    emptyMessage,
+    fontScale,
+    className,
+    pointerEvents,
+    slotTestID = 'credits-expiry-slot',
+  } = props;
   const { t } = useTranslation();
   const noteLines = Math.ceil(FUNDED_NOTE_LINES * fontScale);
 
-  let failure: ReactNode = (
-    <Text className="text-xs text-muted-foreground">{t('credits.expiryUnavailable')}</Text>
-  );
-  if (retryable) {
+  let failure: ReactNode = <Text variant="caption">{t('credits.expiryUnavailable')}</Text>;
+  if (props.retryable) {
     failure = (
       // One `text-sm` line: the status is capped to a single line and the
       // action's 28 dp box cancels its own overflow with `-my-[7px]`, so the
@@ -93,7 +106,7 @@ export function CreditsNoteSlot({
           accessibilityRole="button"
           accessibilityLabel={t('common.retry')}
           accessibilityHint={t('credits.expiryUnavailable')}
-          onPress={onRetry}
+          onPress={props.onRetry}
           hitSlop={LINE_ACTION_HIT_SLOP}
           className={cn(
             LINE_ACTION_BOX_CLASS,
@@ -110,7 +123,9 @@ export function CreditsNoteSlot({
     <>
       {scope}
       <View
-        testID="credits-expiry-slot"
+        className={className}
+        pointerEvents={pointerEvents}
+        testID={slotTestID}
         style={{ minHeight: CAPTION_LINE_DP * fontScale * noteLines }}
       >
         {failed && failure}

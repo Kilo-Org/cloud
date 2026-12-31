@@ -4,6 +4,7 @@ import { join } from 'node:path';
 
 import { describe, expect, it } from 'vitest';
 
+import { GLANCEABLE_STATUS_KIND_RANK } from '@kilocode/app-shared/glanceable-agents-snapshot';
 import { SESSION_CARD_QUIET_AFTER_MS } from '@kilocode/notifications/schemas';
 
 import { i18n } from '@/i18n';
@@ -139,6 +140,10 @@ describe('withGlanceableCopy', () => {
 
   it('bakes the Live Activity Approve target from the shared constant', () => {
     expect(glanceableLayoutCopy().approveTarget).toBe(GLANCEABLE_APPROVE_TARGET);
+  });
+
+  it('bakes the canonical Live Activity status rank from the shared constant', () => {
+    expect(glanceableLayoutCopy().statusRank).toBe(GLANCEABLE_STATUS_KIND_RANK.join(','));
   });
 
   it('bakes the plan-progress and finished-in templates, not bare separators', () => {

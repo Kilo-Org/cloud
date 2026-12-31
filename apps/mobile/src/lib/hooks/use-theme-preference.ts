@@ -14,6 +14,11 @@ const store = createSecureStorePreference<ThemePreference>({
   serialize: value => value,
 });
 
+// Reconcile Appearance on every durable store emission, including failed-write reverts.
+store.subscribe(() => {
+  applyThemePreference(store.get());
+});
+
 export function colorSchemeForPreference(pref: ThemePreference): 'light' | 'dark' | null {
   if (pref === 'system') {
     return null;
@@ -21,11 +26,18 @@ export function colorSchemeForPreference(pref: ThemePreference): 'light' | 'dark
   return pref;
 }
 
-export function applyThemePreference(pref: ThemePreference): void {
+function applyThemePreference(pref: ThemePreference): void {
   // ColorSchemeName = 'light' | 'dark' | 'unspecified' — there is no null sentinel,
   // so the pure helper's `null` (meaning "follow the system") becomes 'unspecified'
   // at the Appearance boundary.
-  Appearance.setColorScheme(colorSchemeForPreference(pref) ?? 'unspecified');
+  applyColorScheme(colorSchemeForPreference(pref) ?? 'unspecified');
+}
+
+function applyColorScheme(scheme: 'light' | 'dark' | 'unspecified'): void {
+  // Partial test mocks may omit the method; production always provides it.
+  // Optional call only guards the absent method; failures inside it still surface.
+  const appearance = Appearance as Partial<typeof Appearance> | undefined;
+  appearance?.setColorScheme?.(scheme);
 }
 
 /** The stored theme preference for callers with no React tree (the settings registry). */

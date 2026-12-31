@@ -13,6 +13,7 @@ jest.mock('pg', () => {
 
 import { Pool } from 'pg';
 import { main } from './backfill-org-bot-keys-to-service-account';
+import { serviceAccountEmail, serviceAccountUserId } from '../../uts-contracts/src/bot-identities';
 
 const APP_URL = 'postgres://app.example/db';
 const UTS_URL = 'postgres://uts.example/db';
@@ -263,8 +264,26 @@ describe('backfill-org-bot-keys-to-service-account', () => {
     expect(userInsert).toBeDefined();
     expect(membershipInsert).toBeDefined();
     expect(accountInsert).toBeDefined();
+    const saId = accountInsert?.params?.[0];
+    expect(typeof saId).toBe('string');
     const botUserId = userInsert?.params?.[0];
     expect(typeof botUserId).toBe('string');
+    expect(botUserId).toBe(serviceAccountUserId(String(saId)));
+    const insertColumns = userInsert?.sql.match(/INSERT INTO kilocode_users \(([^)]+)\)/)?.[1];
+    expect(insertColumns?.split(',').map(column => column.trim())).toEqual([
+      'id',
+      'google_user_email',
+      'normalized_email',
+      'email_domain',
+      'google_user_name',
+      'google_user_image_url',
+      'is_bot',
+      'api_token_pepper',
+      'stripe_customer_id',
+      'openrouter_upstream_safety_identifier',
+      'openrouter_downstream_safety_identifier',
+      'vercel_downstream_safety_identifier',
+    ]);
     const lockQuery = appQueries.find(record => record.sql.includes('pg_advisory_xact_lock'));
     expect(lockQuery?.params).toEqual([`org_service_accounts:${ORG_ID.toLowerCase()}`]);
     expect(userInsert?.sql).toContain('openrouter_upstream_safety_identifier');
@@ -272,7 +291,12 @@ describe('backfill-org-bot-keys-to-service-account', () => {
     expect(userInsert?.sql).toContain('vercel_downstream_safety_identifier');
     expect(userInsert?.sql).toContain('email_domain');
     expect(userInsert?.params).toHaveLength(12);
+    const expectedEmail = serviceAccountEmail(String(saId));
+    expect(userInsert?.params?.[1]).toBe(expectedEmail);
+    expect(userInsert?.params?.[2]).toBe(expectedEmail);
     expect(userInsert?.params?.[3]).toBe('kilocode.internal');
+    expect(userInsert?.params?.[4]).toBe('Default Service Account');
+    expect(userInsert?.params?.[5]).toBe('');
     expect(userInsert?.params?.[6]).toBe(true);
     expect(userInsert?.params?.[7]).toEqual(expect.any(String));
     expect(userInsert?.params?.[8]).toBe(`bot_stripe_${String(botUserId)}`);

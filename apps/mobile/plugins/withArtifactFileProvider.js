@@ -41,15 +41,15 @@ const {
 // its items declare no writing, deleting or renaming capability, so nothing
 // here adds a write phase or a write capability.
 const TARGET_NAME = 'ArtifactsFileProvider';
-const BUNDLE_IDENTIFIER = 'com.kilocode.kiloapp.ArtifactsFileProvider';
 const IOS_APP_CONTRACT = require('./ios-app-contract.json');
+const BUNDLE_IDENTIFIER = `${IOS_APP_CONTRACT.bundleIdentifier}.${TARGET_NAME}`;
 const ARTIFACT_MIRROR_CONTRACT = require('./artifact-mirror-contract.json');
 // The group the app already carries (expo-widgets' withAppGroupEntitlements) and
 // the one `src/lib/artifacts/artifact-mirror-paths.ts` mirrors into.
 const APP_GROUP_IDENTIFIER = IOS_APP_CONTRACT.appGroupIdentifier;
 const FILE_PROVIDER_TESTING_MODE_ENTITLEMENT = IOS_APP_CONTRACT.fileProviderTestingModeEntitlement;
 const FILE_PROVIDER_TESTING_INFO_PLIST_KEY = IOS_APP_CONTRACT.fileProviderTestingInfoPlistKey;
-const isProductionBuild = process.env.EAS_BUILD_PROFILE === 'production';
+const isProductionBuild = config => config.extra?.isProductionBuild === true;
 const unquote = value => String(value ?? '').replaceAll('"', '');
 
 const SOURCE_DIRECTORY = path.join(__dirname, '..', 'targets', TARGET_NAME);
@@ -128,7 +128,7 @@ function withFileProviderSourceFiles(config) {
       const entitlementsPath = path.join(targetDirectory, `${TARGET_NAME}.entitlements`);
       const entitlements = plist.parse(fs.readFileSync(entitlementsPath, 'utf8'));
       entitlements['com.apple.security.application-groups'] = [APP_GROUP_IDENTIFIER];
-      if (isProductionBuild) {
+      if (isProductionBuild(config)) {
         delete entitlements[FILE_PROVIDER_TESTING_MODE_ENTITLEMENT];
       } else {
         entitlements[FILE_PROVIDER_TESTING_MODE_ENTITLEMENT] = true;
@@ -141,7 +141,7 @@ function withFileProviderSourceFiles(config) {
         ...(info.NSExtension ?? {}),
         NSExtensionFileProviderDocumentGroup: APP_GROUP_IDENTIFIER,
       };
-      if (isProductionBuild) {
+      if (isProductionBuild(config)) {
         delete info[FILE_PROVIDER_TESTING_INFO_PLIST_KEY];
       }
       fs.writeFileSync(infoPath, plist.build(info));
@@ -289,7 +289,7 @@ function withFileProviderEasConfig(config) {
                   bundleIdentifier: BUNDLE_IDENTIFIER,
                   entitlements: {
                     'com.apple.security.application-groups': [APP_GROUP_IDENTIFIER],
-                    ...(isProductionBuild
+                    ...(isProductionBuild(config)
                       ? {}
                       : {
                           // Dev-only: pairs with the domain's testingModes so

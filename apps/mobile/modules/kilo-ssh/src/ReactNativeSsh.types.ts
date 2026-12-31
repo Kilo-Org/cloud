@@ -1,3 +1,4 @@
+import { type ForwardConfig } from './forward';
 import { SSH_ERROR_CODES } from './ssh-error-codes';
 
 /**
@@ -218,46 +219,21 @@ export type SshEvents = {
 
 /** The record shapes the native module exchanges; the public API maps to them. */
 export type NativeAuth =
-  | { type: 'password'; password: string }
-  | { type: 'key'; privateKeyOpenssh: string; passphrase: string | null }
-  | { type: 'keyboardInteractive' };
+  | Extract<SshAuth, { type: 'password' }>
+  | (Omit<Extract<SshAuth, { type: 'key' }>, 'passphrase'> & { passphrase: string | null })
+  | Extract<SshAuth, { type: 'keyboardInteractive' }>;
 
-export type NativeConnectConfig = {
-  /**
-   * The JavaScript session this connection belongs to. The registry keeps it, so
-   * a runtime that starts after a reload adopts the row the open screen names
-   * instead of minting a second id for one connection.
-   */
-  appSessionId: string;
-  attemptId: string;
-  host: string;
-  port: number;
-  username: string;
+export type NativeConnectConfig = Required<Omit<ConnectOptions, 'auth'>> & {
   auth: NativeAuth;
-  connectTimeoutMs: number;
-  keepaliveIntervalS: number;
 };
 
-export type NativeExecOutput = {
-  stdout: string;
-  stderr: string;
-  exitStatus: number | null;
-};
+export type NativeExecOutput = ExecOutput;
 
-export type NativeShellOptions = {
-  term: string;
-  cols: number;
-  rows: number;
-};
+export type NativeShellOptions = Required<ShellOptions>;
 
 export type NativeParsedKey = ParsedKey;
 
-export type NativeForwardConfig = {
-  bindHost: string;
-  bindPort: number;
-  destHost: string;
-  destPort: number;
-};
+export type NativeForwardConfig = Required<ForwardConfig>;
 
 export type NativeForwardStart = {
   forwardId: string;

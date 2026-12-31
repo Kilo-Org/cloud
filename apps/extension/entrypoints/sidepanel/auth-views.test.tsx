@@ -529,6 +529,13 @@ describe('SignedInView Agents panel mounting', () => {
       expect(screen.queryByRole('button', { name: 'History' })).not.toBeNull();
     });
     expect(state.fetchedTokens).toStrictEqual([]);
+    // Drain any pending notification timer before capturing the render baseline.
+    await act(async () => {
+      // eslint-disable-next-line promise/avoid-new -- flush notification timers before capture
+      await new Promise<void>(resolve => {
+        setTimeout(resolve, 0);
+      });
+    });
     const historyButton = screen.getByRole('button', { name: 'History' });
     const { headerRenders } = state;
     const chatRenders = state.chatVisible.length;

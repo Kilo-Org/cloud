@@ -1,15 +1,8 @@
-import { type Href, Stack, useLocalSearchParams } from 'expo-router';
+import { type Href, Stack } from 'expo-router';
 
 import { InvalidRouteState } from '@/components/invalid-route-state';
 import { PrReviewScreen } from '@/components/pr-review/pr-review-screen';
-import { parseProviderPrRoute, providerPrTriple } from '@/lib/pr-review/provider-pr-ref';
-import { parseParam } from '@/lib/route-params';
-
-type Params = {
-  platform: string;
-  identity: string[];
-  instance?: string;
-};
+import { providerPrTriple, useProviderPrScopeOrNull } from '@/lib/pr-review/provider-pr-ref';
 
 /**
  * The provider PR/MR detail screen. The layout above already validated the
@@ -18,18 +11,13 @@ type Params = {
  * are keyed on, while its queries follow the ref from the scope.
  */
 export default function ProviderPrReviewIndexRoute() {
-  const params = useLocalSearchParams<Params>();
-  const ref = parseProviderPrRoute({
-    platform: parseParam(params.platform) ?? '',
-    identity: params.identity,
-    instance: params.instance,
-  });
+  const scope = useProviderPrScopeOrNull();
 
-  if (!ref) {
+  if (!scope) {
     return <InvalidRouteState backTo={'/(app)/pr-review' as Href} />;
   }
 
-  const { owner, repo, number } = providerPrTriple(ref);
+  const { owner, repo, number } = providerPrTriple(scope.ref);
 
   return (
     <>

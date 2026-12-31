@@ -3,6 +3,7 @@ import { beforeEach, describe, expect, it, vi } from 'vitest';
 import { act, type ReactTestRenderer, TestRenderer } from '@/test/renderer';
 
 import { useProviderPrSheetRoute } from './provider-pr-sheet-route';
+import { type ProviderPrScope, ProviderPrScopeProvider } from './provider-pr-ref';
 
 const route = vi.hoisted((): { segments: string[] } => ({ segments: [] }));
 
@@ -17,15 +18,22 @@ type ResolvedRoute = ReturnType<typeof useProviderPrSheetRoute>;
 const PROVIDER_SEGMENTS = ['(app)', 'pr-review', '[platform]', '[...identity]', 'merge'];
 const GITHUB_SEGMENTS = ['(app)', 'pr-review', '[owner]', '[repo]', '[number]', 'merge'];
 
-function resolveOnce(params: RouteParams): ResolvedRoute {
+function resolveOnce(params: RouteParams, scope?: ProviderPrScope): ResolvedRoute {
   const routes: ResolvedRoute[] = [];
   function Probe() {
     routes.push(useProviderPrSheetRoute(params));
     return null;
   }
+  const element = scope ? (
+    <ProviderPrScopeProvider value={scope}>
+      <Probe />
+    </ProviderPrScopeProvider>
+  ) : (
+    <Probe />
+  );
   let renderer: ReactTestRenderer | null = null;
   act(() => {
-    renderer = TestRenderer.create(<Probe />);
+    renderer = TestRenderer.create(element);
   });
   act(() => {
     renderer?.unmount();
@@ -112,6 +120,42 @@ describe('provider sheet route shape', () => {
       number: '42',
     });
     expect(provider.eyebrow).toBe('ws/repo#7');
+  });
+
+  it('derives the sheet identity from the mounted provider scope instead of local params', () => {
+    route.segments = PROVIDER_SEGMENTS;
+    const resolved = resolveOnce(
+      {
+        platform: 'gitlab',
+        identity: ['spoofed', 'project', '99'],
+        owner: 'wrong',
+        repo: 'wrong',
+        number: '99',
+        instance: 'https://wrong.example.com',
+      },
+      {
+        ref: {
+          platform: 'gitlab',
+          projectPath: 'group/sub/repo',
+          mrIid: 12,
+          instanceHint: 'https://gitlab.example.com',
+        },
+        organizationId: 'org-1',
+      }
+    );
+    expect(resolved.providerRef).toEqual({
+      platform: 'gitlab',
+      projectPath: 'group/sub/repo',
+      mrIid: 12,
+      instanceHint: 'https://gitlab.example.com',
+    });
+    expect(resolved.providerTriple).toEqual({ owner: 'group/sub', repo: 'repo', number: 12 });
+    expect(resolved.owner).toBe('group/sub');
+    expect(resolved.repo).toBe('repo');
+    expect(resolved.number).toBe(12);
+    expect(resolved.identityValid).toBe(true);
+    expect(resolved.eyebrow).toBe('group/sub/repo!12');
+    expect(resolved.scopeFallback).toEqual({ owner: 'group/sub', repo: 'repo', number: 12 });
   });
 
   it('keeps the resolved route stable across renders with a fresh catch-all identity array', () => {

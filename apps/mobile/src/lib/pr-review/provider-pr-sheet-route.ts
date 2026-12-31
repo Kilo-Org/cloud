@@ -18,6 +18,7 @@ import {
   providerPrTriple,
   type ProviderPrTriple,
   useProviderPrScope,
+  useProviderPrScopeOrNull,
 } from '@/lib/pr-review/provider-pr-ref';
 import { parseParam, parsePositiveIntParam } from '@/lib/route-params';
 import { useTRPC } from '@/lib/trpc';
@@ -56,13 +57,16 @@ type ResolvedProviderPrSheetRoute = {
  * of painting an invalid `/#` label.
  */
 function resolveProviderPrSheetRoute(
-  params: ProviderPrSheetRouteParams
+  params: ProviderPrSheetRouteParams,
+  scopeRef: ProviderPrRef | null = null
 ): ResolvedProviderPrSheetRoute {
-  const providerRef = parseProviderPrRoute({
-    platform: params.platform,
-    identity: params.identity,
-    instance: params.instance,
-  });
+  const providerRef =
+    scopeRef ??
+    parseProviderPrRoute({
+      platform: params.platform,
+      identity: params.identity,
+      instance: params.instance,
+    });
   const providerTriple = providerRef ? providerPrTriple(providerRef) : null;
   const owner = providerTriple ? providerTriple.owner : (parseParam(params.owner) ?? '');
   const repo = providerTriple ? providerTriple.repo : (parseParam(params.repo) ?? '');
@@ -129,6 +133,7 @@ export function useProviderPrSheetRoute(
 ): ResolvedProviderPrSheetRoute {
   const segments = useSegments();
   const shape = sheetRouteShape(segments);
+  const scopeRef = useProviderPrScopeOrNull()?.ref ?? null;
   // The provider route's catch-all `identity` is a fresh array every render;
   // the joined string is the stable dependency, and splitting it back is
   // lossless because the route builder percent-encodes any `/` in a segment.
@@ -137,22 +142,34 @@ export function useProviderPrSheetRoute(
     : (parseParam(params.identity) ?? '');
   return useMemo(
     () =>
-      resolveProviderPrSheetRoute({
-        // A GitHub sheet must ignore crafted provider query params (and a
-        // provider sheet its GitHub counterparts) so a query string can never
-        // override the identity the route path names.
-        ...(shape === 'provider'
-          ? {}
-          : { owner: params.owner, repo: params.repo, number: params.number }),
-        ...(shape === 'github'
-          ? {}
-          : {
-              platform: params.platform,
-              identity: identity === '' ? [] : identity.split('/'),
-              instance: params.instance,
-            }),
-      }),
-    [shape, identity, params.platform, params.instance, params.owner, params.repo, params.number]
+      resolveProviderPrSheetRoute(
+        {
+          // A GitHub sheet must ignore crafted provider query params (and a
+          // provider sheet its GitHub counterparts) so a query string can never
+          // override the identity the route path names.
+          ...(shape === 'provider'
+            ? {}
+            : { owner: params.owner, repo: params.repo, number: params.number }),
+          ...(shape === 'github'
+            ? {}
+            : {
+                platform: params.platform,
+                identity: identity === '' ? [] : identity.split('/'),
+                instance: params.instance,
+              }),
+        },
+        scopeRef
+      ),
+    [
+      shape,
+      identity,
+      params.platform,
+      params.instance,
+      params.owner,
+      params.repo,
+      params.number,
+      scopeRef,
+    ]
   );
 }
 

@@ -9,8 +9,9 @@ import { beforeEach, describe, expect, it, vi } from 'vitest';
 
 import { act, TestRenderer } from '@/test/renderer';
 import { getRouteRecoveryScope } from '@/lib/navigation/route-recovery-scope';
-import { type ProviderPrScope } from '@/lib/pr-review/provider-pr-ref';
+import { type ProviderPrScope, ProviderPrScopeProvider } from '@/lib/pr-review/provider-pr-ref';
 import ProviderPrReviewLayout from './_layout';
+import ProviderPrReviewIndexRoute from './index';
 
 type RouteParams = Record<string, unknown>;
 
@@ -23,6 +24,9 @@ const route = vi.hoisted((): { local: RouteParams; query: RouteParams } => ({
   query: { instance: 'https://gitlab.example.com' },
 }));
 const captured = vi.hoisted((): { scope: ProviderPrScope | null } => ({ scope: null }));
+const overview = vi.hoisted(
+  (): { props: { owner: string; repo: string; number: number } | null } => ({ props: null })
+);
 
 const appState = vi.hoisted(() => {
   const listeners = new Set<(state: string) => void>();
@@ -66,6 +70,12 @@ vi.mock('@/components/app-screen-layout', () => ({
     React.createElement('ScreenLayout', null, children),
 }));
 vi.mock('@/components/invalid-route-state', () => ({ InvalidRouteState: 'InvalidRouteState' }));
+vi.mock('@/components/pr-review/pr-review-screen', () => ({
+  PrReviewScreen: (props: { owner: string; repo: string; number: number }) => {
+    overview.props = props;
+    return null;
+  },
+}));
 vi.mock('@/components/pr-review/pr-review-connect-gate', async () => {
   // A mock factory is hoisted above the static imports, so the module under
   // test is loaded here instead of at module scope.
@@ -140,6 +150,7 @@ beforeEach(() => {
   route.query = { instance: 'https://gitlab.example.com' };
   appState.clear();
   captured.scope = null;
+  overview.props = null;
 });
 
 describe('provider PR-review layout scope', () => {
@@ -156,6 +167,41 @@ describe('provider PR-review layout scope', () => {
     route.query = { instance: 'gitlab.example.com' };
     const scope = mount();
     expect(scope.ref.platform === 'gitlab' && scope.ref.instanceHint).toBeUndefined();
+  });
+});
+
+describe('provider PR-review overview identity', () => {
+  it('renders the overview identity from the published scope rather than local route params', () => {
+    route.local = {
+      platform: 'gitlab',
+      identity: ['spoofed', 'project', '99'],
+      instance: 'https://wrong.example.com',
+    };
+    const scope: ProviderPrScope = {
+      ref: {
+        platform: 'gitlab',
+        projectPath: 'group/sub/repo',
+        mrIid: 12,
+        instanceHint: 'https://gitlab.example.com',
+      },
+      organizationId: 'org-1',
+    };
+    act(() => {
+      TestRenderer.create(
+        <ProviderPrScopeProvider value={scope}>
+          <ProviderPrReviewIndexRoute />
+        </ProviderPrScopeProvider>
+      );
+    });
+    expect(overview.props).toEqual({ owner: 'group/sub', repo: 'repo', number: 12 });
+  });
+
+  it('renders InvalidRouteState when the provider overview has no scope', () => {
+    const rendered: { current: TestRenderer.ReactTestRenderer | null } = { current: null };
+    act(() => {
+      rendered.current = TestRenderer.create(<ProviderPrReviewIndexRoute />);
+    });
+    expect(rendered.current?.root.findAllByType('InvalidRouteState')).toHaveLength(1);
   });
 });
 

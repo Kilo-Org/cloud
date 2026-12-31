@@ -195,7 +195,10 @@ function procState(pid: number): string {
 it('treats a live group as alive and sends TERM when the proc root cannot be listed', async () => {
   const dir = mkdtempSync(join(tmpdir(), 'process-group-no-proc-'));
   const marker = join(dir, 'term');
-  const script = `trap 'printf term > ${JSON.stringify(marker)}; exit 0' TERM; sleep 60 & printf "%s\\n" $!; while :; do sleep 0.05; done`;
+  // The trap reaps its background child before exiting: on a host whose init
+  // does not reap orphans, a zombie left in the group keeps kill(-pgid, 0)
+  // succeeding and the unreadable-proc fallback would report it alive forever.
+  const script = `trap 'printf term > ${JSON.stringify(marker)}; wait $! 2>/dev/null; exit 0' TERM; sleep 60 & printf "%s\\n" $!; while :; do sleep 0.05; done`;
   const { pid, exited } = await spawnGroup(script);
   try {
     const missing = join(dir, 'no-proc');
@@ -265,7 +268,10 @@ it('treats a malformed proc entry with a live group as alive and stops it', asyn
   mkdirSync(join(procRoot, '12345'), { recursive: true });
   writeFileSync(join(procRoot, '12345', 'stat'), 'not a valid proc stat');
   const marker = join(procRoot, 'term');
-  const script = `trap 'printf term > ${JSON.stringify(marker)}; exit 0' TERM; sleep 60 & printf "%s\\n" $!; while :; do sleep 0.05; done`;
+  // The trap reaps its background child before exiting: on a host whose init
+  // does not reap orphans, a zombie left in the group keeps kill(-pgid, 0)
+  // succeeding and the unreadable-proc fallback would report it alive forever.
+  const script = `trap 'printf term > ${JSON.stringify(marker)}; wait $! 2>/dev/null; exit 0' TERM; sleep 60 & printf "%s\\n" $!; while :; do sleep 0.05; done`;
   let groupPid;
   try {
     const { pid, exited } = await spawnGroup(script);

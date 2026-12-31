@@ -12,6 +12,8 @@ import { runInNewContext } from 'node:vm';
 
 import { describe, expect, it, vi } from 'vitest';
 
+import { IOS_BUNDLE_ID } from '../ios-app-identity.js';
+
 // Contract guard for the iOS File Provider extension.
 //
 // Prebuild, the extension target and the Files-app walkthrough all need Xcode,
@@ -727,7 +729,14 @@ describe('artifacts File Provider target plugin contract', () => {
 
   it('targets the extension the plist and the entitlements describe', () => {
     expect(targetName).toBe(TARGET_NAME);
-    const appBundleIdentifier = /bundleIdentifier: '([^']+)'/.exec(appConfigSource)?.[1];
+    expect(appConfigSource).toMatch(
+      /import\s*\{\s*IOS_BUNDLE_ID\s*\}\s*from\s*['"]\.\/src\/lib\/ios-app-identity['"]/
+    );
+    const appBundleIdentifierBinding = /bundleIdentifier:\s*(IOS_BUNDLE_ID),/.exec(
+      appConfigSource
+    )?.[1];
+    expect(appBundleIdentifierBinding).toBe('IOS_BUNDLE_ID');
+    const appBundleIdentifier = IOS_BUNDLE_ID;
     expect(appBundleIdentifier).toBe(APP_BUNDLE_IDENTIFIER);
     // The extension bundle id is the app's plus the target name, which is what
     // EAS signs and what the product bundle identifier build setting holds.

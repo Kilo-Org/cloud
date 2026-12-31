@@ -13,6 +13,7 @@ import {
   SILENT_ANDROID_NOTIFICATION_CHANNEL_IDS,
 } from '../src/lib/android-notification-channels.js';
 import { ANDROID_PACKAGE_NAME } from '../src/lib/android-app-identity.js';
+import { IOS_BUNDLE_ID } from '../src/lib/ios-app-identity.js';
 import { APP_HOST } from '../src/lib/url-contract.js';
 import IOS_APP_CONTRACT from '../plugins/ios-app-contract.json' with { type: 'json' };
 import {
@@ -30,9 +31,8 @@ import { PERMISSION_PROMPT_PLIST_KEYS } from '../src/i18n/permission-prompt-loca
 // src/lib/splash-branding.js. The script runs the full evaluated config, so
 // these must match the resolved build-time output, not the raw app.config.ts
 // source.
-const BUNDLE_IDENTIFIER = 'com.kilocode.kiloapp';
 const LEGACY_SCHEME = 'kiloapp';
-const UTS_CALLBACK_SCHEME = 'com.kilocode.kiloapp';
+const UTS_CALLBACK_SCHEME = IOS_BUNDLE_ID;
 // The one host this app claims on the web. The universal-link claim, the
 // passkey relying-party claim and the Expo Head origin below derive from the
 // shared APP_HOST constant, so the forms cannot name different hosts.
@@ -279,8 +279,8 @@ const sameMembers = (actual, expected) =>
   actual.length === expected.length && expected.every(value => actual.includes(value));
 
 check(
-  config.ios?.bundleIdentifier === BUNDLE_IDENTIFIER,
-  `ios.bundleIdentifier must be "${BUNDLE_IDENTIFIER}"`
+  config.ios?.bundleIdentifier === IOS_BUNDLE_ID,
+  `ios.bundleIdentifier must be "${IOS_BUNDLE_ID}"`
 );
 check(
   config.android?.package === ANDROID_PACKAGE_NAME,

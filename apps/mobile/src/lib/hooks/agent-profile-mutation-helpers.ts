@@ -273,7 +273,7 @@ export type { OptimisticMutationContext } from '@/lib/hooks/agent-profile-mutati
  * Cancel and snapshot every query matching `filters`, stamping one mutation
  * generation so an older mutation's failure cannot roll back a newer write.
  */
-export async function snapshotOptimisticQueries(
+async function snapshotOptimisticQueries(
   queryClient: QueryClient,
   mutationKey: string,
   filters: readonly { queryKey: QueryKey }[]

@@ -424,6 +424,24 @@ describe('UTS issuer', () => {
     expect(response.headers.get('retry-after')).toBe('5');
   });
 
+  it.each([
+    [20, '20'],
+    [null, '5'],
+  ])(
+    'propagates Retry-After for a retryable mint refusal without auditing (%s)',
+    async (retryAfterSeconds, expected) => {
+      jest.mocked(mintFromRequestSession).mockResolvedValue({
+        kind: 'retryable',
+        retryAfterSeconds,
+      });
+      const response = await post(JSON.stringify({ scope: 'kilo-gateway:inference' }));
+      expect(response.status).toBe(503);
+      expect(response.headers.get('retry-after')).toBe(expected);
+      expect(await response.json()).toEqual({ error: 'resource_token_unavailable' });
+      expect(createAuditLog).not.toHaveBeenCalled();
+    }
+  );
+
   it('normalizes a stale session refusal to 401 uts_session_stale', async () => {
     jest.mocked(mintFromRequestSession).mockResolvedValue({ kind: 'invalid_session' });
     const response = await post(JSON.stringify({ scope: 'kilo-gateway:inference' }));

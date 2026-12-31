@@ -73,6 +73,10 @@ function orgKey(name: string) {
       : ['organizations', 'securityAgent', name];
 }
 
+function orgInfiniteKey(name: string) {
+  return (input?: { organizationId: string }) => [...orgKey(name)(input), { type: 'infinite' }];
+}
+
 function makeTrpcStub() {
   return {
     securityAgent: {
@@ -94,7 +98,11 @@ function makeTrpcStub() {
       getAuditReport: { queryKey: () => ['securityAgent', 'getAuditReport'] },
       getAuditReportSummary: { queryKey: () => ['securityAgent', 'getAuditReportSummary'] },
       getAuditReportFindingEvents: {
-        queryKey: () => ['securityAgent', 'getAuditReportFindingEvents'],
+        infiniteQueryKey: () => [
+          'securityAgent',
+          'getAuditReportFindingEvents',
+          { type: 'infinite' },
+        ],
       },
     },
     organizations: {
@@ -116,7 +124,9 @@ function makeTrpcStub() {
         getOrphanedRepositories: { queryKey: orgKey('getOrphanedRepositories') },
         getAuditReport: { queryKey: orgKey('getAuditReport') },
         getAuditReportSummary: { queryKey: orgKey('getAuditReportSummary') },
-        getAuditReportFindingEvents: { queryKey: orgKey('getAuditReportFindingEvents') },
+        getAuditReportFindingEvents: {
+          infiniteQueryKey: orgInfiniteKey('getAuditReportFindingEvents'),
+        },
       },
     },
   };
@@ -202,7 +212,7 @@ describe('invalidateAllSecurityLifecycleScopes', () => {
       ['securityAgent', 'getOrphanedRepositories'],
       ['securityAgent', 'getAuditReport'],
       ['securityAgent', 'getAuditReportSummary'],
-      ['securityAgent', 'getAuditReportFindingEvents'],
+      ['securityAgent', 'getAuditReportFindingEvents', { type: 'infinite' }],
       ['organizations', 'securityAgent', 'getFinding'],
       ['organizations', 'securityAgent', 'getAnalysis'],
       ['organizations', 'securityAgent', 'getAnalysisCapacity'],
@@ -219,7 +229,7 @@ describe('invalidateAllSecurityLifecycleScopes', () => {
       ['organizations', 'securityAgent', 'getOrphanedRepositories'],
       ['organizations', 'securityAgent', 'getAuditReport'],
       ['organizations', 'securityAgent', 'getAuditReportSummary'],
-      ['organizations', 'securityAgent', 'getAuditReportFindingEvents'],
+      ['organizations', 'securityAgent', 'getAuditReportFindingEvents', { type: 'infinite' }],
     ]) {
       expect(queryClient.invalidateQueries).toHaveBeenCalledWith({ queryKey });
     }

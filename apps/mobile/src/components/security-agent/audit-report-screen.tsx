@@ -207,6 +207,22 @@ const AuditEventRow = memo(function AuditEventRow({
   );
 });
 
+function nextFindingEventsCursor(
+  lastPage: FindingEventsResponse,
+  allPages: readonly FindingEventsResponse[]
+): { effectiveAt: string; id: string } | undefined {
+  if (lastPage.status === 'ok') {
+    return lastPage.nextCursor ?? undefined;
+  }
+  for (let index = allPages.length - 2; index >= 0; index -= 1) {
+    const page = allPages[index];
+    if (page?.status === 'ok') {
+      return page.nextCursor ?? undefined;
+    }
+  }
+  return undefined;
+}
+
 const FindingEventsCard = memo(function FindingEventsCard({
   finding,
   meta,
@@ -235,8 +251,7 @@ const FindingEventsCard = memo(function FindingEventsCard({
   const personal = useInfiniteQuery({
     ...trpc.securityAgent.getAuditReportFindingEvents.infiniteQueryOptions(input, {
       gcTime: 0,
-      getNextPageParam: lastPage =>
-        lastPage.status === 'ok' && lastPage.nextCursor !== null ? lastPage.nextCursor : undefined,
+      getNextPageParam: nextFindingEventsCursor,
     }),
     enabled: personalScope,
   });
@@ -245,22 +260,32 @@ const FindingEventsCard = memo(function FindingEventsCard({
       { organizationId: scope, ...input },
       {
         gcTime: 0,
-        getNextPageParam: lastPage =>
-          lastPage.status === 'ok' && lastPage.nextCursor !== null
-            ? lastPage.nextCursor
-            : undefined,
+        getNextPageParam: nextFindingEventsCursor,
       }
     ),
     enabled: !personalScope,
   });
   const query = personalScope ? personal : organization;
   const pages = (query.data?.pages ?? []) as FindingEventsResponse[];
+  const lastPage = pages.at(-1);
   const events = pages.flatMap(page => (page.status === 'ok' ? page.events : []));
-  const queryFailedPage = pages.some(page => page.status === 'query_failed');
-  const initialLoading = query.isPending;
+  const offlinePaused = query.isPending && query.isPaused;
+  const initialLoading = query.isPending && !offlinePaused;
+  const initialQueryFailed = pages.length <= 1 && lastPage?.status === 'query_failed';
+  const initialError =
+    (query.isError && !query.isFetchNextPageError && pages.length === 0) || initialQueryFailed;
+  const laterPageError =
+    !initialError && (query.isError || (pages.length > 1 && lastPage?.status === 'query_failed'));
   const loadMore = useCallback(() => {
     if (query.hasNextPage) {
       void query.fetchNextPage();
+    }
+  }, [query]);
+  const retryLaterPage = useCallback(() => {
+    if (query.hasNextPage) {
+      void query.fetchNextPage();
+    } else {
+      void query.refetch();
     }
   }, [query]);
 
@@ -277,23 +302,38 @@ const FindingEventsCard = memo(function FindingEventsCard({
             <Skeleton className="h-4 w-2/3 rounded" />
           </>
         ) : null}
-        {query.isError ? (
+        {offlinePaused ? (
           <QueryError
-            message={t('securityAgent.auditReport.couldNotLoad')}
+            variant="offline"
+            message={t('organization.boundary.loadErrorMessage')}
             onRetry={() => void query.refetch()}
           />
         ) : null}
-        {!initialLoading && !query.isError && queryFailedPage ? (
+        {initialError ? (
           <QueryError
-            message={t('securityAgent.auditReport.queryFailed')}
+            message={
+              initialQueryFailed
+                ? t('securityAgent.auditReport.queryFailed')
+                : t('securityAgent.auditReport.couldNotLoad')
+            }
             onRetry={() => void query.refetch()}
           />
         ) : null}
-        {!query.isError && !queryFailedPage
-          ? events.map(event => <AuditEventRow key={event.id} event={event} />)
-          : null}
-        {query.isFetchingNextPage ? <Skeleton className="h-4 w-1/2 rounded" /> : null}
-        {!query.isError && !queryFailedPage && query.hasNextPage ? (
+        {!initialError ? events.map(event => <AuditEventRow key={event.id} event={event} />) : null}
+        {query.isFetchingNextPage && !offlinePaused ? (
+          <Skeleton className="h-4 w-1/2 rounded" />
+        ) : null}
+        {laterPageError ? (
+          <QueryError
+            message={
+              lastPage?.status === 'query_failed'
+                ? t('securityAgent.auditReport.queryFailed')
+                : t('securityAgent.auditReport.couldNotLoad')
+            }
+            onRetry={retryLaterPage}
+          />
+        ) : null}
+        {!initialError && !laterPageError && query.hasNextPage ? (
           <Button
             variant="secondary"
             accessibilityLabel={t('common.loadMore')}

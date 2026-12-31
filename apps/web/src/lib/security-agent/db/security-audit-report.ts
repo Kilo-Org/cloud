@@ -29,6 +29,10 @@ export const SECURITY_AGENT_AUDIT_REPORT_QUERY_TIMEOUT_MS = 8_000;
 export const SECURITY_AGENT_AUDIT_REPORT_BACKSTOP_GRACE_MS = 500;
 
 const DateOnlySchema = z.string().regex(/^\d{4}-\d{2}-\d{2}$/);
+const IsoTimestampSchema = z
+  .string()
+  .regex(/^\d{4}-\d{2}-\d{2}T\d{2}:\d{2}:\d{2}(?:\.\d{1,6})?Z$/)
+  .refine(value => !Number.isNaN(Date.parse(value)), 'Invalid ISO timestamp');
 type SecurityAgentAuditReportFailureStage = 'data_through' | 'budget' | 'scan' | 'request';
 
 export class SecurityAgentAuditReportQueryError extends Error {
@@ -108,11 +112,11 @@ export const SecurityAgentAuditReportFindingEventsInputSchema =
     limit: z.number().int().min(1).max(100).optional(),
     cursor: z
       .object({
-        effectiveAt: z.string().min(1),
+        effectiveAt: IsoTimestampSchema,
         id: z.string().uuid(),
       })
       .optional(),
-    dataThrough: z.string().min(1).optional(),
+    dataThrough: IsoTimestampSchema.optional(),
   });
 
 export type SecurityAgentAuditReportFindingEventsInput = z.infer<
@@ -757,15 +761,22 @@ async function assembleSecurityAgentAuditReportSummary(params: {
         params.period,
         params.budget
       );
-      const cutoffRows =
-        params.filters.state === undefined
-          ? []
-          : await queryAuditReportSummaryCutoffRows(
-              tx,
-              params.owner,
-              findingRows.map(row => row.finding_id),
-              params.budget
-            );
+      const activityCount = findingRows.reduce(
+        (total, row) => total + Number(row.activity_count),
+        0
+      );
+      if (activityCount > SECURITY_AGENT_AUDIT_REPORT_MAX_EVENTS) {
+        throw new SecurityAgentAuditReportQueryError(
+          'Report event count exceeds v1 tested budget',
+          'budget'
+        );
+      }
+      const cutoffRows = await queryAuditReportSummaryCutoffRows(
+        tx,
+        params.owner,
+        findingRows.map(row => row.finding_id),
+        params.budget
+      );
 
       return { dataThrough, findingRows, cutoffRows };
     },
@@ -776,7 +787,7 @@ async function assembleSecurityAgentAuditReportSummary(params: {
     throw new SecurityAgentAuditReportQueryError('Report query did not finish', 'request');
   }
 
-  return buildSecurityAgentAuditReportSummaryFromFindingRows({
+  const summary = buildSecurityAgentAuditReportSummaryFromFindingRows({
     owner: params.owner,
     period: params.period,
     filters: params.filters,
@@ -785,6 +796,8 @@ async function assembleSecurityAgentAuditReportSummary(params: {
     findingRows,
     cutoffRows,
   });
+  assertSecurityAgentAuditReportSerializedByteBudget(summary);
+  return summary;
 }
 
 async function queryAuditReportSummaryFindingRows(
@@ -809,6 +822,7 @@ async function queryAuditReportSummaryFindingRows(
           ${security_audit_log.finding_snapshot} AS finding_snapshot
         FROM ${security_audit_log}
         WHERE ${and(...baseReportConditions(owner, period))}
+        LIMIT ${SECURITY_AGENT_AUDIT_REPORT_MAX_EVENTS + 1}
       ),
       aggregated AS (
         SELECT
@@ -841,9 +855,47 @@ async function queryAuditReportSummaryFindingRows(
       latest_snapshots AS (
         SELECT DISTINCT ON (finding_id)
           finding_id,
-          finding_snapshot
+          finding_snapshot ->> 'source' AS source,
+          finding_snapshot ->> 'source_id' AS source_id,
+          finding_snapshot ->> 'repo_full_name' AS repo_full_name,
+          finding_snapshot ->> 'title' AS title,
+          finding_snapshot ->> 'severity' AS severity,
+          finding_snapshot ->> 'status' AS status,
+          finding_snapshot ->> 'package_name' AS package_name,
+          finding_snapshot ->> 'package_ecosystem' AS package_ecosystem,
+          finding_snapshot ->> 'manifest_path' AS manifest_path,
+          finding_snapshot ->> 'patched_version' AS patched_version,
+          finding_snapshot ->> 'ghsa_id' AS ghsa_id,
+          finding_snapshot ->> 'cve_id' AS cve_id,
+          jsonb_exists(finding_snapshot, 'cwe_ids') AS has_cwe_ids,
+          finding_snapshot -> 'cwe_ids' AS cwe_ids,
+          jsonb_exists(finding_snapshot, 'cvss_score') AS has_cvss_score,
+          finding_snapshot -> 'cvss_score' AS cvss_score,
+          finding_snapshot ->> 'dependabot_html_url' AS dependabot_html_url,
+          finding_snapshot ->> 'first_detected_at' AS first_detected_at,
+          jsonb_exists(finding_snapshot, 'first_detected_at') AS has_first_detected_at,
+          finding_snapshot ->> 'canonical_finding_id' AS canonical_finding_id,
+          finding_snapshot ->> 'sla_due_at' AS sla_due_at,
+          jsonb_exists(finding_snapshot, 'sla_due_at') AS has_sla_due_at,
+          finding_snapshot ->> 'fixed_at' AS fixed_at
         FROM report_rows
         WHERE finding_snapshot IS NOT NULL
+        ORDER BY finding_id, effective_at DESC, id DESC
+      ),
+      timeline_first_detected AS (
+        SELECT DISTINCT ON (finding_id)
+          finding_id,
+          finding_snapshot ->> 'first_detected_at' AS first_detected_at
+        FROM report_rows
+        WHERE jsonb_exists(finding_snapshot, 'first_detected_at')
+        ORDER BY finding_id, effective_at DESC, id DESC
+      ),
+      timeline_sla_due AS (
+        SELECT DISTINCT ON (finding_id)
+          finding_id,
+          finding_snapshot ->> 'sla_due_at' AS sla_due_at
+        FROM report_rows
+        WHERE jsonb_exists(finding_snapshot, 'sla_due_at')
         ORDER BY finding_id, effective_at DESC, id DESC
       )
       SELECT
@@ -853,39 +905,76 @@ async function queryAuditReportSummaryFindingRows(
         aggregated.in_period_deleted,
         aggregated.has_legacy_supplemental,
         coalesce(action_totals.by_action, '{}'::jsonb) AS by_action,
-        latest_snapshots.finding_snapshot ->> 'source' AS source,
-        latest_snapshots.finding_snapshot ->> 'source_id' AS source_id,
+        coalesce(latest_snapshots.source, current_findings.source) AS source,
+        coalesce(latest_snapshots.source_id, current_findings.source_id) AS source_id,
+        coalesce(latest_snapshots.repo_full_name, current_findings.repo_full_name) AS repo_full_name,
+        coalesce(latest_snapshots.title, current_findings.title) AS title,
+        coalesce(latest_snapshots.severity, current_findings.severity) AS severity,
+        coalesce(latest_snapshots.status, current_findings.status) AS status,
+        coalesce(latest_snapshots.package_name, current_findings.package_name) AS package_name,
         coalesce(
-          latest_snapshots.finding_snapshot ->> 'repo_full_name',
-          current_findings.repo_full_name
-        ) AS repo_full_name,
+          latest_snapshots.package_ecosystem,
+          current_findings.package_ecosystem
+        ) AS package_ecosystem,
+        coalesce(latest_snapshots.manifest_path, current_findings.manifest_path) AS manifest_path,
+        coalesce(latest_snapshots.patched_version, current_findings.patched_version) AS patched_version,
+        coalesce(latest_snapshots.ghsa_id, current_findings.ghsa_id) AS ghsa_id,
+        coalesce(latest_snapshots.cve_id, current_findings.cve_id) AS cve_id,
+        CASE
+          WHEN latest_snapshots.has_cwe_ids
+            THEN latest_snapshots.cwe_ids
+          ELSE to_jsonb(current_findings.cwe_ids)
+        END AS cwe_ids,
+        CASE
+          WHEN latest_snapshots.has_cvss_score
+            THEN latest_snapshots.cvss_score
+          ELSE to_jsonb(current_findings.cvss_score::text)
+        END AS cvss_score,
         coalesce(
-          latest_snapshots.finding_snapshot ->> 'title',
-          current_findings.title
-        ) AS title,
+          latest_snapshots.dependabot_html_url,
+          current_findings.dependabot_html_url
+        ) AS dependabot_html_url,
         coalesce(
-          latest_snapshots.finding_snapshot ->> 'severity',
-          current_findings.severity
-        ) AS severity,
-        latest_snapshots.finding_snapshot ->> 'status' AS status,
-        latest_snapshots.finding_snapshot ->> 'package_name' AS package_name,
-        latest_snapshots.finding_snapshot ->> 'package_ecosystem' AS package_ecosystem,
-        latest_snapshots.finding_snapshot ->> 'manifest_path' AS manifest_path,
-        latest_snapshots.finding_snapshot ->> 'patched_version' AS patched_version,
-        latest_snapshots.finding_snapshot ->> 'ghsa_id' AS ghsa_id,
-        latest_snapshots.finding_snapshot ->> 'cve_id' AS cve_id,
-        latest_snapshots.finding_snapshot -> 'cwe_ids' AS cwe_ids,
-        latest_snapshots.finding_snapshot -> 'cvss_score' AS cvss_score,
-        latest_snapshots.finding_snapshot ->> 'dependabot_html_url' AS dependabot_html_url,
-        latest_snapshots.finding_snapshot ->> 'first_detected_at' AS first_detected_at,
-        latest_snapshots.finding_snapshot ->> 'canonical_finding_id' AS canonical_finding_id,
-        latest_snapshots.finding_snapshot ->> 'sla_due_at' AS sla_due_at,
-        latest_snapshots.finding_snapshot ->> 'fixed_at' AS fixed_at
+          NULLIF(
+            CASE
+              WHEN latest_snapshots.finding_id IS NULL THEN NULL
+              WHEN latest_snapshots.has_first_detected_at THEN
+                latest_snapshots.first_detected_at
+              ELSE timeline_first_detected.first_detected_at
+            END,
+            ''
+          ),
+          NULLIF(
+            CASE
+              WHEN latest_snapshots.finding_id IS NOT NULL
+                AND latest_snapshots.has_first_detected_at THEN
+                latest_snapshots.first_detected_at
+              ELSE coalesce(
+                latest_snapshots.first_detected_at,
+                to_char(
+                  current_findings.first_detected_at AT TIME ZONE 'UTC',
+                  'YYYY-MM-DD"T"HH24:MI:SS.MS"Z"'
+                )
+              )
+            END,
+            ''
+          )
+        ) AS first_detected_at,
+        latest_snapshots.canonical_finding_id AS canonical_finding_id,
+        CASE
+          WHEN latest_snapshots.finding_id IS NULL THEN NULL
+          WHEN latest_snapshots.has_sla_due_at THEN latest_snapshots.sla_due_at
+          ELSE timeline_sla_due.sla_due_at
+        END AS sla_due_at,
+        latest_snapshots.fixed_at AS fixed_at
       FROM aggregated
       LEFT JOIN action_totals ON action_totals.finding_id = aggregated.finding_id
       LEFT JOIN latest_snapshots ON latest_snapshots.finding_id = aggregated.finding_id
+      LEFT JOIN timeline_first_detected
+        ON timeline_first_detected.finding_id = aggregated.finding_id
+      LEFT JOIN timeline_sla_due ON timeline_sla_due.finding_id = aggregated.finding_id
       LEFT JOIN ${security_findings} AS current_findings
-        ON current_findings.id::text = aggregated.finding_id
+        ON current_findings.id = aggregated.finding_id::uuid
         AND ${
           owner.type === 'user'
             ? sql`current_findings.owned_by_user_id = ${owner.id}`
@@ -1005,11 +1094,11 @@ export function buildSecurityAgentAuditReportSummaryFromFindingRows(params: {
 
   const descriptors = findingRows.map(row => {
     const cutoff = cutoffByFindingId.get(row.finding_id);
-    const status = cutoff ? cutoff.status : row.status;
-    const canonicalFindingId = cutoff ? cutoff.canonical_finding_id : row.canonical_finding_id;
+    const status = cutoff?.status ?? row.status;
+    const canonicalFindingId = cutoff?.canonical_finding_id ?? row.canonical_finding_id;
     const deleted = cutoff ? cutoff.deleted : row.in_period_deleted;
-    const slaDueAt = cutoff ? cutoff.sla_due_at : row.sla_due_at;
-    const fixedAt = cutoff ? cutoff.fixed_at : row.fixed_at;
+    const slaDueAt = cutoff?.sla_due_at ?? row.sla_due_at;
+    const fixedAt = cutoff?.fixed_at ?? row.fixed_at;
     const stateSnapshot: Record<string, unknown> | null =
       status === null && canonicalFindingId === null && slaDueAt === null && fixedAt === null
         ? null
@@ -1508,9 +1597,14 @@ async function runAuditReportQuery<T>(
 
 async function getDatabaseNow(tx: DrizzleTransaction, budget: AuditReportBudget): Promise<string> {
   const { rows } = await runAuditReportQuery(tx, budget, 'data_through', () =>
-    tx.execute<{ data_through: string }>(sql`SELECT now() AS data_through`)
+    tx.execute<{ data_through: string }>(sql`
+      SELECT to_char(
+        transaction_timestamp() AT TIME ZONE 'UTC',
+        'YYYY-MM-DD"T"HH24:MI:SS.US"Z"'
+      ) AS data_through
+    `)
   );
-  return new Date(rows[0].data_through).toISOString();
+  return rows[0].data_through;
 }
 
 async function scanReportRows(
@@ -1913,13 +2007,13 @@ function walkJsonByteLength(value: unknown, stopAt: number): JsonByteLengthWalk 
 }
 
 export function securityAgentAuditReportSerializedByteLength(
-  report: SecurityAgentAuditReport
+  report: SecurityAgentAuditReport | SecurityAgentAuditReportSummary
 ): number {
   return walkJsonByteLength(report, Number.POSITIVE_INFINITY).bytes;
 }
 
 export function assertSecurityAgentAuditReportSerializedByteBudget(
-  report: SecurityAgentAuditReport
+  report: SecurityAgentAuditReport | SecurityAgentAuditReportSummary
 ): void {
   const walk = walkJsonByteLength(report, SECURITY_AGENT_AUDIT_REPORT_MAX_SERIALIZED_BYTES);
   if (walk.exceeded) {

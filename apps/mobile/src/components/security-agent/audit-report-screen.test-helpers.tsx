@@ -26,6 +26,7 @@ type AnyQueryOptions = {
   queryKey?: unknown[];
   __input?: Record<string, unknown>;
   enabled?: boolean;
+  getNextPageParam?: unknown;
 };
 
 const hoisted = vi.hoisted(() => ({
@@ -260,6 +261,7 @@ type QueryState = {
   data?: unknown;
 };
 
+const UUID_PATTERN = /^[0-9a-f]{8}-[0-9a-f]{4}-[1-5][0-9a-f]{3}-[89ab][0-9a-f]{3}-[0-9a-f]{12}$/i;
 const eventsByFindingId = new Map<string, unknown[]>();
 const eventsInfiniteQueryOptionsImpl =
   (prefix: string) => (input: Record<string, unknown>, options?: Record<string, unknown>) => ({
@@ -268,6 +270,80 @@ const eventsInfiniteQueryOptionsImpl =
     getNextPageParam: options?.getNextPageParam,
     gcTime: options?.gcTime,
   });
+
+function toMicrosecondIso(value: string): string {
+  const match = /^(.*\.)(\d{3})Z$/.exec(value);
+  return match ? `${match[1]}${match[2]}000Z` : value;
+}
+
+function eventEffectiveAt(event: Record<string, unknown>): string | null {
+  return typeof event.occurredAt === 'string' ? event.occurredAt : null;
+}
+
+function findEventsPage(input: Record<string, unknown>): EventsPage {
+  const findingId = typeof input.findingId === 'string' ? input.findingId : '';
+  const allEvents = (eventsByFindingId.get(findingId) ?? []).filter(
+    (event): event is Record<string, unknown> => typeof event === 'object' && event !== null
+  );
+  const startDate = typeof input.startDate === 'string' ? input.startDate : undefined;
+  const endDate = typeof input.endDate === 'string' ? input.endDate : undefined;
+  const dataThrough = typeof input.dataThrough === 'string' ? input.dataThrough : undefined;
+  const filtered = allEvents
+    .filter(event => {
+      const effectiveAt = eventEffectiveAt(event);
+      if (!effectiveAt) {
+        return false;
+      }
+      if (startDate !== undefined && effectiveAt.slice(0, 10) < startDate) {
+        return false;
+      }
+      if (endDate !== undefined && effectiveAt.slice(0, 10) > endDate) {
+        return false;
+      }
+      if (
+        dataThrough !== undefined &&
+        typeof event.recordedAt === 'string' &&
+        Date.parse(event.recordedAt) > Date.parse(dataThrough)
+      ) {
+        return false;
+      }
+      return true;
+    })
+    .sort((left, right) => {
+      const leftAt = eventEffectiveAt(left) ?? '';
+      const rightAt = eventEffectiveAt(right) ?? '';
+      const atDiff = Date.parse(leftAt) - Date.parse(rightAt);
+      if (atDiff !== 0) {
+        return atDiff;
+      }
+      // The server tie-breaks by UUID; keep fixture order for non-UUID test ids.
+      return UUID_PATTERN.test(String(left.id)) && UUID_PATTERN.test(String(right.id))
+        ? String(left.id).localeCompare(String(right.id))
+        : 0;
+    });
+  const cursor = input.cursor as { effectiveAt: string; id: string } | undefined;
+  const afterCursor =
+    cursor === undefined
+      ? filtered
+      : filtered.filter(event => {
+          const effectiveAt = eventEffectiveAt(event) ?? '';
+          const at = Date.parse(effectiveAt);
+          const cursorAt = Date.parse(cursor.effectiveAt);
+          return at > cursorAt || (at === cursorAt && String(event.id) > cursor.id);
+        });
+  const limit = typeof input.limit === 'number' && input.limit > 0 ? input.limit : 20;
+  const pageEvents = afterCursor.slice(0, limit);
+  const lastEvent = pageEvents.at(-1);
+  const lastEffectiveAt = lastEvent ? eventEffectiveAt(lastEvent) : null;
+  return {
+    status: 'ok',
+    events: pageEvents,
+    nextCursor:
+      afterCursor.length > limit && lastEvent && lastEffectiveAt
+        ? { effectiveAt: toMicrosecondIso(lastEffectiveAt), id: String(lastEvent.id) }
+        : null,
+  };
+}
 
 function readReportFindings(state: QueryState | undefined): Record<string, unknown>[] {
   const data = state?.data as { status?: string; report?: { findings?: unknown[] } } | undefined;
@@ -312,7 +388,10 @@ type EventsPage = {
 
 type EventsQueryOverride = {
   isPending?: boolean;
+  isPaused?: boolean;
   isError?: boolean;
+  isFetchNextPageError?: boolean;
+  isFetchingNextPage?: boolean;
   pages?: EventsPage[];
   hasNextPage?: boolean;
   refetch?: () => void;
@@ -342,7 +421,9 @@ hoisted.useInfiniteQuery.mockImplementation((options: AnyQueryOptions) => {
   if (!enabled) {
     return {
       isPending: true,
+      isPaused: false,
       isError: false,
+      isFetchNextPageError: false,
       error: null,
       data: undefined,
       hasNextPage: false,
@@ -351,48 +432,50 @@ hoisted.useInfiniteQuery.mockImplementation((options: AnyQueryOptions) => {
       refetch: vi.fn(),
     };
   }
-  const [pageCount, setPageCount] = reactUseState(1);
   if (eventsQueryOverride) {
     const override = eventsQueryOverride;
     return {
       isPending: override.isPending ?? false,
+      isPaused: override.isPaused ?? false,
       isError: override.isError ?? false,
+      isFetchNextPageError: override.isFetchNextPageError ?? false,
       error: override.isError ? { data: { code: 'INTERNAL_SERVER_ERROR' } } : null,
       data: { pages: override.pages ?? [] },
       hasNextPage: override.hasNextPage ?? false,
-      isFetchingNextPage: false,
+      isFetchingNextPage: override.isFetchingNextPage ?? false,
       fetchNextPage: override.fetchNextPage ?? vi.fn(),
       refetch: override.refetch ?? vi.fn(),
     };
   }
-  const findingId = typeof input.findingId === 'string' ? input.findingId : '';
-  const allEvents = eventsByFindingId.get(findingId) ?? [];
-  const limit = typeof input.limit === 'number' && input.limit > 0 ? input.limit : 20;
-  const pageIndex = pageCount - 1;
-  const pages = Array.from({ length: pageCount }, (_, index) => {
-    const pageEvents = allEvents.slice(index * limit, (index + 1) * limit);
-    const nextIndex = (index + 1) * limit;
-    return {
-      status: 'ok' as const,
-      events: pageEvents,
-      nextCursor:
-        nextIndex < allEvents.length
-          ? { effectiveAt: '2026-01-01T00:00:00.000000Z', id: String(nextIndex) }
-          : null,
-    };
+  const getNextPageParam = options.getNextPageParam as
+    | ((lastPage: EventsPage, allPages: EventsPage[]) => unknown)
+    | undefined;
+  const [pages, setPages] = reactUseState<EventsPage[]>(() => [findEventsPage(input)]);
+  const lastPage = pages.at(-1);
+  const hasNextPage = lastPage !== undefined && getNextPageParam?.(lastPage, pages) !== undefined;
+  const fetchNextPage = vi.fn(() => {
+    if (!lastPage || !getNextPageParam) {
+      return Promise.resolve();
+    }
+    const nextCursor = getNextPageParam(lastPage, pages);
+    if (nextCursor === undefined) {
+      return Promise.resolve();
+    }
+    const cursorInput = { ...input, cursor: nextCursor as Record<string, unknown> };
+    infiniteQueryCalls.push({ input: cursorInput, enabled: true });
+    setPages(current => [...current, findEventsPage(cursorInput)]);
+    return Promise.resolve();
   });
-  const hasNextPage = (pageIndex + 1) * limit < allEvents.length;
   return {
     isPending: false,
+    isPaused: false,
     isError: false,
+    isFetchNextPageError: false,
     error: null,
     data: { pages },
     hasNextPage,
     isFetchingNextPage: false,
-    fetchNextPage: vi.fn(() => {
-      setPageCount(count => count + 1);
-      return Promise.resolve();
-    }),
+    fetchNextPage,
     refetch: vi.fn(),
   };
 });

@@ -44,12 +44,14 @@ class FakeKeyRange {
   readonly upper: string;
   readonly lowerOpen: boolean;
   readonly upperOpen: boolean;
+  // eslint-disable-next-line max-params -- mirrors IDBKeyRange's bound map
   constructor(lower: string, upper: string, lowerOpen: boolean, upperOpen: boolean) {
     this.lower = lower;
     this.upper = upper;
     this.lowerOpen = lowerOpen;
     this.upperOpen = upperOpen;
   }
+  // eslint-disable-next-line max-params -- mirrors IDBKeyRange.bound's signature
   static bound(lower: string, upper: string, lowerOpen = false, upperOpen = false): FakeKeyRange {
     return new FakeKeyRange(lower, upper, lowerOpen, upperOpen);
   }
@@ -68,6 +70,7 @@ class FakeObjectStore {
     method: 'getAllKeys' | 'getAll',
     range: FakeKeyRange | undefined
   ) => void;
+  // eslint-disable-next-line max-params -- fake store wiring stays explicit
   constructor(
     name: string,
     data: Map<string, unknown>,
@@ -93,7 +96,9 @@ class FakeObjectStore {
     this.tx.scheduleComplete();
   }
   private matchingKeys(range: FakeKeyRange | undefined): string[] {
-    return [...this.data.keys()].filter(key => range === undefined || range.includes(key)).sort();
+    return [...this.data.keys()]
+      .filter(key => range === undefined || range.includes(key))
+      .toSorted();
   }
   getAllKeys(range?: FakeKeyRange): FakeRequest {
     this.onScan('getAllKeys', range);

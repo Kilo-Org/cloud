@@ -1,7 +1,7 @@
 'use client';
 
 import { Settings } from 'lucide-react';
-import { useEffect, useLayoutEffect, useMemo, useRef, useState } from 'react';
+import { useEffect, useLayoutEffect, useMemo, useRef, useState, type RefObject } from 'react';
 import { toast } from 'sonner';
 
 import { Button } from '@/components/ui/button';
@@ -38,18 +38,25 @@ import { MainPanel } from '@/components/profile/kilo-pass/KiloPassSubscriptionSe
 type SettingsModalProps = {
   isOpen: boolean;
   onClose: () => void;
+  fallbackFocusRef?: RefObject<HTMLElement | null>;
 };
 
 export function KiloPassSubscriptionSettingsModal(props: SettingsModalProps) {
   const { isOpen, onClose } = props;
   const { subscription, view, actions } = useKiloPassSubscriptionInfo();
   const openerRef = useRef<HTMLElement | null>(null);
+  const skipFocusRestoreRef = useRef(false);
+  const redirectToFallbackRef = useRef(false);
   const trpc = useTRPC();
   const queryClient = useQueryClient();
   const { openCancelFlow, isOpeningCancelFlow } = useKiloPassChurnkeyCancelFlow({
     stripeSubscriptionId: subscription.stripeSubscriptionId,
     fallbackCancelSubscription: actions.cancelSubscription,
-    onBeforeOpen: onClose,
+    onBeforeOpen: () => {
+      // The Churnkey flow (or its fallback confirm dialog) takes over focus.
+      skipFocusRestoreRef.current = true;
+      onClose();
+    },
   });
 
   const scheduleChange = useMutation(trpc.kiloPass.scheduleChange.mutationOptions());
@@ -79,6 +86,8 @@ export function KiloPassSubscriptionSettingsModal(props: SettingsModalProps) {
 
   useLayoutEffect(() => {
     if (!isOpen) return;
+    skipFocusRestoreRef.current = false;
+    redirectToFallbackRef.current = false;
     const active = document.activeElement;
     if (
       active instanceof HTMLElement &&
@@ -195,6 +204,9 @@ export function KiloPassSubscriptionSettingsModal(props: SettingsModalProps) {
         targetCadence,
       });
       toast(`Change scheduled for ${formatIsoDateString_UsaDateOnlyFormat(result.effectiveAt)}`);
+      // The invoking button can become disabled or unmounted when the scheduled change loads,
+      // so restore focus to a stable fallback instead of the opener.
+      redirectToFallbackRef.current = true;
       closeModal();
       await invalidateKiloPassSubscriptionCache({ queryClient, trpc, history: 'billing' });
     } catch (error) {
@@ -240,8 +252,23 @@ export function KiloPassSubscriptionSettingsModal(props: SettingsModalProps) {
         onCloseAutoFocus={event => {
           event.preventDefault();
           const opener = openerRef.current;
+          const skip = skipFocusRestoreRef.current;
+          const redirect = redirectToFallbackRef.current;
           openerRef.current = null;
-          if (opener?.isConnected) opener.focus();
+          skipFocusRestoreRef.current = false;
+          redirectToFallbackRef.current = false;
+          if (skip) return;
+          const openerFocusable = opener?.isConnected && !(opener as HTMLButtonElement).disabled;
+          if (!redirect && openerFocusable) {
+            opener?.focus();
+            return;
+          }
+          const fallback = props.fallbackFocusRef?.current;
+          if (fallback?.isConnected) {
+            fallback.focus();
+            return;
+          }
+          if (openerFocusable) opener.focus();
         }}
       >
         <DialogHeader>

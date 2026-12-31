@@ -76,6 +76,8 @@ export function SignedInDevicesCard({
   const [disconnect, setDisconnect] = useState<DisconnectState>({ status: 'idle' });
   const busy = useRef(false);
   const openerRef = useRef<HTMLElement | null>(null);
+  const cardRef = useRef<HTMLDivElement | null>(null);
+  const redirectFocusToContainerRef = useRef(false);
 
   const orgNames = useMemo(
     () => new Map(organizations.map(org => [org.id, org.name])),
@@ -224,7 +226,7 @@ export function SignedInDevicesCard({
       : null;
   const blockNewDisconnect = pending || (disconnect.status === 'failed' && disconnect.retryable);
   return (
-    <Card className="w-full text-left">
+    <Card ref={cardRef} tabIndex={-1} className="w-full text-left outline-none">
       <CardHeader>
         <CardTitle className="flex items-center gap-2">
           <Laptop className="h-5 w-5" />
@@ -388,8 +390,16 @@ export function SignedInDevicesCard({
             onCloseAutoFocus={event => {
               event.preventDefault();
               const opener = openerRef.current;
+              const redirect = redirectFocusToContainerRef.current;
               openerRef.current = null;
-              if (opener?.isConnected) opener.focus();
+              redirectFocusToContainerRef.current = false;
+              const openerFocusable =
+                opener?.isConnected && !(opener as HTMLButtonElement).disabled;
+              if (!redirect && openerFocusable) {
+                opener?.focus();
+              } else {
+                cardRef.current?.focus();
+              }
             }}
           >
             <AlertDialogHeader>
@@ -405,6 +415,7 @@ export function SignedInDevicesCard({
               <AlertDialogAction
                 onClick={() => {
                   if (disconnect.status === 'confirming') {
+                    redirectFocusToContainerRef.current = true;
                     void runDisconnect(disconnect.device.sid);
                   }
                 }}

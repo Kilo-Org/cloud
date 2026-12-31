@@ -177,6 +177,45 @@ describe('SignedInDevicesCard', () => {
     });
   });
 
+  it('moves focus to the stable card container when a confirmed disconnect disables and removes the opener', async () => {
+    mockQueryResult.data = { status: 'ready', devices: [DEVICE] };
+    const pending = Promise.withResolvers<Response>();
+    mockFetch.mockReturnValueOnce(pending.promise);
+    await withDom(async (container, root) => {
+      await act(async () => {
+        root.render(createElement(SignedInDevicesCard, BASE));
+      });
+      const disconnectBtn = [...container.querySelectorAll('button')].find(
+        btn => btn.textContent?.trim() === 'Disconnect'
+      );
+      expect(disconnectBtn).toBeDefined();
+      await act(async () => {
+        disconnectBtn?.click();
+      });
+      const focusSpy = jest.spyOn(disconnectBtn as HTMLButtonElement, 'focus');
+      const card = container.querySelector('[tabindex="-1"]') as HTMLElement | null;
+      expect(card).not.toBeNull();
+      const cardFocusSpy = jest.spyOn(card as HTMLElement, 'focus');
+
+      const confirmBtn = [
+        ...(container.querySelector('[role="dialog"]')?.querySelectorAll('button') ?? []),
+      ].find(btn => btn.textContent === 'Disconnect');
+      await act(async () => {
+        confirmBtn?.click();
+      });
+      expect((disconnectBtn as HTMLButtonElement).disabled).toBe(true);
+
+      const preventDefault = jest.fn();
+      act(() => {
+        mockAlertDialogCloseAutoFocus?.({ preventDefault });
+      });
+
+      expect(preventDefault).toHaveBeenCalled();
+      expect(focusSpy).not.toHaveBeenCalled();
+      expect(cardFocusSpy).toHaveBeenCalled();
+    });
+  });
+
   it('renders sign_in, loading, empty, retryable, failed, stale, and ready states', () => {
     const signInHtml = renderToStaticMarkup(
       createElement(SignedInDevicesCard, { ...BASE, sessionRef: null })

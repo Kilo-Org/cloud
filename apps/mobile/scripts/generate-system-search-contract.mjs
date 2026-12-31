@@ -36,12 +36,88 @@ function displayPath(path) {
   return relative(mobileDir, path);
 }
 
-function doubleQuoted(value) {
-  return JSON.stringify(value).replaceAll('$', '\\$');
+function swiftQuoted(value) {
+  let out = '"';
+  for (const ch of value) {
+    const codePoint = ch.codePointAt(0);
+    if (ch === '\\') {
+      out += '\\\\';
+    } else if (ch === '"') {
+      out += '\\"';
+    } else if (ch === '\n') {
+      out += '\\n';
+    } else if (ch === '\r') {
+      out += '\\r';
+    } else if (ch === '\t') {
+      out += '\\t';
+    } else if (ch === '\0') {
+      out += '\\0';
+    } else if (codePoint < 0x20 || codePoint === 0x7f) {
+      out += `\\u{${codePoint.toString(16).toUpperCase()}}`;
+    } else {
+      out += ch;
+    }
+  }
+  return `${out}"`;
+}
+
+function kotlinQuoted(value) {
+  let out = '"';
+  for (const ch of value) {
+    const codePoint = ch.codePointAt(0);
+    if (ch === '\\') {
+      out += '\\\\';
+    } else if (ch === '"') {
+      out += '\\"';
+    } else if (ch === '$') {
+      out += '\\$';
+    } else if (ch === '\n') {
+      out += '\\n';
+    } else if (ch === '\r') {
+      out += '\\r';
+    } else if (ch === '\t') {
+      out += '\\t';
+    } else if (ch === '\b') {
+      out += '\\b';
+    } else if (codePoint < 0x20 || codePoint === 0x7f) {
+      out += `\\u${codePoint.toString(16).toUpperCase().padStart(4, '0')}`;
+    } else {
+      out += ch;
+    }
+  }
+  return `${out}"`;
 }
 
 function singleQuoted(value) {
-  return `'${value.replaceAll('\\', '\\\\').replaceAll("'", "\\'")}'`;
+  let out = "'";
+  for (const ch of value) {
+    const codePoint = ch.codePointAt(0);
+    if (ch === '\\') {
+      out += '\\\\';
+    } else if (ch === "'") {
+      out += "\\'";
+    } else if (ch === '\n') {
+      out += '\\n';
+    } else if (ch === '\r') {
+      out += '\\r';
+    } else if (ch === '\t') {
+      out += '\\t';
+    } else if (ch === '\b') {
+      out += '\\b';
+    } else if (ch === '\f') {
+      out += '\\f';
+    } else if (
+      codePoint < 0x20 ||
+      codePoint === 0x7f ||
+      codePoint === 0x2028 ||
+      codePoint === 0x2029
+    ) {
+      out += `\\u${codePoint.toString(16).toUpperCase().padStart(4, '0')}`;
+    } else {
+      out += ch;
+    }
+  }
+  return `${out}'`;
 }
 
 /** Rejects malformed or contradictory timeout/error entries before anything reads them. */
@@ -92,10 +168,10 @@ export function generateSwiftSource(contract) {
     '',
     'enum SystemSearchContract {',
     `  static let timeoutSeconds: Int = ${timeoutSeconds}`,
-    `  static let timeoutCode = ${doubleQuoted(errors.timeout.code)}`,
-    `  static let timeoutMessage = ${doubleQuoted(errors.timeout.message)}`,
-    `  static let unresolvedCode = ${doubleQuoted(errors.unresolved.code)}`,
-    `  static let unresolvedMessage = ${doubleQuoted(errors.unresolved.message)}`,
+    `  static let timeoutCode = ${swiftQuoted(errors.timeout.code)}`,
+    `  static let timeoutMessage = ${swiftQuoted(errors.timeout.message)}`,
+    `  static let unresolvedCode = ${swiftQuoted(errors.unresolved.code)}`,
+    `  static let unresolvedMessage = ${swiftQuoted(errors.unresolved.message)}`,
     '}',
     '',
   ].join('\n');
@@ -110,10 +186,10 @@ export function generateKotlinSource(contract) {
     '',
     'internal object SystemSearchContract {',
     `  const val TIMEOUT_SECONDS = ${timeoutSeconds}L`,
-    `  const val TIMEOUT_CODE = ${doubleQuoted(errors.timeout.code)}`,
-    `  const val TIMEOUT_MESSAGE = ${doubleQuoted(errors.timeout.message)}`,
-    `  const val UNRESOLVED_CODE = ${doubleQuoted(errors.unresolved.code)}`,
-    `  const val UNRESOLVED_MESSAGE = ${doubleQuoted(errors.unresolved.message)}`,
+    `  const val TIMEOUT_CODE = ${kotlinQuoted(errors.timeout.code)}`,
+    `  const val TIMEOUT_MESSAGE = ${kotlinQuoted(errors.timeout.message)}`,
+    `  const val UNRESOLVED_CODE = ${kotlinQuoted(errors.unresolved.code)}`,
+    `  const val UNRESOLVED_MESSAGE = ${kotlinQuoted(errors.unresolved.message)}`,
     '}',
     '',
   ].join('\n');

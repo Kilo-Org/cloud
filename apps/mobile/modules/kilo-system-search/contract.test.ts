@@ -71,6 +71,30 @@ describe('system search contract', () => {
     );
   });
 
+  it('escapes contract messages for each target language', () => {
+    const contract: SystemSearchContract = {
+      timeoutSeconds: 30,
+      errors: {
+        timeout: { code: 'ERR_TIMEOUT', message: 'price $\b\f\u0001\n"\\' },
+        unresolved: { code: 'ERR_UNRESOLVED', message: "it's \u2028 fine" },
+      },
+    };
+
+    const swift = generateSwiftSource(contract);
+    expect(swift).toContain('"price $\\u{8}\\u{C}\\u{1}\\n\\"\\\\"');
+    expect(swift).not.toContain('\\b');
+    expect(swift).not.toContain('\\f');
+    expect(swift).not.toMatch(/\\u[0-9A-F]{4}/);
+
+    const kotlin = generateKotlinSource(contract);
+    expect(kotlin).toContain('"price \\$\\b\\u000C\\u0001\\n\\"\\\\"');
+    expect(kotlin).not.toContain('\\f');
+
+    const typescript = generateTypeScriptSource(contract);
+    expect(typescript).toContain("'price $\\b\\f\\u0001\\n\"\\\\'");
+    expect(typescript).toContain("'it\\'s \\u2028 fine'");
+  });
+
   it('keeps consumers free of hardcoded contract literals', () => {
     expect(checkSystemSearchContract()).toEqual([]);
   });

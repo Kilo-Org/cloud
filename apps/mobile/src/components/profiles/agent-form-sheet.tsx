@@ -176,6 +176,11 @@ export function AgentFormSheet({
   const resolvedVariants = lookupVariants(modelRef.current);
   if (!sameVariants(resolvedVariants, variants)) {
     setVariants(resolvedVariants);
+    // A catalogue refresh or draft rebind can remove the selected variant
+    // without the model input's handler running; clear it before Save.
+    if (variant !== '' && !resolvedVariants.includes(variant)) {
+      setVariant('');
+    }
   }
 
   const hasUnsavedEdits = () =>

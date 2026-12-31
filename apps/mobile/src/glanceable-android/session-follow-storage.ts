@@ -4,6 +4,8 @@
  * follow set and the stored-card reconcile each stay inside the line budget.
  */
 
+import { type FollowScope } from '@/lib/glanceable/scope';
+
 import { ensureAndroidNotificationChannels } from './ensure-notification-channels';
 import {
   dismissSessionCard,
@@ -14,7 +16,7 @@ import { restoreFollowedSessionCards, type SessionFollowContext } from './sessio
 import { readStoredContext } from './session-stored-context';
 
 /** Cancel the stored cards that belong to another account or scope, and nothing else. */
-function dismissForeignSessionCards(ctx: SessionFollowContext | null): void {
+function dismissForeignSessionCards(ctx: FollowScope | null): void {
   const stored = getStoredSessionCards();
   // No context is no signed-in account: every stored card belongs to someone else.
   const owned =
@@ -40,10 +42,11 @@ function dismissForeignSessionCards(ctx: SessionFollowContext | null): void {
  * "not followed".
  */
 export async function restoreFollowedSessionCardsFromStorage(): Promise<boolean> {
-  const ctx = await readStoredContext();
-  if (ctx === 'unavailable') {
+  const stored = await readStoredContext();
+  if (stored.kind === 'unreadable') {
     return false;
   }
+  const ctx: SessionFollowContext | null = stored.kind === 'account' ? stored.ctx : null;
   // Another account's or scope's card goes first and on its own: it must never be
   // shown again, whatever happens to the channels.
   dismissForeignSessionCards(ctx);

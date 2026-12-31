@@ -16,6 +16,7 @@ import {
   type FollowedSessionCounts,
   setFollowedSessionsSource,
 } from '@/lib/glanceable/followed-sessions';
+import { type FollowScope } from '@/lib/glanceable/scope';
 import {
   observedSessionActivityIds,
   registerSessionActivityToken,
@@ -68,7 +69,7 @@ import { liveActivitiesAllowedBySystem } from './system-switch';
  * not finish its sign-out ends there too.
  */
 
-export type SessionFollowContext = { userId: string; organizationId: string | null };
+export type SessionFollowContext = FollowScope;
 
 export type FollowResult = 'started' | 'followed' | 'refused';
 

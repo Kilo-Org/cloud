@@ -180,7 +180,7 @@ describe('a session Approve in a cold process', () => {
     mocks.getStoredSessionCards.mockReturnValue([
       { sessionId: 'session-1', userId: 'user-1', organizationId: null, approvalKey: 'key' },
     ]);
-    _setStoredContextReaderForTests(() => PERSONAL);
+    _setStoredContextReaderForTests(() => ({ kind: 'account', ctx: PERSONAL }));
     mocks.runGlanceableApprove.mockResolvedValue({ kind: 'approved' });
 
     await expect(restoreFollowedSessionCardsFromStorage()).resolves.toBe(true);
@@ -206,7 +206,10 @@ describe('a session Approve in a cold process', () => {
         approvalKey: 'key',
       },
     ]);
-    _setStoredContextReaderForTests(() => ({ userId: 'user-1', organizationId: 'org-1' }));
+    _setStoredContextReaderForTests(() => ({
+      kind: 'account',
+      ctx: { userId: 'user-1', organizationId: 'org-1' },
+    }));
 
     await expect(restoreFollowedSessionCardsFromStorage()).resolves.toBe(true);
     await expect(approveFollowedSession('session-1', 'a'.repeat(64))).resolves.toBe(false);
@@ -225,7 +228,7 @@ describe('a session Approve in a cold process', () => {
         approvalKey: 'key',
       },
     ]);
-    _setStoredContextReaderForTests(() => 'unavailable');
+    _setStoredContextReaderForTests(() => ({ kind: 'unreadable' }));
 
     await expect(restoreFollowedSessionCardsFromStorage()).resolves.toBe(false);
     await expect(approveFollowedSession('session-1', 'a'.repeat(64))).resolves.toBe(false);

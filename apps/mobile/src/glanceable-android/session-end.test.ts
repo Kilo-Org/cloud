@@ -192,7 +192,7 @@ describe('restoreFollowedSessionCardsFromStorage', () => {
     mocks.getStoredSessionCards.mockReturnValue([
       { sessionId: 'session-1', userId: 'user-1', organizationId: 'org-1', approvalKey: null },
     ]);
-    _setStoredContextReaderForTests(() => 'unavailable');
+    _setStoredContextReaderForTests(() => ({ kind: 'unreadable' }));
 
     await expect(restoreFollowedSessionCardsFromStorage()).resolves.toBe(false);
 
@@ -206,7 +206,7 @@ describe('restoreFollowedSessionCardsFromStorage', () => {
     mocks.getStoredSessionCards.mockReturnValue([
       { sessionId: 'session-1', userId: 'user-1', organizationId: 'org-1', approvalKey: null },
     ]);
-    _setStoredContextReaderForTests(() => null);
+    _setStoredContextReaderForTests(() => ({ kind: 'signedOut' }));
 
     await expect(restoreFollowedSessionCardsFromStorage()).resolves.toBe(true);
 

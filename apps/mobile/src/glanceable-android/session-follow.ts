@@ -13,6 +13,7 @@ import {
   type FollowedSessionCounts,
   setFollowedSessionsSource,
 } from '@/lib/glanceable/followed-sessions';
+import { type FollowScope } from '@/lib/glanceable/scope';
 import {
   getLiveActivityEnabled,
   getNotificationPermissionGranted,
@@ -33,7 +34,6 @@ import {
   postSessionCard,
   pruneSessionCards,
   restoreSessionCard,
-  type SessionCardScope,
 } from './session-notification';
 
 /**
@@ -47,7 +47,7 @@ import {
 
 export const SESSION_FINISHED_DISMISS_MS = SESSION_CARD_FINISHED_DISMISS_MS;
 
-export type SessionFollowContext = SessionCardScope;
+export type SessionFollowContext = FollowScope;
 export type SessionLiveUpdateContent = SessionLiveActivityContentState;
 export type FollowResult = 'started' | 'followed' | 'refused';
 

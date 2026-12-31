@@ -5,19 +5,10 @@
  * protected-data classification for both platforms.
  */
 
-/** One followed session's scope. */
-type StoredSessionScope = { userId: string; organizationId: string | null };
-
-/**
- * The stored scope: the account and organization, `null` when no account is
- * signed in, or `'unavailable'` when the keychain could not be read (a locked
- * device, a headless start before unlock). Only a signed-out read may end the
- * follows: an unreadable keychain is not a sign-out.
- */
-export type StoredContext = StoredSessionScope | null | 'unavailable';
+import { type SessionRestoreScope } from '@/lib/glanceable/scope';
 
 /** The stored-context reader a suite injects, so no keychain loads under test. */
-type StoredContextReader = () => StoredContext;
+type StoredContextReader = () => SessionRestoreScope;
 
 let storedContextReader: StoredContextReader | null = null;
 
@@ -32,22 +23,15 @@ export function _setStoredContextReaderForTests(reader: StoredContextReader | nu
  * The keychain module loads lazily: this module's file is imported by the Home
  * widget register, whose suites never load a native store.
  */
-export async function readStoredContext(): Promise<StoredContext> {
+export async function readStoredContext(): Promise<SessionRestoreScope> {
   if (storedContextReader !== null) {
     return storedContextReader();
   }
   try {
     const { readStoredSessionRestoreScope } = await import('@/lib/glanceable/scope');
-    const scope = await readStoredSessionRestoreScope();
-    if (scope.kind === 'signedOut') {
-      return null;
-    }
-    if (scope.kind === 'unreadable') {
-      return 'unavailable';
-    }
-    return scope.ctx;
+    return await readStoredSessionRestoreScope();
   } catch {
     // The next foreground or push reads it again.
-    return 'unavailable';
+    return { kind: 'unreadable' };
   }
 }

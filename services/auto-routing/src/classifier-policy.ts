@@ -11,6 +11,7 @@ import {
 import type { SecretsExecutionContext } from '@kilocode/secrets-client';
 import {
   getClassifierModel,
+  getConfiguredClassifierModel,
   getRegionalClassifierModel,
   markClassifierModelUnavailable,
 } from './classifier-config';
@@ -37,7 +38,7 @@ export async function getClassifierModelUnderPolicy(
 ): Promise<string> {
   if (!regionalClassifiers) return getClassifierModel(env, ctx);
   const [configured, regional] = await Promise.all([
-    getClassifierModel(env, ctx),
+    getConfiguredClassifierModel(env, ctx),
     getRegionalClassifierModel(env),
   ]);
   return selectRegionalClassifier(regionalClassifiers, configured, regional) ?? configured;
@@ -81,9 +82,11 @@ export async function classifyUnderPolicy(
 ): Promise<ClassifierRunResult | null> {
   const permitted = permittedClassifier(policy, classifierModel);
   if (!permitted) return null;
+  const startedAt = performance.now();
   const classifyPermitted = async (
     target: PermittedClassifier,
-    reportedModel: string
+    reportedModel: string,
+    budgetMs?: number
   ): Promise<ClassifierRunResult | null> => {
     const classify = () =>
       target.route === 'region'
@@ -93,9 +96,9 @@ export async function classifyUnderPolicy(
             target.target,
             ctx,
             policy.classifierProvider,
-            maxTotalMs
+            budgetMs
           )
-        : classifyNormalizedInput(env, input, target.model, ctx, target.provider, maxTotalMs);
+        : classifyNormalizedInput(env, input, target.model, ctx, target.provider, budgetMs);
     if (target.model === reportedModel) return await classify();
     try {
       const result = await classify();
@@ -113,7 +116,7 @@ export async function classifyUnderPolicy(
     }
   };
   try {
-    return await classifyPermitted(permitted, classifierModel);
+    return await classifyPermitted(permitted, classifierModel, maxTotalMs);
   } catch (error) {
     if (
       permitted.route !== 'openrouter' ||
@@ -123,9 +126,20 @@ export async function classifyUnderPolicy(
     ) {
       throw error;
     }
-    markClassifierModelUnavailable(classifierModel);
+    const constrained =
+      policy.classifierProvider?.zdr === true ||
+      policy.classifierProvider?.data_collection === 'deny' ||
+      (permitted.provider?.only?.length ?? 0) > 0;
+    if (!constrained && permitted.model === classifierModel) {
+      markClassifierModelUnavailable(classifierModel);
+    }
     const fallback = permittedClassifier(policy, DEFAULT_CLASSIFIER_MODEL);
     if (!fallback) throw error;
-    return await classifyPermitted(fallback, DEFAULT_CLASSIFIER_MODEL);
+    let remainingMs = maxTotalMs;
+    if (remainingMs !== undefined) {
+      remainingMs -= performance.now() - startedAt;
+      if (remainingMs <= 0) throw error;
+    }
+    return await classifyPermitted(fallback, DEFAULT_CLASSIFIER_MODEL, remainingMs);
   }
 }

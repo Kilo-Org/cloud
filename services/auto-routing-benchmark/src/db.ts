@@ -2308,6 +2308,15 @@ export async function getRoutingCaseResultsForEntries(
     error: string | null;
   };
   const queries: D1PreparedStatement[] = [];
+  const seen = new Set<string>();
+  const tuples: Array<[string, string, string]> = [];
+  for (const { entry, runId } of entries) {
+    const variant = variantToStorage(entry.variant);
+    const key = `${runId}\u0000${entry.model}\u0000${variant}`;
+    if (seen.has(key)) continue;
+    seen.add(key);
+    tuples.push([runId, entry.model, variant]);
+  }
   const selectSql = `SELECT
       cr.model AS model,
       cr.variant AS variant,
@@ -2323,16 +2332,11 @@ export async function getRoutingCaseResultsForEntries(
       ON cr.run_id = requested.value ->> 0
       AND cr.model = requested.value ->> 1
       AND cr.variant = requested.value ->> 2`;
-  for (let offset = 0; offset < entries.length; offset += 30) {
-    const chunk = entries.slice(offset, offset + 30);
+  for (let offset = 0; offset < tuples.length; offset += 30) {
     queries.push(
       db
         .prepare(selectSql)
-        .bind(
-          JSON.stringify(
-            chunk.map(({ entry, runId }) => [runId, entry.model, variantToStorage(entry.variant)])
-          )
-        )
+        .bind(JSON.stringify(tuples.slice(offset, offset + 30)))
     );
   }
   const resultSets = await db.batch<RoutingCaseRow>(queries);

@@ -212,18 +212,33 @@ const DEFAULT_CLASSIFIER_MODEL_INFO: ClassifierModelInfo = {
   benchmarkWinner: null,
 };
 
+async function loadClassifierModelInfo(
+  env: ClassifierConfigEnv,
+  ctx?: SecretsExecutionContext
+): Promise<ClassifierModelInfo> {
+  return classifierModelCache
+    .get({ env, ctx })
+    .catch(failClosed(CLASSIFIER_MODEL_CONFIG_KEY, DEFAULT_CLASSIFIER_MODEL_INFO));
+}
+
 /** `ctx` is the invocation reading the model; see `ClassifierModelLoad`. */
 export async function getClassifierModelInfo(
   env: ClassifierConfigEnv,
   ctx?: SecretsExecutionContext
 ): Promise<ClassifierModelInfo> {
-  const info = await classifierModelCache
-    .get({ env, ctx })
-    .catch(failClosed(CLASSIFIER_MODEL_CONFIG_KEY, DEFAULT_CLASSIFIER_MODEL_INFO));
+  const info = await loadClassifierModelInfo(env, ctx);
   if (info.model === DEFAULT_CLASSIFIER_MODEL || !isClassifierModelUnavailable(info.model)) {
     return info;
   }
   return { ...info, model: DEFAULT_CLASSIFIER_MODEL };
+}
+
+/** The configured OpenRouter model before the unavailable-model cooldown substitution. */
+export async function getConfiguredClassifierModel(
+  env: ClassifierConfigEnv,
+  ctx?: SecretsExecutionContext
+): Promise<string> {
+  return (await loadClassifierModelInfo(env, ctx)).model;
 }
 
 export async function getClassifierModel(

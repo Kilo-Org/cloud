@@ -173,8 +173,17 @@ describe('list repository mapping', () => {
     expect(todoListRepoSelection(null, repositories)).toBe('');
   });
 
+  it('ignores rows from unknown providers', () => {
+    expect(
+      todoListRepoSelection('owner/repo', [{ platform: 'gitea', fullName: 'Owner/Repo' }])
+    ).toBe('github:owner/repo');
+  });
+
   it('stores the full name of a picker value', () => {
     expect(todoListGitUrl('gitlab:group/project')).toBe('group/project');
     expect(todoListGitUrl('')).toBeNull();
+    expect(todoListGitUrl('owner/repo')).toBeNull();
+    expect(todoListGitUrl('gitea:owner/repo')).toBeNull();
+    expect(todoListGitUrl('github:')).toBeNull();
   });
 });

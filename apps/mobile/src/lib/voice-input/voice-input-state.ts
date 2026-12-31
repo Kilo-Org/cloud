@@ -1,7 +1,13 @@
+import { type ExpoSpeechRecognitionErrorCode } from 'expo-speech-recognition';
+
 import { i18n } from '@/i18n';
+
+import { type GatewayVoiceInputErrorCode } from './gateway/gateway-transcription-client';
 
 export type VoiceInputStatus = 'idle' | 'starting' | 'listening' | 'transcribing' | 'stopping';
 export type VoiceInputAvailability = 'available' | 'unavailable';
+
+export type VoiceInputErrorCode = ExpoSpeechRecognitionErrorCode | GatewayVoiceInputErrorCode;
 
 export type VoiceInputFeedback = {
   action: 'none' | 'open-settings' | 'open-transcription-settings';
@@ -134,127 +140,72 @@ export function classifyVoiceInputPermission(
   };
 }
 
+type VoiceInputErrorFeedbackSpec = {
+  action?: VoiceInputFeedback['action'];
+  availability?: VoiceInputAvailability;
+  messageKey: string;
+  retryable?: boolean;
+};
+
+const VOICE_INPUT_STOPPED_ERROR: VoiceInputErrorFeedbackSpec = {
+  messageKey: 'voiceInput.stopped',
+  retryable: true,
+};
+
+const VOICE_INPUT_ERROR_FEEDBACK = {
+  'no-speech': { messageKey: 'voiceInput.noSpeech', retryable: true },
+  'speech-timeout': { messageKey: 'voiceInput.noSpeech', retryable: true },
+  network: { messageKey: 'voiceInput.needsConnection', retryable: true },
+  'gateway-unreachable': { messageKey: 'voiceInput.gatewayUnreachable', retryable: true },
+  'gateway-timeout': { messageKey: 'voiceInput.gatewayTimeout', retryable: true },
+  'gateway-model-unavailable': {
+    action: 'open-transcription-settings',
+    messageKey: 'voiceInput.gatewayModelUnavailable',
+    retryable: false,
+  },
+  'gateway-auth': { messageKey: 'voiceInput.gatewaySignInRequired', retryable: false },
+  'gateway-no-model': {
+    action: 'open-transcription-settings',
+    messageKey: 'voiceInput.gatewayNoModel',
+    retryable: false,
+  },
+  'gateway-server': VOICE_INPUT_STOPPED_ERROR,
+  'gateway-invalid-response': VOICE_INPUT_STOPPED_ERROR,
+  busy: { messageKey: 'voiceInput.busy', retryable: true },
+  'audio-capture': VOICE_INPUT_STOPPED_ERROR,
+  interrupted: VOICE_INPUT_STOPPED_ERROR,
+  client: VOICE_INPUT_STOPPED_ERROR,
+  unknown: VOICE_INPUT_STOPPED_ERROR,
+  'bad-grammar': VOICE_INPUT_STOPPED_ERROR,
+  aborted: VOICE_INPUT_STOPPED_ERROR,
+  'not-allowed': {
+    action: 'open-settings',
+    messageKey: 'voiceInput.micOff',
+    retryable: false,
+  },
+  'service-not-allowed': {
+    availability: 'unavailable',
+    messageKey: 'voiceInput.unavailableDevice',
+    retryable: false,
+  },
+  'language-not-supported': { messageKey: 'voiceInput.unavailableLanguage', retryable: false },
+  'too-many-requests': VOICE_INPUT_STOPPED_ERROR,
+} as const satisfies Record<VoiceInputErrorCode, VoiceInputErrorFeedbackSpec>;
+
+function renderVoiceInputErrorFeedback(spec: VoiceInputErrorFeedbackSpec): VoiceInputFeedback {
+  return {
+    action: spec.action ?? 'none',
+    availability: spec.availability ?? 'available',
+    message: i18n.t(spec.messageKey),
+    retryable: spec.retryable ?? true,
+  };
+}
+
 export function classifyVoiceInputError(code: string): VoiceInputFeedback {
-  switch (code) {
-    case 'no-speech':
-    case 'speech-timeout': {
-      return {
-        action: 'none',
-        availability: 'available',
-        message: i18n.t('voiceInput.noSpeech'),
-        retryable: true,
-      };
-    }
-    case 'network': {
-      return {
-        action: 'none',
-        availability: 'available',
-        message: i18n.t('voiceInput.needsConnection'),
-        retryable: true,
-      };
-    }
-    case 'gateway-unreachable': {
-      return {
-        action: 'none',
-        availability: 'available',
-        message: i18n.t('voiceInput.gatewayUnreachable'),
-        retryable: true,
-      };
-    }
-    case 'gateway-timeout': {
-      return {
-        action: 'none',
-        availability: 'available',
-        message: i18n.t('voiceInput.gatewayTimeout'),
-        retryable: true,
-      };
-    }
-    case 'gateway-model-unavailable': {
-      return {
-        action: 'open-transcription-settings',
-        availability: 'available',
-        message: i18n.t('voiceInput.gatewayModelUnavailable'),
-        retryable: false,
-      };
-    }
-    case 'gateway-auth': {
-      return {
-        action: 'none',
-        availability: 'available',
-        message: i18n.t('voiceInput.gatewaySignInRequired'),
-        retryable: false,
-      };
-    }
-    case 'gateway-no-model': {
-      return {
-        action: 'open-transcription-settings',
-        availability: 'available',
-        message: i18n.t('voiceInput.gatewayNoModel'),
-        retryable: false,
-      };
-    }
-    case 'gateway-server': {
-      return {
-        action: 'none',
-        availability: 'available',
-        message: i18n.t('voiceInput.stopped'),
-        retryable: true,
-      };
-    }
-    case 'busy': {
-      return {
-        action: 'none',
-        availability: 'available',
-        message: i18n.t('voiceInput.busy'),
-        retryable: true,
-      };
-    }
-    case 'audio-capture':
-    case 'interrupted':
-    case 'client':
-    case 'unknown':
-    case 'bad-grammar':
-    case 'aborted': {
-      return {
-        action: 'none',
-        availability: 'available',
-        message: i18n.t('voiceInput.stopped'),
-        retryable: true,
-      };
-    }
-    case 'not-allowed': {
-      return {
-        action: 'open-settings',
-        availability: 'available',
-        message: i18n.t('voiceInput.micOff'),
-        retryable: false,
-      };
-    }
-    case 'service-not-allowed': {
-      return {
-        action: 'none',
-        availability: 'unavailable',
-        message: i18n.t('voiceInput.unavailableDevice'),
-        retryable: false,
-      };
-    }
-    case 'language-not-supported': {
-      return {
-        action: 'none',
-        availability: 'available',
-        message: i18n.t('voiceInput.unavailableLanguage'),
-        retryable: false,
-      };
-    }
-    default: {
-      return {
-        action: 'none',
-        availability: 'available',
-        message: i18n.t('voiceInput.stopped'),
-        retryable: true,
-      };
-    }
-  }
+  const spec = Object.hasOwn(VOICE_INPUT_ERROR_FEEDBACK, code)
+    ? VOICE_INPUT_ERROR_FEEDBACK[code as VoiceInputErrorCode]
+    : VOICE_INPUT_STOPPED_ERROR;
+  return renderVoiceInputErrorFeedback(spec);
 }
 
 export function shouldAbortVoiceInput(input: VoiceInputLifecycleInput): boolean {

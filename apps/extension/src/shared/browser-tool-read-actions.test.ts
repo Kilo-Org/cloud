@@ -985,6 +985,57 @@ describe('browser_find', () => {
     expect(text).not.toContain("button 'Say hi'");
   });
 
+  it('reselects when masking a display name makes a hidden line match the query', async () => {
+    const probes: string[][] = [];
+    const { session: baseSession } = createSession({
+      axNodes: [
+        axNode({ childIds: ['2', '3'], nodeId: '1', role: 'generic' }),
+        axNode({ backendDOMNodeId: 11, name: 'Visible', nodeId: '2', role: 'button' }),
+        axNode({
+          backendDOMNodeId: 12,
+          name: 'Delete account hunter2',
+          nodeId: '3',
+          role: 'button',
+        }),
+      ],
+      frameTree: MAIN_ONLY_FRAME_TREE,
+      runtimeResult: expression => {
+        const match = /var CANDIDATES = new Set\((\[.*?\])\);/u.exec(expression);
+
+        if (match === null) {
+          return { result: { value: JSON.stringify({ values: ['hunter2'] }) } };
+        }
+
+        const candidates = JSON.parse(match[1] ?? '[]') as string[];
+        probes.push(candidates);
+
+        return {
+          result: {
+            value: JSON.stringify({
+              hidden: candidates.filter(name => name === 'Delete account hunter2'),
+              values: [],
+            }),
+          },
+        };
+      },
+    });
+    const session: BrowserToolPageSession = {
+      ...baseSession,
+      send: (method, params) =>
+        method === 'Page.createIsolatedWorld'
+          ? Promise.resolve({ executionContextId: 5 })
+          : baseSession.send(method, params),
+    };
+    const result = await runReadBrowserTool('browser_find', { text: 'mask' }, session, {
+      agentScope: { readableOrigins: ['https://app.example.com'] },
+    });
+    const text = result.ok ? String(result.value) : '';
+
+    expect(probes.flat()).toContain('Delete account hunter2');
+    expect(text).toContain('No matches for "mask"');
+    expect(text).not.toContain('Delete account');
+  });
+
   it('gives each hidden-text selection scan its own regex time budget', async () => {
     let clock = 0;
     const now = vi.spyOn(performance, 'now').mockImplementation(() => clock);

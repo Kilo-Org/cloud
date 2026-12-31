@@ -2041,9 +2041,16 @@ export const captureAgentSnapshotView = async (
     after: readonly AgentSnapshotLine[]
   ): boolean =>
     before.length === after.length && before.every((line, index) => line === after[index]);
+  const displayNamesUnchanged = (
+    before: readonly AgentSnapshotLine[],
+    after: readonly AgentSnapshotLine[]
+  ): boolean =>
+    before.length === after.length &&
+    before.every((line, index) => line.name === after[index]?.name);
   // The hidden-text filter only ever asks about names a caller may display, so the probe checks those and no other text.
   const initial = filterLines();
   let selectedLines: readonly AgentSnapshotLine[] = initial.raw;
+  let selectedDisplay: readonly AgentSnapshotLine[] = initial.display;
   let candidates = normalizeCandidates(
     selector(selectionLines(initial.raw, initial.display), capture.truncated)
   );
@@ -2073,11 +2080,16 @@ export const captureAgentSnapshotView = async (
     const filtered = filterLines();
     lines = filtered.display;
 
-    if (options.hiddenTextCandidates === undefined || linesUnchanged(selectedLines, filtered.raw)) {
+    if (
+      options.hiddenTextCandidates === undefined ||
+      (linesUnchanged(selectedLines, filtered.raw) &&
+        displayNamesUnchanged(selectedDisplay, filtered.display))
+    ) {
       break;
     }
 
     selectedLines = filtered.raw;
+    selectedDisplay = filtered.display;
     candidates = normalizeCandidates(
       selector(selectionLines(filtered.raw, filtered.display), capture.truncated)
     ).filter(name => !probedCandidates.has(name));

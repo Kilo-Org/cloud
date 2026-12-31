@@ -128,3 +128,20 @@ export type RefreshRefusalCode = (typeof REFRESH_REFUSAL_CODES)[number];
 export const RefreshRefusalBodySchema = z.object({
   error: z.enum(REFRESH_REFUSAL_CODES),
 });
+
+/**
+ * Wire shape of the pending-link offer emitted by POST /api/auth/native/token
+ * on an eligible DIFFERENT-OAUTH refusal. `provider` and `methods` stay open
+ * non-empty strings so older clients accept newly introduced provider ids.
+ */
+export const PendingLinkOfferSchema = z.object({
+  token: z.string().min(1),
+  provider: z.string().min(1),
+  email: z.string().min(1),
+  methods: z.array(z.string().min(1)),
+  emailCode: z.boolean(),
+  expiresAt: z.iso.datetime({ offset: true }),
+});
+
+/** Wire shape of the pending-link offer as exchanged over HTTP. */
+export type PendingLinkOfferWire = z.infer<typeof PendingLinkOfferSchema>;

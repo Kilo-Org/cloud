@@ -35,6 +35,7 @@ import { and, eq } from 'drizzle-orm';
 import { getDeliveredEmailAddress } from '@kilocode/web-shared/lib/email-address';
 import { readNextAuthSecret } from '@kilocode/web-shared/lib/tokens';
 import { googleEmailIsAuthoritative } from '@kilocode/uts-contracts';
+import type { PendingLinkOfferWire } from '@kilocode/app-shared/auth';
 import { generateApiToken, TOKEN_EXPIRY } from '@/lib/auth/kilo-token-signing';
 import type { User } from '@kilocode/db/schema';
 import {
@@ -164,7 +165,7 @@ async function settlementFailureResponse(
             methods: ['apple', 'google', 'passkey', 'email', 'github'],
             emailCode: row.email_code_allowed,
             expiresAt: new Date(row.expires_at).toISOString(),
-          },
+          } satisfies PendingLinkOfferWire,
         },
         { status: 403, headers: { 'Cache-Control': 'no-store' } }
       );

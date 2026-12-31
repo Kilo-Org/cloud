@@ -5,6 +5,8 @@ import {
   ADMISSION_RECOVERY_UNKNOWN_KEY,
   type AdmissionRecoveryHint,
   parseAdmissionRecoveryHint,
+  PendingLinkOfferSchema,
+  type PendingLinkOfferWire,
 } from '@kilocode/app-shared/auth';
 
 export { ADMISSION_RECOVERY_UNKNOWN_KEY };
@@ -27,31 +29,17 @@ const errorResponseSchema = z.object({
 
 const signupMethodsSchema = z.array(z.string());
 
-const pendingLinkOfferSchema = z.object({
-  token: z.string().min(1),
-  provider: z.string().min(1),
-  email: z.string().min(1),
-  methods: z.array(z.string().min(1)),
-  emailCode: z.boolean(),
-  expiresAt: z.iso.datetime({ offset: true }),
-});
-
 /**
  * A sign-in method waiting to be attached to the existing account that owns its
  * email. `token` is the secret every resolving request sends back as
  * `pendingLinkToken`; `expiresAt` is epoch milliseconds.
  */
-export type PendingLinkOffer = {
-  token: string;
-  provider: string;
-  email: string;
-  methods: string[];
-  emailCode: boolean;
+export type PendingLinkOffer = Omit<PendingLinkOfferWire, 'expiresAt'> & {
   expiresAt: number;
 };
 
 export function parsePendingLinkOffer(value: unknown): PendingLinkOffer | undefined {
-  const result = pendingLinkOfferSchema.safeParse(value);
+  const result = PendingLinkOfferSchema.safeParse(value);
   if (!result.success) {
     return undefined;
   }

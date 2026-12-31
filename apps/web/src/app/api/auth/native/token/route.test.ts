@@ -130,6 +130,7 @@ import {
   resolvePendingLinkForUser,
 } from '@/lib/auth/pending-link';
 import { scheduleNewSignInCheck } from '@/lib/auth/new-sign-in-check';
+import { PendingLinkOfferSchema } from '@kilocode/app-shared/auth';
 
 const mockWarnExceptInTest = jest.mocked(warnExceptInTest);
 
@@ -1250,7 +1251,8 @@ describe('POST /api/auth/native/token', () => {
       );
 
       expect(response.status).toBe(403);
-      expect(await response.json()).toEqual({
+      const body = await response.json();
+      expect(body).toEqual({
         error: 'DIFFERENT-OAUTH',
         pendingLink: {
           token: 'pending-secret',
@@ -1261,6 +1263,7 @@ describe('POST /api/auth/native/token', () => {
           expiresAt: '2026-01-01T00:15:00.000Z',
         },
       });
+      expect(PendingLinkOfferSchema.parse(body.pendingLink)).toEqual(body.pendingLink);
       expect(mockGetPendingLinkMethods).not.toHaveBeenCalled();
     });
 

@@ -9,16 +9,17 @@
  */
 import 'server-only';
 
-import type {
-  ProviderPrChecksResult,
-  ProviderPrFile,
-  ProviderPrFilesPage,
-  ProviderPrInboxItem,
-  ProviderPrInboxPage,
-  ProviderPrMergeBlockedReason,
-  ProviderPrMergeState,
-  ProviderPrSummary,
-  ProviderPrThread,
+import {
+  GITLAB_FINISHED_PIPELINE_STATUSES,
+  type ProviderPrChecksResult,
+  type ProviderPrFile,
+  type ProviderPrFilesPage,
+  type ProviderPrInboxItem,
+  type ProviderPrInboxPage,
+  type ProviderPrMergeBlockedReason,
+  type ProviderPrMergeState,
+  type ProviderPrSummary,
+  type ProviderPrThread,
 } from '@kilocode/app-shared/provider-review';
 import {
   fetchGitLabMergeRequest,
@@ -448,8 +449,6 @@ export async function listDiscussions(
   }
 }
 
-const FINISHED_PIPELINE_STATUSES = new Set(['success', 'failed', 'canceled']);
-
 /**
  * The pipelines OF the merge request, as the shared checks DTO. The MR
  * pipelines endpoint is the only listing that includes the MR's merge-ref
@@ -478,7 +477,9 @@ export async function listChecks(
         checks.push({
           name: pipeline.name || pipeline.ref,
           status: pipeline.status,
-          conclusion: FINISHED_PIPELINE_STATUSES.has(pipeline.status) ? pipeline.status : null,
+          conclusion: GITLAB_FINISHED_PIPELINE_STATUSES.has(pipeline.status)
+            ? pipeline.status
+            : null,
           detailsUrl: pipeline.web_url,
         });
       }

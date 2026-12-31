@@ -12,20 +12,22 @@
 // GitHub arm; this resolver delegates to it rather than re-spelling the
 // pattern.
 
-import { type ProviderPrRef } from '@kilocode/app-shared/provider-review';
+import {
+  GITLAB_INSTANCE_HINT_MAX_LENGTH,
+  isBitbucketSlug,
+  isGitLabProjectPath,
+  type ProviderPrRef,
+} from '@kilocode/app-shared/provider-review';
 
 import { parseGitHubPrUrl, tidyReviewLinkCandidate } from '@/lib/github-pr-url';
+
+export { isBitbucketSlug, isGitLabPathSegment } from '@kilocode/app-shared/provider-review';
 
 const MERGE_REQUESTS_SEGMENT = 'merge_requests';
 const PULL_REQUESTS_SEGMENT = 'pull-requests';
 const BITBUCKET_HOST = 'bitbucket.org';
 /** Hosts that can never be a GitLab instance, so a GitHub URL never leaks into the GitLab arm. */
 const NON_GITLAB_HOSTS = new Set(['github.com', 'www.github.com']);
-
-/** A path segment GitLab accepts in a project path: the server's own shape. */
-const GITLAB_SEGMENT_PATTERN = /^[A-Za-z0-9_.-]+$/;
-/** A Bitbucket workspace/repository slug: the server's own shape. */
-const BITBUCKET_SLUG_PATTERN = /^[A-Za-z0-9][A-Za-z0-9_.-]*$/;
 
 type SplitUrl = {
   /** Lowercased scheme, e.g. `https`. */
@@ -80,15 +82,6 @@ export function parseProviderPrNumber(segment: string | undefined): number | nul
 }
 
 /**
- * Whether a single segment names a valid Bitbucket workspace/repository slug.
- * Shared with the route parser in `provider-pr-ref`, so a pasted URL and a
- * deep link accept exactly the same Bitbucket identity.
- */
-export function isBitbucketSlug(segment: string): boolean {
-  return BITBUCKET_SLUG_PATTERN.test(segment);
-}
-
-/**
  * `https://<host>/<group>.../<repo>/-/merge_requests/<n>` and the legacy
  * `https://<host>/<project>/merge_requests/<n>`, on ANY host — gitlab.com
  * and self-managed instances alike. The project path is the FULL nested
@@ -132,33 +125,18 @@ function gitLabRefAtMarker(
   const modern = segments[markerAt - 1] === '-';
   const pathEnd = modern ? markerAt - 1 : markerAt;
   const mrIid = parseProviderPrNumber(segments[markerAt + 1]);
-  if (mrIid === null || pathEnd < 2) {
+  if (mrIid === null) {
     return null;
   }
-  const projectPath = segments.slice(0, pathEnd);
-  if (!projectPath.every(segment => isGitLabPathSegment(segment))) {
+  const projectPath = segments.slice(0, pathEnd).join('/');
+  if (!isGitLabProjectPath(projectPath)) {
     return null;
   }
-  return {
-    platform: 'gitlab',
-    projectPath: projectPath.join('/'),
-    mrIid,
-    instanceHint: `${url.scheme}://${url.host}`,
-  };
-}
-
-/**
- * Whether a single segment can name a GitLab project path component. Shared
- * with the route parser in `provider-pr-ref`, so a pasted URL and a deep link
- * accept exactly the same project paths.
- */
-export function isGitLabPathSegment(segment: string): boolean {
-  // '.', '..' and the bare '-' separator are shapes the server never names a
-  // project with; accepting them would let `/repo/-/merge_requests/1` read as
-  // the project `repo/-`.
-  return (
-    segment !== '.' && segment !== '..' && segment !== '-' && GITLAB_SEGMENT_PATTERN.test(segment)
-  );
+  const instanceHint = `${url.scheme}://${url.host}`;
+  if (instanceHint.length > GITLAB_INSTANCE_HINT_MAX_LENGTH) {
+    return null;
+  }
+  return { platform: 'gitlab', projectPath, mrIid, instanceHint };
 }
 
 /**

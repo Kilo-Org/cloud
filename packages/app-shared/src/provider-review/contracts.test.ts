@@ -1,7 +1,17 @@
 import { describe, expect, it } from 'vitest';
 
 import {
+  BITBUCKET_BUILD_STATE_CONCLUSIONS,
+  BITBUCKET_SLUG_MAX_LENGTH,
+  COMPLETED_PROVIDER_CHECK_STATUSES,
+  GITLAB_FINISHED_PIPELINE_STATUSES,
+  GITLAB_PROJECT_PATH_MAX_LENGTH,
   gitlabInstanceOrigin,
+  isBitbucketSlug,
+  isGitLabPathSegment,
+  isGitLabProjectPath,
+  normalizeProviderCheckConclusion,
+  ProviderCapabilitiesInputSchema,
   providerFingerprintInput,
   providerPrCheckRollupStatus,
   providerPrIdentityKey,
@@ -9,6 +19,7 @@ import {
   type ProviderPrRef,
   providerPrRefKey,
   providerPrScopedKey,
+  ProviderWriteIdentitySchema,
 } from './contracts';
 
 const GITHUB: ProviderPrRef = { platform: 'github', owner: 'acme', repo: 'api', number: 7 };
@@ -195,6 +206,101 @@ describe('providerPrCheckRollupStatus', () => {
     ['completed', 'something-else', 'pending'],
   ] as const)('classifies %s/%s as %s', (status, conclusion, expected) => {
     expect(providerPrCheckRollupStatus(status, conclusion)).toBe(expected);
+  });
+});
+
+describe('provider identity validation', () => {
+  const ORG_ID = '00000000-0000-4000-8000-000000000001';
+
+  it('rejects reserved GitLab path segments and malformed slugs', () => {
+    for (const segment of ['.', '..', '-']) {
+      expect(isGitLabPathSegment(segment)).toBe(false);
+    }
+    expect(isGitLabPathSegment('repo')).toBe(true);
+    expect(isGitLabProjectPath('group/sub/repo')).toBe(true);
+    expect(isGitLabProjectPath('group/.')).toBe(false);
+    expect(isGitLabProjectPath('group/../repo')).toBe(false);
+    expect(isGitLabProjectPath('group/-/repo')).toBe(false);
+    expect(isGitLabProjectPath('repo')).toBe(false);
+    expect(isGitLabProjectPath('a/'.repeat(GITLAB_PROJECT_PATH_MAX_LENGTH))).toBe(false);
+    expect(isBitbucketSlug('acme')).toBe(true);
+    expect(isBitbucketSlug('-acme')).toBe(false);
+    expect(isBitbucketSlug('a'.repeat(BITBUCKET_SLUG_MAX_LENGTH))).toBe(true);
+    expect(isBitbucketSlug('a'.repeat(BITBUCKET_SLUG_MAX_LENGTH + 1))).toBe(false);
+  });
+
+  it('validates write identities with strict discriminated arms', () => {
+    expect(
+      ProviderWriteIdentitySchema.safeParse({
+        platform: 'gitlab',
+        projectPath: 'group/sub/repo',
+        mrIid: 7,
+      }).success
+    ).toBe(true);
+    expect(
+      ProviderWriteIdentitySchema.safeParse({
+        platform: 'gitlab',
+        projectPath: 'group/../repo',
+        mrIid: 7,
+      }).success
+    ).toBe(false);
+    expect(
+      ProviderWriteIdentitySchema.safeParse({
+        platform: 'gitlab',
+        projectPath: 'group/sub/repo',
+        mrIid: 7,
+        unknown: true,
+      }).success
+    ).toBe(false);
+    expect(
+      ProviderWriteIdentitySchema.safeParse({
+        platform: 'bitbucket',
+        workspace: 'acme',
+        repoSlug: 'api',
+        prId: 7,
+      }).success
+    ).toBe(false);
+    expect(
+      ProviderWriteIdentitySchema.safeParse({
+        platform: 'bitbucket',
+        organizationId: ORG_ID,
+        workspace: 'acme',
+        repoSlug: 'api',
+        prId: 7,
+      }).success
+    ).toBe(true);
+  });
+
+  it('validates capability identities with strict arms and required Bitbucket organization', () => {
+    expect(ProviderCapabilitiesInputSchema.safeParse({ platform: 'gitlab' }).success).toBe(true);
+    expect(
+      ProviderCapabilitiesInputSchema.safeParse({ platform: 'gitlab', unknown: true }).success
+    ).toBe(false);
+    expect(ProviderCapabilitiesInputSchema.safeParse({ platform: 'bitbucket' }).success).toBe(
+      false
+    );
+    expect(
+      ProviderCapabilitiesInputSchema.safeParse({
+        platform: 'bitbucket',
+        organizationId: ORG_ID,
+      }).success
+    ).toBe(true);
+  });
+});
+
+describe('provider check status normalization', () => {
+  it('keeps terminal sets and conclusion mapping in one place', () => {
+    expect(GITLAB_FINISHED_PIPELINE_STATUSES.has('canceled')).toBe(true);
+    expect(GITLAB_FINISHED_PIPELINE_STATUSES.has('running')).toBe(false);
+    expect(BITBUCKET_BUILD_STATE_CONCLUSIONS.get('SUCCESSFUL')).toBe('success');
+    expect(BITBUCKET_BUILD_STATE_CONCLUSIONS.get('FAILED')).toBe('failed');
+    expect(BITBUCKET_BUILD_STATE_CONCLUSIONS.get('INPROGRESS')).toBeUndefined();
+    expect(COMPLETED_PROVIDER_CHECK_STATUSES.has('manual')).toBe(true);
+    expect(COMPLETED_PROVIDER_CHECK_STATUSES.has('created')).toBe(false);
+    expect(normalizeProviderCheckConclusion('failed')).toBe('failure');
+    expect(normalizeProviderCheckConclusion('canceled')).toBe('cancelled');
+    expect(normalizeProviderCheckConclusion('success')).toBe('success');
+    expect(normalizeProviderCheckConclusion(null)).toBeNull();
   });
 });
 

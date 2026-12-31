@@ -34,6 +34,11 @@ import {
   type PrLedgerIntent,
 } from '@kilocode/app-shared/pr-review';
 import {
+  bitbucketCapabilitiesIdentityShape,
+  bitbucketWriteIdentityShape,
+  gitlabCapabilitiesIdentityShape,
+  gitlabWriteIdentityShape,
+  ProviderCapabilitiesInputSchema,
   providerFingerprintInput,
   providerPrTerm,
   PROVIDER_REVIEW_EVENTS,
@@ -86,12 +91,6 @@ import {
 
 // ----- input schemas ----------------------------------------------------------
 
-// GitLab project paths are full nested paths (`group/sub/repo`) — never just
-// the last segment. The authorization layer matches them against the
-// integration's repository cache; the regex only bounds the shape.
-const gitlabProjectPathRegex = /^[A-Za-z0-9_.-]+(?:\/[A-Za-z0-9_.-]+)+$/;
-const bitbucketSlugRegex = /^[A-Za-z0-9][A-Za-z0-9_.-]*$/;
-
 // tRPC's `useInfiniteQuery` integration injects a `direction` discriminator
 // ('forward'|'backward') into the procedure input alongside `cursor`. The
 // input stays `.strict()` (unknown fields still rejected), so it must accept
@@ -125,45 +124,13 @@ const providerInlineCommentInput = CommentAnchorSchema.extend({
     body: comment.body,
   }));
 
-const gitlabIdentityShape = {
-  platform: z.literal('gitlab'),
-  organizationId: z.uuid().optional(),
-  projectPath: z.string().regex(gitlabProjectPathRegex).max(1024),
-  mrIid: z.number().int().positive(),
-  // Display/matching only — the authorization layer refuses a hint whose
-  // origin differs from the connected instance; it is never an API base.
-  instanceHint: z.string().min(1).max(2048).optional(),
-};
-
-const bitbucketIdentityShape = {
-  platform: z.literal('bitbucket'),
-  // Bitbucket Cloud is organization-context only: the id is required and the
-  // org guard always runs.
-  organizationId: z.uuid(),
-  workspace: z.string().regex(bitbucketSlugRegex).max(100),
-  repoSlug: z.string().regex(bitbucketSlugRegex).max(100),
-  prId: z.number().int().positive(),
-};
-
 /** One provider-discriminated PR/MR ref input, `.strict()` on both arms. */
 function providerRefInput<T extends z.ZodRawShape>(extra: T) {
   return z.discriminatedUnion('platform', [
-    z.object({ ...gitlabIdentityShape, ...extra }).strict(),
-    z.object({ ...bitbucketIdentityShape, ...extra }).strict(),
+    z.object({ ...gitlabWriteIdentityShape, ...extra }).strict(),
+    z.object({ ...bitbucketWriteIdentityShape, ...extra }).strict(),
   ]);
 }
-
-/** The ref-only identity (inbox, capabilities): no repository to pin. */
-const providerIdentityInput = z.discriminatedUnion('platform', [
-  z
-    .object({
-      platform: z.literal('gitlab'),
-      organizationId: z.uuid().optional(),
-      instanceHint: z.string().min(1).max(2048).optional(),
-    })
-    .strict(),
-  z.object({ platform: z.literal('bitbucket'), organizationId: z.uuid() }).strict(),
-]);
 
 const GetPullRequestInput = providerRefInput({});
 
@@ -182,24 +149,21 @@ const ListChecksInput = providerRefInput({});
 const ListInboxInput = z.discriminatedUnion('platform', [
   z
     .object({
-      platform: z.literal('gitlab'),
-      organizationId: z.uuid().optional(),
-      instanceHint: z.string().min(1).max(2048).optional(),
+      ...gitlabCapabilitiesIdentityShape,
       cursor: pageCursor,
       direction: infiniteQueryDirection,
     })
     .strict(),
   z
     .object({
-      platform: z.literal('bitbucket'),
-      organizationId: z.uuid(),
+      ...bitbucketCapabilitiesIdentityShape,
       cursor: pageCursor,
       direction: infiniteQueryDirection,
     })
     .strict(),
 ]);
 
-const GetCapabilitiesInput = providerIdentityInput;
+const GetCapabilitiesInput = ProviderCapabilitiesInputSchema;
 
 const GetMergeStateInput = providerRefInput({});
 
@@ -225,7 +189,7 @@ const ReplyToCommentInput = z.discriminatedUnion('platform', [
   // GitLab replies land inside a discussion; the discussion id is the thread.
   z
     .object({
-      ...gitlabIdentityShape,
+      ...gitlabWriteIdentityShape,
       discussionId: z.string().min(1).max(256),
       body: z.string().min(1).max(65_535),
       operationKey: operationKeySchema,
@@ -234,7 +198,7 @@ const ReplyToCommentInput = z.discriminatedUnion('platform', [
   // Bitbucket replies attach to a parent comment.
   z
     .object({
-      ...bitbucketIdentityShape,
+      ...bitbucketWriteIdentityShape,
       commentId: z.string().min(1).max(64),
       body: z.string().min(1).max(65_535),
       operationKey: operationKeySchema,
@@ -258,14 +222,14 @@ const SubmitReviewInput = providerRefInput({
 const ResolveThreadInput = z.discriminatedUnion('platform', [
   z
     .object({
-      ...gitlabIdentityShape,
+      ...gitlabWriteIdentityShape,
       discussionId: z.string().min(1).max(256),
       operationKey: operationKeySchema,
     })
     .strict(),
   z
     .object({
-      ...bitbucketIdentityShape,
+      ...bitbucketWriteIdentityShape,
       threadId: z.string().min(1).max(64),
       operationKey: operationKeySchema,
     })
@@ -275,7 +239,7 @@ const ResolveThreadInput = z.discriminatedUnion('platform', [
 const MergePullRequestInput = z.discriminatedUnion('platform', [
   z
     .object({
-      ...gitlabIdentityShape,
+      ...gitlabWriteIdentityShape,
       expectedHeadSha: z.string().min(6).max(64),
       squash: z.boolean().optional(),
       deleteBranch: z.boolean().optional(),
@@ -286,7 +250,7 @@ const MergePullRequestInput = z.discriminatedUnion('platform', [
     .strict(),
   z
     .object({
-      ...bitbucketIdentityShape,
+      ...bitbucketWriteIdentityShape,
       expectedHeadSha: z.string().min(6).max(64),
       deleteBranch: z.boolean().optional(),
       commitMessage: z.string().min(1).max(65_535).optional(),

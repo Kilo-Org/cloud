@@ -191,6 +191,16 @@ describe('parseProviderPrUrl — GitLab', () => {
     expect(parseProviderPrUrl('https://gitlab.com/g/-/r/merge_requests/1')).toBeNull();
   });
 
+  it('rejects a GitLab project path over the shared maximum length', () => {
+    const longPath = `${'a'.repeat(600)}/${'b'.repeat(600)}`;
+    expect(parseProviderPrUrl(`https://gitlab.com/${longPath}/-/merge_requests/1`)).toBeNull();
+  });
+
+  it('rejects an instance hint over the shared maximum length', () => {
+    const host = `${'a'.repeat(2049)}.example.com`;
+    expect(parseProviderPrUrl(`https://${host}/g/r/-/merge_requests/1`)).toBeNull();
+  });
+
   it('never reads a github.com URL as a GitLab MR', () => {
     expect(parseProviderPrUrl('https://github.com/g/r/-/merge_requests/1')).toBeNull();
   });
@@ -234,6 +244,12 @@ describe('parseProviderPrUrl — Bitbucket', () => {
     ).toBeNull();
     expect(parseProviderPrUrl('https://bitbucket.org/acme/pull-requests/42')).toBeNull();
     expect(parseProviderPrUrl('https://bitbucket.org/acme/api/pull-requests/x')).toBeNull();
+  });
+
+  it('rejects a Bitbucket slug over the shared maximum length', () => {
+    const slug = 'a'.repeat(101);
+    expect(parseProviderPrUrl(`https://bitbucket.org/${slug}/api/pull-requests/42`)).toBeNull();
+    expect(parseProviderPrUrl(`https://bitbucket.org/acme/${slug}/pull-requests/42`)).toBeNull();
   });
 
   it('rejects leading-zero ids and malformed workspace/repository slugs', () => {

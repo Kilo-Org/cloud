@@ -284,6 +284,25 @@ describe('providerReviewRouter inputs', () => {
     expect(bitbucketRead.getPullRequest).not.toHaveBeenCalled();
   });
 
+  it('rejects reserved segments and oversized GitLab project paths', async () => {
+    for (const projectPath of ['group/.', 'group/../repo', 'group/-/repo', 'a/'.repeat(513)]) {
+      await expect(caller.getPullRequest({ ...gitlabBase, projectPath })).rejects.toMatchObject({
+        code: 'BAD_REQUEST',
+      });
+    }
+    expect(gitlabRead.getMergeRequest).not.toHaveBeenCalled();
+  });
+
+  it('rejects oversized Bitbucket slugs', async () => {
+    const slug = 'a'.repeat(101);
+    for (const overrides of [{ workspace: slug }, { repoSlug: slug }]) {
+      await expect(caller.getPullRequest({ ...bitbucketBase, ...overrides })).rejects.toMatchObject(
+        { code: 'BAD_REQUEST' }
+      );
+    }
+    expect(bitbucketRead.getPullRequest).not.toHaveBeenCalled();
+  });
+
   it('accepts the infinite-query direction discriminator on paged inputs', async () => {
     gitlabRead.listChangedFiles.mockResolvedValue({
       items: [],

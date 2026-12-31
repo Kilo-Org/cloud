@@ -11,6 +11,8 @@
  * from here, so a provider difference never leaks past its mapper.
  */
 
+import * as z from 'zod';
+
 import type { CodeReviewPlatform } from '../code-review/enums';
 
 /**
@@ -160,6 +162,107 @@ export function providerFingerprintInput(
   };
 }
 
+/** Maximum length of a full GitLab project path (`group/sub/repo`). */
+export const GITLAB_PROJECT_PATH_MAX_LENGTH = 1024;
+
+/** Maximum length of a GitLab instance hint origin (`scheme://host[:port]`). */
+export const GITLAB_INSTANCE_HINT_MAX_LENGTH = 2048;
+
+/** Maximum length of a Bitbucket workspace or repository slug. */
+export const BITBUCKET_SLUG_MAX_LENGTH = 100;
+
+/** The character shape a single GitLab project path segment may take. */
+export const GITLAB_SEGMENT_PATTERN = /^[A-Za-z0-9_.-]+$/;
+
+/** The character shape a Bitbucket workspace/repository slug may take. */
+export const BITBUCKET_SLUG_PATTERN = /^[A-Za-z0-9][A-Za-z0-9_.-]*$/;
+
+/**
+ * Whether one segment can name a GitLab project path component. The bare
+ * `.`, `..`, and `-` segments are never project names; accepting them would
+ * let `/repo/-/merge_requests/1` read as the project `repo/-`.
+ */
+export function isGitLabPathSegment(segment: string): boolean {
+  return (
+    segment !== '.' && segment !== '..' && segment !== '-' && GITLAB_SEGMENT_PATTERN.test(segment)
+  );
+}
+
+/**
+ * Whether a value is a valid full GitLab project path: a bounded, nested
+ * (`group/.../repo`) path whose every segment passes `isGitLabPathSegment`.
+ */
+export function isGitLabProjectPath(projectPath: string): boolean {
+  if (projectPath.length > GITLAB_PROJECT_PATH_MAX_LENGTH) {
+    return false;
+  }
+  const segments = projectPath.split('/');
+  return segments.length >= 2 && segments.every(segment => isGitLabPathSegment(segment));
+}
+
+/** Whether a value is a valid Bitbucket workspace/repository slug. */
+export function isBitbucketSlug(segment: string): boolean {
+  return segment.length <= BITBUCKET_SLUG_MAX_LENGTH && BITBUCKET_SLUG_PATTERN.test(segment);
+}
+
+/** The fields shared by every provider write identity, `.strict()` arms. */
+export const gitlabWriteIdentityShape = {
+  platform: z.literal('gitlab'),
+  organizationId: z.uuid().optional(),
+  projectPath: z
+    .string()
+    .max(GITLAB_PROJECT_PATH_MAX_LENGTH)
+    .refine(isGitLabProjectPath, 'invalid GitLab project path'),
+  mrIid: z.number().int().positive(),
+  // Display/matching only — the authorization layer refuses a hint whose
+  // origin differs from the connected instance; it is never an API base.
+  instanceHint: z.string().min(1).max(GITLAB_INSTANCE_HINT_MAX_LENGTH).optional(),
+};
+
+export const bitbucketWriteIdentityShape = {
+  platform: z.literal('bitbucket'),
+  // Bitbucket Cloud is organization-context only: the id is required and the
+  // org guard always runs.
+  organizationId: z.uuid(),
+  workspace: z
+    .string()
+    .max(BITBUCKET_SLUG_MAX_LENGTH)
+    .refine(isBitbucketSlug, 'invalid Bitbucket slug'),
+  repoSlug: z
+    .string()
+    .max(BITBUCKET_SLUG_MAX_LENGTH)
+    .refine(isBitbucketSlug, 'invalid Bitbucket slug'),
+  prId: z.number().int().positive(),
+};
+
+/** The provider write identity every mutation/read input carries. */
+export const ProviderWriteIdentitySchema = z.discriminatedUnion('platform', [
+  z.object(gitlabWriteIdentityShape).strict(),
+  z.object(bitbucketWriteIdentityShape).strict(),
+]);
+
+export type ProviderWriteIdentity = z.infer<typeof ProviderWriteIdentitySchema>;
+
+/** The fields shared by every provider capabilities identity, `.strict()` arms. */
+export const gitlabCapabilitiesIdentityShape = {
+  platform: z.literal('gitlab'),
+  organizationId: z.uuid().optional(),
+  instanceHint: z.string().min(1).max(GITLAB_INSTANCE_HINT_MAX_LENGTH).optional(),
+};
+
+export const bitbucketCapabilitiesIdentityShape = {
+  platform: z.literal('bitbucket'),
+  organizationId: z.uuid(),
+};
+
+/** The identity `providerReview.getCapabilities` takes: no repository to pin. */
+export const ProviderCapabilitiesInputSchema = z.discriminatedUnion('platform', [
+  z.object(gitlabCapabilitiesIdentityShape).strict(),
+  z.object(bitbucketCapabilitiesIdentityShape).strict(),
+]);
+
+export type ProviderCapabilitiesInput = z.infer<typeof ProviderCapabilitiesInputSchema>;
+
 /** An author or reviewer identity. `login` is the provider username. */
 export type ProviderPrAuthor = {
   login: string;
@@ -302,6 +405,44 @@ export type ProviderPrCheck = {
 export type ProviderPrChecksResult = {
   checks: ProviderPrCheck[];
 };
+
+/** GitLab pipeline statuses that are terminal and carry a conclusion. */
+export const GITLAB_FINISHED_PIPELINE_STATUSES: ReadonlySet<string> = new Set([
+  'success',
+  'failed',
+  'canceled',
+]);
+
+/** Bitbucket build states that are terminal, mapped to their conclusion. */
+export const BITBUCKET_BUILD_STATE_CONCLUSIONS: ReadonlyMap<string, string> = new Map([
+  ['SUCCESSFUL', 'success'],
+  ['FAILED', 'failed'],
+]);
+
+// A provider's terminal run states. `conclusion` is only set for the verdicts
+// the read layer maps, so GitLab's finished `skipped` and `manual` pipelines
+// arrive with `conclusion: null` and would otherwise read as still running.
+export const COMPLETED_PROVIDER_CHECK_STATUSES: ReadonlySet<string> = new Set([
+  'completed',
+  'success',
+  'failed',
+  'canceled',
+  'cancelled',
+  'skipped',
+  'manual',
+]);
+
+/**
+ * Fold a provider's verdict vocabulary onto GitHub's: GitLab reports `failed`
+ * and Bitbucket `canceled`; every other verdict already spells the same as
+ * GitHub's, or is provider-specific and counts only towards the total.
+ */
+export function normalizeProviderCheckConclusion(conclusion: string | null): string | null {
+  if (conclusion === 'failed') {
+    return 'failure';
+  }
+  return conclusion === 'canceled' ? 'cancelled' : conclusion;
+}
 
 /** The four rollup buckets every provider's checks are classified into. */
 export type ProviderPrCheckRollupStatus = 'success' | 'failure' | 'pending' | 'skipped';

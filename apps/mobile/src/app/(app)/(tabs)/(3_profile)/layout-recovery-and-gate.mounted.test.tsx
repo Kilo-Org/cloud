@@ -337,6 +337,7 @@ it('keeps the recovery boundary around the navigator that the gate covers', () =
       [['githubApps']],
       [['usageAnalytics']],
       [['computeBilling']],
+      [['models']],
     ])
   );
   expect(boundary.findAllByType('TabStack' as never).length).toBe(1);

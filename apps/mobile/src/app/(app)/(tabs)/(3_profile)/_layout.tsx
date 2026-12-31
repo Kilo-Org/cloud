@@ -59,6 +59,7 @@ const PROFILE_QUERY_ROOTS: readonly {
   { queryKey: [['githubApps']], foregroundRefresh: false },
   { queryKey: [['usageAnalytics']], foregroundRefresh: false },
   { queryKey: [['computeBilling']], foregroundRefresh: false },
+  { queryKey: [['models']], foregroundRefresh: false },
 ];
 
 /** The render-recovery scope covers every profile query root. */

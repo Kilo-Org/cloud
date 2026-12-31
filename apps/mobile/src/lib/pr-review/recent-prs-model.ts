@@ -8,8 +8,6 @@ import {
   type ProviderPrRef,
 } from '@kilocode/app-shared/provider-review';
 
-import { PR_REVIEW_RECENTS_KEY } from '@/lib/storage-keys';
-
 export type RecentPr = {
   owner: string;
   repo: string;
@@ -124,14 +122,3 @@ export function parseRecents(raw: string | null): RecentPr[] {
 export function toJsonString(recents: RecentPr[]): string {
   return JSON.stringify(recents);
 }
-
-export const LEGACY_MIGRATION_SCOPE = `${PR_REVIEW_RECENTS_KEY}:legacy-migration`;
-export const LEGACY_MIGRATION_MARKER_KEY = 'migrated';
-export const DURABLE_LEGACY_MIGRATION_MARKER_KEY = `${PR_REVIEW_RECENTS_KEY}-legacy-migration-done`;
-export const CLEAR_PENDING_MARKER_KEY = `${PR_REVIEW_RECENTS_KEY}-clear-pending`;
-export const CLEAR_FENCE_SCOPE = `${PR_REVIEW_RECENTS_KEY}:clear-fence`;
-export const CLEAR_FENCE_KEY = 'pending';
-// In-memory queue for fence writes and removals. Clears and read-side fence
-// reconciliation both mutate the two fence stores, so serializing them keeps a
-// stale reconciliation from deleting a fence a newer failed clear just wrote.
-export const CLEAR_FENCE_CHAIN_KEY = `${PR_REVIEW_RECENTS_KEY}:clear-fence-chain`;

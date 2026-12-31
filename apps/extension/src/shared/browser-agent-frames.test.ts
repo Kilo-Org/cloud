@@ -9,6 +9,7 @@ import {
   filterAgentConsoleMessages,
   filterAgentNetworkRequests,
   frameWithOwnerNode,
+  nextFollowingLookahead,
   readAgentFrames,
   readAgentFrameTree,
   readAgentScreenshotGeometry,
@@ -728,6 +729,17 @@ describe('scoped snapshot', () => {
     expect(view.text).toContain('After context');
     expect(view.text).not.toContain('Hidden tail');
     expect(view.lines.map(line => line.name)).not.toContain('Hidden tail');
+  });
+
+  it('resets the following-context lookahead once the probe window is clean', () => {
+    const next = (current: number, hiddenInWindow: boolean): number =>
+      nextFollowingLookahead({ current, followingLines: 3, hiddenInWindow, lineCount: 100 });
+
+    expect(next(3, true)).toBe(6);
+    expect(next(6, true)).toBe(12);
+    expect(next(12, true)).toBe(24);
+    expect(next(24, false)).toBe(3);
+    expect(next(100, true)).toBe(100);
   });
 
   it('runs no hidden-text probe when the snapshot prints no name', async () => {

@@ -985,6 +985,123 @@ describe('browser_find', () => {
     expect(probeCandidatesOf(hiddenProbes[1] ?? '')).toContain('Even later visible');
   });
 
+  it('reaches visible find context past a hidden line, visible context, and a long hidden run in bounded probe rounds', async () => {
+    const hiddenLead = 'hidden lead';
+    const hiddenRun = Array.from({ length: 64 }, (_, index) => `hidden tail ${String(index)}`);
+    const hidden = [hiddenLead, ...hiddenRun];
+    const visible = ['Visible one', 'Visible two', 'Visible three'];
+    const probeExpressions: string[] = [];
+    const { agentSession } = agentFindSession({
+      axNodes: [
+        axNode({
+          childIds: [
+            'match',
+            'lead',
+            ...visible.map((_, index) => `v${String(index + 1)}`),
+            ...hiddenRun.map((_, index) => `h${String(index)}`),
+          ],
+          nodeId: '1',
+          role: 'generic',
+        }),
+        axNode({ backendDOMNodeId: 11, name: 'Needle', nodeId: 'match', role: 'button' }),
+        axNode({
+          backendDOMNodeId: 12,
+          name: hiddenLead,
+          nodeId: 'lead',
+          role: 'StaticText',
+        }),
+        ...visible.map((name, index) =>
+          axNode({
+            backendDOMNodeId: 200 + index,
+            name,
+            nodeId: `v${String(index + 1)}`,
+            role: 'StaticText',
+          })
+        ),
+        ...hiddenRun.map((name, index) =>
+          axNode({
+            backendDOMNodeId: 20 + index,
+            name,
+            nodeId: `h${String(index)}`,
+            role: 'StaticText',
+          })
+        ),
+      ],
+      runtimeResult: expression => {
+        probeExpressions.push(expression);
+
+        return hiddenProbeReply(expression, hidden);
+      },
+    });
+
+    const result = await runReadBrowserTool('browser_find', { text: 'Needle' }, agentSession, {
+      agentScope: { readableOrigins: ['https://app.example.com'] },
+    });
+    const text = String(result.ok ? result.value : '');
+    const hiddenProbes = probeExpressions.filter(expression => expression.includes('CANDIDATES'));
+
+    expect(text).toContain('Found 1 match(es) for "Needle"');
+    for (const name of visible) {
+      expect(text).toContain(name);
+    }
+    for (const name of hidden) {
+      expect(text).not.toContain(name);
+    }
+    expect(hiddenProbes.length).toBeGreaterThan(1);
+    expect(hiddenProbes.length).toBeLessThanOrEqual(8);
+  });
+
+  it('batches ancestor candidates exposed by a long run of hidden siblings in bounded probe rounds', async () => {
+    const hiddenSiblings = Array.from(
+      { length: 64 },
+      (_, index) => `Hidden sibling ${String(index)}`
+    );
+    const hidden = [...hiddenSiblings, 'Hidden ancestor'];
+    const probeExpressions: string[] = [];
+    const { agentSession } = agentFindSession({
+      axNodes: [
+        axNode({
+          childIds: [...hiddenSiblings.map((_, index) => `s${String(index)}`), 'ancestor'],
+          nodeId: '1',
+          role: 'generic',
+        }),
+        ...hiddenSiblings.map((name, index) =>
+          axNode({
+            backendDOMNodeId: 20 + index,
+            name,
+            nodeId: `s${String(index)}`,
+            role: 'group',
+          })
+        ),
+        axNode({
+          childIds: ['match'],
+          name: 'Hidden ancestor',
+          nodeId: 'ancestor',
+          role: 'group',
+        }),
+        axNode({ backendDOMNodeId: 200, name: 'Needle', nodeId: 'match', role: 'button' }),
+      ],
+      runtimeResult: expression => {
+        probeExpressions.push(expression);
+
+        return hiddenProbeReply(expression, hidden);
+      },
+    });
+
+    const result = await runReadBrowserTool('browser_find', { text: 'Needle' }, agentSession, {
+      agentScope: { readableOrigins: ['https://app.example.com'] },
+    });
+    const text = String(result.ok ? result.value : '');
+    const hiddenProbes = probeExpressions.filter(expression => expression.includes('CANDIDATES'));
+
+    expect(text).toContain('Found 1 match(es) for "Needle"');
+    for (const name of hidden) {
+      expect(text).not.toContain(name);
+    }
+    expect(hiddenProbes.length).toBeGreaterThan(1);
+    expect(hiddenProbes.length).toBeLessThanOrEqual(10);
+  });
+
   it('still masks sensitive values in find snippets', async () => {
     const { agentSession } = agentFindSession({
       axNodes: [

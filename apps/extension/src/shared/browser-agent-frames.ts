@@ -1935,9 +1935,54 @@ export interface AgentHiddenTextScope {
   readonly followingLines: number;
 }
 
+/**
+ * Geometric lookahead and ancestor windows normally converge in O(log lines)
+ * rounds; a page crafted to defeat them still pays one full-name probe instead
+ * of running a round per hidden line.
+ */
+const MAX_HIDDEN_TEXT_PROBE_ROUNDS = 16;
+
+/**
+ * The following-context window for the next probe round: doubles while the
+ * current window can lose a hidden line, and returns to the base context size
+ * as soon as the window is clean, so an expanded window never stays wide.
+ */
+export const nextFollowingLookahead = (input: {
+  readonly current: number;
+  readonly hiddenInWindow: boolean;
+  readonly followingLines: number;
+  readonly lineCount: number;
+}): number =>
+  input.hiddenInWindow ? Math.min(input.lineCount, input.current * 2) : input.followingLines;
+
+/** Adds preceding lower-depth lines that can replace a hidden ancestor within `lookback` lines. */
+const addAncestorLookback = (input: {
+  readonly lines: readonly AgentSnapshotLine[];
+  readonly index: number;
+  readonly depth: number;
+  readonly lookback: number;
+  readonly add: (index: number) => void;
+}): void => {
+  if (input.lookback <= 0) {
+    return;
+  }
+
+  const lookbackStart = Math.max(0, input.index - input.lookback);
+
+  for (let cursor = lookbackStart; cursor < input.index; cursor++) {
+    const candidate = input.lines[cursor];
+
+    if (candidate !== undefined && candidate.depth < input.depth) {
+      input.add(cursor);
+    }
+  }
+};
+
 interface ScopedProbeSelection {
-  /** The first `followingLines` lines after each match, whose removal would extend the context. */
-  readonly contextFront: ReadonlySet<number>;
+  /** Selected ancestor-path lines plus the bounded preceding window that can replace a hidden ancestor. */
+  readonly ancestorIndices: ReadonlySet<number>;
+  /** Selected lines after matches whose removal would pull further lines into the context window. */
+  readonly followingIndices: ReadonlySet<number>;
   readonly indices: readonly number[];
   /** The line whose name a truncated capture reports as where the caller stopped. */
   readonly trailingIndex: number | undefined;
@@ -1947,17 +1992,18 @@ const scopedProbeIndices = (
   lines: readonly AgentSnapshotLine[],
   scope: AgentHiddenTextScope,
   options: {
+    readonly ancestorLookback: number;
     readonly followingLookahead: number;
     readonly trailingLookahead: number;
     readonly truncated: boolean;
   }
 ): ScopedProbeSelection => {
   const indices = new Set<number>();
-  const contextFront = new Set<number>();
+  const ancestorIndices = new Set<number>();
+  const followingIndices = new Set<number>();
   const ancestors: { readonly depth: number; readonly index: number; marked: boolean }[] = [];
   const followingLookahead = Math.max(scope.followingLines, options.followingLookahead);
   let coveredFollowingEnd = -1;
-  let coveredContextEnd = -1;
 
   for (const [index, line] of lines.entries()) {
     let parent = ancestors.at(-1);
@@ -1982,25 +2028,29 @@ const scopedProbeIndices = (
 
         ancestor.marked = true;
         indices.add(ancestor.index);
+        ancestorIndices.add(ancestor.index);
       }
+
+      addAncestorLookback({
+        add: cursor => {
+          indices.add(cursor);
+          ancestorIndices.add(cursor);
+        },
+        depth: line.depth,
+        index,
+        lines,
+        lookback: options.ancestorLookback,
+      });
 
       const lastFollowing = Math.min(index + followingLookahead, lines.length - 1);
       const followingStart = Math.max(index + 1, coveredFollowingEnd + 1);
 
       for (let cursor = followingStart; cursor <= lastFollowing; cursor++) {
         indices.add(cursor);
+        followingIndices.add(cursor);
       }
 
       coveredFollowingEnd = Math.max(coveredFollowingEnd, lastFollowing);
-
-      const contextEnd = Math.min(index + scope.followingLines, lines.length - 1);
-      const contextStart = Math.max(index + 1, coveredContextEnd + 1);
-
-      for (let cursor = contextStart; cursor <= contextEnd; cursor++) {
-        contextFront.add(cursor);
-      }
-
-      coveredContextEnd = Math.max(coveredContextEnd, contextEnd);
     }
 
     ancestors.push({ depth: line.depth, index, marked: matched });
@@ -2018,7 +2068,8 @@ const scopedProbeIndices = (
   }
 
   return {
-    contextFront,
+    ancestorIndices,
+    followingIndices,
     indices: [...indices].toSorted((left, right) => left - right),
     trailingIndex,
   };
@@ -2099,7 +2150,10 @@ export const captureAgentSnapshotView = async (
     const probedNames = new Set<string>();
     let followingLookahead = hiddenTextScope.followingLines;
     let trailingLookahead = 1;
+    let ancestorLookback = 0;
     let firstRound = true;
+    let probeAllRemaining = false;
+    let rounds = 0;
 
     for (;;) {
       const mask = createSensitiveValueMasker([...sensitiveValues]);
@@ -2112,19 +2166,28 @@ export const captureAgentSnapshotView = async (
       });
       const visibleLines = processed.map(entry => entry.line);
       const selection = scopedProbeIndices(visibleLines, hiddenTextScope, {
+        ancestorLookback,
         followingLookahead,
         trailingLookahead,
         truncated: capture.truncated,
       });
       const newCandidates: string[] = [];
-
-      for (const index of selection.indices) {
-        const original = processed[index]?.original;
-        const name = original?.name.trim() ?? '';
+      const addCandidate = (rawName: string): void => {
+        const name = rawName.trim();
 
         if (name !== '' && !probedNames.has(name)) {
           probedNames.add(name);
           newCandidates.push(name);
+        }
+      };
+
+      for (const index of selection.indices) {
+        addCandidate(processed[index]?.original.name ?? '');
+      }
+
+      if (probeAllRemaining) {
+        for (const original of capture.lines) {
+          addCandidate(original.name);
         }
       }
 
@@ -2135,20 +2198,33 @@ export const captureAgentSnapshotView = async (
       firstRound = false;
       // eslint-disable-next-line no-await-in-loop -- each probe round uses the previous round's hidden names to choose the next candidates.
       await probeFrames(newCandidates);
+      rounds += 1;
 
       const hiddenAt = (index: number): boolean => {
         const name = processed[index]?.original.name.trim() ?? '';
 
         return name !== '' && hiddenText.has(name);
       };
-      const hiddenInContext = [...selection.contextFront].some(index => hiddenAt(index));
+      const hiddenInFollowing = [...selection.followingIndices].some(index => hiddenAt(index));
 
-      if (hiddenInContext) {
-        followingLookahead = Math.min(capture.lines.length, followingLookahead * 2);
-      }
+      followingLookahead = nextFollowingLookahead({
+        current: followingLookahead,
+        followingLines: hiddenTextScope.followingLines,
+        hiddenInWindow: hiddenInFollowing,
+        lineCount: capture.lines.length,
+      });
+
+      const hiddenInAncestors = [...selection.ancestorIndices].some(index => hiddenAt(index));
+      ancestorLookback = hiddenInAncestors
+        ? Math.min(capture.lines.length, Math.max(1, ancestorLookback * 2))
+        : 0;
 
       if (selection.trailingIndex !== undefined && hiddenAt(selection.trailingIndex)) {
         trailingLookahead = Math.min(visibleLines.length, trailingLookahead * 2);
+      }
+
+      if (rounds >= MAX_HIDDEN_TEXT_PROBE_ROUNDS) {
+        probeAllRemaining = true;
       }
     }
   }

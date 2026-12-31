@@ -45,7 +45,7 @@ export function useActiveSessionAttention({
     }
     batchSessionAttention(() => {
       for (const session of activeSessions) {
-        reconcileSessionAttention(session.id, session.status, null);
+        reconcileSessionAttention(session.id, session.status, session.statusUpdatedAt ?? null);
       }
     });
   }, [activeSessions, orgLoaded, attentionRevision]);

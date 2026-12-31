@@ -140,6 +140,16 @@ function isUndatedRaise(raiseId: string | null): boolean {
   return raiseId === null || Number.isNaN(parseTimestamp(raiseId).getTime());
 }
 
+/** True when both raise ids are dated and the first names an earlier raise. */
+function raisedBefore(earlier: string | null, later: string | null): boolean {
+  if (earlier === null || later === null) {
+    return false;
+  }
+  const at = parseTimestamp(earlier).getTime();
+  const bt = parseTimestamp(later).getTime();
+  return !Number.isNaN(at) && !Number.isNaN(bt) && at < bt;
+}
+
 /**
  * One durable entry: the answer a person gave, or the raise a re-raise cleared.
  *
@@ -814,6 +824,10 @@ export function reconcileSessionAttention(
   if (entry.kind === 'cleared') {
     // Cleared ack (re-raise): keep tracking the current raise, still unacked.
     if (!sameRaise(entry.raiseId, raiseId)) {
+      // A stale observation older than the tracked raise must not replace it.
+      if (raisedBefore(raiseId, entry.raiseId)) {
+        return;
+      }
       store.entries.set(sessionId, { kind: 'cleared', raiseId, status: status ?? null });
       markSessionDirty(sessionId);
       commit();
@@ -824,6 +838,12 @@ export function reconcileSessionAttention(
   const answeredRaise =
     entry.answered.kind === 'raise' ? entry.answered.raiseId : entry.answered.status;
   if (sameRaise(answeredRaise, raiseId)) {
+    return;
+  }
+
+  if (entry.answered.kind === 'raise' && raisedBefore(raiseId, entry.answered.raiseId)) {
+    /* A stale observation older than the answered raise cannot clear the ack
+       for a newer raise; keep suppressing the raise the user answered. */
     return;
   }
 

@@ -17,7 +17,15 @@ const nativeMock = vi.hoisted(() => ({
 }));
 
 const sessionsMock = vi.hoisted(() => ({
-  activeSessions: [{ id: 'ses_wait', status: 'question', title: 'Waiting', connectionId: 'c1' }],
+  activeSessions: [
+    {
+      id: 'ses_wait',
+      status: 'question',
+      statusUpdatedAt: undefined as string | undefined,
+      title: 'Waiting',
+      connectionId: 'c1',
+    },
+  ],
   isLoading: false,
   isError: false,
   hasAcceptedSuccess: true,
@@ -127,6 +135,28 @@ describe('LauncherSurfacesMount', () => {
     act(() => {
       renderer.unmount();
     });
+  });
+
+  it('reconciles each live session with its row status time', () => {
+    const original = sessionsMock.activeSessions;
+    const statusUpdatedAt = '2026-09-18T21:00:00.000Z';
+    sessionsMock.activeSessions = [
+      { id: 'ses_wait', status: 'question', statusUpdatedAt, title: 'Waiting', connectionId: 'c1' },
+    ];
+    try {
+      const renderer = mount();
+
+      expect(attentionMock.reconcileSessionAttention).toHaveBeenCalledWith(
+        'ses_wait',
+        'question',
+        statusUpdatedAt
+      );
+      act(() => {
+        renderer.unmount();
+      });
+    } finally {
+      sessionsMock.activeSessions = original;
+    }
   });
 
   it('does not rewrite the surface when a rerender derives the same list', () => {

@@ -144,8 +144,8 @@ export const RemoteSessionRow = memo(function RemoteSessionRow({
     [session, revision, hydration]
   );
   useEffect(() => {
-    reconcileSessionAttention(session.id, session.status, null);
-  }, [session.id, session.status, revision]);
+    reconcileSessionAttention(session.id, session.status, session.statusUpdatedAt ?? null);
+  }, [session.id, session.status, session.statusUpdatedAt, revision]);
 
   const canExit = canExitSessionFromList(session);
   const statusKind = glanceableStatusKind(session.status);

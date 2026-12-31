@@ -72,9 +72,14 @@ function buildContextLengthIndex(
   for (const option of options) {
     if (isRecordable(option)) {
       const kind = chatTargetKind(option.id);
-      let fallbackProviderID: string | null = kind === 'kilo' ? null : kind;
-      let fallbackModelID: string | null = kind === 'kilo' ? null : option.id;
-      if (option.showGatewayMetadata) {
+      // A custom or on-device target id carries its own identity; gateway
+      // metadata only names who serves an unprefixed Kilo model.
+      let fallbackProviderID: string | null = null;
+      let fallbackModelID: string | null = null;
+      if (kind !== 'kilo') {
+        fallbackProviderID = kind;
+        fallbackModelID = option.id;
+      } else if (option.showGatewayMetadata) {
         fallbackProviderID = 'kilo';
         fallbackModelID = option.id;
       }

@@ -214,6 +214,16 @@ describe('chatContextInfo', () => {
     });
   });
 
+  it('resolves a custom target by its id prefix regardless of gateway metadata', () => {
+    expect(chatContextInfo(CUSTOM, 50_000, [option(CUSTOM, { contextWindow: 200_000 })])).toEqual({
+      contextTokens: 50_000,
+      providerID: 'custom',
+      modelID: CUSTOM,
+      contextWindow: 200_000,
+      percentage: 25,
+    });
+  });
+
   it('ignores unavailable, invalid, and conflicting duplicate Quick Chat options', () => {
     expect(
       chatContextInfo(CUSTOM, 10, [

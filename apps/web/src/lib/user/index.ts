@@ -209,6 +209,7 @@ import {
   contributor_champion_memberships,
   contributor_champion_contributors,
   credit_campaigns,
+  impact_attribution_touch_markers,
   impact_attribution_touches,
   impact_advocate_participants,
   impact_referrals,
@@ -2707,7 +2708,12 @@ export async function anonymizeCloudUserData(
     .delete(user_affiliate_attributions)
     .where(eq(user_affiliate_attributions.user_id, userId));
   await tx.delete(user_affiliate_events).where(eq(user_affiliate_events.user_id, userId));
+  // Delete touches before markers so concurrent cleanup that locks touch rows
+  // either commits its marker first (removed here) or sees no rows to delete.
   await tx.delete(impact_attribution_touches).where(eq(impact_attribution_touches.user_id, userId));
+  await tx
+    .delete(impact_attribution_touch_markers)
+    .where(eq(impact_attribution_touch_markers.user_id, userId));
   await tx
     .delete(impact_advocate_participants)
     .where(eq(impact_advocate_participants.user_id, userId));

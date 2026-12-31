@@ -2133,6 +2133,32 @@ export const impact_attribution_touches = pgTable(
 
 export type ImpactAttributionTouch = typeof impact_attribution_touches.$inferSelect;
 
+export const impact_attribution_touch_markers = pgTable(
+  'impact_attribution_touch_markers',
+  {
+    user_id: text()
+      .notNull()
+      .references(() => kilocode_users.id, { onDelete: 'cascade', onUpdate: 'cascade' }),
+    product: text()
+      .notNull()
+      .$type<ImpactReferralProduct>()
+      .default(ImpactReferralProduct.KiloClaw),
+    first_touched_at: timestamp({ withTimezone: true, mode: 'string' }).notNull(),
+    created_at: timestamp({ withTimezone: true, mode: 'string' }).defaultNow().notNull(),
+  },
+  table => [
+    primaryKey({ columns: [table.user_id, table.product] }),
+    index('IDX_impact_attribution_touch_markers_product_user_id').on(table.product, table.user_id),
+    enumCheck(
+      'impact_attribution_touch_markers_product_check',
+      table.product,
+      ImpactReferralProduct
+    ),
+  ]
+);
+
+export type ImpactAttributionTouchMarker = typeof impact_attribution_touch_markers.$inferSelect;
+
 export const impact_advocate_participants = pgTable(
   'impact_advocate_participants',
   {

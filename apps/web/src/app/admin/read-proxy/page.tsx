@@ -627,7 +627,9 @@ export default function AdminReadProxyPage() {
           {visibleRevealed && (
             <div className="space-y-4">
               {clipboardError && (
-                <p className="text-xs text-destructive font-medium">{clipboardError}</p>
+                <p role="alert" className="text-xs text-destructive font-medium">
+                  {clipboardError}
+                </p>
               )}
               <div className="space-y-1.5">
                 <Label>Step 1: Run quickstart / login command</Label>

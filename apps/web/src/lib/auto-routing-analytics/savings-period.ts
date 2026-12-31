@@ -82,18 +82,19 @@ export type PeriodSavings = {
  *   carry forward. They stay null until the first estimated day with built hours.
  * - Days before the first estimated day have null changes and null cumulative values.
  * - Summary costs are null when no estimated day has built hours.
- * - A router's estimate is unavailable when `baselineUnavailable` is set for it and it has paid
- *   answers without a baseline cost on an estimated day with built hours. Its actual and
- *   estimated costs, estimated savings and net savings are then null on every day and in the
- *   summary; its billed cost stays only in `notEstimatedCostMicrodollars`. Without paid
- *   answers, or with a working lookup, missing pairs leave the matched totals unchanged.
+ * - A router's estimate is unavailable when it has paid answers (`answers` attributed to it by
+ *   `savingsRouter`, labelled or not) on an estimated day with built hours, and none of them
+ *   could be estimated, whether its baseline lookup failed or no answer matched a pair. Its
+ *   actual and estimated costs, estimated savings and net savings are then null on every day
+ *   and in the summary; its billed cost stays only in `notEstimatedCostMicrodollars`. A router
+ *   with some matched answers keeps the matched totals, and one without paid answers keeps zeros.
  */
 export function buildPeriodSavings(input: {
   estimate: SavingsEstimate;
+  /** The answer rows `estimate` was computed from. */
+  answers: readonly SavingsAnswerRow[];
   dataAvailableSince: string | null;
   attributableClassifierChargesMicrodollars: Record<AutoRouter, number>;
-  /** True for a router whose baseline lookup failed or returned no baseline. */
-  baselineUnavailable: Record<AutoRouter, boolean>;
 }): PeriodSavings {
   const days = input.estimate.days;
   const builtHourCount = days.reduce((sum, day) => sum + day.coveredHours, 0);
@@ -101,11 +102,11 @@ export function buildPeriodSavings(input: {
   const forRouter = (router: AutoRouter) =>
     buildRouterSavings({
       estimate: input.estimate,
+      answers: input.answers,
       router,
       dataAvailableSince: input.dataAvailableSince,
       attributableClassifierChargesMicrodollars:
         input.attributableClassifierChargesMicrodollars[router],
-      baselineUnavailable: input.baselineUnavailable[router],
     });
   return {
     routers: { efficient: forRouter('efficient'), frontier: forRouter('frontier') },
@@ -118,10 +119,10 @@ export function buildPeriodSavings(input: {
 
 function buildRouterSavings(input: {
   estimate: SavingsEstimate;
+  answers: readonly SavingsAnswerRow[];
   router: AutoRouter;
   dataAvailableSince: string | null;
   attributableClassifierChargesMicrodollars: number;
-  baselineUnavailable: boolean;
 }): PeriodRouterSavings {
   const firstEstimatedDay = input.dataAvailableSince?.slice(0, 10) ?? null;
   const builtEstimatedDays = new Set(
@@ -131,14 +132,11 @@ function buildRouterSavings(input: {
       .map(day => day.day)
   );
   const daily = new Map<string, { actual: number; estimated: number }>();
-  let hasUnestimatedPaidAnswers = false;
+  let hasEstimatedAnswers = false;
   for (const cell of input.estimate.cells) {
-    if (cell.router !== input.router) continue;
-    if (cell.baselineCostMicrodollars === null) {
-      if (builtEstimatedDays.has(cell.day) && (cell.billedCostMicrodollars ?? 0) > 0) {
-        hasUnestimatedPaidAnswers = true;
-      }
-      continue;
+    if (cell.router !== input.router || cell.baselineCostMicrodollars === null) continue;
+    if (builtEstimatedDays.has(cell.day) && (cell.answerCount ?? 0) > 0) {
+      hasEstimatedAnswers = true;
     }
     const total = daily.get(cell.day) ?? { actual: 0, estimated: 0 };
     total.actual += cell.billedCostMicrodollars ?? 0;
@@ -146,7 +144,13 @@ function buildRouterSavings(input: {
     daily.set(cell.day, total);
   }
 
-  const unavailable = input.baselineUnavailable && hasUnestimatedPaidAnswers;
+  const hasPaidAnswers = input.answers.some(
+    answer =>
+      savingsRouter(answer.autoModel) === input.router &&
+      answer.answerCostMicrodollars > 0 &&
+      builtEstimatedDays.has(answer.day)
+  );
+  const unavailable = hasPaidAnswers && !hasEstimatedAnswers;
   let actual: number | null = null;
   let estimated: number | null = null;
   const days = input.estimate.days.map((day): PeriodSavingsDay => {
@@ -199,9 +203,8 @@ export function classifierChargesByRouter(
 }
 
 /**
- * The period savings of one `savingsRead` result. A router's baseline is unavailable exactly when
- * the baseline passed to `estimateDailySavings` for it is null, so the flag can never disagree
- * with the estimate. Its attributable classifier charges are its `classifierChargesByRouter` total.
+ * The period savings of one `savingsRead` result, from the same answers as its estimate. A router's
+ * attributable classifier charges are its `classifierChargesByRouter` total.
  */
 export function estimatePeriodSavings(input: {
   answers: readonly SavingsAnswerRow[];
@@ -209,7 +212,11 @@ export function estimatePeriodSavings(input: {
   classifierCharges: readonly ClassifierChargeRow[];
   baselines: Readonly<Record<AutoRouter, SavingsBaseline | null>>;
   dataAvailableSince: string | null;
-}): { period: PeriodSavings; classifierCharges: PeriodClassifierCharges } {
+}): {
+  estimate: SavingsEstimate;
+  period: PeriodSavings;
+  classifierCharges: PeriodClassifierCharges;
+} {
   const { baselines, dataAvailableSince } = input;
   const estimate = estimateDailySavings({
     answers: input.answers,
@@ -220,15 +227,12 @@ export function estimatePeriodSavings(input: {
   const classifierCharges = classifierChargesByRouter(input.classifierCharges);
   const period = buildPeriodSavings({
     estimate,
+    answers: input.answers,
     dataAvailableSince,
     attributableClassifierChargesMicrodollars: {
       efficient: classifierCharges.routers.efficient.chargesMicrodollars,
       frontier: classifierCharges.routers.frontier.chargesMicrodollars,
     },
-    baselineUnavailable: {
-      efficient: baselines.efficient === null,
-      frontier: baselines.frontier === null,
-    },
   });
-  return { period, classifierCharges };
+  return { estimate, period, classifierCharges };
 }

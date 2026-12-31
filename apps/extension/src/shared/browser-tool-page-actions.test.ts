@@ -1803,37 +1803,50 @@ describe('browser-tool-page-actions', () => {
     it('returns non-string results unchanged without calling JSON.stringify', () => {
       const objectResult = { nested: [1, 2, 3], value: 'x' };
       const arrayResult = [{ id: 1 }, { id: 2 }];
-      const circular: Record<string, unknown> = {};
-      circular['self'] = circular;
       const spy = vi.spyOn(JSON, 'stringify');
-      let objectValue: EvalTabResult | null = null;
-      let arrayValue: EvalTabResult | null = null;
-      let numberValue: EvalTabResult | null = null;
-      let booleanValue: EvalTabResult | null = null;
-      let nullValue: EvalTabResult | null = null;
-      let circularValue: EvalTabResult | null = null;
+      let results: EvalTabResult[] = [];
       let stringifyCalls = 0;
 
       try {
-        objectValue = serializeBrowserEvaluateResult(objectResult);
-        arrayValue = serializeBrowserEvaluateResult(arrayResult);
-        numberValue = serializeBrowserEvaluateResult(42);
-        booleanValue = serializeBrowserEvaluateResult(true);
-        nullValue = serializeBrowserEvaluateResult(null);
-        circularValue = serializeBrowserEvaluateResult(circular);
+        results = [
+          serializeBrowserEvaluateResult(objectResult),
+          serializeBrowserEvaluateResult(arrayResult),
+          serializeBrowserEvaluateResult(42),
+          serializeBrowserEvaluateResult(true),
+          serializeBrowserEvaluateResult(null),
+        ];
         stringifyCalls = spy.mock.calls.length;
       } finally {
         spy.mockRestore();
       }
 
-      expect(objectValue).toStrictEqual({ ok: true, value: objectResult });
-      expect(objectValue).toHaveProperty('value', objectResult);
-      expect(arrayValue).toStrictEqual({ ok: true, value: arrayResult });
-      expect(arrayValue).toHaveProperty('value', arrayResult);
-      expect(numberValue).toStrictEqual({ ok: true, value: 42 });
-      expect(booleanValue).toStrictEqual({ ok: true, value: true });
-      expect(nullValue).toStrictEqual({ ok: true, value: null });
-      expect(circularValue).toHaveProperty('value', circular);
+      expect(results).toStrictEqual([
+        { ok: true, value: objectResult },
+        { ok: true, value: arrayResult },
+        { ok: true, value: 42 },
+        { ok: true, value: true },
+        { ok: true, value: null },
+      ]);
+      expect(results[0]).toHaveProperty('value', objectResult);
+      expect(results[1]).toHaveProperty('value', arrayResult);
+      expect(stringifyCalls).toBe(0);
+    });
+
+    it('passes circular objects through without calling JSON.stringify', () => {
+      const circular: Record<string, unknown> = {};
+      circular['self'] = circular;
+      const spy = vi.spyOn(JSON, 'stringify');
+      let result: EvalTabResult | null = null;
+      let stringifyCalls = 0;
+
+      try {
+        result = serializeBrowserEvaluateResult(circular);
+        stringifyCalls = spy.mock.calls.length;
+      } finally {
+        spy.mockRestore();
+      }
+
+      expect(result).toHaveProperty('value', circular);
       expect(stringifyCalls).toBe(0);
     });
   });

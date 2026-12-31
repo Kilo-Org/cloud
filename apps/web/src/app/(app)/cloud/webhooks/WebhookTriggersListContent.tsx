@@ -31,6 +31,8 @@ export function WebhookTriggersListContent({ organizationId }: WebhookTriggersLi
   const [deleteTarget, setDeleteTarget] = useState<DeleteTarget | null>(null);
   const [invokeTargetId, setInvokeTargetId] = useState<string | null>(null);
   const deleteTriggerRef = useRef<HTMLElement | null>(null);
+  const contentRef = useRef<HTMLDivElement>(null);
+  const redirectFocusToContentRef = useRef(false);
 
   // Routes
   const routes = getWebhookRoutes(organizationId);
@@ -81,12 +83,16 @@ export function WebhookTriggersListContent({ organizationId }: WebhookTriggersLi
   const handleDeleteClick = useCallback((triggerId: string, githubRepo: string) => {
     const activeElement = document.activeElement;
     deleteTriggerRef.current = activeElement instanceof HTMLElement ? activeElement : null;
+    redirectFocusToContentRef.current = false;
     setDeleteTarget({ triggerId, githubRepo });
   }, []);
 
   // Confirm deletion
   const handleConfirmDelete = useCallback(() => {
     if (!deleteTarget) return;
+    // The deleted row can unmount before the dialog's close animation finishes,
+    // so restore focus to the stable content container instead of the row action.
+    redirectFocusToContentRef.current = true;
     deleteTrigger(deleteTarget.triggerId);
     setDeleteTarget(null);
   }, [deleteTarget, deleteTrigger]);
@@ -108,7 +114,7 @@ export function WebhookTriggersListContent({ organizationId }: WebhookTriggersLi
   }, [canInvokeTarget, invokeTarget, invokeTrigger, isInvoking]);
 
   return (
-    <>
+    <div ref={contentRef} tabIndex={-1} className="flex flex-col gap-6 outline-none">
       {/* Header */}
       <WebhookTriggersHeader createUrl={routes.create} />
 
@@ -172,11 +178,16 @@ export function WebhookTriggersListContent({ organizationId }: WebhookTriggersLi
         trigger={deleteTarget}
         onClose={() => setDeleteTarget(null)}
         onCloseAutoFocus={event => {
+          event.preventDefault();
           const trigger = deleteTriggerRef.current;
           deleteTriggerRef.current = null;
-          if (!trigger?.isConnected) return;
-          event.preventDefault();
-          trigger.focus();
+          const shouldRedirect = redirectFocusToContentRef.current;
+          redirectFocusToContentRef.current = false;
+          if (!shouldRedirect && trigger?.isConnected) {
+            trigger.focus();
+          } else {
+            contentRef.current?.focus();
+          }
         }}
         onConfirm={handleConfirmDelete}
         isDeleting={isDeleting}
@@ -189,6 +200,6 @@ export function WebhookTriggersListContent({ organizationId }: WebhookTriggersLi
         onClose={() => setInvokeTargetId(null)}
         onConfirm={handleConfirmInvoke}
       />
-    </>
+    </div>
   );
 }

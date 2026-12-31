@@ -207,6 +207,22 @@ describe('AvailableModelsDialog pricing', () => {
     });
   });
 
+  it('does not override focus when the caller prevents default', () => {
+    withFocusEnvironment(trigger => {
+      const onCloseAutoFocus = (event: { preventDefault: () => void }) => {
+        event.preventDefault();
+      };
+      renderDialog(onCloseAutoFocus);
+      mockDialogContentProps?.onOpenAutoFocus?.({});
+      const event = createCloseEvent();
+
+      mockDialogContentProps?.onCloseAutoFocus?.(event);
+
+      expect(event.preventDefault).toHaveBeenCalledTimes(1);
+      expect(trigger.focus).not.toHaveBeenCalled();
+    });
+  });
+
   it('formats catalog token prices per million tokens', () => {
     mockModelsState = {
       data: {

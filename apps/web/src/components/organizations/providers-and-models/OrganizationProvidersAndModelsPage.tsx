@@ -189,6 +189,7 @@ function EnterpriseModelAccess({
 
   const modelDetailsTriggerRef = useRef<HTMLElement | null>(null);
   const providerDetailsTriggerRef = useRef<HTMLElement | null>(null);
+  const contentRef = useRef<HTMLDivElement>(null);
   const captureActiveElement = useCallback((): HTMLElement | null => {
     const activeElement = document.activeElement;
     return activeElement instanceof HTMLElement ? activeElement : null;
@@ -541,7 +542,7 @@ function EnterpriseModelAccess({
     ) : null;
 
   return (
-    <>
+    <div ref={contentRef} tabIndex={-1} className="flex w-full flex-col gap-y-8 outline-none">
       {isByokRulesError && !kiloByokOnlyProviderRules && (
         <div className="flex flex-wrap items-center gap-3 text-sm" role="alert">
           Unable to load which models need your own API key (BYOK). Privacy details are hidden and
@@ -673,11 +674,16 @@ function EnterpriseModelAccess({
         onToggleProviderEnabled={handleToggleProviderEnabled}
         onClose={() => actions.setInfoModelId(null)}
         onCloseAutoFocus={event => {
+          event.preventDefault();
           const trigger = modelDetailsTriggerRef.current;
           modelDetailsTriggerRef.current = null;
-          if (!trigger?.isConnected) return;
-          event.preventDefault();
-          trigger.focus();
+          // Toggling Enabled with "Show enabled only" active can unmount the row
+          // that opened the dialog, so fall back to the stable page container.
+          if (trigger?.isConnected) {
+            trigger.focus();
+          } else {
+            contentRef.current?.focus();
+          }
         }}
         footer={dialogFooter}
       />
@@ -697,11 +703,14 @@ function EnterpriseModelAccess({
         onSetModelsAllowed={handleSetModelsAllowed}
         onClose={() => actions.setInfoProviderSlug(null)}
         onCloseAutoFocus={event => {
+          event.preventDefault();
           const trigger = providerDetailsTriggerRef.current;
           providerDetailsTriggerRef.current = null;
-          if (!trigger?.isConnected) return;
-          event.preventDefault();
-          trigger.focus();
+          if (trigger?.isConnected) {
+            trigger.focus();
+          } else {
+            contentRef.current?.focus();
+          }
         }}
         footer={dialogFooter}
       />
@@ -712,6 +721,6 @@ function EnterpriseModelAccess({
         }
         {...changeActions}
       />
-    </>
+    </div>
   );
 }

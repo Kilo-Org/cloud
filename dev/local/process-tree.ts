@@ -1,4 +1,5 @@
 import { execFileSync } from 'node:child_process';
+import * as fs from 'node:fs';
 import * as path from 'node:path';
 
 /**
@@ -63,18 +64,49 @@ function parseProcessTable(output: string): ProcessRow[] {
  * every 500ms against a tree that is actively dying, and per-pid calls would
  * read a half-consistent tree.
  */
+function readProcProcessTable(): ProcessRow[] {
+  let entries: string[];
+  try {
+    entries = fs.readdirSync('/proc');
+  } catch {
+    return [];
+  }
+  const rows: ProcessRow[] = [];
+  for (const entry of entries) {
+    if (!/^\d+$/.test(entry)) continue;
+    try {
+      const stat = fs.readFileSync(`/proc/${entry}/stat`, 'utf8');
+      const open = stat.indexOf('(');
+      const close = stat.lastIndexOf(')');
+      if (open === -1 || close < open) continue;
+      const command = stat.slice(open + 1, close);
+      // After comm: state(3), ppid(4) — split on the closing paren boundary so
+      // comm strings containing spaces or parens cannot shift the fields.
+      const ppid = Number(stat.slice(close + 2).split(' ')[1]);
+      const pid = Number(entry);
+      if (!Number.isInteger(pid) || !Number.isInteger(ppid)) continue;
+      rows.push({ pid, ppid, command });
+    } catch {
+      // The process exited while the snapshot was being collected.
+    }
+  }
+  return rows;
+}
+
 function snapshotProcessTable(): ProcessRow[] {
   try {
-    return parseProcessTable(
+    const rows = parseProcessTable(
       execFileSync('ps', ['-Ao', 'pid=,ppid=,comm='], {
         encoding: 'utf-8',
         maxBuffer: 8 * 1024 * 1024,
         timeout: 2000, // restart polls this every 500ms; never let it wedge
       })
     );
+    if (rows.length > 0) return rows;
   } catch {
-    return [];
+    // Fall back to procfs when ps is unavailable (for example minimal CI images).
   }
+  return readProcProcessTable();
 }
 
 function childrenByParent(rows: ProcessRow[]): Map<number, ProcessRow[]> {

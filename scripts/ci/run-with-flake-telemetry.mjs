@@ -25,6 +25,7 @@ import {
   normalizeExecutionReport,
   redactSensitiveText,
 } from './execution-record.mjs';
+import { executableTempDir } from './exec-tmp.mjs';
 
 const ignoreStdioError = () => {
   // A closed drain drops output silently; it must never crash the wrapper.
@@ -456,6 +457,9 @@ export async function runWithFlakeTelemetry({
     throw new Error('missing test command');
   }
   const runnerRoot = resolve(root);
+  const execTmpDir = executableTempDir();
+  process.env.TMPDIR = execTmpDir;
+  const childEnv = { ...env, TMPDIR: execTmpDir };
   const reportDir = mkdtempSync(join(tmpdir(), 'ci-flake-telemetry-'));
   const reportPath = join(reportDir, 'report.json');
   const rerunReportPath = join(reportDir, 'rerun-report.json');
@@ -507,7 +511,7 @@ export async function runWithFlakeTelemetry({
     const startedAt1 = Date.now();
     const result1 = spawn(attempt1.command, attempt1.args, {
       cwd: resolve(cwd),
-      env,
+      env: childEnv,
       stdio: 'inherit',
     });
     restoreStdioBlocking();
@@ -589,7 +593,7 @@ export async function runWithFlakeTelemetry({
     }
     // The web package's test script sets NODE_ENV=test; the direct/pnpm-exec
     // rerun must keep that environment or Jest runs under the wrong config.
-    const rerunEnv = runner === 'jest' ? { ...env, NODE_ENV: 'test' } : env;
+    const rerunEnv = runner === 'jest' ? { ...childEnv, NODE_ENV: 'test' } : childEnv;
     const startedAt = Date.now();
     const result2 = spawn(rerun.command, rerun.args, {
       cwd: rerun.cwd,

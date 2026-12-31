@@ -70,6 +70,7 @@ const EXPECTED_SUITES = [
   'scripts/ci/check-uts-migrations-needed.test.mjs',
   'scripts/ci/cancel-destroyed-merge-group.test.mjs',
   'scripts/ci/run-with-flake-telemetry.test.mjs',
+  'scripts/ci/exec-tmp.test.mjs',
   'scripts/ci/execution-record.test.mjs',
   'scripts/ci/ci-quarantine.test.mjs',
   'scripts/ci/oxfmt-cache.test.mjs',

@@ -25,6 +25,7 @@ import {
   services,
 } from './services';
 import { acquireProcessLock, withProcessLockAsync } from './process-lock';
+import { processIdentity } from './process-identity';
 import {
   manifestPath,
   readManifest,
@@ -183,20 +184,6 @@ function findReservedPorts(serviceNames: string[]): string[] {
     }
   }
   return reserved;
-}
-
-function processIdentity(pid: number): string | undefined {
-  try {
-    return (
-      execFileSync('ps', ['-o', 'lstart=', '-p', String(pid)], {
-        encoding: 'utf8',
-      })
-        .replace(/\s+/g, ' ')
-        .trim() || undefined
-    );
-  } catch {
-    return undefined;
-  }
 }
 
 async function acquirePortOffsetLease(

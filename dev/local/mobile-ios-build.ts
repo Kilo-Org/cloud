@@ -13,6 +13,7 @@ import {
 import { z } from 'zod';
 
 import { hashRootNativeInputs, withNativeBuildSemaphore } from './mobile-native-build';
+import { processIdentity as defaultProcessIdentity } from './process-identity';
 import { fetchIosApp, remoteNativeRequired } from './mobile-remote-native';
 
 // Compatibility dimensions hashed into the cache key. Any change must
@@ -662,19 +663,6 @@ function defaultPidAlive(pid: number): boolean {
       if (error.code === 'ESRCH') return false;
     }
     return false;
-  }
-}
-
-function defaultProcessIdentity(pid: number): string | undefined {
-  if (!Number.isInteger(pid) || pid <= 0) return undefined;
-  try {
-    const result = execFileSync('ps', ['-o', 'lstart=', '-p', String(pid)], {
-      encoding: 'utf8',
-    });
-    const identity = result.replace(/\s+/g, ' ').trim();
-    return identity || undefined;
-  } catch {
-    return undefined;
   }
 }
 

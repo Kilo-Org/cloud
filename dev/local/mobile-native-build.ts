@@ -1,7 +1,8 @@
-import { execFileSync } from 'node:child_process';
 import { createHash } from 'node:crypto';
 import fs from 'node:fs';
 import path from 'node:path';
+
+import { processIdentity } from './process-identity';
 
 type NativeBuildOwner = {
   pid: number;
@@ -26,11 +27,11 @@ export async function withNativeBuildSemaphore<T>(args: NativeBuildSemaphoreArgs
   fs.mkdirSync(args.root, { recursive: true });
   const lockPath = path.join(args.root, 'native-build.lock');
   const pidAlive = args.pidAlive ?? defaultPidAlive;
-  const processIdentity = args.processIdentity ?? defaultProcessIdentity;
+  const identify = args.processIdentity ?? processIdentity;
   const deadline = Date.now() + (args.waitTimeoutMs ?? DEFAULT_WAIT_TIMEOUT_MS);
 
   while (true) {
-    const owner = acquire(lockPath, processIdentity);
+    const owner = acquire(lockPath, identify);
     if (owner) {
       try {
         return await args.run();
@@ -48,7 +49,7 @@ export async function withNativeBuildSemaphore<T>(args: NativeBuildSemaphoreArgs
       await sleep(args.pollIntervalMs ?? DEFAULT_POLL_INTERVAL_MS);
       continue;
     }
-    if (!pidAlive(current.pid) || processIdentity(current.pid) !== current.identity) {
+    if (!pidAlive(current.pid) || identify(current.pid) !== current.identity) {
       reclaim(lockPath, current);
       await sleep(args.pollIntervalMs ?? DEFAULT_POLL_INTERVAL_MS);
       continue;
@@ -212,15 +213,6 @@ function defaultPidAlive(pid: number): boolean {
     return true;
   } catch (error) {
     return hasCode(error, 'EPERM');
-  }
-}
-
-function defaultProcessIdentity(pid: number): string | undefined {
-  try {
-    const value = execFileSync('ps', ['-o', 'lstart=', '-p', String(pid)], { encoding: 'utf8' });
-    return value.replace(/\s+/g, ' ').trim() || undefined;
-  } catch {
-    return undefined;
   }
 }
 

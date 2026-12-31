@@ -4,6 +4,7 @@ import { readdirSync, realpathSync } from 'node:fs';
 import { availableParallelism } from 'node:os';
 import { join } from 'node:path';
 import { fileURLToPath } from 'node:url';
+import { executableTempDir } from './exec-tmp.mjs';
 import {
   RECORD_FLUSH_MAX_MS,
   RECORD_WRITE_TIMEOUT_MS,
@@ -20,6 +21,9 @@ const ignoreStdioError = () => {
 };
 process.stdout.on('error', ignoreStdioError);
 process.stderr.on('error', ignoreStdioError);
+
+const execTmpDir = executableTempDir();
+process.env.TMPDIR = execTmpDir;
 
 // Parallel runner for `pnpm run test:scripts`. Each entry is an independent
 // unit suite with no shared mutable state; running them concurrently cuts wall
@@ -183,7 +187,10 @@ export async function runTestScripts({
   function runOne([name, [cmd, ...args]]) {
     return new Promise(resolve => {
       const started = Date.now();
-      const child = spawn(cmd, args, { stdio: ['ignore', 'pipe', 'pipe'] });
+      const child = spawn(cmd, args, {
+        stdio: ['ignore', 'pipe', 'pipe'],
+        env: { ...process.env, TMPDIR: execTmpDir },
+      });
       const chunks = [];
       child.stdout.on('data', chunk => chunks.push(chunk));
       child.stderr.on('data', chunk => chunks.push(chunk));

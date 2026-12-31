@@ -12,6 +12,7 @@ import { LINT_GROUPS, PACKAGE_TYPECHECK_GROUPS } from '../affected-workspaces.mj
 import { isMainModule } from '../validate.mjs';
 import { WIRING_SHARD_COUNT } from '../ci-wiring-suites.mjs';
 import { CAN_TARGETED_TEST_PATTERNS, isValidCloudAgentRows } from './cloud-agent-plan.mjs';
+import { executableTempDir } from './exec-tmp.mjs';
 import { DB_SUITES } from './full-inventory.mjs';
 import {
   MAX_BINS,
@@ -1625,6 +1626,7 @@ export async function executeTask(
     PATH: inheritedPath ? `${binDir}:${inheritedPath}` : binDir,
     CI: 'true',
     COREPACK_ENABLE_STRICT: process.env.COREPACK_ENABLE_STRICT ?? '0',
+    TMPDIR: executableTempDir(),
   };
   for (const current of resolved.steps) {
     if (externalTerminationSignal !== null) {

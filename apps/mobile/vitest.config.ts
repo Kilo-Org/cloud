@@ -4,6 +4,7 @@ import { fileURLToPath } from 'node:url';
 import blacksmith from '@useblacksmith/vitest';
 import { defineConfig } from 'vitest/config';
 
+import { executableTempDir } from '../../scripts/ci/exec-tmp.mjs';
 import mountedConfig from './vitest.mounted.config';
 import pureConfig from './vitest.pure.config';
 
@@ -52,6 +53,8 @@ function buildFsReadingDependencies(rootDir: string): Record<string, string[]> {
 }
 
 const configRootDir = fileURLToPath(new URL('.', import.meta.url));
+
+process.env.TMPDIR = executableTempDir();
 
 export default defineConfig({
   plugins: useBlacksmithTestSelection

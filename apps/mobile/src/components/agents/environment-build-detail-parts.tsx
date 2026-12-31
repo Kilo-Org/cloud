@@ -23,7 +23,13 @@ export function BuildStatusPending({ failed, onRetry }: { failed: boolean; onRet
   if (failed) {
     return (
       <View className="gap-2">
-        <Text className="text-sm text-destructive">{buildStatusLabel(undefined, failed, t)}</Text>
+        <Text
+          accessibilityRole="alert"
+          accessibilityLiveRegion="polite"
+          className="text-sm text-destructive"
+        >
+          {buildStatusLabel(undefined, failed, t)}
+        </Text>
         <Button variant="outline" size="sm" onPress={onRetry}>
           <Text>{t('common.retry')}</Text>
         </Button>
@@ -84,7 +90,11 @@ export function BuildLogSection({
         <View className="gap-2">
           {isError ? (
             <>
-              <Text className="text-sm text-destructive">
+              <Text
+                accessibilityRole="alert"
+                accessibilityLiveRegion="polite"
+                className="text-sm text-destructive"
+              >
                 {t('agentChat.environment.couldNotLoadBuildLogs')}
               </Text>
               <Button variant="outline" size="sm" onPress={onRetry}>

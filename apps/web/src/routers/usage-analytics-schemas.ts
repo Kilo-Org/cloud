@@ -34,7 +34,7 @@ export const DEFAULT_BREAKDOWN_LIMIT = 15;
 export const MAX_TABLE_GROUP_BY = 3;
 
 /** Upper bound on table rows one request can return. */
-export const MAX_TABLE_LIMIT = MAX_USAGE_TABLE_LIMIT;
+export { MAX_USAGE_TABLE_LIMIT as MAX_TABLE_LIMIT };
 
 /** Default table rows returned when the caller does not ask for a limit. */
 export const DEFAULT_TABLE_LIMIT = 1_000;
@@ -341,7 +341,7 @@ export const BreakdownOutputSchema = z.object({
 
 export const TableInputSchema = UsageAnalyticsFiltersSchema.extend({
   groupBy: z.array(DimensionSchema).max(MAX_TABLE_GROUP_BY),
-  limit: z.number().int().min(1).max(MAX_TABLE_LIMIT).default(DEFAULT_TABLE_LIMIT),
+  limit: z.number().int().min(1).max(MAX_USAGE_TABLE_LIMIT).default(DEFAULT_TABLE_LIMIT),
   /** Resolve user labels when grouped by `user`; the dashboard resolves them separately. */
   includeUserLabels: z.boolean().default(true),
 });
@@ -470,7 +470,7 @@ export const DashboardInputSchema = refineUsageWindow(
     metric: MetricSchema.optional(),
     splitBy: DimensionSchema.optional(),
     tableGroupBy: z.array(DimensionSchema).max(MAX_TABLE_GROUP_BY).optional(),
-    tableLimit: z.number().int().min(1).max(MAX_TABLE_LIMIT).default(DEFAULT_TABLE_LIMIT),
+    tableLimit: z.number().int().min(1).max(MAX_USAGE_TABLE_LIMIT).default(DEFAULT_TABLE_LIMIT),
     featureLimit: z
       .number()
       .int()

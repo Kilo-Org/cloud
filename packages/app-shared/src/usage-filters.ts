@@ -18,6 +18,11 @@ export const USAGE_UI_DIMENSIONS = [
 
 export type UsageUiDimension = (typeof USAGE_UI_DIMENSIONS)[number];
 
+/**
+ * Server row cap for a single usage analytics table read. Exposed through
+ * `@kilocode/app-shared/utils` so the web schema and mobile table hook share
+ * one value and the truncation check cannot drift from the server limit.
+ */
 export const MAX_USAGE_TABLE_LIMIT = 10_000;
 
 export type UsageFilterDirection = 'include' | 'exclude';

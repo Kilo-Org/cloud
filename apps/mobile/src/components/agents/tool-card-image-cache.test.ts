@@ -80,6 +80,7 @@ vi.mock('expo-file-system', () => ({
 }));
 
 vi.mock('@/lib/share-remote-file', () => ({
+  SHARE_DOWNLOAD_MAX_BYTES: 25 * 1024 * 1024,
   getSafeCacheFilename: ({ id, filename }: { id: string; filename: string }) =>
     `${id}-${filename.replaceAll(/[^a-zA-Z0-9._-]/g, '_')}`,
 }));

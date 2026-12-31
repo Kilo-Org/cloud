@@ -265,7 +265,11 @@ export function SshKeyImportScreen() {
                 autoCorrect={false}
                 autoComplete="off"
                 disabled={importBusy}
-                error={t('ssh.session.reason.wrongPassphrase')}
+                error={
+                  failure?.kind === 'wrongPassphrase'
+                    ? t('ssh.session.reason.wrongPassphrase')
+                    : undefined
+                }
                 onChangeText={value => {
                   if (importBusy) {
                     return;

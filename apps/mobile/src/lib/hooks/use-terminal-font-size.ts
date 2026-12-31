@@ -6,7 +6,7 @@ import {
   DEFAULT_TERMINAL_FONT_SIZE,
   MAX_TERMINAL_FONT_SIZE,
   MIN_TERMINAL_FONT_SIZE,
-} from '../../../modules/kilo-ssh/src';
+} from '../../../modules/kilo-ssh/src/terminal/terminal-font';
 
 /** A stored size, clamped to what the terminal can lay out. */
 function parseTerminalFontSize(raw: string | null): number {

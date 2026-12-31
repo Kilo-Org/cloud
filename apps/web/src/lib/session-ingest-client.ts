@@ -632,13 +632,17 @@ export async function fetchSessionDiff(
   }
 
   const parsed = sessionDiffResponseSchema.safeParse(await response.json());
-  if (!parsed.success) {
+  if (!parsed.success || parsed.data.kiloSessionId !== sessionId) {
     const error = new Error(
-      `Session ingest diff returned an unexpected response: ${parsed.error.message}`
+      parsed.success
+        ? 'Session ingest diff returned an unexpected response: session identity mismatch'
+        : `Session ingest diff returned an unexpected response: ${parsed.error.message}`
     );
     captureException(error, {
       tags: { source: 'session-ingest-client', endpoint: 'diff' },
-      extra: { sessionId, issues: parsed.error.issues },
+      extra: parsed.success
+        ? { sessionId, returnedSessionId: parsed.data.kiloSessionId }
+        : { sessionId, issues: parsed.error.issues },
     });
     throw error;
   }

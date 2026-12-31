@@ -110,6 +110,10 @@ vi.mock('@/glanceable-ios/session-card-press', () => ({
 vi.mock('@/lib/auth/secure-store-value', () => ({
   readStoredValue: vi.fn().mockResolvedValue(null),
 }));
+// Both headless presses gate on App Lock through the shared gated reader.
+vi.mock('@/lib/auth/app-unlock-preference', () => ({
+  readAppUnlockPreference: vi.fn().mockResolvedValue('disabled'),
+}));
 vi.mock('@/glanceable-ios/session-card-scope', async importOriginal => {
   const actual = await importOriginal<typeof SessionCardScope>();
   return { ...actual, readSessionCardScopes: vi.fn().mockResolvedValue(new Map()) };

@@ -550,13 +550,23 @@ class KiloSystemSearchModule : Module() {
     return matched?.route?.takeIf { it.isNotEmpty() } ?: matched?.id ?: identifier
   }
 
+  /**
+   * Whether `id` contains `prefix` at `offset` ending on a segment boundary, so
+   * a sibling route such as `…/security-agent-extra` is not matched.
+   */
+  private fun matchesSegmentPrefix(id: String, prefix: String, offset: Int): Boolean {
+    if (!id.startsWith(prefix, offset)) return false
+    val end = offset + prefix.length
+    return end == id.length || id[end] == '/' || id[end] == '?'
+  }
+
   /** Rewrites a legacy moved-prefix href, bare or inside a qualified id, to the route shown today. */
   private fun canonicalMovedHref(id: String): String {
     val qualifiedSeparator = id.indexOf('#')
     val offset = if (id.startsWith(APP_GROUP_PREFIX)) 0 else if (qualifiedSeparator >= 0) qualifiedSeparator + 1 else -1
     if (offset < 0) return id
     for ((legacy, canonical) in SystemSearchContract.MOVED_HREF_PREFIXES) {
-      if (id.startsWith(legacy, offset)) {
+      if (matchesSegmentPrefix(id, legacy, offset)) {
         return id.substring(0, offset) + canonical + id.substring(offset + legacy.length)
       }
     }
@@ -588,7 +598,7 @@ class KiloSystemSearchModule : Module() {
     // legacy id, so include that id when the canonical href is a candidate.
     for (candidate in candidates.toList()) {
       for ((legacy, canonical) in SystemSearchContract.MOVED_HREF_PREFIXES) {
-        if (candidate.startsWith(canonical)) {
+        if (matchesSegmentPrefix(candidate, canonical, 0)) {
           candidates += legacy + candidate.removePrefix(canonical)
         }
       }

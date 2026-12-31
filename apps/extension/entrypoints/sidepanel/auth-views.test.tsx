@@ -359,8 +359,8 @@ describe('SignedInView Agents panel mounting', () => {
     const pendingOrganizations = Promise.withResolvers<OrganizationOption[]>();
     state.loadMode = () => pendingMode.promise;
     state.storageRead = () => Promise.resolve(undefined);
-    // Keep the organizations query pending so its async result cannot rerender the view
-    // after the chat panel mounts.
+    // Keep the organizations query pending so its async result cannot rerender the view.
+    // That prevents an extra chat-panel render after the chat panel mounts.
     state.fetchOrganizations = () => pendingOrganizations.promise;
     const store = getDefaultStore();
     store.set(conversationHistoryActionsAtom, {

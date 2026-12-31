@@ -1,4 +1,10 @@
-import { mount, press, text } from './native-remote-test-utils';
+import {
+  mount,
+  nativeRemoteAnnouncements,
+  press,
+  setNativeRemotePlatform,
+  text,
+} from './native-remote-test-utils';
 import { expect, it, vi } from 'vitest';
 import { z } from 'zod';
 import { act } from '@/test/renderer';
@@ -15,6 +21,101 @@ const renderedMessageSchema = z.object({
 const ISOLATE_OPEN = '\u2066';
 const ISOLATE_CLOSE = '\u2069';
 const FIRST_STRONG_OPEN = '\u2068';
+
+function textNodes(renderer: Awaited<ReturnType<typeof mount>>, prefix: string) {
+  return renderer.root.findAll(
+    node => node.type === ('Text' as never) && text(node).startsWith(prefix)
+  );
+}
+
+it('announces status and command status changes once on iOS without a live region', async () => {
+  setNativeRemotePlatform('ios');
+  const announcements = nativeRemoteAnnouncements();
+  const fixture = nativeRemoteFixture();
+  const renderer = await mount(fixture.client);
+  await press(renderer, 'ses-first');
+
+  expect(announcements.mock.calls).toEqual([
+    ['nativeRemote.status:common.starting/chat.botStatus.offline'],
+  ]);
+  expect(
+    textNodes(renderer, 'nativeRemote.status:')[0]?.props.accessibilityLiveRegion
+  ).toBeUndefined();
+
+  await act(() => fixture.publishSession('ses-first', readySession));
+  expect(announcements.mock.calls).toEqual([
+    ['nativeRemote.status:common.starting/chat.botStatus.offline'],
+    ['nativeRemote.status:common.connected/common.online'],
+  ]);
+  // A repeat render of the same status stays silent.
+  await act(() => fixture.publishSession('ses-first', readySession));
+  expect(announcements).toHaveBeenCalledTimes(2);
+  expect(
+    textNodes(renderer, 'nativeRemote.status:')[0]?.props.accessibilityLiveRegion
+  ).toBeUndefined();
+
+  await press(renderer, 'nativeRemote.abort');
+  await act(() =>
+    fixture.publishSession('ses-first', {
+      ...readySession,
+      commands: { 'abort-command': 'queued' },
+    })
+  );
+  expect(announcements).toHaveBeenCalledTimes(3);
+  expect(announcements).toHaveBeenLastCalledWith('nativeRemote.commandStatus:common.queued');
+  const commandStatus = textNodes(renderer, 'nativeRemote.commandStatus:');
+  expect(commandStatus).toHaveLength(1);
+  expect(commandStatus[0]?.props.accessibilityLiveRegion).toBeUndefined();
+
+  // Repeat render of the same command status stays silent.
+  await act(() =>
+    fixture.publishSession('ses-first', {
+      ...readySession,
+      commands: { 'abort-command': 'queued' },
+    })
+  );
+  expect(announcements).toHaveBeenCalledTimes(3);
+
+  await act(() =>
+    fixture.publishSession('ses-first', {
+      ...readySession,
+      commands: { 'abort-command': 'delivered' },
+    })
+  );
+  expect(announcements).toHaveBeenCalledTimes(4);
+  expect(announcements).toHaveBeenLastCalledWith(
+    'nativeRemote.commandStatus:nativeRemote.delivered'
+  );
+  await act(() =>
+    fixture.publishSession('ses-first', {
+      ...readySession,
+      commands: { 'abort-command': 'delivered' },
+    })
+  );
+  expect(announcements).toHaveBeenCalledTimes(4);
+});
+
+it('keeps both status rows as polite live regions on Android without imperative announcements', async () => {
+  const fixture = nativeRemoteFixture();
+  const renderer = await mount(fixture.client);
+  await press(renderer, 'ses-first');
+  await act(() => fixture.publishSession('ses-first', readySession));
+  await press(renderer, 'nativeRemote.abort');
+  await act(() =>
+    fixture.publishSession('ses-first', {
+      ...readySession,
+      commands: { 'abort-command': 'queued' },
+    })
+  );
+
+  expect(textNodes(renderer, 'nativeRemote.status:')[0]?.props.accessibilityLiveRegion).toBe(
+    'polite'
+  );
+  expect(textNodes(renderer, 'nativeRemote.commandStatus:')[0]?.props.accessibilityLiveRegion).toBe(
+    'polite'
+  );
+  expect(nativeRemoteAnnouncements()).not.toHaveBeenCalled();
+});
 
 it('reuses MessageBubble for files/tools/errors and keeps empty, incomplete and reset states distinct', async () => {
   const fixture = nativeRemoteFixture();

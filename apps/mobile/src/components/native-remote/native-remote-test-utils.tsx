@@ -7,11 +7,35 @@ import { type NativeRemoteClient } from '@/lib/native-remote/use-native-inventor
 import { useOpenPartDetail } from '@/components/agents/open-part-detail-context';
 
 vi.mock('@/i18n', () => ({ i18n: { t: (key: string) => key } }));
+const nativeRemoteNative = vi.hoisted(() => ({
+  platform: { OS: 'android' as 'android' | 'ios' },
+  announceForAccessibility: vi.fn(),
+}));
+export function setNativeRemotePlatform(os: 'android' | 'ios') {
+  nativeRemoteNative.platform.OS = os;
+}
+export function nativeRemoteAnnouncements() {
+  return nativeRemoteNative.announceForAccessibility;
+}
 vi.mock('react-i18next', () => ({
-  useTranslation: () => ({ t: (key: string) => key, i18n: { language: 'en' } }),
+  useTranslation: () => ({
+    t: (key: string, options?: Record<string, unknown>) => {
+      if (key === 'nativeRemote.status') {
+        return `${key}:${String(options?.connection)}/${String(options?.runner)}`;
+      }
+      if (key === 'nativeRemote.commandStatus') {
+        return `${key}:${String(options?.status)}`;
+      }
+      return key;
+    },
+    i18n: { language: 'en' },
+  }),
 }));
 vi.mock('react-native', () => ({
-  Platform: { OS: 'android' },
+  Platform: nativeRemoteNative.platform,
+  AccessibilityInfo: {
+    announceForAccessibility: nativeRemoteNative.announceForAccessibility,
+  },
   View: 'View',
   Keyboard: { dismiss: vi.fn() },
 }));
@@ -139,6 +163,8 @@ export function inventoryPending(): NativePendingRequests {
   };
 }
 beforeEach(() => {
+  nativeRemoteNative.platform.OS = 'android';
+  nativeRemoteNative.announceForAccessibility.mockClear();
   const environment = globalThis as { IS_REACT_ACT_ENVIRONMENT?: boolean };
   environment.IS_REACT_ACT_ENVIRONMENT = true;
 });

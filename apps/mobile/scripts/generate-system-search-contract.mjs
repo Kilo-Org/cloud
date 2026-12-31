@@ -67,7 +67,7 @@ export function validateSystemSearchContract(raw, source = displayPath(CATALOG_J
   if (raw === null || typeof raw !== 'object' || Array.isArray(raw)) {
     throw new Error(`${source}: expected a JSON object`);
   }
-  const { errorCodes, hrefPrefixes, movedHrefPrefixes } = raw;
+  const { errorCodes, movedHrefPrefixes } = raw;
   for (const [section, expectedKeys] of [
     ['errorCodes', ['timeout', 'unresolved']],
     ['hrefPrefixes', ['session', 'pullRequest', 'finding']],

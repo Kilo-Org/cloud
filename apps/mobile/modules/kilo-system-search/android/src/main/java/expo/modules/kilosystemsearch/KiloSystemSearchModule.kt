@@ -95,9 +95,10 @@ private const val PAGE_SIZE = 100
 private const val TIMEOUT_SECONDS = 30L
 private const val TIMEOUT_MESSAGE = "The system search index did not respond."
 
-// The iOS module rejects an unresolved index result with the same code, so
-// JavaScript can tell a result the index could not resolve from a call that
-// failed.
+// Android rejects a picked identifier whose index read failed with
+// `SystemSearchContract.UNRESOLVED_ERROR_CODE`, so JavaScript can tell a tap it
+// can retry from a call that failed. This is an Android-only code; the iOS
+// module does not reject unresolved picks with it.
 private const val UNRESOLVED_MESSAGE = "The system search index could not resolve this result."
 
 /**

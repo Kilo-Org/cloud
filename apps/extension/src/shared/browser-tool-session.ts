@@ -1878,6 +1878,9 @@ export const createBrowserToolSession = ({
   let attached = false;
   let disposed = false;
   let focusEmulated = false;
+  // Bumped whenever the document is invalidated or the session state is cleared, so an in-flight
+  // Focus emulation cannot mark a replacement document (or a detached session) as emulated.
+  let documentGeneration = 0;
   // The capture waiting on a screencast frame, so an event that arrives between commands is delivered.
   // Keyed by its own attempt: a capture that has given up may not answer, clear or stop a newer capture's frame.
   let pendingScreencastFrame:
@@ -1986,6 +1989,7 @@ export const createBrowserToolSession = ({
   };
 
   const clearState = (): void => {
+    documentGeneration += 1;
     consoleBuffer.length = 0;
     consoleMessagesSinceNavigation = 0;
     frameIdByExecutionContext.clear();
@@ -2011,6 +2015,7 @@ export const createBrowserToolSession = ({
 
   // A navigation replaces the document, so the cached root node id, the snapshot refs and the WebMCP discovery of the previous document are stale for every caller; drop them instead of querying, or binding a call to, the old document.
   const invalidateDocument = (options?: { readonly clearConsole?: boolean }): void => {
+    documentGeneration += 1;
     documentNodeId = undefined;
     // A new document starts with its own focus state: the emulation enabled for the previous document may not carry over a process swap.
     focusEmulated = false;
@@ -3277,8 +3282,13 @@ export const createBrowserToolSession = ({
         await debuggerApi.sendCommand(target, method);
       }
       // A background tab reports no focus to the page; emulation keeps the page acting as if the user is looking at it.
+      const focusGeneration = documentGeneration;
+
       await debuggerApi.sendCommand(target, FOCUS_EMULATION_METHOD, { enabled: true });
-      focusEmulated = true;
+
+      if (documentGeneration === focusGeneration) {
+        focusEmulated = true;
+      }
     } catch (error) {
       await detachQuietly();
 
@@ -3396,8 +3406,13 @@ export const createBrowserToolSession = ({
       return;
     }
 
+    const focusGeneration = documentGeneration;
+
     await pageCommand(FOCUS_EMULATION_METHOD, { enabled: true });
-    focusEmulated = true;
+
+    if (documentGeneration === focusGeneration) {
+      focusEmulated = true;
+    }
   };
 
   const stopScreencast = async (): Promise<void> => {

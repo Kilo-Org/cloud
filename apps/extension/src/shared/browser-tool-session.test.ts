@@ -2387,6 +2387,62 @@ describe('browser tool session', () => {
     ).toStrictEqual([]);
   });
 
+  it('re-applies focus emulation when a navigation commits while it is being enabled', async () => {
+    const { debuggerApi, session } = createSession();
+
+    await session.attach();
+    const sendCommand = debuggerApi.api.sendCommand.bind(debuggerApi.api);
+    const afterCommand = new Map<string, (() => void)[]>([
+      [
+        'Emulation.setFocusEmulationEnabled',
+        [
+          () => {
+            debuggerApi.emitEvent(7, 'Page.frameNavigated', {
+              frame: {
+                id: 'main',
+                securityOrigin: 'https://example.test/',
+                url: 'https://example.test/',
+              },
+            });
+          },
+        ],
+      ],
+    ]);
+
+    Object.assign(debuggerApi.api, {
+      sendCommand: async (
+        target: ChromeDebuggerTarget,
+        method: string,
+        params?: Record<string, unknown>
+      ) => {
+        const result = await sendCommand(target, method, params);
+
+        afterCommand.get(method)?.shift()?.();
+
+        return result;
+      },
+    });
+
+    // A navigation after attach clears focus emulation; the input then enables it while another
+    // Navigation commits, so the emulation does not carry over to the replacement document.
+    debuggerApi.emitEvent(7, 'Page.frameNavigated', {
+      frame: {
+        id: 'main',
+        securityOrigin: 'https://example.com/',
+        url: 'https://example.com/',
+      },
+    });
+
+    await session.send('Input.dispatchKeyEvent', { type: 'keyDown' });
+    const afterFirstInput = debuggerApi.commands.length;
+
+    await session.send('Input.dispatchKeyEvent', { type: 'keyDown' });
+    expect(debuggerApi.commands.slice(afterFirstInput)).toStrictEqual([
+      { method: 'Emulation.setFocusEmulationEnabled', params: { enabled: true } },
+      { method: 'Input.dispatchKeyEvent', params: { type: 'keyDown' } },
+    ]);
+  });
+
   it('fails an unanswered input after the timeout with background-tab guidance and no pre-dispatch probe', async () => {
     vi.useFakeTimers();
 

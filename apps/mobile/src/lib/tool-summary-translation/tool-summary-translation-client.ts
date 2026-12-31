@@ -2,17 +2,14 @@ import { z } from 'zod';
 
 import { FEATURE_HEADER, type FeatureValue } from '@kilocode/app-shared/platforms';
 import { isSupportedLanguage, LANGUAGE_ENDONYMS } from '@/i18n/languages';
-import { readStoredValue } from '@/lib/auth/secure-store-value';
 import { gatewayAccessToken, gatewayOrigin } from '@/lib/auth/uts-api';
-import { organizationIdFromStoredSelection } from '@/lib/organization-selection-value';
-import { ORGANIZATION_STORAGE_KEY } from '@/lib/storage-keys';
+import { readOrganizationSelection } from '@/lib/organization-selection-storage';
 import {
   TOOL_SUMMARY_TRANSLATION_MAX_BATCH_CHARS as MAX_BATCH_CHARS,
   TOOL_SUMMARY_TRANSLATION_MAX_BATCH_TEXTS as MAX_BATCH_TEXTS,
   TOOL_SUMMARY_TRANSLATION_MAX_TEXT_LENGTH,
   TOOL_SUMMARY_TRANSLATION_MAX_TRANSLATION_LENGTH,
 } from '@/lib/tool-summary-translation/tool-summary-translation-limits';
-import { reportSecureStoreFailure } from '@/lib/telemetry/secure-store-events';
 
 export {
   TOOL_SUMMARY_TRANSLATION_MAX_TEXT_LENGTH,
@@ -237,14 +234,13 @@ export async function requestToolSummaryTranslations({
   }
   // The organization scope the translation is attributed to; null is personal.
   // A storage read failure fails closed rather than attributing the batch to
-  // personal scope or rejecting past the batch fallback contract.
+  // personal scope or rejecting past the batch fallback contract. The canonical
+  // storage wrapper already reported the failure.
   let organizationId: string | null = null;
   try {
-    organizationId = organizationIdFromStoredSelection(
-      await readStoredValue(ORGANIZATION_STORAGE_KEY)
-    );
-  } catch (error) {
-    reportSecureStoreFailure('read', error);
+    const selection = await readOrganizationSelection();
+    organizationId = selection.kind === 'organization' ? selection.organizationId : null;
+  } catch {
     return nullResults(texts.length);
   }
   // Both reads await a secure store, long enough for a sign-out, a profile

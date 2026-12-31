@@ -19,6 +19,7 @@ import { clearSshSessionOwner, recordSshSessionOwner } from './owner';
 import { handleDisconnect } from './server-requests';
 import { clearSessions, patchSession, sessionById, writeSession } from './session-store';
 import { type LiveSession } from './live';
+import type * as LiveModule from './live';
 
 const state = vi.hoisted(() => ({
   live: new Map<string, LiveSession>(),
@@ -68,31 +69,34 @@ vi.mock('./idle-notify', () => ({ forgetIdleNotify: vi.fn() }));
 vi.mock('./attempt', () => ({ attempt: state.attempt }));
 vi.mock('./fail', () => ({ fail: state.fail }));
 vi.mock('./connection', () => ({ forgetSession: vi.fn() }));
-vi.mock('./live', () => ({
-  live: state.live,
-  clearTimer: vi.fn(),
-  createLiveSession: (
-    init: Partial<LiveSession> & Pick<LiveSession, 'id' | 'authEpoch' | 'host'>
-  ) => ({
-    nativeSessionId: null,
-    attempt: 0,
-    reconnecting: false,
-    timer: null,
-    hostKey: null,
-    prompts: null,
-    passwords: new Map(),
-    authHostId: null,
-    jumpSessionIds: [],
-    passphrase: null,
-    connecting: false,
-    attemptAbort: null,
-    connectAttemptId: null,
-    ...init,
-  }),
-  stillOpen: state.stillOpen,
-  canProceedWithSessionWork: state.canProceedWithSessionWork,
-  openingNativeSessionIds: state.openingNativeSessionIds,
-}));
+vi.mock('./live', async importOriginal => {
+  const actual = await importOriginal<typeof LiveModule>();
+  return {
+    ...actual,
+    live: state.live,
+    createLiveSession: (
+      init: Partial<LiveSession> & Pick<LiveSession, 'id' | 'authEpoch' | 'host'>
+    ) => ({
+      nativeSessionId: null,
+      attempt: 0,
+      reconnecting: false,
+      timer: null,
+      hostKey: null,
+      prompts: null,
+      passwords: new Map(),
+      authHostId: null,
+      jumpSessionIds: [],
+      passphrase: null,
+      connecting: false,
+      attemptAbort: null,
+      connectAttemptId: null,
+      ...init,
+    }),
+    stillOpen: state.stillOpen,
+    canProceedWithSessionWork: state.canProceedWithSessionWork,
+    openingNativeSessionIds: state.openingNativeSessionIds,
+  };
+});
 
 const HOST: SshHost = {
   id: 'host',

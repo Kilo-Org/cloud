@@ -3,6 +3,7 @@ import type * as GatewayModelsCache from '@kilocode/web-shared/lib/ai-gateway/pr
 import type { GatewayModelMap } from '@kilocode/web-shared/lib/ai-gateway/providers/gateway-model-metadata';
 import type * as AutoFreeConfigModule from '@kilocode/web-shared/lib/ai-gateway/auto-model/auto-free-config';
 import type * as AutoFreeStickinessModule from '@kilocode/web-shared/lib/ai-gateway/auto-model/auto-free-stickiness';
+import type * as FreeModelUpstreamErrorCacheModule from '@kilocode/web-shared/lib/ai-gateway/providers/free-model-upstream-error-cache';
 
 const claudeReasoning: GatewayModelMap[string]['reasoning'] = {
   mandatory: false,
@@ -51,6 +52,12 @@ jest.mock('@kilocode/web-shared/lib/ai-gateway/auto-model/auto-free-stickiness',
     '@kilocode/web-shared/lib/ai-gateway/auto-model/auto-free-stickiness'
   ),
   readAutoFreeStickyModel: jest.fn(async () => null),
+}));
+jest.mock('@kilocode/web-shared/lib/ai-gateway/providers/free-model-upstream-error-cache', () => ({
+  ...jest.requireActual<typeof FreeModelUpstreamErrorCacheModule>(
+    '@kilocode/web-shared/lib/ai-gateway/providers/free-model-upstream-error-cache'
+  ),
+  getCoolingDownFreeModels: jest.fn(async () => new Set<string>()),
 }));
 
 jest.mock('@kilocode/web-shared/lib/ai-gateway/custom-routers', () => ({
@@ -125,6 +132,9 @@ const { autoFreeStickyKey, readAutoFreeStickyModel: mockedReadAutoFreeStickyMode
 const { findCustomRouter: mockedFindCustomRouter } = jest.requireMock<
   jest.Mocked<typeof CustomRouters>
 >('@kilocode/web-shared/lib/ai-gateway/custom-routers');
+const { getCoolingDownFreeModels: mockedGetCoolingDownFreeModels } = jest.requireMock<
+  jest.Mocked<typeof FreeModelUpstreamErrorCacheModule>
+>('@kilocode/web-shared/lib/ai-gateway/providers/free-model-upstream-error-cache');
 
 const sampleDecision: AutoRoutingDecision = {
   model: 'anthropic/claude-haiku-4',
@@ -1017,6 +1027,83 @@ describe('resolveAutoModel — kilo-auto/free branch', () => {
       kind: 'ok',
       resolved: { model: 'poolside/laguna-s-2.1:free', reasoning: { enabled: false } },
     });
+  });
+
+  it('routes around a free model cooling down on a gateway', async () => {
+    mockedGetConfiguredAutoFreeModels.mockResolvedValue([
+      { model: 'nvidia/nemotron-3-ultra-550b-a55b:free', weight: 100, reasoning: {} },
+      { model: 'poolside/laguna-s-2.1:free', weight: 1, reasoning: { enabled: true } },
+    ]);
+    mockedGetCoolingDownFreeModels.mockResolvedValueOnce(
+      new Set(['nvidia/nemotron-3-ultra-550b-a55b:free'])
+    );
+
+    const result = await resolveAutoModel(
+      { ...baseParams, model: KILO_AUTO_FREE_MODEL.id, apiKind: 'chat_completions' },
+      zeroBalancePromise
+    );
+
+    expect(result).toEqual({
+      kind: 'ok',
+      resolved: { model: 'poolside/laguna-s-2.1:free', reasoning: { enabled: true } },
+    });
+  });
+
+  it('ignores a remembered sticky model that is cooling down', async () => {
+    mockedGetConfiguredAutoFreeModels.mockResolvedValue([
+      { model: 'nvidia/nemotron-3-ultra-550b-a55b:free', weight: 1, reasoning: {} },
+      { model: 'poolside/laguna-s-2.1:free', weight: 1, reasoning: {} },
+    ]);
+    mockedReadAutoFreeStickyModel.mockReset().mockResolvedValueOnce('poolside/laguna-s-2.1:free');
+    mockedGetCoolingDownFreeModels.mockResolvedValueOnce(new Set(['poolside/laguna-s-2.1:free']));
+
+    const result = await resolveAutoModel(
+      {
+        ...baseParams,
+        model: KILO_AUTO_FREE_MODEL.id,
+        apiKind: 'chat_completions',
+        sessionId: 'task-1',
+      },
+      zeroBalancePromise
+    );
+
+    expect(result).toMatchObject({
+      kind: 'ok',
+      resolved: { model: 'nvidia/nemotron-3-ultra-550b-a55b:free' },
+    });
+  });
+
+  it('falls back to openrouter/free when every configured model is cooling down', async () => {
+    mockedGetCoolingDownFreeModels.mockResolvedValueOnce(
+      new Set(['nvidia/nemotron-3-ultra-550b-a55b:free', 'poolside/laguna-s-2.1:free'])
+    );
+
+    const result = await resolveAutoModel(
+      { ...baseParams, model: KILO_AUTO_FREE_MODEL.id, apiKind: 'chat_completions' },
+      zeroBalancePromise
+    );
+
+    expect(result).toEqual({
+      kind: 'ok',
+      resolved: { model: 'openrouter/free', reasoning: { enabled: true } },
+    });
+  });
+
+  it('reports no free models when every candidate and the fallback are cooling down', async () => {
+    mockedGetCoolingDownFreeModels.mockResolvedValueOnce(
+      new Set([
+        'nvidia/nemotron-3-ultra-550b-a55b:free',
+        'poolside/laguna-s-2.1:free',
+        'openrouter/free',
+      ])
+    );
+
+    const result = await resolveAutoModel(
+      { ...baseParams, model: KILO_AUTO_FREE_MODEL.id, apiKind: 'chat_completions' },
+      zeroBalancePromise
+    );
+
+    expect(result).toEqual({ kind: 'no_free_models_available' });
   });
 });
 

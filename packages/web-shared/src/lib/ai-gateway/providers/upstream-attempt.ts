@@ -60,6 +60,11 @@ import { GatewayRoutingConfigUnavailableError } from '@kilocode/web-shared/lib/a
 import type { ProviderRoute } from '@kilocode/web-shared/lib/ai-gateway/providers/get-provider';
 import type { Provider } from '@kilocode/web-shared/lib/ai-gateway/providers/types';
 import { isLikelySubscription } from '@kilocode/web-shared/lib/ai-gateway/providers/provider-type-predicates';
+import {
+  isFreeModelUpstreamCoolingDown,
+  isFreeGatewayRoute,
+  rememberFreeModelUpstreamError,
+} from '@kilocode/web-shared/lib/ai-gateway/providers/free-model-upstream-error-cache';
 import { isValidOpenRouterModelId } from '@kilocode/web-shared/lib/ai-gateway/providers/gateway-models-cache';
 import { isValidVercelModelId } from '@kilocode/web-shared/lib/ai-gateway/providers/vercel';
 import type { GatewayRequest } from '@kilocode/web-shared/lib/ai-gateway/providers/openrouter/types';
@@ -163,6 +168,17 @@ export async function sendUpstreamAttempt({
     return { type: 'unknown-gateway-model' };
   }
 
+  const remembersFreeFailure =
+    providerContext.isFree &&
+    providerContext.userByok === null &&
+    isFreeGatewayRoute(requestedModel, providerContext.provider.type);
+  if (
+    remembersFreeFailure &&
+    (await isFreeModelUpstreamCoolingDown(requestedModel, providerContext.provider.type))
+  ) {
+    return { type: 'error', response: temporarilyUnavailableResponse(), notInvoked: true };
+  }
+
   const extraHeaders: Record<string, string> = {};
   try {
     const rejection = await applyProviderSpecificLogic({
@@ -239,7 +255,12 @@ export async function sendUpstreamAttempt({
     durationBudgetMs: upstreamDurationBudgetMs,
   };
   let result = await upstreamRequest(upstream);
-  if (result.type === 'error') return result;
+  if (result.type === 'error') {
+    if (!result.notInvoked && result.response.status === 503 && remembersFreeFailure) {
+      rememberFreeModelUpstreamError(requestedModel, providerContext.provider.type);
+    }
+    return result;
+  }
 
   const { provider } = providerContext;
   const accessToken = extraHeaders[OPENAI_ON_BEHALF_OF_TOKEN_HEADER];
@@ -278,7 +299,12 @@ export async function sendUpstreamAttempt({
       void result.response.body?.cancel().catch(() => {});
       result = await upstreamRequest({ ...upstream, durationBudgetMs });
       // The first attempt was dialled even if the retry never opened a connection.
-      if (result.type === 'error') return { type: 'error', response: result.response };
+      if (result.type === 'error') {
+        if (!result.notInvoked && result.response.status === 503 && remembersFreeFailure) {
+          rememberFreeModelUpstreamError(requestedModel, providerContext.provider.type);
+        }
+        return { type: 'error', response: result.response };
+      }
       probe =
         hasFailoverRoute || tracksNotices
           ? readAdmissionError(request, result.response, {
@@ -332,6 +358,9 @@ export async function sendUpstreamAttempt({
     }
   }
 
+  if (result.response.status === 503 && remembersFreeFailure) {
+    rememberFreeModelUpstreamError(requestedModel, providerContext.provider.type);
+  }
   return {
     type: 'success',
     response: result.response,

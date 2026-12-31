@@ -119,7 +119,7 @@ describe('upstreamRequest duration budget', () => {
     budgetTimer.abort();
     const result = await pending;
 
-    // The only gateway timer is the total budget; undici's headersTimeout bounds the header wait.
+    // The only gateway timer is the total budget; the pools' undici headersTimeout bounds the header wait.
     expect(AbortSignal.timeout).toHaveBeenCalledTimes(1);
     expect(AbortSignal.timeout).toHaveBeenCalledWith(UPSTREAM_DURATION_BUDGET_MS);
     expect(mockErrorExceptInTest).toHaveBeenCalledWith(
@@ -226,6 +226,30 @@ describe('upstreamRequest duration budget', () => {
       '[upstreamRequest] upstream stream exceeded the gateway duration budget after 1600s (headers at 5s)',
       { vercelRequestId: 'iad1::request-id', phase: 'stream' }
     );
+  });
+
+  it('classifies an undici pooled headers timeout as a header timeout', async () => {
+    global.fetch = jest.fn(async () => {
+      const cause = Object.assign(new Error('Headers Timeout Error'), {
+        code: 'UND_ERR_HEADERS_TIMEOUT',
+      });
+      throw new TypeError('fetch failed', { cause });
+    });
+
+    const result = await request(false);
+
+    expect(mockErrorExceptInTest).toHaveBeenCalledWith(
+      'AI gateway upstream fetch failed',
+      expect.objectContaining({ failureFamily: 'headers_timeout', errorName: 'Error' })
+    );
+    if (result.type !== 'error') throw new Error('expected an error result');
+    expect(result.response.status).toBe(503);
+    expect(result.fetchFailure).toEqual({ timedOut: true });
+    await expect(result.response.json()).resolves.toMatchObject({
+      error_type: 'upstream_disconnect',
+      message:
+        'The upstream provider did not send response headers before the gateway timeout. (request id: iad1::request-id)',
+    });
   });
 
   it('aborts at a smaller budget an earlier attempt left', async () => {

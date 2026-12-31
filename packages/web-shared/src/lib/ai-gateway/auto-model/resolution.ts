@@ -44,6 +44,7 @@ import {
   readAutoFreeStickyModel,
   type AutoFreeStickiness,
 } from '@kilocode/web-shared/lib/ai-gateway/auto-model/auto-free-stickiness';
+import { getCoolingDownFreeModels } from '@kilocode/web-shared/lib/ai-gateway/providers/free-model-upstream-error-cache';
 import {
   getOpenRouterChatModelIdsFromDatabase,
   resolveOpenRouterModelAlias,
@@ -368,6 +369,23 @@ export async function resolveAutoModel(
         (await isCandidateAllowed(AUTO_FREE_FALLBACK_MODEL.model))
       ) {
         candidates = [AUTO_FREE_FALLBACK_MODEL];
+      }
+    }
+    if (candidates.length === 0) {
+      return { kind: 'no_free_models_available' };
+    }
+    const coolingDown = await getCoolingDownFreeModels([
+      ...candidates.map(candidate => candidate.model),
+      AUTO_FREE_FALLBACK_MODEL.model,
+    ]);
+    if (coolingDown.size > 0) {
+      candidates = candidates.filter(candidate => !coolingDown.has(candidate.model.toLowerCase()));
+      if (candidates.length === 0) {
+        const fallbackAllowed =
+          !isCandidateAllowed || (await isCandidateAllowed(AUTO_FREE_FALLBACK_MODEL.model));
+        if (fallbackAllowed && !coolingDown.has(AUTO_FREE_FALLBACK_MODEL.model.toLowerCase())) {
+          candidates = [AUTO_FREE_FALLBACK_MODEL];
+        }
       }
     }
     if (candidates.length === 0) {

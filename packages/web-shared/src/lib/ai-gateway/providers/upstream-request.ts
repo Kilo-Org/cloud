@@ -70,9 +70,11 @@ type UpstreamFetchFailureFamily =
  * only the design bound covers a slow usage endpoint, so the cap is not raised:
  * a function killed at maxDuration loses its usage record.
  *
- * There is no separate header timer here: Node's fetch (undici) already fails a
- * header wait after 300s (`headersTimeout`, surfaced as UND_ERR_HEADERS_TIMEOUT
- * and classified `headers_timeout`), and that limit stops once headers arrive.
+ * There is no separate header timer here: the upstream connection pools set
+ * undici's `headersTimeout` (`UPSTREAM_HEADERS_TIMEOUT_MS`, surfaced as
+ * UND_ERR_HEADERS_TIMEOUT and classified `headers_timeout`), and that limit
+ * stops once headers arrive. It caps a stalled header wait well below the total
+ * budget without cutting off a stream whose headers already arrived.
  */
 export const UPSTREAM_DURATION_BUDGET_MS = 1600 * 1000;
 

@@ -80,6 +80,7 @@ import { checkOpenAiChatGptByok } from '@kilocode/web-shared/lib/ai-gateway/open
 import { checkClaudeBilling } from '@kilocode/web-shared/lib/ai-gateway/claude-billing/routing';
 import { isKiloCatalogModelId } from '@kilocode/web-shared/lib/ai-gateway/byok/servable-catalog-model';
 import {
+  getOpenRouterChatModelIdsFromDatabase,
   getOpenRouterModelsMetadataFromDatabase,
   resolveOpenRouterModelAlias,
 } from '@kilocode/web-shared/lib/ai-gateway/providers/gateway-models-cache';
@@ -132,6 +133,7 @@ import {
   hasRecentPartnerUpstreamError,
   rememberPartnerUpstreamError,
 } from '@kilocode/web-shared/lib/ai-gateway/providers/partner-upstream-error-cache';
+import { isFreeModelUpstreamCoolingDown } from '@kilocode/web-shared/lib/ai-gateway/providers/free-model-upstream-error-cache';
 import { requestsPaidServerFeatures } from '@kilocode/web-shared/lib/ai-gateway/providers/remove-paid-server-features';
 import {
   getLocalFakeLlmProvider,
@@ -860,9 +862,14 @@ async function selectProvider(
   }
 
   let kiloGateway: Promise<'vercel' | 'openrouter'> | undefined;
-  /** The gateway of Kilo's own route for the request. */
-  const kiloGatewayOf = () =>
-    (kiloGateway ??= shouldRouteToVercel(
+  /**
+   * The gateway of Kilo's own route for the request. A free model cooling down on
+   * Vercel may use Kilo's OpenRouter route instead when the organization allows
+   * OpenRouter and the OpenRouter catalog serves the model; every provider policy
+   * still applies to that route. Paid models keep the configured gateway choice.
+   */
+  const preferredKiloGateway = async (): Promise<'vercel' | 'openrouter'> => {
+    const routesToVercel = await shouldRouteToVercel(
       {
         requestedModel,
         request,
@@ -874,7 +881,22 @@ async function selectProvider(
           await input.getRoutingProviderConfig(),
           input.kiloIgnoredProviders ?? []
         )
-    ).then(routesToVercel => (routesToVercel ? 'vercel' : 'openrouter')));
+    );
+    const preferred = routesToVercel ? 'vercel' : 'openrouter';
+    if (
+      isFree &&
+      preferred === 'vercel' &&
+      !(input.openRouterDisabled ?? false) &&
+      (await isFreeModelUpstreamCoolingDown(requestedModel, 'vercel')) &&
+      (await getOpenRouterChatModelIdsFromDatabase()).has(
+        await resolveOpenRouterModelAlias(requestedModel)
+      )
+    ) {
+      return 'openrouter';
+    }
+    return preferred;
+  };
+  const kiloGatewayOf = () => (kiloGateway ??= preferredKiloGateway());
   /** Kilo's own gateway route for the request, paid with Kilo credits. */
   const kiloGatewayRoute = async (kiloCreditsFallback = false): Promise<ProviderRoute> => {
     return {

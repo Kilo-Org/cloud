@@ -464,6 +464,7 @@ const mockRedisValues = new Map<string, string>();
 jest.mock('@kilocode/web-shared/lib/redis', () => {
   const client = {
     eval: jest.fn(),
+    exists: jest.fn(async (key: string) => (mockRedisValues.has(key) ? 1 : 0)),
     get: jest.fn(async () => null),
     mget: jest.fn(async (keys: string[]) => keys.map(key => mockRedisValues.get(key) ?? null)),
     set: jest.fn(async (key: string, value: unknown, options?: { nx?: true }) => {
@@ -489,6 +490,7 @@ jest.mock('@kilocode/web-shared/lib/redis', () => {
   return {
     redisClient: client,
     getRedisClient: async () => client,
+    getReplicaReadRedisClient: async () => client,
     getDeferredRedisClient: async () => client,
   };
 });

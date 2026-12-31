@@ -28,6 +28,11 @@ jest.mock('./vercel/mapModelIdToVercel', () => ({
 jest.mock('./preferred-provider-order-config', () => ({
   getPreferredProviderOrderConfig: jest.fn(),
 }));
+jest.mock('./free-model-upstream-error-cache', () => ({
+  ...jest.requireActual('./free-model-upstream-error-cache'),
+  isFreeModelUpstreamCoolingDown: jest.fn(async () => false),
+  rememberFreeModelUpstreamError: jest.fn(),
+}));
 jest.mock('@kilocode/web-shared/lib/ai-gateway/claude-billing/store', () => {
   const actual = jest.requireActual('@kilocode/web-shared/lib/ai-gateway/claude-billing/store');
   return {
@@ -75,8 +80,12 @@ import { getRawOpenRouterModels } from './openrouter';
 import { getPreferredProviderOrderConfig } from './preferred-provider-order-config';
 import { isValidVercelModelId } from './vercel';
 import { getVercelModelIdOverrides } from './vercel/mapModelIdToVercel';
-import { upstreamRequest } from './upstream-request';
+import { upstreamRequest, type UpstreamFetchResult } from './upstream-request';
 import { sendUpstreamAttempt } from './upstream-attempt';
+import {
+  isFreeModelUpstreamCoolingDown,
+  rememberFreeModelUpstreamError,
+} from './free-model-upstream-error-cache';
 import * as claudeBillingStore from '@kilocode/web-shared/lib/ai-gateway/claude-billing/store';
 
 const ACCESS_TOKEN = 'delegated-access-token';
@@ -111,6 +120,8 @@ describe('bounded spending provider enforcement', () => {
   beforeEach(() => {
     jest.mocked(applyProviderSpecificLogic).mockResolvedValue(undefined);
     jest.mocked(upstreamRequest).mockClear();
+    jest.mocked(isFreeModelUpstreamCoolingDown).mockReset().mockResolvedValue(false);
+    jest.mocked(rememberFreeModelUpstreamError).mockReset();
     jest.mocked(isValidOpenRouterModelId).mockResolvedValue(true);
     jest.mocked(isValidVercelModelId).mockResolvedValue(true);
     jest.mocked(getOpenRouterModelsMetadataFromDatabase).mockResolvedValue({ [model.id]: model });
@@ -128,12 +139,15 @@ describe('bounded spending provider enforcement', () => {
     userByok: BYOKResult[] | null,
     availableBalanceMicrodollars = 2_000_000,
     isFree = false,
-    providerFields: Partial<Provider> = {}
+    providerFields: Partial<Provider> = {},
+    upstreamResult?: UpstreamFetchResult
   ) {
-    jest.mocked(upstreamRequest).mockResolvedValue({
-      type: 'success',
-      response: jsonResponse(200, { ok: true }),
-    } as never);
+    jest.mocked(upstreamRequest).mockResolvedValue(
+      (upstreamResult ?? {
+        type: 'success',
+        response: jsonResponse(200, { ok: true }),
+      }) as never
+    );
     return sendUpstreamAttempt({
       dataRegion: null,
       upstreamDurationBudgetMs,
@@ -273,6 +287,79 @@ describe('bounded spending provider enforcement', () => {
     expect(result.type).toBe('success');
     expect(upstreamRequest).toHaveBeenCalledTimes(1);
   });
+
+  it('fails a cooled free gateway route fast without calling upstream', async () => {
+    jest.mocked(isFreeModelUpstreamCoolingDown).mockResolvedValueOnce(true);
+
+    const result = await attempt('openrouter', null, 0, true);
+
+    expect(isFreeModelUpstreamCoolingDown).toHaveBeenCalledWith(model.id, 'openrouter');
+    expect(upstreamRequest).not.toHaveBeenCalled();
+    expect(rememberFreeModelUpstreamError).not.toHaveBeenCalled();
+    expect(result).toMatchObject({ type: 'error', notInvoked: true });
+    if (result.type !== 'error') throw new Error('expected an error result');
+    expect(result.response.status).toBe(503);
+  });
+
+  const nonFreeRows: ReadonlyArray<[string, string, BYOKResult[] | null, boolean]> = [
+    ['paid', 'openrouter', null, false],
+    ['BYOK', 'openrouter', [{ decryptedAPIKey: 'key', providerId: 'openrouter' }], true],
+  ];
+  it.each(nonFreeRows)(
+    'does not consult or update the free cooldown for a %s route',
+    async (_, providerId, userByok, isFree) => {
+      const result = await attempt(providerId, userByok, 2_000_000, isFree);
+
+      expect(result.type).toBe('success');
+      expect(isFreeModelUpstreamCoolingDown).not.toHaveBeenCalled();
+      expect(rememberFreeModelUpstreamError).not.toHaveBeenCalled();
+      expect(upstreamRequest).toHaveBeenCalledTimes(1);
+    }
+  );
+
+  it.each(['openrouter', 'vercel'] as const)(
+    'remembers an upstream 503 for a free Kilo %s gateway route',
+    async providerId => {
+      const result = await attempt(
+        providerId,
+        null,
+        0,
+        true,
+        {},
+        {
+          type: 'success',
+          response: jsonResponse(503, { error: { message: 'No available provider' } }),
+        }
+      );
+
+      expect(result.type).toBe('success');
+      expect(rememberFreeModelUpstreamError).toHaveBeenCalledWith(model.id, providerId);
+    }
+  );
+
+  const paidRows: ReadonlyArray<[string, string, BYOKResult[] | null, boolean]> = [
+    ['paid', 'openrouter', null, false],
+    ['BYOK', 'vercel', [{ decryptedAPIKey: 'key', providerId: 'openrouter' }], true],
+  ];
+  it.each(paidRows)(
+    'does not remember an upstream 503 for a %s route',
+    async (_, providerId, userByok, isFree) => {
+      const result = await attempt(
+        providerId,
+        userByok,
+        2_000_000,
+        isFree,
+        {},
+        {
+          type: 'success',
+          response: jsonResponse(503, { error: { message: 'No available provider' } }),
+        }
+      );
+
+      expect(result.type).toBe('success');
+      expect(rememberFreeModelUpstreamError).not.toHaveBeenCalled();
+    }
+  );
 
   it('caps an OpenRouter attempt at the cheaper picker route price', async () => {
     const request = {

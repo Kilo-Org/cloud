@@ -1,4 +1,5 @@
 /* eslint-disable max-lines -- the in-memory store, its durable draft snapshot, the account boundary, and the cache-file hygiene share one module so their scope rules stay in one place */
+import { ANDROID_PACKAGE_NAME } from '@kilocode/app-shared/universal-links';
 import { CLOUD_AGENT_PROMPT_MAX_LENGTH } from '@kilocode/cloud-agent-sdk/limits';
 import * as Crypto from 'expo-crypto';
 import { File, Paths } from 'expo-file-system';
@@ -1315,8 +1316,6 @@ export function composeShareText(shareIntent: ShareIntentLike): string {
   return base;
 }
 
-const OWN_CONTENT_AUTHORITY = 'com.kilocode.kiloapp';
-
 /** Subtrees of an Apple app-group container that hold app-private files. */
 const APPLE_SHARED_PRIVATE_SUBPATHS = [
   'artifacts',
@@ -1498,7 +1497,7 @@ function forbiddenShareRoots(): ForbiddenShareRoots {
     }
   }
   roots.push(...LINUX_PSEUDO_FILESYSTEMS);
-  const packages = new Set<string>([OWN_CONTENT_AUTHORITY]);
+  const packages = new Set<string>([ANDROID_PACKAGE_NAME]);
   for (const root of deviceRoots) {
     const pkg = androidPackageFromRoot(root);
     if (pkg !== null) {
@@ -1568,7 +1567,7 @@ function isAllowedShareSourcePath(source: unknown): boolean {
       if (host === '') {
         return false;
       }
-      if (host === OWN_CONTENT_AUTHORITY || host.startsWith(`${OWN_CONTENT_AUTHORITY}.`)) {
+      if (host === ANDROID_PACKAGE_NAME || host.startsWith(`${ANDROID_PACKAGE_NAME}.`)) {
         return false;
       }
     }

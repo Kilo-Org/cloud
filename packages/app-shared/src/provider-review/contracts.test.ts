@@ -2,6 +2,12 @@ import { describe, expect, it } from 'vitest';
 
 import {
   gitlabInstanceOrigin,
+  isBitbucketSlug,
+  isValidGitLabProjectPath,
+  normalizeProviderPrCheck,
+  normalizeProviderPrConclusion,
+  ProviderCapabilitiesIdentitySchema,
+  ProviderGitLabProjectPathSchema,
   providerFingerprintInput,
   providerPrCheckRollupStatus,
   providerPrIdentityKey,
@@ -9,6 +15,7 @@ import {
   type ProviderPrRef,
   providerPrRefKey,
   providerPrScopedKey,
+  ProviderWriteIdentitySchema,
 } from './contracts';
 
 const GITHUB: ProviderPrRef = { platform: 'github', owner: 'acme', repo: 'api', number: 7 };
@@ -195,6 +202,124 @@ describe('providerPrCheckRollupStatus', () => {
     ['completed', 'something-else', 'pending'],
   ] as const)('classifies %s/%s as %s', (status, conclusion, expected) => {
     expect(providerPrCheckRollupStatus(status, conclusion)).toBe(expected);
+  });
+});
+
+describe('provider identity validation', () => {
+  it.each([
+    ['acme/api', true],
+    ['group/sub/repo', true],
+    ['acme_1/api.v2', true],
+    ['project', false],
+    ['group/', false],
+    ['/project', false],
+    ['group//project', false],
+    ['group/../project', false],
+    ['group/./project', false],
+    ['group/-/project', false],
+    [`${'a'.repeat(1025)}`, false],
+    [`${'a'.repeat(512)}/${'b'.repeat(513)}`, false],
+  ])('validates GitLab project path %s', (projectPath, expected) => {
+    expect(isValidGitLabProjectPath(projectPath)).toBe(expected);
+    expect(ProviderGitLabProjectPathSchema.safeParse(projectPath).success).toBe(expected);
+  });
+
+  it('bounds Bitbucket slugs to the server length and shape', () => {
+    expect(isBitbucketSlug('acme')).toBe(true);
+    expect(isBitbucketSlug('a'.repeat(100))).toBe(true);
+    expect(isBitbucketSlug('a'.repeat(101))).toBe(false);
+    expect(isBitbucketSlug('-acme')).toBe(false);
+    expect(isBitbucketSlug('')).toBe(false);
+  });
+
+  it.each([
+    [
+      'gitlab',
+      { platform: 'gitlab', projectPath: 'group/repo', mrIid: 1 },
+      { ...{ platform: 'gitlab', projectPath: 'group/repo', mrIid: 1 }, extra: true },
+    ],
+    [
+      'bitbucket',
+      {
+        platform: 'bitbucket',
+        workspace: 'acme',
+        repoSlug: 'api',
+        prId: 1,
+        organizationId: '00000000-0000-4000-8000-000000000001',
+      },
+      {
+        platform: 'bitbucket',
+        workspace: 'acme',
+        repoSlug: 'api',
+        prId: 1,
+        organizationId: '00000000-0000-4000-8000-000000000001',
+        extra: true,
+      },
+    ],
+  ])('rejects unknown fields on the %s identity schemas', (_platform, valid, invalid) => {
+    expect(ProviderWriteIdentitySchema.safeParse(valid).success).toBe(true);
+    expect(ProviderWriteIdentitySchema.safeParse(invalid).success).toBe(false);
+  });
+
+  it('rejects unknown fields on the capability identity schemas', () => {
+    expect(
+      ProviderCapabilitiesIdentitySchema.safeParse({
+        platform: 'gitlab',
+        organizationId: '00000000-0000-4000-8000-000000000001',
+      }).success
+    ).toBe(true);
+    expect(
+      ProviderCapabilitiesIdentitySchema.safeParse({
+        platform: 'gitlab',
+        organizationId: '00000000-0000-4000-8000-000000000001',
+        extra: true,
+      }).success
+    ).toBe(false);
+  });
+});
+
+describe('normalizeProviderPrCheck', () => {
+  it.each([
+    [
+      { status: 'success', conclusion: null },
+      { status: 'completed', conclusion: 'success' },
+    ],
+    [
+      { status: 'failed', conclusion: null },
+      { status: 'completed', conclusion: 'failure' },
+    ],
+    [
+      { status: 'canceled', conclusion: null },
+      { status: 'completed', conclusion: 'cancelled' },
+    ],
+    [
+      { status: 'skipped', conclusion: null },
+      { status: 'completed', conclusion: 'skipped' },
+    ],
+    [
+      { status: 'manual', conclusion: null },
+      { status: 'completed', conclusion: null },
+    ],
+    [
+      { status: 'running', conclusion: null },
+      { status: 'in_progress', conclusion: null },
+    ],
+    [
+      { status: 'completed', conclusion: 'CANCELED' },
+      { status: 'completed', conclusion: 'cancelled' },
+    ],
+    [
+      { status: 'completed', conclusion: 'neutral' },
+      { status: 'completed', conclusion: 'neutral' },
+    ],
+  ])('normalizes %j to %j', (input, expected) => {
+    expect(normalizeProviderPrCheck(input)).toEqual(expected);
+  });
+
+  it('normalizes provider verdict spellings case-insensitively', () => {
+    expect(normalizeProviderPrConclusion('FAILED')).toBe('failure');
+    expect(normalizeProviderPrConclusion('canceled')).toBe('cancelled');
+    expect(normalizeProviderPrConclusion(null)).toBeNull();
   });
 });
 

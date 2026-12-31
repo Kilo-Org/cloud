@@ -46481,7 +46481,8 @@
             },
             "projectPath": {
               "type": "string",
-              "maxLength": 1024
+              "maxLength": 1024,
+              "pattern": "^(?:[A-Za-z0-9_]|(?!\\.\\.(?:\\/|$))[A-Za-z0-9_.-]{2,})(?:\\/(?:[A-Za-z0-9_]|(?!\\.\\.(?:\\/|$))[A-Za-z0-9_.-]{2,}))+$"
             },
             "mrIid": {
               "type": "integer",
@@ -46666,7 +46667,8 @@
             },
             "projectPath": {
               "type": "string",
-              "maxLength": 1024
+              "maxLength": 1024,
+              "pattern": "^(?:[A-Za-z0-9_]|(?!\\.\\.(?:\\/|$))[A-Za-z0-9_.-]{2,})(?:\\/(?:[A-Za-z0-9_]|(?!\\.\\.(?:\\/|$))[A-Za-z0-9_.-]{2,}))+$"
             },
             "mrIid": {
               "type": "integer",
@@ -46782,7 +46784,8 @@
             },
             "projectPath": {
               "type": "string",
-              "maxLength": 1024
+              "maxLength": 1024,
+              "pattern": "^(?:[A-Za-z0-9_]|(?!\\.\\.(?:\\/|$))[A-Za-z0-9_.-]{2,})(?:\\/(?:[A-Za-z0-9_]|(?!\\.\\.(?:\\/|$))[A-Za-z0-9_.-]{2,}))+$"
             },
             "mrIid": {
               "type": "integer",
@@ -46960,7 +46963,8 @@
             },
             "projectPath": {
               "type": "string",
-              "maxLength": 1024
+              "maxLength": 1024,
+              "pattern": "^(?:[A-Za-z0-9_]|(?!\\.\\.(?:\\/|$))[A-Za-z0-9_.-]{2,})(?:\\/(?:[A-Za-z0-9_]|(?!\\.\\.(?:\\/|$))[A-Za-z0-9_.-]{2,}))+$"
             },
             "mrIid": {
               "type": "integer",
@@ -47106,7 +47110,8 @@
             },
             "projectPath": {
               "type": "string",
-              "maxLength": 1024
+              "maxLength": 1024,
+              "pattern": "^(?:[A-Za-z0-9_]|(?!\\.\\.(?:\\/|$))[A-Za-z0-9_.-]{2,})(?:\\/(?:[A-Za-z0-9_]|(?!\\.\\.(?:\\/|$))[A-Za-z0-9_.-]{2,}))+$"
             },
             "mrIid": {
               "type": "integer",
@@ -47200,7 +47205,8 @@
             },
             "projectPath": {
               "type": "string",
-              "maxLength": 1024
+              "maxLength": 1024,
+              "pattern": "^(?:[A-Za-z0-9_]|(?!\\.\\.(?:\\/|$))[A-Za-z0-9_.-]{2,})(?:\\/(?:[A-Za-z0-9_]|(?!\\.\\.(?:\\/|$))[A-Za-z0-9_.-]{2,}))+$"
             },
             "mrIid": {
               "type": "integer",
@@ -47294,7 +47300,8 @@
             },
             "projectPath": {
               "type": "string",
-              "maxLength": 1024
+              "maxLength": 1024,
+              "pattern": "^(?:[A-Za-z0-9_]|(?!\\.\\.(?:\\/|$))[A-Za-z0-9_.-]{2,})(?:\\/(?:[A-Za-z0-9_]|(?!\\.\\.(?:\\/|$))[A-Za-z0-9_.-]{2,}))+$"
             },
             "mrIid": {
               "type": "integer",
@@ -47388,7 +47395,8 @@
             },
             "projectPath": {
               "type": "string",
-              "maxLength": 1024
+              "maxLength": 1024,
+              "pattern": "^(?:[A-Za-z0-9_]|(?!\\.\\.(?:\\/|$))[A-Za-z0-9_.-]{2,})(?:\\/(?:[A-Za-z0-9_]|(?!\\.\\.(?:\\/|$))[A-Za-z0-9_.-]{2,}))+$"
             },
             "mrIid": {
               "type": "integer",
@@ -47508,7 +47516,8 @@
             },
             "projectPath": {
               "type": "string",
-              "maxLength": 1024
+              "maxLength": 1024,
+              "pattern": "^(?:[A-Za-z0-9_]|(?!\\.\\.(?:\\/|$))[A-Za-z0-9_.-]{2,})(?:\\/(?:[A-Za-z0-9_]|(?!\\.\\.(?:\\/|$))[A-Za-z0-9_.-]{2,}))+$"
             },
             "mrIid": {
               "type": "integer",
@@ -47714,7 +47723,8 @@
             },
             "projectPath": {
               "type": "string",
-              "maxLength": 1024
+              "maxLength": 1024,
+              "pattern": "^(?:[A-Za-z0-9_]|(?!\\.\\.(?:\\/|$))[A-Za-z0-9_.-]{2,})(?:\\/(?:[A-Za-z0-9_]|(?!\\.\\.(?:\\/|$))[A-Za-z0-9_.-]{2,}))+$"
             },
             "mrIid": {
               "type": "integer",
@@ -47860,7 +47870,8 @@
             },
             "projectPath": {
               "type": "string",
-              "maxLength": 1024
+              "maxLength": 1024,
+              "pattern": "^(?:[A-Za-z0-9_]|(?!\\.\\.(?:\\/|$))[A-Za-z0-9_.-]{2,})(?:\\/(?:[A-Za-z0-9_]|(?!\\.\\.(?:\\/|$))[A-Za-z0-9_.-]{2,}))+$"
             },
             "mrIid": {
               "type": "integer",
@@ -47992,7 +48003,8 @@
             },
             "projectPath": {
               "type": "string",
-              "maxLength": 1024
+              "maxLength": 1024,
+              "pattern": "^(?:[A-Za-z0-9_]|(?!\\.\\.(?:\\/|$))[A-Za-z0-9_.-]{2,})(?:\\/(?:[A-Za-z0-9_]|(?!\\.\\.(?:\\/|$))[A-Za-z0-9_.-]{2,}))+$"
             },
             "mrIid": {
               "type": "integer",
@@ -48111,7 +48123,8 @@
             },
             "projectPath": {
               "type": "string",
-              "maxLength": 1024
+              "maxLength": 1024,
+              "pattern": "^(?:[A-Za-z0-9_]|(?!\\.\\.(?:\\/|$))[A-Za-z0-9_.-]{2,})(?:\\/(?:[A-Za-z0-9_]|(?!\\.\\.(?:\\/|$))[A-Za-z0-9_.-]{2,}))+$"
             },
             "mrIid": {
               "type": "integer",
@@ -48344,7 +48357,8 @@
             },
             "projectPath": {
               "type": "string",
-              "maxLength": 1024
+              "maxLength": 1024,
+              "pattern": "^(?:[A-Za-z0-9_]|(?!\\.\\.(?:\\/|$))[A-Za-z0-9_.-]{2,})(?:\\/(?:[A-Za-z0-9_]|(?!\\.\\.(?:\\/|$))[A-Za-z0-9_.-]{2,}))+$"
             },
             "mrIid": {
               "type": "integer",

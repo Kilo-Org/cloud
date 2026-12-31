@@ -62,6 +62,12 @@ export const GITLAB_PROJECT_PATH_MAX_LENGTH = 1024;
 export const GITLAB_INSTANCE_HINT_MAX_LENGTH = 2048;
 export const BITBUCKET_SLUG_MAX_LENGTH = 100;
 
+// JSON Schema cannot express the `.refine` below, so the pattern carries the
+// same two-segment floor and per-segment exclusions into the generated catalog.
+const GITLAB_PROJECT_PATH_SEGMENT = String.raw`(?:[A-Za-z0-9_]|(?!\.\.(?:\/|$))[A-Za-z0-9_.-]{2,})`;
+const GITLAB_PROJECT_PATH_PATTERN = new RegExp(
+  String.raw`^${GITLAB_PROJECT_PATH_SEGMENT}(?:\/${GITLAB_PROJECT_PATH_SEGMENT})+$`
+);
 const GITLAB_PATH_SEGMENT_PATTERN = /^[A-Za-z0-9_.-]+$/;
 const BITBUCKET_SLUG_PATTERN = /^[A-Za-z0-9][A-Za-z0-9_.-]*$/;
 
@@ -92,6 +98,7 @@ export function isValidGitLabProjectPath(projectPath: string): boolean {
 export const ProviderGitLabProjectPathSchema = z
   .string()
   .max(GITLAB_PROJECT_PATH_MAX_LENGTH)
+  .regex(GITLAB_PROJECT_PATH_PATTERN)
   .refine(isValidGitLabProjectPath);
 export const ProviderBitbucketSlugSchema = z
   .string()
@@ -116,22 +123,26 @@ const providerBitbucketBaseIdentitySchema = z.object({
 
 /** The provider write identity every read/write input carries. */
 export const ProviderWriteIdentitySchema = z.discriminatedUnion('platform', [
-  providerGitLabBaseIdentitySchema.extend({
-    projectPath: ProviderGitLabProjectPathSchema,
-    mrIid: z.number().int().positive(),
-  }),
-  providerBitbucketBaseIdentitySchema.extend({
-    workspace: ProviderBitbucketSlugSchema,
-    repoSlug: ProviderBitbucketSlugSchema,
-    prId: z.number().int().positive(),
-  }),
+  providerGitLabBaseIdentitySchema
+    .extend({
+      projectPath: ProviderGitLabProjectPathSchema,
+      mrIid: z.number().int().positive(),
+    })
+    .strict(),
+  providerBitbucketBaseIdentitySchema
+    .extend({
+      workspace: ProviderBitbucketSlugSchema,
+      repoSlug: ProviderBitbucketSlugSchema,
+      prId: z.number().int().positive(),
+    })
+    .strict(),
 ]);
 export type ProviderWriteIdentity = z.infer<typeof ProviderWriteIdentitySchema>;
 
 /** The capability identity (no repository to pin) the capability routes carry. */
 export const ProviderCapabilitiesIdentitySchema = z.discriminatedUnion('platform', [
-  providerGitLabBaseIdentitySchema,
-  providerBitbucketBaseIdentitySchema,
+  providerGitLabBaseIdentitySchema.strict(),
+  providerBitbucketBaseIdentitySchema.strict(),
 ]);
 export type ProviderCapabilitiesIdentity = z.infer<typeof ProviderCapabilitiesIdentitySchema>;
 
@@ -411,7 +422,7 @@ export function providerPrCheckRollupStatus(
   if (/^success$/i.test(value)) {
     return 'success';
   }
-  if (/failure|error|cancelled|timed_out|action_required|stale/i.test(value)) {
+  if (/failure|error|cancel(?:l)?ed|timed_out|action_required|stale/i.test(value)) {
     return 'failure';
   }
   if (/skipped|neutral/i.test(value)) {

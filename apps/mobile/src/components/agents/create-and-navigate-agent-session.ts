@@ -1,7 +1,7 @@
 import { type KiloSessionId } from '@kilocode/cloud-agent-sdk';
 
 import { createRemoteSessionWithFeedback } from '@/components/agents/create-remote-session-with-feedback';
-import { getSpawnedAgentSessionPath } from '@/components/agents/session-detail-routes';
+import { replaceWithSpawnedAgentSession } from '@/components/agents/session-detail-routes';
 import { type AgentSessionRouterLike } from '@/components/agents/session-router-like';
 
 type CreateAndNavigateAgentSessionInput = {
@@ -38,6 +38,6 @@ export async function createAndNavigateAgentSession({
   if (!feedback.success) {
     return { success: false };
   }
-  router.replace(getSpawnedAgentSessionPath(feedback.sessionId, organizationId));
+  replaceWithSpawnedAgentSession(router, feedback.sessionId, organizationId);
   return { success: true, sessionId: feedback.sessionId };
 }

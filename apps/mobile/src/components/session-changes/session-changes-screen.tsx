@@ -1,5 +1,4 @@
-/* eslint-disable max-lines -- The changes screen composes the capture, file, review, and comment surfaces.
- * The route scope props add a small wrapper around the content component. */
+/* eslint-disable max-lines -- The changes screen composes the capture, file, review, and comment surfaces. */
 // A session's changes, read from the session's saved worktree capture: the
 // changed-file list, one file's patch, and a review the reader builds by
 // commenting on diff lines and sends to the agent as one message. The capture
@@ -41,47 +40,15 @@ import {
   sessionChangesReviewWorkspaceScope,
 } from '@/lib/session-changes-review';
 
-export function SessionChangesScreen({
-  sessionId,
-  cloudAgentSessionId,
-  organizationId,
-  readOnly,
-}: Readonly<{
-  sessionId: string;
-  cloudAgentSessionId?: string | null;
-  organizationId?: string;
-  readOnly?: boolean;
-}>) {
-  return (
-    <SessionChangesScreenContent
-      key={sessionId}
-      sessionId={sessionId}
-      initialCloudAgentSessionId={cloudAgentSessionId}
-      initialOrganizationId={organizationId}
-      initialReadOnly={readOnly}
-    />
-  );
+export function SessionChangesScreen({ sessionId }: Readonly<{ sessionId: string }>) {
+  return <SessionChangesScreenContent key={sessionId} sessionId={sessionId} />;
 }
 
-function SessionChangesScreenContent({
-  sessionId,
-  initialCloudAgentSessionId,
-  initialOrganizationId,
-  initialReadOnly,
-}: Readonly<{
-  sessionId: string;
-  initialCloudAgentSessionId?: string | null;
-  initialOrganizationId?: string;
-  initialReadOnly?: boolean;
-}>) {
+function SessionChangesScreenContent({ sessionId }: Readonly<{ sessionId: string }>) {
   const { t } = useTranslation();
   const colors = useThemeColors();
 
-  const data = useSessionChangesData(sessionId, {
-    initialCloudAgentSessionId,
-    initialOrganizationId,
-    initialReadOnly,
-  });
+  const data = useSessionChangesData(sessionId);
   const [openFile, setOpenFile] = useState<SessionChangesFile | null>(null);
 
   // The review draft lives in the encrypted account draft store once the

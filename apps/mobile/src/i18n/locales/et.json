@@ -2496,7 +2496,10 @@
       "eligibilityLimitedTitle": "Tasuta mudelid saadaval",
       "eligibilityLimitedDescription": "Sinu saldo on {{balance}}. Cloud Agent vajab kõigi mudelite kasutamiseks vähemalt {{minimum}}; tasuta ja oma võtmega mudelid jäävad saadaval.",
       "limitedAccessModelBlocked": "Valitud mudel vajab krediiti. Alustamiseks vali tasuta või BYOK-mudel.",
-      "limitedAccessPinnedModelBlocked": "See agent kasutab tasulist mudelit. Alustamiseks vali tasuta või BYOK-mudel või mõni teine agent."
+      "limitedAccessPinnedModelBlocked": "See agent kasutab tasulist mudelit. Alustamiseks vali tasuta või BYOK-mudel või mõni teine agent.",
+      "githubIdentityHintBody": "Kinnita enda nimel, mitte Kilo botina.",
+      "githubIdentityHintConnect": "Seadista identiteet",
+      "githubIdentityHintDismiss": "Sulge identiteedivihje"
     },
     "environment": {
       "loadingEnvironments": "Keskkondade laadimine",

@@ -598,8 +598,8 @@ test('resolveTaskCommand rejects unknown kinds, shell strings and invalid shard 
   rejects({ kind: 'ci-wiring-shard', shard: '1; rm', total: 12 }, /positive integer/);
   rejects({ kind: 'ci-wiring-shard', shard: 13, total: 12 }, /out of range/);
   rejects({ kind: 'ci-wiring-shard', shard: 1, total: 11 }, /total must be 12/);
-  rejects({ kind: 'mobile-test-shard', shard: 17, total: 16 }, /out of range/);
-  rejects({ kind: 'mobile-test-shard', shard: 1, total: 15 }, /total must be 16/);
+  rejects({ kind: 'mobile-test-shard', shard: 25, total: 24 }, /out of range/);
+  rejects({ kind: 'mobile-test-shard', shard: 1, total: 23 }, /total must be 24/);
   rejects({ kind: 'extension-e2e-shard', shard: 5, total: 4 }, /out of range/);
   rejects({ kind: 'web-test-shard', mode: 'full', shard: 57, shardTotal: 56 }, /1\.\.56/);
   rejects(
@@ -1930,22 +1930,24 @@ test('kwf-task argv, cwd and env contracts mirror the real workflow steps', () =
 
   const mobileTypecheck = resolveTaskCommand(task({ input: { kind: 'mobile-typecheck' } }));
   assert.deepEqual(mobileTypecheck.steps[0].args.slice(0, 2), ['install', '--frozen-lockfile']);
-  assert.deepEqual(
-    mobileTypecheck.steps.slice(1, 3).map(entry => entry.args),
-    [
-      ['--filter', '@kilocode/trpc', 'run', 'build'],
-      ['--filter', '@kilocode/harness-sdk', 'run', 'build'],
-    ]
-  );
+  assert.deepEqual(mobileTypecheck.steps[1].args, [
+    '--filter',
+    '@kilocode/trpc',
+    '--filter',
+    '@kilocode/harness-sdk',
+    'run',
+    'build',
+  ]);
   const mobileLint = resolveTaskCommand(task({ input: { kind: 'mobile-lint' } }));
   assert.deepEqual(mobileLint.steps[0].args.slice(0, 2), ['install', '--frozen-lockfile']);
-  assert.deepEqual(
-    mobileLint.steps.slice(1, 3).map(entry => entry.args),
-    [
-      ['--filter', '@kilocode/trpc', 'run', 'build'],
-      ['--filter', '@kilocode/harness-sdk', 'run', 'build'],
-    ]
-  );
+  assert.deepEqual(mobileLint.steps[1].args, [
+    '--filter',
+    '@kilocode/trpc',
+    '--filter',
+    '@kilocode/harness-sdk',
+    'run',
+    'build',
+  ]);
   const mobileLintStep = mobileLint.steps.at(-1);
   assert.equal(mobileLintStep.command, 'node');
   assert.deepEqual(mobileLintStep.args, [
@@ -1971,6 +1973,28 @@ test('kwf-task argv, cwd and env contracts mirror the real workflow steps', () =
     webRelated.steps.at(-1).args.includes('/workspace/repo/apps/web/src/example.test.ts'),
     'related web test files resolve against executeTask cwd'
   );
+  const webRelatedShard = resolveTaskCommand(
+    task({
+      input: {
+        kind: 'web-test-shard',
+        mode: 'related',
+        files: ['apps/web/src/lib/auto-routing-custom-routers.ts'],
+        shard: 2,
+        shardTotal: 4,
+      },
+    }),
+    { cwd: '/workspace/repo', runnerTemp: '/tmp' }
+  );
+  const webRelatedShardArgs = webRelatedShard.steps.at(-1).args;
+  assert.ok(webRelatedShardArgs.includes('--shard=2/4'));
+  const relatedFlagIndex = webRelatedShardArgs.indexOf('--findRelatedTests');
+  assert.ok(relatedFlagIndex > 0);
+  assert.equal(
+    webRelatedShardArgs[relatedFlagIndex + 1],
+    '/workspace/repo/apps/web/src/lib/auto-routing-custom-routers.ts'
+  );
+  assert.ok(webRelatedShardArgs.includes('--passWithNoTests'));
+  assert.ok(!webRelated.steps.at(-1).args.some(arg => arg.startsWith('--shard=')));
   const trpcOnlyTypecheck = resolveTaskCommand(
     task({ input: { kind: 'mobile-typecheck', trpcOnly: true } })
   );
@@ -2021,7 +2045,7 @@ test('kwf-task argv, cwd and env contracts mirror the real workflow steps', () =
     );
   }
   const mobileTest = resolveTaskCommand(
-    task({ input: { kind: 'mobile-test-shard', shard: 1, total: 16 } })
+    task({ input: { kind: 'mobile-test-shard', shard: 1, total: 24 } })
   );
   assert.deepEqual(mobileTest.steps.find(entry => entry.args[1] === '@kilocode/harness-sdk').args, [
     '--filter',
@@ -2216,7 +2240,7 @@ test('repo-guards stays zero-install while node task kinds install first', () =>
     ['web-test-shard', { mode: 'full', shard: 1, shardTotal: 56 }],
     ['mobile-typecheck', { trpcOnly: false }],
     ['mobile-lint', {}],
-    ['mobile-test-shard', { shard: 1, total: 16 }],
+    ['mobile-test-shard', { shard: 1, total: 24 }],
     ['mobile-i18n-leftover', {}],
     ['mobile-i18n-catalogs', {}],
     ['mobile-check-unused', {}],

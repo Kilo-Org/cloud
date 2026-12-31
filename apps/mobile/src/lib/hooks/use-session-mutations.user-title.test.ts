@@ -7,7 +7,9 @@ import {
   namedSessionTitle,
 } from '@/components/agents/session-detail-rename-state';
 import {
+  deferred,
   makeTestQueryClient,
+  mutationStoredTitles,
   seedMutationSessions,
 } from '@/lib/active-sessions-live-sync.test-helpers';
 import { setSignOutActive } from '@/lib/auth/sign-out-state';
@@ -116,5 +118,42 @@ describe('useSessionMutations user rename titles', () => {
     await useSessionMutations().renameSessionAsync('s1', chosen);
     expect(namedSessionTitle(chosen, 's1')).toBe(chosen);
     expect(namedSessionTitle(chosen, 's2')).toBeUndefined();
+  });
+
+  it('keeps a placeholder-shaped optimistic title visible while the rename is in flight', async () => {
+    const chosen = 'New session - 2026-09-22T02:05:22.778Z';
+    const request = deferred<undefined>();
+    rpc.rename.mockReturnValue(request.promise);
+    const pending = useSessionMutations().renameSessionAsync('s1', chosen);
+    await vi.waitFor(() => {
+      expect(mutationStoredTitles(client, listKey)).toEqual([chosen, 'Other']);
+      expect(namedSessionTitle(chosen, 's1')).toBe(chosen);
+    });
+    expect(namedSessionTitle(chosen, 's2')).toBeUndefined();
+    request.resolve(undefined);
+    await pending;
+    expect(namedSessionTitle(chosen, 's1')).toBe(chosen);
+  });
+
+  it('does not record a rejected rename title and preserves the previous one', async () => {
+    const confirmed = 'New session - 2026-09-22T02:05:22.778Z';
+    const attempted = 'New session - 2026-09-22T03:05:22.778Z';
+    const { renameSessionAsync } = useSessionMutations();
+    await renameSessionAsync('s1', confirmed);
+    expect(namedSessionTitle(confirmed, 's1')).toBe(confirmed);
+
+    const request = deferred<undefined>();
+    rpc.rename.mockReturnValue(request.promise);
+    const rejection = expect(renameSessionAsync('s1', attempted)).rejects.toThrow(
+      'rename rejected'
+    );
+    await vi.waitFor(() => {
+      expect(mutationStoredTitles(client, listKey)).toEqual([attempted, 'Other']);
+      expect(namedSessionTitle(attempted, 's1')).toBe(attempted);
+    });
+    request.reject(new Error('rename rejected'));
+    await rejection;
+    expect(namedSessionTitle(confirmed, 's1')).toBe(confirmed);
+    expect(namedSessionTitle(attempted, 's1')).toBeUndefined();
   });
 });

@@ -1,62 +1,17 @@
 import { type ReactNode, useCallback, useState } from 'react';
 import { type LayoutChangeEvent, useWindowDimensions, View } from 'react-native';
 
-import { MIN_BODY_VIEWPORT } from '@/lib/body-viewport';
+import { type BodyFrameMeasurement, clampBand } from '@/lib/body-viewport';
 
-/**
- * The frame height the lift last measured, and the window it was measured in.
- *
- * The height alone cannot bound the pad: a rotation replaces the window with a
- * shorter one, and the frame's new height arrives from a layout pass that runs
- * after the first post-rotation render. A height measured in the previous
- * window therefore says nothing about the room this window leaves.
- */
-export type LiftFrameMeasurement = {
-  /** The body frame's laid-out height, in points. */
-  height: number;
-  /** The window height the frame was laid out in. */
-  windowHeight: number;
-};
+/** The frame height the lift last measured, and the window it was measured in. */
+export type LiftFrameMeasurement = BodyFrameMeasurement;
 
 /**
  * The pad the body frame takes for `occlusion`: the whole band while the frame
  * can afford it, and never more than the room that keeps `MIN_BODY_VIEWPORT`.
- *
- * `measured` is `null` before the first layout, and holds the window it belongs
- * to after it. A pad is inside that frame, so measuring it cannot feed back into
- * the value being clamped.
- *
- * Three cases, in order:
- *
- * - No keyboard band: nothing to reserve.
- * - No measurement yet: reserve the whole band. The frame has not been laid out
- *   in any window, so there is no room to compare against, and the band the
- *   keyboard just raised is the current window's own.
- * - A measurement from another window: release the band for this render. The
- *   height it carries belongs to a window this screen no longer has, and a band
- *   taller than the new frame fills the body — the list then draws nothing at
- *   all, with no rows, skeleton, empty state or error. The layout pass that
- *   follows reports the new height, and the next render clamps against it, so
- *   the body shows its rows for the frame between, with the lowest points under
- *   the keyboard until the pad returns.
+ * Shared with the tab screen's frame clamp through `@/lib/body-viewport`.
  */
-export function clampLiftPad(
-  occlusion: number,
-  measured: LiftFrameMeasurement | null,
-  windowHeight: number
-): number {
-  'worklet';
-  if (occlusion <= 0) {
-    return 0;
-  }
-  if (measured === null) {
-    return occlusion;
-  }
-  if (measured.windowHeight !== windowHeight) {
-    return 0;
-  }
-  return Math.min(occlusion, Math.max(0, measured.height - MIN_BODY_VIEWPORT));
-}
+export { clampBand as clampLiftPad };
 
 type LayoutHandler = (event: LayoutChangeEvent) => void;
 
@@ -105,7 +60,7 @@ export function useKeyboardLiftPad(occlusion: number): KeyboardLiftFrame {
     },
     [windowHeight]
   );
-  return { pad: clampLiftPad(occlusion, measured, windowHeight), handleLayout };
+  return { pad: clampBand(occlusion, measured, windowHeight), handleLayout };
 }
 
 /**

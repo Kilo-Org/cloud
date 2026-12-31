@@ -47,6 +47,8 @@ const status = vi.hoisted(() => ({
   githubLoading: null as boolean | null,
   gitlabLoading: null as boolean | null,
   errorCode: null as string | null,
+  hasData: true,
+  fetching: false,
   pending: false,
   mutate: vi.fn(),
   refetch: vi.fn(),
@@ -237,19 +239,21 @@ function reviewerPermission() {
 vi.mock('@/lib/hooks/use-code-reviewer', () => ({
   PERSONAL_SCOPE: 'personal',
   useGitHubStatus: () => ({
-    data: { connected: status.connected },
+    data: status.hasData ? { connected: status.connected } : undefined,
     isLoading: status.githubLoading ?? status.loading,
     isError: status.errorCode !== null,
     error: { data: { code: status.errorCode } },
-    isFetching: false,
+    isFetching: status.fetching,
+    isRefetching: status.fetching,
     refetch: status.refetch,
   }),
   useGitLabStatus: () => ({
-    data: { connected: status.gitlabConnected },
+    data: status.hasData ? { connected: status.gitlabConnected } : undefined,
     isLoading: status.gitlabLoading ?? status.loading,
     isError: status.errorCode !== null,
     error: { data: { code: status.errorCode } },
-    isFetching: false,
+    isFetching: status.fetching,
+    isRefetching: status.fetching,
     refetch: status.refetch,
   }),
   useReviewConfig: (scope: string, platform: string, options?: { enabled?: boolean }) => {
@@ -396,6 +400,8 @@ beforeEach(() => {
   status.githubLoading = null;
   status.gitlabLoading = null;
   status.errorCode = null;
+  status.hasData = true;
+  status.fetching = false;
   status.pending = false;
   status.mutate.mockReset();
   status.refetch.mockClear();
@@ -512,6 +518,23 @@ describe.each(['android', 'ios'] as const)('ManualReviewScreen primary action on
     unmount();
   });
 
+  it('holds the loading skeleton for a paused pending status with no cached data', async () => {
+    status.loading = false;
+    status.githubLoading = false;
+    status.gitlabLoading = false;
+    status.hasData = false;
+    status.fetching = false;
+    status.connected = false;
+    status.gitlabConnected = false;
+    const { renderer, unmount } = await renderScreen();
+
+    expect(findAllOfType(renderer.root, 'RowGroup')).toHaveLength(1);
+    expect(findAllOfType(renderer.root, 'Skeleton').length).toBeGreaterThan(0);
+    expect(findAllOfType(renderer.root, 'EmptyState')).toHaveLength(0);
+    expect(findAllOfType(renderer.root, 'ScrollView')).toHaveLength(0);
+    unmount();
+  });
+
   it('holds the connect state’s shape while provider status loads', async () => {
     status.loading = true;
     status.connected = false;
@@ -551,6 +574,7 @@ describe.each(['android', 'ios'] as const)('ManualReviewScreen primary action on
     ['BAD_REQUEST', false, 'not-found'],
   ])('preserves the recovery action for %s', async (code, retryable, variant) => {
     status.connected = false;
+    status.hasData = false;
     status.errorCode = code;
     const { renderer, unmount } = await renderScreen();
     const error = only(findAllOfType(renderer.root, 'QueryError'), 'provider error');
@@ -611,6 +635,7 @@ describe('ManualReviewScreen query gating', () => {
   it('keeps both queries disabled when provider status checks fail', async () => {
     status.connected = false;
     status.gitlabConnected = false;
+    status.hasData = false;
     status.errorCode = 'INTERNAL_SERVER_ERROR';
     const { unmount } = await renderScreen();
 

@@ -1,0 +1,14 @@
+{
+  "payloadKeys": {
+    "newAgentUrl": "newAgentUrl",
+    "newAgentLabel": "newAgentLabel",
+    "needsInputUrl": "needsInputUrl",
+    "needsInputLabel": "needsInputLabel",
+    "openLastSessionUrl": "openLastSessionUrl",
+    "openLastSessionLabel": "openLastSessionLabel"
+  },
+  "nullablePayloadKeys": {
+    "needsInputUrl": "needsInputUrl",
+    "openLastSessionUrl": "openLastSessionUrl"
+  }
+}

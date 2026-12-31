@@ -876,6 +876,9 @@ export const kilocode_users = pgTable(
     index('IDX_kilocode_users_lower_google_user_email')
       .on(sql`lower(${table.google_user_email})`)
       .concurrently(),
+    index('IDX_kilocode_users_lower_google_user_email_c')
+      .on(sql`lower(${table.google_user_email}) COLLATE "C"`)
+      .concurrently(),
     index('IDX_kilocode_users_email_domain').on(table.email_domain),
     index('IDX_kilocode_users_active_non_admin_email_domain_email')
       .on(table.email_domain, table.google_user_email)
@@ -2257,6 +2260,10 @@ export const impact_advocate_registration_attempts = pgTable(
     index('IDX_impact_advocate_registration_attempts_claim_created_id')
       .on(table.created_at, table.id)
       .where(sql`${table.delivery_state} IN ('queued', 'sending', 'failed')`)
+      .concurrently(),
+    index('IDX_impact_advocate_registration_attempts_retention_updated_id')
+      .on(table.updated_at, table.id)
+      .where(sql`${table.delivery_state} IN ('succeeded', 'failed')`)
       .concurrently(),
     enumCheck(
       'impact_advocate_registration_attempts_program_key_check',
@@ -8273,8 +8280,16 @@ export const cloud_agent_code_reviews = pgTable(
       .on(table.owned_by_organization_id, table.created_at.desc().nullsFirst())
       .concurrently()
       .where(sql`${table.owned_by_organization_id} IS NOT NULL`),
+    index('idx_cloud_agent_code_reviews_org_created_at_id')
+      .on(table.owned_by_organization_id, table.created_at.desc().nullsFirst(), table.id)
+      .concurrently()
+      .where(sql`${table.owned_by_organization_id} IS NOT NULL`),
     index('idx_cloud_agent_code_reviews_user_created_at')
       .on(table.owned_by_user_id, table.created_at.desc().nullsFirst())
+      .concurrently()
+      .where(sql`${table.owned_by_user_id} IS NOT NULL`),
+    index('idx_cloud_agent_code_reviews_user_created_at_id')
+      .on(table.owned_by_user_id, table.created_at.desc().nullsFirst(), table.id)
       .concurrently()
       .where(sql`${table.owned_by_user_id} IS NOT NULL`),
     // Partial owner/platform/status index: code review analytics scans one

@@ -252,10 +252,33 @@ describe('ToolCardFileAttachments mounted', () => {
 
     expect(shareLocalFile).toHaveBeenCalledTimes(1);
     expect(shareLocalFile).toHaveBeenCalledWith(
-      'file:///cache/tool-card-images/part-1-report.pdf',
+      'file:///cache/tool-card-images/file-part-1-report.pdf',
       {
         mimeType: 'application/pdf',
       }
+    );
+
+    await unmount(renderer);
+  });
+
+  it('shares the file attachment URI when the same part also has an image attachment', async () => {
+    cacheToolAttachment('part-1', {
+      mime: 'image/png',
+      dataUrl: 'data:image/png;base64,QUFB',
+    });
+    await flushCacheWrites();
+    await seedFileCache();
+
+    const imageAttachment = makeAttachment('att-image', 'image/png', '');
+    const renderer = await mount(makeToolPart('send_file', [imageAttachment, reportPdf]));
+    const root = renderer.root;
+
+    expect(shareButtons(root)).toHaveLength(1);
+    await pressShare(root);
+
+    expect(shareLocalFile).toHaveBeenCalledWith(
+      'file:///cache/tool-card-images/file-part-1-report.pdf',
+      { mimeType: 'application/pdf' }
     );
 
     await unmount(renderer);

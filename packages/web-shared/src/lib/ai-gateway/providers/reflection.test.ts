@@ -87,6 +87,17 @@ describe('addReflectionReasoningPlaceholders for chat completions', () => {
     expect(chatAssistant(request).reasoning_details).toContainEqual(placeholderDetail);
   });
 
+  it.each([null, 'text', { type: 'reasoning.text', text: 'thought' }, 42])(
+    'treats non-array reasoning_details %j as missing',
+    reasoning_details => {
+      const request = makeChatRequest({ reasoning_details });
+
+      addReflectionReasoningPlaceholders(MODEL, request);
+
+      expect(chatAssistant(request).reasoning_details).toEqual([placeholderDetail]);
+    }
+  );
+
   it('keeps encrypted details from another model and appends the placeholder', () => {
     const encrypted = {
       type: 'reasoning.encrypted',

@@ -45,6 +45,7 @@ vi.mock('react-native', () => ({
   View: 'View',
   ScrollView: 'ScrollView',
   useColorScheme: () => 'light',
+  useWindowDimensions: () => ({ width: 400, height: 800 }),
 }));
 // The lists draw the tab-screen frame, so its own logic runs: only the pieces
 // it reads from outside are fixed, the tab bar's height and the keyboard.

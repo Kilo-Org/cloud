@@ -21,6 +21,7 @@ import {
   retryAndroidSessionTokens,
   setAndroidSessionScope,
 } from './session-activity-tokens-android';
+import { _resetSessionTokenIdentityForTests } from './session-token-identity';
 import { enqueueTokenMutation, resetTokenMutationQueue } from './token-mutation-queue';
 
 const mocks = vi.hoisted(() => ({
@@ -79,6 +80,7 @@ beforeEach(() => {
     return { expo: null, activity };
   });
   _resetAndroidSessionTokensForTests();
+  _resetSessionTokenIdentityForTests();
   resetTokenMutationQueue();
   setAndroidSessionScope(CTX);
   _setDevicePushTokenReaderForTests(async () => {
@@ -86,6 +88,27 @@ beforeEach(() => {
     return mocks.deviceToken;
   });
 });
+
+/** A device-token reader whose first read waits for `open()`; later reads answer at once. */
+function slowFirstTokenRead(): { open: () => void; started: Promise<undefined> } {
+  const { promise, resolve } = Promise.withResolvers<undefined>();
+  const { promise: started, resolve: markStarted } = Promise.withResolvers<undefined>();
+  let first = true;
+  _setDevicePushTokenReaderForTests(async () => {
+    if (first) {
+      first = false;
+      markStarted(undefined);
+      await promise;
+    }
+    return mocks.deviceToken;
+  });
+  return {
+    open: () => {
+      resolve(undefined);
+    },
+    started,
+  };
+}
 
 describe('registerAndroidSessionToken', () => {
   it('registers the device token for the followed session', async () => {
@@ -567,29 +590,12 @@ describe('a release while the registration is in flight', () => {
 });
 
 describe('a release and a re-follow commute: the later call wins', () => {
-  /** A device-token reader whose first read waits for `open()`; later reads answer at once. */
-  function slowFirstTokenRead(): { open: () => void } {
-    const { promise, resolve } = Promise.withResolvers<undefined>();
-    let first = true;
-    _setDevicePushTokenReaderForTests(async () => {
-      if (first) {
-        first = false;
-        await promise;
-      }
-      return mocks.deviceToken;
-    });
-    return {
-      open: () => {
-        resolve(undefined);
-      },
-    };
-  }
-
   it('a re-follow whose upsert runs before the release delete keeps the row', async () => {
     // A fresh process knows no token, so the release must read the device
     // token first; the re-follow's upsert overtakes it in the FIFO.
     const read = slowFirstTokenRead();
     const release = releaseAndroidSessionToken('session-1');
+    await read.started;
     await registerAndroidSessionToken(FOLLOW);
     expect(mocks.register).toHaveBeenCalledTimes(1);
 
@@ -607,6 +613,7 @@ describe('a release and a re-follow commute: the later call wins', () => {
   it('a release made after the re-follow still deletes the row', async () => {
     const read = slowFirstTokenRead();
     const firstRelease = releaseAndroidSessionToken('session-1');
+    await read.started;
     await registerAndroidSessionToken(FOLLOW);
     // The user unfollows again: this release is now the latest call.
     await releaseAndroidSessionToken('session-1');
@@ -717,18 +724,11 @@ describe('the per-session generation map', () => {
 
     // Then the race again: a release whose token read lets a re-follow's
     // upsert overtake its delete must not delete the re-follow's row.
-    const { promise, resolve } = Promise.withResolvers<undefined>();
-    let first = true;
-    _setDevicePushTokenReaderForTests(async () => {
-      if (first) {
-        first = false;
-        await promise;
-      }
-      return mocks.deviceToken;
-    });
+    const read = slowFirstTokenRead();
     const release = releaseAndroidSessionToken('session-1');
+    await read.started;
     await registerAndroidSessionToken(FOLLOW);
-    resolve(undefined);
+    read.open();
     await release;
 
     expect(mocks.register).toHaveBeenCalledTimes(1);

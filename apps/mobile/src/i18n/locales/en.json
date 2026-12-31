@@ -2599,7 +2599,10 @@
       "manualOverrides": "Manual overrides",
       "openSettingsToReview": "Open Settings to review",
       "profileSelection": "Profile selection",
-      "profileLayerAccessibility": "{{label}}: {{detail}}"
+      "profileLayerAccessibility": "{{label}}: {{detail}}",
+      "githubIdentityHintBody": "Commit as yourself instead of the Kilo bot.",
+      "githubIdentityHintConnect": "Set up identity",
+      "githubIdentityHintDismiss": "Dismiss identity hint"
     },
     "environment": {
       "loadingEnvironments": "Loading environments",

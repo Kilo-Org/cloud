@@ -1,5 +1,6 @@
 import { describe, expect, it, vi } from 'vitest';
 
+import { SYSTEM_SEARCH_APP_SCHEME_PREFIX } from '../../modules/kilo-system-search/src/system-search-contract';
 import { currentRouteHref } from './current-route-href';
 import {
   APP_SCHEME,
@@ -91,6 +92,6 @@ describe('isSystemSearchFamilyLink', () => {
   });
 
   it('names the scheme the indexed links carry', () => {
-    expect(APP_SCHEME).toBe('kiloapp://');
+    expect(APP_SCHEME).toBe(SYSTEM_SEARCH_APP_SCHEME_PREFIX);
   });
 });

@@ -57,6 +57,7 @@ import { clearRunOnDestinationPreference } from '@/lib/hooks/use-persisted-run-o
 import { clearKeepScreenOnPreference } from '@/lib/hooks/use-keep-screen-on-preference';
 import { clearLiveActivityPreference } from '@/lib/hooks/use-live-activity-preference';
 import { clearTrackingPromptDismissed } from '@/lib/hooks/use-tracking-permission-prompt';
+import { clearGitHubIdentityHintDismissed } from '@/lib/hooks/use-github-identity-hint-dismissed';
 import { clearPrReviewFooterPreference } from '@/lib/hooks/use-pr-review-footer-preference';
 import { clearReasoningPreference } from '@/lib/hooks/use-reasoning-preference';
 import { clearHideThinkingPreference } from '@/lib/hooks/use-hide-thinking-preference';
@@ -145,6 +146,7 @@ function clearAccountPreferences(): void {
   clearKeepScreenOnPreference();
   clearLiveActivityPreference();
   clearTrackingPromptDismissed();
+  clearGitHubIdentityHintDismissed();
   clearPrReviewFooterPreference();
   clearCondenseToolCallsPreference();
   clearCollapsedConnectCtasPreference();

@@ -1,5 +1,10 @@
-export function localBrokerCallerKey(caller: string): string {
-  return `synthetic-local-sts-broker-caller-key-${caller}`;
+export function localBrokerCallerKey(
+  caller: string,
+  secret: string = process.env.KILO_DEV_BROKER_KEY_SECRET ?? ''
+): string {
+  return secret === ''
+    ? `synthetic-local-sts-broker-caller-key-${caller}`
+    : `synthetic-local-sts-broker-caller-key-${caller}-${secret}`;
 }
 
 export const localDirectBrokerCallers: Readonly<Record<string, string>> = {

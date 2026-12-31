@@ -2496,7 +2496,10 @@
       "eligibilityLimitedTitle": "Ingyenes modellek érhetők el",
       "eligibilityLimitedDescription": "Az egyenleged: {{balance}}. A Cloud Agentnek legalább {{minimum}} szükséges az összes modell használatához; az ingyenes és a saját kulcsos (BYOK) modellek továbbra is elérhetők.",
       "limitedAccessModelBlocked": "A kiválasztott modell kreditet igényel. A kezdéshez válassz ingyenes vagy BYOK modellt.",
-      "limitedAccessPinnedModelBlocked": "Ez az ügynök fizetős modellt használ. A kezdéshez válassz ingyenes vagy BYOK modellt, vagy egy másik ügynököt."
+      "limitedAccessPinnedModelBlocked": "Ez az ügynök fizetős modellt használ. A kezdéshez válassz ingyenes vagy BYOK modellt, vagy egy másik ügynököt.",
+      "githubIdentityHintBody": "Véglegesíts a saját nevedben a Kilo bot helyett.",
+      "githubIdentityHintConnect": "Identitás beállítása",
+      "githubIdentityHintDismiss": "Identitási tipp elrejtése"
     },
     "environment": {
       "loadingEnvironments": "Környezetek betöltése",

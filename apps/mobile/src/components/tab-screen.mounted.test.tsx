@@ -1,5 +1,6 @@
 /* eslint-disable max-lines -- the bottom-clearance, viewport-floor and keyboard cases share this file's real ScrollView mock harness */
-import { act, createElement } from 'react';
+import { createElement } from 'react';
+import { QueryClientProvider } from '@tanstack/react-query';
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 
 import { MIN_BODY_VIEWPORT } from '@/lib/body-viewport';
@@ -9,7 +10,7 @@ import {
   getTabBarIconForwardHeight,
   getTabBarOverlayHeight,
 } from '@/lib/tab-bar-layout';
-import { type ReactTestRenderer } from '@/test/renderer';
+import { act, type ReactTestRenderer } from '@/test/renderer';
 import { renderWithProviders } from '@/test/render-with-providers';
 
 import {
@@ -24,6 +25,7 @@ const layout = vi.hoisted(() => ({
   bottom: 16,
   fontScale: 1.5,
   platform: 'android' as 'android' | 'ios',
+  windowHeight: 320,
 }));
 /**
  * The provider's UI-thread keyboard height/progress plus its settled-transition
@@ -96,7 +98,11 @@ vi.mock('react-native', () => ({
   },
   ScrollView: 'ScrollView',
   View: 'View',
-  useWindowDimensions: () => ({ height: 320, width: 160, fontScale: layout.fontScale }),
+  useWindowDimensions: () => ({
+    height: layout.windowHeight,
+    width: 160,
+    fontScale: layout.fontScale,
+  }),
   Keyboard: { addListener: () => ({ remove: () => undefined }) },
   AppState: { addEventListener: () => ({ remove: () => undefined }) },
 }));
@@ -190,6 +196,7 @@ afterEach(() => {
   layout.bottom = 16;
   layout.fontScale = DEFAULT_FONT_SCALE;
   layout.platform = 'android';
+  layout.windowHeight = 320;
   keyboardMotion.height.value = 0;
   keyboardMotion.progress.value = 0;
   keyboardMotion.settledHeight = 0;
@@ -343,6 +350,31 @@ describe('TabScreenScrollView viewport floor', () => {
     expect(reservedMargin(renderer)).toBe(12);
     layoutFrame(renderer, 874, 600);
     expect(reservedMargin(renderer)).toBe(BAND);
+    unmount();
+  });
+
+  it('releases the stale band on rotation and re-clamps against the new layout', async () => {
+    layout.platform = 'ios';
+    layout.bottom = 0;
+    layout.fontScale = 1;
+    layout.windowHeight = 874;
+    const screen = () => createElement(TabScreenScrollView, null, createElement('Content'));
+    const { renderer, queryClient, unmount } = await renderWithProviders(screen());
+    layoutFrame(renderer, 402, 600);
+    expect(reservedMargin(renderer)).toBe(BAND);
+
+    // The rotation render still carries the portrait room; reserving the band
+    // against it would collapse the shorter landscape frame below the floor.
+    layout.windowHeight = 402;
+    act(() => {
+      renderer.update(createElement(QueryClientProvider, { client: queryClient }, screen()));
+    });
+    expect(reservedMargin(renderer)).toBe(0);
+
+    // The layout pass reports the landscape room, and the band comes back
+    // clamped to keep the minimum viewport.
+    layoutFrame(renderer, 402, 100);
+    expect(reservedMargin(renderer)).toBe(12);
     unmount();
   });
 

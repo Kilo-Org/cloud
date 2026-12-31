@@ -33,10 +33,12 @@ export function codingPlanDetailHref(subscriptionId: string): Href {
  * rides as `org`, so an empty state opened in an organization's scope lands on
  * that organization's services instead of the personal ones.
  */
+export const CONNECTED_SERVICES_HREF = '/(app)/(tabs)/(3_profile)/integrations';
+
 export function connectedServicesHref(organizationId?: string): Href {
   return (
     organizationId === undefined
-      ? '/(app)/(tabs)/(3_profile)/integrations'
-      : `/(app)/(tabs)/(3_profile)/integrations?org=${organizationId}`
+      ? CONNECTED_SERVICES_HREF
+      : `${CONNECTED_SERVICES_HREF}?org=${encodeURIComponent(organizationId)}`
   ) as Href;
 }

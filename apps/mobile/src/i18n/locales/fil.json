@@ -2496,7 +2496,10 @@
       "eligibilityLimitedTitle": "Available ang mga libreng modelo",
       "eligibilityLimitedDescription": "Ang balanse mo ay {{balance}}. Kailangan ng Cloud Agent ng hindi bababa sa {{minimum}} para magamit ang lahat ng modelo; mananatiling available ang mga libre at BYOK na modelo.",
       "limitedAccessModelBlocked": "Kailangan ng kredito ang napiling modelo. Pumili ng libre o BYOK na modelo para magsimula.",
-      "limitedAccessPinnedModelBlocked": "Gumagamit ang agent na ito ng modelong may bayad. Pumili ng libre o BYOK na modelo o ibang agent para magsimula."
+      "limitedAccessPinnedModelBlocked": "Gumagamit ang agent na ito ng modelong may bayad. Pumili ng libre o BYOK na modelo o ibang agent para magsimula.",
+      "githubIdentityHintBody": "Mag-commit bilang iyong sarili sa halip na ang Kilo bot.",
+      "githubIdentityHintConnect": "I-set up ang pagkakakilanlan",
+      "githubIdentityHintDismiss": "Isara ang hint sa pagkakakilanlan"
     },
     "environment": {
       "loadingEnvironments": "Nilo-load ang mga kapaligiran",

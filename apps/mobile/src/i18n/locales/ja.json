@@ -1908,7 +1908,10 @@
       "eligibilityLimitedTitle": "無料モデルが利用可能",
       "eligibilityLimitedDescription": "残高は{{balance}}です。Cloud Agentで全モデルを利用するには最低{{minimum}}が必要です。無料モデルとBYOKモデルは引き続き利用できます。",
       "limitedAccessModelBlocked": "選択したモデルにはクレジットが必要です。開始するには、無料モデルまたはBYOKモデルを選択してください。",
-      "limitedAccessPinnedModelBlocked": "このエージェントは有料モデルを使用しています。開始するには、無料モデルもしくはBYOKモデル、または別のエージェントを選択してください。"
+      "limitedAccessPinnedModelBlocked": "このエージェントは有料モデルを使用しています。開始するには、無料モデルもしくはBYOKモデル、または別のエージェントを選択してください。",
+      "githubIdentityHintBody": "Kiloボットの代わりに、自分自身としてコミットします。",
+      "githubIdentityHintConnect": "IDを設定",
+      "githubIdentityHintDismiss": "IDのヒントを閉じる"
     },
     "environment": {
       "loadingEnvironments": "環境を読み込み中",

@@ -87,13 +87,11 @@ private const val PROPERTY_DESCRIPTION = "description"
 private const val PROPERTY_KEYWORDS = "keywords"
 private const val PROPERTY_FINGERPRINT = "fingerprint"
 private const val PROPERTY_ROUTE = "route"
-private const val APP_SCHEME_PREFIX = "kiloapp://"
-private const val APP_GROUP_PREFIX = "/(app)/"
+private const val APP_SCHEME_PREFIX = SystemSearchContract.APP_SCHEME_PREFIX
+private const val APP_GROUP_PREFIX = SystemSearchContract.APP_GROUP_PREFIX
 
 private const val GLOBAL_SEARCH_PACKAGE = "com.google.android.googlequicksearchbox"
 private const val PAGE_SIZE = 100
-private const val TIMEOUT_SECONDS = 30L
-private const val TIMEOUT_MESSAGE = "The system search index did not respond."
 
 // Android rejects a picked identifier whose index read failed with
 // `SystemSearchContract.UNRESOLVED_ERROR_CODE`, so JavaScript can tell a tap it
@@ -376,16 +374,44 @@ class KiloSystemSearchModule : Module() {
    * AppSearch, so its ledger is discarded instead of kept.
    */
   private fun clearLocked() {
+    // Drop the pending slot and spend the launch tap before waiting on
+    // `indexLock`: an in-flight index operation can hold that lock across
+    // AppSearch calls, and a concurrent consume runs without it.
+    clearPendingRouteState()
     synchronized(indexLock) {
       val preferences = requirePreferences()
       try {
-        backend.clear()
-      } catch (error: Throwable) {
-        discardLedger(preferences)
-        throw error
+        try {
+          backend.clear()
+        } catch (error: Throwable) {
+          discardLedger(preferences)
+          throw error
+        }
+        persistLedger(preferences, FingerprintLedger.empty())
+        ledgerCache.invalidate()
+      } finally {
+        clearPendingRouteState()
       }
-      persistLedger(preferences, FingerprintLedger.empty())
-      ledgerCache.invalidate()
+    }
+  }
+
+  /**
+   * Drops the single-shot pending-route slot and spends the launch tap.
+   *
+   * Called before an index clear and again on every exit path, so a tap
+   * arriving while the wipe is in flight cannot outlive sign-out.
+   */
+  private fun clearPendingRouteState() {
+    val preferences = appContext.reactContext
+      ?.getSharedPreferences(PREFERENCES_NAME, Context.MODE_PRIVATE)
+    synchronized(pendingRouteLock) {
+      launchIntentRead = true
+      appContext.currentActivity?.intent?.let { intent ->
+        if (pickedIdentifier(intent) != null) {
+          intent.data = null
+        }
+      }
+      preferences?.edit()?.removePendingRoute()?.apply()
     }
   }
 
@@ -451,7 +477,9 @@ class KiloSystemSearchModule : Module() {
     val resolved = resolveRoute(route.identifier)
     route.dropSlot?.let { clearPendingRoute(it.identifier) }
     if (route.spendLaunch) {
-      launchIntentRead = true
+      synchronized(pendingRouteLock) {
+        launchIntentRead = true
+      }
     }
     return resolved
   }
@@ -462,12 +490,12 @@ class KiloSystemSearchModule : Module() {
    * giving up then would forfeit the launch tap for the rest of the process's
    * life.
    */
-  private fun readLaunchTap(): LaunchTap {
+  private fun readLaunchTap(): LaunchTap = synchronized(pendingRouteLock) {
     if (launchIntentRead) {
-      return LaunchTap.Spent
+      return@synchronized LaunchTap.Spent
     }
-    val intent = appContext.currentActivity?.intent ?: return LaunchTap.Unavailable
-    return pickedIdentifier(intent)?.let { LaunchTap.Picked(it) } ?: LaunchTap.Spent
+    val intent = appContext.currentActivity?.intent ?: return@synchronized LaunchTap.Unavailable
+    pickedIdentifier(intent)?.let { LaunchTap.Picked(it) } ?: LaunchTap.Spent
   }
 
   /**
@@ -1192,7 +1220,11 @@ private fun platformFailure(code: Int, message: String?): Throwable =
   CodedException(message ?: "The system search index failed with code $code.")
 
 private fun timeoutFailure(): CodedException =
-  CodedException(SystemSearchContract.TIMEOUT_ERROR_CODE, TIMEOUT_MESSAGE, null)
+  CodedException(
+    SystemSearchContract.TIMEOUT_ERROR_CODE,
+    SystemSearchContract.TIMEOUT_MESSAGE,
+    null
+  )
 
 private fun awaitPlatformDocuments(
   start: (BatchResultCallback<String, GenericDocument>) -> Unit
@@ -1217,7 +1249,7 @@ private fun awaitPlatformDocuments(
       latch.countDown()
     }
   })
-  if (!latch.await(TIMEOUT_SECONDS, TimeUnit.SECONDS)) throw timeoutFailure()
+  if (!latch.await(SystemSearchContract.TIMEOUT_SECONDS, TimeUnit.SECONDS)) throw timeoutFailure()
   failure?.let { throw it }
   return values
 }
@@ -1234,7 +1266,7 @@ private fun <T> awaitPlatformResult(start: (Consumer<AppSearchResult<T>>) -> Uni
     }
     latch.countDown()
   }
-  if (!latch.await(TIMEOUT_SECONDS, TimeUnit.SECONDS)) throw timeoutFailure()
+  if (!latch.await(SystemSearchContract.TIMEOUT_SECONDS, TimeUnit.SECONDS)) throw timeoutFailure()
   failure?.let { throw it }
   return value ?: throw CodedException("The system search index returned no result.")
 }
@@ -1250,7 +1282,7 @@ private fun awaitPlatformCompletion(start: (Consumer<AppSearchResult<Void>>) -> 
     }
     latch.countDown()
   }
-  if (!latch.await(TIMEOUT_SECONDS, TimeUnit.SECONDS)) throw timeoutFailure()
+  if (!latch.await(SystemSearchContract.TIMEOUT_SECONDS, TimeUnit.SECONDS)) throw timeoutFailure()
   failure?.let { throw it }
 }
 
@@ -1279,12 +1311,12 @@ private fun awaitPlatformBatch(start: (BatchResultCallback<String, Void>) -> Uni
       latch.countDown()
     }
   })
-  if (!latch.await(TIMEOUT_SECONDS, TimeUnit.SECONDS)) throw timeoutFailure()
+  if (!latch.await(SystemSearchContract.TIMEOUT_SECONDS, TimeUnit.SECONDS)) throw timeoutFailure()
   failure?.let { throw it }
 }
 
 private fun <T> ListenableFuture<T>.awaitFuture(): T = try {
-  get(TIMEOUT_SECONDS, TimeUnit.SECONDS)
+  get(SystemSearchContract.TIMEOUT_SECONDS, TimeUnit.SECONDS)
 } catch (error: ExecutionException) {
   throw error.cause ?: error
 } catch (error: TimeoutException) {

@@ -1,35 +1,22 @@
 import { z } from 'zod';
 
-import { SSH_FORWARD_DIRECTIONS } from '@/lib/persist/schema';
+import { SSH_FORWARD_DIRECTIONS, sshForwards } from '@/lib/persist/schema';
 
 import {
-  booleanColumn,
   portSchema,
   readRow,
   readRows,
   requireAccountId,
   type SshDatabase,
+  sshRowSchema,
+  sshSelectColumns,
   updateRow,
 } from './database';
 import { newId } from './id';
 
-const COLUMNS = `
-  id, host_id as hostId, direction, bind_host as bindHost, bind_port as bindPort,
-  destination_host as destinationHost, destination_port as destinationPort,
-  auto_start as autoStart, label
-`;
+const COLUMNS = sshSelectColumns(sshForwards);
 
-const forwardRowSchema = z.object({
-  id: z.string(),
-  hostId: z.string(),
-  direction: z.enum(SSH_FORWARD_DIRECTIONS),
-  bindHost: z.string(),
-  bindPort: z.number().int(),
-  destinationHost: z.string(),
-  destinationPort: z.number().int(),
-  autoStart: booleanColumn,
-  label: z.string().nullable(),
-});
+const forwardRowSchema = sshRowSchema(sshForwards);
 
 export type SshForward = z.infer<typeof forwardRowSchema>;
 

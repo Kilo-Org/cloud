@@ -5,6 +5,12 @@ import { fileURLToPath } from 'node:url';
 
 import { describe, expect, it } from 'vitest';
 
+import {
+  SYSTEM_SEARCH_APP_GROUP_PREFIX,
+  SYSTEM_SEARCH_APP_SCHEME_PREFIX,
+  SYSTEM_SEARCH_MOVED_HREF_PREFIXES,
+} from './src/system-search-contract';
+
 /**
  * `platformSchemaRequest` is native Kotlin, so this suite reads the source: the
  * indexed documents are private app data, and the schema must stay readable
@@ -335,6 +341,40 @@ describe('indexed fingerprint ledger', () => {
     expect(failureBranch).toContain('discardLedger(preferences)');
   });
 
+  it('clears the pending-route slot and spends the launch tap on clear entry and exit', () => {
+    const body = memberFunctionBody('clearLocked');
+    const entryClear = body.indexOf('clearPendingRouteState()');
+    const clearIndex = body.indexOf('backend.clear()');
+    const finallyIndex = body.indexOf('finally');
+    expect(entryClear).toBeGreaterThanOrEqual(0);
+    expect(entryClear).toBeLessThan(clearIndex);
+    expect(finallyIndex).toBeGreaterThan(clearIndex);
+    expect(body.slice(finallyIndex)).toContain('clearPendingRouteState()');
+
+    const stateBody = memberFunctionBody('clearPendingRouteState');
+    expect(stateBody).toContain('launchIntentRead = true');
+    expect(stateBody).toContain('intent.data = null');
+    expect(stateBody).toContain('synchronized(pendingRouteLock)');
+    expect(stateBody).toContain('removePendingRoute()');
+
+    const removeStart = MODULE_SOURCE.indexOf(
+      'private fun SharedPreferences.Editor.removePendingRoute()'
+    );
+    expect(removeStart).toBeGreaterThanOrEqual(0);
+    const removeBody = MODULE_SOURCE.slice(
+      removeStart,
+      MODULE_SOURCE.indexOf('\n/**', removeStart)
+    );
+    for (const key of [
+      'PENDING_ROUTE_KEY',
+      'PENDING_ROUTE_WRITTEN_AT_KEY',
+      'PENDING_ROUTE_WRITTEN_WALL_KEY',
+      'PENDING_ROUTE_BOOT_AT_KEY',
+    ]) {
+      expect(removeBody).toContain(key);
+    }
+  });
+
   it('bounds the ledger cache and invalidates it on lifecycle events', () => {
     expect(MODULE_SOURCE).toContain('entries.size > maxEntries');
     expect(MODULE_SOURCE).toContain('now() - cachedAt > ttlMs');
@@ -401,8 +441,14 @@ describe('indexed fingerprint ledger', () => {
   });
 
   it('keeps candidate ids bounded and preserves route resolution precedence', () => {
-    expect(MODULE_SOURCE).toContain('private const val APP_SCHEME_PREFIX = "kiloapp://"');
-    expect(MODULE_SOURCE).toContain('private const val APP_GROUP_PREFIX = "/(app)/"');
+    expect(MODULE_SOURCE).toContain(
+      'private const val APP_SCHEME_PREFIX = SystemSearchContract.APP_SCHEME_PREFIX'
+    );
+    expect(MODULE_SOURCE).toContain(
+      'private const val APP_GROUP_PREFIX = SystemSearchContract.APP_GROUP_PREFIX'
+    );
+    expect(MODULE_SOURCE).not.toContain('"kiloapp://"');
+    expect(MODULE_SOURCE).not.toContain('"/(app)/"');
     const body = memberFunctionBody('candidateDocumentIds');
     expect(body).toContain('linkedSetOf(identifier)');
     expect(body).toContain("identifier.indexOf('#')");
@@ -417,11 +463,9 @@ describe('indexed fingerprint ledger', () => {
 
     // Deterministic model of the same constant-size candidate derivation and
     // existing match/return precedence.
-    const appScheme = 'kiloapp://';
-    const appGroup = '/(app)/';
-    const movedPrefixes = [
-      ['/(app)/(tabs)/(3_profile)/security-agent', '/(app)/security-agent'],
-    ] as const;
+    const appScheme = SYSTEM_SEARCH_APP_SCHEME_PREFIX;
+    const appGroup = SYSTEM_SEARCH_APP_GROUP_PREFIX;
+    const movedPrefixes = SYSTEM_SEARCH_MOVED_HREF_PREFIXES;
     const matchesSegmentPrefix = (path: string, prefix: string, offset = 0): boolean => {
       if (!path.startsWith(prefix, offset)) {
         return false;

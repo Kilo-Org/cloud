@@ -1,4 +1,4 @@
-import { Fragment, type ReactElement } from 'react';
+import { Fragment, type ReactElement, type ReactNode } from 'react';
 import { View } from 'react-native';
 import { useTranslation } from 'react-i18next';
 import { CODE_REVIEW_PLATFORM_CAPABILITIES } from '@kilocode/app-shared/code-review';
@@ -58,6 +58,8 @@ type NewSessionRepositorySectionProps = {
    * would show a choice the submit silently drops, so it is not rendered.
    */
   isCloneEntry: boolean;
+  /** The GitHub identity hint painted under the branch field. */
+  githubIdentityHint?: ReactNode;
   /**
    * Whether the repository region's final height is known. The provider cards
    * wait for it; the picker above them is a fixed-height control and always
@@ -126,6 +128,7 @@ export function NewSessionRepositorySection({
   value,
   organizationId,
   isCloneEntry,
+  githubIdentityHint,
   settled,
 }: Readonly<NewSessionRepositorySectionProps>) {
   const { t } = useTranslation();
@@ -182,6 +185,8 @@ export function NewSessionRepositorySection({
           visible={settled}
         />
       ) : null}
+
+      {githubIdentityHint}
 
       {settled
         ? groups.map(group => (
@@ -276,9 +281,7 @@ export function NewSessionRepositorySection({
     // The reconnect header names a step the reader cannot take, so it shows
     // only where the card keeps the ask note instead of the action.
     const title =
-      needsReconnect && !offer.offersAction
-        ? t('prReview.connect.reconnectTitleBitbucket')
-        : t(copy.connectTitle);
+      needsReconnect && !offer.offersAction ? t(copy.reconnectTitle) : t(copy.connectTitle);
     return (
       <CollapsibleSection
         className="mt-3"

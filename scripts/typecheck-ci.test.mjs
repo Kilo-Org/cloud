@@ -7073,8 +7073,8 @@ test('the Linux mobile checks install without scripts, so no native asset downlo
   }
   assert.deepEqual(
     kiloAppJobs['mobile-test'].strategy.matrix.shard,
-    [1, 2, 3, 4, 5, 6, 7, 8, 9, 10, 11, 12, 13, 14, 15, 16],
-    'all sixteen shards share the job install'
+    [1, 2, 3, 4, 5, 6, 7, 8, 9, 10, 11, 12, 13, 14, 15, 16, 17, 18, 19, 20, 21, 22, 23, 24],
+    'all twenty-four shards share the job install'
   );
 
   // No workflow sets the upstream skip variables any more.
@@ -7442,7 +7442,7 @@ test('force_full runs every mobile and extension job and changes nothing when fa
   );
   assert.deepEqual(
     mobileDoc.jobs['mobile-test'].strategy.matrix.shard,
-    [1, 2, 3, 4, 5, 6, 7, 8, 9, 10, 11, 12, 13, 14, 15, 16]
+    [1, 2, 3, 4, 5, 6, 7, 8, 9, 10, 11, 12, 13, 14, 15, 16, 17, 18, 19, 20, 21, 22, 23, 24]
   );
   assert.deepEqual(extensionDoc.jobs['e2e-chrome-shard'].strategy.matrix.shard, [1, 2, 3, 4]);
 });

@@ -57,19 +57,18 @@ type HookSnapshot = {
   legacyReauthorizationRequired: boolean;
 };
 
-type InitialScope = {
-  initialCloudAgentSessionId?: string | null;
-  initialReadOnly?: boolean;
-};
-
 function Probe({
   holder,
-  initialScope,
+  legacyScope,
 }: {
   holder: { current: HookSnapshot | null };
-  initialScope?: InitialScope;
+  legacyScope?: unknown;
 }) {
-  holder.current = useSessionChangesData('ses-1', initialScope);
+  const use = useSessionChangesData as unknown as (
+    sessionId: string,
+    scope?: unknown
+  ) => HookSnapshot;
+  holder.current = use('ses-1', legacyScope);
   return null;
 }
 
@@ -77,11 +76,9 @@ const FILE = { file: 'src/a.ts', additions: 2, deletions: 1, status: 'modified',
 
 const unmounts: (() => void)[] = [];
 
-async function renderChanges(
-  initialScope?: InitialScope
-): Promise<{ current: HookSnapshot | null }> {
+async function renderChanges(legacyScope?: unknown): Promise<{ current: HookSnapshot | null }> {
   const holder: { current: HookSnapshot | null } = { current: null };
-  const rendered = await renderWithProviders(createElement(Probe, { holder, initialScope }));
+  const rendered = await renderWithProviders(createElement(Probe, { holder, legacyScope }));
   unmounts.push(rendered.unmount);
   return holder;
 }
@@ -165,7 +162,7 @@ describe('the change view of a personal session', () => {
     expect(requests.fetchDiff).toHaveBeenCalledTimes(1);
   });
 
-  it('starts the direct diff while session metadata is pending for a hinted read-only session', async () => {
+  it('waits for session metadata before reading the personal diff', async () => {
     const metadata = Promise.withResolvers<{
       cloud_agent_session_id: string | null;
       organization_id: string | null;
@@ -175,9 +172,8 @@ describe('the change view of a personal session', () => {
     requests.fetchDiff.mockResolvedValue({ kind: 'files', files: [FILE] });
 
     const holder = await renderChanges({ initialReadOnly: true });
-    // Metadata is still pending, yet the diff starts beside it.
-    await waitFor(() => requests.fetchDiff.mock.calls.length === 1);
-    expect(requests.fetchDiff.mock.calls[0]?.[0]).toBe('ses-1');
+    await Promise.resolve();
+    expect(requests.fetchDiff).not.toHaveBeenCalled();
     expect(holder.current?.readOnly).toBe(false);
 
     metadata.resolve({
@@ -187,53 +183,6 @@ describe('the change view of a personal session', () => {
     });
     await waitFor(() => holder.current?.legacyFiles !== null);
     expect(holder.current?.readOnly).toBe(true);
-    expect(requests.fetchDiff).toHaveBeenCalledTimes(1);
-  });
-
-  it('cancels the direct speculative diff when settled metadata has a Cloud Agent', async () => {
-    const metadata = Promise.withResolvers<{
-      cloud_agent_session_id: string | null;
-      organization_id: string | null;
-      runtimeState: null;
-    }>();
-    requests.getWithRuntimeState.mockReturnValue(metadata.promise);
-    const captured: { signal: AbortSignal | undefined } = { signal: undefined };
-    requests.fetchDiff.mockImplementation((_sessionId?: string, nextSignal?: AbortSignal) => {
-      captured.signal = nextSignal;
-      return new Promise(() => undefined);
-    });
-
-    await renderChanges({ initialReadOnly: true });
-    await waitFor(() => requests.fetchDiff.mock.calls.length === 1);
-    expect(captured.signal?.aborted).toBe(false);
-
-    metadata.resolve({
-      cloud_agent_session_id: 'ca-1',
-      organization_id: null,
-      runtimeState: null,
-    });
-    await waitFor(() => captured.signal?.aborted === true);
-  });
-
-  it('does not start the diff while metadata is pending without the hint', async () => {
-    const metadata = Promise.withResolvers<{
-      cloud_agent_session_id: string | null;
-      organization_id: string | null;
-      runtimeState: null;
-    }>();
-    requests.getWithRuntimeState.mockReturnValue(metadata.promise);
-    requests.fetchDiff.mockResolvedValue({ kind: 'files', files: [FILE] });
-
-    await renderChanges();
-    await Promise.resolve();
-    expect(requests.fetchDiff).not.toHaveBeenCalled();
-
-    metadata.resolve({
-      cloud_agent_session_id: null,
-      organization_id: null,
-      runtimeState: null,
-    });
-    await waitFor(() => requests.fetchDiff.mock.calls.length === 1);
     expect(requests.fetchDiff).toHaveBeenCalledTimes(1);
   });
 

@@ -46,7 +46,7 @@ export const WIRING_SHARDS = Array.from(
   (_value, index) => `${index + 1}/${WIRING_SHARD_COUNT}`
 );
 
-export const MOBILE_SHARDS = Array.from({ length: 16 }, (_value, index) => index + 1);
+export const MOBILE_SHARDS = Array.from({ length: 24 }, (_value, index) => index + 1);
 
 export const EXTENSION_SHARDS = [1, 2, 3, 4];
 

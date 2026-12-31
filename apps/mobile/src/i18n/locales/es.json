@@ -1961,7 +1961,10 @@
       "eligibilityLimitedTitle": "Modelos gratuitos disponibles",
       "eligibilityLimitedDescription": "Tu saldo es {{balance}}. Cloud Agent necesita un mínimo de {{minimum}} para usar todos los modelos; los modelos gratuitos y BYOK siguen disponibles.",
       "limitedAccessModelBlocked": "El modelo seleccionado necesita créditos. Elige un modelo gratuito o BYOK para empezar.",
-      "limitedAccessPinnedModelBlocked": "Este agente usa un modelo de pago. Elige un modelo gratuito o BYOK, o elige otro agente para empezar."
+      "limitedAccessPinnedModelBlocked": "Este agente usa un modelo de pago. Elige un modelo gratuito o BYOK, o elige otro agente para empezar.",
+      "githubIdentityHintBody": "Confirma como tú en lugar del bot de Kilo.",
+      "githubIdentityHintConnect": "Configurar identidad",
+      "githubIdentityHintDismiss": "Descartar la sugerencia de identidad"
     },
     "environment": {
       "loadingEnvironments": "Cargando entornos",

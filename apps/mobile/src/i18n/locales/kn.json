@@ -2496,7 +2496,10 @@
       "eligibilityLimitedTitle": "ಉಚಿತ ಮಾದರಿಗಳು ಲಭ್ಯವಿವೆ",
       "eligibilityLimitedDescription": "ನಿಮ್ಮ ಬ್ಯಾಲೆನ್ಸ್ {{balance}}. ಎಲ್ಲಾ ಮಾದರಿಗಳನ್ನು ಬಳಸಲು Cloud Agent ಗೆ ಕನಿಷ್ಠ {{minimum}} ಅಗತ್ಯವಿದೆ; ಉಚಿತ ಮತ್ತು BYOK ಮಾದರಿಗಳು ಲಭ್ಯವಿರುತ್ತವೆ.",
       "limitedAccessModelBlocked": "ಆಯ್ಕೆಮಾಡಿದ ಮಾದರಿಗೆ ಕ್ರೆಡಿಟ್‌ಗಳ ಅಗತ್ಯವಿದೆ. ಪ್ರಾರಂಭಿಸಲು ಉಚಿತ ಅಥವಾ BYOK ಮಾದರಿಯನ್ನು ಆಯ್ಕೆಮಾಡಿ.",
-      "limitedAccessPinnedModelBlocked": "ಈ ಏಜೆಂಟ್ ಪಾವತಿಸಿದ ಮಾದರಿಯನ್ನು ಬಳಸುತ್ತದೆ. ಪ್ರಾರಂಭಿಸಲು ಉಚಿತ ಅಥವಾ BYOK ಮಾದರಿಯನ್ನು ಅಥವಾ ಇನ್ನೊಂದು ಏಜೆಂಟ್ ಅನ್ನು ಆಯ್ಕೆಮಾಡಿ."
+      "limitedAccessPinnedModelBlocked": "ಈ ಏಜೆಂಟ್ ಪಾವತಿಸಿದ ಮಾದರಿಯನ್ನು ಬಳಸುತ್ತದೆ. ಪ್ರಾರಂಭಿಸಲು ಉಚಿತ ಅಥವಾ BYOK ಮಾದರಿಯನ್ನು ಅಥವಾ ಇನ್ನೊಂದು ಏಜೆಂಟ್ ಅನ್ನು ಆಯ್ಕೆಮಾಡಿ.",
+      "githubIdentityHintBody": "Kilo ಬಾಟ್‌ನ ಬದಲಾಗಿ ನೀವೇ ಕಮಿಟ್ ಮಾಡಿ.",
+      "githubIdentityHintConnect": "ಗುರುತನ್ನು ಹೊಂದಿಸಿ",
+      "githubIdentityHintDismiss": "ಗುರುತಿನ ಸೂಚನೆಯನ್ನು ಮುಚ್ಚಿ"
     },
     "environment": {
       "loadingEnvironments": "ಪರಿಸರಗಳನ್ನು ಲೋಡ್ ಮಾಡಲಾಗುತ್ತಿದೆ",

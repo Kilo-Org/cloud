@@ -2310,6 +2310,88 @@ describe('contributor champions service', () => {
     expect(results).toHaveLength(0);
   });
 
+  it('searchKiloUsersByEmail matches case-insensitive prefixes only', async () => {
+    await insertTestUser({ google_user_email: 'Kwf-Search-Alice@example.com' });
+    await insertTestUser({ google_user_email: 'findme-prefix@example.com' });
+
+    const prefixed = await searchKiloUsersByEmail('kwf-search-ALICE');
+    expect(prefixed.map(result => result.email)).toContain('Kwf-Search-Alice@example.com');
+
+    const midLocalPart = await searchKiloUsersByEmail('search-alice');
+    expect(midLocalPart.map(result => result.email)).not.toContain('Kwf-Search-Alice@example.com');
+
+    const midDomain = await searchKiloUsersByEmail('@example.com');
+    const emails = midDomain.map(result => result.email);
+    expect(emails).not.toContain('findme-prefix@example.com');
+    expect(emails.every(email => email.toLowerCase().startsWith('@example.com'))).toBe(true);
+  });
+
+  it('searchKiloUsersByEmail bounds prefixes ending in punctuation, digits, and letters', async () => {
+    const cases: Array<{ email: string; query: string }> = [
+      { email: 'kwf-bnd-z@example.com', query: 'kwf-bnd-z' },
+      { email: 'kwf-bnd-9@example.com', query: 'kwf-bnd-9' },
+      { email: 'kwf-bnd-at@example.com', query: 'kwf-bnd-at@' },
+      { email: 'kwf-bnd-dot.b@example.com', query: 'kwf-bnd-dot.' },
+      { email: 'kwf-bnd-dash-b@example.com', query: 'kwf-bnd-dash-' },
+      { email: 'kwf-bnd-under_b@example.com', query: 'kwf-bnd-under_' },
+      { email: 'kwf-bnd-plus+b@example.com', query: 'kwf-bnd-plus+' },
+    ];
+    for (const testCase of cases) {
+      await insertTestUser({ google_user_email: testCase.email });
+    }
+
+    for (const testCase of cases) {
+      const results = await searchKiloUsersByEmail(testCase.query);
+      expect(results.map(result => result.email)).toContain(testCase.email);
+    }
+  });
+
+  it('searchKiloUsersByEmail treats LIKE wildcards and backslashes literally', async () => {
+    const literalEmail = 'kwf-wild-%_\\@example.com';
+    await insertTestUser({ google_user_email: literalEmail });
+    await insertTestUser({ google_user_email: 'kwf-wild-other@example.com' });
+
+    const literalResults = await searchKiloUsersByEmail('kwf-wild-%_\\');
+    expect(literalResults.map(result => result.email)).toContain(literalEmail);
+
+    const percentResults = await searchKiloUsersByEmail('kwf-wil%');
+    expect(percentResults.map(result => result.email)).not.toContain('kwf-wild-other@example.com');
+
+    const underscoreResults = await searchKiloUsersByEmail('kwf-wil_');
+    expect(underscoreResults.map(result => result.email)).not.toContain(
+      'kwf-wild-other@example.com'
+    );
+
+    const otherResults = await searchKiloUsersByEmail('kwf-wild-other');
+    expect(otherResults.map(result => result.email)).toContain('kwf-wild-other@example.com');
+  });
+
+  it('searchKiloUsersByEmail matches non-ASCII prefixes and max code point prefixes', async () => {
+    await insertTestUser({ google_user_email: 'kwf-ünicode-café@example.com' });
+    await insertTestUser({ google_user_email: 'kwf-max-\u{10FFFF}@example.com' });
+    await insertTestUser({ google_user_email: 'kwf-max-z@example.com' });
+
+    const unicodeResults = await searchKiloUsersByEmail('kwf-ünicode-café');
+    expect(unicodeResults.map(result => result.email)).toContain('kwf-ünicode-café@example.com');
+
+    const maxResults = await searchKiloUsersByEmail('kwf-max-\u{10FFFF}');
+    const maxEmails = maxResults.map(result => result.email);
+    expect(maxEmails).toContain('kwf-max-\u{10FFFF}@example.com');
+    expect(maxEmails).not.toContain('kwf-max-z@example.com');
+  });
+
+  it('searchKiloUsersByEmail orders by lower email under bytewise collation and limits to 10', async () => {
+    const emails = Array.from({ length: 12 }, (_, index) => {
+      return `kwf-order-${index.toString().padStart(2, '0')}@example.com`;
+    });
+    for (const email of [...emails].reverse()) {
+      await insertTestUser({ google_user_email: email });
+    }
+
+    const results = await searchKiloUsersByEmail('kwf-order-');
+    expect(results.map(result => result.email)).toEqual(emails.slice(0, 10));
+  });
+
   it('routes contributor champion reads through the egress fetch when GITHUB_EGRESS_ORIGIN is set', async () => {
     process.env.GITHUB_EGRESS_ORIGIN = 'https://egress.example.test';
     const egressFetch = jest.fn(async (_input: RequestInfo | URL, _init?: RequestInit) =>

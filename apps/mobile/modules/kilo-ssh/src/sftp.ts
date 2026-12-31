@@ -1,3 +1,5 @@
+import { randomUUID } from 'expo-crypto';
+
 import { type SftpEntry, type TransferOptions } from './ReactNativeSsh.types';
 import ReactNativeSsh from './ReactNativeSshModule';
 import { guard, SshError } from './errors';
@@ -76,14 +78,12 @@ export function upload(
   );
 }
 
-let transfers = 0;
-
 async function transfer(
   start: (transferId: string) => Promise<number>,
   options: TransferOptions
 ): Promise<number> {
   const signal = options.signal;
-  const transferId = `transfer-${(transfers += 1)}`;
+  const transferId = `transfer-${randomUUID()}`;
   const subscription = options.onProgress ? listen(transferId, options.onProgress) : undefined;
   const abort = () => {
     ReactNativeSsh.cancelTransfer(transferId);

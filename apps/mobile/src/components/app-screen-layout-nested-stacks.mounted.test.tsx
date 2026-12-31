@@ -27,6 +27,13 @@ vi.mock('@/components/invalid-route-state', () => ({ InvalidRouteState: 'Invalid
 vi.mock('@/components/tab-stack-error-boundary', () => ({
   TabStackErrorBoundary: ({ children }: { children: ReactElement }) => children,
 }));
+vi.mock('@/lib/chat/use-chat', () => ({
+  CHATS_QUERY_PREFIX: ['chats'],
+  CHAT_SUMMARY_QUERY_PREFIX: ['chat-summary'],
+}));
+vi.mock('@/lib/hooks/use-available-models', () => ({
+  AVAILABLE_MODELS_QUERY_PREFIX: ['available-models'],
+}));
 vi.mock('@/components/security-agent/security-agent-command-observer', () => ({
   SecurityAgentCommandObserver: 'SecurityAgentCommandObserver',
 }));
@@ -40,6 +47,12 @@ const invoicesQueryKeysSentinel = vi.hoisted(() => ({
   PERSONAL_INVOICES_QUERY_KEY: [['user', 'invoicesPageSentinel']] as const,
 }));
 vi.mock('@/lib/invoices-query-key', () => invoicesQueryKeysSentinel);
+const creditTransactionsQueryKeySentinel = vi.hoisted(
+  () => [['organizations', 'creditTransactionsPageSentinel']] as const
+);
+vi.mock('@/lib/credit-transactions-query-key', () => ({
+  CREDIT_TRANSACTIONS_QUERY_KEY: creditTransactionsQueryKeySentinel,
+}));
 // The code-reviewer layouts validate the pair once and publish it to the
 // screens below; the shared shape stands in for both halves so each layout
 // reaches its Stack.

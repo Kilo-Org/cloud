@@ -91,10 +91,14 @@ export async function tuneEphemeralCiPostgres(
   return true;
 }
 
+export async function migrateLocalDatabase(client: Client | Pool): Promise<void> {
+  const db = drizzle(client);
+  await migrate(db, { migrationsFolder: '../../packages/db/src/migrations' });
+  // Isolated databases and test templates lack the production partition crons.
+  await provisionTestPartitions(db);
+}
+
 async function provisionTestPartitions(testDb: TestPartitionDb): Promise<void> {
-  // Production keeps this rolling window current via cron. The shared template
-  // starts from the static migration snapshot, so it needs the same window
-  // before tests insert rows whose created_at defaults to now().
   const { errors: partitionErrors } = await provisionExaUsageLogPartitions(testDb);
   if (partitionErrors.length > 0) {
     const [{ name, error }] = partitionErrors;
@@ -170,9 +174,7 @@ export async function prepareTemplateDatabase(originalUrl: string): Promise<void
     );
     const testPool = new Pool({ connectionString: templateUrl });
     try {
-      const testDb = drizzle(testPool);
-      await migrate(testDb, { migrationsFolder: '../../packages/db/src/migrations' });
-      await provisionTestPartitions(testDb);
+      await migrateLocalDatabase(testPool);
     } finally {
       await testPool.end();
     }

@@ -2496,7 +2496,10 @@
       "eligibilityLimitedTitle": "Үнэгүй загварууд боломжтой",
       "eligibilityLimitedDescription": "Таны үлдэгдэл {{balance}} байна. Бүх загварыг ашиглахын тулд Cloud Agent-д хамгийн багадаа {{minimum}} шаардлагатай; үнэгүй болон өөрийн түлхүүрийг ашиглах (BYOK) загварууд боломжтой хэвээр байна.",
       "limitedAccessModelBlocked": "Сонгосон загварт кредит шаардана. Эхлэхийн тулд үнэгүй эсвэл BYOK загвар сонгоно уу.",
-      "limitedAccessPinnedModelBlocked": "Энэ агент төлбөртэй загвар ашигладаг. Эхлэхийн тулд үнэгүй эсвэл BYOK загвар эсвэл өөр агент сонгоно уу."
+      "limitedAccessPinnedModelBlocked": "Энэ агент төлбөртэй загвар ашигладаг. Эхлэхийн тулд үнэгүй эсвэл BYOK загвар эсвэл өөр агент сонгоно уу.",
+      "githubIdentityHintBody": "Kilo ботын оронд өөрийн нэрээр коммит хийх.",
+      "githubIdentityHintConnect": "Таних мэдээлэл тохируулах",
+      "githubIdentityHintDismiss": "Таних мэдээллийн сануулгыг хаах"
     },
     "environment": {
       "loadingEnvironments": "Орчнуудыг ачаалж байна",

@@ -623,6 +623,8 @@ it('starts combined profile and settings cache invalidations concurrently and aw
     trpc.agentProfiles.list.queryKey({ organizationId: undefined }),
     trpc.agentProfiles.listMetadata.queryKey({ organizationId: 'org-1' }),
     trpc.agentProfiles.listMetadata.queryKey({ organizationId: undefined }),
+    trpc.agentProfiles.listSelectorSummaries.queryKey({ organizationId: 'org-1' }),
+    trpc.agentProfiles.listSelectorSummaries.queryKey({ organizationId: undefined }),
     trpc.cloudAgentSettings.get.queryKey({ organizationId: 'org-1' }),
     trpc.agentProfiles.listRepoBindings.queryKey({ organizationId: 'org-1' }),
     trpc.organizations.cloudAgentNext.getSandboxSelectionOptions.queryKey({
@@ -754,6 +756,7 @@ function expectedProfileInvalidationKeys(
       collectionKey(undefined),
       trpc.agentProfiles.list.queryKey({ organizationId: undefined }),
       trpc.agentProfiles.listMetadata.queryKey({ organizationId: undefined }),
+      trpc.agentProfiles.listSelectorSummaries.queryKey({ organizationId: undefined }),
       trpc.agentProfiles.listCombined.queryKey(),
       trpc.agentProfiles.listCombinedMetadata.queryKey(),
     ];
@@ -768,6 +771,8 @@ function expectedProfileInvalidationKeys(
     trpc.agentProfiles.list.queryKey({ organizationId: undefined }),
     trpc.agentProfiles.listMetadata.queryKey({ organizationId: 'org-1' }),
     trpc.agentProfiles.listMetadata.queryKey({ organizationId: undefined }),
+    trpc.agentProfiles.listSelectorSummaries.queryKey({ organizationId: 'org-1' }),
+    trpc.agentProfiles.listSelectorSummaries.queryKey({ organizationId: undefined }),
   ];
 }
 
@@ -782,6 +787,7 @@ function expectedOrganizationProfileMutationSkillKeys(
     trpc.agentProfiles.skills.queryKey({ profileId, organizationId }),
     trpc.agentProfiles.list.queryKey({ organizationId }),
     trpc.agentProfiles.listMetadata.queryKey({ organizationId }),
+    trpc.agentProfiles.listSelectorSummaries.queryKey({ organizationId }),
     trpc.agentProfiles.listCombined.queryKey(),
     trpc.agentProfiles.listCombinedMetadata.queryKey(),
   ];
@@ -1324,11 +1330,22 @@ function seedProfileUpdateCaches(organizationId: string | undefined) {
   const matchingOverview = overviewProfile(updateProfileId, 'Original', 'Old description');
   const matchingSummary = summaryProfile(updateProfileId, 'Original', 'Old description');
   const matchingMetadata = metadataProfile(updateProfileId, 'Original', 'Old description');
+  const matchingSelectorSummary = {
+    ...matchingMetadata,
+    varCount: 2,
+    commandCount: 1,
+  };
   const otherSummary = summaryProfile(otherProfileId, 'Other', 'Other description');
   const otherMetadata = metadataProfile(otherProfileId, 'Other', 'Other description');
+  const otherSelectorSummary = {
+    ...otherMetadata,
+    varCount: 1,
+    commandCount: 0,
+  };
 
   const listData = [matchingSummary, otherSummary];
   const metadataListData = [matchingMetadata, otherMetadata];
+  const selectorSummariesData = [matchingSelectorSummary, otherSelectorSummary];
   const ownedListProfiles = [
     { ...matchingSummary, ownerType },
     { ...otherSummary, ownerType },
@@ -1383,6 +1400,7 @@ function seedProfileUpdateCaches(organizationId: string | undefined) {
     overview: trpc.agentProfiles.overview.queryKey({ profileId: updateProfileId, organizationId }),
     list: trpc.agentProfiles.list.queryKey({ organizationId }),
     listMetadata: trpc.agentProfiles.listMetadata.queryKey({ organizationId }),
+    listSelectorSummaries: trpc.agentProfiles.listSelectorSummaries.queryKey({ organizationId }),
     listCombined: trpc.agentProfiles.listCombined.queryKey({ organizationId: updateOrgId }),
     listCombinedMetadata: trpc.agentProfiles.listCombinedMetadata.queryKey({
       organizationId: updateOrgId,
@@ -1395,6 +1413,7 @@ function seedProfileUpdateCaches(organizationId: string | undefined) {
   queryClient.setQueryData(keys.overview, matchingOverview);
   queryClient.setQueryData(keys.list, listData);
   queryClient.setQueryData(keys.listMetadata, metadataListData);
+  queryClient.setQueryData(keys.listSelectorSummaries, selectorSummariesData);
   queryClient.setQueryData(keys.listCombined, combinedListData);
   queryClient.setQueryData(keys.listCombinedMetadata, combinedMetadataData);
   queryClient.setQueryData(keys.settings, settingsData);
@@ -1407,6 +1426,7 @@ function seedProfileUpdateCaches(organizationId: string | undefined) {
     matchingDetails,
     listData,
     metadataListData,
+    selectorSummariesData,
     combinedListData,
     combinedMetadataData,
     settingsData,
@@ -1483,6 +1503,20 @@ it.each([
       name: 'Renamed',
       description: 'New description',
       updatedAt: updatedDetails.updatedAt,
+    });
+
+    const updatedSelectorSummaries = queryClient.getQueryData<any[]>(
+      seeded.keys.listSelectorSummaries
+    );
+    expect(updatedSelectorSummaries?.map(profile => profile.name)).toEqual(['Other', 'Renamed']);
+    expect(updatedSelectorSummaries?.[0]).toEqual(seeded.selectorSummariesData[1]);
+    expect(updatedSelectorSummaries?.[1]).toMatchObject({
+      id: updateProfileId,
+      name: 'Renamed',
+      description: 'New description',
+      updatedAt: updatedDetails.updatedAt,
+      varCount: 2,
+      commandCount: 1,
     });
 
     const updatedCombined = queryClient.getQueryData<any>(seeded.keys.listCombined);
@@ -1590,6 +1624,15 @@ it.each([
     const updatedMetadata = queryClient.getQueryData<any[]>(seeded.keys.listMetadata);
     expect(updatedMetadata?.map(profile => profile.name)).toEqual(['Original', 'Other']);
     expect(updatedMetadata?.[0]).toMatchObject({
+      name: 'Original',
+      description: 'Description only',
+      updatedAt: updatedDetails.updatedAt,
+    });
+    const updatedSelectorSummaries = queryClient.getQueryData<any[]>(
+      seeded.keys.listSelectorSummaries
+    );
+    expect(updatedSelectorSummaries?.map(profile => profile.name)).toEqual(['Original', 'Other']);
+    expect(updatedSelectorSummaries?.[0]).toMatchObject({
       name: 'Original',
       description: 'Description only',
       updatedAt: updatedDetails.updatedAt,

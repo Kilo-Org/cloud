@@ -2496,7 +2496,10 @@
       "eligibilityLimitedTitle": "Moodeelada bilaashka ah way diyaar yihiin",
       "eligibilityLimitedDescription": "Hadhaagaaga waa {{balance}}. Cloud Agent wuxuu u baahan yahay ugu yaraan {{minimum}} si uu u isticmaalo dhammaan moodeelada; moodeelada bilaashka ah iyo kuwa key-gaaga adigu keenayo weli way diyaar yihiin.",
       "limitedAccessModelBlocked": "Moodeelka la doortay wuxuu u baahan yahay lacagta isticmaalka. Dooro moodeel bilaash ah ama BYOK si aad u bilowdo.",
-      "limitedAccessPinnedModelBlocked": "Wakiilkani wuxuu isticmaalaa moodeel lacag ah. Dooro moodeel bilaash ah ama BYOK ama wakiil kale si aad u bilowdo."
+      "limitedAccessPinnedModelBlocked": "Wakiilkani wuxuu isticmaalaa moodeel lacag ah. Dooro moodeel bilaash ah ama BYOK ama wakiil kale si aad u bilowdo.",
+      "githubIdentityHintBody": "U diiwaangeliso sida adiga laftaada halkii Kilo bot.",
+      "githubIdentityHintConnect": "Deji aqoonsiga",
+      "githubIdentityHintDismiss": "Iska dhaaf tilmaanta aqoonsiga"
     },
     "environment": {
       "loadingEnvironments": "Deegaannada waa la soo rarayaa",

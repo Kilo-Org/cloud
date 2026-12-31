@@ -525,6 +525,29 @@ it('sends a saved password when the device gate grants access', async () => {
   expect(sessionById('app')?.phase.kind).toBe('connected');
 });
 
+it('gates a saved password whose session map entry is undefined on background reconnect', async () => {
+  const host: SshHost = { ...state.host, authMethod: 'password', password: 'saved' };
+  state.getHost.mockReturnValue(host);
+  (entry.passwords as Map<string, string | undefined>).set(host.id, undefined);
+  patchSession('app', { phase: { kind: 'reconnecting', attempt: 1, reason: 'disconnected' } });
+  state.app.currentState = 'background';
+  const reconnect = attempt(entry);
+  await vi.waitFor(() => {
+    expect(state.app.addEventListener).toHaveBeenCalledOnce();
+  });
+  expect(state.access).not.toHaveBeenCalled();
+  expect(state.connect).not.toHaveBeenCalled();
+  state.app.currentState = 'active';
+  state.app.addEventListener.mock.calls[0]?.[1]('active');
+  await reconnect;
+  expect(state.access).toHaveBeenCalledOnce();
+  expect(state.access.mock.calls[0]?.[0]).toBe('ssh.storage.lockedTitle');
+  expect(state.connect).toHaveBeenCalledWith(
+    expect.objectContaining({ auth: { type: 'password', password: 'saved' } })
+  );
+  expect(sessionById('app')?.phase.kind).toBe('connected');
+});
+
 it('waits for foreground when a password target has a saved-password jump host', async () => {
   const target: SshHost = {
     ...state.host,

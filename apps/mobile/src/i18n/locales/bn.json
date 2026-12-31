@@ -2496,7 +2496,10 @@
       "eligibilityLimitedTitle": "ফ্রি মডেল উপলভ্য",
       "eligibilityLimitedDescription": "আপনার ব্যালেন্স {{balance}}। সব মডেল ব্যবহার করতে Cloud Agent-এর ন্যূনতম {{minimum}} প্রয়োজন; ফ্রি এবং নিজের কী-সহ (BYOK) মডেল ব্যবহারযোগ্য থাকবে।",
       "limitedAccessModelBlocked": "নির্বাচিত মডেলের জন্য ক্রেডিট প্রয়োজন। শুরু করতে একটি ফ্রি বা BYOK মডেল বেছে নিন।",
-      "limitedAccessPinnedModelBlocked": "এই এজেন্টটি একটি পেইড মডেল ব্যবহার করে। শুরু করতে একটি ফ্রি বা BYOK মডেল বা অন্য একটি এজেন্ট বেছে নিন।"
+      "limitedAccessPinnedModelBlocked": "এই এজেন্টটি একটি পেইড মডেল ব্যবহার করে। শুরু করতে একটি ফ্রি বা BYOK মডেল বা অন্য একটি এজেন্ট বেছে নিন।",
+      "githubIdentityHintBody": "Kilo বটের বদলে নিজের পরিচয়ে কমিট করুন।",
+      "githubIdentityHintConnect": "পরিচয় সেট আপ করুন",
+      "githubIdentityHintDismiss": "পরিচয়ের ইঙ্গিত বন্ধ করুন"
     },
     "environment": {
       "loadingEnvironments": "পরিবেশ লোড হচ্ছে",

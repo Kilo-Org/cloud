@@ -2496,7 +2496,10 @@
       "eligibilityLimitedTitle": "ମାଗଣା ମଡେଲ୍ ଉପଲବ୍ଧ",
       "eligibilityLimitedDescription": "ଆପଣଙ୍କ ବାଲାନ୍ସ {{balance}}। ସମସ୍ତ ମଡେଲ୍ ବ୍ୟବହାର କରିବାକୁ Cloud Agent କୁ ଅତିକମରେ {{minimum}} ଆବଶ୍ୟକ; ମାଗଣା ଏବଂ BYOK ମଡେଲ୍ ଉପଲବ୍ଧ ରହିବ।",
       "limitedAccessModelBlocked": "ମନୋନୀତ ମଡେଲ୍ ପାଇଁ କ୍ରେଡିଟ୍ ଆବଶ୍ୟକ। ଆରମ୍ଭ କରିବାକୁ ଏକ ମାଗଣା କିମ୍ବା BYOK ମଡେଲ୍ ବାଛନ୍ତୁ।",
-      "limitedAccessPinnedModelBlocked": "ଏହି ଏଜେଣ୍ଟ ଏକ ଦେୟ ମଡେଲ୍ ବ୍ୟବହାର କରେ। ଆରମ୍ଭ କରିବାକୁ ଏକ ମାଗଣା କିମ୍ବା BYOK ମଡେଲ୍ କିମ୍ବା ଅନ୍ୟ ଏଜେଣ୍ଟ ବାଛନ୍ତୁ।"
+      "limitedAccessPinnedModelBlocked": "ଏହି ଏଜେଣ୍ଟ ଏକ ଦେୟ ମଡେଲ୍ ବ୍ୟବହାର କରେ। ଆରମ୍ଭ କରିବାକୁ ଏକ ମାଗଣା କିମ୍ବା BYOK ମଡେଲ୍ କିମ୍ବା ଅନ୍ୟ ଏଜେଣ୍ଟ ବାଛନ୍ତୁ।",
+      "githubIdentityHintBody": "Kilo ବଟ୍ ପରିବର୍ତ୍ତେ ନିଜ ନାମରେ କମିଟ୍ କରନ୍ତୁ।",
+      "githubIdentityHintConnect": "ପରିଚୟ ସେଟ୍ କରନ୍ତୁ",
+      "githubIdentityHintDismiss": "ପରିଚୟ ସୂଚନା ବନ୍ଦ କରନ୍ତୁ"
     },
     "environment": {
       "loadingEnvironments": "ପରିବେଶଗୁଡ଼ିକ ଲୋଡ୍ ହେଉଛି",

@@ -133,4 +133,12 @@ export {
   VERCEL_PROVIDER_HASH_PEPPER,
   type OrganizationServiceAccountUserValues,
 } from './organization-service-account';
+export {
+  activeMembershipAccountCondition,
+  inheritedParentMembershipJoinCondition,
+  liveOrganizationCondition,
+  membershipCondition,
+  type OrganizationColumns,
+  type OrganizationMembershipColumns,
+} from './organization-membership';
 export { and, eq, inArray, like, lt, ne, or, sql } from 'drizzle-orm';

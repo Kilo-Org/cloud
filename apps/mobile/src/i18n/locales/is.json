@@ -2496,7 +2496,10 @@
       "eligibilityLimitedTitle": "Ókeypis líkön tiltæk",
       "eligibilityLimitedDescription": "Inneignin þín er {{balance}}. Cloud Agent þarf að minnsta kosti {{minimum}} til að nota öll líkön; ókeypis líkön og BYOK-líkön (með eigin lykli) eru áfram tiltæk.",
       "limitedAccessModelBlocked": "Valda líkanið þarf inneign. Veldu ókeypis líkan eða BYOK-líkan til að byrja.",
-      "limitedAccessPinnedModelBlocked": "Þessi umboðsmaður notar greitt líkan. Veldu ókeypis líkan eða BYOK-líkan eða annan umboðsmann til að byrja."
+      "limitedAccessPinnedModelBlocked": "Þessi umboðsmaður notar greitt líkan. Veldu ókeypis líkan eða BYOK-líkan eða annan umboðsmann til að byrja.",
+      "githubIdentityHintBody": "Skráðu sem þú sjálf/ur í stað Kilo-botans.",
+      "githubIdentityHintConnect": "Setja upp auðkenni",
+      "githubIdentityHintDismiss": "Hunsa vísbendingu um auðkenni"
     },
     "environment": {
       "loadingEnvironments": "Hleður umhverfum",

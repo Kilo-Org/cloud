@@ -1909,7 +1909,10 @@
       "eligibilityLimitedTitle": "免費模型可用",
       "eligibilityLimitedDescription": "你的餘額為 {{balance}}。Cloud Agent 需要至少 {{minimum}} 才能使用所有模型；免費及自備金鑰（BYOK）模型仍可使用。",
       "limitedAccessModelBlocked": "所選模型需要點數。請選擇免費或 BYOK 模型以開始。",
-      "limitedAccessPinnedModelBlocked": "此代理使用付費模型。請選擇免費或 BYOK 模型，或選擇其他代理以開始。"
+      "limitedAccessPinnedModelBlocked": "此代理使用付費模型。請選擇免費或 BYOK 模型，或選擇其他代理以開始。",
+      "githubIdentityHintBody": "以你自己而非 Kilo 機器人的身分提交。",
+      "githubIdentityHintConnect": "設定身分",
+      "githubIdentityHintDismiss": "關閉身分提示"
     },
     "environment": {
       "loadingEnvironments": "正在載入環境",

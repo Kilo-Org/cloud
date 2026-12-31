@@ -45,7 +45,7 @@ import {
   resolveImpactAdvocateProgramKey,
   resolveImpactReferralProduct,
 } from '@kilocode/db/schema-types';
-import { and, asc, eq, inArray, lte, sql } from 'drizzle-orm';
+import { and, asc, eq, inArray, lte, ne, or, sql } from 'drizzle-orm';
 
 type DatabaseClient = typeof db | DrizzleTransaction;
 
@@ -348,6 +348,119 @@ export async function cleanupExpiredImpactAttributionTouches(
         return {
           deletedCount,
           hasMore: expiredRows.length > IMPACT_ATTRIBUTION_TOUCH_CLEANUP_BATCH_SIZE,
+        };
+      });
+    },
+  });
+}
+
+export const IMPACT_ADVOCATE_REGISTRATION_ATTEMPT_RETENTION_MS = 90 * 24 * 60 * 60 * 1000;
+export const IMPACT_ADVOCATE_REGISTRATION_ATTEMPT_CLEANUP_BATCH_SIZE = 2_500;
+
+/**
+ * Deletes completed or terminally failed registration attempts that have passed
+ * the retention window, in bounded timeout-protected batches. Active attempts
+ * (queued, sending, or failed while the parent participant is retrying) are
+ * never deleted. The predicate is re-checked inside the DELETE so a concurrent
+ * dispatcher claiming or retrying an attempt cannot lose its row.
+ */
+export async function cleanupExpiredImpactAdvocateRegistrationAttempts(
+  params: {
+    now?: Date;
+    maxBatches?: number;
+    deadline?: number;
+  } = {}
+): Promise<RetentionBatchOutcome> {
+  const nowMs = params.now?.getTime() ?? Date.now();
+  const updatedAtCutoff = new Date(
+    nowMs - IMPACT_ADVOCATE_REGISTRATION_ATTEMPT_RETENTION_MS
+  ).toISOString();
+  const deadline = params.deadline ?? nowMs + RETENTION_TIME_BUDGET_MS;
+
+  const eligiblePredicate = () =>
+    and(
+      lte(impact_advocate_registration_attempts.updated_at, updatedAtCutoff),
+      or(
+        eq(
+          impact_advocate_registration_attempts.delivery_state,
+          ImpactAdvocateAttemptDeliveryState.Succeeded
+        ),
+        and(
+          eq(
+            impact_advocate_registration_attempts.delivery_state,
+            ImpactAdvocateAttemptDeliveryState.Failed
+          ),
+          ne(
+            impact_advocate_participants.registration_state,
+            ImpactAdvocateRegistrationState.Retrying
+          )
+        )
+      )
+    );
+
+  return runRetentionBatches({
+    deadline,
+    maxBatches: params.maxBatches,
+    runBatch: async remainingMs => {
+      const timeouts = resolveBatchTimeouts(remainingMs);
+      return db.transaction(async tx => {
+        await tx.execute(batchTimeoutStatement(timeouts));
+
+        const candidates = await tx
+          .select({ id: impact_advocate_registration_attempts.id })
+          .from(impact_advocate_registration_attempts)
+          .innerJoin(
+            impact_advocate_participants,
+            eq(
+              impact_advocate_participants.id,
+              impact_advocate_registration_attempts.participant_id
+            )
+          )
+          .where(eligiblePredicate())
+          .orderBy(
+            asc(impact_advocate_registration_attempts.updated_at),
+            asc(impact_advocate_registration_attempts.id)
+          )
+          .limit(IMPACT_ADVOCATE_REGISTRATION_ATTEMPT_CLEANUP_BATCH_SIZE + 1);
+
+        const batchIds = candidates
+          .slice(0, IMPACT_ADVOCATE_REGISTRATION_ATTEMPT_CLEANUP_BATCH_SIZE)
+          .map(row => row.id);
+
+        let deletedCount = 0;
+        if (batchIds.length > 0) {
+          const deletedRows = await tx
+            .delete(impact_advocate_registration_attempts)
+            .where(
+              and(
+                inArray(impact_advocate_registration_attempts.id, batchIds),
+                lte(impact_advocate_registration_attempts.updated_at, updatedAtCutoff),
+                or(
+                  eq(
+                    impact_advocate_registration_attempts.delivery_state,
+                    ImpactAdvocateAttemptDeliveryState.Succeeded
+                  ),
+                  and(
+                    eq(
+                      impact_advocate_registration_attempts.delivery_state,
+                      ImpactAdvocateAttemptDeliveryState.Failed
+                    ),
+                    sql`${impact_advocate_registration_attempts.participant_id} IN (
+                      SELECT ${impact_advocate_participants.id}
+                      FROM ${impact_advocate_participants}
+                      WHERE ${impact_advocate_participants.registration_state} <> ${ImpactAdvocateRegistrationState.Retrying}
+                    )`
+                  )
+                )
+              )
+            )
+            .returning({ id: impact_advocate_registration_attempts.id });
+          deletedCount = deletedRows.length;
+        }
+
+        return {
+          deletedCount,
+          hasMore: candidates.length > IMPACT_ADVOCATE_REGISTRATION_ATTEMPT_CLEANUP_BATCH_SIZE,
         };
       });
     },

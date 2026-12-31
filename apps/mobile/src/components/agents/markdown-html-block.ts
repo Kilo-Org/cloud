@@ -5,6 +5,15 @@ import {
   inlineContent,
   type InlineOptions,
 } from './markdown-html-inline';
+import {
+  ATX_HEADING_SOURCE,
+  BLOCKQUOTE_SOURCE,
+  BULLET_LIST_MARKER_SOURCE,
+  FENCE_OPENER_SOURCE,
+  ORDERED_LIST_MARKER_SOURCE,
+  SETEXT_UNDERLINE_SOURCE,
+  THEMATIC_BREAK_SOURCE,
+} from './markdown-html-block-syntax';
 import { type HtmlElement, type HtmlNode } from './markdown-html-scan';
 
 /** Block tags with a markdown form; every other block tag stays HTML. */
@@ -29,9 +38,10 @@ type Block = { lines: string[]; list: boolean };
 const SINGLE_LINE: InlineOptions = { allowBreak: false, inLink: false };
 const PARAGRAPH: InlineOptions = { allowBreak: true, inLink: false };
 
-const LINE_START_MARKER =
-  /^(?:#{1,6}(?=\s|$)|[-+*](?=\s|$)|>|[=-]+[ \t]*$|`{3,}|~{3,}|(?:[*_][ \t]*){3,}$)/;
-const ORDERED_MARKER = /^(\d{1,9})([.)])(?=\s|$)/;
+const LINE_START_MARKER = new RegExp(
+  `^(?:${ATX_HEADING_SOURCE}|${BULLET_LIST_MARKER_SOURCE}|${BLOCKQUOTE_SOURCE}|${FENCE_OPENER_SOURCE}|${SETEXT_UNDERLINE_SOURCE}|${THEMATIC_BREAK_SOURCE})`
+);
+const ORDERED_MARKER = new RegExp(`^${ORDERED_LIST_MARKER_SOURCE}`);
 const CODE_LANGUAGE = /^language-([\w+#.-]+)$/;
 /** Sparse HTML tables fall back to HTML once padding would exceed this multiple of their cells. */
 const MAX_TABLE_PADDING_RATIO = 4;

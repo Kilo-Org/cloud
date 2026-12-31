@@ -2496,7 +2496,10 @@
       "eligibilityLimitedTitle": "Налични са безплатни модели",
       "eligibilityLimitedDescription": "Балансът ти е {{balance}}. За да използваш всички модели, Cloud Agent изисква минимум {{minimum}}; безплатните модели и моделите с твой ключ (BYOK) остават налични.",
       "limitedAccessModelBlocked": "Избраният модел изисква кредити. Избери безплатен модел или модел с твой ключ (BYOK), за да започнеш.",
-      "limitedAccessPinnedModelBlocked": "Този агент използва платен модел. Избери безплатен модел, модел с твой ключ (BYOK) или друг агент, за да започнеш."
+      "limitedAccessPinnedModelBlocked": "Този агент използва платен модел. Избери безплатен модел, модел с твой ключ (BYOK) или друг агент, за да започнеш.",
+      "githubIdentityHintBody": "Прави комит като себе си, а не като Kilo бота.",
+      "githubIdentityHintConnect": "Настрой идентичност",
+      "githubIdentityHintDismiss": "Отхвърли подсказката за идентичност"
     },
     "environment": {
       "loadingEnvironments": "Зареждане на средите",

@@ -8,6 +8,7 @@ import { getProfileRouteNames } from '@/lib/profile-agent-navigation';
 import { profileStackRepairScreenOptions, TRIGGER_ROUTE_NAMES } from '@/lib/profile-route-stack';
 import { settleTabSwitchInput } from '@/lib/tab-switch-input-gate';
 
+import { CREDIT_TRANSACTIONS_QUERY_KEY } from '@/lib/credit-transactions-query-key';
 import { useRouteForegroundRefresh } from '@/lib/hooks/use-route-foreground-refresh';
 import {
   ORGANIZATION_INVOICES_QUERY_KEY,
@@ -25,35 +26,6 @@ export const unstable_settings = {
   // first and take that recovery over.
   screenErrorBoundary: null,
 };
-
-/**
- * The reads the screens under this stack render. A render throw can come from
- * any of their payloads, and the crashed screen is unmounted by the time Retry
- * runs, so the recovery evicts inactive entries under each prefix and refreshes
- * only active reads (reconciling page one for infinite queries) instead of
- * rebuilding the payload that broke the render. The list covers the main roots
- * the stack's screens read: the tab itself (user, organizations, the pass and
- * agent-profile reads) plus the code-reviewer, profile-management (including
- * its GitHub and GitLab repository reads), security-agent, spend-alert and
- * Cloud Agent trigger screens. It is not exhaustive: `moderation`
- * (`report-receipts.tsx`, `blocked-people.tsx`), `userExports`
- * (`data-export.tsx`), and `byok` (`provider-keys.tsx`) are not included.
- */
-const PROFILE_STACK_QUERY_PREFIXES: readonly (readonly unknown[])[] = [
-  [['user']],
-  [['organizations']],
-  [['kiloPass']],
-  [['codingPlans']],
-  [['agentProfiles']],
-  [['personalReviewAgent']],
-  [['securityAgent']],
-  [['codeReviews']],
-  [['reviewMemory']],
-  [['spendAlerts']],
-  [['cloudAgentNext']],
-  [['cloudEnvironments']],
-  [['webhookTriggers']],
-];
 
 /**
  * The reads the profile tree declares for foreground freshness. They also
@@ -74,6 +46,43 @@ const PROFILE_FOREGROUND_REFRESH_KEYS: readonly (readonly unknown[])[] = [
 const KILO_PASS_STATE_QUERY_KEY: readonly unknown[] = [['kiloPass', 'getState']];
 
 /**
+ * The reads the screens under this stack render that are not refreshed on
+ * foreground regain: the code-reviewer, profile-management (including its
+ * GitHub and GitLab repository reads), security-agent, spend-alert, Cloud Agent
+ * trigger, moderation, data-export, integrations and BYOK screens. They are
+ * still part of the route's render-recovery scope.
+ */
+const PROFILE_RECOVERY_ONLY_QUERY_PREFIXES: readonly (readonly unknown[])[] = [
+  [['platformIntegrations']],
+  [['githubApps']],
+  [['codingPlans']],
+  [['securityAgent']],
+  [['codeReviews']],
+  [['reviewMemory']],
+  [['spendAlerts']],
+  [['cloudAgentNext']],
+  [['cloudEnvironments']],
+  [['webhookTriggers']],
+  [['moderation']],
+  [['userExports']],
+  [['byok']],
+];
+
+/**
+ * The reads the screens under this stack render. A render throw can come from
+ * any of their payloads, and the crashed screen is unmounted by the time Retry
+ * runs, so the recovery evicts inactive entries under each prefix and refreshes
+ * only active reads (reconciling page one for infinite queries) instead of
+ * rebuilding the payload that broke the render. It is derived from the
+ * foreground-refreshed roots plus the recovery-only roots so the two lists
+ * cannot drift apart.
+ */
+const PROFILE_STACK_QUERY_PREFIXES: readonly (readonly unknown[])[] = [
+  ...PROFILE_FOREGROUND_REFRESH_KEYS,
+  ...PROFILE_RECOVERY_ONLY_QUERY_PREFIXES,
+];
+
+/**
  * Infinite queries and coalesced security reads owned by nested screens, kept
  * out of the layout's prefix invalidation so a foreground regain does not
  * refetch every retained page. They stay in the layout's recovery scope.
@@ -83,13 +92,13 @@ const PROFILE_FOREGROUND_REFRESH_EXCLUDE: readonly (readonly unknown[])[] = [
   [['user', 'getCreditDeductionHistory']],
   [['user', 'getCreditPurchaseHistory']],
   PERSONAL_INVOICES_QUERY_KEY,
-  [['organizations', 'creditTransactionsPage']],
+  CREDIT_TRANSACTIONS_QUERY_KEY,
   ORGANIZATION_INVOICES_QUERY_KEY,
   [['organizations', 'groups', 'searchMembers']],
   [['organizations', 'securityAgent']],
   [['kiloPass', 'getBillingHistory']],
   [['kiloPass', 'getCreditHistory']],
-  [['kiloPass', 'getState']],
+  KILO_PASS_STATE_QUERY_KEY,
 ];
 
 export default function ProfileLayout() {

@@ -61,7 +61,8 @@ export default function OrganizationAppSidebar({
   });
   const pathname = usePathname();
   // Fetch full organization data to access settings
-  const { data: organizationData } = useOrganizationWithMembers(organizationId);
+  const { data: organizationData, isLoading: isOrganizationLoading } =
+    useOrganizationWithMembers(organizationId);
   const kiloClawNavStateQuery = useOrgKiloClawNavState(organizationId);
 
   // Get current organization role and data
@@ -262,6 +263,7 @@ export default function OrganizationAppSidebar({
           <OrganizationSwitcher organizationId={organizationId} />
         ) : null
       }
+      workspaceContextLabel="Organization workspace"
       sidebarMenu={sidebarMenu}
       backItems={backItems}
       kiloClawItems={kiloClawItems}
@@ -269,6 +271,7 @@ export default function OrganizationAppSidebar({
       kiloClawEntryItems={kiloClawEntryItems}
       cloudItems={cloudItems}
       accountItems={accountItems}
+      accountLoading={Boolean(isOrganizationLoading) && !currentOrg}
       allUrls={allUrls}
       user={user}
       isLoading={isLoading}

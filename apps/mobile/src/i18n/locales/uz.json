@@ -2496,7 +2496,10 @@
       "eligibilityLimitedTitle": "Bepul modellar mavjud",
       "eligibilityLimitedDescription": "Balansingiz {{balance}}. Barcha modellardan foydalanish uchun Cloud Agent kamida {{minimum}} talab qiladi; bepul va o'z kalitingiz bilan ishlatiladigan modellar mavjud bo'lib qoladi.",
       "limitedAccessModelBlocked": "Tanlangan modelga kreditlar kerak. Boshlash uchun bepul yoki BYOK modelini tanlang.",
-      "limitedAccessPinnedModelBlocked": "Bu agent pullik modeldan foydalanadi. Boshlash uchun bepul yoki BYOK modelini yoxud boshqa agentni tanlang."
+      "limitedAccessPinnedModelBlocked": "Bu agent pullik modeldan foydalanadi. Boshlash uchun bepul yoki BYOK modelini yoxud boshqa agentni tanlang.",
+      "githubIdentityHintBody": "Kilo boti o'rniga o'zingiz nomingizdan kommit qiling.",
+      "githubIdentityHintConnect": "Identifikatsiyani sozlash",
+      "githubIdentityHintDismiss": "Identifikatsiya maslahatini yopish"
     },
     "environment": {
       "loadingEnvironments": "Muhitlar yuklanmoqda",

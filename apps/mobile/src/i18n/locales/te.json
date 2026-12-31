@@ -2498,7 +2498,10 @@
       "eligibilityLimitedTitle": "ఉచిత మోడల్స్ అందుబాటులో ఉన్నాయి",
       "eligibilityLimitedDescription": "మీ బ్యాలెన్స్ {{balance}}. అన్ని మోడల్స్‌ను ఉపయోగించడానికి Cloud Agent కి కనీసం {{minimum}} అవసరం; ఉచిత మరియు మీ స్వంత కీ (BYOK) మోడల్స్ అందుబాటులో ఉంటాయి.",
       "limitedAccessModelBlocked": "ఎంచుకున్న మోడల్‌కు క్రెడిట్లు అవసరం. ప్రారంభించడానికి ఉచిత లేదా BYOK మోడల్‌ను ఎంచుకోండి.",
-      "limitedAccessPinnedModelBlocked": "ఈ ఏజెంట్ చెల్లింపు మోడల్‌ను ఉపయోగిస్తుంది. ప్రారంభించడానికి ఉచిత లేదా BYOK మోడల్ లేదా మరో ఏజెంట్‌ను ఎంచుకోండి."
+      "limitedAccessPinnedModelBlocked": "ఈ ఏజెంట్ చెల్లింపు మోడల్‌ను ఉపయోగిస్తుంది. ప్రారంభించడానికి ఉచిత లేదా BYOK మోడల్ లేదా మరో ఏజెంట్‌ను ఎంచుకోండి.",
+      "githubIdentityHintBody": "Kilo బాట్‌కు బదులుగా మీరే కమిట్ చేయండి.",
+      "githubIdentityHintConnect": "గుర్తింపును సెట్ చేయండి",
+      "githubIdentityHintDismiss": "గుర్తింపు సూచనను తీసివేయండి"
     },
     "environment": {
       "loadingEnvironments": "వాతావరణాలను లోడ్ చేస్తోంది",

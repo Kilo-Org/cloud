@@ -1,6 +1,7 @@
-import { afterEach, beforeEach, describe, expect, it } from 'vitest';
+import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 
 import { i18n } from '@/i18n';
+import { resetNowTickersForTests } from '@/lib/hooks/now-ticker-store';
 import { act } from '@/test/renderer';
 
 import {
@@ -121,6 +122,37 @@ describe('DataExportScreen', () => {
 
     expect(texts(root)).toContain('Download expired');
     expect(texts(root)).not.toContain('Get code');
+  });
+
+  it('flips a ready export to expired when its deadline passes while the row stays open', async () => {
+    vi.useFakeTimers();
+    vi.setSystemTime(new Date('2026-12-01T00:00:00Z'));
+    try {
+      state.exports = [
+        {
+          id: 'export-expiring',
+          status: 'ready',
+          requestedAt: '2026-11-30T23:00:00Z',
+          expiresAt: '2026-12-01T00:00:05Z',
+          failureMessage: null,
+        },
+      ];
+      const root = await mount();
+
+      expect(texts(root)).toContain('Ready to download');
+      expect(button(root, 'Get code')).toBeDefined();
+
+      await act(async () => {
+        await vi.advanceTimersByTimeAsync(10_000);
+      });
+
+      expect(texts(root)).toContain('Download expired');
+      expect(texts(root)).not.toContain('Get code');
+    } finally {
+      resetNowTickersForTests();
+      vi.clearAllTimers();
+      vi.useRealTimers();
+    }
   });
 
   it('renders a finalizing export as processing and hides the code button', async () => {

@@ -11,7 +11,23 @@ import { type ResolvedModel } from './message-model-label';
 import { partRendersContent } from './message-visibility';
 
 const EMPTY_MODEL_OPTIONS: SessionModelOption[] = [];
-const fallbackResolver = createChildSessionModelResolver();
+const fallbackResolvers = new WeakMap<
+  ChildSessionSheetMessageSnapshot,
+  ChildSessionModelResolver
+>();
+
+function getFallbackResolver(
+  previous: ChildSessionSheetMessageSnapshot | null,
+  sessionId: string
+): ChildSessionModelResolver {
+  if (previous?.sessionId === sessionId) {
+    const cached = fallbackResolvers.get(previous);
+    if (cached !== undefined) {
+      return cached;
+    }
+  }
+  return createChildSessionModelResolver();
+}
 
 export type ChildSessionSheetMessageInput = {
   sessionId: string;
@@ -235,10 +251,47 @@ export function deriveChildSessionSheetMessageSnapshot(
 ): ChildSessionSheetMessageSnapshot {
   const { sessionId, messages, modelOptions } = input;
   const optionList = modelOptions ?? EMPTY_MODEL_OPTIONS;
-  const activeResolver = resolver ?? fallbackResolver;
-  if (!previous || previous.sessionId !== sessionId) {
-    const visible = messages.map(message => messageRenders(message));
-    const rowMessages = messages.filter((_, index) => visible[index]);
+  const activeResolver = resolver ?? getFallbackResolver(previous, sessionId);
+  const snapshot = ((): ChildSessionSheetMessageSnapshot => {
+    if (!previous || previous.sessionId !== sessionId) {
+      const visible = messages.map(message => messageRenders(message));
+      const rowMessages = messages.filter((_, index) => visible[index]);
+      const model = activeResolver.resolveTranscript(messages, optionList);
+      return {
+        sessionId,
+        messages,
+        visible,
+        rowMessages,
+        modelSource: model.source,
+        modelSourceIndex: model.sourceIndex,
+        modelResolved: model.resolved,
+        modelOptions,
+        modelLabel: model.label,
+      };
+    }
+    if (previous.messages === messages) {
+      return reuseSnapshot({
+        previous,
+        messages,
+        modelOptions,
+        optionList,
+        resolver: activeResolver,
+      });
+    }
+    const diff = diffMessageLists(previous.messages, messages);
+    // The manager's child getter allocates a fresh array on every call, so an
+    // unchanged transcript reaches this function with new array identity. Reuse
+    // the snapshot element-wise so its derived arrays keep their identity.
+    if (diff.fullyEqual) {
+      return reuseSnapshot({
+        previous,
+        messages,
+        modelOptions,
+        optionList,
+        resolver: activeResolver,
+      });
+    }
+    const { visible, rowMessages } = deriveVisibleAndRows(previous, messages, diff.segments);
     const model = activeResolver.resolveTranscript(messages, optionList);
     return {
       sessionId,
@@ -251,42 +304,9 @@ export function deriveChildSessionSheetMessageSnapshot(
       modelOptions,
       modelLabel: model.label,
     };
+  })();
+  if (resolver === undefined) {
+    fallbackResolvers.set(snapshot, activeResolver);
   }
-  if (previous.messages === messages) {
-    return reuseSnapshot({
-      previous,
-      messages,
-      modelOptions,
-      optionList,
-      resolver: activeResolver,
-    });
-  }
-
-  const diff = diffMessageLists(previous.messages, messages);
-  // The manager's child getter allocates a fresh array on every call, so an
-  // unchanged transcript reaches this function with new array identity. Reuse
-  // the snapshot element-wise so its derived arrays keep their identity.
-  if (diff.fullyEqual) {
-    return reuseSnapshot({
-      previous,
-      messages,
-      modelOptions,
-      optionList,
-      resolver: activeResolver,
-    });
-  }
-
-  const { visible, rowMessages } = deriveVisibleAndRows(previous, messages, diff.segments);
-  const model = activeResolver.resolveTranscript(messages, optionList);
-  return {
-    sessionId,
-    messages,
-    visible,
-    rowMessages,
-    modelSource: model.source,
-    modelSourceIndex: model.sourceIndex,
-    modelResolved: model.resolved,
-    modelOptions,
-    modelLabel: model.label,
-  };
+  return snapshot;
 }

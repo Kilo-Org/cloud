@@ -30,7 +30,7 @@ export type ChildSessionModelResolverOptions = {
   now?: () => number;
 };
 
-export type ChildSessionTranscriptResolution = {
+type ChildSessionTranscriptResolution = {
   source: StoredMessage | null;
   sourceIndex: number;
   resolved: ResolvedModel | null;

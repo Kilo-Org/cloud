@@ -366,7 +366,7 @@ describe('endpoint storage', () => {
       endpoints: [{ hubId: HUB_A, key: KEY, lastConnectedAt: 0, ws: WS_A }],
     });
     const storage: LocalAgentStorageArea = {
-      getItem: async key => {
+      getItem: key => {
         if (key === LOCAL_AGENT_ENDPOINTS_STORAGE_KEY) {
           reads += 1;
         }

@@ -62,15 +62,57 @@ export function needsInputSessionOfIdentifier(identifier: string): string | null
 // can only under-report (a duplicate server push may show once), never suppress
 // a raise that has no notification.
 const postedNeedsInput = new Map<string, NeedsInputNotificationRow | null>();
+// Bumped on every write to the registry, so an async completion can tell
+// whether the entry it read or optimistically committed is still current.
+const postedNeedsInputVersions = new Map<string, number>();
+let postedNeedsInputEpoch = 0;
+
+function postedNeedsInputVersion(kiloSessionId: string): string {
+  return `${postedNeedsInputEpoch}:${postedNeedsInputVersions.get(kiloSessionId) ?? 0}`;
+}
+
+function bumpPostedNeedsInputVersion(kiloSessionId: string): void {
+  postedNeedsInputVersions.set(
+    kiloSessionId,
+    (postedNeedsInputVersions.get(kiloSessionId) ?? 0) + 1
+  );
+}
 
 /** Record that the app's own notification for this session reached the OS. */
 export function markNeedsInputPosted(kiloSessionId: string, row?: NeedsInputNotificationRow): void {
   postedNeedsInput.set(kiloSessionId, row ?? null);
+  bumpPostedNeedsInputVersion(kiloSessionId);
+}
+
+/** The current version token for a session's posted entry. */
+export function getPostedNeedsInputVersion(kiloSessionId: string): string {
+  return postedNeedsInputVersion(kiloSessionId);
+}
+
+/**
+ * Record a post only while the session's posted entry still matches the
+ * version the publish started from: a newer plan's entry or a cleared marker
+ * must not be clobbered by a late completion.
+ */
+export function markNeedsInputPostedIfVersion(
+  kiloSessionId: string,
+  expectedVersion: string,
+  row?: NeedsInputNotificationRow
+): boolean {
+  if (postedNeedsInputVersion(kiloSessionId) !== expectedVersion) {
+    return false;
+  }
+  postedNeedsInput.set(kiloSessionId, row ?? null);
+  bumpPostedNeedsInputVersion(kiloSessionId);
+  return true;
 }
 
 /** Drop the posted marker once the raise's presentation is gone (result or dismissal). */
 export function clearPostedNeedsInputNotification(kiloSessionId: string): void {
   postedNeedsInput.delete(kiloSessionId);
+  // Bump even when no row was present: an in-flight post must not resurrect a
+  // marker this clear raced with.
+  bumpPostedNeedsInputVersion(kiloSessionId);
 }
 
 /** The posted rows the planner remembers, in the order they were committed. */
@@ -86,6 +128,10 @@ export function getPostedNeedsInputRows(): NeedsInputNotificationRow[] {
 
 /** Replace the posted registry with the planner's committed set. */
 export function replacePostedNeedsInputRows(rows: readonly NeedsInputNotificationRow[]): void {
+  const affected = new Set([...postedNeedsInput.keys(), ...rows.map(row => row.sessionId)]);
+  for (const kiloSessionId of affected) {
+    bumpPostedNeedsInputVersion(kiloSessionId);
+  }
   postedNeedsInput.clear();
   for (const row of rows) {
     postedNeedsInput.set(row.sessionId, row);
@@ -101,6 +147,7 @@ const replyResults = new Map<string, string>();
 
 /** Drop the in-memory presentation markers at an account boundary. */
 export function clearNeedsInputPresentationState(): void {
+  postedNeedsInputEpoch += 1;
   postedNeedsInput.clear();
   replyResults.clear();
 }
@@ -153,13 +200,19 @@ export async function readNeedsInputPresentation(
   if (!postedNeedsInput.has(kiloSessionId)) {
     return 'absent';
   }
+  const version = postedNeedsInputVersion(kiloSessionId);
   const identifier = notificationIdentifierForSession(kiloSessionId);
   try {
     const presented = await Notifications.getPresentedNotificationsAsync();
     if (presented.some(notification => notification.request.identifier === identifier)) {
       return 'presented';
     }
-    postedNeedsInput.delete(kiloSessionId);
+    // The OS answered about the post this read started with. Only drop that
+    // entry: a newer post recorded while the query was in flight stays.
+    if (postedNeedsInputVersion(kiloSessionId) === version) {
+      postedNeedsInput.delete(kiloSessionId);
+      bumpPostedNeedsInputVersion(kiloSessionId);
+    }
     return 'absent';
   } catch {
     return 'unknown';

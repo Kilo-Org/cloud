@@ -134,6 +134,100 @@ describe('posted needs-input registry', () => {
     await expect(readNeedsInputPresentation('ses_1')).resolves.toBe('presented');
     expect(getPostedNeedsInputRows()).toEqual([]);
   });
+
+  it('keeps a newer post recorded while the OS query is in flight', async () => {
+    markNeedsInputPosted('ses_1', notifiedRow({ title: 'Older' }));
+    let resolveQuery: (value: { request: { identifier: string } }[]) => void = () => {
+      throw new Error('query resolver used before initialization');
+    };
+    const query = new Promise<{ request: { identifier: string } }[]>(resolve => {
+      resolveQuery = resolve;
+    });
+    mocks.getPresentedNotificationsAsync.mockReturnValue(query);
+
+    const reading = readNeedsInputPresentation('ses_1');
+    await flushMicrotasks();
+    const newer = notifiedRow({ title: 'Newer' });
+    markNeedsInputPosted('ses_1', newer);
+    resolveQuery([]);
+
+    await expect(reading).resolves.toBe('absent');
+    expect(getPostedNeedsInputRows()).toEqual([newer]);
+  });
+
+  it('does not resurrect a cleared marker when a late post resolves', async () => {
+    const schedule = deferred();
+    mocks.scheduleNotificationAsync.mockReturnValue(schedule.promise);
+    markNeedsInputPosted('ses_1', notifiedRow());
+
+    const pending = applyNeedsInputNotifications({
+      publish: [notifiedRow()],
+      dismiss: [],
+      updates: [],
+    });
+    await flushMicrotasks();
+    expect(mocks.scheduleNotificationAsync).toHaveBeenCalledTimes(1);
+    clearPostedNeedsInputNotification('ses_1');
+    schedule.resolve();
+
+    await expect(pending).resolves.toEqual({
+      published: [notifiedRow()],
+      dismissed: [],
+    });
+    expect(getPostedNeedsInputRows()).toEqual([]);
+  });
+
+  it('does not overwrite a newer row when a late post resolves', async () => {
+    const schedule = deferred();
+    mocks.scheduleNotificationAsync.mockReturnValue(schedule.promise);
+    const older = notifiedRow({ title: 'Older' });
+    markNeedsInputPosted('ses_1', older);
+
+    const pending = applyNeedsInputNotifications({
+      publish: [older],
+      dismiss: [],
+      updates: [],
+    });
+    await flushMicrotasks();
+    expect(mocks.scheduleNotificationAsync).toHaveBeenCalledTimes(1);
+    const newer = notifiedRow({ title: 'Newer' });
+    markNeedsInputPosted('ses_1', newer);
+    schedule.resolve();
+
+    await expect(pending).resolves.toEqual({
+      published: [older],
+      dismissed: [],
+    });
+    expect(getPostedNeedsInputRows()).toEqual([newer]);
+  });
+
+  it('does not overwrite a newer row committed while dismissals precede the post', async () => {
+    const dismissal = deferred();
+    const schedule = deferred();
+    mocks.dismissNotificationAsync.mockReturnValue(dismissal.promise);
+    mocks.scheduleNotificationAsync.mockReturnValue(schedule.promise);
+    const older = notifiedRow({ title: 'Older' });
+    markNeedsInputPosted('ses_1', older);
+
+    const pending = applyNeedsInputNotifications({
+      publish: [older],
+      dismiss: [notificationIdentifierForSession('ses_2')],
+      updates: [],
+    });
+    await flushMicrotasks();
+    const newer = notifiedRow({ title: 'Newer' });
+    markNeedsInputPosted('ses_1', newer);
+    dismissal.resolve();
+    await flushMicrotasks();
+    expect(mocks.scheduleNotificationAsync).toHaveBeenCalledTimes(1);
+    schedule.resolve();
+
+    await expect(pending).resolves.toEqual({
+      published: [older],
+      dismissed: [notificationIdentifierForSession('ses_2')],
+    });
+    expect(getPostedNeedsInputRows()).toEqual([newer]);
+  });
 });
 
 describe('readNeedsInputPresentation', () => {

@@ -54,7 +54,8 @@ import { getLanguageSnapshot, i18n } from '@/i18n';
 
 import {
   clearPostedNeedsInputNotification,
-  markNeedsInputPosted,
+  getPostedNeedsInputVersion,
+  markNeedsInputPostedIfVersion,
   type NeedsInputNotificationRow,
   needsInputSessionOfIdentifier,
   notificationIdentifierForSession,
@@ -366,7 +367,8 @@ async function canPostNotifications(): Promise<boolean> {
  */
 async function publishRow(
   row: NeedsInputNotificationRow,
-  replacesPosted: boolean
+  replacesPosted: boolean,
+  postedVersion: string
 ): Promise<boolean> {
   const data = pushDataForRow(row);
   const content = await notificationContentForRow(row).catch((error: unknown) => {
@@ -393,7 +395,11 @@ async function publishRow(
       // routes to the shared attention channel, iOS reads it as a null trigger.
       trigger: { channelId: androidChannelIdForPushData(data) },
     });
-    markNeedsInputPosted(row.sessionId, row);
+    // The mount optimistically commits this plan's rows before the native
+    // calls resolve. Record the post only if the registry still holds that
+    // entry: a newer plan's row, or a cleared marker, must survive this late
+    // completion.
+    markNeedsInputPostedIfVersion(row.sessionId, postedVersion, row);
     return true;
   } catch (error) {
     reportFailure('publish', error);
@@ -441,6 +447,14 @@ export async function dismissNeedsInputNotification(kiloSessionId: string): Prom
 export async function applyNeedsInputNotifications(
   plan: NeedsInputNotificationPlan
 ): Promise<NeedsInputNotificationApplyResult> {
+  // Snapshot each published session's version before the first await: the
+  // caller commits its rows optimistically right before calling here, and any
+  // newer plan or cleared marker bumps the version. A late completion must not
+  // write this plan's row over that newer state, even if it starts after the
+  // newer commit while a dismissal or permission check is in flight.
+  const postedVersions = new Map(
+    plan.publish.map(row => [row.sessionId, getPostedNeedsInputVersion(row.sessionId)])
+  );
   // Every dismissal settles before the first post, so a dismiss/publish pair
   // for one identifier ends posted. Within each phase independent sessions run
   // concurrently; results stay in plan order regardless of completion order.
@@ -463,7 +477,11 @@ export async function applyNeedsInputNotifications(
   const publicationResults = await Promise.all(
     plan.publish.map(async row => ({
       row,
-      published: await publishRow(row, updates.has(row.sessionId)),
+      published: await publishRow(
+        row,
+        updates.has(row.sessionId),
+        postedVersions.get(row.sessionId) ?? getPostedNeedsInputVersion(row.sessionId)
+      ),
     }))
   );
   for (const result of publicationResults) {

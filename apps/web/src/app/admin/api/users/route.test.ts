@@ -874,6 +874,63 @@ describe('GET /admin/api/users', () => {
     }
   });
 
+  it('redacts three-character search terms from error diagnostics and telemetry', async () => {
+    mockedCaptureException.mockClear();
+    mockedGetUserFromAuth.mockRejectedValueOnce(new Error('backend failed for q1w and z9x'));
+    const consoleSpy = jest.spyOn(console, 'error').mockImplementation(() => {});
+
+    try {
+      const response = await GET(
+        new NextRequest('https://example.test/admin/api/users?search=q1w&notesSearch=z9x')
+      );
+
+      expect(response.status).toBe(500);
+      await expect(response.json()).resolves.toEqual({ error: 'Failed to fetch users' });
+      const [, loggedError] = consoleSpy.mock.calls[0]!;
+      expect(loggedError).toBeInstanceOf(Error);
+      expect((loggedError as Error).message).toBe('backend failed for [redacted] and [redacted]');
+      expect(mockedCaptureException).toHaveBeenCalledTimes(1);
+      const [capturedError] = mockedCaptureException.mock.calls[0]!;
+      expect(capturedError).toBe(loggedError);
+      expect((capturedError as Error).message).toBe('backend failed for [redacted] and [redacted]');
+    } finally {
+      consoleSpy.mockRestore();
+    }
+  });
+
+  it('redacts longer overlapping search terms before shorter substrings', async () => {
+    mockedCaptureException.mockClear();
+    mockedGetUserFromAuth.mockRejectedValueOnce(
+      new Error('lookup failed for prefix-overlap-suffix and overlap')
+    );
+    const consoleSpy = jest.spyOn(console, 'error').mockImplementation(() => {});
+
+    try {
+      const params = new URLSearchParams({
+        search: 'overlap',
+        notesSearch: 'prefix-overlap-suffix',
+      });
+      const response = await GET(
+        new NextRequest(`https://example.test/admin/api/users?${params.toString()}`)
+      );
+
+      expect(response.status).toBe(500);
+      await expect(response.json()).resolves.toEqual({ error: 'Failed to fetch users' });
+      const [, loggedError] = consoleSpy.mock.calls[0]!;
+      expect(loggedError).toBeInstanceOf(Error);
+      expect((loggedError as Error).message).toBe('lookup failed for [redacted] and [redacted]');
+      const serializedError = serializeErrorForTest(loggedError);
+      expect(serializedError).not.toContain('prefix');
+      expect(serializedError).not.toContain('suffix');
+      expect(serializedError).not.toContain('overlap');
+      expect(mockedCaptureException).toHaveBeenCalledTimes(1);
+      const [capturedError] = mockedCaptureException.mock.calls[0]!;
+      expect(capturedError).toBe(loggedError);
+    } finally {
+      consoleSpy.mockRestore();
+    }
+  });
+
   it('does not redact short search terms from error diagnostics', async () => {
     mockedCaptureException.mockClear();
     mockedGetUserFromAuth.mockRejectedValueOnce(new Error('diagnostic code ab preserved'));

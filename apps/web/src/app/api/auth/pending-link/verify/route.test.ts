@@ -226,6 +226,60 @@ describe('POST /api/auth/pending-link/verify', () => {
     expect(mockMagic).not.toHaveBeenCalled();
   });
 
+  it.each([
+    { attempts: 2, legacyAttempts: 4, expectedAttemptsLeft: 3 },
+    { attempts: 6, legacyAttempts: 0, expectedAttemptsLeft: 0 },
+  ])(
+    'reports settlement-failure attemptsLeft from the challenge token only (attempts=$attempts)',
+    async ({ attempts, legacyAttempts, expectedAttemptsLeft }) => {
+      const userId = `pending-verify-${crypto.randomUUID()}`;
+      const challengeId = crypto.randomUUID();
+      const tokenHash = `pending-verify-${crypto.randomUUID()}`;
+      mockGetPending.mockResolvedValue({
+        ...(pendingRow(challengeId) as object),
+        kilo_user_id: userId,
+      } as never);
+      mockFindUser.mockResolvedValue({
+        id: userId,
+        google_user_email: 'user@example.com',
+        blocked_reason: null,
+      } as never);
+      mockReserve.mockResolvedValue('ok');
+      mockCommit.mockResolvedValue(false);
+      mockConsume.mockResolvedValue(false);
+      mockComplete.mockResolvedValue({ status: 'linked', provider: 'github' });
+      await db.insert(magic_link_tokens).values({
+        token_hash: tokenHash,
+        email: 'user@example.com',
+        expires_at: new Date(Date.now() + 60_000).toISOString(),
+        purpose: 'account_link',
+        challenge_id: challengeId,
+        attempts,
+        legacy_attempts: legacyAttempts,
+      });
+      try {
+        const response = await POST(verifyRequest());
+
+        expect(response.status).toBe(401);
+        expect(await response.json()).toEqual({
+          error: 'INVALID_CODE',
+          attemptsLeft: expectedAttemptsLeft,
+        });
+        expect(mockRelease).toHaveBeenCalledWith(
+          'user@example.com',
+          '123456',
+          challengeId,
+          'account_link'
+        );
+        expect(mockComplete).not.toHaveBeenCalled();
+        expect(mockMagic).not.toHaveBeenCalled();
+      } finally {
+        await db.delete(magic_link_tokens).where(eq(magic_link_tokens.token_hash, tokenHash));
+        await db.delete(auth_audit_logs).where(eq(auth_audit_logs.user_id, userId));
+      }
+    }
+  );
+
   it('releases the reservation and propagates when code settlement throws', async () => {
     mockGetPending.mockResolvedValue(pendingRow('challenge-1'));
     mockReserve.mockResolvedValue('ok');

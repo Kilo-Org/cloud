@@ -7,10 +7,7 @@ import { GitHubIcon } from '@/components/icons/github-icon';
 import { announcingToast } from '@/lib/a11y/announcing-toast';
 import { appShellHandoffUrl } from '@/lib/app-shell-handoff';
 import { PERSONAL_SCOPE } from '@/lib/hooks/use-code-reviewer';
-import {
-  openAuthorizationAndWaitForReturn,
-  reportLateLaunchFailure,
-} from '@/lib/pr-review/connect-gate-platform';
+import { launchConnectGateBrowser } from '@/lib/pr-review/connect-gate-platform';
 
 const PLATFORM_CONFIG = {
   github: {
@@ -96,19 +93,15 @@ export function ProviderConnectState<T>({
       if (isAborted()) {
         return;
       }
-      const wait = await openAuthorizationAndWaitForReturn(url, controller.signal);
-      if (isAborted()) {
-        return;
-      }
-      // A launch that fails after the app's own return edge ended the wait never
-      // reaches the catch below.
-      reportLateLaunchFailure(wait, {
+      await launchConnectGateBrowser(url, {
         signal: controller.signal,
-        onFailure: () => {
+        onOpenFailure: () => {
           announcingToast.error(t(errorMessage));
         },
+        onReturn: async () => {
+          await onConnected();
+        },
       });
-      await onConnected();
     } catch {
       if (!isAborted()) {
         announcingToast.error(t(errorMessage));

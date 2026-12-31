@@ -74,13 +74,21 @@ const computeSectionProps = vi.hoisted(
 
 const handoffUrl = vi.hoisted(() =>
   vi.fn((_target: unknown): Promise<string> =>
-    Promise.resolve('https://app.kilo.ai/app-shell/handoff?token=handoff-token')
+    Promise.resolve('https://app.kilo.ai/app-shell/handoff')
   )
 );
-const launchBrowser = vi.hoisted(() =>
-  vi.fn((_url: string, _signal?: AbortSignal): Promise<unknown> => Promise.resolve())
+type SharedLaunchHandlers = {
+  signal?: AbortSignal;
+  onReturn: () => Promise<void>;
+  onOpenFailure: () => void;
+};
+const launchConnectGateBrowser = vi.hoisted(() =>
+  vi.fn(async (_url: string, handlers: SharedLaunchHandlers): Promise<void> => {
+    if (!handlers.signal?.aborted) {
+      await handlers.onReturn();
+    }
+  })
 );
-const lateLaunchFailure = vi.hoisted(() => vi.fn());
 const toastError = vi.hoisted(() => vi.fn());
 const announceForA11y = vi.hoisted(() => vi.fn());
 const routerPush = vi.hoisted(() => vi.fn());
@@ -176,8 +184,7 @@ vi.mock('@/lib/config', () => ({ WEB_BASE_URL: 'https://app.kilo.ai' }));
 vi.mock('@/lib/app-shell-handoff', () => ({ appShellHandoffUrl: handoffUrl }));
 vi.mock('@/lib/external-link', () => ({ openExternalUrl: openExternal }));
 vi.mock('@/lib/pr-review/connect-gate-platform', () => ({
-  openAuthorizationAndWaitForReturn: launchBrowser,
-  reportLateLaunchFailure: lateLaunchFailure,
+  launchConnectGateBrowser,
 }));
 vi.mock('sonner-native', () => ({ toast: { error: toastError } }));
 vi.mock('@/lib/a11y/announce', () => ({ announceForA11y }));
@@ -474,10 +481,14 @@ beforeEach(() => {
   motion.reducedMotion = false;
   centeredState.mockClear();
   scrollView.mockClear();
-  handoffUrl.mockClear();
-  launchBrowser.mockReset();
-  launchBrowser.mockImplementation(() => Promise.resolve());
-  lateLaunchFailure.mockReset();
+  handoffUrl.mockReset();
+  handoffUrl.mockImplementation(() => Promise.resolve('https://app.kilo.ai/app-shell/handoff'));
+  launchConnectGateBrowser.mockReset();
+  launchConnectGateBrowser.mockImplementation(async (_url, handlers) => {
+    if (!handlers.signal?.aborted) {
+      await handlers.onReturn();
+    }
+  });
   toastError.mockReset();
   announceForA11y.mockReset();
   routerPush.mockClear();
@@ -767,8 +778,12 @@ describe('PlatformOverviewScreen actionRequired recovery', () => {
     await pressRecovery('Update GitHub App');
 
     expect(handoffUrl).toHaveBeenCalledWith({ page: 'github-app' });
-    expect(launchBrowser).toHaveBeenCalledWith(
-      'https://app.kilo.ai/app-shell/handoff?token=handoff-token'
+    expect(launchConnectGateBrowser).toHaveBeenCalledWith(
+      'https://app.kilo.ai/app-shell/handoff',
+      expect.objectContaining({
+        onReturn: expect.any(Function),
+        onOpenFailure: expect.any(Function),
+      })
     );
     // Returning from the browser re-reads the config, so a fixed reviewer clears the banner.
     expect(config.refetch).toHaveBeenCalledTimes(1);
@@ -782,8 +797,12 @@ describe('PlatformOverviewScreen actionRequired recovery', () => {
     await pressRecovery('Update GitHub App', 'org-1');
 
     expect(handoffUrl).toHaveBeenCalledWith({ page: 'github-app', organizationId: 'org-1' });
-    expect(launchBrowser).toHaveBeenCalledWith(
-      'https://app.kilo.ai/app-shell/handoff?token=handoff-token'
+    expect(launchConnectGateBrowser).toHaveBeenCalledWith(
+      'https://app.kilo.ai/app-shell/handoff',
+      expect.objectContaining({
+        onReturn: expect.any(Function),
+        onOpenFailure: expect.any(Function),
+      })
     );
   });
 
@@ -799,10 +818,35 @@ describe('PlatformOverviewScreen actionRequired recovery', () => {
       platform: 'gitlab',
       organizationId: 'org-1',
     });
-    expect(launchBrowser).toHaveBeenCalledWith(
-      'https://app.kilo.ai/app-shell/handoff?token=handoff-token'
+    expect(launchConnectGateBrowser).toHaveBeenCalledWith(
+      'https://app.kilo.ai/app-shell/handoff',
+      expect.objectContaining({
+        onReturn: expect.any(Function),
+        onOpenFailure: expect.any(Function),
+      })
     );
     expect(config.refetch).toHaveBeenCalledTimes(1);
+  });
+
+  it('re-reads the config again when the browser reports a late completion', async () => {
+    const handlers: { onReturn?: () => Promise<void> } = {};
+    launchConnectGateBrowser.mockImplementationOnce((_url, launched) => {
+      handlers.onReturn = launched.onReturn;
+      return Promise.resolve();
+    });
+    config.data = makeConfig({
+      actionRequired: makeActionRequired('github_installation_required'),
+    });
+
+    await pressRecovery('Update GitHub App');
+    expect(config.refetch).not.toHaveBeenCalled();
+
+    await act(async () => {
+      await handlers.onReturn?.();
+      await handlers.onReturn?.();
+    });
+
+    expect(config.refetch).toHaveBeenCalledTimes(2);
   });
 
   it('opens the app provider-keys screen for an invalid key, without a browser', async () => {
@@ -811,7 +855,7 @@ describe('PlatformOverviewScreen actionRequired recovery', () => {
     await pressRecovery('Update BYOK settings');
 
     expect(routerPush).toHaveBeenCalledWith('/(app)/(tabs)/(3_profile)/provider-keys');
-    expect(launchBrowser).not.toHaveBeenCalled();
+    expect(launchConnectGateBrowser).not.toHaveBeenCalled();
   });
 
   it('scopes the provider-keys screen to the organization', async () => {
@@ -823,7 +867,7 @@ describe('PlatformOverviewScreen actionRequired recovery', () => {
       pathname: '/(app)/(tabs)/(3_profile)/provider-keys',
       params: { org: 'org-1' },
     });
-    expect(launchBrowser).not.toHaveBeenCalled();
+    expect(launchConnectGateBrowser).not.toHaveBeenCalled();
   });
 
   it('re-reads the config when the key screen hands the reviewer back', async () => {
@@ -853,7 +897,7 @@ describe('PlatformOverviewScreen actionRequired recovery', () => {
     await pressRecovery('Update Code Reviewer settings');
 
     expect(openPicker).toHaveBeenCalledTimes(1);
-    expect(launchBrowser).not.toHaveBeenCalled();
+    expect(launchConnectGateBrowser).not.toHaveBeenCalled();
   });
 
   it.each(['github_ip_allow_list', 'repeated_repository_clone_timeout'] as const)(
@@ -866,7 +910,7 @@ describe('PlatformOverviewScreen actionRequired recovery', () => {
       expect(openExternal).toHaveBeenCalledWith(`mailto:${SUPPORT_EMAIL}`, {
         label: SUPPORT_EMAIL,
       });
-      expect(launchBrowser).not.toHaveBeenCalled();
+      expect(launchConnectGateBrowser).not.toHaveBeenCalled();
     }
   );
 
@@ -1116,11 +1160,11 @@ async function flushPromises(): Promise<void> {
 }
 
 describe('ProviderConnectState lifecycle', () => {
-  it('aborts the connect wait and ignores its result after unmount', async () => {
-    let resolveLaunch: ((value: unknown) => void) | undefined = undefined;
-    launchBrowser.mockImplementationOnce(
+  it('aborts the shared hand-off and ignores its result after unmount', async () => {
+    let resolveLaunch: (() => void) | undefined = undefined;
+    launchConnectGateBrowser.mockImplementationOnce(
       () =>
-        new Promise(resolve => {
+        new Promise<void>(resolve => {
           resolveLaunch = resolve;
         })
     );
@@ -1133,11 +1177,18 @@ describe('ProviderConnectState lifecycle', () => {
       await flushPromises();
     });
 
-    const signal = launchBrowser.mock.calls[0]?.[1];
-    expect(launchBrowser).toHaveBeenCalledWith(
-      'https://app.kilo.ai/app-shell/handoff?token=handoff-token',
-      signal
+    const handlers = launchConnectGateBrowser.mock.calls[0]?.[1] as
+      | SharedLaunchHandlers
+      | undefined;
+    expect(launchConnectGateBrowser).toHaveBeenCalledWith(
+      'https://app.kilo.ai/app-shell/handoff',
+      expect.objectContaining({
+        signal: expect.any(AbortSignal),
+        onReturn: expect.any(Function),
+        onOpenFailure: expect.any(Function),
+      })
     );
+    const signal = handlers?.signal;
     expect(signal).toBeInstanceOf(AbortSignal);
     expect(signal?.aborted).toBe(false);
 
@@ -1145,22 +1196,21 @@ describe('ProviderConnectState lifecycle', () => {
     expect(signal?.aborted).toBe(true);
 
     await act(async () => {
-      resolveLaunch?.({ reported: Promise.resolve(undefined), settledByLaunch: false });
+      resolveLaunch?.();
       await flushPromises();
     });
 
-    expect(lateLaunchFailure).not.toHaveBeenCalled();
     expect(onConnected).not.toHaveBeenCalled();
     expect(toastError).not.toHaveBeenCalled();
     expect(announceForA11y).not.toHaveBeenCalled();
   });
 
-  it('aborts the prior attempt when a retry starts a new wait', async () => {
-    const pending: { signal: AbortSignal | undefined; resolve: (value: unknown) => void }[] = [];
-    launchBrowser.mockImplementation(
-      (_url, signal) =>
-        new Promise(resolve => {
-          pending.push({ signal, resolve });
+  it('aborts the prior attempt when a retry starts a new hand-off', async () => {
+    const pending: { handlers: SharedLaunchHandlers; resolve: () => void }[] = [];
+    launchConnectGateBrowser.mockImplementation(
+      (_url, handlers) =>
+        new Promise<void>(resolve => {
+          pending.push({ handlers, resolve });
         })
     );
     const onConnected = vi.fn(() => Promise.resolve());
@@ -1172,7 +1222,7 @@ describe('ProviderConnectState lifecycle', () => {
       await flushPromises();
     });
     expect(pending).toHaveLength(1);
-    const firstSignal = pending[0]?.signal;
+    const firstSignal = pending[0]?.handlers.signal;
     expect(firstSignal?.aborted).toBe(false);
 
     await act(async () => {
@@ -1181,25 +1231,27 @@ describe('ProviderConnectState lifecycle', () => {
     });
 
     expect(pending).toHaveLength(2);
-    const secondSignal = pending[1]?.signal;
+    const secondSignal = pending[1]?.handlers.signal;
     expect(firstSignal?.aborted).toBe(true);
     expect(secondSignal?.aborted).toBe(false);
 
     await act(async () => {
-      pending[0]?.resolve({ reported: Promise.resolve(undefined), settledByLaunch: false });
+      pending[0]?.resolve();
       await flushPromises();
     });
 
-    expect(lateLaunchFailure).not.toHaveBeenCalled();
     expect(onConnected).not.toHaveBeenCalled();
 
     renderer.unmount();
     expect(secondSignal?.aborted).toBe(true);
   });
 
-  it('passes the attempt signal to the late-launch failure report', async () => {
-    const wait = { reported: Promise.resolve(undefined), settledByLaunch: false };
-    launchBrowser.mockImplementationOnce(() => Promise.resolve(wait));
+  it('hands the shared launcher a repeatable return callback and a translated failure callback', async () => {
+    const launches: SharedLaunchHandlers[] = [];
+    launchConnectGateBrowser.mockImplementationOnce((_url, launched) => {
+      launches.push(launched);
+      return Promise.resolve();
+    });
     const onConnected = vi.fn(() => Promise.resolve());
     const renderer = await renderProviderConnect(onConnected);
     const triggerConnect = connectButtonPress(renderer);
@@ -1209,14 +1261,29 @@ describe('ProviderConnectState lifecycle', () => {
       await flushPromises();
     });
 
-    const signal = launchBrowser.mock.calls[0]?.[1];
-    expect(lateLaunchFailure).toHaveBeenCalledWith(wait, expect.objectContaining({ signal }));
-    expect(onConnected).toHaveBeenCalledTimes(1);
+    const handlers = launches[0];
+    expect(handlers).toBeDefined();
+    expect(handlers?.signal).toBeInstanceOf(AbortSignal);
+    expect(handlers?.signal?.aborted).toBe(false);
+
+    await act(async () => {
+      await handlers?.onReturn();
+      await handlers?.onReturn();
+    });
+    expect(onConnected).toHaveBeenCalledTimes(2);
+
+    handlers?.onOpenFailure();
+
+    const message = i18n.t('codeReviewer.providerConnect.githubError');
+    expect(toastError).toHaveBeenCalledTimes(1);
+    expect(toastError.mock.calls[0]?.[0]).toBe(message);
+    expect(announceForA11y).toHaveBeenCalledTimes(1);
+    expect(announceForA11y).toHaveBeenCalledWith(message);
     renderer.unmount();
   });
 
-  it('shows and announces the translated error when the connect wait rejects', async () => {
-    launchBrowser.mockRejectedValueOnce(new Error('launch failed'));
+  it('shows and announces the translated error when the hand-off mint rejects', async () => {
+    handoffUrl.mockRejectedValueOnce(new Error('mint failed'));
     const onConnected = vi.fn(() => Promise.resolve());
     const renderer = await renderProviderConnect(onConnected);
     const triggerConnect = connectButtonPress(renderer);
@@ -1227,41 +1294,12 @@ describe('ProviderConnectState lifecycle', () => {
     });
 
     const message = i18n.t('codeReviewer.providerConnect.githubError');
+    expect(launchConnectGateBrowser).not.toHaveBeenCalled();
     expect(toastError).toHaveBeenCalledTimes(1);
     expect(toastError.mock.calls[0]?.[0]).toBe(message);
     expect(announceForA11y).toHaveBeenCalledTimes(1);
     expect(announceForA11y).toHaveBeenCalledWith(message);
     expect(onConnected).not.toHaveBeenCalled();
-    renderer.unmount();
-  });
-
-  it('shows and announces the translated error reported after the launch wait ended', async () => {
-    const wait = { reported: Promise.resolve(undefined), settledByLaunch: false };
-    const failure: { onFailure?: () => void } = {};
-    lateLaunchFailure.mockImplementationOnce(
-      (_wait: unknown, options: { onFailure: () => void }) => {
-        failure.onFailure = options.onFailure;
-      }
-    );
-    launchBrowser.mockImplementationOnce(() => Promise.resolve(wait));
-    const onConnected = vi.fn(() => Promise.resolve());
-    const renderer = await renderProviderConnect(onConnected);
-    const triggerConnect = connectButtonPress(renderer);
-
-    await act(async () => {
-      triggerConnect();
-      await flushPromises();
-    });
-
-    expect(lateLaunchFailure).toHaveBeenCalledTimes(1);
-    expect(onConnected).toHaveBeenCalledTimes(1);
-    failure.onFailure?.();
-
-    const message = i18n.t('codeReviewer.providerConnect.githubError');
-    expect(toastError).toHaveBeenCalledTimes(1);
-    expect(toastError.mock.calls[0]?.[0]).toBe(message);
-    expect(announceForA11y).toHaveBeenCalledTimes(1);
-    expect(announceForA11y).toHaveBeenCalledWith(message);
     renderer.unmount();
   });
 });

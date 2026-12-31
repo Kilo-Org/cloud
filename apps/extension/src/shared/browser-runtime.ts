@@ -20,6 +20,7 @@ import {
   SENSITIVE_REASON,
   STEP_TOKEN_TTL_MS,
   toBrowserOrigin,
+  toolGrantClass,
 } from './browser-agent-checks';
 import type {
   BrowserGrant,
@@ -111,7 +112,7 @@ import type {
   ChromeDebuggerApi,
   EvalTabResult,
 } from './tab-debugger';
-import { webMcpDispatchHooks } from './web-mcp-tools';
+import { createWebMcpDiscoveryCache, webMcpDispatchHooks } from './web-mcp-tools';
 
 /** The grant pairs and step tokens one CLI agent call carries (SPEC "Protocol v1" `tools.call`). */
 export interface BrowserAgentCallContext {
@@ -2262,8 +2263,15 @@ export const createBrowserRuntime = ({
   const tokens = stepTokens ?? createStepTokenStore(now === undefined ? {} : { now });
   /** The bounded windows this runtime pays: a test may shorten them while it runs on real timers. */
   const currentTimings = (): ResolvedRuntimeTimings => resolveRuntimeTimings(timingOverrides?.());
-  // One WebMCP discovery/execution pair for every caller of this runtime: a CLI agent's call carries no options of its own, and reaches the page the way the panel's does.
-  const runtimeWebMcpHooks = webMcpDispatchHooks(scriptingApi);
+  // One WebMCP discovery cache and execution pair for every caller of this runtime: a CLI agent's preflight, the panel's page handlers, and workflow calls all share the same bounded discovery.
+  const webMcpDiscovery = createWebMcpDiscoveryCache({
+    ...(now === undefined ? {} : { now }),
+    scriptingApi,
+    tabsApi,
+  });
+  const runtimeWebMcpHooks = webMcpDispatchHooks(scriptingApi, {
+    discoveryCache: webMcpDiscovery,
+  });
   const groups =
     tabGroups ??
     createBrowserTabGroupController({
@@ -3668,6 +3676,7 @@ export const createBrowserRuntime = ({
       scriptingApi,
       tabId,
       tabsApi,
+      webMcpDiscoveryCache: webMcpDiscovery,
     });
 
     sessions.set(tabId, created);
@@ -6397,6 +6406,15 @@ export const createBrowserRuntime = ({
         }
 
         const settled = result ?? { error: 'The browser tool returned no result.', ok: false };
+        const settledToolName = toUpstreamToolName(runToolName);
+
+        // A page action can register or remove WebMCP tools; a webmcp_call's own discovery stays cached for repeated calls, and a list after another action rereads the page.
+        if (
+          settledToolName !== 'browser_webmcp_call' &&
+          toolGrantClass(settledToolName) !== 'read'
+        ) {
+          webMcpDiscovery.invalidate(runTabId);
+        }
 
         // A download an earlier call's guard stopped while this one ran had no result to be reported on; this call
         // Reports it, so a deleted file is never silent. A panel call has no model to tell, so it leaves them.

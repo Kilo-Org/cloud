@@ -14,10 +14,13 @@ import {
   getInspectableTab,
   getViewportScreenshotWithTabsApi,
   isInspectablePageUrl,
+  isRetryableWebMcpToolError,
   isTabDebuggerRequest,
   isTabDebuggerResponse,
   listInspectableTabs,
   listInspectableTabsWithTabsApi,
+  webMcpToolChangedError,
+  webMcpToolUnavailableError,
 } from './tab-debugger';
 import type {
   BrowserScriptingApi,
@@ -1780,5 +1783,14 @@ describe('tab debugger helpers', () => {
         toolName: 'double',
       })
     ).resolves.toStrictEqual({ ok: true, value: '{"doubled":42}' });
+  });
+
+  it('retries only the known pre-execution WebMCP failures', () => {
+    expect(isRetryableWebMcpToolError(webMcpToolChangedError('double'), 'double')).toBe(true);
+    expect(isRetryableWebMcpToolError(webMcpToolUnavailableError('double'), 'double')).toBe(true);
+    expect(isRetryableWebMcpToolError(webMcpToolChangedError('other'), 'double')).toBe(false);
+    expect(
+      isRetryableWebMcpToolError('WebMCP tool execution failed: the tool threw', 'double')
+    ).toBe(false);
   });
 });

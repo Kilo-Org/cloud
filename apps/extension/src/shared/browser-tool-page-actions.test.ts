@@ -26,6 +26,8 @@ import type {
   WebMcpDiscoveryResult,
   WebMcpToolDescriptor,
 } from './tab-debugger';
+import type { WebMcpDiscoveryLookup, WebMcpDiscoveryLookupOptions } from './web-mcp-tools';
+import { buildWebMcpDefinitionSignature } from './web-mcp-tools';
 
 type SendHandler = (
   method: string,
@@ -2140,6 +2142,324 @@ describe('browser-tool-page-actions', () => {
         ok: false,
       });
       expect(execute).not.toHaveBeenCalled();
+    });
+
+    it('resolves and signs only the requested descriptor among many unrelated tools', async () => {
+      let unrelatedReads = 0;
+      const unrelated = (index: number): WebMcpToolDescriptor => {
+        const fields = {
+          description: 'Unrelated',
+          inputSchema: { properties: {}, type: 'object' },
+          name: `unrelated_${String(index)}`,
+          origin: 'https://example.com',
+          title: 'Unrelated',
+        };
+
+        return {
+          get description() {
+            unrelatedReads += 1;
+            return fields.description;
+          },
+          get inputSchema() {
+            unrelatedReads += 1;
+            return fields.inputSchema;
+          },
+          get name() {
+            return fields.name;
+          },
+          get origin() {
+            unrelatedReads += 1;
+            return fields.origin;
+          },
+          get title() {
+            unrelatedReads += 1;
+            return fields.title;
+          },
+        };
+      };
+      const manyTools: WebMcpDiscoveryResult = {
+        documentId: 'document-1',
+        tools: [
+          ...Array.from({ length: 120 }, (_unused, index) => unrelated(index)),
+          discovery.tools[0]!,
+        ],
+      };
+      const discover = vi.fn(async () => manyTools);
+      const execute = vi.fn(async () => ({ ok: true, value: 'ran' }) as EvalTabResult);
+
+      const result = await runPageBrowserTool(
+        'kilo_browser_webmcp_call',
+        { name: 'do_thing' },
+        undefined,
+        {
+          tabId: 1,
+          tabsApi: tabsWithOnePage().tabsApi,
+          webMcpDiscover: discover,
+          webMcpExecute: execute,
+        }
+      );
+
+      expect(result).toMatchObject({ ok: true });
+      expect(unrelatedReads).toBe(0);
+      expect(execute).toHaveBeenCalledTimes(1);
+      expect(execute).toHaveBeenCalledWith(
+        expect.objectContaining({
+          definitionSignature: buildWebMcpDefinitionSignature(discovery.tools[0]!),
+        })
+      );
+    });
+
+    it('refreshes a cached miss before refusing the call', async () => {
+      const miss: WebMcpDiscoveryResult = {
+        documentId: 'document-1',
+        tools: [{ ...discovery.tools[0]!, name: 'other_tool' }],
+      };
+      const discover = vi.fn(async (_tabId: number, options?: WebMcpDiscoveryLookupOptions) =>
+        options?.refresh === true ? discovery : { ...miss, cached: true }
+      );
+      const execute = vi.fn(async () => ({ ok: true, value: 'ran' }) as EvalTabResult);
+
+      const result = await runPageBrowserTool(
+        'kilo_browser_webmcp_call',
+        { name: 'do_thing' },
+        undefined,
+        {
+          tabId: 1,
+          tabsApi: tabsWithOnePage().tabsApi,
+          webMcpDiscover: discover,
+          webMcpExecute: execute,
+        }
+      );
+
+      expect(result).toMatchObject({ ok: true });
+      expect(discover).toHaveBeenCalledTimes(2);
+      expect(discover).toHaveBeenLastCalledWith(1, { refresh: true });
+      expect(execute).toHaveBeenCalledTimes(1);
+    });
+
+    it('refreshes a cached origin refusal before refusing the call', async () => {
+      const wrongOrigin: WebMcpDiscoveryLookup = {
+        cached: true,
+        documentId: 'document-1',
+        tools: [{ ...discovery.tools[0]!, origin: 'https://other.example' }],
+      };
+      const discover = vi.fn(async (_tabId: number, options?: WebMcpDiscoveryLookupOptions) =>
+        options?.refresh === true ? discovery : wrongOrigin
+      );
+      const execute = vi.fn(async () => ({ ok: true, value: 'ran' }) as EvalTabResult);
+      const tabs = tabsWithOnePage();
+
+      const result = await runPageBrowserTool(
+        'kilo_browser_webmcp_call',
+        { name: 'do_thing' },
+        undefined,
+        {
+          tabId: 1,
+          tabsApi: tabs.tabsApi,
+          webMcpDiscover: discover,
+          webMcpExecute: execute,
+        }
+      );
+
+      expect(result).toMatchObject({ ok: true });
+      expect(discover).toHaveBeenLastCalledWith(1, { refresh: true });
+      expect(execute).toHaveBeenCalledTimes(1);
+    });
+
+    it('retries a stale definition once after refreshing with the new signature', async () => {
+      const updated: WebMcpDiscoveryResult = {
+        documentId: 'document-2',
+        tools: [{ ...discovery.tools[0]!, title: 'Do thing v2' }],
+      };
+      const discover = vi.fn(async (_tabId: number, options?: WebMcpDiscoveryLookupOptions) =>
+        options?.refresh === true ? updated : discovery
+      );
+      const execute = vi
+        .fn()
+        .mockResolvedValueOnce({
+          error: 'WebMCP tool "do_thing" changed; refresh the page tools.',
+          ok: false,
+        } as EvalTabResult)
+        .mockResolvedValueOnce({ ok: true, value: 'retried' } as EvalTabResult);
+      const tabs = tabsWithOnePage();
+
+      const result = await runPageBrowserTool(
+        'kilo_browser_webmcp_call',
+        { name: 'do_thing' },
+        undefined,
+        {
+          tabId: 1,
+          tabsApi: tabs.tabsApi,
+          webMcpDiscover: discover,
+          webMcpExecute: execute,
+        }
+      );
+
+      expect(result).toMatchObject({ ok: true, value: { value: 'retried' } });
+      expect(execute).toHaveBeenCalledTimes(2);
+      expect(execute).toHaveBeenNthCalledWith(
+        2,
+        expect.objectContaining({
+          definitionSignature: buildWebMcpDefinitionSignature(updated.tools[0]!),
+          documentId: 'document-2',
+        })
+      );
+      expect(discover).toHaveBeenLastCalledWith(1, { refresh: true });
+    });
+
+    it('retries a missing tool once after rediscovery', async () => {
+      const discover = vi.fn().mockResolvedValueOnce(discovery).mockResolvedValueOnce(discovery);
+      const execute = vi
+        .fn()
+        .mockResolvedValueOnce({
+          error: 'WebMCP tool "do_thing" is not available.',
+          ok: false,
+        } as EvalTabResult)
+        .mockResolvedValueOnce({ ok: true, value: 'found' } as EvalTabResult);
+      const tabs = tabsWithOnePage();
+
+      const result = await runPageBrowserTool(
+        'kilo_browser_webmcp_call',
+        { name: 'do_thing' },
+        undefined,
+        {
+          tabId: 1,
+          tabsApi: tabs.tabsApi,
+          webMcpDiscover: discover,
+          webMcpExecute: execute,
+        }
+      );
+
+      expect(result).toMatchObject({ ok: true, value: { value: 'found' } });
+      expect(execute).toHaveBeenCalledTimes(2);
+      expect(discover).toHaveBeenCalledTimes(2);
+    });
+
+    it('does not retry an execution failure that may have run the tool', async () => {
+      const discover = vi.fn(async () => discovery);
+      const execute = vi.fn(async () => ({ error: 'The tool threw.', ok: false }) as EvalTabResult);
+      const tabs = tabsWithOnePage();
+
+      const result = await runPageBrowserTool(
+        'kilo_browser_webmcp_call',
+        { name: 'do_thing' },
+        undefined,
+        {
+          tabId: 1,
+          tabsApi: tabs.tabsApi,
+          webMcpDiscover: discover,
+          webMcpExecute: execute,
+        }
+      );
+
+      expect(result).toStrictEqual({ error: 'The tool threw.', ok: false });
+      expect(execute).toHaveBeenCalledTimes(1);
+      expect(discover).toHaveBeenCalledTimes(1);
+    });
+
+    it('starts tab lookup alongside discovery', async () => {
+      const pendingDiscovery = Promise.withResolvers<WebMcpDiscoveryResult | undefined>();
+      const discover = vi.fn(() => pendingDiscovery.promise);
+      const get = vi.fn(async () => inspectableTab(1, 'Example', 'https://example.com/'));
+      const execute = vi.fn(async () => ({ ok: true, value: 'ran' }) as EvalTabResult);
+      const tabsApi: BrowserToolPageTabsApi = { get, query: async () => [] };
+
+      const call = runPageBrowserTool('kilo_browser_webmcp_call', { name: 'do_thing' }, undefined, {
+        tabId: 1,
+        tabsApi,
+        webMcpDiscover: discover,
+        webMcpExecute: execute,
+      });
+
+      expect(get).toHaveBeenCalledWith(1);
+      pendingDiscovery.resolve(discovery);
+      await expect(call).resolves.toMatchObject({ ok: true });
+    });
+
+    it('discards an overlapped pair when a navigation changed the tab origin', async () => {
+      const oldDiscovery: WebMcpDiscoveryResult = {
+        documentId: 'document-1',
+        tabOrigin: 'https://example.com',
+        tools: discovery.tools,
+      };
+      const freshDiscovery: WebMcpDiscoveryResult = {
+        documentId: 'document-2',
+        tabOrigin: 'https://bank.example.com',
+        tools: [{ ...discovery.tools[0]!, origin: 'https://bank.example.com' }],
+      };
+      const discover = vi
+        .fn()
+        .mockResolvedValueOnce(oldDiscovery)
+        .mockResolvedValueOnce(freshDiscovery);
+      const get = vi
+        .fn()
+        .mockResolvedValueOnce(inspectableTab(1, 'New page', 'https://bank.example.com/account'))
+        .mockResolvedValueOnce(inspectableTab(1, 'New page', 'https://bank.example.com/account'));
+      const execute = vi.fn(async () => ({ ok: true, value: 'ran' }) as EvalTabResult);
+      const tabsApi: BrowserToolPageTabsApi = { get, query: async () => [] };
+
+      const result = await runPageBrowserTool(
+        'kilo_browser_webmcp_call',
+        { name: 'do_thing' },
+        undefined,
+        { tabId: 1, tabsApi, webMcpDiscover: discover, webMcpExecute: execute }
+      );
+
+      expect(result).toMatchObject({ ok: true });
+      expect(discover).toHaveBeenLastCalledWith(1, { refresh: true });
+      expect(get).toHaveBeenCalledTimes(2);
+      expect(execute).toHaveBeenCalledWith(
+        expect.objectContaining({
+          documentId: 'document-2',
+          webMcpOrigin: 'https://bank.example.com',
+        })
+      );
+    });
+
+    it('rechecks an agent act grant after a stale-definition refresh', async () => {
+      const updated: WebMcpDiscoveryResult = {
+        documentId: 'document-2',
+        tools: [{ ...discovery.tools[0]!, origin: 'https://bank.example.com' }],
+      };
+      const discover = vi
+        .fn()
+        .mockResolvedValueOnce({
+          documentId: 'document-1',
+          tools: discovery.tools,
+        })
+        .mockResolvedValueOnce(updated);
+      const execute = vi
+        .fn()
+        .mockResolvedValueOnce({
+          error: 'WebMCP tool "do_thing" changed; refresh the page tools.',
+          ok: false,
+        } as EvalTabResult)
+        .mockResolvedValueOnce({ ok: true, value: 'never' } as EvalTabResult);
+      const get = vi
+        .fn()
+        .mockResolvedValueOnce(inspectableTab(1, 'Example', 'https://example.com/'))
+        .mockResolvedValue(inspectableTab(1, 'Bank', 'https://bank.example.com/account'));
+      const tabsApi: BrowserToolPageTabsApi = { get, query: async () => [] };
+
+      const result = await runPageBrowserTool(
+        'kilo_browser_webmcp_call',
+        { name: 'do_thing' },
+        undefined,
+        {
+          agentAccess: {
+            actOrigins: ['https://example.com'],
+            navigateOrigins: [],
+            readableOrigins: ['https://example.com'],
+          },
+          tabId: 1,
+          tabsApi,
+          webMcpDiscover: discover,
+          webMcpExecute: execute,
+        }
+      );
+
+      expect(result.ok).toBe(false);
+      expect(execute).toHaveBeenCalledTimes(1);
     });
   });
 

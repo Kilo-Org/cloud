@@ -1,3 +1,4 @@
+/* eslint-disable max-lines -- Route resolution and the bounded discovery cache share the WebMCP tool contract with the gateway definition builder. */
 import {
   isBuiltinGatewayToolName,
   isKiloBrowserToolCallName,
@@ -9,6 +10,7 @@ import type { KiloGatewayToolDefinition, WebMcpGatewayToolName } from './kilo-ga
 import { discoverWebMcpToolsInTab, executeWebMcpToolInTab } from './tab-debugger';
 import type {
   BrowserScriptingApi,
+  BrowserTabsApi,
   EvalTabResult,
   WebMcpDiscoveryResult,
   WebMcpToolDescriptor,
@@ -21,6 +23,192 @@ import {
 } from './web-mcp-tool-bounds';
 
 /**
+ * A discovery result as a runtime cache returns it. `cached` is true only when
+ * the value came from a cache entry, so a caller can refresh a stale lookup
+ * before refusing a call on it.
+ */
+export interface WebMcpDiscoveryLookup extends WebMcpDiscoveryResult {
+  readonly cached?: boolean | undefined;
+}
+
+export interface WebMcpDiscoveryLookupOptions {
+  readonly refresh?: boolean | undefined;
+}
+
+export interface WebMcpDiscoveryCache {
+  readonly discover: (
+    tabId: number,
+    options?: WebMcpDiscoveryLookupOptions
+  ) => Promise<WebMcpDiscoveryLookup | undefined>;
+  readonly invalidate: (tabId: number) => void;
+  readonly clear: () => void;
+}
+
+/** Tabs one runtime keeps discovered page tools for. */
+export const MAX_WEB_MCP_DISCOVERY_TABS = 32;
+/** How long a cached discovery may stand in for a fresh page read. */
+export const WEB_MCP_DISCOVERY_TTL_MS = 1000;
+
+interface WebMcpDiscoveryCacheEntry {
+  readonly storedAt: number;
+  readonly value: WebMcpDiscoveryResult;
+}
+
+interface WebMcpInFlightDiscovery {
+  cancelled: boolean;
+  promise: Promise<WebMcpDiscoveryLookup | undefined>;
+}
+
+/**
+ * One bounded, short-lived discovery cache for a runtime. Entries hold no
+ * caller grants: every list applies its own read scope. A navigation, tab
+ * disposal or stale definition invalidates the tab's entry, and an in-flight
+ * read that outlives the invalidation is returned to its caller without
+ * repopulating the cache.
+ */
+export const createWebMcpDiscoveryCache = ({
+  now = () => Date.now(),
+  scriptingApi,
+  tabsApi,
+}: {
+  readonly now?: (() => number) | undefined;
+  readonly scriptingApi: BrowserScriptingApi | undefined;
+  readonly tabsApi?: BrowserTabsApi | undefined;
+}): WebMcpDiscoveryCache => {
+  const entries = new Map<number, WebMcpDiscoveryCacheEntry>();
+  const inFlight = new Map<number, WebMcpInFlightDiscovery>();
+
+  const touch = (tabId: number, entry: WebMcpDiscoveryCacheEntry): void => {
+    entries.delete(tabId);
+    entries.set(tabId, entry);
+  };
+
+  const cancel = (tabId: number): void => {
+    entries.delete(tabId);
+    const pending = inFlight.get(tabId);
+
+    if (pending !== undefined) {
+      pending.cancelled = true;
+      inFlight.delete(tabId);
+    }
+  };
+
+  const discover = (
+    tabId: number,
+    options?: WebMcpDiscoveryLookupOptions
+  ): Promise<WebMcpDiscoveryLookup | undefined> => {
+    if (scriptingApi === undefined) {
+      // eslint-disable-next-line unicorn/no-useless-undefined -- no scripting API is the absent discovery answer
+      return Promise.resolve(undefined);
+    }
+
+    if (options?.refresh === true) {
+      cancel(tabId);
+    } else {
+      const entry = entries.get(tabId);
+
+      if (entry !== undefined) {
+        if (now() - entry.storedAt < WEB_MCP_DISCOVERY_TTL_MS) {
+          touch(tabId, entry);
+          return Promise.resolve({ ...entry.value, cached: true });
+        }
+
+        entries.delete(tabId);
+      }
+
+      const pending = inFlight.get(tabId);
+
+      if (pending !== undefined && !pending.cancelled) {
+        return pending.promise;
+      }
+    }
+
+    const record: WebMcpInFlightDiscovery = {
+      cancelled: false,
+      // eslint-disable-next-line unicorn/no-useless-undefined -- placeholder replaced before the entry enters the in-flight slot
+      promise: Promise.resolve(undefined),
+    };
+
+    const promise = (async (): Promise<WebMcpDiscoveryLookup | undefined> => {
+      try {
+        const discovery = await discoverWebMcpToolsInTab({
+          scriptingApi,
+          tabId,
+          ...(tabsApi === undefined ? {} : { tabsApi }),
+        });
+
+        if (!discovery.ok) {
+          return undefined;
+        }
+
+        const value: WebMcpDiscoveryResult = {
+          documentId: discovery.value.documentId,
+          ...(discovery.value.tabOrigin === undefined
+            ? {}
+            : { tabOrigin: discovery.value.tabOrigin }),
+          tools: discovery.value.tools.filter(tool => isBoundedWebMcpTool(tool)),
+        };
+
+        if (value.documentId === '' || record.cancelled) {
+          return value;
+        }
+
+        entries.delete(tabId);
+        entries.set(tabId, { storedAt: now(), value });
+
+        while (entries.size > MAX_WEB_MCP_DISCOVERY_TABS) {
+          const oldest = entries.keys().next().value;
+
+          if (oldest === undefined) {
+            break;
+          }
+
+          entries.delete(oldest);
+        }
+
+        return value;
+      } catch {
+        return undefined;
+      }
+    })();
+
+    record.promise = promise;
+    inFlight.set(tabId, record);
+
+    while (inFlight.size > MAX_WEB_MCP_DISCOVERY_TABS) {
+      const oldest = inFlight.keys().next().value;
+
+      if (oldest === undefined || oldest === tabId) {
+        break;
+      }
+
+      const stale = inFlight.get(oldest);
+      inFlight.delete(oldest);
+
+      if (stale !== undefined) {
+        stale.cancelled = true;
+      }
+    }
+
+    return promise.finally(() => {
+      if (inFlight.get(tabId) === record) {
+        inFlight.delete(tabId);
+      }
+    });
+  };
+
+  return {
+    clear: () => {
+      for (const tabId of new Set([...entries.keys(), ...inFlight.keys()])) {
+        cancel(tabId);
+      }
+    },
+    discover,
+    invalidate: cancel,
+  };
+};
+
+/**
  * The two WebMCP hooks the page-family handlers take for
  * `browser_webmcp_list`/`browser_webmcp_call`, wired to the same injected
  * discovery/execution helpers the standalone WebMCP messages use, so the panel,
@@ -30,35 +218,50 @@ import {
  */
 export interface WebMcpDispatchHooks {
   readonly webMcpDiscover:
-    | ((tabId: number) => Promise<WebMcpDiscoveryResult | undefined>)
+    | ((
+        tabId: number,
+        options?: WebMcpDiscoveryLookupOptions
+      ) => Promise<WebMcpDiscoveryLookup | undefined>)
     | undefined;
   readonly webMcpExecute: ((event: WebMcpToolCallEvent) => Promise<EvalTabResult>) | undefined;
 }
 
 export const webMcpDispatchHooks = (
-  scriptingApi: BrowserScriptingApi | undefined
-): WebMcpDispatchHooks => ({
-  webMcpDiscover:
-    scriptingApi === undefined
-      ? undefined
-      : async (tabId: number): Promise<WebMcpDiscoveryResult | undefined> => {
-          const discovery = await discoverWebMcpToolsInTab({ scriptingApi, tabId });
+  scriptingApi: BrowserScriptingApi | undefined,
+  options?: {
+    readonly discoveryCache?: WebMcpDiscoveryCache | undefined;
+    readonly now?: (() => number) | undefined;
+    readonly tabsApi?: BrowserTabsApi | undefined;
+  }
+): WebMcpDispatchHooks => {
+  const discoveryCache =
+    options?.discoveryCache ??
+    createWebMcpDiscoveryCache({
+      ...(options?.now === undefined ? {} : { now: options.now }),
+      scriptingApi,
+      ...(options?.tabsApi === undefined ? {} : { tabsApi: options.tabsApi }),
+    });
 
-          return discovery.ok ? discovery.value : undefined;
-        },
-  webMcpExecute:
-    scriptingApi === undefined
-      ? undefined
-      : (event: WebMcpToolCallEvent): Promise<EvalTabResult> =>
-          executeWebMcpToolInTab({
-            arguments: JSON.stringify(event.arguments),
-            definitionSignature: event.definitionSignature,
-            documentId: event.documentId,
-            scriptingApi,
-            tabId: event.tabId,
-            toolName: event.name,
-          }),
-});
+  return {
+    webMcpDiscover:
+      scriptingApi === undefined
+        ? undefined
+        : (tabId: number, lookupOptions?: WebMcpDiscoveryLookupOptions) =>
+            discoveryCache.discover(tabId, lookupOptions),
+    webMcpExecute:
+      scriptingApi === undefined
+        ? undefined
+        : (event: WebMcpToolCallEvent): Promise<EvalTabResult> =>
+            executeWebMcpToolInTab({
+              arguments: JSON.stringify(event.arguments),
+              definitionSignature: event.definitionSignature,
+              documentId: event.documentId,
+              scriptingApi,
+              tabId: event.tabId,
+              toolName: event.name,
+            }),
+  };
+};
 
 /**
  * The WebMCP tools `browser_webmcp_list` shows. A descriptor that names no
@@ -159,6 +362,125 @@ export const buildWebMcpDefinitionSignature = ({
       normalizeInputSchema(inputSchema),
     ])
   );
+
+export type WebMcpToolResolution =
+  | { readonly kind: 'route'; readonly route: WebMcpToolRoute }
+  | { readonly kind: 'missing'; readonly name: string }
+  | { readonly kind: 'originless'; readonly name: string }
+  | {
+      readonly kind: 'unreadable-origin';
+      readonly claimedOrigin: string;
+      readonly name: string;
+    }
+  | {
+      readonly claimedOrigin: string;
+      readonly kind: 'origin-mismatch';
+      readonly name: string;
+      readonly tabOrigin: string;
+    };
+
+/**
+ * Resolve one requested WebMCP tool name with the same rules as
+ * `buildWebMcpToolDefinitions`: the 128-tool limit, reserved and invalid names,
+ * schema bounds, tab-origin matching, and duplicate-name ordering. Unrelated
+ * descriptors are left untouched (their schema and metadata are never read or
+ * signed), so a call costs one route rather than a full turn definition.
+ */
+export const resolveWebMcpToolRoute = ({
+  documentId,
+  name,
+  tabId,
+  tabOrigin,
+  tools,
+}: {
+  readonly documentId: string;
+  readonly name: string;
+  readonly tabId: number;
+  readonly tabOrigin: string | undefined;
+  readonly tools: readonly WebMcpToolDescriptor[];
+}): WebMcpToolResolution => {
+  const verifiedTabOrigin = toBrowserOrigin(tabOrigin);
+  let route: WebMcpToolRoute | undefined = undefined;
+
+  if (
+    verifiedTabOrigin !== undefined &&
+    tools.length <= MAX_WEB_MCP_TOOLS &&
+    isWebMcpGatewayToolName(name)
+  ) {
+    for (const tool of tools) {
+      if (normalizeString(tool.name) === name) {
+        const normalizedSchema = isBoundedWebMcpTool(tool)
+          ? normalizeInputSchema(tool.inputSchema)
+          : undefined;
+        const origin = normalizeString(tool.origin);
+
+        if (normalizedSchema !== undefined && origin !== '' && origin === verifiedTabOrigin) {
+          route = {
+            definitionSignature: buildWebMcpDefinitionSignature(tool),
+            documentId,
+            origin: verifiedTabOrigin,
+            tabId,
+          };
+          break;
+        }
+      }
+    }
+  }
+
+  if (route !== undefined) {
+    return { kind: 'route', route };
+  }
+
+  const claimedTool = tools.find(tool => normalizeString(tool.name) === name);
+
+  if (claimedTool === undefined) {
+    return { kind: 'missing', name };
+  }
+
+  const claimedOrigin = normalizeString(claimedTool.origin);
+
+  if (claimedOrigin.trim() === '') {
+    return { kind: 'originless', name };
+  }
+
+  if (verifiedTabOrigin === undefined) {
+    return { claimedOrigin, kind: 'unreadable-origin', name };
+  }
+
+  if (verifiedTabOrigin !== claimedOrigin) {
+    return {
+      claimedOrigin,
+      kind: 'origin-mismatch',
+      name,
+      tabOrigin: verifiedTabOrigin,
+    };
+  }
+
+  return { kind: 'missing', name };
+};
+
+export const webMcpToolResolutionError = (resolution: WebMcpToolResolution): string | undefined => {
+  switch (resolution.kind) {
+    case 'route': {
+      return undefined;
+    }
+    case 'missing': {
+      return `WebMCP tool "${resolution.name}" is not available. List the page's WebMCP tools first.`;
+    }
+    case 'originless': {
+      return `WebMCP tool "${resolution.name}" does not name the origin it belongs to, so the call was refused.`;
+    }
+    case 'unreadable-origin': {
+      return `WebMCP tool "${resolution.name}" reports origin ${resolution.claimedOrigin}, but the tab's own origin cannot be read, so the call was refused.`;
+    }
+    case 'origin-mismatch': {
+      return `WebMCP tool "${resolution.name}" reports origin ${resolution.claimedOrigin} but runs in the tab's own document (${resolution.tabOrigin}), so the call was refused.`;
+    }
+  }
+};
+
+export const webMcpToolGrantRefusalError = (name: string, origin: string): string =>
+  `WebMCP tool "${name}" reports origin ${origin}, but this caller has no act grant for that origin, so the call was refused.`;
 
 export const buildWebMcpToolDefinitions = ({
   tabId,

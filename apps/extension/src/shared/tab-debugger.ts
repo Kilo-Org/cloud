@@ -1461,6 +1461,17 @@ export type WebMcpDiscoveryTabResult =
   | { readonly ok: true; readonly value: WebMcpDiscoveryResult }
   | { readonly error: string; readonly ok: false };
 
+/** The page-side executor reports these two failures before calling the tool. */
+export const webMcpToolUnavailableError = (toolName: string): string =>
+  `WebMCP tool "${toolName}" is not available.`;
+
+export const webMcpToolChangedError = (toolName: string): string =>
+  `WebMCP tool "${toolName}" changed; refresh the page tools.`;
+
+/** True only for the pre-execution failures a stale discovery can safely recover from. */
+export const isRetryableWebMcpToolError = (error: string, toolName: string): boolean =>
+  error === webMcpToolUnavailableError(toolName) || error === webMcpToolChangedError(toolName);
+
 export const discoverWebMcpToolsInTab = async ({
   scriptingApi,
   tabId,

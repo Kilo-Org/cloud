@@ -1,7 +1,20 @@
+/* eslint-disable max-lines, unicorn/no-await-expression-member, vitest/max-expects, vitest/no-conditional-expect, vitest/no-conditional-in-test -- Discovery cache and route resolution contract tests share fixtures, branch on cache states, and assert cross-call work counts together. */
 import { describe, expect, it } from 'vitest';
 import { BUILTIN_GATEWAY_TOOL_NAMES } from './agent-conversation';
-import type { WebMcpToolDescriptor } from './tab-debugger';
-import { buildWebMcpDefinitionSignature, buildWebMcpToolDefinitions } from './web-mcp-tools';
+import type {
+  BrowserScriptingApi,
+  WebMcpDiscoveryResult,
+  WebMcpToolDescriptor,
+} from './tab-debugger';
+import {
+  buildWebMcpDefinitionSignature,
+  buildWebMcpToolDefinitions,
+  createWebMcpDiscoveryCache,
+  MAX_WEB_MCP_DISCOVERY_TABS,
+  resolveWebMcpToolRoute,
+  WEB_MCP_DISCOVERY_TTL_MS,
+  webMcpToolResolutionError,
+} from './web-mcp-tools';
 
 const objectSchema = {
   additionalProperties: false,
@@ -271,6 +284,278 @@ describe('webMCP tools', () => {
       expect(result.tools).toStrictEqual([]);
       expect(result.routes.size).toBe(0);
     }
+  });
+});
+
+describe('resolving one web MCP route', () => {
+  const resolve = (
+    tools: WebMcpToolDescriptor[],
+    name: string,
+    tabOrigin: string | null = 'https://example.com'
+  ) =>
+    resolveWebMcpToolRoute({
+      documentId: 'doc-1',
+      name,
+      tabId: 1,
+      tabOrigin: tabOrigin ?? undefined,
+      tools,
+    });
+
+  it('resolves and signs only the requested descriptor among many unrelated tools', () => {
+    let unrelatedSchemaReads = 0;
+    let unrelatedTextReads = 0;
+    const unrelatedTool = (index: number): WebMcpToolDescriptor => {
+      const fields = {
+        description: 'Unrelated',
+        inputSchema: objectSchema,
+        name: `unrelated_${String(index)}`,
+        origin: 'https://example.com',
+        title: 'Unrelated',
+      };
+
+      return {
+        get description() {
+          unrelatedTextReads += 1;
+          return fields.description;
+        },
+        get inputSchema() {
+          unrelatedSchemaReads += 1;
+          return fields.inputSchema;
+        },
+        get name() {
+          return fields.name;
+        },
+        get origin() {
+          unrelatedTextReads += 1;
+          return fields.origin;
+        },
+        get title() {
+          unrelatedTextReads += 1;
+          return fields.title;
+        },
+      };
+    };
+    const target = createTool({ name: 'target_tool' });
+    const tools = [
+      ...Array.from({ length: 120 }, (_unused, index) => unrelatedTool(index)),
+      target,
+    ];
+
+    const resolution = resolve(tools, 'target_tool');
+
+    expect(resolution.kind).toBe('route');
+
+    if (resolution.kind === 'route') {
+      expect(resolution.route.definitionSignature).toBe(buildWebMcpDefinitionSignature(target));
+      expect(resolution.route.documentId).toBe('doc-1');
+    }
+
+    expect(unrelatedSchemaReads).toBe(0);
+    expect(unrelatedTextReads).toBe(0);
+  });
+
+  it('keeps the 128-tool limit, reserved-name rule, and duplicate ordering', () => {
+    const tooMany = [
+      ...Array.from({ length: 128 }, (_unused, index) =>
+        createTool({ name: `other_${String(index)}` })
+      ),
+      createTool({ name: 'target_tool' }),
+    ];
+
+    expect(resolve(tooMany, 'target_tool').kind).toBe('missing');
+    expect(resolve([createTool({ name: 'run_workflow' })], 'run_workflow').kind).toBe('missing');
+
+    const first = createTool({ name: 'duplicate', title: 'First' });
+    const second = createTool({ name: 'duplicate', title: 'Second' });
+    const duplicate = resolve([first, second], 'duplicate');
+
+    expect(duplicate.kind).toBe('route');
+
+    if (duplicate.kind === 'route') {
+      expect(duplicate.route.definitionSignature).toBe(buildWebMcpDefinitionSignature(first));
+    }
+
+    const invalidFirst = createTool({ inputSchema: 'not json', name: 'recovered' });
+    const validSecond = createTool({ name: 'recovered', title: 'Valid' });
+    const recovered = resolve([invalidFirst, validSecond], 'recovered');
+
+    expect(recovered.kind).toBe('route');
+
+    if (recovered.kind === 'route') {
+      expect(recovered.route.definitionSignature).toBe(buildWebMcpDefinitionSignature(validSecond));
+    }
+  });
+
+  it('reports the same origin refusals and wording for a single route', () => {
+    const unnamed = resolve([createTool({ origin: '   ' })], 'search_page');
+    expect(unnamed).toStrictEqual({ kind: 'originless', name: 'search_page' });
+    expect(webMcpToolResolutionError(unnamed)).toBe(
+      'WebMCP tool "search_page" does not name the origin it belongs to, so the call was refused.'
+    );
+
+    const unreadable = resolve([createTool()], 'search_page', null);
+    expect(unreadable.kind).toBe('unreadable-origin');
+    expect(webMcpToolResolutionError(unreadable)).toBe(
+      'WebMCP tool "search_page" reports origin https://example.com, but the tab\'s own origin cannot be read, so the call was refused.'
+    );
+
+    const mismatch = resolve([createTool()], 'search_page', 'https://bank.example.com');
+    expect(mismatch.kind).toBe('origin-mismatch');
+    expect(webMcpToolResolutionError(mismatch)).toBe(
+      'WebMCP tool "search_page" reports origin https://example.com but runs in the tab\'s own document (https://bank.example.com), so the call was refused.'
+    );
+  });
+});
+
+describe('web mcp discovery cache', () => {
+  const discovery = (documentId: string, tools = [createTool()]): WebMcpDiscoveryResult => ({
+    documentId,
+    tools,
+  });
+  const createDiscoveryApi = (
+    respond: (tabId: number, call: number) => Promise<WebMcpDiscoveryResult> | WebMcpDiscoveryResult
+  ): { readonly api: BrowserScriptingApi; readonly calls: () => number } => {
+    let calls = 0;
+
+    return {
+      api: {
+        executeScript: async details => {
+          calls += 1;
+          const value = await respond(details.target.tabId, calls);
+
+          return [
+            {
+              documentId: value.documentId,
+              result: { origin: 'https://example.com', tools: value.tools },
+            },
+          ];
+        },
+      },
+      calls: () => calls,
+    };
+  };
+
+  it('serves an entry for the TTL and discovers again once it expires', async () => {
+    let now = 0;
+    const { api, calls } = createDiscoveryApi((_tabId, call) => discovery(`doc-${String(call)}`));
+    const cache = createWebMcpDiscoveryCache({ now: () => now, scriptingApi: api });
+
+    const first = await cache.discover(1);
+    expect(first?.documentId).toBe('doc-1');
+    expect(first?.cached).toBeUndefined();
+
+    now += WEB_MCP_DISCOVERY_TTL_MS - 1;
+    const cached = await cache.discover(1);
+    expect(cached?.cached).toBe(true);
+    expect(cached?.documentId).toBe('doc-1');
+    expect(calls()).toBe(1);
+
+    now += 1;
+    const expired = await cache.discover(1);
+    expect(expired?.cached).toBeUndefined();
+    expect(expired?.documentId).toBe('doc-2');
+    expect(calls()).toBe(2);
+  });
+
+  it('keeps at most the configured tabs and evicts the least recently used', async () => {
+    const { api, calls } = createDiscoveryApi(tabId => discovery(`doc-${String(tabId)}`));
+    const cache = createWebMcpDiscoveryCache({ now: () => 0, scriptingApi: api });
+
+    for (let tabId = 1; tabId <= MAX_WEB_MCP_DISCOVERY_TABS; tabId += 1) {
+      // eslint-disable-next-line no-await-in-loop -- fills the cache in tab order to exercise least-recently-used eviction
+      await cache.discover(tabId);
+    }
+
+    expect(calls()).toBe(MAX_WEB_MCP_DISCOVERY_TABS);
+    expect((await cache.discover(1))?.cached).toBe(true);
+
+    await cache.discover(MAX_WEB_MCP_DISCOVERY_TABS + 1);
+    expect(calls()).toBe(MAX_WEB_MCP_DISCOVERY_TABS + 1);
+    expect((await cache.discover(1))?.cached).toBe(true);
+    expect(calls()).toBe(MAX_WEB_MCP_DISCOVERY_TABS + 1);
+
+    // Tab 2 was the least recently used entry after tab 1 was touched.
+    expect((await cache.discover(2))?.cached).toBeUndefined();
+    expect(calls()).toBe(MAX_WEB_MCP_DISCOVERY_TABS + 2);
+  });
+
+  it('does not cache a documentless discovery and keeps only bounded descriptors', async () => {
+    const { api, calls } = createDiscoveryApi(tabId =>
+      tabId === 1
+        ? discovery('')
+        : discovery(`doc-${String(tabId)}`, [
+            createTool(),
+            createTool({ name: 'oversized', title: 'x'.repeat(2000) }),
+          ])
+    );
+    const cache = createWebMcpDiscoveryCache({ now: () => 0, scriptingApi: api });
+
+    expect((await cache.discover(1))?.documentId).toBe('');
+    await cache.discover(1);
+    expect(calls()).toBe(2);
+
+    const bounded = await cache.discover(2);
+    expect(bounded?.tools.map(tool => tool.name)).toStrictEqual(['search_page']);
+    expect((await cache.discover(2))?.cached).toBe(true);
+    expect(calls()).toBe(3);
+  });
+
+  it('does not let an invalidated in-flight discovery repopulate the cache', async () => {
+    const deferred = Promise.withResolvers<WebMcpDiscoveryResult>();
+    let calls = 0;
+    const api: BrowserScriptingApi = {
+      executeScript: async () => {
+        calls += 1;
+
+        if (calls === 1) {
+          const value = await deferred.promise;
+
+          return [
+            {
+              documentId: value.documentId,
+              result: { origin: 'https://example.com', tools: value.tools },
+            },
+          ];
+        }
+
+        return [
+          {
+            documentId: 'doc-2',
+            result: { origin: 'https://example.com', tools: [createTool()] },
+          },
+        ];
+      },
+    };
+    const cache = createWebMcpDiscoveryCache({ now: () => 0, scriptingApi: api });
+    const pending = cache.discover(1);
+
+    cache.invalidate(1);
+    deferred.resolve(discovery('doc-1'));
+    await expect(pending).resolves.toMatchObject({ documentId: 'doc-1' });
+
+    const next = await cache.discover(1);
+    expect(next?.documentId).toBe('doc-2');
+    expect(next?.cached).toBeUndefined();
+    expect(calls).toBe(2);
+  });
+
+  it('refreshing replaces a valid entry with a new discovery', async () => {
+    const { api, calls } = createDiscoveryApi((_tabId, call) => discovery(`doc-${String(call)}`));
+    const cache = createWebMcpDiscoveryCache({ now: () => 0, scriptingApi: api });
+
+    await cache.discover(1);
+    const refreshed = await cache.discover(1, { refresh: true });
+
+    expect(refreshed?.documentId).toBe('doc-2');
+    expect(refreshed?.cached).toBeUndefined();
+    expect(calls()).toBe(2);
+    expect((await cache.discover(1))?.documentId).toBe('doc-2');
+  });
+
+  it('stops discovering when no scripting API is available', async () => {
+    const cache = createWebMcpDiscoveryCache({ scriptingApi: undefined });
+
+    await expect(cache.discover(1)).resolves.toBeUndefined();
   });
 });
 

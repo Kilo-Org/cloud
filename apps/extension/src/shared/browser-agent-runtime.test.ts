@@ -60,6 +60,7 @@ import type {
 import { TAB_BUSY_ERROR, TAB_TAKEN_ERROR } from './browser-caller';
 import type { BrowserCaller } from './browser-caller';
 import type {
+  BrowserScriptingApi,
   BrowserTabInfo,
   BrowserTabsApi,
   ChromeDebuggerApi,
@@ -620,10 +621,12 @@ const createHarness = async (
   options: {
     readonly downloadHold?: DownloadHold | undefined;
     readonly downloadsApi?: BrowserDownloadsApi | undefined;
+    readonly now?: (() => number) | undefined;
     readonly downloadsGranted?: boolean;
     readonly downloadsResolver?: () => BrowserDownloadsApi | undefined;
     readonly leases?: TabLeaseRegistry;
     readonly responseInterceptPersistence?: ResponseInterceptPersistence;
+    readonly scriptingApi?: BrowserScriptingApi | undefined;
     readonly share?: boolean;
     readonly tabGroups?: BrowserTabGroupController;
     readonly tabsApi?: BrowserTabsApi;
@@ -651,10 +654,11 @@ const createHarness = async (
     ...(downloadsApi === undefined ? {} : { downloadsApi }),
     ...(options.downloadHold === undefined ? {} : { downloadHold: options.downloadHold }),
     leases,
+    ...(options.now === undefined ? {} : { now: options.now }),
     ...(options.responseInterceptPersistence === undefined
       ? {}
       : { responseInterceptPersistence: options.responseInterceptPersistence }),
-    scriptingApi: undefined,
+    scriptingApi: options.scriptingApi,
     ...(options.tabGroups === undefined ? {} : { tabGroups: options.tabGroups }),
     tabsApi: options.tabsApi ?? createTabsApi(),
     ...(options.useProductionTimings === true
@@ -736,6 +740,82 @@ const readGrant = { class: 'read' as const, origin: MAIN_ORIGIN };
 const actGrant = { class: 'act' as const, origin: MAIN_ORIGIN };
 
 describe('agent browser calls', () => {
+  it('shares a runtime WebMCP discovery between agent preflight and page handlers', async () => {
+    let discoveryCalls = 0;
+    let executeCalls = 0;
+    const scriptingApi: BrowserScriptingApi = {
+      executeScript: async details => {
+        if (details.args.length === 0) {
+          discoveryCalls += 1;
+
+          return [
+            {
+              documentId: 'doc-1',
+              result: {
+                origin: MAIN_ORIGIN,
+                tools: [
+                  {
+                    description: 'Do it',
+                    inputSchema: { type: 'object' },
+                    name: 'do_thing',
+                    origin: MAIN_ORIGIN,
+                    title: 'Do',
+                  },
+                ],
+              },
+            },
+          ];
+        }
+
+        executeCalls += 1;
+
+        return [{ documentId: 'doc-1', result: { ok: true, value: 'ran' } }];
+      },
+    };
+    const { runtime } = await createHarness({ now: () => 0, scriptingApi });
+
+    const listed = await runtime.runTool({
+      agent: { authorized: [readGrant, actGrant] },
+      arguments: {},
+      caller: agent(),
+      tabId: TAB_ID,
+      toolName: 'browser_webmcp_list',
+    });
+
+    expect(listed).toMatchObject({
+      kind: 'result',
+      result: {
+        ok: true,
+        value: {
+          tools: [
+            {
+              description: 'Do it',
+              inputSchema: { type: 'object' },
+              name: 'do_thing',
+              origin: MAIN_ORIGIN,
+              title: 'Do',
+            },
+          ],
+        },
+      },
+    });
+
+    const called = await runtime.runTool({
+      agent: { authorized: [readGrant, actGrant] },
+      arguments: { name: 'do_thing' },
+      caller: agent(),
+      tabId: TAB_ID,
+      toolName: 'browser_webmcp_call',
+    });
+
+    expect(called).toMatchObject({
+      kind: 'result',
+      result: { ok: true, value: { value: 'ran' } },
+    });
+    expect(discoveryCalls).toBe(1);
+    expect(executeCalls).toBe(1);
+  });
+
   it('refuses a read the CLI did not approve, before any page work', async () => {
     const { cdp, runtime } = await createHarness();
 

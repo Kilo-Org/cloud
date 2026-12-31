@@ -45,18 +45,36 @@ function pageAfter({ cursor_at, cursor_id }: Pick<Cursor, 'cursor_at' | 'cursor_
 function pageDimensionRows({ cursor_at, cursor_id, end_at }: Cursor, batchRows: number) {
   return sql`
     WITH page AS MATERIALIZED (
-      SELECT * FROM microdollar_usage
+      SELECT id, created_at, model, requested_model, provider, inference_provider, project_id
+      FROM microdollar_usage
       WHERE created_at >= ${cursor_at}::timestamptz AND created_at < ${end_at}::timestamptz ${pageAfter({ cursor_at, cursor_id })}
       ORDER BY created_at, id LIMIT ${batchRows}
+    ), microdollar_usage_ins AS MATERIALIZED (
+      SELECT p.* FROM page p WHERE NOT EXISTS (
+        SELECT FROM microdollar_usage_v2 v WHERE v.id = p.id AND v.created_at = p.created_at
+        OFFSET 0
+      )
+    ), nearby AS MATERIALIZED (
+      SELECT id, session_id, parent_session_id, machine_id FROM microdollar_usage_metadata
+      WHERE created_at >= (SELECT min(created_at) FROM microdollar_usage_ins)
+        AND created_at <= (SELECT max(created_at) FROM microdollar_usage_ins)
+      ORDER BY created_at LIMIT ${2 * batchRows}
+    ), fallback_ids AS MATERIALIZED (
+      SELECT u.id FROM microdollar_usage_ins u
+      WHERE NOT EXISTS (SELECT FROM nearby m WHERE m.id = u.id)
+    ), metadata_ins AS MATERIALIZED (
+      SELECT m.* FROM nearby m JOIN microdollar_usage_ins u USING (id)
+      UNION ALL
+      SELECT fallback.* FROM fallback_ids u
+      CROSS JOIN LATERAL (
+        SELECT id, session_id, parent_session_id, machine_id FROM microdollar_usage_metadata WHERE id = u.id LIMIT 1
+      ) fallback
+      LIMIT ${batchRows}
     )
     SELECT u.model, u.requested_model, u.provider, u.inference_provider, u.project_id,
       m.session_id, m.parent_session_id, m.machine_id
-    FROM page u
-    LEFT JOIN microdollar_usage_metadata m ON m.id = u.id
-    WHERE NOT EXISTS (
-      SELECT FROM microdollar_usage_v2 v WHERE v.id = u.id AND v.created_at = u.created_at
-      OFFSET 0
-    )
+    FROM microdollar_usage_ins u
+    LEFT JOIN metadata_ins m ON m.id = u.id
   `;
 }
 

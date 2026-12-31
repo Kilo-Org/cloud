@@ -9,7 +9,10 @@
 // eslint-disable-next-line import/no-nodejs-modules -- vitest-only theme-token guard, runs in node, never bundled into the app
 import { readFileSync } from 'node:fs';
 
-import { ORGANIZATION_NAME_MAX_LENGTH } from '@kilocode/app-shared/organizations';
+import {
+  canManageOrganizationBilling,
+  ORGANIZATION_NAME_MAX_LENGTH,
+} from '@kilocode/app-shared/organizations';
 import { createElement, isValidElement } from 'react';
 import { act, type TestRenderer } from '@/test/renderer';
 import { beforeEach, describe, expect, it, vi } from 'vitest';
@@ -76,7 +79,7 @@ vi.mock('@kilocode/app-shared/utils', () => ({
 }));
 
 vi.mock('@/lib/hooks/use-organization-queries', () => ({
-  isMoneyRole: (role: string) => role === 'owner' || role === 'admin',
+  isMoneyRole: canManageOrganizationBilling,
   useOrgBoundary: () => ({
     organizationId: 'org-1',
     role: boundary.role,

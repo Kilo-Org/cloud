@@ -67,9 +67,12 @@ export function useChatPlace(): ChatPlace | null {
   return chatPlaceOf(userId, organizationId);
 }
 
-const listKey = (scope: string) => ['chats', scope] as const;
+export const CHATS_QUERY_PREFIX = ['chats'] as const;
+export const CHAT_SUMMARY_QUERY_PREFIX = ['chat-summary'] as const;
+
+const listKey = (scope: string) => [...CHATS_QUERY_PREFIX, scope] as const;
 const summaryKey = (scope: string, sessionId: string) =>
-  ['chat-summary', scope, sessionId] as const;
+  [...CHAT_SUMMARY_QUERY_PREFIX, scope, sessionId] as const;
 
 type FirstPage = {
   readonly chats: readonly ChatPageItem[];

@@ -72,7 +72,8 @@ function readMobileFile(relativePath: string): string {
 
 const extensionSource = readMobileFile(`targets/${TARGET_NAME}/${TARGET_NAME}Extension.swift`);
 const coreSource = readMobileFile(`targets/${TARGET_NAME}/ArtifactMirrorCore.swift`);
-const swiftSource = `${extensionSource}\n${coreSource}`;
+const contractSource = readMobileFile(`targets/${TARGET_NAME}/ArtifactMirrorContract.swift`);
+const swiftSource = `${extensionSource}\n${coreSource}\n${contractSource}`;
 const iosAppContract: { appGroupIdentifier: string } = JSON.parse(
   readMobileFile('plugins/ios-app-contract.json')
 );
@@ -645,6 +646,11 @@ describe('artifacts File Provider browse (iOS)', () => {
     expect(swiftContract.sessionsDirectoryName).toBe(ARTIFACT_MIRROR_SESSIONS_DIR_NAME);
     expect(swiftContract.manifestFileName).toBe(ARTIFACT_MIRROR_MANIFEST_FILE_NAME);
     expect(swiftContract.supportedManifestVersion).toBe(ARTIFACT_MIRROR_MANIFEST_VERSION);
+    expect(contractSource).toContain('enum ArtifactMirrorContract {');
+    expect(contractSource).toContain('enum ManifestKey: String, CodingKey {');
+    expect(coreSource).toContain('ArtifactMirrorContract.directoryName');
+    expect(coreSource).toContain('ArtifactMirrorContract.manifestFileName');
+    expect(coreSource).toContain('keyedBy: ArtifactMirrorContract.ManifestKey.self');
 
     // The extension can only reach the container its entitlement names: a group
     // that differs from the app's own is a location that stays empty. The

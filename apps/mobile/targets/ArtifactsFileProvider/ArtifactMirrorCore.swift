@@ -15,6 +15,14 @@ struct ArtifactManifest: Decodable {
     let name: String
     let mime: String
     let size: Int
+
+    init(from decoder: Decoder) throws {
+      let container = try decoder.container(keyedBy: ArtifactMirrorContract.ManifestKey.self)
+      id = try container.decode(String.self, forKey: .id)
+      name = try container.decode(String.self, forKey: .name)
+      mime = try container.decode(String.self, forKey: .mime)
+      size = try container.decode(Int.self, forKey: .size)
+    }
   }
 
   struct Session: Decodable {
@@ -27,10 +35,23 @@ struct ArtifactManifest: Decodable {
       self.title = title
       self.files = files
     }
+
+    init(from decoder: Decoder) throws {
+      let container = try decoder.container(keyedBy: ArtifactMirrorContract.ManifestKey.self)
+      id = try container.decode(String.self, forKey: .id)
+      title = try container.decode(String.self, forKey: .title)
+      files = try container.decode(ArtifactFileArray.self, forKey: .files)
+    }
   }
 
   let version: Int
   let sessions: [Session]
+
+  init(from decoder: Decoder) throws {
+    let container = try decoder.container(keyedBy: ArtifactMirrorContract.ManifestKey.self)
+    version = try container.decode(Int.self, forKey: .version)
+    sessions = try container.decode([Session].self, forKey: .sessions)
+  }
 }
 
 /**
@@ -320,9 +341,9 @@ private final class ArtifactManifestSnapshot {
 /**
  The mirror the app writes, read through the shared app group.
 
- Layout and keys mirror `src/lib/artifacts/artifact-mirror.ts` and
- `artifact-mirror-manifest.ts`: `artifacts/manifest.json` plus
- `artifacts/sessions/<sessionId>/<fileId>`. Move the three together.
+ Layout and keys come from the generated `ArtifactMirrorContract`, which is
+ derived from `plugins/artifact-mirror-contract.json`; the JS mirror and the
+ native readers share that one contract.
 
  A reference type because the decoded index outlives one lookup. Every request
  probes App Lock, stats the manifest and checks the cached snapshot without
@@ -344,10 +365,10 @@ final class ArtifactMirror: @unchecked Sendable {
     }
     return identifier
   }()
-  static let directoryName = "artifacts"
-  static let sessionsDirectoryName = "sessions"
-  static let manifestFileName = "manifest.json"
-  static let supportedManifestVersion = 1
+  static let directoryName = ArtifactMirrorContract.directoryName
+  static let sessionsDirectoryName = ArtifactMirrorContract.sessionsDirectoryName
+  static let manifestFileName = ArtifactMirrorContract.manifestFileName
+  static let supportedManifestVersion = ArtifactMirrorContract.supportedManifestVersion
 
   /** How long one immutable manifest snapshot may be reused before a reload. */
   static let snapshotCacheTTL: TimeInterval = 60

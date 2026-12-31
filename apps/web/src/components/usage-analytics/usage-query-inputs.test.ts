@@ -1,3 +1,5 @@
+import { MAX_USAGE_TABLE_LIMIT } from '@kilocode/app-shared/utils';
+
 import {
   AutoRoutingBreakdownInputSchema,
   AutoRoutingTableInputSchema,
@@ -252,7 +254,7 @@ describe('shared usage analytics limits and defaults', () => {
     expect(MAX_BREAKDOWN_LIMIT).toBe(100);
     expect(DEFAULT_BREAKDOWN_LIMIT).toBe(15);
     expect(MAX_TABLE_GROUP_BY).toBe(3);
-    expect(MAX_TABLE_LIMIT).toBe(10_000);
+    expect(MAX_TABLE_LIMIT).toBe(MAX_USAGE_TABLE_LIMIT);
     expect(DEFAULT_TABLE_LIMIT).toBe(1_000);
     expect(DEFAULT_DASHBOARD_BREAKDOWN_LIMITS).toEqual({
       feature: 20,
@@ -369,7 +371,7 @@ describe('usage table row limits', () => {
   it('bounds the initial table query to the initial display rows plus one truncation sentinel', () => {
     expect(USAGE_TABLE_INITIAL_ROWS).toBe(100);
     expect(USAGE_TABLE_DISPLAY_ROWS).toBe(500);
-    expect(USAGE_TABLE_EXPORT_ROWS).toBe(10_000);
+    expect(USAGE_TABLE_EXPORT_ROWS).toBe(MAX_USAGE_TABLE_LIMIT);
     expect(USAGE_BREAKDOWN_LIMITS.table).toBe(101);
 
     const inputs = personalUsageQueryInputs({

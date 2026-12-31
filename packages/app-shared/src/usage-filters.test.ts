@@ -10,6 +10,7 @@ import {
   usageFilterKeyFor,
   type UsageFilters,
 } from './usage-filters';
+import { MAX_USAGE_TABLE_LIMIT } from './utils';
 
 const ROUTER_DIMENSIONS = [
   'feature',
@@ -21,6 +22,12 @@ const ROUTER_DIMENSIONS = [
   'project',
   'user',
 ] as const;
+
+describe('usage table row limit', () => {
+  it('exposes the canonical 10_000 row cap to server and client consumers', () => {
+    expect(MAX_USAGE_TABLE_LIMIT).toBe(10_000);
+  });
+});
 
 describe('usage dimension filter fields', () => {
   it('maps every router dimension to its include and exclude filter keys', () => {

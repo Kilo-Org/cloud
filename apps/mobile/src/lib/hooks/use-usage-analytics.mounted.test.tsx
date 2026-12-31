@@ -1,6 +1,7 @@
 /* eslint-disable max-lines -- the window, coverage and dimension-filter contracts share one mounted hook suite */
 import { createElement } from 'react';
 import { onlineManager, type QueryClient, QueryClientProvider } from '@tanstack/react-query';
+import { MAX_USAGE_TABLE_LIMIT } from '@kilocode/app-shared/utils';
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 
 import { selectUsageErrorView } from '@/components/usage/usage-error-view';
@@ -611,7 +612,7 @@ describe('useUsageTable', () => {
       endDate: '2026-11-12T23:59:59.999Z',
       models: ['acme/model'],
       groupBy: ['model'],
-      limit: 10_000,
+      limit: MAX_USAGE_TABLE_LIMIT,
     });
   });
 
@@ -705,7 +706,7 @@ describe('useUsageTable', () => {
   });
 
   it('flags a table that reached the server row cap as possibly truncated', async () => {
-    state.tableRows = Array.from({ length: 10_000 }, (_, index) => ({ index }));
+    state.tableRows = Array.from({ length: MAX_USAGE_TABLE_LIMIT }, (_, index) => ({ index }));
     const holder = { current: undefined as unknown };
     const { unmount } = await renderWithProviders(
       createElement(TableProbe, {

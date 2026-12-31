@@ -1,6 +1,6 @@
 /* eslint-disable require-await -- the mocks settle without awaiting because they resolve immediately */
 import { QueryClient } from '@tanstack/react-query';
-import { createElement, Fragment, type ReactElement } from 'react';
+import { createElement, type ReactElement } from 'react';
 import { act, TestRenderer } from '@/test/renderer';
 import { beforeEach, describe, expect, it, vi } from 'vitest';
 
@@ -126,16 +126,11 @@ let renderer: TestRenderer.ReactTestRenderer | undefined = undefined;
  */
 async function mountSync(): Promise<Mounted> {
   vi.resetModules();
+  const { setAppLockStatus } = await import('@/lib/app-lock-state');
   const { SystemSearchIndexMount } = await import('@/lib/system-search-index-mount');
-  const { AppLockStatusPublisher } = await import('@/components/app-lock-status-publisher');
-  // The app root publishes the lock status before the signed-in shell's effects.
-  const tree = (): ReactElement =>
-    createElement(
-      Fragment,
-      null,
-      createElement(AppLockStatusPublisher),
-      createElement(SystemSearchIndexMount)
-    );
+  // The provider publishes the lock status before the signed-in shell's effects.
+  setAppLockStatus(unlock.status);
+  const tree = (): ReactElement => createElement(SystemSearchIndexMount);
   act(() => {
     renderer = TestRenderer.create(tree());
   });
@@ -152,6 +147,7 @@ async function mountSync(): Promise<Mounted> {
   return {
     update: async status => {
       unlock.status = status;
+      setAppLockStatus(status);
       await rerender();
     },
     setLock: async enabled => {

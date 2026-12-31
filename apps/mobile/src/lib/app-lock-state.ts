@@ -4,7 +4,8 @@
  * Two readers, neither a React component: the catalog publish checks the gate
  * immediately before it writes, and an externally requested agent start waits for
  * it. A module-level value is what lets them work without a render, and
- * `AppLockStatusPublisher` sets it from the app root. It carries no imports on
+ * `AppUnlockProvider` publishes every status transition through `setAppLockStatus`
+ * synchronously, before React's effects flush. It carries no imports on
  * purpose: the unlock provider is above everything, and every module it reached
  * would load the native bridge and the whole Expo runtime into the provider's own
  * tests.

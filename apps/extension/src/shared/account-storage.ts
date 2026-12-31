@@ -11,6 +11,11 @@ import { LOCAL_AGENT_SETTINGS_STORAGE_KEY } from './local-agents/settings';
 type MaybePromise<Value> = Promise<Value> | Value;
 type LocalStorageKey = `local:${string}`;
 
+export interface AccountStorageKeys {
+  getKeys(base: 'local'): MaybePromise<readonly string[]>;
+  removeItems(keys: LocalStorageKey[]): MaybePromise<void>;
+}
+
 export interface AccountStorageArea {
   snapshot(base: 'local'): MaybePromise<Record<string, unknown>>;
   removeItems(keys: LocalStorageKey[]): MaybePromise<void>;
@@ -60,10 +65,11 @@ export const QUARANTINED_STORAGE_PREFIX = 'local:kiloQuarantined:';
  * null, only non-exempt unkeyed keys are removed.
  */
 export const clearAccountStorage = async (
-  storageArea: AccountStorageArea,
+  storageArea: AccountStorageKeys,
   subject: string | null
 ): Promise<void> => {
-  const accountKeys = Object.keys(await storageArea.snapshot('local'))
+  const storedKeys = await storageArea.getKeys('local');
+  const accountKeys = storedKeys
     .map((key): LocalStorageKey => `local:${key}`)
     .filter(key => !DEVICE_OWNED_LOCAL_STORAGE_KEYS.has(key))
     .filter(key => !LIFECYCLE_LOCAL_STORAGE_KEYS.has(key))

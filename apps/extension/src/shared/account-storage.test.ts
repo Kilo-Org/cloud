@@ -12,17 +12,24 @@ import {
   migrateAccountStorage,
   quarantineAccountStorage,
 } from './account-storage';
-import type { AccountStorageArea } from './account-storage';
+import type { AccountStorageArea, AccountStorageKeys } from './account-storage';
 
-/* Mirrors WXT storage: `snapshot('local')` returns unprefixed keys, `removeItems` takes `local:` keys. */
+/* Mirrors WXT storage: key listings and snapshots use unprefixed keys, `removeItems` takes `local:` keys. */
 const createLocalStorage = (
   initial: Record<string, unknown>
-): { readonly local: Map<string, unknown>; readonly storage: AccountStorageArea } => {
+): {
+  readonly local: Map<string, unknown>;
+  readonly storage: AccountStorageArea & AccountStorageKeys;
+} => {
   const local = new Map(Object.entries(initial));
 
   return {
     local,
     storage: {
+      getKeys: base => {
+        expect(base).toBe('local');
+        return [...local.keys()];
+      },
       removeItems: keys => {
         for (const key of keys) {
           local.delete(key.slice('local:'.length));
@@ -40,6 +47,32 @@ const createLocalStorage = (
 };
 
 describe('account storage on sign-out', () => {
+  it('enumerates local keys without snapshotting stored values during cleanup', async () => {
+    let getKeysCalls = 0;
+    const getKeys = (base: 'local'): readonly string[] => {
+      getKeysCalls += 1;
+      expect(base).toBe('local');
+      return [
+        'kiloAgentConversations',
+        'kiloAgentDrafts:user-1',
+        'kiloAgentDrafts:user-2',
+        'kiloLocalAgentSettings',
+      ];
+    };
+    const removed: string[] = [];
+    const storage: AccountStorageKeys = {
+      getKeys,
+      removeItems: keys => {
+        removed.push(...keys);
+      },
+    };
+
+    await clearAccountStorage(storage, 'user-1');
+
+    expect(getKeysCalls).toBe(1);
+    expect(removed).toStrictEqual(['local:kiloAgentConversations', 'local:kiloAgentDrafts:user-1']);
+  });
+
   it('keeps quarantined legacy stores through a later cleanup', async () => {
     const { local, storage } = createLocalStorage({
       kiloAgentConversations: { conversations: [] },

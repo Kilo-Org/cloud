@@ -27,6 +27,14 @@ import {
   isFixedMessageEvent,
   projectAllowlistedDiagnosticEvent,
 } from '@/lib/telemetry/allowlisted-diagnostic-event';
+import {
+  DEVICE_CHECK_DOMAIN,
+  DEVICE_CHECK_ERROR_CODES,
+  deviceCheckCodeFor,
+  EXPO_APP_INTEGRITY_DOMAIN,
+  EXPO_APP_INTEGRITY_UNKNOWN_CODE,
+  readIntegrityErrorCode,
+} from '@/lib/telemetry/app-integrity-errors';
 import { addTelemetryBreadcrumb, captureTelemetry } from '@/lib/telemetry/error-sink';
 
 /** Fixed message: the projection's discriminator, so it is never templated. */
@@ -38,48 +46,13 @@ const NATIVE_STEPS = ['generateKey', 'attestKey', 'generateAssertion'] as const;
 /** A failed native proof step. The token POST (`post`) is a JS transport step. */
 type AppAttestNativeStep = (typeof NATIVE_STEPS)[number];
 
-/** The exported `DCErrorDomain` symbol name. */
-const DEVICE_CHECK_DOMAIN = 'DCErrorDomain';
-/** Expo's fallback for a `DCError` case it does not name, and for a non-`DCError`. */
-const EXPO_DOMAIN = 'expo_app_integrity';
 /** This app's token POST transport, which never reaches DeviceCheck. */
 const JS_TRANSPORT_DOMAIN = 'js_transport';
-
-const EXPO_UNKNOWN_CODE = 'ERR_APP_INTEGRITY_UNKNOWN';
 
 /** The one transport outcome each `post` code names. */
 const POST_FAILURES = ['timeout', 'network'] as const;
 
 type AppAttestPostFailure = (typeof POST_FAILURES)[number];
-
-/**
- * The `DCError.code` value behind one Expo integrity code, or `undefined` when
- * the code names no `DCError`.
- */
-function deviceCheckCodeFor(integrityCode: string): number | undefined {
-  switch (integrityCode) {
-    case 'ERR_APP_INTEGRITY_SYSTEM_FAILURE': {
-      return 0;
-    }
-    case 'ERR_APP_INTEGRITY_FEATURE_UNSUPPORTED': {
-      return 1;
-    }
-    case 'ERR_APP_INTEGRITY_INVALID_INPUT': {
-      return 2;
-    }
-    case 'ERR_APP_INTEGRITY_INVALID_KEY': {
-      return 3;
-    }
-    case 'ERR_APP_INTEGRITY_SERVER_UNAVAILABLE': {
-      return 4;
-    }
-    default: {
-      return undefined;
-    }
-  }
-}
-
-const integrityErrorSchema = z.object({ code: z.string() });
 
 type NativeAttestTags =
   | { 'app_attest.step': AppAttestNativeStep }
@@ -90,14 +63,13 @@ type NativeAttestTags =
     }
   | {
       'app_attest.step': AppAttestNativeStep;
-      'app_attest.error_domain': typeof EXPO_DOMAIN;
-      'app_attest.error_code': typeof EXPO_UNKNOWN_CODE;
+      'app_attest.error_domain': typeof EXPO_APP_INTEGRITY_DOMAIN;
+      'app_attest.error_code': typeof EXPO_APP_INTEGRITY_UNKNOWN_CODE;
     };
 
 /** The producer tags for one native rejection. */
 function nativeTags(step: AppAttestNativeStep, error: unknown): NativeAttestTags {
-  const parsed = integrityErrorSchema.safeParse(error);
-  const code = parsed.success ? parsed.data.code : undefined;
+  const code = readIntegrityErrorCode(error);
   const deviceCheckCode = code === undefined ? undefined : deviceCheckCodeFor(code);
   if (deviceCheckCode !== undefined) {
     return {
@@ -106,11 +78,11 @@ function nativeTags(step: AppAttestNativeStep, error: unknown): NativeAttestTags
       'app_attest.error_code': deviceCheckCode,
     };
   }
-  if (code === EXPO_UNKNOWN_CODE) {
+  if (code === EXPO_APP_INTEGRITY_UNKNOWN_CODE) {
     return {
       'app_attest.step': step,
-      'app_attest.error_domain': EXPO_DOMAIN,
-      'app_attest.error_code': EXPO_UNKNOWN_CODE,
+      'app_attest.error_domain': EXPO_APP_INTEGRITY_DOMAIN,
+      'app_attest.error_code': EXPO_APP_INTEGRITY_UNKNOWN_CODE,
     };
   }
   // A rejection that named no known code is reported by step alone rather than
@@ -119,14 +91,13 @@ function nativeTags(step: AppAttestNativeStep, error: unknown): NativeAttestTags
 }
 
 /** `DCError` code 4: Apple transiently cannot serve App Attest. */
-const SERVER_UNAVAILABLE_DEVICE_CHECK_CODE = 4;
+const SERVER_UNAVAILABLE_DEVICE_CHECK_CODE =
+  DEVICE_CHECK_ERROR_CODES.ERR_APP_INTEGRITY_SERVER_UNAVAILABLE;
 
 /** True when a native rejection is Apple's transient server unavailability. */
 function isServerUnavailable(error: unknown): boolean {
-  const parsed = integrityErrorSchema.safeParse(error);
-  return (
-    parsed.success && deviceCheckCodeFor(parsed.data.code) === SERVER_UNAVAILABLE_DEVICE_CHECK_CODE
-  );
+  const code = readIntegrityErrorCode(error);
+  return code !== undefined && deviceCheckCodeFor(code) === SERVER_UNAVAILABLE_DEVICE_CHECK_CODE;
 }
 
 /**
@@ -194,8 +165,8 @@ const appAttestTagsSchema = z.union([
   }),
   z.object({
     'app_attest.step': z.enum(NATIVE_STEPS),
-    'app_attest.error_domain': z.literal(EXPO_DOMAIN),
-    'app_attest.error_code': z.literal(EXPO_UNKNOWN_CODE),
+    'app_attest.error_domain': z.literal(EXPO_APP_INTEGRITY_DOMAIN),
+    'app_attest.error_code': z.literal(EXPO_APP_INTEGRITY_UNKNOWN_CODE),
   }),
   z.object({
     'app_attest.step': z.enum(NATIVE_STEPS),

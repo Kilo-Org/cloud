@@ -2,7 +2,6 @@ import * as AppIntegrity from '@expo/app-integrity';
 import { CryptoDigestAlgorithm, CryptoEncoding, digestStringAsync } from 'expo-crypto';
 import * as SecureStore from '@/lib/auth/secure-store';
 import { Platform } from 'react-native';
-import * as z from 'zod';
 import {
   ADMISSION_REQUIRED,
   AdmissionChallengeResponseSchema,
@@ -17,6 +16,12 @@ import {
   PLAY_INTEGRITY_PROJECT_NUMBER,
 } from '@/lib/config';
 import { ATTEST_KEY_ID_KEY } from '@/lib/storage-keys';
+import {
+  APP_ATTEST_INVALID_INPUT_CODE,
+  APP_ATTEST_INVALID_KEY_CODE,
+  isIntegrityErrorCode,
+  PLAY_INTEGRITY_PROVIDER_INVALID_CODE,
+} from '@/lib/telemetry/app-integrity-errors';
 import {
   recordAppAttestRecoveryBreadcrumb,
   reportAppAttestFailure,
@@ -103,18 +108,6 @@ async function requestChallenge(): Promise<{ challenge: string }> {
   }
 }
 
-const invalidKeyErrorSchema = z.object({ code: z.literal('ERR_APP_INTEGRITY_INVALID_KEY') });
-
-function isInvalidKeyError(error: unknown): boolean {
-  return invalidKeyErrorSchema.safeParse(error).success;
-}
-
-const invalidInputErrorSchema = z.object({ code: z.literal('ERR_APP_INTEGRITY_INVALID_INPUT') });
-
-function isInvalidInputError(error: unknown): boolean {
-  return invalidInputErrorSchema.safeParse(error).success;
-}
-
 /**
  * Run one native App Attest call, reporting a genuine rejection before it
  * propagates. The rejection is unchanged for the caller.
@@ -163,7 +156,10 @@ async function getAppleAdmission(challenge: string): Promise<AdmissionPayload> {
         keyId: storedKeyId,
       };
     } catch (error) {
-      if (!isInvalidKeyError(error) && !isInvalidInputError(error)) {
+      if (
+        !isIntegrityErrorCode(error, APP_ATTEST_INVALID_KEY_CODE) &&
+        !isIntegrityErrorCode(error, APP_ATTEST_INVALID_INPUT_CODE)
+      ) {
         reportAppAttestFailure('generateAssertion', error);
         throw error;
       }
@@ -199,10 +195,6 @@ export async function persistAttestKey(keyId: string): Promise<void> {
 // promise so concurrent sign-in attempts share one preparation, and drop it on
 // failure so the next attempt retries instead of awaiting a rejected promise.
 let integrityProvider: Promise<void> | undefined = undefined;
-
-const PROVIDER_INVALID_CODE = 'ERR_APP_INTEGRITY_PROVIDER_INVALID';
-
-const providerInvalidErrorSchema = z.object({ code: z.literal(PROVIDER_INVALID_CODE) });
 
 /** Prepare the shared Play Integrity provider once and report a prepare failure once per attempt. */
 async function prepareIntegrityProvider(projectNumber: string): Promise<void> {
@@ -242,7 +234,7 @@ async function requestIntegrityToken(
   try {
     return await AppIntegrity.requestIntegrityCheckAsync(requestHash);
   } catch (error) {
-    const isProviderInvalid = providerInvalidErrorSchema.safeParse(error).success;
+    const isProviderInvalid = isIntegrityErrorCode(error, PLAY_INTEGRITY_PROVIDER_INVALID_CODE);
     if (isProviderInvalid && integrityProvider === provider) {
       integrityProvider = undefined;
     }
@@ -269,7 +261,7 @@ async function requestIntegrityTokenWithReplacement(
   try {
     return await requestIntegrityToken(projectNumber, requestHash, true);
   } catch (error) {
-    if (!providerInvalidErrorSchema.safeParse(error).success) {
+    if (!isIntegrityErrorCode(error, PLAY_INTEGRITY_PROVIDER_INVALID_CODE)) {
       throw error;
     }
   }

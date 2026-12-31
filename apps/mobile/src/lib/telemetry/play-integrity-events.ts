@@ -23,6 +23,12 @@ import {
   isFixedMessageEvent,
   projectAllowlistedDiagnosticEvent,
 } from '@/lib/telemetry/allowlisted-diagnostic-event';
+import {
+  EXPO_APP_INTEGRITY_DOMAIN,
+  EXPO_APP_INTEGRITY_UNKNOWN_CODE,
+  PLAY_INTEGRITY_PROVIDER_INVALID_CODE,
+  readIntegrityErrorCode,
+} from '@/lib/telemetry/app-integrity-errors';
 import { addTelemetryBreadcrumb, captureTelemetry } from '@/lib/telemetry/error-sink';
 
 /** Fixed message: the projection's discriminator, so it is never templated. */
@@ -33,9 +39,6 @@ const NATIVE_STEPS = ['prepareProvider', 'requestIntegrityCheck'] as const;
 
 /** A failed native Play Integrity step. */
 type PlayIntegrityNativeStep = (typeof NATIVE_STEPS)[number];
-
-/** The Expo module domain for pinned Android `StandardIntegrityErrorCode` mappings. */
-const EXPO_DOMAIN = 'expo_app_integrity';
 
 /** Every Android Play Integrity error code emitted by pinned `@expo/app-integrity`. */
 const PLAY_INTEGRITY_ERROR_CODES = [
@@ -55,11 +58,11 @@ const PLAY_INTEGRITY_ERROR_CODES = [
   'ERR_APP_INTEGRITY_PLAY_SERVICES_OUTDATED',
   'ERR_APP_INTEGRITY_PLAY_STORE_NOT_FOUND',
   'ERR_APP_INTEGRITY_PLAY_STORE_OUTDATED',
-  'ERR_APP_INTEGRITY_PROVIDER_INVALID',
+  PLAY_INTEGRITY_PROVIDER_INVALID_CODE,
   'ERR_APP_INTEGRITY_PROVIDER_NOT_PREPARED',
   'ERR_APP_INTEGRITY_REQUEST_HASH_TOO_LONG',
   'ERR_APP_INTEGRITY_TOO_MANY_REQUESTS',
-  'ERR_APP_INTEGRITY_UNKNOWN',
+  EXPO_APP_INTEGRITY_UNKNOWN_CODE,
 ] as const;
 
 type PlayIntegrityErrorCode = (typeof PLAY_INTEGRITY_ERROR_CODES)[number];
@@ -84,20 +87,18 @@ const PLAY_INTEGRITY_LEVELS = {
   ERR_APP_INTEGRITY_PLAY_SERVICES_OUTDATED: 'error',
   ERR_APP_INTEGRITY_PLAY_STORE_NOT_FOUND: 'error',
   ERR_APP_INTEGRITY_PLAY_STORE_OUTDATED: 'error',
-  ERR_APP_INTEGRITY_PROVIDER_INVALID: 'error',
+  [PLAY_INTEGRITY_PROVIDER_INVALID_CODE]: 'error',
   ERR_APP_INTEGRITY_PROVIDER_NOT_PREPARED: 'error',
   ERR_APP_INTEGRITY_REQUEST_HASH_TOO_LONG: 'error',
   ERR_APP_INTEGRITY_TOO_MANY_REQUESTS: 'warning',
-  ERR_APP_INTEGRITY_UNKNOWN: 'error',
+  [EXPO_APP_INTEGRITY_UNKNOWN_CODE]: 'error',
 } as const satisfies Record<PlayIntegrityErrorCode, 'warning' | 'error'>;
-
-const integrityErrorSchema = z.object({ code: z.string() });
 
 type PlayIntegrityTags =
   | { 'play_integrity.step': PlayIntegrityNativeStep }
   | {
       'play_integrity.step': PlayIntegrityNativeStep;
-      'play_integrity.error_domain': typeof EXPO_DOMAIN;
+      'play_integrity.error_domain': typeof EXPO_APP_INTEGRITY_DOMAIN;
       'play_integrity.error_code': PlayIntegrityErrorCode;
     };
 
@@ -110,11 +111,11 @@ const PLAY_INTEGRITY_UNAVAILABLE_CODES: ReadonlySet<PlayIntegrityErrorCode> = ne
 ]);
 
 function recognizedErrorCode(error: unknown): PlayIntegrityErrorCode | undefined {
-  const parsed = integrityErrorSchema.safeParse(error);
-  if (!parsed.success) {
+  const code = readIntegrityErrorCode(error);
+  if (code === undefined) {
     return undefined;
   }
-  const recognized = playIntegrityErrorCodeSchema.safeParse(parsed.data.code);
+  const recognized = playIntegrityErrorCodeSchema.safeParse(code);
   return recognized.success ? recognized.data : undefined;
 }
 
@@ -134,7 +135,7 @@ function nativeTags(step: PlayIntegrityNativeStep, error: unknown): PlayIntegrit
   if (code !== undefined) {
     return {
       'play_integrity.step': step,
-      'play_integrity.error_domain': EXPO_DOMAIN,
+      'play_integrity.error_domain': EXPO_APP_INTEGRITY_DOMAIN,
       'play_integrity.error_code': code,
     };
   }
@@ -182,7 +183,7 @@ export function reportPlayIntegrityFailure(step: PlayIntegrityNativeStep, error:
 const playIntegrityTagsSchema = z.union([
   z.object({
     'play_integrity.step': z.enum(NATIVE_STEPS),
-    'play_integrity.error_domain': z.literal(EXPO_DOMAIN),
+    'play_integrity.error_domain': z.literal(EXPO_APP_INTEGRITY_DOMAIN),
     'play_integrity.error_code': playIntegrityErrorCodeSchema,
   }),
   z.object({

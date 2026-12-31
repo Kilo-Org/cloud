@@ -1,5 +1,3 @@
-import { stripAnsi } from '@/lib/stripAnsi';
-
 const CACHE_TTL_MS = 60_000;
 const MAX_EXACT_CACHE_ENTRIES = 100;
 const MAX_EXACT_CACHE_CHARS = 512 * 1024;
@@ -24,6 +22,11 @@ let exactCacheChars = 0;
 const prefixCache = new Map<string, PrefixCacheEntry>();
 let prefixCacheChars = 0;
 
+export function stripAnsi(raw: string): string {
+  // eslint-disable-next-line no-control-regex
+  return raw.replaceAll(/\u001B\[[0-?]*[ -/]*[@-~]/g, '');
+}
+
 export function clearNormalizeTerminalOutputCache(): void {
   exactCache.clear();
   exactCacheChars = 0;
@@ -33,14 +36,18 @@ export function clearNormalizeTerminalOutputCache(): void {
 
 function deleteExact(key: string): void {
   const entry = exactCache.get(key);
-  if (!entry) return;
+  if (!entry) {
+    return;
+  }
   exactCache.delete(key);
   exactCacheChars -= entry.chars;
 }
 
 function getExactCacheEntry(output: string, now: number): string | undefined {
   const entry = exactCache.get(output);
-  if (!entry) return undefined;
+  if (!entry) {
+    return undefined;
+  }
   if (entry.expiresAt <= now) {
     deleteExact(output);
     return undefined;
@@ -52,20 +59,26 @@ function getExactCacheEntry(output: string, now: number): string | undefined {
 
 function setExactCacheEntry(output: string, value: string, now: number): void {
   const chars = output.length + value.length;
-  if (chars > MAX_EXACT_CACHE_CHARS) return;
+  if (chars > MAX_EXACT_CACHE_CHARS) {
+    return;
+  }
   deleteExact(output);
   exactCache.set(output, { value, chars, expiresAt: now + CACHE_TTL_MS });
   exactCacheChars += chars;
   while (exactCacheChars > MAX_EXACT_CACHE_CHARS || exactCache.size > MAX_EXACT_CACHE_ENTRIES) {
     const oldestKey = exactCache.keys().next().value;
-    if (oldestKey === undefined) break;
+    if (oldestKey === undefined) {
+      break;
+    }
     deleteExact(oldestKey);
   }
 }
 
 function deletePrefix(raw: string): void {
   const entry = prefixCache.get(raw);
-  if (!entry) return;
+  if (!entry) {
+    return;
+  }
   prefixCache.delete(raw);
   prefixCacheChars -= entry.chars;
 }
@@ -76,29 +89,35 @@ function setPrefixCacheEntry(
   now: number
 ): PrefixCacheEntry | undefined {
   const chars = raw.length + normalized.length;
-  if (chars > MAX_PREFIX_CACHE_CHARS) return undefined;
+  if (chars > MAX_PREFIX_CACHE_CHARS) {
+    return undefined;
+  }
   deletePrefix(raw);
   const entry: PrefixCacheEntry = { raw, normalized, chars, expiresAt: now + CACHE_TTL_MS };
   prefixCache.set(raw, entry);
   prefixCacheChars += chars;
   while (prefixCacheChars > MAX_PREFIX_CACHE_CHARS || prefixCache.size > MAX_PREFIX_CACHE_ENTRIES) {
     const oldestKey = prefixCache.keys().next().value;
-    if (oldestKey === undefined) break;
+    if (oldestKey === undefined) {
+      break;
+    }
     deletePrefix(oldestKey);
   }
   return entry;
 }
 
 function findPrefixCacheEntry(output: string, now: number): PrefixCacheEntry | undefined {
-  let best: PrefixCacheEntry | undefined;
+  let best: PrefixCacheEntry | undefined = undefined;
   for (const [raw, entry] of prefixCache) {
     if (entry.expiresAt <= now) {
       prefixCache.delete(raw);
       prefixCacheChars -= entry.chars;
-      continue;
-    }
-    if (output.length >= raw.length && output.startsWith(raw)) {
-      if (!best || raw.length > best.raw.length) best = entry;
+    } else if (
+      output.length >= raw.length &&
+      output.startsWith(raw) &&
+      (!best || raw.length > best.raw.length)
+    ) {
+      best = entry;
     }
   }
   return best;
@@ -110,7 +129,7 @@ function normalizeCrLines(text: string): string {
   let lineStart = 0;
   let nextCr = text.indexOf('\r');
 
-  while (true) {
+  for (;;) {
     if (nextCr !== -1 && nextCr < lineStart) {
       nextCr = text.indexOf('\r', lineStart);
     }
@@ -118,8 +137,8 @@ function normalizeCrLines(text: string): string {
     const newline = text.indexOf('\n', lineStart);
     const lineEnd = newline === -1 ? length : newline;
     let effectiveEnd = lineEnd;
-    if (newline !== -1 && effectiveEnd > lineStart && text.charCodeAt(effectiveEnd - 1) === 13) {
-      effectiveEnd--;
+    if (newline !== -1 && effectiveEnd > lineStart && text.codePointAt(effectiveEnd - 1) === 13) {
+      effectiveEnd -= 1;
     }
 
     if (nextCr === -1 || nextCr >= effectiveEnd) {
@@ -135,12 +154,16 @@ function normalizeCrLines(text: string): string {
           parts.push(text.slice(frameStart, frameEnd));
           break;
         }
-        if (previousCr < lineStart) break;
+        if (previousCr < lineStart) {
+          break;
+        }
         frameEnd = previousCr;
       }
     }
 
-    if (newline === -1) break;
+    if (newline === -1) {
+      break;
+    }
     parts.push('\n');
     lineStart = newline + 1;
   }
@@ -149,28 +172,38 @@ function normalizeCrLines(text: string): string {
 }
 
 function normalizeUncached(output: string): string {
-  if (output.length === 0) return '';
+  if (output.length === 0) {
+    return '';
+  }
   let text = output;
-  if (text.indexOf('\x1b') !== -1) {
+  if (text.includes('\u001B')) {
     text = stripAnsi(text);
   }
-  if (text.indexOf('\r') === -1) return text;
+  if (!text.includes('\r')) {
+    return text;
+  }
   return normalizeCrLines(text);
 }
 
 export function normalizeTerminalOutput(output: string): string {
-  if (output.length === 0) return '';
+  if (output.length === 0) {
+    return '';
+  }
 
-  const hasEsc = output.indexOf('\x1b') !== -1;
-  const hasCr = output.indexOf('\r') !== -1;
-  if (!hasEsc && !hasCr) return output;
+  const hasEsc = output.includes('\u001B');
+  const hasCr = output.includes('\r');
+  if (!hasEsc && !hasCr) {
+    return output;
+  }
 
   const now = Date.now();
   const cached = getExactCacheEntry(output, now);
-  if (cached !== undefined) return cached;
+  if (cached !== undefined) {
+    return cached;
+  }
 
   const tip = findPrefixCacheEntry(output, now);
-  let result: string;
+  let result = '';
   if (tip) {
     const tail = output.slice(tip.raw.length);
     if (tail.length === 0) {

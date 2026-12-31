@@ -2,7 +2,7 @@ import { Fragment } from 'react';
 import { AlarmClock } from 'lucide-react';
 import { ToolCardShell } from './ToolCardShell';
 import { ToolCodeBlock } from './ToolOutput';
-import { normalizeTerminalOutput } from './normalize-terminal-output';
+import { normalizeTerminalOutput } from '@kilocode/app-shared/text';
 import { isWakeupListInput, scheduledTaskTitle } from './scheduled-task-title';
 import type { ToolPart } from './types';
 

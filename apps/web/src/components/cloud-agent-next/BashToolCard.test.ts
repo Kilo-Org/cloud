@@ -2,7 +2,7 @@ import { createRequire } from 'node:module';
 import React, { act, createElement } from 'react';
 import { createRoot, type Root } from 'react-dom/client';
 import type { BashToolCard as BashToolCardComponent } from './BashToolCard';
-import { normalizeTerminalOutput as normalizeTerminalOutputImpl } from './normalize-terminal-output';
+import { normalizeTerminalOutput as normalizeTerminalOutputImpl } from '@kilocode/app-shared/text';
 import type { ToolPart, ToolState } from './types';
 
 jest.mock('react-markdown', () =>
@@ -11,8 +11,8 @@ jest.mock('react-markdown', () =>
 jest.mock('remark-gfm', () =>
   process.getBuiltinModule('module').createRequire(__filename)('remark-gfm')
 );
-jest.mock('./normalize-terminal-output', () => {
-  const actual = jest.requireActual('./normalize-terminal-output');
+jest.mock('@kilocode/app-shared/text', () => {
+  const actual = jest.requireActual('@kilocode/app-shared/text');
   return {
     ...actual,
     normalizeTerminalOutput: jest.fn(actual.normalizeTerminalOutput),

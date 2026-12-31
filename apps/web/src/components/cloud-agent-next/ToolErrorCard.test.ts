@@ -3,15 +3,15 @@ import { createRequire } from 'node:module';
 import React, { act, createElement } from 'react';
 import { createRoot, type Root } from 'react-dom/client';
 import type { ToolErrorCard as ToolErrorCardComponent } from './ToolErrorCard';
-import type { normalizeTerminalOutput as NormalizeTerminalOutput } from './normalize-terminal-output';
+import type { normalizeTerminalOutput as NormalizeTerminalOutput } from '@kilocode/app-shared/text';
 
 (globalThis as typeof globalThis & { React: typeof React }).React = React;
 
 const mockNormalize = jest.fn((input: string) => input);
 type NormalizeModule = { normalizeTerminalOutput: typeof NormalizeTerminalOutput };
 
-jest.mock('./normalize-terminal-output', () => {
-  const actual = jest.requireActual<NormalizeModule>('./normalize-terminal-output');
+jest.mock('@kilocode/app-shared/text', () => {
+  const actual = jest.requireActual<NormalizeModule>('@kilocode/app-shared/text');
   return {
     normalizeTerminalOutput: (input: string) =>
       mockNormalize(actual.normalizeTerminalOutput(input)),

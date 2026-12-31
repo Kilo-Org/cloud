@@ -1,5 +1,11 @@
 import { isBlankFiller, isUnpairedSurrogate } from './blank-code-points';
 
+export {
+  clearNormalizeTerminalOutputCache,
+  normalizeTerminalOutput,
+  stripAnsi,
+} from './terminal-output';
+
 /**
  * A code point a reader can see. A separator, a control, a zero-width or
  * direction mark, a combining mark, or an unpaired surrogate draws nothing on

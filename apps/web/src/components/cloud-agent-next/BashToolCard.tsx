@@ -8,7 +8,7 @@ import { Terminal } from 'lucide-react';
 import type { ToolPart, ToolState } from './types';
 import { ToolCardShell } from './ToolCardShell';
 import { ToolCodeBlock } from './ToolOutput';
-import { normalizeTerminalOutput } from './normalize-terminal-output';
+import { normalizeTerminalOutput } from '@kilocode/app-shared/text';
 
 type BashToolCardProps = {
   toolPart: ToolPart;

@@ -3,7 +3,7 @@
 import { useMemo } from 'react';
 import { AlertCircle } from 'lucide-react';
 import { Alert, AlertDescription, AlertTitle } from '@/components/ui/alert';
-import { normalizeTerminalOutput } from './normalize-terminal-output';
+import { normalizeTerminalOutput } from '@kilocode/app-shared/text';
 
 type ToolErrorCardProps = {
   toolName: string;

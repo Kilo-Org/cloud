@@ -5,11 +5,22 @@ import { parseHTML } from 'linkedom';
 import type { ModelDetailsDialog as ModelDetailsDialogComponent } from './ModelDetailsDialog';
 import type { ProviderOffering } from './providersAndModels.types';
 
+type DialogContentMockProps = {
+  children?: ReactNode;
+  onOpenAutoFocus?: (event: unknown) => void;
+  onCloseAutoFocus?: (event: unknown) => void;
+};
+
+let mockDialogContentProps: DialogContentMockProps | null = null;
+
 jest.mock('@/components/ui/dialog', () => {
   const renderChildren = ({ children }: { children: ReactNode }) => children;
   return {
     Dialog: renderChildren,
-    DialogContent: renderChildren,
+    DialogContent: (props: DialogContentMockProps) => {
+      mockDialogContentProps = props;
+      return props.children;
+    },
     DialogDescription: 'p',
     DialogHeader: renderChildren,
     DialogTitle: 'h2',
@@ -64,6 +75,117 @@ function makeOffering(providerSlug: string, providerDisplayName: string): Provid
     inferenceRegions: [],
   };
 }
+
+type FakeFocusableElement = {
+  isConnected: boolean;
+  focus: jest.Mock;
+};
+
+function createCloseEvent() {
+  const event = {
+    defaultPrevented: false,
+    preventDefault: jest.fn(),
+  };
+  event.preventDefault.mockImplementation(() => {
+    event.defaultPrevented = true;
+  });
+  return event;
+}
+
+function withFocusEnvironment(run: (trigger: FakeFocusableElement) => void) {
+  const previousDocument = Object.getOwnPropertyDescriptor(globalThis, 'document');
+  const previousHTMLElement = Object.getOwnPropertyDescriptor(globalThis, 'HTMLElement');
+  class FakeHTMLElement implements FakeFocusableElement {
+    isConnected = true;
+    focus = jest.fn();
+  }
+  const trigger = new FakeHTMLElement();
+  const documentStub = { activeElement: null as unknown };
+  Object.defineProperty(globalThis, 'HTMLElement', {
+    configurable: true,
+    writable: true,
+    value: FakeHTMLElement,
+  });
+  Object.defineProperty(globalThis, 'document', {
+    configurable: true,
+    writable: true,
+    value: documentStub,
+  });
+  try {
+    documentStub.activeElement = trigger;
+    run(trigger);
+  } finally {
+    if (previousDocument) Object.defineProperty(globalThis, 'document', previousDocument);
+    else Reflect.deleteProperty(globalThis, 'document');
+    if (previousHTMLElement) Object.defineProperty(globalThis, 'HTMLElement', previousHTMLElement);
+    else Reflect.deleteProperty(globalThis, 'HTMLElement');
+  }
+}
+
+function renderDialog(
+  onCloseAutoFocus?: React.ComponentProps<typeof ModelDetailsDialog>['onCloseAutoFocus']
+) {
+  return renderToStaticMarkup(
+    <ModelDetailsDialog
+      showGatewayAvailability={false}
+      dataRegion={null}
+      open={true}
+      canEdit={false}
+      infoModel={null}
+      infoBaseModel={null}
+      offerings={[]}
+      allowedModelIds={new Set()}
+      enabledProviderSlugs={new Set()}
+      onToggleModelAllowed={() => {}}
+      onToggleProviderEnabled={() => {}}
+      onClose={() => {}}
+      onCloseAutoFocus={onCloseAutoFocus}
+    />
+  );
+}
+
+describe('ModelDetailsDialog focus restoration', () => {
+  it('restores focus to the invoking element when closed', () => {
+    withFocusEnvironment(trigger => {
+      renderDialog();
+      mockDialogContentProps?.onOpenAutoFocus?.({});
+      const event = createCloseEvent();
+
+      mockDialogContentProps?.onCloseAutoFocus?.(event);
+
+      expect(event.preventDefault).toHaveBeenCalledTimes(1);
+      expect(trigger.focus).toHaveBeenCalledTimes(1);
+    });
+  });
+
+  it('skips focusing when the invoking element is disconnected', () => {
+    withFocusEnvironment(trigger => {
+      renderDialog();
+      mockDialogContentProps?.onOpenAutoFocus?.({});
+      trigger.isConnected = false;
+      const event = createCloseEvent();
+
+      mockDialogContentProps?.onCloseAutoFocus?.(event);
+
+      expect(event.preventDefault).not.toHaveBeenCalled();
+      expect(trigger.focus).not.toHaveBeenCalled();
+    });
+  });
+
+  it('forwards a caller-provided onCloseAutoFocus handler', () => {
+    withFocusEnvironment(trigger => {
+      const onCloseAutoFocus = jest.fn();
+      renderDialog(onCloseAutoFocus);
+      mockDialogContentProps?.onOpenAutoFocus?.({});
+      const event = createCloseEvent();
+
+      mockDialogContentProps?.onCloseAutoFocus?.(event);
+
+      expect(onCloseAutoFocus).toHaveBeenCalledWith(event);
+      expect(trigger.focus).toHaveBeenCalledTimes(1);
+    });
+  });
+});
 
 describe('ModelDetailsDialog provider checkboxes', () => {
   it('gives each provider checkbox an accessible name identifying its provider', () => {

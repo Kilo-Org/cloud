@@ -1,6 +1,6 @@
 'use client';
 
-import { useState } from 'react';
+import { useRef, useState } from 'react';
 import { Card, CardContent, CardDescription, CardHeader, CardTitle } from '@/components/ui/card';
 import { LoadingCard } from '@/components/LoadingCard';
 import { ErrorCard } from '@/components/ErrorCard';
@@ -29,6 +29,7 @@ export function OrganizationProvidersAndModelsConfigurationCard({
 }: OrganizationProvidersAndModelsConfigurationCardProps) {
   const [isDefaultModelDialogOpen, setIsDefaultModelDialogOpen] = useState(false);
   const [isAvailableModelsDialogOpen, setIsAvailableModelsDialogOpen] = useState(false);
+  const availableModelsTriggerRef = useRef<HTMLElement | null>(null);
   const organization = useOrganizationWithMembers(organizationId);
   const organizationData = organization.data;
   const summary = useOrganizationProvidersAndModelsSummary(organizationId);
@@ -91,7 +92,10 @@ export function OrganizationProvidersAndModelsConfigurationCard({
               ? 'Could not load providers. '
               : `${providerCount} ${providerCount === 1 ? 'provider' : 'providers'} and `}
             <button
-              onClick={() => setIsAvailableModelsDialogOpen(true)}
+              onClick={event => {
+                availableModelsTriggerRef.current = event.currentTarget;
+                setIsAvailableModelsDialogOpen(true);
+              }}
               className="cursor-pointer text-primary underline hover:text-primary-hover"
             >
               {modelCount} {modelCount === 1 ? 'model' : 'models'}
@@ -133,6 +137,13 @@ export function OrganizationProvidersAndModelsConfigurationCard({
       <AvailableModelsDialog
         open={isAvailableModelsDialogOpen}
         onOpenChange={setIsAvailableModelsDialogOpen}
+        onCloseAutoFocus={event => {
+          const trigger = availableModelsTriggerRef.current;
+          availableModelsTriggerRef.current = null;
+          if (!trigger?.isConnected) return;
+          event.preventDefault();
+          trigger.focus();
+        }}
         organizationId={organizationId}
       />
     </Card>

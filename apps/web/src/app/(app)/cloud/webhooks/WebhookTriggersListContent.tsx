@@ -1,6 +1,6 @@
 'use client';
 
-import { useState, useCallback, useMemo } from 'react';
+import { useState, useCallback, useMemo, useRef } from 'react';
 import { toast } from 'sonner';
 import { getWebhookRoutes } from '@/lib/webhook-routes';
 import {
@@ -30,6 +30,7 @@ export function WebhookTriggersListContent({ organizationId }: WebhookTriggersLi
   const [copiedTriggerId, setCopiedTriggerId] = useState<string | null>(null);
   const [deleteTarget, setDeleteTarget] = useState<DeleteTarget | null>(null);
   const [invokeTargetId, setInvokeTargetId] = useState<string | null>(null);
+  const deleteTriggerRef = useRef<HTMLElement | null>(null);
 
   // Routes
   const routes = getWebhookRoutes(organizationId);
@@ -78,6 +79,8 @@ export function WebhookTriggersListContent({ organizationId }: WebhookTriggersLi
 
   // Open delete confirmation dialog
   const handleDeleteClick = useCallback((triggerId: string, githubRepo: string) => {
+    const activeElement = document.activeElement;
+    deleteTriggerRef.current = activeElement instanceof HTMLElement ? activeElement : null;
     setDeleteTarget({ triggerId, githubRepo });
   }, []);
 
@@ -168,6 +171,13 @@ export function WebhookTriggersListContent({ organizationId }: WebhookTriggersLi
         open={!!deleteTarget}
         trigger={deleteTarget}
         onClose={() => setDeleteTarget(null)}
+        onCloseAutoFocus={event => {
+          const trigger = deleteTriggerRef.current;
+          deleteTriggerRef.current = null;
+          if (!trigger?.isConnected) return;
+          event.preventDefault();
+          trigger.focus();
+        }}
         onConfirm={handleConfirmDelete}
         isDeleting={isDeleting}
       />

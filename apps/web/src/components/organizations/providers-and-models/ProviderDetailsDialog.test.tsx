@@ -9,16 +9,25 @@ import type { ProviderModelRow } from './providersAndModels.types';
 import { MODELS_TABLE_ROW_HEIGHT } from './virtualTable';
 import type * as PolicyPills from './PolicyPills';
 
+type DialogContentMockProps = {
+  children?: ReactNode;
+  onOpenAutoFocus?: (event: unknown) => void;
+  onCloseAutoFocus?: (event: unknown) => void;
+};
+
+let mockDialogContentProps: DialogContentMockProps | null = null;
+
 jest.mock('@/components/ui/dialog', () => {
   const { useLayoutEffect, useState } = jest.requireActual<typeof React>('react');
   // Render the dialog inline so tests can inspect the scroll body without a portal.
   const renderChildren = ({ children }: { children: ReactNode }) => children;
   // Like the Radix portal, mount the content one render after the dialog opens.
   // Server markup has no second render, so include the content immediately there.
-  const DialogContent = ({ children }: { children: ReactNode }) => {
+  const DialogContent = (props: DialogContentMockProps) => {
     const [mounted, setMounted] = useState(typeof window === 'undefined');
     useLayoutEffect(() => setMounted(true), []);
-    return mounted ? children : null;
+    mockDialogContentProps = props;
+    return mounted ? props.children : null;
   };
   return {
     Dialog: renderChildren,
@@ -103,6 +112,95 @@ function dialogProps(overrides: Partial<React.ComponentProps<typeof ProviderDeta
 function renderStatic(node: ReactNode) {
   return parseHTML(`<html><body>${renderToStaticMarkup(node)}</body></html>`).document;
 }
+
+type FakeFocusableElement = {
+  isConnected: boolean;
+  focus: jest.Mock;
+};
+
+function createCloseEvent() {
+  const event = {
+    defaultPrevented: false,
+    preventDefault: jest.fn(),
+  };
+  event.preventDefault.mockImplementation(() => {
+    event.defaultPrevented = true;
+  });
+  return event;
+}
+
+function withFocusEnvironment(run: (trigger: FakeFocusableElement) => void) {
+  const previousDocument = Object.getOwnPropertyDescriptor(globalThis, 'document');
+  const previousHTMLElement = Object.getOwnPropertyDescriptor(globalThis, 'HTMLElement');
+  class FakeHTMLElement implements FakeFocusableElement {
+    isConnected = true;
+    focus = jest.fn();
+  }
+  const trigger = new FakeHTMLElement();
+  const documentStub = { activeElement: null as unknown };
+  Object.defineProperty(globalThis, 'HTMLElement', {
+    configurable: true,
+    writable: true,
+    value: FakeHTMLElement,
+  });
+  Object.defineProperty(globalThis, 'document', {
+    configurable: true,
+    writable: true,
+    value: documentStub,
+  });
+  try {
+    documentStub.activeElement = trigger;
+    run(trigger);
+  } finally {
+    if (previousDocument) Object.defineProperty(globalThis, 'document', previousDocument);
+    else Reflect.deleteProperty(globalThis, 'document');
+    if (previousHTMLElement) Object.defineProperty(globalThis, 'HTMLElement', previousHTMLElement);
+    else Reflect.deleteProperty(globalThis, 'HTMLElement');
+  }
+}
+
+describe('ProviderDetailsDialog focus restoration', () => {
+  it('restores focus to the invoking element when closed', () => {
+    withFocusEnvironment(trigger => {
+      renderStatic(createElement(ProviderDetailsDialog, dialogProps()));
+      mockDialogContentProps?.onOpenAutoFocus?.({});
+      const event = createCloseEvent();
+
+      mockDialogContentProps?.onCloseAutoFocus?.(event);
+
+      expect(event.preventDefault).toHaveBeenCalledTimes(1);
+      expect(trigger.focus).toHaveBeenCalledTimes(1);
+    });
+  });
+
+  it('skips focusing when the invoking element is disconnected', () => {
+    withFocusEnvironment(trigger => {
+      renderStatic(createElement(ProviderDetailsDialog, dialogProps()));
+      mockDialogContentProps?.onOpenAutoFocus?.({});
+      trigger.isConnected = false;
+      const event = createCloseEvent();
+
+      mockDialogContentProps?.onCloseAutoFocus?.(event);
+
+      expect(event.preventDefault).not.toHaveBeenCalled();
+      expect(trigger.focus).not.toHaveBeenCalled();
+    });
+  });
+
+  it('forwards a caller-provided onCloseAutoFocus handler', () => {
+    withFocusEnvironment(trigger => {
+      const onCloseAutoFocus = jest.fn();
+      renderStatic(createElement(ProviderDetailsDialog, dialogProps({ onCloseAutoFocus })));
+      mockDialogContentProps?.onOpenAutoFocus?.({});
+      const event = createCloseEvent();
+
+      mockDialogContentProps?.onCloseAutoFocus?.(event);
+
+      expect(onCloseAutoFocus).toHaveBeenCalledWith(event);
+      expect(trigger.focus).toHaveBeenCalledTimes(1);
+    });
+  });
+});
 
 type LinkedomModule = {
   parseHTML: (html: string) => { window: Record<string, unknown>; document: Document };

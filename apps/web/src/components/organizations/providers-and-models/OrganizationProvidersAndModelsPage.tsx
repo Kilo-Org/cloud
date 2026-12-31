@@ -1,6 +1,6 @@
 'use client';
 
-import { useCallback, useEffect, useMemo, useState } from 'react';
+import { useCallback, useEffect, useMemo, useRef, useState } from 'react';
 import type { OrganizationSettings } from '@kilocode/db/schema-types';
 import type { Organization } from '@kilocode/db/schema';
 import type { OrganizationRole } from '@kilocode/web-shared/lib/organizations/organization-types';
@@ -186,6 +186,27 @@ function EnterpriseModelAccess({
     openRouterModels,
     openRouterProviders,
   });
+
+  const modelDetailsTriggerRef = useRef<HTMLElement | null>(null);
+  const providerDetailsTriggerRef = useRef<HTMLElement | null>(null);
+  const captureActiveElement = useCallback((): HTMLElement | null => {
+    const activeElement = document.activeElement;
+    return activeElement instanceof HTMLElement ? activeElement : null;
+  }, []);
+  const handleOpenModelDetails = useCallback(
+    (modelId: string) => {
+      modelDetailsTriggerRef.current = captureActiveElement();
+      actions.setInfoModelId(modelId);
+    },
+    [actions, captureActiveElement]
+  );
+  const handleOpenProviderDetails = useCallback(
+    (providerSlug: string) => {
+      providerDetailsTriggerRef.current = captureActiveElement();
+      actions.setInfoProviderSlug(providerSlug);
+    },
+    [actions, captureActiveElement]
+  );
 
   const preferredModels = usePreferredModels();
   const preferredIndexByModelId = useMemo(() => {
@@ -570,7 +591,7 @@ function EnterpriseModelAccess({
               showOpenRouterRequired={showGatewayAvailability}
               onToggleModelAllowed={handleToggleModelAllowed}
               onSetModelsAllowed={handleSetModelsAllowed}
-              onOpenModelDetails={actions.setInfoModelId}
+              onOpenModelDetails={handleOpenModelDetails}
               newModelsDisabledByDefault={disableNewModels}
             />
           )}
@@ -600,7 +621,7 @@ function EnterpriseModelAccess({
                 if (canEditLists)
                   dispatch({ type: 'SET_PROVIDERS_ENABLED', providerSlugs, nextEnabled });
               }}
-              onOpenProviderDetails={actions.setInfoProviderSlug}
+              onOpenProviderDetails={handleOpenProviderDetails}
             />
           )}
         </TabsContent>
@@ -651,6 +672,13 @@ function EnterpriseModelAccess({
         onToggleModelAllowed={handleToggleModelAllowed}
         onToggleProviderEnabled={handleToggleProviderEnabled}
         onClose={() => actions.setInfoModelId(null)}
+        onCloseAutoFocus={event => {
+          const trigger = modelDetailsTriggerRef.current;
+          modelDetailsTriggerRef.current = null;
+          if (!trigger?.isConnected) return;
+          event.preventDefault();
+          trigger.focus();
+        }}
         footer={dialogFooter}
       />
 
@@ -668,6 +696,13 @@ function EnterpriseModelAccess({
         onToggleModelAllowed={handleToggleModelAllowed}
         onSetModelsAllowed={handleSetModelsAllowed}
         onClose={() => actions.setInfoProviderSlug(null)}
+        onCloseAutoFocus={event => {
+          const trigger = providerDetailsTriggerRef.current;
+          providerDetailsTriggerRef.current = null;
+          if (!trigger?.isConnected) return;
+          event.preventDefault();
+          trigger.focus();
+        }}
         footer={dialogFooter}
       />
 

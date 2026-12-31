@@ -48,6 +48,10 @@ export interface WebMcpDiscoveryCache {
 export const MAX_WEB_MCP_DISCOVERY_TABS = 32;
 /** How long a cached discovery may stand in for a fresh page read. */
 export const WEB_MCP_DISCOVERY_TTL_MS = 1000;
+/** Most tools a page may advertise, and the most descriptors one cache entry keeps. */
+export const MAX_WEB_MCP_TOOLS = 128;
+/** Most descriptor bytes one cache entry may retain. */
+export const MAX_WEB_MCP_CACHED_BYTES = 512 * 1024;
 
 interface WebMcpDiscoveryCacheEntry {
   readonly storedAt: number;
@@ -58,6 +62,39 @@ interface WebMcpInFlightDiscovery {
   cancelled: boolean;
   promise: Promise<WebMcpDiscoveryLookup | undefined>;
 }
+
+interface SelectedCachedWebMcpTools {
+  readonly cacheable: boolean;
+  readonly tools: WebMcpToolDescriptor[];
+}
+
+const selectCachedWebMcpTools = (
+  tools: readonly WebMcpToolDescriptor[]
+): SelectedCachedWebMcpTools => {
+  const cached: WebMcpToolDescriptor[] = [];
+  let bytes = 0;
+
+  for (const tool of tools) {
+    if (isBoundedWebMcpTool(tool)) {
+      const schema = normalizeInputSchema(tool.inputSchema);
+      const toolBytes =
+        normalizeString(tool.name).length +
+        normalizeString(tool.title).length +
+        normalizeString(tool.description).length +
+        normalizeString(tool.origin).length +
+        (schema === undefined ? 0 : (JSON.stringify(schema) ?? '').length);
+
+      if (bytes + toolBytes > MAX_WEB_MCP_CACHED_BYTES) {
+        return { cacheable: false, tools: [] };
+      }
+
+      bytes += toolBytes;
+      cached.push(tool);
+    }
+  }
+
+  return { cacheable: true, tools: cached };
+};
 
 /**
  * One bounded, short-lived discovery cache for a runtime. Entries hold no
@@ -93,6 +130,14 @@ export const createWebMcpDiscoveryCache = ({
     }
   };
 
+  const pruneExpired = (currentTime: number): void => {
+    for (const [tabId, entry] of entries) {
+      if (currentTime - entry.storedAt >= WEB_MCP_DISCOVERY_TTL_MS) {
+        entries.delete(tabId);
+      }
+    }
+  };
+
   const discover = (
     tabId: number,
     options?: WebMcpDiscoveryLookupOptions
@@ -102,13 +147,16 @@ export const createWebMcpDiscoveryCache = ({
       return Promise.resolve(undefined);
     }
 
+    const currentTime = now();
+    pruneExpired(currentTime);
+
     if (options?.refresh === true) {
       cancel(tabId);
     } else {
       const entry = entries.get(tabId);
 
       if (entry !== undefined) {
-        if (now() - entry.storedAt < WEB_MCP_DISCOVERY_TTL_MS) {
+        if (currentTime - entry.storedAt < WEB_MCP_DISCOVERY_TTL_MS) {
           touch(tabId, entry);
           return Promise.resolve({ ...entry.value, cached: true });
         }
@@ -141,18 +189,30 @@ export const createWebMcpDiscoveryCache = ({
           return undefined;
         }
 
-        const value: WebMcpDiscoveryResult = {
+        const base = {
           documentId: discovery.value.documentId,
           ...(discovery.value.tabOrigin === undefined
             ? {}
             : { tabOrigin: discovery.value.tabOrigin }),
-          tools: discovery.value.tools.filter(tool => isBoundedWebMcpTool(tool)),
         };
+        const rawTools = discovery.value.tools;
 
-        if (value.documentId === '' || record.cancelled) {
-          return value;
+        if (base.documentId === '' || record.cancelled) {
+          return { ...base, tools: rawTools };
         }
 
+        // The 128-tool limit applies to the page's advertised list, not to a bounded subset; an over-limit or oversized list is returned uncached so callers still enforce the raw count.
+        if (rawTools.length > MAX_WEB_MCP_TOOLS) {
+          return { ...base, tools: rawTools };
+        }
+
+        const selected = selectCachedWebMcpTools(rawTools);
+
+        if (!selected.cacheable) {
+          return { ...base, tools: rawTools };
+        }
+
+        const value: WebMcpDiscoveryResult = { ...base, tools: selected.tools };
         entries.delete(tabId);
         entries.set(tabId, { storedAt: now(), value });
 
@@ -299,7 +359,6 @@ export interface WebMcpToolBuildResult {
   readonly warning?: string | undefined;
 }
 
-const MAX_WEB_MCP_TOOLS = 128;
 const pageNamePattern = /^[A-Za-z0-9_-]+$/;
 
 // A page must never offer a name owned by a built-in, remote MCP, or browser tool: it would collide in the gateway request and shadow the real effect.

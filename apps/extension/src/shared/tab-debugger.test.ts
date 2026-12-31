@@ -1730,6 +1730,7 @@ describe('tab debugger helpers', () => {
         toolName: 'double',
       })
     ).resolves.toStrictEqual({
+      code: 'tool-changed',
       error: 'WebMCP tool "double" changed; refresh the page tools.',
       ok: false,
     });
@@ -1786,11 +1787,66 @@ describe('tab debugger helpers', () => {
   });
 
   it('retries only the known pre-execution WebMCP failures', () => {
-    expect(isRetryableWebMcpToolError(webMcpToolChangedError('double'), 'double')).toBe(true);
-    expect(isRetryableWebMcpToolError(webMcpToolUnavailableError('double'), 'double')).toBe(true);
-    expect(isRetryableWebMcpToolError(webMcpToolChangedError('other'), 'double')).toBe(false);
-    expect(
-      isRetryableWebMcpToolError('WebMCP tool execution failed: the tool threw', 'double')
-    ).toBe(false);
+    expect(isRetryableWebMcpToolError({ code: 'tool-changed' })).toBe(true);
+    expect(isRetryableWebMcpToolError({ code: 'tool-unavailable' })).toBe(true);
+    expect(isRetryableWebMcpToolError({})).toBe(false);
+    expect(isRetryableWebMcpToolError({ code: undefined })).toBe(false);
+  });
+
+  it('does not mark an execution failure as retryable even when its text matches', async () => {
+    setModelContext({
+      executeTool: () => Promise.reject(new Error(webMcpToolChangedError('double'))),
+      getTools: () =>
+        resolved([
+          {
+            description: 'D',
+            inputSchema: '{"type":"object"}',
+            name: 'double',
+            origin: 'https://example.com',
+            title: 'Double',
+          },
+        ]),
+    });
+
+    const result = await executeWebMcpToolInTab({
+      arguments: '{}',
+      definitionSignature: webMcpDefinitionSignature({
+        description: 'D',
+        inputSchema: '{"type":"object"}',
+        name: 'double',
+        origin: 'https://example.com',
+        title: 'Double',
+      }),
+      documentId: 'doc-1',
+      scriptingApi: createWebMcpScriptingApi(),
+      tabId: 7,
+      toolName: 'double',
+    });
+
+    expect(result.ok).toBe(false);
+    expect(isRetryableWebMcpToolError(result)).toBe(false);
+    expect(result).not.toHaveProperty('code');
+  });
+
+  it('reports a missing tool with a structured pre-execution code', async () => {
+    setModelContext({
+      executeTool: () => resolved('never'),
+      getTools: () => resolved([]),
+    });
+
+    await expect(
+      executeWebMcpToolInTab({
+        arguments: '{}',
+        definitionSignature: 'sig',
+        documentId: 'doc-1',
+        scriptingApi: createWebMcpScriptingApi(),
+        tabId: 7,
+        toolName: 'double',
+      })
+    ).resolves.toStrictEqual({
+      code: 'tool-unavailable',
+      error: webMcpToolUnavailableError('double'),
+      ok: false,
+    });
   });
 });

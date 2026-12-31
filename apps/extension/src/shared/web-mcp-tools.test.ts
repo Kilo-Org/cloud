@@ -10,7 +10,9 @@ import {
   buildWebMcpDefinitionSignature,
   buildWebMcpToolDefinitions,
   createWebMcpDiscoveryCache,
+  MAX_WEB_MCP_CACHED_BYTES,
   MAX_WEB_MCP_DISCOVERY_TABS,
+  MAX_WEB_MCP_TOOLS,
   resolveWebMcpToolRoute,
   WEB_MCP_DISCOVERY_TTL_MS,
   webMcpToolResolutionError,
@@ -550,6 +552,74 @@ describe('web mcp discovery cache', () => {
     expect(refreshed?.cached).toBeUndefined();
     expect(calls()).toBe(2);
     expect((await cache.discover(1))?.documentId).toBe('doc-2');
+  });
+
+  it('does not cache an over-limit discovery and keeps its raw descriptor count', async () => {
+    const overLimit = [
+      ...Array.from({ length: MAX_WEB_MCP_TOOLS }, (_unused, index) =>
+        createTool({ name: `tool_${String(index)}` })
+      ),
+      createTool({ name: 'oversized', title: 'x'.repeat(2000) }),
+    ];
+    const { api, calls } = createDiscoveryApi(() => discovery('doc-1', overLimit));
+    const cache = createWebMcpDiscoveryCache({ now: () => 0, scriptingApi: api });
+
+    const first = await cache.discover(1);
+    expect(first?.tools).toHaveLength(MAX_WEB_MCP_TOOLS + 1);
+    expect(first?.cached).toBeUndefined();
+    expect(
+      resolveWebMcpToolRoute({
+        documentId: 'doc-1',
+        name: 'tool_0',
+        tabId: 1,
+        tabOrigin: 'https://example.com',
+        tools: first?.tools ?? [],
+      }).kind
+    ).toBe('missing');
+
+    const second = await cache.discover(1);
+    expect(second?.cached).toBeUndefined();
+    expect(calls()).toBe(2);
+  });
+
+  it('does not retain a discovery whose bounded descriptors exceed the entry byte budget', async () => {
+    const toolCount = Math.min(
+      MAX_WEB_MCP_TOOLS,
+      Math.floor(MAX_WEB_MCP_CACHED_BYTES / 10_000) + 1
+    );
+    const largeTools = Array.from({ length: toolCount }, (_unused, index) =>
+      createTool({ description: 'x'.repeat(10_000), name: `tool_${String(index)}` })
+    );
+    const { api, calls } = createDiscoveryApi(() => discovery('doc-1', largeTools));
+    const cache = createWebMcpDiscoveryCache({ now: () => 0, scriptingApi: api });
+
+    expect((await cache.discover(1))?.tools).toHaveLength(toolCount);
+    const second = await cache.discover(1);
+    expect(second?.cached).toBeUndefined();
+    expect(calls()).toBe(2);
+  });
+
+  it('prunes expired entries before evicting a fresh tab', async () => {
+    let now = 0;
+    const { api, calls } = createDiscoveryApi(tabId => discovery(`doc-${String(tabId)}`));
+    const cache = createWebMcpDiscoveryCache({ now: () => now, scriptingApi: api });
+
+    await cache.discover(1);
+    now = 500;
+    await cache.discover(2);
+    now = 900;
+    expect((await cache.discover(1))?.cached).toBe(true);
+
+    for (let tabId = 3; tabId <= MAX_WEB_MCP_DISCOVERY_TABS; tabId += 1) {
+      // eslint-disable-next-line no-await-in-loop -- fills the cache in tab order to exercise expiry pruning
+      await cache.discover(tabId);
+    }
+
+    now = 1001;
+    await cache.discover(MAX_WEB_MCP_DISCOVERY_TABS + 1);
+
+    expect((await cache.discover(2))?.cached).toBe(true);
+    expect(calls()).toBe(MAX_WEB_MCP_DISCOVERY_TABS + 1);
   });
 
   it('stops discovering when no scripting API is available', async () => {

@@ -11,6 +11,7 @@ const MAX_WEB_MCP_DESCRIPTION_LENGTH = 10_000;
 const MAX_WEB_MCP_SCHEMA_LENGTH = 50_000;
 const MAX_WEB_MCP_SCHEMA_DEPTH = 32;
 const MAX_WEB_MCP_SCHEMA_NODES = 5000;
+const MAX_WEB_MCP_ORIGIN_LENGTH = 2048;
 export const MAX_WEB_MCP_NAME_LENGTH = 128;
 
 const stringSchema = z.string();
@@ -96,4 +97,5 @@ export const isBoundedWebMcpTool = (tool: WebMcpToolDescriptor): boolean =>
   normalizeString(tool.name).length <= MAX_WEB_MCP_NAME_LENGTH &&
   normalizeString(tool.title).length <= MAX_WEB_MCP_TITLE_LENGTH &&
   normalizeString(tool.description).length <= MAX_WEB_MCP_DESCRIPTION_LENGTH &&
+  normalizeString(tool.origin).length <= MAX_WEB_MCP_ORIGIN_LENGTH &&
   isBoundedSchema(tool.inputSchema);

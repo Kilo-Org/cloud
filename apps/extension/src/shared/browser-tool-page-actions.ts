@@ -1366,10 +1366,18 @@ const runWebMcpCall = async (
     return fail(webMcpToolResolutionError(resolution) ?? 'WebMCP tool is not available.');
   }
 
+  const hasActGrant = (origin: string): boolean =>
+    options.agentAccess === undefined ||
+    options.agentAccess.actOrigins.some(pattern => originPatternMatches(pattern, origin));
+
+  if (!hasActGrant(resolution.route.origin)) {
+    return fail(webMcpToolGrantRefusalError(name, resolution.route.origin));
+  }
+
   let result = await executeRoute(resolution.route);
 
   // Both failures are raised before the page executes the tool; refresh the route and retry it at most once.
-  if (!result.ok && isRetryableWebMcpToolError(result.error, name)) {
+  if (!result.ok && isRetryableWebMcpToolError(result)) {
     pair = await discoverPair(true);
 
     if (pair.discovery === undefined || pair.discovery.documentId === '') {
@@ -1382,12 +1390,7 @@ const runWebMcpCall = async (
       return fail(webMcpToolResolutionError(retried) ?? 'WebMCP tool is not available.');
     }
 
-    if (
-      options.agentAccess !== undefined &&
-      !options.agentAccess.actOrigins.some(pattern =>
-        originPatternMatches(pattern, retried.route.origin)
-      )
-    ) {
+    if (!hasActGrant(retried.route.origin)) {
       return fail(webMcpToolGrantRefusalError(name, retried.route.origin));
     }
 

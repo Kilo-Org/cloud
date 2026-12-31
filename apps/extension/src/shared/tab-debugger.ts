@@ -215,6 +215,9 @@ interface WebMcpDiscoveryPayload {
   readonly tools: WebMcpToolDescriptor[];
 }
 
+/** Pre-execution failures that a fresh discovery can recover from. */
+export type WebMcpExecuteErrorCode = 'tool-unavailable' | 'tool-changed';
+
 /*
  * Injected page code cannot report a rejection: Chrome turns a throw inside
  * `executeScript` into a null result with no error, which would read as a
@@ -223,7 +226,11 @@ interface WebMcpDiscoveryPayload {
  */
 export type WebMcpExecuteEnvelope =
   | { readonly ok: true; readonly value: unknown }
-  | { readonly ok: false; readonly error: string };
+  | {
+      readonly code?: WebMcpExecuteErrorCode | undefined;
+      readonly error: string;
+      readonly ok: false;
+    };
 
 export type EvalTabResult =
   | {
@@ -232,6 +239,7 @@ export type EvalTabResult =
       readonly value?: unknown;
     }
   | {
+      readonly code?: WebMcpExecuteErrorCode | undefined;
       readonly error: string;
       readonly ok: false;
     };
@@ -397,6 +405,7 @@ const evalTabResultSchema = z.union([
     value: z.unknown().optional(),
   }),
   z.object({
+    code: z.enum(['tool-unavailable', 'tool-changed']).optional(),
     error: z.string(),
     ok: z.literal(false),
   }),
@@ -1081,7 +1090,11 @@ const runInjectedWebMcpExecute = async (
     }
 
     if (tool === undefined) {
-      throw new Error(`WebMCP tool "${toolNameText}" is not available.`);
+      return {
+        code: 'tool-unavailable',
+        error: `WebMCP tool "${toolNameText}" is not available.`,
+        ok: false,
+      };
     }
 
     // Rebuild the definition signature identically to web-mcp-tools.ts and reject a changed registration as a stale tool.
@@ -1104,7 +1117,11 @@ const runInjectedWebMcpExecute = async (
     );
 
     if (definitionSignature !== definitionSignatureText) {
-      throw new Error(`WebMCP tool "${toolNameText}" changed; refresh the page tools.`);
+      return {
+        code: 'tool-changed',
+        error: `WebMCP tool "${toolNameText}" changed; refresh the page tools.`,
+        ok: false,
+      };
     }
 
     // `executeTool` takes the tool arguments as an object. Chromium 145
@@ -1121,7 +1138,15 @@ const runInjectedWebMcpExecute = async (
     } catch {
       // Non-JSON arguments text stays verbatim.
     }
-    return { ok: true, value: await modelContext.executeTool(tool, args) };
+    try {
+      return { ok: true, value: await modelContext.executeTool(tool, args) };
+    } catch (error) {
+      // A tool that already ran may throw any text, including a retryable pre-execution message: return no code so callers never retry it.
+      return {
+        error: error instanceof Error ? error.message : 'The page failed to run the WebMCP tool.',
+        ok: false,
+      };
+    }
   } catch (error) {
     return {
       error: error instanceof Error ? error.message : 'The page failed to run the WebMCP tool.',
@@ -1430,14 +1455,20 @@ export const evalInTabWithScripting = async ({
  * back (Chrome nulls a thrown injected result), so callers must not read it as
  * a successful call.
  */
+const isWebMcpExecuteErrorCode = (value: unknown): value is WebMcpExecuteErrorCode =>
+  value === 'tool-unavailable' || value === 'tool-changed';
+
 const isWebMcpExecuteEnvelope = (value: unknown): value is WebMcpExecuteEnvelope =>
   // oxlint-disable-next-line anti-slop/no-runtime-typeof -- this guard is the parse boundary for the injected function's untrusted response; there is no schema to hand it to.
   typeof value === 'object' &&
   value !== null &&
   'ok' in value &&
   ((value.ok === true && 'value' in value) ||
-    // oxlint-disable-next-line anti-slop/no-runtime-typeof -- same boundary: the envelope's error text arrives as an untyped injected value.
-    (value.ok === false && 'error' in value && typeof value.error === 'string'));
+    (value.ok === false &&
+      'error' in value &&
+      // oxlint-disable-next-line anti-slop/no-runtime-typeof -- same boundary: the envelope's error text arrives as an untyped injected value.
+      typeof value.error === 'string' &&
+      (!('code' in value) || value.code === undefined || isWebMcpExecuteErrorCode(value.code))));
 
 const readTabOrigin = async (
   tabsApi: BrowserTabsApi | undefined,
@@ -1469,8 +1500,10 @@ export const webMcpToolChangedError = (toolName: string): string =>
   `WebMCP tool "${toolName}" changed; refresh the page tools.`;
 
 /** True only for the pre-execution failures a stale discovery can safely recover from. */
-export const isRetryableWebMcpToolError = (error: string, toolName: string): boolean =>
-  error === webMcpToolUnavailableError(toolName) || error === webMcpToolChangedError(toolName);
+export const isRetryableWebMcpToolError = (
+  result: EvalTabResult | { readonly code?: WebMcpExecuteErrorCode | undefined }
+): boolean =>
+  'code' in result && (result.code === 'tool-unavailable' || result.code === 'tool-changed');
 
 export const discoverWebMcpToolsInTab = async ({
   scriptingApi,
@@ -1599,7 +1632,13 @@ export const executeWebMcpToolInTab = async ({
       };
     }
 
-    return envelope.ok ? { ok: true, value: envelope.value } : { error: envelope.error, ok: false };
+    return envelope.ok
+      ? { ok: true, value: envelope.value }
+      : {
+          ...(envelope.code === undefined ? {} : { code: envelope.code }),
+          error: envelope.error,
+          ok: false,
+        };
   } catch (error) {
     return {
       error: error instanceof Error ? error.message : 'WebMCP tool execution failed.',

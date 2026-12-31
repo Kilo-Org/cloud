@@ -3914,7 +3914,11 @@ describe('browser tool session scripting backend', () => {
       .mockResolvedValueOnce([
         {
           documentId: 'doc-1',
-          result: { error: 'WebMCP tool "do_thing" changed; refresh the page tools.', ok: false },
+          result: {
+            code: 'tool-changed',
+            error: 'WebMCP tool "do_thing" changed; refresh the page tools.',
+            ok: false,
+          },
         },
       ])
       .mockResolvedValueOnce([{ documentId: 'doc-2', result: [updated] }])
@@ -3940,6 +3944,42 @@ describe('browser tool session scripting backend', () => {
       documentIds: ['doc-2'],
       tabId: 7,
     });
+  });
+
+  it('refuses a WebMCP call whose route origin the call has no script grant for', async () => {
+    const executeScript = vi.fn<BrowserScriptingApi['executeScript']>().mockResolvedValueOnce([
+      {
+        documentId: 'doc-1',
+        result: [
+          {
+            description: 'Do it',
+            inputSchema: { type: 'object' },
+            name: 'do_thing',
+            origin: 'https://example.com',
+            title: 'Do',
+          },
+        ],
+      },
+    ]);
+    const tabsApi = createTabsApi();
+    const session = createBrowserToolSession({
+      scriptingApi: { executeScript },
+      tabId: 7,
+      tabsApi: tabsApi.api,
+    });
+
+    await expect(
+      session.callTool(
+        'kilo_browser_webmcp_call',
+        { name: 'do_thing' },
+        { readableOrigins: ['https://example.com'], scriptOrigins: ['https://bank.example.com'] }
+      )
+    ).resolves.toStrictEqual({
+      error:
+        'WebMCP tool "do_thing" reports origin https://example.com, but this caller has no act grant for that origin, so the call was refused.',
+      ok: false,
+    });
+    expect(executeScript).toHaveBeenCalledTimes(1);
   });
 
   it('runs a supported tool through the scripting API and surfaces its value', async () => {

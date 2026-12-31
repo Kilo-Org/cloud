@@ -5121,6 +5121,14 @@ export const createBrowserToolSession = ({
           resolution = resolvePair({ discovery: pair.discovery, tabOrigin: pair.tabOrigin });
         }
 
+        const hasScriptGrant = (origin: string): boolean => {
+          const scriptOrigins = call.scope?.scriptOrigins;
+          return (
+            scriptOrigins === undefined ||
+            scriptOrigins.some(pattern => originPatternMatches(pattern, origin))
+          );
+        };
+
         if (resolution.kind !== 'route') {
           return {
             error: webMcpToolResolutionError(resolution) ?? 'WebMCP tool is not available.',
@@ -5128,10 +5136,17 @@ export const createBrowserToolSession = ({
           };
         }
 
+        if (!hasScriptGrant(resolution.route.origin)) {
+          return {
+            error: webMcpToolGrantRefusalError(name, resolution.route.origin),
+            ok: false,
+          };
+        }
+
         let result = await executeRoute(resolution.route);
 
         // Both failures are raised before the page executes the tool; refresh the route and retry it at most once.
-        if (!result.ok && isRetryableWebMcpToolError(result.error, name)) {
+        if (!result.ok && isRetryableWebMcpToolError(result)) {
           pair = await discoverWebMcpCallPair(true);
 
           if (pair.discovery === undefined) {
@@ -5147,12 +5162,7 @@ export const createBrowserToolSession = ({
             };
           }
 
-          const scriptOrigins = call.scope?.scriptOrigins;
-
-          if (
-            scriptOrigins !== undefined &&
-            !scriptOrigins.some(pattern => originPatternMatches(pattern, retried.route.origin))
-          ) {
+          if (!hasScriptGrant(retried.route.origin)) {
             return {
               error: webMcpToolGrantRefusalError(name, retried.route.origin),
               ok: false,

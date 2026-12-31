@@ -2277,6 +2277,7 @@ describe('browser-tool-page-actions', () => {
       const execute = vi
         .fn()
         .mockResolvedValueOnce({
+          code: 'tool-changed',
           error: 'WebMCP tool "do_thing" changed; refresh the page tools.',
           ok: false,
         } as EvalTabResult)
@@ -2312,6 +2313,7 @@ describe('browser-tool-page-actions', () => {
       const execute = vi
         .fn()
         .mockResolvedValueOnce({
+          code: 'tool-unavailable',
           error: 'WebMCP tool "do_thing" is not available.',
           ok: false,
         } as EvalTabResult)
@@ -2431,6 +2433,7 @@ describe('browser-tool-page-actions', () => {
       const execute = vi
         .fn()
         .mockResolvedValueOnce({
+          code: 'tool-changed',
           error: 'WebMCP tool "do_thing" changed; refresh the page tools.',
           ok: false,
         } as EvalTabResult)
@@ -2460,6 +2463,36 @@ describe('browser-tool-page-actions', () => {
 
       expect(result.ok).toBe(false);
       expect(execute).toHaveBeenCalledTimes(1);
+    });
+
+    it('refuses an initial route whose origin the agent has no act grant for', async () => {
+      const discover = vi.fn(async () => discovery);
+      const execute = vi.fn(async () => ({ ok: true, value: 'never' }) as EvalTabResult);
+      const tabs = tabsWithOnePage();
+
+      const result = await runPageBrowserTool(
+        'kilo_browser_webmcp_call',
+        { name: 'do_thing' },
+        undefined,
+        {
+          agentAccess: {
+            actOrigins: ['https://other.example.com'],
+            navigateOrigins: [],
+            readableOrigins: ['https://example.com'],
+          },
+          tabId: 1,
+          tabsApi: tabs.tabsApi,
+          webMcpDiscover: discover,
+          webMcpExecute: execute,
+        }
+      );
+
+      expect(result).toStrictEqual({
+        error:
+          'WebMCP tool "do_thing" reports origin https://example.com, but this caller has no act grant for that origin, so the call was refused.',
+        ok: false,
+      });
+      expect(execute).not.toHaveBeenCalled();
     });
   });
 

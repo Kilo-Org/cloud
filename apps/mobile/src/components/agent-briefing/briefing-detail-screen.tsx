@@ -1,8 +1,8 @@
 import { briefingHasActivity } from '@kilocode/app-shared/agent-briefing';
 import { FlashList } from '@shopify/flash-list';
-import { useQuery, useQueryClient } from '@tanstack/react-query';
+import { useQueries, useQuery, useQueryClient } from '@tanstack/react-query';
 import { type Href, useLocalSearchParams, useRouter } from 'expo-router';
-import { useCallback, useEffect, useRef, useState } from 'react';
+import { useEffect, useRef, useState } from 'react';
 import { useTranslation } from 'react-i18next';
 import { View } from 'react-native';
 
@@ -12,11 +12,6 @@ import { BriefingSourceRow } from './briefing-source-row';
 import { BriefingSummary } from './briefing-summary';
 import { BriefingPeriodLabel } from './briefing-period-label';
 import { useBriefingLocale } from './briefing-locale';
-import {
-  EMPTY_SUMMARY_POLL_STATE,
-  type SummaryPollState,
-  SummaryStatusPoller,
-} from './briefing-summary-status-poller';
 import { useBriefingCompletionRefetch } from './use-briefing-completion-refetch';
 import { QueryError } from '@/components/query-error';
 import { ScreenHeader } from '@/components/screen-header';
@@ -43,6 +38,10 @@ import { SCREEN_BODY_CLASS } from '@/lib/layout';
 import { parseParam } from '@/lib/route-params';
 import { trpcClient, useTRPC } from '@/lib/trpc';
 import { isMissingQueryProcedureError } from '@/lib/trpc-error';
+
+function stopsSummaryStatusRetries(error: unknown): boolean {
+  return briefingAccessDenied(error) || briefingReportMissing(error);
+}
 
 export function BriefingDetailScreen() {
   const { 'report-id': rawReportId } = useLocalSearchParams<{ 'report-id': string }>();
@@ -108,38 +107,41 @@ export function BriefingDetailScreen() {
       : undefined;
   const summaryPolling =
     loadedReport?.summary.status === 'pending' || loadedReport?.summary.status === 'running';
-  const summaryGeneration =
-    loadedReport && summaryPolling ? `${reportId}:${reportDataUpdatedAt}` : '';
-  const [summaryPollState, setSummaryPollState] = useState<SummaryPollState>({
-    ...EMPTY_SUMMARY_POLL_STATE,
-    generation: summaryGeneration,
-  });
-  const handleSummaryPollState = useCallback((next: SummaryPollState) => {
-    setSummaryPollState(previous =>
-      previous.generation === next.generation &&
-      previous.status === next.status &&
-      previous.isFetching === next.isFetching &&
-      previous.error === next.error
-        ? previous
-        : next
-    );
-  }, []);
-  const pollState =
-    summaryPollState.generation === summaryGeneration
-      ? summaryPollState
-      : { ...EMPTY_SUMMARY_POLL_STATE, generation: summaryGeneration };
-  const statusError = pollState.error;
+  const summaryStatusQueryEnabled = access.enabled && Boolean(reportId) && !gone && summaryPolling;
+  const summaryStatusSeeds = summaryStatusQueryEnabled
+    ? [{ status: loadedReport.summary.status }]
+    : [];
+  // One conditional entry: no summaryStatus observer or cache entry exists
+  // before the full report is available with a non-terminal summary.
+  const summaryQuery = useQueries({
+    queries: summaryStatusSeeds.map(({ status: initialStatus }) =>
+      trpc.agentBriefing.summaryStatus.queryOptions(
+        { reportId },
+        {
+          enabled: true,
+          initialData: { status: initialStatus },
+          initialDataUpdatedAt: reportDataUpdatedAt,
+          staleTime: 15_000,
+          refetchInterval: current => {
+            if (stopsSummaryStatusRetries(current.state.error)) {
+              return false;
+            }
+            const status = current.state.data?.status;
+            return status === 'pending' || status === 'running' ? 15_000 : false;
+          },
+          refetchIntervalInBackground: false,
+          refetchOnMount: current => !stopsSummaryStatusRetries(current.state.error),
+          refetchOnWindowFocus: current => !stopsSummaryStatusRetries(current.state.error),
+          refetchOnReconnect: current => !stopsSummaryStatusRetries(current.state.error),
+          retry: (failureCount, error) => !stopsSummaryStatusRetries(error) && failureCount < 3,
+        }
+      )
+    ),
+  }).at(0);
+  const statusError = summaryQuery?.error;
   const statusAccessDenied = briefingAccessDenied(statusError);
   const summaryStatusUnsupported = isMissingQueryProcedureError(statusError);
   summaryStatusUnsupportedRef.current = summaryStatusUnsupported;
-  const summaryPollEnabled =
-    access.enabled &&
-    Boolean(reportId) &&
-    !gone &&
-    summaryPolling &&
-    !statusAccessDenied &&
-    !summaryStatusUnsupported &&
-    !briefingReportMissing(statusError);
   const invalidationError =
     statusAccessDenied && !briefingAccessDenied(query.error) ? statusError : query.error;
   useBriefingInvalidation(invalidationError);
@@ -161,7 +163,7 @@ export function BriefingDetailScreen() {
     });
   }, [gone, queryClient, reportId, reportMissing, trpc]);
   const report = !missing && loadedReport && !statusAccessDenied ? loadedReport : undefined;
-  const summaryStatus = pollState.status;
+  const summaryStatus = summaryQuery?.data.status;
   const summaryStatusTerminal =
     summaryStatus === 'ready' ||
     summaryStatus === 'failed' ||
@@ -172,7 +174,7 @@ export function BriefingDetailScreen() {
     reportDataUpdatedAt,
     active: report !== undefined && summaryPolling && summaryStatusTerminal,
     offline,
-    isFetching: pollState.isFetching,
+    isFetching: summaryQuery?.isFetching ?? false,
     reportFetching,
     refetchReport,
   });
@@ -188,16 +190,6 @@ export function BriefingDetailScreen() {
 
   return (
     <View className="flex-1 bg-background">
-      {summaryGeneration !== '' && loadedReport && summaryPolling ? (
-        <SummaryStatusPoller
-          reportId={reportId}
-          generation={summaryGeneration}
-          initialStatus={loadedReport.summary.status}
-          initialUpdatedAt={reportDataUpdatedAt}
-          enabled={summaryPollEnabled}
-          onState={handleSummaryPollState}
-        />
-      ) : null}
       <ScreenHeader
         title={t('agentBriefing.title')}
         showBackButton

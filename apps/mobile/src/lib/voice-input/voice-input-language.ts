@@ -177,7 +177,7 @@ export function resolveVoiceInputLanguageSelection(
   return tag === null ? { status: 'automatic' } : { status: 'language', tag };
 }
 
-export type VoiceRecognitionLocales = {
+type VoiceRecognitionLocales = {
   locales: readonly string[];
   installedLocales: readonly string[];
 };
@@ -249,9 +249,7 @@ function probeVoiceRecognitionLocales(): Promise<VoiceRecognitionLocales | null>
  * Memoized for the session; `null` means the call failed (never cached), while
  * zero locales is a successful "no languages" answer.
  */
-export function getVoiceRecognitionLocales(): Promise<VoiceRecognitionLocales | null> {
-  return probeVoiceRecognitionLocales();
-}
+export const getVoiceRecognitionLocales = probeVoiceRecognitionLocales;
 
 function startSubscriberLoad(): void {
   subscriberLoadToken += 1;
@@ -453,6 +451,16 @@ export function invalidateVoiceRecognitionLocalesCache(): void {
     snapshot = INITIAL;
   }
 }
+
+/**
+ * Drop the memoized supported/installed locale lists without eagerly probing
+ * again. Use this after triggering an async model download (including a
+ * scheduled one) or when it fails: an immediate re-probe would cache the
+ * still-not-installed list for the session. Mounted consumers keep showing
+ * the supported languages they already loaded; the next gate or refetch
+ * re-queries the service.
+ */
+export const clearVoiceRecognitionLocalesCache = resetProbeState;
 
 /** Clear the session-level supported-locale cache. For tests only. */
 export function __resetVoiceInputLanguageTagCacheForTests(): void {

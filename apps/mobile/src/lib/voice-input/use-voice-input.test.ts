@@ -1051,6 +1051,50 @@ describe('useVoiceInput integration', () => {
           i18n.t('voiceInput.offlineModelDownloadScheduled')
         );
         expect(mockController.start).not.toHaveBeenCalled();
+        // Scheduling must not eagerly re-probe and cache the pre-download
+        // installed list for the session.
+        expect(getSupportedLocalesMock).toHaveBeenCalledTimes(1);
+      });
+
+      it('re-queries the installed list after a scheduled download completes', async () => {
+        const { actions } = buildActions({ userId: 'user-1' });
+        mockController.setSnapshot(idleSnapshot());
+        mockController.supportsOnDevice.mockReturnValue(true);
+        voiceNetworkConsentMock.readVoiceNetworkConsent.mockResolvedValue('declined');
+        platformMock.OS = 'android';
+        localizationMock.getLocales.mockReturnValue([{ languageTag: 'de-DE' }]);
+        getSupportedLocalesMock.mockResolvedValueOnce({
+          locales: ['de-DE', 'en-US'],
+          installedLocales: ['en-US'],
+        });
+        await i18n.changeLanguage('de');
+        triggerOfflineModelDownloadMock.mockResolvedValueOnce({
+          status: 'download_scheduled',
+          message: '',
+        });
+
+        await actions.toggle();
+
+        const buttons = alertMock.alert.mock.calls[0]?.[2] as
+          | { text: string; onPress?: () => void }[]
+          | undefined;
+        const download = buttons?.find(
+          button => button.text === i18n.t('voiceInput.downloadOfflineModel')
+        );
+        download?.onPress?.();
+        await flushPendingTasks();
+
+        getSupportedLocalesMock.mockResolvedValueOnce({
+          locales: ['de-DE', 'en-US'],
+          installedLocales: ['de-DE', 'en-US'],
+        });
+        alertMock.alert.mockClear();
+
+        await actions.toggle();
+
+        expect(alertMock.alert).not.toHaveBeenCalled();
+        expect(mockController.start).toHaveBeenCalledTimes(1);
+        expect(mockController.start.mock.calls[0]?.[0]?.requiresOnDeviceRecognition).toBe(true);
       });
 
       it('reaches on-device recognition on the next tap after a completed model download', async () => {

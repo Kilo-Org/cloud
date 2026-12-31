@@ -35,51 +35,67 @@ import { GLANCEABLE_WAITING_ASK_KEY } from './widget-store';
  *
  * Writes go to SecureStore under one key behind the same lazy `require` guard
  * `persist.ts` uses, so the pure vitest project never loads the native module.
+ *
+ * The schema is the single source of truth for the persisted record: the
+ * `WaitingAsk` type and the equality comparison below derive from its fields.
  */
-
-export type WaitingAsk = {
-  kiloSessionId: string;
+const waitingAskSchema = z.object({
+  kiloSessionId: z.string().min(1),
   /** 'permission' | 'question' — the tray row's status. */
-  status: string;
+  status: z.string(),
   /** True when the row came from the cloud-agent control plane. */
-  isCloudAgent: boolean;
+  isCloudAgent: z.boolean(),
   /**
    * The snapshot scope key the ask was recorded under. Read on hydration to
    * fence the mirror to the scope this process currently publishes.
    */
-  scopeKey: string;
-  organizationId: string | null;
-  userId: string;
-  recordedAt: number;
+  scopeKey: z.string().min(1),
+  organizationId: z.string().nullable(),
+  userId: z.string(),
+  recordedAt: z.number(),
+  // A mirror a release without bindings wrote carries neither key: it parses,
+  // and it reads as an ask with no identity time and no binding, so Approve
+  // stays hidden until a live select binds it.
   /**
    * The selected row's status time, the ask's identity beside the session and
    * status: a changed wait carries a new time, so a binding is never carried
    * onto a different request. Absent on rows that never carried one, and on a
    * record mirrored by a build that did not store it.
    */
-  statusUpdatedAt?: string | null;
+  statusUpdatedAt: z.string().nullable().optional(),
   /**
    * The pending permission id this ask's surface names, or null while the ask
    * has no binding (a record made before the control-plane read lands, a read
    * that failed, or a mirror written by a release without bindings). Approve is
    * offered only with one, and an answer is sent only for it.
    */
-  boundPermissionId: string | null;
+  boundPermissionId: z.string().nullable().default(null),
   /**
    * The cloud-agent session id resolved when the binding landed, so an
    * aggregate Approve does not re-read `cliSessionsV2.get` serially before
    * answering. Absent on legacy mirrors and while the ask is unbound; the
    * answer path falls back to resolving it from `kiloSessionId` when absent.
    */
-  boundCloudAgentSessionId?: string | null;
+  // A mirror written before the binding carried the cloud-agent session id
+  // still parses; the answer path resolves it from `kiloSessionId` on use.
+  boundCloudAgentSessionId: z.string().nullable().optional(),
   /**
    * The cloud-agent session id carried by the selected tray row, when the row
    * already knew it. Ask binding reads pending permissions with it directly,
    * avoiding a control-plane lookup; absent on unenriched rows and legacy
    * mirrors, where binding falls back to resolving it from `kiloSessionId`.
    */
-  cloudAgentSessionId?: string | null;
-};
+  // A mirror written before the row carried the cloud-agent session id still
+  // parses; ask binding resolves it from `kiloSessionId` when absent.
+  cloudAgentSessionId: z.string().nullable().optional(),
+});
+
+export type WaitingAsk = z.infer<typeof waitingAskSchema>;
+
+/** Every persisted field except `recordedAt` moves on a meaningful record change. */
+const waitingAskEqualityKeys = (Object.keys(waitingAskSchema.shape) as (keyof WaitingAsk)[]).filter(
+  key => key !== 'recordedAt'
+);
 
 /**
  * Whether two asks name the same durable state. `recordedAt` moves on every
@@ -90,18 +106,7 @@ function isSameWaitingAsk(a: WaitingAsk | null, b: WaitingAsk | null): boolean {
   if (a === null || b === null) {
     return a === b;
   }
-  return (
-    a.kiloSessionId === b.kiloSessionId &&
-    a.status === b.status &&
-    (a.statusUpdatedAt ?? null) === (b.statusUpdatedAt ?? null) &&
-    a.isCloudAgent === b.isCloudAgent &&
-    a.scopeKey === b.scopeKey &&
-    a.organizationId === b.organizationId &&
-    a.userId === b.userId &&
-    (a.boundPermissionId ?? null) === (b.boundPermissionId ?? null) &&
-    (a.boundCloudAgentSessionId ?? null) === (b.boundCloudAgentSessionId ?? null) &&
-    (a.cloudAgentSessionId ?? null) === (b.cloudAgentSessionId ?? null)
-  );
+  return waitingAskEqualityKeys.every(key => (a[key] ?? null) === (b[key] ?? null));
 }
 
 /**
@@ -119,27 +124,6 @@ export type WaitingAskContext = {
   userId: string;
   organizationId: string | null;
 };
-
-const waitingAskSchema = z.object({
-  kiloSessionId: z.string().min(1),
-  status: z.string(),
-  isCloudAgent: z.boolean(),
-  scopeKey: z.string().min(1),
-  organizationId: z.string().nullable(),
-  userId: z.string(),
-  recordedAt: z.number(),
-  // A mirror a release without bindings wrote carries neither key: it parses,
-  // and it reads as an ask with no identity time and no binding, so Approve
-  // stays hidden until a live select binds it.
-  statusUpdatedAt: z.string().nullable().optional(),
-  boundPermissionId: z.string().nullable().default(null),
-  // A mirror written before the binding carried the cloud-agent session id
-  // still parses; the answer path resolves it from `kiloSessionId` on use.
-  boundCloudAgentSessionId: z.string().nullable().optional(),
-  // A mirror written before the row carried the cloud-agent session id still
-  // parses; ask binding resolves it from `kiloSessionId` when absent.
-  cloudAgentSessionId: z.string().nullable().optional(),
-});
 
 function readKnownCloudAgentSessionId(value: string | null | undefined): string | undefined {
   if (value === undefined || value === null || value.trim().length === 0) {

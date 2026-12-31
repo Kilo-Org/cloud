@@ -173,6 +173,76 @@ describe('live-activity preference store', () => {
     expect(sink.getLiveActivityEnabled()).toBe(true);
   });
 
+  it('fails closed without announcing a switch-off when the first read is unconfirmed', async () => {
+    getItemAsync.mockResolvedValue(null);
+    const sink = await import('@/lib/glanceable/live-activity-switch');
+    const listener = vi.fn<() => void>();
+    sink.subscribeLiveActivityEnabled(listener);
+
+    await import('./use-live-activity-preference');
+    await flushMicrotasks();
+
+    expect(sink.getLiveActivityEnabled()).toBe(false);
+    expect(listener).not.toHaveBeenCalled();
+  });
+
+  it('refreshes the sink mirror to the reset default after a clear', async () => {
+    let cleared = false;
+    getItemAsync.mockImplementation(async (key: string) => {
+      await Promise.resolve();
+      if (key === WIDGET_STORE_CLASS_MARKER.key) {
+        return WIDGET_STORE_CLASS_MARKER.value;
+      }
+      return cleared ? null : 'false';
+    });
+    deleteItemAsync.mockImplementation(async () => {
+      await Promise.resolve();
+      cleared = true;
+    });
+    const { clearLiveActivityPreference } = await import('./use-live-activity-preference');
+    const sink = await import('@/lib/glanceable/live-activity-switch');
+    await flushMicrotasks();
+    expect(sink.getLiveActivityEnabled()).toBe(false);
+
+    clearLiveActivityPreference();
+    await flushMicrotasks();
+
+    expect(sink.getLiveActivityEnabled()).toBe(true);
+  });
+
+  it('waits for the clear delete when a refresh read resolves first', async () => {
+    const pendingDelete = Promise.withResolvers<undefined>();
+    let deleted = false;
+    getItemAsync.mockImplementation(async (key: string) => {
+      await Promise.resolve();
+      if (key === WIDGET_STORE_CLASS_MARKER.key) {
+        return WIDGET_STORE_CLASS_MARKER.value;
+      }
+      return deleted ? null : 'false';
+    });
+    // A read racing the clear resolves before the delete does and would see the
+    // old stored value if it were allowed to complete.
+    deleteItemAsync.mockImplementation(async () => {
+      await pendingDelete.promise;
+      deleted = true;
+    });
+    const { clearLiveActivityPreference } = await import('./use-live-activity-preference');
+    const sink = await import('@/lib/glanceable/live-activity-switch');
+    await flushMicrotasks();
+    expect(sink.getLiveActivityEnabled()).toBe(false);
+
+    clearLiveActivityPreference();
+    await flushMicrotasks();
+
+    expect(deleteItemAsync).toHaveBeenCalledWith(LIVE_ACTIVITY_KEY);
+    expect(sink.getLiveActivityEnabled()).toBe(false);
+
+    pendingDelete.resolve(undefined);
+    await flushMicrotasks();
+
+    expect(sink.getLiveActivityEnabled()).toBe(true);
+  });
+
   it('mirrors the stored value the disk read lands on', async () => {
     getItemAsync.mockResolvedValue('false');
     await import('./use-live-activity-preference');
@@ -181,6 +251,20 @@ describe('live-activity preference store', () => {
     await flushMicrotasks();
 
     expect(sink.getLiveActivityEnabled()).toBe(false);
+  });
+
+  it('notifies a subscriber loaded before the hook when the stored switch confirms off', async () => {
+    getItemAsync.mockResolvedValue('false');
+    const sink = await import('@/lib/glanceable/live-activity-switch');
+    const listener = vi.fn<() => void>();
+    sink.subscribeLiveActivityEnabled(listener);
+    expect(sink.getLiveActivityEnabled()).toBe(true);
+
+    await import('./use-live-activity-preference');
+    await flushMicrotasks();
+
+    expect(sink.getLiveActivityEnabled()).toBe(false);
+    expect(listener).toHaveBeenCalledTimes(1);
   });
 
   it('keeps the sink fail-closed while unconfirmed and restores the stored default once the marker lands', async () => {

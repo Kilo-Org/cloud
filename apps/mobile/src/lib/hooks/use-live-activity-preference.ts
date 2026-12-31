@@ -52,7 +52,13 @@ const store = createSecureStorePreference<boolean>({
 // unconfirmed emit cannot undo the fail-closed value and a confirmed read
 // restores the stored choice.
 const syncLiveActivityEnabled = (): void => {
-  setLiveActivityEnabledValue(store.getIsConfirmed() ? store.get() : false);
+  if (store.getIsConfirmed()) {
+    setLiveActivityEnabledValue(store.get());
+    return;
+  }
+  // Fail closed without announcing a transition: an unconfirmed value is not a
+  // user switch-off, and the platform subscribers would end running surfaces.
+  setLiveActivityEnabledValue(false, { notify: false });
 };
 store.subscribe(syncLiveActivityEnabled);
 syncLiveActivityEnabled();
@@ -64,6 +70,13 @@ subscribeToWidgetStoreClassApplied(() => {
 
 export function clearLiveActivityPreference() {
   store.clear();
+  // A clear leaves the store unconfirmed at its default; wait for its delete
+  // to land before re-reading so the refresh cannot observe the old value,
+  // then mirror the reset default instead of staying fail-closed off.
+  void (async () => {
+    await store.whenCleared();
+    await refreshLiveActivityPreference();
+  })();
 }
 
 export function setLiveActivityEnabled(value: boolean) {

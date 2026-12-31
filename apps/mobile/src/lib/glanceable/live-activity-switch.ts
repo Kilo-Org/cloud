@@ -9,6 +9,10 @@
  */
 
 let enabled = true;
+// The last value listeners were told about. A silent fail-closed update leaves
+// this at the prior value so the first confirmed value, even when it matches
+// the silent one, still reaches subscribers.
+let notifiedEnabled = true;
 const listeners = new Set<() => void>();
 
 /**
@@ -56,11 +60,15 @@ export function subscribeNotificationPermissionGranted(listener: () => void): ()
   };
 }
 
-export function setLiveActivityEnabledValue(next: boolean): void {
-  if (next === enabled) {
+export function setLiveActivityEnabledValue(next: boolean, options?: { notify?: boolean }): void {
+  enabled = next;
+  if (options?.notify === false) {
     return;
   }
-  enabled = next;
+  if (next === notifiedEnabled) {
+    return;
+  }
+  notifiedEnabled = next;
   for (const listener of listeners) {
     listener();
   }
@@ -76,6 +84,7 @@ export function subscribeLiveActivityEnabled(listener: () => void): () => void {
 /** Test-only: restore the shipped defaults between cases. */
 export function _resetLiveActivitySwitchForTests(): void {
   enabled = true;
+  notifiedEnabled = true;
   listeners.clear();
   notificationsGranted = false;
   permissionListeners.clear();

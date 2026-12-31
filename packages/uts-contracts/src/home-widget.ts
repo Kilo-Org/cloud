@@ -38,6 +38,17 @@ export const UTS_REFRESH_TOKEN_TYPE_URN = 'urn:ietf:params:oauth:token-type:refr
  * revoked grant holds a revocation-feed entry for 20 minutes.
  */
 export const UTS_HOME_WIDGET_GRANTS_PER_HOUR = 10;
+/**
+ * How close a widget grant's refresh expiry may get to the present before a
+ * renewal marks the persisted grant replacement-limited. It matches the
+ * replacement margin the native widget clients apply.
+ */
+export const UTS_HOME_WIDGET_REPLACEMENT_MARGIN_MS = 7 * 86_400_000;
+
+/** Whether a widget grant's remaining refresh lifetime is strictly inside the replacement margin. */
+export function isUtsHomeWidgetRefreshLimited(refreshExpiresAt: number, now: number): boolean {
+  return refreshExpiresAt - now < UTS_HOME_WIDGET_REPLACEMENT_MARGIN_MS;
+}
 
 /**
  * The success answer: an RFC 6749 token response for the widget's first access token, with the

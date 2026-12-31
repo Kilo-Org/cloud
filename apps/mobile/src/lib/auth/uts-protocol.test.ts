@@ -272,7 +272,7 @@ describe('exchangeHomeWidgetGrant', () => {
   const widgetSid = '00000000-0000-4000-8000-000000000001';
   const payload = (claims: Record<string, unknown>) =>
     Buffer.from(JSON.stringify(claims)).toString('base64url');
-  const widgetToken = () => {
+  const widgetToken = (grantExpiresInSeconds = 3600) => {
     const now = Math.floor(Date.now() / 1000);
     return `header.${payload({
       iss: mocks.issuer,
@@ -284,13 +284,13 @@ describe('exchangeHomeWidgetGrant', () => {
       jti: '00000000-0000-4000-8000-000000000002',
       scope: KILO_API_HOME_WIDGET_SCOPE,
       sid: widgetSid,
-      grant_exp: now + 3600,
+      grant_exp: now + grantExpiresInSeconds,
       grant_rev: 1,
       env: 'development',
     })}.signature`;
   };
-  const widgetResponse = (refreshToken: string) => {
-    const accessToken = widgetToken();
+  const widgetResponse = (refreshToken: string, grantExpiresInSeconds = 3600) => {
+    const accessToken = widgetToken(grantExpiresInSeconds);
     return {
       access_token: accessToken,
       issued_token_type: UTS_ACCESS_TOKEN_TYPE_URN,
@@ -312,8 +312,10 @@ describe('exchangeHomeWidgetGrant', () => {
   };
   const grantIdSegment = Buffer.from(widgetSid.replaceAll('-', ''), 'hex').toString('base64url');
   const canonicalRefresh = `kilo_rt_${grantIdSegment}${'A'.repeat(43)}`;
-  const exchange = (refreshToken: string) => {
-    mocks.fetch.mockResolvedValueOnce(Response.json(widgetResponse(refreshToken)));
+  const exchange = (refreshToken: string, grantExpiresInSeconds = 3600) => {
+    mocks.fetch.mockResolvedValueOnce(
+      Response.json(widgetResponse(refreshToken, grantExpiresInSeconds))
+    );
     return exchangeHomeWidgetGrant({
       key: NATIVE_KEY,
       parentRefresh: `kilo_rt_${'C'.repeat(65)}`,
@@ -329,6 +331,21 @@ describe('exchangeHomeWidgetGrant', () => {
       grantId: widgetSid,
       userId,
     });
+  });
+
+  it.each([
+    ['strictly inside the replacement margin', 7 * 86_400 - 1, true],
+    ['at the replacement margin boundary', 7 * 86_400, false],
+  ])('marks refreshLimited when the grant expiry is %s', async (_label, expiresIn, expected) => {
+    vi.useFakeTimers();
+    try {
+      vi.setSystemTime(1_700_000_000_000);
+      await expect(exchange(canonicalRefresh, expiresIn)).resolves.toMatchObject({
+        refreshLimited: expected,
+      });
+    } finally {
+      vi.useRealTimers();
+    }
   });
 
   it.each([

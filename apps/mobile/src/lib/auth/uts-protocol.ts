@@ -3,6 +3,7 @@ import {
   audienceOfScope,
   FirstPartyRefreshTokenSchema,
   HomeWidgetGrantResponseSchema,
+  isUtsHomeWidgetRefreshLimited,
   KILO_API_AUDIENCE,
   KILO_API_HOME_WIDGET_SCOPE,
   KILO_MOBILE_CLIENT_ID,
@@ -226,7 +227,7 @@ export async function exchangeHomeWidgetGrant(input: {
     userId: input.userId,
     accessExpiresAt,
     refreshExpiresAt: grantExpiresAt,
-    refreshLimited: grantExpiresAt - now < 7 * 86_400_000,
+    refreshLimited: isUtsHomeWidgetRefreshLimited(grantExpiresAt, now),
   };
 }
 

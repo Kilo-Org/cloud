@@ -19,6 +19,8 @@ import type { LocalAgentStorageArea } from './storage';
  */
 
 export const LOCAL_AGENT_CONTROLLERS_STORAGE_KEY = 'session:kiloLocalAgentControllers';
+/** Mutable live-session tab membership, kept apart from the watched controller registry. */
+export const LOCAL_AGENT_TAB_GROUPS_STORAGE_KEY = 'session:kiloLocalAgentTabGroups';
 /** What a disconnected controller's calls answer, with the `user_stopped` code. */
 export const LOCAL_AGENT_DISCONNECTED_MESSAGE = 'The user disconnected this agent.';
 /** Enough stopped handles to answer a CLI that raced its own revoke, and nothing more. */
@@ -80,6 +82,22 @@ export const localAgentControllersSchema = z
   })
   .strip();
 
+const liveTabGroupSchema = z.object({
+  groupId: tabGroupIdSchema.optional(),
+  sessionHandle: z.string().min(1),
+  tabs: z.array(z.number().int()),
+  title: z.string(),
+});
+
+export const localAgentTabGroupsSchema = z
+  .object({
+    /** Live-session tab membership, overlaid on the canonical controller rows. */
+    sessions: z.array(liveTabGroupSchema).default([]),
+  })
+  .strip();
+
+type LiveTabGroupEntry = z.infer<typeof liveTabGroupSchema>;
+
 export type LocalAgentSession = z.infer<typeof sessionSchema>;
 
 export type LocalAgentEndedSession = z.infer<typeof endedSessionSchema>;
@@ -128,11 +146,12 @@ export type LocalAgentControllerRegistry = {
   takeAllSessions(): Promise<{ controllerId: string; sessionHandle: string }[]>;
   /** Drops the cached snapshot; the next operation reloads from storage. */
   invalidate(): void;
-  /** The tab-group view of the canonical record: live sessions plus adoptable ended ones. */
+  /** The tab-group view: live sessions with their tab-group state plus adoptable ended ones. */
   readTabGroupSessions(): Promise<PersistedTabGroupSession[] | undefined>;
   /**
-   * Writes tab-group state into the canonical record without adding a second
-   * store, and answers the resulting canonical session list.
+   * Writes live tab membership to its own record (leaving the watched controller
+   * registry untouched when only that membership changed) and answers the merged
+   * session list.
    */
   writeTabGroupSessions(
     sessions: readonly PersistedTabGroupSession[],
@@ -151,6 +170,28 @@ const emptyRegistryState = (): LocalAgentRegistryState => ({
   revoked: [],
   stopped: [],
 });
+
+const loadTabGroupState = async (
+  storage: LocalAgentStorageArea
+): Promise<Map<string, LiveTabGroupEntry>> => {
+  const parsed = localAgentTabGroupsSchema.safeParse(
+    await storage.getItem(LOCAL_AGENT_TAB_GROUPS_STORAGE_KEY)
+  );
+
+  if (!parsed.success) {
+    return new Map();
+  }
+
+  const entries = new Map<string, LiveTabGroupEntry>();
+
+  for (const session of parsed.data.sessions) {
+    if (!entries.has(session.sessionHandle)) {
+      entries.set(session.sessionHandle, session);
+    }
+  }
+
+  return entries;
+};
 
 const loadRegistryState = async (
   storage: LocalAgentStorageArea
@@ -192,7 +233,11 @@ const replaceSessions = (
 /** Applies the tab-group controller's view of one live session to the canonical row. */
 const withTabGroupState = (
   session: LocalAgentSession,
-  entry: PersistedTabGroupSession
+  entry: {
+    readonly groupId?: number | undefined;
+    readonly tabs: readonly number[];
+    readonly title: string;
+  }
 ): LocalAgentSession => ({
   cliVersion: session.cliVersion,
   cwd: session.cwd,
@@ -204,23 +249,74 @@ const withTabGroupState = (
   title: entry.title,
 });
 
-const sameTabGroupState = (first: LocalAgentSession, second: LocalAgentSession): boolean =>
+type TabGroupFields = {
+  readonly groupId?: number | undefined;
+  readonly tabs?: readonly number[] | undefined;
+  readonly title: string;
+};
+
+const sameTabs = (first: readonly number[] | undefined, second: readonly number[] | undefined) => {
+  const left = first ?? [];
+  const right = second ?? [];
+
+  return left.length === right.length && left.every((tabId, index) => tabId === right[index]);
+};
+
+const sameTabGroupFields = (first: TabGroupFields, second: TabGroupFields): boolean =>
   first.groupId === second.groupId &&
   first.title === second.title &&
-  first.tabs !== undefined &&
-  second.tabs !== undefined &&
-  first.tabs.length === second.tabs.length &&
-  first.tabs.every((tabId, index) => tabId === second.tabs?.[index]);
+  sameTabs(first.tabs, second.tabs);
+
+/** The tab-group view of a live session: a dedicated entry wins over legacy inline fields. */
+const liveTabGroupFields = (
+  session: LocalAgentSession,
+  entry: LiveTabGroupEntry | undefined
+): TabGroupFields =>
+  entry ?? {
+    ...(session.groupId === undefined ? {} : { groupId: session.groupId }),
+    tabs: session.tabs ?? [],
+    title: session.title,
+  };
+
+const withLiveTabGroupState = (
+  session: LocalAgentSession,
+  tabGroups: ReadonlyMap<string, LiveTabGroupEntry>
+): LocalAgentSession => {
+  const entry = tabGroups.get(session.sessionHandle);
+
+  return entry === undefined ? session : withTabGroupState(session, entry);
+};
+
+const pruneTabGroups = (
+  tabGroups: ReadonlyMap<string, LiveTabGroupEntry>,
+  state: LocalAgentRegistryState
+): Map<string, LiveTabGroupEntry> | undefined => {
+  const liveHandles = new Set<string>();
+
+  for (const controller of state.controllers) {
+    for (const session of controller.sessions) {
+      liveHandles.add(session.sessionHandle);
+    }
+  }
+
+  let changed = false;
+  const next = new Map<string, LiveTabGroupEntry>();
+
+  for (const [sessionHandle, entry] of tabGroups) {
+    if (liveHandles.has(sessionHandle)) {
+      next.set(sessionHandle, entry);
+    } else {
+      changed = true;
+    }
+  }
+
+  return changed ? next : undefined;
+};
 
 /** A cached snapshot is the base for later mutations, so callers get their own copy. */
 const copySession = (session: LocalAgentSession): LocalAgentSession => ({
   ...session,
   ...(session.tabs === undefined ? {} : { tabs: [...session.tabs] }),
-});
-
-const copyController = (controller: LocalAgentController): LocalAgentController => ({
-  ...controller,
-  sessions: controller.sessions.map(copySession),
 });
 
 type RegistrySnapshot = {
@@ -231,10 +327,14 @@ type RegistrySnapshot = {
   readonly sessionOwners: Map<string, string>;
   readonly state: LocalAgentRegistryState;
   readonly stopped: Set<string>;
+  readonly tabGroups: ReadonlyMap<string, LiveTabGroupEntry>;
 };
 
-const withinCacheBounds = (state: LocalAgentRegistryState): boolean => {
-  if (state.controllers.length > MAX_CACHED_CONTROLLERS) {
+const withinCacheBounds = (
+  state: LocalAgentRegistryState,
+  tabGroups: ReadonlyMap<string, LiveTabGroupEntry>
+): boolean => {
+  if (state.controllers.length > MAX_CACHED_CONTROLLERS || tabGroups.size > MAX_CACHED_SESSIONS) {
     return false;
   }
 
@@ -254,7 +354,8 @@ const withinCacheBounds = (state: LocalAgentRegistryState): boolean => {
 const snapshotOf = (
   state: LocalAgentRegistryState,
   expiresAt: number,
-  readable = true
+  readable = true,
+  tabGroups: ReadonlyMap<string, LiveTabGroupEntry> = new Map()
 ): RegistrySnapshot => {
   const controllersById = new Map<string, LocalAgentController>();
   const sessionOwners = new Map<string, string>();
@@ -277,6 +378,7 @@ const snapshotOf = (
     sessionOwners,
     state,
     stopped: new Set(state.stopped),
+    tabGroups,
   };
 };
 
@@ -296,8 +398,19 @@ export const createLocalAgentControllerRegistry = ({
   let pendingWrites = 0;
   let writeTail: Promise<void> = Promise.resolve();
 
-  const writeState = async (state: LocalAgentRegistryState): Promise<void> => {
-    await storage.setItem(LOCAL_AGENT_CONTROLLERS_STORAGE_KEY, state);
+  const writeState = async (
+    nextState: LocalAgentRegistryState | undefined,
+    nextTabGroups: ReadonlyMap<string, LiveTabGroupEntry> | undefined
+  ): Promise<void> => {
+    if (nextState !== undefined) {
+      await storage.setItem(LOCAL_AGENT_CONTROLLERS_STORAGE_KEY, nextState);
+    }
+
+    if (nextTabGroups !== undefined) {
+      await storage.setItem(LOCAL_AGENT_TAB_GROUPS_STORAGE_KEY, {
+        sessions: [...nextTabGroups.values()],
+      });
+    }
   };
 
   const invalidate = (): void => {
@@ -312,10 +425,13 @@ export const createLocalAgentControllerRegistry = ({
   const loadSnapshot = async (): Promise<RegistrySnapshot> => {
     const loadGeneration = generation;
     const promise = (async (): Promise<RegistrySnapshot> => {
-      const { readable, state } = await loadRegistryState(storage);
-      const snapshot = snapshotOf(state, now() + DEFAULT_CACHE_TTL_MS, readable);
+      const [{ readable, state }, tabGroups] = await Promise.all([
+        loadRegistryState(storage),
+        loadTabGroupState(storage),
+      ]);
+      const snapshot = snapshotOf(state, now() + DEFAULT_CACHE_TTL_MS, readable, tabGroups);
 
-      if (loadGeneration === generation && withinCacheBounds(state)) {
+      if (loadGeneration === generation && withinCacheBounds(state, tabGroups)) {
         cache = snapshot;
       }
 
@@ -358,29 +474,40 @@ export const createLocalAgentControllerRegistry = ({
   };
 
   const runMutation = <Value>(
-    task: (
-      snapshot: RegistrySnapshot
-    ) =>
-      | { next?: LocalAgentRegistryState; result: Value }
-      | Promise<{ next?: LocalAgentRegistryState; result: Value }>
+    task: (snapshot: RegistrySnapshot) =>
+      | {
+          next?: LocalAgentRegistryState;
+          nextTabGroups?: ReadonlyMap<string, LiveTabGroupEntry>;
+          result: Value;
+        }
+      | Promise<{
+          next?: LocalAgentRegistryState;
+          nextTabGroups?: ReadonlyMap<string, LiveTabGroupEntry>;
+          result: Value;
+        }>
   ): Promise<Value> => {
     const result = runExclusive.enqueue(async (): Promise<Value> => {
       const startGeneration = generation;
       const snapshot = await getSnapshot();
-      const { next, result: value } = await task(snapshot);
+      const { next, nextTabGroups, result: value } = await task(snapshot);
 
-      if (next !== undefined) {
+      if (next !== undefined || nextTabGroups !== undefined) {
         try {
-          await writeState(next);
+          await writeState(next, nextTabGroups);
         } catch (error) {
           invalidate();
           throw error;
         }
 
         if (startGeneration === generation) {
+          const nextState = next ?? snapshot.state;
+          const nextGroups = nextTabGroups ?? snapshot.tabGroups;
+
           generation += 1;
           pendingLoad = null;
-          cache = withinCacheBounds(next) ? snapshotOf(next, now() + DEFAULT_CACHE_TTL_MS) : null;
+          cache = withinCacheBounds(nextState, nextGroups)
+            ? snapshotOf(nextState, now() + DEFAULT_CACHE_TTL_MS, true, nextGroups)
+            : null;
         }
       }
 
@@ -443,17 +570,25 @@ export const createLocalAgentControllerRegistry = ({
   };
 
   /** The canonical record as the tab-group controller sees it. */
-  const tabGroupSessionsOf = (state: LocalAgentRegistryState): PersistedTabGroupSession[] => {
+  const tabGroupSessionsOf = (
+    state: LocalAgentRegistryState,
+    tabGroups: ReadonlyMap<string, LiveTabGroupEntry>
+  ): PersistedTabGroupSession[] => {
     const sessions: PersistedTabGroupSession[] = [];
 
     for (const controller of state.controllers) {
       for (const session of controller.sessions) {
+        const entry = tabGroups.get(session.sessionHandle);
+        const groupId = entry === undefined ? session.groupId : entry.groupId;
+        const title = entry === undefined ? session.title : entry.title;
+        const tabs = entry === undefined ? session.tabs : entry.tabs;
+
         sessions.push({
           ended: false,
-          ...(session.groupId === undefined ? {} : { groupId: session.groupId }),
+          ...(groupId === undefined ? {} : { groupId }),
           sessionHandle: session.sessionHandle,
-          tabs: session.tabs === undefined ? [] : [...session.tabs],
-          title: session.title,
+          tabs: tabs === undefined ? [] : [...tabs],
+          title,
         });
       }
     }
@@ -515,20 +650,27 @@ export const createLocalAgentControllerRegistry = ({
       }
 
       const droppedSessions = removed?.sessions ?? [];
+      const resolvedSessions = droppedSessions.map(session =>
+        withLiveTabGroupState(session, snapshot.tabGroups)
+      );
+      const next = {
+        ...snapshot.state,
+        controllers: snapshot.state.controllers.filter(
+          entry => entry.controllerId !== controllerId
+        ),
+        endedSessions: appendEnded(snapshot.state, resolvedSessions, now()),
+        revoked: refuse
+          ? [...snapshot.state.revoked.filter(entry => entry !== controllerId), controllerId]
+          : snapshot.state.revoked,
+        stopped: refuse
+          ? withStopped(snapshot.state.stopped, droppedSessions)
+          : snapshot.state.stopped,
+      };
+      const nextTabGroups = pruneTabGroups(snapshot.tabGroups, next);
 
       return {
-        next: {
-          controllers: snapshot.state.controllers.filter(
-            entry => entry.controllerId !== controllerId
-          ),
-          endedSessions: appendEnded(snapshot.state, droppedSessions, now()),
-          revoked: refuse
-            ? [...snapshot.state.revoked.filter(entry => entry !== controllerId), controllerId]
-            : snapshot.state.revoked,
-          stopped: refuse
-            ? withStopped(snapshot.state.stopped, droppedSessions)
-            : snapshot.state.stopped,
-        },
+        next,
+        ...(nextTabGroups === undefined ? {} : { nextTabGroups }),
         result: removed,
       };
     });
@@ -540,7 +682,18 @@ export const createLocalAgentControllerRegistry = ({
         const controller = snapshot.controllersById.get(controllerId);
 
         if (controller === undefined) {
-          return discard ? discardSession(snapshot.state, sessionHandle) : { result: false };
+          if (!discard) {
+            return { result: false };
+          }
+
+          const discarded = discardSession(snapshot.state, sessionHandle);
+          const nextTabGroups = pruneTabGroups(snapshot.tabGroups, snapshot.state);
+
+          return {
+            ...(discarded.next === undefined ? {} : { next: discarded.next }),
+            ...(nextTabGroups === undefined ? {} : { nextTabGroups }),
+            result: discarded.result,
+          };
         }
 
         const closing = controller.sessions.find(
@@ -548,28 +701,46 @@ export const createLocalAgentControllerRegistry = ({
         );
 
         if (closing === undefined) {
-          return discard ? discardSession(snapshot.state, sessionHandle) : { result: false };
+          if (!discard) {
+            return { result: false };
+          }
+
+          const discarded = discardSession(snapshot.state, sessionHandle);
+          const nextTabGroups = pruneTabGroups(snapshot.tabGroups, snapshot.state);
+
+          return {
+            ...(discarded.next === undefined ? {} : { next: discarded.next }),
+            ...(nextTabGroups === undefined ? {} : { nextTabGroups }),
+            result: discarded.result,
+          };
         }
 
         const remaining = controller.sessions.filter(
           session => session.sessionHandle !== sessionHandle
         );
+        const next = {
+          ...snapshot.state,
+          controllers: snapshot.state.controllers.map(entry =>
+            entry.controllerId === controllerId ? replaceSessions(entry, remaining) : entry
+          ),
+          endedSessions: discard
+            ? snapshot.state.endedSessions.filter(
+                session => session.sessionHandle !== sessionHandle
+              )
+            : appendEnded(
+                snapshot.state,
+                [withLiveTabGroupState(closing, snapshot.tabGroups)],
+                now()
+              ),
+          stopped: discard
+            ? snapshot.state.stopped.filter(handle => handle !== sessionHandle)
+            : snapshot.state.stopped,
+        };
+        const nextTabGroups = pruneTabGroups(snapshot.tabGroups, next);
 
         return {
-          next: {
-            ...snapshot.state,
-            controllers: snapshot.state.controllers.map(entry =>
-              entry.controllerId === controllerId ? replaceSessions(entry, remaining) : entry
-            ),
-            endedSessions: discard
-              ? snapshot.state.endedSessions.filter(
-                  session => session.sessionHandle !== sessionHandle
-                )
-              : appendEnded(snapshot.state, [closing], now()),
-            stopped: discard
-              ? snapshot.state.stopped.filter(handle => handle !== sessionHandle)
-              : snapshot.state.stopped,
-          },
+          next,
+          ...(nextTabGroups === undefined ? {} : { nextTabGroups }),
           result: true,
         };
       }),
@@ -579,7 +750,12 @@ export const createLocalAgentControllerRegistry = ({
     listControllers: async () => {
       const snapshot = await readSnapshot();
 
-      return snapshot.state.controllers.map(copyController);
+      return snapshot.state.controllers.map(controller => ({
+        ...controller,
+        sessions: controller.sessions.map(session =>
+          copySession(withLiveTabGroupState(session, snapshot.tabGroups))
+        ),
+      }));
     },
 
     lookupSession: async sessionHandle => {
@@ -611,22 +787,30 @@ export const createLocalAgentControllerRegistry = ({
         }
 
         const sessionHandle = createHandle();
+        const next = {
+          ...snapshot.state,
+          controllers: snapshot.state.controllers.map(entry =>
+            entry.controllerId === controllerId
+              ? replaceSessions(entry, [
+                  ...entry.sessions,
+                  { ...input, openedAt: now(), sessionHandle },
+                ])
+              : entry
+          ),
+          endedSessions: snapshot.state.endedSessions.filter(
+            session => session.sessionHandle !== sessionHandle
+          ),
+        };
+        const withoutHandle = snapshot.tabGroups.has(sessionHandle)
+          ? new Map([...snapshot.tabGroups].filter(([handle]) => handle !== sessionHandle))
+          : snapshot.tabGroups;
+        const pruned = pruneTabGroups(withoutHandle, next);
+        const nextTabGroups =
+          pruned ?? (withoutHandle === snapshot.tabGroups ? undefined : withoutHandle);
 
         return {
-          next: {
-            ...snapshot.state,
-            controllers: snapshot.state.controllers.map(entry =>
-              entry.controllerId === controllerId
-                ? replaceSessions(entry, [
-                    ...entry.sessions,
-                    { ...input, openedAt: now(), sessionHandle },
-                  ])
-                : entry
-            ),
-            endedSessions: snapshot.state.endedSessions.filter(
-              session => session.sessionHandle !== sessionHandle
-            ),
-          },
+          next,
+          ...(nextTabGroups === undefined ? {} : { nextTabGroups }),
           result: { sessionHandle },
         };
       }),
@@ -634,7 +818,7 @@ export const createLocalAgentControllerRegistry = ({
     readTabGroupSessions: async () => {
       const snapshot = await readSnapshot();
 
-      return snapshot.readable ? tabGroupSessionsOf(snapshot.state) : undefined;
+      return snapshot.readable ? tabGroupSessionsOf(snapshot.state, snapshot.tabGroups) : undefined;
     },
 
     registerController: input => {
@@ -696,14 +880,21 @@ export const createLocalAgentControllerRegistry = ({
             sessionHandle: session.sessionHandle,
           }))
         );
+        const next = {
+          ...snapshot.state,
+          controllers: [],
+          endedSessions: appendEnded(
+            snapshot.state,
+            liveSessions.map(session => withLiveTabGroupState(session, snapshot.tabGroups)),
+            now()
+          ),
+          stopped: withStopped(snapshot.state.stopped, revoked),
+        };
+        const nextTabGroups = pruneTabGroups(snapshot.tabGroups, next);
 
         return {
-          next: {
-            ...snapshot.state,
-            controllers: [],
-            endedSessions: appendEnded(snapshot.state, liveSessions, now()),
-            stopped: withStopped(snapshot.state.stopped, revoked),
-          },
+          next,
+          ...(nextTabGroups === undefined ? {} : { nextTabGroups }),
           result: revoked,
         };
       }),
@@ -720,6 +911,9 @@ export const createLocalAgentControllerRegistry = ({
         }
 
         const adopted = new Set(options?.adopted);
+        const nextTabGroups = new Map(snapshot.tabGroups);
+        let tabGroupsChanged = false;
+        const liveHandles = new Set<string>();
         const controllers = state.controllers.map(controller => {
           let changed = false;
           const nextSessions: LocalAgentSession[] = [];
@@ -728,64 +922,97 @@ export const createLocalAgentControllerRegistry = ({
             // The adopted handle's tabs now belong to a live session; its row must not survive.
             if (adopted.has(session.sessionHandle)) {
               changed = true;
-            } else {
-              const entry = entries.get(session.sessionHandle);
+              continue;
+            }
 
-              if (entry === undefined) {
-                nextSessions.push(session);
-              } else {
-                const next = withTabGroupState(session, entry);
+            liveHandles.add(session.sessionHandle);
+            const entry = entries.get(session.sessionHandle);
 
-                if (sameTabGroupState(session, next)) {
-                  nextSessions.push(session);
-                } else {
-                  changed = true;
-                  nextSessions.push(next);
-                }
+            if (entry !== undefined) {
+              const incoming: LiveTabGroupEntry = {
+                ...(entry.groupId === undefined ? {} : { groupId: entry.groupId }),
+                sessionHandle: session.sessionHandle,
+                tabs: [...entry.tabs],
+                title: entry.title,
+              };
+
+              if (
+                !sameTabGroupFields(
+                  liveTabGroupFields(session, snapshot.tabGroups.get(session.sessionHandle)),
+                  incoming
+                )
+              ) {
+                nextTabGroups.set(session.sessionHandle, incoming);
+                tabGroupsChanged = true;
               }
             }
+
+            nextSessions.push(session);
           }
 
           return changed ? replaceSessions(controller, nextSessions) : controller;
         });
-        const liveHandles = new Set(
-          controllers.flatMap(controller =>
-            controller.sessions.map(session => session.sessionHandle)
-          )
-        );
-        const endedSessions = state.endedSessions
-          .filter(
-            session =>
-              !liveHandles.has(session.sessionHandle) && !adopted.has(session.sessionHandle)
-          )
-          .map(session => {
-            const entry = entries.get(session.sessionHandle);
 
-            // A stale snapshot may still report a removed handle live; only browser ended state refreshes tabs.
-            // Only the registry creates or retires ended rows.
-            if (entry === undefined || !entry.ended) {
-              return session;
-            }
+        // Live membership only belongs to handles a controller still owns.
+        for (const sessionHandle of [...nextTabGroups.keys()]) {
+          if (!liveHandles.has(sessionHandle)) {
+            nextTabGroups.delete(sessionHandle);
+            tabGroupsChanged = true;
+          }
+        }
 
-            const ended: LocalAgentEndedSession = {
-              endedAt: session.endedAt,
-              sessionHandle: session.sessionHandle,
-              tabs: [...entry.tabs],
-              title: session.title,
-            };
+        let endedChanged = false;
+        const endedSessions: LocalAgentEndedSession[] = [];
 
-            // The controller's view is authoritative: a dissolved group clears the stored id instead of reviving it.
-            if (entry.groupId !== undefined) {
-              ended.groupId = entry.groupId;
-            }
+        for (const session of state.endedSessions) {
+          if (liveHandles.has(session.sessionHandle) || adopted.has(session.sessionHandle)) {
+            endedChanged = true;
+            continue;
+          }
 
-            return ended;
-          });
-        const nextState = { ...state, controllers, endedSessions };
+          const entry = entries.get(session.sessionHandle);
+
+          // A stale snapshot may still report a removed handle live; only browser ended state refreshes tabs.
+          // Only the registry creates or retires ended rows.
+          if (entry === undefined || !entry.ended) {
+            endedSessions.push(session);
+            continue;
+          }
+
+          if (session.groupId === entry.groupId && sameTabs(session.tabs, entry.tabs)) {
+            endedSessions.push(session);
+            continue;
+          }
+
+          endedChanged = true;
+          const ended: LocalAgentEndedSession = {
+            endedAt: session.endedAt,
+            sessionHandle: session.sessionHandle,
+            tabs: [...entry.tabs],
+            title: session.title,
+          };
+
+          // The controller's view is authoritative: a dissolved group clears the stored id instead of reviving it.
+          if (entry.groupId !== undefined) {
+            ended.groupId = entry.groupId;
+          }
+
+          endedSessions.push(ended);
+        }
+
+        const nextState =
+          controllers.some((controller, index) => controller !== state.controllers[index]) ||
+          endedChanged
+            ? { ...state, controllers, endedSessions }
+            : undefined;
 
         return {
-          next: nextState,
-          result: tabGroupSessionsOf(nextState),
+          ...(nextState === undefined ? {} : { next: nextState }),
+          ...(tabGroupsChanged ? { nextTabGroups } : {}),
+          result: tabGroupSessionsOf(
+            nextState ?? state,
+            tabGroupsChanged ? nextTabGroups : snapshot.tabGroups
+          ),
         };
       }),
   };

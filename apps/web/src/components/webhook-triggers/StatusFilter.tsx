@@ -38,7 +38,7 @@ export const StatusFilter = memo(function StatusFilter({
   return (
     <div className="mb-4 flex items-center gap-3">
       <Select value={value} onValueChange={v => onChange(v as StatusFilterValue)}>
-        <SelectTrigger className="w-[180px]">
+        <SelectTrigger className="w-[180px]" aria-label="Filter by status">
           <SelectValue placeholder="Filter by status" />
         </SelectTrigger>
         <SelectContent>

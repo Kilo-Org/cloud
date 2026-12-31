@@ -4,6 +4,7 @@ import { renderToStaticMarkup } from 'react-dom/server';
 
 const mockUseQuery = jest.fn();
 const mockUseMutation = jest.fn();
+const mockRouter = { replace: jest.fn() };
 
 jest.mock('@tanstack/react-query', () => ({
   useQuery: (...args: unknown[]) => mockUseQuery(...args),
@@ -11,7 +12,7 @@ jest.mock('@tanstack/react-query', () => ({
 }));
 
 jest.mock('next/navigation', () => ({
-  useRouter: () => ({ replace: jest.fn() }),
+  useRouter: () => mockRouter,
   useSearchParams: () => new URLSearchParams('session_id=cs_test_123'),
 }));
 
@@ -251,5 +252,153 @@ describe('KiloPassAwardingCreditsClient polling', () => {
     }
 
     expect(refetch).toHaveBeenCalledTimes(1);
+  });
+
+  async function withDom(run: (container: HTMLElement) => Promise<void>) {
+    const requireHere = createRequire(__filename);
+    const requireNext = createRequire(requireHere.resolve('next/package.json'));
+    const { parseHTML } = requireNext('linkedom') as {
+      parseHTML: (html: string) => { window: typeof globalThis; document: Document };
+    };
+    const { window, document } = parseHTML('<html><body><div id="root"></div></body></html>');
+    const globals = {
+      window,
+      document,
+      HTMLElement: window.HTMLElement,
+      Element: window.Element,
+      Node: window.Node,
+      Event: window.Event,
+      IS_REACT_ACT_ENVIRONMENT: true,
+    };
+    const previous = new Map<string, PropertyDescriptor | undefined>();
+    for (const [name, value] of Object.entries(globals)) {
+      previous.set(name, Object.getOwnPropertyDescriptor(globalThis, name));
+      Object.defineProperty(globalThis, name, { configurable: true, writable: true, value });
+    }
+    try {
+      const container = document.getElementById('root');
+      if (!container) throw new Error('Missing root');
+      await run(container as HTMLElement);
+    } finally {
+      for (const [name, descriptor] of previous) {
+        if (descriptor) Object.defineProperty(globalThis, name, descriptor);
+        else Reflect.deleteProperty(globalThis, name);
+      }
+    }
+  }
+
+  it('keeps persistent live regions and announces completion without countdown re-announcements', async () => {
+    jest.useFakeTimers();
+    try {
+      await withDom(async container => {
+        const { KiloPassAwardingCreditsClient } = await loadClient();
+        const { createRoot } = await import('react-dom/client');
+        const root = createRoot(container);
+        try {
+          await act(async () => {
+            root.render(createElement(KiloPassAwardingCreditsClient));
+          });
+          const statusRegion = container.querySelector('[role="status"][aria-live="polite"]');
+          const alertRegion = container.querySelector('[role="alert"]');
+          expect(statusRegion).not.toBeNull();
+          expect(alertRegion).not.toBeNull();
+          expect(statusRegion?.getAttribute('aria-atomic')).toBe('true');
+          expect(alertRegion?.getAttribute('aria-atomic')).toBe('true');
+
+          mockUseQuery.mockReturnValue({
+            data: { creditsAwarded: true },
+            isError: false,
+            isFetching: false,
+            refetch: jest.fn(),
+          });
+          await act(async () => {
+            root.render(createElement(KiloPassAwardingCreditsClient));
+          });
+
+          expect(container.querySelector('[role="status"][aria-live="polite"]')).toBe(statusRegion);
+          expect(container.querySelector('[role="alert"]')).toBe(alertRegion);
+          expect(statusRegion?.textContent).toContain('Credits awarded');
+          expect(statusRegion?.textContent).toContain('Redirecting to profile in 5 seconds');
+          expect(alertRegion?.textContent).toBe('');
+
+          await act(async () => {
+            jest.advanceTimersByTime(1000);
+          });
+          expect(container.textContent).toContain('Redirecting to profile in 4 seconds');
+          expect(statusRegion?.textContent).toContain('Redirecting to profile in 5 seconds');
+
+          mockUseQuery.mockReturnValue({
+            data: undefined,
+            isError: true,
+            isFetching: false,
+            refetch: jest.fn(),
+          });
+          await act(async () => {
+            root.render(createElement(KiloPassAwardingCreditsClient));
+          });
+          expect(container.querySelector('[role="status"][aria-live="polite"]')).toBe(statusRegion);
+          expect(container.querySelector('[role="alert"]')).toBe(alertRegion);
+          expect(alertRegion?.textContent).toContain('Something went wrong');
+          expect(statusRegion?.textContent).toBe('');
+        } finally {
+          await act(async () => root.unmount());
+        }
+      });
+    } finally {
+      jest.useRealTimers();
+    }
+  });
+
+  it('announces KiloClaw activation and recovery through the persistent live regions', async () => {
+    type ActivationResult = {
+      outcome: 'activated' | 'not_requested' | 'failed';
+      reason?: 'credits_not_settled';
+    };
+    await withDom(async container => {
+      const { KiloPassAwardingCreditsClient } = await loadClient();
+      let mutationOptions: { onSuccess?: (result: ActivationResult) => void } = {};
+      mockUseMutation.mockImplementation(
+        (options: { onSuccess?: (result: ActivationResult) => void }) => {
+          mutationOptions = options;
+          return { mutate: jest.fn(), isPending: false };
+        }
+      );
+      const { createRoot } = await import('react-dom/client');
+      const root = createRoot(container);
+      try {
+        await act(async () => {
+          root.render(createElement(KiloPassAwardingCreditsClient));
+        });
+        const statusRegion = container.querySelector('[role="status"][aria-live="polite"]');
+        const alertRegion = container.querySelector('[role="alert"]');
+
+        mockUseQuery.mockReturnValue({
+          data: { creditsAwarded: true, hostingIntent: 'auto' },
+          isError: false,
+          isFetching: false,
+          refetch: jest.fn(),
+        });
+        await act(async () => {
+          root.render(createElement(KiloPassAwardingCreditsClient));
+        });
+        expect(container.querySelector('[role="status"][aria-live="polite"]')).toBe(statusRegion);
+        expect(statusRegion?.textContent).toContain('Setting up your hosting');
+
+        await act(async () => {
+          mutationOptions.onSuccess?.({ outcome: 'activated' });
+        });
+        expect(container.querySelector('[role="status"][aria-live="polite"]')).toBe(statusRegion);
+        expect(statusRegion?.textContent).toContain('Hosting activated');
+        expect(statusRegion?.textContent).toContain('Redirecting in 5 seconds');
+
+        await act(async () => {
+          mutationOptions.onSuccess?.({ outcome: 'failed', reason: 'credits_not_settled' });
+        });
+        expect(container.querySelector('[role="alert"]')).toBe(alertRegion);
+        expect(alertRegion?.textContent).toContain('Hosting credits are still processing');
+      } finally {
+        await act(async () => root.unmount());
+      }
+    });
   });
 });

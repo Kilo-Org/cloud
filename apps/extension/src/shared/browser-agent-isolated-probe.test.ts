@@ -90,18 +90,23 @@ const snapshotProbe = (): IsolatedAgentProbe => {
     snapshotProbeCalls.push({ frameIds, kind: request.kind, selector: request.selector });
 
     switch (request.kind) {
-      case 'hidden-text': {
+      case 'snapshot': {
         return Promise.resolve([
-          { frameId: 0, result: JSON.stringify({ hidden: ['Secret', ''] }) },
-          { frameId: 4, result: JSON.stringify({ hidden: ['Secret', 'Other'] }) },
+          {
+            frameId: 0,
+            result: JSON.stringify({ hidden: ['Secret', ''], values: ['hunter2', ''] }),
+          },
+          {
+            frameId: 4,
+            result: JSON.stringify({
+              hidden: ['Secret', 'Other'],
+              values: ['4111 1111 1111 1111'],
+            }),
+          },
         ]);
       }
-      case 'values': {
-        return Promise.resolve([
-          { frameId: 0, result: JSON.stringify({ values: ['hunter2', ''] }) },
-          { frameId: 4, result: JSON.stringify({ values: ['4111 1111 1111 1111'] }) },
-        ]);
-      }
+      case 'hidden-text':
+      case 'values':
       case 'boxes':
       case 'focused':
       case 'frame':
@@ -455,6 +460,70 @@ describe('isolated agent probe in the page', () => {
     ).toStrictEqual({ hidden: ['Invisible', 'Gone', 'Aria hidden', 'Unseen'] });
   });
 
+  it('reads hidden text and sensitive values in one combined traversal, including closed shadow roots', () => {
+    const answer = runInPage('<x-card></x-card>', 'snapshot', {
+      ...closedCard(
+        '<p style="opacity: 0">Ghost text</p><p>Shown text</p>' +
+          '<input type="password" value="closed-secret">'
+      ),
+      selector: JSON.stringify(['Ghost text', 'Shown text']),
+    });
+
+    expect(answer).toStrictEqual({ hidden: ['Ghost text'], values: ['closed-secret'] });
+  });
+
+  it('keeps collecting sensitive values after the hidden-text search finishes early', () => {
+    const answer = runInPage(
+      '<p style="opacity: 0">Secret</p><p>Shown</p>' +
+        '<div id="host"></div><input type="password" value="late-secret">',
+      'snapshot',
+      {
+        selector: JSON.stringify(['Secret']),
+        setup: window => {
+          const host = window.document.querySelector<HTMLElement>('#host')!;
+          const root = host.attachShadow({ mode: 'open' });
+
+          root.innerHTML = '<textarea autocomplete="cc-number">shadow-secret</textarea>';
+          window.Element.prototype.getClientRects = () =>
+            [{ height: 20, left: 0, top: 0, width: 100 } as DOMRect] as unknown as DOMRectList;
+        },
+      }
+    );
+
+    expect(answer).toStrictEqual({
+      hidden: ['Secret'],
+      values: ['late-secret', 'shadow-secret'],
+    });
+  });
+
+  it('keeps collecting sensitive values after the text-node cap and still hides unchecked candidates', () => {
+    const text = 'aaaaaaaa';
+    const page =
+      Array.from({ length: 5001 }, () => `<span>${text}</span>`).join('') +
+      '<input type="password" value="after-cap">';
+    const answer = runInPage(page, 'snapshot', {
+      selector: JSON.stringify(['Missing']),
+      setup: window => {
+        window.Element.prototype.getClientRects = () =>
+          [{ height: 20, left: 0, top: 0, width: 100 } as DOMRect] as unknown as DOMRectList;
+      },
+    });
+
+    expect(answer).toStrictEqual({ hidden: ['Missing'], values: ['after-cap'] });
+  });
+
+  it('scans sensitive values even when the hidden-text candidate list is empty', () => {
+    const answer = runInPage('<input type="password" value="only-secret">', 'snapshot', {
+      selector: '[]',
+      setup: window => {
+        window.Element.prototype.getClientRects = () =>
+          [{ height: 20, left: 0, top: 0, width: 100 } as DOMRect] as unknown as DOMRectList;
+      },
+    });
+
+    expect(answer).toStrictEqual({ hidden: [], values: ['only-secret'] });
+  });
+
   it('reads sensitive values inside open and readable closed shadow roots', () => {
     expect(
       runInPage('<div id="open-host"></div><x-pay id="closed-host"></x-pay>', 'values', {
@@ -484,17 +553,43 @@ describe('isolated agent probe in the page', () => {
     ).toStrictEqual({ values: ['nested-secret', 'closed-secret'] });
   });
 
-  it('runs hidden-text and sensitive-value probes across readable frames', async () => {
+  it('runs one combined snapshot probe across unique readable frames', async () => {
     await expect(
-      readIsolatedSnapshotProbes(snapshotProbe(), [0, 4], ['Secret', 'Other'])
+      readIsolatedSnapshotProbes(snapshotProbe(), [0, 4, 0], ['Secret', 'Other'])
     ).resolves.toStrictEqual({
       hiddenText: new Set(['Secret', 'Other']),
       sensitiveValues: ['hunter2', '4111 1111 1111 1111'],
     });
     expect(snapshotProbeCalls).toStrictEqual([
-      { frameIds: [0, 4], kind: 'hidden-text', selector: JSON.stringify(['Secret', 'Other']) },
-      { frameIds: [0, 4], kind: 'values', selector: undefined },
+      {
+        frameIds: [0, 4],
+        kind: 'snapshot',
+        selector: JSON.stringify(['Secret', 'Other']),
+      },
     ]);
+  });
+
+  it('skips the snapshot probe when no frames are readable', async () => {
+    const probe = vi.fn<IsolatedAgentProbe>();
+
+    await expect(readIsolatedSnapshotProbes(probe, [], ['Secret'])).resolves.toStrictEqual({
+      hiddenText: new Set(),
+      sensitiveValues: [],
+    });
+    expect(probe).not.toHaveBeenCalled();
+  });
+
+  it('yields no hidden text or sensitive values for malformed snapshot answers', async () => {
+    const probe: IsolatedAgentProbe = () =>
+      Promise.resolve([
+        { frameId: 0, result: '{not json' },
+        { frameId: 4, result: JSON.stringify({ hidden: 'Secret', values: [1] }) },
+      ]);
+
+    await expect(readIsolatedSnapshotProbes(probe, [0, 4], ['Secret'])).resolves.toStrictEqual({
+      hiddenText: new Set(),
+      sensitiveValues: [],
+    });
   });
 
   it('includes sensitive field boxes inside open and readable closed shadow roots', () => {

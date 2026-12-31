@@ -699,6 +699,24 @@ const createRedactingScriptingSession = (
           ];
         }
 
+        if (kind === 'snapshot') {
+          const parsed: unknown = JSON.parse(selector);
+          const candidates: readonly string[] = Array.isArray(parsed)
+            ? parsed.filter((value): value is string => typeof value === 'string')
+            : [];
+
+          return [
+            {
+              documentId: 'doc-0',
+              frameId: 0,
+              result: JSON.stringify({
+                hidden: hiddenText.filter(text => candidates.includes(text)),
+                values: sensitiveValues,
+              }),
+            },
+          ];
+        }
+
         if (kind === 'hidden-text') {
           const parsed: unknown = JSON.parse(selector);
           const candidates: readonly string[] = Array.isArray(parsed)
@@ -3848,7 +3866,7 @@ describe('browser tool session scripting backend', () => {
     // The hidden line's ref is never registered, and the visible refs still resolve.
     await expect(session.resolveTarget('e2')).resolves.toBeUndefined();
     await expect(session.resolveTarget('e3')).resolves.toMatchObject({ kind: 'selector' });
-    expect(isolatedRequests.map(request => request.kind)).toStrictEqual(['hidden-text', 'values']);
+    expect(isolatedRequests.map(request => request.kind)).toStrictEqual(['snapshot']);
   });
 
   it('keeps quoted hidden text out and preserves refs while masking quoted values', async () => {
@@ -3880,7 +3898,7 @@ describe('browser tool session scripting backend', () => {
     await expect(session.resolveTarget('e1')).resolves.toMatchObject({ kind: 'selector' });
     await expect(session.resolveTarget('e2')).resolves.toMatchObject({ kind: 'selector' });
 
-    const hiddenRequest = isolatedRequests.find(request => request.kind === 'hidden-text');
+    const hiddenRequest = isolatedRequests.find(request => request.kind === 'snapshot');
 
     expect(hiddenRequest).toBeDefined();
     expect(hiddenRequest?.selector).toContain(JSON.stringify('Reveal role text'));
@@ -4186,7 +4204,7 @@ describe('browser tool session scripting backend', () => {
       ].join('\n'),
     });
     await expect(session.resolveTarget('e2')).resolves.toBeUndefined();
-    expect(isolatedKinds).toStrictEqual(['frame', 'hidden-text', 'values']);
+    expect(isolatedKinds).toStrictEqual(['frame', 'snapshot']);
   });
 
   it('withholds a granted frame that navigated to another granted origin after the frame tree was probed', async () => {
@@ -4261,7 +4279,7 @@ describe('browser tool session scripting backend', () => {
       ].join('\n'),
     });
     // Frame owners come from a read taken after the snapshot, so they align with the lines it printed.
-    expect(isolatedKinds).toStrictEqual(['frame', 'hidden-text', 'values']);
+    expect(isolatedKinds).toStrictEqual(['frame', 'snapshot']);
   });
 
   it('makes every scripting ref stale once the tab starts loading another document', async () => {

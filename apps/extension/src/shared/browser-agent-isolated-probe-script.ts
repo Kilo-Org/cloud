@@ -562,8 +562,10 @@ export const runIsolatedAgentProbe = (
     return JSON.stringify({});
   }
 
-  if (kind === 'hidden-text') {
-    // Mirrors `hiddenTextProbeExpression` in `browser-agent-probes.ts`: only the printed names the snapshot is about to show are checked, and a node walk past the cap fails closed by hiding every candidate neither seen visible nor hidden.
+  if (kind === 'hidden-text' || kind === 'snapshot') {
+    // Mirrors `hiddenTextProbeExpression` in `browser-agent-probes.ts`: only the printed names the snapshot is about to show are checked, and a node walk past the cap fails closed by hiding every candidate neither seen visible nor hidden. A `snapshot` probe also collects sensitive field values during the same element visits.
+    const combined = kind === 'snapshot';
+    const values: string[] = [];
     let candidates: string[] = [];
 
     try {
@@ -836,7 +838,11 @@ export const runIsolatedAgentProbe = (
     };
     const root: Element | null = document.body ?? document.documentElement;
 
-    if (root === null || candidateSet.size === 0) {
+    if (root === null) {
+      return JSON.stringify(combined ? { hidden: [], values: [] } : { hidden: [] });
+    }
+
+    if (!combined && candidateSet.size === 0) {
       return JSON.stringify({ hidden: [] });
     }
 
@@ -863,11 +869,11 @@ export const runIsolatedAgentProbe = (
       }
     }
 
-    if (candidateCount === 0) {
+    if (!combined && candidateCount === 0) {
       return JSON.stringify({ hidden: [] });
     }
 
-    const rootHidden = isHiddenRoot(root);
+    const rootHidden = candidateCount === 0 ? false : isHiddenRoot(root);
     const nonRendered = new Set(['SCRIPT', 'STYLE', 'NOSCRIPT', 'TEMPLATE', 'HEAD']);
     const visible = new Set<string>();
     const hiddenLabels = new Set<string>();
@@ -880,18 +886,29 @@ export const runIsolatedAgentProbe = (
         roots.push(shadow);
       }
 
-      for (const attribute of ['aria-label', 'alt', 'title', 'placeholder']) {
-        const raw = element.getAttribute(attribute);
-        const text =
-          raw === null || raw.length < minCandidateLength
-            ? null
-            : boundedCollapse(raw, maxCandidateLength);
+      if (combined && isSensitiveField(element)) {
+        // eslint-disable-next-line typescript/no-unsafe-type-assertion -- input, textarea and select all carry value
+        const value = String((element as HTMLInputElement).value);
 
-        if (text !== null && candidateSet.has(text)) {
-          const hidden =
-            rootHidden || isHiddenRoot(element) || styleOf(element).visibility === 'hidden';
+        if (value !== '') {
+          values.push(value);
+        }
+      }
 
-          (hidden ? hiddenLabels : visible).add(text);
+      if (!done) {
+        for (const attribute of ['aria-label', 'alt', 'title', 'placeholder']) {
+          const raw = element.getAttribute(attribute);
+          const text =
+            raw === null || raw.length < minCandidateLength
+              ? null
+              : boundedCollapse(raw, maxCandidateLength);
+
+          if (text !== null && candidateSet.has(text)) {
+            const hidden =
+              rootHidden || isHiddenRoot(element) || styleOf(element).visibility === 'hidden';
+
+            (hidden ? hiddenLabels : visible).add(text);
+          }
         }
       }
     };
@@ -952,16 +969,23 @@ export const runIsolatedAgentProbe = (
 
     visitElement(root);
 
-    // The walk appends each shadow root it meets, so a component's content is read after the document that hosts it.
+    // The walk appends each shadow root it meets, so a component's content is read after the document that hosts it. A combined probe keeps visiting elements after the hidden-text search finishes so sensitive field values are not missed.
     for (const walkRoot of roots) {
+      if (done && !combined) {
+        break;
+      }
+
       const walker = document.createTreeWalker(walkRoot, 5, filter);
-      let node: Node | null = done ? null : walker.nextNode();
+      let node: Node | null = walker.nextNode();
 
-      while (node !== null && !done) {
-        const raw: string | null = node.nodeType === 3 ? (node.textContent ?? '') : null;
+      while (node !== null) {
+        if (!done) {
+          const raw: string | null = node.nodeType === 3 ? (node.textContent ?? '') : null;
 
-        done = raw !== null && visitTextNode(raw, renderedParentOf(node));
-        node = done ? null : walker.nextNode();
+          done = raw !== null && visitTextNode(raw, renderedParentOf(node));
+        }
+
+        node = done && !combined ? null : walker.nextNode();
       }
     }
 
@@ -982,7 +1006,7 @@ export const runIsolatedAgentProbe = (
       }
     }
 
-    return JSON.stringify({ hidden: HIDDEN });
+    return JSON.stringify(combined ? { hidden: HIDDEN, values } : { hidden: HIDDEN });
   }
 
   if (kind === 'values') {

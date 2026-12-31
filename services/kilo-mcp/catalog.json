@@ -41468,6 +41468,12 @@
         },
         "autoConfigureWebhooks": {
           "type": "boolean"
+        },
+        "isEnabled": {
+          "type": "boolean"
+        },
+        "allowPartialEnable": {
+          "type": "boolean"
         }
       },
       "required": [
@@ -41500,9 +41506,11 @@
       "council",
       "councilenabledrepositoryids",
       "sandboxallocation",
-      "autoconfigurewebhooks"
+      "autoconfigurewebhooks",
+      "isenabled",
+      "allowpartialenable"
     ],
-    "searchBlob": "organizations.reviewAgent.patchReviewConfig Update specific settings on an existing organization code review agent configuration. Use to tweak the review agent without replacing the whole config. organizations reviewagent patchreviewconfig organizationid platform reviewstyle focusareas custominstructions modelslug thinkingeffort repositoryselectionmode selectedrepositoryids selectedrepositorydelta manuallyaddedrepositories repositorymodeloverrides excludedbasebranches repositoryexcludedbasebranches disablereviewmd reviewguidelinesourcerepositories skipbotpullrequests autoresolvefixedthreads gatethreshold council councilenabledrepositoryids sandboxallocation autoconfigurewebhooks organizationId platform reviewStyle focusAreas customInstructions modelSlug thinkingEffort repositorySelectionMode selectedRepositoryIds selectedRepositoryDelta manuallyAddedRepositories repositoryModelOverrides excludedBaseBranches repositoryExcludedBaseBranches disableReviewMd reviewGuidelineSourceRepositories skipBotPullRequests autoResolveFixedThreads gateThreshold council councilEnabledRepositoryIds sandboxAllocation autoConfigureWebhooks"
+    "searchBlob": "organizations.reviewAgent.patchReviewConfig Update specific settings on an existing organization code review agent configuration. Use to tweak the review agent without replacing the whole config. organizations reviewagent patchreviewconfig organizationid platform reviewstyle focusareas custominstructions modelslug thinkingeffort repositoryselectionmode selectedrepositoryids selectedrepositorydelta manuallyaddedrepositories repositorymodeloverrides excludedbasebranches repositoryexcludedbasebranches disablereviewmd reviewguidelinesourcerepositories skipbotpullrequests autoresolvefixedthreads gatethreshold council councilenabledrepositoryids sandboxallocation autoconfigurewebhooks isenabled allowpartialenable organizationId platform reviewStyle focusAreas customInstructions modelSlug thinkingEffort repositorySelectionMode selectedRepositoryIds selectedRepositoryDelta manuallyAddedRepositories repositoryModelOverrides excludedBaseBranches repositoryExcludedBaseBranches disableReviewMd reviewGuidelineSourceRepositories skipBotPullRequests autoResolveFixedThreads gateThreshold council councilEnabledRepositoryIds sandboxAllocation autoConfigureWebhooks isEnabled allowPartialEnable"
   },
   "organizations.reviewAgent.reconcileGitLabWebhooks": {
     "path": "organizations.reviewAgent.reconcileGitLabWebhooks",
@@ -46095,6 +46103,12 @@
         },
         "autoConfigureWebhooks": {
           "type": "boolean"
+        },
+        "isEnabled": {
+          "type": "boolean"
+        },
+        "allowPartialEnable": {
+          "type": "boolean"
         }
       }
     },
@@ -46120,9 +46134,11 @@
       "autoresolvefixedthreads",
       "gatethreshold",
       "sandboxallocation",
-      "autoconfigurewebhooks"
+      "autoconfigurewebhooks",
+      "isenabled",
+      "allowpartialenable"
     ],
-    "searchBlob": "personalReviewAgent.patchReviewConfig Update individual fields of an existing personal code review agent configuration without replacing the whole config. Use it to change one or a few settings, including adding or removing selected repositories. personalreviewagent patchreviewconfig platform reviewstyle focusareas custominstructions modelslug thinkingeffort repositoryselectionmode selectedrepositoryids selectedrepositorydelta manuallyaddedrepositories repositorymodeloverrides excludedbasebranches repositoryexcludedbasebranches disablereviewmd reviewguidelinesourcerepositories skipbotpullrequests autoresolvefixedthreads gatethreshold sandboxallocation autoconfigurewebhooks platform reviewStyle focusAreas customInstructions modelSlug thinkingEffort repositorySelectionMode selectedRepositoryIds selectedRepositoryDelta manuallyAddedRepositories repositoryModelOverrides excludedBaseBranches repositoryExcludedBaseBranches disableReviewMd reviewGuidelineSourceRepositories skipBotPullRequests autoResolveFixedThreads gateThreshold sandboxAllocation autoConfigureWebhooks"
+    "searchBlob": "personalReviewAgent.patchReviewConfig Update individual fields of an existing personal code review agent configuration without replacing the whole config. Use it to change one or a few settings, including adding or removing selected repositories. personalreviewagent patchreviewconfig platform reviewstyle focusareas custominstructions modelslug thinkingeffort repositoryselectionmode selectedrepositoryids selectedrepositorydelta manuallyaddedrepositories repositorymodeloverrides excludedbasebranches repositoryexcludedbasebranches disablereviewmd reviewguidelinesourcerepositories skipbotpullrequests autoresolvefixedthreads gatethreshold sandboxallocation autoconfigurewebhooks isenabled allowpartialenable platform reviewStyle focusAreas customInstructions modelSlug thinkingEffort repositorySelectionMode selectedRepositoryIds selectedRepositoryDelta manuallyAddedRepositories repositoryModelOverrides excludedBaseBranches repositoryExcludedBaseBranches disableReviewMd reviewGuidelineSourceRepositories skipBotPullRequests autoResolveFixedThreads gateThreshold sandboxAllocation autoConfigureWebhooks isEnabled allowPartialEnable"
   },
   "personalReviewAgent.reconcileGitLabWebhooks": {
     "path": "personalReviewAgent.reconcileGitLabWebhooks",

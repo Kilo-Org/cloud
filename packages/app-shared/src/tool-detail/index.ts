@@ -1,4 +1,5 @@
 import type { ToolExecutionStatus } from '@kilocode/session-ingest-contracts';
+import { cloudAgentFileLabel } from '../cloud-agent';
 import type { ToolPart } from '../opencode';
 
 export * from '../web-search-proxy';
@@ -807,4 +808,216 @@ export function buildToolDetail(
     );
   }
   return detail;
+}
+
+export type ToolDiagnostic = {
+  severity: 1;
+  message: string;
+  range?: { start: { line: number; character: number } };
+};
+
+const MAX_TOOL_DIAGNOSTICS = 3;
+const MAX_TOOL_DIAGNOSTIC_MESSAGE_LENGTH = 400;
+const GRAPHEME_PROBE_STEP = 256;
+const MAX_GRAPHEME_CLUSTER_UNITS = 64;
+
+let graphemeSegmenter: Intl.Segmenter | undefined;
+
+function getGraphemeSegmenter(): Intl.Segmenter | null {
+  if (graphemeSegmenter) return graphemeSegmenter;
+  if (typeof Intl !== 'object' || Intl === null || typeof Intl.Segmenter !== 'function') {
+    return null;
+  }
+  graphemeSegmenter = new Intl.Segmenter(undefined, { granularity: 'grapheme' });
+  return graphemeSegmenter;
+}
+
+function isPlainRecord(value: unknown): value is Record<string, unknown> {
+  if (typeof value !== 'object' || value === null) {
+    return false;
+  }
+  const prototype: unknown = Object.getPrototypeOf(value);
+  return prototype === Object.prototype || prototype === null;
+}
+
+/**
+ * The first `count` user-perceived characters of `value`, and whether more
+ * characters follow, without segmenting an arbitrarily long message.
+ */
+function firstGraphemes(value: string, count: number): { text: string; more: boolean } {
+  const segmenter = getGraphemeSegmenter();
+  if (segmenter === null) {
+    let text = '';
+    let seen = 0;
+    for (const character of value) {
+      if (seen === count) return { text, more: true };
+      text += character;
+      seen += 1;
+    }
+    return { text, more: false };
+  }
+  const limit = Math.min(
+    value.length,
+    Math.max(GRAPHEME_PROBE_STEP, count * MAX_GRAPHEME_CLUSTER_UNITS)
+  );
+  let probe = Math.min(limit, Math.max(GRAPHEME_PROBE_STEP, count * 2));
+  for (;;) {
+    const truncated = probe < value.length;
+    let text = '';
+    let seen = 0;
+    let index = 0;
+    for (const { segment } of segmenter.segment(value.slice(0, probe))) {
+      const next = index + segment.length;
+      if (truncated && next === probe) {
+        break;
+      }
+      index = next;
+      if (seen === count) return { text, more: true };
+      text += segment;
+      seen += 1;
+    }
+    if (!truncated) return { text, more: false };
+    if (probe === limit) return { text, more: true };
+    probe = Math.min(limit, probe * 4);
+  }
+}
+
+function truncateDiagnosticMessage(message: string): string {
+  if (message.length <= MAX_TOOL_DIAGNOSTIC_MESSAGE_LENGTH) {
+    return message;
+  }
+  const head = firstGraphemes(message, MAX_TOOL_DIAGNOSTIC_MESSAGE_LENGTH);
+  return head.more ? `${head.text}\u2026` : message;
+}
+
+function readRangeStart(value: unknown): { line: number; character: number } | undefined {
+  if (!isPlainRecord(value)) {
+    return undefined;
+  }
+  const line = value['line'];
+  const character = value['character'];
+  if (typeof line !== 'number' || typeof character !== 'number') {
+    return undefined;
+  }
+  if (!Number.isInteger(line) || !Number.isInteger(character) || line < 0 || character < 0) {
+    return undefined;
+  }
+  return { line, character };
+}
+
+function readRange(value: unknown): ToolDiagnostic['range'] {
+  if (!isPlainRecord(value)) {
+    return undefined;
+  }
+  const start = readRangeStart(value['start']);
+  return start ? { start } : undefined;
+}
+
+function readDiagnosticEntry(entry: unknown): ToolDiagnostic | undefined {
+  if (!isPlainRecord(entry) || entry['severity'] !== 1) {
+    return undefined;
+  }
+  const rawMessage = entry['message'];
+  if (typeof rawMessage !== 'string') {
+    return undefined;
+  }
+  const message = rawMessage.trim();
+  if (message.length === 0) {
+    return undefined;
+  }
+  const diagnostic: ToolDiagnostic = {
+    severity: 1,
+    message: truncateDiagnosticMessage(message),
+  };
+  const range = readRange(entry['range']);
+  if (range) {
+    diagnostic.range = range;
+  }
+  return diagnostic;
+}
+
+/**
+ * Pure projection of the file diagnostics attached to Edit and Write tool
+ * metadata. Accepts only plain records, looks the path up by own property
+ * exact-first then slash-normalized, keeps up to three severity-1 errors, and
+ * truncates long messages on a grapheme boundary.
+ */
+export function readToolDiagnostics(
+  value: unknown,
+  filePath: string | undefined
+): ToolDiagnostic[] {
+  if (!isPlainRecord(value) || !filePath) {
+    return [];
+  }
+  const normalizedPath = filePath.replaceAll('\\', '/');
+  const direct = Object.hasOwn(value, filePath) ? value[filePath] : undefined;
+  const fallback = Object.hasOwn(value, normalizedPath) ? value[normalizedPath] : undefined;
+  const entries = direct ?? fallback;
+  if (!Array.isArray(entries)) {
+    return [];
+  }
+
+  const diagnostics: ToolDiagnostic[] = [];
+  for (const entry of entries) {
+    if (diagnostics.length >= MAX_TOOL_DIAGNOSTICS) {
+      break;
+    }
+    const diagnostic = readDiagnosticEntry(entry);
+    if (diagnostic) {
+      diagnostics.push(diagnostic);
+    }
+  }
+  return diagnostics;
+}
+
+function readFilediffFile(metadata: { filediff?: unknown } | undefined): string | undefined {
+  const filediff = metadata?.filediff;
+  if (!isPlainRecord(filediff)) {
+    return undefined;
+  }
+  const file = filediff['file'];
+  return typeof file === 'string' && file.trim().length > 0 ? file : undefined;
+}
+
+function isUsableFilePath(path: unknown): path is string {
+  return typeof path === 'string' && path.trim().length > 0 && cloudAgentFileLabel(path) !== '.';
+}
+
+/**
+ * Resolve an Edit/Write card's target file: a usable `filediff.file` takes
+ * precedence over `input.filePath`, with the raw `filediff.file` as fallback.
+ */
+export function resolveFileToolPath(
+  metadata: { filediff?: unknown } | undefined,
+  inputFilePath: unknown
+): string | undefined {
+  const filediffFile = readFilediffFile(metadata);
+  return (
+    [filediffFile, inputFilePath].find((path): path is string => isUsableFilePath(path)) ??
+    filediffFile
+  );
+}
+
+function readMetadataRecord(value: unknown): Record<string, unknown> | undefined {
+  return isPlainRecord(value) ? value : undefined;
+}
+
+/**
+ * The raw state metadata an Edit or Write card may read: pending parts ignore
+ * metadata, so a stale parse result never surfaces before the tool runs.
+ */
+export function toolStateMetadata(state: { status: string; metadata?: unknown }): unknown {
+  return state.status === 'pending' ? undefined : state.metadata;
+}
+
+/**
+ * Project the file diagnostics from an Edit or Write tool part. Pending parts
+ * ignore state metadata, and the target path follows `resolveFileToolPath`.
+ */
+export function readToolPartDiagnostics(part: Pick<ToolPart, 'state'>): ToolDiagnostic[] {
+  const { state } = part;
+  const metadata = readMetadataRecord(toolStateMetadata(state));
+  const inputFilePath = isPlainRecord(state.input) ? state.input['filePath'] : undefined;
+  const filePath = resolveFileToolPath(metadata, inputFilePath);
+  return readToolDiagnostics(metadata?.['diagnostics'], filePath);
 }

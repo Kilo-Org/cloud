@@ -1,6 +1,7 @@
 import { memo, useMemo } from 'react';
 import { FilePlus } from 'lucide-react';
 import { cloudAgentFileLabel } from '@kilocode/app-shared/cloud-agent';
+import { resolveFileToolPath, toolStateMetadata } from '@kilocode/app-shared/tool-detail';
 import { ToolCardShell } from './ToolCardShell';
 import { ToolDiagnostics, ToolDiff, ToolDiffStats, ToolFilePath } from './ToolDiff';
 import { ToolCodeBlock } from './ToolOutput';
@@ -14,16 +15,11 @@ type WriteToolCardProps = {
 export const WriteToolCard = memo(function WriteToolCard({ toolPart }: WriteToolCardProps) {
   const state = toolPart.state;
   const input = state.input;
-  const rawMetadata = state.status === 'pending' ? undefined : state.metadata;
+  const rawMetadata = toolStateMetadata(state);
   const metadata = useMemo(() => readFileToolMetadata(rawMetadata), [rawMetadata]);
-  const metadataFilePath = metadata.filediff?.file;
   const filePath = useMemo(
-    () =>
-      [metadataFilePath, input.filePath].find(
-        (path): path is string =>
-          typeof path === 'string' && path.trim().length > 0 && cloudAgentFileLabel(path) !== '.'
-      ) ?? metadataFilePath,
-    [metadataFilePath, input.filePath]
+    () => resolveFileToolPath(metadata, input.filePath),
+    [metadata, input.filePath]
   );
   const displayFilePath = filePath ? cloudAgentFileLabel(filePath) : undefined;
   const content = typeof input.content === 'string' ? input.content : undefined;

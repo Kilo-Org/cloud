@@ -5,6 +5,9 @@ import {
   buildToolDetailSummary,
   clearToolDetailCache,
   formatToolDetailOutput,
+  readToolDiagnostics,
+  readToolPartDiagnostics,
+  resolveFileToolPath,
 } from './index';
 import type { ToolPart } from '../opencode';
 
@@ -686,5 +689,128 @@ describe('tool detail caching', () => {
     detail('custom', state);
 
     expect(reads).toBeGreaterThan(readsAfterFirst);
+  });
+});
+
+describe('readToolDiagnostics', () => {
+  it('keeps valid severity-1 entries, caps at three, and truncates long messages', () => {
+    const diagnostics = readToolDiagnostics(
+      {
+        '/workspace/src/a.ts': [
+          null,
+          { severity: 2, message: 'warning' },
+          { severity: 1, message: '  ' },
+          { severity: 1, message: '  first  ', range: { start: { line: 1, character: 2 } } },
+          { severity: 1, message: 'second', range: { start: { line: -1, character: 2 } } },
+          { severity: 1, message: 'x'.repeat(401) },
+          { severity: 1, message: 'fourth' },
+        ],
+      },
+      '/workspace/src/a.ts'
+    );
+
+    expect(diagnostics).toEqual([
+      { severity: 1, message: 'first', range: { start: { line: 1, character: 2 } } },
+      { severity: 1, message: 'second' },
+      { severity: 1, message: `${'x'.repeat(400)}…` },
+    ]);
+  });
+
+  it('truncates on a grapheme boundary without splitting emoji sequences', () => {
+    const family = '👨‍👩‍👧‍👦';
+    const trimmed = readToolDiagnostics(
+      { 'src/a.ts': [{ severity: 1, message: `${'a'.repeat(399)}${family}b` }] },
+      'src/a.ts'
+    );
+    expect(trimmed).toEqual([{ severity: 1, message: `${'a'.repeat(399)}${family}…` }]);
+
+    const exact = family.repeat(400);
+    expect(
+      readToolDiagnostics({ 'src/a.ts': [{ severity: 1, message: exact }] }, 'src/a.ts')
+    ).toEqual([{ severity: 1, message: exact }]);
+  });
+
+  it('accepts only plain diagnostic records and uses prototype-safe path lookups', () => {
+    const filePath = 'src/a.ts';
+    expect(readToolDiagnostics(null, filePath)).toEqual([]);
+    expect(readToolDiagnostics(new Map(), filePath)).toEqual([]);
+    expect(
+      readToolDiagnostics(
+        Object.assign(new Map(), { [filePath]: [{ severity: 1, message: 'not plain' }] }),
+        filePath
+      )
+    ).toEqual([]);
+    expect(readToolDiagnostics({ [filePath]: [{ severity: 1, message: 'ok' }] }, filePath)).toEqual(
+      [{ severity: 1, message: 'ok' }]
+    );
+    expect(readToolDiagnostics({}, 'toString')).toEqual([]);
+
+    const nullPrototype = Object.assign(Object.create(null) as Record<string, unknown>, {
+      [filePath]: [{ severity: 1, message: 'null prototype' }],
+    });
+    expect(readToolDiagnostics(nullPrototype, filePath)).toEqual([
+      { severity: 1, message: 'null prototype' },
+    ]);
+  });
+
+  it('resolves the exact path before the slash-normalized fallback', () => {
+    expect(
+      readToolDiagnostics(
+        { 'src/a.ts': [{ severity: 1, message: 'normalized' }] },
+        String.raw`src\a.ts`
+      )
+    ).toEqual([{ severity: 1, message: 'normalized' }]);
+    expect(
+      readToolDiagnostics(
+        {
+          [String.raw`src\a.ts`]: [{ severity: 1, message: 'exact' }],
+          'src/a.ts': [{ severity: 1, message: 'normalized' }],
+        },
+        String.raw`src\a.ts`
+      )
+    ).toEqual([{ severity: 1, message: 'exact' }]);
+  });
+});
+
+describe('resolveFileToolPath', () => {
+  it('prefers a usable filediff.file over input.filePath', () => {
+    expect(
+      resolveFileToolPath({ filediff: { file: 'src/from-metadata.ts' } }, 'src/from-input.ts')
+    ).toBe('src/from-metadata.ts');
+  });
+
+  it('falls back to input.filePath when filediff.file is absent, blank, or dot', () => {
+    for (const filediff of [undefined, { file: '   ' }, { file: '.' }]) {
+      expect(resolveFileToolPath({ filediff }, 'src/from-input.ts')).toBe('src/from-input.ts');
+    }
+  });
+
+  it('keeps the raw filediff.file fallback when no path is usable', () => {
+    expect(resolveFileToolPath({ filediff: { file: '.' } }, '   ')).toBe('.');
+  });
+});
+
+describe('readToolPartDiagnostics', () => {
+  it('suppresses state metadata on pending parts', () => {
+    const metadata = {
+      filediff: { file: 'src/a.ts' },
+      diagnostics: { 'src/a.ts': [{ severity: 1, message: 'stale' }] },
+    };
+    const pendingPart = {
+      state: { status: 'pending' as const, input: { filePath: 'src/a.ts' }, raw: '' },
+    };
+    expect(readToolPartDiagnostics(pendingPart)).toEqual([]);
+
+    const completedPart = {
+      state: {
+        status: 'completed' as const,
+        input: { filePath: 'src/a.ts' },
+        output: '',
+        title: '',
+        metadata,
+        time: { start: 0, end: 1 },
+      },
+    };
+    expect(readToolPartDiagnostics(completedPart)).toEqual([{ severity: 1, message: 'stale' }]);
   });
 });

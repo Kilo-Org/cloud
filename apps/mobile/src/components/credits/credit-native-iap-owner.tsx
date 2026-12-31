@@ -23,23 +23,21 @@ import {
 import { i18n } from '@/i18n';
 import { currentAuthEpoch, isCurrentAuthEpoch } from '@/lib/auth/auth-epoch';
 import {
+  admitCreditPurchaseIntent,
   canAttributeNativePurchaseOutcome,
   clearCreditPurchaseDispatches,
-  isCreditPurchaseTransportDisconnection,
-  registerCreditPurchaseDispatch,
-  settleCreditPurchaseDispatch,
-} from '@/lib/credits/credit-purchase-authority';
-import {
-  admitCreditPurchaseIntent,
   type CreditPurchaseIntent,
   currentCreditPurchaseIntent,
   currentCreditPurchaseIntentFor,
   identifyCreditPurchaseTransaction,
+  isCreditPurchaseTransportDisconnection,
   markCreditPurchaseIntentDispatched,
   matchesCreditPurchaseIntent,
   ownsCreditPurchaseIntent,
+  registerCreditPurchaseDispatch,
   retireCreditPurchaseIntent,
-} from '@/lib/credits/credit-purchase-intent';
+  settleCreditPurchaseDispatch,
+} from '@/lib/credits/credit-purchase-authority';
 import {
   type StoreCreditProduct,
   type StoreCreditProductListing,
@@ -1130,7 +1128,6 @@ export function CreditNativeIapOwner({ children }: { children: ReactNode }) {
     if (droppedForeign) {
       // The earlier request belonged to another account, so its pool and its
       // barrier are not this account's to retry.
-      clearCreditPurchaseDispatches();
       pendingPurchaseRef.current = null;
       clearBlockedPurchase();
       return Promise.resolve(false);
@@ -1362,7 +1359,6 @@ export function CreditNativeIapOwner({ children }: { children: ReactNode }) {
       // forgotten here.
       return;
     }
-    clearCreditPurchaseDispatches();
     pendingPurchaseRef.current = null;
     clearBlockedPurchase();
   }, [appAccountToken, clearBlockedPurchase, markUnresolvedPurchase]);

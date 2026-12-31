@@ -116,15 +116,21 @@ describe('profile tab press', () => {
 
   function pressProfileTab({
     segments,
+    focused = true,
     stackKey = 'profile-stack',
     stackIndex = 0,
-  }: Readonly<{ segments: string[]; stackKey?: string; stackIndex?: number }>) {
+  }: Readonly<{
+    segments: string[];
+    focused?: boolean;
+    stackKey?: string;
+    stackIndex?: number;
+  }>) {
     const preventDefault = vi.fn<() => void>();
     const dispatch = vi.fn<(action: TabPressAction) => void>();
 
     profileTabPressListeners(segments)({
       navigation: {
-        isFocused: () => true,
+        isFocused: () => focused,
         getState: () => ({
           routes: [{ name: '(3_profile)', state: { key: stackKey, index: stackIndex } }],
         }),
@@ -143,6 +149,7 @@ describe('profile tab press', () => {
   it('selects the profile tab on a cross-tab press and leaves its stack to the navigator', () => {
     const { preventDefault, dispatch } = pressProfileTab({
       segments: HOME_SEGMENTS,
+      focused: false,
       stackIndex: 2,
     });
 

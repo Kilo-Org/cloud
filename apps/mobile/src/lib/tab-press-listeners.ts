@@ -22,11 +22,12 @@ type TabPressEvent = { preventDefault: () => void };
  * scene stays focused for such a press, so the window is armed as a same-tab
  * one: the claim then rests on the timer rather than on the scene's focus.
  */
-function settleFocusedTabPress(navigation: TabFocus): void {
-  if (navigation.isFocused()) {
-    markTabSwitchPending(Date.now(), { sameTab: true });
-    scheduleTabSwitchSettle(TAB_SWITCH_ACTIVE_TAB_SETTLE_MS);
+function settleFocusedTabPress(focused: boolean): void {
+  if (!focused) {
+    return;
   }
+  markTabSwitchPending(Date.now(), { sameTab: true });
+  scheduleTabSwitchSettle(TAB_SWITCH_ACTIVE_TAB_SETTLE_MS);
 }
 
 /**
@@ -64,8 +65,9 @@ export function tabPressListeners({
 }) {
   return {
     tabPress: () => {
+      const focused = navigation.isFocused();
       selectPressedTab(navigation, route);
-      settleFocusedTabPress(navigation);
+      settleFocusedTabPress(focused);
       selectionHaptic();
     },
   };
@@ -87,16 +89,15 @@ export function profileTabPressListeners(segments: readonly string[]) {
     route: PressedTabRoute;
   }) => ({
     tabPress: (event: TabPressEvent) => {
-      selectPressedTab(navigation, route);
-      settleFocusedTabPress(navigation);
-      selectionHaptic();
+      const focused = navigation.isFocused();
       const profileStack = navigation
         .getState()
         ?.routes.find(tabRoute => tabRoute.name === '(3_profile)')?.state;
-      // The typed route union does not carry the tab group for every route; the
-      // check is a plain segment membership test.
+      selectPressedTab(navigation, route);
+      settleFocusedTabPress(focused);
+      selectionHaptic();
       const plan = planProfileTabPress({
-        profileFocused: segments.includes('(3_profile)'),
+        profileFocused: focused,
         segments,
         profileStackIndex: profileStack?.index,
       });

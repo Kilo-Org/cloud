@@ -158,6 +158,19 @@ function writtenRow(index = 0): OutboxRow {
   return writeOutboxRow.mock.calls[index]?.[1] as OutboxRow;
 }
 
+function deferred<T>(): { promise: Promise<T>; resolve: (value: T) => void } {
+  let resolveFn: ((value: T) => void) | undefined = undefined;
+  const promise = new Promise<T>(resolve => {
+    resolveFn = resolve;
+  });
+  return {
+    promise,
+    resolve: (value: T) => {
+      resolveFn?.(value);
+    },
+  };
+}
+
 beforeEach(async () => {
   vi.clearAllMocks();
   _resetMutationOutboxStoresForTests();
@@ -488,18 +501,61 @@ describe('startAgent canonical outbox store', () => {
   it('shares the headless outbox with the canonical per-user store', async () => {
     const runtime = await import('@/lib/app-actions/start-agent-runtime');
     const outbox = runtime.createOutbox('user-1');
-    await expect(outbox.whenLoaded()).resolves.toBe(true);
+    try {
+      await expect(outbox.whenLoaded()).resolves.toBe(true);
 
-    const key = await outbox.writeSafeRetry({
-      operationKey: 'headless-key',
-      fingerprint: 'fp-shared',
-      input: { prompt: 'hello' },
-    });
+      const key = await outbox.writeSafeRetry({
+        operationKey: 'headless-key',
+        fingerprint: 'fp-shared',
+        input: { prompt: 'hello' },
+      });
 
-    expect(key).toBe('headless-key');
-    expect(getMutationOutboxStore('user-1').getStoredOperationKey('fp-shared')).toBe(
-      'headless-key'
-    );
+      expect(key).toBe('headless-key');
+      expect(getMutationOutboxStore('user-1').getStoredOperationKey('fp-shared')).toBe(
+        'headless-key'
+      );
+    } finally {
+      outbox.dispose();
+    }
+  });
+
+  it('keeps the headless outbox alive while a mounted hook retires', async () => {
+    const load = deferred<OutboxRow[] | null>();
+    listOutboxRows.mockImplementationOnce(async () => load.promise);
+    const runtime = await import('@/lib/app-actions/start-agent-runtime');
+    const outbox = runtime.createOutbox('user-1');
+    try {
+      const pending = outbox.whenLoaded();
+      const store = getMutationOutboxStore('user-1');
+      const stop = store.subscribe(() => undefined);
+      stop();
+
+      expect(store.isRetired()).toBe(false);
+
+      load.resolve([
+        {
+          taxonomy: 'safe-retry',
+          operationKey: 'stored-key',
+          fingerprint: 'fp-1',
+          input: { prompt: 'hello' },
+        },
+      ]);
+      await expect(pending).resolves.toBe(true);
+      expect(outbox.getStoredOperationKey('fp-1')).toBe('stored-key');
+
+      const revive = store.subscribe(() => undefined);
+      expect(outbox.getStoredOperationKey('fp-1')).toBe('stored-key');
+      revive();
+    } finally {
+      outbox.dispose();
+    }
+    expect(getMutationOutboxStore('user-1').isRetired()).toBe(true);
+  });
+
+  it('releases its lifecycle pin when a start intent settles', async () => {
+    prepareSessionMutate.mockResolvedValueOnce({ kiloSessionId: SESSION_ID });
+    await startAgent({ prompt: 'fix the failing build', repository: 'owner/repo' });
+    expect(getMutationOutboxStore('user-1').isRetired()).toBe(true);
   });
 });
 

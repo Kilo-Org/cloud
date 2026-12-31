@@ -50,6 +50,8 @@ export class MutationOutboxStore {
   private snapshot: MutationOutboxSnapshot = { rows: EMPTY_ROWS, loaded: false };
   private nextAttemptId = 0;
   private mutationEpoch = 0;
+  private lifecycleEpoch = 0;
+  private pins = 0;
   private waiters: (() => void)[] = [];
   private readonly listeners = new Set<StoreListener>();
 
@@ -68,11 +70,30 @@ export class MutationOutboxStore {
       if (!this.listeners.delete(listener)) {
         return;
       }
-      if (this.listeners.size === 0) {
-        this.retire();
-      }
+      this.maybeRetire();
     };
   };
+
+  /**
+   * Keeps the store alive for a headless consumer that does not subscribe
+   * (for example the `StartAgent` outbox). The returned release is idempotent;
+   * the store retires once no listener or pin remains.
+   */
+  pin(): () => void {
+    if (this.phase.kind === 'retired') {
+      this.revive();
+    }
+    this.pins += 1;
+    let released = false;
+    return () => {
+      if (released) {
+        return;
+      }
+      released = true;
+      this.pins -= 1;
+      this.maybeRetire();
+    };
+  }
 
   /**
    * Tracks whether the identity is still resolving. Loading identity holds the
@@ -118,6 +139,11 @@ export class MutationOutboxStore {
     return this.phase.kind === 'retired';
   }
 
+  /** Monotonic lifecycle marker; each retirement and revival advances it. */
+  getLifecycleEpoch(): number {
+    return this.lifecycleEpoch;
+  }
+
   /** Re-reads the rows, joining an in-flight load instead of starting another. */
   reload(): Promise<OutboxLoadOutcome> {
     return this.runLoad();
@@ -128,7 +154,10 @@ export class MutationOutboxStore {
   }
 
   getStoredOperationKey(fingerprint: string): string | null {
-    return this.findStoredRow(fingerprint, 'safe-retry')?.operationKey ?? null;
+    const row = this.snapshot.rows.find(
+      candidate => candidate.fingerprint === fingerprint && candidate.taxonomy === 'safe-retry'
+    );
+    return row?.operationKey ?? null;
   }
 
   writeSafeRetry(row: OutboxRowInput): Promise<string> {
@@ -175,6 +204,7 @@ export class MutationOutboxStore {
       this.phase.kind === 'waiting' &&
       this.phase.reason === 'unstarted' &&
       this.listeners.size === 0 &&
+      this.pins === 0 &&
       this.waiters.length === 0
     ) {
       this.retire();
@@ -238,26 +268,14 @@ export class MutationOutboxStore {
     row: OutboxRowInput,
     taxonomy: OutboxRow['taxonomy']
   ): Promise<string> {
-    // The durable write atomically preserves any stored row's operationKey
-    // under the shared per-fingerprint lock and returns the resolved key.
-    const stored = this.findStoredRow(row.fingerprint, taxonomy);
-    const requested: OutboxRow = {
-      ...row,
-      operationKey: stored?.operationKey ?? row.operationKey,
-      taxonomy,
-    };
+    // The durable write atomically preserves any still-stored row's
+    // operationKey under the shared per-fingerprint lock, so pass the caller's
+    // key and let the lock read storage. Copying a snapshot key here could
+    // resurrect a row removed while this write was in flight.
+    const requested: OutboxRow = { ...row, taxonomy };
     const operationKey = await writeOutboxRow(userId, requested);
     this.publishRow({ ...requested, operationKey });
     return operationKey;
-  }
-
-  private findStoredRow(
-    fingerprint: string,
-    taxonomy: OutboxRow['taxonomy']
-  ): OutboxRow | undefined {
-    return this.snapshot.rows.find(
-      row => row.fingerprint === fingerprint && row.taxonomy === taxonomy
-    );
   }
 
   private publishRow(row: OutboxRow): void {
@@ -306,12 +324,23 @@ export class MutationOutboxStore {
     }
   }
 
+  private maybeRetire(): void {
+    if (this.listeners.size > 0 || this.pins > 0) {
+      return;
+    }
+    this.retire();
+  }
+
   private retire(): void {
     if (this.phase.kind === 'retired') {
       return;
     }
     const failed = this.hasLoadFailed();
+    this.lifecycleEpoch += 1;
     this.phase = { kind: 'retired', failed };
+    // Do not retain outbox rows and their input payloads for the app lifetime;
+    // a revived store reloads them from storage.
+    this.snapshot = { rows: EMPTY_ROWS, loaded: false };
     this.releaseWaiters();
   }
 
@@ -319,6 +348,7 @@ export class MutationOutboxStore {
     if (this.phase.kind !== 'retired') {
       return;
     }
+    this.lifecycleEpoch += 1;
     this.phase = { kind: 'waiting', reason: 'unstarted', rows: EMPTY_ROWS };
     this.snapshot = { rows: EMPTY_ROWS, loaded: false };
     this.waiters = [];
@@ -339,7 +369,9 @@ export function getMutationOutboxStore(userId: string | undefined): MutationOutb
   const store = new MutationOutboxStore(userId);
   stores.set(key, store);
   // A caller that creates a store but never subscribes (for example an
-  // abandoned render) must not leave it in the module map forever.
+  // abandoned render) retires it on the next microtask. Retired stores stay
+  // in the map so a remounted hook or headless consumer reuses the same
+  // instance, but their snapshot rows are cleared on retirement.
   queueMicrotask(() => {
     if (stores.get(key) === store) {
       store.retireIfUnused();

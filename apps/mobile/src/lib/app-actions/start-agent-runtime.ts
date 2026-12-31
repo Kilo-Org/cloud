@@ -120,6 +120,8 @@ export type StartAgentOutbox = {
     input: unknown;
   }) => Promise<string>;
   removeOutboxRow: (fingerprint: string) => Promise<boolean>;
+  /** Releases the store lifecycle pin acquired for this intent. Idempotent. */
+  dispose: () => void;
 };
 
 // The operation key lives in `start-agent-operation-key.ts`, which the account
@@ -292,10 +294,14 @@ function updatedSinceIso(days: number): string {
 
 /**
  * The persisted safe-retry outbox for one user, read once per intent through
- * the canonical per-user store shared with `useMutationOutbox`.
+ * the canonical per-user store shared with `useMutationOutbox`. The returned
+ * outbox pins the store until its caller invokes `dispose`.
  */
 export function createOutbox(userId: string): StartAgentOutbox {
   const store = getMutationOutboxStore(userId);
+  // Pin the canonical store for the intent: a mounted hook unmounting while
+  // the launch read is in flight must not retire and fence this load.
+  const release = store.pin();
 
   return {
     async whenLoaded(): Promise<boolean> {
@@ -311,5 +317,6 @@ export function createOutbox(userId: string): StartAgentOutbox {
     removeOutboxRow(fingerprint: string): Promise<boolean> {
       return store.remove(fingerprint);
     },
+    dispose: release,
   };
 }

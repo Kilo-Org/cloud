@@ -20,7 +20,9 @@ const identityMock = vi.hoisted<{
 
 const listOutboxRowsMock = vi.hoisted(() => vi.fn(async (): Promise<OutboxRow[] | null> => []));
 const writeOutboxRowMock = vi.hoisted(() => vi.fn());
-const removeOutboxRowMock = vi.hoisted(() => vi.fn(async (): Promise<boolean> => true));
+const removeOutboxRowMock = vi.hoisted(() =>
+  vi.fn<(userId: string, fingerprint: string) => Promise<boolean>>(async () => true)
+);
 
 const durableRows = new Map<string, OutboxRow>();
 let pauseWrite: Promise<void> | null = null;
@@ -55,6 +57,28 @@ function Harness({ resultRef }: { resultRef: { current: OutboxResult | null } })
   const result = useMutationOutbox();
   resultRef.current = result;
   return null;
+}
+
+function SlotHarness({ resultRef }: { resultRef: { current: OutboxResult | null } }): null {
+  const result = useMutationOutbox();
+  resultRef.current = result;
+  return null;
+}
+
+function SwitchHarness({
+  slot,
+  refs,
+}: {
+  slot: 'first' | 'second';
+  refs: {
+    first: { current: OutboxResult | null };
+    second: { current: OutboxResult | null };
+  };
+}) {
+  return createElement(SlotHarness, {
+    key: slot,
+    resultRef: slot === 'first' ? refs.first : refs.second,
+  });
 }
 
 function mountOutbox(): {
@@ -141,7 +165,10 @@ beforeEach(() => {
       return operationKey;
     });
   });
-  removeOutboxRowMock.mockResolvedValue(true);
+  removeOutboxRowMock.mockImplementation(async (userId: string, fingerprint: string) => {
+    durableRows.delete(`${userId}\u0000${fingerprint}`);
+    return true;
+  });
 });
 
 afterEach(() => {
@@ -406,9 +433,9 @@ describe('useMutationOutbox load gating', () => {
 
 describe('useMutationOutbox key preservation and reconcile list', () => {
   it('preserves a stored safe-retry key instead of overwriting it with a fresh key', async () => {
-    listOutboxRowsMock.mockResolvedValue([
-      safeRetryRow({ fingerprint: 'fp-1', operationKey: 'stored-key' }),
-    ]);
+    const storedRow = safeRetryRow({ fingerprint: 'fp-1', operationKey: 'stored-key' });
+    durableRows.set('u1\u0000fp-1', storedRow);
+    listOutboxRowsMock.mockResolvedValue([storedRow]);
     const { resultRef } = mountOutbox();
     await flushMicrotasks();
 
@@ -419,7 +446,7 @@ describe('useMutationOutbox key preservation and reconcile list', () => {
     });
 
     expect(key).toBe('stored-key');
-    expect(writeOutboxRowMock).toHaveBeenCalledWith('u1', {
+    expect(durableRows.get('u1\u0000fp-1')).toMatchObject({
       taxonomy: 'safe-retry',
       operationKey: 'stored-key',
       fingerprint: 'fp-1',
@@ -448,14 +475,14 @@ describe('useMutationOutbox key preservation and reconcile list', () => {
   });
 
   it('writeReconcileFirst preserves a stored reconcile-first key instead of a fresh key', async () => {
-    listOutboxRowsMock.mockResolvedValue([
-      safeRetryRow({
-        fingerprint: 'fp-1',
-        taxonomy: 'reconcile-first',
-        operationKey: 'stored-key',
-        scope: 'personal',
-      }),
-    ]);
+    const storedRow = safeRetryRow({
+      fingerprint: 'fp-1',
+      taxonomy: 'reconcile-first',
+      operationKey: 'stored-key',
+      scope: 'personal',
+    });
+    durableRows.set('u1\u0000fp-1', storedRow);
+    listOutboxRowsMock.mockResolvedValue([storedRow]);
     const { resultRef } = mountOutbox();
     await flushMicrotasks();
 
@@ -466,7 +493,7 @@ describe('useMutationOutbox key preservation and reconcile list', () => {
       input: { repoFullName: 'kilo/repo' },
     });
 
-    expect(writeOutboxRowMock).toHaveBeenCalledWith('u1', {
+    expect(durableRows.get('u1\u0000fp-1')).toMatchObject({
       taxonomy: 'reconcile-first',
       operationKey: 'stored-key',
       fingerprint: 'fp-1',
@@ -590,15 +617,17 @@ describe('useMutationOutbox shared store across mounted instances', () => {
     });
     expect(requireResult(second.resultRef).getStoredOperationKey('fp-1')).toBe('first-key');
 
+    let secondKey = '';
     await act(async () => {
-      await requireResult(second.resultRef).writeSafeRetry({
+      secondKey = await requireResult(second.resultRef).writeSafeRetry({
         operationKey: 'second-key',
         fingerprint: 'fp-1',
         input: { prompt: 'hello' },
       });
     });
 
-    expect(writeOutboxRowMock).toHaveBeenLastCalledWith('u1', {
+    expect(secondKey).toBe('first-key');
+    expect(durableRows.get('u1\u0000fp-1')).toMatchObject({
       taxonomy: 'safe-retry',
       operationKey: 'first-key',
       fingerprint: 'fp-1',
@@ -668,6 +697,10 @@ describe('useMutationOutbox shared store across mounted instances', () => {
     expect(requireResult(second.resultRef).getStoredOperationKey('fp-old')).toBe('op-key-1');
 
     second.unmount();
+    const retired = getMutationOutboxStore('u1');
+    expect(retired.isRetired()).toBe(true);
+    // Retired stores keep no rows or input payloads in memory.
+    expect(retired.getSnapshot()).toEqual({ rows: [], loaded: false });
     listOutboxRowsMock.mockResolvedValueOnce([]);
     const third = mountOutbox();
     await flushMicrotasks();
@@ -799,6 +832,50 @@ describe('useMutationOutbox concurrent store operations', () => {
     expect(requireResult(resultRef).needsReconcile).toEqual([written]);
   });
 
+  it('does not resurrect a removed row operationKey when a write queues behind the delete', async () => {
+    const storedRow = safeRetryRow({ fingerprint: 'fp-1', operationKey: 'old-key' });
+    durableRows.set('u1\u0000fp-1', storedRow);
+    listOutboxRowsMock.mockResolvedValue([storedRow]);
+    const { resultRef } = mountOutbox();
+    await flushMicrotasks();
+
+    const removeGate = deferred<undefined>();
+    removeOutboxRowMock.mockImplementationOnce((userId: string, fingerprint: string) =>
+      chainSave(`outbox:${userId}\u0000${fingerprint}`, async () => {
+        await removeGate.promise;
+        durableRows.delete(`${userId}\u0000${fingerprint}`);
+        return true;
+      })
+    );
+
+    let removing: Promise<boolean> = Promise.resolve(false);
+    let writing: Promise<string> = Promise.resolve('');
+    await act(async () => {
+      removing = requireResult(resultRef).remove('fp-1');
+      writing = requireResult(resultRef).writeSafeRetry({
+        operationKey: 'new-key',
+        fingerprint: 'fp-1',
+        input: { prompt: 'hello' },
+      });
+      await Promise.resolve();
+    });
+
+    let results: [boolean, string] = [false, ''];
+    await act(async () => {
+      removeGate.resolve(undefined);
+      results = await Promise.all([removing, writing]);
+    });
+
+    expect(results).toEqual([true, 'new-key']);
+    expect(durableRows.get('u1\u0000fp-1')).toMatchObject({
+      taxonomy: 'safe-retry',
+      operationKey: 'new-key',
+      fingerprint: 'fp-1',
+      input: { prompt: 'hello' },
+    });
+    expect(requireResult(resultRef).getStoredOperationKey('fp-1')).toBe('new-key');
+  });
+
   it('does not let a stale refresh resurrect a removed row', async () => {
     const row = safeRetryRow({
       fingerprint: 'fp-1',
@@ -863,6 +940,7 @@ describe('useMutationOutbox concurrent store operations', () => {
     const unused = getMutationOutboxStore('unused-user');
     await Promise.resolve();
     expect(unused.isRetired()).toBe(true);
+    expect(unused.getSnapshot()).toEqual({ rows: [], loaded: false });
 
     const next = getMutationOutboxStore('unused-user');
     expect(next).toBe(unused);
@@ -1060,13 +1138,64 @@ describe('useMutationOutbox identity switching', () => {
 
     expect(settled).toBe(false);
   });
+
+  it('fails a detached whenLoaded waiter when a new hook revives the same store', async () => {
+    const firstLoad = deferred<OutboxRow[]>();
+    listOutboxRowsMock.mockImplementationOnce(async () => firstLoad.promise);
+    const firstRef: { current: OutboxResult | null } = { current: null };
+    const secondRef: { current: OutboxResult | null } = { current: null };
+    const created: TestRenderer.ReactTestRenderer[] = [];
+    act(() => {
+      created.push(
+        TestRenderer.create(
+          createElement(SwitchHarness, {
+            slot: 'first',
+            refs: { first: firstRef, second: secondRef },
+          })
+        )
+      );
+    });
+    const [active] = created;
+    if (active === undefined) {
+      throw new Error('useMutationOutbox did not mount');
+    }
+    const mounted: MountedRenderer = {
+      unmount: () => {
+        if (mountedRenderers.delete(mounted)) {
+          active.unmount();
+        }
+      },
+    };
+    mountedRenderers.add(mounted);
+
+    const waiter = requireResult(firstRef).whenLoaded();
+    let settled: boolean | undefined = undefined;
+    const observe = async (): Promise<void> => {
+      settled = await waiter;
+    };
+    void observe();
+
+    listOutboxRowsMock.mockResolvedValueOnce([]);
+    act(() => {
+      active.update(
+        createElement(SwitchHarness, {
+          slot: 'second',
+          refs: { first: firstRef, second: secondRef },
+        })
+      );
+    });
+    await flushMicrotasks();
+
+    expect(requireResult(secondRef).loaded).toBe(true);
+    expect(settled).toBe(false);
+  });
 });
 
 describe('useMutationOutbox detached callbacks', () => {
   it('still performs durable writes and deletes for the original account after unmount', async () => {
-    listOutboxRowsMock.mockResolvedValueOnce([
-      safeRetryRow({ fingerprint: 'fp-1', operationKey: 'stored-key' }),
-    ]);
+    const storedRow = safeRetryRow({ fingerprint: 'fp-1', operationKey: 'stored-key' });
+    durableRows.set('u1\u0000fp-1', storedRow);
+    listOutboxRowsMock.mockResolvedValueOnce([storedRow]);
     const { resultRef, unmount } = mountOutbox();
     await flushMicrotasks();
     const result = requireResult(resultRef);
@@ -1081,7 +1210,7 @@ describe('useMutationOutbox detached callbacks', () => {
         input: { prompt: 'hello' },
       })
     ).resolves.toBe('stored-key');
-    expect(writeOutboxRowMock).toHaveBeenCalledWith('u1', {
+    expect(durableRows.get('u1\u0000fp-1')).toMatchObject({
       taxonomy: 'safe-retry',
       operationKey: 'stored-key',
       fingerprint: 'fp-1',

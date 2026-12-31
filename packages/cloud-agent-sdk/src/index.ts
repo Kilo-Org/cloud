@@ -338,6 +338,12 @@ export type {
 // the session's title.
 export { isDefaultSessionTitle } from '@kilocode/session-ingest-contracts';
 
+export {
+  cliAttachmentsBlocked,
+  cliAttachmentsCapable,
+  type CliAttachmentsCapabilities,
+} from '@kilocode/app-shared/cloud-agent';
+
 export { createConversationSourceReader } from './conversation-source';
 export type { ConversationSource } from './conversation-source';
 export type { CloudSessionMessagesWirePage } from './schemas';

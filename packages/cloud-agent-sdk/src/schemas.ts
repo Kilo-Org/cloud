@@ -33,6 +33,11 @@ import {
 } from '@kilocode/app-shared/cloud-agent';
 import type { KiloSessionId, SlashCommandCatalogStatus } from './types';
 export { activeSessionCapabilitiesSchema, type ActiveSessionCapabilities };
+export {
+  cliAttachmentsBlocked,
+  cliAttachmentsCapable,
+  type CliAttachmentsCapabilities,
+} from '@kilocode/app-shared/cloud-agent';
 export type { SlashCommandInfo } from './types';
 
 export * from './cloud-conversation-schemas';

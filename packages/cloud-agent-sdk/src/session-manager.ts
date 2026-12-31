@@ -1,7 +1,10 @@
 import type { ToolDisplayMode } from './tool-detail-marker';
 import type { AgentBoardState } from './agent-board';
 import type { BackgroundActivityState } from './background-activity';
-import type { CloudAgentAttachments } from '@kilocode/app-shared/cloud-agent';
+import {
+  cliAttachmentsCapable,
+  type CloudAgentAttachments,
+} from '@kilocode/app-shared/cloud-agent';
 import {
   readCloudAgentErrorFields,
   WORKSPACE_STOP_RETRY_MESSAGE,
@@ -2386,19 +2389,6 @@ function createSessionManager(config: CreateSessionManagerConfig): SessionManage
   }
 
   /**
-   * Optimistic CLI-capability gate. A capability the CLI has not reported yet
-   * (`undefined` — older CLI, mid-reconnect, or a `sessions.list` row without
-   * the field) reports supported, so a feature gated on CLI support does not
-   * disappear until the CLI explicitly denies it. Only an explicit `false`
-   * from the most recent `sessions.heartbeat` / `sessions.list` payload
-   * downgrades the gate. Read-only sessions never reach this helper: the
-   * caller keeps them unsupported.
-   */
-  function cliCapabilitySupported(value: boolean | undefined): boolean {
-    return value !== false;
-  }
-
-  /**
    * Recompute the `supportsAttachments` gate for the active session. Called
    * on every `onResolved` (initial resolution) AND every
    * `onCliCapabilitiesReported` (heartbeat upgrade/downgrade/reconnect/
@@ -2424,8 +2414,7 @@ function createSessionManager(config: CreateSessionManagerConfig): SessionManage
       supports = true;
     } else if (sessionType === 'remote') {
       supports =
-        config.supportsRemoteAttachmentParts === true &&
-        cliCapabilitySupported(currentCapabilities?.attachments);
+        config.supportsRemoteAttachmentParts === true && cliAttachmentsCapable(currentCapabilities);
     } else {
       supports = false;
     }
@@ -4402,7 +4391,7 @@ function createSessionManager(config: CreateSessionManagerConfig): SessionManage
       if (input.attachmentParts && input.attachmentParts.length > 0) {
         if (
           sessionType !== 'remote' ||
-          !cliCapabilitySupported(currentCapabilities?.attachments) ||
+          !cliAttachmentsCapable(currentCapabilities) ||
           config.supportsRemoteAttachmentParts !== true
         ) {
           // A non-null `attachmentParts` for a session whose CLI explicitly

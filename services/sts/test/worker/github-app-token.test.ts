@@ -46,6 +46,7 @@ import {
   prepareGithubAppTokenGrants,
   selectGithubAppTokenGrant,
 } from '../../src/github-app-tokens/grants';
+import { serveGithubAppToken } from '../../src/github-app-tokens/serve';
 import { handleRequest } from '../../src/http';
 import { policyIndex } from '../../src/policy';
 import { loadPolicies, type PolicyIndex } from '../../src/policy/load';
@@ -5612,6 +5613,105 @@ dynamic:
         actions: 'write',
       })
     ).toEqual({ status: 'denied', reason: 'request_exceeds_grant' });
+  });
+
+  it('serves the shipped two-grant kwf-webhook policy end to end', async () => {
+    const production = policyIndex.get('production', 'kwf-webhook');
+    expect(production?.dynamic).toHaveLength(2);
+    const index: PolicyIndex = {
+      ...policyIndex,
+      get: (_environment, workload) => policyIndex.get('production', workload),
+    };
+    GithubAppTokenDO.policyIndexOverride = index;
+    const installed = fake();
+    const caller = {
+      workload: 'kwf-webhook',
+      identity: 'gcp',
+      run: null,
+      claims: {},
+    } as const;
+    const request = async (body: unknown): Promise<GithubAppTokenResult> =>
+      await serveGithubAppToken(env, config, {
+        caller,
+        request: body,
+        policies: index,
+        waitUntil: promise => {
+          pending.push(promise);
+        },
+      });
+
+    // Omitted repositories never match a multi-grant policy, even with one grant's permissions.
+    const deniedRequests = [
+      {},
+      { permissions: { actions: 'write' } },
+      { permissions: { contents: 'read' } },
+      { repositories: ['Kilo-Org/cloud'], permissions: { actions: 'write', contents: 'read' } },
+      { repositories: ['Kilo-Org/cloud'], permissions: { contents: 'write' } },
+      { repositories: ['Kilo-Org/bouncer'], permissions: { actions: 'write' } },
+      { repositories: ['Kilo-Org/cloud', 'Kilo-Org/bouncer'], permissions: { actions: 'write' } },
+    ];
+    for (const body of deniedRequests) {
+      expect(await request(body)).toEqual({ status: 'denied', reason: 'request_exceeds_grant' });
+      expect(installed.calls).toHaveLength(0);
+    }
+    await Promise.all(pending);
+    pending = [];
+
+    // Runner permissions select kilo-kwf-gh-runner and its own App identity.
+    const runner = await request({
+      repositories: ['Kilo-Org/cloud'],
+      permissions: { actions: 'write' },
+    });
+    expect(runner.status).toBe('ok');
+    const runnerLookup = installed.calls.find(call => call.method === 'GET');
+    expect(decodeJwt(runnerLookup?.authorization?.slice('Bearer '.length) ?? '')).toMatchObject({
+      iss: RUNNER_CLIENT_ID,
+    });
+    const runnerCreate = installed.calls.find(call => call.method === 'POST');
+    expect(runnerCreate?.path).toBe(`/app/installations/${RUNNER_INSTALLATION_ID}/access_tokens`);
+    expect(runnerCreate?.body).toEqual({
+      repositories: ['cloud'],
+      permissions: { actions: 'write' },
+    });
+
+    // Omitted permissions match the first grant, and a case-insensitive repository canonicalizes.
+    installed.calls.length = 0;
+    const firstGrant = await request({ repositories: ['kilo-org/CLOUD'] });
+    expect(firstGrant.status).toBe('ok');
+    const firstCreate = installed.calls.find(call => call.method === 'POST');
+    expect(firstCreate?.path).toBe(`/app/installations/${RUNNER_INSTALLATION_ID}/access_tokens`);
+    expect(firstCreate?.body).toEqual({
+      repositories: ['cloud'],
+      permissions: {
+        actions: 'write',
+        organization_self_hosted_runners: 'write',
+      },
+    });
+
+    // Readonly permissions select kwf-readonly and its own App identity.
+    installed.calls.length = 0;
+    const readonly = await request({
+      repositories: ['Kilo-Org/cloud'],
+      permissions: { contents: 'read', pull_requests: 'read' },
+    });
+    expect(readonly.status).toBe('ok');
+    const readonlyLookup = installed.calls.find(call => call.method === 'GET');
+    expect(decodeJwt(readonlyLookup?.authorization?.slice('Bearer '.length) ?? '')).toMatchObject({
+      iss: KWF_CLIENT_ID,
+    });
+    const readonlyCreate = installed.calls.find(call => call.method === 'POST');
+    expect(readonlyCreate?.path).toBe(`/app/installations/${KWF_INSTALLATION_ID}/access_tokens`);
+    expect(readonlyCreate?.body).toEqual({
+      repositories: ['cloud'],
+      permissions: { contents: 'read', pull_requests: 'read' },
+    });
+
+    const callsAfterMints = installed.calls.length;
+    for (const body of deniedRequests) {
+      expect(await request(body)).toEqual({ status: 'denied', reason: 'request_exceeds_grant' });
+    }
+    expect(installed.calls).toHaveLength(callsAfterMints);
+    await Promise.all(pending);
   });
 
   it('counts a runless caller against maxPerHour alone', async () => {

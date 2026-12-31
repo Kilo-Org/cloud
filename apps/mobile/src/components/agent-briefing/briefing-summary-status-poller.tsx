@@ -1,11 +1,12 @@
-import {
-  type BriefingSummary as BriefingSummaryPayload,
-  isBriefingSummaryInProgress,
-} from '@kilocode/app-shared/agent-briefing';
+import { type BriefingSummary as BriefingSummaryPayload } from '@kilocode/app-shared/agent-briefing';
 import { useQuery } from '@tanstack/react-query';
 import { useEffect } from 'react';
 
-import { briefingAccessDenied, briefingReportMissing } from '@/lib/agent-briefing-state';
+import {
+  briefingAccessDenied,
+  briefingReportMissing,
+  isBriefingSummaryInProgress,
+} from '@/lib/agent-briefing-state';
 import { useTRPC } from '@/lib/trpc';
 
 export type SummaryPollState = {

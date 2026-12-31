@@ -1,5 +1,5 @@
 /* eslint-disable max-lines -- the briefing state helpers and their safeguards share one contract suite. */
-import { type BriefingReport } from '@kilocode/app-shared/agent-briefing';
+import { type BriefingReport, briefingSummarySchema } from '@kilocode/app-shared/agent-briefing';
 import {
   ORGANIZATION_ROLES,
   ORGANIZATION_SESSION_ACCESS_ROLES,
@@ -19,6 +19,8 @@ import {
   briefingSyncDelayMs,
   canReadBriefingContext,
   currentBriefingRefetchInterval,
+  isBriefingSummaryInProgress,
+  isBriefingSummaryTerminal,
   nextHomeBriefingBoundaryAt,
   parseBriefingSafeguardInput,
   readableBriefingOrganizationIds,
@@ -228,6 +230,19 @@ describe('briefingEstimateUnavailableKey', () => {
       'agentBriefing.estimateUnavailable'
     );
     expect(briefingEstimateUnavailableKey(null)).toBe('agentBriefing.estimateUnavailable');
+  });
+});
+
+describe('briefing summary status classification', () => {
+  it('classifies every schema status and leaves an absent status unclassified', () => {
+    const statuses = briefingSummarySchema.shape.status.options;
+    for (const status of statuses) {
+      const inProgress = status === 'pending' || status === 'running';
+      expect(isBriefingSummaryInProgress(status)).toBe(inProgress);
+      expect(isBriefingSummaryTerminal(status)).toBe(!inProgress);
+    }
+    expect(isBriefingSummaryInProgress(undefined)).toBe(false);
+    expect(isBriefingSummaryTerminal(undefined)).toBe(false);
   });
 });
 

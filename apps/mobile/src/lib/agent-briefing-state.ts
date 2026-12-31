@@ -3,8 +3,7 @@ import {
   BRIEFING_MAX_DURATION_SECONDS,
   briefingHasActivity,
   type BriefingListItem,
-  type BriefingSummaryStatus,
-  isBriefingSummaryInProgress,
+  type BriefingSummary,
   isBriefingVisible,
 } from '@kilocode/app-shared/agent-briefing';
 import { ORGANIZATION_SESSION_ACCESS_ROLES } from '@kilocode/app-shared/organizations';
@@ -101,6 +100,32 @@ export function nextHomeBriefingBoundaryAt(
     }
   }
   return next;
+}
+
+type BriefingSummaryStatus = BriefingSummary['status'];
+
+type BriefingSummaryStatusKind = 'in-progress' | 'terminal';
+
+/**
+ * Every summary status is either still generating or finished. Keyed by the
+ * shared schema-derived status type so a new server status must be classified
+ * explicitly here.
+ */
+const briefingSummaryStatusKind = {
+  disabled: 'terminal',
+  pending: 'in-progress',
+  running: 'in-progress',
+  ready: 'terminal',
+  failed: 'terminal',
+  unavailable: 'terminal',
+} as const satisfies Record<BriefingSummaryStatus, BriefingSummaryStatusKind>;
+
+export function isBriefingSummaryInProgress(status: BriefingSummaryStatus | undefined): boolean {
+  return status !== undefined && briefingSummaryStatusKind[status] === 'in-progress';
+}
+
+export function isBriefingSummaryTerminal(status: BriefingSummaryStatus | undefined): boolean {
+  return status !== undefined && briefingSummaryStatusKind[status] === 'terminal';
 }
 
 const BRIEFING_POLL_INTERVAL_MS = 30_000;

@@ -1,8 +1,4 @@
-import {
-  briefingHasActivity,
-  isBriefingSummaryInProgress,
-  isBriefingSummaryTerminal,
-} from '@kilocode/app-shared/agent-briefing';
+import { briefingHasActivity } from '@kilocode/app-shared/agent-briefing';
 import { FlashList } from '@shopify/flash-list';
 import { useQuery, useQueryClient } from '@tanstack/react-query';
 import { type Href, useLocalSearchParams, useRouter } from 'expo-router';
@@ -40,6 +36,8 @@ import { rememberAnnouncedDismissal } from '@/lib/agent-briefing-drain';
 import {
   briefingAccessDenied,
   briefingReportMissing,
+  isBriefingSummaryInProgress,
+  isBriefingSummaryTerminal,
   selectBriefingDetailPhase,
 } from '@/lib/agent-briefing-state';
 import { useOfflineBannerState } from '@/lib/hooks/use-offline-banner-state';

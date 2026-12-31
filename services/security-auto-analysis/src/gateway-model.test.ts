@@ -88,4 +88,22 @@ describe('gateway model catalog resolution', () => {
       model: DEFAULT_SECURITY_MODEL,
     });
   });
+
+  it('reuses a prefetched catalog without making a second catalog request', async () => {
+    const fetchMock = stubCatalog([
+      { id: DEFAULT_SECURITY_MODEL, opencode: { ai_sdk_provider: 'anthropic' } },
+      { id: 'vendor/current' },
+    ]);
+
+    const triageModel = await createGatewayModel('vendor/current', connection);
+    const analysisModel = await resolveGatewayModelSlug(
+      'opencode-go/retired-model',
+      connection,
+      triageModel.catalog
+    );
+
+    expect(triageModel.model).toBe('vendor/current');
+    expect(analysisModel).toBe(DEFAULT_SECURITY_MODEL);
+    expect(fetchMock).toHaveBeenCalledTimes(1);
+  });
 });

@@ -29,6 +29,8 @@ const CatalogEntrySchema = CatalogModelSchema.extend({ id: z.string() });
 
 type CatalogEntry = z.infer<typeof CatalogEntrySchema>;
 
+export type GatewayCatalog = readonly CatalogEntry[];
+
 export type GatewayApi = 'chat_completions' | 'messages' | 'responses';
 
 export type GatewayConnection = {
@@ -43,6 +45,7 @@ export type GatewayModel = {
   model: string;
   languageModel: LanguageModel;
   maxOutputTokens: number | undefined;
+  catalog: GatewayCatalog | null;
 };
 
 class CatalogStatusError extends Error {
@@ -93,19 +96,22 @@ async function readCatalog(
 type ResolvedCatalogModel = {
   model: string;
   entry: CatalogEntry | null;
+  catalog: GatewayCatalog | null;
 };
 
 async function resolveCatalogModel(
   model: string,
-  connection: GatewayConnection
+  connection: GatewayConnection,
+  prefetchedCatalog?: GatewayCatalog | null
 ): Promise<ResolvedCatalogModel> {
-  const catalog = await readCatalog(model, connection);
-  if (catalog === null) return { model, entry: null };
+  const catalog =
+    prefetchedCatalog !== undefined ? prefetchedCatalog : await readCatalog(model, connection);
+  if (catalog === null) return { model, entry: null, catalog: null };
   const entry = catalog.find(candidate => candidate.id === model) ?? null;
-  if (entry) return { model, entry };
+  if (entry) return { model, entry, catalog };
   if (model === DEFAULT_SECURITY_MODEL) {
     logger.warn('Model is not in the catalog, using Chat Completions', { model });
-    return { model, entry: null };
+    return { model, entry: null, catalog };
   }
   const fallbackEntry = catalog.find(candidate => candidate.id === DEFAULT_SECURITY_MODEL) ?? null;
   logger.warn('Configured model is not in the catalog, using the default model', {
@@ -113,15 +119,16 @@ async function resolveCatalogModel(
     fallback_model: DEFAULT_SECURITY_MODEL,
     fallback_listed: fallbackEntry !== null,
   });
-  return { model: DEFAULT_SECURITY_MODEL, entry: fallbackEntry };
+  return { model: DEFAULT_SECURITY_MODEL, entry: fallbackEntry, catalog };
 }
 
 /** Resolves a configured slug to a model the live catalog lists, falling back to the default. */
 export async function resolveGatewayModelSlug(
   model: string,
-  connection: GatewayConnection
+  connection: GatewayConnection,
+  prefetchedCatalog?: GatewayCatalog | null
 ): Promise<string> {
-  return (await resolveCatalogModel(model, connection)).model;
+  return (await resolveCatalogModel(model, connection, prefetchedCatalog)).model;
 }
 
 /** Like Kilo clients, treats a value without a known provider (such as `google`) as the default. */
@@ -160,6 +167,7 @@ export async function createGatewayModel(
           resolved.entry?.top_provider?.max_completion_tokens ?? MAX_MESSAGES_OUTPUT_TOKENS,
           MAX_MESSAGES_OUTPUT_TOKENS
         ),
+        catalog: resolved.catalog,
       };
     case 'responses':
       return {
@@ -169,6 +177,7 @@ export async function createGatewayModel(
           resolved.model
         ),
         maxOutputTokens: undefined,
+        catalog: resolved.catalog,
       };
     case 'chat_completions':
       return {
@@ -181,6 +190,7 @@ export async function createGatewayModel(
           apiKey: authToken,
         }).chatModel(resolved.model),
         maxOutputTokens: undefined,
+        catalog: resolved.catalog,
       };
   }
 }

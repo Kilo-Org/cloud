@@ -10,7 +10,7 @@ import {
   createFallbackTriage,
   parseAndFinalizeTriageResult,
 } from '@kilocode/worker-utils/security-auto-analysis-policy';
-import { createGatewayModel, type GatewayApi } from './gateway-model.js';
+import { createGatewayModel, type GatewayApi, type GatewayCatalog } from './gateway-model.js';
 import { extractJsonContent } from './json-content.js';
 import { logger } from './logger.js';
 import { traceHeaders, type TraceContext } from './trace.js';
@@ -204,7 +204,7 @@ export async function triageSecurityFinding(params: {
   organizationId?: string;
   trace?: TraceContext;
   /** Called with the model that actually serves triage after catalog fallback. */
-  onModelResolved?: (model: string) => void;
+  onModelResolved?: (model: string, catalog: GatewayCatalog | null) => void;
 }): Promise<SecurityFindingTriage> {
   const headers = {
     'X-KiloCode-Version': TRIAGE_SERVICE_VERSION,
@@ -213,12 +213,15 @@ export async function triageSecurityFinding(params: {
     ...traceHeaders(params.trace),
   };
 
-  const { api, model, languageModel, maxOutputTokens } = await createGatewayModel(params.model, {
-    backendBaseUrl: params.backendBaseUrl,
-    authToken: params.authToken,
-    headers,
-  });
-  params.onModelResolved?.(model);
+  const { api, model, languageModel, maxOutputTokens, catalog } = await createGatewayModel(
+    params.model,
+    {
+      backendBaseUrl: params.backendBaseUrl,
+      authToken: params.authToken,
+      headers,
+    }
+  );
+  params.onModelResolved?.(model, catalog);
   const context = { finding_id: params.finding.id, model, api };
 
   try {

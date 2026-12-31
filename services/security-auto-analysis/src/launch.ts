@@ -44,7 +44,7 @@ import {
 import { errorChain, firstBoundedErrorCode, logger, sanitizedExceptionName } from './logger.js';
 import { generateControlToken, generateTriageToken } from './token.js';
 import { triageSecurityFinding } from './triage.js';
-import { resolveGatewayModelSlug } from './gateway-model.js';
+import { resolveGatewayModelSlug, type GatewayCatalog } from './gateway-model.js';
 import { readAnalysisCreditAdmission } from './credit-admission.js';
 import { securityBindingTarget } from './callback-credential.js';
 import {
@@ -372,6 +372,7 @@ export async function startSecurityAnalysis(
     }
 
     let triageModelUsed = params.triageModel;
+    let triageCatalog: GatewayCatalog | null | undefined;
     const triage =
       existingTriage ??
       (await triageSecurityFinding({
@@ -381,8 +382,9 @@ export async function startSecurityAnalysis(
         backendBaseUrl: params.env.KILOCODE_BACKEND_BASE_URL,
         organizationId: finding.owned_by_organization_id ?? undefined,
         trace: params.trace,
-        onModelResolved: resolved => {
+        onModelResolved: (resolved, catalog) => {
           triageModelUsed = resolved;
+          triageCatalog = catalog;
         },
       }));
 
@@ -438,18 +440,22 @@ export async function startSecurityAnalysis(
 
     let analysisModelUsed = params.analysisModel;
     if (runSandbox) {
-      analysisModelUsed = await resolveGatewayModelSlug(params.analysisModel, {
-        backendBaseUrl: params.env.KILOCODE_BACKEND_BASE_URL,
-        authToken: await getTriageToken(),
-        headers: {
-          'X-KiloCode-Version': TRIAGE_SERVICE_VERSION,
-          'User-Agent': TRIAGE_SERVICE_USER_AGENT,
-          ...(finding.owned_by_organization_id && {
-            'X-KiloCode-OrganizationId': finding.owned_by_organization_id,
-          }),
-          ...traceHeaders(params.trace),
+      analysisModelUsed = await resolveGatewayModelSlug(
+        params.analysisModel,
+        {
+          backendBaseUrl: params.env.KILOCODE_BACKEND_BASE_URL,
+          authToken: await getTriageToken(),
+          headers: {
+            'X-KiloCode-Version': TRIAGE_SERVICE_VERSION,
+            'User-Agent': TRIAGE_SERVICE_USER_AGENT,
+            ...(finding.owned_by_organization_id && {
+              'X-KiloCode-OrganizationId': finding.owned_by_organization_id,
+            }),
+            ...traceHeaders(params.trace),
+          },
         },
-      });
+        triageCatalog
+      );
     }
 
     const partialAnalysis: NonNullable<SecurityFindingRecord['analysis']> = {

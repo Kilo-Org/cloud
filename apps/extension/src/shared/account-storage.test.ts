@@ -73,6 +73,48 @@ describe('account storage on sign-out', () => {
     expect(removed).toStrictEqual(['local:kiloAgentConversations', 'local:kiloAgentDrafts:user-1']);
   });
 
+  it('falls back to snapshot keys for storage areas without getKeys', async () => {
+    let snapshotCalls = 0;
+    const removed: string[] = [];
+    const storage: AccountStorageArea = {
+      removeItems: keys => {
+        removed.push(...keys);
+      },
+      setItem: () => {},
+      snapshot: base => {
+        snapshotCalls += 1;
+        expect(base).toBe('local');
+        return {
+          kiloAccountOwner: { grantId: 'grant-1', subject: 'user-1' },
+          kiloAgentConversations: { conversations: [] },
+          'kiloAgentDrafts:user-1': { draft: true },
+          'kiloAgentDrafts:user-2': { draft: false },
+          kiloLocalAgentSettings: { enabled: true },
+        };
+      },
+    };
+
+    await clearAccountStorage(storage, 'user-1');
+
+    expect(snapshotCalls).toBe(1);
+    expect(removed).toStrictEqual(['local:kiloAgentConversations', 'local:kiloAgentDrafts:user-1']);
+  });
+
+  it('propagates snapshot failures without removing keys', async () => {
+    const failure = new Error('snapshot failed');
+    let removeItemsCalls = 0;
+    const storage: AccountStorageArea = {
+      removeItems: () => {
+        removeItemsCalls += 1;
+      },
+      setItem: () => {},
+      snapshot: () => Promise.reject(failure),
+    };
+
+    await expect(clearAccountStorage(storage, 'user-1')).rejects.toBe(failure);
+    expect(removeItemsCalls).toBe(0);
+  });
+
   it('keeps quarantined legacy stores through a later cleanup', async () => {
     const { local, storage } = createLocalStorage({
       kiloAgentConversations: { conversations: [] },

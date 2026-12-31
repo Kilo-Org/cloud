@@ -65,10 +65,13 @@ export const QUARANTINED_STORAGE_PREFIX = 'local:kiloQuarantined:';
  * null, only non-exempt unkeyed keys are removed.
  */
 export const clearAccountStorage = async (
-  storageArea: AccountStorageKeys,
+  storageArea: AccountStorageKeys | AccountStorageArea,
   subject: string | null
 ): Promise<void> => {
-  const storedKeys = await storageArea.getKeys('local');
+  const storedKeys =
+    'getKeys' in storageArea
+      ? await storageArea.getKeys('local')
+      : Object.keys(await storageArea.snapshot('local'));
   const accountKeys = storedKeys
     .map((key): LocalStorageKey => `local:${key}`)
     .filter(key => !DEVICE_OWNED_LOCAL_STORAGE_KEYS.has(key))

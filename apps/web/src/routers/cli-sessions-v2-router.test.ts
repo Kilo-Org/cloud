@@ -3586,6 +3586,26 @@ describe('cli-sessions-v2-router', () => {
       }
     });
 
+    it('getByCloudAgentSessionId accepts a stored cloud_agent_session_id up to 256 characters', async () => {
+      const caller = await createCallerForRouter(testRouter, regularUser.id);
+
+      await expect(
+        caller.cliSessionsV2.getByCloudAgentSessionId({
+          cloud_agent_session_id: 'a'.repeat(256),
+        })
+      ).rejects.toMatchObject({ code: 'NOT_FOUND' });
+    });
+
+    it('getByCloudAgentSessionId rejects a cloud_agent_session_id past 256 characters', async () => {
+      const caller = await createCallerForRouter(testRouter, regularUser.id);
+
+      await expect(
+        caller.cliSessionsV2.getByCloudAgentSessionId({
+          cloud_agent_session_id: 'a'.repeat(257),
+        })
+      ).rejects.toMatchObject({ code: 'BAD_REQUEST' });
+    });
+
     it('getByCloudAgentSessionId rejects an organization session after its creator loses membership', async () => {
       await removeCreatorMembership();
 

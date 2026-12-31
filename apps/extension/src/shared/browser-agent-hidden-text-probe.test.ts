@@ -887,6 +887,37 @@ describe('reading a frame’s hidden text', () => {
     expect(closedRootDiscoveryCalls(sends)).toBe(2);
   });
 
+  it('rediscovers closed roots after the document mutates inside an open shadow root', async () => {
+    const page = probePage(
+      '<x-shell></x-shell><p>Visible one</p>',
+      {},
+      {
+        setup: document => {
+          document.querySelector('x-shell')?.attachShadow({ mode: 'open' });
+        },
+      }
+    );
+    const sends: string[] = [];
+    const send = noClosedRootsSend(page, sends);
+    const probeWorlds = createIsolatedWorldCache();
+
+    await expect(
+      readFrameHiddenText({ probeWorlds, send }, 'main', ['Visible one'])
+    ).resolves.toStrictEqual(new Set());
+    expect(closedRootDiscoveryCalls(sends)).toBe(1);
+
+    const added = page.document.createElement('div');
+
+    added.textContent = 'Added';
+    page.document.querySelector('x-shell')?.shadowRoot?.append(added);
+    await Promise.resolve();
+
+    await expect(
+      readFrameHiddenText({ probeWorlds, send }, 'main', ['Visible one'])
+    ).resolves.toStrictEqual(new Set());
+    expect(closedRootDiscoveryCalls(sends)).toBe(2);
+  });
+
   it('does not cache closed-root absence when a shadow root attaches during the scan', async () => {
     const page = probePage('<p>Visible one</p>');
     const sends: string[] = [];

@@ -790,22 +790,26 @@ export const hiddenTextProbeExpression = (candidates: readonly string[]): string
   var REVISION = null;
   var documentState = globalThis.__kiloDocumentState;
   var Observer = typeof MutationObserver === 'function' ? MutationObserver : window.MutationObserver;
+  var OBSERVE = {
+    attributes: true,
+    childList: true,
+    characterData: true,
+    subtree: true
+  };
   if (typeof Observer === 'function') {
     if (documentState === undefined || documentState.document !== document) {
       if (documentState !== undefined) { documentState.observer.disconnect(); }
       documentState = {
         document: document,
+        observed: new WeakSet(),
         observer: new Observer(function () { documentState.revision += 1; }),
         revision: 0
       };
-      documentState.observer.observe(document, {
-        attributes: true,
-        childList: true,
-        characterData: true,
-        subtree: true
-      });
+      documentState.observed.add(document);
+      documentState.observer.observe(document, OBSERVE);
       globalThis.__kiloDocumentState = documentState;
     }
+    if (documentState.observed === undefined) { documentState.observed = new WeakSet(); }
     if (documentState.observer.takeRecords().length > 0) { documentState.revision += 1; }
     REVISION = documentState.revision;
   }
@@ -980,8 +984,17 @@ export const hiddenTextProbeExpression = (candidates: readonly string[]): string
   var SHADOW_HOSTABLE = new Set(${JSON.stringify(SHADOW_HOSTABLE_LOCAL_NAMES)});
   var LABEL_ATTRIBUTES = ['aria-label', 'alt', 'title', 'placeholder'];
   var visitElement = function (element) {
-    var shadow = element.shadowRoot || closedRootOf(element);
-    if (shadow) { roots.push(shadow); }
+    var openShadow = element.shadowRoot || null;
+    var shadow = openShadow || closedRootOf(element);
+    if (shadow) {
+      roots.push(shadow);
+      // Mutations inside an open shadow tree are invisible to the document observer;
+      // observe it too so a host mounted there still advances the revision.
+      if (openShadow && documentState !== undefined && documentState.observer !== undefined && !documentState.observed.has(openShadow)) {
+        documentState.observed.add(openShadow);
+        documentState.observer.observe(openShadow, OBSERVE);
+      }
+    }
     else {
       var localName = element.localName || '';
       if (localName.indexOf('-') !== -1 || element.hasAttribute('is') || SHADOW_HOSTABLE.has(localName)) { unreadHost = true; }

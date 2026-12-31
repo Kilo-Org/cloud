@@ -1800,13 +1800,6 @@ export async function processStripePaymentEventHook(event: Stripe.Event) {
       const isOrgAutoTopup = invoice.metadata?.type === ORG_AUTO_TOP_UP_METADATA_TYPE;
 
       if (isUserAutoTopup || isOrgAutoTopup) {
-        const chargeId = await resolveSettledInvoiceChargeId();
-        if (!chargeId) {
-          throw new Error(`Paid auto-top-up invoice ${invoice.id} has no settled charge`);
-        }
-
-        const config: StripeConfig = { type: 'stripe', stripe_payment_id: chargeId };
-
         if (isUserAutoTopup) {
           const kiloUserId = invoice.metadata?.kiloUserId;
           if (!kiloUserId) break;
@@ -1818,8 +1811,15 @@ export async function processStripePaymentEventHook(event: Stripe.Event) {
 
           const traceId = invoice.metadata?.traceId ?? event.id;
           let processedSuccessfully = false;
+          let chargeId: string | null = null;
 
           try {
+            chargeId = await resolveSettledInvoiceChargeId();
+            if (!chargeId) {
+              throw new Error(`Paid auto-top-up invoice ${invoice.id} has no settled charge`);
+            }
+            const config: StripeConfig = { type: 'stripe', stripe_payment_id: chargeId };
+
             logExceptInTest(`Processing auto top-up for user ${user.id}`, {
               invoice_id: invoice.id,
               charge_id: chargeId,
@@ -1882,8 +1882,15 @@ export async function processStripePaymentEventHook(event: Stripe.Event) {
 
           const traceId = invoice.metadata?.traceId ?? event.id;
           let processedSuccessfully = false;
+          let chargeId: string | null = null;
 
           try {
+            chargeId = await resolveSettledInvoiceChargeId();
+            if (!chargeId) {
+              throw new Error(`Paid auto-top-up invoice ${invoice.id} has no settled charge`);
+            }
+            const config: StripeConfig = { type: 'stripe', stripe_payment_id: chargeId };
+
             logExceptInTest(`Processing org auto top-up for organization ${organizationId}`, {
               invoice_id: invoice.id,
               charge_id: chargeId,

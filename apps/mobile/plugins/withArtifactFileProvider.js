@@ -43,17 +43,48 @@ const {
 const TARGET_NAME = 'ArtifactsFileProvider';
 const BUNDLE_IDENTIFIER = 'com.kilocode.kiloapp.ArtifactsFileProvider';
 const IOS_APP_CONTRACT = require('./ios-app-contract.json');
+const ARTIFACT_MIRROR_CONTRACT = require('./artifact-mirror-contract.json');
 // The group the app already carries (expo-widgets' withAppGroupEntitlements) and
 // the one `src/lib/artifacts/artifact-mirror-paths.ts` mirrors into.
 const APP_GROUP_IDENTIFIER = IOS_APP_CONTRACT.appGroupIdentifier;
 const FILE_PROVIDER_TESTING_MODE_ENTITLEMENT = IOS_APP_CONTRACT.fileProviderTestingModeEntitlement;
 const FILE_PROVIDER_TESTING_INFO_PLIST_KEY = IOS_APP_CONTRACT.fileProviderTestingInfoPlistKey;
-const isProductionBuild = process.env.EAS_BUILD_PROFILE === 'production';
+const isProductionBuild = config => config.extra?.isProductionBuild === true;
+const unquote = value => String(value ?? '').replaceAll('"', '');
 
 const SOURCE_DIRECTORY = path.join(__dirname, '..', 'targets', TARGET_NAME);
+const CONTRACT_FILE = 'ArtifactMirrorContract.swift';
 
-/** The extension's own files, copied into the project at prebuild. */
-function sourceFileNames() {
+function generateArtifactMirrorContractSwift(contract = ARTIFACT_MIRROR_CONTRACT) {
+  const { manifestKeys } = contract;
+  return [
+    'import Foundation',
+    '',
+    '/// Generated from plugins/artifact-mirror-contract.json by withArtifactFileProvider.js.',
+    '/// Keep the checked-in copy in sync; prebuild rewrites the extension copy.',
+    'enum ArtifactMirrorContract {',
+    `  static let directoryName = ${JSON.stringify(contract.mirrorDirectoryName)}`,
+    `  static let sessionsDirectoryName = ${JSON.stringify(contract.sessionsDirectoryName)}`,
+    `  static let manifestFileName = ${JSON.stringify(contract.manifestFileName)}`,
+    `  static let supportedManifestVersion = ${contract.manifestVersion}`,
+    '',
+    '  enum ManifestKey: String, CodingKey {',
+    ...Object.entries(manifestKeys).map(
+      ([name, value]) => `    case ${name} = ${JSON.stringify(value)}`
+    ),
+    '  }',
+    '}',
+    '',
+  ].join('\n');
+}
+
+// The shared lock terms live with the app module, whose CocoaPod compiles
+// them; the extension target gets its own copy alongside its committed files.
+const SHARED_SOURCE_DIRECTORY = path.join(__dirname, '..', 'modules', 'artifacts-provider', 'ios');
+const SHARED_SWIFT_FILES = ['ArtifactLockTerms.swift'];
+
+/** Every file the extension compiles, copied into the project at prebuild. */
+function sourceFiles() {
   const names = fs
     .readdirSync(SOURCE_DIRECTORY)
     .filter(name => !name.startsWith('.'))
@@ -61,7 +92,17 @@ function sourceFileNames() {
   if (names.length === 0) {
     throw new Error(`withArtifactFileProvider: ${SOURCE_DIRECTORY} holds no extension files`);
   }
-  return names;
+  return [
+    ...names.map(name => ({ name, sourcePath: path.join(SOURCE_DIRECTORY, name) })),
+    ...SHARED_SWIFT_FILES.map(name => ({
+      name,
+      sourcePath: path.join(SHARED_SOURCE_DIRECTORY, name),
+    })),
+  ];
+}
+
+function sourceFileNames() {
+  return sourceFiles().map(file => file.name);
 }
 
 // Mods run in reverse registration order, so the copy below happens before the
@@ -73,9 +114,13 @@ function withFileProviderSourceFiles(config) {
     async modConfig => {
       const targetDirectory = path.join(modConfig.modRequest.platformProjectRoot, TARGET_NAME);
       fs.mkdirSync(targetDirectory, { recursive: true });
-      for (const name of sourceFileNames()) {
-        fs.copyFileSync(path.join(SOURCE_DIRECTORY, name), path.join(targetDirectory, name));
+      for (const file of sourceFiles()) {
+        fs.copyFileSync(file.sourcePath, path.join(targetDirectory, file.name));
       }
+      fs.writeFileSync(
+        path.join(targetDirectory, CONTRACT_FILE),
+        generateArtifactMirrorContractSwift()
+      );
       // Apple does not grant the testing-mode capability on distribution
       // profiles, so production builds never emit it. Both the extension's
       // entitlements and its Info.plist are regenerated from the shared
@@ -83,7 +128,7 @@ function withFileProviderSourceFiles(config) {
       const entitlementsPath = path.join(targetDirectory, `${TARGET_NAME}.entitlements`);
       const entitlements = plist.parse(fs.readFileSync(entitlementsPath, 'utf8'));
       entitlements['com.apple.security.application-groups'] = [APP_GROUP_IDENTIFIER];
-      if (isProductionBuild) {
+      if (isProductionBuild(config)) {
         delete entitlements[FILE_PROVIDER_TESTING_MODE_ENTITLEMENT];
       } else {
         entitlements[FILE_PROVIDER_TESTING_MODE_ENTITLEMENT] = true;
@@ -96,7 +141,7 @@ function withFileProviderSourceFiles(config) {
         ...(info.NSExtension ?? {}),
         NSExtensionFileProviderDocumentGroup: APP_GROUP_IDENTIFIER,
       };
-      if (isProductionBuild) {
+      if (isProductionBuild(config)) {
         delete info[FILE_PROVIDER_TESTING_INFO_PLIST_KEY];
       }
       fs.writeFileSync(infoPath, plist.build(info));
@@ -105,11 +150,51 @@ function withFileProviderSourceFiles(config) {
   ]);
 }
 
+function projectHasSourceFile(xcodeProject, fileName) {
+  const fileRefs = xcodeProject.hash?.project?.objects?.PBXFileReference ?? {};
+  return Object.values(fileRefs).some(ref => {
+    if (!ref || typeof ref !== 'object' || ref.isa !== 'PBXFileReference') {
+      return false;
+    }
+    const refPath = typeof ref.path === 'string' ? ref.path : '';
+    return ref.basename === fileName || refPath === fileName || refPath.endsWith(`/${fileName}`);
+  });
+}
+
 function withFileProviderTarget(config) {
   return withXcodeProject(config, projectConfig => {
     const xcodeProject = projectConfig.modResults;
-    if (xcodeProject.pbxTargetByName(TARGET_NAME)) {
-      // Prebuild can run over a tree a previous pass already extended.
+    const existingTarget = xcodeProject.pbxTargetByName(TARGET_NAME);
+    if (existingTarget) {
+      // `pbxTargetByName` returns the target body, which carries no uuid; match
+      // the native target section instead.
+      const targets = xcodeProject.pbxNativeTargetSection();
+      const targetUuid = Object.keys(targets).find(
+        key => !key.endsWith('_comment') && unquote(targets[key].name) === TARGET_NAME
+      );
+      if (!targetUuid) {
+        throw new Error(`withArtifactFileProvider: no ${TARGET_NAME} target in the Xcode project`);
+      }
+      const groups = xcodeProject.hash.project.objects.PBXGroup;
+      const groupKey = Object.keys(groups).find(
+        key =>
+          !key.endsWith('_comment') &&
+          unquote(groups[key].name) === TARGET_NAME &&
+          unquote(groups[key].path) === TARGET_NAME
+      );
+      if (!groupKey) {
+        throw new Error(`withArtifactFileProvider: no ${TARGET_NAME} group in the Xcode project`);
+      }
+      // Prebuild can run over a tree a previous pass already extended. Add any
+      // source files introduced after that pass so the target compiles without
+      // requiring a clean prebuild.
+      for (const fileName of sourceFileNames().filter(name => name.endsWith('.swift'))) {
+        if (!projectHasSourceFile(xcodeProject, fileName)) {
+          // The group already carries the target directory as its path, so
+          // the reference path is the basename, as in the creation path.
+          xcodeProject.addSourceFile(fileName, { target: targetUuid }, groupKey);
+        }
+      }
       return projectConfig;
     }
     const groupName = 'Embed Foundation Extensions';
@@ -204,7 +289,7 @@ function withFileProviderEasConfig(config) {
                   bundleIdentifier: BUNDLE_IDENTIFIER,
                   entitlements: {
                     'com.apple.security.application-groups': [APP_GROUP_IDENTIFIER],
-                    ...(isProductionBuild
+                    ...(isProductionBuild(config)
                       ? {}
                       : {
                           // Dev-only: pairs with the domain's testingModes so
@@ -228,3 +313,5 @@ module.exports = function withArtifactFileProvider(config) {
     withFileProviderPodsLinking(withFileProviderSourceFiles(withFileProviderTarget(config)))
   );
 };
+
+module.exports.generateArtifactMirrorContractSwift = generateArtifactMirrorContractSwift;

@@ -15,9 +15,20 @@ import {
   profileStackRepair,
   withRebuiltParents,
 } from '@/lib/profile-route-stack';
+import {
+  notePendingProfileRetirement,
+  takeRetirableProfileRoutes,
+} from '@/lib/profile-stack-retirement';
 
 /** The navigation object a screen of a Stack sees. */
 type StackNavigation = NativeStackNavigationProp<Record<string, undefined>>;
+
+/**
+ * The Stack the organization screens are mounted in, scoped separately from the
+ * profile and trigger repairs so their state events cannot drop each other's
+ * pending retirements.
+ */
+const ORGANIZATION_STACK = 'organization';
 
 /**
  * The organization screens the repair may rebuild, in the Profile tab's Stack
@@ -84,37 +95,6 @@ export function useRepairOrganizationRouteStack({
   useEffect(() => {
     // One decision per mounted screen, whatever it decides.
     let decided = false;
-    let retired = false;
-    let unsubscribeRetire: (() => void) | undefined = undefined;
-
-    const retireOriginal = (retiredKey: string, selfName: string) => {
-      if (retired) {
-        return;
-      }
-      const state = navigation.getState();
-      const top = state.routes[state.index];
-      // Wait until this screen's own rebuilt copy is the focused route: the
-      // removed screen is never the focused one, so the reset commits on its
-      // own. The rebuilt hub on top of it is not this screen yet.
-      if (
-        top === undefined ||
-        top.key === retiredKey ||
-        top.name !== selfName ||
-        pathnameRef.current !== screenPath
-      ) {
-        return;
-      }
-      if (!state.routes.some(route => route.key === retiredKey)) {
-        retired = true;
-        return;
-      }
-      const routes = state.routes.filter(route => route.key !== retiredKey);
-      if (routes.length === state.routes.length || routes.length === 0) {
-        return;
-      }
-      retired = true;
-      navigation.reset({ ...state, routes, index: routes.length - 1 });
-    };
 
     const decide = () => {
       if (decided) {
@@ -152,10 +132,14 @@ export function useRepairOrganizationRouteStack({
       if (!(toPush.list || toPush.overview)) {
         return;
       }
-      const retiredKey = current.key;
-      const selfName = current.name;
-      unsubscribeRetire = navigation.addListener('state', () => {
-        retireOriginal(retiredKey, selfName);
+      // This copy is about to be replaced by the rebuilt one above the hub, and
+      // a covered screen stops running code, so the removal is recorded where
+      // any organization screen can finish it (`profile-stack-retirement.ts`).
+      notePendingProfileRetirement({
+        key: current.key,
+        stack: ORGANIZATION_STACK,
+        selfName: current.name,
+        now: Date.now(),
       });
       router.push(withRebuiltParents(ORGANIZATION_HUB_PATH));
       router.push(withRebuiltParents(self));
@@ -164,9 +148,30 @@ export function useRepairOrganizationRouteStack({
     const unsubscribeDecide = navigation.addListener('state', decide);
     // The focused pathname settles on its own render, after a state event.
     decide();
-    return () => {
-      unsubscribeDecide();
-      unsubscribeRetire?.();
-    };
+    return unsubscribeDecide;
   }, [navigation, router, screenPath, self]);
+
+  // The rebuilt copy of a repaired screen is what finishes the repair: every
+  // organization screen watches the Stack for the state that puts a rebuilt copy
+  // on top, and removes the original below it then.
+  useEffect(() => {
+    const retire = () => {
+      const state = navigation.getState();
+      const next = takeRetirableProfileRoutes({
+        routes: state.routes,
+        index: state.index,
+        stack: ORGANIZATION_STACK,
+        now: Date.now(),
+      });
+      if (next === null) {
+        return;
+      }
+      navigation.reset({ ...state, routes: next.routes, index: next.index });
+    };
+    // A screen can mount after the state that retired its original was applied by
+    // another instance, and a navigator reports no further event for a stack that
+    // is already settled, so judge the stack once as this instance mounts.
+    retire();
+    return navigation.addListener('state', retire);
+  }, [navigation]);
 }

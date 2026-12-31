@@ -90,27 +90,15 @@ private const val PROPERTY_ROUTE = "route"
 private const val APP_SCHEME_PREFIX = "kiloapp://"
 private const val APP_GROUP_PREFIX = "/(app)/"
 
-// Prefixes of ids the app indexed before a family's route moved, paired as
-// (legacy in-app href prefix, canonical in-app href prefix). Mirrors
-// `MOVED_HREF_PREFIXES` in `src/lib/system-search-families.ts`: an entry
-// indexed before the move keeps the legacy id until the next sync replaces it,
-// so a tap on its canonical link must still find the stored document.
-private val MOVED_HREF_PREFIXES = listOf(
-  "/(app)/(tabs)/(3_profile)/security-agent/" to "/(app)/security-agent/",
-)
 private const val GLOBAL_SEARCH_PACKAGE = "com.google.android.googlequicksearchbox"
 private const val PAGE_SIZE = 100
 private const val TIMEOUT_SECONDS = 30L
 private const val TIMEOUT_MESSAGE = "The system search index did not respond."
 
-// The iOS module rejects a timed-out index call with the same code, so
-// JavaScript can tell an index that did not answer from a call that failed.
-private const val TIMEOUT_CODE = "ERR_SYSTEM_SEARCH_TIMEOUT"
-
-// A picked identifier that could not be resolved because the index could not be
-// read. Its own code, not a null answer, so JavaScript can tell "the tap could
-// not be opened yet" from "nothing was tapped" and keep the tap for a retry.
-private const val UNRESOLVED_CODE = "ERR_SYSTEM_SEARCH_UNRESOLVED"
+// Android rejects a picked identifier whose index read failed with
+// `SystemSearchContract.UNRESOLVED_ERROR_CODE`, so JavaScript can tell a tap it
+// can retry from a call that failed. This is an Android-only code; the iOS
+// module does not reject unresolved picks with it.
 private const val UNRESOLVED_MESSAGE = "The system search index could not resolve this result."
 
 /**
@@ -547,7 +535,7 @@ class KiloSystemSearchModule : Module() {
       // the store's own exceptions and its timeout alike — so the app can tell
       // it from "nothing was tapped" and offer the tap again.
       Log.w(TAG, "Could not read the system search index to resolve a picked result.", error)
-      throw CodedException(UNRESOLVED_CODE, UNRESOLVED_MESSAGE, error)
+      throw CodedException(SystemSearchContract.UNRESOLVED_ERROR_CODE, UNRESOLVED_MESSAGE, error)
     }
     if (identifier.startsWith(APP_SCHEME_PREFIX)) {
       return identifier.takeIf { link -> stored.any { it.route == link } }
@@ -562,13 +550,23 @@ class KiloSystemSearchModule : Module() {
     return matched?.route?.takeIf { it.isNotEmpty() } ?: matched?.id ?: identifier
   }
 
+  /**
+   * Whether `id` contains `prefix` at `offset` ending on a segment boundary, so
+   * a sibling route such as `…/security-agent-extra` is not matched.
+   */
+  private fun matchesSegmentPrefix(id: String, prefix: String, offset: Int): Boolean {
+    if (!id.startsWith(prefix, offset)) return false
+    val end = offset + prefix.length
+    return end == id.length || id[end] == '/' || id[end] == '?'
+  }
+
   /** Rewrites a legacy moved-prefix href, bare or inside a qualified id, to the route shown today. */
   private fun canonicalMovedHref(id: String): String {
     val qualifiedSeparator = id.indexOf('#')
     val offset = if (id.startsWith(APP_GROUP_PREFIX)) 0 else if (qualifiedSeparator >= 0) qualifiedSeparator + 1 else -1
     if (offset < 0) return id
-    for ((legacy, canonical) in MOVED_HREF_PREFIXES) {
-      if (id.startsWith(legacy, offset)) {
+    for ((legacy, canonical) in SystemSearchContract.MOVED_HREF_PREFIXES) {
+      if (matchesSegmentPrefix(id, legacy, offset)) {
         return id.substring(0, offset) + canonical + id.substring(offset + legacy.length)
       }
     }
@@ -599,8 +597,8 @@ class KiloSystemSearchModule : Module() {
     // An entry indexed before its family's route moved is stored under its
     // legacy id, so include that id when the canonical href is a candidate.
     for (candidate in candidates.toList()) {
-      for ((legacy, canonical) in MOVED_HREF_PREFIXES) {
-        if (candidate.startsWith(canonical)) {
+      for ((legacy, canonical) in SystemSearchContract.MOVED_HREF_PREFIXES) {
+        if (matchesSegmentPrefix(candidate, canonical, 0)) {
           candidates += legacy + candidate.removePrefix(canonical)
         }
       }
@@ -1248,7 +1246,8 @@ private fun jetpackDocument(document: IndexedDocument): JetpackDocument {
 private fun platformFailure(code: Int, message: String?): Throwable =
   CodedException(message ?: "The system search index failed with code $code.")
 
-private fun timeoutFailure(): CodedException = CodedException(TIMEOUT_CODE, TIMEOUT_MESSAGE, null)
+private fun timeoutFailure(): CodedException =
+  CodedException(SystemSearchContract.TIMEOUT_ERROR_CODE, TIMEOUT_MESSAGE, null)
 
 private fun awaitPlatformDocuments(
   start: (BatchResultCallback<String, GenericDocument>) -> Unit

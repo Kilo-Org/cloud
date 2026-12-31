@@ -109,23 +109,25 @@ vi.mock('@tanstack/react-query', async importOriginal => {
 vi.mock('@/lib/trpc', () => ({
   useTRPC: () => ({
     githubPrReview: {
-      getPullRequest: { queryKey: () => ['githubPrReview', 'getPullRequest'] },
+      getPullRequest: {
+        queryOptions: () => ({ queryKey: ['githubPrReview', 'getPullRequest'] }),
+      },
       listReviewThreads: {
         pathFilter: () => ({ queryKey: [['githubPrReview', 'listReviewThreads']] }),
-        infiniteQueryKey: (input: unknown) => [
-          ['githubPrReview', 'listReviewThreads'],
-          { input, type: 'infinite' },
-        ],
+        infiniteQueryOptions: (input: unknown) => ({
+          queryKey: [['githubPrReview', 'listReviewThreads'], { input, type: 'infinite' }],
+        }),
       },
     },
     providerReview: {
-      getPullRequest: { queryKey: () => ['providerReview', 'getPullRequest'] },
+      getPullRequest: {
+        queryOptions: () => ({ queryKey: ['providerReview', 'getPullRequest'] }),
+      },
       listDiscussions: {
         pathFilter: () => ({ queryKey: [['providerReview', 'listDiscussions']] }),
-        infiniteQueryKey: (input: unknown) => [
-          ['providerReview', 'listDiscussions'],
-          { input, type: 'infinite' },
-        ],
+        infiniteQueryOptions: (input: unknown) => ({
+          queryKey: [['providerReview', 'listDiscussions'], { input, type: 'infinite' }],
+        }),
       },
     },
   }),

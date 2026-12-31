@@ -46,6 +46,7 @@ import {
   prepareGithubAppTokenGrants,
   selectGithubAppTokenGrant,
 } from '../../src/github-app-tokens/grants';
+import { serveGithubAppToken } from '../../src/github-app-tokens/serve';
 import { handleRequest } from '../../src/http';
 import { policyIndex } from '../../src/policy';
 import { loadPolicies, type PolicyIndex } from '../../src/policy/load';
@@ -5612,6 +5613,136 @@ dynamic:
         actions: 'write',
       })
     ).toEqual({ status: 'denied', reason: 'request_exceeds_grant' });
+  });
+
+  it('mints both shipped kwf-webhook grants through serveGithubAppToken and keeps them across a revocation sweep', async () => {
+    const installed = fake();
+    const shippedIndex: PolicyIndex = {
+      ...policyIndex,
+      get: (_environment, name) => policyIndex.get('production', name),
+    };
+    GithubAppTokenDO.policyIndexOverride = shippedIndex;
+    const waitUntil = (promise: Promise<unknown>) => {
+      pending.push(promise);
+    };
+    const caller = {
+      workload: 'kwf-webhook',
+      identity: 'gcp',
+      run: null,
+      claims: {},
+    };
+    const serve = (request: unknown) =>
+      serveGithubAppToken(env, config, {
+        caller,
+        request,
+        policies: shippedIndex,
+        waitUntil,
+      });
+    const verifyJwt = (token: string, publicKey: CryptoKey, issuer: string) =>
+      jwtVerify(token, publicKey, { issuer, algorithms: ['RS256'] });
+
+    const runner = issued(
+      await serve({
+        repositories: ['Kilo-Org/cloud'],
+        permissions: { actions: 'write', organization_self_hosted_runners: 'write' },
+      })
+    );
+    const runnerCalls = installed.calls.slice();
+    expect(runnerCalls).toHaveLength(2);
+    expect(runnerCalls[0]).toMatchObject({ method: 'GET', path: '/orgs/Kilo-Org/installation' });
+    const runnerLookupJwt = (runnerCalls[0]?.authorization ?? '').slice('Bearer '.length);
+    expect(decodeJwt(runnerLookupJwt)).toMatchObject({ iss: RUNNER_CLIENT_ID });
+    await verifyJwt(runnerLookupJwt, runnerKey.publicKey, RUNNER_CLIENT_ID);
+    expect(runnerCalls[1]).toMatchObject({
+      method: 'POST',
+      path: `/app/installations/${RUNNER_INSTALLATION_ID}/access_tokens`,
+      body: {
+        repositories: ['cloud'],
+        permissions: { actions: 'write', organization_self_hosted_runners: 'write' },
+      },
+    });
+
+    const beforeReadonly = installed.calls.length;
+    const readonly = issued(
+      await serve({
+        repositories: ['Kilo-Org/cloud'],
+        permissions: { contents: 'read', pull_requests: 'read' },
+      })
+    );
+    const readonlyCalls = installed.calls.slice(beforeReadonly);
+    expect(readonlyCalls).toHaveLength(2);
+    expect(readonlyCalls[0]).toMatchObject({ method: 'GET', path: '/orgs/Kilo-Org/installation' });
+    const readonlyLookupJwt = (readonlyCalls[0]?.authorization ?? '').slice('Bearer '.length);
+    expect(decodeJwt(readonlyLookupJwt)).toMatchObject({ iss: KWF_CLIENT_ID });
+    await verifyJwt(readonlyLookupJwt, kwfKey.publicKey, KWF_CLIENT_ID);
+    expect(readonlyCalls[1]).toMatchObject({
+      method: 'POST',
+      path: `/app/installations/${KWF_INSTALLATION_ID}/access_tokens`,
+      body: {
+        repositories: ['cloud'],
+        permissions: { contents: 'read', pull_requests: 'read' },
+      },
+    });
+
+    const beforeRunnerAgain = installed.calls.length;
+    const runnerAgain = issued(
+      await serve({
+        repositories: ['Kilo-Org/cloud'],
+        permissions: { actions: 'read' },
+      })
+    );
+    const runnerAgainCreate = installed.calls
+      .slice(beforeRunnerAgain)
+      .find(call => call.method === 'POST');
+    expect(runnerAgainCreate).toMatchObject({
+      path: `/app/installations/${RUNNER_INSTALLATION_ID}/access_tokens`,
+      body: { repositories: ['cloud'], permissions: { actions: 'read' } },
+    });
+    const runnerAgainJwt = (runnerAgainCreate?.authorization ?? '').slice('Bearer '.length);
+    expect(decodeJwt(runnerAgainJwt)).toMatchObject({ iss: RUNNER_CLIENT_ID });
+    await verifyJwt(runnerAgainJwt, runnerKey.publicKey, RUNNER_CLIENT_ID);
+    expect(runnerAgain.token).not.toBe(readonly.token);
+    expect(runnerAgain.token).not.toBe(runner.token);
+
+    const callsBeforeDenials = installed.calls.length;
+    const readsBeforeDenials = installed.manager.reads.length;
+    for (const request of [
+      { permissions: { actions: 'write' } },
+      { repositories: ['Kilo-Org/cloud'], permissions: { actions: 'read', contents: 'read' } },
+      { repositories: ['Kilo-Org/cloud'], permissions: { contents: 'write' } },
+      { repositories: ['Kilo-Org/cloud'], permissions: { pull_requests: 'write' } },
+      {
+        repositories: ['Kilo-Org/cloud'],
+        permissions: { contents: 'write', pull_requests: 'write' },
+      },
+      { repositories: ['Kilo-Org/bouncer'], permissions: { actions: 'write' } },
+      { repositories: ['Kilo-Org/bouncer'], permissions: { contents: 'read' } },
+    ]) {
+      expect(await serve(request)).toEqual({
+        status: 'denied',
+        reason: 'request_exceeds_grant',
+      });
+    }
+    expect(installed.calls).toHaveLength(callsBeforeDenials);
+    expect(installed.manager.reads).toHaveLength(readsBeforeDenials);
+
+    await runDurableObjectAlarm(getGithubAppTokenStub(env, config));
+    expect(installed.calls.filter(call => call.method === 'DELETE')).toEqual([]);
+    const rows = await runInDurableObject(getGithubAppTokenStub(env, config), (_instance, state) =>
+      state.storage.sql
+        .exec<{ installation: string; state: string; sealed_token: string | null }>(
+          'SELECT installation, state, sealed_token FROM github_app_token ORDER BY slot'
+        )
+        .toArray()
+    );
+    expect(rows.map(row => row.installation)).toEqual([
+      'kilo-kwf-gh-runner',
+      'kwf-readonly',
+      'kilo-kwf-gh-runner',
+    ]);
+    expect(rows.every(row => row.state === 'minted' && row.sealed_token !== null)).toBe(true);
+
+    await flushedDenials();
   });
 
   it('counts a runless caller against maxPerHour alone', async () => {

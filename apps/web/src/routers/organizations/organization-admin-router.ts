@@ -51,8 +51,11 @@ import { alias } from 'drizzle-orm/pg-core';
 import type { PgColumn } from 'drizzle-orm/pg-core';
 import * as z from 'zod';
 import {
+  KILO_PASS_CADENCES,
   KILO_PASS_ORG_AGREEMENT_STATES,
   KILO_PASS_ORG_PROCESSING_CONDITIONS,
+  KILO_PASS_TIERS,
+  getKiloPassTierDisplayName,
 } from '@kilocode/app-shared/commerce';
 import {
   AdminCreditTransactionSchema,
@@ -91,7 +94,6 @@ import { invalidateProfileRedirectPathCache } from '@kilocode/web-shared/lib/org
 import { invalidateOrganizationSsoPolicyCache } from '@kilocode/web-shared/lib/organizations/organization-sso-policy-cache';
 import { invalidateCreditCategoryStatsCache } from '@/lib/admin/credit-category-stats';
 import { hasVisibleText } from '@kilocode/app-shared/text';
-import { KILO_PASS_TIERS, getKiloPassTierDisplayName } from '@kilocode/app-shared/commerce';
 import {
   getOrCreateStripeCustomerIdForOrganization,
   syncOrganizationStripeRootMetadata,
@@ -272,7 +274,7 @@ const ClearKiloPassPaymentReviewInputSchema = OrganizationIdInputSchema.extend({
   reason: z.string().trim().min(3).max(500),
 });
 
-const AdminOrganizationKiloPassSummarySchema = z.object({
+export const AdminOrganizationKiloPassSummarySchema = z.object({
   managedByOrganization: z.object({ id: z.uuid(), name: z.string() }),
   agreement: z
     .object({
@@ -280,7 +282,7 @@ const AdminOrganizationKiloPassSummarySchema = z.object({
       processingCondition: z.enum(KILO_PASS_ORG_PROCESSING_CONDITIONS),
       tier: z.enum(KILO_PASS_TIERS),
       tierName: z.string().min(1),
-      cadence: z.enum(['monthly', 'yearly']),
+      cadence: z.enum(KILO_PASS_CADENCES),
       purchasedPassCapacity: z.number().int().nonnegative(),
       paidUntil: z.iso.datetime().nullable(),
       providerSubscriptionId: z.string().nullable(),

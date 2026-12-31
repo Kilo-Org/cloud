@@ -9,7 +9,6 @@ import {
   rmSync,
   writeFileSync,
 } from 'node:fs';
-import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { fileURLToPath } from 'node:url';
 
@@ -32,7 +31,10 @@ type RunResult = {
 };
 
 function runBuild({ cargoNdkInstalled }: { cargoNdkInstalled: boolean }): RunResult {
-  const root = mkdtempSync(join(tmpdir(), 'build-android-'));
+  // Keep the temp root on the workspace filesystem: the fake toolchain
+  // binaries written under it must stay executable even when TMPDIR is noexec.
+  mkdirSync(join(moduleDir, '.tmp'), { recursive: true });
+  const root = mkdtempSync(join(moduleDir, '.tmp', 'build-android-'));
   directories.push(root);
   const home = join(root, 'home');
   const scriptsDir = join(root, 'module', 'scripts');

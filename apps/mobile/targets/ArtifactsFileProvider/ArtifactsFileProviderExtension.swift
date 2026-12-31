@@ -405,22 +405,17 @@ final class ArtifactsEnumerator: NSObject, NSFileProviderEnumerator {
  Biometric App Lock terms for the Files-app location.
 
  The app process (`modules/artifacts-provider/ios/ArtifactsProviderModule.swift`)
- writes these keys into the shared app group defaults; this extension checks
- them before touching the mirror. Visibility is shared through the same suite
- because the Files app can query the extension process while the app is locked,
- terminated, or backgrounded past the lock interval.
+ writes the keys declared by the shared `ArtifactLockTerms` into the shared app
+ group defaults; this extension checks them before touching the mirror.
+ Visibility is shared through the same suite because the Files app can query
+ the extension process while the app is locked, terminated, or backgrounded
+ past the lock interval.
 
  Fails closed: an unavailable suite or a lock switch the app has not yet
  written withholds the mirror, so an install that has never reported its
  settled terms cannot expose session titles or artifact bytes.
  */
 enum ArtifactLockState {
-  static let lockEnabledKey = "artifactsLockEnabled"
-  static let lockIntervalMsKey = "artifactsLockIntervalMs"
-  static let backgroundedAtMsKey = "artifactsBackgroundedAtMs"
-  static let visibleKey = "artifactsVisible"
-  static let visibleLockFileName = "artifacts-provider-visible.lock"
-
   static func isWithheld(now: Date = Date()) -> Bool {
     guard
       let appGroupIdentifier = ArtifactMirror.appGroupIdentifier,
@@ -430,22 +425,23 @@ enum ArtifactLockState {
     }
     // An absent switch is unsettled, not disabled: withhold until the app has
     // pushed its settled terms.
-    guard defaults.object(forKey: lockEnabledKey) != nil else {
+    guard defaults.object(forKey: ArtifactLockTerms.lockEnabledKey) != nil else {
       return true
     }
-    guard defaults.bool(forKey: lockEnabledKey) else {
+    guard defaults.bool(forKey: ArtifactLockTerms.lockEnabledKey) else {
       return false
     }
-    guard defaults.bool(forKey: visibleKey) else {
+    guard defaults.bool(forKey: ArtifactLockTerms.visibleKey) else {
       return true
     }
     // A background window is bounded by the lock interval, which is the
     // configured grace period after the app leaves the foreground.
-    if defaults.object(forKey: backgroundedAtMsKey) != nil {
-      let backgroundedAt = defaults.double(forKey: backgroundedAtMsKey)
-      let intervalMs = max(0, defaults.double(forKey: lockIntervalMsKey))
-      let elapsed = now.timeIntervalSince1970 * 1000 - backgroundedAt
-      return elapsed < 0 || elapsed >= intervalMs
+    if defaults.object(forKey: ArtifactLockTerms.backgroundedAtMsKey) != nil {
+      return ArtifactLockTerms.isGracePeriodExpired(
+        now: now,
+        backgroundedAtMs: defaults.double(forKey: ArtifactLockTerms.backgroundedAtMsKey),
+        intervalMs: defaults.double(forKey: ArtifactLockTerms.lockIntervalMsKey)
+      )
     }
     // Without a background window, visibility only holds while the app process
     // is in the foreground. The flag can be left behind when that process ends
@@ -475,7 +471,10 @@ enum ArtifactLockState {
     else {
       return false
     }
-    let url = container.appendingPathComponent(visibleLockFileName, isDirectory: false)
+    let url = container.appendingPathComponent(
+      ArtifactLockTerms.visibleLockFileName,
+      isDirectory: false
+    )
     let descriptor = open(url.path, O_RDONLY)
     guard descriptor >= 0 else {
       return false

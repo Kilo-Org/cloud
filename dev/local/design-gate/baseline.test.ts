@@ -7,6 +7,7 @@ import test, { type TestContext } from 'node:test';
 import { setTimeout as delay } from 'node:timers/promises';
 import { fileURLToPath } from 'node:url';
 
+import { isLiveProcess } from '../../../scripts/ci/process-liveness.mjs';
 import {
   compareProof,
   prepareProof,
@@ -1731,26 +1732,6 @@ test('runtime proof refuses unrelated, unbound and multiply matching debugger ta
   assert.equal(closed, true);
 });
 
-/**
- * A killed descendant can linger as a zombie when the runner's PID 1 does not
- * reap orphans. `kill(pid, 0)` still succeeds for a zombie, so treat zombie
- * state as terminated when Linux `/proc` exposes it.
- */
-function isProcessAlive(pid: number): boolean {
-  try {
-    process.kill(pid, 0);
-  } catch {
-    return false;
-  }
-  try {
-    const stat = fs.readFileSync(`/proc/${pid}/stat`, 'utf8');
-    const state = stat.slice(stat.lastIndexOf(')') + 2).split(' ')[0];
-    return state !== 'Z';
-  } catch {
-    return true;
-  }
-}
-
 // These condition waits observe real child-process/filesystem state; fake time
 // cannot advance the separately executing CLI, Git hooks or kernel signals.
 async function waitForState(predicate: () => boolean, label: string): Promise<void> {
@@ -1853,8 +1834,11 @@ for (const signal of ['SIGINT', 'SIGTERM'] as const) {
       assert.equal(exited.signal, null);
       assert.equal(fs.existsSync(fixture.out), false);
       assert.equal(fixture.git('worktree', 'list', '--porcelain'), registered);
+      // A killed descendant can remain a zombie until its new parent reaps it
+      // when this test runs under an init that does not reap orphans; a zombie
+      // is already terminated, so only a live process keeps this wait open.
       await waitForState(
-        () => !isProcessAlive(sleeperPid),
+        () => !isLiveProcess(sleeperPid),
         'owned checkout hook descendant termination'
       );
       fs.unlinkSync(hook);

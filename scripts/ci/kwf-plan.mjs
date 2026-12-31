@@ -7,7 +7,7 @@
 // images, mounts or credentials cross this boundary.
 import { execFileSync } from 'node:child_process';
 import { createHash } from 'node:crypto';
-import { readFileSync } from 'node:fs';
+import { existsSync, readFileSync, statSync } from 'node:fs';
 import { dirname, resolve } from 'node:path';
 import { fileURLToPath } from 'node:url';
 
@@ -51,8 +51,26 @@ const INPUT_KEYS = new Set([
 
 const WORKSPACE_MEMBER_RE = /^[A-Za-z0-9._@/-]+$/;
 const SAFE_PATH_RE = /^[A-Za-z0-9._@()[\]/-]+$/;
+const ROOT_PROJECT = 'kilocode-monorepo';
+const PNPM_STORE_ENV = 'PNPM_STORE_DIR';
 
 const UNSAFE_DISPOSITION_PROFILES = new Set(['isolated', 'hosted']);
+
+// ci obligations that need GitHub Actions capabilities the native sandbox does
+// not provide: GitHub OIDC, nested Docker/sudo, dual privileged PostgreSQL
+// services, Rust+sshd, or hosted Rust/Chromium runners. ci.yml still enforces
+// them; the native plan stays execute for every other ci obligation.
+export const GHA_DELEGATED_CI_OBLIGATIONS = Object.freeze([
+  'dedicated/vercel-firewall-rules',
+  'dedicated/browser-acl',
+  'dedicated/sts-db-lease-postgres',
+  'uts-postgres/migration-gate',
+  'dedicated/mobile-ssh-rust-integration',
+  'dedicated/mobile-diagram-host',
+  'dedicated/mobile-ssh-rust',
+]);
+
+const GHA_DELEGATED_CI_OBLIGATION_SET = new Set(GHA_DELEGATED_CI_OBLIGATIONS);
 
 const TIMEOUT_SECONDS = Object.freeze({
   repoChecks: 900,
@@ -190,6 +208,39 @@ function changedFilesFromGit(baseSha, testedSha, cwd) {
   if (!baseSha || !commitExists(baseSha, cwd)) return [];
   const out = gitStrict(['diff', '-z', '--no-renames', '--name-only', baseSha, testedSha], cwd);
   return out.split('\0').filter(Boolean);
+}
+
+function pnpmStoreDir() {
+  const configured = process.env[PNPM_STORE_ENV];
+  if (typeof configured !== 'string' || configured === '') return null;
+  try {
+    return statSync(configured).isDirectory() ? configured : null;
+  } catch {
+    return null;
+  }
+}
+
+function ensureRootManifestDependencies(repoDir, filters) {
+  if (filters.manifests !== 'true') return;
+  if (existsSync(resolve(repoDir, 'node_modules', 'js-yaml', 'package.json'))) return;
+  const args = ['--filter', ROOT_PROJECT, 'install', '--frozen-lockfile', '--ignore-scripts'];
+  const run = installArgs =>
+    execFileSync('pnpm', installArgs, {
+      cwd: repoDir,
+      encoding: 'utf8',
+      maxBuffer: 64 * 1024 * 1024,
+      stdio: ['ignore', 'pipe', 'pipe'],
+    });
+  const storeDir = pnpmStoreDir();
+  if (storeDir !== null) {
+    try {
+      run([...args, '--offline', '--store-dir', storeDir]);
+      return;
+    } catch (error) {
+      if (error?.signal) throw error;
+    }
+  }
+  run(args);
 }
 
 function runAffected(repoDir, policyRoot, baseSha, full) {
@@ -532,6 +583,12 @@ function workspaceMember(input) {
     }
     member.suite = input.suite;
   }
+  if (input.heartbeatResponsible !== undefined) {
+    if (typeof input.heartbeatResponsible !== 'boolean') {
+      fail(`workspace member ${input.name} has invalid heartbeatResponsible`);
+    }
+    if (input.heartbeatResponsible) member.heartbeatResponsible = true;
+  }
   return member;
 }
 
@@ -543,7 +600,7 @@ function buildTasksFromObligations({
   filters,
   mobile,
 }) {
-  const rows = doc.obligations;
+  const rows = doc.obligations.filter(row => !GHA_DELEGATED_CI_OBLIGATION_SET.has(row.id));
   const tasks = [];
   const usedKeys = new Set();
   const seenRawKeys = new Set();
@@ -628,7 +685,7 @@ function buildTasksFromObligations({
         addTask({
           key: `ci/workspace-tests/${logical}`,
           suite: 'ci',
-          profile: obligation.profile.lane,
+          profile: obligation.profile.lane === 'isolated' ? 'normal' : obligation.profile.lane,
           obligations: [obligationId],
           timeoutSeconds: TIMEOUT_SECONDS.workspaceSingle,
           input: {
@@ -639,6 +696,9 @@ function buildTasksFromObligations({
                 name: row.name,
                 dir: row.dir,
                 ...(row.suite ? { suite: row.suite } : {}),
+                ...(row.name === 'cloudflare-session-ingest' && heartbeatResponsible
+                  ? { heartbeatResponsible: true }
+                  : {}),
               }),
             ],
           },
@@ -964,20 +1024,9 @@ function makeExtensionTasks(rows, addTask) {
 
 function makeCatalogTasks({ catalogSelection, event }, addTask) {
   const { catalog, tooling } = catalogSelection;
-  if (event === 'merge_group' || (!catalog && !tooling)) return;
-  if (event === 'push') {
-    if (!catalog) return;
-    addTask({
-      key: 'kilo-mcp-catalog/catalog/main-publish',
-      suite: 'kilo-mcp-catalog',
-      profile: 'hosted',
-      requires: [],
-      obligations: ['catalog/main-publish'],
-      timeoutSeconds: TIMEOUT_SECONDS.catalogMain,
-      input: { kind: 'catalog-main', catalog, tooling },
-    });
-    return;
-  }
+  // catalog/main-publish requires production catalog/Vectorize OIDC credentials
+  // and runs exclusively via GHA kilo-mcp-catalog.yml on push:main.
+  if (event === 'merge_group' || event === 'push' || (!catalog && !tooling)) return;
   addTask({
     key: 'kilo-mcp-catalog/catalog/pr',
     suite: 'kilo-mcp-catalog',
@@ -1022,11 +1071,6 @@ export function buildNativePlan(rawInput, options = {}) {
   const effectiveFull = input.forceFull || policyChanged;
   const ttscPluginMissing = input.event === 'push';
 
-  const affected = runAffected(repoDir, policyRoot, baseSha, effectiveFull);
-  if (baseValid && !effectiveFull && affected.base_valid === false) {
-    // Detector disagreement is a fail-closed error only when the base was valid.
-    fail('affected-workspaces reported an invalid base for a valid base sha');
-  }
   const filters = evaluateFilters({
     changedFiles,
     baseValid: effectiveFull ? false : baseValid,
@@ -1034,6 +1078,12 @@ export function buildNativePlan(rawInput, options = {}) {
     full: effectiveFull,
     eventName: input.event,
   });
+  ensureRootManifestDependencies(repoDir, filters);
+  const affected = runAffected(repoDir, policyRoot, baseSha, effectiveFull);
+  if (baseValid && !effectiveFull && affected.base_valid === false) {
+    // Detector disagreement is a fail-closed error only when the base was valid.
+    fail('affected-workspaces reported an invalid base for a valid base sha');
+  }
   const workspaceRows = runWorkspaceRows({
     repoDir,
     policyRoot,

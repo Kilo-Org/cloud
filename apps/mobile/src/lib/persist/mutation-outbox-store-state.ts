@@ -1,4 +1,3 @@
-import { chainSave } from '@/lib/hooks/save-chain';
 import { type OutboxRow } from '@/lib/persist/mutation-outbox';
 
 /**
@@ -59,10 +58,18 @@ export function withRows(phase: StorePhase, rows: readonly OutboxRow[]): StorePh
   return { ...phase, rows };
 }
 
-export function serializeByFingerprint<T>(
-  key: string,
+export const EMPTY_OUTBOX_ROWS: readonly OutboxRow[] = Object.freeze([]);
+
+export const storeKey = (userId: string | undefined): string => userId ?? '';
+
+export function findOutboxRow(
+  rows: readonly OutboxRow[],
   fingerprint: string,
-  task: () => Promise<T>
-): Promise<T> {
-  return chainSave(`outbox-store:${key}\u0000${fingerprint}`, task);
+  taxonomy: OutboxRow['taxonomy']
+): OutboxRow | undefined {
+  return rows.find(row => row.fingerprint === fingerprint && row.taxonomy === taxonomy);
+}
+
+export function isUnusedPhase(phase: StorePhase): boolean {
+  return phase.kind === 'waiting' && phase.reason === 'unstarted';
 }

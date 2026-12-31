@@ -12,11 +12,12 @@ import { formatPrefixedMoney } from '@/lib/format';
 import { LAUNCHER_SESSION_URL_PREFIX } from '@/lib/launcher-surfaces';
 
 import { GLANCEABLE_APPROVE_TARGET } from './approve-target';
-import { glanceableLayoutCopy, withGlanceableCopy } from './layout-copy';
-
-const PLACEHOLDER = '__KILO_GLANCEABLE_COPY__';
-const LAYOUT_FILE = 'active-agents-live-activity.tsx';
-const LAYOUT_FILES = [LAYOUT_FILE, 'active-agents-widget.tsx'];
+import {
+  glanceableLayoutCopy,
+  COPY_PLACEHOLDER as PLACEHOLDER,
+  withGlanceableCopy,
+} from './layout-copy';
+import { GLANCEABLE_WIDGET_LAYOUTS } from './swift-ui-test-utils';
 
 const read = (file: string) => readFileSync(join(__dirname, file), 'utf8');
 
@@ -35,7 +36,7 @@ describe('glanceable layout copy placeholder', () => {
     expect(read('layout-copy.ts')).toContain(`= '${PLACEHOLDER}'`);
   });
 
-  for (const file of LAYOUT_FILES) {
+  for (const { file } of GLANCEABLE_WIDGET_LAYOUTS) {
     it(`is a literal in ${file}`, () => {
       expect(read(file)).toContain(`= '${PLACEHOLDER}'`);
     });

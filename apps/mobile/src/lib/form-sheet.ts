@@ -253,6 +253,20 @@ export function modalSheetSurfaceClass(): string {
 }
 
 /**
+ * The top clearance a full-window sheet's own surface pads for the status bar.
+ *
+ * iOS presents its sheet below the status bar, so the surface pads nothing.
+ * Android expands the sheet over the status bar, so the surface pads the
+ * window's top inset itself. A full-window sheet that uses this also passes
+ * `contentOwnsTopInset` to `Sheet`, so the sheet does not reserve the same
+ * inset a second time.
+ */
+export function useFullWindowSheetTopInset(): number {
+  const insets = useSafeAreaInsets();
+  return Platform.OS === 'ios' ? 0 : insets.top;
+}
+
+/**
  * When the header samples where its surface sits, in ms after a movement.
  *
  * The platform moves a presented sheet without a React layout pass: it slides

@@ -5,6 +5,7 @@ import {
 } from '@/routers/router-test-caller';
 import { organizationsRouter } from './organization-router';
 import { PAID_ORGANIZATION_SEAT_SUBSCRIPTION_STATUSES } from '@kilocode/organization-entitlement';
+import type * as AppSharedCommerce from '@kilocode/app-shared/commerce';
 import { Client, db, pool } from '@kilocode/web-shared/lib/drizzle';
 import {
   admin_action_audit_logs,
@@ -5260,5 +5261,40 @@ describe('organization admin router', () => {
         await cleanupDirectoryChild([child.id, parent.id]);
       }
     });
+  });
+});
+
+describe('AdminOrganizationKiloPassSummarySchema cadence contract', () => {
+  it('derives allowed cadences from canonical KILO_PASS_CADENCES', async () => {
+    jest.resetModules();
+    jest.doMock('@kilocode/app-shared/commerce', () => ({
+      ...jest.requireActual<typeof AppSharedCommerce>('@kilocode/app-shared/commerce'),
+      KILO_PASS_CADENCES: ['monthly', 'quarterly'] as const,
+    }));
+    const { AdminOrganizationKiloPassSummarySchema: schema } =
+      await import('./organization-admin-router');
+
+    const base = {
+      managedByOrganization: { id: '00000000-0000-4000-8000-000000000001', name: 'Org' },
+      agreement: {
+        state: 'active',
+        processingCondition: 'ready',
+        tier: 'tier_19',
+        tierName: 'Tier 19',
+        cadence: 'quarterly',
+        purchasedPassCapacity: 1,
+        paidUntil: null,
+        providerSubscriptionId: null,
+        providerSeatAddOnItemId: null,
+      },
+    };
+
+    expect(schema.safeParse(base).success).toBe(true);
+    expect(
+      schema.safeParse({
+        ...base,
+        agreement: { ...base.agreement, cadence: 'yearly' },
+      }).success
+    ).toBe(false);
   });
 });

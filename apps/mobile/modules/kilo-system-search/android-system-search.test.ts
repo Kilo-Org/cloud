@@ -320,16 +320,26 @@ describe('indexed fingerprint ledger', () => {
     expect(body).toContain('identifier.substring(qualifiedSeparator + 1)');
     expect(body).toContain('identifier.startsWith(APP_SCHEME_PREFIX)');
     expect(body).toContain('candidates += "$APP_GROUP_PREFIX$path"');
-    expect(MODULE_SOURCE).toContain('/(app)/(tabs)/(3_profile)/security-agent/');
-    expect(body).toContain('MOVED_HREF_PREFIXES');
+    expect(MODULE_SOURCE).toContain('SystemSearchContract.MOVED_HREF_PREFIXES');
+    expect(body).toContain('SystemSearchContract.MOVED_HREF_PREFIXES');
+    expect(MODULE_SOURCE).not.toContain('/(app)/(tabs)/(3_profile)/security-agent/');
+    expect(MODULE_SOURCE).not.toContain('ERR_SYSTEM_SEARCH_TIMEOUT');
+    expect(MODULE_SOURCE).not.toContain('ERR_SYSTEM_SEARCH_UNRESOLVED');
 
     // Deterministic model of the same constant-size candidate derivation and
     // existing match/return precedence.
     const appScheme = 'kiloapp://';
     const appGroup = '/(app)/';
     const movedPrefixes = [
-      ['/(app)/(tabs)/(3_profile)/security-agent/', '/(app)/security-agent/'],
+      ['/(app)/(tabs)/(3_profile)/security-agent', '/(app)/security-agent'],
     ] as const;
+    const matchesSegmentPrefix = (path: string, prefix: string, offset = 0): boolean => {
+      if (!path.startsWith(prefix, offset)) {
+        return false;
+      }
+      const end = offset + prefix.length;
+      return end === path.length || path[end] === '/' || path[end] === '?';
+    };
     const candidateDocumentIds = (identifier: string): string[] => {
       const candidates = new Set([identifier]);
       const separator = identifier.indexOf('#');
@@ -344,7 +354,7 @@ describe('indexed fingerprint ledger', () => {
       }
       for (const candidate of new Set(candidates)) {
         for (const [legacy, canonical] of movedPrefixes) {
-          if (candidate.startsWith(canonical)) {
+          if (matchesSegmentPrefix(candidate, canonical)) {
             candidates.add(`${legacy}${candidate.slice(canonical.length)}`);
           }
         }
@@ -363,7 +373,7 @@ describe('indexed fingerprint ledger', () => {
         return id;
       }
       for (const [legacy, canonical] of movedPrefixes) {
-        if (id.slice(offset).startsWith(legacy)) {
+        if (matchesSegmentPrefix(id, legacy, offset)) {
           return `${id.slice(0, offset)}${canonical}${id.slice(offset + legacy.length)}`;
         }
       }
@@ -423,6 +433,19 @@ describe('indexed fingerprint ledger', () => {
       legacyFinding.route
     );
     expect(resolve(legacyFinding.id, [legacyFinding])).toBe(legacyFinding.route);
+
+    // Segment branches keep sibling routes outside the moved prefix untouched.
+    const siblingFinding: Doc = {
+      id: '/(app)/(tabs)/(3_profile)/security-agent-extra/org/findings/f-1',
+      route: 'kiloapp://security-agent-extra/org/findings/f-1',
+    };
+    expect(canonicalMovedHref(siblingFinding.id)).toBe(siblingFinding.id);
+    expect(resolve('/(app)/security-agent-extra/org/findings/f-1', [siblingFinding])).toBe(
+      '/(app)/security-agent-extra/org/findings/f-1'
+    );
+    expect(candidateDocumentIds('/(app)/security-agent-extra/org/findings/f-1')).toEqual([
+      '/(app)/security-agent-extra/org/findings/f-1',
+    ]);
 
     const identifiers = [
       session.id,

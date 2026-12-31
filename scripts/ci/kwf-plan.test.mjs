@@ -1,6 +1,7 @@
 import assert from 'node:assert/strict';
 import { execFileSync } from 'node:child_process';
 import {
+  chmodSync,
   existsSync,
   mkdirSync,
   mkdtempSync,
@@ -17,7 +18,8 @@ import { fileURLToPath } from 'node:url';
 import { EXTENSION_IDENTITIES, MOBILE_IDENTITIES } from './full-inventory.mjs';
 import { evaluateFilters, matchesFilterPattern } from './match-path-filters.mjs';
 import { buildSelectedObligations, rowsByFamily } from './selected-obligations.mjs';
-import { buildNativePlan, validateNativePlan } from './kwf-plan.mjs';
+import { GHA_DELEGATED_CI_OBLIGATIONS, buildNativePlan, validateNativePlan } from './kwf-plan.mjs';
+import { resolveTaskCommand } from './kwf-task.mjs';
 
 const repoRoot = resolve(dirname(fileURLToPath(import.meta.url)), '..', '..');
 const readRepo = rel => readFileSync(join(repoRoot, rel), 'utf8');
@@ -113,6 +115,8 @@ const FIXTURE_WORKSPACES = [
   ['services/session-sync', 'cloudflare-session-sync', []],
   ['services/sts', 'cloudflare-sts', []],
   ['services/uts', 'cloudflare-uts', []],
+  ['services/kilo-mcp', 'kilo-mcp', []],
+  ['services/github-egress', '@kilocode/github-egress', []],
   ['services/auto-routing-benchmark', 'auto-routing-benchmark', []],
 ];
 
@@ -124,7 +128,7 @@ const COPIED_SCRIPTS = [
   'scripts/ci/resolve-base-sha.mjs',
 ];
 
-function makeFixture(root) {
+function makeFixture(root, { linkNodeModules = true, withLockfile = false } = {}) {
   const dir = join(root, 'repo');
   mkdirSync(dir, { recursive: true });
   const write = (rel, body) => {
@@ -134,12 +138,20 @@ function makeFixture(root) {
   };
   for (const rel of COPIED_SCRIPTS) write(rel, readRepo(rel));
   const modules = join(repoRoot, 'node_modules');
-  if (existsSync(modules)) symlinkSync(modules, join(dir, 'node_modules'), 'dir');
+  if (linkNodeModules && existsSync(modules)) {
+    symlinkSync(modules, join(dir, 'node_modules'), 'dir');
+  }
   write('.gitignore', 'node_modules\n');
   write(
     'package.json',
     `${JSON.stringify({ name: 'kilocode-monorepo', private: true, scripts: {} }, null, 2)}\n`
   );
+  if (withLockfile) {
+    write(
+      'pnpm-lock.yaml',
+      "lockfileVersion: '9.0'\nimporters:\n  .: {}\n  packages/harness-sdk: {}\nsnapshots: {}\npackages: {}\n"
+    );
+  }
   write(
     'pnpm-workspace.yaml',
     `packages:\n${FIXTURE_WORKSPACES.map(([ws]) => `  - '${ws}'`).join('\n')}\n`
@@ -389,7 +401,14 @@ const CASES = [
           `conservative full web shard ${shard}`
         );
       }
-      assert.ok(suites.ci.obligations.includes('dedicated/sts-db-lease-postgres'));
+      for (const obligation of GHA_DELEGATED_CI_OBLIGATIONS) {
+        assert.ok(
+          !suites.ci.obligations.includes(obligation),
+          `delegated obligation ${obligation} stays enforced by GHA`
+        );
+      }
+      assert.ok(suites.ci.obligations.includes('uts-postgres/identity-store-1'));
+      assert.equal(suites.ci.disposition, 'execute');
       assert.equal(suites['extension-ci'].disposition, 'unsupported');
       assert.equal(suites['kilo-mcp-catalog'].disposition, 'execute');
       assert.deepEqual(suites['kilo-mcp-catalog'].obligations, ['catalog/pr']);
@@ -425,14 +444,14 @@ const CASES = [
     event: 'push',
     forceFull: true,
     mutate: { 'packages/db/src/index.ts': 'export const db = 3;\n' },
-    catalog: ['catalog/main-publish'],
+    catalog: [],
     spot: plan => {
       const suites = normalizeSuites(plan);
       assert.equal(suites['kilo-app-ci'].obligations.length, MOBILE_IDENTITIES.length);
       assert.equal(suites['extension-ci'].obligations.length, EXTENSION_IDENTITIES.length);
       assert.equal(suites.ci.obligations.filter(id => id.startsWith('web-test/shard-')).length, 56);
-      assert.equal(suites['kilo-mcp-catalog'].disposition, 'unsupported');
-      assert.deepEqual(suites['kilo-mcp-catalog'].obligations, ['catalog/main-publish']);
+      assert.equal(suites['kilo-mcp-catalog'].disposition, 'not_applicable');
+      assert.deepEqual(suites['kilo-mcp-catalog'].obligations, []);
     },
   },
   {
@@ -581,6 +600,7 @@ for (const caseDef of CASES) {
     const expectedCi = expectedDoc.obligations
       .filter(row => row.family !== 'mobile' && row.family !== 'extension')
       .map(row => row.id)
+      .filter(id => !GHA_DELEGATED_CI_OBLIGATIONS.includes(id))
       .sort();
     const expectedMobile = rowsByFamily(expectedDoc, 'mobile').sort();
     const expectedExtension = rowsByFamily(expectedDoc, 'extension').sort();
@@ -613,6 +633,12 @@ for (const caseDef of CASES) {
         suites[suiteName].disposition,
         expectedDisposition,
         `${caseDef.name}: suite ${suiteName} disposition`
+      );
+    }
+    for (const obligation of GHA_DELEGATED_CI_OBLIGATIONS) {
+      assert.ok(
+        !plan.tasks.some(task => task.obligations.includes(obligation)),
+        `${caseDef.name}: delegated obligation ${obligation} has no native task`
       );
     }
     const allTaskObligations = plan.tasks.flatMap(task => task.obligations);
@@ -837,6 +863,430 @@ test('invalid base selection keeps baseValid false and does not force full ident
     assert.ok(!suites['extension-ci'].obligations.includes('extension/verify'));
     assert.ok(suites['extension-ci'].obligations.includes('extension/e2e-chrome-1/4'));
   } finally {
+    rmSync(root, { recursive: true, force: true });
+  }
+});
+
+test('standalone workspaces stay native and never poison suite ci', () => {
+  const { dir, base, git } = fixture;
+  const planFor = (name, mutate) => {
+    git(['reset', '--quiet', '--hard', base]);
+    git(['clean', '--quiet', '-f']);
+    for (const [rel, body] of Object.entries(mutate)) {
+      const target = join(dir, rel);
+      mkdirSync(dirname(target), { recursive: true });
+      writeFileSync(target, body);
+    }
+    git(['add', '-A']);
+    git(['commit', '--quiet', '-m', name]);
+    const headSha = git(['rev-parse', 'HEAD']).trim();
+    return buildNativePlan(
+      {
+        version: 1,
+        event: 'pull_request',
+        repo: 'Kilo-Org/cloud',
+        testedSha: headSha,
+        baseSha: base,
+        policySha: base,
+        prNumber: 11,
+      },
+      { cwd: dir, policyRoot: repoRoot }
+    );
+  };
+  try {
+    const mcpPlan = planFor('kilo-mcp change', {
+      'services/kilo-mcp/src/index.ts': 'export const mcp = 2;\n',
+    });
+    const mcpTask = mcpPlan.tasks.find(task =>
+      task.input.members?.some(member => member.name === 'kilo-mcp')
+    );
+    assert.ok(mcpTask, 'kilo-mcp workspace task exists');
+    assert.equal(mcpTask.profile, 'normal');
+    const mcpCommand = resolveTaskCommand(mcpTask);
+    assert.equal(mcpCommand.supported, true);
+    assert.deepEqual(mcpCommand.steps.at(-1), {
+      command: 'pnpm',
+      args: ['--filter', 'kilo-mcp', 'conformance'],
+    });
+    assert.equal(
+      normalizeSuites(mcpPlan).ci.disposition,
+      'execute',
+      'kilo-mcp does not poison suite ci as unsupported'
+    );
+
+    const egressPlan = planFor('github-egress change', {
+      'services/github-egress/src/index.ts': 'export const egress = 2;\n',
+    });
+    const egressTask = egressPlan.tasks.find(task =>
+      task.input.members?.some(member => member.name === '@kilocode/github-egress')
+    );
+    assert.ok(egressTask, '@kilocode/github-egress workspace task exists');
+    const egressCommand = resolveTaskCommand(egressTask);
+    assert.equal(egressCommand.supported, true);
+    assert.deepEqual(egressCommand.steps.at(-1), {
+      command: 'pnpm',
+      args: ['--filter', '@kilocode/github-egress', 'test:aws-templates'],
+    });
+
+    const heartbeatPlan = planFor('root tsconfig change', {
+      'tsconfig.json': `${JSON.stringify({ files: [], compilerOptions: { strict: true } })}\n`,
+    });
+    const heartbeatTask = heartbeatPlan.tasks.find(task =>
+      task.input.members?.some(member => member.name === 'cloudflare-session-ingest')
+    );
+    assert.ok(heartbeatTask, 'heartbeat-responsible session-ingest task exists');
+    assert.equal(
+      heartbeatTask.input.members.find(member => member.name === 'cloudflare-session-ingest')
+        .heartbeatResponsible,
+      true
+    );
+    const heartbeatCommand = resolveTaskCommand(heartbeatTask);
+    assert.equal(heartbeatCommand.supported, true);
+    assert.deepEqual(heartbeatCommand.steps.at(-1), {
+      command: 'pnpm',
+      args: [
+        '--filter',
+        'cloudflare-session-ingest',
+        'run',
+        'test:integration',
+        'test/integration/user-connection-attachment.test.ts',
+      ],
+    });
+
+    const noHeartbeatPlan = planFor('session-ingest change', {
+      'services/session-ingest/src/index.ts': 'export const ingest = 2;\n',
+    });
+    const noHeartbeatTask = noHeartbeatPlan.tasks.find(task =>
+      task.input.members?.some(member => member.name === 'cloudflare-session-ingest')
+    );
+    assert.ok(noHeartbeatTask, 'session-ingest task exists');
+    assert.equal(
+      noHeartbeatTask.input.members.find(member => member.name === 'cloudflare-session-ingest')
+        .heartbeatResponsible,
+      undefined
+    );
+    assert.ok(
+      !resolveTaskCommand(noHeartbeatTask).steps.some(step =>
+        step.args.includes('test/integration/user-connection-attachment.test.ts')
+      ),
+      'heartbeat integration test is omitted when not heartbeat-responsible'
+    );
+
+    const utsPlan = planFor('cloudflare-uts repo-script change', {
+      'services/uts/test/repo/example.test.ts': 'export const repo = 2;\n',
+    });
+    const utsTask = utsPlan.tasks.find(task =>
+      task.input.members?.some(
+        member => member.name === 'cloudflare-uts' && member.suite === 'repo-script'
+      )
+    );
+    assert.ok(utsTask, 'cloudflare-uts repo-script task exists');
+    assert.equal(utsTask.profile, 'normal');
+    assert.equal(resolveTaskCommand(utsTask).supported, true);
+    assert.equal(
+      normalizeSuites(utsPlan).ci.disposition,
+      'execute',
+      'cloudflare-uts repo-script does not poison suite ci as unsupported'
+    );
+
+    const pythonPlan = planFor('auto-routing-benchmark change', {
+      'services/auto-routing-benchmark/src/index.ts': 'export const bench = 2;\n',
+    });
+    const pythonTask = pythonPlan.tasks.find(task =>
+      task.input.members?.some(
+        member => member.name === 'auto-routing-benchmark' && member.suite === 'python'
+      )
+    );
+    assert.ok(pythonTask, 'auto-routing-benchmark python task exists');
+    assert.equal(pythonTask.profile, 'normal');
+    assert.equal(resolveTaskCommand(pythonTask).supported, true);
+    assert.equal(
+      normalizeSuites(pythonPlan).ci.disposition,
+      'execute',
+      'the auto-routing-benchmark Python suite no longer poisons suite ci as unsupported'
+    );
+  } finally {
+    git(['reset', '--quiet', '--hard', base]);
+    git(['clean', '--quiet', '-f']);
+  }
+});
+
+test('GHA-delegated CI obligations stay on GHA without poisoning suite ci', () => {
+  const { dir, base, git } = fixture;
+  try {
+    git(['reset', '--quiet', '--hard', base]);
+    git(['clean', '--quiet', '-f']);
+    const mutate = {
+      '.github/workflows/ci.yml': '# delegated workflow change\n',
+      'services/uts/migrations/0001_delegated.sql': 'select 1;\n',
+      'services/sts/sql/browser-acl/check.sql': 'select 1;\n',
+      'apps/mobile/modules/kilo-ssh/rust/src/lib.rs': 'pub fn delegated() {}\n',
+    };
+    for (const [rel, body] of Object.entries(mutate)) {
+      const target = join(dir, rel);
+      mkdirSync(dirname(target), { recursive: true });
+      writeFileSync(target, body);
+    }
+    git(['add', '-A']);
+    git(['commit', '--quiet', '-m', 'delegated ci obligations']);
+    const headSha = git(['rev-parse', 'HEAD']).trim();
+    const plan = buildNativePlan(
+      {
+        version: 1,
+        event: 'pull_request',
+        repo: 'Kilo-Org/cloud',
+        testedSha: headSha,
+        baseSha: base,
+        policySha: base,
+        prNumber: 21,
+      },
+      { cwd: dir, policyRoot: repoRoot }
+    );
+    assert.deepEqual(validateNativePlan(plan), { ok: true, problems: [] });
+    const suites = normalizeSuites(plan);
+    assert.equal(suites.ci.disposition, 'execute');
+    const ciTasks = plan.tasks.filter(task => task.suite === 'ci');
+    assert.deepEqual(
+      ciTasks
+        .filter(task => ['isolated', 'hosted'].includes(task.profile))
+        .map(task => `${task.key} ${task.profile}`),
+      [],
+      'no isolated or hosted task remains in suite ci'
+    );
+    for (const obligation of GHA_DELEGATED_CI_OBLIGATIONS) {
+      assert.ok(!suites.ci.obligations.includes(obligation), `${obligation} stays on GHA`);
+      assert.ok(
+        !ciTasks.some(task => task.obligations.includes(obligation)),
+        `${obligation} has no native task`
+      );
+    }
+    for (const obligation of [
+      'dedicated/format-check',
+      'dedicated/repo-guards',
+      'uts-postgres/identity-store-1',
+      'web-test/shard-1',
+    ]) {
+      assert.ok(
+        suites.ci.obligations.includes(obligation),
+        `native obligation ${obligation} remains`
+      );
+    }
+    assert.ok(
+      suites.ci.obligations.some(id => id.startsWith('workspace-tests/')),
+      'native workspace tasks remain'
+    );
+    const filters = evaluateFilters({
+      changedFiles: Object.keys(mutate),
+      baseValid: true,
+      mainReused: false,
+      full: false,
+      eventName: 'pull_request',
+    });
+    for (const name of [
+      'vercel_firewall_rules',
+      'browser_acl',
+      'sts_db_lease',
+      'uts_migration_gate',
+      'mobile_ssh_rust',
+      'mobile_diagram_host',
+    ]) {
+      assert.equal(filters[name], 'true', `${name} triggers delegated GHA obligations`);
+    }
+  } finally {
+    git(['reset', '--quiet', '--hard', base]);
+    git(['clean', '--quiet', '-f']);
+  }
+});
+
+test('extension-ci stays unsupported while kilo-mcp-catalog main publish is delegated to GHA', () => {
+  const { dir, base, git } = fixture;
+  const buildFor = ({ name, mutate, event, forceFull = false }) => {
+    git(['reset', '--quiet', '--hard', base]);
+    git(['clean', '--quiet', '-f']);
+    for (const [rel, body] of Object.entries(mutate)) {
+      const target = join(dir, rel);
+      mkdirSync(dirname(target), { recursive: true });
+      writeFileSync(target, body);
+    }
+    git(['add', '-A']);
+    git(['commit', '--quiet', '-m', name]);
+    const headSha = git(['rev-parse', 'HEAD']).trim();
+    return buildNativePlan(
+      {
+        version: 1,
+        event,
+        repo: 'Kilo-Org/cloud',
+        testedSha: headSha,
+        baseSha: base,
+        policySha: base,
+        ...(event === 'pull_request' ? { prNumber: 22 } : {}),
+        ...(event === 'merge_group' ? { mergeGroupBaseSha: 'c'.repeat(40) } : {}),
+        ...(forceFull ? { forceFull: true } : {}),
+      },
+      { cwd: dir, policyRoot: repoRoot }
+    );
+  };
+  try {
+    const extensionPlan = buildFor({
+      name: 'extension change',
+      event: 'pull_request',
+      mutate: { 'apps/extension/src/index.ts': 'export const ext = 2;\n' },
+    });
+    assert.deepEqual(validateNativePlan(extensionPlan), { ok: true, problems: [] });
+    const extensionSuites = normalizeSuites(extensionPlan);
+    assert.equal(extensionSuites['extension-ci'].disposition, 'unsupported');
+    assert.equal(
+      extensionPlan.tasks.filter(
+        task =>
+          task.suite === 'extension-ci' &&
+          task.profile === 'hosted' &&
+          task.input.kind === 'extension-e2e-shard'
+      ).length,
+      4
+    );
+    assert.equal(extensionSuites.ci.disposition, 'execute');
+
+    const mainPlan = buildFor({
+      name: 'main push',
+      event: 'push',
+      forceFull: true,
+      mutate: { 'packages/db/src/index.ts': 'export const db = 3;\n' },
+    });
+    assert.deepEqual(validateNativePlan(mainPlan), { ok: true, problems: [] });
+    const mainSuites = normalizeSuites(mainPlan);
+    assert.equal(mainSuites['kilo-mcp-catalog'].disposition, 'not_applicable');
+    assert.deepEqual(mainSuites['kilo-mcp-catalog'].obligations, []);
+    assert.equal(mainSuites.ci.disposition, 'execute');
+  } finally {
+    git(['reset', '--quiet', '--hard', base]);
+    git(['clean', '--quiet', '-f']);
+  }
+});
+
+const FAKE_PLAN_PNPM_SOURCE = `#!${process.execPath}
+const { appendFileSync, existsSync, mkdirSync, symlinkSync } = require('node:fs');
+const { join } = require('node:path');
+const args = process.argv.slice(2);
+appendFileSync(process.env.FAKE_PNPM_LOG, JSON.stringify(args) + '\\n');
+if (args[0] === '--filter') {
+  if (args.includes('--offline') && process.env.FAKE_PNPM_FAIL_OFFLINE === '1') process.exit(1);
+  const targetRoot = join(process.cwd(), 'node_modules');
+  mkdirSync(targetRoot, { recursive: true });
+  const target = join(targetRoot, 'js-yaml');
+  if (!existsSync(target)) symlinkSync(process.env.FAKE_PNPM_JS_YAML, target, 'dir');
+}
+process.exit(0);
+`;
+
+test('manifest pull requests install root dependencies only when js-yaml is missing', () => {
+  const root = mkdtempSync(join(tmpdir(), 'kwf-plan-manifests-'));
+  const savedPath = process.env.PATH;
+  const savedStore = process.env.PNPM_STORE_DIR;
+  const savedLog = process.env.FAKE_PNPM_LOG;
+  const savedJsYaml = process.env.FAKE_PNPM_JS_YAML;
+  const savedFailOffline = process.env.FAKE_PNPM_FAIL_OFFLINE;
+  try {
+    const { dir, base, git } = makeFixture(root, {
+      linkNodeModules: false,
+      withLockfile: true,
+    });
+    const binDir = join(root, 'bin');
+    mkdirSync(binDir, { recursive: true });
+    const pnpmPath = join(binDir, 'pnpm');
+    writeFileSync(pnpmPath, FAKE_PLAN_PNPM_SOURCE);
+    chmodSync(pnpmPath, 0o755);
+    const storeDir = join(root, 'store');
+    mkdirSync(storeDir, { recursive: true });
+    const logPath = join(root, 'pnpm.log');
+    writeFileSync(logPath, '');
+    process.env.PATH = `${binDir}:${savedPath ?? ''}`;
+    process.env.PNPM_STORE_DIR = storeDir;
+    process.env.FAKE_PNPM_LOG = logPath;
+    process.env.FAKE_PNPM_JS_YAML = join(repoRoot, 'node_modules', 'js-yaml');
+    delete process.env.FAKE_PNPM_FAIL_OFFLINE;
+
+    const lockfile = [
+      "lockfileVersion: '9.0'",
+      'importers:',
+      '  .: {}',
+      '  packages/harness-sdk: {}',
+      'snapshots: {}',
+      'packages: {}',
+      '',
+    ].join('\n');
+    const runPlan = (name, mutate) => {
+      git(['reset', '--quiet', '--hard', base]);
+      git(['clean', '--quiet', '-f']);
+      rmSync(join(dir, 'node_modules'), { recursive: true, force: true });
+      for (const [rel, body] of Object.entries(mutate)) {
+        const target = join(dir, rel);
+        mkdirSync(dirname(target), { recursive: true });
+        writeFileSync(target, body);
+      }
+      git(['add', '-A']);
+      git(['commit', '--quiet', '-m', name]);
+      const headSha = git(['rev-parse', 'HEAD']).trim();
+      return buildNativePlan(
+        {
+          version: 1,
+          event: 'pull_request',
+          repo: 'Kilo-Org/cloud',
+          testedSha: headSha,
+          baseSha: base,
+          policySha: base,
+          prNumber: 3,
+        },
+        { cwd: dir, policyRoot: repoRoot }
+      );
+    };
+    const invocations = () =>
+      readFileSync(logPath, 'utf8')
+        .trim()
+        .split('\n')
+        .filter(Boolean)
+        .map(line => JSON.parse(line));
+    const baseArgs = [
+      '--filter',
+      'kilocode-monorepo',
+      'install',
+      '--frozen-lockfile',
+      '--ignore-scripts',
+    ];
+
+    runPlan('lockfile change', { 'pnpm-lock.yaml': `# manifest change\n${lockfile}` });
+    assert.deepEqual(
+      invocations(),
+      [[...baseArgs, '--offline', '--store-dir', storeDir]],
+      'manifest PR uses the mounted store offline first'
+    );
+    assert.ok(existsSync(join(dir, 'node_modules', 'js-yaml', 'package.json')));
+
+    writeFileSync(logPath, '');
+    process.env.FAKE_PNPM_FAIL_OFFLINE = '1';
+    runPlan('lockfile change fallback', { 'pnpm-lock.yaml': `# fallback\n${lockfile}` });
+    assert.deepEqual(
+      invocations(),
+      [[...baseArgs, '--offline', '--store-dir', storeDir], baseArgs],
+      'offline failure retries online once without the store flags'
+    );
+    delete process.env.FAKE_PNPM_FAIL_OFFLINE;
+
+    writeFileSync(logPath, '');
+    runPlan('source change', {
+      'packages/shared/src/index.ts': 'export const value = 3;\n',
+    });
+    assert.deepEqual(invocations(), [], 'normal source PRs never run a root install');
+  } finally {
+    if (savedPath === undefined) delete process.env.PATH;
+    else process.env.PATH = savedPath;
+    if (savedStore === undefined) delete process.env.PNPM_STORE_DIR;
+    else process.env.PNPM_STORE_DIR = savedStore;
+    if (savedLog === undefined) delete process.env.FAKE_PNPM_LOG;
+    else process.env.FAKE_PNPM_LOG = savedLog;
+    if (savedJsYaml === undefined) delete process.env.FAKE_PNPM_JS_YAML;
+    else process.env.FAKE_PNPM_JS_YAML = savedJsYaml;
+    if (savedFailOffline === undefined) delete process.env.FAKE_PNPM_FAIL_OFFLINE;
+    else process.env.FAKE_PNPM_FAIL_OFFLINE = savedFailOffline;
     rmSync(root, { recursive: true, force: true });
   }
 });

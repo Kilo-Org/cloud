@@ -331,6 +331,25 @@ describe('profile-overview-screen.identity', () => {
       expect(h.error).toHaveBeenCalledWith("Couldn't delete profile");
       expect(h.back).not.toHaveBeenCalled();
     });
+
+    it('remounts the metadata form when reusing the screen for another profile with identical metadata', async () => {
+      h.query.data = testProfile();
+      h.query.isPending = false;
+
+      const { renderer, queryClient, unmount } = await mountScreen();
+
+      changeText(renderer.root, 'Profile name', 'Unsaved draft');
+      expect(findField(renderer.root, 'Profile name').props.defaultValue).toBe('Unsaved draft');
+
+      h.query.data = testProfile({ id: 'profile-2' });
+      await act(async () => {
+        rerenderScreen(renderer, queryClient, { profileId: 'profile-2' });
+        await Promise.resolve();
+      });
+
+      expect(findField(renderer.root, 'Profile name').props.defaultValue).toBe('Backend debugging');
+      unmount();
+    });
   });
 });
 
@@ -477,6 +496,23 @@ describe('profile-overview-screen.readonly', () => {
       expect(findAll(renderer.root, 'Button')).toHaveLength(1);
 
       unmount();
+    });
+
+    it('loading: the skeleton omits the Import row and delete action for non-managers', async () => {
+      h.permission = 'read-only';
+      const readOnly = await mountScreen('org-1');
+      expect(findAll(readOnly.renderer.root, 'RowSkeleton')).toHaveLength(9);
+      readOnly.unmount();
+
+      h.permission = 'resolving';
+      const resolving = await mountScreen('org-1');
+      expect(findAll(resolving.renderer.root, 'RowSkeleton')).toHaveLength(9);
+      resolving.unmount();
+
+      h.permission = 'allowed';
+      const allowed = await mountScreen('org-1');
+      expect(findAll(allowed.renderer.root, 'RowSkeleton')).toHaveLength(10);
+      allowed.unmount();
     });
   });
 });

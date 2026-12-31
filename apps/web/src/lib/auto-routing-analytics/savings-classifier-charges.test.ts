@@ -195,7 +195,7 @@ describe('classifier charges in the savings read', () => {
 });
 
 describe('estimatePeriodSavings', () => {
-  test('derives each router unavailable flag from the baseline it estimates with', async () => {
+  test('marks a router unavailable only when none of its paid answers could be estimated', async () => {
     await answer(40_000, { autoAnswerCount: 2 });
     // A paid Efficient answer without a pair: Efficient's own lookup works, so it stays estimated.
     await answer(9_000, { subtaskType: SUBTASK_TYPE_CODES.bug_fixing });
@@ -241,6 +241,61 @@ describe('estimatePeriodSavings', () => {
     expect(both.routers.frontier.summary.actualAnswerCostMicrodollars).toBe(70_000);
     expect(both.routers.frontier.summary.netSavingsMicrodollars).toBe(-22_000);
     expect(both.notEstimatedCostMicrodollars).toBe(9_000);
+  });
+
+  test('keeps unlabelled and unrouted spend in the unestimated total exactly once', async () => {
+    await answer(80_000);
+    await answer(40_000, { autoModel: FRONTIER, subtaskType: null });
+    await answer(7_000, { autoModel: null });
+    await classifier(30_000, { autoModel: FRONTIER });
+
+    const { period: result, classifierCharges } = await period({
+      efficient: null,
+      frontier: baseline('frontier'),
+    });
+
+    const { summary, days } = result.routers.frontier;
+    expect(summary).toEqual({
+      actualAnswerCostMicrodollars: null,
+      estimatedAnswerCostMicrodollars: null,
+      estimatedSavingsMicrodollars: null,
+      netSavingsMicrodollars: null,
+    });
+    expect(days.map(day => day.estimatedAnswerCostMicrodollars)).toEqual([null, null]);
+    expect(classifierCharges.routers.frontier.chargesMicrodollars).toBe(30_000);
+    expect(result.routers.efficient.summary.estimatedSavingsMicrodollars).toBeNull();
+    expect(result.notEstimatedCostMicrodollars).toBe(127_000);
+  });
+
+  test('returns null when a working baseline matches none of the paid answers', async () => {
+    await answer(30_000, { subtaskType: SUBTASK_TYPE_CODES.bug_fixing });
+    await answer(20_000, { hour: DAY_6_10, subtaskType: null });
+
+    const { period: result } = await period();
+    const { summary, days } = result.routers.efficient;
+    expect(summary).toEqual({
+      actualAnswerCostMicrodollars: null,
+      estimatedAnswerCostMicrodollars: null,
+      estimatedSavingsMicrodollars: null,
+      netSavingsMicrodollars: null,
+    });
+    expect(days.map(day => day.cumulativeEstimatedAnswerCostMicrodollars)).toEqual([null, null]);
+    expect(result.notEstimatedCostMicrodollars).toBe(50_000);
+  });
+
+  test('a match before the savings start cannot make later unmatched answers estimable', async () => {
+    await answer(80_000);
+    await answer(30_000, { hour: DAY_6_10, subtaskType: SUBTASK_TYPE_CODES.bug_fixing });
+
+    const { period: result } = estimatePeriodSavings({
+      ...(await read()),
+      baselines: { efficient: baseline('efficient'), frontier: null },
+      dataAvailableSince: '2026-12-06T00:00:00.000Z',
+    });
+
+    // The earlier pair contributes only a zero-answer placeholder after the cutoff.
+    expect(result.routers.efficient.summary.estimatedAnswerCostMicrodollars).toBeNull();
+    expect(result.notEstimatedCostMicrodollars).toBe(30_000);
   });
 
   test('a router without paid answers keeps zero answer costs on lookup failure', async () => {

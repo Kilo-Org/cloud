@@ -29,12 +29,7 @@ import { readPendingLinkOffer, setPendingLinkOffer } from '@/lib/auth/pending-li
 import { useLiveFontScale } from '@/lib/font-scale/system-font-scale-context';
 import { useSinglePushRoute } from '@/lib/hooks/use-single-push-route';
 import { useThemeColors } from '@/lib/hooks/use-theme-colors';
-import {
-  persistLoginDrafts,
-  restoreLoginDrafts,
-  retireLoginAttempt,
-  type SsoRecoveryDraft,
-} from '@/lib/login-draft';
+import { persistLoginDrafts, restoreLoginDrafts, retireLoginAttempt } from '@/lib/login-draft';
 import { setLanguagePickerBridge } from '@/lib/picker-bridge';
 import { useScreenInsets, useSideInsetStyle } from '@/lib/screen-insets';
 
@@ -56,10 +51,7 @@ export function LoginScreen() {
   const [belowFieldHeight, setBelowFieldHeight] = useState(0);
   const fieldActionReserve = resolveFieldActionReserve({ fontScale, belowFieldHeight });
   const [authFormBusy, setAuthFormBusy] = useState(false);
-  const [draft, setDraft] = useState<{
-    email: string;
-    ssoRecovery: SsoRecoveryDraft | null;
-  } | null>(null);
+  const [restoredDraft, setRestoredDraft] = useState(false);
   const [pendingLink, setPendingLink] = useState<PendingLinkOffer | null>(readPendingLinkOffer);
   const [phase, setPhase] = useState<SignInPhase>({ kind: 'idle' });
   const signedInRef = useRef(false);
@@ -135,12 +127,12 @@ export function LoginScreen() {
         const restored = await restoreLoginDrafts();
         // oxlint-disable-next-line typescript/no-unnecessary-condition -- the cleanup sets this flag after the read resolves
         if (!cancelled) {
-          setDraft(restored);
+          setRestoredDraft(restored.email !== '' || restored.ssoRecovery !== null);
         }
       } catch {
         // oxlint-disable-next-line typescript/no-unnecessary-condition -- the cleanup sets this flag after the read settles
         if (!cancelled) {
-          setDraft({ email: '', ssoRecovery: null });
+          setRestoredDraft(false);
         }
       }
     })();
@@ -169,7 +161,6 @@ export function LoginScreen() {
   const headerRowStyle = {
     paddingTop: insets.top + (compactViewport ? 4 : 8),
   } as const;
-  const restoredDraft = draft !== null && (draft.email !== '' || draft.ssoRecovery !== null);
 
   return (
     <View
@@ -206,7 +197,7 @@ export function LoginScreen() {
         contentContainerClassName={cn(
           SCREEN_BODY_CLASS,
           'flex-grow items-center',
-          compactViewport ? 'gap-2 pt-1 pb-1' : 'gap-5 pt-6 pb-4'
+          compactViewport ? 'gap-2 pt-1 pb-1' : 'gap-5 pt-4 pb-4'
         )}
         keyboardShouldPersistTaps="handled"
         bottomOffset={fieldActionReserve}
@@ -222,7 +213,7 @@ export function LoginScreen() {
                   className={
                     compactViewport
                       ? 'w-full max-w-sm items-center gap-2'
-                      : 'w-full max-w-sm items-center gap-3 pt-2'
+                      : 'w-full max-w-sm items-center gap-3'
                   }
                 >
                   <Image
@@ -249,8 +240,6 @@ export function LoginScreen() {
               </>
             }
             start={start}
-            initialEmail={draft?.email ?? ''}
-            initialSsoRecovery={draft?.ssoRecovery ?? null}
             onBusyChange={setAuthFormBusy}
             onBelowFieldHeightChange={setBelowFieldHeight}
             onSignInStart={() => {

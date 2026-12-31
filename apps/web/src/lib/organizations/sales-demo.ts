@@ -22,6 +22,7 @@ import { bumpOrganizationGroupPolicyRevision } from '@kilocode/web-shared/lib/or
 
 import {
   demoOrganizationSettings,
+  isLegacyTruthySalesDemoSettings,
   isSalesDemoOrganizationSettings,
   isSalesDemoSettings,
 } from './sales-demo-settings';
@@ -162,6 +163,32 @@ export async function findLiveSalesDemoOwnedBy(
   return row ?? null;
 }
 
+/**
+ * Finds a live sales demo owned by the user using the retained legacy partial
+ * unique index predicate, which also matches legacy truthy text flags such as
+ * `"true"` or `"yes"`. The strict predicate above never returns those rows, so
+ * they can only surface as a conflict when the legacy index blocks an insert.
+ * The text predicate avoids casting so malformed settings cannot abort the lookup.
+ */
+async function findLiveLegacySalesDemoOwnedBy(
+  userId: string,
+  txn?: DrizzleTransaction
+): Promise<Organization | null> {
+  const dbOrTx = txn ?? db;
+  const [row] = await dbOrTx
+    .select()
+    .from(organizations)
+    .where(
+      and(
+        eq(organizations.created_by_kilo_user_id, userId),
+        isNull(organizations.deleted_at),
+        isLegacyTruthySalesDemoSettings(sql`${organizations.settings}`)
+      )
+    )
+    .limit(1);
+  return row ?? null;
+}
+
 export async function createSalesDemoOrganization(args: {
   targetUser: User;
   adminUser: User;
@@ -189,14 +216,16 @@ export async function createSalesDemoOrganization(args: {
       free_trial_end_at: oneYearFromNow.toISOString(),
       settings: demoOrganizationSettings(now),
     })
-    .onConflictDoNothing({
-      target: [organizations.created_by_kilo_user_id],
-      where: sql`(${organizations.settings}->>'is_sales_demo')::boolean = true AND ${organizations.deleted_at} IS NULL`,
-    })
+    // Do not name an arbiter: the retained legacy partial unique index and the
+    // v2 index both cover live demo rows, and an arbiter tied to one predicate
+    // would let a conflict on the other escape as a 23505.
+    .onConflictDoNothing()
     .returning();
 
   if (!organization) {
-    const winner = await findLiveSalesDemoOwnedBy(targetUser.id, txn);
+    const winner =
+      (await findLiveSalesDemoOwnedBy(targetUser.id, txn)) ??
+      (await findLiveLegacySalesDemoOwnedBy(targetUser.id, txn));
     if (winner) {
       throw new Error(ALREADY_OWNS_DEMO, {
         cause: { organizationId: winner.id, organizationName: winner.name },

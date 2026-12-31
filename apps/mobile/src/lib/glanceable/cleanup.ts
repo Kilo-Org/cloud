@@ -63,24 +63,42 @@ export type GlanceableOrgFenceState = {
 
 export type GlanceableOrgFenceAction = 'privacy' | 'stale' | 'confirmed' | 'none';
 
+function assertUnhandledSelectionPhase(phase: never): never {
+  throw new Error(`unhandled organization selection phase: ${JSON.stringify(phase)}`);
+}
+
 /**
  * Pure org-fence decision: lost org only after a successful list misses the
  * selection, `confirmed` only after a successful list holds it. A loading,
  * errored, or absent list is `none` or `stale`, never a confirmation.
  */
 export function planOrgFenceAction(state: GlanceableOrgFenceState): GlanceableOrgFenceAction {
-  if (state.selectionStatus === 'restored-unverified' || state.isError) {
+  if (state.isError) {
     return 'stale';
   }
-  if (
-    state.selectionStatus === 'signed-out' ||
-    state.selectionStatus === 'reading' ||
-    state.selectionStatus === 'awaiting-default' ||
-    state.selectionStatus === 'restored'
-  ) {
-    // Cached list data can be stale or pending confirmation: never judge
-    // membership, blank, or confirm until the selection itself is settled.
-    return 'none';
+  const selectionStatus = state.selectionStatus;
+  if (selectionStatus !== undefined) {
+    switch (selectionStatus) {
+      case 'restored-unverified': {
+        return 'stale';
+      }
+      case 'signed-out':
+      case 'reading':
+      case 'awaiting-default':
+      case 'restored': {
+        // Cached list data can be stale or pending confirmation: never judge
+        // membership, blank, or confirm until the selection itself is settled.
+        return 'none';
+      }
+      case 'organization':
+      case 'personal-defaulted':
+      case 'personal-chosen': {
+        break;
+      }
+      default: {
+        return assertUnhandledSelectionPhase(selectionStatus);
+      }
+    }
   }
   if (state.isLoading) {
     return 'none';

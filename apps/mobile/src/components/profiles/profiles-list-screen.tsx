@@ -94,8 +94,7 @@ const ProfileRowCell = memo(function ProfileRowCell({
           icon={ownerIcon(profile)}
           title={profile.name}
           // The default mark sits beside the name, so the row keeps its
-          // chevron: the destination and the state are two different things,
-          // and the star had replaced the one cue that said the row opens.
+          // chevron: the destination and the state are two different things.
           titleBadge={
             item.isDefault ? <Star size={14} color={primaryColor} fill={primaryColor} /> : undefined
           }
@@ -170,13 +169,11 @@ export function ProfilesListScreen({
     [orgProfiles, personalProfiles, isOrgContext]
   );
   const items = useMemo(
-    () => buildProfileListItems({ sections, effectiveDefaultId, t, ownerLabel }),
-    [sections, effectiveDefaultId, t, ownerLabel]
+    () => buildProfileListItems({ sections, organizationId, effectiveDefaultId, t, ownerLabel }),
+    [sections, organizationId, effectiveDefaultId, t, ownerLabel]
   );
-  // Wait for the stored organization before choosing the list context, so a
-  // personal list never flashes before the organization list.
-  // A manual refetch bypasses `enabled`, so both refresh gestures stay inert
-  // until the organization selection settles.
+  // Wait for the stored organization before choosing the list context so a
+  // personal list never flashes first; manual refetches stay inert until then.
   const refreshList = useCallback(() => {
     if (isLoaded) {
       void refetch();
@@ -202,8 +199,7 @@ export function ProfilesListScreen({
   /**
    * The repo-defaults screen lists this context's bindings, so the list that
    * names the context opens it. The list is the route's parent, so its stack
-   * repair finds it beneath and Back returns here; only the composer passes
-   * `openedFrom`, which is what opts a caller out of that repair.
+   * repair finds it beneath and Back returns here.
    */
   const openRepoBindings = useCallback(() => {
     router.push(getRepoBindingsPath({ organizationId: organizationId ?? undefined, stack }));

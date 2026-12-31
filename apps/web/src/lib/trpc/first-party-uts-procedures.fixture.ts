@@ -119,6 +119,7 @@ export const FIRST_PARTY_UTS_PROCEDURES: Readonly<
     'kilo-api:billing.read': [
       'autoRoutingAnalytics.getBreakdown',
       'autoRoutingAnalytics.getDailySavings',
+      'autoRoutingAnalytics.getSavings',
       'autoRoutingAnalytics.getSavingsBreakdown',
       'autoRoutingAnalytics.getSummary',
       'autoRoutingAnalytics.getTable',

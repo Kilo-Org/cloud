@@ -150,12 +150,6 @@ vi.mock('@/components/code-reviewer/bitbucket-oauth-management', async () => {
   const { createElement: h } = await import('react');
   return {
     BitbucketOAuthSheet: (props: Record<string, unknown>) => h('BitbucketOAuthSheet', props),
-    isBitbucketOAuthAttentionStatus: (
-      integrationStatus: { method?: string; status?: string } | undefined
-    ): boolean =>
-      integrationStatus?.method === 'oauth' &&
-      (integrationStatus.status === 'workspace_selection_required' ||
-        integrationStatus.status === 'reconnect_required'),
   };
 });
 vi.mock('@/components/code-reviewer/compute-allocation-section', async () => {

@@ -444,10 +444,12 @@ describe('login route language refresh', () => {
         node => node.props.accessibilityLabel === i18n.t('common.language')
       );
       expect(languagePill?.props.accessibilityValue).toEqual({ text: 'JA' });
-      // The remount keeps the address the person had typed, so a language
-      // change does not blank the field it re-labels.
+      // The remount reads the live draft store instead of a snapshot prop, so
+      // newer input cannot be overwritten by a stale mount-time copy.
       const idleAuth = findByType(renderer.root, 'IdleAuth')[0];
-      expect(idleAuth?.props.initialEmail).toBe('typed@example.com');
+      expect(idleAuth).toBeDefined();
+      expect(idleAuth?.props).not.toHaveProperty('initialEmail');
+      expect(idleAuth?.props).not.toHaveProperty('initialSsoRecovery');
     } finally {
       await act(async () => {
         await i18n.changeLanguage('en');
@@ -487,18 +489,20 @@ describe('login-screen idle form', () => {
     // it under the heading.
     const before = findByType(renderer.root, 'IdleAuth');
     expect(before).toHaveLength(1);
-    expect(before[0]?.props.initialEmail).toBe('');
+    expect(before[0]?.props).not.toHaveProperty('initialEmail');
 
     await act(async () => {
       state.resolve?.({ email: 'stored@example.com', ssoRecovery: null });
       await Promise.resolve();
     });
 
-    // The field reads its seed once: the restored address needs a fresh mount.
+    // The restored address lives in the draft store; IdleAuth remounts to read
+    // it live without receiving a snapshot prop.
     const after = findByType(renderer.root, 'IdleAuth');
     expect(after).toHaveLength(1);
     expect(after[0]).not.toBe(before[0]);
-    expect(after[0]?.props.initialEmail).toBe('stored@example.com');
+    expect(after[0]?.props).not.toHaveProperty('initialEmail');
+    expect(after[0]?.props).not.toHaveProperty('initialSsoRecovery');
 
     renderer.unmount();
   });
@@ -512,7 +516,7 @@ describe('login-screen idle form', () => {
     expect(content).not.toContain('justify-center');
     expect(content).toContain('flex-grow');
     expect(content).toContain('gap-5');
-    expect(content).toContain('pt-6');
+    expect(content).toContain('pt-4');
     expect(content).toContain('pb-4');
 
     const idle = findByType(renderer.root, 'IdleAuth')[0];
@@ -534,7 +538,7 @@ describe('login-screen idle form', () => {
 
     expect(restoreLoginDrafts).toHaveBeenCalled();
     const idle = findByType(renderer.root, 'IdleAuth');
-    expect(idle[0]?.props.initialEmail).toBe('');
+    expect(idle[0]?.props).not.toHaveProperty('initialEmail');
 
     renderer.unmount();
   });
@@ -742,6 +746,48 @@ describe('login-screen browser sign-in hints', () => {
     renderer.unmount();
   });
 
+  it('does not pass a mount-cached draft back after a failed browser sign-in remount', async () => {
+    const signInCall: { reject?: (error: Error) => void } = {};
+    signInWithUts.mockReset().mockReturnValue(
+      new Promise<never>((_resolve, reject) => {
+        signInCall.reject = reject;
+      })
+    );
+    vi.mocked(restoreLoginDrafts).mockResolvedValue({
+      email: 'stored@example.com',
+      ssoRecovery: { email: 'stored@example.com', ssoOrganizationId: 'org-1' },
+    });
+    const renderer = await mountLoginScreen();
+    await act(async () => {
+      await Promise.resolve();
+    });
+    const before = findByType(renderer.root, 'IdleAuth')[0];
+    if (!before) {
+      throw new Error('idle form not found');
+    }
+    const start = before.props.start as unknown as IdleAuthStart;
+
+    let started: Promise<void> = Promise.resolve();
+    await act(async () => {
+      started = start('signin', 'newer@example.com');
+      await Promise.resolve();
+    });
+    expect(findByType(renderer.root, 'BootstrapLoadingSurface')).toHaveLength(1);
+
+    await act(async () => {
+      signInCall.reject?.(new Error('denied'));
+      await started;
+    });
+
+    const after = findByType(renderer.root, 'IdleAuth')[0];
+    expect(after).toBeDefined();
+    expect(after).not.toBe(before);
+    expect(after?.props).not.toHaveProperty('initialEmail');
+    expect(after?.props).not.toHaveProperty('initialSsoRecovery');
+
+    renderer.unmount();
+  });
+
   it('moves the failed sign-in notice into the header above the form', async () => {
     signInWithUts.mockReset().mockRejectedValue(new Error('denied'));
     const renderer = await mountLoginScreen();
@@ -789,7 +835,7 @@ describe('login-screen sign-in layout hierarchy', () => {
     const content = String(scroller?.props.contentContainerClassName);
     expect(content).toContain('flex-grow');
     expect(content).toContain('gap-5');
-    expect(content).toContain('pt-6');
+    expect(content).toContain('pt-4');
     expect(content).toContain('pb-4');
     expect(content).not.toContain('justify-center');
     expect(content).not.toContain('pb-8');
@@ -811,7 +857,7 @@ describe('login-screen sign-in layout hierarchy', () => {
     expect(logo.props.className).toContain('size-14');
 
     const hero = logo.parent;
-    expect(hero?.props.className).toBe('w-full max-w-sm items-center gap-3 pt-2');
+    expect(hero?.props.className).toBe('w-full max-w-sm items-center gap-3');
     expect(hero?.props.className).not.toMatch(/\bflex-row\b/);
 
     const idle = findByType(renderer.root, 'IdleAuth');
@@ -845,7 +891,7 @@ describe('login-screen sign-in layout hierarchy', () => {
     expect(content).not.toMatch(/\bgap-5\b/);
     expect(content).toContain('pt-1');
     expect(content).toContain('pb-1');
-    expect(content).not.toContain('pt-6');
+    expect(content).not.toContain('pt-4');
     expect(content).not.toContain('pb-4');
     expect(content).not.toContain('pb-8');
     expect(content).not.toMatch(/\bjustify-/);

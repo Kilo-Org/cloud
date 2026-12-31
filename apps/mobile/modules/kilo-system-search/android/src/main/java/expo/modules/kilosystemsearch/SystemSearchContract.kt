@@ -10,6 +10,6 @@ internal object SystemSearchContract {
   const val FINDING_HREF_PREFIX = "/(app)/security-agent/"
 
   val MOVED_HREF_PREFIXES = listOf(
-    "/(app)/(tabs)/(3_profile)/security-agent/" to "/(app)/security-agent/",
+    "/(app)/(tabs)/(3_profile)/security-agent" to "/(app)/security-agent",
   )
 }

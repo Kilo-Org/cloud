@@ -21,8 +21,8 @@ import { DiscussionMutationsProvider } from './discussion-mutations';
 // ── Hoisted mutation state ───────────────────────────────────────────
 
 const hoisted = vi.hoisted(() => ({
-  resolveMutate: vi.fn(),
-  unresolveMutate: vi.fn(),
+  resolveMutateAsync: vi.fn(() => Promise.resolve()),
+  unresolveMutateAsync: vi.fn(() => Promise.resolve()),
   addReactionMutate: vi.fn(),
   removeReactionMutate: vi.fn(),
   replyMutate: vi.fn(),
@@ -36,8 +36,8 @@ const hoisted = vi.hoisted(() => ({
   commentRowRenders: new Map<string, number>(),
 }));
 
-export const resolveMutate = hoisted.resolveMutate;
-export const unresolveMutate = hoisted.unresolveMutate;
+export const resolveMutateAsync = hoisted.resolveMutateAsync;
+export const unresolveMutateAsync = hoisted.unresolveMutateAsync;
 export const hookCounts = hoisted.hookCounts;
 export const reactionState = hoisted.reactionState;
 export const commentRowRenders = hoisted.commentRowRenders;
@@ -119,11 +119,11 @@ vi.mock('@/lib/pr-review/discussion/use-review-discussion-mutations', () => ({
   },
   useResolveThreadMutation: () => {
     hoisted.hookCounts.resolve += 1;
-    return { mutate: hoisted.resolveMutate, isPending: false };
+    return { mutateAsync: hoisted.resolveMutateAsync, isPending: false };
   },
   useUnresolveThreadMutation: () => {
     hoisted.hookCounts.unresolve += 1;
-    return { mutate: hoisted.unresolveMutate, isPending: false };
+    return { mutateAsync: hoisted.unresolveMutateAsync, isPending: false };
   },
 }));
 

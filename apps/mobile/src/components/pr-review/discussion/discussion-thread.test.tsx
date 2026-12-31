@@ -14,8 +14,8 @@ import {
   reactionState,
   render,
   resetDiscussionThreadMocks,
-  resolveMutate,
-  unresolveMutate,
+  resolveMutateAsync,
+  unresolveMutateAsync,
 } from './discussion-thread.test-helpers';
 import { createElement, Fragment } from 'react';
 import { act } from '@/test/renderer';
@@ -266,7 +266,7 @@ describe('DiscussionThread resolve action', () => {
     vi.clearAllMocks();
   });
 
-  it('calls resolveMutate with threadId and never fires expand', async () => {
+  it('calls resolveMutateAsync with threadId and never fires expand', async () => {
     const onToggleExpand = vi.fn<() => void>();
     const thread = makeThread();
     const renderer = await render(
@@ -286,12 +286,9 @@ describe('DiscussionThread resolve action', () => {
       (resolveButton.props.onPress as () => void)();
     });
 
-    expect(resolveMutate).toHaveBeenCalledTimes(1);
-    expect(resolveMutate).toHaveBeenCalledWith(
-      { threadId: 'T1' },
-      expect.objectContaining({ onSettled: expect.any(Function) })
-    );
-    expect(unresolveMutate).not.toHaveBeenCalled();
+    expect(resolveMutateAsync).toHaveBeenCalledTimes(1);
+    expect(resolveMutateAsync).toHaveBeenCalledWith({ threadId: 'T1' });
+    expect(unresolveMutateAsync).not.toHaveBeenCalled();
     expect(onToggleExpand).not.toHaveBeenCalled();
 
     renderer.unmount();

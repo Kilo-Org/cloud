@@ -49,6 +49,17 @@ type DiscussionMutationsValue = {
 
 type ResolveOperation = 'resolve' | 'unresolve';
 
+type ResolveMutation = ReturnType<typeof useResolveThreadMutation>;
+type ResolveVariables = Parameters<ResolveMutation['mutate']>[0];
+type ResolveCallOptions = NonNullable<Parameters<ResolveMutation['mutate']>[1]>;
+
+type TrackedMutationInput = {
+  readonly operation: ResolveOperation;
+  readonly mutateAsync: ResolveMutation['mutateAsync'];
+  readonly vars: ResolveVariables;
+  readonly options?: ResolveCallOptions;
+};
+
 type PendingResolveStore = {
   readonly subscribe: (listener: () => void) => () => void;
   readonly isResolving: (threadId: string) => boolean;
@@ -117,49 +128,66 @@ export function DiscussionMutationsProvider({
   const unresolveMutation = useUnresolveThreadMutation(prRef);
   const replyMutation = useReplyToCommentMutation(prRef);
 
-  const mutateResolve = resolveMutation.mutate;
-  const mutateUnresolve = unresolveMutation.mutate;
+  const mutateResolveAsync = resolveMutation.mutateAsync;
+  const mutateUnresolveAsync = unresolveMutation.mutateAsync;
   const replyMutateAsync = replyMutation.mutateAsync;
 
   const pendingResolveRef = useRef<PendingResolveStore | null>(null);
   pendingResolveRef.current ??= createPendingResolveStore();
   const pendingResolve = pendingResolveRef.current;
 
-  const resolve = useCallback<typeof mutateResolve>(
-    (vars, options) => {
-      pendingResolve.begin('resolve', vars.threadId);
-      try {
-        mutateResolve(vars, {
-          ...options,
-          onSettled: (...args) => {
-            pendingResolve.end('resolve', vars.threadId);
-            return options?.onSettled?.(...args);
-          },
-        });
-      } catch (error) {
-        pendingResolve.end('resolve', vars.threadId);
-        throw error;
-      }
+  // React Query stores per-call mutate options in one slot on the shared
+  // observer, so wrapping onSettled to track pending leaks the count when a
+  // second concurrent call replaces that slot. Track pending from each call's
+  // own mutateAsync promise instead.
+  const runTrackedMutation = useCallback(
+    ({ operation, mutateAsync, vars, options }: TrackedMutationInput) => {
+      pendingResolve.begin(operation, vars.threadId);
+      const release = () => {
+        pendingResolve.end(operation, vars.threadId);
+      };
+      const promise = (() => {
+        try {
+          return options === undefined ? mutateAsync(vars) : mutateAsync(vars, options);
+        } catch (error) {
+          // Preserve the synchronous throw that `mutate` lets escape when the
+          // observer cannot even start the call.
+          release();
+          throw error;
+        }
+      })();
+      // Match `useMutation().mutate`'s `.catch(noop)` contract: the hook-level
+      // `onError` / `onSettled` callbacks own failure handling, and
+      // `throwOnError` surfaces through the mutation observer's error state on
+      // render. Attaching the rejection handler only releases this call's
+      // pending count and prevents an unhandled rejection.
+      // eslint-disable-next-line eslint-plugin-promise/prefer-await-to-then -- tracking a fire-and-forget invoke's own settlement without changing mutate's void return contract
+      void promise.catch(() => undefined).finally(release);
     },
-    [mutateResolve, pendingResolve]
+    [pendingResolve]
   );
-  const unresolve = useCallback<typeof mutateUnresolve>(
+
+  const resolve = useCallback<ResolveMutation['mutate']>(
     (vars, options) => {
-      pendingResolve.begin('unresolve', vars.threadId);
-      try {
-        mutateUnresolve(vars, {
-          ...options,
-          onSettled: (...args) => {
-            pendingResolve.end('unresolve', vars.threadId);
-            return options?.onSettled?.(...args);
-          },
-        });
-      } catch (error) {
-        pendingResolve.end('unresolve', vars.threadId);
-        throw error;
-      }
+      runTrackedMutation({
+        operation: 'resolve',
+        mutateAsync: mutateResolveAsync,
+        vars,
+        options,
+      });
     },
-    [mutateUnresolve, pendingResolve]
+    [mutateResolveAsync, runTrackedMutation]
+  );
+  const unresolve = useCallback<ReturnType<typeof useUnresolveThreadMutation>['mutate']>(
+    (vars, options) => {
+      runTrackedMutation({
+        operation: 'unresolve',
+        mutateAsync: mutateUnresolveAsync,
+        vars,
+        options,
+      });
+    },
+    [mutateUnresolveAsync, runTrackedMutation]
   );
 
   const reply = useMemo(() => ({ mutateAsync: replyMutateAsync }), [replyMutateAsync]);

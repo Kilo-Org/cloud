@@ -10,7 +10,7 @@ import {
   pressResolve,
   render,
   resetDiscussionThreadMocks,
-  resolveMutate,
+  resolveMutateAsync,
 } from './discussion-thread.test-helpers';
 import { createElement } from 'react';
 import { beforeEach, describe, expect, it } from 'vitest';
@@ -85,10 +85,7 @@ describe('DiscussionThread provider write arm (s6)', () => {
       // Resolve is offered and carries the provider-native thread id.
       expect(pressableCount(renderer.root, 'Resolve thread')).toBe(1);
       pressResolve(renderer.root);
-      expect(resolveMutate).toHaveBeenCalledWith(
-        { threadId: 'D-12' },
-        expect.objectContaining({ onSettled: expect.any(Function) })
-      );
+      expect(resolveMutateAsync).toHaveBeenCalledWith({ threadId: 'D-12' });
 
       // Reply is offered with the provider target (discussion id + verbatim
       // comment id), so the seam posts it for this provider identity.

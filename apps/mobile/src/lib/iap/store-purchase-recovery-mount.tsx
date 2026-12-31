@@ -1,5 +1,5 @@
 import { useCallback, useEffect, useLayoutEffect, useMemo, useRef } from 'react';
-import { useMutation, useQuery, useQueryClient } from '@tanstack/react-query';
+import { useMutation } from '@tanstack/react-query';
 import {
   finishTransaction as finishStoreTransaction,
   initConnection,
@@ -11,6 +11,7 @@ import { currentAuthEpoch, isCurrentAuthEpoch } from '@/lib/auth/auth-epoch';
 import { useAppLifecycle } from '@/lib/hooks/use-app-lifecycle';
 import { getCreditStorefront } from '@/lib/credits/storefront';
 import { createStoreCreditPurchaseActions } from '@/lib/credits/use-store-credit-purchase';
+import { useStoreCreditPurchaseCatalog } from '@/lib/credits/use-store-credit-purchase-catalog';
 import { fetchPendingStorePurchases } from '@/lib/iap/pending-store-purchases';
 import { withStoreDeadline } from '@/lib/iap/store-call-deadline';
 import { useTRPC } from '@/lib/trpc';
@@ -58,7 +59,6 @@ async function connectStore(): Promise<void> {
  */
 export function StorePurchaseRecoveryMount(): null {
   const trpc = useTRPC();
-  const queryClient = useQueryClient();
   const { hasSession, isLoading, isSigningOut } = useAuth();
   const signedIn = hasSession && !isLoading && !isSigningOut;
   // The store this device has. Read from the one helper that owns that fork, so
@@ -69,41 +69,23 @@ export function StorePurchaseRecoveryMount(): null {
   // the next account's session never posts the old account's receipts.
   const authEpochRef = useRef(currentAuthEpoch());
 
-  const creditsCatalog = useQuery({
-    ...trpc.credits.getMobileStoreProducts.queryOptions({ supportsCreditExpiry: true }),
-    enabled: signedIn,
-  });
+  const {
+    appAccountToken,
+    creditPackAppleProductIds,
+    creditPackGoogleProductIds,
+    invalidateAfterCompletion: invalidateAfterCreditCompletion,
+  } = useStoreCreditPurchaseCatalog({ enabled: signedIn });
 
   const completeAppStoreCredit = useMutation(
     trpc.credits.completeAppStorePurchase.mutationOptions()
   );
   const completePlayCredit = useMutation(trpc.credits.completePlayPurchase.mutationOptions());
 
-  const creditPackAppleProductIds = useMemo(
-    () => creditsCatalog.data?.products.map(product => product.appleProductId) ?? [],
-    [creditsCatalog.data]
-  );
-  const creditPackGoogleProductIds = useMemo(
-    () =>
-      creditsCatalog.data?.recoveryGoogleProductIds ??
-      creditsCatalog.data?.products.map(product => product.googleProductId) ??
-      [],
-    [creditsCatalog.data]
-  );
-
-  const invalidateAfterCreditCompletion = useCallback(async () => {
-    await Promise.all([
-      queryClient.invalidateQueries(trpc.user.getContextBalance.pathFilter()),
-      queryClient.invalidateQueries(trpc.user.getCreditBlocks.pathFilter()),
-      queryClient.invalidateQueries(trpc.user.getCreditSummary.pathFilter()),
-    ]);
-  }, [queryClient, trpc]);
-
   const creditActions = useMemo(
     () =>
       createStoreCreditPurchaseActions({
         storefront,
-        appAccountToken: creditsCatalog.data?.appAccountToken ?? '',
+        appAccountToken,
         creditPackAppleProductIds,
         creditPackGoogleProductIds,
         requestPurchase: requestStorePurchase,
@@ -119,7 +101,7 @@ export function StorePurchaseRecoveryMount(): null {
       completePlayCredit.mutateAsync,
       creditPackAppleProductIds,
       creditPackGoogleProductIds,
-      creditsCatalog.data?.appAccountToken,
+      appAccountToken,
       invalidateAfterCreditCompletion,
       storefront,
     ]

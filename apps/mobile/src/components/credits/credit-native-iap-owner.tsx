@@ -11,7 +11,7 @@ import {
   useRef,
   useState,
 } from 'react';
-import { useMutation, useQuery, useQueryClient } from '@tanstack/react-query';
+import { useMutation } from '@tanstack/react-query';
 import {
   fetchProducts as fetchIapProducts,
   type ProductOrSubscription,
@@ -60,6 +60,7 @@ import {
   isStorePendingPurchaseError,
   showDedupedPurchaseError,
 } from '@/lib/credits/use-store-credit-purchase';
+import { useStoreCreditPurchaseCatalog } from '@/lib/credits/use-store-credit-purchase-catalog';
 import { useKeyedSurfaceFeedback } from '@/lib/hooks/use-surface-feedback';
 import { type SurfaceAttempt } from '@/lib/surface-feedback';
 import { useTRPC } from '@/lib/trpc';
@@ -215,7 +216,6 @@ type BuyAgainConsent = {
  */
 export function CreditNativeIapOwner({ children }: { children: ReactNode }) {
   const trpc = useTRPC();
-  const queryClient = useQueryClient();
   // The one platform-derived value in the flow: the store this device can buy
   // from. Read from the shared helper so the owner, the screen and the catalog
   // hook can never pick two different storefronts.
@@ -393,23 +393,12 @@ export function CreditNativeIapOwner({ children }: { children: ReactNode }) {
   );
   const completePlayPurchase = useMutation(trpc.credits.completePlayPurchase.mutationOptions());
 
-  // Server-backed catalog: its account token is the one the store purchase must
-  // carry, and its product ids drive recovery even when the store fetch failed.
-  const serverProductsQuery = useQuery(
-    trpc.credits.getMobileStoreProducts.queryOptions({ supportsCreditExpiry: true })
-  );
-  const appAccountToken = serverProductsQuery.data?.appAccountToken ?? '';
-  const creditPackAppleProductIds = useMemo(
-    () => serverProductsQuery.data?.products.map(product => product.appleProductId) ?? [],
-    [serverProductsQuery.data]
-  );
-  const creditPackGoogleProductIds = useMemo(
-    () =>
-      serverProductsQuery.data?.recoveryGoogleProductIds ??
-      serverProductsQuery.data?.products.map(product => product.googleProductId) ??
-      [],
-    [serverProductsQuery.data]
-  );
+  const {
+    appAccountToken,
+    creditPackAppleProductIds,
+    creditPackGoogleProductIds,
+    invalidateAfterCompletion,
+  } = useStoreCreditPurchaseCatalog();
 
   // Reserved key for a failure that belongs to no product request (a recovery
   // pass's refusal): the screen renders one line, so it takes one slot.
@@ -431,22 +420,6 @@ export function CreditNativeIapOwner({ children }: { children: ReactNode }) {
     },
     [beginPurchase, toastPurchaseError]
   );
-
-  // The refresh is best-effort and cosmetic: dispatch both invalidations, but
-  // do not hold purchase completion on their refetch round trips.
-  const invalidateAfterCompletion = useCallback(() => {
-    void (async () => {
-      try {
-        await Promise.all([
-          queryClient.invalidateQueries(trpc.user.getContextBalance.pathFilter()),
-          queryClient.invalidateQueries(trpc.user.getCreditBlocks.pathFilter()),
-          queryClient.invalidateQueries(trpc.user.getCreditSummary.pathFilter()),
-        ]);
-      } catch {
-        // Best-effort cosmetic refresh: completion must not fail on refetch errors.
-      }
-    })();
-  }, [queryClient, trpc]);
 
   // Assigned below, once the purchase actions exist. The actions object holds
   // this as a stable indirection so its `recoverOwnedPurchase` hook can call the

@@ -4,6 +4,7 @@ import { useQuery, useQueryClient } from '@tanstack/react-query';
 import { useCurrentUserId } from '@/lib/hooks/use-current-user-id';
 import { useTRPC } from '@/lib/trpc';
 import { getCreditStorefront } from './storefront';
+import { MOBILE_STORE_CREDIT_PRODUCTS_INPUT } from './use-store-credit-purchase-catalog';
 import {
   getStoreCreditProductsState,
   type StoreCreditProduct,
@@ -111,7 +112,7 @@ export function useStoreCreditProducts(options: StoreCreditProductsOptions) {
   // fallback subscription, so both read/write the cache entry with the catalog's
   // 5-minute freshness window instead of the app's 30s default.
   const backendProductsQueryOptions = {
-    ...trpc.credits.getMobileStoreProducts.queryOptions({ supportsCreditExpiry: true }),
+    ...trpc.credits.getMobileStoreProducts.queryOptions(MOBILE_STORE_CREDIT_PRODUCTS_INPUT),
     staleTime: STORE_CREDIT_PRODUCTS_STALE_TIME_MS,
   };
 

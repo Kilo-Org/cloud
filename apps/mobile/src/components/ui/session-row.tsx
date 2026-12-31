@@ -10,6 +10,7 @@ import { selectSessionRowEyebrowRight } from '@/components/ui/session-row-eyebro
 import { SessionStatusIcon } from '@/components/ui/session-status-icon';
 import { Text } from '@/components/ui/text';
 import { agentColor, isQuietTint, stateTint } from '@/lib/agent-color';
+import { selectSessionRowLiveStatus } from '@/lib/session-row-status';
 import { cn } from '@/lib/utils';
 
 type SessionRowProps = {
@@ -109,7 +110,7 @@ export function SessionRow({
   // quietest mark a row can carry, and multiplying it again erased the strip on
   // the dark page, so only an accent strip dims.
   const dimStrip = !live && !needsInput && !isQuietTint(color);
-  const liveKind: GlanceableStatusKind = statusKind === 'idle' ? 'idle' : 'running';
+  const liveKind = selectSessionRowLiveStatus(statusKind).glyphKind;
 
   const eyebrowDecision = selectSessionRowEyebrowRight({
     needsInput,

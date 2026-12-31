@@ -123,7 +123,7 @@ describe('sessionRowAccessibilityLabel', () => {
         platform: 'cloud-agent',
       })
     ).toBe(
-      'Fix login bug, LIVE, feature/x, pull request 7, CLOUD, 5 minutes ago, and from CLOUD AGENT'
+      'Fix login bug, Working, feature/x, pull request 7, CLOUD, 5 minutes ago, and from CLOUD AGENT'
     );
   });
 
@@ -179,7 +179,7 @@ describe('sessionRowAccessibilityLabel', () => {
       ).toBe('Fix login bug, needs input, and CLI');
     });
 
-    it('keeps the static LIVE word when no statusKind is passed (byte-identical output)', () => {
+    it('speaks Working when no statusKind is passed, matching the running glyph', () => {
       expect(
         sessionRowAccessibilityLabel({
           title: 'Fix login bug',
@@ -188,7 +188,7 @@ describe('sessionRowAccessibilityLabel', () => {
           badge: 'CLI',
           meta: '5 minutes ago',
         })
-      ).toBe('Fix login bug, LIVE, CLI, and 5 minutes ago');
+      ).toBe('Fix login bug, Working, CLI, and 5 minutes ago');
       // Explicit null behaves like omission.
       expect(
         sessionRowAccessibilityLabel({
@@ -199,7 +199,7 @@ describe('sessionRowAccessibilityLabel', () => {
           badge: 'CLI',
           meta: '5 minutes ago',
         })
-      ).toBe('Fix login bug, LIVE, CLI, and 5 minutes ago');
+      ).toBe('Fix login bug, Working, CLI, and 5 minutes ago');
     });
 
     it('speaks Working for a needsInput kind when attention is not raised (the drawn glyph)', () => {

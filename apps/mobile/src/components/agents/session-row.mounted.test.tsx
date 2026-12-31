@@ -257,7 +257,7 @@ describe('StoredSessionRow live speech', () => {
     });
     expect(hosts(renderer, 'Pressable')[0]).toBe(button);
     expect(button?.props.accessibilityLabel).toBe(
-      'Fix login bug, LIVE, feature/live, pull request 42, CLI, and cost 12 cents, 5 minutes ago'
+      'Fix login bug, Working, feature/live, pull request 42, CLI, and cost 12 cents, 5 minutes ago'
     );
     expect(hosts(renderer, 'SessionStatusIcon').map(glyph => glyph.props)).toEqual([
       { kind: 'running' },
@@ -283,7 +283,7 @@ describe('StoredSessionRow live speech', () => {
       { kind: 'running' },
     ]);
     expect(hosts(liveRenderer, 'Pressable')[0]?.props.accessibilityLabel).toBe(
-      'Fix login bug, LIVE, feature/live, MY-REPO, and cost 12 cents, 5 minutes ago'
+      'Fix login bug, Working, feature/live, MY-REPO, and cost 12 cents, 5 minutes ago'
     );
 
     const storedRenderer = mount(row({ session: withRepo, live: false }));
@@ -308,7 +308,7 @@ describe('StoredSessionRow live speech', () => {
       await i18n.changeLanguage('es');
     });
     expect(hosts(renderer, 'Pressable')[0]?.props.accessibilityLabel).toBe(
-      'Fix login bug, EN DIRECTO, CLI, hace 5 minutos'
+      'Fix login bug, Trabajando, CLI, hace 5 minutos'
     );
     expect(texts(renderer)).toContain('HACE 5 MINUTOS');
     expect(hosts(renderer, 'SessionStatusIcon')).toHaveLength(1);
@@ -466,7 +466,7 @@ describe('StoredSessionRow live speech', () => {
       );
       const button = renderer.root.find(node => isHost(node, 'Pressable'));
       expect(button.props.accessibilityLabel).toBe(
-        'Fix login bug, LIVE, feature/live, CLI, and cost 12 cents, 5 minutes ago'
+        'Fix login bug, Working, feature/live, CLI, and cost 12 cents, 5 minutes ago'
       );
       expect(texts(renderer)).toContain('\u2066$0.12\u2069 · 5 MINUTES AGO');
       expect(hosts(renderer, 'SessionStatusIcon').map(glyph => glyph.props)).toEqual([

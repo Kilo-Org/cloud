@@ -353,9 +353,7 @@ export function StoredSessionRow({
         title,
         needsInput,
         live: variant === 'list' && live,
-        // Only the scheduled kind is named here: other stored rows keep the
-        // static LIVE word / no status word, unchanged.
-        statusKind: isScheduled ? 'scheduled' : null,
+        statusKind,
         badge: agentLabel,
         meta: spokenMeta,
         subtitle: branchLabel,

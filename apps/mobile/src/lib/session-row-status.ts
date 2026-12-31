@@ -13,6 +13,23 @@ import { type GlanceableStatusKind } from '@kilocode/app-shared/glanceable-agent
  */
 export type SessionRowStatusKind = 'needsInput' | 'scheduled' | 'live' | 'none';
 
+export type SessionRowLiveGlyphKind = 'idle' | 'running';
+export type SessionRowLiveLabelKey = 'common.idle' | 'common.working';
+
+/**
+ * The single live-status presentation shared by the row glyph, the
+ * screen-reader label, and the preview header. Any live row whose kind is not
+ * `idle` — including an absent or unknown status — is presented as running.
+ */
+export function selectSessionRowLiveStatus(statusKind?: GlanceableStatusKind | null): {
+  glyphKind: SessionRowLiveGlyphKind;
+  labelKey: SessionRowLiveLabelKey;
+} {
+  return statusKind === 'idle'
+    ? { glyphKind: 'idle', labelKey: 'common.idle' }
+    : { glyphKind: 'running', labelKey: 'common.working' };
+}
+
 export function selectSessionRowStatusKind(input: {
   needsInput: boolean;
   statusKind?: GlanceableStatusKind | null;

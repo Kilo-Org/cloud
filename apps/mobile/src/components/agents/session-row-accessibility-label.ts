@@ -2,7 +2,7 @@ import { type GlanceableStatusKind } from '@kilocode/app-shared/glanceable-agent
 
 import { i18n } from '@/i18n';
 import { formatNumber } from '@/lib/format';
-import { selectSessionRowStatusKind } from '@/lib/session-row-status';
+import { selectSessionRowLiveStatus, selectSessionRowStatusKind } from '@/lib/session-row-status';
 import { listFormat } from '@/lib/intl-cache';
 import { platformLabel } from '@/lib/platform-label';
 import { parseTimestamp, timeAgo } from '@/lib/utils';
@@ -91,13 +91,12 @@ type SessionRowAccessibilityLabelInputs = {
   /**
    * The row glyph's kind from the one shared derivation
    * (`glanceableStatusKind(session.status)` — the exact value the row passes
-   * to its status glyph). When set on a live row whose needs-input flag is
-   * down, the label names the state the glyph draws instead of the static
-   * LIVE eyebrow word: `common.working` for running, `common.idle` for idle.
+   * to its status glyph). On a live row whose needs-input flag is down, the
+   * label names the state the glyph draws: `common.idle` for idle and
+   * `common.working` for every other kind, including an omitted or null one.
    * A `scheduled` kind always speaks `common.scheduled` (the Clock the row
    * draws), whether or not the row is live — a stored history row shows the
-   * SCHEDULED label too. Omit it (or pass null) to keep the static word, so
-   * callers that do not pass it are byte-identical to before.
+   * SCHEDULED label too.
    */
   statusKind?: GlanceableStatusKind | null;
   /**
@@ -138,8 +137,8 @@ type SessionRowAccessibilityLabelInputs = {
  * Compose the screen-reader label for a `SessionRow`, mirroring its visible
  * content in the order the row renders parts: title, then `needs input`
  * (or, on a `scheduled` row, `Scheduled`; or, on a live row, the state word
- * the status glyph draws when the caller passes `statusKind` from the shared
- * derivation — else the static LIVE eyebrow word), then the branch subtitle
+ * the status glyph draws — `Idle` for idle, `Working` for every other kind),
+ * then the branch subtitle
  * (when present), then the `pull request <number>` phrase (when `prNumber`
  * is set), then the always-visible left-eyebrow badge, then the meta text
  * (only when the row visibly renders meta), then an optional platform origin
@@ -179,14 +178,9 @@ export function sessionRowAccessibilityLabel({
     // `meta` and is appended below.
     parts.push(i18n.t('common.scheduled'));
   } else if (status === 'live') {
-    if (statusKind != null) {
-      // Name the state the glyph draws. The ui row renders the running glyph
-      // for any set kind but idle, so a `needsInput` kind with the attention
-      // flag down (acked, or `retry`) draws running and is spoken as working.
-      parts.push(i18n.t(statusKind === 'idle' ? 'common.idle' : 'common.working'));
-    } else {
-      parts.push(i18n.t('agents.sessionList.live'));
-    }
+    // Name the state the glyph draws through the same selector as the row
+    // and preview header, so an absent or `needsInput` kind speaks Working.
+    parts.push(i18n.t(selectSessionRowLiveStatus(statusKind).labelKey));
   }
   if (subtitle) {
     parts.push(subtitle);

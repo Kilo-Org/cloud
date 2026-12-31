@@ -117,6 +117,7 @@ vi.mock('@/lib/persist/encrypted-kv', () => ({
 }));
 vi.mock('@/lib/storage-keys', () => ({
   ACTIVE_USER_ID_KEY: 'active-user-id',
+  APP_UNLOCK_ENABLED_KEY: 'app-unlock-enabled',
   LIVE_ACTIVITY_KEY: 'live-activity-enabled',
   ORGANIZATION_STORAGE_KEY: 'organization',
   PR_REVIEW_RECENTS_KEY: 'pr-review-recents',

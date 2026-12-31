@@ -76,6 +76,8 @@ type ResolveAutoModelParams = {
   apiKind: GatewayRequest['kind'] | null;
   isAutoFreeCandidateAllowed: ((modelId: string) => Promise<boolean>) | null;
   isSmallCandidateAllowed?: (modelId: string) => Promise<boolean>;
+  /** The organization's gateway settings turn OpenRouter off, directly or by inference region. */
+  openRouterDisabled?: boolean;
   /** Picks the first fallback the caller admits, instead of only the tier's static alias. */
   resolveFallback?: (tier: AutoRouter) => Promise<string | null>;
   // Decisions are lazy so only the selected router captures the request body.
@@ -404,11 +406,12 @@ export async function resolveAutoModel(
         const { candidate } = entry;
         const cooling = coolingGateways.get(candidate.model.toLowerCase());
         if (!cooling || cooling.size === 0) return true;
+        const openRouterAvailable = entry.openRouterServed && params.openRouterDisabled !== true;
         const servingGateways: FreeModelGateway[] = [];
-        if (entry.openRouterServed) servingGateways.push('openrouter');
+        if (openRouterAvailable) servingGateways.push('openrouter');
         if (entry.vercelServed === null) {
           // A healthy OpenRouter route already keeps this candidate usable.
-          if (entry.openRouterServed && !cooling.has('openrouter')) return true;
+          if (openRouterAvailable && !cooling.has('openrouter')) return true;
           const vercelServed =
             (await isVercelRoutingEnabledForModel(candidate.model)) &&
             (await isVercelModel(candidate.model));

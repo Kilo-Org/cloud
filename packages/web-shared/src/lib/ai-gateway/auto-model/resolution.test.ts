@@ -1102,6 +1102,36 @@ describe('resolveAutoModel — kilo-auto/free branch', () => {
     });
   });
 
+  it('skips a candidate with a healthy OpenRouter route when the organization disables OpenRouter', async () => {
+    mockedGetOpenRouterChatModelIds.mockResolvedValue(
+      new Set(['dual/model:free', 'poolside/laguna-s-2.1:free'])
+    );
+    mockedGetConfiguredAutoFreeModels.mockResolvedValue([
+      { model: 'dual/model:free', weight: 100, reasoning: { enabled: true } },
+      { model: 'poolside/laguna-s-2.1:free', weight: 1, reasoning: { enabled: true } },
+    ]);
+    mockedGetFreeModelCooldownGateways.mockResolvedValueOnce(
+      new Map([['dual/model:free', new Set<FreeModelGateway>(['vercel'])]])
+    );
+    const random = jest.spyOn(Math, 'random').mockReturnValue(0);
+
+    const result = await resolveAutoModel(
+      {
+        ...baseParams,
+        model: KILO_AUTO_FREE_MODEL.id,
+        apiKind: 'chat_completions',
+        openRouterDisabled: true,
+      },
+      zeroBalancePromise
+    );
+    random.mockRestore();
+
+    expect(result).toEqual({
+      kind: 'ok',
+      resolved: { model: 'poolside/laguna-s-2.1:free', reasoning: { enabled: true } },
+    });
+  });
+
   it('keeps policy-allowed candidates and attempts upstream when every candidate is cooling down', async () => {
     mockedGetConfiguredAutoFreeModels.mockResolvedValue([
       { model: 'poolside/laguna-s-2.1:free', weight: 1, reasoning: { enabled: true } },

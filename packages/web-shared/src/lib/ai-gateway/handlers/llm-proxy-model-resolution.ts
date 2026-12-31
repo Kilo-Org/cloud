@@ -652,9 +652,11 @@ async function resolveAutoModelId(
     });
   };
 
+  const openRouterDisabled = (await getGatewaySettingsRouting()) !== null;
   const result = await applyResolvedAutoModel(
     {
       model: autoModel,
+      openRouterDisabled,
       modeHeader: ctx.headers.mode,
       sessionId: gatewaySessionId(ctx.request, ctx.headers.sessionId),
       apiKind: ctx.request.kind,

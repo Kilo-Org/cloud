@@ -364,6 +364,9 @@ describe('bounded spending provider enforcement', () => {
     ['ignore', { ignore: ['caller-provider'] }],
     ['zdr', { zdr: true }],
     ['data_collection deny', { data_collection: 'deny' }],
+    ['allow_fallbacks false', { allow_fallbacks: false }],
+    ['require_parameters', { require_parameters: true }],
+    ['max_price', { max_price: { prompt: 0.1 } }],
   ];
   it.each(callerRestrictionRows)(
     'does not record a strike for a 503 with caller provider %s restriction',

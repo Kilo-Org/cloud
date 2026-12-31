@@ -78,7 +78,11 @@ describe('recordFreeModelUpstream503', () => {
 
     const strikeKey = expect.stringMatching(/^free-model-upstream-strike:v1:[0-9a-f]{64}$/);
     expect(mockedIncr).toHaveBeenCalledWith(strikeKey);
-    expect(mockedExpire).toHaveBeenCalledWith(strikeKey, FREE_MODEL_UPSTREAM_STRIKE_WINDOW_SECONDS);
+    expect(mockedExpire).toHaveBeenCalledWith(
+      strikeKey,
+      FREE_MODEL_UPSTREAM_STRIKE_WINDOW_SECONDS,
+      'NX'
+    );
     expect(mockedSet).not.toHaveBeenCalled();
     expect(FREE_MODEL_UPSTREAM_STRIKE_THRESHOLD).toBe(3);
     expect(FREE_MODEL_UPSTREAM_STRIKE_WINDOW_SECONDS).toBe(30);

@@ -146,7 +146,10 @@ function hasCallerProviderRestrictions(request: GatewayRequest): boolean {
     (Array.isArray(provider.only) && provider.only.length > 0) ||
     (Array.isArray(provider.ignore) && provider.ignore.length > 0) ||
     provider.zdr === true ||
-    provider.data_collection === 'deny'
+    provider.data_collection === 'deny' ||
+    provider.allow_fallbacks === false ||
+    provider.require_parameters === true ||
+    provider.max_price != null
   );
 }
 

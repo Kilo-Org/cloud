@@ -6,6 +6,7 @@ import { RELAY_ERROR_CODES } from '@kilocode/session-ingest-contracts';
 
 import { normalizeCliEvent, isChatEvent, type ChatEvent } from './normalizer';
 import {
+  isSessionSnapshotFailureRetryable,
   replaySnapshotPage,
   replayStoredMessages,
   sessionSnapshotFailureMessage,
@@ -1047,7 +1048,7 @@ function createCliLiveTransport(config: CliLiveTransportConfig): TransportFactor
                 settleFailure(
                   new Error(failure.message),
                   failure,
-                  page.kind === 'retryable_failure'
+                  isSessionSnapshotFailureRetryable(page.kind)
                 );
               }, onRejection);
               return;

@@ -20,6 +20,7 @@ import type { CloudSessionSnapshotPage } from './types';
 import type { ServiceEvent } from './normalizer';
 import {
   isSessionSnapshotFailure,
+  isSessionSnapshotFailureRetryable,
   replaySnapshotPage,
   replayStoredMessages,
   SESSION_HISTORY_UNAVAILABLE_MESSAGE,
@@ -599,7 +600,8 @@ function createCloudAgentTransport(config: CloudAgentTransportConfig): Transport
         return true;
       }
       if (read.kind === 'missing') return true;
-      if (read.kind === 'typed' && read.outcome.kind !== 'retryable_failure') return true;
+      if (read.kind === 'typed' && !isSessionSnapshotFailureRetryable(read.outcome.kind))
+        return true;
       if (read.kind === 'rejected') {
         reportSnapshotFailure(snapshotReadFailureMessage(read.error), expectedGeneration);
         return false;
@@ -720,7 +722,7 @@ function createCloudAgentTransport(config: CloudAgentTransportConfig): Transport
       }
       // A terminal typed history failure is reported here, once per open, and
       // still connects: the websocket remains useful for live events.
-      if (read.kind === 'typed' && read.outcome.kind !== 'retryable_failure') {
+      if (read.kind === 'typed' && !isSessionSnapshotFailureRetryable(read.outcome.kind)) {
         const failure = sessionSnapshotFailureMessage(read.outcome.kind);
         reportSnapshotFailure(failure.message, expectedGeneration, failure);
       }

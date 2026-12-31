@@ -49,6 +49,7 @@ import { removePendingRequest, upsertByRequestId } from './pending-requests';
 import { statusMessageFor } from './status-copy';
 import {
   isSessionSnapshotFailure,
+  isSessionSnapshotFailureRetryable,
   replayStoredMessages,
   sessionSnapshotFailureMessage,
 } from './snapshot-page';
@@ -113,7 +114,7 @@ import { readCloudSnapshotPage, type SnapshotRead } from './cloud-agent-transpor
  * the English error message.
  */
 export type SnapshotHistoryFailure = {
-  kind: 'retryable_failure' | 'too_large' | 'invalid_data';
+  kind: SessionSnapshotFailureKind;
 };
 
 type StoredMessage = { info: MessageInfo; parts: Part[] };
@@ -2350,7 +2351,7 @@ function createSessionManager(config: CreateSessionManagerConfig): SessionManage
     // continues from the same page. `invalid_data` and `too_large` are
     // terminal for this child: clear the cursor and `hasOlder` so a later call
     // is a no-op until the next switchSession resets the per-child state.
-    if (outcome.kind === 'retryable_failure') {
+    if (isSessionSnapshotFailureRetryable(outcome.kind)) {
       setChildSessionHydrationState(childSessionId, {
         ...current,
         isLoadingOlder: false,
@@ -2849,7 +2850,7 @@ function createSessionManager(config: CreateSessionManagerConfig): SessionManage
           return;
         }
 
-        if (outcome.kind === 'retryable_failure') {
+        if (isSessionSnapshotFailureRetryable(outcome.kind)) {
           store.set(olderMessagesErrorAtom, { kind: 'retryable' });
           // Keep the cursor so a subsequent retry continues from here.
           return;

@@ -5,6 +5,7 @@ import {
   projectNativeSnapshot,
   type NativeSnapshotProjection,
 } from '@kilocode/cloud-agent-sdk/native-sync-snapshot';
+import { isSessionSnapshotFailureRetryable } from '@kilocode/cloud-agent-sdk/snapshot-page';
 import { CLI_SESSION_VERSION_BY_RUNTIME_HARNESS } from '@kilocode/session-ingest-contracts';
 import { isControlPlaneSessionId } from '@kilocode/session-ingest-contracts';
 import { isServiceFetchTimeoutError } from '@kilocode/web-shared/lib/service-fetch-timeout';
@@ -371,7 +372,7 @@ export async function fetchSessionIngestHistory(
     if (
       result?.history != null &&
       'kind' in result.history &&
-      result.history.kind === 'retryable_failure' &&
+      isSessionSnapshotFailureRetryable(result.history.kind) &&
       pageReads === 1 &&
       (await pauseBeforeReplay(deadlineAt))
     ) {

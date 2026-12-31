@@ -107,12 +107,19 @@ export type SessionSnapshotFailure = {
 
 /**
  * Whether a session-history read failure can recover by reading again. The
- * predicate narrows terminal branches exhaustively as kinds are added.
+ * switch has no default so adding a failure kind fails the type check here
+ * instead of silently classifying the new kind as terminal.
  */
 export function isSessionSnapshotFailureRetryable(
   kind: SessionSnapshotFailureKind
 ): kind is 'retryable_failure' {
-  return kind === 'retryable_failure';
+  switch (kind) {
+    case 'retryable_failure':
+      return true;
+    case 'too_large':
+    case 'invalid_data':
+      return false;
+  }
 }
 
 /**

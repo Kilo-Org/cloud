@@ -103,6 +103,14 @@ export interface IsolatedWorldCache {
   readonly evict: (frameId: string, sessionId?: string, executionContextId?: number) => void;
   /** Returns the tab's cached main frame id, if still live. */
   readonly peekMainFrameId: () => string | undefined;
+  /**
+   * Whether this frame's closed shadow roots were exhaustively read recently
+   * enough that the frame is known to have none. Expires independently of the
+   * world entry, so a page that later attaches a closed root is rescanned.
+   */
+  readonly closedRootsAbsent: (frameId: string, sessionId?: string) => boolean;
+  /** Records that an exhaustive closed-root search of this frame found none. */
+  readonly rememberClosedRootsAbsent: (frameId: string, sessionId?: string) => void;
   /** Remembers the tab's main frame id from a `Page.getFrameTree` reply. */
   readonly rememberMainFrameId: (frameId: string) => void;
   /**
@@ -119,6 +127,7 @@ interface CachedWorldEntry {
   readonly expiresAt: number;
   readonly frameId: string;
   readonly sessionId: string | undefined;
+  closedRootsAbsentUntil: number | undefined;
 }
 
 interface InFlightWorldEntry {
@@ -132,6 +141,9 @@ interface InFlightMainFrameEntry {
   cancelled: boolean;
   promise: Promise<string | undefined>;
 }
+
+/** How long an exhaustive "no closed shadow roots" result stays valid for a frame. */
+const CLOSED_ROOTS_CACHE_TTL_MS = 10_000;
 
 /**
  * Creates a bounded LRU cache of per-frame isolated worlds. Entries expire after
@@ -182,6 +194,25 @@ export const createIsolatedWorldCache = ({
     entries.delete(key);
     entries.set(key, cached);
     return cached.executionContextId;
+  };
+
+  const liveEntry = (
+    frameId: string,
+    sessionId: string | undefined
+  ): CachedWorldEntry | undefined => {
+    const key = keyOf(frameId, sessionId);
+    const cached = entries.get(key);
+
+    if (cached === undefined) {
+      return;
+    }
+
+    if (cached.expiresAt <= now()) {
+      entries.delete(key);
+      return;
+    }
+
+    return cached;
   };
 
   const evictOldest = (): void => {
@@ -284,6 +315,7 @@ export const createIsolatedWorldCache = ({
       if (executionContextId !== null && !entry.cancelled) {
         entries.delete(key);
         entries.set(key, {
+          closedRootsAbsentUntil: undefined,
           executionContextId,
           expiresAt: now() + ttlMs,
           frameId,
@@ -318,6 +350,11 @@ export const createIsolatedWorldCache = ({
   };
 
   return {
+    closedRootsAbsent: (frameId, sessionId) => {
+      const entry = liveEntry(frameId, sessionId);
+
+      return entry?.closedRootsAbsentUntil !== undefined && entry.closedRootsAbsentUntil > now();
+    },
     evict: (frameId, sessionId, executionContextId) => {
       const key = keyOf(frameId, sessionId);
 
@@ -368,6 +405,13 @@ export const createIsolatedWorldCache = ({
     obtainMainFrameId,
     peek,
     peekMainFrameId,
+    rememberClosedRootsAbsent: (frameId, sessionId) => {
+      const entry = liveEntry(frameId, sessionId);
+
+      if (entry !== undefined) {
+        entry.closedRootsAbsentUntil = now() + CLOSED_ROOTS_CACHE_TTL_MS;
+      }
+    },
     rememberMainFrameId,
     resolve: async ({ create, frameId, sessionId }) => {
       const cached = peek(frameId, sessionId);
@@ -679,6 +723,28 @@ export const KEEP_CLOSED_ROOT_FUNCTION = `function () {
   return (${SPEND_SCAN_NODES_FUNCTION})(this);
 }`;
 
+/** Built-in HTML element local names that `attachShadow` accepts, shared by the page probes. */
+const SHADOW_HOSTABLE_LOCAL_NAMES: readonly string[] = [
+  'article',
+  'aside',
+  'blockquote',
+  'body',
+  'div',
+  'footer',
+  'h1',
+  'h2',
+  'h3',
+  'h4',
+  'h5',
+  'h6',
+  'header',
+  'main',
+  'nav',
+  'p',
+  'section',
+  'span',
+];
+
 /**
  * `unproven` in its answer says that closed-root discovery can still change a
  * verdict: a printed name was found in neither the visible nor the hidden part
@@ -857,13 +923,14 @@ export const hiddenTextProbeExpression = (candidates: readonly string[]): string
   var hiddenLabels = new Set();
   var roots = [root];
   var unreadHost = false;
+  var SHADOW_HOSTABLE = new Set(${JSON.stringify(SHADOW_HOSTABLE_LOCAL_NAMES)});
   var LABEL_ATTRIBUTES = ['aria-label', 'alt', 'title', 'placeholder'];
   var visitElement = function (element) {
     var shadow = element.shadowRoot || closedRootOf(element);
     if (shadow) { roots.push(shadow); }
     else {
       var localName = element.localName || '';
-      if (localName.indexOf('-') !== -1 || element.hasAttribute('is')) { unreadHost = true; }
+      if (localName.indexOf('-') !== -1 || element.hasAttribute('is') || SHADOW_HOSTABLE.has(localName)) { unreadHost = true; }
     }
     for (var index = 0; index < LABEL_ATTRIBUTES.length; index += 1) {
       var raw = element.getAttribute(LABEL_ATTRIBUTES[index]);
@@ -936,7 +1003,7 @@ export const hiddenTextProbeExpression = (candidates: readonly string[]): string
   CANDIDATES.forEach(function (candidate) {
     if (candidate !== '' && (seen.has(candidate) || visible.has(candidate))) { proven += 1; }
   });
-  return JSON.stringify({ hidden: HIDDEN, truncated: HIDDEN.length > found, unproven: unreadHost || proven < candidateCount });
+  return JSON.stringify({ hidden: HIDDEN, truncated: HIDDEN.length > found, unproven: !truncated && (unreadHost || proven < candidateCount) });
 })()`;
 
 interface HiddenTextPayload {
@@ -1138,8 +1205,11 @@ interface HiddenNames {
  * shadow roots hide once the probe can read them. The page can change between
  * the two answers, so a name either one found hidden stays hidden. The roots
  * are read only when the first answer left a printed name unproven, because
- * naming them reads the whole document. In a frame too large for that, any
- * name can be one a closed root hides, so all of them count as hidden.
+ * naming them reads the whole document. A frame an earlier read checked within
+ * the cache TTL pays no scan unless a closed root was found there, and the
+ * cache is invalidated with its isolated world when the document changes. In
+ * a frame too large for that, any name can be one a closed root hides, so all
+ * of them count as hidden.
  */
 const hiddenNamesOf = async ({
   candidates,
@@ -1156,10 +1226,10 @@ const hiddenNamesOf = async ({
 }): Promise<HiddenNames> => {
   const hidden = new Set((first?.hidden ?? []).filter(text => text !== ''));
   let unchecked = first?.truncated === true;
-  const contextId =
-    first?.unproven === true ? isolatedWorldCacheOf(session).peek(frameId, sessionId) : undefined;
+  const cache = isolatedWorldCacheOf(session);
+  const contextId = first?.unproven === true ? cache.peek(frameId, sessionId) : undefined;
 
-  if (contextId === undefined) {
+  if (contextId === undefined || cache.closedRootsAbsent(frameId, sessionId)) {
     return { names: hidden, unchecked };
   }
 
@@ -1176,6 +1246,10 @@ const hiddenNamesOf = async ({
 
     if (roots === 'unread') {
       return { names: new Set(candidates), unchecked: true };
+    }
+
+    if (roots === 'none') {
+      cache.rememberClosedRootsAbsent(frameId, sessionId);
     }
 
     if (roots === 'kept') {
@@ -1391,26 +1465,9 @@ export const SENSITIVE_TARGET_PROBE_FUNCTION = `function () {
   return probe('classify', '', this);
 }`;
 
-const SHADOW_HOSTABLE_NODE_NAMES: ReadonlySet<string> = new Set([
-  'ARTICLE',
-  'ASIDE',
-  'BLOCKQUOTE',
-  'BODY',
-  'DIV',
-  'FOOTER',
-  'H1',
-  'H2',
-  'H3',
-  'H4',
-  'H5',
-  'H6',
-  'HEADER',
-  'MAIN',
-  'NAV',
-  'P',
-  'SECTION',
-  'SPAN',
-]);
+const SHADOW_HOSTABLE_NODE_NAMES: ReadonlySet<string> = new Set(
+  SHADOW_HOSTABLE_LOCAL_NAMES.map(name => name.toUpperCase())
+);
 
 /**
  * Reads focus through readable frame documents and shadow roots, classifying

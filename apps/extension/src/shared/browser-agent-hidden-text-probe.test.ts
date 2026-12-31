@@ -3,7 +3,9 @@ import { describe, expect, it, vi } from 'vitest';
 import { JSDOM } from 'jsdom';
 import {
   MAX_HIDDEN_TEXT_NODES,
+  createIsolatedWorldCache,
   hiddenTextProbeExpression,
+  invalidateIsolatedWorldCache,
   readFrameHiddenText,
 } from './browser-agent-probes';
 
@@ -697,6 +699,38 @@ const closedRootSend =
     }
   };
 
+/** Records debugger calls for a page whose document holds no closed shadow roots. */
+const noClosedRootsSend =
+  (page: ProbePage, sends: string[]) =>
+  (method: string, params: Record<string, unknown> = {}) => {
+    sends.push(method);
+
+    switch (method) {
+      case 'DOM.describeNode': {
+        return Promise.resolve({ node: {} });
+      }
+      case 'Page.createIsolatedWorld': {
+        return Promise.resolve({ executionContextId: 9 });
+      }
+      case 'Runtime.evaluate': {
+        return Promise.resolve({
+          result:
+            params['objectGroup'] === undefined
+              ? { value: page.run(String(params['expression'])).answer }
+              : { objectId: 'document-1' },
+        });
+      }
+      default: {
+        return Promise.resolve({});
+      }
+    }
+  };
+
+const closedRootDiscoveryCalls = (sends: readonly string[]): number =>
+  sends.filter(method =>
+    ['DOM.describeNode', 'DOM.resolveNode', 'Runtime.callFunctionOn'].includes(method)
+  ).length;
+
 describe('reading a frame’s hidden text', () => {
   it('hides light text that a closed shadow root shows inside a hidden wrapper', async () => {
     const roots = new WeakMap<Element, ShadowRoot>();
@@ -729,65 +763,120 @@ describe('reading a frame’s hidden text', () => {
     }
   });
 
-  it('reports visible names as proven without closed-root discovery or a second probe', async () => {
+  it('finds hidden text a built-in shadow-hostable element keeps in its closed root', async () => {
+    const roots = new WeakMap<Element, ShadowRoot>();
+    const page = probePage(
+      '<div id="host">Visible</div>',
+      {},
+      {
+        setup: document => {
+          for (const host of document.querySelectorAll('#host')) {
+            const root = host.attachShadow({ mode: 'closed' });
+
+            root.innerHTML = '<p style="display: none">Visible</p>';
+            roots.set(host, root);
+          }
+        },
+      }
+    );
+    const send = closedRootSend(page, () => {
+      vi.stubGlobal('__kiloClosedRoots', roots);
+    });
+
+    try {
+      await expect(readFrameHiddenText({ send }, 'main', ['Visible'])).resolves.toStrictEqual(
+        new Set(['Visible'])
+      );
+    } finally {
+      vi.unstubAllGlobals();
+    }
+  });
+
+  it('skips closed-root discovery when the candidate scan truncated', async () => {
+    const page = probePage(`${'<i>xxxxxxxxxxx</i>'.repeat(MAX_HIDDEN_TEXT_NODES)}<p>Visible</p>`);
+    const sends: string[] = [];
+    const send = noClosedRootsSend(page, sends);
+
+    await expect(readFrameHiddenText({ send }, 'main', ['Absent'])).resolves.toStrictEqual(
+      new Set(['Absent'])
+    );
+    expect(closedRootDiscoveryCalls(sends)).toBe(0);
+    expect(sends.filter(method => method === 'Runtime.evaluate')).toHaveLength(1);
+  });
+
+  it('discovers closed roots once for a frame with none, then reuses the bounded cache entry', async () => {
     const page = probePage('<p>Visible one</p><p>Visible two</p>');
     const sends: string[] = [];
-    const send = (method: string, params: Record<string, unknown> = {}) => {
-      sends.push(method);
-
-      switch (method) {
-        case 'Page.createIsolatedWorld': {
-          return Promise.resolve({ executionContextId: 9 });
-        }
-        case 'Runtime.evaluate': {
-          const result =
-            params['objectGroup'] === undefined
-              ? { value: page.run(String(params['expression'])).answer }
-              : { objectId: 'document-1' };
-
-          return Promise.resolve({ result });
-        }
-        default: {
-          return Promise.resolve({});
-        }
-      }
-    };
+    const send = noClosedRootsSend(page, sends);
+    const probeWorlds = createIsolatedWorldCache();
 
     await expect(
-      readFrameHiddenText({ send }, 'main', ['Visible one', 'Visible two'])
+      readFrameHiddenText({ probeWorlds, send }, 'main', ['Visible one', 'Visible two'])
     ).resolves.toStrictEqual(new Set());
-    expect(
-      sends.filter(method =>
-        ['DOM.describeNode', 'DOM.resolveNode', 'Runtime.callFunctionOn'].includes(method)
-      )
-    ).toStrictEqual([]);
-    expect(sends.filter(method => method === 'Runtime.evaluate')).toHaveLength(1);
+    expect(closedRootDiscoveryCalls(sends)).toBe(1);
+
+    const sendsBeforeSecondRead = sends.length;
+
+    await expect(
+      readFrameHiddenText({ probeWorlds, send }, 'main', ['Visible one', 'Visible two'])
+    ).resolves.toStrictEqual(new Set());
+    expect(closedRootDiscoveryCalls(sends)).toBe(1);
+    expect(sends.slice(sendsBeforeSecondRead)).toStrictEqual(['Runtime.evaluate']);
+  });
+
+  it('rediscovers closed roots after the cache TTL expires', async () => {
+    const page = probePage('<p>Visible one</p>');
+    const sends: string[] = [];
+    const send = noClosedRootsSend(page, sends);
+    let now = 0;
+    const probeWorlds = createIsolatedWorldCache({ now: () => now });
+
+    await expect(
+      readFrameHiddenText({ probeWorlds, send }, 'main', ['Visible one'])
+    ).resolves.toStrictEqual(new Set());
+    now += 10_000;
+    await expect(
+      readFrameHiddenText({ probeWorlds, send }, 'main', ['Visible one'])
+    ).resolves.toStrictEqual(new Set());
+    expect(closedRootDiscoveryCalls(sends)).toBe(2);
+  });
+
+  it('forgets a cached absence when the isolated world is invalidated', async () => {
+    const page = probePage('<p>Visible one</p>');
+    const sends: string[] = [];
+    const send = noClosedRootsSend(page, sends);
+    const probeWorlds = createIsolatedWorldCache();
+
+    await expect(
+      readFrameHiddenText({ probeWorlds, send }, 'main', ['Visible one'])
+    ).resolves.toStrictEqual(new Set());
+    expect(closedRootDiscoveryCalls(sends)).toBe(1);
+
+    invalidateIsolatedWorldCache({ probeWorlds }, 'main');
+
+    await expect(
+      readFrameHiddenText({ probeWorlds, send }, 'main', ['Visible one'])
+    ).resolves.toStrictEqual(new Set());
+    expect(closedRootDiscoveryCalls(sends)).toBe(2);
+    expect(sends.filter(method => method === 'Page.createIsolatedWorld')).toHaveLength(2);
   });
 
   it('keeps closed-root discovery for unread shadow hosts while walking open roots', () => {
     const visiblePage = probePage('<p>Visible one</p><p>Visible two</p>');
-    const unprovenOf = (page: ProbePage, candidates: readonly string[]): boolean => {
-      const answer: unknown = JSON.parse(page.run(hiddenTextProbeExpression(candidates)).answer);
+    const unprovenOf = (page: ProbePage, candidates: readonly string[]): boolean =>
+      (JSON.parse(page.run(hiddenTextProbeExpression(candidates)).answer) as { unproven?: boolean })
+        .unproven === true;
 
-      return typeof answer === 'object' && answer !== null && 'unproven' in answer
-        ? answer.unproven === true
-        : false;
-    };
-
-    expect(unprovenOf(visiblePage, ['Visible one', 'Visible two'])).toBe(false);
+    // Built-in shadow-hostable elements may host a closed root too.
+    expect(unprovenOf(visiblePage, ['Visible one', 'Visible two'])).toBe(true);
     expect(unprovenOf(visiblePage, ['Visible one', 'Absent'])).toBe(true);
 
-    const openHostPage = probePage(
-      '<p>Visible</p><x-open></x-open>',
-      {},
-      {
-        setup: document => {
-          attachShadows(document, { 'x-open': '<p>Inside</p>' });
-        },
-      }
+    const truncatedPage = probePage(
+      `${'<i>xxxxxxxxxxx</i>'.repeat(MAX_HIDDEN_TEXT_NODES)}<span>Visible</span>`
     );
 
-    expect(unprovenOf(openHostPage, ['Visible', 'Inside'])).toBe(false);
+    // Truncation already counts every unresolved candidate as hidden, so closed roots add nothing.
+    expect(unprovenOf(truncatedPage, ['Absent'])).toBe(false);
 
     const unreadHostPage = probePage('<x-card>Visible</x-card>');
     const customizedHostPage = probePage('<button is="x-button">Visible</button>');

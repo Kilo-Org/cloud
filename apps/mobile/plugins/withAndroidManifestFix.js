@@ -11,6 +11,58 @@ const BACKUP_RULES_RES = '@xml/kilo_backup_rules';
 const DATA_EXTRACTION_RULES_RES = '@xml/kilo_data_extraction_rules';
 
 /**
+ * Shared preferences excluded from every Android backup and transfer mode.
+ * Each entry excludes both the file and the `.bak` copy Android writes during
+ * an interrupted write.
+ */
+const EXCLUDED_SHARED_PREFS = [
+  'SecureStore',
+  'home-widget-refresh',
+  'kilo-system-search',
+  'appsflyer-data',
+  'appsflyer-purchase-data',
+];
+
+function renderExcludedSharedPrefs(indent) {
+  return EXCLUDED_SHARED_PREFS.map(
+    name =>
+      `${indent}<exclude domain="sharedpref" path="${name}.xml"/>\n` +
+      `${indent}<exclude domain="sharedpref" path="${name}.xml.bak"/>`
+  ).join('\n');
+}
+
+function renderBackupRulesXml() {
+  return [
+    '<?xml version="1.0" encoding="utf-8"?>',
+    '<!-- Auto Backup configuration for Android 11 (API 30) and lower. -->',
+    '<full-backup-content>',
+    '  <include domain="sharedpref" path="."/>',
+    renderExcludedSharedPrefs('  '),
+    '</full-backup-content>',
+    '',
+  ].join('\n');
+}
+
+function renderDataExtractionRulesXml() {
+  const section = mode =>
+    [
+      `  <${mode}>`,
+      '    <include domain="sharedpref" path="."/>',
+      renderExcludedSharedPrefs('    '),
+      `  </${mode}>`,
+    ].join('\n');
+  return [
+    '<?xml version="1.0" encoding="utf-8"?>',
+    '<!-- Auto Backup configuration for Android 12 (API 31) and higher. -->',
+    '<data-extraction-rules>',
+    section('cloud-backup'),
+    section('device-transfer'),
+    '</data-extraction-rules>',
+    '',
+  ].join('\n');
+}
+
+/**
  * Unused raw resource the release artifact inspector expects resource shrinking
  * to strip.
  *
@@ -86,8 +138,8 @@ function withAndroidManifestFix(config) {
 }
 
 /**
- * Copies the union backup XML files, native alert title override, and an unused
- * raw resource into the generated Android res directory.
+ * Generates the union backup XML files, native alert title override, and an
+ * unused raw resource in the generated Android res directory.
  *
  * The raw resource is never referenced by the app. Release builds enable
  * resource shrinking, which strips it from the AAB; the inspector asserts its
@@ -103,13 +155,10 @@ function withAndroidResources(config) {
       fs.mkdirSync(xmlDir, { recursive: true });
       fs.mkdirSync(rawDir, { recursive: true });
 
-      fs.copyFileSync(
-        path.join(__dirname, 'backup', 'kilo_backup_rules.xml'),
-        path.join(xmlDir, 'kilo_backup_rules.xml')
-      );
-      fs.copyFileSync(
-        path.join(__dirname, 'backup', 'kilo_data_extraction_rules.xml'),
-        path.join(xmlDir, 'kilo_data_extraction_rules.xml')
+      fs.writeFileSync(path.join(xmlDir, 'kilo_backup_rules.xml'), renderBackupRulesXml());
+      fs.writeFileSync(
+        path.join(xmlDir, 'kilo_data_extraction_rules.xml'),
+        renderDataExtractionRulesXml()
       );
       fs.writeFileSync(path.join(rawDir, SHRINK_SENTINEL_NAME), 'resource shrink sentinel');
       writeAlertTitleLayout(resDir);

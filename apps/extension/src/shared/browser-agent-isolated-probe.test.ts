@@ -219,6 +219,37 @@ describe('what a page can hide from the isolated probe', () => {
 
     expect(answer).toStrictEqual({ hidden: ['Slotted text', 'Slotted child'] });
   });
+
+  it('resolves closed-shadow parents only for matching text nodes', () => {
+    const fillerCount = 200;
+    let reads = 0;
+    const roots = new Map<Node, ShadowRoot>();
+    const filler = '<span>ordinary page text</span>'.repeat(fillerCount);
+    const answer = runInPage(`<x-card>${filler}</x-card>`, 'hidden-text', {
+      chrome: {
+        dom: {
+          openOrClosedShadowRoot: (node: Node) => {
+            reads += 1;
+            return roots.get(node)!;
+          },
+        },
+      },
+      selector: JSON.stringify(['Ghost text']),
+      setup: window => {
+        const host = window.document.querySelector<HTMLElement>('x-card')!;
+        const root = host.attachShadow({ mode: 'closed' });
+        root.innerHTML = '<p style="opacity: 0">Ghost text</p>';
+        roots.set(host, root);
+        const rect = { height: 20, left: 10, top: 10, width: 100 };
+        window.Element.prototype.getClientRects = () =>
+          [rect] as unknown as ReturnType<Element['getClientRects']>;
+      },
+    });
+
+    expect(answer).toStrictEqual({ hidden: ['Ghost text'] });
+    // One read per visited element, not one per non-matching text node.
+    expect(reads).toBeLessThanOrEqual(fillerCount + 20);
+  });
 });
 
 describe('isolated agent probe in the page', () => {

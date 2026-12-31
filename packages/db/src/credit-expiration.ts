@@ -5,8 +5,8 @@ import {
   organizations,
 } from './schema';
 import type { WorkerDb } from './client';
-import { and, eq, gt, inArray, isNotNull, isNull, notExists, sql, type SQL } from 'drizzle-orm';
-import { alias } from 'drizzle-orm/pg-core';
+import { and, eq, gt, inArray, isNotNull, isNull, notExists, or, sql, type SQL } from 'drizzle-orm';
+import { alias, type AnyPgColumn } from 'drizzle-orm/pg-core';
 
 /**
  * The columns the expiration computation reads, declared once. The loader
@@ -541,13 +541,32 @@ export function computeExpiration(
 }
 export type CreditOwner = { type: 'user' | 'organization'; id: string };
 
-export function creditOwnerCondition(owner: CreditOwner) {
-  return owner.type === 'organization'
-    ? eq(creditTransactionsTable.organization_id, owner.id)
-    : and(
-        eq(creditTransactionsTable.kilo_user_id, owner.id),
-        isNull(creditTransactionsTable.organization_id)
-      );
+type OwnerColumns = { organization_id: AnyPgColumn; kilo_user_id: AnyPgColumn };
+type CreditOwnerRow = Pick<CreditTransaction, 'organization_id' | 'kilo_user_id'>;
+
+export function creditOwnerOf(row: CreditOwnerRow): CreditOwner {
+  return row.organization_id !== null
+    ? { type: 'organization', id: row.organization_id }
+    : { type: 'user', id: row.kilo_user_id };
+}
+
+export function creditOwnerCondition(
+  owner: CreditOwner | OwnerColumns,
+  target: OwnerColumns = creditTransactionsTable
+) {
+  if ('type' in owner) {
+    return owner.type === 'organization'
+      ? eq(target.organization_id, owner.id)
+      : and(eq(target.kilo_user_id, owner.id), isNull(target.organization_id));
+  }
+  return or(
+    and(isNotNull(target.organization_id), eq(owner.organization_id, target.organization_id)),
+    and(
+      isNull(target.organization_id),
+      isNull(owner.organization_id),
+      eq(owner.kilo_user_id, target.kilo_user_id)
+    )
+  );
 }
 export type CreditExpirationOwnerState = OrganizationForExpiration;
 

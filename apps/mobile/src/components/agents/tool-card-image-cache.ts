@@ -1,4 +1,5 @@
 /* eslint-disable max-lines -- cache state, filename derivation, queued probe draining, legacy-file validation, and reset fencing share one module so generation checks stay in one place */
+/* eslint-disable no-bitwise, unicorn/prefer-code-point -- the attachment filename suffix is a stable 32-bit digest over UTF-16 code units */
 import { Directory, File, Paths } from 'expo-file-system';
 import { useCallback, useSyncExternalStore } from 'react';
 
@@ -7,6 +8,7 @@ import { getSafeCacheFilename } from '@/lib/share-remote-file';
 import { truncateUtf8, utf8ByteLength } from '@/lib/utf8-utils';
 
 import { createPartSubscriptions } from './part-subscriptions';
+import { getToolAttachmentCacheKey, type ToolAttachmentIdentity } from './tool-card-attachments';
 
 const CACHE_DIR_NAME = 'tool-card-images';
 
@@ -17,16 +19,16 @@ const MAX_CACHE_BYTES = 200 * 1024 * 1024;
 export const MAX_CACHED_ATTACHMENTS = 300;
 
 /**
- * Single per-part lifecycle entry: `pending` while writing, `ready` once a
- * file is published (URI, dedupe mark, and LRU position derive from it), or
+ * Single per-attachment lifecycle entry: `pending` while writing, `ready` once
+ * a file is published (URI, dedupe mark, and LRU position derive from it), or
  * `failed` until a reset. Iteration order is least-recently-used first.
  */
-type PartState =
+type AttachmentState =
   | { status: 'pending' }
   | { status: 'ready'; file: File; bytes: number }
   | { status: 'failed' };
 
-const partStates = new Map<string, PartState>();
+const attachmentStates = new Map<string, AttachmentState>();
 const subscriptions = createPartSubscriptions();
 /** Bumped by every reset; a write that started before a reset mutates nothing
  *  into the next generation — no URI, no pending or dedupe marks, no failure
@@ -45,6 +47,7 @@ const PROBE_BATCH_SIZE = 8;
 const LEFTOVER_SCAN_CHUNK_SIZE = 64;
 
 type ProbeJob = {
+  cacheKey: string;
   partId: string;
   mime: string;
   filename?: string;
@@ -128,27 +131,28 @@ function drainProbeQueue(): void {
 }
 
 /**
- * The external-store snapshot of one part, encoded as a string so React can
- * compare two reads by value: `''` when nothing is cached, `'pending'` while a
- * write is in flight, and `'u:<uri>'` once a URI is recorded. It carries every
- * value the cards render, so a subscriber re-renders on a landed URI and on a
- * pending write turning into a failure, and is never woken by another part.
+ * The external-store snapshot of one attachment, encoded as a string so React
+ * can compare two reads by value: `''` when nothing is cached, `'pending'`
+ * while a write is in flight, and `'u:<uri>'` once a URI is recorded. It
+ * carries every value the cards render, so a subscriber re-renders on a landed
+ * URI and on a pending write turning into a failure, and is never woken by
+ * another attachment.
  */
 const SNAPSHOT_NONE = '';
 const SNAPSHOT_PENDING = 'pending';
 const SNAPSHOT_URI_PREFIX = 'u:';
 
-function snapshotForPart(partId: string): string {
-  const state = partStates.get(partId);
+function snapshotForAttachment(cacheKey: string): string {
+  const state = attachmentStates.get(cacheKey);
   if (state?.status === 'ready') {
     return `${SNAPSHOT_URI_PREFIX}${state.file.uri}`;
   }
   return state?.status === 'pending' ? SNAPSHOT_PENDING : SNAPSHOT_NONE;
 }
 
-/** Wake the subscribers of one part whose state changed. */
-function emitChange(partId: string): void {
-  subscriptions.notify(partId);
+/** Wake the subscribers of one attachment whose state changed. */
+function emitChange(cacheKey: string): void {
+  subscriptions.notify(cacheKey);
 }
 
 async function ensureCacheDirectory(generation: number): Promise<Directory> {
@@ -231,12 +235,12 @@ async function dropOversizedLeftovers(directory: Directory, generation: number):
 }
 
 /** Record one ready file and evict least-recently-used ones past the caps. */
-function recordCachedFile(partId: string, file: File, bytes: number): void {
-  partStates.delete(partId);
-  partStates.set(partId, { status: 'ready', file, bytes });
+function recordCachedFile(cacheKey: string, file: File, bytes: number): void {
+  attachmentStates.delete(cacheKey);
+  attachmentStates.set(cacheKey, { status: 'ready', file, bytes });
   let readyCount = 0;
   let readyBytes = 0;
-  for (const state of partStates.values()) {
+  for (const state of attachmentStates.values()) {
     if (state.status === 'ready') {
       readyCount += 1;
       readyBytes += state.bytes;
@@ -246,29 +250,29 @@ function recordCachedFile(partId: string, file: File, bytes: number): void {
     return;
   }
   const evicted: string[] = [];
-  for (const [oldId, old] of partStates) {
+  for (const [oldKey, old] of attachmentStates) {
     if (readyCount <= MAX_CACHED_ATTACHMENTS && readyBytes <= MAX_CACHE_BYTES) {
       break;
     }
     if (old.status === 'ready') {
-      partStates.delete(oldId);
+      attachmentStates.delete(oldKey);
       readyCount -= 1;
       readyBytes -= old.bytes;
       bestEffortDelete(old.file);
-      evicted.push(oldId);
+      evicted.push(oldKey);
     }
   }
-  for (const oldId of evicted) {
-    emitChange(oldId);
+  for (const oldKey of evicted) {
+    emitChange(oldKey);
   }
 }
 
-/** Move a part a card just mounted for to the recently used end. */
-function touchCachedFile(partId: string): void {
-  const state = partStates.get(partId);
+/** Move an attachment a card just mounted for to the recently used end. */
+function touchCachedFile(cacheKey: string): void {
+  const state = attachmentStates.get(cacheKey);
   if (state?.status === 'ready') {
-    partStates.delete(partId);
-    partStates.set(partId, state);
+    attachmentStates.delete(cacheKey);
+    attachmentStates.set(cacheKey, state);
   }
 }
 
@@ -301,12 +305,24 @@ export function extensionForImageMime(mime: string): string {
  *  filenames can be restored to legacy `<partId>.<extension>` naming. */
 const DOT_MARKER = '_DOT_';
 
+/** Stable short suffix so distinct attachment identities get distinct files. */
+function attachmentFilenameSuffix(mime: string, filename?: string): string {
+  const input = `${mime}\u0000${filename ?? ''}`;
+  let hash = 2166136261;
+  for (let index = 0; index < input.length; index += 1) {
+    hash ^= input.charCodeAt(index);
+    hash = Math.imul(hash, 16777619);
+  }
+  return (hash >>> 0).toString(36).padStart(7, '0');
+}
+
 function cacheFilenameForAttachment(partId: string, mime: string, filename?: string): string {
+  const id = `${partId}-${attachmentFilenameSuffix(mime, filename)}`;
   if (filename) {
-    return getSafeCacheFilename({ id: partId, filename });
+    return getSafeCacheFilename({ id, filename });
   }
   const safe = getSafeCacheFilename({
-    id: partId,
+    id,
     filename: `${DOT_MARKER}${extensionForMime(mime)}`,
   });
   const pattern = DOT_MARKER.replaceAll(/[.*+?^${}()|[\]\\]/g, String.raw`\$&`);
@@ -364,10 +380,14 @@ function tempFilenameFor(finalName: string): string {
  * withdrawing, so no leftover `<final>.tmp-<n>` file outlives a reset. The URI
  * is recorded when the move resolves.
  *
- * When `filename` is provided (non-image attachments), the cache filename is
- * derived via `getSafeCacheFilename`. When absent (images), the legacy
- * `partId.extensionForImageMime(mime)` naming is used. The partId→uri map and
- * first-wins dedupe are unchanged.
+ * Each attachment identity (part id + MIME + filename) owns its own cache
+ * entry, pending mark, failure latch, file name, and subscribers, so distinct
+ * attachments on one tool part never overwrite or block each other. Repeated
+ * passes for the same attachment are deduplicated while any entry exists.
+ *
+ * The cache filename is derived via `getSafeCacheFilename` with an
+ * identity-derived suffix: non-image attachments keep their filename and
+ * filename-less images keep the `<partId>-<suffix>.<extension>` shape.
  *
  * An attachment past {@link MAX_ATTACHMENT_BYTES} is never written, and the
  * least recently used files go once the cache passes its own caps, so a session
@@ -377,8 +397,10 @@ export function cacheToolAttachment(
   partId: string,
   { mime, dataUrl, filename }: Readonly<{ mime: string; dataUrl: string; filename?: string }>
 ): void {
-  // Any entry (pending, ready, or failed) locks the part id out until a reset.
-  if (partStates.has(partId)) {
+  const cacheKey = getToolAttachmentCacheKey(partId, { mime, filename });
+  // Any entry (pending, ready, or failed) locks this attachment identity out
+  // until a reset.
+  if (attachmentStates.has(cacheKey)) {
     return;
   }
 
@@ -392,17 +414,25 @@ export function cacheToolAttachment(
   }
 
   // Mark synchronously so a live-stream pass and a history-replay pass cannot
-  // double-write the same part.
+  // double-write the same attachment.
   const generation = cacheGeneration;
-  partStates.set(partId, { status: 'pending' });
-  emitChange(partId);
-  probeQueue.push({ partId, mime, filename, payload, expectedBytes, generation });
+  attachmentStates.set(cacheKey, { status: 'pending' });
+  emitChange(cacheKey);
+  probeQueue.push({
+    cacheKey,
+    partId,
+    mime,
+    filename,
+    payload,
+    expectedBytes,
+    generation,
+  });
   scheduleProbeDrain();
 }
 
 /** Start the filesystem probe for one queued attachment on a yields-bounded turn. */
 function startAttachmentProbe(job: ProbeJob): void {
-  const { partId, mime, filename, payload, expectedBytes, generation } = job;
+  const { cacheKey, partId, mime, filename, payload, expectedBytes, generation } = job;
   void (async () => {
     if (generation !== cacheGeneration) {
       return;
@@ -439,8 +469,8 @@ function startAttachmentProbe(job: ProbeJob): void {
         return;
       }
       // A ready entry carries the dedupe mark, the file, and its URI.
-      recordCachedFile(partId, file, expectedBytes);
-      emitChange(partId);
+      recordCachedFile(cacheKey, file, expectedBytes);
+      emitChange(cacheKey);
     } catch {
       // A failed attempt latches the part id: the next pass performs no
       // file-system work for it until a reset clears the latch. The temp
@@ -462,8 +492,8 @@ function startAttachmentProbe(job: ProbeJob): void {
       // handle. `create` is called with `idempotent: true`, so recreating the
       // directory on the next attempt costs nothing.
       cacheDirectory = undefined;
-      partStates.set(partId, { status: 'failed' });
-      emitChange(partId);
+      attachmentStates.set(cacheKey, { status: 'failed' });
+      emitChange(cacheKey);
     }
   })();
 }
@@ -480,44 +510,56 @@ function bestEffortDelete(file: File): void {
 }
 
 /** Synchronous lookup used by the hook and by tests. */
-export function getToolCardImageUri(partId: string): string | undefined {
-  const state = partStates.get(partId);
+export function getToolCardImageUri(
+  partId: string,
+  identity: ToolAttachmentIdentity
+): string | undefined {
+  const state = attachmentStates.get(getToolAttachmentCacheKey(partId, identity));
   return state?.status === 'ready' ? state.file.uri : undefined;
 }
 
-/** True while the part's body is being written and no URI is recorded yet. */
-export function isToolCardImagePending(partId: string): boolean {
-  return partStates.get(partId)?.status === 'pending';
+/** True while the attachment's body is being written and no URI is recorded yet. */
+export function isToolCardImagePending(partId: string, identity: ToolAttachmentIdentity): boolean {
+  return attachmentStates.get(getToolAttachmentCacheKey(partId, identity))?.status === 'pending';
 }
 
 /**
- * Reactive lookup of a cached tool-card image URI.
+ * Reactive lookup of a cached tool-card attachment URI.
  * Returns `undefined` until a successful write (or a pre-existing file) is
- * recorded for `partId`. Each hook subscribes to its own part, so a change to
- * one attachment's state re-renders only the cards mounted for that part.
+ * recorded for the attachment identity. Each hook subscribes to its own
+ * attachment, so a change to one attachment's state re-renders only the cards
+ * mounted for that attachment.
  *
  * The snapshot is the URI itself, never a counter that a reader turns into a
  * map lookup afterwards: the app compiles this module with the React Compiler,
- * which caches a `partStates.get(partId)` expression inside the hook on
- * `partId` alone. It does not know that expression depends on the external
+ * which caches an `attachmentStates.get(cacheKey)` expression inside the hook on
+ * `cacheKey` alone. It does not know that expression depends on the external
  * store, so a read beside the subscription returns the value from the first
  * render forever and a card mounted before its write lands never shows the
  * image.
  */
-export function useToolCardImageUri(partId: string, enabled = true): string | undefined {
+export function useToolCardImageUri(
+  partId: string | undefined,
+  identity: ToolAttachmentIdentity | undefined,
+  enabled = true
+): string | undefined {
+  const cacheKey =
+    partId !== undefined && identity !== undefined
+      ? getToolAttachmentCacheKey(partId, identity)
+      : undefined;
   const subscribe = useCallback(
     (listener: () => void) => {
-      if (!enabled) {
+      if (!enabled || cacheKey === undefined) {
         return () => undefined;
       }
-      touchCachedFile(partId);
-      return subscriptions.subscribe(partId, listener);
+      touchCachedFile(cacheKey);
+      return subscriptions.subscribe(cacheKey, listener);
     },
-    [partId, enabled]
+    [cacheKey, enabled]
   );
   const getSnapshot = useCallback(
-    () => (enabled ? snapshotForPart(partId) : SNAPSHOT_NONE),
-    [partId, enabled]
+    () => (enabled && cacheKey !== undefined ? snapshotForAttachment(cacheKey) : SNAPSHOT_NONE),
+    [cacheKey, enabled]
   );
   const snapshot = useSyncExternalStore(subscribe, getSnapshot, getSnapshot);
   return snapshot.startsWith(SNAPSHOT_URI_PREFIX)
@@ -550,7 +592,7 @@ export function clearToolCardImageCache(): void {
   probeQueue.length = 0;
   // `tempWriteCounter` stays process-monotonic: temp names are unique per
   // attempt, so a leftover temp can never collide with a later one.
-  partStates.clear();
+  attachmentStates.clear();
   cacheDirectory = undefined;
   directoryPromise = undefined;
   leftoversChecked = false;
@@ -565,7 +607,7 @@ export function __resetToolCardImageCacheForTests(): void {
     drainTimer = undefined;
   }
   probeQueue.length = 0;
-  partStates.clear();
+  attachmentStates.clear();
   cacheDirectory = undefined;
   directoryPromise = undefined;
   leftoversChecked = false;

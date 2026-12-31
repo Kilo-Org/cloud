@@ -1,4 +1,4 @@
-import { type ToolPart } from '@kilocode/cloud-agent-sdk';
+import { type FilePart, type ToolPart } from '@kilocode/cloud-agent-sdk';
 import { AlertCircle, ImageOff } from '@/components/ui/icons';
 import { useState } from 'react';
 import { Pressable, View } from 'react-native';
@@ -11,6 +11,7 @@ import { Text } from '@/components/ui/text';
 import { useThemeColors } from '@/lib/hooks/use-theme-colors';
 
 import {
+  getToolAttachmentCacheKey,
   getToolImageAttachments,
   IMAGE_PREVIEW_FALLBACK_ASPECT_RATIO,
   resolveImagePreviewAspectRatio,
@@ -44,14 +45,15 @@ type ToolCardImageAttachmentsProps = {
 
 function ToolCardImageAttachment({
   part,
+  attachment,
   label,
   imageFailed,
   onImageError,
-}: Readonly<ToolCardImageAttachmentsProps & { label: string }>) {
+}: Readonly<ToolCardImageAttachmentsProps & { attachment: FilePart; label: string }>) {
   const { t } = useTranslation();
   const untrusted = useIsUntrustedTranscript();
-  const uri = useToolCardImageUri(part.id, !untrusted);
-  const pending = !untrusted && isToolCardImagePending(part.id);
+  const uri = useToolCardImageUri(part.id, attachment, !untrusted);
+  const pending = !untrusted && isToolCardImagePending(part.id, attachment);
   const [aspectRatio, setAspectRatio] = useState<number | undefined>(undefined);
   const [failedUri, setFailedUri] = useState<string | undefined>(undefined);
   const failed = imageFailed ?? failedUri === uri;
@@ -136,19 +138,22 @@ export function ToolCardImageAttachments({
     return null;
   }
 
-  // Render only the first image attachment: the cache stores one image per
-  // part id (first attachment wins, see tool-card-image-cache.ts). Later
-  // entries would show the same cached bytes instead of their own content.
-  // Prefer the first attachment's filename; fall back to tool input filePath.
-  const attachmentFilename = attachments[0]?.filename;
+  // Render only the first image attachment per card. Each attachment has its
+  // own cache entry, and this card looks up the specific attachment it shows.
+  const first = attachments[0];
+  if (!first) {
+    return null;
+  }
+  const attachmentFilename = first.filename;
   const filePath = toolInputFields(part).filePath ?? '';
   const label = attachmentFilename ?? getFilename(filePath === '' ? part.tool : filePath);
 
   return (
     <View className="gap-2">
       <ToolCardImageAttachment
-        key={part.id}
+        key={getToolAttachmentCacheKey(part.id, first)}
         part={part}
+        attachment={first}
         label={label}
         imageFailed={imageFailed}
         onImageError={onImageError}

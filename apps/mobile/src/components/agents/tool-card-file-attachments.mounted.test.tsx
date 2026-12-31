@@ -150,12 +150,21 @@ async function flushMicrotasks(): Promise<void> {
 }
 
 async function flushCacheWrites(): Promise<void> {
-  await new Promise<void>(resolve => {
-    setTimeout(() => {
-      resolve();
-    }, 0);
-  });
-  await flushMicrotasks();
+  // Each queued probe waits for directory preparation and resumes on a later
+  // timer turn, so allow several turns for a multi-attachment part to settle.
+  const settle = async (turns: number): Promise<void> => {
+    if (turns <= 0) {
+      return;
+    }
+    await new Promise<void>(resolve => {
+      setTimeout(() => {
+        resolve();
+      }, 0);
+    });
+    await flushMicrotasks();
+    await settle(turns - 1);
+  };
+  await settle(8);
 }
 
 async function seedFileCache(): Promise<void> {
@@ -252,10 +261,45 @@ describe('ToolCardFileAttachments mounted', () => {
 
     expect(shareLocalFile).toHaveBeenCalledTimes(1);
     expect(shareLocalFile).toHaveBeenCalledWith(
-      'file:///cache/tool-card-images/part-1-report.pdf',
+      'file:///cache/tool-card-images/part-1-1ejkh3y-report.pdf',
       {
         mimeType: 'application/pdf',
       }
+    );
+
+    await unmount(renderer);
+  });
+
+  it('renders the file attachment independently of an image attachment on the same part', async () => {
+    await act(async () => {
+      cacheToolAttachment('part-1', {
+        mime: 'image/png',
+        dataUrl: 'data:image/png;base64,QUJD',
+        filename: 'screenshot.png',
+      });
+      cacheToolAttachment('part-1', {
+        mime: 'application/pdf',
+        dataUrl: 'data:application/pdf;base64,QUJD',
+        filename: 'report.pdf',
+      });
+      await flushCacheWrites();
+    });
+    const image = {
+      ...makeAttachment('att-image', 'image/png', ''),
+      filename: 'screenshot.png',
+    };
+    const renderer = await mount(makeToolPart('send_file', [image, reportPdf]));
+    const root = renderer.root;
+
+    expect(texts(root)).toContain('report.pdf');
+    expect(texts(root)).not.toContain('File unavailable in this session.');
+    expect(shareButtons(root)).toHaveLength(1);
+
+    await pressShare(root);
+
+    expect(shareLocalFile).toHaveBeenCalledWith(
+      'file:///cache/tool-card-images/part-1-1ejkh3y-report.pdf',
+      { mimeType: 'application/pdf' }
     );
 
     await unmount(renderer);

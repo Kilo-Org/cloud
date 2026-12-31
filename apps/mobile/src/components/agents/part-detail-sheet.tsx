@@ -26,6 +26,7 @@ import {
 import { isPartStreaming, isReasoningPart, isToolPart } from './part-types';
 import { usePartDetailSheetModels } from './part-detail-sheet-models';
 import { useToolCardImageUri } from './tool-card-image-cache';
+import { getToolImageAttachments } from './tool-card-attachments';
 import { ToolDetailNotice, ToolPartDetailBoundary } from './tool-part-detail-boundary';
 import { ToolPartDetailBody } from './tool-part-detail-body';
 import { useIsUntrustedTranscript } from './untrusted-transcript-context';
@@ -242,7 +243,8 @@ function PartDetailSheetBody({
 }>) {
   const { toolPart, resultModel, readDisplay, todoModel, patchModel } =
     usePartDetailSheetModels(part);
-  const attachmentUri = useToolCardImageUri(part.id, !untrusted);
+  const imageAttachment = isToolPart(part) ? getToolImageAttachments(part)[0] : undefined;
+  const attachmentUri = useToolCardImageUri(part.id, imageAttachment, !untrusted);
   const imageFailed =
     failedImage !== null && failedImage.partId === part.id && failedImage.uri === attachmentUri;
   const centered =

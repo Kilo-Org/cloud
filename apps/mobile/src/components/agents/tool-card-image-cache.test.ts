@@ -84,6 +84,8 @@ vi.mock('@/lib/share-remote-file', () => ({
     `${id}-${filename.replaceAll(/[^a-zA-Z0-9._-]/g, '_')}`,
 }));
 
+const PNG = { mime: 'image/png' } as const;
+
 beforeEach(() => {
   vi.clearAllMocks();
   fileInstances.length = 0;
@@ -236,7 +238,9 @@ describe('cacheToolAttachment image naming and safety', () => {
 
     expect(expoFileSystemMock.Directory).not.toHaveBeenCalled();
     await vi.waitFor(() => {
-      expect(getToolCardImageUri('part-1')).toBe('file:///cache/tool-card-images/part-1.png');
+      expect(getToolCardImageUri('part-1', PNG)).toBe(
+        'file:///cache/tool-card-images/part-1-0p85lji.png'
+      );
     });
     expect(expoFileSystemMock.Directory).toHaveBeenCalledWith('file:///cache', 'tool-card-images');
     expect(expoFileSystemMock.directoryCreate).toHaveBeenCalledWith({
@@ -244,15 +248,15 @@ describe('cacheToolAttachment image naming and safety', () => {
       intermediates: true,
     });
     expect(expoFileSystemMock.File).toHaveBeenCalled();
-    const file = tempInstanceFor('part-1.png');
-    expect(file?.filename).toMatch(/^part-1\.png\.tmp-\d+$/);
+    const file = tempInstanceFor('part-1-0p85lji.png');
+    expect(file?.filename).toMatch(/^part-1-0p85lji\.png\.tmp-\d+$/);
     expect(file?.written).toEqual({ content: 'QUJD', encoding: 'base64' });
   });
 
   it('derives jpg for image/jpeg', async () => {
     cacheToolAttachment('part-jpg', { mime: 'image/jpeg', dataUrl: 'data:image/jpeg;base64,AAA' });
     await vi.waitFor(() => {
-      expect(fileInstances[0]?.filename).toBe('part-jpg.jpg');
+      expect(fileInstances[0]?.filename).toBe('part-jpg-0ustf8n.jpg');
     });
   });
 
@@ -261,10 +265,12 @@ describe('cacheToolAttachment image naming and safety', () => {
     cacheToolAttachment('part-1', { mime: 'image/png', dataUrl: 'data:image/png;base64,BBB' });
 
     await vi.waitFor(() => {
-      expect(getToolCardImageUri('part-1')).toBe('file:///cache/tool-card-images/part-1.png');
+      expect(getToolCardImageUri('part-1', PNG)).toBe(
+        'file:///cache/tool-card-images/part-1-0p85lji.png'
+      );
     });
     expect(finalInstances()).toHaveLength(1);
-    expect(tempInstanceFor('part-1.png')?.written).toEqual({
+    expect(tempInstanceFor('part-1-0p85lji.png')?.written).toEqual({
       content: 'AAA',
       encoding: 'base64',
     });
@@ -295,8 +301,8 @@ describe('cacheToolAttachment image naming and safety', () => {
     cacheToolAttachment('part-exists', { mime: 'image/png', dataUrl: 'data:image/png;base64,AAA' });
 
     await vi.waitFor(() => {
-      expect(getToolCardImageUri('part-exists')).toBe(
-        'file:///cache/tool-card-images/part-exists.png'
+      expect(getToolCardImageUri('part-exists', PNG)).toBe(
+        'file:///cache/tool-card-images/part-exists-0p85lji.png'
       );
     });
     expect(write).not.toHaveBeenCalled();
@@ -314,23 +320,25 @@ describe('cacheToolAttachment image naming and safety', () => {
     }).not.toThrow();
 
     await drainCacheWrites();
-    expect(getToolCardImageUri('part-fail')).toBeUndefined();
-    expect(isToolCardImagePending('part-fail')).toBe(false);
+    expect(getToolCardImageUri('part-fail', PNG)).toBeUndefined();
+    expect(isToolCardImagePending('part-fail', PNG)).toBe(false);
 
     // The failure latches the part: the next pass performs no file-system work
     // at all — no File construction, no retry — until a clear resets the latch.
     cacheToolAttachment('part-fail', { mime: 'image/png', dataUrl: 'data:image/png;base64,AAA' });
     await drainCacheWrites();
     expect(finalInstances()).toHaveLength(1);
-    expect(getToolCardImageUri('part-fail')).toBeUndefined();
+    expect(getToolCardImageUri('part-fail', PNG)).toBeUndefined();
 
     clearToolCardImageCache();
     cacheToolAttachment('part-fail', { mime: 'image/png', dataUrl: 'data:image/png;base64,AAA' });
     await vi.waitFor(() => {
-      expect(getToolCardImageUri('part-fail')).toBe('file:///cache/tool-card-images/part-fail.png');
+      expect(getToolCardImageUri('part-fail', PNG)).toBe(
+        'file:///cache/tool-card-images/part-fail-0p85lji.png'
+      );
     });
     expect(finalInstances()).toHaveLength(2);
-    expect(tempInstanceFor('part-fail.png')?.written).toEqual({
+    expect(tempInstanceFor('part-fail-0p85lji.png')?.written).toEqual({
       content: 'AAA',
       encoding: 'base64',
     });
@@ -341,7 +349,7 @@ describe('cacheToolAttachment image naming and safety', () => {
       cacheToolAttachment('part-x', { mime: 'image/png', dataUrl: 'not-a-data-url' });
     }).not.toThrow();
     expect(fileInstances).toHaveLength(0);
-    expect(getToolCardImageUri('part-x')).toBeUndefined();
+    expect(getToolCardImageUri('part-x', PNG)).toBeUndefined();
   });
 });
 
@@ -354,19 +362,19 @@ describe('cacheToolAttachment', () => {
     });
 
     await vi.waitFor(() => {
-      expect(getToolCardImageUri('part-send')).toBe(
-        'file:///cache/tool-card-images/part-send-report.pdf'
-      );
+      expect(
+        getToolCardImageUri('part-send', { mime: 'application/pdf', filename: 'report.pdf' })
+      ).toBe('file:///cache/tool-card-images/part-send-1ejkh3y-report.pdf');
     });
     expect(expoFileSystemMock.Directory).toHaveBeenCalledWith('file:///cache', 'tool-card-images');
     expect(expoFileSystemMock.directoryCreate).toHaveBeenCalledWith({
       idempotent: true,
       intermediates: true,
     });
-    const file = tempInstanceFor('part-send-report.pdf');
-    // getSafeCacheFilename({ id: 'part-send', filename: 'report.pdf' })
-    //  → 'part-send-report.pdf' (after sanitization)
-    expect(file?.filename).toMatch(/^part-send-report\.pdf\.tmp-\d+$/);
+    const file = tempInstanceFor('part-send-1ejkh3y-report.pdf');
+    // getSafeCacheFilename({ id: 'part-send-1ejkh3y', filename: 'report.pdf' })
+    //  → 'part-send-1ejkh3y-report.pdf' (after sanitization)
+    expect(file?.filename).toMatch(/^part-send-1ejkh3y-report\.pdf\.tmp-\d+$/);
     expect(file?.written).toEqual({ content: 'QUJD', encoding: 'base64' });
   });
 
@@ -374,12 +382,14 @@ describe('cacheToolAttachment', () => {
     cacheToolAttachment('part-img', { mime: 'image/png', dataUrl: 'data:image/png;base64,AAA' });
 
     await vi.waitFor(() => {
-      expect(tempInstanceFor('part-img.png')?.written).toEqual({
+      expect(tempInstanceFor('part-img-0p85lji.png')?.written).toEqual({
         content: 'AAA',
         encoding: 'base64',
       });
     });
-    expect(tempInstanceFor('part-img.png')?.filename).toMatch(/^part-img\.png\.tmp-\d+$/);
+    expect(tempInstanceFor('part-img-0p85lji.png')?.filename).toMatch(
+      /^part-img-0p85lji\.png\.tmp-\d+$/
+    );
   });
 
   it('preserves _DOT_ in the partId, replacing only the appended final -_DOT_ suffix', async () => {
@@ -389,20 +399,20 @@ describe('cacheToolAttachment', () => {
     });
 
     await vi.waitFor(() => {
-      expect(tempInstanceFor('part-_DOT_42.png')?.written).toEqual({
+      expect(tempInstanceFor('part-_DOT_42-0p85lji.png')?.written).toEqual({
         content: 'AAA',
         encoding: 'base64',
       });
     });
-    const file = tempInstanceFor('part-_DOT_42.png');
-    // partId "part-_DOT_42" + filename "_DOT_png" →
-    //   mock getSafeCacheFilename → "part-_DOT_42-_DOT_png"
+    const file = tempInstanceFor('part-_DOT_42-0p85lji.png');
+    // partId "part-_DOT_42" + suffix + filename "_DOT_png" →
+    //   mock getSafeCacheFilename → "part-_DOT_42-0p85lji-_DOT_png"
     //   _DOT_ in partId must survive; only final -_DOT_ before ext is replaced →
-    //   "part-_DOT_42.png"
-    expect(file?.filename).toMatch(/^part-_DOT_42\.png\.tmp-\d+$/);
+    //   "part-_DOT_42-0p85lji.png"
+    expect(file?.filename).toMatch(/^part-_DOT_42-0p85lji\.png\.tmp-\d+$/);
   });
 
-  it('deduplicates same part id across cacheToolAttachment calls', async () => {
+  it('caches distinct filenames on the same part independently', async () => {
     cacheToolAttachment('part-dup', {
       mime: 'image/png',
       dataUrl: 'data:image/png;base64,AAA',
@@ -415,13 +425,20 @@ describe('cacheToolAttachment', () => {
     });
 
     await vi.waitFor(() => {
-      expect(getToolCardImageUri('part-dup')).toBe(
-        'file:///cache/tool-card-images/part-dup-img.png'
+      expect(getToolCardImageUri('part-dup', { mime: 'image/png', filename: 'img.png' })).toBe(
+        'file:///cache/tool-card-images/part-dup-11l1ilk-img.png'
+      );
+      expect(getToolCardImageUri('part-dup', { mime: 'image/png', filename: 'other.png' })).toBe(
+        'file:///cache/tool-card-images/part-dup-0k4px3t-other.png'
       );
     });
-    expect(finalInstances()).toHaveLength(1);
-    expect(tempInstanceFor('part-dup-img.png')?.written).toEqual({
+    expect(finalInstances()).toHaveLength(2);
+    expect(tempInstanceFor('part-dup-11l1ilk-img.png')?.written).toEqual({
       content: 'AAA',
+      encoding: 'base64',
+    });
+    expect(tempInstanceFor('part-dup-0k4px3t-other.png')?.written).toEqual({
+      content: 'BBB',
       encoding: 'base64',
     });
   });
@@ -435,15 +452,15 @@ describe('cacheToolAttachment', () => {
     });
 
     await vi.waitFor(() => {
-      expect(tempInstanceFor('part-xss.vnd._script_alert')?.written).toEqual({
+      expect(tempInstanceFor('part-xss-0cb7ard.vnd._script_alert')?.written).toEqual({
         content: 'AAA',
         encoding: 'base64',
       });
     });
-    const file = tempInstanceFor('part-xss.vnd._script_alert');
-    // getSafeCacheFilename({ id: 'part-xss', filename: 'vnd.<script>alert' })
+    const file = tempInstanceFor('part-xss-0cb7ard.vnd._script_alert');
+    // getSafeCacheFilename({ id: 'part-xss-0cb7ard', filename: 'vnd.<script>alert' })
     // mock sanitizes → 'vnd._script_alert'
-    expect(file?.filename).toMatch(/^part-xss\.vnd\._script_alert\.tmp-\d+$/);
+    expect(file?.filename).toMatch(/^part-xss-0cb7ard\.vnd\._script_alert\.tmp-\d+$/);
   });
 
   it('routes a very long MIME subtype through the safe filename function', async () => {
@@ -461,10 +478,10 @@ describe('cacheToolAttachment', () => {
     // to 255 bytes.  This test verifies the code path routes through the safe
     // function instead of raw concatenation (the temp sibling carries that
     // name plus the `.tmp-<n>` suffix).
-    expect(file?.filename).toMatch(/^part-long\..*\.tmp-\d+$/);
+    expect(file?.filename).toMatch(/^part-long-1ny3dyy\..*\.tmp-\d+$/);
   });
 
-  it('shares the dedupe set across filename and extension-based calls', async () => {
+  it('treats filename and extension-based attachments on one part as distinct identities', async () => {
     cacheToolAttachment('part-shared', {
       mime: 'image/png',
       dataUrl: 'data:image/png;base64,AAA',
@@ -476,12 +493,14 @@ describe('cacheToolAttachment', () => {
     });
 
     await vi.waitFor(() => {
-      expect(getToolCardImageUri('part-shared')).toBe(
-        'file:///cache/tool-card-images/part-shared.png'
+      expect(getToolCardImageUri('part-shared', PNG)).toBe(
+        'file:///cache/tool-card-images/part-shared-0p85lji.png'
+      );
+      expect(getToolCardImageUri('part-shared', { mime: 'image/png', filename: 'name.png' })).toBe(
+        'file:///cache/tool-card-images/part-shared-1f44ffs-name.png'
       );
     });
-    expect(finalInstances()).toHaveLength(1);
-    expect(finalInstances()[0]?.filename).toBe('part-shared.png');
+    expect(finalInstances()).toHaveLength(2);
   });
 });
 
@@ -489,17 +508,21 @@ describe('clearToolCardImageCache', () => {
   it('deletes the cache directory and resets in-memory state', async () => {
     cacheToolAttachment('part-1', { mime: 'image/png', dataUrl: 'data:image/png;base64,AAA' });
     await vi.waitFor(() => {
-      expect(getToolCardImageUri('part-1')).toBe('file:///cache/tool-card-images/part-1.png');
+      expect(getToolCardImageUri('part-1', PNG)).toBe(
+        'file:///cache/tool-card-images/part-1-0p85lji.png'
+      );
     });
 
     clearToolCardImageCache();
 
     expect(expoFileSystemMock.directoryDelete).toHaveBeenCalledTimes(1);
-    expect(getToolCardImageUri('part-1')).toBeUndefined();
+    expect(getToolCardImageUri('part-1', PNG)).toBeUndefined();
     // The dedupe set reset, so the same part id can be cached again.
     cacheToolAttachment('part-1', { mime: 'image/png', dataUrl: 'data:image/png;base64,BBB' });
     await vi.waitFor(() => {
-      expect(getToolCardImageUri('part-1')).toBe('file:///cache/tool-card-images/part-1.png');
+      expect(getToolCardImageUri('part-1', PNG)).toBe(
+        'file:///cache/tool-card-images/part-1-0p85lji.png'
+      );
     });
     expect(finalInstances()).toHaveLength(2);
   });
@@ -532,17 +555,17 @@ describe('cacheToolAttachment probe scheduling', () => {
       dataUrl: 'data:image/png;base64,AAA',
     });
 
-    expect(isToolCardImagePending('part-deferred')).toBe(true);
+    expect(isToolCardImagePending('part-deferred', PNG)).toBe(true);
     expect(expoFileSystemMock.Directory).not.toHaveBeenCalled();
     expect(expoFileSystemMock.directoryCreate).not.toHaveBeenCalled();
     expect(expoFileSystemMock.File).not.toHaveBeenCalled();
 
     await vi.waitFor(() => {
-      expect(getToolCardImageUri('part-deferred')).toBe(
-        'file:///cache/tool-card-images/part-deferred.png'
+      expect(getToolCardImageUri('part-deferred', PNG)).toBe(
+        'file:///cache/tool-card-images/part-deferred-0p85lji.png'
       );
     });
-    expect(isToolCardImagePending('part-deferred')).toBe(false);
+    expect(isToolCardImagePending('part-deferred', PNG)).toBe(false);
   });
 
   it('probes at most eight queued attachments per event-loop turn', async () => {
@@ -563,8 +586,8 @@ describe('cacheToolAttachment probe scheduling', () => {
     await expectBoundedProbeTurns(total);
 
     expect(finalInstances()).toHaveLength(total);
-    expect(getToolCardImageUri(`part-burst-${total - 1}`)).toBe(
-      `file:///cache/tool-card-images/part-burst-${total - 1}.png`
+    expect(getToolCardImageUri(`part-burst-${total - 1}`, PNG)).toBe(
+      `file:///cache/tool-card-images/part-burst-${total - 1}-0p85lji.png`
     );
   });
 
@@ -583,13 +606,13 @@ describe('cacheToolAttachment probe scheduling', () => {
     });
 
     await vi.waitFor(() => {
-      expect(getToolCardImageUri('part-dir-ok')).toBe(
-        'file:///cache/tool-card-images/part-dir-ok.png'
+      expect(getToolCardImageUri('part-dir-ok', PNG)).toBe(
+        'file:///cache/tool-card-images/part-dir-ok-0p85lji.png'
       );
     });
-    expect(getToolCardImageUri('part-dir-fail')).toBeUndefined();
-    expect(isToolCardImagePending('part-dir-fail')).toBe(false);
-    expect(isToolCardImagePending('part-dir-ok')).toBe(false);
+    expect(getToolCardImageUri('part-dir-fail', PNG)).toBeUndefined();
+    expect(isToolCardImagePending('part-dir-fail', PNG)).toBe(false);
+    expect(isToolCardImagePending('part-dir-ok', PNG)).toBe(false);
     expect(expoFileSystemMock.directoryCreate).toHaveBeenCalledTimes(2);
   });
 
@@ -611,8 +634,8 @@ describe('cacheToolAttachment probe scheduling', () => {
     await expectBoundedProbeTurns(total);
 
     expect(finalInstances()).toHaveLength(total);
-    expect(getToolCardImageUri(`part-scan-${total - 1}`)).toBe(
-      `file:///cache/tool-card-images/part-scan-${total - 1}.png`
+    expect(getToolCardImageUri(`part-scan-${total - 1}`, PNG)).toBe(
+      `file:///cache/tool-card-images/part-scan-${total - 1}-0p85lji.png`
     );
   });
 
@@ -629,12 +652,12 @@ describe('cacheToolAttachment probe scheduling', () => {
     });
     await drainCacheWrites();
 
-    expect(getToolCardImageUri('part-fail-one')).toBeUndefined();
-    expect(isToolCardImagePending('part-fail-one')).toBe(false);
-    expect(getToolCardImageUri('part-ok-one')).toBe(
-      'file:///cache/tool-card-images/part-ok-one.png'
+    expect(getToolCardImageUri('part-fail-one', PNG)).toBeUndefined();
+    expect(isToolCardImagePending('part-fail-one', PNG)).toBe(false);
+    expect(getToolCardImageUri('part-ok-one', PNG)).toBe(
+      'file:///cache/tool-card-images/part-ok-one-0p85lji.png'
     );
-    expect(isToolCardImagePending('part-ok-one')).toBe(false);
+    expect(isToolCardImagePending('part-ok-one', PNG)).toBe(false);
 
     cacheToolAttachment('part-fail-one', {
       mime: 'image/png',
@@ -657,8 +680,8 @@ describe('cacheToolAttachment probe scheduling', () => {
 
     expect(expoFileSystemMock.directoryCreate).not.toHaveBeenCalled();
     expect(expoFileSystemMock.File).not.toHaveBeenCalled();
-    expect(getToolCardImageUri('part-stale-0')).toBeUndefined();
-    expect(isToolCardImagePending('part-stale-0')).toBe(false);
+    expect(getToolCardImageUri('part-stale-0', PNG)).toBeUndefined();
+    expect(isToolCardImagePending('part-stale-0', PNG)).toBe(false);
   });
 });
 
@@ -672,13 +695,13 @@ describe('cacheToolAttachment bounds', () => {
     await drainCacheWrites();
 
     expect(fileInstances).toEqual([]);
-    expect(getToolCardImageUri('part-huge')).toBeUndefined();
-    expect(isToolCardImagePending('part-huge')).toBe(false);
+    expect(getToolCardImageUri('part-huge', PNG)).toBeUndefined();
+    expect(isToolCardImagePending('part-huge', PNG)).toBe(false);
 
     // Nothing is remembered about it, so the part is not locked out.
     cacheToolAttachment('part-huge', { mime: 'image/png', dataUrl: 'data:image/png;base64,AAA' });
     await vi.waitFor(() => {
-      expect(getToolCardImageUri('part-huge')).toBeDefined();
+      expect(getToolCardImageUri('part-huge', PNG)).toBeDefined();
     });
   });
 
@@ -694,7 +717,7 @@ describe('cacheToolAttachment bounds', () => {
       dataUrl: 'data:image/png;base64,AAA',
     });
     await vi.waitFor(() => {
-      expect(getToolCardImageUri('part-over-count')).toBeDefined();
+      expect(getToolCardImageUri('part-over-count', PNG)).toBeDefined();
     });
 
     expect(expoFileSystemMock.directoryDelete).toHaveBeenCalledTimes(1);
@@ -715,7 +738,7 @@ describe('cacheToolAttachment bounds', () => {
       dataUrl: 'data:image/png;base64,AAA',
     });
     await vi.waitFor(() => {
-      expect(getToolCardImageUri('part-at-count-cap')).toBeDefined();
+      expect(getToolCardImageUri('part-at-count-cap', PNG)).toBeDefined();
     });
 
     expect(expoFileSystemMock.directoryDelete).not.toHaveBeenCalled();
@@ -724,12 +747,12 @@ describe('cacheToolAttachment bounds', () => {
   it('keeps the files of this process when a failed write opens the directory again', async () => {
     cacheToolAttachment('part-live', { mime: 'image/png', dataUrl: 'data:image/png;base64,AAA' });
     await vi.waitFor(() => {
-      expect(getToolCardImageUri('part-live')).toBeDefined();
+      expect(getToolCardImageUri('part-live', PNG)).toBeDefined();
     });
     mockTempWrite(() => Promise.reject(new Error('disk full')));
     cacheToolAttachment('part-bad', { mime: 'image/png', dataUrl: 'data:image/png;base64,AAA' });
     await vi.waitFor(() => {
-      expect(isToolCardImagePending('part-bad')).toBe(false);
+      expect(isToolCardImagePending('part-bad', PNG)).toBe(false);
     });
     const crowded = Object.create(expoFileSystemMock.File.prototype as object) as object;
     Object.defineProperty(crowded, 'size', { value: 201 * 1024 * 1024 });
@@ -737,11 +760,11 @@ describe('cacheToolAttachment bounds', () => {
 
     cacheToolAttachment('part-next', { mime: 'image/png', dataUrl: 'data:image/png;base64,AAA' });
     await vi.waitFor(() => {
-      expect(getToolCardImageUri('part-next')).toBeDefined();
+      expect(getToolCardImageUri('part-next', PNG)).toBeDefined();
     });
 
     expect(expoFileSystemMock.directoryDelete).not.toHaveBeenCalled();
-    expect(getToolCardImageUri('part-live')).toBeDefined();
+    expect(getToolCardImageUri('part-live', PNG)).toBeDefined();
   });
 
   it('drops the oldest file once the cache holds its maximum', async () => {
@@ -753,11 +776,11 @@ describe('cacheToolAttachment bounds', () => {
     }
 
     await vi.waitFor(() => {
-      expect(getToolCardImageUri(`part-${MAX_CACHED_ATTACHMENTS}`)).toBeDefined();
+      expect(getToolCardImageUri(`part-${MAX_CACHED_ATTACHMENTS}`, PNG)).toBeDefined();
     });
-    expect(getToolCardImageUri('part-0')).toBeUndefined();
-    expect(finalInstanceFor('part-0.png')?.delete).toHaveBeenCalledOnce();
-    expect(getToolCardImageUri('part-1')).toBeDefined();
+    expect(getToolCardImageUri('part-0', PNG)).toBeUndefined();
+    expect(finalInstanceFor('part-0-0p85lji.png')?.delete).toHaveBeenCalledOnce();
+    expect(getToolCardImageUri('part-1', PNG)).toBeDefined();
   });
 });
 
@@ -769,14 +792,16 @@ describe('cacheToolAttachment write lifetime', () => {
     cacheToolAttachment('part-slow', { mime: 'image/png', dataUrl: 'data:image/png;base64,AAA' });
 
     await drainCacheWrites();
-    expect(getToolCardImageUri('part-slow')).toBeUndefined();
-    expect(isToolCardImagePending('part-slow')).toBe(true);
+    expect(getToolCardImageUri('part-slow', PNG)).toBeUndefined();
+    expect(isToolCardImagePending('part-slow', PNG)).toBe(true);
 
     write.resolve(undefined);
     await vi.waitFor(() => {
-      expect(getToolCardImageUri('part-slow')).toBe('file:///cache/tool-card-images/part-slow.png');
+      expect(getToolCardImageUri('part-slow', PNG)).toBe(
+        'file:///cache/tool-card-images/part-slow-0p85lji.png'
+      );
     });
-    expect(isToolCardImagePending('part-slow')).toBe(false);
+    expect(isToolCardImagePending('part-slow', PNG)).toBe(false);
   });
 
   it('does not publish a write that resolves after a sign-out reset', async () => {
@@ -785,14 +810,14 @@ describe('cacheToolAttachment write lifetime', () => {
 
     cacheToolAttachment('part-late', { mime: 'image/png', dataUrl: 'data:image/png;base64,AAA' });
     await drainCacheWrites();
-    expect(isToolCardImagePending('part-late')).toBe(true);
+    expect(isToolCardImagePending('part-late', PNG)).toBe(true);
 
     clearToolCardImageCache();
     write.resolve(undefined);
     await drainCacheWrites();
 
-    expect(getToolCardImageUri('part-late')).toBeUndefined();
-    expect(isToolCardImagePending('part-late')).toBe(false);
+    expect(getToolCardImageUri('part-late', PNG)).toBeUndefined();
+    expect(isToolCardImagePending('part-late', PNG)).toBe(false);
   });
 
   it('does not retry a failed create: the latch holds until the cache is cleared', async () => {
@@ -802,8 +827,8 @@ describe('cacheToolAttachment write lifetime', () => {
 
     cacheToolAttachment('part-retry', { mime: 'image/png', dataUrl: 'data:image/png;base64,AAA' });
     await drainCacheWrites();
-    expect(getToolCardImageUri('part-retry')).toBeUndefined();
-    expect(isToolCardImagePending('part-retry')).toBe(false);
+    expect(getToolCardImageUri('part-retry', PNG)).toBeUndefined();
+    expect(isToolCardImagePending('part-retry', PNG)).toBe(false);
 
     // The immediate retry is a no-op now: the latched part performs no
     // file-system work, so the directory create runs exactly once until the
@@ -811,13 +836,13 @@ describe('cacheToolAttachment write lifetime', () => {
     cacheToolAttachment('part-retry', { mime: 'image/png', dataUrl: 'data:image/png;base64,AAA' });
     await drainCacheWrites();
     expect(expoFileSystemMock.directoryCreate).toHaveBeenCalledTimes(1);
-    expect(getToolCardImageUri('part-retry')).toBeUndefined();
+    expect(getToolCardImageUri('part-retry', PNG)).toBeUndefined();
 
     clearToolCardImageCache();
     cacheToolAttachment('part-retry', { mime: 'image/png', dataUrl: 'data:image/png;base64,AAA' });
     await vi.waitFor(() => {
-      expect(getToolCardImageUri('part-retry')).toBe(
-        'file:///cache/tool-card-images/part-retry.png'
+      expect(getToolCardImageUri('part-retry', PNG)).toBe(
+        'file:///cache/tool-card-images/part-retry-0p85lji.png'
       );
     });
     // One create from the first attempt and one from the post-clear attempt.
@@ -837,11 +862,11 @@ describe('cacheToolAttachment write lifetime', () => {
 
     // The temp sibling was deleted best-effort and nothing exists under the
     // final name: only the temp instance and its delete exist.
-    expect(tempInstanceFor('part-partial.png')?.delete).toHaveBeenCalledTimes(1);
-    expect(finalInstanceFor('part-partial.png')).toBeDefined();
-    expect(tempInstanceFor('part-partial.png')?.move).not.toHaveBeenCalled();
-    expect(finalInstanceFor('part-partial.png')?.written).toBeUndefined();
-    expect(getToolCardImageUri('part-partial')).toBeUndefined();
+    expect(tempInstanceFor('part-partial-0p85lji.png')?.delete).toHaveBeenCalledTimes(1);
+    expect(finalInstanceFor('part-partial-0p85lji.png')).toBeDefined();
+    expect(tempInstanceFor('part-partial-0p85lji.png')?.move).not.toHaveBeenCalled();
+    expect(finalInstanceFor('part-partial-0p85lji.png')?.written).toBeUndefined();
+    expect(getToolCardImageUri('part-partial', PNG)).toBeUndefined();
 
     // The latch means a later pass performs no file-system work at all.
     cacheToolAttachment('part-partial', {
@@ -850,8 +875,8 @@ describe('cacheToolAttachment write lifetime', () => {
     });
     await drainCacheWrites();
     expect(finalInstances()).toHaveLength(1);
-    expect(tempInstanceFor('part-partial.png')?.delete).toHaveBeenCalledTimes(1);
-    expect(getToolCardImageUri('part-partial')).toBeUndefined();
+    expect(tempInstanceFor('part-partial-0p85lji.png')?.delete).toHaveBeenCalledTimes(1);
+    expect(getToolCardImageUri('part-partial', PNG)).toBeUndefined();
   });
 
   it('a write resolving after a clear publishes nothing in the new generation', async () => {
@@ -860,7 +885,7 @@ describe('cacheToolAttachment write lifetime', () => {
 
     cacheToolAttachment('part-stale', { mime: 'image/png', dataUrl: 'data:image/png;base64,AAA' });
     await drainCacheWrites();
-    expect(isToolCardImagePending('part-stale')).toBe(true);
+    expect(isToolCardImagePending('part-stale', PNG)).toBe(true);
 
     clearToolCardImageCache();
     write.resolve(undefined);
@@ -869,23 +894,23 @@ describe('cacheToolAttachment write lifetime', () => {
     // The rekeyed attempt owns nothing anymore: no pending or dedupe mark, no
     // latch, no URI, and no wake of its subscribers. It still cleans up its own
     // temp sibling, which belongs to this attempt alone.
-    expect(getToolCardImageUri('part-stale')).toBeUndefined();
-    expect(isToolCardImagePending('part-stale')).toBe(false);
+    expect(getToolCardImageUri('part-stale', PNG)).toBeUndefined();
+    expect(isToolCardImagePending('part-stale', PNG)).toBe(false);
     expect(finalInstances()).toHaveLength(1);
-    expect(tempInstanceFor('part-stale.png')?.move).not.toHaveBeenCalled();
-    expect(tempInstanceFor('part-stale.png')?.delete).toHaveBeenCalledTimes(1);
+    expect(tempInstanceFor('part-stale-0p85lji.png')?.move).not.toHaveBeenCalled();
+    expect(tempInstanceFor('part-stale-0p85lji.png')?.delete).toHaveBeenCalledTimes(1);
 
     // In the new generation, the same part id proceeds normally: its own File
     // is constructed, the write runs, and the URI publishes.
     cacheToolAttachment('part-stale', { mime: 'image/png', dataUrl: 'data:image/png;base64,AAA' });
     await vi.waitFor(() => {
-      expect(getToolCardImageUri('part-stale')).toBe(
-        'file:///cache/tool-card-images/part-stale.png'
+      expect(getToolCardImageUri('part-stale', PNG)).toBe(
+        'file:///cache/tool-card-images/part-stale-0p85lji.png'
       );
     });
-    expect(isToolCardImagePending('part-stale')).toBe(false);
+    expect(isToolCardImagePending('part-stale', PNG)).toBe(false);
     expect(finalInstances()).toHaveLength(2);
-    expect(tempInstanceFor('part-stale.png')?.written).toEqual({
+    expect(tempInstanceFor('part-stale-0p85lji.png')?.written).toEqual({
       content: 'AAA',
       encoding: 'base64',
     });
@@ -894,8 +919,8 @@ describe('cacheToolAttachment write lifetime', () => {
   it('recreates the cache directory after a failed write dropped the stale handle', async () => {
     cacheToolAttachment('part-first', { mime: 'image/png', dataUrl: 'data:image/png;base64,AAA' });
     await vi.waitFor(() => {
-      expect(getToolCardImageUri('part-first')).toBe(
-        'file:///cache/tool-card-images/part-first.png'
+      expect(getToolCardImageUri('part-first', PNG)).toBe(
+        'file:///cache/tool-card-images/part-first-0p85lji.png'
       );
     });
     // The successful attempt memoized the directory handle: one construction,
@@ -911,20 +936,20 @@ describe('cacheToolAttachment write lifetime', () => {
       dataUrl: 'data:image/png;base64,AAA',
     });
     await drainCacheWrites();
-    expect(getToolCardImageUri('part-second')).toBeUndefined();
-    expect(isToolCardImagePending('part-second')).toBe(false);
+    expect(getToolCardImageUri('part-second', PNG)).toBeUndefined();
+    expect(isToolCardImagePending('part-second', PNG)).toBe(false);
 
     // A third part recreates the directory instead of reusing the stale handle,
     // and publishes; the second part's latch covers only its own part id.
     cacheToolAttachment('part-third', { mime: 'image/png', dataUrl: 'data:image/png;base64,AAA' });
     await vi.waitFor(() => {
-      expect(getToolCardImageUri('part-third')).toBe(
-        'file:///cache/tool-card-images/part-third.png'
+      expect(getToolCardImageUri('part-third', PNG)).toBe(
+        'file:///cache/tool-card-images/part-third-0p85lji.png'
       );
     });
     expect(expoFileSystemMock.Directory).toHaveBeenCalledTimes(2);
     expect(expoFileSystemMock.directoryCreate).toHaveBeenCalledTimes(2);
-    expect(isToolCardImagePending('part-third')).toBe(false);
+    expect(isToolCardImagePending('part-third', PNG)).toBe(false);
   });
 
   it('cleans up the temp file when the write fails', async () => {
@@ -936,10 +961,10 @@ describe('cacheToolAttachment write lifetime', () => {
     });
     await drainCacheWrites();
 
-    const temp = tempInstanceFor('part-cleanup.png');
+    const temp = tempInstanceFor('part-cleanup-0p85lji.png');
     expect(temp).toBeDefined();
     expect(temp?.delete).toHaveBeenCalledTimes(1);
-    expect(temp?.filename).toMatch(/^part-cleanup\.png\.tmp-\d+$/);
+    expect(temp?.filename).toMatch(/^part-cleanup-0p85lji\.png\.tmp-\d+$/);
   });
 
   it('rewrites a truncated file that exists under the final name', async () => {
@@ -966,20 +991,20 @@ describe('cacheToolAttachment write lifetime', () => {
     });
 
     await vi.waitFor(() => {
-      expect(getToolCardImageUri('part-truncated')).toBe(
-        'file:///cache/tool-card-images/part-truncated.png'
+      expect(getToolCardImageUri('part-truncated', PNG)).toBe(
+        'file:///cache/tool-card-images/part-truncated-0p85lji.png'
       );
     });
 
     // The write path ran against a fresh temp sibling and moved it over the
     // truncated file instead of publishing the truncated body.
-    const temp = tempInstanceFor('part-truncated.png');
+    const temp = tempInstanceFor('part-truncated-0p85lji.png');
     expect(temp).toBeDefined();
     expect(temp?.written).toEqual({ content: 'QUJDRA==', encoding: 'base64' });
     expect(temp?.move).toHaveBeenCalledTimes(1);
-    expect(finalInstanceFor('part-truncated.png')?.written).toBeUndefined();
+    expect(finalInstanceFor('part-truncated-0p85lji.png')?.written).toBeUndefined();
     expect(finalInstances()).toHaveLength(1);
-    expect(isToolCardImagePending('part-truncated')).toBe(false);
+    expect(isToolCardImagePending('part-truncated', PNG)).toBe(false);
   });
 
   it('does not rewrite a file whose size already matches the decoded payload', async () => {
@@ -1002,13 +1027,13 @@ describe('cacheToolAttachment write lifetime', () => {
     });
     await drainCacheWrites();
 
-    expect(getToolCardImageUri('part-complete')).toBe(
-      'file:///cache/tool-card-images/part-complete.png'
+    expect(getToolCardImageUri('part-complete', PNG)).toBe(
+      'file:///cache/tool-card-images/part-complete-0p85lji.png'
     );
-    expect(tempInstanceFor('part-complete.png')).toBeUndefined();
-    expect(finalInstanceFor('part-complete.png')?.written).toBeUndefined();
+    expect(tempInstanceFor('part-complete-0p85lji.png')).toBeUndefined();
+    expect(finalInstanceFor('part-complete-0p85lji.png')?.written).toBeUndefined();
     expect(finalInstances()).toHaveLength(1);
-    expect(isToolCardImagePending('part-complete')).toBe(false);
+    expect(isToolCardImagePending('part-complete', PNG)).toBe(false);
   });
 });
 
@@ -1037,7 +1062,9 @@ describe('useToolCardImageUri', () => {
 
     cacheToolAttachment('part-a', { mime: 'image/png', dataUrl: 'data:image/png;base64,AAA' });
     await vi.waitFor(() => {
-      expect(getToolCardImageUri('part-a')).toBe('file:///cache/tool-card-images/part-a.png');
+      expect(getToolCardImageUri('part-a', PNG)).toBe(
+        'file:///cache/tool-card-images/part-a-0p85lji.png'
+      );
     });
     await drainCacheWrites();
 
@@ -1045,14 +1072,14 @@ describe('useToolCardImageUri', () => {
     // part-b's subscriber is never woken.
     expect(rendersA.mock.calls.length).toBeGreaterThan(1);
     expect(rendersB).toHaveBeenCalledTimes(1);
-    expect(getToolCardImageUri('part-b')).toBeUndefined();
+    expect(getToolCardImageUri('part-b', PNG)).toBeUndefined();
 
     renderer.unmount();
   });
 });
 
 function UriProbe({ partId, onRender }: { partId: string; onRender: () => void }) {
-  const uri = useToolCardImageUri(partId);
+  const uri = useToolCardImageUri(partId, PNG);
   onRender();
   return createElement('Text', null, uri ?? 'none');
 }

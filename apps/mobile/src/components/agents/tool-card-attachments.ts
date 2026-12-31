@@ -4,6 +4,21 @@ export const IMAGE_PREVIEW_MAX_ASPECT_RATIO = 3;
 export const IMAGE_PREVIEW_MIN_ASPECT_RATIO = 0.75;
 export const IMAGE_PREVIEW_FALLBACK_ASPECT_RATIO = 4 / 3;
 
+/** The fields that distinguish two attachments on the same tool part. */
+export type ToolAttachmentIdentity = Readonly<{ mime: string; filename?: string }>;
+
+/**
+ * Canonical cache identity for one attachment on a tool part. The writer,
+ * readers, and pending checks all derive their key through this function so
+ * distinct attachments on one part never share a cache slot or lookup.
+ */
+export function getToolAttachmentCacheKey(
+  partId: string,
+  { mime, filename }: ToolAttachmentIdentity
+): string {
+  return JSON.stringify([partId, mime, filename ?? null]);
+}
+
 /**
  * Image attachments on a completed tool part.
  *

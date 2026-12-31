@@ -34,17 +34,20 @@ const CHIP_ROW_CLASS =
 function FileChip({
   label,
   mime,
+  filename,
   partId,
 }: Readonly<{
   label: string;
   mime: string;
+  filename?: string;
   partId: string;
 }>) {
   const colors = useThemeColors();
   const { t } = useTranslation();
   const untrusted = useIsUntrustedTranscript();
-  const uri = useToolCardImageUri(partId, !untrusted);
-  const pending = !untrusted && uri === undefined && isToolCardImagePending(partId);
+  const identity = { mime, filename };
+  const uri = useToolCardImageUri(partId, identity, !untrusted);
+  const pending = !untrusted && uri === undefined && isToolCardImagePending(partId, identity);
 
   // One row body for every cache state: the filename keeps its line, and the
   // subtitle names either the mime type or why the bytes are missing.
@@ -152,10 +155,9 @@ export function ToolCardFileAttachments({ part }: Readonly<{ part: ToolPart }>) 
     return null;
   }
 
-  // Render only the first non-image attachment: the cache keeps the first
-  // attachment's bytes per part id (see tool-card-image-cache.ts). A second
-  // chip would share the first file's bytes under the second file's name and
-  // would duplicate the unavailable row on a cache miss.
+  // Render only the first non-image attachment per card. Each attachment has
+  // its own cache entry, and this chip looks up the specific attachment it
+  // shows.
   const first = attachments[0];
   if (!first) {
     return null;
@@ -167,7 +169,7 @@ export function ToolCardFileAttachments({ part }: Readonly<{ part: ToolPart }>) 
 
   return (
     <View className="gap-2">
-      <FileChip label={label} mime={first.mime} partId={part.id} />
+      <FileChip label={label} mime={first.mime} filename={first.filename} partId={part.id} />
     </View>
   );
 }

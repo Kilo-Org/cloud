@@ -136,12 +136,21 @@ async function flushMicrotasks(): Promise<void> {
 }
 
 async function flushCacheWrites(): Promise<void> {
-  await new Promise<void>(resolve => {
-    setTimeout(() => {
-      resolve();
-    }, 0);
-  });
-  await flushMicrotasks();
+  // Each queued probe waits for directory preparation and resumes on a later
+  // timer turn, so allow several turns for a multi-attachment part to settle.
+  const settle = async (turns: number): Promise<void> => {
+    if (turns <= 0) {
+      return;
+    }
+    await new Promise<void>(resolve => {
+      setTimeout(() => {
+        resolve();
+      }, 0);
+    });
+    await flushMicrotasks();
+    await settle(turns - 1);
+  };
+  await settle(8);
 }
 
 async function seedImageCache(): Promise<void> {
@@ -177,12 +186,15 @@ async function unmount(renderer: TestRenderer.ReactTestRenderer): Promise<void> 
   });
 }
 
-function previewButtons(root: TestRenderer.ReactTestInstance): TestRenderer.ReactTestInstance[] {
+function previewButtons(
+  root: TestRenderer.ReactTestInstance,
+  label = 'shot.png'
+): TestRenderer.ReactTestInstance[] {
   return root.findAll(
     node =>
       typeof node.type === 'string' &&
       (node.type as string) === 'Pressable' &&
-      node.props.accessibilityLabel === 'Open shot.png full screen'
+      node.props.accessibilityLabel === `Open ${label} full screen`
   );
 }
 
@@ -230,7 +242,7 @@ describe('ToolCardImageAttachments mounted', () => {
     expect(viewers(root)).toHaveLength(1);
     expect(viewers(root)[0]?.props).toMatchObject({
       visible: true,
-      uri: 'file:///cache/tool-card-images/part-1.png',
+      uri: 'file:///cache/tool-card-images/part-1-0p85lji.png',
     });
 
     await unmount(renderer);
@@ -293,6 +305,35 @@ describe('ToolCardImageAttachments mounted', () => {
     await unmount(renderer);
   });
 
+  it('renders only the image attachment when the part also carries a file', async () => {
+    const image = { ...makeAttachment('att-image', 'image/png', ''), filename: 'shot.png' };
+    const file = { ...makeAttachment('att-file', 'application/pdf', ''), filename: 'report.pdf' };
+    const part = makeToolPart([image, file]);
+    await act(async () => {
+      cacheToolAttachment('part-1', {
+        mime: 'application/pdf',
+        dataUrl: 'data:application/pdf;base64,QUJD',
+        filename: 'report.pdf',
+      });
+      cacheToolAttachment('part-1', {
+        mime: 'image/png',
+        dataUrl: 'data:image/png;base64,QUJD',
+        filename: 'shot.png',
+      });
+      await flushCacheWrites();
+    });
+    const renderer = await mount(part);
+    const root = renderer.root;
+
+    expect(previewButtons(root)).toHaveLength(1);
+    const imageNode = root.find(node => (node.type as string) === 'Image');
+    expect(imageNode.props.source).toEqual({
+      uri: 'file:///cache/tool-card-images/part-1-0582jun-shot.png',
+    });
+
+    await unmount(renderer);
+  });
+
   it('shows the decode-failure row after the image reports an error', async () => {
     await act(async () => {
       await seedImageCache();
@@ -317,25 +358,40 @@ describe('ToolCardImageAttachments mounted', () => {
   });
 
   it('clears a standalone decode failure when the cached URI changes', async () => {
+    const firstPart = makeToolPart([
+      { ...makeAttachment('att-1', 'image/png', ''), filename: 'first.png' },
+    ]);
     await act(async () => {
-      await seedImageCache();
+      cacheToolAttachment('part-1', {
+        mime: 'image/png',
+        dataUrl: 'data:image/png;base64,QUJD',
+        filename: 'first.png',
+      });
+      await flushCacheWrites();
     });
-    const renderer = await mount(makeToolPart([makeAttachment('att-1', 'image/png', '')]));
+    const renderer = await mount(firstPart);
     const image = renderer.root.find(node => (node.type as string) === 'Image');
     act(() => {
       (image.props.onError as () => void)();
     });
     expect(texts(renderer.root)).toContain('Image unavailable');
+    const replacementPart = makeToolPart([
+      { ...makeAttachment('att-1', 'image/png', ''), filename: 'replacement.png' },
+    ]);
     await act(async () => {
-      __resetToolCardImageCacheForTests();
       cacheToolAttachment('part-1', {
         mime: 'image/png',
         dataUrl: 'data:image/png;base64,QUJD',
         filename: 'replacement.png',
       });
       await flushCacheWrites();
+      renderer.update(createElement(ToolCardImageAttachments, { part: replacementPart }));
     });
-    expect(previewButtons(renderer.root)).toHaveLength(1);
+    expect(previewButtons(renderer.root, 'replacement.png')).toHaveLength(1);
+    const updatedImage = renderer.root.find(node => (node.type as string) === 'Image');
+    expect(updatedImage.props.source).toEqual({
+      uri: 'file:///cache/tool-card-images/part-1-138zzor-replacement.png',
+    });
     expect(texts(renderer.root)).not.toContain('Image unavailable');
     await unmount(renderer);
   });

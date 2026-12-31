@@ -2,7 +2,7 @@
 // @vitest-environment jsdom
 
 import { QueryClient, QueryClientProvider } from '@tanstack/react-query';
-import { fireEvent, render, screen, waitFor } from '@testing-library/react';
+import { act, fireEvent, render, screen, waitFor } from '@testing-library/react';
 import { createElement as h } from 'react';
 import { describe, expect, it, vi } from 'vitest';
 
@@ -19,13 +19,21 @@ interface Repository {
   readonly private: boolean;
 }
 
-const { scrollToIndexMock, useVirtualizerMock } = vi.hoisted(() => ({
+const { modelPickerRenderMock, scrollToIndexMock, useVirtualizerMock } = vi.hoisted(() => ({
+  modelPickerRenderMock: vi.fn(),
   scrollToIndexMock: vi.fn(),
   useVirtualizerMock: vi.fn(),
 }));
 
 vi.mock('@tanstack/react-virtual', () => ({
   useVirtualizer: useVirtualizerMock,
+}));
+
+vi.mock('./model-picker', () => ({
+  ModelPicker: () => {
+    modelPickerRenderMock();
+    return null;
+  },
 }));
 
 let repositories: Repository[] = [];
@@ -301,6 +309,131 @@ describe('new session form', () => {
     view.rerender(newSessionElement(queryClient));
     await waitFor(() => {
       expect(document.activeElement?.textContent).toBe('org/repo-199');
+    });
+  });
+
+  it('defers textarea auto-resize to an animation frame, caps at 35% viewport, and cancels on unmount', () => {
+    setupVirtualizerMock();
+    repositories = [{ fullName: 'org/repo', id: 1, name: 'repo', private: false }];
+    const pendingFrames: FrameRequestCallback[] = [];
+    const rafSpy = vi
+      .spyOn(window, 'requestAnimationFrame')
+      .mockImplementation(callback => pendingFrames.push(callback));
+    const cancelSpy = vi.spyOn(window, 'cancelAnimationFrame').mockImplementation(() => {});
+    const scrollHeightSpy = vi.spyOn(Element.prototype, 'scrollHeight', 'get').mockReturnValue(500);
+    const innerHeightDescriptor = Object.getOwnPropertyDescriptor(window, 'innerHeight');
+    const originalInnerHeight = window.innerHeight;
+    Object.defineProperty(window, 'innerHeight', { configurable: true, value: 1000 });
+
+    try {
+      const queryClient = makeQueryClient();
+      const view = renderNewSession(queryClient);
+      const textarea = screen.getByLabelText('What would you like to do?');
+
+      fireEvent.change(textarea, { target: { value: 'abc' } });
+      expect(scrollHeightSpy).not.toHaveBeenCalled();
+      expect(rafSpy).toHaveBeenCalledTimes(1);
+
+      fireEvent.change(textarea, { target: { value: 'abcd' } });
+      expect(scrollHeightSpy).not.toHaveBeenCalled();
+      expect(rafSpy).toHaveBeenCalledTimes(1);
+
+      const scheduled = pendingFrames.splice(0);
+      act(() => {
+        for (const frame of scheduled) {
+          frame(16);
+        }
+      });
+      expect(scrollHeightSpy).toHaveBeenCalledTimes(1);
+      expect(textarea.style.height).toBe('350px');
+
+      fireEvent.change(textarea, { target: { value: 'abcde' } });
+      expect(pendingFrames).toHaveLength(1);
+      view.unmount();
+      expect(cancelSpy).toHaveBeenCalledTimes(1);
+    } finally {
+      rafSpy.mockRestore();
+      cancelSpy.mockRestore();
+      scrollHeightSpy.mockRestore();
+      Object.defineProperty(
+        window,
+        'innerHeight',
+        innerHeightDescriptor ?? {
+          configurable: true,
+          value: originalInnerHeight,
+          writable: true,
+        }
+      );
+    }
+  });
+
+  it('isolates prompt typing from form siblings except on prompt validity transitions', async () => {
+    setupVirtualizerMock();
+    repositories = [{ fullName: 'org/repo', id: 1, name: 'repo', private: false }];
+    const queryClient = makeQueryClient();
+    const view = renderNewSession(queryClient);
+
+    await waitFor(() => {
+      expect(
+        screen.getByRole('button', { name: 'Select repository' }).getAttribute('disabled')
+      ).toBeNull();
+    });
+    await waitFor(() => {
+      expect(view.container.textContent).toContain('org/repo');
+    });
+    await act(async () => {
+      await Promise.resolve();
+    });
+    modelPickerRenderMock.mockClear();
+
+    const textarea = screen.getByLabelText('What would you like to do?');
+    const submitButton = screen.getByRole('button', { name: 'Start session' });
+    expect(submitButton.getAttribute('disabled')).not.toBeNull();
+
+    fireEvent.change(textarea, { target: { value: 'a' } });
+    fireEvent.change(textarea, { target: { value: 'ab' } });
+    expect(modelPickerRenderMock).not.toHaveBeenCalled();
+    expect(screen.getByText('Enter at least 3 characters')).toBeTruthy();
+
+    fireEvent.change(textarea, { target: { value: 'abc' } });
+    expect(modelPickerRenderMock).toHaveBeenCalledTimes(1);
+    expect(submitButton.getAttribute('disabled')).toBeNull();
+
+    fireEvent.change(textarea, { target: { value: 'abcd' } });
+    expect(modelPickerRenderMock).toHaveBeenCalledTimes(1);
+    expect(submitButton.getAttribute('disabled')).toBeNull();
+  });
+
+  it('submits the latest trimmed prompt with Cmd/Ctrl+Enter and keeps validation messaging', async () => {
+    setupVirtualizerMock();
+    prepareSessionMutate.mockReset();
+    prepareSessionMutate.mockResolvedValue({ kiloSessionId: 'session-2' });
+    repositories = [{ fullName: 'org/repo', id: 1, name: 'repo', private: false }];
+    const queryClient = makeQueryClient();
+    const onCreated = vi.fn();
+    renderNewSession(queryClient, onCreated);
+
+    await waitFor(() => {
+      expect(
+        screen.getByRole('button', { name: 'Select repository' }).getAttribute('disabled')
+      ).toBeNull();
+    });
+    const textarea = screen.getByLabelText('What would you like to do?');
+    fireEvent.change(textarea, { target: { value: '  Fix the build  ' } });
+    await waitFor(() => {
+      expect(
+        screen.getByRole('button', { name: 'Start session' }).getAttribute('disabled')
+      ).toBeNull();
+    });
+
+    fireEvent.keyDown(textarea, { ctrlKey: true, key: 'Enter' });
+    await waitFor(() => {
+      expect(prepareSessionMutate).toHaveBeenCalledTimes(1);
+    });
+    const [input] = prepareSessionMutate.mock.calls[0]!;
+    expect(input).toMatchObject({ githubRepo: 'org/repo', prompt: 'Fix the build' });
+    await waitFor(() => {
+      expect(onCreated).toHaveBeenCalledWith('session-2');
     });
   });
 

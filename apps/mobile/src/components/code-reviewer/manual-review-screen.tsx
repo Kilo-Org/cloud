@@ -30,7 +30,7 @@ import { Text } from '@/components/ui/text';
 import { SCREEN_BODY_CLASS } from '@/lib/layout';
 import { encodeRouteSegment } from '@/lib/route-params';
 import { PLATFORM_CAPABILITIES } from '@/lib/code-reviewer-config';
-import { canConnectProvider, classifyProviderErrorCode } from '@/lib/code-reviewer-status';
+import { canConnectProvider, classifyProviderState } from '@/lib/code-reviewer-status';
 import {
   useGitHubStatus,
   useGitLabStatus,
@@ -44,7 +44,7 @@ import { useReviewerScopeTitle } from '@/lib/hooks/use-reviewer-scope-title';
 import { useSideInsetMarginStyle } from '@/lib/screen-insets';
 import { useThemeColors } from '@/lib/hooks/use-theme-colors';
 import { isTrialExpiredRefusal } from '@/lib/server-error-copy';
-import { isControlPlaneTimeout, readTrpcErrorField } from '@/lib/trpc-error';
+import { isControlPlaneTimeout } from '@/lib/trpc-error';
 import { cn } from '@/lib/utils';
 
 import { ManualReviewActionFooter } from './manual-review-action-footer';
@@ -151,17 +151,30 @@ export function ManualReviewScreen({ scope }: Readonly<{ scope: string }>) {
   const sideInsetMarginStyle = useSideInsetMarginStyle();
   const githubStatus = useGitHubStatus(scope);
   const gitlabStatus = useGitLabStatus(scope);
-  const statusFor = { github: githubStatus, gitlab: gitlabStatus };
-  // A still-loading status may carry cached or placeholder data, so only a
-  // settled status that reported connected counts. A failed background refetch
-  // over cached data keeps that cached answer; an initial-load failure has no
-  // data, so it cannot report connected.
-  const isConnected = (option: ManualReviewPlatform) => {
-    const providerStatus = statusFor[option];
-    return !providerStatus.isLoading && providerStatus.data?.connected === true;
-  };
-  const statusesLoading = githubStatus.isLoading || gitlabStatus.isLoading;
-  const statusesError = githubStatus.isError || gitlabStatus.isError;
+  // Provider state, including paused pending queries with no cached data and
+  // background refetch failures over cached data, comes from the shared
+  // classifier so this screen agrees with the other code-reviewer surfaces.
+  const classifyStatus = (status: typeof githubStatus) =>
+    classifyProviderState({
+      isLoading: status.isLoading,
+      isError: status.isError,
+      isFetching: status.isFetching,
+      connected: status.data?.connected,
+      hasData: status.data !== undefined,
+      refetch: () => void status.refetch(),
+      error: status.error,
+    });
+  const githubState = classifyStatus(githubStatus);
+  const gitlabState = classifyStatus(gitlabStatus);
+  const stateFor = { github: githubState, gitlab: gitlabState };
+  const isConnected = (option: ManualReviewPlatform) => stateFor[option].status === 'connected';
+  const statusesLoading = githubState.status === 'loading' || gitlabState.status === 'loading';
+  let providerError: typeof githubState | undefined = undefined;
+  if (githubState.status === 'error') {
+    providerError = githubState;
+  } else if (gitlabState.status === 'error') {
+    providerError = gitlabState;
+  }
   const firstConnected = MANUAL_REVIEW_PLATFORMS.find(option => isConnected(option));
   const permission = useReviewerPermission(scope);
   // The organization trial gate refuses a start for the whole organization, so
@@ -325,35 +338,39 @@ export function ManualReviewScreen({ scope }: Readonly<{ scope: string }>) {
     );
   }
 
-  if (statusesError && !isConnected('github') && !isConnected('gitlab')) {
+  if (providerError && !isConnected('github') && !isConnected('gitlab')) {
     // A permission/not-found error can't be fixed by retrying — show the
     // permanent variant with no retry instead of a misleading "try again".
-    const statusErrorCode =
-      readTrpcErrorField(githubStatus.error, 'code') ??
-      readTrpcErrorField(gitlabStatus.error, 'code');
-    const { permanent, variant } = classifyProviderErrorCode(statusErrorCode);
     return (
       <View className="flex-1 bg-background">
         <ReviewerHeader title={t('codeReviewer.manualReview.title')} subtitle={scopeTitle} />
         <QueryError
-          variant={variant}
-          title={permanent ? undefined : t('codeReviewer.manualReview.couldNotCheckProviderStatus')}
-          message={permanent ? undefined : t('codeReviewer.manualReview.couldNotLoadProviders')}
+          variant={providerError.variant}
+          title={
+            providerError.permanent
+              ? undefined
+              : t('codeReviewer.manualReview.couldNotCheckProviderStatus')
+          }
+          message={
+            providerError.permanent
+              ? undefined
+              : t('codeReviewer.manualReview.couldNotLoadProviders')
+          }
           onRetry={
-            permanent
+            providerError.permanent
               ? undefined
               : () => {
                   void githubStatus.refetch();
                   void gitlabStatus.refetch();
                 }
           }
-          isRetrying={githubStatus.isRefetching || gitlabStatus.isRefetching}
+          isRetrying={providerError.isRetrying}
         />
       </View>
     );
   }
 
-  if (!statusesError && !isConnected('github') && !isConnected('gitlab')) {
+  if (!isConnected('github') && !isConnected('gitlab')) {
     // The only way out of this state is installing the provider's app for the
     // scope, which the shell page's install start restricts to an
     // organization-manage role (`beginGitHubAppInstall` takes

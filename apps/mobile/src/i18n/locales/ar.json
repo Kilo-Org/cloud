@@ -374,7 +374,9 @@
       "linkAnother": "ربط مزوّد آخر",
       "linkAnotherSubtitle": "يفتح صفحة الحسابات المتصلة على kilo.ai",
       "emptyTitle": "لا توجد طرق لتسجيل الدخول",
-      "emptyDescription": "اربط مزوّدًا لتسجيل الدخول باستخدامه."
+      "emptyDescription": "اربط مزوّدًا لتسجيل الدخول باستخدامه.",
+      "manageConnectedApps": "إدارة التطبيقات المرتبطة",
+      "manageConnectedAppsSubtitle": "راجع تطبيقات الطرف الثالث المرتبطة بحسابك"
     },
     "providerKeys": {
       "title": "مفاتيح المزوّدين",
@@ -455,7 +457,23 @@
         "loadFailed": "تعذّر تحميل هذا الإعداد.",
         "personalDescriptionEnabled": "الطلبات التي لا تستطيع مفاتيح BYOK الخاصة بك أو اتصال ChatGPT أو ربط Claude تلبيتها (بسبب تقييد المعدل، أو نفاد الحصة، أو الفشل) تستمر عبر مزوّدي Kilo الخاصين وتُحتسب على رصيد Kilo الخاص بك.",
         "personalDescriptionDisabled": "الطلبات التي لا تستطيع مفاتيح BYOK الخاصة بك أو اتصال ChatGPT أو ربط Claude تلبيتها (بسبب تقييد المعدل، أو نفاد الحصة، أو الفشل) تفشل بخطأ بدلاً من ذلك. لا يُستخدم رصيد Kilo الخاص بك لها أبدًا."
-      }
+      },
+      "catalogMode": {
+        "title": "استخدام معرّفات نماذج كتالوج Kilo",
+        "enableTitle": "استخدام معرّفات نماذج كتالوج Kilo لمفتاح {{provider}}؟",
+        "enableMessage": "سيخدم المفتاح نماذج كتالوج Kilo مثل moonshotai/kimi-k2.6، وستتوقف معرّفات النماذج التي تبدأ بـ {{prefix}} عن العمل معه. النماذج التي ليس لها معرّف كتالوج لم تعد متاحة عبر هذا المفتاح.",
+        "enableConfirm": "استخدام معرّفات نماذج الكتالوج",
+        "disableTitle": "استخدام معرّفات نماذج المزوّد لمفتاح {{provider}}؟",
+        "disableMessage": "سيتوقف المفتاح عن خدمة نماذج كتالوج Kilo وسيخدم بدلاً من ذلك معرّفات النماذج التي تبدأ بـ {{prefix}}.",
+        "disableOrgMessage": "سيتوقف المفتاح عن خدمة نماذج كتالوج Kilo وسيخدم بدلاً من ذلك معرّفات النماذج التي تبدأ بـ {{prefix}}. لم تعد قيود نماذج المؤسسة والمزوّد تنطبق على الطلبات عبر هذا المفتاح.",
+        "disableConfirm": "استخدام معرّفات نماذج المزوّد",
+        "enabled": "يخدم المفتاح الآن معرّفات نماذج كتالوج Kilo",
+        "disabled": "يخدم المفتاح الآن معرّفات نماذج المزوّد"
+      },
+      "priority": "الأولوية {{position}}",
+      "moveUp": "نقل {{provider}} لأعلى",
+      "moveDown": "نقل {{provider}} لأسفل",
+      "reordered": "تم نقل {{provider}} إلى الأولوية {{position}} من {{total}}."
     },
     "dataExport": {
       "title": "بياناتك",
@@ -876,7 +894,10 @@
       "cancelReasonBitbucketReviewerDisabled": "تم إيقاف Code Reviewer لـ Bitbucket، لذلك تم إلغاء هذه المراجعة. فعّله مرة أخرى، ثم أعد تشغيل المراجعة.",
       "cancelReasonBitbucketPullRequestChanged": "تغيّر طلب السحب في Bitbucket، لذلك تم استبدال هذه المراجعة.",
       "cancelReasonCancelled": "تم إلغاء هذه المراجعة.",
-      "cancelReasonInterrupted": "تمت مقاطعة هذه المراجعة."
+      "cancelReasonInterrupted": "تمت مقاطعة هذه المراجعة.",
+      "gitlabCredentialRejected": "رفض GitLab بيانات الاعتماد المتصلة أثناء تحضير هذه المراجعة.",
+      "selectAttempt": "اختر المحاولة",
+      "attemptNumber": "المحاولة {{number}}"
     },
     "reviewList": {
       "configureProvider": "إعداد المزوّد",
@@ -1087,6 +1108,99 @@
       "title": "حل سلاسل المراجعة التي تم إصلاحها",
       "githubSubtitle": "عندما تؤكد مراجعة لاحقة أن نتيجة سابقة من Kilo قد أُصلحت، فاحِلّ سلسلة المراجعة تلك. يشمل ذلك المراجعة اليدوية التي تُنشر في طلب السحب. تبقى السلاسل التي تحتوي على ردود، والسلاسل من مؤلفين آخرين، والنتائج التي تفتقر إلى دليل قاطع مفتوحة.",
       "gitlabSubtitle": "عندما تؤكد مراجعة لاحقة أن نتيجة سابقة من Kilo قد أُصلحت، فاحِلّ سلسلة المراجعة تلك. لا تحل السلاسل سوى المراجعات التلقائية؛ أما المراجعة اليدوية فتتركها مفتوحة. تبقى السلاسل التي تحتوي على ردود، والسلاسل من مؤلفين آخرين، والنتائج التي تفتقر إلى دليل قاطع مفتوحة."
+    },
+    "excludedBranches": {
+      "title": "الفروع الأساسية المستثناة",
+      "hint": "لن يراجع Code Reviewer تلقائيًا طلبات السحب من هذه الفروع في أي مستودع. الأسماء دقيقة وحساسة لحالة الأحرف.",
+      "fieldLabel": "اسم الفرع",
+      "placeholder": "اسم-الفرع",
+      "listLabel": "الفروع المستثناة",
+      "add": "إضافة",
+      "remove": "إزالة {{branch}}",
+      "emptyTitle": "لا توجد فروع مستثناة",
+      "invalid": "استخدم اسم فرع يتألف من 1-255 حرفًا دون مسافات أو أحرف تحكم.",
+      "limit": "يمكنك استثناء ما يصل إلى {{max}} فرعًا عبر جميع المستودعات.",
+      "count_zero": "{{displayCount}} فرع",
+      "count_one": "{{displayCount}} فرع",
+      "count_two": "{{displayCount}} فرعان",
+      "count_few": "{{displayCount}} فروع",
+      "count_many": "{{displayCount}} فرعًا",
+      "count_other": "{{displayCount}} فرع"
+    },
+    "bitbucketOAuth": {
+      "title": "اتصال Bitbucket",
+      "attentionTitle": "وصول Bitbucket يحتاج إلى انتباه",
+      "attentionOverviewDescription": "يحتاج اتصال Bitbucket هذا إلى انتباه قبل توفر المستودعات.",
+      "reconnectDescription": "لا يمكن لاتصال Bitbucket عبر OAuth استخدام بيانات الاعتماد الحالية. اقطع اتصال Bitbucket من Kilo، ثم أعد ربطه باستخدام OAuth.",
+      "readOnlyTitle": "تكامل المؤسسة للقراءة فقط",
+      "readOnlyWorkspaceSelection": "يمكنك عرض اتصال Bitbucket. يجب على مالك المؤسسة أو مدير الفوترة اختيار مساحة عمل قبل توفر الوصول إلى المستودعات.",
+      "readOnlyReconnect": "يمكنك عرض اتصال Bitbucket. يجب على مالك المؤسسة أو مدير الفوترة قطع اتصال Bitbucket وإعادة ربطه باستخدام OAuth.",
+      "waitingOtherUserTitle": "اختيار مساحة العمل بانتظار مستخدم آخر",
+      "waitingOtherUserDescription": "يمكن فقط للمستخدم الذي ربط Bitbucket اختيار مساحة العمل. اطلب منه تحديدها قبل توفر الوصول إلى المستودعات.",
+      "noWorkspacesTitle": "لا تتوفر مساحات عمل Bitbucket",
+      "noWorkspacesDescription": "اقطع اتصال Bitbucket، ثم أعد الاتصال عبر OAuth بحساب يمكنه الوصول إلى مساحة العمل.",
+      "chooseWorkspaceTitle": "اختر مساحة عمل",
+      "chooseWorkspaceDescription": "حدد مساحة عمل Bitbucket التي ينبغي أن تستخدمها مؤسسة Kilo هذه.",
+      "workspaceGroupLabel": "مساحة عمل Bitbucket",
+      "selectWorkspace": "حدد مساحة عمل",
+      "selectFailed": "تعذر تحديد مساحة عمل Bitbucket. حاول مرة أخرى.",
+      "manageConnection": "إدارة الاتصال",
+      "disconnectTitle": "قطع اتصال Bitbucket؟",
+      "disconnectMessage": "سيتوقف Kilo عن مراجعة طلبات السحب في Bitbucket لهذه المؤسسة. يمكنك إعادة الاتصال في أي وقت.",
+      "disconnectFailed": "تعذر قطع اتصال Bitbucket. حاول مرة أخرى."
+    },
+    "gitlabPartialEnable": {
+      "webhookCleanupFailed": "تعذّرت إزالة خطاف الويب المُدار تلقائيًا؛ احذفه في GitLab أو أعد مزامنة خطافات الويب.",
+      "followUp": "أصلح صلاحيات الوصول أو إعدادات المشروع في GitLab، ثم حدّدها مرة أخرى واحفظ.",
+      "toast_zero": "تم تمكين مراجع الكود؛ تم إيقاف {{count}} مستودعات. راجع التفاصيل أدناه.",
+      "toast_two": "تم تمكين مراجع الكود؛ تم إيقاف {{count}} مستودعين. راجع التفاصيل أدناه.",
+      "toast_few": "تم تمكين مراجع الكود؛ تم إيقاف {{count}} مستودعات. راجع التفاصيل أدناه.",
+      "toast_many": "تم تمكين مراجع الكود؛ تم إيقاف {{count}} مستودعًا. راجع التفاصيل أدناه.",
+      "toast_other": "تم تمكين مراجع الكود؛ تم إيقاف {{count}} مستودع. راجع التفاصيل أدناه.",
+      "title_zero": "لم يتم إيقاف أي مستودع ({{count}}) أثناء تفعيل Code Reviewer",
+      "title_two": "تم إيقاف مستودعين ({{count}}) أثناء تفعيل Code Reviewer",
+      "title_few": "تم إيقاف {{count}} مستودعات أثناء تفعيل Code Reviewer",
+      "title_many": "تم إيقاف {{count}} مستودعًا أثناء تفعيل Code Reviewer",
+      "title_other": "تم إيقاف {{count}} مستودع أثناء تفعيل Code Reviewer",
+      "description_zero": "تم تفعيل Code Reviewer للمستودعات الأخرى التي حددتها. تعذّر إعداد المستودعات أدناه وتمت إزالتها من اختيارك:",
+      "description_one": "تم تفعيل Code Reviewer للمستودعات الأخرى التي حددتها. تعذّر إعداد المستودع أدناه وتمت إزالته من اختيارك:",
+      "description_two": "تم تفعيل Code Reviewer للمستودعات الأخرى التي حددتها. تعذّر إعداد المستودعات أدناه وتمت إزالتها من اختيارك:",
+      "description_few": "تم تفعيل Code Reviewer للمستودعات الأخرى التي حددتها. تعذّر إعداد المستودعات أدناه وتمت إزالتها من اختيارك:",
+      "description_many": "تم تفعيل Code Reviewer للمستودعات الأخرى التي حددتها. تعذّر إعداد المستودعات أدناه وتمت إزالتها من اختيارك:",
+      "description_other": "تم تفعيل Code Reviewer للمستودعات الأخرى التي حددتها. تعذّر إعداد المستودعات أدناه وتمت إزالتها من اختيارك:",
+      "toast_one": "تم تفعيل مراجع الكود؛ تم إيقاف {{count}} من المستودعات. راجع التفاصيل أدناه.",
+      "title_one": "تم إيقاف {{count}} من المستودعات أثناء تفعيل مراجع الكود"
+    },
+    "compute": {
+      "description": "اختر الجهاز الذي تُشغّل عليه كل مراجعة كود. $t(organization.auditLog.detail.dataCollection.followSetting) يستخدم موارد الحوسبة المخصصة للمراجعة.",
+      "kiloDefaultDescription": "حوسبة المراجعة المخصصة",
+      "rowTitle": "التخصيص",
+      "rowLabel": "الحوسبة: {{value}}",
+      "savedUnavailable": "تخصيص الحوسبة المحفوظ غير متاح. اختر الإعداد الافتراضي لـ Kilo أو خيارًا آخر.",
+      "loadFailed": "تعذّر تحميل خيارات الحوسبة.",
+      "reason": {
+        "kiloHosted": "أحجام الحاويات المستضافة لدى Kilo غير متاحة لمراجعات الشفرة. اختر الإعداد الافتراضي لـ Kilo أو تخصيص BYOC.",
+        "unsupportedProvider": "مزوّد الحوسبة هذا غير متاح لمراجعات الشفرة. اختر الإعداد الافتراضي لـ Kilo أو تخصيص BYOC مدعومًا.",
+        "disabled": "اختيار الحوسبة غير مفعّل لهذه المؤسسة.",
+        "notOffered": "لم يعد تخصيص الحوسبة هذا متاحًا."
+      }
+    },
+    "computeNotice": {
+      "fallbackTitle": "الحوسبة المحددة غير متاحة",
+      "fallbackDefaultReason": "تخصيص الحوسبة المحدد غير متاح.",
+      "fallbackRunsOnDefault": "تعمل مراجعات الكود على الحوسبة الافتراضية لـ Kilo.",
+      "byocTitle": "تستخدم مراجعات الكود الحوسبة السحابية الخاصة بك",
+      "byocDescription": "تعمل كل مراجعة كود على {{compute}}. يفوتر مزوّد السحابة الخاص بك تلك الحوسبة على حسابك؛ بينما تغطي أرصدة Kilo استخدام النماذج فقط.",
+      "errorTitle": "تسعير Cloud Agent غير متاح",
+      "errorDescription": "تستخدم مراجعات الكود Cloud Agents. تعذّر علينا التحقق من فوترة الحوسبة لهذا الحساب.",
+      "policyTitle": "حوسبة مراجعة الكود",
+      "policyIncluded": "مشمول",
+      "policyRollout": "دون رسوم (إطلاق تدريجي)",
+      "policyUnavailable": "غير متاح لمراجعات الكود",
+      "paidTitle": "تستخدم مراجعات الكود Cloud Agents المدفوعة",
+      "paidDescription": "تستخدم كل مراجعة كود حوسبة Cloud Agent، وهي مورد مدفوع.",
+      "paidUsage": "استخدام الحوسبة: {{rate}}. تُحتسب تكاليف الحوسبة من أرصدة Kilo الخاصة بك، بشكل منفصل عن استخدام النماذج.",
+      "priceUnavailable": "السعر غير متاح"
     }
   },
   "securityAgent": {
@@ -1924,7 +2038,14 @@
       "manualOverrides": "التجاوزات اليدوية",
       "openSettingsToReview": "افتح الإعدادات للمراجعة",
       "profileSelection": "اختيار الملف الشخصي",
-      "profileLayerAccessibility": "{{label}}: {{detail}}"
+      "profileLayerAccessibility": "{{label}}: {{detail}}",
+      "eligibilityLimitedTitle": "النماذج المجانية متاحة",
+      "eligibilityLimitedDescription": "رصيدك هو {{balance}}. يحتاج Cloud Agent إلى حد أدنى قدره {{minimum}} لاستخدام جميع النماذج؛ تبقى النماذج المجانية ونماذج BYOK متاحة.",
+      "limitedAccessModelBlocked": "يحتاج النموذج المحدد إلى أرصدة. اختر نموذجًا مجانيًا أو نموذج BYOK للبدء.",
+      "limitedAccessPinnedModelBlocked": "يستخدم هذا الوكيل نموذجًا مدفوعًا. اختر نموذجًا مجانيًا أو نموذج BYOK أو وكيلًا آخر للبدء.",
+      "githubIdentityHintBody": "أودِع باسمك بدلًا من روبوت Kilo.",
+      "githubIdentityHintConnect": "إعداد الهوية",
+      "githubIdentityHintDismiss": "تجاهل تلميح الهوية"
     },
     "environment": {
       "loadingEnvironments": "جارٍ تحميل البيئات",
@@ -2016,7 +2137,9 @@
       "updatedFileCount_zero": "عدد الملفات التي حُدّثت: {{displayCount}}.",
       "updatedFileCount_two": "تم تحديث ملفين.",
       "updatedFileCount_few": "تم تحديث {{displayCount}} ملفات.",
-      "updatedFileCount_many": "تم تحديث {{displayCount}} ملفًا."
+      "updatedFileCount_many": "تم تحديث {{displayCount}} ملفًا.",
+      "subtask": "مهمة فرعية",
+      "subtaskPrompt": "المطالبة: {{prompt}}"
     },
     "toolCard": {
       "accessibility": "أداة {{label}}، {{status}}",
@@ -2175,7 +2298,13 @@
         "header": "العنوان",
         "question": "السؤال",
         "options": "الخيارات"
-      }
+      },
+      "fileDiagnostics": "تشخيصات الملف",
+      "diagnosticError": "خطأ",
+      "loadingFullOutput": "يتم عرض معاينة. جارٍ تحميل المخرجات الكاملة…",
+      "fullOutputUnavailable": "لم تعد المخرجات الكاملة متاحة. يتم عرض معاينة.",
+      "fullOutputTooLarge": "المخرجات الكاملة كبيرة جدًا بحيث لا يمكن عرضها هنا. يتم عرض معاينة.",
+      "fullOutputFailed": "تعذّر تحميل المخرجات الكاملة. يتم عرض معاينة."
     },
     "messageErrorBoundary": {
       "failedToRender": "تعذّر عرض المحتوى."
@@ -2674,6 +2803,12 @@
     },
     "childSessionCallback": {
       "resultTruncated": "تم اقتطاع النتيجة."
+    },
+    "runtimeContinuation": {
+      "title": "استُكمل تلقائيًا",
+      "interrupted": "تمت مقاطعة الرد السابق.",
+      "restarted": "أُعيد تشغيل الخادم بينما كان الوكيل يعمل.",
+      "output-limit": "بلغ الرد الحد الأقصى لرموز الإخراج."
     }
   },
   "bootstrap": {
@@ -2898,7 +3033,51 @@
     "productsUnavailablePlay": "منتجات Google Play غير متاحة",
     "purchaseDifferentAccountPlay": "عملية الشراء هذه من Google Play غير مرتبطة بحساب Kilo الخاص بك. سجّل الدخول إلى حساب Google المستخدم للشراء، ثم حاول مرة أخرى.",
     "purchaseMissingPurchaseToken": "لم تتضمن عملية الشراء من Google Play رمز الشراء.",
-    "shareReferral": "مشاركة الإحالة"
+    "shareReferral": "مشاركة الإحالة",
+    "referrals": {
+      "appliedBonusValue": "قيمة المكافأة المطبقة",
+      "appliedRewards": "المكافآت المطبقة",
+      "eligibilityActiveDescription": "يمكنك المشاركة الآن. تظل المكافآت المكتسبة معلّقة حتى إصدار Kilo Pass الشهري الشخصي الأساسي المؤهل التالي، ثم تُطبّق أقدم مكافأة معلّقة تلقائيًا.",
+      "eligibilityActiveTitle": "جاهز لإصدارك الشهري المؤهل التالي.",
+      "eligibilityInactiveDescription": "يمكنك متابعة المشاركة. تظل المكافآت المكتسبة معلّقة حتى يتم إنشاء إصدار Kilo Pass الشهري الشخصي الأساسي المؤهل، ثم تُطبّق أقدم مكافأة معلّقة تلقائيًا.",
+      "eligibilityInactiveTitle": "تبقى المكافآت معلّقة حتى يتم تفعيل Kilo Pass الشهري.",
+      "eligibilityLabel": "الأهلية",
+      "eligibilityNoPassDescription": "تُطبّق كل مكافأة تلقائيًا على مكافأة الرصيد الشهرية المؤهلة التالية عندما يكون لديك Kilo Pass شهري نشط.",
+      "eligibilityNoPassTitle": "يمكن لأي مستخدم Kilo الإحالة — تحتاج المكافأة إلى Kilo Pass نشط.",
+      "eligibilityPausedDescription": "تُبقي الخطط الملغاة أو المتوقفة مؤقتًا المكافآت المكتسبة معلّقة حتى يستأنف Kilo Pass الشهري أو يتجدد بإصدار أساسي مؤهل، ثم تُطبّق أقدم مكافأة معلّقة تلقائيًا.",
+      "eligibilityPausedTitle": "تنتظر المكافآت إصدارك الشهري المؤهل التالي.",
+      "eligibilityYearlyDescription": "يمكنك متابعة المشاركة والكسب. تُطبّق المكافآت المعلّقة تلقائيًا فقط على إصدار Kilo Pass الشهري المؤهل في المستقبل.",
+      "eligibilityYearlyTitle": "لا يمكن للخطط السنوية تطبيق مكافآت الإحالة حتى الآن.",
+      "errorTitle": "تعذّر تحميل مكافآت الإحالة",
+      "historyLabel": "سجل المكافآت",
+      "loadingLabel": "جارٍ تحميل مكافآت إحالة Kilo Pass",
+      "noRewardsDescription": "شارك رابط إحالة Kilo Pass الخاص بك لكسب مكافأة شهرية مستقبلية تظل معلّقة حتى تُطبّق تلقائيًا.",
+      "noRewardsTitle": "لا توجد مكافآت إحالة بعد",
+      "pendingBonusValue": "قيمة المكافأة المعلّقة",
+      "pendingRewards": "المكافآت المعلّقة",
+      "referrerCapReachedDescription": "تم منح {{granted}} من {{limit}} من مكافآت المُحيل. يمكنك متابعة المشاركة — لا يزال بإمكان المُحالين المؤهلين كسب مكافأتهم، لكنك لن تكسب مكافأة مُحيل أخرى.",
+      "referrerCapReachedTitle": "تم بلوغ حد مكافآت الإحالة",
+      "referrerRewardsGranted": "مكافآت المُحيل الممنوحة",
+      "referrerRewardsGrantedValue": "{{granted}} من {{limit}}",
+      "rewardApplied": "طُبّقت في {{date}}",
+      "rewardEarned": "اكتُسبت في {{date}}",
+      "rewardExpires": "تنتهي في {{date}}",
+      "rewardReviewRequired": "يلزم مراجعة الدعم قبل تغيير هذه المكافأة.",
+      "roleReferee": "الإحالة التي استخدمتها",
+      "roleReferrer": "الإحالة التي شاركتها",
+      "rowTitle": "مكافآت الإحالة",
+      "statusApplied": "مطبقة",
+      "statusCanceled": "تم إلغاء المكافأة",
+      "statusExpired": "مكافأة منتهية",
+      "statusPending": "بانتظار الإصدار",
+      "statusReviewRequired": "مطلوب مراجعة",
+      "statusReversed": "معكوسة",
+      "summaryLabel": "ملخص المكافآت",
+      "tierUnknown": "خطة Kilo Pass",
+      "title": "إحالات Kilo Pass",
+      "totalBonusValue": "إجمالي قيمة المكافآت",
+      "totalRewards": "إجمالي المكافآت"
+    }
   },
   "consent": {
     "kilo": "Kilo",
@@ -4093,7 +4272,15 @@
         "mcp": "استخدام MCP",
         "read": "قراءة الملفات"
       },
-      "whenToUseLabel": "متى تستخدم هذا الوضع"
+      "whenToUseLabel": "متى تستخدم هذا الوضع",
+      "builtInLockedHint": "تحتفظ الأوضاع المدمجة باسمها ومعرّفها.",
+      "builtInSection": "الأوضاع المدمجة",
+      "customSection": "أوضاع المؤسسة المخصصة",
+      "revertAction": "العودة إلى الافتراضي",
+      "revertMessage": "تعود الإعدادات المدمجة لجميع أفراد هذه المؤسسة. ويُحتفظ بالمسار المخصص.",
+      "revertTitle": "هل تريد إرجاع هذا الوضع؟",
+      "statusDefault": "الافتراضي المدمج",
+      "statusOverridden": "تم التجاوز"
     },
     "groups": {
       "create": "مجموعة جديدة",
@@ -5341,7 +5528,8 @@
     "metadataFailureProvider": "خطأ في المزوّد",
     "metadataFailureTool": "خطأ في الأداة",
     "metadataStopped": "تم إيقاف الدور الأخير",
-    "metadataFailureOther": "خطأ غير محدد"
+    "metadataFailureOther": "خطأ غير محدد",
+    "capped": "يتم عرض أحدث التقارير."
   },
   "systemSearch": {
     "couldNotOpenResult": "تعذّر فتح نتيجة البحث هذه"
@@ -5430,7 +5618,32 @@
     },
     "topProjects": "أكثر المشاريع استخدامًا",
     "topUsers": "أكثر المستخدمين استخدامًا",
-    "unattributed": "غير منسوب"
+    "unattributed": "غير منسوب",
+    "activeUsers": "المستخدمون النشطون",
+    "activeBots": "البوتات النشطة",
+    "activeBotsCount_zero": "+ {{displayCount}} بوت",
+    "activeBotsCount_one": "+ {{displayCount}} بوت",
+    "activeBotsCount_two": "+ {{displayCount}} بوتان",
+    "activeBotsCount_few": "+ {{displayCount}} بوتات",
+    "activeBotsCount_many": "+ {{displayCount}} بوتًا",
+    "activeBotsCount_other": "+ {{displayCount}} بوت",
+    "featureAdoption": {
+      "title": "اعتماد الميزات",
+      "description": "اطّلع على ميزات المؤسسة التي تم إعدادها أو استخدامها.",
+      "featuresAdopted": "الميزات المعتمدة",
+      "progressA11y": "تم اعتماد {{percent}}% من الميزات",
+      "emptyTitle": "لا توجد بيانات حول اعتماد الميزات بعد",
+      "emptyDescription": "تظهر تفاصيل الاعتماد بمجرد أن تقوم المؤسسة بإعداد ميزة Enterprise أو استخدامها.",
+      "notEnabled": "غير مفعّل",
+      "notUsed": "غير مستخدم",
+      "sourceControlTitle": "التحكم في المصدر",
+      "sourceControlDescription": "اربط GitHub أو GitLab لجلب المستودعات وسير عمل التطوير إلى Kilo.",
+      "codeReviewerDescription": "شغّل مراجعات بمساعدة الذكاء الاصطناعي على طلبات السحب أو طلبات الدمج.",
+      "securityAgentDescription": "راقب المستودعات بحثًا عن نتائج الأمان وفرص المعالجة.",
+      "teamWorkflowTitle": "سير عمل الفريق",
+      "teamWorkflowDescription": "اربط Slack أو Discord أو Linear لجلب Kilo إلى سير عمل فريقك.",
+      "cloudAgentDescription": "ابدأ جلسة Cloud Agent لعمل التطوير الخاص بالمؤسسة."
+    }
   },
   "integrations": {
     "title": "التكاملات",
@@ -5486,6 +5699,7 @@
     "triggers": {
       "title": "المشغلات والويب هوك",
       "subtitle": "أتمت تشغيل Cloud Agent من استدعاء ويب هوك أو جدول زمني.",
+      "capped": "يتم عرض أحدث المشغلات.",
       "new": "مشغل جديد",
       "create": "أنشئ مشغلاً",
       "emptyTitle": "لا توجد مشغلات بعد",
@@ -5563,7 +5777,18 @@
         "authHeaderRequired": "أدخل اسم الترويسة.",
         "authSecretRequired": "أدخل السر المشترك.",
         "authSecretTooShort": "استخدم 16 حرفاً على الأقل."
-      }
+      },
+      "skipIfRunning": "تخطَّ إذا كان هناك تشغيل سابق لا يزال قيد التقدم",
+      "skipIfRunningDescriptionWebhook": "يتم الإقرار بطلبات الويب هوك وتخطيها أثناء وجود تشغيل قيد التقدم.",
+      "skipIfRunningDescriptionScheduled": "تُتخطى التشغيلات المجدولة حتى ينتهي التشغيل الحالي.",
+      "sandboxHelp": "يستخدم الوضع التلقائي إعدادات مستودع Cloud Agent والمؤسسة الافتراضية. قد يؤثر اختيار الصندوق الرملي على رسوم الحوسبة.",
+      "sandboxLoading": "جارٍ تحميل خيارات الصندوق الرملي...",
+      "sandboxLoadFailed": "تعذّر تحميل خيارات الصندوق الرملي. أعد المحاولة لتغيير الصندوق الرملي، أو اختر الوضع التلقائي.",
+      "sandboxUnavailableSaved": "لم يعد الصندوق الرملي المحفوظ متاحًا. يُحتفظ به ما لم تختر صندوقًا رمليًا آخر أو الوضع التلقائي.",
+      "sandboxUnavailableSelected": "الصندوق الرملي المحدد غير متاح. اختر صندوقًا رمليًا آخر أو الوضع التلقائي.",
+      "sandboxRetry": "إعادة محاولة خيارات الصندوق الرملي",
+      "sandboxDedicatedLegacy": "قياسي مخصص (قديم)",
+      "sandboxUnavailableSuffix": "(غير متاح)"
     },
     "environments": {
       "title": "بيئات Cloud Agent",
@@ -5705,7 +5930,28 @@
     "autoRoutingModeDescription": "اختر Best accuracy per dollar أو Best accuracy أو Cheapest، أو ورّث وضع كل عضو.",
     "customRoutersTitle": "الموجّهات المخصصة",
     "customRoutersDescription": "وجّه الطلبات عبر مجموعة من النماذج تختارها، مع حالة الإدخال وتقدّم القياس المرجعي.",
-    "openAutoRouting": "فتح التوجيه التلقائي"
+    "openAutoRouting": "فتح التوجيه التلقائي",
+    "enableNewModels": "تفعيل النماذج الجديدة افتراضيًا",
+    "enableNewModelsNote": "يمكن للأعضاء استخدام النماذج الجديدة بمجرد أن يوفّرها مزوّد مفعّل.",
+    "disableNewModelsNote": "تبقى النماذج الجديدة معطّلة حتى يفعّلها أحد المشرفين من تبويب النماذج. يُدرج كل نموذج جديد في سجل التدقيق.",
+    "newModelsAutoTierRefusal": "استبدل أي مستوى Organization Auto يُستخدم كمسار أو بديل قبل إيقاف تفعيل النماذج الجديدة افتراضيًا.",
+    "providersFilteredEmpty": "لا يوجد مزوّدون يطابقون عوامل التصفية هذه.",
+    "providerFiltersTitle": "عوامل تصفية المزوّدين",
+    "providerFiltersOpen": "عوامل التصفية",
+    "providerFilterNoTraining": "بدون تدريب",
+    "providerFilterZdr": "الاحتفاظ الصفري بالبيانات (ZDR)",
+    "providerFilterReported": "مُبلَّغ عنه",
+    "providerFilterNotGuaranteed": "غير مضمون",
+    "providerFilterLocation": "المقر الرئيسي",
+    "providerFilterLocationEmpty": "لا تتوفر معلومات عن المقر الرئيسي.",
+    "providerFilterChipNoTraining": "بدون تدريب: {{value}}",
+    "providerFilterChipZdr": "ZDR: {{value}}",
+    "providerFilterChipLocation": "الموقع: {{value}}",
+    "providerFilterRemove": "إزالة {{filter}}",
+    "providerMetadataError": "تعذّر تحميل تفاصيل المزوّد.",
+    "providerMetadataErrorDescription": "أعد المحاولة لعرض شارات السياسات وعوامل تصفية المقر الرئيسي.",
+    "providerBadgeSafetyOnly": "السلامة فقط",
+    "providerBadgeByokRequired": "BYOK مطلوب"
   },
   "settingsSearch": {
     "placeholder": "البحث في الإعدادات",
@@ -5738,7 +5984,14 @@
     "billingDateRenewsAt": "يتجدد في",
     "attentionPastDue": "يلزم استرداد الدفع قبل {{date}}.",
     "attentionPendingCancellation": "يظل الوصول نشطًا حتى {{date}}.",
-    "staleRefresh": "تعذّر تحديث خطط البرمجة الخاصة بك."
+    "staleRefresh": "تعذّر تحديث خطط البرمجة الخاصة بك.",
+    "cancelDialogTitle": "إلغاء {{plan}}؟",
+    "cancelDialogMessage": "يظل اشتراكك في {{plan}} نشطًا حتى {{date}}. عند هذه النقطة، تتوقف الفوترة، وتحذف Kilo مفتاح {{provider}} المثبّت إذا لم تستبدله، وتلغي بيانات الاعتماد الصادرة لهذا الاشتراك.",
+    "cancelAtPeriodEnd": "إلغاء في نهاية الفترة",
+    "keepSubscription": "الاحتفاظ بالاشتراك",
+    "cancelled": "سيُلغى اشتراك خطة البرمجة في نهاية الفترة",
+    "detailEmptyTitle": "الاشتراك غير موجود",
+    "detailEmptyDescription": "لم يعد هذا الاشتراك في خطة البرمجة متاحًا."
   },
   "ssh": {
     "title": "SSH",

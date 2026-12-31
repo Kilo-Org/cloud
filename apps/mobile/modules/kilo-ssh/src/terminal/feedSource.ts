@@ -1,6 +1,9 @@
 import nativeModule from './ReactNativeSshTerminalModule';
 import { type TerminalSize } from './terminal.types';
 
+export const FEED_COALESCE_MS = 8;
+export const MAX_BUFFERED_BYTES = 64 * 1024;
+
 export type FeedSource = {
   readonly sourceId: string;
   feed(bytes: Uint8Array): void;
@@ -11,11 +14,60 @@ export type FeedSource = {
 
 export function createFeedSource(): FeedSource {
   const native = nativeModule.createFeedSource();
+  let buffer: Uint8Array | null = null;
+  let bufferedBytes = 0;
+  let timer: ReturnType<typeof setTimeout> | null = null;
+
+  const flush = () => {
+    if (timer !== null) {
+      clearTimeout(timer);
+      timer = null;
+    }
+    if (bufferedBytes === 0 || buffer === null) {
+      return;
+    }
+
+    const pending = buffer.subarray(0, bufferedBytes);
+    bufferedBytes = 0;
+    native.feed(pending);
+  };
+
+  const scheduleFlush = () => {
+    if (timer !== null) {
+      return;
+    }
+    timer = setTimeout(() => {
+      timer = null;
+      flush();
+    }, FEED_COALESCE_MS);
+  };
+
+  const append = (bytes: Uint8Array) => {
+    buffer ??= new Uint8Array(MAX_BUFFERED_BYTES);
+    buffer.set(bytes, bufferedBytes);
+    bufferedBytes += bytes.byteLength;
+    if (bufferedBytes >= MAX_BUFFERED_BYTES) {
+      flush();
+      return;
+    }
+    scheduleFlush();
+  };
 
   return {
     sourceId: native.sourceId,
     feed: bytes => {
-      native.feed(bytes);
+      if (bytes.byteLength === 0) {
+        return;
+      }
+      if (bytes.byteLength >= MAX_BUFFERED_BYTES) {
+        flush();
+        native.feed(bytes);
+        return;
+      }
+      if (bufferedBytes + bytes.byteLength > MAX_BUFFERED_BYTES) {
+        flush();
+      }
+      append(bytes);
     },
     onInput: listener => {
       const subscription = native.addListener('onInput', listener);
@@ -30,6 +82,7 @@ export function createFeedSource(): FeedSource {
       };
     },
     close: (exitStatus, error) => {
+      flush();
       native.close(exitStatus, error);
     },
   };

@@ -9,6 +9,7 @@ import {
   getEffectiveDefaultProfileId,
   getProfileOverview,
   listProfileMetadata,
+  listProfileSelectorSummaries,
   listProfiles,
   resolveEffectiveDefaultProfileId,
 } from './profile-service';
@@ -96,6 +97,40 @@ describe('profile listing queries', () => {
     expect(queries).toHaveLength(1);
     expect(queries[0].table).toBe(agent_environment_profiles);
     expect(renderQuerySql(queries[0].selection, queries[0].table)).not.toContain('count(*)');
+  });
+
+  test('listProfileSelectorSummaries reads metadata with only var and command counts', async () => {
+    const summaryRow = {
+      ...metadataRow,
+      varCount: '2',
+      commandCount: 0,
+    };
+    const { db, queries } = createSelectTestDb([summaryRow]);
+
+    await expect(listProfileSelectorSummaries(db, OWNER)).resolves.toEqual([
+      {
+        ...metadataRow,
+        varCount: 2,
+        commandCount: 0,
+      },
+    ]);
+
+    expect(queries).toHaveLength(1);
+    expect(queries[0].table).toBe(agent_environment_profiles);
+    const where = new PgDialect().sqlToQuery(queries[0].where as SQL);
+    expect(where.sql.toLowerCase()).toContain('owned_by_user_id');
+    expect(where.params).toContain(OWNER.id);
+    const rendered = renderQuerySql(queries[0].selection, queries[0].table);
+    expect(rendered.match(/count\(\*\)::int/g)).toHaveLength(2);
+    expect(rendered).toContain(
+      'where "agent_environment_profile_vars"."profile_id" = "agent_environment_profiles"."id"'
+    );
+    expect(rendered).toContain(
+      'where "agent_environment_profile_commands"."profile_id" = "agent_environment_profiles"."id"'
+    );
+    for (const table of CHILD_TABLES.slice(2)) {
+      expect(rendered).not.toContain(table);
+    }
   });
 
   test('listProfiles folds all child-table counts into one parent SELECT', async () => {

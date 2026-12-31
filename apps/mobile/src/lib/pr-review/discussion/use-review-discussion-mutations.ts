@@ -29,16 +29,21 @@
 //                                `listDiscussions`), snapshots the
 //                                previous data in `onMutate`, and rolls
 //                                it back in `onError`. Page one is
-//                                reconciled on settle so a re-fetch
+//                                reconciled only on error so a re-fetch
 //                                matches the server's eventual state,
-//                                including after a lost response.
+//                                including after a lost response. A
+//                                successful write cancels any in-flight
+//                                refetch and re-asserts the optimistic
+//                                state instead of refetching page one.
 //
 //   - `addReaction` /
 //     `removeReaction`        — OPTIMISTIC. Same pattern as resolve,
 //                                but the reducer walks into a specific
 //                                comment inside a specific thread to
 //                                flip `count` + `viewerHasReacted`.
-//                                Reconciles page one on settle.
+//                                Reconciles page one only on error; a
+//                                successful write re-asserts the target
+//                                viewer state without refetching.
 //                                GitHub-only:
 //                                no provider exposes reactions through
 //                                the seam (the capability flag gates
@@ -60,7 +65,8 @@
 // they belong in their own hook (and their own file) to keep the
 // queryKey surface area narrow.
 
-import { useMutation, useQueryClient } from '@tanstack/react-query';
+import { type Query, useMutation, useQueryClient } from '@tanstack/react-query';
+import * as z from 'zod';
 
 import { prIntentFingerprint } from '@kilocode/app-shared/pr-review';
 import { type ProviderPrRef } from '@kilocode/app-shared/provider-review';
@@ -90,13 +96,15 @@ import { useHoistedOperationKey } from '@/lib/operation-key';
 import {
   isPrMutationRetryable,
   mapPrOperationError,
+  prMutationRetryableMessage,
   prOperationToastMessage,
 } from '@/lib/pr-review/merge/pr-operation-ledger';
-import { reconcileFirstPage } from '@/lib/query/infinite-retention';
+import { hasInFlightFirstPageFetch, reconcileFirstPage } from '@/lib/query/infinite-retention';
 import { withUiDeadline } from '@/lib/ui-deadline';
 
 import { githubReviewThreadsGenerationKey } from './discussion-generation-key';
 import {
+  applyReactionState,
   applyReactionToggle,
   applyResolveToggle,
   type ReviewReactionContent,
@@ -251,17 +259,87 @@ function reconcileDiscussionCaches(
   void reconcileFirstPage(queryClient, keys.threadsFilter.queryKey);
 }
 
+// A target-scoped generation key lets a successful write re-assert its own
+// optimistic view even when a newer mutation on another thread/comment has
+// started. The older write's re-assertion is idempotent and target-scoped, so
+// it cannot overwrite the newer mutation's unrelated entity.
+function discussionTargetGenerationKey(generationKey: string, ...target: string[]): string {
+  return `${generationKey}:target:${JSON.stringify(target)}`;
+}
+
+const firstPageFetchOptionsSchema = z.looseObject({ pages: z.number() });
+const infinitePagesSchema = z.looseObject({ pages: z.array(z.unknown()) });
+
+// Whether an in-flight fetch on the threads cache is a page-one fetch whose
+// cancellation should be followed by a page-one reconcile. A load-more or a
+// background refetch of retained pages must not be replayed through a
+// page-one reconcile: that replaces `pages` with page one and drops the
+// retained pages 2..N.
+function isFirstPageFetch(query: Query): boolean {
+  // A load-more only appends a page; replaying it as a page-one reconcile
+  // would discard the pages already retained before the load-more completes.
+  if (query.state.fetchMeta?.fetchMore) {
+    return false;
+  }
+  // `reconcileFirstPage` passes its one-page override per fetch without writing
+  // `pages` back to `query.options`. Tracked intent keeps a page-one reconcile
+  // over retained pages from looking like a multi-page background refetch.
+  if (hasInFlightFirstPageFetch(query)) {
+    return true;
+  }
+  const fetchOptions = firstPageFetchOptionsSchema.safeParse(query.options);
+  if (fetchOptions.success) {
+    return fetchOptions.data.pages <= 1;
+  }
+  const data = infinitePagesSchema.safeParse(query.state.data);
+  return !data.success || data.data.pages.length <= 1;
+}
+
+function hadInFlightFirstPageFetch(
+  queryClient: ReturnType<typeof useQueryClient>,
+  keys: { threadsFilter: { queryKey: readonly unknown[] } }
+): boolean {
+  const inFlight = queryClient
+    .getQueryCache()
+    .findAll({ queryKey: keys.threadsFilter.queryKey })
+    .filter(query => query.state.fetchStatus !== 'idle');
+  return inFlight.length > 0 && inFlight.every(query => isFirstPageFetch(query));
+}
+
+// Re-assert one target's optimistic state after its write commits. A fetch
+// that was in flight when the write settled may have carried committed
+// content from another mutation (a reply/PR-comment reconcile, a failed
+// mutation's recovery reconcile, or a comment edit/delete reconcile). Cancel
+// it so stale server state cannot overwrite the optimistic target, then
+// re-trigger the reconcile when a page-one fetch was in flight so that
+// committed content is not lost with the cancelled fetch.
+async function settleOptimisticDiscussionSuccess(params: {
+  queryClient: ReturnType<typeof useQueryClient>;
+  keys: { threadsFilter: { queryKey: readonly unknown[] } };
+  targetKey: string;
+  targetGeneration: number;
+  apply: () => void;
+}): Promise<void> {
+  const { queryClient, keys, targetKey, targetGeneration, apply } = params;
+  if (!isLatestMutationGeneration(targetKey, targetGeneration)) {
+    return;
+  }
+  const shouldReplayReconcile = hadInFlightFirstPageFetch(queryClient, keys);
+  await queryClient.cancelQueries(keys.threadsFilter);
+  if (!isLatestMutationGeneration(targetKey, targetGeneration)) {
+    if (shouldReplayReconcile) {
+      reconcileDiscussionCaches(queryClient, keys);
+    }
+    return;
+  }
+  apply();
+  if (shouldReplayReconcile) {
+    reconcileDiscussionCaches(queryClient, keys);
+  }
+}
+
 // The surfaces that own a discussion composer/reply input.
 type DiscussionErrorSurface = 'reply' | 'pr-comment';
-
-// The retryable copy per surface — the same catalog keys the inline boxes
-// show, so the toast and the inline error never disagree (uxs3 spot check,
-// e6-offline-banner: the raw GitHub access/install text is actionable to
-// nobody).
-const DISCUSSION_RETRYABLE_COPY = {
-  reply: 'prReview.operation.couldNotReply',
-  'pr-comment': 'prReview.mutationError.couldNotPostComment',
-} satisfies Record<DiscussionErrorSurface, string>;
 
 /**
  * Toast copy for a discussion mutation failure. The ledger markers and the
@@ -274,7 +352,7 @@ function discussionErrorToastMessage(error: unknown, surface: DiscussionErrorSur
     return prOperationToastMessage(error, surface);
   }
   if (classifyPrReviewMutationError(error).kind === 'retryable') {
-    return i18n.t(DISCUSSION_RETRYABLE_COPY[surface]);
+    return prMutationRetryableMessage(surface);
   }
   return prOperationToastMessage(error, surface);
 }
@@ -449,17 +527,32 @@ export function useAddPrCommentMutation(ref?: ProviderPrRef) {
 // ── Resolve / unresolve (optimistic) ──────────────────────────────────
 
 /**
+ * Per-mutation pending tracker for resolve/unresolve writes. `track` is called
+ * when a write starts and its returned release runs once that write settles, so
+ * the provider can reference-count concurrent writes per thread.
+ */
+export type ResolvePendingTracker = {
+  readonly track: (threadId: string) => () => void;
+};
+
+/**
  * The optimistic resolve/unresolve write. The GitHub arm keeps the exact
  * pre-s6 call (no operation key — the GitHub thread procedures are not
  * ledgered); the provider arms ledger the write with the s1 provider
  * fingerprint and flip the provider-shaped cache (`resolved`, not
  * `isResolved`).
  */
-function useResolveToggleMutation(
-  ref: ProviderPrRef | undefined,
-  resolved: boolean,
-  mutateGithub: (vars: { threadId: string }) => Promise<void>
-) {
+function useResolveToggleMutation({
+  ref,
+  resolved,
+  mutateGithub,
+  pendingTracker,
+}: {
+  ref: ProviderPrRef | undefined;
+  resolved: boolean;
+  mutateGithub: (vars: { threadId: string }) => Promise<void>;
+  pendingTracker?: ResolvePendingTracker;
+}) {
   const queryClient = useQueryClient();
   const scope = useDiscussionScope(ref);
   const keys = useDiscussionKeys(scope);
@@ -502,20 +595,31 @@ function useResolveToggleMutation(
         }
       ),
     onMutate: async ({ threadId }) => {
-      await queryClient.cancelQueries(keys.threadsFilter);
-      const generation = nextMutationGeneration(keys.generationKey);
-      if (scope.ref.platform === 'github') {
-        const previous = queryClient.getQueriesData<ReviewThreadsInfiniteData>(keys.threadsFilter);
-        queryClient.setQueriesData<ReviewThreadsInfiniteData>(keys.threadsFilter, old =>
-          applyResolveToggle(old, threadId, resolved)
+      const releasePending = pendingTracker?.track(threadId);
+      try {
+        await queryClient.cancelQueries(keys.threadsFilter);
+        const generation = nextMutationGeneration(keys.generationKey);
+        const targetGeneration = nextMutationGeneration(
+          discussionTargetGenerationKey(keys.generationKey, 'resolve', threadId)
         );
-        return { previous, generation };
+        if (scope.ref.platform === 'github') {
+          const previous = queryClient.getQueriesData<ReviewThreadsInfiniteData>(
+            keys.threadsFilter
+          );
+          queryClient.setQueriesData<ReviewThreadsInfiniteData>(keys.threadsFilter, old =>
+            applyResolveToggle(old, threadId, resolved)
+          );
+          return { previous, generation, targetGeneration, releasePending };
+        }
+        const previous = queryClient.getQueriesData<ProviderThreadsCache>(keys.threadsFilter);
+        queryClient.setQueriesData<ProviderThreadsCache>(keys.threadsFilter, old =>
+          applyProviderResolveToggle(old, threadId, resolved)
+        );
+        return { previous, generation, targetGeneration, releasePending };
+      } catch (error) {
+        releasePending?.();
+        throw error;
       }
-      const previous = queryClient.getQueriesData<ProviderThreadsCache>(keys.threadsFilter);
-      queryClient.setQueriesData<ProviderThreadsCache>(keys.threadsFilter, old =>
-        applyProviderResolveToggle(old, threadId, resolved)
-      );
-      return { previous, generation };
     },
     onError: (error, _input, context) => {
       if (context?.previous && isLatestMutationGeneration(keys.generationKey, context.generation)) {
@@ -528,8 +632,32 @@ function useResolveToggleMutation(
       }
       reconcileDiscussionCaches(queryClient, keys);
     },
-    onSuccess: () => {
-      reconcileDiscussionCaches(queryClient, keys);
+    // A page-one refetch started after `onMutate` (a reply reconcile, a failed
+    // mutation's reconcile, pull-to-refresh, or a focus/stale refetch) can
+    // deliver pre-mutation server state before this write settles and overwrite
+    // the optimistic cache. Cancel any in-flight refetch and re-assert the
+    // idempotent resolve result without forcing a page-one refetch on success.
+    onSuccess: async (_data, { threadId }, context) => {
+      await settleOptimisticDiscussionSuccess({
+        queryClient,
+        keys,
+        targetKey: discussionTargetGenerationKey(keys.generationKey, 'resolve', threadId),
+        targetGeneration: context.targetGeneration,
+        apply: () => {
+          if (scope.ref.platform === 'github') {
+            queryClient.setQueriesData<ReviewThreadsInfiniteData>(keys.threadsFilter, old =>
+              applyResolveToggle(old, threadId, resolved)
+            );
+          } else {
+            queryClient.setQueriesData<ProviderThreadsCache>(keys.threadsFilter, old =>
+              applyProviderResolveToggle(old, threadId, resolved)
+            );
+          }
+        },
+      });
+    },
+    onSettled: (...args) => {
+      args[3]?.releasePending?.();
     },
   });
 }
@@ -563,15 +691,31 @@ function providerResolveInput(
   };
 }
 
-export function useResolveThreadMutation(ref?: ProviderPrRef) {
-  return useResolveToggleMutation(ref, true, async vars => {
-    await trpcClient.githubPrReview.resolveThread.mutate(vars);
+export function useResolveThreadMutation(
+  ref?: ProviderPrRef,
+  pendingTracker?: ResolvePendingTracker
+) {
+  return useResolveToggleMutation({
+    ref,
+    resolved: true,
+    mutateGithub: async vars => {
+      await trpcClient.githubPrReview.resolveThread.mutate(vars);
+    },
+    pendingTracker,
   });
 }
 
-export function useUnresolveThreadMutation(ref?: ProviderPrRef) {
-  return useResolveToggleMutation(ref, false, async vars => {
-    await trpcClient.githubPrReview.unresolveThread.mutate(vars);
+export function useUnresolveThreadMutation(
+  ref?: ProviderPrRef,
+  pendingTracker?: ResolvePendingTracker
+) {
+  return useResolveToggleMutation({
+    ref,
+    resolved: false,
+    mutateGithub: async vars => {
+      await trpcClient.githubPrReview.unresolveThread.mutate(vars);
+    },
+    pendingTracker,
   });
 }
 
@@ -594,6 +738,15 @@ export function useAddReactionMutation(threadId: string, ref?: ProviderPrRef) {
       onMutate: async ({ commentNodeId, content }) => {
         await queryClient.cancelQueries(keys.threadsFilter);
         const generation = nextMutationGeneration(keys.generationKey);
+        const targetGeneration = nextMutationGeneration(
+          discussionTargetGenerationKey(
+            keys.generationKey,
+            'reaction',
+            threadId,
+            commentNodeId,
+            content
+          )
+        );
         const previous = queryClient.getQueriesData<ReviewThreadsInfiniteData>(keys.threadsFilter);
         queryClient.setQueriesData<ReviewThreadsInfiniteData>(keys.threadsFilter, old =>
           applyReactionToggle({
@@ -603,7 +756,7 @@ export function useAddReactionMutation(threadId: string, ref?: ProviderPrRef) {
             content: content as ReviewReactionContent,
           })
         );
-        return { previous, generation };
+        return { previous, generation, targetGeneration };
       },
       onError: (error, _input, context) => {
         if (
@@ -617,8 +770,30 @@ export function useAddReactionMutation(threadId: string, ref?: ProviderPrRef) {
         announcingToast.error(error.message);
         reconcileDiscussionCaches(queryClient, keys);
       },
-      onSuccess: () => {
-        reconcileDiscussionCaches(queryClient, keys);
+      onSuccess: async (_data, { commentNodeId, content }, context) => {
+        await settleOptimisticDiscussionSuccess({
+          queryClient,
+          keys,
+          targetKey: discussionTargetGenerationKey(
+            keys.generationKey,
+            'reaction',
+            threadId,
+            commentNodeId,
+            content
+          ),
+          targetGeneration: context.targetGeneration,
+          apply: () => {
+            queryClient.setQueriesData<ReviewThreadsInfiniteData>(keys.threadsFilter, old =>
+              applyReactionState({
+                data: old,
+                threadId,
+                commentNodeId,
+                content: content as ReviewReactionContent,
+                viewerHasReacted: true,
+              })
+            );
+          },
+        });
       },
       // The reaction DTO carries only {commentNodeId, content}; the owning
       // threadId comes from the hook closure, so scope.id serializes network
@@ -641,6 +816,15 @@ export function useRemoveReactionMutation(threadId: string, ref?: ProviderPrRef)
       onMutate: async ({ commentNodeId, content }) => {
         await queryClient.cancelQueries(keys.threadsFilter);
         const generation = nextMutationGeneration(keys.generationKey);
+        const targetGeneration = nextMutationGeneration(
+          discussionTargetGenerationKey(
+            keys.generationKey,
+            'reaction',
+            threadId,
+            commentNodeId,
+            content
+          )
+        );
         const previous = queryClient.getQueriesData<ReviewThreadsInfiniteData>(keys.threadsFilter);
         queryClient.setQueriesData<ReviewThreadsInfiniteData>(keys.threadsFilter, old =>
           applyReactionToggle({
@@ -650,7 +834,7 @@ export function useRemoveReactionMutation(threadId: string, ref?: ProviderPrRef)
             content: content as ReviewReactionContent,
           })
         );
-        return { previous, generation };
+        return { previous, generation, targetGeneration };
       },
       onError: (error, _input, context) => {
         if (
@@ -664,8 +848,30 @@ export function useRemoveReactionMutation(threadId: string, ref?: ProviderPrRef)
         announcingToast.error(error.message);
         reconcileDiscussionCaches(queryClient, keys);
       },
-      onSuccess: () => {
-        reconcileDiscussionCaches(queryClient, keys);
+      onSuccess: async (_data, { commentNodeId, content }, context) => {
+        await settleOptimisticDiscussionSuccess({
+          queryClient,
+          keys,
+          targetKey: discussionTargetGenerationKey(
+            keys.generationKey,
+            'reaction',
+            threadId,
+            commentNodeId,
+            content
+          ),
+          targetGeneration: context.targetGeneration,
+          apply: () => {
+            queryClient.setQueriesData<ReviewThreadsInfiniteData>(keys.threadsFilter, old =>
+              applyReactionState({
+                data: old,
+                threadId,
+                commentNodeId,
+                content: content as ReviewReactionContent,
+                viewerHasReacted: false,
+              })
+            );
+          },
+        });
       },
       // The reaction DTO carries only {commentNodeId, content}; the owning
       // threadId comes from the hook closure, so scope.id serializes network

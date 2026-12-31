@@ -3,6 +3,8 @@ import {
   DPOP_ALGORITHMS,
   EVENT_SERVICE_PRODUCTION_ORIGIN,
   GIT_TOKEN_SERVICE_PRODUCTION_ORIGIN,
+  LOCAL_STS_ISSUER,
+  localServiceOrigin,
   PAGES_DEPLOYMENTS,
   SESSION_SYNC_PRODUCTION_ORIGIN,
   STS_GIT_TOKEN_SERVICE_AUDIENCE,
@@ -58,8 +60,11 @@ export const OIDC_PROMPT_VALUES = ['none', 'login', 'consent', 'create'] as cons
 /** The `typ` header of an `id_token` (OIDC Core 1.0 section 2, RFC 7519 section 5.1). */
 export const UTS_ID_TOKEN_JWT_TYPE = 'JWT';
 
-/** Maximum scopes a registered public first-party client can authorize in one grant. */
-export const UTS_MAX_PUBLIC_CLIENT_GRANT_SCOPES = 48;
+/**
+ * Maximum scopes a registered public first-party client can authorize in one grant.
+ * Matches the `uts.scope_set` PostgreSQL domain upper bound (64, checked by `uts.is_scope_set`).
+ */
+export const UTS_MAX_PUBLIC_CLIENT_GRANT_SCOPES = 64;
 
 export const UTS_GRANT_TYPES = {
   authorizationCode: 'authorization_code',
@@ -106,11 +111,10 @@ export function resourceOfAudience(audience: string): string {
   return `${UTS_RESOURCE_PREFIX}${UtsAudienceSchema.parse(audience)}`;
 }
 
-const DEVELOPMENT_ISSUER = new URL(UTS_ENDPOINTS.development.issuer);
-/** Local AI Attribution Worker dev origin, on the loopback host the development issuer uses. */
-const AI_ATTRIBUTION_DEVELOPMENT_ORIGIN = `${DEVELOPMENT_ISSUER.protocol}//${DEVELOPMENT_ISSUER.hostname}:8787`;
-/** Local git-token-service dev origin, on the loopback host the development issuer uses. */
-const GIT_TOKEN_SERVICE_DEVELOPMENT_ORIGIN = `${DEVELOPMENT_ISSUER.protocol}//${DEVELOPMENT_ISSUER.hostname}:8802`;
+/** Local AI Attribution Worker dev origin, shifted with the local stack's port offset. */
+const AI_ATTRIBUTION_DEVELOPMENT_ORIGIN = localServiceOrigin(8787);
+/** Local git-token-service dev origin, shifted with the local stack's port offset. */
+const GIT_TOKEN_SERVICE_DEVELOPMENT_ORIGIN = localServiceOrigin(8802);
 
 /**
  * The HTTPS resource origins each environment accepts as RFC 8707 resource indicators, and the
@@ -164,23 +168,23 @@ export const UTS_RESOURCE_ORIGINS: Readonly<
     'https://internal-read-proxy.kiloapps.io': INTERNAL_READ_PROXY_AUDIENCE,
   },
   development: {
-    'http://localhost:3000': KILO_API_AUDIENCE,
-    'http://localhost:3010': KILO_GATEWAY_AUDIENCE,
+    [localServiceOrigin(3000)]: KILO_API_AUDIENCE,
+    [localServiceOrigin(3010)]: KILO_GATEWAY_AUDIENCE,
     [UTS_ENDPOINTS.development.issuer]: UTS_ACCOUNT_AUDIENCE,
-    'http://localhost:8810': AUTO_ROUTING_UTS_AUDIENCE,
+    [localServiceOrigin(8810)]: AUTO_ROUTING_UTS_AUDIENCE,
     [AI_ATTRIBUTION_DEVELOPMENT_ORIGIN]: AI_ATTRIBUTION_AUDIENCE,
-    'http://localhost:8817': 'session-sync',
-    'http://localhost:8804': 'notifications',
-    'http://localhost:8809': 'event-service',
+    [localServiceOrigin(8817)]: 'session-sync',
+    [localServiceOrigin(8804)]: 'notifications',
+    [localServiceOrigin(8809)]: 'event-service',
     [LATENCY_INGEST_DEVELOPMENT_ORIGIN]: LATENCY_INGEST_AUDIENCE,
-    'http://localhost:8808': 'kilo-chat',
-    'http://localhost:8821': 'session-ingest',
-    'http://localhost:8818': 'user-data-export',
+    [localServiceOrigin(8808)]: 'kilo-chat',
+    [localServiceOrigin(8821)]: 'session-ingest',
+    [localServiceOrigin(8818)]: 'user-data-export',
     [GIT_TOKEN_SERVICE_DEVELOPMENT_ORIGIN]: STS_GIT_TOKEN_SERVICE_AUDIENCE,
-    'http://localhost:8794': 'cloud-agent-next',
-    'http://localhost:8815/mcp': KILO_MCP_AUDIENCE,
-    'http://localhost:8825': 'sts',
-    'http://localhost:8828': INTERNAL_READ_PROXY_AUDIENCE,
+    [localServiceOrigin(8794)]: 'cloud-agent-next',
+    [`${localServiceOrigin(8815)}/mcp`]: KILO_MCP_AUDIENCE,
+    [LOCAL_STS_ISSUER]: 'sts',
+    [localServiceOrigin(8828)]: INTERNAL_READ_PROXY_AUDIENCE,
   },
 };
 

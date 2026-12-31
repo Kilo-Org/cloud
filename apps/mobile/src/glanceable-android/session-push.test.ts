@@ -19,10 +19,12 @@ import {
 const mocks = vi.hoisted(() => ({
   postSessionCard: vi.fn(),
   dismissSessionCard: vi.fn(),
+  clearSessionApproval: vi.fn(),
   pruneSessionCards: vi.fn(),
   restoreSessionCard: vi.fn(),
   getStoredSessionCards: vi.fn<() => unknown[]>(() => []),
   registerAndroidSessionToken: vi.fn(),
+  registerAndroidSessionTokens: vi.fn(),
   releaseAndroidSessionToken: vi.fn(async () => {
     await Promise.resolve();
   }),
@@ -36,6 +38,7 @@ const mocks = vi.hoisted(() => ({
 vi.mock('./session-notification', () => ({
   postSessionCard: mocks.postSessionCard,
   dismissSessionCard: mocks.dismissSessionCard,
+  clearSessionApproval: mocks.clearSessionApproval,
   pruneSessionCards: mocks.pruneSessionCards,
   restoreSessionCard: mocks.restoreSessionCard,
   getStoredSessionCards: mocks.getStoredSessionCards,
@@ -43,6 +46,7 @@ vi.mock('./session-notification', () => ({
 
 vi.mock('@/lib/glanceable/session-activity-tokens-android', () => ({
   registerAndroidSessionToken: mocks.registerAndroidSessionToken,
+  registerAndroidSessionTokens: mocks.registerAndroidSessionTokens,
   releaseAndroidSessionToken: mocks.releaseAndroidSessionToken,
   retryAndroidSessionTokens: mocks.retryAndroidSessionTokens,
   setAndroidSessionScope: mocks.setAndroidSessionScope,
@@ -161,6 +165,7 @@ describe('approveFollowedSession', () => {
     followSession({ ...RUNNING, status: 'permission' }, CTX, NOW);
 
     await expect(approveFollowedSession('session-1', 'd'.repeat(64))).resolves.toBe(false);
+    expect(mocks.clearSessionApproval).not.toHaveBeenCalled();
   });
 });
 

@@ -1,4 +1,4 @@
-import { afterEach, beforeAll, describe, expect, it, jest } from '@jest/globals';
+import { afterEach, beforeAll, beforeEach, describe, expect, it, jest } from '@jest/globals';
 import { createRequire } from 'node:module';
 import React, { act, createElement } from 'react';
 import { createRoot, type Root } from 'react-dom/client';
@@ -193,6 +193,10 @@ function changeSelect(container: HTMLElement, label: string, value: string) {
   });
 }
 
+beforeEach(() => {
+  diagnosticsData.response.managed = true;
+});
+
 afterEach(() => {
   mounted?.cleanup();
   mounted = undefined;
@@ -216,8 +220,24 @@ describe('PermissionPolicyDiagnostics', () => {
     expect(text).toContain('Group privacy policy');
     expect(text).toContain('Agent permissions');
     expect(text).toContain('Client configuration');
+    const supportNotice = container.querySelector('[aria-label="Supported clients"]');
+    expect(supportNotice?.textContent).toContain('Kilo Code for VS Code 7.11.3+');
+    expect(supportNotice?.textContent).toContain('Kilo CLI/TUI 7.11.3+');
+    expect(supportNotice?.textContent).toContain(
+      'Kilo for JetBrains 7.2.1-rc.27+ (bundled Core 7.11.3)'
+    );
+    expect(supportNotice?.textContent).toContain('Cloud Agents are not supported yet.');
     expect(container.querySelector('[aria-label="Agent permissions JSON"]')?.textContent).toContain(
       '"browser_open": "deny"'
     );
+  });
+
+  it('hides the supported clients notice for an unmanaged organization', () => {
+    diagnosticsData.response.managed = false;
+    const { container } = mountDiagnostics();
+    changeSelect(container, 'Member', 'member-id');
+
+    expect(container.querySelector('[aria-label="Supported clients"]')).toBeNull();
+    expect(container.textContent).toContain('No permission policies apply to this member.');
   });
 });

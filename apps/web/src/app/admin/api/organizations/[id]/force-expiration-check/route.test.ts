@@ -35,6 +35,8 @@ const admin = {
   google_user_email: 'admin@example.com',
   google_user_name: 'Admin',
   is_super_admin: false,
+  is_admin: true,
+  can_manage_credits: true,
 };
 const organization = {
   id: organizationId,
@@ -76,6 +78,23 @@ describe('POST /admin/api/organizations/[id]/force-expiration-check', () => {
     const response = await POST(forceExpirationRequest(), routeContext());
 
     expect(response.status).toBe(401);
+    expect(mockedGetOrganizationById).not.toHaveBeenCalled();
+    expect(mockedRecomputeOrganizationBalances).not.toHaveBeenCalled();
+    expect(mockedProcessOrganizationExpirations).not.toHaveBeenCalled();
+  });
+
+  it('rejects an admin without credit management permission', async () => {
+    mockedGetUserFromAuth.mockResolvedValue({
+      user: { ...admin, can_manage_credits: false },
+      authFailedResponse: null,
+    } as unknown as Awaited<ReturnType<typeof getUserFromAuth>>);
+
+    const response = await POST(forceExpirationRequest(), routeContext());
+
+    expect(response.status).toBe(403);
+    await expect(response.json()).resolves.toEqual({
+      error: 'Credit management access required',
+    });
     expect(mockedGetOrganizationById).not.toHaveBeenCalled();
     expect(mockedRecomputeOrganizationBalances).not.toHaveBeenCalled();
     expect(mockedProcessOrganizationExpirations).not.toHaveBeenCalled();

@@ -1,6 +1,26 @@
-import { DIMENSION_FILTER_FIELDS } from '@/routers/usage-analytics-schemas';
+import {
+  AutoRoutingBreakdownInputSchema,
+  AutoRoutingTableInputSchema,
+  DEFAULT_AUTO_ROUTING_BREAKDOWN_LIMIT,
+} from '@/routers/auto-routing-analytics-schemas';
+import {
+  BreakdownInputSchema,
+  DEFAULT_BREAKDOWN_LIMIT,
+  DEFAULT_DASHBOARD_BREAKDOWN_LIMITS,
+  DEFAULT_TABLE_LIMIT,
+  DIMENSION_FILTER_FIELDS,
+  DashboardInputSchema,
+  MAX_BREAKDOWN_LIMIT,
+  MAX_TABLE_GROUP_BY,
+  MAX_TABLE_LIMIT,
+  TableInputSchema,
+} from '@/routers/usage-analytics-schemas';
 import {
   EMPTY_FILTERS,
+  USAGE_BREAKDOWN_LIMITS,
+  USAGE_TABLE_DISPLAY_ROWS,
+  USAGE_TABLE_EXPORT_ROWS,
+  USAGE_TABLE_INITIAL_ROWS,
   accountTypeOf,
   commonFilters,
   filterKeyForDimension,
@@ -217,8 +237,157 @@ describe('commonFilters', () => {
   });
 });
 
+describe('shared usage analytics limits and defaults', () => {
+  const sharedBase = commonFilters({
+    organizationId: '00000000-0000-4000-8000-000000000001',
+    organizationIds: null,
+    dateRange,
+    granularity: 'day',
+    costSource: 'cost',
+    filters,
+    viewAs: 'org-wide',
+  });
+
+  it('keeps the shared constants at their published values', () => {
+    expect(MAX_BREAKDOWN_LIMIT).toBe(100);
+    expect(DEFAULT_BREAKDOWN_LIMIT).toBe(15);
+    expect(MAX_TABLE_GROUP_BY).toBe(3);
+    expect(MAX_TABLE_LIMIT).toBe(10_000);
+    expect(DEFAULT_TABLE_LIMIT).toBe(1_000);
+    expect(DEFAULT_DASHBOARD_BREAKDOWN_LIMITS).toEqual({
+      feature: 20,
+      model: 10,
+      project: 10,
+      user: 10,
+    });
+  });
+
+  it('derives client query helpers from the shared constants', () => {
+    expect(USAGE_TABLE_EXPORT_ROWS).toBe(MAX_TABLE_LIMIT);
+    expect(USAGE_BREAKDOWN_LIMITS).toEqual({
+      ...DEFAULT_DASHBOARD_BREAKDOWN_LIMITS,
+      table: USAGE_TABLE_INITIAL_ROWS + 1,
+    });
+  });
+
+  it('derives breakdown, table, and dashboard schema bounds and defaults from the shared constants', () => {
+    const breakdown = BreakdownInputSchema.parse({
+      ...sharedBase,
+      dimension: 'model',
+      metric: 'cost',
+    });
+    expect(breakdown.limit).toBe(DEFAULT_BREAKDOWN_LIMIT);
+
+    const table = TableInputSchema.parse({
+      ...sharedBase,
+      groupBy: Array.from({ length: MAX_TABLE_GROUP_BY }, () => 'model'),
+      limit: MAX_TABLE_LIMIT,
+    });
+    expect(table.limit).toBe(MAX_TABLE_LIMIT);
+    expect(
+      TableInputSchema.safeParse({
+        ...sharedBase,
+        groupBy: Array.from({ length: MAX_TABLE_GROUP_BY + 1 }, () => 'model'),
+      }).success
+    ).toBe(false);
+    expect(
+      TableInputSchema.safeParse({ ...sharedBase, groupBy: [], limit: MAX_TABLE_LIMIT + 1 }).success
+    ).toBe(false);
+
+    const dashboard = DashboardInputSchema.parse({
+      ...sharedBase,
+      featureLimit: MAX_BREAKDOWN_LIMIT,
+      modelLimit: MAX_BREAKDOWN_LIMIT,
+      projectLimit: MAX_BREAKDOWN_LIMIT,
+      userLimit: MAX_BREAKDOWN_LIMIT,
+      tableLimit: MAX_TABLE_LIMIT,
+      tableGroupBy: Array.from({ length: MAX_TABLE_GROUP_BY }, () => 'model'),
+    });
+    expect(dashboard.tableLimit).toBe(MAX_TABLE_LIMIT);
+    expect(dashboard.featureLimit).toBe(MAX_BREAKDOWN_LIMIT);
+
+    const dashboardDefaults = DashboardInputSchema.parse(sharedBase);
+    expect(dashboardDefaults.featureLimit).toBe(DEFAULT_DASHBOARD_BREAKDOWN_LIMITS.feature);
+    expect(dashboardDefaults.modelLimit).toBe(DEFAULT_DASHBOARD_BREAKDOWN_LIMITS.model);
+    expect(dashboardDefaults.projectLimit).toBe(DEFAULT_DASHBOARD_BREAKDOWN_LIMITS.project);
+    expect(dashboardDefaults.userLimit).toBe(DEFAULT_DASHBOARD_BREAKDOWN_LIMITS.user);
+    expect(dashboardDefaults.tableLimit).toBe(DEFAULT_TABLE_LIMIT);
+
+    expect(
+      DashboardInputSchema.safeParse({ ...sharedBase, featureLimit: MAX_BREAKDOWN_LIMIT + 1 })
+        .success
+    ).toBe(false);
+    expect(
+      DashboardInputSchema.safeParse({
+        ...sharedBase,
+        tableGroupBy: Array.from({ length: MAX_TABLE_GROUP_BY + 1 }, () => 'model'),
+      }).success
+    ).toBe(false);
+  });
+
+  it('derives auto-routing schema bounds and defaults from the shared constants', () => {
+    expect(DEFAULT_AUTO_ROUTING_BREAKDOWN_LIMIT).toBe(MAX_BREAKDOWN_LIMIT);
+
+    const breakdown = AutoRoutingBreakdownInputSchema.parse({
+      ...sharedBase,
+      dimension: 'model',
+      metric: 'cost',
+    });
+    expect(breakdown.limit).toBe(DEFAULT_AUTO_ROUTING_BREAKDOWN_LIMIT);
+    expect(
+      AutoRoutingBreakdownInputSchema.safeParse({
+        ...sharedBase,
+        dimension: 'model',
+        metric: 'cost',
+        limit: MAX_BREAKDOWN_LIMIT + 1,
+      }).success
+    ).toBe(false);
+
+    const table = AutoRoutingTableInputSchema.parse({
+      ...sharedBase,
+      groupBy: Array.from({ length: MAX_TABLE_GROUP_BY }, () => 'model'),
+      limit: MAX_TABLE_LIMIT,
+    });
+    expect(table.limit).toBe(MAX_TABLE_LIMIT);
+    expect(
+      AutoRoutingTableInputSchema.safeParse({
+        ...sharedBase,
+        groupBy: [],
+        limit: MAX_TABLE_LIMIT + 1,
+      }).success
+    ).toBe(false);
+    expect(
+      AutoRoutingTableInputSchema.safeParse({
+        ...sharedBase,
+        groupBy: Array.from({ length: MAX_TABLE_GROUP_BY + 1 }, () => 'model'),
+      }).success
+    ).toBe(false);
+  });
+});
+
+describe('usage table row limits', () => {
+  it('bounds the initial table query to the initial display rows plus one truncation sentinel', () => {
+    expect(USAGE_TABLE_INITIAL_ROWS).toBe(100);
+    expect(USAGE_TABLE_DISPLAY_ROWS).toBe(500);
+    expect(USAGE_TABLE_EXPORT_ROWS).toBe(10_000);
+    expect(USAGE_BREAKDOWN_LIMITS.table).toBe(101);
+
+    const inputs = personalUsageQueryInputs({
+      dateRange,
+      granularity: 'day',
+      costSource: 'cost',
+      filters,
+      chartMetric: 'cost',
+      groupBy: 'none',
+      personalScope: 'personal-only',
+    });
+
+    expect(inputs.dashboard.tableLimit).toBe(101);
+  });
+});
+
 describe('personalUsageQueryInputs', () => {
-  it('keeps metric and grouping out of the shared dashboard query input', () => {
+  it('consolidates metric and grouping into the single dashboard query input', () => {
     const inputs = personalUsageQueryInputs({
       dateRange,
       granularity: 'day',
@@ -229,11 +398,28 @@ describe('personalUsageQueryInputs', () => {
       personalScope: 'personal-only',
     });
 
-    expect(inputs.dashboard).not.toHaveProperty('metric');
-    expect(inputs.dashboard).not.toHaveProperty('splitBy');
-    expect(inputs.dashboard).not.toHaveProperty('tableGroupBy');
-    expect(inputs.timeseries).toMatchObject({ metric: 'requests', splitBy: 'model' });
-    expect(inputs.table.groupBy).toEqual(['model']);
+    expect(inputs.dashboard).toMatchObject({
+      metric: 'requests',
+      splitBy: 'model',
+      tableGroupBy: ['model'],
+      tableLimit: USAGE_BREAKDOWN_LIMITS.table,
+    });
+    expect(Object.keys(inputs)).toEqual(['dashboard']);
+  });
+
+  it('omits splitBy while keeping an empty table group for groupBy none', () => {
+    const inputs = personalUsageQueryInputs({
+      dateRange,
+      granularity: 'day',
+      costSource: 'cost',
+      filters,
+      chartMetric: 'cost',
+      groupBy: 'none',
+      personalScope: 'personal-only',
+    });
+
+    expect(inputs.dashboard.splitBy).toBeUndefined();
+    expect(inputs.dashboard.tableGroupBy).toEqual([]);
   });
 
   it('omits accountType across every personal dashboard query input', () => {

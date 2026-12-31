@@ -125,9 +125,11 @@ import {
 } from '@/lib/integrations/platforms/gitlab/project-token-handles';
 import {
   GITLAB_FORGE_GRANT_METADATA_KEY,
+  GitLabAuthTypeSchema,
   GitLabPersonalAccessTokenMetadataSchema,
   GitLabProjectAccessTokenMetadataSchema,
   readGitLabForgeGrantBinding,
+  type GitLabAuthType,
 } from '@kilocode/worker-utils/gitlab-credential';
 import {
   fetchGitLabCredential,
@@ -241,10 +243,9 @@ async function requireOwnedGitLabIntegration(
   return integration;
 }
 
-export type GitLabAuthType = 'oauth' | 'pat';
-
 export function normalizeGitLabAuthType(authType: unknown): GitLabAuthType {
-  return authType === 'pat' ? 'pat' : 'oauth';
+  const parsed = GitLabAuthTypeSchema.safeParse(authType);
+  return parsed.success ? parsed.data : 'oauth';
 }
 
 export type GitLabInstallationStatus = {
@@ -295,7 +296,7 @@ export async function getGitLabInstallationStatus(
       accountLogin: platform_integrations.platform_account_login,
       instanceUrl: sql<string | null>`${platform_integrations.metadata}->>'gitlab_instance_url'`,
       tokenExpiresAt: sql<string | null>`${platform_integrations.metadata}->>'token_expires_at'`,
-      authType: sql<string | null>`${platform_integrations.metadata}->>'auth_type'`,
+      authType: platform_integrations.integration_type,
       integrationStatus: platform_integrations.integration_status,
       suspendedAt: platform_integrations.suspended_at,
       authInvalidAt: platform_integrations.auth_invalid_at,
@@ -339,6 +340,79 @@ export async function getGitLabInstallationStatus(
  * connect gate, so a hung token service must fail open quickly.
  */
 const GITLAB_CREDENTIAL_STATUS_TIMEOUT_MS = 3_000;
+
+export const GITLAB_CREDENTIAL_STATUS_CACHE_MAX_ENTRIES = 512;
+export const GITLAB_CREDENTIAL_STATUS_CACHE_TTL_MS = 15_000;
+
+type GitLabCredentialStatusCacheKey = {
+  integrationId: string;
+  userId: string;
+  organizationId: string;
+};
+
+type GitLabCredentialStatusCacheEntry = {
+  integrationId: string;
+  connected: boolean;
+  expiresAt: number;
+};
+
+const gitlabCredentialStatusCache = new Map<string, GitLabCredentialStatusCacheEntry>();
+let gitlabCredentialStatusCacheEpoch = 0;
+
+function credentialStatusCacheKey(key: GitLabCredentialStatusCacheKey): string {
+  return [key.integrationId, key.userId, key.organizationId].join('\u0000');
+}
+
+function readGitLabCredentialStatusCache(
+  key: GitLabCredentialStatusCacheKey,
+  now: number = Date.now()
+): boolean | undefined {
+  const cacheKey = credentialStatusCacheKey(key);
+  const entry = gitlabCredentialStatusCache.get(cacheKey);
+  if (!entry) return undefined;
+  if (entry.expiresAt <= now) {
+    gitlabCredentialStatusCache.delete(cacheKey);
+    return undefined;
+  }
+  gitlabCredentialStatusCache.delete(cacheKey);
+  gitlabCredentialStatusCache.set(cacheKey, entry);
+  return entry.connected;
+}
+
+function writeGitLabCredentialStatusCache(
+  key: GitLabCredentialStatusCacheKey,
+  connected: boolean,
+  epoch: number,
+  now: number = Date.now()
+): void {
+  if (epoch !== gitlabCredentialStatusCacheEpoch) return;
+  const cacheKey = credentialStatusCacheKey(key);
+  gitlabCredentialStatusCache.delete(cacheKey);
+  gitlabCredentialStatusCache.set(cacheKey, {
+    integrationId: key.integrationId,
+    connected,
+    expiresAt: now + GITLAB_CREDENTIAL_STATUS_CACHE_TTL_MS,
+  });
+  while (gitlabCredentialStatusCache.size > GITLAB_CREDENTIAL_STATUS_CACHE_MAX_ENTRIES) {
+    const oldest = gitlabCredentialStatusCache.keys().next().value;
+    if (oldest === undefined) break;
+    gitlabCredentialStatusCache.delete(oldest);
+  }
+}
+
+export function invalidateGitLabCredentialStatusCache(integrationId: string): void {
+  gitlabCredentialStatusCacheEpoch += 1;
+  for (const [cacheKey, entry] of gitlabCredentialStatusCache) {
+    if (entry.integrationId !== integrationId) continue;
+    gitlabCredentialStatusCache.delete(cacheKey);
+  }
+}
+
+/** Test hook: clears every cached status outcome. */
+export function clearGitLabCredentialStatusCache(): void {
+  gitlabCredentialStatusCacheEpoch += 1;
+  gitlabCredentialStatusCache.clear();
+}
 
 export const GITLAB_PROJECT_TOKEN_VALIDATION_CACHE_MAX_ENTRIES = 512;
 export const GITLAB_PROJECT_TOKEN_VALIDATION_CACHE_TTL_MS = 5 * 60_000;
@@ -440,9 +514,17 @@ export function clearGitLabProjectTokenValidationCache(): void {
  * up.
  */
 export async function isGitLabCredentialConnected(
-  integration: PlatformIntegration,
+  integration: Pick<PlatformIntegration, 'id'>,
   actor: GitLabCredentialActor
 ): Promise<boolean> {
+  const cacheKey: GitLabCredentialStatusCacheKey = {
+    integrationId: integration.id,
+    userId: actor.userId,
+    organizationId: actor.organizationId ?? '',
+  };
+  const cached = readGitLabCredentialStatusCache(cacheKey);
+  if (cached !== undefined) return cached;
+  const cacheEpoch = gitlabCredentialStatusCacheEpoch;
   const controller = new AbortController();
   const { promise: deadline, resolve: hitDeadline } =
     Promise.withResolvers<GitLabCredentialBrokerResult>();
@@ -464,8 +546,14 @@ export async function isGitLabCredentialConnected(
       ),
       deadline,
     ]);
-    if (result.status === 'available') return true;
-    if (result.status === 'reconnect_required' || result.status === 'not_connected') return false;
+    if (result.status === 'available') {
+      writeGitLabCredentialStatusCache(cacheKey, true, cacheEpoch);
+      return true;
+    }
+    if (result.status === 'reconnect_required' || result.status === 'not_connected') {
+      writeGitLabCredentialStatusCache(cacheKey, false, cacheEpoch);
+      return false;
+    }
     return true;
   } finally {
     clearTimeout(timer);
@@ -1142,6 +1230,7 @@ export async function disconnectGitLabIntegration(owner: Owner, actingUserId: st
 
   const actor = gitLabCredentialActor(owner, actingUserId);
   invalidateGitLabProjectTokenValidationCache(integration.id);
+  invalidateGitLabCredentialStatusCache(integration.id);
   // The token service refuses a suspended integration, so the credential that
   // can revoke project tokens must be resolved before the suspension. It is
   // resolved even when no project token is visible yet: a review that is
@@ -1261,7 +1350,6 @@ export type GitLabIntegrationMetadata = {
   client_id?: string;
   client_secret?: string;
   webhook_secret?: string;
-  auth_type?: 'oauth' | 'pat';
   /** Configured webhooks per project */
   configured_webhooks?: Record<string, ConfiguredWebhook>;
   /** Project Access Tokens per project (keyed by project ID) */
@@ -2225,7 +2313,7 @@ async function writeStoredProjectAccessToken(
   }
   const token = providerToken.token;
   const integrationType = integration.integration_type;
-  if (integrationType !== 'oauth' && integrationType !== 'pat') {
+  if (!GitLabAuthTypeSchema.safeParse(integrationType).success) {
     throw new Error('GitLab integration type must be OAuth or PAT');
   }
 
@@ -2294,6 +2382,7 @@ async function writeStoredProjectAccessToken(
       .select({
         platform_account_id: platform_integrations.platform_account_id,
         platform_installation_id: platform_integrations.platform_installation_id,
+        integration_type: platform_integrations.integration_type,
         integration_status: platform_integrations.integration_status,
         suspended_at: platform_integrations.suspended_at,
         auth_invalid_at: platform_integrations.auth_invalid_at,
@@ -2312,8 +2401,10 @@ async function writeStoredProjectAccessToken(
     const currentProviderBaseUrl = normalizeInstanceUrl(
       readOptionalMetadataString(currentMetadata, 'gitlab_instance_url')
     );
-    const currentIntegrationType = readOptionalMetadataString(currentMetadata, 'auth_type');
-    if (currentProviderBaseUrl !== providerBaseUrl || currentIntegrationType !== integrationType) {
+    if (
+      currentProviderBaseUrl !== providerBaseUrl ||
+      currentIntegration?.integration_type !== integrationType
+    ) {
       throw new Error('GitLab integration changed while storing project credential');
     }
     if (!currentIntegration || readGitLabAccountId(currentIntegration) !== authorizedAccountId) {
@@ -2699,7 +2790,6 @@ export async function connectWithPAT(
         await mutateGitLabMetadataInTransaction(tx, existingIntegration.id, {
           set: {
             gitlab_instance_url: normalizedInstanceUrl,
-            auth_type: 'pat',
             webhook_secret:
               isInstanceChange || isAccountChange
                 ? randomBytes(32).toString('hex')
@@ -2713,6 +2803,7 @@ export async function connectWithPAT(
             'token_expires_at',
             'client_id',
             'client_secret',
+            'auth_type',
             ...retirement.delete,
             ...(isInstanceChange
               ? ['configured_webhooks', 'project_tokens']
@@ -2816,6 +2907,7 @@ export async function connectWithPAT(
 
     if (isAccountChange) {
       invalidateGitLabProjectTokenValidationCache(existingIntegration.id);
+      invalidateGitLabCredentialStatusCache(existingIntegration.id);
       const retirement = await retireProjectCredentialsForReplacedAccount({
         integration: { id: existingIntegration.id, metadata: existingMetadata },
         userToken: token,
@@ -2836,6 +2928,7 @@ export async function connectWithPAT(
       await repairGitLabForgeGrantEnrollment(owner, authorizedByUserId);
     }
 
+    invalidateGitLabCredentialStatusCache(existingIntegration.id);
     logExceptInTest('[connectWithPAT] Integration updated', {
       integrationId: existingIntegration.id,
       userId: validatedUser.id,
@@ -2881,7 +2974,6 @@ export async function connectWithPAT(
     // No refresh_token for PAT (PATs don't refresh)
     gitlab_instance_url: normalizedInstanceUrl,
     webhook_secret: webhookSecret,
-    auth_type: 'pat',
   };
 
   const integrationId = randomUUID();

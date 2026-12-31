@@ -1901,13 +1901,13 @@ async function verifyPr(params: {
     }
   );
   if (!response.ok) return null;
-  const pr = (await response.json()) as {
+  const pr = await response.json<{
     number?: number;
     html_url?: string;
     draft?: boolean;
     base?: { ref?: string };
     head?: { ref?: string; repo?: { id?: number; full_name?: string } };
-  };
+  }>();
   if (pr.number !== parsedUrl.number) return null;
   if (pr.head?.ref !== params.attempt.branch_name) return null;
   if (
@@ -1954,13 +1954,15 @@ async function recoverPrByExpectedBranch(params: {
     }
   );
   if (!response.ok) return null;
-  const prs = (await response.json()) as Array<{
-    number?: number;
-    html_url?: string;
-    draft?: boolean;
-    base?: { ref?: string };
-    head?: { ref?: string; repo?: { id?: number; full_name?: string } };
-  }>;
+  const prs = await response.json<
+    Array<{
+      number?: number;
+      html_url?: string;
+      draft?: boolean;
+      base?: { ref?: string };
+      head?: { ref?: string; repo?: { id?: number; full_name?: string } };
+    }>
+  >();
   const matches = prs.filter(
     pr =>
       pr.head?.ref === params.attempt.branch_name &&

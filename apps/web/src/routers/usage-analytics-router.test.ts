@@ -1656,7 +1656,7 @@ describe('scopes', () => {
   });
 
   test('table groups by user', async () => {
-    const { rows } = await callerFor().getTable({
+    const { rows, users } = await callerFor().getTable({
       ...baseInput,
       organizationIds: [orgA.id, orgB.id],
       groupBy: ['user'],
@@ -1666,6 +1666,12 @@ describe('scopes', () => {
       [user.id]: 6,
       [other.id]: 8,
     });
+    expect(users).toEqual(
+      expect.arrayContaining([
+        expect.objectContaining({ id: user.id }),
+        expect.objectContaining({ id: other.id }),
+      ])
+    );
   });
 
   describe('authorization', () => {
@@ -1838,6 +1844,208 @@ describe('getBreakdown user labels', () => {
         [user.id]: user.id,
         [other.id]: other.google_user_email,
       });
+    }
+  });
+});
+
+describe('getTimeseries and getTable inline user labels', () => {
+  async function setupOrgUsage() {
+    const org = await createTestOrganization('Inline labels org', user.id, 0);
+    await db.insert(organization_memberships).values({
+      organization_id: org.id,
+      kilo_user_id: other.id,
+      role: 'admin',
+    });
+    const organizationNumericId = org.organization_numeric_id ?? null;
+    await insertUsageHourly({
+      hour: HOUR_10,
+      userNumericId: numericId(user),
+      organizationNumericId,
+      requestCount: 2,
+    });
+    await insertUsageHourly({
+      hour: HOUR_10,
+      userNumericId: numericId(other),
+      organizationNumericId,
+      requestCount: 3,
+    });
+    return org;
+  }
+
+  test('getTimeseries resolves inline labels only for org-wide user splits', async () => {
+    const org = await setupOrgUsage();
+    const userSplit = await callerFor().getTimeseries({
+      ...baseInput,
+      organizationId: org.id,
+      viewAs: 'org-wide',
+      metric: 'requests',
+      splitBy: 'user',
+    });
+    expect(userSplit.users).toHaveLength(2);
+    expect(userSplit.users).toEqual(
+      expect.arrayContaining([
+        { id: user.id, name: user.google_user_name, email: user.google_user_email },
+        { id: other.id, name: other.google_user_name, email: other.google_user_email },
+      ])
+    );
+
+    const modelSplit = await callerFor().getTimeseries({
+      ...baseInput,
+      organizationId: org.id,
+      viewAs: 'org-wide',
+      metric: 'requests',
+      splitBy: 'model',
+    });
+    expect(modelSplit).not.toHaveProperty('users');
+
+    const personal = await callerFor().getTimeseries({
+      ...baseInput,
+      metric: 'requests',
+      splitBy: 'user',
+    });
+    expect(personal).not.toHaveProperty('users');
+  });
+
+  test('getTable resolves inline labels only for org-scoped user grouping', async () => {
+    const org = await setupOrgUsage();
+    const userGrouped = await callerFor().getTable({
+      ...baseInput,
+      organizationId: org.id,
+      viewAs: 'org-wide',
+      groupBy: ['user'],
+    });
+    expect(userGrouped.users).toHaveLength(2);
+    expect(userGrouped.users).toEqual(
+      expect.arrayContaining([
+        { id: user.id, name: user.google_user_name, email: user.google_user_email },
+        { id: other.id, name: other.google_user_name, email: other.google_user_email },
+      ])
+    );
+
+    const modelGrouped = await callerFor().getTable({
+      ...baseInput,
+      organizationId: org.id,
+      viewAs: 'org-wide',
+      groupBy: ['model'],
+    });
+    expect(modelGrouped).not.toHaveProperty('users');
+
+    const personal = await callerFor().getTable({
+      ...baseInput,
+      groupBy: ['user'],
+    });
+    expect(personal).not.toHaveProperty('users');
+  });
+
+  test('getTimeseries and getTable skip inline labels when includeUserLabels is false', async () => {
+    const org = await setupOrgUsage();
+    const timeseries = await callerFor().getTimeseries({
+      ...baseInput,
+      organizationId: org.id,
+      viewAs: 'org-wide',
+      metric: 'requests',
+      splitBy: 'user',
+      includeUserLabels: false,
+    });
+    expect(timeseries).not.toHaveProperty('users');
+
+    const table = await callerFor().getTable({
+      ...baseInput,
+      organizationId: org.id,
+      viewAs: 'org-wide',
+      groupBy: ['user'],
+      includeUserLabels: false,
+    });
+    expect(table).not.toHaveProperty('users');
+  });
+
+  test('non-owner callers only resolve their own user label inline', async () => {
+    const org = await setupOrgUsage();
+    const timeseries = await callerFor(other).getTimeseries({
+      ...baseInput,
+      organizationId: org.id,
+      viewAs: 'org-wide',
+      metric: 'requests',
+      splitBy: 'user',
+    });
+    expect(timeseries.users).toEqual([
+      { id: other.id, name: other.google_user_name, email: other.google_user_email },
+    ]);
+
+    const table = await callerFor(other).getTable({
+      ...baseInput,
+      organizationId: org.id,
+      viewAs: 'org-wide',
+      groupBy: ['user'],
+    });
+    expect(table.users).toEqual([
+      { id: other.id, name: other.google_user_name, email: other.google_user_email },
+    ]);
+  });
+
+  test('getDashboard resolves labels once instead of in each widget payload', async () => {
+    const org = await setupOrgUsage();
+    const dashboard = await callerFor().getDashboard({
+      ...baseInput,
+      organizationId: org.id,
+      viewAs: 'org-wide',
+      metric: 'requests',
+      splitBy: 'user',
+      tableGroupBy: ['user'],
+      includeUserBreakdown: true,
+    });
+
+    expect(dashboard.users).toHaveLength(2);
+    expect(dashboard.users).toEqual(
+      expect.arrayContaining([
+        { id: user.id, name: user.google_user_name, email: user.google_user_email },
+        { id: other.id, name: other.google_user_name, email: other.google_user_email },
+      ])
+    );
+    expect(dashboard.timeseries).not.toHaveProperty('users');
+    expect(dashboard.table).not.toHaveProperty('users');
+  });
+
+  test.each([
+    {
+      name: 'the user breakdown',
+      input: { includeUserBreakdown: true },
+      widget: 'userBreakdown' as const,
+    },
+    {
+      name: 'the user-split timeseries',
+      input: { includeUserBreakdown: false, metric: 'requests' as const, splitBy: 'user' as const },
+      widget: 'timeseries' as const,
+    },
+    {
+      name: 'the user-grouped table',
+      input: { includeUserBreakdown: false, tableGroupBy: ['user' as const] },
+      widget: 'table' as const,
+    },
+  ])('getDashboard resolves labels when only $name supplies users', async ({ input, widget }) => {
+    const org = await setupOrgUsage();
+    const dashboard = await callerFor().getDashboard({
+      ...baseInput,
+      organizationId: org.id,
+      viewAs: 'org-wide',
+      ...input,
+    });
+
+    expect(dashboard.users).toHaveLength(2);
+    expect(dashboard.users).toEqual(
+      expect.arrayContaining([
+        { id: user.id, name: user.google_user_name, email: user.google_user_email },
+        { id: other.id, name: other.google_user_name, email: other.google_user_email },
+      ])
+    );
+    if (widget === 'userBreakdown') {
+      expect(dashboard.userBreakdown?.breakdown).toHaveLength(2);
+    } else if (widget === 'timeseries') {
+      expect(dashboard.timeseries).toBeDefined();
+      expect(dashboard.timeseries).not.toHaveProperty('users');
+    } else {
+      expect(dashboard.table).toBeDefined();
+      expect(dashboard.table).not.toHaveProperty('users');
     }
   });
 });

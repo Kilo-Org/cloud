@@ -1,11 +1,28 @@
 /** React Query hooks for managing cloud agent environment profiles. */
 'use client';
 
-import { useMutation, useQuery, useQueryClient, type QueryClient } from '@tanstack/react-query';
+import { useCallback, useEffect, useRef, useSyncExternalStore } from 'react';
+import {
+  MutationObserver,
+  shouldThrowError,
+  useMutation,
+  useQuery,
+  useQueryClient,
+  type DefaultError,
+  type MutationObserverOptions,
+  type MutationObserverResult,
+  type QueryClient,
+  type UseMutationOptions,
+  type UseMutationResult,
+} from '@tanstack/react-query';
 import {
   saveNetworkSecretChanges,
   type NetworkSecretSaveFailure,
 } from '@/components/cloud-agent-next/network-secrets-form';
+import {
+  PROFILE_COLLECTION_NAMES,
+  type ProfileCollectionName,
+} from '@/components/cloud-agent/profile-editor/profile-tab-collections';
 import type { NetworkSecretChange } from '@kilocode/worker-utils/network-secrets';
 import type {
   CombinedProfileMetadataResult as CanonicalCombinedProfileMetadataResult,
@@ -20,6 +37,7 @@ import type {
   ProfileOwnerType,
   ProfileOverview,
   ProfileResponse,
+  ProfileSelectorSummary,
   ProfileSkillResponse,
   ProfileSummary,
   ProfileSummaryWithOwner,
@@ -38,6 +56,7 @@ export type {
   ProfileMetadataWithOwner,
   ProfileOwnerType,
   ProfileOverview,
+  ProfileSelectorSummary,
   ProfileSummary,
   ProfileSummaryWithOwner,
 };
@@ -108,6 +127,25 @@ export function useProfileMetadata(options: UseProfilesOptions = {}) {
 
   return useQuery(
     trpc.agentProfiles.listMetadata.queryOptions(
+      { organizationId },
+      {
+        enabled,
+        staleTime: CLOUD_AGENT_METADATA_STALE_TIME,
+        gcTime: CLOUD_AGENT_METADATA_STALE_TIME,
+      }
+    )
+  );
+}
+
+/**
+ * Hook to fetch profile selector summaries with only variable and command counts.
+ */
+export function useProfileSelectorSummaries(options: UseProfilesOptions = {}) {
+  const { organizationId, enabled = true } = options;
+  const trpc = useTRPC();
+
+  return useQuery(
+    trpc.agentProfiles.listSelectorSummaries.queryOptions(
       { organizationId },
       {
         enabled,
@@ -289,25 +327,6 @@ export function useProfileInstructions(profileId: string, options: UseProfileOpt
   );
 }
 
-type ProfileCollectionName =
-  | 'vars'
-  | 'commands'
-  | 'mcpServers'
-  | 'skills'
-  | 'agents'
-  | 'kiloCommands'
-  | 'instructions';
-
-const ALL_PROFILE_COLLECTIONS: ProfileCollectionName[] = [
-  'vars',
-  'commands',
-  'mcpServers',
-  'skills',
-  'agents',
-  'kiloCommands',
-  'instructions',
-];
-
 type ProfileUpdatePatch = {
   profileId: string;
   name?: string;
@@ -454,6 +473,11 @@ function patchCachedProfileUpdate(
     trpc.agentProfiles.listMetadata.queryKey({ organizationId: ownerOrganizationId }),
     data => patchProfileMetadataList(data, variables, updatedAt)
   );
+  patchCachedQueryData<ProfileSelectorSummary[]>(
+    queryClient,
+    trpc.agentProfiles.listSelectorSummaries.queryKey({ organizationId: ownerOrganizationId }),
+    data => patchProfileMetadataList(data, variables, updatedAt)
+  );
   patchCachedCombinedProfileQueries<CombinedProfileMetadataCache>(
     queryClient,
     trpc.agentProfiles.listCombined.queryKey(),
@@ -586,6 +610,22 @@ export async function saveProfileNetworkSecrets(
   };
 }
 
+function getProfileCollectionQueryKeys(
+  trpc: ReturnType<typeof useTRPC>,
+  profileId: string,
+  organizationId: string | undefined
+): Record<ProfileCollectionName, readonly unknown[]> {
+  return {
+    vars: trpc.agentProfiles.vars.queryKey({ profileId, organizationId }),
+    commands: trpc.agentProfiles.commands.queryKey({ profileId, organizationId }),
+    mcpServers: trpc.agentProfiles.mcpServers.queryKey({ profileId, organizationId }),
+    skills: trpc.agentProfiles.skills.queryKey({ profileId, organizationId }),
+    agents: trpc.agentProfiles.agents.queryKey({ profileId, organizationId }),
+    kiloCommands: trpc.agentProfiles.kiloCommands.queryKey({ profileId, organizationId }),
+    instructions: trpc.agentProfiles.instructions.queryKey({ profileId, organizationId }),
+  };
+}
+
 type ProfileMutationCoreOptions = {
   queryClient: QueryClient;
   trpc: ReturnType<typeof useTRPC>;
@@ -594,292 +634,577 @@ type ProfileMutationCoreOptions = {
   invalidateProfile: (
     profileId: string,
     organizationId: string | undefined,
-    collections?: ProfileCollectionName[]
+    collections?: readonly ProfileCollectionName[]
+  ) => Promise<void>;
+  invalidateProfileCollection: (
+    profileId: string,
+    organizationId: string | undefined,
+    collection: ProfileCollectionName
   ) => Promise<void>;
   invalidateDeleteSettings: (organizationId: string | undefined) => Promise<void>;
+  isSkillImportBatchActive: () => boolean;
 };
 
-function useProfileMutationsCore(options: ProfileMutationCoreOptions) {
-  const {
-    queryClient,
-    trpc,
-    trpcClient,
-    invalidateProfiles,
-    invalidateProfile,
-    invalidateDeleteSettings,
-  } = options;
+function useSkillImportBatch() {
+  const depthRef = useRef(0);
+  const isSkillImportBatchActive = useCallback(() => depthRef.current > 0, []);
+  const beginSkillImportBatch = useCallback(() => {
+    depthRef.current += 1;
+    let ended = false;
+    return () => {
+      if (ended) return;
+      ended = true;
+      depthRef.current = Math.max(0, depthRef.current - 1);
+    };
+  }, []);
+  return { beginSkillImportBatch, isSkillImportBatchActive };
+}
 
-  const createProfile = useMutation(
-    trpc.agentProfiles.create.mutationOptions({
-      onSuccess: async () => {
-        await invalidateProfiles();
-      },
-    })
-  );
-
-  const updateProfile = useMutation(
-    trpc.agentProfiles.update.mutationOptions({
-      onSuccess: (_data, variables) => {
-        patchCachedProfileUpdate(queryClient, trpc, variables, variables.organizationId);
-      },
-    })
-  );
-
-  const deleteProfile = useMutation(
-    trpc.agentProfiles.delete.mutationOptions({
-      onSuccess: async (_data, variables) => {
-        await Promise.all([
-          invalidateProfile(variables.profileId, variables.organizationId),
-          invalidateDeleteSettings(variables.organizationId),
-        ]);
-      },
-    })
-  );
-
-  const setAsDefault = useMutation(
-    trpc.agentProfiles.setAsDefault.mutationOptions({
-      onSuccess: async () => {
-        // Setting a default flips isDefault on both the new and previous default,
-        // so invalidate every single-profile query in addition to the lists.
-        await Promise.all([
-          queryClient.invalidateQueries({
-            queryKey: trpc.agentProfiles.get.queryKey(),
-          }),
-          queryClient.invalidateQueries({
-            queryKey: trpc.agentProfiles.overview.queryKey(),
-          }),
-          invalidateProfiles(),
-        ]);
-      },
-    })
-  );
-
-  const clearDefault = useMutation(
-    trpc.agentProfiles.clearDefault.mutationOptions({
-      onSuccess: async () => {
-        await Promise.all([
-          queryClient.invalidateQueries({
-            queryKey: trpc.agentProfiles.get.queryKey(),
-          }),
-          queryClient.invalidateQueries({
-            queryKey: trpc.agentProfiles.overview.queryKey(),
-          }),
-          invalidateProfiles(),
-        ]);
-      },
-    })
-  );
-
-  const setVar = useMutation(
-    trpc.agentProfiles.setVar.mutationOptions({
-      onSuccess: async (_data, variables) => {
-        await invalidateProfile(variables.profileId, variables.organizationId, ['vars']);
-      },
-    })
-  );
-
-  const setVars = useMutation(
-    trpc.agentProfiles.setVars.mutationOptions({
-      onSuccess: async (_data, variables) => {
-        await invalidateProfile(variables.profileId, variables.organizationId, ['vars']);
-      },
-    })
-  );
-
-  const deleteVar = useMutation(
-    trpc.agentProfiles.deleteVar.mutationOptions({
-      onSuccess: async (_data, variables) => {
-        await invalidateProfile(variables.profileId, variables.organizationId, ['vars']);
-      },
-    })
-  );
-
-  const saveNetworkSecrets = useMutation({
-    mutationFn: (variables: SaveProfileNetworkSecretsInput) =>
-      saveProfileNetworkSecrets(trpcClient, variables),
-    onSuccess: async (result, variables) => {
-      if (!result.saved) return;
-      await invalidateProfile(variables.profileId, variables.organizationId, ['vars']);
+function createProfileMutationBuilders(getOptions: () => ProfileMutationCoreOptions) {
+  return {
+    createProfile: () => {
+      const { trpc, invalidateProfiles } = getOptions();
+      return trpc.agentProfiles.create.mutationOptions({
+        onSuccess: async () => {
+          await invalidateProfiles();
+        },
+      });
     },
+    updateProfile: () => {
+      const { queryClient, trpc } = getOptions();
+      return trpc.agentProfiles.update.mutationOptions({
+        onSuccess: (_data, variables) => {
+          patchCachedProfileUpdate(queryClient, trpc, variables, variables.organizationId);
+        },
+      });
+    },
+    deleteProfile: () => {
+      const { trpc, invalidateProfile, invalidateDeleteSettings } = getOptions();
+      return trpc.agentProfiles.delete.mutationOptions({
+        onSuccess: async (_data, variables) => {
+          await Promise.all([
+            invalidateProfile(variables.profileId, variables.organizationId),
+            invalidateDeleteSettings(variables.organizationId),
+          ]);
+        },
+      });
+    },
+    setAsDefault: () => {
+      const { queryClient, trpc, invalidateProfiles } = getOptions();
+      return trpc.agentProfiles.setAsDefault.mutationOptions({
+        onSuccess: async () => {
+          // Setting a default flips isDefault on both the new and previous default,
+          // so invalidate every single-profile query in addition to the lists.
+          await Promise.all([
+            queryClient.invalidateQueries({
+              queryKey: trpc.agentProfiles.get.queryKey(),
+            }),
+            queryClient.invalidateQueries({
+              queryKey: trpc.agentProfiles.overview.queryKey(),
+            }),
+            invalidateProfiles(),
+          ]);
+        },
+      });
+    },
+    clearDefault: () => {
+      const { queryClient, trpc, invalidateProfiles } = getOptions();
+      return trpc.agentProfiles.clearDefault.mutationOptions({
+        onSuccess: async () => {
+          await Promise.all([
+            queryClient.invalidateQueries({
+              queryKey: trpc.agentProfiles.get.queryKey(),
+            }),
+            queryClient.invalidateQueries({
+              queryKey: trpc.agentProfiles.overview.queryKey(),
+            }),
+            invalidateProfiles(),
+          ]);
+        },
+      });
+    },
+    setVar: () => {
+      const { trpc, invalidateProfile } = getOptions();
+      return trpc.agentProfiles.setVar.mutationOptions({
+        onSuccess: async (_data, variables) => {
+          await invalidateProfile(variables.profileId, variables.organizationId, ['vars']);
+        },
+      });
+    },
+    setVars: () => {
+      const { trpc, invalidateProfile } = getOptions();
+      return trpc.agentProfiles.setVars.mutationOptions({
+        onSuccess: async (_data, variables) => {
+          await invalidateProfile(variables.profileId, variables.organizationId, ['vars']);
+        },
+      });
+    },
+    deleteVar: () => {
+      const { trpc, invalidateProfile } = getOptions();
+      return trpc.agentProfiles.deleteVar.mutationOptions({
+        onSuccess: async (_data, variables) => {
+          await invalidateProfile(variables.profileId, variables.organizationId, ['vars']);
+        },
+      });
+    },
+    saveNetworkSecrets: () => {
+      const { trpcClient, invalidateProfile } = getOptions();
+      return {
+        mutationFn: (variables: SaveProfileNetworkSecretsInput) =>
+          saveProfileNetworkSecrets(trpcClient, variables),
+        onSuccess: async (result, variables) => {
+          if (!result.saved) return;
+          await invalidateProfile(variables.profileId, variables.organizationId, ['vars']);
+        },
+      } satisfies UseMutationOptions<
+        SaveProfileNetworkSecretsResult,
+        DefaultError,
+        SaveProfileNetworkSecretsInput,
+        unknown
+      >;
+    },
+    setCommands: () => {
+      const { trpc, invalidateProfile } = getOptions();
+      return trpc.agentProfiles.setCommands.mutationOptions({
+        onSuccess: async (_data, variables) => {
+          await invalidateProfile(variables.profileId, variables.organizationId, ['commands']);
+        },
+      });
+    },
+    createMcp: () => {
+      const { trpc, invalidateProfile } = getOptions();
+      return trpc.agentProfiles.createMcp.mutationOptions({
+        onSuccess: async (_data, variables) => {
+          await invalidateProfile(variables.profileId, variables.organizationId, ['mcpServers']);
+        },
+      });
+    },
+    updateMcp: () => {
+      const { trpc, invalidateProfile } = getOptions();
+      return trpc.agentProfiles.updateMcp.mutationOptions({
+        onSuccess: async (_data, variables) => {
+          await invalidateProfile(variables.profileId, variables.organizationId, ['mcpServers']);
+        },
+      });
+    },
+    deleteMcp: () => {
+      const { trpc, invalidateProfile } = getOptions();
+      return trpc.agentProfiles.deleteMcp.mutationOptions({
+        onSuccess: async (_data, variables) => {
+          await invalidateProfile(variables.profileId, variables.organizationId, ['mcpServers']);
+        },
+      });
+    },
+    setMcpEnabled: () => {
+      const { trpc, invalidateProfileCollection } = getOptions();
+      return trpc.agentProfiles.setMcpEnabled.mutationOptions({
+        onSuccess: async (_data, variables) => {
+          await invalidateProfileCollection(
+            variables.profileId,
+            variables.organizationId,
+            'mcpServers'
+          );
+        },
+      });
+    },
+    createCustomSkill: () => {
+      const { trpc, invalidateProfile, isSkillImportBatchActive } = getOptions();
+      return trpc.agentProfiles.createCustomSkill.mutationOptions({
+        trpc: { context: { skipBatch: true } },
+        onSuccess: async (_data, variables) => {
+          if (isSkillImportBatchActive()) return;
+          await invalidateProfile(variables.profileId, variables.organizationId, ['skills']);
+        },
+      });
+    },
+    createSkillsShSkill: () => {
+      const { trpc, invalidateProfile } = getOptions();
+      return trpc.agentProfiles.createSkillsShSkill.mutationOptions({
+        onSuccess: async (_data, variables) => {
+          await invalidateProfile(variables.profileId, variables.organizationId, ['skills']);
+        },
+      });
+    },
+    updateSkill: () => {
+      const { trpc, invalidateProfile } = getOptions();
+      return trpc.agentProfiles.updateSkill.mutationOptions({
+        onSuccess: async (_data, variables) => {
+          await invalidateProfile(variables.profileId, variables.organizationId, ['skills']);
+        },
+      });
+    },
+    deleteSkill: () => {
+      const { trpc, invalidateProfile } = getOptions();
+      return trpc.agentProfiles.deleteSkill.mutationOptions({
+        onSuccess: async (_data, variables) => {
+          await invalidateProfile(variables.profileId, variables.organizationId, ['skills']);
+        },
+      });
+    },
+    setSkillEnabled: () => {
+      const { trpc, invalidateProfileCollection } = getOptions();
+      return trpc.agentProfiles.setSkillEnabled.mutationOptions({
+        onSuccess: async (_data, variables) => {
+          await invalidateProfileCollection(
+            variables.profileId,
+            variables.organizationId,
+            'skills'
+          );
+        },
+      });
+    },
+    createAgent: () => {
+      const { trpc, invalidateProfile } = getOptions();
+      return trpc.agentProfiles.createAgent.mutationOptions({
+        onSuccess: async (_data, variables) => {
+          await invalidateProfile(variables.profileId, variables.organizationId, ['agents']);
+        },
+      });
+    },
+    updateAgent: () => {
+      const { trpc, invalidateProfile } = getOptions();
+      return trpc.agentProfiles.updateAgent.mutationOptions({
+        onSuccess: async (_data, variables) => {
+          await invalidateProfile(variables.profileId, variables.organizationId, ['agents']);
+        },
+      });
+    },
+    deleteAgent: () => {
+      const { trpc, invalidateProfile } = getOptions();
+      return trpc.agentProfiles.deleteAgent.mutationOptions({
+        onSuccess: async (_data, variables) => {
+          await invalidateProfile(variables.profileId, variables.organizationId, ['agents']);
+        },
+      });
+    },
+    createKiloCommand: () => {
+      const { trpc, invalidateProfile } = getOptions();
+      return trpc.agentProfiles.createKiloCommand.mutationOptions({
+        onSuccess: async (_data, variables) => {
+          await invalidateProfile(variables.profileId, variables.organizationId, ['kiloCommands']);
+        },
+      });
+    },
+    updateKiloCommand: () => {
+      const { trpc, invalidateProfile } = getOptions();
+      return trpc.agentProfiles.updateKiloCommand.mutationOptions({
+        onSuccess: async (_data, variables) => {
+          await invalidateProfile(variables.profileId, variables.organizationId, ['kiloCommands']);
+        },
+      });
+    },
+    deleteKiloCommand: () => {
+      const { trpc, invalidateProfile } = getOptions();
+      return trpc.agentProfiles.deleteKiloCommand.mutationOptions({
+        onSuccess: async (_data, variables) => {
+          await invalidateProfile(variables.profileId, variables.organizationId, ['kiloCommands']);
+        },
+      });
+    },
+    setKiloCommandEnabled: () => {
+      const { trpc, invalidateProfileCollection } = getOptions();
+      return trpc.agentProfiles.setKiloCommandEnabled.mutationOptions({
+        onSuccess: async (_data, variables) => {
+          await invalidateProfileCollection(
+            variables.profileId,
+            variables.organizationId,
+            'kiloCommands'
+          );
+        },
+      });
+    },
+    reorderKiloCommands: () => {
+      const { trpc, invalidateProfileCollection } = getOptions();
+      return trpc.agentProfiles.reorderKiloCommands.mutationOptions({
+        onSuccess: async (_data, variables) => {
+          await invalidateProfileCollection(
+            variables.profileId,
+            variables.organizationId,
+            'kiloCommands'
+          );
+        },
+      });
+    },
+    previewConfigImport: () => {
+      const { trpc } = getOptions();
+      return trpc.agentProfiles.previewConfigImport.mutationOptions({});
+    },
+    applyConfigImport: () => {
+      const { trpc, invalidateProfile } = getOptions();
+      return trpc.agentProfiles.applyConfigImport.mutationOptions({
+        onSuccess: async (_data, variables) => {
+          await invalidateProfile(
+            variables.profileId,
+            variables.organizationId,
+            PROFILE_COLLECTION_NAMES
+          );
+        },
+      });
+    },
+  };
+}
+
+type ProfileMutationBuilders = ReturnType<typeof createProfileMutationBuilders>;
+type ProfileMutationKey = keyof ProfileMutationBuilders;
+type ProfileMutationResult<K extends ProfileMutationKey> =
+  ReturnType<ProfileMutationBuilders[K]> extends UseMutationOptions<
+    infer TData,
+    infer TError,
+    infer TVariables,
+    infer TContext
+  >
+    ? UseMutationResult<TData, TError, TVariables, TContext>
+    : never;
+type ProfileMutations = {
+  [K in ProfileMutationKey]: ProfileMutationResult<K>;
+};
+
+function prependLazyMutations<TMutations extends object, TRest extends object>(
+  mutations: TMutations,
+  rest: TRest
+): TMutations & TRest {
+  const bundle = {} as TMutations & TRest;
+  Object.defineProperties(bundle, Object.getOwnPropertyDescriptors(mutations));
+  Object.assign(bundle, rest);
+  return bundle;
+}
+
+function appendLazyMutations<TBase extends object, TMutations extends object>(
+  base: TBase,
+  mutations: TMutations
+): TBase & TMutations {
+  const bundle = { ...base } as TBase & TMutations;
+  Object.defineProperties(bundle, Object.getOwnPropertyDescriptors(mutations));
+  return bundle;
+}
+
+type UnknownMutationOptions = MutationObserverOptions<unknown, DefaultError, unknown, unknown>;
+type UnknownMutationObserver = MutationObserver<unknown, DefaultError, unknown, unknown>;
+type UnknownMutationResult = UseMutationResult<unknown, DefaultError, unknown, unknown>;
+type UnknownMutationObserverResult = MutationObserverResult<
+  unknown,
+  DefaultError,
+  unknown,
+  unknown
+>;
+
+type ProfileMutationEntry = {
+  observer: UnknownMutationObserver;
+  rawResult: UnknownMutationObserverResult;
+  result: UnknownMutationResult;
+  unsubscribe: (() => void) | null;
+};
+
+type ProfileMutationRegistry = {
+  optionsRef: { current: ProfileMutationCoreOptions };
+  builders: ProfileMutationBuilders;
+  entries: Map<ProfileMutationKey, ProfileMutationEntry>;
+  listeners: Set<() => void>;
+  version: number;
+};
+
+function buildProfileMutationResult(
+  observer: UnknownMutationObserver,
+  rawResult: UnknownMutationObserverResult
+): UnknownMutationResult {
+  return {
+    ...rawResult,
+    mutate: (variables, options) => {
+      observer.mutate(variables, options).catch(() => {});
+    },
+    mutateAsync: rawResult.mutate,
+  } as UnknownMutationResult;
+}
+
+function refreshProfileMutationEntry(entry: ProfileMutationEntry) {
+  const rawResult = entry.observer.getCurrentResult();
+  if (rawResult === entry.rawResult) return entry.result;
+  entry.rawResult = rawResult;
+  entry.result = buildProfileMutationResult(entry.observer, rawResult);
+  return entry.result;
+}
+
+function subscribeProfileMutationEntry(
+  registry: ProfileMutationRegistry,
+  entry: ProfileMutationEntry
+) {
+  if (entry.unsubscribe) return;
+  entry.unsubscribe = entry.observer.subscribe(() => {
+    refreshProfileMutationEntry(entry);
+    registry.version += 1;
+    for (const listener of registry.listeners) listener();
+  });
+}
+
+function unsubscribeProfileMutationEntry(entry: ProfileMutationEntry) {
+  const unsubscribe = entry.unsubscribe;
+  if (!unsubscribe) return;
+  entry.unsubscribe = null;
+  unsubscribe();
+}
+
+function subscribeToProfileMutations(registry: ProfileMutationRegistry, listener: () => void) {
+  registry.listeners.add(listener);
+  if (registry.listeners.size === 1) {
+    for (const entry of registry.entries.values()) {
+      subscribeProfileMutationEntry(registry, entry);
+    }
+  }
+  return () => {
+    registry.listeners.delete(listener);
+    if (registry.listeners.size === 0) {
+      for (const entry of registry.entries.values()) {
+        unsubscribeProfileMutationEntry(entry);
+      }
+    }
+  };
+}
+
+function getProfileMutation<K extends ProfileMutationKey>(
+  registry: ProfileMutationRegistry,
+  key: K
+): ProfileMutationResult<K> {
+  let entry = registry.entries.get(key);
+  if (!entry) {
+    const { queryClient } = registry.optionsRef.current;
+    const observer = new MutationObserver(
+      queryClient,
+      registry.builders[key]() as UnknownMutationOptions
+    );
+    const rawResult = observer.getCurrentResult();
+    entry = {
+      observer,
+      rawResult,
+      result: buildProfileMutationResult(observer, rawResult),
+      unsubscribe: null,
+    };
+    registry.entries.set(key, entry);
+    if (registry.listeners.size > 0) {
+      subscribeProfileMutationEntry(registry, entry);
+    }
+  }
+  const result = refreshProfileMutationEntry(entry);
+  if (result.error && shouldThrowError(entry.observer.options.throwOnError, [result.error])) {
+    throw result.error;
+  }
+  return result as ProfileMutationResult<K>;
+}
+
+function useProfileMutationsCore(options: ProfileMutationCoreOptions): ProfileMutations {
+  const optionsRef = useRef(options);
+  optionsRef.current = options;
+  const registryRef = useRef<ProfileMutationRegistry | null>(null);
+  if (registryRef.current === null) {
+    registryRef.current = {
+      optionsRef,
+      builders: createProfileMutationBuilders(() => optionsRef.current),
+      entries: new Map(),
+      listeners: new Set(),
+      version: 0,
+    };
+  }
+  const registry = registryRef.current;
+  const subscribe = useCallback(
+    (listener: () => void) => subscribeToProfileMutations(registry, listener),
+    [registry]
+  );
+  const getSnapshot = useCallback(() => registry.version, [registry]);
+  useSyncExternalStore(subscribe, getSnapshot, getSnapshot);
+
+  useEffect(() => {
+    for (const [key, entry] of registry.entries) {
+      entry.observer.setOptions(registry.builders[key]() as UnknownMutationOptions);
+    }
   });
 
-  const setCommands = useMutation(
-    trpc.agentProfiles.setCommands.mutationOptions({
-      onSuccess: async (_data, variables) => {
-        await invalidateProfile(variables.profileId, variables.organizationId, ['commands']);
-      },
-    })
-  );
-
-  const createMcp = useMutation(
-    trpc.agentProfiles.createMcp.mutationOptions({
-      onSuccess: async (_data, variables) => {
-        await invalidateProfile(variables.profileId, variables.organizationId, ['mcpServers']);
-      },
-    })
-  );
-  const updateMcp = useMutation(
-    trpc.agentProfiles.updateMcp.mutationOptions({
-      onSuccess: async (_data, variables) => {
-        await invalidateProfile(variables.profileId, variables.organizationId, ['mcpServers']);
-      },
-    })
-  );
-  const deleteMcp = useMutation(
-    trpc.agentProfiles.deleteMcp.mutationOptions({
-      onSuccess: async (_data, variables) => {
-        await invalidateProfile(variables.profileId, variables.organizationId, ['mcpServers']);
-      },
-    })
-  );
-  const setMcpEnabled = useMutation(
-    trpc.agentProfiles.setMcpEnabled.mutationOptions({
-      onSuccess: async (_data, variables) => {
-        await invalidateProfile(variables.profileId, variables.organizationId, ['mcpServers']);
-      },
-    })
-  );
-
-  const createCustomSkill = useMutation(
-    trpc.agentProfiles.createCustomSkill.mutationOptions({
-      onSuccess: async (_data, variables) => {
-        await invalidateProfile(variables.profileId, variables.organizationId, ['skills']);
-      },
-    })
-  );
-  const createSkillsShSkill = useMutation(
-    trpc.agentProfiles.createSkillsShSkill.mutationOptions({
-      onSuccess: async (_data, variables) => {
-        await invalidateProfile(variables.profileId, variables.organizationId, ['skills']);
-      },
-    })
-  );
-  const updateSkill = useMutation(
-    trpc.agentProfiles.updateSkill.mutationOptions({
-      onSuccess: async (_data, variables) => {
-        await invalidateProfile(variables.profileId, variables.organizationId, ['skills']);
-      },
-    })
-  );
-  const deleteSkill = useMutation(
-    trpc.agentProfiles.deleteSkill.mutationOptions({
-      onSuccess: async (_data, variables) => {
-        await invalidateProfile(variables.profileId, variables.organizationId, ['skills']);
-      },
-    })
-  );
-  const setSkillEnabled = useMutation(
-    trpc.agentProfiles.setSkillEnabled.mutationOptions({
-      onSuccess: async (_data, variables) => {
-        await invalidateProfile(variables.profileId, variables.organizationId, ['skills']);
-      },
-    })
-  );
-
-  const createAgent = useMutation(
-    trpc.agentProfiles.createAgent.mutationOptions({
-      onSuccess: async (_data, variables) => {
-        await invalidateProfile(variables.profileId, variables.organizationId, ['agents']);
-      },
-    })
-  );
-  const updateAgent = useMutation(
-    trpc.agentProfiles.updateAgent.mutationOptions({
-      onSuccess: async (_data, variables) => {
-        await invalidateProfile(variables.profileId, variables.organizationId, ['agents']);
-      },
-    })
-  );
-  const deleteAgent = useMutation(
-    trpc.agentProfiles.deleteAgent.mutationOptions({
-      onSuccess: async (_data, variables) => {
-        await invalidateProfile(variables.profileId, variables.organizationId, ['agents']);
-      },
-    })
-  );
-
-  const createKiloCommand = useMutation(
-    trpc.agentProfiles.createKiloCommand.mutationOptions({
-      onSuccess: async (_data, variables) => {
-        await invalidateProfile(variables.profileId, variables.organizationId, ['kiloCommands']);
-      },
-    })
-  );
-  const updateKiloCommand = useMutation(
-    trpc.agentProfiles.updateKiloCommand.mutationOptions({
-      onSuccess: async (_data, variables) => {
-        await invalidateProfile(variables.profileId, variables.organizationId, ['kiloCommands']);
-      },
-    })
-  );
-  const deleteKiloCommand = useMutation(
-    trpc.agentProfiles.deleteKiloCommand.mutationOptions({
-      onSuccess: async (_data, variables) => {
-        await invalidateProfile(variables.profileId, variables.organizationId, ['kiloCommands']);
-      },
-    })
-  );
-  const setKiloCommandEnabled = useMutation(
-    trpc.agentProfiles.setKiloCommandEnabled.mutationOptions({
-      onSuccess: async (_data, variables) => {
-        await invalidateProfile(variables.profileId, variables.organizationId, ['kiloCommands']);
-      },
-    })
-  );
-  const reorderKiloCommands = useMutation(
-    trpc.agentProfiles.reorderKiloCommands.mutationOptions({
-      onSuccess: async (_data, variables) => {
-        await invalidateProfile(variables.profileId, variables.organizationId, ['kiloCommands']);
-      },
-    })
-  );
-
-  const previewConfigImport = useMutation(
-    trpc.agentProfiles.previewConfigImport.mutationOptions({})
-  );
-
-  const applyConfigImport = useMutation(
-    trpc.agentProfiles.applyConfigImport.mutationOptions({
-      onSuccess: async (_data, variables) => {
-        await invalidateProfile(
-          variables.profileId,
-          variables.organizationId,
-          ALL_PROFILE_COLLECTIONS
-        );
-      },
-    })
-  );
-
   return {
-    createProfile,
-    updateProfile,
-    deleteProfile,
-    setAsDefault,
-    clearDefault,
-    setVar,
-    setVars,
-    deleteVar,
-    saveNetworkSecrets,
-    setCommands,
-    createMcp,
-    updateMcp,
-    deleteMcp,
-    setMcpEnabled,
-    createCustomSkill,
-    createSkillsShSkill,
-    updateSkill,
-    deleteSkill,
-    setSkillEnabled,
-    createAgent,
-    updateAgent,
-    deleteAgent,
-    createKiloCommand,
-    updateKiloCommand,
-    deleteKiloCommand,
-    setKiloCommandEnabled,
-    reorderKiloCommands,
-    previewConfigImport,
-    applyConfigImport,
+    get createProfile() {
+      return getProfileMutation(registry, 'createProfile');
+    },
+    get updateProfile() {
+      return getProfileMutation(registry, 'updateProfile');
+    },
+    get deleteProfile() {
+      return getProfileMutation(registry, 'deleteProfile');
+    },
+    get setAsDefault() {
+      return getProfileMutation(registry, 'setAsDefault');
+    },
+    get clearDefault() {
+      return getProfileMutation(registry, 'clearDefault');
+    },
+    get setVar() {
+      return getProfileMutation(registry, 'setVar');
+    },
+    get setVars() {
+      return getProfileMutation(registry, 'setVars');
+    },
+    get deleteVar() {
+      return getProfileMutation(registry, 'deleteVar');
+    },
+    get saveNetworkSecrets() {
+      return getProfileMutation(registry, 'saveNetworkSecrets');
+    },
+    get setCommands() {
+      return getProfileMutation(registry, 'setCommands');
+    },
+    get createMcp() {
+      return getProfileMutation(registry, 'createMcp');
+    },
+    get updateMcp() {
+      return getProfileMutation(registry, 'updateMcp');
+    },
+    get deleteMcp() {
+      return getProfileMutation(registry, 'deleteMcp');
+    },
+    get setMcpEnabled() {
+      return getProfileMutation(registry, 'setMcpEnabled');
+    },
+    get createCustomSkill() {
+      return getProfileMutation(registry, 'createCustomSkill');
+    },
+    get createSkillsShSkill() {
+      return getProfileMutation(registry, 'createSkillsShSkill');
+    },
+    get updateSkill() {
+      return getProfileMutation(registry, 'updateSkill');
+    },
+    get deleteSkill() {
+      return getProfileMutation(registry, 'deleteSkill');
+    },
+    get setSkillEnabled() {
+      return getProfileMutation(registry, 'setSkillEnabled');
+    },
+    get createAgent() {
+      return getProfileMutation(registry, 'createAgent');
+    },
+    get updateAgent() {
+      return getProfileMutation(registry, 'updateAgent');
+    },
+    get deleteAgent() {
+      return getProfileMutation(registry, 'deleteAgent');
+    },
+    get createKiloCommand() {
+      return getProfileMutation(registry, 'createKiloCommand');
+    },
+    get updateKiloCommand() {
+      return getProfileMutation(registry, 'updateKiloCommand');
+    },
+    get deleteKiloCommand() {
+      return getProfileMutation(registry, 'deleteKiloCommand');
+    },
+    get setKiloCommandEnabled() {
+      return getProfileMutation(registry, 'setKiloCommandEnabled');
+    },
+    get reorderKiloCommands() {
+      return getProfileMutation(registry, 'reorderKiloCommands');
+    },
+    get previewConfigImport() {
+      return getProfileMutation(registry, 'previewConfigImport');
+    },
+    get applyConfigImport() {
+      return getProfileMutation(registry, 'applyConfigImport');
+    },
   };
 }
 
@@ -896,6 +1221,7 @@ export function useProfileMutations(options: UseProfileMutationsOptions = {}) {
   const queryClient = useQueryClient();
   const trpc = useTRPC();
   const trpcClient = useRawTRPCClient();
+  const { beginSkillImportBatch, isSkillImportBatchActive } = useSkillImportBatch();
 
   const invalidateProfiles = async () => {
     await Promise.all([
@@ -904,6 +1230,9 @@ export function useProfileMutations(options: UseProfileMutationsOptions = {}) {
       }),
       queryClient.invalidateQueries({
         queryKey: trpc.agentProfiles.listMetadata.queryKey({ organizationId }),
+      }),
+      queryClient.invalidateQueries({
+        queryKey: trpc.agentProfiles.listSelectorSummaries.queryKey({ organizationId }),
       }),
       queryClient.invalidateQueries({
         queryKey: trpc.agentProfiles.listCombined.queryKey(),
@@ -916,17 +1245,9 @@ export function useProfileMutations(options: UseProfileMutationsOptions = {}) {
 
   const invalidateProfile = async (
     profileId: string,
-    collections: ProfileCollectionName[] = []
+    collections: readonly ProfileCollectionName[] = []
   ) => {
-    const collectionKeys: Record<ProfileCollectionName, readonly unknown[]> = {
-      vars: trpc.agentProfiles.vars.queryKey({ profileId, organizationId }),
-      commands: trpc.agentProfiles.commands.queryKey({ profileId, organizationId }),
-      mcpServers: trpc.agentProfiles.mcpServers.queryKey({ profileId, organizationId }),
-      skills: trpc.agentProfiles.skills.queryKey({ profileId, organizationId }),
-      agents: trpc.agentProfiles.agents.queryKey({ profileId, organizationId }),
-      kiloCommands: trpc.agentProfiles.kiloCommands.queryKey({ profileId, organizationId }),
-      instructions: trpc.agentProfiles.instructions.queryKey({ profileId, organizationId }),
-    };
+    const collectionKeys = getProfileCollectionQueryKeys(trpc, profileId, organizationId);
     await Promise.all([
       queryClient.invalidateQueries({
         queryKey: trpc.agentProfiles.get.queryKey({ profileId, organizationId }),
@@ -941,6 +1262,19 @@ export function useProfileMutations(options: UseProfileMutationsOptions = {}) {
     ]);
   };
 
+  const invalidateProfileCollection = async (
+    profileId: string,
+    collection: ProfileCollectionName
+  ) => {
+    const collectionKeys = getProfileCollectionQueryKeys(trpc, profileId, organizationId);
+    await Promise.all([
+      queryClient.invalidateQueries({
+        queryKey: trpc.agentProfiles.get.queryKey({ profileId, organizationId }),
+      }),
+      queryClient.invalidateQueries({ queryKey: collectionKeys[collection] }),
+    ]);
+  };
+
   const mutations = useProfileMutationsCore({
     queryClient,
     trpc,
@@ -948,16 +1282,20 @@ export function useProfileMutations(options: UseProfileMutationsOptions = {}) {
     invalidateProfiles,
     invalidateProfile: (profileId, _organizationId, collections = []) =>
       invalidateProfile(profileId, collections),
+    invalidateProfileCollection: (profileId, _organizationId, collection) =>
+      invalidateProfileCollection(profileId, collection),
     invalidateDeleteSettings: () => invalidateSettings(),
+    isSkillImportBatchActive,
   });
 
-  return {
-    ...mutations,
+  return prependLazyMutations(mutations, {
     /** Manually invalidate profiles list */
     invalidateProfiles,
     /** Manually invalidate specific profile */
     invalidateProfile,
-  };
+    /** Defer per-skill invalidation until the returned callback is invoked. */
+    beginSkillImportBatch,
+  });
 }
 
 /**
@@ -968,10 +1306,7 @@ export function useProfilesWithMutations(options: UseProfilesOptions = {}) {
   const profilesQuery = useProfiles({ organizationId, enabled });
   const mutations = useProfileMutations({ organizationId });
 
-  return {
-    ...profilesQuery,
-    ...mutations,
-  };
+  return appendLazyMutations(profilesQuery, mutations);
 }
 
 type UseCombinedProfilesOptions = {
@@ -1042,6 +1377,7 @@ export function useCombinedProfileMutations(options: UseCombinedProfileMutations
   const queryClient = useQueryClient();
   const trpc = useTRPC();
   const trpcClient = useRawTRPCClient();
+  const { beginSkillImportBatch, isSkillImportBatchActive } = useSkillImportBatch();
 
   const invalidateCombinedProfiles = async () => {
     await Promise.all([
@@ -1064,32 +1400,21 @@ export function useCombinedProfileMutations(options: UseCombinedProfileMutations
       queryClient.invalidateQueries({
         queryKey: trpc.agentProfiles.listMetadata.queryKey({ organizationId: undefined }),
       }),
+      queryClient.invalidateQueries({
+        queryKey: trpc.agentProfiles.listSelectorSummaries.queryKey({ organizationId }),
+      }),
+      queryClient.invalidateQueries({
+        queryKey: trpc.agentProfiles.listSelectorSummaries.queryKey({ organizationId: undefined }),
+      }),
     ]);
   };
 
   const invalidateProfile = async (
     profileId: string,
     profileOrgId?: string,
-    collections: ProfileCollectionName[] = []
+    collections: readonly ProfileCollectionName[] = []
   ) => {
-    const collectionKeys: Record<ProfileCollectionName, readonly unknown[]> = {
-      vars: trpc.agentProfiles.vars.queryKey({ profileId, organizationId: profileOrgId }),
-      commands: trpc.agentProfiles.commands.queryKey({ profileId, organizationId: profileOrgId }),
-      mcpServers: trpc.agentProfiles.mcpServers.queryKey({
-        profileId,
-        organizationId: profileOrgId,
-      }),
-      skills: trpc.agentProfiles.skills.queryKey({ profileId, organizationId: profileOrgId }),
-      agents: trpc.agentProfiles.agents.queryKey({ profileId, organizationId: profileOrgId }),
-      kiloCommands: trpc.agentProfiles.kiloCommands.queryKey({
-        profileId,
-        organizationId: profileOrgId,
-      }),
-      instructions: trpc.agentProfiles.instructions.queryKey({
-        profileId,
-        organizationId: profileOrgId,
-      }),
-    };
+    const collectionKeys = getProfileCollectionQueryKeys(trpc, profileId, profileOrgId);
     await Promise.all([
       queryClient.invalidateQueries({
         queryKey: trpc.agentProfiles.get.queryKey({ profileId, organizationId: profileOrgId }),
@@ -1104,6 +1429,20 @@ export function useCombinedProfileMutations(options: UseCombinedProfileMutations
     ]);
   };
 
+  const invalidateProfileCollection = async (
+    profileId: string,
+    profileOrgId: string | undefined,
+    collection: ProfileCollectionName
+  ) => {
+    const collectionKeys = getProfileCollectionQueryKeys(trpc, profileId, profileOrgId);
+    await Promise.all([
+      queryClient.invalidateQueries({
+        queryKey: trpc.agentProfiles.get.queryKey({ profileId, organizationId: profileOrgId }),
+      }),
+      queryClient.invalidateQueries({ queryKey: collectionKeys[collection] }),
+    ]);
+  };
+
   const mutations = useProfileMutationsCore({
     queryClient,
     trpc,
@@ -1111,17 +1450,20 @@ export function useCombinedProfileMutations(options: UseCombinedProfileMutations
     invalidateProfiles: invalidateCombinedProfiles,
     invalidateProfile: (profileId, profileOrgId, collections = []) =>
       invalidateProfile(profileId, profileOrgId, collections),
+    invalidateProfileCollection,
     invalidateDeleteSettings: profileOrgId =>
       profileOrgId ? invalidateOrgSettings() : invalidatePersonalSettings(),
+    isSkillImportBatchActive,
   });
 
-  return {
-    ...mutations,
+  return prependLazyMutations(mutations, {
     /** Manually invalidate combined profiles */
     invalidateCombinedProfiles,
     /** Manually invalidate specific profile */
     invalidateProfile,
-  };
+    /** Defer per-skill invalidation until the returned callback is invoked. */
+    beginSkillImportBatch,
+  });
 }
 
 /**
@@ -1133,10 +1475,7 @@ export function useCombinedProfilesWithMutations(options: UseCombinedProfilesOpt
   const profilesQuery = useCombinedProfiles({ organizationId, enabled });
   const mutations = useCombinedProfileMutations({ organizationId });
 
-  return {
-    ...profilesQuery,
-    ...mutations,
-  };
+  return appendLazyMutations(profilesQuery, mutations);
 }
 
 type UseRepoBindingsOptions = {
@@ -1184,6 +1523,9 @@ export function useBindRepoMutation(organizationId?: string) {
           queryClient.invalidateQueries({
             queryKey: trpc.agentProfiles.listMetadata.queryKey({ organizationId }),
           }),
+          queryClient.invalidateQueries({
+            queryKey: trpc.agentProfiles.listSelectorSummaries.queryKey({ organizationId }),
+          }),
           ...(organizationId
             ? [
                 queryClient.invalidateQueries({
@@ -1220,6 +1562,9 @@ export function useUnbindRepoMutation(organizationId?: string) {
           }),
           queryClient.invalidateQueries({
             queryKey: trpc.agentProfiles.listMetadata.queryKey({ organizationId }),
+          }),
+          queryClient.invalidateQueries({
+            queryKey: trpc.agentProfiles.listSelectorSummaries.queryKey({ organizationId }),
           }),
           ...(organizationId
             ? [

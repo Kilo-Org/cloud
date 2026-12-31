@@ -1,5 +1,5 @@
 import { currentAuthEpoch, isCurrentAuthEpoch } from '@/lib/auth/auth-epoch';
-import { LOCK_READABLE_METADATA_KEYS } from '@/lib/auth/secure-store-gated';
+import { LOCK_READABLE_KEY_SET } from '@/lib/auth/secure-store-gated';
 import {
   deleteStoredValue,
   deleteStoredValueWithRetry,
@@ -7,19 +7,13 @@ import {
   writeStoredValue,
 } from '@/lib/auth/secure-store-value';
 import { chainSave } from '@/lib/hooks/save-chain';
-import { LIVE_ACTIVITY_KEY } from '@/lib/storage-keys';
 
 /**
- * The metadata and device preference written with the widget store's
- * `AFTER_FIRST_UNLOCK_THIS_DEVICE_ONLY` class, so a push or background refresh
- * can read them with the screen locked: the two ids the glanceable fences
- * compare (`lib/glanceable/scope`) and the Live Activity switch a background
- * press checks. Every other key here keeps expo-secure-store's default class.
+ * Metadata and device preferences in `LOCK_READABLE_KEY_SET` are written with
+ * the widget store's `AFTER_FIRST_UNLOCK_THIS_DEVICE_ONLY` class, so a push or
+ * background refresh can read them with the screen locked. Every other key here
+ * keeps expo-secure-store's default class.
  */
-const lockReadableKeys: ReadonlySet<string> = new Set([
-  ...LOCK_READABLE_METADATA_KEYS,
-  LIVE_ACTIVITY_KEY,
-]);
 
 /**
  * Epoch-fenced, per-key serialized SecureStore write for account-scoped
@@ -50,7 +44,7 @@ export async function setAccountMetadata(
     await writeStoredValue(
       key,
       value,
-      lockReadableKeys.has(key) ? widgetStoreOptions() : undefined
+      LOCK_READABLE_KEY_SET.has(key) ? widgetStoreOptions() : undefined
     );
     await afterWrite?.();
   });

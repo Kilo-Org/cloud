@@ -15,7 +15,7 @@ import {
   type SaveContent,
   type UnknownSaveAttempt,
 } from '@/components/agents/lost-save-recovery';
-import { type ProfileListRow, toSelectorProfile } from '@/components/agents/profile-list-row';
+import { toSelectorProfile } from '@/components/agents/profile-list-row';
 import { profileSaveRequest } from '@/components/agents/profile-save-request';
 import {
   buildProfileSelectorState,
@@ -126,18 +126,12 @@ export function AdvancedConfigPanel({
   const lostSaveAttemptRef = useRef<UnknownSaveAttempt | null>(null);
 
   const orgProfiles = useMemo(
-    () =>
-      (list.orgProfiles as readonly ProfileListRow[]).map(profile =>
-        toSelectorProfile(profile, 'organization')
-      ),
+    () => list.orgProfiles.map(profile => toSelectorProfile(profile, 'organization')),
     [list.orgProfiles]
   );
 
   const personalProfiles = useMemo(
-    () =>
-      (list.personalProfiles as readonly ProfileListRow[]).map(profile =>
-        toSelectorProfile(profile, 'user')
-      ),
+    () => list.personalProfiles.map(profile => toSelectorProfile(profile, 'user')),
     [list.personalProfiles]
   );
 

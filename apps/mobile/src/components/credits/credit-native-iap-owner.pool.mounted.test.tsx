@@ -6,12 +6,14 @@ import {
   emitNativeError,
   emitNativePurchase,
   flushPool,
+  mockedAccessibility,
   mountPoolOwner,
   nativePurchase,
   ownerValue,
   pack,
   type PoolOwner,
   resetPool,
+  resetPurchaseErrorToast,
   store,
 } from './credit-native-iap-owner.pool.test-helpers';
 
@@ -147,6 +149,24 @@ describe('native purchase promise pool ownership', () => {
     void ownerValue(owner).purchase(pack);
     await flushPool();
     expect(store.requestPurchase).toHaveBeenCalledTimes(4);
+  });
+
+  it('announces a store purchase failure to assistive technology', async () => {
+    resetPurchaseErrorToast();
+    const announce = mockedAccessibility.announceForAccessibility;
+    announce.mockClear();
+
+    const owner = await mountPoolOwner();
+    const first = ownerValue(owner).purchase(pack);
+    await flushPool();
+    emitNativeError({ code: 'billing-unavailable', message: 'store unavailable' });
+    expect(await first).toBe(false);
+    await flushPool();
+
+    expect(announce).toHaveBeenCalledTimes(1);
+    const [message] = announce.mock.calls[0] ?? [];
+    expect(typeof message).toBe('string');
+    expect(message).not.toBe('');
   });
 
   it('releases an unambiguous single purchase cancellation without consent', async () => {

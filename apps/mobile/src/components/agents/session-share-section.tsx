@@ -80,7 +80,7 @@ export function SessionShareSection({
   }
 
   const shareStateQuery = useQuery({
-    ...trpc.cliSessionsV2.get.queryOptions(
+    ...trpc.cliSessionsV2.getShareIdentity.queryOptions(
       { session_id: sessionId },
       { enabled: visible, staleTime: 30_000 }
     ),
@@ -112,7 +112,7 @@ export function SessionShareSection({
 
   const invalidateShareState = (): Promise<void> =>
     queryClient.invalidateQueries({
-      queryKey: trpc.cliSessionsV2.get.queryKey({ session_id: sessionId }),
+      queryKey: trpc.cliSessionsV2.getShareIdentity.queryKey({ session_id: sessionId }),
     });
 
   /*

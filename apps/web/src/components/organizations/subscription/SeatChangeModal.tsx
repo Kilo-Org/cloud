@@ -1,4 +1,4 @@
-import { useId, useState, useEffect, useCallback } from 'react';
+import { useId, useState, useEffect, useCallback, useRef } from 'react';
 import { Button } from '@/components/ui/button';
 import { LockableContainer } from '../LockableContainer';
 import { Input } from '@/components/ui/input';
@@ -56,6 +56,7 @@ export function SeatChangeModal({
   const [validationError, setValidationError] = useState<string | null>(null);
   const [paymentError, setPaymentError] = useState<string | null>(null);
   const [isAuthenticating, setIsAuthenticating] = useState(false);
+  const openerRef = useRef<HTMLElement | null>(null);
 
   // Use the mutation hook for updating seat count
   const updateSeatCountMutation = useUpdateOrganizationSeatCount();
@@ -250,7 +251,24 @@ export function SeatChangeModal({
   return (
     <Dialog open={isOpen} onOpenChange={handleClose}>
       <LockableContainer>
-        <DialogContent className="sm:max-w-md">
+        <DialogContent
+          className="sm:max-w-md"
+          onOpenAutoFocus={() => {
+            // The dialog is controlled and has no DialogTrigger. Capture
+            // whatever had focus before the dialog moves focus into itself so
+            // it can be restored on close.
+            const active = document.activeElement;
+            openerRef.current =
+              active instanceof HTMLElement && active !== document.body ? active : null;
+          }}
+          onCloseAutoFocus={event => {
+            const opener = openerRef.current;
+            openerRef.current = null;
+            if (!opener?.isConnected) return;
+            event.preventDefault();
+            opener.focus();
+          }}
+        >
           <DialogHeader>
             <DialogTitle className="flex items-center gap-2">
               <Edit className="h-5 w-5" />

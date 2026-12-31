@@ -4,7 +4,7 @@ import * as Haptics from 'expo-haptics';
 import { notificationHaptic } from '@/lib/haptics';
 import { useCallback } from 'react';
 import { ActionSheetIOS, Platform } from 'react-native';
-import { toast } from 'sonner-native';
+import { announcingToast } from '@/lib/a11y/announcing-toast';
 
 import { i18n } from '@/i18n';
 
@@ -14,38 +14,47 @@ import {
 } from './child-session-callback';
 import { collectCopyableText, messageTextParts } from './collect-copyable-text';
 import { COPY_TOAST_DURATION_MS } from './copy-toast-duration';
+import { type MessageDeliveryStatement } from './message-failure-state';
+import { parseRuntimeContinuationMessage } from './runtime-continuation';
 
-export function useMessageCopy() {
-  const copyMessage = useCallback(async (message: StoredMessage) => {
-    // Copy message puts the message's own text on the clipboard: the thinking
-    // block above a reply and its tool calls are not message content. A
-    // child-session callback row copies its result or failure copy rather than
-    // the generated wrapper and JSON.
-    const callback = parseChildSessionCallbackMessage(message);
-    const text = callback
-      ? (childSessionCallbackCopyText(callback) ?? '')
-      : collectCopyableText({ parts: messageTextParts(message.parts) });
-    if (!text) {
-      return;
-    }
+export function useMessageCopy(deliveryState?: Pick<MessageDeliveryStatement, 'status'>) {
+  const copyMessage = useCallback(
+    async (message: StoredMessage) => {
+      // Copy message puts the message's own text on the clipboard: the thinking
+      // block above a reply and its tool calls are not message content. A
+      // child-session callback row copies its result or failure copy rather than
+      // the generated wrapper and JSON. A runtime continuation prompt is
+      // synthetic transport wording, so it never reaches the clipboard.
+      if (parseRuntimeContinuationMessage(message, deliveryState) !== null) {
+        return;
+      }
+      const callback = parseChildSessionCallbackMessage(message);
+      const text = callback
+        ? (childSessionCallbackCopyText(callback) ?? '')
+        : collectCopyableText({ parts: messageTextParts(message.parts) });
+      if (!text) {
+        return;
+      }
 
-    if (Platform.OS === 'ios') {
-      ActionSheetIOS.showActionSheetWithOptions(
-        {
-          options: [i18n.t('agentChat.messageDetails.copyText'), i18n.t('common.cancel')],
-          cancelButtonIndex: 1,
-        },
-        buttonIndex => {
-          if (buttonIndex === 0) {
-            void performCopy(text);
+      if (Platform.OS === 'ios') {
+        ActionSheetIOS.showActionSheetWithOptions(
+          {
+            options: [i18n.t('agentChat.messageDetails.copyText'), i18n.t('common.cancel')],
+            cancelButtonIndex: 1,
+          },
+          buttonIndex => {
+            if (buttonIndex === 0) {
+              void performCopy(text);
+            }
           }
-        }
-      );
-      return;
-    }
+        );
+        return;
+      }
 
-    await performCopy(text);
-  }, []);
+      await performCopy(text);
+    },
+    [deliveryState]
+  );
 
   return { copyMessage };
 }
@@ -59,8 +68,10 @@ export async function performCopy(text: string): Promise<void> {
   try {
     await Clipboard.setStringAsync(text);
     notificationHaptic(Haptics.NotificationFeedbackType.Success);
-    toast.success(i18n.t('common.copiedToClipboard'), { duration: COPY_TOAST_DURATION_MS });
+    announcingToast.success(i18n.t('common.copiedToClipboard'), {
+      duration: COPY_TOAST_DURATION_MS,
+    });
   } catch {
-    toast.error(i18n.t('common.couldNotCopyToClipboard'));
+    announcingToast.error(i18n.t('common.couldNotCopyToClipboard'));
   }
 }

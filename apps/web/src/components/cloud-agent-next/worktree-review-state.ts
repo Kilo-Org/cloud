@@ -1,11 +1,12 @@
 import type { QueryFunction, QueryKey, skipToken } from '@tanstack/react-query';
+import { z } from 'zod';
 import type { SessionConfig } from '@kilocode/cloud-agent-sdk';
 import { resolveSendSelection } from './session-config';
 import type {
   GetWorktreeChangesOutput,
   WorktreeChangesSnapshot,
 } from '@kilocode/worker-utils/cloud-agent-worktree-changes';
-import { preserveNewerWorktreeChanges } from './worktree-changes';
+import { preserveNewerWorktreeChanges, validateWorktreeChangesOutput } from './worktree-changes';
 import {
   addWorktreeReviewComment,
   createWorktreeReviewCapture,
@@ -19,7 +20,12 @@ import {
   type WorktreeReviewResult,
 } from './worktree-review';
 import type { WorktreeReviewEditor } from './worktree-review-bindings';
-import type { PersistedWorktreeReviewDraft } from './worktree-review-persistence-contract';
+import {
+  EMPTY_PERSISTED_WORKTREE_REVIEW_DRAFT,
+  PERSISTED_WORKTREE_REVIEW_DRAFT_KEYS,
+  projectPersistedWorktreeReviewDraft,
+  type PersistedWorktreeReviewDraft,
+} from './worktree-review-persistence-contract';
 import { WORKTREE_REVIEW_PERSISTENCE_TIMEOUT_MS } from './worktree-review-persistence-constants';
 import type {
   WorktreeReviewConfiguration,
@@ -66,25 +72,28 @@ export type WorktreeReviewHydrationStatus = 'pending' | 'ready' | 'failed';
 export { WORKTREE_REVIEW_PERSISTENCE_TIMEOUT_MS };
 export const WORKTREE_REVIEW_PERSISTENCE_DEBOUNCE_MS = 250;
 
-type WorktreeReviewHydrationOverlay = {
-  destinationKiloSessionId: string | null;
-  overall: string;
-};
-
+const worktreeReviewScopeKeySchema = z.tuple([
+  z.string().min(1).max(1_024),
+  z.string().min(1).max(1_024).nullable(),
+  z.string().min(1).max(1_024),
+]);
 export function worktreeReviewScopeKey(scope: WorktreeReviewScope): string {
   return JSON.stringify([scope.userId, scope.organizationId, scope.workspaceScope]);
 }
+export function parseWorktreeReviewScopeKey(key: string): WorktreeReviewScope | null {
+  try {
+    const parsed = worktreeReviewScopeKeySchema.safeParse(JSON.parse(key));
+    if (!parsed.success) return null;
+    const [userId, organizationId, workspaceScope] = parsed.data;
+    return { userId, organizationId: organizationId ?? undefined, workspaceScope };
+  } catch {
+    return null;
+  }
+}
 
 export function createWorktreeReviewDraft(scope: WorktreeReviewScope): WorktreeReviewDraft {
-  return {
-    scope,
-    comments: [],
-    editor: null,
-    overall: '',
-    destinationKiloSessionId: null,
-    allowOlderCapture: false,
-    delivery: { phase: 'idle' },
-  };
+  const { version: _version, ...content } = EMPTY_PERSISTED_WORKTREE_REVIEW_DRAFT;
+  return { ...content, comments: [], scope, delivery: { phase: 'idle' } };
 }
 
 export function hasPendingWorktreeReview(draft: WorktreeReviewDraft): boolean {
@@ -135,7 +144,7 @@ export function worktreeReviewSavedReadOptions<TQueryKey extends QueryKey>(
     structuralSharing: preserveNewerWorktreeChanges,
     queryFn: async (context: Parameters<QueryFunction<GetWorktreeChangesOutput, TQueryKey>>[0]) => {
       if (typeof queryFn !== 'function') throw new Error('The saved capture is unavailable.');
-      const result = await queryFn(context);
+      const result = validateWorktreeChangesOutput(await queryFn(context));
       if (requireCapture && !result.snapshot) throw new Error('The saved capture is unavailable.');
       return result;
     },
@@ -247,13 +256,9 @@ function sameWorktreeReviewDraft(left: WorktreeReviewDraft, right: WorktreeRevie
     left.scope.userId === right.scope.userId &&
     left.scope.organizationId === right.scope.organizationId &&
     left.scope.workspaceScope === right.scope.workspaceScope &&
-    left.overall === right.overall &&
-    left.destinationKiloSessionId === right.destinationKiloSessionId &&
-    left.allowOlderCapture === right.allowOlderCapture &&
     left.error === right.error &&
     sameReviewDelivery(left.delivery, right.delivery) &&
-    sameReviewEditor(left.editor, right.editor) &&
-    sameReviewComments(left.comments, right.comments)
+    samePersistedWorktreeReviewDraft(left, right)
   );
 }
 
@@ -261,49 +266,34 @@ function samePersistedWorktreeReviewDraft(
   left: WorktreeReviewDraft,
   right: WorktreeReviewDraft
 ): boolean {
-  return (
-    left.overall === right.overall &&
-    left.destinationKiloSessionId === right.destinationKiloSessionId &&
-    left.allowOlderCapture === right.allowOlderCapture &&
-    sameReviewEditor(left.editor, right.editor) &&
-    sameReviewComments(left.comments, right.comments)
-  );
+  const leftValues = left as unknown as Record<string, unknown>;
+  const rightValues = right as unknown as Record<string, unknown>;
+  return PERSISTED_WORKTREE_REVIEW_DRAFT_KEYS.every(key => {
+    if (key === 'comments') return sameReviewComments(left.comments, right.comments);
+    if (key === 'editor') return sameReviewEditor(left.editor, right.editor);
+    return leftValues[key] === rightValues[key];
+  });
 }
 
 function persistedDraft(draft: WorktreeReviewDraft): PersistedWorktreeReviewDraft {
-  return {
-    version: 1,
-    comments: [...draft.comments],
-    editor: draft.editor,
-    overall: draft.overall,
-    destinationKiloSessionId: draft.destinationKiloSessionId,
-    allowOlderCapture: draft.allowOlderCapture,
-  };
+  return projectPersistedWorktreeReviewDraft(draft);
 }
 
 function hasPersistedDraftContent(value: PersistedWorktreeReviewDraft): boolean {
-  return (
-    value.comments.length > 0 ||
-    value.editor !== null ||
-    value.overall.trim().length > 0 ||
-    value.destinationKiloSessionId !== null ||
-    value.allowOlderCapture
-  );
+  return PERSISTED_WORKTREE_REVIEW_DRAFT_KEYS.some(key => {
+    if (key === 'comments') return value.comments.length > 0;
+    if (key === 'editor') return value.editor !== null;
+    if (key === 'overall') return value.overall.trim().length > 0;
+    return value[key] !== EMPTY_PERSISTED_WORKTREE_REVIEW_DRAFT[key];
+  });
 }
 
 function draftFromPersisted(
   scope: WorktreeReviewScope,
   persisted: PersistedWorktreeReviewDraft
 ): WorktreeReviewDraft {
-  return {
-    scope,
-    comments: persisted.comments,
-    editor: persisted.editor,
-    overall: persisted.overall,
-    destinationKiloSessionId: persisted.destinationKiloSessionId,
-    allowOlderCapture: persisted.allowOlderCapture,
-    delivery: { phase: 'idle' },
-  };
+  const { version: _version, ...content } = persisted;
+  return { ...content, scope, delivery: { phase: 'idle' } };
 }
 
 function withTimeout<T>(
@@ -334,13 +324,6 @@ export function createWorktreeReviewStore(persistence?: WorktreeReviewPersistenc
   const hydration = new Map<string, WorktreeReviewHydrationStatus>();
   const hydrationGeneration = new Map<string, number>();
   const persistGeneration = new Map<string, number>();
-  const hydrationOverlays = new Map<string, WorktreeReviewHydrationOverlay>();
-  const getHydrationOverlay = (key: string) =>
-    hydrationOverlays.get(key) ?? {
-      destinationKiloSessionId: null,
-      overall: '',
-    };
-
   const notify = () => {
     listeners.forEach(listener => listener());
   };
@@ -553,6 +536,15 @@ export function createWorktreeReviewStore(persistence?: WorktreeReviewPersistenc
     touch();
   };
 
+  const resetDraft = (scope: WorktreeReviewScope) => {
+    const key = worktreeReviewScopeKey(scope);
+    invalidatePersistedDraft(key);
+    hydrationGeneration.set(key, (hydrationGeneration.get(key) ?? 0) + 1);
+    hydration.set(key, 'ready');
+    write(createWorktreeReviewDraft(scope), 'none');
+    return key;
+  };
+
   const hydrate = async (scope: WorktreeReviewScope, key: string, generation: number) => {
     if (!persistence) return;
     let restored: PersistedWorktreeReviewDraft | null;
@@ -565,17 +557,15 @@ export function createWorktreeReviewStore(persistence?: WorktreeReviewPersistenc
     if (hydrationGeneration.get(key) !== generation) return;
     const current = drafts.get(key);
     const base = restored ? draftFromPersisted(scope, restored) : createWorktreeReviewDraft(scope);
-    const overlay = hydrationOverlays.get(key);
     const merged = {
       ...base,
-      destinationKiloSessionId: overlay?.destinationKiloSessionId ?? base.destinationKiloSessionId,
-      overall: overlay?.overall.trim() ? overlay.overall : base.overall,
+      destinationKiloSessionId: current?.destinationKiloSessionId ?? base.destinationKiloSessionId,
+      overall: current?.overall.trim() ? current.overall : base.overall,
       allowOlderCapture: current?.allowOlderCapture || base.allowOlderCapture,
       delivery: { phase: 'idle' as const },
       error: undefined,
     };
     hydration.set(key, 'ready');
-    hydrationOverlays.delete(key);
     write(merged, 'immediate', { force: true });
   };
 
@@ -642,25 +632,12 @@ export function createWorktreeReviewStore(persistence?: WorktreeReviewPersistenc
       return Promise.all(waits).then(() => undefined);
     },
     setDestination(scope: WorktreeReviewScope, destinationKiloSessionId: string | null) {
-      if (persistence) {
-        const key = worktreeReviewScopeKey(scope);
-        const overlay = getHydrationOverlay(key);
-        hydrationOverlays.set(key, {
-          ...overlay,
-          destinationKiloSessionId,
-        });
-      }
       edit(scope, draft => ({ ...draft, destinationKiloSessionId, error: undefined }));
     },
     setAllowOlderCapture(scope: WorktreeReviewScope, allowOlderCapture: boolean) {
       edit(scope, draft => ({ ...draft, allowOlderCapture, error: undefined }));
     },
     setOverall(scope: WorktreeReviewScope, overall: string) {
-      if (persistence) {
-        const key = worktreeReviewScopeKey(scope);
-        const overlay = getHydrationOverlay(key);
-        hydrationOverlays.set(key, { ...overlay, overall });
-      }
       edit(scope, draft => ({ ...draft, overall, error: undefined }), 'debounced');
     },
     setEditor(scope: WorktreeReviewScope, editor: WorktreeReviewEditor | null) {
@@ -735,9 +712,7 @@ export function createWorktreeReviewStore(persistence?: WorktreeReviewPersistenc
     },
     discardDraft(scope: WorktreeReviewScope) {
       if (getDraft(scope).delivery.phase !== 'idle') return false;
-      const key = worktreeReviewScopeKey(scope);
-      invalidatePersistedDraft(key);
-      write(createWorktreeReviewDraft(scope), 'none');
+      const key = resetDraft(scope);
       requestImmediateClear(key);
       return true;
     },
@@ -825,12 +800,7 @@ export function createWorktreeReviewStore(persistence?: WorktreeReviewPersistenc
         };
       }
       if (outcome.status === 'accepted') {
-        const key = worktreeReviewScopeKey(scope);
-        invalidatePersistedDraft(key);
-        hydrationGeneration.set(key, (hydrationGeneration.get(key) ?? 0) + 1);
-        hydration.set(key, 'ready');
-        hydrationOverlays.delete(key);
-        write(createWorktreeReviewDraft(scope), 'none');
+        const key = resetDraft(scope);
         if (persistence) {
           requestImmediatePersist(key);
           const active = persistLoops.get(key);

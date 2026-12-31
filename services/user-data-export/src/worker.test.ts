@@ -384,6 +384,7 @@ describe('replica database cleanup', () => {
 
 describe('generation failure handling', () => {
   it('marks terminal deadlines failed without releasing them for retry', async () => {
+    const consoleError = vi.spyOn(console, 'error').mockImplementation(() => {});
     const markFailed = vi.fn();
     const releaseForRetry = vi.fn();
 
@@ -412,9 +413,18 @@ describe('generation failure handling', () => {
       redactedMessage: 'The export was too large to complete within the processing limit.',
     });
     expect(releaseForRetry).not.toHaveBeenCalled();
+    expect(consoleError).toHaveBeenCalledOnce();
+    expect(parsedLog(consoleError)).toMatchObject({
+      event: 'export_generation_failed',
+      terminal: true,
+      failureCode: 'export_deadline_exceeded',
+      errorName: 'TerminalExportError',
+    });
+    expect(parsedLog(consoleError)).not.toHaveProperty('message');
   });
 
   it('keeps transient failures on the retry path', async () => {
+    const consoleError = vi.spyOn(console, 'error').mockImplementation(() => {});
     const markFailed = vi.fn();
     const releaseForRetry = vi.fn();
 
@@ -437,6 +447,13 @@ describe('generation failure handling', () => {
       2,
       'lease-token'
     );
+    expect(consoleError).toHaveBeenCalledOnce();
+    expect(parsedLog(consoleError)).toMatchObject({
+      event: 'export_generation_failed',
+      terminal: false,
+      errorName: 'Error',
+    });
+    expect(parsedLog(consoleError)).not.toHaveProperty('failureCode');
   });
 });
 
@@ -1565,7 +1582,21 @@ describe('api request log export telemetry', () => {
             response: canaryMarkers[1],
             response_truncated: false,
             error: { message: canaryMarkers[2], details: canaryMarkers[4] },
-            enkrypt: [{ text: canaryMarkers[3] }],
+            enkrypt: [
+              {
+                guardrail: 'input',
+                scan: 'blocking',
+                part: 'conversation',
+                request: {
+                  text: canaryMarkers[3],
+                  detectors: {},
+                  user_metadata: { organization_id: 'org-1' },
+                },
+                response: 'allowed',
+                status_code: 200,
+                error: null,
+              },
+            ],
           }),
       };
     });
@@ -2123,6 +2154,135 @@ describe('v2 session transcript export', () => {
     );
     expect(cancelled).toBe(true);
   });
+  it.each<{
+    name: string;
+    response: () => Promise<Response>;
+    options: { sessionIngest?: boolean; sts?: boolean };
+    expected: { errorCode: string; reason: string; statusCode?: number };
+  }>([
+    {
+      name: 'non-200 response with canary body',
+      response: async () =>
+        new Response('CANARY_FAILURE_BODY_PII', {
+          status: 503,
+          statusText: 'CANARY_FAILURE_TEXT_PII',
+        }),
+      options: {},
+      expected: {
+        errorCode: 'TRANSCRIPT_HTTP_ERROR',
+        reason: 'http_status',
+        statusCode: 503,
+      },
+    },
+    {
+      name: 'unexpected 404 payload',
+      response: async () =>
+        Response.json({ error: 'CANARY_UNEXPECTED_404_TELEMETRY_PII' }, { status: 404 }),
+      options: {},
+      expected: {
+        errorCode: 'TRANSCRIPT_UNEXPECTED_404',
+        reason: 'unexpected_not_found',
+        statusCode: 404,
+      },
+    },
+    {
+      name: 'missing transcript service binding',
+      response: async () => Response.json({}),
+      options: { sessionIngest: false },
+      expected: {
+        errorCode: 'TRANSCRIPT_BINDING_MISSING',
+        reason: 'binding_unavailable',
+      },
+    },
+    {
+      name: 'unavailable STS credential',
+      response: async () => Response.json({}),
+      options: { sts: false },
+      expected: {
+        errorCode: 'TRANSCRIPT_CREDENTIAL_UNAVAIL',
+        reason: 'sts_binding_missing',
+      },
+    },
+    {
+      name: 'thrown fetch timeout',
+      response: async () => {
+        throw new DOMException('CANARY_TIMEOUT_DETAIL_PII', 'TimeoutError');
+      },
+      options: {},
+      expected: {
+        errorCode: 'TRANSCRIPT_TIMEOUT',
+        reason: 'timeout',
+      },
+    },
+    {
+      name: 'thrown fetch connection failure',
+      response: async () => {
+        throw new TypeError('fetch failed: CANARY_CONNECTION_DETAIL_PII');
+      },
+      options: {},
+      expected: {
+        errorCode: 'TRANSCRIPT_FETCH_FAILED',
+        reason: 'connection',
+      },
+    },
+  ])(
+    'emits bounded source-failure telemetry for $name',
+    async ({ response, options, expected }) => {
+      const canaries = [
+        'CANARY_FAILURE_BODY_PII',
+        'CANARY_FAILURE_TEXT_PII',
+        'CANARY_UNEXPECTED_404_TELEMETRY_PII',
+        'CANARY_TIMEOUT_DETAIL_PII',
+        'CANARY_CONNECTION_DETAIL_PII',
+      ];
+      const { env } = transcriptEnvironment(response, options);
+      const warnings: string[] = [];
+      vi.spyOn(console, 'warn').mockImplementation((...args: unknown[]) => {
+        warnings.push(args.map(String).join(' '));
+      });
+      const spanAttributes = new Map<string, string>();
+      vi.spyOn(tracing, 'enterSpan').mockImplementation(((
+        name: string,
+        callback: (span: unknown) => unknown
+      ) =>
+        callback({
+          isTraced: true,
+          setAttribute: (key: string, value: unknown) => {
+            spanAttributes.set(`${name}:${key}`, String(value));
+          },
+        })) as unknown as typeof tracing.enterSpan);
+
+      const { result } = await streamAdapter(transcriptAdapter(env), (source, cause) => {
+        logExportEvent('warn', 'export_source_failed', {
+          exportId: 'export-failure-telemetry',
+          source,
+          ...safeError(cause),
+        });
+      });
+
+      expect(result.failedSources).toEqual(['cli_sessions_v2']);
+      expect(warnings).toHaveLength(1);
+      expect(JSON.parse(warnings[0]!)).toEqual({
+        event: 'export_source_failed',
+        service: 'user-data-export',
+        exportId: 'export-failure-telemetry',
+        source: 'cli_sessions_v2',
+        errorName: 'SessionTranscriptFetchError',
+        ...expected,
+      });
+      expect(spanAttributes.get('export_source_page:export.page.failed')).toBe('true');
+      expect(spanAttributes.get('export_source_page:errorName')).toBe(
+        'SessionTranscriptFetchError'
+      );
+      expect(spanAttributes.get('export_source_page:errorCode')).toBe(expected.errorCode);
+      expect(spanAttributes.get('export_source_page:reason')).toBe(expected.reason);
+      expect(spanAttributes.get('export_source_page:statusCode')).toBe(
+        expected.statusCode === undefined ? undefined : String(expected.statusCode)
+      );
+      const telemetry = [...warnings, ...spanAttributes.values()].join('\n');
+      for (const canary of canaries) expect(telemetry).not.toContain(canary);
+    }
+  );
 
   it('passes a timeout signal to the transcript request', async () => {
     const { env, requests } = transcriptEnvironment(async () => Response.json({ ok: true }));
@@ -2163,10 +2323,58 @@ describe('v2 session transcript export', () => {
     });
     const { env } = transcriptEnvironment(async () => new Response(body, { status: 200 }));
 
-    await expect(transcriptAdapter(env).readPage?.(readInput)).rejects.toThrow(
-      'session transcript request timed out'
-    );
+    await expect(transcriptAdapter(env).readPage?.(readInput)).rejects.toMatchObject({
+      code: 'TRANSCRIPT_ABORTED',
+      reason: 'aborted',
+    });
     expect(timeout).toHaveBeenCalled();
+  });
+
+  it('classifies a transcript body timeout as TRANSCRIPT_TIMEOUT in logs and spans', async () => {
+    const controller = new AbortController();
+    vi.spyOn(AbortSignal, 'timeout').mockReturnValue(controller.signal);
+    const body = new ReadableStream<Uint8Array>({
+      pull(readController) {
+        controller.abort(new DOMException('timed out', 'TimeoutError'));
+        readController.enqueue(new TextEncoder().encode('CANARY_ABORTED_TRANSCRIPT_PII'));
+      },
+    });
+    const { env } = transcriptEnvironment(async () => new Response(body, { status: 200 }));
+    const warnings: string[] = [];
+    vi.spyOn(console, 'warn').mockImplementation((...args: unknown[]) => {
+      warnings.push(args.map(String).join(' '));
+    });
+    const spanAttributes = new Map<string, string>();
+    vi.spyOn(tracing, 'enterSpan').mockImplementation(((
+      name: string,
+      callback: (span: unknown) => unknown
+    ) =>
+      callback({
+        isTraced: true,
+        setAttribute: (key: string, value: unknown) => {
+          spanAttributes.set(`${name}:${key}`, String(value));
+        },
+      })) as unknown as typeof tracing.enterSpan);
+
+    const { result } = await streamAdapter(transcriptAdapter(env), (source, cause) => {
+      logExportEvent('warn', 'export_source_failed', {
+        exportId: 'export-transcript-body-timeout',
+        source,
+        ...safeError(cause),
+      });
+    });
+
+    expect(result.failedSources).toEqual(['cli_sessions_v2']);
+    expect(JSON.parse(warnings[0]!)).toMatchObject({
+      event: 'export_source_failed',
+      errorCode: 'TRANSCRIPT_TIMEOUT',
+      reason: 'timeout',
+    });
+    expect(spanAttributes.get('export_source_page:errorCode')).toBe('TRANSCRIPT_TIMEOUT');
+    expect(spanAttributes.get('export_source_page:reason')).toBe('timeout');
+    expect([...warnings, ...spanAttributes.values()].join('\n')).not.toContain(
+      'CANARY_ABORTED_TRANSCRIPT_PII'
+    );
   });
 
   it('fails the cli_sessions_v2 source when the session-ingest binding is absent', async () => {

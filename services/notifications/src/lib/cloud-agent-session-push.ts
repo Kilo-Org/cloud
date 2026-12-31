@@ -20,6 +20,10 @@ import {
 } from '@kilocode/notifications';
 import { pushFallbackCopy } from '@kilocode/notifications/i18n';
 
+import { toDiagnosticError } from './diagnostic-error';
+
+const PREFERENCE_LOOKUP_FAILED_EVENT = 'cloud_agent_session_push_preference_lookup_failed';
+
 type CloudAgentNotificationSession = {
   title: string | null;
   organizationId: string | null;
@@ -157,15 +161,27 @@ async function dispatchSessionPush(
   deps: DispatchCloudAgentSessionPushDeps
 ): Promise<SendCloudAgentSessionNotificationResult> {
   // Preferences depend only on the user id, so start that read alongside the
-  // session lookup instead of paying for two sequential round trips. Attach a
-  // no-op rejection handler so an early return (missing session or
-  // organization access) or a session failure never leaks an unhandled
-  // rejection; awaiting `preferencesPromise` below still observes the error.
-  const preferencesPromise = (async () => {
-    const row = await deps.readPreferences(userId);
-    return row ?? DEFAULT_USER_NOTIFICATION_PREFERENCES;
+  // session lookup instead of paying for two sequential round trips. The read
+  // promise never rejects: a rejection is observed here exactly once, logged
+  // with bounded diagnostics, and carried as a failure flag so early returns
+  // and a failed session lookup cannot leak an unhandled rejection.
+  const preferencesPromise = (async (): Promise<
+    { ok: true; prefs: UserNotificationPreferences } | { ok: false }
+  > => {
+    try {
+      const row = await deps.readPreferences(userId);
+      return { ok: true, prefs: row ?? DEFAULT_USER_NOTIFICATION_PREFERENCES };
+    } catch (error) {
+      const diagnostic = toDiagnosticError('preference_lookup', error);
+      console.warn(PREFERENCE_LOOKUP_FAILED_EVENT, {
+        event: PREFERENCE_LOOKUP_FAILED_EVENT,
+        stage: diagnostic.stage,
+        errorClass: diagnostic.errorClass,
+        error: diagnostic.message,
+      });
+      return { ok: false };
+    }
   })();
-  void preferencesPromise.catch(() => {});
 
   const session = await deps.getSession(userId, cliSessionId);
 
@@ -183,13 +199,11 @@ async function dispatchSessionPush(
   // Per-category preference gate. Fail-closed: a read throw is treated
   // as a transport-level failure and surfaced as `dispatch_failed` (the
   // existing failure reason on this RPC).
-  let prefs: UserNotificationPreferences;
-  try {
-    prefs = await preferencesPromise;
-  } catch {
+  const preferences = await preferencesPromise;
+  if (!preferences.ok) {
     return { dispatched: false, reason: 'dispatch_failed' };
   }
-  if (!isPushDataPreferenceEnabled(prefs, preferenceData)) {
+  if (!isPushDataPreferenceEnabled(preferences.prefs, preferenceData)) {
     return { dispatched: false, reason: 'suppressed_preference' };
   }
 

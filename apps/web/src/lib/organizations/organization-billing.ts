@@ -7,13 +7,18 @@ import {
   getOrganizationById,
   getOrganizationMembers,
 } from '@kilocode/web-shared/lib/organizations/organizations';
-import { createStripeCustomer, getStripeClient } from '@kilocode/web-shared/lib/stripe-client';
+import {
+  createStripeCustomer,
+  deleteStripeCustomer,
+  getStripeClient,
+} from '@kilocode/web-shared/lib/stripe-client';
 import {
   findOrganizationPayerFamily,
   type OrganizationPayerFamily,
 } from '@kilocode/worker-utils/account-access';
 import { and, eq, isNull, sql } from 'drizzle-orm';
 import type Stripe from 'stripe';
+import { createHash } from 'node:crypto';
 import { resolveStripeReceiptUrl, type StripeConfig } from '@kilocode/web-shared/lib/credits';
 import { toMicrodollars } from '@kilocode/web-shared/lib/microdollars';
 import { logExceptInTest } from '@kilocode/web-shared/lib/utils.server';
@@ -81,10 +86,13 @@ export async function syncOrganizationStripeRootMetadata(
 
 export async function getOrCreateStripeCustomerIdForOrganization(
   organizationId: Organization['id'],
-  mockCreateStripeCustomer?: (params: {
-    name: string;
-    metadata: { organizationId: string; rootOrganizationId?: string };
-  }) => Promise<Stripe.Customer>,
+  mockCreateStripeCustomer?: (
+    params: {
+      name: string;
+      metadata: { organizationId: string; rootOrganizationId?: string };
+    },
+    requestOptions?: Stripe.RequestOptions
+  ) => Promise<Stripe.Customer>,
   options?: {
     organization?: Organization | undefined;
     payerFamily?: OrganizationPayerFamily | null | undefined;
@@ -106,46 +114,79 @@ export async function getOrCreateStripeCustomerIdForOrganization(
     options?.payerFamily
   );
 
-  // Serialize customer creation per organization using an advisory lock
-  // to prevent concurrent requests from creating duplicate Stripe customers.
-  return await db.transaction(async tx => {
-    await tx.execute(sql`SELECT pg_advisory_xact_lock(hashtext(${organizationId}))`);
+  // Keep the external Stripe call outside any database transaction or advisory
+  // lock so network latency cannot hold a pooled connection or lock. Stripe
+  // deduplicates concurrent calls and retries with a deterministic idempotency
+  // key scoped to the organization's current customer parameters.
+  const idempotencyFingerprint = JSON.stringify({
+    organizationId,
+    name: org.name,
+    rootOrganizationId: trustMetadata.rootOrganizationId,
+  });
+  const requestOptions: Stripe.RequestOptions = {
+    idempotencyKey: `org-stripe-customer:${organizationId}:${createHash('sha256')
+      .update(idempotencyFingerprint)
+      .digest('hex')
+      .slice(0, 16)}`,
+  };
 
-    // Re-check after acquiring lock — another process may have set it
-    const [freshOrg] = await tx
+  const stripeCustomerFn = mockCreateStripeCustomer || createStripeCustomer;
+  const customer = await stripeCustomerFn(
+    {
+      name: org.name,
+      metadata: { organizationId, ...trustMetadata },
+    },
+    requestOptions
+  );
+
+  try {
+    const [claimed] = await db
+      .update(organizations)
+      .set({ stripe_customer_id: customer.id })
+      .where(and(eq(organizations.id, organizationId), isNull(organizations.stripe_customer_id)))
+      .returning({ stripe_customer_id: organizations.stripe_customer_id });
+
+    if (claimed?.stripe_customer_id) {
+      return claimed.stripe_customer_id;
+    }
+
+    // Another writer won the race; return its committed customer ID. Clean up
+    // our losing Stripe customer when it differs from the winner.
+    const [winner] = await db
       .select({ stripe_customer_id: organizations.stripe_customer_id })
       .from(organizations)
       .where(eq(organizations.id, organizationId));
 
-    if (freshOrg?.stripe_customer_id != null) {
-      return freshOrg.stripe_customer_id;
-    }
-
-    const stripeCustomerFn = mockCreateStripeCustomer || createStripeCustomer;
-    const customer = await stripeCustomerFn({
-      name: org.name,
-      metadata: { organizationId, ...trustMetadata },
-    });
-
-    try {
-      const rows = await tx
-        .update(organizations)
-        .set({ stripe_customer_id: customer.id })
-        .where(and(eq(organizations.id, organizationId), isNull(organizations.stripe_customer_id)))
-        .returning();
-
-      if (!rows.length || !rows[0].stripe_customer_id) {
-        // Another process won despite the advisory lock (should be unreachable).
-        throw new Error('Failed to create Stripe customer for organization');
+    if (winner?.stripe_customer_id != null) {
+      if (winner.stripe_customer_id !== customer.id) {
+        if (mockCreateStripeCustomer) {
+          logExceptInTest(
+            `Orphaned Stripe customer ${customer.id} lost stripe_customer_id claim for org ${organizationId} to ${winner.stripe_customer_id}`
+          );
+        } else {
+          try {
+            await deleteStripeCustomer(customer.id);
+          } catch (error) {
+            logExceptInTest(
+              `Failed to delete orphaned Stripe customer ${customer.id} for org ${organizationId}`
+            );
+            captureException(error, {
+              tags: { source: 'organization_stripe_customer_cleanup' },
+              extra: { organizationId, stripeCustomerId: customer.id },
+            });
+          }
+        }
       }
-      return rows[0].stripe_customer_id;
-    } catch (error) {
-      logExceptInTest(
-        `Orphaned Stripe customer ${customer.id} created for org ${organizationId} — manual cleanup required`
-      );
-      throw error;
+      return winner.stripe_customer_id;
     }
-  });
+
+    throw new Error('Failed to create Stripe customer for organization');
+  } catch (error) {
+    logExceptInTest(
+      `Orphaned Stripe customer ${customer.id} created for org ${organizationId} — manual cleanup required`
+    );
+    throw error;
+  }
 }
 
 type Config = StripeConfig;

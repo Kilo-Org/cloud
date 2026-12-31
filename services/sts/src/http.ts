@@ -32,6 +32,7 @@ import {
   type MintResult,
 } from '@kilocode/sts-contracts';
 import { readBoundedBody } from '@kilocode/worker-utils';
+import { extractStrictBearerToken } from '@kilocode/worker-utils/extract-bearer-token';
 import { z } from 'zod';
 import { recordDenial } from './audit/denials';
 import { serveBundle } from './broker';
@@ -165,15 +166,6 @@ function identityVerifier(config: StsConfig, policies: PolicyIndex): IdentityVer
   });
   verifierCache = { key, policies, instance };
   return instance;
-}
-
-/** RFC 6750 section 2.1: `Bearer` (case-insensitive, RFC 9110 §11.1), 1*SP, and a b64token. */
-const BEARER_HEADER = /^Bearer +([A-Za-z0-9\-._~+/]+=*)$/i;
-
-function bearerToken(request: Request): string {
-  const authorization = request.headers.get('authorization');
-  if (authorization === null) return '';
-  return BEARER_HEADER.exec(authorization)?.[1] ?? '';
 }
 
 /** Maps a mint result to its HTTP response; exported for the response-shape tests. */
@@ -878,8 +870,8 @@ async function oidcRoute<Body, Result>(
 ): Promise<Response> {
   const waitUntil = (promise: Promise<unknown>) => ctx.waitUntil(promise);
   const { respond } = route;
-  const token = bearerToken(request);
-  if (token.length === 0) {
+  const token = extractStrictBearerToken(request.headers.get('authorization'));
+  if (token === null) {
     // A CI job with no token would otherwise get a 401 with no trace of it anywhere.
     console.warn(`sts: ${route.route} request refused: no bearer token`, {
       stage: 'authorization',

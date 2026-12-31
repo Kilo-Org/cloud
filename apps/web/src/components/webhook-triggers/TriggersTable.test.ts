@@ -3,6 +3,7 @@ import { createRequire } from 'node:module';
 import React, { act, createElement } from 'react';
 import { createRoot, type Root } from 'react-dom/client';
 import type { TriggersTable as TriggersTableComponent, TriggerItem } from './TriggersTable';
+import { describeCron } from './describe-cron';
 
 jest.mock('next/link', () => ({
   __esModule: true,
@@ -74,10 +75,14 @@ function installDom() {
 const scheduledTrigger: TriggerItem = {
   id: 'trigger-db-id',
   triggerId: 'saved-trigger-id',
+  targetType: 'cloud_agent',
   activationMode: 'scheduled',
+  cronExpression: '0 9 * * *',
+  cronTimezone: 'UTC',
   githubRepo: 'kilo/cloud',
   isActive: true,
   createdAt: '2026-01-01T00:00:00.000Z',
+  canRun: true,
 };
 
 let TriggersTable!: typeof TriggersTableComponent;
@@ -178,5 +183,60 @@ describe('TriggersTable invocation', () => {
   it('does not add an action when no invoke callback is supplied', () => {
     const container = render();
     expect(container.querySelector('button')).toBeNull();
+  });
+
+  it.each([
+    ['false', false],
+    ['null', null],
+    ['undefined', undefined],
+  ] as const)('disables invocation when canRun is %s', (_label, canRun) => {
+    const container = render({
+      onInvoke: jest.fn(),
+      triggers: [{ ...scheduledTrigger, canRun }],
+    });
+    const button = container.querySelector('button');
+    expect(button?.disabled).toBe(true);
+    expect(button?.getAttribute('aria-label')).toBe(
+      'You do not have permission to invoke saved-trigger-id'
+    );
+  });
+
+  it('reports missing permission rather than resuming when an inactive trigger cannot be run', () => {
+    const container = render({
+      onInvoke: jest.fn(),
+      triggers: [{ ...scheduledTrigger, isActive: false, canRun: false }],
+    });
+    const button = container.querySelector('button');
+    expect(button?.disabled).toBe(true);
+    expect(button?.getAttribute('title')).toBe(
+      'You do not have permission to invoke saved-trigger-id'
+    );
+    expect(button?.getAttribute('aria-label')).toBe(
+      'You do not have permission to invoke saved-trigger-id'
+    );
+  });
+
+  it('renders scheduled metadata without Copy URL and shows the cron description', () => {
+    const container = render({
+      showCopy: true,
+      triggers: [scheduledTrigger],
+    });
+    expect(container.querySelector('button[title="Copy Webhook URL"]')).toBeNull();
+    expect(container.textContent).toContain(describeCron('0 9 * * *'));
+  });
+
+  it('renders a webhook trigger with Copy URL', () => {
+    const container = render({
+      showCopy: true,
+      triggers: [
+        {
+          ...scheduledTrigger,
+          activationMode: 'webhook',
+          cronExpression: null,
+          cronTimezone: null,
+        },
+      ],
+    });
+    expect(container.querySelector('button[title="Copy Webhook URL"]')).not.toBeNull();
   });
 });

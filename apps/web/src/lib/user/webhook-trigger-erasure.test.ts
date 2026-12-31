@@ -468,6 +468,77 @@ describe('dispatchQueuedWebhookTriggerErasures', () => {
     );
   });
 
+  test('detaches the erased creator from organization triggers when batch identity lookup is unsupported', async () => {
+    const detachData: WebhookTriggerErasureOutboxPayload = {
+      userId: 'synthetic-user-1',
+      personalTriggerIds: [],
+      organizationTriggers: [],
+      organizationCreatorDetach: {
+        organizationIds: ['synthetic-organization-1'],
+        createdBefore: '2026-01-01T00:00:00.000Z',
+      },
+    };
+    claim.mockResolvedValueOnce([makeRow(1, detachData)]);
+    mockSelectSequence(
+      [
+        { id: 'row-creator', triggerId: 'creator-trigger' },
+        { id: 'row-other-user', triggerId: 'other-user-trigger' },
+        { id: 'row-missing-trigger', triggerId: 'missing-trigger' },
+        { id: 'row-recreated', triggerId: 'recreated-trigger' },
+      ],
+      [{ id: 'row-creator' }],
+      []
+    );
+    getExecutionUserIds.mockResolvedValueOnce({ supported: false });
+    getWorker.mockImplementation(async (_userId, _organizationId, triggerId) => {
+      if (triggerId === 'creator-trigger' || triggerId === 'recreated-trigger') {
+        return {
+          found: true,
+          config: {
+            executionUserId: 'synthetic-user-1',
+          } as WebhookAgentClientModule.TriggerConfigResponse,
+        };
+      }
+      if (triggerId === 'other-user-trigger') {
+        return {
+          found: true,
+          config: {
+            executionUserId: 'another-user',
+          } as WebhookAgentClientModule.TriggerConfigResponse,
+        };
+      }
+      return { found: false };
+    });
+
+    await expect(dispatchQueuedWebhookTriggerErasures({ limit: 1 })).resolves.toMatchObject({
+      delivered: 1,
+    });
+
+    expect(getExecutionUserIds).toHaveBeenCalledWith(
+      'synthetic-organization-1',
+      ['creator-trigger', 'other-user-trigger', 'missing-trigger', 'recreated-trigger'],
+      { budgetMs: expect.any(Number) }
+    );
+    for (const triggerId of [
+      'creator-trigger',
+      'other-user-trigger',
+      'missing-trigger',
+      'recreated-trigger',
+    ]) {
+      expect(getWorker).toHaveBeenCalledWith(undefined, 'synthetic-organization-1', triggerId, {
+        budgetMs: expect.any(Number),
+      });
+    }
+    expect(updateWorker).toHaveBeenCalledTimes(1);
+    expect(updateWorker).toHaveBeenCalledWith(
+      undefined,
+      'synthetic-organization-1',
+      'creator-trigger',
+      { clearExecutionUserId: 'synthetic-user-1' },
+      { budgetMs: expect.any(Number) }
+    );
+  });
+
   test('skips organization triggers that execute as another user or have no execution identity', async () => {
     const detachData: WebhookTriggerErasureOutboxPayload = {
       userId: 'synthetic-user-1',
@@ -564,6 +635,52 @@ describe('dispatchQueuedWebhookTriggerErasures', () => {
       { clearExecutionUserId: 'synthetic-user-1' },
       { budgetMs: expect.any(Number) }
     );
+  });
+
+  test('retries creator cleanup without clearing triggers when a per-trigger read returns an error', async () => {
+    const detachData: WebhookTriggerErasureOutboxPayload = {
+      userId: 'synthetic-user-1',
+      personalTriggerIds: [],
+      organizationTriggers: [],
+      organizationCreatorDetach: {
+        organizationIds: ['synthetic-organization-1'],
+        createdBefore: '2026-01-01T00:00:00.000Z',
+      },
+    };
+    claim.mockResolvedValueOnce([makeRow(1, detachData)]);
+    mockSelectSequence([
+      { id: 'row-creator', triggerId: 'creator-trigger' },
+      { id: 'row-unreadable', triggerId: 'unreadable-trigger' },
+    ]);
+    getExecutionUserIds.mockResolvedValueOnce({ supported: false });
+    getWorker.mockImplementation(async (_userId, _organizationId, triggerId) => {
+      if (triggerId === 'creator-trigger') {
+        return {
+          found: true,
+          config: {
+            executionUserId: 'synthetic-user-1',
+          } as WebhookAgentClientModule.TriggerConfigResponse,
+        };
+      }
+      return { found: 'error', error: 'worker unavailable', status: 503 };
+    });
+    const warn = jest.spyOn(console, 'warn').mockImplementation(() => {});
+    try {
+      await expect(dispatchQueuedWebhookTriggerErasures({ limit: 1 })).resolves.toMatchObject({
+        delivered: 0,
+        retried: 1,
+      });
+    } finally {
+      warn.mockRestore();
+    }
+
+    expect(updateWorker).not.toHaveBeenCalled();
+    expect(deleteMarker).not.toHaveBeenCalled();
+    expect(markRetry).toHaveBeenCalledWith(expect.anything(), {
+      id: makeRow(1).id,
+      claimedAt: makeRow(1).claimed_at!,
+      error: 'webhook_trigger_erasure_failed',
+    });
   });
 
   test('retries creator cleanup when a per-trigger fallback read fails', async () => {

@@ -31,15 +31,35 @@ function advancePublisherReportClock() {
   jest.spyOn(Date, 'now').mockImplementation(() => nativeDateNow() + offset);
 }
 
-jest.mock('@kilocode/web-shared/lib/drizzle', () => ({
-  isUSRegion: () => process.env.VERCEL_REGION === 'sfo1',
-  db: {
-    transaction: jest.fn(),
-    execute: jest.fn(),
-    select: jest.fn(() => ({ from: () => ({ where: () => ({ limit: async () => [] }) }) })),
-    query: { microdollar_usage: { findFirst: jest.fn() } },
-  },
-}));
+jest.mock('@kilocode/web-shared/lib/drizzle', () => {
+  const selectWhereResult = () => {
+    const p = Promise.resolve([] as unknown[]);
+    return Object.assign(p, { limit: async () => [] as unknown[] });
+  };
+  const selectFromResult = () => {
+    const p = Promise.resolve([] as unknown[]);
+    return Object.assign(p, { where: selectWhereResult });
+  };
+  return {
+    isUSRegion: () => process.env.VERCEL_REGION === 'sfo1',
+    db: {
+      transaction: jest.fn(),
+      execute: jest.fn(),
+      select: jest.fn(() => ({ from: selectFromResult })),
+      insert: jest.fn(() => ({
+        values: (rows: Record<string, unknown> | Array<Record<string, unknown>>) => {
+          const list = Array.isArray(rows) ? rows : [rows];
+          const returning = async () => list.map(row => ({ value: Object.values(row)[0] }));
+          return {
+            onConflictDoNothing: () => ({ returning }),
+            returning,
+          };
+        },
+      })),
+      query: { microdollar_usage: { findFirst: jest.fn() } },
+    },
+  };
+});
 jest.mock('@kilocode/web-shared/lib/config.server', () => ({
   USAGE_INGEST_URL: 'https://usage.example.test/usage',
   isConfirmedProductionRuntime: () => false,

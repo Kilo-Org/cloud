@@ -1,36 +1,22 @@
 import { z } from 'zod';
 
-import { SSH_FORWARD_DIRECTIONS } from '@/lib/persist/schema';
+import { SSH_FORWARD_DIRECTIONS, sshForwards } from '@/lib/persist/schema';
 
 import {
-  booleanColumn,
   portSchema,
   readRow,
   readRows,
   requireAccountId,
   type SshDatabase,
+  sshRowSchema,
+  sshSelectColumns,
   updateRow,
 } from './database';
-import { getHost } from './hosts';
 import { newId } from './id';
 
-const COLUMNS = `
-  id, host_id as hostId, direction, bind_host as bindHost, bind_port as bindPort,
-  destination_host as destinationHost, destination_port as destinationPort,
-  auto_start as autoStart, label
-`;
+const COLUMNS = sshSelectColumns(sshForwards);
 
-const forwardRowSchema = z.object({
-  id: z.string(),
-  hostId: z.string(),
-  direction: z.enum(SSH_FORWARD_DIRECTIONS),
-  bindHost: z.string(),
-  bindPort: z.number().int(),
-  destinationHost: z.string(),
-  destinationPort: z.number().int(),
-  autoStart: booleanColumn,
-  label: z.string().nullable(),
-});
+const forwardRowSchema = sshRowSchema(sshForwards);
 
 export type SshForward = z.infer<typeof forwardRowSchema>;
 
@@ -74,22 +60,13 @@ function assertBindAddressFree(
   id: string | null
 ): void {
   const accountId = requireAccountId(db);
-  const taken = readRow({
-    db,
-    source: `select ${COLUMNS} from ssh_forwards
+  const taken = db.getAllSync<{ id: string }>(
+    `select id from ssh_forwards
       where account_id = ? and host_id = ? and direction = ? and bind_host = ? and bind_port = ?
-        and id <> ?`,
-    params: [
-      accountId,
-      forward.hostId,
-      forward.direction,
-      forward.bindHost,
-      forward.bindPort,
-      id ?? '',
-    ],
-    schema: forwardRowSchema,
-  });
-  if (taken !== null) {
+        and id <> ? limit 1`,
+    [accountId, forward.hostId, forward.direction, forward.bindHost, forward.bindPort, id ?? '']
+  );
+  if (taken.length > 0) {
     throw new SshForwardConflictError(
       `ssh_forwards: ${forward.bindHost}:${forward.bindPort} is already forwarded`
     );
@@ -164,7 +141,12 @@ export function listForwardsForHost(db: SshDatabase, hostId: string): SshForward
 }
 
 function assertHostInAccount(db: SshDatabase, hostId: string): void {
-  if (getHost(db, hostId) === null) {
+  const accountId = requireAccountId(db);
+  const host = db.getAllSync<{ id: string }>(
+    'select id from ssh_hosts where id = ? and account_id = ? limit 1',
+    [hostId, accountId]
+  );
+  if (host.length === 0) {
     throw new Error(`ssh_forwards: host ${hostId} is not stored for this account`);
   }
 }
@@ -194,17 +176,31 @@ export function createForward(db: SshDatabase, input: SshForwardInput): SshForwa
       ]
     );
   });
-  const created = getForward(db, id);
-  if (!created) {
-    throw new Error(`ssh_forwards: row ${id} is missing after its own insert`);
-  }
-  return created;
+  return {
+    id,
+    hostId: forward.hostId,
+    direction: forward.direction,
+    bindHost: forward.bindHost,
+    bindPort: forward.bindPort,
+    destinationHost: forward.destinationHost,
+    destinationPort: forward.destinationPort,
+    autoStart: forward.autoStart,
+    label: forward.label,
+  };
 }
 
 export function updateForward(db: SshDatabase, id: string, input: SshForwardInput): SshForward {
+  const accountId = requireAccountId(db);
   const forward = forwardInputSchema.parse(input);
   assertHostInAccount(db, forward.hostId);
   assertBindAddressFree(db, forward, id);
+  const existing = db.getAllSync<{ id: string }>(
+    'select id from ssh_forwards where id = ? and account_id = ? limit 1',
+    [id, accountId]
+  );
+  if (existing.length === 0) {
+    throw new Error(`ssh_forwards: row ${id} is missing after its own update`);
+  }
   asForwardWrite(() => {
     updateRow({
       db,
@@ -222,11 +218,17 @@ export function updateForward(db: SshDatabase, id: string, input: SshForwardInpu
       },
     });
   });
-  const updated = getForward(db, id);
-  if (!updated) {
-    throw new Error(`ssh_forwards: row ${id} is missing after its own update`);
-  }
-  return updated;
+  return {
+    id,
+    hostId: forward.hostId,
+    direction: forward.direction,
+    bindHost: forward.bindHost,
+    bindPort: forward.bindPort,
+    destinationHost: forward.destinationHost,
+    destinationPort: forward.destinationPort,
+    autoStart: forward.autoStart,
+    label: forward.label,
+  };
 }
 
 export function deleteForward(db: SshDatabase, id: string): void {

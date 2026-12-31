@@ -49,7 +49,9 @@ const SURFACES = [
     dir: 'apps/web',
     evidence: [
       ['apps/web/src/lib/internal-api-auth.ts', 'primitive'],
-      ['apps/web/src/app/(app)/integrations/slack/reinstall/route.ts', 'helper-call'],
+      // The shared OAuth connect handler invoked by the provider connect routes, including
+      // the Slack reinstall route.
+      ['apps/web/src/lib/integrations/oauth/common.ts', 'helper-call'],
     ],
   },
   {
@@ -826,7 +828,12 @@ const EXCEPTIONS = {
       },
       {
         file: 'packages/sts-contracts/src/issuers.ts',
-        contains: 'export const LOCAL_STS_ISSUER = `http://${LOCAL_SERVICE_HOST}:8825`;',
+        contains: 'export const LOCAL_STS_PORT = 8825 + LOCAL_PORT_OFFSET;',
+      },
+      {
+        file: 'packages/sts-contracts/src/issuers.ts',
+        contains:
+          'export const LOCAL_STS_ISSUER = `http://${LOCAL_SERVICE_HOST}:${LOCAL_STS_PORT}`;',
       },
       {
         file: 'packages/sts-contracts/src/issuers.ts',

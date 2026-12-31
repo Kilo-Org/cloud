@@ -1,3 +1,4 @@
+// @jest-needs-db
 import { afterAll, afterEach, beforeAll, beforeEach, describe, expect, it } from '@jest/globals';
 import { eq } from 'drizzle-orm';
 import { NextRequest } from 'next/server';

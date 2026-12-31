@@ -109,8 +109,18 @@ function createSession(sessionName: string, env?: Record<string, string>): void 
   });
 }
 
-function setSessionEnvironment(sessionName: string, env: Record<string, string>): void {
+function setSessionEnvironment(sessionName: string, env: Record<string, string | undefined>): void {
   for (const [key, value] of Object.entries(env)) {
+    if (value === undefined) {
+      try {
+        execFileSync('tmux', ['set-environment', '-u', '-t', sessionName, key], {
+          stdio: 'ignore',
+        });
+      } catch {
+        // The variable may already be absent from the session.
+      }
+      continue;
+    }
     execFileSync('tmux', ['set-environment', '-t', sessionName, key, value], { stdio: 'ignore' });
   }
 }

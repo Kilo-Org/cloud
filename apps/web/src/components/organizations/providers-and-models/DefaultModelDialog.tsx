@@ -1,6 +1,6 @@
 'use client';
 
-import { useEffect, useMemo, useRef, useState } from 'react';
+import { useEffect, useLayoutEffect, useMemo, useRef, useState } from 'react';
 import Link from 'next/link';
 import { useFeatureFlagEnabled } from 'posthog-js/react';
 import { Settings2 } from 'lucide-react';
@@ -34,6 +34,8 @@ import {
 } from '@kilocode/web-shared/lib/ai-gateway/auto-model';
 import {
   hasActiveOrganizationModelPolicy,
+  isOrganizationAutoEligible,
+  isOrganizationAutoEnabled,
   isOrganizationAutoRouteEligible,
 } from '@kilocode/web-shared/lib/organizations/organization-auto-model-shared';
 import { ORGANIZATION_AUTO_MODEL_FLAG } from '@kilocode/app-shared/feature-flags';
@@ -175,13 +177,29 @@ export function DefaultModelDialog({
   const configureMutation = useConfigureOrganizationDefaultBehavior();
   const organizationAutoFeatureEnabled = useFeatureFlagEnabled(ORGANIZATION_AUTO_MODEL_FLAG);
   const isDevelopment = process.env.NODE_ENV === 'development';
+  const organizationAutoState = { plan: organizationPlan, settings: organizationSettings };
   const canConfigureOrganizationAuto =
-    organizationPlan === 'enterprise' && (isDevelopment || organizationAutoFeatureEnabled === true);
+    isOrganizationAutoEligible(organizationAutoState) &&
+    (isDevelopment || organizationAutoFeatureEnabled === true);
   const organizationDefaultModel = organizationSettings?.default_model;
-  const organizationAutoEnabled = organizationDefaultModel === ORG_AUTO_MODEL.id;
+  const organizationAutoEnabled = isOrganizationAutoEnabled(organizationAutoState);
   const showOrganizationAutoBehavior = canConfigureOrganizationAuto || organizationAutoEnabled;
   const organizationAutoFallbackModel = organizationSettings?.org_auto_model?.fallback_model;
   const hasActiveModelPolicy = hasActiveOrganizationModelPolicy(organizationSettings);
+  const openerRef = useRef<HTMLElement | null>(null);
+  const wasOpenRef = useRef(false);
+  useLayoutEffect(() => {
+    if (open && !wasOpenRef.current) {
+      const activeElement = typeof document !== 'undefined' ? document.activeElement : null;
+      openerRef.current =
+        typeof HTMLElement !== 'undefined' &&
+        activeElement instanceof HTMLElement &&
+        activeElement !== document.body
+          ? activeElement
+          : null;
+    }
+    wasOpenRef.current = open;
+  }, [open]);
   const [behavior, setBehavior] = useState<DefaultBehavior>(
     organizationAutoEnabled ? 'auto' : 'specific'
   );
@@ -267,7 +285,17 @@ export function DefaultModelDialog({
   return (
     <Dialog open={open} onOpenChange={onOpenChange}>
       <LockableContainer>
-        <DialogContent className="sm:max-w-md">
+        <DialogContent
+          className="sm:max-w-md"
+          onCloseAutoFocus={event => {
+            const opener = openerRef.current;
+            openerRef.current = null;
+            if (opener?.isConnected) {
+              event.preventDefault();
+              opener.focus();
+            }
+          }}
+        >
           <DialogHeader>
             <DialogTitle className="flex items-center gap-2">
               <Settings2 className="size-5" />

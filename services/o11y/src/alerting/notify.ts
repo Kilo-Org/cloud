@@ -463,7 +463,7 @@ export async function sendAlertNotification(
   });
 
   if (!response.ok) {
-    const text = await response.text();
-    throw new Error(`Slack webhook failed (${response.status}): ${text}`);
+    await response.body?.cancel().catch(() => undefined);
+    throw new Error(`Slack webhook failed (${response.status})`);
   }
 }

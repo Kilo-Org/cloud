@@ -71,6 +71,7 @@ describe('UTS issuer', () => {
     );
 
     expect(response.status).toBe(413);
+    expect(await response.json()).toEqual({ error: 'payload_too_large' });
     expect(mockGetUserFromAuth).not.toHaveBeenCalled();
     expect(mintFromRequestSession).not.toHaveBeenCalled();
   });
@@ -152,6 +153,20 @@ describe('UTS issuer', () => {
       })
     );
     expect(response.status).toBe(403);
+    expect(await response.json()).toEqual({ error: 'bearer_not_supported' });
+    expect(mockGetUserFromAuth).not.toHaveBeenCalled();
+    expect(mintFromRequestSession).not.toHaveBeenCalled();
+  });
+
+  it('refuses a cross-origin request before authenticating', async () => {
+    const response = await POST(
+      request(JSON.stringify({ scope: 'kilo-gateway:inference' }), {
+        origin: 'https://other.test',
+      })
+    );
+    expect(response.status).toBe(403);
+    expect(await response.json()).toEqual({ error: 'invalid_origin' });
+    expect(mockGetUserFromAuth).not.toHaveBeenCalled();
     expect(mintFromRequestSession).not.toHaveBeenCalled();
   });
 
@@ -223,6 +238,62 @@ describe('UTS issuer', () => {
     }
   );
 
+  it('prefers 401 uts_session_stale over 503 when an unavailable mint rejects the sid claim', async () => {
+    jest.mocked(mintFromRequestSession).mockResolvedValue({
+      kind: 'refused',
+      reason: 'unavailable',
+      rejectedClaim: 'sid',
+      error: 'resource_token_unavailable',
+    });
+    const response = await POST(request(JSON.stringify({ scope: 'kilo-gateway:inference' })));
+    expect(response.status).toBe(401);
+    expect(await response.json()).toEqual({ error: 'uts_session_stale' });
+    expect(response.headers.has('retry-after')).toBe(false);
+  });
+
+  it.each([
+    ['an oversized body', ' '.repeat(1024) + '{"scope":"kilo-gateway:inference"}'],
+    ['an invalid body', '{"scope":'],
+    ['an empty body', undefined],
+  ])('prefers invalid_origin over body validation for %s', async (_label, body) => {
+    const response = await POST(
+      new NextRequest('https://example.test/api/auth/resource-token', {
+        method: 'POST',
+        headers: { origin: 'https://other.test' },
+        ...(body === undefined ? {} : { body }),
+      })
+    );
+    expect(response.status).toBe(403);
+    expect(await response.json()).toEqual({ error: 'invalid_origin' });
+    expect(mockGetUserFromAuth).not.toHaveBeenCalled();
+    expect(mintFromRequestSession).not.toHaveBeenCalled();
+  });
+
+  it('prefers invalid_origin over body validation when the origin header is missing', async () => {
+    const response = await POST(
+      new NextRequest('https://example.test/api/auth/resource-token', {
+        method: 'POST',
+        body: '{"scope":',
+      })
+    );
+    expect(response.status).toBe(403);
+    expect(await response.json()).toEqual({ error: 'invalid_origin' });
+    expect(mockGetUserFromAuth).not.toHaveBeenCalled();
+    expect(mintFromRequestSession).not.toHaveBeenCalled();
+  });
+
+  it.each([
+    ['an oversized body', ' '.repeat(1024) + '{"scope":"kilo-gateway:inference"}'],
+    ['an invalid body', '{"scope":'],
+    ['an empty body', undefined],
+  ])('prefers bearer_not_supported over body validation for %s', async (_label, body) => {
+    const response = await POST(request(body, { authorization: 'Bearer personal' }));
+    expect(response.status).toBe(403);
+    expect(await response.json()).toEqual({ error: 'bearer_not_supported' });
+    expect(mockGetUserFromAuth).not.toHaveBeenCalled();
+    expect(mintFromRequestSession).not.toHaveBeenCalled();
+  });
+
   it('adds a default Retry-After to an unavailable mint', async () => {
     jest.mocked(mintFromRequestSession).mockResolvedValue({
       kind: 'refused',
@@ -233,6 +304,23 @@ describe('UTS issuer', () => {
     expect(response.status).toBe(503);
     expect(response.headers.get('retry-after')).toBe('5');
   });
+
+  it.each([
+    [15, '15'],
+    [null, '5'],
+  ])(
+    'propagates Retry-After for a retryable mint refusal (%s)',
+    async (retryAfterSeconds, expected) => {
+      jest.mocked(mintFromRequestSession).mockResolvedValue({
+        kind: 'retryable',
+        retryAfterSeconds,
+      });
+      const response = await POST(request(JSON.stringify({ scope: 'kilo-gateway:inference' })));
+      expect(response.status).toBe(503);
+      expect(response.headers.get('retry-after')).toBe(expected);
+      expect(await response.json()).toEqual({ error: 'resource_token_unavailable' });
+    }
+  );
 
   it('normalizes a stale session refusal to 401 uts_session_stale', async () => {
     jest.mocked(mintFromRequestSession).mockResolvedValue({ kind: 'invalid_session' });

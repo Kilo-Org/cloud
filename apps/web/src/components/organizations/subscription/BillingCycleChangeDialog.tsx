@@ -1,5 +1,6 @@
 'use client';
 
+import { useLayoutEffect, useRef } from 'react';
 import {
   Dialog,
   DialogContent,
@@ -48,6 +49,20 @@ export function BillingCycleChangeDialog({
   plan,
   effectiveDate,
 }: BillingCycleChangeDialogProps) {
+  const openerRef = useRef<HTMLElement | null>(null);
+
+  useLayoutEffect(() => {
+    if (!isOpen) return;
+    const active = document.activeElement;
+    if (
+      active instanceof HTMLElement &&
+      active !== document.body &&
+      active !== document.documentElement
+    ) {
+      openerRef.current = active;
+    }
+  }, [isOpen]);
+
   const currentPricing = getPricing(plan, currentCycle);
   const newPricing = getPricing(plan, targetCycle);
 
@@ -60,7 +75,15 @@ export function BillingCycleChangeDialog({
 
   return (
     <Dialog open={isOpen} onOpenChange={onClose}>
-      <DialogContent className="sm:max-w-md">
+      <DialogContent
+        className="sm:max-w-md"
+        onCloseAutoFocus={event => {
+          event.preventDefault();
+          const opener = openerRef.current;
+          openerRef.current = null;
+          if (opener?.isConnected) opener.focus();
+        }}
+      >
         <DialogHeader>
           <DialogTitle className="flex items-center gap-2">
             <Repeat className="h-5 w-5" />

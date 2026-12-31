@@ -1,3 +1,4 @@
+import { SHARED_SECRET_FOLDER_PATH } from '@kilocode/sts-contracts';
 import { z } from 'zod';
 import {
   entryKey,
@@ -45,7 +46,7 @@ export function writeSidecar(
 }
 
 export function pairSharedSidecar(kv: SyncKvStorage, pairedFolder: SnapshotFolder): void {
-  const shared: unknown = kv.get(sidecarKey('/shared'));
+  const shared: unknown = kv.get(sidecarKey(SHARED_SECRET_FOLDER_PATH));
   if (shared === undefined) kv.delete(sidecarKey(pairedFolder));
   else kv.put(sidecarKey(pairedFolder), shared);
 }
@@ -74,7 +75,7 @@ export function writeRetainedSince(
 }
 
 export function pairSharedRetainedSince(kv: SyncKvStorage, pairedFolder: SnapshotFolder): void {
-  const shared: unknown = kv.get(retainedSinceKey('/shared'));
+  const shared: unknown = kv.get(retainedSinceKey(SHARED_SECRET_FOLDER_PATH));
   if (shared === undefined) kv.delete(retainedSinceKey(pairedFolder));
   else kv.put(retainedSinceKey(pairedFolder), shared);
 }

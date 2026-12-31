@@ -1,5 +1,6 @@
 import 'server-only';
 
+import { createHash, timingSafeEqual } from 'node:crypto';
 import type { User } from '@kilocode/db/schema';
 import { kilocode_users, organization_memberships, organizations } from '@kilocode/db/schema';
 import { liveDeviceSessionCondition } from '@kilocode/db/device-session-condition';
@@ -53,7 +54,11 @@ import { KILO_API_UTS_SCOPES } from '@kilocode/web-shared/lib/user/kilo-api-bear
 import { readNextAuthSecret } from '@kilocode/web-shared/lib/tokens';
 import { db } from '@kilocode/web-shared/lib/drizzle';
 import { isBlockedAccount } from '@kilocode/web-shared/lib/user/account-status';
-import { getUserFromSessionForCredentialIssuance } from '@kilocode/web-shared/lib/user/server';
+import {
+  getUserFromSessionForCredentialIssuance,
+  isVerifiedCloudAgentBearerAuth,
+  type VerifiedCloudAgentBearerAuth,
+} from '@kilocode/web-shared/lib/user/server';
 import { resolveRequestSsoPolicy } from '@/lib/organizations/request-sso-policy';
 
 const ONE_HOUR_SECONDS = 60 * 60;
@@ -139,6 +144,11 @@ export type CreateControlTokenOptions = {
   };
   /** A credential context already verified for this request; unbranded values are ignored. */
   verifiedBearer?: VerifiedKiloBearerContext;
+  /**
+   * A Cloud Agent bearer proof already verified for this request (primary user and direct
+   * organization membership included); unbranded or mismatched values are ignored.
+   */
+  verifiedCloudAgentAuth?: VerifiedCloudAgentBearerAuth;
 };
 
 function tokenFromHeaders(requestHeaders: Headers): string | null {
@@ -146,6 +156,38 @@ function tokenFromHeaders(requestHeaders: Headers): string | null {
 }
 
 type VerifiedContext = VerifiedKiloBearerContext;
+
+/**
+ * Returns the branded proof only when it belongs to this expected user and the exact bearer
+ * presented on this request. Anything else falls back to full verification and primary reads.
+ */
+function matchingVerifiedCloudAgentAuth(
+  auth: VerifiedCloudAgentBearerAuth,
+  presentedBearer: string,
+  expectedUserId: string
+): VerifiedCloudAgentBearerAuth | undefined {
+  if (
+    auth.user.id !== expectedUserId ||
+    isBlockedAccount(auth.user) ||
+    !isVerifiedKiloBearerContext(auth.verifiedBearer as VerifiedContext) ||
+    !bearerBoundToUser(
+      auth.verifiedBearer as VerifiedContext,
+      auth.user.id,
+      auth.user.api_token_pepper
+    )
+  ) {
+    return undefined;
+  }
+  const expectedDigest = Buffer.from(auth.bearerDigest, 'hex');
+  const presentedDigest = createHash('sha256').update(presentedBearer).digest();
+  if (
+    expectedDigest.length !== presentedDigest.length ||
+    !timingSafeEqual(expectedDigest, presentedDigest)
+  ) {
+    return undefined;
+  }
+  return auth;
+}
 
 /**
  * Verifies a bearer under the one claim policy the delegation entry points accept. Callers own the
@@ -287,6 +329,7 @@ async function resolveResourceDelegationAuthority(
   options: { organizationId?: string } | undefined,
   preverified?: {
     verifiedBearer?: VerifiedContext;
+    verifiedCloudAgentAuth?: VerifiedCloudAgentBearerAuth;
   }
 ): Promise<ResourceDelegationAuthority> {
   const bearer = tokenFromHeaders(requestHeaders);
@@ -385,10 +428,28 @@ async function resolveResourceDelegationAuthority(
     requireSsoPolicy = false;
   }
 
+  const presentedCloudAgentAuth = preverified?.verifiedCloudAgentAuth;
+  const reusableCloudAgentAuth =
+    presentedCloudAgentAuth === undefined
+      ? undefined
+      : matchingVerifiedCloudAgentAuth(presentedCloudAgentAuth, bearer, expectedUser.id);
+  const reuseProof =
+    reusableCloudAgentAuth !== undefined &&
+    verified === (reusableCloudAgentAuth.verifiedBearer as VerifiedContext)
+      ? reusableCloudAgentAuth
+      : undefined;
+  const reusedUser =
+    reuseProof !== undefined &&
+    bearerBoundToUser(verified, expectedUser.id, reuseProof.user.api_token_pepper)
+      ? reuseProof.user
+      : undefined;
+  const skipDeviceSessionRead =
+    reuseProof !== undefined &&
+    reuseProof.verifiedDeviceSessionId === (deviceSessionIdToCheck ?? null);
   const [userResult, membershipResult, deviceSessionResult, ssoResult] = await Promise.allSettled([
-    currentUser(expectedUser),
+    reusedUser === undefined ? currentUser(expectedUser) : Promise.resolve(reusedUser),
     assertCurrentOrganizationMembership(expectedUser.id, options?.organizationId),
-    deviceSessionIdToCheck
+    deviceSessionIdToCheck && !skipDeviceSessionRead
       ? assertActiveDeviceSession(deviceSessionIdToCheck, expectedUser.id)
       : Promise.resolve(),
     requireSsoPolicy
@@ -398,7 +459,10 @@ async function resolveResourceDelegationAuthority(
   if (userResult.status === 'rejected') throw userResult.reason;
   if (membershipResult.status === 'rejected') throw membershipResult.reason;
   const user = userResult.value;
-  if (!bearerBoundToUser(verified, expectedUser.id, user.api_token_pepper)) {
+  if (
+    isBlockedAccount(user) ||
+    !bearerBoundToUser(verified, expectedUser.id, user.api_token_pepper)
+  ) {
     unauthorized();
   }
   if (staticFailure) throw staticFailure;
@@ -647,13 +711,26 @@ export async function createControlTokenForRequest(
       ? optionContext
       : undefined;
   let verifiedForAuthority: VerifiedContext | undefined;
+  let reusedCloudAgentAuth: VerifiedCloudAgentBearerAuth | undefined;
   if (bearer) {
     // A UTS caller never reaches the legacy verifier and never mints a legacy API token.
     if (kiloApiBearerFamily(bearer) === 'uts') {
       return await forwardUtsControlToken(user, bearer, options);
     }
+    const optionCloudAgentAuth = options?.verifiedCloudAgentAuth;
+    const suppliedCloudAgentAuth =
+      optionCloudAgentAuth !== undefined && isVerifiedCloudAgentBearerAuth(optionCloudAgentAuth)
+        ? optionCloudAgentAuth
+        : undefined;
+    const matchingCloudAgentAuth =
+      suppliedCloudAgentAuth === undefined
+        ? undefined
+        : matchingVerifiedCloudAgentAuth(suppliedCloudAgentAuth, bearer, user.id);
     let verified: VerifiedContext;
-    if (suppliedVerifiedContext) {
+    if (matchingCloudAgentAuth !== undefined) {
+      verified = matchingCloudAgentAuth.verifiedBearer as VerifiedContext;
+      reusedCloudAgentAuth = matchingCloudAgentAuth;
+    } else if (suppliedVerifiedContext) {
       verified = suppliedVerifiedContext;
     } else {
       try {
@@ -673,16 +750,30 @@ export async function createControlTokenForRequest(
         forbidden('Cloud Agent authority cannot broaden its resource or organization');
       }
 
-      const [currentResult, membershipResult] = await Promise.allSettled([
-        currentUser(user),
-        assertCurrentOrganizationMembership(user.id, scope.organizationId ?? undefined),
-      ]);
-      if (currentResult.status === 'rejected') throw currentResult.reason;
-      const current = currentResult.value;
-      if (!bearerBoundToUser(verified, current.id, current.api_token_pepper)) {
-        unauthorized();
+      let current: User;
+      if (
+        reusedCloudAgentAuth !== undefined &&
+        reusedCloudAgentAuth.directOrganizationId === scope.organizationId
+      ) {
+        current = reusedCloudAgentAuth.user;
+        if (
+          isBlockedAccount(current) ||
+          !bearerBoundToUser(verified, current.id, current.api_token_pepper)
+        ) {
+          unauthorized();
+        }
+      } else {
+        const [currentResult, membershipResult] = await Promise.allSettled([
+          currentUser(user),
+          assertCurrentOrganizationMembership(user.id, scope.organizationId ?? undefined),
+        ]);
+        if (currentResult.status === 'rejected') throw currentResult.reason;
+        current = currentResult.value;
+        if (!bearerBoundToUser(verified, current.id, current.api_token_pepper)) {
+          unauthorized();
+        }
+        if (membershipResult.status === 'rejected') throw membershipResult.reason;
       }
-      if (membershipResult.status === 'rejected') throw membershipResult.reason;
       const now = Math.floor(Date.now() / 1000);
       if (verified.claims.exp <= now || scope.expiresAt <= now) {
         unauthorized('Cloud Agent authority has expired');
@@ -712,7 +803,10 @@ export async function createControlTokenForRequest(
     user,
     requestHeaders,
     { organizationId: options?.organizationId },
-    { verifiedBearer: verifiedForAuthority }
+    {
+      verifiedBearer: verifiedForAuthority,
+      verifiedCloudAgentAuth: reusedCloudAgentAuth,
+    }
   );
   if (authority.organizationId) {
     forbidden('Organization-scoped credentials cannot mint resource control tokens');

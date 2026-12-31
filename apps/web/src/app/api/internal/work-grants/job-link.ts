@@ -21,6 +21,7 @@ import {
   security_findings as findings,
 } from '@kilocode/db/schema';
 import { organizationWorkflowGitHubConnectionSql, unblockedAccountSql } from '@kilocode/db';
+import { workGrantRuntimeKeys } from '@kilocode/db/unattended-work-grants';
 import {
   type AutomationRuntimeAdmissionSchema,
   UTS_REVIEW_SESSION_RESUME_SCOPE,
@@ -55,7 +56,7 @@ type RuntimeAdmission = z.infer<typeof AutomationRuntimeAdmissionSchema>;
 
 export function repositoryNotExcluded(root: string | SQLWrapper, repositoryId: SQLWrapper) {
   return sql`NOT COALESCE((
-    ${agent_configs.runtime_state} -> 'uts_work_grant_removed_repository_ids' -> (${root})
+    ${agent_configs.runtime_state} -> ${workGrantRuntimeKeys.removed} -> (${root})
   ) ? (${repositoryId}), false)`;
 }
 
@@ -181,7 +182,7 @@ export async function activeFinding(
         sql`(${mode} IS NULL OR ${mode} = 'all' OR (${mode} = 'selected' AND
           (${agent_configs.config} -> 'selected_repository_ids') @> jsonb_build_array(${repositoryId})))`,
         repositoryNotExcluded(root, sql`${findings.raw_data} ->> 'github_repository_id'`),
-        sql`${agent_configs.runtime_state} -> 'uts_work_grant_integrations' ->> (${root}) = ${integrations.id}::text`,
+        sql`${agent_configs.runtime_state} -> ${workGrantRuntimeKeys.integrations} ->> (${root}) = ${integrations.id}::text`,
         phase === 'prepare' || phase === 'lease' || phase === 'credit'
           ? eq(queue.queue_status, 'pending')
           : runtime === undefined
@@ -206,7 +207,7 @@ export async function activeFinding(
         eq(agent_configs.agent_type, 'security_scan'),
         eq(agent_configs.platform, 'github'),
         eq(agent_configs.is_enabled, true),
-        sql`${agent_configs.runtime_state} -> 'uts_work_grants' ->> (${root}) = ${input.grant_id}`
+        sql`${agent_configs.runtime_state} -> ${workGrantRuntimeKeys.active} ->> (${root}) = ${input.grant_id}`
       )
     )
     .limit(1);
@@ -261,7 +262,8 @@ export function noLaterReviewAttempt() {
 
 export async function activeReview(
   input: WorkGrantJobLink,
-  runtime?: RuntimeAdmission
+  runtime?: RuntimeAdmission,
+  signal?: AbortSignal
 ): Promise<boolean> {
   const integrationId = input.root?.slice('review-installation:'.length);
   const root =
@@ -338,8 +340,8 @@ export async function activeReview(
                     AND ${organization_memberships.kilo_user_id} = ${runtime.source.subject}
                     AND ${unblockedAccountSql()}
                 )`,
-                sql`(${agent_configs.runtime_state} -> 'uts_work_grant_authorizers' ->> (${root}) IS NULL
-                  OR ${agent_configs.runtime_state} -> 'uts_work_grant_authorizers' ->> (${root}) = ${runtime.source.subject})`
+                sql`(${agent_configs.runtime_state} -> ${workGrantRuntimeKeys.authorizers} ->> (${root}) IS NULL
+                  OR ${agent_configs.runtime_state} -> ${workGrantRuntimeKeys.authorizers} ->> (${root}) = ${runtime.source.subject})`
               ),
         eq(reviews.trigger_source, 'webhook'),
         isNotNull(reviews.provider_repository_id),
@@ -350,7 +352,7 @@ export async function activeReview(
         repositoryNotExcluded(root, reviews.provider_repository_id),
         eq(agent_configs.agent_type, 'code_review'),
         eq(agent_configs.is_enabled, true),
-        sql`${agent_configs.runtime_state} -> 'uts_work_grants' ->> (${root}) = ${input.grant_id}`,
+        sql`${agent_configs.runtime_state} -> ${workGrantRuntimeKeys.active} ->> (${root}) = ${input.grant_id}`,
         runtime?.repository && runtime.repository.platform === 'github'
           ? sql`EXISTS (
               SELECT FROM jsonb_array_elements(${installations.repositories}) AS repo
@@ -417,12 +419,15 @@ export async function activeReview(
       throw error;
     }
   }
-  return hasLiveGitLabProject({
-    integrationId: match.integrationId,
-    organizationId: input.org,
-    ownerUserId: match.gitLabUserId,
-    instanceUrl: match.gitLabInstance,
-    projectId: match.gitLabProjectId,
-    providerRepositoryId: match.repositoryId,
-  });
+  return hasLiveGitLabProject(
+    {
+      integrationId: match.integrationId,
+      organizationId: input.org,
+      ownerUserId: match.gitLabUserId,
+      instanceUrl: match.gitLabInstance,
+      projectId: match.gitLabProjectId,
+      providerRepositoryId: match.repositoryId,
+    },
+    signal
+  );
 }

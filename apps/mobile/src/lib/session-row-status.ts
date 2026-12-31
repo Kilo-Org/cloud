@@ -29,3 +29,25 @@ export function selectSessionRowStatusKind(input: {
   }
   return 'none';
 }
+
+export type SessionRowLivePresentation = {
+  glyphKind: 'idle' | 'running';
+  labelKey: 'common.idle' | 'common.working' | 'agents.sessionList.live';
+};
+
+/**
+ * The single live-row status mapping shared by the row glyph, the spoken
+ * label, and the preview header. A missing kind keeps the historical running
+ * glyph and static LIVE word instead of guessing a working state.
+ */
+export function selectSessionRowLivePresentation(
+  statusKind?: GlanceableStatusKind | null
+): SessionRowLivePresentation {
+  if (statusKind === 'idle') {
+    return { glyphKind: 'idle', labelKey: 'common.idle' };
+  }
+  return {
+    glyphKind: 'running',
+    labelKey: statusKind != null ? 'common.working' : 'agents.sessionList.live',
+  };
+}

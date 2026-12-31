@@ -34,24 +34,33 @@ jest.mock('@/lib/admin/require-admin-page', () => {
 });
 jest.mock('./OrganizationTrialWrapper', () => {
   const ReactActual = jest.requireActual('react') as typeof React;
-  return {
-    OrganizationTrialWrapper: ({
-      children,
-      role,
-      organizationId,
-      organizationName,
-    }: {
-      children: React.ReactNode;
-      role: string;
-      organizationId: string;
-      organizationName: string;
-    }) =>
-      ReactActual.createElement(
-        'section',
-        { 'data-role': role, 'data-org': organizationId, 'data-org-name': organizationName },
-        children
-      ),
-  };
+  const { useOrganizationTrialStatusHydrated } = jest.requireActual(
+    './organization-trial-status-hydration'
+  ) as typeof OrganizationTrialStatusHydration;
+  function OrganizationTrialWrapper({
+    children,
+    role,
+    organizationId,
+    organizationName,
+  }: {
+    children: React.ReactNode;
+    role: string;
+    organizationId: string;
+    organizationName: string;
+  }) {
+    const trialStatusHydrated = useOrganizationTrialStatusHydrated();
+    return ReactActual.createElement(
+      'section',
+      {
+        'data-role': role,
+        'data-org': organizationId,
+        'data-org-name': organizationName,
+        'data-trial-hydrated': String(trialStatusHydrated),
+      },
+      children
+    );
+  }
+  return { OrganizationTrialWrapper };
 });
 
 import { afterAll, beforeAll, beforeEach, describe, expect, it, jest } from '@jest/globals';
@@ -71,11 +80,14 @@ import type * as OrganizationAuth from '@/lib/organizations/organization-auth';
 import type * as OrganizationName from '@/lib/organizations/organization-name';
 import type * as OrganizationTrialStatus from '@/lib/organizations/organization-trial-status';
 import type * as ServerComponentAuth from '@/lib/auth/server-component-auth';
+import type * as Sentry from '@sentry/nextjs';
 import type { SupportAccessReason } from '@kilocode/web-shared/lib/admin/support-access';
 
 import type * as NextNavigation from 'next/navigation';
 import type { OrganizationRole } from '@kilocode/web-shared/lib/organizations/organization-types';
 import type { OrganizationByPageLayout as Layout } from './OrganizationByPageLayout';
+import type * as OrganizationTrialStatusHydration from './organization-trial-status-hydration';
+import { OrganizationTrialStatusHydratedSignal } from './organization-trial-status-hydration';
 
 type PageRenderProps = Parameters<Parameters<typeof Layout>[0]['render']>[0];
 
@@ -100,6 +112,9 @@ const mockResolveOrganizationTrialStatus = jest.mocked(mockResolveOrganizationTr
 const { getServerComponentAuth: mockGetServerComponentAuthRaw } = jest.requireMock<
   typeof ServerComponentAuth
 >('@/lib/auth/server-component-auth');
+const { captureException: mockCaptureExceptionRaw } =
+  jest.requireMock<typeof Sentry>('@sentry/nextjs');
+const mockCaptureException = jest.mocked(mockCaptureExceptionRaw);
 const mockRequestAuth = { user: { id: 'user-1' } } as unknown as Awaited<
   ReturnType<typeof ServerComponentAuth.getServerComponentAuth>
 >;
@@ -135,9 +150,18 @@ const trialStatusQueryKey = (organizationId: string) => [
 type TestElementProps = { children?: React.ReactNode; state?: unknown } & Record<string, unknown>;
 type TestElement = React.ReactElement<TestElementProps>;
 
+function stripDeferredHydration(node: React.ReactNode): React.ReactNode {
+  if (!React.isValidElement<TestElementProps>(node)) return node;
+  if (node.type === React.Suspense) return null;
+  const children = React.Children.map(node.props.children, stripDeferredHydration);
+  return React.cloneElement(node, undefined, children);
+}
+
 function renderWithQueryClient(element: React.ReactElement) {
   const client = new QueryClient();
-  return renderToStaticMarkup(React.createElement(QueryClientProvider, { client }, element));
+  return renderToStaticMarkup(
+    React.createElement(QueryClientProvider, { client }, stripDeferredHydration(element))
+  );
 }
 
 function collectElements(node: React.ReactNode): TestElement[] {
@@ -145,11 +169,32 @@ function collectElements(node: React.ReactNode): TestElement[] {
   return [node, ...React.Children.toArray(node.props.children).flatMap(collectElements)];
 }
 
-function hydratedQueryData(node: React.ReactNode, key: readonly unknown[]): unknown {
-  const boundary = collectElements(node).find(element => element.type === HydrationBoundary);
+async function resolveDeferredHydration(node: React.ReactNode): Promise<TestElement> {
+  const suspense = collectElements(node).find(element => element.type === React.Suspense);
+  if (!suspense) throw new Error('missing deferred hydration boundary');
+  const child = React.Children.toArray(suspense.props.children).find(
+    (candidate): candidate is TestElement =>
+      React.isValidElement<TestElementProps>(candidate) && typeof candidate.type === 'function'
+  );
+  if (!child) throw new Error('missing deferred hydration child');
+  const resolved = await (child.type as (props: TestElementProps) => Promise<React.ReactNode>)(
+    child.props
+  );
+  const boundary = collectElements(resolved).find(element => element.type === HydrationBoundary);
   if (!boundary) throw new Error('missing HydrationBoundary');
+  return boundary;
+}
+
+async function hydrationState(node: React.ReactNode): Promise<Parameters<typeof hydrate>[1]> {
+  return (await resolveDeferredHydration(node)).props.state as Parameters<typeof hydrate>[1];
+}
+
+function hydratedQueryDataFromState(
+  state: Parameters<typeof hydrate>[1],
+  key: readonly unknown[]
+): unknown {
   const client = new QueryClient();
-  hydrate(client, boundary.props.state as Parameters<typeof hydrate>[1]);
+  hydrate(client, state);
   const data = client.getQueryData(key);
   client.clear();
   return data;
@@ -162,7 +207,7 @@ describe('OrganizationByPageLayout', () => {
     mockResolveOrganizationTrialStatus.mockResolvedValue(trialStatus);
   });
 
-  it('hydrates trial status for the canonical and raw organization ids', async () => {
+  it('hydrates trial status only for the canonical organization id', async () => {
     const rawId = 'ORG-1';
     const auth = {
       user: { role: 'owner', is_admin: false },
@@ -182,13 +227,56 @@ describe('OrganizationByPageLayout', () => {
 
     expect(mockResolveOrganizationTrialStatus).toHaveBeenCalledWith({
       organization,
-      organizationId: rawId,
+      organizationId: organization.id,
       access: auth.access,
       requestAuth: mockRequestAuth,
       signal: expect.any(AbortSignal),
     });
-    expect(hydratedQueryData(element, trialStatusQueryKey('org-1'))).toEqual(trialStatus);
-    expect(hydratedQueryData(element, trialStatusQueryKey(rawId))).toEqual(trialStatus);
+    expect(mockResolveOrganizationTrialStatus).toHaveBeenCalledTimes(1);
+    const state = await hydrationState(element);
+    expect(hydratedQueryDataFromState(state, trialStatusQueryKey('org-1'))).toEqual(trialStatus);
+    expect(hydratedQueryDataFromState(state, trialStatusQueryKey(rawId))).toBeUndefined();
+  });
+
+  it('returns authorized page content before an unresolved trial lookup completes', async () => {
+    const auth = {
+      user: { role: 'owner', is_admin: false },
+      organization,
+      access: { kind: 'member' as const, role: 'owner' as const },
+    } as unknown as PageRenderProps['auth'];
+    mockAuth.mockResolvedValue({
+      success: true,
+      data: auth,
+    } as Awaited<ReturnType<typeof getAuthorizedOrgContext>>);
+    let resolveTrialStatus: (value: typeof trialStatus) => void = () => {};
+    mockResolveOrganizationTrialStatus.mockImplementation(
+      () =>
+        new Promise<typeof trialStatus>(resolve => {
+          resolveTrialStatus = resolve;
+        })
+    );
+    const render = jest.fn(() => React.createElement('div', null, 'organization content'));
+
+    const element = await OrganizationByPageLayout({ params, render });
+
+    expect(mockResolveOrganizationTrialStatus).toHaveBeenCalledTimes(1);
+    expect(render).toHaveBeenCalledTimes(1);
+    const initialHtml = renderWithQueryClient(element);
+    expect(initialHtml).toContain('organization content');
+    expect(initialHtml).toContain('data-trial-hydrated="false"');
+    resolveTrialStatus(trialStatus);
+    const boundary = await resolveDeferredHydration(element);
+    expect(
+      collectElements(boundary.props.children).some(
+        candidate => candidate.type === OrganizationTrialStatusHydratedSignal
+      )
+    ).toBe(true);
+    expect(
+      hydratedQueryDataFromState(
+        boundary.props.state as Parameters<typeof hydrate>[1],
+        trialStatusQueryKey('org-1')
+      )
+    ).toEqual(trialStatus);
   });
 
   it('aborts the slow trial-status prefetch at the SSR deadline and leaves hydration to the client', async () => {
@@ -204,27 +292,58 @@ describe('OrganizationByPageLayout', () => {
         data: auth,
       } as Awaited<ReturnType<typeof getAuthorizedOrgContext>>);
       let receivedSignal: AbortSignal | undefined;
+      let resolveTrialStatus: (value: typeof trialStatus) => void = () => {};
       mockResolveOrganizationTrialStatus.mockImplementation(
         ({ signal }: Parameters<typeof mockResolveOrganizationTrialStatus>[0]) => {
           receivedSignal = signal;
-          return new Promise<typeof trialStatus>((_, reject) => {
-            signal?.addEventListener('abort', () => {
-              reject(new DOMException('Aborted', 'AbortError'));
-            });
+          return new Promise<typeof trialStatus>(resolve => {
+            resolveTrialStatus = resolve;
           });
         }
       );
       const render = jest.fn(() => React.createElement('div', null, 'organization content'));
 
-      const page = OrganizationByPageLayout({ params, render });
-      await jest.advanceTimersByTimeAsync(1500);
-      const element = await page;
+      const element = await OrganizationByPageLayout({ params, render });
 
+      expect(render).toHaveBeenCalledTimes(1);
+      expect(receivedSignal?.aborted).toBe(false);
+      await jest.advanceTimersByTimeAsync(1500);
       expect(receivedSignal?.aborted).toBe(true);
-      expect(hydratedQueryData(element, trialStatusQueryKey('org-1'))).toBeUndefined();
+      resolveTrialStatus(trialStatus);
+      const state = await hydrationState(element);
+      expect(hydratedQueryDataFromState(state, trialStatusQueryKey('org-1'))).toBeUndefined();
     } finally {
       jest.useRealTimers();
     }
+  });
+
+  it('reports an unexpected trial-status prefetch failure once without hydrating an error', async () => {
+    const auth = {
+      user: { role: 'owner', is_admin: false },
+      organization,
+      access: { kind: 'member' as const, role: 'owner' as const },
+    } as unknown as PageRenderProps['auth'];
+    mockAuth.mockResolvedValue({
+      success: true,
+      data: auth,
+    } as Awaited<ReturnType<typeof getAuthorizedOrgContext>>);
+    let rejectTrialStatus: (reason: unknown) => void = () => {};
+    mockResolveOrganizationTrialStatus.mockImplementation(
+      () =>
+        new Promise<typeof trialStatus>((_, reject) => {
+          rejectTrialStatus = reject;
+        })
+    );
+    const render = jest.fn(() => React.createElement('div', null, 'organization content'));
+
+    const element = await OrganizationByPageLayout({ params, render });
+    const failure = new Error('billing lookup failed');
+    rejectTrialStatus(failure);
+    const state = await hydrationState(element);
+
+    expect(mockCaptureException).toHaveBeenCalledTimes(1);
+    expect(mockCaptureException).toHaveBeenCalledWith(failure);
+    expect(hydratedQueryDataFromState(state, trialStatusQueryKey('org-1'))).toBeUndefined();
   });
 
   it.each(['owner', 'admin', 'billing_manager'] as const)(

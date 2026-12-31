@@ -159,6 +159,11 @@ export function CloudReadOnlyThread({
   messageGroups?: readonly (readonly StoredMessage[])[];
   groupingMode?: 'consecutive-assistant';
 }) {
+  const child = props.child;
+  const fallbackMessageGroups = useMemo(
+    () => (child && !groupingMode ? messages.map(message => [message]) : undefined),
+    [messages, child, groupingMode]
+  );
   return (
     <ReadOnlyCloudAgentBoundary>
       <CloudChatRuntimeProvider
@@ -167,9 +172,7 @@ export function CloudReadOnlyThread({
           isStreaming,
           presentationMode,
           groupingMode,
-          messageGroups:
-            messageGroups ??
-            (props.child && !groupingMode ? messages.map(message => [message]) : undefined),
+          messageGroups: messageGroups ?? fallbackMessageGroups,
         }}
         state={{
           isLoading: false,

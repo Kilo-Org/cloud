@@ -35,15 +35,33 @@ const READ_ONLY_ENTRY_POINTS = [
   'moveDocument',
 ];
 
-// Mirrored by the Kotlin constants below; owned by `artifact-mirror.ts`
-// (`ARTIFACT_MIRROR_DIR_NAME`, `ARTIFACT_MIRROR_SESSIONS_DIR_NAME`) and
-// `artifact-mirror-paths.ts`.
-const MIRROR_DIRECTORY_NAME = 'artifacts';
-const MIRROR_SESSIONS_DIR_NAME = 'sessions';
-const MIRROR_MANIFEST_FILE_NAME = 'manifest.json';
+const ARTIFACT_MIRROR_CONTRACT: {
+  mirrorDirectoryName: string;
+  sessionsDirectoryName: string;
+  manifestFileName: string;
+  manifestVersion: number;
+  manifestKeys: Record<string, string>;
+} = JSON.parse(
+  readFileSync(
+    fileURLToPath(new URL('../../../plugins/artifact-mirror-contract.json', import.meta.url)),
+    'utf8'
+  )
+);
+
+const MIRROR_DIRECTORY_NAME = ARTIFACT_MIRROR_CONTRACT.mirrorDirectoryName;
+const MIRROR_SESSIONS_DIR_NAME = ARTIFACT_MIRROR_CONTRACT.sessionsDirectoryName;
+const MIRROR_MANIFEST_FILE_NAME = ARTIFACT_MIRROR_CONTRACT.manifestFileName;
 
 const readModuleFile = (relativePath: string): string =>
   readFileSync(fileURLToPath(new URL(relativePath, MODULE_DIRECTORY)), 'utf8');
+
+const androidBuildGradle = readModuleFile('android/build.gradle');
+
+/** BuildConfig field for one manifest key, matching build.gradle's naming. */
+function manifestKeyField(key: string): string {
+  const screamingSnake = key.replaceAll(/([a-z0-9])([A-Z])/gu, '$1_$2').toUpperCase();
+  return `ARTIFACT_MIRROR_KEY_${screamingSnake}`;
+}
 
 const kotlinSourcePath = (className: string): string =>
   `android/src/main/java/${className.replaceAll('.', '/')}.kt`;
@@ -334,24 +352,50 @@ const PARSED_MANIFEST_KEYS = [
 ];
 
 describe('artifacts mirror manifest contract', () => {
-  it('reads the layout and the manifest file the JS mirror writes', () => {
-    expect(providerSource).toContain(
-      `private const val ARTIFACTS_DIRECTORY_NAME = "${MIRROR_DIRECTORY_NAME}"`
+  it('derives the Android BuildConfig layout and manifest version from the shared contract', () => {
+    expect(androidBuildGradle).toContain('import groovy.json.JsonSlurper');
+    expect(androidBuildGradle).toContain(
+      "new File(projectDir, '../../../plugins/artifact-mirror-contract.json')"
     );
-    expect(providerSource).toContain(
-      `private const val SESSIONS_DIRECTORY_NAME = "${MIRROR_SESSIONS_DIR_NAME}"`
+    expect(androidBuildGradle).toContain('buildFeatures { buildConfig true }');
+    expect(androidBuildGradle).toContain(
+      "buildConfigField 'String', 'ARTIFACT_MIRROR_DIRECTORY_NAME', JsonOutput.toJson(mirrorDirectoryName)"
     );
-    expect(providerSource).toContain(
-      `private const val MANIFEST_FILE_NAME = "${MIRROR_MANIFEST_FILE_NAME}"`
+    expect(androidBuildGradle).toContain(
+      "buildConfigField 'String', 'ARTIFACT_MIRROR_SESSIONS_DIRECTORY_NAME', JsonOutput.toJson(sessionsDirectoryName)"
     );
+    expect(androidBuildGradle).toContain(
+      "buildConfigField 'String', 'ARTIFACT_MIRROR_MANIFEST_FILE_NAME', JsonOutput.toJson(manifestFileName)"
+    );
+    expect(androidBuildGradle).toContain(
+      `buildConfigField 'int', 'ARTIFACT_MIRROR_MANIFEST_VERSION', "\${manifestVersion}"`
+    );
+    expect(MIRROR_DIRECTORY_NAME).toBe('artifacts');
+    expect(MIRROR_SESSIONS_DIR_NAME).toBe('sessions');
+    expect(MIRROR_MANIFEST_FILE_NAME).toBe('manifest.json');
+    expect(ARTIFACT_MIRROR_CONTRACT.manifestVersion).toBe(MIRROR_MANIFEST.version);
+
+    expect(providerSource).toContain('BuildConfig.ARTIFACT_MIRROR_DIRECTORY_NAME');
+    expect(providerSource).toContain('BuildConfig.ARTIFACT_MIRROR_SESSIONS_DIRECTORY_NAME');
+    expect(providerSource).toContain('BuildConfig.ARTIFACT_MIRROR_MANIFEST_FILE_NAME');
+    expect(providerSource).toContain('BuildConfig.ARTIFACT_MIRROR_MANIFEST_VERSION');
     // `<filesDir>/artifacts/sessions/<sessionId>/<fileId>`, built from the
     // manifest's ids: the display name never reaches the filesystem.
     expect(providerSource).toContain(
-      'File(File(File(artifactsDirectory, SESSIONS_DIRECTORY_NAME), sessionId), entry.id)'
+      'File(File(artifactsDirectory, BuildConfig.ARTIFACT_MIRROR_SESSIONS_DIRECTORY_NAME), sessionId)'
     );
-    expect(providerSource).toContain(
-      `private const val SUPPORTED_MANIFEST_VERSION = ${MIRROR_MANIFEST.version}`
-    );
+    // The provider must not re-declare the layout or version literals.
+    for (const literal of [
+      `"${MIRROR_DIRECTORY_NAME}"`,
+      `"${MIRROR_SESSIONS_DIR_NAME}"`,
+      `"${MIRROR_MANIFEST_FILE_NAME}"`,
+      'private const val ARTIFACTS_DIRECTORY_NAME',
+      'private const val SESSIONS_DIRECTORY_NAME',
+      'private const val MANIFEST_FILE_NAME',
+      'private const val SUPPORTED_MANIFEST_VERSION',
+    ]) {
+      expect(providerSource).not.toContain(literal);
+    }
   });
 
   it('serves a manifest entry only while its bytes are a file', () => {
@@ -396,17 +440,30 @@ describe('artifacts mirror manifest contract', () => {
       ...Object.keys(MIRROR_MANIFEST_SESSION),
       ...Object.keys(MIRROR_MANIFEST_FILE),
     ]);
+    expect(Object.keys(ARTIFACT_MIRROR_CONTRACT.manifestKeys).sort()).toEqual(
+      [...fixtureKeys].sort()
+    );
+    expect(androidBuildGradle).toContain('manifestKeys.collect');
+    expect(androidBuildGradle).toContain(
+      "buildConfigField 'String', entry.field, JsonOutput.toJson(entry.value)"
+    );
     for (const key of PARSED_MANIFEST_KEYS) {
-      expect(providerSource).toContain(`"${key}"`);
+      const field = manifestKeyField(key);
+      expect(ARTIFACT_MIRROR_CONTRACT.manifestKeys[key]).toBe(key);
       expect(fixtureKeys.has(key)).toBe(true);
+      expect(providerSource).toContain(`BuildConfig.${field}`);
+      expect(providerSource).not.toContain(`"${key}"`);
     }
+    expect(ARTIFACT_MIRROR_CONTRACT.manifestKeys.updatedAt).toBe('updatedAt');
   });
 
   it('carries a session with no artifacts as an empty file list', () => {
     // The provider appends every session whatever its `files` array holds, so
     // an empty list is an empty folder and never a dropped session row. The
     // fixture's `files` key is checked against this source in the test above.
-    expect(providerSource).toContain('val rawFiles = rawSession.optJSONArray(KEY_FILES)');
+    expect(providerSource).toContain(
+      'val rawFiles = rawSession.optJSONArray(BuildConfig.ARTIFACT_MIRROR_KEY_FILES)'
+    );
     expect(providerSource).toContain('sessions.add(ManifestSession(sessionId, title, files))');
   });
 });

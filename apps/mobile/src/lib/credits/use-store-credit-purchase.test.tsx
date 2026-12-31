@@ -1,7 +1,6 @@
 /* eslint-disable max-lines -- One suite pins the whole store purchase lifecycle: request shapes, completion order, error mapping and recovery. */
 
 import { type Purchase } from 'expo-iap';
-import { toast } from 'sonner-native';
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 
 import { STORE_PURCHASE_PENDING_MESSAGE } from '@kilocode/app-shared/commerce';
@@ -30,8 +29,17 @@ vi.mock('expo-iap', () => ({
   },
 }));
 
-vi.mock('sonner-native', () => ({
-  toast: { error: vi.fn(), info: vi.fn(), success: vi.fn() },
+const mockedToasts = vi.hoisted(() => ({
+  error: vi.fn(),
+  info: vi.fn(),
+  success: vi.fn(),
+}));
+const announceForAccessibility = vi.hoisted(() => vi.fn());
+
+vi.mock('sonner-native', () => ({ toast: mockedToasts }));
+
+vi.mock('react-native', () => ({
+  AccessibilityInfo: { announceForAccessibility },
 }));
 
 const APP_STORE_ACCOUNT_TOKEN_MISMATCH_MESSAGE =
@@ -126,14 +134,17 @@ describe('showDedupedPurchaseError', () => {
 
   beforeEach(() => {
     vi.setSystemTime(FIRST_TOAST_AT);
-    vi.mocked(toast.error).mockClear();
+    mockedToasts.error.mockClear();
+    announceForAccessibility.mockClear();
   });
 
-  it('toasts the first purchase failure', () => {
+  it('toasts and announces the first purchase failure', () => {
     showDedupedPurchaseError(CREDIT_PURCHASE_FAILED_KEY);
 
-    expect(toast.error).toHaveBeenCalledTimes(1);
-    expect(toast.error).toHaveBeenCalledWith(CREDIT_PURCHASE_FAILED_KEY);
+    expect(mockedToasts.error).toHaveBeenCalledTimes(1);
+    expect(mockedToasts.error).toHaveBeenCalledWith(CREDIT_PURCHASE_FAILED_KEY, undefined);
+    expect(announceForAccessibility).toHaveBeenCalledTimes(1);
+    expect(announceForAccessibility).toHaveBeenCalledWith(CREDIT_PURCHASE_FAILED_KEY);
   });
 
   it('swallows the same failure aimed at the user again inside the window', () => {
@@ -141,7 +152,8 @@ describe('showDedupedPurchaseError', () => {
     setClockAt(500);
     showDedupedPurchaseError(CREDIT_PURCHASE_FAILED_KEY);
 
-    expect(toast.error).toHaveBeenCalledTimes(1);
+    expect(mockedToasts.error).toHaveBeenCalledTimes(1);
+    expect(announceForAccessibility).toHaveBeenCalledTimes(1);
   });
 
   it('toasts the same failure again once the window has passed', () => {
@@ -149,8 +161,10 @@ describe('showDedupedPurchaseError', () => {
     setClockAt(DEDUPE_WINDOW_MS + 100);
     showDedupedPurchaseError(CREDIT_PURCHASE_FAILED_KEY);
 
-    expect(toast.error).toHaveBeenCalledTimes(2);
-    expect(toast.error).toHaveBeenLastCalledWith(CREDIT_PURCHASE_FAILED_KEY);
+    expect(mockedToasts.error).toHaveBeenCalledTimes(2);
+    expect(mockedToasts.error).toHaveBeenLastCalledWith(CREDIT_PURCHASE_FAILED_KEY, undefined);
+    expect(announceForAccessibility).toHaveBeenCalledTimes(2);
+    expect(announceForAccessibility).toHaveBeenLastCalledWith(CREDIT_PURCHASE_FAILED_KEY);
   });
 
   it('toasts a different failure inside the window', () => {
@@ -158,8 +172,15 @@ describe('showDedupedPurchaseError', () => {
     setClockAt(500);
     showDedupedPurchaseError(CREDIT_PURCHASE_OWNED_BY_ANOTHER_ACCOUNT_KEY);
 
-    expect(toast.error).toHaveBeenCalledTimes(2);
-    expect(toast.error).toHaveBeenLastCalledWith(CREDIT_PURCHASE_OWNED_BY_ANOTHER_ACCOUNT_KEY);
+    expect(mockedToasts.error).toHaveBeenCalledTimes(2);
+    expect(mockedToasts.error).toHaveBeenLastCalledWith(
+      CREDIT_PURCHASE_OWNED_BY_ANOTHER_ACCOUNT_KEY,
+      undefined
+    );
+    expect(announceForAccessibility).toHaveBeenCalledTimes(2);
+    expect(announceForAccessibility).toHaveBeenLastCalledWith(
+      CREDIT_PURCHASE_OWNED_BY_ANOTHER_ACCOUNT_KEY
+    );
   });
 });
 

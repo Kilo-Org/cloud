@@ -50,8 +50,8 @@ function ToolCardImageAttachment({
 }: Readonly<ToolCardImageAttachmentsProps & { label: string }>) {
   const { t } = useTranslation();
   const untrusted = useIsUntrustedTranscript();
-  const uri = useToolCardImageUri(part.id, !untrusted);
-  const pending = !untrusted && isToolCardImagePending(part.id);
+  const uri = useToolCardImageUri(part.id, !untrusted, 'image');
+  const pending = !untrusted && isToolCardImagePending(part.id, 'image');
   const [aspectRatio, setAspectRatio] = useState<number | undefined>(undefined);
   const [failedUri, setFailedUri] = useState<string | undefined>(undefined);
   const failed = imageFailed ?? failedUri === uri;

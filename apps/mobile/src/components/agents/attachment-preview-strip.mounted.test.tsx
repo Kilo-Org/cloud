@@ -6,6 +6,10 @@ import { beforeEach, describe, expect, it, type Mock, vi } from 'vitest';
 
 import { getShareFailureKind, shareLocalFile } from '@/lib/share-remote-file';
 
+import {
+  AttachmentProgressProvider,
+  createAttachmentProgressStore,
+} from '@/lib/agent-attachments/attachment-progress';
 import { type AgentAttachment } from '@/lib/agent-attachments/use-agent-attachment-upload';
 import type * as AttachmentChipDescription from '@/components/agents/attachment-chip-description';
 import { describeAttachmentChip } from '@/components/agents/attachment-chip-description';
@@ -410,6 +414,44 @@ beforeEach(() => {
 });
 
 describe('AttachmentPreviewStrip — mounted accessibility contract', () => {
+  it('rerenders only the affected chip when per-chip progress is published', async () => {
+    const store = createAttachmentProgressStore();
+    const attachments = [
+      makeAttachment({ id: 'a1', filename: 'first.pdf', status: 'uploading', progress: 0 }),
+      makeAttachment({ id: 'b1', filename: 'second.pdf', status: 'uploading', progress: 0 }),
+    ];
+    const describeMock = vi.mocked(describeAttachmentChip);
+    describeMock.mockClear();
+    const renderer = await act(async () => {
+      await Promise.resolve();
+      return TestRenderer.create(
+        <AttachmentProgressProvider store={store}>
+          {stripElement(attachments)}
+        </AttachmentProgressProvider>
+      );
+    });
+    expect(describeMock).toHaveBeenCalledTimes(2);
+
+    describeMock.mockClear();
+    act(() => {
+      store.publish('a1', 0.5);
+    });
+    expect(describeMock).toHaveBeenCalledTimes(1);
+    expect(describeMock.mock.calls[0]?.[0]).toMatchObject({ filename: 'first.pdf', progress: 0.5 });
+    const bodies = chipBodies(renderer.root);
+    expect(bodies).toHaveLength(2);
+    expect(bodies[0]?.props.accessibilityValue).toEqual({ min: 0, max: 100, now: 50 });
+    expect(bodies[1]?.props.accessibilityValue).toEqual({ min: 0, max: 100, now: 0 });
+
+    describeMock.mockClear();
+    act(() => {
+      store.delete('a1');
+    });
+    expect(describeMock).toHaveBeenCalledTimes(1);
+    expect(describeMock.mock.calls[0]?.[0]).toMatchObject({ filename: 'first.pdf', progress: 0 });
+    renderer.unmount();
+  });
+
   it('exposes determinate progress value on a button while uploading', async () => {
     const renderer = await mount([makeAttachment({ status: 'uploading', progress: 0.42 })]);
 
@@ -1202,32 +1244,34 @@ describe('AttachmentPreviewStrip — thumbnail decode fallback', () => {
 });
 
 describe('dragTargetIndex', () => {
-  const UNIFORM = [192, 192, 192];
+  // w-48 at the app's 14 dp rem: 12 * 14 = 168 dp.
+  const UNIFORM = [168, 168, 168];
 
   it('stays put below the midpoint crossing', () => {
     expect(dragTargetIndex(0, UNIFORM, 0)).toBe(0);
-    expect(dragTargetIndex(0, UNIFORM, 199)).toBe(0);
+    expect(dragTargetIndex(0, UNIFORM, 174)).toBe(0);
   });
 
   it('crosses one slot at the midpoint and clamps at the end', () => {
-    expect(dragTargetIndex(0, UNIFORM, 200)).toBe(1);
-    expect(dragTargetIndex(0, UNIFORM, 400)).toBe(2);
+    expect(dragTargetIndex(0, UNIFORM, 175)).toBe(1);
+    expect(dragTargetIndex(0, UNIFORM, 350)).toBe(2);
     expect(dragTargetIndex(0, UNIFORM, 9999)).toBe(2);
   });
 
   it('moves left symmetrically', () => {
-    expect(dragTargetIndex(2, UNIFORM, -200)).toBe(1);
-    expect(dragTargetIndex(2, UNIFORM, -400)).toBe(0);
+    expect(dragTargetIndex(2, UNIFORM, -175)).toBe(1);
+    expect(dragTargetIndex(2, UNIFORM, -350)).toBe(0);
     expect(dragTargetIndex(2, UNIFORM, -9999)).toBe(0);
   });
 
   it('uses each chip width for mixed image/document rows', () => {
-    // image (80) then documents (192). Crossing 0 -> 1 needs 80/2 + 8 + 192/2 = 144.
-    expect(dragTargetIndex(0, [80, 192, 192], 143)).toBe(0);
-    expect(dragTargetIndex(0, [80, 192, 192], 144)).toBe(1);
-    // Crossing 1 -> 0 back needs 192/2 + 8 + 80/2 = 144.
-    expect(dragTargetIndex(1, [80, 192, 192], -143)).toBe(1);
-    expect(dragTargetIndex(1, [80, 192, 192], -144)).toBe(0);
+    // image w-20 (70 dp) then document w-48 (168 dp).
+    // Crossing 0 -> 1 needs 70/2 + 7 + 168/2 = 126.
+    expect(dragTargetIndex(0, [70, 168, 168], 125)).toBe(0);
+    expect(dragTargetIndex(0, [70, 168, 168], 126)).toBe(1);
+    // Crossing 1 -> 0 back needs 168/2 + 7 + 70/2 = 126.
+    expect(dragTargetIndex(1, [70, 168, 168], -125)).toBe(1);
+    expect(dragTargetIndex(1, [70, 168, 168], -126)).toBe(0);
   });
 });
 
@@ -1327,8 +1371,8 @@ describe('AttachmentPreviewStrip — drag reorder', () => {
       { onReorder }
     );
 
-    // Every document chip measures 192pt wide (w-48).
-    measureChips(renderer, 192);
+    // Every document chip measures 168 dp wide (w-48 at the app's 14 dp rem).
+    measureChips(renderer, 168);
 
     const firstGesture = gestureHandlerMock.gestures[0];
     if (!firstGesture) {
@@ -1359,7 +1403,7 @@ describe('AttachmentPreviewStrip — drag reorder', () => {
       ],
       { onReorder }
     );
-    measureChips(renderer, 192);
+    measureChips(renderer, 168);
 
     const firstGesture = gestureHandlerMock.gestures[0];
     if (!firstGesture) {

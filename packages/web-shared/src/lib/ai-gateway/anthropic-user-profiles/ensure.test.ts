@@ -163,6 +163,15 @@ describe('ensureAnthropicUserProfile', () => {
     expect(createAnthropicUserProfile).not.toHaveBeenCalled();
   });
 
+  it('creates nothing for a user blocked without a reason', async () => {
+    const user = await insertTestUser({
+      blocked_reason: null,
+      blocked_at: new Date().toISOString(),
+    });
+    expect(await ensureAnthropicUserProfile({ kind: 'user', userId: user.id })).toBeNull();
+    expect(createAnthropicUserProfile).not.toHaveBeenCalled();
+  });
+
   it("gives a sub-organization its parent's profile and shares it with siblings", async () => {
     const parent = await createOrganization(`Parent ${randomUUID()}`);
     const child = await createOrganization(`Child ${randomUUID()}`);

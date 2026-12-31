@@ -1,6 +1,11 @@
 import { describe, expect, it, vi } from 'vitest';
 
-import { exceedsUtf8ByteLimit, truncateUtf8, utf8ByteLength } from './utf8-utils';
+import {
+  exceedsUtf8ByteLimit,
+  truncateUtf8,
+  utf8ByteLength,
+  utf8ByteLengthWithin,
+} from './utf8-utils';
 
 describe('utf8ByteLength', () => {
   it('counts ASCII, two-byte, three-byte, surrogate-pair and lone-surrogate code units', () => {
@@ -81,6 +86,59 @@ describe('exceedsUtf8ByteLimit', () => {
     expect(exceedsUtf8ByteLimit('\uD83D', 3)).toBe(false);
     expect(exceedsUtf8ByteLimit('\uDE00', 2)).toBe(true);
     expect(exceedsUtf8ByteLimit('\uDE00', 3)).toBe(false);
+  });
+});
+
+describe('utf8ByteLengthWithin', () => {
+  it('returns the exact byte count up to the limit and null above it', () => {
+    const samples = [
+      '',
+      'plain ascii',
+      'é'.repeat(50),
+      '€'.repeat(50),
+      '😀'.repeat(50),
+      '\uD83D'.repeat(50),
+      '\uDE00'.repeat(50),
+      'aé€😀'.repeat(20),
+    ];
+    for (const value of samples) {
+      const length = utf8ByteLength(value);
+      for (const limit of [length - 2, length - 1, length, length + 1, length + 2]) {
+        expect(utf8ByteLengthWithin(value, limit)).toBe(length > limit ? null : length);
+      }
+    }
+  });
+
+  it('rejects by length without scanning and exits the scan as soon as the limit passes', () => {
+    const charCodeAt = vi.spyOn(String.prototype, 'charCodeAt');
+    try {
+      // value.length > maxBytes: rejected in O(1), no scan.
+      expect(utf8ByteLengthWithin('x'.repeat(301), 300)).toBeNull();
+      expect(charCodeAt).not.toHaveBeenCalled();
+
+      // A value within the limit is scanned once and returns its exact bytes.
+      expect(utf8ByteLengthWithin('a'.repeat(200), 600)).toBe(200);
+      expect(charCodeAt).toHaveBeenCalledTimes(200);
+
+      // An over-limit multi-byte value stops scanning once it passes the limit.
+      charCodeAt.mockClear();
+      expect(utf8ByteLengthWithin('é'.repeat(200), 300)).toBeNull();
+      expect(charCodeAt.mock.calls.length).toBeGreaterThan(0);
+      expect(charCodeAt.mock.calls.length).toBeLessThan(200);
+    } finally {
+      charCodeAt.mockRestore();
+    }
+  });
+
+  it('counts surrogate pairs as four bytes and lone surrogates as three', () => {
+    expect(utf8ByteLengthWithin('😀', 4)).toBe(4);
+    expect(utf8ByteLengthWithin('😀', 3)).toBeNull();
+    expect(utf8ByteLengthWithin('😀'.repeat(100), 400)).toBe(400);
+    expect(utf8ByteLengthWithin('😀'.repeat(100), 399)).toBeNull();
+    expect(utf8ByteLengthWithin('\uD83D', 3)).toBe(3);
+    expect(utf8ByteLengthWithin('\uD83D', 2)).toBeNull();
+    expect(utf8ByteLengthWithin('\uDE00', 3)).toBe(3);
+    expect(utf8ByteLengthWithin('\uDE00', 2)).toBeNull();
   });
 });
 

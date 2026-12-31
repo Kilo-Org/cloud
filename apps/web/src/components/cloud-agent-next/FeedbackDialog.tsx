@@ -2,7 +2,7 @@
 
 import { useState, useCallback, useId, type ComponentProps } from 'react';
 import { useMutation, useQuery, useQueryClient } from '@tanstack/react-query';
-import { useAtomValue } from 'jotai';
+import { useStore } from 'jotai';
 import { Loader2, Check, History } from 'lucide-react';
 import { getQueryErrorCode } from '@/lib/trpc/query-error';
 import { useTRPC } from '@/lib/trpc/utils';
@@ -61,11 +61,7 @@ export function FeedbackDialog({
   const [showSuccess, setShowSuccess] = useState(false);
 
   const manager = useManager();
-  const messages = useAtomValue(manager.atoms.messagesList);
-  const isStreaming = useAtomValue(manager.atoms.isStreaming);
-  const currentSessionId = useAtomValue(manager.atoms.sessionId);
-  const activeSessionType = useAtomValue(manager.atoms.activeSessionType);
-  const sessionConfig = useAtomValue(manager.atoms.sessionConfig);
+  const store = useStore();
 
   const trpc = useTRPC();
   const queryClient = useQueryClient();
@@ -120,6 +116,12 @@ export function FeedbackDialog({
     if (!feedbackText.trim()) return;
     setShowSuccess(false);
 
+    const messages = store.get(manager.atoms.messagesList);
+    const isStreaming = store.get(manager.atoms.isStreaming);
+    const currentSessionId = store.get(manager.atoms.sessionId);
+    const activeSessionType = store.get(manager.atoms.activeSessionType);
+    const sessionConfig = store.get(manager.atoms.sessionConfig);
+
     mutate({
       cloud_agent_session_id: currentSessionId ?? undefined,
       kilo_session_id: kiloSessionId ?? undefined,
@@ -132,17 +134,7 @@ export function FeedbackDialog({
       message_count: messages.length,
       recent_messages: buildRecentMessages(messages),
     });
-  }, [
-    feedbackText,
-    currentSessionId,
-    kiloSessionId,
-    organizationId,
-    activeSessionType,
-    sessionConfig,
-    isStreaming,
-    messages,
-    mutate,
-  ]);
+  }, [feedbackText, kiloSessionId, organizationId, manager, mutate, store]);
 
   return (
     <Dialog open={open} onOpenChange={handleOpenChange}>

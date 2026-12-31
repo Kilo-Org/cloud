@@ -10,7 +10,13 @@ import {
   environmentBuildEventsSchema,
   environmentBuildResultSchema,
 } from '../shared/environment-build-protocol.js';
+import {
+  parseTraceContext,
+  traceLogFields,
+  type TraceContext,
+} from '../../../../packages/ai-gateway-secure-proxy-contracts/src/trace';
 import type { RunnerAuth, RunnerRefusal } from './coordinator.js';
+import type { EnvironmentBuildTraceCarrier } from './environment-build-do.js';
 import { parseRunnerBearer, verifyRunnerCredential } from './runner-credential.js';
 
 /**
@@ -40,7 +46,19 @@ function refusalResponse(c: RunnerContext, refusal: RunnerRefusal): Response {
   }
 }
 
-async function authenticate(c: RunnerContext): Promise<RunnerAuth | Response> {
+function runnerTraceCarrier(c: RunnerContext): EnvironmentBuildTraceCarrier | undefined {
+  const trace = parseTraceContext(c.req.raw.headers);
+  if (trace === undefined) return undefined;
+  return {
+    traceparent: trace.traceparent,
+    ...(trace.tracestate === undefined ? {} : { tracestate: trace.tracestate }),
+  };
+}
+
+async function authenticate(
+  c: RunnerContext,
+  trace: TraceContext | undefined = parseTraceContext(c.req.raw.headers)
+): Promise<RunnerAuth | Response> {
   const environmentId = idSchema.safeParse(c.req.param('environmentId'));
   const buildId = idSchema.safeParse(c.req.param('buildId'));
   if (!environmentId.success || !buildId.success) return c.json({ error: 'not found' }, 404);
@@ -60,6 +78,7 @@ async function authenticate(c: RunnerContext): Promise<RunnerAuth | Response> {
         secretReason: failure?.reason ?? 'unclassified',
         retryable: failure?.retryable ?? false,
         errorClass: error instanceof Error ? error.name : typeof error,
+        ...traceLogFields(trace),
       })
       .error('Environment build runner authentication failed');
     return c.json({ error: 'temporarily unavailable' }, 503);
@@ -74,6 +93,7 @@ async function authenticate(c: RunnerContext): Promise<RunnerAuth | Response> {
         secretReason: 'empty',
         retryable: false,
         errorClass: 'EmptySecret',
+        ...traceLogFields(trace),
       })
       .error('Environment build runner authentication failed');
     return c.json({ error: 'temporarily unavailable' }, 503);
@@ -109,7 +129,12 @@ export function registerEnvironmentBuildRoutes(app: Hono<HonoContext>): void {
   app.post('/environment-build/:environmentId/:buildId/retire-scm', async c => {
     const auth = await authenticate(c);
     if (auth instanceof Response) return auth;
-    const reply = await coordinator(c, auth.environmentId).runnerRetireScm(auth);
+    const trace = runnerTraceCarrier(c);
+    const stub = coordinator(c, auth.environmentId);
+    const reply =
+      trace === undefined
+        ? await stub.runnerRetireScm(auth)
+        : await stub.runnerRetireScm(auth, trace);
     if (reply !== 'ok') return refusalResponse(c, reply);
     return c.json({ ok: true }, 200, { 'cache-control': 'no-store' });
   });
@@ -123,7 +148,12 @@ export function registerEnvironmentBuildRoutes(app: Hono<HonoContext>): void {
       return c.json({ error: 'invalid startup report' }, 400);
     }
     if (report.allocationId !== auth.allocationId) return c.json({ error: 'unauthorized' }, 401);
-    const reply = await coordinator(c, auth.environmentId).runnerStartupFailure(auth, report.code);
+    const trace = runnerTraceCarrier(c);
+    const stub = coordinator(c, auth.environmentId);
+    const reply =
+      trace === undefined
+        ? await stub.runnerStartupFailure(auth, report.code)
+        : await stub.runnerStartupFailure(auth, report.code, trace);
     if (reply !== 'ok') return refusalResponse(c, reply);
     return c.json({ ok: true });
   });
@@ -131,7 +161,10 @@ export function registerEnvironmentBuildRoutes(app: Hono<HonoContext>): void {
   app.get('/environment-build/:environmentId/:buildId/input', async c => {
     const auth = await authenticate(c);
     if (auth instanceof Response) return auth;
-    const reply = await coordinator(c, auth.environmentId).runnerInput(auth);
+    const trace = runnerTraceCarrier(c);
+    const stub = coordinator(c, auth.environmentId);
+    const reply =
+      trace === undefined ? await stub.runnerInput(auth) : await stub.runnerInput(auth, trace);
     if ('refused' in reply) return refusalResponse(c, reply);
     return c.json(reply, 200, { 'cache-control': 'no-store' });
   });
@@ -145,7 +178,12 @@ export function registerEnvironmentBuildRoutes(app: Hono<HonoContext>): void {
     } catch {
       return c.json({ error: 'invalid events' }, 400);
     }
-    const reply = await coordinator(c, auth.environmentId).runnerEvents(auth, events);
+    const trace = runnerTraceCarrier(c);
+    const stub = coordinator(c, auth.environmentId);
+    const reply =
+      trace === undefined
+        ? await stub.runnerEvents(auth, events)
+        : await stub.runnerEvents(auth, events, trace);
     if ('refused' in reply) return refusalResponse(c, reply);
     return c.json(reply);
   });
@@ -159,7 +197,12 @@ export function registerEnvironmentBuildRoutes(app: Hono<HonoContext>): void {
     } catch {
       return c.json({ error: 'invalid result' }, 400);
     }
-    const reply = await coordinator(c, auth.environmentId).runnerResult(auth, result);
+    const trace = runnerTraceCarrier(c);
+    const stub = coordinator(c, auth.environmentId);
+    const reply =
+      trace === undefined
+        ? await stub.runnerResult(auth, result)
+        : await stub.runnerResult(auth, result, trace);
     if (reply !== 'ok') return refusalResponse(c, reply);
     return c.json({ ok: true });
   });

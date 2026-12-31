@@ -8,7 +8,10 @@
  */
 
 import { AsyncLocalStorage } from 'node:async_hooks';
-import type { TraceContext } from '../../../packages/ai-gateway-secure-proxy-contracts/src/trace';
+import {
+  traceHeaders,
+  type TraceContext,
+} from '../../../packages/ai-gateway-secure-proxy-contracts/src/trace';
 
 export {
   parseTraceContext,
@@ -32,4 +35,17 @@ export function runWithTraceContext<T>(context: TraceContext | undefined, fn: ()
 /** The ambient trace context of the current request, if any. */
 export function currentTraceContext(): TraceContext | undefined {
   return traceContextStorage.getStore();
+}
+
+/** Attach the active trace headers to a copy of `init`, preserving its existing headers. */
+export function withTraceRequestInit(
+  init: RequestInit,
+  context: TraceContext | undefined
+): RequestInit {
+  if (!context) return init;
+  const headers = new Headers(init.headers);
+  for (const [name, value] of Object.entries(traceHeaders(context))) {
+    headers.set(name, value);
+  }
+  return { ...init, headers };
 }

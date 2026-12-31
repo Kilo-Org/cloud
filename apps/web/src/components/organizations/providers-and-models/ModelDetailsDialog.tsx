@@ -1,4 +1,5 @@
-import type { ReactNode } from 'react';
+import { useRef, type ComponentProps, type ReactNode } from 'react';
+import type { OrganizationDataRegion } from '@kilocode/db/schema-types';
 import {
   Dialog,
   DialogContent,
@@ -22,6 +23,7 @@ import {
   RouteRequirements,
   DataPrivacyCells,
   DataPrivacyLegend,
+  RegionalPricingLegend,
 } from '@/components/organizations/providers-and-models/PolicyPills';
 import { InferenceRegionFlags } from '@/components/organizations/providers-and-models/InferenceRegionFlags';
 import { ProviderLogo } from './ProviderLogo';
@@ -32,6 +34,7 @@ import type {
 
 export function ModelDetailsDialog({
   showGatewayAvailability,
+  dataRegion,
   open,
   canEdit,
   infoModel,
@@ -42,9 +45,11 @@ export function ModelDetailsDialog({
   onToggleModelAllowed,
   onToggleProviderEnabled,
   onClose,
+  onCloseAutoFocus,
   footer,
 }: {
   showGatewayAvailability: boolean;
+  dataRegion: OrganizationDataRegion | null;
   open: boolean;
   canEdit: boolean;
   infoModel: ModelRow | null;
@@ -61,11 +66,29 @@ export function ModelDetailsDialog({
   onToggleModelAllowed: (modelId: string, nextAllowed: boolean) => void;
   onToggleProviderEnabled: (providerSlug: string, nextEnabled: boolean) => void;
   onClose: () => void;
+  onCloseAutoFocus?: ComponentProps<typeof DialogContent>['onCloseAutoFocus'];
   footer?: ReactNode;
 }) {
+  const previouslyFocusedRef = useRef<HTMLElement | null>(null);
   return (
     <Dialog open={open} onOpenChange={nextOpen => (nextOpen ? null : onClose())}>
-      <DialogContent className="flex max-h-[85vh] max-w-2xl flex-col max-lg:p-4">
+      <DialogContent
+        className="flex max-h-[85vh] max-w-3xl flex-col max-lg:p-4"
+        onOpenAutoFocus={() => {
+          const activeElement = document.activeElement;
+          previouslyFocusedRef.current =
+            activeElement instanceof HTMLElement ? activeElement : null;
+        }}
+        onCloseAutoFocus={event => {
+          onCloseAutoFocus?.(event);
+          const previouslyFocused = previouslyFocusedRef.current;
+          previouslyFocusedRef.current = null;
+          if (event.defaultPrevented) return;
+          if (!previouslyFocused?.isConnected) return;
+          event.preventDefault();
+          previouslyFocused.focus();
+        }}
+      >
         <DialogHeader className="text-left wrap-anywhere">
           <div className="flex flex-wrap items-center gap-3 pr-9">
             <DialogTitle className="leading-none">
@@ -121,6 +144,7 @@ export function ModelDetailsDialog({
           ) : null}
 
           <DataPrivacyLegend />
+          {(showGatewayAvailability || dataRegion) && <RegionalPricingLegend region={dataRegion} />}
 
           <div className="relative overflow-x-auto">
             <Table className="[&_td]:px-1.5 [&_td]:py-2 [&_th]:h-10 [&_th]:px-1.5 [&_tr]:h-10">
@@ -146,6 +170,7 @@ export function ModelDetailsDialog({
                     <TableRow key={offering.providerSlug}>
                       <TableCell>
                         <Checkbox
+                          aria-label={`${offering.providerDisplayName} enabled`}
                           className="block"
                           checked={isProviderEnabled}
                           disabled={!canEdit}
@@ -171,18 +196,23 @@ export function ModelDetailsDialog({
                         <OfferingSummary
                           offering={offering}
                           byok={offering.byokOnly}
+                          region={dataRegion}
                           showRegions={showGatewayAvailability}
                         />
                       </TableCell>
                       <OfferingPriceCells
-                        pricing={offering}
+                        offering={offering}
                         byok={offering.byokOnly}
+                        region={dataRegion}
                         className="max-md:hidden"
                       />
                       <DataPrivacyCells policy={offering} className="max-md:hidden" />
                       {showGatewayAvailability ? (
                         <TableCell className="text-center max-md:hidden">
-                          <InferenceRegionFlags regions={offering.inferenceRegions} />
+                          <InferenceRegionFlags
+                            regions={offering.inferenceRegions}
+                            prices={offering.byokOnly ? undefined : offering.regionalPrices}
+                          />
                         </TableCell>
                       ) : null}
                     </TableRow>

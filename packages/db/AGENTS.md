@@ -253,6 +253,10 @@ Add only numeric measures (counts and sums of tokens, cost or time) that:
 - Go into both tables and both builders' measure lists. `usage_daily` keeps
   `usage_hourly`'s dimensions and measures; rebuilt hours rebuild their days.
 
+`leaderboard_usage_daily` sums `usage_daily` without users, organizations and
+the other dimensions the public leaderboards do not read. The daily build
+replaces both in one transaction. The public leaderboards read only this table.
+
 Put new grouping dimensions, arrays, JSON, free text, session or request IDs,
 and data only some rows have in a separate rollup. Key it only by the
 dimensions its readers filter on, write it in the `usage_hourly` hour

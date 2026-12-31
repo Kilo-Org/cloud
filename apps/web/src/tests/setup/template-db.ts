@@ -1,5 +1,7 @@
 import { drizzle } from 'drizzle-orm/node-postgres';
 import { migrate } from 'drizzle-orm/node-postgres/migrator';
+import { existsSync, mkdirSync, writeFileSync } from 'fs';
+import { join } from 'path';
 import { Client, Pool } from 'pg';
 import { getPostgresErrorCode } from '../../lib/db-errors';
 import {
@@ -26,6 +28,8 @@ type TestPartitionDb = Parameters<typeof provisionWebhookEventPartitions>[0];
 const RETRY_BACKOFF_MS = [50, 150, 350, 700] as const;
 const TEMPLATE_LOCKED_SQLSTATE = '55006';
 const MISSING_DATABASE_SQLSTATE = '3D000';
+const TEMPLATE_ADVISORY_LOCK_KEY = 734_209_181;
+const TEMPLATE_READY_FLAG = 'jest-template-db-ready.flag';
 
 export function templateDbNameFor(targetDbName: string): string {
   return `${targetDbName}-template`;
@@ -87,10 +91,14 @@ export async function tuneEphemeralCiPostgres(
   return true;
 }
 
+export async function migrateLocalDatabase(client: Client | Pool): Promise<void> {
+  const db = drizzle(client);
+  await migrate(db, { migrationsFolder: '../../packages/db/src/migrations' });
+  // Isolated databases and test templates lack the production partition crons.
+  await provisionTestPartitions(db);
+}
+
 async function provisionTestPartitions(testDb: TestPartitionDb): Promise<void> {
-  // Production keeps this rolling window current via cron. The shared template
-  // starts from the static migration snapshot, so it needs the same window
-  // before tests insert rows whose created_at defaults to now().
   const { errors: partitionErrors } = await provisionExaUsageLogPartitions(testDb);
   if (partitionErrors.length > 0) {
     const [{ name, error }] = partitionErrors;
@@ -166,9 +174,7 @@ export async function prepareTemplateDatabase(originalUrl: string): Promise<void
     );
     const testPool = new Pool({ connectionString: templateUrl });
     try {
-      const testDb = drizzle(testPool);
-      await migrate(testDb, { migrationsFolder: '../../packages/db/src/migrations' });
-      await provisionTestPartitions(testDb);
+      await migrateLocalDatabase(testPool);
     } finally {
       await testPool.end();
     }
@@ -179,6 +185,38 @@ export async function prepareTemplateDatabase(originalUrl: string): Promise<void
     );
   } finally {
     await adminClient.end();
+  }
+}
+
+/**
+ * Prepare the template database at most once per Jest run across concurrent workers.
+ * Uses a filesystem flag inside the run-scoped tmp dir plus a Postgres session advisory lock
+ * so parallel DB workers serialize cleanly before running migrations and provisioning partitions.
+ */
+export async function ensureTemplateDatabase(originalUrl: string, flagDir: string): Promise<void> {
+  const flagPath = join(flagDir, TEMPLATE_READY_FLAG);
+  if (existsSync(flagPath)) return;
+
+  const lockClient = new Client({
+    connectionString: originalUrl.replace('sslmode=require&', ''),
+  });
+  await lockClient.connect();
+  try {
+    await lockClient.query('SELECT pg_advisory_lock($1)', [TEMPLATE_ADVISORY_LOCK_KEY]);
+    try {
+      if (existsSync(flagPath)) return;
+      await prepareTemplateDatabase(originalUrl);
+      mkdirSync(flagDir, { recursive: true });
+      writeFileSync(flagPath, 'ready');
+    } finally {
+      // Never mask a prepareTemplateDatabase error or fail a completed setup on unlock;
+      // closing lockClient also releases the session advisory lock automatically.
+      await lockClient
+        .query('SELECT pg_advisory_unlock($1)', [TEMPLATE_ADVISORY_LOCK_KEY])
+        .catch(() => undefined);
+    }
+  } finally {
+    await lockClient.end().catch(() => undefined);
   }
 }
 
@@ -200,7 +238,7 @@ export async function cloneWorkerDatabase({
       const code = getPostgresErrorCode(error);
       if (code === MISSING_DATABASE_SQLSTATE) {
         throw new Error(
-          `Template database ${quotedTemplateName} does not exist; globalSetup must prepare it before Jest workers start.`,
+          `Template database ${quotedTemplateName} does not exist; ensureTemplateDatabase must prepare it before cloning worker databases.`,
           { cause: error }
         );
       }

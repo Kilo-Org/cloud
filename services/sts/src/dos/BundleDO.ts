@@ -36,6 +36,7 @@ import {
   MANAGER_RETRY_AFTER_SECONDS,
   REFRESH_INTERVAL_MS,
   RETAINED_LAST_GOOD_MAX_MS,
+  REVALIDATION_AUDIT_INTERVAL_MS,
   STALE_AFTER_MS,
   REFRESHER_CHECK_INTERVAL_MS,
   RELAY_DELAY_MS,
@@ -212,13 +213,7 @@ const FILL_ID_KEY = 'bundle-fill-id';
 const BUNDLE_GENERATION_KEY = 'bundle-generation';
 /** KV sidecar of per-secret-name retention stamps, written beside the sealed bundle. */
 const RETAINED_SINCE_KEY = 'retained_since';
-/**
- * Most often a conditional (304) revalidation may add a `bundle.delivered` audit row per
- * ETag: a long-lived client that only ever revalidates stays visible to the secret-CRUD
- * delete gate's 720 h zero-read proof (which reads those rows) at near-zero audit volume,
- * instead of leaving only a per-minute counter no gate can see.
- */
-export const REVALIDATION_AUDIT_INTERVAL_MS = 24 * 60 * 60 * 1000;
+export { REVALIDATION_AUDIT_INTERVAL_MS } from '../constants';
 /** How often a full delivery may rewrite the KV revalidation marker for an ETag. */
 const REVALIDATION_STAMP_MIN_INTERVAL_MS = 60_000;
 const REVALIDATION_AUDIT_KEY_PREFIX = 'revalidation-audit:';
@@ -375,7 +370,7 @@ export class BundleDO extends DurableObject<Env> {
           kv.put(BUNDLE_DELIVERED_KEY_CHECKPOINT, 0);
         }
         const unrelayed = this.#audit.unrelayedCount();
-        if (pendingKey || rawCheckpoint < this.#producerHighSeq()) {
+        if (pendingKey || rawCheckpoint < this.#audit.producerHighSeq()) {
           this.#backfillPending = true;
           kv.put(BACKFILL_PENDING_KEY, true);
           const now = Date.now();
@@ -1123,18 +1118,6 @@ export class BundleDO extends DurableObject<Env> {
       return true;
     }
     return false;
-  }
-
-  /** The highest sequence this producer ever emitted, as `AuditLog` computes it. */
-  #producerHighSeq(): number {
-    const newest = this.ctx.storage.sql
-      .exec<{ seq: number | null }>('SELECT MAX(seq) AS seq FROM audit_event')
-      .one().seq;
-    const watermark =
-      this.ctx.storage.sql
-        .exec<{ relayed_seq: number }>('SELECT relayed_seq FROM audit_watermark WHERE id = 1')
-        .toArray()[0]?.relayed_seq ?? 0;
-    return Math.max(watermark, newest ?? 0);
   }
 
   /** The last stamp for `etag`: memory first, then the KV marker, which repopulates memory. */

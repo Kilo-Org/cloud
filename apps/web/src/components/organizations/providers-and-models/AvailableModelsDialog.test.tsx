@@ -44,6 +44,14 @@ let mockErrorCardRetry: (() => void) | undefined;
 
 let mockProviderModelsState: { providers: Array<{ models: ProviderModel[] }> };
 
+type DialogContentMockProps = {
+  children?: React.ReactNode;
+  onOpenAutoFocus?: (event: unknown) => void;
+  onCloseAutoFocus?: (event: unknown) => void;
+};
+
+let mockDialogContentProps: DialogContentMockProps | null = null;
+
 jest.mock('@/app/api/organizations/hooks', () => ({
   useOrganizationAvailableModels: () => mockModelsState,
 }));
@@ -57,7 +65,10 @@ jest.mock('@/components/ui/dialog', () => {
     createElement('div', null, children);
   return {
     Dialog: container,
-    DialogContent: container,
+    DialogContent: (props: DialogContentMockProps) => {
+      mockDialogContentProps = props;
+      return createElement('div', null, props.children);
+    },
     DialogDescription: container,
     DialogFooter: container,
     DialogHeader: container,
@@ -88,14 +99,63 @@ afterAll(() => {
   else Reflect.deleteProperty(globalThis, 'React');
 });
 
-function renderDialog() {
+function renderDialog(
+  onCloseAutoFocus?: React.ComponentProps<typeof AvailableModelsDialog>['onCloseAutoFocus']
+) {
   return renderToStaticMarkup(
     createElement(AvailableModelsDialog, {
       open: true,
       onOpenChange: () => undefined,
+      onCloseAutoFocus,
       organizationId: 'org_123',
     })
   );
+}
+
+type FakeFocusableElement = {
+  isConnected: boolean;
+  focus: jest.Mock;
+};
+
+function createCloseEvent() {
+  const event = {
+    defaultPrevented: false,
+    preventDefault: jest.fn(),
+  };
+  event.preventDefault.mockImplementation(() => {
+    event.defaultPrevented = true;
+  });
+  return event;
+}
+
+function withFocusEnvironment(run: (trigger: FakeFocusableElement) => void) {
+  const previousDocument = Object.getOwnPropertyDescriptor(globalThis, 'document');
+  const previousHTMLElement = Object.getOwnPropertyDescriptor(globalThis, 'HTMLElement');
+  class FakeHTMLElement implements FakeFocusableElement {
+    isConnected = true;
+    focus = jest.fn();
+  }
+  const trigger = new FakeHTMLElement();
+  const documentStub = { activeElement: null as unknown };
+  Object.defineProperty(globalThis, 'HTMLElement', {
+    configurable: true,
+    writable: true,
+    value: FakeHTMLElement,
+  });
+  Object.defineProperty(globalThis, 'document', {
+    configurable: true,
+    writable: true,
+    value: documentStub,
+  });
+  try {
+    documentStub.activeElement = trigger;
+    run(trigger);
+  } finally {
+    if (previousDocument) Object.defineProperty(globalThis, 'document', previousDocument);
+    else Reflect.deleteProperty(globalThis, 'document');
+    if (previousHTMLElement) Object.defineProperty(globalThis, 'HTMLElement', previousHTMLElement);
+    else Reflect.deleteProperty(globalThis, 'HTMLElement');
+  }
 }
 
 describe('AvailableModelsDialog pricing', () => {
@@ -103,6 +163,64 @@ describe('AvailableModelsDialog pricing', () => {
     mockModelsState = { data: { data: [] }, isLoading: false, error: null };
     mockProviderModelsState = { providers: [] };
     mockErrorCardRetry = undefined;
+    mockDialogContentProps = null;
+  });
+
+  it('restores focus to the invoking element when closed', () => {
+    withFocusEnvironment(trigger => {
+      renderDialog();
+      mockDialogContentProps?.onOpenAutoFocus?.({});
+      const event = createCloseEvent();
+
+      mockDialogContentProps?.onCloseAutoFocus?.(event);
+
+      expect(event.preventDefault).toHaveBeenCalledTimes(1);
+      expect(trigger.focus).toHaveBeenCalledTimes(1);
+    });
+  });
+
+  it('skips focusing when the invoking element is disconnected', () => {
+    withFocusEnvironment(trigger => {
+      renderDialog();
+      mockDialogContentProps?.onOpenAutoFocus?.({});
+      trigger.isConnected = false;
+      const event = createCloseEvent();
+
+      mockDialogContentProps?.onCloseAutoFocus?.(event);
+
+      expect(event.preventDefault).not.toHaveBeenCalled();
+      expect(trigger.focus).not.toHaveBeenCalled();
+    });
+  });
+
+  it('forwards a caller-provided onCloseAutoFocus handler', () => {
+    withFocusEnvironment(trigger => {
+      const onCloseAutoFocus = jest.fn();
+      renderDialog(onCloseAutoFocus);
+      mockDialogContentProps?.onOpenAutoFocus?.({});
+      const event = createCloseEvent();
+
+      mockDialogContentProps?.onCloseAutoFocus?.(event);
+
+      expect(onCloseAutoFocus).toHaveBeenCalledWith(event);
+      expect(trigger.focus).toHaveBeenCalledTimes(1);
+    });
+  });
+
+  it('does not override focus when the caller prevents default', () => {
+    withFocusEnvironment(trigger => {
+      const onCloseAutoFocus = (event: { preventDefault: () => void }) => {
+        event.preventDefault();
+      };
+      renderDialog(onCloseAutoFocus);
+      mockDialogContentProps?.onOpenAutoFocus?.({});
+      const event = createCloseEvent();
+
+      mockDialogContentProps?.onCloseAutoFocus?.(event);
+
+      expect(event.preventDefault).toHaveBeenCalledTimes(1);
+      expect(trigger.focus).not.toHaveBeenCalled();
+    });
   });
 
   it('formats catalog token prices per million tokens', () => {

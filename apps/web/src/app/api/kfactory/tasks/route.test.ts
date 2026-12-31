@@ -1,4 +1,5 @@
 import { KFactoryJournalCursorError } from '@/lib/kfactory/journal';
+import { KFactoryTaskCursorError } from '@/lib/kfactory/tasks';
 
 const mockAdmitKFactoryApiRequest = jest.fn();
 const mockListKFactoryTasksForOwner = jest.fn();
@@ -225,7 +226,7 @@ describe('KFactory task routes', () => {
   });
 
   it('creates lists reads previews edits revises reads revisions and journals for the admitted owner', async () => {
-    mockListKFactoryTasksForOwner.mockResolvedValue([summary]);
+    mockListKFactoryTasksForOwner.mockResolvedValue({ tasks: [summary], nextCursor: null });
     mockGetKFactoryTaskForOwner.mockResolvedValue(task);
     mockCreateKFactoryTaskForOwner.mockResolvedValue({ status: 'applied', response: summary });
     mockReviseKFactoryTaskForOwner.mockResolvedValue({ status: 'applied', response: summary });
@@ -243,8 +244,11 @@ describe('KFactory task routes', () => {
       units: [],
       graph: task.graph,
     });
-    mockGetKFactoryTaskSummaryForOwner.mockResolvedValue(summary);
-    mockReadKFactoryTaskJournalForOwner.mockResolvedValue({ entries: [], nextCursor: null });
+    mockReadKFactoryTaskJournalForOwner.mockResolvedValue({
+      status: 'ok',
+      entries: [],
+      nextCursor: null,
+    });
 
     const { GET, POST } = await collectionRoute();
     const list = await GET(
@@ -252,8 +256,8 @@ describe('KFactory task routes', () => {
     );
     expect(list.status).toBe(200);
     expect(list.headers.get('cache-control')).toBe('private, no-store');
-    await expect(list.json()).resolves.toEqual({ tasks: [summary] });
-    expect(mockListKFactoryTasksForOwner).toHaveBeenCalledWith(ownerId);
+    await expect(list.json()).resolves.toEqual({ tasks: [summary], nextCursor: null });
+    expect(mockListKFactoryTasksForOwner).toHaveBeenCalledWith(ownerId, {});
 
     const create = await POST(
       jsonRequest('https://example.com/api/kfactory/tasks', {
@@ -341,10 +345,63 @@ describe('KFactory task routes', () => {
     );
     expect(journal.status).toBe(200);
     await expect(journal.json()).resolves.toEqual({ entries: [], nextCursor: null });
-    expect(mockGetKFactoryTaskSummaryForOwner).toHaveBeenCalledWith(ownerId, taskId);
+    expect(mockGetKFactoryTaskSummaryForOwner).not.toHaveBeenCalled();
     expect(mockReadKFactoryTaskJournalForOwner).toHaveBeenCalledWith(ownerId, taskId, {
       limit: 10,
     });
+  });
+
+  it('parses task list pagination and rejects invalid limits and cursors', async () => {
+    mockListKFactoryTasksForOwner.mockResolvedValue({ tasks: [summary], nextCursor: otherId });
+    const { GET } = await collectionRoute();
+    const ok = await GET(
+      jsonRequest(
+        `https://example.com/api/kfactory/tasks?limit=5&cursor=${otherId}&ownerId=${otherId}&ignored=value`
+      )
+    );
+    expect(ok.status).toBe(200);
+    expect(ok.headers.get('cache-control')).toBe('private, no-store');
+    await expect(ok.json()).resolves.toEqual({ tasks: [summary], nextCursor: otherId });
+    expect(mockListKFactoryTasksForOwner).toHaveBeenCalledWith(ownerId, {
+      limit: 5,
+      cursor: otherId,
+    });
+
+    mockListKFactoryTasksForOwner.mockClear();
+    for (const query of [
+      '?limit=0',
+      '?limit=-1',
+      '?limit=101',
+      '?limit=1.5',
+      '?limit=abc',
+      '?limit=',
+    ]) {
+      await expectErrorResponse(
+        await GET(jsonRequest(`https://example.com/api/kfactory/tasks${query}`)),
+        400,
+        'invalid_request'
+      );
+    }
+    expect(mockListKFactoryTasksForOwner).not.toHaveBeenCalled();
+
+    mockListKFactoryTasksForOwner.mockRejectedValueOnce(new KFactoryTaskCursorError());
+    await expectErrorResponse(
+      await GET(jsonRequest('https://example.com/api/kfactory/tasks?cursor=bad')),
+      400,
+      'invalid_cursor'
+    );
+
+    const warn = jest.spyOn(console, 'warn').mockImplementation(() => {});
+    mockListKFactoryTasksForOwner.mockRejectedValueOnce(new Error('secret'));
+    await expectErrorResponse(
+      await GET(jsonRequest('https://example.com/api/kfactory/tasks')),
+      503,
+      'unavailable'
+    );
+    expect(warn).toHaveBeenCalledWith(
+      'KFactory tasks read unavailable',
+      expect.objectContaining({ route: '/api/kfactory/tasks', operation: 'read' })
+    );
   });
 
   it('refuses browser-session task writes and previews without origin or JSON proof', async () => {
@@ -593,9 +650,16 @@ describe('KFactory task routes', () => {
     const { GET: getJournal } = await journalRoute();
     const url = 'https://example.com/api/kfactory/tasks';
 
-    mockListKFactoryTasksForOwner.mockRejectedValue(new Error('postgres://secret-host/db'));
+    mockListKFactoryTasksForOwner.mockRejectedValue(
+      Object.assign(new Error('postgres://secret-host/db'), { code: '57P01' })
+    );
     await expectErrorResponse(await GET(jsonRequest(url)), 503, 'unavailable');
-    expect(warn).toHaveBeenCalledWith('KFactory tasks read unavailable');
+    expect(warn).toHaveBeenCalledWith('KFactory tasks read unavailable', {
+      route: '/api/kfactory/tasks',
+      operation: 'read',
+      errorName: 'Error',
+      code: '57P01',
+    });
     expect(JSON.stringify(warn.mock.calls)).not.toContain('secret');
 
     mockGetKFactoryTaskForOwner.mockResolvedValue(null);
@@ -629,7 +693,9 @@ describe('KFactory task routes', () => {
         await expectErrorResponse(response, 400, 'invalid_request');
       else await expectErrorResponse(response, 409, 'idempotency_conflict');
     }
-    mockCreateKFactoryTaskForOwner.mockRejectedValue(new Error('secret blob URL'));
+    mockCreateKFactoryTaskForOwner.mockRejectedValue(
+      Object.assign(new Error('secret blob URL'), { code: '08006' })
+    );
     await expectErrorResponse(
       await POST(
         jsonRequest(url, {
@@ -641,7 +707,13 @@ describe('KFactory task routes', () => {
       503,
       'unavailable'
     );
-    expect(warn).toHaveBeenCalledWith('KFactory task write unavailable');
+    expect(warn).toHaveBeenCalledWith('KFactory task write unavailable', {
+      route: '/api/kfactory/tasks',
+      operation: 'write',
+      errorName: 'Error',
+      code: '08006',
+    });
+    expect(JSON.stringify(warn.mock.calls)).not.toContain('secret');
 
     for (const [result, status, error] of [
       [{ status: 'invalid_request' }, 400, 'invalid_request'],
@@ -721,7 +793,7 @@ describe('KFactory task routes', () => {
     );
     expect(warn).toHaveBeenCalledWith('KFactory task revision read unavailable');
 
-    mockGetKFactoryTaskSummaryForOwner.mockResolvedValue(null);
+    mockReadKFactoryTaskJournalForOwner.mockResolvedValueOnce({ status: 'not_found' });
     await expectErrorResponse(
       await getJournal(jsonRequest(`${url}/${taskId}/journal`), {
         params: Promise.resolve({ taskId }),
@@ -729,7 +801,14 @@ describe('KFactory task routes', () => {
       404,
       'not_found'
     );
-    mockGetKFactoryTaskSummaryForOwner.mockResolvedValue(summary);
+    mockReadKFactoryTaskJournalForOwner.mockResolvedValueOnce({ status: 'not_found' });
+    await expectErrorResponse(
+      await getJournal(jsonRequest(`${url}/${taskId}/journal?cursor=bad`), {
+        params: Promise.resolve({ taskId }),
+      }),
+      404,
+      'not_found'
+    );
     await expectErrorResponse(
       await getJournal(jsonRequest(`${url}/${taskId}/journal?limit=0`), {
         params: Promise.resolve({ taskId }),
@@ -737,7 +816,7 @@ describe('KFactory task routes', () => {
       400,
       'invalid_request'
     );
-    mockReadKFactoryTaskJournalForOwner.mockRejectedValue(new KFactoryJournalCursorError());
+    mockReadKFactoryTaskJournalForOwner.mockRejectedValueOnce(new KFactoryJournalCursorError());
     await expectErrorResponse(
       await getJournal(jsonRequest(`${url}/${taskId}/journal?cursor=bad`), {
         params: Promise.resolve({ taskId }),
@@ -745,7 +824,7 @@ describe('KFactory task routes', () => {
       400,
       'invalid_cursor'
     );
-    mockReadKFactoryTaskJournalForOwner.mockRejectedValue(new Error('secret'));
+    mockReadKFactoryTaskJournalForOwner.mockRejectedValueOnce(new Error('secret'));
     await expectErrorResponse(
       await getJournal(jsonRequest(`${url}/${taskId}/journal`), {
         params: Promise.resolve({ taskId }),

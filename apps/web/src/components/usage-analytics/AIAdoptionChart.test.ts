@@ -20,6 +20,10 @@ const mockDrawerState: { open: boolean; metric: string | null } = {
   metric: null,
 };
 
+const mockDrawerProps: {
+  onCloseAutoFocus?: (event: { defaultPrevented: boolean; preventDefault: () => void }) => void;
+} = {};
+
 const mockBackgroundChartData: [number[], number[]][] = [];
 
 jest.mock('recharts', () => {
@@ -61,9 +65,14 @@ jest.mock('./BackgroundChart', () => {
 jest.mock('./MetricDetailDrawer', () => {
   const ReactActual = jest.requireActual('react') as typeof React;
   return {
-    MetricDetailDrawer: (props: { open: boolean; metric: string | null }) => {
+    MetricDetailDrawer: (props: {
+      open: boolean;
+      metric: string | null;
+      onCloseAutoFocus?: (event: { defaultPrevented: boolean; preventDefault: () => void }) => void;
+    }) => {
       mockDrawerState.open = props.open;
       mockDrawerState.metric = props.metric;
+      mockDrawerProps.onCloseAutoFocus = props.onCloseAutoFocus;
       return ReactActual.createElement('div', {
         'data-drawer-open': String(props.open),
         'data-drawer-metric': props.metric ?? '',
@@ -86,9 +95,21 @@ jest.mock('@/components/ui/select', () => {
   const ReactActual = jest.requireActual('react') as typeof React;
   const Container = ({ children }: { children?: ReactNode }) =>
     ReactActual.createElement('div', null, children);
+  const Trigger = ({
+    children,
+    'aria-label': ariaLabel,
+  }: {
+    children?: ReactNode;
+    'aria-label'?: string;
+  }) =>
+    ReactActual.createElement(
+      'button',
+      { type: 'button', role: 'combobox', 'aria-label': ariaLabel },
+      children
+    );
   return {
     Select: Container,
-    SelectTrigger: Container,
+    SelectTrigger: Trigger,
     SelectValue: Container,
     SelectContent: Container,
     SelectItem: Container,
@@ -236,6 +257,7 @@ beforeEach(() => {
   mockRenderCounts.BackgroundChart = 0;
   mockDrawerState.open = false;
   mockDrawerState.metric = null;
+  mockDrawerProps.onCloseAutoFocus = undefined;
   mockBackgroundChartData.length = 0;
 });
 
@@ -382,6 +404,185 @@ describe('AIAdoptionChart keyboard activation', () => {
         ).toBe('coverage');
       }
     }
+  });
+});
+
+describe('AIAdoptionChart drawer focus restoration', () => {
+  it('restores focus to the card that opened the drawer on click and keyboard activation', () => {
+    mountChart();
+    const container = mounted!.container;
+
+    for (const [metric, activation] of [
+      ['frequency', 'click'],
+      ['depth', 'keydown'],
+      ['coverage', 'click'],
+    ] as const) {
+      const card = trendCard(container, metric);
+      const focus = jest.fn();
+      Object.defineProperty(card, 'focus', { configurable: true, value: focus });
+
+      if (activation === 'click') {
+        act(() => {
+          reactProps(card).onClick({ currentTarget: card });
+        });
+      } else {
+        act(() => {
+          reactProps(card).onKeyDown({
+            key: 'Enter',
+            preventDefault: jest.fn(),
+            currentTarget: card,
+          });
+        });
+      }
+
+      expect(mockDrawerState).toEqual({ open: true, metric });
+      const onCloseAutoFocus = mockDrawerProps.onCloseAutoFocus;
+      expect(typeof onCloseAutoFocus).toBe('function');
+      const preventDefault = jest.fn();
+      act(() => {
+        onCloseAutoFocus?.({ defaultPrevented: false, preventDefault });
+      });
+      expect(preventDefault).toHaveBeenCalledTimes(1);
+      expect(focus).toHaveBeenCalledTimes(1);
+    }
+  });
+});
+
+describe('AIAdoptionChart metric help tooltips', () => {
+  it('renders labeled, focusable button triggers with hidden icons for every metric', () => {
+    mountChart();
+    const container = mounted!.container;
+
+    const expectedLabels: Record<string, string> = {
+      Total: 'About Total',
+      Frequency: 'About Frequency',
+      Depth: 'About Depth',
+      Coverage: 'About Coverage',
+    };
+    const buttons = Array.from(
+      container.querySelectorAll('.ai-adoption-timeline button[aria-label]')
+    );
+    expect(buttons).toHaveLength(4);
+    expect(buttons.map(button => button.getAttribute('aria-label'))).toEqual(
+      Object.values(expectedLabels)
+    );
+
+    for (const button of buttons) {
+      expect(button.tagName).toBe('BUTTON');
+      expect(button.getAttribute('type')).toBe('button');
+      expect(button.getAttribute('aria-label')).toBeTruthy();
+      expect(button.className).toContain('focus-visible:ring-2');
+      expect(button.className).toContain('focus-visible:outline-none');
+      expect(button.className).toContain('cursor-help');
+      const icon = button.querySelector('svg');
+      expect(icon).not.toBeNull();
+      expect(icon!.getAttribute('aria-hidden')).toBe('true');
+      expect(icon!.getAttribute('class')).toContain('h-3');
+      expect(icon!.getAttribute('class')).toContain('w-3');
+    }
+  });
+
+  it('stops click and activation-key propagation from help buttons inside trend cards', () => {
+    mountChart();
+    const container = mounted!.container;
+
+    for (const metric of ['frequency', 'depth', 'coverage'] as const) {
+      const card = trendCard(container, metric);
+      const button = card.querySelector('button[aria-label]');
+      expect(button).not.toBeNull();
+
+      const click = {
+        stopPropagation: jest.fn(),
+        preventDefault: jest.fn(),
+      };
+      act(() => {
+        reactProps(button!).onClick(click);
+      });
+      expect(click.stopPropagation).toHaveBeenCalledTimes(1);
+
+      for (const key of ['Enter', ' '] as const) {
+        const stopPropagation = jest.fn();
+        const preventDefault = jest.fn();
+        act(() => {
+          reactProps(button!).onKeyDown({
+            key,
+            stopPropagation,
+            preventDefault,
+          });
+        });
+        expect(stopPropagation).toHaveBeenCalledTimes(1);
+      }
+
+      expect(mockDrawerState).toEqual({ open: false, metric: null });
+      expect(reactProps(card).onClick).toBeDefined();
+      expect(reactProps(card).onKeyDown).toBeDefined();
+    }
+  });
+
+  it('does not swallow non-activation keydowns so Escape and Tab still bubble', () => {
+    mountChart();
+    const container = mounted!.container;
+
+    for (const metric of ['frequency', 'depth', 'coverage'] as const) {
+      const card = trendCard(container, metric);
+      const button = card.querySelector('button[aria-label]');
+      expect(button).not.toBeNull();
+
+      for (const key of ['Escape', 'Tab', 'a'] as const) {
+        const stopPropagation = jest.fn();
+        const preventDefault = jest.fn();
+        const documentKeydown = jest.fn();
+
+        act(() => {
+          reactProps(button!).onKeyDown({
+            key,
+            stopPropagation,
+            preventDefault,
+          });
+          if (stopPropagation.mock.calls.length === 0) {
+            reactProps(card).onKeyDown({ key, stopPropagation, preventDefault });
+            if (stopPropagation.mock.calls.length === 0) {
+              documentKeydown({ key });
+            }
+          }
+        });
+
+        expect(stopPropagation).not.toHaveBeenCalled();
+        expect(preventDefault).not.toHaveBeenCalled();
+        expect(documentKeydown).toHaveBeenCalledTimes(1);
+        expect(mockDrawerState).toEqual({ open: false, metric: null });
+      }
+    }
+  });
+
+  it('keeps every help trigger keyboard-reachable in DOM order without negative tabindex', () => {
+    mountChart();
+    const container = mounted!.container;
+
+    const buttons = Array.from(
+      container.querySelectorAll('.ai-adoption-timeline button[aria-label]')
+    );
+    expect(buttons).toHaveLength(4);
+    for (const button of buttons) {
+      expect(button.getAttribute('disabled')).toBeNull();
+      expect(button.getAttribute('tabindex')).toBeNull();
+      expect(button.getAttribute('aria-label')?.trim()).toBeTruthy();
+    }
+    expect(buttons.map(button => button.getAttribute('aria-label'))).toEqual([
+      'About Total',
+      'About Frequency',
+      'About Depth',
+      'About Coverage',
+    ]);
+  });
+});
+
+describe('AIAdoptionChart view selector accessibility', () => {
+  it('labels the view selector combobox with a non-empty accessible name', () => {
+    mountChart();
+    const combobox = mounted!.container.querySelector('button[role="combobox"]');
+    expect(combobox).not.toBeNull();
+    expect(combobox!.getAttribute('aria-label')?.trim()).toBe('AI adoption view');
   });
 });
 

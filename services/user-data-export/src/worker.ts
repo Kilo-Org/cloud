@@ -16,7 +16,7 @@ import {
   type ReplicaDatabase,
   type StateDb,
 } from './databases';
-import { SourceReadError, TerminalExportError } from './errors';
+import { SessionTranscriptFetchError, SourceReadError, TerminalExportError } from './errors';
 import {
   STS_WEB_USER_DATA_EXPORT_READY,
   webInternalSender,
@@ -43,7 +43,7 @@ import {
 import type { SourceAdapter, ReplicaQuery } from './source-adapters';
 import { uploadGzipStream } from './gzip';
 import { logExportEvent, safeError } from './logging';
-import { classifyFetchFailure, withSpan } from './observability';
+import { classifyFetchFailure, setSpanFields, withSpan } from './observability';
 import {
   readUserDataExportSecret,
   userDataExportBrokerProof,
@@ -157,6 +157,7 @@ export async function handleGenerationFailure(input: {
       phase: input.phase,
       source: input.source,
       terminal: true,
+      failureCode: input.error.failureCode,
       ...safeError(input.error),
     });
     return 'failed';
@@ -241,11 +242,23 @@ async function fetchSessionTranscript(
   env: SessionTranscriptExportEnv,
   input: UserDataExportSessionTranscriptRequest
 ): Promise<string | null> {
-  if (!env.SESSION_INGEST) throw new Error('session transcript service binding unavailable');
+  if (!env.SESSION_INGEST) {
+    throw new SessionTranscriptFetchError(
+      'TRANSCRIPT_BINDING_MISSING',
+      'binding_unavailable',
+      'session transcript service binding unavailable'
+    );
+  }
   const read = await readStsToken(env.STS, STS_SESSION_INGEST_USER_DATA_EXPORT_READ, undefined, {
     brokerProof: userDataExportBrokerProof(env),
   });
-  if (read.kind !== 'token') throw new Error('session transcript credential unavailable');
+  if (read.kind !== 'token') {
+    throw new SessionTranscriptFetchError(
+      'TRANSCRIPT_CREDENTIAL_UNAVAIL',
+      read.reason,
+      'session transcript credential unavailable'
+    );
+  }
 
   const signal = AbortSignal.timeout(SESSION_TRANSCRIPT_TIMEOUT_MS);
   const response = await env.SESSION_INGEST.fetch(
@@ -259,22 +272,55 @@ async function fetchSessionTranscript(
       redirect: 'manual',
       signal,
     })
-  );
+  ).catch((error: unknown) => {
+    const reason = classifyFetchFailure(error);
+    const code =
+      reason === 'timeout'
+        ? 'TRANSCRIPT_TIMEOUT'
+        : reason === 'aborted'
+          ? 'TRANSCRIPT_ABORTED'
+          : 'TRANSCRIPT_FETCH_FAILED';
+    throw new SessionTranscriptFetchError(code, reason, 'session transcript request failed');
+  });
   if (response.status !== 404 && response.status !== 200) {
     await response.body?.cancel().catch(() => undefined);
-    throw new Error(`session transcript service responded ${response.status}`);
+    throw new SessionTranscriptFetchError(
+      'TRANSCRIPT_HTTP_ERROR',
+      'http_status',
+      `session transcript service responded ${response.status}`,
+      response.status
+    );
   }
   const body = response.body
     ? await readBoundedBody(response.body, MAX_SESSION_TRANSCRIPT_BYTES, { signal })
     : ({ ok: true, bytes: new Uint8Array() } as const);
   if (!body.ok) {
     if (body.reason === 'too_large') {
-      throw new Error('session transcript response exceeded the size limit');
+      throw new SessionTranscriptFetchError(
+        'TRANSCRIPT_RESPONSE_TOO_LARGE',
+        'too_large',
+        'session transcript response exceeded the size limit',
+        response.status
+      );
     }
     if (body.reason === 'aborted' || body.reason === 'timeout') {
-      throw new Error('session transcript request timed out');
+      const reason =
+        body.reason === 'timeout' || classifyFetchFailure(signal.reason) === 'timeout'
+          ? 'timeout'
+          : 'aborted';
+      throw new SessionTranscriptFetchError(
+        reason === 'timeout' ? 'TRANSCRIPT_TIMEOUT' : 'TRANSCRIPT_ABORTED',
+        reason,
+        'session transcript request timed out',
+        response.status
+      );
     }
-    throw new Error('session transcript response read failed');
+    throw new SessionTranscriptFetchError(
+      'TRANSCRIPT_READ_FAILED',
+      'read_failed',
+      'session transcript response read failed',
+      response.status
+    );
   }
   const text = new TextDecoder().decode(body.bytes);
 
@@ -283,7 +329,12 @@ async function fetchSessionTranscript(
     try {
       payload = JSON.parse(text);
     } catch {
-      throw new Error('session transcript service returned an unexpected not-found response');
+      throw new SessionTranscriptFetchError(
+        'TRANSCRIPT_UNEXPECTED_404',
+        'unexpected_not_found',
+        'session transcript service returned an unexpected not-found response',
+        404
+      );
     }
     if (
       typeof payload === 'object' &&
@@ -292,7 +343,12 @@ async function fetchSessionTranscript(
     ) {
       return null;
     }
-    throw new Error('session transcript service returned an unexpected not-found response');
+    throw new SessionTranscriptFetchError(
+      'TRANSCRIPT_UNEXPECTED_404',
+      'unexpected_not_found',
+      'session transcript service returned an unexpected not-found response',
+      404
+    );
   }
   return text;
 }
@@ -694,6 +750,8 @@ export async function streamExportSources(
               // Wrapping it would demote that to a skipped source and hand back a file
               // missing its identity section with nothing saying why.
               if (read.error instanceof TerminalExportError) throw read.error;
+              span.setAttribute('export.page.failed', true);
+              setSpanFields(span, safeError(read.error));
               throw new SourceReadError(sourceName, read.error);
             }
             // Only the read is wrapped: a failure there is one source's problem and the

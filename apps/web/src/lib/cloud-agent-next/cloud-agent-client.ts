@@ -27,6 +27,7 @@ import type { GateThreshold } from '@kilocode/app-shared/code-review';
 import type { EgressMode } from '@kilocode/worker-utils/egress-allowlist';
 import { isNetworkSecretStoreRejectionMessage } from '@kilocode/worker-utils/network-secrets';
 import { isValidModelId } from '@kilocode/worker-utils/cloud-agent-next-client';
+import type { RequestedEnvironment } from '@kilocode/worker-utils/cloud-agent-authority';
 import {
   GetEgressAuditResponseSchema,
   type GetEgressAuditInput as EgressAuditPagination,
@@ -210,10 +211,7 @@ type PrepareSessionSharedFields = {
   bitbucketRepositoryUuid?: string;
   kilocodeOrganizationId?: string;
   /** The repository environment the user selected, with branches for its additional repositories. */
-  requestedEnvironment?: {
-    id: string;
-    repositories?: { repoFullName: string; branch?: string }[];
-  };
+  requestedEnvironment?: RequestedEnvironment;
   environmentSetupRunId?: string;
   verificationOf?: { runId: string };
   /** Set by a client that shows an environment picker; see the worker's `requireEnvironmentChoice`. */
@@ -1571,7 +1569,7 @@ export class CloudAgentNextClient {
     if (
       (result.status === 'available' || result.status === 'omitted') &&
       (result.file.path !== input.path ||
-        result.file.revision !== input.expectedRevision ||
+        (input.expectedRevision !== undefined && result.file.revision !== input.expectedRevision) ||
         (input.scope !== undefined && result.file.scope !== input.scope))
     ) {
       throw new Error('Saved worktree file does not match the query');

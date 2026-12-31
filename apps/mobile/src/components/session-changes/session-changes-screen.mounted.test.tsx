@@ -30,6 +30,11 @@ const state = vi.hoisted(() => ({
   reviewCalls: [] as { setDraft?: (draft: unknown) => void; draft?: unknown }[],
 }));
 
+const platformMock = vi.hoisted(() => ({ OS: 'ios' as 'ios' | 'android' }));
+const accessibilityMock = vi.hoisted(() => ({
+  announceForAccessibility: vi.fn(),
+}));
+
 const draftMocks = vi.hoisted(() => ({
   load: {
     settled: true,
@@ -124,8 +129,9 @@ vi.mock('expo-router', () => ({
   useNavigationContainerRef: () => ({ addListener: () => () => undefined }),
 }));
 vi.mock('react-native', () => ({
+  AccessibilityInfo: accessibilityMock,
   I18nManager: { isRTL: false },
-  Platform: { OS: 'ios' },
+  Platform: platformMock,
   StatusBar: { currentHeight: 24 },
   Pressable: 'Pressable',
   View: 'View',
@@ -302,6 +308,8 @@ function latestReviewInput(): {
 }
 
 beforeEach(() => {
+  platformMock.OS = 'ios';
+  accessibilityMock.announceForAccessibility.mockClear();
   state.dataCalls.length = 0;
   state.reviewCalls.length = 0;
   draftMocks.load.settled = true;
@@ -507,30 +515,23 @@ describe('session changes review verification wiring', () => {
     }
   });
 
-  it('forwards the route cloud scope to the changes hook', () => {
-    const organizationId = '00000000-0000-4000-8000-000000000001';
+  it('derives the session scope only from session metadata', () => {
     const ref: { current: TestRenderer.ReactTestRenderer | undefined } = { current: undefined };
+    const props = {
+      sessionId: 'ses-1',
+      cloudAgentSessionId: 'workspace-fixture',
+      organizationId: '00000000-0000-4000-8000-000000000001',
+      readOnly: true,
+    };
     act(() => {
-      ref.current = TestRenderer.create(
-        createElement(SessionChangesScreen, {
-          sessionId: 'ses-1',
-          cloudAgentSessionId: 'workspace-fixture',
-          organizationId,
-        })
-      );
+      ref.current = TestRenderer.create(createElement(SessionChangesScreen, props as never));
     });
     const renderer = ref.current;
     if (!renderer) {
       throw new Error('renderer was not created');
     }
     try {
-      expect(state.dataCalls.at(-1)).toEqual([
-        'ses-1',
-        {
-          initialCloudAgentSessionId: 'workspace-fixture',
-          initialOrganizationId: organizationId,
-        },
-      ]);
+      expect(state.dataCalls.at(-1)).toEqual(['ses-1']);
     } finally {
       renderer.unmount();
     }
@@ -779,6 +780,65 @@ describe('session changes review draft persistence', () => {
         renderer.update(createElement(SessionChangesScreen, { sessionId: 'ses-1' }));
       });
       expect(latestReviewInput().draft).toEqual(local);
+    } finally {
+      renderer.unmount();
+    }
+  });
+});
+
+function renderedBannerText(
+  root: TestRenderer.ReactTestInstance,
+  testID: string
+): TestRenderer.ReactTestInstance {
+  const text = root.find(node => (node.type as string) === 'Text' && node.props.testID === testID);
+  return text;
+}
+
+describe('session changes async banner announcements', () => {
+  it('Android: exposes review-sent and comment-error banners as polite live regions', () => {
+    platformMock.OS = 'android';
+    state.review = {
+      ...state.review,
+      sent: true,
+      commentError: 'Could not save comment',
+    };
+    const renderer = renderScreen();
+    try {
+      const sentBanner = renderedBannerText(renderer.root, 'session-changes-review-sent');
+      expect(sentBanner.props.accessibilityLiveRegion).toBe('polite');
+      expect(sentBanner.props.children).toBe('agentChat.sessionChanges.reviewSent');
+
+      const errorBanner = renderedBannerText(renderer.root, 'session-changes-comment-error');
+      expect(errorBanner.props.accessibilityLiveRegion).toBe('polite');
+      expect(errorBanner.props.children).toBe('Could not save comment');
+
+      expect(accessibilityMock.announceForAccessibility).not.toHaveBeenCalled();
+    } finally {
+      renderer.unmount();
+    }
+  });
+
+  it('iOS: announces review-sent and comment-error banners imperatively', () => {
+    platformMock.OS = 'ios';
+    state.review = {
+      ...state.review,
+      sent: true,
+      commentError: 'Could not save comment',
+    };
+    const renderer = renderScreen();
+    try {
+      expect(accessibilityMock.announceForAccessibility).toHaveBeenCalledTimes(2);
+      expect(accessibilityMock.announceForAccessibility).toHaveBeenCalledWith(
+        'agentChat.sessionChanges.reviewSent'
+      );
+      expect(accessibilityMock.announceForAccessibility).toHaveBeenCalledWith(
+        'Could not save comment'
+      );
+
+      const sentBanner = renderedBannerText(renderer.root, 'session-changes-review-sent');
+      expect(sentBanner.props.accessibilityLiveRegion).toBeUndefined();
+      const errorBanner = renderedBannerText(renderer.root, 'session-changes-comment-error');
+      expect(errorBanner.props.accessibilityLiveRegion).toBeUndefined();
     } finally {
       renderer.unmount();
     }

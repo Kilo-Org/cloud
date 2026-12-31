@@ -25,6 +25,7 @@ describe('summarizePlatformIntegrationsForSetupStatus', () => {
       {
         platform: 'github',
         installed: true,
+        workflowAvailable: true,
         installation: { accountLogin: 'kilocode' },
       },
     ]);
@@ -32,6 +33,7 @@ describe('summarizePlatformIntegrationsForSetupStatus', () => {
       {
         platform: 'github',
         installed: true,
+        workflowAvailable: true,
         installation: { accountLogin: 'kilocode' },
       },
     ]);
@@ -47,6 +49,7 @@ describe('summarizePlatformIntegrationsForSetupStatus', () => {
       {
         platform: 'github',
         installed: true,
+        workflowAvailable: false,
         installation: { accountLogin: 'kilocode' },
         errorMessage: 'GitHub integration requires reauthorization',
       },
@@ -66,6 +69,7 @@ describe('summarizePlatformIntegrationsForSetupStatus', () => {
       {
         platform: 'github',
         installed: true,
+        workflowAvailable: false,
         installation: { accountLogin: 'kilocode' },
         errorMessage: 'GitHub integration is disconnected',
       },
@@ -85,6 +89,7 @@ describe('summarizePlatformIntegrationsForSetupStatus', () => {
       {
         platform: 'github',
         installed: false,
+        workflowAvailable: false,
         installation: { accountLogin: 'kilocode' },
         errorMessage: 'GitHub integration is not properly configured',
       },
@@ -101,6 +106,7 @@ describe('summarizePlatformIntegrationsForSetupStatus', () => {
       {
         platform: 'github',
         installed: true,
+        workflowAvailable: false,
         installation: { accountLogin: 'kilocode' },
         errorMessage: 'No GitHub integration found for this organization',
       },
@@ -117,6 +123,7 @@ describe('summarizePlatformIntegrationsForSetupStatus', () => {
       {
         platform: 'github',
         installed: true,
+        workflowAvailable: true,
         installation: { accountLogin: 'kilocode' },
       },
     ]);
@@ -132,6 +139,46 @@ describe('summarizePlatformIntegrationsForSetupStatus', () => {
         'org'
       )
     ).toEqual([]);
+  });
+
+  it('marks a non-GitHub row installed only when its status is active and it is not suspended', () => {
+    const linearRow = (
+      overrides: Partial<PlatformIntegrationSetupStatusSource> = {}
+    ): PlatformIntegrationSetupStatusSource => ({
+      platform: 'linear',
+      integration_status: 'active',
+      platform_account_login: 'synthetic-workspace',
+      suspended_at: null,
+      ...overrides,
+    });
+
+    expect(summarizePlatformIntegrationsForSetupStatus([linearRow()])).toEqual([
+      {
+        platform: 'linear',
+        installed: true,
+        installation: { workspaceName: 'synthetic-workspace' },
+      },
+    ]);
+    expect(
+      summarizePlatformIntegrationsForSetupStatus([
+        linearRow({ suspended_at: '2026-09-04T00:00:00.000Z' }),
+      ])
+    ).toEqual([
+      {
+        platform: 'linear',
+        installed: false,
+        installation: { workspaceName: 'synthetic-workspace' },
+      },
+    ]);
+    expect(
+      summarizePlatformIntegrationsForSetupStatus([linearRow({ integration_status: 'suspended' })])
+    ).toEqual([
+      {
+        platform: 'linear',
+        installed: false,
+        installation: { workspaceName: 'synthetic-workspace' },
+      },
+    ]);
   });
 
   it('prefers a healthy workflow row over an unavailable sibling', () => {
@@ -152,6 +199,7 @@ describe('summarizePlatformIntegrationsForSetupStatus', () => {
       {
         platform: 'github',
         installed: true,
+        workflowAvailable: true,
         installation: { accountLogin: 'working' },
       },
     ]);

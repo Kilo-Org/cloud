@@ -121,6 +121,18 @@ export type ReviewConfigSaveSender = {
   toggleWrites: number;
   // Whether the current burst already claimed its single post-write settle.
   settleClaimed: boolean;
+  // Independent debounced state machines (repo selection, council) sharing this
+  // scope+platform cache entry. Their timers and pending intents participate in
+  // lifecycle, eviction, clearing, and pre-toggle flushing.
+  aux: Map<string, ReviewConfigSaveAuxSlot>;
+};
+
+export type ReviewConfigSaveAuxSlot = {
+  isIdle(): boolean;
+  hasPending(): boolean;
+  clearTimer(): void;
+  clearPending(): void;
+  flush(): Promise<void> | null;
 };
 
 export type ReviewConfigSaveCoalescer<
@@ -157,7 +169,7 @@ const reviewConfigSaveSenders = new Map<string, ReviewConfigSaveSender>();
 // unsettled save. `useSaveReviewConfig` publishes it as part of `isPending`.
 const reviewConfigSaveStateListeners = new Set<() => void>();
 
-function notifyReviewConfigSaveState(): void {
+export function notifyReviewConfigSaveState(): void {
   for (const listener of reviewConfigSaveStateListeners) {
     listener();
   }
@@ -179,7 +191,8 @@ export function isReviewConfigSavePending(key: string, epoch: number): boolean {
     sender.pendingPatch !== null ||
     sender.timer !== null ||
     sender.inFlight > 0 ||
-    sender.active.length > 0
+    sender.active.length > 0 ||
+    hasPendingReviewConfigSaveAux(sender)
   );
 }
 
@@ -194,8 +207,12 @@ const dispatchMetaByPatch = new WeakMap<object, ReviewConfigSaveDispatchMeta>();
  * flight. The debounce fire, the flush, and the save callbacks check it before
  * they read or write the shared sender entry.
  */
-function isReviewConfigSaveEpochCurrent(epoch: number): boolean {
+export function isReviewConfigSaveEpochCurrent(epoch: number): boolean {
   return isCurrentAuthEpoch(epoch) && !isSignOutActive();
+}
+
+function hasPendingReviewConfigSaveAux(sender: ReviewConfigSaveSender): boolean {
+  return [...sender.aux.values()].some(slot => slot.hasPending());
 }
 
 function isIdleReviewConfigSaveSender(sender: ReviewConfigSaveSender): boolean {
@@ -205,8 +222,17 @@ function isIdleReviewConfigSaveSender(sender: ReviewConfigSaveSender): boolean {
     sender.pendingCallOptions.length === 0 &&
     sender.inFlight === 0 &&
     sender.toggleWrites === 0 &&
-    sender.active.length === 0
+    sender.active.length === 0 &&
+    [...sender.aux.values()].every(slot => slot.isIdle())
   );
+}
+
+function clearReviewConfigSaveSenderTimers(sender: ReviewConfigSaveSender): void {
+  clearTimeout(sender.timer ?? undefined);
+  sender.timer = null;
+  for (const slot of sender.aux.values()) {
+    slot.clearTimer();
+  }
 }
 
 function pruneReviewConfigSaveSenders(now: number, limit: number, protectedKey?: string): void {
@@ -250,8 +276,8 @@ export function getReviewConfigSaveSender(key: string, epoch: number): ReviewCon
     pruneReviewConfigSaveSenders(now, REVIEW_CONFIG_SAVE_SENDERS_MAX, key);
     return existing;
   }
-  clearTimeout(existing?.timer ?? undefined);
   if (existing !== undefined) {
+    clearReviewConfigSaveSenderTimers(existing);
     reviewConfigSaveSenders.delete(key);
     notifyReviewConfigSaveState();
   }
@@ -279,6 +305,7 @@ export function getReviewConfigSaveSender(key: string, epoch: number): ReviewCon
     pendingGeneration: null,
     toggleWrites: 0,
     settleClaimed: false,
+    aux: new Map(),
   };
   reviewConfigSaveSenders.set(key, sender);
   return sender;
@@ -290,9 +317,25 @@ export function getReviewConfigSaveSender(key: string, epoch: number): ReviewCon
  */
 export function clearReviewConfigSaveSenders(): void {
   for (const sender of reviewConfigSaveSenders.values()) {
-    clearTimeout(sender.timer ?? undefined);
+    clearReviewConfigSaveSenderTimers(sender);
   }
   reviewConfigSaveSenders.clear();
+  notifyReviewConfigSaveState();
+}
+
+/**
+ * Drops the pending state of one auxiliary sender kind across every retained
+ * scope+platform entry, leaving the main config sender and other auxiliary
+ * kinds untouched.
+ */
+export function clearReviewConfigSaveAuxSlot(kind: string): void {
+  for (const sender of reviewConfigSaveSenders.values()) {
+    const slot = sender.aux.get(kind);
+    if (slot !== undefined) {
+      slot.clearPending();
+      sender.aux.delete(kind);
+    }
+  }
   notifyReviewConfigSaveState();
 }
 
@@ -458,7 +501,10 @@ function hasPendingReviewConfigPatch(sender: ReviewConfigSaveSender): boolean {
 
 export function hasPendingReviewConfigSave(key: string, epoch: number): boolean {
   const sender = reviewConfigSaveSenders.get(key);
-  return sender?.epoch === epoch && hasPendingReviewConfigPatch(sender);
+  return (
+    sender?.epoch === epoch &&
+    (hasPendingReviewConfigPatch(sender) || hasPendingReviewConfigSaveAux(sender))
+  );
 }
 
 export function beginReviewerToggleWrite(key: string, epoch: number): void {
@@ -625,31 +671,50 @@ export function flushPendingReviewConfigSave(key: string, epoch: number): Promis
   }
   if (!isReviewConfigSaveEpochCurrent(epoch)) {
     clearPendingReviewConfigPatch(sender);
+    for (const slot of sender.aux.values()) {
+      slot.clearPending();
+    }
     pruneReviewConfigSaveSenders(Date.now(), REVIEW_CONFIG_SAVE_SENDERS_MAX);
     return null;
   }
+  const pendingFlushes: Promise<void>[] = [];
   const trigger = sender.flush ?? sender.mutateAsync;
-  if (trigger === null || sender.pendingPatch === null) {
-    return null;
-  }
-  const pending = takePendingReviewConfigPatch(sender);
-  if (pending === null) {
-    return null;
-  }
-  const prepared = prepareReviewConfigSaveDispatch(sender, {
-    senderKey: sender.key,
-    epoch,
-    patch: pending.vars.patch,
-    baseline: pending.vars.baseline,
-    generation: pending.generation,
-    callOptions: mergeReviewConfigSaveCallOptions(pending.callOptions),
-  });
-  return (async () => {
-    try {
-      await trigger(prepared);
-    } catch {
-      // The save mutation reports its own failure and rolls back its baseline.
+  if (trigger !== null && sender.pendingPatch !== null) {
+    const pending = takePendingReviewConfigPatch(sender);
+    if (pending !== null) {
+      const prepared = prepareReviewConfigSaveDispatch(sender, {
+        senderKey: sender.key,
+        epoch,
+        patch: pending.vars.patch,
+        baseline: pending.vars.baseline,
+        generation: pending.generation,
+        callOptions: mergeReviewConfigSaveCallOptions(pending.callOptions),
+      });
+      pendingFlushes.push(
+        (async () => {
+          try {
+            await trigger(prepared);
+          } catch {
+            // The save mutation reports its own failure and rolls back its baseline.
+          }
+        })()
+      );
     }
+  }
+  for (const slot of sender.aux.values()) {
+    const flush = slot.flush();
+    if (flush !== null) {
+      pendingFlushes.push(flush);
+    }
+  }
+  if (pendingFlushes.length === 0) {
+    return null;
+  }
+  if (pendingFlushes.length === 1) {
+    return pendingFlushes[0] ?? null;
+  }
+  return (async () => {
+    await Promise.all(pendingFlushes);
   })();
 }
 
@@ -684,7 +749,7 @@ export function releaseReviewConfigSave(
   sender.touchedAt = Date.now();
   if (outcome === 'success') {
     if (sender.baseData !== undefined) {
-      sender.baseData = { ...sender.baseData, ...meta.batch.patch };
+      sender.baseData = mergeConfigPatch(sender.baseData, meta.batch.patch);
     }
   } else if (options.applyCache !== false) {
     applyFailedPatchRollback(sender, meta);
@@ -793,7 +858,9 @@ function applyOptimisticPatch(
   queryKey: readonly unknown[],
   patch: ConfigPatch
 ): void {
-  queryClient.setQueryData<ReviewConfigData>(queryKey, old => (old ? { ...old, ...patch } : old));
+  queryClient.setQueryData<ReviewConfigData>(queryKey, old =>
+    old ? mergeConfigPatch(old, patch) : old
+  );
 }
 
 type ApplyReviewConfigSaveInput = {

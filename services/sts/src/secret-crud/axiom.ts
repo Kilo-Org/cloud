@@ -4,11 +4,14 @@ import {
   AUDIT_RELAY_HOLE_SWEEP_ZERO_FIELDS,
   AUDIT_RELAY_SIGNAL_EVENTS,
   AUDIT_RELAY_TERMINAL_SIGNAL_EVENTS,
+  SHARED_SECRET_FOLDER_PATH,
   type StsEnvironment,
 } from '@kilocode/sts-contracts';
 import { fetchWithTimeout, readBoundedBody } from '@kilocode/worker-utils';
 import { z } from 'zod';
 import { BUNDLE_DELIVERED_EVENT_TYPE, bundleAuditStreamPrefix, stsSource } from '../audit/events';
+import { REVALIDATION_AUDIT_INTERVAL_MS } from '../constants';
+import { errorName } from '../dos/common';
 import { currentTraceContext, withTraceRequestInit } from '../trace';
 import { formatSharedRefSource, NON_OWN_SECRET_SOURCES } from '../types';
 
@@ -17,9 +20,10 @@ import { formatSharedRefSource, NON_OWN_SECRET_SOURCES } from '../types';
  * proving zero `ai.kilo.sts.bundle.delivered` reads naming this key in the past 30 days,
  * through the supported Axiom edge query endpoint (`AXIOM_EDGE_URL`, tabular format — the
  * legacy `/v1/datasets/_apl` path retires 2026-12-31 and rejects query-budgeted tokens).
- * The scanned window is 744 h: the 720 h silence proof plus BundleDO's 24 h revalidation
- * sample interval, so a full delivery just outside 720 h cannot suppress the one sample
- * that would have landed inside it. A delivery names a key in `data.attributes.secrets`
+ * The scanned window is 720 h of silence proof plus BundleDO's revalidation sample
+ * interval (rounded up to whole hours), so a full delivery just outside 720 h cannot
+ * suppress the one sample that would have landed inside it. A delivery names a key in
+ * `data.attributes.secrets`
  * (`NAME:version` rows) or, for an aliased `/shared` row, in the index-aligned
  * `data.attributes.sources` (`ref:/shared/NAME`); for an own-folder target the two arrays
  * are matched pairwise, so a shared- or group-sourced entry never counts as a read of the
@@ -52,7 +56,12 @@ const TabularSchema = z.looseObject({
   ),
 });
 
-export const DELETE_EVIDENCE_WINDOW_HOURS = 744;
+const ZERO_READ_PROOF_WINDOW_HOURS = 720;
+const REVALIDATION_AUDIT_INTERVAL_HOURS = Math.ceil(
+  REVALIDATION_AUDIT_INTERVAL_MS / (60 * 60 * 1000)
+);
+export const DELETE_EVIDENCE_WINDOW_HOURS =
+  ZERO_READ_PROOF_WINDOW_HOURS + REVALIDATION_AUDIT_INTERVAL_HOURS;
 const FRESH_WATERMARK_MS = 15 * 60 * 1000;
 
 /** Each STS deployment's own audit dataset, unless an explicit override names another. */
@@ -72,7 +81,7 @@ export function deleteGateApl(
   key: string,
   stsEnvironment: StsEnvironment,
   datasetOverride?: string | null,
-  ownerWorkload?: string
+  workloads?: readonly string[]
 ): string {
   const head = [
     `['${auditDataset(stsEnvironment, datasetOverride)}']`,
@@ -80,9 +89,8 @@ export function deleteGateApl(
     `| where source == '${stsSource(stsEnvironment)}'`,
     `| where type == '${BUNDLE_DELIVERED_EVENT_TYPE}'`,
   ];
-  if (folder !== '/shared' && ownerWorkload !== undefined && ownerWorkload.length > 0) {
-    // An own-folder secret can only ever be delivered to its one owning workload. Entries
-    // are matched index-aligned (`with_itemindex`, the form Axiom APL supports): only a
+  if (folder !== SHARED_SECRET_FOLDER_PATH && workloads?.length) {
+    // Match entries index-aligned (`with_itemindex`, the form Axiom APL supports): only a
     // direct shared fallback (`src == 'shared'`, the resolver serving `/shared/<key>` for
     // a name the own folder never held) or group delivery (`src == 'group'`) is excluded. A
     // `ref:/shared/...` source on a same-named entry is this folder's local alias row being
@@ -90,7 +98,7 @@ export function deleteGateApl(
     const nonOwnFilter = NON_OWN_SECRET_SOURCES.map(source => `src != '${source}'`).join(' and ');
     return [
       ...head,
-      `| where tostring(column_ifexists('data.attributes.workload', '')) == '${ownerWorkload}'`,
+      `| where tostring(column_ifexists('data.attributes.workload', '')) in ('${workloads.join("', '")}')`,
       `| extend secrets_arr = column_ifexists('data.attributes.secrets', dynamic([])), sources_arr = column_ifexists('data.attributes.sources', dynamic([]))`,
       `| mv-expand with_itemindex=idx secrets_arr`,
       `| extend src = tostring(sources_arr[toint(idx)])`,
@@ -282,40 +290,89 @@ function axiomMaxSeqAndWatermarkFromAxiomResponse(
   return { byWorkload, watermarkMs };
 }
 
+type AxiomStage =
+  | 'token'
+  | 'reads'
+  | 'watermark'
+  | 'signals'
+  | 'relay_sweep'
+  | 'axiom_max_seq'
+  | 'relay_signals'
+  | 'query';
+
+class AxiomQueryError extends Error {
+  constructor(
+    readonly stage: AxiomStage,
+    readonly outcome: string,
+    readonly status?: number,
+    readonly errorClass?: string
+  ) {
+    super(`axiom query ${outcome}`);
+    this.name = 'AxiomQueryError';
+  }
+}
+
+function logAxiomUnavailable(params: {
+  stage: AxiomStage;
+  outcome: string;
+  status?: number;
+  reason?: string;
+  stsEnvironment: StsEnvironment;
+}): void {
+  console.warn('sts: secret-crud delete gate dependency failed', {
+    dependency: 'axiom',
+    stage: params.stage,
+    outcome: params.outcome,
+    ...(params.status === undefined ? {} : { status: params.status }),
+    ...(params.reason === undefined ? {} : { reason: params.reason }),
+    stsEnvironment: params.stsEnvironment,
+  });
+}
+
 async function aplQuery(
   endpoint: string,
   token: string,
   apl: string,
   window: { start: string; end: string },
   fetcher: typeof fetch,
+  stage: AxiomStage,
   deadlineMs?: number
 ): Promise<unknown> {
   const remainingMs = deadlineMs === undefined ? Number.POSITIVE_INFINITY : deadlineMs - Date.now();
-  if (remainingMs <= 0) throw new Error('axiom query deadline exceeded');
-  const response = await fetchWithTimeout(
-    fetcher,
-    `${endpoint}?format=tabular`,
-    withTraceRequestInit(
-      {
-        method: 'POST',
-        headers: {
-          authorization: `Bearer ${token}`,
-          'content-type': 'application/json',
+  if (remainingMs <= 0) throw new AxiomQueryError(stage, 'deadline_exceeded');
+  let response: Response;
+  try {
+    response = await fetchWithTimeout(
+      fetcher,
+      `${endpoint}?format=tabular`,
+      withTraceRequestInit(
+        {
+          method: 'POST',
+          headers: {
+            authorization: `Bearer ${token}`,
+            'content-type': 'application/json',
+          },
+          body: JSON.stringify({ apl, startTime: window.start, endTime: window.end }),
         },
-        body: JSON.stringify({ apl, startTime: window.start, endTime: window.end }),
-      },
-      currentTraceContext()
-    ),
-    Math.min(8_000, remainingMs)
-  );
+        currentTraceContext()
+      ),
+      Math.min(8_000, remainingMs)
+    );
+  } catch (error) {
+    throw new AxiomQueryError(stage, 'fetch_failed', undefined, errorName(error));
+  }
   if (!response.ok) {
     void response.body?.cancel().catch(() => undefined);
-    throw new Error('axiom query failed');
+    throw new AxiomQueryError(stage, 'http_error', response.status);
   }
-  if (response.body === null) throw new Error('axiom query failed');
+  if (response.body === null) throw new AxiomQueryError(stage, 'empty_body');
   const read = await readBoundedBody(response.body, 1024 * 1024);
-  if (!read.ok) throw new Error('axiom query failed');
-  return JSON.parse(new TextDecoder().decode(read.bytes)) as unknown;
+  if (!read.ok) throw new AxiomQueryError(stage, `body_${read.reason}`);
+  try {
+    return JSON.parse(new TextDecoder().decode(read.bytes)) as unknown;
+  } catch (error) {
+    throw new AxiomQueryError(stage, 'invalid_json', response.status, errorName(error));
+  }
 }
 
 export async function checkAxiomZeroReads(params: {
@@ -327,16 +384,21 @@ export async function checkAxiomZeroReads(params: {
   /** Explicit dataset/script overrides (local/test deployments); derived when absent. */
   auditDataset?: string | null;
   relayScript?: string | null;
-  /** Reader workloads whose Axiom sequence coverage the caller will verify per workload. */
+  /** Scope own-folder reads to the same readers whose sequence coverage the caller verifies. */
   workloads?: readonly string[];
-  /** Own-folder deletes only: the one workload that owns the folder, scoping the read count. */
-  ownerWorkload?: string;
   fetcher?: typeof fetch;
   now?: number;
   /** The delete gate's shared end-to-end deadline; every query here obeys what remains of it. */
   deadlineMs?: number;
 }): Promise<AxiomDeleteGateResult> {
-  if (params.token === null) return { ok: false, reason: 'axiom_unavailable' };
+  if (params.token === null) {
+    logAxiomUnavailable({
+      stage: 'token',
+      outcome: 'missing_token',
+      stsEnvironment: params.stsEnvironment,
+    });
+    return { ok: false, reason: 'axiom_unavailable' };
+  }
   const fetcher = params.fetcher ?? fetch;
   const now = params.now ?? Date.now();
   const window = {
@@ -359,10 +421,11 @@ export async function checkAxiomZeroReads(params: {
           params.key,
           params.stsEnvironment,
           params.auditDataset,
-          params.ownerWorkload
+          params.workloads
         ),
         window,
         fetcher,
+        'reads',
         params.deadlineMs
       ),
       hasWorkloads
@@ -373,6 +436,7 @@ export async function checkAxiomZeroReads(params: {
             watermarkApl(params.stsEnvironment, params.auditDataset),
             window,
             fetcher,
+            'watermark',
             params.deadlineMs
           ),
       aplQuery(
@@ -381,6 +445,7 @@ export async function checkAxiomZeroReads(params: {
         relaySignalsApl(params.stsEnvironment, params.relayScript),
         window,
         fetcher,
+        'signals',
         params.deadlineMs
       ),
       aplQuery(
@@ -389,6 +454,7 @@ export async function checkAxiomZeroReads(params: {
         relaySweepApl(params.stsEnvironment, params.relayScript, now),
         window,
         fetcher,
+        'relay_sweep',
         params.deadlineMs
       ),
       hasWorkloads
@@ -399,6 +465,7 @@ export async function checkAxiomZeroReads(params: {
             // Full-retention window, separate from the 744 h read-count window above.
             { start: new Date(0).toISOString(), end: window.end },
             fetcher,
+            'axiom_max_seq',
             params.deadlineMs
           )
         : Promise.resolve(null),
@@ -415,27 +482,82 @@ export async function checkAxiomZeroReads(params: {
       watermark = watermarkFromAxiomResponse(watermarkBody);
       axiomMaxSeqByWorkload = {};
     }
-  } catch {
+  } catch (error) {
+    if (error instanceof AxiomQueryError) {
+      logAxiomUnavailable({
+        stage: error.stage,
+        outcome: error.outcome,
+        status: error.status,
+        reason: error.errorClass ?? errorName(error),
+        stsEnvironment: params.stsEnvironment,
+      });
+    } else {
+      logAxiomUnavailable({
+        stage: 'query',
+        outcome: 'query_error',
+        reason: errorName(error),
+        stsEnvironment: params.stsEnvironment,
+      });
+    }
     return { ok: false, reason: 'axiom_unavailable' };
   }
+  const invalidStage: AxiomStage | null =
+    reads === null
+      ? 'reads'
+      : axiomMaxSeqByWorkload === null
+        ? 'axiom_max_seq'
+        : watermark === null
+          ? 'watermark'
+          : signals === null
+            ? 'signals'
+            : freshCleanSweeps === null
+              ? 'relay_sweep'
+              : null;
   if (
+    invalidStage !== null ||
     reads === null ||
     watermark === null ||
     signals === null ||
     freshCleanSweeps === null ||
     axiomMaxSeqByWorkload === null
   ) {
+    logAxiomUnavailable({
+      stage: invalidStage ?? 'reads',
+      outcome: 'invalid_response',
+      stsEnvironment: params.stsEnvironment,
+    });
     return { ok: false, reason: 'axiom_unavailable' };
   }
-  if (now - watermark > FRESH_WATERMARK_MS) return { ok: false, reason: 'axiom_unavailable' };
+  if (now - watermark > FRESH_WATERMARK_MS) {
+    logAxiomUnavailable({
+      stage: 'watermark',
+      outcome: 'stale_watermark',
+      stsEnvironment: params.stsEnvironment,
+    });
+    return { ok: false, reason: 'axiom_unavailable' };
+  }
   if (reads > 0) return { ok: false, reason: 'recent_reads_in_axiom', reads };
   // Any R2-only fallback in the window: the missing deliveries are in the archive, not
   // in Axiom, so zero reads here cannot prove the key is dead. Fail closed; an operator
   // verifies the archive before this delete can proceed.
-  if (signals > 0) return { ok: false, reason: 'axiom_unavailable' };
+  if (signals > 0) {
+    logAxiomUnavailable({
+      stage: 'relay_signals',
+      outcome: 'signals_present',
+      stsEnvironment: params.stsEnvironment,
+    });
+    return { ok: false, reason: 'axiom_unavailable' };
+  }
   // And the relay's newest custody sweep must be fresh and clean: no sweep inside 2 h,
   // a failed check, or any retained STS-bundle custody (legacy parked rows included)
   // means the archive side is unverified, so the delete stays closed.
-  if (freshCleanSweeps !== 1) return { ok: false, reason: 'axiom_unavailable' };
+  if (freshCleanSweeps !== 1) {
+    logAxiomUnavailable({
+      stage: 'relay_sweep',
+      outcome: 'unclean_sweep',
+      stsEnvironment: params.stsEnvironment,
+    });
+    return { ok: false, reason: 'axiom_unavailable' };
+  }
   return { ok: true, reads: 0, watermarkMs: watermark, axiomMaxSeqByWorkload };
 }

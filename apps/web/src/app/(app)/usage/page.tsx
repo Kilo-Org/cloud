@@ -5,7 +5,7 @@ import { dehydrate, HydrationBoundary, QueryClient } from '@tanstack/react-query
 import { createTRPCOptionsProxy } from '@trpc/tanstack-react-query';
 import { TRPCError } from '@trpc/server';
 import { createTRPCContext } from '@kilocode/web-shared/lib/trpc/init';
-import { getUserFromAuthOrRedirect } from '@kilocode/web-shared/lib/user/server';
+import { getServerComponentUserOrRedirect } from '@/lib/auth/server-component-auth';
 import { UsageAnalyticsDashboard } from '@/components/usage-analytics/UsageAnalyticsDashboard';
 import { ChatGptUsageLink } from '@/components/chatgpt/ChatGptUsageLink';
 import { parseDashboardStateFromParams } from '@/components/usage-analytics/dashboard-state';
@@ -94,7 +94,7 @@ export default async function UsagePage({
 }: {
   searchParams?: Promise<UsagePageSearchParams>;
 } = {}) {
-  const user = await getUserFromAuthOrRedirect();
+  const { auth, user } = await getServerComponentUserOrRedirect();
   const search = (await searchParams) ?? {};
   // Client-side navigations (such as the dashboard syncing filters through
   // `router.replace`) trigger RSC requests that re-render this page with the
@@ -114,13 +114,11 @@ export default async function UsagePage({
     try {
       const prefetch = withUsageReadScope(
         async () => {
-          const ctx = await createTRPCContext();
+          const ctx = await createTRPCContext({ resolvedAuth: auth });
           if (Date.now() >= deadlineAt) return;
           const trpc = createTRPCOptionsProxy({ router: rootRouter, ctx, queryClient });
           const results = await Promise.allSettled([
             queryClient.query(trpc.usageAnalytics.getDashboard.queryOptions(inputs.dashboard)),
-            queryClient.query(trpc.usageAnalytics.getTimeseries.queryOptions(inputs.timeseries)),
-            queryClient.query(trpc.usageAnalytics.getTable.queryOptions(inputs.table)),
           ]);
           for (const result of results) {
             if (

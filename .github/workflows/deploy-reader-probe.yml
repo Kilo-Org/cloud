@@ -1,0 +1,76 @@
+name: Deploy reader feasibility probe
+
+on:
+  workflow_dispatch:
+
+permissions: {}
+
+concurrency:
+  group: deploy-reader-probe
+  cancel-in-progress: false
+
+jobs:
+  measure:
+    if: github.repository == 'Kilo-Org/cloud' && github.ref == 'refs/heads/main'
+    runs-on: ${{ vars.RUNNER_MEDIUM_LABEL || 'ubuntu-latest' }}
+    timeout-minutes: 7
+    permissions:
+      contents: read
+      actions: read
+      checks: read
+    outputs:
+      sample: ${{ steps.probe.outputs.sample }}
+    steps:
+      - uses: useblacksmith/checkout@41cdeedae8edb2e684ba22896a5fd2a3cb85db6b
+        env:
+          BLACKSMITH_VM_ID: ''
+        with:
+          ref: ${{ github.sha }}
+          fetch-depth: 0
+          filter: blob:none
+          persist-credentials: false
+      - name: Measure live reader and closing queries
+        timeout-minutes: 5
+        id: probe
+        env:
+          GITHUB_TOKEN: ${{ github.token }}
+        run: node scripts/ci/deploy-reader-probe.mjs
+      - uses: actions/upload-artifact@043fb46d1a93c77aae656e7c1c64a875d1fc6a0a
+        if: ${{ !cancelled() }}
+        with:
+          name: deploy-reader-measurements
+          path: ${{ runner.temp }}/deploy-reader-measurements.json
+          if-no-files-found: error
+          retention-days: 7
+
+  control:
+    needs: measure
+    if: >-
+      !cancelled() && github.repository == 'Kilo-Org/cloud' && github.ref == 'refs/heads/main' &&
+      needs.measure.outputs.sample != ''
+    runs-on: ${{ vars.RUNNER_MEDIUM_LABEL || 'ubuntu-latest' }}
+    timeout-minutes: 3
+    permissions:
+      contents: read
+      actions: read
+    steps:
+      - uses: useblacksmith/checkout@41cdeedae8edb2e684ba22896a5fd2a3cb85db6b
+        env:
+          BLACKSMITH_VM_ID: ''
+        with:
+          ref: ${{ github.sha }}
+          persist-credentials: false
+          sparse-checkout: scripts/ci
+      - name: Repeat the same queries without checks access
+        timeout-minutes: 1
+        env:
+          GITHUB_TOKEN: ${{ github.token }}
+          PROBE_SAMPLE: ${{ needs.measure.outputs.sample }}
+        run: node scripts/ci/deploy-reader-probe.mjs --control
+      - uses: actions/upload-artifact@043fb46d1a93c77aae656e7c1c64a875d1fc6a0a
+        if: ${{ !cancelled() }}
+        with:
+          name: deploy-reader-control
+          path: ${{ runner.temp }}/deploy-reader-control.json
+          if-no-files-found: error
+          retention-days: 7

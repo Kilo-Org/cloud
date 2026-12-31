@@ -2,6 +2,20 @@ export const MERMAID_VERSION = '11.12.0';
 export const SCRIPT_FILE_NAME = `mermaid-${MERMAID_VERSION}.js`;
 export const PAGE_FILE_NAME = `diagram-${MERMAID_VERSION}.html`;
 
+/** The message kinds the host page posts to the app. */
+export const DIAGRAM_MESSAGE_KINDS = {
+  height: 'height',
+  error: 'error',
+} as const;
+
+/** The keys of the render state the app injects into the host page. */
+export const RENDER_STATE_KEYS = {
+  source: 'source',
+  dark: 'dark',
+  background: 'background',
+  themeVariables: 'themeVariables',
+} as const;
+
 /**
  * The static page every diagram loads. It renders nothing until the app
  * calls `window.kiloRenderDiagram` with the diagram source and colors.
@@ -34,11 +48,11 @@ window.kiloRenderDiagram = state => {
   paint();
 };
 function report() {
-  post({ kind: 'height', height: Math.ceil(host.getBoundingClientRect().height), source: painted });
+  post({ kind: '${DIAGRAM_MESSAGE_KINDS.height}', height: Math.ceil(host.getBoundingClientRect().height), ${RENDER_STATE_KEYS.source}: painted });
 }
 function paint() {
   if (running || wanted === null) return;
-  const { source, dark, background, themeVariables } = wanted;
+  const { ${RENDER_STATE_KEYS.source}, ${RENDER_STATE_KEYS.dark}, ${RENDER_STATE_KEYS.background}, ${RENDER_STATE_KEYS.themeVariables} } = wanted;
   wanted = null;
   running = true;
   document.documentElement.style.background = background;
@@ -60,7 +74,7 @@ function paint() {
   } catch (e) {
     painted = null;
     running = false;
-    post({ kind: 'error', source });
+    post({ kind: '${DIAGRAM_MESSAGE_KINDS.error}', ${RENDER_STATE_KEYS.source} });
     return;
   }
   rendered.then(({ svg }) => {
@@ -75,7 +89,7 @@ function paint() {
     requestAnimationFrame(report);
   }).catch(() => {
     painted = null;
-    post({ kind: 'error', source });
+    post({ kind: '${DIAGRAM_MESSAGE_KINDS.error}', ${RENDER_STATE_KEYS.source} });
   }).then(() => {
     running = false;
     paint();

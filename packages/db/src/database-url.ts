@@ -1,5 +1,15 @@
 import type { ClientConfig } from 'pg';
 
+export class MissingDatabaseConfigError extends Error {
+  readonly variable: string;
+
+  constructor(variable: string, message = `${variable} not configured`) {
+    super(message);
+    this.name = 'MissingDatabaseConfigError';
+    this.variable = variable;
+  }
+}
+
 export class DatabaseTlsPolicyError extends Error {
   constructor() {
     super(
@@ -25,7 +35,7 @@ export function computeDatabaseUrl(resolvedUrl?: string): string {
   const postgresUrl = resolvedUrl ?? process.env[variable] ?? '';
 
   if (!postgresUrl) {
-    throw new Error(`${variable} not configured`);
+    throw new MissingDatabaseConfigError(variable);
   }
 
   if (process.env.NODE_ENV !== 'test') {

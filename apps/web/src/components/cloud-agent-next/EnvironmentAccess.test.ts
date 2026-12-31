@@ -10,6 +10,14 @@ import { click, clickButton, findButton, mount } from './linkedom-test-utils';
 
 Object.assign(globalThis, { React });
 
+async function flushLazy(): Promise<void> {
+  for (let tick = 0; tick < 4; tick += 1) {
+    await act(async () => {
+      await new Promise(resolve => setTimeout(resolve, 0));
+    });
+  }
+}
+
 jest.mock('@/hooks/useEnvironmentSetupRuns', () => ({
   useEnvironmentSetupEnabled: () => ({ data: { enabled: false, canStart: false } }),
   useOpenEnvironmentSetupRuns: () => ({ data: [] }),
@@ -20,6 +28,7 @@ jest.mock('@/hooks/useEnvironmentSetupRuns', () => ({
   }),
 }));
 
+let mockPopoverKeepClosedContent = false;
 let mockCanManage = false;
 let mockCanManageEnabled: boolean | undefined;
 let mockEnvironment: EnvironmentResponse;
@@ -152,7 +161,9 @@ jest.mock('@/components/ui/popover', () => {
 
   const PopoverContent = ({ children }: { children?: ReactNode }) => {
     const context = react.useContext(PopoverContext);
-    return context.open ? react.createElement('div', null, children) : null;
+    return context.open || mockPopoverKeepClosedContent
+      ? react.createElement('div', null, children)
+      : null;
   };
 
   return { Popover, PopoverTrigger, PopoverContent };
@@ -368,7 +379,7 @@ describe('environment access for members and managers', () => {
     }
   });
 
-  test('a member opens a read-only dialog, navigates its editors, and closes it', () => {
+  test('a member opens a read-only dialog, navigates its editors, and closes it', async () => {
     mockCanManage = false;
     const mounted = mount(chipElement());
     try {
@@ -378,6 +389,7 @@ describe('environment access for members and managers', () => {
       expect(dialogContent(mounted.container)).toBeNull();
 
       click(trigger);
+      await flushLazy();
       let content = dialogContent(mounted.container);
       expect(content).not.toBeNull();
       expect(content?.textContent).toContain(
@@ -421,7 +433,7 @@ describe('environment access for members and managers', () => {
     }
   });
 
-  test('a manager still gets editable controls and save/delete actions', () => {
+  test('a manager still gets editable controls and save/delete actions', async () => {
     mockCanManage = true;
     const mounted = mount(chipElement());
     try {
@@ -430,6 +442,7 @@ describe('environment access for members and managers', () => {
       expect(trigger).toBeDefined();
 
       click(trigger);
+      await flushLazy();
       const content = dialogContent(mounted.container);
       expect(content).not.toBeNull();
       expect(content?.textContent).not.toContain('View only');
@@ -471,38 +484,42 @@ describe('environment access for members and managers', () => {
   });
 });
 
-test.each([false, true])('V2 membership is editable only for managers: canManage=%s', canManage => {
-  mockCanManage = canManage;
-  mockEnvironment = {
-    ...environmentDetail,
-    platform: undefined,
-    repoFullName: undefined,
-    gitlabCloneUrl: undefined,
-    bitbucketWorkspaceUuid: undefined,
-    bitbucketRepositoryUuid: undefined,
-    repositories: [
-      { platform: 'github', repoFullName: 'Kilo-Org/cloud' },
-      { platform: 'github', repoFullName: 'Kilo-Org/cli' },
-    ],
-  };
-  const mounted = mount(chipElement());
-  try {
-    click(mounted.container.querySelector('[aria-label="Choose environment"]'));
-    click(findButton(mounted.container, canManage ? 'Edit environment' : 'View environment'));
-    const remove = mounted.container.querySelector('[aria-label="Remove Kilo-Org/cli"]');
-    expect(remove).not.toBeNull();
-    expect(remove?.closest('fieldset')?.hasAttribute('disabled')).toBe(!canManage);
-    if (canManage) {
-      click(remove);
-      expect(mounted.container.querySelector('[aria-label="Remove Kilo-Org/cli"]')).toBeNull();
-      expect(findButton(mounted.container, 'Save environment')?.disabled).toBe(false);
-    } else {
-      expect(findButton(mounted.container, 'Save environment')).toBeUndefined();
+test.each([false, true])(
+  'V2 membership is editable only for managers: canManage=%s',
+  async canManage => {
+    mockCanManage = canManage;
+    mockEnvironment = {
+      ...environmentDetail,
+      platform: undefined,
+      repoFullName: undefined,
+      gitlabCloneUrl: undefined,
+      bitbucketWorkspaceUuid: undefined,
+      bitbucketRepositoryUuid: undefined,
+      repositories: [
+        { platform: 'github', repoFullName: 'Kilo-Org/cloud' },
+        { platform: 'github', repoFullName: 'Kilo-Org/cli' },
+      ],
+    };
+    const mounted = mount(chipElement());
+    try {
+      click(mounted.container.querySelector('[aria-label="Choose environment"]'));
+      click(findButton(mounted.container, canManage ? 'Edit environment' : 'View environment'));
+      await flushLazy();
+      const remove = mounted.container.querySelector('[aria-label="Remove Kilo-Org/cli"]');
+      expect(remove).not.toBeNull();
+      expect(remove?.closest('fieldset')?.hasAttribute('disabled')).toBe(!canManage);
+      if (canManage) {
+        click(remove);
+        expect(mounted.container.querySelector('[aria-label="Remove Kilo-Org/cli"]')).toBeNull();
+        expect(findButton(mounted.container, 'Save environment')?.disabled).toBe(false);
+      } else {
+        expect(findButton(mounted.container, 'Save environment')).toBeUndefined();
+      }
+    } finally {
+      mounted.cleanup();
     }
-  } finally {
-    mounted.cleanup();
   }
-});
+);
 
 test('a failed detail refetch preserves the edited form and its dirty state', () => {
   mockEnvironment = {
@@ -596,6 +613,93 @@ test('the snapshot tab puts the build controls beside the snapshot build script'
   }
 });
 
+test('environment mapping is deferred while closed and memoized on rerenders', () => {
+  const track = (id: string, name: string, repos: { repoFullName: string }[]) => {
+    let accesses = 0;
+    const value = {
+      ...environment,
+      id,
+      name,
+      repositories: [] as { platform: 'github'; repoFullName: string }[],
+    };
+    Object.defineProperty(value, 'repositories', {
+      enumerable: true,
+      get: () => {
+        accesses += 1;
+        return repos.map(repo => ({ platform: 'github' as const, ...repo }));
+      },
+    });
+    return { value: value as unknown as EnvironmentSummary, accesses: () => accesses };
+  };
+  const selected = track('env-selected', 'Selected Environment', [
+    { repoFullName: 'Kilo-Org/kilocode' },
+    { repoFullName: 'Kilo-Org/extra' },
+  ]);
+  const candidate = track('env-candidate', 'Candidate Environment', [
+    { repoFullName: 'Kilo-Org/kilocode' },
+  ]);
+  const props = {
+    repository: { platform: 'github' as const, fullName: 'Kilo-Org/kilocode' },
+    repositoryLabel: 'Kilo-Org/kilocode',
+    environment: selected.value,
+    environments: [selected.value, candidate.value],
+    onChooseEnvironment: () => {},
+  };
+
+  const mounted = mount(React.createElement(RepositoryEnvironmentChip, props));
+  try {
+    // environmentMembers reads the repositories getter once for its guard and once to map.
+    expect(selected.accesses()).toBe(2);
+    expect(candidate.accesses()).toBe(0);
+    expect(mounted.container.textContent).toContain('Selected Environment');
+    expect(mounted.container.textContent).toContain('2 repos');
+
+    mounted.rerender(
+      React.createElement(RepositoryEnvironmentChip, {
+        ...props,
+        repositoryLabel: 'Kilo-Org/renamed',
+      })
+    );
+    expect(selected.accesses()).toBe(2);
+    expect(candidate.accesses()).toBe(0);
+
+    click(mounted.container.querySelector('[aria-label="Choose environment"]'));
+    expect(selected.accesses()).toBe(4);
+    expect(candidate.accesses()).toBe(2);
+    expect(mounted.container.textContent).toContain('Candidate Environment');
+    expect(mounted.container.textContent).toContain('Kilo-Org/extra');
+    expect(mounted.container.textContent).toContain('1 repo');
+
+    mounted.rerender(
+      React.createElement(RepositoryEnvironmentChip, {
+        ...props,
+        repositoryLabel: 'Kilo-Org/renamed-again',
+      })
+    );
+    expect(selected.accesses()).toBe(4);
+    expect(candidate.accesses()).toBe(2);
+  } finally {
+    mounted.cleanup();
+  }
+});
+
+test('picker content stays mounted through the popover close animation', () => {
+  mockPopoverKeepClosedContent = true;
+  const mounted = mount(chipElement());
+  try {
+    const trigger = mounted.container.querySelector('[aria-label="Choose environment"]');
+    expect(trigger).not.toBeNull();
+    click(trigger);
+    expect(mounted.container.textContent).toContain('Environments for Kilo-Org/kilocode');
+
+    click(trigger);
+    expect(mounted.container.textContent).toContain('Environments for Kilo-Org/kilocode');
+  } finally {
+    mounted.cleanup();
+  }
+});
+
 afterEach(() => {
+  mockPopoverKeepClosedContent = false;
   jest.clearAllMocks();
 });

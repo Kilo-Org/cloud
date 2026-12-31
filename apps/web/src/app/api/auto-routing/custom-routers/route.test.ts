@@ -35,6 +35,8 @@ import {
 import { getEnhancedOpenRouterModels } from '@kilocode/web-shared/lib/ai-gateway/providers/openrouter';
 import { cleanupDbForTest, db } from '@kilocode/web-shared/lib/drizzle';
 import { getAvailableModelsForOrganization } from '@kilocode/web-shared/lib/organizations/organization-models';
+import type * as OrganizationSsoPolicyModule from '@kilocode/web-shared/lib/organizations/organization-sso-policy';
+import { invalidateAllOrganizationSsoPolicyCache } from '@kilocode/web-shared/lib/organizations/organization-sso-policy-cache';
 import { requireActiveSubscriptionOrTrial } from '@kilocode/web-shared/lib/organizations/trial-middleware';
 import {
   getUserFromAuth,
@@ -94,6 +96,13 @@ jest.mock('@kilocode/web-shared/lib/ai-gateway/providers/direct-byok', () => ({
 }));
 jest.mock('@kilocode/web-shared/lib/organizations/organization-models', () => ({
   getAvailableModelsForOrganization: jest.fn(),
+}));
+const mockResolveSsoPolicy = jest.fn();
+jest.mock('@kilocode/web-shared/lib/organizations/organization-sso-policy', () => ({
+  ...jest.requireActual<typeof OrganizationSsoPolicyModule>(
+    '@kilocode/web-shared/lib/organizations/organization-sso-policy'
+  ),
+  resolveEffectiveOrganizationSsoPolicy: (...args: unknown[]) => mockResolveSsoPolicy(...args),
 }));
 
 const mockedGetUserFromAuth = jest.mocked(getUserFromAuth);
@@ -275,8 +284,10 @@ describe('/api/auto-routing/custom-routers', () => {
   beforeEach(async () => {
     jest.resetAllMocks();
     invalidatePlatformMeasurementsCache();
+    invalidateAllOrganizationSsoPolicyCache();
     user = await insertTestUser();
     signIn(user);
+    mockResolveSsoPolicy.mockResolvedValue({ status: 'not_required', organizationId: 'unused' });
     mockedRequireActiveSubscription.mockResolvedValue({ isReadOnly: false, daysRemaining: 30 });
     mockedBenchmarkProgress.mockResolvedValue({ ok: true, body: { status: 'empty' } });
     // A fence pause that finds nothing live answers `empty`; a live one answers `paused`.
@@ -317,6 +328,7 @@ describe('/api/auto-routing/custom-routers', () => {
   });
 
   afterEach(async () => {
+    invalidateAllOrganizationSsoPolicyCache();
     await cleanupDbForTest();
   });
 
@@ -1993,6 +2005,212 @@ describe('/api/auto-routing/custom-routers', () => {
       );
 
       expect(created.status).toBe(403);
+    });
+
+    test('rejects legacy human bearer tokens on SSO-required and misconfigured organizations before reading or writing routers', async () => {
+      const organization = await createTestOrganization('SSO enforced routers', user.id, 0);
+      mockedGetUserFromAuth.mockResolvedValue({
+        user,
+        authFailedResponse: null,
+        credential: 'human_bearer',
+        signedOrganizationId: organization.id,
+      } as never);
+      const query = `?organizationId=${organization.id.toUpperCase()}`;
+      const policies = [
+        {
+          status: 'required',
+          organizationId: organization.id,
+          source: 'self',
+          sourceOrganizationId: organization.id,
+          domains: ['example.com'],
+        },
+        {
+          status: 'required',
+          organizationId: organization.id,
+          source: 'direct_parent',
+          sourceOrganizationId: organization.id,
+          domains: ['example.com'],
+        },
+        {
+          status: 'misconfigured',
+          organizationId: organization.id,
+          reason: 'ambiguous_domain',
+        },
+      ];
+
+      for (const policy of policies) {
+        invalidateAllOrganizationSsoPolicyCache();
+        mockResolveSsoPolicy.mockResolvedValue(policy);
+        const responses = [
+          await listRouters(request(query)),
+          await createRouter(
+            request(query, {
+              method: 'POST',
+              body: routerBody({ scope: 'org', slug: 'team' }),
+            })
+          ),
+        ];
+        for (const response of responses) {
+          expect(response.status).toBe(403);
+          await expect(response.json()).resolves.toEqual({
+            error: { code: 'forbidden', message: 'This organization requires SSO sign-in' },
+          });
+        }
+        expect(mockResolveSsoPolicy).toHaveBeenLastCalledWith(organization.id);
+      }
+      expect(await db.select().from(auto_routing_custom_routers)).toEqual([]);
+    });
+
+    test('rejects a legacy personal bearer targeting an SSO-required organization on every router route', async () => {
+      const organization = await createTestOrganization('Personal SSO routers', user.id, 0);
+      mockedGetUserFromAuth.mockResolvedValue({
+        user,
+        authFailedResponse: null,
+        credential: 'human_bearer',
+      } as never);
+      mockResolveSsoPolicy.mockResolvedValue({
+        status: 'required',
+        organizationId: organization.id,
+        source: 'self',
+        sourceOrganizationId: organization.id,
+        domains: ['example.com'],
+      });
+      const query = `?organizationId=${organization.id}`;
+      const responses = [
+        await listRouters(request(query)),
+        await createRouter(
+          request(query, {
+            method: 'POST',
+            body: routerBody({ scope: 'org', slug: 'team' }),
+          })
+        ),
+        await getRouter(request(`/org/team${query}`), params('org', 'team')),
+        await updateRouter(
+          request(`/org/team${query}`, { method: 'PATCH', body: { name: 'Renamed' } }),
+          params('org', 'team')
+        ),
+        await deleteRouter(
+          request(`/org/team${query}`, { method: 'DELETE' }),
+          params('org', 'team')
+        ),
+        await registerClientEntry(
+          request(`/org/team/client-entries${query}`, {
+            method: 'POST',
+            body: { entry: clientEntry('qwen3:8b') },
+          }),
+          params('org', 'team')
+        ),
+        await removeClientEntry(
+          request(
+            `/org/team/client-entries?provider=ollama&model=qwen3%3A8b&organizationId=${organization.id}`,
+            { method: 'DELETE' }
+          ),
+          params('org', 'team')
+        ),
+      ];
+
+      for (const response of responses) {
+        expect(response.status).toBe(403);
+        await expect(response.json()).resolves.toEqual({
+          error: { code: 'forbidden', message: 'This organization requires SSO sign-in' },
+        });
+      }
+      expect(mockResolveSsoPolicy).toHaveBeenCalledWith(organization.id);
+      expect(await db.select().from(auto_routing_custom_routers)).toEqual([]);
+    });
+
+    test('fails closed with 503 when legacy bearer organization SSO policy cannot be resolved', async () => {
+      const organization = await createTestOrganization('SSO unavailable routers', user.id, 0);
+      mockedGetUserFromAuth.mockResolvedValue({
+        user,
+        authFailedResponse: null,
+        credential: 'human_bearer',
+      } as never);
+      mockResolveSsoPolicy.mockRejectedValue(new Error('policy lookup failed'));
+      const query = `?organizationId=${organization.id}`;
+
+      for (const response of [
+        await listRouters(request(query)),
+        await createRouter(
+          request(query, {
+            method: 'POST',
+            body: routerBody({ scope: 'org', slug: 'team' }),
+          })
+        ),
+      ]) {
+        expect(response.status).toBe(503);
+        await expect(response.json()).resolves.toEqual({
+          error: {
+            code: 'internal_error',
+            message: 'Organization SSO policy is unavailable',
+          },
+        });
+      }
+      expect(await db.select().from(auto_routing_custom_routers)).toEqual([]);
+    });
+
+    test('admits a legacy bearer on a non-SSO organization with uppercase UUID lookup', async () => {
+      const organization = await createTestOrganization('Non-SSO routers', user.id, 0);
+      mockedGetUserFromAuth.mockResolvedValue({
+        user,
+        authFailedResponse: null,
+        credential: 'human_bearer',
+        signedOrganizationId: organization.id,
+      } as never);
+      mockResolveSsoPolicy.mockResolvedValue({
+        status: 'not_required',
+        organizationId: organization.id,
+      });
+      const query = `?organizationId=${organization.id.toUpperCase()}`;
+
+      const created = await create(routerBody({ scope: 'org', slug: 'team' }), query);
+      const listed = await listRouters(request(query));
+
+      expect(created.status).toBe(201);
+      expect(listed.status).toBe(200);
+      expect(mockResolveSsoPolicy).toHaveBeenCalledWith(organization.id);
+    });
+
+    test.each<
+      [
+        string,
+        {
+          credential: 'human_bearer' | 'delegated_workload' | 'service_assertion';
+          botUser?: boolean;
+          botId?: string;
+          internalApiUse?: boolean;
+        },
+      ]
+    >([
+      ['a bot account', { credential: 'human_bearer', botUser: true }],
+      ['a bot credential', { credential: 'human_bearer', botId: 'bot-1' }],
+      ['a delegated workload', { credential: 'delegated_workload' }],
+      ['a service assertion', { credential: 'service_assertion' }],
+      ['an internal API assertion', { credential: 'human_bearer', internalApiUse: true }],
+    ])('keeps %s exempt from legacy-bearer SSO enforcement', async (_label, fields) => {
+      const organization = await createTestOrganization('Exempt SSO routers', user.id, 0);
+      const { botUser, ...authFields } = fields;
+      mockedGetUserFromAuth.mockResolvedValue({
+        user: botUser ? { ...user, is_bot: true } : user,
+        authFailedResponse: null,
+        signedOrganizationId: organization.id,
+        ...authFields,
+      } as never);
+      mockResolveSsoPolicy.mockResolvedValue({
+        status: 'required',
+        organizationId: organization.id,
+        source: 'self',
+        sourceOrganizationId: organization.id,
+        domains: ['example.com'],
+      });
+      const query = `?organizationId=${organization.id}`;
+
+      const created = await create(routerBody({ scope: 'org', slug: 'team' }), query);
+      const listed = await listRouters(request(query));
+
+      expect(created.status).toBe(201);
+      expect(listed.status).toBe(200);
+      expect(mockResolveSsoPolicy).not.toHaveBeenCalled();
     });
   });
 

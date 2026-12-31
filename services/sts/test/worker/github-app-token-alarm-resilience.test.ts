@@ -1,5 +1,6 @@
 import { runDurableObjectAlarm, runInDurableObject } from 'cloudflare:test';
 import {
+  GITHUB_APP_PERMISSION_NAMES,
   GITHUB_RELAY_ERROR_HEADER,
   GITHUB_RELAY_UPSTREAM_HEADER,
   GITHUB_RELAY_UPSTREAM_VALUE,
@@ -48,6 +49,7 @@ dynamic:
     repositories: [Kilo-Org/widgets]
     permissions:
       contents: read
+      members: read
     maxPerHour: 4
 `,
 });
@@ -425,6 +427,197 @@ it('cold-starts with a legacy KV sealed sidecar and seeds the revocation check',
     return state.storage.deleteAlarm();
   });
   expect(await coldStartAlarm()).toBe(start + 60_000);
+});
+
+it('revokes SQL rows with malformed metadata while keeping org-only empty repositories valid', async () => {
+  const start = 1_800_047_000_000;
+  vi.useFakeTimers();
+  vi.setSystemTime(start);
+  const fakes = installFakes(keyPem);
+  vi.spyOn(console, 'warn').mockImplementation(() => {});
+  await mintToken();
+  await runInDurableObject(stub(), (_instance, state) => {
+    const row = state.storage.sql
+      .exec<Record<string, string | number | null>>(
+        'SELECT workload, run_id, run_attempt, installation, state, created_at, expires_at, policy_identity_digest, sealed_token FROM github_app_token WHERE sealed_token IS NOT NULL LIMIT 1'
+      )
+      .toArray()[0];
+    if (row === undefined) throw new Error('no sealed revocation entry');
+    state.storage.sql.exec('DELETE FROM github_app_token');
+    const insert = (slot: number, repositories: unknown, permissions: unknown) => {
+      state.storage.sql.exec(
+        `INSERT INTO github_app_token (slot, workload, run_id, run_attempt, installation, repositories, permissions, state, created_at, expires_at, policy_identity_digest, sealed_token) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`,
+        slot,
+        row.workload ?? null,
+        row.run_id ?? null,
+        row.run_attempt ?? null,
+        row.installation ?? null,
+        JSON.stringify(repositories),
+        JSON.stringify(permissions),
+        row.state ?? null,
+        row.created_at ?? null,
+        row.expires_at ?? null,
+        row.policy_identity_digest ?? null,
+        row.sealed_token ?? null
+      );
+    };
+    insert(
+      1,
+      Array.from({ length: 33 }, () => 'Kilo-Org/widgets'),
+      { contents: 'read' }
+    );
+    insert(2, [], { members: 'read' });
+    insert(3, ['Kilo-Org/widgets'], {});
+  });
+
+  await runDurableObjectAlarm(stub());
+  const remaining = await runInDurableObject(stub(), (_instance, state) => ({
+    sealed: sealedCount(state),
+    repositories: state.storage.sql
+      .exec<{ repositories: string }>(
+        'SELECT repositories FROM github_app_token WHERE sealed_token IS NOT NULL'
+      )
+      .toArray()
+      .map(row => row.repositories),
+  }));
+  expect(fakes.calls.filter(call => call.method === 'DELETE')).toHaveLength(2);
+  expect(remaining).toEqual({ sealed: 1, repositories: ['[]'] });
+});
+
+it('revokes legacy KV revocation sidecars whose metadata fails the canonical schemas', async () => {
+  const start = 1_800_048_000_000;
+  vi.useFakeTimers();
+  vi.setSystemTime(start);
+  const fakes = installFakes(keyPem);
+  vi.spyOn(console, 'warn').mockImplementation(() => {});
+  await mintToken();
+  await runInDurableObject(stub(), (_instance, state) => {
+    const row = state.storage.sql
+      .exec<Record<string, string | number | null>>(
+        'SELECT workload, policy_identity_digest, installation, repositories, permissions, expires_at, sealed_token FROM github_app_token WHERE sealed_token IS NOT NULL LIMIT 1'
+      )
+      .toArray()[0];
+    if (row === undefined) throw new Error('no sealed revocation entry');
+    state.storage.sql.exec('UPDATE github_app_token SET sealed_token = NULL');
+    clearAuditRows(state);
+    const base = {
+      sealed: JSON.parse(String(row.sealed_token)),
+      workload: row.workload,
+      policyIdentityDigest: row.policy_identity_digest,
+      installation: row.installation,
+      repositories: JSON.parse(String(row.repositories)),
+      permissions: JSON.parse(String(row.permissions)),
+      expiresAt: row.expires_at,
+    };
+    state.storage.kv.put('github-token-revoke:bad-permission', {
+      ...base,
+      permissions: { contents: 'read', not_a_permission: 'read' },
+    });
+    state.storage.kv.put('github-token-revoke:empty-permissions', {
+      ...base,
+      permissions: {},
+    });
+    state.storage.kv.put('github-token-revoke:bad-repository', {
+      ...base,
+      repositories: ['Kilo-Org/widgets', 'not a repository'],
+    });
+  });
+
+  await runDurableObjectAlarm(stub());
+  const remaining = await runInDurableObject(stub(), (_instance, state) => ({
+    sealed: sealedCount(state),
+  }));
+  expect(fakes.calls.filter(call => call.method === 'DELETE')).toHaveLength(3);
+  expect(remaining).toEqual({ sealed: 0 });
+});
+
+it('retains malformed legacy KV revocation sidecars when revocation fails', async () => {
+  const start = 1_800_048_500_000;
+  vi.useFakeTimers();
+  vi.setSystemTime(start);
+  const fakes = installFakes(keyPem);
+  vi.spyOn(console, 'warn').mockImplementation(() => {});
+  await mintToken();
+  await runInDurableObject(stub(), (_instance, state) => {
+    const row = state.storage.sql
+      .exec<Record<string, string | number | null>>(
+        'SELECT workload, policy_identity_digest, installation, repositories, permissions, expires_at, sealed_token FROM github_app_token WHERE sealed_token IS NOT NULL LIMIT 1'
+      )
+      .toArray()[0];
+    if (row === undefined) throw new Error('no sealed revocation entry');
+    state.storage.sql.exec('UPDATE github_app_token SET sealed_token = NULL');
+    clearAuditRows(state);
+    state.storage.kv.put('github-token-revoke:malformed', {
+      sealed: JSON.parse(String(row.sealed_token)),
+      workload: row.workload,
+      policyIdentityDigest: row.policy_identity_digest,
+      installation: row.installation,
+      repositories: JSON.parse(String(row.repositories)),
+      permissions: { contents: 'read', not_a_permission: 'read' },
+      expiresAt: row.expires_at,
+    });
+  });
+  fakes.deleteStatus = 500;
+
+  await runDurableObjectAlarm(stub());
+  expect(fakes.calls.filter(call => call.method === 'DELETE')).toHaveLength(1);
+  const retained = await runInDurableObject(stub(), (_instance, state) => ({
+    malformed: state.storage.kv.get('github-token-revoke:malformed') !== undefined,
+  }));
+  expect(retained).toEqual({ malformed: true });
+});
+
+it('keeps a token covered by 32 requested permissions plus implicit metadata read', async () => {
+  const start = 1_800_049_000_000;
+  vi.useFakeTimers();
+  vi.setSystemTime(start);
+  const fakes = installFakes(keyPem);
+  vi.spyOn(console, 'warn').mockImplementation(() => {});
+  await mintToken();
+  const permissions = Object.fromEntries(
+    GITHUB_APP_PERMISSION_NAMES.filter(name => name !== 'metadata')
+      .slice(0, 32)
+      .map(name => [name, 'read'])
+  );
+  const manyPermissionsPolicy = loadPolicies({
+    'ci-app-token.yaml': `
+workload: ${WORKLOAD}
+environments: [development]
+identity:
+  kind: github-oidc
+  repository: acme/maintainer
+  repositoryId: '900'
+  repositoryOwnerId: '902'
+  environment: production
+  refs: [refs/heads/main]
+  jobWorkflowRefs: [${WORKFLOW}]
+  events: [push]
+secrets: []
+dynamic:
+  - grant: github-app-token
+    installation: kilo-maintainer
+    repositories: [Kilo-Org/widgets]
+    permissions:
+${Object.keys(permissions)
+  .map(name => `      ${name}: read`)
+  .join('\n')}
+    maxPerHour: 4
+`,
+  });
+  await runInDurableObject(stub(), (_instance, state) => {
+    state.storage.sql.exec(
+      'UPDATE github_app_token SET permissions = ? WHERE sealed_token IS NOT NULL',
+      JSON.stringify({ ...permissions, metadata: 'read' })
+    );
+  });
+  GithubAppTokenDO.policyIndexOverride = manyPermissionsPolicy;
+
+  await runDurableObjectAlarm(stub());
+  const remaining = await runInDurableObject(stub(), (_instance, state) => ({
+    sealed: sealedCount(state),
+  }));
+  expect(fakes.calls.filter(call => call.method === 'DELETE')).toHaveLength(0);
+  expect(remaining).toEqual({ sealed: 1 });
 });
 
 it('fails closed when pre-arming the alarm fails before minting and the next denied mint re-arms', async () => {

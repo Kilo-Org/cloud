@@ -4,7 +4,7 @@ import { GitBranch } from 'lucide-react';
 import { AnimatedLogo } from '@/components/AnimatedLogo';
 import { APP_URL } from '@kilocode/web-shared/lib/constants';
 import { decodePercentEncodedSegments } from '@kilocode/app-shared/percent-encoded-segments';
-import { fetchSharedSession } from '@/lib/session-ingest-client';
+import { DEFAULT_SHARED_SESSION_PAGE_LIMIT, fetchSharedSession } from '@/lib/session-ingest-client';
 import { OpenInCliButton } from '@/app/share/[shareId]/open-in-cli-button';
 import { OpenInEditorButton } from '@/app/share/[shareId]/open-in-editor-button';
 import { Button } from '@/components/ui/button';
@@ -14,13 +14,25 @@ import { extractRepoFromGitUrl } from '@/components/cloud-agent-next/utils/git-u
 
 export const dynamic = 'force-dynamic';
 
+type SharedSessionSearchParams = Record<string, string | string[] | undefined>;
+
 export default async function SharedSessionPage({
   params,
+  searchParams,
 }: {
   params: Promise<{ sessionId: string }>;
+  searchParams?: Promise<SharedSessionSearchParams>;
 }) {
-  const { sessionId: shareToken } = await params;
-  const shared = await fetchSharedSession(shareToken);
+  const [{ sessionId: shareToken }, resolvedSearchParams] = await Promise.all([
+    params,
+    searchParams,
+  ]);
+  const rawCursor = resolvedSearchParams?.cursor;
+  const cursor = typeof rawCursor === 'string' && rawCursor.length > 0 ? rawCursor : undefined;
+  const shared = await fetchSharedSession(shareToken, {
+    limit: DEFAULT_SHARED_SESSION_PAGE_LIMIT,
+    ...(cursor !== undefined ? { cursor } : {}),
+  });
 
   if (!shared) {
     return notFound();
@@ -31,6 +43,9 @@ export default async function SharedSessionPage({
   const importCommand = `kilo import ${shareUrl}`;
   const messages = shared.messages;
   const transcriptUnavailable = shared.transcriptUnavailable;
+  const nextCursor = shared.hasMore && shared.nextCursor ? shared.nextCursor : null;
+  const olderHref = nextCursor ? `/s/${shareToken}?cursor=${encodeURIComponent(nextCursor)}` : null;
+  const newestHref = cursor !== undefined ? `/s/${shareToken}` : null;
   const ownerName = session.ownerName ?? 'Someone';
   const repo = extractRepoFromGitUrl(session.gitUrl) ?? null;
   const branch = session.gitBranch ? decodePercentEncodedSegments(session.gitBranch) : null;
@@ -77,6 +92,24 @@ export default async function SharedSessionPage({
         </section>
 
         <SharedSessionTranscript messages={messages} unavailable={transcriptUnavailable} />
+
+        {(olderHref || newestHref) && (
+          <nav
+            aria-label="Shared session pages"
+            className="flex flex-wrap items-center gap-3 text-sm"
+          >
+            {newestHref && (
+              <a className="text-primary underline-offset-4 hover:underline" href={newestHref}>
+                Newest messages
+              </a>
+            )}
+            {olderHref && (
+              <a className="text-primary underline-offset-4 hover:underline" href={olderHref}>
+                Older messages
+              </a>
+            )}
+          </nav>
+        )}
       </main>
     </div>
   );

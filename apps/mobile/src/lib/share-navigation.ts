@@ -1,4 +1,5 @@
 import {
+  getShareAccountScopeRevision,
   getSharePersistUserId,
   peekSharePayload,
   putSharePayload,
@@ -102,19 +103,23 @@ export function takePendingShareNavigation(): PendingShareNavigation | null {
  * `pendingShareId` is the durable pending-share hint the cold-start restore
  * uses to re-open the gate, so it is pushed before the newest others.
  */
-export async function restoreShareNavigation(
+// eslint-disable-next-line max-params -- keeps the existing restore helper signature and adds the restore-epoch fence
+export function applyRestoredShareNavigation(
   userId: string,
-  pendingShareId: ShareId | null = null
-): Promise<void> {
+  pendingShareId: ShareId | null,
+  draft: DraftsModule.ShareNavigationDraft | null,
+  expectedScopeRevision: number
+): void {
   if (!userId) {
     return;
   }
-  const { loadDraft, SHARE_NAV_DRAFT_KEY, isShareNavigationDraft } = await getDrafts();
-  const draft = await loadDraft(userId, SHARE_NAV_DRAFT_KEY, isShareNavigationDraft);
   // The identity can change while the draft read is in flight, and a restore
-  // belongs to the account it started for. When the persist scope moved, this
-  // read returns without filling the queue.
-  if (getSharePersistUserId() !== userId) {
+  // belongs to the account it started for. When the persist scope moved or an
+  // account boundary crossed, this read returns without filling the queue.
+  if (
+    getSharePersistUserId() !== userId ||
+    getShareAccountScopeRevision() !== expectedScopeRevision
+  ) {
     return;
   }
   if (pendingQueue.some(entry => entry.stagedUserId === userId)) {
@@ -142,6 +147,19 @@ export async function restoreShareNavigation(
     };
     pendingQueue.push({ pending, stagedUserId: userId });
   }
+}
+
+export async function restoreShareNavigation(
+  userId: string,
+  pendingShareId: ShareId | null = null
+): Promise<void> {
+  if (!userId) {
+    return;
+  }
+  const scopeRevision = getShareAccountScopeRevision();
+  const { loadDraft, SHARE_NAV_DRAFT_KEY, isShareNavigationDraft } = await getDrafts();
+  const draft = await loadDraft(userId, SHARE_NAV_DRAFT_KEY, isShareNavigationDraft);
+  applyRestoredShareNavigation(userId, pendingShareId, draft, scopeRevision);
 }
 
 /**

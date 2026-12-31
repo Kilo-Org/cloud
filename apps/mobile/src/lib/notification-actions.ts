@@ -41,14 +41,9 @@ import * as Sentry from '@sentry/react-native';
 
 import { isDeviceLocked } from '@/glanceable-android/live-update';
 import { getLanguageSnapshot, i18n } from '@/i18n';
-import { currentAuthEpoch, isCurrentAuthEpoch } from '@/lib/auth/auth-epoch';
-import { isSignOutActive } from '@/lib/auth/sign-out-state';
+import { currentAuthEpoch } from '@/lib/auth/auth-epoch';
 import { hasVisibleComposerText } from '@/lib/composer-text';
-import {
-  type AuthenticatedOwner,
-  getAuthenticatedOwner,
-  isCurrentOwner,
-} from '@/lib/context-scope';
+import { getAuthenticatedOwner, isAuthFenceCurrent } from '@/lib/context-scope';
 import { rememberNeedsInputReplyDraft } from '@/lib/needs-input-reply-draft';
 
 import { type PendingDeepLinkOptions, setPendingDeepLink } from './deep-link-launch';
@@ -196,6 +191,16 @@ const NEEDS_INPUT_ACTION_IDENTIFIER_SET: ReadonlySet<string> = new Set(
 /** Whether the action identifier is one of the four needs-input actions. */
 export function isNeedsInputActionIdentifier(actionIdentifier: string): boolean {
   return NEEDS_INPUT_ACTION_IDENTIFIER_SET.has(actionIdentifier);
+}
+
+const NEEDS_INPUT_ANSWER_ACTION_IDENTIFIER_SET: ReadonlySet<string> = new Set([
+  NEEDS_INPUT_ACTION_IDS.approve,
+  NEEDS_INPUT_ACTION_IDS.reply,
+]);
+
+/** Whether the action identifier answers a raise (Approve or Reply). */
+export function isNeedsInputAnswerActionIdentifier(actionIdentifier: string): boolean {
+  return NEEDS_INPUT_ANSWER_ACTION_IDENTIFIER_SET.has(actionIdentifier);
 }
 
 // Expo wraps the data payload in a JSON string on the headless background path
@@ -600,10 +605,6 @@ function resumeAnswerDraft(
   return { ...data, answerDraft: carried };
 }
 
-function isAnswerFenceCurrent(authEpoch: number, owner: AuthenticatedOwner): boolean {
-  return !isSignOutActive() && isCurrentAuthEpoch(authEpoch) && isCurrentOwner(owner);
-}
-
 async function runAnswerAction(args: {
   response: Notifications.NotificationResponse;
   data: NeedsInputRaiseData;
@@ -612,7 +613,7 @@ async function runAnswerAction(args: {
   const { response, data, deps } = args;
   const authEpoch = currentAuthEpoch();
   const capturedOwner = getAuthenticatedOwner();
-  const isCurrent = () => isAnswerFenceCurrent(authEpoch, capturedOwner);
+  const isCurrent = () => isAuthFenceCurrent(authEpoch, capturedOwner);
   if (!isCurrent()) {
     return;
   }
@@ -654,7 +655,9 @@ async function runAnswerAction(args: {
   if (presentation.raiseCleared) {
     // The raise is answered headless and stays answered: drop the posted marker
     // so the foreground handler no longer suppresses a newer attention push.
-    clearPostedNeedsInputNotification(data.cliSessionId);
+    // Passing the answered raise keeps a newer raise's planner row from being
+    // mistaken for the answered one.
+    clearPostedNeedsInputNotification(data.cliSessionId, data.raiseId);
   }
 
   const identities = resultIdentities(response, data);

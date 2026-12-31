@@ -2188,7 +2188,7 @@ describe('ContainersOutbound WebSocket diagnostics', () => {
       {
         logTag: CONTAINER_EGRESS_WEBSOCKET_ATTEMPT_LOG_TAG,
         containersOutboundRan: true,
-        host: 'realtime.example.com',
+        host: '[redacted]',
         method: 'GET',
         status: 101,
         durationMs: expect.any(Number),
@@ -2229,7 +2229,7 @@ describe('ContainersOutbound WebSocket diagnostics', () => {
 
     expect(response.status).toBe(502);
     expect(attempts()).toEqual([
-      expect.objectContaining({ host: 'example.com', status: 502, threw: false }),
+      expect.objectContaining({ host: '[redacted]', status: 502, threw: false }),
     ]);
     expect(handleManagedScmOutbound).not.toHaveBeenCalled();
   });
@@ -2246,12 +2246,36 @@ describe('ContainersOutbound WebSocket diagnostics', () => {
 
     expect(attempts()).toEqual([
       expect.objectContaining({
-        host: 'example.com',
+        host: '[redacted]',
         method: 'GET',
         status: 0,
         durationMs: expect.any(Number),
         threw: true,
       }),
     ]);
+  });
+
+  it('keeps the host label bounded across distinct workload-chosen hostnames', async () => {
+    const { attempts } = captureDiagnostics();
+    const hostnames = [
+      'tenant-one.example.net',
+      'tenant-two.example.org',
+      'tenant-three.example.com',
+      'socket.example.io',
+      'another-destination.example.dev',
+    ];
+
+    for (const hostname of hostnames) {
+      await outbound({ containerId: 'container-1' }).fetch(
+        upgradeRequest(`https://${hostname}/socket?id=1`)
+      );
+    }
+
+    const records = attempts();
+    expect(records).toHaveLength(hostnames.length);
+    expect(new Set(records.map(record => record.host))).toEqual(new Set(['[redacted]']));
+    for (const hostname of hostnames) {
+      expect(JSON.stringify(records)).not.toContain(hostname);
+    }
   });
 });

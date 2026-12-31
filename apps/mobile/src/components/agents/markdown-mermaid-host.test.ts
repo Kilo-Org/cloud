@@ -5,13 +5,20 @@ import { fileURLToPath } from 'node:url';
 
 import { describe, expect, it } from 'vitest';
 
-import { MERMAID_VERSION, PAGE_FILE_NAME } from './markdown-mermaid-host';
+import {
+  DIAGRAM_MESSAGE_KINDS,
+  HOST_PAGE,
+  MERMAID_VERSION,
+  PAGE_FILE_NAME,
+  RENDER_STATE_KEYS,
+} from './markdown-mermaid-host';
 
 const VENDORED_ASSET_NAME = `mermaid-${MERMAID_VERSION}.min.txt`;
 const VENDORED_ASSET_PATH = fileURLToPath(
   new URL(`../../../assets/vendor/${VENDORED_ASSET_NAME}`, import.meta.url)
 );
 const MERMAID_COMPONENT_SOURCE = fileURLToPath(new URL('markdown-mermaid.tsx', import.meta.url));
+const MERMAID_HOST_SOURCE = fileURLToPath(new URL('markdown-mermaid-host.ts', import.meta.url));
 const HOST_FIXTURE_SOURCE = fileURLToPath(
   new URL('../../../../web/tests/mobile-mermaid-host/diagram.spec.ts', import.meta.url)
 );
@@ -46,5 +53,34 @@ describe('markdown-mermaid-host', () => {
       /import\s*\{[^}]*\bPAGE_FILE_NAME\b[^}]*\}\s*from\s*'\.\/markdown-mermaid-host'/
     );
     expect(source).not.toMatch(/\bconst\s+PAGE_FILE_NAME\b/);
+  });
+
+  it('generates the host page from the exported message and render-state constants', () => {
+    const source = readFileSync(MERMAID_HOST_SOURCE, 'utf8');
+    const script = source.slice(source.indexOf('export const HOST_PAGE'));
+    for (const kind of Object.values(DIAGRAM_MESSAGE_KINDS)) {
+      expect(script).toContain(`\${DIAGRAM_MESSAGE_KINDS.${kind}}`);
+      expect(script).not.toContain(`kind: '${kind}'`);
+    }
+    for (const key of Object.values(RENDER_STATE_KEYS)) {
+      expect(script).toContain(`\${RENDER_STATE_KEYS.${key}}`);
+    }
+    expect(HOST_PAGE).toContain(`kind: '${DIAGRAM_MESSAGE_KINDS.height}'`);
+    expect(HOST_PAGE).toContain(`kind: '${DIAGRAM_MESSAGE_KINDS.error}'`);
+  });
+
+  it('derives the component schema and render state from the host constants', () => {
+    const source = readFileSync(MERMAID_COMPONENT_SOURCE, 'utf8');
+    expect(source).toMatch(
+      /import\s*\{[^}]*\bDIAGRAM_MESSAGE_KINDS\b[^}]*\bRENDER_STATE_KEYS\b[^}]*\}\s*from\s*'\.\/markdown-mermaid-host'/
+    );
+    expect(source).not.toMatch(/z\.literal\(['"]height['"]\)/);
+    expect(source).not.toMatch(/z\.literal\(['"]error['"]\)/);
+    expect(source).not.toMatch(/message\.kind\s*===\s*['"]height['"]/);
+    expect(source).toMatch(/z\.literal\(DIAGRAM_MESSAGE_KINDS\.height\)/);
+    expect(source).toMatch(/z\.literal\(DIAGRAM_MESSAGE_KINDS\.error\)/);
+    for (const key of Object.values(RENDER_STATE_KEYS)) {
+      expect(source).toContain(`[RENDER_STATE_KEYS.${key}]`);
+    }
   });
 });

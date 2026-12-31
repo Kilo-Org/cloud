@@ -19,6 +19,12 @@ import { Text } from '@/components/ui/text';
 import { announcingToast } from '@/lib/a11y/announcing-toast';
 import { appShellHandoffUrl } from '@/lib/app-shell-handoff';
 import { PERSONAL_SCOPE } from '@/lib/code-reviewer-config';
+import {
+  organizationBitbucketReadinessQueryOptions,
+  organizationGitLabStatusQueryOptions,
+  personalGitLabStatusQueryOptions,
+  providerStatusOrganizationId,
+} from '@/lib/hooks/provider-status-query';
 import { useOrganizationsList } from '@/lib/hooks/use-organizations-list';
 import { useReviewerPermission } from '@/lib/hooks/use-reviewer-permission';
 import { useSinglePushRoute } from '@/lib/hooks/use-single-push-route';
@@ -66,7 +72,7 @@ function useInstanceHint(platform: ProviderPrPlatform): string | undefined {
  */
 export function ProviderConnectGate({
   platform,
-  organizationId,
+  organizationId: selectedOrganizationId,
   prRef,
   children,
 }: Readonly<{
@@ -77,6 +83,7 @@ export function ProviderConnectGate({
   children: ReactNode;
 }>) {
   const trpc = useTRPC();
+  const organizationId = providerStatusOrganizationId(selectedOrganizationId);
   const pushOnce = useSinglePushRoute();
   // The current route segments: an arm must not tear down a presented sheet
   // (see `PrReviewGateSurface`).
@@ -119,25 +126,21 @@ export function ProviderConnectGate({
   // each arm subscribes to its own query and only one is enabled per mount: a
   // union of two queryOptions types is not assignable to one useQuery.
   const personalGitlabStatus = useQuery({
-    ...trpc.personalReviewAgent.getGitLabStatus.queryOptions(),
-    enabled: platform === 'gitlab' && organizationId === null,
+    ...personalGitLabStatusQueryOptions(trpc),
+    enabled: platform === 'gitlab' && organizationId === null && organizationSelectionLoaded,
   });
   const organizationGitlabStatus = useQuery({
-    ...trpc.organizations.reviewAgent.getGitLabStatus.queryOptions({
-      organizationId: organizationId ?? '',
-    }),
+    ...organizationGitLabStatusQueryOptions(trpc, organizationId ?? ''),
     enabled: platform === 'gitlab' && organizationId !== null,
   });
   // Bitbucket Cloud is organization-context only (s4): with no organization
   // selected there is no endpoint to ask, so the query stays disabled and the
   // gate renders the org-only explanation.
   const bitbucketStatus = useQuery({
-    ...trpc.organizations.reviewAgent.getBitbucketReadiness.queryOptions({
-      organizationId: organizationId ?? '',
-    }),
+    ...organizationBitbucketReadinessQueryOptions(trpc, organizationId ?? ''),
     enabled: platform === 'bitbucket' && organizationId !== null,
   });
-  const gitlabStatus = organizationId ? organizationGitlabStatus : personalGitlabStatus;
+  const gitlabStatus = organizationId !== null ? organizationGitlabStatus : personalGitlabStatus;
   const status = platform === 'gitlab' ? gitlabStatus : bitbucketStatus;
 
   const [connecting, setConnecting] = useState(false);

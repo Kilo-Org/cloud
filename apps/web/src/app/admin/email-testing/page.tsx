@@ -34,15 +34,16 @@ export default function EmailTestingPage() {
   const { email } = useBrowserViewer();
 
   const [selectedTemplate, setSelectedTemplate] = useState<string | null>(null);
-  const [recipient, setRecipient] = useState<string>('');
+  const [recipientOverride, setRecipientOverride] = useState<{
+    viewerEmail?: string;
+    value: string;
+  } | null>(null);
+  const recipient =
+    recipientOverride !== null && recipientOverride.viewerEmail === email
+      ? recipientOverride.value
+      : (email ?? '');
 
   const { data: templates } = useQuery(trpc.admin.emailTesting.getTemplates.queryOptions());
-
-  useEffect(() => {
-    if (email && !recipient) {
-      setRecipient(email);
-    }
-  }, [email, recipient]);
 
   useEffect(() => {
     if (templates && templates.length > 0 && !selectedTemplate) {
@@ -127,7 +128,9 @@ export default function EmailTestingPage() {
                   type="email"
                   placeholder="recipient@example.com"
                   value={recipient}
-                  onChange={e => setRecipient(e.target.value)}
+                  onChange={e =>
+                    setRecipientOverride({ viewerEmail: email, value: e.target.value })
+                  }
                 />
               </div>
             </div>

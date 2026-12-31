@@ -1,14 +1,18 @@
 import { parseQueuedUsage } from './queued-usage';
 import { QUEUE_MAX_RETRIES } from './retry-policy';
+import { extractQueueTraceContext } from './trace';
 
 function usageIdentity(body: unknown) {
-  const parsed = parseQueuedUsage(body);
-  if (parsed.kind === 'llm') return { usage_kind: 'llm', usage_id: parsed.usage.core.id };
-  if (parsed.kind === 'invalid') return { usage_kind: parsed.usageKind };
+  const extracted = extractQueueTraceContext(body);
+  const traceFields = extracted.trace === undefined ? {} : { trace_id: extracted.trace.traceId };
+  const parsed = parseQueuedUsage(extracted.body);
+  if (parsed.kind === 'llm')
+    return { usage_kind: 'llm', usage_id: parsed.usage.core.id, ...traceFields };
+  if (parsed.kind === 'invalid') return { usage_kind: parsed.usageKind, ...traceFields };
   if (parsed.kind === 'enkrypt_usage_batch') {
-    return { usage_kind: parsed.kind, usage_id: parsed.records[0].id };
+    return { usage_kind: parsed.kind, usage_id: parsed.records[0].id, ...traceFields };
   }
-  return { usage_kind: parsed.kind, usage_id: parsed.record.id };
+  return { usage_kind: parsed.kind, usage_id: parsed.record.id, ...traceFields };
 }
 
 /**

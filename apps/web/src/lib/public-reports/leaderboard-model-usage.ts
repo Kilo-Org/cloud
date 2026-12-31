@@ -64,7 +64,7 @@ export const leaderboardModelUsageReport: PublicReport<ModelUsage[]> = {
       // no public-model rows in them have input tokens. Failing keeps the last
       // good report in the in-process cache instead of caching an empty one.
       if (modelUsageRows.length === 0) {
-        throw new Error('usage_daily has no built days in the leaderboard window');
+        throw new Error('leaderboard_usage_daily has no usage in the leaderboard window');
       }
       const usage = aggregateModelUsage(modelUsageRows);
       if (usage.length === 0) {

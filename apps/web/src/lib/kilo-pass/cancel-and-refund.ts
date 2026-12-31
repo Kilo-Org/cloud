@@ -21,6 +21,7 @@ import { releaseScheduledChangeForSubscription } from '@/lib/kilo-pass/scheduled
 import { fromMicrodollars } from '@kilocode/app-shared/utils';
 import { KiloPassPaymentProvider } from '@kilocode/web-shared/lib/kilo-pass/enums';
 import { assertNotReservedBlockReason, blockUser } from '@/lib/user/block';
+import { invalidateAccountDeduplicationCache } from '@/lib/admin/account-deduplication';
 import { evictBotInferenceTokens } from '@/lib/bot/inference-token-cache';
 import { retireCreditBalance } from '@kilocode/web-shared/lib/creditAdjustments';
 import { scheduleDeviceSessionRealtimeClose } from '@/lib/auth/device-session-realtime';
@@ -333,6 +334,7 @@ export async function cancelAndRefundKiloPassForUser({
   const balanceResetAmountUsd = await withWebAuthorityWriter(settleCancellation, { database: db });
 
   if (didBlock) {
+    invalidateAccountDeduplicationCache();
     invalidateOpenAiChatGptConnectorCache(userId);
     evictBotInferenceTokens({ subject: userId });
     await scheduleDeviceSessionRealtimeClose({ kiloUserId: userId });

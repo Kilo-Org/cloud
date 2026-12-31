@@ -45,8 +45,16 @@ jest.mock('@tanstack/react-query', () => ({
   useQueryClient: () => ({ invalidateQueries: mockInvalidateQueries }),
 }));
 
+const mockJotaiAtomSubscriptions = { count: 0 };
+
 jest.mock('jotai', () => ({
-  useAtomValue: () => [],
+  useAtomValue: () => {
+    mockJotaiAtomSubscriptions.count += 1;
+    return [];
+  },
+  useStore: () => ({
+    get: (atom: unknown) => atom,
+  }),
 }));
 
 jest.mock('@/lib/trpc/utils', () => ({
@@ -138,6 +146,26 @@ describe('FeedbackDialog history cache scoping', () => {
   beforeEach(() => {
     mockInvalidateQueries.mockReset();
     mockInvalidateQueries.mockResolvedValue(undefined);
+    mockJotaiAtomSubscriptions.count = 0;
+  });
+
+  it('creates no jotai atom subscriptions while closed or open', () => {
+    renderToStaticMarkup(
+      React.createElement(FeedbackDialog, {
+        open: false,
+        onOpenChange: () => undefined,
+        currentUserId: 'user_a',
+      })
+    );
+    renderToStaticMarkup(
+      React.createElement(FeedbackDialog, {
+        open: true,
+        onOpenChange: () => undefined,
+        currentUserId: 'user_a',
+      })
+    );
+
+    expect(mockJotaiAtomSubscriptions.count).toBe(0);
   });
 
   it('partitions history cache keys by signed-in user and organization', () => {

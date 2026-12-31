@@ -24,7 +24,13 @@ type Text = string | null | undefined;
  * scanned, such as an image, so the scan still shows that it was there. `clientName` is a tool name
  * the client chose, which the model reads even when the tool has no other text.
  */
-type Piece = { header: string; texts: Text[] | null; clientName?: string };
+type Piece = {
+  header: string;
+  texts: Text[] | null;
+  clientName?: string;
+  /** An attachment whose content cannot be inspected, so a blocking guardrail rejects it. */
+  unscannable?: true;
+};
 
 /** Takes an array, not rest parameters: a tool result can have more lines than a call takes. */
 function piece(header: string, texts: Text[]): Piece {
@@ -35,11 +41,16 @@ function omitted(header: string): Piece {
   return { header, texts: null };
 }
 
+function omittedAttachment(header: string): Piece {
+  return { header, texts: null, unscannable: true };
+}
+
 /**
  * One scanned unit of a request. `body` is null for omitted content, such as an attachment, which
- * is represented only by its header.
+ * is represented only by its header. `unscannable` marks a document or file attachment whose text
+ * could not be extracted, so a blocking guardrail rejects the request.
  */
-export type RequestSegment = { header: string; body: string | null };
+export type RequestSegment = { header: string; body: string | null; unscannable?: true };
 
 /**
  * One tool definition, or the request's response or output format, which constrains the model's
@@ -103,6 +114,16 @@ function jsonTexts(value: JsonValue | undefined): Text[] {
   ];
 }
 
+/** MCP errors carry model-visible messages or content blocks, plus transport metadata. */
+function mcpErrorTexts(error: unknown): Text[] {
+  if (typeof error === 'string') return [error];
+  if (typeof error !== 'object' || error === null) return [];
+  return [
+    ...('message' in error && typeof error.message === 'string' ? [error.message] : []),
+    ...('content' in error ? jsonTexts(error.content as JsonValue) : []),
+  ];
+}
+
 function toolCall(role: string, name: Text, input: Text): Piece {
   if (!name) return piece(`${role} tool call`, [input]);
   return { ...piece(`${role} tool call: ${name}`, [input]), clientName: name };
@@ -129,8 +150,180 @@ function responseFormatPieces(texts: Text[]): ToolPieces {
   return { kind: 'response_format', name: null, pieces: [piece('response format', texts)] };
 }
 
-function namedFile(header: string, filename: Text): Piece {
-  return omitted(filename ? `${header} "${filename}"` : header);
+function namedHeader(header: string, filename: Text): string {
+  return filename ? `${header} "${filename}"` : header;
+}
+
+const UTF8_DECODER = new TextDecoder('utf-8', { fatal: true });
+
+const BASE64_ALPHABET_END = 128;
+const BASE64_CHARS = (() => {
+  const table = new Uint8Array(BASE64_ALPHABET_END);
+  const alphabet = 'ABCDEFGHIJKLMNOPQRSTUVWXYZabcdefghijklmnopqrstuvwxyz0123456789+/';
+  for (let index = 0; index < alphabet.length; index++) {
+    table[alphabet.charCodeAt(index)] = 1;
+  }
+  return table;
+})();
+
+const TEXT_EXTENSIONS = new Set([
+  'txt',
+  'text',
+  'md',
+  'markdown',
+  'csv',
+  'tsv',
+  'json',
+  'jsonl',
+  'xml',
+  'yaml',
+  'yml',
+  'toml',
+  'ini',
+  'cfg',
+  'conf',
+  'log',
+  'html',
+  'htm',
+  'css',
+  'js',
+  'jsx',
+  'ts',
+  'tsx',
+  'py',
+  'rb',
+  'rs',
+  'go',
+  'java',
+  'c',
+  'h',
+  'cpp',
+  'hpp',
+  'sql',
+  'sh',
+  'bash',
+  'rst',
+  'tex',
+]);
+
+const STRUCTURED_TEXT_MEDIA_TYPES = new Set([
+  'application/json',
+  'application/jsonl',
+  'application/x-ndjson',
+  'application/xml',
+  'application/javascript',
+  'application/ecmascript',
+  'application/yaml',
+  'application/x-yaml',
+]);
+
+function isStructuredTextMediaType(type: string): boolean {
+  return STRUCTURED_TEXT_MEDIA_TYPES.has(type) || type.endsWith('+json') || type.endsWith('+xml');
+}
+
+/** Parses a MIME type, accepting text types with no charset or a UTF-8/ASCII charset. */
+function isTextMediaType(mimeType: unknown): boolean {
+  if (typeof mimeType !== 'string') return false;
+  let typeEnd = mimeType.indexOf(';');
+  if (typeEnd === -1) typeEnd = mimeType.length;
+  const type = mimeType.slice(0, typeEnd).trim().toLowerCase();
+  if (!type.startsWith('text/') && !isStructuredTextMediaType(type)) return false;
+  if (typeEnd === mimeType.length) return true;
+  let start = typeEnd + 1;
+  while (start < mimeType.length) {
+    let end = mimeType.indexOf(';', start);
+    if (end === -1) end = mimeType.length;
+    const param = mimeType.slice(start, end);
+    const equals = param.indexOf('=');
+    if (equals !== -1 && param.slice(0, equals).trim().toLowerCase() === 'charset') {
+      let value = param
+        .slice(equals + 1)
+        .trim()
+        .toLowerCase();
+      if (value.length >= 2 && value.startsWith('"') && value.endsWith('"')) {
+        value = value.slice(1, -1);
+      }
+      if (value !== 'utf-8' && value !== 'utf8' && value !== 'us-ascii' && value !== 'ascii') {
+        return false;
+      }
+    }
+    start = end + 1;
+  }
+  return true;
+}
+
+function decodeBase64Text(data: unknown): string | null {
+  if (typeof data !== 'string' || data.length === 0 || data.length % 4 !== 0) return null;
+  let padding = 0;
+  if (data.endsWith('==')) padding = 2;
+  else if (data.endsWith('=')) padding = 1;
+  const end = data.length - padding;
+  if (end === 0) return null;
+  for (let index = 0; index < end; index++) {
+    const code = data.charCodeAt(index);
+    if (code >= BASE64_ALPHABET_END || !BASE64_CHARS[code]) return null;
+  }
+  for (let index = end; index < data.length; index++) {
+    if (data.charCodeAt(index) !== 61) return null;
+  }
+  const bytes = Buffer.from(data, 'base64');
+  if (bytes.includes(0)) return null;
+  try {
+    const text = UTF8_DECODER.decode(bytes);
+    return text.includes('\0') ? null : text;
+  } catch {
+    return null;
+  }
+}
+
+function decodeBase64DocumentText(data: unknown, mimeType: unknown): string | null {
+  return isTextMediaType(mimeType) ? decodeBase64Text(data) : null;
+}
+
+function hasTextExtension(filename: unknown): boolean {
+  if (typeof filename !== 'string') return false;
+  const dot = filename.lastIndexOf('.');
+  if (dot === -1 || dot === filename.length - 1) return false;
+  return TEXT_EXTENSIONS.has(filename.slice(dot + 1).toLowerCase());
+}
+
+function decodedTextAttachmentPieces(header: string, decoded: string | null): Piece[] {
+  if (decoded === null) return [omittedAttachment(header)];
+  return decoded.trim() === '' ? [omitted(header)] : [piece(header, [decoded])];
+}
+
+/** Decodes a `data:` URL or raw base64 whose media type or filename says it is text. */
+function decodeFileDataText(fileData: unknown, filename: unknown): string | null {
+  if (typeof fileData !== 'string' || fileData.length === 0) return null;
+  if (fileData.startsWith('data:')) {
+    const comma = fileData.indexOf(',');
+    if (comma === -1) return null;
+    const rawHeader = fileData.slice(5, comma);
+    let base64 = false;
+    let start = 0;
+    while (start <= rawHeader.length) {
+      let end = rawHeader.indexOf(';', start);
+      if (end === -1) end = rawHeader.length;
+      if (rawHeader.slice(start, end).trim().toLowerCase() === 'base64') base64 = true;
+      start = end + 1;
+    }
+    const mediaType =
+      rawHeader === ''
+        ? 'text/plain'
+        : rawHeader.startsWith(';')
+          ? `text/plain${rawHeader}`
+          : rawHeader;
+    if (!isTextMediaType(mediaType)) return null;
+    const payload = fileData.slice(comma + 1);
+    if (base64) return decodeBase64Text(payload);
+    try {
+      const decoded = decodeURIComponent(payload);
+      return decoded.includes('\0') ? null : decoded;
+    } catch {
+      return null;
+    }
+  }
+  return hasTextExtension(filename) ? decodeBase64Text(fileData) : null;
 }
 
 type ChatContentPart =
@@ -147,8 +340,11 @@ function chatPartPieces(role: string, part: ChatContentPart): Piece[] {
       return [omitted(`${role} image`)];
     case 'input_audio':
       return [omitted(`${role} audio`)];
-    case 'file':
-      return [namedFile(`${role} file`, part.file.filename)];
+    case 'file': {
+      const header = namedHeader(`${role} file`, part.file.filename);
+      const decoded = decodeFileDataText(part.file.file_data, part.file.filename);
+      return decodedTextAttachmentPieces(header, decoded);
+    }
     default:
       return unrecognized(role, part);
   }
@@ -333,8 +529,16 @@ function anthropicDocumentPieces(
               part.type === 'image' ? [omitted(`${header} image`)] : []
             )),
       ];
+    case 'base64': {
+      const decoded = decodeBase64DocumentText(source.data, source.media_type);
+      if (decoded === null) return [piece(header, texts), omittedAttachment(header)];
+      if (decoded.trim() === '') {
+        return texts.some(text => text?.trim()) ? [piece(header, texts)] : [omitted(header)];
+      }
+      return [piece(header, [...texts, decoded])];
+    }
     default:
-      return [piece(header, texts), omitted(header)];
+      return [piece(header, texts), omittedAttachment(header)];
   }
 }
 
@@ -463,7 +667,7 @@ function anthropicBlockPieces(role: string, block: AnthropicBlock): Piece[] {
     case 'image':
       return [omitted(`${role} image`)];
     case 'container_upload':
-      return [omitted(`${role} file`)];
+      return [omittedAttachment(`${role} file`)];
     case 'redacted_thinking':
     case 'fallback':
       return [];
@@ -605,6 +809,8 @@ function responsesToolDefinitionPieces(tool: ResponsesTool): Piece[] {
     case 'local_shell':
     case 'shell':
     case 'apply_patch':
+    case 'clock':
+    case 'video_read':
       return [];
     default:
       return unrecognized('tool definition', tool);
@@ -627,6 +833,7 @@ function responsesToolDefinitionItems(tool: ResponsesTool): ToolPieces[] {
 
 type ResponsesMessagePart =
   | OpenAI.Responses.ResponseInputContent
+  | OpenAI.Responses.ResponseUserInputContent
   | OpenAI.Responses.ResponseFunctionCallOutputItem
   | OpenAI.Responses.ResponseOutputText
   | OpenAI.Responses.ResponseOutputRefusal;
@@ -640,8 +847,15 @@ function responsesPartPieces(header: string, part: ResponsesMessagePart): Piece[
       return [piece(`${header} refusal`, [part.refusal])];
     case 'input_image':
       return [omitted(`${header} image`)];
-    case 'input_file':
-      return [namedFile(`${header} file`, part.filename)];
+    case 'input_audio':
+      return [omitted(`${header} audio`)];
+    case 'input_video_reference':
+      return [omitted(`${header} video`)];
+    case 'input_file': {
+      const fileHeader = namedHeader(`${header} file`, part.filename);
+      const decoded = decodeFileDataText(part.file_data ?? part.file_url, part.filename);
+      return decodedTextAttachmentPieces(fileHeader, decoded);
+    }
     default:
       return unrecognized(header, part);
   }
@@ -683,7 +897,7 @@ function responsesItemPieces(item: OpenAI.Responses.ResponseInputItem): Piece[] 
     case 'mcp_call':
       return [
         toolCall('assistant MCP', item.name, item.arguments),
-        piece('MCP tool result', [item.output, item.error]),
+        piece('MCP tool result', [item.output, ...mcpErrorTexts(item.error)]),
       ];
     case 'tool_search_call':
       return [builtInToolCall('tool_search', jsonText(item.arguments))];
@@ -767,6 +981,24 @@ function responsesItemPieces(item: OpenAI.Responses.ResponseInputItem): Piece[] 
       return [omitted('computer screenshot')];
     case 'image_generation_call':
       return [omitted('assistant generated image')];
+    case 'clock_call':
+      return [];
+    case 'clock_call_output':
+      return [piece('tool result', [item.output])];
+    case 'current_time_reminder':
+      return [piece('current time reminder', [item.current_time])];
+    case 'reasoning_deadline':
+      return [piece('assistant reasoning deadline', [item.deadline])];
+    case 'configuration_update':
+      return [piece('configuration update', responsesFormatTexts(item.text?.format))];
+    case 'video_metadata_call':
+    case 'video_read_call':
+      return [];
+    case 'video_metadata_call_output':
+      return typeof item.output === 'string' ? [piece('tool result', [item.output])] : [];
+    case 'video_read_call_output':
+      if (typeof item.output === 'string') return [piece('tool result', [item.output])];
+      return item.output == null ? [] : [omitted('tool result video')];
     case 'compaction':
     case 'compaction_trigger':
     case 'item_reference':
@@ -825,8 +1057,26 @@ function geminiPartPieces(role: string, part: GeminiPart): Piece[] {
       ),
     ];
   }
-  if (part.inlineData) return [omitted(`${role} ${geminiFileKind(part.inlineData.mimeType)}`)];
-  if (part.fileData) return [omitted(`${role} ${geminiFileKind(part.fileData.mimeType)}`)];
+  if (part.inlineData) {
+    const header = `${role} ${geminiFileKind(part.inlineData.mimeType)}`;
+    if (isTextMediaType(part.inlineData.mimeType)) {
+      const decoded = decodeBase64Text(part.inlineData.data);
+      return decodedTextAttachmentPieces(header, decoded);
+    }
+    return [
+      geminiFileKind(part.inlineData.mimeType) === 'image'
+        ? omitted(header)
+        : omittedAttachment(header),
+    ];
+  }
+  if (part.fileData) {
+    const header = `${role} ${geminiFileKind(part.fileData.mimeType)}`;
+    return [
+      geminiFileKind(part.fileData.mimeType) === 'image'
+        ? omitted(header)
+        : omittedAttachment(header),
+    ];
+  }
   const { executableCode, codeExecutionResult } = part;
   if (typeof executableCode === 'object' && executableCode !== null && 'code' in executableCode) {
     return [piece(`${role} code`, [jsonText(executableCode.code)])];
@@ -972,8 +1222,8 @@ export function renderedSegmentLength({ header, body }: RequestSegment): number 
  * result, including parallel ones, is a segment of its own, with its verdict cached on its own.
  */
 function itemSegments(pieces: Item): RequestSegment[] {
-  const groups: { header: string; texts: string[] | null }[] = [];
-  for (const { header, texts, clientName } of pieces) {
+  const groups: { header: string; texts: string[] | null; unscannable?: true }[] = [];
+  for (const { header, texts, clientName, unscannable } of pieces) {
     const trimmed =
       texts &&
       texts.flatMap(text => {
@@ -988,19 +1238,28 @@ function itemSegments(pieces: Item): RequestSegment[] {
       trimmed.push(name);
     }
     const previous = groups.at(-1);
-    if (previous?.texts && trimmed && previous.header === header) {
+    if (!unscannable && previous?.texts && trimmed && previous.header === header) {
       for (const text of trimmed) previous.texts.push(text);
     } else {
-      groups.push({ header, texts: trimmed });
+      groups.push({
+        header,
+        texts: trimmed,
+        ...(unscannable ? { unscannable: true as const } : {}),
+      });
     }
   }
-  return groups.map(({ header, texts }) => ({ header, body: texts && joinSegments(texts) }));
+  return groups.map(({ header, texts, unscannable }) => ({
+    header,
+    body: texts && joinSegments(texts),
+    ...(unscannable ? { unscannable: true as const } : {}),
+  }));
 }
 
 /**
  * Every request can rewrite history, including assistant and system messages. Scan the full
  * conversation, including all textual tool results, rather than trusting earlier turns.
- * Attachments such as images and files are not scanned but are represented by an omission marker.
+ * Text document and file attachments are scanned; other attachments are represented by omission
+ * markers, and documents and files whose content cannot be extracted are marked unscannable.
  * Encrypted content, reasoning summaries, and transport settings are never scanned.
  */
 export function extractRequestParts(request: GatewayRequest): RequestScanParts {

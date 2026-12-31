@@ -1,8 +1,11 @@
 import {
+  type AzureCredentials,
+  type BedrockCredentials,
   getStructuredCredentialKind,
   type StructuredCredentialKind,
   type StructuredCredentialProblem,
   validateStructuredCredential,
+  type VertexCredentials,
 } from '@kilocode/app-shared/byok-credentials';
 
 import { canonicalPrivateKey, type PrivateKeyCause } from './private-key';
@@ -15,16 +18,13 @@ import { canonicalPrivateKey, type PrivateKeyCause } from './private-key';
  */
 export type BedrockAuthMode = 'apiKey' | 'accessKeys';
 
-export type CredentialFieldId =
-  | 'apiKey'
-  | 'resourceName'
-  | 'region'
-  | 'accessKeyId'
-  | 'secretAccessKey'
-  | 'project'
-  | 'location'
-  | 'clientEmail'
-  | 'privateKey';
+type StringFieldKeys<T> = T extends unknown
+  ? { [K in keyof T]-?: string extends T[K] ? K : never }[keyof T]
+  : never;
+
+export type CredentialFieldId = StringFieldKeys<
+  AzureCredentials | BedrockCredentials | VertexCredentials | VertexCredentials['googleCredentials']
+>;
 
 /** The values typed into one form, keyed by the credential's own field. */
 export type CredentialDraft = Partial<Record<CredentialFieldId, string>>;
@@ -32,7 +32,11 @@ export type CredentialDraft = Partial<Record<CredentialFieldId, string>>;
 export type CredentialValues = Readonly<CredentialDraft>;
 
 /** One Azure custom deployment: a gateway model slug served by a deployment id. */
-export type ModelMapping = Readonly<{ gatewayModelSlug: string; customModelId: string }>;
+export type ModelMapping = Readonly<NonNullable<AzureCredentials['modelMappings']>[number]>;
+
+type AzureCredentialPayload = Omit<AzureCredentials, 'modelMappings'> & {
+  readonly modelMappings?: readonly ModelMapping[];
+};
 
 type CredentialField = Readonly<{
   id: CredentialFieldId;
@@ -178,18 +182,6 @@ export function firstMissingField(
   return null;
 }
 
-/** The Vertex credential one form's fields add up to, with its key in canonical form. */
-function vertexCredential(values: CredentialValues) {
-  return {
-    project: (values.project ?? '').trim(),
-    location: (values.location ?? '').trim(),
-    googleCredentials: {
-      clientEmail: (values.clientEmail ?? '').trim(),
-      privateKey: canonicalPrivateKey(values.privateKey ?? ''),
-    },
-  };
-}
-
 /** The credential's own JSON object, without the empty mappings list. */
 export function credentialPayload(input: {
   providerId: string;
@@ -204,30 +196,32 @@ export function credentialPayload(input: {
         apiKey: value('apiKey'),
         resourceName: value('resourceName'),
         ...(input.modelMappings.length > 0 ? { modelMappings: input.modelMappings } : {}),
-      };
+      } satisfies AzureCredentialPayload;
     }
     case 'bedrock': {
-      return input.mode === 'apiKey'
-        ? { apiKey: value('apiKey'), region: value('region') }
-        : {
-            accessKeyId: value('accessKeyId'),
-            secretAccessKey: value('secretAccessKey'),
-            region: value('region'),
-          };
+      return (
+        input.mode === 'apiKey'
+          ? { apiKey: value('apiKey'), region: value('region') }
+          : {
+              accessKeyId: value('accessKeyId'),
+              secretAccessKey: value('secretAccessKey'),
+              region: value('region'),
+            }
+      ) satisfies BedrockCredentials;
     }
     case 'vertex': {
-      const { googleCredentials, ...rest } = vertexCredential(input.values);
-      const stored = googleCredentials.privateKey;
+      const stored = canonicalPrivateKey(input.values.privateKey ?? '');
       // `credentialProblem` refuses a key the gateway cannot sign with, so a
       // refused read here has already stopped the submit; the wire value stays
       // a string so a JSON null can never reach the server.
       return {
-        ...rest,
+        project: value('project'),
+        location: value('location'),
         googleCredentials: {
-          clientEmail: googleCredentials.clientEmail,
+          clientEmail: value('clientEmail'),
           privateKey: stored.tag === 'key' ? stored.pem : value('privateKey'),
         },
-      };
+      } satisfies VertexCredentials;
     }
     case null: {
       return {};
@@ -248,7 +242,7 @@ function privateKeyRefusal(providerId: string, values: CredentialValues): Privat
   if (getStructuredCredentialKind(providerId) !== 'vertex') {
     return null;
   }
-  const key = vertexCredential(values).googleCredentials.privateKey;
+  const key = canonicalPrivateKey(values.privateKey ?? '');
   return key.tag === 'key' ? null : key.cause;
 }
 

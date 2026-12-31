@@ -5,11 +5,16 @@ import { usePathname, useSearchParams } from 'next/navigation';
 import { useQuery } from '@tanstack/react-query';
 import { Sidebar, useSidebar } from '@/components/ui/sidebar';
 import { useUrlOrganizationId } from '@/hooks/useUrlOrganizationId';
+import { useBrowserPathname } from '@/hooks/useBrowserPathname';
 import { useUser } from '@/hooks/useUser';
 import { useTRPC } from '@/lib/trpc/utils';
 import PersonalAppSidebar from './PersonalAppSidebar';
 import OrganizationAppSidebar from './OrganizationAppSidebar';
-import { isSidebarFooterRoute } from './sidebar-footer-routes';
+import { resolveOrganizationIdFromPath } from '@/lib/organizations/organization-pathname';
+import {
+  getDefaultWorkspaceOrganization,
+  shouldUseDefaultOrganizationForFooterRoute,
+} from './workspace-selection';
 
 const UUID = '[0-9a-f-]{36}';
 
@@ -21,13 +26,28 @@ function isOrganizationSetupStep(pathname: string, step: string | null): boolean
   return new RegExp(`^/organizations/${UUID}/welcome$`).test(pathname) && step !== 'complete';
 }
 
-type AppSidebarProps = React.ComponentProps<typeof Sidebar> & { kfactoryAvailable?: boolean };
+type AppSidebarProps = React.ComponentProps<typeof Sidebar> & {
+  kfactoryAvailable?: boolean;
+  initialOrganizationId?: string | null;
+};
 
-export default function AppSidebar({ kfactoryAvailable = false, ...props }: AppSidebarProps) {
+export default function AppSidebar({
+  kfactoryAvailable = false,
+  initialOrganizationId = null,
+  ...props
+}: AppSidebarProps) {
   const trpc = useTRPC();
-  const currentOrgId = useUrlOrganizationId();
+  const urlOrganizationId = useUrlOrganizationId();
   const { data: user } = useUser();
-  const pathname = usePathname();
+  const rawPathname = usePathname();
+  const pathname = rawPathname ?? '';
+  const browserPathname = useBrowserPathname();
+  const currentOrgId = resolveOrganizationIdFromPath({
+    urlOrganizationId,
+    pathname: rawPathname,
+    initialOrganizationId,
+    browserPathname,
+  });
   const searchParams = useSearchParams();
   const setupStep = searchParams.get('step');
   const { open, setOpenMobile, setOpenTransient } = useSidebar();
@@ -36,17 +56,19 @@ export default function AppSidebar({ kfactoryAvailable = false, ...props }: AppS
   // keep them in their org sidebar instead of switching to the personal one; other
   // personal routes are not linked but remain accessible with the personal sidebar
   // if reached directly.
-  const isFooterMenuRoute = isSidebarFooterRoute(pathname);
-  const useOrgSidebarForFooterRoute = personalAccountDisabled && !currentOrgId && isFooterMenuRoute;
+  const useOrgSidebarForFooterRoute = shouldUseDefaultOrganizationForFooterRoute({
+    currentOrganizationId: currentOrgId,
+    personalAccountDisabled,
+    pathname,
+  });
   const { data: organizations, isPending: isOrganizationsPending } = useQuery(
-    trpc.organizations.list.queryOptions(undefined, {
+    trpc.organizations.listSidebar.queryOptions(undefined, {
       enabled: useOrgSidebarForFooterRoute,
       trpc: { context: { skipBatch: true } },
     })
   );
-  // organizations.list already returns memberships in defaultOrganizationOrderBy
-  // order, so the first entry is the canonical default used by redirects too.
-  const defaultOrganizationId = organizations?.[0]?.organizationId ?? null;
+  const defaultOrganizationId =
+    getDefaultWorkspaceOrganization(organizations)?.organizationId ?? null;
   const previousSidebarOpen = useRef<boolean | null>(null);
   const currentSidebarOpen = useRef(open);
   const sidebarActions = useRef({ setOpenMobile, setOpenTransient });

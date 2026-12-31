@@ -26,6 +26,12 @@ import {
   REVIEW_SUMMARY_MARKER,
   REVIEW_SUMMARY_MISSING_MARKER,
 } from '@kilocode/app-shared/code-review';
+import { getGitLabIntegrationHref } from './action-required-shared';
+
+export type CodeReviewTerminalReasonRecovery = {
+  href: string;
+  label: string;
+};
 
 export type CodeReviewTerminalReasonCopy = {
   /** Replaces the default "Error" label in the app. */
@@ -49,6 +55,13 @@ export type CodeReviewTerminalReasonCopy = {
    * a deliberate, reviewed sentence.
    */
   summaryBody: string;
+  /** Optional code-reviews settings link shown next to the retry action. */
+  recovery?: CodeReviewTerminalReasonRecovery;
+};
+
+export type CodeReviewTerminalReasonCopyContext = {
+  platform?: string | null;
+  organizationId?: string | null;
 };
 
 /**
@@ -273,17 +286,46 @@ inline comments below are from an earlier review.`,
   ],
 ]);
 
+const GITLAB_REPOSITORY_CLONE_FAILED_SUMMARY_BODY = `${REVIEW_SUMMARY_MARKER}
+## Code Review Summary
+
+**This review did not run.** Kilo could not clone the GitLab project for this
+review. Check that the GitLab project is reachable and that the GitLab
+integration has access, then re-run the review. Any inline comments below are
+from an earlier review.`;
+
+const GITLAB_REPOSITORY_CLONE_FAILED_COPY: CodeReviewTerminalReasonCopy = {
+  label: 'Repository clone failed',
+  message:
+    'Kilo could not clone the GitLab project for this review. Check that the GitLab project is reachable and that the GitLab integration has access, then re-run the review.',
+  checkTitle: 'Kilo Code Review could not clone the repository',
+  checkSummary:
+    'Kilo could not clone the GitLab project for this review. Check that the GitLab project is reachable and that the GitLab integration has access, then re-run the review.',
+  summaryBody: GITLAB_REPOSITORY_CLONE_FAILED_SUMMARY_BODY,
+};
+
 /**
  * Resolve customer-facing copy for a terminal reason, or null when the raw
  * error message should be shown as-is.
  *
  * Accepts the loose `string | null` the DB column and UI props carry, so callers
- * do not have to narrow before asking.
+ * do not have to narrow before asking. Provider context only sharpens providers
+ * that need different remediation; callers without it keep the generic copy.
  */
 export function getCodeReviewTerminalReasonCopy(
-  terminalReason: string | null | undefined
+  terminalReason: string | null | undefined,
+  context?: CodeReviewTerminalReasonCopyContext
 ): CodeReviewTerminalReasonCopy | null {
   if (!terminalReason) return null;
+  if (terminalReason === 'repository_clone_failed' && context?.platform === 'gitlab') {
+    return {
+      ...GITLAB_REPOSITORY_CLONE_FAILED_COPY,
+      recovery: {
+        href: getGitLabIntegrationHref(context.organizationId ?? undefined),
+        label: 'GitLab integration settings',
+      },
+    };
+  }
   return COPY_BY_TERMINAL_REASON.get(terminalReason as CodeReviewTerminalReason) ?? null;
 }
 
@@ -310,6 +352,7 @@ Choose another model in Kilo Code review settings: ${MODEL_NOT_FOUND_SUMMARY_URL
 export function listAuthoredSummaryBodies(): string[] {
   return [
     ...Array.from(COPY_BY_TERMINAL_REASON.values(), copy => copy.summaryBody),
+    GITLAB_REPOSITORY_CLONE_FAILED_SUMMARY_BODY,
     MODEL_NOT_FOUND_SUMMARY_BODY,
   ];
 }

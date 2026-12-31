@@ -16,6 +16,7 @@ import {
   type CloudAgentAttachmentAllowedType,
   type CloudAgentAttachments,
 } from '@/lib/cloud-agent/constants';
+import { isSubmittableAttachment } from '@/components/cloud-agent-next/chat-input-attachments';
 import {
   preprocessImageFile,
   validateImageFileSize,
@@ -241,10 +242,7 @@ export function buildCloudAgentAttachments(
   attachments: CloudAgentAttachmentFile[]
 ): CloudAgentAttachments | undefined {
   const files = attachments
-    .filter(
-      (attachment): attachment is CloudAgentAttachmentFile & { r2Key: string } =>
-        attachment.status === 'complete' && Boolean(attachment.r2Key)
-    )
+    .filter(isSubmittableAttachment)
     .map(attachment => attachment.r2Key.split('/').at(-1))
     .filter((filename): filename is string => filename !== undefined);
 
@@ -622,7 +620,7 @@ export function useCloudAgentAttachmentUpload(
     clearAttachments,
     replaceAttachments,
     hasUploadingAttachments: attachments.some(attachment =>
-      ['processing', 'pending', 'uploading'].includes(attachment.status)
+      shouldCancelCloudAgentAttachmentUpload(attachment.status)
     ),
     getAttachmentsData,
     finalizeAttachments,

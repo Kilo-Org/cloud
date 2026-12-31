@@ -1,4 +1,8 @@
-import { StsEnvironmentSchema, type StsEnvironment } from '@kilocode/sts-contracts';
+import {
+  localServiceOrigin,
+  StsEnvironmentSchema,
+  type StsEnvironment,
+} from '@kilocode/sts-contracts';
 
 export {
   UTS_JWKS_INCOMPLETE_SIGNERS_HEADER,
@@ -27,6 +31,9 @@ export const FEED_DEPLOYMENTS: Readonly<Record<UtsEnvironment, string>> = {
 
 /** The synthetic account the development hand-off signs in. */
 export const DEV_ACCOUNT_ID = `dev:${UTS_MINT_DEPLOYMENTS.development}`;
+
+/** The production app origin, the passkey relying party in production. */
+export const PRODUCTION_APP_URL = 'https://app.kilo.ai';
 
 /** Path of the UTS key set on the feed Worker's origin. */
 export const UTS_JWKS_PATH = '/.well-known/jwks.json';
@@ -64,5 +71,5 @@ function endpoints(issuer: string, feedOrigin: string): UtsEndpoints {
  */
 export const UTS_ENDPOINTS: Readonly<Record<UtsEnvironment, UtsEndpoints>> = {
   production: endpoints('https://uts.kiloapps.io', 'https://uts-feed.kiloapps.io'),
-  development: endpoints('http://localhost:8800', 'http://localhost:8801'),
+  development: endpoints(localServiceOrigin(8800), localServiceOrigin(8801)),
 };

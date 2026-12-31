@@ -1,7 +1,7 @@
 'use client';
 
-import { useCallback, useState } from 'react';
-import { useRouter, useSearchParams } from 'next/navigation';
+import { useCallback, useRef, useState } from 'react';
+import { useSearchParams } from 'next/navigation';
 import {
   Table,
   TableBody,
@@ -48,23 +48,56 @@ type ModelUpdatePatch = {
 
 type IsActiveFilter = '' | 'true' | 'false';
 
+type ModelStatsTableState = {
+  search: string;
+  page: number;
+  pageSize: number;
+};
+
 function parseIsActiveFilter(value: string | null): IsActiveFilter {
   return value === 'true' || value === 'false' ? value : '';
 }
 
+function toQueryParams(state: ModelStatsTableState): Record<string, string> {
+  return {
+    search: state.search,
+    page: state.page.toString(),
+    limit: state.pageSize.toString(),
+  };
+}
+
 export function ModelStatsTable() {
-  const router = useRouter();
   const searchParams = useSearchParams();
+  const searchParamsString = searchParams.toString();
   const [isCreateDialogOpen, setIsCreateDialogOpen] = useState(false);
   const [editingAaSlug, setEditingAaSlug] = useState<{ id: string; value: string } | null>(null);
   const [updatingField, setUpdatingField] = useState<{
     id: string;
     field: EditableField;
   } | null>(null);
+  const [tableStateOverride, setTableStateOverride] = useState<{
+    searchParamsString: string;
+    state: ModelStatsTableState;
+  } | null>(null);
 
-  const currentPage = parsePageNumber(searchParams.get('page'));
-  const currentPageSize = parsePageSize(searchParams.get('limit'));
-  const currentSearch = searchParams.get('search') || '';
+  const parsedTableState: ModelStatsTableState = {
+    search: searchParams.get('search') || '',
+    page: parsePageNumber(searchParams.get('page')),
+    pageSize: parsePageSize(searchParams.get('limit')),
+  };
+
+  let activeTableStateOverride = tableStateOverride;
+  if (tableStateOverride && tableStateOverride.searchParamsString !== searchParamsString) {
+    // External URL navigation supersedes local interaction state.
+    activeTableStateOverride = null;
+    setTableStateOverride(null);
+  }
+
+  const tableState = activeTableStateOverride?.state ?? parsedTableState;
+  const tableStateRef = useRef(tableState);
+  tableStateRef.current = tableState;
+
+  const { search: currentSearch, page: currentPage, pageSize: currentPageSize } = tableState;
   const currentIsActive = parseIsActiveFilter(searchParams.get('isActive'));
 
   const { data, isLoading } = useModelStatsList({
@@ -81,42 +114,61 @@ export function ModelStatsTable() {
   const triggerStatsUpdate = useTriggerStatsUpdate();
   const bustCache = useBustModelStatsCache();
 
-  const updateUrl = useCallback(
-    (params: Record<string, string>) => {
-      const newSearchParams = new URLSearchParams(searchParams.toString());
-      Object.entries(params).forEach(([key, value]) => {
-        if (value) {
-          newSearchParams.set(key, value);
-        } else {
-          newSearchParams.delete(key);
-        }
+  const updateUrl = useCallback((params: Record<string, string>) => {
+    const newSearchParams = new URLSearchParams(window.location.search);
+
+    Object.entries(params).forEach(([key, value]) => {
+      if (value) {
+        newSearchParams.set(key, value);
+      } else {
+        newSearchParams.delete(key);
+      }
+    });
+
+    const queryString = newSearchParams.toString();
+    const baseUrl = `/admin/model-stats${queryString ? `?${queryString}` : ''}`;
+    const nextUrl = `${baseUrl}${window.location.hash}`;
+
+    try {
+      window.history.replaceState(window.history.state, '', nextUrl);
+    } catch {
+      // Restricted environments can reject history updates; table state still updates.
+    }
+  }, []);
+
+  const applyTableState = useCallback(
+    (update: (state: ModelStatsTableState) => ModelStatsTableState) => {
+      const nextState = update(tableStateRef.current);
+      tableStateRef.current = nextState;
+      updateUrl(toQueryParams(nextState));
+      setTableStateOverride({
+        searchParamsString,
+        state: nextState,
       });
-      router.push(`/admin/model-stats?${newSearchParams.toString()}`);
     },
-    [router, searchParams]
+    [updateUrl, searchParamsString]
   );
 
   const handleSearchChange = useCallback(
     (searchTerm: string) => {
-      if (searchTerm === currentSearch) return;
-      updateUrl({
+      if (searchTerm === tableStateRef.current.search) return;
+      applyTableState(prev => ({
+        ...prev,
         search: searchTerm,
-        page: '1',
-        limit: currentPageSize.toString(),
-      });
+        page: 1,
+      }));
     },
-    [currentPageSize, currentSearch, updateUrl]
+    [applyTableState]
   );
 
   const handlePageChange = useCallback(
     (page: number) => {
-      updateUrl({
-        search: currentSearch,
-        page: page.toString(),
-        limit: currentPageSize.toString(),
-      });
+      applyTableState(prev => ({
+        ...prev,
+        page,
+      }));
     },
-    [currentSearch, currentPageSize, updateUrl]
+    [applyTableState]
   );
 
   const startAaSlugEdit = (modelId: string, aaSlug: string | null) => {

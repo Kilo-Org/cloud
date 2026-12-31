@@ -370,7 +370,9 @@
       "linkAnother": "Lidh një ofrues tjetër",
       "linkAnotherSubtitle": "Hap faqen e llogarive të lidhura në kilo.ai",
       "emptyTitle": "Asnjë metodë hyrjeje",
-      "emptyDescription": "Lidh një ofrues për të hyrë me të."
+      "emptyDescription": "Lidh një ofrues për të hyrë me të.",
+      "manageConnectedApps": "Menaxho aplikacionet e lidhura",
+      "manageConnectedAppsSubtitle": "Rishiko aplikacionet e palëve të treta të lidhura me llogarinë tënde"
     },
     "providerKeys": {
       "title": "Çelësat e ofruesve",
@@ -451,7 +453,23 @@
         "loadFailed": "Ky cilësim nuk u ngarkua.",
         "personalDescriptionEnabled": "Kërkesat që çelësat e tu BYOK, lidhja ChatGPT ose lidhja Claude nuk mund t'i shërbejnë (të kufizuara nga shkalla, pa kuotë ose në dështim) vazhdojnë te ofruesit e vetë Kilo-s dhe tarifohen në kreditet e tua të Kilo-s.",
         "personalDescriptionDisabled": "Kërkesat që çelësat e tu BYOK, lidhja ChatGPT ose lidhja Claude nuk mund t'i shërbejnë (të kufizuara nga shkalla, pa kuotë ose në dështim) në vend të kësaj dështojnë me një gabim. Kreditet e tua të Kilo-s nuk përdoren kurrë për to."
-      }
+      },
+      "catalogMode": {
+        "title": "Përdor ID-të e modeleve të katalogut Kilo",
+        "enableTitle": "Të përdoren ID-të e modeleve të katalogut Kilo për çelësin {{provider}}?",
+        "enableMessage": "Çelësi do t'u shërbejë modeleve të katalogut Kilo si moonshotai/kimi-k2.6, dhe ID-të e modeleve që fillojnë me {{prefix}} nuk do të punojnë më me të. Modelet pa një ID katalogu nuk janë më të disponueshme përmes këtij çelësi.",
+        "enableConfirm": "Përdor ID-të e modeleve të katalogut",
+        "disableTitle": "Të përdoren ID-të e modeleve të ofruesit për çelësin {{provider}}?",
+        "disableMessage": "Çelësi nuk do të shërbejë më modelet e katalogut Kilo dhe në vend të tyre do të shërbejë ID-të e modeleve që fillojnë me {{prefix}}.",
+        "disableOrgMessage": "Çelësi nuk do të shërbejë më modelet e katalogut Kilo dhe në vend të tyre do të shërbejë ID-të e modeleve që fillojnë me {{prefix}}. Kufizimet e organizatës për modelet dhe ofruesit nuk zbatohen më për kërkesat përmes këtij çelësi.",
+        "disableConfirm": "Përdor ID-të e modeleve të ofruesit",
+        "enabled": "Çelësi tani shërben ID-të e modeleve të katalogut Kilo",
+        "disabled": "Çelësi tani shërben ID-të e modeleve të ofruesit"
+      },
+      "priority": "Prioriteti {{position}}",
+      "moveUp": "Zhvendos {{provider}} lart",
+      "moveDown": "Zhvendos {{provider}} poshtë",
+      "reordered": "{{provider}} u zhvendos në prioritetin {{position}} nga {{total}}."
     },
     "dataExport": {
       "title": "Të dhënat e tua",
@@ -1367,7 +1385,10 @@
       "cancelReasonBitbucketReviewerDisabled": "Code Reviewer u fik për Bitbucket, kështu që ky shqyrtim u anulua. Aktivizoje përsëri, pastaj ekzekuto përsëri shqyrtimin.",
       "cancelReasonBitbucketPullRequestChanged": "Pull request-i i Bitbucket-it ndryshoi, kështu që ky shqyrtim u zëvendësua.",
       "cancelReasonCancelled": "Ky shqyrtim u anulua.",
-      "cancelReasonInterrupted": "Ky shqyrtim u ndërpre."
+      "cancelReasonInterrupted": "Ky shqyrtim u ndërpre.",
+      "gitlabCredentialRejected": "GitLab refuzoi kredencialin e lidhur gjatë përgatitjes së këtij shqyrtimi.",
+      "selectAttempt": "Zgjidh përpjekjen",
+      "attemptNumber": "Përpjekja {{number}}"
     },
     "reviewMemory": {
       "title": "Kujtesa e shqyrtimit",
@@ -1633,6 +1654,83 @@
       "title": "Zgjidh fijet e shqyrtimit të rregulluara",
       "githubSubtitle": "Kur një shqyrtim i mëvonshëm konfirmon se një gjetje e mëparshme e Kilo është rregulluar, zgjidh atë fije shqyrtimi. Kjo përfshin një shqyrtim manual që publikon në PR. Fijet me përgjigje, fijet nga autorë të tjerë dhe gjetjet pa prova të sigurta mbeten të hapura.",
       "gitlabSubtitle": "Kur një shqyrtim i mëvonshëm konfirmon se një gjetje e mëparshme e Kilo është rregulluar, zgjidh atë fije shqyrtimi. Vetëm shqyrtimet automatike zgjidhin fijet; një shqyrtim manual i lë ato të hapura. Fijet me përgjigje, fijet nga autorë të tjerë dhe gjetjet pa prova të sigurta mbeten të hapura."
+    },
+    "excludedBranches": {
+      "title": "Degët bazë të anashkaluara",
+      "hint": "Shqyrtuesi i kodit nuk do t'i shqyrtojë automatikisht kërkesat për bashkim nga këto degë në asnjë depo. Emrat janë të saktë dhe të ndjeshëm ndaj madhësisë së shkronjave.",
+      "fieldLabel": "Emri i degës",
+      "placeholder": "emri-i-degës",
+      "listLabel": "Degët e anashkaluara",
+      "add": "Shto",
+      "remove": "Hiq {{branch}}",
+      "emptyTitle": "Asnjë degë e anashkaluar",
+      "invalid": "Përdor një emër dege prej 1-255 karakteresh, pa hapësira ose karaktere kontrolli.",
+      "limit": "Mund të anashkalosh deri në {{max}} degë në të gjitha depot.",
+      "count_one": "{{displayCount}} degë",
+      "count_other": "{{displayCount}} degë"
+    },
+    "bitbucketOAuth": {
+      "title": "Lidhja me Bitbucket",
+      "attentionTitle": "Qasja në Bitbucket kërkon vëmendje",
+      "attentionOverviewDescription": "Kjo lidhje me Bitbucket kërkon vëmendje përpara se depot të jenë të disponueshme.",
+      "reconnectDescription": "Lidhja OAuth me Bitbucket nuk mund të përdorë kredencialin aktual. Shkëput Bitbucket nga Kilo, pastaj lidhe përsëri me OAuth.",
+      "readOnlyTitle": "Integrim i organizatës vetëm-lexim",
+      "readOnlyWorkspaceSelection": "Mund ta shikosh lidhjen me Bitbucket. Një pronar i organizatës ose menaxher i faturimit duhet të zgjedhë një hapësirë pune përpara se qasja në depo të jetë e disponueshme.",
+      "readOnlyReconnect": "Mund ta shikosh lidhjen me Bitbucket. Një pronar i organizatës ose menaxher i faturimit duhet të shkëputë Bitbucket dhe ta lidhë përsëri me OAuth.",
+      "waitingOtherUserTitle": "Zgjedhja e hapësirës së punës po pret një përdorues tjetër",
+      "waitingOtherUserDescription": "Vetëm përdoruesi që lidhi Bitbucket mund të zgjedhë hapësirën e punës. Kërkoji ta zgjedhë atë përpara se qasja në depo të jetë e disponueshme.",
+      "noWorkspacesTitle": "Nuk ka hapësira pune Bitbucket të disponueshme",
+      "noWorkspacesDescription": "Shkëput Bitbucket, pastaj lidh përsëri OAuth me një llogari që mund të aksesojë hapësirën e punës.",
+      "chooseWorkspaceTitle": "Zgjidh hapësirën e punës",
+      "chooseWorkspaceDescription": "Zgjidh hapësirën e punës Bitbucket që kjo organizatë Kilo duhet të përdorë.",
+      "workspaceGroupLabel": "Hapësira e punës Bitbucket",
+      "selectWorkspace": "Zgjidh hapësirën e punës",
+      "selectFailed": "Nuk u zgjodh hapësira e punës Bitbucket. Provo përsëri.",
+      "manageConnection": "Menaxho lidhjen",
+      "disconnectTitle": "Të shkëputet Bitbucket?",
+      "disconnectMessage": "Kilo do të ndalojë shqyrtimin e kërkesave për tërheqje në Bitbucket për këtë organizatë. Mund të lidhesh përsëri në çdo kohë.",
+      "disconnectFailed": "Nuk u shkëput Bitbucket. Provo përsëri."
+    },
+    "gitlabPartialEnable": {
+      "webhookCleanupFailed": "Webhook-u i menaxhuar nuk mund të hiqej automatikisht; fshije atë në GitLab ose ri-sinkronizo webhook-ët.",
+      "followUp": "Rregullo qasjen ose cilësimet e projektit në GitLab, pastaj zgjidh përsëri ato dhe ruaj.",
+      "toast_other": "Shqyrtuesi i kodit u aktivizua; {{count}} depo u çaktivizuan. Shqyrto detajet më poshtë.",
+      "title_other": "{{count}} depo u çaktivizuan gjatë aktivizimit të Shqyrtuesit të kodit",
+      "description_one": "Shqyrtuesi i kodit është i aktivizuar për depot e tjera që ke zgjedhur. Depoja më poshtë nuk mund të konfigurohej dhe u hoq nga zgjedhja jote:",
+      "description_other": "Shqyrtuesi i kodit është i aktivizuar për depot e tjera që ke zgjedhur. Depot më poshtë nuk mund të konfiguroheshin dhe u hoqën nga zgjedhja jote:",
+      "toast_one": "Shqyrtuesi i kodit u aktivizua; {{count}} depo u çaktivizua. Shqyrto detajet më poshtë.",
+      "title_one": "{{count}} depo u çaktivizua gjatë aktivizimit të Shqyrtuesit të kodit"
+    },
+    "compute": {
+      "description": "Zgjidh makinën në të cilën ekzekutohet çdo shqyrtim kodi. $t(organization.auditLog.detail.dataCollection.followSetting) përdor fuqinë llogaritëse të dedikuar për shqyrtimin.",
+      "kiloDefaultDescription": "Llogaritje e dedikuar për shqyrtime",
+      "rowTitle": "Alokimi",
+      "rowLabel": "Llogaritja: {{value}}",
+      "savedUnavailable": "Alokimi i ruajtur i llogaritjes nuk është i disponueshëm. Zgjidh parazgjedhjen e Kilo ose një opsion tjetër.",
+      "loadFailed": "Nuk u ngarkuan mundësitë e llogaritjes.",
+      "reason": {
+        "kiloHosted": "Madhësitë e kontejnerëve të strehuara nga Kilo nuk disponohen për shqyrtimet e kodit. Zgjidh parazgjedhjen e Kilo ose një alokim BYOC.",
+        "unsupportedProvider": "Ky ofrues i llogaritjes nuk disponohet për shqyrtimet e kodit. Zgjidh parazgjedhjen e Kilo ose një alokim BYOC të mbështetur.",
+        "disabled": "Zgjedhja e llogaritjes nuk është aktivizuar për këtë organizatë.",
+        "notOffered": "Ky alokim i llogaritjes nuk ofrohet më."
+      }
+    },
+    "computeNotice": {
+      "fallbackTitle": "Llogaritja e zgjedhur nuk është e disponueshme",
+      "fallbackDefaultReason": "Alokimi i zgjedhur i llogaritjes nuk është i disponueshëm.",
+      "fallbackRunsOnDefault": "Shqyrtimet e kodit ekzekutohen në llogaritjen e parazgjedhur të Kilo.",
+      "byocTitle": "Shqyrtimet e kodit përdorin llogaritjen tënde në cloud",
+      "byocDescription": "Çdo shqyrtim kodi ekzekutohet në {{compute}}. Ofruesi yt i cloud-it e faturon atë llogaritje në llogarinë tënde; kreditë Kilo mbulojnë vetëm përdorimin e modeleve.",
+      "errorTitle": "Çmimet e Cloud Agents nuk janë të disponueshme",
+      "errorDescription": "Shqyrtimet e kodit përdorin Cloud Agents. Nuk arritëm të verifikojmë faturimin e llogaritjes për këtë llogari.",
+      "policyTitle": "Llogaritja për shqyrtimin e kodit",
+      "policyIncluded": "E përfshirë",
+      "policyRollout": "Pa pagesë (lançim)",
+      "policyUnavailable": "E padisponueshme për shqyrtimet e kodit",
+      "paidTitle": "Shqyrtimet e kodit përdorin Cloud Agents me pagesë",
+      "paidDescription": "Çdo shqyrtim kodi përdor llogaritjen e Cloud Agent, një burim me pagesë.",
+      "paidUsage": "Përdorimi i llogaritjes: {{rate}}. Kostot e llogaritjes tarifohen në kreditë e tua Kilo, veçmas nga përdorimi i modeleve.",
+      "priceUnavailable": "Çmimi nuk është i disponueshëm"
     }
   },
   "securityAgent": {
@@ -2394,7 +2492,14 @@
       "manualOverrides": "Anulimet manuale",
       "openSettingsToReview": "Hapni Cilësimet për t'i rishikuar",
       "profileSelection": "Zgjedhja e profilit",
-      "profileLayerAccessibility": "{{label}}: {{detail}}"
+      "profileLayerAccessibility": "{{label}}: {{detail}}",
+      "eligibilityLimitedTitle": "Modele falas të disponueshme",
+      "eligibilityLimitedDescription": "Bilanci yt është {{balance}}. Cloud Agent kërkon një minimum prej {{minimum}} për të përdorur të gjitha modelet; modelet falas dhe BYOK mbeten të disponueshme.",
+      "limitedAccessModelBlocked": "Modeli i zgjedhur kërkon kredite. Zgjidh një model falas ose BYOK për të filluar.",
+      "limitedAccessPinnedModelBlocked": "Ky agjent përdor një model me pagesë. Zgjidh një model falas ose BYOK, ose një agjent tjetër për të filluar.",
+      "githubIdentityHintBody": "Bëj commit si vetja jote në vend të botit Kilo.",
+      "githubIdentityHintConnect": "Konfiguro identitetin",
+      "githubIdentityHintDismiss": "Hiq sugjerimin e identitetit"
     },
     "environment": {
       "loadingEnvironments": "Po ngarkohen mjediset",
@@ -2482,7 +2587,9 @@
     "partRenderer": {
       "updatedFileCount_one": "U përditësua {{displayCount}} skedar.",
       "updatedFileCount": "U përditësuan {{displayCount}} skedarë.",
-      "updatedFileCount_other": "U përditësuan {{displayCount}} skedarë."
+      "updatedFileCount_other": "U përditësuan {{displayCount}} skedarë.",
+      "subtask": "Nëndetyrë",
+      "subtaskPrompt": "Udhëzim: {{prompt}}"
     },
     "toolCard": {
       "accessibility": "Mjeti {{label}}, {{status}}",
@@ -2629,7 +2736,13 @@
         "header": "Titulli",
         "question": "Pyetja",
         "options": "Opsionet"
-      }
+      },
+      "fileDiagnostics": "Diagnostika e skedarit",
+      "diagnosticError": "Gabim",
+      "loadingFullOutput": "Po shfaqet një pamje paraprake. Po ngarkohet rezultati i plotë…",
+      "fullOutputUnavailable": "Rezultati i plotë nuk është më i disponueshëm. Po shfaqet një pamje paraprake.",
+      "fullOutputTooLarge": "Rezultati i plotë është shumë i madh për t'u shfaqur këtu. Po shfaqet një pamje paraprake.",
+      "fullOutputFailed": "Nuk u ngarkua rezultati i plotë. Po shfaqet një pamje paraprake."
     },
     "messageErrorBoundary": {
       "failedToRender": "Nuk u shfaq përmbajtja."
@@ -3096,6 +3209,12 @@
     },
     "childSessionCallback": {
       "resultTruncated": "Rezultati u shkurtua."
+    },
+    "runtimeContinuation": {
+      "title": "Vazhdoi automatikisht",
+      "interrupted": "Përgjigja e mëparshme u ndërpre.",
+      "restarted": "Serveri u rinis ndërsa agjenti ishte duke punuar.",
+      "output-limit": "Përgjigja arriti kufirin e tokenëve të daljes."
     }
   },
   "bootstrap": {
@@ -3312,7 +3431,51 @@
     "productsUnavailablePlay": "Produktet e Google Play nuk janë të disponueshme",
     "purchaseDifferentAccountPlay": "Kjo blerje në Google Play nuk është e lidhur me llogarinë tuaj Kilo. Hyni në llogarinë Google të përdorur për blerjen, pastaj provoni përsëri.",
     "purchaseMissingPurchaseToken": "Blerja në Google Play nuk përfshinte një token blerjeje.",
-    "shareReferral": "Shpërndaj referimin"
+    "shareReferral": "Shpërndaj referimin",
+    "referrals": {
+      "appliedBonusValue": "Vlera e bonusit të aplikuar",
+      "appliedRewards": "Shpërblimet e aplikuara",
+      "eligibilityActiveDescription": "Mund të ndani tani. Shpërblimet e fituara mbeten në pritje deri në lëshimin e ardhshëm bazë mujor personal të Kilo Pass-it të kualifikuar, pastaj shpërblimi më i vjetër në pritje aplikohet automatikisht.",
+      "eligibilityActiveTitle": "Gati për lëshimin tuaj të ardhshëm mujor të kualifikuar.",
+      "eligibilityInactiveDescription": "Mund të vazhdoni të ndani. Shpërblimet e fituara mbeten në pritje derisa të krijohet një lëshim bazë mujor personal i Kilo Pass-it i kualifikuar, pastaj shpërblimi më i vjetër në pritje aplikohet automatikisht.",
+      "eligibilityInactiveTitle": "Shpërblimet mbeten në pritje derisa të aktivizohet Kilo Pass-i juaj mujor.",
+      "eligibilityLabel": "Kualifikimi",
+      "eligibilityNoPassDescription": "Çdo shpërblim aplikohet automatikisht në bonusin tuaj të ardhshëm mujor të kredisë të kualifikuar kur keni një Kilo Pass mujor aktiv.",
+      "eligibilityNoPassTitle": "Çdo përdorues i Kilo mund të referojë — një shpërblim kërkon një Kilo Pass aktiv.",
+      "eligibilityPausedDescription": "Planet e anuluara ose në pauzë i mbajnë shpërblimet e fituara në pritje derisa Kilo Pass-i mujor të rifillojë ose të rinovohet me një lëshim bazë të kualifikuar, pastaj shpërblimi më i vjetër në pritje aplikohet automatikisht.",
+      "eligibilityPausedTitle": "Shpërblimet presin lëshimin tuaj të ardhshëm mujor të kualifikuar.",
+      "eligibilityYearlyDescription": "Mund të vazhdoni të ndani dhe të fitoni. Shpërblimet në pritje aplikohen automatikisht vetëm në një lëshim të ardhshëm mujor të Kilo Pass-it të kualifikuar.",
+      "eligibilityYearlyTitle": "Planet vjetore nuk mund të aplikojnë ende shpërblimet e referimit.",
+      "errorTitle": "Nuk mund të ngarkoheshin shpërblimet e referimit",
+      "historyLabel": "Historiku i shpërblimeve",
+      "loadingLabel": "Po ngarkohen shpërblimet e referimit të Kilo Pass-it",
+      "noRewardsDescription": "Ndani lidhjen tuaj të referimit të Kilo Pass-it për të fituar një bonus mujor të ardhshëm që mbetet në pritje derisa të aplikohet automatikisht.",
+      "noRewardsTitle": "Ende nuk ka shpërblime referimi",
+      "pendingBonusValue": "Vlera e bonusit në pritje",
+      "pendingRewards": "Shpërblimet në pritje",
+      "referrerCapReachedDescription": "{{granted}} nga {{limit}} shpërblime të referuesit u dhanë. Mund të vazhdoni të ndani — të referuarit e kualifikuar mund të fitojnë ende shpërblimin e tyre, por ju nuk do të fitoni një shpërblim tjetër të referuesit.",
+      "referrerCapReachedTitle": "U arrit kufiri i shpërblimeve të referimit",
+      "referrerRewardsGranted": "Shpërblime të referuesit të dhëna",
+      "referrerRewardsGrantedValue": "{{granted}} nga {{limit}}",
+      "rewardApplied": "U aplikua {{date}}",
+      "rewardEarned": "U fitua {{date}}",
+      "rewardExpires": "Skadon {{date}}",
+      "rewardReviewRequired": "Kërkohet rishikim nga mbështetja përpara se ky shpërblim të ndryshojë.",
+      "roleReferee": "Referimi që keni përdorur",
+      "roleReferrer": "Referimi që keni ndarë",
+      "rowTitle": "Shpërblimet e referimit",
+      "statusApplied": "Aplikuar",
+      "statusCanceled": "Shpërblimi u anulua",
+      "statusExpired": "Shpërblim i skaduar",
+      "statusPending": "Në pritje të lëshimit",
+      "statusReviewRequired": "Kërkohet rishikim",
+      "statusReversed": "I kthyer",
+      "summaryLabel": "Përmbledhja e shpërblimeve",
+      "tierUnknown": "Plani Kilo Pass",
+      "title": "Referimet e Kilo Pass",
+      "totalBonusValue": "Vlera totale e bonusit",
+      "totalRewards": "Totali i shpërblimeve"
+    }
   },
   "consent": {
     "kilo": "Kilo",
@@ -3817,7 +3980,15 @@
         "mcp": "Përdor MCP",
         "read": "Lexo skedarët"
       },
-      "whenToUseLabel": "Kur ta përdorësh këtë mënyrë"
+      "whenToUseLabel": "Kur ta përdorësh këtë mënyrë",
+      "builtInLockedHint": "Mënyrat e integruara mbajnë emrin dhe identifikuesin e tyre.",
+      "builtInSection": "Mënyrat e integruara",
+      "customSection": "Mënyrat e personalizuara të organizatës",
+      "revertAction": "Kthehu te parazgjedhja",
+      "revertMessage": "Cilësimet e integruara kthehen për të gjithë në këtë organizatë. Rruga e personalizuar ruhet.",
+      "revertTitle": "Të kthehet kjo mënyrë?",
+      "statusDefault": "Parazgjedhja e integruar",
+      "statusOverridden": "E mbivendosur"
     },
     "groups": {
       "create": "Grup i ri",
@@ -4965,7 +5136,8 @@
     "metadataFailureProvider": "gabim i ofruesit",
     "metadataFailureTool": "gabim i mjetit",
     "metadataStopped": "Raundi i fundit u ndal",
-    "metadataFailureOther": "gabim i paspecifikuar"
+    "metadataFailureOther": "gabim i paspecifikuar",
+    "capped": "Po shfaqen raportet më të fundit."
   },
   "systemSearch": {
     "couldNotOpenResult": "Nuk u hap dot ky rezultat kërkimi"
@@ -5054,7 +5226,28 @@
     },
     "topProjects": "Projektet kryesore",
     "topUsers": "Përdoruesit kryesorë",
-    "unattributed": "Pa atribuim"
+    "unattributed": "Pa atribuim",
+    "activeUsers": "Përdorues aktivë",
+    "activeBots": "Botë aktivë",
+    "activeBotsCount_one": "+ {{displayCount}} botë",
+    "activeBotsCount_other": "+ {{displayCount}} botë",
+    "featureAdoption": {
+      "title": "Adoptimi i veçorive",
+      "description": "Shikoni cilat veçori të organizatës janë konfiguruar ose janë përdorur.",
+      "featuresAdopted": "veçori të adoptuara",
+      "progressA11y": "{{percent}}% e veçorive të adoptuara",
+      "emptyTitle": "Ende nuk ka të dhëna për adoptimin e veçorive",
+      "emptyDescription": "Detajet e adoptimit shfaqen sapo organizata konfiguron ose përdor një veçori Enterprise.",
+      "notEnabled": "E paaktivizuar",
+      "notUsed": "E papërdorur",
+      "sourceControlTitle": "Kontrolli i burimit",
+      "sourceControlDescription": "Lidhni GitHub ose GitLab për të sjellë repozitorë dhe rrjedhat e punës së zhvillimit në Kilo.",
+      "codeReviewerDescription": "Kryeni rishikime të ndihmuara nga AI në kërkesat për tërheqje ose kërkesat për bashkim.",
+      "securityAgentDescription": "Monitoroni repozitorët për Gjetjet e Sigurisë dhe mundësitë e rregullimit.",
+      "teamWorkflowTitle": "Rrjedha e punës së ekipit",
+      "teamWorkflowDescription": "Lidhni Slack, Discord ose Linear për të sjellë Kilo në rrjedhën e punës së ekipit tuaj.",
+      "cloudAgentDescription": "Nisni një sesion Cloud Agent për punë zhvillimi të organizatës."
+    }
   },
   "integrations": {
     "title": "Integrimet",
@@ -5110,6 +5303,7 @@
     "triggers": {
       "title": "Shkaktarët dhe webhook-et",
       "subtitle": "Automatizo ekzekutimet e Cloud Agent nga një thirrje webhook ose një planifikim.",
+      "capped": "Po shfaqen shkaktarët më të fundit.",
       "new": "Shkaktar i ri",
       "create": "Krijo shkaktar",
       "emptyTitle": "Nuk ka shkaktarë ende",
@@ -5187,7 +5381,18 @@
         "authHeaderRequired": "Vendos emrin e kokës.",
         "authSecretRequired": "Vendos sekretin e përbashkët.",
         "authSecretTooShort": "Përdor të paktën 16 karaktere."
-      }
+      },
+      "skipIfRunning": "Kapërce nëse një ekzekutim i mëparshëm është ende në vazhdim",
+      "skipIfRunningDescriptionWebhook": "Kërkesat e webhook-ut konfirmohen dhe kapërcehen ndërsa një ekzekutim është në vazhdim.",
+      "skipIfRunningDescriptionScheduled": "Ekzekutimet e planifikuara kapërcehen derisa ekzekutimi aktual të përfundojë.",
+      "sandboxHelp": "Automatik përdor parazgjedhjet e depos dhe organizatës të Cloud Agent. Zgjedhja e sandbox-it mund të ndikojë në tarifat e Compute.",
+      "sandboxLoading": "Duke ngarkuar opsionet e sandbox-it...",
+      "sandboxLoadFailed": "Opsionet e sandbox-it nuk mund të ngarkoheshin. Provo përsëri për të ndryshuar sandbox-in, ose zgjidh Automatik.",
+      "sandboxUnavailableSaved": "Sandbox-i i ruajtur nuk ofrohet më. Ai mbahet nëse nuk zgjidh një sandbox tjetër ose Automatik.",
+      "sandboxUnavailableSelected": "Sandbox-i i zgjedhur nuk është i disponueshëm. Zgjidh një sandbox tjetër ose Automatik.",
+      "sandboxRetry": "Provo përsëri opsionet e sandbox-it",
+      "sandboxDedicatedLegacy": "Standard i dedikuar (trashëgimi)",
+      "sandboxUnavailableSuffix": "(i padisponueshëm)"
     },
     "environments": {
       "title": "Mjediset e Cloud Agent",
@@ -5329,7 +5534,28 @@
     "autoRoutingModeDescription": "Zgjidhni Saktësia më e mirë për dollar, Saktësia më e mirë ose Më e lira, ose trashëgoni mënyrën e secilit anëtar.",
     "customRoutersTitle": "Rrugëzues të personalizuar",
     "customRoutersDescription": "Rrugëzoni kërkesat nëpër një grup modelesh që zgjidhni, me statusin e hyrjes dhe progresin e benchmark-ut.",
-    "openAutoRouting": "Hap Rrugëzimin automatik"
+    "openAutoRouting": "Hap Rrugëzimin automatik",
+    "enableNewModels": "Aktivizo modelet e reja si parazgjedhje",
+    "enableNewModelsNote": "Anëtarët mund t'i përdorin modelet e reja sapo një ofrues i aktivizuar t'i ofrojë ato.",
+    "disableNewModelsNote": "Modelet e reja mbeten të çaktivizuara derisa një administrator t'i aktivizojë në tab-in Modelet. Çdo model i ri renditet në regjistrin e auditimit.",
+    "newModelsAutoTierRefusal": "Zëvendësoni çdo nivel Organization Auto që përdoret si rrugë ose rezervë përpara se të çaktivizoni cilësimin Aktivizo modelet e reja si parazgjedhje.",
+    "providersFilteredEmpty": "Nuk ka ofrues që përputhen me këta filtra.",
+    "providerFiltersTitle": "Filtrat e ofruesve",
+    "providerFiltersOpen": "Filtra",
+    "providerFilterNoTraining": "Pa trajnim",
+    "providerFilterZdr": "Ruajtje zero e të dhënave (ZDR)",
+    "providerFilterReported": "E raportuar",
+    "providerFilterNotGuaranteed": "E pagarantuar",
+    "providerFilterLocation": "Selia",
+    "providerFilterLocationEmpty": "Nuk ka informacion të disponueshëm për selinë.",
+    "providerFilterChipNoTraining": "Pa trajnim: {{value}}",
+    "providerFilterChipZdr": "ZDR: {{value}}",
+    "providerFilterChipLocation": "Vendndodhja: {{value}}",
+    "providerFilterRemove": "Hiq {{filter}}",
+    "providerMetadataError": "Detajet e ofruesit nuk u ngarkuan dot.",
+    "providerMetadataErrorDescription": "Riprovo për të parë shenjat e politikës dhe filtrat e selisë.",
+    "providerBadgeSafetyOnly": "Vetëm siguri",
+    "providerBadgeByokRequired": "Kërkohet BYOK"
   },
   "settingsSearch": {
     "placeholder": "Kërkim preferencash",
@@ -5362,7 +5588,14 @@
     "billingDateRenewsAt": "Rinovohet më",
     "attentionPastDue": "Kërkohet rregullimi i pagesës përpara {{date}}.",
     "attentionPendingCancellation": "Aksesi mbetet aktiv deri më {{date}}.",
-    "staleRefresh": "Nuk mundëm të rifreskonim Planet e tua të Kodimit."
+    "staleRefresh": "Nuk mundëm të rifreskonim Planet e tua të Kodimit.",
+    "cancelDialogTitle": "Të anulohet {{plan}}?",
+    "cancelDialogMessage": "Abonimi yt {{plan}} mbetet aktiv deri më {{date}}. Në atë moment, faturimi ndalon, Kilo fshin çelësin e instaluar {{provider}} nëse nuk e ke zëvendësuar, dhe revokon kredencialin e lëshuar për këtë abonim.",
+    "cancelAtPeriodEnd": "Anulo në fund të periudhës",
+    "keepSubscription": "Mbaj abonimin",
+    "cancelled": "Abonimi në Planet e Kodimit do të anulohet në fund të periudhës",
+    "detailEmptyTitle": "Abonimi nuk u gjet",
+    "detailEmptyDescription": "Ky abonim në Planet e Kodimit nuk ofrohet më."
   },
   "ssh": {
     "title": "SSH",

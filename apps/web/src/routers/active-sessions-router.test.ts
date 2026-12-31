@@ -16,9 +16,11 @@ import {
 } from '@kilocode/db/schema';
 import type { User, Organization } from '@kilocode/db/schema';
 import type {
-  createCallerForUser as CreateCallerForUser,
-  createSessionCallerForUser as CreateSessionCallerForUser,
-} from '@/routers/test-utils';
+  CallerForRouterOptions,
+  RouterCaller,
+  SessionCallerForRouterOptions,
+} from '@/routers/router-test-caller';
+import type { activeSessionsRouter as ActiveSessionsRouterType } from './active-sessions-router';
 import type * as KiloTokenSigning from '@/lib/auth/kilo-token-signing';
 import { CONTROL_PLANE_UPSTREAM_BUDGET_MS } from '@/lib/bounded-service-fetch';
 import {
@@ -40,6 +42,8 @@ const mockMintAccountToken = jest.fn<(...args: unknown[]) => Promise<unknown>>()
 const mockEffectiveMemberships = jest.fn<(...args: unknown[]) => Promise<unknown>>();
 const mockResolveEffectiveOrganizationSsoPolicies =
   jest.fn<(...args: unknown[]) => Promise<unknown>>();
+const mockResolveEffectiveOrganizationSsoPoliciesFromRows =
+  jest.fn<(...args: unknown[]) => Promise<unknown>>();
 
 jest.mock('@kilocode/web-shared/lib/organizations/effective-membership', () => {
   const actual = jest.requireActual<Record<string, unknown>>(
@@ -47,7 +51,7 @@ jest.mock('@kilocode/web-shared/lib/organizations/effective-membership', () => {
   );
   return {
     ...actual,
-    loadEffectiveMembershipRowsForUser: (...args: unknown[]) => mockEffectiveMemberships(...args),
+    loadEffectiveMembershipSsoRows: (...args: unknown[]) => mockEffectiveMemberships(...args),
   };
 });
 
@@ -59,14 +63,17 @@ jest.mock('@kilocode/web-shared/lib/organizations/organization-sso-policy', () =
     ...actual,
     resolveEffectiveOrganizationSsoPolicies: (...args: unknown[]) =>
       mockResolveEffectiveOrganizationSsoPolicies(...args),
+    resolveEffectiveOrganizationSsoPoliciesFromRows: (...args: unknown[]) =>
+      mockResolveEffectiveOrganizationSsoPoliciesFromRows(...args),
   };
 });
 
 const actualEffectiveMemberships = jest.requireActual<{
-  loadEffectiveMembershipRowsForUser: (...args: unknown[]) => Promise<unknown>;
+  loadEffectiveMembershipSsoRows: (...args: unknown[]) => Promise<unknown>;
 }>('@kilocode/web-shared/lib/organizations/effective-membership');
 const actualOrganizationSsoPolicy = jest.requireActual<{
   resolveEffectiveOrganizationSsoPolicies: (...args: unknown[]) => Promise<unknown>;
+  resolveEffectiveOrganizationSsoPoliciesFromRows: (...args: unknown[]) => Promise<unknown>;
 }>('@kilocode/web-shared/lib/organizations/organization-sso-policy');
 
 jest.mock('@kilocode/web-shared/lib/config.server', () => ({
@@ -115,8 +122,17 @@ jest.mock('@/lib/session-ingest-web-request', () => {
 // NOTE: `activeSessionSchema` validation is covered in the sibling
 // `active-sessions-router.schema.test.ts`. It is deliberately NOT imported
 // here.
-let createCallerForUser: typeof CreateCallerForUser;
-let createSessionCallerForUser: typeof CreateSessionCallerForUser;
+type ActiveSessionsTestCaller = {
+  activeSessions: RouterCaller<typeof ActiveSessionsRouterType>;
+};
+let createCallerForUser: (
+  userId: string,
+  opts?: CallerForRouterOptions
+) => Promise<ActiveSessionsTestCaller>;
+let createSessionCallerForUser: (
+  userId: string,
+  opts?: SessionCallerForRouterOptions
+) => Promise<ActiveSessionsTestCaller>;
 
 let regularUser: User;
 let testOrganization: Organization;
@@ -159,7 +175,19 @@ function expectSessionIngestAssertion(token: string, secret: string): void {
 
 describe('active-sessions-router', () => {
   beforeAll(async () => {
-    ({ createCallerForUser, createSessionCallerForUser } = await import('@/routers/test-utils'));
+    const [
+      { createTRPCRouter },
+      { createCallerForRouter, createSessionCallerForRouter },
+      { activeSessionsRouter },
+    ] = await Promise.all([
+      import('@kilocode/web-shared/lib/trpc/init'),
+      import('@/routers/router-test-caller'),
+      import('./active-sessions-router'),
+    ]);
+    const testRouter = createTRPCRouter({ activeSessions: activeSessionsRouter });
+    createCallerForUser = (userId, opts) => createCallerForRouter(testRouter, userId, opts);
+    createSessionCallerForUser = (userId, opts) =>
+      createSessionCallerForRouter(testRouter, userId, opts);
 
     regularUser = await insertTestUser({
       google_user_email: 'active-sessions-user@example.com',
@@ -191,11 +219,15 @@ describe('active-sessions-router', () => {
   beforeEach(() => {
     mockEffectiveMemberships.mockReset();
     mockEffectiveMemberships.mockImplementation((...args: unknown[]) =>
-      actualEffectiveMemberships.loadEffectiveMembershipRowsForUser(...args)
+      actualEffectiveMemberships.loadEffectiveMembershipSsoRows(...args)
     );
     mockResolveEffectiveOrganizationSsoPolicies.mockReset();
     mockResolveEffectiveOrganizationSsoPolicies.mockImplementation((...args: unknown[]) =>
       actualOrganizationSsoPolicy.resolveEffectiveOrganizationSsoPolicies(...args)
+    );
+    mockResolveEffectiveOrganizationSsoPoliciesFromRows.mockReset();
+    mockResolveEffectiveOrganizationSsoPoliciesFromRows.mockImplementation((...args: unknown[]) =>
+      actualOrganizationSsoPolicy.resolveEffectiveOrganizationSsoPoliciesFromRows(...args)
     );
   });
 
@@ -306,19 +338,20 @@ describe('active-sessions-router', () => {
     });
 
     it('resolves an interactive UTS SSO proof through the canonical signed-organization field', async () => {
-      const { organizationSsoProof } = await import('./active-sessions-router');
+      const { ssoProofFromContext } =
+        await import('@/lib/organizations/organization-sso-admission');
       const canonical = randomUUID();
       const legacy = { amr: ['sso'] };
 
       expect(
-        organizationSsoProof({
+        ssoProofFromContext({
           userBearerFamily: 'uts',
           utsSignedOrganizationId: testOrganization.id,
           utsInteractiveSso: legacy,
         })
       ).toMatchObject({ kind: 'interactive', tokenOrganizationId: testOrganization.id });
       expect(
-        organizationSsoProof({
+        ssoProofFromContext({
           userBearerFamily: 'uts',
           signedOrganizationId: canonical,
           utsSignedOrganizationId: testOrganization.id,
@@ -444,7 +477,7 @@ describe('active-sessions-router', () => {
     it('fails closed with SERVICE_UNAVAILABLE when an organization SSO policy cannot be resolved', async () => {
       const fetchSpy = jest.spyOn(global, 'fetch');
       const caller = await createCallerForUser(regularUser.id);
-      mockResolveEffectiveOrganizationSsoPolicies.mockRejectedValueOnce(
+      mockResolveEffectiveOrganizationSsoPoliciesFromRows.mockRejectedValueOnce(
         new Error('sso policy db unavailable')
       );
 
@@ -630,14 +663,335 @@ describe('active-sessions-router', () => {
         .spyOn(global, 'fetch')
         .mockResolvedValue(Response.json({ instances: [] }));
       mockEffectiveMemberships.mockResolvedValueOnce([]);
-      const resolveSpy = mockResolveEffectiveOrganizationSsoPolicies.mockResolvedValueOnce(
-        new Map()
-      );
       const caller = await createCallerForUser(noOrgUser.id);
 
       await expect(caller.activeSessions.listInstances()).resolves.toEqual({ instances: [] });
-      expect(resolveSpy).not.toHaveBeenCalled();
+      expect(mockEffectiveMemberships).toHaveBeenCalledTimes(1);
+      expect(mockResolveEffectiveOrganizationSsoPolicies).not.toHaveBeenCalled();
+      expect(mockResolveEffectiveOrganizationSsoPoliciesFromRows).not.toHaveBeenCalled();
       expect(fetchSpy).toHaveBeenCalledTimes(1);
+    });
+
+    it('reads memberships with inline SSO inputs once and deduplicates repeated organization rows', async () => {
+      const fetchSpy = jest
+        .spyOn(global, 'fetch')
+        .mockResolvedValue(Response.json({ instances: [] }));
+      const rows = (await actualEffectiveMemberships.loadEffectiveMembershipSsoRows(
+        regularUser.id
+      )) as Array<{ organizationId: string; [key: string]: unknown }>;
+      const [firstRow] = rows;
+      if (!firstRow) throw new Error('expected effective membership rows');
+      const duplicate = {
+        ...firstRow,
+        organizationId: firstRow.organizationId.toUpperCase(),
+      };
+      mockEffectiveMemberships.mockResolvedValueOnce([...rows, duplicate]);
+      const caller = await createCallerForUser(regularUser.id);
+
+      await expect(caller.activeSessions.listInstances()).resolves.toEqual({ instances: [] });
+      expect(mockEffectiveMemberships).toHaveBeenCalledTimes(1);
+      expect(mockEffectiveMemberships).toHaveBeenCalledWith(regularUser.id);
+      expect(mockResolveEffectiveOrganizationSsoPolicies).not.toHaveBeenCalled();
+      expect(mockResolveEffectiveOrganizationSsoPoliciesFromRows).toHaveBeenCalledTimes(1);
+      const fromRowsCall = mockResolveEffectiveOrganizationSsoPoliciesFromRows.mock.calls[0];
+      const policyRows = fromRowsCall?.[0] as Array<{ id: string }>;
+      const canonicalIds = fromRowsCall?.[1] as string[];
+      expect(policyRows).toHaveLength(rows.length);
+      expect(canonicalIds).toEqual(rows.map(row => row.organizationId.toLowerCase()));
+      expect(fetchSpy).toHaveBeenCalledTimes(1);
+    });
+
+    it('starts the unfiltered membership preload before a deferred list fetch resolves and reuses its policies', async () => {
+      const sessionId = 'ses_overlap_preload_1234';
+      await db.insert(cli_sessions_v2).values({
+        session_id: sessionId,
+        kilo_user_id: ssoUser.id,
+        created_on_platform: 'cli',
+        organization_id: ssoOrganization.id,
+      });
+      let resolveFetch: (response: Response) => void = () => {};
+      let markFetchStarted: () => void = () => {};
+      const fetchStarted = new Promise<void>(resolve => {
+        markFetchStarted = resolve;
+      });
+      const fetchSpy = jest.spyOn(global, 'fetch').mockImplementation(() => {
+        markFetchStarted();
+        return new Promise<Response>(resolve => {
+          resolveFetch = resolve;
+        });
+      });
+
+      try {
+        const { activeSessionsRouter } = await import('./active-sessions-router');
+        const caller = activeSessionsRouter.createCaller({
+          user: ssoUser,
+          browserSso: { ssoOrganizationId: ssoOrganization.id },
+        });
+        const pending = caller.list();
+
+        await fetchStarted;
+        await new Promise<void>(resolve => setImmediate(resolve));
+        // The speculative membership read has started before the upstream
+        // list fetch settles, so the two overlap instead of serializing.
+        expect(mockEffectiveMemberships).toHaveBeenCalledTimes(1);
+
+        resolveFetch(
+          Response.json({
+            sessions: [
+              {
+                id: sessionId,
+                status: 'busy',
+                title: 'overlapped preload',
+                connectionId: randomUUID(),
+              },
+            ],
+          })
+        );
+
+        await expect(pending).resolves.toMatchObject({ sessions: [{ id: sessionId }] });
+        expect(mockResolveEffectiveOrganizationSsoPoliciesFromRows).toHaveBeenCalledTimes(1);
+      } finally {
+        fetchSpy.mockRestore();
+        await db.delete(cli_sessions_v2).where(eq(cli_sessions_v2.session_id, sessionId));
+      }
+    });
+
+    it('fails closed with SERVICE_UNAVAILABLE when the unfiltered preload fails for an unenriched row', async () => {
+      const fetchSpy = jest.spyOn(global, 'fetch').mockResolvedValue(
+        Response.json({
+          sessions: [
+            {
+              id: 'ses_unenriched_preload_fail_1234',
+              status: 'running',
+              title: 'unenriched',
+              connectionId: randomUUID(),
+            },
+          ],
+        })
+      );
+      mockEffectiveMemberships.mockRejectedValueOnce(new Error('membership db unavailable'));
+      const caller = await createCallerForUser(regularUser.id);
+      const originalSelect = db.select.bind(db);
+      const selectSpy = jest.spyOn(db, 'select').mockImplementation((fields?: unknown) => {
+        if (fields !== null && typeof fields === 'object' && 'session_id' in fields) {
+          throw new Error('synthetic enrichment db failure');
+        }
+        return Reflect.apply(originalSelect, db, fields === undefined ? [] : [fields]);
+      });
+
+      try {
+        await expectMintFailure(
+          caller.activeSessions.list(),
+          'SERVICE_UNAVAILABLE',
+          'Organization SSO policy is unavailable'
+        );
+        expect(fetchSpy).toHaveBeenCalledTimes(1);
+      } finally {
+        selectSpy.mockRestore();
+        fetchSpy.mockRestore();
+      }
+    });
+
+    it('falls back to direct policy resolution for attributed rows when the speculative preload fails', async () => {
+      const sessionId = 'ses_attributed_preload_fallback_1234';
+      await db.insert(cli_sessions_v2).values({
+        session_id: sessionId,
+        kilo_user_id: ssoUser.id,
+        created_on_platform: 'cli',
+        organization_id: ssoOrganization.id,
+      });
+      const fetchSpy = jest.spyOn(global, 'fetch').mockResolvedValue(
+        Response.json({
+          sessions: [
+            {
+              id: sessionId,
+              status: 'busy',
+              title: 'attributed fallback',
+              connectionId: randomUUID(),
+            },
+          ],
+        })
+      );
+      mockEffectiveMemberships.mockRejectedValueOnce(new Error('membership db unavailable'));
+
+      try {
+        const { activeSessionsRouter } = await import('./active-sessions-router');
+        const caller = activeSessionsRouter.createCaller({
+          user: ssoUser,
+          browserSso: { ssoOrganizationId: ssoOrganization.id },
+        });
+
+        const result = await caller.list();
+
+        expect(result.sessions.map(session => session.id)).toEqual([sessionId]);
+        expect(mockResolveEffectiveOrganizationSsoPolicies).toHaveBeenCalledWith([
+          ssoOrganization.id,
+        ]);
+        expect(fetchSpy).toHaveBeenCalledTimes(1);
+      } finally {
+        fetchSpy.mockRestore();
+        await db.delete(cli_sessions_v2).where(eq(cli_sessions_v2.session_id, sessionId));
+      }
+    });
+
+    it('settles a failing preload when the unfiltered list is empty or the fetch fails', async () => {
+      const caller = await createCallerForUser(regularUser.id);
+      const emptyFetch = jest
+        .spyOn(global, 'fetch')
+        .mockResolvedValue(Response.json({ sessions: [] }));
+      mockEffectiveMemberships.mockRejectedValueOnce(new Error('membership db unavailable'));
+
+      try {
+        await expect(caller.activeSessions.list()).resolves.toEqual({ sessions: [] });
+        await new Promise<void>(resolve => setImmediate(resolve));
+      } finally {
+        emptyFetch.mockRestore();
+      }
+
+      const failingFetch = jest
+        .spyOn(global, 'fetch')
+        .mockResolvedValue(new Response('bad gateway', { status: 502 }));
+      mockEffectiveMemberships.mockRejectedValueOnce(new Error('membership db unavailable'));
+
+      try {
+        await expect(caller.activeSessions.list()).rejects.toMatchObject({
+          code: 'SERVICE_UNAVAILABLE',
+          message: 'Session ingest is unavailable',
+        });
+        await new Promise<void>(resolve => setImmediate(resolve));
+      } finally {
+        failingFetch.mockRestore();
+      }
+    });
+
+    it('does not start the speculative preload for filtered or aborted requests', async () => {
+      const fetchSpy = jest
+        .spyOn(global, 'fetch')
+        .mockResolvedValue(Response.json({ sessions: [] }));
+
+      try {
+        const caller = await createCallerForUser(regularUser.id);
+
+        await expect(caller.activeSessions.list({ organizationId: null })).resolves.toEqual({
+          sessions: [],
+        });
+        expect(mockEffectiveMemberships).not.toHaveBeenCalled();
+
+        const controller = new AbortController();
+        controller.abort();
+        const abortedCaller = await createCallerForUser(regularUser.id, {
+          signal: controller.signal,
+        });
+        await expect(abortedCaller.activeSessions.list()).rejects.toMatchObject({
+          code: 'SERVICE_UNAVAILABLE',
+          message: 'Session ingest is unavailable',
+        });
+        expect(mockEffectiveMemberships).not.toHaveBeenCalled();
+      } finally {
+        fetchSpy.mockRestore();
+      }
+    });
+
+    it('answers personal-only rows without waiting for a stalled speculative preload', async () => {
+      const sessionId = 'ses_personal_preload_stall_1234';
+      const fetchSpy = jest.spyOn(global, 'fetch').mockResolvedValue(
+        Response.json({
+          sessions: [
+            {
+              id: sessionId,
+              status: 'busy',
+              title: 'personal stalled preload',
+              connectionId: randomUUID(),
+            },
+          ],
+        })
+      );
+      let releaseMemberships: (rows: unknown) => void = () => {};
+      mockEffectiveMemberships.mockImplementationOnce(
+        () =>
+          new Promise(resolve => {
+            releaseMemberships = resolve;
+          })
+      );
+      let timeoutHandle: ReturnType<typeof setTimeout> | undefined;
+
+      try {
+        const caller = await createCallerForUser(regularUser.id);
+        const result = await Promise.race([
+          caller.activeSessions.list(),
+          new Promise<never>((_, reject) => {
+            timeoutHandle = setTimeout(
+              () => reject(new Error('personal-only list waited for the speculative preload')),
+              2_000
+            );
+          }),
+        ]);
+
+        expect(result.sessions.map(session => session.id)).toEqual([sessionId]);
+      } finally {
+        if (timeoutHandle !== undefined) clearTimeout(timeoutHandle);
+        releaseMemberships([]);
+        await new Promise<void>(resolve => setImmediate(resolve));
+        fetchSpy.mockRestore();
+      }
+    });
+
+    it('resolves attributed rows directly when the speculative preload is stalled', async () => {
+      const sessionId = 'ses_attributed_preload_stall_1234';
+      await db.insert(cli_sessions_v2).values({
+        session_id: sessionId,
+        kilo_user_id: ssoUser.id,
+        created_on_platform: 'cli',
+        organization_id: ssoOrganization.id,
+      });
+      const fetchSpy = jest.spyOn(global, 'fetch').mockResolvedValue(
+        Response.json({
+          sessions: [
+            {
+              id: sessionId,
+              status: 'busy',
+              title: 'attributed stalled preload',
+              connectionId: randomUUID(),
+            },
+          ],
+        })
+      );
+      let releaseMemberships: (rows: unknown) => void = () => {};
+      mockEffectiveMemberships.mockImplementationOnce(
+        () =>
+          new Promise(resolve => {
+            releaseMemberships = resolve;
+          })
+      );
+      let timeoutHandle: ReturnType<typeof setTimeout> | undefined;
+
+      try {
+        const { activeSessionsRouter } = await import('./active-sessions-router');
+        const caller = activeSessionsRouter.createCaller({
+          user: ssoUser,
+          browserSso: { ssoOrganizationId: ssoOrganization.id },
+        });
+        const result = await Promise.race([
+          caller.list(),
+          new Promise<never>((_, reject) => {
+            timeoutHandle = setTimeout(
+              () => reject(new Error('attributed list waited for the speculative preload')),
+              2_000
+            );
+          }),
+        ]);
+
+        expect(result.sessions.map(session => session.id)).toEqual([sessionId]);
+        expect(mockResolveEffectiveOrganizationSsoPolicies).toHaveBeenCalledWith([
+          ssoOrganization.id,
+        ]);
+      } finally {
+        if (timeoutHandle !== undefined) clearTimeout(timeoutHandle);
+        releaseMemberships([]);
+        await new Promise<void>(resolve => setImmediate(resolve));
+        fetchSpy.mockRestore();
+        await db.delete(cli_sessions_v2).where(eq(cli_sessions_v2.session_id, sessionId));
+      }
     });
 
     it.each([

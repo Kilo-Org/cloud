@@ -5,6 +5,7 @@ import {
 } from '@kilocode/worker-utils/aws-stack-proxy';
 import type { EgressAuditRequest } from '@kilocode/worker-utils/egress-audit';
 import {
+  compileEgressPolicy,
   connectionInvalidated,
   EgressLeaseError,
   type EgressLease,
@@ -71,15 +72,16 @@ export function createGrantRegistry(
     const entry = entries.get(grant.address);
     if (entry && sameAllocation(entry.grant, grant)) {
       const previous = entry.grant;
-      entry.grant = grant;
+      const compiled = compileEgressPolicy(grant);
+      entry.grant = compiled;
       for (const connection of [...entry.connections])
-        if (connectionInvalidated(previous, grant, connection.hostname)) connection.close();
+        if (connectionInvalidated(previous, compiled, connection.hostname)) connection.close();
       return;
     }
     // A new allocation on a reused address never inherits the previous instance's connections.
     if (entry) drop(grant.address, entry);
     if (entries.size >= AWS_STACK_PROXY_MAX_GRANTS) throw new Error('Too many stack proxy grants');
-    entries.set(grant.address, { grant, connections: new Set() });
+    entries.set(grant.address, { grant: compileEgressPolicy(grant), connections: new Set() });
   }
   function expire() {
     clearTimeout(expiry);
@@ -172,8 +174,6 @@ export function createGrantRegistry(
       }
       return {
         policy: current,
-        // The link pushes every change in order, so the current grant is already the newest one.
-        refresh: async () => current(),
         audit: async (row, auditSignal) => {
           const grant = current();
           try {

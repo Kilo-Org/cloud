@@ -370,7 +370,9 @@
       "linkAnother": "Haɗa wani mai samarwa",
       "linkAnotherSubtitle": "Yana buɗe shafin asusun da aka haɗa a kilo.ai",
       "emptyTitle": "Babu hanyoyin shiga",
-      "emptyDescription": "Haɗa mai samarwa don shiga da shi."
+      "emptyDescription": "Haɗa mai samarwa don shiga da shi.",
+      "manageConnectedApps": "Sarrafa manhajojin da aka haɗa",
+      "manageConnectedAppsSubtitle": "Duba manhajojin waje da aka haɗa da asusunka"
     },
     "providerKeys": {
       "title": "Maɓallan masu samarwa",
@@ -451,7 +453,23 @@
         "loadFailed": "An kasa loda wannan saitin.",
         "personalDescriptionEnabled": "Buƙatun da maɓallan BYOK ɗinka, haɗin ChatGPT ko mahadar Claude ba za su iya biya ba (an takaita yawan buƙatu, ƙarewar kaso, ko suna kasa) suna ci gaba a kan masu bayarwa na Kilo kuma ana cire su daga kuɗin Kilo ɗinka.",
         "personalDescriptionDisabled": "Buƙatun da maɓallan BYOK ɗinka, haɗin ChatGPT ko mahadar Claude ba za su iya biya ba (an takaita yawan buƙatu, ƙarewar kaso, ko suna kasa) suna kasa da kuskure maimakon haka. Ba a taɓa amfani da kuɗin Kilo ɗinka don su ba."
-      }
+      },
+      "catalogMode": {
+        "title": "Yi amfani da ID ɗin samfurin katalogin Kilo",
+        "enableTitle": "Yi amfani da ID ɗin samfurin katalogin Kilo don maɓallin {{provider}}?",
+        "enableMessage": "Maɓallin zai ba da samfuran katalogin Kilo kamar moonshotai/kimi-k2.6, kuma ID ɗin samfurin da suka fara da {{prefix}} za su daina aiki da shi. Samfuran da ba su da ID ɗin katalogi ba za a ƙara samun su ta wannan maɓallin ba.",
+        "enableConfirm": "Yi amfani da ID ɗin samfurin katalogi",
+        "disableTitle": "Yi amfani da ID ɗin samfurin mai bayarwa don maɓallin {{provider}}?",
+        "disableMessage": "Maɓallin zai daina ba da samfuran katalogin Kilo kuma zai ba da ID ɗin samfurin da suka fara da {{prefix}} maimakon haka.",
+        "disableOrgMessage": "Maɓallin zai daina ba da samfuran katalogin Kilo kuma zai ba da ID ɗin samfurin da suka fara da {{prefix}} maimakon haka. Ƙuntatawar samfuri da mai bayarwa na ƙungiya ba za su ƙara aiki ga buƙatun ta wannan maɓallin ba.",
+        "disableConfirm": "Yi amfani da ID ɗin samfurin mai bayarwa",
+        "enabled": "Maɓallin yanzu yana ba da ID ɗin samfurin katalogin Kilo",
+        "disabled": "Maɓallin yanzu yana ba da ID ɗin samfurin mai bayarwa"
+      },
+      "priority": "Fifiko {{position}}",
+      "moveUp": "Matsar da {{provider}} sama",
+      "moveDown": "Matsar da {{provider}} ƙasa",
+      "reordered": "An matsar da {{provider}} zuwa fifiko {{position}} cikin {{total}}."
     },
     "dataExport": {
       "title": "Bayananka",
@@ -1367,7 +1385,10 @@
       "cancelReasonBitbucketReviewerDisabled": "An kashe Code Reviewer don Bitbucket, sai aka soke wannan bitar. Kunnawo shi, sa'an nan sake gudanar da bitar.",
       "cancelReasonBitbucketPullRequestChanged": "Buƙatar ja ta Bitbucket ta canza, sai aka maye gurbin wannan bitar.",
       "cancelReasonCancelled": "An soke wannan bitar.",
-      "cancelReasonInterrupted": "An katse wannan bita."
+      "cancelReasonInterrupted": "An katse wannan bita.",
+      "gitlabCredentialRejected": "An ƙi bayanan shiga da aka haɗa a GitLab yayin shirya wannan bitar.",
+      "selectAttempt": "Zaɓi ƙoƙari",
+      "attemptNumber": "Ƙoƙari {{number}}"
     },
     "reviewMemory": {
       "title": "Ƙwaƙwalwar bita",
@@ -1633,6 +1654,83 @@
       "title": "Warware zaren bita da aka gyara",
       "githubSubtitle": "Lokacin da wani bita na baya ya tabbatar da an gyara wani abu da Kilo ya gano a baya, warware wannan zaren bita. Wannan ya haɗa da bita na hannu da ke bugawa zuwa buƙatar ja. Zaren da ke da amsoshi, zaren daga wasu marubuta, da abubuwan da aka gano ba tare da tabbataccen shaida ba suna kasancewa a buɗe.",
       "gitlabSubtitle": "Lokacin da wani bita na baya ya tabbatar da an gyara wani abu da Kilo ya gano a baya, warware wannan zaren bita. Bita ta atomatik ne kawai ke warware zaren; bita na hannu yana barin su a buɗe. Zaren da ke da amsoshi, zaren daga wasu marubuta, da abubuwan da aka gano ba tare da tabbataccen shaida ba suna kasancewa a buɗe."
+    },
+    "excludedBranches": {
+      "title": "Rassan tushe da aka tsallake",
+      "hint": "Mai bitar lambar shiri ba zai yi bitar buƙatun ja daga waɗannan rassan ta atomatik ba a kowace ma'ajiya. Sunaye daidai suke kuma ana bambanta manyan da ƙananan haruffa.",
+      "fieldLabel": "Sunan reshe",
+      "placeholder": "sunan-reshe",
+      "listLabel": "Rassan da aka tsallake",
+      "add": "Ƙara",
+      "remove": "Cire {{branch}}",
+      "emptyTitle": "Babu rassan da aka tsallake",
+      "invalid": "Yi amfani da sunan reshe mai haruffa 1-255 ba tare da sarari ko haruffan sarrafawa ba.",
+      "limit": "Za ka iya tsallake har zuwa {{max}} rassan a cikin dukan ma'ajiyoyi.",
+      "count_one": "{{displayCount}} reshe",
+      "count_other": "{{displayCount}} rassan"
+    },
+    "bitbucketOAuth": {
+      "title": "Haɗin Bitbucket",
+      "attentionTitle": "Damar shiga Bitbucket yana bukatar kulawa",
+      "attentionOverviewDescription": "Wannan haɗin Bitbucket yana bukatar kulawa kafin a samu ma'ajiyoyi.",
+      "reconnectDescription": "Haɗin Bitbucket OAuth ba zai iya amfani da takardar shaidar shiga ta yanzu ba. Cire haɗin Bitbucket daga Kilo, sannan a sake haɗa shi da OAuth.",
+      "readOnlyTitle": "Haɗin ƙungiya na karatu kawai",
+      "readOnlyWorkspaceSelection": "Kana iya duba haɗin Bitbucket. Dole ne mai ƙungiyar ko manajan lissafin kuɗi ya zaɓi muhallin aiki kafin a samu damar shiga ma'ajiyoyi.",
+      "readOnlyReconnect": "Kana iya duba haɗin Bitbucket. Dole ne mai ƙungiyar ko manajan lissafin kuɗi ya cire haɗin Bitbucket ya sake haɗa shi da OAuth.",
+      "waitingOtherUserTitle": "Zaɓin muhallin aiki yana jiran wani mai amfani",
+      "waitingOtherUserDescription": "Mai amfani da ya haɗa Bitbucket ne kawai zai iya zaɓar muhallin aiki. Ka nemi ya zaɓe shi kafin a samu damar shiga ma'ajiyoyi.",
+      "noWorkspacesTitle": "Babu muhallin aiki na Bitbucket da ke akwai",
+      "noWorkspacesDescription": "Cire haɗin Bitbucket, sannan a sake haɗa OAuth da asusu da zai iya shiga muhallin aiki.",
+      "chooseWorkspaceTitle": "Zaɓi muhallin aiki",
+      "chooseWorkspaceDescription": "Zaɓi muhallin aiki na Bitbucket da wannan ƙungiyar Kilo za ta yi amfani da shi.",
+      "workspaceGroupLabel": "Muhallin aiki na Bitbucket",
+      "selectWorkspace": "Zaɓi muhallin aiki",
+      "selectFailed": "An kasa zaɓin muhallin aiki na Bitbucket. Sake gwadawa.",
+      "manageConnection": "Sarrafa haɗi",
+      "disconnectTitle": "A cire haɗin Bitbucket?",
+      "disconnectMessage": "Kilo zai daina bitar PR na Bitbucket ga wannan ƙungiya. Kana iya sake haɗawa a kowane lokaci.",
+      "disconnectFailed": "An kasa cire haɗin Bitbucket. Sake gwadawa."
+    },
+    "gitlabPartialEnable": {
+      "webhookCleanupFailed": "An kasa cire webhook ɗin da ake sarrafawa ta atomatik; share shi a GitLab ko sake daidaita webhooks.",
+      "followUp": "Gyara damar shiga ko saitunan aikin a GitLab, sannan ka sake zaɓar su kuma ka adana.",
+      "toast_other": "An kunna Mai bitar lambar shiri; an kashe ma'ajiyoyi {{count}}. Duba bayanan da ke ƙasa.",
+      "title_other": "An kashe ma'ajiyoyi {{count}} yayin da ake kunna Mai Bitar Lambar Shirin",
+      "description_one": "An kunna Mai Bitar Lambar Shirin don sauran ma'ajiyoyin da ka zaɓa. Ba a iya saita ma'ajiyar da ke ƙasa ba kuma an cire ta daga zaɓinka:",
+      "description_other": "An kunna Mai Bitar Lambar Shirin don sauran ma'ajiyoyin da ka zaɓa. Ba a iya saita ma'ajiyoyin da ke ƙasa ba kuma an cire su daga zaɓinka:",
+      "toast_one": "An kunna Mai bitar lambar shiri; an kashe {{count}} ma'ajiya. Duba cikakken bayani a ƙasa.",
+      "title_one": "Yayin kunna Mai bitar lambar shiri, an kashe {{count}} ma'ajiya"
+    },
+    "compute": {
+      "description": "Zaɓi na'urar da kowace bitar lambar shiri ke gudana a kanta. $t(organization.auditLog.detail.dataCollection.followSetting) yana amfani da na'urar bita ta musamman.",
+      "kiloDefaultDescription": "Keɓaɓɓen sarrafawar bita",
+      "rowTitle": "Rarraba",
+      "rowLabel": "Sarrafawa: {{value}}",
+      "savedUnavailable": "Rabon lissafin da aka ajiye ba ya samuwa. Zaɓi tsoho na Kilo ko wani zaɓi.",
+      "loadFailed": "An kasa loda zaɓuɓɓukan sarrafawa.",
+      "reason": {
+        "kiloHosted": "Girman kwantena da Kilo ke ɗauka ba su samuwa don bitar lambar shirin. Zaɓi tsohon Kilo ko rabon BYOC.",
+        "unsupportedProvider": "Wannan mai bayar da sarrafawa ba ya samuwa don bitar lambar shirin. Zaɓi tsohon Kilo ko rabon BYOC da ake tallafawa.",
+        "disabled": "Ba a kunna zaɓin sarrafawa ba don wannan ƙungiyar.",
+        "notOffered": "Ba a ƙara ba da wannan rabon sarrafawa ba."
+      }
+    },
+    "computeNotice": {
+      "fallbackTitle": "Zaɓaɓɓen albarkatun lissafi ba ya samuwa",
+      "fallbackDefaultReason": "Rarraba albarkatun lissafi da aka zaɓa ba ya samuwa.",
+      "fallbackRunsOnDefault": "Bitar lambar shiri tana amfani da lissafin tsoho na Kilo.",
+      "byocTitle": "Bitar lambar shiri tana amfani da albarkatun lissafi na girgije naka",
+      "byocDescription": "Kowane bitar lambar shiri yana gudana a kan {{compute}}. Mai samar da girgijeka yana lissafin wannan lissafin zuwa asusunka; kiredit na Kilo suna rufe amfani da samfurin kawai.",
+      "errorTitle": "Farashin Cloud Agent ba ya samuwa",
+      "errorDescription": "Bitar lambar shiri tana amfani da Cloud Agents. Ba mu iya tabbatar da lissafin kuɗin lissafi don wannan asusu ba.",
+      "policyTitle": "Lissafin bitar lambar shiri",
+      "policyIncluded": "An haɗa shi",
+      "policyRollout": "Babu caji (ɗaddamarwa)",
+      "policyUnavailable": "Ba ya samuwa don bitar lambar shiri",
+      "paidTitle": "Bitar lambar shiri tana amfani da Cloud Agents masu biyan kuɗi",
+      "paidDescription": "Kowane bitar lambar shiri yana amfani da albarkatun lissafi na Cloud Agent, albarkatu mai biyan kuɗi.",
+      "paidUsage": "Amfani da lissafi: {{rate}}. Ana cajin kuɗin lissafi zuwa kiredit ɗinka na Kilo, daban da amfani da samfurin.",
+      "priceUnavailable": "Farashi babu"
     }
   },
   "securityAgent": {
@@ -2394,7 +2492,14 @@
       "manualOverrides": "Sauye-sauyen da aka yi da hannu",
       "openSettingsToReview": "Bude Saituna don dubawa",
       "profileSelection": "Zaɓin bayanin martaba",
-      "profileLayerAccessibility": "{{label}}: {{detail}}"
+      "profileLayerAccessibility": "{{label}}: {{detail}}",
+      "eligibilityLimitedTitle": "Akwai samfuran kyauta",
+      "eligibilityLimitedDescription": "Ma'auninka shine {{balance}}. Cloud Agent yana buƙatar aƙalla {{minimum}} don amfani da dukkan samfuran; samfuran kyauta da na maɓallin kanka suna samuwa.",
+      "limitedAccessModelBlocked": "Samfurin da aka zaɓa yana buƙatar kuɗin amfani. Zaɓi samfurin kyauta ko na BYOK don farawa.",
+      "limitedAccessPinnedModelBlocked": "Wannan wakilin yana amfani da samfurin biyan kuɗi. Zaɓi samfurin kyauta ko na BYOK ko wani wakili don farawa.",
+      "githubIdentityHintBody": "Yi adanawa a matsayinka maimakon bot ɗin Kilo.",
+      "githubIdentityHintConnect": "Saita ainihi",
+      "githubIdentityHintDismiss": "Rufe alamar ainihi"
     },
     "environment": {
       "loadingEnvironments": "Ana loda muhallan aiki",
@@ -2482,7 +2587,9 @@
     "partRenderer": {
       "updatedFileCount_one": "An sabunta fayil {{displayCount}}.",
       "updatedFileCount": "An sabunta fayiloli {{displayCount}}.",
-      "updatedFileCount_other": "An sabunta fayiloli {{displayCount}}."
+      "updatedFileCount_other": "An sabunta fayiloli {{displayCount}}.",
+      "subtask": "Ƙaramin aiki",
+      "subtaskPrompt": "Umarni: {{prompt}}"
     },
     "toolCard": {
       "accessibility": "Kayan aiki na {{label}}, {{status}}",
@@ -2629,7 +2736,13 @@
         "header": "Kanun",
         "question": "Tambaya",
         "options": "Zaɓuɓɓuka"
-      }
+      },
+      "fileDiagnostics": "Binciken fayil",
+      "diagnosticError": "Kuskure",
+      "loadingFullOutput": "Ana nuna samfoti. Ana loda cikakken fitarwa…",
+      "fullOutputUnavailable": "Cikakken fitarwa ba ya samuwa kuma. Ana nuna samfoti.",
+      "fullOutputTooLarge": "Cikakken fitarwa ya yi girma don a nuna shi a nan. Ana nuna samfoti.",
+      "fullOutputFailed": "An kasa loda cikakken fitarwa. Ana nuna samfoti."
     },
     "messageErrorBoundary": {
       "failedToRender": "An kasa nuna abubuwan da ke ciki."
@@ -3096,6 +3209,12 @@
     },
     "childSessionCallback": {
       "resultTruncated": "An yanke sakamakon."
+    },
+    "runtimeContinuation": {
+      "title": "An ci gaba ta atomatik",
+      "interrupted": "An katse amsar da ta gabata.",
+      "restarted": "Sabar ta sake farawa yayin da wakilin ke aiki.",
+      "output-limit": "Amsar ta kai iyakar token ɗin fitarwa."
     }
   },
   "bootstrap": {
@@ -3312,7 +3431,51 @@
     "productsUnavailablePlay": "Samfuran Google Play ba su nan",
     "purchaseDifferentAccountPlay": "Wannan sayayyar Google Play ba a haɗa ta da asusunka na Kilo ba. Shiga da Google Play account ɗin da aka yi amfani da shi don sayayyar, sannan sake gwadawa.",
     "purchaseMissingPurchaseToken": "Sayayyar Google Play ba ta haɗa da alamar sayayya ba.",
-    "shareReferral": "Raba gayyata"
+    "shareReferral": "Raba gayyata",
+    "referrals": {
+      "appliedBonusValue": "Darajar kyautar da aka aiwatar",
+      "appliedRewards": "Ladan da aka aiwatar",
+      "eligibilityActiveDescription": "Za ku iya rabawa yanzu. Ladan da aka samu yana jira har zuwa bayarwar asali ta wata-wata ta Kilo Pass ta sirri ta gaba da ta cancanta, sannan ana aiwatar da mafi tsufa cikin ladan da ke jira kai tsaye.",
+      "eligibilityActiveTitle": "A shirye don bayarwarku ta wata-wata ta gaba da ta cancanta.",
+      "eligibilityInactiveDescription": "Za ku iya ci gaba da rabawa. Ladan da aka samu yana jira har sai an ƙirƙiri bayarwar asali ta wata-wata ta Kilo Pass ta sirri da ta cancanta, sannan ana aiwatar da mafi tsufa cikin ladan da ke jira kai tsaye.",
+      "eligibilityInactiveTitle": "Ladan yana jira har sai Kilo Pass ɗinku na wata-wata ya fara aiki.",
+      "eligibilityLabel": "Cancanta",
+      "eligibilityNoPassDescription": "Kowace lada tana aiwatarwa kai tsaye zuwa kyautar kiredit ɗinku ta wata-wata ta gaba da ta cancanta idan kuna da Kilo Pass mai aiki na wata-wata.",
+      "eligibilityNoPassTitle": "Kowane mai amfani da Kilo na iya yin gayyata — lada yana buƙatar Kilo Pass mai aiki.",
+      "eligibilityPausedDescription": "Shirye-shiryen da aka soke ko aka dakatar suna barin ladan da aka samu a jira har sai Kilo Pass na wata-wata ya ci gaba ko ya sabunta da bayarwar asali da ta cancanta, sannan ana aiwatar da mafi tsufa cikin ladan da ke jira kai tsaye.",
+      "eligibilityPausedTitle": "Ladan yana jira don bayarwarku ta wata-wata ta gaba da ta cancanta.",
+      "eligibilityYearlyDescription": "Za ku iya ci gaba da rabawa da samun lada. Ladan da ke jira yana aiwatarwa kai tsaye kawai zuwa bayarwar Kilo Pass ta wata-wata ta gaba da ta cancanta.",
+      "eligibilityYearlyTitle": "Shirye-shiryen shekara-shekara ba za su iya aiwatar da ladan gayyata ba tukuna.",
+      "errorTitle": "Ba a iya ɗora ladan gayyata ba",
+      "historyLabel": "Tarihin lada",
+      "loadingLabel": "Ana ɗora ladan gayyata na Kilo Pass",
+      "noRewardsDescription": "Raba hanyar haɗin gayyatarku ta Kilo Pass don samun kyautar wata-wata ta gaba wadda za ta kasance a jira har sai ta aiwatar kai tsaye.",
+      "noRewardsTitle": "Babu ladan gayyata tukuna",
+      "pendingBonusValue": "Darajar kyautar da ke jira",
+      "pendingRewards": "Ladan da ke jira",
+      "referrerCapReachedDescription": "An ba da {{granted}} cikin {{limit}} ladan mai gayyata. Za ku iya ci gaba da rabawa — waɗanda aka gayyata da suka cancanta suna iya samun ladansu, amma ba za ku sami wata ladan mai gayyata ba.",
+      "referrerCapReachedTitle": "An kai iyakar ladan gayyata",
+      "referrerRewardsGranted": "Ladan mai gayyata da aka bayar",
+      "referrerRewardsGrantedValue": "{{granted}} cikin {{limit}}",
+      "rewardApplied": "An aiwatar {{date}}",
+      "rewardEarned": "An samu {{date}}",
+      "rewardExpires": "Zai ƙare {{date}}",
+      "rewardReviewRequired": "Ana buƙatar bitar tallafi kafin wannan ladan ya canza.",
+      "roleReferee": "Gayyatar da kuka yi amfani da ita",
+      "roleReferrer": "Gayyatar da kuka raba",
+      "rowTitle": "Ladan gayyata",
+      "statusApplied": "An aiwatar",
+      "statusCanceled": "An soke ladan",
+      "statusExpired": "Ladan da ya ƙare",
+      "statusPending": "Ana jiran bayarwa",
+      "statusReviewRequired": "Ana buƙatar bita",
+      "statusReversed": "An mayar da shi baya",
+      "summaryLabel": "Taƙaitawar ladan",
+      "tierUnknown": "Shirin Kilo Pass",
+      "title": "Gayyatar Kilo Pass",
+      "totalBonusValue": "Jimillar darajar kyauta",
+      "totalRewards": "Jimillar lada"
+    }
   },
   "consent": {
     "kilo": "Kilo",
@@ -3817,7 +3980,15 @@
         "mcp": "Yi amfani da MCP",
         "read": "Karanta fayiloli"
       },
-      "whenToUseLabel": "Lokacin amfani da wannan yanayi"
+      "whenToUseLabel": "Lokacin amfani da wannan yanayi",
+      "builtInLockedHint": "Yanayin da aka gina cikin tsarin suna riƙe sunansu da mai gano su.",
+      "builtInSection": "Yanayin da aka gina cikin tsarin",
+      "customSection": "Yanayin ƙungiya na musamman",
+      "revertAction": "Komawa ga tsoho",
+      "revertMessage": "Saitunan da aka gina cikin tsarin suna komawa ga kowa a wannan ƙungiya. Ana kiyaye hanyar al'ada.",
+      "revertTitle": "A mayar da wannan yanayin?",
+      "statusDefault": "Tsoho na cikin tsarin",
+      "statusOverridden": "An maye gurbinsa"
     },
     "groups": {
       "create": "Sabon rukuni",
@@ -4965,7 +5136,8 @@
     "metadataFailureProvider": "kuskuren mai bayarwa",
     "metadataFailureTool": "kuskuren kayan aiki",
     "metadataStopped": "An dakatar da turmako na ƙarshe",
-    "metadataFailureOther": "kuskure mara bayani"
+    "metadataFailureOther": "kuskure mara bayani",
+    "capped": "Ana nuna rahotannin baya-bayan nan."
   },
   "systemSearch": {
     "couldNotOpenResult": "Ba a iya buɗe wannan sakamakon binciken ba"
@@ -5054,7 +5226,28 @@
     },
     "topProjects": "Manyan ayyuka",
     "topUsers": "Manyan masu amfani",
-    "unattributed": "Ba a sanya wa ba"
+    "unattributed": "Ba a sanya wa ba",
+    "activeUsers": "Masu amfani masu aiki",
+    "activeBots": "Robots masu aiki",
+    "activeBotsCount_one": "+ {{displayCount}} robot",
+    "activeBotsCount_other": "+ {{displayCount}} robots",
+    "featureAdoption": {
+      "title": "Karɓar fasaloli",
+      "description": "Duba waɗanne fasalolin ƙungiya aka saita ko aka yi amfani da su.",
+      "featuresAdopted": "fasalolin da aka karɓa",
+      "progressA11y": "{{percent}}% na fasalolin da aka karɓa",
+      "emptyTitle": "Babu bayanan karɓar fasali tukuna",
+      "emptyDescription": "Bayanan karɓuwa suna bayyana da zarar ƙungiyar ta saita ko ta yi amfani da fasalin Enterprise.",
+      "notEnabled": "Ba a kunna ba",
+      "notUsed": "Ba a yi amfani da shi ba",
+      "sourceControlTitle": "Sarrafa masomi",
+      "sourceControlDescription": "Haɗa GitHub ko GitLab don kawo wuraren ajiya da tsarin haɓakawa cikin Kilo.",
+      "codeReviewerDescription": "Gudanar da bita da AI ke taimakawa a kan buƙatun ja ko buƙatun haɗawa.",
+      "securityAgentDescription": "Saka idanu kan wuraren ajiya don Abubuwan Gano Tsaro da damar gyara.",
+      "teamWorkflowTitle": "Tsarin aikin ƙungiya",
+      "teamWorkflowDescription": "Haɗa Slack, Discord, ko Linear don kawo Kilo cikin tsarin aikin ƙungiyarku.",
+      "cloudAgentDescription": "Fara zaman Wakilin Girgije don aikin haɓakawa na ƙungiya."
+    }
   },
   "integrations": {
     "title": "Haɗe-haɗe",
@@ -5110,6 +5303,7 @@
     "triggers": {
       "title": "Masu jawowa da kiran yanar gizo",
       "subtitle": "Sarrafa ayyukan Cloud Agent ta atomatik daga kiran yanar gizo ko jadawali.",
+      "capped": "Ana nuna masu jawowa na baya-bayan nan.",
       "new": "Sabon mai jawowa",
       "create": "Ƙirƙiri mai jawowa",
       "emptyTitle": "Babu masu jawowa tukuna",
@@ -5187,7 +5381,18 @@
         "authHeaderRequired": "Shigar da sunan kanun.",
         "authSecretRequired": "Shigar da sirrin da aka raba.",
         "authSecretTooShort": "Yi amfani da aƙalla haruffa 16."
-      }
+      },
+      "skipIfRunning": "Tsallake idan gudanarwar baya tana kan aiwatarwa",
+      "skipIfRunningDescriptionWebhook": "Ana karɓar buƙatun kiran yanar gizo kuma ana tsallake su yayin da gudanarwa take kan aiwatarwa.",
+      "skipIfRunningDescriptionScheduled": "Ana tsallake gudanarwar da aka jadawalta har sai gudanarwar yanzu ta ƙare.",
+      "sandboxHelp": "Atomatik yana amfani da ma'ajiyar Cloud Agent ɗinka da saitunan asali na ƙungiyarka. Zaɓin sandbox na iya shafar cajin Compute.",
+      "sandboxLoading": "Ana loda zaɓuɓɓukan sandbox...",
+      "sandboxLoadFailed": "Ba a iya loda zaɓuɓɓukan sandbox ba. Sake gwadawa don canza sandbox, ko zaɓi Atomatik.",
+      "sandboxUnavailableSaved": "Ba a ƙara bayar da sandbox ɗin da aka adana ba. Ana kiyaye shi sai dai idan ka zaɓi wani sandbox ko Atomatik.",
+      "sandboxUnavailableSelected": "Sandbox ɗin da aka zaɓa ba ya samuwa. Zaɓi wani sandbox ko Atomatik.",
+      "sandboxRetry": "Sake gwada zaɓuɓɓukan sandbox",
+      "sandboxDedicatedLegacy": "Standard Na Musamman (na dā)",
+      "sandboxUnavailableSuffix": "(ba ya samuwa)"
     },
     "environments": {
       "title": "Yanayin Cloud Agent",
@@ -5329,7 +5534,28 @@
     "autoRoutingModeDescription": "Zaɓi Mafi kyawun daidaito kowane dala, Mafi kyawun daidaito, ko Mafi arha, ko kuma karɓi yanayin kowane memba.",
     "customRoutersTitle": "Masu tura na musamman",
     "customRoutersDescription": "Tura buƙatu a cikin tarin samfuran da ka zaɓa, tare da matsayin shigarwa da ci gaban ma'auni.",
-    "openAutoRouting": "Buɗe Tura ta atomatik"
+    "openAutoRouting": "Buɗe Tura ta atomatik",
+    "enableNewModels": "Kunna sabbin samfura ta tsoho",
+    "enableNewModelsNote": "Mambobi za su iya amfani da sabbin samfura da zaran wani mai bayarwa da aka kunna ya ba da su.",
+    "disableNewModelsNote": "Sabbin samfura za su kasance a kashe har sai mai gudanarwa ya kunna su a shafin Samfura. Ana jera kowane sabon samfuri a cikin rajistan bincike.",
+    "newModelsAutoTierRefusal": "Maye gurbin kowane matakin Auto na Ƙungiya da ake amfani da shi azaman hanya ko madadi kafin kashe sabbin samfura ta tsoho.",
+    "providersFilteredEmpty": "Babu masu bayarwa da suka dace da waɗannan matattara.",
+    "providerFiltersTitle": "Matattarar masu bayarwa",
+    "providerFiltersOpen": "Matattara",
+    "providerFilterNoTraining": "Babu horo",
+    "providerFilterZdr": "Babu adana bayanai (ZDR)",
+    "providerFilterReported": "An ruwaito",
+    "providerFilterNotGuaranteed": "Ba a tabbatar ba",
+    "providerFilterLocation": "Hedkwata",
+    "providerFilterLocationEmpty": "Babu bayanin hedkwata da ke samuwa.",
+    "providerFilterChipNoTraining": "Babu horo: {{value}}",
+    "providerFilterChipZdr": "ZDR: {{value}}",
+    "providerFilterChipLocation": "Wuri: {{value}}",
+    "providerFilterRemove": "Cire {{filter}}",
+    "providerMetadataError": "Ba a iya loda bayanan mai bayarwa ba.",
+    "providerMetadataErrorDescription": "Sake gwadawa don ganin alamun manufofi da matattarar hedkwata.",
+    "providerBadgeSafetyOnly": "Aminci kawai",
+    "providerBadgeByokRequired": "Ana buƙatar BYOK"
   },
   "settingsSearch": {
     "placeholder": "Nemo zaɓuɓɓuka",
@@ -5362,7 +5588,14 @@
     "billingDateRenewsAt": "Ana sabunta shi a",
     "attentionPastDue": "Ana buƙatar sake biyan kuɗi kafin {{date}}.",
     "attentionPendingCancellation": "Damar shiga za ta kasance tana aiki har zuwa {{date}}.",
-    "staleRefresh": "Ba a iya sabunta Tsare-tsaren Coding ɗinku ba."
+    "staleRefresh": "Ba a iya sabunta Tsare-tsaren Coding ɗinku ba.",
+    "cancelDialogTitle": "A soke {{plan}}?",
+    "cancelDialogMessage": "Rajistar ku ta {{plan}} za ta kasance tana aiki har zuwa {{date}}. A wannan lokacin, za a daina biyan kuɗi, Kilo zai share maɓallin {{provider}} da aka shigar idan ba ku maye gurbinsa ba, kuma zai soke takardar shaidar da aka bayar don wannan rajista.",
+    "cancelAtPeriodEnd": "Soke a ƙarshen lokaci",
+    "keepSubscription": "Riƙe rajista",
+    "cancelled": "Za a soke rajistan Tsare-tsaren Coding a ƙarshen lokaci",
+    "detailEmptyTitle": "Ba a sami rajista ba",
+    "detailEmptyDescription": "Wannan rajistan Tsare-tsaren Coding ba ta samuwa kuma."
   },
   "ssh": {
     "title": "SSH",

@@ -500,7 +500,11 @@ describe('glanceable delivery secrets source', () => {
       },
     ];
     const read = vi.spyOn(dbClient, 'getWorkerDb').mockReturnValue({
-      select: () => ({ from: () => ({ where: () => ({ orderBy: async () => rows }) }) }),
+      select: () => ({
+        from: () => ({
+          where: () => ({ orderBy: () => ({ limit: async () => rows }) }),
+        }),
+      }),
     } as never);
     await deps.listIosActivityTokens('user-fixture', null);
     read.mockRestore();
@@ -540,7 +544,8 @@ describe('glanceable delivery secrets source', () => {
 
     expect(requests).toEqual([]);
     expect(warn).toHaveBeenCalledWith(
-      'APNs Live Activity private key read failed; skipping Live Activity delivery'
+      'APNs Live Activity private key read failed; skipping Live Activity delivery',
+      { reason: 'not_granted' }
     );
     expect(fixture.apnsKey.get).not.toHaveBeenCalled();
   });

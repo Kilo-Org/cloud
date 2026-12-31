@@ -161,8 +161,9 @@ export type ProviderRoute = {
   /** Called when the route's upstream answers with a failure the client did not cause by leaving. */
   onUpstreamFailure?: () => void;
   /**
-   * Kilo's own route, failed over to after every BYOK route of the request failed upstream,
-   * because the owner's setting allows falling back to Kilo credits.
+   * Kilo's own route, taken when a configured customer credential cannot serve the request or
+   * every BYOK route failed upstream, because the owner's setting allows falling back to Kilo
+   * credits.
    */
   kiloCreditsFallback?: true;
 };
@@ -265,16 +266,20 @@ function createKiloCreditsFallback(enabled: boolean, decision: RoutingDecisionRe
       return result;
     },
     /**
-     * Applied when routing reaches Kilo's route: null when the request may take it, or the
-     * refusal when a configured BYOK route could not serve and the setting is off.
+     * Applied when routing reaches Kilo's route. `fellBack` marks a non-free request that took
+     * Kilo's route because a configured credential could not serve; `refusal` explains why it
+     * cannot when the setting is off.
      */
-    atKiloRoute(): GetProviderResult | null {
-      if (reasons.length === 0) return null;
+    atKiloRoute(): { fellBack: boolean; refusal: GetProviderResult | null } {
+      if (reasons.length === 0) return { fellBack: false, refusal: null };
       if (enabled) {
         record('fell-back');
-        return null;
+        return { fellBack: true, refusal: null };
       }
-      return this.refuse({ kind: 'byok-kilo-credits-fallback-refused', reasons: [...reasons] });
+      return {
+        fellBack: false,
+        refusal: this.refuse({ kind: 'byok-kilo-credits-fallback-refused', reasons: [...reasons] }),
+      };
     },
   };
 }
@@ -871,12 +876,13 @@ async function selectProvider(
         )
     ).then(routesToVercel => (routesToVercel ? 'vercel' : 'openrouter')));
   /** Kilo's own gateway route for the request, paid with Kilo credits. */
-  const kiloGatewayRoute = async (): Promise<ProviderRoute> => {
+  const kiloGatewayRoute = async (kiloCreditsFallback = false): Promise<ProviderRoute> => {
     return {
       provider: (await kiloGatewayOf()) === 'vercel' ? VERCEL_AI_GATEWAY : OPENROUTER,
       userByok: null,
       isFree,
       bypassAccessCheck: false,
+      ...(kiloCreditsFallback && !isFree ? { kiloCreditsFallback: true as const } : {}),
     };
   };
 
@@ -888,9 +894,7 @@ async function selectProvider(
     routes: readonly [ResolveProviderRoute, ...ResolveFailoverProviderRoute[]]
   ): GetProviderProviderResult => ({
     kind: 'provider',
-    routes: fallback.enabled
-      ? [...routes, async () => ({ ...(await kiloGatewayRoute()), kiloCreditsFallback: true })]
-      : routes,
+    routes: fallback.enabled ? [...routes, async () => kiloGatewayRoute(true)] : routes,
   });
 
   const claudeBilling = await checkClaudeBilling({
@@ -1147,7 +1151,7 @@ async function selectProvider(
   /** Kilo's own route, which the owner's setting may refuse when a BYOK route could not serve. */
   const takeKiloRoute = async (): Promise<GetProviderResult> => {
     recordNoKeyServed();
-    const refusal = fallback.atKiloRoute();
+    const { fellBack, refusal } = fallback.atKiloRoute();
     if (refusal) return refusal;
     const { kiloIgnoredProviders = [], boundedSpending = false } = input;
     // A `~` latest alias reaches the partner of the catalog model it currently points at.
@@ -1172,7 +1176,16 @@ async function selectProvider(
         });
         // Defer Kilo's gateway route to failover so a partner route still serves when gateway
         // routing metadata has not yet loaded on a cold server.
-        return { kind: 'provider', routes: [async () => partnerRoute, () => kiloGatewayRoute()] };
+        return {
+          kind: 'provider',
+          routes: [
+            async () => ({
+              ...partnerRoute,
+              ...(fellBack && !isFree ? { kiloCreditsFallback: true as const } : {}),
+            }),
+            () => kiloGatewayRoute(fellBack),
+          ],
+        };
       }
       decision.step({
         step: 'partner',
@@ -1181,7 +1194,7 @@ async function selectProvider(
         reason: partnerRoute,
       });
     }
-    const kiloRoute = await kiloGatewayRoute();
+    const kiloRoute = await kiloGatewayRoute(fellBack);
     decision.step({
       step: 'kilo',
       outcome: 'selected',

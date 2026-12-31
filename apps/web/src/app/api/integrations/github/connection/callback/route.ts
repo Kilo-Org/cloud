@@ -8,6 +8,7 @@ import {
 } from '@/lib/integrations/github/connection-state';
 import {
   completeGitHubConnectionAttempt,
+  getGitHubConnectionCallbackAttempt,
   recordGitHubConnectionDiscovery,
 } from '@/lib/integrations/github/connection-service';
 import { exchangeGitHubOAuthCode } from '@/lib/integrations/platforms/github/adapter';
@@ -17,9 +18,6 @@ import {
   discoverAuthorizedGitHubInstallations,
   verifyGitHubInstallationAuthorization,
 } from '@/lib/integrations/github/installation-authorization';
-import { db } from '@kilocode/web-shared/lib/drizzle';
-import { github_connection_attempts } from '@kilocode/db/schema';
-import { eq } from 'drizzle-orm';
 import { ensureMemberOrganizationAccess } from '@kilocode/web-shared/routers/organizations/utils';
 import { ORGANIZATION_MANAGE_ROLES } from '@kilocode/app-shared/organizations';
 import { safeCallbackContext } from '@/lib/integrations/oauth/callback-safety';
@@ -92,18 +90,8 @@ export async function GET(request: NextRequest) {
   // single-use PKCE verifier before the request is refused.
   const verifiedState = await verifyGitHubConnectionOAuthState(rawState, user.id);
   if (!verifiedState) return redirect('/github-app', 'invalid_state');
-  const [attempt] = await db
-    .select()
-    .from(github_connection_attempts)
-    .where(eq(github_connection_attempts.id, verifiedState.attemptId))
-    .limit(1);
-  if (
-    !attempt ||
-    attempt.kilo_user_id !== user.id ||
-    attempt.consumed_at ||
-    new Date(attempt.expires_at) <= new Date()
-  )
-    return redirect('/github-app', 'invalid_attempt');
+  const attempt = await getGitHubConnectionCallbackAttempt(verifiedState.attemptId, user.id);
+  if (!attempt) return redirect('/github-app', 'invalid_attempt');
   const path =
     attempt.owner_type === 'org'
       ? `/organizations/${attempt.owner_id}/integrations/github`

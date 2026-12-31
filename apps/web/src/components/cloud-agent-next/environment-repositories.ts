@@ -1,7 +1,13 @@
-import type {
-  EnvironmentIdentityResponse,
-  EnvironmentRepositoryEntry,
+import {
+  canonicalRepoFullName,
+  environmentRepositoryMemberOf,
+  environmentRepositoryMembers,
+  type EnvironmentIdentityResponse,
+  type EnvironmentRepositoryEntry,
+  type EnvironmentRepositoryMember,
 } from '@kilocode/cloud-agent-profile';
+import { gitUrlHost } from '@kilocode/app-shared/git-url-project';
+import { parseGitLabCloneUrl } from '@kilocode/worker-utils/gitlab-url';
 import type { EnvironmentRepository } from '@/hooks/useCloudAgentEnvironments';
 import { parseGitLabProjectPath } from './cloud-session-fork';
 
@@ -13,67 +19,75 @@ export function repositoryName(repository: EnvironmentRepository): string {
 export function repositoryKey(repository: EnvironmentRepository): string {
   return repository.platform === 'bitbucket'
     ? `bitbucket:${repository.workspaceUuid.toLowerCase()}:${repository.repositoryUuid.toLowerCase()}`
-    : `${repository.platform}:${repositoryName(repository).toLowerCase()}`;
+    : `${repository.platform}:${canonicalRepoFullName(repositoryName(repository))}`;
 }
 
-function gitlabProjectPath(repoFullName: string, cloneUrl: string | null | undefined): string {
-  const projectPath = parseGitLabProjectPath(cloneUrl ?? '')
-    ?.split('/')
-    .slice(-repoFullName.split('/').length)
-    .join('/');
-  return projectPath?.toLowerCase() === repoFullName.toLowerCase() ? projectPath : repoFullName;
+function gitlabSaaSInstance(hostname: string): boolean {
+  return hostname === 'gitlab.com';
+}
+
+function gitlabCloneUrlHost(cloneUrl: string): string | null {
+  return gitUrlHost(cloneUrl.trim()) ?? null;
+}
+
+/** Project path derived from the GitLab clone URL when present, preserving original case. */
+export function gitlabProjectPath(
+  repoFullName: string,
+  cloneUrl: string | null | undefined
+): string {
+  const trimmed = cloneUrl?.trim();
+  if (!trimmed) {
+    return repoFullName;
+  }
+  const clonePath = parseGitLabProjectPath(trimmed);
+  if (clonePath === null) {
+    return repoFullName;
+  }
+
+  const host = gitlabCloneUrlHost(trimmed);
+  if (host !== null && gitlabSaaSInstance(host)) {
+    const parsed = parseGitLabCloneUrl(trimmed);
+    return parsed.success ? parsed.projectPath : clonePath;
+  }
+  // A self-hosted clone URL may include an instance base path that cannot be
+  // distinguished from a leading namespace without the configured instance
+  // URL. Prefer the full clone URL path so a stale saved name never drops
+  // namespace segments.
+  return clonePath;
+}
+
+function memberToRepository(member: EnvironmentRepositoryMember): EnvironmentRepository {
+  switch (member.platform) {
+    case 'github':
+      return { platform: 'github', fullName: member.repoFullName };
+    case 'gitlab':
+      return {
+        platform: 'gitlab',
+        projectPath: gitlabProjectPath(member.repoFullName, member.gitlabCloneUrl),
+      };
+    case 'bitbucket':
+      if (!member.bitbucketWorkspaceUuid || !member.bitbucketRepositoryUuid) {
+        throw new Error('Environment Bitbucket repository identity is incomplete');
+      }
+      return {
+        platform: 'bitbucket',
+        fullName: member.repoFullName,
+        workspaceUuid: member.bitbucketWorkspaceUuid,
+        repositoryUuid: member.bitbucketRepositoryUuid,
+      };
+  }
 }
 
 /** A stored V2 repository as the create and update inputs take it. */
 export function entryToRepository(entry: EnvironmentRepositoryEntry): EnvironmentRepository {
-  switch (entry.platform) {
-    case 'github':
-      return { platform: 'github', fullName: entry.repoFullName };
-    case 'gitlab':
-      return {
-        platform: 'gitlab',
-        projectPath: gitlabProjectPath(entry.repoFullName, entry.gitlabCloneUrl),
-      };
-    case 'bitbucket':
-      return {
-        platform: 'bitbucket',
-        fullName: entry.repoFullName,
-        workspaceUuid: entry.bitbucketWorkspaceUuid,
-        repositoryUuid: entry.bitbucketRepositoryUuid,
-      };
-  }
+  return memberToRepository(environmentRepositoryMemberOf(entry));
 }
 
 /** Normalize saved environments to the repository list used by the editor. */
 export function repositoriesForEnvironment(
   environment: EnvironmentIdentityResponse
 ): EnvironmentRepository[] {
-  if (environment.repositories !== undefined) {
-    return environment.repositories.map(entryToRepository);
-  }
-  switch (environment.platform) {
-    case 'github':
-      return [{ platform: 'github', fullName: environment.repoFullName }];
-    case 'gitlab':
-      return [
-        {
-          platform: 'gitlab',
-          projectPath: gitlabProjectPath(environment.repoFullName, environment.gitlabCloneUrl),
-        },
-      ];
-    case 'bitbucket':
-      if (!environment.bitbucketWorkspaceUuid || !environment.bitbucketRepositoryUuid) {
-        throw new Error('Environment Bitbucket repository identity is incomplete');
-      }
-      return [
-        {
-          platform: 'bitbucket',
-          fullName: environment.repoFullName,
-          workspaceUuid: environment.bitbucketWorkspaceUuid,
-          repositoryUuid: environment.bitbucketRepositoryUuid,
-        },
-      ];
-  }
+  return environmentRepositoryMembers(environment).map(memberToRepository);
 }
 
 /** Adds a repository at the end. A repository already in the list stays where it is. */

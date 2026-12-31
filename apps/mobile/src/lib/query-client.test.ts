@@ -522,6 +522,247 @@ describe('organizations.list refresh on permission loss', () => {
     unsubList();
   });
 
+  it('does not treat the guardrails feature-gating FORBIDDEN as permission loss', async () => {
+    const queryClient = createKiloAppQueryClient();
+    queryClient.setQueryData(LIST_KEY, [{ organizationId: 'org-1' }]);
+    const guardrailsKey: readonly unknown[] = [
+      ['organizations', 'guardrails', 'get'],
+      { type: 'query', input: { organizationId: 'org-1' } },
+    ];
+    const error = Object.assign(
+      new Error('AI Guardrails is not available for this organization.'),
+      {
+        data: {
+          code: 'FORBIDDEN',
+          httpStatus: 403,
+          path: 'organizations.guardrails.get',
+        },
+      }
+    );
+
+    await expect(
+      queryClient.query({
+        queryKey: guardrailsKey,
+        staleTime: 0,
+        queryFn: () => {
+          throw error;
+        },
+      })
+    ).rejects.toBe(error);
+
+    expect(queryClient.getQueryState(LIST_KEY)?.isInvalidated).toBe(false);
+    expect(
+      queryClient.getQueryCache().find({ queryKey: guardrailsKey, exact: true })
+    ).toBeDefined();
+  });
+
+  it('still refreshes the list for another FORBIDDEN on the guardrails procedure', async () => {
+    const queryClient = createKiloAppQueryClient();
+    queryClient.setQueryData(LIST_KEY, [{ organizationId: 'org-1' }]);
+    const guardrailsKey: readonly unknown[] = [
+      ['organizations', 'guardrails', 'get'],
+      { type: 'query', input: { organizationId: 'org-1' } },
+    ];
+    const error = Object.assign(new Error('denied'), {
+      data: {
+        code: 'FORBIDDEN',
+        httpStatus: 403,
+        path: 'organizations.guardrails.get',
+      },
+    });
+
+    await expect(
+      queryClient.query({
+        queryKey: guardrailsKey,
+        staleTime: 0,
+        queryFn: () => {
+          throw error;
+        },
+      })
+    ).rejects.toBe(error);
+
+    expect(queryClient.getQueryState(LIST_KEY)?.isInvalidated).toBe(true);
+  });
+
+  it('coalesces staggered denials for the same organization', async () => {
+    const now = vi.spyOn(Date, 'now').mockReturnValue(1_000_000);
+    try {
+      const queryClient = createKiloAppQueryClient();
+      queryClient.setQueryData(LIST_KEY, [{ organizationId: 'org-1' }]);
+      const listFn = vi.fn(() => Promise.resolve([{ organizationId: 'org-1' }]));
+      const listObserver = new QueryObserver(queryClient, {
+        queryKey: LIST_KEY,
+        queryFn: listFn,
+        retry: false,
+        staleTime: Infinity,
+      });
+      const unsubscribe = listObserver.subscribe(() => undefined);
+      await flushQueryUpdates();
+      expect(listFn).not.toHaveBeenCalled();
+
+      const denyProcedure = async (procedure: string, timestamp: number) => {
+        await expect(
+          queryClient.query({
+            queryKey: [
+              ['organizations', procedure],
+              { type: 'query', input: { organizationId: 'org-1' } },
+            ],
+            staleTime: 0,
+            queryFn: () => {
+              throw forbidden();
+            },
+          })
+        ).rejects.toBeInstanceOf(Error);
+        await flushQueryUpdates();
+        now.mockReturnValue(timestamp);
+      };
+
+      await denyProcedure('withMembers', 1_001_000);
+      await denyProcedure('get', 1_002_000);
+      await denyProcedure('members', 1_003_000);
+
+      expect(listFn).toHaveBeenCalledTimes(1);
+      unsubscribe();
+    } finally {
+      now.mockRestore();
+    }
+  });
+
+  it('coalesces denials independently per organization', async () => {
+    const now = vi.spyOn(Date, 'now').mockReturnValue(2_000_000);
+    try {
+      const queryClient = createKiloAppQueryClient();
+      queryClient.setQueryData(LIST_KEY, [{ organizationId: 'org-1' }]);
+      const listFn = vi.fn(() => Promise.resolve([{ organizationId: 'org-1' }]));
+      const listObserver = new QueryObserver(queryClient, {
+        queryKey: LIST_KEY,
+        queryFn: listFn,
+        retry: false,
+        staleTime: Infinity,
+      });
+      const unsubscribe = listObserver.subscribe(() => undefined);
+      await flushQueryUpdates();
+      expect(listFn).not.toHaveBeenCalled();
+
+      const denyOrg = async (organizationId: string) => {
+        await expect(
+          queryClient.query({
+            queryKey: makeOrgKey(organizationId),
+            staleTime: 0,
+            queryFn: () => {
+              throw forbidden();
+            },
+          })
+        ).rejects.toBeInstanceOf(Error);
+        await flushQueryUpdates();
+      };
+
+      await denyOrg('org-1');
+      await denyOrg('org-2');
+
+      expect(listFn).toHaveBeenCalledTimes(2);
+      unsubscribe();
+    } finally {
+      now.mockRestore();
+    }
+  });
+
+  it('refreshes again after the coalescing window expires', async () => {
+    const now = vi.spyOn(Date, 'now').mockReturnValue(3_000_000);
+    try {
+      const queryClient = createKiloAppQueryClient();
+      queryClient.setQueryData(LIST_KEY, [{ organizationId: 'org-1' }]);
+      const listFn = vi.fn(() => Promise.resolve([{ organizationId: 'org-1' }]));
+      const listObserver = new QueryObserver(queryClient, {
+        queryKey: LIST_KEY,
+        queryFn: listFn,
+        retry: false,
+        staleTime: Infinity,
+      });
+      const unsubscribe = listObserver.subscribe(() => undefined);
+      await flushQueryUpdates();
+      expect(listFn).not.toHaveBeenCalled();
+
+      const deny = async () => {
+        await expect(
+          queryClient.query({
+            queryKey: makeOrgKey('org-1'),
+            staleTime: 0,
+            queryFn: () => {
+              throw forbidden();
+            },
+          })
+        ).rejects.toBeInstanceOf(Error);
+        await flushQueryUpdates();
+      };
+
+      await deny();
+      expect(listFn).toHaveBeenCalledTimes(1);
+
+      now.mockReturnValue(3_010_001);
+      await deny();
+      expect(listFn).toHaveBeenCalledTimes(2);
+
+      unsubscribe();
+    } finally {
+      now.mockRestore();
+    }
+  });
+
+  it('isolates coalescing state per query client', async () => {
+    const now = vi.spyOn(Date, 'now').mockReturnValue(4_000_000);
+    try {
+      const first = createKiloAppQueryClient();
+      const second = createKiloAppQueryClient();
+      first.setQueryData(LIST_KEY, [{ organizationId: 'org-1' }]);
+      second.setQueryData(LIST_KEY, [{ organizationId: 'org-1' }]);
+      const firstList = vi.fn(() => Promise.resolve([{ organizationId: 'org-1' }]));
+      const secondList = vi.fn(() => Promise.resolve([{ organizationId: 'org-1' }]));
+      const firstObserver = new QueryObserver(first, {
+        queryKey: LIST_KEY,
+        queryFn: firstList,
+        retry: false,
+        staleTime: Infinity,
+      });
+      const secondObserver = new QueryObserver(second, {
+        queryKey: LIST_KEY,
+        queryFn: secondList,
+        retry: false,
+        staleTime: Infinity,
+      });
+      const unsubscribeFirst = firstObserver.subscribe(() => undefined);
+      const unsubscribeSecond = secondObserver.subscribe(() => undefined);
+      await flushQueryUpdates();
+      expect(firstList).not.toHaveBeenCalled();
+      expect(secondList).not.toHaveBeenCalled();
+
+      const denyOrg = async (queryClient: QueryClient) => {
+        await expect(
+          queryClient.query({
+            queryKey: makeOrgKey('org-1'),
+            staleTime: 0,
+            queryFn: () => {
+              throw forbidden();
+            },
+          })
+        ).rejects.toBeInstanceOf(Error);
+        await flushQueryUpdates();
+      };
+
+      await denyOrg(first);
+      expect(firstList).toHaveBeenCalledTimes(1);
+      expect(secondList).not.toHaveBeenCalled();
+
+      await denyOrg(second);
+      expect(firstList).toHaveBeenCalledTimes(1);
+      expect(secondList).toHaveBeenCalledTimes(1);
+      unsubscribeFirst();
+      unsubscribeSecond();
+    } finally {
+      now.mockRestore();
+    }
+  });
+
   it('does not refresh the list for a non-org FORBIDDEN', async () => {
     const queryClient = createKiloAppQueryClient();
     queryClient.setQueryData(LIST_KEY, [{ organizationId: 'org-1' }]);
@@ -740,6 +981,35 @@ describe('accepted active-session outcomes', () => {
     expect(published).toEqual([1, 2]);
     expect(otherPublished).toEqual([]);
     expect(getActiveSessionsQueryMetadata(otherQuery).acceptedRevision).toBe(0);
+  });
+
+  it('does not inspect the query key for cache events that cannot change provenance', () => {
+    const client = makeClient();
+    const path = ['activeSessions', 'list'];
+    const key = [path, { type: 'query' }];
+    const query = client.getQueryCache().build(client, { queryKey: key });
+    let reads = 0;
+    const countingPath = new Proxy(path, {
+      get(target, property, receiver) {
+        reads += 1;
+        return Reflect.get(target, property, receiver);
+      },
+    });
+    const countingKey = new Proxy([countingPath, { type: 'query' }], {
+      get(target, property, receiver) {
+        // The available-models catalog observer reads only the path segment
+        // (`queryKey[0]`) of every event; count accesses beyond that shape.
+        if (property !== '0') {
+          reads += 1;
+        }
+        return Reflect.get(target, property, receiver);
+      },
+    });
+    Object.defineProperty(query, 'queryKey', { value: countingKey, configurable: true });
+    reads = 0;
+    client.setQueryData(key, emptyResult);
+    query.setState({});
+    expect(reads).toBe(0);
   });
 });
 

@@ -37,7 +37,8 @@ async function call(
   method: string,
   path: string,
   body: unknown,
-  headers: Record<string, string>
+  headers: Record<string, string>,
+  env: Env = { ...testEnv, ...eraseStsConfig }
 ) {
   const ctx = createExecutionContext();
   const response = await app.request(
@@ -47,7 +48,7 @@ async function call(
       headers: { 'content-type': 'application/json', ...headers },
       body: body === undefined ? undefined : JSON.stringify(body),
     },
-    { ...testEnv, ...eraseStsConfig },
+    env,
     ctx
   );
   await waitOnExecutionContext(ctx);
@@ -300,6 +301,89 @@ describe('internal organization membership', () => {
     expect(await stub.getState({ principal: owner, sessionID })).toMatchObject({
       ok: true,
       value: { deleted: false },
+    });
+  });
+});
+
+describe('internal RPC trace propagation', () => {
+  it('forwards validated metadata to internal hosted and tenant RPCs', async () => {
+    const principal = personal(`internal-trace-${crypto.randomUUID()}`);
+    const sessionID = newSessionID();
+    const validTraceparent = '00-4bf92f3577b34da6a3ce929d0e0e4736-00f067aa0ba902b7-01';
+    const validTracestate = 'rojo=00f067aa0ba902b7,congo=t61rcWkgMzE';
+    const hostedCalls: unknown[][] = [];
+    const tenantCalls: unknown[][] = [];
+    const sessionNamespace = testEnv.SESSION_SYNC_DO;
+    const tenantNamespace = testEnv.SESSION_SYNC_TENANT_DO;
+    const env = {
+      ...testEnv,
+      ...eraseStsConfig,
+      SESSION_SYNC_DO: {
+        idFromName: sessionNamespace.idFromName.bind(sessionNamespace),
+        get: () => ({
+          precreateHostedSession: async (...args: unknown[]) => {
+            hostedCalls.push(args);
+            return { ok: true, value: {} };
+          },
+        }),
+      } as unknown as Env['SESSION_SYNC_DO'],
+      SESSION_SYNC_TENANT_DO: {
+        idFromName: tenantNamespace.idFromName.bind(tenantNamespace),
+        get: () => ({
+          getSessionSummaries: async (...args: unknown[]) => {
+            tenantCalls.push(args);
+            return { ok: true, value: { summaries: [] } };
+          },
+        }),
+      } as unknown as Env['SESSION_SYNC_TENANT_DO'],
+    };
+    const app = appFor(async () => true);
+    const lifecycle = await lifecycleHeaders();
+    const traced = await call(
+      app,
+      'POST',
+      `/internal/sessions/${sessionID}/precreate`,
+      { version: 1, principal },
+      { ...lifecycle, traceparent: validTraceparent, tracestate: validTracestate },
+      env
+    );
+    expect(traced.status).toBe(200);
+    expect(hostedCalls.at(-1)?.[1]).toEqual({
+      traceparent: validTraceparent,
+      tracestate: validTracestate,
+    });
+
+    const malformed = await call(
+      app,
+      'POST',
+      `/internal/sessions/${sessionID}/precreate`,
+      { version: 1, principal },
+      {
+        ...lifecycle,
+        traceparent: `ff-${validTraceparent.slice(3)}`,
+        tracestate: validTracestate,
+      },
+      env
+    );
+    expect(malformed.status).toBe(200);
+    expect(hostedCalls.at(-1)?.[1]).toBeUndefined();
+
+    const summaries = await call(
+      app,
+      'POST',
+      `/internal/users/${encodeURIComponent(principal.userID)}/sessions/summaries`,
+      { version: 1, tenant: principal.tenant, sessionIds: [sessionID] },
+      {
+        ...(await summariesHeaders()),
+        traceparent: validTraceparent,
+        tracestate: validTracestate,
+      },
+      env
+    );
+    expect(summaries.status).toBe(200);
+    expect(tenantCalls.at(-1)?.[1]).toEqual({
+      traceparent: validTraceparent,
+      tracestate: validTracestate,
     });
   });
 });

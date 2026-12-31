@@ -1,7 +1,8 @@
 import { test, expect } from '@chromatic-com/playwright';
+import type { Page } from '@playwright/test';
 import { createE2eUser, signInAs } from '../uts/session';
 
-async function expectShellBasics(page: import('@playwright/test').Page) {
+async function expectShellBasics(page: Page) {
   const skipLink = page.getByRole('link', { name: 'Skip to main content' });
   const main = page.getByRole('main');
 

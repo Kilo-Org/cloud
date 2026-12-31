@@ -30,7 +30,11 @@ import { normalizeInferenceProviderId } from '@kilocode/web-shared/lib/ai-gatewa
 import { fromStoredProvider } from '@kilocode/web-shared/lib/ai-gateway/providers/openrouter/stored-catalog';
 import { useTRPC } from '@/lib/trpc/utils';
 import type { ModelAccessPolicyTarget } from './model-access.definition.client';
-import { getProviderGrants, isVirtualProviderAlone } from './providerGrants';
+import {
+  buildProviderGrantIndex,
+  getProviderGrantsFromIndex,
+  isVirtualProviderAlone,
+} from './providerGrants';
 
 const accessDescriptions = {
   default:
@@ -109,9 +113,13 @@ export function ModelAccessPolicyEditor({
     () => (byokRules ? kiloByokOnlyOfferings(byokRules.rules) : NO_KILO_BYOK_ONLY_OFFERINGS),
     [byokRules]
   );
+  const providerGrantIndex = useMemo(
+    () => buildProviderGrantIndex(providers, isKiloByokOnlyOffering),
+    [isKiloByokOnlyOffering, providers]
+  );
   const providerGrants = useMemo(
-    () => getProviderGrants(providers, selectedProviders, isKiloByokOnlyOffering),
-    [isKiloByokOnlyOffering, providers, selectedProviders]
+    () => getProviderGrantsFromIndex(providerGrantIndex, selectedProviders),
+    [providerGrantIndex, selectedProviders]
   );
 
   const preferredModels = usePreferredModels();
@@ -132,20 +140,39 @@ export function ModelAccessPolicyEditor({
     return rows.sort(compareModelRows);
   }, [models, preferredModels, providerIndex]);
 
+  const activeSelectedModels = selectedModelsOnly ? selectedModels : undefined;
+  const activeProviderGrants = selectedModelsOnly ? providerGrants : undefined;
+
   const filteredModels = useMemo(
     () =>
       filterModelRows(modelRows, {
         search: modelSearch,
         selectedOnly: selectedModelsOnly,
-        isSelected: row => selectedModels.has(row.modelId) || providerGrants.has(row.modelId),
+        isSelected: row =>
+          activeSelectedModels?.has(row.modelId) === true ||
+          activeProviderGrants?.has(row.modelId) === true,
       }),
-    [modelRows, modelSearch, providerGrants, selectedModels, selectedModelsOnly]
+    [activeProviderGrants, activeSelectedModels, modelRows, modelSearch, selectedModelsOnly]
   );
 
   const providerRows = useMemo(
     () => buildProviderRows(providers, normalizeInferenceProviderId, isKiloByokOnlyOffering),
     [isKiloByokOnlyOffering, providers]
   );
+
+  const endpointModelIdsByProviderSlug = useMemo(() => {
+    const bySlug = new Map<string, string[]>();
+    for (const provider of providers) {
+      const slug = normalizeInferenceProviderId(provider.slug);
+      if (bySlug.has(slug)) continue;
+      const modelIds: string[] = [];
+      for (const model of provider.models) {
+        if (model.endpoint) modelIds.push(normalizeModelId(model.slug));
+      }
+      bySlug.set(slug, modelIds);
+    }
+    return bySlug;
+  }, [providers]);
 
   // Saved selections can be missing from the catalog. The lists leave them out; `save` keeps them.
   const listedModels = useMemo(
@@ -193,23 +220,24 @@ export function ModelAccessPolicyEditor({
   const selectedModelCountByProvider = useMemo(() => {
     const counts = new Map<string, number>();
     providerRows.forEach(provider => {
-      const models =
-        providers.find(item => normalizeInferenceProviderId(item.slug) === provider.providerSlug)
-          ?.models ?? [];
-      counts.set(
-        provider.providerSlug,
-        models.filter(model => {
-          if (!model.endpoint) return false;
-          const modelId = normalizeModelId(model.slug);
-          return (
-            selectedModels.has(modelId) ||
-            (selectedProviders.has(provider.providerSlug) && providerGrants.has(modelId))
-          );
-        }).length
-      );
+      const modelIds = endpointModelIdsByProviderSlug.get(provider.providerSlug) ?? [];
+      const providerSelected = selectedProviders.has(provider.providerSlug);
+      let count = 0;
+      for (const modelId of modelIds) {
+        if (selectedModels.has(modelId) || (providerSelected && providerGrants.has(modelId))) {
+          count += 1;
+        }
+      }
+      counts.set(provider.providerSlug, count);
     });
     return counts;
-  }, [providerGrants, providerRows, providers, selectedModels, selectedProviders]);
+  }, [
+    endpointModelIdsByProviderSlug,
+    providerGrants,
+    providerRows,
+    selectedModels,
+    selectedProviders,
+  ]);
 
   const onToggleModelAllowed = useCallback((modelId: string, selected: boolean) => {
     setModelIds(current =>

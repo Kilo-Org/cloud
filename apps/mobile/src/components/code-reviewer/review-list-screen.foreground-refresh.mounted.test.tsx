@@ -8,6 +8,11 @@ import { act, type ReactTestInstance, type ReactTestRenderer } from '@/test/rend
 import { createTestQueryClient, renderWithProviders, waitFor } from '@/test/render-with-providers';
 
 const listForUserQueryMock = vi.hoisted(() => vi.fn());
+const providerStatusEnabled = vi.hoisted(() => ({
+  github: [] as boolean[],
+  gitlab: [] as boolean[],
+  bitbucket: [] as boolean[],
+}));
 
 const appState = vi.hoisted(() => {
   const listeners = new Set<(state: string) => void>();
@@ -126,9 +131,18 @@ vi.mock('@/components/ui/icons', () => ({
 }));
 vi.mock('@/lib/hooks/use-code-reviewer', () => ({
   PERSONAL_SCOPE: 'personal',
-  useGitHubStatus: () => ({ data: { connected: false }, isError: false }),
-  useGitLabStatus: () => ({ data: { connected: false }, isError: false }),
-  useBitbucketReadiness: () => ({ data: undefined, isError: false }),
+  useGitHubStatus: (_scope: string, options?: { enabled?: boolean }) => {
+    providerStatusEnabled.github.push(options?.enabled ?? true);
+    return { data: { connected: false }, isError: false };
+  },
+  useGitLabStatus: (_scope: string, options?: { enabled?: boolean }) => {
+    providerStatusEnabled.gitlab.push(options?.enabled ?? true);
+    return { data: { connected: false }, isError: false };
+  },
+  useBitbucketReadiness: (_scope: string, enabled = true) => {
+    providerStatusEnabled.bitbucket.push(enabled);
+    return { data: undefined, isError: false };
+  },
 }));
 vi.mock('@/lib/hooks/use-reviewer-permission', () => ({
   useReviewerPermission: () => ({ status: 'ready', canEdit: true, canManage: true }),
@@ -227,6 +241,9 @@ beforeEach(() => {
   focusState.isFocused = true;
   focusEffect.effect = undefined;
   listForUserQueryMock.mockReset();
+  providerStatusEnabled.github.length = 0;
+  providerStatusEnabled.gitlab.length = 0;
+  providerStatusEnabled.bitbucket.length = 0;
   queryClient = createTestQueryClient();
 });
 
@@ -236,6 +253,30 @@ afterEach(() => {
   queryClient.clear();
   appState.listeners.clear();
   vi.clearAllMocks();
+});
+
+describe('ReviewListScreen provider status gating', () => {
+  it('keeps provider status reads disabled for a populated review list', async () => {
+    seedList([page([review('a', 'Review A')])], [0]);
+    const renderer = await mount();
+    await waitFor(() => rows(renderer).length === 1);
+    await flush();
+
+    expect(providerStatusEnabled.github.length).toBeGreaterThan(0);
+    expect(providerStatusEnabled.github.every(enabled => !enabled)).toBe(true);
+    expect(providerStatusEnabled.gitlab.every(enabled => !enabled)).toBe(true);
+    expect(providerStatusEnabled.bitbucket.every(enabled => !enabled)).toBe(true);
+  });
+
+  it('enables provider status reads once a successful first page confirms an empty list', async () => {
+    seedList([page([])], [0]);
+    const renderer = await mount();
+    await waitFor(() => renderer.root.findAllByType('EmptyState' as never).length === 1);
+
+    expect(providerStatusEnabled.github.at(-1)).toBe(true);
+    expect(providerStatusEnabled.gitlab.at(-1)).toBe(true);
+    expect(providerStatusEnabled.bitbucket.at(-1)).toBe(true);
+  });
 });
 
 describe('ReviewListScreen foreground refresh', () => {

@@ -1,7 +1,10 @@
+/* eslint-disable max-lines -- one screen owns the virtualized bindings list, the Add flow, both pickers, and the permission-gated read-error states */
+import { FlashList } from '@shopify/flash-list';
 import { type Href, useRouter } from 'expo-router';
-import { useEffect, useState } from 'react';
+import { useCallback, useEffect, useState } from 'react';
 import { useTranslation } from 'react-i18next';
-import { View } from 'react-native';
+import { View, type ViewStyle } from 'react-native';
+import Animated from 'react-native-reanimated';
 import { toast } from 'sonner-native';
 
 import { EmptyState } from '@/components/empty-state';
@@ -15,19 +18,24 @@ import {
   pickerEmptyDescriptionKey,
 } from '@/components/profiles/repo-bindings-add-model';
 import { ProfilePickerSheet } from '@/components/profiles/repo-bindings-profile-sheet';
+import { type RepoOption, repositoryOptionKey } from '@/components/profiles/repo-bindings-model';
 import {
-  type RepoBindingPlatform,
-  type RepoOption,
-  repositoryOptionKey,
-} from '@/components/profiles/repo-bindings-model';
-import { RepoBindingRow, RepoBindingsSkeleton } from '@/components/profiles/repo-bindings-rows';
+  repoBindingKey,
+  RepoBindingRow,
+  RepoBindingsSkeleton,
+  useRepoBindingRowUnbind,
+} from '@/components/profiles/repo-bindings-rows';
 import { RepoPickerSheet } from '@/components/profiles/repo-picker-sheet';
 import { QueryError } from '@/components/query-error';
 import { ScreenHeader } from '@/components/screen-header';
-import { TabScreenScrollView } from '@/components/tab-screen';
+import {
+  TAB_SCREEN_TRAILING_GAP,
+  TabScreenScrollView,
+  useTabScreenFrame,
+} from '@/components/tab-screen';
 import { GitBranch, Plus } from '@/components/ui/icons';
 import { IconButton } from '@/components/ui/icon-button';
-import { RowGroup } from '@/components/ui/row-group';
+import { RowGroupItem, rowGroupPosition } from '@/components/ui/row-group';
 import { useAgentProfileMetadataList } from '@/lib/hooks/use-agent-profiles';
 import { useOrganizationProfilePermission } from '@/lib/hooks/use-can-manage-profiles';
 import { useCommittedConnectivityStatus } from '@/lib/hooks/use-offline-banner-state';
@@ -37,11 +45,27 @@ import {
   useRepoOptions,
 } from '@/lib/hooks/use-repo-bindings';
 import { useThemeColors } from '@/lib/hooks/use-theme-colors';
-import { SCREEN_BODY_CLASS } from '@/lib/layout';
+import { SCREEN_BODY_CLASS, SCREEN_GUTTER_DP } from '@/lib/layout';
 import { getNewProfilePath, type ProfileManagementStack } from '@/lib/profile-agent-navigation';
 import { connectedServicesHref } from '@/lib/profile-navigation';
 import { type ProfileExternalOpener } from '@/lib/profile-route-stack';
 import { hasUsableMessage } from '@/lib/usable-error-message';
+
+type RepoBindingListItem = Readonly<{
+  repoFullName: string;
+  platform: string;
+  profileName: string;
+}>;
+
+const listStyle = { flex: 1 } satisfies ViewStyle;
+// FlashList ignores `contentContainerClassName`, and passing a content style
+// suppresses NativeWind's content-container classes, so the body's 14pt gutter
+// and 10.5pt (`pt-3`) top pad live on the numeric content style.
+const listContentStyle = {
+  paddingHorizontal: SCREEN_GUTTER_DP,
+  paddingTop: 10.5,
+  paddingBottom: TAB_SCREEN_TRAILING_GAP,
+} satisfies ViewStyle;
 
 /**
  * The repo bindings screen: every default profile binding for the context, with
@@ -71,6 +95,7 @@ export function RepoBindingsScreen({
   const router = useRouter();
   const { t } = useTranslation();
   const colors = useThemeColors();
+  const { frameStyle, measureFrame } = useTabScreenFrame();
   const bindingsQuery = useRepoBindings(organizationId);
   const committedConnectivity = useCommittedConnectivityStatus();
   const readError = selectProfileReadErrorView({
@@ -179,20 +204,35 @@ export function RepoBindingsScreen({
     resetAdd();
   };
 
-  const handleUnbind = async (repoFullName: string, platform: RepoBindingPlatform) => {
-    try {
-      await unbind.mutateAsync({ repoFullName, platform });
-    } catch (error) {
-      if (!hasUsableMessage(error)) {
-        toast.error(t('profiles.repoBindings.removeFailed'));
-      }
-      return;
-    }
-    toast.success(t('profiles.repoBindings.removedToast', { repo: repoFullName }));
-  };
+  const handleRowUnbind = useRepoBindingRowUnbind(unbind, t);
 
-  const isEmpty =
-    !bindingsQuery.isError && !bindingsQuery.isLoading && bindingsQuery.bindings.length === 0;
+  const bindings = bindingsQuery.bindings;
+  const hasBindings = !bindingsQuery.isError && !bindingsQuery.isLoading && bindings.length > 0;
+  const isRemoving = unbind.isPending;
+  const renderItem = useCallback(
+    ({ item, index }: { item: RepoBindingListItem | undefined; index: number }) => {
+      if (item === undefined) {
+        return null;
+      }
+      return (
+        <RowGroupItem
+          leadingTile
+          position={rowGroupPosition({ first: index === 0, last: index === bindings.length - 1 })}
+        >
+          <RepoBindingRow
+            repoFullName={item.repoFullName}
+            platform={item.platform}
+            profileName={item.profileName}
+            isRemoving={isRemoving}
+            {...(canManage ? { onRemove: handleRowUnbind } : {})}
+          />
+        </RowGroupItem>
+      );
+    },
+    [bindings.length, canManage, handleRowUnbind, isRemoving]
+  );
+
+  const isEmpty = !bindingsQuery.isError && !bindingsQuery.isLoading && bindings.length === 0;
   // An empty list with no form open is the whole surface: its own state carries
   // the Add action, and a member's state says why it has none instead of a
   // second sentence under the copy.
@@ -216,6 +256,55 @@ export function RepoBindingsScreen({
       onRetry={readError.showRetry ? () => void bindingsQuery.refetch() : undefined}
       isRetrying={bindingsQuery.isRefetching}
     />
+  );
+  const addFormProps = {
+    chosenRepo,
+    chosenProfile,
+    isPending: bind.isPending,
+    canAdd,
+    onPickRepo: () => {
+      setRepoPickerOpen(true);
+    },
+    onPickProfile: () => {
+      setProfilePickerOpen(true);
+    },
+    onCancel: resetAdd,
+    onAdd: () => void handleAdd(),
+  };
+  const manageSlot = readErrorTerminal ? null : (
+    <ProfileManageSlot permission={profilePermission}>
+      {isAdding ? <RepoBindingsAddForm {...addFormProps} /> : null}
+    </ProfileManageSlot>
+  );
+  const manageFooter =
+    !readErrorTerminal && (isAdding || profilePermission === 'read-only') ? (
+      <View className="pt-6">{manageSlot}</View>
+    ) : null;
+  const listOrBody = hasBindings ? (
+    <Animated.View className="flex-1" style={frameStyle} onLayout={measureFrame}>
+      <FlashList<RepoBindingListItem>
+        style={listStyle}
+        data={bindings}
+        keyExtractor={repoBindingKey}
+        renderItem={renderItem}
+        contentContainerStyle={listContentStyle}
+        keyboardShouldPersistTaps="handled"
+        showsVerticalScrollIndicator={false}
+        ListFooterComponent={manageFooter}
+      />
+    </Animated.View>
+  ) : (
+    <TabScreenScrollView
+      className="flex-1"
+      contentContainerClassName={SCREEN_BODY_CLASS}
+      keyboardShouldPersistTaps="handled"
+      automaticallyAdjustKeyboardInsets
+      showsVerticalScrollIndicator={false}
+    >
+      {bindingsQuery.isError ? errorState : null}
+      {!bindingsQuery.isError && bindingsQuery.isLoading ? <RepoBindingsSkeleton /> : null}
+      {manageSlot}
+    </TabScreenScrollView>
   );
 
   return (
@@ -250,75 +339,12 @@ export function RepoBindingsScreen({
       {/* Nothing sits under a read that owns the surface, so it centres in the
           band the header and the bottom band leave. */}
       {readErrorOwnsSurface ? errorState : null}
-      {emptySurface || readErrorOwnsSurface ? null : (
-        <TabScreenScrollView
-          className="flex-1"
-          contentContainerClassName={SCREEN_BODY_CLASS}
-          keyboardShouldPersistTaps="handled"
-          automaticallyAdjustKeyboardInsets
-          showsVerticalScrollIndicator={false}
-        >
-          {bindingsQuery.isError ? errorState : null}
-
-          {!bindingsQuery.isError && bindingsQuery.isLoading ? <RepoBindingsSkeleton /> : null}
-
-          {!bindingsQuery.isError &&
-          !bindingsQuery.isLoading &&
-          bindingsQuery.bindings.length > 0 ? (
-            <RowGroup leadingTile>
-              {bindingsQuery.bindings.map(binding => (
-                <RepoBindingRow
-                  key={`${binding.platform}:${binding.repoFullName}`}
-                  repoFullName={binding.repoFullName}
-                  platform={binding.platform}
-                  profileName={binding.profileName}
-                  isRemoving={unbind.isPending}
-                  {...(canManage
-                    ? {
-                        onRemove: () =>
-                          void handleUnbind(
-                            binding.repoFullName,
-                            binding.platform as RepoBindingPlatform
-                          ),
-                      }
-                    : {})}
-                />
-              ))}
-            </RowGroup>
-          ) : null}
-
-          {/* The form opens from the header's create control, so the slot holds
-              the form or the sentence that names who may add one. A terminal
-              read failure already states who can grant access, so the slot
-              would repeat it under the same state. */}
-          {readErrorTerminal ? null : (
-            <ProfileManageSlot permission={profilePermission}>
-              {isAdding ? (
-                <RepoBindingsAddForm
-                  chosenRepo={chosenRepo}
-                  chosenProfile={chosenProfile}
-                  isPending={bind.isPending}
-                  canAdd={canAdd}
-                  onPickRepo={() => {
-                    setRepoPickerOpen(true);
-                  }}
-                  onPickProfile={() => {
-                    setProfilePickerOpen(true);
-                  }}
-                  onCancel={resetAdd}
-                  onAdd={() => {
-                    void handleAdd();
-                  }}
-                />
-              ) : null}
-            </ProfileManageSlot>
-          )}
-        </TabScreenScrollView>
-      )}
+      {emptySurface || readErrorOwnsSurface ? null : listOrBody}
 
       {repoPickerOpen ? (
         <RepoPickerSheet
           repositories={repoOptions.repositories}
+          providers={repoOptions.providers}
           isLoading={repoOptions.isLoading}
           isError={repoOptions.isError}
           error={repoOptions.error}

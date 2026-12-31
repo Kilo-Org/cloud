@@ -41,6 +41,7 @@ import { setAdminStepUpEnabledForTest } from '@kilocode/web-shared/lib/config.se
 
 import { evaluateSupportAccess } from '@kilocode/web-shared/lib/admin/support-access-resolver';
 import type * as SsoPolicy from '@kilocode/app-shared/organizations/sso-policy';
+import { assertOrganizationSso } from '@kilocode/web-shared/lib/organizations/organization-sso-policy';
 import type { AdminStepUpDecision } from '@kilocode/web-shared/lib/admin/privileged-access';
 import {
   createCallerFactory,
@@ -2534,6 +2535,25 @@ describe('organization credential binding', () => {
 
     expect(interactiveProofSpy).not.toHaveBeenCalled();
     expect(browserProofSpy).not.toHaveBeenCalled();
+  });
+
+  test('a non-interactive UTS credential never borrows browser SSO proof', async () => {
+    const user = await insertTestUser({ is_admin: false });
+    const organization = await ownedOrganization(user.id);
+    await requireSso(organization.id);
+
+    await expect(
+      ensureOrganizationsAccess(
+        utsCtx(user, { browserSso: { ssoOrganizationId: crypto.randomUUID() } }),
+        [organization.id]
+      )
+    ).resolves.toBeUndefined();
+    await expect(
+      assertOrganizationSso(
+        { userBearerFamily: 'uts', browserSso: { ssoOrganizationId: crypto.randomUUID() } },
+        organization.id
+      )
+    ).resolves.toBeUndefined();
   });
 
   test('refuses a personal bearer on an SSO-required organization in a batch', async () => {

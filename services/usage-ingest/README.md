@@ -75,7 +75,7 @@ Production publishes LLM usage to its EU pair and runs three consumers: the main
 EU queue, the global [stall hedge](#stall-hedge-to-the-global-queue) queue (the old
 global pair, cap 25) and the
 [dedicated tagged queue](#dedicated-tagged-queue-enkrypt-and-exa-fallback). The main EU
-consumer allows up to 450 writer calls (batch 6, parallelism 2, cap 225). With the hedge and
+consumer allows up to 450 writer calls (batch 32, parallelism 2, cap 225). With the hedge and
 tagged consumers the combined ceiling is 525; see [Queue policy](#queue-policy).
 See [EU preparation and cutover](eu-queues.md).
 
@@ -216,6 +216,12 @@ only through `/enkrypt-usage`, in every region; see
 `/exa-usage`, and only as a fallback after a failed direct write; see
 [Exa usage rollout](#exa-usage-rollout).
 
+The ingress keeps the strict `{kind, v, record}` fields and attaches a validated `trace_context`
+to tagged messages when the caller sends a valid W3C `traceparent` (keeping a valid
+`tracestate`), matching the LLM path. Untraced requests and malformed `traceparent` requests send
+the original envelope unchanged. Consumers strip `trace_context` before strict parsing and
+forward the trace to the writers; any other extra key still fails the strict schema.
+
 The consumer reads the tag before anything else:
 
 | Body | Writer call | ACK on | Retry on |
@@ -224,7 +230,8 @@ The consumer reads the tag before anything else:
 | `enkrypt_usage`, `v: 1`, valid record | `/api/internal/enkrypt-usage/record` with `x-usage-write-source: queue` | `recorded` or `duplicate` whose `usageId` equals `record.id` | Any other response, including a wrong or missing id echo, HTTP 429 and 503 |
 | `enkrypt_usage_batch`, `v: 1`, 1–32 valid records | The same path with `{ records }`; HTTP 400 from a writer predating batches replays the records singly with unchanged ids | Every result echoes its input record id with `recorded` or `duplicate` | Any other response, including a 429, 503 or a fallback single's unavailable result |
 | `exa_usage`, `v: 1`, valid record | `/api/internal/exa-usage/record` with `x-usage-write-source: queue` | `recorded` or `duplicate` whose `usageId` equals `record.id`, or `rejected` for the same id, which means the writer resolved no payer, recorded nothing, and the message is not redelivered | Any other response, including a wrong or missing id echo, HTTP 429 and 503 |
-| `enkrypt_usage`, `enkrypt_usage_batch` or `exa_usage`, invalid record or extra key | None | Never | Conservative retry (`invalid_event`) |
+| `enkrypt_usage`, `enkrypt_usage_batch` or `exa_usage`, traced envelope (`trace_context` stripped first) | Same as the untraced row, forwarding the trace to the writer | Same as the untraced row | Same as the untraced row |
+| `enkrypt_usage`, `enkrypt_usage_batch` or `exa_usage`, invalid record or other extra key | None | Never | Conservative retry (`invalid_event`) |
 | Any other `kind`, or another `v` | None | Never | Conservative retry (`unsupported_kind`) |
 
 A message that never ACKs exhausts the shared 20-retry budget and goes to the DLQ,
@@ -408,13 +415,13 @@ fetch, queue or `queue_send` spans and writer timing comes only from the logs ab
 
 ## Queue policy
 
-EU consumers use batch size 6, with at most
+EU consumers use batch size 32, with at most
 two writer slots per invocation. Global hedge and dedicated tagged (Enkrypt and Exa fallback) consumers use
 batch size 1 and can use only one slot:
 
 | Consumer setting | Value | Purpose |
 |---|---|---|
-| `max_batch_size` | EU: `6`; global hedge and Enkrypt: `1` | Maximum messages delivered per invocation. |
+| `max_batch_size` | EU: `32`; global hedge and Enkrypt: `1` | Maximum messages delivered per invocation. |
 | `max_batch_timeout` | `0` seconds | No intentional wait to fill a batch. |
 | `max_concurrency` | `225`; tagged: `50` | Parallelism 2 allows at most `225 × 2 = 450` concurrent queue writer calls. The [stall hedge](#stall-hedge-to-the-global-queue) consumer has cap `25` and adds `25 × 1 = 25`, for a bound of `475`. The [tagged consumer](#enkrypt-usage-queue) adds `50 × 1 = 50`, for a combined bound of `525`. These are configured ceilings on concurrent writer HTTP calls, not observed occupancy, throughput, database connections or database capacity. |
 | `max_retries` | `20` | Initial delivery plus up to twenty retries, shared across failure classes. |
@@ -481,9 +488,11 @@ only with **at least 180 seconds remaining**, including equality at that boundar
 leaving room for its full unchanged 160-second timeout and margin. Later unstarted
 valid items retry conservatively with reason `invocation_budget`; they are neither
 ACKed nor labelled writer overload. This covers growing
-batches without shortening timeouts or abandoning in-flight writes. Current
-batch 6/par 2 has three 160-second waves (480 seconds of nominal HTTP allowance),
-so normal work stays unchanged. Scheduling/AbortSignal deadlines are cooperative,
+batches without shortening timeouts or abandoning in-flight writes. With
+batch 32/par 2, up to five full 160-second waves (800 seconds of nominal HTTP
+allowance) can start before the remaining budget falls below the 180-second
+threshold; later unstarted valid items retry conservatively as `invocation_budget`.
+Scheduling/AbortSignal deadlines are cooperative,
 not hard guarantees against runtime stalls or the platform's 900-second wall limit.
 
 The budget increase is global to each CF consumer: a continually failing valid
@@ -531,7 +540,7 @@ database work as follows:
   connections (`totalCount - idleCount`) reach the same limit (`pool_busy`).
 - When the active-call limit is occupied, the request is still rejected
   immediately with `pool_waiting` if the pool has waiting clients. Otherwise it
-  waits up to **250 ms** in a per-runtime FIFO capped at the same limit (8
+  waits up to **1500 ms** in a per-runtime FIFO capped at the same limit (8
   waiters). `pool_busy` is not checked on arrival in this case: this runtime's
   own active writers can occupy the pool, so checked-out connections are not
   independent evidence of additional pressure. A slot is released when the write
@@ -542,11 +551,11 @@ database work as follows:
   the recheck is rejected with that pool reason, and the slot passes to the next
   waiter or is freed.
 - A caller beyond the FIFO cap is rejected immediately, and a waiter not granted
-  within 250 ms is rejected, both with `queue_limit`.
+  within 1500 ms is rejected, both with `queue_limit`.
 
 The response reason is bounded to `queue_limit`, `pool_waiting`, or `pool_busy`.
 The `usage_writer_admission` log reports `slot_wait_ms` (0 for immediate
-decisions) and `waited: true` on a rejection after waiting. The 250 ms bounds only
+decisions) and `waited: true` on a rejection after waiting. The 1500 ms bounds only
 the admission wait; the rest of the request, including the write and awaited
 post-commit work, is not bounded by it.
 
@@ -627,7 +636,7 @@ Production consumes three queues. Only the main EU queue uses batches above 1:
 
 | Environment | Main EU consumer | Main EU writer calls | Global hedge consumer | Tagged consumer | Combined writer calls |
 |---|---|---:|---|---|---:|
-| Production | `usage-ingest-processing-eu`, batch 6, parallelism 2, cap 225 | 450 | `usage-ingest-processing`, batch 1, cap 25 | `usage-ingest-enkrypt-eu`, batch 1, cap 50 | 525 |
+| Production | `usage-ingest-processing-eu`, batch 32, parallelism 2, cap 225 | 450 | `usage-ingest-processing`, batch 1, cap 25 | `usage-ingest-enkrypt-eu`, batch 1, cap 50 | 525 |
 
 These are configured ceilings on concurrent writer HTTP calls. They are not observed
 occupancy, throughput, database connections or database capacity.
@@ -638,13 +647,13 @@ consumer settings. Queue switches and consumer removal keep their own procedures
 [EU preparation and cutover](eu-queues.md) and [Removal](#removal).
 
 The main EU consumer processes up to two messages concurrently per invocation; the batch-1
-hedge and tagged consumers process one message per invocation. With batch 6 and cap 225, the
+hedge and tagged consumers process one message per invocation. With batch 32 and cap 225, the
 main EU consumer's writer-call ceiling is 450, and 525 combined with the hedge and tagged
 consumers. The two processing slots are fixed in source: batch size and invocation cap remain
 separate Wrangler deployment settings, and changing them requires a Worker redeploy.
 
 With timeout zero, actual batches may still contain one message. A full production
-batch shares two writer slots among six messages; later messages can wait inside the
+batch shares two writer slots among thirty-two messages; later messages can wait inside the
 invocation. Increasing batch size is a scheduling hypothesis; local tests do not establish
 batch fill or delivery-tail improvement. Compare measured batch sizes, handler entry times, full
 writer-call duration, accounting age, backlog/retries/DLQ and writer/DB pressure
@@ -1074,7 +1083,7 @@ attempts disable Wrangler's global auto-provisioning for EU selections. Producti
 direct Frankfurt writer. The preparation step also detaches the obsolete
 environment consumer before Wrangler attaches the selected source; it preserves both queue pairs.
 See [deployment-driven cutover and routing rollback](eu-queues.md).
-Production uses its EU pair with batch6/parallelism2/cap225 and the existing retry policy.
+Production uses its EU pair with batch32/parallelism2/cap225 and the existing retry policy.
 Historical global production revisions retain normal provisioning; see the helper capability notes in [EU setup](eu-queues.md).
 `USAGE_INGEST_QUEUE` binds the source and `USAGE_INGEST_DLQ` binds its matching DLQ;
 only the source has a consumer. Exhausted failures route to that DLQ.
@@ -1628,7 +1637,7 @@ merging can therefore schedule deployment of this behavior. This change does not
 itself perform a deployment or a production experiment. Existing
 `retry_delay_seconds`, `admission_reason` and `delivery_attempts` identify affected
 retries without adding all-request events. Keep publisher timeouts at 20/5/40/4,
-batch6/parallelism2/cap225 in production, admission wait250ms, writer pool, shared
+batch6/parallelism2/cap225 in production, admission wait1500ms, writer pool, shared
 limits, source retention and DLQ policy fixed.
 The LLM direct lane remains parked.
 

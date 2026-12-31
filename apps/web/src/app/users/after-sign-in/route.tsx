@@ -10,7 +10,6 @@ import { isBlockedAccount } from '@kilocode/web-shared/lib/user/account-status';
 import { isValidCallbackPath } from '@/lib/getSignInCallbackUrl';
 import { maybeInterceptWithSurvey } from '@/lib/survey-redirect';
 import PostHogClient from '@kilocode/web-shared/lib/posthog';
-import { getAffiliateAttribution } from '@/lib/affiliate-attribution';
 import { recordAffiliateAttributionAndQueueParentEvent } from '@/lib/impact/affiliate-events';
 import { logImpactReferralDebug } from '@/lib/impact/debug';
 import {
@@ -125,7 +124,7 @@ export async function GET(request: NextRequest) {
       const product = await resolveSignupProduct(validCallbackPath, hasSource);
       if (product && signupDestination) {
         PostHogClient().capture({
-          distinctId: user.google_user_email,
+          distinctId: user.id,
           event: 'signup_product_attributed',
           properties: {
             first_product_signup: product,
@@ -276,23 +275,13 @@ export async function GET(request: NextRequest) {
     const customerEmail = user.google_user_email;
     const persistAffiliateAttribution = async (): Promise<boolean> => {
       try {
-        const existingAttribution = await getAffiliateAttribution(userId, 'impact');
-
-        logImpactReferralDebug('After sign-in checked Impact affiliate attribution row', {
+        await recordAffiliateAttributionAndQueueParentEvent({
           userId,
-          existingAttributionPresent: Boolean(existingAttribution),
-          trackingIdLength: trackingId.length,
+          provider: 'impact',
+          trackingId,
+          customerEmail,
+          eventDate: new Date(),
         });
-
-        if (!existingAttribution) {
-          await recordAffiliateAttributionAndQueueParentEvent({
-            userId,
-            provider: 'impact',
-            trackingId,
-            customerEmail,
-            eventDate: new Date(),
-          });
-        }
         return true;
       } catch (error) {
         console.error('[after-sign-in] failed to persist affiliate attribution', {

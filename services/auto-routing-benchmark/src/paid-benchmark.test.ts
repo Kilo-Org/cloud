@@ -44,6 +44,7 @@ import {
   type PaidBenchmarkPlan,
 } from './paid-benchmark-plan';
 import { computeEngineIdentity, paidRunIdForRequest } from './run';
+import { parseTraceContext, runWithTraceContext } from './trace';
 
 const CATALOG = {
   data: [
@@ -1676,6 +1677,144 @@ describe('receipt reconciliation', () => {
       expect(seen).toHaveLength(0);
       expect(countRows('SELECT COUNT(*) AS count FROM paid_attempt_usage')).toBe(0);
     });
+  });
+
+  describe('receipt failure diagnosis', () => {
+    const USAGE_ID = 'aaaa1111-1111-4111-8111-111111111111';
+    const TRACEPARENT = '00-4bf92f3577b34da6a3ce929d0e0e4736-00f067aa0ba902b7-01';
+    const TRACESTATE = 'kilo=test';
+    const TRACE_ID = '4bf92f3577b34da6a3ce929d0e0e4736';
+
+    function seedOne(): void {
+      seedAdmitted({
+        id: 'w1',
+        usageId: USAGE_ID,
+        assignmentId: 'bbbb2222-2222-4222-8222-222222222222',
+        model: 'vendor/alpha',
+        projectId: benchmarkProjectId({ scope: 'user', slug: 'pool-one', routerId: ROUTER_ID }),
+        updatedAt: '2026-01-01T00:00:00.000Z',
+      });
+    }
+
+    const cases = [
+      {
+        name: 'logs and attributes a fetch rejection with trace correlation',
+        respond: async () => {
+          throw new Error('upstream exploded');
+        },
+        reason: 'fetch_failed',
+        expectedLog: { reason: 'fetch_failed', usageCount: 1, traceId: TRACE_ID },
+        expectedError: 'upstream exploded',
+      },
+      {
+        name: 'logs and attributes a non-OK HTTP response status',
+        respond: async () =>
+          new Response('sensitive upstream body', { status: 503, statusText: 'Unavailable' }),
+        reason: 'http_error',
+        expectedLog: { reason: 'http_error', usageCount: 1, status: 503, traceId: TRACE_ID },
+      },
+      {
+        name: 'logs and attributes an unparseable JSON response',
+        respond: async () => new Response('not-json', { status: 200 }),
+        reason: 'invalid_json',
+        expectedLog: { reason: 'invalid_json', usageCount: 1, traceId: TRACE_ID },
+      },
+      {
+        name: 'logs an aborted response body read as a failed fetch, not invalid JSON',
+        respond: async () =>
+          new Response(
+            new ReadableStream({
+              start(controller) {
+                controller.error(new DOMException('The operation was aborted.', 'AbortError'));
+              },
+            }),
+            { status: 200, headers: { 'content-type': 'application/json' } }
+          ),
+        reason: 'fetch_failed',
+        expectedLog: { reason: 'fetch_failed', usageCount: 1, traceId: TRACE_ID },
+        expectedError: 'aborted',
+      },
+      {
+        name: 'logs an interrupted response body read as a failed fetch, not invalid JSON',
+        respond: async () =>
+          new Response(
+            new ReadableStream({
+              start(controller) {
+                controller.error(new TypeError('terminated'));
+              },
+            }),
+            { status: 200, headers: { 'content-type': 'application/json' } }
+          ),
+        reason: 'fetch_failed',
+        expectedLog: { reason: 'fetch_failed', usageCount: 1, traceId: TRACE_ID },
+        expectedError: 'terminated',
+      },
+      {
+        name: 'logs and attributes a schema-invalid response',
+        respond: async () => json({ receipts: 'not-an-array' }),
+        reason: 'invalid_response',
+        expectedLog: { reason: 'invalid_response', usageCount: 1, traceId: TRACE_ID },
+      },
+    ] as const;
+
+    for (const testCase of cases) {
+      it(testCase.name, async () => {
+        seedOne();
+        const logs: Record<string, unknown>[] = [];
+        const warn = vi.spyOn(console, 'warn').mockImplementation(message => {
+          logs.push(JSON.parse(String(message)) as Record<string, unknown>);
+        });
+        const seen: Headers[] = [];
+        const fetchImpl: typeof fetch = async (input, init) => {
+          const request = new Request(input, init);
+          seen.push(request.headers);
+          return testCase.respond();
+        };
+        try {
+          const context = parseTraceContext(
+            new Headers({ traceparent: TRACEPARENT, tracestate: TRACESTATE })
+          );
+          const summary = await runWithTraceContext(context, () =>
+            reconcilePaidUsageReceipts(paidBindings(db), { fetchImpl })
+          );
+          // A failed read still books nothing and leaves the summary unchanged, but advances
+          // the inspected row so an outage cannot pin the scan to one window.
+          expect(summary).toEqual({ recorded: 0, pending: 0, mismatched: 0 });
+          expect(countRows('SELECT COUNT(*) AS count FROM paid_attempt_usage')).toBe(0);
+          const row = sqlite
+            .prepare('SELECT state, updated_at FROM paid_model_requests WHERE id = ?')
+            .get('w1') as { state: string; updated_at: string };
+          expect(row.state).toBe('admitted');
+          expect(row.updated_at).not.toBe('2026-01-01T00:00:00.000Z');
+
+          expect(seen).toHaveLength(1);
+          const headers = seen[0];
+          expect(headers?.get('traceparent')).toBe(TRACEPARENT);
+          expect(headers?.get('tracestate')).toBe(TRACESTATE);
+          expect(headers?.get('content-type')).toBe('application/json');
+          expect(headers?.get('x-internal-api-key')).toBe('secret');
+          expect(headers?.has('authorization')).toBe(false);
+
+          expect(logs).toHaveLength(1);
+          const log = logs[0];
+          expect(log).toMatchObject({
+            event: 'benchmark_paid_usage_receipts_read_failed',
+            ...testCase.expectedLog,
+          });
+          if ('expectedError' in testCase) {
+            expect(String(log?.error)).toContain(testCase.expectedError);
+          }
+          // Logs carry attribution only: never usage ids, credentials, or raw response bodies.
+          const serialized = JSON.stringify(logs);
+          expect(serialized).not.toContain(USAGE_ID);
+          expect(serialized).not.toContain('secret');
+          expect(serialized).not.toContain('sensitive upstream body');
+          expect(serialized).not.toContain('not-json');
+        } finally {
+          warn.mockRestore();
+        }
+      });
+    }
   });
 });
 

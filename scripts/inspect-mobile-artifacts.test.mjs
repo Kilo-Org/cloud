@@ -17,6 +17,17 @@ import {
 } from './inspect-mobile-artifacts.mjs';
 
 const SENTINEL_ENTRY = 'base/res/raw/zz_unused_shrink_sentinel';
+// Independent of both the inspector and permission-prompt-copy.json so a
+// dropped required usage description fails this test instead of shrinking with it.
+const REQUIRED_USAGE_DESCRIPTIONS = [
+  'NSCameraUsageDescription',
+  'NSPhotoLibraryUsageDescription',
+  'NSLocalNetworkUsageDescription',
+  'NSMicrophoneUsageDescription',
+  'NSSpeechRecognitionUsageDescription',
+  'NSFaceIDUsageDescription',
+  'NSUserTrackingUsageDescription',
+];
 // Every needle plus the debug-id marker, joined into one ASCII fixture.
 const BUNDLE_CONTENT = [...INSPECT_JS_NEEDLES, 'debugId'].join(' ');
 
@@ -120,7 +131,7 @@ test('assertFileSha256 accepts matching bytes and rejects a different digest', (
   }
 });
 
-function runInspectionWithDownload(downloadScript) {
+function runInspectionWithDownload(downloadScript, omittedUsageKey) {
   const work = mkdtempSync(join(tmpdir(), 'kilo-inspection-test-'));
   const artifactPath = join(work, 'fixture.zip');
   const buildJsonPath = join(work, 'build.json');
@@ -128,13 +139,14 @@ function runInspectionWithDownload(downloadScript) {
   try {
     const plist = {
       CFBundleIdentifier: 'com.kilocode.kiloapp',
-      NSMicrophoneUsageDescription: 'Microphone',
-      NSSpeechRecognitionUsageDescription: 'Speech',
-      NSLocationWhenInUseUsageDescription: 'Location',
-      NSUserTrackingUsageDescription: 'Tracking',
       NSAdvertisingAttributionReportEndpoint: 'https://appsflyer-skadnetwork.com/',
       AttributionCopyEndpoint: 'https://appsflyer-skadnetwork.com/',
     };
+    for (const key of REQUIRED_USAGE_DESCRIPTIONS) {
+      if (key !== omittedUsageKey) {
+        plist[key] = 'Prompt';
+      }
+    }
     writeZip(artifactPath, [
       [
         'Payload/Fixture.app/Info.plist',
@@ -190,6 +202,15 @@ writeFileSync(process.argv.at(-1), 'fixture download');`
   assert.equal(result.status, 1, result.stderr);
   assert.match(result.stderr, /cannot verify bundletool: SHA-256 must be/);
   assert.equal(result.javaCalled, false);
+  assert.doesNotMatch(result.stderr, /Info\.plist must contain/);
+});
+
+test('inspection rejects a missing iOS permission usage description for every key', () => {
+  for (const omittedKey of REQUIRED_USAGE_DESCRIPTIONS) {
+    const result = runInspectionWithDownload('process.exit(0);', omittedKey);
+    assert.equal(result.status, 1, `${omittedKey}: ${result.stderr}`);
+    assert.match(result.stderr, new RegExp(`Info\\.plist must contain a non-empty ${omittedKey}`));
+  }
 });
 
 test('inspection reports unavailable tooling', () => {

@@ -1,9 +1,14 @@
 import {
+  GITHUB_API_VERSION,
   GITHUB_APP_JWT_BACKDATE_SECONDS as BACKDATE_SECONDS,
+  GITHUB_APP_TOKEN_MAX_REPOSITORIES,
+  GITHUB_APP_TOKEN_MINT_BODY_MAX_BYTES,
+  GITHUB_BARE_REPOSITORY_NAME_REGEX,
   GITHUB_RELAY_ERROR_HEADER,
   GITHUB_RELAY_UPSTREAM_HEADER,
   GITHUB_RELAY_UPSTREAM_VALUE,
   GithubAppPermissionMapSchema,
+  GithubInstallationReplySchema,
   STS_GITHUB_APP_RELAY,
   STS_GITHUB_APP_RELAY_INSTALLATIONS,
   extractUnverifiedGithubAccessToken,
@@ -12,6 +17,7 @@ import {
   validateGithubAccessTokenReply,
   type AccessTokenValidationDetail,
   type GithubAppPermissionLevel,
+  type GithubRelayedInstallationReply,
   type StsGithubAppRelayInstallationName,
 } from '@kilocode/sts-contracts';
 
@@ -29,7 +35,6 @@ function stsAccessTokensPath(name: StsGithubAppRelayInstallationName): string {
   return `${STS_GITHUB_APP_RELAY.prefix}/app/installations/${STS_GITHUB_APP_RELAY_INSTALLATIONS[name].installationId}/access_tokens`;
 }
 
-const GITHUB_API_VERSION = '2022-11-28';
 const CLOCK_SKEW_SECONDS = 5;
 const MAX_AUTHORIZATION_LENGTH = 4096;
 const MAX_INSTALLATION_REPLY_BYTES = 32 * 1024;
@@ -40,9 +45,7 @@ const MAX_ERROR_MESSAGE_LENGTH = 512;
 /** Independent bound for compensating revocation so caller aborts and POST deadlines cannot cancel it. */
 const REVOKE_TIMEOUT_MS = 10_000;
 
-export const MAX_STS_MINT_BODY_BYTES = 4 * 1024;
-
-const BARE_REPO_NAME = /^[A-Za-z0-9._-]{1,100}$/;
+export const MAX_STS_MINT_BODY_BYTES = GITHUB_APP_TOKEN_MINT_BODY_MAX_BYTES;
 const GITHUB_INSTALLATION_AUTH = /^(?:Bearer|token) +[A-Za-z0-9._~+/-]+=*$/i;
 const RETRY_AFTER_SECONDS = /^[0-9]{1,6}$/;
 const PASSTHROUGH_ERROR_STATUSES = new Set([401, 403, 404, 422, 429]);
@@ -228,7 +231,11 @@ export function parseStsAccessTokensBody(bytes: Uint8Array): ParsedAccessTokensR
     return { ok: false };
   }
   const rawRepos: unknown = Reflect.get(raw, 'repositories');
-  if (!Array.isArray(rawRepos) || rawRepos.length === 0 || rawRepos.length > 32) {
+  if (
+    !Array.isArray(rawRepos) ||
+    rawRepos.length === 0 ||
+    rawRepos.length > GITHUB_APP_TOKEN_MAX_REPOSITORIES
+  ) {
     return { ok: false };
   }
   const repositories: string[] = [];
@@ -236,7 +243,7 @@ export function parseStsAccessTokensBody(bytes: Uint8Array): ParsedAccessTokensR
   for (const entry of rawRepos) {
     if (
       typeof entry !== 'string' ||
-      !BARE_REPO_NAME.test(entry) ||
+      !GITHUB_BARE_REPOSITORY_NAME_REGEX.test(entry) ||
       entry === '.' ||
       entry === '..'
     ) {
@@ -324,28 +331,18 @@ async function readBoundedJson(
   }
 }
 
-type ValidatedInstallationReply = {
-  id: number;
-  app_slug: string;
-  account: { login: string };
-};
-
 function validateInstallationReply(
   value: unknown,
   expected: StsGithubAppRelayInstallationName
-): ValidatedInstallationReply | null {
+): GithubRelayedInstallationReply | null {
   const pinned = STS_GITHUB_APP_RELAY_INSTALLATIONS[expected];
-  if (typeof value !== 'object' || value === null) return null;
-  const id: unknown = Reflect.get(value, 'id');
-  const appSlug: unknown = Reflect.get(value, 'app_slug');
-  const account: unknown = Reflect.get(value, 'account');
+  const parsed = GithubInstallationReplySchema.safeParse(value);
+  if (!parsed.success) return null;
   if (
-    id !== pinned.installationId ||
-    Reflect.get(value, 'app_id') !== pinned.appId ||
-    appSlug !== pinned.appSlug ||
-    typeof account !== 'object' ||
-    account === null ||
-    Reflect.get(account, 'login') !== pinned.owner
+    parsed.data.id !== pinned.installationId ||
+    parsed.data.app_id !== pinned.appId ||
+    parsed.data.app_slug !== pinned.appSlug ||
+    parsed.data.account.login !== pinned.owner
   ) {
     return null;
   }

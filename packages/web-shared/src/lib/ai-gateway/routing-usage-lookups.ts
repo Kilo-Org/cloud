@@ -15,9 +15,11 @@ export function routingLookupFields(metadata: RoutingUsageMetadata) {
 }
 
 /**
- * One deduplicated upsert per dictionary, including when picked and fresh keys match.
- * Warm hits avoid updates. C collation gives every request the same lock order for misses.
- * Each dictionary depends on every earlier dictionary, even when an intermediate pair is empty.
+ * One deduplicated insert per dictionary, including when picked and fresh keys match.
+ * Existing keys are read without writing and a concurrent insert never updates a row;
+ * callers resolve missing keys before the statement. C collation gives every request the
+ * same lock order for misses. Each dictionary depends on every earlier dictionary, even
+ * when an intermediate pair is empty.
  */
 export function routingLookupCTEs(
   name: SQL,
@@ -58,7 +60,7 @@ export function routingLookupCTEs(
       SELECT value FROM ${name}_values v
       WHERE NOT EXISTS (SELECT 1 FROM ${name}_existing e WHERE e.value = v.value)
       ORDER BY value COLLATE "C"
-      ON CONFLICT (${name}) DO UPDATE SET ${name} = EXCLUDED.${name}
+      ON CONFLICT (${name}) DO NOTHING
       RETURNING ${name}_id AS id, ${name} AS value
     ),
     ${name}_cte AS (

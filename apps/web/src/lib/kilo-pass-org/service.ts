@@ -16,8 +16,10 @@ import {
 } from '@kilocode/db/schema';
 import { ORGANIZATION_BILLING_ROLES } from '@kilocode/app-shared/organizations';
 import {
+  KILO_PASS_CADENCES,
   KiloPassOrgBonusState,
   type KiloPassOrgSummaryState,
+  type KiloPassOrgTerms,
   getKiloPassTierDisplayName,
 } from '@kilocode/app-shared/commerce';
 import {
@@ -55,6 +57,7 @@ import type {
   KiloPassCadenceValue,
   KiloPassTierValue,
 } from '@kilocode/web-shared/lib/kilo-pass/enums';
+import type { OrganizationKiloPassServiceOutputs } from '@/routers/organizations/organization-kilo-pass-router';
 
 export type OrganizationKiloPassState = KiloPassOrgSummaryState;
 export type OrganizationKiloPassCommercialState = KiloPassOrgAgreementState;
@@ -62,85 +65,20 @@ export type OrganizationKiloPassProcessingCondition = KiloPassOrgProcessingCondi
 type Tier = KiloPassTierValue;
 type Cadence = KiloPassCadenceValue;
 type Allocation = { organizationId: string; passCapacity: number };
-type DisplayTerms = {
-  tier: Tier;
-  tierName: string;
-  pricePerPassUsd: number;
-  baseCreditsPerPassUsd: number;
-  bonusCreditsPerPassUsd: number;
-  unlockSpendPerPassUsd: number;
-  bonusMode: 'after_base' | 'upfront';
-};
 
 export type OrganizationKiloPassService = {
-  getSummary(input: { organizationId: string }): Promise<{
-    state: OrganizationKiloPassState;
-    commercialState: OrganizationKiloPassCommercialState | null;
-    processingCondition: OrganizationKiloPassProcessingCondition | null;
-    agreement: {
-      tier: Tier;
-      cadence: Cadence;
-      paidSeatCount: number;
-      planVersion: number;
-      paidThrough: string | null;
-      terms: DisplayTerms;
-    } | null;
-  }>;
-  getSetup(input: { organizationId: string }): Promise<{
-    paidSeatCount: number;
-    cadence: Cadence;
-    renewalAt: string;
-    planVersion: number;
-    children: { id: string; name: string }[];
-    terms: DisplayTerms[];
-  }>;
-  getDetail(input: { organizationId: string }): Promise<{
-    state: OrganizationKiloPassState;
-    commercialState: OrganizationKiloPassCommercialState;
-    processingCondition: OrganizationKiloPassProcessingCondition;
-    tier: Tier;
-    cadence: Cadence;
-    terms: DisplayTerms;
-    paidSeatCount: number;
-    nextPaidSeatCount: number;
-    planVersion: number;
-    paidThrough: string | null;
-    currentWindow: { startsAt: string; endsAt: string } | null;
-    nextWindowStartsAt: string | null;
-    latestRun: {
-      id: string;
-      state: 'pending' | 'running' | 'succeeded' | 'blocked' | 'failed';
-      window: { startsAt: string; endsAt: string };
-      failureCode: string | null;
-      attemptCount: number;
-    } | null;
-    currentAllocations: {
-      organizationId: string;
-      organizationName: string;
-      passCount: number;
-      kind: 'parent' | 'child';
-      hasProratedCredits: boolean;
-      baseCreditsMicrodollars: number;
-      qualifyingSpendMicrodollars: number;
-      unlockTargetMicrodollars: number;
-      bonusCreditsMicrodollars: number;
-      bonusState: KiloPassOrgBonusState;
-    }[];
-    nextAllocations: {
-      organizationId: string;
-      organizationName: string;
-      passCount: number;
-      kind: 'parent' | 'child';
-    }[];
-  }>;
-  getUsage(input: { organizationId: string }): Promise<{
-    tier: Tier;
-    terms: DisplayTerms;
-    currentWindow: { startsAt: string; endsAt: string };
-    currentAllocations: Awaited<
-      ReturnType<OrganizationKiloPassService['getDetail']>
-    >['currentAllocations'];
-  } | null>;
+  getSummary(input: {
+    organizationId: string;
+  }): Promise<OrganizationKiloPassServiceOutputs['getSummary']>;
+  getSetup(input: {
+    organizationId: string;
+  }): Promise<OrganizationKiloPassServiceOutputs['getSetup']>;
+  getDetail(input: {
+    organizationId: string;
+  }): Promise<OrganizationKiloPassServiceOutputs['getDetail']>;
+  getUsage(input: {
+    organizationId: string;
+  }): Promise<OrganizationKiloPassServiceOutputs['getUsage']>;
   createCheckout(
     input: {
       organizationId: string;
@@ -149,33 +87,29 @@ export type OrganizationKiloPassService = {
       allocations: { childOrganizationId: string; passCount: number }[];
     },
     createProviderCheckout: OrganizationKiloPassProviderOperations['createCheckout']
-  ): Promise<
-    { kind: 'payment_action'; clientSecret: string } | { kind: 'completed' } | { kind: 'pending' }
-  >;
+  ): Promise<OrganizationKiloPassServiceOutputs['createCheckout']>;
   updateAllocation(input: {
     organizationId: string;
     actorUserId: string;
     expectedPlanVersion: number;
     allocations: { childOrganizationId: string; passCount: number }[];
-  }): Promise<{ planVersion: number; nextWindowStartsAt: string }>;
+  }): Promise<OrganizationKiloPassServiceOutputs['updateAllocation']>;
   cancel(
     input: {
       organizationId: string;
       actorUserId: string;
     },
     scheduleProviderCancellation: OrganizationKiloPassProviderOperations['scheduleCancellation']
-  ): Promise<{
-    state: 'cancel_at_period_end';
-    effectiveAt: string;
-  }>;
+  ): Promise<OrganizationKiloPassServiceOutputs['cancel']>;
   resume(
     input: { organizationId: string; actorUserId: string },
     resumeProviderCancellation: OrganizationKiloPassProviderOperations['resumeCancellation']
-  ): Promise<{ state: 'active' }>;
-  retryRun(input: { organizationId: string; actorUserId: string; runId: string }): Promise<{
+  ): Promise<OrganizationKiloPassServiceOutputs['resume']>;
+  retryRun(input: {
+    organizationId: string;
+    actorUserId: string;
     runId: string;
-    window: { startsAt: string; endsAt: string };
-  }>;
+  }): Promise<OrganizationKiloPassServiceOutputs['retryRun']>;
 };
 
 /** Stripe-facing operations are supplied by the application boundary. */
@@ -221,14 +155,14 @@ const dbTier: Record<Tier, KiloPassTier> = {
   [KiloPassTier.Tier199]: KiloPassTier.Tier199,
 };
 const dbCadence: Record<Cadence, KiloPassCadence> = {
-  monthly: KiloPassCadence.Monthly,
-  yearly: KiloPassCadence.Yearly,
+  [KiloPassCadence.Monthly]: KiloPassCadence.Monthly,
+  [KiloPassCadence.Yearly]: KiloPassCadence.Yearly,
 };
 
 /** Standard terms are immutable and deliberately do not derive from personal Pass rules. */
 export const standardOrgPassTerms = (Object.entries(termPrice) as [Tier, number][]).flatMap(
   ([tier, price]) =>
-    (['monthly', 'yearly'] as const).map(cadence => ({
+    KILO_PASS_CADENCES.map(cadence => ({
       versionKey: `standard-${tier}-${cadence}-v1`,
       tier,
       cadence,
@@ -246,7 +180,7 @@ function displayTerms(term: {
   bonus_credit_microdollars_per_pass: number;
   unlock_spend_microdollars_per_pass: number;
   bonus_mode: string;
-}): DisplayTerms {
+}): KiloPassOrgTerms {
   const tier = term.tier as Tier;
   return {
     tier,
@@ -255,11 +189,14 @@ function displayTerms(term: {
     baseCreditsPerPassUsd: term.base_credit_microdollars_per_pass / 1_000_000,
     bonusCreditsPerPassUsd: term.bonus_credit_microdollars_per_pass / 1_000_000,
     unlockSpendPerPassUsd: term.unlock_spend_microdollars_per_pass / 1_000_000,
-    bonusMode: term.bonus_mode === KiloPassOrgBonusMode.Upfront ? 'upfront' : 'after_base',
+    bonusMode:
+      term.bonus_mode === KiloPassOrgBonusMode.Upfront
+        ? KiloPassOrgBonusMode.Upfront
+        : KiloPassOrgBonusMode.AfterBase,
   };
 }
 
-function standardDisplayTerms(cadence: Cadence): DisplayTerms[] {
+function standardDisplayTerms(cadence: Cadence): KiloPassOrgTerms[] {
   return standardOrgPassTerms
     .filter(term => term.cadence === cadence)
     .map(term => ({
@@ -269,7 +206,7 @@ function standardDisplayTerms(cadence: Cadence): DisplayTerms[] {
       baseCreditsPerPassUsd: term.baseCreditMicrodollarsPerPass / 1_000_000,
       bonusCreditsPerPassUsd: term.bonusCreditMicrodollarsPerPass / 1_000_000,
       unlockSpendPerPassUsd: term.unlockSpendMicrodollarsPerPass / 1_000_000,
-      bonusMode: 'after_base',
+      bonusMode: KiloPassOrgBonusMode.AfterBase,
     }));
 }
 
@@ -1638,7 +1575,10 @@ export const organizationKiloPassService: OrganizationKiloPassService = {
           processingCondition: processingCondition(row.agreement),
           agreement: {
             tier: row.term.tier as Tier,
-            cadence: row.agreement.cadence === KiloPassCadence.Yearly ? 'yearly' : 'monthly',
+            cadence:
+              row.agreement.cadence === KiloPassCadence.Yearly
+                ? KiloPassCadence.Yearly
+                : KiloPassCadence.Monthly,
             paidSeatCount:
               processingCondition(row.agreement) === KiloPassOrgProcessingCondition.Ready
                 ? Math.max(row.agreement.purchased_pass_capacity, issuedCapacity)
@@ -1674,7 +1614,8 @@ export const organizationKiloPassService: OrganizationKiloPassService = {
           isNull(organizations.deleted_at)
         )
       );
-    const cadence = billing.cadence === 'yearly' ? 'yearly' : 'monthly';
+    const cadence =
+      billing.cadence === KiloPassCadence.Yearly ? KiloPassCadence.Yearly : KiloPassCadence.Monthly;
     return {
       paidSeatCount: billing.paidSeatCount,
       cadence,
@@ -1769,7 +1710,10 @@ export const organizationKiloPassService: OrganizationKiloPassService = {
       commercialState: commercialState(row.agreement),
       processingCondition: processingCondition(row.agreement),
       tier: row.term.tier as Tier,
-      cadence: row.agreement.cadence === KiloPassCadence.Yearly ? 'yearly' : 'monthly',
+      cadence:
+        row.agreement.cadence === KiloPassCadence.Yearly
+          ? KiloPassCadence.Yearly
+          : KiloPassCadence.Monthly,
       terms: displayTerms(row.term),
       paidSeatCount,
       nextPaidSeatCount,

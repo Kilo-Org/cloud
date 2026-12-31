@@ -18,6 +18,12 @@ function BlockReason({ block }: { block: ClassifierBlock }) {
       return 'No classifier is available in your inference region.';
     case 'openrouter_disabled':
       return 'The classifier needs OpenRouter, which is off in Advanced policies.';
+    case 'classifier_unavailable':
+      return (
+        <>
+          The classifier, <code className="break-words">{block.model}</code>, is unavailable.
+        </>
+      );
     case 'model_access':
       return (
         <>

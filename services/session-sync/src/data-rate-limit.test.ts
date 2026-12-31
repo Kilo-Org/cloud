@@ -210,3 +210,96 @@ it('fails closed when the limiter rejects or throws synchronously', async () => 
     expect(healthy).toHaveBeenCalledTimes(1);
   }
 });
+
+it('logs one bounded failure event on every data-plane limiter fault without leaking identifiers', async () => {
+  vi.restoreAllMocks();
+  const warn = vi.spyOn(console, 'warn').mockImplementation(() => undefined);
+  vi.useFakeTimers();
+  vi.setSystemTime(120_000);
+
+  const secret = 'secret-user-key';
+  const overloaded = { ok: false, error: { code: 'service_overloaded' } };
+
+  expect(
+    await new DataRateLimit(50).admit(
+      {
+        limit: () => {
+          throw new Error('provider down');
+        },
+      },
+      secret
+    )
+  ).toMatchObject(overloaded);
+  expect(
+    await new DataRateLimit(50).admit(
+      { limit: async () => Promise.reject(new Error(secret)) },
+      secret
+    )
+  ).toMatchObject(overloaded);
+
+  const invalidOutcomes: RateLimit[] = [
+    { limit: async () => undefined } as unknown as RateLimit,
+    { limit: async () => ({ success: 'true' }) } as unknown as RateLimit,
+    {
+      limit: async () => ({
+        get success(): boolean {
+          throw new Error(secret);
+        },
+      }),
+    } as unknown as RateLimit,
+  ];
+  for (const limiter of invalidOutcomes) {
+    expect(await new DataRateLimit(50).admit(limiter, secret)).toMatchObject(overloaded);
+  }
+
+  const hung = new DataRateLimit(50);
+  const pending = hung.admit({ limit: () => new Promise<never>(() => {}) }, secret);
+  await vi.advanceTimersByTimeAsync(50);
+  expect(await pending).toMatchObject(overloaded);
+
+  const { promise: first, resolve: resolveFirst } = Promise.withResolvers<{ success: boolean }>();
+  vi.setSystemTime(59_500);
+  let calls = 0;
+  const boundary = new DataRateLimit(1_000);
+  const boundaryAdmission = boundary.admit(
+    {
+      limit: () => (++calls === 1 ? first : new Promise<never>(() => {})),
+    },
+    secret
+  );
+  vi.setSystemTime(61_000);
+  resolveFirst({ success: true });
+  await Promise.resolve();
+  await Promise.resolve();
+  expect(await boundaryAdmission).toMatchObject(overloaded);
+
+  vi.setSystemTime(120_000);
+  const coalesced = new DataRateLimit(50);
+  const shared = { limit: () => new Promise<never>(() => {}) };
+  const admissions = Promise.all(Array.from({ length: 4 }, () => coalesced.admit(shared, secret)));
+  await vi.advanceTimersByTimeAsync(50);
+  expect((await admissions).every(result => !result.ok)).toBe(true);
+
+  const { promise: late, resolve: resolveLate } = Promise.withResolvers<{ success: boolean }>();
+  const lateSession = new DataRateLimit(50);
+  const lateAdmission = lateSession.admit({ limit: () => late }, secret);
+  await vi.advanceTimersByTimeAsync(50);
+  expect(await lateAdmission).toMatchObject(overloaded);
+  resolveLate({ success: true });
+  await Promise.resolve();
+  await Promise.resolve();
+
+  expect(warn.mock.calls).toEqual([
+    [{ event: 'session_sync_rate_limiter_failure', kind: 'error' }],
+    [{ event: 'session_sync_rate_limiter_failure', kind: 'error' }],
+    [{ event: 'session_sync_rate_limiter_failure', kind: 'malformed_outcome' }],
+    [{ event: 'session_sync_rate_limiter_failure', kind: 'invalid_success' }],
+    [{ event: 'session_sync_rate_limiter_failure', kind: 'outcome_read_error' }],
+    [{ event: 'session_sync_rate_limiter_failure', kind: 'timeout' }],
+    [{ event: 'session_sync_rate_limiter_failure', kind: 'timeout' }],
+    [{ event: 'session_sync_rate_limiter_failure', kind: 'timeout' }],
+    [{ event: 'session_sync_rate_limiter_failure', kind: 'timeout' }],
+  ]);
+  expect(JSON.stringify(warn.mock.calls)).not.toContain(secret);
+  expect(JSON.stringify(warn.mock.calls)).not.toContain('provider down');
+});

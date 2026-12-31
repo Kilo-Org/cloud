@@ -1,5 +1,6 @@
 'use client';
 
+import type { ComponentPropsWithoutRef } from 'react';
 import { cn } from '@/lib/utils';
 
 export function Slider({
@@ -10,6 +11,7 @@ export function Slider({
   onValueCommit,
   step = 1,
   className,
+  ...inputProps
 }: {
   min: number;
   max: number;
@@ -23,7 +25,19 @@ export function Slider({
   onValueCommit?: (value: number[]) => void;
   step?: number;
   className?: string;
-}) {
+} & Omit<
+  ComponentPropsWithoutRef<'input'>,
+  | 'min'
+  | 'max'
+  | 'step'
+  | 'value'
+  | 'type'
+  | 'className'
+  | 'onChange'
+  | 'onMouseUp'
+  | 'onTouchEnd'
+  | 'onKeyUp'
+>) {
   const commit = (raw: string) => {
     if (onValueCommit) onValueCommit([+raw]);
   };
@@ -41,6 +55,7 @@ export function Slider({
     key === 'PageDown';
   return (
     <input
+      {...inputProps}
       type="range"
       min={min}
       max={max}

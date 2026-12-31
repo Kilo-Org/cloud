@@ -1,6 +1,10 @@
 import { describe, expect, it } from 'vitest';
 
-import { applyCodeReviewConfigPatch, type CodeReviewStoredConfig } from './config';
+import {
+  applyCodeReviewConfigPatch,
+  createCodeReviewConfigDefaults,
+  type CodeReviewStoredConfig,
+} from './config';
 
 // Stored config snapshot covering every field the helper knows about, so each
 // test can assert "this field is preserved" cleanly.
@@ -44,6 +48,42 @@ const stored: CodeReviewStoredConfig = {
   },
   councilEnabledRepositoryIds: [101, 202],
 };
+
+describe('createCodeReviewConfigDefaults', () => {
+  it('returns the canonical camelCase default values', () => {
+    expect(createCodeReviewConfigDefaults('test/default-model')).toEqual({
+      reviewStyle: 'balanced',
+      focusAreas: [],
+      customInstructions: null,
+      modelSlug: 'test/default-model',
+      thinkingEffort: null,
+      gateThreshold: 'off',
+      selectedRepositoryIds: [],
+      repositoryModelOverrides: [],
+      excludedBaseBranches: [],
+      repositoryExcludedBaseBranches: [],
+      disableReviewMd: true,
+      reviewGuidelineSourceRepositories: [],
+      skipBotPullRequests: true,
+      autoResolveFixedThreads: false,
+      sandboxAllocation: null,
+    });
+  });
+
+  it('returns fresh array instances on every call', () => {
+    const first = createCodeReviewConfigDefaults('test/default-model');
+    const second = createCodeReviewConfigDefaults('test/default-model');
+    expect(first).not.toBe(second);
+    expect(first.focusAreas).not.toBe(second.focusAreas);
+    expect(first.selectedRepositoryIds).not.toBe(second.selectedRepositoryIds);
+    expect(first.repositoryModelOverrides).not.toBe(second.repositoryModelOverrides);
+    expect(first.excludedBaseBranches).not.toBe(second.excludedBaseBranches);
+    expect(first.repositoryExcludedBaseBranches).not.toBe(second.repositoryExcludedBaseBranches);
+    expect(first.reviewGuidelineSourceRepositories).not.toBe(
+      second.reviewGuidelineSourceRepositories
+    );
+  });
+});
 
 describe('applyCodeReviewConfigPatch', () => {
   it('preserves omitted guideline sources and accepts replacing or clearing the allowlist', () => {

@@ -370,7 +370,9 @@
       "linkAnother": "වෙනත් සපයන්නෙකු සම්බන්ධ කරන්න",
       "linkAnotherSubtitle": "kilo.ai හි සම්බන්ධිත ගිණුම් පිටුව විවෘත කරයි",
       "emptyTitle": "පුරනය වීමේ ක්‍රම නැත",
-      "emptyDescription": "සපයන්නෙකු සමඟ පුරනය වීමට එය සම්බන්ධ කරන්න."
+      "emptyDescription": "සපයන්නෙකු සමඟ පුරනය වීමට එය සම්බන්ධ කරන්න.",
+      "manageConnectedApps": "සම්බන්ධිත යෙදුම් කළමනාකරණය කරන්න",
+      "manageConnectedAppsSubtitle": "ඔබේ ගිණුමට සම්බන්ධ තෙවන පාර්ශව යෙදුම් සමාලෝචනය කරන්න"
     },
     "providerKeys": {
       "title": "සපයන්නාගේ යතුරු",
@@ -451,7 +453,23 @@
         "loadFailed": "මෙම සැකසුම පූරණය කළ නොහැකි විය.",
         "personalDescriptionEnabled": "ඔබේ BYOK යතුරු, ChatGPT සම්බන්ධතාව හෝ Claude සබැඳිය විසින් සැපයිය නොහැකි ඉල්ලීම් (අනුපාත සීමා වී ඇති, කෝටා අවසන් වූ, හෝ අසාර්ථක වන) Kilo හිම සැපයුම්කරුවන් හරහා දිගටම ක්‍රියාත්මක වී ඔබේ Kilo ක්‍රෙඩිට් වලට අය කෙරේ.",
         "personalDescriptionDisabled": "ඔබේ BYOK යතුරු, ChatGPT සම්බන්ධතාව හෝ Claude සබැඳිය විසින් සැපයිය නොහැකි ඉල්ලීම් (අනුපාත සීමා වී ඇති, කෝටා අවසන් වූ, හෝ අසාර්ථක වන) ඒ වෙනුවට දෝෂයක් සමඟ අසාර්ථක වේ. ඒවා සඳහා ඔබේ Kilo ක්‍රෙඩිට් කිසිදා භාවිත නොවේ."
-      }
+      },
+      "catalogMode": {
+        "title": "Kilo කැටලොග් මොඩල් ID භාවිත කරන්න",
+        "enableTitle": "{{provider}} යතුර සඳහා Kilo කැටලොග් මොඩල් ID භාවිත කරන්නද?",
+        "enableMessage": "මෙම යතුර moonshotai/kimi-k2.6 වැනි Kilo කැටලොග් මොඩල් සඳහා සේවා සපයන අතර, {{prefix}} සමඟ ආරම්භ වන මොඩල් ID මෙය සමඟ තවදුරටත් ක්‍රියා නොකරයි. කැටලොග් ID නොමැති මොඩල් තවදුරටත් මෙම යතුර හරහා ලබා ගත නොහැක.",
+        "enableConfirm": "කැටලොග් මොඩල් ID භාවිත කරන්න",
+        "disableTitle": "{{provider}} යතුර සඳහා සපයන්නාගේ මොඩල් ID භාවිත කරන්නද?",
+        "disableMessage": "මෙම යතුර Kilo කැටලොග් මොඩල් සඳහා සේවා සැපයීම නවත්වා, ඒ වෙනුවට {{prefix}} සමඟ ආරම්භ වන මොඩල් ID සඳහා සේවා සපයයි.",
+        "disableOrgMessage": "මෙම යතුර Kilo කැටලොග් මොඩල් සඳහා සේවා සැපයීම නවත්වා, ඒ වෙනුවට {{prefix}} සමඟ ආරම්භ වන මොඩල් ID සඳහා සේවා සපයයි. සංවිධානයේ මොඩල් සහ සපයන්නාගේ සීමාවන් තවදුරටත් මෙම යතුර හරහා කරන ඉල්ලීම්වලට අදාළ නොවේ.",
+        "disableConfirm": "සපයන්නාගේ මොඩල් ID භාවිත කරන්න",
+        "enabled": "යතුර දැන් Kilo කැටලොග් මොඩල් ID සඳහා සේවා සපයයි",
+        "disabled": "යතුර දැන් සපයන්නාගේ මොඩල් ID සඳහා සේවා සපයයි"
+      },
+      "priority": "ප්‍රමුඛතාව {{position}}",
+      "moveUp": "{{provider}} ඉහළට ගෙනයන්න",
+      "moveDown": "{{provider}} පහළට ගෙනයන්න",
+      "reordered": "{{provider}} {{total}} න් {{position}} වන ප්‍රමුඛතාවට ගෙන ගියා."
     },
     "dataExport": {
       "title": "ඔබේ දත්ත",
@@ -1367,7 +1385,10 @@
       "cancelReasonBitbucketReviewerDisabled": "Bitbucket සඳහා Code Reviewer අක්‍රීය කරන ලදී, එබැවින් මෙම සමාලෝචනය අවලංගු කරන ලදී. එය නැවත සක්‍රීය කර, ඉන්පසු සමාලෝචනය නැවත ධාවනය කරන්න.",
       "cancelReasonBitbucketPullRequestChanged": "Bitbucket pull request එක වෙනස් වූ බැවින් මෙම සමාලෝචනය ප්‍රතිස්ථාපනය විය.",
       "cancelReasonCancelled": "මෙම සමාලෝචනය අවලංගු කරන ලදී.",
-      "cancelReasonInterrupted": "මෙම සමාලෝචනය බාධා විය."
+      "cancelReasonInterrupted": "මෙම සමාලෝචනය බාධා විය.",
+      "gitlabCredentialRejected": "මෙම සමාලෝචනය සූදානම් කරන අතරතුර GitLab සම්බන්ධ කළ ප්‍රවේශ තොරතුරු ප්‍රතික්ෂේප කළේය.",
+      "selectAttempt": "උත්සාහය තෝරන්න",
+      "attemptNumber": "උත්සාහය {{number}}"
     },
     "reviewMemory": {
       "title": "සමාලෝචන මතකය",
@@ -1633,6 +1654,83 @@
       "title": "නිවැරදි කරන ලද සමාලෝචන ත්‍රෙඩ් විසඳන්න",
       "githubSubtitle": "පසුව කරන සමාලෝචනයක් මඟින් කලින් Kilo සොයාගැනීමක් නිවැරදි කර ඇති බව තහවුරු කළ විට, එම සමාලෝචන ත්‍රෙඩය විසඳන්න. මෙයට PR වෙත පළ කරන අතින් කරන සමාලෝචනයක් ද ඇතුළත් වේ. පිළිතුරු ඇති ත්‍රෙඩ්, වෙනත් කතුවරුන්ගේ ත්‍රෙඩ්, සහ නිශ්චිත සාක්ෂි නොමැති සොයාගැනීම් විවෘතව පවතී.",
       "gitlabSubtitle": "පසුව කරන සමාලෝචනයක් මඟින් කලින් Kilo සොයාගැනීමක් නිවැරදි කර ඇති බව තහවුරු කළ විට, එම සමාලෝචන ත්‍රෙඩය විසඳන්න. ත්‍රෙඩ් විසඳන්නේ ස්වයංක්‍රීය සමාලෝචන පමණි; අතින් කරන සමාලෝචනයක් ඒවා විවෘතව තබයි. පිළිතුරු ඇති ත්‍රෙඩ්, වෙනත් කතුවරුන්ගේ ත්‍රෙඩ්, සහ නිශ්චිත සාක්ෂි නොමැති සොයාගැනීම් විවෘතව පවතී."
+    },
+    "excludedBranches": {
+      "title": "මඟ හැරූ මූලික ශාඛා",
+      "hint": "කේත සමාලෝචකයා කිසිදු ගබඩාවක මෙම ශාඛාවලින් එන PR ස්වයංක්‍රීයව සමාලෝචනය නොකරයි. නම් නිවැරදිවම ගැලපිය යුතු අතර අකුරුවල කුඩා හෝ විශාල තත්ත්වය වැදගත් වේ.",
+      "fieldLabel": "ශාඛාවේ නම",
+      "placeholder": "ශාඛා-නම",
+      "listLabel": "මඟ හැරූ ශාඛා",
+      "add": "එක් කරන්න",
+      "remove": "{{branch}} ඉවත් කරන්න",
+      "emptyTitle": "මඟ හැරූ ශාඛා නැත",
+      "invalid": "හිස්තැන් හෝ පාලන අක්ෂර නොමැති අක්ෂර 1-255 කින් යුත් ශාඛා නමක් භාවිත කරන්න.",
+      "limit": "ඔබට සියලු ගබඩා හරහා ශාඛා {{max}} දක්වා මඟ හැරිය හැක.",
+      "count_one": "{{displayCount}} ශාඛාව",
+      "count_other": "{{displayCount}} ශාඛා"
+    },
+    "bitbucketOAuth": {
+      "title": "Bitbucket සම්බන්ධතාවය",
+      "attentionTitle": "Bitbucket ප්‍රවේශයට අවධානය අවශ්‍යයි",
+      "attentionOverviewDescription": "ගබඩා ලබා දීමට පෙර මෙම Bitbucket සම්බන්ධතාවයට අවධානය අවශ්‍යයි.",
+      "reconnectDescription": "Bitbucket OAuth සම්බන්ධතාවයට එහි වත්මන් අක්තපත්‍රය භාවිත කළ නොහැක. Kilo වෙතින් Bitbucket විසන්ධ කර, ඉන්පසු OAuth සමඟ නැවත සම්බන්ධ කරන්න.",
+      "readOnlyTitle": "කියවීමට පමණක් ඇති සංවිධාන ඒකාබද්ධතාවය",
+      "readOnlyWorkspaceSelection": "ඔබට Bitbucket සම්බන්ධතාවය බැලිය හැක. ගබඩා ප්‍රවේශය ලබා ගැනීමට පෙර සංවිධාන හිමිකරුවෙකු හෝ බිල්පත් කළමනාකරුවෙකු වැඩබිමක් තෝරා ගත යුතුය.",
+      "readOnlyReconnect": "ඔබට Bitbucket සම්බන්ධතාවය බැලිය හැක. සංවිධාන හිමිකරුවෙකු හෝ බිල්පත් කළමනාකරුවෙකු Bitbucket විසන්ධ කර OAuth සමඟ නැවත සම්බන්ධ කළ යුතුය.",
+      "waitingOtherUserTitle": "වැඩබිම තේරීම තවත් පරිශීලකයෙකුගෙන් බලාපොරොත්තු වේ",
+      "waitingOtherUserDescription": "Bitbucket සම්බන්ධ කළ පරිශීලකයාට පමණක් වැඩබිම තෝරා ගත හැක. ගබඩා ප්‍රවේශය ලබා ගැනීමට පෙර එය තෝරා ගන්නා ලෙස ඔවුන්ගෙන් ඉල්ලා සිටින්න.",
+      "noWorkspacesTitle": "Bitbucket වැඩබිම් කිසිවක් නොමැත",
+      "noWorkspacesDescription": "Bitbucket විසන්ධ කර, ඉන්පසු වැඩබිමට ප්‍රවේශ විය හැකි ගිණුමකින් OAuth නැවත සම්බන්ධ කරන්න.",
+      "chooseWorkspaceTitle": "වැඩබිම තෝරන්න",
+      "chooseWorkspaceDescription": "මෙම Kilo සංවිධානය භාවිත කළ යුතු Bitbucket වැඩබිම තෝරන්න.",
+      "workspaceGroupLabel": "Bitbucket වැඩබිම",
+      "selectWorkspace": "වැඩබිම තෝරන්න",
+      "selectFailed": "Bitbucket වැඩබිම තෝරා ගත නොහැකි විය. නැවත උත්සාහ කරන්න.",
+      "manageConnection": "සම්බන්ධතාවය කළමනාකරණය කරන්න",
+      "disconnectTitle": "Bitbucket විසන්ධ කරන්නද?",
+      "disconnectMessage": "මෙම සංවිධානය සඳහා Bitbucket pull request සමාලෝචනය කිරීම Kilo නවත්වනු ඇත. ඔබට ඕනෑම වේලාවක නැවත සම්බන්ධ කළ හැක.",
+      "disconnectFailed": "Bitbucket විසන්ධ කළ නොහැකි විය. නැවත උත්සාහ කරන්න."
+    },
+    "gitlabPartialEnable": {
+      "webhookCleanupFailed": "කළමනාකෘත වෙබ්හුක් ස්වයංක්‍රීයව ඉවත් කළ නොහැකි විය; එය GitLab හි මකා දමන්න හෝ වෙබ්හුක් නැවත සමමුහුර්ත කරන්න.",
+      "followUp": "GitLab හි ප්‍රවේශය හෝ ව්‍යාපෘති සැකසීම් නිවැරදි කර, ඉන්පසු ඒවා නැවත තෝරා සුරකින්න.",
+      "toast_other": "කේත සමාලෝචකයා සක්‍රීය කර ඇත; ගබඩා {{count}}ක් අක්‍රිය කර ඇත. පහත විස්තර සමාලෝචනය කරන්න.",
+      "title_other": "කේත සමාලෝචකයා සක්‍රීය කරන අතරතුර ගබඩා {{count}}ක් අක්‍රිය කරන ලදි",
+      "description_one": "ඔබ තෝරාගත් අනෙක් ගබඩා සඳහා කේත සමාලෝචකයා සක්‍රීය කර ඇත. පහත ගබඩාව සැකසීමට නොහැකි වූ බැවින් එය ඔබේ තේරීමෙන් ඉවත් කරන ලදි:",
+      "description_other": "ඔබ තෝරාගත් අනෙක් ගබඩා සඳහා කේත සමාලෝචකයා සක්‍රීය කර ඇත. පහත ගබඩා සැකසීමට නොහැකි වූ බැවින් ඒවා ඔබේ තේරීමෙන් ඉවත් කරන ලදි:",
+      "toast_one": "කේත සමාලෝචකයා සක්‍රීය කර ඇත; {{count}} ගබඩාවක් අක්‍රිය කරන ලදී. විස්තර පහතින් සමාලෝචනය කරන්න.",
+      "title_one": "කේත සමාලෝචකයා සක්‍රීය කරන විට {{count}} ගබඩාවක් අක්‍රිය කරන ලදී"
+    },
+    "compute": {
+      "description": "එක් එක් කේත සමාලෝචනය ක්‍රියාත්මක වන යන්ත්‍රය තෝරන්න. $t(organization.auditLog.detail.dataCollection.followSetting) කැපවූ සමාලෝචන පරිගණනය භාවිත කරයි.",
+      "kiloDefaultDescription": "විශේෂිත සමාලෝචන ගණනය",
+      "rowTitle": "වෙන්කිරීම",
+      "rowLabel": "ගණනය: {{value}}",
+      "savedUnavailable": "සුරැකි ගණනය කිරීම් වෙන්කිරීම ලබා ගත නොහැක. Kilo පෙරනිමිය හෝ වෙනත් විකල්පයක් තෝරන්න.",
+      "loadFailed": "ගණනය විකල්ප පූරණය කළ නොහැකි විය.",
+      "reason": {
+        "kiloHosted": "Kilo සත්කාරක කන්ටේනර් ප්‍රමාණ කේත සමාලෝචන සඳහා ලබා ගත නොහැක. Kilo පෙරනිමිය හෝ BYOC වෙන්කිරීමක් තෝරන්න.",
+        "unsupportedProvider": "මෙම ගණනය සැපයුම්කරු කේත සමාලෝචන සඳහා ලබා ගත නොහැක. Kilo පෙරනිමිය හෝ සහාය දක්වන BYOC වෙන්කිරීමක් තෝරන්න.",
+        "disabled": "මෙම සංවිධානය සඳහා ගණනය තේරීම සක්‍රීය කර නැත.",
+        "notOffered": "මෙම ගණනය වෙන්කිරීම තවදුරටත් ලබා නොදේ."
+      }
+    },
+    "computeNotice": {
+      "fallbackTitle": "තෝරාගත් ගණනය නොමැත",
+      "fallbackDefaultReason": "තෝරාගත් ගණනය වෙන් කිරීම නොමැත.",
+      "fallbackRunsOnDefault": "කේත සමාලෝචන Kilo පෙරනිමි ගණනය මත ක්‍රියාත්මක වේ.",
+      "byocTitle": "කේත සමාලෝචන ඔබේ cloud ගණනය භාවිත කරයි",
+      "byocDescription": "සෑම කේත සමාලෝචනයක්ම {{compute}} මත ක්‍රියාත්මක වේ. ඔබේ cloud සැපයුම්කරු එම ගණනය ඔබේ ගිණුමට බිල් කරයි; Kilo ක්‍රෙඩිට් ආවරණය කරන්නේ ආකෘති භාවිතය පමණි.",
+      "errorTitle": "Cloud Agent මිල නොමැත",
+      "errorDescription": "කේත සමාලෝචන Cloud Agents භාවිත කරයි. මෙම ගිණුම සඳහා ගණනය බිල්පත් කිරීම තහවුරු කළ නොහැකි විය.",
+      "policyTitle": "කේත සමාලෝචන ගණනය",
+      "policyIncluded": "ඇතුළත්",
+      "policyRollout": "අයකිරීමක් නැත (දියත් කිරීම)",
+      "policyUnavailable": "කේත සමාලෝචන සඳහා නොමැත",
+      "paidTitle": "කේත සමාලෝචන ගෙවන Cloud Agents භාවිත කරයි",
+      "paidDescription": "සෑම කේත සමාලෝචනයක්ම Cloud Agent ගණනය භාවිත කරයි, එය ගෙවන සම්පතකි.",
+      "paidUsage": "ගණනය භාවිතය: {{rate}}. ගණනය වියදම් ආකෘති භාවිතයෙන් වෙන්ව ඔබේ Kilo ක්‍රෙඩිට් වලින් අය කෙරේ.",
+      "priceUnavailable": "මිල නොමැත"
     }
   },
   "securityAgent": {
@@ -2394,7 +2492,14 @@
       "manualOverrides": "අතින් අභිබවා යයි",
       "openSettingsToReview": "සමාලෝචනය කිරීමට සැකසීම් විවෘත කරන්න",
       "profileSelection": "පැතිකඩ තේරීම",
-      "profileLayerAccessibility": "{{label}}: {{detail}}"
+      "profileLayerAccessibility": "{{label}}: {{detail}}",
+      "eligibilityLimitedTitle": "නොමිලේ මාදිලි ලබා ගත හැක",
+      "eligibilityLimitedDescription": "ඔබේ ශේෂය {{balance}} යි. සියලුම මාදිලි භාවිත කිරීමට Cloud Agent සඳහා අවම වශයෙන් {{minimum}} අවශ්‍යයි; නොමිලේ සහ ඔබේම යතුර ගෙන එන (BYOK) මාදිලි තවදුරටත් ලබා ගත හැක.",
+      "limitedAccessModelBlocked": "තෝරාගත් මාදිලියට ක්‍රෙඩිට් අවශ්‍යයි. ආරම්භ කිරීමට නොමිලේ හෝ BYOK මාදිලියක් තෝරන්න.",
+      "limitedAccessPinnedModelBlocked": "මෙම ඒජන්තය ගෙවන මාදිලියක් භාවිත කරයි. ආරම්භ කිරීමට නොමිලේ හෝ BYOK මාදිලියක් හෝ වෙනත් ඒජන්තයක් තෝරන්න.",
+      "githubIdentityHintBody": "Kilo බොට් වෙනුවට ඔබ වශයෙන් කමිට් කරන්න.",
+      "githubIdentityHintConnect": "අනන්‍යතාව සකසන්න",
+      "githubIdentityHintDismiss": "අනන්‍යතා ඉඟිය ඉවත් කරන්න"
     },
     "environment": {
       "loadingEnvironments": "පරිසර පූරණය වෙමින්",
@@ -2482,7 +2587,9 @@
     "partRenderer": {
       "updatedFileCount_one": "ගොනු {{displayCount}} ක් යාවත්කාලීන කර ඇත.",
       "updatedFileCount": "ගොනු {{displayCount}}ක් යාවත්කාලීන කර ඇත.",
-      "updatedFileCount_other": "ගොනු {{displayCount}}ක් යාවත්කාලීන කර ඇත."
+      "updatedFileCount_other": "ගොනු {{displayCount}}ක් යාවත්කාලීන කර ඇත.",
+      "subtask": "උප කාර්යය",
+      "subtaskPrompt": "ප්‍රොම්ප්ට්: {{prompt}}"
     },
     "toolCard": {
       "accessibility": "{{label}} මෙවලම, {{status}}",
@@ -2629,7 +2736,13 @@
         "header": "ශීර්ෂය",
         "question": "ප්‍රශ්නය",
         "options": "විකල්ප"
-      }
+      },
+      "fileDiagnostics": "ගොනු රෝග විනිශ්චය",
+      "diagnosticError": "දෝෂය",
+      "loadingFullOutput": "පෙරදසුනක් පෙන්වමින්. සම්පූර්ණ ප්‍රතිදානය පූරණය වෙමින්…",
+      "fullOutputUnavailable": "සම්පූර්ණ ප්‍රතිදානය තවදුරටත් ලබා ගත නොහැක. පෙරදසුනක් පෙන්වමින්.",
+      "fullOutputTooLarge": "මෙහි පෙන්වීමට සම්පූර්ණ ප්‍රතිදානය ඉතා විශාලයි. පෙරදසුනක් පෙන්වමින්.",
+      "fullOutputFailed": "සම්පූර්ණ ප්‍රතිදානය පූරණය කළ නොහැකි විය. පෙරදසුනක් පෙන්වමින්."
     },
     "messageErrorBoundary": {
       "failedToRender": "අන්තර්ගතය පෙන්විය නොහැකි විය."
@@ -3096,6 +3209,12 @@
     },
     "childSessionCallback": {
       "resultTruncated": "ප්‍රතිඵලය කෙටි කරන ලදී."
+    },
+    "runtimeContinuation": {
+      "title": "ස්වයංක්‍රීයව දිගටම කරගෙන ගියා",
+      "interrupted": "පෙර ප්‍රතිචාරය බාධා විය.",
+      "restarted": "ඒජන්තයා වැඩ කරමින් සිටියදී සේවාදායකය නැවත ආරම්භ විය.",
+      "output-limit": "ප්‍රතිචාරය ප්‍රතිදාන ටෝකන් සීමාවට ළඟා විය."
     }
   },
   "bootstrap": {
@@ -3312,7 +3431,51 @@
     "productsUnavailablePlay": "Google Play නිෂ්පාදන ලබා ගත නොහැක",
     "purchaseDifferentAccountPlay": "මෙම Google Play මිලදී ගැනීම ඔබේ Kilo ගිණුමට සම්බන්ධ කර නොමැත. මිලදී ගැනීම සඳහා භාවිතා කළ Google ගිණුමට පුරනය වන්න, ඉන්පසු නැවත උත්සාහ කරන්න.",
     "purchaseMissingPurchaseToken": "Google Play මිලදී ගැනීමේදී purchase token එකක් ඇතුළත් නොවීය.",
-    "shareReferral": "යොමුව බෙදා ගන්න"
+    "shareReferral": "යොමුව බෙදා ගන්න",
+    "referrals": {
+      "appliedBonusValue": "යෙදුණු ප්‍රසාද දීමනා අගය",
+      "appliedRewards": "යෙදුණු ත්‍යාග",
+      "eligibilityActiveDescription": "ඔබට දැන් බෙදාගත හැක. උපයාගත් ත්‍යාග, ඊළඟ සුදුසුකම් සපුරන පුද්ගලික මාසික Kilo Pass මූලික නිකුත් කිරීම දක්වා පොරොත්තුවෙන් පවතින අතර, ඉන්පසු පැරණිතම පොරොත්තු ත්‍යාගය ස්වයංක්‍රීයව යෙදේ.",
+      "eligibilityActiveTitle": "ඔබේ ඊළඟ සුදුසුකම් සපුරන මාසික නිකුත් කිරීම සඳහා සූදානම්.",
+      "eligibilityInactiveDescription": "ඔබට දිගටම බෙදාගත හැක. උපයාගත් ත්‍යාග, සුදුසුකම් සපුරන පුද්ගලික මාසික Kilo Pass මූලික නිකුත් කිරීමක් සාදන තෙක් පොරොත්තුවෙන් පවතින අතර, ඉන්පසු පැරණිතම පොරොත්තු ත්‍යාගය ස්වයංක්‍රීයව යෙදේ.",
+      "eligibilityInactiveTitle": "ඔබේ මාසික පාස් සක්‍රීය වන තෙක් ත්‍යාග පොරොත්තුවෙන් පවතී.",
+      "eligibilityLabel": "සුදුසුකම",
+      "eligibilityNoPassDescription": "ඔබට සක්‍රීය මාසික Kilo Pass එකක් ඇති විට, එක් එක් ත්‍යාගය ඔබේ ඊළඟ සුදුසුකම් සපුරන මාසික ක්‍රෙඩිට් ප්‍රසාද දීමනාවට ස්වයංක්‍රීයව යෙදේ.",
+      "eligibilityNoPassTitle": "ඕනෑම Kilo පරිශීලකයෙකුට යොමු කළ හැක — ත්‍යාගයකට සක්‍රීය Kilo Pass එකක් අවශ්‍ය වේ.",
+      "eligibilityPausedDescription": "අවලංගු කරන හෝ විරාමයට ගිය සැලසුම්, මාසික පාස් නැවත ආරම්භ වන තෙක් හෝ සුදුසුකම් සපුරන මූලික නිකුත් කිරීමකින් අලුත් වන තෙක් උපයාගත් ත්‍යාග පොරොත්තුවෙන් තබා ගනී, ඉන්පසු පැරණිතම පොරොත්තු ත්‍යාගය ස්වයංක්‍රීයව යෙදේ.",
+      "eligibilityPausedTitle": "ත්‍යාග ඔබේ ඊළඟ සුදුසුකම් සපුරන මාසික නිකුත් කිරීම සඳහා රැඳී පවතී.",
+      "eligibilityYearlyDescription": "ඔබට දිගටම බෙදාගෙන උපයාගත හැක. පොරොත්තු ත්‍යාග ස්වයංක්‍රීයව යෙදෙන්නේ අනාගත සුදුසුකම් සපුරන මාසික Kilo Pass නිකුත් කිරීමකට පමණි.",
+      "eligibilityYearlyTitle": "වාර්ෂික සැලසුම්වලට තවම යොමු ත්‍යාග යෙදිය නොහැක.",
+      "errorTitle": "යොමු ත්‍යාග පූරණය කළ නොහැකි විය",
+      "historyLabel": "ත්‍යාග ඉතිහාසය",
+      "loadingLabel": "Kilo Pass යොමු ත්‍යාග පූරණය කරමින්",
+      "noRewardsDescription": "අනාගත මාසික ප්‍රසාද දීමනාවක් උපයා ගැනීමට ඔබේ Kilo Pass යොමු සබැඳිය බෙදාගන්න; එය ස්වයංක්‍රීයව යෙදෙන තෙක් පොරොත්තුවෙන් පවතී.",
+      "noRewardsTitle": "තවම යොමු ත්‍යාග නැත",
+      "pendingBonusValue": "පොරොත්තු ප්‍රසාද දීමනා අගය",
+      "pendingRewards": "පොරොත්තු ත්‍යාග",
+      "referrerCapReachedDescription": "{{limit}} යොමු කරන්නාගේ ත්‍යාගවලින් {{granted}}ක් ප්‍රදානය කර ඇත. ඔබට දිගටම බෙදාගත හැක — සුදුසුකම් සපුරන යොමු ලබන්නන්ට තවමත් ඔවුන්ගේ ත්‍යාගය උපයාගත හැක, නමුත් ඔබට තවත් යොමු කරන්නාගේ ත්‍යාගයක් උපයාගත නොහැක.",
+      "referrerCapReachedTitle": "යොමු ත්‍යාග සීමාවට පැමිණ ඇත",
+      "referrerRewardsGranted": "ප්‍රදානය කළ යොමු කරන්නාගේ ත්‍යාග",
+      "referrerRewardsGrantedValue": "{{limit}}න් {{granted}}",
+      "rewardApplied": "{{date}} දින යෙදුණි",
+      "rewardEarned": "{{date}} දින උපයා ගන්නා ලදී",
+      "rewardExpires": "{{date}} දින කල් ඉකුත් වේ",
+      "rewardReviewRequired": "මෙම ත්‍යාගය වෙනස් වීමට පෙර සහායක සමාලෝචනයක් අවශ්‍ය වේ.",
+      "roleReferee": "ඔබ භාවිත කළ යොමුව",
+      "roleReferrer": "ඔබ බෙදාගත් යොමුව",
+      "rowTitle": "යොමු ත්‍යාග",
+      "statusApplied": "යෙදුණි",
+      "statusCanceled": "ත්‍යාගය අවලංගු කරන ලදී",
+      "statusExpired": "කල් ඉකුත් වූ ත්‍යාගය",
+      "statusPending": "නිකුත් කිරීම බලාපොරොත්තුවෙන්",
+      "statusReviewRequired": "සමාලෝචනය අවශ්‍යයි",
+      "statusReversed": "ආපසු හරවන ලදී",
+      "summaryLabel": "ත්‍යාග සාරාංශය",
+      "tierUnknown": "Kilo Pass සැලැස්ම",
+      "title": "Kilo Pass යොමු",
+      "totalBonusValue": "මුළු ප්‍රසාද දීමනා අගය",
+      "totalRewards": "මුළු ත්‍යාග"
+    }
   },
   "consent": {
     "kilo": "Kilo",
@@ -3817,7 +3980,15 @@
         "mcp": "MCP භාවිතා කරන්න",
         "read": "ගොනු කියවන්න"
       },
-      "whenToUseLabel": "මෙම ප්‍රකාරය භාවිතා කළ යුතු අවස්ථා"
+      "whenToUseLabel": "මෙම ප්‍රකාරය භාවිතා කළ යුතු අවස්ථා",
+      "builtInLockedHint": "ආවේණික ප්‍රකාර ඒවායේ නම සහ හැඳුනුම්කාරකය රඳවා ගනී.",
+      "builtInSection": "ආවේණික ප්‍රකාර",
+      "customSection": "අභිරුචි සංවිධාන ප්‍රකාර",
+      "revertAction": "පෙරනිමියට ආපසු ගන්න",
+      "revertMessage": "මෙම සංවිධානයේ සෑම කෙනෙකුටම ආවේණික සැකසීම් නැවත ලැබේ. අභිරුචි මාර්ගය රඳවා ගනී.",
+      "revertTitle": "මෙම ප්‍රකාරය ආපසු ගන්නද?",
+      "statusDefault": "ආවේණික පෙරනිමිය",
+      "statusOverridden": "අභිබවා ඇත"
     },
     "groups": {
       "create": "නව කණ්ඩායම",
@@ -4965,7 +5136,8 @@
     "metadataFailureProvider": "සැපයුම්කරු දෝෂය",
     "metadataFailureTool": "මෙවලම් දෝෂය",
     "metadataStopped": "පසුගිය වටය නතර කරන ලදී",
-    "metadataFailureOther": "නිශ්චිත නොවන දෝෂය"
+    "metadataFailureOther": "නිශ්චිත නොවන දෝෂය",
+    "capped": "නවතම වාර්තා පෙන්වයි."
   },
   "systemSearch": {
     "couldNotOpenResult": "මෙම සෙවුම් ප්‍රතිඵලය විවෘත කිරීමට නොහැකි විය"
@@ -5054,7 +5226,28 @@
     },
     "topProjects": "ප්‍රමුඛ ව්‍යාපෘති",
     "topUsers": "ප්‍රමුඛ පරිශීලකයින්",
-    "unattributed": "ආරෝපණය නොකළ"
+    "unattributed": "ආරෝපණය නොකළ",
+    "activeUsers": "ක්‍රියාකාරී පරිශීලකයින්",
+    "activeBots": "ක්‍රියාකාරී බොට්ස්",
+    "activeBotsCount_one": "+ {{displayCount}} බොට්",
+    "activeBotsCount_other": "+ {{displayCount}} බොට්ස්",
+    "featureAdoption": {
+      "title": "විශේෂාංග අනුග්‍රහණය",
+      "description": "සංවිධාන විශේෂාංග කුමන ඒවා වින්‍යාස කර ඇත්ද හෝ භාවිත කර ඇත්ද බලන්න.",
+      "featuresAdopted": "අනුග්‍රහණය කරන ලද විශේෂාංග",
+      "progressA11y": "විශේෂාංගවලින් {{percent}}%ක් අනුග්‍රහණය කර ඇත",
+      "emptyTitle": "තවම විශේෂාංග අනුග්‍රහණ දත්ත නැත",
+      "emptyDescription": "සංවිධානය එන්ටර්ප්‍රයිස් විශේෂාංගයක් වින්‍යාස කළ විට හෝ භාවිත කළ විට අනුග්‍රහණ විස්තර දිස් වේ.",
+      "notEnabled": "සබල කර නැත",
+      "notUsed": "භාවිත කර නැත",
+      "sourceControlTitle": "මූලාශ්‍ර පාලනය",
+      "sourceControlDescription": "Kilo තුළට ගබඩා සහ සංවර්ධන කාර්යප්‍රවාහ ගෙන ඒමට GitHub හෝ GitLab සම්බන්ධ කරන්න.",
+      "codeReviewerDescription": "pull requests හෝ merge requests මත AI සහාය සහිත සමාලෝචන ධාවනය කරන්න.",
+      "securityAgentDescription": "ආරක්ෂක සොයාගැනීම් සහ ප්‍රතිකර්ම අවස්ථා සඳහා ගබඩා නිරීක්ෂණය කරන්න.",
+      "teamWorkflowTitle": "කණ්ඩායම් කාර්යප්‍රවාහය",
+      "teamWorkflowDescription": "Kilo ඔබේ කණ්ඩායම් කාර්යප්‍රවාහයට ගෙන ඒමට Slack, Discord, හෝ Linear සම්බන්ධ කරන්න.",
+      "cloudAgentDescription": "සංවිධාන සංවර්ධන කටයුතු සඳහා Cloud Agent සැසියක් ආරම්භ කරන්න."
+    }
   },
   "integrations": {
     "title": "ඒකාබද්ධ කිරීම්",
@@ -5110,6 +5303,7 @@
     "triggers": {
       "title": "ට්රිගර් සහ වෙබ්හුක්",
       "subtitle": "වෙබ්හුක් ඇමතුමකින් හෝ කාලසටහනකින් Cloud Agent ධාවන ස්වයංක්‍රීය කරන්න෴",
+      "capped": "නවතම ට්‍රිගර් පෙන්වයි.",
       "new": "නව ට්‍රිගර්",
       "create": "ට්‍රිගර් සාදන්න",
       "emptyTitle": "තවම ට්‍රිගර් නැත",
@@ -5187,7 +5381,18 @@
         "authHeaderRequired": "ශීර්ෂ නම ඇතුළත් කරන්න෴",
         "authSecretRequired": "හවුල් රහස ඇතුළත් කරන්න෴",
         "authSecretTooShort": "අවම වශයෙන් අක්ෂර 16ක් භාවිත කරන්න෴"
-      }
+      },
+      "skipIfRunning": "පෙර ධාවනයක් තවමත් සිදුවෙමින් පවතී නම් මඟ හරින්න",
+      "skipIfRunningDescriptionWebhook": "ධාවනයක් සිදුවෙමින් පවතින අතරතුර වෙබ්හුක් ඉල්ලීම් පිළිගෙන මඟ හරිනු ලැබේ.",
+      "skipIfRunningDescriptionScheduled": "වත්මන් ධාවනය අවසන් වන තෙක් කාලසටහන් ධාවන මඟ හරිනු ලැබේ.",
+      "sandboxHelp": "ස්වයංක්‍රීය මගින් ඔබේ Cloud Agent රෙපොසිටරිය සහ සංවිධානයේ පෙරනිමි භාවිත කරයි. සැන්ඩ්බොක්ස් තේරීම කම්පියුට් ගාස්තුවලට බලපෑ හැකිය.",
+      "sandboxLoading": "සැන්ඩ්බොක්ස් විකල්ප පූරණය වෙමින්...",
+      "sandboxLoadFailed": "සැන්ඩ්බොක්ස් විකල්ප පූරණය කළ නොහැකි විය. සැන්ඩ්බොක්ස් වෙනස් කිරීමට නැවත උත්සාහ කරන්න, නැතහොත් ස්වයංක්‍රීය තෝරන්න.",
+      "sandboxUnavailableSaved": "සුරකින ලද සැන්ඩ්බොක්ස් තවදුරටත් ලබා නොදේ. ඔබ වෙනත් සැන්ඩ්බොක්ස් එකක් හෝ ස්වයංක්‍රීය තෝරා නොගන්නා තුරු එය තබා ගනු ලැබේ.",
+      "sandboxUnavailableSelected": "තෝරන ලද සැන්ඩ්බොක්ස් ලබා ගත නොහැක. වෙනත් සැන්ඩ්බොක්ස් එකක් හෝ ස්වයංක්‍රීය තෝරන්න.",
+      "sandboxRetry": "සැන්ඩ්බොක්ස් විකල්ප නැවත උත්සාහ කරන්න",
+      "sandboxDedicatedLegacy": "කැපවූ සම්මත (පැරණි)",
+      "sandboxUnavailableSuffix": "(නොමැත)"
     },
     "environments": {
       "title": "Cloud Agent පරිසර",
@@ -5329,7 +5534,28 @@
     "autoRoutingModeDescription": "ඩොලරයකට හොඳම නිරවද්‍යතාව, හොඳම නිරවද්‍යතාව, හෝ අඩුම මිල තෝරන්න, නැතහොත් එක් එක් සාමාජිකයාගේ මාදිලිය උරුම කරගන්න.",
     "customRoutersTitle": "අභිරුචි රවුටර",
     "customRoutersDescription": "ඔබ තෝරන ආකෘති සමූහයක් හරහා ඉල්ලීම් මාර්ගගත කරන්න, පිවිසුම් තත්ත්වය සහ බෙන්ච්මාර්ක් ප්‍රගතිය සමඟ.",
-    "openAutoRouting": "ස්වයංක්‍රීය මාර්ගගත කිරීම විවෘත කරන්න"
+    "openAutoRouting": "ස්වයංක්‍රීය මාර්ගගත කිරීම විවෘත කරන්න",
+    "enableNewModels": "නව ආකෘති පෙරනිමියෙන් සක්‍රීය කරන්න",
+    "enableNewModelsNote": "සක්‍රීය සපයන්නෙකු ඒවා ලබා දෙන වහාම සාමාජිකයින්ට නව ආකෘති භාවිත කළ හැක.",
+    "disableNewModelsNote": "පරිපාලකයෙකු ආකෘති ටැබයේ ඒවා සක්‍රීය කරන තෙක් නව ආකෘති ක්‍රියා විරහිතව පවතී. සෑම නව ආකෘතියක්ම විගණන ලොගයේ ලැයිස්තුගත කර ඇත.",
+    "newModelsAutoTierRefusal": "නව ආකෘති පෙරනිමියෙන් ක්‍රියා විරහිත කිරීමට පෙර මාර්ගයක් හෝ ආපසු වැටීමක් ලෙස භාවිත කරන ඕනෑම සංවිධාන ස්වයංක්‍රීය ස්තරයක් ප්‍රතිස්ථාපනය කරන්න.",
+    "providersFilteredEmpty": "මෙම පෙරහන්වලට ගැළපෙන සපයන්නන් නැත.",
+    "providerFiltersTitle": "සපයන්නන් සඳහා පෙරහන්",
+    "providerFiltersOpen": "පෙරහන්",
+    "providerFilterNoTraining": "පුහුණුවක් නැත",
+    "providerFilterZdr": "දත්ත රඳවා නොගැනීම (ZDR)",
+    "providerFilterReported": "වාර්තා කර ඇත",
+    "providerFilterNotGuaranteed": "සහතික නොවේ",
+    "providerFilterLocation": "ප්‍රධාන කාර්යාලය",
+    "providerFilterLocationEmpty": "ප්‍රධාන කාර්යාලය පිළිබඳ තොරතුරු නොමැත.",
+    "providerFilterChipNoTraining": "පුහුණුවක් නැත: {{value}}",
+    "providerFilterChipZdr": "ZDR: {{value}}",
+    "providerFilterChipLocation": "ස්ථානය: {{value}}",
+    "providerFilterRemove": "{{filter}} ඉවත් කරන්න",
+    "providerMetadataError": "සපයන්නාගේ විස්තර පූරණය කළ නොහැකි විය.",
+    "providerMetadataErrorDescription": "ප්‍රතිපත්ති ලාංඡන සහ ප්‍රධාන කාර්යාල පෙරහන් බැලීමට නැවත උත්සාහ කරන්න.",
+    "providerBadgeSafetyOnly": "ආරක්ෂාව පමණි",
+    "providerBadgeByokRequired": "BYOK අවශ්‍යයි"
   },
   "settingsSearch": {
     "placeholder": "මනාප සොයන්න",
@@ -5362,7 +5588,14 @@
     "billingDateRenewsAt": "නැවත අලුත් වන්නේ",
     "attentionPastDue": "{{date}} ට පෙර ගෙවීම් ප්‍රකෘතිමත් කිරීම අවශ්‍යයි.",
     "attentionPendingCancellation": "{{date}} දක්වා ප්‍රවේශය සක්‍රීයව පවතී.",
-    "staleRefresh": "ඔබගේ කේතීකරණ සැලසුම් නැවුම් කිරීමට නොහැකි විය."
+    "staleRefresh": "ඔබගේ කේතීකරණ සැලසුම් නැවුම් කිරීමට නොහැකි විය.",
+    "cancelDialogTitle": "{{plan}} අවලංගු කරන්නද?",
+    "cancelDialogMessage": "ඔබගේ {{plan}} දායකත්වය {{date}} දක්වා සක්‍රීයව පවතී. එම අවස්ථාවේදී බිල්පත් නිකුත් කිරීම නවතී, ඔබ එය ප්‍රතිස්ථාපනය කර නොමැති නම් Kilo ස්ථාපනය කළ {{provider}} යතුර මකා දමයි, සහ මෙම දායකත්වය සඳහා නිකුත් කළ සත්‍යාපන තොරතුරු අවලංගු කරයි.",
+    "cancelAtPeriodEnd": "කාල සීමාව අවසානයේ අවලංගු කරන්න",
+    "keepSubscription": "දායකත්වය තබා ගන්න",
+    "cancelled": "කේතීකරණ සැලසුම් දායකත්වය කාල සීමාව අවසානයේ අවලංගු වේ",
+    "detailEmptyTitle": "දායකත්වය හමු නොවීය",
+    "detailEmptyDescription": "මෙම කේතීකරණ සැලසුම් දායකත්වය තවදුරටත් ලබා ගත නොහැක."
   },
   "ssh": {
     "title": "SSH",

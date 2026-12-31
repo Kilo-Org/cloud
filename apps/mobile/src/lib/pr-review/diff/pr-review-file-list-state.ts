@@ -19,9 +19,8 @@
 // to the right terminal state.
 
 import { useInfiniteQuery } from '@tanstack/react-query';
-import { useCallback, useEffect, useMemo, useRef, useSyncExternalStore } from 'react';
+import { useCallback, useMemo, useRef, useSyncExternalStore } from 'react';
 
-import { useSurfaceFeedback } from '@/lib/hooks/use-surface-feedback';
 import { classifyPrReviewQueryState } from '@/lib/pr-review/classify-pr-review-query-state';
 import { flattenFilePages } from '@/lib/pr-review/diff/dedupe-file-pages';
 import { PR_REVIEW_MAX_PAGES } from '@/lib/pr-review/diff/pr-review-file-types';
@@ -37,9 +36,14 @@ import {
   useProviderPrScope,
 } from '@/lib/pr-review/provider-pr-ref';
 import { viewedFilesKey, type ViewedFilesRef } from '@/lib/pr-review/viewed-files';
-import { withInfiniteRetention } from '@/lib/query/infinite-retention';
-import { type SurfaceFeedback } from '@/lib/surface-feedback';
+import { hasRetentionBudget, withInfiniteRetention } from '@/lib/query/infinite-retention';
 import { useTRPC } from '@/lib/trpc';
+
+export { useFetchToCompletion } from '@/lib/pr-review/diff/fetch-to-completion-store';
+export type {
+  FetchToCompletionResult,
+  PageRunFailure,
+} from '@/lib/pr-review/diff/fetch-to-completion-store';
 
 /**
  * Build the file-list infinite-query options. Kept as a pure builder so the
@@ -63,14 +67,20 @@ export function buildPrReviewFileListQueryOptions(
     ref: githubPrRef(owner, repo, number),
     organizationId: null,
   };
-  return withInfiniteRetention(
-    buildPrFilesQueryOptions(trpc, scope, enabled),
-    // Cap at the server's page ceiling so we never request page 61.
-    // 60 pages × 50/page = 3,000 files, the same boundary as the
-    // 3,000 truncation banner, so fetch-to-completion stops where
-    // the server stops listing files.
-    PR_REVIEW_MAX_PAGES
-  );
+  const options = buildPrFilesQueryOptions(trpc, scope, enabled);
+  // `maxPages` only trims the retained pages array; it does not stop the
+  // cursor mapper, so gate the cursor itself at the ceiling. This keeps
+  // every loaded page cached and never requests page 61.
+  // 60 pages × 50/page = 3,000 files, the same boundary as the
+  // 3,000 truncation banner, so fetch-to-completion stops where
+  // the server stops listing files.
+  const getNextPageParam: typeof options.getNextPageParam = (...params) => {
+    const [, allPages] = params;
+    return hasRetentionBudget(allPages.length, PR_REVIEW_MAX_PAGES)
+      ? options.getNextPageParam(...params)
+      : undefined;
+  };
+  return withInfiniteRetention({ ...options, getNextPageParam }, PR_REVIEW_MAX_PAGES);
 }
 
 /** The mounted contract the Files tab renders from: the raw infinite query plus the classified error states. */
@@ -85,9 +95,15 @@ export function usePrReviewFileListQuery(args: {
   const { owner, repo, number, enabled } = args;
   const trpc = useTRPC();
   const scope = useProviderPrScope({ owner, repo, number });
-  const query = useInfiniteQuery(
-    buildPrReviewFileListQueryOptions(trpc, { owner, repo, number, enabled, scope })
-  );
+  const options = buildPrReviewFileListQueryOptions(trpc, {
+    owner,
+    repo,
+    number,
+    enabled,
+    scope,
+  });
+  const query = useInfiniteQuery(options);
+  const queryKey = JSON.stringify((options as { queryKey?: unknown }).queryKey ?? []);
 
   const errorState = query.error ? classifyPrReviewQueryState(query.error) : null;
   // A first-page error is one where NO page has loaded yet. A failure while
@@ -102,6 +118,7 @@ export function usePrReviewFileListQuery(args: {
 
   return {
     query,
+    queryKey,
     files,
     errorState,
     firstPageErrorState,
@@ -161,93 +178,4 @@ export function usePrReviewViewedFiles(ref: ViewedFilesRef, headSha: string) {
   const pathSet = useMemo(() => new Set(paths), [paths]);
   const isViewed = useCallback((path: string) => pathSet.has(path), [pathSet]);
   return useMemo(() => ({ isViewed, toggle, isLoading }), [isViewed, toggle, isLoading]);
-}
-
-/**
- * Drives an infinite list query to completion. Used by the file
- * navigator (S6c) which needs the full listed set to offer a working
- * search/scrubber. Returns an imperative `run()` so the consumer can
- * start it from a button or an effect and observe the phase through
- * `feedback` / `failure`.
- */
-export type PageRunFailure = { readonly kind: 'load-all-failed'; readonly at: number };
-
-export type FetchToCompletionResult = {
-  run: () => Promise<void>;
-  loadedFiles: number;
-  totalFiles: number | null;
-  feedback: SurfaceFeedback<PageRunFailure>;
-  failure: PageRunFailure | null;
-};
-
-export function useFetchToCompletion(
-  query: ReturnType<typeof usePrReviewFileListQuery>['query'],
-  totalFiles: number | null
-): FetchToCompletionResult {
-  const { feedback, failure, begin, clearWhere } = useSurfaceFeedback<PageRunFailure>();
-
-  const loadedFiles = (query.data?.pages ?? []).reduce((sum, page) => sum + page.files.length, 0);
-
-  // Hold the query in a ref so `run()` is stable across renders; every read
-  // inside the loop goes through `queryRef.current` so no closure staleness.
-  const queryRef = useRef(query);
-  queryRef.current = query;
-
-  const run = useCallback(async () => {
-    // A background refetch is already running: fetchNextPage would cancel it
-    // (TanStack's default cancelRefetch) and append to the old pages. The
-    // admission below guards this surface's own attempt, not the query's work.
-    if (queryRef.current.isFetching || !queryRef.current.hasNextPage) {
-      return;
-    }
-    const attempt = begin();
-    if (attempt === null) {
-      return;
-    }
-    // Authoritative only until the first page result arrives; every result below
-    // replaces it, so the failure records the version the run actually failed at.
-    let at = queryRef.current.dataUpdatedAt;
-    try {
-      // Loop instead of recursing to keep the call stack flat. Pages must be
-      // fetched sequentially because each request needs the previous page's
-      // cursor, so `await` inside the loop is intentional here.
-      // The loop exits on the `fetchNextPage()` return value, not on a
-      // captured flag, so the ref-read pattern is identity-only.
-      // eslint-disable-next-line @typescript-eslint/no-unnecessary-condition -- hasNextPage is re-evaluated after each page
-      while (queryRef.current.hasNextPage) {
-        // eslint-disable-next-line no-await-in-loop -- sequential cursor pagination
-        const result = await queryRef.current.fetchNextPage();
-        at = result.dataUpdatedAt;
-        // fetchNextPage resolves (does not throw) on a failed page while
-        // keeping prior pages and hasNextPage. Route that through the
-        // catch so the load-all retry can render.
-        if (result.error) {
-          throw result.error instanceof Error
-            ? result.error
-            : new Error('Failed to load next page');
-        }
-        if (!result.data || !result.hasNextPage) {
-          break;
-        }
-      }
-      attempt.succeed();
-    } catch {
-      attempt.fail({ kind: 'load-all-failed', at });
-    }
-  }, [begin]);
-
-  // A page that landed after the failure makes it false: retire the line
-  // instead of leaving a "stopped" report over a complete list.
-  useEffect(() => {
-    // The failure identity is a dependency, not just the version: a refetch can
-    // move `dataUpdatedAt` while the run is still looping, so the effect that
-    // saw the newer version ran before anything was published. Without this the
-    // failure outlives its own recovery until the user retries.
-    if (failure === null) {
-      return;
-    }
-    clearWhere(f => query.dataUpdatedAt > f.at);
-  }, [clearWhere, failure, query.dataUpdatedAt]);
-
-  return { run, loadedFiles, totalFiles, feedback, failure };
 }

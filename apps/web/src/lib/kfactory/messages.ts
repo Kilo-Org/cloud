@@ -17,13 +17,13 @@ import {
 import { resolveKFactoryActorUserId } from './actor';
 import { appendKFactoryJournalEntry } from './journal';
 import { documentRevisions, documents, kfactoryMessages, taskRevisionUnits, tasks } from './schema';
+import { stableIdSchema } from './tasks';
 
 export const MAX_KFACTORY_MESSAGE_REQUEST_BYTES = 1024 * 1024;
 export const MAX_KFACTORY_MESSAGE_BODY_CHARS = 100_000;
 export const MAX_KFACTORY_MESSAGE_LIST_LIMIT = 100;
 export const DEFAULT_KFACTORY_MESSAGE_LIST_LIMIT = 20;
 
-const unitIdPattern = /^[A-Za-z0-9][A-Za-z0-9._-]*$/;
 const utf8Encoder = new TextEncoder();
 const utf8Decoder = new TextDecoder('utf-8', { fatal: true, ignoreBOM: true });
 
@@ -50,14 +50,7 @@ export const kfactoryMessageKindSchema = z.enum([
 ]);
 export type KFactoryMessageKind = z.infer<typeof kfactoryMessageKindSchema>;
 
-export const kfactoryMessageUnitIdSchema = z
-  .string()
-  .min(1)
-  .max(100)
-  .regex(
-    unitIdPattern,
-    'Unit IDs must start with a letter or digit and contain only letters, digits, dots, underscores and dashes'
-  );
+export const kfactoryMessageUnitIdSchema = stableIdSchema;
 
 const messageBodySchema = z
   .string()
@@ -256,7 +249,8 @@ function toMessageSummary(row: MessageSummaryRow): KFactoryMessageSummary {
 async function loadMessageTaskContext(
   db: MessageQueryExecutor,
   ownerId: string,
-  taskId: string
+  taskId: string,
+  options: { includeUnits?: boolean } = {}
 ): Promise<MessageTaskContext | null> {
   const [row] = await db
     .select({ id: tasks.id, currentRevisionId: tasks.currentRevisionId })
@@ -264,14 +258,18 @@ async function loadMessageTaskContext(
     .where(and(eq(tasks.id, taskId), eq(tasks.ownerId, ownerId)))
     .limit(1);
   if (!row) return null;
-  const unitRows = await db
-    .select({ unitId: taskRevisionUnits.unitId })
-    .from(taskRevisionUnits)
-    .where(eq(taskRevisionUnits.revisionId, row.currentRevisionId));
+  const unitIds = new Set<string>();
+  if (options.includeUnits !== false) {
+    const unitRows = await db
+      .select({ unitId: taskRevisionUnits.unitId })
+      .from(taskRevisionUnits)
+      .where(eq(taskRevisionUnits.revisionId, row.currentRevisionId));
+    for (const unitRow of unitRows) unitIds.add(unitRow.unitId);
+  }
   return {
     taskId: row.id,
     currentRevisionId: row.currentRevisionId,
-    unitIds: new Set(unitRows.map(unitRow => unitRow.unitId)),
+    unitIds,
   };
 }
 
@@ -417,23 +415,6 @@ export async function listKFactoryMessages(
     return { status: 'invalid_request' };
   }
 
-  const context = await loadMessageTaskContext(db, ownerId, taskId);
-  if (!context) return { status: 'not_found' };
-  if (input.sourceUnitId !== undefined && !context.unitIds.has(input.sourceUnitId)) {
-    return { status: 'not_found' };
-  }
-  if (input.targetUnitId !== undefined && !context.unitIds.has(input.targetUnitId)) {
-    return { status: 'not_found' };
-  }
-  if (input.threadId !== undefined) {
-    const root = await findThreadRoot(db, ownerId, taskId, input.threadId);
-    if (!root) return { status: 'not_found' };
-  }
-  if (input.replyToMessageId !== undefined) {
-    const reference = await findMessageReference(db, ownerId, taskId, input.replyToMessageId);
-    if (!reference) return { status: 'not_found' };
-  }
-
   const conditions: SQL[] = [
     eq(kfactoryMessages.ownerId, ownerId),
     eq(kfactoryMessages.taskId, taskId),
@@ -465,15 +446,48 @@ export async function listKFactoryMessages(
   }
   const baseWhere = and(...conditions);
 
+  const needsUnits = input.sourceUnitId !== undefined || input.targetUnitId !== undefined;
+  const parsedCursor =
+    input.cursor !== undefined && input.cursor !== null ? z.uuid().safeParse(input.cursor) : null;
+  const cursorId = parsedCursor?.success === true ? parsedCursor.data : null;
+  const contextPromise = loadMessageTaskContext(db, ownerId, taskId, { includeUnits: needsUnits });
+  const threadRootPromise =
+    input.threadId !== undefined
+      ? findThreadRoot(db, ownerId, taskId, input.threadId)
+      : Promise.resolve(null);
+  const messageReferencePromise =
+    input.replyToMessageId !== undefined
+      ? findMessageReference(db, ownerId, taskId, input.replyToMessageId)
+      : Promise.resolve(null);
+  const cursorAnchorPromise =
+    cursorId !== null
+      ? db
+          .select({ sequence: kfactoryMessages.sequence })
+          .from(kfactoryMessages)
+          .where(and(baseWhere, eq(kfactoryMessages.id, cursorId)))
+          .limit(1)
+          .then(([anchor]) => anchor ?? null)
+      : Promise.resolve(null);
+
+  const [context, root, reference, anchor] = await Promise.all([
+    contextPromise,
+    threadRootPromise,
+    messageReferencePromise,
+    cursorAnchorPromise,
+  ]);
+  if (!context) return { status: 'not_found' };
+  if (input.sourceUnitId !== undefined && !context.unitIds.has(input.sourceUnitId)) {
+    return { status: 'not_found' };
+  }
+  if (input.targetUnitId !== undefined && !context.unitIds.has(input.targetUnitId)) {
+    return { status: 'not_found' };
+  }
+  if (input.threadId !== undefined && !root) return { status: 'not_found' };
+  if (input.replyToMessageId !== undefined && !reference) return { status: 'not_found' };
+
   let cursorFilter: SQL | undefined;
-  if (input.cursor !== undefined && input.cursor !== null) {
-    const parsedCursor = z.uuid().safeParse(input.cursor);
+  if (parsedCursor !== null) {
     if (!parsedCursor.success) throw new KFactoryMessageCursorError();
-    const [anchor] = await db
-      .select({ sequence: kfactoryMessages.sequence })
-      .from(kfactoryMessages)
-      .where(and(baseWhere, eq(kfactoryMessages.id, parsedCursor.data)))
-      .limit(1);
     if (!anchor) throw new KFactoryMessageCursorError();
     cursorFilter = sql`${kfactoryMessages.sequence} > ${anchor.sequence}`;
   }

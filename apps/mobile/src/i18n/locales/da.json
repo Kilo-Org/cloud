@@ -370,7 +370,9 @@
       "linkAnother": "Tilknyt en anden udbyder",
       "linkAnotherSubtitle": "Åbner siden med tilknyttede konti på kilo.ai",
       "emptyTitle": "Ingen loginmetoder",
-      "emptyDescription": "Tilknyt en udbyder for at logge ind med den."
+      "emptyDescription": "Tilknyt en udbyder for at logge ind med den.",
+      "manageConnectedApps": "Administrer tilknyttede apps",
+      "manageConnectedAppsSubtitle": "Gennemgå tredjepartsapps, der er tilknyttet din konto"
     },
     "providerKeys": {
       "title": "Udbydernøgler",
@@ -451,7 +453,23 @@
         "loadFailed": "Denne indstilling kunne ikke indlæses.",
         "personalDescriptionEnabled": "Forespørgsler, som dine BYOK-nøgler, ChatGPT-forbindelse eller Claude-link ikke kan betjene (ratebegrænset, løbet tør for kvote eller fejler), fortsætter hos Kilos egne udbydere og opkræves på dine Kilo-kreditter.",
         "personalDescriptionDisabled": "Forespørgsler, som dine BYOK-nøgler, ChatGPT-forbindelse eller Claude-link ikke kan betjene (ratebegrænset, løbet tør for kvote eller fejler), ender i stedet med en fejl. Dine Kilo-kreditter bruges aldrig til dem."
-      }
+      },
+      "catalogMode": {
+        "title": "Brug Kilo-katalogets model-ID'er",
+        "enableTitle": "Brug Kilo-katalogets model-ID'er til {{provider}}-nøglen?",
+        "enableMessage": "Nøglen vil betjene Kilo-katalogmodeller som f.eks. moonshotai/kimi-k2.6, og model-ID'er, der starter med {{prefix}}, holder op med at virke med den. Modeller uden et katalog-ID er ikke længere tilgængelige via denne nøgle.",
+        "enableConfirm": "Brug katalogmodel-ID'er",
+        "disableTitle": "Brug udbyderens model-ID'er til {{provider}}-nøglen?",
+        "disableMessage": "Nøglen holder op med at betjene Kilo-katalogmodeller og betjener i stedet model-ID'er, der starter med {{prefix}}.",
+        "disableOrgMessage": "Nøglen holder op med at betjene Kilo-katalogmodeller og betjener i stedet model-ID'er, der starter med {{prefix}}. Organisationens model- og udbyderrestriktioner gælder ikke længere for forespørgsler via denne nøgle.",
+        "disableConfirm": "Brug udbyderens model-ID'er",
+        "enabled": "Nøglen betjener nu Kilo-katalogets model-ID'er",
+        "disabled": "Nøglen betjener nu udbyderens model-ID'er"
+      },
+      "priority": "Prioritet {{position}}",
+      "moveUp": "Flyt {{provider}} op",
+      "moveDown": "Flyt {{provider}} ned",
+      "reordered": "{{provider}} flyttet til prioritet {{position}} af {{total}}."
     },
     "dataExport": {
       "title": "Dine data",
@@ -1367,7 +1385,10 @@
       "cancelReasonBitbucketReviewerDisabled": "Kodegennemgang blev slået fra for Bitbucket, så denne gennemgang blev annulleret. Slå den til igen, og kør gennemgangen igen.",
       "cancelReasonBitbucketPullRequestChanged": "Bitbucket-pull requesten blev ændret, så denne gennemgang blev erstattet.",
       "cancelReasonCancelled": "Denne gennemgang blev annulleret.",
-      "cancelReasonInterrupted": "Denne gennemgang blev afbrudt."
+      "cancelReasonInterrupted": "Denne gennemgang blev afbrudt.",
+      "gitlabCredentialRejected": "GitLab afviste den tilknyttede legitimationsoplysning, mens denne gennemgang blev forberedt.",
+      "selectAttempt": "Vælg forsøg",
+      "attemptNumber": "Forsøg {{number}}"
     },
     "reviewMemory": {
       "title": "Hukommelse for gennemgange",
@@ -1633,6 +1654,83 @@
       "title": "Løs rettede gennemgangstråde",
       "githubSubtitle": "Når en senere gennemgang bekræfter, at et tidligere fund fra Kilo er rettet, løses den pågældende gennemgangstråd. Dette omfatter en manuel gennemgang, der offentliggøres på pull requesten. Tråde med svar, tråde fra andre forfattere og fund uden sikkert bevis forbliver åbne.",
       "gitlabSubtitle": "Når en senere gennemgang bekræfter, at et tidligere fund fra Kilo er rettet, løses den pågældende gennemgangstråd. Kun automatiske gennemgange løser tråde; en manuel gennemgang lader dem stå åbne. Tråde med svar, tråde fra andre forfattere og fund uden sikkert bevis forbliver åbne."
+    },
+    "excludedBranches": {
+      "title": "Udeladte basisgrene",
+      "hint": "Kodegennemgangen gennemgår ikke automatisk pull requests fra disse grene i nogen kodelagre. Navne er præcise og versalfølsomme.",
+      "fieldLabel": "Grennavn",
+      "placeholder": "grennavn",
+      "listLabel": "Udeladte grene",
+      "add": "Tilføj",
+      "remove": "Fjern {{branch}}",
+      "emptyTitle": "Ingen udeladte grene",
+      "invalid": "Brug et grennavn på 1-255 tegn uden mellemrum eller kontroltegn.",
+      "limit": "Du kan udelade op til {{max}} grene på tværs af alle kodelagre.",
+      "count_one": "{{displayCount}} gren",
+      "count_other": "{{displayCount}} grene"
+    },
+    "bitbucketOAuth": {
+      "title": "Bitbucket-forbindelse",
+      "attentionTitle": "Bitbucket-adgang kræver opmærksomhed",
+      "attentionOverviewDescription": "Denne Bitbucket-forbindelse kræver opmærksomhed, før kodelagre er tilgængelige.",
+      "reconnectDescription": "Bitbucket OAuth-forbindelsen kan ikke bruge sin nuværende legitimationsoplysning. Afbryd Bitbucket fra Kilo, og forbind det derefter igen med OAuth.",
+      "readOnlyTitle": "Skrivebeskyttet organisationsintegration",
+      "readOnlyWorkspaceSelection": "Du kan se Bitbucket-forbindelsen. En organisationsejer eller faktureringschef skal vælge et arbejdsområde, før adgang til kodelagre er tilgængelig.",
+      "readOnlyReconnect": "Du kan se Bitbucket-forbindelsen. En organisationsejer eller faktureringschef skal afbryde Bitbucket og forbinde det igen med OAuth.",
+      "waitingOtherUserTitle": "Valg af arbejdsområde venter på en anden bruger",
+      "waitingOtherUserDescription": "Kun brugeren, der oprettede Bitbucket-forbindelsen, kan vælge arbejdsområdet. Bed vedkommende om at vælge det, før adgang til kodelagre er tilgængelig.",
+      "noWorkspacesTitle": "Ingen Bitbucket-arbejdsområder tilgængelige",
+      "noWorkspacesDescription": "Afbryd Bitbucket, og forbind OAuth igen med en konto, der har adgang til arbejdsområdet.",
+      "chooseWorkspaceTitle": "Vælg arbejdsområde",
+      "chooseWorkspaceDescription": "Vælg det Bitbucket-arbejdsområde, som denne Kilo-organisation skal bruge.",
+      "workspaceGroupLabel": "Bitbucket-arbejdsområde",
+      "selectWorkspace": "Vælg arbejdsområde",
+      "selectFailed": "Kunne ikke vælge Bitbucket-arbejdsområdet. Prøv igen.",
+      "manageConnection": "Administrér forbindelse",
+      "disconnectTitle": "Vil du afbryde Bitbucket?",
+      "disconnectMessage": "Kilo stopper med at gennemgå Bitbucket-pull requests for denne organisation. Du kan oprette forbindelse igen når som helst.",
+      "disconnectFailed": "Kunne ikke afbryde Bitbucket. Prøv igen."
+    },
+    "gitlabPartialEnable": {
+      "webhookCleanupFailed": "Den administrerede webhook kunne ikke fjernes automatisk; slet den i GitLab, eller synkronisér webhooks igen.",
+      "followUp": "Ret adgang eller projektindstillinger i GitLab, vælg dem derefter igen, og gem.",
+      "toast_other": "Kodegennemgang aktiveret; {{count}} kodelagre blev slået fra. Gennemgå detaljerne nedenfor.",
+      "title_other": "{{count}} kodelagre blev slået fra, mens Code Reviewer blev aktiveret",
+      "description_one": "Code Reviewer er aktiveret for dine øvrige valgte kodelagre. Kodelageret nedenfor kunne ikke opsættes og blev fjernet fra dit valg:",
+      "description_other": "Code Reviewer er aktiveret for dine øvrige valgte kodelagre. Kodelagrene nedenfor kunne ikke opsættes og blev fjernet fra dit valg:",
+      "toast_one": "Kodegennemgang aktiveret; {{count}} kodelager blev slået fra. Gennemgå detaljerne nedenfor.",
+      "title_one": "{{count}} kodelager blev slået fra, mens kodegennemgang blev aktiveret"
+    },
+    "compute": {
+      "description": "Vælg den maskine, som hver kodegennemgang kører på. $t(organization.auditLog.detail.dataCollection.followSetting) bruger den dedikerede gennemgangs-compute.",
+      "kiloDefaultDescription": "Dedikeret gennemgangscompute",
+      "rowTitle": "Tildeling",
+      "rowLabel": "Compute: {{value}}",
+      "savedUnavailable": "Den gemte tildeling af beregningskraft er ikke tilgængelig. Vælg Kilo-standard eller en anden mulighed.",
+      "loadFailed": "Kunne ikke indlæse compute-muligheder.",
+      "reason": {
+        "kiloHosted": "Kilo-hostede containerstørrelser er ikke tilgængelige til kodegennemgange. Vælg Kilos standard eller en BYOC-tildeling.",
+        "unsupportedProvider": "Denne compute-udbyder er ikke tilgængelig til kodegennemgange. Vælg Kilos standard eller en understøttet BYOC-tildeling.",
+        "disabled": "Compute-valg er ikke aktiveret for denne organisation.",
+        "notOffered": "Denne compute-tildeling tilbydes ikke længere."
+      }
+    },
+    "computeNotice": {
+      "fallbackTitle": "Den valgte compute er ikke tilgængelig",
+      "fallbackDefaultReason": "Den valgte compute-allokering er ikke tilgængelig.",
+      "fallbackRunsOnDefault": "Kodegennemgange kører på Kilos standard-compute.",
+      "byocTitle": "Kodegennemgange bruger din cloud-compute",
+      "byocDescription": "Hver kodegennemgang kører på {{compute}}. Din cloud-udbyder fakturerer den compute til din konto; Kilo-kreditter dækker kun modelbrug.",
+      "errorTitle": "Prisen for Cloud Agents er ikke tilgængelig",
+      "errorDescription": "Kodegennemgange bruger Cloud Agents. Vi kunne ikke bekræfte compute-faktureringen for denne konto.",
+      "policyTitle": "Compute til kodegennemgang",
+      "policyIncluded": "Inkluderet",
+      "policyRollout": "Ingen gebyr (udrulning)",
+      "policyUnavailable": "Ikke tilgængelig for kodegennemgange",
+      "paidTitle": "Kodegennemgange bruger betalte Cloud Agents",
+      "paidDescription": "Hver kodegennemgang bruger Cloud Agent-compute, en betalt ressource.",
+      "paidUsage": "Forbrug af compute: {{rate}}. Compute-omkostninger opkræves på dine Kilo-kreditter, adskilt fra modelbrug.",
+      "priceUnavailable": "Prisen er ikke tilgængelig"
     }
   },
   "securityAgent": {
@@ -2394,7 +2492,14 @@
       "manualOverrides": "Manuelle tilsidesættelser",
       "openSettingsToReview": "Åbn Indstillinger for at gennemgå",
       "profileSelection": "Valg af profil",
-      "profileLayerAccessibility": "{{label}}: {{detail}}"
+      "profileLayerAccessibility": "{{label}}: {{detail}}",
+      "eligibilityLimitedTitle": "Gratis modeller tilgængelige",
+      "eligibilityLimitedDescription": "Din saldo er {{balance}}. Cloud Agent kræver mindst {{minimum}} for at bruge alle modeller; gratis og BYOK-modeller er fortsat tilgængelige.",
+      "limitedAccessModelBlocked": "Den valgte model kræver kreditter. Vælg en gratis eller BYOK-model for at starte.",
+      "limitedAccessPinnedModelBlocked": "Denne agent bruger en betalt model. Vælg en gratis eller BYOK-model eller en anden agent for at starte.",
+      "githubIdentityHintBody": "Foretag commit som dig selv i stedet for Kilo-botten.",
+      "githubIdentityHintConnect": "Opsæt identitet",
+      "githubIdentityHintDismiss": "Luk identitetstip"
     },
     "environment": {
       "loadingEnvironments": "Indlæser miljøer",
@@ -2482,7 +2587,9 @@
     "partRenderer": {
       "updatedFileCount_one": "{{displayCount}} fil er opdateret.",
       "updatedFileCount": "{{displayCount}} filer er opdateret.",
-      "updatedFileCount_other": "{{displayCount}} filer er opdateret."
+      "updatedFileCount_other": "{{displayCount}} filer er opdateret.",
+      "subtask": "Underopgave",
+      "subtaskPrompt": "Prompt: {{prompt}}"
     },
     "toolCard": {
       "accessibility": "Værktøj: {{label}}, {{status}}",
@@ -2629,7 +2736,13 @@
         "header": "Overskrift",
         "question": "Spørgsmål",
         "options": "Valgmuligheder"
-      }
+      },
+      "fileDiagnostics": "Fildiagnostik",
+      "diagnosticError": "Fejl",
+      "loadingFullOutput": "Viser en forhåndsvisning. Indlæser det fulde output…",
+      "fullOutputUnavailable": "Det fulde output er ikke længere tilgængeligt. Viser en forhåndsvisning.",
+      "fullOutputTooLarge": "Det fulde output er for stort til at vise her. Viser en forhåndsvisning.",
+      "fullOutputFailed": "Kunne ikke indlæse det fulde output. Viser en forhåndsvisning."
     },
     "messageErrorBoundary": {
       "failedToRender": "Kunne ikke vise indholdet."
@@ -3096,6 +3209,12 @@
     },
     "childSessionCallback": {
       "resultTruncated": "Resultatet er afkortet."
+    },
+    "runtimeContinuation": {
+      "title": "Fortsat automatisk",
+      "interrupted": "Det forrige svar blev afbrudt.",
+      "restarted": "Serveren blev genstartet, mens agenten arbejdede.",
+      "output-limit": "Svaret nåede grænsen for output-tokens."
     }
   },
   "bootstrap": {
@@ -3312,7 +3431,51 @@
     "productsUnavailablePlay": "Google Play-produkter er utilgængelige",
     "purchaseDifferentAccountPlay": "Dette Google Play-køb er ikke knyttet til din Kilo-konto. Log ind på den Google-konto, der blev brugt til købet, og prøv igen.",
     "purchaseMissingPurchaseToken": "Google Play-købet indeholdt ikke en købstoken.",
-    "shareReferral": "Del henvisning"
+    "shareReferral": "Del henvisning",
+    "referrals": {
+      "appliedBonusValue": "Anvendt bonusværdi",
+      "appliedRewards": "Anvendte belønninger",
+      "eligibilityActiveDescription": "Du kan dele nu. Optjente belønninger forbliver afventende, indtil den næste kvalificerede personlige månedlige Kilo Pass-basisudstedelse, hvorefter den ældste afventende belønning anvendes automatisk.",
+      "eligibilityActiveTitle": "Klar til din næste kvalificerede månedlige udstedelse.",
+      "eligibilityInactiveDescription": "Du kan fortsætte med at dele. Optjente belønninger forbliver afventende, indtil der oprettes en kvalificeret personlig månedlig Kilo Pass-basisudstedelse, hvorefter den ældste afventende belønning anvendes automatisk.",
+      "eligibilityInactiveTitle": "Belønninger forbliver afventende, indtil dit månedlige Kilo Pass aktiveres.",
+      "eligibilityLabel": "Berettigelse",
+      "eligibilityNoPassDescription": "Hver belønning anvendes automatisk på din næste kvalificerede månedlige kreditbonus, når du har et aktivt månedligt Kilo Pass.",
+      "eligibilityNoPassTitle": "Alle Kilo-brugere kan henvise — en belønning kræver et aktivt Kilo Pass.",
+      "eligibilityPausedDescription": "Pauserede eller opsagte planer bevarer optjente belønninger som afventende, indtil det månedlige pass genoptages eller fornyes med en kvalificeret basisudstedelse, hvorefter den ældste afventende belønning anvendes automatisk.",
+      "eligibilityPausedTitle": "Belønninger venter på din næste kvalificerede månedlige udstedelse.",
+      "eligibilityYearlyDescription": "Du kan fortsætte med at dele og optjene. Afventende belønninger anvendes kun automatisk på en fremtidig kvalificeret månedlig Kilo Pass-udstedelse.",
+      "eligibilityYearlyTitle": "Årlige planer kan ikke anvende henvisningsbelønninger endnu.",
+      "errorTitle": "Kunne ikke indlæse henvisningsbelønninger",
+      "historyLabel": "Belønningshistorik",
+      "loadingLabel": "Indlæser Kilo Pass-henvisningsbelønninger",
+      "noRewardsDescription": "Del dit Kilo Pass-henvisningslink for at optjene en fremtidig månedlig bonus, som forbliver afventende, indtil den anvendes automatisk.",
+      "noRewardsTitle": "Ingen henvisningsbelønninger endnu",
+      "pendingBonusValue": "Afventende bonusværdi",
+      "pendingRewards": "Afventende belønninger",
+      "referrerCapReachedDescription": "{{granted}} af {{limit}} belønninger til henviser tildelt. Du kan fortsætte med at dele — kvalificerede henviste personer kan stadig optjene deres belønning, men du optjener ikke endnu en belønning til henviser.",
+      "referrerCapReachedTitle": "Grænse for henvisningsbelønning nået",
+      "referrerRewardsGranted": "Tildelte belønninger til henviser",
+      "referrerRewardsGrantedValue": "{{granted}} af {{limit}}",
+      "rewardApplied": "Anvendt {{date}}",
+      "rewardEarned": "Optjent {{date}}",
+      "rewardExpires": "Udløber {{date}}",
+      "rewardReviewRequired": "Der kræves gennemgang af support, før denne belønning ændres.",
+      "roleReferee": "Henvisning, du brugte",
+      "roleReferrer": "Henvisning, du delte",
+      "rowTitle": "Henvisningsbelønninger",
+      "statusApplied": "Anvendt",
+      "statusCanceled": "Belønning annulleret",
+      "statusExpired": "Udløbet belønning",
+      "statusPending": "Afventer udstedelse",
+      "statusReviewRequired": "Gennemgang påkrævet",
+      "statusReversed": "Tilbageført",
+      "summaryLabel": "Belønningsoversigt",
+      "tierUnknown": "Kilo Pass-plan",
+      "title": "Kilo Pass-henvisninger",
+      "totalBonusValue": "Samlet bonusværdi",
+      "totalRewards": "Samlede belønninger"
+    }
   },
   "consent": {
     "kilo": "Kilo",
@@ -3817,7 +3980,15 @@
         "mcp": "Brug MCP",
         "read": "Læs filer"
       },
-      "whenToUseLabel": "Hvornår skal denne tilstand bruges"
+      "whenToUseLabel": "Hvornår skal denne tilstand bruges",
+      "builtInLockedHint": "Indbyggede tilstande beholder deres navn og identifikator.",
+      "builtInSection": "Indbyggede tilstande",
+      "customSection": "Brugerdefinerede organisationstilstande",
+      "revertAction": "Gendan standard",
+      "revertMessage": "De indbyggede indstillinger gendannes for alle i denne organisation. Den brugerdefinerede rute bevares.",
+      "revertTitle": "Gendan denne tilstand?",
+      "statusDefault": "Indbygget standard",
+      "statusOverridden": "Tilsidesat"
     },
     "groups": {
       "create": "Ny gruppe",
@@ -4965,7 +5136,8 @@
     "metadataFailureProvider": "udbyderfejl",
     "metadataFailureTool": "værktøjsfejl",
     "metadataStopped": "Seneste kørsel blev stoppet",
-    "metadataFailureOther": "uspecificeret fejl"
+    "metadataFailureOther": "uspecificeret fejl",
+    "capped": "Viser de seneste briefinger."
   },
   "systemSearch": {
     "couldNotOpenResult": "Kunne ikke åbne dette søgeresultat"
@@ -5054,7 +5226,28 @@
     },
     "topProjects": "Mest brugte projekter",
     "topUsers": "Mest brugte brugere",
-    "unattributed": "Ikke tildelt"
+    "unattributed": "Ikke tildelt",
+    "activeUsers": "Aktive brugere",
+    "activeBots": "Aktive bots",
+    "activeBotsCount_one": "+ {{displayCount}} aktiv bot",
+    "activeBotsCount_other": "+ {{displayCount}} aktive bots",
+    "featureAdoption": {
+      "title": "Ibrugtagning af funktioner",
+      "description": "Se hvilke af organisationens funktioner der er konfigureret eller er blevet brugt.",
+      "featuresAdopted": "funktioner taget i brug",
+      "progressA11y": "{{percent}} % af funktionerne taget i brug",
+      "emptyTitle": "Ingen data om ibrugtagning af funktioner endnu",
+      "emptyDescription": "Oplysninger om ibrugtagning vises, når organisationen konfigurerer eller bruger en Enterprise-funktion.",
+      "notEnabled": "Ikke aktiveret",
+      "notUsed": "Ikke brugt",
+      "sourceControlTitle": "Kildekodekontrol",
+      "sourceControlDescription": "Forbind GitHub eller GitLab for at bringe repositorier og udviklingsarbejdsgange ind i Kilo.",
+      "codeReviewerDescription": "Kør AI-assisterede gennemgange af pull requests eller merge requests.",
+      "securityAgentDescription": "Overvåg repositorier for sikkerhedsfund og mulige udbedringer.",
+      "teamWorkflowTitle": "Teamworkflow",
+      "teamWorkflowDescription": "Forbind Slack, Discord eller Linear for at bringe Kilo ind i dit teams arbejdsgang.",
+      "cloudAgentDescription": "Start en Cloud Agent-session til organisationens udviklingsarbejde."
+    }
   },
   "integrations": {
     "title": "Integrationer",
@@ -5110,6 +5303,7 @@
     "triggers": {
       "title": "Udløsere og webhooks",
       "subtitle": "Automatiser Cloud Agent-kørsler fra et webhook-kald eller en tidsplan.",
+      "capped": "Viser de seneste udløsere.",
       "new": "Ny udløser",
       "create": "Opret udløser",
       "emptyTitle": "Ingen udløsere endnu",
@@ -5187,7 +5381,18 @@
         "authHeaderRequired": "Indtast headernavnet.",
         "authSecretRequired": "Indtast den delte hemmelighed.",
         "authSecretTooShort": "Brug mindst 16 tegn."
-      }
+      },
+      "skipIfRunning": "Spring over, hvis en tidligere kørsel stadig er i gang",
+      "skipIfRunningDescriptionWebhook": "Webhook-anmodninger kvitteres og springes over, mens en kørsel er i gang.",
+      "skipIfRunningDescriptionScheduled": "Planlagte kørsler springes over, indtil den aktuelle kørsel er færdig.",
+      "sandboxHelp": "Automatisk bruger dit Cloud Agent-repository og organisationens standardindstillinger. Valg af sandbox kan påvirke compute-omkostningerne.",
+      "sandboxLoading": "Indlæser sandbox-muligheder...",
+      "sandboxLoadFailed": "Sandbox-mulighederne kunne ikke indlæses. Prøv igen for at skifte sandbox, eller vælg Automatisk.",
+      "sandboxUnavailableSaved": "Den gemte sandbox tilbydes ikke længere. Den bevares, medmindre du vælger en anden sandbox eller Automatisk.",
+      "sandboxUnavailableSelected": "Den valgte sandbox er ikke tilgængelig. Vælg en anden sandbox eller Automatisk.",
+      "sandboxRetry": "Prøv at indlæse sandbox-muligheder igen",
+      "sandboxDedicatedLegacy": "Dedikeret Standard (legacy)",
+      "sandboxUnavailableSuffix": "(ikke tilgængelig)"
     },
     "environments": {
       "title": "Cloud Agent-miljøer",
@@ -5329,7 +5534,28 @@
     "autoRoutingModeDescription": "Vælg Bedste nøjagtighed pr. dollar, Bedste nøjagtighed eller Billigste, eller nedarv hvert medlems tilstand.",
     "customRoutersTitle": "Brugerdefinerede routere",
     "customRoutersDescription": "Diriger anmodninger på tværs af en pulje af modeller, du vælger, med status for indgange og benchmark-fremskridt.",
-    "openAutoRouting": "Åbn Auto-routing"
+    "openAutoRouting": "Åbn Auto-routing",
+    "enableNewModels": "Slå nye modeller til som standard",
+    "enableNewModelsNote": "Medlemmer kan bruge nye modeller, så snart en aktiveret udbyder tilbyder dem.",
+    "disableNewModelsNote": "Nye modeller forbliver deaktiveret, indtil en administrator slår dem til på fanen Modeller. Hver ny model opføres i revisionsloggen.",
+    "newModelsAutoTierRefusal": "Erstat eventuelle Auto-niveauer for organisationen, der bruges som rute eller fallback, før du slår nye modeller fra som standard.",
+    "providersFilteredEmpty": "Ingen udbydere matcher disse filtre.",
+    "providerFiltersTitle": "Udbyderfiltre",
+    "providerFiltersOpen": "Filtre",
+    "providerFilterNoTraining": "Ingen træning",
+    "providerFilterZdr": "Nul datalagring (ZDR)",
+    "providerFilterReported": "Rapporteret",
+    "providerFilterNotGuaranteed": "Ikke garanteret",
+    "providerFilterLocation": "Hovedkvarter",
+    "providerFilterLocationEmpty": "Der er ingen oplysninger om hovedkvarter tilgængelige.",
+    "providerFilterChipNoTraining": "Ingen træning: {{value}}",
+    "providerFilterChipZdr": "ZDR: {{value}}",
+    "providerFilterChipLocation": "Placering: {{value}}",
+    "providerFilterRemove": "Fjern {{filter}}",
+    "providerMetadataError": "Udbyderdetaljer kunne ikke indlæses.",
+    "providerMetadataErrorDescription": "Prøv igen for at se politikmærker og hovedkvarterfiltre.",
+    "providerBadgeSafetyOnly": "Kun sikkerhed",
+    "providerBadgeByokRequired": "BYOK påkrævet"
   },
   "settingsSearch": {
     "placeholder": "Søg efter indstillinger",
@@ -5362,7 +5588,14 @@
     "billingDateRenewsAt": "Fornyes den",
     "attentionPastDue": "Betaling skal genoprettes før {{date}}.",
     "attentionPendingCancellation": "Adgangen er fortsat aktiv indtil {{date}}.",
-    "staleRefresh": "Kunne ikke opdatere dine kodeplaner."
+    "staleRefresh": "Kunne ikke opdatere dine kodeplaner.",
+    "cancelDialogTitle": "Annuller {{plan}}?",
+    "cancelDialogMessage": "Dit {{plan}}-abonnement forbliver aktivt indtil {{date}}. Derefter stopper faktureringen, Kilo sletter den installerede {{provider}}-nøgle, hvis du ikke har erstattet den, og tilbagekalder den adgangsoplysning, der blev udstedt til dette abonnement.",
+    "cancelAtPeriodEnd": "Annuller ved periodens udløb",
+    "keepSubscription": "Behold abonnement",
+    "cancelled": "Kodeplansabonnementet annulleres ved periodens udløb",
+    "detailEmptyTitle": "Abonnement ikke fundet",
+    "detailEmptyDescription": "Dette kodeplansabonnement er ikke længere tilgængeligt."
   },
   "ssh": {
     "title": "SSH",

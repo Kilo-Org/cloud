@@ -12,6 +12,8 @@ import {
   getToolCardImageUri,
   isToolCardImagePending,
   MAX_CACHED_ATTACHMENTS,
+  toolAttachmentCacheKey,
+  toolAttachmentKindForMime,
   useToolCardImageUri,
 } from '@/components/agents/tool-card-image-cache';
 import { stripDataUrlBase64Prefix } from '@/lib/base64-data-url';
@@ -189,6 +191,24 @@ function mockTempWrite(write: () => Promise<void>): void {
   });
 }
 
+describe('toolAttachmentKindForMime', () => {
+  it('classifies image mimes separately from file mimes', () => {
+    expect(toolAttachmentKindForMime('image/png')).toBe('image');
+    expect(toolAttachmentKindForMime('application/pdf')).toBe('file');
+    expect(toolAttachmentKindForMime('text/plain')).toBe('file');
+  });
+});
+
+describe('toolAttachmentCacheKey', () => {
+  it('keeps the legacy bare part id for images and namespaces files', () => {
+    expect(toolAttachmentCacheKey('part-1', 'image')).toBe('part-1');
+    expect(toolAttachmentCacheKey('part-1', 'file')).toBe('file\0part-1');
+    expect(toolAttachmentCacheKey('part-1', 'file')).not.toBe(
+      toolAttachmentCacheKey('part-1', 'image')
+    );
+  });
+});
+
 describe('extensionForImageMime', () => {
   it('maps png and jpeg, and passes other subtypes through', () => {
     expect(extensionForImageMime('image/png')).toBe('png');
@@ -354,8 +374,8 @@ describe('cacheToolAttachment', () => {
     });
 
     await vi.waitFor(() => {
-      expect(getToolCardImageUri('part-send')).toBe(
-        'file:///cache/tool-card-images/part-send-report.pdf'
+      expect(getToolCardImageUri('part-send', 'file')).toBe(
+        'file:///cache/tool-card-images/file-part-send-report.pdf'
       );
     });
     expect(expoFileSystemMock.Directory).toHaveBeenCalledWith('file:///cache', 'tool-card-images');
@@ -363,11 +383,54 @@ describe('cacheToolAttachment', () => {
       idempotent: true,
       intermediates: true,
     });
-    const file = tempInstanceFor('part-send-report.pdf');
-    // getSafeCacheFilename({ id: 'part-send', filename: 'report.pdf' })
-    //  → 'part-send-report.pdf' (after sanitization)
-    expect(file?.filename).toMatch(/^part-send-report\.pdf\.tmp-\d+$/);
+    const file = tempInstanceFor('file-part-send-report.pdf');
+    // getSafeCacheFilename({ id: 'file-part-send', filename: 'report.pdf' })
+    //  → 'file-part-send-report.pdf' (after sanitization)
+    expect(file?.filename).toMatch(/^file-part-send-report\.pdf\.tmp-\d+$/);
     expect(file?.written).toEqual({ content: 'QUJD', encoding: 'base64' });
+  });
+
+  it('caches image and file attachments for the same part id independently', async () => {
+    cacheToolAttachment('part-mixed', {
+      mime: 'image/png',
+      dataUrl: 'data:image/png;base64,QUFB',
+    });
+    cacheToolAttachment('part-mixed', {
+      mime: 'application/pdf',
+      dataUrl: 'data:application/pdf;base64,QUJD',
+      filename: 'report.pdf',
+    });
+
+    await vi.waitFor(() => {
+      expect(getToolCardImageUri('part-mixed')).toBe(
+        'file:///cache/tool-card-images/part-mixed.png'
+      );
+      expect(getToolCardImageUri('part-mixed', 'file')).toBe(
+        'file:///cache/tool-card-images/file-part-mixed-report.pdf'
+      );
+    });
+  });
+
+  it('separates image and file on-disk names when the sanitized filenames match', async () => {
+    cacheToolAttachment('part-same-name', {
+      mime: 'image/png',
+      dataUrl: 'data:image/png;base64,QUFB',
+      filename: 'report.pdf',
+    });
+    cacheToolAttachment('part-same-name', {
+      mime: 'application/pdf',
+      dataUrl: 'data:application/pdf;base64,QUJD',
+      filename: 'report.pdf',
+    });
+
+    await vi.waitFor(() => {
+      expect(getToolCardImageUri('part-same-name')).toBe(
+        'file:///cache/tool-card-images/part-same-name-report.pdf'
+      );
+      expect(getToolCardImageUri('part-same-name', 'file')).toBe(
+        'file:///cache/tool-card-images/file-part-same-name-report.pdf'
+      );
+    });
   });
 
   it('uses extension-based naming when no filename is provided (image fallback)', async () => {
@@ -435,15 +498,15 @@ describe('cacheToolAttachment', () => {
     });
 
     await vi.waitFor(() => {
-      expect(tempInstanceFor('part-xss.vnd._script_alert')?.written).toEqual({
+      expect(tempInstanceFor('file-part-xss.vnd._script_alert')?.written).toEqual({
         content: 'AAA',
         encoding: 'base64',
       });
     });
-    const file = tempInstanceFor('part-xss.vnd._script_alert');
-    // getSafeCacheFilename({ id: 'part-xss', filename: 'vnd.<script>alert' })
+    const file = tempInstanceFor('file-part-xss.vnd._script_alert');
+    // getSafeCacheFilename({ id: 'file-part-xss', filename: 'vnd.<script>alert' })
     // mock sanitizes → 'vnd._script_alert'
-    expect(file?.filename).toMatch(/^part-xss\.vnd\._script_alert\.tmp-\d+$/);
+    expect(file?.filename).toMatch(/^file-part-xss\.vnd\._script_alert\.tmp-\d+$/);
   });
 
   it('routes a very long MIME subtype through the safe filename function', async () => {
@@ -461,7 +524,7 @@ describe('cacheToolAttachment', () => {
     // to 255 bytes.  This test verifies the code path routes through the safe
     // function instead of raw concatenation (the temp sibling carries that
     // name plus the `.tmp-<n>` suffix).
-    expect(file?.filename).toMatch(/^part-long\..*\.tmp-\d+$/);
+    expect(file?.filename).toMatch(/^file-part-long\..*\.tmp-\d+$/);
   });
 
   it('shares the dedupe set across filename and extension-based calls', async () => {
@@ -680,6 +743,45 @@ describe('cacheToolAttachment bounds', () => {
     await vi.waitFor(() => {
       expect(getToolCardImageUri('part-huge')).toBeDefined();
     });
+  });
+
+  it('drops a leftover directory past the file-count cap before the first write', async () => {
+    const leftover = Object.create(expoFileSystemMock.File.prototype as object) as object;
+    Object.defineProperty(leftover, 'size', { value: 1 });
+    expoFileSystemMock.directoryList.mockReturnValueOnce(
+      Array.from({ length: MAX_CACHED_ATTACHMENTS + 1 }, () => leftover)
+    );
+
+    cacheToolAttachment('part-over-count', {
+      mime: 'image/png',
+      dataUrl: 'data:image/png;base64,AAA',
+    });
+    await vi.waitFor(() => {
+      expect(getToolCardImageUri('part-over-count')).toBeDefined();
+    });
+
+    expect(expoFileSystemMock.directoryDelete).toHaveBeenCalledTimes(1);
+    expect(expoFileSystemMock.directoryDelete.mock.invocationCallOrder[0]).toBeLessThan(
+      expoFileSystemMock.File.mock.invocationCallOrder[0] ?? Number.POSITIVE_INFINITY
+    );
+  });
+
+  it('retains a leftover directory exactly at the file-count cap', async () => {
+    const leftover = Object.create(expoFileSystemMock.File.prototype as object) as object;
+    Object.defineProperty(leftover, 'size', { value: 1 });
+    expoFileSystemMock.directoryList.mockReturnValueOnce(
+      Array.from({ length: MAX_CACHED_ATTACHMENTS }, () => leftover)
+    );
+
+    cacheToolAttachment('part-at-count-cap', {
+      mime: 'image/png',
+      dataUrl: 'data:image/png;base64,AAA',
+    });
+    await vi.waitFor(() => {
+      expect(getToolCardImageUri('part-at-count-cap')).toBeDefined();
+    });
+
+    expect(expoFileSystemMock.directoryDelete).not.toHaveBeenCalled();
   });
 
   it('keeps the files of this process when a failed write opens the directory again', async () => {

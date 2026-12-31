@@ -919,6 +919,7 @@ describe('OpenAI OIDC Back-Channel Logout Postgres store', () => {
           checkedAccountId: accountId,
           checkedDomain: 'example.com',
           required: false,
+          liveAuthority: async () => ({ outcome: 'not_found' as const }),
         });
         const logout = logOut({ sid });
         await waitForLockWaiters(owner, rows[0].pid, 1);
@@ -1057,7 +1058,12 @@ describe('OpenAI OIDC Back-Channel Logout Postgres store', () => {
       const { rows } = await racer.query<{ pid: number }>('SELECT pg_backend_pid() AS pid');
 
       const { completed, logout } = await new IdentityStore(racer).transaction(async tx => {
-        const sso = { checkedAccountId: accountId, checkedDomain: 'example.com', required: false };
+        const sso = {
+          checkedAccountId: accountId,
+          checkedDomain: 'example.com',
+          required: false,
+          liveAuthority: async () => ({ outcome: 'not_found' as const }),
+        };
         const completed = await completeFlow(tx, { ...inFlight.input, sso }, null);
         const logout = logOut(kind === 'sid' ? { sid } : { sub });
         await waitForLockWaiters(owner, rows[0].pid, 1);

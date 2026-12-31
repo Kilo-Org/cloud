@@ -1,9 +1,13 @@
 import { useMutation, useQuery, useQueryClient } from '@tanstack/react-query';
 import { useMemo } from 'react';
-import { toast } from 'sonner-native';
 
 import { pickReadError } from '@/components/profiles/profile-read-error-view';
-import { mergeRepositoryOptions, type RepoOption } from '@/components/profiles/repo-bindings-model';
+import {
+  mergeRepositoryOptions,
+  type RepoOption,
+  type RepoPickerProviders,
+} from '@/components/profiles/repo-bindings-model';
+import { announcingToast } from '@/lib/a11y/announcing-toast';
 import { withOrganization } from '@/lib/hooks/agent-profile-mutation-helpers';
 import { type AgentRepoBinding } from '@/lib/hooks/agent-profile-types';
 import { keepPreviousDataForQueryKey } from '@/lib/hooks/use-agent-profiles';
@@ -74,7 +78,7 @@ export function useRepoBindingMutations(organizationId?: string) {
       void queryClient.invalidateQueries(bindingsFilter);
     },
     onError: (error: { message: string }) => {
-      toast.error(error.message);
+      announcingToast.error(error.message);
     },
   };
 
@@ -126,8 +130,37 @@ export function useRepoOptions(organizationId: string | undefined, enabled: bool
     [enabled, github.data, gitlab.data]
   );
 
+  const providers = useMemo<RepoPickerProviders>(
+    () => ({
+      github: {
+        isPending: enabled && github.isPending,
+        isError: github.isError,
+        hasData: github.data !== undefined,
+        error: github.error,
+      },
+      gitlab: {
+        isPending: enabled && gitlab.isPending,
+        isError: gitlab.isError,
+        hasData: gitlab.data !== undefined,
+        error: gitlab.error,
+      },
+    }),
+    [
+      enabled,
+      github.isPending,
+      github.isError,
+      github.data,
+      github.error,
+      gitlab.isPending,
+      gitlab.isError,
+      gitlab.data,
+      gitlab.error,
+    ]
+  );
+
   return {
     repositories,
+    providers,
     isLoading: enabled && (github.isPending || gitlab.isPending),
     isError: github.isError || gitlab.isError,
     // Two parallel reads can fail for different reasons; the picker classifies
@@ -135,8 +168,14 @@ export function useRepoOptions(organizationId: string | undefined, enabled: bool
     error: pickReadError([github.error, gitlab.error]),
     isRefetching: github.isRefetching || gitlab.isRefetching,
     refetch: () => {
-      void github.refetch();
-      void gitlab.refetch();
+      // Retry only the providers that have not succeeded yet, so a healthy
+      // provider's rows stay in place instead of blanking during a refetch.
+      if (github.isPending || github.isError) {
+        void github.refetch();
+      }
+      if (gitlab.isPending || gitlab.isError) {
+        void gitlab.refetch();
+      }
     },
   };
 }

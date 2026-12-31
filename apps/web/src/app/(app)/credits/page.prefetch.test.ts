@@ -1,16 +1,21 @@
 import React from 'react';
 import { HydrationBoundary, QueryClient, hydrate } from '@tanstack/react-query';
-import { TRPCError } from '@trpc/server';
 import { beforeEach, describe, expect, it, jest } from '@jest/globals';
 
 (globalThis as typeof globalThis & { React: typeof React }).React = React;
 
-const mockGetUserFromAuthOrRedirect =
-  jest.fn<(loggedOutRedirectUrl?: string) => Promise<Record<string, unknown>>>();
-const mockCreateTRPCContext = jest.fn<() => Promise<Record<string, unknown>>>();
+const AUTH_RESPONSE = { user: { id: 'user-1' } };
+const mockGetServerComponentUserOrRedirect =
+  jest.fn<
+    (
+      loggedOutRedirectUrl?: string
+    ) => Promise<{ auth: Record<string, unknown>; user: Record<string, unknown> }>
+  >();
+const mockCreateTRPCContext =
+  jest.fn<(args?: { resolvedAuth?: unknown }) => Promise<Record<string, unknown>>>();
 const mockCaptureException = jest.fn();
 const mockCreditsPageClient = jest.fn(() => null);
-function makeProxy(options: { reject?: unknown; hang?: boolean } = {}) {
+function makeProxy(options: { reject?: unknown; hang?: boolean; autoTopUpReject?: unknown } = {}) {
   const run = <T>(value: T): Promise<T> => {
     if (options.hang) return new Promise<T>(() => {});
     if (options.reject !== undefined) return Promise.reject(options.reject);
@@ -18,6 +23,17 @@ function makeProxy(options: { reject?: unknown; hang?: boolean } = {}) {
   };
   return {
     user: {
+      getAutoTopUpPaymentMethod: {
+        queryOptions: () => ({
+          queryKey: ['autoTopUpPaymentMethod'],
+          queryFn: () => {
+            if (options.autoTopUpReject !== undefined) {
+              return Promise.reject(options.autoTopUpReject);
+            }
+            return run({ enabled: true, amountCents: 2000, paymentMethod: null });
+          },
+        }),
+      },
       getCreditSummary: {
         queryOptions: (_input: unknown) => ({
           queryKey: ['creditSummary'],
@@ -63,8 +79,8 @@ jest.mock('@trpc/tanstack-react-query', () => ({
 jest.mock('@kilocode/web-shared/lib/trpc/init', () => ({
   createTRPCContext: mockCreateTRPCContext,
 }));
-jest.mock('@kilocode/web-shared/lib/user/server', () => ({
-  getUserFromAuthOrRedirect: mockGetUserFromAuthOrRedirect,
+jest.mock('@/lib/auth/server-component-auth', () => ({
+  getServerComponentUserOrRedirect: mockGetServerComponentUserOrRedirect,
 }));
 jest.mock('./CreditsPageClient', () => ({
   __esModule: true,
@@ -96,18 +112,27 @@ async function loadPage() {
 describe('CreditsPage prefetch', () => {
   beforeEach(() => {
     jest.clearAllMocks();
-    mockGetUserFromAuthOrRedirect.mockResolvedValue({ id: 'user-1' });
+    mockGetServerComponentUserOrRedirect.mockResolvedValue({
+      auth: AUTH_RESPONSE,
+      user: AUTH_RESPONSE.user,
+    });
     mockCreateTRPCContext.mockResolvedValue({ user: { id: 'user-1' } });
   });
 
-  it('seeds balance summary, deduction history, purchase history, grant history, and paid-credit policy so the loaded screen paints first', async () => {
+  it('seeds balance summary, deduction history, purchase history, grant history, paid-credit policy, and auto top-up so the loaded screen paints first', async () => {
     const CreditsPage = await loadPage();
     const page = await CreditsPage();
 
-    expect(mockGetUserFromAuthOrRedirect).toHaveBeenCalledWith(
+    const createdClient = (
+      mockCreateTRPCOptionsProxy.mock.calls[0]?.[0] as { queryClient?: QueryClient } | undefined
+    )?.queryClient;
+    expect(createdClient?.getDefaultOptions().queries?.gcTime).toBe(Infinity);
+    expect(createdClient?.getDefaultOptions().queries?.retry).toBe(false);
+
+    expect(mockGetServerComponentUserOrRedirect).toHaveBeenCalledWith(
       '/users/sign_in?callbackPath=/credits'
     );
-    expect(mockCreateTRPCContext).not.toHaveBeenCalled();
+    expect(mockCreateTRPCContext).toHaveBeenCalledWith({ resolvedAuth: AUTH_RESPONSE });
     expect(mockCreateTRPCOptionsProxy).toHaveBeenCalledWith(
       expect.objectContaining({ ctx: { user: { id: 'user-1' } } })
     );
@@ -128,6 +153,31 @@ describe('CreditsPage prefetch', () => {
     });
     expect(hydratedQueryData(page, ['creditGrants'])).toEqual({ grants: [], hasMore: false });
     expect(hydratedQueryData(page, ['policy'])).toEqual({ creditExpiryPolicy: 'one_year' });
+    expect(hydratedQueryData(page, ['autoTopUpPaymentMethod'])).toEqual({
+      enabled: true,
+      amountCents: 2000,
+      paymentMethod: null,
+    });
+    expect(collectElements(page).some(element => element.type === mockCreditsPageClient)).toBe(
+      true
+    );
+  });
+
+  it('keeps the page and other hydrated queries when the auto top-up prefetch fails', async () => {
+    const failure = new Error('auto top-up unavailable');
+    mockCreateTRPCOptionsProxy.mockImplementationOnce(() =>
+      makeProxy({ autoTopUpReject: failure })
+    );
+    const CreditsPage = await loadPage();
+    const page = await CreditsPage();
+
+    expect(mockCaptureException).toHaveBeenCalledWith(failure);
+    expect(hydratedQueryData(page, ['autoTopUpPaymentMethod'])).toBeUndefined();
+    expect(hydratedQueryData(page, ['creditSummary'])).toEqual({
+      totalBalance_mUsd: 0,
+      expiringCreditGroups: [],
+      isFirstPurchase: false,
+    });
     expect(collectElements(page).some(element => element.type === mockCreditsPageClient)).toBe(
       true
     );
@@ -135,81 +185,11 @@ describe('CreditsPage prefetch', () => {
 
   it('propagates the unauthenticated redirect before prefetching', async () => {
     const redirectSentinel = new Error('NEXT_REDIRECT');
-    mockGetUserFromAuthOrRedirect.mockRejectedValue(redirectSentinel);
+    mockGetServerComponentUserOrRedirect.mockRejectedValue(redirectSentinel);
     const CreditsPage = await loadPage();
 
     await expect(CreditsPage()).rejects.toBe(redirectSentinel);
     expect(mockCreateTRPCContext).not.toHaveBeenCalled();
     expect(mockCreateTRPCOptionsProxy).not.toHaveBeenCalled();
-  });
-
-  it('renders the client page without hydration when a prefetch query fails', async () => {
-    const failure = new Error('query unavailable');
-    mockCreateTRPCOptionsProxy.mockImplementationOnce(() => makeProxy({ reject: failure }));
-    const CreditsPage = await loadPage();
-    const page = await CreditsPage();
-
-    expect(mockCaptureException).toHaveBeenCalledWith(failure);
-    expect(collectElements(page).some(element => element.type === mockCreditsPageClient)).toBe(
-      true
-    );
-    expect(hydratedQueryData(page, ['creditSummary'])).toBeUndefined();
-    expect(hydratedQueryData(page, ['creditDeductions'])).toBeUndefined();
-  });
-
-  it.each(['UNAUTHORIZED', 'FORBIDDEN'] as const)(
-    'does not report expected %s refusals from prefetch queries to Sentry',
-    async code => {
-      mockCreateTRPCOptionsProxy.mockImplementationOnce(() =>
-        makeProxy({ reject: new TRPCError({ code }) })
-      );
-      const CreditsPage = await loadPage();
-      const page = await CreditsPage();
-
-      expect(mockCaptureException).not.toHaveBeenCalled();
-      expect(collectElements(page).some(element => element.type === mockCreditsPageClient)).toBe(
-        true
-      );
-      expect(hydratedQueryData(page, ['creditSummary'])).toBeUndefined();
-      expect(hydratedQueryData(page, ['creditDeductions'])).toBeUndefined();
-    }
-  );
-
-  it('reports SERVICE_UNAVAILABLE from prefetch queries so backend outages stay visible', async () => {
-    const outage = new TRPCError({ code: 'SERVICE_UNAVAILABLE' });
-    mockCreateTRPCOptionsProxy.mockImplementationOnce(() => makeProxy({ reject: outage }));
-    const CreditsPage = await loadPage();
-    const page = await CreditsPage();
-
-    expect(mockCaptureException).toHaveBeenCalledWith(outage);
-    expect(collectElements(page).some(element => element.type === mockCreditsPageClient)).toBe(
-      true
-    );
-    expect(hydratedQueryData(page, ['creditSummary'])).toBeUndefined();
-    expect(hydratedQueryData(page, ['creditDeductions'])).toBeUndefined();
-  });
-
-  it('returns the page when the timeout elapses before prefetch queries resolve', async () => {
-    jest.useFakeTimers();
-    try {
-      mockCreateTRPCOptionsProxy.mockImplementationOnce(() => makeProxy({ hang: true }));
-      const CreditsPage = await loadPage();
-      const pagePromise = CreditsPage();
-
-      await jest.advanceTimersByTimeAsync(0);
-      expect(mockCreateTRPCOptionsProxy).toHaveBeenCalledTimes(1);
-
-      await jest.advanceTimersByTimeAsync(1500);
-      const page = await pagePromise;
-
-      expect(mockCaptureException).not.toHaveBeenCalled();
-      expect(hydratedQueryData(page, ['creditSummary'])).toBeUndefined();
-      expect(hydratedQueryData(page, ['creditDeductions'])).toBeUndefined();
-      expect(hydratedQueryData(page, ['purchaseHistory', 0])).toBeUndefined();
-      expect(hydratedQueryData(page, ['creditGrants'])).toBeUndefined();
-      expect(hydratedQueryData(page, ['policy'])).toBeUndefined();
-    } finally {
-      jest.useRealTimers();
-    }
   });
 });

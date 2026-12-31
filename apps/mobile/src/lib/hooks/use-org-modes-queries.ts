@@ -63,8 +63,12 @@ export function useOrgModeMutations(organizationId: string, canManageBilling = f
       scope,
     }),
     remove: useMutation({
-      mutationFn: (input: { modeId: string }) =>
-        trpcClient.organizations.modes.delete.mutate({ organizationId, modeId: input.modeId }),
+      mutationFn: (input: { modeId: string; preserveRoute?: boolean }) =>
+        trpcClient.organizations.modes.delete.mutate({
+          organizationId,
+          modeId: input.modeId,
+          ...(input.preserveRoute === true ? { preserve_route: true } : {}),
+        }),
       onSuccess,
       onError,
       scope,

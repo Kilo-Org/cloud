@@ -3,8 +3,18 @@ import * as os from 'node:os';
 import * as path from 'node:path';
 import { afterEach, describe, expect, it } from 'vitest';
 import { loadManifest } from './load';
-import { loadStsSecretNames, runSecretGuard, SECRET_VALUE_PATTERNS } from './guard';
+import {
+  loadStsSecretNames,
+  runSecretGuard,
+  SECRET_VALUE_PATTERNS,
+  StsEnvironmentGrantSubsetSchema,
+  StsPolicySubsetSchema,
+} from './guard';
 import { PROVIDER_TOKEN_PATTERN_SOURCES } from '../../app-shared/src/credential-keys';
+import {
+  STS_POLICY_ENV_GRANT_SECRET_FIELDS,
+  STS_POLICY_SECRET_FIELDS,
+} from '../../sts-contracts/src/bundle';
 
 const tempDirs: string[] = [];
 
@@ -512,6 +522,15 @@ vars:
     for (const source of Object.values(PROVIDER_TOKEN_PATTERN_SOURCES)) {
       expect(sources.has(source)).toBe(true);
     }
+  });
+
+  it('mirrors the canonical STS policy secret fields', () => {
+    expect(Object.keys(StsPolicySubsetSchema.shape).sort()).toEqual(
+      ['environmentGrants', ...STS_POLICY_SECRET_FIELDS].sort()
+    );
+    expect(Object.keys(StsEnvironmentGrantSubsetSchema.shape).sort()).toEqual(
+      [...STS_POLICY_ENV_GRANT_SECRET_FIELDS].sort()
+    );
   });
 
   it('rejects provider tokens covered only by aligned pattern sources', () => {

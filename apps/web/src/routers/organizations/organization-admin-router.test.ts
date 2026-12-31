@@ -1,12 +1,19 @@
-import { createSessionCallerForUser } from '@/routers/test-utils';
+import { createTRPCRouter } from '@kilocode/web-shared/lib/trpc/init';
+import {
+  createSessionCallerForRouter,
+  type SessionCallerForRouterOptions,
+} from '@/routers/router-test-caller';
+import { organizationsRouter } from './organization-router';
 import { PAID_ORGANIZATION_SEAT_SUBSCRIPTION_STATUSES } from '@kilocode/organization-entitlement';
-import { db } from '@kilocode/web-shared/lib/drizzle';
+import type * as AppSharedCommerce from '@kilocode/app-shared/commerce';
+import { Client, db, pool } from '@kilocode/web-shared/lib/drizzle';
 import {
   admin_action_audit_logs,
   organization_audit_logs,
   organizations,
   credit_transactions,
   organization_seats_purchases,
+  kilocode_users,
   organization_membership_removals,
   organization_memberships,
   organization_service_fee_exemptions,
@@ -25,6 +32,7 @@ import {
   uts_web_authority_versions,
 } from '@kilocode/db/schema';
 import { eq, and, inArray, lt, sql } from 'drizzle-orm';
+import { reconcileCreditExpirationsInTransaction } from '@kilocode/db/credit-expiration';
 import { insertTestUser } from '@kilocode/web-shared/tests/helpers/user.helper';
 import { createTestOrganization } from '@kilocode/web-shared/tests/helpers/organization.helper';
 import { clearUtsCopyFixtures } from '@/tests/helpers/uts-copy-fixtures';
@@ -87,6 +95,10 @@ jest.mock('@/lib/organizations/organization-billing', () => ({
 
 import { syncOrganizationStripeRootMetadata } from '@/lib/organizations/organization-billing';
 import { normalizeSsoDomain } from '@kilocode/app-shared/organizations/sso-domain';
+
+const testRouter = createTRPCRouter({ organizations: organizationsRouter });
+const createSessionCallerForUser = (userId: string, opts?: SessionCallerForRouterOptions) =>
+  createSessionCallerForRouter(testRouter, userId, opts);
 
 async function runScheduledAfterResponse(): Promise<void> {
   const callbacks = mockAfterResponse.mock.calls.map(([callback]) => callback);
@@ -1262,6 +1274,498 @@ describe('organization admin router', () => {
     });
   });
 
+  describe('updateCreditExpiry', () => {
+    beforeEach(async () => {
+      await db
+        .update(organizations)
+        .set({
+          total_microdollars_acquired: 0,
+          microdollars_used: 0,
+          microdollars_balance: 0,
+          next_credit_expiration_at: null,
+        })
+        .where(eq(organizations.id, testOrganization.id));
+
+      await db
+        .delete(credit_transactions)
+        .where(eq(credit_transactions.organization_id, testOrganization.id));
+
+      await db
+        .delete(admin_action_audit_logs)
+        .where(eq(admin_action_audit_logs.target_id, testOrganization.id));
+    });
+
+    it('updates a mistaken promotional grant expiry earlier without touching an earlier-expiring paid lot', async () => {
+      const caller = await createSessionCallerForUser(adminUser.id);
+      const paidExpiry = new Date(Date.now() + 360 * 24 * 3600 * 1000).toISOString();
+      const mistakenBonusExpiry = new Date(Date.now() + 365 * 24 * 3600 * 1000).toISOString();
+      const correctedBonusExpiry = new Date(Date.now() + 30 * 24 * 3600 * 1000).toISOString();
+
+      const [paidLot] = await db
+        .insert(credit_transactions)
+        .values({
+          organization_id: testOrganization.id,
+          kilo_user_id: adminUser.id,
+          amount_microdollars: 1_000_000_000,
+          is_free: false,
+          paid_credit_policy: 'one_year',
+          credit_source: 'stripe',
+          stripe_payment_id: `pi_test_${Date.now()}`,
+          description: 'Organization top-up via stripe',
+          expiry_date: paidExpiry,
+          original_baseline_microdollars_used: 0,
+          expiration_baseline_microdollars_used: 0,
+        })
+        .returning();
+
+      const [bonusLot] = await db
+        .insert(credit_transactions)
+        .values({
+          organization_id: testOrganization.id,
+          kilo_user_id: adminUser.id,
+          created_by_kilo_user_id: adminUser.id,
+          amount_microdollars: 2_450_000_000,
+          is_free: true,
+          credit_source: 'promotion',
+          credit_category: 'organization_custom',
+          description: 'Kilo pass Pro x 100 ( Bonus )',
+          expiry_date: mistakenBonusExpiry,
+          original_baseline_microdollars_used: 0,
+          expiration_baseline_microdollars_used: 0,
+        })
+        .returning();
+
+      await db
+        .update(organizations)
+        .set({
+          total_microdollars_acquired: 3_450_000_000,
+          microdollars_used: 350_000_000,
+          microdollars_balance: 3_100_000_000,
+          next_credit_expiration_at: paidExpiry,
+        })
+        .where(eq(organizations.id, testOrganization.id));
+
+      const result = await caller.organizations.admin.updateCreditExpiry({
+        organizationId: testOrganization.id,
+        transactionId: bonusLot.id,
+        expiry_date: correctedBonusExpiry,
+        reason: 'Correct typo requested by customer@example.com',
+      });
+
+      expect(result).toMatchObject({
+        transactionId: bonusLot.id,
+        previous_expiry_date: mistakenBonusExpiry,
+        expiry_date: correctedBonusExpiry,
+        remaining_microdollars: 2_450_000_000,
+      });
+
+      const [updatedPaid] = await db
+        .select()
+        .from(credit_transactions)
+        .where(eq(credit_transactions.id, paidLot.id));
+      const [updatedBonus] = await db
+        .select()
+        .from(credit_transactions)
+        .where(eq(credit_transactions.id, bonusLot.id));
+      const [updatedOrg] = await db
+        .select({
+          total_microdollars_acquired: organizations.total_microdollars_acquired,
+          microdollars_balance: organizations.microdollars_balance,
+          next_credit_expiration_at: organizations.next_credit_expiration_at,
+        })
+        .from(organizations)
+        .where(eq(organizations.id, testOrganization.id));
+
+      // Historical $350 spend stays locked on the paid lot that was earlier before reordering;
+      // the full $2,450 bonus moves cleanly to correctedBonusExpiry with baseline advanced.
+      expect(updatedPaid.retired_microdollars).toBe(0);
+      expect(updatedPaid.consumed_microdollars).toBe(350_000_000);
+      expect(updatedPaid.expiration_baseline_microdollars_used).toBe(350_000_000);
+      expect(new Date(updatedPaid.expiry_date!).toISOString()).toBe(paidExpiry);
+
+      expect(updatedBonus.retired_microdollars).toBe(0);
+      expect(updatedBonus.consumed_microdollars).toBe(0);
+      expect(updatedBonus.expiration_baseline_microdollars_used).toBe(350_000_000);
+      expect(new Date(updatedBonus.expiry_date!).toISOString()).toBe(correctedBonusExpiry);
+
+      expect(updatedOrg.total_microdollars_acquired).toBe(3_450_000_000);
+      expect(updatedOrg.microdollars_balance).toBe(3_100_000_000);
+      expect(new Date(updatedOrg.next_credit_expiration_at!).toISOString()).toBe(
+        correctedBonusExpiry
+      );
+
+      const auditRows = await db
+        .select()
+        .from(admin_action_audit_logs)
+        .where(
+          and(
+            eq(admin_action_audit_logs.target_id, testOrganization.id),
+            eq(admin_action_audit_logs.action, 'organization.credit.expiry.update')
+          )
+        );
+      expect(auditRows).toHaveLength(1);
+      expect(auditRows[0]?.metadata).toMatchObject({
+        transactionId: bonusLot.id,
+        previousExpiryDate: mistakenBonusExpiry,
+        expiryDate: correctedBonusExpiry,
+        remainingMicrodollars: 2_450_000_000,
+        reason: 'Correct typo requested by [redacted-email]',
+      });
+
+      // Advancing past correctedBonusExpiry expires only the edited bonus lot; paid lot stays intact.
+      await db.transaction(tx =>
+        reconcileCreditExpirationsInTransaction(
+          { type: 'organization', id: testOrganization.id },
+          tx,
+          new Date(new Date(correctedBonusExpiry).getTime() + 1000)
+        )
+      );
+      const [orgAfterExpiry] = await db
+        .select({
+          microdollars_balance: organizations.microdollars_balance,
+          next_credit_expiration_at: organizations.next_credit_expiration_at,
+        })
+        .from(organizations)
+        .where(eq(organizations.id, testOrganization.id));
+      expect(orgAfterExpiry.microdollars_balance).toBe(650_000_000);
+      expect(new Date(orgAfterExpiry.next_credit_expiration_at!).toISOString()).toBe(paidExpiry);
+    });
+
+    it('normalizes lots before extending expiry later so prior spend is not shifted onto other lots', async () => {
+      const caller = await createSessionCallerForUser(adminUser.id);
+      const soonBonusExpiry = new Date(Date.now() + 15 * 24 * 3600 * 1000).toISOString();
+      const paidExpiry = new Date(Date.now() + 90 * 24 * 3600 * 1000).toISOString();
+      const extendedBonusExpiry = new Date(Date.now() + 365 * 24 * 3600 * 1000).toISOString();
+
+      const [bonusLot] = await db
+        .insert(credit_transactions)
+        .values({
+          organization_id: testOrganization.id,
+          kilo_user_id: adminUser.id,
+          created_by_kilo_user_id: adminUser.id,
+          amount_microdollars: 10_000_000,
+          is_free: true,
+          credit_source: 'promotion',
+          credit_category: 'organization_custom',
+          description: 'Short promo bonus',
+          expiry_date: soonBonusExpiry,
+          original_baseline_microdollars_used: 0,
+          expiration_baseline_microdollars_used: 0,
+        })
+        .returning();
+
+      const [paidLot] = await db
+        .insert(credit_transactions)
+        .values({
+          organization_id: testOrganization.id,
+          kilo_user_id: adminUser.id,
+          amount_microdollars: 10_000_000,
+          is_free: false,
+          paid_credit_policy: 'one_year',
+          credit_source: 'stripe',
+          description: 'Paid top-up',
+          expiry_date: paidExpiry,
+          original_baseline_microdollars_used: 0,
+          expiration_baseline_microdollars_used: 0,
+        })
+        .returning();
+
+      await db
+        .update(organizations)
+        .set({
+          total_microdollars_acquired: 20_000_000,
+          microdollars_used: 4_000_000,
+          microdollars_balance: 16_000_000,
+          next_credit_expiration_at: soonBonusExpiry,
+        })
+        .where(eq(organizations.id, testOrganization.id));
+
+      const result = await caller.organizations.admin.updateCreditExpiry({
+        organizationId: testOrganization.id,
+        transactionId: bonusLot.id,
+        expiry_date: extendedBonusExpiry,
+      });
+
+      expect(result.remaining_microdollars).toBe(6_000_000);
+
+      const [updatedBonus] = await db
+        .select()
+        .from(credit_transactions)
+        .where(eq(credit_transactions.id, bonusLot.id));
+      const [updatedPaid] = await db
+        .select()
+        .from(credit_transactions)
+        .where(eq(credit_transactions.id, paidLot.id));
+      const [updatedOrg] = await db
+        .select({ next_credit_expiration_at: organizations.next_credit_expiration_at })
+        .from(organizations)
+        .where(eq(organizations.id, testOrganization.id));
+
+      // The $4 already spent from bonusLot stays recorded on bonusLot; paidLot keeps all $10.
+      expect(updatedBonus.consumed_microdollars).toBe(4_000_000);
+      expect(updatedBonus.expiration_baseline_microdollars_used).toBe(4_000_000);
+      expect(updatedPaid.consumed_microdollars).toBe(0);
+      expect(updatedPaid.expiration_baseline_microdollars_used).toBe(4_000_000);
+      expect(new Date(updatedOrg.next_credit_expiration_at!).toISOString()).toBe(paidExpiry);
+    });
+
+    it('supports clearing expiry_date to never expire and setting expiry on a non-expiring promo grant', async () => {
+      const caller = await createSessionCallerForUser(adminUser.id);
+      const initialExpiry = new Date(Date.now() + 30 * 24 * 3600 * 1000).toISOString();
+      const reassignedExpiry = new Date(Date.now() + 60 * 24 * 3600 * 1000).toISOString();
+
+      await caller.organizations.admin.grantCredit({
+        organizationId: testOrganization.id,
+        amount_usd: 25,
+        description: 'Promo lot',
+        expiry_date: initialExpiry,
+      });
+
+      const [grant] = await db
+        .select()
+        .from(credit_transactions)
+        .where(eq(credit_transactions.organization_id, testOrganization.id));
+
+      const cleared = await caller.organizations.admin.updateCreditExpiry({
+        organizationId: testOrganization.id,
+        transactionId: grant.id,
+        expiry_date: null,
+      });
+      expect(cleared.expiry_date).toBeNull();
+
+      const [orgAfterClear] = await db
+        .select({ next_credit_expiration_at: organizations.next_credit_expiration_at })
+        .from(organizations)
+        .where(eq(organizations.id, testOrganization.id));
+      expect(orgAfterClear.next_credit_expiration_at).toBeNull();
+
+      const restored = await caller.organizations.admin.updateCreditExpiry({
+        organizationId: testOrganization.id,
+        transactionId: grant.id,
+        expiry_date: reassignedExpiry,
+      });
+      expect(restored.expiry_date).toBe(reassignedExpiry);
+
+      const [orgAfterRestore] = await db
+        .select({ next_credit_expiration_at: organizations.next_credit_expiration_at })
+        .from(organizations)
+        .where(eq(organizations.id, testOrganization.id));
+      expect(new Date(orgAfterRestore.next_credit_expiration_at!).toISOString()).toBe(
+        reassignedExpiry
+      );
+    });
+
+    it('rejects paid grants, negative debits, closed lots, fully consumed lots, foreign transactions, and non-credit-managers', async () => {
+      const caller = await createSessionCallerForUser(adminUser.id);
+      const nonManagerCaller = await createSessionCallerForUser(adminWithoutCreditAccess.id);
+      const futureExpiry = new Date(Date.now() + 45 * 24 * 3600 * 1000).toISOString();
+
+      // Paid grant
+      await caller.organizations.admin.grantCredit({
+        organizationId: testOrganization.id,
+        amount_usd: 10,
+        creditKind: 'paid',
+      });
+      const [paidGrant] = await db
+        .select()
+        .from(credit_transactions)
+        .where(eq(credit_transactions.organization_id, testOrganization.id));
+
+      await expect(
+        caller.organizations.admin.updateCreditExpiry({
+          organizationId: testOrganization.id,
+          transactionId: paidGrant.id,
+          expiry_date: futureExpiry,
+        })
+      ).rejects.toMatchObject({ code: 'BAD_REQUEST' });
+
+      // Negative debit
+      await caller.organizations.admin.grantCredit({
+        organizationId: testOrganization.id,
+        amount_usd: -2,
+        description: 'Debit',
+      });
+      const [debit] = await db
+        .select()
+        .from(credit_transactions)
+        .where(
+          and(
+            eq(credit_transactions.organization_id, testOrganization.id),
+            lt(credit_transactions.amount_microdollars, 0)
+          )
+        );
+      await expect(
+        caller.organizations.admin.updateCreditExpiry({
+          organizationId: testOrganization.id,
+          transactionId: debit.id,
+          expiry_date: futureExpiry,
+        })
+      ).rejects.toMatchObject({ code: 'BAD_REQUEST' });
+
+      // Closed (expired) promotional lot
+      const [closedPromo] = await db
+        .insert(credit_transactions)
+        .values({
+          organization_id: testOrganization.id,
+          kilo_user_id: adminUser.id,
+          amount_microdollars: 5_000_000,
+          is_free: true,
+          credit_source: 'promotion',
+          credit_category: 'organization_custom',
+          description: 'Already expired bonus',
+          expiry_date: futureExpiry,
+          original_baseline_microdollars_used: 0,
+          expiration_baseline_microdollars_used: 0,
+        })
+        .returning();
+      await db.insert(credit_transactions).values({
+        organization_id: testOrganization.id,
+        kilo_user_id: 'system',
+        amount_microdollars: 0,
+        is_free: true,
+        credit_category: 'credits_expired',
+        original_transaction_id: closedPromo.id,
+        description: 'Expired: Already expired bonus',
+      });
+
+      await expect(
+        caller.organizations.admin.updateCreditExpiry({
+          organizationId: testOrganization.id,
+          transactionId: closedPromo.id,
+          expiry_date: futureExpiry,
+        })
+      ).rejects.toMatchObject({
+        code: 'BAD_REQUEST',
+        message: 'This credit grant has already expired or been closed',
+      });
+
+      // Verify creditTransactions query marks closed lot as is_closed = true
+      const txList = await caller.organizations.admin.creditTransactions({
+        organizationId: testOrganization.id,
+        limit: 20,
+      });
+      const listedClosed = txList.transactions.find(tx => tx.id === closedPromo.id);
+      const listedPaid = txList.transactions.find(tx => tx.id === paidGrant.id);
+      expect(listedClosed?.is_closed).toBe(true);
+      expect(listedPaid?.is_closed).toBe(false);
+
+      // Fully consumed promotional lot
+      const [spentPromo] = await db
+        .insert(credit_transactions)
+        .values({
+          organization_id: testOrganization.id,
+          kilo_user_id: adminUser.id,
+          amount_microdollars: 3_000_000,
+          consumed_microdollars: 3_000_000,
+          is_free: true,
+          credit_source: 'promotion',
+          credit_category: 'organization_custom',
+          description: 'Spent bonus',
+          expiry_date: futureExpiry,
+          original_baseline_microdollars_used: 0,
+          expiration_baseline_microdollars_used: 0,
+        })
+        .returning();
+
+      await expect(
+        caller.organizations.admin.updateCreditExpiry({
+          organizationId: testOrganization.id,
+          transactionId: spentPromo.id,
+          expiry_date: null,
+        })
+      ).rejects.toMatchObject({
+        code: 'BAD_REQUEST',
+        message: 'This credit grant has no remaining balance to update',
+      });
+
+      // Non-credit-manager admin rejected
+      await expect(
+        nonManagerCaller.organizations.admin.updateCreditExpiry({
+          organizationId: testOrganization.id,
+          transactionId: spentPromo.id,
+          expiry_date: null,
+        })
+      ).rejects.toThrow('Credit management access required');
+
+      // Pre-policy purchased Kilo Pass base lot (is_free=true, null policy/source) rejected
+      const [legacyKpoBase] = await db
+        .insert(credit_transactions)
+        .values({
+          organization_id: testOrganization.id,
+          kilo_user_id: adminUser.id,
+          amount_microdollars: 4_900_000_000,
+          is_free: true,
+          paid_credit_policy: null,
+          credit_source: null,
+          credit_category: 'kpo:base:legacy-snapshot-1',
+          description: 'Kilo Pass organization base issuance',
+          expiry_date: null,
+          original_baseline_microdollars_used: 0,
+          expiration_baseline_microdollars_used: 0,
+        })
+        .returning();
+
+      // Pre-policy parent-to-child transfer with null credit_source rejected
+      const [legacyTransferIn] = await db
+        .insert(credit_transactions)
+        .values({
+          organization_id: testOrganization.id,
+          kilo_user_id: adminUser.id,
+          amount_microdollars: 1_000_000_000,
+          is_free: true,
+          paid_credit_policy: null,
+          credit_source: null,
+          credit_category: 'parent_to_child_transfer_in',
+          description: 'Legacy transfer from parent',
+          expiry_date: null,
+          original_baseline_microdollars_used: 0,
+          expiration_baseline_microdollars_used: 0,
+        })
+        .returning();
+
+      await expect(
+        caller.organizations.admin.updateCreditExpiry({
+          organizationId: testOrganization.id,
+          transactionId: legacyKpoBase.id,
+          expiry_date: futureExpiry,
+        })
+      ).rejects.toMatchObject({ code: 'BAD_REQUEST' });
+
+      await expect(
+        caller.organizations.admin.updateCreditExpiry({
+          organizationId: testOrganization.id,
+          transactionId: legacyTransferIn.id,
+          expiry_date: futureExpiry,
+        })
+      ).rejects.toMatchObject({ code: 'BAD_REQUEST' });
+
+      const listWithLegacy = await caller.organizations.admin.creditTransactions({
+        organizationId: testOrganization.id,
+        limit: 20,
+      });
+      expect(
+        listWithLegacy.transactions.find(tx => tx.id === legacyKpoBase.id)?.can_edit_expiry
+      ).toBe(false);
+      expect(
+        listWithLegacy.transactions.find(tx => tx.id === legacyTransferIn.id)?.can_edit_expiry
+      ).toBe(false);
+
+      // Transaction belonging to another org rejected as NOT_FOUND
+      const otherOrg = await createTestOrganization('Other Org For Expiry Test', adminUser.id, 0);
+      try {
+        await expect(
+          caller.organizations.admin.updateCreditExpiry({
+            organizationId: otherOrg.id,
+            transactionId: spentPromo.id,
+            expiry_date: null,
+          })
+        ).rejects.toMatchObject({ code: 'NOT_FOUND' });
+      } finally {
+        await db.delete(organizations).where(eq(organizations.id, otherOrg.id));
+      }
+    });
+  });
+
   describe('creditTransactions', () => {
     it('returns creator details to admins without requiring credit management access', async () => {
       await db
@@ -1276,13 +1780,61 @@ describe('organization admin router', () => {
       });
 
       const caller = await createSessionCallerForUser(adminWithoutCreditAccess.id);
-      const [transaction] = await caller.organizations.admin.creditTransactions({
+      const result = await caller.organizations.admin.creditTransactions({
         organizationId: testOrganization.id,
       });
+      const [transaction] = result.transactions;
 
+      expect(result.total_count).toBe(1);
       expect(transaction.created_by_kilo_user_id).toBe(adminUser.id);
       expect(transaction.created_by_user_name).toBe(adminUser.google_user_name);
       expect(transaction.created_by_user_email).toBe(adminUser.google_user_email);
+    });
+
+    it('returns at most the rendered window and total_count excluding consumption rows', async () => {
+      await db
+        .delete(credit_transactions)
+        .where(eq(credit_transactions.organization_id, testOrganization.id));
+
+      const visibleRows = Array.from({ length: 12 }, (_, index) => ({
+        kilo_user_id: adminUser.id,
+        created_by_kilo_user_id: adminUser.id,
+        organization_id: testOrganization.id,
+        amount_microdollars: 1_000_000 + index,
+        is_free: true,
+        credit_category: 'grant',
+        created_at: new Date(Date.UTC(2026, 0, 1, 0, 0, index)).toISOString(),
+      }));
+      const hiddenRows = Array.from({ length: 2 }, (_, index) => ({
+        kilo_user_id: adminUser.id,
+        organization_id: testOrganization.id,
+        amount_microdollars: -500,
+        is_free: false,
+        credit_category: `kpo:consumption:ai-gateway:request-${index}`,
+        created_at: new Date(Date.UTC(2026, 1, 1, 0, 0, index)).toISOString(),
+      }));
+      await db.insert(credit_transactions).values([...visibleRows, ...hiddenRows]);
+
+      const caller = await createSessionCallerForUser(adminWithoutCreditAccess.id);
+      const result = await caller.organizations.admin.creditTransactions({
+        organizationId: testOrganization.id,
+      });
+
+      expect(result.transactions).toHaveLength(10);
+      expect(result.total_count).toBe(12);
+      expect(result.transactions[0].amount_microdollars).toBe(1_000_011);
+      expect(
+        result.transactions.every(
+          transaction => !transaction.credit_category?.startsWith('kpo:consumption:')
+        )
+      ).toBe(true);
+
+      const limited = await caller.organizations.admin.creditTransactions({
+        organizationId: testOrganization.id,
+        limit: 5,
+      });
+      expect(limited.transactions).toHaveLength(5);
+      expect(limited.total_count).toBe(12);
     });
   });
 
@@ -3718,6 +4270,562 @@ describe('organization admin router', () => {
     });
   });
 
+  describe('list — lateral subscription and Kilo Pass lookups', () => {
+    it('selects the newest seat subscription and filters/counts by its status', async () => {
+      const searchPrefix = `Admin Latest Subscription ${crypto.randomUUID()}`;
+      const newestOrg = await createTestOrganization(`${searchPrefix} newest`, adminUser.id, 0);
+      const singleOrg = await createTestOrganization(`${searchPrefix} single`, adminUser.id, 0);
+      const member = await insertTestUser({
+        google_user_email: `${crypto.randomUUID()}@latest-subscription-member.example.com`,
+      });
+      const purchaseIds: string[] = [];
+
+      try {
+        await addUserToOrganization(newestOrg.id, member.id, 'member');
+        const purchases = await db
+          .insert(organization_seats_purchases)
+          .values([
+            {
+              organization_id: newestOrg.id,
+              subscription_stripe_id: `sub_test_latest_older_${crypto.randomUUID()}`,
+              subscription_status: 'active',
+              seat_count: 1,
+              amount_usd: 10,
+              created_at: '2026-01-01T00:00:00.000Z',
+              starts_at: '2026-01-01T00:00:00.000Z',
+              expires_at: '2027-01-01T00:00:00.000Z',
+              billing_cycle: 'yearly',
+            },
+            {
+              organization_id: newestOrg.id,
+              subscription_stripe_id: `sub_test_latest_newer_${crypto.randomUUID()}`,
+              subscription_status: 'past_due',
+              seat_count: 1,
+              amount_usd: 30,
+              created_at: '2026-02-01T00:00:00.000Z',
+              starts_at: '2026-02-01T00:00:00.000Z',
+              expires_at: '2027-02-01T00:00:00.000Z',
+              billing_cycle: 'yearly',
+            },
+            {
+              organization_id: singleOrg.id,
+              subscription_stripe_id: `sub_test_latest_single_${crypto.randomUUID()}`,
+              subscription_status: 'active',
+              seat_count: 1,
+              amount_usd: 20,
+              created_at: '2026-01-15T00:00:00.000Z',
+              starts_at: '2026-01-15T00:00:00.000Z',
+              expires_at: '2027-01-15T00:00:00.000Z',
+              billing_cycle: 'yearly',
+            },
+          ])
+          .returning({ id: organization_seats_purchases.id });
+        purchaseIds.push(...purchases.map(purchase => purchase.id));
+
+        const caller = await createSessionCallerForUser(adminUser.id);
+
+        const sorted = await caller.organizations.admin.list({
+          page: 1,
+          limit: 25,
+          sortBy: 'subscription_amount_usd',
+          sortOrder: 'desc',
+          search: searchPrefix,
+          mode: 'all',
+          include_deleted: false,
+        });
+        expect(
+          sorted.organizations.map(organization => ({
+            id: organization.id,
+            amount: organization.subscription_amount_usd,
+            status: organization.latest_stripe_status,
+          }))
+        ).toEqual([
+          { id: newestOrg.id, amount: 30, status: 'past_due' },
+          { id: singleOrg.id, amount: 20, status: 'active' },
+        ]);
+
+        const pastDueSingleUser = await caller.organizations.admin.list({
+          page: 1,
+          limit: 25,
+          sortBy: 'name',
+          sortOrder: 'asc',
+          search: searchPrefix,
+          mode: 'all',
+          include_deleted: false,
+          stripe_status: 'past_due',
+          has_multiple_users: false,
+        });
+        expect(pastDueSingleUser.organizations.map(organization => organization.id)).toEqual([
+          newestOrg.id,
+        ]);
+        expect(pastDueSingleUser.pagination.total).toBe(1);
+
+        const pastDueMultiUser = await caller.organizations.admin.list({
+          page: 1,
+          limit: 25,
+          sortBy: 'name',
+          sortOrder: 'asc',
+          search: searchPrefix,
+          mode: 'all',
+          include_deleted: false,
+          stripe_status: 'past_due',
+          has_multiple_users: true,
+        });
+        expect(pastDueMultiUser.organizations.map(organization => organization.id)).toEqual([
+          newestOrg.id,
+        ]);
+        expect(pastDueMultiUser.pagination.total).toBe(1);
+
+        const activeMultiUser = await caller.organizations.admin.list({
+          page: 1,
+          limit: 25,
+          sortBy: 'name',
+          sortOrder: 'asc',
+          search: searchPrefix,
+          mode: 'all',
+          include_deleted: false,
+          stripe_status: 'active',
+          has_multiple_users: true,
+        });
+        expect(activeMultiUser.organizations).toEqual([]);
+        expect(activeMultiUser.pagination.total).toBe(0);
+      } finally {
+        if (purchaseIds.length > 0) {
+          await db
+            .delete(organization_seats_purchases)
+            .where(inArray(organization_seats_purchases.id, purchaseIds));
+        }
+        await db
+          .delete(organization_memberships)
+          .where(inArray(organization_memberships.organization_id, [newestOrg.id, singleOrg.id]));
+        await db
+          .delete(organizations)
+          .where(inArray(organizations.id, [newestOrg.id, singleOrg.id]));
+        await db.delete(kilocode_users).where(eq(kilocode_users.id, member.id));
+      }
+    });
+
+    it('selects the preferred Kilo Pass agreement in both the sorted and deferred paths', async () => {
+      const searchPrefix = `Admin Lateral Kilo Pass ${crypto.randomUUID()}`;
+      const mixedOrg = await createTestOrganization(`${searchPrefix} mixed`, adminUser.id, 0);
+      const endedOrg = await createTestOrganization(`${searchPrefix} ended`, adminUser.id, 0);
+      const noneOrg = await createTestOrganization(`${searchPrefix} none`, adminUser.id, 0);
+      const termVersionIds: string[] = [];
+      const agreementIds: string[] = [];
+
+      try {
+        const now = new Date().toISOString();
+        const terms = await db
+          .insert(kilo_pass_org_term_versions)
+          .values([
+            {
+              version_key: crypto.randomUUID(),
+              tier: KiloPassTier.Tier19,
+              cadence: KiloPassCadence.Monthly,
+              billing_price_microdollars_per_pass: 19_000_000,
+              base_credit_microdollars_per_pass: 19_000_000,
+              bonus_credit_microdollars_per_pass: 4_000_000,
+              unlock_spend_microdollars_per_pass: 19_000_000,
+              bonus_mode: KiloPassOrgBonusMode.AfterBase,
+            },
+            {
+              version_key: crypto.randomUUID(),
+              tier: KiloPassTier.Tier49,
+              cadence: KiloPassCadence.Monthly,
+              billing_price_microdollars_per_pass: 49_000_000,
+              base_credit_microdollars_per_pass: 49_000_000,
+              bonus_credit_microdollars_per_pass: 12_000_000,
+              unlock_spend_microdollars_per_pass: 49_000_000,
+              bonus_mode: KiloPassOrgBonusMode.AfterBase,
+            },
+          ])
+          .returning({ id: kilo_pass_org_term_versions.id });
+        termVersionIds.push(...terms.map(term => term.id));
+
+        const agreements = await db
+          .insert(kilo_pass_org_agreements)
+          .values([
+            {
+              parent_organization_id: mixedOrg.id,
+              term_version_id: terms[1]!.id,
+              state: 'ended',
+              processing_condition: 'ready',
+              purchase_channel: 'self_serve',
+              cadence: KiloPassCadence.Monthly,
+              purchased_pass_capacity: 2,
+              issuance_anchor_at: now,
+              created_at: '2026-03-01T00:00:00.000Z',
+            },
+            {
+              parent_organization_id: mixedOrg.id,
+              term_version_id: terms[0]!.id,
+              state: 'active',
+              processing_condition: 'ready',
+              purchase_channel: 'self_serve',
+              cadence: KiloPassCadence.Monthly,
+              purchased_pass_capacity: 2,
+              issuance_anchor_at: now,
+              created_at: '2026-01-01T00:00:00.000Z',
+            },
+            {
+              parent_organization_id: endedOrg.id,
+              term_version_id: terms[0]!.id,
+              state: 'ended',
+              processing_condition: 'ready',
+              purchase_channel: 'self_serve',
+              cadence: KiloPassCadence.Monthly,
+              purchased_pass_capacity: 2,
+              issuance_anchor_at: now,
+              created_at: '2026-02-05T00:00:00.000Z',
+            },
+            {
+              parent_organization_id: endedOrg.id,
+              term_version_id: terms[1]!.id,
+              state: 'ended',
+              processing_condition: 'ready',
+              purchase_channel: 'self_serve',
+              cadence: KiloPassCadence.Monthly,
+              purchased_pass_capacity: 2,
+              issuance_anchor_at: now,
+              created_at: '2026-03-05T00:00:00.000Z',
+            },
+          ])
+          .returning({ id: kilo_pass_org_agreements.id });
+        agreementIds.push(...agreements.map(agreement => agreement.id));
+
+        const caller = await createSessionCallerForUser(adminUser.id);
+
+        const sortedByTier = await caller.organizations.admin.list({
+          page: 1,
+          limit: 25,
+          sortBy: 'kilo_pass_tier',
+          sortOrder: 'asc',
+          search: searchPrefix,
+          mode: 'all',
+          include_deleted: false,
+        });
+        expect(
+          sortedByTier.organizations.map(organization => ({
+            id: organization.id,
+            tier: organization.kilo_pass_tier,
+            state: organization.kilo_pass_state,
+          }))
+        ).toEqual([
+          { id: mixedOrg.id, tier: KiloPassTier.Tier19, state: 'active' },
+          { id: endedOrg.id, tier: KiloPassTier.Tier49, state: 'ended' },
+          { id: noneOrg.id, tier: null, state: null },
+        ]);
+
+        const sortedByName = await caller.organizations.admin.list({
+          page: 1,
+          limit: 25,
+          sortBy: 'name',
+          sortOrder: 'asc',
+          search: searchPrefix,
+          mode: 'all',
+          include_deleted: false,
+        });
+        const byId = new Map(
+          sortedByName.organizations.map(organization => [organization.id, organization])
+        );
+        expect(byId.get(mixedOrg.id)).toMatchObject({
+          kilo_pass_tier: KiloPassTier.Tier19,
+          kilo_pass_state: 'active',
+        });
+        expect(byId.get(endedOrg.id)).toMatchObject({
+          kilo_pass_tier: KiloPassTier.Tier49,
+          kilo_pass_state: 'ended',
+        });
+        expect(byId.get(noneOrg.id)).toMatchObject({
+          kilo_pass_tier: null,
+          kilo_pass_state: null,
+        });
+      } finally {
+        if (agreementIds.length > 0) {
+          await db
+            .delete(kilo_pass_org_agreements)
+            .where(inArray(kilo_pass_org_agreements.id, agreementIds));
+        }
+        if (termVersionIds.length > 0) {
+          await db
+            .delete(kilo_pass_org_term_versions)
+            .where(inArray(kilo_pass_org_term_versions.id, termVersionIds));
+        }
+        await db
+          .delete(organization_memberships)
+          .where(
+            inArray(organization_memberships.organization_id, [
+              mixedOrg.id,
+              endedOrg.id,
+              noneOrg.id,
+            ])
+          );
+        await db
+          .delete(organizations)
+          .where(inArray(organizations.id, [mixedOrg.id, endedOrg.id, noneOrg.id]));
+      }
+    });
+
+    it('plans every admin list query without a window over subscriptions or agreements', async () => {
+      const searchPrefix = `Admin Lateral Explain ${crypto.randomUUID()}`;
+      const org = await createTestOrganization(`${searchPrefix} org`, adminUser.id, 0);
+
+      type CapturedQuery = { text: string; values: unknown[] };
+      type PlanNode = {
+        'Node Type': string;
+        'Relation Name'?: string;
+        Plans?: PlanNode[];
+      };
+
+      const captured: CapturedQuery[] = [];
+      const original = Client.prototype.query as unknown as (
+        this: InstanceType<typeof Client>,
+        ...args: unknown[]
+      ) => unknown;
+
+      try {
+        const spy = jest.spyOn(Client.prototype, 'query').mockImplementation(function (
+          this: InstanceType<typeof Client>,
+          ...args: unknown[]
+        ) {
+          const [config, values] = args;
+          if (typeof config === 'string') {
+            captured.push({ text: config, values: Array.isArray(values) ? values : [] });
+          } else if (config && typeof config === 'object') {
+            const queryConfig = config as { text?: string; values?: unknown[] };
+            if (typeof queryConfig.text === 'string') {
+              captured.push({
+                text: queryConfig.text,
+                values: Array.isArray(values) ? values : (queryConfig.values ?? []),
+              });
+            }
+          }
+          return original.apply(this, args);
+        } as unknown as typeof Client.prototype.query);
+        try {
+          const caller = await createSessionCallerForUser(adminUser.id);
+          // Tier sort exercises the main query's Kilo Pass lateral and the
+          // simple count query.
+          await caller.organizations.admin.list({
+            page: 1,
+            limit: 1,
+            sortBy: 'kilo_pass_tier',
+            sortOrder: 'asc',
+            search: searchPrefix,
+            mode: 'all',
+            include_deleted: false,
+          });
+          // Name sort exercises the main query without the Kilo Pass lateral,
+          // the deferred Kilo Pass lookup for the returned page, and the
+          // subscription-less simple count query.
+          await caller.organizations.admin.list({
+            page: 1,
+            limit: 1,
+            sortBy: 'name',
+            sortOrder: 'asc',
+            search: searchPrefix,
+            mode: 'all',
+            include_deleted: false,
+          });
+          // Stripe status + multiple-users filter exercises the count query
+          // that joins the subscription lateral and membership joins.
+          await caller.organizations.admin.list({
+            page: 1,
+            limit: 1,
+            sortBy: 'name',
+            sortOrder: 'asc',
+            search: searchPrefix,
+            mode: 'all',
+            include_deleted: false,
+            stripe_status: 'past_due',
+            has_multiple_users: true,
+          });
+          // Multiple-users filter without a status filter exercises the count
+          // query that joins memberships while skipping the subscription
+          // lateral.
+          await caller.organizations.admin.list({
+            page: 1,
+            limit: 1,
+            sortBy: 'name',
+            sortOrder: 'asc',
+            search: searchPrefix,
+            mode: 'all',
+            include_deleted: false,
+            has_multiple_users: true,
+          });
+          // Status filter without the multiple-users filter exercises the
+          // count query that joins the subscription lateral without
+          // membership joins.
+          await caller.organizations.admin.list({
+            page: 1,
+            limit: 1,
+            sortBy: 'name',
+            sortOrder: 'asc',
+            search: searchPrefix,
+            mode: 'all',
+            include_deleted: false,
+            stripe_status: 'past_due',
+          });
+        } finally {
+          spy.mockRestore();
+        }
+
+        const mainQueries = captured.filter(
+          query =>
+            query.text.includes('"organizations"."seat_count"') &&
+            query.text.includes('"latest_subscriptions"') &&
+            /order by/i.test(query.text) &&
+            /\blimit\b/i.test(query.text)
+        );
+        const isDirectCountQuery = (query: CapturedQuery) =>
+          /^select count\(\*\) from "organizations"/i.test(query.text);
+        const isGroupedCountQuery = (query: CapturedQuery) =>
+          /^select count\(\*\) from \(select "organizations"\."id" from "organizations"/i.test(
+            query.text
+          );
+        const isCountQuery = (query: CapturedQuery) =>
+          isDirectCountQuery(query) || isGroupedCountQuery(query);
+        expect(mainQueries.length).toBeGreaterThanOrEqual(5);
+
+        const fromClauseOf = (query: CapturedQuery) => {
+          const fromIndex = query.text.search(/from\s+"organizations"/i);
+          expect(fromIndex).toBeGreaterThanOrEqual(0);
+          return query.text.slice(fromIndex);
+        };
+        const expectJoinBefore = (
+          query: CapturedQuery,
+          earlierRelation: string,
+          laterRelation: string
+        ) => {
+          const fromAndAfter = fromClauseOf(query);
+          const earlierIndex = fromAndAfter.indexOf(`"${earlierRelation}"`);
+          const laterIndex = fromAndAfter.indexOf(`"${laterRelation}"`);
+          expect(earlierIndex).toBeGreaterThanOrEqual(0);
+          expect(laterIndex).toBeGreaterThanOrEqual(0);
+          expect(earlierIndex).toBeLessThan(laterIndex);
+        };
+
+        const tierSortedMain = mainQueries.find(query =>
+          query.text.includes('"organization_kilo_pass_agreements"')
+        );
+        expect(tierSortedMain).toBeDefined();
+
+        const tierlessMains = mainQueries.filter(
+          query => !query.text.includes('"organization_kilo_pass_agreements"')
+        );
+        expect(tierlessMains.length).toBeGreaterThanOrEqual(4);
+        for (const mainQuery of mainQueries) {
+          // Lateral probes must precede membership joins so they run once per
+          // organization instead of once per membership row. Inspect the
+          // FROM/JOIN clause rather than the SELECT list, which also
+          // references the lateral alias.
+          expectJoinBefore(mainQuery, 'latest_subscriptions', 'organization_memberships');
+        }
+        expectJoinBefore(
+          tierSortedMain!,
+          'organization_kilo_pass_agreements',
+          'organization_memberships'
+        );
+
+        const deferredKiloPassQuery = captured.find(
+          query =>
+            query.text.includes('"kilo_pass_org_agreements"') &&
+            !query.text.includes('"latest_subscriptions"') &&
+            !/\bcount\(/i.test(query.text) &&
+            /\blateral\b/i.test(query.text)
+        );
+        expect(deferredKiloPassQuery).toBeDefined();
+        expect(deferredKiloPassQuery!.text).toMatch(/"organizations"\."id"\s+in\s*\(/i);
+
+        for (const kiloPassQuery of [tierSortedMain!, deferredKiloPassQuery!]) {
+          // The probe is split into index-aligned non-ended and ended branches
+          // so it does not sort the organization's agreement history.
+          expect(kiloPassQuery.text).toMatch(/\bunion all\b/i);
+          expect(kiloPassQuery.text).toMatch(/"state"\s*<>\s*'ended'/i);
+          expect(kiloPassQuery.text).toMatch(/"state"\s*=\s*\$\d+/i);
+        }
+
+        const subscriptionCountQuery = captured.find(
+          query =>
+            isCountQuery(query) &&
+            query.text.includes('"latest_subscriptions"') &&
+            query.text.includes('"organization_memberships"')
+        );
+        expect(subscriptionCountQuery).toBeDefined();
+        expectJoinBefore(
+          subscriptionCountQuery!,
+          'latest_subscriptions',
+          'organization_memberships'
+        );
+
+        const subscriptionCountWithoutMembershipsQuery = captured.find(
+          query =>
+            isDirectCountQuery(query) &&
+            query.text.includes('"latest_subscriptions"') &&
+            !query.text.includes('"organization_memberships"') &&
+            !query.text.includes('"organization_kilo_pass_agreements"')
+        );
+        expect(subscriptionCountWithoutMembershipsQuery).toBeDefined();
+        expect(isGroupedCountQuery(subscriptionCountQuery!)).toBe(true);
+
+        const membershipCountWithoutSubscriptionQuery = captured.find(
+          query =>
+            isGroupedCountQuery(query) &&
+            query.text.includes('"organization_memberships"') &&
+            !query.text.includes('"latest_subscriptions"') &&
+            !query.text.includes('"organization_kilo_pass_agreements"')
+        );
+        expect(membershipCountWithoutSubscriptionQuery).toBeDefined();
+
+        const simpleCountQuery = captured.find(
+          query =>
+            isDirectCountQuery(query) &&
+            !query.text.includes('"latest_subscriptions"') &&
+            !query.text.includes('"organization_kilo_pass_agreements"') &&
+            !query.text.includes('"organization_memberships"')
+        );
+        expect(simpleCountQuery).toBeDefined();
+
+        const queriesProbingLookupTables = captured.filter(query =>
+          /organization_seats_purchases|kilo_pass_org_agreements/.test(query.text)
+        );
+        expect(queriesProbingLookupTables.length).toBeGreaterThanOrEqual(8);
+
+        const relationsUnderWindowAgg = new Set<string>();
+        const collectRelations = (node: PlanNode, output: Set<string>) => {
+          if (node['Relation Name']) output.add(node['Relation Name']);
+          node.Plans?.forEach(child => collectRelations(child, output));
+        };
+        const visit = (node: PlanNode) => {
+          if (node['Node Type'] === 'WindowAgg') {
+            collectRelations(node, relationsUnderWindowAgg);
+          }
+          node.Plans?.forEach(visit);
+        };
+
+        for (const query of queriesProbingLookupTables) {
+          expect(query.text).not.toMatch(/row_number\s*\(/i);
+          const explained = await pool.query({
+            text: `EXPLAIN (FORMAT JSON) ${query.text}`,
+            values: query.values,
+          });
+          const raw = (explained.rows[0] as Record<string, unknown> | undefined)?.['QUERY PLAN'];
+          const parsed: unknown = typeof raw === 'string' ? JSON.parse(raw) : raw;
+          const root = (parsed as [{ Plan: PlanNode }])[0].Plan;
+          visit(root);
+        }
+
+        expect(relationsUnderWindowAgg.has('organization_seats_purchases')).toBe(false);
+        expect(relationsUnderWindowAgg.has('kilo_pass_org_agreements')).toBe(false);
+      } finally {
+        await db
+          .delete(organization_memberships)
+          .where(eq(organization_memberships.organization_id, org.id));
+        await db.delete(organizations).where(eq(organizations.id, org.id));
+      }
+    });
+  });
+
   describe('clearKiloPassPaymentReview', () => {
     it('requires credit management access', async () => {
       const input = { organizationId: testOrganization.id, reason: 'reviewed' };
@@ -4007,20 +5115,34 @@ describe('organization admin router', () => {
           bonus_mode: KiloPassOrgBonusMode.AfterBase,
         })
         .returning({ id: kilo_pass_org_term_versions.id });
-      const [agreement] = await db
+      const agreements = await db
         .insert(kilo_pass_org_agreements)
-        .values({
-          parent_organization_id: parent.id,
-          term_version_id: term.id,
-          state: 'active',
-          processing_condition: 'ready',
-          purchase_channel: 'self_serve',
-          cadence: KiloPassCadence.Yearly,
-          purchased_pass_capacity: 4,
-          issuance_anchor_at: new Date().toISOString(),
-          provider_subscription_id: 'sub_admin_summary',
-          provider_seat_add_on_item_id: 'si_admin_summary',
-        })
+        .values([
+          {
+            parent_organization_id: parent.id,
+            term_version_id: term.id,
+            state: 'active',
+            processing_condition: 'ready',
+            purchase_channel: 'self_serve',
+            cadence: KiloPassCadence.Yearly,
+            purchased_pass_capacity: 4,
+            issuance_anchor_at: new Date().toISOString(),
+            created_at: '2026-01-01T00:00:00.000Z',
+            provider_subscription_id: 'sub_admin_summary',
+            provider_seat_add_on_item_id: 'si_admin_summary',
+          },
+          {
+            parent_organization_id: parent.id,
+            term_version_id: term.id,
+            state: 'ended',
+            processing_condition: 'ready',
+            purchase_channel: 'self_serve',
+            cadence: KiloPassCadence.Yearly,
+            purchased_pass_capacity: 4,
+            issuance_anchor_at: new Date().toISOString(),
+            created_at: '2026-02-01T00:00:00.000Z',
+          },
+        ])
         .returning({ id: kilo_pass_org_agreements.id });
 
       try {
@@ -4041,9 +5163,12 @@ describe('organization admin router', () => {
           },
         });
       } finally {
-        await db
-          .delete(kilo_pass_org_agreements)
-          .where(eq(kilo_pass_org_agreements.id, agreement.id));
+        await db.delete(kilo_pass_org_agreements).where(
+          inArray(
+            kilo_pass_org_agreements.id,
+            agreements.map(agreement => agreement.id)
+          )
+        );
         await db
           .delete(kilo_pass_org_term_versions)
           .where(eq(kilo_pass_org_term_versions.id, term.id));
@@ -4629,5 +5754,40 @@ describe('organization admin router', () => {
         await cleanupDirectoryChild([child.id, parent.id]);
       }
     });
+  });
+});
+
+describe('AdminOrganizationKiloPassSummarySchema cadence contract', () => {
+  it('derives allowed cadences from canonical KILO_PASS_CADENCES', async () => {
+    jest.resetModules();
+    jest.doMock('@kilocode/app-shared/commerce', () => ({
+      ...jest.requireActual<typeof AppSharedCommerce>('@kilocode/app-shared/commerce'),
+      KILO_PASS_CADENCES: ['monthly', 'quarterly'] as const,
+    }));
+    const { AdminOrganizationKiloPassSummarySchema: schema } =
+      await import('./organization-admin-router');
+
+    const base = {
+      managedByOrganization: { id: '00000000-0000-4000-8000-000000000001', name: 'Org' },
+      agreement: {
+        state: 'active',
+        processingCondition: 'ready',
+        tier: 'tier_19',
+        tierName: 'Tier 19',
+        cadence: 'quarterly',
+        purchasedPassCapacity: 1,
+        paidUntil: null,
+        providerSubscriptionId: null,
+        providerSeatAddOnItemId: null,
+      },
+    };
+
+    expect(schema.safeParse(base).success).toBe(true);
+    expect(
+      schema.safeParse({
+        ...base,
+        agreement: { ...base.agreement, cadence: 'yearly' },
+      }).success
+    ).toBe(false);
   });
 });

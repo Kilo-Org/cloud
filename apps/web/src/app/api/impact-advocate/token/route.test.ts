@@ -1,11 +1,5 @@
 import { NextRequest, NextResponse } from 'next/server';
 
-jest.mock('@kilocode/web-shared/lib/drizzle', () => ({
-  db: { insert: jest.fn() },
-}));
-jest.mock('@kilocode/db/schema', () => ({
-  referral_codes: { kilo_user_id: 'kilo_user_id' },
-}));
 jest.mock('@kilocode/web-shared/lib/user/server', () => ({
   getUserFromSessionForCredentialIssuance: jest.fn(),
   getUserFromAuth: jest.fn(),
@@ -17,12 +11,9 @@ jest.mock('@/lib/impact/advocate', () => ({
   issueImpactAdvocateVerifiedAccessToken: jest.fn(),
 }));
 jest.mock('@/lib/impact/referral', () => ({
-  countryCodeFromHeaders: jest.fn(),
-  localeFromHeaders: jest.fn(),
-  queueImpactAdvocateSelfRegistration: jest.fn(),
+  prepareImpactAdvocateReferralSharing: jest.fn(),
 }));
 
-import { db } from '@kilocode/web-shared/lib/drizzle';
 import {
   getUserFromAuth,
   getUserFromSessionForCredentialIssuance,
@@ -33,11 +24,7 @@ import {
   getImpactAdvocateWidgetId,
   issueImpactAdvocateVerifiedAccessToken,
 } from '@/lib/impact/advocate';
-import {
-  countryCodeFromHeaders,
-  localeFromHeaders,
-  queueImpactAdvocateSelfRegistration,
-} from '@/lib/impact/referral';
+import { prepareImpactAdvocateReferralSharing } from '@/lib/impact/referral';
 import { GET } from './route';
 
 const TOKEN_URL = 'https://app.example.test/api/impact-advocate/token?product=kilo_pass';
@@ -51,13 +38,10 @@ const user = {
 
 const mockSession = jest.mocked(getUserFromSessionForCredentialIssuance);
 const mockDefaultAuth = jest.mocked(getUserFromAuth);
-const mockInsert = jest.mocked(db.insert);
 const mockProgramKey = jest.mocked(getImpactAdvocateProgramKeyForProduct);
 const mockWidgetId = jest.mocked(getImpactAdvocateWidgetId);
 const mockIssueToken = jest.mocked(issueImpactAdvocateVerifiedAccessToken);
-const mockQueueSelfRegistration = jest.mocked(queueImpactAdvocateSelfRegistration);
-const mockLocale = jest.mocked(localeFromHeaders);
-const mockCountryCode = jest.mocked(countryCodeFromHeaders);
+const mockPrepareReferralSharing = jest.mocked(prepareImpactAdvocateReferralSharing);
 
 function authFailure(status: number, headers?: HeadersInit) {
   return {
@@ -76,16 +60,11 @@ function authenticated(overrides: Record<string, unknown> = {}) {
 describe('GET /api/impact-advocate/token', () => {
   beforeEach(() => {
     jest.clearAllMocks();
-    const onConflictDoNothing = jest.fn().mockResolvedValue(undefined);
-    const values = jest.fn().mockReturnValue({ onConflictDoNothing });
-    mockInsert.mockReturnValue({ values } as never);
     mockDefaultAuth.mockResolvedValue(authenticated());
     mockProgramKey.mockReturnValue('KiloPass' as never);
     mockWidgetId.mockReturnValue('widget-1' as never);
     mockIssueToken.mockResolvedValue('verified-access-token' as never);
-    mockLocale.mockReturnValue('de');
-    mockCountryCode.mockReturnValue('DE');
-    mockQueueSelfRegistration.mockResolvedValue(undefined as never);
+    mockPrepareReferralSharing.mockResolvedValue(undefined as never);
     mockSession.mockImplementation(async options => {
       const headers = options?.requestHeaders;
       if (headers?.has('authorization')) return authFailure(401);
@@ -113,13 +92,11 @@ describe('GET /api/impact-advocate/token', () => {
       });
       expect(mockSession).toHaveBeenCalledWith({ requestHeaders: expect.any(Headers) });
       expect(mockDefaultAuth).not.toHaveBeenCalled();
-      expect(mockInsert).toHaveBeenCalledTimes(1);
       expect(mockIssueToken).toHaveBeenCalledTimes(1);
-      expect(mockQueueSelfRegistration).toHaveBeenCalledWith({
+      expect(mockPrepareReferralSharing).toHaveBeenCalledWith({
         programKey: 'KiloPass',
         user,
-        locale: 'de',
-        countryCode: 'DE',
+        headers: expect.any(Headers),
       });
     } finally {
       jest.useRealTimers();
@@ -131,8 +108,7 @@ describe('GET /api/impact-advocate/token', () => {
 
     expect(response.status).toBe(401);
     expect(mockIssueToken).not.toHaveBeenCalled();
-    expect(mockInsert).not.toHaveBeenCalled();
-    expect(mockQueueSelfRegistration).not.toHaveBeenCalled();
+    expect(mockPrepareReferralSharing).not.toHaveBeenCalled();
   });
 
   const bearerHeaderCases: Record<string, string>[] = [
@@ -151,8 +127,7 @@ describe('GET /api/impact-advocate/token', () => {
       expect(mockSession).toHaveBeenCalledWith({ requestHeaders: expect.any(Headers) });
       expect(mockDefaultAuth).not.toHaveBeenCalled();
       expect(mockIssueToken).not.toHaveBeenCalled();
-      expect(mockInsert).not.toHaveBeenCalled();
-      expect(mockQueueSelfRegistration).not.toHaveBeenCalled();
+      expect(mockPrepareReferralSharing).not.toHaveBeenCalled();
     }
   );
 
@@ -167,8 +142,7 @@ describe('GET /api/impact-advocate/token', () => {
 
     expect(response.status).toBe(403);
     expect(mockIssueToken).not.toHaveBeenCalled();
-    expect(mockInsert).not.toHaveBeenCalled();
-    expect(mockQueueSelfRegistration).not.toHaveBeenCalled();
+    expect(mockPrepareReferralSharing).not.toHaveBeenCalled();
   });
 
   it('propagates a blocked account refusal without minting or mutating state', async () => {
@@ -182,8 +156,7 @@ describe('GET /api/impact-advocate/token', () => {
 
     expect(response.status).toBe(403);
     expect(mockIssueToken).not.toHaveBeenCalled();
-    expect(mockInsert).not.toHaveBeenCalled();
-    expect(mockQueueSelfRegistration).not.toHaveBeenCalled();
+    expect(mockPrepareReferralSharing).not.toHaveBeenCalled();
   });
 
   it('propagates an unavailable session check including Retry-After', async () => {
@@ -198,8 +171,7 @@ describe('GET /api/impact-advocate/token', () => {
     expect(response.status).toBe(503);
     expect(response.headers.get('Retry-After')).toBe('30');
     expect(mockIssueToken).not.toHaveBeenCalled();
-    expect(mockInsert).not.toHaveBeenCalled();
-    expect(mockQueueSelfRegistration).not.toHaveBeenCalled();
+    expect(mockPrepareReferralSharing).not.toHaveBeenCalled();
   });
 
   it('rejects unsupported products with 400 before minting or mutating state', async () => {
@@ -213,48 +185,88 @@ describe('GET /api/impact-advocate/token', () => {
     expect(await response.json()).toEqual({ error: 'Unsupported Impact Advocate product' });
     expect(mockProgramKey).not.toHaveBeenCalled();
     expect(mockIssueToken).not.toHaveBeenCalled();
-    expect(mockInsert).not.toHaveBeenCalled();
-    expect(mockQueueSelfRegistration).not.toHaveBeenCalled();
+    expect(mockPrepareReferralSharing).not.toHaveBeenCalled();
   });
 
-  it('starts referral code and self-registration preparation concurrently', async () => {
-    const insertStarted = Promise.withResolvers<void>();
-    const insertGate = Promise.withResolvers<void>();
-    const queueStarted = Promise.withResolvers<void>();
-    const queueGate = Promise.withResolvers<void>();
-    const onConflictDoNothing = jest.fn().mockImplementation(async () => {
-      insertStarted.resolve();
-      await insertGate.promise;
+  it('redacts bound query params and canary emails from a Drizzle failure', async () => {
+    const consoleErrorSpy = jest.spyOn(console, 'error').mockImplementation(() => undefined);
+    const canaryEmail = 'canary.drizzle@example.com';
+    const otherBoundValue = 'canary-bound-value-9f2c';
+    const queryError = Object.assign(new Error('Failed query'), {
+      query: 'insert into impact_advocate_participants values ($1, $2, $3)',
+      params: [canaryEmail, otherBoundValue, canaryEmail],
+      cause: new Error(`duplicate key for ${canaryEmail}`),
     });
-    mockInsert.mockReturnValueOnce({
-      values: jest.fn().mockReturnValue({ onConflictDoNothing }),
-    } as never);
-    mockQueueSelfRegistration.mockImplementationOnce(async () => {
-      queueStarted.resolve();
-      await queueGate.promise;
-    });
+    mockPrepareReferralSharing.mockRejectedValueOnce(queryError);
 
-    const responsePromise = GET(
+    const response = await GET(
       new NextRequest(TOKEN_URL, {
         headers: { cookie: 'kilocode-session=session-cookie' },
       })
     );
-    try {
-      await insertStarted.promise;
-      expect(mockQueueSelfRegistration).toHaveBeenCalledTimes(1);
-      await queueStarted.promise;
-    } finally {
-      insertGate.resolve();
-      queueGate.resolve();
-    }
 
-    const response = await responsePromise;
-    expect(response.status).toBe(200);
+    expect(response.status).toBe(503);
+    expect(await response.json()).toEqual({
+      error: 'Referral sharing is temporarily unavailable',
+    });
+    expect(consoleErrorSpy).toHaveBeenCalledTimes(1);
+    const logged = JSON.stringify(consoleErrorSpy.mock.calls[0]);
+    expect(logged).toContain('params: [redacted]');
+    expect(logged).not.toContain(canaryEmail);
+    expect(logged).not.toContain(otherBoundValue);
+    consoleErrorSpy.mockRestore();
+  });
+
+  it('redacts the user email, differently cased variants, and unrelated emails from plain errors', async () => {
+    const consoleErrorSpy = jest.spyOn(console, 'error').mockImplementation(() => undefined);
+    const unrelatedEmail = 'unrelated.person@example.com';
+    mockSession.mockResolvedValueOnce(
+      authenticated({ google_user_email: 'Canary.User@Example.COM' })
+    );
+    mockPrepareReferralSharing.mockRejectedValueOnce(
+      new Error(
+        `failed for canary.user@example.com and CANARY.USER@EXAMPLE.COM and ${unrelatedEmail}`
+      )
+    );
+
+    const response = await GET(
+      new NextRequest(TOKEN_URL, {
+        headers: { cookie: 'kilocode-session=session-cookie' },
+      })
+    );
+
+    expect(response.status).toBe(503);
+    expect(consoleErrorSpy).toHaveBeenCalledTimes(1);
+    const logged = JSON.stringify(consoleErrorSpy.mock.calls[0]);
+    expect(logged).not.toContain('canary.user@example.com');
+    expect(logged).not.toContain('CANARY.USER@EXAMPLE.COM');
+    expect(logged).not.toContain(unrelatedEmail);
+    expect(logged).toContain('[redacted-email]');
+    consoleErrorSpy.mockRestore();
+  });
+
+  it('redacts canary emails from thrown non-Error strings', async () => {
+    const consoleErrorSpy = jest.spyOn(console, 'error').mockImplementation(() => undefined);
+    const canaryEmail = 'canary.string@example.com';
+    mockPrepareReferralSharing.mockRejectedValueOnce(`${canaryEmail} rejected`);
+
+    const response = await GET(
+      new NextRequest(TOKEN_URL, {
+        headers: { cookie: 'kilocode-session=session-cookie' },
+      })
+    );
+
+    expect(response.status).toBe(503);
+    expect(consoleErrorSpy).toHaveBeenCalledTimes(1);
+    const logged = JSON.stringify(consoleErrorSpy.mock.calls[0]);
+    expect(logged).not.toContain(canaryEmail);
+    expect(logged).toContain('[redacted-email]');
+    consoleErrorSpy.mockRestore();
   });
 
   it('returns 503 when referral preparation fails', async () => {
     const consoleErrorSpy = jest.spyOn(console, 'error').mockImplementation(() => undefined);
-    mockQueueSelfRegistration.mockRejectedValueOnce(new Error('queue unavailable'));
+    mockPrepareReferralSharing.mockRejectedValueOnce(new Error('queue unavailable'));
 
     const response = await GET(
       new NextRequest(TOKEN_URL, {

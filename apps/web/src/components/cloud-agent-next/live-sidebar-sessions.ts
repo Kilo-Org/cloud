@@ -6,7 +6,7 @@ import { createdOnPlatformForFilter } from './hooks/sidebar-queries';
 export type LiveSidebarSession = {
   id: string;
   title: string;
-  gitUrl?: string;
+  gitUrl?: string | null;
   gitBranch?: string;
   /**
    * Stored origin from `cli_sessions_v2`, absent until the session has been
@@ -14,7 +14,7 @@ export type LiveSidebarSession = {
    * that field is the client the CLI runs in ("darwin", "vscode"), not the
    * origin the session was created on.
    */
-  createdOnPlatform?: string;
+  createdOnPlatform?: string | null;
   /**
    * Stored owner scope from `cli_sessions_v2`: an organization id, `null` for
    * personal. Absent until the session has been ingested.
@@ -51,7 +51,7 @@ export function platformFilterValues(platformFilter: readonly string[]): string[
  * `KNOWN_PLATFORMS`. A row with no reported origin is claimed by no bucket,
  * so a filtered sidebar never shows a session it cannot attribute.
  */
-function livePlatformBucket(createdOnPlatform: string | undefined): string | null {
+function livePlatformBucket(createdOnPlatform: string | null | undefined): string | null {
   if (!createdOnPlatform) return null;
   return KNOWN_PLATFORM_VALUES.has(createdOnPlatform) ? createdOnPlatform : 'other';
 }
@@ -62,7 +62,7 @@ function livePlatformBucket(createdOnPlatform: string | undefined): string | nul
  * catalogue does not name.
  */
 function matchesLivePlatformBucket(
-  session: LiveSidebarSession,
+  session: Pick<LiveSidebarSession, 'createdOnPlatform'>,
   selectedPlatforms: ReadonlySet<string>
 ): boolean {
   const bucket = livePlatformBucket(session.createdOnPlatform);
@@ -70,12 +70,32 @@ function matchesLivePlatformBucket(
   return selectedPlatforms.has(bucket);
 }
 
+function filterValues(filter: string | readonly string[] | undefined): string[] {
+  if (filter === undefined) return [];
+  return typeof filter === 'string' ? [filter] : [...filter];
+}
+
 export function matchesLivePlatformFilter(
-  session: LiveSidebarSession,
-  platformFilter: readonly string[]
+  session: Pick<LiveSidebarSession, 'createdOnPlatform'>,
+  platformFilter: string | readonly string[] | undefined
 ): boolean {
-  if (platformFilter.length === 0) return true;
-  return matchesLivePlatformBucket(session, new Set(platformFilterValues(platformFilter)));
+  const values = filterValues(platformFilter);
+  if (values.length === 0) return true;
+  return matchesLivePlatformBucket(session, new Set(platformFilterValues(values)));
+}
+
+/**
+ * Whether a live row belongs to the current repository selection. Compares
+ * normalized URLs on both sides, and treats an empty selection as no filter.
+ */
+export function matchesLiveRepositoryFilter(
+  session: Pick<LiveSidebarSession, 'gitUrl'>,
+  projectFilter: string | readonly string[] | undefined
+): boolean {
+  const values = filterValues(projectFilter);
+  if (values.length === 0) return true;
+  const selected = new Set(values.map(normalizeGitUrl));
+  return session.gitUrl != null && selected.has(normalizeGitUrl(session.gitUrl));
 }
 
 /**
@@ -129,14 +149,9 @@ export function filterLiveSidebarSessions<T extends LiveSidebarSession>(
   const trimmedQuery = query.searchQuery.trim().toLowerCase();
   const needle = trimmedQuery.startsWith('#') ? trimmedQuery.slice(1) : trimmedQuery;
   const isSearchActive = query.searchQuery.length > 0;
-  const selectedPlatforms = new Set(platformFilterValues(query.platformFilter));
-  const selectedProjects = new Set(query.projectFilter.map(normalizeGitUrl));
   return sessions.filter(session => {
-    const platformMatches =
-      selectedPlatforms.size === 0 || matchesLivePlatformBucket(session, selectedPlatforms);
-    const projectMatches =
-      selectedProjects.size === 0 ||
-      (session.gitUrl != null && selectedProjects.has(normalizeGitUrl(session.gitUrl)));
+    const platformMatches = matchesLivePlatformFilter(session, query.platformFilter);
+    const projectMatches = matchesLiveRepositoryFilter(session, query.projectFilter);
     const searchMatches =
       !isSearchActive || (needle.length > 0 && matchesLiveSearch(session, needle));
     const organizationMatches = matchesOrganizationScope(session, query.organizationId);

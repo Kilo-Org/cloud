@@ -14,8 +14,10 @@ import { REPO_PLATFORM_LABEL_KEYS } from '@/lib/picker-bridge';
 
 import {
   appActionHref,
+  appActionOutcome,
   type AppActionRequest,
   type AppActionResult,
+  type NativeAppActionResult,
   parseAppActionPayload,
 } from './app-action-contract';
 import { setPendingAppAction } from './pending-app-action';
@@ -295,11 +297,11 @@ export async function registerAppActionDispatcher(): Promise<void> {
  * recognize is a caller bug: reject rather than invent an action to report it
  * against — the platform half surfaces the rejection to whoever invoked it.
  */
-async function handleNativeAppActionPayload(payload: unknown): Promise<AppActionResult> {
+async function handleNativeAppActionPayload(payload: unknown): Promise<NativeAppActionResult> {
   const request = parseAppActionPayload(payload);
   if (request === null) {
     throw new Error('The app action payload does not match the app action contract.');
   }
   const result = await dispatchAppActionRequest(request);
-  return result;
+  return { ...result, outcome: appActionOutcome(result) };
 }

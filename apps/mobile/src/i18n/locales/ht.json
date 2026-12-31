@@ -370,7 +370,9 @@
       "linkAnother": "Lye yon lòt founisè",
       "linkAnotherSubtitle": "Ouvri paj kont ki konekte yo sou kilo.ai",
       "emptyTitle": "Pa gen metòd koneksyon",
-      "emptyDescription": "Lye yon founisè pou w ka konekte avè l."
+      "emptyDescription": "Lye yon founisè pou w ka konekte avè l.",
+      "manageConnectedApps": "Jere aplikasyon ki konekte yo",
+      "manageConnectedAppsSubtitle": "Revize aplikasyon twazyèm pati ki konekte ak kont ou a"
     },
     "providerKeys": {
       "title": "Kle founisè",
@@ -451,7 +453,23 @@
         "loadFailed": "Nou pa t ka chaje paramèt sa a.",
         "personalDescriptionEnabled": "Demann ke kle BYOK ou yo, koneksyon ChatGPT ou oswa lyen Claude ou pa ka trete (yo gen limit vitès, yo pa gen kota ankò, oswa yo echwe) kontinye sou founisè pwòp Kilo yo epi yo faktire sou kredi Kilo ou yo.",
         "personalDescriptionDisabled": "Demann ke kle BYOK ou yo, koneksyon ChatGPT ou oswa lyen Claude ou pa ka trete (yo gen limit vitès, yo pa gen kota ankò, oswa yo echwe) echwe ak yon erè olye de sa. Kredi Kilo ou yo pa janm itilize pou demann sa yo."
-      }
+      },
+      "catalogMode": {
+        "title": "Sèvi ak ID modèl katalòg Kilo",
+        "enableTitle": "Sèvi ak ID modèl katalòg Kilo pou kle {{provider}} a?",
+        "enableMessage": "Kle a pral sèvi modèl katalòg Kilo tankou moonshotai/kimi-k2.6, epi ID modèl ki kòmanse ak {{prefix}} p ap fonksyone ankò avè l. Modèl ki pa gen ID katalòg pa disponib ankò atravè kle sa a.",
+        "enableConfirm": "Sèvi ak ID modèl katalòg",
+        "disableTitle": "Sèvi ak ID modèl founisè pou kle {{provider}} a?",
+        "disableMessage": "Kle a pral sispann sèvi modèl katalòg Kilo epi li pral sèvi ak ID modèl ki kòmanse ak {{prefix}} pito.",
+        "disableOrgMessage": "Kle a pral sispann sèvi modèl katalòg Kilo epi li pral sèvi ak ID modèl ki kòmanse ak {{prefix}} pito. Restriksyon òganizasyon an sou modèl ak founisè yo pa aplikab ankò pou demann ki pase nan kle sa a.",
+        "disableConfirm": "Sèvi ak ID modèl founisè",
+        "enabled": "Kle a sèvi kounye a ak ID modèl katalòg Kilo",
+        "disabled": "Kle a sèvi kounye a ak ID modèl founisè"
+      },
+      "priority": "Priyorite {{position}}",
+      "moveUp": "Deplase {{provider}} pi wo",
+      "moveDown": "Deplase {{provider}} pi ba",
+      "reordered": "{{provider}} deplase nan priyorite {{position}} sou {{total}}."
     },
     "dataExport": {
       "title": "Done ou yo",
@@ -1367,7 +1385,10 @@
       "cancelReasonBitbucketReviewerDisabled": "Code Reviewer te fèmen pou Bitbucket, se pou sa revizyon sa a te anile. Aktive l ankò, apre sa relanse revizyon an.",
       "cancelReasonBitbucketPullRequestChanged": "Pull request Bitbucket la te chanje, se pou sa revizyon sa a te ranplase.",
       "cancelReasonCancelled": "Revizyon sa a te anile.",
-      "cancelReasonInterrupted": "Revizyon sa a te entèwonp."
+      "cancelReasonInterrupted": "Revizyon sa a te entèwonp.",
+      "gitlabCredentialRejected": "GitLab te rejte kredansyèl ki konekte a pandan l ap prepare revizyon sa a.",
+      "selectAttempt": "Chwazi tantativ",
+      "attemptNumber": "Tantativ {{number}}"
     },
     "reviewMemory": {
       "title": "Memwa revizyon",
@@ -1633,6 +1654,83 @@
       "title": "Rezoud fil revizyon ki korije yo",
       "githubSubtitle": "Lè yon revizyon ki vin apre konfime yon konsta Kilo ki pi bonè fin korije, rezoud fil revizyon sa a. Sa gen ladan yon revizyon manyèl ki pibliye nan PR la. Fil ki gen repons, fil ki soti nan lòt otè, ak konsta ki pa gen prèv ki sèten rete ouvè.",
       "gitlabSubtitle": "Lè yon revizyon ki vin apre konfime yon konsta Kilo ki pi bonè fin korije, rezoud fil revizyon sa a. Se sèlman revizyon otomatik ki rezoud fil yo; yon revizyon manyèl kite yo ouvè. Fil ki gen repons, fil ki soti nan lòt otè, ak konsta ki pa gen prèv ki sèten rete ouvè."
+    },
+    "excludedBranches": {
+      "title": "Branch baz ki sote yo",
+      "hint": "Revizè kòd la p ap revize otomatikman demann pull ki soti nan branch sa yo nan nenpòt depo. Non yo egzak epi yo sansibl a kas.",
+      "fieldLabel": "Non branch la",
+      "placeholder": "non-branch",
+      "listLabel": "Branch ki sote yo",
+      "add": "Ajoute",
+      "remove": "Retire {{branch}}",
+      "emptyTitle": "Pa gen branch ki sote",
+      "invalid": "Sèvi ak yon non branch ki gen 1-255 karaktè san espas vid ni karaktè kontwòl.",
+      "limit": "Ou ka sote jiska {{max}} branch nan tout depo yo.",
+      "count_one": "{{displayCount}} ramo",
+      "count_other": "{{displayCount}} branch yo"
+    },
+    "bitbucketOAuth": {
+      "title": "Koneksyon Bitbucket",
+      "attentionTitle": "Aksè Bitbucket bezwen atansyon",
+      "attentionOverviewDescription": "Koneksyon Bitbucket sa a bezwen atansyon anvan depo yo disponib.",
+      "reconnectDescription": "Koneksyon OAuth Bitbucket la pa ka itilize kredansyèl li kounye a. Dekonekte Bitbucket nan Kilo, epi konekte l ankò ak OAuth.",
+      "readOnlyTitle": "Entegrasyon òganizasyon an lekti sèlman",
+      "readOnlyWorkspaceSelection": "Ou ka wè koneksyon Bitbucket la. Yon pwopriyetè òganizasyon oswa yon manadjè faktirasyon dwe chwazi yon espas travay anvan aksè nan depo yo disponib.",
+      "readOnlyReconnect": "Ou ka wè koneksyon Bitbucket la. Yon pwopriyetè òganizasyon oswa yon manadjè faktirasyon dwe dekonekte Bitbucket epi konekte l ankò ak OAuth.",
+      "waitingOtherUserTitle": "Chwa espas travay la ap tann yon lòt itilizatè",
+      "waitingOtherUserDescription": "Se sèlman itilizatè ki konekte Bitbucket la ki ka chwazi espas travay la. Mande l pou l chwazi l anvan aksè nan depo yo disponib.",
+      "noWorkspacesTitle": "Pa gen espas travay Bitbucket disponib",
+      "noWorkspacesDescription": "Dekonekte Bitbucket, epi konekte OAuth ankò ak yon kont ki ka gen aksè nan espas travay la.",
+      "chooseWorkspaceTitle": "Chwazi espas travay",
+      "chooseWorkspaceDescription": "Chwazi espas travay Bitbucket ke òganizasyon Kilo sa a dwe itilize.",
+      "workspaceGroupLabel": "Espas travay Bitbucket",
+      "selectWorkspace": "Chwazi espas travay",
+      "selectFailed": "Nou pa t ka chwazi espas travay Bitbucket la. Eseye ankò.",
+      "manageConnection": "Jere koneksyon an",
+      "disconnectTitle": "Dekonekte Bitbucket?",
+      "disconnectMessage": "Kilo ap sispann revize demand pull Bitbucket pou òganizasyon sa a. Ou ka konekte ankò nenpòt lè.",
+      "disconnectFailed": "Nou pa t ka dekonekte Bitbucket. Eseye ankò."
+    },
+    "gitlabPartialEnable": {
+      "webhookCleanupFailed": "Nou pa t ka retire webhook jere a otomatikman; efase l nan GitLab oswa resenkronize webhook yo.",
+      "followUp": "Ranje aksè oswa paramèt pwojè a nan GitLab, epi chwazi yo ankò epi anrejistre.",
+      "toast_other": "Revizè kòd la aktive; yo te etenn {{count}} depo. Revize detay yo anba a.",
+      "title_other": "Yo te etenn {{count}} depo pandan ou t ap aktive Revizè kòd la",
+      "description_one": "Revizè kòd la aktive pou lòt depo ou chwazi yo. Depo ki anba a pa t ka konfigire epi yo retire l nan seleksyon ou:",
+      "description_other": "Revizè kòd la aktive pou lòt depo ou chwazi yo. Depo sa yo ki anba a pa t ka konfigire epi yo retire yo nan seleksyon ou:",
+      "toast_one": "Revizè kòd aktive; {{count}} depo te etenn. Gade detay yo anba a.",
+      "title_one": "{{count}} depo te etenn pandan y ap aktive Revizè kòd la"
+    },
+    "compute": {
+      "description": "Chwazi machin chak revizyon kòd ap kouri sou li. $t(organization.auditLog.detail.dataCollection.followSetting) itilize resous kalkil revizyon dedye a.",
+      "kiloDefaultDescription": "Konputasyon dedye pou revizyon",
+      "rowTitle": "Alokasyon",
+      "rowLabel": "Konputasyon: {{value}}",
+      "savedUnavailable": "Alokasyon kalkil ki anrejistre a pa disponib. Chwazi Kilo pa defo oswa yon lòt opsyon.",
+      "loadFailed": "Nou pa t ka chaje opsyon konputasyon yo.",
+      "reason": {
+        "kiloHosted": "Gwosè kontenè ki ebèje sou Kilo yo pa disponib pou revizyon kòd. Chwazi Kilo default oswa yon alokasyon BYOC.",
+        "unsupportedProvider": "Founisè konputasyon sa a pa disponib pou revizyon kòd. Chwazi Kilo default oswa yon alokasyon BYOC ki sipòte.",
+        "disabled": "Seleksyon konputasyon an pa aktive pou òganizasyon sa a.",
+        "notOffered": "Alokasyon konputasyon sa a pa ofri ankò."
+      }
+    },
+    "computeNotice": {
+      "fallbackTitle": "Resous kalkil ou chwazi a pa disponib",
+      "fallbackDefaultReason": "Alokasyon resous kalkil ou chwazi a pa disponib.",
+      "fallbackRunsOnDefault": "Revizyon kòd yo kouri sou resous kalkil default Kilo a.",
+      "byocTitle": "Revizyon kòd yo itilize resous kalkil cloud ou a",
+      "byocDescription": "Chak revizyon kòd kouri sou {{compute}}. Founisè cloud ou a faktire resous kalkil sa a sou kont ou; kredi Kilo yo kouvri sèlman itilizasyon modèl la.",
+      "errorTitle": "Pri Cloud Agent pa disponib",
+      "errorDescription": "Revizyon kòd yo itilize Cloud Agents. Nou pa t ka verifye faktirasyon resous kalkil pou kont sa a.",
+      "policyTitle": "Resous kalkil pou revizyon kòd",
+      "policyIncluded": "Enkli",
+      "policyRollout": "Pa gen chaj (deplwayman)",
+      "policyUnavailable": "Pa disponib pou revizyon kòd yo",
+      "paidTitle": "Revizyon kòd yo itilize Cloud Agents peye",
+      "paidDescription": "Chak revizyon kòd itilize resous kalkil Cloud Agent, yon resous peye.",
+      "paidUsage": "Itilizasyon kalkil: {{rate}}. Depans kalkil yo faktire sou kredi Kilo ou yo, separeman de itilizasyon modèl la.",
+      "priceUnavailable": "Pri a pa disponib"
     }
   },
   "securityAgent": {
@@ -2394,7 +2492,14 @@
       "manualOverrides": "Manyèl overrides",
       "openSettingsToReview": "Louvri paramèt yo pou revize",
       "profileSelection": "Seleksyon pwofil",
-      "profileLayerAccessibility": "{{label}}: {{detail}}"
+      "profileLayerAccessibility": "{{label}}: {{detail}}",
+      "eligibilityLimitedTitle": "Modèl gratis disponib",
+      "eligibilityLimitedDescription": "Balans ou se {{balance}}. Cloud Agent bezwen omwen {{minimum}} pou itilize tout modèl yo; modèl gratis ak modèl BYOK (pote kle pa ou) rete disponib.",
+      "limitedAccessModelBlocked": "Modèl ou chwazi a bezwen kredi. Chwazi yon modèl gratis oswa yon modèl BYOK pou kòmanse.",
+      "limitedAccessPinnedModelBlocked": "Ajan sa a itilize yon modèl peye. Chwazi yon modèl gratis oswa yon modèl BYOK, oswa yon lòt ajan pou kòmanse.",
+      "githubIdentityHintBody": "Anrejistre kòm tèt ou olye de bot Kilo a.",
+      "githubIdentityHintConnect": "Konfigire idantite",
+      "githubIdentityHintDismiss": "Fèmen endikasyon idantite a"
     },
     "environment": {
       "loadingEnvironments": "Ap chaje anviwònman yo",
@@ -2482,7 +2587,9 @@
     "partRenderer": {
       "updatedFileCount_one": "Nou mete {{displayCount}} fichye ajou.",
       "updatedFileCount": "Nou mete {{displayCount}} fichye ajou.",
-      "updatedFileCount_other": "Nou mete {{displayCount}} fichye ajou."
+      "updatedFileCount_other": "Nou mete {{displayCount}} fichye ajou.",
+      "subtask": "Soustach",
+      "subtaskPrompt": "Enstriksyon: {{prompt}}"
     },
     "toolCard": {
       "accessibility": "zouti {{label}}, {{status}}",
@@ -2629,7 +2736,13 @@
         "header": "Tit",
         "question": "Kesyon",
         "options": "Opsyon"
-      }
+      },
+      "fileDiagnostics": "Dyagnostik fichye",
+      "diagnosticError": "Erè",
+      "loadingFullOutput": "N ap montre yon apèsi. N ap chaje tout rezilta a…",
+      "fullOutputUnavailable": "Tout rezilta a pa disponib ankò. N ap montre yon apèsi.",
+      "fullOutputTooLarge": "Tout rezilta a twò gwo pou montre isit la. N ap montre yon apèsi.",
+      "fullOutputFailed": "Nou pa t ka chaje tout rezilta a. N ap montre yon apèsi."
     },
     "messageErrorBoundary": {
       "failedToRender": "Nou pa t ka afiche kontni an."
@@ -3096,6 +3209,12 @@
     },
     "childSessionCallback": {
       "resultTruncated": "Rezilta a koupe."
+    },
+    "runtimeContinuation": {
+      "title": "Kontinye otomatikman",
+      "interrupted": "Repons anvan an te entèwonpi.",
+      "restarted": "Sèvè a te rekòmanse pandan ajan an t ap travay.",
+      "output-limit": "Repons lan te rive nan limit token nan sorti a."
     }
   },
   "bootstrap": {
@@ -3312,7 +3431,51 @@
     "productsUnavailablePlay": "Pwodui Google Play pa disponib",
     "purchaseDifferentAccountPlay": "Acha Google Play sa a pa lye ak kont Kilo ou. Konekte ak kont Google yo te itilize pou acha a, epi eseye ankò.",
     "purchaseMissingPurchaseToken": "Acha Google Play a pa t enkli yon tokèn acha.",
-    "shareReferral": "Pataje referans"
+    "shareReferral": "Pataje referans",
+    "referrals": {
+      "appliedBonusValue": "Valè bonis ki aplike",
+      "appliedRewards": "Rekonpans ki aplike",
+      "eligibilityActiveDescription": "Ou ka pataje kounye a. Rekonpans ou yo rete an atant jiskaske pwochen emisyon debaz mansyèl Kilo Pass pèsonèl ki elijib la, epi rekonpans ki pi ansyen an ap aplike otomatikman.",
+      "eligibilityActiveTitle": "Pare pou pwochen emisyon mansyèl elijib ou a.",
+      "eligibilityInactiveDescription": "Ou ka kontinye pataje. Rekonpans ou yo rete an atant jiskaske yo kreye yon emisyon debaz mansyèl Kilo Pass pèsonèl ki elijib, epi rekonpans ki pi ansyen an ap aplike otomatikman.",
+      "eligibilityInactiveTitle": "Rekonpans yo rete an atant jiskaske Kilo Pass mansyèl ou a aktive.",
+      "eligibilityLabel": "Eligibilite",
+      "eligibilityNoPassDescription": "Chak rekonpans ap aplike otomatikman sou pwochen bonis kredi mansyèl ou ki elijib lè ou gen yon Kilo Pass mansyèl aktif.",
+      "eligibilityNoPassTitle": "Nenpòt itilizatè Kilo ka fè referans — yon rekonpans bezwen yon Kilo Pass aktif.",
+      "eligibilityPausedDescription": "Plan ki anile oswa ki an pòz kenbe rekonpans ou yo an atant jiskaske Kilo Pass mansyèl la rekòmanse oswa renouvle ak yon emisyon debaz ki elijib, epi rekonpans ki pi ansyen an ap aplike otomatikman.",
+      "eligibilityPausedTitle": "Rekonpans yo ap tann pwochen emisyon mansyèl elijib ou a.",
+      "eligibilityYearlyDescription": "Ou ka kontinye pataje epi genyen rekonpans. Rekonpans ki an atant yo ap aplike otomatikman sèlman sou yon emisyon mansyèl Kilo Pass ki elijib nan lavni.",
+      "eligibilityYearlyTitle": "Plan anyèl yo poko ka aplike rekonpans referans yo.",
+      "errorTitle": "Pa t ka chaje rekonpans referans yo",
+      "historyLabel": "Istorik rekonpans yo",
+      "loadingLabel": "Ap chaje rekonpans referans Kilo Pass yo",
+      "noRewardsDescription": "Pataje lyen referans Kilo Pass ou a pou touche yon bonis mansyèl nan lavni ki rete an atant jiskaske li aplike otomatikman.",
+      "noRewardsTitle": "Poko gen rekonpans referans",
+      "pendingBonusValue": "Valè bonis ki an atant",
+      "pendingRewards": "Rekonpans ki an atant",
+      "referrerCapReachedDescription": "{{granted}} sou {{limit}} rekonpans pou moun ki fè referans yo bay. Ou ka kontinye pataje — moun ou refere ki elijib yo ka toujou touche rekonpans yo, men ou p ap touche yon lòt rekonpans pou referans.",
+      "referrerCapReachedTitle": "Limit rekonpans referans yo rive",
+      "referrerRewardsGranted": "Rekonpans pou moun ki fè referans yo bay",
+      "referrerRewardsGrantedValue": "{{granted}} sou {{limit}}",
+      "rewardApplied": "Aplike {{date}}",
+      "rewardEarned": "Touche {{date}}",
+      "rewardExpires": "Ekspire {{date}}",
+      "rewardReviewRequired": "Revizyon sipò nesesè anvan rekonpans sa a chanje.",
+      "roleReferee": "Referans ou te itilize",
+      "roleReferrer": "Referans ou te pataje",
+      "rowTitle": "Rekonpans referans yo",
+      "statusApplied": "Aplike",
+      "statusCanceled": "Rekonpans anile",
+      "statusExpired": "Rekonpans ki ekspire",
+      "statusPending": "An atant emisyon",
+      "statusReviewRequired": "Revizyon nesesè",
+      "statusReversed": "Ranvèse",
+      "summaryLabel": "Rezime rekonpans yo",
+      "tierUnknown": "Plan Kilo Pass",
+      "title": "Referans Kilo Pass",
+      "totalBonusValue": "Valè total bonis",
+      "totalRewards": "Total rekonpans"
+    }
   },
   "consent": {
     "kilo": "Kilo",
@@ -3817,7 +3980,15 @@
         "mcp": "Sèvi ak MCP",
         "read": "Li fichye"
       },
-      "whenToUseLabel": "Ki lè pou sèvi ak mòd sa a"
+      "whenToUseLabel": "Ki lè pou sèvi ak mòd sa a",
+      "builtInLockedHint": "Mode entegre yo kenbe non yo ak idantifyan yo.",
+      "builtInSection": "Mode entegre yo",
+      "customSection": "Mode òganizasyon pèsonalize",
+      "revertAction": "Retounen nan default",
+      "revertMessage": "Paramèt entegre yo retounen pou tout moun nan òganizasyon sa a. Wout pèsonalize a konsève.",
+      "revertTitle": "Retounen mode sa a?",
+      "statusDefault": "Default entegre",
+      "statusOverridden": "Ranplase"
     },
     "groups": {
       "create": "Nouvo gwoup",
@@ -4965,7 +5136,8 @@
     "metadataFailureProvider": "erè founisè",
     "metadataFailureTool": "erè zouti",
     "metadataStopped": "Dènye tou a te kanpe",
-    "metadataFailureOther": "erè ki pa presize"
+    "metadataFailureOther": "erè ki pa presize",
+    "capped": "Sa yo se rapò ki pi resan yo."
   },
   "systemSearch": {
     "couldNotOpenResult": "Pa t ka louvri rezilta rechèch sa a"
@@ -5054,7 +5226,28 @@
     },
     "topProjects": "Pwojè ki pi itilize",
     "topUsers": "Itilizatè ki pi itilize",
-    "unattributed": "Pa atribiye"
+    "unattributed": "Pa atribiye",
+    "activeUsers": "Itilizatè aktif",
+    "activeBots": "Bòt aktif",
+    "activeBotsCount_one": "+ {{displayCount}} bòt",
+    "activeBotsCount_other": "+ {{displayCount}} bòt",
+    "featureAdoption": {
+      "title": "Adopsyon fonksyon",
+      "description": "Wè ki fonksyon òganizasyon an ki konfigire oswa ki te itilize.",
+      "featuresAdopted": "fonksyon adopte",
+      "progressA11y": "{{percent}}% nan fonksyon yo adopte",
+      "emptyTitle": "Poko gen done adopsyon fonksyon",
+      "emptyDescription": "Detay adopsyon yo ap parèt lè òganizasyon an konfigire oswa itilize yon fonksyon Enterprise.",
+      "notEnabled": "Pa aktive",
+      "notUsed": "Pa itilize",
+      "sourceControlTitle": "Kontwòl sous",
+      "sourceControlDescription": "Konekte GitHub oswa GitLab pou mennen depo ak workflow devlopman nan Kilo.",
+      "codeReviewerDescription": "Fè revizyon ak èd AI sou pull requests oswa merge requests.",
+      "securityAgentDescription": "Siveye depo yo pou Security Findings ak opòtinite pou korije.",
+      "teamWorkflowTitle": "Workflow ekip",
+      "teamWorkflowDescription": "Konekte Slack, Discord, oswa Linear pou mennen Kilo nan workflow ekip ou a.",
+      "cloudAgentDescription": "Kòmanse yon sesyon Cloud Agent pou travay devlopman òganizasyon an."
+    }
   },
   "integrations": {
     "title": "Entegrasyon",
@@ -5110,6 +5303,7 @@
     "triggers": {
       "title": "Deklanchè ak wèbhuk",
       "subtitle": "Otomatize egzekisyon Cloud Agent soti nan yon apèl wèbhuk oswa yon pwogramasyon.",
+      "capped": "Sa yo montre deklanchè ki pi resan yo.",
       "new": "Nouvo deklanchè",
       "create": "Kreye deklanchè",
       "emptyTitle": "Pa gen deklanchè ankò",
@@ -5187,7 +5381,18 @@
         "authHeaderRequired": "Antre non antèt la.",
         "authSecretRequired": "Antre sekrè pataje a.",
         "authSecretTooShort": "Sèvi ak omwen 16 karaktè."
-      }
+      },
+      "skipIfRunning": "Sote si yon egzekisyon anvan an toujou ap fèt",
+      "skipIfRunningDescriptionWebhook": "Yo konfime demann wèbhuk yo epi yo sote yo pandan yon egzekisyon ap fèt.",
+      "skipIfRunningDescriptionScheduled": "Egzekisyon pwograme yo sote jiskaske egzekisyon aktyèl la fini.",
+      "sandboxHelp": "Otomatik la sèvi ak depo Cloud Agent ou ak paramèt default òganizasyon ou. Chwa sandbox ka afekte frè Compute yo.",
+      "sandboxLoading": "Ap chaje opsyon sandbox yo...",
+      "sandboxLoadFailed": "Nou pa t kapab chaje opsyon sandbox yo. Eseye ankò pou chanje sandbox la, oswa chwazi Otomatik.",
+      "sandboxUnavailableSaved": "Sandbox ki sere a pa ofri ankò. Li kenbe sof si ou chwazi yon lòt sandbox oswa Otomatik.",
+      "sandboxUnavailableSelected": "Sandbox ou chwazi a pa disponib. Chwazi yon lòt sandbox oswa Otomatik.",
+      "sandboxRetry": "Eseye ankò opsyon sandbox yo",
+      "sandboxDedicatedLegacy": "Estanda dedye (ansyen)",
+      "sandboxUnavailableSuffix": "(pa disponib)"
     },
     "environments": {
       "title": "Anviwònman Cloud Agent",
@@ -5329,7 +5534,28 @@
     "autoRoutingModeDescription": "Chwazi Pi bon presizyon pou chak dola, Pi bon presizyon, oswa Pi bon mache, oswa eritye mòd chak manm.",
     "customRoutersTitle": "Woutè pèsonalize",
     "customRoutersDescription": "Dirije demann yo atravè yon gwoup modèl ou chwazi, ak estati antre ak pwogrè benchmark.",
-    "openAutoRouting": "Louvri woutaj otomatik"
+    "openAutoRouting": "Louvri woutaj otomatik",
+    "enableNewModels": "Aktive nouvo modèl yo pa defo",
+    "enableNewModelsNote": "Manm yo ka itilize nouvo modèl yo touswit lè yon founisè otorize ofri yo.",
+    "disableNewModelsNote": "Nouvo modèl yo rete dezaktive jiskaske yon administratè aktive yo nan onglè Modèl la. Chak nouvo modèl parèt nan jounal odit la.",
+    "newModelsAutoTierRefusal": "Ranplase nenpòt nivo Òganizasyon Auto ki itilize kòm wout oswa ranplasan anvan w dezaktive nouvo modèl pa defo.",
+    "providersFilteredEmpty": "Pa gen founisè ki koresponn ak filtè sa yo.",
+    "providerFiltersTitle": "Filtè founisè yo",
+    "providerFiltersOpen": "Filtè",
+    "providerFilterNoTraining": "Pa gen fòmasyon",
+    "providerFilterZdr": "Zewo retansyon done (ZDR)",
+    "providerFilterReported": "Rapòte",
+    "providerFilterNotGuaranteed": "Pa garanti",
+    "providerFilterLocation": "Katye jeneral",
+    "providerFilterLocationEmpty": "Pa gen enfòmasyon sou katye jeneral ki disponib.",
+    "providerFilterChipNoTraining": "Pa gen fòmasyon: {{value}}",
+    "providerFilterChipZdr": "ZDR: {{value}}",
+    "providerFilterChipLocation": "Kote: {{value}}",
+    "providerFilterRemove": "Retire {{filter}}",
+    "providerMetadataError": "Detay founisè yo pa t kapab chaje.",
+    "providerMetadataErrorDescription": "Eseye ankò pou wè badj politik yo ak filtè katye jeneral yo.",
+    "providerBadgeSafetyOnly": "Sekirite sèlman",
+    "providerBadgeByokRequired": "BYOK obligatwa"
   },
   "settingsSearch": {
     "placeholder": "Non preferans lan",
@@ -5362,7 +5588,14 @@
     "billingDateRenewsAt": "Renouvle sou",
     "attentionPastDue": "Rekiperasyon peman obligatwa anvan {{date}}.",
     "attentionPendingCancellation": "Aksè a rete aktif jiska {{date}}.",
-    "staleRefresh": "Pa t kapab rafrechi Plan Kodaj ou yo."
+    "staleRefresh": "Pa t kapab rafrechi Plan Kodaj ou yo.",
+    "cancelDialogTitle": "Anile {{plan}}?",
+    "cancelDialogMessage": "Abònman ou nan {{plan}} a rete aktif jiska {{date}}. Lè sa a, faktirasyon an sispann, Kilo efase kle {{provider}} ki enstale a si ou pa ranplase l, epi li revoke kredansyèl ki te emèt pou abònman sa a.",
+    "cancelAtPeriodEnd": "Anile nan fen peryòd la",
+    "keepSubscription": "Kenbe abònman an",
+    "cancelled": "Abònman Plan Kodaj la ap anile nan fen peryòd la",
+    "detailEmptyTitle": "Yo pa jwenn abònman an",
+    "detailEmptyDescription": "Abònman Plan Kodaj sa a pa disponib ankò."
   },
   "ssh": {
     "title": "SSH",

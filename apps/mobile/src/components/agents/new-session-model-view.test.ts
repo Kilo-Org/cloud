@@ -1,9 +1,11 @@
+/* eslint-disable max-lines -- covers the full model-view projection matrix for Cloud Agent and remote targets */
 import { describe, expect, it } from 'vitest';
 import { type RemoteModelCatalogV1 } from '@kilocode/cloud-agent-sdk/instance-model-catalog';
 import { type ModelRef } from '@kilocode/cloud-agent-sdk/remote-model-catalog';
 
 import { buildCreateRemoteSessionInput } from '@/lib/hooks/remote-instance-spawn-classifier';
 import { type ModelOption } from '@/lib/hooks/use-available-models';
+import { buildCliCatalogRows } from '@/lib/hooks/use-session-model-options';
 import {
   resolveNewSessionModelView,
   type ResolveNewSessionModelViewInput,
@@ -100,6 +102,42 @@ describe('resolveNewSessionModelView', () => {
     expect(view.selectedVariant).toBe('high');
     expect(view.spawnSelection).toBeUndefined();
     expect(view.isSelectionUnavailable).toBe(false);
+  });
+
+  it('narrows Cloud Agent options to free and BYOK models under limited access', () => {
+    const view = resolveNewSessionModelView({
+      ...baseInput,
+      isRemoteTarget: false,
+      limitedAccess: true,
+      gatewayModels: [
+        { id: 'paid/model', name: 'Paid', variants: [], isPreferred: false },
+        { id: 'free/model', name: 'Free', variants: [], isPreferred: false, isFree: true },
+        {
+          id: 'byok/model',
+          name: 'BYOK',
+          variants: [],
+          isPreferred: false,
+          hasUserByokAvailable: true,
+        },
+      ],
+      gatewayModel: 'paid/model',
+      gatewayVariant: 'high',
+    });
+
+    expect(view.options.map(option => option.id)).toEqual(['free/model', 'byok/model']);
+    expect(view.selectedValue).toBe('paid/model');
+    expect(view.selectedVariant).toBe('high');
+  });
+
+  it('leaves remote targets unfiltered even when access is limited', () => {
+    const unfiltered = resolveNewSessionModelView(baseInput);
+    const view = resolveNewSessionModelView({ ...baseInput, limitedAccess: true });
+
+    expect(view.options.map(option => option.id)).toEqual(
+      unfiltered.options.map(option => option.id)
+    );
+    expect(view.options.some(option => option.modelRef?.modelID === 'claude-x')).toBe(true);
+    expect(view.options.some(option => option.modelRef?.modelID === 'opencode-model')).toBe(true);
   });
 
   it('projects the instance catalog into provider-grouped CLI options', () => {
@@ -318,6 +356,26 @@ describe('resolveNewSessionModelView', () => {
     });
     expect(onInstanceBWithStaleOverride.isSelectionUnavailable).toBe(true);
     expect(onInstanceBWithStaleOverride.spawnSelection).toBeUndefined();
+  });
+
+  it('reuses prebuilt catalog rows across selection changes', () => {
+    const catalogRows = buildCliCatalogRows(baseCatalog);
+    const view = resolveNewSessionModelView({
+      ...baseInput,
+      catalogRows,
+      remoteOverride: {
+        source: 'cli-catalog',
+        selection: { model: { providerID: 'anthropic', modelID: 'claude-x' } },
+      },
+    });
+
+    expect(view.options).toBe(catalogRows);
+    expect(view.selectedValue).toBe(
+      catalogRows.find(option => option.modelRef?.modelID === 'claude-x')?.id
+    );
+    expect(view.spawnSelection).toEqual({
+      model: { providerID: 'anthropic', modelID: 'claude-x' },
+    });
   });
 
   it('composes the view with the real wire builder end to end', () => {

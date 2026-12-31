@@ -7,6 +7,7 @@ import { i18n } from '@/i18n';
 import type * as MotionContextModule from '@/lib/a11y/motion-context';
 import type * as PlatformFilterModule from './platform-filter-modal';
 import type * as TextModule from '@/components/ui/text';
+import type * as LiveSessionFiltersModule from './live-session-filters';
 import { AgentSessionListScreen } from './session-list-screen';
 import { OwnedKeyboardLift } from './owned-keyboard-lift';
 import { RowsRefreshControl } from './rows-refresh-control';
@@ -86,6 +87,18 @@ const searchInput = vi.hoisted(() => ({
   blur: vi.fn(),
 }));
 const readFilterRecord = vi.hoisted(() => vi.fn<(storageKey: string) => Promise<string | null>>());
+const buildLiveFilterOptionsSpy = vi.hoisted(() => vi.fn());
+const filterLiveSessionsSpy = vi.hoisted(() => vi.fn());
+vi.mock('./live-session-filters', async importOriginal => {
+  const actual = await importOriginal<typeof LiveSessionFiltersModule>();
+  buildLiveFilterOptionsSpy.mockImplementation(actual.buildLiveFilterOptions);
+  filterLiveSessionsSpy.mockImplementation(actual.filterLiveSessions);
+  return {
+    ...actual,
+    buildLiveFilterOptions: buildLiveFilterOptionsSpy,
+    filterLiveSessions: filterLiveSessionsSpy,
+  };
+});
 // Mutable so a case can put the tree in an RTL interface: the header action's
 // letterspaced capitals drop for right-to-left script copy inside an RTL
 // interface, which keeps the Arabic label's joins.
@@ -647,6 +660,8 @@ beforeEach(() => {
   searchInput.clear.mockReset();
   searchInput.blur.mockReset();
   readFilterRecord.mockReset().mockResolvedValue(null);
+  buildLiveFilterOptionsSpy.mockClear();
+  filterLiveSessionsSpy.mockClear();
 });
 afterEach(async () => {
   act(() => mountedRenderer?.unmount());
@@ -1009,63 +1024,70 @@ describe('AgentSessionListScreen live presentation', () => {
       state.refetch.mockReturnValue(pending.promise);
       await renderScreen();
       if (cached) {
-        // With cached rows the reserved status line owns the retry: no
-        // disabled button, and the second tap must not start a second fetch.
-        expect(text()).toContain("Couldn't refresh");
-        act(() => {
-          press('Retry');
-          press('Retry');
-        });
-        expect(state.refetch).toHaveBeenCalledTimes(1);
-        expect(state.announcements).toContain('Updating');
-      } else {
-        act(() => {
-          press('Retry');
-          press('Retry');
-        });
-        expect(action('Retry').props.disabled).toBe(true);
-        expect(action('Retry').props.accessibilityState).toMatchObject({
-          busy: true,
-          disabled: true,
-        });
-        expect(state.refetch).toHaveBeenCalledTimes(1);
+        vi.useFakeTimers({ toFake: ['setTimeout', 'clearTimeout'] });
       }
-      if (cached) {
-        expect(action('Retry connection').props.disabled).toBe(false);
-      } else {
-        // Without cached rows the whole-surface load-failure block owns
-        // recovery, so the connection row yields rather than stacking a second
-        // Retry above the card (device defect uxs1). It returns once the load
-        // lands again (asserted at the end of this case).
-        expect(
-          nodes('Pressable').some(node => node.props.accessibilityLabel === 'Retry connection')
-        ).toBe(false);
-      }
-      const queryRetry = cached ? undefined : action('Retry');
-      const socketRetry = cached ? action('Retry connection') : undefined;
-      expect(
-        nodes('View').filter(
-          view =>
-            view.props.accessible === true &&
-            view.findAll(node => node === queryRetry || node === socketRetry).length > 0
-        )
-      ).toHaveLength(0);
-      await act(async () => {
-        pending.resolve(false);
-        await pending.promise;
-      });
-      if (cached) {
-        // A rejected pull holds the in-flight feedback through the anti-flicker
-        // beat before the failure line takes over.
-        await act(async () => {
-          await new Promise(resolve => {
-            setTimeout(resolve, PULL_FEEDBACK_MIN_BEAT_MS + 100);
+      try {
+        if (cached) {
+          // With cached rows the reserved status line owns the retry: no
+          // disabled button, and the second tap must not start a second fetch.
+          expect(text()).toContain("Couldn't refresh");
+          act(() => {
+            press('Retry');
+            press('Retry');
           });
+          expect(state.refetch).toHaveBeenCalledTimes(1);
+          expect(state.announcements).toContain('Updating');
+        } else {
+          act(() => {
+            press('Retry');
+            press('Retry');
+          });
+          expect(action('Retry').props.disabled).toBe(true);
+          expect(action('Retry').props.accessibilityState).toMatchObject({
+            busy: true,
+            disabled: true,
+          });
+          expect(state.refetch).toHaveBeenCalledTimes(1);
+        }
+        if (cached) {
+          expect(action('Retry connection').props.disabled).toBe(false);
+        } else {
+          // Without cached rows the whole-surface load-failure block owns
+          // recovery, so the connection row yields rather than stacking a second
+          // Retry above the card (device defect uxs1). It returns once the load
+          // lands again (asserted at the end of this case).
+          expect(
+            nodes('Pressable').some(node => node.props.accessibilityLabel === 'Retry connection')
+          ).toBe(false);
+        }
+        const queryRetry = cached ? undefined : action('Retry');
+        const socketRetry = cached ? action('Retry connection') : undefined;
+        expect(
+          nodes('View').filter(
+            view =>
+              view.props.accessible === true &&
+              view.findAll(node => node === queryRetry || node === socketRetry).length > 0
+          )
+        ).toHaveLength(0);
+        await act(async () => {
+          pending.resolve(false);
+          await pending.promise;
         });
-      } else {
-        expect(action('Retry').props.disabled).toBe(false);
+        if (cached) {
+          // A rejected pull holds the in-flight feedback through the anti-flicker
+          // beat before the failure line takes over.
+          await act(async () => {
+            await vi.advanceTimersByTimeAsync(PULL_FEEDBACK_MIN_BEAT_MS + 100);
+          });
+        } else {
+          expect(action('Retry').props.disabled).toBe(false);
+        }
+        expect(text()).toContain(cached ? "Couldn't refresh" : 'Could not load active sessions');
+      } finally {
+        if (cached) {
+          vi.useRealTimers();
+        }
       }
-      expect(text()).toContain(cached ? "Couldn't refresh" : 'Could not load active sessions');
       state.refetch.mockImplementation(async () => {
         await Promise.resolve();
         state.live.terminalError = null;
@@ -1142,27 +1164,30 @@ describe('AgentSessionListScreen live presentation', () => {
       nodes('FlashList')[0]?.props.refreshControl as {
         props: { refreshing: boolean; onRefresh: () => void };
       };
-    act(() => {
-      refresh().props.onRefresh();
-    });
-    expect(refresh().props.refreshing).toBe(true);
-    state.live.terminalError = failure;
-    await act(async () => {
-      pending.resolve(false);
-      await pending.promise;
-    });
-    // The rejected pull holds the in-flight feedback through the beat before
-    // the failure line takes over (device defect e1-updating).
-    await act(async () => {
-      await new Promise(resolve => {
-        setTimeout(resolve, PULL_FEEDBACK_MIN_BEAT_MS + 100);
+    vi.useFakeTimers({ toFake: ['setTimeout', 'clearTimeout'] });
+    try {
+      act(() => {
+        refresh().props.onRefresh();
       });
-    });
-    expect(refresh().props.refreshing).toBe(false);
-    // The pull-failed state speaks through the reserved status line: the
-    // scenario copy with its Retry action, announced exactly once.
-    expect(text()).toContain("Couldn't refresh");
-    expect(state.announcements.filter(message => message === "Couldn't refresh")).toHaveLength(1);
+      expect(refresh().props.refreshing).toBe(true);
+      state.live.terminalError = failure;
+      await act(async () => {
+        pending.resolve(false);
+        await pending.promise;
+      });
+      // The rejected pull holds the in-flight feedback through the beat before
+      // the failure line takes over (device defect e1-updating).
+      await act(async () => {
+        await vi.advanceTimersByTimeAsync(PULL_FEEDBACK_MIN_BEAT_MS + 100);
+      });
+      expect(refresh().props.refreshing).toBe(false);
+      // The pull-failed state speaks through the reserved status line: the
+      // scenario copy with its Retry action, announced exactly once.
+      expect(text()).toContain("Couldn't refresh");
+      expect(state.announcements.filter(message => message === "Couldn't refresh")).toHaveLength(1);
+    } finally {
+      vi.useRealTimers();
+    }
   }, 15_000);
 
   it('retires the pull-failure line when a later foreground refresh lands an accepted result', async () => {
@@ -1174,32 +1199,35 @@ describe('AgentSessionListScreen live presentation', () => {
       nodes('FlashList')[0]?.props.refreshControl as {
         props: { refreshing: boolean; onRefresh: () => void };
       };
-    act(() => {
-      refresh().props.onRefresh();
-    });
-    await act(async () => {
-      rejected.resolve(false);
-      await rejected.promise;
-    });
-    await act(async () => {
-      await new Promise(resolve => {
-        setTimeout(resolve, PULL_FEEDBACK_MIN_BEAT_MS + 100);
+    vi.useFakeTimers({ toFake: ['setTimeout', 'clearTimeout'] });
+    try {
+      act(() => {
+        refresh().props.onRefresh();
       });
-    });
-    expect(text()).toContain("Couldn't refresh");
+      await act(async () => {
+        rejected.resolve(false);
+        await rejected.promise;
+      });
+      await act(async () => {
+        await vi.advanceTimersByTimeAsync(PULL_FEEDBACK_MIN_BEAT_MS + 100);
+      });
+      expect(text()).toContain("Couldn't refresh");
 
-    // A refresh outside the pull lifecycle (app foreground) lands an accepted
-    // result afterwards: the list is up to date, so the stale failure line
-    // must retire instead of claiming "Couldn't refresh" indefinitely.
-    await act(async () => {
-      foreground();
-      await Promise.resolve();
-      await Promise.resolve();
-      await Promise.resolve();
-    });
-    expect(text()).not.toContain("Couldn't refresh");
-    expect(refresh().props.refreshing).toBe(false);
-    expect(state.refetch).toHaveBeenCalledTimes(2);
+      // A refresh outside the pull lifecycle (app foreground) lands an accepted
+      // result afterwards: the list is up to date, so the stale failure line
+      // must retire instead of claiming "Couldn't refresh" indefinitely.
+      await act(async () => {
+        foreground();
+        await Promise.resolve();
+        await Promise.resolve();
+        await Promise.resolve();
+      });
+      expect(text()).not.toContain("Couldn't refresh");
+      expect(refresh().props.refreshing).toBe(false);
+      expect(state.refetch).toHaveBeenCalledTimes(2);
+    } finally {
+      vi.useRealTimers();
+    }
   }, 15_000);
 
   it('announces only the in-flight Updating on a successful pull with cached rows', async () => {
@@ -1260,8 +1288,9 @@ describe('AgentSessionListScreen live presentation', () => {
       state.platform.OS = os;
       await renderScreen();
       const searchHeader = openSearch();
-      act(() => {
+      await act(async () => {
         (searchHeader.props.onChangeText as (text: string) => void)('nothing matches this');
+        await Promise.resolve();
       });
       expect(nodes('CenteredState')).toHaveLength(1);
       const refresh = () =>
@@ -1296,8 +1325,9 @@ describe('AgentSessionListScreen live presentation', () => {
     state.reducedMotion = true;
     await renderScreen();
     const searchHeader = openSearch();
-    act(() => {
+    await act(async () => {
       (searchHeader.props.onChangeText as (text: string) => void)('nothing matches this');
+      await Promise.resolve();
     });
     const refresh = () =>
       nodes('CenteredState')[0]?.props.refreshControl as ReactElement<{
@@ -1493,9 +1523,10 @@ describe('AgentSessionListScreen live filtering', () => {
       press(i18n.t('agents.search.searchSessions'));
     });
     expect(searchInput.focus).toHaveBeenCalledTimes(2);
-    act(() => {
+    await act(async () => {
       (searchHeader.props.onChangeText as (text: string) => void)('bump');
       (searchHeader.props.onBlur as (() => void) | undefined)?.();
+      await Promise.resolve();
     });
     state.focused = false;
     await renderScreen();
@@ -1505,8 +1536,9 @@ describe('AgentSessionListScreen live filtering', () => {
     expect(requireNode('SessionListSearchHeader')).toBe(searchHeader);
     expect(searchHeader.props.defaultValue).toBe('bump');
     expect(searchHeader.props.hasText).toBe(true);
-    act(() => {
+    await act(async () => {
       (searchHeader.props.onClearSearch as () => void)();
+      await Promise.resolve();
     });
     expect(requireNode('SessionListSearchHeader')).toBe(searchHeader);
     expect(nodes('FlashList')).toHaveLength(1);
@@ -1531,9 +1563,10 @@ describe('AgentSessionListScreen live filtering', () => {
       state.live.activeSessions = [row];
       await renderScreen();
       const searchHeader = openSearch();
-      act(() => {
+      await act(async () => {
         (searchHeader.props.onChangeText as (text: string) => void)('bump');
         (searchHeader.props.onBlur as (() => void) | undefined)?.();
+        await Promise.resolve();
       });
       act(() => {
         if (target === 'field') {
@@ -1542,14 +1575,16 @@ describe('AgentSessionListScreen live filtering', () => {
           press(i18n.t('agents.search.searchSessions'));
         }
       });
-      act(() => {
+      await act(async () => {
         (searchHeader.props.onChangeText as (text: string) => void)('');
+        await Promise.resolve();
       });
       expect(nodes('SessionListSearchHeader')).toHaveLength(1);
       expect(requireNode('SessionListSearchHeader')).toBe(searchHeader);
       expect(searchHeader.props.hasText).toBe(false);
-      act(() => {
+      await act(async () => {
         (searchHeader.props.onChangeText as (text: string) => void)(row.title);
+        await Promise.resolve();
       });
       expect(searchHeader.props.hasText).toBe(true);
       expect(nodes('FlashList')).toHaveLength(1);
@@ -1598,8 +1633,9 @@ describe('AgentSessionListScreen live filtering', () => {
     const renderer = await renderScreen();
 
     const searchHeader = openSearch();
-    act(() => {
+    await act(async () => {
       (searchHeader.props.onChangeText as (text: string) => void)('nothing matches this');
+      await Promise.resolve();
     });
 
     const emptyState = renderer.root.findByType(EmptyState);
@@ -1616,8 +1652,9 @@ describe('AgentSessionListScreen live filtering', () => {
     // action.
     expect(fab()).toBeUndefined();
     expect(requireNode('SessionListSearchHeader')).toBe(searchHeader);
-    act(() => {
+    await act(async () => {
       pressControl('agents-clear-search');
+      await Promise.resolve();
     });
 
     expect(nodes('FlashList')).toHaveLength(1);
@@ -1631,8 +1668,9 @@ describe('AgentSessionListScreen live filtering', () => {
     state.live.activeSessions = [row];
     await renderScreen();
     const searchHeader = openSearch();
-    act(() => {
+    await act(async () => {
       (searchHeader.props.onChangeText as (text: string) => void)('nothing matches this');
+      await Promise.resolve();
     });
 
     // iOS: the lift owns the keyboard band, so the centered no-match body is
@@ -1664,8 +1702,9 @@ describe('AgentSessionListScreen live filtering', () => {
     state.live.activeSessions = [row];
     await renderScreen();
     const searchHeader = openSearch();
-    act(() => {
+    await act(async () => {
       (searchHeader.props.onChangeText as (text: string) => void)('nothing matches this');
+      await Promise.resolve();
     });
     const container = liftNode();
     const emptyState = root().findByType(EmptyState);
@@ -1865,12 +1904,100 @@ describe('AgentSessionListScreen live filtering', () => {
     await renderScreen();
 
     const searchHeader = openSearch();
-    act(() => {
+    await act(async () => {
       (searchHeader.props.onChangeText as (text: string) => void)('bump');
+      await Promise.resolve();
     });
 
     const list = requireNode('FlashList');
     expect((list.props.data as ActiveSession[]).map(session => session.id)).toEqual(['a2']);
+  });
+
+  it('filters once for a typing burst when the deferred query settles', async () => {
+    state.live.activeSessions = [
+      { ...row, id: 'a1', organizationId: null, title: 'Fix the login redirect' },
+      { ...row, id: 'a2', organizationId: null, title: 'Bump deps' },
+    ];
+    await renderScreen();
+    const searchHeader = openSearch();
+    filterLiveSessionsSpy.mockClear();
+
+    await act(async () => {
+      const typeQuery = async (nextQuery: string) => {
+        (searchHeader.props.onChangeText as (queryText: string) => void)(nextQuery);
+        await Promise.resolve();
+      };
+      await typeQuery('b');
+      await typeQuery('bu');
+      await typeQuery('bum');
+      await typeQuery('bump');
+    });
+
+    const queried = filterLiveSessionsSpy.mock.calls.map(
+      call => (call[1] as { searchQuery: string }).searchQuery
+    );
+    expect(filterLiveSessionsSpy).toHaveBeenCalledTimes(1);
+    expect(queried).toEqual(['bump']);
+    const list = requireNode('FlashList');
+    expect((list.props.data as ActiveSession[]).map(session => session.id)).toEqual(['a2']);
+  });
+
+  it('guards the live FlashList against an undefined item after a deferred shrink', async () => {
+    state.live.activeSessions = [{ ...row, id: 'a1', organizationId: null }];
+    await renderScreen();
+
+    const list = requireNode('FlashList');
+    const props = list.props as {
+      renderItem: (entry: { item: ActiveSession | undefined }) => ReactNode;
+      keyExtractor: (item: ActiveSession | undefined, index: number) => string;
+    };
+    expect(props.renderItem({ item: undefined })).toBeNull();
+    expect(props.keyExtractor(undefined, 3)).toBe('3');
+    expect(props.keyExtractor(state.live.activeSessions[0], 0)).toBe('a1');
+  });
+
+  it('builds filter options only while the sheet is open and retains them on close', async () => {
+    const cloud = 'https://github.com/kilo/cloud.git';
+    state.live.activeSessions = [
+      { ...row, id: 'a1', organizationId: null, gitUrl: cloud, createdOnPlatform: 'cli' },
+    ];
+    await renderScreen();
+
+    expect(headerAction('agents-open-filters')).toBeDefined();
+    expect(buildLiveFilterOptionsSpy).not.toHaveBeenCalled();
+
+    state.live.activeSessions = [...state.live.activeSessions];
+    await renderScreen();
+    expect(buildLiveFilterOptionsSpy).not.toHaveBeenCalled();
+
+    act(() => {
+      headerAction('agents-open-filters').props.onPress();
+    });
+    expect(buildLiveFilterOptionsSpy).toHaveBeenCalledTimes(1);
+    let modal = requireNode('SessionFilterModal');
+    expect(modal.props.visible).toBe(true);
+    expect(modal.props.projectOptions).toEqual([{ gitUrl: cloud, displayName: 'kilo/cloud' }]);
+
+    act(() => {
+      (modal.props.onClose as () => void)();
+    });
+    modal = requireNode('SessionFilterModal');
+    expect(modal.props.visible).toBe(false);
+    expect(modal.props.projectOptions).toEqual([{ gitUrl: cloud, displayName: 'kilo/cloud' }]);
+
+    const other = 'https://github.com/kilo/other.git';
+    state.live.activeSessions = [
+      { ...row, id: 'a2', organizationId: null, gitUrl: other, createdOnPlatform: 'cli' },
+    ];
+    await renderScreen();
+    expect(buildLiveFilterOptionsSpy).toHaveBeenCalledTimes(1);
+
+    act(() => {
+      headerAction('agents-open-filters').props.onPress();
+    });
+    expect(buildLiveFilterOptionsSpy).toHaveBeenCalledTimes(2);
+    modal = requireNode('SessionFilterModal');
+    expect(modal.props.projectOptions).toEqual([{ gitUrl: other, displayName: 'kilo/other' }]);
   });
 
   it('offers the filter button once a live row carries a repository', async () => {
@@ -2100,8 +2227,9 @@ describe('AgentSessionListScreen live filtering', () => {
     state.routeParams = { status: 'idle' };
     await renderScreen();
     const searchHeader = openSearch();
-    act(() => {
+    await act(async () => {
       (searchHeader.props.onChangeText as (text: string) => void)('nothing matches this');
+      await Promise.resolve();
     });
 
     // Each control retires only its own cause, so clearing the filters leaves
@@ -2115,8 +2243,9 @@ describe('AgentSessionListScreen live filtering', () => {
     expect(searchField.props.hasText).toBe(true);
 
     // The search control is what brings the rows back.
-    act(() => {
+    await act(async () => {
       pressControl('agents-clear-search');
+      await Promise.resolve();
     });
     expect(nodes('FlashList')).toHaveLength(1);
   });
@@ -2133,11 +2262,13 @@ describe('AgentSessionListScreen live filtering', () => {
     expect(gateProps.onStartShouldSetResponderCapture()).toBe(false);
 
     const searchHeader = openSearch();
-    act(() => {
+    await act(async () => {
       (searchHeader.props.onChangeText as (text: string) => void)('nothing matches this');
+      await Promise.resolve();
     });
-    act(() => {
+    await act(async () => {
       pressControl('agents-clear-search');
+      await Promise.resolve();
     });
 
     // The clear swaps the empty state for the rows in the same commit; the gate
@@ -2214,8 +2345,9 @@ describe('AgentSessionListScreen live filtering', () => {
     const compact = () => root().findByType(EmptyState).props.compact as boolean;
 
     const searchHeader = openSearch();
-    act(() => {
+    await act(async () => {
       (searchHeader.props.onChangeText as (text: string) => void)('nothing matches this');
+      await Promise.resolve();
     });
     // The first, unmeasured frame keeps the full presentation.
     expect(compact()).toBe(false);
@@ -2262,8 +2394,9 @@ describe('AgentSessionListScreen live filtering', () => {
     await renderScreen();
     const compact = () => root().findByType(EmptyState).props.compact as boolean;
     const searchHeader = openSearch();
-    act(() => {
+    await act(async () => {
       (searchHeader.props.onChangeText as (text: string) => void)('nothing matches this');
+      await Promise.resolve();
     });
 
     // The body that holds the whole state with the base-size text...
@@ -2278,8 +2411,9 @@ describe('AgentSessionListScreen live filtering', () => {
     state.fontScale = 2;
     await renderScreen();
     const grownHeader = openSearch();
-    act(() => {
+    await act(async () => {
       (grownHeader.props.onChangeText as (text: string) => void)('nothing matches this');
+      await Promise.resolve();
     });
     act(() => {
       layoutBody(baseScaleBody);
@@ -2309,8 +2443,8 @@ describe('AgentSessionListScreen live filtering', () => {
     expect(compact()).toBe(false);
     expect(root().findByType(EmptyState).props.compact).toBe(false);
 
-    // The live empty form is a row taller than the single-action no-match form
-    // (the stacked history link), so a band that holds the shorter form must
+    // The live empty form reserves a second action row (conservatively, for a
+    // wrapped action row), so a band that holds the single-action form must
     // still compact it: the decision counts the secondary action.
     const holdsLiveForm = getEmptyStateFullHeight({ secondaryAction: true }) + state.tabBarHeight;
     act(() => {
@@ -2328,12 +2462,15 @@ describe('AgentSessionListScreen live filtering', () => {
     await renderScreen();
     const compact = () => root().findByType(EmptyState).props.compact as boolean;
     openSearch();
-    const search = () => {
-      (requireNode('SessionListSearchHeader').props.onChangeText as (text: string) => void)(
-        'nothing matches this'
-      );
+    const search = async () => {
+      await act(async () => {
+        (requireNode('SessionListSearchHeader').props.onChangeText as (text: string) => void)(
+          'nothing matches this'
+        );
+        await Promise.resolve();
+      });
     };
-    act(search);
+    await search();
 
     // A body that holds the whole full state while no reserve sits above it...
     const holdsFullState = getEmptyStateFullHeight() + state.tabBarHeight;
@@ -2347,7 +2484,7 @@ describe('AgentSessionListScreen live filtering', () => {
     // running its hint and Clear action under the bar.
     state.reducedMotion = true;
     await renderScreen();
-    act(search);
+    await search();
     act(() => {
       layoutBody(holdsFullState);
     });

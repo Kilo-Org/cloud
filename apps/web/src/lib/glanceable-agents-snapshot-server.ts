@@ -57,34 +57,9 @@ function logApprovalIdentityUnavailable(error: unknown): void {
 }
 
 /**
- * The cloud-agent session id bound to one scoped control-plane session. This is
- * the only front DB lookup in the snapshot; every other followed card reuses
- * the id from its stored-row projection instead of asking again per card.
- */
-async function readCloudAgentSessionId(
-  scope: HomeWidgetScope,
-  kiloSessionId: string
-): Promise<string | null> {
-  const [row] = await db
-    .select({ cloudAgentSessionId: cli_sessions_v2.cloud_agent_session_id })
-    .from(cli_sessions_v2)
-    .where(
-      and(
-        eq(cli_sessions_v2.session_id, kiloSessionId),
-        eq(cli_sessions_v2.kilo_user_id, scope.userId),
-        scope.organizationId === null
-          ? isNull(cli_sessions_v2.organization_id)
-          : eq(cli_sessions_v2.organization_id, scope.organizationId)
-      )
-    )
-    .limit(1);
-  return row?.cloudAgentSessionId ?? null;
-}
-
-/**
  * SHA-256 binding of one approvable permission and its command, both null on
- * any failure. The cloud session id is already scoped (the front lookup or the
- * followed-session stored row), and the Worker re-checks that scope before
+ * any failure. The cloud session id is already scoped (the listed active-session
+ * row or the followed-session stored row), and the Worker re-checks that scope before
  * reading the Session DO's stored pending set (no sandbox wake). Any failure
  * drops only the identity: counts and titles stay valid and nothing is
  * fabricated. Logs carry no session, permission or user ids.
@@ -113,15 +88,7 @@ async function readApproval(
   front: ActiveSession,
   signal: AbortSignal | undefined
 ): Promise<{ approvalKey: string | null; command: string | null }> {
-  try {
-    const cloudAgentSessionId = front.cloudAgentSessionId
-      ? front.cloudAgentSessionId
-      : await readCloudAgentSessionId(scope, front.id);
-    return await readApprovalForKey(scope, front.id, cloudAgentSessionId, signal);
-  } catch (error) {
-    logApprovalIdentityUnavailable(error);
-    return { approvalKey: null, command: null };
-  }
+  return await readApprovalForKey(scope, front.id, front.cloudAgentSessionId, signal);
 }
 
 type ApprovalResult = { approvalKey: string | null; command: string | null };

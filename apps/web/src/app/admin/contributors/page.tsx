@@ -158,6 +158,22 @@ type LeaderboardRow = {
   hasGithubIntegration: boolean;
 };
 
+type IndexedLeaderboardRow = {
+  row: LeaderboardRow;
+  githubLoginLower: string;
+  emailLower: string;
+  effectiveTier: ContributorTier | null;
+};
+
+function indexLeaderboardRows(rows: LeaderboardRow[]): IndexedLeaderboardRow[] {
+  return rows.map(row => ({
+    row,
+    githubLoginLower: row.githubLogin.toLowerCase(),
+    emailLower: (row.email ?? '').toLowerCase(),
+    effectiveTier: row.selectedTier ?? row.suggestedTier,
+  }));
+}
+
 function tierCreditDisplay(tier: ContributorTier): string {
   const usd = TIER_CREDIT_USD[tier];
   return usd > 0 ? `$${usd}/month in Kilo Credits` : 'No monthly credits';
@@ -301,9 +317,9 @@ function useTableSort<T extends string>(defaultField?: T, defaultDirection?: 'as
   return { sortConfig, onSort };
 }
 
-function matchesFilter(value: string | null | undefined, filter: string): boolean {
-  if (!filter) return true;
-  return (value ?? '').toLowerCase().includes(filter.toLowerCase());
+function matchesLowerContains(valueLower: string, filterLower: string): boolean {
+  if (!filterLower) return true;
+  return valueLower.includes(filterLower);
 }
 
 function compareValues(
@@ -427,8 +443,19 @@ export default function ContributorChampionsAdminPage() {
 
   const setSelectedTierMutation = useMutation(
     trpc.admin.contributorChampions.setSelectedTier.mutationOptions({
-      onSuccess: () => {
-        refreshContributorQueries();
+      onSuccess: (_result, variables: { contributorId: string; selectedTier: ContributorTier }) => {
+        queryClient.setQueryData<LeaderboardRow[]>(
+          trpc.admin.contributorChampions.leaderboard.queryKey(),
+          previous => {
+            if (!previous) return previous;
+            const index = previous.findIndex(row => row.contributorId === variables.contributorId);
+            if (index === -1) return previous;
+            if (previous[index].selectedTier === variables.selectedTier) return previous;
+            const next = previous.slice();
+            next[index] = { ...previous[index], selectedTier: variables.selectedTier };
+            return next;
+          }
+        );
       },
       onError: (error: { message: string }) => {
         toast.error(`Failed to update tier: ${error.message}`);
@@ -488,94 +515,114 @@ export default function ContributorChampionsAdminPage() {
     [leaderboardQuery.data]
   );
 
-  const enrolledFiltered = useMemo(() => {
-    const rows: LeaderboardRow[] = enrolledRows;
-    return rows.filter(
-      row =>
-        matchesFilter(row.githubLogin, enrolledFilters.githubLogin) &&
-        matchesFilter(row.email, enrolledFilters.email) &&
-        (enrolledFilters.enrolledTier === '' ||
-          row.enrolledTier === enrolledFilters.enrolledTier) &&
-        matchesKiloAccount(row.linkedUserId, enrolledFilters.hasKiloAccount)
-    );
-  }, [enrolledRows, enrolledFilters]);
+  const enrolledIndexed = useMemo(() => indexLeaderboardRows(enrolledRows), [enrolledRows]);
+  const reviewIndexed = useMemo(() => indexLeaderboardRows(reviewRows), [reviewRows]);
 
   const enrolledSorted = useMemo(
     () =>
-      sortRows(enrolledFiltered, enrolledSort.sortConfig, (row, field) => {
+      sortRows(enrolledIndexed, enrolledSort.sortConfig, (item, field) => {
         switch (field as EnrolledSortField) {
           case 'githubLogin':
-            return row.githubLogin.toLowerCase();
+            return item.githubLoginLower;
           case 'email':
-            return (row.email ?? '').toLowerCase();
+            return item.emailLower;
           case 'contributionsAllTime':
-            return row.contributionsAllTime;
+            return item.row.contributionsAllTime;
           case 'contributions30d':
-            return row.contributions30d;
+            return item.row.contributions30d;
           case 'enrolledTier':
-            return row.enrolledTier ?? '';
+            return item.row.enrolledTier ?? '';
           case 'enrolledAt':
-            return row.enrolledAt ?? '';
+            return item.row.enrolledAt ?? '';
           default:
             return '';
         }
       }),
-    [enrolledFiltered, enrolledSort.sortConfig]
+    [enrolledIndexed, enrolledSort.sortConfig]
   );
 
-  const enrolledTotalPages = Math.max(1, Math.ceil(enrolledSorted.length / PAGE_SIZE));
+  const enrolledFiltered = useMemo(() => {
+    const githubFilter = enrolledFilters.githubLogin.toLowerCase();
+    const emailFilter = enrolledFilters.email.toLowerCase();
+    const { enrolledTier, hasKiloAccount } = enrolledFilters;
+    if (!githubFilter && !emailFilter && enrolledTier === '' && hasKiloAccount === 'all') {
+      return enrolledSorted;
+    }
+    return enrolledSorted.filter(
+      item =>
+        matchesLowerContains(item.githubLoginLower, githubFilter) &&
+        matchesLowerContains(item.emailLower, emailFilter) &&
+        (enrolledTier === '' || item.row.enrolledTier === enrolledTier) &&
+        matchesKiloAccount(item.row.linkedUserId, hasKiloAccount)
+    );
+  }, [enrolledSorted, enrolledFilters]);
+
+  const enrolledTotalPages = Math.max(1, Math.ceil(enrolledFiltered.length / PAGE_SIZE));
+  const enrolledEffectivePage = Math.min(enrolledPage, enrolledTotalPages);
   const enrolledPageRows = useMemo(
-    () => paginateRows(enrolledSorted, enrolledPage),
-    [enrolledSorted, enrolledPage]
+    () => paginateRows(enrolledFiltered, enrolledEffectivePage).map(item => item.row),
+    [enrolledFiltered, enrolledEffectivePage]
   );
 
   useEffect(() => {
     setEnrolledPage(1);
   }, [enrolledFilters, enrolledSort.sortConfig]);
 
-  const reviewFiltered = useMemo(() => {
-    const rows: LeaderboardRow[] = reviewRows;
-    return rows.filter(row => {
-      const effectiveTier = row.selectedTier ?? row.suggestedTier;
-      return (
-        matchesFilter(row.githubLogin, reviewFilters.githubLogin) &&
-        matchesFilter(row.email, reviewFilters.email) &&
-        (reviewFilters.tier === '' || effectiveTier === reviewFilters.tier) &&
-        matchesKiloAccount(row.linkedUserId, reviewFilters.hasKiloAccount)
-      );
-    });
-  }, [reviewRows, reviewFilters]);
+  useEffect(() => {
+    setEnrolledPage(page => Math.min(page, enrolledTotalPages));
+  }, [enrolledTotalPages]);
 
   const reviewSorted = useMemo(
     () =>
-      sortRows(reviewFiltered, reviewSort.sortConfig, (row, field) => {
+      sortRows(reviewIndexed, reviewSort.sortConfig, (item, field) => {
         switch (field as ReviewSortField) {
           case 'githubLogin':
-            return row.githubLogin.toLowerCase();
+            return item.githubLoginLower;
           case 'email':
-            return (row.email ?? '').toLowerCase();
+            return item.emailLower;
           case 'contributionsAllTime':
-            return row.contributionsAllTime;
+            return item.row.contributionsAllTime;
           case 'contributions30d':
-            return row.contributions30d;
+            return item.row.contributions30d;
           case 'tier':
-            return row.selectedTier ?? row.suggestedTier ?? '';
+            return item.effectiveTier ?? '';
           default:
             return '';
         }
       }),
-    [reviewFiltered, reviewSort.sortConfig]
+    [reviewIndexed, reviewSort.sortConfig]
   );
 
-  const reviewTotalPages = Math.max(1, Math.ceil(reviewSorted.length / PAGE_SIZE));
+  const reviewFiltered = useMemo(() => {
+    const githubFilter = reviewFilters.githubLogin.toLowerCase();
+    const emailFilter = reviewFilters.email.toLowerCase();
+    const { tier, hasKiloAccount } = reviewFilters;
+    if (!githubFilter && !emailFilter && tier === '' && hasKiloAccount === 'all') {
+      return reviewSorted;
+    }
+    return reviewSorted.filter(
+      item =>
+        matchesLowerContains(item.githubLoginLower, githubFilter) &&
+        matchesLowerContains(item.emailLower, emailFilter) &&
+        (tier === '' || item.effectiveTier === tier) &&
+        matchesKiloAccount(item.row.linkedUserId, hasKiloAccount)
+    );
+  }, [reviewSorted, reviewFilters]);
+
+  const reviewTotalPages = Math.max(1, Math.ceil(reviewFiltered.length / PAGE_SIZE));
+  const reviewEffectivePage = Math.min(reviewPage, reviewTotalPages);
   const reviewPageRows = useMemo(
-    () => paginateRows(reviewSorted, reviewPage),
-    [reviewSorted, reviewPage]
+    () => paginateRows(reviewFiltered, reviewEffectivePage).map(item => item.row),
+    [reviewFiltered, reviewEffectivePage]
   );
 
   useEffect(() => {
     setReviewPage(1);
   }, [reviewFilters, reviewSort.sortConfig]);
+
+  useEffect(() => {
+    setReviewPage(page => Math.min(page, reviewTotalPages));
+  }, [reviewTotalPages]);
 
   return (
     <AdminPage
@@ -911,11 +958,11 @@ export default function ContributorChampionsAdminPage() {
                 )}
               </TableBody>
             </Table>
-            {!isLoadingTables && enrolledSorted.length > 0 ? (
+            {!isLoadingTables && enrolledFiltered.length > 0 ? (
               <TablePagination
-                page={enrolledPage}
+                page={enrolledEffectivePage}
                 totalPages={enrolledTotalPages}
-                total={enrolledSorted.length}
+                total={enrolledFiltered.length}
                 onPageChange={setEnrolledPage}
               />
             ) : null}
@@ -1191,11 +1238,11 @@ export default function ContributorChampionsAdminPage() {
                 )}
               </TableBody>
             </Table>
-            {!isLoadingTables && reviewSorted.length > 0 ? (
+            {!isLoadingTables && reviewFiltered.length > 0 ? (
               <TablePagination
-                page={reviewPage}
+                page={reviewEffectivePage}
                 totalPages={reviewTotalPages}
-                total={reviewSorted.length}
+                total={reviewFiltered.length}
                 onPageChange={setReviewPage}
               />
             ) : null}

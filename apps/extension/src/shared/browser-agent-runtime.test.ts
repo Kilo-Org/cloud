@@ -12923,3 +12923,196 @@ describe('a download the dialog answer starts', () => {
     expect(cdp.commands()).not.toContain('Input.insertText');
   });
 });
+
+describe('OpenerBatch', () => {
+  const seededSession = (tabs: readonly number[]): PersistedTabGroupSession[] => [
+    { ended: false, sessionHandle: 'session-1', tabs: [...tabs], title: 'Work' },
+  ];
+
+  it('persists all owned opener tabs once while grouping each tab in order', async () => {
+    const store: { sessions?: PersistedTabGroupSession[] } = {
+      sessions: seededSession([TAB_ID, 8]),
+    };
+    const writes: PersistedTabGroupSession[][] = [];
+    const groupCalls: { readonly groupId?: number; readonly tabIds: readonly number[] }[] = [];
+    const updates: { readonly groupId: number; readonly props: Record<string, unknown> }[] = [];
+    const controller = createBrowserTabGroupController({
+      api: {
+        group: async options => {
+          groupCalls.push(options);
+
+          return 42;
+        },
+        update: async (groupId, props) => {
+          updates.push({ groupId, props });
+        },
+      },
+      persistence: {
+        read: async () => store.sessions,
+        write: async sessions => {
+          store.sessions = [...sessions];
+          writes.push([...sessions]);
+        },
+      },
+    });
+    await controller.restore();
+    const { runtime } = await createHarness({ share: false, tabGroups: controller });
+    writes.length = 0;
+
+    await runtime.noteTabCreated(9, TAB_ID);
+
+    expect(groupCalls).toStrictEqual([
+      { tabIds: [TAB_ID] },
+      { groupId: 42, tabIds: [8] },
+      { groupId: 42, tabIds: [9] },
+    ]);
+    expect(updates).toStrictEqual([
+      { groupId: 42, props: { color: 'grey', title: 'Kilo · Work' } },
+    ]);
+    expect(writes).toHaveLength(1);
+    expect(controller.tabsForSession('session-1')).toStrictEqual([TAB_ID, 8, 9]);
+    expect(store.sessions).toStrictEqual([
+      {
+        ended: false,
+        groupId: 42,
+        sessionHandle: 'session-1',
+        tabs: [TAB_ID, 8, 9],
+        title: 'Work',
+      },
+    ]);
+  });
+
+  it('keeps per-tab grouping attempts and one persistence when an early group call fails', async () => {
+    const store: { sessions?: PersistedTabGroupSession[] } = {
+      sessions: seededSession([TAB_ID, 8]),
+    };
+    const writes: PersistedTabGroupSession[][] = [];
+    const attempts: { readonly groupId?: number; readonly tabIds: readonly number[] }[] = [];
+    const warn = vi.spyOn(console, 'warn').mockImplementation(() => undefined);
+    let failed = false;
+    const controller = createBrowserTabGroupController({
+      api: {
+        group: async options => {
+          attempts.push(options);
+
+          if (!failed) {
+            failed = true;
+            throw new Error('group failed');
+          }
+
+          return 42;
+        },
+        update: async () => {},
+      },
+      persistence: {
+        read: async () => store.sessions,
+        write: async sessions => {
+          store.sessions = [...sessions];
+          writes.push([...sessions]);
+        },
+      },
+    });
+    await controller.restore();
+    const { runtime } = await createHarness({ share: false, tabGroups: controller });
+    writes.length = 0;
+
+    await runtime.noteTabCreated(9, TAB_ID);
+
+    expect(attempts).toStrictEqual([
+      { tabIds: [TAB_ID] },
+      { tabIds: [8] },
+      { groupId: 42, tabIds: [9] },
+    ]);
+    expect(writes).toHaveLength(1);
+    expect(store.sessions?.[0]?.tabs).toStrictEqual([TAB_ID, 8, 9]);
+    expect(store.sessions?.[0]?.groupId).toBe(42);
+    warn.mockRestore();
+  });
+
+  it('does not resurrect a tab removed while its grouping call is pending', async () => {
+    const store: { sessions?: PersistedTabGroupSession[] } = {
+      sessions: seededSession([TAB_ID, 8]),
+    };
+    const gate = Promise.withResolvers<void>();
+    const reached = Promise.withResolvers<void>();
+    let calls = 0;
+    const controller = createBrowserTabGroupController({
+      api: {
+        group: async () => {
+          calls += 1;
+
+          if (calls === 1) {
+            reached.resolve();
+            await gate.promise;
+          }
+
+          return 42;
+        },
+        update: async () => {},
+      },
+      persistence: {
+        read: async () => store.sessions,
+        write: async sessions => {
+          store.sessions = [...sessions];
+        },
+      },
+    });
+    await controller.restore();
+    const { runtime } = await createHarness({ share: false, tabGroups: controller });
+    const noted = runtime.noteTabCreated(9, TAB_ID);
+
+    await reached.promise;
+    controller.noteTabRemoved(TAB_ID);
+    gate.resolve();
+    await noted;
+
+    expect(store.sessions?.[0]?.tabs).toStrictEqual([8, 9]);
+    expect(controller.tabsForSession('session-1')).toStrictEqual([8, 9]);
+  });
+
+  it('keeps a tab another session took while its grouping call is pending', async () => {
+    const store: { sessions?: PersistedTabGroupSession[] } = {
+      sessions: seededSession([TAB_ID, 8]),
+    };
+    const gate = Promise.withResolvers<void>();
+    const reached = Promise.withResolvers<void>();
+    let calls = 0;
+    const controller = createBrowserTabGroupController({
+      api: {
+        group: async () => {
+          calls += 1;
+
+          if (calls === 1) {
+            reached.resolve();
+            await gate.promise;
+          }
+
+          return 42;
+        },
+        update: async () => {},
+      },
+      persistence: {
+        read: async () => store.sessions,
+        write: async sessions => {
+          store.sessions = [...sessions];
+        },
+      },
+    });
+    await controller.restore();
+    await controller.openSession({
+      controllerId: 'c1',
+      sessionHandle: 'session-2',
+      title: 'Other',
+    });
+    const { runtime } = await createHarness({ share: false, tabGroups: controller });
+    const noted = runtime.noteTabCreated(9, TAB_ID);
+
+    await reached.promise;
+    await controller.shareActiveTab({ sessionHandle: 'session-2', tabId: TAB_ID });
+    gate.resolve();
+    await noted;
+
+    expect(controller.tabsForSession('session-1')).toStrictEqual([8, 9]);
+    expect(controller.tabsForSession('session-2')).toStrictEqual([TAB_ID]);
+  });
+});

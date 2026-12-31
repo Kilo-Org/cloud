@@ -72,6 +72,9 @@ export interface BrowserOpenSessionInput extends BrowserSessionRef {
 export interface BrowserShareTabInput extends BrowserSessionRef {
   readonly tabId?: number | undefined;
 }
+export interface BrowserShareTabsInput extends BrowserSessionRef {
+  readonly tabIds: readonly number[];
+}
 export interface BrowserTabGroupOpenResult {
   readonly groupId?: number | undefined;
 }
@@ -109,6 +112,13 @@ export interface BrowserTabGroupController {
   readonly restore: () => Promise<boolean>;
   readonly sessionForTab: (tabId: number) => string | undefined;
   readonly shareActiveTab: (input: BrowserShareTabInput) => Promise<BrowserShareTabResult>;
+  /**
+   * Shares several named tabs into one session's group in order and persists
+   * the resulting state once after the loop. Each tab still gets its own
+   * browser grouping attempt, and concurrent removals or ownership changes are
+   * kept because every step reads and updates the live session state.
+   */
+  readonly shareActiveTabs: (input: BrowserShareTabsInput) => Promise<void>;
   readonly tabsForSession: (sessionHandle: string) => number[];
 }
 
@@ -763,6 +773,37 @@ export const createBrowserTabGroupController = ({
       : { groupId: session.groupId, kind: 'shared', tabId: resolved };
   };
 
+  const shareActiveTabs = async (input: BrowserShareTabsInput): Promise<void> => {
+    const initialSession = sessions.get(input.sessionHandle);
+    const initiallyOwned = new Set(initialSession?.tabs ?? []);
+    let shared = false;
+
+    for (const tabId of input.tabIds) {
+      const session = sessions.get(input.sessionHandle);
+
+      if (session === undefined) {
+        continue;
+      }
+
+      // A tab this batch already owned that was removed or taken while a browser call was pending stays gone.
+      if (initiallyOwned.has(tabId) && !session.tabs.includes(tabId)) {
+        continue;
+      }
+
+      shared = true;
+      recordTab(session, tabId);
+
+      if (api.group !== undefined) {
+        // eslint-disable-next-line no-await-in-loop -- grouping one tab per call, order matters for the first group
+        await groupTab(session, tabId);
+      }
+    }
+
+    if (shared) {
+      await persist();
+    }
+  };
+
   const tabsForSession = (sessionHandle: string): number[] => {
     const session = sessions.get(sessionHandle);
     // An ended session's tabs are not targetable until a new session adopts it.
@@ -880,6 +921,7 @@ export const createBrowserTabGroupController = ({
     restore,
     sessionForTab,
     shareActiveTab,
+    shareActiveTabs,
     tabsForSession,
   };
 };

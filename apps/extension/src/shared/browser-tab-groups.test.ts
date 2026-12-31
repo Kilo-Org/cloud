@@ -1031,3 +1031,136 @@ describe('browser tab groups across a service-worker restart', () => {
     });
   });
 });
+
+describe('browser tab groups batching', () => {
+  const createSessionStore = (initial: readonly PersistedTabGroupSession[]) => {
+    let sessions: PersistedTabGroupSession[] = [...initial];
+    const writes: PersistedTabGroupSession[][] = [];
+    const persistence: BrowserTabGroupPersistence = {
+      read: async () => sessions,
+      write: async next => {
+        sessions = [...next];
+        writes.push([...next]);
+      },
+    };
+
+    return { persistence, sessions: () => sessions, writes };
+  };
+
+  it('shares named tabs in order with one persistence and one group title update', async () => {
+    const store = createSessionStore([
+      { ended: false, sessionHandle: 's1', tabs: [], title: 'Report' },
+    ]);
+    const calls: { readonly groupId?: number; readonly tabIds: readonly number[] }[] = [];
+    const update = createUpdateMock();
+    const controller = createBrowserTabGroupController({
+      api: {
+        group: async options => {
+          calls.push(options);
+
+          return 9;
+        },
+        update,
+      },
+      persistence: store.persistence,
+    });
+    await controller.restore();
+    store.writes.length = 0;
+
+    await controller.shareActiveTabs({ sessionHandle: 's1', tabIds: [7, 8, 9] });
+
+    expect(calls).toStrictEqual([
+      { tabIds: [7] },
+      { groupId: 9, tabIds: [8] },
+      { groupId: 9, tabIds: [9] },
+    ]);
+    expect(update).toHaveBeenCalledExactlyOnceWith(9, { color: 'grey', title: 'Kilo · Report' });
+    expect(store.writes).toHaveLength(1);
+    expect(store.sessions()).toStrictEqual([
+      { ended: false, groupId: 9, sessionHandle: 's1', tabs: [7, 8, 9], title: 'Report' },
+    ]);
+  });
+
+  it('retries grouping per tab and persists once when an early tab fails', async () => {
+    const store = createSessionStore([
+      { ended: false, sessionHandle: 's1', tabs: [], title: 'Report' },
+    ]);
+    const attempts: { readonly groupId?: number; readonly tabIds: readonly number[] }[] = [];
+    const warn = vi.spyOn(console, 'warn').mockImplementation(() => undefined);
+    let failed = false;
+    const controller = createBrowserTabGroupController({
+      api: {
+        group: async options => {
+          attempts.push(options);
+
+          if (!failed) {
+            failed = true;
+            throw new Error('group failed');
+          }
+
+          return 12;
+        },
+      },
+      persistence: store.persistence,
+    });
+    await controller.restore();
+    store.writes.length = 0;
+
+    await controller.shareActiveTabs({ sessionHandle: 's1', tabIds: [7, 8] });
+
+    expect(attempts).toStrictEqual([{ tabIds: [7] }, { tabIds: [8] }]);
+    expect(store.writes).toHaveLength(1);
+    expect(store.sessions()).toStrictEqual([
+      { ended: false, groupId: 12, sessionHandle: 's1', tabs: [7, 8], title: 'Report' },
+    ]);
+    warn.mockRestore();
+  });
+
+  it('keeps a concurrent removal and another session ownership change', async () => {
+    const store = createSessionStore([
+      { ended: false, sessionHandle: 's1', tabs: [7, 8], title: 'Report' },
+      { ended: false, sessionHandle: 's2', tabs: [], title: 'Other' },
+    ]);
+    const gate = Promise.withResolvers<void>();
+    const reached = Promise.withResolvers<void>();
+    let calls = 0;
+    const controller = createBrowserTabGroupController({
+      api: {
+        group: async () => {
+          calls += 1;
+
+          if (calls === 1) {
+            reached.resolve();
+            await gate.promise;
+          }
+
+          return 5;
+        },
+      },
+      persistence: store.persistence,
+    });
+    await controller.restore();
+    const batch = controller.shareActiveTabs({ sessionHandle: 's1', tabIds: [7, 8, 9] });
+
+    await reached.promise;
+    controller.noteTabRemoved(8);
+    await controller.shareActiveTab({ sessionHandle: 's2', tabId: 7 });
+    gate.resolve();
+    await batch;
+
+    expect(controller.tabsForSession('s1')).toStrictEqual([9]);
+    expect(controller.tabsForSession('s2')).toStrictEqual([7]);
+    expect(store.sessions().find(session => session.sessionHandle === 's1')?.tabs).toStrictEqual([
+      9,
+    ]);
+  });
+
+  it('reports no_session without persisting when the session is gone', async () => {
+    const store = createSessionStore([]);
+    const controller = createBrowserTabGroupController({ api: {}, persistence: store.persistence });
+    await controller.restore();
+
+    await controller.shareActiveTabs({ sessionHandle: 'missing', tabIds: [7, 8] });
+    expect(store.writes).toStrictEqual([]);
+  });
+});

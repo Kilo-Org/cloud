@@ -41,6 +41,25 @@ export interface ResponseInterceptPersistence {
   readonly write: (state: PersistedResponseInterceptState) => Promise<void>;
 }
 
+const normalizeState = (state: PersistedResponseInterceptState) => ({
+  armed: state.armed.map(tab =>
+    tab.ownerSession === undefined
+      ? { tabId: tab.tabId }
+      : { ownerSession: tab.ownerSession, tabId: tab.tabId }
+  ),
+  late: Object.fromEntries(
+    Object.entries(state.late)
+      .sort(([left], [right]) => (left < right ? -1 : left > right ? 1 : 0))
+      .map(([session, stops]) => [
+        session,
+        stops.map(stop => ({ filename: stop.filename, url: stop.url })),
+      ])
+  ),
+});
+
+const fingerprintState = (state: PersistedResponseInterceptState): string =>
+  JSON.stringify(normalizeState(state));
+
 /** `storage.session` as the record needs it: the same area the tab leases and the download hold live in. */
 export const createStorageSessionResponseInterceptPersistence = (storageArea: {
   // oxlint-disable-next-line anti-slop/no-unknown-returns -- storage hands back whatever an earlier write left; `read` parses it with the record schema.
@@ -49,26 +68,43 @@ export const createStorageSessionResponseInterceptPersistence = (storageArea: {
     key: typeof RESPONSE_INTERCEPT_STATE_KEY,
     value: PersistedResponseInterceptState
   ) => Promise<void> | void;
-}): ResponseInterceptPersistence => ({
-  read: async () => {
-    const parsed = stateSchema.safeParse(await storageArea.getItem(RESPONSE_INTERCEPT_STATE_KEY));
+}): ResponseInterceptPersistence => {
+  let lastFingerprint: string | undefined;
 
-    return parsed.success ? parsed.data : undefined;
-  },
-  write: async state => {
-    try {
-      const late: Record<string, InterceptedStop[]> = {};
+  return {
+    read: async () => {
+      const parsed = stateSchema.safeParse(await storageArea.getItem(RESPONSE_INTERCEPT_STATE_KEY));
 
-      for (const [session, stops] of Object.entries(state.late)) {
-        late[session] = stops.map(stop => ({ filename: stop.filename, url: stop.url }));
+      if (!parsed.success) {
+        lastFingerprint = undefined;
+        return undefined;
       }
 
-      await storageArea.setItem(RESPONSE_INTERCEPT_STATE_KEY, {
-        armed: state.armed.map(tab => ({ ...tab })),
-        late,
-      });
-    } catch {
-      // A write that fails leaves the previous record: a woken worker owns no more tabs, never fewer.
-    }
-  },
-});
+      lastFingerprint = fingerprintState(parsed.data);
+      return parsed.data;
+    },
+    write: async state => {
+      const nextFingerprint = fingerprintState(state);
+
+      if (nextFingerprint === lastFingerprint) {
+        return;
+      }
+
+      try {
+        const late: Record<string, InterceptedStop[]> = {};
+
+        for (const [session, stops] of Object.entries(state.late)) {
+          late[session] = stops.map(stop => ({ filename: stop.filename, url: stop.url }));
+        }
+
+        await storageArea.setItem(RESPONSE_INTERCEPT_STATE_KEY, {
+          armed: state.armed.map(tab => ({ ...tab })),
+          late,
+        });
+        lastFingerprint = nextFingerprint;
+      } catch {
+        // A write that fails leaves the previous record: a woken worker owns no more tabs, never fewer.
+      }
+    },
+  };
+};

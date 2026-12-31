@@ -224,7 +224,7 @@ export function ggufDownloads({
       return;
     }
     if (!outcome.ok) {
-      if (download.lifecycle.state === 'resuming') {
+      if (download.lifecycle.state === 'resuming' && !download.lifecycle.restarted) {
         restart(download);
       } else {
         fail(download, 'network');

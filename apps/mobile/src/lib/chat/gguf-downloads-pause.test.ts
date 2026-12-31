@@ -82,6 +82,34 @@ describe('pausing one download', () => {
     expect(h.store.model('small')).toMatchObject({ sizeBytes: 1000 });
   });
 
+  it('fails with a network error when a second resume is refused after restarting', async () => {
+    const h = harness();
+    h.store.start(CATALOG);
+    taskAt(h.tasks, 0).progress({ bytesWritten: 300, totalBytes: 1000 });
+    h.store.pause('small');
+    taskAt(h.tasks, 0).settle(null);
+    await flush();
+    h.store.resume('small');
+    // The first refused resume is allowed to restart the transfer from zero.
+    taskAt(h.tasks, 0).fail();
+    await flush();
+    expect(h.tasks).toHaveLength(2);
+    expect(h.store.snapshot().download).toMatchObject({ phase: 'downloading', retrying: true });
+    h.store.pause('small');
+    taskAt(h.tasks, 1).settle(null);
+    await flush();
+    h.store.resume('small');
+    // The restart was already spent, so another refused resume is the network failure.
+    taskAt(h.tasks, 1).fail();
+    await flush();
+    expect(h.tasks).toHaveLength(2);
+    expect(h.store.snapshot()).toMatchObject({
+      download: null,
+      failure: { fileId: 'small', problem: 'network' },
+    });
+    expect(h.files.size).toBe(0);
+  });
+
   it('fails with a network error when a pause arrives during a refused resume', async () => {
     const h = harness();
     h.store.start(CATALOG);

@@ -27,7 +27,7 @@ export type GgufTransfer = {
 type GgufRunningState = 'downloading' | 'resuming' | 'pausing' | 'paused' | 'verifying';
 
 /** The one lifecycle state of a download in progress. */
-export type GgufLifecycle =
+type GgufLifecycle =
   | { readonly state: GgufRunningState; readonly restarted: boolean }
   | { readonly state: 'cancelling' | 'stopping-space' };
 
@@ -271,7 +271,7 @@ export function expectedBytes(transfers: readonly GgufTransfer[]): number | unde
 }
 
 /** The public phase of a download's lifecycle. */
-export function downloadPhase(download: GgufActiveDownload): GgufDownload['phase'] {
+function downloadPhase(download: GgufActiveDownload): GgufDownload['phase'] {
   if (download.lifecycle.state === 'paused') {
     return 'paused';
   }

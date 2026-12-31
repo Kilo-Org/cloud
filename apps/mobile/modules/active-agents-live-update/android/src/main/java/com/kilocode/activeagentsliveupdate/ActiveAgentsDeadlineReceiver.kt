@@ -58,8 +58,8 @@ class ActiveAgentsDeadlineReceiver : BroadcastReceiver() {
       snapshot: String,
       expiresAt: Long,
       redrawTimesJson: String = "[]"
-    ) {
-      replace(context, WIDGET, expiresAt, snapshot, parseTimes(redrawTimesJson))
+    ): Boolean {
+      return replace(context, WIDGET, expiresAt, snapshot, parseTimes(redrawTimesJson))
     }
 
     fun getWidgetSnapshot(context: Context): String? =
@@ -134,7 +134,7 @@ class ActiveAgentsDeadlineReceiver : BroadcastReceiver() {
       deadline: Long,
       snapshot: String? = null,
       redrawTimes: List<Long>? = null
-    ) {
+    ): Boolean {
       val preferences = context.getSharedPreferences(STORE, Context.MODE_PRIVATE)
       val now = System.currentTimeMillis()
       // Snapshot updates that keep the same live deadline reuse the armed alarm and
@@ -181,7 +181,7 @@ class ActiveAgentsDeadlineReceiver : BroadcastReceiver() {
       // deadline stays as it was, which the next write or restore corrects.
       if (!editor.commit()) {
         Log.e(ACTIVE_AGENTS_TAG, "Cannot persist the active agents deadline")
-        return
+        return false
       }
       if (!reuseAlarm) {
         val armed = armAlarm(context, action, deadline, generation)
@@ -208,7 +208,7 @@ class ActiveAgentsDeadlineReceiver : BroadcastReceiver() {
             redraw(context, Intent(WIDGET_REDRAW)
               .putExtra(DEADLINE, redrawDeadline)
               .putExtra(GENERATION, redrawGeneration))
-            return
+            return true
           }
         } else {
           cancelAlarm(context, WIDGET_REDRAW)
@@ -217,6 +217,7 @@ class ActiveAgentsDeadlineReceiver : BroadcastReceiver() {
           triggerWidgetRedraw(context)
         }
       }
+      return true
     }
 
     /**

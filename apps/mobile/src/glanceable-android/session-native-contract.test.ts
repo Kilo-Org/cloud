@@ -815,8 +815,13 @@ describe('ActiveAgentsDeadlineReceiver', () => {
       'Log.e(ACTIVE_AGENTS_TAG, "Cannot consume the active agents deadline")'
     );
     expect(body(DEADLINE, 'private fun replace(')).toMatch(
-      /if \(!editor\.commit\(\)\) \{\s+Log\.e\([\s\S]*?\n\s+return\n\s+\}/
+      /if \(!editor\.commit\(\)\) \{\s+Log\.e\([\s\S]*?\n\s+return false\n\s+\}/
     );
+    expect(body(DEADLINE, 'private fun replace(')).toMatch(
+      /redrawTimes: List<Long>\? = null\s*\)\s*:\s*Boolean\s*\{/
+    );
+    expect(body(DEADLINE, 'fun setWidgetSnapshot(')).toMatch(/\)\s*:\s*Boolean\s*\{/);
+    expect(body(DEADLINE, 'fun setWidgetSnapshot(')).toContain('replace(context, WIDGET');
     expect(body(DEADLINE, 'private fun expire(')).toMatch(
       /if \(!preferences\.edit\(\)[\s\S]*?commit\(\)\s*\)\s*\{\s+Log\.e\([\s\S]*?\n\s+return\n\s+\}/
     );
@@ -840,6 +845,10 @@ describe('ActiveAgentsDeadlineReceiver', () => {
     const write = body(DEADLINE, 'fun setWidgetSnapshot(');
     const replace = body(DEADLINE, 'private fun replace(');
     const redraw = body(DEADLINE, 'private fun redraw(');
+    expect(write).toContain('): Boolean {');
+    expect(replace).toContain('): Boolean {');
+    expect(replace).toContain('return false');
+    expect(replace).toContain('return true');
     expect(DEADLINE).toContain('private const val WIDGET_REDRAW = "widget-redraw"');
     expect(write).toContain('parseTimes(redrawTimesJson)');
     expect(replace).toContain('putString(REDRAW_TIMES, JSONArray(scheduledRedraws).toString())');

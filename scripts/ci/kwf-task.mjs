@@ -2,10 +2,25 @@
 // Fixed sandbox task dispatcher for NativePlan tasks. The plan may only name
 // an allowlisted task kind and validated scalar fields; every command is built
 // here as an explicit argv array and spawned with shell: false.
-import { spawn } from 'node:child_process';
-import { readFileSync, writeFileSync } from 'node:fs';
+import { execFileSync, spawn } from 'node:child_process';
+import { createHash, randomBytes } from 'node:crypto';
+import {
+  accessSync,
+  chmodSync,
+  constants,
+  copyFileSync,
+  lstatSync,
+  mkdirSync,
+  readFileSync,
+  readdirSync,
+  realpathSync,
+  renameSync,
+  rmSync,
+  statSync,
+  writeFileSync,
+} from 'node:fs';
 import { tmpdir } from 'node:os';
-import { relative, resolve } from 'node:path';
+import { isAbsolute, join, relative, resolve } from 'node:path';
 import { StringDecoder } from 'node:string_decoder';
 
 import { LINT_GROUPS, PACKAGE_TYPECHECK_GROUPS } from '../affected-workspaces.mjs';
@@ -13,7 +28,12 @@ import { isMainModule } from '../validate.mjs';
 import { WIRING_SHARD_COUNT } from '../ci-wiring-suites.mjs';
 import { CAN_TARGETED_TEST_PATTERNS, isValidCloudAgentRows } from './cloud-agent-plan.mjs';
 import { DB_SUITES } from './full-inventory.mjs';
-import { MAX_BINS, MAX_MEMBERS_PER_BIN, commandFor } from './pack-selected-tests.mjs';
+import {
+  MAX_BINS,
+  MAX_MEMBERS_PER_BIN,
+  commandFor,
+  installFiltersFor,
+} from './pack-selected-tests.mjs';
 
 export const MAX_RESULT_BYTES = 64 * 1024;
 export const MAX_ANNOTATIONS = 50;
@@ -57,6 +77,417 @@ const KIND_REASONS = Object.freeze({
 
 const TYPE_CHECK_GROUPS = new Set(['web', 'storybook', 'trpc', ...PACKAGE_TYPECHECK_GROUPS]);
 const LINT_GROUP_SET = new Set(LINT_GROUPS);
+const NO_INSTALL_KINDS = new Set([
+  'repo-guards',
+  'browser-acl',
+  'vercel-firewall-rules',
+  'extension-e2e-shard',
+]);
+const SEED_MANIFEST_ENV = 'KWF_SEED_MANIFEST_PATH';
+const SEED_STORE_ENV = 'KWF_SEED_STORE_DIR';
+const DEFAULT_SEED_MANIFEST_PATH = '/run/kwf-seed/manifest.json';
+const DEFAULT_SEED_STORE_DIR = '/run/kwf-seed/store';
+const TTSC_PLUGIN_CACHE_ENV = 'KWF_TTSC_PLUGIN_CACHE_DIR';
+const TTSC_PLUGIN_KEY_RE = /^[0-9a-f]{64}$/;
+// The lockfile-wide fallback key shared with the trusted main pre-warmer.
+// Format: sha256 of "platform\0arch\0nodeVersion\0" followed by each path +
+// "\0" + file bytes + "\0", in the order below.
+const TTSC_KEY_FILES = Object.freeze([
+  'pnpm-lock.yaml',
+  'scripts/ttsc-plugin-key.mjs',
+  'scripts/build-key-inputs.mjs',
+  '.github/actions/ttsc-plugin-cache/action.yml',
+]);
+const ROOT_PROJECT = 'kilocode-monorepo';
+const WEB_INSTALL_FILTERS = Object.freeze(['web...', ROOT_PROJECT]);
+const MOBILE_INSTALL_FILTERS = Object.freeze(['kilo-app...', ROOT_PROJECT]);
+const MOBILE_TRPC_INSTALL_FILTERS = Object.freeze([
+  'kilo-app...',
+  '@kilocode/trpc...',
+  'web...',
+  ROOT_PROJECT,
+]);
+const EXTENSION_INSTALL_FILTERS = Object.freeze(['kilo-extension...', 'web...', ROOT_PROJECT]);
+const CLOUD_AGENT_INSTALL_FILTERS = Object.freeze([
+  'cloud-agent-next...',
+  '@kilocode/cloud-agent-wrapper...',
+  'notifications...',
+  'cloudflare-git-token-service...',
+  'web...',
+  'cloudflare-session-ingest...',
+  'cloudflare-uts-feed...',
+  ROOT_PROJECT,
+]);
+
+function seedStatus(options = {}) {
+  const manifestPath =
+    options.seedManifestPath ?? process.env[SEED_MANIFEST_ENV] ?? DEFAULT_SEED_MANIFEST_PATH;
+  const storeDir = options.seedStoreDir ?? process.env[SEED_STORE_ENV] ?? DEFAULT_SEED_STORE_DIR;
+  try {
+    if (!statSync(storeDir).isDirectory()) return { available: false };
+    accessSync(storeDir, constants.R_OK | constants.W_OK | constants.X_OK);
+    const manifest = JSON.parse(readFileSync(manifestPath, 'utf8'));
+    if (typeof manifest !== 'object' || manifest === null || Array.isArray(manifest)) {
+      return { available: false };
+    }
+    if (Object.hasOwn(manifest, 'available') && manifest.available !== true) {
+      return { available: false };
+    }
+    const storeVersion = manifest.storeVersion;
+    if (
+      typeof storeVersion !== 'string' ||
+      !/^[A-Za-z0-9._-]+$/.test(storeVersion) ||
+      storeVersion === '.' ||
+      storeVersion === '..'
+    ) {
+      return { available: false };
+    }
+    const versionDir = resolve(storeDir, storeVersion);
+    accessSync(versionDir, constants.R_OK | constants.W_OK | constants.X_OK);
+    if (!statSync(resolve(versionDir, 'files')).isDirectory()) return { available: false };
+    if (!statSync(resolve(versionDir, 'index.db')).isFile()) return { available: false };
+    return { available: true, storeDir };
+  } catch {
+    return { available: false };
+  }
+}
+
+function safeLstat(path) {
+  try {
+    return lstatSync(path);
+  } catch (error) {
+    if (error && error.code === 'ENOENT') return null;
+    throw error;
+  }
+}
+
+function ttscPluginCacheDir() {
+  const configured = process.env[TTSC_PLUGIN_CACHE_ENV];
+  if (typeof configured !== 'string' || configured === '' || !isAbsolute(configured)) return null;
+  try {
+    const stats = lstatSync(configured);
+    if (stats.isSymbolicLink() || !stats.isDirectory()) return null;
+    return realpathSync(configured);
+  } catch {
+    return null;
+  }
+}
+
+function ttscCacheWarning(message) {
+  process.stderr.write(`kwf-task: ttsc plugin cache: ${message}\n`);
+}
+
+export function computeTtscPluginKey(workDir) {
+  const hash = createHash('sha256');
+  hash.update(`${process.platform}\0${process.arch}\0${process.version}\0`);
+  for (const relativePath of TTSC_KEY_FILES) {
+    const filePath = resolve(workDir, relativePath);
+    const stats = safeLstat(filePath);
+    if (stats === null || stats.isSymbolicLink() || !stats.isFile()) {
+      throw new Error(`${relativePath} must be a regular file in ${workDir}`);
+    }
+    hash.update(relativePath).update('\0').update(readFileSync(filePath)).update('\0');
+  }
+  return hash.digest('hex');
+}
+
+function closureTtscPluginKey(workDir) {
+  const script = resolve(workDir, 'scripts', 'ttsc-plugin-key.mjs');
+  const jsYaml = resolve(workDir, 'node_modules', 'js-yaml', 'package.json');
+  const scriptStats = safeLstat(script);
+  if (
+    safeLstat(jsYaml) === null ||
+    scriptStats === null ||
+    !scriptStats.isFile() ||
+    scriptStats.isSymbolicLink()
+  ) {
+    return null;
+  }
+  try {
+    const stdout = execFileSync(process.execPath, [script], {
+      cwd: workDir,
+      encoding: 'utf8',
+      maxBuffer: 1024 * 1024,
+      stdio: ['ignore', 'pipe', 'pipe'],
+      timeout: 30000,
+    });
+    const match = /key=([0-9a-f]{64})/.exec(stdout);
+    if (match && TTSC_PLUGIN_KEY_RE.test(match[1])) return match[1];
+  } catch {
+    // The lockfile fallback key below still covers this workspace.
+  }
+  return null;
+}
+
+export function computeTtscPluginKeys(workDir) {
+  const keys = [];
+  const closureKey = closureTtscPluginKey(workDir);
+  if (closureKey !== null) keys.push(closureKey);
+  const fallbackKey = computeTtscPluginKey(workDir);
+  if (!keys.includes(fallbackKey)) keys.push(fallbackKey);
+  return keys;
+}
+
+function ensureSafeDirectory(root, parts) {
+  let current = root;
+  for (const part of parts) {
+    current = resolve(current, part);
+    const stats = safeLstat(current);
+    if (stats === null) {
+      mkdirSync(current);
+      continue;
+    }
+    if (stats.isSymbolicLink() || !stats.isDirectory()) {
+      throw new Error(`refusing symlink or non-directory at ${current}`);
+    }
+  }
+  return current;
+}
+
+function copyTreeSafely(source, destination) {
+  const sourceStats = lstatSync(source);
+  if (sourceStats.isSymbolicLink() || !sourceStats.isDirectory()) {
+    throw new Error(`refusing to copy non-directory ${source}`);
+  }
+  const destinationStats = safeLstat(destination);
+  if (destinationStats === null) {
+    mkdirSync(destination);
+  } else if (destinationStats.isSymbolicLink() || !destinationStats.isDirectory()) {
+    throw new Error(`refusing to copy into symlink or non-directory ${destination}`);
+  }
+  for (const entry of readdirSync(source)) {
+    const sourcePath = resolve(source, entry);
+    const destinationPath = resolve(destination, entry);
+    const stats = lstatSync(sourcePath);
+    if (stats.isSymbolicLink()) {
+      throw new Error(`refusing symlink ${entry}`);
+    }
+    if (stats.isDirectory()) {
+      copyTreeSafely(sourcePath, destinationPath);
+      continue;
+    }
+    if (!stats.isFile()) {
+      throw new Error(`refusing unsupported entry ${entry}`);
+    }
+    const existing = safeLstat(destinationPath);
+    if (existing !== null && (existing.isSymbolicLink() || !existing.isFile())) {
+      throw new Error(`refusing to overwrite non-file ${destinationPath}`);
+    }
+    copyFileSync(sourcePath, destinationPath);
+    chmodSync(destinationPath, stats.mode & 0o777);
+  }
+}
+
+function ttscEntryReady(entryDir) {
+  const entryStats = safeLstat(entryDir);
+  if (entryStats === null) return false;
+  if (entryStats.isSymbolicLink() || !entryStats.isDirectory()) {
+    throw new Error('cache entry is not a real directory');
+  }
+  const readyStats = safeLstat(resolve(entryDir, '.ready'));
+  if (readyStats === null) return false;
+  if (readyStats.isSymbolicLink() || !readyStats.isFile()) {
+    throw new Error('cache ready marker is not a real file');
+  }
+  return true;
+}
+
+function restoreTtscPlugins(workDir, cacheDir, keys) {
+  let cachedPlugins = null;
+  let matchedKey = null;
+  for (const key of keys) {
+    if (typeof key !== 'string' || !TTSC_PLUGIN_KEY_RE.test(key)) continue;
+    const entryDir = resolve(cacheDir, key);
+    if (!ttscEntryReady(entryDir)) continue;
+    const candidate = resolve(entryDir, 'plugins');
+    const stats = safeLstat(candidate);
+    if (stats === null) continue;
+    if (stats.isSymbolicLink() || !stats.isDirectory()) {
+      throw new Error('cached plugins is not a real directory');
+    }
+    cachedPlugins = candidate;
+    matchedKey = key;
+    break;
+  }
+  if (cachedPlugins === null) return null;
+  const ttscDir = ensureSafeDirectory(workDir, ['node_modules', '.cache', 'ttsc']);
+  const targetDir = resolve(ttscDir, 'plugins');
+  const stagingDir = resolve(
+    ttscDir,
+    `.plugins-restore-${process.pid}-${randomBytes(6).toString('hex')}`
+  );
+  try {
+    copyTreeSafely(cachedPlugins, stagingDir);
+    const targetStats = safeLstat(targetDir);
+    if (targetStats !== null) {
+      if (targetStats.isSymbolicLink() || !targetStats.isDirectory()) {
+        throw new Error('plugins target is not a real directory');
+      }
+      rmSync(targetDir, { recursive: true, force: true });
+    }
+    renameSync(stagingDir, targetDir);
+    return matchedKey;
+  } finally {
+    try {
+      rmSync(stagingDir, { recursive: true, force: true });
+    } catch {
+      // Best-effort cleanup of a failed restore staging directory.
+    }
+  }
+}
+
+function trpcInstallFilters(kind, input) {
+  const filters = ['@kilocode/trpc...', 'kilo-extension...', 'web...', '@kilocode/harness-sdk...'];
+  if (kind === 'lint-group') {
+    const affected = input.affected;
+    const full = affected.full === true || affected.full_checks.includes('lint');
+    if (full) filters.push('kilo-app...');
+  }
+  filters.push(ROOT_PROJECT);
+  return filters;
+}
+
+function installPlanFor(kind, input) {
+  switch (kind) {
+    case 'format-check':
+    case 'dependency-cycle-check':
+      return { filters: [ROOT_PROJECT], ignoreScripts: true };
+    case 'ci-wiring-shard':
+      return {
+        filters: ['cloudflare-usage-ingest', '@kilocode/env-config', ROOT_PROJECT],
+        ignoreScripts: true,
+      };
+    case 'test-scripts-shard':
+    case 'sts-db-lease-postgres':
+      return { filters: [], ignoreScripts: true };
+    case 'mobile-i18n-leftover':
+    case 'mobile-check-unused':
+      return { filters: MOBILE_INSTALL_FILTERS, ignoreScripts: true };
+    case 'web-build':
+      return { filters: WEB_INSTALL_FILTERS, ignoreScripts: false };
+    case 'lint-group':
+      if (input.group === 'web' || input.group === 'web-1' || input.group === 'web-2') {
+        return { filters: [], ignoreScripts: true };
+      }
+      if (input.group === 'trpc') {
+        return { filters: trpcInstallFilters(kind, input), ignoreScripts: true };
+      }
+      return { filters: [], ignoreScripts: true };
+    case 'typecheck-group':
+      if (input.group === 'web') return { filters: [], ignoreScripts: true };
+      if (input.group === 'storybook') {
+        return {
+          filters: ['@kilocode/storybook...', 'web...', ROOT_PROJECT],
+          ignoreScripts: true,
+        };
+      }
+      if (input.group === 'trpc') {
+        return { filters: trpcInstallFilters(kind, input), ignoreScripts: true };
+      }
+      return { filters: [], ignoreScripts: true };
+    case 'web-test-shard':
+      return { filters: ['web...', 'ai-gateway...', ROOT_PROJECT], ignoreScripts: true };
+    case 'test-scripts-db':
+      if (input.suite === 'container-usage') {
+        return {
+          filters: ['container-usage-meter...', '@kilocode/db...', ROOT_PROJECT],
+          ignoreScripts: true,
+        };
+      }
+      if (input.suite === 'session-ingest-do') {
+        return {
+          filters: [
+            'cloudflare-session-ingest...',
+            'notifications...',
+            'cloudflare-security-auto-analysis...',
+          ],
+          ignoreScripts: true,
+        };
+      }
+      if (input.suite === 'session-ingest-pg') {
+        return {
+          filters: [
+            'cloudflare-session-ingest...',
+            'notifications...',
+            'cloudflare-security-auto-analysis...',
+            '@kilocode/db...',
+            ROOT_PROJECT,
+          ],
+          ignoreScripts: true,
+        };
+      }
+      return {
+        filters: ['@kilocode/worker-utils...', '@kilocode/db...', ROOT_PROJECT],
+        ignoreScripts: true,
+      };
+    case 'uts-postgres':
+      return { filters: ['cloudflare-uts...'], ignoreScripts: false };
+    case 'cloud-agent-row':
+      return { filters: CLOUD_AGENT_INSTALL_FILTERS, ignoreScripts: true };
+    case 'workspace-packed-bin':
+      return {
+        filters: installFiltersFor(input.members.map(member => member.name)),
+        ignoreScripts: !input.members.some(member => member.name === 'kilo-extension'),
+      };
+    case 'mobile-typecheck':
+    case 'mobile-lint':
+      return { filters: MOBILE_TRPC_INSTALL_FILTERS, ignoreScripts: true };
+    case 'mobile-test-shard':
+    case 'mobile-i18n-catalogs':
+    case 'mobile-ssh-rust':
+    case 'mobile-ssh-rust-integration':
+      return { filters: MOBILE_INSTALL_FILTERS, ignoreScripts: true };
+    case 'extension-verify':
+      return { filters: EXTENSION_INSTALL_FILTERS, ignoreScripts: false };
+    case 'catalog-pr':
+    case 'catalog-main':
+      return {
+        filters: ['web...', 'cloud-agent-next', ROOT_PROJECT],
+        ignoreScripts: false,
+      };
+    case 'harness-sdk':
+      return { filters: ['@kilocode/harness-sdk...', ROOT_PROJECT], ignoreScripts: false };
+    case 'mobile-diagram-host':
+      return { filters: WEB_INSTALL_FILTERS, ignoreScripts: false };
+    case 'session-sync-postgres':
+      return {
+        filters: ['cloudflare-session-sync...', 'auto-routing...', '@kilocode/db...', ROOT_PROJECT],
+        ignoreScripts: false,
+      };
+    case 'webhook-execution-callbacks':
+      return {
+        filters: ['cloud-agent-next...', 'cloudflare-webhook-agent-ingest...', ROOT_PROJECT],
+        ignoreScripts: true,
+      };
+    case 'build-ai-gateway':
+      return { filters: ['ai-gateway...', ROOT_PROJECT], ignoreScripts: false };
+    case 'build-ai-gateway-secure-proxy':
+      return { filters: ['ai-gateway-secure-proxy...', ROOT_PROJECT], ignoreScripts: false };
+    case 'drizzle-check':
+      return { filters: ['@kilocode/db...', ROOT_PROJECT], ignoreScripts: false };
+    default:
+      return { filters: [], ignoreScripts: true };
+  }
+}
+
+function installStepFor(kind, input, options = {}) {
+  const plan = installPlanFor(kind, input);
+  const seed = seedStatus(options);
+  const args = ['install', '--frozen-lockfile'];
+  if (plan.ignoreScripts) args.push('--ignore-scripts');
+  for (const filter of plan.filters) args.push('--filter', filter);
+  args.push('--prefer-offline');
+  if (!seed.available) return step('pnpm', args);
+  const offlineArgs = [
+    ...args.slice(0, -1),
+    `--config.store-dir=${seed.storeDir}`,
+    '--offline',
+    '--prefer-offline',
+  ];
+  return step('pnpm', offlineArgs, {
+    fallback: { command: 'pnpm', args: [...args] },
+  });
+}
 
 function fail(message) {
   throw new TypeError(`kwf task: ${message}`);
@@ -144,7 +575,7 @@ function requireMembers(value) {
   return value.map((raw, index) => {
     const member = requireObject(raw, `members[${index}]`);
     for (const key of Object.keys(member)) {
-      if (!['name', 'dir', 'suite'].includes(key)) {
+      if (!['name', 'dir', 'suite', 'heartbeatResponsible'].includes(key)) {
         fail(`members[${index}] has unexpected field ${key}`);
       }
     }
@@ -156,6 +587,12 @@ function requireMembers(value) {
       const suite = requireString(member.suite, `members[${index}].suite`);
       if (!/^[a-z0-9-]+$/.test(suite)) fail(`members[${index}].suite is invalid`);
       out.suite = suite;
+    }
+    if (member.heartbeatResponsible !== undefined) {
+      out.heartbeatResponsible = requireBoolean(
+        member.heartbeatResponsible,
+        `members[${index}].heartbeatResponsible`
+      );
     }
     return out;
   });
@@ -337,16 +774,31 @@ function buildCommands(kind, input, options = {}) {
       validateInputFields(input, ['suite']);
       const suite = requireString(input.suite, 'suite');
       if (!DB_SUITES.includes(suite)) fail(`unknown test-scripts-db suite ${suite}`);
-      const migrate = step('pnpm', ['drizzle', 'migrate'], { env: { NODE_ENV: 'development' } });
+      const dbEnv = {
+        NODE_ENV: 'test',
+        POSTGRES_URL: POSTGRES_BASE_URL,
+        POSTGRES_CONNECT_TIMEOUT: '30000',
+        UPSTASH_REDIS_REST_URL: 'http://localhost:8079',
+        UPSTASH_REDIS_REST_TOKEN: 'example_token',
+        JEST_MAX_WORKERS: '2',
+      };
+      const migrate = step('pnpm', ['drizzle', 'migrate'], {
+        env: { ...dbEnv, NODE_ENV: 'development' },
+      });
       if (suite === 'container-usage') {
         return {
-          steps: [migrate, step('pnpm', ['--filter', 'container-usage-meter', 'test:postgres'])],
+          steps: [
+            migrate,
+            step('pnpm', ['--filter', 'container-usage-meter', 'test:postgres'], { env: dbEnv }),
+          ],
         };
       }
       if (suite === 'session-ingest-do') {
         return {
           steps: [
-            step('pnpm', ['--filter', 'cloudflare-session-ingest', 'run', 'test:integration']),
+            step('pnpm', ['--filter', 'cloudflare-session-ingest', 'run', 'test:integration'], {
+              env: dbEnv,
+            }),
           ],
         };
       }
@@ -354,13 +806,18 @@ function buildCommands(kind, input, options = {}) {
         return {
           steps: [
             migrate,
-            step('pnpm', ['--filter', 'cloudflare-session-ingest', 'test:postgres']),
+            step('pnpm', ['--filter', 'cloudflare-session-ingest', 'test:postgres'], {
+              env: dbEnv,
+            }),
           ],
         };
       }
       if (suite === 'worker-utils') {
         return {
-          steps: [migrate, step('pnpm', ['--filter', '@kilocode/worker-utils', 'test:postgres'])],
+          steps: [
+            migrate,
+            step('pnpm', ['--filter', '@kilocode/worker-utils', 'test:postgres'], { env: dbEnv }),
+          ],
         };
       }
       fail(`unknown test-scripts-db suite ${suite}`);
@@ -434,10 +891,22 @@ function buildCommands(kind, input, options = {}) {
       }
       const members = requireMembers(input.members);
       const steps = [];
-      let reason = null;
+      const runnerTemp = options.runnerTemp ?? tmpdir();
       for (const member of members) {
         if (member.name === 'auto-routing-benchmark' && member.suite === 'python') {
-          reason ??= 'auto-routing-benchmark python suite requires a provisioned host Python venv';
+          const venvDir = join(runnerTemp, 'auto-routing-python-venv');
+          steps.push(
+            step('python3', ['-m', 'venv', venvDir]),
+            step(join(venvDir, 'bin', 'pip'), [
+              'install',
+              '--quiet',
+              '-r',
+              'services/auto-routing-benchmark/repo-study/requirements.txt',
+            ]),
+            step('pnpm', ['--filter', 'auto-routing-benchmark', 'run', 'test:python'], {
+              env: { AUTO_ROUTING_PYTHON_VENV: venvDir },
+            })
+          );
           continue;
         }
         if (member.name === 'kilo-extension' && member.suite?.startsWith('shard-')) {
@@ -467,8 +936,25 @@ function buildCommands(kind, input, options = {}) {
           fail(`workspace ${member.name} produced no argv`);
         }
         steps.push(step(argv[0], argv.slice(1)));
+        if (member.name === '@kilocode/github-egress') {
+          steps.push(step('pnpm', ['--filter', '@kilocode/github-egress', 'test:aws-templates']));
+        }
+        if (member.name === 'kilo-mcp') {
+          steps.push(step('pnpm', ['--filter', 'kilo-mcp', 'conformance']));
+        }
+        if (member.name === 'cloudflare-session-ingest' && member.heartbeatResponsible === true) {
+          steps.push(
+            step('pnpm', [
+              '--filter',
+              'cloudflare-session-ingest',
+              'run',
+              'test:integration',
+              'test/integration/user-connection-attachment.test.ts',
+            ])
+          );
+        }
       }
-      return reason ? { steps, reason } : { steps };
+      return { steps };
     }
     case 'mobile-typecheck': {
       validateInputFields(input, ['trpcOnly']);
@@ -498,7 +984,8 @@ function buildCommands(kind, input, options = {}) {
         steps: [
           step('pnpm', ['--filter', '@kilocode/trpc', 'run', 'build']),
           step('pnpm', ['--filter', '@kilocode/harness-sdk', 'run', 'build']),
-          step('./node_modules/.bin/oxlint', [
+          step('node', [
+            'scripts/ci/kwf-oxlint-parallel.mjs',
             '--config',
             'apps/mobile/.oxlintrc.json',
             'apps/mobile/src',
@@ -578,18 +1065,6 @@ function buildCommands(kind, input, options = {}) {
       if (!catalog && !tooling) fail('catalog-pr requires catalog or tooling work');
       const steps = [];
       if (catalog) {
-        steps.push(
-          step('pnpm', [
-            'install',
-            '--frozen-lockfile',
-            '--filter',
-            'web...',
-            '--filter',
-            'cloud-agent-next',
-            '--filter',
-            'kilocode-monorepo',
-          ])
-        );
         steps.push(
           step('node', ['--test', 'scripts/kilo-mcp-catalog.test.mjs'], {
             env: { CATALOG_TOOLING: String(tooling) },
@@ -891,6 +1366,9 @@ export function resolveTaskCommand(task, options = {}) {
   }
   const built = buildCommands(kind, input, options);
   const unsupportedReason = built.reason ?? KIND_REASONS[kind] ?? null;
+  const steps = NO_INSTALL_KINDS.has(kind)
+    ? built.steps
+    : [installStepFor(kind, input, options), ...built.steps];
   return {
     taskKey,
     suite,
@@ -898,7 +1376,7 @@ export function resolveTaskCommand(task, options = {}) {
     kind,
     supported: unsupportedReason === null,
     unsupportedReason,
-    steps: built.steps,
+    steps,
   };
 }
 
@@ -942,6 +1420,7 @@ export function parseFailureAnnotations(output, cwd = process.cwd(), repoRoot = 
       message: text,
     });
   };
+  let oxlintDiagnostic = null;
   for (const raw of stripAnsi(output).split(/\r?\n/)) {
     const line = raw.trimEnd();
     let match = /^(.+?)\((\d+),(\d+)\):\s*(error|warning)\s+(.+)$/.exec(line);
@@ -953,6 +1432,37 @@ export function parseFailureAnnotations(output, cwd = process.cwd(), repoRoot = 
     if (match) {
       add(match[1], Number(match[2]), Number(match[3]), match[4] ?? 'error', match[5]);
       continue;
+    }
+    match = /^\s*(×|✗|✖)\s+(.+)$/.exec(line);
+    if (match) {
+      const target = /([A-Za-z0-9_.@()[\]/-]+\.(?:ts|tsx|js|jsx|mjs|cjs)):(\d+):(\d+)/.exec(line);
+      if (target) {
+        add(target[1], Number(target[2]), Number(target[3]), 'error', match[2]);
+        continue;
+      }
+    }
+    match = /^\s*([x×!⚠])\s+(\S.*)$/.exec(line);
+    if (match) {
+      oxlintDiagnostic = {
+        level: match[1] === '!' || match[1] === '⚠' ? 'warning' : 'error',
+        message: match[2],
+      };
+      continue;
+    }
+    if (oxlintDiagnostic) {
+      const location = /^\s*(?:,-|╭─)\[(.+):(\d+):(\d+)\]$/.exec(line);
+      if (location) {
+        add(
+          location[1],
+          Number(location[2]),
+          Number(location[3]),
+          oxlintDiagnostic.level,
+          oxlintDiagnostic.message
+        );
+        oxlintDiagnostic = null;
+        continue;
+      }
+      if (line.trim() === '') oxlintDiagnostic = null;
     }
     if (/^\s+at\s+/.test(line)) {
       const trimmed = line.trim();
@@ -971,11 +1481,6 @@ export function parseFailureAnnotations(output, cwd = process.cwd(), repoRoot = 
       const path = match[1].split(/\s+/)[0];
       add(path, 1, 1, 'error', 'test suite failed');
       continue;
-    }
-    match = /^\s*(×|✗|✖)\s+(.+)$/.exec(line);
-    if (match) {
-      const target = /([A-Za-z0-9_.@()[\]/-]+\.(?:ts|tsx|js|jsx|mjs|cjs)):(\d+):(\d+)/.exec(line);
-      if (target) add(target[1], Number(target[2]), Number(target[3]), 'error', match[2]);
     }
   }
   return annotations.slice(0, MAX_ANNOTATIONS);
@@ -1406,6 +1911,16 @@ export async function executeTask(
   let status = 'success';
   let exitCode = 0;
   let errorMessage = null;
+  const workDir = resolve(cwd);
+  const binDir = resolve(workDir, 'node_modules', '.bin');
+  const inheritedPath = process.env.PATH ?? '';
+  const baseEnv = {
+    PATH: inheritedPath ? `${binDir}:${inheritedPath}` : binDir,
+    CI: 'true',
+    COREPACK_ENABLE_STRICT: process.env.COREPACK_ENABLE_STRICT ?? '0',
+  };
+  const pluginCacheDir = ttscPluginCacheDir();
+  let pluginCacheAttempted = false;
   for (const current of resolved.steps) {
     if (externalTerminationSignal !== null) {
       status = 'error';
@@ -1422,9 +1937,10 @@ export async function executeTask(
       failureOutput = '';
       break;
     }
-    const outcome = await runStep(current.command, current.args, {
+    const stepEnv = { ...baseEnv, ...(current.env ?? {}) };
+    let outcome = await runStep(current.command, current.args, {
       cwd: stepCwd,
-      env: current.env ?? {},
+      env: stepEnv,
       streamOut: stream ? streamOut : null,
       streamErr: stream ? streamErr : null,
       timeoutMs: remaining,
@@ -1433,6 +1949,35 @@ export async function executeTask(
     combined += outcome.output;
     if (Buffer.byteLength(combined, 'utf8') > MAX_CAPTURE_BYTES) {
       combined = truncateUtf8Tail(combined, MAX_CAPTURE_BYTES);
+    }
+    if (
+      current.fallback &&
+      externalTerminationSignal === null &&
+      outcome.signal === null &&
+      !outcome.timedOut &&
+      !outcome.error &&
+      outcome.code !== 0
+    ) {
+      const fallbackRemaining = deadline === null ? undefined : deadline - Date.now();
+      if (fallbackRemaining !== undefined && fallbackRemaining <= 0) {
+        status = 'timed_out';
+        exitCode = 124;
+        failureCwd = stepCwd;
+        failureOutput = '';
+        break;
+      }
+      outcome = await runStep(current.fallback.command, current.fallback.args, {
+        cwd: stepCwd,
+        env: stepEnv,
+        streamOut: stream ? streamOut : null,
+        streamErr: stream ? streamErr : null,
+        timeoutMs: fallbackRemaining,
+        timeoutGraceMs,
+      });
+      combined += outcome.output;
+      if (Buffer.byteLength(combined, 'utf8') > MAX_CAPTURE_BYTES) {
+        combined = truncateUtf8Tail(combined, MAX_CAPTURE_BYTES);
+      }
     }
     if (externalTerminationSignal !== null) {
       status = 'error';
@@ -1457,6 +2002,27 @@ export async function executeTask(
         exitCode = outcome.code ?? 1;
       }
       break;
+    }
+    if (
+      pluginCacheDir !== null &&
+      !pluginCacheAttempted &&
+      current.command === 'pnpm' &&
+      current.args[0] === 'install'
+    ) {
+      pluginCacheAttempted = true;
+      try {
+        const keys = computeTtscPluginKeys(workDir);
+        const restoredKey = restoreTtscPlugins(workDir, pluginCacheDir, keys);
+        if (restoredKey !== null) {
+          ttscCacheWarning(`hit key=${restoredKey.slice(0, 12)}`);
+        } else {
+          ttscCacheWarning(`miss keys=${keys.map(key => key.slice(0, 12)).join(',')}`);
+        }
+      } catch (error) {
+        ttscCacheWarning(
+          `restore skipped: ${error instanceof Error ? error.message : String(error)}`
+        );
+      }
     }
   }
   const annotations =

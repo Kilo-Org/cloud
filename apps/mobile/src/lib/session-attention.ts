@@ -82,6 +82,17 @@ const persistedEntriesSchema = z.array(persistedEntrySchema);
 const persistedEntryValueSchema = persistedEntrySchema.omit({ sessionId: true });
 
 /**
+ * The canonical raise identity every surface derives from a row: its server
+ * status time when it has one, the status alone otherwise.
+ */
+export function attentionRaiseId(
+  statusUpdatedAt: string | null | undefined,
+  status: string | null | undefined
+): string | null {
+  return statusUpdatedAt ?? status ?? null;
+}
+
+/**
  * True when two raise ids name the same raise.
  *
  * Raise identity is `statusUpdatedAt ?? status`, and the time arrives in two
@@ -127,6 +138,16 @@ function orderedAtOrBefore(raiseId: string | null, ackedAt: number): boolean {
 /** True when a raise id is not a timestamp, which is what "the status alone" is written as. */
 function isUndatedRaise(raiseId: string | null): boolean {
   return raiseId === null || Number.isNaN(parseTimestamp(raiseId).getTime());
+}
+
+/** True when both raise ids are dated and the first names an earlier raise. */
+function raisedBefore(earlier: string | null, later: string | null): boolean {
+  if (earlier === null || later === null) {
+    return false;
+  }
+  const at = parseTimestamp(earlier).getTime();
+  const bt = parseTimestamp(later).getTime();
+  return !Number.isNaN(at) && !Number.isNaN(bt) && at < bt;
 }
 
 /**
@@ -722,7 +743,7 @@ export function ackSessionAttention(
   // Only a cleared entry tracks the raise still waiting for an answer; an acked
   // entry's raise was answered already and must not be reused for a new one.
   const trackedRaise = entry?.kind === 'cleared' && entry.status === status ? entry.raiseId : null;
-  const raiseId = statusUpdatedAt ?? trackedRaise ?? status;
+  const raiseId = attentionRaiseId(statusUpdatedAt, trackedRaise ?? status) ?? status;
   let knownRaise: string | null = null;
   if (entry !== undefined) {
     if (entry.kind === 'cleared') {
@@ -798,11 +819,15 @@ export function reconcileSessionAttention(
     return;
   }
 
-  const raiseId = statusUpdatedAt ?? status ?? null;
+  const raiseId = attentionRaiseId(statusUpdatedAt, status);
 
   if (entry.kind === 'cleared') {
     // Cleared ack (re-raise): keep tracking the current raise, still unacked.
     if (!sameRaise(entry.raiseId, raiseId)) {
+      // A stale observation older than the tracked raise must not replace it.
+      if (raisedBefore(raiseId, entry.raiseId)) {
+        return;
+      }
       store.entries.set(sessionId, { kind: 'cleared', raiseId, status: status ?? null });
       markSessionDirty(sessionId);
       commit();
@@ -813,6 +838,12 @@ export function reconcileSessionAttention(
   const answeredRaise =
     entry.answered.kind === 'raise' ? entry.answered.raiseId : entry.answered.status;
   if (sameRaise(answeredRaise, raiseId)) {
+    return;
+  }
+
+  if (entry.answered.kind === 'raise' && raisedBefore(raiseId, entry.answered.raiseId)) {
+    /* A stale observation older than the answered raise cannot clear the ack
+       for a newer raise; keep suppressing the raise the user answered. */
     return;
   }
 

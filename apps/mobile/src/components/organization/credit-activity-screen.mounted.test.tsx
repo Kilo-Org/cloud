@@ -312,7 +312,7 @@ describe('OrganizationCreditActivityScreen foreground refresh', () => {
       trpcQueryKey(['organizations', 'list']),
       trpcQueryKey(['organizations', 'withMembers']),
       trpcQueryKey(['organizations', 'usageStats']),
-      trpcQueryKey(['organizations', 'invoicesPage']),
+      trpcQueryKey(['organizations', 'invoicesPageSentinel']),
       trpcQueryKey(['organizations', 'seats']),
       trpcQueryKey(['organizations', 'autoTopUpConfig']),
     ];

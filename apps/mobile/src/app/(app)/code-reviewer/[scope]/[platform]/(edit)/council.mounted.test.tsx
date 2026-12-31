@@ -16,10 +16,8 @@ import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 
 import '@/i18n';
 import { councilRepositoryRowHeight } from '@/lib/code-reviewer-council-view';
-import {
-  clearCouncilSaveSenders,
-  COUNCIL_SAVE_DEBOUNCE_MS,
-} from '@/lib/hooks/council-save-senders';
+import { COUNCIL_SAVE_DEBOUNCE_MS } from '@/lib/hooks/council-save-senders';
+import { clearReviewConfigSaveSenders } from '@/lib/hooks/review-config-save-senders';
 import { CREATE_ORGANIZATION_HREF } from '@/lib/organization-navigation';
 import { billingHrefFor } from '@/lib/trial-refusal';
 import type * as TrialRefusal from '@/lib/trial-refusal';
@@ -481,7 +479,7 @@ beforeEach(() => {
 });
 
 afterEach(() => {
-  clearCouncilSaveSenders();
+  clearReviewConfigSaveSenders();
   vi.useRealTimers();
   vi.clearAllMocks();
 });

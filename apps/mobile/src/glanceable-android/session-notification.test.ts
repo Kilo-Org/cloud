@@ -3,6 +3,7 @@ import { beforeEach, describe, expect, it, vi } from 'vitest';
 const mocks = vi.hoisted(() => ({
   postSession: vi.fn(),
   dismissSession: vi.fn(),
+  clearSessionApproval: vi.fn(),
   pruneSessions: vi.fn(),
   restoreSession: vi.fn(),
   getSessionCards: vi.fn<() => string>(() => '[]'),
@@ -16,12 +17,14 @@ vi.mock('expo', () => ({
 mocks.native = {
   postSession: mocks.postSession,
   dismissSession: mocks.dismissSession,
+  clearSessionApproval: mocks.clearSessionApproval,
   pruneSessions: mocks.pruneSessions,
   restoreSession: mocks.restoreSession,
   getSessionCards: mocks.getSessionCards,
 };
 
 const {
+  clearSessionApproval,
   dismissSessionCard,
   getStoredSessionCards,
   postSessionCard,
@@ -59,6 +62,7 @@ beforeEach(() => {
   mocks.native = {
     postSession: mocks.postSession,
     dismissSession: mocks.dismissSession,
+    clearSessionApproval: mocks.clearSessionApproval,
     pruneSessions: mocks.pruneSessions,
     restoreSession: mocks.restoreSession,
     getSessionCards: mocks.getSessionCards,
@@ -92,6 +96,12 @@ describe('session notification bridge', () => {
     restoreSessionCard('session-1');
 
     expect(mocks.restoreSession).toHaveBeenCalledExactlyOnceWith('session-1');
+  });
+
+  it('asks native storage to clear the Approve action of a restored card', () => {
+    clearSessionApproval('session-1', 'a'.repeat(64));
+
+    expect(mocks.clearSessionApproval).toHaveBeenCalledExactlyOnceWith('session-1', 'a'.repeat(64));
   });
 
   it('reads the stored cards and drops a record that no longer parses', () => {

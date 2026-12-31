@@ -31,7 +31,7 @@ import { GLANCEABLE_APPROVE_TARGET } from './approve-target';
  * be an undefined global in the widget process. `layout-copy.test.ts` keeps
  * the copies equal.
  */
-const COPY_PLACEHOLDER = '__KILO_GLANCEABLE_COPY__';
+export const COPY_PLACEHOLDER = '__KILO_GLANCEABLE_COPY__';
 
 /**
  * Every layout string in the active language, plus the language tag itself.

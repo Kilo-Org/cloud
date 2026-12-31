@@ -24,6 +24,7 @@ import { useFencedReplyDraftLoad } from '@/lib/persist/use-draft-load';
 import { classifyPrReviewMutationError } from '@/lib/pr-review/classify-pr-review-query-state';
 import { type ReplyMutation } from '@/lib/pr-review/discussion/use-review-discussion-mutations';
 import { classifyPrInlineFailure, type PrInlineFailure } from '@/lib/pr-review/inline-failure';
+import { prMutationRetryableCopyKey } from '@/lib/pr-review/merge/pr-operation-ledger';
 import { type ProviderPrRef } from '@/lib/pr-review/provider-pr-ref';
 import {
   captureUgcTermsAcceptanceFence,
@@ -276,7 +277,7 @@ export function ReplyInput({
     if (connectionRefusesWrites()) {
       attempt.fail({
         kind: 'retryable',
-        message: t('prReview.operation.couldNotReply'),
+        message: t(prMutationRetryableCopyKey('reply')),
         // A local rejection with no toast owner: the inline box announces it,
         // like the composer's and the edit sheet's own validations.
         announce: 'here',

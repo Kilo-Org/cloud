@@ -1,6 +1,7 @@
 import { type Href } from 'expo-router';
 
 import { type AgentSessionRouterLike } from '@/components/agents/session-router-like';
+import { SESSION_HREF_PREFIX } from '@/lib/system-search-families';
 
 /**
  * Build the canonical agent-chat detail `Href` for a session, preserving the
@@ -26,8 +27,8 @@ export function getAgentSessionPath(
   ].filter(Boolean);
   return (
     params.length > 0
-      ? `/(app)/agent-chat/${encodeURIComponent(kiloSessionId)}?${params.join('&')}`
-      : `/(app)/agent-chat/${encodeURIComponent(kiloSessionId)}`
+      ? `${SESSION_HREF_PREFIX}${encodeURIComponent(kiloSessionId)}?${params.join('&')}`
+      : `${SESSION_HREF_PREFIX}${encodeURIComponent(kiloSessionId)}`
   ) as Href;
 }
 

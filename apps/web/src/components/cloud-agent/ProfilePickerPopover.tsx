@@ -1,6 +1,6 @@
 'use client';
 
-import { useState, useMemo, useEffect } from 'react';
+import { Suspense, lazy, useState, useMemo, useEffect } from 'react';
 import {
   Layers,
   ChevronDown,
@@ -24,7 +24,10 @@ import {
 import type { ProfileOwnerType, ProfileSummaryWithOwner } from '@/hooks/useCloudAgentProfiles';
 import { useSessionProfileLayers } from '@/hooks/useSessionProfileLayers';
 import { useCloudAgentSettingsDeepLink } from '@/components/cloud-agent-next/settings/useCloudAgentSettingsDeepLink';
-import { ProfilesListDialog } from './ProfilesListDialog';
+
+const ProfilesListDialog = lazy(() =>
+  import('./ProfilesListDialog').then(module => ({ default: module.ProfilesListDialog }))
+);
 
 type ProfilesSection = 'profiles' | 'personal-profiles';
 
@@ -213,26 +216,30 @@ export function ProfilePickerPopover({
         </PopoverContent>
       </Popover>
 
-      <ProfilesListDialog
-        organizationId={organizationId}
-        currentUserId={currentUserId}
-        initialSection={targetSection}
-        open={showManageProfiles}
-        onOpenChange={nextOpen => {
-          if (nextOpen) {
-            openManageProfiles(targetSection);
-            return;
-          }
-          closeManageProfiles();
-        }}
-        onSectionChange={setSection}
-        onProfileSelect={id => {
-          onOverrideProfileSelect(id);
-          closeManageProfiles();
-        }}
-        openToNewProfile={openToNewProfile}
-        initialSelectedProfileId={editProfileId}
-      />
+      {showManageProfiles && (
+        <Suspense fallback={null}>
+          <ProfilesListDialog
+            organizationId={organizationId}
+            currentUserId={currentUserId}
+            initialSection={targetSection}
+            open={showManageProfiles}
+            onOpenChange={nextOpen => {
+              if (nextOpen) {
+                openManageProfiles(targetSection);
+                return;
+              }
+              closeManageProfiles();
+            }}
+            onSectionChange={setSection}
+            onProfileSelect={id => {
+              onOverrideProfileSelect(id);
+              closeManageProfiles();
+            }}
+            openToNewProfile={openToNewProfile}
+            initialSelectedProfileId={editProfileId}
+          />
+        </Suspense>
+      )}
     </>
   );
 }

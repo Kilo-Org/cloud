@@ -141,11 +141,17 @@ export const stringSettingEntries: readonly AppSettingEntry[] = [
           // Base the decision on the canonical server preference read inside
           // the serialized operation: the local SecureStore entry may be empty
           // or stale relative to the server, so an absent server preference
-          // stays a local variant-only write.
+          // stays a local variant-only write that keeps any stored local model.
           applyModelPreference(organizationId, current =>
             current?.model
               ? { action: 'set', entry: { model: current.model, variant: value } }
-              : { action: 'local', entry: { model: '', variant: value } }
+              : {
+                  action: 'local',
+                  entry: {
+                    model: getStoredModelPreference(organizationId)?.model ?? '',
+                    variant: value,
+                  },
+                }
           ),
         {
           maxLength: VARIANT_MAX_LENGTH,

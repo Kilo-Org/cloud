@@ -34,7 +34,7 @@ function modelPreferenceQueryKey(organizationId: string | undefined) {
   return trpcOptions.modelPreferences.get.queryKey(input);
 }
 
-function modelPreferenceGenerationKey(organizationId: string | undefined): string {
+export function modelPreferenceGenerationKey(organizationId: string | undefined): string {
   return hashKey(modelPreferenceQueryKey(organizationId));
 }
 
@@ -48,19 +48,19 @@ export function nextModelPreferenceGeneration(organizationId: string | undefined
  * and publish the result as one serialized operation on the shared
  * last-selected queue. Running the read-modify-write inside the chain means a
  * settings write waits for an in-flight picker write and reads its result;
- * stamping the generation only once this operation owns the chain slot avoids
- * invalidating an older write's publication. A newer write that starts while
- * this operation is reading or mutating advances the generation and wins.
+ * the shared queue stamps the generation only once this operation owns the
+ * chain slot, in the same order as picker writes, so the last serialized write
+ * owns the newest generation. A newer generation stamped while this operation
+ * is reading or mutating wins.
  */
 export async function applyModelPreference(
   organizationId: string | undefined,
   decide: (current: LastSelectedModel | null) => ModelPreferenceUpdate
 ): Promise<void> {
-  await chainLastSelectedPreference(async () => {
+  const queryKey = modelPreferenceQueryKey(organizationId);
+  const generationKey = modelPreferenceGenerationKey(organizationId);
+  await chainLastSelectedPreference(generationKey, async generation => {
     const authEpoch = currentAuthEpoch();
-    const queryKey = modelPreferenceQueryKey(organizationId);
-    const generationKey = modelPreferenceGenerationKey(organizationId);
-    const generation = nextMutationGeneration(generationKey);
     const input = organizationId === undefined ? undefined : { organizationId };
     const preferences = await trpcClient.modelPreferences.get.query(input);
     if (

@@ -4,10 +4,7 @@ import { useCallback, useMemo, useState } from 'react';
 
 import { i18n } from '@/i18n';
 import { announcingToast } from '@/lib/a11y/announcing-toast';
-import {
-  isLatestMutationGeneration,
-  nextMutationGeneration,
-} from '@/lib/hooks/mutation-generations';
+import { isLatestMutationGeneration } from '@/lib/hooks/mutation-generations';
 import {
   type FavoritesContext,
   useFavoritesController,
@@ -40,7 +37,7 @@ const FAVORITES_GENERATION_KEY = 'model-preferences-favorites-generation';
 
 type LastSelectedSelection = { model: string; variant?: string };
 /** The cache write this save owns, so an older save's refetch cannot replace it. */
-type LastSelectedContext = { generation: number; hash: string };
+type LastSelectedContext = { hash: string };
 
 function sameFavorites(left: string[], right: string[]): boolean {
   return left === right || (left.length === right.length && left.every((id, i) => id === right[i]));
@@ -104,11 +101,13 @@ export function useModelPreferences(
     // mutation owns a generation, and its fenced onSuccess/onError below
     // replace that reconcile.
     onSettled: undefined,
-    mutationFn: (selection: LastSelectedSelection) => saveLastSelectedPreference(selection),
+    mutationFn: (selection: LastSelectedSelection) => {
+      const hash = hashKey(trpc.modelPreferences.get.queryKey(input));
+      return saveLastSelectedPreference(selection, hash);
+    },
     onMutate: async (selection: LastSelectedSelection): Promise<LastSelectedContext> => {
       const queryKey = trpc.modelPreferences.get.queryKey(input);
       const hash = hashKey(queryKey);
-      const generation = nextMutationGeneration(hash);
       await queryClient.cancelQueries({ queryKey });
       // Publish even before the first read settles. A scope with no entry has
       // shown no favorites yet, so seeding the list empty invents nothing the
@@ -118,10 +117,10 @@ export function useModelPreferences(
         favorites: previous?.favorites ?? [],
         lastSelected: selection,
       }));
-      return { generation, hash };
+      return { hash };
     },
-    onSuccess: async (_data, _selection, context) => {
-      if (!isLatestMutationGeneration(context.hash, context.generation)) {
+    onSuccess: async (data, _selection, context) => {
+      if (!isLatestMutationGeneration(context.hash, data.generation)) {
         return;
       }
       await invalidate();
@@ -139,7 +138,8 @@ export function useModelPreferences(
 
   const clearLastSelected = useMutation({
     ...trpc.modelPreferences.clearLastSelected.mutationOptions(),
-    mutationFn: () => clearLastSelectedPreference(),
+    mutationFn: () =>
+      clearLastSelectedPreference(hashKey(trpc.modelPreferences.get.queryKey(input))),
     onSuccess: invalidate,
     onError: error => {
       if (!(error instanceof AccountChangedError)) {

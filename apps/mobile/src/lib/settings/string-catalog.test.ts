@@ -10,8 +10,10 @@ import {
 import { i18n } from '@/i18n';
 import { bumpAuthEpoch } from '@/lib/auth/auth-epoch';
 import { setSignOutActive } from '@/lib/auth/sign-out-state';
+import { saveLastSelectedPreference } from '@/lib/hooks/model-preference-sync';
+import { isLatestMutationGeneration } from '@/lib/hooks/mutation-generations';
 
-import { nextModelPreferenceGeneration } from './model-preference';
+import { modelPreferenceGenerationKey, nextModelPreferenceGeneration } from './model-preference';
 import { APP_SETTINGS, settingsService } from './registry';
 
 beforeEach(resetSettingsTestMocks);
@@ -255,7 +257,7 @@ describe('agent writes to model and string settings', () => {
     expect(read('defaultVariant')).toBe('');
   });
 
-  it('keeps a variant-only write local when the canonical preference is empty but the local mirror is stale', async () => {
+  it('keeps a variant-only write local and preserves the local fallback model when the canonical preference is empty', async () => {
     answer(true);
     await writeResult('defaultModel', 'stale/local-model');
     modelPreferenceMutation.getQuery.mockResolvedValueOnce({
@@ -272,7 +274,7 @@ describe('agent writes to model and string settings', () => {
     expect(modelPreferenceMutation.setLastSelected).not.toHaveBeenCalled();
     expect(modelPreferenceMutation.clearLastSelected).not.toHaveBeenCalled();
     expect(queryClientMock.invalidateQueries).not.toHaveBeenCalled();
-    expect(read('defaultModel')).toBe('');
+    expect(read('defaultModel')).toBe('stale/local-model');
     expect(read('defaultVariant')).toBe('high');
   });
 
@@ -349,6 +351,35 @@ describe('agent writes to model and string settings', () => {
     expect(read('defaultVariant')).toBe('high');
     expect(queryClientMock.setQueryData).toHaveBeenCalledTimes(2);
     expect(queryClientMock.invalidateQueries).toHaveBeenCalledTimes(2);
+  });
+
+  it('orders a picker save queued behind an agent write after the agent write generation', async () => {
+    answer(true);
+    const generationKey = modelPreferenceGenerationKey(undefined);
+    const deferred = Promise.withResolvers<{
+      favorites: string[];
+      lastSelected: { model: string; variant?: string } | null;
+    }>();
+    modelPreferenceMutation.getQuery.mockImplementationOnce(() => deferred.promise);
+
+    const settingsWrite = writeResult('defaultVariant', 'high');
+    await vi.waitFor(() => {
+      expect(modelPreferenceMutation.getQuery).toHaveBeenCalledTimes(1);
+    });
+    const pickerSave = saveLastSelectedPreference(
+      { model: 'picked/model', variant: 'low' },
+      generationKey
+    );
+    deferred.resolve({ favorites: [], lastSelected: null });
+    await settingsWrite;
+    const pickerResult = await pickerSave;
+
+    expect(isLatestMutationGeneration(generationKey, pickerResult.generation)).toBe(true);
+    expect(modelPreferenceMutation.setLastSelected).toHaveBeenLastCalledWith({
+      model: 'picked/model',
+      variant: 'low',
+    });
+    expect(read('defaultVariant')).toBe('high');
   });
 
   it('serializes a variant write behind an in-flight clear and uses the cleared server state', async () => {

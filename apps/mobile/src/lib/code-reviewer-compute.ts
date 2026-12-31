@@ -80,9 +80,9 @@ export function reviewComputeOptionLabel(option: ReviewComputeOption): string {
   return `${formatSandboxProviderName(option.allocation.provider)} · ${option.allocation.instanceType}`;
 }
 
-function findReviewComputeOption(
+export function findReviewComputeOption(
   capabilities: ReviewComputeCapabilities,
-  allocation: SandboxAllocation
+  allocation: string
 ): ReviewComputeOption | undefined {
   return capabilities.options.find(
     candidate => getSandboxAllocation(candidate.allocation) === allocation

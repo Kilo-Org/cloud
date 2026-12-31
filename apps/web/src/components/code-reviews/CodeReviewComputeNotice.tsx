@@ -3,10 +3,12 @@
 import { useQuery } from '@tanstack/react-query';
 import { Server } from 'lucide-react';
 import {
-  sandboxAllocationSchema,
-  type SandboxAllocation,
-  type SandboxSelectionCapabilities,
-} from '@kilocode/worker-utils/sandbox-allocation';
+  resolveReviewComputeNoticeKind,
+  reviewComputeRatePlan as resolveReviewComputeRatePlan,
+  type ReviewComputeNoticeKind as SharedReviewComputeNoticeKind,
+  type ReviewComputeRatePlan,
+} from '@kilocode/app-shared/code-review';
+import { type SandboxSelectionCapabilities } from '@kilocode/worker-utils/sandbox-allocation';
 import { Alert, AlertDescription, AlertTitle } from '@/components/ui/alert';
 import { computePolicyLabel, formatHourlyRate } from '@/lib/cloud-agent/compute-price';
 import { useTRPC } from '@/lib/trpc/utils';
@@ -16,10 +18,8 @@ import {
   reviewComputeOptionReason,
 } from './review-compute-offers';
 
-export type ReviewComputeNoticeKind =
-  | { kind: 'default' }
-  | { kind: 'byoc'; label: string }
-  | { kind: 'fallback'; reason?: string };
+export type ReviewComputeNoticeKind = SharedReviewComputeNoticeKind;
+export type { ReviewComputeRatePlan };
 
 /**
  * What the notice can truthfully say about the review's compute. A selection is
@@ -31,27 +31,15 @@ export function reviewComputeNoticeKind(
   allocation: string | null,
   capabilities: SandboxSelectionCapabilities | undefined
 ): ReviewComputeNoticeKind | undefined {
-  if (allocation === null) return { kind: 'default' };
-  if (capabilities === undefined) return undefined;
-  if (!capabilities.enabled) {
-    return {
-      kind: 'fallback',
-      reason: 'Compute selection is not enabled for this organization',
-    };
-  }
-  const option = findReviewComputeOption(capabilities, allocation);
-  if (option === undefined) return { kind: 'fallback' };
-  const reason = reviewComputeOptionReason(option);
-  if (reason !== undefined) return { kind: 'fallback', reason };
-  return { kind: 'byoc', label: reviewComputeOptionLabel(option) };
+  return resolveReviewComputeNoticeKind({
+    allocation,
+    capabilities,
+    findOption: findReviewComputeOption,
+    optionLabel: reviewComputeOptionLabel,
+    optionReason: reviewComputeOptionReason,
+    disabledReason: 'Compute selection is not enabled for this organization',
+  });
 }
-
-export type ReviewComputeRatePlan = {
-  defaultEnabled: boolean;
-  allocationEnabled: boolean;
-  active: 'default' | 'allocation' | undefined;
-  allocation?: SandboxAllocation;
-};
 
 /**
  * Chooses which candidate `computeBilling.codeReviewRate` queries to schedule.
@@ -70,43 +58,7 @@ export function reviewComputeRatePlan({
   allocation: string | null;
   kind: ReviewComputeNoticeKind | undefined;
 }): ReviewComputeRatePlan {
-  const parsed = allocation === null ? undefined : sandboxAllocationSchema.safeParse(allocation);
-  const parsedAllocation = parsed?.success ? parsed.data : undefined;
-  const allocationInput = parsedAllocation === undefined ? {} : { allocation: parsedAllocation };
-
-  if (allocation === null) {
-    return {
-      ...allocationInput,
-      defaultEnabled: true,
-      allocationEnabled: false,
-      active: 'default',
-    };
-  }
-  if (organizationId === undefined) {
-    return {
-      ...allocationInput,
-      defaultEnabled: false,
-      allocationEnabled: false,
-      active: undefined,
-    };
-  }
-  if (kind === undefined) {
-    return {
-      ...allocationInput,
-      defaultEnabled: true,
-      allocationEnabled: parsedAllocation !== undefined,
-      active: undefined,
-    };
-  }
-  if (kind.kind === 'byoc' && parsedAllocation !== undefined) {
-    return {
-      ...allocationInput,
-      defaultEnabled: false,
-      allocationEnabled: true,
-      active: 'allocation',
-    };
-  }
-  return { ...allocationInput, defaultEnabled: true, allocationEnabled: false, active: 'default' };
+  return resolveReviewComputeRatePlan({ organizationId, allocation, kind });
 }
 
 export function CodeReviewComputeNotice({

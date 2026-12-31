@@ -34,7 +34,7 @@ const FIXTURE_NOTICES = {
   byoc: { kind: 'byoc', label: 'AWS EC2 · 2 vCPU · 8 GiB' },
   fallback: {
     kind: 'fallback',
-    reason: { kind: 'selection-disabled' },
+    reason: { kind: 'disabled' },
     rate: { hourlyUsd: 0.5 },
   },
   error: { kind: 'error' },

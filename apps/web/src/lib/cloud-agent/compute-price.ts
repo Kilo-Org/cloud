@@ -1,3 +1,4 @@
+import { resolveComputeBillingPolicy } from '@kilocode/app-shared/code-review';
 import { providerSupports } from '@kilocode/worker-utils/sandbox-provider-capabilities';
 import {
   CLOUDFLARE_CONTAINERS_INSTANCES,
@@ -46,8 +47,10 @@ export function computePolicyLabel(status: {
   policy?: 'charged' | 'shadow' | 'exempt';
   admitted?: boolean;
 }) {
-  if (status.policy === 'exempt') return 'Included';
-  if (status.policy === 'shadow') return status.admitted ? 'No charge (rollout)' : 'Unavailable';
+  const policy = resolveComputeBillingPolicy(status);
+  if (policy === 'included') return 'Included';
+  if (policy === 'rollout') return 'No charge (rollout)';
+  if (policy === 'unavailable') return 'Unavailable';
   return undefined;
 }
 

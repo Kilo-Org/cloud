@@ -68,7 +68,7 @@ describe('reviewComputeNoticeKind', () => {
   it('labels the default fallback when selection is disabled', () => {
     expect(reviewComputeNoticeKind('aws-ec2-8g', { enabled: false, options: [] })).toEqual({
       kind: 'fallback',
-      reason: { kind: 'selection-disabled' },
+      reason: { kind: 'disabled' },
     });
   });
 
@@ -79,6 +79,13 @@ describe('reviewComputeNoticeKind', () => {
         options: [{ allocation: KILO_HOSTED }],
       })
     ).toEqual({ kind: 'fallback', reason: { kind: 'kilo-hosted' } });
+  });
+
+  it('reports Kilo-hosted containers as review-ineligible even with a server reason', () => {
+    expect(reviewComputeNoticeKind('cloudflare-containers-standard-3', CAPABILITIES)).toEqual({
+      kind: 'fallback',
+      reason: { kind: 'kilo-hosted' },
+    });
   });
 
   it('prefers the offer unavailability reason over the repository reason', () => {

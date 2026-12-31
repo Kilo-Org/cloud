@@ -68,8 +68,11 @@ export function CodeReviewComputeNoticeCard({
     if (reason.kind === 'offer') {
       return reason.message;
     }
-    if (reason.kind === 'selection-disabled') {
+    if (reason.kind === 'disabled') {
       return t('codeReviewer.compute.reason.disabled');
+    }
+    if (reason.kind === 'not-offered') {
+      return t('codeReviewer.compute.reason.notOffered');
     }
     if (reason.kind === 'kilo-hosted') {
       return t('codeReviewer.compute.reason.kiloHosted');

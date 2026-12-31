@@ -127,16 +127,20 @@ jest.mock('@/components/ui/alert-dialog', () => {
     onCloseAutoFocus?: (event: { preventDefault: () => void }) => void;
   }) {
     const { open } = React.useContext(Context);
+    const contentRef = React.useRef<HTMLDivElement>(null);
     const callbacks = React.useRef({ onOpenAutoFocus, onCloseAutoFocus });
     callbacks.current = { onOpenAutoFocus, onCloseAutoFocus };
     React.useEffect(() => {
       if (!open) return undefined;
       callbacks.current.onOpenAutoFocus?.();
+      contentRef.current?.focus();
       return () => {
         callbacks.current.onCloseAutoFocus?.(mockAlertDialogCloseEvent);
       };
     }, [open]);
-    return open ? React.createElement('div', { role: 'dialog' }, children) : null;
+    return open
+      ? React.createElement('div', { ref: contentRef, role: 'dialog', tabIndex: -1 }, children)
+      : null;
   }
 
   const block = (tag: string) =>
@@ -1139,9 +1143,8 @@ describe('AccountCredentialsCard create panel', () => {
     const focused: Element[] = [];
     // linkedom defines focus on its shared Element prototype, which is the only place to observe it.
     type FocusOwner = { focus: () => void };
-    const focusOwner = Object.getPrototypeOf(
-      mounted.container.querySelector('button')
-    ) as FocusOwner;
+    const focusOwner = (mounted.container.ownerDocument.defaultView ?? globalThis).Element
+      .prototype as unknown as FocusOwner;
     const originalFocus = focusOwner.focus;
     focusOwner.focus = function (this: Element) {
       focused.push(this);
@@ -1198,9 +1201,8 @@ describe('AccountCredentialsCard create panel', () => {
     const mounted = mountCard();
     const focused: Element[] = [];
     type FocusOwner = { focus: () => void };
-    const focusOwner = Object.getPrototypeOf(
-      mounted.container.querySelector('button')
-    ) as FocusOwner;
+    const focusOwner = (mounted.container.ownerDocument.defaultView ?? globalThis).Element
+      .prototype as unknown as FocusOwner;
     const originalFocus = focusOwner.focus;
     focusOwner.focus = function (this: Element) {
       focused.push(this);
@@ -1345,7 +1347,7 @@ function trackFocus(container: HTMLElement) {
     configurable: true,
     get: () => active ?? document.body,
   });
-  const focusOwner = Object.getPrototypeOf(container.querySelector('button')) as {
+  const focusOwner = (document.defaultView ?? globalThis).Element.prototype as unknown as {
     focus: () => void;
   };
   const originalFocus = focusOwner.focus;
@@ -1377,10 +1379,13 @@ describe('AccountCredentialsCard revoke focus return', () => {
       revoke.focus();
       act(() => revoke.click());
       expect(mounted.container.querySelector('[role="dialog"]')).not.toBeNull();
+      const focusCount = focus.focused.length;
 
       act(() => button(mounted.container, 'Cancel').click());
 
       expect(mockAlertDialogClosePrevented).toBe(true);
+      expect(focus.focused).toHaveLength(focusCount + 1);
+      expect(focus.focused.at(-1)).toBe(revoke);
       expect(focus.getActive()).toBe(revoke);
     } finally {
       focus.restore();
@@ -1398,10 +1403,13 @@ describe('AccountCredentialsCard revoke focus return', () => {
       ) as HTMLButtonElement;
       revoke.focus();
       act(() => revoke.click());
+      const focusCount = focus.focused.length;
 
       act(() => mockAlertDialogOnOpenChange?.(false));
 
       expect(mockAlertDialogClosePrevented).toBe(true);
+      expect(focus.focused).toHaveLength(focusCount + 1);
+      expect(focus.focused.at(-1)).toBe(revoke);
       expect(focus.getActive()).toBe(revoke);
     } finally {
       focus.restore();
@@ -1454,13 +1462,90 @@ describe('AccountCredentialsCard revoke focus return', () => {
       expect(mockAlertDialogClosePrevented).toBe(true);
       expect(button(mounted.container, 'New token').disabled).toBe(true);
       expect(focus.focused).not.toContain(button(mounted.container, 'New token'));
+      const focusCount = focus.focused.length;
 
       pendingFetch.resolve({ ok: true, status: 200, json: async () => ({}) });
       await flush();
 
       const header = button(mounted.container, 'New token');
       expect(header.disabled).toBe(false);
+      expect(focus.focused).toHaveLength(focusCount + 1);
       expect(focus.getActive()).toBe(header);
+      expect(focus.focused.at(-1)).toBe(header);
+    } finally {
+      focus.restore();
+      mounted.cleanup();
+    }
+  });
+
+  it('returns focus to the opener when a slow revoke fails and the row remains', async () => {
+    mockQueryResult.data = { status: 'ready', keys: [ROW] };
+    const pendingFetch = Promise.withResolvers<unknown>();
+    mockFetch.mockImplementationOnce(() => pendingFetch.promise);
+    const mounted = mountCard();
+    const focus = trackFocus(mounted.container);
+    try {
+      const revoke = mounted.container.querySelector(
+        'button[aria-label="Revoke MacBook CLI"]'
+      ) as HTMLButtonElement;
+      revoke.focus();
+      act(() => revoke.click());
+
+      act(() => button(mounted.container, 'Revoke token').click());
+      expect(mockAlertDialogClosePrevented).toBe(true);
+
+      pendingFetch.resolve({ ok: false, status: 500, json: async () => ({}) });
+      await flush();
+
+      const opener = mounted.container.querySelector(
+        'button[aria-label="Revoke MacBook CLI"]'
+      ) as HTMLButtonElement;
+      expect(opener.disabled).toBe(false);
+      expect(focus.focused.at(-1)).toBe(opener);
+      expect(focus.getActive()).toBe(opener);
+    } finally {
+      focus.restore();
+      mounted.cleanup();
+    }
+  });
+
+  it('focuses the card when a confirmed revoke succeeds and the header fallback is unavailable', async () => {
+    mockQueryResult.data = { status: 'ready', keys: [ROW] };
+    const pendingRevoke = Promise.withResolvers<unknown>();
+    mockFetch
+      .mockResolvedValueOnce({ ok: true, json: async () => ({ token: 'kilo_pat_secret' }) })
+      .mockImplementationOnce(() => pendingRevoke.promise);
+    const mounted = mountCard();
+    const focus = trackFocus(mounted.container);
+    try {
+      act(() => button(mounted.container, 'New token').click());
+      const nameInput = mounted.container.querySelector<HTMLInputElement>('input[name="name"]');
+      act(() => reactProps(nameInput!).onChange?.({ target: { value: 'CI' } }));
+      const form = mounted.container.querySelector('form');
+      act(() => reactProps(form!).onSubmit?.({ preventDefault() {} }));
+      await flush();
+      expect(mounted.container.textContent).toContain('Token created — copy it now');
+      expect(
+        Array.from(mounted.container.querySelectorAll('button')).some(
+          candidate => candidate.textContent?.trim() === 'New token'
+        )
+      ).toBe(false);
+
+      const revoke = mounted.container.querySelector(
+        'button[aria-label="Revoke MacBook CLI"]'
+      ) as HTMLButtonElement;
+      act(() => revoke.click());
+      act(() => button(mounted.container, 'Revoke token').click());
+      expect(mockAlertDialogClosePrevented).toBe(true);
+      button(mounted.container, 'New token').remove();
+
+      pendingRevoke.resolve({ ok: true, status: 200, json: async () => ({}) });
+      await flush();
+
+      const card = mounted.container.querySelector('#personal-access-tokens') as HTMLElement;
+      expect(card.tabIndex).toBe(-1);
+      expect(focus.focused.at(-1)).toBe(card);
+      expect(focus.getActive()).toBe(card);
     } finally {
       focus.restore();
       mounted.cleanup();

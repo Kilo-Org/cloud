@@ -1,6 +1,6 @@
 'use client';
 
-import { useRef } from 'react';
+import { useRef, type RefObject } from 'react';
 import { Button } from '@/components/ui/button';
 import { SUPPORT_EMAIL } from '@kilocode/app-shared/support';
 import {
@@ -18,13 +18,19 @@ export function CancelSubscriptionModal({
   onClose,
   onConfirm,
   isLoading,
+  fallbackFocusRef,
+  preferFallbackFocus = false,
 }: {
   isOpen: boolean;
   onClose: () => void;
   onConfirm: () => void;
   isLoading: boolean;
+  fallbackFocusRef?: RefObject<HTMLElement | null>;
+  preferFallbackFocus?: boolean;
 }) {
   const openerRef = useRef<HTMLElement | null>(null);
+  const preferFallbackFocusRef = useRef(preferFallbackFocus);
+  preferFallbackFocusRef.current = preferFallbackFocus;
 
   return (
     <Dialog open={isOpen} onOpenChange={onClose}>
@@ -44,17 +50,22 @@ export function CancelSubscriptionModal({
         onCloseAutoFocus={event => {
           const opener = openerRef.current;
           openerRef.current = null;
-          if (
-            !opener ||
-            !opener.isConnected ||
-            opener === document.body ||
-            opener === document.documentElement ||
-            Boolean((opener as { disabled?: unknown }).disabled)
-          ) {
-            return;
-          }
+          const fallback = fallbackFocusRef?.current ?? null;
+          const canFocus = (element: HTMLElement | null): element is HTMLElement =>
+            element !== null &&
+            element.isConnected &&
+            element !== document.body &&
+            element !== document.documentElement &&
+            !(element as { disabled?: unknown }).disabled;
+          const target =
+            !preferFallbackFocusRef.current && canFocus(opener)
+              ? opener
+              : canFocus(fallback)
+                ? fallback
+                : null;
+          if (target === null) return;
           event.preventDefault();
-          opener.focus();
+          target.focus();
         }}
       >
         <DialogHeader>

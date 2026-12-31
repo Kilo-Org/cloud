@@ -245,6 +245,8 @@ describe('InvokeTriggerDialog', () => {
       )
     );
 
+    const focusCount = dom.focused.length;
+
     act(() =>
       root?.render(
         createElement(InvokeTriggerDialog, {
@@ -259,6 +261,8 @@ describe('InvokeTriggerDialog', () => {
     );
 
     expect(mockClosePrevented).toBe(true);
+    expect(dom.focused).toHaveLength(focusCount + 1);
+    expect(dom.focused.at(-1)).toBe(opener);
     expect(dom.container.ownerDocument.activeElement).toBe(opener);
   });
 
@@ -285,6 +289,7 @@ describe('InvokeTriggerDialog', () => {
 
     act(() => mockDialogOnOpenChange?.(false));
     expect(onClose).toHaveBeenCalledTimes(1);
+    const focusCount = dom.focused.length;
     act(() =>
       root?.render(
         createElement(InvokeTriggerDialog, {
@@ -299,6 +304,8 @@ describe('InvokeTriggerDialog', () => {
     );
 
     expect(mockClosePrevented).toBe(true);
+    expect(dom.focused).toHaveLength(focusCount + 1);
+    expect(dom.focused.at(-1)).toBe(opener);
     expect(dom.container.ownerDocument.activeElement).toBe(opener);
   });
 

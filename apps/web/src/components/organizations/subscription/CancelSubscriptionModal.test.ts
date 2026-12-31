@@ -33,15 +33,17 @@ jest.mock('@/components/ui/dialog', () => {
     onOpenAutoFocus?: () => void;
     onCloseAutoFocus?: (event: { preventDefault: () => void }) => void;
   }) {
+    const contentRef = React.useRef<HTMLDivElement>(null);
     const callbacks = React.useRef({ onOpenAutoFocus, onCloseAutoFocus });
     callbacks.current = { onOpenAutoFocus, onCloseAutoFocus };
     React.useEffect(() => {
       callbacks.current.onOpenAutoFocus?.();
+      contentRef.current?.focus();
       return () => {
         callbacks.current.onCloseAutoFocus?.(mockCloseEvent);
       };
     }, []);
-    return React.createElement('div', { role: 'dialog' }, children);
+    return React.createElement('div', { ref: contentRef, role: 'dialog', tabIndex: -1 }, children);
   }
 
   const block = (tag: string) =>
@@ -85,7 +87,14 @@ function installDomWithFocus() {
   return { ...dom, focused };
 }
 
-function renderModal(root: Root, isOpen: boolean) {
+function renderModal(
+  root: Root,
+  isOpen: boolean,
+  options: {
+    fallbackFocusRef?: React.RefObject<HTMLElement | null>;
+    preferFallbackFocus?: boolean;
+  } = {}
+) {
   act(() =>
     root.render(
       createElement(CancelSubscriptionModal, {
@@ -93,6 +102,7 @@ function renderModal(root: Root, isOpen: boolean) {
         onClose: () => undefined,
         onConfirm: () => undefined,
         isLoading: false,
+        ...options,
       })
     )
   );
@@ -122,10 +132,13 @@ describe('CancelSubscriptionModal focus return', () => {
     trigger.focus();
     root = createRoot(dom.container);
     renderModal(root, true);
+    const focusCount = dom.focused.length;
 
     renderModal(root, false);
 
     expect(mockClosePrevented).toBe(true);
+    expect(dom.focused).toHaveLength(focusCount + 1);
+    expect(dom.focused.at(-1)).toBe(trigger);
     expect(dom.document.activeElement).toBe(trigger);
   });
 
@@ -161,5 +174,58 @@ describe('CancelSubscriptionModal focus return', () => {
 
     expect(mockClosePrevented).toBe(false);
     expect(dom.focused).toHaveLength(focusCount);
+  });
+
+  it('focuses the stable fallback when the opener unmounts after a confirmed cancel', () => {
+    const dom = installDomWithFocus();
+    cleanup = dom.cleanup;
+    const trigger = dom.document.createElement('button');
+    const fallback = dom.document.createElement('div');
+    fallback.tabIndex = -1;
+    dom.document.body.append(trigger, fallback);
+    trigger.focus();
+    root = createRoot(dom.container);
+    renderModal(root, true, {
+      fallbackFocusRef: { current: fallback },
+      preferFallbackFocus: true,
+    });
+    trigger.remove();
+    const focusCount = dom.focused.length;
+
+    renderModal(root, false, {
+      fallbackFocusRef: { current: fallback },
+      preferFallbackFocus: true,
+    });
+
+    expect(mockClosePrevented).toBe(true);
+    expect(dom.focused).toHaveLength(focusCount + 1);
+    expect(dom.focused.at(-1)).toBe(fallback);
+    expect(dom.document.activeElement).toBe(fallback);
+  });
+
+  it('prefers the stable fallback when a confirmed cancel leaves the opener connected', () => {
+    const dom = installDomWithFocus();
+    cleanup = dom.cleanup;
+    const trigger = dom.document.createElement('button');
+    const fallback = dom.document.createElement('div');
+    fallback.tabIndex = -1;
+    dom.document.body.append(trigger, fallback);
+    trigger.focus();
+    root = createRoot(dom.container);
+    renderModal(root, true, {
+      fallbackFocusRef: { current: fallback },
+      preferFallbackFocus: true,
+    });
+    const focusCount = dom.focused.length;
+
+    renderModal(root, false, {
+      fallbackFocusRef: { current: fallback },
+      preferFallbackFocus: true,
+    });
+
+    expect(mockClosePrevented).toBe(true);
+    expect(dom.focused).toHaveLength(focusCount + 1);
+    expect(dom.focused.at(-1)).toBe(fallback);
+    expect(dom.document.activeElement).toBe(fallback);
   });
 });

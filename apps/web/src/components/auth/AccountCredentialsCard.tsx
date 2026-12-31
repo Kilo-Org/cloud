@@ -237,8 +237,19 @@ export function AccountCredentialsCard({
   const restoreDoneFocus = useRef(false);
   const headerCreate = useRef<HTMLButtonElement | null>(null);
   const refreshButton = useRef<HTMLButtonElement | null>(null);
+  const cardRef = useRef<HTMLDivElement | null>(null);
   const revokeOpenerRef = useRef<HTMLElement | null>(null);
   const revokeConfirmedRef = useRef(false);
+  const revokeSucceededRef = useRef(false);
+  const restoreRevokeFocus = useRef(false);
+  const canFocus = (element: HTMLElement | null): element is HTMLElement =>
+    element !== null &&
+    element.isConnected &&
+    element !== document.body &&
+    element !== document.documentElement &&
+    !(element as { disabled?: unknown }).disabled;
+  const fallbackFocusTarget = () =>
+    [headerCreate.current, refreshButton.current, cardRef.current].find(canFocus) ?? null;
   const focusCreate = useCallback((field: HTMLInputElement | null) => {
     if (field && restoreCreateFocus.current) {
       restoreCreateFocus.current = false;
@@ -260,6 +271,8 @@ export function AccountCredentialsCard({
     restoreDoneFocus.current = false;
     revokeOpenerRef.current = null;
     revokeConfirmedRef.current = false;
+    revokeSucceededRef.current = false;
+    restoreRevokeFocus.current = false;
     setSecret(undefined);
     setCopied(false);
     setRevoke(undefined);
@@ -315,9 +328,29 @@ export function AccountCredentialsCard({
     createAvailable && (createOpen ?? (load.status === 'ready' && load.keys.length === 0));
 
   useEffect(() => {
+    if (restoreRevokeFocus.current) {
+      if (pending) {
+        const cancel = () => {
+          restoreRevokeFocus.current = false;
+        };
+        document.addEventListener('focusin', cancel, true);
+        return () => document.removeEventListener('focusin', cancel, true);
+      }
+      restoreRevokeFocus.current = false;
+      const opener = revokeOpenerRef.current;
+      const target =
+        !revokeSucceededRef.current && canFocus(opener) ? opener : fallbackFocusTarget();
+      revokeOpenerRef.current = null;
+      revokeConfirmedRef.current = false;
+      if (canFocus(target)) target.focus();
+      return undefined;
+    }
     if (!restoreDoneFocus.current) return undefined;
-    const target = headerCreate.current ?? refreshButton.current;
-    if (pending || target === null || target.disabled) {
+    const target: HTMLElement | null =
+      [headerCreate.current as HTMLElement | null, refreshButton.current].find(
+        (element): element is HTMLElement => element !== null && element.isConnected
+      ) ?? (canFocus(cardRef.current) ? cardRef.current : null);
+    if (pending || target === null || Boolean((target as { disabled?: unknown }).disabled)) {
       // Wait for an enabled target, but yield to any other focus the user gives the page first.
       if (!pending && target === null) {
         restoreDoneFocus.current = false;
@@ -330,7 +363,12 @@ export function AccountCredentialsCard({
       return () => document.removeEventListener('focusin', cancel, true);
     }
     const active = document.activeElement;
-    if (active && active !== document.body && active !== document.documentElement) {
+    if (
+      active &&
+      active.isConnected &&
+      active !== document.body &&
+      active !== document.documentElement
+    ) {
       restoreDoneFocus.current = false;
       return undefined;
     }
@@ -353,6 +391,8 @@ export function AccountCredentialsCard({
     const signal = lifetime.current?.signal;
     if (sessionRef === null || !signal || signal.aborted || busy.current) return;
     restoreDoneFocus.current = false;
+    restoreRevokeFocus.current = false;
+    revokeSucceededRef.current = false;
     busy.current = true;
     setChangeState({ status: 'pending' });
     setSecret(undefined);
@@ -439,6 +479,9 @@ export function AccountCredentialsCard({
         setSecret(created.token);
       }
       await keys.refetch();
+      if (change.action === 'revoke' && failedMessage === null) {
+        revokeSucceededRef.current = true;
+      }
       if (failedMessage !== null && !signal.aborted) {
         setChangeState({ status: 'failed', message: failedMessage });
       }
@@ -505,7 +548,12 @@ export function AccountCredentialsCard({
   }
 
   return (
-    <Card id={organization ? undefined : 'personal-access-tokens'}>
+    <Card
+      ref={cardRef}
+      id={organization ? undefined : 'personal-access-tokens'}
+      tabIndex={-1}
+      className="outline-none"
+    >
       <CardHeader className="sm:flex-row sm:items-start sm:justify-between">
         <div className="space-y-1.5">
           <CardTitle className="flex items-center gap-2">
@@ -987,8 +1035,10 @@ export function AccountCredentialsCard({
                           aria-label={`Revoke ${key.name}`}
                           onClick={event => {
                             restoreDoneFocus.current = false;
+                            restoreRevokeFocus.current = false;
                             revokeOpenerRef.current = event.currentTarget;
                             revokeConfirmedRef.current = false;
+                            revokeSucceededRef.current = false;
                             setRevoke(key);
                           }}
                         >
@@ -1018,23 +1068,26 @@ export function AccountCredentialsCard({
             onCloseAutoFocus={event => {
               const opener = revokeOpenerRef.current;
               const confirmed = revokeConfirmedRef.current;
-              revokeOpenerRef.current = null;
-              revokeConfirmedRef.current = false;
-              if (opener && opener.isConnected && !(opener as { disabled?: unknown }).disabled) {
-                event.preventDefault();
-                opener.focus();
-                return;
-              }
-              if (!confirmed) return;
-              const fallback = headerCreate.current ?? refreshButton.current;
-              if (fallback && fallback.isConnected && !fallback.disabled) {
-                event.preventDefault();
-                fallback.focus();
+              if (!confirmed) {
+                revokeOpenerRef.current = null;
+                if (canFocus(opener)) {
+                  event.preventDefault();
+                  opener.focus();
+                }
                 return;
               }
               if (pending) {
-                restoreDoneFocus.current = true;
+                restoreRevokeFocus.current = true;
                 event.preventDefault();
+                return;
+              }
+              revokeOpenerRef.current = null;
+              revokeConfirmedRef.current = false;
+              const target =
+                revokeSucceededRef.current || !canFocus(opener) ? fallbackFocusTarget() : opener;
+              if (canFocus(target)) {
+                event.preventDefault();
+                target.focus();
               }
             }}
           >

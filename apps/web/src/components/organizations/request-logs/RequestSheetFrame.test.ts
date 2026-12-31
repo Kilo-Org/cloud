@@ -111,6 +111,7 @@ describe('RequestSheetFrame focus return', () => {
     act(() =>
       root?.render(createElement(RequestSheetFrame, { content, onOpenChange: () => undefined }))
     );
+    const focusCount = dom.focused.length;
 
     act(() =>
       root?.render(
@@ -119,6 +120,8 @@ describe('RequestSheetFrame focus return', () => {
     );
 
     expect(mockClosePrevented).toBe(true);
+    expect(dom.focused).toHaveLength(focusCount + 1);
+    expect(dom.focused.at(-1)).toBe(row);
     expect(dom.document.activeElement).toBe(row);
     row.remove();
   });

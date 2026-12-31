@@ -350,19 +350,21 @@ describe('CustomRouterDialog option memoization', () => {
           );
           await Promise.resolve();
         });
-        const focusCount = dom.focused.length;
 
         if (mode === 'detached') opener.remove();
         if (mode === 'disabled') (opener as HTMLButtonElement).disabled = true;
+        const expectedFocusCount = dom.focused.length;
         act(() => root?.unmount());
         root = undefined;
 
         if (mode === 'connected') {
           expect(mockClosePrevented).toBe(true);
+          expect(dom.focused).toHaveLength(expectedFocusCount + 1);
+          expect(dom.focused.at(-1)).toBe(opener);
           expect(document.activeElement).toBe(opener);
         } else {
           expect(mockClosePrevented).toBe(false);
-          expect(dom.focused).toHaveLength(focusCount);
+          expect(dom.focused).toHaveLength(expectedFocusCount);
         }
       } finally {
         if (root) act(() => root?.unmount());

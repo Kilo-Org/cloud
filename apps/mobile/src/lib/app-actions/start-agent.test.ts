@@ -5,6 +5,10 @@ import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 import { getAgentSessionPath } from '@/components/agents/session-detail-routes';
 import { i18n } from '@/i18n';
 import { type OutboxRow } from '@/lib/persist/mutation-outbox';
+import {
+  _resetMutationOutboxStoresForTests,
+  getMutationOutboxStore,
+} from '@/lib/persist/mutation-outbox-store';
 import { ORGANIZATION_TRIAL_EXPIRED_MESSAGE } from '@/lib/server-error-copy';
 import { AGENT_MODEL_PREFERENCE_KEY } from '@/lib/storage-keys';
 import { bumpAuthEpoch } from '@/lib/auth/auth-epoch';
@@ -154,8 +158,22 @@ function writtenRow(index = 0): OutboxRow {
   return writeOutboxRow.mock.calls[index]?.[1] as OutboxRow;
 }
 
+function deferred<T>(): { promise: Promise<T>; resolve: (value: T) => void } {
+  let resolveFn: ((value: T) => void) | undefined = undefined;
+  const promise = new Promise<T>(resolve => {
+    resolveFn = resolve;
+  });
+  return {
+    promise,
+    resolve: (value: T) => {
+      resolveFn?.(value);
+    },
+  };
+}
+
 beforeEach(async () => {
   vi.clearAllMocks();
+  _resetMutationOutboxStoresForTests();
   setSignOutActive(false);
   const { beginAuthenticatedOwner } = await import('@/lib/context-scope');
   beginAuthenticatedOwner();
@@ -168,8 +186,8 @@ beforeEach(async () => {
   setItemAsync.mockResolvedValue(undefined);
   deleteItemAsync.mockResolvedValue(undefined);
   listOutboxRows.mockResolvedValue([]);
-  writeOutboxRow.mockResolvedValue(undefined);
-  removeOutboxRow.mockResolvedValue(undefined);
+  writeOutboxRow.mockImplementation(async (_userId: string, row: OutboxRow) => row.operationKey);
+  removeOutboxRow.mockResolvedValue(true);
   fetchMock.mockResolvedValue({
     ok: true,
     json: async (): Promise<{ data: (typeof CATALOG_MODEL)[] }> => ({ data: [CATALOG_MODEL] }),
@@ -476,6 +494,68 @@ describe('startAgent model catalog cache', () => {
     } finally {
       i18n.language = previous;
     }
+  });
+});
+
+describe('startAgent canonical outbox store', () => {
+  it('shares the headless outbox with the canonical per-user store', async () => {
+    const runtime = await import('@/lib/app-actions/start-agent-runtime');
+    const outbox = runtime.createOutbox('user-1');
+    try {
+      await expect(outbox.whenLoaded()).resolves.toBe(true);
+
+      const key = await outbox.writeSafeRetry({
+        operationKey: 'headless-key',
+        fingerprint: 'fp-shared',
+        input: { prompt: 'hello' },
+      });
+
+      expect(key).toBe('headless-key');
+      expect(getMutationOutboxStore('user-1').getStoredOperationKey('fp-shared')).toBe(
+        'headless-key'
+      );
+    } finally {
+      outbox.dispose();
+    }
+  });
+
+  it('keeps the headless outbox alive while a mounted hook retires', async () => {
+    const load = deferred<OutboxRow[] | null>();
+    listOutboxRows.mockImplementationOnce(async () => load.promise);
+    const runtime = await import('@/lib/app-actions/start-agent-runtime');
+    const outbox = runtime.createOutbox('user-1');
+    try {
+      const pending = outbox.whenLoaded();
+      const store = getMutationOutboxStore('user-1');
+      const stop = store.subscribe(() => undefined);
+      stop();
+
+      expect(store.isRetired()).toBe(false);
+
+      load.resolve([
+        {
+          taxonomy: 'safe-retry',
+          operationKey: 'stored-key',
+          fingerprint: 'fp-1',
+          input: { prompt: 'hello' },
+        },
+      ]);
+      await expect(pending).resolves.toBe(true);
+      expect(outbox.getStoredOperationKey('fp-1')).toBe('stored-key');
+
+      const revive = store.subscribe(() => undefined);
+      expect(outbox.getStoredOperationKey('fp-1')).toBe('stored-key');
+      revive();
+    } finally {
+      outbox.dispose();
+    }
+    expect(getMutationOutboxStore('user-1').isRetired()).toBe(true);
+  });
+
+  it('releases its lifecycle pin when a start intent settles', async () => {
+    prepareSessionMutate.mockResolvedValueOnce({ kiloSessionId: SESSION_ID });
+    await startAgent({ prompt: 'fix the failing build', repository: 'owner/repo' });
+    expect(getMutationOutboxStore('user-1').isRetired()).toBe(true);
   });
 });
 
@@ -853,32 +933,6 @@ describe('startAgent auth fencing', () => {
       retryable: false,
     });
     expect(removeOutboxRow).not.toHaveBeenCalled();
-  });
-
-  it('releases the headless outbox store when the intent settles', async () => {
-    const { MutationOutboxStore } = await import('@/lib/persist/mutation-outbox-store');
-    const released: InstanceType<typeof MutationOutboxStore>[] = [];
-    const releaseDescriptor = Object.getOwnPropertyDescriptor(
-      MutationOutboxStore.prototype,
-      'release'
-    );
-    const originalRelease = releaseDescriptor?.value as
-      | ((this: InstanceType<typeof MutationOutboxStore>) => void)
-      | undefined;
-    const releaseSpy = vi
-      .spyOn(MutationOutboxStore.prototype, 'release')
-      .mockImplementation(function recordRelease(this: InstanceType<typeof MutationOutboxStore>) {
-        released.push(this);
-        originalRelease?.call(this);
-      });
-    try {
-      await startAgent({ prompt: 'fix the failing build', repository: 'owner/repo' });
-    } finally {
-      releaseSpy.mockRestore();
-    }
-
-    expect(released).toHaveLength(1);
-    expect(released[0]?.isRetired()).toBe(true);
   });
 
   it('mints a fresh operation key after the auth epoch changes', async () => {

@@ -10,7 +10,7 @@ import { Sheet } from '@/components/ui/sheet';
 import { Text } from '@/components/ui/text';
 import { ROW_TARGET_CLASS } from '@/lib/a11y/tap-target';
 import {
-  buildSummaryLabel,
+  buildStatusLabel,
   type EnvironmentBuildStatusRow,
 } from '@/lib/cloud-environments/environment-build-copy';
 import { type EnvironmentSummaryRow } from '@/lib/cloud-environments/environment-selection';
@@ -210,8 +210,7 @@ function EnvironmentListRow({
 }) {
   const { t } = useTranslation();
   const colors = useThemeColors();
-  const buildLine =
-    statusFailed && status === undefined ? t('common.unknown') : buildSummaryLabel(status, t);
+  const buildLine = buildStatusLabel(status, statusFailed, t);
   return (
     <View className="flex-row items-center border-b-[0.5px] border-hair-soft">
       <Pressable

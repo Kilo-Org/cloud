@@ -22,7 +22,7 @@ export type SessionPreviewTarget = {
   status: string | null;
   /**
    * The row's own raise time, so a preview that outlives the row reads the same
-   * raise identity its row used (`statusUpdatedAt ?? status`).
+   * raise identity its row used (`sessionAttentionRaiseId`).
    */
   statusUpdatedAt?: string | null;
   totalCostMicrodollars: number | null;

@@ -13,6 +13,7 @@ import {
 import { z } from 'zod';
 
 import { hashRootNativeInputs, withNativeBuildSemaphore } from './mobile-native-build';
+import { processIdentity, processIdentityMatches } from './process-tree';
 import { fetchIosApp, remoteNativeRequired } from './mobile-remote-native';
 
 // Compatibility dimensions hashed into the cache key. Any change must
@@ -486,12 +487,9 @@ async function runProducer<T>(
 
 export function defaultIsLockActive(deps: CacheLockDeps): (record: LockRecord) => boolean {
   const pidAlive = deps.pidAlive ?? defaultPidAlive;
-  const processIdentity = deps.processIdentity ?? defaultProcessIdentity;
-  return record => {
-    const alive = pidAlive(record.pid);
-    const identity = processIdentity(record.pid);
-    return alive && identity !== undefined && record.identity === identity;
-  };
+  return record =>
+    pidAlive(record.pid) &&
+    processIdentityMatches(record.pid, record.identity, deps.processIdentity);
 }
 
 function tryAcquireLock(
@@ -668,31 +666,7 @@ function defaultPidAlive(pid: number): boolean {
 }
 
 export function defaultProcessIdentity(pid: number): string | undefined {
-  if (!Number.isInteger(pid) || pid <= 0) return undefined;
-  if (process.platform !== 'linux') {
-    try {
-      const result = execFileSync('ps', ['-o', 'lstart=', '-p', String(pid)], {
-        encoding: 'utf8',
-      });
-      const identity = result.replace(/\s+/g, ' ').trim();
-      if (identity) return identity;
-    } catch {
-      // ps is unavailable; no other portable start-time source remains.
-    }
-    return undefined;
-  }
-  try {
-    const stat = fs.readFileSync(`/proc/${pid}/stat`, 'utf8');
-    const fields = stat
-      .slice(stat.lastIndexOf(')') + 2)
-      .trim()
-      .split(/\s+/);
-    // Field 22 after the command name is the process start time.
-    const startTime = fields[19];
-    return startTime ? `proc:${startTime}` : undefined;
-  } catch {
-    return undefined;
-  }
+  return processIdentity(pid);
 }
 
 // Read-only validation of a claim recorded by the simulator

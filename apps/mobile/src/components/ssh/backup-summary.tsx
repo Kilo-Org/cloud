@@ -4,16 +4,12 @@ import { View } from 'react-native';
 import { Card } from '@/components/ui/card';
 import { Text } from '@/components/ui/text';
 import { untrustedBackupText as untrusted } from '@/lib/ssh/backup-display';
-import { BACKUP_COLLECTIONS, type SshBackup } from '@/lib/ssh/backup-payload';
+import {
+  BACKUP_COLLECTION_LABELS,
+  BACKUP_COLLECTIONS,
+  type SshBackup,
+} from '@/lib/ssh/backup-payload';
 import { type SshBackupPlan } from '@/lib/ssh/backup-merge';
-
-const COLLECTION_COPY = {
-  hosts: 'ssh.backup.counts.hosts',
-  keys: 'ssh.backup.counts.keys',
-  knownHosts: 'ssh.knownHosts.title',
-  snippets: 'ssh.backup.counts.snippets',
-  forwards: 'ssh.forwards.title',
-} as const satisfies Record<(typeof BACKUP_COLLECTIONS)[number], string>;
 
 export function SshBackupSummary({ backup }: { backup: SshBackup }) {
   const { t } = useTranslation();
@@ -23,7 +19,7 @@ export function SshBackupSummary({ backup }: { backup: SshBackup }) {
       {BACKUP_COLLECTIONS.map(collection => (
         <View key={collection} className="flex-row items-center justify-between gap-4">
           <Text className="flex-1 text-sm text-muted-foreground">
-            {t(COLLECTION_COPY[collection])}
+            {t(BACKUP_COLLECTION_LABELS[collection])}
           </Text>
           <Text className="text-sm tabular-nums">{backup[collection].length}</Text>
         </View>
@@ -77,7 +73,7 @@ export function SshBackupConflicts({ plan }: { plan: SshBackupPlan }) {
               <View key={collection} className="gap-2">
                 <View className="flex-row items-center justify-between gap-4">
                   <Text className="text-xs text-muted-foreground">
-                    {t(COLLECTION_COPY[collection])}
+                    {t(BACKUP_COLLECTION_LABELS[collection])}
                   </Text>
                   <Text className="text-xs tabular-nums text-muted-foreground">
                     {conflicts.length}

@@ -37,6 +37,15 @@ export function getStoreCreditRecoveryCatalog(
 }
 
 /**
+ * The store credit catalog query options shared by every caller of
+ * `getMobileStoreProducts`. Callers layer their own `enabled`/`staleTime` on
+ * top; the procedure input itself must stay identical across purchase paths.
+ */
+export function getStoreCreditCatalogQueryOptions(trpc: ReturnType<typeof useTRPC>) {
+  return trpc.credits.getMobileStoreProducts.queryOptions({ supportsCreditExpiry: true });
+}
+
+/**
  * Invalidates the balance and credit queries a completed purchase changes.
  * Callers decide whether to await it; rejections propagate to the caller.
  */

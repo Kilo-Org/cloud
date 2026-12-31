@@ -33,7 +33,6 @@ import {
   __peekSessionAttentionForTests,
   __resetSessionAttentionForTests,
   ackSessionAttention,
-  attentionRaiseId,
   batchSessionAttention,
   clearSessionAttentionForSignOut,
   getHydrationSnapshot,
@@ -42,6 +41,7 @@ import {
   needsInputVisibility,
   reconcileSessionAttention,
   SESSION_ATTENTION_EXPIRY_MS,
+  sessionAttentionRaiseId,
   sessionNeedsInput,
   shouldShowNeedsInput,
   subscribe,
@@ -127,6 +127,24 @@ beforeEach(() => {
 afterEach(async () => {
   await __flushSessionAttentionWritesForTests();
   vi.useRealTimers();
+});
+
+describe('sessionAttentionRaiseId', () => {
+  it('prefers the status timestamp when present', () => {
+    expect(sessionAttentionRaiseId('2026-09-18T21:00:00.000Z', 'permission')).toBe(
+      '2026-09-18T21:00:00.000Z'
+    );
+  });
+
+  it('falls back to the status string when the timestamp is absent', () => {
+    expect(sessionAttentionRaiseId(null, 'permission')).toBe('permission');
+    expect(sessionAttentionRaiseId(undefined, 'permission')).toBe('permission');
+  });
+
+  it('returns null when the row carries neither a timestamp nor a status', () => {
+    expect(sessionAttentionRaiseId(null, null)).toBeNull();
+    expect(sessionAttentionRaiseId(undefined, null)).toBeNull();
+  });
 });
 
 describe('sessionNeedsInput', () => {
@@ -1534,17 +1552,6 @@ describe('revision snapshot and listener notification', () => {
     ackSessionAttention('s2', 'question', 'R1');
     expect(getRevisionSnapshot()).toBeGreaterThan(0);
     expect(listener).toHaveBeenCalledTimes(1);
-  });
-});
-
-describe('attentionRaiseId', () => {
-  it('names a raise by its status time, falling back to the status or null', () => {
-    expect(attentionRaiseId('2026-09-18T21:00:00.000Z', 'permission')).toBe(
-      '2026-09-18T21:00:00.000Z'
-    );
-    expect(attentionRaiseId(null, 'permission')).toBe('permission');
-    expect(attentionRaiseId(undefined, 'permission')).toBe('permission');
-    expect(attentionRaiseId(null, null)).toBeNull();
   });
 });
 

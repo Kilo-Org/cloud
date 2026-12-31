@@ -25,6 +25,7 @@ import {
   services,
 } from './services';
 import { acquireProcessLock, withProcessLockAsync } from './process-lock';
+import { processIdentity, processIdentityMatches } from './process-tree';
 import {
   manifestPath,
   readManifest,
@@ -185,34 +186,7 @@ function findReservedPorts(serviceNames: string[]): string[] {
   return reserved;
 }
 
-export function processIdentity(pid: number): string | undefined {
-  if (!Number.isInteger(pid) || pid <= 0) return undefined;
-  if (process.platform !== 'linux') {
-    try {
-      const identity = execFileSync('ps', ['-o', 'lstart=', '-p', String(pid)], {
-        encoding: 'utf8',
-      })
-        .replace(/\s+/g, ' ')
-        .trim();
-      if (identity) return identity;
-    } catch {
-      // ps is unavailable; no other portable start-time source remains.
-    }
-    return undefined;
-  }
-  try {
-    const stat = fs.readFileSync(`/proc/${pid}/stat`, 'utf8');
-    const fields = stat
-      .slice(stat.lastIndexOf(')') + 2)
-      .trim()
-      .split(/\s+/);
-    // Field 22 after the command name is the process start time.
-    const startTime = fields[19];
-    return startTime ? `proc:${startTime}` : undefined;
-  } catch {
-    return undefined;
-  }
-}
+export { processIdentity };
 
 async function acquirePortOffsetLease(
   serviceNames: string[],
@@ -261,7 +235,7 @@ async function acquirePortOffsetLease(
         Number.isInteger(pendingPid) &&
         pendingPid > 0 &&
         typeof claim?.identity === 'string' &&
-        processIdentity(pendingPid) === claim.identity;
+        processIdentityMatches(pendingPid, claim.identity);
       if ((claim?.session && sessionExists(claim.session)) || pending) {
         if (explicit)
           throw new Error(`KILO_PORT_OFFSET ${candidate} is reserved by another worktree`);

@@ -22,6 +22,27 @@ function platformSchemaRequestBody(): string {
   return MODULE_SOURCE.slice(start, next === -1 ? undefined : next);
 }
 
+/** The declaration of a top-level `fun name(...)`, up to the next top-level declaration. */
+function topLevelFunctionBody(name: string): string {
+  const marker = new RegExp(
+    `^(?:(?:private|internal|public|override|suspend|inline)\\s+)*fun\\s+${name}\\s*\\(`,
+    'm'
+  );
+  const match = marker.exec(MODULE_SOURCE);
+  expect(match).not.toBeNull();
+  if (!match) {
+    return '';
+  }
+  const start = match.index;
+  const lineEnd = MODULE_SOURCE.indexOf('\n', start);
+  const afterFirstLine = lineEnd === -1 ? MODULE_SOURCE.length : lineEnd + 1;
+  const next =
+    /^(?:(?:private|internal|public|override|suspend|inline|operator|infix|tailrec|external|const|lateinit|open|abstract|final|actual|expect)\s+)*(?:fun|val|var|class|object|interface|typealias)\b/m.exec(
+      MODULE_SOURCE.slice(afterFirstLine)
+    );
+  return MODULE_SOURCE.slice(start, next ? afterFirstLine + next.index : undefined);
+}
+
 /** The body of an `AsyncFunction("name")` declaration. */
 function asyncFunctionBody(name: string): string {
   const marker = `AsyncFunction("${name}")`;
@@ -92,6 +113,74 @@ describe('platformSchemaRequest', () => {
 
   it('skips the grant when the search surface certificate is unavailable', () => {
     expect(body).toContain('globalSearchSurfaceCertificate(context)?.let { certificate ->');
+  });
+});
+
+describe('AppSearch schema descriptor', () => {
+  it('defines the platform and Jetpack schema from one shared field list', () => {
+    expect(MODULE_SOURCE).toMatch(/\bval\s+SCHEMA_FIELDS\b/);
+    const platform = topLevelFunctionBody('platformSchema');
+    expect(platform).toMatch(/\bSCHEMA_FIELDS\b/);
+    expect(platform).toMatch(/\bplatformStringProperty\s*\(/);
+    expect(platform).not.toMatch(/\bPROPERTY_/);
+    const jetpack = topLevelFunctionBody('jetpackSchema');
+    expect(jetpack).toMatch(/\bSCHEMA_FIELDS\b/);
+    expect(jetpack).toMatch(/\bjetpackStringProperty\s*\(/);
+    expect(jetpack).not.toMatch(/\bPROPERTY_/);
+  });
+
+  it('preserves the stored property cardinality and searchability contract', () => {
+    const fields = [...MODULE_SOURCE.matchAll(/SchemaField\s*\(\s*(\bPROPERTY_\w+)([^)]*)\)/g)].map(
+      ([, name, args = '']) => {
+        const positional = args.split(',');
+        const repeated = /\brepeated\s*=\s*(true|false)\b/.exec(args)?.[1] ?? positional[1]?.trim();
+        const searchable =
+          /\bsearchable\s*=\s*(true|false)\b/.exec(args)?.[1] ?? positional[2]?.trim();
+        return [name, repeated === 'true', searchable === 'true'];
+      }
+    );
+    expect(fields).toEqual([
+      ['PROPERTY_ID', false, false],
+      ['PROPERTY_TITLE', false, true],
+      ['PROPERTY_DESCRIPTION', false, true],
+      ['PROPERTY_KEYWORDS', true, true],
+      ['PROPERTY_FINGERPRINT', false, false],
+      ['PROPERTY_ROUTE', false, false],
+    ]);
+    for (const kind of ['platform', 'jetpack']) {
+      const body = topLevelFunctionBody(`${kind}StringProperty`);
+      expect(body).toMatch(/\brepeated\b/);
+      expect(body).toMatch(/\bsearchable\b/);
+      expect(body).toContain('CARDINALITY_REPEATED');
+      expect(body).toContain('CARDINALITY_OPTIONAL');
+      expect(body).toContain('INDEXING_TYPE_PREFIXES');
+      expect(body).toContain('INDEXING_TYPE_NONE');
+      expect(body).toContain('TOKENIZER_TYPE_PLAIN');
+      expect(body).toMatch(/if\s*\([^)]*\bsearchable\b[^)]*\)\s*\{[\s\S]*?setTokenizerType\s*\(/);
+    }
+  });
+
+  it('writes and reads both stores through the shared document helpers', () => {
+    const setProperties = topLevelFunctionBody('setDocumentProperties');
+    for (const property of [
+      'PROPERTY_ID',
+      'PROPERTY_TITLE',
+      'PROPERTY_DESCRIPTION',
+      'PROPERTY_KEYWORDS',
+      'PROPERTY_FINGERPRINT',
+      'PROPERTY_ROUTE',
+    ]) {
+      expect(setProperties).toContain(property);
+    }
+    for (const kind of ['platform', 'jetpack']) {
+      const document = topLevelFunctionBody(`${kind}Document`);
+      expect(document).toMatch(/\bsetDocumentProperties\s*\(/);
+      expect(document).toMatch(/\.setPropertyString\s*\(/);
+      const storedName = `stored${kind.charAt(0).toUpperCase()}${kind.slice(1)}Document`;
+      const stored = topLevelFunctionBody(storedName);
+      expect(stored).toMatch(/\bstoredDocument\s*\(/);
+      expect(stored).toMatch(/\.getPropertyString\s*\(/);
+    }
   });
 });
 
@@ -320,16 +409,26 @@ describe('indexed fingerprint ledger', () => {
     expect(body).toContain('identifier.substring(qualifiedSeparator + 1)');
     expect(body).toContain('identifier.startsWith(APP_SCHEME_PREFIX)');
     expect(body).toContain('candidates += "$APP_GROUP_PREFIX$path"');
-    expect(MODULE_SOURCE).toContain('/(app)/(tabs)/(3_profile)/security-agent/');
-    expect(body).toContain('MOVED_HREF_PREFIXES');
+    expect(MODULE_SOURCE).toContain('SystemSearchContract.MOVED_HREF_PREFIXES');
+    expect(body).toContain('SystemSearchContract.MOVED_HREF_PREFIXES');
+    expect(MODULE_SOURCE).not.toContain('/(app)/(tabs)/(3_profile)/security-agent/');
+    expect(MODULE_SOURCE).not.toContain('ERR_SYSTEM_SEARCH_TIMEOUT');
+    expect(MODULE_SOURCE).not.toContain('ERR_SYSTEM_SEARCH_UNRESOLVED');
 
     // Deterministic model of the same constant-size candidate derivation and
     // existing match/return precedence.
     const appScheme = 'kiloapp://';
     const appGroup = '/(app)/';
     const movedPrefixes = [
-      ['/(app)/(tabs)/(3_profile)/security-agent/', '/(app)/security-agent/'],
+      ['/(app)/(tabs)/(3_profile)/security-agent', '/(app)/security-agent'],
     ] as const;
+    const matchesSegmentPrefix = (path: string, prefix: string, offset = 0): boolean => {
+      if (!path.startsWith(prefix, offset)) {
+        return false;
+      }
+      const end = offset + prefix.length;
+      return end === path.length || path[end] === '/' || path[end] === '?';
+    };
     const candidateDocumentIds = (identifier: string): string[] => {
       const candidates = new Set([identifier]);
       const separator = identifier.indexOf('#');
@@ -344,7 +443,7 @@ describe('indexed fingerprint ledger', () => {
       }
       for (const candidate of new Set(candidates)) {
         for (const [legacy, canonical] of movedPrefixes) {
-          if (candidate.startsWith(canonical)) {
+          if (matchesSegmentPrefix(candidate, canonical)) {
             candidates.add(`${legacy}${candidate.slice(canonical.length)}`);
           }
         }
@@ -363,7 +462,7 @@ describe('indexed fingerprint ledger', () => {
         return id;
       }
       for (const [legacy, canonical] of movedPrefixes) {
-        if (id.slice(offset).startsWith(legacy)) {
+        if (matchesSegmentPrefix(id, legacy, offset)) {
           return `${id.slice(0, offset)}${canonical}${id.slice(offset + legacy.length)}`;
         }
       }
@@ -423,6 +522,19 @@ describe('indexed fingerprint ledger', () => {
       legacyFinding.route
     );
     expect(resolve(legacyFinding.id, [legacyFinding])).toBe(legacyFinding.route);
+
+    // Segment branches keep sibling routes outside the moved prefix untouched.
+    const siblingFinding: Doc = {
+      id: '/(app)/(tabs)/(3_profile)/security-agent-extra/org/findings/f-1',
+      route: 'kiloapp://security-agent-extra/org/findings/f-1',
+    };
+    expect(canonicalMovedHref(siblingFinding.id)).toBe(siblingFinding.id);
+    expect(resolve('/(app)/security-agent-extra/org/findings/f-1', [siblingFinding])).toBe(
+      '/(app)/security-agent-extra/org/findings/f-1'
+    );
+    expect(candidateDocumentIds('/(app)/security-agent-extra/org/findings/f-1')).toEqual([
+      '/(app)/security-agent-extra/org/findings/f-1',
+    ]);
 
     const identifiers = [
       session.id,

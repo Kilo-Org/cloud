@@ -19,6 +19,7 @@ import {
   NOTIFICATION_PERMISSION_RESPONDED_EVENT,
   NOTIFICATION_TOKEN_UPDATED_EVENT,
 } from '@kilocode/app-shared/analytics';
+import { readTrpcErrorEnvelopeData } from '@kilocode/app-shared/control-plane';
 import {
   buildOpaqueScopeKey,
   GLANCEABLE_TERMINAL_MS,
@@ -71,6 +72,10 @@ import {
 import { publishTrayOnce } from '@/lib/glanceable/tray-refresh';
 import { readWaitingAsk } from '@/lib/glanceable/waiting-ask';
 import { chainSave } from '@/lib/hooks/save-chain';
+import {
+  refreshLiveActivityPreference,
+  whenLiveActivityPreferenceLoaded,
+} from '@/lib/hooks/use-live-activity-preference';
 import { isAccountBlockedTrpcError, isPermissionDeniedError } from '@/lib/trpc-error';
 import { getDndAccessGranted } from '@/glanceable-android/live-update';
 import { i18n } from '@/i18n';
@@ -565,8 +570,9 @@ async function handleBackgroundNotificationTask(
 
 /**
  * The setup every headless glanceable run needs before it touches a sink:
- * the stored language, the glanceable sinks — a fresh headless process has none
- * registered — the Android channels, and the notification permission read.
+ * the stored language, the persisted Live Activity switch, the glanceable sinks
+ * — a fresh headless process has none registered — the Android channels, and
+ * the notification permission read.
  */
 async function prepareHeadlessGlanceableRun(): Promise<void> {
   // A killed process starts on the bundled English catalog, and nothing else on
@@ -574,6 +580,15 @@ async function prepareHeadlessGlanceableRun(): Promise<void> {
   // written, or the names below revert the user's notification settings to
   // English until the app is next opened.
   await applyStoredLanguage();
+  // A fresh headless process starts with the sink switch default-on and never
+  // runs the settings hook, so hydrate the persisted Live Activity preference
+  // before registering sinks. The sink mirror derives from confirmed store
+  // state, so an unconfirmed read stays fail-closed.
+  try {
+    await whenLiveActivityPreferenceLoaded();
+  } catch {
+    // The sink mirror already holds the fail-closed unconfirmed value.
+  }
   ensureGlanceableSinksLoaded();
   // A headless start never evaluates the root layout, so the Android channels
   // the server routes pushes to (`agent-progress` among them) do not exist yet.
@@ -641,37 +656,6 @@ function findMobileUtsError(error: unknown): MobileUtsError | null {
   return null;
 }
 
-const trpcRefusalEnvelopeSchema = z.looseObject({
-  data: z.unknown().optional(),
-  shape: z.looseObject({ data: z.unknown().optional() }).optional(),
-});
-
-const trpcRefusalDataSchema = z.looseObject({
-  code: z.string().optional(),
-  httpStatus: z.number().optional(),
-});
-
-type TrpcRefusalFacts = {
-  code: string | undefined;
-  httpStatus: number | undefined;
-};
-
-/** The tRPC envelope's code and HTTP status, without reading unrelated top-level fields. */
-function readTrpcRefusalFacts(error: unknown): TrpcRefusalFacts {
-  const envelope = trpcRefusalEnvelopeSchema.safeParse(error);
-  if (!envelope.success) {
-    return { code: undefined, httpStatus: undefined };
-  }
-  const direct = trpcRefusalDataSchema.safeParse(envelope.data.data);
-  const shaped = trpcRefusalDataSchema.safeParse(envelope.data.shape?.data);
-  const directData = direct.success ? direct.data : undefined;
-  const shapedData = shaped.success ? shaped.data : undefined;
-  return {
-    code: directData?.code ?? shapedData?.code,
-    httpStatus: directData?.httpStatus ?? shapedData?.httpStatus,
-  };
-}
-
 type GlanceableRefreshRefusal = 'signed_out' | 'privacy' | 'lost_org';
 
 /**
@@ -710,19 +694,19 @@ async function classifyGlanceableRefreshRefusal(
   if (isPermissionDeniedError(error)) {
     return organizationId !== null ? 'lost_org' : 'privacy';
   }
-  const facts = readTrpcRefusalFacts(error);
-  if (facts.code === 'NOT_FOUND') {
+  const facts = readTrpcErrorEnvelopeData(error);
+  if (facts?.code === 'NOT_FOUND') {
     // A selected organization that was removed answers NOT_FOUND. That ends
     // the organization scope instead of leaving its snapshot in place.
     return organizationId !== null ? 'lost_org' : null;
   }
-  if (facts.code !== undefined) {
+  if (facts?.code !== undefined) {
     return null;
   }
-  if (facts.httpStatus === 401) {
+  if (facts?.httpStatus === 401) {
     return 'signed_out';
   }
-  if (facts.httpStatus === 403) {
+  if (facts?.httpStatus === 403) {
     return organizationId !== null ? 'lost_org' : 'privacy';
   }
   return null;
@@ -1389,9 +1373,13 @@ export function setupNotificationPermissionGate(): void {
     }
   };
   void refresh();
+  // A read that found the switch unconfirmed may confirm on the next
+  // foreground (for example once the widget-store marker lands).
+  void refreshLiveActivityPreference();
   AppState.addEventListener('change', state => {
     if (state === 'active') {
       void refresh();
+      void refreshLiveActivityPreference();
     }
   });
 }

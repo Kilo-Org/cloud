@@ -14,6 +14,7 @@ import {
 } from './tool-list-model';
 import { toolInputFields } from './tool-input-fields';
 import { toolPartInput } from './tool-part-input';
+import { resolveToolPresentationKind } from './tool-presentation';
 
 export type ShouldCenterPartDetailOptions = {
   imageFailed?: boolean;
@@ -50,54 +51,46 @@ export function shouldCenterPartDetail(
   const output = state.status === 'completed' ? state.output : '';
   const hasState = hasAttachments || (state.status === 'error' && Boolean(state.error));
 
-  switch (tool) {
-    case 'read': {
-      const display =
-        providedReadDisplay !== undefined
-          ? (providedReadDisplay ?? undefined)
-          : resolveReadFileDisplay(part);
-      const filePath = fields.filePath ?? '';
-      if (display && (!hasImages || isMarkdownPath(filePath))) {
-        return display.text === '';
-      }
-      return hasState && (hasImages || !output);
+  const presentationKind = resolveToolPresentationKind(tool);
+  if (presentationKind === 'read') {
+    const display =
+      providedReadDisplay !== undefined
+        ? (providedReadDisplay ?? undefined)
+        : resolveReadFileDisplay(part);
+    const filePath = fields.filePath ?? '';
+    if (display && (!hasImages || isMarkdownPath(filePath))) {
+      return display.text === '';
     }
-    case 'write': {
-      const content = fields.content ?? '';
-      return content === '' && (state.status === 'completed' || state.status === 'error');
-    }
-    case 'todoread':
-    case 'todowrite': {
-      const model = providedTodoModel !== undefined ? providedTodoModel : buildTodoListModel(part);
-      return model ? model.tasks.length === 0 : hasState && !output;
-    }
-    case 'glob':
-    case 'grep':
-    case 'list': {
-      const model = resultModel ?? (output ? buildResultRowsModel(output, tool) : undefined);
-      return model
-        ? model.rows.length === 0 && (Boolean(model.caption) || model.truncated || hasAttachments)
-        : hasState;
-    }
-    case 'edit': {
-      return hasState && !fields.oldString && !fields.newString;
-    }
-    case 'bash': {
-      return hasState && !fields.command && !output;
-    }
-    case 'task':
-    case 'websearch':
-    case 'codesearch':
-    case 'webfetch': {
-      return hasState && !output;
-    }
-    case 'suggest': {
-      return false;
-    }
-    default: {
-      return hasState && Object.keys(input).length === 0 && !output;
-    }
+    return hasState && (hasImages || !output);
   }
+  if (presentationKind === 'write') {
+    const content = fields.content ?? '';
+    return content === '' && (state.status === 'completed' || state.status === 'error');
+  }
+  if (presentationKind === 'todo') {
+    const model = providedTodoModel !== undefined ? providedTodoModel : buildTodoListModel(part);
+    return model ? model.tasks.length === 0 : hasState && !output;
+  }
+  if (presentationKind === 'glob' || presentationKind === 'grep' || presentationKind === 'list') {
+    const model =
+      resultModel ?? (output ? buildResultRowsModel(output, presentationKind) : undefined);
+    return model
+      ? model.rows.length === 0 && (Boolean(model.caption) || model.truncated || hasAttachments)
+      : hasState;
+  }
+  if (presentationKind === 'edit') {
+    return hasState && !fields.oldString && !fields.newString;
+  }
+  if (presentationKind === 'bash') {
+    return hasState && !fields.command && !output;
+  }
+  if (presentationKind === 'task' || presentationKind === 'websearch') {
+    return hasState && !output;
+  }
+  if (presentationKind === 'suggest') {
+    return false;
+  }
+  return hasState && Object.keys(input).length === 0 && !output;
 }
 
 /**

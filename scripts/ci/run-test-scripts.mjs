@@ -71,7 +71,11 @@ export function createExecutableTempDir({
       dir = candidate;
       break;
     }
-    rmSync(candidate, { recursive: true, force: true });
+    try {
+      removeDir(candidate, { recursive: true, force: true });
+    } catch {
+      // An unusable candidate must not block the next candidate.
+    }
   }
   if (dir === undefined) {
     throw new Error('no executable temp directory is available');
@@ -224,79 +228,79 @@ export async function runTestScripts({
   }
 
   const executableTemp = createExecutableTempDir({ env });
-  const childEnv = executableTemp.env;
-  const concurrency = scriptConcurrency(selected.length);
-  let nextIndex = 0;
-  const failures = [];
-  const recordsEnabled = executionRecordsEnabled(env);
-  let recordEmitter = null;
-  const recordShard = shard ? `${shard.shard}/${shard.total}` : null;
-  const recordContext = {
-    repoRoot: env.GITHUB_WORKSPACE ?? process.cwd(),
-    project: 'scripts',
-    variant: 'named-command',
-    shard: recordShard,
-    tree: null,
-    profile: {
-      runtime: 'node-script',
-      configuration: 'named-command',
-      toolchain: 'node',
-      cache: 'unknown',
-      fixture: 'none',
-    },
-  };
-  if (recordsEnabled) {
-    recordContext.tree = executionTreeFor(recordContext.repoRoot);
-  }
-  async function emitScriptRecord({ name, code, signal, elapsedMs, ok, output }) {
-    if (!recordsEnabled) return;
-    try {
-      if (recordEmitter === null) {
-        recordEmitter = createExecutionRecordEmitter({
-          stream: process.stdout,
-          maxWriteMs: recordWriteTimeoutMs,
-        });
-      }
-      await recordEmitter.emit([
-        buildScriptCommandRecord({
-          name,
-          exitCode: code,
-          signal,
-          elapsedMs,
-          output: ok ? '' : output,
-          context: recordContext,
-          env,
-        }),
-      ]);
-    } catch {
-      // Record emission is best effort; a missing batch trailer is the loss signal.
-    }
-  }
-
-  function runOne([name, [cmd, ...args]]) {
-    return new Promise(resolve => {
-      const started = Date.now();
-      const child = spawn(cmd, args, { env: childEnv, stdio: ['ignore', 'pipe', 'pipe'] });
-      const chunks = [];
-      child.stdout.on('data', chunk => chunks.push(chunk));
-      child.stderr.on('data', chunk => chunks.push(chunk));
-      child.on('close', async (code, signal) => {
-        const elapsedMs = Date.now() - started;
-        const ok = code === 0 && signal === null;
-        const status = ok ? 'PASS' : `FAIL (${signal ?? code})`;
-        stdout.write(`[test:scripts] ${status} ${name} (${(elapsedMs / 1000).toFixed(1)}s)\n`);
-        const output = decodeScriptOutput(chunks, ok);
-        await new Promise(resolve => setImmediate(resolve));
-        await emitScriptRecord({ name, code, signal, elapsedMs, ok, output });
-        if (!ok) {
-          failures.push({ name, output });
-        }
-        resolve();
-      });
-    });
-  }
-
   try {
+    const childEnv = executableTemp.env;
+    const concurrency = scriptConcurrency(selected.length);
+    let nextIndex = 0;
+    const failures = [];
+    const recordsEnabled = executionRecordsEnabled(env);
+    let recordEmitter = null;
+    const recordShard = shard ? `${shard.shard}/${shard.total}` : null;
+    const recordContext = {
+      repoRoot: env.GITHUB_WORKSPACE ?? process.cwd(),
+      project: 'scripts',
+      variant: 'named-command',
+      shard: recordShard,
+      tree: null,
+      profile: {
+        runtime: 'node-script',
+        configuration: 'named-command',
+        toolchain: 'node',
+        cache: 'unknown',
+        fixture: 'none',
+      },
+    };
+    if (recordsEnabled) {
+      recordContext.tree = executionTreeFor(recordContext.repoRoot);
+    }
+    async function emitScriptRecord({ name, code, signal, elapsedMs, ok, output }) {
+      if (!recordsEnabled) return;
+      try {
+        if (recordEmitter === null) {
+          recordEmitter = createExecutionRecordEmitter({
+            stream: process.stdout,
+            maxWriteMs: recordWriteTimeoutMs,
+          });
+        }
+        await recordEmitter.emit([
+          buildScriptCommandRecord({
+            name,
+            exitCode: code,
+            signal,
+            elapsedMs,
+            output: ok ? '' : output,
+            context: recordContext,
+            env,
+          }),
+        ]);
+      } catch {
+        // Record emission is best effort; a missing batch trailer is the loss signal.
+      }
+    }
+
+    function runOne([name, [cmd, ...args]]) {
+      return new Promise(resolve => {
+        const started = Date.now();
+        const child = spawn(cmd, args, { env: childEnv, stdio: ['ignore', 'pipe', 'pipe'] });
+        const chunks = [];
+        child.stdout.on('data', chunk => chunks.push(chunk));
+        child.stderr.on('data', chunk => chunks.push(chunk));
+        child.on('close', async (code, signal) => {
+          const elapsedMs = Date.now() - started;
+          const ok = code === 0 && signal === null;
+          const status = ok ? 'PASS' : `FAIL (${signal ?? code})`;
+          stdout.write(`[test:scripts] ${status} ${name} (${(elapsedMs / 1000).toFixed(1)}s)\n`);
+          const output = decodeScriptOutput(chunks, ok);
+          await new Promise(resolve => setImmediate(resolve));
+          await emitScriptRecord({ name, code, signal, elapsedMs, ok, output });
+          if (!ok) {
+            failures.push({ name, output });
+          }
+          resolve();
+        });
+      });
+    }
+
     await Promise.all(
       Array.from({ length: concurrency }, async () => {
         while (nextIndex < selected.length) {
@@ -305,17 +309,17 @@ export async function runTestScripts({
         }
       })
     );
+
+    if (failures.length > 0) {
+      for (const failure of failures) {
+        stderr.write(`\n--- FAILED: ${failure.name} ---\n${failure.output}\n`);
+      }
+      return 1;
+    }
+    return 0;
   } finally {
     executableTemp.cleanup();
   }
-
-  if (failures.length > 0) {
-    for (const failure of failures) {
-      stderr.write(`\n--- FAILED: ${failure.name} ---\n${failure.output}\n`);
-    }
-    return 1;
-  }
-  return 0;
 }
 
 function isMainModule() {

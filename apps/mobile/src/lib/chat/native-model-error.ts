@@ -1,14 +1,13 @@
 import { ModelError } from '@kilocode/harness-sdk';
 
 import { LocalModelError, type LocalModelProblem, localModelProblemKey } from './local-model-error';
-import { NATIVE_MODEL_REASONS, NATIVE_MODEL_STATUSES } from './native-model-contract';
+import {
+  NATIVE_MODEL_REASONS,
+  NATIVE_MODEL_STATUSES,
+  type NativeAvailability,
+} from './native-model-contract';
 
 type NativeModelProvider = 'apple' | 'android';
-
-type NativeAvailabilityLike = {
-  readonly status: 'available' | 'unavailable' | 'downloadable' | 'downloading';
-  readonly reason?: string;
-};
 
 type NativeReasonEntry = {
   readonly problem: LocalModelProblem;
@@ -78,9 +77,7 @@ type NativeAvailabilityResolution =
  * reason rides along; an unavailable answer with no reason has no more
  * specific explanation than its problem class.
  */
-function resolveNativeAvailability(
-  availability: NativeAvailabilityLike
-): NativeAvailabilityResolution {
+function resolveNativeAvailability(availability: NativeAvailability): NativeAvailabilityResolution {
   if (availability.status === NATIVE_MODEL_STATUSES.available) {
     return { kind: 'available' };
   }
@@ -115,7 +112,7 @@ function failureProblem(resolution: NativeAvailabilityResolution): LocalModelPro
 }
 
 /** The send-time refusal for a restricted availability answer. */
-export function nativeAvailabilityFailure(availability: NativeAvailabilityLike): ModelError {
+export function nativeAvailabilityFailure(availability: NativeAvailability): ModelError {
   const problem = failureProblem(resolveNativeAvailability(availability));
   return new ModelError({
     reason: 'unsupported',
@@ -129,7 +126,7 @@ export function nativeAvailabilityFailure(availability: NativeAvailabilityLike):
  * the row's unknown copy.
  */
 export function nativeAvailabilityKey(
-  availability: NativeAvailabilityLike,
+  availability: NativeAvailability,
   provider: NativeModelProvider
 ): string | undefined {
   const resolution = resolveNativeAvailability(availability);

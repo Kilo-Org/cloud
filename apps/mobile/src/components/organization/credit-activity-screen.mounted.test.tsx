@@ -7,6 +7,7 @@
 // Retry). The query layer is mocked so each state is driven directly through
 // the screen JSX.
 
+import { canManageOrganizationBilling } from '@kilocode/app-shared/organizations';
 import { InfiniteQueryObserver, QueryClientProvider } from '@tanstack/react-query';
 import { createElement, Fragment, type ReactElement } from 'react';
 import { act } from '@/test/renderer';
@@ -65,7 +66,7 @@ const navigation = vi.hoisted(() => ({
 const roleState = vi.hoisted(() => ({ role: 'owner' as string }));
 
 vi.mock('@/lib/hooks/use-organization-queries', () => ({
-  isMoneyRole: (role: string) => role === 'owner' || role === 'admin' || role === 'billing_manager',
+  isMoneyRole: canManageOrganizationBilling,
   useOrgBoundary: (override?: string) => {
     const id = override ?? account.organizationId;
     const orgs = ['org-1', 'org-b', 'org-c'].map(organizationId => ({

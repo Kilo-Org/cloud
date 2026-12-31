@@ -1,5 +1,6 @@
 import { generateKeyPairSync } from 'node:crypto';
 import { encryptKeyedEnvelope } from '@kilocode/encryption';
+import { SecretUnavailableError } from '@kilocode/secrets-client';
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 import {
   clearGitHubKmsDekCache,
@@ -25,6 +26,19 @@ const EGRESS_ORIGIN = 'https://egress.example.com';
  * organization is enrolled in the shared GitHub egress.
  */
 class TestLifecycle extends GitHubAppCredentialLifecycle {
+  wipes = 0;
+
+  protected override async prepareCredentialWriter(authorization: AuthorizationRow) {
+    const writer = await super.prepareCredentialWriter(authorization);
+    return {
+      ...writer,
+      wipe: () => {
+        this.wipes += 1;
+        writer.wipe();
+      },
+    };
+  }
+
   refresh(clientId: string, clientSecret: string, refreshToken: string) {
     return this.requestAuthorizationRefresh({
       authorization: {} as AuthorizationRow,
@@ -36,6 +50,10 @@ class TestLifecycle extends GitHubAppCredentialLifecycle {
 
   revoke(accessToken: string) {
     return this.revokeAuthorizationOnGitHub(accessToken);
+  }
+
+  refreshWithDb(db: unknown, candidate: AuthorizationRow) {
+    return this.refreshAuthorizationWithLock(db as never, candidate);
   }
 
   decrypt(authorization: AuthorizationRow, kind: 'access' | 'refresh' | 'signing_key') {
@@ -327,6 +345,92 @@ describe('GitHub App credential KMS writer', () => {
 });
 
 describe('GitHub App credential lifecycle', () => {
+  it('reads provider client values before opening the refresh transaction', async () => {
+    const kms = fakeKmsBinding();
+    const row = {
+      ...authorizationRow({
+        refresh: await kms.seal('synthetic-refresh', credentialAad('refresh')),
+      }),
+      credential_source: 'github_app',
+      credential_version: 1,
+      revoked_at: null,
+      access_token_expires_at: new Date(Date.now() - 60_000).toISOString(),
+    } as AuthorizationRow;
+    let depth = 0;
+    const stsReadDepths: number[] = [];
+    const baseSts = testSts({});
+    const sts = {
+      ...baseSts,
+      getBundle: async (...args: Parameters<typeof baseSts.getBundle>) => {
+        stsReadDepths.push(depth);
+        return baseSts.getBundle(...args);
+      },
+    };
+    const tx = {
+      select: () => {
+        const query: Record<string, unknown> = {};
+        query.from = () => query;
+        query.where = () => query;
+        query.limit = async () => [row];
+        return query;
+      },
+    };
+    const db = {
+      transaction: async (operation: (transaction: typeof tx) => Promise<unknown>) => {
+        depth += 1;
+        try {
+          return await operation(tx);
+        } finally {
+          depth -= 1;
+        }
+      },
+    };
+
+    const instance = kmsLifecycle({ KMS_GCP: kms.binding, STS: sts });
+    await expect(instance.refreshWithDb(db, row)).rejects.toBeInstanceOf(SecretUnavailableError);
+    expect(stsReadDepths).toEqual([0]);
+    expect(depth).toBe(0);
+    expect(instance.wipes).toBe(1);
+  });
+
+  it('returns transient_failure without claiming a lease when GitHub App configuration is missing', async () => {
+    const kms = fakeKmsBinding();
+    const row = {
+      ...authorizationRow({
+        refresh: await kms.seal('synthetic-refresh', credentialAad('refresh')),
+      }),
+      credential_source: 'github_app',
+      credential_version: 1,
+      revoked_at: null,
+      access_token_expires_at: new Date(Date.now() - 60_000).toISOString(),
+    } as AuthorizationRow;
+    let leaseClaims = 0;
+    const tx = {
+      select: () => {
+        const query: Record<string, unknown> = {};
+        query.from = () => query;
+        query.where = () => query;
+        query.limit = async () => [row];
+        return query;
+      },
+      insert: () => {
+        leaseClaims += 1;
+        throw new Error('unexpected lease claim');
+      },
+    };
+    const db = {
+      transaction: async (operation: (transaction: typeof tx) => Promise<unknown>) => operation(tx),
+    };
+    const instance = kmsLifecycle({
+      KMS_GCP: kms.binding,
+      STS: testSts({ GITHUB_APP_CLIENT_SECRET: 'fixture-value' }),
+    });
+
+    await expect(instance.refreshWithDb(db, row)).resolves.toBe('transient_failure');
+    expect(leaseClaims).toBe(0);
+    expect(instance.wipes).toBe(1);
+  });
+
   it('refreshes a user OAuth grant at github.com, never through the egress', async () => {
     fetchMock.mockResolvedValue(
       Response.json({

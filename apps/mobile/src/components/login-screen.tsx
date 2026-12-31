@@ -1,6 +1,6 @@
 /* eslint-disable max-lines -- the login screen keeps its native sign-in form, browser fallback, and language picker together. */
 import { type Href } from 'expo-router';
-import { Globe } from '@/components/ui/icons';
+import { ChevronDown, Globe } from '@/components/ui/icons';
 import { useCallback, useEffect, useRef, useState } from 'react';
 import { useTranslation } from 'react-i18next';
 import { Pressable, useWindowDimensions, View } from 'react-native';
@@ -13,7 +13,7 @@ import {
   browserSignInHint,
   resolveBottomChromePadding,
   resolveFieldActionReserve,
-  resolveShortLocaleCode,
+  resolveLanguagePillLabel,
 } from '@/components/login-screen-state';
 import { Image } from '@/components/ui/image';
 import { Text } from '@/components/ui/text';
@@ -29,12 +29,7 @@ import { readPendingLinkOffer, setPendingLinkOffer } from '@/lib/auth/pending-li
 import { useLiveFontScale } from '@/lib/font-scale/system-font-scale-context';
 import { useSinglePushRoute } from '@/lib/hooks/use-single-push-route';
 import { useThemeColors } from '@/lib/hooks/use-theme-colors';
-import {
-  persistLoginDrafts,
-  restoreLoginDrafts,
-  retireLoginAttempt,
-  type SsoRecoveryDraft,
-} from '@/lib/login-draft';
+import { persistLoginDrafts, restoreLoginDrafts, retireLoginAttempt } from '@/lib/login-draft';
 import { setLanguagePickerBridge } from '@/lib/picker-bridge';
 import { useScreenInsets, useSideInsetStyle } from '@/lib/screen-insets';
 
@@ -56,10 +51,7 @@ export function LoginScreen() {
   const [belowFieldHeight, setBelowFieldHeight] = useState(0);
   const fieldActionReserve = resolveFieldActionReserve({ fontScale, belowFieldHeight });
   const [authFormBusy, setAuthFormBusy] = useState(false);
-  const [draft, setDraft] = useState<{
-    email: string;
-    ssoRecovery: SsoRecoveryDraft | null;
-  } | null>(null);
+  const [restoredDraft, setRestoredDraft] = useState(false);
   const [pendingLink, setPendingLink] = useState<PendingLinkOffer | null>(readPendingLinkOffer);
   const [phase, setPhase] = useState<SignInPhase>({ kind: 'idle' });
   const signedInRef = useRef(false);
@@ -135,12 +127,12 @@ export function LoginScreen() {
         const restored = await restoreLoginDrafts();
         // oxlint-disable-next-line typescript/no-unnecessary-condition -- the cleanup sets this flag after the read resolves
         if (!cancelled) {
-          setDraft(restored);
+          setRestoredDraft(restored.email !== '' || restored.ssoRecovery !== null);
         }
       } catch {
         // oxlint-disable-next-line typescript/no-unnecessary-condition -- the cleanup sets this flag after the read settles
         if (!cancelled) {
-          setDraft({ email: '', ssoRecovery: null });
+          setRestoredDraft(false);
         }
       }
     })();
@@ -165,11 +157,10 @@ export function LoginScreen() {
 
   const bottomPadding = resolveBottomChromePadding({ bottomInset: insets.bottom });
   const globeDisabled = isLoading || authFormBusy;
-  const localeCode = resolveShortLocaleCode(i18n.resolvedLanguage ?? i18n.language);
+  const localeLabel = resolveLanguagePillLabel(i18n.resolvedLanguage ?? i18n.language);
   const headerRowStyle = {
     paddingTop: insets.top + (compactViewport ? 4 : 8),
   } as const;
-  const restoredDraft = draft !== null && (draft.email !== '' || draft.ssoRecovery !== null);
 
   return (
     <View
@@ -187,17 +178,18 @@ export function LoginScreen() {
             disabled={globeDisabled}
             accessibilityRole="button"
             accessibilityLabel={t('common.language')}
-            accessibilityValue={{ text: localeCode }}
+            accessibilityValue={{ text: localeLabel }}
             accessibilityState={{ disabled: globeDisabled }}
             className={cn(
               TOUCH_TARGET_CLASS,
-              'flex-row items-center justify-center gap-1.5 rounded-full border border-border bg-secondary px-3 active:opacity-70 disabled:opacity-50'
+              'min-w-0 shrink flex-row items-center justify-center gap-1.5 rounded-full border border-border bg-secondary px-3 active:opacity-70 disabled:opacity-50'
             )}
           >
             <Globe size={16} color={colors.foreground} />
-            <Text variant="mono" className="text-foreground" numberOfLines={1}>
-              {localeCode}
+            <Text variant="mono" className="shrink text-foreground" numberOfLines={1}>
+              {localeLabel}
             </Text>
+            <ChevronDown size={14} color={colors.mutedForeground} />
           </Pressable>
         </View>
       </View>
@@ -249,8 +241,6 @@ export function LoginScreen() {
               </>
             }
             start={start}
-            initialEmail={draft?.email ?? ''}
-            initialSsoRecovery={draft?.ssoRecovery ?? null}
             onBusyChange={setAuthFormBusy}
             onBelowFieldHeightChange={setBelowFieldHeight}
             onSignInStart={() => {

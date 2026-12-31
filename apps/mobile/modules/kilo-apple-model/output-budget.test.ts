@@ -162,6 +162,13 @@ it('uses the counted transcript budget for generation and reported truncation', 
   expect(toolSchemaSource).toContain(
     `static let maxChoices = ${NATIVE_TOOL_SCHEMA_LIMITS.maxChoices}`
   );
+  expect(toolSchemaSource).toContain('func buildBounded');
+  expect(toolSchemaSource).toContain(
+    'guard let items else { throw AppleModelToolSchemaError.unsupportedSchema }'
+  );
+  expect(toolSchemaSource).toContain(
+    'guard visitedNodes <= AppleModelToolSchemaLimits.maxNodes else'
+  );
 });
 
 // The skip decision and the compiler the body receives come from the one probe

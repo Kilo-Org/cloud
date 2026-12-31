@@ -59,11 +59,42 @@ function parseProcessTable(output: string): ProcessRow[] {
   return rows;
 }
 
+/** Parse one `/proc/<pid>/stat` line. Malformed lines are skipped. */
+function parseProcStat(pid: number, stat: string): ProcessRow | undefined {
+  const commandStart = stat.indexOf('(');
+  const commandEnd = stat.lastIndexOf(')');
+  if (commandStart === -1 || commandEnd <= commandStart) return undefined;
+  // Fields after the command: state, ppid, ... Start at state so index 1 is ppid.
+  // Split on any whitespace and validate digits so consecutive spaces cannot
+  // produce an empty field that `Number` would coerce to 0.
+  const fields = stat
+    .slice(commandEnd + 2)
+    .trim()
+    .split(/\s+/);
+  const ppidField = fields[1];
+  if (ppidField === undefined || !/^\d+$/.test(ppidField)) return undefined;
+  return {
+    pid,
+    ppid: Number(ppidField),
+    command: stat.slice(commandStart + 1, commandEnd),
+  };
+}
+
+type ProcFileSystemSources = {
+  procRoot?: string;
+  readDir?: (root: string) => string[];
+  readFile?: (file: string) => string;
+};
+
 /** Linux fallback for minimal containers that lack procps. */
-function snapshotProcFileSystem(): ProcessRow[] {
+function snapshotProcFileSystem({
+  procRoot = '/proc',
+  readDir = root => readdirSync(root),
+  readFile = file => readFileSync(file, 'utf8'),
+}: ProcFileSystemSources = {}): ProcessRow[] {
   let entries: string[];
   try {
-    entries = readdirSync('/proc');
+    entries = readDir(procRoot);
   } catch {
     return [];
   }
@@ -71,18 +102,8 @@ function snapshotProcFileSystem(): ProcessRow[] {
   for (const entry of entries) {
     if (!/^\d+$/.test(entry)) continue;
     try {
-      const stat = readFileSync(`/proc/${entry}/stat`, 'utf8');
-      const commandStart = stat.indexOf('(');
-      const commandEnd = stat.lastIndexOf(')');
-      if (commandStart === -1 || commandEnd <= commandStart) continue;
-      // Fields after the command: state, ppid, ...
-      const ppid = Number(stat.slice(commandEnd + 2).split(' ')[1]);
-      if (!Number.isInteger(ppid)) continue;
-      rows.push({
-        pid: Number(entry),
-        ppid,
-        command: stat.slice(commandStart + 1, commandEnd),
-      });
+      const row = parseProcStat(Number(entry), readFile(`${procRoot}/${entry}/stat`));
+      if (row !== undefined) rows.push(row);
     } catch {
       // The process may exit between readdir and stat; skip it.
     }
@@ -90,26 +111,37 @@ function snapshotProcFileSystem(): ProcessRow[] {
   return rows;
 }
 
+type ProcessTableSources = ProcFileSystemSources & {
+  platform?: NodeJS.Platform;
+  ps?: () => string;
+};
+
 /**
  * One snapshot of the whole table, not one `ps` per pid: restart polls this
  * every 500ms against a tree that is actively dying, and per-pid calls would
  * read a half-consistent tree.
  */
-function snapshotProcessTable(): ProcessRow[] {
+function snapshotProcessTable(sources: ProcessTableSources = {}): ProcessRow[] {
+  const platform = sources.platform ?? process.platform;
   try {
-    const rows = parseProcessTable(
-      execFileSync('ps', ['-Ao', 'pid=,ppid=,comm='], {
-        encoding: 'utf-8',
-        maxBuffer: 8 * 1024 * 1024,
-        timeout: 2000, // restart polls this every 500ms; never let it wedge
-      })
-    );
+    const output = sources.ps
+      ? sources.ps()
+      : execFileSync('ps', ['-Ao', 'pid=,ppid=,comm='], {
+          encoding: 'utf-8',
+          maxBuffer: 8 * 1024 * 1024,
+          timeout: 2000, // restart polls this every 500ms; never let it wedge
+        });
+    const rows = parseProcessTable(output);
     if (rows.length > 0) return rows;
   } catch {
     // Minimal containers can lack procps while still exposing /proc.
   }
-  if (process.platform !== 'linux') return [];
-  return snapshotProcFileSystem();
+  if (platform !== 'linux') return [];
+  return snapshotProcFileSystem({
+    procRoot: sources.procRoot,
+    readDir: sources.readDir,
+    readFile: sources.readFile,
+  });
 }
 
 function childrenByParent(rows: ProcessRow[]): Map<number, ProcessRow[]> {
@@ -150,11 +182,81 @@ function hasRunningService(rootPid: number): boolean {
   return hasNonShellDescendant(snapshotProcessTable(), rootPid);
 }
 
+function isValidPid(pid: number): boolean {
+  return Number.isInteger(pid) && pid > 0;
+}
+
+/** `ps -o lstart=` identity, the only portable start-time source off Linux. */
+function psProcessIdentity(pid: number): string | undefined {
+  if (!isValidPid(pid)) return undefined;
+  try {
+    const identity = execFileSync('ps', ['-o', 'lstart=', '-p', String(pid)], {
+      encoding: 'utf8',
+      timeout: 2000,
+    })
+      .replace(/\s+/g, ' ')
+      .trim();
+    return identity || undefined;
+  } catch {
+    // ps is unavailable; no other portable start-time source remains.
+    return undefined;
+  }
+}
+
+/** Canonical Linux identity from `/proc/<pid>/stat` field 22 (starttime). */
+function procProcessIdentity(pid: number): string | undefined {
+  if (!isValidPid(pid)) return undefined;
+  try {
+    const stat = readFileSync(`/proc/${pid}/stat`, 'utf8');
+    const commandStart = stat.indexOf('(');
+    const commandEnd = stat.lastIndexOf(')');
+    if (commandStart === -1 || commandEnd <= commandStart) return undefined;
+    // Fields after the command name start with state, then ppid; starttime is
+    // field 22 overall, which is index 19 after the command name.
+    const fields = stat
+      .slice(commandEnd + 2)
+      .trim()
+      .split(/\s+/);
+    const startTime = fields[19];
+    return startTime !== undefined && /^\d+$/.test(startTime) ? `proc:${startTime}` : undefined;
+  } catch {
+    return undefined;
+  }
+}
+
+/** Canonical process-start identity: `/proc` starttime on Linux, `ps lstart` elsewhere. */
+function processIdentity(pid: number): string | undefined {
+  if (!isValidPid(pid)) return undefined;
+  return process.platform === 'linux' ? procProcessIdentity(pid) : psProcessIdentity(pid);
+}
+
+/**
+ * Whether `identity` names `pid` now. Lock files written before the canonical
+ * `/proc` format carry a Linux `ps lstart` identity; accept those too so an
+ * in-flight lock is not mistaken for a stale one during an upgrade.
+ */
+function processIdentityMatches(
+  pid: number,
+  identity: string,
+  probe?: (pid: number) => string | undefined
+): boolean {
+  const current = (probe ?? processIdentity)(pid);
+  if (current !== undefined && current === identity) return true;
+  if (probe !== undefined || process.platform !== 'linux' || identity.startsWith('proc:')) {
+    return false;
+  }
+  return psProcessIdentity(pid) === identity;
+}
+
 export {
   hasNonShellDescendant,
   hasRunningService,
   isShellCommand,
+  parseProcStat,
+  processIdentity,
+  processIdentityMatches,
   parseProcessTable,
+  snapshotProcFileSystem,
   snapshotProcessTable,
 };
 export type { ProcessRow };

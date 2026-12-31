@@ -152,6 +152,7 @@ export async function startAgent(input: StartAgentInput): Promise<AppActionResul
         message: failedToCreate,
       };
     }
+    const selectedModel = selection.selection;
     if (userIdResult.status === 'rejected') {
       throw userIdResult.reason;
     }
@@ -159,15 +160,14 @@ export async function startAgent(input: StartAgentInput): Promise<AppActionResul
     if (userId === null) {
       return retryableStartFailure();
     }
-    const selected = selection.selection;
-    const { release: releaseOutbox, ...outbox } = runtime.createOutbox(userId);
-    const outcome = await (async () => {
+    const outcome = await (async (): Promise<PrepareAgentSessionOutcome> => {
+      const outbox = runtime.createOutbox(userId);
       try {
         return await prepareAgentSession(
           sessionIntent(input, sessionId, {
             repository: repository.repository,
-            model: selected.model,
-            variant: selected.variant,
+            model: selectedModel.model,
+            variant: selectedModel.variant,
           }),
           {
             getKey: (fingerprint: string) => runtime.getKey(fingerprint),
@@ -178,11 +178,14 @@ export async function startAgent(input: StartAgentInput): Promise<AppActionResul
             ...(input.canManageBilling === undefined
               ? {}
               : { canManageBilling: input.canManageBilling }),
-            ...outbox,
+            whenLoaded: outbox.whenLoaded,
+            getStoredOperationKey: outbox.getStoredOperationKey,
+            writeSafeRetry: outbox.writeSafeRetry,
+            removeOutboxRow: outbox.removeOutboxRow,
           }
         );
       } finally {
-        releaseOutbox();
+        outbox.dispose();
       }
     })();
     if (isStale()) {

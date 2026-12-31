@@ -1,7 +1,8 @@
-import { execFileSync } from 'node:child_process';
 import { createHash } from 'node:crypto';
 import fs from 'node:fs';
 import path from 'node:path';
+
+import { processIdentity, processIdentityMatches } from './process-tree';
 
 type NativeBuildOwner = {
   pid: number;
@@ -26,11 +27,11 @@ export async function withNativeBuildSemaphore<T>(args: NativeBuildSemaphoreArgs
   fs.mkdirSync(args.root, { recursive: true });
   const lockPath = path.join(args.root, 'native-build.lock');
   const pidAlive = args.pidAlive ?? defaultPidAlive;
-  const processIdentity = args.processIdentity ?? defaultProcessIdentity;
+  const identityProbe = args.processIdentity ?? defaultProcessIdentity;
   const deadline = Date.now() + (args.waitTimeoutMs ?? DEFAULT_WAIT_TIMEOUT_MS);
 
   while (true) {
-    const owner = acquire(lockPath, processIdentity);
+    const owner = acquire(lockPath, identityProbe);
     if (owner) {
       try {
         return await args.run();
@@ -48,7 +49,10 @@ export async function withNativeBuildSemaphore<T>(args: NativeBuildSemaphoreArgs
       await sleep(args.pollIntervalMs ?? DEFAULT_POLL_INTERVAL_MS);
       continue;
     }
-    if (!pidAlive(current.pid) || processIdentity(current.pid) !== current.identity) {
+    if (
+      !pidAlive(current.pid) ||
+      !processIdentityMatches(current.pid, current.identity, args.processIdentity)
+    ) {
       reclaim(lockPath, current);
       await sleep(args.pollIntervalMs ?? DEFAULT_POLL_INTERVAL_MS);
       continue;
@@ -216,31 +220,7 @@ function defaultPidAlive(pid: number): boolean {
 }
 
 export function defaultProcessIdentity(pid: number): string | undefined {
-  if (!Number.isInteger(pid) || pid <= 0) return undefined;
-  if (process.platform !== 'linux') {
-    try {
-      const value = execFileSync('ps', ['-o', 'lstart=', '-p', String(pid)], {
-        encoding: 'utf8',
-      });
-      const identity = value.replace(/\s+/g, ' ').trim();
-      if (identity) return identity;
-    } catch {
-      // ps is unavailable; no other portable start-time source remains.
-    }
-    return undefined;
-  }
-  try {
-    const stat = fs.readFileSync(`/proc/${pid}/stat`, 'utf8');
-    const fields = stat
-      .slice(stat.lastIndexOf(')') + 2)
-      .trim()
-      .split(/\s+/);
-    // Field 22 after the command name is the process start time.
-    const startTime = fields[19];
-    return startTime ? `proc:${startTime}` : undefined;
-  } catch {
-    return undefined;
-  }
+  return processIdentity(pid);
 }
 
 function hasCode(error: unknown, code: string): boolean {

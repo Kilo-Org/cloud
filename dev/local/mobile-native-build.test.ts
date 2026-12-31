@@ -16,7 +16,10 @@ function withNativeIdentityPlatformAndPath<T>(
   pathValue: string,
   run: () => T
 ): T {
-  const platformDescriptor = Object.getOwnPropertyDescriptor(process, 'platform')!;
+  const platformDescriptor = Object.getOwnPropertyDescriptor(process, 'platform');
+  if (platformDescriptor === undefined) {
+    throw new Error('process.platform descriptor is unavailable');
+  }
   const originalPath = process.env.PATH;
   Object.defineProperty(process, 'platform', { value: platform, configurable: true });
   process.env.PATH = pathValue;

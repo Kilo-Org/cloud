@@ -1,4 +1,3 @@
-import { glanceableStatusKind } from '@kilocode/app-shared/glanceable-agents-snapshot';
 import { useQuery } from '@tanstack/react-query';
 import { useEffect, useSyncExternalStore } from 'react';
 import { useTranslation } from 'react-i18next';
@@ -7,6 +6,8 @@ import { toast } from 'sonner-native';
 
 import { IconButton } from '@/components/ui/icon-button';
 import { Bell, BellOff } from '@/components/ui/icons';
+import { canFollowSession } from '@kilocode/notifications/schemas';
+
 import { liveActivitiesAllowedBySystem } from '@/glanceable-ios/system-switch';
 import {
   dismissFinishedSessionCard,
@@ -87,10 +88,11 @@ function SessionFollowControl({ sessionId }: Readonly<SessionFollowButtonProps>)
   if (
     row === undefined ||
     userId === undefined ||
-    glanceableStatusKind(row.status) === 'idle' ||
-    !liveActivityEnabled ||
-    !permissionGranted ||
-    !(Platform.OS === 'android' || liveActivitiesAllowedBySystem())
+    !canFollowSession(row, {
+      liveActivityEnabled,
+      notificationPermissionGranted: permissionGranted,
+      systemAllowed: Platform.OS === 'android' || liveActivitiesAllowedBySystem(),
+    })
   ) {
     return null;
   }

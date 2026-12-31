@@ -1352,6 +1352,10 @@ describe('Android terminal palette theme resets', () => {
     const body = applyThemeSource
       .slice(applyThemeSource.indexOf('{'))
       .replaceAll(/\bthis\.theme\s*=\s*theme\b/g, 'state.theme = theme')
+      .replaceAll(
+        /\bthemedEmulator\s*=\s*session\.emulator\b/g,
+        'state.themedEmulator = session.emulator'
+      )
       .replace(
         /session\.emulator\?\.let\s*\{\s*theme\.applyTo\(it\)\s*\}/,
         'if (session.emulator != null) theme.applyTo(session.emulator)'
@@ -1363,12 +1367,12 @@ describe('Android terminal palette theme resets', () => {
       'theme',
       `'use strict'; function applyTheme(theme) ${body}; applyTheme(theme);`
     ) as (
-      stateArg: { theme: unknown },
+      stateArg: { theme: unknown; themedEmulator: unknown },
       terminalArg: { setSelectionColor(color: number): void; invalidate(): void },
       sessionArg: { emulator: unknown },
       themeArg: { selection: number; applyTo(emulator: unknown): void }
     ) => void;
-    const state = { theme: null as unknown };
+    const state = { theme: null as unknown, themedEmulator: null as unknown };
     const calls: string[] = [];
     const terminal = {
       setSelectionColor(color: number) {
@@ -1391,6 +1395,7 @@ describe('Android terminal palette theme resets', () => {
     run(state, terminal, { emulator }, theme);
 
     expect(state.theme).toBe(theme);
+    expect(state.themedEmulator).toBe(emulator);
     expect(calls).toEqual([`selection:${selectionColor}`, 'invalidate']);
     expect(applied).toEqual([emulator]);
 
@@ -1399,5 +1404,57 @@ describe('Android terminal palette theme resets', () => {
     const applyIndex = initBlock.indexOf('applyTheme(theme)');
     expect(attachIndex).toBeGreaterThan(-1);
     expect(applyIndex).toBeGreaterThan(attachIndex);
+  });
+
+  it('preserves OSC palette overrides when a themed emulator is reused after resize', () => {
+    const onEmulatorReady = extractKotlinFunction(terminalViewSource, 'onEmulatorReady');
+    const open = onEmulatorReady.indexOf('{');
+    const close = findClosingBrace(onEmulatorReady, open);
+    const resizeIndex = onEmulatorReady.indexOf('if (emulator.mColumns', open);
+    if (resizeIndex === -1) throw new Error('Missing resize block in onEmulatorReady');
+    const body = onEmulatorReady
+      .slice(open, resizeIndex)
+      .replaceAll(/\bval\s+(\w+)\s*=/g, 'let $1 =')
+      .replace(
+        /let emulator = session\.emulator \?: return/,
+        'let emulator = session.emulator; if (emulator == null) return;'
+      )
+      .replaceAll(/\bthemedEmulator\b/g, 'state.themedEmulator')
+      .replaceAll(/\btheme\.applyTo\(/g, 'state.theme.applyTo(')
+      .replaceAll(/\bterminal\.invalidate\(\)/g, 'state.terminal.invalidate()');
+    const run = new Function(
+      'state',
+      'session',
+      `'use strict'; return function onEmulatorReady() ${body}${onEmulatorReady.slice(close)}`
+    ) as (stateArg: unknown, sessionArg: unknown) => () => void;
+    const current = Array.from({ length: 259 }, () => 0x111111);
+    const defaults = Array.from({ length: 259 }, () => 0x222222);
+    const emulator = {
+      mColors: { mCurrentColors: current, mDefaultColors: defaults },
+      setCursorStyle: () => undefined,
+    };
+    const events: string[] = [];
+    const state = {
+      themedEmulator: null as unknown,
+      theme: {
+        applyTo(target: { mColors: { mCurrentColors: number[] } }) {
+          events.push('apply');
+          target.mColors.mCurrentColors[5] = 0x123456;
+        },
+      },
+      terminal: {
+        invalidate: () => undefined,
+      },
+    };
+    const onReady = run(state, { emulator });
+
+    onReady();
+    expect(events).toEqual(['apply']);
+    expect(state.themedEmulator).toBe(emulator);
+    current[5] = 0xabcdef;
+
+    onReady();
+    expect(events).toEqual(['apply']);
+    expect(current[5]).toBe(0xabcdef);
   });
 });

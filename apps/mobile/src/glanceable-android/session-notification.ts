@@ -1,6 +1,8 @@
 import { requireOptionalNativeModule } from 'expo';
 import { z } from 'zod';
 
+import { type FollowScope } from '@/lib/glanceable/scope';
+
 /**
  * The session-notification half of the local `ActiveAgentsLiveUpdate` native
  * module: one followed session's ongoing notification
@@ -13,7 +15,7 @@ import { z } from 'zod';
  */
 
 /** The account and organization a card was followed under. */
-export type SessionCardScope = { userId: string; organizationId: string | null };
+export type SessionCardScope = FollowScope;
 
 /** One followed session's notification, as the native module draws it. */
 export type SessionNotificationCard = {

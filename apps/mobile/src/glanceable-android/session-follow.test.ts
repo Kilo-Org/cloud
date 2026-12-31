@@ -635,7 +635,7 @@ describe('restoreFollowedSessionCards', () => {
   });
 
   it('restores from the stored account and scope when the caller has none', async () => {
-    _setStoredContextReaderForTests(() => CTX);
+    _setStoredContextReaderForTests(() => ({ kind: 'account', ctx: CTX }));
     mocks.getStoredSessionCards.mockReturnValue([
       { sessionId: 'session-1', userId: 'user-1', organizationId: 'org-1', approvalKey: null },
     ]);
@@ -650,7 +650,7 @@ describe('restoreFollowedSessionCards', () => {
   });
 
   it('cancels a foreign-scope card before the channel pass, even when it fails', async () => {
-    _setStoredContextReaderForTests(() => CTX);
+    _setStoredContextReaderForTests(() => ({ kind: 'account', ctx: CTX }));
     mocks.ensureAndroidNotificationChannels.mockResolvedValue(false);
     mocks.getStoredSessionCards.mockReturnValue([
       { sessionId: 'session-7', userId: 'user-1', organizationId: null, approvalKey: null },
@@ -671,7 +671,7 @@ describe('restoreFollowedSessionCards', () => {
   });
 
   it('restores a same-scope card only once the channel pass succeeded', async () => {
-    _setStoredContextReaderForTests(() => CTX);
+    _setStoredContextReaderForTests(() => ({ kind: 'account', ctx: CTX }));
     const own = [
       { sessionId: 'session-1', userId: 'user-1', organizationId: 'org-1', approvalKey: null },
     ];

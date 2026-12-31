@@ -212,10 +212,20 @@ describe('Android Gemini Nano', () => {
     expect(a).toMatchObject({ ...android.available, tools: true });
   });
 
+  it('replaces the cached answer when a capability changes', async () => {
+    const provider = localModelProvider('android');
+    const first = await provider?.availability();
+    android.availability.mockResolvedValue({ ...android.available, accounting: true });
+    const second = await provider?.availability();
+
+    expect(second).not.toBe(first);
+    expect(second?.accounting).toBe(true);
+  });
+
   it('returns the prior answer object when a sequential check reports no change', async () => {
     const provider = localModelProvider('android');
     const first = await provider?.availability();
-    android.availability.mockResolvedValue({ ...android.available });
+    android.availability.mockResolvedValue({ ...android.available, accounting: undefined });
     const second = await provider?.availability();
 
     expect(android.availability).toHaveBeenCalledTimes(2);

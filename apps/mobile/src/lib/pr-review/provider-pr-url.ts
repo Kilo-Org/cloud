@@ -21,8 +21,6 @@ import {
 
 import { parseGitHubPrUrl, tidyReviewLinkCandidate } from '@/lib/github-pr-url';
 
-export { isBitbucketSlug, isGitLabPathSegment } from '@kilocode/app-shared/provider-review';
-
 const MERGE_REQUESTS_SEGMENT = 'merge_requests';
 const PULL_REQUESTS_SEGMENT = 'pull-requests';
 const BITBUCKET_HOST = 'bitbucket.org';

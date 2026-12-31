@@ -10,7 +10,12 @@ import {
   writeLogoutCleanupRecords,
 } from '@/lib/auth/logout-cleanup';
 import { chainSave } from '@/lib/hooks/save-chain';
-import { type ObservedRegistrationVersion } from '@/lib/glanceable/unregister-session';
+import {
+  chunk,
+  deleteActivityRegistrationChunks,
+  LOOKUP_TOKENS_PER_REQUEST,
+  type ObservedRegistrationVersion,
+} from '@/lib/glanceable/unregister-session';
 import { getDevicePushTokenOutcome } from '@/lib/notifications';
 import { LOGOUT_CLEANUP_TOMBSTONE_KEY } from '@/lib/storage-keys';
 import { trpcClient } from '@/lib/trpc';
@@ -567,18 +572,6 @@ type ActivityReconciliation = {
   reportedPendingRegistrations: ObservedRegistrationVersion[];
 };
 
-/** The server's per-request token limit for both the lookup and the versioned delete. */
-const ACTIVITY_TOKENS_PER_REQUEST = 100;
-
-/** The record's activity tokens in at-most-limit chunks: the server refuses more per request. */
-function activityTokenChunks(tokens: readonly string[]): string[][] {
-  const chunks: string[][] = [];
-  for (let start = 0; start < tokens.length; start += ACTIVITY_TOKENS_PER_REQUEST) {
-    chunks.push(tokens.slice(start, start + ACTIVITY_TOKENS_PER_REQUEST));
-  }
-  return chunks;
-}
-
 /** What one chunk attempt left outstanding, and the versions the server reported pending. */
 type ActivityChunkRetention = {
   tokens: string[];
@@ -614,19 +607,16 @@ async function reconcileActivityChunk(
     if (!isCurrentAuthEpoch(epoch)) {
       return retained();
     }
-    const answer = await trpcClient.user.unregisterActivityToken.mutate({
-      registrations: activity.map(({ id, updatedAt }) => ({ id, updatedAt })),
-    });
-    if (answer.success) {
+    const { outstandingIds, reportedPendingIds } = await deleteActivityRegistrationChunks(
+      activity,
+      { beforeChunk: () => isCurrentAuthEpoch(epoch) }
+    );
+    if (outstandingIds.size === 0) {
       return { tokens: [], pendingRegistrations: [] };
     }
-    // Only the versioned arm answers `success: false`, and it names the rows it still holds.
-    const pending = new Set(
-      'pendingRegistrationIds' in answer ? answer.pendingRegistrationIds : []
-    );
     // The server may return a legacy mixed-case spelling of a hex token while
-    // the record holds its original spelling. Alias each pending row back to
-    // the requested spelling so the merge keeps the still-pending obligation.
+    // the record holds its original spelling. Alias each retained row back to
+    // the requested spelling so the merge keeps the still-outstanding obligation.
     const requestedByCanonical = new Map<string, string>();
     for (const token of tokens) {
       const canonical = canonicalizeApnsDeviceToken(token);
@@ -634,24 +624,19 @@ async function reconcileActivityChunk(
         requestedByCanonical.set(canonical, token);
       }
     }
-    const pendingRows: ObservedRegistrationVersion[] = [];
-    for (const version of activity) {
-      if (pending.has(version.id)) {
-        const requested = requestedByCanonical.get(canonicalizeApnsDeviceToken(version.token));
-        pendingRows.push(
-          requested === undefined || requested === version.token
-            ? version
-            : {
-                token: requested,
-                sessionId: version.sessionId,
-                id: version.id,
-                updatedAt: version.updatedAt,
-              }
-        );
-      }
-    }
+    const requestedSpelling = (token: string): string =>
+      requestedByCanonical.get(canonicalizeApnsDeviceToken(token)) ?? token;
+    const retainedRows = activity.filter(version => outstandingIds.has(version.id));
+    const pendingRows: ObservedRegistrationVersion[] = activity
+      .filter(version => reportedPendingIds.has(version.id))
+      .map(version => ({
+        token: requestedSpelling(version.token),
+        sessionId: version.sessionId ?? null,
+        id: version.id,
+        updatedAt: version.updatedAt,
+      }));
     return {
-      tokens: [...new Set(pendingRows.map(version => version.token))],
+      tokens: [...new Set(retainedRows.map(version => requestedSpelling(version.token)))],
       pendingRegistrations: pendingRows,
     };
   } catch {
@@ -690,11 +675,13 @@ async function reconcileActivityUnregister(
     return { retiredTokens: [], reportedPendingRegistrations: [] };
   }
   const chunks = await Promise.all(
-    activityTokenChunks(record.activityTokens).map(chunk => reconcileActivityChunk(chunk, epoch))
+    chunk(record.activityTokens, LOOKUP_TOKENS_PER_REQUEST).map(chunkTokens =>
+      reconcileActivityChunk(chunkTokens, epoch)
+    )
   );
-  const retainedTokens = new Set(chunks.flatMap(chunk => chunk.tokens));
+  const retainedTokens = new Set(chunks.flatMap(batch => batch.tokens));
   return {
     retiredTokens: record.activityTokens.filter(token => !retainedTokens.has(token)),
-    reportedPendingRegistrations: chunks.flatMap(chunk => chunk.pendingRegistrations),
+    reportedPendingRegistrations: chunks.flatMap(batch => batch.pendingRegistrations),
   };
 }

@@ -144,6 +144,8 @@ describe('convertHtmlToMarkdown block tags', () => {
     expect(convertHtmlToMarkdown('<p>- not a list</p>')).toBe(String.raw`\- not a list`);
     expect(convertHtmlToMarkdown('<p>1. not a list</p>')).toBe(String.raw`1\. not a list`);
     expect(convertHtmlToMarkdown('<p>#hashtag</p>')).toBe('#hashtag');
+    expect(convertHtmlToMarkdown('<p>> not a quote</p>')).toBe(String.raw`\> not a quote`);
+    expect(convertHtmlToMarkdown('<p>---</p>')).toBe(String.raw`\---`);
     expect(convertHtmlToMarkdown('<h2>C #</h2>')).toBe(String.raw`## C \#`);
   });
 

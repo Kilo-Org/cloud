@@ -13,7 +13,7 @@ export const ORDERED_MARKER = new RegExp(`^(\\d{1,9})([.)])${AFTER_MARKER}`);
 
 /** A line whose leading text would start a markdown block and must be escaped. */
 export const LINE_START_MARKER = new RegExp(
-  `^(?:${ATX_HEADING}|${BULLET_MARKER}|>[=-]+[ \\t]*$|\`{3,}|~{3,}|(?:[*_][ \\t]*){3,}$)`
+  `^(?:${ATX_HEADING}|${BULLET_MARKER}|>|[=-]+[ \\t]*$|\`{3,}|~{3,}|(?:[*_][ \\t]*){3,}$)`
 );
 
 /** Blank line following a newline: spaces or tabs to the next newline or end. */

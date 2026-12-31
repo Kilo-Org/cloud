@@ -5,7 +5,7 @@ import type {
   ConversationItemList,
   GroupedConversationItem,
 } from '@/src/shared/agent-conversation';
-import { getToolImage, getToolImagesRevision } from '@/src/shared/agent-tool-images';
+import { getToolImage, subscribeToolImageChanges } from '@/src/shared/agent-tool-images';
 
 /** True while this assistant message is still producing output. */
 export const isMessageStreaming = (message: StoredMessage): boolean =>
@@ -114,21 +114,101 @@ const toConversationItem = (
   return undefined;
 };
 
+interface ToolImageState {
+  readonly dataUrl: string | undefined;
+  readonly partId: string;
+}
+
 interface CachedMessage {
   info: StoredMessage['info'];
   items: GroupedConversationItem[];
   parts: StoredMessage['parts'];
-  toolImagesRevision: number | undefined;
+  toolImageStates: readonly ToolImageState[];
 }
 
 interface CachedPart {
   item: GroupedConversationItem | undefined;
   role: StoredMessage['info']['role'] | undefined;
-  toolImagesRevision: number | undefined;
+  toolImageState: ToolImageState | undefined;
 }
+
+interface ImageDependency {
+  readonly onInvalidate: () => void;
+  readonly partIds: Set<string>;
+}
+
+const imageDependencyIndex = new Map<string, Set<ImageDependency>>();
 
 let messageCache = new WeakMap<StoredMessage, CachedMessage>();
 let partCache = new WeakMap<Part, CachedPart>();
+
+const createImageDependency = (onInvalidate: () => void): ImageDependency => ({
+  onInvalidate,
+  partIds: new Set(),
+});
+
+const addImageDependencyPart = (dependency: ImageDependency, partId: string): void => {
+  if (dependency.partIds.has(partId)) {
+    return;
+  }
+  dependency.partIds.add(partId);
+  let dependencies = imageDependencyIndex.get(partId);
+  if (dependencies === undefined) {
+    dependencies = new Set();
+    imageDependencyIndex.set(partId, dependencies);
+  }
+  dependencies.add(dependency);
+};
+
+const removeImageDependency = (dependency: ImageDependency): void => {
+  for (const partId of dependency.partIds) {
+    const dependencies = imageDependencyIndex.get(partId);
+    if (dependencies === undefined) {
+      continue;
+    }
+    dependencies.delete(dependency);
+    if (dependencies.size === 0) {
+      imageDependencyIndex.delete(partId);
+    }
+  }
+  dependency.partIds.clear();
+};
+
+const invalidateImageParts = (partIds: readonly string[]): void => {
+  const affected = new Set<ImageDependency>();
+  for (const partId of partIds) {
+    const dependencies = imageDependencyIndex.get(partId);
+    if (dependencies === undefined) {
+      continue;
+    }
+    for (const dependency of dependencies) {
+      affected.add(dependency);
+    }
+  }
+  for (const dependency of affected) {
+    dependency.onInvalidate();
+  }
+};
+
+subscribeToolImageChanges(invalidateImageParts);
+
+const recordToolImageState = (
+  dependency: ImageDependency,
+  toolImageState: ToolImageState | undefined
+): void => {
+  if (toolImageState !== undefined) {
+    addImageDependencyPart(dependency, toolImageState.partId);
+  }
+};
+
+const areToolImageStatesCurrent = (states: readonly ToolImageState[]): boolean => {
+  for (const state of states) {
+    if (getToolImage(state.partId) !== state.dataUrl) {
+      return false;
+    }
+  }
+  return true;
+};
 
 export const AGENT_CONVERSATION_CACHE_MAX_ENTRIES = 64;
 export const AGENT_CONVERSATION_CACHE_TTL_MS = 60_000;
@@ -200,51 +280,51 @@ const isCompletedToolPart = (part: Part): boolean =>
   part.state.status !== 'error';
 
 interface MappedPart {
-  readonly completedTool: boolean;
   readonly item: GroupedConversationItem | undefined;
+  readonly toolImageState: ToolImageState | undefined;
 }
 
-const mapPart = (message: StoredMessage, part: Part, toolImagesRevision: number): MappedPart => {
+const mapPart = (message: StoredMessage, part: Part): MappedPart => {
   const cachedPart = partCache.get(part);
   if (
     cachedPart !== undefined &&
     (part.type !== 'text' || cachedPart.role === message.info.role) &&
-    (cachedPart.toolImagesRevision === undefined ||
-      cachedPart.toolImagesRevision === toolImagesRevision)
+    (cachedPart.toolImageState === undefined ||
+      (part.type === 'tool' &&
+        cachedPart.toolImageState.partId === part.id &&
+        cachedPart.toolImageState.dataUrl === getToolImage(part.id)))
   ) {
-    return {
-      completedTool: cachedPart.toolImagesRevision !== undefined,
-      item: cachedPart.item,
-    };
+    return { item: cachedPart.item, toolImageState: cachedPart.toolImageState };
   }
 
   const item = toConversationItem(message, part);
   const completedTool = isCompletedToolPart(part);
+  const toolImageState =
+    completedTool && part.type === 'tool'
+      ? { dataUrl: getToolImage(part.id), partId: part.id }
+      : undefined;
   partCache.set(part, {
     item,
     role: part.type === 'text' ? message.info.role : undefined,
-    toolImagesRevision: completedTool ? toolImagesRevision : undefined,
+    toolImageState,
   });
-  return { completedTool, item };
+  return { item, toolImageState };
 };
 
 const toItemSegment = (item: GroupedConversationItem | undefined): ItemSegment =>
   item === undefined ? EMPTY_ITEM_SEGMENT : [item];
 
-const mapMessageItems = (
-  message: StoredMessage,
-  toolImagesRevision: number
-): GroupedConversationItem[] => {
+const mapMessageItems = (message: StoredMessage): GroupedConversationItem[] => {
   const messageItems: GroupedConversationItem[] = [];
-  let hasCompletedTool = false;
+  const toolImageStates: ToolImageState[] = [];
 
   for (const part of message.parts) {
-    const mapped = mapPart(message, part, toolImagesRevision);
+    const mapped = mapPart(message, part);
     if (mapped.item !== undefined) {
       messageItems.push(mapped.item);
     }
-    if (mapped.completedTool) {
-      hasCompletedTool = true;
+    if (mapped.toolImageState !== undefined) {
+      toolImageStates.push(mapped.toolImageState);
     }
   }
 
@@ -252,40 +332,38 @@ const mapMessageItems = (
     info: message.info,
     items: messageItems,
     parts: message.parts,
-    toolImagesRevision: hasCompletedTool ? toolImagesRevision : undefined,
+    toolImageStates,
   });
   return messageItems;
 };
 
-const getMessageItems = (
-  message: StoredMessage,
-  toolImagesRevision: number
-): GroupedConversationItem[] => {
+const getMessageItems = (message: StoredMessage): GroupedConversationItem[] => {
   const cachedMessage = messageCache.get(message);
   return cachedMessage !== undefined &&
     cachedMessage.info === message.info &&
     cachedMessage.parts === message.parts &&
-    (cachedMessage.toolImagesRevision === undefined ||
-      cachedMessage.toolImagesRevision === toolImagesRevision)
+    areToolImageStatesCurrent(cachedMessage.toolImageStates)
     ? cachedMessage.items
-    : mapMessageItems(message, toolImagesRevision);
+    : mapMessageItems(message);
 };
 
 interface CachedStaticPrefix {
+  dependency: ImageDependency;
   expiresAt: number;
   items: readonly GroupedConversationItem[];
-  toolImagesRevision: number | undefined;
 }
 
 const staticPrefixCache = new Map<readonly StoredMessage[], CachedStaticPrefix>();
 
 const sweepExpiredCacheEntries = <Key, Value extends { expiresAt: number }>(
   cache: Map<Key, Value>,
-  now: number
+  now: number,
+  onRemoved?: (value: Value) => void
 ): void => {
   for (const [key, value] of cache) {
     if (value.expiresAt <= now) {
       cache.delete(key);
+      onRemoved?.(value);
     }
   }
 };
@@ -293,13 +371,23 @@ const sweepExpiredCacheEntries = <Key, Value extends { expiresAt: number }>(
 const getBoundedCacheEntry = <Key, Value extends { expiresAt: number }>(
   cache: Map<Key, Value>,
   key: Key,
-  now: number
+  now: number,
+  onRemoved?: (value: Value) => void
 ): Value | undefined => {
-  sweepExpiredCacheEntries(cache, now);
+  sweepExpiredCacheEntries(cache, now, onRemoved);
   return cache.get(key);
 };
 
-const setBoundedCacheEntry = <Key, Value>(cache: Map<Key, Value>, key: Key, value: Value): void => {
+const setBoundedCacheEntry = <Key, Value>(
+  cache: Map<Key, Value>,
+  key: Key,
+  value: Value,
+  onRemoved?: (value: Value) => void
+): void => {
+  const previous = cache.get(key);
+  if (previous !== undefined) {
+    onRemoved?.(previous);
+  }
   cache.delete(key);
   cache.set(key, value);
   while (cache.size > AGENT_CONVERSATION_CACHE_MAX_ENTRIES) {
@@ -307,58 +395,90 @@ const setBoundedCacheEntry = <Key, Value>(cache: Map<Key, Value>, key: Key, valu
     if (oldest.done === true) {
       break;
     }
+    const evicted = cache.get(oldest.value);
     cache.delete(oldest.value);
+    if (evicted !== undefined) {
+      onRemoved?.(evicted);
+    }
   }
 };
 
-const getStaticPrefix = (
-  messages: readonly StoredMessage[],
-  toolImagesRevision: number,
-  now: number
-): CachedStaticPrefix => {
-  const cached = getBoundedCacheEntry(staticPrefixCache, messages, now);
-  if (
-    cached !== undefined &&
-    (cached.toolImagesRevision === undefined || cached.toolImagesRevision === toolImagesRevision)
-  ) {
-    return cached;
+const touchBoundedCacheEntry = <Key, Value>(
+  cache: Map<Key, Value>,
+  key: Key,
+  value: Value,
+  onRemoved?: (value: Value) => void
+): void => {
+  cache.delete(key);
+  cache.set(key, value);
+  while (cache.size > AGENT_CONVERSATION_CACHE_MAX_ENTRIES) {
+    const oldest = cache.keys().next();
+    if (oldest.done === true) {
+      break;
+    }
+    const evicted = cache.get(oldest.value);
+    cache.delete(oldest.value);
+    if (evicted !== undefined) {
+      onRemoved?.(evicted);
+    }
   }
+};
+
+const getStaticPrefix = (messages: readonly StoredMessage[], now: number): CachedStaticPrefix => {
+  const cached = getBoundedCacheEntry(staticPrefixCache, messages, now, entry =>
+    removeImageDependency(entry.dependency)
+  );
   if (cached !== undefined) {
-    staticPrefixCache.delete(messages);
+    return cached;
   }
 
   const items: GroupedConversationItem[] = [];
-  let hasCompletedTool = false;
+  const completedToolPartIds = new Set<string>();
   for (const message of messages) {
-    const messageItems = getMessageItems(message, toolImagesRevision);
-    if (messageCache.get(message)?.toolImagesRevision !== undefined) {
-      hasCompletedTool = true;
+    const messageItems = getMessageItems(message);
+    for (const state of messageCache.get(message)?.toolImageStates ?? []) {
+      completedToolPartIds.add(state.partId);
     }
     for (const item of messageItems) {
       items.push(item);
     }
   }
 
-  const entry: CachedStaticPrefix = {
+  const entryRef: { current?: CachedStaticPrefix } = {};
+  const dependency = createImageDependency(() => {
+    const cachedEntry = entryRef.current;
+    if (cachedEntry === undefined) {
+      return;
+    }
+    if (staticPrefixCache.get(messages) === cachedEntry) {
+      staticPrefixCache.delete(messages);
+    }
+    removeImageDependency(cachedEntry.dependency);
+  });
+  const cachedEntry: CachedStaticPrefix = {
+    dependency,
     expiresAt: now + AGENT_CONVERSATION_CACHE_TTL_MS,
     items,
-    toolImagesRevision: hasCompletedTool ? toolImagesRevision : undefined,
   };
-  setBoundedCacheEntry(staticPrefixCache, messages, entry);
-  return entry;
+  entryRef.current = cachedEntry;
+  for (const partId of completedToolPartIds) {
+    addImageDependencyPart(dependency, partId);
+  }
+  setBoundedCacheEntry(staticPrefixCache, messages, cachedEntry, old => {
+    removeImageDependency(old.dependency);
+  });
+  return cachedEntry;
 };
 
 interface CachedIncrementalMessage {
-  committedHasCompletedTool: boolean;
   committedSegments: ItemSegments;
+  dependency: ImageDependency;
   expiresAt: number;
   id: string;
   parts: readonly Part[];
   role: StoredMessage['info']['role'];
-  tailHasCompletedTool: boolean;
   tailPart: Part | undefined;
   tailSegment: ItemSegment;
-  toolImagesRevision: number | undefined;
 }
 
 interface MessageSegmentSpan {
@@ -378,57 +498,64 @@ const getIncrementalMessageKey = (message: StoredMessage): string =>
 
 const buildIncrementalMessage = (
   message: StoredMessage,
-  toolImagesRevision: number,
+  key: string,
   now: number
 ): IncrementalMessageResult => {
   const { info, parts } = message;
   const tailIndex = parts.length - 1;
   const committedSegments: ItemSegment[] = [];
-  let committedHasCompletedTool = false;
+  const entryRef: { current?: CachedIncrementalMessage } = {};
+  const dependency = createImageDependency(() => {
+    const cachedEntry = entryRef.current;
+    if (cachedEntry === undefined) {
+      return;
+    }
+    if (incrementalMessageCache.get(key) === cachedEntry) {
+      incrementalMessageCache.delete(key);
+    }
+    removeImageDependency(cachedEntry.dependency);
+  });
 
   for (let index = 0; index < tailIndex; index += 1) {
     const part = parts[index];
     if (part !== undefined) {
-      const mapped = mapPart(message, part, toolImagesRevision);
+      const mapped = mapPart(message, part);
       if (mapped.item !== undefined) {
         committedSegments.push([mapped.item]);
       }
-      if (mapped.completedTool) {
-        committedHasCompletedTool = true;
-      }
+      recordToolImageState(dependency, mapped.toolImageState);
     }
   }
 
   const tailPart = parts[tailIndex];
   let tailSegment: ItemSegment = EMPTY_ITEM_SEGMENT;
-  let tailHasCompletedTool = false;
   if (tailPart !== undefined) {
-    const mapped = mapPart(message, tailPart, toolImagesRevision);
+    const mapped = mapPart(message, tailPart);
     tailSegment = toItemSegment(mapped.item);
-    tailHasCompletedTool = mapped.completedTool;
+    recordToolImageState(dependency, mapped.toolImageState);
   }
 
-  const hasCompletedTool = committedHasCompletedTool || tailHasCompletedTool;
-  const entry: CachedIncrementalMessage = {
-    committedHasCompletedTool,
+  const cachedEntry: CachedIncrementalMessage = {
     committedSegments,
+    dependency,
     expiresAt: now + AGENT_CONVERSATION_CACHE_TTL_MS,
     id: info.id,
     parts,
     role: info.role,
-    tailHasCompletedTool,
     tailPart,
     tailSegment,
-    toolImagesRevision: hasCompletedTool ? toolImagesRevision : undefined,
   };
-  return { entry, span: { committed: committedSegments, tail: tailSegment } };
+  entryRef.current = cachedEntry;
+  return {
+    entry: cachedEntry,
+    span: { committed: committedSegments, tail: tailSegment },
+  };
 };
 
-// eslint-disable-next-line max-params -- message, cached entry, image revision and clock stay positional on the streaming hot path.
+// eslint-disable-next-line max-params -- message, cached entry and clock stay positional on the streaming hot path.
 const reuseIncrementalMessage = (
   message: StoredMessage,
   cached: CachedIncrementalMessage,
-  toolImagesRevision: number,
   now: number
 ): IncrementalMessageResult | undefined => {
   const { info, parts } = message;
@@ -451,7 +578,7 @@ const reuseIncrementalMessage = (
     }
   }
 
-  let { committedSegments, committedHasCompletedTool } = cached;
+  let { committedSegments } = cached;
   let nextPartIndex = verifiedPrefixLength;
   let appendedSegments: ItemSegment[] | null = null;
   const appendCommitted = (segment: ItemSegment): void => {
@@ -470,7 +597,6 @@ const reuseIncrementalMessage = (
 
   if (nextLength > previousLength && hasReusableTail) {
     appendCommitted(cached.tailSegment);
-    committedHasCompletedTool ||= cached.tailHasCompletedTool;
     nextPartIndex = previousLength;
   }
 
@@ -478,11 +604,9 @@ const reuseIncrementalMessage = (
   for (let index = nextPartIndex; index < nextTailIndex; index += 1) {
     const part = parts[index];
     if (part !== undefined) {
-      const mapped = mapPart(message, part, toolImagesRevision);
+      const mapped = mapPart(message, part);
       appendCommitted(toItemSegment(mapped.item));
-      if (mapped.completedTool) {
-        committedHasCompletedTool = true;
-      }
+      recordToolImageState(cached.dependency, mapped.toolImageState);
     }
   }
   if (appendedSegments !== null) {
@@ -493,52 +617,50 @@ const reuseIncrementalMessage = (
   const nextTailPart = parts[nextTailIndex];
   const tailPart = reusesTail ? cached.tailPart : nextTailPart;
   let tailSegment = reusesTail ? cached.tailSegment : EMPTY_ITEM_SEGMENT;
-  let tailHasCompletedTool = reusesTail ? cached.tailHasCompletedTool : false;
   if (!reusesTail && nextTailPart !== undefined) {
-    const mapped = mapPart(message, nextTailPart, toolImagesRevision);
+    const mapped = mapPart(message, nextTailPart);
     tailSegment = toItemSegment(mapped.item);
-    tailHasCompletedTool = mapped.completedTool;
+    recordToolImageState(cached.dependency, mapped.toolImageState);
   }
 
-  const hasCompletedTool = committedHasCompletedTool || tailHasCompletedTool;
-  const entry: CachedIncrementalMessage = {
-    committedHasCompletedTool,
-    committedSegments,
-    expiresAt: now + AGENT_CONVERSATION_CACHE_TTL_MS,
-    id: info.id,
-    parts,
-    role,
-    tailHasCompletedTool,
-    tailPart,
-    tailSegment,
-    toolImagesRevision: hasCompletedTool ? toolImagesRevision : undefined,
-  };
-  return { entry, span: { committed: committedSegments, tail: tailSegment } };
+  cached.committedSegments = committedSegments;
+  cached.expiresAt = now + AGENT_CONVERSATION_CACHE_TTL_MS;
+  cached.parts = parts;
+  cached.role = role;
+  cached.tailPart = tailPart;
+  cached.tailSegment = tailSegment;
+  return { entry: cached, span: { committed: committedSegments, tail: tailSegment } };
 };
 
-const mapTailMessage = (
-  message: StoredMessage,
-  toolImagesRevision: number,
-  now: number
-): MessageSegmentSpan => {
+const removeIncrementalDependency = (entry: CachedIncrementalMessage): void => {
+  removeImageDependency(entry.dependency);
+};
+
+const mapTailMessage = (message: StoredMessage, now: number): MessageSegmentSpan => {
   const key = getIncrementalMessageKey(message);
-  const cached = getBoundedCacheEntry(incrementalMessageCache, key, now);
+  const cached = getBoundedCacheEntry(
+    incrementalMessageCache,
+    key,
+    now,
+    removeIncrementalDependency
+  );
   if (cached !== undefined) {
-    if (
-      cached.toolImagesRevision === undefined ||
-      cached.toolImagesRevision === toolImagesRevision
-    ) {
-      const reused = reuseIncrementalMessage(message, cached, toolImagesRevision, now);
-      if (reused !== undefined) {
-        setBoundedCacheEntry(incrementalMessageCache, key, reused.entry);
-        return reused.span;
-      }
+    const reused = reuseIncrementalMessage(message, cached, now);
+    if (reused !== undefined) {
+      touchBoundedCacheEntry(
+        incrementalMessageCache,
+        key,
+        reused.entry,
+        removeIncrementalDependency
+      );
+      return reused.span;
     }
     incrementalMessageCache.delete(key);
+    removeIncrementalDependency(cached);
   }
 
-  const built = buildIncrementalMessage(message, toolImagesRevision, now);
-  setBoundedCacheEntry(incrementalMessageCache, key, built.entry);
+  const built = buildIncrementalMessage(message, key, now);
+  setBoundedCacheEntry(incrementalMessageCache, key, built.entry, removeIncrementalDependency);
   return built.span;
 };
 
@@ -552,23 +674,22 @@ export const toAgentConversationItemList = (
   tailMessages: readonly StoredMessage[] = EMPTY_MESSAGES
 ): ConversationItemList => {
   const now = Date.now();
-  const toolImagesRevision = getToolImagesRevision();
 
   if (tailMessages.length === 0) {
     if (messages.length === 0) {
       return EMPTY_CONVERSATION_ITEM_LIST;
     }
-    const prefix = getStaticPrefix(messages, toolImagesRevision, now);
+    const prefix = getStaticPrefix(messages, now);
     return createConversationItemList([prefix.items]);
   }
 
   const segments: ItemSegment[] = [];
-  const prefix = getStaticPrefix(messages, toolImagesRevision, now);
+  const prefix = getStaticPrefix(messages, now);
   if (prefix.items.length > 0) {
     segments.push(prefix.items);
   }
   for (const message of tailMessages) {
-    const span = mapTailMessage(message, toolImagesRevision, now);
+    const span = mapTailMessage(message, now);
     for (const segment of span.committed) {
       if (segment.length > 0) {
         segments.push(segment);
@@ -582,6 +703,12 @@ export const toAgentConversationItemList = (
 };
 
 export const clearAgentConversationCache = (): void => {
+  for (const entry of staticPrefixCache.values()) {
+    removeImageDependency(entry.dependency);
+  }
+  for (const entry of incrementalMessageCache.values()) {
+    removeImageDependency(entry.dependency);
+  }
   staticPrefixCache.clear();
   incrementalMessageCache.clear();
   messageCache = new WeakMap();
@@ -596,10 +723,9 @@ export const clearAgentConversationCache = (): void => {
  */
 export const toAgentConversationItems = (messages: StoredMessage[]): GroupedConversationItem[] => {
   const items: GroupedConversationItem[] = [];
-  const toolImagesRevision = getToolImagesRevision();
 
   for (const message of messages) {
-    const messageItems = getMessageItems(message, toolImagesRevision);
+    const messageItems = getMessageItems(message);
     for (const item of messageItems) {
       items.push(item);
     }

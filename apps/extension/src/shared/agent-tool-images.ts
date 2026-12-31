@@ -10,9 +10,29 @@
 export const MAX_TOOL_IMAGES = 50;
 
 const toolImages = new Map<string, string>();
-let toolImagesRevision = 0;
+const changeListeners = new Set<(partIds: readonly string[]) => void>();
 
-export const getToolImagesRevision = (): number => toolImagesRevision;
+export type ToolImageChangeListener = (partIds: readonly string[]) => void;
+
+/**
+ * Subscribe to the exact part IDs whose image changed. Cached renders use this
+ * to invalidate only the aggregates that depend on an affected part.
+ */
+export const subscribeToolImageChanges = (listener: ToolImageChangeListener): (() => void) => {
+  changeListeners.add(listener);
+  return () => {
+    changeListeners.delete(listener);
+  };
+};
+
+const notifyToolImageChanges = (partIds: readonly string[]): void => {
+  if (partIds.length === 0) {
+    return;
+  }
+  for (const listener of changeListeners) {
+    listener(partIds);
+  }
+};
 
 export const rememberToolImage = (
   partId: string,
@@ -26,20 +46,23 @@ export const rememberToolImage = (
   }
   toolImages.delete(partId);
   toolImages.set(partId, attachment.dataUrl);
+  const affectedPartIds = [partId];
   while (toolImages.size > MAX_TOOL_IMAGES) {
     const [oldest] = toolImages.keys();
     if (oldest === undefined) {
       break;
     }
     toolImages.delete(oldest);
+    affectedPartIds.push(oldest);
   }
-  toolImagesRevision += 1;
+  notifyToolImageChanges(affectedPartIds);
 };
 
 export const getToolImage = (partId: string): string | undefined => toolImages.get(partId);
 
-/** Clears remembered images and bumps the revision so cached renders refresh. */
+/** Clears remembered images and notifies caches about every removed part. */
 export const clearToolImages = (): void => {
+  const affectedPartIds = [...toolImages.keys()];
   toolImages.clear();
-  toolImagesRevision += 1;
+  notifyToolImageChanges(affectedPartIds);
 };

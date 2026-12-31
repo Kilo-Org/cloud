@@ -1247,6 +1247,109 @@ describe('conversation item memoization', () => {
     expect(afterClear.at(1)).toBe(initial.at(1));
   });
 
+  it('targets image invalidation to affected tool rows without remapping unrelated history', () => {
+    const partReads = new Map<string, number>();
+    const countToolPart = (
+      part: Extract<Part, { type: 'tool' }>
+    ): Extract<Part, { type: 'tool' }> =>
+      new Proxy(part, {
+        get(target, property, receiver) {
+          partReads.set(target.id, (partReads.get(target.id) ?? 0) + 1);
+          return Reflect.get(target, property, receiver) as unknown;
+        },
+      });
+    const makeToolPart = (id: string): Extract<Part, { type: 'tool' }> => ({
+      callID: `call-${id}`,
+      id,
+      messageID: `msg-${id}`,
+      sessionID: 'ses-1',
+      state: {
+        input: {},
+        metadata: {},
+        output: `output-${id}`,
+        status: 'completed' as const,
+        time: { end: 2100, start: 2000 },
+        title: id,
+      },
+      tool: 'browser_screenshot',
+      type: 'tool' as const,
+    });
+    const historicalIds = Array.from({ length: 24 }, (_, index) => `p-history-${index}`);
+    const historicalMessages: StoredMessage[] = historicalIds.map((id, index) => ({
+      info: assistantInfo(`msg-history-${index}`, { time: { completed: 2100, created: 2000 } }),
+      parts: [countToolPart(makeToolPart(id))],
+    }));
+    const countedStatic = countArrayReads(historicalMessages);
+    const tailInfo = assistantInfo('msg-tail-history');
+    const tailToolPart = countToolPart(makeToolPart('p-tail-history-tool'));
+    const firstTailText = {
+      id: 'p-tail-history-text',
+      messageID: 'msg-tail-history',
+      sessionID: 'ses-1',
+      text: 'stream',
+      type: 'text' as const,
+    };
+    const initial = toAgentConversationItemList(countedStatic.messages, [
+      { info: tailInfo, parts: [tailToolPart, firstTailText] },
+    ]);
+    const initialStaticItems = historicalIds.map((_, index) => initial.at(index));
+    const initialTailToolItem = initial.at(historicalIds.length);
+    const staticReadsAfterWarmup = countedStatic.reads();
+    const readsAfterWarmup = new Map(partReads);
+
+    for (let index = 0; index < MAX_TOOL_IMAGES + 1; index += 1) {
+      rememberToolImage(`p-unrelated-${index}`, {
+        dataUrl: `data:image/png;base64,unrelated-${index}`,
+        mime: 'image/png',
+      });
+    }
+    const nextTailText = { ...firstTailText, text: 'streaming token' };
+    const afterUnrelated = toAgentConversationItemList(countedStatic.messages, [
+      { info: tailInfo, parts: [tailToolPart, nextTailText] },
+    ]);
+
+    expect(countedStatic.reads()).toBe(staticReadsAfterWarmup);
+    for (let index = 0; index < historicalIds.length; index += 1) {
+      expect(afterUnrelated.at(index)).toBe(initialStaticItems[index]);
+      expect(partReads.get(historicalIds[index] ?? '')).toBe(
+        readsAfterWarmup.get(historicalIds[index] ?? '')
+      );
+    }
+    expect(afterUnrelated.at(historicalIds.length)).toBe(initialTailToolItem);
+    expect(partReads.get('p-tail-history-tool')).toBe(readsAfterWarmup.get('p-tail-history-tool'));
+
+    const affectedIndex = 3;
+    const affectedId = historicalIds[affectedIndex] ?? '';
+    const readsBeforeRelated = new Map(partReads);
+    rememberToolImage(affectedId, {
+      dataUrl: 'data:image/png;base64,HISTORY',
+      mime: 'image/png',
+    });
+    const afterRelated = toAgentConversationItemList(countedStatic.messages, [
+      { info: tailInfo, parts: [tailToolPart, nextTailText] },
+    ]);
+
+    expect(afterRelated.at(affectedIndex)).not.toBe(initialStaticItems[affectedIndex]);
+    expect(afterRelated.at(affectedIndex)).toMatchObject({
+      result: { imageDataUrl: 'data:image/png;base64,HISTORY' },
+    });
+    for (let index = 0; index < historicalIds.length; index += 1) {
+      if (index === affectedIndex) {
+        continue;
+      }
+      expect(afterRelated.at(index)).toBe(initialStaticItems[index]);
+      expect(partReads.get(historicalIds[index] ?? '')).toBe(
+        readsBeforeRelated.get(historicalIds[index] ?? '')
+      );
+    }
+    expect(partReads.get(affectedId)).toBeGreaterThan(readsBeforeRelated.get(affectedId) ?? 0);
+    expect(partReads.get('p-tail-history-tool')).toBe(
+      readsBeforeRelated.get('p-tail-history-tool')
+    );
+    expect(countedStatic.reads()).toBeGreaterThan(staticReadsAfterWarmup);
+    expect(hasImageDataUrl(initial.at(affectedIndex))).toBe(false);
+  });
+
   it('expires cached prefixes after TTL and clears them explicitly', () => {
     const nowSpy = vi.spyOn(Date, 'now').mockReturnValue(1000);
     try {

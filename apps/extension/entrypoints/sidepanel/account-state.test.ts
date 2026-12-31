@@ -2,11 +2,7 @@
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 import type { StoredMessage } from '@kilocode/cloud-agent-sdk';
 import { getDefaultStore } from 'jotai';
-import {
-  getToolImage,
-  getToolImagesRevision,
-  rememberToolImage,
-} from '@/src/shared/agent-tool-images';
+import { getToolImage, rememberToolImage } from '@/src/shared/agent-tool-images';
 import {
   AGENT_WORKFLOWS_STORAGE_KEY,
   loadAgentWorkflows,
@@ -186,7 +182,6 @@ describe('account scoped state cleanup', () => {
   it('clears every account-scoped in-memory store and query cache', async () => {
     const { approval, queryClient, workflowStorage } = await populateAccountScopedState();
     const store = getDefaultStore();
-    const revision = getToolImagesRevision();
 
     await clearAccountScopedState(queryClient, 'subject-a');
 
@@ -196,7 +191,6 @@ describe('account scoped state cleanup', () => {
     await expect(approval).resolves.toStrictEqual({ status: 'aborted' });
     expect(store.get(workflowRunRequestAtom)).toBeUndefined();
     expect(getToolImage('part-1')).toBeUndefined();
-    expect(getToolImagesRevision()).toBeGreaterThan(revision);
 
     await expect(loadAgentWorkflows(workflowStorage)).resolves.toStrictEqual([
       { ...workflow, approvedScriptHash: undefined },

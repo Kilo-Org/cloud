@@ -3,9 +3,9 @@ import { beforeEach, describe, expect, it } from 'vitest';
 import {
   clearToolImages,
   getToolImage,
-  getToolImagesRevision,
   MAX_TOOL_IMAGES,
   rememberToolImage,
+  subscribeToolImageChanges,
 } from './agent-tool-images';
 
 describe('agent tool images', () => {
@@ -68,29 +68,56 @@ describe('agent tool images', () => {
     expect(getToolImage('part-1')).toBeUndefined();
   });
 
-  it('increments the revision on accepted remember, eviction, and clear', () => {
-    const start = getToolImagesRevision();
-    rememberToolImage('part-rev-1', {
-      dataUrl: 'data:image/png;base64,AAA=',
-      mime: 'image/png',
+  it('notifies listeners with only the affected part ids on remember, eviction, and clear', () => {
+    const changes: string[][] = [];
+    const unsubscribe = subscribeToolImageChanges(partIds => {
+      changes.push([...partIds]);
     });
-    expect(getToolImagesRevision()).toBe(start + 1);
 
-    rememberToolImage('part-rev-rejected', {
+    rememberToolImage('part-change-rejected', {
       dataUrl: 'https://example.com/screenshot.png',
       mime: 'image/png',
     });
-    expect(getToolImagesRevision()).toBe(start + 1);
+    expect(changes).toStrictEqual([]);
 
-    for (let index = 0; index < MAX_TOOL_IMAGES; index += 1) {
-      rememberToolImage(`part-rev-${index}`, {
+    rememberToolImage('part-change-0', {
+      dataUrl: 'data:image/png;base64,0',
+      mime: 'image/png',
+    });
+    expect(changes).toStrictEqual([['part-change-0']]);
+
+    for (let index = 1; index < MAX_TOOL_IMAGES; index += 1) {
+      rememberToolImage(`part-change-${index}`, {
         dataUrl: `data:image/png;base64,${index}`,
         mime: 'image/png',
       });
     }
-    expect(getToolImagesRevision()).toBe(start + 1 + MAX_TOOL_IMAGES);
+    changes.length = 0;
 
+    rememberToolImage('part-change-overflow', {
+      dataUrl: 'data:image/png;base64,overflow',
+      mime: 'image/png',
+    });
+    expect(changes).toStrictEqual([['part-change-overflow', 'part-change-0']]);
+
+    changes.length = 0;
     clearToolImages();
-    expect(getToolImagesRevision()).toBe(start + 2 + MAX_TOOL_IMAGES);
+    expect(changes).toHaveLength(1);
+    expect(changes[0]).toHaveLength(MAX_TOOL_IMAGES);
+    expect(changes[0]).not.toContain('part-change-0');
+    expect(changes[0]).toContain('part-change-overflow');
+
+    changes.length = 0;
+    rememberToolImage('part-change-after-unsubscribe', {
+      dataUrl: 'data:image/png;base64,after',
+      mime: 'image/png',
+    });
+    unsubscribe();
+    changes.length = 0;
+    rememberToolImage('part-change-after-unsubscribe-2', {
+      dataUrl: 'data:image/png;base64,after2',
+      mime: 'image/png',
+    });
+    expect(changes).toStrictEqual([]);
   });
 });

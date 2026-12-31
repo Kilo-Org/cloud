@@ -66,10 +66,83 @@ const FORBIDDEN_USER_FIELDS: Record<string, true> = {
   issueComments: true,
   repositoryDiscussionComments: true,
   repositoryDiscussions: true,
+  commitComments: true,
+  enterpriseUserAccountMemberships: true,
+  issues: true,
+  organization: true,
+  projectV2: true,
+  projects: true,
+  projectsV2: true,
+  publicKey: true,
+  publicKeys: true,
+  pullRequests: true,
+  recentProjects: true,
+  savedReplies: true,
+  pinnableItems: true,
+  repositoryInvitations: true,
+  mannequins: true,
+};
+// Several User traversal fields share names with legitimate selections on
+// repository-scoped or query objects. Reject them by name only inside
+// restricted User contexts; elsewhere the structural walkers enforce bindings.
+const USER_FIELD_NAMES_SHARED_WITH_NON_USER_TYPES: Record<string, true> = {
+  commitComments: true,
+  issues: true,
+  organization: true,
+  projectV2: true,
+  projects: true,
+  projectsV2: true,
+  pullRequests: true,
+};
+const USER_CONNECTION_FIELDS: Record<string, true> = {
+  assignableUsers: true,
+  assignedActors: true,
+  assignees: true,
+  collaborators: true,
+  contributors: true,
+  members: true,
+  mentionableUsers: true,
+  mentions: true,
+  participants: true,
+  recentUsers: true,
+  stargazers: true,
+  users: true,
+  watchers: true,
+};
+const USER_LEAF_FIELDS: Record<string, true> = {
+  actor: true,
+  assignee: true,
+  claimant: true,
+  createdBy: true,
+  creator: true,
+  editor: true,
+  lastEditedBy: true,
+  enabledBy: true,
+  headRepositoryOwner: true,
+  invitee: true,
+  inviter: true,
+  mergedBy: true,
+  pinnedBy: true,
+  signer: true,
+  uploadedBy: true,
+  user: true,
+  answerChosenBy: true,
+  closedBy: true,
+  deletedCommentAuthor: true,
+  dismisser: true,
+  requestedReviewer: true,
+  resolvedBy: true,
+  sponsor: true,
+  sponsored: true,
 };
 const RESTRICTED_FRAGMENT_TYPES: Record<string, true> = {
   User: true,
   RepositoryOwner: true,
+  ProfileOwner: true,
+  ProjectOwner: true,
+  ProjectV2Owner: true,
+  Sponsorable: true,
+  Team: true,
 };
 const ALLOWED_SEARCH_TYPES: Record<string, true> = {
   ISSUE: true,
@@ -351,14 +424,38 @@ export function authorizeLegacyGitHubGraphql(
     const repositoryNodeIds = new Set<string>();
     const inputBudget = { visited: 0 };
 
-    const scalarLeafVisitor = (field: FieldNode): LegacyGitHubGraphqlFailureReason | null =>
-      field.selectionSet ? 'operation_not_allowed' : null;
+    const scalarLeafVisitor = (field: FieldNode): LegacyGitHubGraphqlFailureReason | null => {
+      if (Object.hasOwn(FORBIDDEN_USER_FIELDS, field.name.value)) {
+        return 'operation_not_allowed';
+      }
+      return field.selectionSet ? 'operation_not_allowed' : null;
+    };
 
     const restrictedFragmentVisitor = (
       typeCondition: string,
-      visitField: (field: FieldNode) => LegacyGitHubGraphqlFailureReason | null
-    ): ((field: FieldNode) => LegacyGitHubGraphqlFailureReason | null) =>
-      Object.hasOwn(RESTRICTED_FRAGMENT_TYPES, typeCondition) ? scalarLeafVisitor : visitField;
+      visitField: (field: FieldNode) => LegacyGitHubGraphqlFailureReason | null,
+      depth: number,
+      activeFragments: Set<string>
+    ): ((field: FieldNode) => LegacyGitHubGraphqlFailureReason | null) => {
+      if (typeCondition === 'Team') {
+        return field => {
+          const name = field.name.value;
+          if (name === 'organization') {
+            return checkScalarLeafSelection(field.selectionSet, depth + 1, activeFragments);
+          }
+          if (Object.hasOwn(USER_CONNECTION_FIELDS, name)) {
+            return checkUserConnectionSelection(field.selectionSet, depth + 1, activeFragments);
+          }
+          if (Object.hasOwn(USER_LEAF_FIELDS, name)) {
+            return checkScalarLeafSelection(field.selectionSet, depth + 1, activeFragments);
+          }
+          return scalarLeafVisitor(field);
+        };
+      }
+      return Object.hasOwn(RESTRICTED_FRAGMENT_TYPES, typeCondition)
+        ? scalarLeafVisitor
+        : visitField;
+    };
 
     const walkSelection = (
       selectionSet: SelectionSetNode,
@@ -373,7 +470,8 @@ export function authorizeLegacyGitHubGraphql(
           const fieldName = node.name.value;
           if (
             Object.hasOwn(FORBIDDEN_ORGANIZATION_FIELDS, fieldName) ||
-            Object.hasOwn(FORBIDDEN_USER_FIELDS, fieldName)
+            (Object.hasOwn(FORBIDDEN_USER_FIELDS, fieldName) &&
+              !Object.hasOwn(USER_FIELD_NAMES_SHARED_WITH_NON_USER_TYPES, fieldName))
           ) {
             return 'operation_not_allowed';
           }
@@ -383,7 +481,12 @@ export function authorizeLegacyGitHubGraphql(
         }
         if (node.kind === Kind.INLINE_FRAGMENT) {
           const fragmentVisitor = node.typeCondition
-            ? restrictedFragmentVisitor(node.typeCondition.name.value, visitField)
+            ? restrictedFragmentVisitor(
+                node.typeCondition.name.value,
+                visitField,
+                depth,
+                activeFragments
+              )
             : visitField;
           const failure = walkSelection(
             node.selectionSet,
@@ -403,7 +506,12 @@ export function authorizeLegacyGitHubGraphql(
           fragment.selectionSet,
           depth + 1,
           activeFragments,
-          restrictedFragmentVisitor(fragment.typeCondition.name.value, visitField)
+          restrictedFragmentVisitor(
+            fragment.typeCondition.name.value,
+            visitField,
+            depth,
+            activeFragments
+          )
         );
         activeFragments.delete(fragmentName);
         if (failure !== null) return failure;
@@ -566,28 +674,13 @@ export function authorizeLegacyGitHubGraphql(
         if (name === 'owner') {
           return checkRepositoryOwnerSelection(field.selectionSet, depth + 1, activeFragments);
         }
-        if (
-          name === 'user' ||
-          name === 'headRepositoryOwner' ||
-          name === 'enabledBy' ||
-          name === 'mergedBy' ||
-          name === 'creator'
-        ) {
+        if (Object.hasOwn(USER_LEAF_FIELDS, name)) {
           return checkScalarLeafSelection(field.selectionSet, depth + 1, activeFragments);
         }
-        if (name === 'author' || name === 'committer') {
+        if (name === 'author' || name === 'committer' || name === 'onBehalfOf') {
           return checkActorSelection(field.selectionSet, depth + 1, activeFragments);
         }
-        if (
-          name === 'assignableUsers' ||
-          name === 'assignedActors' ||
-          name === 'assignees' ||
-          name === 'collaborators' ||
-          name === 'mentionableUsers' ||
-          name === 'participants' ||
-          name === 'stargazers' ||
-          name === 'watchers'
-        ) {
+        if (Object.hasOwn(USER_CONNECTION_FIELDS, name)) {
           return checkUserConnectionSelection(field.selectionSet, depth + 1, activeFragments);
         }
         return checkNestedSelection(field.selectionSet, depth + 1, activeFragments);

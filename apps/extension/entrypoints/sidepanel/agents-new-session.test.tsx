@@ -173,6 +173,30 @@ const setVirtualWindowStart = (windowStart: number): void => {
   virtualWindowStart = windowStart;
 };
 
+// Let every initial query notification and selection effect settle before
+// Checking which renders prompt keystrokes cause. Keep draining until two full
+// Macrotasks pass with no root render and no active queries so timing changes
+// Cannot leak into the baseline.
+const settleRootRenders = async (queryClient: QueryClient): Promise<void> => {
+  let quietTicks = 0;
+  for (let attempt = 0; attempt < 20; attempt += 1) {
+    const callsBeforeTick = agentsHookState.calls;
+    // eslint-disable-next-line no-await-in-loop -- Sequential ticks wait for queued query notifications to drain
+    await act(async () => {
+      // eslint-disable-next-line promise/avoid-new -- Flush the macrotask queue so pending query notifications settle
+      await new Promise(resolve => {
+        setTimeout(resolve, 0);
+      });
+    });
+    const isQuiet = agentsHookState.calls === callsBeforeTick && queryClient.isFetching() === 0;
+    quietTicks = isQuiet ? quietTicks + 1 : 0;
+    if (quietTicks >= 2) {
+      return;
+    }
+  }
+  throw new Error('Root renders did not settle');
+};
+
 describe('new session form', () => {
   it('invalidates active sessions and marks cached history stale without refetching after cloud creation', async () => {
     setupVirtualizerMock();
@@ -375,14 +399,7 @@ describe('new session form', () => {
       );
     });
 
-    // Let every initial query notification and selection effect settle before
-    // Checking which renders prompt keystrokes cause.
-    await act(async () => {
-      // eslint-disable-next-line promise/avoid-new -- Flush the macrotask queue so pending query notifications settle
-      await new Promise(resolve => {
-        setTimeout(resolve, 0);
-      });
-    });
+    await settleRootRenders(queryClient);
     const startDisabled = (): boolean =>
       screen.getByRole('button', { name: 'Start session' }).getAttribute('disabled') !== null;
     const before = agentsHookState.calls;
@@ -393,6 +410,7 @@ describe('new session form', () => {
       hint: screen.queryByText('Enter at least 3 characters') !== null,
     }).toStrictEqual({ calls: before, hint: true });
     fireEvent.change(textarea, { target: { value: '  ab' } });
+    await settleRootRenders(queryClient);
     expect(agentsHookState.calls).toBe(before);
 
     fireEvent.change(textarea, { target: { value: '  abc' } });
@@ -407,9 +425,11 @@ describe('new session form', () => {
     const afterValid = agentsHookState.calls;
     fireEvent.change(textarea, { target: { value: '  abcd' } });
     fireEvent.change(textarea, { target: { value: '  abcde' } });
+    await settleRootRenders(queryClient);
     expect(agentsHookState.calls).toBe(afterValid);
 
     fireEvent.change(textarea, { target: { value: '  ab' } });
+    await settleRootRenders(queryClient);
     expect({
       callsIncreased: agentsHookState.calls > afterValid,
       disabled: startDisabled(),

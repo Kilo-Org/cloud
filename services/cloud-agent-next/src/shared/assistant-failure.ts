@@ -115,20 +115,40 @@ const EXECUTION_STOPPED_MESSAGES = {
     'Execution stopped because it reached its time limit. You can continue in this chat.',
 } as const;
 
+const EXECUTION_RETRY_PREFIX = 'Execution stopped while the model request kept retrying: ';
+const EXECUTION_RETRY_SUFFIX = '. You can continue in this chat.';
+
+function stripTrailingPeriod(message: string): string {
+  return message.endsWith('.') ? message.slice(0, -1) : message;
+}
+
 export function executionStoppedMessage(
   reason: keyof typeof EXECUTION_STOPPED_MESSAGES,
   safeRetryMessage?: string
 ): string {
-  return safeRetryMessage === undefined
-    ? EXECUTION_STOPPED_MESSAGES[reason]
-    : `Execution stopped while the model request kept retrying: ${safeRetryMessage}. You can continue in this chat.`;
+  if (safeRetryMessage === undefined) return EXECUTION_STOPPED_MESSAGES[reason];
+  return `${EXECUTION_RETRY_PREFIX}${stripTrailingPeriod(safeRetryMessage)}${EXECUTION_RETRY_SUFFIX}`;
 }
 
 const EXECUTION_RETRY_MESSAGES: ReadonlySet<string> = new Set(
-  [...Object.values(ASSISTANT_FAILURE_MESSAGES), BYOK_INVALID_REQUEST_MESSAGE].map(message =>
-    executionStoppedMessage('no_progress', message)
+  [...Object.values(ASSISTANT_FAILURE_MESSAGES), BYOK_INVALID_REQUEST_MESSAGE].map(
+    stripTrailingPeriod
   )
 );
+
+function isExecutionRetryMessage(message: string): boolean {
+  if (!message.startsWith(EXECUTION_RETRY_PREFIX) || !message.endsWith(EXECUTION_RETRY_SUFFIX)) {
+    return false;
+  }
+  const retryMessage = message.slice(
+    EXECUTION_RETRY_PREFIX.length,
+    message.length - EXECUTION_RETRY_SUFFIX.length
+  );
+  return (
+    EXECUTION_RETRY_MESSAGES.has(stripTrailingPeriod(retryMessage)) ||
+    catalogLoadMessage(retryMessage) === retryMessage
+  );
+}
 
 export function projectSafeSessionError(source: unknown, reason: unknown): string {
   const safeError = projectSafeAssistantError(source) ?? classifyAssistantFailureMessage(source);
@@ -140,7 +160,7 @@ export function projectSafeSessionError(source: unknown, reason: unknown): strin
       reason === 'execution_limit') &&
     (source === executionStoppedMessage(reason) ||
       ((reason === 'no_progress' || reason === 'execution_limit') &&
-        EXECUTION_RETRY_MESSAGES.has(source)))
+        isExecutionRetryMessage(source)))
   ) {
     return source;
   }

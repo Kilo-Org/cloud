@@ -831,7 +831,7 @@ describe('sessionStatusErrorMessage', () => {
       'Execution stopped while the model request kept retrying: Assistant request was rate limited. You can continue in this chat.',
     ],
     [
-      'Execution stopped while the model request kept retrying: Your provider rejected the request. Check your provider account and settings.. You can continue in this chat.',
+      'Execution stopped while the model request kept retrying: Your provider rejected the request. Check your provider account and settings. You can continue in this chat.',
     ],
     [
       'Execution stopped while the model request kept retrying: The Kilo model catalog could not be loaded (HTTP 404). You can continue in this chat.',

@@ -242,6 +242,18 @@ describe('isCloudAgentExecutionStoppedMessage', () => {
   ])('rejects bounded-copy drift %s', message => {
     expect(isCloudAgentExecutionStoppedMessage(message)).toBe(false);
   });
+
+  it('normalizes a trailing period before appending the retry suffix', () => {
+    const message = cloudAgentExecutionStoppedMessage('no_progress', BYOK_INVALID_REQUEST_MESSAGE);
+    expect(message).toBe(
+      'Execution stopped while the model request kept retrying: Your provider rejected the request. Check your provider account and settings. You can continue in this chat.'
+    );
+    expect(
+      isCloudAgentExecutionStoppedMessage(
+        'Execution stopped while the model request kept retrying: Your provider rejected the request. Check your provider account and settings.. You can continue in this chat.'
+      )
+    ).toBe(true);
+  });
 });
 
 describe('isCloudAgentMissingAgentMessage', () => {

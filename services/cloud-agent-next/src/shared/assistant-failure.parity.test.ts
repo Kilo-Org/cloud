@@ -12,6 +12,7 @@ import {
   assistantFailureMessage,
   executionStoppedMessage,
   projectSafeAssistantError,
+  projectSafeSessionError,
 } from './assistant-failure.js';
 
 describe('assistant failure message mirror parity', () => {
@@ -33,13 +34,16 @@ describe('assistant failure message mirror parity', () => {
     const retryMessages = [
       ...Object.values(CLOUD_AGENT_ASSISTANT_FAILURE_MESSAGES),
       BYOK_INVALID_REQUEST_MESSAGE,
+      'The Kilo model catalog could not be loaded (network error)',
+      'The Kilo model catalog could not be loaded (unreadable response)',
+      'The Kilo model catalog could not be loaded (HTTP error)',
       'The Kilo model catalog could not be loaded (HTTP 404)',
     ];
     for (const reason of ['no_progress', 'execution_limit'] as const) {
       for (const retryMessage of retryMessages) {
-        expect(executionStoppedMessage(reason, retryMessage)).toBe(
-          cloudAgentExecutionStoppedMessage(reason, retryMessage)
-        );
+        const message = executionStoppedMessage(reason, retryMessage);
+        expect(message).toBe(cloudAgentExecutionStoppedMessage(reason, retryMessage));
+        expect(projectSafeSessionError(message, reason)).toBe(message);
       }
     }
   });

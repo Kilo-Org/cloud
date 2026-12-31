@@ -516,14 +516,17 @@ const CLOUD_AGENT_EXECUTION_RETRY_PREFIX =
   'Execution stopped while the model request kept retrying: ';
 const CLOUD_AGENT_EXECUTION_RETRY_SUFFIX = '. You can continue in this chat.';
 
+function stripTrailingPeriod(message: string): string {
+  return message.endsWith('.') ? message.slice(0, -1) : message;
+}
+
 /** Build the execution-stopped guidance the server emits for a reason. */
 export function cloudAgentExecutionStoppedMessage(
   reason: CloudAgentExecutionStoppedReason,
   safeRetryMessage?: string
 ): string {
-  return safeRetryMessage === undefined
-    ? CLOUD_AGENT_EXECUTION_STOPPED_MESSAGES[reason]
-    : `${CLOUD_AGENT_EXECUTION_RETRY_PREFIX}${safeRetryMessage}${CLOUD_AGENT_EXECUTION_RETRY_SUFFIX}`;
+  if (safeRetryMessage === undefined) return CLOUD_AGENT_EXECUTION_STOPPED_MESSAGES[reason];
+  return `${CLOUD_AGENT_EXECUTION_RETRY_PREFIX}${stripTrailingPeriod(safeRetryMessage)}${CLOUD_AGENT_EXECUTION_RETRY_SUFFIX}`;
 }
 
 export function isCloudAgentExecutionStoppedMessage(message: string): boolean {
@@ -539,10 +542,11 @@ export function isCloudAgentExecutionStoppedMessage(message: string): boolean {
     CLOUD_AGENT_EXECUTION_RETRY_PREFIX.length,
     message.length - CLOUD_AGENT_EXECUTION_RETRY_SUFFIX.length
   );
+  const normalizedRetryMessage = stripTrailingPeriod(retryMessage);
   return (
-    retryMessage === BYOK_INVALID_REQUEST_MESSAGE ||
-    (Object.values(CLOUD_AGENT_ASSISTANT_FAILURE_MESSAGES) as readonly string[]).includes(
-      retryMessage
+    stripTrailingPeriod(BYOK_INVALID_REQUEST_MESSAGE) === normalizedRetryMessage ||
+    (Object.values(CLOUD_AGENT_ASSISTANT_FAILURE_MESSAGES) as readonly string[]).some(
+      candidate => stripTrailingPeriod(candidate) === normalizedRetryMessage
     ) ||
     isCloudAgentModelCatalogUnavailableMessage(retryMessage)
   );

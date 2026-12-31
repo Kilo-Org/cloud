@@ -72,10 +72,21 @@ export function useCheckProviderConnection() {
   ): Promise<ProviderConnectionStatus> => {
     const organizationId = providerStatusOrganizationId(input.organizationId);
     if (input.platform === 'gitlab') {
+      // Personal and organization procedures resolve to nominally distinct
+      // tRPC option types even when structurally identical, so the branches
+      // stay separate instead of spreading a ternary into one query call.
+      if (organizationId === null) {
+        const status = await queryClient.query({
+          ...personalGitLabStatusQueryOptions(trpc),
+          staleTime: 0,
+        });
+        return {
+          connected: status.connected,
+          instanceUrl: status.integration?.instanceUrl ?? null,
+        };
+      }
       const status = await queryClient.query({
-        ...(organizationId === null
-          ? personalGitLabStatusQueryOptions(trpc)
-          : organizationGitLabStatusQueryOptions(trpc, organizationId)),
+        ...organizationGitLabStatusQueryOptions(trpc, organizationId),
         staleTime: 0,
       });
       return {

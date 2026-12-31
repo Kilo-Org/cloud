@@ -1,5 +1,5 @@
 /* eslint-disable id-length, jest/no-conditional-in-test, jest/max-expects, max-lines, require-await, sort-keys, typescript-eslint/no-base-to-string, typescript-eslint/no-unsafe-assignment, typescript-eslint/no-unsafe-type-assertion, typescript-eslint/require-await, unicorn/no-useless-undefined -- Fake CDP session returns verbatim responses for assertions; masked-output tests assert many unrelated fields at once. */
-import { describe, expect, it } from 'vitest';
+import { describe, expect, it, vi } from 'vitest';
 import { z } from 'zod';
 import { TAB_NOT_INSPECTABLE_ERROR } from './tab-debugger';
 import { pngScanlinesOf, writeRgbPng } from './browser-png-test-images';
@@ -937,6 +937,59 @@ describe('browser_find', () => {
     );
 
     expect(String(walker?.params?.['expression'])).toContain('"maxLines":50000');
+  });
+
+  it('does not join a full snapshot line set while searching', async () => {
+    const { session } = createSession({ axNodes: LONG_TREE, frameTree: MAIN_ONLY_FRAME_TREE });
+    const originalJoin = Array.prototype.join;
+    const joinedLengths: number[] = [];
+    const spy = vi.spyOn(Array.prototype, 'join').mockImplementation(function (
+      this: unknown[],
+      separator?: string
+    ): string {
+      joinedLengths.push(this.length);
+
+      return originalJoin.call(this, separator);
+    });
+
+    try {
+      await runReadBrowserTool('browser_find', { text: 'Needle 777' }, session);
+      await runReadBrowserTool('browser_find', { text: 'Needle 777' }, session, {
+        agentScope: { readableOrigins: ['https://app.example.com'] },
+      });
+    } finally {
+      spy.mockRestore();
+    }
+
+    expect(Math.max(0, ...joinedLengths)).toBeLessThan(100);
+  });
+
+  it('skips snapshot text rendering when renderText is false without changing lines', async () => {
+    const { session } = createSession({ axNodes: LONG_TREE, frameTree: MAIN_ONLY_FRAME_TREE });
+    const panelRendered = await captureBrowserAriaSnapshot(session, { maxLines: 5 });
+    const panelLinesOnly = await captureBrowserAriaSnapshot(session, {
+      maxLines: 5,
+      renderText: false,
+    });
+    const agentRendered = await captureAgentSnapshotView(
+      session,
+      { readableOrigins: ['https://app.example.com'] },
+      { maxLines: 5 }
+    );
+    const agentLinesOnly = await captureAgentSnapshotView(
+      session,
+      { readableOrigins: ['https://app.example.com'] },
+      { maxLines: 5, renderText: false }
+    );
+
+    expect(panelLinesOnly.lines).toStrictEqual(panelRendered.lines);
+    expect(panelLinesOnly.refs).toStrictEqual(panelRendered.refs);
+    expect(panelLinesOnly.truncated).toBe(panelRendered.truncated);
+    expect(panelLinesOnly.text).toBe('');
+    expect(agentLinesOnly.lines).toStrictEqual(agentRendered.lines);
+    expect(agentLinesOnly.refs).toStrictEqual(agentRendered.refs);
+    expect(agentLinesOnly.truncated).toBe(agentRendered.truncated);
+    expect(agentLinesOnly.text).toBe('');
   });
 
   it('names the line bound a capture actually stopped at', async () => {

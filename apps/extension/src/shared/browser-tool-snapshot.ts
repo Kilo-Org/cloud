@@ -260,6 +260,8 @@ export interface BrowserSnapshotArguments {
 export interface BrowserSnapshotCaptureOptions extends BrowserSnapshotArguments {
   /** Lines rendered before the walk stops; defaults to `MAX_BROWSER_TOOL_SNAPSHOT_LINES`. */
   readonly maxLines?: number | undefined;
+  /** When false, skip joining the rendered lines into `text`; defaults to true. */
+  readonly renderText?: boolean | undefined;
 }
 
 export interface BrowserAriaSnapshotCapture {
@@ -1344,18 +1346,24 @@ export const captureBrowserAriaSnapshot = async (
     merge: targeted || registration.mergeRefs === true,
   });
 
-  const body =
-    resolvedSnapshot.lines.length === 0
-      ? '(no accessibility nodes)'
-      : renderBrowserAriaSnapshot(resolvedSnapshot);
-  const text = resolvedSnapshot.truncated
-    ? `${body}\n... (snapshot truncated at ${String(options.maxLines ?? MAX_BROWSER_TOOL_SNAPSHOT_LINES)} lines)`
-    : body;
+  let text = '';
+
+  if (options.renderText !== false) {
+    const body =
+      resolvedSnapshot.lines.length === 0
+        ? '(no accessibility nodes)'
+        : renderBrowserAriaSnapshot(resolvedSnapshot);
+    const rendered = resolvedSnapshot.truncated
+      ? `${body}\n... (snapshot truncated at ${String(options.maxLines ?? MAX_BROWSER_TOOL_SNAPSHOT_LINES)} lines)`
+      : body;
+
+    text = boundBrowserToolText(rendered);
+  }
 
   return {
     lines: resolvedSnapshot.lines,
     refs: resolvedSnapshot.refs,
-    text: boundBrowserToolText(text),
+    text,
     truncated: resolvedSnapshot.truncated,
   };
 };

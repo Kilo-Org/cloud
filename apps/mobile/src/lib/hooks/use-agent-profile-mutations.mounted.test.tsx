@@ -172,15 +172,17 @@ type DefaultMutation = (input: { profileId: string; organizationId?: string }) =
 type ScopedDefaultHandle = {
   orgOne: DefaultMutation;
   orgTwo: DefaultMutation;
+  personal: DefaultMutation;
   trpc: ReturnType<typeof useTRPC>;
 };
 
-/** Two organizations' default switches sharing one query cache. */
+/** Two organizations' and the personal default switches sharing one query cache. */
 function ScopedDefaultProbe({ holder }: { holder: { current: ScopedDefaultHandle | null } }) {
   const trpc = useTRPC();
   holder.current = {
     orgOne: useAgentProfileMutations('org-1').setAsDefault.mutateAsync,
     orgTwo: useAgentProfileMutations('org-2').setAsDefault.mutateAsync,
+    personal: useAgentProfileMutations().setAsDefault.mutateAsync,
     trpc,
   };
   return null;
@@ -262,6 +264,383 @@ describe('useAgentProfileMutations scoped default generations', () => {
     await act(async () => {
       await other;
     });
+    unmount();
+  });
+
+  it('keeps a failed personal default rollback from stomping an organization optimistic default', async () => {
+    const first = deferredResponse();
+    const second = deferredResponse();
+    let calls = 0;
+    transport.mockImplementation(() => {
+      calls += 1;
+      return calls === 1 ? first.promise : second.promise;
+    });
+    const queryClient = createTestQueryClient();
+    const holder: { current: ScopedDefaultHandle | null } = { current: null };
+    const { unmount } = await renderWithProviders(<ScopedDefaultProbe holder={holder} />, {
+      queryClient,
+      wrapper: ({ children }: { children: ReactNode }) => (
+        <TRPCProvider trpcClient={trpcClient} queryClient={queryClient}>
+          {children}
+        </TRPCProvider>
+      ),
+    });
+    const handles = holder.current;
+    if (handles === null) {
+      throw new Error('scoped default probe did not render');
+    }
+    const combinedKey = handles.trpc.agentProfiles.listCombined.queryKey({
+      organizationId: 'org-1',
+    });
+    queryClient.setQueryData(combinedKey, {
+      orgProfiles: [
+        profileSummary({ id: 'org-a', isDefault: true, ownerType: 'organization' }),
+        profileSummary({ id: 'org-b', isDefault: false, ownerType: 'organization' }),
+      ],
+      personalProfiles: [
+        profileSummary({ id: 'personal-a', isDefault: true, ownerType: 'user' }),
+        profileSummary({ id: 'personal-b', isDefault: false, ownerType: 'user' }),
+      ],
+      effectiveDefaultId: 'personal-a',
+    });
+
+    const failedPersonal = handles.personal({ profileId: 'personal-b' });
+    await waitFor(() => callsTo('agentProfiles.setAsDefault') === 1);
+    const orgSwitch = handles.orgOne({ profileId: 'org-b' });
+    await waitFor(() => callsTo('agentProfiles.setAsDefault') === 2);
+
+    first.resolve(
+      Response.json(
+        {
+          error: {
+            message: 'boom',
+            code: -32_603,
+            data: {
+              code: 'INTERNAL_SERVER_ERROR',
+              httpStatus: 500,
+              path: 'agentProfiles.setAsDefault',
+            },
+          },
+        },
+        { status: 500 }
+      )
+    );
+    await act(async () => {
+      try {
+        await failedPersonal;
+      } catch {
+        // Expected rejection; the test asserts the newer optimistic write survives.
+      }
+    });
+
+    expect(queryClient.getQueryData(combinedKey)).toMatchObject({
+      orgProfiles: [
+        { id: 'org-a', isDefault: false },
+        { id: 'org-b', isDefault: true },
+      ],
+    });
+
+    second.resolve(Response.json({ result: { data: { success: true } } }));
+    await act(async () => {
+      await orgSwitch;
+    });
+    unmount();
+  });
+
+  it('keeps a failed organization default rollback from stomping a personal optimistic default', async () => {
+    const first = deferredResponse();
+    const second = deferredResponse();
+    let calls = 0;
+    transport.mockImplementation(() => {
+      calls += 1;
+      return calls === 1 ? first.promise : second.promise;
+    });
+    const queryClient = createTestQueryClient();
+    const holder: { current: ScopedDefaultHandle | null } = { current: null };
+    const { unmount } = await renderWithProviders(<ScopedDefaultProbe holder={holder} />, {
+      queryClient,
+      wrapper: ({ children }: { children: ReactNode }) => (
+        <TRPCProvider trpcClient={trpcClient} queryClient={queryClient}>
+          {children}
+        </TRPCProvider>
+      ),
+    });
+    const handles = holder.current;
+    if (handles === null) {
+      throw new Error('scoped default probe did not render');
+    }
+    const combinedKey = handles.trpc.agentProfiles.listCombined.queryKey({
+      organizationId: 'org-1',
+    });
+    queryClient.setQueryData(combinedKey, {
+      orgProfiles: [
+        profileSummary({ id: 'org-a', isDefault: true, ownerType: 'organization' }),
+        profileSummary({ id: 'org-b', isDefault: false, ownerType: 'organization' }),
+      ],
+      personalProfiles: [
+        profileSummary({ id: 'personal-a', isDefault: true, ownerType: 'user' }),
+        profileSummary({ id: 'personal-b', isDefault: false, ownerType: 'user' }),
+      ],
+      effectiveDefaultId: 'personal-a',
+    });
+
+    const failedOrg = handles.orgOne({ profileId: 'org-b' });
+    await waitFor(() => callsTo('agentProfiles.setAsDefault') === 1);
+    const personalSwitch = handles.personal({ profileId: 'personal-b' });
+    await waitFor(() => callsTo('agentProfiles.setAsDefault') === 2);
+
+    first.resolve(
+      Response.json(
+        {
+          error: {
+            message: 'boom',
+            code: -32_603,
+            data: {
+              code: 'INTERNAL_SERVER_ERROR',
+              httpStatus: 500,
+              path: 'agentProfiles.setAsDefault',
+            },
+          },
+        },
+        { status: 500 }
+      )
+    );
+    await act(async () => {
+      try {
+        await failedOrg;
+      } catch {
+        // Expected rejection; the test asserts the newer optimistic write survives.
+      }
+    });
+
+    expect(queryClient.getQueryData(combinedKey)).toMatchObject({
+      personalProfiles: [
+        { id: 'personal-a', isDefault: false },
+        { id: 'personal-b', isDefault: true },
+      ],
+      effectiveDefaultId: 'personal-b',
+    });
+
+    second.resolve(Response.json({ result: { data: { success: true } } }));
+    await act(async () => {
+      await personalSwitch;
+    });
+    unmount();
+  });
+
+  it('restores both fields when personal and organization defaults fail in sequence', async () => {
+    const personalResult = deferredResponse();
+    const orgResult = deferredResponse();
+    let calls = 0;
+    transport.mockImplementation(input => {
+      if (procedureOf(input) !== 'agentProfiles.setAsDefault') {
+        return Promise.resolve(Response.json({ result: { data: responses[procedureOf(input)] } }));
+      }
+      calls += 1;
+      return calls === 1 ? personalResult.promise : orgResult.promise;
+    });
+    const queryClient = createTestQueryClient();
+    const holder: { current: ScopedDefaultHandle | null } = { current: null };
+    const { unmount } = await renderWithProviders(<ScopedDefaultProbe holder={holder} />, {
+      queryClient,
+      wrapper: ({ children }: { children: ReactNode }) => (
+        <TRPCProvider trpcClient={trpcClient} queryClient={queryClient}>
+          {children}
+        </TRPCProvider>
+      ),
+    });
+    const handles = holder.current;
+    if (handles === null) {
+      throw new Error('scoped default probe did not render');
+    }
+    const combinedKey = handles.trpc.agentProfiles.listCombined.queryKey({
+      organizationId: 'org-1',
+    });
+    const initial = {
+      orgProfiles: [
+        profileSummary({ id: 'org-a', isDefault: true, ownerType: 'organization' }),
+        profileSummary({ id: 'org-b', isDefault: false, ownerType: 'organization' }),
+      ],
+      personalProfiles: [
+        profileSummary({ id: 'personal-a', isDefault: true, ownerType: 'user' }),
+        profileSummary({ id: 'personal-b', isDefault: false, ownerType: 'user' }),
+      ],
+      effectiveDefaultId: 'personal-a',
+    };
+    queryClient.setQueryData(combinedKey, initial);
+
+    const failedPersonal = handles.personal({ profileId: 'personal-b' });
+    await waitFor(() => callsTo('agentProfiles.setAsDefault') === 1);
+    const failedOrg = handles.orgOne({ profileId: 'org-b' });
+    await waitFor(() => callsTo('agentProfiles.setAsDefault') === 2);
+
+    personalResult.resolve(
+      Response.json(
+        {
+          error: {
+            message: 'boom',
+            code: -32_603,
+            data: {
+              code: 'INTERNAL_SERVER_ERROR',
+              httpStatus: 500,
+              path: 'agentProfiles.setAsDefault',
+            },
+          },
+        },
+        { status: 500 }
+      )
+    );
+    await act(async () => {
+      try {
+        await failedPersonal;
+      } catch {
+        // Expected rejection; the organization optimistic write must survive it.
+      }
+    });
+    expect(queryClient.getQueryData(combinedKey)).toMatchObject({
+      orgProfiles: [
+        { id: 'org-a', isDefault: false },
+        { id: 'org-b', isDefault: true },
+      ],
+      personalProfiles: [
+        { id: 'personal-a', isDefault: true },
+        { id: 'personal-b', isDefault: false },
+      ],
+      effectiveDefaultId: 'personal-a',
+    });
+
+    orgResult.resolve(
+      Response.json(
+        {
+          error: {
+            message: 'boom',
+            code: -32_603,
+            data: {
+              code: 'INTERNAL_SERVER_ERROR',
+              httpStatus: 500,
+              path: 'agentProfiles.setAsDefault',
+            },
+          },
+        },
+        { status: 500 }
+      )
+    );
+    await act(async () => {
+      try {
+        await failedOrg;
+      } catch {
+        // Expected rejection; the failed personal default must not be restored.
+      }
+    });
+    expect(queryClient.getQueryData(combinedKey)).toMatchObject(initial);
+    unmount();
+  });
+
+  it('restores both fields when organization and personal defaults fail in reverse order', async () => {
+    const orgResult = deferredResponse();
+    const personalResult = deferredResponse();
+    let calls = 0;
+    transport.mockImplementation(input => {
+      if (procedureOf(input) !== 'agentProfiles.setAsDefault') {
+        return Promise.resolve(Response.json({ result: { data: responses[procedureOf(input)] } }));
+      }
+      calls += 1;
+      return calls === 1 ? orgResult.promise : personalResult.promise;
+    });
+    const queryClient = createTestQueryClient();
+    const holder: { current: ScopedDefaultHandle | null } = { current: null };
+    const { unmount } = await renderWithProviders(<ScopedDefaultProbe holder={holder} />, {
+      queryClient,
+      wrapper: ({ children }: { children: ReactNode }) => (
+        <TRPCProvider trpcClient={trpcClient} queryClient={queryClient}>
+          {children}
+        </TRPCProvider>
+      ),
+    });
+    const handles = holder.current;
+    if (handles === null) {
+      throw new Error('scoped default probe did not render');
+    }
+    const combinedKey = handles.trpc.agentProfiles.listCombined.queryKey({
+      organizationId: 'org-1',
+    });
+    const initial = {
+      orgProfiles: [
+        profileSummary({ id: 'org-a', isDefault: true, ownerType: 'organization' }),
+        profileSummary({ id: 'org-b', isDefault: false, ownerType: 'organization' }),
+      ],
+      personalProfiles: [
+        profileSummary({ id: 'personal-a', isDefault: true, ownerType: 'user' }),
+        profileSummary({ id: 'personal-b', isDefault: false, ownerType: 'user' }),
+      ],
+      effectiveDefaultId: 'personal-a',
+    };
+    queryClient.setQueryData(combinedKey, initial);
+
+    const failedOrg = handles.orgOne({ profileId: 'org-b' });
+    await waitFor(() => callsTo('agentProfiles.setAsDefault') === 1);
+    const failedPersonal = handles.personal({ profileId: 'personal-b' });
+    await waitFor(() => callsTo('agentProfiles.setAsDefault') === 2);
+
+    orgResult.resolve(
+      Response.json(
+        {
+          error: {
+            message: 'boom',
+            code: -32_603,
+            data: {
+              code: 'INTERNAL_SERVER_ERROR',
+              httpStatus: 500,
+              path: 'agentProfiles.setAsDefault',
+            },
+          },
+        },
+        { status: 500 }
+      )
+    );
+    await act(async () => {
+      try {
+        await failedOrg;
+      } catch {
+        // Expected rejection; the personal optimistic write must survive it.
+      }
+    });
+    expect(queryClient.getQueryData(combinedKey)).toMatchObject({
+      orgProfiles: [
+        { id: 'org-a', isDefault: true },
+        { id: 'org-b', isDefault: false },
+      ],
+      personalProfiles: [
+        { id: 'personal-a', isDefault: false },
+        { id: 'personal-b', isDefault: true },
+      ],
+      effectiveDefaultId: 'personal-b',
+    });
+
+    personalResult.resolve(
+      Response.json(
+        {
+          error: {
+            message: 'boom',
+            code: -32_603,
+            data: {
+              code: 'INTERNAL_SERVER_ERROR',
+              httpStatus: 500,
+              path: 'agentProfiles.setAsDefault',
+            },
+          },
+        },
+        { status: 500 }
+      )
+    );
+    await act(async () => {
+      try {
+        await failedPersonal;
+      } catch {
+        // Expected rejection; the failed organization default must not be restored.
+      }
+    });
+    expect(queryClient.getQueryData(combinedKey)).toMatchObject(initial);
     unmount();
   });
 });

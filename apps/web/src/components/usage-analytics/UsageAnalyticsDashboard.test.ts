@@ -655,9 +655,33 @@ describe('UsageAnalyticsDashboard error state', () => {
     failEveryQuery({ data: { code: 'UNAUTHORIZED' } });
 
     const html = renderToStaticMarkup(renderDashboard(ORG_PROPS));
+    const { parseHTML } = createRequire(__filename)('linkedom') as {
+      parseHTML: (html: string) => { document: Document };
+    };
+    const { document } = parseHTML(`<html><body>${html}</body></html>`);
+    const alert = document.querySelector('[role="alert"]');
 
-    expect(html).toContain('Usage data is unavailable');
-    expect(html).not.toContain('Try again');
+    expect(alert).not.toBeNull();
+    expect(alert?.textContent).toContain('Usage data is unavailable');
+    expect(alert?.querySelector('svg')?.getAttribute('aria-hidden')).toBe('true');
+    expect(alert?.querySelector('button')).toBeNull();
+  });
+
+  it('announces the retryable failure in an alert region with a native Try again control', async () => {
+    failEveryQuery();
+
+    const mounted = await mountDashboard(ORG_PROPS);
+    try {
+      const alert = mounted.container.querySelector('[role="alert"]');
+      expect(alert).not.toBeNull();
+      expect(alert?.textContent).toContain('Usage data is unavailable');
+      expect(alert?.querySelector('svg')?.getAttribute('aria-hidden')).toBe('true');
+      const retry = alert?.querySelector('button');
+      expect(retry).not.toBeNull();
+      expect(retry?.textContent).toBe('Try again');
+    } finally {
+      mounted.unmount();
+    }
   });
 
   it('loads summary, breakdowns, timeseries, and table through one dashboard query', () => {
@@ -780,6 +804,7 @@ describe('UsageAnalyticsDashboard error state', () => {
     const mounted = await mountDashboard(ORG_PROPS);
     try {
       expect(mounted.container.textContent).toContain('Usage data is unavailable');
+      expect(mounted.container.querySelector('[role="alert"]')).not.toBeNull();
       expect(mounted.container.querySelector('[data-ai-adoption-score="true"]')).not.toBeNull();
       expect(mounted.container.querySelector('[data-active-kiloclaws="true"]')).not.toBeNull();
       expect(loadedPanels()).toEqual(['AIAdoptionScoreCard', 'ActiveKiloclawsTable'].sort());

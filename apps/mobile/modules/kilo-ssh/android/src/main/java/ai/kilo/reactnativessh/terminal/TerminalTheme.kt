@@ -1,5 +1,6 @@
 package ai.kilo.reactnativessh.terminal
 
+import com.termux.terminal.TerminalColors
 import com.termux.terminal.TerminalEmulator
 import com.termux.terminal.TextStyle
 import expo.modules.kotlin.records.Field
@@ -27,6 +28,9 @@ class TerminalTheme : Record {
     applyTo(palette.mCurrentColors)
     applyTo(palette.mDefaultColors)
   }
+
+  fun defaultColors(): IntArray =
+    TerminalColors.COLOR_SCHEME.mDefaultColors.copyOf().also(::applyTo)
 
   private fun applyTo(colors: IntArray) {
     colors[TextStyle.COLOR_INDEX_FOREGROUND] = foreground

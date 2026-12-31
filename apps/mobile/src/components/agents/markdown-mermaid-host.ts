@@ -1,4 +1,4 @@
-import { DIAGRAM_MESSAGE_KIND, RENDER_STATE_KEY } from './mermaid-host-protocol';
+import { DIAGRAM_MESSAGE_KIND, RENDER_STATE_KEY } from './markdown-mermaid-protocol';
 
 export const MERMAID_VERSION = '11.12.0';
 export const SCRIPT_FILE_NAME = `mermaid-${MERMAID_VERSION}.js`;
@@ -40,7 +40,7 @@ function report() {
 }
 function paint() {
   if (running || wanted === null) return;
-  const { ${RENDER_STATE_KEY.SOURCE}, ${RENDER_STATE_KEY.DARK}, ${RENDER_STATE_KEY.BACKGROUND}, ${RENDER_STATE_KEY.THEME_VARIABLES} } = wanted;
+  const { ${RENDER_STATE_KEY.SOURCE}: source, ${RENDER_STATE_KEY.DARK}: dark, ${RENDER_STATE_KEY.BACKGROUND}: background, ${RENDER_STATE_KEY.THEME_VARIABLES}: themeVariables } = wanted;
   wanted = null;
   running = true;
   document.documentElement.style.background = background;

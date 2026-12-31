@@ -12,7 +12,7 @@ import { MarkdownCodeFence } from './markdown-code-fence';
 import { type MarkdownCopyCodeHandler } from './markdown-handlers';
 import { HOST_PAGE, PAGE_FILE_NAME, SCRIPT_FILE_NAME } from './markdown-mermaid-host';
 import { type MarkdownPalette } from './markdown-palette';
-import { DIAGRAM_MESSAGE_KIND, RENDER_STATE_KEY } from './mermaid-host-protocol';
+import { DIAGRAM_MESSAGE_KIND, RENDER_STATE_KEY } from './markdown-mermaid-protocol';
 import { darkPieThemeVariables, lightPieThemeVariables } from './mermaid-pie-theme';
 
 /**
@@ -138,7 +138,12 @@ type RenderState = {
  * rather than a state this caller reaches.
  */
 function renderCall(state: RenderState): string {
-  const { source, dark, background, themeVariables } = state;
+  const {
+    [RENDER_STATE_KEY.SOURCE]: source,
+    [RENDER_STATE_KEY.DARK]: dark,
+    [RENDER_STATE_KEY.BACKGROUND]: background,
+    [RENDER_STATE_KEY.THEME_VARIABLES]: themeVariables,
+  } = state;
   const wire = {
     [RENDER_STATE_KEY.SOURCE]: source,
     [RENDER_STATE_KEY.DARK]: dark,

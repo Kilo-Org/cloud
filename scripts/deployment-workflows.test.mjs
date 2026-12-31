@@ -1663,8 +1663,10 @@ test('successful main CI selects the tested deployment SHA', () => {
   assert.match(check.run, /node scripts\/ci\/find-green-main-sha\.mjs "\$\{args\[@\]\}"/);
   const selector = readFileSync(findGreenMainShaScript, 'utf8');
   assert.match(selector, /per_page=100&page=\$\{page\}/);
-  assert.match(selector, /head_branch !== 'main'/);
+  assert.match(selector, /head_branch === 'main'/);
   assert.match(selector, /KWF_PUBLISHER_APP_ID = 6230287/);
+  assert.match(selector, /maxBuffer: MAX_GH_BUFFER/);
+  assert.match(selector, /head_sha=\$\{sha\}&event=push&per_page=100/);
   assert.match(
     check.run,
     /if \[ "\$\{GITHUB_EVENT_NAME:-\}" = schedule \]; then\s+candidate_ref=refs\/remotes\/origin\/main/
@@ -11187,6 +11189,15 @@ test('manual deploy-workers dispatch requires an allowlisted operator and select
   const admit = workers.jobs['admit-manual'];
   assert.ok(admit, 'admit-manual job must exist');
   assert.equal(admit.permissions['id-token'], undefined, 'admit-manual holds no OIDC permission');
+  assert.deepEqual(admit.permissions, {
+    contents: 'read',
+    actions: 'read',
+    checks: 'read',
+  });
+  assert.equal(workers.permissions.checks, undefined, 'checks: read stays job-scoped');
+  const trustedCheckout = admit.steps.find(step => step.name === 'Checkout code');
+  assert.equal(trustedCheckout.with.ref, '${{ github.sha }}');
+  assert.equal(trustedCheckout.with['fetch-depth'], 0);
   const legacy = {
     steps: {
       deploy_gate_mode: { outputs: { gate: 'legacy' } },
@@ -11287,10 +11298,12 @@ test('manual deploy-workers dispatch requires an allowlisted operator and select
     dir,
     `if [ "$1" != api ]; then echo "unexpected gh invocation: $*" >&2; exit 99; fi
 url="$2"
+if [[ "$url" == "repos/Kilo-Org/cloud/actions/workflows/ci.yml/runs?per_page=100&page=1" ||
+      "$url" == "repos/Kilo-Org/cloud/actions/workflows/ci.yml/runs?"head_sha=*"&event=push&per_page=100" ]]; then
+  printf '%s\\n' "$FAKE_RUNS"
+  exit 0
+fi
 case "$url" in
-  "repos/Kilo-Org/cloud/actions/workflows/ci.yml/runs?per_page=100&page=1")
-    printf '%s\\n' "$FAKE_RUNS"
-    ;;
   repos/Kilo-Org/cloud/commits/*)
     suffix="\${url#repos/Kilo-Org/cloud/commits/}"
     suffix="\${suffix#*/}"

@@ -9,6 +9,11 @@ const REPO_RE = /^[A-Za-z0-9_.-]+\/[A-Za-z0-9_.-]+$/;
 const WORKFLOW_RE = /^[A-Za-z0-9_.-]+$/;
 const DEFAULT_MAX_COMMITS = 40;
 const MAX_ALLOWED_COMMITS = 100;
+const MAX_GH_BUFFER = 64 * 1024 * 1024;
+const WORKFLOW_RUNS_JQ =
+  '{workflow_runs: [.workflow_runs[] | {head_branch, event, status, conclusion, head_sha, created_at}]}';
+const CHECK_RUNS_JQ =
+  '{check_runs: [.check_runs[] | {name, status, conclusion, app: {id: .app.id}}]}';
 
 export function parseArgs(argv = process.argv.slice(2), env = process.env) {
   const options = {
@@ -94,16 +99,30 @@ export function hasTrustedNativeCheckSuccess(response, checkName) {
   );
 }
 
+function errorDetail(error) {
+  const stderr = String(error?.stderr ?? '').trim();
+  if (stderr) return stderr;
+  if (error?.code) return String(error.code);
+  if (error?.message) return String(error.message);
+  return 'unknown error';
+}
+
+function jqForPath(path) {
+  if (/\/actions\/workflows\/[^/]+\/runs\?/.test(path)) return WORKFLOW_RUNS_JQ;
+  if (/\/commits\/[0-9a-f]{40}\/check-runs\?/.test(path)) return CHECK_RUNS_JQ;
+  throw new Error(`Unsupported GitHub API path: ${path}`);
+}
+
 function defaultGhApi(path) {
   let stdout;
   try {
-    stdout = execFileSync('gh', ['api', path], {
+    stdout = execFileSync('gh', ['api', path, '--jq', jqForPath(path)], {
       encoding: 'utf8',
+      maxBuffer: MAX_GH_BUFFER,
       stdio: ['ignore', 'pipe', 'pipe'],
     });
   } catch (error) {
-    const stderr = String(error.stderr ?? '').trim();
-    throw new Error(`Failed to look up ${path}${stderr ? `: ${stderr}` : ''}`);
+    throw new Error(`Failed to look up ${path}: ${errorDetail(error)}`);
   }
   try {
     return JSON.parse(stdout);
@@ -120,9 +139,8 @@ function defaultIsAncestor(sha, ref) {
     return true;
   } catch (error) {
     if (error.status === 1) return false;
-    const stderr = String(error.stderr ?? '').trim();
     throw new Error(
-      `Failed to test whether ${sha} is an ancestor of ${ref}${stderr ? `: ${stderr}` : ''}`
+      `Failed to test whether ${sha} is an ancestor of ${ref}: ${errorDetail(error)}`
     );
   }
 }
@@ -139,8 +157,7 @@ function defaultListCommits(ref, maxCommits) {
       .map(line => line.trim())
       .filter(Boolean);
   } catch (error) {
-    const stderr = String(error.stderr ?? '').trim();
-    throw new Error(`Failed to list commits of ${ref}${stderr ? `: ${stderr}` : ''}`);
+    throw new Error(`Failed to list commits of ${ref}: ${errorDetail(error)}`);
   }
 }
 
@@ -148,43 +165,58 @@ function workflowRunsPath(repo, workflow, page) {
   return `repos/${repo}/actions/workflows/${encodeURIComponent(workflow)}/runs?per_page=100&page=${page}`;
 }
 
+function exactWorkflowRunsPath(repo, workflow, sha) {
+  return `repos/${repo}/actions/workflows/${encodeURIComponent(workflow)}/runs?head_sha=${sha}&event=push&per_page=100`;
+}
+
 function checkRunsPath(repo, sha, checkName) {
   return `repos/${repo}/commits/${sha}/check-runs?check_name=${encodeURIComponent(checkName)}&per_page=100`;
 }
 
-function findLatestLegacyGreenMainSha(
-  { repo, workflow, ancestor, exactSha },
-  { ghApi, isAncestor }
-) {
+function parseWorkflowRuns(response, workflow) {
+  if (!response || typeof response !== 'object' || !Array.isArray(response.workflow_runs)) {
+    throw new Error(`Failed to parse workflow runs for ${workflow}`);
+  }
+  return [...response.workflow_runs]
+    .sort((left, right) =>
+      String(left?.created_at ?? '').localeCompare(String(right?.created_at ?? ''))
+    )
+    .reverse();
+}
+
+function isLegacyGreenMainPush(run) {
+  return (
+    run?.head_branch === 'main' &&
+    run?.event === 'push' &&
+    run?.status === 'completed' &&
+    run?.conclusion === 'success' &&
+    typeof run?.head_sha === 'string' &&
+    run.head_sha !== ''
+  );
+}
+
+function findLatestLegacyGreenMainSha({ repo, workflow, ancestor }, { ghApi, isAncestor }) {
   let page = 1;
   while (true) {
     const response = ghApi(workflowRunsPath(repo, workflow, page));
-    if (!response || typeof response !== 'object' || !Array.isArray(response.workflow_runs)) {
-      throw new Error(`Failed to parse workflow runs for ${workflow}`);
-    }
-    const runs = [...response.workflow_runs]
-      .sort((left, right) =>
-        String(left?.created_at ?? '').localeCompare(String(right?.created_at ?? ''))
-      )
-      .reverse();
+    const runs = parseWorkflowRuns(response, workflow);
     for (const run of runs) {
-      if (
-        run?.head_branch !== 'main' ||
-        run?.event !== 'push' ||
-        run?.status !== 'completed' ||
-        run?.conclusion !== 'success'
-      ) {
-        continue;
-      }
-      const sha = run.head_sha;
-      if (typeof sha !== 'string' || sha === '') continue;
-      if (exactSha && sha !== exactSha) continue;
-      if (ancestor && !isAncestor(sha, ancestor)) continue;
-      return sha;
+      if (!isLegacyGreenMainPush(run)) continue;
+      if (ancestor && !isAncestor(run.head_sha, ancestor)) continue;
+      return run.head_sha;
     }
     if (response.workflow_runs.length < 100) return '';
     page += 1;
   }
+}
+
+function findExactLegacyGreenMainSha({ repo, workflow, exactSha }, { ghApi }) {
+  const response = ghApi(exactWorkflowRunsPath(repo, workflow, exactSha));
+  for (const run of parseWorkflowRuns(response, workflow)) {
+    if (!isLegacyGreenMainPush(run)) continue;
+    if (run.head_sha === exactSha) return exactSha;
+  }
+  return '';
 }
 
 export function findLatestGreenMainSha(options, deps = {}) {
@@ -196,19 +228,24 @@ export function findLatestGreenMainSha(options, deps = {}) {
   const { repo, workflow, ancestor = '', exactSha = '', checkName = '' } = options;
   const maxCommits = options.maxCommits ?? DEFAULT_MAX_COMMITS;
 
+  if (exactSha) {
+    if (!SHA_RE.test(exactSha)) {
+      throw new Error(`exactSha must be a 40-hex commit SHA (got '${exactSha}')`);
+    }
+    if (ancestor && !isAncestor(exactSha, ancestor)) return '';
+    if (checkName) {
+      const response = ghApi(checkRunsPath(repo, exactSha, checkName));
+      if (hasTrustedNativeCheckSuccess(response, checkName)) return exactSha;
+    }
+    return findExactLegacyGreenMainSha({ repo, workflow, exactSha }, { ghApi });
+  }
+
   const legacySha = findLatestLegacyGreenMainSha(
-    { repo, workflow, ancestor, exactSha },
+    { repo, workflow, ancestor },
     { ghApi, isAncestor }
   );
 
   if (!checkName) return legacySha;
-
-  if (exactSha) {
-    if (legacySha === exactSha) return legacySha;
-    if (ancestor && !isAncestor(exactSha, ancestor)) return '';
-    const response = ghApi(checkRunsPath(repo, exactSha, checkName));
-    return hasTrustedNativeCheckSuccess(response, checkName) ? exactSha : '';
-  }
 
   const ref = ancestor || 'HEAD';
   const commits = listCommits(ref, maxCommits);
@@ -226,10 +263,7 @@ async function main() {
   if (sha) process.stdout.write(`${sha}\n`);
 }
 
-const invokedDirectly =
-  process.argv[1] !== undefined && pathToFileURL(process.argv[1]).href === import.meta.url;
-
-if (invokedDirectly) {
+if (process.argv[1] && import.meta.url === pathToFileURL(process.argv[1]).href) {
   try {
     await main();
   } catch (error) {

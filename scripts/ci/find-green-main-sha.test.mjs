@@ -1,6 +1,6 @@
 import assert from 'node:assert/strict';
 import { spawnSync } from 'node:child_process';
-import { mkdirSync, mkdtempSync, rmSync, writeFileSync } from 'node:fs';
+import { mkdirSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import test from 'node:test';
@@ -181,7 +181,7 @@ test('falls back cleanly to the latest green legacy ci.yml push run', () => {
   );
 });
 
-test('supports exact-sha selection through either the legacy run or the trusted Check Run', () => {
+test('exact-sha selection checks the native Check Run first and falls back to head_sha', () => {
   const target = sha(2);
   const options = {
     repo: REPO,
@@ -190,10 +190,32 @@ test('supports exact-sha selection through either the legacy run or the trusted 
     exactSha: target,
     checkName: 'kwf/ci',
   };
+  const exactLegacyPath = `repos/${REPO}/actions/workflows/ci.yml/runs?head_sha=${target}&event=push&per_page=100`;
+  const checkRunPath = `repos/${REPO}/commits/${target}/check-runs?check_name=kwf%2Fci&per_page=100`;
+
+  const trustedGh = fakeGh({
+    workflowRuns: [legacyRun(target)],
+    checkRunsBySha: { [target]: [checkRun()] },
+  });
+  const trustedAncestors = [];
+  assert.equal(
+    findLatestGreenMainSha(options, {
+      ghApi: trustedGh,
+      isAncestor: (left, right) => {
+        trustedAncestors.push([left, right]);
+        return true;
+      },
+      listCommits: noGit.listCommits,
+    }),
+    target,
+    'a trusted Check Run of the exact commit is accepted'
+  );
+  assert.deepEqual(trustedAncestors, [[target, 'HEAD']]);
+  assert.deepEqual(trustedGh.calls, [checkRunPath], 'native Check Run is the single lookup');
 
   const legacyGh = fakeGh({
     workflowRuns: [legacyRun(target)],
-    checkRunsBySha: { [target]: [checkRun()] },
+    checkRunsBySha: {},
   });
   const legacyAncestors = [];
   assert.equal(
@@ -209,31 +231,18 @@ test('supports exact-sha selection through either the legacy run or the trusted 
     'a successful main push run of the exact commit is accepted'
   );
   assert.deepEqual(legacyAncestors, [[target, 'HEAD']]);
-  assert.equal(
-    legacyGh.calls.filter(path => path.includes('/check-runs?')).length,
-    0,
-    'a legacy-proven exact commit needs no check-run read'
-  );
+  assert.deepEqual(legacyGh.calls, [checkRunPath, exactLegacyPath]);
 
-  const trustedGh = fakeGh({ workflowRuns: [], checkRunsBySha: { [target]: [checkRun()] } });
-  const trustedAncestors = [];
+  const legacyOnlyGh = fakeGh({ workflowRuns: [legacyRun(target)] });
   assert.equal(
-    findLatestGreenMainSha(options, {
-      ghApi: trustedGh,
-      isAncestor: (left, right) => {
-        trustedAncestors.push([left, right]);
-        return true;
-      },
-      listCommits: noGit.listCommits,
-    }),
+    findLatestGreenMainSha(
+      { repo: REPO, workflow: 'ci.yml', ancestor: 'HEAD', exactSha: target },
+      { ghApi: legacyOnlyGh, isAncestor: () => true, listCommits: noGit.listCommits }
+    ),
     target,
-    'a trusted Check Run of the exact commit is accepted'
+    'exact-sha without a check name still uses the single head_sha query'
   );
-  assert.deepEqual(trustedAncestors, [[target, 'HEAD']]);
-  assert.equal(
-    trustedGh.calls.at(-1),
-    `repos/${REPO}/commits/${target}/check-runs?check_name=kwf%2Fci&per_page=100`
-  );
+  assert.deepEqual(legacyOnlyGh.calls, [exactLegacyPath]);
 
   const neitherGh = fakeGh({ workflowRuns: [], checkRunsBySha: {} });
   assert.equal(
@@ -244,6 +253,7 @@ test('supports exact-sha selection through either the legacy run or the trusted 
     }),
     ''
   );
+  assert.deepEqual(neitherGh.calls, [checkRunPath, exactLegacyPath]);
 
   const foreignGh = fakeGh({
     workflowRuns: [],
@@ -258,9 +268,10 @@ test('supports exact-sha selection through either the legacy run or the trusted 
     '',
     'a forged Check Run of the exact commit is not accepted'
   );
+  assert.deepEqual(foreignGh.calls, [checkRunPath, exactLegacyPath]);
 
   const nonAncestorGh = fakeGh({
-    workflowRuns: [],
+    workflowRuns: [legacyRun(target)],
     checkRunsBySha: { [target]: [checkRun()] },
   });
   assert.equal(
@@ -272,11 +283,7 @@ test('supports exact-sha selection through either the legacy run or the trusted 
     '',
     'a commit that is not an ancestor is rejected even with a trusted Check Run'
   );
-  assert.equal(
-    nonAncestorGh.calls.filter(path => path.includes('/check-runs?')).length,
-    0,
-    'the check-run API is not consulted for a non-ancestor'
-  );
+  assert.deepEqual(nonAncestorGh.calls, [], 'the API is not consulted for a non-ancestor');
 });
 
 test('fails closed on API errors and malformed GitHub responses', () => {
@@ -433,6 +440,61 @@ test('the CLI prints the selected SHA and exits non-zero when the API fails', ()
     assert.notEqual(parseError.status, 0);
     assert.equal(parseError.stdout, '');
     assert.match(parseError.stderr, /Failed to parse GitHub API response/);
+
+    const emptyDir = join(workspace, 'empty');
+    mkdirSync(emptyDir, { recursive: true });
+    const missingGh = spawnSync(
+      process.execPath,
+      [script, '--repo', REPO, '--workflow', 'ci.yml'],
+      { encoding: 'utf8', env: { ...process.env, PATH: emptyDir } }
+    );
+    assert.notEqual(missingGh.status, 0);
+    assert.equal(missingGh.stdout, '');
+    assert.match(missingGh.stderr, /Failed to look up/);
+    assert.match(missingGh.stderr, /ENOENT|Command failed/);
+  } finally {
+    rmSync(workspace, { recursive: true, force: true });
+  }
+});
+
+test('the CLI succeeds on a GitHub response larger than the default execFileSync buffer', () => {
+  const workspace = mkdtempSync(join(tmpdir(), 'green-main-cli-large-'));
+  const bin = join(workspace, 'bin');
+  mkdirSync(bin, { recursive: true });
+  const payloadPath = join(workspace, 'payload.json');
+  const argsPath = join(workspace, 'args');
+  const script = fileURLToPath(new URL('./find-green-main-sha.mjs', import.meta.url));
+  try {
+    const green = sha(1);
+    const payload = JSON.stringify({
+      workflow_runs: [
+        {
+          ...legacyRun(green),
+          padding: 'x'.repeat(1_300_000),
+        },
+      ],
+    });
+    assert.ok(payload.length > 1_200_000);
+    writeFileSync(payloadPath, payload);
+    writeFileSync(
+      join(bin, 'gh'),
+      `#!/bin/sh\nprintf '%s\\n' "$*" > "$GH_ARGS"\ncat "$GH_PAYLOAD"\n`,
+      { mode: 0o755 }
+    );
+    const result = spawnSync(process.execPath, [script, '--repo', REPO, '--workflow', 'ci.yml'], {
+      encoding: 'utf8',
+      env: {
+        ...process.env,
+        PATH: `${bin}:${process.env.PATH}`,
+        GH_PAYLOAD: payloadPath,
+        GH_ARGS: argsPath,
+      },
+    });
+    assert.equal(result.status, 0, result.stderr);
+    assert.equal(result.stdout, `${green}\n`);
+    const invoked = readFileSync(argsPath, 'utf8');
+    assert.match(invoked, /--jq/);
+    assert.match(invoked, /\{workflow_runs: \[\.workflow_runs\[\]/);
   } finally {
     rmSync(workspace, { recursive: true, force: true });
   }

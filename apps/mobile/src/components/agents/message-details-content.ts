@@ -1,4 +1,4 @@
-import { isSnapshotProgressPart, type StoredMessage } from '@kilocode/cloud-agent-sdk';
+import { type StoredMessage } from '@kilocode/cloud-agent-sdk';
 
 import { i18n } from '@/i18n';
 import { type SessionModelOption } from '@/lib/hooks/use-session-model-options';
@@ -66,11 +66,7 @@ export function getMessageDetailsContent(
   const callback = continuation ? null : parseChildSessionCallbackMessage(message);
   let copyable = continuation
     ? ''
-    : messageTextParts(message.parts)
-        .filter(part => !isSnapshotProgressPart(part))
-        .map(part => part.text)
-        .filter(text => text.length > 0)
-        .join('\n\n');
+    : collectCopyableText({ parts: messageTextParts(message.parts) });
   if (callback) {
     copyable = childSessionCallbackCopyText(callback) ?? '';
   }

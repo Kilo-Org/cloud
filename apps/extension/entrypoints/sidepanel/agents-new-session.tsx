@@ -50,6 +50,7 @@ import type { SignedInAccount } from '@/src/shared/account-credential';
 import { useAccountCredential } from './account-credential-context';
 import { ModelPicker } from './model-picker';
 import { useGatewayModels } from './use-gateway-models';
+import type { ModelPreferencesCache } from './model-preferences-state';
 import { useModelPreferences } from './use-model-preferences';
 
 const PROMPT_MIN_LENGTH = 3;
@@ -570,7 +571,16 @@ export const AgentsNewSession = ({
     mutationFn: (input: { model: string; variant?: string }) =>
       // eslint-disable-next-line @typescript-eslint/no-unsafe-type-assertion -- tRPC mutation input union
       trpcClient.modelPreferences.setLastSelected.mutate(input as never),
-    onSuccess: () => queryClient.invalidateQueries({ queryKey: MODEL_PREFERENCES_QUERY_ROOT }),
+    onSuccess: (_data, input) => {
+      const lastSelected =
+        input.variant === undefined
+          ? { model: input.model }
+          : { model: input.model, variant: input.variant };
+      queryClient.setQueriesData<ModelPreferencesCache>(
+        { queryKey: [...MODEL_PREFERENCES_QUERY_ROOT, auth.identity] },
+        current => (current === undefined ? current : { ...current, lastSelected })
+      );
+    },
   });
 
   const {

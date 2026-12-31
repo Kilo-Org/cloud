@@ -641,6 +641,118 @@ describe('useModelPreferences hook', () => {
     expect(tokenFor).toHaveBeenCalledOnce();
   });
 
+  it('coalesces rapid favorite toggles into one reconciliation fetch after the queue settles', async () => {
+    const pendingMutations: ((response: Response) => void)[] = [];
+    let getCount = 0;
+    const fetchMock = vi.fn((_input: RequestInfo | URL, init?: RequestInit) => {
+      if (init?.method === 'POST') {
+        return new Promise<Response>(resolve => {
+          pendingMutations.push(resolve);
+        });
+      }
+
+      getCount += 1;
+      return Promise.resolve(favoritesResponse([]));
+    });
+    vi.stubGlobal('fetch', fetchMock);
+    const wrapper = createWrapper(createClient(), createCredential());
+    const { result } = renderHook(
+      () => useModelPreferences({ auth: signedIn('grant-a'), organizationId: undefined }),
+      { wrapper }
+    );
+
+    await waitFor(() => {
+      expect(result.current.status).toBe('ready');
+    });
+    expect(getCount).toBe(1);
+
+    act(() => {
+      result.current.toggleFavorite(favoriteModel);
+      result.current.toggleFavorite(favoriteModel);
+    });
+    await waitFor(() => {
+      expect(pendingMutations).toHaveLength(1);
+    });
+    expect(getCount).toBe(1);
+
+    await act(async () => {
+      pendingMutations[0]?.(mutationSuccessResponse());
+      await new Promise(resolve => {
+        setTimeout(resolve, 0);
+      });
+    });
+    await waitFor(() => {
+      expect(pendingMutations).toHaveLength(2);
+    });
+    expect(getCount).toBe(1);
+
+    await act(async () => {
+      pendingMutations[1]?.(mutationSuccessResponse());
+      await new Promise(resolve => {
+        setTimeout(resolve, 0);
+      });
+    });
+    await waitFor(() => {
+      expect(getCount).toBe(2);
+    });
+  });
+
+  it('reconciles each enqueued key independently across a key switch', async () => {
+    const pendingMutation: { resolve?: (response: Response) => void } = {};
+    const getUrls: string[] = [];
+    const fetchMock = vi.fn((input: RequestInfo | URL, init?: RequestInit) => {
+      if (init?.method === 'POST') {
+        return new Promise<Response>(resolve => {
+          pendingMutation.resolve = resolve;
+        });
+      }
+
+      getUrls.push(
+        typeof input === 'string' ? input : input instanceof URL ? input.href : input.url
+      );
+      return Promise.resolve(favoritesResponse([]));
+    });
+    vi.stubGlobal('fetch', fetchMock);
+    const queryClient = createClient();
+    const wrapper = createWrapper(queryClient, createCredential());
+    const { result, rerender } = renderHook(
+      ({ organizationId }: { organizationId: string | undefined }) =>
+        useModelPreferences({ auth: signedIn('grant-a'), organizationId }),
+      { initialProps: { organizationId: 'org-a' }, wrapper }
+    );
+
+    await waitFor(() => {
+      expect(result.current.status).toBe('ready');
+    });
+    const invalidateSpy = vi.spyOn(queryClient, 'invalidateQueries');
+    act(() => {
+      result.current.toggleFavorite(favoriteModel);
+    });
+    await waitFor(() => {
+      expect(pendingMutation.resolve).toBeDefined();
+    });
+
+    rerender({ organizationId: 'org-b' });
+    await waitFor(() => {
+      expect(result.current.status).toBe('ready');
+      expect(getUrls.some(url => url.includes('org-b'))).toBe(true);
+    });
+    expect(invalidateSpy).not.toHaveBeenCalled();
+
+    await act(async () => {
+      pendingMutation.resolve?.(mutationSuccessResponse());
+      await new Promise(resolve => {
+        setTimeout(resolve, 0);
+      });
+    });
+
+    await waitFor(() => {
+      expect(invalidateSpy).toHaveBeenCalledExactlyOnceWith({
+        queryKey: ['side-panel', 'model-preferences', 'grant-a', 'org-a'],
+      });
+    });
+  });
+
   it('reuses fresh cached preferences from the shared query key', async () => {
     const fetchMock = vi.fn();
     vi.stubGlobal('fetch', fetchMock);
@@ -691,6 +803,24 @@ describe('useModelPreferences hook', () => {
 });
 
 describe('optimistic favorite toggle helper', () => {
+  it('skips invalidation when the caller coalesces it', async () => {
+    const queryClient = createClient();
+    const invalidateSpy = vi.spyOn(queryClient, 'invalidateQueries');
+    queryClient.setQueryData(queryKey, { favorites: ['a'] });
+
+    const result = await runOptimisticFavoriteToggle({
+      invalidate: false,
+      modelId: 'b',
+      mutate: () => Promise.resolve(),
+      queryClient,
+      queryKey: [...queryKey],
+    });
+
+    expect(result).toStrictEqual({ ok: true });
+    expect(queryClient.getQueryData(queryKey)).toStrictEqual({ favorites: ['a', 'b'] });
+    expect(invalidateSpy).not.toHaveBeenCalled();
+  });
+
   it('adds the id immediately and keeps the optimistic list after success', async () => {
     const queryClient = new QueryClient({
       defaultOptions: { queries: { retry: false } },

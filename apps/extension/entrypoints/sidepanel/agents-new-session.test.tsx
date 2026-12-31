@@ -8,6 +8,7 @@ import { describe, expect, it, vi } from 'vitest';
 
 import {
   activeSessionsQueryKey,
+  MODEL_PREFERENCES_QUERY_ROOT,
   sessionHistoryQueryKey,
 } from '../../src/shared/side-panel-query-options';
 import { AgentsNewSession } from './agents-new-session';
@@ -60,6 +61,12 @@ vi.mock('./use-gateway-models', () => ({
         isPreferred: true,
         name: 'Claude Sonnet 4.5',
         variants: [],
+      },
+      {
+        id: 'openai/gpt-5',
+        isPreferred: false,
+        name: 'GPT-5',
+        variants: ['high', 'low'],
       },
     ],
     refetchModels: resolvedVoid,
@@ -153,6 +160,7 @@ const setupVirtualizerMock = (): void => {
   scrollToIndexMock.mockReset();
   useVirtualizerMock.mockImplementation((options: { readonly count: number }) => ({
     getTotalSize: () => options.count * 32,
+    measureElement: noop,
     getVirtualItems: () => {
       const start = Math.min(virtualWindowStart, Math.max(0, options.count - 1));
       const length = Math.min(8, Math.max(0, options.count - start));
@@ -170,6 +178,64 @@ const setVirtualWindowStart = (windowStart: number): void => {
 };
 
 describe('new session form', () => {
+  it('updates cached lastSelected in place for the current account without invalidating', async () => {
+    setupVirtualizerMock();
+    const queryClient = makeQueryClient();
+    const currentPersonal = [...MODEL_PREFERENCES_QUERY_ROOT, 'test-account', 'personal'];
+    const currentOrg = [...MODEL_PREFERENCES_QUERY_ROOT, 'test-account', 'org-1'];
+    const otherAccount = [...MODEL_PREFERENCES_QUERY_ROOT, 'other-account', 'personal'];
+    queryClient.setQueryData(currentPersonal, {
+      favorites: ['fav-a'],
+      lastSelected: { model: 'old-model', variant: 'low' },
+    });
+    queryClient.setQueryData(currentOrg, {
+      favorites: ['fav-b'],
+      lastSelected: null,
+    });
+    queryClient.setQueryData(otherAccount, {
+      favorites: ['fav-c'],
+      lastSelected: { model: 'other-old' },
+    });
+    renderNewSession(queryClient);
+    const invalidateSpy = vi.spyOn(queryClient, 'invalidateQueries');
+
+    await waitFor(() => {
+      expect(screen.getByRole('button', { name: 'Model' })).toBeDefined();
+    });
+    const queryCountBefore = queryClient.getQueryCache().getAll().length;
+    fireEvent.click(screen.getByRole('button', { name: 'Model' }));
+    await waitFor(() => {
+      expect(screen.getByRole('button', { name: 'GPT-5' })).toBeDefined();
+    });
+    fireEvent.click(screen.getByRole('button', { name: 'GPT-5' }));
+
+    await waitFor(() => {
+      expect(queryClient.getQueryData(currentPersonal)).toStrictEqual({
+        favorites: ['fav-a'],
+        lastSelected: { model: 'openai/gpt-5' },
+      });
+    });
+    expect(queryClient.getQueryData(currentOrg)).toStrictEqual({
+      favorites: ['fav-b'],
+      lastSelected: { model: 'openai/gpt-5' },
+    });
+    expect(queryClient.getQueryData(otherAccount)).toStrictEqual({
+      favorites: ['fav-c'],
+      lastSelected: { model: 'other-old' },
+    });
+    expect(queryClient.getQueryCache().getAll()).toHaveLength(queryCountBefore);
+    expect(invalidateSpy).not.toHaveBeenCalled();
+
+    fireEvent.change(screen.getByLabelText('Thinking effort'), { target: { value: 'high' } });
+    await waitFor(() => {
+      expect(queryClient.getQueryData(currentPersonal)).toStrictEqual({
+        favorites: ['fav-a'],
+        lastSelected: { model: 'openai/gpt-5', variant: 'high' },
+      });
+    });
+    expect(invalidateSpy).not.toHaveBeenCalled();
+  });
+
   it('invalidates active sessions and marks cached history stale without refetching after cloud creation', async () => {
     setupVirtualizerMock();
     prepareSessionMutate.mockReset();

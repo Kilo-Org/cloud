@@ -140,6 +140,79 @@ const createGatedSession = (
   };
 };
 
+interface GatedCall {
+  readonly frameId?: string | undefined;
+  readonly method: string;
+  readonly sessionId?: string | undefined;
+}
+
+const frameIdOf = (params: Record<string, unknown> | undefined): string | undefined =>
+  typeof params?.['frameId'] === 'string' ? params['frameId'] : undefined;
+
+const frameIdText = (params: Record<string, unknown> | undefined): string =>
+  frameIdOf(params) ?? '';
+
+const compareStrings = (left: string | undefined, right: string | undefined): number =>
+  (left ?? '').localeCompare(right ?? '');
+
+const isAxMethod = (method: string): boolean => method === 'Accessibility.getFullAXTree';
+
+const isRootAxCall = (method: string, params: Record<string, unknown> | undefined): boolean =>
+  isAxMethod(method) && frameIdOf(params) === 'main';
+
+const isChildAxOrOwnerCall = (
+  method: string,
+  params: Record<string, unknown> | undefined
+): boolean => (isAxMethod(method) && frameIdOf(params) === 'f1') || method === 'DOM.getFrameOwner';
+
+const isMainTabAxCall = (
+  method: string,
+  params: Record<string, unknown> | undefined,
+  sessionId: string | undefined
+): boolean => isAxMethod(method) && sessionId === undefined && frameIdOf(params) === 'main';
+
+/** Holds matching CDP calls until released, recording where each started. */
+const createCallGate = (
+  base: FakeSession,
+  matches: (
+    method: string,
+    params: Record<string, unknown> | undefined,
+    sessionId: string | undefined
+  ) => boolean
+): {
+  readonly release: () => void;
+  readonly session: FakeSession;
+  readonly started: GatedCall[];
+} => {
+  const gate = Promise.withResolvers<void>();
+  const started: GatedCall[] = [];
+  const session: FakeSession = {
+    ...base,
+    send: async (method, params, sessionId) => {
+      if (matches(method, params, sessionId)) {
+        const frameId = frameIdOf(params);
+
+        started.push({
+          ...(frameId === undefined ? {} : { frameId }),
+          method,
+          ...(sessionId === undefined ? {} : { sessionId }),
+        });
+        await gate.promise;
+      }
+
+      return base.send(method, params, sessionId);
+    },
+  };
+
+  return {
+    release: () => {
+      gate.resolve();
+    },
+    session,
+    started,
+  };
+};
+
 const FRAMES: readonly BrowserAgentFrame[] = [
   { id: 'main', origin: 'https://app.example.com', url: 'https://app.example.com/dashboard' },
   {
@@ -215,6 +288,153 @@ const evaluateInTooLargePage: CdpHandler = params => ({
       ? { value: JSON.stringify({ hidden: [], unproven: true, values: [] }) }
       : { subtype: 'null', type: 'object', value: null },
 });
+
+const NESTED_WITHHELD_FRAME_TREE = {
+  frameTree: {
+    childFrames: [
+      {
+        childFrames: [
+          {
+            frame: {
+              id: 'secret',
+              parentId: 'mid',
+              securityOrigin: 'https://secret.example.com',
+              url: 'https://secret.example.com/embed',
+            },
+          },
+        ],
+        frame: {
+          id: 'mid',
+          parentId: 'main',
+          securityOrigin: 'https://mid.example.com',
+          url: 'https://mid.example.com/',
+        },
+      },
+    ],
+    frame: {
+      id: 'main',
+      securityOrigin: 'https://app.example.com',
+      url: 'https://app.example.com/dashboard',
+    },
+  },
+};
+
+const createRecordingFrameReadHandlers = (): {
+  readonly axCalls: {
+    readonly frameId: string | undefined;
+    readonly sessionId: string | undefined;
+  }[];
+  readonly handlers: Record<string, CdpHandler>;
+  readonly ownerCalls: string[];
+} => {
+  const axCalls: {
+    readonly frameId: string | undefined;
+    readonly sessionId: string | undefined;
+  }[] = [];
+  const ownerCalls: string[] = [];
+  const trees = new Map<string, Record<string, unknown>>([
+    ['f1', CHILD_TREE],
+    ['main', MAIN_TREE],
+  ]);
+  const handlers: Record<string, CdpHandler> = {
+    'Accessibility.getFullAXTree': (params, sessionId) => {
+      axCalls.push({ frameId: frameIdOf(params), sessionId });
+      return trees.get(frameIdText(params));
+    },
+    'DOM.getFrameOwner': params => {
+      ownerCalls.push(frameIdText(params));
+      return { backendNodeId: 10 };
+    },
+  };
+
+  return { axCalls, handlers, ownerCalls };
+};
+
+const createNoReadHandlers = (): {
+  readonly calls: string[];
+  readonly handlers: Record<string, CdpHandler>;
+} => {
+  const calls: string[] = [];
+  const handlers: Record<string, CdpHandler> = {
+    'Accessibility.getFullAXTree': params => {
+      calls.push(`ax:${frameIdText(params)}`);
+      return MAIN_TREE;
+    },
+    'DOM.getFrameOwner': params => {
+      calls.push(`owner:${frameIdText(params)}`);
+      return { backendNodeId: 10 };
+    },
+    'Page.getFrameTree': () => NESTED_WITHHELD_FRAME_TREE,
+  };
+
+  return { calls, handlers };
+};
+
+const createFallbackHandlers = (): {
+  readonly axCalls: (string | undefined)[];
+  readonly handlers: Record<string, CdpHandler>;
+  readonly ownerCalls: string[];
+} => {
+  const axCalls: (string | undefined)[] = [];
+  const ownerCalls: string[] = [];
+  const handlers: Record<string, CdpHandler> = {
+    'Accessibility.getFullAXTree': params => {
+      const frameId = frameIdOf(params);
+
+      axCalls.push(frameId);
+      if (frameId === 'main') {
+        throw new Error('frameId not supported');
+      }
+      return frameId === undefined ? MAIN_TREE : CHILD_TREE;
+    },
+    'DOM.getFrameOwner': params => {
+      ownerCalls.push(frameIdText(params));
+      return { backendNodeId: 10 };
+    },
+    'Page.createIsolatedWorld': () => ({ executionContextId: 5 }),
+    'Page.getFrameTree': () => frameTreePayload(FRAMES),
+    'Runtime.evaluate': () => ({ result: { value: '{"hidden":[],"values":[]}' } }),
+  };
+
+  return { axCalls, handlers, ownerCalls };
+};
+
+const createFailedRootHandlers = (): Record<string, CdpHandler> => ({
+  'Accessibility.getFullAXTree': params => {
+    const frameId = frameIdOf(params);
+
+    if (frameId === 'main' || frameId === undefined) {
+      throw new Error('Target closed.');
+    }
+    return CHILD_TREE;
+  },
+  'DOM.getFrameOwner': () => ({ backendNodeId: 10 }),
+  'Page.createIsolatedWorld': () => ({ executionContextId: 5 }),
+  'Page.getFrameTree': () => frameTreePayload(FRAMES),
+  'Runtime.evaluate': () => ({ result: { value: '{"hidden":[],"values":[]}' } }),
+});
+
+const createOopifOverlapHandlers = (): {
+  readonly childReads: string[];
+  readonly handlers: Record<string, CdpHandler>;
+} => {
+  const childReads: string[] = [];
+  const handlers: Record<string, CdpHandler> = {
+    'Accessibility.getFullAXTree': (params, sessionId) => {
+      if (sessionId === OOPIF_SESSION) {
+        childReads.push(`ax:${sessionId}:${frameIdText(params)}`);
+        return OOPIF_CHILD_TREE;
+      }
+      return OOPIF_MAIN_TREE;
+    },
+    'DOM.getFrameOwner': (params, sessionId) => {
+      childReads.push(`owner:${sessionId ?? 'tab'}:${frameIdText(params)}`);
+      return frameIdOf(params) === OOPIF_ID ? { backendNodeId: 5 } : {};
+    },
+  };
+
+  return { childReads, handlers };
+};
 
 describe('frame tree reading', () => {
   it('flattens parent and child frames with their origins', async () => {
@@ -346,6 +566,133 @@ describe('a page that changes while it is read', () => {
     expect(view.text).toContain('- button "Your code is [masked]" [ref=e2]');
     // `browser_find` prints these lines itself, so they carry the mask too.
     expect(JSON.stringify(view.lines)).not.toMatch(/SYN.{0,2}VALUE/u);
+  });
+});
+
+describe('overlapping scoped snapshot frame reads', () => {
+  const grants = { readableOrigins: ['https://app.example.com', 'https://pay.example.com'] };
+
+  it('starts descendant accessibility and owner reads while the root accessibility read is pending', async () => {
+    const recorded = createRecordingFrameReadHandlers();
+    const gated = createCallGate(
+      createFakeSession({ ...snapshotHandlers(CHILD_TREE), ...recorded.handlers }),
+      isRootAxCall
+    );
+
+    const pending = captureAgentAriaSnapshot(gated.session, grants);
+
+    await flushEventLoop();
+    expect(gated.started).toStrictEqual([
+      { frameId: 'main', method: 'Accessibility.getFullAXTree' },
+    ]);
+    expect(recorded.axCalls.map(call => call.frameId)).toStrictEqual(['f1']);
+    expect(recorded.ownerCalls).toStrictEqual(['f1']);
+
+    gated.release();
+    const capture = await pending;
+
+    expect(capture.text).toContain('card marker-42');
+    expect({
+      ax: recorded.axCalls.map(call => call.frameId).toSorted(compareStrings),
+      owners: recorded.ownerCalls,
+    }).toStrictEqual({ ax: ['f1', 'main'], owners: ['f1'] });
+  });
+
+  it('does not request an accessibility tree for a withheld descendant frame', async () => {
+    const recorded = createRecordingFrameReadHandlers();
+    const session = createFakeSession({ ...snapshotHandlers(CHILD_TREE), ...recorded.handlers });
+
+    const capture = await captureAgentAriaSnapshot(session, {
+      readableOrigins: ['https://app.example.com'],
+    });
+
+    expect(capture.text).toContain('- iframe [ref=e10] [origin withheld: https://pay.example.com]');
+    expect(recorded.axCalls.map(call => call.frameId)).toStrictEqual(['main']);
+    expect(recorded.ownerCalls).toStrictEqual(['f1']);
+  });
+
+  it('starts no descendant reads when the targeted root is withheld', async () => {
+    const recorded = createNoReadHandlers();
+    const capture = await captureAgentAriaSnapshot(
+      createFakeSession(recorded.handlers),
+      { readableOrigins: ['https://app.example.com'] },
+      { rootFrameId: 'mid' }
+    );
+
+    expect(capture.text).toBe('(no accessibility nodes)');
+    expect(capture.withheldFrames).toStrictEqual([
+      'https://mid.example.com',
+      'https://secret.example.com',
+    ]);
+    expect(recorded.calls).toStrictEqual([]);
+  });
+
+  it('still reads descendants while the root read falls back to the tab’s own tree', async () => {
+    const recorded = createFallbackHandlers();
+    const gated = createCallGate(createFakeSession(recorded.handlers), isRootAxCall);
+
+    const pending = captureAgentAriaSnapshot(gated.session, grants);
+
+    await flushEventLoop();
+    expect(recorded.axCalls).toStrictEqual(['f1']);
+    expect(recorded.ownerCalls).toStrictEqual(['f1']);
+
+    gated.release();
+    const capture = await pending;
+
+    expect(capture.text).toContain('card marker-42');
+    expect({ ax: recorded.axCalls, owners: recorded.ownerCalls }).toStrictEqual({
+      ax: ['f1', 'main', undefined],
+      owners: ['f1'],
+    });
+  });
+
+  it('returns when the root read fails without waiting for pending descendant reads', async () => {
+    const gated = createCallGate(
+      createFakeSession(createFailedRootHandlers()),
+      isChildAxOrOwnerCall
+    );
+    const capturePromise = captureAgentAriaSnapshot(gated.session, grants);
+    let settled = false;
+    const observed = (async () => {
+      const capture = await capturePromise;
+
+      settled = true;
+      return capture;
+    })();
+
+    await flushEventLoop();
+    await flushEventLoop();
+    expect(settled).toBe(true);
+    await expect(observed).resolves.toMatchObject({
+      text: '(no accessibility nodes)',
+      withheldFrames: [],
+    });
+    expect(gated.started.map(call => call.method).toSorted(compareStrings)).toStrictEqual([
+      'Accessibility.getFullAXTree',
+      'DOM.getFrameOwner',
+    ]);
+
+    gated.release();
+    await flushEventLoop();
+  });
+
+  it('routes an overlapping descendant read through the out-of-process iframe session', async () => {
+    const recorded = createOopifOverlapHandlers();
+    const gated = createCallGate(oopifSession(recorded.handlers), isMainTabAxCall);
+
+    const pending = captureAgentAriaSnapshot(gated.session, {
+      readableOrigins: [MAIN_ORIGIN, OOPIF_ORIGIN],
+    });
+
+    await flushEventLoop();
+    expect(recorded.childReads).toContain(`ax:${OOPIF_SESSION}:`);
+    expect(recorded.childReads).toContain(`owner:tab:${OOPIF_ID}`);
+
+    gated.release();
+    const capture = await pending;
+
+    expect(capture.text).toContain('- text: oopif marker-9');
   });
 });
 

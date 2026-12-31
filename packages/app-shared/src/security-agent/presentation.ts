@@ -204,9 +204,7 @@ export function getSecurityAnalysisDynamicText(
       return firstNonEmpty(dynamic.analysisError);
     }
     case 'exploitable':
-    case 'not-exploitable': {
-      return firstNonEmpty(dynamic.sandboxSummary);
-    }
+    case 'not-exploitable':
     case 'unknown': {
       return firstNonEmpty(dynamic.sandboxSummary, dynamic.sandboxReasoning);
     }

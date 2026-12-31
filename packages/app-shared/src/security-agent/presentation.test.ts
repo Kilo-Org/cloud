@@ -612,41 +612,19 @@ describe('getSecurityAnalysisDynamicText', () => {
     );
   });
 
-  it('uses only the sandbox summary for exploitable and not-exploitable', () => {
-    expect(
-      getSecurityAnalysisDynamicText('exploitable', {
-        sandboxSummary: 'confirmed',
-        sandboxReasoning: 'reasoning',
-      })
-    ).toBe('confirmed');
-    expect(
-      getSecurityAnalysisDynamicText('not-exploitable', {
-        sandboxSummary: 'unreachable',
-        sandboxReasoning: 'reasoning',
-      })
-    ).toBe('unreachable');
-    expect(
-      getSecurityAnalysisDynamicText('exploitable', {
-        sandboxReasoning: 'reasoning',
-      })
-    ).toBe('');
-    expect(
-      getSecurityAnalysisDynamicText('not-exploitable', {
-        sandboxReasoning: 'reasoning',
-      })
-    ).toBe('');
-  });
-
-  it('prefers the sandbox summary over reasoning for unknown', () => {
-    expect(
-      getSecurityAnalysisDynamicText('unknown', {
-        sandboxSummary: 'summary',
-        sandboxReasoning: 'reasoning',
-      })
-    ).toBe('summary');
-    expect(getSecurityAnalysisDynamicText('unknown', { sandboxReasoning: 'reasoning' })).toBe(
-      'reasoning'
-    );
+  it('prefers the sandbox summary over reasoning for sandbox-driven states', () => {
+    for (const state of ['exploitable', 'not-exploitable', 'unknown'] as const) {
+      expect(
+        getSecurityAnalysisDynamicText(state, {
+          sandboxSummary: 'summary',
+          sandboxReasoning: 'reasoning',
+        })
+      ).toBe('summary');
+      expect(getSecurityAnalysisDynamicText(state, { sandboxReasoning: 'reasoning' })).toBe(
+        'reasoning'
+      );
+      expect(getSecurityAnalysisDynamicText(state, {})).toBe('');
+    }
   });
 
   it('uses the triage reasoning for triage-driven states', () => {

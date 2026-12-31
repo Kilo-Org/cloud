@@ -1,3 +1,4 @@
+/* eslint-disable max-lines -- shared FlashList/renderer harness and fixtures stay in one mock module. */
 // Test support for audit-report-screen.mounted.test.tsx,
 // audit-report-screen-evidence.mounted.test.tsx, and
 // audit-report-screen-timestamps.mounted.test.tsx: the module-mock harness, the
@@ -22,9 +23,18 @@ import '@/i18n';
 import { AuditReportScreen } from './audit-report-screen';
 
 const hoisted = vi.hoisted(() => ({
-  personalQueryOptions: vi.fn(),
-  orgQueryOptions: vi.fn(),
+  personalQueryOptions: vi.fn((input: unknown) => ({ __input: input })),
+  orgQueryOptions: vi.fn((input: unknown) => ({ __input: input })),
+  personalEventsInfiniteOptions: vi.fn((input: unknown, options: unknown) => ({
+    __input: input,
+    __options: options,
+  })),
+  orgEventsInfiniteOptions: vi.fn((input: unknown, options: unknown) => ({
+    __input: input,
+    __options: options,
+  })),
   useQuery: vi.fn(),
+  useInfiniteQuery: vi.fn(),
   formatDate: vi.fn(String),
 }));
 
@@ -58,8 +68,11 @@ const flashListMock = vi.hoisted(
 
 export const personalQueryOptions = hoisted.personalQueryOptions;
 export const orgQueryOptions = hoisted.orgQueryOptions;
+export const personalEventsInfiniteOptions = hoisted.personalEventsInfiniteOptions;
+export const orgEventsInfiniteOptions = hoisted.orgEventsInfiniteOptions;
 export const formatDate = hoisted.formatDate;
 const useQuery = hoisted.useQuery;
+const useInfiniteQuery = hoisted.useInfiniteQuery;
 
 vi.mock('react-native', () => ({
   View: 'View',
@@ -72,11 +85,26 @@ vi.mock('@/components/ui/icons', () => ({
 }));
 vi.mock('@/lib/trpc', () => ({
   useTRPC: () => ({
-    securityAgent: { getAuditReport: { queryOptions: personalQueryOptions } },
-    organizations: { securityAgent: { getAuditReport: { queryOptions: orgQueryOptions } } },
+    securityAgent: {
+      getAuditReportSummary: { queryOptions: personalQueryOptions },
+      getAuditReportFindingEvents: {
+        infiniteQueryOptions: personalEventsInfiniteOptions,
+      },
+    },
+    organizations: {
+      securityAgent: {
+        getAuditReportSummary: { queryOptions: orgQueryOptions },
+        getAuditReportFindingEvents: {
+          infiniteQueryOptions: orgEventsInfiniteOptions,
+        },
+      },
+    },
   }),
 }));
-vi.mock('@tanstack/react-query', () => ({ useQuery: hoisted.useQuery }));
+vi.mock('@tanstack/react-query', () => ({
+  useQuery: hoisted.useQuery,
+  useInfiniteQuery: hoisted.useInfiniteQuery,
+}));
 // Faithful mirror of the real classifier (covered by its own suite): only the
 // literal 'personal' scope is personal.
 vi.mock('@kilocode/app-shared/security-agent', async importOriginal => {
@@ -137,7 +165,15 @@ vi.mock('@/components/security-agent/collapsible-section', () => ({
         onToggle: props.onToggle,
         animateLayout: props.animateLayout,
       },
-      typeof props.children === 'function' ? props.children() : props.children
+      (() => {
+        if (!props.expanded) {
+          return null;
+        }
+        if (typeof props.children === 'function') {
+          return props.children();
+        }
+        return props.children;
+      })()
     ),
 }));
 vi.mock('@/components/ui/skeleton', () => ({ Skeleton: 'Skeleton' }));
@@ -195,7 +231,43 @@ export function makeAuditFinding(overrides: Record<string, unknown> = {}) {
   };
 }
 
+const findingEventsById = new Map<string, unknown[]>();
+
+export function makeFindingEventsPage(
+  findingId: string,
+  events: unknown[],
+  overrides: Record<string, unknown> = {}
+) {
+  return {
+    status: 'ok',
+    report: {
+      reportVersion: 1,
+      findingId,
+      dataThrough: '2026-01-02T00:00:00.000000Z',
+      events,
+      nextCursor: null,
+      hasMore: false,
+      ...overrides,
+    },
+  };
+}
+
 export function makeReport(overrides: Record<string, unknown> = {}) {
+  const { findings: findingsOverride, ...rest } = overrides;
+  const sourceFindings: Record<string, unknown>[] = Array.isArray(findingsOverride)
+    ? (findingsOverride as Record<string, unknown>[])
+    : [makeAuditFinding()];
+  const findings: Record<string, unknown>[] = sourceFindings.map(finding => {
+    const { events, ...header } = finding;
+    if (Array.isArray(events)) {
+      findingEventsById.set(String(header.findingId), events);
+      const firstOccurredAt = (events[0] as { occurredAt?: string } | undefined)?.occurredAt;
+      header.eventCount = events.length;
+      header.firstOccurredAt = firstOccurredAt ?? '2026-01-01T00:00:00.000Z';
+      return header;
+    }
+    return header;
+  });
   return {
     reportVersion: 1,
     owner: { type: 'user', id: 'u1', displayName: 'Personal owner' },
@@ -206,20 +278,63 @@ export function makeReport(overrides: Record<string, unknown> = {}) {
       timeZone: 'UTC',
     },
     generatedAt: '2026-01-02T00:00:00.000Z',
-    dataThrough: '2026-01-02T00:00:00.000Z',
+    dataThrough: '2026-01-02T00:00:00.000000Z',
     reliableCoverageStart: '2025-01-01T00:00:00.000Z',
     evidenceBasis: 'recorded_by_kilo',
     hasLegacySupplementalActivity: false,
     summary: {
-      findingCount: 1,
-      activityCount: 1,
+      findingCount: findings.length,
+      activityCount: findings.reduce(
+        (count, finding) => count + Number(finding.eventCount ?? 0),
+        0
+      ),
       bySeverity: { critical: 0, high: 1, medium: 0, low: 0 },
       byAction: {},
     },
-    findings: [makeAuditFinding()],
-    ...overrides,
+    findings,
+    ...rest,
   };
 }
+
+export type FindingEventsInfiniteState = {
+  isPending?: boolean;
+  isError?: boolean;
+  isPaused?: boolean;
+  error?: unknown;
+  pages?: unknown[];
+  hasNextPage?: boolean;
+  fetchNextPage?: () => void;
+  refetch?: () => void;
+  perFinding?: Record<string, Partial<FindingEventsInfiniteState>>;
+};
+
+let eventsInfiniteState: FindingEventsInfiniteState = {};
+
+export function setFindingEventsInfiniteState(state: FindingEventsInfiniteState) {
+  eventsInfiniteState = state;
+}
+
+function defaultInfiniteQueryResult(options: Record<string, unknown>) {
+  const input = (options.__input ?? {}) as { findingId?: string };
+  const findingId = input.findingId ?? '';
+  const specific = eventsInfiniteState.perFinding?.[findingId];
+  const state = { ...eventsInfiniteState, ...specific };
+  const events = findingEventsById.get(findingId) ?? [];
+  const pages = state.pages ?? [makeFindingEventsPage(findingId, events)];
+  return {
+    isPending: false,
+    isError: false,
+    isPaused: false,
+    error: null,
+    data: { pages },
+    hasNextPage: false,
+    fetchNextPage: vi.fn(),
+    refetch: vi.fn(),
+    ...state,
+  };
+}
+
+useInfiniteQuery.mockImplementation(defaultInfiniteQueryResult);
 
 export function setQueryState(state: {
   isLoading?: boolean;
@@ -300,7 +415,29 @@ export function useQueryEnabledFlags(): boolean[] {
 export function resetQueryMocks(): void {
   personalQueryOptions.mockClear();
   orgQueryOptions.mockClear();
+  personalEventsInfiniteOptions.mockClear();
+  orgEventsInfiniteOptions.mockClear();
   useQuery.mockClear();
   useQuery.mockReset();
+  useInfiniteQuery.mockClear();
+  useInfiniteQuery.mockReset();
+  useInfiniteQuery.mockImplementation(defaultInfiniteQueryResult);
+  findingEventsById.clear();
+  eventsInfiniteState = {};
   formatDate.mockClear();
+}
+
+export function useInfiniteQueryCalls() {
+  return useInfiniteQuery.mock.calls;
+}
+
+export function expandFinding(root: I, title?: string): void {
+  const sections = findByType(root, 'CollapsibleSection');
+  const section =
+    title === undefined ? sections[0] : sections.find(item => item.props.title === title);
+  if (!section) {
+    throw new Error(`no CollapsibleSection titled ${title ?? '(first)'}`);
+  }
+  const onToggle = section.props.onToggle as (() => void) | undefined;
+  act(() => onToggle?.());
 }

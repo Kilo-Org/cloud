@@ -139,4 +139,12 @@ export const organizationSecurityAgentRouter = createTRPCRouter({
     .meta({ uts: KILO_API_UTS_SCOPES.securityAgentRead })
     .input(OrganizationIdInputSchema.merge(handlers.getAuditReport.inputSchema))
     .query(handlers.getAuditReport.handler),
+  getAuditReportSummary: organizationBillingProcedure
+    .meta({ uts: KILO_API_UTS_SCOPES.securityAgentRead, mcpExcluded: true })
+    .input(OrganizationIdInputSchema.merge(handlers.getAuditReportSummary.inputSchema))
+    .query(handlers.getAuditReportSummary.handler),
+  getAuditReportFindingEvents: organizationBillingProcedure
+    .meta({ uts: KILO_API_UTS_SCOPES.securityAgentRead, mcpExcluded: true })
+    .input(OrganizationIdInputSchema.merge(handlers.getAuditReportFindingEvents.inputSchema))
+    .query(handlers.getAuditReportFindingEvents.handler),
 });

@@ -5,6 +5,7 @@
 import { afterEach, beforeEach, describe, expect, it } from 'vitest';
 
 import {
+  expandFinding,
   findByType,
   type I,
   makeAuditEvent,
@@ -86,6 +87,7 @@ afterEach(unmountScreens);
 describe('AuditReportScreen evidence', () => {
   it('shows the reason and the confidence an auto-dismissal recorded', () => {
     const root = renderScreen('personal');
+    expandFinding(root.root, FINDING.title);
     const strings = textStrings(root.root);
 
     expect(strings).toContain('Reason: Vulnerable code is not used');
@@ -94,12 +96,14 @@ describe('AuditReportScreen evidence', () => {
 
   it('shows the confidence a finished analysis recorded', () => {
     const root = renderScreen('personal');
+    expandFinding(root.root, FINDING.title);
 
     expect(textStrings(root.root)).toContain('Confidence: Medium');
   });
 
   it('shows the previous and new value of a status and a severity change', () => {
     const root = renderScreen('personal');
+    expandFinding(root.root, FINDING.title);
     const strings = textStrings(root.root);
 
     expect(strings).toContain('Status: Open → Fixed');

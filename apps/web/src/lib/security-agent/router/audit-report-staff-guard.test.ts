@@ -22,6 +22,7 @@ import {
   withEnforcedAdminNetwork,
 } from '@/tests/helpers/admin-network.helper';
 import { SecurityAuditLogAction } from '@/lib/security-agent/core/enums';
+import { SecurityAuditLogActorType } from '@kilocode/db/schema-types';
 
 const REPORT_RANGE = { startDate: '2026-07-01', endDate: '2026-07-31' };
 
@@ -227,6 +228,66 @@ describe('organizations.securityAgent.getAuditReport staff actor unmask', () => 
     });
     expect(auditReportElevations()).toEqual([]);
     expect(await organizationReportAccessRows(organization.id)).toEqual([]);
+  });
+
+  it('keeps the summary and finding events on the same masked, billing-gated path', async () => {
+    const admin = await insertAdmin('report-admin-summary@example.test');
+    const organization = await insertOrganization(admin.id);
+    const findingId = crypto.randomUUID();
+
+    await db.insert(security_audit_log).values({
+      id: crypto.randomUUID(),
+      owned_by_organization_id: organization.id,
+      actor_id: admin.id,
+      actor_name: 'Internal Operator',
+      actor_type: SecurityAuditLogActorType.KiloAdmin,
+      action: SecurityAuditLogAction.FindingCreated,
+      resource_type: 'security_finding',
+      resource_id: findingId,
+      finding_id: findingId,
+      occurred_at: '2026-07-10T00:00:00.000Z',
+      finding_snapshot: {
+        finding_id: findingId,
+        source: 'dependabot',
+        repo_full_name: 'kilo/org-repo',
+        title: 'Org finding',
+        severity: 'high',
+        status: 'open',
+      },
+    });
+
+    await withEnforcedAdminNetwork(() =>
+      withAdminStepUpEnabled(async () => {
+        const caller = await createSessionCallerForUser(admin.id, {
+          headers: OFF_NETWORK_ADDRESS,
+        });
+        await expect(
+          caller.organizations.securityAgent.getAuditReportSummary({
+            organizationId: organization.id,
+            ...REPORT_RANGE,
+          })
+        ).resolves.toMatchObject({
+          status: 'ok',
+          report: { findings: [{ findingId }] },
+        });
+        const events = await caller.organizations.securityAgent.getAuditReportFindingEvents({
+          organizationId: organization.id,
+          ...REPORT_RANGE,
+          findingId,
+        });
+        expect(events).toMatchObject({
+          status: 'ok',
+          report: {
+            events: [
+              {
+                actor: { type: 'user', masked: true, maskedKind: 'kilo_admin' },
+              },
+            ],
+          },
+        });
+      })
+    );
+    expect(auditReportElevations()).toEqual([]);
   });
 
   it('keeps the report masked under a support grant', async () => {

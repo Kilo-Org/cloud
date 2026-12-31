@@ -988,6 +988,10 @@ describe('policy table against the router', () => {
   test.each([
     'securityAgent.getAnalysisCapacity',
     'organizations.securityAgent.getAnalysisCapacity',
+    'securityAgent.getAuditReportSummary',
+    'organizations.securityAgent.getAuditReportSummary',
+    'securityAgent.getAuditReportFindingEvents',
+    'organizations.securityAgent.getAuditReportFindingEvents',
   ])('%s is a narrow query withheld from the MCP catalog', path => {
     expect(leaves.get(path)).toMatchObject({
       type: 'query',

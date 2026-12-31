@@ -6,6 +6,7 @@ import { afterEach, beforeEach, describe, expect, it } from 'vitest';
 
 import { i18n } from '@/i18n';
 import {
+  expandFinding,
   findByType,
   formatDate,
   type I,
@@ -151,6 +152,7 @@ describe('AuditReportScreen timestamps and actor labels', () => {
       },
     ]);
 
+    expandFinding(root);
     const prefix = '2026-01-01T00:00:00.000Z UTC · ';
     expect(renderedText(root).filter(line => line.startsWith(prefix))).toEqual([
       `${prefix}${i18n.t('securityAgent.auditReport.actorSystem')}`,

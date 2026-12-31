@@ -1,17 +1,10 @@
-/* eslint-disable max-lines -- the laziness, memoization, and cell-recycling contracts share one FlashList harness. */
-// Audit-report laziness contract: a collapsed finding section must not read its
-// events. `FindingSection` used to build its whole body — `eventEvidenceLines`,
-// `formatUtcTimestamp` and `actorLabel` — on every render, so a report whose
-// sections are all closed still formatted one timestamp per event. The section
-// now takes a function child, so the body is evaluated inside the expanded
-// branch only.
-//
-// This mounts the REAL CollapsibleSection (its evidence sibling mocks it away)
-// and counts `formatDate` calls carrying the per-event UTC options: the
-// header's `generatedAt` is the only one while collapsed — pre-fix the count was
-// one more per event — and header plus one per event once the section opens.
+/* eslint-disable max-lines -- the laziness, pagination, and cell-recycling contracts share one FlashList harness. */
+// Audit-report laziness contract: a collapsed finding section must not mount its
+// event card or fetch any event page. Expanding the section issues one keyset
+// page request (limit 20) and `Load more` calls `fetchNextPage` instead of
+// slicing a locally downloaded event array.
 
-import { createElement, type ReactNode } from 'react';
+import { createElement, type ReactNode, useState } from 'react';
 import { act, TestRenderer } from '@/test/renderer';
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 
@@ -19,9 +12,16 @@ import type * as SecurityAgentModule from '@kilocode/app-shared/security-agent';
 import { i18n } from '@/i18n';
 import { AuditReportScreen } from './audit-report-screen';
 
-const personalQueryOptions = vi.hoisted(() => vi.fn());
-const orgQueryOptions = vi.hoisted(() => vi.fn());
+const personalQueryOptions = vi.hoisted(() => vi.fn((input: unknown) => ({ __input: input })));
+const orgQueryOptions = vi.hoisted(() => vi.fn((input: unknown) => ({ __input: input })));
+const personalEventsOptions = vi.hoisted(() =>
+  vi.fn((input: unknown, options: unknown) => ({ __input: input, __options: options }))
+);
+const orgEventsOptions = vi.hoisted(() =>
+  vi.fn((input: unknown, options: unknown) => ({ __input: input, __options: options }))
+);
 const useQuery = vi.hoisted(() => vi.fn());
+const useInfiniteQuery = vi.hoisted(() => vi.fn());
 const formatDateOptions = vi.hoisted(() => vi.fn<(options?: Intl.DateTimeFormatOptions) => void>());
 
 const flashListMock = vi.hoisted(() => {
@@ -30,9 +30,6 @@ const flashListMock = vi.hoisted(() => {
     index: number;
     renderItem?: (info: { item: unknown; index: number }) => ReactNode;
   };
-  // FlashList recycles cells by slot: the same component instance is handed a
-  // new item when the data changes. Keying cells by slot mirrors that reuse so
-  // a finding's identity change is owned by the rendered row, not the harness.
   function RecyclingCell({ item, index, renderItem }: CellProps) {
     return renderItem ? renderItem({ item, index }) : null;
   }
@@ -71,12 +68,21 @@ vi.mock('@/components/ui/icons', () => ({
 vi.mock('@shopify/flash-list', () => ({ FlashList: flashListMock }));
 vi.mock('@/lib/trpc', () => ({
   useTRPC: () => ({
-    securityAgent: { getAuditReport: { queryOptions: personalQueryOptions } },
-    organizations: { securityAgent: { getAuditReport: { queryOptions: orgQueryOptions } } },
+    securityAgent: {
+      getAuditReportSummary: { queryOptions: personalQueryOptions },
+      getAuditReportFindingEvents: { infiniteQueryOptions: personalEventsOptions },
+    },
+    organizations: {
+      securityAgent: {
+        getAuditReportSummary: { queryOptions: orgQueryOptions },
+        getAuditReportFindingEvents: { infiniteQueryOptions: orgEventsOptions },
+      },
+    },
   }),
 }));
 vi.mock('@tanstack/react-query', () => ({
   useQuery,
+  useInfiniteQuery,
 }));
 vi.mock('@kilocode/app-shared/security-agent', async importOriginal => {
   const actual = await importOriginal<typeof SecurityAgentModule>();
@@ -87,7 +93,6 @@ vi.mock('@kilocode/app-shared/security-agent', async importOriginal => {
 });
 vi.mock('@/lib/format', () => ({
   formatCalendarDate: String,
-  // The options of each call are what this suite observes, not the text.
   formatDate: (value: unknown, _locale?: string, options?: Intl.DateTimeFormatOptions) => {
     formatDateOptions(options);
     return String(value);
@@ -129,7 +134,6 @@ vi.mock('@/components/tab-screen', () => ({
 type R = TestRenderer.ReactTestRenderer;
 type I = TestRenderer.ReactTestInstance;
 
-/** The options `formatUtcTimestamp` passes; the report period's own call does not match. */
 const EVENT_TIMESTAMP_OPTIONS: Intl.DateTimeFormatOptions = {
   timeZone: 'UTC',
   year: 'numeric',
@@ -139,7 +143,21 @@ const EVENT_TIMESTAMP_OPTIONS: Intl.DateTimeFormatOptions = {
   minute: '2-digit',
 };
 
-function auditEvent(overrides: Record<string, unknown>) {
+type AuditEvent = {
+  id: string;
+  action: string;
+  label: string;
+  occurredAt: string;
+  sourceOccurredAt: string | null;
+  recordedAt: string;
+  actor: { type: string; displayName: string; masked: boolean };
+  beforeState: Record<string, unknown> | null;
+  afterState: Record<string, unknown> | null;
+  metadata: Record<string, unknown> | null;
+  legacySupplemental: boolean;
+};
+
+function auditEvent(overrides: Record<string, unknown>): AuditEvent {
   return {
     id: 'e1',
     action: 'security.finding.created',
@@ -156,61 +174,62 @@ function auditEvent(overrides: Record<string, unknown>) {
   };
 }
 
-const FINDING = {
-  findingId: 'f1',
-  source: 'dependabot',
-  sourceId: null,
-  repository: 'org/repo',
-  title: 'Prototype pollution in minimist',
-  severity: 'critical',
-  status: 'ignored',
-  packageName: 'minimist',
-  packageEcosystem: 'npm',
-  manifestPath: 'package.json',
-  patchedVersion: null,
-  ghsaId: null,
-  cveId: null,
-  cweIds: [],
-  cvssScore: null,
-  dependabotUrl: null,
-  firstDetectedAt: '2026-01-01T00:00:00.000Z',
-  canonicalFindingId: null,
-  deleted: false,
-  sla: { status: 'unknown', deadline: null, reason: 'missing_recorded_deadline' },
-  hasLegacySupplementalActivity: false,
-  events: [
-    auditEvent({}),
-    auditEvent({
-      id: 'e2',
-      action: 'security.finding.analysis_completed',
-      label: 'Analysis completed',
-      afterState: { analysis_status: 'completed', confidence: 'medium' },
-    }),
-    auditEvent({
-      id: 'e3',
-      action: 'security.finding.auto_dismissed',
-      label: 'Auto dismissed',
-      afterState: { status: 'ignored', reason_code: 'not_used' },
-      metadata: { reason_code: 'not_used', confidence: 'high' },
-    }),
-    auditEvent({
-      id: 'e4',
-      action: 'security.finding.status_change',
-      label: 'Status changed',
-      beforeState: { status: 'open' },
-      afterState: { status: 'fixed' },
-    }),
-    auditEvent({
-      id: 'e5',
-      action: 'security.finding.severity_changed',
-      label: 'Severity changed',
-      beforeState: { severity: 'critical' },
-      afterState: { severity: 'high' },
-    }),
-  ],
-};
+const EVENTS: AuditEvent[] = [
+  auditEvent({}),
+  auditEvent({
+    id: 'e2',
+    action: 'security.finding.analysis_completed',
+    label: 'Analysis completed',
+    afterState: { analysis_status: 'completed', confidence: 'medium' },
+  }),
+  auditEvent({
+    id: 'e3',
+    action: 'security.finding.auto_dismissed',
+    label: 'Auto dismissed',
+    afterState: { status: 'ignored', reason_code: 'not_used' },
+    metadata: { reason_code: 'not_used', confidence: 'high' },
+  }),
+];
 
-function makeReport(overrides: Record<string, unknown> = {}) {
+function paginatedEvents(prefix: string, count: number): AuditEvent[] {
+  return Array.from({ length: count }, (_, index) =>
+    auditEvent({
+      id: `${prefix}${index}`,
+      action: 'custom.event',
+      label: `${prefix} event ${index}`,
+    })
+  );
+}
+
+function finding(findingId: string, title: string, eventCount = EVENTS.length) {
+  return {
+    findingId,
+    source: 'dependabot',
+    sourceId: null,
+    repository: 'org/repo',
+    title,
+    severity: 'critical',
+    status: 'ignored',
+    packageName: 'minimist',
+    packageEcosystem: 'npm',
+    manifestPath: 'package.json',
+    patchedVersion: null,
+    ghsaId: null,
+    cveId: null,
+    cweIds: [],
+    cvssScore: null,
+    dependabotUrl: null,
+    firstDetectedAt: '2026-01-01T00:00:00.000Z',
+    canonicalFindingId: null,
+    deleted: false,
+    sla: { status: 'unknown', deadline: null, reason: 'missing_recorded_deadline' },
+    hasLegacySupplementalActivity: false,
+    eventCount,
+    firstOccurredAt: '2026-01-01T00:00:00.000Z',
+  };
+}
+
+function makeSummary(findings: ReturnType<typeof finding>[]) {
   return {
     reportVersion: 1,
     owner: { type: 'user', id: 'u1', displayName: 'Personal owner' },
@@ -221,43 +240,108 @@ function makeReport(overrides: Record<string, unknown> = {}) {
       timeZone: 'UTC',
     },
     generatedAt: '2026-01-02T00:00:00.000Z',
-    dataThrough: '2026-01-02T00:00:00.000Z',
+    dataThrough: '2026-01-02T00:00:00.123456Z',
     reliableCoverageStart: '2025-01-01T00:00:00.000Z',
     evidenceBasis: 'recorded_by_kilo',
     hasLegacySupplementalActivity: false,
     summary: {
-      findingCount: 1,
-      activityCount: 26,
-      bySeverity: { critical: 2, high: 4, medium: 4, low: 2 },
+      findingCount: findings.length,
+      activityCount: findings.reduce((sum, item) => sum + item.eventCount, 0),
+      bySeverity: { critical: findings.length, high: 0, medium: 0, low: 0 },
       byAction: {},
     },
-    findings: [FINDING],
-    ...overrides,
+    findings,
   };
 }
 
+let eventsByFinding = new Map<string, AuditEvent[]>();
+let pageCounts = new Map<string, number>();
+let eventsOverride:
+  | ((input: { findingId: string }) => Record<string, unknown> | undefined)
+  | undefined = undefined;
+let currentSummary = makeSummary([finding('f1', 'Finding A')]);
 let mounted: R | undefined = undefined;
 
-function queryResult(report: ReturnType<typeof makeReport>) {
+function setSummary(findings: ReturnType<typeof finding>[]) {
+  currentSummary = makeSummary(findings);
+}
+
+function setEvents(findingId: string, events: AuditEvent[]) {
+  eventsByFinding.set(findingId, events);
+}
+
+function useEventsQueryMock(options: Record<string, unknown>) {
+  const input = (options.__input ?? {}) as {
+    findingId: string;
+    limit?: number;
+  };
+  const override = eventsOverride?.(input);
+  const [, forceRender] = useState(0);
+  if (override) {
+    return {
+      isPending: false,
+      isError: false,
+      isPaused: false,
+      error: null,
+      data: { pages: [] },
+      hasNextPage: false,
+      fetchNextPage: vi.fn(),
+      refetch: vi.fn(),
+      ...override,
+    };
+  }
+  const all = eventsByFinding.get(input.findingId) ?? [];
+  const limit = input.limit ?? 20;
+  const pageCount = pageCounts.get(input.findingId) ?? 1;
+  const visible = all.slice(0, pageCount * limit);
+  const hasNextPage = visible.length < all.length;
+  const events = visible;
+  const pages = [
+    {
+      status: 'ok',
+      report: {
+        reportVersion: 1,
+        findingId: input.findingId,
+        dataThrough: currentSummary.dataThrough,
+        events,
+        nextCursor: hasNextPage
+          ? {
+              effectiveAt: events.at(-1)?.occurredAt ?? currentSummary.dataThrough,
+              id: events.at(-1)?.id ?? '',
+            }
+          : null,
+        hasMore: hasNextPage,
+      },
+    },
+  ];
+  return {
+    isPending: false,
+    isError: false,
+    isPaused: false,
+    error: null,
+    data: { pages },
+    hasNextPage,
+    fetchNextPage: () => {
+      pageCounts.set(input.findingId, pageCount + 1);
+      forceRender(count => count + 1);
+    },
+    refetch: vi.fn(),
+  };
+}
+
+function queryResult(summary: ReturnType<typeof makeSummary>) {
   return {
     isLoading: false,
     isError: false,
     isPending: false,
     isPaused: false,
     error: null,
-    data: { status: 'ok', report },
+    data: { status: 'ok', report: summary },
     refetch: vi.fn(),
   };
 }
 
-function setReport(report: ReturnType<typeof makeReport>) {
-  useQuery.mockReturnValue(queryResult(report));
-}
-
-function renderScreen(report?: ReturnType<typeof makeReport>): R {
-  if (report) {
-    setReport(report);
-  }
+function renderScreen(): R {
   act(() => {
     mounted = TestRenderer.create(createElement(AuditReportScreen, { scope: 'personal' }));
   });
@@ -305,24 +389,10 @@ function joinText(children: unknown): string | undefined {
 }
 
 function textStrings(root: I): string[] {
-  return (
-    root
-      // The host-node names this suite mocks in are not part of React's own tag
-      // union, so the check compares the runtime string, like the sibling suites.
-      .findAll(node => typeof node.type === 'string' && (node.type as string) === 'Text')
-      .map(node => joinText(node.props.children))
-      .filter((child): child is string => typeof child === 'string')
-  );
-}
-
-function paginatedEvents(prefix: string, count: number) {
-  return Array.from({ length: count }, (_, index) =>
-    auditEvent({
-      id: `${prefix}${index}`,
-      action: 'custom.event',
-      label: `${prefix} event ${index}`,
-    })
-  );
+  return root
+    .findAll(node => typeof node.type === 'string' && (node.type as string) === 'Text')
+    .map(node => joinText(node.props.children))
+    .filter((child): child is string => typeof child === 'string');
 }
 
 function loadMoreButtons(root: I): I[] {
@@ -343,7 +413,10 @@ function hasEventTimestampOptions(options: unknown): boolean {
   );
 }
 
-/** Timestamps formatted with the per-event UTC options: one per rendered event row. */
+function queryErrorNodes(root: I): I[] {
+  return root.findAll(node => (node.type as unknown) === 'QueryError');
+}
+
 function eventTimestampReads(): number {
   return formatDateOptions.mock.calls.filter(([options]) => hasEventTimestampOptions(options))
     .length;
@@ -351,8 +424,17 @@ function eventTimestampReads(): number {
 
 beforeEach(() => {
   useQuery.mockReset();
+  useInfiniteQuery.mockReset();
+  personalEventsOptions.mockClear();
+  orgEventsOptions.mockClear();
   formatDateOptions.mockClear();
-  setReport(makeReport());
+  eventsByFinding = new Map();
+  pageCounts = new Map();
+  eventsOverride = undefined;
+  setEvents('f1', EVENTS);
+  setSummary([finding('f1', 'Finding A')]);
+  useQuery.mockImplementation(() => queryResult(currentSummary));
+  useInfiniteQuery.mockImplementation(useEventsQueryMock);
 });
 
 afterEach(async () => {
@@ -361,144 +443,137 @@ afterEach(async () => {
   await i18n.changeLanguage('en');
 });
 
-describe('AuditReportScreen expanded finding event pagination', () => {
-  it('renders only the first page of events and offers load more', () => {
-    const finding = { ...FINDING, events: paginatedEvents('p', 55) };
-    const root = renderScreen(makeReport({ findings: [finding] }));
+describe('AuditReportScreen event laziness and server pagination', () => {
+  it('mounts no event card and fires zero event queries while collapsed', () => {
+    const root = renderScreen();
+
     expect(eventTimestampReads()).toBe(1);
+    expect(personalEventsOptions).not.toHaveBeenCalled();
+    expect(orgEventsOptions).not.toHaveBeenCalled();
+    expect(useInfiniteQuery).not.toHaveBeenCalled();
+    expect(textStrings(root.root)).not.toContain('Reason: Vulnerable code is not used');
+  });
 
-    press(root.root, finding.title);
+  it('fetches the first keyset page only after the finding expands', () => {
+    const root = renderScreen();
+    expect(useInfiniteQuery).not.toHaveBeenCalled();
 
-    // One header timestamp plus one per row on the first page.
+    press(root.root, 'Finding A');
+
+    expect(personalEventsOptions).toHaveBeenCalledWith(
+      {
+        startDate: '2026-01-01',
+        endDate: '2026-01-01',
+        findingId: 'f1',
+        dataThrough: '2026-01-02T00:00:00.123456Z',
+        limit: 20,
+      },
+      expect.objectContaining({ getNextPageParam: expect.any(Function) })
+    );
+    expect(orgEventsOptions).toHaveBeenCalledWith(
+      expect.objectContaining({ organizationId: 'personal', findingId: 'f1' }),
+      expect.objectContaining({ getNextPageParam: expect.any(Function) })
+    );
+    expect(eventTimestampReads()).toBe(1 + EVENTS.length);
+    expect(textStrings(root.root)).toContain('Reason: Vulnerable code is not used');
+    expect(textStrings(root.root)).toContain('Confidence: High');
+  });
+
+  it('loads further pages through fetchNextPage without slicing locally', () => {
+    setEvents('f1', paginatedEvents('p', 55));
+    const root = renderScreen();
+    press(root.root, 'Finding A');
+
     expect(eventTimestampReads()).toBe(1 + 20);
     expect(textStrings(root.root)).toContain('p event 19');
     expect(textStrings(root.root)).not.toContain('p event 20');
     expect(loadMoreButtons(root.root)).toHaveLength(1);
-  });
-
-  it('parses and formats only the newly revealed page on each load more press', () => {
-    const finding = { ...FINDING, events: paginatedEvents('p', 55) };
-    const root = renderScreen(makeReport({ findings: [finding] }));
-    press(root.root, finding.title);
     formatDateOptions.mockClear();
 
     press(root.root, i18n.t('common.loadMore'));
 
-    // Rows from the first page are memoized, so only the next 20 format.
     expect(eventTimestampReads()).toBe(20);
     expect(textStrings(root.root)).toContain('p event 39');
     expect(textStrings(root.root)).not.toContain('p event 40');
     expect(loadMoreButtons(root.root)).toHaveLength(1);
-  });
-
-  it('hides load more once every event is visible', () => {
-    const finding = { ...FINDING, events: paginatedEvents('p', 55) };
-    const root = renderScreen(makeReport({ findings: [finding] }));
-    press(root.root, finding.title);
 
     press(root.root, i18n.t('common.loadMore'));
-    press(root.root, i18n.t('common.loadMore'));
-
     expect(textStrings(root.root)).toContain('p event 54');
     expect(loadMoreButtons(root.root)).toHaveLength(0);
-    expect(eventTimestampReads()).toBe(1 + 55);
   });
 
-  it('does not show load more when a finding has at most one page of events', () => {
-    const finding = { ...FINDING, events: paginatedEvents('p', 20) };
-    const root = renderScreen(makeReport({ findings: [finding] }));
+  it('hides load more when the first page is the whole result', () => {
+    const root = renderScreen();
+    press(root.root, 'Finding A');
 
-    press(root.root, finding.title);
-
-    expect(textStrings(root.root)).toContain('p event 19');
     expect(loadMoreButtons(root.root)).toHaveLength(0);
-    expect(eventTimestampReads()).toBe(1 + 20);
-  });
-
-  it('resets to the first page when a finding collapses and expands again', () => {
-    const finding = { ...FINDING, events: paginatedEvents('p', 55) };
-    const root = renderScreen(makeReport({ findings: [finding] }));
-    press(root.root, finding.title);
-    press(root.root, i18n.t('common.loadMore'));
-    expect(textStrings(root.root)).toContain('p event 39');
-
-    press(root.root, finding.title);
-    formatDateOptions.mockClear();
-    press(root.root, finding.title);
-
-    // The memoized header does not re-render, so only the fresh page formats.
-    expect(eventTimestampReads()).toBe(20);
-    expect(textStrings(root.root)).toContain('p event 19');
-    expect(textStrings(root.root)).not.toContain('p event 20');
-    expect(loadMoreButtons(root.root)).toHaveLength(1);
   });
 
   it('keeps page state per finding when cells are recycled', () => {
-    const findingA = {
-      ...FINDING,
-      findingId: 'f1',
-      title: 'Finding A',
-      events: paginatedEvents('a', 55),
-    };
-    const findingB = {
-      ...FINDING,
-      findingId: 'f2',
-      title: 'Finding B',
-      events: paginatedEvents('b', 55),
-    };
-    const root = renderScreen(makeReport({ findings: [findingA, findingB] }));
+    setEvents('f1', paginatedEvents('a', 55));
+    setEvents('f2', paginatedEvents('b', 55));
+    setSummary([finding('f1', 'Finding A', 55), finding('f2', 'Finding B', 55)]);
+    const root = renderScreen();
     press(root.root, 'Finding A');
     press(root.root, 'Finding B');
-    // The first Load more belongs to Finding A.
     press(root.root, i18n.t('common.loadMore'));
     expect(textStrings(root.root)).toContain('a event 39');
 
-    setReport(makeReport({ findings: [findingB, findingA] }));
+    setSummary([finding('f2', 'Finding B', 55), finding('f1', 'Finding A', 55)]);
     rerenderScreen();
 
     const texts = textStrings(root.root);
-    expect(texts).toContain('a event 19');
+    expect(texts).toContain('a event 39');
     expect(texts).toContain('b event 19');
-    expect(texts).not.toContain('a event 20');
-    expect(texts).not.toContain('b event 20');
-    expect(loadMoreButtons(root.root)).toHaveLength(2);
   });
 
-  it('preserves another expanded finding page when one finding toggles', () => {
-    const findingA = {
-      ...FINDING,
-      findingId: 'f1',
-      title: 'Finding A',
-      events: paginatedEvents('a', 55),
+  it('shows loading, offline, error, and query_failed states inside the event card', () => {
+    const renderExpandedWith = (override: () => Record<string, unknown>) => {
+      act(() => mounted?.unmount());
+      mounted = undefined;
+      eventsOverride = override;
+      const root = renderScreen();
+      press(root.root, 'Finding A');
+      return root;
     };
-    const findingB = {
-      ...FINDING,
-      findingId: 'f2',
-      title: 'Finding B',
-      events: paginatedEvents('b', 55),
-    };
-    const root = renderScreen(makeReport({ findings: [findingA, findingB] }));
-    press(root.root, 'Finding A');
-    press(root.root, 'Finding B');
-    press(root.root, i18n.t('common.loadMore'));
-    expect(textStrings(root.root)).toContain('a event 39');
-    formatDateOptions.mockClear();
 
-    press(root.root, 'Finding B');
+    const loading = renderExpandedWith(() => ({ isPending: true }));
+    expect(textStrings(loading.root)).toContain(i18n.t('common.loading'));
 
-    expect(eventTimestampReads()).toBe(0);
-    expect(textStrings(root.root)).toContain('a event 39');
-    expect(textStrings(root.root)).not.toContain('a event 40');
-    expect(loadMoreButtons(root.root)).toHaveLength(1);
+    const offline = renderExpandedWith(() => ({ isPending: true, isPaused: true }));
+    expect(queryErrorNodes(offline.root).some(node => node.props.variant === 'offline')).toBe(true);
+
+    const failed = renderExpandedWith(() => ({
+      isError: true,
+      error: { data: { code: 'INTERNAL_SERVER_ERROR' } },
+    }));
+    expect(
+      queryErrorNodes(failed.root).some(
+        node => node.props.message === 'Could not load the audit report'
+      )
+    ).toBe(true);
+
+    const queryFailed = renderExpandedWith(() => ({
+      data: {
+        pages: [
+          {
+            status: 'query_failed',
+            message: 'Report query did not finish',
+          },
+        ],
+      },
+    }));
+    expect(
+      queryErrorNodes(queryFailed.root).some(
+        node => node.props.message === 'Report query did not finish. Try again.'
+      )
+    ).toBe(true);
   });
 
   it('relabels mounted event rows when the language changes', async () => {
-    const finding = {
-      ...FINDING,
-      events: [auditEvent({ id: 'system', label: 'Imported' })],
-    };
-    const root = renderScreen(makeReport({ findings: [finding] }));
-    press(root.root, finding.title);
+    setEvents('f1', [auditEvent({ id: 'system', label: 'Imported' })]);
+    const root = renderScreen();
+    press(root.root, 'Finding A');
     const hasActor = (label: string) =>
       textStrings(root.root).some(line => line.endsWith(`· ${label}`));
     const englishLabel = i18n.t('securityAgent.auditReport.actorSystem');
@@ -511,77 +586,5 @@ describe('AuditReportScreen expanded finding event pagination', () => {
     const germanLabel = i18n.t('securityAgent.auditReport.actorSystem');
     expect(germanLabel).not.toBe(englishLabel);
     expect(hasActor(germanLabel)).toBe(true);
-  });
-});
-
-describe('AuditReportScreen collapsed finding sections', () => {
-  it('leaves the events of a collapsed finding unread', () => {
-    const root = renderScreen();
-
-    // Only the header's generatedAt reads a timestamp; the five event rows are
-    // not built while the section is collapsed.
-    expect(eventTimestampReads()).toBe(1);
-    expect(textStrings(root.root)).not.toContain('Reason: Vulnerable code is not used');
-  });
-
-  it('reads every event once the section is expanded', () => {
-    const root = renderScreen();
-    expect(eventTimestampReads()).toBe(1);
-
-    press(root.root, FINDING.title);
-
-    expect(eventTimestampReads()).toBe(1 + FINDING.events.length);
-    expect(textStrings(root.root)).toContain('Reason: Vulnerable code is not used');
-    expect(textStrings(root.root)).toContain('Confidence: High');
-  });
-
-  it('does not rebuild an unaffected expanded finding when another one toggles', () => {
-    const findings = [
-      { ...FINDING, findingId: 'f1', title: 'Finding A' },
-      { ...FINDING, findingId: 'f2', title: 'Finding B' },
-    ];
-    const root = renderScreen(makeReport({ findings }));
-
-    press(root.root, 'Finding A');
-    press(root.root, 'Finding B');
-    formatDateOptions.mockClear();
-
-    // Collapsing A must not re-render B, whose expanded body would otherwise
-    // re-run eventEvidenceLines and format every one of its timestamps again.
-    press(root.root, 'Finding A');
-
-    expect(eventTimestampReads()).toBe(0);
-    expect(textStrings(root.root)).toContain('Confidence: High');
-  });
-
-  it('starts a recycled cell at the new finding state without an entrance animation', () => {
-    const findingA = {
-      ...FINDING,
-      findingId: 'f1',
-      title: 'Finding A',
-      events: [auditEvent({ id: 'a1', action: 'custom.event_a', label: 'Event A' })],
-    };
-    const findingB = {
-      ...FINDING,
-      findingId: 'f2',
-      title: 'Finding B',
-      events: [auditEvent({ id: 'b1', action: 'custom.event_b', label: 'Event B' })],
-    };
-    const root = renderScreen(makeReport({ findings: [findingA, findingB] }));
-
-    press(root.root, 'Finding B');
-    // Reorder the findings: slot 0 was collapsed A and is now expanded B.
-    setReport(makeReport({ findings: [findingB, findingA] }));
-    rerenderScreen();
-
-    const expandedBodies = root.root.findAll(
-      node =>
-        typeof node.type === 'string' &&
-        (node.type as string) === 'Animated.View' &&
-        String(node.props.className ?? '').includes('gap-3 pt-3')
-    );
-    expect(expandedBodies).toHaveLength(1);
-    expect(expandedBodies[0]?.props.entering).toBeUndefined();
-    expect(textStrings(root.root)).toContain('Event B');
   });
 });

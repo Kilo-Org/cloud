@@ -1,8 +1,11 @@
 import {
+  expandFinding,
   findByType,
   firstChildTypeOfScreenRoot,
   makeReport,
+  orgEventsInfiniteOptions,
   orgQueryOptions,
+  personalEventsInfiniteOptions,
   personalQueryOptions,
   renderScreen,
   resetQueryMocks,
@@ -242,6 +245,39 @@ describe('audit-report-screen.report', () => {
       expect(personalQueryOptions).toHaveBeenCalledWith({});
       expect(orgQueryOptions).toHaveBeenCalledWith({ organizationId: 'org-123' });
       expect(useQueryEnabledFlags()).toEqual([false, true]);
+    });
+
+    it('loads only the summary until a finding expands, then requests its keyset event page', () => {
+      setQueryState({ data: { status: 'ok', report: makeReport() } });
+      const root = renderScreen('personal');
+
+      expect(personalQueryOptions).toHaveBeenCalledWith({});
+      expect(personalEventsInfiniteOptions).not.toHaveBeenCalled();
+      expect(orgEventsInfiniteOptions).not.toHaveBeenCalled();
+
+      expandFinding(root.root);
+
+      expect(personalEventsInfiniteOptions).toHaveBeenCalledWith(
+        {
+          startDate: '2026-01-01',
+          endDate: '2026-01-01',
+          findingId: 'f1',
+          dataThrough: '2026-01-02T00:00:00.000000Z',
+          limit: 20,
+        },
+        expect.objectContaining({ getNextPageParam: expect.any(Function) })
+      );
+    });
+
+    it('anchors the organization event page to the organization scope', () => {
+      setQueryState({ data: { status: 'ok', report: makeReport() } });
+      const root = renderScreen('org-123');
+      expandFinding(root.root);
+
+      expect(orgEventsInfiniteOptions).toHaveBeenCalledWith(
+        expect.objectContaining({ organizationId: 'org-123', findingId: 'f1', limit: 20 }),
+        expect.objectContaining({ getNextPageParam: expect.any(Function) })
+      );
     });
   });
 });

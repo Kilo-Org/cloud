@@ -56,9 +56,14 @@ import {
   type SecurityFindingWithRemediation,
 } from '@/lib/security-agent/db/security-remediation';
 import {
+  SecurityAgentAuditReportFindingEventsInputSchema,
   SecurityAgentAuditReportInputSchema,
   SecurityAgentAuditReportQueryError,
   getSecurityAgentAuditReport,
+  getSecurityAgentAuditReportFindingEvents,
+  getSecurityAgentAuditReportSummary,
+  normalizeSecurityAgentAuditReportPeriod,
+  type SecurityAgentAuditReportFindingEventsInput,
   type SecurityAgentAuditReportInput,
   type SecurityAgentAuditReportOwner,
 } from '@/lib/security-agent/db/security-audit-report';
@@ -375,6 +380,105 @@ async function logPlatformAdminAuditReportAccess(params: {
   });
 }
 
+function auditReportUnmaskActors(
+  ctx: AuditReportContext,
+  owner: SecurityAgentAuditReportOwner
+): boolean {
+  // Staff and unattributed actors show unmasked only on an organization report
+  // the procedure admitted through the legacy staff path; every other caller,
+  // a member or a support grant included, gets the masked report.
+  return (
+    owner.type === 'organization' &&
+    ctx.organizationAccess !== undefined &&
+    canCallerReadStaffAuditActors(ctx.organizationAccess)
+  );
+}
+
+async function assembleAuditReportSummaryResponse<TExtra>(params: {
+  ctx: AuditReportContext;
+  input: SecurityAgentAuditReportInput & TExtra;
+  deps: SecurityAgentDeps<TExtra>;
+}): Promise<
+  | { status: 'ok'; report: Awaited<ReturnType<typeof getSecurityAgentAuditReportSummary>> }
+  | { status: 'query_failed'; message: 'Report query did not finish' }
+> {
+  const owner = await resolveAuditReportOwner(
+    params.ctx,
+    params.deps.resolveOwner(params.ctx, params.input)
+  );
+  const unmaskActors = auditReportUnmaskActors(params.ctx, owner);
+  if (unmaskActors) {
+    await recordKiloAdminElevation(params.ctx, {
+      reason: 'security_agent_audit_report',
+      target: organizationTarget(owner.id),
+    });
+  }
+  try {
+    const report = await getSecurityAgentAuditReportSummary({
+      owner,
+      input: params.input,
+      isRequestingUserKiloAdmin: unmaskActors,
+    });
+    if (unmaskActors) {
+      await logPlatformAdminAuditReportAccess({
+        ctx: params.ctx,
+        organizationId: owner.id,
+        periodStart: report.period.start,
+        periodEndExclusive: report.period.endExclusive,
+      });
+    }
+    return { status: 'ok', report };
+  } catch (error) {
+    if (error instanceof SecurityAgentAuditReportQueryError) {
+      return { status: 'query_failed', message: 'Report query did not finish' };
+    }
+    throw error;
+  }
+}
+
+async function assembleAuditReportFindingEventsResponse<TExtra>(params: {
+  ctx: AuditReportContext;
+  input: SecurityAgentAuditReportFindingEventsInput & TExtra;
+  deps: SecurityAgentDeps<TExtra>;
+}): Promise<
+  | { status: 'ok'; report: Awaited<ReturnType<typeof getSecurityAgentAuditReportFindingEvents>> }
+  | { status: 'query_failed'; message: 'Report query did not finish' }
+> {
+  const owner = await resolveAuditReportOwner(
+    params.ctx,
+    params.deps.resolveOwner(params.ctx, params.input)
+  );
+  const unmaskActors = auditReportUnmaskActors(params.ctx, owner);
+  if (unmaskActors) {
+    await recordKiloAdminElevation(params.ctx, {
+      reason: 'security_agent_audit_report',
+      target: organizationTarget(owner.id),
+    });
+  }
+  try {
+    const page = await getSecurityAgentAuditReportFindingEvents({
+      owner,
+      input: params.input,
+      isRequestingUserKiloAdmin: unmaskActors,
+    });
+    if (unmaskActors) {
+      const period = normalizeSecurityAgentAuditReportPeriod(params.input);
+      await logPlatformAdminAuditReportAccess({
+        ctx: params.ctx,
+        organizationId: owner.id,
+        periodStart: period.start,
+        periodEndExclusive: period.endExclusive,
+      });
+    }
+    return { status: 'ok', report: page };
+  } catch (error) {
+    if (error instanceof SecurityAgentAuditReportQueryError) {
+      return { status: 'query_failed', message: 'Report query did not finish' };
+    }
+    throw error;
+  }
+}
+
 async function assembleAuditReportResponse<TExtra>(params: {
   ctx: AuditReportContext;
   input: SecurityAgentAuditReportInput & TExtra;
@@ -388,13 +492,7 @@ async function assembleAuditReportResponse<TExtra>(params: {
     params.deps.resolveOwner(params.ctx, params.input)
   );
 
-  // Staff and unattributed actors show unmasked only on an organization report
-  // the procedure admitted through the legacy staff path; every other caller,
-  // a member or a support grant included, gets the masked report.
-  const unmaskActors =
-    owner.type === 'organization' &&
-    params.ctx.organizationAccess !== undefined &&
-    canCallerReadStaffAuditActors(params.ctx.organizationAccess);
+  const unmaskActors = auditReportUnmaskActors(params.ctx, owner);
 
   if (unmaskActors) {
     // `isRequestingUserKiloAdmin` below unmasks Kilo-admin and unattributed
@@ -2542,6 +2640,40 @@ export function createSecurityAgentHandlers<TExtra = {}>(deps: SecurityAgentDeps
         input: SecurityAgentAuditReportInput & TExtra;
       }) => {
         return assembleAuditReportResponse({
+          ctx,
+          input: rawInput,
+          deps,
+        });
+      },
+    },
+
+    getAuditReportSummary: {
+      inputSchema: SecurityAgentAuditReportInputSchema,
+      handler: async ({
+        ctx,
+        input: rawInput,
+      }: {
+        ctx: AuditReportContext;
+        input: SecurityAgentAuditReportInput & TExtra;
+      }) => {
+        return assembleAuditReportSummaryResponse({
+          ctx,
+          input: rawInput,
+          deps,
+        });
+      },
+    },
+
+    getAuditReportFindingEvents: {
+      inputSchema: SecurityAgentAuditReportFindingEventsInputSchema,
+      handler: async ({
+        ctx,
+        input: rawInput,
+      }: {
+        ctx: AuditReportContext;
+        input: SecurityAgentAuditReportFindingEventsInput & TExtra;
+      }) => {
+        return assembleAuditReportFindingEventsResponse({
           ctx,
           input: rawInput,
           deps,

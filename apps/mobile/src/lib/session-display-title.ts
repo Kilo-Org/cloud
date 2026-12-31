@@ -19,8 +19,5 @@ import { isDefaultSessionTitle } from '@kilocode/session-ingest-contracts';
  */
 export function sessionDisplayTitle(title: string | null | undefined): string | undefined {
   const trimmed = title?.trim();
-  if (!trimmed || isDefaultSessionTitle(trimmed)) {
-    return undefined;
-  }
-  return trimmed;
+  return trimmed && !isDefaultSessionTitle(trimmed) ? trimmed : undefined;
 }

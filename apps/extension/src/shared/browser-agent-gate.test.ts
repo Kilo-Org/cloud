@@ -2131,9 +2131,12 @@ describe('preflight work deduplication', () => {
     expect(frameReads).toBe(2);
   });
 
-  it('starts target sensitivity probing before the fresh action-frame read resolves', async () => {
+  it('starts target sensitivity probing and the fresh action-frame read concurrently', async () => {
     const base = createSession();
-    let probeStarted = false;
+    const probeStarted = Promise.withResolvers<void>();
+    const releaseProbe = Promise.withResolvers<void>();
+    const framesStarted = Promise.withResolvers<void>();
+    const framesGate = Promise.withResolvers<AgentFrameInventory>();
     const session = {
       ...base,
       send: async (
@@ -2147,35 +2150,41 @@ describe('preflight work deduplication', () => {
           typeof params['functionDeclaration'] === 'string' &&
           !params['functionDeclaration'].includes('ownerDocument')
         ) {
-          probeStarted = true;
+          probeStarted.resolve();
+          await releaseProbe.promise;
         }
 
         return base.send(method, params, sessionId);
       },
     };
-    let releaseFrames: (() => void) | undefined;
-    const framesGate = new Promise<AgentFrameInventory>(resolve => {
-      releaseFrames = () =>
-        resolve({
-          childSessions: new Map(),
-          complete: true,
-          frames: [{ id: 'main', origin: 'https://app.example.com', url: MAIN_URL }],
-        });
-    });
     const pending = run({
       args: { target: 'e5' },
-      readActionFrames: () => framesGate,
+      readActionFrames: () => {
+        framesStarted.resolve();
+        return framesGate.promise;
+      },
       session,
       toolName: 'browser_click',
     });
-    // Let every promise-only probe step run while the fresh inventory is still pending.
-    await new Promise(resolve => setTimeout(resolve, 0));
-    const startedBeforeRead = probeStarted;
-
-    releaseFrames?.();
+    // Neither read may wait on the other: both must start before either resolves.
+    const deadline = Promise.withResolvers<boolean>();
+    const timer = setTimeout(() => {
+      deadline.resolve(false);
+    }, 100);
+    const bothStarted = await Promise.race([
+      Promise.all([probeStarted.promise, framesStarted.promise]).then(() => true),
+      deadline.promise,
+    ]);
+    clearTimeout(timer);
+    releaseProbe.resolve();
+    framesGate.resolve({
+      childSessions: new Map(),
+      complete: true,
+      frames: [{ id: 'main', origin: 'https://app.example.com', url: MAIN_URL }],
+    });
     const result = await pending;
 
-    expect(startedBeforeRead).toBe(true);
+    expect(bothStarted).toBe(true);
     expect(result.ok).toBe(true);
   });
 
@@ -2188,7 +2197,7 @@ describe('preflight work deduplication', () => {
     let actionFrameReads = 0;
     const mandatoryRead = async (): Promise<AgentFrameInventory> => {
       actionFrameReads += 1;
-      return Promise.reject(new Error('fresh read must not run'));
+      throw new Error('fresh read must not run');
     };
     const upload = await run({
       args: { target: 'e5' },
@@ -2201,8 +2210,10 @@ describe('preflight work deduplication', () => {
       toolName: 'browser_drop',
     });
 
-    expect(sensitiveReasonOf(upload)).toBe(SENSITIVE_REASON.fileUpload);
-    expect(sensitiveReasonOf(drop)).toBe(SENSITIVE_REASON.fileUpload);
+    expect([sensitiveReasonOf(upload), sensitiveReasonOf(drop)]).toStrictEqual([
+      SENSITIVE_REASON.fileUpload,
+      SENSITIVE_REASON.fileUpload,
+    ]);
     expect(actionFrameReads).toBe(0);
 
     const classifyDrop = async () => inventory;
@@ -2221,14 +2232,15 @@ describe('preflight work deduplication', () => {
       toolName: 'browser_drop',
     });
 
-    expect(dataOnly.ok).toBe(true);
-    expect(emptyPaths.ok).toBe(true);
+    expect([dataOnly.ok, emptyPaths.ok]).toStrictEqual([true, true]);
     expect(actionFrameReads).toBe(2);
   });
 
   it('propagates a failed fresh action-frame read after settling the target probe', async () => {
     const base = createSession();
-    let probeStarted = false;
+    const probeStarted = Promise.withResolvers<void>();
+    const releaseProbe = Promise.withResolvers<void>();
+    let probeSettled = false;
     const session = {
       ...base,
       send: async (
@@ -2242,22 +2254,78 @@ describe('preflight work deduplication', () => {
           typeof params['functionDeclaration'] === 'string' &&
           !params['functionDeclaration'].includes('ownerDocument')
         ) {
-          probeStarted = true;
+          probeStarted.resolve();
+          await releaseProbe.promise;
+          probeSettled = true;
         }
 
         return base.send(method, params, sessionId);
       },
     };
 
-    await expect(
-      run({
-        args: { target: 'e5' },
-        readActionFrames: async () => Promise.reject(new Error('fresh frame read failed')),
-        session,
-        toolName: 'browser_click',
-      })
-    ).rejects.toThrow('fresh frame read failed');
-    expect(probeStarted).toBe(true);
+    const pending = run({
+      args: { target: 'e5' },
+      readActionFrames: async () => {
+        throw new Error('fresh frame read failed');
+      },
+      session,
+      toolName: 'browser_click',
+    });
+    const settled = Promise.withResolvers<boolean>();
+    const observeSettlement = async () => {
+      try {
+        await pending;
+      } catch {
+        // A rejection also settles the run.
+      }
+      settled.resolve(true);
+    };
+    void observeSettlement();
+    const first = await Promise.race([
+      (async () => {
+        await probeStarted.promise;
+        return 'probe' as const;
+      })(),
+      (async () => {
+        await settled.promise;
+        return 'settled' as const;
+      })(),
+    ]);
+    expect(first).toBe('probe');
+
+    // The rejected frame read must not settle the run while the target probe is still in flight.
+    const flush = Promise.withResolvers<void>();
+    setTimeout(() => {
+      flush.resolve();
+    }, 0);
+    await flush.promise;
+    const settledWhileProbePending = await Promise.race([settled.promise, Promise.resolve(false)]);
+
+    expect(settledWhileProbePending).toBe(false);
+    releaseProbe.resolve();
+    await expect(pending).rejects.toThrow('fresh frame read failed');
+    expect(probeSettled).toBe(true);
+  });
+
+  it('fails a synchronous fresh action-frame read before starting the sensitivity probe', async () => {
+    const session = createSession();
+    const pending = run({
+      args: { function: '() => 1' },
+      readActionFrames: (): Promise<AgentFrameInventory> => {
+        throw new Error('fresh frame read threw');
+      },
+      session,
+      toolName: 'browser_evaluate',
+    });
+
+    await expect(pending).rejects.toThrow('fresh frame read threw');
+    // Let any detached probe finish so a started probe would be observed before asserting.
+    const flush = Promise.withResolvers<void>();
+    setTimeout(() => {
+      flush.resolve();
+    }, 0);
+    await flush.promise;
+    expect(session.sends.filter(entry => entry.method !== 'Page.getFrameTree')).toStrictEqual([]);
   });
 
   it('prefers an OAuth consent page over a sensitive target verdict', async () => {

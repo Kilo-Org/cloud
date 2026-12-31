@@ -1082,15 +1082,16 @@ const evaluateResolvedPreflight = async (
     session: input.session,
     toolName: input.toolName,
   };
+  // eslint-disable-next-line init-declarations -- assigned exactly once by the upload branch or the overlapped branch below
   let sensitive: BrowserSensitiveStep | undefined;
 
   if (isUploadCall(input.toolName, input.args)) {
     // An upload or a drop of local paths is sensitive on its own: the page's URL cannot change its verdict, so the fresh frame read is skipped.
     sensitive = await sensitiveStepFor({ ...sensitiveInput, pageUrl: undefined });
   } else {
-    // The fresh action-frame read and the independent sensitivity probes overlap; the page-bound verdicts still take precedence below.
+    // The fresh action-frame read starts before the independent sensitivity probes so a synchronous frame-read failure skips the probe; the page-bound verdicts still take precedence below.
+    const actionFramesPromise = readActionFrames();
     const probePromise = sensitiveStepFor({ ...sensitiveInput, pageUrl: undefined });
-    const actionFramesPromise = (async () => readActionFrames())();
     const [actionFrames, probe] = await Promise.allSettled([actionFramesPromise, probePromise]);
 
     if (actionFrames.status === 'rejected') {

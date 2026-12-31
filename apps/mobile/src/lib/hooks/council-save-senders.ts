@@ -1,8 +1,9 @@
 import { type CouncilConfig } from '@/lib/code-reviewer-config';
 import {
-  clearReviewConfigSaveSenders,
+  clearReviewConfigSaveAuxSlot,
   getReviewConfigSaveSender,
   isReviewConfigSaveEpochCurrent,
+  notifyReviewConfigSaveState,
   REVIEW_CONFIG_SAVE_DEBOUNCE_MS,
   REVIEW_CONFIG_SAVE_SENDER_IDLE_TTL_MS,
   REVIEW_CONFIG_SAVE_SENDERS_MAX,
@@ -168,10 +169,10 @@ export function releaseCouncilSave(
   }
   const [entry] = sender.inFlight.splice(index, 1);
   sender.touchedAt = Date.now();
-  if (!applied || entry === undefined || sender.serverState === null) {
-    return;
+  if (applied && entry !== undefined && sender.serverState !== null) {
+    sender.serverState = applyPatch(sender.serverState, entry.patch);
   }
-  sender.serverState = applyPatch(sender.serverState, entry.patch);
+  notifyReviewConfigSaveState();
 }
 
 /**
@@ -194,12 +195,15 @@ export function reconcilePendingCouncilSave(sender: CouncilSaveSender): void {
   }
   if (sender.inFlight.length === 0) {
     sender.pendingState = null;
+    notifyReviewConfigSaveState();
   }
 }
 
 function buildCouncilSaveVars(sender: CouncilSaveSender): CouncilSaveVars | null {
   if (!isReviewConfigSaveEpochCurrent(sender.epoch)) {
     sender.pendingState = null;
+    sender.inFlight = [];
+    notifyReviewConfigSaveState();
     return null;
   }
   const pending = sender.pendingState;
@@ -265,6 +269,7 @@ function dispatchCouncilSend(
   if (mode === 'flush' && sender.mutateAsync != null) {
     const mutateAsync = sender.mutateAsync;
     sender.inFlight.push({ patch: vars.patch, optimisticState: vars.optimisticState });
+    notifyReviewConfigSaveState();
     return (async () => {
       try {
         await mutateAsync(vars);
@@ -278,6 +283,7 @@ function dispatchCouncilSend(
     return null;
   }
   sender.inFlight.push({ patch: vars.patch, optimisticState: vars.optimisticState });
+  notifyReviewConfigSaveState();
   mutate(vars);
   return mode === 'flush' ? Promise.resolve() : null;
 }
@@ -286,6 +292,7 @@ function flushCouncilSend(sender: CouncilSaveSender): Promise<void> | null {
   if (sender.timer !== null) {
     clearTimeout(sender.timer);
     sender.timer = null;
+    notifyReviewConfigSaveState();
   }
   return dispatchCouncilSend(sender, 'flush');
 }
@@ -308,7 +315,17 @@ function createCouncilSaveSender(epoch: number, touchedAt: number): RegisteredCo
       if (sender.timer !== null) {
         clearTimeout(sender.timer);
         sender.timer = null;
+        notifyReviewConfigSaveState();
       }
+    },
+    clearPending: () => {
+      if (sender.timer !== null) {
+        clearTimeout(sender.timer);
+        sender.timer = null;
+      }
+      sender.pendingState = null;
+      sender.inFlight = [];
+      notifyReviewConfigSaveState();
     },
     flush: () => flushCouncilSend(sender),
   };
@@ -334,7 +351,7 @@ export function getCouncilSaveSender(key: string, epoch: number): CouncilSaveSen
  * `clearSessionScopedState` calls this from the account boundary.
  */
 export function clearCouncilSaveSenders(): void {
-  clearReviewConfigSaveSenders();
+  clearReviewConfigSaveAuxSlot('council');
 }
 
 /** Test-only: how many scope+platform senders are currently retained. */
@@ -356,6 +373,8 @@ export function scheduleCouncilSend(sender: CouncilSaveSender): void {
   }
   sender.timer = setTimeout(() => {
     sender.timer = null;
+    notifyReviewConfigSaveState();
     void dispatchCouncilSend(sender, 'debounce');
   }, REVIEW_CONFIG_SAVE_DEBOUNCE_MS);
+  notifyReviewConfigSaveState();
 }

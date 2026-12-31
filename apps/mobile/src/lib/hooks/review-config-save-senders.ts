@@ -131,6 +131,7 @@ export type ReviewConfigSaveAuxSlot = {
   isIdle(): boolean;
   hasPending(): boolean;
   clearTimer(): void;
+  clearPending(): void;
   flush(): Promise<void> | null;
 };
 
@@ -168,7 +169,7 @@ const reviewConfigSaveSenders = new Map<string, ReviewConfigSaveSender>();
 // unsettled save. `useSaveReviewConfig` publishes it as part of `isPending`.
 const reviewConfigSaveStateListeners = new Set<() => void>();
 
-function notifyReviewConfigSaveState(): void {
+export function notifyReviewConfigSaveState(): void {
   for (const listener of reviewConfigSaveStateListeners) {
     listener();
   }
@@ -319,6 +320,22 @@ export function clearReviewConfigSaveSenders(): void {
     clearReviewConfigSaveSenderTimers(sender);
   }
   reviewConfigSaveSenders.clear();
+  notifyReviewConfigSaveState();
+}
+
+/**
+ * Drops the pending state of one auxiliary sender kind across every retained
+ * scope+platform entry, leaving the main config sender and other auxiliary
+ * kinds untouched.
+ */
+export function clearReviewConfigSaveAuxSlot(kind: string): void {
+  for (const sender of reviewConfigSaveSenders.values()) {
+    const slot = sender.aux.get(kind);
+    if (slot !== undefined) {
+      slot.clearPending();
+      sender.aux.delete(kind);
+    }
+  }
   notifyReviewConfigSaveState();
 }
 
@@ -655,7 +672,7 @@ export function flushPendingReviewConfigSave(key: string, epoch: number): Promis
   if (!isReviewConfigSaveEpochCurrent(epoch)) {
     clearPendingReviewConfigPatch(sender);
     for (const slot of sender.aux.values()) {
-      slot.clearTimer();
+      slot.clearPending();
     }
     pruneReviewConfigSaveSenders(Date.now(), REVIEW_CONFIG_SAVE_SENDERS_MAX);
     return null;

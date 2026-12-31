@@ -1,7 +1,8 @@
 import {
-  clearReviewConfigSaveSenders,
+  clearReviewConfigSaveAuxSlot,
   getReviewConfigSaveSender,
   isReviewConfigSaveEpochCurrent,
+  notifyReviewConfigSaveState,
   REVIEW_CONFIG_SAVE_DEBOUNCE_MS,
   type ReviewConfigSaveAuxSlot,
 } from '@/lib/hooks/review-config-save-senders';
@@ -23,6 +24,11 @@ export type RepoSelectionSaveVars = RepoSelectionDelta & {
   authEpoch: number;
 };
 
+type RepoSelectionInFlight = {
+  patch: RepoSelectionDelta;
+  optimisticSelection: (number | string)[];
+};
+
 export type RepoSelectionSender = {
   timer: ReturnType<typeof setTimeout> | null;
   // The latest user-intended selection. Null means no toggle is pending.
@@ -30,6 +36,11 @@ export type RepoSelectionSender = {
   // The last server-confirmed selection. Null means the server state is not
   // yet known (no toggle and no refetch have synced it).
   serverSelection: (number | string)[] | null;
+  // Dispatched saves that have not settled yet, in the order they were sent.
+  // The account save chain applies their deltas in that order, so folding them
+  // over the confirmed server state projects where the server lands once every
+  // in-flight save succeeds (or where it lands when one fails).
+  inFlight: RepoSelectionInFlight[];
   // The mutation trigger of the hook instance that currently owns this key.
   mutate: ((vars: RepoSelectionSaveVars) => void) | null;
   // The async mutation trigger, when available, used to await a flush.
@@ -40,27 +51,72 @@ export type RepoSelectionSender = {
 
 type RegisteredRepoSelectionSender = RepoSelectionSender & ReviewConfigSaveAuxSlot;
 
+function applySelectionDelta(
+  selection: (number | string)[],
+  delta: RepoSelectionDelta
+): (number | string)[] {
+  const removed = new Set(delta.remove);
+  const next = selection.filter(id => !removed.has(id));
+  const existing = new Set(next);
+  for (const id of delta.add) {
+    if (!existing.has(id)) {
+      next.push(id);
+      existing.add(id);
+    }
+  }
+  return next;
+}
+
+function projectedSelection(sender: RepoSelectionSender): (number | string)[] {
+  let projected = sender.serverSelection ?? [];
+  for (const entry of sender.inFlight) {
+    projected = applySelectionDelta(projected, entry.patch);
+  }
+  return projected;
+}
+
 function buildRepoSelectionVars(sender: RepoSelectionSender): RepoSelectionSaveVars | null {
   if (!isReviewConfigSaveEpochCurrent(sender.epoch)) {
     sender.pendingSelection = null;
+    sender.inFlight = [];
+    notifyReviewConfigSaveState();
     return null;
   }
   const pending = sender.pendingSelection;
   if (pending === null) {
     return null;
   }
-  const server = sender.serverSelection ?? [];
-  const serverSet = new Set(server);
+  const baseline = projectedSelection(sender);
+  const baselineSet = new Set(baseline);
   const pendingSet = new Set(pending);
-  const add = pending.filter(id => !serverSet.has(id));
-  const remove = server.filter(id => !pendingSet.has(id));
+  const add = pending.filter(id => !baselineSet.has(id));
+  const remove = baseline.filter(id => !pendingSet.has(id));
   if (add.length === 0 && remove.length === 0) {
+    // While a save is in flight, keep the intent so the settle callbacks can
+    // confirm it or roll it back against the failed save. Only a confirmed
+    // match may clear it; a cleared intent would let a repeated flush resend
+    // the same delta.
+    if (sender.inFlight.length > 0) {
+      return null;
+    }
     // The intent now equals the server state, so nothing is left to send.
     // Clear it so a later refetch does not mistake it for live user intent.
     sender.pendingSelection = null;
+    notifyReviewConfigSaveState();
     return null;
   }
   return { add, remove, optimisticSelection: pending, authEpoch: sender.epoch };
+}
+
+function recordRepoSelectionInFlight(
+  sender: RepoSelectionSender,
+  vars: RepoSelectionSaveVars
+): void {
+  sender.inFlight.push({
+    patch: { add: vars.add, remove: vars.remove },
+    optimisticSelection: vars.optimisticSelection,
+  });
+  notifyReviewConfigSaveState();
 }
 
 function dispatchRepoSelectionSend(sender: RepoSelectionSender): RepoSelectionSaveVars | null {
@@ -68,7 +124,12 @@ function dispatchRepoSelectionSend(sender: RepoSelectionSender): RepoSelectionSa
   if (vars === null) {
     return null;
   }
-  sender.mutate?.(vars);
+  const mutate = sender.mutate;
+  if (mutate === null) {
+    return null;
+  }
+  recordRepoSelectionInFlight(sender, vars);
+  mutate(vars);
   return vars;
 }
 
@@ -76,6 +137,7 @@ function flushRepoSelectionSend(sender: RepoSelectionSender): Promise<void> | nu
   if (sender.timer !== null) {
     clearTimeout(sender.timer);
     sender.timer = null;
+    notifyReviewConfigSaveState();
   }
   const vars = buildRepoSelectionVars(sender);
   if (vars === null) {
@@ -83,6 +145,7 @@ function flushRepoSelectionSend(sender: RepoSelectionSender): Promise<void> | nu
   }
   if (sender.mutateAsync != null) {
     const mutateAsync = sender.mutateAsync;
+    recordRepoSelectionInFlight(sender, vars);
     return (async () => {
       try {
         await mutateAsync(vars);
@@ -91,10 +154,12 @@ function flushRepoSelectionSend(sender: RepoSelectionSender): Promise<void> | nu
       }
     })();
   }
-  if (sender.mutate === null) {
+  const mutate = sender.mutate;
+  if (mutate === null) {
     return null;
   }
-  sender.mutate(vars);
+  recordRepoSelectionInFlight(sender, vars);
+  mutate(vars);
   return Promise.resolve();
 }
 
@@ -103,16 +168,29 @@ function createRepoSelectionSender(epoch: number): RegisteredRepoSelectionSender
     timer: null,
     pendingSelection: null,
     serverSelection: null,
+    inFlight: [],
     mutate: null,
     mutateAsync: null,
     epoch,
-    isIdle: () => sender.timer === null && sender.pendingSelection === null,
-    hasPending: () => sender.timer !== null || sender.pendingSelection !== null,
+    isIdle: () =>
+      sender.timer === null && sender.pendingSelection === null && sender.inFlight.length === 0,
+    hasPending: () =>
+      sender.timer !== null || sender.pendingSelection !== null || sender.inFlight.length > 0,
     clearTimer: () => {
       if (sender.timer !== null) {
         clearTimeout(sender.timer);
         sender.timer = null;
+        notifyReviewConfigSaveState();
       }
+    },
+    clearPending: () => {
+      if (sender.timer !== null) {
+        clearTimeout(sender.timer);
+        sender.timer = null;
+      }
+      sender.pendingSelection = null;
+      sender.inFlight = [];
+      notifyReviewConfigSaveState();
     },
     flush: () => flushRepoSelectionSend(sender),
   };
@@ -131,11 +209,55 @@ export function getRepoSelectionSender(key: string, epoch: number): RepoSelectio
 }
 
 /**
+ * Removes a settled save from the in-flight queue. A successful save advances
+ * the confirmed server state by its own delta only, so an earlier failed delta
+ * the save did not resend is never mistaken for persisted state.
+ */
+export function releaseRepoSelectionSave(
+  sender: RepoSelectionSender,
+  vars: RepoSelectionSaveVars,
+  applied: boolean
+): void {
+  const index = sender.inFlight.findIndex(
+    entry => entry.optimisticSelection === vars.optimisticSelection
+  );
+  if (index === -1) {
+    return;
+  }
+  const [entry] = sender.inFlight.splice(index, 1);
+  if (applied && entry !== undefined && sender.serverSelection !== null) {
+    sender.serverSelection = applySelectionDelta(sender.serverSelection, entry.patch);
+  }
+  notifyReviewConfigSaveState();
+}
+
+/**
+ * Keeps the pending intent alive whenever the projected server state does not
+ * match it, rescheduling a send that carries the missing selection (for example
+ * an earlier save failed while a newer save was already in flight).
+ */
+export function reconcilePendingRepoSelection(sender: RepoSelectionSender): void {
+  const pending = sender.pendingSelection;
+  if (pending === null) {
+    return;
+  }
+  const projected = projectedSelection(sender);
+  if (!sameSelection(pending, projected)) {
+    scheduleSend(sender);
+    return;
+  }
+  if (sender.inFlight.length === 0) {
+    sender.pendingSelection = null;
+    notifyReviewConfigSaveState();
+  }
+}
+
+/**
  * Drops every pending debounced send together with its armed timer.
  * `clearSessionScopedState` calls this from the account boundary.
  */
 export function clearRepoSelectionSenders(): void {
-  clearReviewConfigSaveSenders();
+  clearReviewConfigSaveAuxSlot('repoSelection');
 }
 
 export function sameSelection(
@@ -165,6 +287,8 @@ export function scheduleSend(sender: RepoSelectionSender): void {
   }
   sender.timer = setTimeout(() => {
     sender.timer = null;
+    notifyReviewConfigSaveState();
     dispatchRepoSelectionSend(sender);
   }, REVIEW_CONFIG_SAVE_DEBOUNCE_MS);
+  notifyReviewConfigSaveState();
 }

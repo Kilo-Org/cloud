@@ -10,6 +10,7 @@ import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 
 import { KvRow } from '@/components/ui/kv-row';
 import type * as EmptyStateModule from '@/components/empty-state';
+import { COUNCIL_FINDING_SEVERITIES } from '@kilocode/app-shared/code-review';
 import type * as CodeReviewModule from '@kilocode/app-shared/code-review';
 import { i18n } from '@/i18n';
 import { openExternalUrl } from '@/lib/external-link';
@@ -1490,7 +1491,7 @@ describe('ReviewDetailScreen findings pagination', () => {
 
 describe('ReviewDetailScreen finding severities', () => {
   it('labels every severity with localized copy, never the raw token', () => {
-    const severities = ['critical', 'warning', 'suggestion', 'nitpick', 'future-tier'];
+    const severities = [...COUNCIL_FINDING_SEVERITIES, 'future-tier'];
     detail.data = {
       success: true,
       review: makeReview({

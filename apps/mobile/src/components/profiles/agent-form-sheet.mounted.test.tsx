@@ -501,6 +501,54 @@ describe('AgentFormSheet parity fields', () => {
     unmount();
   });
 
+  it('clears a stored stale effort on mount when the model offers no variants', async () => {
+    h.useAvailableModels.mockReturnValue({
+      models: [modelOption('anthropic/claude', [])],
+    });
+    const stale = agentSource({
+      config: {
+        description: 'Reviews code',
+        mode: 'primary',
+        model: 'anthropic/claude',
+        prompt: 'You review',
+        variant: 'high',
+      },
+    });
+
+    const { renderer, unmount } = await mountSheet(stale);
+    pressDone(renderer.root);
+
+    expect(h.onSave.mock.calls[0]?.[0]).toMatchObject({
+      config: { model: 'anthropic/claude' },
+    });
+    expect(h.onSave.mock.calls[0]?.[0].config).not.toHaveProperty('variant');
+
+    unmount();
+  });
+
+  it('does not mark an untouched form dirty after auto-clearing a stale variant', async () => {
+    h.useAvailableModels.mockReturnValue({
+      models: [modelOption('anthropic/claude', [])],
+    });
+    const stale = agentSource({
+      config: {
+        description: 'Reviews code',
+        mode: 'primary',
+        model: 'anthropic/claude',
+        prompt: 'You review',
+        variant: 'high',
+      },
+    });
+
+    const { renderer, unmount } = await mountSheet(stale);
+    pressCancel(renderer.root);
+
+    expect(h.confirm).not.toHaveBeenCalled();
+    expect(h.onClose).toHaveBeenCalledTimes(1);
+
+    unmount();
+  });
+
   it('keeps a selected effort when the catalog temporarily becomes unavailable', () => {
     h.useAvailableModels.mockReturnValue({
       models: [modelOption('anthropic/claude', ['low', 'high'])],

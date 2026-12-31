@@ -21,7 +21,13 @@ import {
   MAX_BATCH_SAMPLES,
   MAX_PAYLOAD_BYTES,
 } from '@kilocode/app-shared/observability';
-import { requestUrlString, TRPC_PATH, trpcProcedureText } from '@/lib/telemetry/request-target';
+import {
+  isTrpcResponseErrorStatus,
+  requestUrlString,
+  TRPC_BATCH_SEPARATOR,
+  TRPC_PATH,
+  trpcProcedureText,
+} from '@/lib/telemetry/request-target';
 
 export {
   type LatencyBatch,
@@ -59,7 +65,9 @@ export type LatencyFetchOptions = {
 };
 
 export function trpcProceduresFromUrl(url: string): string[] {
-  return (trpcProcedureText(url) ?? '').split(',').filter(procedure => procedure.length > 0);
+  return (trpcProcedureText(url) ?? '')
+    .split(TRPC_BATCH_SEPARATOR)
+    .filter(procedure => procedure.length > 0);
 }
 
 const utf8Encoder = new TextEncoder();
@@ -291,7 +299,7 @@ export function createLatencyFetch(
         // A batched call answers 207 when it mixes results and errors, and the
         // app counts that as a failed call (`isResponseError` in `lib/trpc.ts`),
         // so a mixed batch is not `ok` even though 207 is a 2xx status.
-        ok: response.status < 400 && response.status !== 207,
+        ok: !isTrpcResponseErrorStatus(response.status),
       },
       now,
       buffer,

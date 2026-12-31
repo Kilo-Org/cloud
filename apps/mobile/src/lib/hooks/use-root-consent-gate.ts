@@ -1,9 +1,43 @@
 import * as Sentry from '@sentry/react-native';
-import { useCallback, useEffect, useRef, useState } from 'react';
+import {
+  createContext,
+  createElement,
+  type ReactNode,
+  useCallback,
+  useContext,
+  useEffect,
+  useRef,
+  useState,
+} from 'react';
 
 import { subscribeToConsentChanges } from '@/lib/consent';
 import { checkConsentGate } from '@/lib/consent-gate';
 import { isKeychainInteractionRefused } from '@/lib/telemetry/secure-store-events';
+
+/**
+ * The root gate's accepted answer for the mounted route tree. `TourAutoOpen`
+ * consumes it instead of reading the consent record a second time, so account
+ * fencing, stale-read cancellation, error reporting, and live consent updates
+ * stay owned by the root gate alone.
+ */
+const RootConsentGateAcceptedContext = createContext(false);
+
+export type RootConsentGateAcceptedProviderProps = {
+  readonly accepted: boolean;
+  readonly children: ReactNode;
+};
+
+export function RootConsentGateAcceptedProvider({
+  accepted,
+  children,
+}: RootConsentGateAcceptedProviderProps) {
+  return createElement(RootConsentGateAcceptedContext.Provider, { value: accepted }, children);
+}
+
+/** Whether the root consent gate has accepted consent for the active account. */
+export function useRootConsentGateAccepted(): boolean {
+  return useContext(RootConsentGateAcceptedContext);
+}
 
 /**
  * The root consent gate's snapshot, tagged with the account it describes.

@@ -85,7 +85,10 @@ import { isPostHogReady, subscribeToPostHogReady } from '@/lib/analytics/posthog
 import { drainStartupTimings } from '@/lib/startup-drain';
 import { isStartupComplete, markStartup, markStartupComplete } from '@/lib/startup-timing';
 import { useAnalyticsConsentGate } from '@/lib/hooks/use-analytics-consent-gate';
-import { useRootConsentGate } from '@/lib/hooks/use-root-consent-gate';
+import {
+  RootConsentGateAcceptedProvider,
+  useRootConsentGate,
+} from '@/lib/hooks/use-root-consent-gate';
 import { useForceUpdate } from '@/lib/hooks/use-force-update';
 import {
   CONSENT_ROUTE_HREF,
@@ -1116,7 +1119,9 @@ function RootLayoutNav({
         className={`flex-1 bg-background ${obscureTree ? 'opacity-0' : 'opacity-100'}`}
         pointerEvents={obscureTree ? 'none' : 'auto'}
       >
-        <Slot />
+        <RootConsentGateAcceptedProvider accepted={consentChecked && !needsConsent}>
+          <Slot />
+        </RootConsentGateAcceptedProvider>
       </View>
       {shouldShowBootstrapLoadingSurface({
         showBootstrapLoading,

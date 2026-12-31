@@ -13,6 +13,10 @@ const corePath = new URL(
   '../../../targets/ArtifactsFileProvider/ArtifactMirrorCore.swift',
   import.meta.url
 );
+const lockContractPath = new URL(
+  '../../../modules/artifacts-provider/ios/ArtifactLockContract.swift',
+  import.meta.url
+);
 const extensionPath = new URL(
   '../../../targets/ArtifactsFileProvider/ArtifactsFileProviderExtension.swift',
   import.meta.url
@@ -22,6 +26,7 @@ const testsPath = new URL(
   import.meta.url
 );
 const coreSource = readFileSync(corePath, 'utf8');
+const lockContractSource = readFileSync(lockContractPath, 'utf8');
 const extensionSource = readFileSync(extensionPath, 'utf8');
 
 const toolchain = swiftToolchain();
@@ -34,6 +39,7 @@ function runSwiftChecks([command, ...compilerArgs]: SwiftToolchain): void {
       ...compilerArgs,
       '-parse-as-library',
       fileURLToPath(corePath),
+      fileURLToPath(lockContractPath),
       fileURLToPath(testsPath),
       '-o',
       binary,
@@ -57,6 +63,9 @@ describe('artifacts File Provider mirror core', () => {
     expect(extensionSource).toContain('ArtifactStaging(root: stagingRoot)');
     expect(extensionSource).toContain('sessionItems(sessionId: sessionId)');
     expect(extensionSource).toContain('mirror.fileItem(sessionId: sessionId, fileId: fileId)');
+    expect(lockContractSource).toContain('import Foundation');
+    expect(lockContractSource).toContain('enum ArtifactLockContract {');
+    expect(extensionSource).toContain('ArtifactLockContract.isWithheld(');
   });
 
   it('bounds the snapshot and filename caches with explicit invalidation hooks', () => {

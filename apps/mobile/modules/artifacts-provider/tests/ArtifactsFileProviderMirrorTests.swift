@@ -173,6 +173,7 @@ func makeSession(_ id: String, title: String, files: [(id: String, name: String)
     testBulkMetadataAndFallback()
     testStagingSkipsActiveCopiesAndLifetime()
     testStagingThrottleCoalesceAndTeardown()
+    testArtifactLockContractFailClosedAndGraceWindow()
     print("ArtifactsFileProviderMirror: all checks passed")
   }
 
@@ -914,6 +915,134 @@ func makeSession(_ id: String, title: String, files: [(id: String, name: String)
     precondition(activeStaged != nil, "in-flight copy completes")
     stager.removeAll()
     activeStager.removeAll()
+  }
+
+  private static func testArtifactLockContractFailClosedAndGraceWindow() {
+    let suiteName = "ArtifactLockContractTests-\(UUID().uuidString)"
+    let defaults = UserDefaults(suiteName: suiteName)!
+    defer { defaults.removePersistentDomain(forName: suiteName) }
+    let suite: (String) -> UserDefaults? = { _ in defaults }
+    let now = Date(timeIntervalSince1970: 1_700_000_000)
+
+    precondition(
+      ArtifactLockContract.isWithheld(
+        appGroupIdentifier: nil,
+        now: now,
+        defaults: suite,
+        isVisibleLockHeld: { _ in true }
+      ),
+      "a missing app group withholds"
+    )
+    precondition(
+      ArtifactLockContract.isWithheld(
+        appGroupIdentifier: suiteName,
+        now: now,
+        defaults: { _ in nil },
+        isVisibleLockHeld: { _ in true }
+      ),
+      "an unavailable defaults suite withholds"
+    )
+    precondition(
+      ArtifactLockContract.isWithheld(
+        appGroupIdentifier: suiteName,
+        now: now,
+        defaults: suite,
+        isVisibleLockHeld: { _ in true }
+      ),
+      "an absent lock switch withholds"
+    )
+
+    defaults.set(false, forKey: ArtifactLockContract.lockEnabledKey)
+    precondition(
+      !ArtifactLockContract.isWithheld(
+        appGroupIdentifier: suiteName,
+        now: now,
+        defaults: suite,
+        isVisibleLockHeld: { _ in false }
+      ),
+      "a disabled lock exposes the mirror"
+    )
+
+    defaults.set(true, forKey: ArtifactLockContract.lockEnabledKey)
+    defaults.set(false, forKey: ArtifactLockContract.visibleKey)
+    precondition(
+      ArtifactLockContract.isWithheld(
+        appGroupIdentifier: suiteName,
+        now: now,
+        defaults: suite,
+        isVisibleLockHeld: { _ in true }
+      ),
+      "an enabled lock requires visible true"
+    )
+
+    defaults.set(true, forKey: ArtifactLockContract.visibleKey)
+    defaults.set(ArtifactLockContract.nowMs(now), forKey: ArtifactLockContract.backgroundedAtMsKey)
+    defaults.set(5_000, forKey: ArtifactLockContract.lockIntervalMsKey)
+    precondition(
+      !ArtifactLockContract.isWithheld(
+        appGroupIdentifier: suiteName,
+        now: now.addingTimeInterval(1),
+        defaults: suite,
+        isVisibleLockHeld: { _ in false }
+      ),
+      "a non-negative elapsed window below the interval exposes"
+    )
+    precondition(
+      ArtifactLockContract.isWithheld(
+        appGroupIdentifier: suiteName,
+        now: now.addingTimeInterval(-1),
+        defaults: suite,
+        isVisibleLockHeld: { _ in true }
+      ),
+      "a negative elapsed time withholds"
+    )
+    precondition(
+      ArtifactLockContract.isWithheld(
+        appGroupIdentifier: suiteName,
+        now: now.addingTimeInterval(5),
+        defaults: suite,
+        isVisibleLockHeld: { _ in true }
+      ),
+      "an elapsed time at the interval withholds"
+    )
+    defaults.set(0, forKey: ArtifactLockContract.lockIntervalMsKey)
+    precondition(
+      ArtifactLockContract.isWithheld(
+        appGroupIdentifier: suiteName,
+        now: now,
+        defaults: suite,
+        isVisibleLockHeld: { _ in true }
+      ),
+      "a zero interval withholds"
+    )
+    precondition(
+      !ArtifactLockContract.isWithinGraceWindow(
+        now: now,
+        backgroundedAtMs: ArtifactLockContract.nowMs(now),
+        intervalMs: -100
+      ),
+      "a negative interval normalizes to zero and withholds"
+    )
+
+    defaults.removeObject(forKey: ArtifactLockContract.backgroundedAtMsKey)
+    precondition(
+      !ArtifactLockContract.isWithheld(
+        appGroupIdentifier: suiteName,
+        now: now,
+        defaults: suite,
+        isVisibleLockHeld: { _ in true }
+      ),
+      "an unlocked foreground with the visibility lock held exposes"
+    )
+    precondition(
+      ArtifactLockContract.isWithheld(
+        appGroupIdentifier: suiteName,
+        now: now,
+        defaults: suite,
+        isVisibleLockHeld: { _ in false }
+      ),
+      "an unlocked foreground without the visibility lock withholds"
+    )
   }
 
   private static func testStagingThrottleCoalesceAndTeardown() {

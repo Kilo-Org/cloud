@@ -13,9 +13,9 @@ import UIKit
  (`apps/mobile/targets/ArtifactsFileProvider/`) only reads the app-group mirror
  and the Biometric App Lock terms persisted here.
 
-  The lock keys mirror `ArtifactLockState` in
-  `targets/ArtifactsFileProvider/ArtifactsFileProviderExtension.swift`: move the
-  two together. Visibility is shared through the app-group defaults because the
+  The shared lock keys, interval normalization and grace window live in
+  `ArtifactLockContract.swift`, compiled by both this module and the File
+  Provider extension. Visibility is shared through the app-group defaults because the
   extension runs in its own process; it starts hidden on every launch and is
   cleared on termination. While the app is in the foreground and visible it
   also holds an exclusive file lock in the shared app-group container, released
@@ -37,13 +37,6 @@ public final class ArtifactsProviderModule: Module {
     forInfoDictionaryKey: "KiloAppGroupIdentifier"
   ) as? String
 
-  // Keys read by `ArtifactLockState.isWithheld()` in the extension.
-  private static let lockEnabledKey = "artifactsLockEnabled"
-  private static let lockIntervalMsKey = "artifactsLockIntervalMs"
-  private static let backgroundedAtMsKey = "artifactsBackgroundedAtMs"
-  private static let visibleKey = "artifactsVisible"
-  private static let visibleLockFileName = "artifacts-provider-visible.lock"
-
   private let stateLock = NSLock()
   private var foreground = true
   private var observers: [NSObjectProtocol] = []
@@ -59,7 +52,7 @@ public final class ArtifactsProviderModule: Module {
     guard let appGroupIdentifier else { return nil }
     return FileManager.default.containerURL(
       forSecurityApplicationGroupIdentifier: appGroupIdentifier
-    )?.appendingPathComponent(visibleLockFileName, isDirectory: false)
+    )?.appendingPathComponent(ArtifactLockContract.visibleLockFileName, isDirectory: false)
   }
 
   /**
@@ -155,10 +148,6 @@ public final class ArtifactsProviderModule: Module {
 
   // MARK: - Biometric App Lock terms
 
-  private static func nowMs() -> Double {
-    Date().timeIntervalSince1970 * 1000
-  }
-
   /**
    Persists the lock's switch, background interval and the running background
    window started while the app is away, then has the Files app re-query the
@@ -166,17 +155,17 @@ public final class ArtifactsProviderModule: Module {
    return decides whether the mirror opens.
    */
   private func setLock(enabled: Bool, intervalMs: Double) {
-    let normalized = max(0, intervalMs)
+    let normalized = ArtifactLockContract.normalizedIntervalMs(intervalMs)
     stateLock.lock()
     if let defaults = Self.sharedDefaults {
-      defaults.set(enabled, forKey: Self.lockEnabledKey)
-      defaults.set(normalized, forKey: Self.lockIntervalMsKey)
+      defaults.set(enabled, forKey: ArtifactLockContract.lockEnabledKey)
+      defaults.set(normalized, forKey: ArtifactLockContract.lockIntervalMsKey)
       if !enabled {
-        defaults.removeObject(forKey: Self.backgroundedAtMsKey)
-      } else if !foreground && defaults.object(forKey: Self.backgroundedAtMsKey) == nil {
+        defaults.removeObject(forKey: ArtifactLockContract.backgroundedAtMsKey)
+      } else if !foreground && defaults.object(forKey: ArtifactLockContract.backgroundedAtMsKey) == nil {
         // The app left the foreground while the lock was off or unsettled.
         // Enabling it now still closes the window once the interval passes.
-        defaults.set(Self.nowMs(), forKey: Self.backgroundedAtMsKey)
+        defaults.set(ArtifactLockContract.nowMs(), forKey: ArtifactLockContract.backgroundedAtMsKey)
       }
     }
     stateLock.unlock()
@@ -196,9 +185,9 @@ public final class ArtifactsProviderModule: Module {
       holdVisibleLockLocked()
     }
     if let defaults = Self.sharedDefaults {
-      defaults.set(visible, forKey: Self.visibleKey)
-      if visible && foreground && defaults.object(forKey: Self.backgroundedAtMsKey) != nil {
-        defaults.removeObject(forKey: Self.backgroundedAtMsKey)
+      defaults.set(visible, forKey: ArtifactLockContract.visibleKey)
+      if visible && foreground && defaults.object(forKey: ArtifactLockContract.backgroundedAtMsKey) != nil {
+        defaults.removeObject(forKey: ArtifactLockContract.backgroundedAtMsKey)
       }
     }
     if !visible {
@@ -209,7 +198,7 @@ public final class ArtifactsProviderModule: Module {
   }
 
   private func writeVisibleLocked(_ visible: Bool) {
-    Self.sharedDefaults?.set(visible, forKey: Self.visibleKey)
+    Self.sharedDefaults?.set(visible, forKey: ArtifactLockContract.visibleKey)
   }
 
   /** Fresh processes and terminated apps never start serving unlocked content. */
@@ -224,9 +213,9 @@ public final class ArtifactsProviderModule: Module {
     stateLock.lock()
     foreground = false
     if let defaults = Self.sharedDefaults,
-      defaults.object(forKey: Self.backgroundedAtMsKey) == nil
+      defaults.object(forKey: ArtifactLockContract.backgroundedAtMsKey) == nil
     {
-      defaults.set(Self.nowMs(), forKey: Self.backgroundedAtMsKey)
+      defaults.set(ArtifactLockContract.nowMs(), forKey: ArtifactLockContract.backgroundedAtMsKey)
     }
     // The background window now governs the mirror; release the foreground
     // lock before the system suspends the process.
@@ -243,29 +232,36 @@ public final class ArtifactsProviderModule: Module {
     stateLock.lock()
     foreground = true
     if let defaults = Self.sharedDefaults,
-      let number = defaults.object(forKey: Self.backgroundedAtMsKey) as? NSNumber
+      let number = defaults.object(forKey: ArtifactLockContract.backgroundedAtMsKey) as? NSNumber
     {
       let enabled =
-        defaults.object(forKey: Self.lockEnabledKey) != nil
-        && defaults.bool(forKey: Self.lockEnabledKey)
-      let intervalMs = max(0, defaults.double(forKey: Self.lockIntervalMsKey))
-      let elapsed = Self.nowMs() - number.doubleValue
-      if !enabled || (elapsed >= 0 && elapsed < intervalMs) {
+        defaults.object(forKey: ArtifactLockContract.lockEnabledKey) != nil
+        && defaults.bool(forKey: ArtifactLockContract.lockEnabledKey)
+      let intervalMs = ArtifactLockContract.normalizedIntervalMs(
+        defaults.double(forKey: ArtifactLockContract.lockIntervalMsKey)
+      )
+      if !enabled
+        || ArtifactLockContract.isWithinGraceWindow(
+          now: Date(),
+          backgroundedAtMs: number.doubleValue,
+          intervalMs: intervalMs
+        )
+      {
         // The foreground lock was released when the app backgrounded; take it
         // again before clearing the window so foreground visibility stays
         // observable.
-        if defaults.bool(forKey: Self.visibleKey) {
+        if defaults.bool(forKey: ArtifactLockContract.visibleKey) {
           holdVisibleLockLocked()
         }
-        defaults.removeObject(forKey: Self.backgroundedAtMsKey)
+        defaults.removeObject(forKey: ArtifactLockContract.backgroundedAtMsKey)
       } else {
         // Keep the expired window and close visibility so returning to the
         // foreground cannot reopen the mirror without an unlock.
-        defaults.set(false, forKey: Self.visibleKey)
+        defaults.set(false, forKey: ArtifactLockContract.visibleKey)
         releaseVisibleLockLocked()
       }
     } else if let defaults = Self.sharedDefaults,
-      defaults.bool(forKey: Self.visibleKey)
+      defaults.bool(forKey: ArtifactLockContract.visibleKey)
     {
       holdVisibleLockLocked()
     }

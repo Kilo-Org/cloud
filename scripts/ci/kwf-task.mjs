@@ -35,6 +35,7 @@ import {
   commandFor,
   installFiltersFor,
 } from './pack-selected-tests.mjs';
+import { isJestWorkspace, packedWorkerCap } from './run-packed-tests.mjs';
 
 export const MAX_RESULT_BYTES = 64 * 1024;
 export const MAX_ANNOTATIONS = 50;
@@ -569,6 +570,8 @@ function requireMembers(value) {
   if (!Array.isArray(value) || value.length === 0 || value.length > MAX_MEMBERS_PER_BIN) {
     fail(`members must contain 1..${MAX_MEMBERS_PER_BIN} entries`);
   }
+  const lanesByName = new Map();
+  const lanesByDir = new Map();
   return value.map((raw, index) => {
     const member = requireObject(raw, `members[${index}]`);
     for (const key of Object.keys(member)) {
@@ -596,6 +599,16 @@ function requireMembers(value) {
         fail(`members[${index}].lane must be 0 or 1`);
       }
       out.lane = member.lane;
+    }
+    const lane = out.lane ?? 0;
+    for (const [label, key, seen] of [
+      ['name', name, lanesByName],
+      ['dir', dir, lanesByDir],
+    ]) {
+      if (seen.has(key) && seen.get(key) !== lane) {
+        fail(`members[${index}] ${label} ${key} appears in multiple lanes`);
+      }
+      seen.set(key, lane);
     }
     return out;
   });
@@ -895,6 +908,7 @@ function buildCommands(kind, input, options = {}) {
       }
       const members = requireMembers(input.members);
       const runnerTemp = options.runnerTemp ?? tmpdir();
+      const repoCwd = options.cwd ?? process.cwd();
       const stepsForMember = member => {
         const steps = [];
         if (member.name === 'auto-routing-benchmark' && member.suite === 'python') {
@@ -938,6 +952,10 @@ function buildCommands(kind, input, options = {}) {
         }
         if (!Array.isArray(argv) || argv.length < 2 || argv.some(arg => typeof arg !== 'string')) {
           fail(`workspace ${member.name} produced no argv`);
+        }
+        if (isJestWorkspace(member, repoCwd)) {
+          const cap = Math.min(2, packedWorkerCap(member));
+          argv = [...argv, `--maxWorkers=${cap}`];
         }
         steps.push(step(argv[0], argv.slice(1)));
         if (member.name === '@kilocode/github-egress') {

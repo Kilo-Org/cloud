@@ -656,6 +656,28 @@ test('resolveTaskCommand rejects unknown kinds, shell strings and invalid shard 
     },
     /lane must be 0 or 1/
   );
+  rejects(
+    {
+      kind: 'workspace-packed-bin',
+      bin: 1,
+      members: [
+        { name: 'pkg', dir: 'packages/pkg', lane: 0 },
+        { name: 'pkg', dir: 'packages/pkg', lane: 1 },
+      ],
+    },
+    /appears in multiple lanes/
+  );
+  rejects(
+    {
+      kind: 'workspace-packed-bin',
+      bin: 1,
+      members: [
+        { name: 'pkg', dir: 'packages/pkg', lane: 0 },
+        { name: 'other', dir: 'packages/pkg', lane: 1 },
+      ],
+    },
+    /appears in multiple lanes/
+  );
   rejects({ kind: 'test-scripts-db', suite: 'evil' }, /unknown test-scripts-db suite/);
   rejects({ kind: 'catalog-pr', catalog: false, tooling: false }, /requires catalog or tooling/);
   rejects({ kind: 'catalog-pr', catalog: 'true', tooling: false }, /must be a boolean/);
@@ -2823,13 +2845,24 @@ test('workspace-packed-bin runs lanes concurrently and propagates lane failure',
   writeExecutable(
     join(workDir, 'node_modules/.bin/pnpm'),
     `#!${process.execPath}
+const { existsSync, writeFileSync } = require('node:fs');
 const args = process.argv.slice(2);
 if (args[0] === 'install') process.exit(0);
 const filterIndex = args.indexOf('--filter');
 const member = filterIndex === -1 ? 'unknown' : args[filterIndex + 1];
 const fail = member === 'cloud-agent-next' && process.env.PACKED_LANE_FAIL === '1';
 console.log('lane-step:' + member);
-setTimeout(() => process.exit(fail ? 7 : 0), 600);
+const sleeper = new Int32Array(new SharedArrayBuffer(4));
+writeFileSync('lane-' + member + '.start', String(Date.now()));
+writeFileSync('lane-' + member + '.active', '');
+const deadline = Date.now() + 5000;
+while (!existsSync('lane-web.active') || !existsSync('lane-cloud-agent-next.active')) {
+  if (Date.now() > deadline) process.exit(99);
+  Atomics.wait(sleeper, 0, 0, 5);
+}
+Atomics.wait(sleeper, 0, 0, 25);
+writeFileSync('lane-' + member + '.end', String(Date.now()));
+process.exit(fail ? 7 : 0);
 `
   );
   const laneTask = {
@@ -2853,27 +2886,82 @@ setTimeout(() => process.exit(fail ? 7 : 0), 600);
     [0, 1],
     'lane tags are preserved in dispatcher steps'
   );
-  const started = Date.now();
-  const result = await executeTask(laneTask, { cwd: workDir, stream: false });
-  const elapsed = Date.now() - started;
-  assert.equal(result.status, 'success');
-  assert.ok(elapsed < 1100, `parallel lanes finish in ${elapsed}ms < 1200ms sum`);
-  assert.ok(result.outputTail.includes('lane-step:web'));
-  assert.ok(result.outputTail.includes('lane-step:cloud-agent-next'));
-
-  process.env.PACKED_LANE_FAIL = '1';
-  let failed;
+  const savedPackedLaneFail = process.env.PACKED_LANE_FAIL;
+  delete process.env.PACKED_LANE_FAIL;
   try {
-    failed = await executeTask(laneTask, { cwd: workDir, stream: false });
+    const result = await executeTask(laneTask, { cwd: workDir, stream: false });
+    assert.equal(result.status, 'success');
+    const stamp = (member, kind) =>
+      Number(readFileSync(join(workDir, `lane-${member}.${kind}`), 'utf8'));
+    const starts = [stamp('web', 'start'), stamp('cloud-agent-next', 'start')];
+    const ends = [stamp('web', 'end'), stamp('cloud-agent-next', 'end')];
+    assert.ok(
+      Math.max(...starts) < Math.min(...ends),
+      `lane executions overlap: starts=${starts.join(',')} ends=${ends.join(',')}`
+    );
+    assert.ok(result.outputTail.includes('lane-step:web'));
+    assert.ok(result.outputTail.includes('lane-step:cloud-agent-next'));
+
+    rmSync(join(workDir, 'lane-web.active'), { force: true });
+    rmSync(join(workDir, 'lane-cloud-agent-next.active'), { force: true });
+    process.env.PACKED_LANE_FAIL = '1';
+    const failed = await executeTask(laneTask, { cwd: workDir, stream: false });
+    assert.equal(failed.status, 'failure');
+    assert.equal(failed.exitCode, 7);
+    assert.ok(failed.outputTail.includes('lane-step:web'), 'passing lane output retained');
+    assert.ok(
+      failed.outputTail.includes('lane-step:cloud-agent-next'),
+      'failing lane output retained'
+    );
   } finally {
-    delete process.env.PACKED_LANE_FAIL;
+    if (savedPackedLaneFail === undefined) delete process.env.PACKED_LANE_FAIL;
+    else process.env.PACKED_LANE_FAIL = savedPackedLaneFail;
   }
-  assert.equal(failed.status, 'failure');
-  assert.equal(failed.exitCode, 7);
-  assert.ok(failed.outputTail.includes('lane-step:web'), 'passing lane output retained');
+});
+
+test('workspace-packed-bin caps packed Jest members with --maxWorkers=2', () => {
+  const cwd = join(rootDir, 'packed-jest-workers');
+  const writeManifest = (dir, name, testScript) => {
+    mkdirSync(join(cwd, dir), { recursive: true });
+    writeFileSync(
+      join(cwd, dir, 'package.json'),
+      `${JSON.stringify({ name, scripts: { test: testScript } }, null, 2)}\n`
+    );
+  };
+  writeManifest('packages/db', '@kilocode/db', 'jest');
+  writeManifest('packages/cloud-agent-sdk', '@kilocode/cloud-agent-sdk', 'jest');
+  writeManifest('services/ai-attribution', 'cloudflare-ai-attribution', 'jest');
+  writeManifest('packages/vitest-pkg', 'vitest-pkg', 'vitest run');
+  const resolved = resolveTaskCommand(
+    {
+      version: 1,
+      taskKey: 'ci/workspace-tests/packed-jest',
+      suite: 'ci',
+      profile: 'normal',
+      input: {
+        kind: 'workspace-packed-bin',
+        bin: 1,
+        members: [
+          { name: '@kilocode/db', dir: 'packages/db', lane: 0 },
+          { name: 'cloudflare-ai-attribution', dir: 'services/ai-attribution', lane: 1 },
+          { name: '@kilocode/cloud-agent-sdk', dir: 'packages/cloud-agent-sdk', lane: 0 },
+          { name: 'vitest-pkg', dir: 'packages/vitest-pkg', lane: 1 },
+        ],
+      },
+    },
+    { cwd, runnerTemp: '/tmp' }
+  );
+  const steps = resolved.steps.slice(1);
+  for (const name of ['@kilocode/db', 'cloudflare-ai-attribution', '@kilocode/cloud-agent-sdk']) {
+    const memberStep = steps.find(entry => entry.args.includes(name));
+    assert.ok(memberStep, `${name} step exists`);
+    assert.ok(memberStep.args.includes('--maxWorkers=2'), `${name} Jest lane is capped at 2`);
+  }
+  const vitest = steps.find(entry => entry.args.includes('vitest-pkg'));
+  assert.ok(vitest, 'vitest member step exists');
   assert.ok(
-    failed.outputTail.includes('lane-step:cloud-agent-next'),
-    'failing lane output retained'
+    !vitest.args.some(arg => arg.startsWith('--maxWorkers=')),
+    'non-Jest member gets no --maxWorkers flag'
   );
 });
 

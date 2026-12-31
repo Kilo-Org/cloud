@@ -2006,20 +2006,35 @@ describe('createSecureStorePreference', () => {
       return disk.get(key) ?? null;
     });
 
+    expect(PENDING_CLEAR_LEGACY_MARKER_READ_TIMEOUT_MS).toBeLessThan(
+      PENDING_CLEAR_REGISTRY_IN_FLIGHT_TTL_MS
+    );
     vi.useFakeTimers();
     try {
-      const stalled = readPendingClearRegistryForKey('stalled');
-      const healthy = readPendingClearRegistryForKey('healthy');
+      let healthyResult: Awaited<ReturnType<typeof readPendingClearRegistryForKey>> | undefined =
+        undefined;
+      let stalledResult: Awaited<ReturnType<typeof readPendingClearRegistryForKey>> | undefined =
+        undefined;
+      void (async () => {
+        stalledResult = await readPendingClearRegistryForKey('stalled');
+      })();
+      void (async () => {
+        healthyResult = await readPendingClearRegistryForKey('healthy');
+      })();
 
-      await expect(healthy).resolves.toEqual({
+      await vi.advanceTimersByTimeAsync(0);
+      expect(healthyResult).toEqual({
         status: 'value',
         keys: new Set(),
         retried: false,
       });
+      expect(stalledResult).toBeUndefined();
       expect(setItemAsync).not.toHaveBeenCalled();
 
-      await vi.advanceTimersByTimeAsync(PENDING_CLEAR_LEGACY_MARKER_READ_TIMEOUT_MS);
-      await expect(stalled).resolves.toEqual({ status: 'unreadable' });
+      await vi.advanceTimersByTimeAsync(PENDING_CLEAR_LEGACY_MARKER_READ_TIMEOUT_MS - 1);
+      expect(stalledResult).toBeUndefined();
+      await vi.advanceTimersByTimeAsync(1);
+      expect(stalledResult).toEqual({ status: 'unreadable' });
     } finally {
       vi.useRealTimers();
     }
@@ -2030,6 +2045,54 @@ describe('createSecureStorePreference', () => {
       keys: [],
       legacyChecked: ['healthy'],
     });
+  });
+
+  it('resolves every stalled legacy marker as unreadable once the per-key bound elapses', async () => {
+    const disk = useMemoryDisk();
+    disk.delete(REGISTRY);
+    const firstMarker = Promise.withResolvers<string | null>();
+    const secondMarker = Promise.withResolvers<string | null>();
+    const firstKey = pendingClearMarkerKey('first-stalled');
+    const secondKey = pendingClearMarkerKey('second-stalled');
+    getItemAsync.mockImplementation(async (key: string) => {
+      if (key === firstKey) {
+        return firstMarker.promise;
+      }
+      if (key === secondKey) {
+        return secondMarker.promise;
+      }
+      await Promise.resolve();
+      return disk.get(key) ?? null;
+    });
+
+    vi.useFakeTimers();
+    try {
+      let firstResult: Awaited<ReturnType<typeof readPendingClearRegistryForKey>> | undefined =
+        undefined;
+      let secondResult: Awaited<ReturnType<typeof readPendingClearRegistryForKey>> | undefined =
+        undefined;
+      void (async () => {
+        firstResult = await readPendingClearRegistryForKey('first-stalled');
+      })();
+      void (async () => {
+        secondResult = await readPendingClearRegistryForKey('second-stalled');
+      })();
+
+      await vi.advanceTimersByTimeAsync(0);
+      expect(firstResult).toBeUndefined();
+      expect(secondResult).toBeUndefined();
+
+      await vi.advanceTimersByTimeAsync(PENDING_CLEAR_LEGACY_MARKER_READ_TIMEOUT_MS - 1);
+      expect(firstResult).toBeUndefined();
+      expect(secondResult).toBeUndefined();
+      await vi.advanceTimersByTimeAsync(1);
+      expect(firstResult).toEqual({ status: 'unreadable' });
+      expect(secondResult).toEqual({ status: 'unreadable' });
+    } finally {
+      vi.useRealTimers();
+    }
+
+    expect(setItemAsync).not.toHaveBeenCalled();
   });
 
   it('does not reject already resolved legacy checks when the batch flush fails', async () => {

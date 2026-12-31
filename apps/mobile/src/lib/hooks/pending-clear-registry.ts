@@ -22,9 +22,11 @@ export const PENDING_CLEAR_REGISTRY_IN_FLIGHT_TTL_MS = 10_000;
 /**
  * Bound one legacy per-key marker read inside a cold-start wave so a stalled
  * keychain call resolves only its own key as unreadable instead of pinning the
- * other preference loads.
+ * other preference loads. This is deliberately shorter than the shared
+ * registry read bound so per-key degradation does not wait for the whole
+ * registry wave.
  */
-export const PENDING_CLEAR_LEGACY_MARKER_READ_TIMEOUT_MS = PENDING_CLEAR_REGISTRY_IN_FLIGHT_TTL_MS;
+export const PENDING_CLEAR_LEGACY_MARKER_READ_TIMEOUT_MS = 5_000;
 
 /**
  * The outcome of reading the pending-clear registry. `retried` records whether

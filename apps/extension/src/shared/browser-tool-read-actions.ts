@@ -1,4 +1,4 @@
-/* eslint-disable max-lines -- One module owns the read-only browser tools; the shared helpers keep their shapes consistent. */
+/* eslint-disable import/max-dependencies, max-lines -- One module owns the read-only browser tools; the shared helpers keep their shapes consistent. */
 import { z } from 'zod';
 import {
   MAX_BROWSER_TOOL_FIND_CONTEXT_LINES,
@@ -18,7 +18,9 @@ import type {
   BrowserToolPageSession,
 } from './browser-tool-snapshot';
 import { ambiguousSelectorError, originPatternMatches } from './browser-agent-checks';
+import { TAB_TAKEN_ERROR } from './browser-caller';
 import { KILO_BROWSER_TOOL_PREFIX } from './browser-tool-contract';
+import { BROWSER_TOOL_DIALOG_OPEN_ERROR } from './browser-tool-dialog';
 import type {
   BrowserConsoleMessage,
   BrowserNetworkRequest,
@@ -333,29 +335,34 @@ const clearPageTextCache = async (
 ): Promise<void> => {
   // eslint-disable-next-line init-declarations -- the timer is cleared after the race settles
   let timer: ReturnType<typeof setTimeout> | undefined;
-  try {
-    const cleanup = session
-      .send('Runtime.evaluate', {
+  const cleanup = (async (): Promise<void> => {
+    try {
+      await session.send('Runtime.evaluate', {
         awaitPromise: true,
         expression: pageTextCacheCleanupExpression(waitKey),
         returnByValue: true,
-      })
-      .then(
-        () => undefined,
-        () => undefined
-      );
+      });
+    } catch {
+      // Best-effort cleanup; the session may have been closed or taken over.
+    }
+  })();
+  try {
     // eslint-disable-next-line promise/avoid-new -- a timeout race has no other primitive
     const timeout = new Promise<void>(resolve => {
       timer = setTimeout(resolve, BROWSER_TOOL_WAIT_CACHE_CLEANUP_TIMEOUT_MS);
     });
     await Promise.race([cleanup, timeout]);
-  } catch {
-    // Best-effort cleanup; the session may have been closed or taken over.
   } finally {
     if (timer !== undefined) {
       clearTimeout(timer);
     }
   }
+};
+
+const isWaitAbortedError = (error: unknown): boolean => {
+  const message = caughtMessage(error instanceof Error ? error : String(error));
+
+  return message === TAB_TAKEN_ERROR || message === BROWSER_TOOL_DIALOG_OPEN_ERROR;
 };
 
 // eslint-disable-next-line max-params -- the needle, direction, timeout and deps mirror the handler's explicit arguments
@@ -370,41 +377,53 @@ const waitForPageText = async (
   const start = now();
   const pollInterval = deps.pollIntervalMs ?? BROWSER_TOOL_WAIT_POLL_INTERVAL_MS;
   const waitKey = `wait-${String(++nextPageWaitId)}`;
+  let polled = false;
 
-  for (;;) {
-    const elapsedBeforePoll = Math.max(0, now() - start);
-    const expression = pageTextMatchExpression({
-      cacheTtlMs: Math.max(0, timeoutMs - elapsedBeforePoll),
-      needle: normalizedNeedle,
-      waitKey,
-    });
-    // eslint-disable-next-line no-await-in-loop -- polling a page condition is inherently sequential
-    const matched = await readPageBoolean(deps.session, expression);
-    let satisfied = false;
+  try {
+    for (;;) {
+      const elapsedBeforePoll = Math.max(0, now() - start);
+      const expression = pageTextMatchExpression({
+        cacheTtlMs: Math.max(0, timeoutMs - elapsedBeforePoll),
+        needle: normalizedNeedle,
+        waitKey,
+      });
+      // eslint-disable-next-line no-await-in-loop -- polling a page condition is inherently sequential
+      const matched = await readPageBoolean(deps.session, expression);
 
-    if (matched === undefined) {
-      satisfied = !gone && normalizedNeedle.length === 0;
-    } else {
-      satisfied = gone ? !matched : matched;
+      polled = true;
+
+      let satisfied = false;
+
+      if (matched === undefined) {
+        satisfied = !gone && normalizedNeedle.length === 0;
+      } else {
+        satisfied = gone ? !matched : matched;
+      }
+
+      if (satisfied) {
+        const elapsed = Math.max(0, now() - start);
+        // eslint-disable-next-line no-await-in-loop -- cleanup runs once after the last poll
+        await clearPageTextCache(deps.session, waitKey);
+        return elapsed;
+      }
+
+      const elapsed = now() - start;
+
+      if (elapsed >= timeoutMs) {
+        // eslint-disable-next-line no-await-in-loop -- cleanup runs once after the last poll
+        await clearPageTextCache(deps.session, waitKey);
+        return undefined;
+      }
+
+      // eslint-disable-next-line no-await-in-loop -- polling a page condition is inherently sequential
+      await pause(Math.max(1, Math.min(pollInterval, timeoutMs - elapsed)));
     }
-
-    if (satisfied) {
-      const elapsed = Math.max(0, now() - start);
-      // eslint-disable-next-line no-await-in-loop -- cleanup runs once after the last poll
+  } catch (error) {
+    if (polled && !isWaitAbortedError(error)) {
       await clearPageTextCache(deps.session, waitKey);
-      return elapsed;
     }
 
-    const elapsed = now() - start;
-
-    if (elapsed >= timeoutMs) {
-      // eslint-disable-next-line no-await-in-loop -- cleanup runs once after the last poll
-      await clearPageTextCache(deps.session, waitKey);
-      return undefined;
-    }
-
-    // eslint-disable-next-line no-await-in-loop -- polling a page condition is inherently sequential
-    await pause(Math.max(1, Math.min(pollInterval, timeoutMs - elapsed)));
+    throw error;
   }
 };
 

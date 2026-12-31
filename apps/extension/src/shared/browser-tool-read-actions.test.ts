@@ -2559,6 +2559,41 @@ describe('browser_wait_for', () => {
     }
   });
 
+  it('clears the in-page cache when a later poll fails outside cancellation', async () => {
+    const { realm, session: baseSession } = createSession({
+      pageBody: () => ({ innerText: 'Loading' }),
+    });
+    let polls = 0;
+    const session: BrowserToolPageSession = {
+      ...baseSession,
+      send: async (method, params) => {
+        if (method === 'Runtime.evaluate') {
+          const expression = String(params?.['expression'] ?? '');
+
+          if (expression.includes('normalized.includes(')) {
+            polls += 1;
+
+            if (polls === 2) {
+              throw new Error('Execution context was destroyed.');
+            }
+          }
+        }
+
+        return baseSession.send(method, params);
+      },
+    };
+    const result = await runReadBrowserTool(
+      'browser_wait_for',
+      { text: 'Ready' },
+      session,
+      waitOptions(realm, { waitTimeoutMs: 200 })
+    );
+
+    expect(result).toStrictEqual({ error: 'Execution context was destroyed.', ok: false });
+    expect(polls).toBe(2);
+    expect(realm.cache()).toBeUndefined();
+  });
+
   it('fails fast without sending more polls when the caller was already cancelled', async () => {
     const { session: baseSession } = createSession();
     let sendCalls = 0;
@@ -2599,7 +2634,7 @@ describe('browser_wait_for', () => {
 
           // eslint-disable-next-line promise/avoid-new -- a page that never answers the cleanup evaluation
           return new Promise<Record<string, unknown>>(() => {
-            /* never settles */
+            // Never settles.
           });
         }
 
@@ -2615,6 +2650,113 @@ describe('browser_wait_for', () => {
 
     expect(result).toStrictEqual({ ok: true, value: 'Text "Ready" appeared after 0.0 seconds.' });
     expect(cleanupSent).toBe(1);
+  });
+
+  it('waits for a settling cache cleanup before returning a satisfied wait', async () => {
+    const { session: baseSession } = createSession();
+    const cleanupStarted = Promise.withResolvers<void>();
+    const cleanupGate = Promise.withResolvers<void>();
+    let cleanupFinished = false;
+    const session: BrowserToolPageSession = {
+      ...baseSession,
+      send: async (method, params) => {
+        if (method === 'Runtime.evaluate') {
+          const expression = String(params?.['expression'] ?? '');
+
+          if (expression.includes('normalized.includes(')) {
+            return { result: { value: true } };
+          }
+
+          cleanupStarted.resolve();
+          await cleanupGate.promise;
+          cleanupFinished = true;
+          return { result: { value: true } };
+        }
+
+        return baseSession.send(method, params);
+      },
+    };
+    let settled = false;
+    const pending = (async () => {
+      const result = await runReadBrowserTool('browser_wait_for', { text: 'Ready' }, session, {
+        now: () => 0,
+        pollIntervalMs: 100,
+        sleep: async () => undefined,
+        waitTimeoutMs: 1000,
+      });
+
+      settled = true;
+      return result;
+    })();
+
+    await cleanupStarted.promise;
+    // eslint-disable-next-line promise/avoid-new -- yield to the event loop so an unawaited cleanup can settle the wait
+    await new Promise<void>(resolve => {
+      setTimeout(resolve, 0);
+    });
+    expect(settled).toBe(false);
+
+    cleanupGate.resolve();
+    await expect(pending).resolves.toStrictEqual({
+      ok: true,
+      value: 'Text "Ready" appeared after 0.0 seconds.',
+    });
+    expect(cleanupFinished).toBe(true);
+  });
+
+  it('waits for a settling cache cleanup before returning a timed out wait', async () => {
+    const { session: baseSession } = createSession();
+    const cleanupStarted = Promise.withResolvers<void>();
+    const cleanupGate = Promise.withResolvers<void>();
+    let cleanupFinished = false;
+    let nowMs = 0;
+    const session: BrowserToolPageSession = {
+      ...baseSession,
+      send: async (method, params) => {
+        if (method === 'Runtime.evaluate') {
+          const expression = String(params?.['expression'] ?? '');
+
+          if (expression.includes('normalized.includes(')) {
+            return { result: { value: false } };
+          }
+
+          cleanupStarted.resolve();
+          await cleanupGate.promise;
+          cleanupFinished = true;
+          return { result: { value: true } };
+        }
+
+        return baseSession.send(method, params);
+      },
+    };
+    let settled = false;
+    const pending = (async () => {
+      const result = await runReadBrowserTool('browser_wait_for', { text: 'Ready' }, session, {
+        now: () => nowMs,
+        pollIntervalMs: 100,
+        sleep: async milliseconds => {
+          nowMs += milliseconds;
+        },
+        waitTimeoutMs: 100,
+      });
+
+      settled = true;
+      return result;
+    })();
+
+    await cleanupStarted.promise;
+    // eslint-disable-next-line promise/avoid-new -- yield to the event loop so an unawaited cleanup can settle the wait
+    await new Promise<void>(resolve => {
+      setTimeout(resolve, 0);
+    });
+    expect(settled).toBe(false);
+
+    cleanupGate.resolve();
+    await expect(pending).resolves.toStrictEqual({
+      error: 'Timed out waiting for text "Ready" after 0.1 seconds.',
+      ok: false,
+    });
+    expect(cleanupFinished).toBe(true);
   });
 });
 

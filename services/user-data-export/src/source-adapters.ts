@@ -1314,8 +1314,15 @@ const impactAdvocateParticipantQuery = singleKeyPageQuery({
 });
 
 /**
+ * The owner column on the reward redemption table is `beneficiary_user_id`, not the
+ * warehouse's usual `kilo_user_id` alias. Pinned in the closed scope set below like the
+ * contributor-champion predicates.
+ */
+export const IMPACT_ADVOCATE_REWARD_REDEMPTION_SCOPE = 'beneficiary_user_id = $1';
+
+/**
  * Every exported field of an impact advocate reward redemption, paired with the reader
- * for its column. `kilo_user_id`, bookkeeping (`dedupe_key`, `attempt_count`,
+ * for its column. `beneficiary_user_id`, bookkeeping (`dedupe_key`, `attempt_count`,
  * `next_retry_at`) and timestamps are deliberately omitted: the subject already implies
  * the owner, and the rest is operational state rather than the person's stored data.
  *
@@ -1336,6 +1343,7 @@ const IMPACT_ADVOCATE_REWARD_REDEMPTION_FIELDS: Record<string, (value: unknown) 
 /** Cursor first, then the declared fields. */
 const IMPACT_ADVOCATE_REWARD_REDEMPTION_COLUMNS = [
   'id',
+  'beneficiary_user_id',
   ...Object.keys(IMPACT_ADVOCATE_REWARD_REDEMPTION_FIELDS),
 ];
 
@@ -1347,11 +1355,17 @@ const IMPACT_ADVOCATE_REWARD_REDEMPTION_COLUMNS = [
  * for it. See `USER_ONLY_SOURCES`. Keyset-paginated by `id` like every other single-key
  * source.
  */
-const impactAdvocateRewardRedemptionQuery = singleKeyPageQuery({
+const impactAdvocateRewardRedemptionQuery = {
+  query: `SELECT ${IMPACT_ADVOCATE_REWARD_REDEMPTION_COLUMNS.join(', ')}
+FROM impact_advocate_reward_redemptions
+WHERE ${IMPACT_ADVOCATE_REWARD_REDEMPTION_SCOPE}
+  AND ($2::text IS NULL OR id > $2::text)
+ORDER BY id
+LIMIT $3`,
+  scope: IMPACT_ADVOCATE_REWARD_REDEMPTION_SCOPE,
   table: 'impact_advocate_reward_redemptions',
   columns: IMPACT_ADVOCATE_REWARD_REDEMPTION_COLUMNS,
-  scope: 'user',
-});
+} as const satisfies SourceQueryDefinition;
 
 /**
  * The marketing view's copy of a person's email. Two columns in the table, one of which is
@@ -3841,6 +3855,7 @@ export const SCOPE_PREDICATES = [
   CONTRIBUTOR_CHAMPION_MEMBERSHIP_SCOPE,
   CONTRIBUTOR_CHAMPION_CONTRIBUTOR_SCOPE,
   CONTRIBUTOR_CHAMPION_EVENT_SCOPE,
+  IMPACT_ADVOCATE_REWARD_REDEMPTION_SCOPE,
 ] as const;
 export type ScopePredicate = (typeof SCOPE_PREDICATES)[number];
 

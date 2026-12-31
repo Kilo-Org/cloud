@@ -11,6 +11,7 @@ import {
   CONTRIBUTOR_CHAMPION_MEMBERSHIP_SCOPE,
   CONTRIBUTOR_CHAMPION_CONTRIBUTOR_SCOPE,
   CONTRIBUTOR_CHAMPION_EVENT_SCOPE,
+  IMPACT_ADVOCATE_REWARD_REDEMPTION_SCOPE,
   IDENTITY_FIELDS,
   LEGACY_SOURCE_FIELDS,
   SOURCE_MANIFEST,
@@ -124,6 +125,7 @@ describe('warehouse scoping guard', () => {
     [CONTRIBUTOR_CHAMPION_MEMBERSHIP_SCOPE]: /FROM contributor_champion_memberships\b/,
     [CONTRIBUTOR_CHAMPION_CONTRIBUTOR_SCOPE]: /FROM contributor_champion_contributors\b/,
     [CONTRIBUTOR_CHAMPION_EVENT_SCOPE]: /FROM contributor_champion_events\b/,
+    [IMPACT_ADVOCATE_REWARD_REDEMPTION_SCOPE]: /FROM impact_advocate_reward_redemptions\b/,
   } as const;
 
   it.each(Object.entries(sourceQueries))('%s pairs its predicate with its table', (name, query) => {
@@ -153,6 +155,8 @@ describe('warehouse scoping guard', () => {
           expect(scope).toBe(CONTRIBUTOR_CHAMPION_EVENT_SCOPE);
         } else if (name === 'contributorChampionMembershipUserQuery') {
           expect(scope).toBe(CONTRIBUTOR_CHAMPION_MEMBERSHIP_SCOPE);
+        } else if (name === 'impactAdvocateRewardRedemptionUserQuery') {
+          expect(scope).toBe(IMPACT_ADVOCATE_REWARD_REDEMPTION_SCOPE);
         } else {
           expect(scope).toBe('kilo_user_id = $1');
         }
@@ -2657,7 +2661,8 @@ describe('source adapters', () => {
       cursor: { key: ['redemption-canary-0'] },
     });
 
-    expect(warehouseCalls[0].text).toContain('WHERE kilo_user_id = $1');
+    expect(warehouseCalls[0].text).toContain('WHERE beneficiary_user_id = $1');
+    expect(warehouseCalls[0].text).not.toContain('kilo_user_id');
     expect(warehouseCalls[0].text).toContain('AND ($2::text IS NULL OR id > $2::text)');
     expect(warehouseCalls[0].text).not.toContain('organization_id');
     expect(warehouseCalls[0].values).toEqual(['owner-user', 'redemption-canary-0', 100]);
@@ -2677,6 +2682,18 @@ describe('source adapters', () => {
       .filter(definition => definition.scope === 'organization_id = $1')
       .map(definition => definition.table);
     expect(orgTables).not.toContain('impact_advocate_reward_redemptions');
+  });
+
+  it('requires the reward redemption owner column when probing availability', () => {
+    const requirements = new Map(
+      warehouseRequirements(harness().adapters, 'user').map(item => [
+        item.table,
+        item.requiredColumns,
+      ])
+    );
+    expect(requirements.get('impact_advocate_reward_redemptions')).toEqual(
+      expect.arrayContaining(['beneficiary_user_id', 'id'])
+    );
   });
 
   const ORB_ROW = {

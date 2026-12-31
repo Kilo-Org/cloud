@@ -237,9 +237,6 @@ const DIALOG_SAFE_COMMAND_PREFIX = 'Fetch.';
 const SCREENCAST_FRAME_TIMEOUT_MS = 250;
 const SCREENCAST_FRAME_EVENT = 'Page.screencastFrame';
 const FOCUS_EMULATION_METHOD = 'Emulation.setFocusEmulationEnabled';
-const visibilityStateSchema = z.object({
-  result: z.object({ value: z.string().optional() }).optional(),
-});
 const layoutViewportSchema = z.object({
   layoutViewport: z.object({ clientHeight: z.number(), clientWidth: z.number() }).optional(),
 });
@@ -3401,20 +3398,6 @@ export const createBrowserToolSession = ({
     focusEmulated = true;
   };
 
-  const readVisibilityState = async (): Promise<string | undefined> => {
-    if (debuggerApi === undefined) {
-      return undefined;
-    }
-
-    const response = await pageCommand('Runtime.evaluate', {
-      expression: 'document.visibilityState',
-      returnByValue: true,
-    });
-    const parsed = visibilityStateSchema.safeParse(response);
-
-    return parsed.success ? parsed.data.result?.value : undefined;
-  };
-
   const stopScreencast = async (): Promise<void> => {
     try {
       await debuggerApi?.sendCommand(target, 'Page.stopScreencast');
@@ -3564,9 +3547,8 @@ export const createBrowserToolSession = ({
   };
 
   /**
-   * Input goes through one guard: re-apply focus emulation when the tab is
-   * hidden, then bound the command. A timeout fails the call with the observed
-   * visibility and never retries — the queued command may still fire later.
+   * Input bounds the command and never retries — the queued command on a hidden
+   * tab may still fire later. Focus emulation was already applied during attach.
    */
   const sendInputCommand = async (
     method: string,
@@ -3576,21 +3558,11 @@ export const createBrowserToolSession = ({
       return undefined;
     }
 
-    if (!focusEmulated) {
-      await applyFocusEmulation();
-    }
-
-    const visibility = await readVisibilityState();
-
-    if (visibility === 'hidden') {
-      await applyFocusEmulation();
-    }
-
     const { promise: timedOut, reject } = Promise.withResolvers<never>();
     const timer = setTimeout(() => {
       reject(
         new Error(
-          `${method} timed out after ${String(INPUT_COMMAND_TIMEOUT_MS)} ms with document.visibilityState = "${visibility ?? 'unknown'}". The tab may be in the background; bring it to the foreground before retrying.`
+          `${method} timed out after ${String(INPUT_COMMAND_TIMEOUT_MS)} ms. The tab may be in the background; bring it to the foreground before retrying.`
         )
       );
     }, INPUT_COMMAND_TIMEOUT_MS);

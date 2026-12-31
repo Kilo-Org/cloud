@@ -62,7 +62,6 @@ const createDebuggerApi = ({
   responseBodies,
   screencast,
   selectorMatches = [42],
-  visibilityState = 'visible',
 }: {
   documentNodeId?: number;
   /** When set, `sendCommand` waits on `gate.wait` before resolving the gated method. */
@@ -77,7 +76,6 @@ const createDebuggerApi = ({
     readonly deviceWidth: number;
   };
   selectorMatches?: readonly number[];
-  visibilityState?: string;
 } = {}): {
   api: ChromeDebuggerApi;
   attachCalls: number[];
@@ -96,7 +94,6 @@ const createDebuggerApi = ({
   ) => void;
   setDocumentNodeId: (nextDocumentNodeId: number) => void;
   setFrameTree: (payload: Record<string, unknown>) => void;
-  setVisibilityState: (nextVisibilityState: string) => void;
 } => {
   const attachCalls: number[] = [];
   const detachCalls: number[] = [];
@@ -109,7 +106,6 @@ const createDebuggerApi = ({
   const eventListeners: ChromeDebuggerEventListener[] = [];
   let currentDocumentNodeId = documentNodeId;
   let frameTree: Record<string, unknown> | undefined = undefined;
-  let currentVisibilityState = visibilityState;
 
   const api: ChromeDebuggerApi = {
     attach: (target: ChromeDebuggerTarget) => {
@@ -194,10 +190,6 @@ const createDebuggerApi = ({
         return (typeof requestId === 'string' ? responseBodies?.[requestId] : undefined) ?? {};
       }
 
-      if (method === 'Runtime.evaluate' && params?.['expression'] === 'document.visibilityState') {
-        return { result: { value: currentVisibilityState } };
-      }
-
       return {};
     },
   };
@@ -222,9 +214,6 @@ const createDebuggerApi = ({
     },
     setFrameTree: payload => {
       frameTree = payload;
-    },
-    setVisibilityState: nextVisibilityState => {
-      currentVisibilityState = nextVisibilityState;
     },
   };
 };
@@ -2331,6 +2320,98 @@ describe('browser tool session', () => {
 
     expect(dialog?.message).toBe(`${'y'.repeat(MAX_BROWSER_TOOL_MESSAGE_TEXT_LENGTH)}...`);
     expect(dialog?.defaultValue).toBe(`${'x'.repeat(MAX_BROWSER_TOOL_MESSAGE_TEXT_LENGTH)}...`);
+  });
+
+  it('dispatches each input command on its own with no visibility probe or repeated focus emulation', async () => {
+    const { debuggerApi, session } = createSession();
+
+    await session.attach();
+    const sentAfterAttach = debuggerApi.commands.length;
+    const inputCommands = [
+      { method: 'Input.dispatchKeyEvent', params: { key: 'a', type: 'keyDown' } },
+      // eslint-disable-next-line id-length -- CDP mouse coordinates are named x and y.
+      { method: 'Input.dispatchMouseEvent', params: { type: 'mousePressed', x: 1, y: 2 } },
+      // eslint-disable-next-line id-length -- CDP drag coordinates are named x and y.
+      { method: 'Input.dispatchDragEvent', params: { type: 'dragEnter', x: 1, y: 2 } },
+    ] as const;
+
+    for (const { method, params } of inputCommands) {
+      const sentBefore = debuggerApi.commands.length;
+
+      // eslint-disable-next-line no-await-in-loop -- each input send is checked on its own
+      await session.send(method, params);
+      expect(debuggerApi.commands.slice(sentBefore)).toStrictEqual([{ method, params }]);
+    }
+
+    // Focus emulation is applied once during attach and never repeated per input.
+    expect(
+      debuggerApi.commands
+        .slice(0, sentAfterAttach)
+        .filter(command => command.method === 'Emulation.setFocusEmulationEnabled')
+    ).toHaveLength(1);
+    expect(
+      debuggerApi.commands
+        .slice(sentAfterAttach)
+        .filter(command => command.method === 'Emulation.setFocusEmulationEnabled')
+    ).toStrictEqual([]);
+    expect(
+      debuggerApi.commands.filter(command => command.method === 'Runtime.evaluate')
+    ).toStrictEqual([]);
+  });
+
+  it('fails an unanswered input after the timeout with background-tab guidance and no pre-dispatch probe', async () => {
+    vi.useFakeTimers();
+
+    try {
+      const gate = createGate();
+      const { debuggerApi, session } = createSession({
+        gate: { command: 'Input.dispatchKeyEvent', wait: gate.wait },
+      });
+      const failures: unknown[] = [];
+      const pending = session.send('Input.dispatchKeyEvent', { type: 'keyDown' });
+      const settled = (async (): Promise<void> => {
+        try {
+          await pending;
+        } catch (error) {
+          failures.push(error);
+        }
+      })();
+
+      await vi.advanceTimersByTimeAsync(0);
+
+      // Nothing was probed or re-emulated before the requested input went out.
+      expect(
+        debuggerApi.commands.filter(command =>
+          ['Input.dispatchKeyEvent', 'Runtime.evaluate'].includes(command.method)
+        )
+      ).toStrictEqual([{ method: 'Input.dispatchKeyEvent', params: { type: 'keyDown' } }]);
+
+      await vi.advanceTimersByTimeAsync(5000);
+      await settled;
+
+      expect(failures[0]).toBeInstanceOf(Error);
+      expect(String(failures[0])).toContain('Input.dispatchKeyEvent timed out after 5000 ms');
+      expect(String(failures[0])).toContain('The tab may be in the background');
+      expect(
+        debuggerApi.commands.filter(command => command.method === 'Input.dispatchKeyEvent')
+      ).toHaveLength(1);
+      expect(
+        debuggerApi.commands.filter(command => command.method === 'Runtime.evaluate')
+      ).toStrictEqual([]);
+      expect(
+        debuggerApi.commands.filter(
+          command => command.method === 'Emulation.setFocusEmulationEnabled'
+        )
+      ).toHaveLength(1);
+
+      // A late answer cannot turn the failed call back into a success.
+      gate.release();
+      await vi.advanceTimersByTimeAsync(0);
+      expect(failures).toHaveLength(1);
+      expect(failures[0]).toBeInstanceOf(Error);
+    } finally {
+      vi.useRealTimers();
+    }
   });
 
   it('refuses page commands while a dialog is open, sends its answer, and takes commands again once it closes', async () => {

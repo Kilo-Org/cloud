@@ -1,6 +1,6 @@
 import { partialMatchKey, useQueryClient } from '@tanstack/react-query';
 import { Stack } from 'expo-router';
-import { useCallback } from 'react';
+import { useCallback, useMemo } from 'react';
 import { appSceneLayout } from '@/components/app-screen-layout';
 
 import { TabStackErrorBoundary } from '@/components/tab-stack-error-boundary';
@@ -9,6 +9,7 @@ import { profileStackRepairScreenOptions, TRIGGER_ROUTE_NAMES } from '@/lib/prof
 import { settleTabSwitchInput } from '@/lib/tab-switch-input-gate';
 
 import { useRouteForegroundRefresh } from '@/lib/hooks/use-route-foreground-refresh';
+import { useTRPC } from '@/lib/trpc';
 
 export const unstable_settings = {
   // The anchor a `withAnchor` navigation into this stack starts from: the tab
@@ -79,7 +80,6 @@ const PROFILE_FOREGROUND_REFRESH_EXCLUDE: readonly (readonly unknown[])[] = [
   [['user', 'getCreditDeductionHistory']],
   [['user', 'getCreditPurchaseHistory']],
   [['user', 'invoicesPage']],
-  [['organizations', 'creditTransactionsPage']],
   [['organizations', 'invoicesPage']],
   [['organizations', 'groups', 'searchMembers']],
   [['organizations', 'securityAgent']],
@@ -90,6 +90,14 @@ const PROFILE_FOREGROUND_REFRESH_EXCLUDE: readonly (readonly unknown[])[] = [
 
 export default function ProfileLayout() {
   const queryClient = useQueryClient();
+  const trpc = useTRPC();
+  const foregroundRefreshExclude = useMemo(
+    () => [
+      ...PROFILE_FOREGROUND_REFRESH_EXCLUDE,
+      trpc.organizations.creditTransactionsPage.pathFilter().queryKey,
+    ],
+    [trpc]
+  );
   // The security lifecycle owns coalesced securityAgent refreshes, so they are
   // not refreshed here. Infinite queries under these prefixes reconcile
   // their own page one on foreground and focus regain, so they are excluded
@@ -103,9 +111,7 @@ export default function ProfileLayout() {
       queryClient.invalidateQueries({
         queryKey,
         predicate: (query: { queryKey: readonly unknown[] }) =>
-          !PROFILE_FOREGROUND_REFRESH_EXCLUDE.some(excluded =>
-            partialMatchKey(query.queryKey, excluded)
-          ),
+          !foregroundRefreshExclude.some(excluded => partialMatchKey(query.queryKey, excluded)),
       })
     );
     await Promise.all([
@@ -115,9 +121,9 @@ export default function ProfileLayout() {
         { cancelRefetch: false }
       ),
     ]);
-  }, [queryClient]);
+  }, [foregroundRefreshExclude, queryClient]);
   useRouteForegroundRefresh(PROFILE_FOREGROUND_REFRESH_KEYS, {
-    excludeQueryKeys: PROFILE_FOREGROUND_REFRESH_EXCLUDE,
+    excludeQueryKeys: foregroundRefreshExclude,
     onRefresh: refreshProfileQueries,
   });
   // A render throw anywhere in the stack degrades to the tab's own retryable

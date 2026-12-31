@@ -13,6 +13,16 @@ import { profileStackRepairScreenOptions, TRIGGER_ROUTE_NAMES } from '@/lib/prof
 
 import ProfileLayout from './_layout';
 
+vi.mock('@/lib/trpc', () => ({
+  useTRPC: () => ({
+    organizations: {
+      creditTransactionsPage: {
+        pathFilter: () => ({ queryKey: [['organizations', 'creditTransactionsPage']] }),
+      },
+    },
+  }),
+}));
+
 // A route the real contract does not name. The layout must register whatever
 // `TRIGGER_ROUTE_NAMES` exports, not a duplicated literal list.
 const triggerRouteSentinel = vi.hoisted(() => 'triggers/sentinel-route');

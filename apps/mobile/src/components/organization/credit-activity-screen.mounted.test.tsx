@@ -102,6 +102,23 @@ vi.mock('@/lib/hooks/use-route-foreground-refresh', () => ({
   useRouteForegroundRefresh: vi.fn(),
 }));
 
+const trpc = vi.hoisted(() => {
+  const creditTransactionsPrefix = [
+    ['organizations', 'creditTransactionsPage', 'sentinel'],
+  ] as const;
+  return {
+    creditTransactionsPrefix,
+    proxy: {
+      organizations: {
+        creditTransactionsPage: {
+          pathFilter: () => ({ queryKey: creditTransactionsPrefix }),
+        },
+      },
+    },
+  };
+});
+vi.mock('@/lib/trpc', () => ({ useTRPC: () => trpc.proxy }));
+
 // The account provider as the screen sees it: the selection, and a writer whose
 // identity changes with that selection (`organization-context.tsx` memoizes it
 // on `state.organizationId`), which is what re-runs an effect keyed on it.
@@ -301,7 +318,7 @@ describe('OrganizationCreditActivityScreen foreground refresh', () => {
 
     expect(useRouteForegroundRefresh).toHaveBeenCalledTimes(1);
     const [keys, options] = vi.mocked(useRouteForegroundRefresh).mock.calls[0] ?? [];
-    expect(keys).toEqual([[['organizations', 'creditTransactionsPage']]]);
+    expect(keys).toEqual([trpc.creditTransactionsPrefix]);
     const onRefresh = options?.onRefresh;
     if (!onRefresh) {
       throw new Error('foreground refresh onRefresh handler not registered');
@@ -324,7 +341,7 @@ describe('OrganizationCreditActivityScreen foreground refresh', () => {
     // page-one reconcile asks for the start cursor once; a plain invalidation
     // over the cached page count would replay every retained page, and a no-op
     // handler would request nothing at all.
-    const creditPrefix = [['organizations', 'creditTransactionsPage']] as const;
+    const creditPrefix = trpc.creditTransactionsPrefix;
     const creditQueryKey = [...creditPrefix, { input: { organizationId: 'org-1' } }] as const;
     const calls: number[] = [];
     const gate: { release?: () => void } = {};

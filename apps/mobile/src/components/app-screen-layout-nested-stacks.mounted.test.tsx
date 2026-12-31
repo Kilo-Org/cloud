@@ -14,6 +14,16 @@ import CodeReviewerPlatformLayout from '@/app/(app)/code-reviewer/[scope]/[platf
 import SecurityAgentScopeLayout from '@/app/(app)/security-agent/[scope]/_layout';
 import ProfileLayout from '@/app/(app)/(tabs)/(3_profile)/_layout';
 
+vi.mock('@/lib/trpc', () => ({
+  useTRPC: () => ({
+    organizations: {
+      creditTransactionsPage: {
+        pathFilter: () => ({ queryKey: [['organizations', 'creditTransactionsPage']] }),
+      },
+    },
+  }),
+}));
+
 // These stacks sit inside a root `(app)` scene that already hosts the unlock
 // surface, so they install the gate alone; nothing here reads a provider. The
 // gate module imports the unlock layout at module scope, so it is stubbed.

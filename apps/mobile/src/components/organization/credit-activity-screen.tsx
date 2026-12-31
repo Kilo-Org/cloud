@@ -3,7 +3,7 @@ import { FlashList, type ListRenderItemInfo } from '@shopify/flash-list';
 import { useQueryClient } from '@tanstack/react-query';
 import { useLocalSearchParams } from 'expo-router';
 import { Receipt } from '@/components/ui/icons';
-import { memo, type ReactNode, useCallback } from 'react';
+import { memo, type ReactNode, useCallback, useMemo } from 'react';
 import { useTranslation } from 'react-i18next';
 import { View, type ViewStyle } from 'react-native';
 import Animated, { FadeIn, FadeOut } from 'react-native-reanimated';
@@ -35,6 +35,7 @@ import { useOrganization } from '@/lib/organization-context';
 import { normalizeOrgQueryParam } from '@/lib/org-deep-link';
 import { ORGANIZATION_HUB_PATH } from '@/lib/organization-navigation';
 import { reconcileFirstPage } from '@/lib/query/infinite-retention';
+import { useTRPC } from '@/lib/trpc';
 import { isTerminalTrpcCode, readTrpcErrorField, trpcErrorVariant } from '@/lib/trpc-error';
 import { cn, firstNonEmpty, lookup, parseTimestamp } from '@/lib/utils';
 
@@ -47,8 +48,6 @@ import { cn, firstNonEmpty, lookup, parseTimestamp } from '@/lib/utils';
 // pad sits on a header component: FlashList takes no class on its content
 // container.
 const listStyle = { flex: 1 } satisfies ViewStyle;
-
-const CREDIT_TRANSACTIONS_QUERY_KEY = [['organizations', 'creditTransactionsPage']] as const;
 
 const ListTopPad = () => <View className="pt-3" />;
 
@@ -126,6 +125,7 @@ const CreditRow = memo(function CreditRow({
 
 export function OrganizationCreditActivityScreen() {
   const { t } = useTranslation();
+  const trpc = useTRPC();
   const { org: orgParamRaw } = useLocalSearchParams<{ org?: string | string[] }>();
   const orgParam = normalizeOrgQueryParam(orgParamRaw);
 
@@ -161,8 +161,12 @@ export function OrganizationCreditActivityScreen() {
   } = useOrgCreditTransactionsPage(reconcile.queryOrganizationId, hasBillingRole);
   const paddingBottom = useTabBarBottomPadding();
   const queryClient = useQueryClient();
-  useRouteForegroundRefresh([[['organizations', 'creditTransactionsPage']]], {
-    onRefresh: () => reconcileFirstPage(queryClient, CREDIT_TRANSACTIONS_QUERY_KEY),
+  const creditTransactionsQueryKey = useMemo(
+    () => trpc.organizations.creditTransactionsPage.pathFilter().queryKey,
+    [trpc]
+  );
+  useRouteForegroundRefresh([creditTransactionsQueryKey], {
+    onRefresh: () => reconcileFirstPage(queryClient, creditTransactionsQueryKey),
   });
 
   // `CreditRow` is memoized at module scope, so the renderer keeps one identity

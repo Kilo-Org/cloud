@@ -11,7 +11,7 @@
 
 import * as Haptics from 'expo-haptics';
 import { notificationHaptic } from '@/lib/haptics';
-import { useEffect, useRef, useState } from 'react';
+import { useEffect, useRef } from 'react';
 import { useTranslation } from 'react-i18next';
 import {
   BackHandler,
@@ -31,7 +31,7 @@ import {
   useFormSheetKeyboardVisible,
 } from '@/components/pr-review/pr-form-sheet-chrome';
 import { CommentBodyField } from '@/components/pr-review/pr-review-comment-composer-parts';
-import { ensureTermsAcceptedOutcome } from '@/components/pr-review/discussion/reply-input';
+import { useTermsGate } from '@/components/pr-review/use-terms-gate';
 import { Button } from '@/components/ui/button';
 import { useConfirmDialog } from '@/components/ui/dialog';
 import { Text } from '@/components/ui/text';
@@ -39,7 +39,6 @@ import { SCREEN_BODY_CLASS } from '@/lib/layout';
 import { useCurrentUserId } from '@/lib/hooks/use-current-user-id';
 import { connectionRefusesWrites } from '@/lib/hooks/use-offline-banner-state';
 import { useSurfaceFeedback } from '@/lib/hooks/use-surface-feedback';
-import { type SurfaceAttempt } from '@/lib/surface-feedback';
 import { cn } from '@/lib/utils';
 import { clearDraft, prConversationCommentDraftKey, saveDraft } from '@/lib/persist/drafts';
 import { useDraftFlushOnBackground } from '@/lib/persist/use-draft-flush';
@@ -119,10 +118,8 @@ export function PrConversationCommentComposer({
 
   const isSubmitting = feedback.status === 'pending';
   // Close must stay live while only the pre-submit Terms gate is in flight.
-  const [awaitingGate, setAwaitingGate] = useState(false);
+  const { awaitingGate, cancelGate, runGate } = useTermsGate(userId);
   const dismissalLocked = isSubmitting && !awaitingGate;
-  // The attempt admitted for a submit whose Terms gate is still running.
-  const gateAttemptRef = useRef<SurfaceAttempt<PrInlineFailure> | null>(null);
 
   // automaticallyAdjustKeyboardInsets can scroll the focused field under the
   // pinned header. Compact kb layout fits at offset 0 — snap back so body +
@@ -180,29 +177,7 @@ export function PrConversationCommentComposer({
       });
       return;
     }
-    setAwaitingGate(true);
-    gateAttemptRef.current = attempt;
-    const outcome = await ensureTermsAcceptedOutcome({ userId });
-    // A newer attempt may own the slot by now (the user cancelled this one and
-    // started another while this gate was pending): only the owner clears it.
-    if (gateAttemptRef.current === attempt) {
-      gateAttemptRef.current = null;
-      setAwaitingGate(false);
-    }
-    if (!attempt.owns()) {
-      // Dismissed (or unmounted) while the gate ran: nothing may be written.
-      return;
-    }
-    if (outcome.kind === 'dismissed') {
-      attempt.abandon();
-      return;
-    }
-    if (outcome.kind === 'outdated') {
-      attempt.fail({
-        kind: 'bad-request',
-        message: t('prReview.discussion.termsOutdatedCopy'),
-        announce: 'toast',
-      });
+    if (!(await runGate(attempt))) {
       return;
     }
     try {
@@ -236,8 +211,7 @@ export function PrConversationCommentComposer({
       return;
     }
     // A pending gate is not a write: leaving abandons the admitted attempt.
-    gateAttemptRef.current?.abandon();
-    gateAttemptRef.current = null;
+    cancelGate();
     if (bodyRef.current.trim().length > 0) {
       confirm({
         title: t('prReview.composer.discardTitle'),

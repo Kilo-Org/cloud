@@ -7,13 +7,7 @@ import {
   type StoreFenceKv,
 } from './pr-review-store-fence-persistence';
 
-export type {
-  ClearFenceStatus,
-  ClearedScopeStatus,
-  LegacyMigrationMarkerStatus,
-  LegacyMigrationStatus,
-  StoreFenceKv,
-} from './pr-review-store-fence-persistence';
+export type { LegacyMigrationStatus, StoreFenceKv } from './pr-review-store-fence-persistence';
 
 type ClearFenceReconciliation = {
   readonly epoch: number;

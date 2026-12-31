@@ -194,6 +194,35 @@ function dialog(): HTMLElement | null {
   return mounted!.container.querySelector('[role="dialog"]');
 }
 
+function accessibleName(element: Element): string {
+  const ariaLabel = element.getAttribute('aria-label')?.trim();
+  if (ariaLabel) return ariaLabel;
+
+  const labelledBy = element.getAttribute('aria-labelledby');
+  if (labelledBy) {
+    const name = labelledBy
+      .split(/\s+/)
+      .map(id => document.getElementById(id)?.textContent?.trim() ?? '')
+      .filter(Boolean)
+      .join(' ');
+    if (name) return name;
+  }
+
+  const id = element.getAttribute('id');
+  if (id) {
+    const labels = Array.from(document.querySelectorAll('label')).filter(
+      label => label.getAttribute('for') === id
+    );
+    const name = labels
+      .map(label => label.textContent?.trim() ?? '')
+      .filter(Boolean)
+      .join(' ');
+    if (name) return name;
+  }
+
+  return '';
+}
+
 /**
  * The React props of a rendered element. React's change and submit events do
  * not fire through linkedom, so the tests call the handlers React attached.
@@ -424,6 +453,7 @@ describe('PasskeysCard', () => {
     expect(dialog).not.toBeNull();
     const input = dialog?.querySelector('input') as HTMLInputElement;
     expect(input.value).toBe('Work laptop');
+    expect(accessibleName(input)).toBe('Passkey name');
     act(() => button(dialog ?? mounted!.container, 'Save').click());
     await flush();
 

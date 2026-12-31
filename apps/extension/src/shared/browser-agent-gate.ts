@@ -332,12 +332,13 @@ const frameNodeHandle = async (
  * first, so the common case costs one world and two commands; only when it
  * does not hold the node are the child frames probed concurrently.
  */
-// eslint-disable-next-line max-params -- session, frames, backend node id, and the call-scoped memo stay explicit
+// eslint-disable-next-line max-params -- session, frames, backend node id, the call-scoped memo, and the hinted frame id stay explicit
 const frameOwningNode = (
   session: GateSession,
   frames: readonly BrowserAgentFrame[],
   backendNodeId: number,
-  memo?: PreflightMemo
+  memo?: PreflightMemo,
+  cdpFrameId?: string
 ): Promise<BrowserAgentFrame | undefined> => {
   const cached = memo?.nodeOwners.get(backendNodeId);
 
@@ -352,24 +353,47 @@ const frameOwningNode = (
       return;
     }
 
-    const mainHandle = await frameNodeHandle(session, main.id, backendNodeId);
+    // Probe the frame the snapshot said owns the node first; the document probe still verifies ownership, so a stale or wrong hint falls back to the full scan.
+    if (cdpFrameId !== undefined) {
+      const hinted = frames.find(frame => frame.id === cdpFrameId);
 
-    if (mainHandle !== undefined) {
-      if (memo === undefined) {
-        await releaseRemoteObject(session, mainHandle.objectId);
-      } else {
-        memo.mainNodeObjectIds.set(backendNodeId, mainHandle.objectId);
+      if (hinted !== undefined) {
+        const hintedHandle = await frameNodeHandle(session, hinted.id, backendNodeId);
+
+        if (hintedHandle !== undefined) {
+          if (hinted.id === main.id && memo !== undefined) {
+            memo.mainNodeObjectIds.set(backendNodeId, hintedHandle.objectId);
+          } else {
+            await releaseRemoteObject(session, hintedHandle.objectId);
+          }
+
+          return hinted;
+        }
       }
-
-      return main;
     }
 
-    if (children.length === 0) {
+    if (cdpFrameId !== main.id) {
+      const mainHandle = await frameNodeHandle(session, main.id, backendNodeId);
+
+      if (mainHandle !== undefined) {
+        if (memo === undefined) {
+          await releaseRemoteObject(session, mainHandle.objectId);
+        } else {
+          memo.mainNodeObjectIds.set(backendNodeId, mainHandle.objectId);
+        }
+
+        return main;
+      }
+    }
+
+    const childrenToProbe = children.filter(frame => frame.id !== cdpFrameId);
+
+    if (childrenToProbe.length === 0) {
       return;
     }
 
     const probed = await Promise.all(
-      children.map(async frame => ({
+      childrenToProbe.map(async frame => ({
         frame,
         handle: await frameNodeHandle(session, frame.id, backendNodeId),
       }))
@@ -469,7 +493,7 @@ const resolveTargetFrameOf = async (
   // A ref's frame ownership is independent of its node description, so both start together.
   const refOwningPromise =
     resolved.kind === 'ref'
-      ? frameOwningNode(session, frames, resolved.backendNodeId, memo)
+      ? frameOwningNode(session, frames, resolved.backendNodeId, memo, resolved.cdpFrameId)
       : undefined;
   const node = await describePromise;
 
@@ -484,7 +508,15 @@ const resolveTargetFrameOf = async (
       ownerBackendNodeId === resolved.backendNodeId &&
       refOwningPromise !== undefined
         ? refOwningPromise
-        : frameOwningNode(session, frames, ownerBackendNodeId, memo);
+        : frameOwningNode(
+            session,
+            frames,
+            ownerBackendNodeId,
+            memo,
+            resolved.kind === 'ref' && ownerBackendNodeId === resolved.backendNodeId
+              ? resolved.cdpFrameId
+              : undefined
+          );
     const hostedPromise = (async () => {
       const owners = memo === undefined ? undefined : await memo.readFrameOwners();
 
@@ -516,7 +548,13 @@ const resolveTargetFrameOf = async (
   }
 
   const owning = await (refOwningPromise ??
-    frameOwningNode(session, frames, resolved.backendNodeId, memo));
+    frameOwningNode(
+      session,
+      frames,
+      resolved.backendNodeId,
+      memo,
+      resolved.kind === 'ref' ? resolved.cdpFrameId : undefined
+    ));
 
   return owning === undefined
     ? { frame: true, origin: OPAQUE_ORIGIN }

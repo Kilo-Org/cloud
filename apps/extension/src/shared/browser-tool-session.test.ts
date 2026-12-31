@@ -2418,6 +2418,27 @@ describe('browser tool session', () => {
     ]);
   });
 
+  it('propagates a ref cdpFrameId hint without adding it to refs that lack one', async () => {
+    const { session } = createSession();
+
+    session.registerRefs([
+      { backendNodeId: 11, cdpFrameId: 'f1', ref: 'e11' },
+      { backendNodeId: 12, ref: 'e12' },
+    ]);
+
+    await expect(session.resolveTarget('e11')).resolves.toStrictEqual({
+      backendNodeId: 11,
+      cdpFrameId: 'f1',
+      kind: 'ref',
+      ref: 'e11',
+    });
+    await expect(session.resolveTarget('e12')).resolves.toStrictEqual({
+      backendNodeId: 12,
+      kind: 'ref',
+      ref: 'e12',
+    });
+  });
+
   it('refuses a selector that matches zero or several elements', async () => {
     const none = createSession({ selectorMatches: [] });
     const many = createSession({ selectorMatches: [42, 43] });

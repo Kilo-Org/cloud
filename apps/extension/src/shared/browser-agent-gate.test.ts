@@ -104,6 +104,8 @@ const createSession = (
     readonly selectors?: Record<string, { readonly nodeId: number }>;
     /** Refs no snapshot registered: `resolveTarget` finds nothing for them. */
     readonly unknownRefs?: readonly string[];
+    /** Snapshot-recorded CDP frame hints for refs, by target text. */
+    readonly refFrameHints?: Readonly<Record<string, string>>;
     /** The node name `DOM.describeNode` reports for a ref target (e.g. `IFRAME`). */
     readonly targetNodeName?: string;
   } = {}
@@ -304,8 +306,15 @@ const createSession = (
         Number.isInteger(Number(target.slice(1))) &&
         options.unknownRefs?.includes(target) !== true;
 
+      const frameHint = options.refFrameHints?.[target];
+
       return knownRef
-        ? { backendNodeId: Number(target.slice(1)), kind: 'ref', ref: target }
+        ? {
+            backendNodeId: Number(target.slice(1)),
+            ...(frameHint === undefined ? {} : { cdpFrameId: frameHint }),
+            kind: 'ref',
+            ref: target,
+          }
         : undefined;
     },
     send: async (method, params, sessionId) => {
@@ -750,6 +759,107 @@ describe('origin grants', () => {
 
     expect(failureOf(result)).toStrictEqual({
       items: [{ class: 'act', frame: true, origin: 'opaque:null' }],
+      kind: 'needs_permission',
+    });
+  });
+
+  it('attributes a hinted ref by probing only its hinted frame', async () => {
+    const session = createSession({
+      frameIdForBackendNode: () => 'f1',
+      nestedFrames: [
+        {
+          frameId: 'f1',
+          ownerBackendNodeId: 41,
+          securityOrigin: 'https://pay.example.com',
+          url: FRAME_URL,
+        },
+        {
+          frameId: 'f2',
+          ownerBackendNodeId: 42,
+          securityOrigin: 'https://ads.example.com',
+          url: 'https://ads.example.com/',
+        },
+      ],
+      refFrameHints: { e12: 'f1' },
+    });
+    const result = await run({
+      args: { target: 'e12' },
+      session,
+      toolName: 'browser_snapshot',
+    });
+    const probedFrames = session.sends
+      .filter(entry => entry.method === 'Page.createIsolatedWorld')
+      .map(entry => String(entry.params?.['frameId']));
+
+    expect(result).toMatchObject({ class: 'read', ok: true });
+    expect(probedFrames).toStrictEqual(['f1']);
+    expect(
+      session.sends.filter(
+        entry =>
+          entry.method === 'Runtime.callFunctionOn' &&
+          String(entry.params?.['functionDeclaration']).includes('ownerDocument')
+      )
+    ).toHaveLength(1);
+  });
+
+  it('falls back from a wrong frame hint and releases every probe handle', async () => {
+    const session = createSession({
+      frameIdForBackendNode: () => 'f1',
+      nestedFrames: [
+        {
+          frameId: 'f1',
+          ownerBackendNodeId: 41,
+          securityOrigin: 'https://pay.example.com',
+          url: FRAME_URL,
+        },
+        {
+          frameId: 'f2',
+          ownerBackendNodeId: 42,
+          securityOrigin: 'https://ads.example.com',
+          url: 'https://ads.example.com/',
+        },
+      ],
+      refFrameHints: { e12: 'f2' },
+    });
+    const result = await run({
+      args: { target: 'e12' },
+      authorized: [{ class: 'read', origin: 'https://app.example.com' }],
+      session,
+      toolName: 'browser_snapshot',
+    });
+    const probedHandles = session.sends
+      .filter(
+        entry =>
+          entry.method === 'Runtime.callFunctionOn' &&
+          String(entry.params?.['functionDeclaration']).includes('ownerDocument')
+      )
+      .map(entry => String(entry.params?.['objectId']));
+    const releasedHandles = session.sends
+      .filter(entry => entry.method === 'Runtime.releaseObject')
+      .map(entry => String(entry.params?.['objectId']));
+
+    expect(failureOf(result)).toStrictEqual({
+      items: [{ class: 'read', frame: true, origin: 'https://pay.example.com' }],
+      kind: 'needs_permission',
+    });
+    expect(probedHandles).toHaveLength(3);
+    expect(releasedHandles.toSorted()).toStrictEqual(probedHandles.toSorted());
+  });
+
+  it('falls back from a stale frame hint to the owning frame', async () => {
+    const session = createSession({
+      frameIdForBackendNode: () => 'f1',
+      refFrameHints: { e12: 'gone' },
+    });
+    const result = await run({
+      args: { target: 'e12' },
+      authorized: [{ class: 'read', origin: 'https://app.example.com' }],
+      session,
+      toolName: 'browser_snapshot',
+    });
+
+    expect(failureOf(result)).toStrictEqual({
+      items: [{ class: 'read', frame: true, origin: 'https://pay.example.com' }],
       kind: 'needs_permission',
     });
   });

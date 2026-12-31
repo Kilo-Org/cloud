@@ -693,8 +693,70 @@ describe('scoped snapshot', () => {
       { depth: 0, name: 'Submit', ref: 'e2', role: 'button' },
       withheldFrameLine('https://pay.example.com', 0, 'e10'),
     ]);
-    // The owner's ref is registered, so a targeted snapshot can resolve it.
-    expect(snapshot.refs).toContainEqual({ backendNodeId: 10, ref: 'e10' });
+    // Without a known root frame, refs carry no probe-first frame hint.
+    expect(snapshot.refs).toStrictEqual([
+      { backendNodeId: 2, ref: 'e2' },
+      { backendNodeId: 10, ref: 'e10' },
+    ]);
+  });
+
+  it('tags root, spliced, and withheld-owner refs with their CDP frames', async () => {
+    const childTree = {
+      nodes: [
+        { childIds: ['2'], nodeId: '1', role: { value: 'RootWebArea' } },
+        {
+          backendDOMNodeId: 21,
+          name: { value: 'Pay' },
+          nodeId: '2',
+          role: { value: 'button' },
+        },
+      ],
+    };
+    const session = createFakeSession({
+      ...snapshotHandlers(childTree),
+      'DOM.getFrameOwner': () => ({ backendNodeId: 10 }),
+    });
+
+    const spliced = await captureAgentAriaSnapshot(session, {
+      readableOrigins: ['https://app.example.com', 'https://pay.example.com'],
+    });
+    const withheld = await captureAgentAriaSnapshot(session, {
+      readableOrigins: ['https://app.example.com'],
+    });
+
+    expect(spliced.refs).toStrictEqual([
+      { backendNodeId: 2, cdpFrameId: 'main', ref: 'e2' },
+      { backendNodeId: 21, cdpFrameId: 'f1', ref: 'e21' },
+    ]);
+    expect(withheld.refs).toStrictEqual([
+      { backendNodeId: 2, cdpFrameId: 'main', ref: 'e2' },
+      { backendNodeId: 10, cdpFrameId: 'main', ref: 'e10' },
+    ]);
+  });
+
+  it('tags a targeted frame snapshot’s refs with the targeted frame id', async () => {
+    const session = createFakeSession({
+      ...snapshotHandlers({
+        nodes: [
+          { childIds: ['2'], nodeId: '1', role: { value: 'RootWebArea' } },
+          {
+            backendDOMNodeId: 21,
+            name: { value: 'Pay' },
+            nodeId: '2',
+            role: { value: 'button' },
+          },
+        ],
+      }),
+      'DOM.getFrameOwner': () => ({ backendNodeId: 10 }),
+    });
+
+    const capture = await captureAgentAriaSnapshot(
+      session,
+      { readableOrigins: ['https://app.example.com', 'https://pay.example.com'] },
+      { rootFrameId: 'f1' }
+    );
+
+    expect(capture.refs).toStrictEqual([{ backendNodeId: 21, cdpFrameId: 'f1', ref: 'e21' }]);
   });
 
   it('nests lines, spliced frames and withheld frames only under printed lines', () => {
@@ -2022,6 +2084,7 @@ describe('out-of-process iframes', () => {
 
     expect(capture.text).toContain('- button "Submit" [ref=e2]');
     expect(capture.text).not.toContain('origin withheld');
+    expect(capture.refs).toStrictEqual([{ backendNodeId: 2, ref: 'e2' }]);
   });
 
   it('withholds a frame whose child session is unknown and still keeps the owner box measurable', async () => {

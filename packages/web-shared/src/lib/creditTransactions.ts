@@ -496,7 +496,7 @@ export async function getAdminCreditTransactionsForOrganization(
         stripe_payment_id: pageRows.stripe_payment_id,
         credit_category: pageRows.credit_category,
         expiry_date: pageRows.expiry_date,
-        is_closed: exists(
+        is_closed: sql<boolean>`${exists(
           db
             .select({ id: closures.id })
             .from(closures)
@@ -506,7 +506,7 @@ export async function getAdminCreditTransactionsForOrganization(
                 inArray(closures.credit_category, [...CREDIT_EXPIRATION_CLOSURE_CATEGORIES])
               )
             )
-        ),
+        )}`,
         created_at: pageRows.created_at,
         created_by_kilo_user_id: pageRows.created_by_kilo_user_id,
         created_by_user_name: kilocode_users.google_user_name,
@@ -531,6 +531,7 @@ export async function getAdminCreditTransactionsForOrganization(
   return {
     transactions: transactions.map(transaction => ({
       ...transaction,
+      is_closed: Boolean(transaction.is_closed),
       created_at: new Date(transaction.created_at).toISOString(),
       expiry_date: transaction.expiry_date ? new Date(transaction.expiry_date).toISOString() : null,
     })),

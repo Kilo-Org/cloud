@@ -1303,6 +1303,7 @@ export const AdminActionAuditAction = z.enum([
   'organization.plan.set',
   'organization.seats_required.set',
   'organization.credit.grant',
+  'organization.credit.expiry.update',
   'organization.credit.nullify',
   'organization.service_fee_exemption.set',
   'organization.kilo_pass.payment_review_clear',

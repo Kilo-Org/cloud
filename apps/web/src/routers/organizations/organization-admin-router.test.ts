@@ -1669,7 +1669,7 @@ describe('organization admin router', () => {
       ).rejects.toThrow('Credit management access required');
 
       // Transaction belonging to another org rejected as NOT_FOUND
-      const otherOrg = await createTestOrganization('Other Org For Expiry Test', adminUser.id);
+      const otherOrg = await createTestOrganization('Other Org For Expiry Test', adminUser.id, 0);
       try {
         await expect(
           caller.organizations.admin.updateCreditExpiry({

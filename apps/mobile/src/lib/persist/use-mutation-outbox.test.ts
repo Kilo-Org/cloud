@@ -862,6 +862,62 @@ describe('useMutationOutbox concurrent store operations', () => {
     stop();
     expect(next.isRetired()).toBe(true);
   });
+
+  it('retires a headless store when its last lease is released', async () => {
+    const store = getMutationOutboxStore('headless-user');
+    store.retain();
+    store.syncIdentity(false);
+    await Promise.resolve();
+
+    expect(store.isRetired()).toBe(false);
+    store.release();
+    expect(store.isRetired()).toBe(true);
+
+    const next = getMutationOutboxStore('headless-user');
+    expect(next).not.toBe(store);
+  });
+
+  it('keeps a store retained before syncIdentity alive across the creation microtask', async () => {
+    const store = getMutationOutboxStore('retained-before-sync-user');
+    store.retain();
+    await Promise.resolve();
+
+    expect(store.isRetired()).toBe(false);
+    expect(getMutationOutboxStore('retained-before-sync-user')).toBe(store);
+
+    store.syncIdentity(false);
+    await Promise.resolve();
+    expect(store.isRetired()).toBe(false);
+
+    store.release();
+    expect(store.isRetired()).toBe(true);
+  });
+
+  it('keeps a leased store alive while a subscriber is attached and until both release', async () => {
+    const store = getMutationOutboxStore('shared-user');
+    const stop = store.subscribe(() => undefined);
+    store.retain();
+    store.syncIdentity(false);
+    await Promise.resolve();
+
+    store.release();
+    expect(store.isRetired()).toBe(false);
+    stop();
+    expect(store.isRetired()).toBe(true);
+  });
+
+  it('keeps a subscribed store alive while a headless lease is held', async () => {
+    const store = getMutationOutboxStore('mixed-user');
+    store.retain();
+    const stop = store.subscribe(() => undefined);
+    store.syncIdentity(false);
+    await Promise.resolve();
+
+    stop();
+    expect(store.isRetired()).toBe(false);
+    store.release();
+    expect(store.isRetired()).toBe(true);
+  });
 });
 
 type RenderRecord = {

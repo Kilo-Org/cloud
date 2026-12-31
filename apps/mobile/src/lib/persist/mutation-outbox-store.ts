@@ -6,10 +6,14 @@ import {
 } from '@/lib/persist/mutation-outbox';
 import {
   activeAttempt,
+  EMPTY_OUTBOX_ROWS,
+  findOutboxRow,
+  isUnusedPhase,
   type OutboxLoadOutcome,
   ownedPhase,
   phaseLoadFailed,
   serializeByFingerprint,
+  storeKey,
   type StorePhase,
   withRows,
 } from '@/lib/persist/mutation-outbox-store-state';
@@ -30,14 +34,8 @@ export type MutationOutboxSnapshot = {
 
 type StoreListener = () => void;
 
-const EMPTY_ROWS: readonly OutboxRow[] = Object.freeze([]);
-
 /** One in-memory outbox store per user, shared by every mounted hook instance. */
 const stores = new Map<string, MutationOutboxStore>();
-
-function storeKey(userId: string | undefined): string {
-  return userId ?? '';
-}
 
 /**
  * Owns the in-memory rows, lifecycle phase, mutation serialization, and pending
@@ -48,11 +46,12 @@ function storeKey(userId: string | undefined): string {
 export class MutationOutboxStore {
   readonly userId: string | undefined;
   private readonly key: string;
-  private phase: StorePhase = { kind: 'waiting', reason: 'unstarted', rows: EMPTY_ROWS };
-  private snapshot: MutationOutboxSnapshot = { rows: EMPTY_ROWS, loaded: false };
+  private phase: StorePhase = { kind: 'waiting', reason: 'unstarted', rows: EMPTY_OUTBOX_ROWS };
+  private snapshot: MutationOutboxSnapshot = { rows: EMPTY_OUTBOX_ROWS, loaded: false };
   private nextAttemptId = 0;
   private mutationEpoch = 0;
   private waiters: (() => void)[] = [];
+  private leases = 0;
   private readonly listeners = new Set<StoreListener>();
 
   constructor(userId: string | undefined) {
@@ -71,11 +70,34 @@ export class MutationOutboxStore {
       if (!this.listeners.delete(listener)) {
         return;
       }
-      if (this.listeners.size === 0) {
+      if (this.listeners.size === 0 && this.leases === 0) {
         this.retire();
       }
     };
   };
+
+  /**
+   * Pins the store for a headless consumer that never subscribes. Every
+   * `retain` must be paired with `release` once the consumer's operations
+   * settle, so a per-user store does not stay in the module map for the app
+   * lifetime and retain the user's decrypted outbox rows after sign-out.
+   */
+  retain(): void {
+    if (this.phase.kind === 'retired') {
+      this.revive();
+    }
+    this.leases += 1;
+  }
+
+  release(): void {
+    if (this.leases === 0) {
+      return;
+    }
+    this.leases -= 1;
+    if (this.leases === 0 && this.listeners.size === 0 && this.waiters.length === 0) {
+      this.retire();
+    }
+  }
 
   /**
    * Tracks whether the identity is still resolving. Loading identity holds the
@@ -90,14 +112,14 @@ export class MutationOutboxStore {
       if (this.phase.kind === 'waiting' && this.phase.reason === 'identity') {
         return;
       }
-      this.setPhase({ kind: 'waiting', reason: 'identity', rows: EMPTY_ROWS });
+      this.setPhase({ kind: 'waiting', reason: 'identity', rows: EMPTY_OUTBOX_ROWS });
       return;
     }
     if (this.phase.kind === 'loading' || this.phase.kind === 'loaded') {
       return;
     }
     if (!this.userId) {
-      this.setPhase({ kind: 'loaded', rows: EMPTY_ROWS, failed: false, attempt: null });
+      this.setPhase({ kind: 'loaded', rows: EMPTY_OUTBOX_ROWS, failed: false, attempt: null });
       return;
     }
     void this.startLoad(this.userId);
@@ -131,7 +153,7 @@ export class MutationOutboxStore {
   }
 
   getStoredOperationKey(fingerprint: string): string | null {
-    return this.findStoredRow(fingerprint, 'safe-retry')?.operationKey ?? null;
+    return findOutboxRow(this.snapshot.rows, fingerprint, 'safe-retry')?.operationKey ?? null;
   }
 
   writeSafeRetry(row: OutboxRowInput): Promise<string> {
@@ -177,8 +199,8 @@ export class MutationOutboxStore {
   /** Run once by the creation turn when nothing ever subscribed to the store. */
   retireIfUnused(): void {
     if (
-      this.phase.kind === 'waiting' &&
-      this.phase.reason === 'unstarted' &&
+      isUnusedPhase(this.phase) &&
+      this.leases === 0 &&
       this.listeners.size === 0 &&
       this.waiters.length === 0
     ) {
@@ -195,7 +217,7 @@ export class MutationOutboxStore {
       return Promise.resolve('superseded');
     }
     if (!this.userId) {
-      this.setPhase({ kind: 'loaded', rows: EMPTY_ROWS, failed: false, attempt: null });
+      this.setPhase({ kind: 'loaded', rows: EMPTY_OUTBOX_ROWS, failed: false, attempt: null });
       return Promise.resolve('loaded');
     }
     return this.startLoad(this.userId);
@@ -247,22 +269,13 @@ export class MutationOutboxStore {
     // and a reconcile retry POSTs the stored key. Serialize per fingerprint so
     // a concurrent writer observes the first writer's committed key.
     return serializeByFingerprint(this.key, row.fingerprint, async () => {
-      const stored = this.findStoredRow(row.fingerprint, taxonomy);
+      const stored = findOutboxRow(this.snapshot.rows, row.fingerprint, taxonomy);
       const operationKey = stored?.operationKey ?? row.operationKey;
       const persisted: OutboxRow = { ...row, operationKey, taxonomy };
       await writeOutboxRow(userId, persisted);
       this.publishRow(persisted);
       return operationKey;
     });
-  }
-
-  private findStoredRow(
-    fingerprint: string,
-    taxonomy: OutboxRow['taxonomy']
-  ): OutboxRow | undefined {
-    return this.snapshot.rows.find(
-      row => row.fingerprint === fingerprint && row.taxonomy === taxonomy
-    );
   }
 
   private publishRow(row: OutboxRow): void {
@@ -327,8 +340,8 @@ export class MutationOutboxStore {
     if (this.phase.kind !== 'retired') {
       return;
     }
-    this.phase = { kind: 'waiting', reason: 'unstarted', rows: EMPTY_ROWS };
-    this.snapshot = { rows: EMPTY_ROWS, loaded: false };
+    this.phase = { kind: 'waiting', reason: 'unstarted', rows: EMPTY_OUTBOX_ROWS };
+    this.snapshot = { rows: EMPTY_OUTBOX_ROWS, loaded: false };
     this.waiters = [];
     if (!stores.has(this.key)) {
       stores.set(this.key, this);

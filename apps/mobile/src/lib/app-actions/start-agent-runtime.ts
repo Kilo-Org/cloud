@@ -120,6 +120,8 @@ export type StartAgentOutbox = {
     input: unknown;
   }) => Promise<string>;
   removeOutboxRow: (fingerprint: string) => Promise<boolean>;
+  /** Releases the shared store once the intent settles. */
+  release: () => void;
 };
 
 // The operation key lives in `start-agent-operation-key.ts`, which the account
@@ -298,8 +300,9 @@ function updatedSinceIso(days: number): string {
  */
 export function createOutbox(userId: string): StartAgentOutbox {
   const store = getMutationOutboxStore(userId);
-  // Start (or revive) the shared store so the unused-store retire microtask
-  // does not drop it before this intent reads it.
+  // Pin the shared store for this intent and start (or revive) it so the
+  // unused-store retire microtask does not drop it before the intent reads it.
+  store.retain();
   store.syncIdentity(false);
 
   return {
@@ -316,6 +319,9 @@ export function createOutbox(userId: string): StartAgentOutbox {
     },
     removeOutboxRow(fingerprint: string): Promise<boolean> {
       return store.remove(fingerprint);
+    },
+    release(): void {
+      store.release();
     },
   };
 }

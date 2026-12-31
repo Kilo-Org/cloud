@@ -18,7 +18,7 @@ import {
   Users,
   Wallet,
 } from '@/components/ui/icons';
-import { useEffect, useRef, useState } from 'react';
+import { useState } from 'react';
 import { useTranslation } from 'react-i18next';
 import { Pressable, View } from 'react-native';
 import Animated, { FadeIn } from 'react-native-reanimated';
@@ -63,6 +63,7 @@ import { openExternalUrl } from '@/lib/external-link';
 import { formatPrefixedMoney } from '@/lib/format';
 import { useHideBalancePreference } from '@/lib/hooks/use-hide-balance-preference';
 import { useCommittedConnectivityStatus } from '@/lib/hooks/use-offline-banner-state';
+import { useOrgDeepLinkSelection } from '@/lib/hooks/use-org-deep-link-selection';
 import { useOrganizationMutations } from '@/lib/hooks/use-organization-mutations';
 import {
   isMoneyRole,
@@ -71,7 +72,6 @@ import {
   useOrgParentLink,
 } from '@/lib/hooks/use-organization-queries';
 import { useThemeColors } from '@/lib/hooks/use-theme-colors';
-import { useOrganization } from '@/lib/organization-context';
 import { PROFILE_TAB_HREF } from '@/lib/profile-navigation';
 import { organizationErrorMessage } from '@/lib/server-error-copy';
 import { HIDDEN_BALANCE } from '@/lib/storage-keys';
@@ -110,23 +110,17 @@ function renameControlProps(control: RenameControl, label: string) {
 export function OrganizationHubScreen({ organizationIdOverride }: OrganizationHubScreenProps = {}) {
   const router = useRouter();
   const colors = useThemeColors();
-  const { organizationId, role, org, isResolving } = useOrgBoundary(organizationIdOverride);
-  const { setOrganizationId } = useOrganization();
-  const appliedOverrideRef = useRef<string | null>(null);
+  const boundary = useOrgBoundary(organizationIdOverride);
+  const { organizationId, role, org, isResolving } = boundary;
 
-  // A deep-linked org id must become the persisted selection so tabs and
-  // sibling screens keep working, but only after membership is confirmed
-  // (org non-null) and only once per override.
-  useEffect(() => {
-    if (organizationIdOverride == null || org == null) {
-      return;
-    }
-    if (appliedOverrideRef.current === organizationIdOverride) {
-      return;
-    }
-    appliedOverrideRef.current = organizationIdOverride;
-    setOrganizationId(organizationIdOverride);
-  }, [organizationIdOverride, org, setOrganizationId]);
+  // A deep-linked org id is persisted once SecureStore has hydrated and the
+  // membership list confirms it; a foreign id writes nothing.
+  useOrgDeepLinkSelection({
+    orgParam: organizationIdOverride,
+    contextOrganizationId: boundary.contextOrganizationId,
+    orgs: boundary.orgs,
+    isOrgListLoading: boundary.isLoading,
+  });
 
   // `organizations.list` carries the org's parent link, so the billing group
   // knows from its first frame whether this org has a Kilo Pass row instead of

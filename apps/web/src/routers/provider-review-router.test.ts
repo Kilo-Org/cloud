@@ -285,7 +285,8 @@ describe('providerReviewRouter inputs', () => {
   });
 
   it('rejects reserved segments and oversized GitLab project paths', async () => {
-    for (const projectPath of ['group/.', 'group/../repo', 'group/-/repo', 'a/'.repeat(513)]) {
+    const oversizedPath = `${'a/'.repeat(512)}b`;
+    for (const projectPath of ['group/.', 'group/../repo', 'group/-/repo', oversizedPath]) {
       await expect(caller.getPullRequest({ ...gitlabBase, projectPath })).rejects.toMatchObject({
         code: 'BAD_REQUEST',
       });
@@ -294,7 +295,7 @@ describe('providerReviewRouter inputs', () => {
   });
 
   it('rejects oversized Bitbucket slugs', async () => {
-    const slug = 'a'.repeat(101);
+    const slug = 'a'.repeat(256);
     for (const overrides of [{ workspace: slug }, { repoSlug: slug }]) {
       await expect(caller.getPullRequest({ ...bitbucketBase, ...overrides })).rejects.toMatchObject(
         { code: 'BAD_REQUEST' }

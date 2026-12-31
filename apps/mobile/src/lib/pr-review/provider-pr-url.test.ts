@@ -247,7 +247,14 @@ describe('parseProviderPrUrl — Bitbucket', () => {
   });
 
   it('rejects a Bitbucket slug over the shared maximum length', () => {
-    const slug = 'a'.repeat(101);
+    const maxSlug = 'a'.repeat(255);
+    expect(
+      parseProviderPrUrl(`https://bitbucket.org/${maxSlug}/api/pull-requests/42`)
+    ).toBeDefined();
+    expect(
+      parseProviderPrUrl(`https://bitbucket.org/acme/${maxSlug}/pull-requests/42`)
+    ).toBeDefined();
+    const slug = 'a'.repeat(256);
     expect(parseProviderPrUrl(`https://bitbucket.org/${slug}/api/pull-requests/42`)).toBeNull();
     expect(parseProviderPrUrl(`https://bitbucket.org/acme/${slug}/pull-requests/42`)).toBeNull();
   });

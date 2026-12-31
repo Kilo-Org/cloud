@@ -222,7 +222,12 @@ describe('provider identity validation', () => {
     expect(isGitLabProjectPath('group/../repo')).toBe(false);
     expect(isGitLabProjectPath('group/-/repo')).toBe(false);
     expect(isGitLabProjectPath('repo')).toBe(false);
-    expect(isGitLabProjectPath('a/'.repeat(GITLAB_PROJECT_PATH_MAX_LENGTH))).toBe(false);
+    const exactLimitPath = `${'a/'.repeat(GITLAB_PROJECT_PATH_MAX_LENGTH / 2 - 1)}aa`;
+    expect(exactLimitPath).toHaveLength(GITLAB_PROJECT_PATH_MAX_LENGTH);
+    expect(isGitLabProjectPath(exactLimitPath)).toBe(true);
+    const overLimitPath = `${'a/'.repeat(GITLAB_PROJECT_PATH_MAX_LENGTH / 2)}b`;
+    expect(overLimitPath).toHaveLength(GITLAB_PROJECT_PATH_MAX_LENGTH + 1);
+    expect(isGitLabProjectPath(overLimitPath)).toBe(false);
     expect(isBitbucketSlug('acme')).toBe(true);
     expect(isBitbucketSlug('-acme')).toBe(false);
     expect(isBitbucketSlug('a'.repeat(BITBUCKET_SLUG_MAX_LENGTH))).toBe(true);

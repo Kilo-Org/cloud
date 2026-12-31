@@ -169,10 +169,13 @@ export const GITLAB_PROJECT_PATH_MAX_LENGTH = 1024;
 export const GITLAB_INSTANCE_HINT_MAX_LENGTH = 2048;
 
 /** Maximum length of a Bitbucket workspace or repository slug. */
-export const BITBUCKET_SLUG_MAX_LENGTH = 100;
+export const BITBUCKET_SLUG_MAX_LENGTH = 255;
 
 /** The character shape a single GitLab project path segment may take. */
 export const GITLAB_SEGMENT_PATTERN = /^[A-Za-z0-9_.-]+$/;
+
+/** The character shape a full nested GitLab project path may take. */
+export const GITLAB_PROJECT_PATH_PATTERN = /^[A-Za-z0-9_.-]+(?:\/[A-Za-z0-9_.-]+)+$/;
 
 /** The character shape a Bitbucket workspace/repository slug may take. */
 export const BITBUCKET_SLUG_PATTERN = /^[A-Za-z0-9][A-Za-z0-9_.-]*$/;
@@ -212,6 +215,7 @@ export const gitlabWriteIdentityShape = {
   projectPath: z
     .string()
     .max(GITLAB_PROJECT_PATH_MAX_LENGTH)
+    .regex(GITLAB_PROJECT_PATH_PATTERN)
     .refine(isGitLabProjectPath, 'invalid GitLab project path'),
   mrIid: z.number().int().positive(),
   // Display/matching only — the authorization layer refuses a hint whose
@@ -227,10 +231,12 @@ export const bitbucketWriteIdentityShape = {
   workspace: z
     .string()
     .max(BITBUCKET_SLUG_MAX_LENGTH)
+    .regex(BITBUCKET_SLUG_PATTERN)
     .refine(isBitbucketSlug, 'invalid Bitbucket slug'),
   repoSlug: z
     .string()
     .max(BITBUCKET_SLUG_MAX_LENGTH)
+    .regex(BITBUCKET_SLUG_PATTERN)
     .refine(isBitbucketSlug, 'invalid Bitbucket slug'),
   prId: z.number().int().positive(),
 };

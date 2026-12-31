@@ -1851,20 +1851,43 @@ function bulkCreditsDigest(input: unknown): string | null {
 }
 
 /**
- * `db;ttl=<days>d`, or `r2:<sorted distinct buckets>;ttl=<days>d`; null when the input names no
- * valid scope.
+ * `db;ttl=<days>d`, `r2:<sorted distinct buckets>;ttl=<days>d`, or
+ * `r2:grants:<sha256 of canonical grants>;ttl=<days>d`; null when the input names no valid scope
+ * or supplies both `allowedBuckets` and `allowedGrants`.
  */
 function readProxyMintScope(input: unknown): string | null {
   if (typeof input !== 'object' || input === null || Array.isArray(input)) return null;
   const service = 'service' in input && input.service !== undefined ? input.service : 'db';
   const buckets = 'allowedBuckets' in input ? input.allowedBuckets : undefined;
+  const grants = 'allowedGrants' in input ? input.allowedGrants : undefined;
   const ttlDays =
     'ttlDays' in input && input.ttlDays !== undefined
       ? input.ttlDays
       : INTERNAL_READ_PROXY_DEFAULT_TTL_DAYS;
   if (typeof service !== 'string' || service.length === 0) return null;
   if (typeof ttlDays !== 'number' || !Number.isInteger(ttlDays) || ttlDays <= 0) return null;
+  if (buckets !== undefined && grants !== undefined) return null;
   const lifetime = `;ttl=${ttlDays}d`;
+  if (grants !== undefined) {
+    if (!Array.isArray(grants) || grants.length === 0) return null;
+    const canonical: { bucket: string; prefixes: string[] }[] = [];
+    const seen = new Set<string>();
+    for (const grant of grants) {
+      if (typeof grant !== 'object' || grant === null || Array.isArray(grant)) return null;
+      const { bucket, prefixes } = grant as Record<string, unknown>;
+      if (typeof bucket !== 'string' || bucket.length === 0 || seen.has(bucket)) return null;
+      if (!Array.isArray(prefixes) || prefixes.length === 0) return null;
+      if (prefixes.some(prefix => typeof prefix !== 'string')) return null;
+      seen.add(bucket);
+      canonical.push({
+        bucket,
+        prefixes: [...new Set(prefixes as string[])].sort(),
+      });
+    }
+    canonical.sort((a, b) => (a.bucket < b.bucket ? -1 : a.bucket > b.bucket ? 1 : 0));
+    const digest = createHash('sha256').update(JSON.stringify(canonical)).digest('hex');
+    return `${service}:grants:${digest}${lifetime}`;
+  }
   if (buckets === undefined) return `${service}${lifetime}`;
   if (!Array.isArray(buckets) || buckets.length === 0) return null;
   const names: string[] = [];

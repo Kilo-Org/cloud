@@ -122,6 +122,35 @@ describe.each([
 });
 
 describe('admin.readProxy.mintToken operation proof', () => {
+  it('binds allowedGrants by canonical digest and rejects mixed scopes', () => {
+    const target = derivedTargetForAdminProcedure('admin.readProxy.mintToken');
+    expect(target).not.toBeNull();
+    const id = target!.id;
+    const grants = [
+      { bucket: 'kilocode-sessions', prefixes: ['org-2/', 'org-1/'] },
+      { bucket: 'cloud-agent-runtime', prefixes: ['sessions/'] },
+    ];
+    const reordered = [
+      { bucket: 'cloud-agent-runtime', prefixes: ['sessions/', 'sessions/'] },
+      { bucket: 'kilocode-sessions', prefixes: ['org-1/', 'org-2/'] },
+    ];
+    const grantsId = id({ service: 'r2', ttlDays: 7, allowedGrants: grants });
+    expect(grantsId).toMatch(/^r2:grants:[0-9a-f]{64};ttl=7d$/);
+    expect(id({ service: 'r2', ttlDays: 7, allowedGrants: reordered })).toBe(grantsId);
+    expect(id({ service: 'r2', ttlDays: 30, allowedGrants: grants })).not.toBe(grantsId);
+    expect(id({ service: 'r2', ttlDays: 7, allowedBuckets: ['cloud-agent-runtime'] })).toBe(
+      'r2:cloud-agent-runtime;ttl=7d'
+    );
+    expect(
+      id({
+        service: 'r2',
+        ttlDays: 7,
+        allowedBuckets: ['cloud-agent-runtime'],
+        allowedGrants: grants,
+      })
+    ).toBeNull();
+  });
+
   it('refuses a proof minted for another service or bucket set without minting', async () => {
     await withAdminStepUpEnabled(async () => {
       const sessionId = crypto.randomUUID();

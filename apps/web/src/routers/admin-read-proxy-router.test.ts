@@ -107,6 +107,86 @@ describe('admin.readProxy router', () => {
     });
   });
 
+  it('derives mint input from the strict shared contract and forwards allowedGrants', async () => {
+    const user = await createUser({
+      is_admin: true,
+      can_use_internal_read_proxy: true,
+      internal_read_proxy_generation: 5,
+    });
+    const caller = await createSessionCallerForUser(user.id);
+    const allowedGrants = [
+      { bucket: 'cloud-agent-runtime' as const, prefixes: ['sessions/org-1/'] },
+    ];
+    mockMint.mockResolvedValue({
+      status: 'minted',
+      token: `kilo_irp_r2_${'B'.repeat(43)}`,
+      summary: {
+        tokenId: '33333333-3333-4333-8333-333333333333',
+        service: 'r2',
+        name: 'R2 debug',
+        lastFour: 'BBBB',
+        createdAt: '2026-12-10T00:00:00.000Z',
+        expiresAt: '2026-12-17T00:00:00.000Z',
+        lastUsedAt: null,
+        revokedAt: null,
+        allowedBuckets: ['cloud-agent-runtime'],
+        allowedGrants,
+      },
+    });
+
+    await caller.admin.readProxy.mintToken({
+      service: 'r2',
+      name: 'R2 debug',
+      ttlDays: 7,
+      allowedGrants,
+    });
+    expect(mockMint).toHaveBeenLastCalledWith(
+      expect.objectContaining({ user: expect.objectContaining({ id: user.id }) }),
+      {
+        service: 'r2',
+        name: 'R2 debug',
+        ttlDays: 7,
+        allowedGrants,
+        permissionGeneration: 5,
+      }
+    );
+
+    await expect(
+      caller.admin.readProxy.mintToken({
+        service: 'r2',
+        name: 'Both scopes',
+        ttlDays: 7,
+        allowedBuckets: ['cloud-agent-runtime'],
+        allowedGrants,
+      })
+    ).rejects.toMatchObject({ code: 'BAD_REQUEST' });
+    await expect(
+      caller.admin.readProxy.mintToken({
+        service: 'db',
+        name: 'Grants on db',
+        ttlDays: 7,
+        allowedGrants,
+      })
+    ).rejects.toMatchObject({ code: 'BAD_REQUEST' });
+    await expect(
+      caller.admin.readProxy.mintToken({
+        service: 'db',
+        name: 'Client generation',
+        ttlDays: 7,
+        permissionGeneration: 1,
+      } as never)
+    ).rejects.toMatchObject({ code: 'BAD_REQUEST' });
+    await expect(
+      caller.admin.readProxy.mintToken({
+        service: 'db',
+        name: 'Unknown field',
+        ttlDays: 7,
+        extra: true,
+      } as never)
+    ).rejects.toMatchObject({ code: 'BAD_REQUEST' });
+    expect(mockMint).toHaveBeenCalledTimes(1);
+  });
+
   it('reports an unavailable list or revoke as safe to retry', async () => {
     const user = await createUser({ is_admin: true, can_use_internal_read_proxy: true });
     const caller = await createSessionCallerForUser(user.id);

@@ -181,17 +181,23 @@ export const InternalReadProxyTokenNameSchema = z
 export const InternalReadProxyTokenIdSchema = z.uuid();
 export const InternalReadProxyGenerationSchema = z.number().int().nonnegative();
 
+/**
+ * Canonical strict field set for a mint request, shared by the Worker contract (which adds
+ * `permissionGeneration`) and the Web admin router (which narrows `service` to enabled services
+ * and defaults it to `db`).
+ */
+export const InternalReadProxyMintRequestBaseSchema = z.strictObject({
+  service: InternalReadProxyKnownServiceSchema,
+  name: InternalReadProxyTokenNameSchema,
+  ttlDays: InternalReadProxyTtlDaysSchema.default(INTERNAL_READ_PROXY_DEFAULT_TTL_DAYS),
+  allowedBuckets: InternalReadProxyR2AllowedBucketsSchema.optional(),
+  allowedGrants: InternalReadProxyR2AllowedGrantsSchema.optional(),
+});
+
 /** The Worker refuses a known service that is not enabled with `forbidden: service_not_enabled`. */
-export const InternalReadProxyMintRequestSchema = z
-  .strictObject({
-    service: InternalReadProxyKnownServiceSchema,
-    name: InternalReadProxyTokenNameSchema,
-    ttlDays: InternalReadProxyTtlDaysSchema.default(INTERNAL_READ_PROXY_DEFAULT_TTL_DAYS),
-    permissionGeneration: InternalReadProxyGenerationSchema,
-    allowedBuckets: InternalReadProxyR2AllowedBucketsSchema.optional(),
-    allowedGrants: InternalReadProxyR2AllowedGrantsSchema.optional(),
-  })
-  .superRefine(requireInternalReadProxyR2BucketBinding);
+export const InternalReadProxyMintRequestSchema = InternalReadProxyMintRequestBaseSchema.extend({
+  permissionGeneration: InternalReadProxyGenerationSchema,
+}).superRefine(requireInternalReadProxyR2BucketBinding);
 export type InternalReadProxyMintRequest = z.infer<typeof InternalReadProxyMintRequestSchema>;
 
 /** Lowercase-hex SHA-256 digest of the canonical read-proxy mint scope parameters. */

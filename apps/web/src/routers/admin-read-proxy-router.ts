@@ -1,12 +1,9 @@
 import {
-  INTERNAL_READ_PROXY_DEFAULT_TTL_DAYS,
   InternalReadProxyListRequestSchema,
-  InternalReadProxyR2AllowedBucketsSchema,
+  InternalReadProxyMintRequestBaseSchema,
   InternalReadProxyRevocationReasonSchema,
   InternalReadProxyRevokeRequestSchema,
   InternalReadProxyServiceSchema,
-  InternalReadProxyTokenNameSchema,
-  InternalReadProxyTtlDaysSchema,
   requireInternalReadProxyR2BucketBinding,
 } from '@kilocode/sts-contracts';
 import { recordAdminAction } from '@kilocode/web-shared/lib/admin/admin-action-audit';
@@ -81,14 +78,9 @@ export const adminReadProxyRouter = createTRPCRouter({
   mintToken: internalReadProxyProcedure
     .meta({ adminAudit: { kind: 'handler', actions: ['internal_read_proxy.token.minted'] } })
     .input(
-      z
-        .object({
-          service: InternalReadProxyServiceSchema.default('db'),
-          name: InternalReadProxyTokenNameSchema,
-          ttlDays: InternalReadProxyTtlDaysSchema.default(INTERNAL_READ_PROXY_DEFAULT_TTL_DAYS),
-          allowedBuckets: InternalReadProxyR2AllowedBucketsSchema.optional(),
-        })
-        .superRefine(requireInternalReadProxyR2BucketBinding)
+      InternalReadProxyMintRequestBaseSchema.extend({
+        service: InternalReadProxyServiceSchema.default('db'),
+      }).superRefine(requireInternalReadProxyR2BucketBinding)
     )
     .mutation(async ({ ctx, input }) => {
       let minted;
@@ -98,6 +90,7 @@ export const adminReadProxyRouter = createTRPCRouter({
           name: input.name,
           ttlDays: input.ttlDays,
           ...(input.allowedBuckets === undefined ? {} : { allowedBuckets: input.allowedBuckets }),
+          ...(input.allowedGrants === undefined ? {} : { allowedGrants: input.allowedGrants }),
           permissionGeneration: ctx.user.internal_read_proxy_generation,
         });
       } catch (error) {
@@ -117,7 +110,7 @@ export const adminReadProxyRouter = createTRPCRouter({
         throw new TRPCError({ code: 'INTERNAL_SERVER_ERROR', message: minted.status });
       }
 
-      const { allowedBuckets } = minted.summary;
+      const { allowedBuckets, allowedGrants } = minted.summary;
       await recordAdminAction(ctx, {
         action: 'internal_read_proxy.token.minted',
         target: { type: 'other', id: minted.summary.tokenId },
@@ -125,6 +118,7 @@ export const adminReadProxyRouter = createTRPCRouter({
         metadata: {
           service: minted.summary.service,
           ...(allowedBuckets === undefined ? {} : { allowedBuckets }),
+          ...(allowedGrants === undefined ? {} : { allowedGrants }),
           lastFour: minted.summary.lastFour,
           ttlDays: input.ttlDays,
           permissionGeneration: ctx.user.internal_read_proxy_generation,

@@ -164,6 +164,9 @@ vi.mock('@/lib/trpc', () => {
 });
 
 vi.mock('sonner-native', () => ({ toast: { error: mocks.toastError } }));
+vi.mock('react-native', () => ({
+  AccessibilityInfo: { announceForAccessibility: vi.fn(), sendAccessibilityEvent: vi.fn() },
+}));
 
 // ── Helpers ────────────────────────────────────────────────────────────────
 
@@ -934,7 +937,7 @@ describe('useAgentProfileMutations', () => {
 
     await waitFor(() => mocks.toastError.mock.calls.length > 0);
     expect(mocks.toastError).toHaveBeenCalledTimes(1);
-    expect(mocks.toastError).toHaveBeenCalledWith('Profiles are limited to 50');
+    expect(mocks.toastError).toHaveBeenCalledWith('Profiles are limited to 50', undefined);
     unmount();
   });
 
@@ -1124,7 +1127,7 @@ describe('useAgentProfileMutations', () => {
     });
     expect(queryClient.getQueryData(key)).toEqual(original);
     expect(queryClient.getQueryData(otherKey)).toEqual(refreshed);
-    expect(mocks.toastError).toHaveBeenCalledWith('Try again');
+    expect(mocks.toastError).toHaveBeenCalledWith('Try again', undefined);
     unmount();
   });
 

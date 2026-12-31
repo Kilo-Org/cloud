@@ -31,6 +31,10 @@ vi.mock('sonner-native', () => ({
   toast: {},
 }));
 
+vi.mock('react-native', () => ({
+  AccessibilityInfo: { announceForAccessibility: vi.fn(), sendAccessibilityEvent: vi.fn() },
+}));
+
 type ProfileSummary = {
   id: string;
   name: string;

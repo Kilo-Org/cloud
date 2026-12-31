@@ -614,6 +614,14 @@ export type InteractiveOrganizationSsoContext = {
   browserSso?: BrowserSsoContext;
 };
 
+export {
+  isLegacyHumanBearerForSso,
+  isVerifiedNonInteractiveSsoExempt,
+  withLegacyHumanBearerSsoContext,
+  type LegacyHumanBearerSsoContext,
+  type OrganizationSsoExemptionContext,
+} from './organization-sso-exemption';
+
 /**
  * The SSO context of a personal UTS user bearer (no signed organization) that names an
  * organization in its input. It answers to that organization's live SSO policy with the

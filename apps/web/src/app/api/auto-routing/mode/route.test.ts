@@ -580,12 +580,21 @@ describe('/api/auto-routing/mode', () => {
         botUser?: boolean;
         botId?: string;
         internalApiUse?: boolean;
+        cloudAgentAuthority?: unknown;
+        cloudAgentRuntimeProxied?: boolean;
       },
     ]
   >([
     ['a bot account', { credential: 'human_bearer', botUser: true }],
     ['a bot credential', { credential: 'human_bearer', botId: 'bot-1' }],
-    ['a delegated workload', { credential: 'delegated_workload' }],
+    [
+      'a verified delegated workload authority',
+      { credential: 'delegated_workload', cloudAgentAuthority: { ownerId: 'owner-1' } },
+    ],
+    [
+      'a runtime-proxied delegated workload',
+      { credential: 'delegated_workload', cloudAgentRuntimeProxied: true },
+    ],
     ['a service assertion', { credential: 'service_assertion' }],
     ['an internal API assertion', { credential: 'human_bearer', internalApiUse: true }],
   ])('keeps %s exempt from legacy-bearer SSO enforcement', async (_label, fields) => {
@@ -610,6 +619,39 @@ describe('/api/auto-routing/mode', () => {
     expect((await PUT(request(query, { mode: 'best_accuracy' }))).status).toBe(200);
     expect(mockResolveSsoPolicy).not.toHaveBeenCalled();
   });
+
+  test.each(['cloud-agent', 'kilo-chat'])(
+    'rejects an unverified delegated_workload credential from %s on an SSO-required organization',
+    async tokenSource => {
+      const organization = await createTestOrganization('Unverified workload mode', user.id, 0);
+      mockedGetUserFromAuth.mockResolvedValue({
+        user,
+        authFailedResponse: null,
+        credential: 'delegated_workload',
+        tokenSource,
+        signedOrganizationId: organization.id,
+      } as never);
+      mockResolveSsoPolicy.mockResolvedValue({
+        status: 'required',
+        organizationId: organization.id,
+        source: 'self',
+        sourceOrganizationId: organization.id,
+        domains: ['example.com'],
+      });
+      const query = `?organizationId=${organization.id}`;
+
+      const read = await GET(request(query));
+      expect(read.status).toBe(403);
+      await expect(read.json()).resolves.toEqual({
+        error: 'This organization requires SSO sign-in',
+      });
+      const write = await PUT(request(query, { mode: 'best_accuracy' }));
+      expect(write.status).toBe(403);
+      expect(mockResolveSsoPolicy).toHaveBeenCalledWith(organization.id);
+      expect(mockedGetMode).not.toHaveBeenCalled();
+      expect(mockedUpdateMode).not.toHaveBeenCalled();
+    }
+  );
 
   test('lets ordinary members read organization modes but not change them', async () => {
     const organization = await createTestOrganization('Read-only mode', user.id, 0);

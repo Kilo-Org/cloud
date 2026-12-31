@@ -993,7 +993,7 @@ describe('POST /api/upload-cli-session-blob-v2', () => {
     expect(mockedGenerateSignedUploadUrl).toHaveBeenCalledTimes(1);
   });
 
-  test('returns 200 for bot and delegated workload credentials on an organization session', async () => {
+  test('keeps bot and verified non-interactive credentials exempt on an SSO-required organization session', async () => {
     const organizationOwner = await insertTestUser();
     const organization = await createTestOrganization('Workload org', organizationOwner.id, 0);
     await db.insert(organization_sso_domains).values({
@@ -1001,61 +1001,108 @@ describe('POST /api/upload-cli-session-blob-v2', () => {
       domain: `sso-${crypto.randomUUID()}.example.test`,
     });
 
-    const bot = await insertTestUser({ is_bot: true });
-    await db.insert(organization_memberships).values({
-      organization_id: organization.id,
-      kilo_user_id: bot.id,
-      role: 'member',
-    });
-    const botSession = await insertSession(bot.id, organization.id);
-    mockedGetUserFromAuth.mockResolvedValueOnce({
-      user: bot,
-      authFailedResponse: null,
-      credential: 'human_bearer',
-    });
-    mockedGenerateSignedUploadUrl.mockResolvedValueOnce({
-      signedUrl: 'https://r2.example.com/signed-upload-url',
-      key: `sessions/${botSession.session_id}/task_metadata.json`,
-    });
+    const admissionCases: {
+      label: string;
+      user?: { is_bot: boolean };
+      credential: string;
+      tokenSource?: string;
+      cloudAgentAuthority?: unknown;
+      cloudAgentRuntimeProxied?: boolean;
+    }[] = [
+      { label: 'bot', user: { is_bot: true }, credential: 'human_bearer' },
+      {
+        label: 'verified cloud agent authority',
+        credential: 'delegated_workload',
+        tokenSource: 'cloud-agent',
+        cloudAgentAuthority: { ownerId: 'owner-1' },
+      },
+      {
+        label: 'runtime-proxied cloud agent',
+        credential: 'delegated_workload',
+        tokenSource: 'cloud-agent',
+        cloudAgentRuntimeProxied: true,
+      },
+    ];
 
-    const botResponse = await POST(
-      makeRequest({
-        session_id: botSession.session_id,
-        blob_type: 'task_metadata',
-        content_length: 1024,
-      })
-    );
+    for (const admissionCase of admissionCases) {
+      const member = await insertTestUser(admissionCase.user ?? {});
+      await db.insert(organization_memberships).values({
+        organization_id: organization.id,
+        kilo_user_id: member.id,
+        role: 'member',
+      });
+      const session = await insertSession(member.id, organization.id);
+      mockedGetUserFromAuth.mockResolvedValueOnce({
+        user: member,
+        authFailedResponse: null,
+        credential: admissionCase.credential,
+        ...(admissionCase.tokenSource !== undefined && { tokenSource: admissionCase.tokenSource }),
+        ...(admissionCase.cloudAgentAuthority !== undefined && {
+          cloudAgentAuthority: admissionCase.cloudAgentAuthority,
+        }),
+        ...(admissionCase.cloudAgentRuntimeProxied !== undefined && {
+          cloudAgentRuntimeProxied: admissionCase.cloudAgentRuntimeProxied,
+        }),
+      } as never);
+      mockedGenerateSignedUploadUrl.mockResolvedValueOnce({
+        signedUrl: 'https://r2.example.com/signed-upload-url',
+        key: `sessions/${session.session_id}/task_metadata.json`,
+      });
 
-    expect(botResponse.status).toBe(200);
+      const response = await POST(
+        makeRequest({
+          session_id: session.session_id,
+          blob_type: 'task_metadata',
+          content_length: 1024,
+        })
+      );
 
-    const workloadUser = await insertTestUser();
-    await db.insert(organization_memberships).values({
-      organization_id: organization.id,
-      kilo_user_id: workloadUser.id,
-      role: 'member',
-    });
-    const workloadSession = await insertSession(workloadUser.id, organization.id);
-    mockedGetUserFromAuth.mockResolvedValueOnce({
-      user: workloadUser,
-      authFailedResponse: null,
-      credential: 'delegated_workload',
-      tokenSource: 'cloud-agent',
-    });
-    mockedGenerateSignedUploadUrl.mockResolvedValueOnce({
-      signedUrl: 'https://r2.example.com/signed-upload-url',
-      key: `sessions/${workloadSession.session_id}/task_metadata.json`,
-    });
-
-    const workloadResponse = await POST(
-      makeRequest({
-        session_id: workloadSession.session_id,
-        blob_type: 'task_metadata',
-        content_length: 1024,
-      })
-    );
-
-    expect(workloadResponse.status).toBe(200);
+      expect({ label: admissionCase.label, status: response.status }).toEqual({
+        label: admissionCase.label,
+        status: 200,
+      });
+    }
   });
+
+  test.each(['cloud-agent', 'kilo-chat'])(
+    'refuses an unverified delegated_workload credential from %s on an SSO-required organization session',
+    async tokenSource => {
+      const organizationOwner = await insertTestUser();
+      const organization = await createTestOrganization(
+        'Unverified workload org',
+        organizationOwner.id,
+        0
+      );
+      await db.insert(organization_sso_domains).values({
+        organization_id: organization.id,
+        domain: `sso-${crypto.randomUUID()}.example.test`,
+      });
+
+      const member = await insertTestUser();
+      await db.insert(organization_memberships).values({
+        organization_id: organization.id,
+        kilo_user_id: member.id,
+        role: 'member',
+      });
+      const session = await insertSession(member.id, organization.id);
+      mockedGetUserFromAuth.mockResolvedValueOnce({
+        user: member,
+        authFailedResponse: null,
+        credential: 'delegated_workload',
+        tokenSource,
+      } as never);
+
+      const response = await POST(
+        makeRequest({
+          session_id: session.session_id,
+          blob_type: 'task_metadata',
+          content_length: 1024,
+        })
+      );
+
+      expect(response.status).toBe(403);
+    }
+  );
 
   test('rejects an organization-bound credential targeting a personal session with 403', async () => {
     const user = await insertTestUser();

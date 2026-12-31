@@ -4,6 +4,7 @@ import {
   type AutoRoutingModeOwnerQuery,
 } from '@kilocode/auto-routing-contracts';
 import { admitsSsoPolicy, NO_SSO_PROOF } from '@kilocode/app-shared/organizations/sso-policy';
+import { isLegacyHumanBearerForSso } from '@kilocode/web-shared/lib/organizations/organization-sso-policy';
 import { resolveCachedOrganizationSsoPolicy } from '@kilocode/web-shared/lib/organizations/organization-sso-policy-cache';
 import { TRPCError } from '@trpc/server';
 import { NextResponse, type NextRequest } from 'next/server';
@@ -111,15 +112,7 @@ async function resolveOwner(
     // interactive grant, so ensureOrganizationAccess returns before evaluating the
     // organization's live SSO policy. Enforce it here, after membership and credential-tenant
     // checks have passed.
-    const isLegacyHumanBearer =
-      access.browserSso === undefined &&
-      auth.userBearerFamily !== 'uts' &&
-      (auth.credential === undefined || auth.credential === 'human_bearer') &&
-      !auth.user.is_bot &&
-      auth.botId === undefined &&
-      auth.cloudAgentAuthority === undefined &&
-      !auth.internalApiUse;
-    if (isLegacyHumanBearer) {
+    if (isLegacyHumanBearerForSso(auth, { browserSso: access.browserSso })) {
       let policy: Awaited<ReturnType<typeof resolveCachedOrganizationSsoPolicy>>;
       try {
         policy = await resolveCachedOrganizationSsoPolicy(trustedOrganizationId.toLowerCase());

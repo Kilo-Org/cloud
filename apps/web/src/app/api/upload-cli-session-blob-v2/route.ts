@@ -3,7 +3,10 @@ import { NextResponse } from 'next/server';
 import * as z from 'zod';
 import { getUserFromAuth } from '@kilocode/web-shared/lib/user/server';
 import { KILO_API_UTS_SCOPES } from '@kilocode/web-shared/lib/user/kilo-api-bearer';
-import { personalUtsBearerSsoContext } from '@kilocode/web-shared/lib/organizations/organization-sso-policy';
+import {
+  isLegacyHumanBearerForSso,
+  personalUtsBearerSsoContext,
+} from '@kilocode/web-shared/lib/organizations/organization-sso-policy';
 import { db } from '@kilocode/web-shared/lib/drizzle';
 import { activeOrganizationAccessSql } from '@kilocode/worker-utils/organization-membership';
 import { eq, and, isNull } from 'drizzle-orm';
@@ -40,17 +43,6 @@ type AuthenticatedRequest = Extract<
   { authFailedResponse: null }
 >;
 
-function isNonInteractiveCredential(authenticated: AuthenticatedRequest): boolean {
-  return (
-    authenticated.user.is_bot ||
-    authenticated.botId !== undefined ||
-    authenticated.cloudAgentAuthority !== undefined ||
-    authenticated.internalApiUse === true ||
-    authenticated.credential === 'delegated_workload' ||
-    authenticated.credential === 'service_assertion'
-  );
-}
-
 function organizationUploadAccessContext(
   authenticated: AuthenticatedRequest,
   request: NextRequest
@@ -61,14 +53,10 @@ function organizationUploadAccessContext(
       method: request.method,
     })
   );
-  if (
-    context.userBearerFamily === 'uts' ||
-    context.browserSso !== undefined ||
-    isNonInteractiveCredential(authenticated)
-  ) {
-    return context;
+  if (isLegacyHumanBearerForSso(authenticated, { browserSso: context.browserSso })) {
+    return { ...context, browserSso: {} };
   }
-  return { ...context, browserSso: {} };
+  return context;
 }
 
 export async function POST(request: NextRequest) {

@@ -10,7 +10,7 @@
 import { FlashList } from '@shopify/flash-list';
 import { useQueryClient } from '@tanstack/react-query';
 import { type Href, useRouter } from 'expo-router';
-import { type ReactNode, useMemo } from 'react';
+import { type ReactNode, useEffect, useMemo } from 'react';
 import { useTranslation } from 'react-i18next';
 import { Pressable, View, type ViewStyle } from 'react-native';
 import Animated from 'react-native-reanimated';
@@ -199,11 +199,21 @@ export function TriggersListScreen({ organizationId }: TriggersListScreenProps) 
   // Read the paging flags before the render branches narrow `list` by status:
   // a next-page failure still leaves cached pages on screen, so the footer and
   // the end-of-list guard need the flag rather than the narrowed literal.
-  const { hasNextPage, isFetchingNextPage, isFetchNextPageError } = list;
+  const { hasNextPage, isFetchingNextPage, isFetchNextPageError, fetchNextPage } = list;
   const { setActive } = useTriggerMutations(null, organizationId);
   const pages = list.data?.pages;
   const triggers = useMemo(() => triggerListRows(pages, hasNextPage), [hasNextPage, pages]);
   const capped = isTriggerListRetentionLimited(pages);
+  // Filtering out legacy targets happens after pagination, so a page can hold
+  // no visible row while older triggers still exist. Keep pulling until a row
+  // appears or the next-page fetch fails; the footer owns that loading and its
+  // retry, and the empty state waits for the true end of the list.
+  const fillingFilteredPages = triggers.length === 0 && hasNextPage && !isFetchNextPageError;
+  useEffect(() => {
+    if (fillingFilteredPages && !isFetchingNextPage) {
+      void fetchNextPage();
+    }
+  }, [fetchNextPage, fillingFilteredPages, isFetchingNextPage]);
   const pendingTriggerId = setActive.isPending ? setActive.variables.triggerId : undefined;
   // FlashList re-renders rows only when `data` or `extraData` changes; the
   // switch busy state and row grouping depend on values outside the row item.
@@ -212,13 +222,13 @@ export function TriggersListScreen({ organizationId }: TriggersListScreenProps) 
     [pendingTriggerId, triggers.length]
   );
   const listFooter =
-    isFetchNextPageError || isFetchingNextPage || capped ? (
+    isFetchNextPageError || isFetchingNextPage || fillingFilteredPages || capped ? (
       <TriggersListFooter
-        fetchingNextPage={isFetchingNextPage}
+        fetchingNextPage={isFetchingNextPage || fillingFilteredPages}
         nextPageFailed={isFetchNextPageError}
         capped={capped}
         onRetry={() => {
-          void list.fetchNextPage();
+          void fetchNextPage();
         }}
       />
     ) : null;
@@ -243,7 +253,8 @@ export function TriggersListScreen({ organizationId }: TriggersListScreenProps) 
   // failure keeps cached rows on screen and offers its Retry in the footer, and
   // a failed background refresh over cached rows keeps them visible too.
   const firstPageFailure = list.isError && list.data === undefined;
-  const isEmpty = !list.isPending && !firstPageFailure && triggers.length === 0;
+  const isEmpty =
+    !list.isPending && !firstPageFailure && triggers.length === 0 && !hasNextPage && !capped;
   // An empty or failed list is the whole surface. While the list is empty the
   // header's "+" is the one create control and the intro would repeat the
   // state's own description, so both the intro and the inline button wait for
@@ -334,7 +345,7 @@ export function TriggersListScreen({ organizationId }: TriggersListScreenProps) 
             )}
             onEndReached={() => {
               if (hasNextPage && !isFetchingNextPage && !isFetchNextPageError) {
-                void list.fetchNextPage();
+                void fetchNextPage();
               }
             }}
             onEndReachedThreshold={0.5}

@@ -50,6 +50,7 @@ export function TriggerChatTargetFields({
   const [chatFieldResetKey, setChatFieldResetKey] = useState(0);
   const { markTouched, shownProblem } = useTouchedProblems(problems);
   const chatTargets = useTriggerChatTargets(organizationId, mode === 'create');
+  const chatIdProblem = triggerProblemText(shownProblem('chatId'));
   const selectedChat = chatTargets.chats.find(chat => chat.id === draft.cloudAgentSessionId);
   const selectedChatLabel =
     [selectedChat?.title?.trim(), selectedChat?.workspaceName].find(Boolean) ??
@@ -94,7 +95,11 @@ export function TriggerChatTargetFields({
         onChangeText={cloudAgentSessionId => {
           onDraftChange({ ...draft, cloudAgentSessionId });
         }}
-        error={triggerProblemText(shownProblem('chatId'))}
+        error={
+          chatIdProblem === undefined
+            ? undefined
+            : isolateInlineLtrRuns(chatIdProblem, ['workspace_'])
+        }
         onBlur={() => {
           markTouched('chatId');
         }}

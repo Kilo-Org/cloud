@@ -24,6 +24,7 @@ import {
   type CloudTriggerChatTarget,
   type CloudTriggerDetail,
   createTriggerDraft,
+  defaultPrompt,
   hasTriggerDraftProblems,
   type TriggerDraft,
   triggerDraftFromDetail,
@@ -56,29 +57,31 @@ const FIXTURE_MODELS = [
   { id: 'anthropic/claude-sonnet-4', name: 'Claude Sonnet 4', context_length: 200_000 },
 ];
 
-const EDIT_DETAIL: CloudTriggerDetail = {
-  triggerId: 'nightly-deps',
-  namespace: 'user/user-1',
-  userId: 'user-1',
-  orgId: null,
-  createdAt: '2026-01-01T00:00:00.000Z',
-  isActive: true,
-  targetType: 'cloud_agent_chat',
-  cloudAgentSessionId: FIXTURE_CHAT_ID,
-  githubRepo: null,
-  mode: 'code',
-  model: 'anthropic/claude-sonnet-4',
-  variant: null,
-  promptTemplate: 'Describe this webhook request payload:\n\n{{body}}',
-  bodySchema: { type: 'object' },
-  webhookAuthConfigured: true,
-  webhookAuthHeader: 'x-webhook-secret',
-  activationMode: 'webhook',
-  inboundUrl: 'https://Inbound.example/nightly-deps',
-  canEdit: true,
-  canEditReason: null,
-  canRun: true,
-};
+function createEditDetail(): CloudTriggerDetail {
+  return {
+    triggerId: 'nightly-deps',
+    namespace: 'user/user-1',
+    userId: 'user-1',
+    orgId: null,
+    createdAt: '2026-01-01T00:00:00.000Z',
+    isActive: true,
+    targetType: 'cloud_agent_chat',
+    cloudAgentSessionId: FIXTURE_CHAT_ID,
+    githubRepo: null,
+    mode: 'code',
+    model: 'anthropic/claude-sonnet-4',
+    variant: null,
+    promptTemplate: defaultPrompt('webhook'),
+    bodySchema: { type: 'object' },
+    webhookAuthConfigured: true,
+    webhookAuthHeader: 'x-webhook-secret',
+    activationMode: 'webhook',
+    inboundUrl: 'https://Inbound.example/nightly-deps',
+    canEdit: true,
+    canEditReason: null,
+    canRun: true,
+  };
+}
 
 function isFixtureState(value: string | undefined): value is FixtureState {
   return value !== undefined && FIXTURE_STATES.some(state => state === value);
@@ -112,7 +115,7 @@ function TriggerTargetScreen({ state }: Readonly<{ state: Exclude<FixtureState, 
   const { t } = useTranslation();
   const [createDraft, setCreateDraft] = useState<TriggerDraft>(createFixtureDraft);
   const [editDraft, setEditDraft] = useState<TriggerDraft>(() =>
-    triggerDraftFromDetail(EDIT_DETAIL)
+    triggerDraftFromDetail(createEditDetail())
   );
   const isCreate = state === 'create';
   const draft = isCreate ? createDraft : editDraft;

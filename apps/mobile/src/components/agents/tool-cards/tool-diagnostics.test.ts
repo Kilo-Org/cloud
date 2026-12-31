@@ -303,8 +303,8 @@ describe('ToolDiagnostics', () => {
 
     const lines = findDiagnosticLines(root);
     expect(lines.map(line => textContent(line))).toEqual([
-      'Error [2:3] \u2068first\u2069',
-      'Error \u2068second\u2069',
+      'Error \u2066[2:3]\u2069 \u2066first\u2069',
+      'Error \u2066second\u2069',
     ]);
     const labels = findAll(
       root,
@@ -318,7 +318,7 @@ describe('ToolDiagnostics', () => {
       el =>
         el.type === 'Text' && (el.props as { className?: string }).className === 'font-mono text-xs'
     );
-    expect(ranges.map(range => textContent(range))).toEqual([' [2:3]']);
+    expect(ranges.map(range => textContent(range))).toEqual([' \u2066[2:3]\u2069']);
     const messages = findAll(
       root,
       el =>
@@ -327,8 +327,8 @@ describe('ToolDiagnostics', () => {
           'text-xs font-medium text-muted-foreground'
     );
     expect(messages.map(message => textContent(message))).toEqual([
-      '\u2068first\u2069',
-      '\u2068second\u2069',
+      '\u2066first\u2069',
+      '\u2066second\u2069',
     ]);
     expect(
       ranges.every(

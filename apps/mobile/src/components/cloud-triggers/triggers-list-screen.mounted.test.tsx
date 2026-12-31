@@ -611,6 +611,45 @@ describe('TriggersListScreen loading and bounded paging', () => {
     ).toHaveLength(1);
   });
 
+  it('keeps fetching past a filtered page with no visible rows instead of showing the empty state', async () => {
+    listState.pages = [[]];
+    listState.hasNextPage = true;
+
+    const root = await mount();
+
+    await waitFor(() => listState.fetchNextPage.mock.calls.length === 1);
+    expect(root.findAll(node => Object.is(node.type, 'EmptyState'))).toHaveLength(0);
+    const list = root.findAll(node => Object.is(node.type, 'FlashList'))[0];
+    expect(list).toBeDefined();
+    if (!list) {
+      throw new Error('missing FlashList');
+    }
+    expect(list.props.ListFooterComponent).not.toBeNull();
+  });
+
+  it('offers a retry instead of the empty state when an empty filtered page fails to load', async () => {
+    listState.pages = [[]];
+    listState.hasNextPage = true;
+    listState.isFetchNextPageError = true;
+
+    const root = await mount();
+
+    expect(root.findAll(node => Object.is(node.type, 'EmptyState'))).toHaveLength(0);
+    const list = root.findAll(node => Object.is(node.type, 'FlashList'))[0];
+    expect(list).toBeDefined();
+    if (!list) {
+      throw new Error('missing FlashList');
+    }
+    const retry = list.findAll(
+      node =>
+        Object.is(node.type, 'Button') &&
+        node.findAll(
+          child => Object.is(child.type, TEXT) && child.props.children === 'Retry loading more'
+        ).length > 0
+    );
+    expect(retry).toHaveLength(1);
+  });
+
   it('keeps the final lookahead row and shows the cap notice at the retention bound', async () => {
     const page = Array.from({ length: 26 }, (_, index) => ({
       ...rows[0],

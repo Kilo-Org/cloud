@@ -75,6 +75,8 @@ export function TriggerFormBehaviour({
   const secretHelpKey = secretHelpKeyFor({ authConfigured, runAsCreator: draft.runAsCreator });
   const runAsCreatorProblem = triggerProblemText(problems.runAsCreator);
   const authProblem = triggerProblemText(problems.auth);
+  const showsRunAsCreator =
+    mode === 'create' && organizationId !== undefined && (!isScheduled || isExistingChat);
   return (
     <View className="gap-4">
       <FormField
@@ -224,27 +226,25 @@ export function TriggerFormBehaviour({
             }}
           />
         )}
-        {mode === 'create' && organizationId !== undefined && (!isScheduled || isExistingChat) && (
-          <>
-            <TriggerSwitchRow
-              title={t('cloudAgent.triggers.runAsCreator')}
-              description={t(
-                isExistingChat
-                  ? 'cloudAgent.triggers.runAsCreatorExistingChatDescription'
-                  : 'cloudAgent.triggers.runAsCreatorDescription'
-              )}
-              value={draft.runAsCreator}
-              disabled={isExistingChat}
-              onValueChange={runAsCreator => {
-                onDraftChange(withRunAsCreator(draft, runAsCreator));
-              }}
-            />
-            {runAsCreatorProblem === undefined ? null : (
-              <AccessibleStatus message={runAsCreatorProblem} className="text-sm" />
+        {showsRunAsCreator && (
+          <TriggerSwitchRow
+            title={t('cloudAgent.triggers.runAsCreator')}
+            description={t(
+              isExistingChat
+                ? 'cloudAgent.triggers.runAsCreatorExistingChatDescription'
+                : 'cloudAgent.triggers.runAsCreatorDescription'
             )}
-          </>
+            value={draft.runAsCreator}
+            disabled={isExistingChat}
+            onValueChange={runAsCreator => {
+              onDraftChange(withRunAsCreator(draft, runAsCreator));
+            }}
+          />
         )}
       </RowGroup>
+      {showsRunAsCreator && runAsCreatorProblem !== undefined ? (
+        <AccessibleStatus message={runAsCreatorProblem} className="text-sm" />
+      ) : null}
     </View>
   );
 }

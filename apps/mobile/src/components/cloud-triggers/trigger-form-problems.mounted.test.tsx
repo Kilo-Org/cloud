@@ -192,6 +192,41 @@ describe('trigger secret helper copy', () => {
   });
 });
 
+describe('trigger form run-as-creator problem placement', () => {
+  it('renders the problem outside the grouped switch card', async () => {
+    const view = await renderWithProviders(
+      createElement(TriggerFormBehaviour, {
+        mode: 'create',
+        organizationId: '00000000-0000-4000-8000-000000000003',
+        draft: createTriggerDraft('UTC'),
+        problems: { runAsCreator: 'runAsCreatorRequired' },
+        authConfigured: false,
+        secretResetKey: 0,
+        onDraftChange: noop,
+      })
+    );
+    const root = view.renderer.root;
+    try {
+      const message = triggerProblemMessage('runAsCreatorRequired');
+      const statuses = root.findAll(
+        node => Object.is(node.type, 'Text') && node.props.children === message
+      );
+      expect(statuses).toHaveLength(1);
+      const [status] = statuses;
+      if (!status) {
+        throw new Error('missing run-as-creator problem');
+      }
+      for (let ancestor = status.parent; ancestor != null; ancestor = ancestor.parent) {
+        expect(String(ancestor.props.className ?? '')).not.toContain('bg-secondary');
+      }
+    } finally {
+      act(() => {
+        view.renderer.unmount();
+      });
+    }
+  });
+});
+
 describe('trigger form legacy built-in agent modes', () => {
   it.each([
     ['build', 'code'],

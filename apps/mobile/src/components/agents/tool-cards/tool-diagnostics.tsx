@@ -4,7 +4,7 @@ import { View } from 'react-native';
 
 import { i18n } from '@/i18n';
 import { Text } from '@/components/ui/text';
-import { isolateBidiText } from '@/lib/bidi';
+import { isolateLtrBidiText } from '@/lib/bidi';
 import { LTR_TEXT_DIRECTION } from '@/lib/rtl-text';
 
 import { truncateText } from '../tool-card-utils';
@@ -148,6 +148,10 @@ export function readToolPartDiagnostics(part: ToolPart): ToolDiagnostic[] {
   return readToolDiagnostics(metadata?.diagnostics, filePath);
 }
 
+function diagnosticRangeLabel(range: NonNullable<ToolDiagnostic['range']>): string {
+  return `[${range.start.line + 1}:${range.start.character + 1}]`;
+}
+
 /**
  * Compact list of severity-1 file diagnostics for the Edit and Write detail
  * sheets. Renders nothing when the part carries no valid diagnostics.
@@ -160,9 +164,7 @@ export function ToolDiagnostics({ part }: Readonly<{ part: ToolPart }>) {
 
   const diagnosticLines = diagnostics
     .map(diagnostic => {
-      const range = diagnostic.range
-        ? ` [${diagnostic.range.start.line + 1}:${diagnostic.range.start.character + 1}]`
-        : '';
+      const range = diagnostic.range ? ` ${diagnosticRangeLabel(diagnostic.range)}` : '';
       return `${i18n.t('agentChat.partDetail.diagnosticError')}${range} ${diagnostic.message}`;
     })
     .join('\n');
@@ -177,11 +179,11 @@ export function ToolDiagnostics({ part }: Readonly<{ part: ToolPart }>) {
           </Text>
           {diagnostic.range ? (
             <Text className="font-mono text-xs" style={LTR_TEXT_DIRECTION}>
-              {` [${diagnostic.range.start.line + 1}:${diagnostic.range.start.character + 1}]`}
+              {` ${isolateLtrBidiText(diagnosticRangeLabel(diagnostic.range))}`}
             </Text>
           ) : null}{' '}
           <Text className="text-xs font-medium text-muted-foreground">
-            {isolateBidiText(diagnostic.message)}
+            {isolateLtrBidiText(diagnostic.message)}
           </Text>
         </Text>
       ))}

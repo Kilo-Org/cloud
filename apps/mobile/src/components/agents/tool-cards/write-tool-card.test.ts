@@ -426,8 +426,8 @@ describe('WriteToolCardBody — file diagnostics', () => {
 
     const lines = findDiagnosticLines(root);
     expect(lines.map(line => textContent(line))).toEqual([
-      'Error [2:3] \u2068first error\u2069',
-      'Error \u2068second error\u2069',
+      'Error \u2066[2:3]\u2069 \u2066first error\u2069',
+      'Error \u2066second error\u2069',
     ]);
   });
 
@@ -451,7 +451,7 @@ describe('WriteToolCardBody — file diagnostics', () => {
 
     const lines = findDiagnosticLines(root);
     expect(lines).toHaveLength(3);
-    expect(textContent(lines[0])).toBe(`Error \u2068${'x'.repeat(400)}…\u2069`);
+    expect(textContent(lines[0])).toBe(`Error \u2066${'x'.repeat(400)}…\u2069`);
     expect(lines.map(line => textContent(line)).join(' ')).not.toContain('fourth');
   });
 

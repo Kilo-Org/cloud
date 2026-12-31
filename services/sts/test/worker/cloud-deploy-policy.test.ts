@@ -1032,9 +1032,9 @@ describe('Bouncer deployment policy', () => {
     expect(policyIndex.get('development', PLAN)).toBeNull();
     expect(bundleFolder(policy).path).toBe('/ci/ci-deploy-bouncer-plan');
     expect(policy.secrets).toEqual(['BOUNCER_DEPLOY_AXIOM_QUERY_TOKEN']);
-    expect(policyFileProblems({ ...policy, localOnlySecrets: policy.secrets }).join('\n')).toContain(
-      'read-only Bouncer plan'
-    );
+    expect(
+      policyFileProblems({ ...policy, localOnlySecrets: policy.secrets }).join('\n')
+    ).toContain('read-only Bouncer plan');
     expect(policy.scopes).toEqual([]);
     expect(policy.dynamic).toHaveLength(1);
     expect(grant.permissionSet).toBe('bouncer-deploy-plan');

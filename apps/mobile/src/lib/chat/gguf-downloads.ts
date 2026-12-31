@@ -183,7 +183,7 @@ export function ggufDownloads({
       return;
     }
     // Only a whole file is worth reading, so a retried transfer still reads as a download.
-    download.phase = 'verifying';
+    download.state = 'verifying';
     publish();
     await verify(download, download.done + size);
   };
@@ -211,17 +211,17 @@ export function ggufDownloads({
     // download was already meant to end. A cancel leaves no row behind, and a
     // low-space stop is the download's failure.
     const ended = !outcome.ok || outcome.value === null;
-    if (ended && download.stop === 'cancel') {
+    if (ended && download.state === 'cancelling') {
       discard(download);
       publish();
       return;
     }
-    if (ended && download.stop === 'space') {
+    if (ended && download.state === 'low-space') {
       fail(download, 'space');
       return;
     }
     if (!outcome.ok) {
-      if (download.resuming && !download.restarted) {
+      if (download.state === 'resuming' && !download.restarted) {
         restart(download);
       } else {
         fail(download, 'network');
@@ -331,12 +331,13 @@ export function ggufDownloads({
     },
     cancel: (fileId: string) => {
       const download = active;
-      if (download?.fileId !== fileId || download.phase === 'verifying') {
+      if (download?.fileId !== fileId || download.state === 'verifying') {
         return;
       }
-      download.stop = 'cancel';
+      const paused = download.state === 'paused';
+      download.state = 'cancelling';
       download.task.cancel();
-      if (download.phase === 'paused') {
+      if (paused) {
         // A paused task has no pending promise left to reject.
         discard(download);
         publish();

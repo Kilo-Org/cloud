@@ -23,6 +23,15 @@ export type GgufTransfer = {
   readonly sha256: string | undefined;
 };
 
+export type GgufDownloadState =
+  | 'downloading'
+  | 'pausing'
+  | 'paused'
+  | 'resuming'
+  | 'cancelling'
+  | 'low-space'
+  | 'verifying';
+
 /** The download in progress, as the store drives it. */
 export type GgufActiveDownload = {
   readonly fileId: string;
@@ -33,16 +42,10 @@ export type GgufActiveDownload = {
   /** Bytes of the transfers already finished. */
   done: number;
   task: GgufDownloadTask;
-  phase: GgufDownload['phase'];
   /** Progress of the transfer in progress. */
   written: number;
   total: number;
-  /** Why the store itself ended the task, as opposed to a network failure. */
-  stop: 'cancel' | 'space' | undefined;
-  /** Set while a paused download resumes; a refused resume starts once more from zero. */
-  resuming: boolean;
-  /** Set between a pause request and the task reporting itself paused. */
-  pausing: boolean;
+  state: GgufDownloadState;
   restarted: boolean;
   /** How many times the transfer in progress has been started from zero. */
   attempts: number;
@@ -59,12 +62,9 @@ export function activeDownload(input: {
     ...input,
     step: 0,
     done: 0,
-    phase: 'downloading',
+    state: 'downloading',
     written: 0,
     total: input.transfers[0]?.expected ?? 0,
-    stop: undefined,
-    resuming: false,
-    pausing: false,
     restarted: false,
     attempts: 1,
   };
@@ -265,30 +265,17 @@ export function expectedBytes(transfers: readonly GgufTransfer[]): number | unde
   return sum;
 }
 
-/** A transfer a pause can still act on: running, and not already stopping. */
-function pausable(download: GgufActiveDownload): boolean {
-  return download.phase === 'downloading' && download.stop === undefined && !download.pausing;
-}
-
-/** A transfer a resume can act on: paused, and not stopping. */
-function resumable(download: GgufActiveDownload): boolean {
-  return download.phase === 'paused' && download.stop === undefined;
-}
-
-/**
- * Asks the task to pause once. A task that refuses the call — it is already
- * stopping — leaves the request cleared, so the next press tries again instead
- * of the controls staying dead. True when the download's state changed.
- */
+/** Asks the task to pause once; a refused call restores the state so the next press retries. */
 export function requestPause(download: GgufActiveDownload): boolean {
-  if (!pausable(download)) {
+  if (download.state !== 'downloading' && download.state !== 'resuming') {
     return false;
   }
-  download.pausing = true;
+  const previous = download.state;
+  download.state = 'pausing';
   try {
     download.task.pause();
   } catch {
-    download.pausing = false;
+    download.state = previous;
   }
   return true;
 }
@@ -301,8 +288,7 @@ export function transferStart(download: GgufActiveDownload): GgufTransfer {
   const transfer = currentTransfer(download);
   download.written = 0;
   download.total = transfer.expected ?? 0;
-  download.resuming = false;
-  download.pausing = false;
+  download.state = 'downloading';
   return transfer;
 }
 
@@ -326,18 +312,24 @@ export function openTransfer(
 
 /** Moves a paused download back to downloading. False when it cannot resume. */
 export function requestResume(download: GgufActiveDownload): boolean {
-  if (!resumable(download)) {
+  if (download.state !== 'paused') {
     return false;
   }
-  download.phase = 'downloading';
-  download.resuming = true;
+  download.state = 'resuming';
   return true;
 }
 
 /** The task answered its pause: the download is paused and no request is in flight. */
 export function markPaused(download: GgufActiveDownload): void {
-  download.phase = 'paused';
-  download.pausing = false;
+  download.state = 'paused';
+}
+
+function phaseOf(state: GgufDownloadState): GgufDownload['phase'] {
+  return state === 'paused' || state === 'verifying' ? state : 'downloading';
+}
+
+function hasPendingStop(state: GgufDownloadState): boolean {
+  return state === 'pausing' || state === 'cancelling' || state === 'low-space';
 }
 
 /** One bar for the whole model: the finished transfers, the current one, and those to come. */
@@ -348,9 +340,9 @@ export function downloadProgress(download: GgufActiveDownload): GgufDownload {
   return {
     fileId: download.fileId,
     name: download.name,
-    phase: download.phase,
-    // A pause or a cancel the task has not answered yet: the buttons that ask for it are spent.
-    pending: download.pausing || download.stop !== undefined,
+    phase: phaseOf(download.state),
+    // A pause or a stop the task has not answered yet: the buttons that ask for it are spent.
+    pending: hasPendingStop(download.state),
     written: download.done + download.written,
     total: download.total > 0 ? download.done + download.total + later : 0,
     // `again()` counts the attempt before it starts the transfer from zero, and

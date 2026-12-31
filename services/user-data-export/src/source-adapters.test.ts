@@ -289,6 +289,7 @@ describe('warehouse scoping guard', () => {
     'userAuthProviderUserQuery',
     'orbCustomerUserQuery',
     'impactAdvocateParticipantUserQuery',
+    'impactAdvocateRewardRedemptionUserQuery',
     'userFeedbackUserQuery',
     'appReportedMessageUserQuery',
     'contributorChampionContributorUserQuery',
@@ -523,6 +524,7 @@ describe('warehouse availability probe', () => {
       'platform_integrations',
       'microdollar_usage_journal',
       'impact_advocate_participants',
+      'impact_advocate_reward_redemptions',
       'orb_customer',
       'int_microdollar_usage_enriched',
       'audiences',
@@ -603,6 +605,7 @@ describe('source adapters', () => {
       'platform_integrations',
       'microdollar_usage_journal',
       'impact_advocate_participants',
+      'impact_advocate_reward_redemptions',
       'orb_customer',
       'int_microdollar_usage_enriched',
       'audiences',
@@ -2568,6 +2571,112 @@ describe('source adapters', () => {
     await expect(
       requireAdapter(adapters, 'impact_advocate_participants').readPage?.(ORG_READ_PAGE_INPUT)
     ).rejects.toThrow('no organization scope');
+  });
+
+  const IMPACT_ADVOCATE_REWARD_REDEMPTION_ROW = {
+    id: 'redemption-canary-1',
+    reward_id: 'reward-canary-1',
+    state: 'retrying',
+    impact_reward_id: 'impact-reward-canary-1',
+    request_payload: {
+      lookup: { accountId: 'owner-user', userId: 'canary-beneficiary@example.test' },
+    },
+    lookup_response_payload: { status: 'found', email: 'canary-beneficiary@example.test' },
+    redeem_response_payload: { status: 'redeemed' },
+    response_status_code: 503,
+    dedupe_key: 'canary-dedupe-key',
+    attempt_count: 2,
+    next_retry_at: '2026-03-05T09:15:00.000Z',
+    redeemed_at: null,
+    created_at: '2026-03-04T09:15:00.000Z',
+    updated_at: '2026-03-04T09:20:00.000Z',
+  };
+
+  it('emits every declared reward redemption field keyed by the redemption id', async () => {
+    const { adapters } = harness([IMPACT_ADVOCATE_REWARD_REDEMPTION_ROW]);
+
+    const page = await requireAdapter(adapters, 'impact_advocate_reward_redemptions').readPage?.({
+      ...READ_PAGE_INPUT,
+      limit: 1,
+    });
+
+    expect(page?.records).toEqual([
+      {
+        source: 'impact_advocate_reward_redemptions',
+        id: 'redemption-canary-1',
+        field: 'reward_id',
+        value: 'reward-canary-1',
+      },
+      {
+        source: 'impact_advocate_reward_redemptions',
+        id: 'redemption-canary-1',
+        field: 'state',
+        value: 'retrying',
+      },
+      {
+        source: 'impact_advocate_reward_redemptions',
+        id: 'redemption-canary-1',
+        field: 'impact_reward_id',
+        value: 'impact-reward-canary-1',
+      },
+      {
+        source: 'impact_advocate_reward_redemptions',
+        id: 'redemption-canary-1',
+        field: 'request_payload',
+        value: JSON.stringify({
+          lookup: { accountId: 'owner-user', userId: 'canary-beneficiary@example.test' },
+        }),
+      },
+      {
+        source: 'impact_advocate_reward_redemptions',
+        id: 'redemption-canary-1',
+        field: 'lookup_response_payload',
+        value: JSON.stringify({ status: 'found', email: 'canary-beneficiary@example.test' }),
+      },
+      {
+        source: 'impact_advocate_reward_redemptions',
+        id: 'redemption-canary-1',
+        field: 'redeem_response_payload',
+        value: JSON.stringify({ status: 'redeemed' }),
+      },
+      {
+        source: 'impact_advocate_reward_redemptions',
+        id: 'redemption-canary-1',
+        field: 'response_status_code',
+        value: '503',
+      },
+    ]);
+    expect(page?.nextCursor).toEqual({ key: ['redemption-canary-1'] });
+  });
+
+  it('scopes the reward redemption read to the user and pages by id', async () => {
+    const { adapters, warehouseCalls } = harness([IMPACT_ADVOCATE_REWARD_REDEMPTION_ROW]);
+
+    await requireAdapter(adapters, 'impact_advocate_reward_redemptions').readPage?.({
+      ...READ_PAGE_INPUT,
+      cursor: { key: ['redemption-canary-0'] },
+    });
+
+    expect(warehouseCalls[0].text).toContain('WHERE kilo_user_id = $1');
+    expect(warehouseCalls[0].text).toContain('AND ($2::text IS NULL OR id > $2::text)');
+    expect(warehouseCalls[0].text).not.toContain('organization_id');
+    expect(warehouseCalls[0].values).toEqual(['owner-user', 'redemption-canary-0', 100]);
+  });
+
+  it('refuses an organization read of reward redemption data rather than returning nothing', async () => {
+    const { adapters } = harness([IMPACT_ADVOCATE_REWARD_REDEMPTION_ROW]);
+
+    await expect(
+      requireAdapter(adapters, 'impact_advocate_reward_redemptions').readPage?.(ORG_READ_PAGE_INPUT)
+    ).rejects.toThrow('no organization scope');
+  });
+
+  it('registers reward redemptions as user-only with no organization query', () => {
+    expect(USER_ONLY_SOURCES.has('impact_advocate_reward_redemptions')).toBe(true);
+    const orgTables = Object.values(sourceQueryDefinitions)
+      .filter(definition => definition.scope === 'organization_id = $1')
+      .map(definition => definition.table);
+    expect(orgTables).not.toContain('impact_advocate_reward_redemptions');
   });
 
   const ORB_ROW = {

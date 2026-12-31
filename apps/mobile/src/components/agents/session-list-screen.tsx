@@ -46,6 +46,8 @@ import { holdSessionListTouch } from '@/lib/session-list-touch-gate';
 import { useEffectiveTabBarHeight } from '@/lib/tab-bar-clearance';
 import { type ActiveSession, useLiveAgentSessions } from '@/lib/hooks/use-agent-sessions';
 import { useSessionMutations } from '@/lib/hooks/use-session-mutations';
+import { EMPTY_STATE_SECONDARY_ACTION_GAP_CLASS } from '@/lib/layout';
+import { cn } from '@/lib/utils';
 
 import {
   useFocusEffect,
@@ -357,7 +359,12 @@ export function AgentSessionListScreen({ tabHeader }: Readonly<AgentSessionListS
     hasActiveFilters: filtersNarrow,
   });
   const noMatchActions = (
-    <View className="flex-row flex-wrap items-center justify-center gap-2">
+    <View
+      className={cn(
+        'flex-row flex-wrap items-center justify-center',
+        EMPTY_STATE_SECONDARY_ACTION_GAP_CLASS
+      )}
+    >
       {isSearching ? (
         <StateAction
           label={t('common.clearSearch')}

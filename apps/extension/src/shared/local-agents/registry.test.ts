@@ -1,5 +1,6 @@
 /* eslint-disable max-lines, vitest/max-expects -- one registry record serves connections, Disconnect refusals and stopped handles, and each case reads its own storage */
 import { describe, expect, it, vi } from 'vitest';
+import { z } from 'zod';
 import { ENDED_SESSION_LIMIT, createBrowserTabGroupController } from '../browser-tab-groups';
 import { LOCAL_AGENT_ERROR_CODES } from './jsonrpc';
 import {
@@ -81,6 +82,29 @@ const countRegistryStorage = (storage: LocalAgentStorageArea) => {
 };
 
 const countRegistryReads = (storage: LocalAgentStorageArea) => countRegistryStorage(storage);
+
+const atOrThrow = <Value>(values: readonly Value[], index: number): Value => {
+  const value = values.at(index);
+
+  if (value === undefined) {
+    throw new Error(`Missing value at index ${index}`);
+  }
+
+  return value;
+};
+
+const failControllerWrites = (storage: LocalAgentStorageArea): (() => void) => {
+  const setItem = storage.setItem.bind(storage);
+
+  storage.setItem = (key, value) =>
+    key === LOCAL_AGENT_CONTROLLERS_STORAGE_KEY
+      ? Promise.reject(new Error('controller write failed'))
+      : setItem(key, value);
+
+  return () => {
+    storage.setItem = setItem;
+  };
+};
 
 const SESSION = { cliVersion: '1', cwd: '/tmp', sessionId: 's', title: 't' };
 
@@ -1319,7 +1343,7 @@ describe('canonical tab-group session storage', () => {
     ]);
     expect(tabGroupReads).toBe(0);
 
-    const registry = createRegistry(storage).registry;
+    const { registry } = createRegistry(storage);
     const persistence = createRegistryTabGroupPersistence(registry);
     await expect(persistence.read()).resolves.toStrictEqual([
       {
@@ -1405,13 +1429,15 @@ describe('canonical tab-group session storage', () => {
     await persistence.write(entries);
     await registry.removeController(CONTROLLER_ID);
 
-    const stored = storage.items.get(LOCAL_AGENT_TAB_GROUPS_STORAGE_KEY) as Record<string, unknown>;
-    expect(stored[handles[0] ?? '']).toBeUndefined();
-    expect(stored[handles.at(-1) ?? '']).toBeDefined();
+    const stored = z
+      .record(z.string(), z.unknown())
+      .parse(storage.items.get(LOCAL_AGENT_TAB_GROUPS_STORAGE_KEY));
+    expect(stored[atOrThrow(handles, 0)]).toBeUndefined();
+    expect(stored[atOrThrow(handles, -1)]).toBeDefined();
     expect(Object.keys(stored)).toHaveLength(ENDED_SESSION_LIMIT);
 
     await registry.registerController({ controllerId: CONTROLLER_ID, transport: 'native' });
-    const adopted = handles.at(-1) ?? '';
+    const adopted = atOrThrow(handles, -1);
     let controllerWrites = 0;
     let tabGroupWrites = 0;
     const baseStorage = { ...storage };
@@ -1426,6 +1452,129 @@ describe('canonical tab-group session storage', () => {
     expect(controllerWrites).toBe(1);
     expect(tabGroupWrites).toBe(1);
     expect(storage.items.get(LOCAL_AGENT_TAB_GROUPS_STORAGE_KEY)).not.toHaveProperty(adopted);
+  });
+
+  it('rolls back pruned tab membership when the controller write fails', async () => {
+    const { registry, storage } = createRegistry();
+    const persistence = createRegistryTabGroupPersistence(registry);
+
+    await registry.registerController({ controllerId: CONTROLLER_ID, transport: 'native' });
+    const opened = await registry.openSession(CONTROLLER_ID, SESSION);
+    await persistence.write([
+      {
+        ended: false,
+        groupId: 7,
+        sessionHandle: opened.sessionHandle,
+        tabs: [1, 2],
+        title: SESSION.title,
+      },
+    ]);
+    const restoreWrites = failControllerWrites(storage);
+
+    await expect(
+      registry.closeSession(CONTROLLER_ID, opened.sessionHandle, { discard: true })
+    ).rejects.toThrow('controller write failed');
+    expect(storage.items.get(LOCAL_AGENT_TAB_GROUPS_STORAGE_KEY)).toStrictEqual({
+      [opened.sessionHandle]: { groupId: 7, tabs: [1, 2] },
+    });
+
+    restoreWrites();
+    await expect(persistence.read()).resolves.toStrictEqual([
+      {
+        ended: false,
+        groupId: 7,
+        sessionHandle: opened.sessionHandle,
+        tabs: [1, 2],
+        title: SESSION.title,
+      },
+    ]);
+  });
+
+  it('treats a malformed tab-group record as unreadable instead of empty membership', async () => {
+    const storage = createMemoryStorage();
+    const handle = crypto.randomUUID();
+    await createRegistry(storage).registry.registerController({
+      controllerId: CONTROLLER_ID,
+      transport: 'native',
+    });
+    storage.items.set(LOCAL_AGENT_CONTROLLERS_STORAGE_KEY, {
+      controllers: [
+        {
+          connectedAt: 1000,
+          controllerId: CONTROLLER_ID,
+          sessions: [
+            {
+              cliVersion: '1',
+              cwd: '/tmp',
+              openedAt: 1000,
+              sessionHandle: handle,
+              sessionId: 's',
+              title: SESSION.title,
+            },
+          ],
+          transport: 'native',
+        },
+      ],
+      endedSessions: [],
+      revoked: [],
+      stopped: [],
+    });
+    storage.items.set(LOCAL_AGENT_TAB_GROUPS_STORAGE_KEY, {
+      [handle]: { groupId: 4, tabs: [3] },
+      invalid: { groupId: 'not-a-number' },
+    });
+    const persistence = createRegistryTabGroupPersistence(createRegistry(storage).registry);
+
+    await expect(persistence.read()).resolves.toBeUndefined();
+  });
+
+  it('strips legacy inline membership when a tab-group-only write updates the record', async () => {
+    const storage = createMemoryStorage();
+    const handle = crypto.randomUUID();
+    storage.items.set(LOCAL_AGENT_CONTROLLERS_STORAGE_KEY, {
+      controllers: [
+        {
+          connectedAt: 1000,
+          controllerId: CONTROLLER_ID,
+          sessions: [
+            {
+              cliVersion: '1',
+              cwd: '/tmp',
+              groupId: 7,
+              openedAt: 1000,
+              sessionHandle: handle,
+              sessionId: 's',
+              tabs: [1, 2],
+              title: SESSION.title,
+            },
+          ],
+          transport: 'native',
+        },
+      ],
+      endedSessions: [],
+      revoked: [],
+      stopped: [],
+    });
+    const persistence = createRegistryTabGroupPersistence(createRegistry(storage).registry);
+
+    await persistence.write([
+      {
+        ended: false,
+        groupId: 9,
+        sessionHandle: handle,
+        tabs: [4],
+        title: SESSION.title,
+      },
+    ]);
+
+    const stored = localAgentControllersSchema.parse(
+      storage.items.get(LOCAL_AGENT_CONTROLLERS_STORAGE_KEY)
+    );
+    expect(stored.controllers[0]?.sessions[0]).not.toHaveProperty('groupId');
+    expect(stored.controllers[0]?.sessions[0]).not.toHaveProperty('tabs');
+    expect(storage.items.get(LOCAL_AGENT_TAB_GROUPS_STORAGE_KEY)).toStrictEqual({
+      [handle]: { groupId: 9, tabs: [4] },
+    });
   });
 
   it('keeps legacy controller payloads without tab-group fields valid', () => {

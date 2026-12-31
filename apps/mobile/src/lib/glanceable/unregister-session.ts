@@ -145,7 +145,7 @@ export function unionTokens(records: readonly Set<string>[]): string[] {
 
 /** The server's per-request limits for the batched lookup and versioned delete. */
 export const LOOKUP_TOKENS_PER_REQUEST = 100;
-export const REGISTRATIONS_PER_REQUEST = 200;
+const REGISTRATIONS_PER_REQUEST = 200;
 
 export function chunk<T>(items: readonly T[], size: number): T[][] {
   const chunks: T[][] = [];
@@ -202,9 +202,9 @@ function registrationsByToken(
   return rowsByToken;
 }
 
-export type RegistrationDeleteTarget = { id: string; updatedAt: string };
+type RegistrationDeleteTarget = { id: string; updatedAt: string };
 
-export type DeleteActivityRegistrationChunksOptions<
+type DeleteActivityRegistrationChunksOptions<
   T extends RegistrationDeleteTarget = RegistrationDeleteTarget,
 > = {
   beforeChunk?: () => boolean;

@@ -375,6 +375,18 @@ describe('cleanup', () => {
     ).toBe('confirmed');
   });
 
+  it('fails fast on an unknown organization selection phase', () => {
+    expect(() =>
+      planOrgFenceAction({
+        organizationId: 'kept-org',
+        orgs: [{ organizationId: 'kept-org' }],
+        isLoading: false,
+        isError: false,
+        selectionStatus: 'future-phase' as never,
+      })
+    ).toThrow('unhandled organization selection phase');
+  });
+
   it('keeps the original deadline through repeated org list failures', () => {
     vi.useFakeTimers();
     expect(

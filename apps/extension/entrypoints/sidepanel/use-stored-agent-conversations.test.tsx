@@ -728,6 +728,619 @@ describe('useStoredAgentConversations persistence', () => {
     });
   });
 
+  it('hydrates multiple opened conversations in one batched read and publication', async () => {
+    storedValues.set(conversationKey, {
+      activeConversationId: 'a',
+      conversations: [
+        { id: 'a', title: 'A', updatedAt: '2026-06-30T00:00:00.000Z' },
+        {
+          displayTitle: 'B prompt',
+          hasUserMessage: true,
+          id: 'b',
+          title: 'B',
+          updatedAt: '2026-06-29T00:00:00.000Z',
+        },
+        {
+          displayTitle: 'C prompt',
+          hasUserMessage: true,
+          id: 'c',
+          title: 'C',
+          updatedAt: '2026-06-28T00:00:00.000Z',
+        },
+        {
+          displayTitle: 'D prompt',
+          hasUserMessage: true,
+          id: 'd',
+          title: 'D',
+          updatedAt: '2026-06-27T00:00:00.000Z',
+        },
+      ],
+      openConversationIds: ['a'],
+      version: 2,
+    });
+    storedValues.set(itemKey('a'), {
+      events: [{ id: 'a-1', role: 'user', text: 'first', type: 'message' }],
+    });
+    storedValues.set(itemKey('b'), {
+      events: [{ id: 'b-1', role: 'user', text: 'B prompt', type: 'message' }],
+    });
+    storedValues.set(itemKey('c'), {
+      events: [{ id: 'c-1', role: 'user', text: 'C prompt', type: 'message' }],
+    });
+    storedValues.set(itemKey('d'), {
+      events: [{ id: 'd-1', role: 'user', text: 'D prompt', type: 'message' }],
+    });
+
+    renderHook();
+    await waitForInitialSync();
+    const publications: StoredAgentConversationStore[] = [];
+    observeHook = state => {
+      publications.push(state[0]);
+    };
+    const hydrationRead = Promise.withResolvers<readonly StoredItem[]>();
+    const readKeys: (readonly string[])[] = [];
+    mockGetItems.mockImplementation(keys => {
+      readKeys.push(keys);
+      return hydrationRead.promise;
+    });
+    mockGetItems.mockClear();
+    try {
+      await act(async () => {
+        hook![1](current =>
+          openStoredConversation({
+            conversationId: 'd',
+            isActiveConversationEmpty: false,
+            store: openStoredConversation({
+              conversationId: 'c',
+              isActiveConversationEmpty: false,
+              store: openStoredConversation({
+                conversationId: 'b',
+                isActiveConversationEmpty: false,
+                store: current,
+              }),
+            }),
+          })
+        );
+      });
+      await waitFor(() => {
+        expect(mockGetItems).toHaveBeenCalledTimes(1);
+      });
+      expect(mockGetItems).toHaveBeenCalledWith([itemKey('b'), itemKey('c'), itemKey('d')]);
+
+      await act(async () => {
+        hook![1](current =>
+          updateStoredConversationEvents(current, 'b', events => [
+            ...events,
+            { id: 'b-2', role: 'assistant', text: 'concurrent reply', type: 'message' },
+          ])
+        );
+        hook![1](current => deleteStoredConversation(current, 'c'));
+      });
+      publications.length = 0;
+      await act(async () => {
+        hydrationRead.resolve(
+          readKeys[0]?.map(key => ({ key, value: storedValues.get(key) ?? null })) ?? []
+        );
+        await Promise.resolve();
+      });
+      await waitFor(() => {
+        expect(hook?.[0].conversations.find(conversation => conversation.id === 'd')).toMatchObject(
+          {
+            events: [{ id: 'd-1', role: 'user', text: 'D prompt', type: 'message' }],
+            eventsLoaded: true,
+          }
+        );
+      });
+      expect({
+        bConversation: hook?.[0].conversations.find(conversation => conversation.id === 'b'),
+        cPresent: hook?.[0].conversations.some(conversation => conversation.id === 'c'),
+        dConversation: hook?.[0].conversations.find(conversation => conversation.id === 'd'),
+        publications: publications.length,
+        readCalls: mockGetItems.mock.calls,
+      }).toMatchObject({
+        bConversation: {
+          events: [
+            { id: 'b-1', role: 'user', text: 'B prompt', type: 'message' },
+            { id: 'b-2', role: 'assistant', text: 'concurrent reply', type: 'message' },
+          ],
+          eventsLoaded: true,
+        },
+        cPresent: false,
+        dConversation: {
+          events: [{ id: 'd-1', role: 'user', text: 'D prompt', type: 'message' }],
+          eventsLoaded: true,
+        },
+        publications: 1,
+        readCalls: [[[itemKey('b'), itemKey('c'), itemKey('d')]]],
+      });
+    } finally {
+      observeHook = undefined;
+    }
+  });
+
+  it('hydrates valid and malformed conversations together in one update', async () => {
+    const brokenItem = { events: 'not-an-array' };
+    storedValues.set(conversationKey, {
+      activeConversationId: 'a',
+      conversations: [
+        { id: 'a', title: 'A', updatedAt: '2026-06-30T00:00:00.000Z' },
+        {
+          displayTitle: 'B prompt',
+          hasUserMessage: true,
+          id: 'b',
+          title: 'B',
+          updatedAt: '2026-06-29T00:00:00.000Z',
+        },
+        {
+          displayTitle: 'Broken prompt',
+          hasUserMessage: true,
+          id: 'c',
+          title: 'C',
+          updatedAt: '2026-06-28T00:00:00.000Z',
+        },
+      ],
+      openConversationIds: ['a'],
+      version: 2,
+    });
+    storedValues.set(itemKey('a'), {
+      events: [{ id: 'a-1', role: 'user', text: 'first', type: 'message' }],
+    });
+    storedValues.set(itemKey('b'), {
+      events: [{ id: 'b-1', role: 'user', text: 'B prompt', type: 'message' }],
+    });
+    storedValues.set(itemKey('c'), brokenItem);
+
+    renderHook();
+    await waitForInitialSync();
+    clearWrites();
+    const publications: StoredAgentConversationStore[] = [];
+    observeHook = state => {
+      publications.push(state[0]);
+    };
+    const hydrationRead = Promise.withResolvers<readonly StoredItem[]>();
+    const readKeys: (readonly string[])[] = [];
+    mockGetItems.mockImplementation(keys => {
+      readKeys.push(keys);
+      return hydrationRead.promise;
+    });
+    mockGetItems.mockClear();
+    try {
+      await act(async () => {
+        hook![1](current =>
+          openStoredConversation({
+            conversationId: 'c',
+            isActiveConversationEmpty: false,
+            store: openStoredConversation({
+              conversationId: 'b',
+              isActiveConversationEmpty: false,
+              store: current,
+            }),
+          })
+        );
+      });
+      await waitFor(() => {
+        expect(mockGetItems).toHaveBeenCalledTimes(1);
+      });
+      publications.length = 0;
+      await act(async () => {
+        hydrationRead.resolve(
+          readKeys[0]?.map(key => ({ key, value: storedValues.get(key) ?? null })) ?? []
+        );
+        await Promise.resolve();
+      });
+      await waitFor(() => {
+        expect(hook?.[0].reservedConversationIds).toContain('c');
+      });
+      await waitFor(() => {
+        const storedIndex = storedConversationIndexSchema.parse(storedValues.get(conversationKey));
+        expect(
+          storedIndex.conversations.find(conversation => conversation.id === 'c')
+        ).toMatchObject({ skipped: true });
+      });
+      await new Promise(resolve => {
+        setTimeout(resolve, 0);
+      });
+      const bConversation = hook?.[0].conversations.find(conversation => conversation.id === 'b');
+      expect({
+        bConversation: {
+          events: bConversation?.events,
+          eventsLoaded: bConversation?.eventsLoaded,
+        },
+        cPresent: hook?.[0].conversations.some(conversation => conversation.id === 'c'),
+        publications: publications.length,
+        readCalls: mockGetItems.mock.calls,
+        removedKeys: removedKeys(),
+        storedBrokenItem: storedValues.get(itemKey('c')),
+      }).toStrictEqual({
+        bConversation: {
+          events: [{ id: 'b-1', role: 'user', text: 'B prompt', type: 'message' }],
+          eventsLoaded: true,
+        },
+        cPresent: false,
+        publications: 1,
+        readCalls: [[[itemKey('b'), itemKey('c')]]],
+        removedKeys: [],
+        storedBrokenItem: brokenItem,
+      });
+    } finally {
+      observeHook = undefined;
+    }
+  });
+
+  it('discards a stale batched hydration read across hide/show and retries it once', async () => {
+    storedValues.set(conversationKey, {
+      activeConversationId: 'a',
+      conversations: [
+        { id: 'a', title: 'A', updatedAt: '2026-06-30T00:00:00.000Z' },
+        {
+          displayTitle: 'B prompt',
+          hasUserMessage: true,
+          id: 'b',
+          title: 'B',
+          updatedAt: '2026-06-29T00:00:00.000Z',
+        },
+        {
+          displayTitle: 'C prompt',
+          hasUserMessage: true,
+          id: 'c',
+          title: 'C',
+          updatedAt: '2026-06-28T00:00:00.000Z',
+        },
+      ],
+      openConversationIds: ['a'],
+      version: 2,
+    });
+    storedValues.set(itemKey('a'), {
+      events: [{ id: 'a-1', role: 'user', text: 'first', type: 'message' }],
+    });
+    storedValues.set(itemKey('b'), {
+      events: [{ id: 'b-1', role: 'user', text: 'B prompt', type: 'message' }],
+    });
+    storedValues.set(itemKey('c'), {
+      events: [{ id: 'c-1', role: 'user', text: 'C prompt', type: 'message' }],
+    });
+    const client = new QueryClient({
+      defaultOptions: { queries: { gcTime: 0, retry: false } },
+    });
+    const tree = (enabled: boolean) => (
+      <QueryClientProvider client={client}>
+        <Harness enabled={enabled} />
+      </QueryClientProvider>
+    );
+
+    const view = render(tree(true));
+    await waitForInitialSync();
+    const pendingReads = [
+      Promise.withResolvers<readonly StoredItem[]>(),
+      Promise.withResolvers<readonly StoredItem[]>(),
+    ];
+    const readKeys: (readonly string[])[] = [];
+    mockGetItems.mockImplementation(keys => {
+      readKeys.push(keys);
+      const pendingRead = pendingReads[readKeys.length - 1];
+      return pendingRead === undefined
+        ? Promise.resolve(keys.map(key => ({ key, value: storedValues.get(key) ?? null })))
+        : pendingRead.promise;
+    });
+    mockGetItems.mockClear();
+    const closedConversation = (id: string) =>
+      hook?.[0].conversations.find(conversation => conversation.id === id);
+
+    await act(async () => {
+      hook![1](current =>
+        openStoredConversation({
+          conversationId: 'c',
+          isActiveConversationEmpty: false,
+          store: openStoredConversation({
+            conversationId: 'b',
+            isActiveConversationEmpty: false,
+            store: current,
+          }),
+        })
+      );
+    });
+    await waitFor(() => {
+      expect(readKeys).toStrictEqual([[itemKey('b'), itemKey('c')]]);
+    });
+
+    view.rerender(tree(false));
+    view.rerender(tree(true));
+    await act(async () => {
+      pendingReads[0]?.resolve(
+        (readKeys[0] ?? []).map(key => ({ key, value: storedValues.get(key) ?? null }))
+      );
+      await Promise.resolve();
+      await Promise.resolve();
+    });
+    await waitFor(() => {
+      expect(readKeys).toHaveLength(2);
+    });
+    expect({
+      bLoaded: closedConversation('b')?.eventsLoaded,
+      cLoaded: closedConversation('c')?.eventsLoaded,
+      secondRead: readKeys[1],
+    }).toStrictEqual({
+      bLoaded: false,
+      cLoaded: false,
+      secondRead: [itemKey('b'), itemKey('c')],
+    });
+
+    await act(async () => {
+      pendingReads[1]?.resolve(
+        (readKeys[1] ?? []).map(key => ({ key, value: storedValues.get(key) ?? null }))
+      );
+      await Promise.resolve();
+    });
+    await waitFor(() => {
+      expect({
+        bLoaded: closedConversation('b')?.eventsLoaded,
+        cLoaded: closedConversation('c')?.eventsLoaded,
+      }).toStrictEqual({ bLoaded: true, cLoaded: true });
+    });
+    expect(readKeys).toStrictEqual([
+      [itemKey('b'), itemKey('c')],
+      [itemKey('b'), itemKey('c')],
+    ]);
+    view.unmount();
+  });
+
+  it('isolates failed retries after a rejected batch hydration read', async () => {
+    storedValues.set(conversationKey, {
+      activeConversationId: 'a',
+      conversations: [
+        { id: 'a', title: 'A', updatedAt: '2026-06-30T00:00:00.000Z' },
+        {
+          displayTitle: 'B prompt',
+          hasUserMessage: true,
+          id: 'b',
+          title: 'B',
+          updatedAt: '2026-06-29T00:00:00.000Z',
+        },
+        {
+          displayTitle: 'C prompt',
+          hasUserMessage: true,
+          id: 'c',
+          title: 'C',
+          updatedAt: '2026-06-28T00:00:00.000Z',
+        },
+      ],
+      openConversationIds: ['a'],
+      version: 2,
+    });
+    storedValues.set(itemKey('a'), {
+      events: [{ id: 'a-1', role: 'user', text: 'first', type: 'message' }],
+    });
+    storedValues.set(itemKey('b'), {
+      events: [{ id: 'b-1', role: 'user', text: 'B prompt', type: 'message' }],
+    });
+    storedValues.set(itemKey('c'), {
+      events: [{ id: 'c-1', role: 'user', text: 'C prompt', type: 'message' }],
+    });
+
+    renderHook();
+    await waitForInitialSync();
+    const keyB = itemKey('b');
+    const keyC = itemKey('c');
+    let failB = true;
+    mockGetItems.mockImplementation(async keys => {
+      if (keys.includes(keyB) && keys.includes(keyC)) {
+        throw new Error('batch read failure');
+      }
+      if (keys.includes(keyB) && failB) {
+        throw new Error('b read failure');
+      }
+      return keys.map(key => ({ key, value: storedValues.get(key) ?? null }));
+    });
+    mockGetItems.mockClear();
+
+    const conversationById = (id: string) =>
+      hook?.[0].conversations.find(conversation => conversation.id === id);
+    vi.useFakeTimers({ toFake: ['clearTimeout', 'setTimeout'] });
+    try {
+      await act(async () => {
+        hook![1](current =>
+          openStoredConversation({
+            conversationId: 'c',
+            isActiveConversationEmpty: false,
+            store: openStoredConversation({
+              conversationId: 'b',
+              isActiveConversationEmpty: false,
+              store: current,
+            }),
+          })
+        );
+        await Promise.resolve();
+        await Promise.resolve();
+        await Promise.resolve();
+        await Promise.resolve();
+        await Promise.resolve();
+        await vi.advanceTimersByTimeAsync(0);
+      });
+      await act(async () => {
+        await Promise.resolve();
+        await Promise.resolve();
+        await Promise.resolve();
+      });
+      expect(mockGetItems.mock.calls).toStrictEqual([[[keyB, keyC]]]);
+      expect({
+        bLoaded: conversationById('b')?.eventsLoaded,
+        cLoaded: conversationById('c')?.eventsLoaded,
+      }).toStrictEqual({ bLoaded: false, cLoaded: false });
+
+      await act(async () => {
+        await vi.advanceTimersByTimeAsync(50);
+        await Promise.resolve();
+        await Promise.resolve();
+        await Promise.resolve();
+        await Promise.resolve();
+        await Promise.resolve();
+      });
+      await act(async () => {
+        await Promise.resolve();
+        await Promise.resolve();
+        await Promise.resolve();
+      });
+      const retryReads = mockGetItems.mock.calls.slice(1).map(([keys]) => keys);
+      expect({
+        bLoaded: conversationById('b')?.eventsLoaded,
+        cEvents: conversationById('c')?.events,
+        cLoaded: conversationById('c')?.eventsLoaded,
+        retryReads: retryReads
+          .map(keys => keys?.join(','))
+          .toSorted((left, right) => (left ?? '').localeCompare(right ?? '')),
+      }).toStrictEqual({
+        bLoaded: false,
+        cEvents: [{ id: 'c-1', role: 'user', text: 'C prompt', type: 'message' }],
+        cLoaded: true,
+        retryReads: [keyB, keyC].toSorted((left, right) => left.localeCompare(right)),
+      });
+
+      failB = false;
+      await act(async () => {
+        await vi.advanceTimersByTimeAsync(100);
+        await Promise.resolve();
+        await Promise.resolve();
+        await Promise.resolve();
+        await Promise.resolve();
+        await Promise.resolve();
+      });
+      await act(async () => {
+        await Promise.resolve();
+        await Promise.resolve();
+        await Promise.resolve();
+      });
+      expect({
+        bEvents: conversationById('b')?.events,
+        bLoaded: conversationById('b')?.eventsLoaded,
+        lastReadKeys: mockGetItems.mock.calls.at(-1)?.[0],
+      }).toStrictEqual({
+        bEvents: [{ id: 'b-1', role: 'user', text: 'B prompt', type: 'message' }],
+        bLoaded: true,
+        lastReadKeys: [keyB],
+      });
+    } finally {
+      vi.useRealTimers();
+    }
+  });
+
+  it('lets successful single-key fallback reads progress past a rejected key', async () => {
+    storedValues.set(conversationKey, {
+      activeConversationId: 'a',
+      conversations: [
+        { id: 'a', title: 'A', updatedAt: '2026-06-30T00:00:00.000Z' },
+        {
+          displayTitle: 'B prompt',
+          hasUserMessage: true,
+          id: 'b',
+          title: 'B',
+          updatedAt: '2026-06-29T00:00:00.000Z',
+        },
+        {
+          displayTitle: 'C prompt',
+          hasUserMessage: true,
+          id: 'c',
+          title: 'C',
+          updatedAt: '2026-06-28T00:00:00.000Z',
+        },
+      ],
+      openConversationIds: ['a'],
+      version: 2,
+    });
+    storedValues.set(itemKey('a'), {
+      events: [{ id: 'a-1', role: 'user', text: 'first', type: 'message' }],
+    });
+    storedValues.set(itemKey('b'), {
+      events: [{ id: 'b-1', role: 'user', text: 'B prompt', type: 'message' }],
+    });
+    storedValues.set(itemKey('c'), {
+      events: [{ id: 'c-1', role: 'user', text: 'C prompt', type: 'message' }],
+    });
+
+    renderHook();
+    await waitForInitialSync();
+    const keyB = itemKey('b');
+    const keyC = itemKey('c');
+    let failB = true;
+    mockGetItem.mockImplementation(async key => {
+      if (key === keyB && failB) {
+        failB = false;
+        throw new Error('single-key read failure');
+      }
+      return storedValues.get(key) ?? null;
+    });
+    mockGetItem.mockClear();
+    mockGetItems.mockClear();
+    const storageWithOptionalBatch = storageMocks as {
+      getItems?: typeof storageMocks.getItems;
+    };
+    const originalGetItems = storageMocks.getItems;
+
+    const conversationById = (id: string) =>
+      hook?.[0].conversations.find(conversation => conversation.id === id);
+    vi.useFakeTimers({ toFake: ['clearTimeout', 'setTimeout'] });
+    delete storageWithOptionalBatch.getItems;
+    try {
+      await act(async () => {
+        hook![1](current =>
+          openStoredConversation({
+            conversationId: 'c',
+            isActiveConversationEmpty: false,
+            store: openStoredConversation({
+              conversationId: 'b',
+              isActiveConversationEmpty: false,
+              store: current,
+            }),
+          })
+        );
+        await Promise.resolve();
+        await Promise.resolve();
+        await Promise.resolve();
+        await Promise.resolve();
+        await Promise.resolve();
+        await vi.advanceTimersByTimeAsync(0);
+      });
+      await act(async () => {
+        await Promise.resolve();
+        await Promise.resolve();
+        await Promise.resolve();
+      });
+      expect(mockGetItems).not.toHaveBeenCalled();
+      const readKeys = mockGetItem.mock.calls.map(([key]) => key);
+      expect(readKeys.toSorted((left, right) => left.localeCompare(right))).toStrictEqual(
+        [keyB, keyC].toSorted((left, right) => left.localeCompare(right))
+      );
+      expect({
+        bLoaded: conversationById('b')?.eventsLoaded,
+        cLoaded: conversationById('c')?.eventsLoaded,
+      }).toStrictEqual({ bLoaded: false, cLoaded: true });
+
+      await act(async () => {
+        await vi.advanceTimersByTimeAsync(50);
+        await Promise.resolve();
+        await Promise.resolve();
+        await Promise.resolve();
+        await Promise.resolve();
+        await Promise.resolve();
+      });
+      await act(async () => {
+        await Promise.resolve();
+        await Promise.resolve();
+        await Promise.resolve();
+      });
+      expect({
+        bEvents: conversationById('b')?.events,
+        bLoaded: conversationById('b')?.eventsLoaded,
+      }).toStrictEqual({
+        bEvents: [{ id: 'b-1', role: 'user', text: 'B prompt', type: 'message' }],
+        bLoaded: true,
+      });
+      expect(mockGetItems).not.toHaveBeenCalled();
+    } finally {
+      storageWithOptionalBatch.getItems = originalGetItems;
+      vi.useRealTimers();
+    }
+  });
+
   it('keeps events appended while a closed conversation hydrates', async () => {
     let resolveHydrationRead: (() => void) | undefined;
     const hydrationRead = new Promise<void>(resolve => {

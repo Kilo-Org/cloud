@@ -22,6 +22,19 @@ type ChatComposerControlInput = {
   voiceInputActive: boolean;
 };
 
+type ChatComposerToolbarLockInput = {
+  disabled: boolean;
+  sendDisabled?: boolean;
+  isSending: boolean;
+};
+
+type ChatComposerToolbarLock = {
+  /** Latches the toolbar's mode/model controls while send, stream, or disabled. */
+  toolbarDisabled: boolean;
+  /** Mirrors `useVoiceInput`'s `disabled` — toolbar-disabled is the gate. */
+  voiceDisabled: boolean;
+};
+
 type ChatComposerControlState = {
   /** Backend accepts an empty prompt when at least one attachment is sendable. */
   canSend: boolean;
@@ -58,6 +71,13 @@ type ChatComposerControlState = {
  * the paperclip the same way, and for the same reason keeps the input editable:
  * a non-editable input loses the keyboard mid-send.
  */
+export function resolveChatComposerToolbarLock(
+  input: ChatComposerToolbarLockInput
+): ChatComposerToolbarLock {
+  const toolbarDisabled = input.disabled || (input.sendDisabled ?? false) || input.isSending;
+  return { toolbarDisabled, voiceDisabled: toolbarDisabled };
+}
+
 export function resolveChatComposerControlState(
   input: ChatComposerControlInput
 ): ChatComposerControlState {
@@ -87,8 +107,11 @@ export function resolveChatComposerControlState(
   // pills would be inert), even though focus or a typed draft would otherwise
   // reveal it.
   const sendGated = disabled || sendDisabled;
-  const toolbarDisabled = sendGated || isSending;
-  const voiceDisabled = toolbarDisabled;
+  const { toolbarDisabled, voiceDisabled } = resolveChatComposerToolbarLock({
+    disabled,
+    sendDisabled,
+    isSending,
+  });
   const paperclipDisabled =
     toolbarDisabled || voiceInputActive || attachmentsCount >= attachmentMax;
   // Voice activity no longer makes the input read-only: dictation inserts at

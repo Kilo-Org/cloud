@@ -1,6 +1,9 @@
 import { describe, expect, it } from 'vitest';
 
-import { resolveChatComposerControlState } from './chat-composer-input-state';
+import {
+  resolveChatComposerControlState,
+  resolveChatComposerToolbarLock,
+} from './chat-composer-input-state';
 
 // Every test starts from a writable idle composer and overrides only the field
 // under test, so each case names the inputs that matter to its assertion.
@@ -229,5 +232,26 @@ describe('resolveChatComposerControlState', () => {
     const state = resolveChatComposerControlState(baseInput);
 
     expect(state.voiceDisabled).toBe(false);
+  });
+
+  it('derives toolbar and voice locks from the shared gate for every input combination', () => {
+    for (const disabled of [false, true]) {
+      for (const sendDisabled of [undefined, false, true]) {
+        for (const isSending of [false, true]) {
+          const lock = resolveChatComposerToolbarLock({ disabled, sendDisabled, isSending });
+          const state = resolveChatComposerControlState({
+            ...baseInput,
+            disabled,
+            sendDisabled,
+            isSending,
+          });
+
+          expect(lock.toolbarDisabled).toBe(disabled || (sendDisabled ?? false) || isSending);
+          expect(lock.voiceDisabled).toBe(lock.toolbarDisabled);
+          expect(state.toolbarDisabled).toBe(lock.toolbarDisabled);
+          expect(state.voiceDisabled).toBe(lock.voiceDisabled);
+        }
+      }
+    }
   });
 });

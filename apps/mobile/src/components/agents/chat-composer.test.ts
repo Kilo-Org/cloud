@@ -11,6 +11,7 @@ import { CLOUD_AGENT_PROMPT_MAX_LENGTH } from '@kilocode/cloud-agent-sdk/limits'
 import { type SlashCommandInfo } from '@kilocode/cloud-agent-sdk';
 import type * as ReactI18next from 'react-i18next';
 import type * as ScreenInsets from '@/lib/screen-insets';
+import type * as ChatComposerInputState from '@/components/agents/chat-composer-input-state';
 import '@/i18n';
 import { type ChatComposer } from './chat-composer';
 
@@ -304,11 +305,13 @@ vi.mock('@/components/agents/use-text-height', () => ({
   }),
 }));
 
-vi.mock('@/components/agents/chat-composer-input-state', () => ({
-  // The real gate (hasText → canSend) is covered by chat-composer-input-state
-  // tests; this suite isolates the restore → send path. `canSend` follows the
-  // live draft (textRef, the first useRef slot) so an empty draft stays
-  // non-sendable now that handleSend no longer guards on `!trimmed`.
+vi.mock('@/components/agents/chat-composer-input-state', async importOriginal => ({
+  // The real toolbar/voice lock stays intact so the composer's pre-voice-hook
+  // gate matches the state projection; this suite isolates the restore → send
+  // path. `canSend` follows the live draft (textRef, the first useRef slot) so
+  // an empty draft stays non-sendable now that handleSend no longer guards on
+  // `!trimmed`.
+  ...(await importOriginal<typeof ChatComposerInputState>()),
   resolveChatComposerControlState: () => {
     const draft = (refSlots.slots[0]?.current as string | undefined) ?? '';
     return {

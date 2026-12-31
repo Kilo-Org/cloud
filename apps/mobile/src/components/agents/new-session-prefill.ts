@@ -153,7 +153,7 @@ export function buildContinueHref(input: {
   forkSourceIsCloudAgent?: boolean;
   prefill: NewSessionPrefillParams;
 }): string {
-  let href = getNewAgentSessionPath(input.organizationId ?? null);
+  let href: string = getNewAgentSessionPath(input.organizationId ?? null);
   href = appendNewSessionPrefill(href, input.prefill);
 
   const entries: [string, string][] = [];

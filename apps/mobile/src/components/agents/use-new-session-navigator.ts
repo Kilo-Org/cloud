@@ -52,7 +52,7 @@ export function useNewSessionNavigator() {
 
   const openNewSession = useCallback(
     (organizationId: string | null) => {
-      openNewSessionHref(getNewAgentSessionPath(organizationId) as Href);
+      openNewSessionHref(getNewAgentSessionPath(organizationId));
     },
     [openNewSessionHref]
   );

@@ -1029,6 +1029,54 @@ describe('captureBrowserAriaSnapshot', () => {
     );
   });
 
+  it('emits nth-of-type positions only for mixed-tag siblings', async () => {
+    document.body.innerHTML =
+      '<main><button aria-label="First">First</button><a href="#">Link</a><button aria-label="Second">Second</button></main>';
+    const { session } = createFakeSession({ axUnsupported: true });
+
+    const capture = await captureBrowserAriaSnapshot(session, {});
+
+    expect(capture.refs).toStrictEqual([
+      { ref: 'e1', selector: 'html > body > main > button:nth-of-type(1)' },
+      { ref: 'e2', selector: 'html > body > main > a' },
+      { ref: 'e3', selector: 'html > body > main > button:nth-of-type(2)' },
+    ]);
+  });
+
+  it('reads each sibling tagName at most a constant number of times per snapshot', async () => {
+    const siblingCount = 100;
+    const button = '<button aria-label="Go">Go</button>';
+    document.body.innerHTML = `<main>${button.repeat(siblingCount)}</main>`;
+    const main = document.querySelector('main');
+    if (main === null) {
+      throw new Error('Expected main element.');
+    }
+    let tagNameReads = 0;
+    for (const child of Array.from(main.children)) {
+      Object.defineProperty(child, 'tagName', {
+        configurable: true,
+        get: () => {
+          tagNameReads += 1;
+          return 'BUTTON';
+        },
+      });
+    }
+    const { session } = createFakeSession({ axUnsupported: true });
+
+    const capture = await captureBrowserAriaSnapshot(session, {});
+
+    expect(capture.refs).toHaveLength(siblingCount);
+    expect(capture.refs[0]).toStrictEqual({
+      ref: 'e1',
+      selector: 'html > body > main > button:nth-of-type(1)',
+    });
+    expect(capture.refs[siblingCount - 1]).toStrictEqual({
+      ref: `e${siblingCount}`,
+      selector: `html > body > main > button:nth-of-type(${siblingCount})`,
+    });
+    expect(tagNameReads).toBeLessThan(siblingCount * 5);
+  });
+
   it('returns a placeholder instead of an empty result for an empty page', async () => {
     document.body.innerHTML = '';
     const { session } = createFakeSession({ axUnsupported: true });

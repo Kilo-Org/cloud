@@ -1019,19 +1019,43 @@ export const buildDomAriaSnapshotFunction = ({
     }
     return textOf(element).slice(0, maxNameLength);
   };
+  var siblingCache = new Map();
+  var siblingInfoOf = function (parent, child) {
+    var byChild = siblingCache.get(parent);
+    if (byChild === undefined) {
+      byChild = new Map();
+      var entriesByTag = new Map();
+      var children = parent.children;
+      for (var i = 0; i < children.length; i++) {
+        var sibling = children[i];
+        var siblingTag = sibling.tagName;
+        var entry = entriesByTag.get(siblingTag);
+        if (entry === undefined) {
+          entry = { count: 0 };
+          entriesByTag.set(siblingTag, entry);
+        }
+        entry.count += 1;
+        byChild.set(sibling, {
+          tag: siblingTag.toLowerCase(),
+          position: entry.count,
+          entry: entry
+        });
+      }
+      siblingCache.set(parent, byChild);
+    }
+    return byChild.get(child);
+  };
   var selectorOf = function (element) {
     var parts = [];
     var node = element;
     while (node !== null && node.nodeType === 1) {
-      var tag = node.tagName.toLowerCase();
       var parent = node.parentElement;
       if (parent === null) {
-        parts.unshift(tag);
+        parts.unshift(node.tagName.toLowerCase());
         break;
       }
-      var siblings = Array.prototype.filter.call(parent.children, function (child) { return child.tagName === node.tagName; });
-      var position = siblings.indexOf(node) + 1;
-      parts.unshift(siblings.length > 1 ? tag + ':nth-of-type(' + position + ')' : tag);
+      var info = siblingInfoOf(parent, node);
+      parts.unshift(info.entry.count > 1 ? info.tag + ':nth-of-type(' + info.position + ')' : info.tag);
       node = parent;
     }
     return parts.join(' > ');

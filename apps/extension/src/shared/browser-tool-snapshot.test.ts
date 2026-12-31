@@ -372,7 +372,12 @@ describe('captureBrowserAriaSnapshot', () => {
   });
 
   it('skips rendering text when renderText is false while keeping lines, refs and truncation', async () => {
-    const { registerOptions, session } = createFakeSession({ axNodes: SAMPLE_TREE });
+    const tree: BrowserAriaNode[] = [
+      axNode({ childIds: ['2', '3'], nodeId: '1', role: 'generic' }),
+      axNode({ backendDOMNodeId: 12, name: 'Submit', nodeId: '2', role: 'button' }),
+      axNode({ backendDOMNodeId: 11, name: 'Welcome', nodeId: '3', role: 'heading' }),
+    ];
+    const { registeredRefs, registerOptions, session } = createFakeSession({ axNodes: tree });
     const rendered = await captureBrowserAriaSnapshot(session, { maxLines: 1 });
     const unrendered = await captureBrowserAriaSnapshot(session, {
       maxLines: 1,
@@ -381,6 +386,7 @@ describe('captureBrowserAriaSnapshot', () => {
 
     expect(rendered.text).not.toBe('');
     expect(rendered.truncated).toBe(true);
+    expect(rendered.refs).toStrictEqual([{ backendNodeId: 12, ref: 'e12' }]);
     expect(unrendered.text).toBe('');
     expect({
       lines: unrendered.lines,
@@ -392,6 +398,10 @@ describe('captureBrowserAriaSnapshot', () => {
       truncated: true,
     });
     expect(registerOptions).toHaveLength(2);
+    expect(registeredRefs).toStrictEqual([
+      [{ backendNodeId: 12, ref: 'e12' }],
+      [{ backendNodeId: 12, ref: 'e12' }],
+    ]);
   });
 
   it('resolves every box in one DOMSnapshot call with viewport-relative coordinates', async () => {

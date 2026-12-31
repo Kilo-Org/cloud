@@ -1,12 +1,6 @@
 const fs = require('fs');
 const path = require('path');
 
-const {
-  withAndroidManifest,
-  withDangerousMod,
-  withGradleProperties,
-} = require('expo/config-plugins');
-
 const BACKUP_RULES_RES = '@xml/kilo_backup_rules';
 const DATA_EXTRACTION_RULES_RES = '@xml/kilo_data_extraction_rules';
 
@@ -50,6 +44,7 @@ const OPTIONAL_FEATURES = [
  * generated Android res directory and points both manifest attributes at it.
  */
 function withAndroidManifestFix(config) {
+  const { withAndroidManifest, withGradleProperties } = require('expo/config-plugins');
   config = withAndroidResources(config);
   config = withGradleProperties(config, cfg => {
     // AppsFlyer's SDK and purchase connector share a namespace. AGP 9 enables
@@ -94,6 +89,7 @@ function withAndroidManifestFix(config) {
  * absence to prove the shrink regression cannot silently land.
  */
 function withAndroidResources(config) {
+  const { withDangerousMod } = require('expo/config-plugins');
   return withDangerousMod(config, [
     'android',
     async config => {
@@ -147,5 +143,7 @@ function writeAlertTitleLayout(resDir) {
   fs.mkdirSync(layoutDir, { recursive: true });
   fs.writeFileSync(path.join(layoutDir, 'alert_title_layout.xml'), layout);
 }
+
+withAndroidManifestFix.SHRINK_SENTINEL_NAME = SHRINK_SENTINEL_NAME;
 
 module.exports = withAndroidManifestFix;

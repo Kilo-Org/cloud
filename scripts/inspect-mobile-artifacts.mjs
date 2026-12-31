@@ -28,6 +28,7 @@ import {
   rmSync,
   statSync,
 } from 'node:fs';
+import { createRequire } from 'node:module';
 import { tmpdir } from 'node:os';
 import { basename, join } from 'node:path';
 import { pathToFileURL } from 'node:url';
@@ -40,7 +41,9 @@ const BUNDLETOOL_URL =
   'https://github.com/google/bundletool/releases/download/1.18.3/bundletool-all-1.18.3.jar';
 const BUNDLETOOL_SHA256 = 'a099cfa1543f55593bc2ed16a70a7c67fe54b1747bb7301f37fdfd6d91028e29';
 const DEBUGSYMBOLS_PREFIX = 'BUNDLE-METADATA/com.android.tools.build.debugsymbols/';
-const SHRINK_SENTINEL = 'zz_unused_shrink_sentinel';
+const require = createRequire(import.meta.url);
+const withAndroidManifestFix = require('../apps/mobile/plugins/withAndroidManifestFix.js');
+export const SHRINK_SENTINEL = withAndroidManifestFix.SHRINK_SENTINEL_NAME;
 const REQUIRED_USAGE_DESCRIPTIONS = [
   'NSMicrophoneUsageDescription',
   'NSSpeechRecognitionUsageDescription',

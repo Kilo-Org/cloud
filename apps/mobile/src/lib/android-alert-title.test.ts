@@ -8,9 +8,9 @@ import { type ExportedConfig } from 'expo/config-plugins';
 import { afterEach, beforeEach, describe, expect, it } from 'vitest';
 
 const require = createRequire(import.meta.url);
-const withAndroidManifestFix: (
-  config: ExportedConfig
-) => ExportedConfig = require('../../plugins/withAndroidManifestFix.js');
+const withAndroidManifestFix: ((config: ExportedConfig) => ExportedConfig) & {
+  SHRINK_SENTINEL_NAME: string;
+} = require('../../plugins/withAndroidManifestFix.js');
 const projectRoot = fileURLToPath(new URL('../..', import.meta.url));
 
 describe('Android native alert title', () => {
@@ -81,9 +81,9 @@ describe('Android native alert title', () => {
         readFileSync(join(projectRoot, 'plugins/backup', name), 'utf8')
       );
     }
-    expect(readFileSync(join(resDir, 'raw/zz_unused_shrink_sentinel'), 'utf8')).toBe(
-      'resource shrink sentinel'
-    );
+    expect(
+      readFileSync(join(resDir, 'raw', withAndroidManifestFix.SHRINK_SENTINEL_NAME), 'utf8')
+    ).toBe('resource shrink sentinel');
   });
 
   it('excludes the SecureStore preference file and its interrupted-write copy from all backup modes', async () => {

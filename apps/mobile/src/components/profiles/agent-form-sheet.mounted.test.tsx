@@ -403,8 +403,8 @@ describe('AgentFormSheet parity fields', () => {
     }
     const labels = () =>
       findAll(renderer.root, 'Pressable').map(node => String(node.props.accessibilityLabel));
-    expect(labels()).toContain('low thinking effort');
-    expect(labels()).not.toContain('high thinking effort');
+    expect(labels().some(label => label.startsWith('low thinking effort'))).toBe(true);
+    expect(labels().some(label => label.startsWith('high thinking effort'))).toBe(false);
 
     h.useAvailableModels.mockReturnValue({
       models: [modelOption('anthropic/claude', ['low', 'high'])],
@@ -421,6 +421,79 @@ describe('AgentFormSheet parity fields', () => {
     act(() => {
       renderer.unmount();
     });
+  });
+
+  it('clears a selected effort when a catalog refresh stops offering it', () => {
+    h.useAvailableModels.mockReturnValue({
+      models: [modelOption('anthropic/claude', ['low', 'high'])],
+    });
+    const base = agentSource();
+    function SheetHost({ agent }: Readonly<{ agent: AgentSource }>) {
+      return createElement(AgentFormSheet, {
+        agent,
+        existingSlugs: [],
+        organizationId: undefined,
+        isSaving: false,
+        onFieldEdited: () => undefined,
+        onClose: () => {
+          h.onClose();
+        },
+        onSave: payload => {
+          h.onSave(payload);
+          return Promise.resolve();
+        },
+      });
+    }
+    const mounted: { renderer?: TestRenderer.ReactTestRenderer } = {};
+    act(() => {
+      mounted.renderer = TestRenderer.create(createElement(SheetHost, { agent: base }));
+    });
+    const renderer = mounted.renderer;
+    if (!renderer) {
+      throw new Error('the sheet did not mount');
+    }
+    pressVariant(renderer.root, 'high');
+
+    h.useAvailableModels.mockReturnValue({
+      models: [modelOption('anthropic/claude', ['low'])],
+    });
+    act(() => {
+      renderer.update(
+        createElement(SheetHost, {
+          agent: { ...base, name: 'Refreshed' },
+        })
+      );
+    });
+
+    const labels = () =>
+      findAll(renderer.root, 'Pressable').map(node => String(node.props.accessibilityLabel));
+    expect(labels().some(label => label.startsWith('low thinking effort'))).toBe(true);
+    expect(labels().some(label => label.startsWith('high thinking effort'))).toBe(false);
+    pressDone(renderer.root);
+    expect(h.onSave.mock.calls[0]?.[0]).toMatchObject({
+      config: { model: 'anthropic/claude' },
+    });
+    expect(h.onSave.mock.calls[0]?.[0].config).not.toHaveProperty('variant');
+    act(() => {
+      renderer.unmount();
+    });
+  });
+
+  it('preserves a stored effort while the catalog is unavailable', async () => {
+    h.useAvailableModels.mockReturnValue({ models: [] });
+    const base = agentSource();
+    const { renderer, unmount } = await mountSheet({
+      ...base,
+      config: { ...base.config, variant: 'high' },
+    });
+
+    changeText(renderer.root, 'Agent name', 'Renamed');
+    pressDone(renderer.root);
+
+    expect(h.onSave.mock.calls[0]?.[0]).toMatchObject({
+      config: { model: 'anthropic/claude', variant: 'high' },
+    });
+    unmount();
   });
 
   it('happy: lists the model variants and saves the picked effort', async () => {
@@ -763,6 +836,67 @@ describe('AgentFormSheet draft', () => {
 
     expect(labels()).toContain('medium thinking effort');
     expect(labels()).not.toContain('low thinking effort');
+    act(() => {
+      renderer.unmount();
+    });
+  });
+
+  it('clears a stale variant when a draft rebind changes the model', () => {
+    h.useAvailableModels.mockReturnValue({
+      models: [
+        modelOption('anthropic/claude', ['low', 'high']),
+        modelOption('openai/gpt', ['medium']),
+      ],
+    });
+    const base = agentSource();
+    const withVariant: AgentSource = {
+      ...base,
+      config: { ...base.config, variant: 'high' },
+    };
+    writeFormDraft('profiles:agents:rebound', 'model', 'openai/gpt');
+    writeFormDraft('profiles:agents:rebound', 'variant', 'high');
+    function ScopedSheet({ scope }: Readonly<{ scope: string }>) {
+      return createElement(AgentFormSheet, {
+        agent: withVariant,
+        draftScope: scope,
+        existingSlugs: [],
+        organizationId: undefined,
+        isSaving: false,
+        onFieldEdited: () => undefined,
+        onClose: () => {
+          h.onClose();
+        },
+        onSave: payload => {
+          h.onSave(payload);
+          return Promise.resolve();
+        },
+      });
+    }
+    const mounted: { renderer?: TestRenderer.ReactTestRenderer } = {};
+    act(() => {
+      mounted.renderer = TestRenderer.create(
+        createElement(ScopedSheet, { scope: 'profiles:agents:current' })
+      );
+    });
+    const renderer = mounted.renderer;
+    if (!renderer) {
+      throw new Error('the sheet did not mount');
+    }
+    const labels = () =>
+      findAll(renderer.root, 'Pressable').map(node => String(node.props.accessibilityLabel));
+    expect(labels().some(label => label.startsWith('high thinking effort'))).toBe(true);
+
+    act(() => {
+      renderer.update(createElement(ScopedSheet, { scope: 'profiles:agents:rebound' }));
+    });
+
+    expect(labels().some(label => label.startsWith('medium thinking effort'))).toBe(true);
+    expect(labels().some(label => label.startsWith('high thinking effort'))).toBe(false);
+    pressDone(renderer.root);
+    expect(h.onSave.mock.calls[0]?.[0]).toMatchObject({
+      config: { model: 'openai/gpt' },
+    });
+    expect(h.onSave.mock.calls[0]?.[0].config).not.toHaveProperty('variant');
     act(() => {
       renderer.unmount();
     });

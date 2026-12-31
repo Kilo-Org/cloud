@@ -143,6 +143,7 @@ export function AgentFormSheet({
     initial.visibility
   );
   const [variant, setVariant] = useFormDraftState(scope, 'variant', initial.variant);
+  const [, setVariantRevision] = useState(0);
   const [disabledTools, setDisabledTools] = useFormDraftState<readonly string[]>(
     scope,
     'disabledTools',
@@ -169,15 +170,16 @@ export function AgentFormSheet({
   }, [models]);
   const lookupVariants = (model: string): readonly string[] =>
     variantsByModel.get(model.trim()) ?? NO_VARIANTS;
-  const [variants, setVariants] = useState<readonly string[]>(() =>
-    lookupVariants(modelRef.current)
-  );
-  // The typed model lives only in `modelRef`, so re-derive its options on render
-  // for catalogue refreshes and `draftScope` rebinding, updating state only when
-  // the resolved variant content actually changes.
-  const resolvedVariants = lookupVariants(modelRef.current);
-  if (!sameVariants(resolvedVariants, variants)) {
-    setVariants(resolvedVariants);
+  // The typed model lives only in `modelRef`, so derive its options on every
+  // render for catalogue refreshes and `draftScope` rebinding.
+  const variants = lookupVariants(modelRef.current);
+  // An unavailable catalogue cannot say whether the stored variant is stale, so
+  // keep it while the model still matches the mount snapshot.
+  const preserveStoredVariant =
+    models.length === 0 && modelRef.current.trim() === initial.model.trim();
+  const effectiveVariant = preserveStoredVariant || variants.includes(variant) ? variant : '';
+  if (effectiveVariant !== variant) {
+    setVariant(effectiveVariant);
   }
 
   const hasUnsavedEdits = () =>
@@ -190,7 +192,7 @@ export function AgentFormSheet({
     temperatureRef.current !== initial.temperature ||
     topPRef.current !== initial.topP ||
     visibility !== initial.visibility ||
-    variant !== initial.variant ||
+    effectiveVariant !== initial.variant ||
     disabledTools.length !== initial.disabledTools.length ||
     disabledTools.some(tool => !initial.disabledTools.includes(tool));
   // One save per Save press burst; see `instruction-form-sheet.tsx`. Its
@@ -223,7 +225,7 @@ export function AgentFormSheet({
       steps: stepsRef.current,
       temperature: temperatureRef.current,
       topP: topPRef.current,
-      variant,
+      variant: effectiveVariant,
       disabledTools,
     };
     const problem = validateAgentForm(state, existingSlugs);
@@ -340,10 +342,10 @@ export function AgentFormSheet({
             modelRef.current = value;
             const next = lookupVariants(value);
             if (!sameVariants(next, variants)) {
-              setVariants(next);
+              setVariantRevision(revision => revision + 1);
             }
             // Drop a stale effort value whenever the new model does not offer it.
-            if (variant !== '' && !next.includes(variant)) {
+            if (effectiveVariant !== '' && !next.includes(effectiveVariant)) {
               setVariant('');
             }
           }}
@@ -352,7 +354,7 @@ export function AgentFormSheet({
         {variants.length > 0 ? (
           <AgentVariantPicker
             variants={variants}
-            value={variant}
+            value={effectiveVariant}
             disabled={isSaving}
             onChange={setVariant}
           />

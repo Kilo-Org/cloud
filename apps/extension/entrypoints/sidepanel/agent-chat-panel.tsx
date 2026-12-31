@@ -99,7 +99,7 @@ import { ConversationList } from './conversation-list';
 import { ConversationTabs } from './conversation-tabs';
 import { MessageComposer } from './message-composer';
 import { useGatewayModels } from './use-gateway-models';
-import { loadRemoteMcpStore } from '@/src/shared/remote-mcp-storage';
+import { hydrateRemoteMcpStore } from './remote-mcp-hydration';
 import { buildRemoteMcpToolDefinitions } from '@/src/shared/remote-mcp-tools';
 import { refreshRemoteMcpServersOnMount } from './remote-mcp-client';
 import { executeRemoteMcpToolCall } from './agent-remote-mcp-tool-runtime';
@@ -755,12 +755,15 @@ export const AgentChatPanel = ({
     const abort = new AbortController();
 
     void (async (): Promise<void> => {
-      const loaded = await loadRemoteMcpStore(storage);
-      if (cancelled) {
+      const loaded = await hydrateRemoteMcpStore({
+        isCancelled: () => cancelled,
+        storageArea: storage,
+        store,
+      });
+      if (cancelled || loaded === undefined) {
         return;
       }
       // Cached connected tools stay usable while the background refresh runs.
-      store.set(remoteMcpStoreAtom, loaded);
 
       // Refresh stale enabled servers with the PLAIN global fetch (never the gateway-authed fetch — that would leak the Kilo token to a third party).
       const nextServers = await refreshRemoteMcpServersOnMount({

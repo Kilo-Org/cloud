@@ -310,6 +310,7 @@ import {
   draftAtomFamily,
   evictConversationAtoms,
   queuedMessageAtomFamily,
+  remoteMcpHydratedAtom,
   runningConversationIdsAtom,
   streamingAssistantTextAtomFamily,
   streamingMessageIdAtomFamily,
@@ -1317,6 +1318,17 @@ describe('hidden panel idle work', () => {
     } finally {
       addEventListener.mockRestore();
     }
+  });
+
+  it('marks the shared remote MCP store hydrated after loading it', async () => {
+    const store = getDefaultStore();
+    render(renderPanelWithVisibility(true));
+    await waitFor(() => {
+      expect(panelFixture.loadRemoteMcpStore).toHaveBeenCalledOnce();
+    });
+    await waitFor(() => {
+      expect(store.get(remoteMcpHydratedAtom)).toBe(true);
+    });
   });
 
   it('aborts an in-flight remote MCP refresh on hide and retries once when shown again', async () => {

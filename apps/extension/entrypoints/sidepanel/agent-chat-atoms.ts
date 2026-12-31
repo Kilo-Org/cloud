@@ -14,6 +14,14 @@ export { conversationStoreAtom };
 export const remoteMcpStoreAtom = atom<RemoteMcpStore>({ servers: [] });
 
 /*
+ * Whether remoteMcpStoreAtom has been hydrated from storage for the current
+ * account. Shared by the chat panel and settings so reopening settings reuses
+ * the already-normalized store instead of re-reading storage. Cleared on
+ * sign-out together with the store.
+ */
+export const remoteMcpHydratedAtom = atom(false);
+
+/*
  * Per-conversation draft text, mirrored to storage (`local:kiloAgentDrafts`) on every edit so a
  * panel reload keeps it. Keys for closed-but-not-deleted conversations are kept so their drafts
  * survive reopen; the stored copy is dropped when the conversation is deleted or closed empty.
@@ -112,6 +120,7 @@ export const clearPerConversationAtoms = (): void => {
   // The shared remote MCP servers carry the previous account's credentials.
   // The next account must start from an empty store and hydrate its own.
   store.set(remoteMcpStoreAtom, { servers: [] });
+  store.set(remoteMcpHydratedAtom, false);
   /*
    * Drop the active conversation store so a different account cannot read the
    * previous account's active conversation id or mode.

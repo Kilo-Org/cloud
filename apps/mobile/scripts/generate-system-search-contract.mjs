@@ -62,6 +62,98 @@ function validateString(value, label, source) {
   }
 }
 
+function escapeTypeScriptSingleQuoted(value) {
+  return value.replace(/[\\'\u0000-\u001f\u007f\u2028\u2029]/g, char => {
+    switch (char) {
+      case '\\':
+        return '\\\\';
+      case "'":
+        return "\\'";
+      case '\b':
+        return '\\b';
+      case '\f':
+        return '\\f';
+      case '\n':
+        return '\\n';
+      case '\r':
+        return '\\r';
+      case '\t':
+        return '\\t';
+      case '\v':
+        return '\\v';
+      default:
+        return `\\u${char.charCodeAt(0).toString(16).padStart(4, '0')}`;
+    }
+  });
+}
+
+function escapeDoubleQuoted(value) {
+  return value.replace(/[\\"\u0000-\u001f\u007f\u2028\u2029]/g, char => {
+    switch (char) {
+      case '\\':
+        return '\\\\';
+      case '"':
+        return '\\"';
+      case '\b':
+        return '\\b';
+      case '\f':
+        return '\\f';
+      case '\n':
+        return '\\n';
+      case '\r':
+        return '\\r';
+      case '\t':
+        return '\\t';
+      default:
+        return `\\u${char.charCodeAt(0).toString(16).padStart(4, '0')}`;
+    }
+  });
+}
+
+function escapeKotlinDoubleQuoted(value) {
+  return value.replace(/[\\"$\u0000-\u001f\u007f\u2028\u2029]/g, char => {
+    switch (char) {
+      case '\\':
+        return '\\\\';
+      case '"':
+        return '\\"';
+      case '$':
+        return '\\$';
+      case '\b':
+        return '\\b';
+      case '\n':
+        return '\\n';
+      case '\r':
+        return '\\r';
+      case '\t':
+        return '\\t';
+      default:
+        return `\\u${char.charCodeAt(0).toString(16).padStart(4, '0')}`;
+    }
+  });
+}
+
+function escapeSwiftDoubleQuoted(value) {
+  return value.replace(/[\\"\u0000-\u001f\u007f\u2028\u2029]/g, char => {
+    switch (char) {
+      case '\\':
+        return '\\\\';
+      case '"':
+        return '\\"';
+      case '\n':
+        return '\\n';
+      case '\r':
+        return '\\r';
+      case '\t':
+        return '\\t';
+      case '\0':
+        return '\\0';
+      default:
+        return `\\u{${char.charCodeAt(0).toString(16)}}`;
+    }
+  });
+}
+
 /** Rejects missing, malformed, or colliding entries before anything reads them. */
 export function validateSystemSearchContract(raw, source = displayPath(CATALOG_JSON_PATH)) {
   if (raw === null || typeof raw !== 'object' || Array.isArray(raw)) {
@@ -132,21 +224,24 @@ export function generateTypeScriptSource(contract) {
   return [
     '// generated from system-search-contract.json; do not edit by hand.',
     '',
-    `export const SYSTEM_SEARCH_APP_SCHEME_PREFIX = '${appSchemePrefix}';`,
-    `export const SYSTEM_SEARCH_APP_GROUP_PREFIX = '${appGroupPrefix}';`,
+    `export const SYSTEM_SEARCH_APP_SCHEME_PREFIX = '${escapeTypeScriptSingleQuoted(appSchemePrefix)}';`,
+    `export const SYSTEM_SEARCH_APP_GROUP_PREFIX = '${escapeTypeScriptSingleQuoted(appGroupPrefix)}';`,
     '',
     `export const SYSTEM_SEARCH_TIMEOUT_SECONDS = ${timeout.seconds};`,
-    `export const SYSTEM_SEARCH_TIMEOUT_MESSAGE = '${timeout.message}';`,
+    `export const SYSTEM_SEARCH_TIMEOUT_MESSAGE = '${escapeTypeScriptSingleQuoted(timeout.message)}';`,
     '',
-    `export const SYSTEM_SEARCH_TIMEOUT_ERROR_CODE = '${errorCodes.timeout}';`,
-    `export const SYSTEM_SEARCH_UNRESOLVED_ERROR_CODE = '${errorCodes.unresolved}';`,
+    `export const SYSTEM_SEARCH_TIMEOUT_ERROR_CODE = '${escapeTypeScriptSingleQuoted(errorCodes.timeout)}';`,
+    `export const SYSTEM_SEARCH_UNRESOLVED_ERROR_CODE = '${escapeTypeScriptSingleQuoted(errorCodes.unresolved)}';`,
     '',
-    `export const SYSTEM_SEARCH_SESSION_HREF_PREFIX = '${hrefPrefixes.session}';`,
-    `export const SYSTEM_SEARCH_PULL_REQUEST_HREF_PREFIX = '${hrefPrefixes.pullRequest}';`,
-    `export const SYSTEM_SEARCH_FINDING_HREF_PREFIX = '${hrefPrefixes.finding}';`,
+    `export const SYSTEM_SEARCH_SESSION_HREF_PREFIX = '${escapeTypeScriptSingleQuoted(hrefPrefixes.session)}';`,
+    `export const SYSTEM_SEARCH_PULL_REQUEST_HREF_PREFIX = '${escapeTypeScriptSingleQuoted(hrefPrefixes.pullRequest)}';`,
+    `export const SYSTEM_SEARCH_FINDING_HREF_PREFIX = '${escapeTypeScriptSingleQuoted(hrefPrefixes.finding)}';`,
     '',
     'export const SYSTEM_SEARCH_MOVED_HREF_PREFIXES: readonly (readonly [string, string])[] = [',
-    ...movedHrefPrefixes.map(entry => `  ['${entry.from}', '${entry.to}'],`),
+    ...movedHrefPrefixes.map(
+      entry =>
+        `  ['${escapeTypeScriptSingleQuoted(entry.from)}', '${escapeTypeScriptSingleQuoted(entry.to)}'],`
+    ),
     '];',
     '',
   ].join('\n');
@@ -161,20 +256,23 @@ export function generateKotlinSource(contract) {
     'package expo.modules.kilosystemsearch',
     '',
     'internal object SystemSearchContract {',
-    `  const val APP_SCHEME_PREFIX = "${appSchemePrefix}"`,
-    `  const val APP_GROUP_PREFIX = "${appGroupPrefix}"`,
+    `  const val APP_SCHEME_PREFIX = "${escapeKotlinDoubleQuoted(appSchemePrefix)}"`,
+    `  const val APP_GROUP_PREFIX = "${escapeKotlinDoubleQuoted(appGroupPrefix)}"`,
     '',
     `  const val TIMEOUT_SECONDS = ${timeout.seconds}L`,
-    `  const val TIMEOUT_MESSAGE = "${timeout.message}"`,
+    `  const val TIMEOUT_MESSAGE = "${escapeKotlinDoubleQuoted(timeout.message)}"`,
     '',
-    `  const val TIMEOUT_ERROR_CODE = "${errorCodes.timeout}"`,
-    `  const val UNRESOLVED_ERROR_CODE = "${errorCodes.unresolved}"`,
-    `  const val SESSION_HREF_PREFIX = "${hrefPrefixes.session}"`,
-    `  const val PULL_REQUEST_HREF_PREFIX = "${hrefPrefixes.pullRequest}"`,
-    `  const val FINDING_HREF_PREFIX = "${hrefPrefixes.finding}"`,
+    `  const val TIMEOUT_ERROR_CODE = "${escapeKotlinDoubleQuoted(errorCodes.timeout)}"`,
+    `  const val UNRESOLVED_ERROR_CODE = "${escapeKotlinDoubleQuoted(errorCodes.unresolved)}"`,
+    `  const val SESSION_HREF_PREFIX = "${escapeKotlinDoubleQuoted(hrefPrefixes.session)}"`,
+    `  const val PULL_REQUEST_HREF_PREFIX = "${escapeKotlinDoubleQuoted(hrefPrefixes.pullRequest)}"`,
+    `  const val FINDING_HREF_PREFIX = "${escapeKotlinDoubleQuoted(hrefPrefixes.finding)}"`,
     '',
     '  val MOVED_HREF_PREFIXES = listOf(',
-    ...movedHrefPrefixes.map(entry => `    "${entry.from}" to "${entry.to}",`),
+    ...movedHrefPrefixes.map(
+      entry =>
+        `    "${escapeKotlinDoubleQuoted(entry.from)}" to "${escapeKotlinDoubleQuoted(entry.to)}",`
+    ),
     '  )',
     '}',
     '',
@@ -188,20 +286,23 @@ export function generateSwiftSource(contract) {
     '// generated from system-search-contract.json; do not edit by hand.',
     '',
     'enum SystemSearchContract {',
-    `  static let appSchemePrefix = "${appSchemePrefix}"`,
-    `  static let appGroupPrefix = "${appGroupPrefix}"`,
+    `  static let appSchemePrefix = "${escapeSwiftDoubleQuoted(appSchemePrefix)}"`,
+    `  static let appGroupPrefix = "${escapeSwiftDoubleQuoted(appGroupPrefix)}"`,
     '',
     `  static let timeoutSeconds = ${timeout.seconds}`,
-    `  static let timeoutMessage = "${timeout.message}"`,
+    `  static let timeoutMessage = "${escapeSwiftDoubleQuoted(timeout.message)}"`,
     '',
-    `  static let timeoutErrorCode = "${errorCodes.timeout}"`,
-    `  static let unresolvedErrorCode = "${errorCodes.unresolved}"`,
-    `  static let sessionHrefPrefix = "${hrefPrefixes.session}"`,
-    `  static let pullRequestHrefPrefix = "${hrefPrefixes.pullRequest}"`,
-    `  static let findingHrefPrefix = "${hrefPrefixes.finding}"`,
+    `  static let timeoutErrorCode = "${escapeSwiftDoubleQuoted(errorCodes.timeout)}"`,
+    `  static let unresolvedErrorCode = "${escapeSwiftDoubleQuoted(errorCodes.unresolved)}"`,
+    `  static let sessionHrefPrefix = "${escapeSwiftDoubleQuoted(hrefPrefixes.session)}"`,
+    `  static let pullRequestHrefPrefix = "${escapeSwiftDoubleQuoted(hrefPrefixes.pullRequest)}"`,
+    `  static let findingHrefPrefix = "${escapeSwiftDoubleQuoted(hrefPrefixes.finding)}"`,
     '',
     '  static let movedHrefPrefixes: [(String, String)] = [',
-    ...movedHrefPrefixes.map(entry => `    ("${entry.from}", "${entry.to}"),`),
+    ...movedHrefPrefixes.map(
+      entry =>
+        `    ("${escapeSwiftDoubleQuoted(entry.from)}", "${escapeSwiftDoubleQuoted(entry.to)}"),`
+    ),
     '  ]',
     '}',
     '',
@@ -237,7 +338,15 @@ function requireReferences(source, path, references, literals, errors) {
     }
   }
   for (const literal of literals) {
-    if (source.includes(`"${literal}"`) || source.includes(`'${literal}'`)) {
+    const encodings = new Set([
+      `"${literal}"`,
+      `'${literal}'`,
+      `"${escapeDoubleQuoted(literal)}"`,
+      `'${escapeTypeScriptSingleQuoted(literal)}'`,
+      `"${escapeKotlinDoubleQuoted(literal)}"`,
+      `"${escapeSwiftDoubleQuoted(literal)}"`,
+    ]);
+    if ([...encodings].some(encoded => source.includes(encoded))) {
       errors.push(`${displayPath(path)}: contains hardcoded ${JSON.stringify(literal)}`);
     }
   }
@@ -270,12 +379,96 @@ function checkKotlinModule(contract, errors) {
     ],
     errors
   );
-  const secondsLiteral = `${contract.timeout.seconds}L`;
-  if (source.includes(secondsLiteral)) {
+  if (containsKotlinTimeoutLiteral(source, contract.timeout.seconds)) {
+    const secondsLiteral = `${contract.timeout.seconds}L`;
     errors.push(
       `${displayPath(KOTLIN_MODULE_PATH)}: contains hardcoded ${JSON.stringify(secondsLiteral)}`
     );
   }
+}
+
+function stripKotlinComments(source) {
+  let result = '';
+  let index = 0;
+  let blockDepth = 0;
+  while (index < source.length) {
+    const char = source[index];
+    const next = source[index + 1];
+    if (blockDepth > 0) {
+      if (char === '/' && next === '*') {
+        blockDepth += 1;
+        index += 2;
+      } else if (char === '*' && next === '/') {
+        blockDepth -= 1;
+        index += 2;
+        if (blockDepth === 0) {
+          result += ' ';
+        }
+      } else {
+        if (char === '\n') {
+          result += '\n';
+        }
+        index += 1;
+      }
+      continue;
+    }
+    if (char === '/' && next === '/') {
+      index += 2;
+      while (index < source.length && source[index] !== '\n') {
+        index += 1;
+      }
+      continue;
+    }
+    if (char === '/' && next === '*') {
+      blockDepth = 1;
+      index += 2;
+      continue;
+    }
+    if (source.startsWith('"""', index)) {
+      const end = source.indexOf('"""', index + 3);
+      const stop = end === -1 ? source.length : end + 3;
+      result += source.slice(index, stop);
+      index = stop;
+      continue;
+    }
+    if (char === '"' || char === "'") {
+      const quote = char;
+      let end = index + 1;
+      while (end < source.length) {
+        if (source[end] === '\\') {
+          end += 2;
+          continue;
+        }
+        if (source[end] === quote) {
+          end += 1;
+          break;
+        }
+        if (source[end] === '\n' && quote === '"') {
+          break;
+        }
+        end += 1;
+      }
+      result += source.slice(index, end);
+      index = end;
+      continue;
+    }
+    result += char;
+    index += 1;
+  }
+  return result;
+}
+
+export function containsKotlinTimeoutLiteral(source, seconds) {
+  const code = stripKotlinComments(source);
+  const pattern = new RegExp(`(?<![\\w.])${seconds}L(?![\\w])`, 'g');
+  for (const match of code.matchAll(pattern)) {
+    const before = code.slice(0, match.index);
+    if (/\b\d[\d_]*\s*\*\s*$/.test(before)) {
+      continue;
+    }
+    return true;
+  }
+  return false;
 }
 
 function checkSwiftModule(contract, errors) {

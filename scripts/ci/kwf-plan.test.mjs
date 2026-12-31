@@ -1098,7 +1098,7 @@ test('GHA-delegated CI obligations stay on GHA without poisoning suite ci', () =
   }
 });
 
-test('extension-ci and kilo-mcp-catalog main publish stay unsupported', () => {
+test('extension-ci stays unsupported while kilo-mcp-catalog main publish is delegated to GHA', () => {
   const { dir, base, git } = fixture;
   const buildFor = ({ name, mutate, event, forceFull = false }) => {
     git(['reset', '--quiet', '--hard', base]);

@@ -14,14 +14,11 @@
 
 import {
   isBitbucketSlug,
-  isGitLabPathSegment,
   isValidGitLabProjectPath,
   type ProviderPrRef,
 } from '@kilocode/app-shared/provider-review';
 
 import { parseGitHubPrUrl, tidyReviewLinkCandidate } from '@/lib/github-pr-url';
-
-export { isBitbucketSlug, isGitLabPathSegment };
 
 const MERGE_REQUESTS_SEGMENT = 'merge_requests';
 const PULL_REQUESTS_SEGMENT = 'pull-requests';

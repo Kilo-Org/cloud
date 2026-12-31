@@ -1,7 +1,12 @@
 import { Effect, Result } from 'effect';
 import { beforeEach, describe, expect, it } from 'vitest';
 
-import { confirmSettingChange, resetSettingsTestMocks } from './settings-test-helpers';
+import {
+  confirmSettingChange,
+  modelPreferenceMutation,
+  queryClientMock,
+  resetSettingsTestMocks,
+} from './settings-test-helpers';
 import { i18n } from '@/i18n';
 
 import { APP_SETTINGS, settingsService } from './registry';
@@ -16,7 +21,7 @@ const answer = (confirmed: boolean) => {
 describe('agent writes to model and string settings', () => {
   const read = (name: string) => Effect.runSync(settingsService().read(name));
   const writeResult = (name: string, value: unknown) =>
-    Effect.runSync(Effect.result(settingsService().write(name, value)));
+    Effect.runPromise(Effect.result(settingsService().write(name, value)));
 
   it('lists the model and string settings between notification previews and trusted hosts', () => {
     const names = APP_SETTINGS.map(setting => setting.name);
@@ -48,9 +53,9 @@ describe('agent writes to model and string settings', () => {
     ],
   ] as const)(
     'asks before writing %s and leaves it untouched when refused',
-    (...[name, first, second, key]) => {
+    async (...[name, first, second, key]) => {
       answer(true);
-      const accepted = writeResult(name, first);
+      const accepted = await writeResult(name, first);
 
       expect(Result.isSuccess(accepted)).toBe(true);
       expect(confirmSettingChange).toHaveBeenCalledTimes(1);
@@ -58,7 +63,7 @@ describe('agent writes to model and string settings', () => {
       expect(read(name)).toBe(first);
 
       answer(false);
-      const refused = writeResult(name, second);
+      const refused = await writeResult(name, second);
 
       expect(Result.isFailure(refused)).toBe(true);
       if (Result.isFailure(refused)) {
@@ -93,28 +98,104 @@ describe('agent writes to model and string settings', () => {
     ['voiceInputLanguage', 'en-US-u-ca-gregory-nu-latn-t-fonipa-abc'],
     ['voiceInputLanguage', 'en-'],
     ['voiceInputLanguage', 'a'.repeat(36)],
-  ] as const)('rejects %s = %j before asking for confirmation', (name, value) => {
+  ] as const)('rejects %s = %j before asking for confirmation', async (name, value) => {
     answer(true);
-    const refused = writeResult(name, value);
+    const refused = await writeResult(name, value);
 
     expect(Result.isFailure(refused)).toBe(true);
     expect(confirmSettingChange).not.toHaveBeenCalled();
+    expect(modelPreferenceMutation.setLastSelected).not.toHaveBeenCalled();
+    expect(modelPreferenceMutation.clearLastSelected).not.toHaveBeenCalled();
   });
 
   it.each([
     ['defaultModel', 'openai/gpt-4o'],
     ['defaultVariant', 'high'],
     ['transcriptionModel', 'openai/whisper-1'],
-  ] as const)('writes %s then clears it to empty with confirmation', (name, value) => {
+  ] as const)('writes %s then clears it to empty with confirmation', async (name, value) => {
     answer(true);
-    expect(Result.isSuccess(writeResult(name, value))).toBe(true);
-    expect(Result.isSuccess(writeResult(name, ''))).toBe(true);
+    expect(Result.isSuccess(await writeResult(name, value))).toBe(true);
+    expect(Result.isSuccess(await writeResult(name, ''))).toBe(true);
     expect(read(name)).toBe('');
   });
 
-  it('accepts well-formed voice language tags without asking and clears to auto', () => {
+  it('persists defaultModel through the canonical server preference and invalidates cached reads', async () => {
+    answer(true);
+    const accepted = await writeResult('defaultModel', 'anthropic/claude-sonnet-4');
+
+    expect(Result.isSuccess(accepted)).toBe(true);
+    expect(modelPreferenceMutation.setLastSelected).toHaveBeenCalledWith({
+      model: 'anthropic/claude-sonnet-4',
+    });
+    expect(modelPreferenceMutation.clearLastSelected).not.toHaveBeenCalled();
+    expect(queryClientMock.invalidateQueries).toHaveBeenCalled();
+    expect(read('defaultModel')).toBe('anthropic/claude-sonnet-4');
+  });
+
+  it('clears the canonical server preference when defaultModel is cleared', async () => {
+    answer(true);
+    await writeResult('defaultModel', 'openai/gpt-4o');
+    modelPreferenceMutation.setLastSelected.mockClear();
+    queryClientMock.invalidateQueries.mockClear();
+
+    const cleared = await writeResult('defaultModel', '');
+
+    expect(Result.isSuccess(cleared)).toBe(true);
+    expect(modelPreferenceMutation.clearLastSelected).toHaveBeenCalledTimes(1);
+    expect(modelPreferenceMutation.setLastSelected).not.toHaveBeenCalled();
+    expect(queryClientMock.invalidateQueries).toHaveBeenCalled();
+    expect(read('defaultModel')).toBe('');
+  });
+
+  it('writes a variant with its model through the canonical server preference', async () => {
+    answer(true);
+    await writeResult('defaultModel', 'anthropic/claude-sonnet-4');
+    modelPreferenceMutation.setLastSelected.mockClear();
+
+    const accepted = await writeResult('defaultVariant', 'high');
+
+    expect(Result.isSuccess(accepted)).toBe(true);
+    expect(modelPreferenceMutation.setLastSelected).toHaveBeenCalledWith({
+      model: 'anthropic/claude-sonnet-4',
+      variant: 'high',
+    });
+    expect(read('defaultVariant')).toBe('high');
+  });
+
+  it('keeps a variant-only write local when no model is set', async () => {
+    answer(true);
+    await writeResult('defaultModel', '');
+    await writeResult('defaultVariant', '');
+    modelPreferenceMutation.setLastSelected.mockClear();
+    modelPreferenceMutation.clearLastSelected.mockClear();
+    queryClientMock.invalidateQueries.mockClear();
+
+    const accepted = await writeResult('defaultVariant', 'high');
+
+    expect(Result.isSuccess(accepted)).toBe(true);
+    expect(modelPreferenceMutation.setLastSelected).not.toHaveBeenCalled();
+    expect(modelPreferenceMutation.clearLastSelected).not.toHaveBeenCalled();
+    expect(queryClientMock.invalidateQueries).not.toHaveBeenCalled();
+    expect(read('defaultVariant')).toBe('high');
+  });
+
+  it('fails the setting write without changing the local default when the server refuses', async () => {
+    answer(true);
+    modelPreferenceMutation.setLastSelected.mockRejectedValueOnce(new Error('offline'));
+
+    const failed = await writeResult('defaultModel', 'openai/gpt-4o');
+
+    expect(Result.isFailure(failed)).toBe(true);
+    if (Result.isFailure(failed)) {
+      expect(String(failed.failure.cause)).toContain('offline');
+    }
+    expect(read('defaultModel')).not.toBe('openai/gpt-4o');
+    expect(queryClientMock.invalidateQueries).not.toHaveBeenCalled();
+  });
+
+  it('accepts well-formed voice language tags without asking and clears to auto', async () => {
     answer(false);
-    for (const tag of [
+    const tags = [
       'en-US',
       'zh-Hans',
       'zh-Hans-CN',
@@ -128,11 +209,18 @@ describe('agent writes to model and string settings', () => {
       'en-X-private',
       'en-x-private',
       'en-US-u-ca-gregory-nu-latn-t-fonipa',
-    ]) {
-      expect(Result.isSuccess(writeResult('voiceInputLanguage', tag))).toBe(true);
+    ];
+    const writeNextTag = async (index: number): Promise<void> => {
+      const tag = tags[index];
+      if (tag === undefined) {
+        return;
+      }
+      expect(Result.isSuccess(await writeResult('voiceInputLanguage', tag))).toBe(true);
       expect(read('voiceInputLanguage')).toBe(tag);
-    }
-    expect(Result.isSuccess(writeResult('voiceInputLanguage', ''))).toBe(true);
+      await writeNextTag(index + 1);
+    };
+    await writeNextTag(0);
+    expect(Result.isSuccess(await writeResult('voiceInputLanguage', ''))).toBe(true);
     expect(read('voiceInputLanguage')).toBe('');
     expect(confirmSettingChange).not.toHaveBeenCalled();
   });

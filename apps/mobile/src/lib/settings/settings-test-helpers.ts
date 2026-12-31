@@ -70,6 +70,18 @@ const notificationMutation = vi.hoisted(() => {
     query,
   };
 });
+const modelPreferenceMutation = vi.hoisted(() => {
+  const setLastSelected = vi.fn((_input: unknown) => Promise.resolve({ success: true }));
+  const clearLastSelected = vi.fn(() => Promise.resolve({ success: true }));
+  return {
+    setLastSelected,
+    clearLastSelected,
+    reset: () => {
+      setLastSelected.mockReset().mockImplementation(() => Promise.resolve({ success: true }));
+      clearLastSelected.mockReset().mockImplementation(() => Promise.resolve({ success: true }));
+    },
+  };
+});
 vi.mock('@/lib/trpc', () => ({
   trpcClient: {
     [Symbol.for('trpc_untypedClient')]: {
@@ -79,6 +91,10 @@ vi.mock('@/lib/trpc', () => ({
     user: {
       getNotificationPreferences: { query: notificationMutation.query },
       setNotificationPreferences: { mutate: notificationMutation.mutate },
+    },
+    modelPreferences: {
+      setLastSelected: { mutate: modelPreferenceMutation.setLastSelected },
+      clearLastSelected: { mutate: modelPreferenceMutation.clearLastSelected },
     },
   },
 }));
@@ -127,6 +143,7 @@ export {
   appearance,
   applyLanguagePreference,
   confirmSettingChange,
+  modelPreferenceMutation,
   notificationMutation,
   queryClientMock,
 };
@@ -137,6 +154,7 @@ export function resetSettingsTestMocks(): void {
   appearance.setColorScheme.mockClear();
   confirmSettingChange.mockReset();
   confirmSettingChange.mockReturnValue(Effect.succeed(true));
+  modelPreferenceMutation.reset();
   notificationMutation.reset();
   queryClientMock.reset();
 }

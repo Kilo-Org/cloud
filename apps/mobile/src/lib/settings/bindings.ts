@@ -8,13 +8,22 @@ import { z } from 'zod';
 import { currentAuthEpoch, isCurrentAuthEpoch } from '@/lib/auth/auth-epoch';
 import { isSignOutActive } from '@/lib/auth/sign-out-state';
 import {
+  type LastSelectedModel,
+  type ModelPreferenceEntry,
+} from '@/lib/hooks/agent-model-preference';
+import {
   type NotificationCategoryKey,
   type NotificationPreferences,
 } from '@/lib/hooks/agent-push-preference';
 import {
+  clearLastSelectedPreference,
+  saveLastSelectedPreference,
+} from '@/lib/hooks/model-preference-sync';
+import {
   isLatestMutationGeneration,
   nextMutationGeneration,
 } from '@/lib/hooks/mutation-generations';
+import { setDefaultModelForContext } from '@/lib/hooks/use-persisted-agent-model';
 import { queryClient } from '@/lib/query-client';
 import { trpcClient } from '@/lib/trpc';
 
@@ -38,6 +47,49 @@ type NotificationPreferencesUpdate = Parameters<
 >[0];
 
 type CachedNotificationPreferences = NotificationPreferences & Readonly<{ capabilities?: unknown }>;
+
+type CachedModelPreferences = {
+  favorites: string[];
+  lastSelected: LastSelectedModel | null;
+};
+
+/**
+ * Persist a model default for one organization context. Agent writes go
+ * through the same serialized server preference path as explicit picker picks:
+ * the canonical server mutation must succeed before the local fallback cache
+ * and cached reads are updated. `clear` clears the server preference, `local`
+ * keeps the legacy local-only behaviour for a variant with no model.
+ */
+export async function writeModelPreference(
+  organizationId: string | undefined,
+  entry: ModelPreferenceEntry,
+  action: 'set' | 'clear' | 'local'
+): Promise<void> {
+  if (action === 'set') {
+    await saveLastSelectedPreference({
+      model: entry.model,
+      ...(entry.variant ? { variant: entry.variant } : {}),
+    });
+  } else if (action === 'clear') {
+    await clearLastSelectedPreference();
+  }
+  setDefaultModelForContext(organizationId, entry);
+  if (action === 'local') {
+    return;
+  }
+  const input = organizationId === undefined ? undefined : { organizationId };
+  const queryKey = trpcOptions.modelPreferences.get.queryKey(input);
+  const lastSelected: LastSelectedModel | null =
+    action === 'clear'
+      ? null
+      : { model: entry.model, ...(entry.variant ? { variant: entry.variant } : {}) };
+  queryClient.setQueryData<CachedModelPreferences>(queryKey, previous =>
+    previous === undefined ? previous : { ...previous, lastSelected }
+  );
+  await queryClient.invalidateQueries({
+    queryKey: trpcOptions.modelPreferences.get.queryKey(),
+  });
+}
 
 /**
  * Write notification preferences through tRPC, then update the shared query
@@ -189,12 +241,12 @@ export type StringSettingOptions = Readonly<{
   confirmWhen?: (value: string) => string | undefined;
 }>;
 
-/** A string setting over a synchronous module-store writer. */
+/** A string setting over a module-store writer, sync or server-backed async. */
 // eslint-disable-next-line max-params -- the name, its store's read and write, and the bounds/confirm are the binding's inputs
 export function stringSetting(
   name: string,
   read: () => string,
-  write: (next: string) => void,
+  write: (next: string) => void | Promise<void>,
   opts?: StringSettingOptions
 ): SettingBinding {
   return {
@@ -212,16 +264,30 @@ export function stringSetting(
         );
       }
       const summary = opts?.confirmWhen?.(next);
+      const commit = (): Effect.Effect<string, ToolFailure> =>
+        Effect.suspend(() => {
+          try {
+            const result = write(next);
+            if (result instanceof Promise) {
+              return Effect.tryPromise({
+                try: async () => {
+                  await result;
+                  return changed(name, next);
+                },
+                catch: error => failure(`Could not change ${name}: ${String(error)}`),
+              });
+            }
+            return Effect.succeed(changed(name, next));
+          } catch (error) {
+            return Effect.fail(failure(`Could not change ${name}: ${String(error)}`));
+          }
+        });
       if (summary === undefined) {
-        write(next);
-        return Effect.succeed(changed(name, next));
+        return commit();
       }
       return Effect.flatMap(confirmSettingChange(summary), confirmed =>
         confirmed
-          ? Effect.sync(() => {
-              write(next);
-              return changed(name, next);
-            })
+          ? commit()
           : Effect.fail(
               failure(`The person did not confirm the change to ${name}. Nothing was changed.`)
             )

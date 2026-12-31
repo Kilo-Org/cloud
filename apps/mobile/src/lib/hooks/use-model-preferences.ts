@@ -17,6 +17,10 @@ import {
   chainAccountSave,
   coalesceAccountSave,
 } from '@/lib/hooks/account-save-chain';
+import {
+  clearLastSelectedPreference,
+  saveLastSelectedPreference,
+} from '@/lib/hooks/model-preference-sync';
 import { SETTLE_WHILE_OFFLINE } from '@/lib/query/settle-while-offline';
 import { knownServerErrorMessage } from '@/lib/server-error-copy';
 import { trpcClient, useTRPC } from '@/lib/trpc';
@@ -30,9 +34,6 @@ const onError = (error: unknown) => {
 // Favorites are stored per user (not per organization), so one chain key
 // covers every picker instance.
 const FAVORITES_CHAIN_KEY = 'model-preferences-favorites';
-// Last-selected is per user too, so rapid picks in two org scopes still land in
-// the order the user made them.
-const LAST_SELECTED_CHAIN_KEY = 'model-preferences-last-selected';
 // Favorites span every cached scope, so one generation key covers the whole
 // burst and stays independent of any single scope's last-selected stamp.
 const FAVORITES_GENERATION_KEY = 'model-preferences-favorites-generation';
@@ -103,10 +104,7 @@ export function useModelPreferences(
     // mutation owns a generation, and its fenced onSuccess/onError below
     // replace that reconcile.
     onSettled: undefined,
-    mutationFn: (selection: LastSelectedSelection) =>
-      chainAccountSave(LAST_SELECTED_CHAIN_KEY, () =>
-        trpcClient.modelPreferences.setLastSelected.mutate(selection)
-      ),
+    mutationFn: (selection: LastSelectedSelection) => saveLastSelectedPreference(selection),
     onMutate: async (selection: LastSelectedSelection): Promise<LastSelectedContext> => {
       const queryKey = trpc.modelPreferences.get.queryKey(input);
       const hash = hashKey(queryKey);
@@ -139,12 +137,12 @@ export function useModelPreferences(
     },
   });
 
-  const clearLastSelected = useMutation(
-    trpc.modelPreferences.clearLastSelected.mutationOptions({
-      onSuccess: invalidate,
-      onError,
-    })
-  );
+  const clearLastSelected = useMutation({
+    ...trpc.modelPreferences.clearLastSelected.mutationOptions(),
+    mutationFn: () => clearLastSelectedPreference(),
+    onSuccess: invalidate,
+    onError,
+  });
 
   // Rapid favorite taps replace the whole favorites list. When the unfiltered
   // personal scope is seeded, coalesce the queued writes into the latest list

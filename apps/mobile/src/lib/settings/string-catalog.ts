@@ -1,8 +1,5 @@
 import { i18n } from '@/i18n';
-import {
-  getStoredModelPreference,
-  setDefaultModelForContext,
-} from '@/lib/hooks/use-persisted-agent-model';
+import { getStoredModelPreference } from '@/lib/hooks/use-persisted-agent-model';
 import {
   readToolSummaryTranslationModel,
   writeToolSummaryTranslationModel,
@@ -16,7 +13,7 @@ import {
   writeVoiceInputLanguage,
 } from '@/lib/voice-input/voice-input-language-preference';
 
-import { stringSetting } from './bindings';
+import { stringSetting, writeModelPreference } from './bindings';
 import { type AppSettingEntry } from './types';
 
 const MODEL_ID_MAX_LENGTH = 128;
@@ -112,12 +109,15 @@ export const stringSettingEntries: readonly AppSettingEntry[] = [
       stringSetting(
         'defaultModel',
         () => getStoredModelPreference(organizationId)?.model ?? '',
-        value => {
-          setDefaultModelForContext(organizationId, {
-            model: value,
-            variant: getStoredModelPreference(organizationId)?.variant ?? '',
-          });
-        },
+        value =>
+          writeModelPreference(
+            organizationId,
+            {
+              model: value,
+              variant: getStoredModelPreference(organizationId)?.variant ?? '',
+            },
+            value === '' ? 'clear' : 'set'
+          ),
         {
           maxLength: MODEL_ID_MAX_LENGTH,
           isValid: isOptionalModelId,
@@ -135,10 +135,12 @@ export const stringSettingEntries: readonly AppSettingEntry[] = [
         'defaultVariant',
         () => getStoredModelPreference(organizationId)?.variant ?? '',
         value => {
-          setDefaultModelForContext(organizationId, {
-            model: getStoredModelPreference(organizationId)?.model ?? '',
-            variant: value,
-          });
+          const model = getStoredModelPreference(organizationId)?.model ?? '';
+          return writeModelPreference(
+            organizationId,
+            { model, variant: value },
+            model === '' ? 'local' : 'set'
+          );
         },
         {
           maxLength: VARIANT_MAX_LENGTH,

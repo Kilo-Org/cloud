@@ -52,7 +52,7 @@ export interface WebMcpDiscoveryCache {
 
 /** How long a document's discovery may be reused without a navigation. */
 export const WEB_MCP_DISCOVERY_CACHE_TTL_MS = 5000;
-/** Tabs one cache retains; the least recently stored entry is evicted first. */
+/** Tabs one cache retains; the least recently used entry is evicted first. */
 export const MAX_WEB_MCP_DISCOVERY_CACHE_ENTRIES = 32;
 /** Largest serialized discovery one entry may retain. */
 export const MAX_WEB_MCP_DISCOVERY_ENTRY_BYTES = 256 * 1024;
@@ -65,9 +65,15 @@ interface StoredWebMcpDiscovery {
   readonly bytes: number;
 }
 
+const textEncoder = new TextEncoder();
+
 const measureDiscoveryBytes = (result: WebMcpDiscoveryResult): number => {
   try {
-    return JSON.stringify(result)?.length ?? Number.POSITIVE_INFINITY;
+    const serialized = JSON.stringify(result);
+
+    return serialized === undefined
+      ? Number.POSITIVE_INFINITY
+      : textEncoder.encode(serialized).length;
   } catch {
     return Number.POSITIVE_INFINITY;
   }
@@ -110,7 +116,9 @@ export const createWebMcpDiscoveryCache = ({
   const entries = new Map<number, StoredWebMcpDiscovery>();
   const generations = new Map<number, number>();
   const activeDiscoveries = new Map<number, number>();
+  const getTab = tabsApi?.get?.bind(tabsApi);
   let totalBytes = 0;
+  let disposed = false;
   const removeEntry = (tabId: number): void => {
     const existing = entries.get(tabId);
 
@@ -162,7 +170,7 @@ export const createWebMcpDiscoveryCache = ({
     totalBytes += bytes;
   };
   const discover: WebMcpDiscover = async (tabId, options) => {
-    if (scriptingApi === undefined) {
+    if (scriptingApi === undefined || disposed) {
       return;
     }
 
@@ -194,6 +202,20 @@ export const createWebMcpDiscoveryCache = ({
     // A failed discovery is never cached.
     const result =
       settled.status === 'fulfilled' && settled.value.ok ? settled.value.value : undefined;
+    let cacheableResult = result !== undefined && result.documentId !== '' && !disposed;
+
+    // A tab that is still loading may report the outgoing document.
+    // Keep the answer for this call but do not reuse it as the new document's tools.
+    if (cacheableResult && getTab !== undefined) {
+      try {
+        const tab = await getTab(tabId);
+
+        cacheableResult = tab?.status !== 'loading';
+      } catch {
+        // A disappeared tab is invalidated by its removal event.
+      }
+    }
+
     const generationStillCurrent = (generations.get(tabId) ?? 0) === generation;
     const active = (activeDiscoveries.get(tabId) ?? 1) - 1;
 
@@ -207,11 +229,11 @@ export const createWebMcpDiscoveryCache = ({
       activeDiscoveries.set(tabId, active);
     }
 
-    if (result !== undefined && result.documentId !== '' && generationStillCurrent) {
+    if (result !== undefined && cacheableResult && generationStillCurrent && !disposed) {
       store(tabId, result, now());
     }
 
-    return result;
+    return disposed ? undefined : result;
   };
   const updated = tabsApi?.onUpdated;
   const removed = tabsApi?.onRemoved;
@@ -226,6 +248,7 @@ export const createWebMcpDiscoveryCache = ({
     if (
       changeInfo === undefined ||
       changeInfo.status === 'loading' ||
+      changeInfo.status === 'complete' ||
       changeInfo.url !== undefined ||
       changeInfo.pendingUrl !== undefined
     ) {
@@ -244,6 +267,7 @@ export const createWebMcpDiscoveryCache = ({
   return {
     discover,
     dispose: () => {
+      disposed = true;
       updated?.removeListener(navigationListener);
       removed?.removeListener(removedListener);
       entries.clear();

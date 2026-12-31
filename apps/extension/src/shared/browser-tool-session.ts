@@ -5040,9 +5040,13 @@ export const createBrowserToolSession = ({
           return { error: 'WebMCP discovery returned an invalid result.', ok: false };
         }
 
-        let tool = discovery.tools
-          .filter(candidate => isBoundedWebMcpTool(candidate))
-          .find(candidate => candidate.name === parsed.data.name);
+        const findRequestedTool = (
+          tools: readonly WebMcpToolDescriptor[]
+        ): WebMcpToolDescriptor | undefined =>
+          tools
+            .filter(candidate => candidate.name === parsed.data.name)
+            .find(candidate => isBoundedWebMcpTool(candidate));
+        let tool = findRequestedTool(discovery.tools);
 
         if (
           tool === undefined &&
@@ -5055,9 +5059,7 @@ export const createBrowserToolSession = ({
           }
 
           discovery = refreshed;
-          tool = discovery.tools
-            .filter(candidate => isBoundedWebMcpTool(candidate))
-            .find(candidate => candidate.name === parsed.data.name);
+          tool = findRequestedTool(discovery.tools);
         }
 
         if (tool === undefined) {

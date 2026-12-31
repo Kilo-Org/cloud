@@ -1,7 +1,12 @@
 /* eslint-disable max-lines, vitest/no-conditional-in-test -- Discovery fixtures branch on the injected call shape and cover cache lifecycle transitions together. */
 import { describe, expect, it } from 'vitest';
 import { BUILTIN_GATEWAY_TOOL_NAMES, createWebMcpToolCall } from './agent-conversation';
-import type { BrowserScriptingApi, BrowserTabsApi, WebMcpToolDescriptor } from './tab-debugger';
+import type {
+  BrowserScriptingApi,
+  BrowserTabInfo,
+  BrowserTabsApi,
+  WebMcpToolDescriptor,
+} from './tab-debugger';
 import {
   buildWebMcpDefinitionSignature,
   buildWebMcpToolDefinitions,
@@ -375,7 +380,13 @@ describe('web mcp requested tool route', () => {
 });
 
 describe('web mcp discovery cache', () => {
-  const createTabsApi = (): {
+  const createTabsApi = (
+    getTab: (tabId: number) => BrowserTabInfo | Promise<BrowserTabInfo> = tabId => ({
+      id: tabId,
+      title: 'Tab',
+      url: 'https://example.com/',
+    })
+  ): {
     readonly api: BrowserTabsApi;
     readonly emitUpdated: (tabId: number, status: string) => void;
   } => {
@@ -384,7 +395,7 @@ describe('web mcp discovery cache', () => {
 
     return {
       api: {
-        get: tabId => ({ id: tabId, title: 'Tab', url: 'https://example.com/' }),
+        get: getTab,
         onRemoved: { addListener: () => {}, removeListener: () => {} },
         onUpdated: {
           addListener: listener => {
@@ -557,5 +568,197 @@ describe('web mcp discovery cache', () => {
     ).resolves.toMatchObject({ ok: false });
     await expect(hooks.webMcpDiscover?.(1)).resolves.toMatchObject({ documentId: 'doc-2' });
     expect(scripting.discoveries).toStrictEqual([1, 1]);
+  });
+
+  it('bypasses the cached entry when refresh is requested', async () => {
+    const scripting = createDiscoveryScriptingApi((_tabId, call) => ({
+      documentId: `doc-${String(call)}`,
+      tools: [createTool()],
+    }));
+    const tabs = createTabsApi();
+    const cache = createWebMcpDiscoveryCache({
+      scriptingApi: scripting.api,
+      tabsApi: tabs.api,
+    });
+
+    await expect(cache.discover(1)).resolves.toMatchObject({ documentId: 'doc-1' });
+    await expect(cache.discover(1, { refresh: true })).resolves.toMatchObject({
+      documentId: 'doc-2',
+    });
+    await expect(cache.discover(1)).resolves.toMatchObject({ documentId: 'doc-2' });
+    expect(scripting.discoveries).toStrictEqual([1, 1]);
+  });
+
+  it('evicts the least recently used tab when the entry count limit is reached', async () => {
+    const scripting = createDiscoveryScriptingApi(tabId => ({
+      documentId: `doc-${String(tabId)}`,
+      tools: [createTool()],
+    }));
+    const tabs = createTabsApi();
+    const cache = createWebMcpDiscoveryCache({
+      maxEntries: 2,
+      scriptingApi: scripting.api,
+      tabsApi: tabs.api,
+    });
+
+    await cache.discover(1);
+    await cache.discover(2);
+    await cache.discover(1);
+    await cache.discover(3);
+    await expect(cache.discover(2)).resolves.toMatchObject({ documentId: 'doc-2' });
+    await expect(cache.discover(1)).resolves.toMatchObject({ documentId: 'doc-1' });
+    expect(scripting.discoveries).toStrictEqual([1, 2, 3, 2, 1]);
+  });
+
+  it('evicts older entries to stay within the cache byte limit', async () => {
+    const probeScripting = createDiscoveryScriptingApi(() => ({
+      documentId: 'doc-1',
+      tools: [createTool()],
+    }));
+    const probe = createWebMcpDiscoveryCache({
+      scriptingApi: probeScripting.api,
+      tabsApi: createTabsApi().api,
+    });
+    const sample = await probe.discover(1);
+
+    expect(sample).toBeDefined();
+    const entryBytes = new TextEncoder().encode(JSON.stringify(sample)).length;
+    const scripting = createDiscoveryScriptingApi((tabId, call) => ({
+      documentId: `doc-${String(tabId)}-${String(call)}`,
+      tools: [createTool()],
+    }));
+    const cache = createWebMcpDiscoveryCache({
+      maxCacheBytes: entryBytes * 2 - 1,
+      scriptingApi: scripting.api,
+      tabsApi: createTabsApi().api,
+    });
+
+    await expect(cache.discover(1)).resolves.toMatchObject({ documentId: 'doc-1-1' });
+    await expect(cache.discover(2)).resolves.toMatchObject({ documentId: 'doc-2-1' });
+    await expect(cache.discover(1)).resolves.toMatchObject({ documentId: 'doc-1-2' });
+    expect(scripting.discoveries).toStrictEqual([1, 2, 1]);
+  });
+
+  it('measures entry bytes as utf-8 instead of utf-16 code units', async () => {
+    const unicodeTool = createTool({ title: '😀'.repeat(100) });
+    const probeScripting = createDiscoveryScriptingApi(() => ({
+      documentId: 'doc-1',
+      tools: [unicodeTool],
+    }));
+    const probe = createWebMcpDiscoveryCache({
+      scriptingApi: probeScripting.api,
+      tabsApi: createTabsApi().api,
+    });
+    const sample = await probe.discover(1);
+
+    expect(sample).toBeDefined();
+    const serialized = JSON.stringify(sample);
+    const utf16Length = serialized.length;
+    const utf8Length = new TextEncoder().encode(serialized).length;
+
+    expect(utf8Length).toBeGreaterThan(utf16Length);
+    const scripting = createDiscoveryScriptingApi((_tabId, call) => ({
+      documentId: `doc-${String(call)}`,
+      tools: [unicodeTool],
+    }));
+    const cache = createWebMcpDiscoveryCache({
+      maxEntryBytes: utf16Length + 1,
+      scriptingApi: scripting.api,
+      tabsApi: createTabsApi().api,
+    });
+
+    await expect(cache.discover(1)).resolves.toMatchObject({ documentId: 'doc-1' });
+    await expect(cache.discover(1)).resolves.toMatchObject({ documentId: 'doc-2' });
+    expect(scripting.discoveries).toStrictEqual([1, 1]);
+  });
+
+  it('updates total bytes when an entry is invalidated so other entries remain cached', async () => {
+    const probeScripting = createDiscoveryScriptingApi(() => ({
+      documentId: 'doc-1',
+      tools: [createTool()],
+    }));
+    const probe = createWebMcpDiscoveryCache({
+      scriptingApi: probeScripting.api,
+      tabsApi: createTabsApi().api,
+    });
+    const sample = await probe.discover(1);
+
+    expect(sample).toBeDefined();
+    const entryBytes = new TextEncoder().encode(JSON.stringify(sample)).length;
+    const scripting = createDiscoveryScriptingApi(tabId => ({
+      documentId: `doc-${String(tabId)}`,
+      tools: [createTool()],
+    }));
+    const cache = createWebMcpDiscoveryCache({
+      maxCacheBytes: entryBytes * 2,
+      scriptingApi: scripting.api,
+      tabsApi: createTabsApi().api,
+    });
+
+    await cache.discover(1);
+    await cache.discover(2);
+    cache.invalidate(1);
+    await cache.discover(3);
+    await expect(cache.discover(2)).resolves.toMatchObject({ documentId: 'doc-2' });
+    expect(scripting.discoveries).toStrictEqual([1, 2, 3]);
+  });
+
+  it('refuses to cache a discovery while the tab is loading', async () => {
+    const scripting = createDiscoveryScriptingApi((_tabId, call) => ({
+      documentId: `doc-${String(call)}`,
+      tools: [createTool()],
+    }));
+    const cache = createWebMcpDiscoveryCache({
+      scriptingApi: scripting.api,
+      tabsApi: createTabsApi(tabId => ({
+        id: tabId,
+        status: 'loading',
+        title: 'Tab',
+        url: 'https://example.com/',
+      })).api,
+    });
+
+    await expect(cache.discover(1)).resolves.toMatchObject({ documentId: 'doc-1' });
+    await expect(cache.discover(1)).resolves.toMatchObject({ documentId: 'doc-2' });
+    expect(scripting.discoveries).toStrictEqual([1, 1]);
+  });
+
+  it('invalidates the cached entry when a loading tab completes', async () => {
+    const scripting = createDiscoveryScriptingApi((_tabId, call) => ({
+      documentId: `doc-${String(call)}`,
+      tools: [createTool()],
+    }));
+    const tabs = createTabsApi();
+    const cache = createWebMcpDiscoveryCache({
+      scriptingApi: scripting.api,
+      tabsApi: tabs.api,
+    });
+
+    await expect(cache.discover(1)).resolves.toMatchObject({ documentId: 'doc-1' });
+    tabs.emitUpdated(1, 'complete');
+    await expect(cache.discover(1)).resolves.toMatchObject({ documentId: 'doc-2' });
+    expect(scripting.discoveries).toStrictEqual([1, 1]);
+  });
+
+  it('skips storing and serving results after disposal', async () => {
+    const gate = Promise.withResolvers<void>();
+    const scripting = createDiscoveryScriptingApi(
+      (_tabId, call) => ({
+        documentId: `doc-${String(call)}`,
+        tools: [createTool()],
+      }),
+      { delay: gate.promise }
+    );
+    const cache = createWebMcpDiscoveryCache({
+      scriptingApi: scripting.api,
+      tabsApi: createTabsApi().api,
+    });
+
+    const pending = cache.discover(1);
+    cache.dispose();
+    gate.resolve();
+    await expect(pending).resolves.toBeUndefined();
+    await expect(cache.discover(1)).resolves.toBeUndefined();
+    expect(scripting.discoveries).toStrictEqual([1]);
   });
 });

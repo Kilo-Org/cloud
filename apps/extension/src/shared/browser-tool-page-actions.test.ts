@@ -2192,6 +2192,70 @@ describe('browser-tool-page-actions', () => {
       expect(result).toMatchObject({ ok: true });
     });
 
+    it('routes a refreshed call against the tab read after refresh', async () => {
+      const missing: WebMcpDiscoveryResult = { documentId: 'document-1', tools: [] };
+      const refreshed: WebMcpDiscoveryResult = {
+        documentId: 'document-2',
+        tools: [
+          {
+            description: 'Does a thing',
+            inputSchema: { properties: {}, type: 'object' },
+            name: 'do_thing',
+            origin: 'https://new.example.com',
+            title: 'Do thing',
+          },
+        ],
+      };
+      const discover = vi.fn().mockResolvedValueOnce(missing).mockResolvedValueOnce(refreshed);
+      let tabReads = 0;
+      const get = vi.fn(async () => {
+        tabReads += 1;
+
+        return tabReads === 1
+          ? inspectableTab(1, 'Old', 'https://old.example.com/')
+          : inspectableTab(1, 'New', 'https://new.example.com/');
+      });
+      const execute = vi.fn(async () => ({ ok: true, value: 'ran' }) as EvalTabResult);
+
+      const result = await runPageBrowserTool(
+        'kilo_browser_webmcp_call',
+        { name: 'do_thing' },
+        undefined,
+        {
+          tabId: 1,
+          tabsApi: { get, query: async () => [] },
+          webMcpDiscover: discover,
+          webMcpExecute: execute,
+        }
+      );
+
+      expect(result).toMatchObject({ ok: true });
+      expect(get).toHaveBeenCalledTimes(2);
+      expect(execute).toHaveBeenCalledTimes(1);
+    });
+
+    it('prefers the discovery result’s verified origin over a stale tab lookup', async () => {
+      const discover = vi.fn(async () => ({ ...discovery, tabOrigin: 'https://example.com' }));
+      const execute = vi.fn(async () => ({ ok: true, value: 'ran' }) as EvalTabResult);
+
+      const result = await runPageBrowserTool(
+        'kilo_browser_webmcp_call',
+        { name: 'do_thing' },
+        undefined,
+        {
+          tabId: 2,
+          tabsApi: createFakeTabsApi([
+            inspectableTab(2, 'Bank', 'https://bank.example.com/account'),
+          ]).tabsApi,
+          webMcpDiscover: discover,
+          webMcpExecute: execute,
+        }
+      );
+
+      expect(result).toMatchObject({ ok: true });
+      expect(execute).toHaveBeenCalledTimes(1);
+    });
+
     it('does not execute when the requested tool is still absent after refreshing discovery', async () => {
       const missing: WebMcpDiscoveryResult = { documentId: 'document-1', tools: [] };
       const discover = vi.fn(async () => missing);

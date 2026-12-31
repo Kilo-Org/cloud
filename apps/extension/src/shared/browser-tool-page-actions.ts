@@ -1271,23 +1271,24 @@ const runWebMcpCall = async (
 
   const discover = options.webMcpDiscover;
   const getTab = options.tabsApi?.get?.bind(options.tabsApi);
-  const tabPromise = (async (): Promise<{ readonly tab?: BrowserTabInfo }> => {
+  const readTab = async (): Promise<BrowserTabInfo | undefined> => {
     if (getTab === undefined) {
-      return {};
+      return undefined;
     }
 
     try {
-      return { tab: await getTab(tabId) };
+      return await getTab(tabId);
     } catch {
       // A failed lookup leaves the tab origin unknown.
-      return {};
+      return undefined;
     }
-  })();
+  };
+  const tabPromise = readTab();
   // Both start before either answer is awaited: discovery and the tab lookup are independent.
   const [discoverySettled, tabOutcome] = await Promise.allSettled([discover(tabId), tabPromise]);
   // A failed discovery is treated like an invalid result.
   const discovered = discoverySettled.status === 'fulfilled' ? discoverySettled.value : undefined;
-  const tab = tabOutcome.status === 'fulfilled' ? tabOutcome.value.tab : undefined;
+  let tab = tabOutcome.status === 'fulfilled' ? tabOutcome.value : undefined;
   let discovery = discovered;
 
   if (discovery === undefined || discovery.documentId === '') {
@@ -1305,7 +1306,14 @@ const runWebMcpCall = async (
     discovery = refreshed;
   }
 
-  const tabOrigin = toBrowserOrigin(tab?.url);
+  if (discovery.tabOrigin === undefined) {
+    // The pre-discovery lookup may describe the document the discovery replaced.
+    tab = await readTab();
+  }
+
+  // Discovery's verified origin belongs to the document its descriptors came from.
+  // The tab lookup is only the fallback when a discovery has none.
+  const tabOrigin = toBrowserOrigin(discovery.tabOrigin) ?? toBrowserOrigin(tab?.url);
   const route = buildWebMcpToolRoute({
     documentId: discovery.documentId,
     name,

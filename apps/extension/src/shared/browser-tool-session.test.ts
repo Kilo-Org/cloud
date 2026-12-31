@@ -22,6 +22,7 @@ import { frameExecutionContext } from './browser-agent-probes';
 import { TAB_TAKEN_ERROR } from './browser-caller';
 import { MAX_BROWSER_TOOL_SNAPSHOT_LINES } from './browser-tool-snapshot';
 import { createWebMcpDiscoveryCache } from './web-mcp-tools';
+import type { WebMcpDiscoveryCache } from './web-mcp-tools';
 import type {
   BrowserScriptingApi,
   BrowserScriptingInjectionResult,
@@ -3941,6 +3942,47 @@ describe('browser tool session scripting backend', () => {
       ok: true,
     });
     expect(executeScript).toHaveBeenCalledTimes(3);
+  });
+
+  it('validates only the requested WebMCP descriptors from a cached discovery', async () => {
+    let schemaReads = 0;
+    const tools = Array.from({ length: 128 }, (_unused, index) => {
+      const inputSchema = { properties: { value: { type: 'string' } }, type: 'object' };
+
+      return {
+        description: 'Do it',
+        get inputSchema() {
+          schemaReads += 1;
+          return inputSchema;
+        },
+        name: `tool_${String(index)}`,
+        origin: 'https://example.com',
+        title: 'Do',
+      };
+    });
+    const cache: WebMcpDiscoveryCache = {
+      discover: async () => ({
+        documentId: 'doc-1',
+        tabOrigin: 'https://example.com',
+        tools,
+      }),
+      dispose: () => {},
+      invalidate: () => {},
+    };
+    const executeScript = vi.fn<BrowserScriptingApi['executeScript']>(async () => [
+      { documentId: 'doc-1', result: { ok: true, value: 'ran' } },
+    ]);
+    const session = createBrowserToolSession({
+      scriptingApi: { executeScript },
+      tabId: 7,
+      tabsApi: createTabsApi().api,
+      webMcpDiscoveryCache: cache,
+    });
+
+    await expect(
+      session.callTool('kilo_browser_webmcp_call', { name: 'tool_127' })
+    ).resolves.toStrictEqual({ ok: true, value: 'ran' });
+    expect(schemaReads).toBeLessThanOrEqual(4);
   });
 
   it('runs a supported tool through the scripting API and surfaces its value', async () => {

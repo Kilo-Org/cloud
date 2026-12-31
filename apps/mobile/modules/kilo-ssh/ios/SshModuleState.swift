@@ -10,6 +10,18 @@ struct SessionTarget: Sendable {
   let viaSessionId: String?
 }
 
+/// A live session stored together with the connection it was opened against.
+private struct SessionEntry: @unchecked Sendable {
+  let session: SshSession
+  let target: SessionTarget
+}
+
+/// An SFTP client stored together with the session it belongs to.
+private struct SftpEntry: @unchecked Sendable {
+  let sessionId: String
+  let client: SftpClient
+}
+
 /// A forward together with what it was asked to do, so it can be described later.
 struct ForwardEntry: @unchecked Sendable {
   let sessionId: String
@@ -73,11 +85,9 @@ final class SshModuleState: @unchecked Sendable {
   let requestIds = IdSequence(prefix: "request-")
 
   private let lock = NSLock()
-  private var sessions: [String: SshSession] = [:]
-  private var targets: [String: SessionTarget] = [:]
+  private var sessions: [String: SessionEntry] = [:]
   private var shells: [String: SshShellSource] = [:]
-  private var sftps: [String: SftpClient] = [:]
-  private var sftpSessions: [String: String] = [:]
+  private var sftps: [String: SftpEntry] = [:]
   private var forwards: [String: ForwardEntry] = [:]
   private var cancels: [String: CancelToken] = [:]
   private var hostKeyRequests: [String: PendingRequest<Bool>] = [:]
@@ -91,34 +101,31 @@ final class SshModuleState: @unchecked Sendable {
 
   func store(session: SshSession, id: String, target: SessionTarget) {
     lock.lock()
-    targets[id] = target
-    sessions[id] = session
+    sessions[id] = SessionEntry(session: session, target: target)
     lock.unlock()
   }
 
   func session(_ id: String) -> SshSession? {
     lock.lock()
     defer { lock.unlock() }
-    return sessions[id]
+    return sessions[id]?.session
   }
 
   func releaseSession(_ id: String) -> ReleasedSession? {
     lock.lock()
 
-    guard let session = sessions.removeValue(forKey: id) else {
+    guard let entry = sessions.removeValue(forKey: id) else {
       lock.unlock()
 
       return nil
     }
 
-    targets.removeValue(forKey: id)
+    let session = entry.session
     let ownedShells = shells.filter { $0.value.sessionId == id }.map { (id: $0.key, source: $0.value) }
     ownedShells.forEach { shells.removeValue(forKey: $0.id) }
-    let ownedSftpIds = sftpSessions.filter { $0.value == id }.map(\.key)
+    let ownedSftpIds = sftps.filter { $0.value.sessionId == id }.map(\.key)
     let ownedSftps = ownedSftpIds.compactMap { sftpId -> SftpClient? in
-      sftpSessions.removeValue(forKey: sftpId)
-
-      return sftps.removeValue(forKey: sftpId)
+      sftps.removeValue(forKey: sftpId)?.client
     }
     let ownedForwardIds = forwards.filter { $0.value.sessionId == id }.map(\.key)
     let ownedForwards = ownedForwardIds.compactMap { forwards.removeValue(forKey: $0) }
@@ -140,10 +147,8 @@ final class SshModuleState: @unchecked Sendable {
   func sessionRecords() -> [SessionInfoRecord] {
     lock.lock()
     defer { lock.unlock() }
-    return sessions.keys.compactMap { sessionId in
-      guard let target = targets[sessionId] else {
-        return nil
-      }
+    return sessions.map { sessionId, entry in
+      let target = entry.target
       var record = SessionInfoRecord()
       record.sessionId = sessionId
       record.appSessionId = target.appSessionId
@@ -152,7 +157,7 @@ final class SshModuleState: @unchecked Sendable {
       record.port = target.port
       record.username = target.username
       record.shellIds = shells.filter { $0.value.sessionId == sessionId }.map(\.key)
-      record.sftpIds = sftpSessions.filter { $0.value == sessionId }.map(\.key)
+      record.sftpIds = sftps.filter { $0.value.sessionId == sessionId }.map(\.key)
       record.forwardIds = forwards.filter { $0.value.sessionId == sessionId }.map(\.key)
       return record
     }
@@ -193,22 +198,20 @@ final class SshModuleState: @unchecked Sendable {
 
   func store(sftp: SftpClient, id: String, sessionId: String) {
     lock.lock()
-    sftpSessions[id] = sessionId
-    sftps[id] = sftp
+    sftps[id] = SftpEntry(sessionId: sessionId, client: sftp)
     lock.unlock()
   }
 
   func sftp(_ id: String) -> SftpClient? {
     lock.lock()
     defer { lock.unlock() }
-    return sftps[id]
+    return sftps[id]?.client
   }
 
   func removeSftp(_ id: String) -> SftpClient? {
     lock.lock()
     defer { lock.unlock() }
-    sftpSessions.removeValue(forKey: id)
-    return sftps.removeValue(forKey: id)
+    return sftps.removeValue(forKey: id)?.client
   }
 
   func store(forward: ForwardEntry, id: String) {

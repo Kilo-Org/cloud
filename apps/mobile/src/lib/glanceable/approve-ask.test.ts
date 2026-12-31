@@ -48,8 +48,9 @@ vi.mock('@/lib/config', () => ({
   CLOUD_AGENT_WS_URL: 'wss://ws.test',
   WEB_BASE_URL: 'https://web.test',
 }));
+const lifecycleHooks = vi.hoisted(() => ({ onVisibilityChange: vi.fn(), onOnline: vi.fn() }));
 vi.mock('@/lib/user-web-connection-lifecycle', () => ({
-  createNativeUserWebConnectionLifecycleHooks: vi.fn(() => ({})),
+  createNativeUserWebConnectionLifecycleHooks: vi.fn(() => lifecycleHooks),
 }));
 const buildActiveSessionsTrayInput = vi.fn((organizationId: string | null) => ({
   includeCloudAgentSessions: true,
@@ -246,13 +247,28 @@ describe('resolvePendingPermissionId', () => {
 
   it('returns the matching id and closes the stream', async () => {
     const stream = fakeStream([connectedFrame(['perm_first']), connectedFrame(['perm_second'])]);
+    const received: ConnectionConfig[] = [];
+    const createConnectionSpy = vi.fn((config: ConnectionConfig) => {
+      received.push(config);
+      return stream.open(config);
+    });
     const match = await resolvePendingPermissionId(
       { cloudAgentSessionId: 'agent_1', target: byId('perm_first') },
-      { getTicket: resolveTicket, createConnection: stream.open }
+      { getTicket: resolveTicket, createConnection: createConnectionSpy }
     );
     expect(match).toEqual({ kind: 'matched', permissionId: 'perm_first' });
     expect(stream.connect).toHaveBeenCalledTimes(1);
     expect(stream.destroy).toHaveBeenCalledTimes(1);
+    const [config] = received;
+    if (!config) {
+      throw new Error('expected stream connection config');
+    }
+    const wsUrl = new URL(String(config.websocketUrl));
+    expect(wsUrl.pathname).toBe('/stream');
+    expect(wsUrl.searchParams.get('cloudAgentSessionId')).toBe('agent_1');
+    expect(wsUrl.searchParams.get('ticket')).toBeNull();
+    expect(config.websocketHeaders).toEqual({ Origin: 'https://web.test' });
+    expect(config.lifecycleHooks).toBe(lifecycleHooks);
   });
 
   it('matches a request that is not the first pending one', async () => {

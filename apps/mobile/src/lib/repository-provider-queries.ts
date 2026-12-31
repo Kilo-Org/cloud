@@ -4,7 +4,7 @@ import { currentAuthEpoch, isCurrentAuthEpoch } from '@/lib/auth/auth-epoch';
 import { isSignOutActive } from '@/lib/auth/sign-out-state';
 import { type useTRPC } from '@/lib/trpc';
 
-export type RepositoryProvider = 'github' | 'gitlab' | 'bitbucket';
+type RepositoryProvider = 'github' | 'gitlab' | 'bitbucket';
 
 type AppTrpc = ReturnType<typeof useTRPC>;
 type AppQueryClient = ReturnType<typeof useQueryClient>;

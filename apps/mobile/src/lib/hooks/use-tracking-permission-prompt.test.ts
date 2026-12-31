@@ -2,6 +2,7 @@
 /* eslint-disable max-lines -- one suite covers the pre-prompt, the request path, its retry and its cancellation against the same native and SecureStore harness */
 import { createElement, type FC } from 'react';
 import { act, TestRenderer } from '@/test/renderer';
+import { isPendingClearStorageKey } from '@/test/pending-clear-storage';
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 
 const { getTrackingPermissionsAsync, requestTrackingPermissionsAsync } = vi.hoisted(() => ({
@@ -225,7 +226,10 @@ describe('useTrackingPermissionPrompt', () => {
   // a static import would reuse a store that already resolved its disk read
   // in an earlier test and would never see the seeded value.
   it('does not show the pre-prompt again on a later launch after Not now was persisted', async () => {
-    getItemAsync.mockResolvedValue('true');
+    getItemAsync.mockImplementation(
+      // eslint-disable-next-line typescript-eslint/promise-function-async -- the test double resolves immediately
+      (key: string) => Promise.resolve(isPendingClearStorageKey(key) ? null : 'true')
+    );
     getTrackingPermissionsAsync.mockResolvedValue({ status: 'undetermined' });
 
     let renderer: TestRenderer.ReactTestRenderer | undefined = undefined;
@@ -257,7 +261,10 @@ describe('useTrackingPermissionPrompt', () => {
   // hidden when the flag lands after the mount.
   it('still suppresses the alert when the flag read resolves after the mount', async () => {
     const { promise: diskPromise, resolve: resolveDisk } = Promise.withResolvers<string | null>();
-    getItemAsync.mockReturnValue(diskPromise);
+    getItemAsync.mockImplementation(
+      // eslint-disable-next-line typescript-eslint/promise-function-async -- the held read is released by the test
+      (key: string) => (isPendingClearStorageKey(key) ? Promise.resolve(null) : diskPromise)
+    );
     getTrackingPermissionsAsync.mockResolvedValue({ status: 'undetermined' });
 
     let renderer: TestRenderer.ReactTestRenderer | undefined = undefined;

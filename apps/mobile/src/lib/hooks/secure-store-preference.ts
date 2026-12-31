@@ -9,7 +9,7 @@ import { readStoredValueWithRetry } from '@/lib/auth/secure-store-read';
 import { type StoredValueRead } from '@/lib/auth/secure-store-value';
 import {
   addPendingClearKey,
-  readPendingClearRegistry,
+  readPendingClearRegistryForKey,
   removePendingClearKey,
 } from '@/lib/hooks/pending-clear-registry';
 import {
@@ -573,7 +573,7 @@ export function createSecureStorePreference<T>(options: {
       if (read === undefined) {
         rawRead = readStoredValueWithRetry(key);
       }
-      const markerRead = readPendingClearRegistry();
+      const markerRead = readPendingClearRegistryForKey(key);
       if (rawRead !== undefined) {
         raw = await rawRead;
       } else if (read !== undefined) {

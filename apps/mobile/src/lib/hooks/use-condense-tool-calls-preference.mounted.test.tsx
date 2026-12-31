@@ -2,6 +2,7 @@ import { createElement } from 'react';
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 
 import { act, TestRenderer } from '@/test/renderer';
+import { isPendingClearStorageKey } from '@/test/pending-clear-storage';
 
 import { type useCondenseToolCallsPreference } from './use-condense-tool-calls-preference';
 
@@ -18,6 +19,13 @@ const { toastError } = vi.hoisted(() => ({ toastError: vi.fn() }));
 vi.mock('@/lib/a11y/announcing-toast', () => ({ announcingToast: { error: toastError } }));
 
 const KEY = 'condense-tool-calls';
+
+function mockStoredValue(value: string | null): void {
+  getItemAsync.mockImplementation(
+    // eslint-disable-next-line typescript-eslint/promise-function-async -- the test double resolves immediately
+    (key: string) => Promise.resolve(isPendingClearStorageKey(key) ? null : value)
+  );
+}
 
 type PreferenceHook = typeof useCondenseToolCallsPreference;
 
@@ -111,7 +119,7 @@ describe('condense-tool-calls store', () => {
   });
 
   it("reads the stored string 'true' as on", async () => {
-    getItemAsync.mockResolvedValue('true');
+    mockStoredValue('true');
     const { getCondenseToolCalls, useCondenseToolCallsPreference } =
       await import('./use-condense-tool-calls-preference');
     const renderer = await renderProbe(useCondenseToolCallsPreference);
@@ -123,7 +131,7 @@ describe('condense-tool-calls store', () => {
   });
 
   it("reads the stored string 'false' as off", async () => {
-    getItemAsync.mockResolvedValue('false');
+    mockStoredValue('false');
     const { getCondenseToolCalls, useCondenseToolCallsPreference } =
       await import('./use-condense-tool-calls-preference');
     const renderer = await renderProbe(useCondenseToolCallsPreference);
@@ -163,7 +171,7 @@ describe('condense-tool-calls store', () => {
   it('clearCondenseToolCallsPreference resets the value to the default and deletes the key', async () => {
     // Seed off, the opposite of the shipped default: the loaded value proves
     // the read ran, and only a clear that assigns the default can turn it on.
-    getItemAsync.mockResolvedValue('false');
+    mockStoredValue('false');
     const {
       clearCondenseToolCallsPreference,
       getCondenseToolCalls,
@@ -192,7 +200,7 @@ describe('condense-tool-calls store', () => {
   it('toasts common.couldNotSaveSetting and keeps the loaded off value when the write fails', async () => {
     // Seed off so the loaded value differs from both the shipped default and
     // the rejected choice: only a choice dropped on failure keeps it off.
-    getItemAsync.mockResolvedValue('false');
+    mockStoredValue('false');
     setItemAsync.mockRejectedValue(new Error('disk full'));
     const { getCondenseToolCalls, setCondenseToolCalls, useCondenseToolCallsPreference } =
       await import('./use-condense-tool-calls-preference');

@@ -1,5 +1,7 @@
 import { beforeEach, describe, expect, it, vi } from 'vitest';
 
+import { isPendingClearStorageKey } from '@/test/pending-clear-storage';
+
 import type * as AuthEpochModule from '@/lib/auth/auth-epoch';
 
 import type * as OAuthStoreModule from './remote-mcp-oauth-store';
@@ -20,7 +22,10 @@ const CLIENT = { client_id: 'client' };
 /** A disk read that answers only when the test says so. */
 function heldDiskRead(stored: string | null): () => void {
   const read = Promise.withResolvers<string | null>();
-  getItemAsync.mockReturnValue(read.promise);
+  getItemAsync.mockImplementation(
+    // eslint-disable-next-line typescript-eslint/promise-function-async -- the held read is released by the test
+    (key: string) => (isPendingClearStorageKey(key) ? Promise.resolve(null) : read.promise)
+  );
   return () => {
     read.resolve(stored);
   };

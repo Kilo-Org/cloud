@@ -1,5 +1,7 @@
 import { beforeEach, describe, expect, it, vi } from 'vitest';
 
+import { isPendingClearStorageKey } from '@/test/pending-clear-storage';
+
 const { getItemAsync, setItemAsync, deleteItemAsync } = vi.hoisted(() => ({
   getItemAsync: vi.fn(),
   setItemAsync: vi.fn(),
@@ -101,7 +103,10 @@ describe('collapsed-connect-ctas store', () => {
 
   it('merges a pending write with the persisted list the read returns', async () => {
     const readGate = deferred();
-    getItemAsync.mockImplementation(async () => {
+    getItemAsync.mockImplementation(async (key: string) => {
+      if (isPendingClearStorageKey(key)) {
+        return null;
+      }
       await readGate.promise;
       return '["github"]';
     });

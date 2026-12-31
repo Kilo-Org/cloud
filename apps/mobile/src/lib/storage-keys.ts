@@ -227,6 +227,14 @@ export const REVIEWER_SCOPE_NAMES_KEY = 'reviewer-scope-names';
 export const PENDING_CLEAR_REGISTRY_KEY = 'pending-clear-registry';
 
 /**
+ * Legacy per-key pending-clear marker key, retained so markers written before
+ * the shared registry can be detected and cleaned during the upgrade.
+ */
+export function pendingClearMarkerKey(key: string): string {
+  return `pending-clear-${key}`;
+}
+
+/**
  * Injective hex-encoding of a per-user storage key: reversible, alphanumeric,
  * no collisions. Shared by the analytics, voice-network consent, and
  * tour-completion records.

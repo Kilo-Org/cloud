@@ -1,5 +1,7 @@
 import { beforeEach, describe, expect, it, vi } from 'vitest';
 
+import { isPendingClearStorageKey } from '@/test/pending-clear-storage';
+
 import type * as TrustedHostsModule from './use-trusted-hosts';
 import {
   clearTrustedHosts,
@@ -113,7 +115,10 @@ describe('trusted host store', () => {
   it('merges a Trust write with the pre-loaded persisted list', async () => {
     // A cold store reads this list on import and must preserve it when a new
     // host is trusted later.
-    getItemAsync.mockResolvedValue('["existing.com"]');
+    getItemAsync.mockImplementation(
+      // eslint-disable-next-line typescript-eslint/promise-function-async -- the test double resolves immediately
+      (key: string) => Promise.resolve(isPendingClearStorageKey(key) ? null : '["existing.com"]')
+    );
     const mod = await freshTrustedHosts();
 
     // The module-scope preload resolved the persisted list.
@@ -136,8 +141,8 @@ describe('trusted host store', () => {
   it('preserves the persisted list when a host is trusted before the preload resolves', async () => {
     const read = Promise.withResolvers<string | null>();
     getItemAsync.mockImplementation(
-      // eslint-disable-next-line typescript-eslint/promise-function-async -- the read must stay pending until the test releases it
-      () => read.promise
+      // eslint-disable-next-line typescript-eslint/promise-function-async -- the held read is released by the test
+      (key: string) => (isPendingClearStorageKey(key) ? Promise.resolve(null) : read.promise)
     );
     const mod = await freshTrustedHosts();
 
@@ -161,8 +166,8 @@ describe('trusted host store', () => {
   it('replaces persisted hosts instead of merging them when disk load is pending', async () => {
     const read = Promise.withResolvers<string | null>();
     getItemAsync.mockImplementation(
-      // eslint-disable-next-line typescript-eslint/promise-function-async -- keep read pending during replacement
-      () => read.promise
+      // eslint-disable-next-line typescript-eslint/promise-function-async -- the held read is released by the test
+      (key: string) => (isPendingClearStorageKey(key) ? Promise.resolve(null) : read.promise)
     );
     const mod = await freshTrustedHosts();
     const replacing = mod.setTrustedHosts(['new.com']);

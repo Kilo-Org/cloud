@@ -1,5 +1,7 @@
 import { beforeEach, describe, expect, it, vi } from 'vitest';
 
+import { isPendingClearStorageKey } from '@/test/pending-clear-storage';
+
 import type * as RemoteMcpStoreModule from './remote-mcp-store';
 import {
   addRemoteMcpServer,
@@ -286,7 +288,10 @@ describe('remote MCP server store', () => {
   });
 
   it('starts empty when the persisted value is malformed', async () => {
-    getItemAsync.mockResolvedValue('{not json');
+    getItemAsync.mockImplementation(
+      // eslint-disable-next-line typescript-eslint/promise-function-async -- the test double resolves immediately
+      (key: string) => Promise.resolve(isPendingClearStorageKey(key) ? null : '{not json')
+    );
     const mod = await freshStore();
 
     await mod.whenRemoteMcpServersLoaded();
@@ -303,7 +308,11 @@ describe('remote MCP server store', () => {
       auth: { type: 'none' },
       enabled: true,
     };
-    getItemAsync.mockResolvedValue(JSON.stringify([stored]));
+    getItemAsync.mockImplementation(
+      // eslint-disable-next-line typescript-eslint/promise-function-async -- the test double resolves immediately
+      (key: string) =>
+        Promise.resolve(isPendingClearStorageKey(key) ? null : JSON.stringify([stored]))
+    );
     const mod = await freshStore();
 
     await mod.whenRemoteMcpServersLoaded();
@@ -314,8 +323,8 @@ describe('remote MCP server store', () => {
   it('reports the list unread until the disk read settles', async () => {
     const read = Promise.withResolvers<string | null>();
     getItemAsync.mockImplementation(
-      // eslint-disable-next-line typescript-eslint/promise-function-async -- the read must stay pending until the test releases it
-      () => read.promise
+      // eslint-disable-next-line typescript-eslint/promise-function-async -- the held read is released by the test
+      (key: string) => (isPendingClearStorageKey(key) ? Promise.resolve(null) : read.promise)
     );
     const mod = await freshStore();
 
@@ -330,8 +339,8 @@ describe('remote MCP server store', () => {
   it('unions a write with the persisted list when it races the cold read', async () => {
     const read = Promise.withResolvers<string | null>();
     getItemAsync.mockImplementation(
-      // eslint-disable-next-line typescript-eslint/promise-function-async -- the read must stay pending until the test releases it
-      () => read.promise
+      // eslint-disable-next-line typescript-eslint/promise-function-async -- the held read is released by the test
+      (key: string) => (isPendingClearStorageKey(key) ? Promise.resolve(null) : read.promise)
     );
     const mod = await freshStore();
 

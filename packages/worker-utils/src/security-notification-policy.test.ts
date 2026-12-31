@@ -212,6 +212,18 @@ describe('security notification policy', () => {
     expect(
       parseSecurityNotificationConfigState({ configIsEnabled: false, configConfig: {} })
     ).toEqual({ state: 'disabled' });
+    expect(
+      parseSecurityNotificationConfigState({
+        configIsEnabled: false,
+        configConfig: { new_finding_notifications_enabled: 'invalid' },
+      })
+    ).toEqual({ state: 'disabled' });
+    expect(
+      parseSecurityNotificationConfigState({
+        configIsEnabled: null,
+        configConfig: { new_finding_notifications_enabled: 'invalid' },
+      })
+    ).toEqual({ state: 'disabled' });
     const malformed = parseSecurityNotificationConfigState({
       configIsEnabled: true,
       configConfig: { new_finding_notifications_enabled: 'invalid' },

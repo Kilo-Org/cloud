@@ -29,6 +29,12 @@ export type ReportedSessionTitleResult =
   | { kind: 'unavailable' }
   | { kind: 'applied'; row: SessionEventDbRow };
 
+// Matches the whitespace set removed by JavaScript `String.prototype.trim`,
+// so the SQL placeholder predicate agrees with `isDefaultSessionTitle`.
+const JS_TRIM_WHITESPACE_CLASS =
+  '[\\u0009\\u000A\\u000B\\u000C\\u000D\\u0020\\u00A0\\u1680\\u2000-\\u200A\\u2028\\u2029\\u202F\\u205F\\u3000\\uFEFF]';
+const JS_TRIM_PATTERN = `^${JS_TRIM_WHITESPACE_CLASS}+|${JS_TRIM_WHITESPACE_CLASS}+$`;
+
 export async function applyReportedSessionTitle(
   db: Pick<WorkerDb, 'select' | 'update'>,
   params: {
@@ -108,8 +114,9 @@ export async function applyReportedSessionTitle(
   // atomic: a real title (user rename or generated title) that commits after
   // this request's read still wins. Without this predicate a late or retried
   // placeholder report would overwrite it via the ownership-only WHERE clause.
-  // Trim the stored title to mirror `isDefaultSessionTitle`.
-  const placeholderOnly = sql`(${cli_sessions_v2.title} is null or btrim(${cli_sessions_v2.title}) ~ ${DEFAULT_SESSION_TITLE_PATTERN.source})`;
+  // Trim the stored title with JavaScript's whitespace set to mirror
+  // `isDefaultSessionTitle`, not just ASCII spaces.
+  const placeholderOnly = sql`(${cli_sessions_v2.title} is null or regexp_replace(${cli_sessions_v2.title}, ${JS_TRIM_PATTERN}, '', 'g') ~ ${DEFAULT_SESSION_TITLE_PATTERN.source})`;
 
   const writeWhere = generated
     ? and(

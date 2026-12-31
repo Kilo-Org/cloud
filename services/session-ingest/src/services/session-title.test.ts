@@ -195,7 +195,9 @@ describe('applyReportedSessionTitle', () => {
       applyReportedSessionTitle(db, { ...baseParams, input: input('Generated title', true) })
     ).resolves.toEqual({ kind: 'applied', row: generatedRow });
     expect(queries).toHaveLength(2);
-    expect(queries[1]!.sql).toMatch(/btrim\("cli_sessions_v2"\."title"\)\s*~\s*\$\d+/);
+    expect(queries[1]!.sql).toMatch(
+      /regexp_replace\("cli_sessions_v2"\."title",\s*\$\d+,\s*''\s*,\s*'g'\)\s*~\s*\$\d+/
+    );
   });
 
   it('matches padded placeholders in the atomic update predicate for placeholder reports', async () => {
@@ -210,7 +212,32 @@ describe('applyReportedSessionTitle', () => {
       })
     ).resolves.toEqual({ kind: 'applied', row: RETURNED_ROW });
     expect(queries).toHaveLength(2);
-    expect(queries[1]!.sql).toMatch(/btrim\("cli_sessions_v2"\."title"\)\s*~\s*\$\d+/);
+    expect(queries[1]!.sql).toMatch(
+      /regexp_replace\("cli_sessions_v2"\."title",\s*\$\d+,\s*''\s*,\s*'g'\)\s*~\s*\$\d+/
+    );
+  });
+
+  it('trims the full JavaScript whitespace set in the SQL placeholder predicate', async () => {
+    const { db, queries } = makeDb({
+      existing: { title: `\t\n${PLACEHOLDER}\r\v\f`, updated_at: EXISTING_UPDATED_AT },
+    });
+
+    await expect(
+      applyReportedSessionTitle(db, {
+        ...baseParams,
+        input: input(`\u00A0${PLACEHOLDER}\u3000`, false),
+      })
+    ).resolves.toEqual({ kind: 'applied', row: RETURNED_ROW });
+    expect(queries).toHaveLength(2);
+
+    const params = queries[1]!.params;
+    const trimPattern = params.find(
+      param => typeof param === 'string' && param.includes('\\u0009')
+    );
+    expect(trimPattern).toBeDefined();
+    const trimmed = `\t\n${PLACEHOLDER}\r\v\f`.replace(new RegExp(trimPattern as string, 'g'), '');
+    expect(trimmed).toBe(PLACEHOLDER);
+    expect(DEFAULT_SESSION_TITLE_PATTERN.test(trimmed)).toBe(true);
   });
 
   it('requires active organization access in both the read and write predicates', async () => {

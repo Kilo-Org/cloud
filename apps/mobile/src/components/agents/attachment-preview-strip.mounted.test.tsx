@@ -1244,32 +1244,34 @@ describe('AttachmentPreviewStrip — thumbnail decode fallback', () => {
 });
 
 describe('dragTargetIndex', () => {
-  const UNIFORM = [192, 192, 192];
+  // w-48 at the app's 14 dp rem: 12 * 14 = 168 dp.
+  const UNIFORM = [168, 168, 168];
 
   it('stays put below the midpoint crossing', () => {
     expect(dragTargetIndex(0, UNIFORM, 0)).toBe(0);
-    expect(dragTargetIndex(0, UNIFORM, 198)).toBe(0);
+    expect(dragTargetIndex(0, UNIFORM, 174)).toBe(0);
   });
 
   it('crosses one slot at the midpoint and clamps at the end', () => {
-    expect(dragTargetIndex(0, UNIFORM, 199)).toBe(1);
-    expect(dragTargetIndex(0, UNIFORM, 398)).toBe(2);
+    expect(dragTargetIndex(0, UNIFORM, 175)).toBe(1);
+    expect(dragTargetIndex(0, UNIFORM, 350)).toBe(2);
     expect(dragTargetIndex(0, UNIFORM, 9999)).toBe(2);
   });
 
   it('moves left symmetrically', () => {
-    expect(dragTargetIndex(2, UNIFORM, -199)).toBe(1);
-    expect(dragTargetIndex(2, UNIFORM, -398)).toBe(0);
+    expect(dragTargetIndex(2, UNIFORM, -175)).toBe(1);
+    expect(dragTargetIndex(2, UNIFORM, -350)).toBe(0);
     expect(dragTargetIndex(2, UNIFORM, -9999)).toBe(0);
   });
 
   it('uses each chip width for mixed image/document rows', () => {
-    // image (80) then documents (192). Crossing 0 -> 1 needs 80/2 + 7 + 192/2 = 143.
-    expect(dragTargetIndex(0, [80, 192, 192], 142)).toBe(0);
-    expect(dragTargetIndex(0, [80, 192, 192], 143)).toBe(1);
-    // Crossing 1 -> 0 back needs 192/2 + 7 + 80/2 = 143.
-    expect(dragTargetIndex(1, [80, 192, 192], -142)).toBe(1);
-    expect(dragTargetIndex(1, [80, 192, 192], -143)).toBe(0);
+    // image w-20 (70 dp) then document w-48 (168 dp).
+    // Crossing 0 -> 1 needs 70/2 + 7 + 168/2 = 126.
+    expect(dragTargetIndex(0, [70, 168, 168], 125)).toBe(0);
+    expect(dragTargetIndex(0, [70, 168, 168], 126)).toBe(1);
+    // Crossing 1 -> 0 back needs 168/2 + 7 + 70/2 = 126.
+    expect(dragTargetIndex(1, [70, 168, 168], -125)).toBe(1);
+    expect(dragTargetIndex(1, [70, 168, 168], -126)).toBe(0);
   });
 });
 
@@ -1369,8 +1371,8 @@ describe('AttachmentPreviewStrip — drag reorder', () => {
       { onReorder }
     );
 
-    // Every document chip measures 192pt wide (w-48).
-    measureChips(renderer, 192);
+    // Every document chip measures 168 dp wide (w-48 at the app's 14 dp rem).
+    measureChips(renderer, 168);
 
     const firstGesture = gestureHandlerMock.gestures[0];
     if (!firstGesture) {
@@ -1401,7 +1403,7 @@ describe('AttachmentPreviewStrip — drag reorder', () => {
       ],
       { onReorder }
     );
-    measureChips(renderer, 192);
+    measureChips(renderer, 168);
 
     const firstGesture = gestureHandlerMock.gestures[0];
     if (!firstGesture) {

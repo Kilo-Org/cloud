@@ -10,7 +10,6 @@ import {
 } from '@/lib/credits/store-products-loader';
 import { type StoreCreditProduct } from '@/lib/credits/store-products';
 import { bumpAuthEpoch } from '@/lib/auth/auth-epoch';
-import { resetCreditPurchaseIntentForTests } from '@/lib/credits/credit-purchase-intent';
 import { resetCreditPurchaseAuthorityForTests } from '@/lib/credits/credit-purchase-authority';
 import {
   resetInlinePurchaseErrorOwnership,
@@ -230,7 +229,6 @@ beforeEach(() => {
   mockedIap.requestPurchase.mockReset();
   mockedIap.getAvailablePurchases.mockReset();
   mockedQuery.completePurchase.mockReset();
-  resetCreditPurchaseIntentForTests();
   resetCreditPurchaseAuthorityForTests();
   resetInlinePurchaseErrorOwnership();
   resetPurchaseErrorToastDedup();

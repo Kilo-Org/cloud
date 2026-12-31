@@ -81,20 +81,40 @@ describe('MCP invoke tenant binding', () => {
       expect(mcpInvokeTenantMatches(org, undefined, resource)).toBe(true);
     }
     expect(isMcpDelegatedReadPath('models.list')).toBe(false);
+    expect(isMcpDelegatedReadPath('models.defaults')).toBe(false);
+    expect(isMcpDelegatedReadPath('models.stats')).toBe(false);
+    expect(isMcpDelegatedReadPath('models.statsBySlug')).toBe(false);
     expect(ORG_PENDING_INTERACTIONS_PROCEDURE).toBe(
       'organizations.cloudAgentNext.getPendingInteractions'
     );
   });
 
-  it.each(['models.list', 'models.preferred', 'models.providerNames'])(
-    'classifies inputless model read %s with an empty schema as resource-scoped',
-    path => {
-      const tenant = mcpInvokeTenantForCatalogTarget(path, {});
-      expect(tenant).toEqual({ kind: 'resource' });
-      expect(mcpInvokeTenantMatches(org, undefined, tenant)).toBe(true);
-      expect(mcpInvokeTenantMatches(null, undefined, tenant)).toBe(true);
-    }
-  );
+  it.each([
+    'models.list',
+    'models.preferred',
+    'models.providerNames',
+    'models.defaults',
+    'models.stats',
+  ])('classifies inputless model read %s with an empty schema as resource-scoped', path => {
+    const tenant = mcpInvokeTenantForCatalogTarget(path, {});
+    expect(tenant).toEqual({ kind: 'resource' });
+    expect(mcpInvokeTenantMatches(org, undefined, tenant)).toBe(true);
+    expect(mcpInvokeTenantMatches(null, undefined, tenant)).toBe(true);
+  });
+
+  it('classifies the slug model stats read as a resource target for catalog callers', () => {
+    const schema = {
+      $schema: 'https://json-schema.org/draft/2020-12/schema',
+      type: 'object',
+      properties: { slug: { type: 'string', minLength: 1 } },
+      required: ['slug'],
+    };
+    const tenant = mcpInvokeTenantForCatalogTarget('models.statsBySlug', schema);
+    expect(tenant).toEqual({ kind: 'resource' });
+    expect(mcpInvokeTenantMatches(org, { slug: 'model' }, tenant)).toBe(true);
+    expect(mcpInvokeTenantMatches(null, { slug: 'model' }, tenant)).toBe(true);
+    expect(mcpInvokeTenantForCatalogTarget('models.statsBySlug', {})).toEqual({ kind: 'personal' });
+  });
 
   it('keeps non-model targets with an empty schema personal', () => {
     expect(mcpInvokeTenantForCatalogTarget('user.getMe', {})).toEqual({ kind: 'personal' });

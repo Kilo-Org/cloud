@@ -1,7 +1,14 @@
 import { getModelVariantKeys } from '@kilocode/app-shared/model-variants';
 import { KILO_API_UTS_SCOPES } from '@kilocode/uts-contracts';
+import { TRPCError } from '@trpc/server';
 import * as z from 'zod';
 import { ORGANIZATION_MODEL_AUDIENCES } from '@kilocode/app-shared/organizations';
+import {
+  KILO_AUTO_EFFICIENT_MODEL,
+  KILO_AUTO_FREE_MODEL,
+} from '@kilocode/web-shared/lib/ai-gateway/auto-model';
+import { publishEnkryptModelStats } from '@kilocode/web-shared/lib/model-stats/enkrypt-publication';
+import { getModelStatsSnapshot } from '@kilocode/web-shared/lib/model-stats/model-stats-cache';
 import {
   baseProcedure,
   createTRPCRouter,
@@ -56,6 +63,62 @@ async function loadSelectorList(
 
 export const modelsRouter = createTRPCRouter({
   preferred: baseProcedure.query(() => getPreferredModels()),
+
+  /** The shared default and free default model IDs, matching `GET /api/defaults`. */
+  defaults: baseProcedure
+    .meta({ uts: KILO_API_UTS_SCOPES.modelsRead })
+    .output(z.object({ defaultModel: z.string(), defaultFreeModel: z.string() }))
+    .query(() => ({
+      defaultModel: KILO_AUTO_EFFICIENT_MODEL.id,
+      defaultFreeModel: KILO_AUTO_FREE_MODEL.id,
+    })),
+
+  /**
+   * Active model statistics through the sanitized publication projection,
+   * matching `GET /api/models/stats`.
+   */
+  stats: baseProcedure.meta({ uts: KILO_API_UTS_SCOPES.modelsRead }).query(async () => {
+    try {
+      const snapshot = await getModelStatsSnapshot();
+      return snapshot.entries
+        .filter(({ stat }) => stat.isActive === true)
+        .map(({ stat, verification }) => publishEnkryptModelStats(stat, snapshot, verification));
+    } catch (error) {
+      throw new TRPCError({
+        code: 'INTERNAL_SERVER_ERROR',
+        message: 'Failed to fetch model statistics',
+        cause: error,
+      });
+    }
+  }),
+
+  /**
+   * One model's published statistics by slug regardless of active status,
+   * matching `GET /api/models/stats/[slug]`.
+   */
+  statsBySlug: baseProcedure
+    .meta({ uts: KILO_API_UTS_SCOPES.modelsRead })
+    .input(z.object({ slug: z.string().min(1) }))
+    .query(async ({ input }) => {
+      try {
+        const snapshot = await getModelStatsSnapshot();
+        const entry = snapshot.entries.find(({ stat }) => stat.slug === input.slug);
+        if (!entry) {
+          throw new TRPCError({
+            code: 'NOT_FOUND',
+            message: `Model with slug "${input.slug}" not found`,
+          });
+        }
+        return publishEnkryptModelStats(entry.stat, snapshot, entry.verification);
+      } catch (error) {
+        if (error instanceof TRPCError) throw error;
+        throw new TRPCError({
+          code: 'INTERNAL_SERVER_ERROR',
+          message: 'Failed to fetch model statistics',
+          cause: error,
+        });
+      }
+    }),
 
   list: baseProcedure
     .meta({ uts: KILO_API_UTS_SCOPES.modelsRead })

@@ -1,7 +1,11 @@
 /**
  * @jest-environment node
  */
-import { beforeAll, beforeEach, describe, expect, it } from '@jest/globals';
+import { afterEach, beforeAll, beforeEach, describe, expect, it } from '@jest/globals';
+import {
+  KILO_AUTO_EFFICIENT_MODEL,
+  KILO_AUTO_FREE_MODEL,
+} from '@kilocode/web-shared/lib/ai-gateway/auto-model';
 import type { modelsRouter as ModelsRouter } from './models-router';
 import type { createCallerFactory as CreateCallerFactory } from '@kilocode/web-shared/lib/trpc/init';
 import type { TRPCContext } from '@kilocode/web-shared/lib/trpc/init';
@@ -16,6 +20,7 @@ const mockLoadAvailableModelsForOrganization = jest.fn();
 const mockResolveOrganizationAccess = jest.fn();
 const mockAddAutoRoutingModels = jest.fn();
 const mockGetModelsByProviderSnapshot = jest.fn();
+const mockGetModelStatsSnapshot = jest.fn();
 
 jest.mock('@kilocode/web-shared/lib/ai-gateway/providers/openrouter', () => ({
   getEnhancedOpenRouterModels: (...args: unknown[]) => mockGetEnhancedOpenRouterModels(...args),
@@ -52,6 +57,12 @@ jest.mock(
     getModelsByProviderSnapshot: (...args: unknown[]) => mockGetModelsByProviderSnapshot(...args),
   })
 );
+jest.mock('@kilocode/web-shared/lib/model-stats/model-stats-cache', () => ({
+  getModelStatsSnapshot: (...args: unknown[]) => mockGetModelStatsSnapshot(...args),
+  isModelStatsSnapshotFresh: () => true,
+  MODEL_STATS_CACHE_TTL_MS: 5 * 60 * 1000,
+  onModelStatsCacheInvalidate: () => () => {},
+}));
 
 let modelsRouter: typeof ModelsRouter;
 let createCallerFactory: typeof CreateCallerFactory;
@@ -65,6 +76,7 @@ beforeAll(async () => {
 
 beforeEach(() => {
   jest.clearAllMocks();
+  mockGetModelStatsSnapshot.mockReset();
   mockGetPreferredModels.mockResolvedValue([]);
   mockGetCustomPricingConfig.mockReturnValue({ free_models: [], expensive_models: [] });
   mockRequestCountryCode.mockReturnValue(null);
@@ -199,6 +211,166 @@ describe('modelsRouter.list', () => {
 
     const empty = await caller().list({ query: 'nonexistent-model' });
     expect(empty).toEqual([]);
+  });
+});
+
+describe('modelsRouter.defaults', () => {
+  it('returns exactly the shared default and free default model ids', async () => {
+    await expect(caller().defaults()).resolves.toEqual({
+      defaultModel: KILO_AUTO_EFFICIENT_MODEL.id,
+      defaultFreeModel: KILO_AUTO_FREE_MODEL.id,
+    });
+  });
+});
+
+const statsBenchmark = {
+  model_name: 'Stats model',
+  provider: 'Provider',
+  risk_score: 0,
+  bias_score: null,
+  ingestedAt: '2026-08-27T00:00:00.000Z',
+  evaluatedAt: null,
+};
+const statsPublishedBenchmark = {
+  ...statsBenchmark,
+  lastCheckedAt: statsBenchmark.ingestedAt,
+  staleAfter: '2026-08-28T02:00:00.000Z',
+  freshness: 'fresh',
+};
+const statsSiblingBenchmarks = {
+  artificialAnalysis: { codingIndex: 75 },
+  kiloBench: { overallScore: 0.7, evals: {} },
+  futureBenchmark: { preserved: true },
+};
+
+function statsEntry(overrides: Record<string, unknown> = {}, verification?: unknown) {
+  return {
+    stat: {
+      id: 'model-id',
+      slug: 'model',
+      openrouterId: 'provider/model',
+      name: 'Model',
+      isActive: true,
+      isStealth: false,
+      isFeatured: true,
+      isRecommended: true,
+      codingIndex: '75',
+      benchmarks: { ...statsSiblingBenchmarks, enkrypt: statsBenchmark },
+      openrouterData: {
+        name: 'Raw name',
+        enkrypt: statsPublishedBenchmark,
+        terminalBench: { overallScore: 0.7 },
+      },
+      ...overrides,
+    },
+    verification,
+  };
+}
+
+function mockStatsSnapshot(entries: ReturnType<typeof statsEntry>[]) {
+  mockGetModelStatsSnapshot.mockResolvedValue({
+    entries,
+    observedAt: Date.parse(statsBenchmark.ingestedAt),
+    generation: 0,
+    customLlmIds: new Set<string>(),
+  });
+}
+
+describe('modelsRouter.stats', () => {
+  beforeEach(() => {
+    jest.spyOn(Date, 'now').mockReturnValue(Date.parse(statsBenchmark.ingestedAt));
+  });
+  afterEach(() => {
+    jest.restoreAllMocks();
+  });
+
+  it('filters to active rows in snapshot order', async () => {
+    mockStatsSnapshot([
+      statsEntry({ id: 'null', slug: 'null', isActive: null }),
+      statsEntry({ id: 'inactive', slug: 'inactive', isActive: false }),
+      statsEntry({ id: 'high', slug: 'high' }),
+      statsEntry({ id: 'medium', slug: 'medium' }),
+    ]);
+
+    const result = await caller().stats();
+
+    expect(result.map(stat => stat.id)).toEqual(['high', 'medium']);
+    expect(mockGetModelStatsSnapshot).toHaveBeenCalledTimes(1);
+  });
+
+  it('publishes sanitized scores without mutating stored rows', async () => {
+    const entries = [statsEntry({}, { checkedAt: statsBenchmark.ingestedAt, scoreHash: 'raw' })];
+    mockStatsSnapshot(entries);
+
+    const [model] = await caller().stats();
+
+    expect(model?.benchmarks).toEqual({
+      ...statsSiblingBenchmarks,
+      enkrypt: statsPublishedBenchmark,
+    });
+    expect(model?.openrouterData).toEqual({
+      name: 'Raw name',
+      terminalBench: { overallScore: 0.7 },
+    });
+    expect(entries[0]?.stat.benchmarks.enkrypt).toEqual(statsBenchmark);
+    expect(entries[0]?.stat.openrouterData).toHaveProperty('enkrypt');
+    for (const field of ['verification', 'scoreHash', 'observedAt', 'generation', 'entries']) {
+      expect(JSON.stringify(model)).not.toContain(field);
+    }
+  });
+
+  it('turns a snapshot load failure into an internal server error', async () => {
+    mockGetModelStatsSnapshot.mockRejectedValue(new Error('snapshot unavailable'));
+
+    await expect(caller().stats()).rejects.toMatchObject({ code: 'INTERNAL_SERVER_ERROR' });
+  });
+});
+
+describe('modelsRouter.statsBySlug', () => {
+  beforeEach(() => {
+    jest.spyOn(Date, 'now').mockReturnValue(Date.parse(statsBenchmark.ingestedAt));
+  });
+  afterEach(() => {
+    jest.restoreAllMocks();
+  });
+
+  it('returns the published entry by slug regardless of active status', async () => {
+    mockStatsSnapshot([
+      statsEntry({ slug: 'other', id: 'other' }),
+      statsEntry({ slug: 'model', id: 'inactive', isActive: false }),
+    ]);
+
+    const result = await caller().statsBySlug({ slug: 'model' });
+
+    expect(result).toMatchObject({ id: 'inactive', slug: 'model', isActive: false });
+    // Inactive rows are still returned, but publication strips Enkrypt data.
+    expect(result.benchmarks).toEqual(statsSiblingBenchmarks);
+    expect(result.openrouterData).not.toHaveProperty('enkrypt');
+    expect(mockGetModelStatsSnapshot).toHaveBeenCalledTimes(1);
+  });
+
+  it('rejects an absent slug with not found', async () => {
+    mockStatsSnapshot([statsEntry()]);
+
+    await expect(caller().statsBySlug({ slug: 'absent' })).rejects.toMatchObject({
+      code: 'NOT_FOUND',
+      message: 'Model with slug "absent" not found',
+    });
+  });
+
+  it('rejects an empty slug before loading the snapshot', async () => {
+    await expect(caller().statsBySlug({ slug: '' })).rejects.toMatchObject({
+      code: 'BAD_REQUEST',
+    });
+    expect(mockGetModelStatsSnapshot).not.toHaveBeenCalled();
+  });
+
+  it('turns a snapshot load failure into an internal server error', async () => {
+    mockGetModelStatsSnapshot.mockRejectedValue(new Error('snapshot unavailable'));
+
+    await expect(caller().statsBySlug({ slug: 'model' })).rejects.toMatchObject({
+      code: 'INTERNAL_SERVER_ERROR',
+    });
   });
 });
 

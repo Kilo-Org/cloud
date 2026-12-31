@@ -309,8 +309,11 @@ export const FIRST_PARTY_UTS_PROCEDURES: Readonly<
     'kilo-api:models.read': [
       'modelPreferences.get',
       'models.byProvider',
+      'models.defaults',
       'models.list',
       'models.providerNames',
+      'models.stats',
+      'models.statsBySlug',
     ],
     'kilo-api:organizations.audit.read': [
       'organizations.auditLogs.list',

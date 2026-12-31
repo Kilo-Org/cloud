@@ -2,6 +2,8 @@ import { createElement } from 'react';
 import { act, TestRenderer } from '@/test/renderer';
 import { beforeEach, describe, expect, it, vi } from 'vitest';
 
+import { RootConsentGateProvider } from '@/lib/hooks/use-root-consent-gate';
+
 import { TourAutoOpen } from './tour-auto-open';
 
 const routerPush = vi.hoisted(() => vi.fn());
@@ -26,44 +28,30 @@ const usage = vi.hoisted(() => ({
   calls: [] as { userId: string | undefined; enabled: boolean }[],
 }));
 
-// The account's consent-gate state, standing in for the SecureStore record the
-// bootstrap gate reads. `accepted` by default: the pre-existing cases assume
-// consent is already on file.
-const consentGate = vi.hoisted(() => {
-  type ConsentChange = { userId: string; hasAccepted: boolean; optional: boolean };
-  type ConsentGateResult =
-    | { status: 'accepted'; optional: boolean }
-    | { status: 'needs-consent' }
-    | { status: 'error'; error: unknown };
-  const listeners = new Set<(change: ConsentChange) => void>();
+// The shared root consent-gate state supplied through the provider. `accepted`
+// by default: the pre-existing cases assume consent is already on file. The
+// direct consent reader always answers accepted so a local read would diverge
+// from this provider value.
+const consentGate = vi.hoisted(() => ({
+  status: 'accepted' as 'accepted' | 'needs-consent' | 'error' | 'checking',
+  check: vi.fn(() => ({ status: 'accepted' as const, optional: false })),
+  reset() {
+    this.status = 'accepted';
+    this.check.mockClear();
+  },
+}));
+
+function sharedGate() {
+  const status = consentGate.status;
   return {
-    status: 'accepted' as 'accepted' | 'needs-consent' | 'error',
-    check(): ConsentGateResult {
-      if (this.status === 'error') {
-        return { status: 'error', error: new Error('store') };
-      }
-      if (this.status === 'accepted') {
-        return { status: 'accepted', optional: false };
-      }
-      return { status: 'needs-consent' };
-    },
-    notify(change: ConsentChange) {
-      for (const listener of listeners) {
-        listener(change);
-      }
-    },
-    reset() {
-      this.status = 'accepted';
-      listeners.clear();
-    },
-    subscribe(listener: (change: ConsentChange) => void) {
-      listeners.add(listener);
-      return () => {
-        listeners.delete(listener);
-      };
-    },
+    accountUserId: state.userId ?? null,
+    consentChecked: status === 'accepted' || status === 'needs-consent',
+    needsConsent: status === 'needs-consent',
+    optionalConsent: false,
+    consentCheckError: status === 'error' ? new Error('store') : null,
+    retry: () => undefined,
   };
-});
+}
 
 vi.mock('expo-router', () => ({
   useRouter: () => ({ push: routerPush }),
@@ -108,14 +96,31 @@ vi.mock('@/lib/consent-gate', () => ({
 }));
 
 vi.mock('@/lib/consent', () => ({
-  subscribeToConsentChanges: (listener: Parameters<typeof consentGate.subscribe>[0]) =>
-    consentGate.subscribe(listener),
+  subscribeToConsentChanges: vi.fn(() => () => undefined),
 }));
 
-function mountAutoOpen(): TestRenderer.ReactTestRenderer {
+vi.mock('@/lib/telemetry/secure-store-events', () => ({
+  isKeychainInteractionRefused: () => false,
+}));
+
+vi.mock('@sentry/react-native', () => ({
+  captureException: vi.fn(),
+}));
+
+function renderAutoOpen(accountUserId: string | null) {
+  return createElement(
+    RootConsentGateProvider,
+    { gate: sharedGate(), accountUserId },
+    createElement(TourAutoOpen)
+  );
+}
+
+function mountAutoOpen(
+  accountUserId: string | null = state.userId ?? null
+): TestRenderer.ReactTestRenderer {
   const ref: { current: TestRenderer.ReactTestRenderer | undefined } = { current: undefined };
   act(() => {
-    ref.current = TestRenderer.create(createElement(TourAutoOpen));
+    ref.current = TestRenderer.create(renderAutoOpen(accountUserId));
   });
   const renderer = ref.current;
   if (!renderer) {
@@ -128,7 +133,7 @@ function mountAutoOpen(): TestRenderer.ReactTestRenderer {
 // preserved, so this exercises "later renders must not re-open the tour".
 function rerender(renderer: TestRenderer.ReactTestRenderer) {
   act(() => {
-    renderer.update(createElement(TourAutoOpen));
+    renderer.update(renderAutoOpen(state.userId ?? null));
   });
 }
 
@@ -445,6 +450,43 @@ describe('TourAutoOpen', () => {
     renderer.unmount();
   });
 
+  it('consumes the shared root gate instead of reading consent itself', async () => {
+    consentGate.status = 'needs-consent';
+    const renderer = mountAutoOpen();
+    await flushConsentRead();
+
+    expect(routerPush).not.toHaveBeenCalled();
+    expect(consentGate.check).not.toHaveBeenCalled();
+    expect(boot.spent).toBe(false);
+
+    renderer.unmount();
+  });
+
+  it.each(['checking', 'error'] as const)(
+    'holds while the shared root gate is %s',
+    async status => {
+      consentGate.status = status;
+      const renderer = mountAutoOpen();
+      await flushConsentRead();
+
+      expect(routerPush).not.toHaveBeenCalled();
+      expect(boot.spent).toBe(false);
+
+      renderer.unmount();
+    }
+  );
+
+  it('holds when the shared root gate belongs to another account', async () => {
+    consentGate.status = 'accepted';
+    const renderer = mountAutoOpen('user-2');
+    await flushConsentRead();
+
+    expect(routerPush).not.toHaveBeenCalled();
+    expect(boot.spent).toBe(false);
+
+    renderer.unmount();
+  });
+
   it('holds the launch account attempt until its stored decision has loaded', async () => {
     state.isLoaded = false;
     const renderer = mountAutoOpen();
@@ -522,11 +564,10 @@ describe('TourAutoOpen', () => {
     rerender(renderer);
     expect(routerPush).not.toHaveBeenCalled();
 
-    // The gate is answered: the change notification releases the hold and the
-    // tour opens exactly once.
+    // The gate is answered: the shared snapshot releases the hold and the tour
+    // opens exactly once.
     consentGate.status = 'accepted';
-    await flushConsentRead();
-    consentGate.notify({ userId: 'user-1', hasAccepted: true, optional: false });
+    rerender(renderer);
     await flushConsentRead();
     expect(routerPush).toHaveBeenCalledTimes(1);
     expect(routerPush).toHaveBeenCalledWith('/(app)/tour');

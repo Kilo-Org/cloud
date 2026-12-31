@@ -85,7 +85,7 @@ import { isPostHogReady, subscribeToPostHogReady } from '@/lib/analytics/posthog
 import { drainStartupTimings } from '@/lib/startup-drain';
 import { isStartupComplete, markStartup, markStartupComplete } from '@/lib/startup-timing';
 import { useAnalyticsConsentGate } from '@/lib/hooks/use-analytics-consent-gate';
-import { useRootConsentGate } from '@/lib/hooks/use-root-consent-gate';
+import { RootConsentGateProvider, useRootConsentGate } from '@/lib/hooks/use-root-consent-gate';
 import { useForceUpdate } from '@/lib/hooks/use-force-update';
 import {
   CONSENT_ROUTE_HREF,
@@ -338,13 +338,14 @@ function RootLayoutNav({
       retryOrganization();
     },
   });
+  const consentGate = useRootConsentGate({ hasSession, accountUserId });
   const {
     consentChecked,
     needsConsent,
     optionalConsent,
     consentCheckError,
     retry: retryConsentCheck,
-  } = useRootConsentGate({ hasSession, accountUserId });
+  } = consentGate;
   // A recreated activity has no splash once this runtime completed startup.
   const [startupFinished, setStartupFinished] = useState(isStartupComplete);
   // Reactive snapshot so the drain effect re-triggers when the PostHog
@@ -1116,7 +1117,12 @@ function RootLayoutNav({
         className={`flex-1 bg-background ${obscureTree ? 'opacity-0' : 'opacity-100'}`}
         pointerEvents={obscureTree ? 'none' : 'auto'}
       >
-        <Slot />
+        <RootConsentGateProvider
+          gate={consentGate}
+          accountUserId={hasSession && accountUserId ? accountUserId : null}
+        >
+          <Slot />
+        </RootConsentGateProvider>
       </View>
       {shouldShowBootstrapLoadingSurface({
         showBootstrapLoading,

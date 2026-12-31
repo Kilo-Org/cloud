@@ -1,5 +1,14 @@
 import * as Sentry from '@sentry/react-native';
-import { useCallback, useEffect, useRef, useState } from 'react';
+import {
+  createContext,
+  createElement,
+  type ReactNode,
+  useCallback,
+  useContext,
+  useEffect,
+  useRef,
+  useState,
+} from 'react';
 
 import { subscribeToConsentChanges } from '@/lib/consent';
 import { checkConsentGate } from '@/lib/consent-gate';
@@ -127,4 +136,39 @@ export function useRootConsentGate({ hasSession, accountUserId }: RootConsentGat
     consentCheckError: current?.status === 'error' ? current.error : null,
     retry,
   };
+}
+
+type RootConsentGateValue = ReturnType<typeof useRootConsentGate>;
+type SharedRootConsentGate = RootConsentGateValue & { readonly accountUserId: string | null };
+const RootConsentGateContext = createContext<SharedRootConsentGate | null>(null);
+const noop = () => undefined;
+// Mounts without the root provider (isolated layout tests, previews) hold the
+// tour rather than failing the tree: no account is accepted until the root
+// gate provides its snapshot.
+const detachedRootConsentGate: SharedRootConsentGate = {
+  accountUserId: null,
+  consentChecked: false,
+  needsConsent: false,
+  optionalConsent: false,
+  consentCheckError: null,
+  retry: noop,
+};
+export function RootConsentGateProvider({
+  gate,
+  accountUserId,
+  children,
+}: {
+  readonly gate: RootConsentGateValue;
+  readonly accountUserId: string | null;
+  readonly children?: ReactNode;
+}) {
+  return createElement(
+    RootConsentGateContext.Provider,
+    { value: { ...gate, accountUserId } },
+    children
+  );
+}
+
+export function useSharedRootConsentGate(): SharedRootConsentGate {
+  return useContext(RootConsentGateContext) ?? detachedRootConsentGate;
 }

@@ -28,16 +28,15 @@ export type GitHubTokenUnavailableReason = string;
 export const INTERNAL_AUTH_UNAVAILABLE_REASON = 'internal_auth_unavailable';
 
 /**
- * Owner/integration-level failures returned by `getTokenForRepositoryId` that will not heal on
- * their own within a retry window: a disconnected installation (`no_installation_found`) or an
- * inactive/mismatched integration (`integration_mismatch`). A missing platform integration id is a
- * per-finding orphan condition, handled on that row alone. Transient failures such as
- * `internal_auth_unavailable`, `refresh_failed`, and `database_not_configured` keep the bounded
- * per-row retry schedule.
+ * Owner-wide permanent token failures returned by `getTokenForRepositoryId`: only
+ * `no_installation_found` means the installation itself is gone. `integration_mismatch` can also
+ * be returned for a single repository unselected from `repository_access = 'selected'`, so it
+ * stays row-scoped and never pauses healthy sibling repositories. `missing_platform_integration_id`
+ * is a per-finding orphan condition, and transient failures such as `internal_auth_unavailable`,
+ * `refresh_failed`, and `database_not_configured` keep the bounded per-row retry schedule.
  */
 const PERMANENT_TOKEN_FAILURE_REASONS: Record<string, true> = {
   no_installation_found: true,
-  integration_mismatch: true,
 };
 
 export function isPermanentGitHubTokenFailure(reason: GitHubTokenUnavailableReason): boolean {

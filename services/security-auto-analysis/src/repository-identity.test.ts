@@ -190,14 +190,12 @@ describe('resolveFindingRepository token failures', () => {
     expect(isPermanentGitHubTokenFailure(INTERNAL_AUTH_UNAVAILABLE_REASON)).toBe(false);
   });
 
-  it.each(['no_installation_found', 'integration_mismatch'])(
-    'classifies %s as permanent',
-    reason => {
-      expect(isPermanentGitHubTokenFailure(reason)).toBe(true);
-    }
-  );
+  it.each(['no_installation_found'])('classifies %s as owner-wide permanent', reason => {
+    expect(isPermanentGitHubTokenFailure(reason)).toBe(true);
+  });
 
   it.each([
+    'integration_mismatch',
     'refresh_failed',
     'database_not_configured',
     'repository_not_installed',

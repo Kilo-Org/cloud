@@ -1923,7 +1923,7 @@ describe('consumeOwnerBatch batched processing', () => {
     );
     const getTokenForRepositoryId = vi.fn(async (params: { repositoryId: number }) =>
       params.repositoryId === 4242
-        ? { success: false, reason: 'integration_mismatch' }
+        ? { success: false, reason: 'no_installation_found' }
         : { success: true, token: 'github-token' }
     );
     vi.mocked(markOwnerTokenFailure).mockImplementation(async () => {
@@ -1982,6 +1982,46 @@ describe('consumeOwnerBatch batched processing', () => {
       })
     );
     expect(startSecurityAnalysis).not.toHaveBeenCalled();
+  });
+
+  it('keeps integration_mismatch row-scoped so an unlisted repo does not block a healthy sibling', async () => {
+    const secondFindingId = secondClaim.finding_id;
+    vi.mocked(claimRowsForOwner).mockResolvedValue(claimedRows([scheduledClaim, secondClaim]));
+    vi.mocked(getSecurityFindingsByIds).mockResolvedValue(
+      new Map([
+        [findingId, findingRecord(findingId, '4242')],
+        [secondFindingId, findingRecord(secondFindingId, '4243')],
+      ])
+    );
+    vi.stubGlobal(
+      'fetch',
+      vi.fn(async () => Response.json({ id: 4243, full_name: 'kilo/healthy-repo' }))
+    );
+    const getTokenForRepositoryId = vi.fn(async (params: { repositoryId: number }) =>
+      params.repositoryId === 4242
+        ? { success: false, reason: 'integration_mismatch' }
+        : { success: true, token: 'github-token' }
+    );
+    vi.mocked(startSecurityAnalysis).mockResolvedValue({
+      started: true,
+      triageOnly: false,
+      transition: { transitioned: true, fromState: 'pending', toState: 'running', attemptCount: 1 },
+    } as never);
+    const message = ownerMessage('dispatch-unlisted-repo');
+
+    await consumeOwnerBatch(
+      { queue: 'security-auto-analysis-owner', messages: [message] } as never,
+      {
+        ...scheduledEnv(),
+        GIT_TOKEN_SERVICE: { getTokenForRepositoryId },
+      } as unknown as CloudflareEnv
+    );
+
+    expect(markOwnerTokenFailure).not.toHaveBeenCalled();
+    expect(startSecurityAnalysis).toHaveBeenCalledTimes(1);
+    expect(startSecurityAnalysis).toHaveBeenCalledWith(
+      expect.objectContaining({ findingId: secondFindingId })
+    );
   });
 
   it('fails a transient token failure after the last attempt', async () => {

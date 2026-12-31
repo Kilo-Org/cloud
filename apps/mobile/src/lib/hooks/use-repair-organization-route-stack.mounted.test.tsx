@@ -3,6 +3,8 @@ import { createElement } from 'react';
 import { act, TestRenderer } from '@/test/renderer';
 import { beforeEach, describe, expect, it, vi } from 'vitest';
 
+import { resetPendingProfileRetirementsForTests } from '@/lib/profile-stack-retirement';
+
 import { useRepairOrganizationRouteStack } from './use-repair-organization-route-stack';
 
 type Route = { key: string; name: string; params?: object };
@@ -77,6 +79,7 @@ const r = (key: string, name: string, params?: object): Route => ({ key, name, p
 beforeEach(() => {
   pushMock.mockReset();
   resetMock.mockReset();
+  resetPendingProfileRetirementsForTests();
   nav.listeners.clear();
   nav.pathname = '/organization/guardrails';
 });
@@ -170,6 +173,34 @@ describe('useRepairOrganizationRouteStack', () => {
     endTransition();
 
     expect(resetMock).not.toHaveBeenCalled();
+  });
+
+  it('retires the original after the repairing screen unmounts', () => {
+    setStack([r('tabs', '(tabs)'), r('g', GUARDRAILS)], 1);
+    const repairing = mount();
+
+    act(() => {
+      repairing.unmount();
+    });
+    setStack(
+      [
+        r('tabs', '(tabs)'),
+        r('g', GUARDRAILS),
+        r('h', HUB, { stackRebuilt: '1' }),
+        r('g-rebuilt', GUARDRAILS, { stackRebuilt: '1' }),
+      ],
+      3
+    );
+
+    const rebuilt = mount();
+    act(() => {
+      rebuilt.unmount();
+    });
+
+    expect(resetMock).toHaveBeenCalledTimes(1);
+    const [nextState] = resetMock.mock.calls[0] as [State];
+    expect(nextState.routes.map(route => route.key)).toEqual(['tabs', 'h', 'g-rebuilt']);
+    expect(nextState.index).toBe(2);
   });
 
   it('builds the hub for a screen that is the only route of its Stack', () => {

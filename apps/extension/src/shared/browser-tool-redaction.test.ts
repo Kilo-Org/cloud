@@ -339,6 +339,21 @@ describe('body redaction', () => {
     expect(redactSensitiveBody('{"session":{"id":"SYN_ID"},')).toBe('{"session":"[REDACTED]"');
   });
 
+  it('replaces private-key material after a key ending in a delimiter', () => {
+    const pem = `${pemHeader}MIIEfixtureBody`;
+    const percentEncoded = encodeURIComponent(pem);
+    const unicodeEncoded = Array.from(pem, unicodeEscape).join('');
+
+    for (const key of ['a:', 'a,', 'a[', 'a{']) {
+      expect(redactSensitiveBody(`{"${key}":"${percentEncoded}","pad":"x"`)).toBe(
+        `{"${key}":"[REDACTED]","pad":"x"`
+      );
+      expect(redactSensitiveBody(`{"${key}":"${unicodeEncoded}","pad":"x"`)).toBe(
+        `{"${key}":"[REDACTED]","pad":"x"`
+      );
+    }
+  });
+
   it('replaces urlencoded listed-key values only', () => {
     expect(redactSensitiveBody('user=ada&password=hunter2&remember=true')).toBe(
       'user=ada&password=[REDACTED]&remember=true'

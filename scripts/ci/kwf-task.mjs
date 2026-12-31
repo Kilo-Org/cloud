@@ -984,7 +984,8 @@ function buildCommands(kind, input, options = {}) {
         steps: [
           step('pnpm', ['--filter', '@kilocode/trpc', 'run', 'build']),
           step('pnpm', ['--filter', '@kilocode/harness-sdk', 'run', 'build']),
-          step('./node_modules/.bin/oxlint', [
+          step('node', [
+            'scripts/ci/kwf-oxlint-parallel.mjs',
             '--config',
             'apps/mobile/.oxlintrc.json',
             'apps/mobile/src',
@@ -1419,6 +1420,7 @@ export function parseFailureAnnotations(output, cwd = process.cwd(), repoRoot = 
       message: text,
     });
   };
+  let oxlintDiagnostic = null;
   for (const raw of stripAnsi(output).split(/\r?\n/)) {
     const line = raw.trimEnd();
     let match = /^(.+?)\((\d+),(\d+)\):\s*(error|warning)\s+(.+)$/.exec(line);
@@ -1430,6 +1432,29 @@ export function parseFailureAnnotations(output, cwd = process.cwd(), repoRoot = 
     if (match) {
       add(match[1], Number(match[2]), Number(match[3]), match[4] ?? 'error', match[5]);
       continue;
+    }
+    match = /^\s*([x!])\s+([A-Za-z0-9@_./-]+\([^)]*\)):\s*(.+)$/.exec(line);
+    if (match) {
+      oxlintDiagnostic = {
+        level: match[1] === '!' ? 'warning' : 'error',
+        message: `${match[2]}: ${match[3]}`,
+      };
+      continue;
+    }
+    if (oxlintDiagnostic) {
+      const location = /^\s*,-\[(.+):(\d+):(\d+)\]$/.exec(line);
+      if (location) {
+        add(
+          location[1],
+          Number(location[2]),
+          Number(location[3]),
+          oxlintDiagnostic.level,
+          oxlintDiagnostic.message
+        );
+        oxlintDiagnostic = null;
+        continue;
+      }
+      if (line.trim() === '') oxlintDiagnostic = null;
     }
     if (/^\s+at\s+/.test(line)) {
       const trimmed = line.trim();

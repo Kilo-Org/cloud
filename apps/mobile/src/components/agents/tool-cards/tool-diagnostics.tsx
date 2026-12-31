@@ -1,4 +1,8 @@
-import { readToolPartDiagnostics } from '@kilocode/app-shared/tool-detail';
+import {
+  readToolDiagnostics as readSharedToolDiagnostics,
+  readToolPartDiagnostics as readSharedToolPartDiagnostics,
+  type ToolDiagnostic,
+} from '@kilocode/app-shared/tool-detail';
 import { type ToolPart } from '@kilocode/cloud-agent-sdk';
 import { View } from 'react-native';
 
@@ -7,7 +11,22 @@ import { Text } from '@/components/ui/text';
 import { isolateBidiText } from '@/lib/bidi';
 import { LTR_TEXT_DIRECTION } from '@/lib/rtl-text';
 
-export { readToolDiagnostics, readToolPartDiagnostics } from '@kilocode/app-shared/tool-detail';
+import { truncateText } from '../tool-card-utils';
+
+// Keep mobile diagnostics on the app's grapheme segmenter so Hermes installs
+// the `@formatjs/intl-segmenter` polyfill before long messages are bounded.
+const diagnosticOptions = { truncateMessage: truncateText };
+
+export function readToolDiagnostics(
+  value: unknown,
+  filePath: string | undefined
+): ToolDiagnostic[] {
+  return readSharedToolDiagnostics(value, filePath, diagnosticOptions);
+}
+
+export function readToolPartDiagnostics(part: ToolPart): ToolDiagnostic[] {
+  return readSharedToolPartDiagnostics(part, diagnosticOptions);
+}
 
 /**
  * Compact list of severity-1 file diagnostics for the Edit and Write detail

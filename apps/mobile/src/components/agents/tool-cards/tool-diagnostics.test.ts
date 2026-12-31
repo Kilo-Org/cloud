@@ -1,7 +1,7 @@
 // oxlint-disable max-lines
 import { type ToolPart } from '@kilocode/cloud-agent-sdk';
 import * as React from 'react';
-import { describe, expect, it, vi } from 'vitest';
+import { afterEach, describe, expect, it, vi } from 'vitest';
 
 import { readToolDiagnostics, readToolPartDiagnostics, ToolDiagnostics } from './tool-diagnostics';
 
@@ -91,6 +91,26 @@ function findDiagnosticLines(root: React.ReactElement): React.ReactElement[] {
 }
 
 describe('readToolDiagnostics', () => {
+  afterEach(() => {
+    vi.unstubAllGlobals();
+  });
+
+  it('uses the mobile grapheme segmenter polyfill when Intl.Segmenter is missing', () => {
+    const nativeIntl = Intl;
+    vi.stubGlobal('Intl', {
+      Collator: nativeIntl.Collator,
+      DateTimeFormat: nativeIntl.DateTimeFormat,
+      getCanonicalLocales: nativeIntl.getCanonicalLocales,
+    });
+    const family = '👨‍👩‍👧‍👦';
+    const diagnostics = readToolDiagnostics(
+      { 'src/a.ts': [{ severity: 1, message: `${'a'.repeat(399)}${family}b` }] },
+      'src/a.ts'
+    );
+
+    expect(diagnostics).toEqual([{ severity: 1, message: `${'a'.repeat(399)}${family}…` }]);
+  });
+
   it('filters invalid entries, caps at three, and truncates long messages', () => {
     const diagnostics = readToolDiagnostics(
       {

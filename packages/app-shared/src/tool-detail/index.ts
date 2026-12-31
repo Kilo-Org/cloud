@@ -816,6 +816,11 @@ export type ToolDiagnostic = {
   range?: { start: { line: number; character: number } };
 };
 
+export type ToolDiagnosticOptions = {
+  /** Overrides grapheme truncation, e.g. to route through a platform segmenter polyfill. */
+  truncateMessage?: (message: string, maxLength: number) => string;
+};
+
 const MAX_TOOL_DIAGNOSTICS = 3;
 const MAX_TOOL_DIAGNOSTIC_MESSAGE_LENGTH = 400;
 const GRAPHEME_PROBE_STEP = 256;
@@ -882,11 +887,11 @@ function firstGraphemes(value: string, count: number): { text: string; more: boo
   }
 }
 
-function truncateDiagnosticMessage(message: string): string {
-  if (message.length <= MAX_TOOL_DIAGNOSTIC_MESSAGE_LENGTH) {
+function truncateDiagnosticMessage(message: string, maxLength: number): string {
+  if (message.length <= maxLength) {
     return message;
   }
-  const head = firstGraphemes(message, MAX_TOOL_DIAGNOSTIC_MESSAGE_LENGTH);
+  const head = firstGraphemes(message, maxLength);
   return head.more ? `${head.text}\u2026` : message;
 }
 
@@ -913,7 +918,10 @@ function readRange(value: unknown): ToolDiagnostic['range'] {
   return start ? { start } : undefined;
 }
 
-function readDiagnosticEntry(entry: unknown): ToolDiagnostic | undefined {
+function readDiagnosticEntry(
+  entry: unknown,
+  truncateMessage: (message: string, maxLength: number) => string
+): ToolDiagnostic | undefined {
   if (!isPlainRecord(entry) || entry['severity'] !== 1) {
     return undefined;
   }
@@ -927,7 +935,7 @@ function readDiagnosticEntry(entry: unknown): ToolDiagnostic | undefined {
   }
   const diagnostic: ToolDiagnostic = {
     severity: 1,
-    message: truncateDiagnosticMessage(message),
+    message: truncateMessage(message, MAX_TOOL_DIAGNOSTIC_MESSAGE_LENGTH),
   };
   const range = readRange(entry['range']);
   if (range) {
@@ -944,7 +952,8 @@ function readDiagnosticEntry(entry: unknown): ToolDiagnostic | undefined {
  */
 export function readToolDiagnostics(
   value: unknown,
-  filePath: string | undefined
+  filePath: string | undefined,
+  options?: ToolDiagnosticOptions
 ): ToolDiagnostic[] {
   if (!isPlainRecord(value) || !filePath) {
     return [];
@@ -957,12 +966,13 @@ export function readToolDiagnostics(
     return [];
   }
 
+  const truncateMessage = options?.truncateMessage ?? truncateDiagnosticMessage;
   const diagnostics: ToolDiagnostic[] = [];
   for (const entry of entries) {
     if (diagnostics.length >= MAX_TOOL_DIAGNOSTICS) {
       break;
     }
-    const diagnostic = readDiagnosticEntry(entry);
+    const diagnostic = readDiagnosticEntry(entry, truncateMessage);
     if (diagnostic) {
       diagnostics.push(diagnostic);
     }
@@ -1014,10 +1024,13 @@ export function toolStateMetadata(state: { status: string; metadata?: unknown })
  * Project the file diagnostics from an Edit or Write tool part. Pending parts
  * ignore state metadata, and the target path follows `resolveFileToolPath`.
  */
-export function readToolPartDiagnostics(part: Pick<ToolPart, 'state'>): ToolDiagnostic[] {
+export function readToolPartDiagnostics(
+  part: Pick<ToolPart, 'state'>,
+  options?: ToolDiagnosticOptions
+): ToolDiagnostic[] {
   const { state } = part;
   const metadata = readMetadataRecord(toolStateMetadata(state));
   const inputFilePath = isPlainRecord(state.input) ? state.input['filePath'] : undefined;
   const filePath = resolveFileToolPath(metadata, inputFilePath);
-  return readToolDiagnostics(metadata?.['diagnostics'], filePath);
+  return readToolDiagnostics(metadata?.['diagnostics'], filePath, options);
 }

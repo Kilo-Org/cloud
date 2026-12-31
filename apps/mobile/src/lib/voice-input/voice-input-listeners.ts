@@ -100,10 +100,20 @@ export function withFailedPhase(phase: VoiceInputActivePhase): VoiceInputPhase {
 
 export function installVoiceInputListeners(
   native: VoiceInputNative,
-  controller: VoiceInputSessionController
+  controller: VoiceInputSessionController,
+  installedSession: VoiceInputSession
 ): Subscription[] {
   const pendingInterims = new Map<VoiceInputSession, PendingInterim>();
   const lastTranscripts = new WeakMap<VoiceInputSession, string>();
+
+  /** Only events for the session that installed these listeners are honoured. */
+  const ownPhase = (): VoiceInputActivePhase | null => {
+    const phase = controller.getPhase();
+    if (phase.kind === 'idle' || phase.session !== installedSession) {
+      return null;
+    }
+    return phase;
+  };
 
   const dropPendingInterim = (session: VoiceInputSession): void => {
     const pending = pendingInterims.get(session);
@@ -176,7 +186,10 @@ export function installVoiceInputListeners(
   };
 
   const onStart: (event: VoiceInputNativeEvent['start']) => void = () => {
-    const phase = controller.getPhase();
+    const phase = ownPhase();
+    if (!phase) {
+      return;
+    }
     if (phase.kind === 'starting') {
       controller.setPhase({
         kind: 'listening',
@@ -197,7 +210,10 @@ export function installVoiceInputListeners(
   };
 
   const onTranscribing: (event: VoiceInputNativeEvent['transcribing']) => void = () => {
-    const phase = controller.getPhase();
+    const phase = ownPhase();
+    if (!phase) {
+      return;
+    }
     if (phase.kind === 'listening') {
       controller.setPhase({
         kind: 'transcribing',
@@ -216,16 +232,16 @@ export function installVoiceInputListeners(
   };
 
   const onProgress: (event: VoiceInputNativeEvent['progress']) => void = () => {
-    const phase = controller.getPhase();
-    if (phase.kind === 'idle') {
+    const phase = ownPhase();
+    if (!phase) {
       return;
     }
     phase.session.progressAt = Date.now();
   };
 
   const onResult: (event: VoiceInputNativeEvent['result']) => void = event => {
-    const phase = controller.getPhase();
-    if (phase.kind === 'idle') {
+    const phase = ownPhase();
+    if (!phase) {
       return;
     }
     if (isAborting(phase)) {
@@ -270,8 +286,8 @@ export function installVoiceInputListeners(
   };
 
   const onNomatch: (event: VoiceInputNativeEvent['nomatch']) => void = () => {
-    const phase = controller.getPhase();
-    if (phase.kind === 'idle' || !hasStarted(phase) || isAborting(phase) || phase.failed) {
+    const phase = ownPhase();
+    if (!phase || !hasStarted(phase) || isAborting(phase) || phase.failed) {
       return;
     }
     controller.setPhase(withFailedPhase(phase));
@@ -279,8 +295,8 @@ export function installVoiceInputListeners(
   };
 
   const onError: (event: VoiceInputNativeEvent['error']) => void = event => {
-    const phase = controller.getPhase();
-    if (phase.kind === 'idle') {
+    const phase = ownPhase();
+    if (!phase) {
       return;
     }
     if (isAborting(phase) && event.error === 'aborted') {
@@ -294,8 +310,8 @@ export function installVoiceInputListeners(
   };
 
   const onEnd: (event: VoiceInputNativeEvent['end']) => void = () => {
-    const phase = controller.getPhase();
-    if (phase.kind === 'idle') {
+    const phase = ownPhase();
+    if (!phase) {
       return;
     }
     if (isAborting(phase)) {

@@ -180,6 +180,32 @@ describe('createVoiceInputController - start and permission', () => {
     expect(gateway.listenerCount('end')).toBe(0);
   });
 
+  it('ignores late events delivered for a previous session on the same engine', async () => {
+    const gateway = createVoiceInputNativeHarness();
+    const addListener = gateway.native.addListener.bind(gateway.native);
+    gateway.native.addListener = (event, listener) => {
+      addListener(event, listener);
+      // A native bridge whose removal is a no-op still delivers stale events.
+      return { remove: (): void => undefined };
+    };
+    const controller = createVoiceInputController(gateway.native);
+    const drafts: string[] = [];
+    const options = makeStartOptions({
+      owner: 'A',
+      onDraftChange: (transcript): void => {
+        drafts.push(transcript);
+      },
+    });
+
+    await expect(controller.start(options)).resolves.toBe(true);
+    gateway.emit('end', null);
+    await expect(controller.start(options)).resolves.toBe(true);
+    gateway.emit('start', null);
+    gateway.emitResult('late', true);
+
+    expect(drafts).toEqual(['late']);
+  });
+
   describe('availability gating', () => {
     it('returns false, reports unavailable feedback, and skips permission/start when unavailable', async () => {
       const { harness, controller } = build({ isAvailable: false });

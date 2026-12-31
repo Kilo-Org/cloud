@@ -316,7 +316,7 @@ export function createVoiceInputController(
       transcriptState: createVoiceTranscriptState(),
     };
     setPhase({ kind: 'starting', session: next, failed: false });
-    next.subscriptions = installVoiceInputListeners(engine, sessionController);
+    next.subscriptions = installVoiceInputListeners(engine, sessionController, next);
 
     try {
       engine.start({

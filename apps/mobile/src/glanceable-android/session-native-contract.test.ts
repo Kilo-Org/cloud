@@ -30,6 +30,20 @@ const WORKER = kotlin('ActiveAgentsApproveWorker.kt');
 const BRIDGE = readFileSync(join(__dirname, 'session-notification.ts'), 'utf8');
 const APPROVE_TASK = readFileSync(join(__dirname, 'approve-task.ts'), 'utf8');
 const REGISTER = readFileSync(join(__dirname, 'register.ts'), 'utf8');
+const SESSION_CARD_CONTRACT: {
+  keys: Record<string, string>;
+  optionalStringFields: string[];
+  absentOptionalString: string;
+  finishedUntilKey: string;
+} = JSON.parse(readFileSync(join(__dirname, 'session-notification-contract.json'), 'utf8'));
+const BUILD_GRADLE = readFileSync(
+  join(__dirname, '../../modules/active-agents-live-update/android/build.gradle'),
+  'utf8'
+);
+
+function screamingSnake(key: string): string {
+  return key.replaceAll(/([a-z0-9])([A-Z])/gu, '$1_$2').toUpperCase();
+}
 
 /** The text of one Kotlin function body, from its signature to its closing brace. */
 function body(source: string, signature: string): string {
@@ -59,9 +73,12 @@ describe('SessionNotificationCard', () => {
 
   it('writes and reads back every field it declares', () => {
     expect(fields.length).toBeGreaterThan(0);
-    const written = names(body(NOTIFICATIONS, 'fun toJson()'), /put\("(\w+)"/g);
+    const written = names(
+      body(NOTIFICATIONS, 'fun toJson()'),
+      /put\(BuildConfig\.SESSION_CARD_KEY_(\w+)/g
+    );
     const read = names(body(NOTIFICATIONS, 'fun fillFromJson('), /^\s+(\w+) = /gm);
-    expect(written).toEqual(fields);
+    expect(written).toEqual(fields.map(field => screamingSnake(field)).toSorted());
     expect(read).toEqual(fields);
   });
 
@@ -72,24 +89,55 @@ describe('SessionNotificationCard', () => {
 
   it('reads an absent optional field as absent, never as the text "null"', () => {
     const reader = body(NOTIFICATIONS, 'fun fillFromJson(');
-    for (const field of [
-      'organizationId',
-      'subText',
-      'expandedText',
-      'quietText',
-      'compactText',
-      'approveLabel',
-      'approvalKey',
-    ]) {
+    for (const field of SESSION_CARD_CONTRACT.optionalStringFields) {
       expect(reader, `${field} must go through optionalString`).toContain(
-        `${field} = optionalString(json, "${field}")`
+        `${field} = optionalString(json, BuildConfig.SESSION_CARD_KEY_${screamingSnake(field)})`
       );
     }
     expect(body(NOTIFICATIONS, 'private fun optionalString(')).toContain('json.isNull(key)');
+    expect(body(NOTIFICATIONS, 'private fun optionalString(')).toContain(
+      'BuildConfig.SESSION_CARD_ABSENT_OPTIONAL_STRING'
+    );
   });
 
   it('parses the bridge JSON with the reader the store writes for', () => {
     expect(MODULE).toContain('fillFromJson(JSONObject(cardJson))');
+  });
+});
+
+describe('session notification contract', () => {
+  it('is the one field list the TS bridge, Gradle, and Kotlin consume', () => {
+    const fields = names(body(NOTIFICATIONS, 'class SessionNotificationCard'), /@Field var (\w+)/g);
+    expect(Object.keys(SESSION_CARD_CONTRACT.keys).toSorted()).toEqual(fields);
+    expect(SESSION_CARD_CONTRACT.absentOptionalString).toBe('');
+    expect(SESSION_CARD_CONTRACT.finishedUntilKey).toBe('finishedUntil');
+
+    expect(BRIDGE).toContain(
+      "import SESSION_CARD_CONTRACT from './session-notification-contract.json'"
+    );
+    expect(BRIDGE).toContain('SESSION_CARD_CONTRACT.keys');
+    expect(BRIDGE).toContain('SESSION_CARD_CONTRACT.absentOptionalString');
+    expect(BRIDGE).toContain('[SESSION_CARD_CONTRACT.finishedUntilKey]');
+
+    expect(BUILD_GRADLE).toContain('import groovy.json.JsonSlurper');
+    expect(BUILD_GRADLE).toContain(
+      "new File(projectDir, '../../../src/glanceable-android/session-notification-contract.json')"
+    );
+    expect(BUILD_GRADLE).toContain(
+      "buildConfigField 'String', 'SESSION_CARD_ABSENT_OPTIONAL_STRING'"
+    );
+    expect(BUILD_GRADLE).toContain("buildConfigField 'String', 'SESSION_CARD_FINISHED_UNTIL_KEY'");
+    expect(BUILD_GRADLE).toContain('SESSION_CARD_KEY_');
+
+    for (const [field, key] of Object.entries(SESSION_CARD_CONTRACT.keys)) {
+      expect(NOTIFICATIONS).toContain(`BuildConfig.SESSION_CARD_KEY_${screamingSnake(field)}`);
+      expect(NOTIFICATIONS).not.toContain(`"${key}"`);
+    }
+    expect(NOTIFICATIONS).toContain('BuildConfig.SESSION_CARD_ABSENT_OPTIONAL_STRING');
+    expect(NOTIFICATIONS).toContain('BuildConfig.SESSION_CARD_FINISHED_UNTIL_KEY');
+    expect(NOTIFICATIONS).not.toContain(`"${SESSION_CARD_CONTRACT.finishedUntilKey}"`);
+    expect(body(NOTIFICATIONS, 'fun toJson()')).not.toContain('?: ""');
+    expect(body(NOTIFICATIONS, 'private fun optionalString(')).not.toContain('ifEmpty');
   });
 });
 
@@ -121,8 +169,10 @@ describe('SessionNotifications', () => {
     );
     expect(post).toContain('putString(KEY_PREFIX + card.sessionId, stored.toString())');
     expect(post).not.toContain('editor.remove(');
-    expect(NOTIFICATIONS).toContain('private const val FINISHED_UNTIL = "finishedUntil"');
-    expect(BRIDGE).toContain('finishedUntil: z.number().optional()');
+    expect(NOTIFICATIONS).toContain(
+      'private const val FINISHED_UNTIL = BuildConfig.SESSION_CARD_FINISHED_UNTIL_KEY'
+    );
+    expect(BRIDGE).toContain('[SESSION_CARD_CONTRACT.finishedUntilKey]: z.number().optional()');
   });
 
   it('persists the effective card drawn at the post clock', () => {

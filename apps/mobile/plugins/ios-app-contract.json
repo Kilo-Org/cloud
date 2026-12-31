@@ -1,4 +1,5 @@
 {
+  "bundleIdentifier": "com.kilocode.kiloapp",
   "appGroupIdentifier": "group.com.kilocode.kiloapp",
   "fileProviderTestingModeEntitlement": "com.apple.developer.fileprovider.testing-mode",
   "fileProviderTestingInfoPlistKey": "KiloArtifactsFileProviderTesting"

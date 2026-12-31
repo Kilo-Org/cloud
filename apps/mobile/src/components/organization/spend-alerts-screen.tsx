@@ -520,6 +520,11 @@ function SpendAlertsForm({
     if (!areStructuredValuesEqual(current, previous)) {
       return;
     }
+    // Any stored draft was written against the previous baseline (an edit that
+    // was later reverted, an auto-saved push toggle, or a restored draft that
+    // already matched the server). Keeping it would let a later restore bring
+    // the stale values back over the server's newer state.
+    onDraftClear();
     thresholdRef.current = serverSnapshot.threshold;
     multiplierRef.current = serverSnapshot.multiplier;
     setEnabled(serverSnapshot.enabled);
@@ -548,6 +553,7 @@ function SpendAlertsForm({
     anomalyEnabled,
     anomalyEmail,
     anomalyPush,
+    onDraftClear,
   ]);
 
   // Every edit persists the whole form, not one field: the stored draft always

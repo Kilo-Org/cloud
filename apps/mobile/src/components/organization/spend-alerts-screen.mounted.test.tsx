@@ -737,6 +737,26 @@ describe('SpendAlertsScreen foreground refresh', () => {
     });
   });
 
+  it('clears a stale draft when a clean form rebases onto newer server settings', async () => {
+    const { renderer, queryClient } = await mountLoaded();
+
+    // An edit reverted to the saved value still leaves the form clean against
+    // the baseline, but it did persist a draft.
+    type(renderer, LIMIT, '30');
+    type(renderer, LIMIT, '25');
+    expect(formDraft.save).toHaveBeenCalled();
+
+    act(() => {
+      queryClient.setQueryData(
+        ['spendAlerts', 'get', {}],
+        settingsFixture({ rules: [thresholdRule({ threshold: 40 }), anomalyRule()] })
+      );
+    });
+
+    await waitFor(() => fieldByLabel(renderer, LIMIT).props.defaultValue === '40');
+    expect(formDraft.clear).toHaveBeenCalled();
+  });
+
   it('keeps local edits across a refetch and advances the baseline', async () => {
     const { renderer, queryClient } = await mountLoaded();
     const key = ['spendAlerts', 'get', {}];

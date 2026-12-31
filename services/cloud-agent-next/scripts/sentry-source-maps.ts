@@ -2,7 +2,7 @@ import { execFileSync } from 'node:child_process';
 import { createHash } from 'node:crypto';
 import { readFile, writeFile } from 'node:fs/promises';
 import { createRequire } from 'node:module';
-import { join } from 'node:path';
+import { dirname, join } from 'node:path';
 import { z } from 'zod';
 
 const require = createRequire(import.meta.url);
@@ -24,8 +24,12 @@ export function sha256(bytes: string | Uint8Array): string {
   return createHash('sha256').update(bytes).digest('hex');
 }
 
+export function resolveSentryCli(): string {
+  return join(dirname(require.resolve('@sentry/cli')), 'bin.cjs');
+}
+
 export function runSentryCli(args: string[]): void {
-  execFileSync(require.resolve('@sentry/cli/bin/sentry-cli'), args, { stdio: 'inherit' });
+  execFileSync(resolveSentryCli(), args, { stdio: 'inherit' });
 }
 
 export async function prepareBunSentryArtifact(

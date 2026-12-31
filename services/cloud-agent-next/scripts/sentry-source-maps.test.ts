@@ -13,6 +13,7 @@ import { controlBundleEntries } from './publish-runtime.js';
 import {
   prepareBunSentryArtifact,
   readSentryArtifact,
+  resolveSentryCli,
   runSentryCli,
   sentryUploadConfigured,
   sha256,
@@ -36,6 +37,10 @@ async function fixture(): Promise<string> {
 }
 
 describe('Cloud Agent Sentry build artifacts', () => {
+  it('resolves the CLI binary shipped by @sentry/cli', () => {
+    expect(resolveSentryCli()).toMatch(/[\\/]bin\.cjs$/);
+    expect(() => runSentryCli(['--version'])).not.toThrow();
+  });
   it('keeps built image, dist, and published runtime bytes identical to injected artifacts', async () => {
     execFileSync('bun', ['run', 'build.ts'], {
       cwd: resolve('wrapper'),

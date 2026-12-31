@@ -4,10 +4,15 @@
 // live guard stays in `pnpm assert:config`, which evaluates app.config.ts; these
 // cases run the CLI against a committed fixture so neither branch depends on the
 // local environment.
+// eslint-disable-next-line import/no-nodejs-modules -- script tests spawn the CLI and use temp fixtures
 import { spawnSync } from 'node:child_process';
+// eslint-disable-next-line import/no-nodejs-modules -- script tests spawn the CLI and use temp fixtures
 import { mkdtempSync, readFileSync, rmSync, writeFileSync } from 'node:fs';
+// eslint-disable-next-line import/no-nodejs-modules -- script tests spawn the CLI and use temp fixtures
 import { tmpdir } from 'node:os';
+// eslint-disable-next-line import/no-nodejs-modules -- script tests spawn the CLI and use temp fixtures
 import { dirname, join } from 'node:path';
+// eslint-disable-next-line import/no-nodejs-modules -- script tests spawn the CLI and use temp fixtures
 import { fileURLToPath } from 'node:url';
 
 import { afterEach, describe, expect, it } from 'vitest';
@@ -30,12 +35,12 @@ type MutableFixture = {
   scheme: string | string[];
   ios: { entitlements: Record<string, unknown>; infoPlist: Record<string, unknown> };
   android: {
-    intentFilters?: Array<{
+    intentFilters?: {
       action?: string;
       autoVerify?: boolean;
       category?: string[];
-      data?: Array<{ scheme?: string; host?: string; pathPattern?: string }>;
-    }>;
+      data?: { scheme?: string; host?: string; pathPattern?: string }[];
+    }[];
   };
   extra: {
     [key: string]: unknown;
@@ -89,6 +94,21 @@ const withExtensionTestingMode = () =>
   });
 
 describe('assert-expo-config', () => {
+  it('loads the plain-JS config boundary without TypeScript type-stripping', () => {
+    const result = spawnSync(
+      process.execPath,
+      [
+        '--no-experimental-strip-types',
+        '--input-type=module',
+        '-e',
+        "const identity = await import('./src/lib/android-app-identity.js'); const contract = await import('./src/lib/url-contract.js'); process.stdout.write(JSON.stringify([identity.ANDROID_PACKAGE_NAME, contract.APP_HOST]));",
+      ],
+      { cwd: appDir, encoding: 'utf8' }
+    );
+    expect(result.status).toBe(0);
+    expect(JSON.parse(result.stdout)).toEqual(['com.kilocode.kiloapp', 'app.kilo.ai']);
+  });
+
   it('passes the committed fixture under the production profile', () => {
     const { status, output } = run(['--config', fixturePath, '--profile', 'production']);
     expect(status).toBe(0);
@@ -152,7 +172,9 @@ describe('assert-expo-config', () => {
   it('fails when an Android App Link host drifts from the canonical host', () => {
     const path = writeVariant(config => {
       const data = config.android.intentFilters?.[0]?.data?.[0];
-      if (data === undefined) throw new Error('the fixture must carry an Android App Link');
+      if (data === undefined) {
+        throw new Error('the fixture must carry an Android App Link');
+      }
       data.host = 'drifted.kilo.example';
     });
     const { status, output } = run(['--config', path]);
@@ -163,12 +185,16 @@ describe('assert-expo-config', () => {
   it('fails when Android intentFilters is unverified or missing required categories', () => {
     const unverified = writeVariant(config => {
       const filter = config.android.intentFilters?.[0];
-      if (filter === undefined) throw new Error('the fixture must carry an Android App Link');
+      if (filter === undefined) {
+        throw new Error('the fixture must carry an Android App Link');
+      }
       filter.autoVerify = false;
     });
     const missingCategory = writeVariant(config => {
       const filter = config.android.intentFilters?.[0];
-      if (filter === undefined) throw new Error('the fixture must carry an Android App Link');
+      if (filter === undefined) {
+        throw new Error('the fixture must carry an Android App Link');
+      }
       filter.category = ['BROWSABLE'];
     });
     const missing = writeVariant(config => {

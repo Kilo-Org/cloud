@@ -1,7 +1,7 @@
 /* eslint-disable max-lines -- The mounted sheet suite shares native boundaries across actions, selection, and announcements. */
 import { type StoredMessage } from '@kilocode/cloud-agent-sdk';
 import { type ComponentProps, createElement, type ReactElement } from 'react';
-import { ScrollView } from 'react-native';
+import { Platform, ScrollView } from 'react-native';
 import { ActivityIndicator } from '@/components/ui/activity-indicator';
 import { act, TestRenderer } from '@/test/renderer';
 import { beforeEach, describe, expect, it, vi } from 'vitest';
@@ -42,6 +42,7 @@ vi.mock('@/components/ui/icons', () => ({
 vi.mock('react-native', () => ({
   AccessibilityInfo: { announceForAccessibility: native.announce },
   ActivityIndicator: 'ActivityIndicator',
+  BackHandler: { addEventListener: () => ({ remove: () => undefined }) },
   ScrollView: 'ScrollView',
   Pressable: 'Pressable',
   View: 'View',
@@ -118,6 +119,7 @@ vi.mock('expo-haptics', () => ({
 vi.mock('sonner-native', () => ({ toast: { success: vi.fn(), error: vi.fn() } }));
 
 beforeEach(() => {
+  (Platform as { OS: string }).OS = 'ios';
   native.clipboard = '';
   native.copyFails = false;
   native.announce.mockClear();
@@ -406,6 +408,53 @@ describe('MessageDetailsSheet mounted', () => {
     expect(feedback()).toBeUndefined();
 
     await unmount(renderer);
+  });
+
+  it('announces Copy success and failure once on iOS and exposes a polite live region on Android', async () => {
+    const message = storedMessage(assistantInfo(), [textPart('copy this response')]);
+    const renderer = await mountSheet(message);
+    const feedback = () => findByTestID(renderer.root, 'message-details-copy-feedback')[0];
+    const pressCopy = async () => {
+      await act(async () => {
+        press(findByTestID(renderer.root, 'message-details-copy')[0]);
+        await Promise.resolve();
+        await Promise.resolve();
+        await Promise.resolve();
+      });
+    };
+
+    await pressCopy();
+    expect(feedback()?.props.children).toBe('Copied to clipboard');
+    expect(feedback()?.props.accessibilityLiveRegion).toBeUndefined();
+    expect(native.announce.mock.calls).toEqual([['Copied to clipboard']]);
+
+    native.copyFails = true;
+    await pressCopy();
+    expect(feedback()?.props.children).toBe('Could not copy to clipboard');
+    expect(feedback()?.props.accessibilityLiveRegion).toBeUndefined();
+    expect(native.announce.mock.calls).toEqual([
+      ['Copied to clipboard'],
+      ['Could not copy to clipboard'],
+    ]);
+
+    await unmount(renderer);
+
+    (Platform as { OS: string }).OS = 'android';
+    native.announce.mockClear();
+    native.copyFails = false;
+    const androidRenderer = await mountSheet(message);
+    await act(async () => {
+      press(findByTestID(androidRenderer.root, 'message-details-copy')[0]);
+      await Promise.resolve();
+      await Promise.resolve();
+      await Promise.resolve();
+    });
+    const androidFeedback = findByTestID(androidRenderer.root, 'message-details-copy-feedback')[0];
+    expect(androidFeedback?.props.children).toBe('Copied to clipboard');
+    expect(androidFeedback?.props.accessibilityLiveRegion).toBe('polite');
+    expect(native.announce).not.toHaveBeenCalled();
+
+    await unmount(androidRenderer);
   });
 
   it('overlays the Copy outcome on a reserve holding both translated copies so a settlement moves no control', async () => {

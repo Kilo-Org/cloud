@@ -111,7 +111,7 @@ import type {
   ChromeDebuggerApi,
   EvalTabResult,
 } from './tab-debugger';
-import { webMcpDispatchHooks } from './web-mcp-tools';
+import { createWebMcpDiscoveryCache, webMcpDispatchHooks } from './web-mcp-tools';
 
 /** The grant pairs and step tokens one CLI agent call carries (SPEC "Protocol v1" `tools.call`). */
 export interface BrowserAgentCallContext {
@@ -2262,8 +2262,17 @@ export const createBrowserRuntime = ({
   const tokens = stepTokens ?? createStepTokenStore(now === undefined ? {} : { now });
   /** The bounded windows this runtime pays: a test may shorten them while it runs on real timers. */
   const currentTimings = (): ResolvedRuntimeTimings => resolveRuntimeTimings(timingOverrides?.());
-  // One WebMCP discovery/execution pair for every caller of this runtime: a CLI agent's call carries no options of its own, and reaches the page the way the panel's does.
-  const runtimeWebMcpHooks = webMcpDispatchHooks(scriptingApi);
+  // One bounded WebMCP discovery cache and execution pair for every caller of this runtime: a CLI agent's call carries no options of its own, and reaches the page the way the panel's does.
+  const runtimeWebMcpCache =
+    scriptingApi === undefined
+      ? undefined
+      : createWebMcpDiscoveryCache({
+          cacheable: tabsApi.onUpdated !== undefined,
+          ...(now === undefined ? {} : { now }),
+          scriptingApi,
+          tabsApi,
+        });
+  const runtimeWebMcpHooks = webMcpDispatchHooks(scriptingApi, { cache: runtimeWebMcpCache });
   const groups =
     tabGroups ??
     createBrowserTabGroupController({
@@ -3668,6 +3677,7 @@ export const createBrowserRuntime = ({
       scriptingApi,
       tabId,
       tabsApi,
+      ...(runtimeWebMcpCache === undefined ? {} : { webMcpDiscoveryCache: runtimeWebMcpCache }),
     });
 
     sessions.set(tabId, created);
@@ -4340,6 +4350,7 @@ export const createBrowserRuntime = ({
       }
     }
     // Invalidates a pending page lookup before the first await, so it cannot restore a disposed tab in the hold.
+    runtimeWebMcpCache?.invalidate(tabId);
     forgetDownloadTab(tabId);
     releasedInterceptorTabs.forgetTab(tabId);
     tabDownloadWatches.get(tabId)?.stop();

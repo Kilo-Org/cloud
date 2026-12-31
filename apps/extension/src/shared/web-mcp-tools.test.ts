@@ -1,7 +1,14 @@
+/* eslint-disable max-lines, vitest/no-conditional-in-test -- Discovery fixtures branch on the injected call shape and cover cache lifecycle transitions together. */
 import { describe, expect, it } from 'vitest';
-import { BUILTIN_GATEWAY_TOOL_NAMES } from './agent-conversation';
-import type { WebMcpToolDescriptor } from './tab-debugger';
-import { buildWebMcpDefinitionSignature, buildWebMcpToolDefinitions } from './web-mcp-tools';
+import { BUILTIN_GATEWAY_TOOL_NAMES, createWebMcpToolCall } from './agent-conversation';
+import type { BrowserScriptingApi, BrowserTabsApi, WebMcpToolDescriptor } from './tab-debugger';
+import {
+  buildWebMcpDefinitionSignature,
+  buildWebMcpToolDefinitions,
+  buildWebMcpToolRoute,
+  createWebMcpDiscoveryCache,
+  webMcpDispatchHooks,
+} from './web-mcp-tools';
 
 const objectSchema = {
   additionalProperties: false,
@@ -288,5 +295,267 @@ describe('web mcp definition signature', () => {
     });
 
     expect(signature).toBe('["do_thing","","","",{"type":"object"}]');
+  });
+});
+
+describe('web mcp requested tool route', () => {
+  it('resolves a duplicate through the first valid matching descriptor in original order', () => {
+    const invalidEarlier = createTool({
+      inputSchema: 'not valid json',
+      name: 'do_thing',
+      title: 'Broken',
+    });
+    const validEarlier = createTool({ name: 'do_thing', title: 'First' });
+    const validLater = createTool({ name: 'do_thing', title: 'Second' });
+
+    const afterInvalid = buildWebMcpToolRoute({
+      documentId: 'doc-1',
+      name: 'do_thing',
+      tabId: 1,
+      tabOrigin: 'https://example.com',
+      tools: [invalidEarlier, validEarlier, validLater],
+    });
+    const selectsFirst = buildWebMcpToolRoute({
+      documentId: 'doc-1',
+      name: 'do_thing',
+      tabId: 1,
+      tabOrigin: 'https://example.com',
+      tools: [validEarlier, validLater],
+    });
+
+    expect(afterInvalid?.definitionSignature).toContain('"First"');
+    expect(selectsFirst?.definitionSignature).toContain('"First"');
+    expect(selectsFirst?.definitionSignature).not.toContain('"Second"');
+  });
+
+  it('checks the complete-list limit before filtering to the requested name', () => {
+    const tools = Array.from({ length: 129 }, (_unused, index) =>
+      createTool({ name: `tool_${index}` })
+    );
+
+    expect(
+      buildWebMcpToolRoute({
+        documentId: 'doc-1',
+        name: 'tool_0',
+        tabId: 1,
+        tabOrigin: 'https://example.com',
+        tools,
+      })
+    ).toBeUndefined();
+  });
+
+  it('inspects only the requested descriptor in a full list', () => {
+    let schemaReads = 0;
+    const tools = Array.from({ length: 128 }, (_unused, index) => {
+      const inputSchema = { properties: { query: { type: 'string' } }, type: 'object' };
+
+      return {
+        description: 'Search',
+        get inputSchema() {
+          schemaReads += 1;
+          return inputSchema;
+        },
+        name: `tool_${index}`,
+        origin: 'https://example.com',
+        title: 'Search',
+      } satisfies WebMcpToolDescriptor;
+    });
+
+    const route = buildWebMcpToolRoute({
+      documentId: 'doc-1',
+      name: 'tool_127',
+      tabId: 1,
+      tabOrigin: 'https://example.com',
+      tools,
+    });
+
+    expect(route).toBeDefined();
+    expect(schemaReads).toBeLessThanOrEqual(4);
+  });
+});
+
+describe('web mcp discovery cache', () => {
+  const createTabsApi = (): {
+    readonly api: BrowserTabsApi;
+    readonly emitUpdated: (tabId: number, status: string) => void;
+  } => {
+    const updatedListeners: ((tabId: number, changeInfo: { readonly status?: string }) => void)[] =
+      [];
+
+    return {
+      api: {
+        get: tabId => ({ id: tabId, title: 'Tab', url: 'https://example.com/' }),
+        onRemoved: { addListener: () => {}, removeListener: () => {} },
+        onUpdated: {
+          addListener: listener => {
+            updatedListeners.push(listener);
+          },
+          removeListener: () => {},
+        },
+        query: () => [],
+      },
+      emitUpdated: (tabId, status) => {
+        for (const listener of updatedListeners) {
+          listener(tabId, { status });
+        }
+      },
+    };
+  };
+  const createDiscoveryScriptingApi = (
+    resultForTab: (
+      tabId: number,
+      call: number
+    ) => { readonly documentId: string; readonly tools: readonly WebMcpToolDescriptor[] },
+    options: { readonly delay?: Promise<void> | undefined } = {}
+  ): { readonly api: BrowserScriptingApi; readonly discoveries: number[] } => {
+    const discoveries: number[] = [];
+
+    return {
+      api: {
+        executeScript: async details => {
+          if (details.args.length > 0) {
+            return [{ documentId: 'doc-1', result: { error: 'stale signature', ok: false } }];
+          }
+
+          const { tabId } = details.target;
+          const call = discoveries.filter(id => id === tabId).length + 1;
+
+          discoveries.push(tabId);
+
+          if (options.delay !== undefined) {
+            await options.delay;
+          }
+
+          const { documentId, tools } = resultForTab(tabId, call);
+
+          return [
+            {
+              documentId,
+              result: { origin: 'https://example.com', tools },
+            },
+          ];
+        },
+      },
+      discoveries,
+    };
+  };
+
+  it('reuses a discovery within the ttl and rediscovers after expiry', async () => {
+    let at = 1000;
+    const scripting = createDiscoveryScriptingApi(() => ({
+      documentId: 'doc-1',
+      tools: [createTool()],
+    }));
+    const tabs = createTabsApi();
+    const cache = createWebMcpDiscoveryCache({
+      now: () => at,
+      scriptingApi: scripting.api,
+      tabsApi: tabs.api,
+      ttlMs: 100,
+    });
+
+    await expect(cache.discover(1)).resolves.toMatchObject({ documentId: 'doc-1' });
+    await expect(cache.discover(1)).resolves.toMatchObject({ documentId: 'doc-1' });
+    expect(scripting.discoveries).toStrictEqual([1]);
+
+    at += 101;
+    await expect(cache.discover(1)).resolves.toMatchObject({ documentId: 'doc-1' });
+    expect(scripting.discoveries).toStrictEqual([1, 1]);
+  });
+
+  it('keeps entries isolated per tab and does not cache document-id-less answers', async () => {
+    const scripting = createDiscoveryScriptingApi((tabId, call) =>
+      tabId === 2 && call === 1
+        ? { documentId: '', tools: [] }
+        : {
+            documentId: `doc-${String(tabId)}`,
+            tools: [createTool({ title: `Tab ${String(tabId)}` })],
+          }
+    );
+    const tabs = createTabsApi();
+    const cache = createWebMcpDiscoveryCache({
+      scriptingApi: scripting.api,
+      tabsApi: tabs.api,
+    });
+
+    const first = await cache.discover(1);
+    const tabTwoFirst = await cache.discover(2);
+    const tabTwoCached = await cache.discover(2);
+    cache.invalidate(1);
+    const afterInvalidation = await cache.discover(1);
+    const tabTwoAfter = await cache.discover(2);
+    const documents = [
+      first?.documentId ?? 'missing',
+      tabTwoFirst?.documentId ?? 'missing',
+      tabTwoCached?.documentId ?? 'missing',
+      afterInvalidation?.documentId ?? 'missing',
+      tabTwoAfter?.documentId ?? 'missing',
+    ];
+    expect(documents).toStrictEqual(['doc-1', '', 'doc-2', 'doc-1', 'doc-2']);
+    expect(scripting.discoveries).toStrictEqual([1, 2, 2, 1]);
+  });
+
+  it('invalidates on navigation and prevents an in-flight discovery from repopulating the cache', async () => {
+    const gate = Promise.withResolvers<void>();
+    const scripting = createDiscoveryScriptingApi(
+      (_tabId, call) => ({
+        documentId: `doc-${String(call)}`,
+        tools: [createTool({ title: `Doc ${String(call)}` })],
+      }),
+      { delay: gate.promise }
+    );
+    const tabs = createTabsApi();
+    const cache = createWebMcpDiscoveryCache({
+      scriptingApi: scripting.api,
+      tabsApi: tabs.api,
+    });
+
+    const inFlight = cache.discover(1);
+    tabs.emitUpdated(1, 'loading');
+    gate.resolve();
+    await expect(inFlight).resolves.toMatchObject({ documentId: 'doc-1' });
+    // The in-flight answer was invalidated by navigation, so the next request discovers the new document.
+    await expect(cache.discover(1)).resolves.toMatchObject({ documentId: 'doc-2' });
+    expect(scripting.discoveries).toStrictEqual([1, 1]);
+  });
+
+  it('bypasses the cache when navigation notifications are unavailable', async () => {
+    const scripting = createDiscoveryScriptingApi((_tabId, call) => ({
+      documentId: `doc-${String(call)}`,
+      tools: [createTool({ title: `Doc ${String(call)}` })],
+    }));
+    const cache = createWebMcpDiscoveryCache({
+      cacheable: false,
+      scriptingApi: scripting.api,
+    });
+
+    await expect(cache.discover(1)).resolves.toMatchObject({ documentId: 'doc-1' });
+    await expect(cache.discover(1)).resolves.toMatchObject({ documentId: 'doc-2' });
+    expect(scripting.discoveries).toStrictEqual([1, 1]);
+  });
+
+  it('invalidates the tab entry when execution fails and recovers on a later request', async () => {
+    const scripting = createDiscoveryScriptingApi((_tabId, call) => ({
+      documentId: `doc-${String(call)}`,
+      tools: [createTool()],
+    }));
+    const tabs = createTabsApi();
+    const hooks = webMcpDispatchHooks(scripting.api, { tabsApi: tabs.api });
+
+    await expect(hooks.webMcpDiscover?.(1)).resolves.toMatchObject({ documentId: 'doc-1' });
+    await expect(
+      hooks.webMcpExecute?.(
+        createWebMcpToolCall({
+          arguments: {},
+          definitionSignature: 'old',
+          documentId: 'doc-1',
+          name: 'search_page',
+          tabId: 1,
+          webMcpOrigin: 'https://example.com',
+        })
+      )
+    ).resolves.toMatchObject({ ok: false });
+    await expect(hooks.webMcpDiscover?.(1)).resolves.toMatchObject({ documentId: 'doc-2' });
+    expect(scripting.discoveries).toStrictEqual([1, 1]);
   });
 });

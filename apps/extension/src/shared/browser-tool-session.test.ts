@@ -1,4 +1,4 @@
-/* eslint-disable max-lines, max-classes-per-file, max-params, vitest/max-expects -- the page-global fakes below need several instanceof-identity classes in this one test file, the debugger event fake carries an optional source session, and one contract is several assertions */
+/* eslint-disable import/max-dependencies, max-lines, max-classes-per-file, max-params, require-await, typescript/require-await, vitest/max-expects, vitest/no-conditional-in-test, vitest/prefer-called-once -- the page-global fakes below need several instanceof-identity classes in this one test file, the debugger event fake carries an optional source session, fixtures branch on the injected call shape, and one contract is several assertions */
 import { describe, expect, it, vi } from 'vitest';
 import { z } from 'zod';
 // eslint-disable-next-line import/no-nodejs-modules -- the snapshot walker runs against a real DOM
@@ -21,6 +21,7 @@ import { STALE_REF_ERROR } from './browser-agent-checks';
 import { frameExecutionContext } from './browser-agent-probes';
 import { TAB_TAKEN_ERROR } from './browser-caller';
 import { MAX_BROWSER_TOOL_SNAPSHOT_LINES } from './browser-tool-snapshot';
+import { createWebMcpDiscoveryCache } from './web-mcp-tools';
 import type {
   BrowserScriptingApi,
   BrowserScriptingInjectionResult,
@@ -3817,6 +3818,129 @@ describe('browser tool session scripting backend', () => {
     });
     // Only the discovery script ran: the refusal came before anything executed the tool.
     expect(executeScript.mock.calls.map(call => call[0].args)).toStrictEqual([[]]);
+  });
+
+  it('caches bounded WebMCP discovery per tab while filtering each caller’s list', async () => {
+    type Updated = (tabId: number, changeInfo: { readonly status?: string }) => void;
+    const listeners: Updated[] = [];
+    let at = 1000;
+    const tools = [
+      {
+        description: 'Readable',
+        inputSchema: { type: 'object' },
+        name: 'readable',
+        origin: 'https://example.com',
+        title: 'Readable',
+      },
+      {
+        description: 'Hidden',
+        inputSchema: { type: 'object' },
+        name: 'hidden',
+        origin: 'https://bank.example.com',
+        title: 'Hidden',
+      },
+    ];
+    const executeScript = vi.fn<BrowserScriptingApi['executeScript']>(async details => {
+      if (details.args.length > 0) {
+        return [{ documentId: 'doc-1', result: { ok: true, value: 'ran' } }];
+      }
+
+      return [{ documentId: 'doc-1', result: { origin: 'https://example.com', tools } }];
+    });
+    const tabsApi: BrowserTabsApi = {
+      ...createTabsApi().api,
+      onUpdated: {
+        addListener: listener => {
+          listeners.push(listener);
+        },
+        removeListener: () => {},
+      },
+    };
+    const cache = createWebMcpDiscoveryCache({
+      now: () => at,
+      scriptingApi: { executeScript },
+      tabsApi,
+      ttlMs: 100,
+    });
+    const session = createBrowserToolSession({
+      scriptingApi: { executeScript },
+      tabId: 7,
+      tabsApi,
+      webMcpDiscoveryCache: cache,
+    });
+
+    await expect(
+      session.callTool('kilo_browser_webmcp_list', {}, { readableOrigins: ['https://example.com'] })
+    ).resolves.toStrictEqual({ ok: true, value: '- readable: Readable — Readable' });
+    // The cached entry keeps the full unfiltered list, so another caller gets its own scope without another discovery.
+    await expect(session.callTool('kilo_browser_webmcp_list', {})).resolves.toStrictEqual({
+      ok: true,
+      value: '- readable: Readable — Readable\n- hidden: Hidden — Hidden',
+    });
+    expect(executeScript).toHaveBeenCalledTimes(1);
+
+    at += 101;
+    await expect(session.callTool('kilo_browser_webmcp_list', {})).resolves.toMatchObject({
+      ok: true,
+    });
+    expect(executeScript).toHaveBeenCalledTimes(2);
+
+    for (const listener of listeners) {
+      listener(7, { status: 'loading' });
+    }
+    await expect(session.callTool('kilo_browser_webmcp_list', {})).resolves.toMatchObject({
+      ok: true,
+    });
+    expect(executeScript).toHaveBeenCalledTimes(3);
+  });
+
+  it('invalidates cached WebMCP discovery when execution fails without retrying it', async () => {
+    const tools = [
+      {
+        description: 'Do it',
+        inputSchema: { type: 'object' },
+        name: 'do_thing',
+        origin: 'https://example.com',
+        title: 'Do',
+      },
+    ];
+    let discoveries = 0;
+    const executeScript = vi.fn<BrowserScriptingApi['executeScript']>(async details => {
+      if (details.args.length > 0) {
+        return [{ documentId: 'doc-1', result: { error: 'The tool changed.', ok: false } }];
+      }
+
+      discoveries += 1;
+
+      return [
+        {
+          documentId: `doc-${String(discoveries)}`,
+          result: { origin: 'https://example.com', tools },
+        },
+      ];
+    });
+    const tabsApi: BrowserTabsApi = {
+      ...createTabsApi().api,
+      onUpdated: { addListener: () => {}, removeListener: () => {} },
+    };
+    const session = createBrowserToolSession({
+      scriptingApi: { executeScript },
+      tabId: 7,
+      tabsApi,
+    });
+
+    await expect(session.callTool('kilo_browser_webmcp_list', {})).resolves.toMatchObject({
+      ok: true,
+    });
+    await expect(
+      session.callTool('kilo_browser_webmcp_call', { name: 'do_thing' })
+    ).resolves.toStrictEqual({ error: 'The tool changed.', ok: false });
+    // The failed execution is not retried, and its failure drops the cached discovery for the next request.
+    expect(executeScript).toHaveBeenCalledTimes(2);
+    await expect(session.callTool('kilo_browser_webmcp_list', {})).resolves.toMatchObject({
+      ok: true,
+    });
+    expect(executeScript).toHaveBeenCalledTimes(3);
   });
 
   it('runs a supported tool through the scripting API and surfaces its value', async () => {

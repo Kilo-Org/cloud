@@ -1,4 +1,4 @@
-/* eslint-disable max-lines, require-await, typescript-eslint/require-await -- fake extension APIs are async by contract; several record a call and resolve. */
+/* eslint-disable max-lines, require-await, typescript/require-await, vitest/no-conditional-in-test, vitest/prefer-called-once -- fake extension APIs are async by contract and branch on the injected call shape. */
 import { describe, expect, it, vi } from 'vitest';
 import { SENSITIVE_FIELD_PRESENCE_PROBE_EXPRESSION } from './browser-agent-probes';
 import { createTabLeaseRegistry, AGENT_TAB_WAIT_MS } from './browser-tab-leases';
@@ -9,6 +9,7 @@ import type { BrowserCaller } from './browser-caller';
 import { FIREFOX_PLATFORM_LIMIT } from './browser-tool-session';
 import type { BrowserToolTabsApi } from './browser-tool-session';
 import type {
+  BrowserScriptingApi,
   BrowserTabInfo,
   BrowserTabsApi,
   ChromeDebuggerApi,
@@ -825,4 +826,62 @@ describe('a tool the browser cannot run', () => {
       expect(leases.holder(TAB_ID)).toBeUndefined();
     }
   );
+});
+
+describe('web mcp discovery', () => {
+  it('shares one bounded WebMCP discovery cache across repeated runtime page calls', async () => {
+    const listeners: ((tabId: number, changeInfo: { readonly status?: string }) => void)[] = [];
+    const tools = [
+      {
+        description: 'Do it',
+        inputSchema: { type: 'object' },
+        name: 'do_thing',
+        origin: 'https://example.com',
+        title: 'Do',
+      },
+    ];
+    const executeScript = vi.fn<BrowserScriptingApi['executeScript']>(async details => {
+      if (details.args.length > 0) {
+        return [{ documentId: 'doc-1', result: { ok: true, value: 'ran' } }];
+      }
+
+      return [{ documentId: 'doc-1', result: { origin: 'https://example.com', tools } }];
+    });
+    const baseTabs = createFakeTabsApi();
+    const tabsApi: BrowserTabsApi = {
+      ...baseTabs,
+      onRemoved: { addListener: () => {}, removeListener: () => {} },
+      onUpdated: {
+        addListener: listener => {
+          listeners.push(listener);
+        },
+        removeListener: () => {},
+      },
+    };
+    const runtime = createBrowserRuntime({
+      debuggerApi: undefined,
+      leases: createTabLeaseRegistry({}),
+      scriptingApi: { executeScript },
+      tabsApi,
+    });
+    const caller = panel('conversation-a');
+    const list = () =>
+      runtime.runTool({
+        arguments: {},
+        caller,
+        tabId: TAB_ID,
+        toolName: 'kilo_browser_webmcp_list',
+      });
+
+    await expect(list()).resolves.toMatchObject({ kind: 'result', result: { ok: true } });
+    await expect(list()).resolves.toMatchObject({ kind: 'result', result: { ok: true } });
+    expect(executeScript).toHaveBeenCalledTimes(1);
+
+    for (const listener of listeners) {
+      listener(TAB_ID, { status: 'loading' });
+    }
+
+    await expect(list()).resolves.toMatchObject({ kind: 'result', result: { ok: true } });
+    expect(executeScript).toHaveBeenCalledTimes(2);
+  });
 });

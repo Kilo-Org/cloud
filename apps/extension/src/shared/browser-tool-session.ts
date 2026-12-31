@@ -48,14 +48,18 @@ import {
 import type { BrowserAriaSnapshotLine } from './browser-tool-snapshot';
 import {
   DEBUGGER_PROTOCOL_VERSION,
-  discoverWebMcpToolsInTab,
   evalInTabWithScripting,
   evaluateTabCode,
   executeWebMcpToolInTab,
   getInspectableTab,
   getViewportScreenshotWithTabsApi,
 } from './tab-debugger';
-import { buildWebMcpDefinitionSignature, readableWebMcpTools } from './web-mcp-tools';
+import {
+  buildWebMcpDefinitionSignature,
+  createWebMcpDiscoveryCache,
+  readableWebMcpTools,
+} from './web-mcp-tools';
+import type { WebMcpDiscoveryCache, WebMcpDiscoverOptions } from './web-mcp-tools';
 import { isBoundedWebMcpTool } from './web-mcp-tool-bounds';
 import type {
   BrowserScriptingApi,
@@ -1822,6 +1826,7 @@ export const createBrowserToolSession = ({
   scriptingApi,
   tabId,
   tabsApi,
+  webMcpDiscoveryCache,
 }: {
   /**
    * `chrome.debugger` when the browser has it (Chrome). Absent on Firefox,
@@ -1840,6 +1845,8 @@ export const createBrowserToolSession = ({
   readonly scriptingApi?: BrowserScriptingApi | undefined;
   readonly tabId: number;
   readonly tabsApi: BrowserTabsApi & BrowserToolTabsApi;
+  /** The runtime's bounded discovery cache, shared with its page handlers when present. */
+  readonly webMcpDiscoveryCache?: WebMcpDiscoveryCache | undefined;
 }): BrowserToolSession => {
   /**
    * Hard platform split, the same one the eval path in `tab-debugger.ts`
@@ -1947,8 +1954,29 @@ export const createBrowserToolSession = ({
   let mainDocumentOrigin: string | undefined = undefined;
   // Console messages pushed since the last top-level navigation, for `all: false`.
   let consoleMessagesSinceNavigation = 0;
-  let webMcpDiscovery: { documentId: string; tools: readonly WebMcpToolDescriptor[] } | undefined =
-    undefined;
+  const ownsWebMcpCache = webMcpDiscoveryCache === undefined;
+  const webMcpCache =
+    webMcpDiscoveryCache ??
+    createWebMcpDiscoveryCache({
+      cacheable: tabsApi.onUpdated !== undefined,
+      // The session's own document lifecycle already invalidates this cache.
+      listen: false,
+      scriptingApi,
+      tabsApi,
+    });
+  const discoverWebMcpDiscovery = async (
+    options?: WebMcpDiscoverOptions
+  ): Promise<Awaited<ReturnType<WebMcpDiscoveryCache['discover']>>> => {
+    if (scriptingApi === undefined) {
+      return undefined;
+    }
+
+    try {
+      return await webMcpCache.discover(tabId, options);
+    } catch {
+      return undefined;
+    }
+  };
 
   // The frame each caller's last successful `browser_type` focused, so its next `browser_press_key` types there. It lives beside the caller's refs because a view is rebuilt per call.
   const focusedFrames = new Map<string, FocusedFrame>();
@@ -2009,7 +2037,7 @@ export const createBrowserToolSession = ({
     clearRefs();
     documentNodeId = undefined;
     dialog = undefined;
-    webMcpDiscovery = undefined;
+    webMcpCache.invalidate(tabId);
   };
 
   // A navigation replaces the document, so the cached root node id, the snapshot refs and the WebMCP discovery of the previous document are stale for every caller; drop them instead of querying, or binding a call to, the old document.
@@ -2021,7 +2049,7 @@ export const createBrowserToolSession = ({
       consoleBuffer.length = 0;
     }
 
-    webMcpDiscovery = undefined;
+    webMcpCache.invalidate(tabId);
     isolatedWorld.executionContextId = undefined;
     probeWorlds.invalidate();
     clearRefs();
@@ -3194,6 +3222,10 @@ export const createBrowserToolSession = ({
     emitPageLoad({ kind: 'detached' });
     pageLoadListeners.clear();
     unsubscribe();
+
+    if (ownsWebMcpCache) {
+      webMcpCache.dispose();
+    }
 
     // An attach already in flight finishes enabling domains after this call's first turn; wait for it so the debugger it acquired is released instead of leaking. `doAttach` detaches itself when it sees `disposed`.
     const pendingAttach = attachPromise;
@@ -4387,30 +4419,9 @@ export const createBrowserToolSession = ({
    * reads this before a call runs.
    */
   const discoverWebMcpTools = async (): Promise<readonly WebMcpToolDescriptor[] | undefined> => {
-    if (webMcpDiscovery !== undefined) {
-      return webMcpDiscovery.tools;
-    }
+    const discovery = await discoverWebMcpDiscovery();
 
-    if (scriptingApi === undefined) {
-      return undefined;
-    }
-
-    try {
-      const discovery = await discoverWebMcpToolsInTab({ scriptingApi, tabId });
-
-      if (!discovery.ok) {
-        return undefined;
-      }
-
-      webMcpDiscovery = {
-        documentId: discovery.value.documentId,
-        tools: discovery.value.tools.filter(tool => isBoundedWebMcpTool(tool)),
-      };
-
-      return webMcpDiscovery.tools;
-    } catch {
-      return undefined;
-    }
+    return discovery?.tools.filter(tool => isBoundedWebMcpTool(tool));
   };
 
   const runDebuggerOnlyTool = async (
@@ -5023,14 +5034,31 @@ export const createBrowserToolSession = ({
         }
 
         // Discovery and execution both happen in the tab's top-level document, so this handler requires a descriptor that names an origin and requires it to be the tab's own readable origin; the preflight makes the same decision for a CLI agent, and this check is what holds for a caller that has none.
-        const tools = await discoverWebMcpTools();
-        const discovery = webMcpDiscovery;
+        let discovery = await discoverWebMcpDiscovery();
 
-        if (tools === undefined || discovery === undefined) {
+        if (discovery === undefined) {
           return { error: 'WebMCP discovery returned an invalid result.', ok: false };
         }
 
-        const tool = tools.find(candidate => candidate.name === parsed.data.name);
+        let tool = discovery.tools
+          .filter(candidate => isBoundedWebMcpTool(candidate))
+          .find(candidate => candidate.name === parsed.data.name);
+
+        if (
+          tool === undefined &&
+          !discovery.tools.some(candidate => candidate.name === parsed.data.name)
+        ) {
+          const refreshed = await discoverWebMcpDiscovery({ refresh: true });
+
+          if (refreshed === undefined) {
+            return { error: 'WebMCP discovery returned an invalid result.', ok: false };
+          }
+
+          discovery = refreshed;
+          tool = discovery.tools
+            .filter(candidate => isBoundedWebMcpTool(candidate))
+            .find(candidate => candidate.name === parsed.data.name);
+        }
 
         if (tool === undefined) {
           return {
@@ -5075,7 +5103,13 @@ export const createBrowserToolSession = ({
           toolName: parsed.data.name,
         });
 
-        return result.ok ? { ok: true, value: result.value } : { error: result.error, ok: false };
+        if (!result.ok) {
+          webMcpCache.invalidate(tabId);
+
+          return { error: result.error, ok: false };
+        }
+
+        return { ok: true, value: result.value };
       }
 
       case 'browser_webmcp_list': {

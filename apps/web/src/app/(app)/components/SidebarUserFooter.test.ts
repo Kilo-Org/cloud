@@ -273,6 +273,7 @@ describe('SidebarUserFooter account menu shared by personal and organization sid
     );
 
     expect(html).toContain('data-kfactory-leaked="false"');
+    expect(html).toContain('Personal workspace');
     expect(kfactoryQueryOptions()?.enabled).toBe(false);
     expect(html).not.toContain('>KFactory</a>');
     expect(menuOrder(html)).toEqual(['Cloud Agent']);

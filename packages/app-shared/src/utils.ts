@@ -182,3 +182,26 @@ export {
   type UsageFiltersInput,
   type UsageUiDimension,
 } from './usage-filters';
+
+export {
+  ORG_SCOPE_ALL_ORGS,
+  ORG_SCOPE_SELF,
+  orgScopeOptions,
+  orgSelectionToken,
+  orgUsageScopeForSelection,
+  PERSONAL_VIEW_ALL_USAGE,
+  PERSONAL_VIEW_PERSONAL_ONLY,
+  personalScopeChoices,
+  personalSelectionToken,
+  personalUsageScopeForSelection,
+  resolveOrgUsageScope,
+  resolvePersonalScopeSelection,
+  scopeIncludesUserDimension,
+  singleOrgIdForUserLabels,
+  usageScopeCoverageInput,
+  usageScopeQueryInput,
+  type ResolveOrgUsageScopeOptions,
+  type SingleOrganizationUsageScope,
+  type UsageScope,
+  type UsageScopeOrganization,
+} from './usage-scope';

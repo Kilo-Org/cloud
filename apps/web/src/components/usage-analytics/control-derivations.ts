@@ -1,3 +1,4 @@
+import { resolvePersonalScopeSelection } from '@kilocode/app-shared/utils';
 import {
   ORG_SCOPE_ALL_ORGS,
   ORG_SCOPE_SELF,
@@ -33,12 +34,7 @@ export function resolvePersonalView(
   personalView: PersonalView,
   organizations: readonly OrganizationSummary[]
 ): PersonalView {
-  if (personalView === PERSONAL_VIEW_PERSONAL_ONLY || personalView === PERSONAL_VIEW_ALL_USAGE) {
-    return personalView;
-  }
-  return organizations.some(o => o.organizationId === personalView)
-    ? personalView
-    : PERSONAL_VIEW_PERSONAL_ONLY;
+  return resolvePersonalScopeSelection(personalView, organizations);
 }
 
 export function personalViewLabelFor(

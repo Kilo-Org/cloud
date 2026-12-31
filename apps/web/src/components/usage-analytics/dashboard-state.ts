@@ -1,3 +1,4 @@
+import { ORG_SCOPE_SELF, PERSONAL_VIEW_PERSONAL_ONLY } from '@kilocode/app-shared/utils';
 import {
   DIMENSION_FILTER_FIELDS,
   GranularitySchema,
@@ -19,6 +20,13 @@ import {
 } from './types';
 import { EMPTY_FILTERS, filterKeyForDimension, type UsageFilters } from './usage-query-inputs';
 
+export {
+  ORG_SCOPE_ALL_ORGS,
+  ORG_SCOPE_SELF,
+  PERSONAL_VIEW_ALL_USAGE,
+  PERSONAL_VIEW_PERSONAL_ONLY,
+} from '@kilocode/app-shared/utils';
+
 export type DashboardState = {
   period: PeriodOption;
   granularity: Granularity;
@@ -39,12 +47,6 @@ export type DashboardState = {
   orgScope: string;
   usageView: UsageView;
 };
-
-export const ORG_SCOPE_SELF = 'self';
-export const ORG_SCOPE_ALL_ORGS = 'all-orgs';
-
-export const PERSONAL_VIEW_PERSONAL_ONLY = 'personal-only';
-export const PERSONAL_VIEW_ALL_USAGE = 'all-usage';
 
 /**
  * Default granularity for the given period. Used to initialize the granularity

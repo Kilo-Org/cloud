@@ -1,5 +1,5 @@
 /* eslint-disable max-lines -- one suite pins rehydration teardown races, registry snapshots, and owner/forward cleanup. */
-import { beforeEach, describe, expect, it, vi } from 'vitest';
+import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 
 import { type ForwardInfo, type SessionInfo } from '../../../../modules/kilo-ssh/src';
 import { SSH_SESSION_OWNER_KEY } from '@/lib/storage-keys';
@@ -73,6 +73,8 @@ const state = vi.hoisted(() => ({
   forwardsForHost: [] as SshForward[],
   adoptForwards: vi.fn(),
   disconnect: vi.fn<(sessionId: string) => Promise<void>>(),
+  answerHostKey: vi.fn<(requestId: string, accept: boolean) => void>(),
+  answerPrompts: vi.fn<(requestId: string, answers: string[] | null) => void>(),
   closeShell: vi.fn<(shellId: string) => void>(),
   closeSftp: vi.fn<(sftpId: string) => Promise<void>>(),
   stopForwardById: vi.fn<(forwardId: string) => Promise<void>>(),
@@ -121,6 +123,8 @@ vi.mock('../native', () => ({
       listForwards: () => Promise.resolve(state.forwards),
       stopForwardById: state.stopForwardById,
       disconnect: state.disconnect,
+      answerHostKey: state.answerHostKey,
+      answerPrompts: state.answerPrompts,
       closeShell: state.closeShell,
       closeSftp: state.closeSftp,
       addSshListener: () => ({ remove: () => undefined }),
@@ -157,6 +161,10 @@ vi.mock('react-native', () => ({
 vi.mock('../known-hosts', () => ({ findKnownHosts: vi.fn(), trustHostKey: vi.fn() }));
 vi.mock('./idle-notify', () => ({ forgetIdleNotify: () => undefined }));
 
+afterEach(() => {
+  vi.useRealTimers();
+});
+
 beforeEach(() => {
   vi.resetModules();
   vi.clearAllMocks();
@@ -175,6 +183,8 @@ beforeEach(() => {
     state.sessions = state.sessions.filter(session => session.sessionId !== sessionId);
     return Promise.resolve();
   });
+  state.answerHostKey.mockImplementation(() => undefined);
+  state.answerPrompts.mockImplementation(() => undefined);
   state.closeShell.mockImplementation(() => undefined);
   state.closeSftp.mockResolvedValue(undefined);
   state.stopForwardById.mockResolvedValue(undefined);
@@ -359,8 +369,9 @@ describe('SSH rehydration ownership teardown invariants', () => {
     });
     expect(state.secureStore.has(SSH_SESSION_OWNER_KEY)).toBe(false);
     expect(store.sessionsRehydrated()).toBe(true);
+    expect(state.answerHostKey).toHaveBeenCalledWith('stale-host-key', false);
+    expect(state.answerPrompts).toHaveBeenCalledWith('stale-prompts', null);
     expect(vi.getTimerCount()).toBe(0);
-    vi.useRealTimers();
   });
 
   it('fails closed when stopping a foreign forward rejects', async () => {

@@ -76,6 +76,34 @@ describe('UTS issuer', () => {
     expect(mintFromRequestSession).not.toHaveBeenCalled();
   });
 
+  it('accepts a valid JSON body at the 1 KiB limit', async () => {
+    const json = JSON.stringify({ scope: 'kilo-api:notifications.read' });
+    const body = ' '.repeat(1024 - json.length) + json;
+
+    const response = await POST(request(body));
+
+    expect(response.status).toBe(200);
+    expect(await response.json()).toEqual({
+      token: 'uts-token',
+      expiresAt: 'expiry',
+      scope: 'kilo-api:notifications.read',
+    });
+    expect(mockGetUserFromAuth).toHaveBeenCalled();
+    expect(mintFromRequestSession).toHaveBeenCalled();
+  });
+
+  it('rejects a valid JSON body one byte over the 1 KiB limit', async () => {
+    const json = JSON.stringify({ scope: 'kilo-api:notifications.read' });
+    const body = ' '.repeat(1025 - json.length) + json;
+
+    const response = await POST(request(body));
+
+    expect(response.status).toBe(413);
+    expect(await response.json()).toEqual({ error: 'payload_too_large' });
+    expect(mockGetUserFromAuth).not.toHaveBeenCalled();
+    expect(mintFromRequestSession).not.toHaveBeenCalled();
+  });
+
   it.each(['kilo-api:notifications.read', 'kilo-api:auto-routing.write', 'kilo-gateway:inference'])(
     'mints exactly %s with no organization and no legacy signer',
     async scope => {

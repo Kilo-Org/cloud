@@ -5,6 +5,11 @@ import {
   tryUsageBackfillLock,
   usageMetadataReturning,
 } from '@kilocode/db/microdollar-usage-v2';
+import {
+  resolveUsageDimensions,
+  usageV2DimensionValues,
+  type UsageV2DimensionSourceRow,
+} from '@kilocode/db/usage-dimension-resolver';
 import type { DrizzleDatabase } from '@kilocode/web-shared/lib/drizzle';
 import { KNOWN_READ_REPLICA_COUNT } from '@kilocode/web-shared/lib/read-replicas';
 import { collectReplicationHealth } from '@/lib/replication-health';
@@ -31,10 +36,33 @@ type CopyResult = {
 // Bind the timestamps as PostgreSQL text, not JS dates: truncating a microsecond can
 // strand the cursor. idx_created_at supplies the presorted key for an incremental sort;
 // the UUID only orders ties. Limit the source BEFORE excluding previously mirrored rows.
-function copyPage({ cursor_at, cursor_id, end_at }: Cursor, batchRows: number) {
-  const after = cursor_id
+function pageAfter({ cursor_at, cursor_id }: Pick<Cursor, 'cursor_at' | 'cursor_id'>) {
+  return cursor_id
     ? sql`AND (created_at, id) > (${cursor_at}::timestamptz, ${cursor_id}::uuid)`
     : sql``;
+}
+
+function pageDimensionRows({ cursor_at, cursor_id, end_at }: Cursor, batchRows: number) {
+  return sql`
+    WITH page AS MATERIALIZED (
+      SELECT * FROM microdollar_usage
+      WHERE created_at >= ${cursor_at}::timestamptz AND created_at < ${end_at}::timestamptz ${pageAfter({ cursor_at, cursor_id })}
+      ORDER BY created_at, id LIMIT ${batchRows}
+    )
+    SELECT u.model, u.requested_model, u.provider, u.inference_provider, u.project_id,
+      m.session_id, m.parent_session_id, m.machine_id
+    FROM page u
+    LEFT JOIN microdollar_usage_metadata m ON m.id = u.id
+    WHERE NOT EXISTS (
+      SELECT FROM microdollar_usage_v2 v WHERE v.id = u.id AND v.created_at = u.created_at
+      OFFSET 0
+    )
+  `;
+}
+
+function copyPage(cursor: Cursor, batchRows: number) {
+  const { cursor_at, end_at } = cursor;
+  const after = pageAfter(cursor);
   return sql`
     WITH page AS MATERIALIZED (
       SELECT * FROM microdollar_usage
@@ -128,6 +156,10 @@ export async function backfillUsageBatch(
       return { status: 'pacing_changed' };
     }
     if (state.wait_ms > 0) return { status: 'throttled', waitMs: state.wait_ms };
+    const { rows: dimensionRows } = await tx.execute<UsageV2DimensionSourceRow>(
+      pageDimensionRows(state, batchRows)
+    );
+    await resolveUsageDimensions(tx, usageV2DimensionValues(dimensionRows), { remember: false });
     const {
       rows: [page],
     } = await tx.execute<CopyResult>(copyPage(state, batchRows));

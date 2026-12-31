@@ -5,8 +5,15 @@ import type { PgDatabase } from 'drizzle-orm/pg-core';
 import { LOOKUP_VALUE_MAX_LENGTH } from './lookup-ids';
 import { kilocode_users, microdollar_usage_metadata, microdollar_usage_v2 } from './schema';
 import { goneOrDeletingBlockedReasonSql } from './user-soft-delete';
+import {
+  resolveUsageDimensions,
+  usageV2DimensionValues,
+  type UsageDimensionConnection,
+  type UsageV2DimensionSourceRow,
+} from './usage-dimension-resolver';
 
 type Executor = Pick<PgDatabase<NodePgQueryResultHKT>, 'execute'>;
+type MirrorExecutor = Pick<UsageDimensionConnection, 'execute' | 'select' | 'insert'>;
 
 // Both session fields and the machine id come from bounded gateway headers. Bound again for
 // other writers so even a four-byte character string fits the dictionary's unique index.
@@ -14,9 +21,10 @@ const headerKey = (column: SQL) =>
   sql`nullif(left(${column}, ${GATEWAY_HEADER_VALUE_MAX_LENGTH}), '')`;
 const dimension = (column: SQL) => sql`left(${column}, ${LOOKUP_VALUE_MAX_LENGTH})`;
 
-// Read known ids without advancing the sequence or writing a new tuple. A concurrent insert
-// after our statement snapshot is visible only through ON CONFLICT ... RETURNING. Deduplicate
-// before inserting: both sides of a pair and multiple rows of a batch can share a key.
+// Read known ids without advancing the sequence or writing a new tuple. Callers resolve dictionary
+// values before this statement; the insert stays ON CONFLICT DO NOTHING so a concurrent insert
+// never updates an existing row or takes its row lock. Deduplicate before inserting: both sides
+// of a pair and multiple rows of a batch can share a key.
 function lookup(table: string, id: string, value: string, keys: SQL, previous: string[] = []) {
   const dict = sql.identifier(table);
   const key = sql.identifier(value);
@@ -43,7 +51,7 @@ function lookup(table: string, id: string, value: string, keys: SQL, previous: s
       SELECT v FROM ${wanted} WHERE NOT EXISTS (SELECT 1 FROM ${existing} WHERE value = v)
       ${dependencies}
       ORDER BY v
-      ON CONFLICT (${key}) DO UPDATE SET ${key} = excluded.${key}
+      ON CONFLICT (${key}) DO NOTHING
       RETURNING ${numericId} AS id, ${key} AS value
     ),
     ${resolved} AS (SELECT * FROM ${existing} UNION ALL SELECT * FROM ${inserted})`;
@@ -146,8 +154,16 @@ export const backfillUsageV2CTEs = sql`${usageV2Projection}
 export const microdollarUsageV2Insert = sql`${microdollarUsageV2CTEs} SELECT count(*) FROM usage_v2_ins`;
 
 /** For fixture writers that insert with Drizzle, in the same transaction as both legacy writes. */
-export async function mirrorInsertedUsage(tx: Executor, ids: string[]) {
+export async function mirrorInsertedUsage(tx: MirrorExecutor, ids: string[]) {
   if (!ids.length) return;
+  const { rows: dimensionRows } = await tx.execute<UsageV2DimensionSourceRow>(sql`
+    SELECT u.model, u.requested_model, u.provider, u.inference_provider, u.project_id,
+      m.session_id, m.parent_session_id, m.machine_id
+    FROM microdollar_usage u
+    LEFT JOIN microdollar_usage_metadata m ON m.id = u.id
+    WHERE u.id = ANY(${sql.param(ids)}::uuid[])
+  `);
+  await resolveUsageDimensions(tx, usageV2DimensionValues(dimensionRows), { remember: false });
   await tx.execute(sql`
     WITH microdollar_usage_ins AS (SELECT * FROM microdollar_usage WHERE id = ANY(${sql.param(ids)}::uuid[])),
     metadata_ins AS (SELECT ${usageMetadataReturning} FROM microdollar_usage_metadata WHERE id = ANY(${sql.param(ids)}::uuid[])),

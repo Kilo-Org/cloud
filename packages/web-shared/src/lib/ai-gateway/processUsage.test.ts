@@ -15,6 +15,7 @@ import { KILO_AUTO_EFFICIENT_MODEL } from '@kilocode/web-shared/lib/ai-gateway/a
 import { MAX_RESPONSE_CONTENT_CHARS } from './processUsage.shared';
 import { toRoutingUsageMetadata } from '@kilocode/web-shared/lib/ai-gateway/auto-model/routing-usage-metadata';
 import {
+  createBatchUpsertCTE,
   extractPromptInfo,
   extractUsageContextInfo,
   countAndStoreUsage,
@@ -364,6 +365,17 @@ describe('authoritative usage transaction configuration', () => {
     expect(compiled.params).toEqual(['60000ms']);
   });
 
+  test('batch dictionary CTEs read existing keys and never update an existing row', () => {
+    const compiled = new PgDialect().sqlToQuery(
+      createBatchUpsertCTE(sql`auto_model`, ['b', 'a', 'a', null])
+    );
+    expect(compiled.sql).toContain('WHERE NOT EXISTS');
+    expect(compiled.sql).toContain('ON CONFLICT');
+    expect(compiled.sql).toContain('DO NOTHING');
+    expect(compiled.sql).not.toContain('DO UPDATE');
+    expect(compiled.params).toEqual(['a', 'b']);
+  });
+
   test('personal usage writes run without an explicit transaction or standalone timeout query', async () => {
     const user = await insertTestUser({
       id: 'test-personal-single-statement-user',
@@ -382,6 +394,9 @@ describe('authoritative usage transaction configuration', () => {
       expect(execute).toHaveBeenCalledTimes(1);
       const compiled = new PgDialect().sqlToQuery(execute.mock.calls[0][0] as SQL);
       expect(compiled.sql).not.toContain('idle_in_transaction_session_timeout');
+      expect(compiled.sql).not.toContain('DO UPDATE');
+      expect(compiled.sql).toContain('ON CONFLICT');
+      expect(compiled.sql).toContain('DO NOTHING');
     } finally {
       transaction.mockRestore();
       execute.mockRestore();
@@ -3989,6 +4004,7 @@ describe('logMicrodollarUsage', () => {
         modelId,
         provider === 'custom-public' ? publicCustomLlmDefinition(['acme']) : customLlmDefinition()
       );
+      const originalReadSelect = readDb.select.bind(readDb);
       const catalogReadSpy = jest.spyOn(readDb, 'select');
       try {
         expect(await isCustomLlm(modelId)).toBe(true);
@@ -4002,9 +4018,10 @@ describe('logMicrodollarUsage', () => {
 
         await deleteCustomLlmForTest(modelId);
         if (catalogState === 'unavailable') {
-          catalogReadSpy.mockImplementation(() => {
-            throw new Error('Custom LLM catalog unavailable');
-          });
+          catalogReadSpy.mockImplementation(((...args: unknown[]) => {
+            if (args.length === 0) throw new Error('Custom LLM catalog unavailable');
+            return Reflect.apply(originalReadSelect, readDb, args);
+          }) as typeof readDb.select);
         }
         expect(await isCustomLlm(modelId)).toBe(false);
 

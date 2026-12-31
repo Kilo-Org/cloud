@@ -1,5 +1,9 @@
 import { createUsageId } from '@kilocode/worker-utils/usage-id';
 import { microdollarUsageV2Insert } from '@kilocode/db/microdollar-usage-v2';
+import {
+  resolveUsageDimensions,
+  usageV2DimensionValues,
+} from '@kilocode/db/usage-dimension-resolver';
 import type { DrizzleTransaction } from '@kilocode/web-shared/lib/drizzle';
 import {
   feature,
@@ -450,6 +454,8 @@ export async function populateSalesDemoUsage(
       .from(mode)
       .where(inArray(mode.mode, unique));
   });
+
+  await resolveUsageDimensions(txn, usageV2DimensionValues(plan.rawRows), { remember: false });
 
   const creditResult = await grantEntityCreditForCategory(
     { user: actorUser, organization },

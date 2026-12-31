@@ -1880,10 +1880,11 @@ test(
       const exit = new Promise(resolveExit =>
         child.on('exit', (code, signal) => resolveExit({ code, signal }))
       );
+      let childPid = null;
       try {
         await waitForFile(join(workDir, 'ready'), 5000, `${name} ready`);
         const tmpRoot = readFileSync(join(workDir, 'tmpdir.txt'), 'utf8');
-        const childPid = Number(readFileSync(join(workDir, 'child.pid'), 'utf8'));
+        childPid = Number(readFileSync(join(workDir, 'child.pid'), 'utf8'));
         const base = resolve(dirname(workDir), `.ci-task-tmp-${name}`);
         assert.equal(dirname(tmpRoot), base);
         assert.ok(existsSync(tmpRoot), 'fallback temp root exists while the task runs');
@@ -1898,13 +1899,15 @@ test(
         assert.equal(result.code, 143);
         assert.ok(!existsSync(tmpRoot), 'fallback temp root is removed on signal exit');
         assert.ok(!existsSync(base), 'empty fallback temp base is removed on signal exit');
-        try {
-          process.kill(childPid, 'SIGKILL');
-        } catch {
-          // The child was already killed by the dispatcher.
-        }
       } finally {
         if (child.exitCode === null) child.kill('SIGKILL');
+        if (childPid !== null && Number.isInteger(childPid) && childPid > 0) {
+          try {
+            process.kill(childPid, 'SIGKILL');
+          } catch {
+            // The child was already killed by the dispatcher.
+          }
+        }
       }
     };
     try {

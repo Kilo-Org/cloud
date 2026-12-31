@@ -1694,7 +1694,14 @@ function runStep(
     let decodersEnded = false;
     let signaled = false;
     let signalEscalationTimer = null;
+    let sessionPoll = null;
     let cleanupSignals = () => {};
+    const stopSessionPoll = () => {
+      if (sessionPoll !== null) {
+        clearTimeout(sessionPoll);
+        sessionPoll = null;
+      }
+    };
     const finish = outcome => {
       if (settled) return;
       settled = true;
@@ -1702,6 +1709,7 @@ function runStep(
       clearTimeout(killTimer);
       clearTimeout(forceTimer);
       clearTimeout(exitTimer);
+      stopSessionPoll();
       cleanupSignals();
       resolvePromise(outcome);
     };
@@ -1728,6 +1736,22 @@ function runStep(
       return;
     }
     let sessionToken = process.platform === 'linux' && child.pid ? String(child.pid) : null;
+    // On BSD/macOS the session token is a kernel pointer that can only be read
+    // while the direct child is still visible, and setsid runs asynchronously
+    // after spawn. Poll until the child leaves the launcher's session and cache
+    // the token so cleanup still finds descendants after the child is reaped.
+    const pollSessionToken = () => {
+      sessionPoll = null;
+      if (settled || sessionToken !== null) return;
+      if (!child?.pid || child.pid <= 0) return;
+      if (process.platform === 'win32' || process.platform === 'linux') return;
+      sessionToken = resolveSessionToken(child.pid);
+      if (sessionToken === null) {
+        sessionPoll = setTimeout(pollSessionToken, 20);
+        sessionPoll.unref?.();
+      }
+    };
+    pollSessionToken();
     const trackedPids = new Set();
     const collectKillTargets = () => {
       const processes = listProcesses();
@@ -1961,6 +1985,7 @@ function runStep(
     }
     child.on('error', error => {
       if (settled) return;
+      stopSessionPoll();
       finish({
         code: 1,
         signal: null,
@@ -1971,6 +1996,7 @@ function runStep(
     });
     child.on('exit', (code, signal) => {
       if (settled) return;
+      stopSessionPoll();
       exitResult = { code, signal };
       if (pausedStreams.size === 0) armExitTimer();
     });

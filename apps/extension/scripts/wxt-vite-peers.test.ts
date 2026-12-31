@@ -1,11 +1,31 @@
-/* eslint-disable import/no-nodejs-modules -- Reads the installed package manifests. */
-import { existsSync, readFileSync } from 'node:fs';
+/* eslint-disable import/no-nodejs-modules -- Reads the installed package and archive manifests. */
+import { execFileSync } from 'node:child_process';
+import { existsSync, mkdirSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from 'node:fs';
 import { createRequire } from 'node:module';
-import { dirname, join } from 'node:path';
+import { tmpdir } from 'node:os';
+import { basename, dirname, join, resolve } from 'node:path';
 import { describe, expect, it } from 'vitest';
+import { zip as wxtZip } from 'wxt';
+
+import extensionConfig from '../wxt.config';
+
+interface GlobOptions {
+  cwd: string;
+  dot: boolean;
+  ignore: string[];
+  onlyFiles: boolean;
+}
+
+interface Tinyglobby {
+  globSync: (patterns: string[], options: GlobOptions) => string[];
+}
 
 function isRecord(value: unknown): value is Record<string, unknown> {
   return typeof value === 'object' && value !== null;
+}
+
+function isTinyglobby(value: unknown): value is Tinyglobby {
+  return isRecord(value) && typeof value['globSync'] === 'function';
 }
 
 function readJsonObject(filePath: string | URL): Record<string, unknown> {
@@ -70,6 +90,70 @@ function declaresViteMajor(peerRange: string, major: number): boolean {
     .some(alternative => new RegExp(`^(?:\\^|~|>=)?${major}\\.`).test(alternative));
 }
 
+function listArchiveEntries(zipPath: string): string[] {
+  return execFileSync('unzip', ['-Z1', zipPath], {
+    encoding: 'utf8',
+    maxBuffer: 16 * 1024 * 1024,
+  })
+    .split('\n')
+    .filter(Boolean);
+}
+
+function loadTinyglobby(): Tinyglobby {
+  const wxtEntry = createRequire(import.meta.url).resolve('wxt');
+  const loaded: unknown = createRequire(wxtEntry)('tinyglobby');
+  if (!isTinyglobby(loaded)) {
+    throw new TypeError('Expected installed wxt to depend on tinyglobby');
+  }
+  return loaded;
+}
+
+function remainingSourceFiles(excludes: string[]): string[] {
+  const fixture = mkdtempSync(join(tmpdir(), 'wxt-source-globs-'));
+  try {
+    mkdirSync(join(fixture, 'nested'));
+    writeFileSync(join(fixture, 'root.ts'), '');
+    writeFileSync(join(fixture, 'nested', 'child.ts'), '');
+    writeFileSync(join(fixture, '.hidden'), '');
+    return loadTinyglobby()
+      .globSync(['**/*'], { cwd: fixture, dot: true, ignore: excludes, onlyFiles: true })
+      .toSorted();
+  } finally {
+    rmSync(fixture, { force: true, recursive: true });
+  }
+}
+
+async function withEnvironment<Result>(
+  environment: Record<string, string>,
+  run: () => Promise<Result>
+): Promise<Result> {
+  const previous = new Map<string, string | undefined>();
+  for (const [key, value] of Object.entries(environment)) {
+    previous.set(key, process.env[key]);
+    process.env[key] = value;
+  }
+  try {
+    return await run();
+  } finally {
+    for (const [key, value] of previous) {
+      if (value === undefined) {
+        delete process.env[key];
+      } else {
+        process.env[key] = value;
+      }
+    }
+  }
+}
+
+const extensionDir = resolve(dirname(new URL(import.meta.url).pathname), '..');
+const repoRoot = resolve(extensionDir, '../..');
+const extensionPackage = readJsonObject(new URL('../package.json', import.meta.url));
+const extensionName = readStringProperty(extensionPackage, 'name');
+const extensionVersion = readStringProperty(extensionPackage, 'version');
+if (extensionName === undefined || extensionVersion === undefined) {
+  throw new TypeError('Expected name and version in apps/extension/package.json');
+}
+
 /*
  * WXT must resolve to the pinned release and declare compatibility with the
  * pinned Vite major, otherwise the extension toolchain relies on an unpinned,
@@ -86,4 +170,92 @@ describe('wxt and vite compatibility', () => {
     expect(readStringProperty(wxtManifest, 'version')).toBe(pinnedWxt);
     expect(declaresViteMajor(readVitePeerRange(wxtManifest), readMajor(pinnedVite))).toBe(true);
   });
+});
+
+const archiveConfig = extensionConfig.zip;
+const archiveExcludes = archiveConfig?.excludeSources ?? [];
+const archiveIncludes = archiveConfig?.includeSources ?? [];
+
+describe('wxt 0.21 archive configuration', () => {
+  it('uses includeSources as the source archive allowlist', () => {
+    expect(archiveIncludes).toContain('pnpm-lock.yaml');
+    expect(archiveIncludes).toContain('apps/extension/entrypoints/**');
+  });
+
+  it('does not let excludeSources filter every included source file', () => {
+    expect(remainingSourceFiles(archiveExcludes)).toStrictEqual([
+      '.hidden',
+      'nested/child.ts',
+      'root.ts',
+    ]);
+  });
+
+  it.each(['production', 'e2e'])(
+    'packages the expected source and artifact archives without a mode suffix in %s mode',
+    async mode => {
+      const output = mkdtempSync(join(tmpdir(), 'wxt-zip-'));
+      try {
+        await withEnvironment(
+          { NODE_ENV: 'production', VITE_POSTHOG_API_KEY: 'test-key' },
+          async () => {
+            const files = await wxtZip({
+              browser: 'firefox',
+              manifestVersion: 3,
+              mode,
+              outDir: output,
+              root: extensionDir,
+              zip: { sourcesRoot: repoRoot },
+            });
+            const artifactName = `${extensionName}-${extensionVersion}-firefox.zip`;
+            const sourcesName = `${extensionName}-${extensionVersion}-sources.zip`;
+            expect(files.map(file => basename(file)).toSorted()).toStrictEqual([
+              artifactName,
+              sourcesName,
+            ]);
+
+            const artifactEntries = listArchiveEntries(join(output, artifactName));
+            const sourceEntries = listArchiveEntries(join(output, sourcesName));
+            expect({
+              allowlistedAppShared: sourceEntries.some(entry =>
+                entry.startsWith('packages/app-shared/src/')
+              ),
+              allowlistedEntrypoints: sourceEntries.some(entry =>
+                entry.startsWith('apps/extension/entrypoints/')
+              ),
+              allowlistedLockfile: sourceEntries.includes('pnpm-lock.yaml'),
+              allowlistedWxtConfig: sourceEntries.includes('apps/extension/wxt.config.ts'),
+              artifactManifest: artifactEntries.includes('manifest.json'),
+              excludesGithub: !sourceEntries.some(entry => entry.startsWith('.github/')),
+              excludesMobile: !sourceEntries.some(entry => entry.startsWith('apps/mobile/src/')),
+              excludesNodeModules: !sourceEntries.some(entry => entry.includes('node_modules/')),
+              excludesStsSources: !sourceEntries.some(entry =>
+                entry.startsWith('services/sts/src/')
+              ),
+              excludesTests: !sourceEntries.some(entry => entry.endsWith('.test.ts')),
+              excludesWeb: !sourceEntries.some(entry => entry.startsWith('apps/web/src/')),
+              hasBoundedCount: sourceEntries.length < 5000,
+              hasNonEmptyCount: sourceEntries.length > 100,
+            }).toStrictEqual({
+              allowlistedAppShared: true,
+              allowlistedEntrypoints: true,
+              allowlistedLockfile: true,
+              allowlistedWxtConfig: true,
+              artifactManifest: true,
+              excludesGithub: true,
+              excludesMobile: true,
+              excludesNodeModules: true,
+              excludesStsSources: true,
+              excludesTests: true,
+              excludesWeb: true,
+              hasBoundedCount: true,
+              hasNonEmptyCount: true,
+            });
+          }
+        );
+      } finally {
+        rmSync(output, { force: true, recursive: true });
+      }
+    },
+    60_000
+  );
 });

@@ -55,5 +55,5 @@ declare module '#imports' {
   export type { ScriptPublicPath, InjectScriptOptions } from 'wxt/utils/inject-script';
   export { InvalidMatchPattern, MatchPattern } from 'wxt/utils/match-patterns';
   export { useState, useCallback, useMemo, useEffect, useRef, useContext, useReducer } from 'react';
-  export { fakeBrowser } from 'wxt/testing';
+  export { fakeBrowser } from 'wxt/testing/fake-browser';
 }

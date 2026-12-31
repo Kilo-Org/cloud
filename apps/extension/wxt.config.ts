@@ -70,13 +70,17 @@ export default defineConfig({
     plugins: [tailwindcss(), sbomModulesPlugin()],
   }),
   zip: {
-    excludeSources: ['*', '**/*'],
+    // WXT 0.21 appends the mode suffix to both templates; keep the release and
+    // E2E archive names stable across modes, as WXT 0.20 produced them.
+    artifactTemplate: '{{name}}-{{packageVersion}}-{{browser}}.zip',
     /*
-     * WXT keeps a file that matches includeSources OR misses excludeSources, so
-     * excludeSources covers everything to make this list the allowlist it reads
-     * like. Without it the sources zip is the whole monorepo and AMO rejects it.
-     * The list is exactly what a filtered install plus build:firefox reads; see
-     * SOURCE_BUILD.md. Add a package here when the build starts reading it.
+     * WXT includes only files matching includeSources and then removes its
+     * default exclusions plus excludeSources. WXT 0.21 changed this from an OR
+     * with excludeSources, where a catch-all excludeSources made includeSources
+     * an allowlist; under the new semantics a catch-all would exclude each
+     * included file too. The list is exactly what a filtered install plus
+     * build:firefox reads; see SOURCE_BUILD.md. Add a package here when the
+     * build starts reading it.
      */
     includeSources: [
       // Tailwind v4 skips gitignored paths when it scans for class names.
@@ -114,5 +118,6 @@ export default defineConfig({
       'packages/uts-contracts/src/**',
     ],
     sourcesRoot: '../..',
+    sourcesTemplate: '{{name}}-{{packageVersion}}-sources.zip',
   },
 });

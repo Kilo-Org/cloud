@@ -1,4 +1,12 @@
 /**
+ * Pinned Cloudflare R2 S3 API endpoint for Kilo's artifact storage buckets.
+ */
+export const KILO_ARTIFACT_STORAGE_HOSTNAME =
+  'e115e769bcdd4c3d66af59d3332cb394.r2.cloudflarestorage.com';
+
+export const KILO_ARTIFACT_STORAGE_ORIGIN = `https://${KILO_ARTIFACT_STORAGE_HOSTNAME}`;
+
+/**
  * Parse a backend date or timestamp string, or an epoch-millisecond timestamp,
  * into a Date.
  *

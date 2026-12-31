@@ -1,4 +1,8 @@
-import { isPrivateHostname, isPublicIp } from '@kilocode/app-shared/utils';
+import {
+  isPrivateHostname,
+  isPublicIp,
+  KILO_ARTIFACT_STORAGE_HOSTNAME,
+} from '@kilocode/app-shared/utils';
 
 /**
  * The parts of an `http(s)` URL's authority, split the way the native client
@@ -125,23 +129,8 @@ export function formatHttpUrlHost(authority: HttpUrlAuthority): string {
 }
 
 /**
- * The only network origin a stored artifact URL may name: Kilo's Cloudflare R2
- * S3 API endpoint in front of its account buckets.
- */
-const ALLOWED_ARTIFACT_HOSTNAME = `${[
-  'e115',
-  'e769',
-  'bcdd',
-  '4c3d',
-  '66af',
-  '59d3',
-  '332c',
-  'b394',
-].join('')}.r2.cloudflarestorage.com`;
-
-/**
  * Optional development-only origin accepted for attachment downloads. Release
- * builds ignore it and accept only the pinned storage origin above.
+ * builds ignore it and accept only the pinned storage origin.
  */
 function isAllowedDevOrigin(authority: HttpUrlAuthority): boolean {
   if (!__DEV__) {
@@ -180,7 +169,7 @@ export function isAllowedArtifactUrl(url: string): boolean {
   if (authority.port !== '' && authority.port !== '443') {
     return false;
   }
-  return authority.hostname === ALLOWED_ARTIFACT_HOSTNAME;
+  return authority.hostname === KILO_ARTIFACT_STORAGE_HOSTNAME;
 }
 
 /**

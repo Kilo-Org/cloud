@@ -1,3 +1,4 @@
+import { KILO_ARTIFACT_STORAGE_ORIGIN } from '@kilocode/app-shared/utils';
 import { PROVIDER_ICON_IMG_SRC } from '@/lib/providers/vercel-logo-url';
 
 export type ContentSecurityPolicyOptions = {
@@ -6,9 +7,6 @@ export type ContentSecurityPolicyOptions = {
 };
 
 export type ContentSecurityPolicyMode = 'enforce' | 'report-only' | 'off';
-
-const KILO_CHAT_R2_ATTACHMENT_ORIGIN =
-  'https://e115e769bcdd4c3d66af59d3332cb394.r2.cloudflarestorage.com';
 
 function compactUnique(values: Array<string | null | undefined>): string[] {
   const compacted = values.filter((value): value is string => Boolean(value && value.length > 0));
@@ -113,7 +111,7 @@ export function buildContentSecurityPolicy({
     'https://assets.churnkey.co',
     'https://api.churnkey.co',
     'https://*.churnkey.co',
-    KILO_CHAT_R2_ATTACHMENT_ORIGIN,
+    KILO_ARTIFACT_STORAGE_ORIGIN,
     isDevelopment ? 'http://localhost:*' : null,
     isDevelopment ? 'ws://localhost:*' : null,
     ...configuredConnectSrcUrls.map(originFromUrl),
@@ -146,7 +144,7 @@ export function buildContentSecurityPolicy({
       'https://*.churnkey.co',
       'https://www.gravatar.com',
       ...PROVIDER_ICON_IMG_SRC,
-      KILO_CHAT_R2_ATTACHMENT_ORIGIN,
+      KILO_ARTIFACT_STORAGE_ORIGIN,
     ],
     'style-src': ["'self'", "'unsafe-inline'"],
     'font-src': ["'self'", 'data:'],

@@ -27,7 +27,7 @@ const EMPTY_CHANGED_PART_IDS: ReadonlySet<string> = new Set();
 
 const pruneToolImageChanges = (now: number): void => {
   while (toolImageChanges.length > 0) {
-    const oldest = toolImageChanges[0];
+    const [oldest] = toolImageChanges;
     if (oldest === undefined || now - oldest.timestamp < TOOL_IMAGE_CHANGE_JOURNAL_TTL_MS) {
       break;
     }
@@ -72,7 +72,7 @@ export const getToolImageChangesSince = (cursor: number): ToolImageChanges => {
     return { changedPartIds: EMPTY_CHANGED_PART_IDS, cursor: currentCursor, stale: false };
   }
 
-  const oldest = toolImageChanges[0];
+  const [oldest] = toolImageChanges;
   if (
     !Number.isInteger(cursor) ||
     cursor < 0 ||
@@ -85,14 +85,29 @@ export const getToolImageChangesSince = (cursor: number): ToolImageChanges => {
 
   const changedPartIds = new Set<string>();
   for (const record of toolImageChanges) {
-    if (record.sequence <= cursor) {
-      continue;
-    }
-    for (const partId of record.partIds) {
-      changedPartIds.add(partId);
+    if (record.sequence > cursor) {
+      for (const partId of record.partIds) {
+        changedPartIds.add(partId);
+      }
     }
   }
   return { changedPartIds, cursor: currentCursor, stale: false };
+};
+
+const IMAGE_DATA_URL_PREFIX = 'data:image/';
+
+const isImageDataUrl = (dataUrl: string): boolean => {
+  if (!dataUrl.startsWith(IMAGE_DATA_URL_PREFIX)) {
+    return false;
+  }
+  const headerEnd = dataUrl.indexOf(',');
+  if (headerEnd === -1 || headerEnd >= dataUrl.length - 1) {
+    return false;
+  }
+  const semicolonIndex = dataUrl.indexOf(';', IMAGE_DATA_URL_PREFIX.length);
+  const subtypeEnd =
+    semicolonIndex === -1 || semicolonIndex > headerEnd ? headerEnd : semicolonIndex;
+  return subtypeEnd > IMAGE_DATA_URL_PREFIX.length;
 };
 
 export const rememberToolImage = (
@@ -102,7 +117,7 @@ export const rememberToolImage = (
   if (!attachment.mime.startsWith('image/')) {
     return;
   }
-  if (!attachment.dataUrl.startsWith('data:image/')) {
+  if (!isImageDataUrl(attachment.dataUrl)) {
     return;
   }
   const previousDataUrl = toolImages.get(partId);

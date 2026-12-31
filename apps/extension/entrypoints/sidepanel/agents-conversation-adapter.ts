@@ -285,6 +285,7 @@ const cachePart = (message: StoredMessage, part: Part, state: ImageState): Mappe
   return { completedTool, imagePartId, item };
 };
 
+// eslint-disable-next-line max-params -- message, part, image state and invalidation context stay positional on the mapping hot path.
 const mapPart = (
   message: StoredMessage,
   part: Part,
@@ -296,12 +297,10 @@ const mapPart = (
     if (cachedPart.imageRevision === undefined) {
       return { completedTool: false, imagePartId: undefined, item: cachedPart.item };
     }
-    let affected: boolean;
+    let affected = false;
     if (context.kind === 'changed') {
       affected = context.changedPartIds === undefined || context.changedPartIds.has(part.id);
-    } else if (cachedPart.imageRevision === state.revision) {
-      affected = false;
-    } else {
+    } else if (cachedPart.imageRevision !== state.revision) {
       const changes = getToolImageChangesSince(cachedPart.imageCursor ?? 0);
       affected = changes.stale || changes.changedPartIds.has(part.id);
     }
@@ -521,15 +520,14 @@ const buildIncrementalMessage = (
   }
 
   const tailPart = parts[tailIndex];
-  let tailSegment: ItemSegment = EMPTY_ITEM_SEGMENT;
-  let tailHasCompletedTool = false;
-  let tailPartId: string | undefined;
-  if (tailPart !== undefined) {
-    const mapped = mapPart(message, tailPart, state, VALIDATE_PART_IMAGE_CONTEXT);
-    tailSegment = toItemSegment(mapped.item);
-    tailHasCompletedTool = mapped.completedTool;
-    tailPartId = mapped.imagePartId;
-  }
+  const mappedTail =
+    tailPart === undefined
+      ? undefined
+      : mapPart(message, tailPart, state, VALIDATE_PART_IMAGE_CONTEXT);
+  const tailSegment =
+    mappedTail === undefined ? EMPTY_ITEM_SEGMENT : toItemSegment(mappedTail.item);
+  const tailHasCompletedTool = mappedTail?.completedTool ?? false;
+  const tailPartId = mappedTail?.imagePartId;
 
   const imageDeps = new Set<string>(committedDeps.keys());
   if (tailPartId !== undefined) {
@@ -582,15 +580,25 @@ const reuseIncrementalMessage = (
     }
   }
 
-  let committedSegments = cached.committedSegments;
-  let committedPartIndices = cached.committedPartIndices;
-  let committedDeps = cached.committedDeps;
-  let committedHasCompletedTool = cached.committedHasCompletedTool;
-  let tailSegment = cached.tailSegment;
-  let tailHasCompletedTool = cached.tailHasCompletedTool;
-  let tailPartId = cached.tailPartId;
+  const {
+    committedDeps: initialCommittedDeps,
+    committedHasCompletedTool: initialCommittedHasCompletedTool,
+    committedPartIndices: initialCommittedPartIndices,
+    committedSegments: initialCommittedSegments,
+    tailHasCompletedTool: initialTailHasCompletedTool,
+    tailPart: cachedTailPart,
+    tailPartId: initialTailPartId,
+    tailSegment: initialTailSegment,
+  } = cached;
+  let committedSegments = initialCommittedSegments;
+  let committedPartIndices = initialCommittedPartIndices;
+  let committedDeps = initialCommittedDeps;
+  let committedHasCompletedTool = initialCommittedHasCompletedTool;
+  let tailSegment = initialTailSegment;
+  let tailHasCompletedTool = initialTailHasCompletedTool;
+  let tailPartId = initialTailPartId;
 
-  const hasReusableTail = previousLength > 0 && parts[previousLength - 1] === cached.tailPart;
+  const hasReusableTail = previousLength > 0 && parts[previousLength - 1] === cachedTailPart;
 
   const ensureCommittedArrays = (): void => {
     if (committedSegments === cached.committedSegments) {
@@ -610,35 +618,33 @@ const reuseIncrementalMessage = (
 
   const invalidation = getImageInvalidation(cached, state);
   if (invalidation.kind === 'affected') {
-    const affectedIds =
-      invalidation.changedPartIds === undefined
-        ? [...cached.imageDeps]
-        : [...invalidation.changedPartIds];
-    for (const partId of affectedIds) {
-      if (!cached.imageDeps.has(partId)) {
-        continue;
-      }
+    const affectedIds = invalidation.changedPartIds ?? cached.imageDeps;
+    const remapAffectedPart = (partId: string): void => {
       const committedIndices = cached.committedDeps.get(partId);
       if (committedIndices !== undefined) {
         ensureCommittedArrays();
         for (const segmentIndex of committedIndices) {
-          const partIndex = cached.committedPartIndices[segmentIndex];
-          const part = partIndex === undefined ? undefined : parts[partIndex];
-          if (part === undefined) {
-            continue;
-          }
-          const mapped = cachePart(message, part, state);
-          committedSegments[segmentIndex] = toItemSegment(mapped.item);
-          if (mapped.completedTool) {
-            committedHasCompletedTool = true;
+          const partIndex = cached.committedPartIndices[segmentIndex] ?? -1;
+          const part = parts[partIndex];
+          if (part !== undefined) {
+            const mapped = cachePart(message, part, state);
+            committedSegments[segmentIndex] = toItemSegment(mapped.item);
+            if (mapped.completedTool) {
+              committedHasCompletedTool = true;
+            }
           }
         }
       }
-      if (hasReusableTail && tailPartId === partId && cached.tailPart !== undefined) {
-        const mapped = cachePart(message, cached.tailPart, state);
+      if (hasReusableTail && tailPartId === partId && cachedTailPart !== undefined) {
+        const mapped = cachePart(message, cachedTailPart, state);
         tailSegment = toItemSegment(mapped.item);
         tailHasCompletedTool = mapped.completedTool;
         tailPartId = mapped.imagePartId;
+      }
+    };
+    for (const partId of affectedIds) {
+      if (cached.imageDeps.has(partId)) {
+        remapAffectedPart(partId);
       }
     }
   }
@@ -686,20 +692,17 @@ const reuseIncrementalMessage = (
 
   const reusesTail = nextLength === previousLength && hasReusableTail;
   const nextTailPart = parts[nextTailIndex];
-  let tailPart: Part | undefined;
-  if (reusesTail) {
-    tailPart = cached.tailPart;
-  } else {
-    tailPart = nextTailPart;
-    if (nextTailPart !== undefined) {
+  const tailPart = reusesTail ? cachedTailPart : nextTailPart;
+  if (!reusesTail) {
+    if (nextTailPart === undefined) {
+      tailSegment = EMPTY_ITEM_SEGMENT;
+      tailHasCompletedTool = false;
+      tailPartId = undefined;
+    } else {
       const mapped = mapPart(message, nextTailPart, state, VALIDATE_PART_IMAGE_CONTEXT);
       tailSegment = toItemSegment(mapped.item);
       tailHasCompletedTool = mapped.completedTool;
       tailPartId = mapped.imagePartId;
-    } else {
-      tailSegment = EMPTY_ITEM_SEGMENT;
-      tailHasCompletedTool = false;
-      tailPartId = undefined;
     }
   }
 

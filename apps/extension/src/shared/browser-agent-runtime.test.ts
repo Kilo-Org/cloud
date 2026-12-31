@@ -46,7 +46,10 @@ import {
   createStorageSessionResponseInterceptPersistence,
   RESPONSE_INTERCEPT_STATE_KEY,
 } from './browser-download-intercept-state';
-import type { ResponseInterceptPersistence } from './browser-download-intercept-state';
+import type {
+  PersistedResponseInterceptState,
+  ResponseInterceptPersistence,
+} from './browser-download-intercept-state';
 import { createDownloadHold } from './browser-download-hold';
 import type {
   ApprovalNeed,
@@ -3886,6 +3889,234 @@ describe('agent browser calls', () => {
     expect(store.get(RESPONSE_INTERCEPT_STATE_KEY)).toStrictEqual(stored);
   });
 
+  it('skips unchanged response-interceptor snapshots and retries a failed write', async () => {
+    const writes: PersistedResponseInterceptState[] = [];
+    let failNext = false;
+    let stored: unknown;
+    const persistence = createStorageSessionResponseInterceptPersistence({
+      getItem: () => stored,
+      setItem: (_key, value) => {
+        if (failNext) {
+          failNext = false;
+          throw new Error('storage busy');
+        }
+
+        writes.push(value);
+        stored = value;
+      },
+    });
+    const state = {
+      armed: [{ ownerSession: 'session-1', tabId: TAB_ID }],
+      late: {},
+    };
+
+    await persistence.write(state);
+    // The same record with a different key order is still unchanged.
+    await persistence.write({
+      armed: [{ tabId: TAB_ID, ownerSession: 'session-1' }],
+      late: {},
+    });
+
+    expect(writes).toHaveLength(1);
+    expect(writes[0]).not.toBe(state);
+    expect(writes[0]).toStrictEqual(state);
+    await expect(persistence.read()).resolves.toStrictEqual(state);
+    await persistence.write(state);
+    expect(writes).toHaveLength(1);
+
+    const changed = {
+      armed: [{ ownerSession: 'session-1', tabId: TAB_ID }],
+      late: {
+        'session-1': [{ filename: 'deferred.pdf', url: `${MAIN_ORIGIN}/deferred.pdf` }],
+      },
+    };
+
+    await persistence.write(changed);
+    expect(writes).toHaveLength(2);
+    expect(writes[1]).toStrictEqual(changed);
+
+    failNext = true;
+    const changedAgain = { armed: [], late: {} };
+
+    await persistence.write(changedAgain);
+    expect(writes).toHaveLength(2);
+    await persistence.write(changedAgain);
+    expect(writes).toHaveLength(3);
+    expect(writes[2]).toStrictEqual(changedAgain);
+
+    stored = { armed: 'not a record' };
+    await expect(persistence.read()).resolves.toBeUndefined();
+  });
+
+  it('serializes overlapping response-interceptor writes and keeps the latest snapshot', async () => {
+    const gate = Promise.withResolvers<void>();
+    const reached = Promise.withResolvers<void>();
+    const written: PersistedResponseInterceptState[] = [];
+    let blocked = false;
+    const persistence = createStorageSessionResponseInterceptPersistence({
+      getItem: () => ({ armed: [{ tabId: TAB_ID }], late: {} }),
+      setItem: async (_key, value) => {
+        if (!blocked) {
+          blocked = true;
+          reached.resolve();
+          await gate.promise;
+        }
+
+        written.push(value);
+      },
+    });
+    const first = {
+      armed: [{ ownerSession: 'session-1', tabId: TAB_ID }],
+      late: {},
+    };
+    const second = {
+      armed: [{ ownerSession: 'session-1', tabId: TAB_ID + 1 }],
+      late: {},
+    };
+
+    await persistence.read();
+    const slow = persistence.write(first);
+    await reached.promise;
+    const fast = persistence.write(second);
+    expect(written).toHaveLength(0);
+
+    gate.resolve();
+    await Promise.all([slow, fast]);
+
+    expect(written).toStrictEqual([first, second]);
+    await persistence.write(second);
+    expect(written).toStrictEqual([first, second]);
+  });
+
+  it('does not rewrite response-interceptor state restored unchanged during hydration', async () => {
+    const stored = {
+      armed: [{ ownerSession: 'session-1', tabId: TAB_ID }],
+      late: {
+        'session-1': [{ filename: 'deferred.pdf', url: `${MAIN_ORIGIN}/deferred.pdf` }],
+      },
+    };
+    let writes = 0;
+    const persistence: ResponseInterceptPersistence = {
+      read: async () => stored,
+      write: async () => {
+        writes += 1;
+      },
+    };
+    const tab: BrowserTabInfo = {
+      id: TAB_ID,
+      title: 'Example',
+      url: `${MAIN_ORIGIN}/dashboard`,
+    };
+    const { runtime } = await createHarness({
+      downloadsGranted: false,
+      responseInterceptPersistence: persistence,
+      share: false,
+      tabsApi: { get: async () => tab, query: async () => [tab] },
+    });
+
+    await runtime.suspend();
+
+    expect(writes).toBe(0);
+  });
+
+  it('retries an unchanged response-interceptor write after a failed storage write', async () => {
+    let writes = 0;
+    let failNext = true;
+    let stored: unknown = { armed: [], late: {} };
+    const written: PersistedResponseInterceptState[] = [];
+    const persistence = createStorageSessionResponseInterceptPersistence({
+      getItem: () => stored,
+      setItem: (_key, value) => {
+        writes += 1;
+
+        if (failNext) {
+          failNext = false;
+          throw new Error('storage busy');
+        }
+
+        written.push(value);
+        stored = value;
+      },
+    });
+    const { runtime } = await createHarness({
+      downloadsGranted: false,
+      responseInterceptPersistence: persistence,
+    });
+    const navigate = () =>
+      runtime.runTool({
+        agent: { authorized: [readGrant, actGrant, { class: 'navigate', origin: MAIN_ORIGIN }] },
+        arguments: { url: `${MAIN_ORIGIN}/dashboard` },
+        caller: agent(),
+        tabId: TAB_ID,
+        toolName: 'browser_navigate',
+      });
+
+    await navigate();
+    // The dormant sweep retries the same snapshot after the failed arm write.
+    await runtime.suspend();
+    expect(writes).toBe(2);
+    expect(written.at(-1)).toStrictEqual({
+      armed: [{ ownerSession: 'session-1', tabId: TAB_ID }],
+      late: {},
+    });
+
+    await navigate();
+    await runtime.suspend();
+    expect(writes).toBe(2);
+  });
+
+  it('persists state reverted to the last settled snapshot while a write is in flight', async () => {
+    const gate = Promise.withResolvers<void>();
+    const reached = Promise.withResolvers<void>();
+    const store = new Map<typeof RESPONSE_INTERCEPT_STATE_KEY, unknown>();
+    let blocked = false;
+    let writes = 0;
+    const persistence: ResponseInterceptPersistence = {
+      read: async () => ({ armed: [], late: {} }),
+      write: async state => {
+        writes += 1;
+
+        if (!blocked) {
+          blocked = true;
+          reached.resolve();
+          await gate.promise;
+        }
+
+        store.set(RESPONSE_INTERCEPT_STATE_KEY, structuredClone(state));
+      },
+    };
+    const { runtime } = await createHarness({
+      downloadsGranted: false,
+      responseInterceptPersistence: persistence,
+    });
+
+    await runtime.runTool({
+      agent: { authorized: [readGrant, actGrant, { class: 'navigate', origin: MAIN_ORIGIN }] },
+      arguments: { url: `${MAIN_ORIGIN}/dashboard` },
+      caller: agent(),
+      tabId: TAB_ID,
+      toolName: 'browser_navigate',
+    });
+    await reached.promise;
+    await runtime.disposeTab(TAB_ID);
+
+    let suspended = false;
+    const suspending = (async (): Promise<void> => {
+      await runtime.suspend();
+      suspended = true;
+    })();
+
+    await Promise.resolve();
+    expect(suspended).toBe(false);
+
+    gate.resolve();
+    await suspending;
+
+    expect(suspended).toBe(true);
+    expect(store.get(RESPONSE_INTERCEPT_STATE_KEY)).toStrictEqual({ armed: [], late: {} });
+    expect(writes).toBe(2);
+  });
+
   it('coalesces interceptor writes blocked during a sweep and waits for the final snapshot', async () => {
     const store = new Map<typeof RESPONSE_INTERCEPT_STATE_KEY, unknown>();
     const gate = Promise.withResolvers<void>();
@@ -3897,6 +4128,7 @@ describe('agent browser calls', () => {
         armed: [
           { ownerSession: 'session-1', tabId: TAB_ID },
           { ownerSession: 'session-1', tabId: TAB_ID + 1 },
+          { ownerSession: 'session-1', tabId: TAB_ID + 2 },
         ],
         late: {},
       }),
@@ -3912,7 +4144,7 @@ describe('agent browser calls', () => {
         store.set(RESPONSE_INTERCEPT_STATE_KEY, structuredClone(state));
       },
     };
-    const tabs = [TAB_ID, TAB_ID + 1].map(id => ({
+    const tabs = [TAB_ID, TAB_ID + 1, TAB_ID + 2].map(id => ({
       id,
       title: 'Example',
       url: `${MAIN_ORIGIN}/dashboard`,
@@ -3936,6 +4168,8 @@ describe('agent browser calls', () => {
       tabsApi,
     });
 
+    // A real state change starts the first write; hydration alone no longer rewrites the stored record.
+    await runtime.disposeTab(TAB_ID);
     await reached.promise;
 
     let suspended = false;
@@ -3945,7 +4179,7 @@ describe('agent browser calls', () => {
     })();
 
     await Promise.resolve();
-    await runtime.disposeTab(TAB_ID);
+    await runtime.disposeTab(TAB_ID + 2);
     await Promise.resolve();
     expect(suspended).toBe(false);
 

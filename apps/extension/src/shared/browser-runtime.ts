@@ -60,6 +60,10 @@ import {
   interceptWait,
 } from './browser-download-intercept-wait';
 import type { InterceptWaitReading, InterceptWaitState } from './browser-download-intercept-wait';
+import {
+  responseInterceptWriteFailed,
+  serializeResponseInterceptState,
+} from './browser-download-intercept-state';
 import type {
   InterceptedStop,
   PersistedResponseInterceptState,
@@ -2309,6 +2313,8 @@ export const createBrowserRuntime = ({
   let interceptWriteDirty = false;
   let interceptWriteActive = false;
   let interceptWriteTail: Promise<void> = Promise.resolve();
+  /** The normalized snapshot last successfully read from or written to storage. */
+  let lastInterceptSnapshot: string | undefined;
   const releasedInterceptorTabs = createReleasedInterceptorTabs((session, tabId) =>
     groups.isTabAllowed(session, tabId)
   );
@@ -2682,6 +2688,14 @@ export const createBrowserRuntime = ({
       return;
     }
 
+    if (
+      interceptStateHydrated &&
+      !interceptWriteActive &&
+      lastInterceptSnapshot === serializeResponseInterceptState(snapshotInterceptState())
+    ) {
+      return;
+    }
+
     interceptWriteDirty = true;
 
     if (interceptWriteActive) {
@@ -2703,9 +2717,19 @@ export const createBrowserRuntime = ({
             break;
           }
 
+          const snapshot = snapshotInterceptState();
+          const serialized = serializeResponseInterceptState(snapshot);
+
+          if (serialized === lastInterceptSnapshot) {
+            continue;
+          }
+
           try {
             // eslint-disable-next-line no-await-in-loop -- each retry saves the latest snapshot after the last settled
-            await responseInterceptPersistence.write(snapshotInterceptState());
+            await responseInterceptPersistence.write(snapshot);
+            if (!responseInterceptWriteFailed(responseInterceptPersistence)) {
+              lastInterceptSnapshot = serialized;
+            }
           } catch {
             // A write that fails leaves the previous record: a later change retries the whole record.
           }
@@ -4157,6 +4181,7 @@ export const createBrowserRuntime = ({
           : await responseInterceptPersistence.read();
 
       if (stored !== undefined) {
+        lastInterceptSnapshot = serializeResponseInterceptState(stored);
         queuePersistedLateStops(stored.late);
 
         const permissionGranted = downloadsApi?.() !== undefined;

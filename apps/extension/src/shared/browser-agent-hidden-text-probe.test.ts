@@ -665,12 +665,12 @@ describe('candidate-scoped hidden text probe', () => {
 
 /** The debugger's answers for a page whose document holds one closed shadow root; `keepRoot` runs when the probe's world gets it. */
 const closedRootSend =
-  (page: ProbePage, keepRoot: () => void) =>
+  (page: ProbePage, keepRoot: () => void, hasRoot: () => boolean = () => true) =>
   (method: string, params: Record<string, unknown> = {}): Promise<Record<string, unknown>> => {
     switch (method) {
       case 'DOM.describeNode': {
         const shadowRoots =
-          params['objectId'] === 'document-1'
+          hasRoot() && params['objectId'] === 'document-1'
             ? [{ backendNodeId: 4, shadowRootType: 'closed' }]
             : [];
 
@@ -885,6 +885,57 @@ describe('reading a frame’s hidden text', () => {
       readFrameHiddenText({ probeWorlds, send }, 'main', ['Visible one'])
     ).resolves.toStrictEqual(new Set());
     expect(closedRootDiscoveryCalls(sends)).toBe(2);
+  });
+
+  it('rediscovers closed roots after one attaches inside an open root the early-stopping scan never visited', async () => {
+    const roots = new WeakMap<Element, ShadowRoot>();
+    let closedRootMounted = false;
+    const page = probePage(
+      '<p style="display: none">Visible one</p><x-shell></x-shell>',
+      {},
+      {
+        setup: document => {
+          document.querySelector('x-shell')?.attachShadow({ mode: 'open' });
+        },
+      }
+    );
+    const sends: string[] = [];
+    const rawSend = closedRootSend(
+      page,
+      () => {
+        vi.stubGlobal('__kiloClosedRoots', roots);
+      },
+      () => closedRootMounted
+    );
+    const send: TestSend = (method, params) => {
+      sends.push(method);
+
+      return rawSend(method, params);
+    };
+    const probeWorlds = createIsolatedWorldCache();
+
+    try {
+      // The hidden duplicate stops the walk before x-shell, so its open root is never observed.
+      await expect(
+        readFrameHiddenText({ probeWorlds, send }, 'main', ['Visible one'])
+      ).resolves.toStrictEqual(new Set(['Visible one']));
+      const discoveriesBeforeMount = closedRootDiscoveryCalls(sends);
+
+      const host = page.document.createElement('div');
+      const root = host.attachShadow({ mode: 'closed' });
+
+      root.innerHTML = '<p style="display: none">Closed secret</p>';
+      roots.set(host, root);
+      page.document.querySelector('x-shell')?.shadowRoot?.append(host);
+      closedRootMounted = true;
+
+      await expect(
+        readFrameHiddenText({ probeWorlds, send }, 'main', ['Closed secret'])
+      ).resolves.toStrictEqual(new Set(['Closed secret']));
+      expect(closedRootDiscoveryCalls(sends)).toBeGreaterThan(discoveriesBeforeMount);
+    } finally {
+      vi.unstubAllGlobals();
+    }
   });
 
   it('rediscovers closed roots after the document mutates inside an open shadow root', async () => {

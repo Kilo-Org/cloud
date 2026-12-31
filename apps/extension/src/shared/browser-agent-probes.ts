@@ -989,10 +989,14 @@ export const hiddenTextProbeExpression = (candidates: readonly string[]): string
     if (shadow) {
       roots.push(shadow);
       // Mutations inside an open shadow tree are invisible to the document observer;
-      // observe it too so a host mounted there still advances the revision.
+      // observe it too so a host mounted there still advances the revision. First
+      // observation also advances the revision: the root was unobserved until now,
+      // so changes under it since the last probe were missed.
       if (openShadow && documentState !== undefined && documentState.observer !== undefined && !documentState.observed.has(openShadow)) {
         documentState.observed.add(openShadow);
         documentState.observer.observe(openShadow, OBSERVE);
+        documentState.revision += 1;
+        REVISION = documentState.revision;
       }
     }
     else {

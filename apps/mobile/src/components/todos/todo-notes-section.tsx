@@ -1,4 +1,4 @@
-import { useRef, useState } from 'react';
+import { useEffect, useState } from 'react';
 import { useTranslation } from 'react-i18next';
 import { Pressable, TextInput, View } from 'react-native';
 
@@ -14,10 +14,12 @@ import { cn } from '@/lib/utils';
 
 /** The editor: the purpose prompt as placeholder, Markdown support as optional help beside it. */
 function TodoNotesEditor({
-  notesRef,
+  value,
+  onChangeText,
   onSave,
 }: Readonly<{
-  notesRef: { current: string };
+  value: string;
+  onChangeText: (text: string) => void;
   onSave: () => void;
 }>) {
   const { t } = useTranslation();
@@ -27,10 +29,8 @@ function TodoNotesEditor({
       <TextInput
         autoFocus
         multiline
-        defaultValue={notesRef.current}
-        onChangeText={text => {
-          notesRef.current = text;
-        }}
+        value={value}
+        onChangeText={onChangeText}
         onEndEditing={onSave}
         maxLength={TODO_NOTES_MAX_LENGTH}
         accessibilityLabel={t('todos.item.notes')}
@@ -74,14 +74,18 @@ export function TodoNotesSection({
   update,
 }: Readonly<{ todo: TodoItemDetail; update: TodoItemMutations['update'] }>) {
   const { t } = useTranslation();
-  const notesRef = useRef(todo.notes ?? '');
   const [editing, setEditing] = useState(false);
+  const [draft, setDraft] = useState(todo.notes ?? '');
   const savedNotes = (todo.notes ?? '').trim();
   const hasNotes = savedNotes.length > 0;
 
+  useEffect(() => {
+    setDraft(todo.notes ?? '');
+  }, [todo.notes]);
+
   function saveNotes() {
     setEditing(false);
-    const notes = notesRef.current.trim();
+    const notes = draft.trim();
     if (notes === savedNotes) {
       return;
     }
@@ -105,18 +109,20 @@ export function TodoNotesSection({
           if (editing) {
             saveNotes();
           } else {
+            setDraft(todo.notes ?? '');
             setEditing(true);
           }
         }}
       />
       <View className="px-4">
         {editing ? (
-          <TodoNotesEditor notesRef={notesRef} onSave={saveNotes} />
+          <TodoNotesEditor value={draft} onChangeText={setDraft} onSave={saveNotes} />
         ) : (
           <TodoNotesBody
             hasNotes={hasNotes}
             notes={todo.notes ?? ''}
             onEdit={() => {
+              setDraft(todo.notes ?? '');
               setEditing(true);
             }}
           />

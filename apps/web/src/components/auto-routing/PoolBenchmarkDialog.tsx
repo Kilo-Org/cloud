@@ -1,7 +1,7 @@
 'use client';
 
 // Web Jest compiles JSX with the classic runtime, which needs React in scope.
-import React, { useEffect, useMemo, useState } from 'react';
+import React, { useEffect, useMemo, useRef, useState, type ComponentProps } from 'react';
 import { isPaidBenchmarkActiveRequestStatus } from '@kilocode/auto-routing-contracts';
 import type {
   CustomRouterSummary,
@@ -51,6 +51,8 @@ type Props = {
   router: CustomRouterSummary;
   organizationId: string | undefined;
   onClose: () => void;
+  open?: boolean;
+  onCloseAutoFocus?: ComponentProps<typeof DialogContent>['onCloseAutoFocus'];
 };
 
 /**
@@ -58,7 +60,50 @@ type Props = {
  * progress with pause, and the resulting routing table. Every request here is
  * owner-initiated; opening the dialog only reads.
  */
-export function PoolBenchmarkDialog({ router, organizationId, onClose }: Props) {
+export function PoolBenchmarkDialog({
+  router,
+  organizationId,
+  onClose,
+  open = true,
+  onCloseAutoFocus,
+}: Props) {
+  const openerRef = useRef<HTMLElement | null>(null);
+  return (
+    <Dialog open={open} onOpenChange={next => (next ? undefined : onClose())}>
+      <DialogContent
+        className="max-h-[90vh] overflow-y-auto sm:max-w-3xl"
+        onOpenAutoFocus={() => {
+          if (typeof document !== 'undefined' && document.activeElement instanceof HTMLElement) {
+            openerRef.current = document.activeElement;
+          }
+        }}
+        onCloseAutoFocus={event => {
+          onCloseAutoFocus?.(event);
+          if (event.defaultPrevented) return;
+          const opener = openerRef.current;
+          openerRef.current = null;
+          if (!opener?.isConnected || opener === document.body) return;
+          event.preventDefault();
+          opener.focus();
+        }}
+      >
+        {open ? (
+          <PoolBenchmarkDialogBody
+            router={router}
+            organizationId={organizationId}
+            onClose={onClose}
+          />
+        ) : null}
+      </DialogContent>
+    </Dialog>
+  );
+}
+
+function PoolBenchmarkDialogBody({
+  router,
+  organizationId,
+  onClose,
+}: Pick<Props, 'router' | 'organizationId' | 'onClose'>) {
   const trpc = useTRPC();
   const queryClient = useQueryClient();
   const slug = router.slug;
@@ -297,140 +342,138 @@ export function PoolBenchmarkDialog({ router, organizationId, onClose }: Props) 
       : null;
 
   return (
-    <Dialog open onOpenChange={open => (open ? undefined : onClose())}>
-      <DialogContent className="max-h-[90vh] overflow-y-auto sm:max-w-3xl">
-        <DialogHeader>
-          <DialogTitle>Benchmark {router.name}</DialogTitle>
-          <DialogDescription>
-            Measure the models in this pool so it can route each request. You review the cost and
-            start it yourself; nothing runs or charges on its own.
-          </DialogDescription>
-        </DialogHeader>
+    <>
+      <DialogHeader>
+        <DialogTitle>Benchmark {router.name}</DialogTitle>
+        <DialogDescription>
+          Measure the models in this pool so it can route each request. You review the cost and
+          start it yourself; nothing runs or charges on its own.
+        </DialogDescription>
+      </DialogHeader>
 
-        <PoolBenchmarkWarnings router={router} aliasTargets={aliasTargets} />
+      <PoolBenchmarkWarnings router={router} aliasTargets={aliasTargets} />
 
-        <Tabs
-          value={tab}
-          onValueChange={value => setTab(value === 'routing-table' ? 'routing-table' : 'benchmark')}
-        >
-          <TabsList>
-            <TabsTrigger value="benchmark">Benchmark</TabsTrigger>
-            <TabsTrigger value="routing-table">Routing table</TabsTrigger>
-          </TabsList>
+      <Tabs
+        value={tab}
+        onValueChange={value => setTab(value === 'routing-table' ? 'routing-table' : 'benchmark')}
+      >
+        <TabsList>
+          <TabsTrigger value="benchmark">Benchmark</TabsTrigger>
+          <TabsTrigger value="routing-table">Routing table</TabsTrigger>
+        </TabsList>
 
-          <TabsContent value="benchmark" className="space-y-4">
-            {progressQuery.isRefetchError && activeProgress !== undefined ? (
-              <Alert variant="destructive">
-                <AlertTitle>Could not refresh progress</AlertTitle>
-                <AlertDescription>
-                  Showing the last update. Pause still works; retry to refresh.
-                </AlertDescription>
-              </Alert>
-            ) : null}
-            {showProgress && activeProgress !== undefined ? (
-              <>
-                {startNoticeFor !== null &&
-                startNoticeFor.requestId === activeProgress.id &&
-                isPaidBenchmarkActiveRequestStatus(activeProgress.status) ? (
-                  // Neutral, not an error: the pool's own request is simply already in flight.
-                  <Alert variant="notice">
-                    <AlertTitle>{startNoticeFor.copy.title}</AlertTitle>
-                    <AlertDescription>{startNoticeFor.copy.description}</AlertDescription>
-                  </Alert>
-                ) : null}
-                <BenchmarkProgressPanel
-                  progress={activeProgress}
-                  cases={cases}
-                  filter={filter}
-                  onFilterChange={setFilter}
-                  hasMore={nextCursor !== null}
-                  loadingMore={loadingMore}
-                  onLoadMore={() => void loadMore()}
-                  pausePending={pauseMutation.isPending}
-                  error={pauseFailure ?? loadMoreFailure}
-                  onPause={() => {
-                    if (activeProgress !== undefined) {
-                      pauseMutation.mutate({
-                        slug,
-                        organizationId,
-                        requestId: activeProgress.id,
-                      });
-                    }
-                  }}
-                  onFreshEstimate={requestFreshEstimate}
-                  quotePending={quoteQuery.isFetching}
-                  onRefreshProgress={() => void progressQuery.refetch()}
-                  refreshPending={progressQuery.isFetching}
-                />
-              </>
-            ) : progressQuery.isLoading ? (
-              <div className="space-y-3" aria-busy="true">
-                <Skeleton className="h-32 w-full" />
-                <Skeleton className="h-20 w-full" />
-              </div>
-            ) : progressErrorCopy !== null ? (
-              <RequestError
-                failure={progressErrorCopy}
-                retry={progressErrorCopy.retryable ? () => void progressQuery.refetch() : undefined}
-              />
-            ) : quoteQuery.isLoading ? (
-              <div className="space-y-3" aria-busy="true">
-                <Skeleton className="h-32 w-full" />
-                <Skeleton className="h-20 w-full" />
-              </div>
-            ) : quoteErrorCopy !== null ? (
-              <RequestError
-                failure={quoteErrorCopy}
-                retry={quoteErrorCopy.retryable ? () => void quoteQuery.refetch() : undefined}
-              />
-            ) : quoteQuery.data !== undefined ? (
-              <BenchmarkQuotePanel
-                quote={quoteQuery.data}
-                failure={startFailure}
-                startPending={startMutation.isPending}
-                refreshPending={quoteQuery.isFetching}
-                onStart={() => {
-                  if (quoteQuery.data?.status === 'ready') {
-                    startMutation.mutate({
+        <TabsContent value="benchmark" className="space-y-4">
+          {progressQuery.isRefetchError && activeProgress !== undefined ? (
+            <Alert variant="destructive">
+              <AlertTitle>Could not refresh progress</AlertTitle>
+              <AlertDescription>
+                Showing the last update. Pause still works; retry to refresh.
+              </AlertDescription>
+            </Alert>
+          ) : null}
+          {showProgress && activeProgress !== undefined ? (
+            <>
+              {startNoticeFor !== null &&
+              startNoticeFor.requestId === activeProgress.id &&
+              isPaidBenchmarkActiveRequestStatus(activeProgress.status) ? (
+                // Neutral, not an error: the pool's own request is simply already in flight.
+                <Alert variant="notice">
+                  <AlertTitle>{startNoticeFor.copy.title}</AlertTitle>
+                  <AlertDescription>{startNoticeFor.copy.description}</AlertDescription>
+                </Alert>
+              ) : null}
+              <BenchmarkProgressPanel
+                progress={activeProgress}
+                cases={cases}
+                filter={filter}
+                onFilterChange={setFilter}
+                hasMore={nextCursor !== null}
+                loadingMore={loadingMore}
+                onLoadMore={() => void loadMore()}
+                pausePending={pauseMutation.isPending}
+                error={pauseFailure ?? loadMoreFailure}
+                onPause={() => {
+                  if (activeProgress !== undefined) {
+                    pauseMutation.mutate({
                       slug,
                       organizationId,
-                      quoteId: quoteQuery.data.id,
+                      requestId: activeProgress.id,
                     });
                   }
                 }}
-                onRefreshQuote={requestFreshEstimate}
+                onFreshEstimate={requestFreshEstimate}
+                quotePending={quoteQuery.isFetching}
+                onRefreshProgress={() => void progressQuery.refetch()}
+                refreshPending={progressQuery.isFetching}
               />
-            ) : null}
-          </TabsContent>
+            </>
+          ) : progressQuery.isLoading ? (
+            <div className="space-y-3" aria-busy="true">
+              <Skeleton className="h-32 w-full" />
+              <Skeleton className="h-20 w-full" />
+            </div>
+          ) : progressErrorCopy !== null ? (
+            <RequestError
+              failure={progressErrorCopy}
+              retry={progressErrorCopy.retryable ? () => void progressQuery.refetch() : undefined}
+            />
+          ) : quoteQuery.isLoading ? (
+            <div className="space-y-3" aria-busy="true">
+              <Skeleton className="h-32 w-full" />
+              <Skeleton className="h-20 w-full" />
+            </div>
+          ) : quoteErrorCopy !== null ? (
+            <RequestError
+              failure={quoteErrorCopy}
+              retry={quoteErrorCopy.retryable ? () => void quoteQuery.refetch() : undefined}
+            />
+          ) : quoteQuery.data !== undefined ? (
+            <BenchmarkQuotePanel
+              quote={quoteQuery.data}
+              failure={startFailure}
+              startPending={startMutation.isPending}
+              refreshPending={quoteQuery.isFetching}
+              onStart={() => {
+                if (quoteQuery.data?.status === 'ready') {
+                  startMutation.mutate({
+                    slug,
+                    organizationId,
+                    quoteId: quoteQuery.data.id,
+                  });
+                }
+              }}
+              onRefreshQuote={requestFreshEstimate}
+            />
+          ) : null}
+        </TabsContent>
 
-          <TabsContent value="routing-table" className="space-y-4">
-            {tableQuery.isLoading ? (
-              <div className="space-y-3" aria-busy="true">
-                <Skeleton className="h-40 w-full" />
-              </div>
-            ) : tableErrorCopy !== null ? (
-              <RequestError
-                failure={tableErrorCopy}
-                retry={tableErrorCopy.retryable ? () => void tableQuery.refetch() : undefined}
-              />
-            ) : tableQuery.data !== undefined ? (
-              <BenchmarkRoutingTable
-                table={tableQuery.data.table}
-                mode={router.mode}
-                defaultEntryLabel={defaultEntryLabel}
-                servingPins={tableQuery.data.servingPins}
-              />
-            ) : null}
-          </TabsContent>
-        </Tabs>
+        <TabsContent value="routing-table" className="space-y-4">
+          {tableQuery.isLoading ? (
+            <div className="space-y-3" aria-busy="true">
+              <Skeleton className="h-40 w-full" />
+            </div>
+          ) : tableErrorCopy !== null ? (
+            <RequestError
+              failure={tableErrorCopy}
+              retry={tableErrorCopy.retryable ? () => void tableQuery.refetch() : undefined}
+            />
+          ) : tableQuery.data !== undefined ? (
+            <BenchmarkRoutingTable
+              table={tableQuery.data.table}
+              mode={router.mode}
+              defaultEntryLabel={defaultEntryLabel}
+              servingPins={tableQuery.data.servingPins}
+            />
+          ) : null}
+        </TabsContent>
+      </Tabs>
 
-        <DialogFooter>
-          <Button type="button" variant="outline" onClick={onClose}>
-            Close
-          </Button>
-        </DialogFooter>
-      </DialogContent>
-    </Dialog>
+      <DialogFooter>
+        <Button type="button" variant="outline" onClick={onClose}>
+          Close
+        </Button>
+      </DialogFooter>
+    </>
   );
 }
 

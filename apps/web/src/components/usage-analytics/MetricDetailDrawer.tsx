@@ -9,7 +9,7 @@ import {
   SheetTitle,
 } from '@/components/ui/sheet';
 import { BarChart, Bar, XAxis, YAxis, CartesianGrid, Tooltip, ResponsiveContainer } from 'recharts';
-import { useMemo } from 'react';
+import { useMemo, useRef, type ComponentProps } from 'react';
 import Link from 'next/link';
 
 type MetricDetailDrawerProps = {
@@ -25,6 +25,7 @@ type MetricDetailDrawerProps = {
     Coverage: number | null;
     total: number | null;
   }>;
+  onCloseAutoFocus?: ComponentProps<typeof SheetContent>['onCloseAutoFocus'];
 };
 
 type MetricOption = {
@@ -164,8 +165,10 @@ export function MetricDetailDrawer({
   metric,
   organizationId,
   chartData,
+  onCloseAutoFocus,
 }: MetricDetailDrawerProps) {
   const metricInfo = useMemo(() => getMetricInfo(organizationId), [organizationId]);
+  const openerRef = useRef<HTMLElement | null>(null);
 
   // Filter chart data to only show the selected metric
   const metricChartData = useMemo(() => {
@@ -177,89 +180,114 @@ export function MetricDetailDrawer({
     }));
   }, [chartData, metric, metricInfo]);
 
-  if (!metric) return null;
-
-  const info = metricInfo[metric];
-  const IconComponent = info.icon;
+  const info = metric ? metricInfo[metric] : null;
+  const IconComponent = info?.icon;
 
   return (
-    <Sheet open={open} onOpenChange={onOpenChange}>
-      <SheetContent side="right" className="w-full gap-0 p-0 sm:max-w-2xl">
-        {/* Header */}
-        <SheetHeader className="border-border flex-row items-center gap-3 space-y-0 border-b px-6 py-4">
-          <div
-            className="flex h-10 w-10 items-center justify-center rounded-lg"
-            style={{ backgroundColor: `${info.color}20` }}
-          >
-            <IconComponent className="h-5 w-5" style={{ color: info.color }} />
-          </div>
-          <div>
-            <SheetTitle className="text-xl font-semibold">{info.title}</SheetTitle>
-            <SheetDescription className="mt-1">
-              Detailed analysis and improvement suggestions
-            </SheetDescription>
-          </div>
-        </SheetHeader>
+    <Sheet open={open && Boolean(info)} onOpenChange={onOpenChange}>
+      <SheetContent
+        side="right"
+        className="w-full gap-0 p-0 sm:max-w-2xl"
+        onOpenAutoFocus={() => {
+          if (typeof document !== 'undefined' && document.activeElement instanceof HTMLElement) {
+            openerRef.current = document.activeElement;
+          }
+        }}
+        onCloseAutoFocus={event => {
+          onCloseAutoFocus?.(event);
+          if (event.defaultPrevented) return;
+          const opener = openerRef.current;
+          openerRef.current = null;
+          if (!opener?.isConnected || opener === document.body) return;
+          event.preventDefault();
+          opener.focus();
+        }}
+      >
+        {info && IconComponent ? (
+          <>
+            {/* Header */}
+            <SheetHeader className="border-border flex-row items-center gap-3 space-y-0 border-b px-6 py-4">
+              <div
+                className="flex h-10 w-10 items-center justify-center rounded-lg"
+                style={{ backgroundColor: `${info.color}20` }}
+              >
+                <IconComponent className="h-5 w-5" style={{ color: info.color }} />
+              </div>
+              <div>
+                <SheetTitle className="text-xl font-semibold">{info.title}</SheetTitle>
+                <SheetDescription className="mt-1">
+                  Detailed analysis and improvement suggestions
+                </SheetDescription>
+              </div>
+            </SheetHeader>
 
-        {/* Content */}
-        <div className="flex-1 overflow-y-auto px-6 pt-6 pb-10">
-          {/* Condensed Chart */}
-          <div className="mb-8">
-            <h3 className="mb-3 text-sm font-medium text-gray-400">Trend Over Time</h3>
-            <div className="h-32 w-full rounded-lg border border-gray-800 bg-gray-900/50 p-4">
-              <ResponsiveContainer width="100%" height="100%">
-                <BarChart data={metricChartData} margin={{ top: 0, right: 0, bottom: 0, left: 0 }}>
-                  <CartesianGrid strokeDasharray="3 3" stroke="#222" />
-                  <XAxis
-                    dataKey="date"
-                    stroke="#a1a1a1"
-                    tick={{ fontSize: 9 }}
-                    interval="preserveStartEnd"
-                  />
-                  <YAxis stroke="#a1a1a1" tick={{ fontSize: 9 }} width={30} />
-                  <Tooltip
-                    contentStyle={{
-                      backgroundColor: 'rgba(17, 24, 39, 0.95)',
-                      border: '1px solid #374151',
-                      borderRadius: '8px',
-                    }}
-                  />
-                  <Bar
-                    dataKey="value"
-                    fill={info.color}
-                    radius={[4, 4, 0, 0]}
-                    isAnimationActive={false}
-                  />
-                </BarChart>
-              </ResponsiveContainer>
-            </div>
-          </div>
-
-          {/* Improvement Section */}
-          <div>
-            <h3 className="mb-2 text-lg font-semibold">{info.improvementTitle}</h3>
-            <p className="text-muted-foreground mb-6 text-sm">
-              <strong>Goal:</strong> {info.improvementGoal}
-            </p>
-
-            <div className="space-y-6">
-              {info.options.map((option, index) => (
-                <div key={index} className="rounded-lg border border-gray-800 bg-gray-900/50 p-4">
-                  <div className="mb-2">
-                    <h4 className="font-semibold">{option.title}</h4>
-                    <p className="text-xs text-gray-400">{option.subtitle}</p>
-                  </div>
-                  <p className="mb-3 text-sm text-gray-300">{option.description}</p>
-                  {option.action && (
-                    <div className="rounded bg-gray-800/50 px-3 py-2">
-                      <code className="text-xs text-blue-400">{option.action}</code>
-                    </div>
-                  )}
+            {/* Content */}
+            <div className="flex-1 overflow-y-auto px-6 pt-6 pb-10">
+              {/* Condensed Chart */}
+              <div className="mb-8">
+                <h3 className="mb-3 text-sm font-medium text-gray-400">Trend Over Time</h3>
+                <div className="h-32 w-full rounded-lg border border-gray-800 bg-gray-900/50 p-4">
+                  <ResponsiveContainer width="100%" height="100%">
+                    <BarChart
+                      data={metricChartData}
+                      margin={{ top: 0, right: 0, bottom: 0, left: 0 }}
+                    >
+                      <CartesianGrid strokeDasharray="3 3" stroke="#222" />
+                      <XAxis
+                        dataKey="date"
+                        stroke="#a1a1a1"
+                        tick={{ fontSize: 9 }}
+                        interval="preserveStartEnd"
+                      />
+                      <YAxis stroke="#a1a1a1" tick={{ fontSize: 9 }} width={30} />
+                      <Tooltip
+                        contentStyle={{
+                          backgroundColor: 'rgba(17, 24, 39, 0.95)',
+                          border: '1px solid #374151',
+                          borderRadius: '8px',
+                        }}
+                      />
+                      <Bar
+                        dataKey="value"
+                        fill={info.color}
+                        radius={[4, 4, 0, 0]}
+                        isAnimationActive={false}
+                      />
+                    </BarChart>
+                  </ResponsiveContainer>
                 </div>
-              ))}
+              </div>
+
+              {/* Improvement Section */}
+              <div>
+                <h3 className="mb-2 text-lg font-semibold">{info.improvementTitle}</h3>
+                <p className="text-muted-foreground mb-6 text-sm">
+                  <strong>Goal:</strong> {info.improvementGoal}
+                </p>
+
+                <div className="space-y-6">
+                  {info.options.map((option, index) => (
+                    <div
+                      key={index}
+                      className="rounded-lg border border-gray-800 bg-gray-900/50 p-4"
+                    >
+                      <div className="mb-2">
+                        <h4 className="font-semibold">{option.title}</h4>
+                        <p className="text-xs text-gray-400">{option.subtitle}</p>
+                      </div>
+                      <p className="mb-3 text-sm text-gray-300">{option.description}</p>
+                      {option.action && (
+                        <div className="rounded bg-gray-800/50 px-3 py-2">
+                          <code className="text-xs text-blue-400">{option.action}</code>
+                        </div>
+                      )}
+                    </div>
+                  ))}
+                </div>
+              </div>
             </div>
-          </div>
-        </div>
+          </>
+        ) : null}
       </SheetContent>
     </Sheet>
   );

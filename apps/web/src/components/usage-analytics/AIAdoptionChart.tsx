@@ -1,5 +1,5 @@
 'use client';
-import { useMemo, useState, type KeyboardEvent, type ReactNode } from 'react';
+import { useMemo, useRef, useState, type KeyboardEvent, type ReactNode } from 'react';
 import { Card, CardContent, CardHeader, CardTitle } from '@/components/ui/card';
 import { Skeleton } from '@/components/ui/skeleton';
 import {
@@ -138,6 +138,12 @@ export function AIAdoptionChart({
   const [activeTab, setActiveTab] = useState<'timeline' | 'distribution'>('timeline');
   const activeTabLabel = activeTab === 'timeline' ? 'Timeline' : 'Distribution';
   const [drawerMetric, setDrawerMetric] = useState<'frequency' | 'depth' | 'coverage' | null>(null);
+  const cardRefs = {
+    frequency: useRef<HTMLDivElement | null>(null),
+    depth: useRef<HTMLDivElement | null>(null),
+    coverage: useRef<HTMLDivElement | null>(null),
+  };
+  const triggerRef = useRef<HTMLDivElement | null>(null);
 
   // Process data for the chart
   const chartData = useMemo<AdoptionChartDataPoint[]>(() => {
@@ -210,16 +216,26 @@ export function AIAdoptionChart({
     };
   }, [chartData, last7ScoredDays]);
 
-  const drawerCardProps = (metric: 'frequency' | 'depth' | 'coverage') => ({
-    role: 'button',
-    tabIndex: 0,
-    onClick: () => setDrawerMetric(metric),
-    onKeyDown: (event: KeyboardEvent<HTMLDivElement>) => {
-      if (event.key !== 'Enter' && event.key !== ' ') return;
-      event.preventDefault();
+  const drawerCardProps = (metric: 'frequency' | 'depth' | 'coverage') => {
+    const openDrawer = (event?: { currentTarget?: unknown }) => {
+      const currentTarget = event?.currentTarget;
+      triggerRef.current =
+        currentTarget !== null && typeof currentTarget === 'object' && 'focus' in currentTarget
+          ? (currentTarget as HTMLDivElement)
+          : cardRefs[metric].current;
       setDrawerMetric(metric);
-    },
-  });
+    };
+    return {
+      role: 'button',
+      tabIndex: 0,
+      onClick: openDrawer,
+      onKeyDown: (event: KeyboardEvent<HTMLDivElement>) => {
+        if (event.key !== 'Enter' && event.key !== ' ') return;
+        event.preventDefault();
+        openDrawer(event);
+      },
+    };
+  };
 
   return (
     <Card className="w-full">
@@ -426,6 +442,7 @@ export function AIAdoptionChart({
 
                 {/* Frequency Trend */}
                 <div
+                  ref={cardRefs.frequency}
                   className="metric-card-frequency relative cursor-pointer overflow-hidden rounded-lg border border-gray-800 bg-gray-900/50 p-4 transition-all hover:border-gray-700 hover:bg-gray-900/70 hover:shadow-md focus-visible:ring-2 focus-visible:ring-ring focus-visible:outline-none"
                   {...drawerCardProps('frequency')}
                 >
@@ -472,6 +489,7 @@ export function AIAdoptionChart({
 
                 {/* Depth Trend */}
                 <div
+                  ref={cardRefs.depth}
                   className="metric-card-depth relative cursor-pointer overflow-hidden rounded-lg border border-gray-800 bg-gray-900/50 p-4 transition-all hover:border-gray-700 hover:bg-gray-900/70 hover:shadow-md focus-visible:ring-2 focus-visible:ring-ring focus-visible:outline-none"
                   {...drawerCardProps('depth')}
                 >
@@ -516,6 +534,7 @@ export function AIAdoptionChart({
 
                 {/* Coverage Trend */}
                 <div
+                  ref={cardRefs.coverage}
                   className="metric-card-coverage relative cursor-pointer overflow-hidden rounded-lg border border-gray-800 bg-gray-900/50 p-4 transition-all hover:border-gray-700 hover:bg-gray-900/70 hover:shadow-md focus-visible:ring-2 focus-visible:ring-ring focus-visible:outline-none"
                   {...drawerCardProps('coverage')}
                 >
@@ -576,6 +595,13 @@ export function AIAdoptionChart({
         metric={drawerMetric}
         organizationId={organizationId}
         chartData={chartData}
+        onCloseAutoFocus={event => {
+          const trigger = triggerRef.current;
+          if (trigger?.isConnected) {
+            event.preventDefault();
+            trigger.focus();
+          }
+        }}
       />
     </Card>
   );

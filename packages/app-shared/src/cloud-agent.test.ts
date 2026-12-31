@@ -18,8 +18,10 @@ import {
   COMPUTE_CHARGE_PAGE_SIZE,
   cloudAgentAttachmentKey,
   cloudAgentFileLabel,
+  cloudAgentSandboxAttachmentPath,
   computeHourlyUsdFromCentsPerSecond,
   meetsCloudAgentMinimumBalance,
+  parseCloudAgentSandboxAttachmentUrl,
   parseGitHubPrUrl,
 } from './cloud-agent';
 
@@ -45,6 +47,76 @@ describe('cloudAgentAttachmentKey', () => {
     ).toBe(
       'user-1/app-builder/123e4567-e89b-12d3-a456-426614174000/123e4567-e89b-12d3-a456-426614174001.png'
     );
+  });
+});
+
+describe('Cloud Agent sandbox attachment paths', () => {
+  const messageUuid = '00000000-0000-4000-8000-000000000001';
+
+  it('builds the documented local path with sanitized segments', () => {
+    expect(
+      cloudAgentSandboxAttachmentPath({
+        sessionId: 'session/1',
+        userId: 'user/1',
+        messageUuid,
+        filename: 'notes.md',
+      })
+    ).toBe(`/tmp/attachments/session-1/user-1/${messageUuid}/notes.md`);
+  });
+
+  it('rejects empty sanitized path segments before building', () => {
+    expect(() =>
+      cloudAgentSandboxAttachmentPath({
+        sessionId: '',
+        userId: 'user-1',
+        messageUuid,
+        filename: 'notes.md',
+      })
+    ).toThrow('Invalid attachment path segment');
+    expect(() =>
+      cloudAgentSandboxAttachmentPath({
+        sessionId: 'session-1',
+        userId: '',
+        messageUuid,
+        filename: 'notes.md',
+      })
+    ).toThrow('Invalid attachment path segment');
+  });
+
+  it('round-trips sandbox URLs with case-insensitive message UUIDs', () => {
+    expect(
+      parseCloudAgentSandboxAttachmentUrl(
+        `file:///tmp/attachments/session-1/user-1/${messageUuid}/notes.md`
+      )
+    ).toEqual({
+      sessionId: 'session-1',
+      userId: 'user-1',
+      messageUuid,
+      filename: 'notes.md',
+    });
+    expect(
+      parseCloudAgentSandboxAttachmentUrl(
+        `file:///tmp/attachments/session-1/user-1/${messageUuid.toUpperCase()}/notes.md`
+      )
+    ).toEqual({
+      sessionId: 'session-1',
+      userId: 'user-1',
+      messageUuid: messageUuid.toUpperCase(),
+      filename: 'notes.md',
+    });
+  });
+
+  it('rejects sandbox URLs whose message segment is not a UUID', () => {
+    expect(
+      parseCloudAgentSandboxAttachmentUrl(
+        'file:///tmp/attachments/session-1/user-1/not-a-uuid/notes.md'
+      )
+    ).toBeUndefined();
+    expect(
+      parseCloudAgentSandboxAttachmentUrl(
+        `file:///tmp/attachments/session-1/user-1/${messageUuid}/notes.md/extra`
+      )
+    ).toBeUndefined();
   });
 });
 

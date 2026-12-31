@@ -91,3 +91,54 @@ export const CLOUD_AGENT_ATTACHMENT_EXTENSION_TO_MIME = {
   sh: 'text/plain',
   sql: 'text/plain',
 } as const satisfies Record<string, string>;
+
+/**
+ * Sandbox attachment layout produced by the cloud-agent worker:
+ * `/tmp/attachments/<sessionId>/<userId>/<messageUuid>/<filename>`.
+ * Persisted history and live events carry this form permanently.
+ */
+const CLOUD_AGENT_SANDBOX_ATTACHMENT_URL =
+  /^file:\/\/\/tmp\/attachments\/([^/]+)\/([^/]+)\/([0-9a-fA-F]{8}-[0-9a-fA-F]{4}-[0-9a-fA-F]{4}-[0-9a-fA-F]{4}-[0-9a-fA-F]{12})\/([^/]+)$/;
+
+export type CloudAgentSandboxAttachment = {
+  sessionId: string;
+  userId: string;
+  messageUuid: string;
+  filename: string;
+};
+
+export function sanitizeCloudAgentAttachmentPathSegment(value: string): string {
+  const sanitized = value.replace(/[^a-zA-Z0-9-_]/g, '-');
+  if (sanitized.length === 0) {
+    throw new Error('Invalid attachment path segment');
+  }
+  return sanitized;
+}
+
+export function cloudAgentSandboxAttachmentPath({
+  sessionId,
+  userId,
+  messageUuid,
+  filename,
+}: CloudAgentSandboxAttachment): string {
+  return `/tmp/attachments/${sanitizeCloudAgentAttachmentPathSegment(sessionId)}/${sanitizeCloudAgentAttachmentPathSegment(userId)}/${messageUuid}/${filename}`;
+}
+
+export function parseCloudAgentSandboxAttachmentUrl(
+  url: string
+): CloudAgentSandboxAttachment | undefined {
+  const match = CLOUD_AGENT_SANDBOX_ATTACHMENT_URL.exec(url);
+  if (!match) {
+    return undefined;
+  }
+  const [, sessionId, userId, messageUuid, filename] = match;
+  if (
+    sessionId === undefined ||
+    userId === undefined ||
+    messageUuid === undefined ||
+    filename === undefined
+  ) {
+    return undefined;
+  }
+  return { sessionId, userId, messageUuid, filename };
+}

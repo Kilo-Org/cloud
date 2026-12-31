@@ -4,7 +4,10 @@ import * as Sentry from '@sentry/react-native';
 import { File, Paths } from 'expo-file-system';
 import { useCallback, useEffect, useMemo, useRef, useState } from 'react';
 
-import { cloudAgentAttachmentKey } from '@kilocode/app-shared/cloud-agent';
+import {
+  cloudAgentAttachmentKey,
+  parseCloudAgentSandboxAttachmentUrl,
+} from '@kilocode/app-shared/cloud-agent';
 import { i18n } from '@/i18n';
 import { formatNumber } from '@/lib/format';
 import { announceForA11y } from '@/lib/a11y/announce';
@@ -234,13 +237,6 @@ function announceComposerFull(): void {
   );
 }
 
-// A cloud-agent sandbox URL encodes the R2 key of a stored attachment:
-//   file:///tmp/attachments/<sessionId>/<userId>/<messageUuid>/<filename>
-// whose R2 key is `<userId>/cloud-agent/<messageUuid>/<filename>` (see
-// services/cloud-agent-next/src/utils/attachment-download.ts). The last
-// segment is the wire's remote filename.
-const RESTORED_ATTACHMENT_URL = /^file:\/\/\/tmp\/attachments\/([^/]+)\/([^/]+)\/([^/]+)\/([^/]+)$/;
-
 // The optimistic cloud-agent file part's `url` encodes the original upload
 // path and remote filename as `cloud-agent://<messageUuid>/<filename>`. The
 // SDK has the upload `attachments.path` but not the userId, so the sandbox
@@ -276,18 +272,14 @@ function resolveRestoredAttachmentReference(input: {
   filename?: string;
   url: string;
 }): ResolvedRestoredAttachmentReference {
-  const sandbox = RESTORED_ATTACHMENT_URL.exec(input.url);
+  const sandbox = parseCloudAgentSandboxAttachmentUrl(input.url);
   if (sandbox) {
-    const userId = sandbox[2];
-    const messageUuid = sandbox[3];
-    const filename = sandbox[4];
-    if (userId !== undefined && messageUuid !== undefined && filename !== undefined) {
-      return {
-        remoteKey: cloudAgentAttachmentKey({ userId, messageUuid, filename }),
-        remoteFilename: filename,
-        messageUuid,
-      };
-    }
+    const { userId, messageUuid, filename } = sandbox;
+    return {
+      remoteKey: cloudAgentAttachmentKey({ userId, messageUuid, filename }),
+      remoteFilename: filename,
+      messageUuid,
+    };
   }
   const cloudRestore = CLOUD_AGENT_RESTORE_URL.exec(input.url);
   if (cloudRestore) {
@@ -329,13 +321,9 @@ function resolveRestoredAttachmentReference(input: {
  */
 function restoredReferenceIdentity(value: string): string {
   const withoutQueryHash = value.split(/[?#]/)[0] ?? value;
-  const sandbox = RESTORED_ATTACHMENT_URL.exec(withoutQueryHash);
+  const sandbox = parseCloudAgentSandboxAttachmentUrl(withoutQueryHash);
   if (sandbox) {
-    const messageUuid = sandbox[3];
-    const filename = sandbox[4];
-    if (messageUuid !== undefined && filename !== undefined) {
-      return `cloud-agent/${messageUuid}/${filename}`;
-    }
+    return `cloud-agent/${sandbox.messageUuid}/${sandbox.filename}`;
   }
   const cloudRestore = CLOUD_AGENT_RESTORE_URL.exec(withoutQueryHash);
   if (cloudRestore) {

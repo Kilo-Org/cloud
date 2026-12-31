@@ -6,6 +6,7 @@ import {
 } from '@kilocode/worker-utils/cloud-agent-attachments';
 import {
   cloudAgentAttachmentKey,
+  cloudAgentSandboxAttachmentPath,
   type CloudAgentAttachmentService,
 } from '@kilocode/app-shared/cloud-agent';
 import type { Attachments } from '../router/schemas.js';
@@ -20,14 +21,6 @@ export type PresignedAttachment = {
 
 export function deriveAttachmentService(createdOnPlatform?: string): AttachmentService {
   return createdOnPlatform === 'app-builder' ? 'app-builder' : 'cloud-agent';
-}
-
-function sanitizeLocalPathSegment(value: string): string {
-  const sanitized = value.replace(/[^a-zA-Z0-9-_]/g, '-');
-  if (sanitized.length === 0) {
-    throw new Error('Invalid attachment path segment');
-  }
-  return sanitized;
 }
 
 function validateAttachments(attachments: Attachments): void {
@@ -65,7 +58,6 @@ export async function buildPresignedAttachments(
   validateAttachments(attachments);
 
   const messageUuid = attachments.path;
-  const tmpDir = `/tmp/attachments/${sanitizeLocalPathSegment(sessionId)}/${sanitizeLocalPathSegment(userId)}/${messageUuid}`;
 
   const presignedAttachments: PresignedAttachment[] = [];
   for (const filename of attachments.files) {
@@ -75,7 +67,7 @@ export async function buildPresignedAttachments(
         bucketName,
         cloudAgentAttachmentKey({ userId, service, messageUuid, filename })
       ),
-      localPath: `${tmpDir}/${filename}`,
+      localPath: cloudAgentSandboxAttachmentPath({ sessionId, userId, messageUuid, filename }),
     });
   }
   return presignedAttachments;

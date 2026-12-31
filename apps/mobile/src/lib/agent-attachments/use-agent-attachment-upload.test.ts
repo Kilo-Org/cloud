@@ -605,7 +605,7 @@ describe('addCandidates uploads documents at selection (Step 2)', () => {
         Array.from({ length: 4 }, (_, index) => ({
           filename: `existing-${index}.pdf`,
           mime: 'application/pdf',
-          url: `https://r2.example.com/attachments/user-1/cloud-agent/msg-uuid-1/existing-${index}.pdf`,
+          url: `https://r2.example.com/attachments/user-1/cloud-agent/00000000-0000-4000-8000-000000000011/existing-${index}.pdf`,
         }))
       );
       await settle();
@@ -1080,12 +1080,13 @@ describe('restoreFileParts — cancel/restore re-send admission', () => {
   it('re-admits a restored file chip on the next send with its remote key', async () => {
     const renderer = await mountHook();
     const remoteName = '8f14e45f-ceea-4b2a-8c6d-1a2b3c4d5e6f.pdf';
+    const messageUuid = '00000000-0000-4000-8000-000000000010';
     await act(async () => {
       hookApi().restoreFileParts([
         {
           filename: remoteName,
           mime: 'application/pdf',
-          url: `file:///tmp/attachments/session-1/user-1/msg-uuid-1/${remoteName}`,
+          url: `file:///tmp/attachments/session-1/user-1/${messageUuid}/${remoteName}`,
         },
       ]);
       await settle();
@@ -1093,7 +1094,7 @@ describe('restoreFileParts — cancel/restore re-send admission', () => {
 
     const chip = hookApi().attachments[0];
     expect(chip?.status).toBe('uploaded');
-    expect(chip?.remoteKey).toBe(`user-1/cloud-agent/msg-uuid-1/${remoteName}`);
+    expect(chip?.remoteKey).toBe(`user-1/cloud-agent/${messageUuid}/${remoteName}`);
     expect(chip?.remoteFilename).toBe(remoteName);
 
     const result = await uploadPendingResult();
@@ -1108,8 +1109,32 @@ describe('restoreFileParts — cancel/restore re-send admission', () => {
     expect(result.wire?.files).toEqual([remoteName]);
     // The restored chip's objects live under the canceled message's UUID, so
     // the wire path must be that UUID, not the rotated current path.
-    expect(result.wire?.path).toBe('msg-uuid-1');
+    expect(result.wire?.path).toBe(messageUuid);
     expect(result.submission?.files.map(file => file.remoteName)).toEqual([remoteName]);
+    renderer.unmount();
+  });
+
+  it('falls back without throwing when a sandbox URL has a non-UUID message segment', async () => {
+    const renderer = await mountHook();
+    const remoteName = 'notes.md';
+    const malformedUrl = `file:///tmp/attachments/session-1/user-1/not-a-uuid/${remoteName}`;
+    await act(async () => {
+      hookApi().restoreFileParts([
+        { filename: remoteName, mime: 'text/markdown', url: malformedUrl },
+      ]);
+      await settle();
+    });
+
+    const chip = hookApi().attachments[0];
+    expect(chip?.status).toBe('uploaded');
+    expect(chip?.remoteKey).toBe(malformedUrl);
+
+    const result = await uploadPendingResult();
+    expect(result.ok).toBe(true);
+    if (!result.ok) {
+      throw new Error('expected fallback restored upload to succeed');
+    }
+    expect(result.wire?.path).not.toBe('not-a-uuid');
     renderer.unmount();
   });
 
@@ -1226,7 +1251,7 @@ describe('restoreFileParts — cancel/restore re-send admission', () => {
         {
           filename: restoredName,
           mime: 'application/pdf',
-          url: `file:///tmp/attachments/session-1/user-1/msg-uuid-1/${restoredName}`,
+          url: `file:///tmp/attachments/session-1/user-1/00000000-0000-4000-8000-000000000011/${restoredName}`,
         },
       ]);
       await settle();
@@ -1422,7 +1447,7 @@ describe('restoreFileParts — releasing displaced admitted uploads', () => {
   });
 
   it('does not release objects still referenced by restored parts in any URL form', async () => {
-    const sandboxKey = 'user-1/cloud-agent/msg-sandbox/shared.pdf';
+    const sandboxKey = 'user-1/cloud-agent/00000000-0000-4000-8000-000000000012/shared.pdf';
     const signedKey = 'user-2/cloud-agent/msg-signed/shared.md';
     const optimisticKey = 'user-3/cloud-agent/msg-optimistic/shared2.md';
     const discardedKey = 'user-4/cloud-agent/msg-keep/keep.pdf';
@@ -1442,7 +1467,7 @@ describe('restoreFileParts — releasing displaced admitted uploads', () => {
         {
           filename: 'shared.pdf',
           mime: 'application/pdf',
-          url: 'file:///tmp/attachments/session-1/user-1/msg-sandbox/shared.pdf',
+          url: 'file:///tmp/attachments/session-1/user-1/00000000-0000-4000-8000-000000000012/shared.pdf',
         },
         {
           filename: 'shared.md',
@@ -1475,7 +1500,7 @@ describe('restoreFileParts — releasing displaced admitted uploads', () => {
     armAdmittedUploads([
       'https://r2.example.com/bucket/signed.pdf?expires=3600&opaque=fixture',
       'cloud-agent://msg-optimistic/optimistic.pdf',
-      'file:///tmp/attachments/session-1/user-1/msg-sandbox/sandbox.pdf',
+      'file:///tmp/attachments/session-1/user-1/00000000-0000-4000-8000-000000000013/sandbox.pdf',
     ]);
     const renderer = await mountHook();
     await act(async () => {
@@ -2019,7 +2044,7 @@ describe('useAgentAttachmentUpload — announcement ownership (Row 3.3)', () => 
         {
           filename: restoredName,
           mime: 'application/pdf',
-          url: `file:///tmp/attachments/session-1/user-1/msg-uuid-1/${restoredName}`,
+          url: `file:///tmp/attachments/session-1/user-1/00000000-0000-4000-8000-000000000011/${restoredName}`,
         },
       ]);
       await settle();

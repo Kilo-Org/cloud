@@ -953,6 +953,7 @@ environmentGrants:
       'dynamic github-app-token: repository Kilo-Org/cloud appears in more than one grant';
     expect(policyFileProblems({ ...webhook, workload: 'another-workload' })).toContain(duplicate);
     expect(policyFileProblems({ ...webhook, dynamic: [read, read] })).toContain(duplicate);
+    expect(policyFileProblems({ ...webhook, dynamic: [runner, read, read] })).toContain(duplicate);
     expect(
       policyFileProblems({
         ...webhook,

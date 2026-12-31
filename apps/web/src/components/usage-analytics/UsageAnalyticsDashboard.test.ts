@@ -95,6 +95,12 @@ let mockLastUsersLabelFor: ((value: string) => string) | undefined;
 let mockLastToolbarLabelForDimensionValue:
   | ((dimension: Dimension, value: string) => string)
   | undefined;
+let mockSheetContentProps:
+  | {
+      children?: React.ReactNode;
+      onCloseAutoFocus?: (event: { preventDefault: () => void }) => void;
+    }
+  | undefined;
 
 const mockPanelRenders = {
   summary: 0,
@@ -440,11 +446,25 @@ jest.mock('./UsageAnalyticsToolbar', () => {
       mockPanelRenders.toolbar += 1;
       return react.createElement('div', { 'data-usage-toolbar': 'true' });
     },
-    UsageAnalyticsMobileFilterBar: ({ activeFilters }: { activeFilters?: unknown[] }) =>
-      react.createElement('div', {
-        'data-usage-mobile-filters': 'true',
-        'data-active-filter-count': String(activeFilters?.length ?? 0),
-      }),
+    UsageAnalyticsMobileFilterBar: ({
+      activeFilters,
+      onOpenFilters,
+      filtersButtonRef,
+    }: {
+      activeFilters?: unknown[];
+      onOpenFilters?: () => void;
+      filtersButtonRef?: React.RefObject<HTMLButtonElement | null>;
+    }) =>
+      react.createElement(
+        'button',
+        {
+          ref: filtersButtonRef,
+          onClick: onOpenFilters,
+          'data-usage-mobile-filters': 'true',
+          'data-active-filter-count': String(activeFilters?.length ?? 0),
+        },
+        'Filters'
+      ),
   };
 });
 jest.mock('./UsageDataPendingState', () => ({ UsageDataPendingState: () => null }));
@@ -457,7 +477,13 @@ jest.mock('@/components/ui/sheet', () => {
     react.createElement('div', null, children);
   return {
     Sheet: PassThrough,
-    SheetContent: PassThrough,
+    SheetContent: (props: {
+      children?: React.ReactNode;
+      onCloseAutoFocus?: (event: { preventDefault: () => void }) => void;
+    }) => {
+      mockSheetContentProps = props;
+      return react.createElement('div', null, props.children);
+    },
     SheetHeader: PassThrough,
     SheetTitle: PassThrough,
   };
@@ -551,6 +577,7 @@ beforeEach(() => {
   mockLastSeriesLabelFor = undefined;
   mockLastUsersLabelFor = undefined;
   mockLastToolbarLabelForDimensionValue = undefined;
+  mockSheetContentProps = undefined;
   mockSummaryState = {};
   for (const key of Object.keys(mockPanelRenders) as (keyof typeof mockPanelRenders)[]) {
     mockPanelRenders[key] = 0;
@@ -649,6 +676,37 @@ describe('UsageAnalyticsDashboard error state', () => {
     expect(html).toContain('data-usage-mobile-filters="true"');
     expect(html).not.toContain('hidden w-80 shrink-0 border-r');
     expect(html).not.toContain('h-[calc(100dvh-3.5rem)]');
+  });
+
+  it('restores focus to the connected mobile Filters button when the filters sheet closes', async () => {
+    const mounted = await mountDashboard(ORG_PROPS);
+    try {
+      const button = mounted.container.querySelector<HTMLButtonElement>(
+        'button[data-usage-mobile-filters="true"]'
+      );
+      expect(button).not.toBeNull();
+      expect(typeof mockSheetContentProps?.onCloseAutoFocus).toBe('function');
+
+      const focusSpy = jest.fn();
+      Object.defineProperty(button!, 'focus', { value: focusSpy, configurable: true });
+      const preventDefault = jest.fn();
+      act(() => {
+        mockSheetContentProps!.onCloseAutoFocus!({ preventDefault });
+      });
+      expect(preventDefault).toHaveBeenCalled();
+      expect(focusSpy).toHaveBeenCalled();
+
+      focusSpy.mockClear();
+      preventDefault.mockClear();
+      button!.remove();
+      act(() => {
+        mockSheetContentProps!.onCloseAutoFocus!({ preventDefault });
+      });
+      expect(preventDefault).not.toHaveBeenCalled();
+      expect(focusSpy).not.toHaveBeenCalled();
+    } finally {
+      mounted.unmount();
+    }
   });
 
   it('omits Try again when the blocking failure is non-retryable', () => {

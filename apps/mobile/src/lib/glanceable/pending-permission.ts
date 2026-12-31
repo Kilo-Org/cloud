@@ -228,6 +228,43 @@ async function matchesTarget(
 }
 
 /**
+ * Match a drawn target against a pending permission list. Duplicate ids name
+ * one request; two different requests that both answer the drawn identity are
+ * ambiguous, and an ambiguous read names no request at all. Every unique id is
+ * checked so the first hit cannot hide a second match.
+ */
+export async function matchPendingPermissionTarget(
+  permissions: readonly unknown[],
+  target: PendingPermissionTarget,
+  deps?: Pick<PendingPermissionResolverDeps, 'approvalKey'>
+): Promise<PendingPermissionMatch> {
+  const ids: string[] = [];
+  for (const permission of permissions) {
+    const parsed = pendingPermissionSchema.safeParse(permission);
+    if (parsed.success) {
+      ids.push(parsed.data.id);
+    }
+  }
+  const uniqueIds = [...new Set(ids)];
+  if (uniqueIds.length === 0) {
+    return { kind: 'none' };
+  }
+  const keyOf = deps?.approvalKey ?? approvalKeyOf;
+  let matched: string | null = null;
+  for (const permissionId of uniqueIds) {
+    // eslint-disable-next-line no-await-in-loop -- one candidate at a time, and a second match ends the read
+    const answers = await matchesTarget(permissionId, target, keyOf);
+    if (answers && matched !== null) {
+      return { kind: 'ambiguous' };
+    }
+    if (answers) {
+      matched = permissionId;
+    }
+  }
+  return matched === null ? { kind: 'stale' } : { kind: 'matched', permissionId: matched };
+}
+
+/**
  * Match the request a surface drew against every entry of the projection, so an
  * approval answers exactly that request. Two entries naming one request are one
  * request; two different requests that both answer the drawn identity are
@@ -237,23 +274,12 @@ export async function resolvePendingPermissionId(
   input: PendingPermissionReadInput & { target: PendingPermissionTarget },
   deps?: PendingPermissionResolverDeps
 ): Promise<PendingPermissionMatch> {
-  const ids = [...new Set(await readPendingPermissionIds(input, deps))];
-  if (ids.length === 0) {
-    return { kind: 'none' };
-  }
-  const keyOf = deps?.approvalKey ?? approvalKeyOf;
-  let matched: string | null = null;
-  for (const permissionId of ids) {
-    // eslint-disable-next-line no-await-in-loop -- one candidate at a time, and a second match ends the read
-    const answers = await matchesTarget(permissionId, input.target, keyOf);
-    if (answers && matched !== null) {
-      return { kind: 'ambiguous' };
-    }
-    if (answers) {
-      matched = permissionId;
-    }
-  }
-  return matched === null ? { kind: 'stale' } : { kind: 'matched', permissionId: matched };
+  const ids = await readPendingPermissionIds(input, deps);
+  return matchPendingPermissionTarget(
+    ids.map(id => ({ id })),
+    input.target,
+    deps
+  );
 }
 
 /**

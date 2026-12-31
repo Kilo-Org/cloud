@@ -100,7 +100,7 @@ import { useRestoreErrorHold } from '@/lib/hooks/use-restore-error-hold';
 import { useScreenTracking } from '@/lib/hooks/use-screen-tracking';
 import { useSystemSearchOpenListener } from '@/lib/hooks/use-system-search-open-listener';
 import { useNavigationTheme } from '@/lib/hooks/use-navigation-theme';
-import { applyThemePreference, useThemePreference } from '@/lib/hooks/use-theme-preference';
+import { useThemePreference } from '@/lib/hooks/use-theme-preference';
 import { i18n } from '@/i18n';
 import { clearDirectionAttemptAsync } from '@/i18n/direction-attempt';
 import { retryLanguageStartupDirectionAsync } from '@/i18n/startup-direction-run';
@@ -262,7 +262,7 @@ function RootLayoutNav({
   // The gated pending-deep-link consumer below switches to the tapped
   // notification's organization through this provider before it navigates.
   const { setOrganizationId, retry: retryOrganization } = useOrganization();
-  const { preference: themePreference, hasLoaded: themeHasLoaded } = useThemePreference();
+  const { hasLoaded: themeHasLoaded } = useThemePreference();
   const { hasLoaded: languageHasLoaded } = useLanguagePreference();
   const { t } = useTranslation();
   const {
@@ -450,12 +450,6 @@ function RootLayoutNav({
       markStartup('consent_ready');
     }
   }, [authLoading, fontsReady, themeHasLoaded, hasSession, identityLoading, consentChecked]);
-
-  useEffect(() => {
-    if (themeHasLoaded) {
-      applyThemePreference(themePreference);
-    }
-  }, [themeHasLoaded, themePreference]);
 
   // The startup language preparation: one pass per preference load, plus the
   // deferred readiness-driven return navigation (both effects moved into the

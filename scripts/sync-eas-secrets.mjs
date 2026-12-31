@@ -1,7 +1,10 @@
+import { existsSync, readFileSync } from 'node:fs';
+import { resolve } from 'node:path';
+import { fileURLToPath } from 'node:url';
+import { load } from 'js-yaml';
 import { z } from 'zod';
 
 const EXPO_URL = 'https://api.expo.dev/graphql';
-const APP_ID = '2cf05e39-90b5-48a5-a8a5-e0b3423cf3f4';
 const ACCOUNT_NAME = 'kilocode';
 const NAME = 'SENTRY_AUTH_TOKEN';
 const VISIBILITY = 'SECRET';
@@ -38,18 +41,44 @@ const record = z.object({
   environments: z.array(z.string()).nullish(),
   type: z.string().nullish(),
 });
-const listData = z.object({
-  app: z.object({
-    byId: z.object({
-      id: z.literal(APP_ID),
-      ownerAccount: z.object({ name: z.literal(ACCOUNT_NAME) }),
-      environmentVariables: z.array(record),
-    }),
-  }),
-});
 const writeData = z.object({ environmentVariable: z.object({ result: record }) });
 
 class SyncError extends Error {}
+
+const targetsSchema = z.object({
+  targets: z.object({
+    'eas:mobile': z.object({
+      kind: z.literal('eas'),
+      projectId: z.uuid(),
+    }),
+  }),
+});
+
+export function loadEasMobileProjectId(targetsPath) {
+  const adjacent = fileURLToPath(new URL('../config/env/targets.yaml', import.meta.url));
+  const resolved =
+    targetsPath ??
+    (existsSync(adjacent)
+      ? adjacent
+      : resolve(process.cwd(), 'target-repo/config/env/targets.yaml'));
+  let source;
+  try {
+    source = readFileSync(resolved, 'utf8');
+  } catch {
+    throw new SyncError('Unable to read config/env/targets.yaml');
+  }
+  let manifest;
+  try {
+    manifest = load(source);
+  } catch {
+    throw new SyncError('Unable to parse config/env/targets.yaml');
+  }
+  const parsed = targetsSchema.safeParse(manifest);
+  if (!parsed.success) {
+    throw new SyncError('config/env/targets.yaml is missing a valid eas:mobile target');
+  }
+  return parsed.data.targets['eas:mobile'].projectId;
+}
 
 async function request(fetchImpl, token, operation, query, variables, dataSchema) {
   let response;
@@ -104,6 +133,7 @@ export async function syncEasSecrets({
   env = process.env,
   fetchImpl = fetch,
   log = console.log,
+  targetsPath,
 }) {
   if (mode !== 'plan' && mode !== 'apply') {
     throw new SyncError('Expected plan or apply mode');
@@ -113,7 +143,17 @@ export async function syncEasSecrets({
   const value = mode === 'apply' ? env[NAME]?.trim() : undefined;
   if (mode === 'apply' && !value) throw new SyncError(`${NAME} is required`);
 
-  const data = await request(fetchImpl, expoToken, 'list', LIST, { appId: APP_ID }, listData);
+  const appId = loadEasMobileProjectId(targetsPath);
+  const listData = z.object({
+    app: z.object({
+      byId: z.object({
+        id: z.literal(appId),
+        ownerAccount: z.object({ name: z.literal(ACCOUNT_NAME) }),
+        environmentVariables: z.array(record),
+      }),
+    }),
+  });
+  const data = await request(fetchImpl, expoToken, 'list', LIST, { appId }, listData);
   const overlapping = data.app.byId.environmentVariables.filter(
     item =>
       item.name === NAME &&
@@ -139,7 +179,7 @@ export async function syncEasSecrets({
       ? // Pin visibility and environments so a concurrent edit cannot expose the token or widen it to non-production builds.
         { input: { id: existing.id, value, visibility: VISIBILITY, environments: ENVIRONMENTS } }
       : {
-          appId: APP_ID,
+          appId,
           input: {
             name: NAME,
             value,

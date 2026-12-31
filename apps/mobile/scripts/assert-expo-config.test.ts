@@ -11,6 +11,7 @@ import { dirname, join } from 'node:path';
 import { fileURLToPath } from 'node:url';
 
 import { afterEach, describe, expect, it } from 'vitest';
+import { parseEasProjectId } from '../src/lib/eas-project-id.js';
 
 const scriptsDir = dirname(fileURLToPath(import.meta.url));
 const scriptPath = join(scriptsDir, 'assert-expo-config.mjs');
@@ -345,5 +346,67 @@ describe('assert-expo-config', () => {
 
   it('exits 2 when --config has no value', () => {
     expect(run(['--config']).status).toBe(2);
+  });
+});
+
+const easProjectId = '00000000-0000-4000-8000-000000000001';
+const easProjectId2 = '00000000-0000-4000-8000-000000000002';
+
+describe('parseEasProjectId', () => {
+  it('reads the canonical mobile EAS project ID from config/env/targets.yaml', () => {
+    const source = readFileSync(join(appDir, '..', '..', 'config/env/targets.yaml'), 'utf8');
+    expect(parseEasProjectId(source)).toMatch(
+      /^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/
+    );
+  });
+
+  it('matches the exact target key and ignores prefix-sharing siblings', () => {
+    const source = [
+      'targets:',
+      '  eas:mobile-all:',
+      '    kind: eas',
+      `    projectId: ${easProjectId}`,
+      '  eas:mobile:',
+      '    kind: eas',
+      `    projectId: ${easProjectId2}`,
+      'visibility: public',
+    ].join('\n');
+    expect(parseEasProjectId(source)).toBe(easProjectId2);
+  });
+
+  it('handles quoted keys and scalars, trailing comments, and CRLF endings', () => {
+    const source = [
+      'targets: # manifest',
+      `  "eas:mobile":`,
+      '    kind: "eas" # kind comment',
+      `    projectId: '${easProjectId}' # id comment`,
+      '',
+    ].join('\r\n');
+    expect(parseEasProjectId(source)).toBe(easProjectId);
+  });
+
+  it('rejects duplicate target keys, missing targets, wrong kinds, and invalid UUIDs', () => {
+    const duplicate = [
+      'targets:',
+      '  eas:mobile:',
+      '    kind: eas',
+      `    projectId: ${easProjectId}`,
+      '  eas:mobile:',
+      '    kind: eas',
+      `    projectId: ${easProjectId2}`,
+    ].join('\n');
+    expect(() => parseEasProjectId(duplicate)).toThrow(/Duplicate target/);
+    expect(() => parseEasProjectId('targets:\n  other:\n    kind: eas\n')).toThrow(
+      /Missing target/
+    );
+    expect(() => parseEasProjectId('visibility: public\n')).toThrow(/Missing top-level targets/);
+    expect(() =>
+      parseEasProjectId(
+        `targets:\n  eas:mobile:\n    kind: vercel\n    projectId: ${easProjectId}\n`
+      )
+    ).toThrow(/kind "eas"/);
+    expect(() =>
+      parseEasProjectId('targets:\n  eas:mobile:\n    kind: eas\n    projectId: nope\n')
+    ).toThrow(/valid UUID projectId/);
   });
 });

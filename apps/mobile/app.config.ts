@@ -1,6 +1,9 @@
 import type { ExpoConfig } from 'expo/config';
+import { readFileSync } from 'node:fs';
+import { resolve } from 'node:path';
 import { ANDROID_PACKAGE_NAME } from './src/lib/android-app-identity';
 import { ANDROID_DEFAULT_NOTIFICATION_CHANNEL } from './src/lib/android-notification-channels';
+import { parseEasProjectId } from './src/lib/eas-project-id';
 import { ENV_KEYS, OPTIONAL_ENV_KEYS } from './src/lib/env-keys';
 import { DEV_CLIENT_PLUGIN_OPTIONS } from './src/lib/dev-client-plugin';
 import { SUPPORTED_LANGUAGES } from './src/i18n/languages.ts';
@@ -42,6 +45,9 @@ import {
 } from './src/lib/url-contract';
 
 const isProductionBuild = process.env.EAS_BUILD_PROFILE === 'production';
+const EAS_PROJECT_ID = parseEasProjectId(
+  readFileSync(resolve(__dirname, '../../config/env/targets.yaml'), 'utf8')
+);
 
 // The Android channel Firebase falls back to when an FCM message omits
 // `channel_id` (packages/notifications `ANDROID_NOTIFICATION_CHANNELS`). The
@@ -638,7 +644,7 @@ const config: ExpoConfig = {
     router: { headOrigin: `https://${APP_HOST}` },
     isProductionBuild,
     eas: {
-      projectId: '2cf05e39-90b5-48a5-a8a5-e0b3423cf3f4',
+      projectId: EAS_PROJECT_ID,
     },
   },
 };

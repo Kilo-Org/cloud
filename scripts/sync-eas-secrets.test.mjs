@@ -1,8 +1,11 @@
 import assert from 'node:assert/strict';
+import { mkdtempSync, rmSync, writeFileSync } from 'node:fs';
+import { tmpdir } from 'node:os';
+import { join } from 'node:path';
 import { test } from 'node:test';
-import { syncEasSecrets } from './sync-eas-secrets.mjs';
+import { loadEasMobileProjectId, syncEasSecrets } from './sync-eas-secrets.mjs';
 
-const appId = '2cf05e39-90b5-48a5-a8a5-e0b3423cf3f4';
+const appId = loadEasMobileProjectId();
 const env = { EXPO_TOKEN: 'test-expo-token', SENTRY_AUTH_TOKEN: 'test-sentry-token' };
 const sentry = {
   id: 'existing-sentry',
@@ -13,7 +16,7 @@ const sentry = {
   environments: ['PRODUCTION'],
 };
 
-function standIn({ project = [sentry], accountName = 'kilocode' } = {}) {
+function standIn({ project = [sentry], accountName = 'kilocode', expectedAppId = appId } = {}) {
   const writes = [];
   const messages = [];
   const records = new Map(project.map(record => [record.id, { ...record }]));
@@ -23,13 +26,13 @@ function standIn({ project = [sentry], accountName = 'kilocode' } = {}) {
     assert.equal(request.redirect, 'error');
     const { query, variables } = JSON.parse(request.body);
     if (query.startsWith('\nquery')) {
-      assert.equal(variables.appId, appId);
+      assert.equal(variables.appId, expectedAppId);
       assert.doesNotMatch(query, /\bvalue\b/);
       return Response.json({
         data: {
           app: {
             byId: {
-              id: appId,
+              id: expectedAppId,
               environmentVariables: [...records.values()].map(({ value: _value, ...meta }) => meta),
               ownerAccount: { name: accountName },
             },
@@ -48,7 +51,7 @@ function standIn({ project = [sentry], accountName = 'kilocode' } = {}) {
       result = { ...existing, value: input.value };
     } else {
       assert.match(query, /result: createEnvironmentVariableForApp/);
-      assert.equal(variables.appId, appId);
+      assert.equal(variables.appId, expectedAppId);
       result = { ...input, id: 'new-sentry', scope: 'PROJECT' };
     }
     records.set(result.id, result);
@@ -205,4 +208,56 @@ test('upstream failures cannot echo secrets', async () => {
       { message: `Expo EAS create SENTRY_AUTH_TOKEN: ${expectedMessage}` }
     );
   }
+});
+
+function writeTargets(contents) {
+  const dir = mkdtempSync(join(tmpdir(), 'eas-targets-'));
+  const path = join(dir, 'targets.yaml');
+  writeFileSync(path, contents);
+  return { dir, path };
+}
+
+test('uses the project ID from an explicit targets manifest', async () => {
+  const overrideId = '00000000-0000-4000-8000-000000000001';
+  const { dir, path } = writeTargets(
+    `targets:\n  eas:mobile:\n    kind: eas\n    projectId: ${overrideId}\n`
+  );
+  try {
+    assert.equal(loadEasMobileProjectId(path), overrideId);
+    const { options, records, writes } = standIn({ project: [], expectedAppId: overrideId });
+    assert.equal(await syncEasSecrets({ ...options, mode: 'apply', targetsPath: path }), 0);
+    assert.equal(writes.length, 1);
+    assert.equal(writes[0].appId, overrideId);
+    assert.equal(records.get('new-sentry').id, 'new-sentry');
+  } finally {
+    rmSync(dir, { recursive: true, force: true });
+  }
+});
+
+test('rejects missing, malformed, wrong-kind, and invalid-UUID targets manifests', async () => {
+  const cases = [
+    'targets:\n  other:\n    kind: eas\n',
+    'targets: [\n',
+    'targets:\n  eas:mobile:\n    kind: vercel\n    projectId: ' +
+      '00000000-0000-4000-8000-000000000001\n',
+    'targets:\n  eas:mobile:\n    kind: eas\n    projectId: not-a-uuid\n',
+  ];
+  for (const contents of cases) {
+    const { dir, path } = writeTargets(contents);
+    try {
+      assert.throws(() => loadEasMobileProjectId(path), /config\/env\/targets\.yaml/);
+      const { options, writes } = standIn({ project: [] });
+      await assert.rejects(
+        syncEasSecrets({ ...options, mode: 'apply', targetsPath: path }),
+        /config\/env\/targets\.yaml/
+      );
+      assert.deepEqual(writes, []);
+    } finally {
+      rmSync(dir, { recursive: true, force: true });
+    }
+  }
+  assert.throws(
+    () => loadEasMobileProjectId('/nonexistent/targets.yaml'),
+    /Unable to read config\/env\/targets\.yaml/
+  );
 });

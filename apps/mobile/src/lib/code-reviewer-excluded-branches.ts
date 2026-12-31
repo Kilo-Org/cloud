@@ -3,6 +3,8 @@ import {
   MAX_EXCLUDED_BASE_BRANCHES,
 } from '@kilocode/app-shared/code-review';
 
+export { MAX_EXCLUDED_BASE_BRANCHES };
+
 export type ExcludedBranchAddError = 'invalid' | 'limit';
 
 type ExcludedBranchAddDecision =

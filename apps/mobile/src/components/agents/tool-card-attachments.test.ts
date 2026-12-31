@@ -2,6 +2,7 @@ import { type FilePart, type ToolPart } from '@kilocode/cloud-agent-sdk';
 import { describe, expect, it } from 'vitest';
 
 import {
+  getToolAttachmentCacheKey,
   getToolFileAttachments,
   getToolImageAttachments,
   IMAGE_PREVIEW_FALLBACK_ASPECT_RATIO,
@@ -177,6 +178,14 @@ describe('resolveImagePreviewAspectRatio', () => {
     );
     expect(resolveImagePreviewAspectRatio(100, Number.POSITIVE_INFINITY)).toBe(
       IMAGE_PREVIEW_FALLBACK_ASPECT_RATIO
+    );
+  });
+});
+
+describe('getToolAttachmentCacheKey', () => {
+  it('normalizes an empty filename to the absent-filename identity', () => {
+    expect(getToolAttachmentCacheKey('part-1', { mime: 'image/png', filename: '' })).toBe(
+      getToolAttachmentCacheKey('part-1', { mime: 'image/png' })
     );
   });
 });

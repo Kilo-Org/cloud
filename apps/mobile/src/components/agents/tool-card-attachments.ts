@@ -16,7 +16,10 @@ export function getToolAttachmentCacheKey(
   partId: string,
   { mime, filename }: ToolAttachmentIdentity
 ): string {
-  return JSON.stringify([partId, mime, filename ?? null]);
+  if (!filename) {
+    return JSON.stringify([partId, mime, null]);
+  }
+  return JSON.stringify([partId, mime, filename]);
 }
 
 /**

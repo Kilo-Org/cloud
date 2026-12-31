@@ -5,26 +5,44 @@ import { beforeEach, describe, expect, it, vi } from 'vitest';
 import { DiscussionMutationsProvider, useDiscussionThreadMutations } from './discussion-mutations';
 
 type ThreadVars = { readonly threadId: string };
+type Tracker = { readonly track: (threadId: string) => () => void };
+type MutationKind = 'resolve' | 'unresolve';
+type PendingCall = {
+  readonly kind: MutationKind;
+  readonly threadId: string;
+  readonly settle: () => void;
+};
 
-const { resolveMutate, unresolveMutate, replyMutateAsync, mutationState, renders } = vi.hoisted(
-  () => ({
-    resolveMutate: vi.fn<(vars: ThreadVars) => void>(),
-    unresolveMutate: vi.fn<(vars: ThreadVars) => void>(),
-    replyMutateAsync: vi.fn<(vars: unknown) => Promise<unknown>>(),
-    mutationState: {
-      resolve: {
-        isPending: false,
-        variables: undefined as ThreadVars | undefined,
-      },
-      unresolve: {
-        isPending: false,
-        variables: undefined as ThreadVars | undefined,
-      },
-      reply: { isPending: false },
+const {
+  resolveMutate,
+  unresolveMutate,
+  replyMutateAsync,
+  mutationState,
+  trackers,
+  inFlight,
+  renders,
+} = vi.hoisted(() => ({
+  resolveMutate: vi.fn<(vars: ThreadVars) => void>(),
+  unresolveMutate: vi.fn<(vars: ThreadVars) => void>(),
+  replyMutateAsync: vi.fn<(vars: unknown) => Promise<unknown>>(),
+  mutationState: {
+    resolve: {
+      isPending: false,
+      variables: undefined as ThreadVars | undefined,
     },
-    renders: new Map<string, number>(),
-  })
-);
+    unresolve: {
+      isPending: false,
+      variables: undefined as ThreadVars | undefined,
+    },
+    reply: { isPending: false },
+  },
+  trackers: {
+    resolve: null as Tracker | null,
+    unresolve: null as Tracker | null,
+  },
+  inFlight: [] as PendingCall[],
+  renders: new Map<string, number>(),
+}));
 
 vi.mock('@/lib/pr-review/discussion/use-review-discussion-mutations', () => ({
   useReplyToCommentMutation: () => ({
@@ -32,21 +50,30 @@ vi.mock('@/lib/pr-review/discussion/use-review-discussion-mutations', () => ({
     mutateAsync: replyMutateAsync,
     isPending: mutationState.reply.isPending,
   }),
-  useResolveThreadMutation: () => ({
-    mutate: resolveMutate,
-    isPending: mutationState.resolve.isPending,
-    variables: mutationState.resolve.variables,
-  }),
-  useUnresolveThreadMutation: () => ({
-    mutate: unresolveMutate,
-    isPending: mutationState.unresolve.isPending,
-    variables: mutationState.unresolve.variables,
-  }),
+  useResolveThreadMutation: (_ref: unknown, tracker?: Tracker) => {
+    trackers.resolve = tracker ?? null;
+    return {
+      mutate: resolveMutate,
+      isPending: mutationState.resolve.isPending,
+      variables: mutationState.resolve.variables,
+    };
+  },
+  useUnresolveThreadMutation: (_ref: unknown, tracker?: Tracker) => {
+    trackers.unresolve = tracker ?? null;
+    return {
+      mutate: unresolveMutate,
+      isPending: mutationState.unresolve.isPending,
+      variables: mutationState.unresolve.variables,
+    };
+  },
 }));
+
+const mutationsByThread = new Map<string, ReturnType<typeof useDiscussionThreadMutations>>();
 
 const ThreadConsumer = memo(function ThreadConsumer({ threadId }: { readonly threadId: string }) {
   renders.set(threadId, (renders.get(threadId) ?? 0) + 1);
   const mutations = useDiscussionThreadMutations(threadId);
+  mutationsByThread.set(threadId, mutations);
   return createElement('ThreadConsumer', { threadId, isResolving: mutations.isResolving });
 });
 
@@ -72,6 +99,47 @@ function readIsResolving(renderer: TestRenderer.ReactTestRenderer, threadId: str
   return (node.props as { isResolving?: boolean }).isResolving === true;
 }
 
+function syncLatestMutationState(kind: MutationKind): void {
+  const latest = inFlight.findLast(call => call.kind === kind);
+  mutationState[kind].isPending = latest !== undefined;
+  mutationState[kind].variables = latest ? { threadId: latest.threadId } : undefined;
+}
+
+function startThreadMutation(kind: MutationKind, vars: ThreadVars): void {
+  let release: () => void = () => undefined;
+  let settled = false;
+  const call: PendingCall = {
+    kind,
+    threadId: vars.threadId,
+    settle: () => {
+      if (settled) {
+        return;
+      }
+      settled = true;
+      const index = inFlight.indexOf(call);
+      if (index !== -1) {
+        inFlight.splice(index, 1);
+      }
+      release();
+      syncLatestMutationState(kind);
+    },
+  };
+  inFlight.push(call);
+  mutationState[kind].isPending = true;
+  mutationState[kind].variables = vars;
+  release = trackers[kind]?.track(vars.threadId) ?? (() => undefined);
+}
+
+function settleThreadMutation(kind: MutationKind, threadId: string): void {
+  const call = inFlight.find(
+    candidate => candidate.kind === kind && candidate.threadId === threadId
+  );
+  if (!call) {
+    throw new Error(`No in-flight ${kind} mutation for ${threadId}`);
+  }
+  call.settle();
+}
+
 async function render(element: ReactElement): Promise<TestRenderer.ReactTestRenderer> {
   const holder: { current: TestRenderer.ReactTestRenderer | null } = { current: null };
   await act(async () => {
@@ -92,20 +160,28 @@ beforeEach(() => {
   mutationState.unresolve.isPending = false;
   mutationState.unresolve.variables = undefined;
   mutationState.reply.isPending = false;
+  trackers.resolve = null;
+  trackers.unresolve = null;
+  inFlight.length = 0;
+  mutationsByThread.clear();
   renders.clear();
+  resolveMutate.mockImplementation(vars => {
+    startThreadMutation('resolve', vars);
+  });
+  unresolveMutate.mockImplementation(vars => {
+    startThreadMutation('unresolve', vars);
+  });
 });
 
 describe('DiscussionMutationsProvider', () => {
-  it('scopes isResolving to the variables of each in-flight thread mutation', async () => {
+  it('scopes isResolving to each in-flight thread mutation and notifies only that thread', async () => {
     const renderer = await render(twoThreadTree());
     expect(readIsResolving(renderer, 'T1')).toBe(false);
     expect(readIsResolving(renderer, 'T2')).toBe(false);
 
-    mutationState.resolve.isPending = true;
-    mutationState.resolve.variables = { threadId: 'T1' };
-    mutationState.unresolve.isPending = true;
-    mutationState.unresolve.variables = { threadId: 'T2' };
     await act(() => {
+      mutationsByThread.get('T1')?.resolveThread({ threadId: 'T1' });
+      mutationsByThread.get('T2')?.unresolveThread({ threadId: 'T2' });
       renderer.update(twoThreadTree());
     });
     expect(readIsResolving(renderer, 'T1')).toBe(true);
@@ -113,9 +189,8 @@ describe('DiscussionMutationsProvider', () => {
     expect(renders.get('T1')).toBe(2);
     expect(renders.get('T2')).toBe(2);
 
-    mutationState.unresolve.isPending = false;
-    mutationState.unresolve.variables = undefined;
     await act(() => {
+      settleThreadMutation('unresolve', 'T2');
       renderer.update(twoThreadTree());
     });
     expect(readIsResolving(renderer, 'T1')).toBe(true);
@@ -123,15 +198,69 @@ describe('DiscussionMutationsProvider', () => {
     expect(renders.get('T1')).toBe(2);
     expect(renders.get('T2')).toBe(3);
 
-    mutationState.resolve.isPending = false;
-    mutationState.resolve.variables = undefined;
     await act(() => {
+      settleThreadMutation('resolve', 'T1');
       renderer.update(twoThreadTree());
     });
     expect(readIsResolving(renderer, 'T1')).toBe(false);
     expect(readIsResolving(renderer, 'T2')).toBe(false);
     expect(renders.get('T1')).toBe(3);
     expect(renders.get('T2')).toBe(3);
+
+    renderer.unmount();
+  });
+
+  it('keeps both threads pending for concurrent resolves started through the same hook', async () => {
+    const renderer = await render(twoThreadTree());
+    const sharedResolve = mutationsByThread.get('T1')?.resolveThread;
+
+    await act(() => {
+      sharedResolve?.({ threadId: 'T1' });
+      sharedResolve?.({ threadId: 'T2' });
+      renderer.update(twoThreadTree());
+    });
+    expect(readIsResolving(renderer, 'T1')).toBe(true);
+    expect(readIsResolving(renderer, 'T2')).toBe(true);
+
+    await act(() => {
+      settleThreadMutation('resolve', 'T1');
+      renderer.update(twoThreadTree());
+    });
+    expect(readIsResolving(renderer, 'T1')).toBe(false);
+    expect(readIsResolving(renderer, 'T2')).toBe(true);
+
+    await act(() => {
+      settleThreadMutation('resolve', 'T2');
+      renderer.update(twoThreadTree());
+    });
+    expect(readIsResolving(renderer, 'T1')).toBe(false);
+    expect(readIsResolving(renderer, 'T2')).toBe(false);
+
+    renderer.unmount();
+  });
+
+  it('reference-counts concurrent resolve and unresolve mutations on the same thread', async () => {
+    const renderer = await render(twoThreadTree());
+    const mutations = mutationsByThread.get('T1');
+
+    await act(() => {
+      mutations?.resolveThread({ threadId: 'T1' });
+      mutations?.unresolveThread({ threadId: 'T1' });
+      renderer.update(twoThreadTree());
+    });
+    expect(readIsResolving(renderer, 'T1')).toBe(true);
+
+    await act(() => {
+      settleThreadMutation('resolve', 'T1');
+      renderer.update(twoThreadTree());
+    });
+    expect(readIsResolving(renderer, 'T1')).toBe(true);
+
+    await act(() => {
+      settleThreadMutation('unresolve', 'T1');
+      renderer.update(twoThreadTree());
+    });
+    expect(readIsResolving(renderer, 'T1')).toBe(false);
 
     renderer.unmount();
   });

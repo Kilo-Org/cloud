@@ -1,6 +1,7 @@
 /* eslint-disable max-expects, jsx-no-new-object-as-prop, max-lines -- test rendering helpers and fixture assertions */
 // @vitest-environment jsdom
 
+import { getDefaultStore } from 'jotai';
 import { describe, expect, it, vi } from 'vitest';
 import { fireEvent, render } from '@testing-library/react';
 import {
@@ -14,9 +15,11 @@ import {
   createAssistantMessage,
   createCompactionSummary,
   createConversationErrorEvent,
+  createThinkingBlock,
   createToolCall,
   createUserMessage,
 } from '@/src/shared/agent-conversation';
+import { streamingThinkingTextAtomFamily } from './agent-chat-atoms';
 import { SUMMARY_PREFIX } from '@/src/shared/agent-context-compaction';
 import type {
   AgentConversationEvent,
@@ -576,6 +579,70 @@ describe('markdown links', () => {
 
     const user = renderUserText('![Tracking](https://evil.example/pixel.png)');
     expect(user.container.querySelector('img')).toBeNull();
+  });
+});
+
+describe('thinking disclosure rendering', () => {
+  it('mounts thinking markdown and its streaming subscription only while open', () => {
+    const conversationId = 'thinking-lazy-conversation';
+    const thinking = createThinkingBlock('final thought');
+    const store = getDefaultStore();
+    const streamingAtom = streamingThinkingTextAtomFamily(conversationId);
+    store.set(streamingAtom, {
+      eventId: thinking.id,
+      text: 'streamed thought',
+    });
+    const subSpy = vi.spyOn(store, 'sub');
+
+    const view = render(
+      <AgentConversationItemView
+        conversationId={conversationId}
+        item={{ event: thinking, type: 'event' }}
+        streamingThinkingMessageId={thinking.id}
+      />
+    );
+    const details = view.container.querySelector('details');
+    expect(details).not.toBeNull();
+    expect(view.container.textContent).toBe('thinking');
+    expect(view.container.querySelector('.agent-message-markdown')).toBeNull();
+    expect(subSpy.mock.calls.some(([atom]) => atom === streamingAtom)).toBe(false);
+
+    details!.open = true;
+    fireEvent(details!, new Event('toggle'));
+    expect(view.container.querySelector('.agent-message-markdown')?.textContent).toBe(
+      'streamed thought'
+    );
+    expect(subSpy.mock.calls.some(([atom]) => atom === streamingAtom)).toBe(true);
+
+    details!.open = false;
+    fireEvent(details!, new Event('toggle'));
+    expect(view.container.querySelector('.agent-message-markdown')).toBeNull();
+    subSpy.mockRestore();
+    view.unmount();
+  });
+
+  it('renders no markdown DOM for a batch of collapsed thinking rows', () => {
+    const thinking = Array.from({ length: 24 }, (_unused, index) =>
+      createThinkingBlock(`Hidden **markdown** paragraph ${index}`)
+    );
+
+    const view = render(
+      <>
+        {thinking.map(event => (
+          <AgentConversationItemView key={event.id} item={{ event, type: 'event' }} />
+        ))}
+      </>
+    );
+
+    expect(view.container.querySelectorAll('details')).toHaveLength(thinking.length);
+    expect(view.container.querySelectorAll('.agent-message-markdown')).toHaveLength(0);
+    expect(view.container.textContent).not.toContain('Hidden');
+
+    const firstDetails = view.container.querySelector('details')!;
+    firstDetails.open = true;
+    fireEvent(firstDetails, new Event('toggle'));
+    expect(view.container.querySelectorAll('.agent-message-markdown')).toHaveLength(1);
+    expect(view.container.querySelector('strong')?.textContent).toBe('markdown');
   });
 });
 

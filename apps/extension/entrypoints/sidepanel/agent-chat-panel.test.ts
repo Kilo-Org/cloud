@@ -2,7 +2,7 @@
 /* eslint-disable consistent-type-imports, import/max-dependencies, init-declarations, max-expects, max-lines, jest/no-hooks, jest/no-untyped-mock-factory, no-useless-undefined, react/globals, require-await, sort-keys, vitest/prefer-called-times, vitest/prefer-import-in-mock -- panel rendering tests share the streaming fixture */
 import { createElement } from 'react';
 import { getDefaultStore } from 'jotai';
-import { act, cleanup, render, waitFor } from '@testing-library/react';
+import { act, cleanup, fireEvent, render, waitFor } from '@testing-library/react';
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 import { TARGET_TAB_UNAVAILABLE_ABORT_REASON } from '@/src/shared/agent-llm-turn-runner-core';
 import type { AgentConversationEvent } from '@/src/shared/agent-conversation';
@@ -1227,10 +1227,13 @@ describe('streamed conversation updates', () => {
       })
     );
     const details = view.container.querySelector('details');
-    const paragraph = details?.querySelector('.agent-message-markdown p');
     expect(details).not.toBeNull();
-    expect(paragraph?.textContent).toBe('partial thought');
+    expect(details?.querySelector('.agent-message-markdown')).toBeNull();
+
     details!.open = true;
+    fireEvent(details!, new Event('toggle'));
+    const paragraph = details?.querySelector('.agent-message-markdown p');
+    expect(paragraph?.textContent).toBe('partial thought');
 
     act(() => {
       store.set(streamingThinkingTextAtomFamily('conversation-1'), {

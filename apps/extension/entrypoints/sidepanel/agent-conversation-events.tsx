@@ -3,8 +3,8 @@
 import { atom, useAtomValue } from 'jotai';
 import type { Atom } from 'jotai';
 import { Loader2 } from 'lucide-react';
-import type { JSX, ReactNode } from 'react';
-import { isValidElement, memo } from 'react';
+import type { JSX, ReactNode, SyntheticEvent } from 'react';
+import { isValidElement, memo, useCallback, useState } from 'react';
 import type { Components } from 'react-markdown';
 import ReactMarkdown from 'react-markdown';
 import remarkGfm from 'remark-gfm';
@@ -270,26 +270,44 @@ const CompactionSummaryEvent = ({
   </div>
 );
 
-const ThinkingDetails = ({ children }: { children: ReactNode }): JSX.Element => (
-  <details className="group rounded-lg border border-border bg-surface-inset px-3 py-2">
-    <summary className="cursor-pointer list-none text-xs font-semibold text-foreground-muted outline-none transition hover:text-foreground focus-visible:ring-2 focus-visible:ring-brand-primary-ring focus-visible:ring-offset-2 focus-visible:ring-offset-surface-background">
-      thinking
-    </summary>
-    <div className="agent-message-markdown mt-2 text-xs leading-5 text-foreground-muted">
-      {children}
-    </div>
-  </details>
-);
+const ThinkingDetails = ({ children }: { children: ReactNode }): JSX.Element => {
+  const [isOpen, setIsOpen] = useState(false);
+  const handleToggle = useCallback((event: SyntheticEvent<HTMLDetailsElement>): void => {
+    setIsOpen(event.currentTarget.open);
+  }, []);
+
+  return (
+    <details
+      className="group rounded-lg border border-border bg-surface-inset px-3 py-2"
+      onToggle={handleToggle}
+    >
+      <summary className="cursor-pointer list-none text-xs font-semibold text-foreground-muted outline-none transition hover:text-foreground focus-visible:ring-2 focus-visible:ring-brand-primary-ring focus-visible:ring-offset-2 focus-visible:ring-offset-surface-background">
+        thinking
+      </summary>
+      {isOpen ? (
+        <div className="agent-message-markdown mt-2 text-xs leading-5 text-foreground-muted">
+          {children}
+        </div>
+      ) : null}
+    </details>
+  );
+};
 
 const ThinkingMarkdown = ({
+  conversationId,
   eventId,
-  streamingAtom,
+  isStreamingThinking,
   text,
 }: {
+  conversationId?: string | undefined;
   eventId: string;
-  streamingAtom?: Atom<StreamingTextState | undefined> | undefined;
+  isStreamingThinking: boolean;
   text: string;
 }): JSX.Element => {
+  const streamingAtom =
+    isStreamingThinking && conversationId !== undefined
+      ? streamingThinkingTextAtomFamily(conversationId)
+      : undefined;
   const renderedText = useRenderedStreamingText(eventId, text, streamingAtom);
 
   return (
@@ -314,10 +332,9 @@ const ThinkingEvent = ({
   return (
     <ThinkingDetails>
       <ThinkingMarkdown
+        conversationId={conversationId}
         eventId={event.id}
-        streamingAtom={
-          isStreamingThinking ? streamingThinkingTextAtomFamily(conversationId) : undefined
-        }
+        isStreamingThinking={isStreamingThinking}
         text={event.text}
       />
     </ThinkingDetails>

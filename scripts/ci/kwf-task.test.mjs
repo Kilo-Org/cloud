@@ -16,6 +16,7 @@ import test, { after, before } from 'node:test';
 import { fileURLToPath } from 'node:url';
 
 import { buildNativePlan } from './kwf-plan.mjs';
+import { isLiveProcess } from './process-liveness.mjs';
 import {
   MAX_ANNOTATIONS,
   MAX_RESULT_BYTES,
@@ -1041,14 +1042,9 @@ test('SIGTERM cancels a one-step task and repeated signals still clean the group
     assert.equal(exit.code, 143);
     assert.ok(Date.now() - started < 2000, 'repeated SIGTERM escalates bounded');
     await waitFor(
-      () => {
-        try {
-          process.kill(repeatPid, 0);
-          return false;
-        } catch {
-          return true;
-        }
-      },
+      // A killed orphan can linger as a zombie when the container init does
+      // not reap it, and kill(pid, 0) still succeeds for zombies.
+      () => !isLiveProcess(repeatPid),
       3000,
       'repeat group child killed'
     );

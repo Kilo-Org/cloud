@@ -1,9 +1,10 @@
 /* eslint-disable id-length, jest/no-conditional-in-test, jest/max-expects, max-lines, require-await, sort-keys, typescript-eslint/no-base-to-string, typescript-eslint/no-unsafe-assignment, typescript-eslint/no-unsafe-type-assertion, typescript-eslint/require-await, unicorn/no-useless-undefined -- Fake CDP session returns verbatim responses for assertions; masked-output tests assert many unrelated fields at once. */
-import { describe, expect, it } from 'vitest';
+import { describe, expect, it, vi } from 'vitest';
 import { z } from 'zod';
 import { TAB_NOT_INSPECTABLE_ERROR } from './tab-debugger';
 import { pngScanlinesOf, writeRgbPng } from './browser-png-test-images';
 import {
+  MAX_BROWSER_TOOL_RESPONSE_BODY_LENGTH,
   READ_BROWSER_TOOL_NAMES,
   isReadBrowserToolName,
   runReadBrowserTool,
@@ -2604,6 +2605,87 @@ describe('browser_network_request', () => {
 
     expect(text).toContain('[REDACTED]');
     expect(text).not.toContain('MIIEfixtureBody');
+  });
+
+  it('bounds redaction and JSON formatting input for an oversized non-base64 body', async () => {
+    const oversizedBody = JSON.stringify({
+      refreshToken: 'rt-oversized-1',
+      padding: 'x'.repeat(MAX_BROWSER_TOOL_RESPONSE_BODY_LENGTH * 4),
+    });
+    const { session } = createSession({
+      requestsSinceLoad: [networkRequest('large', { resourceType: 'XHR', status: 200 })],
+      responseBody: { body: oversizedBody },
+    });
+    const parseSpy = vi.spyOn(JSON, 'parse');
+    const stringifySpy = vi.spyOn(JSON, 'stringify');
+
+    try {
+      const result = await runReadBrowserTool(
+        'browser_network_request',
+        { index: 1, part: 'response-body' },
+        session
+      );
+      const text = String(result.ok ? result.value : '');
+
+      const prefix = 'response-body for request #1:\n';
+
+      expect(text).toContain('"refreshToken":"[REDACTED]"');
+      expect(text).not.toContain('rt-oversized-1');
+      expect(text.endsWith('... (body truncated)')).toBe(true);
+      expect(text.length).toBeLessThanOrEqual(
+        prefix.length + MAX_BROWSER_TOOL_RESPONSE_BODY_LENGTH + '... (body truncated)'.length
+      );
+      const parseLengths = parseSpy.mock.calls.map(([input]) => String(input).length);
+
+      expect(parseLengths.length).toBeGreaterThan(0);
+      expect(Math.max(...parseLengths)).toBeLessThanOrEqual(MAX_BROWSER_TOOL_RESPONSE_BODY_LENGTH);
+      expect(stringifySpy).not.toHaveBeenCalled();
+    } finally {
+      parseSpy.mockRestore();
+      stringifySpy.mockRestore();
+    }
+  });
+
+  it('keeps the truncation marker when raw truncation leaves a shorter redacted prefix', async () => {
+    const oversizedBody = JSON.stringify({
+      token: 'x'.repeat(MAX_BROWSER_TOOL_RESPONSE_BODY_LENGTH * 3),
+    });
+    const { session } = createSession({
+      requestsSinceLoad: [networkRequest('large-secret', { resourceType: 'XHR', status: 200 })],
+      responseBody: { body: oversizedBody },
+    });
+
+    const result = await runReadBrowserTool(
+      'browser_network_request',
+      { index: 1, part: 'response-body' },
+      session
+    );
+    const text = String(result.ok ? result.value : '');
+
+    expect(text).toBe('response-body for request #1:\n{"token":"[REDACTED]"... (body truncated)');
+    expect(text.length).toBeLessThan(MAX_BROWSER_TOOL_RESPONSE_BODY_LENGTH);
+  });
+
+  it('keeps the existing rendering for a non-base64 body at the cap', async () => {
+    const body = JSON.stringify({ refreshToken: 'rt-at-cap-1' }).padEnd(
+      MAX_BROWSER_TOOL_RESPONSE_BODY_LENGTH,
+      ' '
+    );
+    const { session } = createSession({
+      requestsSinceLoad: [networkRequest('at-cap', { resourceType: 'XHR', status: 200 })],
+      responseBody: { body },
+    });
+
+    const result = await runReadBrowserTool(
+      'browser_network_request',
+      { index: 1, part: 'response-body' },
+      session
+    );
+    const text = String(result.ok ? result.value : '');
+
+    expect(text).toContain('"refreshToken": "[REDACTED]"');
+    expect(text).not.toContain('rt-at-cap-1');
+    expect(text).not.toContain('body truncated');
   });
 
   it('hides a request body that carries a pem block', async () => {

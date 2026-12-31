@@ -452,9 +452,21 @@ const requestPartText = async (
     throw new Error(`The response body for request #${String(position)} is not available.`);
   }
 
-  const text = renderResponseBody(body, parsed.success && parsed.data.base64Encoded === true);
+  const base64Encoded = parsed.success && parsed.data.base64Encoded === true;
 
-  return text.length > MAX_BROWSER_TOOL_RESPONSE_BODY_LENGTH
+  if (base64Encoded) {
+    const text = renderResponseBody(body, true);
+
+    return text.length > MAX_BROWSER_TOOL_RESPONSE_BODY_LENGTH
+      ? `${text.slice(0, MAX_BROWSER_TOOL_RESPONSE_BODY_LENGTH)}... (body truncated)`
+      : text;
+  }
+
+  const rawTruncated = body.length > MAX_BROWSER_TOOL_RESPONSE_BODY_LENGTH;
+  const boundedBody = rawTruncated ? body.slice(0, MAX_BROWSER_TOOL_RESPONSE_BODY_LENGTH) : body;
+  const text = renderResponseBody(boundedBody, false);
+
+  return rawTruncated || text.length > MAX_BROWSER_TOOL_RESPONSE_BODY_LENGTH
     ? `${text.slice(0, MAX_BROWSER_TOOL_RESPONSE_BODY_LENGTH)}... (body truncated)`
     : text;
 };

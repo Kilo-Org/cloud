@@ -36,6 +36,7 @@ const mockReconcile = jest.fn<(variables: unknown) => Promise<unknown>>();
 const mockRotate = jest.fn<(variables: unknown) => Promise<unknown>>();
 const mockRefetch = jest.fn<() => Promise<unknown>>(() => Promise.resolve({ data: undefined }));
 const mockSetQueryData = jest.fn<(queryKey: unknown, data: unknown) => unknown>();
+const mockGetQueryData = jest.fn<(queryKey: unknown) => unknown>(() => queryStates.config.data);
 const mockQueryOptions: Array<{ __query?: QueryRoute; enabled?: boolean }> = [];
 const mockToast = { success: jest.fn(), error: jest.fn(), warning: jest.fn() };
 
@@ -171,6 +172,7 @@ jest.mock('@tanstack/react-query', () => ({
   }),
   useQueryClient: () => ({
     invalidateQueries: () => Promise.resolve(),
+    getQueryData: (queryKey: unknown) => mockGetQueryData(queryKey),
     setQueryData: (queryKey: unknown, data: unknown) => mockSetQueryData(queryKey, data),
     query: () => Promise.resolve(undefined),
   }),
@@ -2210,6 +2212,88 @@ describe('ReviewConfigForm', () => {
       container
         .querySelector<HTMLButtonElement>('#enable-agent')
         ?.dispatchEvent(new Event('click', { bubbles: true }));
+    });
+    await flush(6);
+    expect(mockRefetch).toHaveBeenCalledTimes(1);
+
+    queryStates.config = {
+      data: {
+        ...organizationConfig,
+        isEnabled: false,
+        reviewGuidelineSourceRepositories: ['server/repo'],
+      },
+      isLoading: false,
+      error: null,
+    };
+    await act(async () => {
+      root?.render(
+        createElement(ReviewConfigForm, {
+          organizationId: 'org-1',
+          platform: 'github',
+          integrationConnected: true,
+        })
+      );
+    });
+    await flush();
+
+    expect(container.querySelector<HTMLTextAreaElement>('#review-guideline-sources')?.value).toBe(
+      'acme/repo'
+    );
+  });
+
+  it('clears the toggle-flow hydration guard when the recovery refetch returns a config cached during the failed patch', async () => {
+    let rejectPatch: (error: Error) => void = () => {};
+    mockPatch.mockImplementationOnce(
+      () =>
+        new Promise<unknown>((_, reject) => {
+          rejectPatch = reject;
+        })
+    );
+
+    await renderForm({ platform: 'github', integrationConnected: true });
+    const guidelineSources = container.querySelector<HTMLTextAreaElement>(
+      '#review-guideline-sources'
+    );
+    if (!guidelineSources) throw new Error('Guideline sources textarea missing');
+    setFieldValue(guidelineSources, 'acme/repo');
+    await flush();
+
+    await act(async () => {
+      container
+        .querySelector<HTMLButtonElement>('#enable-agent')
+        ?.dispatchEvent(new Event('click', { bubbles: true }));
+    });
+    await flush(6);
+    expect(mockPatch).toHaveBeenCalledTimes(1);
+
+    const configCachedDuringPatch = {
+      ...organizationConfig,
+      isEnabled: false,
+      reviewGuidelineSourceRepositories: ['server/stale'],
+    };
+    queryStates.config = {
+      data: configCachedDuringPatch,
+      isLoading: false,
+      error: null,
+    };
+    await act(async () => {
+      root?.render(
+        createElement(ReviewConfigForm, {
+          organizationId: 'org-1',
+          platform: 'github',
+          integrationConnected: true,
+        })
+      );
+    });
+    await flush();
+    expect(container.querySelector<HTMLTextAreaElement>('#review-guideline-sources')?.value).toBe(
+      'acme/repo'
+    );
+
+    mockRefetch.mockResolvedValueOnce({ data: configCachedDuringPatch });
+    await act(async () => {
+      rejectPatch(new Error('Enable failed'));
+      await Promise.resolve();
     });
     await flush(6);
     expect(mockRefetch).toHaveBeenCalledTimes(1);

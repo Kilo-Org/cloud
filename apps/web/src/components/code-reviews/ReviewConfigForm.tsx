@@ -1023,17 +1023,27 @@ export function ReviewConfigForm({
     toggleFlowRefetchPendingRef.current = false;
   };
 
-  const cacheReviewConfig = useCallback(
-    (config: ReviewConfigWire<'organization'> | ReviewConfigWire<'personal'>) => {
-      const queryOptions = organizationId
+  const reviewConfigQueryOptions = useCallback(
+    () =>
+      organizationId
         ? trpc.organizations.reviewAgent.getReviewConfig.queryOptions({
             organizationId,
             platform,
           })
-        : trpc.personalReviewAgent.getReviewConfig.queryOptions({ platform });
-      queryClient.setQueryData(queryOptions.queryKey, config);
+        : trpc.personalReviewAgent.getReviewConfig.queryOptions({ platform }),
+    [organizationId, platform, trpc]
+  );
+
+  const getCachedReviewConfig = useCallback(
+    () => queryClient.getQueryData(reviewConfigQueryOptions().queryKey),
+    [queryClient, reviewConfigQueryOptions]
+  );
+
+  const cacheReviewConfig = useCallback(
+    (config: ReviewConfigWire<'organization'> | ReviewConfigWire<'personal'>) => {
+      queryClient.setQueryData(reviewConfigQueryOptions().queryKey, config);
     },
-    [organizationId, platform, queryClient, trpc]
+    [queryClient, reviewConfigQueryOptions]
   );
 
   const applyToggleSuccess = async (
@@ -1078,8 +1088,9 @@ export function ReviewConfigForm({
       return;
     }
     armToggleFlowRefetchHydration();
+    const cachedBeforeRefetch = getCachedReviewConfig();
     const refreshed = await refetch();
-    if (refreshed.isError || !refreshed.data || refreshed.data === configData) {
+    if (refreshed.isError || !refreshed.data || refreshed.data === cachedBeforeRefetch) {
       // No changed config reference will reach the hydration effect, so clear
       // the guard here instead of leaving it armed for a later update.
       clearToggleFlowRefetchHydration();
@@ -1529,8 +1540,9 @@ export function ReviewConfigForm({
         skipNextSaveRefetchRef.current = false;
         armToggleFlowRefetchHydration();
         try {
+          const cachedBeforeRefetch = getCachedReviewConfig();
           const refreshed = await refetch();
-          if (refreshed.isError || !refreshed.data || refreshed.data === configData) {
+          if (refreshed.isError || !refreshed.data || refreshed.data === cachedBeforeRefetch) {
             // A failed refetch or one that resolves with the same cached config
             // reference never re-runs the hydration effect, so clear the guard
             // instead of leaving it armed for a later config update.

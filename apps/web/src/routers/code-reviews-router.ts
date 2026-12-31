@@ -1,4 +1,5 @@
 import { KILO_API_UTS_SCOPES } from '@kilocode/uts-contracts';
+import type { DrizzleTransaction } from '@kilocode/web-shared/lib/drizzle';
 import { createTRPCRouter, baseProcedure } from '@kilocode/web-shared/lib/trpc/init';
 import { assertSignedOrganizationScope } from '@kilocode/web-shared/routers/organizations/utils';
 import { TRPCError } from '@trpc/server';
@@ -120,7 +121,7 @@ type PersonalReviewConfigWriteInput = {
     previousRepositoryIds: Array<number | string>;
     logLabel: 'saveReviewConfig' | 'patchReviewConfig';
   };
-  validateWrittenConfig?: (row: { config: unknown }) => Promise<void>;
+  validateWrittenConfig?: (row: { config: unknown }, tx: DrizzleTransaction) => Promise<void>;
 };
 
 async function writePersonalReviewConfig({
@@ -579,8 +580,8 @@ export const personalReviewAgentRouter = createTRPCRouter({
           },
           validateWrittenConfig:
             isEnabled && isGitLab
-              ? async row => {
-                  await requireStoredGitLabReviewConfigScope(owner, row.config);
+              ? async (row, tx) => {
+                  await requireStoredGitLabReviewConfigScope(owner, row.config, tx);
                 }
               : undefined,
         });

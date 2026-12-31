@@ -114,7 +114,7 @@ type AgentConfigUpsertOptions = {
    * Validates the row's actually persisted config inside the write transaction, including values
    * preserved from the stored row under the write lock. Throwing rolls the write back.
    */
-  validateWrittenConfig?: (row: AgentConfigRow) => Promise<void>;
+  validateWrittenConfig?: (row: AgentConfigRow, tx: DrizzleTransaction) => Promise<void>;
 };
 
 /**
@@ -687,7 +687,7 @@ export async function upsertAgentConfigForOwner(
           inserted: sql<boolean>`(${agent_configs}.xmax = 0)`,
         });
       if (row && data.validateWrittenConfig) {
-        await data.validateWrittenConfig(row);
+        await data.validateWrittenConfig(row, tx);
       }
       if (row?.is_enabled && data.preserveCodeReviewRepositorySelection) {
         const used = preEnrolled

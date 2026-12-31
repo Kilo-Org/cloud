@@ -1282,10 +1282,11 @@ export const organizationReviewAgentRouter = createTRPCRouter({
             createdBy: ctx.user.id,
             validateWrittenConfig:
               isEnabled === true && isGitLab
-                ? async row => {
+                ? async (row, tx) => {
                     await requireStoredGitLabReviewConfigScope(
                       { type: 'org', id: input.organizationId },
-                      row.config
+                      row.config,
+                      tx
                     );
                   }
                 : undefined,

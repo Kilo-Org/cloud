@@ -28,7 +28,7 @@ import { type ReadFileDisplay } from './read-tool-markdown';
 import { type ResultRowsModel, type TodoListModel } from './tool-list-model';
 import { buildToolPatchModel, type ToolPatchModel } from './tool-patch-model';
 import { ToolPatchPreview } from './tool-patch-preview';
-import { resolveToolPresentationKind } from './tool-presentation';
+import { ownsResultRowsViewport, resolveToolPresentationKind } from './tool-presentation';
 
 function renderToolBody(
   part: ToolPart,
@@ -120,11 +120,11 @@ export function ToolPartDetailBody({
     () => (patchModel === undefined ? buildToolPatchModel(part) : patchModel),
     [part, patchModel]
   );
-  const resultRowsOwnViewport =
-    !resolvedPatchModel &&
-    resultModel !== undefined &&
-    resultModel.rows.length > 0 &&
-    (part.tool === 'glob' || part.tool === 'grep' || part.tool === 'list');
+  const resultRowsOwnViewport = ownsResultRowsViewport(
+    part.tool,
+    resultModel?.rows.length ?? 0,
+    resolvedPatchModel !== null
+  );
   const header = useMemo(() => {
     if (!resolvedPatchModel && !resultRowsOwnViewport) {
       return undefined;

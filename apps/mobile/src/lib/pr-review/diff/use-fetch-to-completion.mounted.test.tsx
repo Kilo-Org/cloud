@@ -319,3 +319,12 @@ describe('useFetchToCompletion failure phase', () => {
     expect(current(holder).feedback.status).toBe('succeeded');
   });
 });
+
+describe('useFetchToCompletion loadedFiles', () => {
+  it('counts cross-page duplicate paths once', async () => {
+    const pages = [{ files: [{ path: 'a.ts' }] }, { files: [{ path: 'a.ts' }, { path: 'b.ts' }] }];
+    const { holder } = await mountProbe({ data: { pages } });
+
+    expect(current(holder).loadedFiles).toBe(2);
+  });
+});

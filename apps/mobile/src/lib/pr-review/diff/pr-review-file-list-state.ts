@@ -192,7 +192,7 @@ export function useFetchToCompletion(
 ): FetchToCompletionResult {
   const { feedback, failure, begin, clearWhere } = useSurfaceFeedback<PageRunFailure>();
 
-  const loadedFiles = (query.data?.pages ?? []).reduce((sum, page) => sum + page.files.length, 0);
+  const loadedFiles = flattenFilePages(query.data?.pages).length;
 
   // Hold the query in a ref so `run()` is stable across renders; every read
   // inside the loop goes through `queryRef.current` so no closure staleness.

@@ -275,13 +275,37 @@ function getServerSnapshot(): number {
   return 0;
 }
 
+/**
+ * Roll back an optimistic `rememberUserSessionTitle` write. Restores the
+ * previously recorded title (or removes the entry) and persists the reverted
+ * record, but only while the remembered title is still the recorded one: an
+ * account boundary that cleared the store or a later rename that replaced the
+ * value makes the rollback a no-op so it cannot resurrect or clobber state.
+ */
+export type UserSessionTitleRollback = () => void;
+
 /** Record one title the app's rename flow wrote for `sessionId`. */
-export function rememberUserSessionTitle(sessionId: string, title: string): void {
-  if (store.titles.get(sessionId) === title) {
-    return;
+export function rememberUserSessionTitle(
+  sessionId: string,
+  title: string
+): UserSessionTitleRollback {
+  const previous = store.titles.get(sessionId);
+  if (previous === title) {
+    return () => undefined;
   }
   store.titles.set(sessionId, title);
   commit();
+  return () => {
+    if (store.titles.get(sessionId) !== title) {
+      return;
+    }
+    if (previous === undefined) {
+      store.titles.delete(sessionId);
+    } else {
+      store.titles.set(sessionId, previous);
+    }
+    commit();
+  };
 }
 
 /** The recorded user title for `sessionId`, or undefined when none is stored. */

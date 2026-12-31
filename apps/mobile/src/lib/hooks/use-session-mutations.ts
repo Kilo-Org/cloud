@@ -223,15 +223,24 @@ export function useSessionMutations() {
     async (sessionId: string, title: string) => {
       const epoch = currentAuthEpoch();
       const input = { session_id: sessionId, title };
-      // Record the user's own title before the write so the render paths never
-      // hide it as the backend's unnamed placeholder (the rename API accepts any
-      // nonblank title, including one that looks like the placeholder).
-      rememberUserSessionTitle(sessionId, title);
       operationEpochs.set(input, epoch);
       await chainSave(sessionId, async () => {
         assertCurrentOperation(epoch);
-        await renameSessionMutationAsync(input);
-        assertCurrentOperation(epoch);
+        // Record inside the per-session chain, before the write, so overlapping
+        // renames cannot snapshot each other's unconfirmed optimistic titles.
+        // The render paths then never hide a user-chosen title as the backend's
+        // unnamed placeholder (the rename API accepts any nonblank title,
+        // including one that looks like the placeholder). Roll the record back
+        // if the rename is rejected, so a placeholder-shaped title the server
+        // refused does not persist as user-authored.
+        const rollbackTitle = rememberUserSessionTitle(sessionId, title);
+        try {
+          await renameSessionMutationAsync(input);
+          assertCurrentOperation(epoch);
+        } catch (error) {
+          rollbackTitle();
+          throw error;
+        }
       });
     },
     [renameSessionMutationAsync]

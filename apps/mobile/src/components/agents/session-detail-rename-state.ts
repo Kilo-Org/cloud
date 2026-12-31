@@ -104,12 +104,12 @@ export function displaySessionTitle(title: string | null | undefined): string | 
  * title is already returned as-is by `namedSessionTitle`, so the caller filters
  * before writing and the record stays tiny.
  */
-export function rememberUserSessionTitle(sessionId: string, title: string): void {
+export function rememberUserSessionTitle(sessionId: string, title: string): () => void {
   const trimmed = title.trim();
   if (trimmed.length === 0 || sessionDisplayTitle(trimmed) !== undefined) {
-    return;
+    return () => undefined;
   }
-  rememberStoredUserSessionTitle(sessionId, trimmed);
+  return rememberStoredUserSessionTitle(sessionId, trimmed);
 }
 
 /**

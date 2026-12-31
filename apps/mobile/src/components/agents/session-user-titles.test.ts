@@ -131,6 +131,66 @@ describe('session-user-titles durable record', () => {
     expect(getRevisionSnapshot()).toBe(revision);
   });
 
+  it('rolls back a remembered title to the previous record and persists it', async () => {
+    const previous = 'New session - 2020-01-01T00:00:00.000Z';
+    rememberUserSessionTitle('ses-renamed', previous);
+    await __flushUserSessionTitlesWritesForTests();
+
+    const rollback = rememberUserSessionTitle('ses-renamed', PLACEHOLDER);
+    await __flushUserSessionTitlesWritesForTests();
+    expect(getUserSessionTitle('ses-renamed')).toBe(PLACEHOLDER);
+
+    rollback();
+    await __flushUserSessionTitlesWritesForTests();
+
+    expect(getUserSessionTitle('ses-renamed')).toBe(previous);
+    expect(storedBlobEntries()).toEqual([{ sessionId: 'ses-renamed', title: previous }]);
+  });
+
+  it('removes an optimistic entry on rollback when none was previously recorded', async () => {
+    const rollback = rememberUserSessionTitle('ses-renamed', PLACEHOLDER);
+    await __flushUserSessionTitlesWritesForTests();
+    expect(storedBlobEntries()).toEqual([{ sessionId: 'ses-renamed', title: PLACEHOLDER }]);
+
+    rollback();
+    await __flushUserSessionTitlesWritesForTests();
+
+    expect(getUserSessionTitle('ses-renamed')).toBeUndefined();
+    expect(storedBlobEntries()).toEqual([]);
+  });
+
+  it('does not write or bump the revision when rolling back an unchanged entry', async () => {
+    rememberUserSessionTitle('ses-renamed', PLACEHOLDER);
+    await __flushUserSessionTitlesWritesForTests();
+    const revision = getRevisionSnapshot();
+    const writesBefore = kvMock.setItem.mock.calls.length;
+
+    const rollback = rememberUserSessionTitle('ses-renamed', PLACEHOLDER);
+    rollback();
+    await __flushUserSessionTitlesWritesForTests();
+
+    expect(getRevisionSnapshot()).toBe(revision);
+    expect(kvMock.setItem.mock.calls.length).toBe(writesBefore);
+  });
+
+  it('makes rollback a no-op after an account boundary or a later rename', async () => {
+    const clearedRollback = rememberUserSessionTitle('ses-renamed', PLACEHOLDER);
+    await clearUserSessionTitles();
+    clearedRollback();
+    await __flushUserSessionTitlesWritesForTests();
+    expect(getUserSessionTitle('ses-renamed')).toBeUndefined();
+    expect(storedBlobEntries()).toEqual([]);
+
+    const staleRollback = rememberUserSessionTitle('ses-renamed', PLACEHOLDER);
+    const later = 'New session - 2021-01-01T00:00:00.000Z';
+    rememberUserSessionTitle('ses-renamed', later);
+    staleRollback();
+    await __flushUserSessionTitlesWritesForTests();
+
+    expect(getUserSessionTitle('ses-renamed')).toBe(later);
+    expect(storedBlobEntries()).toEqual([{ sessionId: 'ses-renamed', title: later }]);
+  });
+
   it('ignores a corrupt persisted blob', async () => {
     kvStore.set(storageKey(USER_SESSION_TITLES_KEY, TITLES_ENTRY_KEY), '{not json');
     await __hydrateUserSessionTitlesForTests();

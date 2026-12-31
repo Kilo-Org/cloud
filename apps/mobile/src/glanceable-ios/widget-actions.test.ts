@@ -44,6 +44,9 @@ const widgetState = vi.hoisted(() => ({
 }));
 
 vi.mock('expo-widgets', () => ({
+  after: (date: Date) => ({ after: date }),
+  areLiveActivitiesEnabled: () => true,
+  createLiveActivity: () => ({}),
   widgetsDirectory: 'file:///app-group/ExpoWidgets/',
   createWidget: () => ({
     updateSnapshot: (props: Record<string, unknown>) => {
@@ -88,22 +91,28 @@ vi.mock('react-native', () => ({
 
 vi.mock('@expo/ui/swift-ui', () => ({
   Button: mockComponent('Button'),
+  Circle: mockComponent('Circle'),
   HStack: mockComponent('HStack'),
   Image: mockComponent('Image'),
   Spacer: mockComponent('Spacer'),
   Text: mockComponent('Text'),
   VStack: mockComponent('VStack'),
+  ZStack: mockComponent('ZStack'),
 }));
 
 vi.mock('@expo/ui/swift-ui/modifiers', () => ({
   accessibilityElement: mockModifier('accessibilityElement'),
   accessibilityLabel: mockModifier('accessibilityLabel'),
+  activityBackgroundTint: mockModifier('activityBackgroundTint'),
   allowsTightening: mockModifier('allowsTightening'),
+  background: mockModifier('background'),
   buttonStyle: mockModifier('buttonStyle'),
   containerBackground: mockModifier('containerBackground'),
   controlSize: mockModifier('controlSize'),
   cornerRadius: mockModifier('cornerRadius'),
+  dynamicTypeSize: mockModifier('dynamicTypeSize'),
   environment: mockModifier('environment'),
+  fixedSize: mockModifier('fixedSize'),
   font: mockModifier('font'),
   foregroundStyle: mockModifier('foregroundStyle'),
   frame: mockModifier('frame'),
@@ -112,13 +121,16 @@ vi.mock('@expo/ui/swift-ui/modifiers', () => ({
   minimumScaleFactor: mockModifier('minimumScaleFactor'),
   monospacedDigit: mockModifier('monospacedDigit'),
   multilineTextAlignment: mockModifier('multilineTextAlignment'),
+  padding: mockModifier('padding'),
   resizable: mockModifier('resizable'),
+  shapes: mockModifier('shapes'),
   widgetURL: mockModifier('widgetURL'),
 }));
 
 const mocks = vi.hoisted(() => ({
   runWidgetApprove: vi.fn<() => Promise<{ kind: string }>>(),
   linkingOpenURL: vi.fn<() => Promise<void>>(),
+  clearHomeWidgetRefresh: vi.fn<() => Promise<void>>(),
   lastSnapshot: null as GlanceableAgentsSnapshot | null,
 }));
 
@@ -128,12 +140,23 @@ vi.mock('@/lib/glanceable/widget-actions', () => ({
 vi.mock('@/lib/glanceable/persist', () => ({
   getLastGlanceableSnapshot: () => mocks.lastSnapshot,
   getGlanceableSnapshotForSignedInScope: () => mocks.lastSnapshot,
+  adoptGlanceableScopeKey: () => undefined,
+  getAuthenticatedGlanceableScopeKey: () => null,
+  getLocalScopeKey: () => null,
+  isGlanceableRestoreSettled: () => true,
+  isGlanceableRestoreUnavailable: () => false,
+  restorePersistedGlanceable: () => Promise.resolve(undefined),
+  whenGlanceableRestoresSettle: () => Promise.resolve(undefined),
   _resetGlanceablePersistForTests: () => {
     mocks.lastSnapshot = null;
   },
   _setLastGlanceableSnapshotForTests: (snapshot: GlanceableAgentsSnapshot | null) => {
     mocks.lastSnapshot = snapshot;
   },
+}));
+vi.mock('@/lib/glanceable/home-widget-refresh', () => ({
+  clearHomeWidgetRefresh: mocks.clearHomeWidgetRefresh,
+  subscribeHomeWidgetRefreshCleared: () => () => undefined,
 }));
 vi.mock('@/i18n', () => ({ i18n: { on: vi.fn(), t: (key: string) => key } }));
 
@@ -240,6 +263,8 @@ describe('runPendingWidgetActions', () => {
     widgetState.timelineReadGate = null;
     mocks.runWidgetApprove.mockReset();
     mocks.linkingOpenURL.mockReset();
+    mocks.clearHomeWidgetRefresh.mockReset();
+    mocks.clearHomeWidgetRefresh.mockResolvedValue(undefined);
     mocks.lastSnapshot = null;
     setSurfaceExtras({ newestSessionTitle: null, actionFeedback: null });
   });
@@ -636,6 +661,20 @@ describe('runPendingWidgetActions', () => {
     expect(widgetState.timeline[2]?.date.getTime()).toBe(Date.parse(snapshot.expiresAt));
     expect(widgetState.timeline[2]?.props).toMatchObject({ statusLine: 'glanceable.expired' });
   });
+
+  it.each(['signed_out', 'privacy'] as const)(
+    'schedules the native widget clear for a %s failure republish',
+    async status => {
+      widgetState.timeline = [{ date: new Date(1), props: { pendingAction: 'approve' } }];
+      mocks.runWidgetApprove.mockResolvedValue({ kind: 'failed' });
+      _setLastGlanceableSnapshotForTests({ ...snapshotFor([]), status });
+
+      await runPendingWidgetActions();
+
+      expect(widgetState.snapshots).toHaveLength(1);
+      expect(mocks.clearHomeWidgetRefresh).toHaveBeenCalledTimes(1);
+    }
+  );
 
   it('writes one frame when the last snapshot already lapsed', async () => {
     widgetState.timeline = [{ date: new Date(1), props: { pendingAction: 'approve' } }];

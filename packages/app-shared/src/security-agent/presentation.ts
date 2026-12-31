@@ -183,12 +183,64 @@ const ANALYSIS_STATE_VISUALS: Record<SecurityFindingAnalysisState, AnalysisState
   'not-analyzed': { icon: 'brain', tone: 'neutral' },
 };
 
+export type SecurityAnalysisDynamicText = {
+  analysisError?: string | null;
+  sandboxSummary?: string | null;
+  sandboxReasoning?: string | null;
+  triageReasoning?: string | null;
+};
+
+/**
+ * Single source of per-state dynamic text precedence for an analysis state.
+ * Returns the most specific non-empty text, or '' when the state has no dynamic
+ * text (or none is provided), so callers can fall back to their own copy.
+ */
+export function getSecurityAnalysisDynamicText(
+  state: SecurityFindingAnalysisState,
+  dynamic: SecurityAnalysisDynamicText = {}
+): string {
+  switch (state) {
+    case 'failed': {
+      return firstNonEmpty(dynamic.analysisError);
+    }
+    case 'exploitable':
+    case 'not-exploitable': {
+      return firstNonEmpty(dynamic.sandboxSummary);
+    }
+    case 'unknown': {
+      return firstNonEmpty(dynamic.sandboxSummary, dynamic.sandboxReasoning);
+    }
+    case 'safe-to-dismiss':
+    case 'manual-review':
+    case 'analysis-required': {
+      return firstNonEmpty(dynamic.triageReasoning);
+    }
+    case 'queued':
+    case 'analyzing':
+    case 'extraction-failed':
+    case 'completed':
+    case 'not-analyzed': {
+      return '';
+    }
+    default: {
+      const exhaustiveCheck: never = state;
+      throw new Error(`Unhandled security finding analysis state: ${String(exhaustiveCheck)}`);
+    }
+  }
+}
+
 export function getSecurityAnalysisPresentation(
   finding: SecurityFinding
 ): FindingStatusPresentation {
   const analysisState = getSecurityFindingAnalysisState(finding.analysis_status, finding.analysis);
   const sandbox = finding.analysis?.sandboxAnalysis;
   const triage = finding.analysis?.triage;
+  const dynamicText = getSecurityAnalysisDynamicText(analysisState, {
+    analysisError: finding.analysis_error,
+    sandboxSummary: sandbox?.summary ?? null,
+    sandboxReasoning: sandbox?.exploitabilityReasoning ?? null,
+    triageReasoning: triage?.needsSandboxReasoning ?? null,
+  });
 
   switch (analysisState) {
     case 'queued': {
@@ -209,7 +261,7 @@ export function getSecurityAnalysisPresentation(
       return {
         ...ANALYSIS_STATE_VISUALS.failed,
         label: 'Analysis failed',
-        tooltip: firstNonEmpty(finding.analysis_error, 'Analysis failed. Retry to run it again.'),
+        tooltip: firstNonEmpty(dynamicText, 'Analysis failed. Retry to run it again.'),
       };
     }
     case 'extraction-failed': {
@@ -224,7 +276,7 @@ export function getSecurityAnalysisPresentation(
         ...ANALYSIS_STATE_VISUALS.exploitable,
         label: 'Exploitable',
         tooltip: firstNonEmpty(
-          sandbox?.summary,
+          dynamicText,
           'Codebase analysis confirmed this vulnerability is exploitable'
         ),
       };
@@ -233,10 +285,7 @@ export function getSecurityAnalysisPresentation(
       return {
         ...ANALYSIS_STATE_VISUALS['not-exploitable'],
         label: 'Unreachable',
-        tooltip: firstNonEmpty(
-          sandbox?.summary,
-          'Codebase analysis found no reachable vulnerable path'
-        ),
+        tooltip: firstNonEmpty(dynamicText, 'Codebase analysis found no reachable vulnerable path'),
       };
     }
     case 'unknown': {
@@ -244,8 +293,7 @@ export function getSecurityAnalysisPresentation(
         ...ANALYSIS_STATE_VISUALS.unknown,
         label: 'Needs review',
         tooltip: firstNonEmpty(
-          sandbox?.summary,
-          sandbox?.exploitabilityReasoning,
+          dynamicText,
           'Analysis could not confirm whether the vulnerable feature is reachable'
         ),
       };
@@ -254,27 +302,21 @@ export function getSecurityAnalysisPresentation(
       return {
         ...ANALYSIS_STATE_VISUALS['safe-to-dismiss'],
         label: 'Safe to dismiss',
-        tooltip: firstNonEmpty(
-          triage?.needsSandboxReasoning,
-          'Triage determined this can be safely dismissed'
-        ),
+        tooltip: firstNonEmpty(dynamicText, 'Triage determined this can be safely dismissed'),
       };
     }
     case 'manual-review': {
       return {
         ...ANALYSIS_STATE_VISUALS['manual-review'],
         label: 'Needs review',
-        tooltip: firstNonEmpty(
-          triage?.needsSandboxReasoning,
-          'Triage flagged this for manual review'
-        ),
+        tooltip: firstNonEmpty(dynamicText, 'Triage flagged this for manual review'),
       };
     }
     case 'analysis-required': {
       return {
         ...ANALYSIS_STATE_VISUALS['analysis-required'],
         label: 'Analysis required',
-        tooltip: firstNonEmpty(triage?.needsSandboxReasoning, 'Codebase analysis is required'),
+        tooltip: firstNonEmpty(dynamicText, 'Codebase analysis is required'),
       };
     }
     case 'completed': {

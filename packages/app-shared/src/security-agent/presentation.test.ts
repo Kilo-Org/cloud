@@ -17,6 +17,7 @@ import {
   getRemediationStatusPresentation,
   getRemediationUnavailableCopy,
   getSecurityAnalysisDetailPresentation,
+  getSecurityAnalysisDynamicText,
   getSecurityAnalysisPresentation,
   getSecurityDeadlinePresentation,
   getSecurityFindingAnalysisState,
@@ -600,6 +601,77 @@ describe('getFindingSourceLabel', () => {
 
   it('humanizes other source identifiers', () => {
     expect(getFindingSourceLabel('pnpm_audit')).toBe('pnpm audit');
+  });
+});
+
+// Per-state dynamic text precedence shared with the mobile detail panel.
+describe('getSecurityAnalysisDynamicText', () => {
+  it('uses the analysis error for failed', () => {
+    expect(getSecurityAnalysisDynamicText('failed', { analysisError: 'timed out' })).toBe(
+      'timed out'
+    );
+  });
+
+  it('uses only the sandbox summary for exploitable and not-exploitable', () => {
+    expect(
+      getSecurityAnalysisDynamicText('exploitable', {
+        sandboxSummary: 'confirmed',
+        sandboxReasoning: 'reasoning',
+      })
+    ).toBe('confirmed');
+    expect(
+      getSecurityAnalysisDynamicText('not-exploitable', {
+        sandboxSummary: 'unreachable',
+        sandboxReasoning: 'reasoning',
+      })
+    ).toBe('unreachable');
+    expect(
+      getSecurityAnalysisDynamicText('exploitable', {
+        sandboxReasoning: 'reasoning',
+      })
+    ).toBe('');
+    expect(
+      getSecurityAnalysisDynamicText('not-exploitable', {
+        sandboxReasoning: 'reasoning',
+      })
+    ).toBe('');
+  });
+
+  it('prefers the sandbox summary over reasoning for unknown', () => {
+    expect(
+      getSecurityAnalysisDynamicText('unknown', {
+        sandboxSummary: 'summary',
+        sandboxReasoning: 'reasoning',
+      })
+    ).toBe('summary');
+    expect(getSecurityAnalysisDynamicText('unknown', { sandboxReasoning: 'reasoning' })).toBe(
+      'reasoning'
+    );
+  });
+
+  it('uses the triage reasoning for triage-driven states', () => {
+    for (const state of ['safe-to-dismiss', 'manual-review', 'analysis-required'] as const) {
+      expect(getSecurityAnalysisDynamicText(state, { triageReasoning: 'triage' })).toBe('triage');
+    }
+  });
+
+  it('returns empty text for states without dynamic text', () => {
+    for (const state of [
+      'queued',
+      'analyzing',
+      'extraction-failed',
+      'completed',
+      'not-analyzed',
+    ] as const) {
+      expect(
+        getSecurityAnalysisDynamicText(state, {
+          analysisError: 'error',
+          sandboxSummary: 'summary',
+          sandboxReasoning: 'reasoning',
+          triageReasoning: 'triage',
+        })
+      ).toBe('');
+    }
   });
 });
 

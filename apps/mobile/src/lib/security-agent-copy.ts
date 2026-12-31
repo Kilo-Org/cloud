@@ -1,5 +1,7 @@
 import {
   type FindingDeadlineState,
+  getSecurityAnalysisDynamicText,
+  type SecurityAnalysisDynamicText,
   type SecurityFindingAnalysisState,
   type SecurityRemediationAdmissionRejectionReason,
 } from '@kilocode/app-shared/security-agent';
@@ -7,7 +9,6 @@ import {
 import { i18n } from '@/i18n';
 import { formatDate } from '@/lib/format';
 import { type SecurityAnalysisCapacityState } from '@/lib/security-analysis-capacity';
-import { firstNonEmpty } from '@/lib/utils';
 
 // Analysis-state copy keys, translated at render time. English wording must
 // match packages/app-shared/src/security-agent/presentation.ts exactly.
@@ -57,18 +58,6 @@ const DESCRIPTION_KEYS = {
 } satisfies Record<SecurityFindingAnalysisState, string>;
 
 /**
- * Dynamic text that replaces the English fallback for a state, mirroring the
- * firstNonEmpty precedence in presentation.ts. Pass null/undefined to fall
- * back to the translated copy.
- */
-type SecurityAnalysisDynamicText = {
-  analysisError?: string | null;
-  sandboxSummary?: string | null;
-  sandboxReasoning?: string | null;
-  triageReasoning?: string | null;
-};
-
-/**
  * Why an Analyze action cannot run right now, for the accessibility layer.
  * `available` has no reason; `loading` reads as busy through the button state.
  */
@@ -97,16 +86,7 @@ export function getSecurityAnalysisDetailDescription(
   dynamic: SecurityAnalysisDynamicText = {}
 ): string {
   const fallback = i18n.t(DESCRIPTION_KEYS[state]);
-  if (state === 'failed') {
-    return firstNonEmpty(dynamic.analysisError, fallback);
-  }
-  if (state === 'exploitable' || state === 'not-exploitable' || state === 'unknown') {
-    return firstNonEmpty(dynamic.sandboxSummary, dynamic.sandboxReasoning, fallback);
-  }
-  if (state === 'safe-to-dismiss' || state === 'manual-review' || state === 'analysis-required') {
-    return firstNonEmpty(dynamic.triageReasoning, fallback);
-  }
-  return fallback;
+  return getSecurityAnalysisDynamicText(state, dynamic) || fallback;
 }
 
 // Catalog keys for the remediation-unavailable reason codes, mapped from

@@ -133,20 +133,43 @@ it('clears the floating tab bar while a tab screen is on top', async () => {
 });
 
 /**
- * A Chat conversation hides the in-tab bar (`shouldHideTabBar`), so its toast
- * uses the resting offset rather than clearing the hidden bar.
+ * A Chat conversation hides the in-tab bar, so the bar's layout publishes a
+ * null height; the toast uses the resting offset rather than clearing a hidden
+ * bar.
  */
-it('keeps the resting offset when the route hides the tab bar', async () => {
+it('keeps the resting offset when the tab bar is hidden', async () => {
   platform.OS = 'android';
   route.segments = ['(app)', '(tabs)', '(4_chat)', '[id]'];
   route.pathname = '/chat-1';
-  // The off-screen bar must not move this toast even when a height was published.
-  publishRenderedTabBarHeight(120);
+  // The hidden bar publishes no height.
+  publishRenderedTabBarHeight(null);
   await mount();
 
   const toasters = unlockRoot().findAllByType('Toaster' as ElementType);
 
   expect(toasters[0]?.props.offset).toBe(MIN_BOTTOM_CHROME_HEIGHT + TOAST_BOTTOM_GAP);
+});
+
+/**
+ * A form sheet presented over a tab root keeps the floating tab bar on screen:
+ * the bar's layout publishes its rendered height even though the focused
+ * segments describe the sheet rather than a tab root. The toaster must consume
+ * that published height directly instead of re-deriving tab-bar visibility.
+ */
+it('clears the published tab bar height under a form sheet over a tab root', async () => {
+  platform.OS = 'android';
+  route.segments = ['(app)', '(tabs)', '(3_profile)', 'organization', 'invite-member'];
+  route.pathname = '/profile/organization/invite-member';
+  await mount();
+
+  publishRenderedTabBarHeight(120);
+  await act(async () => {
+    await Promise.resolve();
+  });
+
+  const toasters = unlockRoot().findAllByType('Toaster' as ElementType);
+
+  expect(toasters[0]?.props.offset).toBe(120 + TOAST_BOTTOM_GAP);
 });
 
 /**

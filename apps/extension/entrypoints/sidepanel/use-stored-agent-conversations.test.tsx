@@ -1044,9 +1044,11 @@ describe('useStoredAgentConversations persistence', () => {
     });
     const pendingRead = Promise.withResolvers<readonly StoredItem[]>();
     let hydrationReadKeys: readonly string[] | undefined;
+    let hydrationSnapshot: readonly StoredItem[] = [];
     mockGetItems.mockImplementation(keys => {
       if (keys.includes(itemKey('b')) && keys.includes(itemKey('c'))) {
         hydrationReadKeys = keys;
+        hydrationSnapshot = keys.map(key => ({ key, value: storedValues.get(key) ?? null }));
         return pendingRead.promise;
       }
       return Promise.resolve(keys.map(key => ({ key, value: storedValues.get(key) ?? null })));
@@ -1083,9 +1085,12 @@ describe('useStoredAgentConversations persistence', () => {
       );
       hook![1](current => deleteStoredConversation(current, 'c'));
     });
+    expect(hydrationSnapshot).toContainEqual({
+      key: itemKey('c'),
+      value: { events: [{ id: 'c-1', role: 'user', text: 'third', type: 'message' }] },
+    });
     await act(async () => {
-      const keys = hydrationReadKeys ?? [];
-      pendingRead.resolve(keys.map(key => ({ key, value: storedValues.get(key) ?? null })));
+      pendingRead.resolve(hydrationSnapshot);
       await Promise.resolve();
       await Promise.resolve();
     });

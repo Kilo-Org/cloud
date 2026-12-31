@@ -5614,6 +5614,113 @@ dynamic:
     ).toEqual({ status: 'denied', reason: 'request_exceeds_grant' });
   });
 
+  it('mints both grants of the shipped two-installation kwf-webhook policy without unioning them', async () => {
+    const policy = policyIndex.get('production', 'kwf-webhook');
+    if (policy === null) throw new Error('missing production kwf-webhook policy');
+    const grants = githubAppTokenGrants(policy);
+    expect(grants).toHaveLength(2);
+    const runnerGrant = grants.find(grant => grant.installation === RUNNER_SLUG);
+    const readonlyGrant = grants.find(grant => grant.installation === 'kwf-readonly');
+    if (runnerGrant === undefined || readonlyGrant === undefined) {
+      throw new Error('missing kwf-webhook grants');
+    }
+
+    expect(
+      selectGithubAppTokenGrant(grants, {
+        repositories: ['Kilo-Org/cloud'],
+        permissions: { actions: 'write', organization_self_hosted_runners: 'write' },
+      })?.grant.installation
+    ).toBe(RUNNER_SLUG);
+    expect(
+      selectGithubAppTokenGrant(grants, {
+        repositories: ['Kilo-Org/cloud'],
+        permissions: { contents: 'read', pull_requests: 'read' },
+      })?.grant.installation
+    ).toBe('kwf-readonly');
+    // Multi-entry policies require explicit repositories and never union permissions across grants.
+    expect(
+      selectGithubAppTokenGrant(grants, {
+        permissions: { contents: 'read', pull_requests: 'read' },
+      })
+    ).toBeNull();
+    expect(
+      selectGithubAppTokenGrant(grants, {
+        repositories: ['Kilo-Org/cloud'],
+        permissions: { actions: 'write', pull_requests: 'read' },
+      })
+    ).toBeNull();
+
+    GithubAppTokenDO.policyIndexOverride = {
+      ...policyIndex,
+      get: (_environment, name) => policyIndex.get('production', name),
+    };
+    const installed = fake();
+    const stub = getGithubAppTokenStub(env, config);
+    const input: GithubAppTokenMintRequest = {
+      environment: config.environment,
+      policyIdentityDigest: await fixtureIdentityDigest(policyIndex, 'production', 'kwf-webhook'),
+      caller: { workload: 'kwf-webhook', identity: 'gcp', channel: 'http', run: null },
+      grant: runnerGrant,
+      repositories: ['Kilo-Org/cloud'],
+      permissions: { actions: 'write', organization_self_hosted_runners: 'write' },
+      requestedAt: Date.now(),
+    };
+
+    // kilo-kwf-gh-runner mints with its own App key and installation.
+    expect((await stub.mint(input)).status).toBe('minted');
+    const runnerLookup = installed.calls.find(call => call.method === 'GET');
+    expect(decodeJwt(runnerLookup?.authorization?.slice('Bearer '.length) ?? '')).toMatchObject({
+      iss: RUNNER_CLIENT_ID,
+    });
+    const runnerCreate = installed.calls.find(call => call.method === 'POST');
+    expect(runnerCreate?.path).toBe(`/app/installations/${RUNNER_INSTALLATION_ID}/access_tokens`);
+    expect(runnerCreate?.body).toEqual({
+      repositories: ['cloud'],
+      permissions: { actions: 'write', organization_self_hosted_runners: 'write' },
+    });
+
+    // kwf-readonly mints with its own App key and installation from the same compiled policy.
+    const callsBeforeReadonly = installed.calls.length;
+    expect(
+      (
+        await stub.mint({
+          ...input,
+          grant: readonlyGrant,
+          permissions: { contents: 'read', pull_requests: 'read' },
+        })
+      ).status
+    ).toBe('minted');
+    const readonlyCalls = installed.calls.slice(callsBeforeReadonly);
+    const readonlyLookup = readonlyCalls.find(call => call.method === 'GET');
+    expect(decodeJwt(readonlyLookup?.authorization?.slice('Bearer '.length) ?? '')).toMatchObject({
+      iss: KWF_CLIENT_ID,
+    });
+    const readonlyCreate = readonlyCalls.find(call => call.method === 'POST');
+    expect(readonlyCreate?.path).toBe(`/app/installations/${KWF_INSTALLATION_ID}/access_tokens`);
+    expect(readonlyCreate?.body).toEqual({
+      repositories: ['cloud'],
+      permissions: { contents: 'read', pull_requests: 'read' },
+    });
+
+    // Cross-installation permission requests are denied at the DO boundary with no upstream calls.
+    const callsBeforeDenials = installed.calls.length;
+    expect(
+      await stub.mint({
+        ...input,
+        grant: runnerGrant,
+        permissions: { contents: 'read', pull_requests: 'read' },
+      })
+    ).toEqual({ status: 'denied', reason: 'request_exceeds_grant' });
+    expect(
+      await stub.mint({
+        ...input,
+        grant: readonlyGrant,
+        permissions: { actions: 'write', organization_self_hosted_runners: 'write' },
+      })
+    ).toEqual({ status: 'denied', reason: 'request_exceeds_grant' });
+    expect(installed.calls).toHaveLength(callsBeforeDenials);
+  });
+
   it('counts a runless caller against maxPerHour alone', async () => {
     fake();
     const limited = { ...grant(), maxPerHour: 1 };

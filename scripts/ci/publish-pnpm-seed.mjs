@@ -342,8 +342,9 @@ function runChecked(command, args, options) {
 const allowedScratchParents = () => {
   const parents = [resolve(tmpdir())];
   if (process.env.RUNNER_TEMP) parents.push(resolve(process.env.RUNNER_TEMP));
-  const home = resolve(homedir());
-  return [...new Set(parents)].filter(parent => parent !== '/' && parent !== home);
+  // The explicit temp roots stay valid even when HOME points at tmpdir(), as in
+  // minimal containers. assertSafeScratchDir still rejects the roots themselves.
+  return [...new Set(parents)].filter(parent => parent !== '/');
 };
 
 /** Refuse a scratch path that deletion must never touch. */

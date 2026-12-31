@@ -261,6 +261,22 @@ test('completeness scratch guards reserved and outside-parent paths', t => {
   }
 });
 
+test('completeness scratch accepts a tmpdir child when HOME shares tmpdir', t => {
+  const repo = createFixture(t);
+  const previousHome = process.env.HOME;
+  process.env.HOME = tmpdir();
+  t.after(() => {
+    if (previousHome === undefined) delete process.env.HOME;
+    else process.env.HOME = previousHome;
+  });
+  const safe = join(tmpdir(), `seed-validation-home-${process.pid}`);
+  assert.equal(P.assertSafeScratchDir(safe, repo.root), resolve(safe));
+  assert.throws(
+    () => P.assertSafeScratchDir(tmpdir(), repo.root),
+    error => error.code === 'invalid_scratch'
+  );
+});
+
 test('the archive is byte-identical for the same store built twice', async t => {
   const { repo, store } = await storeFixture(t);
   const options = {

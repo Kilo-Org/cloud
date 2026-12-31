@@ -22,6 +22,7 @@ import {
   CHIP_HIT_SLOP,
   CHIP_HIT_SLOP_DP,
   COMMAND_ROW_FIELD_GAP_CLASS,
+  COMPACT_BUTTON_FRAME_CLASS,
   COMPACT_BUTTON_HIT_SLOP,
   COMPACT_CONTROL_BOX_CLASS,
   COMPACT_CONTROL_HIT_SLOP_DP,
@@ -75,6 +76,7 @@ import {
   SETTINGS_SWITCH_ROW_PULL_DP,
   STATE_ACTION_CLASS,
   STATE_ACTION_TARGET_DP,
+  STATE_ACTION_VERTICAL_PADDING_DP,
   SWITCH_HOST_CLASS,
   tapTargetReachDp,
   textActionRowOverhangDp,
@@ -251,6 +253,16 @@ describe('shared tap-target geometry', () => {
     expect(STATE_ACTION_CLASS).toContain('min-h-[48px]');
     // The compiled value is what the layout uses, through the app's pipeline.
     expect(await compiledDp(STATE_ACTION_CLASS, 'minHeight')).toBe(STATE_ACTION_TARGET_DP);
+  });
+
+  it('keeps the state action vertical padding in step with the compact Button frame', async () => {
+    // StateAction renders the compact `sm` Button frame (`COMPACT_BUTTON_FRAME_CLASS`)
+    // inside the 48dp state-action floor. Its `py-1.5` is the vertical padding
+    // the empty-state layout estimator adds to a scaled label: 5.25dp a side,
+    // 10.5dp total.
+    expect(2 * (await compiledLengthDp(COMPACT_BUTTON_FRAME_CLASS, 'paddingBlock'))).toBe(
+      STATE_ACTION_VERTICAL_PADDING_DP
+    );
   });
 
   it('renders an interactive row frame tall enough for both platforms', async () => {

@@ -1,16 +1,36 @@
-import { describe, expect, it } from 'vitest';
+import { describe, expect, it, vi } from 'vitest';
 
+import { compiledLengthDp } from '@/test/native-dimensions';
 import {
   getAgentsBottomBands,
-  getAgentsListBottomInset,
   getEmptyStateFullHeight,
   getEmptyStatePresentation,
-  SESSION_ROW_PITCH,
 } from '@/lib/agents-bottom-chrome';
+import {
+  EMPTY_STATE_ACTION_SLOT_GAP_CLASS,
+  EMPTY_STATE_ACTION_SLOT_GAP_DP,
+  EMPTY_STATE_COPY_GAP_CLASS,
+  EMPTY_STATE_COPY_GAP_DP,
+  EMPTY_STATE_ICON_BUBBLE_CLASS,
+  EMPTY_STATE_ICON_BUBBLE_DP,
+  EMPTY_STATE_SECONDARY_ACTION_GAP_CLASS,
+  EMPTY_STATE_SECONDARY_ACTION_GAP_DP,
+  EMPTY_STATE_STACK_GAP_CLASS,
+  EMPTY_STATE_STACK_GAP_DP,
+  TEXT_LARGE_LINE_HEIGHT_DP,
+  TEXT_LARGE_TYPOGRAPHY_CLASS,
+  TEXT_MUTED_TYPOGRAPHY_CLASS,
+  TEXT_SMALL_LINE_HEIGHT_DP,
+} from '@/lib/layout';
+
+vi.mock('react-native', () => ({
+  I18nManager: { isRTL: false },
+  Platform: { OS: 'ios' },
+}));
 
 // The 420dp-tall Android landscape window: the chrome above the body ends at
 // ~240dp, so the body keeps ~180dp and the full tab bar (81dp) + FAB band
-// (72dp) reserve would leave ~27dp of list — less than one row.
+// (72dp) reserve would leave ~27dp of list.
 const SHORT_AVAILABLE = 180;
 const TAB_BAR = 81;
 const FAB_BAND = 72;
@@ -123,58 +143,25 @@ describe('getAgentsBottomBands', () => {
   });
 });
 
-describe('getAgentsListBottomInset', () => {
-  it('reserves the whole band on the first, unmeasured frame', () => {
-    expect(
-      getAgentsListBottomInset({ available: null, tabBarHeight: TAB_BAR, fabBand: FAB_BAND })
-    ).toEqual({ frame: FULL_BAND, content: 0 });
-  });
-
-  it('keeps the whole band and puts nothing on the content in a tall window', () => {
-    expect(
-      getAgentsListBottomInset({ available: 500, tabBarHeight: TAB_BAR, fabBand: FAB_BAND })
-    ).toEqual({ frame: FULL_BAND, content: 0 });
-  });
-
-  it('clamps the frame to one row pitch in a short window and hands the rest to the content', () => {
-    const inset = getAgentsListBottomInset({
-      available: SHORT_AVAILABLE,
-      tabBarHeight: TAB_BAR,
-      fabBand: FAB_BAND,
-    });
-    // The viewport keeps exactly one row pitch above the reserve...
-    expect(inset.frame).toBe(SHORT_AVAILABLE - SESSION_ROW_PITCH);
-    // ...and the yielded part rides on the content so the last row can still
-    // be scrolled clear of the FAB.
-    expect(inset.content).toBe(FULL_BAND - inset.frame);
-    expect(inset.frame + inset.content).toBe(FULL_BAND);
-  });
-
-  it('keeps the tab bar as a hard clearance when the window is shorter than the bar alone', () => {
-    expect(
-      getAgentsListBottomInset({ available: 40, tabBarHeight: TAB_BAR, fabBand: FAB_BAND })
-    ).toEqual({ frame: TAB_BAR, content: FAB_BAND });
-  });
-});
-
 describe('getEmptyStateFullHeight', () => {
   it('builds the state from the app’s 14pt rem, not a 16pt one', () => {
     // bubble h-14 (49) + gap-4 (14) + text-lg line (24.5) + gap-1 (3.5) + a
-    // text-sm description line (17.5) + gap-4 (14) + the 48px action.
-    expect(getEmptyStateFullHeight({ descriptionLines: 1 })).toBe(171);
+    // text-sm description line (17.5) + the pt-3 action slot (10.5) + the
+    // 48px action floor.
+    expect(getEmptyStateFullHeight({ descriptionLines: 1 })).toBe(167);
   });
 
   it('reserves the two-line description the live empty state actually renders', () => {
     // `agents.sessionList.noSessionsYetDescription` is longer than one phone
     // line, so the state on screen is one text line taller.
-    expect(getEmptyStateFullHeight()).toBe(188);
+    expect(getEmptyStateFullHeight()).toBe(185);
     expect(getEmptyStateFullHeight({ descriptionLines: 2 })).toBeGreaterThan(
       getEmptyStateFullHeight({ descriptionLines: 1 })
     );
   });
 
   it('counts a title line as well as the description lines', () => {
-    expect(getEmptyStateFullHeight({ titleLines: 2 })).toBe(213);
+    expect(getEmptyStateFullHeight({ titleLines: 2 })).toBe(209);
     expect(getEmptyStateFullHeight({ titleLines: 2 })).toBeGreaterThan(
       getEmptyStateFullHeight({ titleLines: 1 })
     );
@@ -185,7 +172,7 @@ describe('getEmptyStateFullHeight', () => {
     // scale 2, so the text blocks grow with the square of the scale. A
     // scale-only estimate that held the line counts fixed was 249dp here and
     // under-estimated the rendered state by a whole text line.
-    expect(getEmptyStateFullHeight({ fontScale: 2 })).toBe(368);
+    expect(getEmptyStateFullHeight({ fontScale: 2 })).toBe(363);
     expect(getEmptyStateFullHeight({ fontScale: 2 })).toBeGreaterThan(
       getEmptyStateFullHeight({ fontScale: 1 })
     );
@@ -200,7 +187,7 @@ describe('getEmptyStateFullHeight', () => {
     // cannot hold it, leaving the link's target under the tab bar. A band that
     // holds the single-action no-match state is then too short for the live
     // one, and the estimate must say so.
-    expect(getEmptyStateFullHeight({ secondaryAction: true })).toBe(247);
+    expect(getEmptyStateFullHeight({ secondaryAction: true })).toBe(243);
     // The gap plus the platform's target box, not one text line: the estimate
     // has to carry the control's own frame.
     expect(
@@ -216,6 +203,60 @@ describe('getEmptyStateFullHeight', () => {
         secondaryAction: true,
       })
     ).toBe('compact');
+  });
+});
+
+describe('empty-state geometry parity with primitives', () => {
+  async function compiledPropertyDp(className: string, properties: string[]): Promise<number> {
+    const results = await Promise.allSettled(
+      properties.map(property => compiledLengthDp(className, property))
+    );
+    const found = results.find(
+      (result): result is PromiseFulfilledResult<number> => result.status === 'fulfilled'
+    );
+    if (!found) {
+      throw new Error(`no compiled ${properties.join('/')} in "${className}"`);
+    }
+    return found.value;
+  }
+
+  function compiledGapDp(className: string): Promise<number> {
+    return compiledPropertyDp(className, ['rowGap', 'gap', 'columnGap']);
+  }
+
+  async function compiledLineHeightDp(className: string): Promise<number> {
+    // NativeWind compiles `lineHeight` as a unitless multiple of the font size.
+    const [lineHeight, fontSize] = await Promise.all([
+      compiledLengthDp(className, 'lineHeight'),
+      compiledLengthDp(className, 'fontSize'),
+    ]);
+    return lineHeight * fontSize;
+  }
+
+  it('matches the icon bubble and block, copy, and action gaps to their utilities', async () => {
+    expect(await compiledLengthDp(EMPTY_STATE_ICON_BUBBLE_CLASS, 'height')).toBe(
+      EMPTY_STATE_ICON_BUBBLE_DP
+    );
+    expect(await compiledGapDp(EMPTY_STATE_STACK_GAP_CLASS)).toBe(EMPTY_STATE_STACK_GAP_DP);
+    expect(await compiledGapDp(EMPTY_STATE_COPY_GAP_CLASS)).toBe(EMPTY_STATE_COPY_GAP_DP);
+    expect(
+      await compiledPropertyDp(EMPTY_STATE_ACTION_SLOT_GAP_CLASS, [
+        'paddingTop',
+        'paddingBlockStart',
+      ])
+    ).toBe(EMPTY_STATE_ACTION_SLOT_GAP_DP);
+    expect(await compiledGapDp(EMPTY_STATE_SECONDARY_ACTION_GAP_CLASS)).toBe(
+      EMPTY_STATE_SECONDARY_ACTION_GAP_DP
+    );
+  });
+
+  it('matches the title and description line heights to the Text variants', async () => {
+    expect(await compiledLineHeightDp(TEXT_LARGE_TYPOGRAPHY_CLASS)).toBeCloseTo(
+      TEXT_LARGE_LINE_HEIGHT_DP
+    );
+    expect(await compiledLineHeightDp(TEXT_MUTED_TYPOGRAPHY_CLASS)).toBeCloseTo(
+      TEXT_SMALL_LINE_HEIGHT_DP
+    );
   });
 });
 

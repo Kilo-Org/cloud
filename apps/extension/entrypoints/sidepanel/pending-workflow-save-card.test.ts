@@ -46,6 +46,7 @@ vi.mock('@/src/shared/agent-memories-storage', () => ({
   clearPendingAgentMemoryDraft: vi.fn().mockResolvedValue(void 0),
   loadPendingAgentMemoryDraft: vi.fn().mockResolvedValue(void 0),
   savePendingAgentMemoryDraft: vi.fn().mockResolvedValue(void 0),
+  watchPendingAgentMemoryDraft: vi.fn().mockReturnValue(() => void 0),
 }));
 
 vi.mock('./use-agent-memories', () => ({

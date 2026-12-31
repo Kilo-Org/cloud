@@ -5,7 +5,10 @@ import { useEffect, useRef, useState } from 'react';
 import type { JSX } from 'react';
 import { MAX_MEMORY_NOTE_LENGTH, sanitizeMemoryPageTitle } from '@/src/shared/agent-memories';
 import type { PendingAgentMemoryDraft } from '@/src/shared/agent-memories';
-import { loadPendingAgentMemoryDraft } from '@/src/shared/agent-memories-storage';
+import {
+  loadPendingAgentMemoryDraft,
+  watchPendingAgentMemoryDraft,
+} from '@/src/shared/agent-memories-storage';
 import {
   decidePendingApproval,
   isStoreFullApprovalOutcome,
@@ -63,17 +66,14 @@ export const PendingMemorySaveCard = (): JSX.Element | null => {
       return;
     }
 
-    if (hasSeenMemoryApprovalRef.current || initialDraftCheckAttemptedRef.current) {
+    if (enabled) {
       return;
     }
 
-    // Reload path: read only the persisted draft key once to decide whether the
-    // Card needs the full memory store subscription.
-    initialDraftCheckAttemptedRef.current = true;
+    // Read the persisted draft once, then watch the draft key while disabled.
     let cancelled = false;
-    let finished = false;
-
-    void (async () => {
+    let initialCheckFinished = false;
+    const checkStoredDraft = async (): Promise<void> => {
       try {
         const storedDraft = await loadPendingAgentMemoryDraft(storage);
         if (!cancelled && storedDraft !== undefined) {
@@ -81,19 +81,34 @@ export const PendingMemorySaveCard = (): JSX.Element | null => {
         }
       } catch {
         // A failed persisted-draft check keeps the card hidden.
-      } finally {
-        finished = true;
       }
-    })();
+    };
+
+    const runInitialCheck = async (): Promise<void> => {
+      await checkStoredDraft();
+      initialCheckFinished = true;
+    };
+
+    const shouldRunInitialCheck =
+      !hasSeenMemoryApprovalRef.current && !initialDraftCheckAttemptedRef.current;
+    if (shouldRunInitialCheck) {
+      initialDraftCheckAttemptedRef.current = true;
+      void runInitialCheck();
+    }
+
+    const unwatch = watchPendingAgentMemoryDraft(storage, () => {
+      void checkStoredDraft();
+    });
 
     return () => {
       cancelled = true;
-      if (!finished) {
+      unwatch();
+      if (shouldRunInitialCheck && !initialCheckFinished) {
         // StrictMode unmount/remount must still perform the initial check.
         initialDraftCheckAttemptedRef.current = false;
       }
     };
-  }, [hasMemoryApproval]);
+  }, [enabled, hasMemoryApproval]);
 
   useEffect(() => {
     if (pendingDraft !== undefined) {

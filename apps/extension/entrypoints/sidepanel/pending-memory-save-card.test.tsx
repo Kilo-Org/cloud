@@ -1,11 +1,11 @@
-/* eslint-disable capitalized-comments, id-length, jest/max-expects, jest/no-hooks, jest/no-untyped-mock-factory, max-dependencies, max-lines, sort-keys, vitest/prefer-import-in-mock -- test fixture constraints */
+/* eslint-disable capitalized-comments, id-length, init-declarations, jest/max-expects, jest/no-hooks, jest/no-untyped-mock-factory, max-dependencies, max-lines, sort-keys, vitest/prefer-import-in-mock -- test fixture constraints */
 /* eslint-disable import/first */
 // @vitest-environment jsdom
 
 import { createElement } from 'react';
 import { Provider, createStore } from 'jotai';
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
-import { cleanup, fireEvent, render, waitFor } from '@testing-library/react';
+import { act, cleanup, fireEvent, render, waitFor } from '@testing-library/react';
 import type { AgentMemory, PendingAgentMemoryDraft } from '@/src/shared/agent-memories';
 
 vi.mock('#imports', () => ({
@@ -37,6 +37,7 @@ vi.mock('@/src/shared/agent-memories-storage', () => ({
   clearPendingAgentMemoryDraft: vi.fn().mockResolvedValue(void 0),
   loadPendingAgentMemoryDraft: vi.fn(),
   savePendingAgentMemoryDraft: vi.fn().mockResolvedValue(void 0),
+  watchPendingAgentMemoryDraft: vi.fn().mockReturnValue(() => void 0),
 }));
 
 vi.mock('./use-agent-memories', () => ({
@@ -47,6 +48,7 @@ import {
   addAgentMemory,
   clearPendingAgentMemoryDraft,
   loadPendingAgentMemoryDraft,
+  watchPendingAgentMemoryDraft,
 } from '@/src/shared/agent-memories-storage';
 import { useAgentMemories } from './use-agent-memories';
 import { pendingApprovalAtom, pendingLifecycleAtom } from './pending-approval';
@@ -56,6 +58,7 @@ const mockUseAgentMemories = vi.mocked(useAgentMemories);
 const mockAddAgentMemory = vi.mocked(addAgentMemory);
 const mockClearPendingAgentMemoryDraft = vi.mocked(clearPendingAgentMemoryDraft);
 const mockLoadPendingAgentMemoryDraft = vi.mocked(loadPendingAgentMemoryDraft);
+const mockWatchPendingAgentMemoryDraft = vi.mocked(watchPendingAgentMemoryDraft);
 
 const memoryDraft = (
   overrides: Partial<PendingAgentMemoryDraft> = {}
@@ -152,6 +155,44 @@ describe('memory save card subscription gating', () => {
     expect(mockUseAgentMemories).toHaveBeenCalledWith({ enabled: true });
     // eslint-disable-next-line vitest/prefer-called-once, vitest/prefer-called-times -- conflicting rules
     expect(mockLoadPendingAgentMemoryDraft).toHaveBeenCalledTimes(1);
+  });
+
+  it('recovers a draft written after mount while the subscription is disabled', async () => {
+    let onDraftChange: (() => void) | undefined;
+    mockWatchPendingAgentMemoryDraft.mockImplementationOnce((_storageArea, onChange) => {
+      onDraftChange = onChange;
+      return () => void 0;
+    });
+    mockUseAgentMemories.mockImplementation(({ enabled } = {}) => ({
+      isLoaded: enabled === true,
+      loadError: false,
+      memories: emptyMemories,
+      // eslint-disable-next-line no-conditional-in-test -- mock mirrors the hook's enabled contract
+      pendingDraft: enabled === true ? memoryDraft() : undefined,
+      reload: vi.fn(),
+    }));
+
+    const { getByText } = render(createElement(PendingMemorySaveCard), {
+      wrapper: createWrapper(store),
+    });
+
+    await waitFor(() => {
+      // eslint-disable-next-line vitest/prefer-called-once, vitest/prefer-called-times -- conflicting rules
+      expect(mockLoadPendingAgentMemoryDraft).toHaveBeenCalledTimes(1);
+    });
+    expect(mockUseAgentMemories).toHaveBeenCalledWith({ enabled: false });
+    expect(onDraftChange).toBeDefined();
+
+    mockLoadPendingAgentMemoryDraft.mockResolvedValue(memoryDraft());
+    await act(async () => {
+      onDraftChange?.();
+      await Promise.resolve();
+    });
+
+    await waitFor(() => {
+      expect(getByText('Save memory')).toBeDefined();
+    });
+    expect(mockUseAgentMemories).toHaveBeenCalledWith({ enabled: true });
   });
 
   it('stays hidden without throwing when the persisted-draft check fails', async () => {

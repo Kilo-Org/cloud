@@ -360,6 +360,16 @@ export const deleteAgentMemory = async (
   invalidateAgentMemoriesCache(storageArea);
 };
 
+export const watchPendingAgentMemoryDraft = (
+  storageArea: AgentMemoriesStorageArea,
+  onChange: () => void
+): (() => void) => {
+  if (storageArea.watch === undefined) {
+    return () => {};
+  }
+  return storageArea.watch(scopedStoreKey(PENDING_AGENT_MEMORY_DRAFT_STORAGE_KEY), onChange);
+};
+
 export const savePendingAgentMemoryDraft = async (
   storageArea: AgentMemoriesStorageArea,
   draft: PendingAgentMemoryDraft,

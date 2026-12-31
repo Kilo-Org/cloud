@@ -30,15 +30,11 @@ jobs:
       deployment: false
     permissions:
       contents: read # read the release tags
-      actions: read # look up the kilo-app CI run of this commit
-      checks: read # read the trusted kwf/kilo-app-ci check run
+      actions: read # trusted deploy-gate admission reads Actions
       id-token: write
     outputs:
       should_build: ${{ steps.check.outputs.should_build }}
       allowed: ${{ steps.cap.outputs.allowed }}
-      reuse: ${{ steps.suite.outputs.reuse }}
-      suite_run: ${{ steps.suite.outputs.suite_run }}
-      suite_check_run: ${{ steps.suite.outputs.suite_check_run }}
       version: ${{ steps.check.outputs.version }}
       notes: ${{ steps.notes.outputs.notes }}
     steps:
@@ -141,9 +137,9 @@ jobs:
           # spend one of the ten App Store Connect uploads. A script's generated
           # output is committed under apps/mobile/src, which stays in the range, so
           # a change of the generated app bytes still releases.
-          # The upload-cap gate and the suite lookup stay behind should_build, so
-          # a run that holds or skips costs only this step. Add a path here only
-          # when the bundle cannot reach it.
+          # The upload-cap gate stays behind should_build, so a run that holds
+          # or skips costs only this step. Add a path here only when the bundle
+          # cannot reach it.
           CHANGES=$(git diff --name-only "$LAST_TAG"..HEAD -- \
             apps/mobile/ \
             packages/trpc/ \
@@ -236,213 +232,12 @@ jobs:
             echo "::notice::App Store Connect upload limit reached — no artifact is built; the next scheduled run rechecks pending changes, and a manual run of an unchanged main must be dispatched again."
           fi
 
-      # Every path this workflow releases is inside kilo-app CI's change
-      # detection, so the push of an app change starts that workflow's run for
-      # the same commit. A scheduled or manual run of main stands on the tip of
-      # main, which that push already validated, so it reuses the run of its
-      # commit instead of running the suite a second time — but only once the
-      # run has concluded successfully and proven that it executed the suite,
-      # because kilo-app CI skips every suite job for a commit that touched no
-      # app path while the run still reports success. Native KWF CI publishes a
-      # completed `kwf/kilo-app-ci` Check Run from the trusted publisher app for
-      # the same commit; it is accepted before the push-run lookup. Every other
-      # case keeps the in-workflow suite: a manual run of another ref has no
-      # push run for its commit, a lookup that fails proves nothing, and a run
-      # that already concluded unsuccessfully is not a validation for this
-      # commit. The default `reuse=false` is therefore the fail-closed value,
-      # and only a lookup that succeeded can turn it true.
-      - name: Look for the suite run of this commit
-        id: suite
-        if: steps.check.outputs.should_build == 'true' && steps.cap.outputs.allowed == 'true'
-        env:
-          GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
-        run: |
-          set -euo pipefail
-          echo "reuse=false" >> "$GITHUB_OUTPUT"
-
-          # This run started no suite, so a run still in flight is not something
-          # to wait on: only a concluded run can be reused. A schedule and a
-          # manual run of main fall through to the lookup; a manual run of
-          # another ref and any other event keep the in-workflow suite.
-          case "$GITHUB_EVENT_NAME" in
-            schedule) ;;
-            workflow_dispatch)
-              if [ "$GITHUB_REF" != "refs/heads/main" ]; then
-                echo "Manual run of $GITHUB_REF — the suite runs in this workflow."
-                exit 0
-              fi
-              ;;
-            *)
-              echo "Neither a schedule nor a manual run of main — the suite runs in this workflow."
-              exit 0
-              ;;
-          esac
-
-          # Native KWF CI records the same suite as a completed
-          # `kwf/kilo-app-ci` Check Run from the trusted publisher app. Prefer
-          # that proof when present; a foreign app or a non-successful run is
-          # ignored and the Actions push-run lookup below still applies.
-          if CHECK_ROWS=$(gh api "repos/$GITHUB_REPOSITORY/commits/$GITHUB_SHA/check-runs?check_name=kwf/kilo-app-ci&per_page=100"); then
-            CHECK_RUN=$(jq -r '[.check_runs[] | select(.name == "kwf/kilo-app-ci" and .app.id == 6230287 and .status == "completed" and .conclusion == "success") | .id] | .[0] // ""' <<< "$CHECK_ROWS" 2>/dev/null || true)
-            if [ -n "$CHECK_RUN" ]; then
-              echo "Reusing trusted kwf/kilo-app-ci check run $CHECK_RUN for $GITHUB_SHA."
-              echo "reuse=true" >> "$GITHUB_OUTPUT"
-              echo "suite_check_run=$CHECK_RUN" >> "$GITHUB_OUTPUT"
-              exit 0
-            fi
-          else
-            echo "::warning::could not look up the kwf/kilo-app-ci check run for this commit — trying the kilo-app CI push run"
-          fi
-
-          # The runs list can lag behind the run it should describe, and a
-          # lookup that matches nothing still prints an empty row
-          # (`[null,null,""] | @tsv`). The id is therefore the field that
-          # proves the run exists: wait for it briefly, then fall back to the
-          # suite. The release never rests on an unproven lookup.
-          ID=""
-          ROW=""
-          for attempt in $(seq 1 12); do
-            if ROW=$(gh api "repos/$GITHUB_REPOSITORY/actions/workflows/kilo-app-ci.yml/runs?head_sha=$GITHUB_SHA&event=push&per_page=1" \
-                --jq '.workflow_runs[0] | [.id, .status, .conclusion // ""] | @tsv'); then
-              ID=$(printf '%s' "$ROW" | cut -f1)
-              if [ -n "$ID" ]; then
-                break
-              fi
-            else
-              echo "::warning::could not look up the kilo-app CI run for this commit — the suite runs in this workflow"
-              exit 0
-            fi
-            ID=""
-            sleep 5
-          done
-          if [ -z "$ID" ]; then
-            echo "No kilo-app CI run for this commit — the suite runs in this workflow."
-            exit 0
-          fi
-
-          STATUS=$(printf '%s' "$ROW" | cut -f2)
-          CONCLUSION=$(printf '%s' "$ROW" | cut -f3)
-          echo "kilo-app CI run $ID for $GITHUB_SHA: status=$STATUS conclusion=${CONCLUSION:-none}"
-
-          if [ "$STATUS" = "completed" ] && [ "$CONCLUSION" != "success" ]; then
-            echo "The suite run for this commit concluded $CONCLUSION — the suite runs in this workflow instead."
-            exit 0
-          fi
-
-          # A run that has not concluded cannot validate this commit, and this
-          # run started no suite to wait for, so the suite runs here instead.
-          if [ "$STATUS" != "completed" ]; then
-            echo "The suite run for this commit is still $STATUS — the suite runs in this workflow instead."
-            exit 0
-          fi
-
-          # A run's success does not prove that the suite ran for this commit:
-          # kilo-app CI skips every suite job when the pushed range touched no
-          # app path, and a skipped job still reports success. The tip of main
-          # can be such a commit while the app change being released is older,
-          # so the shard job is the proof that this run executed the suite.
-          if ! SHARD=$(gh api "repos/$GITHUB_REPOSITORY/actions/runs/$ID/jobs?per_page=100&filter=latest" \
-              --jq '[.jobs[] | select(.name == "mobile-test (1/16)") | .conclusion // ""] | .[0] // ""'); then
-            echo "::warning::could not read the jobs of kilo-app CI run $ID — the suite runs in this workflow"
-            exit 0
-          fi
-          if [ "$SHARD" != "success" ]; then
-            echo "kilo-app CI run $ID did not execute the mobile suite for this commit (mobile-test 1/16: ${SHARD:-absent}) — the suite runs in this workflow instead."
-            exit 0
-          fi
-
-          echo "reuse=true" >> "$GITHUB_OUTPUT"
-          echo "suite_run=$ID" >> "$GITHUB_OUTPUT"
-
-  # The release consumes the kilo-app CI conclusion of its commit instead of
-  # running the suite a second time: a schedule or a manual run of main stands on
-  # a commit an earlier push validated. `validate` below keeps the in-workflow
-  # suite for every other path. This job only runs when check-changes found a
-  # completed, passing suite run for this exact commit, and it reads that run
-  # once: `passed`, or `fallback` for any other end, including a run a human
-  # reran into another state after the lookup. Only a passed run is reused, so no
-  # store submission precedes a passing suite. A cancelled run carries no verdict
-  # about this commit, so it falls back to the in-workflow suite instead of
-  # failing the release.
-  reuse:
-    name: Reuse the same-commit suite run
-    needs: [check-changes]
-    if: needs.check-changes.outputs.should_build == 'true' && needs.check-changes.outputs.allowed == 'true' && needs.check-changes.outputs.reuse == 'true' && github.repository == 'Kilo-Org/cloud'
-    runs-on: ${{ (github.event_name == 'merge_group' || ((github.event_name == 'push' || github.event_name == 'schedule' || github.event_name == 'workflow_dispatch' || github.event_name == 'workflow_run') && github.ref == 'refs/heads/main')) && github.repository == 'Kilo-Org/cloud' && ((startsWith(vars.KWF_FAST_RUNNER_LABEL, 'kwf-') && vars.KWF_FAST_RUNNER_LABEL) || (startsWith(vars.KWF_WARM_RUNNER_LABEL, 'kwf-') && vars.KWF_WARM_RUNNER_LABEL)) || (vars.RUNNER_DEFAULT_LABEL || 'ubuntu-latest') }}
-    timeout-minutes: 10
-    permissions:
-      contents: read
-      actions: read # read the suite run's status
-      checks: read # read the trusted suite check run's status
-    outputs:
-      suite: ${{ steps.read.outputs.suite }}
-    steps:
-      - name: Read the suite run of this commit
-        id: read
-        env:
-          GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
-          SUITE_RUN: ${{ needs.check-changes.outputs.suite_run }}
-          SUITE_CHECK_RUN: ${{ needs.check-changes.outputs.suite_check_run }}
-        run: |
-          set -euo pipefail
-          # Fail closed: until this step reads a passed run of this commit, the
-          # answer is the in-workflow suite.
-          echo "suite=fallback" >> "$GITHUB_OUTPUT"
-
-          if [ -z "$SUITE_RUN" ] && [ -z "$SUITE_CHECK_RUN" ]; then
-            echo "::error::check-changes selected an existing suite run but published no run id"
-            exit 1
-          fi
-
-          if [ -n "$SUITE_CHECK_RUN" ]; then
-            if ! CHECK_JSON=$(gh api "repos/$GITHUB_REPOSITORY/check-runs/$SUITE_CHECK_RUN"); then
-              echo "::warning::could not read suite check run $SUITE_CHECK_RUN — the suite runs in this workflow"
-              exit 0
-            fi
-            CHECK_STATUS=$(printf '%s' "$CHECK_JSON" | jq -r '.status // ""' 2>/dev/null || true)
-            CHECK_CONCLUSION=$(printf '%s' "$CHECK_JSON" | jq -r '.conclusion // ""' 2>/dev/null || true)
-            CHECK_APP_ID=$(printf '%s' "$CHECK_JSON" | jq -r '.app.id // "" | tostring' 2>/dev/null || true)
-            CHECK_NAME=$(printf '%s' "$CHECK_JSON" | jq -r '.name // ""' 2>/dev/null || true)
-            echo "kwf/kilo-app-ci check run $SUITE_CHECK_RUN for this commit: status=$CHECK_STATUS conclusion=${CHECK_CONCLUSION:-none} app=$CHECK_APP_ID name=$CHECK_NAME"
-            if [ "$CHECK_STATUS" = "completed" ] && [ "$CHECK_CONCLUSION" = "success" ] && [ "$CHECK_APP_ID" = "6230287" ] && [ "$CHECK_NAME" = "kwf/kilo-app-ci" ]; then
-              echo "suite=passed" >> "$GITHUB_OUTPUT"
-              exit 0
-            fi
-            echo "The suite runs in this workflow instead."
-            exit 0
-          fi
-
-          # One read, never a wait: check-changes selected only a run it saw
-          # completed and passing, so anything else here falls back at once. This
-          # run started no suite, and waiting would let a rerun made after the
-          # lookup outlive this job. The repository is named in the path because
-          # this job has no checkout, so gh cannot read it from a working tree.
-          if ! ROW=$(gh api "repos/$GITHUB_REPOSITORY/actions/runs/$SUITE_RUN" --jq '[.status, .conclusion // ""] | @tsv'); then
-            echo "::warning::could not read suite run $SUITE_RUN — the suite runs in this workflow"
-            exit 0
-          fi
-          STATUS=$(printf '%s' "$ROW" | cut -f1)
-          CONCLUSION=$(printf '%s' "$ROW" | cut -f2)
-          echo "kilo-app CI run $SUITE_RUN for this commit: status=$STATUS conclusion=${CONCLUSION:-none}"
-
-          if [ "$STATUS" != "completed" ]; then
-            echo "The suite run for this commit is still $STATUS — the suite runs in this workflow instead."
-            exit 0
-          fi
-          if [ "$CONCLUSION" = "success" ]; then
-            echo "suite=passed" >> "$GITHUB_OUTPUT"
-            exit 0
-          fi
-          echo "The suite runs in this workflow instead."
-
-  # The in-workflow suite runs when the lookup found no run to reuse, and when
-  # the gate's single read cannot confirm a completed pass: the run moved on
-  # after the lookup, its conclusion is a failure or a cancellation, or the read
-  # itself failed. A skipped need would skip this job, and a bare `!` starts a
-  # YAML tag, so the status function is explicit.
+  # Every admitted release runs the full mobile suite here through the same
+  # workflow the push path uses. A skipped need would skip this job, and a
+  # bare `!` starts a YAML tag, so the status function is explicit.
   validate:
-    needs: [check-changes, reuse]
-    if: ${{ !cancelled() && needs.check-changes.result == 'success' && needs.check-changes.outputs.should_build == 'true' && needs.check-changes.outputs.allowed == 'true' && (needs.check-changes.outputs.reuse == 'false' || needs.reuse.outputs.suite == 'fallback') && github.repository == 'Kilo-Org/cloud' }}
+    needs: [check-changes]
+    if: ${{ !cancelled() && needs.check-changes.result == 'success' && needs.check-changes.outputs.should_build == 'true' && needs.check-changes.outputs.allowed == 'true' && github.repository == 'Kilo-Org/cloud' }}
     permissions:
       contents: read
       actions: read
@@ -638,15 +433,11 @@ jobs:
         run: env -u ACTIONS_ID_TOKEN_REQUEST_TOKEN -u ACTIONS_ID_TOKEN_REQUEST_URL ./node_modules/.bin/eas env:exec production --non-interactive 'EAS_BUILD_PROFILE=production SENTRY_AUTH_TOKEN=preflight-placeholder node scripts/assert-expo-config.mjs'
 
   build-and-submit:
-    needs: [check-changes, validate, reuse, preflight, app-workspace]
-    # The suite must have passed for this commit, and it passed exactly once:
-    # either `reuse` observed a passed run and `validate` did not run, or
-    # `validate` ran the suite here and passed while `reuse` did not report a
-    # passed run. A skipped need would skip this job without a status function,
-    # and the status function alone would ignore a failed gate, so both the
-    # status function and the per-gate conditions are required. The expression
-    # is wrapped because a bare condition that starts with `!` is a YAML tag.
-    if: ${{ !cancelled() && needs.check-changes.result == 'success' && needs.preflight.result == 'success' && needs.app-workspace.result == 'success' && needs.check-changes.outputs.should_build == 'true' && needs.check-changes.outputs.allowed == 'true' && github.ref == 'refs/heads/main' && ((needs.reuse.result == 'success' && needs.reuse.outputs.suite == 'passed' && needs.validate.result == 'skipped') || (needs.validate.result == 'success' && needs.reuse.outputs.suite != 'passed')) && github.repository == 'Kilo-Org/cloud' }}
+    needs: [check-changes, validate, preflight, app-workspace]
+    # The full mobile suite must have passed in this run before any store
+    # submission. The status function keeps a skipped or failed validation from
+    # passing, and the condition is wrapped because a bare `!` is a YAML tag.
+    if: ${{ !cancelled() && needs.check-changes.result == 'success' && needs.preflight.result == 'success' && needs.app-workspace.result == 'success' && needs.validate.result == 'success' && needs.check-changes.outputs.should_build == 'true' && needs.check-changes.outputs.allowed == 'true' && github.ref == 'refs/heads/main' && github.repository == 'Kilo-Org/cloud' }}
     # The main-only release environment holds the STS OIDC binding for EXPO_TOKEN
     # and the scoped GitHub App installation-token mints.
     environment: release
@@ -1445,8 +1236,8 @@ jobs:
     continue-on-error: true
     needs: [check-changes, build-and-submit]
     # Explicit success gate like publish-kwf-e2e-apk: implicit success() would
-    # skip this job on every run, because a successful release always skips
-    # either `reuse` or `validate` upstream of build-and-submit.
+    # skip this job on every run because `validate` is always upstream of
+    # build-and-submit.
     if: ${{ !cancelled() && needs.build-and-submit.result == 'success' && github.ref == 'refs/heads/main' && github.repository == 'Kilo-Org/cloud' }}
     environment: release
     permissions:

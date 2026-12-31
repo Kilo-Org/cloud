@@ -442,6 +442,8 @@ export const backendNodeIdOfRef = (ref: string): number | undefined => {
 };
 
 export interface ScopedSnapshotInput {
+  /** The frame whose document `topNodes` describes, recorded on every ref emitted from that tree. */
+  readonly rootFrameId?: string | undefined;
   /** The main frame's own accessibility tree. */
   readonly topNodes: readonly AxNode[];
   /** Owner iframe backend node id → frame id, for every child frame. */
@@ -480,6 +482,8 @@ const EMPTY_OWNERS: ReadonlyMap<number, string> = new Map();
 
 /** One tree the walk renders, with the owner map that describes its own node ids. */
 interface WalkTree {
+  /** CDP frame whose document owns the nodes in this tree. */
+  readonly frameId?: string | undefined;
   readonly nodes: readonly AxNode[];
   readonly owners: ReadonlyMap<number, string>;
 }
@@ -498,7 +502,7 @@ export const buildScopedSnapshot = (input: ScopedSnapshotInput): ScopedSnapshot 
   let truncated = false;
 
   const walk = (tree: WalkTree, depthBudget: number | undefined, depth: number): void => {
-    const { nodes, owners } = tree;
+    const { frameId, nodes, owners } = tree;
     const byId = new Map<string, AxNode>();
 
     for (const node of nodes) {
@@ -541,7 +545,11 @@ export const buildScopedSnapshot = (input: ScopedSnapshotInput): ScopedSnapshot 
             interactive && backendNodeId !== undefined ? `e${String(backendNodeId)}` : undefined;
 
           if (emittedRef !== undefined && backendNodeId !== undefined) {
-            refs.push({ backendNodeId, ref: emittedRef });
+            refs.push({
+              backendNodeId,
+              ...(frameId === undefined ? {} : { cdpFrameId: frameId }),
+              ref: emittedRef,
+            });
           }
 
           lines.push({
@@ -564,7 +572,11 @@ export const buildScopedSnapshot = (input: ScopedSnapshotInput): ScopedSnapshot 
         const emittedRef = backendNodeId === undefined ? undefined : `e${String(backendNodeId)}`;
 
         if (emittedRef !== undefined && backendNodeId !== undefined) {
-          refs.push({ backendNodeId, ref: emittedRef });
+          refs.push({
+            backendNodeId,
+            ...(frameId === undefined ? {} : { cdpFrameId: frameId }),
+            ref: emittedRef,
+          });
         }
 
         lines.push(withheldFrameLine(withheldOrigin, atDepth, emittedRef));
@@ -587,6 +599,7 @@ export const buildScopedSnapshot = (input: ScopedSnapshotInput): ScopedSnapshot 
 
           walk(
             {
+              frameId: ownerFrameId,
               nodes: readableTree,
               owners: childOwners,
             },
@@ -613,7 +626,15 @@ export const buildScopedSnapshot = (input: ScopedSnapshotInput): ScopedSnapshot 
     }
   };
 
-  walk({ nodes: input.topNodes, owners: input.ownerFrameByBackendNodeId }, input.depth, 0);
+  walk(
+    {
+      ...(input.rootFrameId === undefined ? {} : { frameId: input.rootFrameId }),
+      nodes: input.topNodes,
+      owners: input.ownerFrameByBackendNodeId,
+    },
+    input.depth,
+    0
+  );
 
   return { lines, refs, renderedWithheldFrameIds, truncated };
 };
@@ -1275,6 +1296,7 @@ export const captureAgentAriaSnapshot = async (
     ownerFrameByBackendNodeId,
     ownerFramesByFrameId,
     readableTrees,
+    rootFrameId: root.id,
     topNodes,
     withheld: withheldByFrameId,
   });

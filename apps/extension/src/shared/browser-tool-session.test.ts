@@ -2390,6 +2390,19 @@ describe('browser tool session', () => {
     expect(debuggerApi.commands).toHaveLength(sentBefore);
   });
 
+  it('forwards the snapshot ref CDP frame hint when resolving a ref', async () => {
+    const { session } = createSession();
+
+    session.registerRefs([{ backendNodeId: 99, cdpFrameId: 'f7', ref: 'e5' }]);
+
+    await expect(session.resolveTarget('e5')).resolves.toStrictEqual({
+      backendNodeId: 99,
+      cdpFrameId: 'f7',
+      kind: 'ref',
+      ref: 'e5',
+    });
+  });
+
   it('resolves a snapshot ref to its backend node id and a selector through the DOM domain', async () => {
     const { debuggerApi, session } = createSession();
 

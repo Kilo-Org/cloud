@@ -104,6 +104,8 @@ const createSession = (
     readonly selectors?: Record<string, { readonly nodeId: number }>;
     /** Refs no snapshot registered: `resolveTarget` finds nothing for them. */
     readonly unknownRefs?: readonly string[];
+    /** Owning CDP frame hint carried by resolved refs, keyed by target text. */
+    readonly refFrameHints?: Readonly<Record<string, string>>;
     /** The node name `DOM.describeNode` reports for a ref target (e.g. `IFRAME`). */
     readonly targetNodeName?: string;
   } = {}
@@ -304,8 +306,15 @@ const createSession = (
         Number.isInteger(Number(target.slice(1))) &&
         options.unknownRefs?.includes(target) !== true;
 
+      const cdpFrameId = options.refFrameHints?.[target];
+
       return knownRef
-        ? { backendNodeId: Number(target.slice(1)), kind: 'ref', ref: target }
+        ? {
+            backendNodeId: Number(target.slice(1)),
+            ...(cdpFrameId === undefined ? {} : { cdpFrameId }),
+            kind: 'ref',
+            ref: target,
+          }
         : undefined;
     },
     send: async (method, params, sessionId) => {
@@ -2180,8 +2189,137 @@ describe('preflight work deduplication', () => {
     expect(frameReads).toBe(2);
   });
 
+  it('attributes a hinted child-frame ref by probing only its owning frame', async () => {
+    const session = createSession({
+      frameIdForBackendNode: () => 'f3',
+      nestedFrames: [
+        {
+          frameId: 'f1',
+          ownerBackendNodeId: 41,
+          securityOrigin: 'https://one.example.com',
+          url: 'https://one.example.com/',
+        },
+        {
+          frameId: 'f2',
+          ownerBackendNodeId: 42,
+          securityOrigin: 'https://two.example.com',
+          url: 'https://two.example.com/',
+        },
+        {
+          frameId: 'f3',
+          ownerBackendNodeId: 43,
+          securityOrigin: 'https://pay.example.com',
+          url: FRAME_URL,
+        },
+      ],
+      refFrameHints: { e5: 'f3' },
+    });
+    const result = await run({
+      args: { target: 'e5' },
+      authorized: [
+        { class: 'read', origin: 'https://app.example.com' },
+        { class: 'read', origin: 'https://pay.example.com' },
+      ],
+      session,
+      toolName: 'browser_snapshot',
+    });
+    const probedHandles = session.sends
+      .filter(
+        entry =>
+          entry.method === 'Runtime.callFunctionOn' &&
+          String(entry.params?.['functionDeclaration']).includes('ownerDocument')
+      )
+      .map(entry => String(entry.params?.['objectId']));
+    const releasedHandles = session.sends
+      .filter(entry => entry.method === 'Runtime.releaseObject')
+      .map(entry => String(entry.params?.['objectId']));
+
+    expect(result).toMatchObject({
+      class: 'read',
+      ok: true,
+      origin: 'https://pay.example.com',
+      targetOriginFrame: true,
+    });
+    expect(probedHandles).toHaveLength(1);
+    expect(releasedHandles).toStrictEqual(probedHandles);
+  });
+
+  it('falls back to main-then-children probing when the frame hint does not own the node', async () => {
+    const session = createSession({
+      frameIdForBackendNode: () => 'f3',
+      nestedFrames: [
+        {
+          frameId: 'f1',
+          ownerBackendNodeId: 41,
+          securityOrigin: 'https://one.example.com',
+          url: 'https://one.example.com/',
+        },
+        {
+          frameId: 'f2',
+          ownerBackendNodeId: 42,
+          securityOrigin: 'https://two.example.com',
+          url: 'https://two.example.com/',
+        },
+        {
+          frameId: 'f3',
+          ownerBackendNodeId: 43,
+          securityOrigin: 'https://pay.example.com',
+          url: FRAME_URL,
+        },
+      ],
+      refFrameHints: { e5: 'f1' },
+    });
+    const result = await run({
+      args: { target: 'e5' },
+      authorized: [
+        { class: 'read', origin: 'https://app.example.com' },
+        { class: 'read', origin: 'https://pay.example.com' },
+      ],
+      session,
+      toolName: 'browser_snapshot',
+    });
+    const probedHandles = session.sends
+      .filter(
+        entry =>
+          entry.method === 'Runtime.callFunctionOn' &&
+          String(entry.params?.['functionDeclaration']).includes('ownerDocument')
+      )
+      .map(entry => String(entry.params?.['objectId']));
+    const releasedHandles = session.sends
+      .filter(entry => entry.method === 'Runtime.releaseObject')
+      .map(entry => String(entry.params?.['objectId']));
+
+    expect(result).toMatchObject({
+      class: 'read',
+      ok: true,
+      origin: 'https://pay.example.com',
+      targetOriginFrame: true,
+    });
+    expect(probedHandles).toHaveLength(4);
+    expect(releasedHandles.toSorted()).toStrictEqual(probedHandles.toSorted());
+  });
+
   it('reuses the main-world node handle for sensitive classification without resolving it twice', async () => {
     const session = createSession();
+    const result = await run({
+      args: { target: 'e5' },
+      session,
+      toolName: 'browser_click',
+    });
+
+    expect(result.ok).toBe(true);
+    expect(
+      session.sends.filter(
+        entry => entry.method === 'DOM.resolveNode' && entry.params?.['backendNodeId'] === 5
+      )
+    ).toHaveLength(1);
+    expect(session.sends.filter(entry => entry.method === 'Runtime.releaseObject')).toStrictEqual([
+      { method: 'Runtime.releaseObject', params: { objectId: 'obj-5' } },
+    ]);
+  });
+
+  it('memoizes and releases once a main-frame hint handle used for classification', async () => {
+    const session = createSession({ refFrameHints: { e5: 'main' } });
     const result = await run({
       args: { target: 'e5' },
       session,

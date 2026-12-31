@@ -681,6 +681,75 @@ describe('scoped snapshot', () => {
     expect(expressions.some(expression => expression.includes('CANDIDATES'))).toBe(false);
   });
 
+  it('records the owning CDP frame id on refs from root, spliced and withheld trees', async () => {
+    const trees = new Map([
+      [
+        'f1',
+        {
+          nodes: [
+            { childIds: ['2'], nodeId: '1', role: { value: 'RootWebArea' } },
+            {
+              backendDOMNodeId: 21,
+              name: { value: 'Pay' },
+              nodeId: '2',
+              role: { value: 'button' },
+            },
+          ],
+        },
+      ],
+      [
+        'main',
+        {
+          nodes: [
+            { childIds: ['2', '3'], nodeId: '1', role: { value: 'RootWebArea' } },
+            {
+              backendDOMNodeId: 2,
+              name: { value: 'Submit' },
+              nodeId: '2',
+              role: { value: 'button' },
+            },
+            { backendDOMNodeId: 10, nodeId: '3', role: { value: 'Iframe' } },
+          ],
+        },
+      ],
+    ]);
+    const session = createFakeSession({
+      ...snapshotHandlers(CHILD_TREE),
+      'Accessibility.getFullAXTree': params => trees.get(String(params?.['frameId'])),
+      'DOM.getFrameOwner': () => ({ backendNodeId: 10 }),
+    });
+    const capture = await captureAgentAriaSnapshot(session, {
+      readableOrigins: ['https://app.example.com', 'https://pay.example.com'],
+    });
+
+    expect(capture.refs).toContainEqual({
+      backendNodeId: 2,
+      cdpFrameId: 'main',
+      ref: 'e2',
+    });
+    expect(capture.refs).toContainEqual({
+      backendNodeId: 21,
+      cdpFrameId: 'f1',
+      ref: 'e21',
+    });
+  });
+
+  it('records the parent frame on a withheld frame’s owner ref', () => {
+    const snapshot = buildScopedSnapshot({
+      ownerFrameByBackendNodeId: new Map([[10, 'f1']]),
+      readableTrees: new Map(),
+      rootFrameId: 'main',
+      topNodes: MAIN_TREE.nodes,
+      withheld: new Map([['f1', 'https://pay.example.com']]),
+    });
+
+    expect(snapshot.refs).toContainEqual({
+      backendNodeId: 10,
+      cdpFrameId: 'main',
+      ref: 'e10',
+    });
+  });
+
   it('renders the withheld line at the iframe’s depth', () => {
     const snapshot = buildScopedSnapshot({
       ownerFrameByBackendNodeId: new Map([[10, 'f1']]),
@@ -726,6 +795,7 @@ describe('scoped snapshot', () => {
         [20, 'f2'],
       ]),
       readableTrees: new Map([['f1', widgetTree]]),
+      rootFrameId: 'main',
       topNodes,
       withheld: new Map([['f2', 'https://ads.example.com']]),
     });
@@ -738,6 +808,21 @@ describe('scoped snapshot', () => {
       { depth: 2, name: 'Pay', ref: 'e31', role: 'button' },
       withheldFrameLine('https://ads.example.com', 1, 'e20'),
     ]);
+    expect(snapshot.refs).toContainEqual({
+      backendNodeId: 3,
+      cdpFrameId: 'main',
+      ref: 'e3',
+    });
+    expect(snapshot.refs).toContainEqual({
+      backendNodeId: 31,
+      cdpFrameId: 'f1',
+      ref: 'e31',
+    });
+    expect(snapshot.refs).toContainEqual({
+      backendNodeId: 20,
+      cdpFrameId: 'main',
+      ref: 'e20',
+    });
   });
 
   it('counts only printed levels against depth', () => {

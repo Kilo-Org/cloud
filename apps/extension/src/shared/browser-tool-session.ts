@@ -421,6 +421,8 @@ export interface BrowserToolPageLoadEvent {
 /** One snapshot element reference: the ref the snapshot surfaced, and how to get back to the node. */
 export interface BrowserToolRefEntry {
   readonly backendNodeId?: number;
+  /** CDP frame id whose document holds the referenced node, when the snapshot that emitted the ref knew it. */
+  readonly cdpFrameId?: string;
   /** The scripting frame whose document `selector` names a node in; absent for the tab's top-level document. */
   readonly frameId?: number;
   readonly ref: string;
@@ -448,6 +450,8 @@ export interface BrowserToolCallScope {
 export type BrowserToolResolvedTarget =
   | {
       readonly backendNodeId: number;
+      /** Owning CDP frame id carried from the snapshot ref, used only as a probe-first hint. */
+      readonly cdpFrameId?: string;
       readonly kind: 'ref';
       readonly ref: string;
     }
@@ -3796,7 +3800,12 @@ export const createBrowserToolSession = ({
     }
 
     if (entry.backendNodeId !== undefined) {
-      return { backendNodeId: entry.backendNodeId, kind: 'ref', ref };
+      return {
+        backendNodeId: entry.backendNodeId,
+        ...(entry.cdpFrameId === undefined ? {} : { cdpFrameId: entry.cdpFrameId }),
+        kind: 'ref',
+        ref,
+      };
     }
 
     if (entry.selector === undefined) {

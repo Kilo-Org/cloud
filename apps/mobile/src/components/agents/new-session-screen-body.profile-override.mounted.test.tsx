@@ -247,6 +247,7 @@ vi.mock('@/components/agents/use-new-session-prefill', () => ({
     repoSeedPending: false,
     isSeededRepoSelection: false,
     storedRepoSeedPending: false,
+    routeRepoSeedApplied: false,
   }),
 }));
 

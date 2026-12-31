@@ -552,6 +552,7 @@ export function NewSessionScreenBody() {
     repoSeedPending,
     isSeededRepoSelection,
     storedRepoSeedPending,
+    routeRepoSeedApplied,
   } = useNewSessionPrefillTargets({
     repositories,
     reposSettled,
@@ -668,6 +669,7 @@ export function NewSessionScreenBody() {
     connectCtasLoaded,
     draftSettled: repositoryDraft.settled,
     seedPending: repoSeedPending,
+    seedApplying: storedRepoSeedPending || routeRepoSeedApplied,
     storedSelectionGone: dropUnresolvedRepo,
     githubIdentityHintReady: githubIdentityHint.ready,
   });

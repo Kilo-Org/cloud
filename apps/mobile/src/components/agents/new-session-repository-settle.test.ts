@@ -9,6 +9,7 @@ describe('isRepositoryRegionSettled', () => {
     connectCtasLoaded: true,
     draftSettled: true,
     seedPending: false,
+    seedApplying: false,
     storedSelectionGone: false,
     githubIdentityHintReady: true,
   };
@@ -31,6 +32,10 @@ describe('isRepositoryRegionSettled', () => {
 
   it('holds the region while a seed is still due, so the card never paints expanded and collapses', () => {
     expect(isRepositoryRegionSettled({ ...settled, seedPending: true })).toBe(false);
+  });
+
+  it('holds the region on the render pass that applies a stored or prefilled selection', () => {
+    expect(isRepositoryRegionSettled({ ...settled, seedApplying: true })).toBe(false);
   });
 
   it('holds the region while a stored selection is still to be dropped', () => {

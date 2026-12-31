@@ -284,6 +284,26 @@ describe('SSH rehydration ownership teardown invariants', () => {
     const store = await import('./session-store');
     const { rehydrateSshSessions } = await import('./rehydrate');
     const epoch = currentAuthEpoch();
+    vi.useFakeTimers();
+    const abort = new AbortController();
+    const timer = setTimeout(() => undefined, 60_000);
+    const hostKey: NonNullable<LiveSession['hostKey']> = {
+      requestId: 'stale-host-key',
+      connectAttemptId: 'stale-attempt',
+      hostPattern: '172.19.0.4',
+      algorithm: 'ssh-ed25519',
+      publicKeyBase64: 'AAAA',
+      fingerprintSha256: 'fingerprint',
+      knownAlgorithm: null,
+      knownFingerprintSha256: null,
+    };
+    const prompts: NonNullable<LiveSession['prompts']> = {
+      requestId: 'stale-prompts',
+      name: 'Prompt',
+      instructions: 'Prompt',
+      prompts: [],
+      hostTarget: null,
+    };
     live.set('stale-app', {
       id: 'stale-app',
       authEpoch: epoch - 1,
@@ -291,16 +311,17 @@ describe('SSH rehydration ownership teardown invariants', () => {
       nativeSessionId: 'stale-native',
       attempt: 1,
       reconnecting: false,
-      timer: null,
-      hostKey: null,
-      prompts: null,
-      passwords: new Map(),
-      authHostId: null,
-      jumpSessionIds: [],
-      passphrase: null,
-      connecting: false,
-      attemptAbort: null,
-      connectAttemptId: null,
+      timer,
+      hostKey,
+      prompts,
+      passwords: new Map([[HOST.id, 'stale-password']]),
+      authHostId: HOST.id,
+      jumpSessionIds: ['stale-jump'],
+      passphrase: 'stale-passphrase',
+      connecting: true,
+      attemptAbort: abort,
+      connectAttemptId: 'stale-attempt',
+      connectAttemptTarget: 'user@172.19.0.4:2222',
     });
     store.writeSession({
       id: 'stale-app',
@@ -317,7 +338,20 @@ describe('SSH rehydration ownership teardown invariants', () => {
     const result = await rehydrateSshSessions({ ownerUserId: 'user-b', authEpoch: epoch });
 
     expect(result).toEqual({ adopted: 0, closed: 1, orphans: 0, unmatched: 0 });
-    expect(live.get('stale-app')?.nativeSessionId).toBeNull();
+    const stale = live.get('stale-app');
+    expect(stale?.nativeSessionId).toBeNull();
+    expect(stale?.jumpSessionIds).toEqual([]);
+    expect(stale?.connecting).toBe(false);
+    expect(stale?.timer).toBeNull();
+    expect(abort.signal.aborted).toBe(true);
+    expect(stale?.attemptAbort).toBeNull();
+    expect(stale?.passwords.size).toBe(0);
+    expect(stale?.passphrase).toBeNull();
+    expect(stale?.authHostId).toBeNull();
+    expect(stale?.hostKey).toBeNull();
+    expect(stale?.prompts).toBeNull();
+    expect(stale?.connectAttemptId).toBeNull();
+    expect(stale?.connectAttemptTarget).toBeNull();
     expect(store.sessionById('stale-app')?.phase).toEqual({
       kind: 'closed',
       reason: 'disconnected',
@@ -325,6 +359,8 @@ describe('SSH rehydration ownership teardown invariants', () => {
     });
     expect(state.secureStore.has(SSH_SESSION_OWNER_KEY)).toBe(false);
     expect(store.sessionsRehydrated()).toBe(true);
+    expect(vi.getTimerCount()).toBe(0);
+    vi.useRealTimers();
   });
 
   it('fails closed when stopping a foreign forward rejects', async () => {

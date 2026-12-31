@@ -1,7 +1,7 @@
 import { resetSessionForwards } from '../forwards-runtime';
 import { sshPackage } from '../native';
 import { forgetIdleNotify } from './idle-notify';
-import { live } from './live';
+import { clearLiveSessionRuntime, live } from './live';
 import { patchSession, refreshSession } from './session-store';
 
 /**
@@ -11,9 +11,7 @@ import { patchSession, refreshSession } from './session-store';
 export function closeStale(id: string): void {
   const entry = live.get(id);
   if (entry !== undefined) {
-    entry.nativeSessionId = null;
-    entry.jumpSessionIds = [];
-    entry.connecting = false;
+    clearLiveSessionRuntime(entry);
   }
   patchSession(id, {
     phase: { kind: 'closed', reason: 'disconnected', retryable: false },

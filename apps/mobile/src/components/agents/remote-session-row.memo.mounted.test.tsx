@@ -113,6 +113,10 @@ vi.mock('./exit-remote-session-from-list', () => ({
   exitRemoteSessionFromList: vi.fn(),
 }));
 vi.mock('@/lib/session-attention', () => ({
+  attentionRaiseId: (
+    statusUpdatedAt: string | null | undefined,
+    status: string | null | undefined
+  ) => statusUpdatedAt ?? status ?? null,
   isAttentionAcked: () => false,
   reconcileSessionAttention: vi.fn(),
   shouldShowNeedsInput: () => false,

@@ -33,6 +33,7 @@ import {
   __peekSessionAttentionForTests,
   __resetSessionAttentionForTests,
   ackSessionAttention,
+  attentionRaiseId,
   batchSessionAttention,
   clearSessionAttentionForSignOut,
   getHydrationSnapshot,
@@ -1503,6 +1504,17 @@ describe('revision snapshot and listener notification', () => {
     ackSessionAttention('s2', 'question', 'R1');
     expect(getRevisionSnapshot()).toBeGreaterThan(0);
     expect(listener).toHaveBeenCalledTimes(1);
+  });
+});
+
+describe('attentionRaiseId', () => {
+  it('names a raise by its status time, falling back to the status or null', () => {
+    expect(attentionRaiseId('2026-09-18T21:00:00.000Z', 'permission')).toBe(
+      '2026-09-18T21:00:00.000Z'
+    );
+    expect(attentionRaiseId(null, 'permission')).toBe('permission');
+    expect(attentionRaiseId(undefined, 'permission')).toBe('permission');
+    expect(attentionRaiseId(null, null)).toBeNull();
   });
 });
 

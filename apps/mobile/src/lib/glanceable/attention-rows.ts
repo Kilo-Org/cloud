@@ -1,4 +1,4 @@
-import { isAttentionAcked, sessionNeedsInput } from '@/lib/session-attention';
+import { attentionRaiseId, isAttentionAcked, sessionNeedsInput } from '@/lib/session-attention';
 
 /**
  * The rows the glanceable surfaces derive their counts from, after the
@@ -46,7 +46,7 @@ export function isAnsweredAttentionRow(row: AttentionRow): boolean {
     return false;
   }
   return isAttentionAcked(row.id, {
-    raiseId: row.statusUpdatedAt ?? row.status,
+    raiseId: attentionRaiseId(row.statusUpdatedAt, row.status),
     status: row.status,
   });
 }

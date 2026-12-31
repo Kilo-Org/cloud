@@ -1389,7 +1389,6 @@ describe('personal subscription destroy collapse', () => {
       id: instanceIdB,
       userId: user.id,
       createdAt: '2026-04-01T00:00:02.000Z',
-      destroyedAt: '2026-04-01T00:06:00.000Z',
     });
 
     await insertPersonalSubscription({
@@ -1423,6 +1422,33 @@ describe('personal subscription destroy collapse', () => {
       });
     });
 
+    const instancesAfterFirstDestroy = await db
+      .select()
+      .from(kiloclaw_instances)
+      .where(eq(kiloclaw_instances.user_id, user.id));
+    expect(
+      instancesAfterFirstDestroy.find(instance => instance.id === instanceIdA)?.destroyed_at
+    ).not.toBeNull();
+    expect(
+      instancesAfterFirstDestroy.find(instance => instance.id === instanceIdB)?.destroyed_at
+    ).toBeNull();
+
+    const subscriptionsAfterFirstDestroy = await listUserSubscriptions(user.id);
+    expectTransferredToTargets(subscriptionsAfterFirstDestroy, {
+      [subscriptionA]: null,
+      [subscriptionB]: null,
+    });
+
+    await db.transaction(async tx => {
+      await markInstanceDestroyedWithPersonalSubscriptionCollapse({
+        actor: TEST_ACTOR,
+        executor: tx,
+        instanceId: instanceIdB,
+        reason: DESTROY_REASON,
+        userId: user.id,
+      });
+    });
+
     await expectCurrentHead({ subscriptionId: subscriptionB, userId: user.id });
 
     const subscriptions = await listUserSubscriptions(user.id);
@@ -1445,7 +1471,7 @@ describe('personal subscription destroy collapse', () => {
 
     expectCollapseStructuredLog({
       userId: user.id,
-      destroyedInstanceId: instanceIdA,
+      destroyedInstanceId: instanceIdB,
       rowCountTotal: 2,
       rowCountAlive: 0,
       headSubscriptionId: subscriptionB,
@@ -1609,8 +1635,10 @@ describe('personal subscription destroy collapse', () => {
 
     const instanceA = crypto.randomUUID();
     const instanceB = crypto.randomUUID();
+    const instanceC = crypto.randomUUID();
     const subscriptionA = crypto.randomUUID();
     const subscriptionB = crypto.randomUUID();
+    const subscriptionC = crypto.randomUUID();
 
     await insertPersonalInstance({
       id: instanceA,
@@ -1621,6 +1649,11 @@ describe('personal subscription destroy collapse', () => {
       id: instanceB,
       userId: user.id,
       createdAt: '2026-04-01T00:00:02.000Z',
+    });
+    await insertPersonalInstance({
+      id: instanceC,
+      userId: user.id,
+      createdAt: '2026-04-01T00:00:04.000Z',
     });
 
     await insertPersonalSubscription({
@@ -1645,6 +1678,15 @@ describe('personal subscription destroy collapse', () => {
       stripeSubscriptionId: 'sub_destroy_collapse_authority_b',
       paymentSource: 'stripe',
     });
+    await insertPersonalSubscription({
+      id: subscriptionC,
+      userId: user.id,
+      instanceId: instanceC,
+      createdAt: '2026-04-01T00:00:04.000Z',
+      plan: 'trial',
+      status: 'canceled',
+      suspendedAt: '2026-04-01T00:05:04.000Z',
+    });
 
     await expect(
       db.transaction(async tx => {
@@ -1656,7 +1698,10 @@ describe('personal subscription destroy collapse', () => {
           userId: user.id,
         });
       })
-    ).rejects.toThrow(PersonalSubscriptionDestroyConflictError);
+    ).rejects.toMatchObject({
+      name: 'PersonalSubscriptionDestroyConflictError',
+      aliveCount: 2,
+    });
 
     const instances = await db
       .select()
@@ -1667,8 +1712,9 @@ describe('personal subscription destroy collapse', () => {
     expectTransferredToTargets(subscriptions, {
       [subscriptionA]: null,
       [subscriptionB]: null,
+      [subscriptionC]: null,
     });
-    await expectNoChangeLogsForSubscriptions([subscriptionA, subscriptionB]);
+    await expectNoChangeLogsForSubscriptions([subscriptionA, subscriptionB, subscriptionC]);
   });
 
   it('keeps an active trial row at the head over a newer canceled row', async () => {

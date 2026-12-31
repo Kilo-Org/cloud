@@ -114,4 +114,148 @@ describe('the answers kept for a view', () => {
     expect(mcpCallResultOf('call_early')).toBeUndefined();
     expect(readLater).toBe(false);
   });
+
+  it('measures strings with JSON escaping and other JSON kinds exactly', () => {
+    const sparse = [1, undefined, 3];
+    const holey: number[] = [];
+    holey[0] = 1;
+    holey[2] = 3;
+    const complex = {
+      text: 'quote" slash\\ \b\t\n\f\r \u0000\u001F \uD800 \uDC00 \uD83D\uDE00',
+      numbers: [0, -0, 1.5, 1e21, Infinity, Number.NaN, -Infinity],
+      booleans: [true, false, null],
+      omitted: [undefined, () => 1, Symbol('s'), sparse[1]],
+      sparse,
+      holey,
+      toJSONValue: {
+        toJSON(key: string) {
+          return { key };
+        },
+      },
+      boxed: [
+        Reflect.construct(Number, [12]),
+        Reflect.construct(String, ['ok"']),
+        Reflect.construct(Boolean, [false]),
+      ],
+      object: { kept: 1, gone: undefined, symbol: Symbol('s') },
+    };
+    const exactId = 'call_a';
+    const baseLength = JSON.stringify({
+      ...answered(exactId, ''),
+      structuredContent: complex,
+    }).length;
+    const exact = {
+      ...answered(exactId, 'x'.repeat(1_000_000 - baseLength)),
+      structuredContent: complex,
+    };
+    const over = {
+      ...answered('call_b', 'x'.repeat(1_000_001 - baseLength)),
+      structuredContent: complex,
+    };
+    expect(JSON.stringify(exact).length).toBe(1_000_000);
+    expect(JSON.stringify(over).length).toBe(1_000_001);
+
+    rememberCallResult(exact);
+    rememberCallResult(over);
+
+    expect(mcpCallResultOf(exactId)).toBe(exact);
+    expect(mcpCallResultOf('call_b')).toBeUndefined();
+  });
+
+  it('keeps answers that JSON cannot measure', () => {
+    const cyclic: Record<string, unknown> = {};
+    cyclic.self = cyclic;
+    const throwing = {
+      get boom(): never {
+        throw new Error('unreadable');
+      },
+    };
+
+    rememberCallResult({ ...answered('call_bigint', 'x'), structuredContent: { value: 1n } });
+    rememberCallResult({ ...answered('call_cycle', 'x'), structuredContent: cyclic });
+    rememberCallResult({ ...answered('call_throw', 'x'), structuredContent: throwing });
+
+    const boxedBigInt = new Object(1n) as unknown as Record<string, unknown>;
+    rememberCallResult({
+      ...answered('call_boxed_bigint', 'x'),
+      structuredContent: boxedBigInt,
+    });
+
+    expect(mcpCallResultOf('call_bigint')).toBeDefined();
+    expect(mcpCallResultOf('call_cycle')).toBeDefined();
+    expect(mcpCallResultOf('call_throw')).toBeDefined();
+    expect(mcpCallResultOf('call_boxed_bigint')).toBeDefined();
+  });
+
+  it('uses boxed primitives conversion methods when sizing', () => {
+    const expanding = Reflect.construct(String, ['small']);
+    Object.defineProperty(expanding, 'toString', {
+      value: () => '"'.repeat(600_000),
+    });
+    rememberCallResult({
+      ...answered('call_boxed_string', 'x'),
+      structuredContent: { value: expanding } as unknown as Record<string, unknown>,
+    });
+
+    const widening = Reflect.construct(Number, [1]);
+    Object.defineProperty(widening, 'valueOf', { value: () => 12_345 });
+    const makeAnswer = (callId: string, text: string) => ({
+      ...answered(callId, text),
+      structuredContent: { value: widening } as unknown as Record<string, unknown>,
+    });
+    const baseLength = JSON.stringify(makeAnswer('call_boxed_a', '')).length;
+    const exact = makeAnswer('call_boxed_a', 'x'.repeat(1_000_000 - baseLength));
+    const over = makeAnswer('call_boxed_b', 'x'.repeat(1_000_001 - baseLength));
+    expect(JSON.stringify(exact).length).toBe(1_000_000);
+    expect(JSON.stringify(over).length).toBe(1_000_001);
+
+    rememberCallResult(exact);
+    rememberCallResult(over);
+
+    expect(mcpCallResultOf('call_boxed_string')).toBeUndefined();
+    expect(mcpCallResultOf('call_boxed_a')).toBe(exact);
+    expect(mcpCallResultOf('call_boxed_b')).toBeUndefined();
+  });
+
+  it('snapshots an array length before reading its elements when sizing', () => {
+    const makeArray = () => {
+      const array: unknown[] = [1, 2, 3];
+      Object.defineProperty(array, 0, {
+        enumerable: true,
+        get() {
+          array.length = 1;
+          return 1;
+        },
+      });
+      return array;
+    };
+    const makeAnswer = (callId: string, text: string) => ({
+      ...answered(callId, text),
+      structuredContent: { items: makeArray() } as unknown as Record<string, unknown>,
+    });
+    const rawLength = JSON.stringify(makeAnswer('call_length_a', '')).length;
+    const exactText = 'x'.repeat(1_000_000 - rawLength);
+    const overText = 'x'.repeat(1_000_001 - rawLength);
+    expect(JSON.stringify(makeAnswer('call_length_a', exactText)).length).toBe(1_000_000);
+    expect(JSON.stringify(makeAnswer('call_length_b', overText)).length).toBe(1_000_001);
+    const exact = makeAnswer('call_length_a', exactText);
+    const over = makeAnswer('call_length_b', overText);
+
+    rememberCallResult(exact);
+    rememberCallResult(over);
+
+    expect(mcpCallResultOf('call_length_a')).toBe(exact);
+    expect(mcpCallResultOf('call_length_b')).toBeUndefined();
+  });
+
+  it('ignores a spoofed toStringTag when sizing an object', () => {
+    const spoofed = {
+      [Symbol.toStringTag]: 'Number',
+      huge: 'x'.repeat(1_200_000),
+    };
+
+    rememberCallResult({ ...answered('call_spoofed', 'x'), structuredContent: spoofed });
+
+    expect(mcpCallResultOf('call_spoofed')).toBeUndefined();
+  });
 });

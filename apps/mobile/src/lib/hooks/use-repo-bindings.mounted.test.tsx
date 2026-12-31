@@ -53,7 +53,9 @@ vi.mock('@/lib/trpc', () => {
 });
 
 vi.mock('sonner-native', () => ({ toast: { error: vi.fn() } }));
-vi.mock('react-native', () => ({ AccessibilityInfo: { announceForAccessibility: vi.fn() } }));
+vi.mock('react-native', () => ({
+  AccessibilityInfo: { announceForAccessibility: vi.fn(), sendAccessibilityEvent: vi.fn() },
+}));
 
 vi.mock('@/lib/a11y/announce', () => ({ announceForA11y: vi.fn() }));
 

@@ -1,6 +1,7 @@
 /* eslint-disable max-lines -- one hook owns the profile CRUD, default switch, vars, commands, and skills mutation contracts */
 import { type QueryKey, useMutation, useQueryClient } from '@tanstack/react-query';
-import { toast } from 'sonner-native';
+
+import { announcingToast } from '@/lib/a11y/announcing-toast';
 
 import { agentProfileMutationErrorMessage } from '@/lib/agent-profile-error-copy';
 import {
@@ -156,7 +157,7 @@ export function useAgentProfileMutations(
     });
   };
   const toastError = (error: { message: string }) => {
-    toast.error(agentProfileMutationErrorMessage(error.message));
+    announcingToast.error(agentProfileMutationErrorMessage(error.message));
   };
   // `networkMode: 'always'` keeps a save settling while the online manager is
   // offline (NetInfo can misreport while the backend is reachable): the request

@@ -2,7 +2,7 @@ import { i18n } from '@/i18n';
 import { announcingToast } from '@/lib/a11y/announcing-toast';
 
 import { confirmRemoteSessionExit } from './remote-session-exit-confirmation';
-import { exitErrorCopy, isNonRetryableExitError } from './remote-session-exit-messages';
+import { classifyExitError } from './remote-session-exit-messages';
 
 type ExitRemoteSessionFromListInput = {
   confirm: () => Promise<boolean>;
@@ -37,20 +37,15 @@ export async function exitRemoteSessionFromList({
       try {
         await sendExit();
       } catch (error) {
-        const message =
-          error instanceof Error ? error.message : i18n.t('agentChat.remoteSession.failedToExit');
-        // The three pinned SDK messages are a producer/consumer contract,
-        // matched in English by `remote-session-exit-messages`. Once matched,
-        // show the reader their own language.
-        const shown = exitErrorCopy(message) ?? message;
-        if (isNonRetryableExitError(message)) {
+        const { message, retryable } = classifyExitError(error);
+        if (!retryable) {
           // Fail-closed: the SDK signalled "do not send". No CTA so the user
           // sees the copy but cannot trigger another attempt.
-          announcingToast.error(shown);
+          announcingToast.error(message);
         } else {
           // Retryable transport / ACK failure. The retry action re-runs the
           // send without a second confirm.
-          announcingToast.error(shown, {
+          announcingToast.error(message, {
             action: {
               label: i18n.t('common.tryAgain'),
               onClick: () => {

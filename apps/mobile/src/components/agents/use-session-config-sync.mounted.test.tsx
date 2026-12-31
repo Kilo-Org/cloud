@@ -189,6 +189,38 @@ describe('useSessionConfigSync mode seeding', () => {
     expect(seen.current).toBe('reviewer');
   });
 
+  it('does not keep a stale mode when the live sessionConfig clears its mode', async () => {
+    const { renderer, seen } = await mountProbe(
+      spawnedRemoteInputs({
+        sessionConfig: { mode: 'debug', model: null, variant: null },
+      })
+    );
+    expect(seen.current).toBe('debug');
+
+    await updateProbe(
+      renderer,
+      spawnedRemoteInputs({
+        sessionConfig: { mode: null, model: null, variant: null },
+      }),
+      seen
+    );
+
+    expect(seen.current).toBe('code');
+  });
+
+  it('does not carry a session mode into another session with no reported mode', async () => {
+    const { renderer, seen } = await mountProbe(
+      spawnedRemoteInputs({
+        sessionConfig: { mode: 'debug', model: null, variant: null },
+      })
+    );
+    expect(seen.current).toBe('debug');
+
+    await updateProbe(renderer, spawnedRemoteInputs({ sessionId: 'k2' }), seen);
+
+    expect(seen.current).toBe('code');
+  });
+
   it('does not carry a pick made in one session into another', async () => {
     const { renderer, seen } = await mountProbe(
       spawnedRemoteInputs({ fetchedData: null, sessionConfig: null })

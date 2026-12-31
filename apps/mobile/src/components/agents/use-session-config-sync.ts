@@ -1,5 +1,5 @@
 import { type ResolvedSession } from '@kilocode/cloud-agent-sdk';
-import { useCallback, useEffect, useState } from 'react';
+import { useCallback, useState } from 'react';
 
 import { type AgentMode, normalizeAgentMode } from '@/components/agents/mode-normalize';
 import { type SessionModelOption } from '@/lib/hooks/use-session-model-options';
@@ -38,13 +38,10 @@ type UseSessionConfigSyncOptions = ResolveSessionConfigSelectionOptions & {
 };
 
 /**
- * Who owns the composer's mode. A mode the person picked outlives the session
- * row that lands after it; the pick names its session, so it never leaks into
- * another.
+ * A mode the person picked outlives the session row that lands after it; the
+ * pick names its session, so it never leaks into another.
  */
-type ModeChoice =
-  | { readonly kind: 'session'; readonly mode: AgentMode }
-  | { readonly kind: 'picked'; readonly sessionId: string; readonly mode: AgentMode };
+type ModePick = { readonly sessionId: string; readonly mode: AgentMode };
 
 type UseSessionConfigSyncResult = {
   currentMode: AgentMode;
@@ -128,34 +125,27 @@ export function useSessionConfigSync({
     cloudAgentModelOverride,
   });
   const sessionMode = sessionConfig != null ? sessionConfig.mode : fetchedData?.mode;
-  const [modeChoice, setModeChoice] = useState<ModeChoice>(() => ({
-    kind: 'session',
-    mode: resolveInitialMode(sessionMode, spawnedMode),
-  }));
-
-  useEffect(() => {
-    if (sessionMode) {
-      /* A row that lands after a pick may not replace it: the pick is the person
-         answering, and the row is about the session as it was before they did.
-         The pick names its session, so another session's row replaces the seed
-         rather than a choice made in a different chat. */
-      setModeChoice(held =>
-        held.kind === 'picked' && held.sessionId === sessionId
-          ? held
-          : { kind: 'session', mode: normalizeAgentMode(sessionMode) }
-      );
-    }
-  }, [sessionMode, sessionId]);
+  const [modePick, setModePick] = useState<ModePick | null>(null);
 
   const setCurrentMode = useCallback(
     (mode: AgentMode) => {
-      setModeChoice({ kind: 'picked', sessionId, mode });
+      setModePick({ sessionId, mode });
     },
     [sessionId]
   );
 
+  /* A pick applies only to the session that made it, and outlives that
+     session's row: the row may describe the session as it was before the
+     person answered. Otherwise the mode is derived from the active session's
+     current config on every render, so clearing a live mode or switching
+     sessions never revives a previous value. */
+  const currentMode =
+    modePick?.sessionId === sessionId
+      ? modePick.mode
+      : resolveInitialMode(sessionMode, spawnedMode);
+
   return {
-    currentMode: modeChoice.mode,
+    currentMode,
     currentModel: selection.model,
     currentVariant: selection.variant,
     setCurrentMode,

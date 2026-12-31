@@ -1,10 +1,4 @@
-import {
-  hashKey,
-  type QueryClient,
-  type QueryKey,
-  useMutation,
-  useQueryClient,
-} from '@tanstack/react-query';
+import { hashKey, useMutation, useQueryClient } from '@tanstack/react-query';
 import { type inferRouterInputs, type MobileRouter } from '@kilocode/trpc/mobile';
 
 import {
@@ -18,6 +12,7 @@ import {
   type OrgWithMembers,
 } from '@/lib/hooks/use-organization-queries';
 import { reconcileFirstPage } from '@/lib/query/infinite-retention';
+import { setDataPreservingUpdatedAt } from '@/lib/query/preserve-updated-at';
 import { announceTrialRefusal } from '@/lib/refusal-toast';
 import { isTrialExpiredRefusal, organizationErrorMessage } from '@/lib/server-error-copy';
 import {
@@ -68,34 +63,6 @@ function filterMembers<T extends OrgWithMembers>(
   fn: (member: T['members'][number]) => boolean
 ): T {
   return { ...old, members: old.members.filter(fn) };
-}
-
-/**
- * Writes an optimistic patch or rollback without advancing `dataUpdatedAt`.
- *
- * `setQueryData` stamps the cache entry as if it had just been fetched, but
- * these mutation writes only change member/settings fields and leave the
- * organization's parent link untouched. `useOrgParentLink` compares the list
- * and membership `dataUpdatedAt` to pick the fresher parent link, so stamping
- * an unrelated write could make a stale cached parent id look newer than a
- * fresher real fetch in the other cache entry.
- */
-function setDataPreservingUpdatedAt<T>(
-  queryClient: QueryClient,
-  queryKey: QueryKey,
-  {
-    update,
-    updatedAt,
-  }: {
-    update: (old: T | undefined) => T | undefined;
-    updatedAt: number | undefined;
-  }
-) {
-  if (updatedAt === undefined) {
-    queryClient.setQueryData<T>(queryKey, update);
-    return;
-  }
-  queryClient.setQueryData<T>(queryKey, update, { updatedAt });
 }
 
 type UseOrganizationMutationsOptions = {

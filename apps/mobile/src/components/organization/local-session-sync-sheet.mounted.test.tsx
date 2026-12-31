@@ -1,4 +1,5 @@
-import { createElement } from 'react';
+/* eslint-disable max-lines -- one mounted suite covers the sheet's states, switch contract and close/reopen/organization lifecycle. */
+import { createElement, useState } from 'react';
 import { beforeEach, describe, expect, it, vi } from 'vitest';
 
 import { i18n } from '@/i18n';
@@ -165,6 +166,7 @@ describe('LocalSessionSyncSheet states', () => {
     expect(row.disabled).toBe(false);
     expect(row.mirrorSwitchInRtl).toBe(true);
     expect(nodesOf(renderer, 'Button')).toHaveLength(0);
+    expect(statusMessage(renderer)).toBeNull();
     unmount();
   });
 
@@ -244,6 +246,85 @@ describe('LocalSessionSyncSheet states', () => {
     }
     const texts = nodesOf(renderer, 'Text').map(node => String(propsOf(node).children));
     expect(texts).toContain(i18n.t('organization.localSessionSync.invalidMessageTrialReadonly'));
+    unmount();
+  });
+});
+
+const lifecycle = vi.hoisted(() => ({
+  setVisible: undefined as ((visible: boolean) => void) | undefined,
+  setOrganizationId: undefined as ((organizationId: string) => void) | undefined,
+}));
+
+function LifecycleHarness() {
+  const [visible, setVisible] = useState(true);
+  const [organizationId, setOrganizationId] = useState('org-1');
+  lifecycle.setVisible = setVisible;
+  lifecycle.setOrganizationId = setOrganizationId;
+  return createElement(LocalSessionSyncSheet, {
+    visible,
+    onClose: () => undefined,
+    organizationId,
+    canManageBilling: true,
+    isTrialReadOnly: false,
+  });
+}
+
+describe('LocalSessionSyncSheet lifecycle', () => {
+  it('clears save feedback across close, reopen, and organization changes', async () => {
+    query.data = { settings: { localSessionSync: 'allow' } };
+    const { renderer, unmount } = await renderWithProviders(createElement(LifecycleHarness));
+
+    act(() => {
+      preferenceRow(renderer).onValueChange(false);
+    });
+    const savedCallbacks = update.mutate.mock.calls[0]?.[1] as
+      | { onSuccess?: () => void }
+      | undefined;
+    act(() => {
+      savedCallbacks?.onSuccess?.();
+    });
+    expect(statusMessage(renderer)).toBe(i18n.t('organization.localSessionSync.saved'));
+
+    act(() => {
+      lifecycle.setVisible?.(false);
+    });
+    expect(statusMessage(renderer)).toBeNull();
+    act(() => {
+      lifecycle.setVisible?.(true);
+    });
+    expect(statusMessage(renderer)).toBeNull();
+
+    act(() => {
+      preferenceRow(renderer).onValueChange(false);
+    });
+    const lateCallbacks = update.mutate.mock.calls[1]?.[1] as
+      | { onSuccess?: () => void }
+      | undefined;
+    act(() => {
+      lifecycle.setVisible?.(false);
+    });
+    act(() => {
+      lateCallbacks?.onSuccess?.();
+    });
+    act(() => {
+      lifecycle.setVisible?.(true);
+    });
+    expect(statusMessage(renderer)).toBeNull();
+
+    act(() => {
+      preferenceRow(renderer).onValueChange(false);
+    });
+    const switchCallbacks = update.mutate.mock.calls[2]?.[1] as
+      | { onSuccess?: () => void }
+      | undefined;
+    act(() => {
+      switchCallbacks?.onSuccess?.();
+    });
+    expect(statusMessage(renderer)).toBe(i18n.t('organization.localSessionSync.saved'));
+    act(() => {
+      lifecycle.setOrganizationId?.('org-2');
+    });
+    expect(statusMessage(renderer)).toBeNull();
     unmount();
   });
 });

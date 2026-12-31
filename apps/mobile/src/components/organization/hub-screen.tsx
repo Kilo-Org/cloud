@@ -63,7 +63,7 @@ import { NEUTRAL_TINT, type Tint, toneColor } from '@/lib/agent-color';
 import { openAppShellHandoff } from '@/lib/app-shell-handoff';
 import { isolateLtrBidiText } from '@/lib/bidi';
 import { useCanLinkExternalPurchase } from '@/lib/billing/external-purchase-link';
-import { WEB_BASE_URL } from '@/lib/config';
+import { IS_PRODUCTION_BUILD, WEB_BASE_URL } from '@/lib/config';
 import { organizationBillingUrl } from '@/lib/credits/add-credits-destination';
 import { openExternalUrl } from '@/lib/external-link';
 import { formatPrefixedMoney } from '@/lib/format';
@@ -260,7 +260,7 @@ export function OrganizationHubScreen({ organizationIdOverride }: OrganizationHu
   // organizationAdmin procedure enforces. The row resolves the stored value
   // the same way the web card does: undefined defaults to allow, while an
   // unreadable value names itself instead of rendering as a clean off.
-  const showLocalSessionSync = canManageOrganization(role);
+  const showLocalSessionSync = canManageOrganization(role) && IS_PRODUCTION_BUILD;
   const localSessionSyncSubtitle = localSessionSyncSubtitleFor({
     policy:
       orgWithMembers.data != null
@@ -671,6 +671,7 @@ export function OrganizationHubScreen({ organizationIdOverride }: OrganizationHu
 
       {showLocalSessionSync && (
         <LocalSessionSyncSheet
+          key={organizationId}
           visible={localSessionSyncVisible}
           onClose={() => {
             setLocalSessionSyncVisible(false);

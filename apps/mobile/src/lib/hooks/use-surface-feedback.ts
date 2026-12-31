@@ -25,12 +25,15 @@ type SurfaceFeedbackController<Failure extends SurfaceFailure> = {
   readonly begin: () => SurfaceAttempt<Failure> | null;
   /** Stable identity. Retires a failure the surface still shows; never touches pending. */
   readonly clearWhere: (matches: (failure: Failure) => boolean) => void;
+  /** Stable identity. Forgets the surface's outcome and invalidates in-flight attempts. */
+  readonly invalidateAll: () => void;
 };
 
 type KeyedSurfaceFeedbackController<Key extends string, Failure extends SurfaceFailure> = {
   readonly snapshot: SurfaceFeedbackSnapshot<Key, Failure>;
   readonly begin: (key: Key) => SurfaceAttempt<Failure> | null;
   readonly clearWhere: (key: Key, matches: (failure: Failure) => boolean) => void;
+  readonly invalidateAll: () => void;
 };
 
 const IDLE_DEFAULT: SurfaceFeedback<never> = { status: 'idle' };
@@ -57,7 +60,10 @@ export function useKeyedSurfaceFeedback<
     },
     [store]
   );
-  return { snapshot, begin, clearWhere };
+  const invalidateAll = useCallback(() => {
+    store.invalidateAll();
+  }, [store]);
+  return { snapshot, begin, clearWhere, invalidateAll };
 }
 
 export function useSurfaceFeedback<
@@ -67,6 +73,7 @@ export function useSurfaceFeedback<
     snapshot,
     begin: beginKeyed,
     clearWhere: clearWhereKeyed,
+    invalidateAll,
   } = useKeyedSurfaceFeedback<typeof DEFAULT_KEY, Failure>();
   const feedback: SurfaceFeedback<Failure> = snapshot.states.get(DEFAULT_KEY) ?? IDLE_DEFAULT;
   const begin = useCallback(() => beginKeyed(DEFAULT_KEY), [beginKeyed]);
@@ -81,5 +88,6 @@ export function useSurfaceFeedback<
     failure: feedback.status === 'failed' ? feedback.failure : null,
     begin,
     clearWhere,
+    invalidateAll,
   };
 }

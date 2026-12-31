@@ -1,7 +1,9 @@
+/* eslint-disable max-lines -- one sheet owns loading, error, switch, repair and save feedback states for one setting. */
 import {
   type OrganizationLocalSessionSyncPolicy,
   resolveOrganizationLocalSessionSyncPolicy,
 } from '@kilocode/app-shared/organizations';
+import { useEffect } from 'react';
 import { useTranslation } from 'react-i18next';
 import { useWindowDimensions, View } from 'react-native';
 
@@ -75,10 +77,6 @@ function LocalSessionSyncReadyBody({
     statusMessage = t('organization.localSessionSync.saveError', {
       message: saveStatus.message,
     });
-  } else if (!unreadable) {
-    statusMessage = t(
-      enabled ? 'organization.localSessionSync.allowed' : 'organization.localSessionSync.denied'
-    );
   }
 
   return (
@@ -240,8 +238,21 @@ export function LocalSessionSyncSheet({
 }: LocalSessionSyncSheetProps) {
   const orgWithMembers = useOrgWithMembers(organizationId);
   const update = useUpdateOrgLocalSessionSync(organizationId, canManageBilling);
-  const { feedback, begin } = useSurfaceFeedback<SettingsSaveFailure>();
+  const { feedback, begin, invalidateAll } = useSurfaceFeedback<SettingsSaveFailure>();
   const saveStatus = saveStatusFor(feedback);
+
+  useEffect(() => {
+    if (!visible) {
+      invalidateAll();
+    }
+  }, [visible, invalidateAll]);
+
+  useEffect(
+    () => () => {
+      invalidateAll();
+    },
+    [organizationId, invalidateAll]
+  );
 
   const submitPolicy = (policy: OrganizationLocalSessionSyncPolicy) => {
     const attempt = begin();

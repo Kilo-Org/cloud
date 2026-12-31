@@ -206,16 +206,12 @@ export function renderRowTrailing(trailing: RowTrailingSpec | undefined): ReactN
         },
         thumbColor: trailing.thumbColor,
         trackColor: trailing.trackColor,
-        style: SWITCH_BOX_STYLE,
+        style:
+          trailing.switchStyle === undefined
+            ? SWITCH_BOX_STYLE
+            : [SWITCH_BOX_STYLE, trailing.switchStyle],
       };
-      if (trailing.switchStyle === undefined) {
-        return <Switch {...props} />;
-      }
-      return (
-        <View style={trailing.switchStyle}>
-          <Switch {...props} />
-        </View>
-      );
+      return <Switch {...props} />;
     }
     case 'value': {
       const props = {

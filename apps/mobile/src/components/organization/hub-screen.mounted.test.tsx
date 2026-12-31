@@ -61,6 +61,7 @@ const membersQuery = vi.hoisted(() => ({
 // The membership read settles offline (`SETTLE_WHILE_OFFLINE`), so the screen's
 // offline wording reads the committed connectivity state; the harness carries it.
 const connectivity = vi.hoisted(() => ({ value: 'online' as 'online' | 'offline' | 'unknown' }));
+const appConfig = vi.hoisted(() => ({ isProductionBuild: true }));
 
 vi.mock('expo-router', () => ({
   useRouter: () => ({ push: routerPush }),
@@ -134,7 +135,12 @@ vi.mock('@/lib/organization-context', () => ({
   useOrganization: () => ({ organizationId: 'org-1', setOrganizationId: vi.fn() }),
 }));
 
-vi.mock('@/lib/config', () => ({ WEB_BASE_URL: 'https://app.kilo.test' }));
+vi.mock('@/lib/config', () => ({
+  WEB_BASE_URL: 'https://app.kilo.test',
+  get IS_PRODUCTION_BUILD() {
+    return appConfig.isProductionBuild;
+  },
+}));
 
 /** Whether the storefront rule lets the lapsed-plan banner link to the web. */
 const storefrontRule = vi.hoisted(() => ({ linkAllowed: true }));
@@ -356,6 +362,7 @@ beforeEach(() => {
   membersQuery.data = { parent_organization_id: null, settings: {} };
   membersQuery.isError = false;
   connectivity.value = 'online';
+  appConfig.isProductionBuild = true;
   membersQuery.refetch.mockClear();
 });
 
@@ -1406,6 +1413,13 @@ describe('Organization hub local session sync row', () => {
       unmount();
     }
   );
+
+  it('hides the local session sync row outside a production build', async () => {
+    appConfig.isProductionBuild = false;
+    const { renderer, unmount } = await renderHub();
+    expect(localSessionSyncRow(renderer)).toBeUndefined();
+    unmount();
+  });
 
   it('shows the resolved status for owners and admins', async () => {
     membersQuery.data = { parent_organization_id: null, settings: {} };

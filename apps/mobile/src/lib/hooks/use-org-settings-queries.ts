@@ -6,6 +6,7 @@ import { toast } from 'sonner-native';
 import { orgAuditLogQueryKey } from '@/lib/hooks/use-org-billing-queries';
 import { type OrgWithMembers } from '@/lib/hooks/use-organization-queries';
 import { reconcileFirstPage } from '@/lib/query/infinite-retention';
+import { setDataPreservingUpdatedAt } from '@/lib/query/preserve-updated-at';
 import { SETTLE_WHILE_OFFLINE } from '@/lib/query/settle-while-offline';
 import { organizationErrorMessage } from '@/lib/server-error-copy';
 import { useTRPC } from '@/lib/trpc';
@@ -194,9 +195,10 @@ export function useUpdateOrgLocalSessionSync(
           return;
         }
         const key = trpc.organizations.withMembers.queryKey({ organizationId });
-        queryClient.setQueryData<OrgWithMembers>(key, old =>
-          old === undefined ? old : withLocalSessionSync(old, localSessionSync)
-        );
+        setDataPreservingUpdatedAt<OrgWithMembers>(queryClient, key, {
+          update: old => (old === undefined ? old : withLocalSessionSync(old, localSessionSync)),
+          updatedAt: queryClient.getQueryState(key)?.dataUpdatedAt,
+        });
         await queryClient.invalidateQueries({ queryKey: key });
         await reconcileFirstPage(queryClient, orgAuditLogQueryKey(organizationId));
       },

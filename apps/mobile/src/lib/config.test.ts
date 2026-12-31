@@ -94,6 +94,23 @@ describe('KILO_MCP_URL', () => {
   });
 });
 
+describe('IS_PRODUCTION_BUILD', () => {
+  async function flag() {
+    const config = await vi.importActual<typeof Config>('@/lib/config');
+    return config.IS_PRODUCTION_BUILD;
+  }
+
+  it('is true for a production build', async () => {
+    state.extra = { ...REQUIRED_EXTRA, isProductionBuild: true };
+    await expect(flag()).resolves.toBe(true);
+  });
+
+  it('is false outside a production build', async () => {
+    state.extra = { ...REQUIRED_EXTRA, isProductionBuild: false };
+    await expect(flag()).resolves.toBe(false);
+  });
+});
+
 describe('SESSION_SYNC_URL', () => {
   async function syncUrl() {
     const config = await vi.importActual<typeof Config>('@/lib/config');

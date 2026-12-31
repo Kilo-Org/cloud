@@ -334,7 +334,7 @@ describe('organization settings saves refresh the audit log', () => {
       settings: { localSessionSync: 'allow', data_collection: 'deny' },
       effectiveSsoPolicy: { required: false, source: null, domains: [], configurationError: false },
     } as unknown as OrgWithMembers;
-    queryClient.setQueryData(key, initial);
+    queryClient.setQueryData(key, initial, { updatedAt: 1_234 });
     const { renderer, unmount } = await renderWithProviders(
       createElement<ProbeProps<{ organizationId: string; localSessionSync: 'allow' | 'deny' }>>(
         Probe,
@@ -357,6 +357,7 @@ describe('organization settings saves refresh the audit log', () => {
       localSessionSync: 'deny',
       data_collection: 'deny',
     });
+    expect(queryClient.getQueryState(key)?.dataUpdatedAt).toBe(1_234);
     unmount();
   });
 

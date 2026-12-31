@@ -11,6 +11,13 @@ import {
 
 const extra = expoConstants.expoConfig?.extra;
 
+/**
+ * Whether this bundle was built for the production store release. The server
+ * gates production-only organization settings on the same production runtime
+ * check; non-production app builds target non-production backends.
+ */
+export const IS_PRODUCTION_BUILD: boolean = extra?.isProductionBuild === true;
+
 function required(key: keyof typeof ENV_KEYS): string {
   const value = extra?.[key] as string | undefined;
   if (!value) {

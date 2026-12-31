@@ -126,21 +126,14 @@ describe('PreferenceRow', () => {
       onValueChange: () => undefined,
     });
     const toggle = root.find(node => Object.is(node.type, 'Switch'));
-    const mirror = toggle.parent;
-    const mirroredBox = root.findAll(
-      node =>
-        Object.is(node.type, 'View') &&
-        typeof node.props.style === 'object' &&
-        node.props.style !== null &&
-        'transform' in node.props.style
-    )[0];
-
-    expect(mirror).toBeDefined();
-    expect(mirroredBox?.props.style).toEqual({ transform: [{ scaleX: -1 }] });
-    expect(toggle.props.style).toEqual([
-      expect.objectContaining({ minHeight: 44, minWidth: 44 }),
-      expect.objectContaining({ marginVertical: expect.any(Number) }),
-    ]);
+    const styles = (toggle.props.style as unknown[]).flat(Infinity) as Record<string, unknown>[];
+    expect(styles).toEqual(
+      expect.arrayContaining([
+        expect.objectContaining({ minHeight: 44, minWidth: 44 }),
+        expect.objectContaining({ marginVertical: expect.any(Number) }),
+        expect.objectContaining({ transform: [{ scaleX: -1 }] }),
+      ])
+    );
   });
 
   it('moves the switch when the title is pressed, so a tap on the label is a tap on the control', () => {

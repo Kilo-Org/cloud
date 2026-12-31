@@ -1366,6 +1366,443 @@ describe('personal subscription destroy collapse', () => {
     expect(console.log).not.toHaveBeenCalled();
   });
 
+  it('collapses duplicate canceled suspended trial rows for a legacy non-UUID user instead of refusing', async () => {
+    const user = await insertTestUser({
+      id: 'legacy-google-subject-collapse',
+      google_user_email: 'destroy-collapse-duplicate-trials@example.com',
+    });
+
+    const instanceIdA = crypto.randomUUID();
+    const instanceIdB = crypto.randomUUID();
+    const subscriptionA = crypto.randomUUID();
+    const subscriptionB = crypto.randomUUID();
+
+    await insertPersonalInstance({
+      id: instanceIdA,
+      userId: user.id,
+      createdAt: '2026-04-01T00:00:00.000Z',
+    });
+    await insertPersonalInstance({
+      id: instanceIdB,
+      userId: user.id,
+      createdAt: '2026-04-01T00:00:02.000Z',
+      destroyedAt: '2026-04-01T00:06:00.000Z',
+    });
+
+    await insertPersonalSubscription({
+      id: subscriptionA,
+      userId: user.id,
+      instanceId: instanceIdA,
+      createdAt: '2026-04-01T00:00:00.000Z',
+      plan: 'trial',
+      status: 'canceled',
+      suspendedAt: '2026-04-01T00:05:00.000Z',
+      trialEndsAt: '2026-04-08T00:00:00.000Z',
+    });
+    await insertPersonalSubscription({
+      id: subscriptionB,
+      userId: user.id,
+      instanceId: instanceIdB,
+      createdAt: '2026-04-01T00:00:02.000Z',
+      plan: 'trial',
+      status: 'canceled',
+      suspendedAt: '2026-04-01T00:05:02.000Z',
+      trialEndsAt: '2026-04-08T00:00:02.000Z',
+    });
+
+    await db.transaction(async tx => {
+      await markInstanceDestroyedWithPersonalSubscriptionCollapse({
+        actor: TEST_ACTOR,
+        executor: tx,
+        instanceId: instanceIdA,
+        reason: DESTROY_REASON,
+        userId: user.id,
+      });
+    });
+
+    await expectCurrentHead({ subscriptionId: subscriptionB, userId: user.id });
+
+    const subscriptions = await listUserSubscriptions(user.id);
+    expectTransferredToTargets(subscriptions, {
+      [subscriptionA]: subscriptionB,
+      [subscriptionB]: null,
+    });
+
+    await expectChangeLogsForSubscriptions([
+      {
+        subscriptionId: subscriptionA,
+        action: 'reassigned',
+        reason: DESTROY_REASON,
+        beforeTransferredTo: null,
+        afterTransferredTo: subscriptionB,
+        beforePlan: 'trial',
+        beforeStatus: 'canceled',
+      },
+    ]);
+
+    expectCollapseStructuredLog({
+      userId: user.id,
+      destroyedInstanceId: instanceIdA,
+      rowCountTotal: 2,
+      rowCountAlive: 0,
+      headSubscriptionId: subscriptionB,
+      headPlan: 'trial',
+      headStatus: 'canceled',
+      headStripeSubscriptionId: null,
+      updateCount: 1,
+    });
+  });
+
+  it('destroys duplicate canceled suspended trial instances in sequence and collapses them', async () => {
+    const user = await insertTestUser({
+      google_user_email: 'destroy-collapse-sequential-duplicates@example.com',
+    });
+
+    const instanceA = crypto.randomUUID();
+    const instanceB = crypto.randomUUID();
+    const subscriptionA = crypto.randomUUID();
+    const subscriptionB = crypto.randomUUID();
+
+    await insertPersonalInstance({
+      id: instanceA,
+      userId: user.id,
+      createdAt: '2026-04-01T00:00:00.000Z',
+    });
+    await insertPersonalInstance({
+      id: instanceB,
+      userId: user.id,
+      createdAt: '2026-04-01T00:00:02.000Z',
+    });
+
+    await insertPersonalSubscription({
+      id: subscriptionA,
+      userId: user.id,
+      instanceId: instanceA,
+      createdAt: '2026-04-01T00:00:00.000Z',
+      plan: 'trial',
+      status: 'canceled',
+      suspendedAt: '2026-04-01T00:05:00.000Z',
+    });
+    await insertPersonalSubscription({
+      id: subscriptionB,
+      userId: user.id,
+      instanceId: instanceB,
+      createdAt: '2026-04-01T00:00:02.000Z',
+      plan: 'trial',
+      status: 'canceled',
+      suspendedAt: '2026-04-01T00:05:02.000Z',
+    });
+
+    await db.transaction(async tx => {
+      await markInstanceDestroyedWithPersonalSubscriptionCollapse({
+        actor: TEST_ACTOR,
+        executor: tx,
+        instanceId: instanceB,
+        reason: DESTROY_REASON,
+        userId: user.id,
+      });
+    });
+
+    const subscriptionsAfterFirstDestroy = await listUserSubscriptions(user.id);
+    expectTransferredToTargets(subscriptionsAfterFirstDestroy, {
+      [subscriptionA]: null,
+      [subscriptionB]: null,
+    });
+
+    await db.transaction(async tx => {
+      await markInstanceDestroyedWithPersonalSubscriptionCollapse({
+        actor: TEST_ACTOR,
+        executor: tx,
+        instanceId: instanceA,
+        reason: DESTROY_REASON,
+        userId: user.id,
+      });
+    });
+
+    const instances = await db
+      .select()
+      .from(kiloclaw_instances)
+      .where(eq(kiloclaw_instances.user_id, user.id));
+    expect(instances.every(instance => instance.destroyed_at !== null)).toBe(true);
+
+    await expectCurrentHead({ subscriptionId: subscriptionB, userId: user.id });
+    const subscriptions = await listUserSubscriptions(user.id);
+    expectTransferredToTargets(subscriptions, {
+      [subscriptionA]: subscriptionB,
+      [subscriptionB]: null,
+    });
+  });
+
+  it('still refuses collapse when multiple alive granting trial rows exist', async () => {
+    const user = await insertTestUser({
+      google_user_email: 'destroy-refuse-multi-trialing@example.com',
+    });
+
+    const instanceA = crypto.randomUUID();
+    const instanceB = crypto.randomUUID();
+    const subscriptionA = crypto.randomUUID();
+    const subscriptionB = crypto.randomUUID();
+
+    await insertPersonalInstance({
+      id: instanceA,
+      userId: user.id,
+      createdAt: '2026-04-01T00:00:00.000Z',
+    });
+    await insertPersonalInstance({
+      id: instanceB,
+      userId: user.id,
+      createdAt: '2026-04-01T00:00:02.000Z',
+    });
+
+    await insertPersonalSubscription({
+      id: subscriptionA,
+      userId: user.id,
+      instanceId: instanceA,
+      createdAt: '2026-04-01T00:00:00.000Z',
+      plan: 'trial',
+      status: 'trialing',
+      trialEndsAt: '2099-01-01T00:00:00.000Z',
+    });
+    await insertPersonalSubscription({
+      id: subscriptionB,
+      userId: user.id,
+      instanceId: instanceB,
+      createdAt: '2026-04-01T00:00:02.000Z',
+      plan: 'trial',
+      status: 'trialing',
+      trialEndsAt: '2099-01-01T00:00:02.000Z',
+    });
+
+    await expect(
+      db.transaction(async tx => {
+        await markInstanceDestroyedWithPersonalSubscriptionCollapse({
+          actor: TEST_ACTOR,
+          executor: tx,
+          instanceId: instanceB,
+          reason: DESTROY_REASON,
+          userId: user.id,
+        });
+      })
+    ).rejects.toThrow(PersonalSubscriptionDestroyConflictError);
+
+    const instances = await db
+      .select()
+      .from(kiloclaw_instances)
+      .where(eq(kiloclaw_instances.user_id, user.id));
+    expect(instances.every(instance => instance.destroyed_at === null)).toBe(true);
+
+    const subscriptions = await listUserSubscriptions(user.id);
+    expectTransferredToTargets(subscriptions, {
+      [subscriptionA]: null,
+      [subscriptionB]: null,
+    });
+    await expectNoChangeLogsForSubscriptions([subscriptionA, subscriptionB]);
+  });
+
+  it('still refuses collapse when multiple alive rows carry Stripe billing authority', async () => {
+    const user = await insertTestUser({
+      google_user_email: 'destroy-refuse-multi-stripe-authority@example.com',
+    });
+
+    const instanceA = crypto.randomUUID();
+    const instanceB = crypto.randomUUID();
+    const subscriptionA = crypto.randomUUID();
+    const subscriptionB = crypto.randomUUID();
+
+    await insertPersonalInstance({
+      id: instanceA,
+      userId: user.id,
+      createdAt: '2026-04-01T00:00:00.000Z',
+    });
+    await insertPersonalInstance({
+      id: instanceB,
+      userId: user.id,
+      createdAt: '2026-04-01T00:00:02.000Z',
+    });
+
+    await insertPersonalSubscription({
+      id: subscriptionA,
+      userId: user.id,
+      instanceId: instanceA,
+      createdAt: '2026-04-01T00:00:00.000Z',
+      plan: 'trial',
+      status: 'canceled',
+      suspendedAt: '2026-04-01T00:05:00.000Z',
+      stripeSubscriptionId: 'sub_destroy_collapse_authority_a',
+      paymentSource: 'stripe',
+    });
+    await insertPersonalSubscription({
+      id: subscriptionB,
+      userId: user.id,
+      instanceId: instanceB,
+      createdAt: '2026-04-01T00:00:02.000Z',
+      plan: 'trial',
+      status: 'canceled',
+      suspendedAt: '2026-04-01T00:05:02.000Z',
+      stripeSubscriptionId: 'sub_destroy_collapse_authority_b',
+      paymentSource: 'stripe',
+    });
+
+    await expect(
+      db.transaction(async tx => {
+        await markInstanceDestroyedWithPersonalSubscriptionCollapse({
+          actor: TEST_ACTOR,
+          executor: tx,
+          instanceId: instanceB,
+          reason: DESTROY_REASON,
+          userId: user.id,
+        });
+      })
+    ).rejects.toThrow(PersonalSubscriptionDestroyConflictError);
+
+    const instances = await db
+      .select()
+      .from(kiloclaw_instances)
+      .where(eq(kiloclaw_instances.user_id, user.id));
+    expect(instances.every(instance => instance.destroyed_at === null)).toBe(true);
+    const subscriptions = await listUserSubscriptions(user.id);
+    expectTransferredToTargets(subscriptions, {
+      [subscriptionA]: null,
+      [subscriptionB]: null,
+    });
+    await expectNoChangeLogsForSubscriptions([subscriptionA, subscriptionB]);
+  });
+
+  it('refuses to demote an active trial row when collapse would drop a granting row', async () => {
+    const user = await insertTestUser({
+      google_user_email: 'destroy-refuse-active-trial-demotion@example.com',
+    });
+
+    const grantedInstanceId = crypto.randomUUID();
+    const destroyedInstanceId = crypto.randomUUID();
+    const grantedSubscriptionId = crypto.randomUUID();
+    const canceledSubscriptionId = crypto.randomUUID();
+
+    await insertPersonalInstance({
+      id: grantedInstanceId,
+      userId: user.id,
+      createdAt: '2026-04-01T00:00:00.000Z',
+      destroyedAt: '2026-04-02T00:00:00.000Z',
+    });
+    await insertPersonalInstance({
+      id: destroyedInstanceId,
+      userId: user.id,
+      createdAt: '2026-04-01T00:00:02.000Z',
+    });
+
+    await insertPersonalSubscription({
+      id: grantedSubscriptionId,
+      userId: user.id,
+      instanceId: grantedInstanceId,
+      createdAt: '2026-04-01T00:00:00.000Z',
+      plan: 'trial',
+      status: 'active',
+    });
+    await insertPersonalSubscription({
+      id: canceledSubscriptionId,
+      userId: user.id,
+      instanceId: destroyedInstanceId,
+      createdAt: '2026-04-01T00:00:02.000Z',
+      plan: 'trial',
+      status: 'canceled',
+    });
+
+    await expect(
+      db.transaction(async tx => {
+        await markInstanceDestroyedWithPersonalSubscriptionCollapse({
+          actor: TEST_ACTOR,
+          executor: tx,
+          instanceId: destroyedInstanceId,
+          reason: DESTROY_REASON,
+          userId: user.id,
+        });
+      })
+    ).rejects.toBeInstanceOf(FundedRowDemotionRefusedError);
+
+    const [destroyedInstance] = await db
+      .select()
+      .from(kiloclaw_instances)
+      .where(eq(kiloclaw_instances.id, destroyedInstanceId));
+    expect(destroyedInstance?.destroyed_at).toBeNull();
+
+    const subscriptions = await listUserSubscriptions(user.id);
+    expectTransferredToTargets(subscriptions, {
+      [grantedSubscriptionId]: null,
+      [canceledSubscriptionId]: null,
+    });
+    await expectNoChangeLogsForSubscriptions([grantedSubscriptionId, canceledSubscriptionId]);
+  });
+
+  it('keeps empty and single-row destroy cases unchanged', async () => {
+    const emptyUser = await insertTestUser({
+      google_user_email: 'destroy-collapse-empty-rows@example.com',
+    });
+    const singleUser = await insertTestUser({
+      google_user_email: 'destroy-collapse-single-row@example.com',
+    });
+
+    const emptyInstanceId = crypto.randomUUID();
+    await insertPersonalInstance({
+      id: emptyInstanceId,
+      userId: emptyUser.id,
+      createdAt: '2026-04-01T00:00:00.000Z',
+    });
+
+    await db.transaction(async tx => {
+      await markInstanceDestroyedWithPersonalSubscriptionCollapse({
+        actor: TEST_ACTOR,
+        executor: tx,
+        instanceId: emptyInstanceId,
+        reason: DESTROY_REASON,
+        userId: emptyUser.id,
+      });
+    });
+
+    const [destroyedEmptyInstance] = await db
+      .select()
+      .from(kiloclaw_instances)
+      .where(eq(kiloclaw_instances.id, emptyInstanceId));
+    expect(destroyedEmptyInstance?.destroyed_at).not.toBeNull();
+
+    const singleInstanceId = crypto.randomUUID();
+    const singleSubscriptionId = crypto.randomUUID();
+    await insertPersonalInstance({
+      id: singleInstanceId,
+      userId: singleUser.id,
+      createdAt: '2026-04-01T00:00:00.000Z',
+    });
+    await insertPersonalSubscription({
+      id: singleSubscriptionId,
+      userId: singleUser.id,
+      instanceId: singleInstanceId,
+      createdAt: '2026-04-01T00:00:00.000Z',
+      plan: 'trial',
+      status: 'canceled',
+      suspendedAt: '2026-04-01T00:05:00.000Z',
+    });
+
+    await db.transaction(async tx => {
+      await markInstanceDestroyedWithPersonalSubscriptionCollapse({
+        actor: TEST_ACTOR,
+        executor: tx,
+        instanceId: singleInstanceId,
+        reason: DESTROY_REASON,
+        userId: singleUser.id,
+      });
+    });
+
+    const [destroyedSingleInstance] = await db
+      .select()
+      .from(kiloclaw_instances)
+      .where(eq(kiloclaw_instances.id, singleInstanceId));
+    expect(destroyedSingleInstance?.destroyed_at).not.toBeNull();
+
+    const singleSubscriptions = await listUserSubscriptions(singleUser.id);
+    expect(singleSubscriptions).toHaveLength(1);
+    expect(singleSubscriptions[0]?.transferred_to_subscription_id).toBeNull();
+    await expectNoChangeLogsForSubscriptions([singleSubscriptionId]);
+  });
+
   it('keeps the newest canceled trial at the head when all rows are destroyed trials', async () => {
     const user = await insertTestUser({
       google_user_email: 'destroy-collapse-all-trials@example.com',

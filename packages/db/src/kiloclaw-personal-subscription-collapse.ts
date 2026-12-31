@@ -199,6 +199,36 @@ export function isAccessGrantingSubscription(
   return false;
 }
 
+type PersonalSubscriptionCollapseProtectionShape = Pick<
+  KiloClawSubscription,
+  | 'status'
+  | 'suspended_at'
+  | 'trial_ends_at'
+  | 'stripe_subscription_id'
+  | 'stripe_schedule_id'
+  | 'scheduled_plan'
+  | 'pending_conversion'
+>;
+
+/**
+ * Whether a personal subscription row carries entitlement or billing authority
+ * that a destroy collapse must never drop or demote. Only terminal,
+ * non-granting rows (`canceled` / `unpaid`) with no Stripe subscription,
+ * Stripe schedule, or scheduled plan transition are safe to collapse away.
+ */
+function isProtectedPersonalSubscriptionRow(
+  row: PersonalSubscriptionCollapseProtectionShape,
+  now: Date
+): boolean {
+  if (row.status !== 'canceled' && row.status !== 'unpaid') return true;
+  if (isAccessGrantingSubscription(row, now)) return true;
+  if (row.stripe_subscription_id !== null) return true;
+  if (row.stripe_schedule_id !== null) return true;
+  if (row.scheduled_plan !== null) return true;
+  if (row.pending_conversion) return true;
+  return false;
+}
+
 function getHeadSelectionPriority(
   row: Pick<
     KiloClawSubscription,
@@ -475,12 +505,16 @@ export async function collapseOrphanPersonalSubscriptionsOnDestroy(params: {
   reason: string;
   userId: string;
 }): Promise<{ updatedSubscriptionIds: string[] }> {
+  const now = new Date();
   const personalRows = await listPersonalSubscriptionRows(params.executor, params.userId);
   const attachedPersonalRows = getAttachedPersonalRows(personalRows);
   const currentRows = getCurrentRows(attachedPersonalRows);
   const aliveCurrentRows = getAliveCurrentRows(attachedPersonalRows);
+  const conflictingAliveRows = aliveCurrentRows.filter(row =>
+    isProtectedPersonalSubscriptionRow(row.subscription, now)
+  );
 
-  if (aliveCurrentRows.length > 1) {
+  if (conflictingAliveRows.length > 1) {
     throw new PersonalSubscriptionDestroyConflictError({
       userId: params.userId,
       instanceId: params.destroyedInstanceId,
@@ -500,7 +534,6 @@ export async function collapseOrphanPersonalSubscriptionsOnDestroy(params: {
     return { updatedSubscriptionIds: [] };
   }
 
-  const now = new Date();
   const transferPlan = buildTransferPlan({
     rows: personalRows,
     headCandidateRows: attachedPersonalRows,
@@ -516,7 +549,7 @@ export async function collapseOrphanPersonalSubscriptionsOnDestroy(params: {
     update =>
       attachedPersonalSubscriptionIds.has(update.before.id) &&
       update.transferredToSubscriptionId !== null &&
-      getHeadSelectionPriority(update.before, now) > 0
+      isProtectedPersonalSubscriptionRow(update.before, now)
   );
 
   if (demotionCandidate) {
@@ -604,7 +637,10 @@ export async function markInstanceDestroyedWithPersonalSubscriptionCollapse(para
     const aliveCurrentRows = getAliveCurrentRows(
       await listPersonalSubscriptionRows(params.executor, params.userId)
     );
-    if (aliveCurrentRows.length > 1) {
+    const conflictingAliveRows = aliveCurrentRows.filter(row =>
+      isProtectedPersonalSubscriptionRow(row.subscription, new Date())
+    );
+    if (conflictingAliveRows.length > 1) {
       throw new PersonalSubscriptionDestroyConflictError({
         userId: params.userId,
         instanceId: params.instanceId,

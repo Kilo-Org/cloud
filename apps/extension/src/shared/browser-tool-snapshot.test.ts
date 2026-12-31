@@ -241,6 +241,46 @@ describe('buildBrowserAriaSnapshot', () => {
     );
   });
 
+  it('normalizes snapshot names with long leading whitespace and trims trailing runs', () => {
+    const name = `${' '.repeat(400)}Alpha\t\n\u00a0 Beta${' '.repeat(1000)}`;
+    const snapshot = buildBrowserAriaSnapshot([axNode({ name, nodeId: '1', role: 'heading' })]);
+
+    expect(renderBrowserAriaSnapshot(snapshot)).toBe('- heading "Alpha Beta"');
+  });
+
+  it('preserves a separator at the name length boundary and truncates after it', () => {
+    const boundary = `${'a'.repeat(299)} \t b${'c'.repeat(1000)}`;
+    const exact = `${'b'.repeat(300)}   ${'c'.repeat(1000)}`;
+    const snapshot = buildBrowserAriaSnapshot([
+      axNode({ name: boundary, nodeId: '1', role: 'heading' }),
+      axNode({ name: exact, nodeId: '2', role: 'heading' }),
+    ]);
+
+    expect(renderBrowserAriaSnapshot(snapshot)).toBe(
+      [`- heading "${'a'.repeat(299)} "`, `- heading "${'b'.repeat(300)}"`].join('\n')
+    );
+  });
+
+  it('stops scanning a long name once the bounded output is full', () => {
+    const charCodeAt = vi.spyOn(String.prototype, 'charCodeAt');
+
+    try {
+      const snapshot = buildBrowserAriaSnapshot([
+        axNode({
+          name: `${'a'.repeat(300)}${' '.repeat(10_000)}tail`,
+          nodeId: '1',
+          role: 'heading',
+        }),
+      ]);
+
+      expect(renderBrowserAriaSnapshot(snapshot)).toBe(`- heading "${'a'.repeat(300)}"`);
+      expect(charCodeAt).toHaveBeenCalled();
+      expect(charCodeAt.mock.calls.length).toBeLessThanOrEqual(512);
+    } finally {
+      charCodeAt.mockRestore();
+    }
+  });
+
   it('renders text leaves and CDP state attributes', () => {
     const snapshot = buildBrowserAriaSnapshot([
       axNode({

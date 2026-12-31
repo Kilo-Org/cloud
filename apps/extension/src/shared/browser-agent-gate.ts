@@ -616,35 +616,64 @@ export const tabsNewDestinationCheck = (
  * the tab's own origin plus every frame with a `read` grant, one probe per frame.
  * A download that the call starts is classified after it ran, by the runtime.
  */
-const sensitiveStepFor = async (input: {
+interface SensitiveStepInput {
   readonly args: Record<string, unknown>;
   readonly authorized: readonly BrowserGrant[];
   readonly childSessions: ReadonlyMap<string, string>;
   readonly frames: readonly BrowserAgentFrame[];
-  /** The target is a frame whose own document this read could not place, so its page is unknown. */
-  readonly framePageUnknown?: boolean;
+  /** Whether the target is a frame whose own document the action-frame read may not be able to place. */
+  readonly frameTargetIsChild?: boolean;
   /** Handles the main frame's isolated world resolved for ref targets during this preflight. */
   readonly mainNodeObjectIds: ReadonlyMap<number, string>;
   readonly memo: PreflightMemo;
   readonly origin: string;
-  readonly pageUrl: string | undefined;
+  /** Reads the fresh action-frame inventory's URL for the target; uploads never call it. */
+  readonly readPageUrl: () => Promise<string | undefined>;
   readonly resolveTarget: TargetResolver;
   readonly session: GateSession;
   readonly toolName: string;
-}): Promise<BrowserSensitiveStep | undefined> => {
+}
+
+const sensitiveStepFor = async (
+  input: SensitiveStepInput
+): Promise<BrowserSensitiveStep | undefined> => {
   if (isUploadCall(input.toolName, input.args)) {
     return { origin: input.origin, reason: SENSITIVE_REASON.fileUpload };
   }
 
-  if (isOAuthConsentUrl(input.pageUrl)) {
+  // The fresh frame read and the independent target or script probes overlap; the page's precedence is applied once both settle.
+  const pageUrlPromise = input.readPageUrl();
+  const [pageUrlResult, probeResult] = await Promise.allSettled([
+    pageUrlPromise,
+    probeSensitiveStepFor(input),
+  ]);
+
+  if (pageUrlResult.status === 'rejected') {
+    throw pageUrlResult.reason;
+  }
+
+  if (probeResult.status === 'rejected') {
+    throw probeResult.reason;
+  }
+
+  const pageUrl = pageUrlResult.value;
+
+  if (isOAuthConsentUrl(pageUrl)) {
     return { origin: input.origin, reason: SENSITIVE_REASON.oauthConsent };
   }
 
   // The call acts in a frame this read cannot place, so no page can be ruled out: a consent screen inside it would go unnoticed.
-  if (input.framePageUnknown === true) {
+  if (input.frameTargetIsChild === true && pageUrl === undefined) {
     return { origin: input.origin, reason: SENSITIVE_REASON.frameUnverified };
   }
 
+  return probeResult.value;
+};
+
+/** The independent half of sensitive classification: script-field and target or focused-element probes. */
+const probeSensitiveStepFor = async (
+  input: SensitiveStepInput
+): Promise<BrowserSensitiveStep | undefined> => {
   if (runsPageCode(input.toolName)) {
     // Model-authored code and page-registered code reach every field a page script can reach: the tab's own origin, and every frame with a `read` grant. One probe per such frame.
     const mainOrigin = mainFrameOf(input.frames)?.origin;
@@ -1079,17 +1108,16 @@ const evaluateResolvedPreflight = async (
     return { class: grantClass, ok: true, origin, targetOriginFrame };
   }
 
-  const pageUrl = await pageUrlFor(targetFrame, readActionFrames);
   const sensitive = await sensitiveStepFor({
     args: input.args,
     authorized: input.authorized,
     childSessions,
-    ...(targetFrame?.frame === true && pageUrl === undefined ? { framePageUnknown: true } : {}),
+    ...(targetFrame?.frame === true ? { frameTargetIsChild: true } : {}),
     frames,
     mainNodeObjectIds: memo.mainNodeObjectIds,
     memo,
     origin,
-    pageUrl,
+    readPageUrl: () => pageUrlFor(targetFrame, readActionFrames),
     resolveTarget,
     session: input.session,
     toolName: input.toolName,

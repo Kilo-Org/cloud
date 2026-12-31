@@ -2418,4 +2418,196 @@ describe('probe caching', () => {
     );
     expect(session.sends.filter(entry => entry.method === 'Page.getFrameTree')).toStrictEqual([]);
   });
+
+  it('overlaps the fresh action-frame read with focused-element probing', async () => {
+    const base = createSession({
+      probe: { fields: [{ kind: 'password' }], paymentFormSubmit: false },
+    });
+    const inventory: AgentFrameInventory = {
+      childSessions: new Map(),
+      complete: true,
+      frames: [{ id: 'main', origin: 'https://app.example.com', url: MAIN_URL }],
+    };
+    let framesResolved = false;
+    let probeStartedWhileFramesPending = false;
+    let resolveFrames!: (value: AgentFrameInventory) => void;
+    const pendingFrames = new Promise<AgentFrameInventory>(resolve => {
+      resolveFrames = resolve;
+    });
+    const session = {
+      ...base,
+      send: async (
+        method: string,
+        params?: Record<string, unknown>,
+        sessionId?: string
+      ): Promise<Record<string, unknown> | undefined> => {
+        if (method === 'Runtime.evaluate' && !framesResolved) {
+          probeStartedWhileFramesPending = true;
+        }
+
+        return base.send(method, params, sessionId);
+      },
+    };
+    const pending = run({
+      args: { key: 'Enter' },
+      readActionFrames: () => pendingFrames,
+      session,
+      toolName: 'browser_press_key',
+    });
+
+    await new Promise(resolve => setTimeout(resolve, 0));
+    const overlapped = probeStartedWhileFramesPending;
+
+    framesResolved = true;
+    resolveFrames(inventory);
+    const result = await pending;
+
+    expect(overlapped).toBe(true);
+    expect(sensitiveReasonOf(result)).toBe(SENSITIVE_REASON.password);
+  });
+
+  it('does not read action frames for uploads and local-path drops', async () => {
+    let actionFrameReads = 0;
+    const readActionFrames = async (): Promise<AgentFrameInventory> => {
+      actionFrameReads += 1;
+
+      return {
+        childSessions: new Map(),
+        complete: true,
+        frames: [
+          {
+            id: 'main',
+            origin: 'https://app.example.com',
+            url: 'https://accounts.google.com/o/oauth2/v2/auth',
+          },
+        ],
+      };
+    };
+    const upload = await run({
+      args: { paths: ['/tmp/receipt.pdf'] },
+      readActionFrames,
+      toolName: 'browser_file_upload',
+    });
+    const drop = await run({
+      args: { paths: ['/tmp/receipt.pdf'], target: 'e5' },
+      readActionFrames,
+      toolName: 'browser_drop',
+    });
+
+    expect(sensitiveReasonOf(upload)).toBe(SENSITIVE_REASON.fileUpload);
+    expect(sensitiveReasonOf(drop)).toBe(SENSITIVE_REASON.fileUpload);
+    expect(actionFrameReads).toBe(0);
+  });
+
+  it('keeps ordinary action-frame checks for a data-only drop', async () => {
+    let actionFrameReads = 0;
+    const result = await run({
+      args: { paths: [], target: 'e5' },
+      readActionFrames: async () => {
+        actionFrameReads += 1;
+
+        return {
+          childSessions: new Map(),
+          complete: true,
+          frames: [
+            {
+              id: 'main',
+              origin: 'https://app.example.com',
+              url: 'https://accounts.google.com/o/oauth2/v2/auth',
+            },
+          ],
+        };
+      },
+      toolName: 'browser_drop',
+    });
+
+    expect(sensitiveReasonOf(result)).toBe(SENSITIVE_REASON.oauthConsent);
+    expect(actionFrameReads).toBe(1);
+  });
+
+  it('keeps OAuth-consent and unverified-frame precedence over overlapped probes', async () => {
+    const oauth = await run({
+      args: { target: 'e12' },
+      authorized: [
+        ...grants,
+        { class: 'act', origin: 'https://accounts.google.com' },
+        { class: 'read', origin: 'https://accounts.google.com' },
+      ],
+      readActionFrames: async () => ({
+        childSessions: new Map(),
+        complete: true,
+        frames: [
+          {
+            id: 'main',
+            origin: 'https://app.example.com',
+            url: 'https://accounts.google.com/o/oauth2/v2/auth',
+          },
+        ],
+      }),
+      session: createSession({
+        probe: { fields: [{ kind: 'password' }], paymentFormSubmit: false },
+      }),
+      toolName: 'browser_click',
+    });
+    const frames = [
+      { id: 'main', origin: 'https://app.example.com', url: 'https://app.example.com/' },
+      {
+        id: 'f1',
+        origin: 'https://pay.example.com',
+        parentId: 'main',
+        url: 'https://pay.example.com/login/oauth/authorize',
+      },
+    ];
+    const unverified = await run({
+      args: { target: 'e12' },
+      readActionFrames: async () => ({
+        childSessions: new Map(),
+        complete: true,
+        frames: frames.slice(0, 1),
+      }),
+      readFrames: async () => ({
+        childSessions: new Map(),
+        complete: true,
+        frames,
+      }),
+      session: createSession({
+        nestedFrames: [
+          {
+            frameId: 'f1',
+            ownerBackendNodeId: 12,
+            securityOrigin: 'https://pay.example.com',
+            url: 'https://pay.example.com/login/oauth/authorize',
+          },
+        ],
+        probe: { fields: [{ kind: 'password' }], paymentFormSubmit: false },
+        targetNodeName: 'IFRAME',
+      }),
+      toolName: 'browser_click',
+    });
+
+    expect(sensitiveReasonOf(oauth)).toBe(SENSITIVE_REASON.oauthConsent);
+    expect(sensitiveReasonOf(unverified)).toBe(SENSITIVE_REASON.frameUnverified);
+  });
+
+  it('releases kept handles when the fresh action-frame read fails alongside a probe', async () => {
+    const session = createSession();
+    const readFailure = await run({
+      args: { target: 'e5' },
+      readActionFrames: async () => {
+        throw new Error('frame read failed');
+      },
+      session,
+      toolName: 'browser_click',
+    }).then(
+      () => undefined,
+      (error: unknown) => error
+    );
+
+    expect(readFailure).toBeInstanceOf(Error);
+    expect((readFailure as Error).message).toBe('frame read failed');
+    expect(session.sends.some(entry => entry.method === 'Runtime.callFunctionOn')).toBe(true);
+    expect(session.sends.filter(entry => entry.method === 'Runtime.releaseObject')).toStrictEqual([
+      { method: 'Runtime.releaseObject', params: { objectId: 'obj-5' } },
+    ]);
+  });
 });

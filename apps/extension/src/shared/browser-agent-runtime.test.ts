@@ -46,7 +46,10 @@ import {
   createStorageSessionResponseInterceptPersistence,
   RESPONSE_INTERCEPT_STATE_KEY,
 } from './browser-download-intercept-state';
-import type { ResponseInterceptPersistence } from './browser-download-intercept-state';
+import type {
+  PersistedResponseInterceptState,
+  ResponseInterceptPersistence,
+} from './browser-download-intercept-state';
 import { createDownloadHold } from './browser-download-hold';
 import type {
   ApprovalNeed,
@@ -4041,8 +4044,198 @@ describe('agent browser calls', () => {
     expect(writes).toBe(2);
   });
 
+  it('writes the same snapshot again after a transient storage failure', async () => {
+    const store = new Map<typeof RESPONSE_INTERCEPT_STATE_KEY, unknown>();
+    let failedArmedWrite = false;
+    const persistence = createStorageSessionResponseInterceptPersistence({
+      getItem: key => store.get(key),
+      setItem: (key, value) => {
+        if (!failedArmedWrite && value.armed.some(tab => tab.tabId === TAB_ID)) {
+          failedArmedWrite = true;
+          throw new Error('storage busy');
+        }
+
+        store.set(key, value);
+      },
+    });
+    const { runtime } = await createHarness({
+      downloadsGranted: false,
+      responseInterceptPersistence: persistence,
+    });
+
+    await runtime.runTool({
+      agent: {
+        authorized: [readGrant, actGrant, { class: 'navigate', origin: MAIN_ORIGIN }],
+      },
+      arguments: { url: `${MAIN_ORIGIN}/dashboard` },
+      caller: agent(),
+      tabId: TAB_ID,
+      toolName: 'browser_navigate',
+    });
+    await fastWaitFor(() => {
+      expect(failedArmedWrite).toBe(true);
+    });
+
+    const beforeRetry = await persistence.read();
+    expect(beforeRetry?.armed).toStrictEqual([]);
+
+    await runtime.suspend();
+
+    const afterRetry = await persistence.read();
+    expect(afterRetry?.armed).toStrictEqual([{ ownerSession: 'session-1', tabId: TAB_ID }]);
+  });
+
+  it('stops the page watch when reading the held tab fails', async () => {
+    const downloads = createFakeDownloads();
+    const hold = createDownloadHold({
+      cancel: async itemId => downloads.api.cancel?.(itemId),
+      onReport: () => {},
+      search: async itemId => (await downloads.api.search?.({ id: itemId })) ?? [],
+      timings: whenRealTimers(SHORT_HOLD_TIMINGS),
+    });
+    const dashboard = `${MAIN_ORIGIN}/dashboard`;
+    const tab: BrowserTabInfo = { id: TAB_ID, title: 'Example', url: dashboard };
+    const listeners = new Set<unknown>();
+    const tabsApi: BrowserTabsApi = {
+      get: tabId => {
+        if (listeners.size > 0) {
+          return Promise.reject(new Error('tab gone'));
+        }
+
+        return { id: tabId, title: 'Example', url: dashboard };
+      },
+      onUpdated: {
+        addListener: listener => {
+          listeners.add(listener);
+        },
+        removeListener: listener => {
+          listeners.delete(listener);
+        },
+      },
+      query: async () => [tab],
+    };
+    const { controller } = createGroups();
+    const { runtime } = await createHarness({
+      downloadHold: hold,
+      downloadsApi: downloads.api,
+      tabGroups: controller,
+      tabsApi,
+    });
+
+    await expect(
+      runtime.runTool({
+        agent: { authorized: [readGrant, actGrant] },
+        arguments: { target: '#pay' },
+        caller: agent(),
+        tabId: TAB_ID,
+        toolName: 'browser_click',
+      })
+    ).rejects.toThrow('tab gone');
+
+    expect(listeners.size).toBe(0);
+  });
+
+  it('keeps the previous session page watch when another session guard fails', async () => {
+    const downloads = createFakeDownloads();
+    const real = createDownloadHold({
+      cancel: async itemId => downloads.api.cancel?.(itemId),
+      onReport: () => {},
+      search: async itemId => (await downloads.api.search?.({ id: itemId })) ?? [],
+      timings: whenRealTimers(SHORT_HOLD_TIMINGS),
+    });
+    type TabInput = Extract<Parameters<DownloadHold['tab']>[0], { page: string }>;
+    const tabInputs: TabInput[] = [];
+    const hold: DownloadHold = {
+      ...real,
+      tab: input => {
+        if ('page' in input) {
+          tabInputs.push(input);
+        }
+
+        real.tab(input);
+      },
+    };
+    const dashboard = `${MAIN_ORIGIN}/dashboard`;
+    const nextPage = `${MAIN_ORIGIN}/next`;
+    const tab: BrowserTabInfo = { id: TAB_ID, title: 'Example', url: dashboard };
+    type UpdatedListener = Parameters<NonNullable<BrowserTabsApi['onUpdated']>['addListener']>[0];
+    const listeners = new Set<UpdatedListener>();
+    let rejectWatchedGet = false;
+    let watchedGets = 0;
+    const tabsApi: BrowserTabsApi = {
+      get: tabId => {
+        if (rejectWatchedGet && listeners.size > 0) {
+          watchedGets += 1;
+
+          if (watchedGets === 2) {
+            return Promise.reject(new Error('tab gone'));
+          }
+        }
+
+        return { id: tabId, title: 'Example', url: dashboard };
+      },
+      onUpdated: {
+        addListener: listener => {
+          listeners.add(listener);
+        },
+        removeListener: () => {
+          listeners.clear();
+        },
+      },
+      query: async () => [tab],
+    };
+    const { controller } = createGroups();
+    const { leases, runtime } = await createHarness({
+      downloadHold: hold,
+      downloadsApi: downloads.api,
+      tabGroups: controller,
+      tabsApi,
+    });
+    const click = (sessionHandle: string) =>
+      runtime.runTool({
+        agent: { authorized: [readGrant, actGrant] },
+        arguments: { target: '#pay' },
+        caller: agent(sessionHandle),
+        tabId: TAB_ID,
+        toolName: 'browser_click',
+      });
+
+    await click('session-1');
+    expect(listeners.size).toBe(1);
+    leases.release(TAB_ID, agent('session-1'));
+
+    await runtime.openSession({
+      controllerId: 'controller-2',
+      sessionHandle: 'session-2',
+      title: 'Other',
+    });
+    await runtime.shareActiveTab({ sessionHandle: 'session-2', tabId: TAB_ID });
+    watchedGets = 0;
+    rejectWatchedGet = true;
+
+    await expect(click('session-2')).rejects.toThrow('tab gone');
+    expect(listeners.size).toBe(1);
+
+    tabInputs.length = 0;
+    for (const listener of listeners) {
+      listener(TAB_ID, { url: nextPage }, { url: nextPage });
+    }
+
+    const updated = tabInputs.find(input => input.tabId === TAB_ID && input.page === nextPage);
+    expect(updated?.session).toBe('session-1');
+    expect(updated?.step?.tabId).toBe(TAB_ID);
+  });
+
   it('restores distinct persisted tabs concurrently while waiting for all before writing', async () => {
-    const { persistence, store } = createInterceptPersistence();
+    const { persistence: basePersistence, store } = createInterceptPersistence();
+    const writes: PersistedResponseInterceptState[] = [];
+    const persistence: ResponseInterceptPersistence = {
+      read: () => basePersistence.read(),
+      write: async state => {
+        writes.push(structuredClone(state));
+        await basePersistence.write(state);
+      },
+    };
     const secondTabId = TAB_ID + 1;
     store.set(RESPONSE_INTERCEPT_STATE_KEY, {
       armed: [
@@ -4088,10 +4281,21 @@ describe('agent browser calls', () => {
     clearTimeout(timer);
 
     expect(startedSecond).toBe(true);
+    expect(writes).toStrictEqual([]);
 
     firstGate.resolve();
     secondGate.resolve();
     await runtime.suspend();
+
+    expect(writes.length).toBeGreaterThan(0);
+    const persisted = await basePersistence.read();
+    expect(persisted?.late).toStrictEqual({});
+    expect(persisted?.armed).toHaveLength(2);
+    expect(persisted?.armed).toContainEqual({ ownerSession: 'session-1', tabId: TAB_ID });
+    expect(persisted?.armed).toContainEqual({
+      ownerSession: 'session-1',
+      tabId: secondTabId,
+    });
 
     const enabledTabs = cdp
       .sent()

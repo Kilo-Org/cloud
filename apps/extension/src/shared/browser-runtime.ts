@@ -2424,13 +2424,8 @@ export const createBrowserRuntime = ({
     const existing = tabDownloadPageWatches.get(tabId);
 
     if (existing !== undefined) {
-      if (existing.session !== session) {
-        existing.session = session;
-        existing.latestSequence += 1;
-        existing.latestUrl = undefined;
-      }
-
-      return existing;
+      // Another session's watch stays keyed to its committed registration until setDownloadTab replaces both.
+      return existing.session === session ? existing : undefined;
     }
 
     const updated = tabsApi.onUpdated;
@@ -2571,6 +2566,12 @@ export const createBrowserRuntime = ({
     const generation = ++nextTabDownloadRegistration;
     const registeredPage = page === 'about:blank' ? '' : page;
     const hadRegistration = tabDownloadRegistrations.has(tabId);
+    const previousWatch = tabDownloadPageWatches.get(tabId);
+
+    if (previousWatch !== undefined && previousWatch.session !== session) {
+      stopDownloadPageWatch(tabId);
+    }
+
     const watch = ensureDownloadPageWatch(tabId, session);
 
     if (watch !== undefined) {
@@ -6019,7 +6020,19 @@ export const createBrowserRuntime = ({
             ? ensureDownloadPageWatch(runTabId, sessionKey)
             : undefined;
         const holdPageStartSequence = holdPageWatch?.latestSequence;
-        const holdTab = holdGuards ? await guardTabOf(tabsApi, runTabId) : undefined;
+        const holdTab = holdGuards
+          ? await guardTabOf(tabsApi, runTabId).catch((error: unknown) => {
+              if (
+                holdPageWatch !== undefined &&
+                tabDownloadRegistrations.get(runTabId)?.session !== sessionKey
+              ) {
+                stopDownloadPageWatch(runTabId);
+              }
+
+              throw error;
+            })
+          : undefined;
+
         const holdPage =
           holdPageWatch !== undefined &&
           holdPageWatch.latestUrlSequence > (holdPageStartSequence ?? Number.POSITIVE_INFINITY)
@@ -6027,7 +6040,10 @@ export const createBrowserRuntime = ({
             : holdTab?.url;
 
         if (taken) {
-          if (holdPageWatch !== undefined && !tabDownloadRegistrations.has(runTabId)) {
+          if (
+            holdPageWatch !== undefined &&
+            tabDownloadRegistrations.get(runTabId)?.session !== sessionKey
+          ) {
             stopDownloadPageWatch(runTabId);
           }
 

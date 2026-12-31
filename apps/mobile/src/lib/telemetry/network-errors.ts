@@ -50,8 +50,11 @@ import { classifyAuthResponse, isAuthTerminalRoute } from '@/lib/auth/auth-respo
 import { addTelemetryBreadcrumb, captureTelemetry } from '@/lib/telemetry/error-sink';
 import { isAbortError, isRequestDeadlineError } from '@/lib/telemetry/abort-classification';
 import {
+  isTrpcResponseErrorStatus,
   requestUrlString,
   stripQueryString,
+  TRPC_BATCH_ENVELOPE_STATUS,
+  TRPC_BATCH_SEPARATOR,
   TRPC_PATH,
   trpcProcedureText,
 } from '@/lib/telemetry/request-target';
@@ -522,7 +525,7 @@ function statusClassFor(status: number | undefined): '4xx' | '5xx' | undefined {
 }
 
 function networkOutcome(context: NetworkErrorContext): NetworkOutcome {
-  if (context.status !== undefined && (context.status >= 400 || context.status === 207)) {
+  if (context.status !== undefined && isTrpcResponseErrorStatus(context.status)) {
     return 'http_error';
   }
   return 'failed';
@@ -531,7 +534,6 @@ function networkOutcome(context: NetworkErrorContext): NetworkOutcome {
 // tRPC answers a batched call with the multi-status envelope `207`, which only
 // says the body is a batch. It is not the failing procedure's status, so it
 // must not replace the parsed inner status or code.
-const BATCH_ENVELOPE_STATUS = 207;
 
 /**
  * True for a batch envelope whose parsed body yields no tRPC error metadata:
@@ -541,7 +543,7 @@ const BATCH_ENVELOPE_STATUS = 207;
  * even the breadcrumb that an expected answer leaves.
  */
 function isBatchEnvelopeWithoutError(context: NetworkErrorContext): boolean {
-  if (context.status !== BATCH_ENVELOPE_STATUS) {
+  if (context.status !== TRPC_BATCH_ENVELOPE_STATUS) {
     return false;
   }
   const trpc = readTrpcErrorContext(context.error);
@@ -558,7 +560,8 @@ function effectiveHttpStatus(
   context: NetworkErrorContext,
   trpc: TrpcErrorContext
 ): number | undefined {
-  const transportStatus = context.status === BATCH_ENVELOPE_STATUS ? undefined : context.status;
+  const transportStatus =
+    context.status === TRPC_BATCH_ENVELOPE_STATUS ? undefined : context.status;
   return transportStatus ?? trpc.httpStatus;
 }
 
@@ -645,11 +648,6 @@ type FailureIdentity = {
   procedure: string | undefined;
   messagePath: string;
 };
-
-/**
- * The separator tRPC joins a batch's procedures with in one request URL.
- */
-const TRPC_BATCH_SEPARATOR = ',';
 
 /**
  * How a batch that names no failing item is identified. The URL's procedure

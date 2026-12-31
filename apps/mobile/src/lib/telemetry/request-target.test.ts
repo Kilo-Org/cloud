@@ -1,6 +1,13 @@
 import { describe, expect, it } from 'vitest';
 
-import { stripQueryString, TRPC_PATH, trpcProcedureText } from '@/lib/telemetry/request-target';
+import {
+  isTrpcResponseErrorStatus,
+  stripQueryString,
+  TRPC_BATCH_ENVELOPE_STATUS,
+  TRPC_BATCH_SEPARATOR,
+  TRPC_PATH,
+  trpcProcedureText,
+} from '@/lib/telemetry/request-target';
 
 // Assembled from parts so the fixture reads as a plain URL value.
 const USERINFO = ['user', 'abcdefghijklmnopqrst'].join(':');
@@ -8,6 +15,21 @@ const USERINFO = ['user', 'abcdefghijklmnopqrst'].join(':');
 const HOST = 'example.com';
 const TRPC_PATH_FIXTURE = '/api/trpc/a.b';
 const MEMBER = ['member', HOST].join('@');
+
+describe('shared tRPC batch contract', () => {
+  it('treats >= 400 and the mixed-batch 207 envelope as error statuses', () => {
+    expect(TRPC_BATCH_ENVELOPE_STATUS).toBe(207);
+    expect(isTrpcResponseErrorStatus(200)).toBe(false);
+    expect(isTrpcResponseErrorStatus(399)).toBe(false);
+    expect(isTrpcResponseErrorStatus(207)).toBe(true);
+    expect(isTrpcResponseErrorStatus(400)).toBe(true);
+    expect(isTrpcResponseErrorStatus(500)).toBe(true);
+  });
+
+  it('separates batched procedures with commas', () => {
+    expect(TRPC_BATCH_SEPARATOR).toBe(',');
+  });
+});
 
 describe('stripQueryString', () => {
   it('drops the query string', () => {

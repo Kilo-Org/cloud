@@ -11,6 +11,20 @@
 /** The path prefix a tRPC HTTP call is served under. */
 export const TRPC_PATH = '/api/trpc/';
 
+/** The separator tRPC joins a batch's procedures with in one request URL. */
+export const TRPC_BATCH_SEPARATOR = ',';
+
+/**
+ * The multi-status envelope tRPC answers a batched call with when it mixes
+ * results and errors.
+ */
+export const TRPC_BATCH_ENVELOPE_STATUS = 207;
+
+/** Whether a tRPC HTTP response status is an error: `>= 400`, plus `207` for a mixed batch. */
+export function isTrpcResponseErrorStatus(status: number): boolean {
+  return status >= 400 || status === TRPC_BATCH_ENVELOPE_STATUS;
+}
+
 /**
  * A URL's scheme, then the run of `/` and `\` that starts its authority. A
  * parser reads an authority for these schemes even without `//`, and skips any

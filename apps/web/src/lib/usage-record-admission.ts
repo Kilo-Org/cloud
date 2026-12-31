@@ -9,7 +9,10 @@ import {
   type UsageWriterAdmissionRejectionReason,
 } from '@kilocode/usage-contracts';
 
-export const QUEUE_ADMISSION_MAX_WAIT_MS = 250;
+// Queue writers wait for a slot instead of rejecting a write while an in-flight
+// batch transaction commits. This stays well inside the route's 150s maxDuration
+// and the writer client's 160s timeout.
+export const QUEUE_ADMISSION_MAX_WAIT_MS = 1_500;
 
 type WriterAdmission =
   | { admitted: true; release: () => void }

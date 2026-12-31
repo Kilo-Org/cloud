@@ -540,7 +540,7 @@ database work as follows:
   connections (`totalCount - idleCount`) reach the same limit (`pool_busy`).
 - When the active-call limit is occupied, the request is still rejected
   immediately with `pool_waiting` if the pool has waiting clients. Otherwise it
-  waits up to **250 ms** in a per-runtime FIFO capped at the same limit (8
+  waits up to **1500 ms** in a per-runtime FIFO capped at the same limit (8
   waiters). `pool_busy` is not checked on arrival in this case: this runtime's
   own active writers can occupy the pool, so checked-out connections are not
   independent evidence of additional pressure. A slot is released when the write
@@ -551,11 +551,11 @@ database work as follows:
   the recheck is rejected with that pool reason, and the slot passes to the next
   waiter or is freed.
 - A caller beyond the FIFO cap is rejected immediately, and a waiter not granted
-  within 250 ms is rejected, both with `queue_limit`.
+  within 1500 ms is rejected, both with `queue_limit`.
 
 The response reason is bounded to `queue_limit`, `pool_waiting`, or `pool_busy`.
 The `usage_writer_admission` log reports `slot_wait_ms` (0 for immediate
-decisions) and `waited: true` on a rejection after waiting. The 250 ms bounds only
+decisions) and `waited: true` on a rejection after waiting. The 1500 ms bounds only
 the admission wait; the rest of the request, including the write and awaited
 post-commit work, is not bounded by it.
 
@@ -1637,7 +1637,7 @@ merging can therefore schedule deployment of this behavior. This change does not
 itself perform a deployment or a production experiment. Existing
 `retry_delay_seconds`, `admission_reason` and `delivery_attempts` identify affected
 retries without adding all-request events. Keep publisher timeouts at 20/5/40/4,
-batch6/parallelism2/cap225 in production, admission wait250ms, writer pool, shared
+batch6/parallelism2/cap225 in production, admission wait1500ms, writer pool, shared
 limits, source retention and DLQ policy fixed.
 The LLM direct lane remains parked.
 

@@ -25,6 +25,7 @@
     "./manual-request-label-time": "./src/manual-request-label-time.ts",
     "./lookup-ids": "./src/lookup-ids.ts",
     "./microdollar-usage-v2": "./src/microdollar-usage-v2.ts",
+    "./usage-dimension-resolver": "./src/usage-dimension-resolver.ts",
     "./github-identity": "./src/github-identity.ts",
     "./organization-export-access": "./src/organization-export-access.ts",
     "./organization-entitlement": "./src/organization-entitlement.ts",

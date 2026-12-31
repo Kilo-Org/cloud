@@ -86,4 +86,11 @@ describe('usage header key limit', () => {
     expect(sql).not.toContain(', 500)');
     expect(params.filter(value => value === MOCKED_HEADER_VALUE_MAX_LENGTH)).toHaveLength(6);
   });
+
+  it('resolves v2 dictionary conflicts with DO NOTHING instead of updating rows', () => {
+    const { sql } = dialect.sqlToQuery(microdollarUsageV2CTEs);
+    expect(sql).not.toContain('DO UPDATE');
+    expect(sql.match(/ON CONFLICT/g)?.length).toBeGreaterThanOrEqual(5);
+    expect(sql.match(/ON CONFLICT[^)]*\) DO NOTHING/g)?.length ?? 0).toBeGreaterThanOrEqual(5);
+  });
 });

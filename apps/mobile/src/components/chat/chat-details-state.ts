@@ -167,6 +167,13 @@ export function chatContextInfo(
   };
 }
 
+/** Everything the header metric and the details sheet show about a chat. */
+export type ChatDetails = {
+  readonly info: SessionContextInfo | undefined;
+  readonly usages: readonly ChatModelUsage[];
+  readonly cost: ChatCost;
+};
+
 export function useChatDetails({
   model,
   record,
@@ -183,14 +190,14 @@ export function useChatDetails({
   hasMessages: boolean;
 }) {
   const [visible, setVisible] = useState(false);
-  const info = useMemo(
-    () => chatContextInfo(model, record.prompted, modelOptions),
-    [model, record.prompted, modelOptions]
-  );
-  const cost = useMemo(
-    () => chatCost(chatModelUsages(record.usage, modelOptions).map(one => one.cost)),
-    [record.usage, modelOptions]
-  );
+  const details = useMemo<ChatDetails>(() => {
+    const usages = chatModelUsages(record.usage, modelOptions);
+    return {
+      info: chatContextInfo(model, record.prompted, modelOptions),
+      usages,
+      cost: chatCost(usages.map(one => one.cost)),
+    };
+  }, [model, record.prompted, record.usage, modelOptions]);
   const open = useCallback(() => {
     setVisible(true);
   }, []);
@@ -199,8 +206,9 @@ export function useChatDetails({
   }, []);
   return {
     metrics: {
-      info,
-      totalCostMicrodollars: cost.kind === 'known' ? Math.round(cost.usd * 1_000_000) : null,
+      info: details.info,
+      totalCostMicrodollars:
+        details.cost.kind === 'known' ? Math.round(details.cost.usd * 1_000_000) : null,
       hasMessages,
       onPress: open,
     },
@@ -212,6 +220,7 @@ export function useChatDetails({
       modelOptions,
       backends,
       mcp,
+      ...details,
     },
   };
 }

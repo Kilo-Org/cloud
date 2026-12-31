@@ -29,16 +29,10 @@ import { SCREEN_BODY_CLASS } from '@/lib/layout';
 import { cn, parseTimestamp } from '@/lib/utils';
 
 import { backendLabel, modelCostLabel, ModelsSection, ToolsSection } from './chat-details-sections';
-import {
-  chatContextInfo,
-  type ChatCost,
-  chatCost,
-  chatModelUsages,
-  modelNameOf,
-} from './chat-details-state';
+import { type ChatCost, type ChatDetails, modelNameOf } from './chat-details-state';
 import { type McpSettings } from './mcp-settings-sheet';
 
-type ChatDetailsSheetProps = {
+type ChatDetailsSheetProps = ChatDetails & {
   visible: boolean;
   onClose: () => void;
   /** The target the chat is on now. */
@@ -108,16 +102,16 @@ function ChatDetailsSheetBody({
   backends,
   mcp,
   organizationId,
+  info,
+  usages,
+  cost,
   onDismiss,
 }: Readonly<ChatDetailsSheetProps & { onDismiss: () => void }>) {
   const { t } = useTranslation();
   const insets = useSafeAreaInsets();
   const imagesSupported = useTargetSupportsImages(model, organizationId);
-  const info = chatContextInfo(model, record.prompted, modelOptions);
   const content = getContextSheetContent(info, null);
   const tone = getContextTone(info?.percentage);
-  const usages = chatModelUsages(record.usage, modelOptions);
-  const cost = chatCost(usages.map(one => one.cost));
   const costNote = chatCostNote(cost, t);
   const total = totalUsage(record.usage);
   const onDevice =

@@ -2,8 +2,10 @@
 import { createElement } from 'react';
 import { afterEach, describe, expect, it, vi } from 'vitest';
 
+import { formatCost, getContextSheetContent } from '@/components/agents/context-usage-display';
 import { Row } from '@/components/agents/session-detail-rows';
 import { ChatDetailsSheet } from '@/components/chat/chat-details-sheet';
+import { type ChatDetails } from '@/components/chat/chat-details-state';
 import { type McpSettings } from '@/components/chat/mcp-settings-sheet';
 import { SessionPageSheet } from '@/components/agents/session-page-sheet';
 import { i18n } from '@/i18n';
@@ -157,8 +159,10 @@ let shown: ReactTestRenderer | undefined = undefined;
 
 async function mount(
   effort: string | null,
-  models: readonly SessionModelOption[] = [MODEL]
+  models: readonly SessionModelOption[] = [MODEL],
+  details?: ChatDetails
 ): Promise<string[]> {
+  const resolvedDetails = details ?? { info: undefined, usages: [], cost: { kind: 'none' } };
   await act(async () => {
     await Promise.resolve();
     shown = TestRenderer.create(
@@ -170,6 +174,7 @@ async function mount(
         modelOptions: models,
         backends: [],
         mcp: NO_TOOLS,
+        ...resolvedDetails,
       })
     );
   });
@@ -225,6 +230,32 @@ describe('the thinking effort of the chat details', () => {
     expect(texts).not.toContain(i18n.t('agentChat.contextUsage.tokens'));
   });
 
+  it('renders the derived context and cost it is given instead of recomputing them from the record', async () => {
+    const details: ChatDetails = {
+      info: {
+        contextTokens: 50_000,
+        providerID: 'kilo',
+        modelID: MODEL.id,
+        contextWindow: 200_000,
+        percentage: 25,
+      },
+      usages: [],
+      cost: { kind: 'known', usd: 1.2345, estimated: false, partial: false },
+    };
+    const texts = await mount('high', [MODEL], details);
+    const content = getContextSheetContent(details.info, null);
+
+    expect(texts).toContain(formatCost(1.2345));
+    expect(content.percentage).toBeTruthy();
+    expect(texts).toContain(content.percentage ?? '');
+    const usedRows =
+      shown?.root.findAll(
+        node => node.type === Row && node.props.label === i18n.t('agentChat.contextUsage.used')
+      ) ?? [];
+    expect(usedRows).toHaveLength(1);
+    expect(collectText(usedRows[0]?.props.children).join('')).toContain(content.usedTokens ?? '');
+  });
+
   it('keeps the sheet mounted through the settle window after dismiss, then unmounts', async () => {
     vi.useFakeTimers({ toFake: ['setTimeout', 'clearTimeout'] });
     try {
@@ -237,6 +268,9 @@ describe('the thinking effort of the chat details', () => {
           modelOptions: [MODEL],
           backends: [],
           mcp: NO_TOOLS,
+          info: undefined,
+          usages: [],
+          cost: { kind: 'none' },
         });
       const sheetNodes = () => shown?.root.findAll(node => node.type === SessionPageSheet) ?? [];
       const bottomSheet = () =>

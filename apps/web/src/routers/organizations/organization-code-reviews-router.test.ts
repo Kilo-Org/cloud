@@ -567,6 +567,54 @@ describe('organization review agent router: patchReviewConfig', () => {
     ]);
   });
 
+  it('does not create a config row or patch audit for a disable-only patch with no stored config', async () => {
+    const { owner, organization } = await createFixtureOrganization();
+    const caller = await createCallerForUser(owner.id);
+
+    const result = await caller.organizations.reviewAgent.patchReviewConfig({
+      organizationId: organization.id,
+      platform: 'github',
+      isEnabled: false,
+    });
+
+    expect(result.config.isEnabled).toBe(false);
+    expect(await getAgentConfig(organization.id, 'code_review', 'github')).toBeNull();
+    expect(await settingsChangeAuditLogs(organization.id)).toEqual([]);
+  });
+
+  it('does not persist a combined patch or patch audit when GitLab enable validation fails', async () => {
+    const { owner, organization } = await createFixtureOrganization();
+    await db.insert(agent_configs).values({
+      owned_by_organization_id: organization.id,
+      agent_type: 'code_review',
+      platform: 'gitlab',
+      config: {
+        review_style: 'balanced',
+        focus_areas: [],
+        model_slug: 'test-model',
+        repository_selection_mode: 'selected',
+        selected_repository_ids: ['999999'],
+      },
+      is_enabled: false,
+      created_by: owner.id,
+    });
+    const caller = await createCallerForUser(owner.id);
+
+    await expect(
+      caller.organizations.reviewAgent.patchReviewConfig({
+        organizationId: organization.id,
+        platform: 'gitlab',
+        reviewStyle: 'strict',
+        isEnabled: true,
+      })
+    ).rejects.toMatchObject({ code: 'PRECONDITION_FAILED' });
+
+    const stored = await getAgentConfig(organization.id, 'code_review', 'gitlab');
+    expect(stored?.is_enabled).toBe(false);
+    expect(stored?.config).toMatchObject({ review_style: 'balanced' });
+    expect(await settingsChangeAuditLogs(organization.id)).toEqual([]);
+  });
+
   it('refuses unbounded fields and a delta that grows the selection past the cap', async () => {
     const { owner, organization } = await createFixtureOrganization();
     const caller = await createCallerForUser(owner.id);

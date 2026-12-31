@@ -160,8 +160,11 @@ export async function setCodeReviewEnabled(params: {
         }
       }
     }
+    // A deferred GitLab enable settles `runtime_state` and may prune repositories
+    // after `written` was returned, so always read the settled row for callers
+    // that map it back to the UI.
     const configRow =
-      params.platform === 'gitlab' && params.isEnabled && skippedRepositories.length > 0
+      params.platform === 'gitlab' && params.isEnabled
         ? ((await getAgentConfigForOwner(params.owner, 'code_review', params.platform)) ?? written)
         : written;
     return {

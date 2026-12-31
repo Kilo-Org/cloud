@@ -1074,6 +1074,11 @@ export function ReviewConfigForm({
     }
     armToggleFlowRefetchHydration();
     const refreshed = await refetch();
+    if (refreshed.isError) {
+      savedDraftSnapshotBeforeToggleRef.current = null;
+      toggleFlowRefetchPendingRef.current = false;
+      return;
+    }
     reconcileSkippedRepositoriesAfterSave(refreshed.data);
   };
 
@@ -1519,7 +1524,12 @@ export function ReviewConfigForm({
         armToggleFlowRefetchHydration();
         try {
           const refreshed = await refetch();
-          reconcileSkippedRepositoriesAfterSave(refreshed.data);
+          if (refreshed.isError) {
+            savedDraftSnapshotBeforeToggleRef.current = null;
+            toggleFlowRefetchPendingRef.current = false;
+          } else {
+            reconcileSkippedRepositoriesAfterSave(refreshed.data);
+          }
         } catch {
           savedDraftSnapshotBeforeToggleRef.current = null;
           toggleFlowRefetchPendingRef.current = false;

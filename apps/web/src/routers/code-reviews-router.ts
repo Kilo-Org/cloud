@@ -10,6 +10,7 @@ import {
   updateIntegrationMetadataForOwner,
 } from '@/lib/integrations/db/platform-integrations';
 import {
+  assertAgentConfigCanBeEnabled,
   getAgentConfigForOwner,
   upsertAgentConfigForOwner,
 } from '@/lib/agent-config/db/agent-configs';
@@ -504,6 +505,58 @@ export const personalReviewAgentRouter = createTRPCRouter({
           patchesSelection ||
           input.manuallyAddedRepositories !== undefined;
 
+        const nextConfig = buildStoredReviewConfig({
+          platform,
+          scope: 'personal',
+          reviewStyle: merged.reviewStyle,
+          focusAreas: merged.focusAreas,
+          customInstructions: merged.customInstructions,
+          modelSlug: merged.modelSlug,
+          thinkingEffort: merged.thinkingEffort,
+          gateThreshold: merged.gateThreshold,
+          repositorySelectionMode,
+          selectedRepositoryIds: deduplicatedEffectiveSelectedRepositoryIds,
+          manuallyAddedRepositories: merged.manuallyAddedRepositories,
+          repositoryModelOverrides: merged.repositoryModelOverrides,
+          disableReviewMd: merged.disableReviewMd,
+          reviewGuidelineSourceRepositories: merged.reviewGuidelineSourceRepositories,
+          skipBotPullRequests: merged.skipBotPullRequests,
+          // Omission preserves the stored value atomically in the upsert, so a
+          // PATCH built from an earlier read cannot turn the setting back on.
+          autoResolveFixedThreads:
+            input.autoResolveFixedThreads !== undefined
+              ? merged.autoResolveFixedThreads
+              : undefined,
+          exclusionFields: storedExclusionFieldsForWrite(input),
+        });
+
+        // Validate enable prerequisites against the effective patched config
+        // before persisting it. Otherwise a refused enable would throw after
+        // the config write had already committed. A patch that does not
+        // authorize a scope change preserves the stored repository selection,
+        // so validate that selection as well.
+        if (isEnabled) {
+          if (isGitLab) {
+            const effectiveEnableConfig =
+              !authorizesScope && previousConfig
+                ? {
+                    ...nextConfig,
+                    selected_repository_ids:
+                      prevCfg.selected_repository_ids ?? nextConfig.selected_repository_ids,
+                    manually_added_repositories:
+                      prevCfg.manually_added_repositories ?? nextConfig.manually_added_repositories,
+                  }
+                : nextConfig;
+            await requireStoredGitLabReviewConfigScope(owner, effectiveEnableConfig);
+          }
+          await assertAgentConfigCanBeEnabled({
+            owner,
+            platform,
+            agentType: 'code_review',
+            enabled: true,
+          });
+        }
+
         // GitLab webhook sync runs ONLY when the patch actually carries
         // `selectedRepositoryIds` or `selectedRepositoryDelta`. A patch that
         // doesn't touch selection (e.g. mobile updating `focusAreas`) must
@@ -514,30 +567,7 @@ export const personalReviewAgentRouter = createTRPCRouter({
           owner,
           platform,
           previousConfig,
-          config: buildStoredReviewConfig({
-            platform,
-            scope: 'personal',
-            reviewStyle: merged.reviewStyle,
-            focusAreas: merged.focusAreas,
-            customInstructions: merged.customInstructions,
-            modelSlug: merged.modelSlug,
-            thinkingEffort: merged.thinkingEffort,
-            gateThreshold: merged.gateThreshold,
-            repositorySelectionMode,
-            selectedRepositoryIds: deduplicatedEffectiveSelectedRepositoryIds,
-            manuallyAddedRepositories: merged.manuallyAddedRepositories,
-            repositoryModelOverrides: merged.repositoryModelOverrides,
-            disableReviewMd: merged.disableReviewMd,
-            reviewGuidelineSourceRepositories: merged.reviewGuidelineSourceRepositories,
-            skipBotPullRequests: merged.skipBotPullRequests,
-            // Omission preserves the stored value atomically in the upsert, so a
-            // PATCH built from an earlier read cannot turn the setting back on.
-            autoResolveFixedThreads:
-              input.autoResolveFixedThreads !== undefined
-                ? merged.autoResolveFixedThreads
-                : undefined,
-            exclusionFields: storedExclusionFieldsForWrite(input),
-          }),
+          config: nextConfig,
           authorizesScope,
           gitlabSettlement: {
             enroll:
@@ -562,9 +592,6 @@ export const personalReviewAgentRouter = createTRPCRouter({
         let configRow: Awaited<ReturnType<typeof getAgentConfigForOwner>> = writtenConfigRow;
         let skippedRepositories: SkippedGitLabRepository[] = [];
         if (isEnabled !== undefined) {
-          if (isGitLab && isEnabled) {
-            await requireStoredGitLabReviewConfigScope(owner, writtenConfigRow.config);
-          }
           const toggle = await setCodeReviewEnabled({
             owner,
             platform,

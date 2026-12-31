@@ -2149,6 +2149,51 @@ describe('ReviewConfigForm', () => {
     );
   });
 
+  it('clears the toggle-flow hydration guard when the recovery refetch errors', async () => {
+    mockPatch.mockRejectedValueOnce(new Error('Enable failed'));
+    mockRefetch.mockResolvedValueOnce({ isError: true, data: undefined });
+
+    await renderForm({ platform: 'github', integrationConnected: true });
+    const guidelineSources = container.querySelector<HTMLTextAreaElement>(
+      '#review-guideline-sources'
+    );
+    if (!guidelineSources) throw new Error('Guideline sources textarea missing');
+    setFieldValue(guidelineSources, 'acme/repo');
+    await flush();
+
+    await act(async () => {
+      container
+        .querySelector<HTMLButtonElement>('#enable-agent')
+        ?.dispatchEvent(new Event('click', { bubbles: true }));
+    });
+    await flush(6);
+    expect(mockRefetch).toHaveBeenCalledTimes(1);
+
+    queryStates.config = {
+      data: {
+        ...organizationConfig,
+        isEnabled: false,
+        reviewGuidelineSourceRepositories: ['server/repo'],
+      },
+      isLoading: false,
+      error: null,
+    };
+    await act(async () => {
+      root?.render(
+        createElement(ReviewConfigForm, {
+          organizationId: 'org-1',
+          platform: 'github',
+          integrationConnected: true,
+        })
+      );
+    });
+    await flush();
+
+    expect(container.querySelector<HTMLTextAreaElement>('#review-guideline-sources')?.value).toBe(
+      'acme/repo'
+    );
+  });
+
   it('skips toggle and recovery-refetches on combined save failure while resetting the flag for standalone saves', async () => {
     mockPatch.mockRejectedValueOnce(new Error('Save failed'));
     mockRefetch.mockResolvedValueOnce({ data: undefined });

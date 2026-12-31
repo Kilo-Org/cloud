@@ -4863,6 +4863,76 @@ describe('personalReviewAgent.patchReviewConfig', () => {
     expect(stored?.config).not.toHaveProperty('allowPartialEnable');
   });
 
+  it('validates a combined GitLab enable against the effective config before persisting the patch', async () => {
+    await db.insert(agent_configs).values({
+      owned_by_user_id: testUser.id,
+      agent_type: 'code_review',
+      platform: 'gitlab',
+      config: {
+        review_style: 'balanced',
+        focus_areas: [],
+        model_slug: 'test-model',
+        repository_selection_mode: 'selected',
+        selected_repository_ids: ['999999'],
+      },
+      is_enabled: false,
+      created_by: testUser.id,
+    });
+    const caller = await createCallerForUser(testUser.id);
+
+    await expect(
+      caller.personalReviewAgent.patchReviewConfig({
+        platform: 'gitlab',
+        reviewStyle: 'strict',
+        isEnabled: true,
+      })
+    ).rejects.toMatchObject({ code: 'PRECONDITION_FAILED' });
+
+    const stored = await db.query.agent_configs.findFirst({
+      where: and(
+        eq(agent_configs.agent_type, 'code_review'),
+        eq(agent_configs.platform, 'gitlab'),
+        eq(agent_configs.owned_by_user_id, testUser.id)
+      ),
+    });
+    expect(stored?.is_enabled).toBe(false);
+    expect(stored?.config).toMatchObject({ review_style: 'balanced' });
+  });
+
+  it('returns the settled config after a deferred GitLab enable clears action-required state', async () => {
+    mockEnrollSelectedGitLabProjects.mockResolvedValueOnce(undefined);
+    await db.insert(agent_configs).values({
+      owned_by_user_id: testUser.id,
+      agent_type: 'code_review',
+      platform: 'gitlab',
+      config: {
+        review_style: 'balanced',
+        focus_areas: [],
+        model_slug: 'test-model',
+        repository_selection_mode: 'selected',
+        selected_repository_ids: [],
+      },
+      is_enabled: false,
+      created_by: testUser.id,
+      runtime_state: {
+        code_review_action_required: {
+          reason: 'byok_invalid_key',
+          detectedAt: '2026-05-28T00:00:00.000Z',
+          lastSeenAt: '2026-05-28T00:00:00.000Z',
+          lastErrorMessage: 'Update the key, then enable Code Reviewer again.',
+        },
+      },
+    });
+    const caller = await createCallerForUser(testUser.id);
+
+    const result = await caller.personalReviewAgent.toggleReviewAgent({
+      platform: 'gitlab',
+      isEnabled: true,
+    });
+
+    expect(result.config).toMatchObject({ isEnabled: true, actionRequired: null });
+  });
+
   it.each([
     { focusAreas: Array.from({ length: 51 }, () => 'bugs') },
     { focusAreas: ['x'.repeat(201)] },

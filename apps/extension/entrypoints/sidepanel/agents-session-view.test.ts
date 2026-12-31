@@ -1837,6 +1837,10 @@ describe('agents session view integration', () => {
     Element.prototype,
     'scrollIntoView'
   );
+  const originalClientHeight = Object.getOwnPropertyDescriptor(
+    HTMLElement.prototype,
+    'clientHeight'
+  );
   const originalOffsetHeight = Object.getOwnPropertyDescriptor(
     HTMLElement.prototype,
     'offsetHeight'
@@ -1857,6 +1861,7 @@ describe('agents session view integration', () => {
 
   const restorePickerDomStubs = (): void => {
     restoreProperty(Element.prototype, 'scrollIntoView', originalScrollIntoView);
+    restoreProperty(HTMLElement.prototype, 'clientHeight', originalClientHeight);
     restoreProperty(HTMLElement.prototype, 'offsetHeight', originalOffsetHeight);
     restoreProperty(Element.prototype, 'scrollTo', originalScrollTo);
   };
@@ -1865,6 +1870,12 @@ describe('agents session view integration', () => {
     // Jsdom has no layout or scrolling; the virtualized picker needs the dialog
     // to report a viewport height before it mounts any rows.
     Element.prototype.scrollIntoView = () => {};
+    Object.defineProperty(HTMLElement.prototype, 'clientHeight', {
+      configurable: true,
+      get(this: HTMLElement) {
+        return this.getAttribute('role') === 'dialog' ? 600 : 0;
+      },
+    });
     Object.defineProperty(HTMLElement.prototype, 'offsetHeight', {
       configurable: true,
       get(this: HTMLElement) {

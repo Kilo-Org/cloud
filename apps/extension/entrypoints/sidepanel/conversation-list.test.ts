@@ -233,6 +233,11 @@ describe('conversation virtual row measurement', () => {
     HTMLElement.prototype,
     'offsetHeight'
   );
+  const originalClientHeight = Object.getOwnPropertyDescriptor(
+    HTMLElement.prototype,
+    'clientHeight'
+  );
+  const originalClientWidth = Object.getOwnPropertyDescriptor(HTMLElement.prototype, 'clientWidth');
 
   const createMessageItem = (id: string, text = `message ${id}`): GroupedConversationItem => ({
     event: { id, role: 'assistant', text, type: 'message' },
@@ -286,6 +291,18 @@ describe('conversation virtual row measurement', () => {
         return 0;
       },
     });
+    Object.defineProperty(HTMLElement.prototype, 'clientHeight', {
+      configurable: true,
+      get(this: HTMLElement) {
+        return this.tagName === 'SECTION' ? 400 : 0;
+      },
+    });
+    Object.defineProperty(HTMLElement.prototype, 'clientWidth', {
+      configurable: true,
+      get(this: HTMLElement) {
+        return this.tagName === 'SECTION' ? 320 : 0;
+      },
+    });
   };
 
   // eslint-disable-next-line vitest/no-hooks -- stubs isolate each layout test
@@ -302,6 +319,18 @@ describe('conversation virtual row measurement', () => {
 
     if (originalOffsetHeight !== undefined) {
       Object.defineProperty(HTMLElement.prototype, 'offsetHeight', originalOffsetHeight);
+    }
+
+    if (originalClientHeight === undefined) {
+      Reflect.deleteProperty(HTMLElement.prototype, 'clientHeight');
+    } else {
+      Object.defineProperty(HTMLElement.prototype, 'clientHeight', originalClientHeight);
+    }
+
+    if (originalClientWidth === undefined) {
+      Reflect.deleteProperty(HTMLElement.prototype, 'clientWidth');
+    } else {
+      Object.defineProperty(HTMLElement.prototype, 'clientWidth', originalClientWidth);
     }
   });
 
@@ -337,6 +366,18 @@ describe('conversation virtual row measurement', () => {
         }
 
         return 0;
+      },
+    });
+    Object.defineProperty(HTMLElement.prototype, 'clientHeight', {
+      configurable: true,
+      get(this: HTMLElement) {
+        return this.tagName === 'SECTION' ? 400 : 0;
+      },
+    });
+    Object.defineProperty(HTMLElement.prototype, 'clientWidth', {
+      configurable: true,
+      get(this: HTMLElement) {
+        return this.tagName === 'SECTION' ? 320 : 0;
       },
     });
 

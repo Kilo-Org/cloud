@@ -11,6 +11,7 @@ import {
   personalQueryOptions,
   renderScreen,
   resetQueryMocks,
+  setCommittedConnectivity,
   setEventsQueryState,
   setEventsQueryStateFromFinding,
   setQueryState,
@@ -483,9 +484,11 @@ describe('audit-report-screen.report', () => {
       expect(loadMore).toBeUndefined();
     });
 
-    it('surfaces a paused later-page fetch as offline and hides Load more', () => {
+    it('surfaces a settled offline later-page failure as offline and hides Load more', () => {
       const finding = makeAuditFinding({ findingId: '00000000-0000-4000-8000-000000000001' });
       setQueryState({ data: { status: 'ok', report: makeReport({ findings: [finding] }) } });
+      setCommittedConnectivity('offline');
+      const fetchNextPage = vi.fn<() => void>();
       setEventsQueryState({
         pages: [
           {
@@ -504,9 +507,9 @@ describe('audit-report-screen.report', () => {
           },
         ],
         hasNextPage: true,
-        isPending: false,
-        isPaused: true,
-        isFetchingNextPage: false,
+        isError: true,
+        isFetchNextPageError: true,
+        fetchNextPage,
       });
       const root = renderScreen('personal');
       expandFirstFinding(root);
@@ -516,17 +519,23 @@ describe('audit-report-screen.report', () => {
       );
       const error = findByType(root.root, 'QueryError')[0];
       expect(error?.props.variant).toBe('offline');
+      expect(error?.props.message).toBe('Check your connection and try again.');
       const loadMore = findByType(root.root, 'Button').find(
         button => button.props.accessibilityLabel === 'Load more'
       );
       expect(loadMore).toBeUndefined();
+      act(() => {
+        (error?.props.onRetry as (() => void) | undefined)?.();
+      });
+      expect(fetchNextPage).toHaveBeenCalledTimes(1);
     });
 
-    it('renders an offline retry instead of endless skeletons for a paused event read', () => {
+    it('renders an offline retry for a settled offline event read', () => {
       const finding = makeAuditFinding({ findingId: '00000000-0000-4000-8000-000000000001' });
       setQueryState({ data: { status: 'ok', report: makeReport({ findings: [finding] }) } });
+      setCommittedConnectivity('offline');
       const refetch = vi.fn<() => void>();
-      setEventsQueryState({ isPending: true, isPaused: true, refetch });
+      setEventsQueryState({ isError: true, refetch });
       const root = renderScreen('personal');
       expandFirstFinding(root);
 

@@ -5,6 +5,7 @@ import { kilocode_users, security_audit_log, security_findings } from '@kilocode
 import { SecurityAuditLogAction, SecurityAuditLogActorType } from '@kilocode/db/schema-types';
 import { inArray } from 'drizzle-orm';
 import { randomUUID } from 'node:crypto';
+import { ZodError } from 'zod';
 import {
   assertSecurityAgentAuditReportSerializedByteBudget,
   buildSecurityAgentAuditReportFromRows,
@@ -1528,7 +1529,7 @@ describe('getSecurityAgentAuditReportFindingEvents', () => {
           },
           isRequestingUserKiloAdmin: false,
         })
-      ).rejects.toThrow();
+      ).rejects.toThrow(ZodError);
       await expect(
         getSecurityAgentAuditReportFindingEvents({
           owner,
@@ -1541,7 +1542,7 @@ describe('getSecurityAgentAuditReportFindingEvents', () => {
           },
           isRequestingUserKiloAdmin: false,
         })
-      ).rejects.toThrow();
+      ).rejects.toThrow(ZodError);
     }
   });
 

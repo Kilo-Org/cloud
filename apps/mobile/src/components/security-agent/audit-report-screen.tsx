@@ -28,7 +28,9 @@ import { Text } from '@/components/ui/text';
 import { TabScreenScrollView, useTabBarBottomPadding } from '@/components/tab-screen';
 import { i18n } from '@/i18n';
 import { formatCalendarDate, formatDate } from '@/lib/format';
+import { useCommittedConnectivityStatus } from '@/lib/hooks/use-offline-banner-state';
 import { SCREEN_BODY_CLASS, SCREEN_GUTTER_DP } from '@/lib/layout';
+import { classifyReadFailureKind, readFailureKindVariant } from '@/lib/query/read-failure-variant';
 import { SETTLE_WHILE_OFFLINE } from '@/lib/query/settle-while-offline';
 import { useSideInsetMarginStyle } from '@/lib/screen-insets';
 import { useTRPC } from '@/lib/trpc';
@@ -208,6 +210,20 @@ const AuditEventRow = memo(function AuditEventRow({
   );
 });
 
+function findingEventsErrorMessage(
+  t: TFunction,
+  failureKind: ReturnType<typeof classifyReadFailureKind>,
+  queryFailed: boolean
+): string {
+  if (queryFailed) {
+    return t('securityAgent.auditReport.queryFailed');
+  }
+  if (failureKind === 'offline') {
+    return t('organization.boundary.loadErrorMessage');
+  }
+  return t('securityAgent.auditReport.couldNotLoad');
+}
+
 function nextFindingEventsCursor(
   lastPage: FindingEventsResponse,
   allPages: readonly FindingEventsResponse[]
@@ -274,13 +290,19 @@ const FindingEventsCard = memo(function FindingEventsCard({
   const pages = (query.data?.pages ?? []) as FindingEventsResponse[];
   const lastPage = pages.at(-1);
   const events = pages.flatMap(page => (page.status === 'ok' ? page.events : []));
-  // A paused later-page fetch leaves the query in success state, so check
-  // `isPaused` directly instead of only while the initial read is pending.
-  const offlinePaused = query.isPaused;
-  const initialLoading = query.isPending && !offlinePaused;
+  // The read settles instead of pausing (`SETTLE_WHILE_OFFLINE`), so the
+  // failure itself and committed connectivity classify why it could not load.
+  const connectivity = useCommittedConnectivityStatus();
+  const failureKind = classifyReadFailureKind({
+    errors: query.error ? [query.error] : [],
+    isPaused: false,
+    connectivity,
+  });
+  const failureVariant = readFailureKindVariant(failureKind);
   const initialQueryFailed = pages.length <= 1 && lastPage?.status === 'query_failed';
   const initialError =
     (query.isError && !query.isFetchNextPageError && pages.length === 0) || initialQueryFailed;
+  const initialLoading = query.isPending && !initialError;
   const lastPageQueryFailed = pages.length > 1 && lastPage?.status === 'query_failed';
   const laterPageError = !initialError && (query.isError || lastPageQueryFailed);
   // A failed background refetch still has every page loaded; retrying it must
@@ -314,38 +336,23 @@ const FindingEventsCard = memo(function FindingEventsCard({
             <Skeleton className="h-4 w-2/3 rounded" />
           </>
         ) : null}
-        {offlinePaused ? (
-          <QueryError
-            variant="offline"
-            message={t('organization.boundary.loadErrorMessage')}
-            onRetry={() => void query.refetch()}
-          />
-        ) : null}
         {initialError ? (
           <QueryError
-            message={
-              initialQueryFailed
-                ? t('securityAgent.auditReport.queryFailed')
-                : t('securityAgent.auditReport.couldNotLoad')
-            }
+            variant={failureVariant}
+            message={findingEventsErrorMessage(t, failureKind, initialQueryFailed)}
             onRetry={() => void query.refetch()}
           />
         ) : null}
         {!initialError ? events.map(event => <AuditEventRow key={event.id} event={event} />) : null}
-        {query.isFetchingNextPage && !offlinePaused ? (
-          <Skeleton className="h-4 w-1/2 rounded" />
-        ) : null}
+        {query.isFetchingNextPage ? <Skeleton className="h-4 w-1/2 rounded" /> : null}
         {showLaterPageError ? (
           <QueryError
-            message={
-              lastPage?.status === 'query_failed'
-                ? t('securityAgent.auditReport.queryFailed')
-                : t('securityAgent.auditReport.couldNotLoad')
-            }
+            variant={failureVariant}
+            message={findingEventsErrorMessage(t, failureKind, lastPage?.status === 'query_failed')}
             onRetry={retryLaterPage}
           />
         ) : null}
-        {!initialError && !laterPageError && !offlinePaused && query.hasNextPage ? (
+        {!initialError && !laterPageError && query.hasNextPage ? (
           <Button
             variant="secondary"
             accessibilityLabel={t('common.loadMore')}

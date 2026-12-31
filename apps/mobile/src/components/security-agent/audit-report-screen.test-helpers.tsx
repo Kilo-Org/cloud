@@ -29,6 +29,8 @@ type AnyQueryOptions = {
   getNextPageParam?: unknown;
 };
 
+type Connectivity = 'online' | 'offline' | 'unknown';
+
 const hoisted = vi.hoisted(() => ({
   personalQueryOptions: vi.fn(),
   orgQueryOptions: vi.fn(),
@@ -37,6 +39,7 @@ const hoisted = vi.hoisted(() => ({
   useQuery: vi.fn(),
   useInfiniteQuery: vi.fn(),
   formatDate: vi.fn(String),
+  connectivity: 'online' as Connectivity,
 }));
 
 // FlashList renders through callbacks, so a host-string mock would drop its
@@ -83,6 +86,9 @@ vi.mock('@shopify/flash-list', () => ({ FlashList: flashListMock }));
 vi.mock('@/components/ui/icons', () => ({
   FileText: 'FileText',
   ShieldOff: 'ShieldOff',
+}));
+vi.mock('@/lib/hooks/use-offline-banner-state', () => ({
+  useCommittedConnectivityStatus: () => hoisted.connectivity,
 }));
 vi.mock('@/lib/trpc', () => ({
   useTRPC: () => ({
@@ -438,6 +444,10 @@ export function setEventsQueryState(state: EventsQueryOverride | null) {
   eventsQueryOverride = state;
 }
 
+export function setCommittedConnectivity(state: Connectivity) {
+  hoisted.connectivity = state;
+}
+
 export function setEventsQueryStateFromFinding(findingId: string, events: unknown[]) {
   eventsByFindingId.set(findingId, events);
 }
@@ -592,4 +602,5 @@ export function resetQueryMocks(): void {
   eventsByFindingId.clear();
   eventsQueryOverride = null;
   infiniteQueryCalls = [];
+  hoisted.connectivity = 'online';
 }

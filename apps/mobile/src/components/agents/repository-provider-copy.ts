@@ -1,7 +1,7 @@
-import {
-  canManageOrganizationBilling,
-  type OrganizationRole,
-} from '@kilocode/app-shared/organizations';
+import { CODE_REVIEW_PLATFORM_CAPABILITIES } from '@kilocode/app-shared/code-review';
+import { type OrganizationRole } from '@kilocode/app-shared/organizations';
+
+import { canManageProvider } from '@/lib/integrations/provider-catalog';
 
 import { type RepositoryPlatform } from './new-session-repository-state';
 
@@ -101,7 +101,7 @@ export function connectCardOffer(
   role: OrganizationRole | undefined,
   needsReconnect = false
 ): ConnectCardOffer {
-  if (platform !== 'bitbucket') {
+  if (CODE_REVIEW_PLATFORM_CAPABILITIES[platform].scopes !== 'org') {
     return {
       offersAction: true,
       noteKey: undefined,
@@ -109,7 +109,15 @@ export function connectCardOffer(
       compactContextKey: undefined,
     };
   }
-  if (role !== undefined && !canManageOrganizationBilling(role)) {
+  if (
+    role !== undefined &&
+    !canManageProvider({
+      provider: platform,
+      scope: 'organization',
+      role,
+      action: 'connect',
+    })
+  ) {
     // The member cannot connect it, so the note names the roles that can and the
     // step left to them instead of an action that can only end in a refusal.
     if (needsReconnect) {

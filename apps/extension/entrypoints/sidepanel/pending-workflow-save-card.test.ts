@@ -200,7 +200,7 @@ describe('workflow save card load error render', () => {
       kind: 'workflow',
       settle: vi.fn(),
     });
-    mockLoadAgentWorkflowById.mockResolvedValue(undefined);
+    mockLoadAgentWorkflowById.mockResolvedValue(void 0);
 
     const { getByText } = render(createElement(PendingWorkflowSaveCard), {
       wrapper: createWrapper(store),
@@ -212,8 +212,7 @@ describe('workflow save card load error render', () => {
       ).toBeDefined();
     });
 
-    expect(mockLoadAgentWorkflowById).toHaveBeenCalledTimes(1);
-    expect(mockLoadAgentWorkflowById).toHaveBeenCalledWith({}, updateDraft.workflowId);
+    expect(mockLoadAgentWorkflowById).toHaveBeenCalledExactlyOnceWith({}, updateDraft.workflowId);
     expect(mockLoadAgentWorkflows).not.toHaveBeenCalled();
   });
 
@@ -243,7 +242,7 @@ describe('workflow save card load error render', () => {
       settle: vi.fn(),
     });
 
-    mockLoadAgentWorkflowById.mockResolvedValue(undefined);
+    mockLoadAgentWorkflowById.mockResolvedValue(void 0);
 
     const { getByText, queryByText } = render(createElement(PendingWorkflowSaveCard), {
       wrapper: createWrapper(store),
@@ -580,7 +579,7 @@ describe('workflow save card second approval resets settled guard and stale erro
       settle: settle1,
     });
 
-    mockLoadAgentWorkflowById.mockResolvedValue(undefined);
+    mockLoadAgentWorkflowById.mockResolvedValue(void 0);
 
     const { getByText, rerender } = render(createElement(PendingWorkflowSaveCard), {
       wrapper: createWrapper(store),
@@ -628,7 +627,7 @@ describe('workflow save card reject-A then approve-B settles', () => {
     cleanup();
     store = createStore();
     vi.clearAllMocks();
-    mockLoadAgentWorkflowById.mockResolvedValue(undefined);
+    mockLoadAgentWorkflowById.mockResolvedValue(void 0);
   });
 
   afterEach(() => {
@@ -707,7 +706,7 @@ describe('workflow save card A error clears on B draft', () => {
     cleanup();
     store = createStore();
     vi.clearAllMocks();
-    mockLoadAgentWorkflowById.mockResolvedValue(undefined);
+    mockLoadAgentWorkflowById.mockResolvedValue(void 0);
   });
 
   afterEach(() => {
@@ -817,7 +816,7 @@ describe('workflow save card persisted draft recovery', () => {
   it('renders a new approval card after a persisted missing-original update loaded on reload', async () => {
     // Reload path loads a persisted update whose original workflow is missing.
     mockLoadPendingWorkflowDraft.mockResolvedValue(updateDraft);
-    mockLoadAgentWorkflowById.mockResolvedValue(undefined);
+    mockLoadAgentWorkflowById.mockResolvedValue(void 0);
 
     const { getByText, queryByText, rerender } = render(createElement(PendingWorkflowSaveCard), {
       wrapper: createWrapper(store),

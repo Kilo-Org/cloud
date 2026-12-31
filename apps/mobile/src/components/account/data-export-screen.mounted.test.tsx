@@ -18,7 +18,13 @@ import { ExportRow } from './data-export-row';
 /** The ready row every download test starts from. */
 function readyExport(): Export[] {
   return [
-    { id: 'export-2', status: 'ready', requestedAt: '2026-11-11T10:00:00Z', failureMessage: null },
+    {
+      id: 'export-2',
+      status: 'ready',
+      requestedAt: '2026-11-11T10:00:00Z',
+      expiresAt: '2099-01-01T00:00:00Z',
+      failureMessage: null,
+    },
   ];
 }
 
@@ -51,6 +57,7 @@ describe('DataExportScreen', () => {
         id: 'export-1',
         status: 'processing',
         requestedAt: '2026-11-12T10:00:00Z',
+        expiresAt: null,
         failureMessage: null,
       },
       ...readyExport(),
@@ -100,12 +107,45 @@ describe('DataExportScreen', () => {
     expect(texts(root)).not.toContain(i18n.t('profile.dataExport.codeRequired'));
   });
 
+  it('shows "Download expired" and hides the code button for an expired ready export', async () => {
+    state.exports = [
+      {
+        id: 'export-old',
+        status: 'ready',
+        requestedAt: '2026-11-11T10:00:00Z',
+        expiresAt: '2020-01-01T00:00:00Z',
+        failureMessage: null,
+      },
+    ];
+    const root = await mount();
+
+    expect(texts(root)).toContain('Download expired');
+    expect(texts(root)).not.toContain('Get code');
+  });
+
+  it('renders a finalizing export as processing and hides the code button', async () => {
+    state.exports = [
+      {
+        id: 'export-fin',
+        status: 'finalizing',
+        requestedAt: '2026-11-11T10:00:00Z',
+        expiresAt: null,
+        failureMessage: null,
+      },
+    ];
+    const root = await mount();
+
+    expect(texts(root)).toContain('Preparing');
+    expect(texts(root)).not.toContain('Get code');
+  });
+
   it('surfaces the server reason for a failed export', async () => {
     state.exports = [
       {
         id: 'export-3',
         status: 'failed',
         requestedAt: '2026-11-12T10:00:00Z',
+        expiresAt: null,
         failureMessage: 'The artifact could not be produced',
       },
     ];

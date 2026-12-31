@@ -4,10 +4,12 @@
  */
 
 import {
+  getUserDataExportDisplayStatus,
   isActiveUserDataExportStatus,
   USER_DATA_EXPORT_DOWNLOAD_CODE_LENGTH,
   USER_DATA_EXPORT_DOWNLOAD_CODE_PATTERN,
   USER_DATA_EXPORT_STATUSES,
+  type UserDataExportDisplayStatus,
   type UserDataExportStatus,
 } from '@kilocode/uts-contracts';
 
@@ -108,7 +110,7 @@ export const USER_EXPORTS_POLL_INTERVAL_MS = 5000;
  * Statuses the UI renders. `finalizing` is an internal lifecycle step between
  * processing and ready; the UI presents it as "Processing".
  */
-export type UserExportDisplayStatus = Exclude<UserDataExportStatus, 'finalizing'>;
+export type UserExportDisplayStatus = UserDataExportDisplayStatus;
 
 export function isActiveUserExportStatus(status: UserExportStatus): boolean {
   return isActiveUserDataExportStatus(status);
@@ -122,25 +124,7 @@ export function getRefetchInterval(data: UserExportsList | undefined): number | 
   return hasActiveExports(data?.exports) ? USER_EXPORTS_POLL_INTERVAL_MS : false;
 }
 
-/**
- * Derive what the user sees. A ready export past its download deadline is shown
- * as expired even when cleanup has not yet updated the stored status.
- */
-export function getDisplayStatus(
-  record: Pick<UserExport, 'status' | 'expiresAt'>,
-  now: Date = new Date()
-): UserExportDisplayStatus {
-  if (record.status === 'ready' && record.expiresAt !== null) {
-    const expiresAtMs = Date.parse(record.expiresAt);
-    if (!Number.isNaN(expiresAtMs) && expiresAtMs <= now.getTime()) {
-      return 'expired';
-    }
-  }
-  if (record.status === 'finalizing') {
-    return 'processing';
-  }
-  return record.status;
-}
+export const getDisplayStatus = getUserDataExportDisplayStatus;
 
 export const USER_EXPORT_STATUS_COPY: Record<
   UserExportDisplayStatus,

@@ -11,7 +11,9 @@ export {
   USER_DATA_EXPORT_LEASED_STATUSES,
   USER_DATA_EXPORT_STATUS_SQL,
   USER_DATA_EXPORT_STATUSES,
+  getUserDataExportDisplayStatus,
   type UserDataExportActiveStatus,
+  type UserDataExportDisplayStatus,
   type UserDataExportLeasedStatus,
   type UserDataExportStatus,
 } from '@kilocode/app-shared/control-plane';

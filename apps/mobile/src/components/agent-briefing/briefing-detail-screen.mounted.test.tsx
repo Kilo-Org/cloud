@@ -68,6 +68,9 @@ const state = vi.hoisted(() => ({
         refetchInterval?: (query: {
           state: { data?: { status: string }; error?: unknown };
         }) => number | false;
+        refetchOnMount?: (query: { state: { error?: unknown } }) => boolean;
+        refetchOnWindowFocus?: (query: { state: { error?: unknown } }) => boolean;
+        refetchOnReconnect?: (query: { state: { error?: unknown } }) => boolean;
         retry?: (failureCount: number, error: unknown) => boolean;
       },
   timestamp: vi.fn(() => ({ text: 'formatted source time', timeZone: 'Europe/Berlin' })),
@@ -96,18 +99,25 @@ vi.mock('react-i18next', () => ({
   useTranslation: () => ({ t: (key: string) => key, i18n: { language: 'en' } }),
 }));
 vi.mock('@tanstack/react-query', () => ({
-  useQuery: (options: Record<string, unknown>) => {
-    if (options.__query === 'summaryStatus') {
-      state.statusOptions = options as unknown as typeof state.statusOptions;
-      return {
+  useQueries: ({ queries }: { queries: Record<string, unknown>[] }) => {
+    const [options] = queries;
+    if (!options) {
+      state.statusOptions = undefined;
+      return [];
+    }
+    state.statusOptions = options as unknown as typeof state.statusOptions;
+    return [
+      {
         data: state.statusData ?? options.initialData,
         error: state.statusError,
         isPending: false,
         isError: state.statusError !== undefined,
         isFetching: state.statusFetching,
         refetch: vi.fn(),
-      };
-    }
+      },
+    ];
+  },
+  useQuery: (options: Record<string, unknown>) => {
     state.options = options as unknown as typeof state.options;
     return {
       data: state.report,
@@ -137,7 +147,7 @@ vi.mock('@/lib/trpc', () => ({
     agentBriefing: {
       get: { queryKey: openReport.queryKey },
       summaryStatus: {
-        queryOptions: () => ({ __query: 'summaryStatus' }),
+        queryOptions: (_input: unknown, options?: Record<string, unknown>) => options ?? {},
         queryKey: ({ reportId }: { reportId: string }) => [
           ['agentBriefing', 'summaryStatus'],
           { input: { reportId }, type: 'query' },
@@ -394,7 +404,17 @@ it('falls back to polling the full report when the summary status procedure is m
   });
   expect(state.removeQueries).not.toHaveBeenCalled();
   expect(mounted.root.findAllByType('FlashList' as ElementType)).toHaveLength(1);
-  expect(state.statusOptions?.enabled).toBe(false);
+  expect(state.statusOptions?.enabled).toBe(true);
+  expect(state.statusOptions?.refetchOnMount?.({ state: { error: state.statusError } })).toBe(
+    false
+  );
+  expect(state.statusOptions?.refetchOnWindowFocus?.({ state: { error: state.statusError } })).toBe(
+    false
+  );
+  expect(state.statusOptions?.refetchOnReconnect?.({ state: { error: state.statusError } })).toBe(
+    false
+  );
+  expect(state.statusOptions?.retry?.(0, state.statusError)).toBe(false);
   expect(state.options?.refetchInterval({ state: { data: state.report } })).toBe(15_000);
 });
 
@@ -433,7 +453,11 @@ it('shows denied and invalidates on FORBIDDEN from summary status', () => {
   expect(briefingInvalidation.hook).toHaveBeenCalledWith(error);
   const queryError = mounted.root.findByType('QueryError' as ElementType);
   expect(queryError.props.variant).toBe('permission');
-  expect(state.statusOptions?.enabled).toBe(false);
+  expect(state.statusOptions?.enabled).toBe(true);
+  expect(state.statusOptions?.refetchOnMount?.({ state: { error } })).toBe(false);
+  expect(state.statusOptions?.refetchOnWindowFocus?.({ state: { error } })).toBe(false);
+  expect(state.statusOptions?.refetchOnReconnect?.({ state: { error } })).toBe(false);
+  expect(state.statusOptions?.retry?.(0, error)).toBe(false);
   expect(
     state.statusOptions?.refetchInterval?.({
       state: { data: { status: 'pending' }, error },
@@ -452,6 +476,8 @@ it('keeps the cached report rendered on transient summary status errors', () => 
   expect(mounted.root.findAllByType('FlashList' as ElementType)).toHaveLength(1);
   expect(mounted.root.findAllByType('QueryError' as ElementType)).toHaveLength(0);
   expect(state.statusOptions?.enabled).toBe(true);
+  expect(state.statusOptions?.refetchOnMount?.({ state: { error: state.statusError } })).toBe(true);
+  expect(state.statusOptions?.retry?.(0, state.statusError)).toBe(true);
   expect(
     state.statusOptions?.refetchInterval?.({
       state: { data: { status: 'pending' }, error: state.statusError },

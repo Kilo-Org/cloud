@@ -1,8 +1,8 @@
 import { briefingHasActivity } from '@kilocode/app-shared/agent-briefing';
 import { FlashList } from '@shopify/flash-list';
-import { useQuery, useQueryClient } from '@tanstack/react-query';
+import { useQueries, useQuery, useQueryClient } from '@tanstack/react-query';
 import { type Href, useLocalSearchParams, useRouter } from 'expo-router';
-import { useCallback, useEffect, useRef, useState } from 'react';
+import { useEffect, useRef, useState } from 'react';
 import { useTranslation } from 'react-i18next';
 import { View } from 'react-native';
 
@@ -12,11 +12,6 @@ import { BriefingSourceRow } from './briefing-source-row';
 import { BriefingSummary } from './briefing-summary';
 import { BriefingPeriodLabel } from './briefing-period-label';
 import { useBriefingLocale } from './briefing-locale';
-import {
-  EMPTY_SUMMARY_POLL_STATE,
-  type SummaryPollState,
-  SummaryStatusPoller,
-} from './briefing-summary-status-poller';
 import { useBriefingCompletionRefetch } from './use-briefing-completion-refetch';
 import { QueryError } from '@/components/query-error';
 import { ScreenHeader } from '@/components/screen-header';
@@ -44,6 +39,10 @@ import { parseParam } from '@/lib/route-params';
 import { trpcClient, useTRPC } from '@/lib/trpc';
 import { isMissingQueryProcedureError } from '@/lib/trpc-error';
 
+function isSummaryStatusTerminalError(error: unknown) {
+  return briefingAccessDenied(error) || briefingReportMissing(error);
+}
+
 export function BriefingDetailScreen() {
   const { 'report-id': rawReportId } = useLocalSearchParams<{ 'report-id': string }>();
   const reportId = parseParam(rawReportId) ?? '';
@@ -66,6 +65,7 @@ export function BriefingDetailScreen() {
       mounted.current = false;
     };
   }, []);
+  const reportQueryEnabled = access.enabled && Boolean(reportId) && !gone;
   // Loading and marking read share one authorized pass under the read query's
   // key, so the persisted read cache and its report shape stay unchanged while
   // offline pauses the call on React Query's default online network mode.
@@ -84,7 +84,7 @@ export function BriefingDetailScreen() {
       }
       return result.report;
     },
-    enabled: access.enabled && Boolean(reportId) && !gone,
+    enabled: reportQueryEnabled,
     // A cached unread report must still attempt its read mark on reopen.
     staleTime: 0,
     // Older servers do not expose the narrow status query; fall back to the
@@ -108,38 +108,45 @@ export function BriefingDetailScreen() {
       : undefined;
   const summaryPolling =
     loadedReport?.summary.status === 'pending' || loadedReport?.summary.status === 'running';
-  const summaryGeneration =
-    loadedReport && summaryPolling ? `${reportId}:${reportDataUpdatedAt}` : '';
-  const [summaryPollState, setSummaryPollState] = useState<SummaryPollState>({
-    ...EMPTY_SUMMARY_POLL_STATE,
-    generation: summaryGeneration,
-  });
-  const handleSummaryPollState = useCallback((next: SummaryPollState) => {
-    setSummaryPollState(previous =>
-      previous.generation === next.generation &&
-      previous.status === next.status &&
-      previous.isFetching === next.isFetching &&
-      previous.error === next.error
-        ? previous
-        : next
-    );
-  }, []);
-  const pollState =
-    summaryPollState.generation === summaryGeneration
-      ? summaryPollState
-      : { ...EMPTY_SUMMARY_POLL_STATE, generation: summaryGeneration };
-  const statusError = pollState.error;
+  // Keep the queries array empty until a loaded report is polling so no cache
+  // entry is created for terminal, missing, or not-yet-loaded reports. The
+  // first entry reads `initialData` and seeds a fresh 15-second poll window.
+  const summaryStatusOptions =
+    loadedReport && summaryPolling
+      ? trpc.agentBriefing.summaryStatus.queryOptions(
+          { reportId },
+          {
+            enabled: reportQueryEnabled,
+            initialData: { status: loadedReport.summary.status },
+            initialDataUpdatedAt: reportDataUpdatedAt,
+            staleTime: 15_000,
+            refetchInterval: current => {
+              if (isSummaryStatusTerminalError(current.state.error)) {
+                return false;
+              }
+              const status = current.state.data?.status;
+              return status === 'pending' || status === 'running' ? 15_000 : false;
+            },
+            refetchIntervalInBackground: false,
+            refetchOnMount: current => !isSummaryStatusTerminalError(current.state.error),
+            refetchOnWindowFocus: current => !isSummaryStatusTerminalError(current.state.error),
+            refetchOnReconnect: current => !isSummaryStatusTerminalError(current.state.error),
+            retry: (failureCount: number, error: unknown) =>
+              !isSummaryStatusTerminalError(error) && failureCount < 3,
+          }
+        )
+      : undefined;
+  const summaryStatusQueries: NonNullable<typeof summaryStatusOptions>[] = summaryStatusOptions
+    ? [summaryStatusOptions]
+    : [];
+  const summaryStatusResults = useQueries({ queries: summaryStatusQueries });
+  const summaryStatusQuery = summaryStatusResults.length > 0 ? summaryStatusResults[0] : undefined;
+  const summaryStatus = summaryStatusQuery?.data.status;
+  const statusError = summaryStatusQuery?.error;
+  const summaryStatusFetching = summaryStatusQuery?.isFetching ?? false;
   const statusAccessDenied = briefingAccessDenied(statusError);
   const summaryStatusUnsupported = isMissingQueryProcedureError(statusError);
   summaryStatusUnsupportedRef.current = summaryStatusUnsupported;
-  const summaryPollEnabled =
-    access.enabled &&
-    Boolean(reportId) &&
-    !gone &&
-    summaryPolling &&
-    !statusAccessDenied &&
-    !summaryStatusUnsupported &&
-    !briefingReportMissing(statusError);
   const invalidationError =
     statusAccessDenied && !briefingAccessDenied(query.error) ? statusError : query.error;
   useBriefingInvalidation(invalidationError);
@@ -161,7 +168,6 @@ export function BriefingDetailScreen() {
     });
   }, [gone, queryClient, reportId, reportMissing, trpc]);
   const report = !missing && loadedReport && !statusAccessDenied ? loadedReport : undefined;
-  const summaryStatus = pollState.status;
   const summaryStatusTerminal =
     summaryStatus === 'ready' ||
     summaryStatus === 'failed' ||
@@ -172,7 +178,7 @@ export function BriefingDetailScreen() {
     reportDataUpdatedAt,
     active: report !== undefined && summaryPolling && summaryStatusTerminal,
     offline,
-    isFetching: pollState.isFetching,
+    isFetching: summaryStatusFetching,
     reportFetching,
     refetchReport,
   });
@@ -188,16 +194,6 @@ export function BriefingDetailScreen() {
 
   return (
     <View className="flex-1 bg-background">
-      {summaryGeneration !== '' && loadedReport && summaryPolling ? (
-        <SummaryStatusPoller
-          reportId={reportId}
-          generation={summaryGeneration}
-          initialStatus={loadedReport.summary.status}
-          initialUpdatedAt={reportDataUpdatedAt}
-          enabled={summaryPollEnabled}
-          onState={handleSummaryPollState}
-        />
-      ) : null}
       <ScreenHeader
         title={t('agentBriefing.title')}
         showBackButton

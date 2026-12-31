@@ -235,6 +235,31 @@ export function countViewedFiles(
   return count;
 }
 
+/**
+ * Drop every entry at an account boundary. Each dropped entry is invalidated
+ * first so an in-flight read cannot repopulate it, and its subscribers are
+ * notified once after the map is empty so mounted readers fall back to
+ * `PENDING` and a later subscription starts a fresh durable read.
+ */
+export function clearViewedFilesStore(): void {
+  if (entries.size === 0) {
+    return;
+  }
+  const listeners = new Set<() => void>();
+  for (const entry of entries.values()) {
+    entry.readSeq += 1;
+    entry.snapshot = PENDING;
+    entry.viewedPaths = EMPTY_PATHS;
+    for (const listener of entry.listeners) {
+      listeners.add(listener);
+    }
+  }
+  entries.clear();
+  for (const listener of listeners) {
+    listener();
+  }
+}
+
 /** For tests: drop every entry so a swapped fake store gets a fresh read. */
 export function resetViewedFilesStoreForTests(): void {
   entries.clear();

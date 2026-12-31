@@ -46,6 +46,7 @@ import { clearConversationRetention } from '@/lib/pr-review/discussion/conversat
 import { clearHighlightCache } from '@/lib/pr-review/diff/highlight';
 import { clearDiffFileSliceCache } from '@/lib/pr-review/diff/pr-diff-file-slice-cache';
 import { clearSideBySideRowCache } from '@/lib/pr-review/diff/side-by-side';
+import { clearViewedFilesStore } from '@/lib/pr-review/diff/viewed-files-store';
 import { clearAllMergePartialSuccess } from '@/lib/pr-review/merge/merge-result-banner-store';
 import { clearMergeOperationKeys } from '@/lib/pr-review/merge/pr-merge-operation-key';
 import { clearPrLinkDraft } from '@/lib/pr-review/pr-link-draft';
@@ -147,6 +148,10 @@ export function clearSystemSearchIndexOnSignedOutLaunch(): void {
     // even when the durable delete is behind a locked keychain.
     clearRecentPrsCollectionCache,
     clearViewedFiles,
+    // The viewed-files store holds the process-lifetime snapshot and read
+    // sequence behind the durable set; dropping it keeps stale viewed flags out
+    // of mounted surfaces across the boundary.
+    clearViewedFilesStore,
     // Native SSH connections can outlive a JavaScript runtime on Android via the
     // foreground service; a signed-out launch must disconnect any survivors.
     clearSshSessionsBestEffort,
@@ -311,6 +316,9 @@ export async function clearSessionScopedState(): Promise<void> {
     // even when the durable delete is behind a locked keychain.
     clearRecentPrsCollectionCache,
     clearViewedFiles,
+    // Drop the in-memory viewed-files store so mounted consumers reset to
+    // `PENDING` and cannot surface the previous account's viewed flags.
+    clearViewedFilesStore,
     // An in-flight to-do start must not keep its admission or publish a stale
     // toast, haptic, or navigation to the next account or a signing-out user.
     clearTodoStarts,

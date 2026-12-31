@@ -2,6 +2,7 @@ import { beforeEach, describe, expect, it, vi } from 'vitest';
 
 import {
   applyViewedFilesToggle,
+  clearViewedFilesStore,
   getViewedFilesSnapshot,
   isViewedFileSnapshot,
   resetViewedFilesStoreForTests,
@@ -366,6 +367,40 @@ describe('viewed-files-store', () => {
     expect(getViewedFilesSnapshot(REF, SHA1)).toEqual({ paths: [], isLoading: false });
     expect(storeMocks.getViewedFiles).toHaveBeenCalledWith(REF, SHA1);
     expect(storeMocks.getViewedFiles).toHaveBeenCalledWith(OTHER_REF, SHA1);
+  });
+
+  it('clears every entry, notifies once after clearing, and drops in-flight reads', async () => {
+    const readGate = Promise.withResolvers<string[]>();
+    storeMocks.getViewedFiles.mockReturnValueOnce(readGate.promise).mockImplementation(() => {
+      const pending = Promise.withResolvers<string[]>();
+      pending.resolve(['a.ts']);
+      return pending.promise;
+    });
+    const first = listenerStub();
+    const second = listenerStub();
+    subscribeViewedFiles(REF, SHA1, first);
+    subscribeViewedFiles(REF, SHA1, second);
+
+    clearViewedFilesStore();
+
+    expect(getViewedFilesSnapshot(REF, SHA1)).toEqual({ paths: [], isLoading: true });
+    expect(first).toHaveBeenCalledTimes(1);
+    expect(second).toHaveBeenCalledTimes(1);
+    expect(storeMocks.getViewedFiles).toHaveBeenCalledTimes(1);
+
+    readGate.resolve(['stale.ts']);
+    await flushTurn();
+    expect(getViewedFilesSnapshot(REF, SHA1)).toEqual({ paths: [], isLoading: true });
+    expect(storeMocks.getViewedFiles).toHaveBeenCalledTimes(1);
+
+    storeMocks.getViewedFiles.mockResolvedValue(['fresh.ts']);
+    const fresh = listenerStub();
+    subscribeViewedFiles(REF, SHA1, fresh);
+    await waitFor(() => !getViewedFilesSnapshot(REF, SHA1).isLoading);
+    expect(storeMocks.getViewedFiles).toHaveBeenCalledTimes(2);
+    expect(getViewedFilesSnapshot(REF, SHA1)).toEqual({ paths: ['fresh.ts'], isLoading: false });
+    expect(isViewedFileSnapshot(REF, SHA1, 'stale.ts')).toBe(false);
+    expect(isViewedFileSnapshot(REF, SHA1, 'fresh.ts')).toBe(true);
   });
 
   it('resetViewedFilesStoreForTests clears every entry', async () => {

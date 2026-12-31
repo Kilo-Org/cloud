@@ -505,6 +505,10 @@ describe('SignedInView Agents panel mounting', () => {
       onDeleteConversation: () => {},
       onOpenConversation: () => {},
     });
+    const modeHydration = Promise.withResolvers<SidePanelMode>();
+    const storageHydration = Promise.withResolvers<unknown>();
+    state.loadMode = () => modeHydration.promise;
+    state.storageRead = () => storageHydration.promise;
     const queryClient = new QueryClient({
       defaultOptions: { queries: { gcTime: Infinity, retry: false, staleTime: Infinity } },
     });
@@ -513,19 +517,18 @@ describe('SignedInView Agents panel mounting', () => {
     ]);
 
     const view = renderSignedInView(queryClient);
+    await act(async () => {
+      storageHydration.resolve('org-1');
+      modeHydration.resolve('browser');
+      await Promise.all([storageHydration.promise, modeHydration.promise]);
+    });
 
     await waitFor(() => {
+      expect(screen.getByTestId('selected-organization').textContent).toBe('org-1');
       expect(screen.queryByTestId('agent-chat-panel')).not.toBeNull();
       expect(screen.queryByRole('button', { name: 'History' })).not.toBeNull();
-      expect(screen.queryByTestId('select-org-1')).not.toBeNull();
     });
-    // Drain any pending notification timer before capturing the render baseline.
-    await act(async () => {
-      // eslint-disable-next-line promise/avoid-new -- flush notification timers before capture
-      await new Promise<void>(resolve => {
-        setTimeout(resolve, 0);
-      });
-    });
+    expect(state.fetchedTokens).toStrictEqual([]);
     const historyButton = screen.getByRole('button', { name: 'History' });
     const { headerRenders } = state;
     const chatRenders = state.chatVisible.length;

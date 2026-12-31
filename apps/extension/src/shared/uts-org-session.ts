@@ -19,6 +19,7 @@ import {
   orgRecordKey,
   orgSessionChanges,
   readOrgSession,
+  readRetiringOrgSession,
   retiringRecordKey,
   utsOrgSessionStore,
   writeOrgSession,
@@ -200,8 +201,8 @@ async function revokeRetiringRecord(
     return await navigator.locks.request(
       revocationLockName(target.environment, entry.key),
       async (): Promise<boolean> => {
-        const pending = await listRetiringOrgSessions(target.environment, entry.identity);
-        if (!pending.some(item => item.key === entry.key)) {
+        const pending = await readRetiringOrgSession(target.environment, entry.identity, entry.key);
+        if (pending === undefined) {
           /* Another document finished this record while this pass waited for the lock. */
           return true;
         }

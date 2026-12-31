@@ -203,6 +203,31 @@ export async function writeRetiringOrgSession(
   await writeAt(environment, retiringRecordKey(identity, record.grantId ?? null), record);
 }
 
+/**
+ * The revoking record at one exact retiring key, when it is a valid revoking record for the
+ * expected account and organization. Absent, malformed and mismatched records are treated as
+ * already handled.
+ */
+export function readRetiringOrgSession(
+  environment: UtsEnvironment,
+  identity: OrgRecordIdentity,
+  key: string
+): Promise<Extract<OrgSessionRecord, { kind: 'revoking' }> | undefined> {
+  return storePool.withStore(environment, async database => {
+    const stored = await readStoreRecord(database, objectStore, key);
+    const parsed = recordSchema.safeParse(stored);
+    if (
+      !parsed.success ||
+      parsed.data.kind !== 'revoking' ||
+      parsed.data.accountId !== identity.accountId ||
+      parsed.data.organizationId !== identity.organizationId
+    ) {
+      return;
+    }
+    return parsed.data;
+  });
+}
+
 export function listRetiringOrgSessions(
   environment: UtsEnvironment,
   identity: OrgRecordIdentity

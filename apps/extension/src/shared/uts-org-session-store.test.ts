@@ -8,6 +8,8 @@ import {
   onOrgSessionChange,
   orgSessionChanges,
   readOrgSession,
+  readRetiringOrgSession,
+  retiringRecordKey,
   utsOrgSessionStore,
   writeOrgSession,
   writeRetiringOrgSession,
@@ -48,6 +50,7 @@ class FakeObjectStore {
     this.tx = tx;
   }
   get(key: string): FakeRequest {
+    this.tx.calls.get += 1;
     const request = new FakeRequest(() => this.data.get(key), this.tx);
     request.start();
     return request;
@@ -61,12 +64,14 @@ class FakeObjectStore {
     this.tx.scheduleComplete();
   }
   getAllKeys(): FakeRequest {
+    this.tx.calls.getAllKeys += 1;
     const request = new FakeRequest(() => [...this.data.keys()], this.tx);
     request.start();
     this.tx.scheduleComplete();
     return request;
   }
   getAll(): FakeRequest {
+    this.tx.calls.getAll += 1;
     const request = new FakeRequest(() => [...this.data.values()], this.tx);
     request.start();
     this.tx.scheduleComplete();
@@ -74,14 +79,22 @@ class FakeObjectStore {
   }
 }
 
+interface StoreCalls {
+  get: number;
+  getAll: number;
+  getAllKeys: number;
+}
+
 class FakeTransaction extends EventTarget {
   error: unknown = null;
+  readonly calls: StoreCalls;
   private readonly store: FakeObjectStore;
   private done = false;
   private pending = 0;
   private active = false;
-  constructor(name: string, data: Map<string, unknown>) {
+  constructor(name: string, data: Map<string, unknown>, calls: StoreCalls) {
     super();
+    this.calls = calls;
     this.store = new FakeObjectStore(name, data, this);
   }
   objectStore(name: string): FakeObjectStore {
@@ -123,11 +136,13 @@ class FakeDatabase extends EventTarget {
   readonly name: string;
   closed = false;
   failNextTransaction = false;
+  private readonly calls: StoreCalls;
   private readonly stores: Map<string, Map<string, unknown>>;
-  constructor(name: string, stores: Map<string, Map<string, unknown>>) {
+  constructor(name: string, stores: Map<string, Map<string, unknown>>, calls: StoreCalls) {
     super();
     this.name = name;
     this.stores = stores;
+    this.calls = calls;
   }
   createObjectStore(name: string): void {
     if (!this.stores.has(name)) {
@@ -146,7 +161,7 @@ class FakeDatabase extends EventTarget {
     if (data === undefined) {
       throw new DOMException('missing store', 'NotFoundError');
     }
-    return new FakeTransaction(name, data);
+    return new FakeTransaction(name, data, this.calls);
   }
   close(): void {
     if (this.closed) {
@@ -189,6 +204,7 @@ class FakeIndexedDB {
   readonly databases = new Map<string, Map<string, Map<string, unknown>>>();
   readonly openCalls: string[] = [];
   readonly created: FakeDatabase[] = [];
+  readonly storeCalls: StoreCalls = { get: 0, getAll: 0, getAllKeys: 0 };
   failNextOpen = 0;
   throwNextOpen = false;
   staleNextTransaction = false;
@@ -200,14 +216,18 @@ class FakeIndexedDB {
     }
     if (this.failNextOpen > 0) {
       this.failNextOpen--;
-      const request = new FakeOpenRequest(new FakeDatabase(name, new Map()), false, true);
+      const request = new FakeOpenRequest(
+        new FakeDatabase(name, new Map(), this.storeCalls),
+        false,
+        true
+      );
       request.start();
       return request;
     }
     const existing = this.databases.get(name);
     const stores = existing ?? new Map<string, Map<string, unknown>>();
     this.databases.set(name, stores);
-    const db = new FakeDatabase(name, stores);
+    const db = new FakeDatabase(name, stores, this.storeCalls);
     if (this.staleNextTransaction) {
       this.staleNextTransaction = false;
       db.failNextTransaction = true;
@@ -251,6 +271,43 @@ describe('environment-separated organization storage', () => {
     expect(utsOrgSessionStore('production')).toBe('kilo-uts-org-production');
     expect(orgSessionChanges('development').name).not.toBe(orgSessionChanges('production').name);
     expect(orgSessionChanges('production').name).toBe(utsOrgSessionStore('production'));
+  });
+
+  it('reads only the exact retiring key', async () => {
+    const key = retiringRecordKey(identity, revoking.grantId);
+    await writeRetiringOrgSession('development', identity, revoking);
+    await expect(readRetiringOrgSession('development', identity, key)).resolves.toStrictEqual(
+      revoking
+    );
+    expect(fake.storeCalls).toStrictEqual({ get: 1, getAll: 0, getAllKeys: 0 });
+    await expect(
+      readRetiringOrgSession('development', identity, `${key}-missing`)
+    ).resolves.toBeUndefined();
+  });
+
+  it('rejects malformed or mismatched records at the retiring key', async () => {
+    const key = retiringRecordKey(identity, revoking.grantId);
+    await writeRetiringOrgSession('development', identity, revoking);
+    const records = fake.databases.get(utsOrgSessionStore('development'))!.get('sessions')!;
+    records.set(`${key}-mismatched-account`, { ...revoking, accountId: 'account-2' });
+    records.set(`${key}-mismatched-org`, { ...revoking, organizationId: 'org-other' });
+    records.set(`${key}-active`, {
+      account: { grantId: revoking.grantId, subject: accountId },
+      keys: {},
+      kind: 'active',
+      organizationId,
+      refreshToken,
+    });
+    records.set(`${key}-malformed`, { kind: 'revoking' });
+    await expect(
+      Promise.all([
+        readRetiringOrgSession('development', identity, `${key}-mismatched-account`),
+        readRetiringOrgSession('development', identity, `${key}-mismatched-org`),
+        readRetiringOrgSession('development', identity, `${key}-active`),
+        readRetiringOrgSession('development', identity, `${key}-malformed`),
+      ])
+    ).resolves.toStrictEqual([undefined, undefined, undefined, undefined]);
+    expect(fake.storeCalls).toStrictEqual({ get: 4, getAll: 0, getAllKeys: 0 });
   });
 
   it('reuses one open connection across reads, writes and listings', async () => {

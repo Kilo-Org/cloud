@@ -1,3 +1,5 @@
+import { sql, type SQL } from 'drizzle-orm';
+
 export const SALES_DEMO_REMAINING_MICRODOLLARS = 25_030_000;
 
 export function demoOrganizationSettings(now: Date) {
@@ -16,3 +18,13 @@ export {
   isSalesDemoSettings,
 } from '@kilocode/web-shared/lib/organizations/sales-demo-settings';
 export { isSalesDemoOrganizationSettings } from './sales-demo-sort';
+
+/**
+ * Matches the retained legacy partial unique index predicate
+ * `(settings->>'is_sales_demo')::boolean = true` without casting the text, so
+ * malformed legacy values cannot abort the query on any PostgreSQL version.
+ * The accepted tokens are the truthy inputs PostgreSQL's boolean parser accepts.
+ */
+export function isLegacyTruthySalesDemoSettings(settings: SQL): SQL<boolean> {
+  return sql<boolean>`COALESCE(lower(btrim(${settings}->>'is_sales_demo')) IN ('true', 't', 'tr', 'tru', 'yes', 'ye', 'y', 'on', '1'), false)`;
+}

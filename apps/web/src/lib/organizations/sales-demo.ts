@@ -22,6 +22,7 @@ import { bumpOrganizationGroupPolicyRevision } from '@kilocode/web-shared/lib/or
 
 import {
   demoOrganizationSettings,
+  isLegacyTruthySalesDemoSettings,
   isSalesDemoOrganizationSettings,
   isSalesDemoSettings,
 } from './sales-demo-settings';
@@ -167,6 +168,7 @@ export async function findLiveSalesDemoOwnedBy(
  * unique index predicate, which also matches legacy truthy text flags such as
  * `"true"` or `"yes"`. The strict predicate above never returns those rows, so
  * they can only surface as a conflict when the legacy index blocks an insert.
+ * The text predicate avoids casting so malformed settings cannot abort the lookup.
  */
 async function findLiveLegacySalesDemoOwnedBy(
   userId: string,
@@ -180,7 +182,7 @@ async function findLiveLegacySalesDemoOwnedBy(
       and(
         eq(organizations.created_by_kilo_user_id, userId),
         isNull(organizations.deleted_at),
-        sql`(${organizations.settings}->>'is_sales_demo')::boolean = true`
+        isLegacyTruthySalesDemoSettings(sql`${organizations.settings}`)
       )
     )
     .limit(1);

@@ -2131,6 +2131,164 @@ describe('preflight work deduplication', () => {
     expect(frameReads).toBe(2);
   });
 
+  it('starts target sensitivity probing before the fresh action-frame read resolves', async () => {
+    const base = createSession();
+    let probeStarted = false;
+    const session = {
+      ...base,
+      send: async (
+        method: string,
+        params?: Record<string, unknown>,
+        sessionId?: string
+      ): Promise<Record<string, unknown> | undefined> => {
+        if (
+          method === 'Runtime.callFunctionOn' &&
+          params?.['objectId'] === 'obj-5' &&
+          typeof params['functionDeclaration'] === 'string' &&
+          !params['functionDeclaration'].includes('ownerDocument')
+        ) {
+          probeStarted = true;
+        }
+
+        return base.send(method, params, sessionId);
+      },
+    };
+    let releaseFrames: (() => void) | undefined;
+    const framesGate = new Promise<AgentFrameInventory>(resolve => {
+      releaseFrames = () =>
+        resolve({
+          childSessions: new Map(),
+          complete: true,
+          frames: [{ id: 'main', origin: 'https://app.example.com', url: MAIN_URL }],
+        });
+    });
+    const pending = run({
+      args: { target: 'e5' },
+      readActionFrames: () => framesGate,
+      session,
+      toolName: 'browser_click',
+    });
+    // Let every promise-only probe step run while the fresh inventory is still pending.
+    await new Promise(resolve => setTimeout(resolve, 0));
+    const startedBeforeRead = probeStarted;
+
+    releaseFrames?.();
+    const result = await pending;
+
+    expect(startedBeforeRead).toBe(true);
+    expect(result.ok).toBe(true);
+  });
+
+  it('skips the fresh action-frame read for uploads and local-path drops only', async () => {
+    const inventory: AgentFrameInventory = {
+      childSessions: new Map(),
+      complete: true,
+      frames: [{ id: 'main', origin: 'https://app.example.com', url: MAIN_URL }],
+    };
+    let actionFrameReads = 0;
+    const mandatoryRead = async (): Promise<AgentFrameInventory> => {
+      actionFrameReads += 1;
+      return Promise.reject(new Error('fresh read must not run'));
+    };
+    const upload = await run({
+      args: { target: 'e5' },
+      readActionFrames: mandatoryRead,
+      toolName: 'browser_file_upload',
+    });
+    const drop = await run({
+      args: { paths: ['/tmp/a'], target: 'e5' },
+      readActionFrames: mandatoryRead,
+      toolName: 'browser_drop',
+    });
+
+    expect(sensitiveReasonOf(upload)).toBe(SENSITIVE_REASON.fileUpload);
+    expect(sensitiveReasonOf(drop)).toBe(SENSITIVE_REASON.fileUpload);
+    expect(actionFrameReads).toBe(0);
+
+    const classifyDrop = async () => inventory;
+    const countRead = async () => {
+      actionFrameReads += 1;
+      return classifyDrop();
+    };
+    const dataOnly = await run({
+      args: { data: 'text', target: 'e5' },
+      readActionFrames: countRead,
+      toolName: 'browser_drop',
+    });
+    const emptyPaths = await run({
+      args: { paths: [], target: 'e5' },
+      readActionFrames: countRead,
+      toolName: 'browser_drop',
+    });
+
+    expect(dataOnly.ok).toBe(true);
+    expect(emptyPaths.ok).toBe(true);
+    expect(actionFrameReads).toBe(2);
+  });
+
+  it('propagates a failed fresh action-frame read after settling the target probe', async () => {
+    const base = createSession();
+    let probeStarted = false;
+    const session = {
+      ...base,
+      send: async (
+        method: string,
+        params?: Record<string, unknown>,
+        sessionId?: string
+      ): Promise<Record<string, unknown> | undefined> => {
+        if (
+          method === 'Runtime.callFunctionOn' &&
+          params?.['objectId'] === 'obj-5' &&
+          typeof params['functionDeclaration'] === 'string' &&
+          !params['functionDeclaration'].includes('ownerDocument')
+        ) {
+          probeStarted = true;
+        }
+
+        return base.send(method, params, sessionId);
+      },
+    };
+
+    await expect(
+      run({
+        args: { target: 'e5' },
+        readActionFrames: async () => Promise.reject(new Error('fresh frame read failed')),
+        session,
+        toolName: 'browser_click',
+      })
+    ).rejects.toThrow('fresh frame read failed');
+    expect(probeStarted).toBe(true);
+  });
+
+  it('prefers an OAuth consent page over a sensitive target verdict', async () => {
+    const session = createSession({
+      probeByObject: { 'obj-5': { fields: [{ kind: 'password' }] } },
+    });
+    const result = await run({
+      args: { target: 'e5' },
+      authorized: [
+        ...grants,
+        { class: 'act', origin: 'https://accounts.google.com' },
+        { class: 'read', origin: 'https://accounts.google.com' },
+      ],
+      readActionFrames: async () => ({
+        childSessions: new Map(),
+        complete: true,
+        frames: [
+          {
+            id: 'main',
+            origin: 'https://accounts.google.com',
+            url: 'https://accounts.google.com/o/oauth2/v2/auth',
+          },
+        ],
+      }),
+      session,
+      toolName: 'browser_click',
+    });
+
+    expect(sensitiveReasonOf(result)).toBe(SENSITIVE_REASON.oauthConsent);
+  });
+
   it('does not judge a frame target by the top page when the default read before the action lost its frame', async () => {
     const base = createSession({
       nestedFrames: [

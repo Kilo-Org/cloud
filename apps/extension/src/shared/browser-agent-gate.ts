@@ -621,8 +621,6 @@ const sensitiveStepFor = async (input: {
   readonly authorized: readonly BrowserGrant[];
   readonly childSessions: ReadonlyMap<string, string>;
   readonly frames: readonly BrowserAgentFrame[];
-  /** The target is a frame whose own document this read could not place, so its page is unknown. */
-  readonly framePageUnknown?: boolean;
   /** Handles the main frame's isolated world resolved for ref targets during this preflight. */
   readonly mainNodeObjectIds: ReadonlyMap<number, string>;
   readonly memo: PreflightMemo;
@@ -638,11 +636,6 @@ const sensitiveStepFor = async (input: {
 
   if (isOAuthConsentUrl(input.pageUrl)) {
     return { origin: input.origin, reason: SENSITIVE_REASON.oauthConsent };
-  }
-
-  // The call acts in a frame this read cannot place, so no page can be ruled out: a consent screen inside it would go unnoticed.
-  if (input.framePageUnknown === true) {
-    return { origin: input.origin, reason: SENSITIVE_REASON.frameUnverified };
   }
 
   if (runsPageCode(input.toolName)) {
@@ -779,12 +772,10 @@ const sensitiveStepFor = async (input: {
  * judged by another document's page would hide a consent screen inside it, so
  * a frame this read cannot place has no page instead of the top page's.
  */
-const pageUrlFor = async (
+const pageUrlFrom = (
   frame: TargetFrame | undefined,
-  readFrames: () => Promise<AgentFrameInventory>
-): Promise<string | undefined> => {
-  const { frames } = await readFrames();
-
+  frames: readonly BrowserAgentFrame[]
+): string | undefined => {
   if (frame === undefined || !frame.frame) {
     return mainFrameOf(frames)?.url;
   }
@@ -1079,21 +1070,46 @@ const evaluateResolvedPreflight = async (
     return { class: grantClass, ok: true, origin, targetOriginFrame };
   }
 
-  const pageUrl = await pageUrlFor(targetFrame, readActionFrames);
-  const sensitive = await sensitiveStepFor({
+  const sensitiveInput = {
     args: input.args,
     authorized: input.authorized,
     childSessions,
-    ...(targetFrame?.frame === true && pageUrl === undefined ? { framePageUnknown: true } : {}),
     frames,
     mainNodeObjectIds: memo.mainNodeObjectIds,
     memo,
     origin,
-    pageUrl,
     resolveTarget,
     session: input.session,
     toolName: input.toolName,
-  });
+  };
+  let sensitive: BrowserSensitiveStep | undefined;
+
+  if (isUploadCall(input.toolName, input.args)) {
+    // An upload or a drop of local paths is sensitive on its own: the page's URL cannot change its verdict, so the fresh frame read is skipped.
+    sensitive = await sensitiveStepFor({ ...sensitiveInput, pageUrl: undefined });
+  } else {
+    // The fresh action-frame read and the independent sensitivity probes overlap; the page-bound verdicts still take precedence below.
+    const probePromise = sensitiveStepFor({ ...sensitiveInput, pageUrl: undefined });
+    const actionFramesPromise = (async () => readActionFrames())();
+    const [actionFrames, probe] = await Promise.allSettled([actionFramesPromise, probePromise]);
+
+    if (actionFrames.status === 'rejected') {
+      throw actionFrames.reason;
+    }
+
+    const pageUrl = pageUrlFrom(targetFrame, actionFrames.value.frames);
+
+    if (isOAuthConsentUrl(pageUrl)) {
+      sensitive = { origin, reason: SENSITIVE_REASON.oauthConsent };
+    } else if (targetFrame?.frame === true && pageUrl === undefined) {
+      // The call acts in a frame this read cannot place, so no page can be ruled out: a consent screen inside it would go unnoticed.
+      sensitive = { origin, reason: SENSITIVE_REASON.frameUnverified };
+    } else if (probe.status === 'rejected') {
+      throw probe.reason;
+    } else {
+      sensitive = probe.value;
+    }
+  }
   const isDebuggerSession = input.session.isolatedProbe === undefined;
   const mainFrameId = isDebuggerSession ? mainFrameOf(frames)?.id : undefined;
   const verifiedTargets = isDebuggerSession

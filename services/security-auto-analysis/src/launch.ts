@@ -14,6 +14,8 @@ import {
 import { resolveRuntimeEnvironment } from '@kilocode/worker-utils/runtime-authorization-contract';
 import {
   SECURITY_AGENT_PLATFORM,
+  TRIAGE_SERVICE_USER_AGENT,
+  TRIAGE_SERVICE_VERSION,
   isFallbackTriage,
 } from '@kilocode/worker-utils/security-auto-analysis-policy';
 import {
@@ -42,6 +44,7 @@ import {
 import { errorChain, firstBoundedErrorCode, logger, sanitizedExceptionName } from './logger.js';
 import { generateControlToken, generateTriageToken } from './token.js';
 import { triageSecurityFinding } from './triage.js';
+import { resolveGatewayModelSlug } from './gateway-model.js';
 import { readAnalysisCreditAdmission } from './credit-admission.js';
 import { securityBindingTarget } from './callback-credential.js';
 import {
@@ -295,6 +298,16 @@ export async function startSecurityAnalysis(
 
   try {
     const environment = resolveRuntimeEnvironment(params.env.ENVIRONMENT);
+    let triageTokenPromise: Promise<string> | undefined;
+    const getTriageToken = () => {
+      triageTokenPromise ??= generateTriageToken(
+        params.actorUser,
+        params.nextAuthSecret,
+        environment,
+        finding.owned_by_organization_id ?? undefined
+      );
+      return triageTokenPromise;
+    };
     // The control token is minted first because the credit admission read and
     // any cleanup interrupt authenticate with it.
     controlToken = await generateControlToken(
@@ -358,20 +371,19 @@ export async function startSecurityAnalysis(
       };
     }
 
+    let triageModelUsed = params.triageModel;
     const triage =
       existingTriage ??
       (await triageSecurityFinding({
         finding,
-        authToken: await generateTriageToken(
-          params.actorUser,
-          params.nextAuthSecret,
-          environment,
-          finding.owned_by_organization_id ?? undefined
-        ),
+        authToken: await getTriageToken(),
         model: params.triageModel,
         backendBaseUrl: params.env.KILOCODE_BACKEND_BASE_URL,
         organizationId: finding.owned_by_organization_id ?? undefined,
         trace: params.trace,
+        onModelResolved: resolved => {
+          triageModelUsed = resolved;
+        },
       }));
 
     const runSandbox =
@@ -385,8 +397,8 @@ export async function startSecurityAnalysis(
         triage,
         findingDataSnapshot,
         analyzedAt: new Date().toISOString(),
-        modelUsed: params.triageModel,
-        triageModel: params.triageModel,
+        modelUsed: triageModelUsed,
+        triageModel: triageModelUsed,
         analysisModel: params.analysisModel,
         triggeredByUserId: params.actorUser.id,
         correlationId,
@@ -424,13 +436,29 @@ export async function startSecurityAnalysis(
       };
     }
 
+    let analysisModelUsed = params.analysisModel;
+    if (runSandbox) {
+      analysisModelUsed = await resolveGatewayModelSlug(params.analysisModel, {
+        backendBaseUrl: params.env.KILOCODE_BACKEND_BASE_URL,
+        authToken: await getTriageToken(),
+        headers: {
+          'X-KiloCode-Version': TRIAGE_SERVICE_VERSION,
+          'User-Agent': TRIAGE_SERVICE_USER_AGENT,
+          ...(finding.owned_by_organization_id && {
+            'X-KiloCode-OrganizationId': finding.owned_by_organization_id,
+          }),
+          ...traceHeaders(params.trace),
+        },
+      });
+    }
+
     const partialAnalysis: NonNullable<SecurityFindingRecord['analysis']> = {
       triage,
       findingDataSnapshot,
       analyzedAt: new Date().toISOString(),
-      modelUsed: params.analysisModel,
-      triageModel: params.triageModel,
-      analysisModel: params.analysisModel,
+      modelUsed: analysisModelUsed,
+      triageModel: triageModelUsed,
+      analysisModel: analysisModelUsed,
       triggeredByUserId: params.actorUser.id,
       manualTriageCommandId: params.manualCommandId,
       correlationId,
@@ -458,7 +486,7 @@ export async function startSecurityAnalysis(
     const prepareInput = {
       prompt: buildAnalysisPrompt(finding),
       mode: 'code',
-      model: params.analysisModel,
+      model: analysisModelUsed,
       githubRepo: params.githubRepo ?? finding.repo_full_name,
       githubToken: params.githubToken,
       kilocodeOrganizationId: finding.owned_by_organization_id ?? undefined,

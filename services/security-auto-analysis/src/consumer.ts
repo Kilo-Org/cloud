@@ -1,5 +1,7 @@
 import { randomUUID } from 'crypto';
 import {
+  MISSING_INTEGRATION_ID_REASON,
+  isPermanentGitHubTokenFailure,
   resolveFindingRepository,
   type FindingRepositoryResolution,
 } from './repository-identity.js';
@@ -12,9 +14,11 @@ import { UNCONFIRMED_SESSION_REGISTRATION_MESSAGE } from '@kilocode/worker-utils
 import {
   claimRowsForOwner,
   clearOwnerActorResolutionFailure,
+  clearOwnerTokenFailure,
   getSecurityFindingsByIds,
   markOwnerActorResolutionFailure,
   markOwnerCreditFailure,
+  markOwnerTokenFailure,
   resolveAutoAnalysisActor,
   updateQueueFromPending,
   type ClaimedQueueRow,
@@ -42,6 +46,8 @@ import {
 } from './types.js';
 
 type QueueStatus = SecurityAnalysisQueueStatus;
+
+const GITHUB_TOKEN_FAILURE_COOLDOWN_MS = 6 * 60 * 60 * 1000;
 
 type QueueTransitionOutcome = 'applied' | 'guard_rejected';
 
@@ -445,11 +451,14 @@ async function processOwnerMessage(params: {
   const clearFailurePromises = new Map<string, Promise<void>>();
   const actorFailurePromises = new Map<string, Promise<void>>();
   const creditFailurePromises = new Map<string, Promise<void>>();
+  const clearTokenFailurePromises = new Map<string, Promise<void>>();
+  const tokenFailurePromises = new Map<string, Promise<void>>();
   const actorResolutionPromises = new Map<
     string,
     Promise<Awaited<ReturnType<typeof resolveAutoAnalysisActor>>>
   >();
   const creditBlockedOwners = new Set<string>();
+  const tokenBlockedOwners = new Set<string>();
 
   const ensureOwnerActorResolution = (
     owner: QueueOwner
@@ -489,6 +498,26 @@ async function processOwnerMessage(params: {
     if (!pending) {
       pending = markOwnerCreditFailure(db, owner);
       creditFailurePromises.set(key, pending);
+    }
+    return pending;
+  };
+
+  const ensureMarkOwnerTokenFailure = (owner: QueueOwner): Promise<void> => {
+    const key = queueOwnerKey(owner);
+    let pending = tokenFailurePromises.get(key);
+    if (!pending) {
+      pending = markOwnerTokenFailure(db, owner);
+      tokenFailurePromises.set(key, pending);
+    }
+    return pending;
+  };
+
+  const ensureClearOwnerTokenFailure = (owner: QueueOwner): Promise<void> => {
+    const key = queueOwnerKey(owner);
+    let pending = clearTokenFailurePromises.get(key);
+    if (!pending) {
+      pending = clearOwnerTokenFailure(db, owner);
+      clearTokenFailurePromises.set(key, pending);
     }
     return pending;
   };
@@ -582,18 +611,44 @@ async function processOwnerMessage(params: {
     };
 
     try {
-      const requeueForCreditGate = () =>
+      const failForCreditGate = () =>
         settleClaim(row, launchOwner, {
-          status: 'queued',
+          status: 'failed',
           failureCode: 'INSUFFICIENT_CREDITS',
-          nextRetryAt: new Date(Date.now() + 30 * 60 * 1000),
           actor: actorLog,
         });
+      const requeueForTokenGate = (reason?: string) =>
+        settleClaim(row, launchOwner, {
+          status: 'queued',
+          failureCode: 'GITHUB_TOKEN_UNAVAILABLE',
+          ...(reason ? { errorMessage: `GitHub token unavailable: ${reason}` } : {}),
+          nextRetryAt: new Date(Date.now() + GITHUB_TOKEN_FAILURE_COOLDOWN_MS),
+          actor: actorLog,
+        });
+      const blockOwnerForTokenFailure = async (reason: string) => {
+        tokenBlockedOwners.add(ownerKey);
+        try {
+          await ensureMarkOwnerTokenFailure(launchOwner);
+        } catch (error) {
+          logger.warn('Failed to mark owner GitHub token failure', {
+            owner_type: launchOwner.type,
+            owner_id: launchOwner.id,
+            finding_id: row.finding_id,
+            queue_id: row.id,
+            exception_name: sanitizedExceptionName(error),
+          });
+        }
+        await requeueForTokenGate(reason);
+      };
 
       await ensureClearOwnerActorResolutionFailure(launchOwner);
 
       if (creditBlockedOwners.has(ownerKey)) {
-        await requeueForCreditGate();
+        await failForCreditGate();
+        return;
+      }
+      if (tokenBlockedOwners.has(ownerKey)) {
+        await requeueForTokenGate();
         return;
       }
 
@@ -623,27 +678,50 @@ async function processOwnerMessage(params: {
           });
           return;
         }
+        const nextAttemptCount = row.attempt_count + 1;
+        const terminal = nextAttemptCount >= AUTO_ANALYSIS_MAX_ATTEMPTS;
         await settleClaim(row, launchOwner, {
-          status: 'queued',
+          status: terminal ? 'failed' : 'queued',
           failureCode: 'TEMP_TOKEN_FAILURE',
           errorMessage: error instanceof Error ? error.message : String(error),
-          nextRetryAt: nextRetryAt(row.attempt_count + 1),
+          incrementAttempt: true,
+          nextRetryAt: terminal ? undefined : nextRetryAt(nextAttemptCount),
+          attemptCount: nextAttemptCount,
           actor: actorLog,
         });
         return;
       }
 
       if (creditBlockedOwners.has(ownerKey)) {
-        await requeueForCreditGate();
+        await failForCreditGate();
+        return;
+      }
+      if (tokenBlockedOwners.has(ownerKey)) {
+        await requeueForTokenGate();
         return;
       }
 
       if (repository.status === 'token_unavailable') {
+        if (repository.reason === MISSING_INTEGRATION_ID_REASON) {
+          await settleClaim(row, launchOwner, {
+            status: 'failed',
+            failureCode: 'GITHUB_TOKEN_UNAVAILABLE',
+            errorMessage: `GitHub token unavailable: ${repository.reason}`,
+            incrementAttempt: false,
+            actor: actorLog,
+          });
+          return;
+        }
+        if (isPermanentGitHubTokenFailure(repository.reason)) {
+          await blockOwnerForTokenFailure(repository.reason);
+          return;
+        }
         const nextAttemptCount = row.attempt_count + 1;
         const terminal = nextAttemptCount >= AUTO_ANALYSIS_MAX_ATTEMPTS;
         await settleClaim(row, launchOwner, {
           status: terminal ? 'failed' : 'queued',
           failureCode: 'GITHUB_TOKEN_UNAVAILABLE',
+          errorMessage: `GitHub token unavailable: ${repository.reason}`,
           incrementAttempt: true,
           nextRetryAt: terminal ? undefined : nextRetryAt(nextAttemptCount),
           attemptCount: nextAttemptCount,
@@ -660,8 +738,14 @@ async function processOwnerMessage(params: {
         return;
       }
 
+      await ensureClearOwnerTokenFailure(launchOwner);
+
       if (creditBlockedOwners.has(ownerKey)) {
-        await requeueForCreditGate();
+        await failForCreditGate();
+        return;
+      }
+      if (tokenBlockedOwners.has(ownerKey)) {
+        await requeueForTokenGate();
         return;
       }
 
@@ -800,12 +884,13 @@ async function processOwnerMessage(params: {
           owner: launchOwner,
           outcome: {
             errorMessage: error instanceof Error ? error.message : String(error),
-            queueStatus: 'queued',
+            queueStatus: 'failed',
             failureCode: classification.code,
             incrementAttempt: false,
-            nextRetryAt: new Date(Date.now() + 30 * 60 * 1000).toISOString(),
+            nextRetryAt: null,
           },
           attemptCount: row.attempt_count,
+          actor: actorLog,
         });
         return;
       }

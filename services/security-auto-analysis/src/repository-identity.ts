@@ -14,8 +14,31 @@ export type FindingRepositoryResolution =
       token: string;
       githubFetch: GitHubEgressFetch | null;
     }
-  | { status: 'token_unavailable' }
+  | { status: 'token_unavailable'; reason: GitHubTokenUnavailableReason }
   | { status: 'missing' };
+
+export const MISSING_INTEGRATION_ID_REASON = 'missing_platform_integration_id';
+
+export type GitHubTokenUnavailableReason = string;
+
+/**
+ * Owner/integration-level failures that will not heal on their own within a retry window:
+ * a disconnected installation, a revoked or unreadable user authorization, or insufficient
+ * user access. A missing platform integration id is a per-finding orphan condition, handled on
+ * that row alone. Transient failures such as `refresh_failed` and `database_not_configured` keep
+ * the bounded per-row retry schedule.
+ */
+const PERMANENT_TOKEN_FAILURE_REASONS = new Set([
+  'no_installation_found',
+  'revoked',
+  'no_user_authorization',
+  'insufficient_user_access',
+  'credential_unreadable',
+]);
+
+export function isPermanentGitHubTokenFailure(reason: GitHubTokenUnavailableReason): boolean {
+  return PERMANENT_TOKEN_FAILURE_REASONS.has(reason);
+}
 
 /** A GitHub failure worth retrying later (rate limit, server error); never a skip. */
 export class RetryableGitHubRepositoryError extends Error {
@@ -56,7 +79,9 @@ export async function resolveFindingRepository(params: {
 }): Promise<FindingRepositoryResolution> {
   const repositoryId = Number(params.providerRepositoryId);
   if (!Number.isSafeInteger(repositoryId) || repositoryId <= 0) return { status: 'missing' };
-  if (!params.expectedIntegrationId) return { status: 'token_unavailable' };
+  if (!params.expectedIntegrationId) {
+    return { status: 'token_unavailable', reason: MISSING_INTEGRATION_ID_REASON };
+  }
   const request = {
     repositoryId,
     userId: params.userId,
@@ -69,7 +94,7 @@ export async function resolveFindingRepository(params: {
     : params.env.GIT_TOKEN_SERVICE.getTokenForRepositoryId(request, auth));
   if (!lookup.success) {
     if (lookup.reason === 'database_not_configured') throw new Error('database_not_configured');
-    return { status: 'token_unavailable' };
+    return { status: 'token_unavailable', reason: lookup.reason };
   }
 
   const githubFetch = await gitHubEgressFetchForOrganization(params.env, params.db, params.orgId);

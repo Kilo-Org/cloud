@@ -5,7 +5,12 @@ vi.mock('./github-egress', () => ({
   gitHubEgressFetchForOrganization: egressForOrganizationMock,
 }));
 
-import { resolveFindingRepository, RetryableGitHubRepositoryError } from './repository-identity';
+import {
+  isPermanentGitHubTokenFailure,
+  MISSING_INTEGRATION_ID_REASON,
+  resolveFindingRepository,
+  RetryableGitHubRepositoryError,
+} from './repository-identity';
 
 const ORGANIZATION = '11111111-1111-4111-8111-11111111111a';
 const REPOSITORY_ID = '4242';
@@ -106,6 +111,73 @@ describe('resolveFindingRepository egress routing', () => {
       })
     );
     expect(globalFetch).not.toHaveBeenCalled();
+  });
+});
+
+describe('resolveFindingRepository token failures', () => {
+  it.each([
+    'no_installation_found',
+    'revoked',
+    'no_user_authorization',
+    'insufficient_user_access',
+    'credential_unreadable',
+    'refresh_failed',
+  ] as const)('preserves the token service failure reason %s', async reason => {
+    const environment = {
+      GIT_TOKEN_SERVICE: {
+        getTokenForRepositoryId: vi.fn(async () => ({ success: false, reason })),
+      },
+    } as unknown as CloudflareEnv;
+
+    await expect(
+      resolveFindingRepository({
+        env: environment,
+        db: DB,
+        providerRepositoryId: REPOSITORY_ID,
+        userId: 'user-1',
+        expectedIntegrationId: 'integration-1',
+      })
+    ).resolves.toEqual({ status: 'token_unavailable', reason });
+  });
+
+  it('reports a missing platform integration id as token unavailable', async () => {
+    const getTokenForRepositoryId = vi.fn();
+    const environment = {
+      GIT_TOKEN_SERVICE: { getTokenForRepositoryId },
+    } as unknown as CloudflareEnv;
+
+    await expect(
+      resolveFindingRepository({
+        env: environment,
+        db: DB,
+        providerRepositoryId: REPOSITORY_ID,
+        userId: 'user-1',
+        expectedIntegrationId: null,
+      })
+    ).resolves.toEqual({
+      status: 'token_unavailable',
+      reason: MISSING_INTEGRATION_ID_REASON,
+    });
+    expect(getTokenForRepositoryId).not.toHaveBeenCalled();
+  });
+
+  it.each([
+    'no_installation_found',
+    'revoked',
+    'no_user_authorization',
+    'insufficient_user_access',
+    'credential_unreadable',
+  ])('classifies %s as permanent', reason => {
+    expect(isPermanentGitHubTokenFailure(reason)).toBe(true);
+  });
+
+  it.each([
+    'refresh_failed',
+    'database_not_configured',
+    'repository_not_installed',
+    MISSING_INTEGRATION_ID_REASON,
+  ])('keeps %s transient/row-scoped', reason => {
+    expect(isPermanentGitHubTokenFailure(reason)).toBe(false);
   });
 });
 

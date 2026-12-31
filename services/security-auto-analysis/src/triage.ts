@@ -203,6 +203,8 @@ export async function triageSecurityFinding(params: {
   backendBaseUrl: string;
   organizationId?: string;
   trace?: TraceContext;
+  /** Called with the model that actually serves triage after catalog fallback. */
+  onModelResolved?: (model: string) => void;
 }): Promise<SecurityFindingTriage> {
   const headers = {
     'X-KiloCode-Version': TRIAGE_SERVICE_VERSION,
@@ -211,12 +213,13 @@ export async function triageSecurityFinding(params: {
     ...traceHeaders(params.trace),
   };
 
-  const { api, languageModel, maxOutputTokens } = await createGatewayModel(params.model, {
+  const { api, model, languageModel, maxOutputTokens } = await createGatewayModel(params.model, {
     backendBaseUrl: params.backendBaseUrl,
     authToken: params.authToken,
     headers,
   });
-  const context = { finding_id: params.finding.id, model: params.model, api };
+  params.onModelResolved?.(model);
+  const context = { finding_id: params.finding.id, model, api };
 
   try {
     const { toolCalls, text } = await generateText({

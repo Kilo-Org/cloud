@@ -1,6 +1,7 @@
 import { createAnthropic } from '@ai-sdk/anthropic';
 import { createOpenAI } from '@ai-sdk/openai';
 import { createOpenAICompatible } from '@ai-sdk/openai-compatible';
+import { DEFAULT_SECURITY_MODEL } from '@kilocode/worker-utils/security-auto-analysis-policy';
 import type { LanguageModel } from 'ai';
 import { z } from 'zod';
 import { logger } from './logger.js';
@@ -8,6 +9,8 @@ import { logger } from './logger.js';
 const CATALOG_TIMEOUT_MS = 10_000;
 const CATALOG_ATTEMPTS = 2;
 const MAX_MESSAGES_OUTPUT_TOKENS = 16_000;
+
+export { DEFAULT_SECURITY_MODEL };
 
 const CatalogSchema = z.object({ data: z.array(z.looseObject({ id: z.string() })) });
 
@@ -22,7 +25,9 @@ const CatalogModelSchema = z.object({
     .catch(undefined),
 });
 
-type CatalogModel = z.infer<typeof CatalogModelSchema>;
+const CatalogEntrySchema = CatalogModelSchema.extend({ id: z.string() });
+
+type CatalogEntry = z.infer<typeof CatalogEntrySchema>;
 
 export type GatewayApi = 'chat_completions' | 'messages' | 'responses';
 
@@ -35,6 +40,7 @@ export type GatewayConnection = {
 
 export type GatewayModel = {
   api: GatewayApi;
+  model: string;
   languageModel: LanguageModel;
   maxOutputTokens: number | undefined;
 };
@@ -45,10 +51,7 @@ class CatalogStatusError extends Error {
   }
 }
 
-async function fetchCatalogModel(
-  model: string,
-  connection: GatewayConnection
-): Promise<CatalogModel | null> {
+async function fetchCatalog(connection: GatewayConnection): Promise<CatalogEntry[]> {
   const response = await fetch(`${connection.backendBaseUrl}/api/openrouter/models`, {
     headers: { ...connection.headers, Authorization: `Bearer ${connection.authToken}` },
     redirect: 'manual',
@@ -59,22 +62,20 @@ async function fetchCatalogModel(
     throw new CatalogStatusError(response.status);
   }
   const catalog = CatalogSchema.parse(await response.json());
-  const entry = catalog.data.find(candidate => candidate.id === model);
-  return entry ? CatalogModelSchema.parse(entry) : null;
+  return catalog.data.flatMap(candidate => {
+    const parsed = CatalogEntrySchema.safeParse(candidate);
+    return parsed.success ? [parsed.data] : [];
+  });
 }
 
-/** The caller's catalog entry for a model, or null when it is not listed or cannot be read. */
-async function readCatalogModel(
+/** The caller's catalog entries, or null when the catalog cannot be read. */
+async function readCatalog(
   model: string,
   connection: GatewayConnection
-): Promise<CatalogModel | null> {
+): Promise<CatalogEntry[] | null> {
   for (let attempt = 1; ; attempt++) {
     try {
-      const entry = await fetchCatalogModel(model, connection);
-      if (!entry) {
-        logger.warn('Model is not in the catalog, using Chat Completions', { model });
-      }
-      return entry;
+      return await fetchCatalog(connection);
     } catch (error) {
       const isRefusal =
         error instanceof CatalogStatusError && error.status < 500 && error.status !== 429;
@@ -87,6 +88,40 @@ async function readCatalogModel(
       return null;
     }
   }
+}
+
+type ResolvedCatalogModel = {
+  model: string;
+  entry: CatalogEntry | null;
+};
+
+async function resolveCatalogModel(
+  model: string,
+  connection: GatewayConnection
+): Promise<ResolvedCatalogModel> {
+  const catalog = await readCatalog(model, connection);
+  if (catalog === null) return { model, entry: null };
+  const entry = catalog.find(candidate => candidate.id === model) ?? null;
+  if (entry) return { model, entry };
+  if (model === DEFAULT_SECURITY_MODEL) {
+    logger.warn('Model is not in the catalog, using Chat Completions', { model });
+    return { model, entry: null };
+  }
+  const fallbackEntry = catalog.find(candidate => candidate.id === DEFAULT_SECURITY_MODEL) ?? null;
+  logger.warn('Configured model is not in the catalog, using the default model', {
+    configured_model: model,
+    fallback_model: DEFAULT_SECURITY_MODEL,
+    fallback_listed: fallbackEntry !== null,
+  });
+  return { model: DEFAULT_SECURITY_MODEL, entry: fallbackEntry };
+}
+
+/** Resolves a configured slug to a model the live catalog lists, falling back to the default. */
+export async function resolveGatewayModelSlug(
+  model: string,
+  connection: GatewayConnection
+): Promise<string> {
+  return (await resolveCatalogModel(model, connection)).model;
 }
 
 /** Like Kilo clients, treats a value without a known provider (such as `google`) as the default. */
@@ -109,37 +144,42 @@ export async function createGatewayModel(
   model: string,
   connection: GatewayConnection
 ): Promise<GatewayModel> {
-  const entry = await readCatalogModel(model, connection);
-  const api = getApi(entry?.opencode?.ai_sdk_provider);
+  const resolved = await resolveCatalogModel(model, connection);
+  const api = getApi(resolved.entry?.opencode?.ai_sdk_provider);
   const { authToken, headers } = connection;
   const baseURL = `${connection.backendBaseUrl}/api/openrouter`;
   switch (api) {
     case 'messages':
       return {
         api,
-        languageModel: createAnthropic({ baseURL, headers, authToken })(model),
+        model: resolved.model,
+        languageModel: createAnthropic({ baseURL, headers, authToken })(resolved.model),
         // The Messages API requires a limit, and the SDK's 4096 for models it does not know can be
         // used up by reasoning alone.
         maxOutputTokens: Math.min(
-          entry?.top_provider?.max_completion_tokens ?? MAX_MESSAGES_OUTPUT_TOKENS,
+          resolved.entry?.top_provider?.max_completion_tokens ?? MAX_MESSAGES_OUTPUT_TOKENS,
           MAX_MESSAGES_OUTPUT_TOKENS
         ),
       };
     case 'responses':
       return {
         api,
-        languageModel: createOpenAI({ baseURL, headers, apiKey: authToken }).responses(model),
+        model: resolved.model,
+        languageModel: createOpenAI({ baseURL, headers, apiKey: authToken }).responses(
+          resolved.model
+        ),
         maxOutputTokens: undefined,
       };
     case 'chat_completions':
       return {
         api,
+        model: resolved.model,
         languageModel: createOpenAICompatible({
           name: 'kilo',
           baseURL,
           headers,
           apiKey: authToken,
-        }).chatModel(model),
+        }).chatModel(resolved.model),
         maxOutputTokens: undefined,
       };
   }

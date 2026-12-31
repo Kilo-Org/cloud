@@ -9,10 +9,13 @@ type RouterOutputs = inferRouterOutputs<MobileRouter>;
 
 /** A profile summary as the list surfaces render it. Org summaries add `ownerType`. */
 export type AgentProfileListItem = RouterOutputs['agentProfiles']['list'][number] & {
-  ownerType?: 'organization' | 'user';
+  ownerType?: AgentProfileOwnerType;
 };
 
 export type AgentProfileListCombined = RouterOutputs['agentProfiles']['listCombined'];
+type AgentProfileListBucket = AgentProfileListCombined['orgProfiles' | 'personalProfiles'];
+export type AgentProfileOwnerType = AgentProfileListBucket[number]['ownerType'];
+
 /** One profile's metadata without collection counts, as the pickers list it. */
 export type AgentProfileMetadataItem = RouterOutputs['agentProfiles']['listMetadata'][number];
 export type AgentProfileDetail = RouterOutputs['agentProfiles']['get'];

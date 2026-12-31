@@ -7,6 +7,7 @@ import { toast } from 'sonner-native';
 
 import { i18n } from '@/i18n';
 import { useTriggerProfiles } from '@/lib/cloud-triggers/use-trigger-options';
+import { type AgentProfileOwnerType } from '@/lib/hooks/agent-profile-types';
 import { useAgentProfileMutations } from '@/lib/hooks/use-agent-profile-mutations';
 import {
   useAgentProfileList,
@@ -449,12 +450,12 @@ type ProfileSummaryFixture = {
 };
 
 function profileSummary(
-  overrides: Partial<ProfileSummaryFixture> & { ownerType: 'organization' | 'user' }
-): ProfileSummaryFixture & { ownerType: 'organization' | 'user' };
+  overrides: Partial<ProfileSummaryFixture> & { ownerType: AgentProfileOwnerType }
+): ProfileSummaryFixture & { ownerType: AgentProfileOwnerType };
 function profileSummary(overrides?: Partial<ProfileSummaryFixture>): ProfileSummaryFixture;
 function profileSummary(
   overrides: Partial<ProfileSummaryFixture> = {}
-): ProfileSummaryFixture & { ownerType?: 'organization' | 'user' } {
+): ProfileSummaryFixture & { ownerType?: AgentProfileOwnerType } {
   return {
     id: 'profile-1',
     name: 'Profile',

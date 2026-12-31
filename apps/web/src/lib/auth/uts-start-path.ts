@@ -1,4 +1,8 @@
-import { UTS_SIGNIN_MODE_PARAM, UTS_SIGNIN_MODE_SIGNUP } from '@kilocode/uts-contracts';
+import {
+  KILO_WEB_START_PATH,
+  UTS_SIGNIN_MODE_PARAM,
+  UTS_SIGNIN_MODE_SIGNUP,
+} from '@kilocode/uts-contracts';
 import type { SignInRoutingHint } from '@kilocode/web-shared/lib/uts-bff/browser-signin-hint';
 import getSignInCallbackUrl from '@/lib/getSignInCallbackUrl';
 
@@ -27,7 +31,7 @@ export function utsStartHref(init: {
     for (const value of reauth) search.append('reauth', value);
   }
   const query = search.toString();
-  return query === '' ? '/api/auth/uts/start' : `/api/auth/uts/start?${query}`;
+  return query === '' ? KILO_WEB_START_PATH : `${KILO_WEB_START_PATH}?${query}`;
 }
 
 /**

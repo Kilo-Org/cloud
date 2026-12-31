@@ -1,6 +1,7 @@
 import 'server-only';
 
-import { createHash, randomBytes, randomUUID } from 'node:crypto';
+import { createHash, randomUUID } from 'node:crypto';
+import { buildOrganizationServiceAccountUserValues } from '@kilocode/db';
 import {
   kilocode_users,
   organization_memberships,
@@ -11,11 +12,6 @@ import {
   type OrganizationServiceAccount,
   type OrganizationServiceAccountStatus,
 } from '@kilocode/db/schema';
-import {
-  generateOpenRouterDownstreamSafetyIdentifier,
-  generateOpenRouterUpstreamSafetyIdentifier,
-  generateVercelDownstreamSafetyIdentifier,
-} from '@kilocode/web-shared/lib/ai-gateway/providerHash';
 import { db } from '@kilocode/web-shared/lib/drizzle';
 import { invalidateOpenAiChatGptConnectorCache } from '@kilocode/web-shared/lib/ai-gateway/openai-chatgpt/connector-cache';
 import { fromMicrodollars } from '@kilocode/app-shared/utils';
@@ -248,21 +244,13 @@ export async function createOrganizationServiceAccount(input: {
     const kiloUserId = serviceAccountUserId(id);
     const email = serviceAccountEmail(id);
 
-    await tx.insert(kilocode_users).values({
-      id: kiloUserId,
-      google_user_email: email,
-      normalized_email: email,
-      email_domain: SERVICE_ACCOUNT_EMAIL_DOMAIN,
-      google_user_name: trimmedName,
-      google_user_image_url: '',
-      is_bot: true,
-      api_token_pepper: randomBytes(32).toString('hex'),
-      stripe_customer_id: `bot_stripe_${kiloUserId}`,
-      openrouter_upstream_safety_identifier: generateOpenRouterUpstreamSafetyIdentifier(kiloUserId),
-      openrouter_downstream_safety_identifier:
-        generateOpenRouterDownstreamSafetyIdentifier(kiloUserId),
-      vercel_downstream_safety_identifier: generateVercelDownstreamSafetyIdentifier(kiloUserId),
-    });
+    await tx.insert(kilocode_users).values(
+      buildOrganizationServiceAccountUserValues({
+        kiloUserId,
+        email,
+        googleUserName: trimmedName,
+      })
+    );
 
     await tx.insert(organization_memberships).values({
       organization_id: input.organizationId,

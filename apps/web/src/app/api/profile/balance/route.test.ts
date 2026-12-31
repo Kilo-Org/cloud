@@ -376,6 +376,32 @@ describe('GET /api/profile/balance', () => {
     expectBalanceReadFromReplica(orgId, user);
   });
 
+  it('admits a browser session with SSO provenance but no web session ID', async () => {
+    const orgId = randomUUID();
+    const workosOrganizationId = 'org_workos_sso';
+    mockedGetUserFromAuth.mockResolvedValue({
+      user,
+      authFailedResponse: null,
+      organizationId: orgId,
+      browserSessionSsoOrganization: workosOrganizationId,
+    });
+    mockedResolveEffectiveOrganizationSsoPolicy.mockResolvedValue({
+      status: 'required',
+      organizationId: orgId,
+      source: 'self',
+      sourceOrganizationId: orgId,
+      domains: ['example.com'],
+      workosOrganizationId,
+    });
+    mockedGetProfileBalance.mockResolvedValue(11);
+
+    const response = await GET(new NextRequest('https://example.test/api/profile/balance'));
+
+    expect(response.status).toBe(200);
+    expect(await response.json()).toEqual({ balance: 11, isDepleted: false });
+    expectBalanceReadFromReplica(orgId, user);
+  });
+
   it('rejects a malformed organizationId with 400 before calling auth', async () => {
     const response = await GET(
       new NextRequest('http://localhost:3000/api/profile/balance?organizationId=not-a-uuid')

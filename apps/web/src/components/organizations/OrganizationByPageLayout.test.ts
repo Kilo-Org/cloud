@@ -207,7 +207,7 @@ describe('OrganizationByPageLayout', () => {
     mockResolveOrganizationTrialStatus.mockResolvedValue(trialStatus);
   });
 
-  it('hydrates trial status for the canonical and raw organization ids', async () => {
+  it('hydrates trial status only for the canonical organization id', async () => {
     const rawId = 'ORG-1';
     const auth = {
       user: { role: 'owner', is_admin: false },
@@ -227,7 +227,7 @@ describe('OrganizationByPageLayout', () => {
 
     expect(mockResolveOrganizationTrialStatus).toHaveBeenCalledWith({
       organization,
-      organizationId: rawId,
+      organizationId: organization.id,
       access: auth.access,
       requestAuth: mockRequestAuth,
       signal: expect.any(AbortSignal),
@@ -235,7 +235,7 @@ describe('OrganizationByPageLayout', () => {
     expect(mockResolveOrganizationTrialStatus).toHaveBeenCalledTimes(1);
     const state = await hydrationState(element);
     expect(hydratedQueryDataFromState(state, trialStatusQueryKey('org-1'))).toEqual(trialStatus);
-    expect(hydratedQueryDataFromState(state, trialStatusQueryKey(rawId))).toEqual(trialStatus);
+    expect(hydratedQueryDataFromState(state, trialStatusQueryKey(rawId))).toBeUndefined();
   });
 
   it('returns authorized page content before an unresolved trial lookup completes', async () => {

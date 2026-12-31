@@ -1320,6 +1320,19 @@ describe('providerReviewRouter inline anchors', () => {
 // ----- moved head blocks merge ---------------------------------------------------
 
 describe('providerReviewRouter merge head fence', () => {
+  it('scopes a GitLab merge ledger row to the resolved owner organization', async () => {
+    await caller.mergePullRequest({
+      ...gitlabBase,
+      organizationId: ORG_ID,
+      expectedHeadSha: 'a'.repeat(40),
+      operationKey: 'key-org-merge',
+    });
+    expect(mockAdmitOperation).toHaveBeenCalledWith(
+      {},
+      expect.objectContaining({ orgId: ORG_ID, intent: 'merge' })
+    );
+  });
+
   it('surfaces the exact stale-head reason as a CONFLICT and settles the row failed head_moved', async () => {
     gitlabWrite.mergePullRequest.mockRejectedValueOnce(
       new GitLabReviewError('stale_head', GITLAB_STALE_HEAD_REASON)

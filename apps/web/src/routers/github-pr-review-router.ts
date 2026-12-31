@@ -10,6 +10,7 @@ import { assertSignedOrganizationScope } from '@kilocode/web-shared/routers/orga
 import { db } from '@kilocode/web-shared/lib/drizzle';
 import { user_terms_acceptances, type OperationLedgerRow } from '@kilocode/db/schema';
 import {
+  CommentKindSchema,
   PR_AMBIGUOUS_MESSAGE,
   PR_CONFLICT_MESSAGE,
   TERMS_REQUIRED_MESSAGE,
@@ -177,8 +178,6 @@ const AddIssueCommentInput = ownerRepoSchema
 // A posted PR comment is either an inline review comment (`pulls.*`) or a PR
 // conversation/issue comment (`issues.*`). The two endpoints take the same
 // `comment_id`, so the client only has to say which kind it is editing.
-const CommentKindSchema = z.enum(['review', 'conversation']);
-
 const UpdateCommentInput = ownerRepoSchema
   .extend({
     number: prNumberSchema,

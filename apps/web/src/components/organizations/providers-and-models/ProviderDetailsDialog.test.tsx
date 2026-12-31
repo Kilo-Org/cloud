@@ -71,6 +71,7 @@ function dialogProps(overrides: Partial<React.ComponentProps<typeof ProviderDeta
   return {
     open: true,
     showGatewayAvailability: false,
+    dataRegion: null,
     canEdit: true,
     infoProvider: {
       providerSlug: 'provider-0',

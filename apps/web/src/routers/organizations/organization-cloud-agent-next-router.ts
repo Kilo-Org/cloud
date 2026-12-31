@@ -24,9 +24,9 @@ import { createNativeUtsSessionClient } from '@/lib/cloud-agent-next/personal-se
 import { mintWorkspaceBrowserAdmission } from '@/lib/cloud-agent-next/workspace-browser-admission';
 import { WORKSPACE_PARENT_SCOPE } from '@kilocode/worker-utils/workspace-sidebar-grant';
 import type { User } from '@kilocode/db/schema';
+import { canonicalOrganizationIdSchema } from '@kilocode/app-shared/organizations';
 import {
   ensureOrganizationAccess,
-  OrganizationIdInputSchema,
   organizationMemberProcedure,
   organizationMemberMutationProcedure,
   organizationMemberOnlyMutationProcedure,
@@ -475,143 +475,143 @@ async function resolveNonStackedOrganizationRepositoryParams(params: {
 
 // Extend base schemas with organizationId for organization context
 const CreateWorktreeChatInput = baseCreateWorktreeChatNextSchema.extend({
-  organizationId: z.uuid(),
+  organizationId: canonicalOrganizationIdSchema,
 });
 
 const InitiateFromPreparedSessionInput = baseInitiateFromPreparedSessionNextSchema.extend({
-  organizationId: OrganizationIdInputSchema.shape.organizationId,
+  organizationId: canonicalOrganizationIdSchema,
 });
 
 const SendMessageInput = baseSendMessageNextSchema.safeExtend({
-  organizationId: OrganizationIdInputSchema.shape.organizationId,
+  organizationId: canonicalOrganizationIdSchema,
 });
 
 const InterruptSessionInput = baseInterruptSessionNextSchema.extend({
-  organizationId: OrganizationIdInputSchema.shape.organizationId,
+  organizationId: canonicalOrganizationIdSchema,
 });
 
 const CancelQueuedMessageInput = baseCancelQueuedMessageNextSchema.extend({
-  organizationId: z.uuid(),
+  organizationId: canonicalOrganizationIdSchema,
 });
 
 const AttachmentUploadUrlInput = cloudAgentGetAttachmentUploadUrlSchema.extend({
-  organizationId: z.uuid(),
+  organizationId: canonicalOrganizationIdSchema,
 });
 
 const ReleasePendingUploadsInput = cloudAgentReleasePendingUploadsSchema.extend({
-  organizationId: z.uuid(),
+  organizationId: canonicalOrganizationIdSchema,
 });
 
 const GetSessionInput = baseGetSessionNextSchema.extend({
-  organizationId: OrganizationIdInputSchema.shape.organizationId,
+  organizationId: canonicalOrganizationIdSchema,
 });
 
 const GetEgressAuditInput = baseGetEgressAuditNextSchema.extend({
-  organizationId: z.uuid(),
+  organizationId: canonicalOrganizationIdSchema,
 });
 
 const ListChildSessionsInput = baseListChildSessionsNextSchema.extend({
-  organizationId: z.uuid(),
+  organizationId: canonicalOrganizationIdSchema,
 });
 
 const GetSessionMessagesPageInput = baseGetSessionMessagesPageNextSchema.extend({
-  organizationId: z.uuid(),
+  organizationId: canonicalOrganizationIdSchema,
 });
 
 const GetSessionToolPartDetailInput = baseGetSessionToolPartDetailNextSchema.extend({
-  organizationId: z.uuid(),
+  organizationId: canonicalOrganizationIdSchema,
 });
 
 const GetPendingInteractionsInput = baseGetPendingInteractionsNextSchema.extend({
-  organizationId: z.uuid(),
+  organizationId: canonicalOrganizationIdSchema,
 });
 
 const GetSandboxStatusInput = baseGetSandboxStatusNextSchema.extend({
-  organizationId: z.uuid(),
+  organizationId: canonicalOrganizationIdSchema,
 });
 
 const WorktreeChangesInput = baseWorktreeChangesNextSchema.extend({
-  organizationId: z.uuid(),
+  organizationId: canonicalOrganizationIdSchema,
 });
 
 const WorktreeFileInput = baseWorktreeFileNextSchema.extend({
-  organizationId: z.uuid(),
+  organizationId: canonicalOrganizationIdSchema,
 });
 
 const StackedWorkspaceSourceInput = baseGetStackedWorkspaceSourceNextSchema.extend({
-  organizationId: z.uuid(),
+  organizationId: canonicalOrganizationIdSchema,
 });
 
 const SyncWorktreeBranchInput = baseSyncWorktreeBranchNextSchema.extend({
-  organizationId: z.uuid(),
+  organizationId: canonicalOrganizationIdSchema,
 });
 
 const RestackWorktreeBranchInput = baseRestackWorktreeBranchNextSchema.extend({
-  organizationId: z.uuid(),
+  organizationId: canonicalOrganizationIdSchema,
 });
 
 const WorkspaceArtifactsInput = workspaceArtifactSessionInputSchema.extend({
-  organizationId: z.uuid(),
+  organizationId: canonicalOrganizationIdSchema,
 });
 
 const WorkspaceArtifactDownloadInput = workspaceArtifactDownloadInputSchema.extend({
-  organizationId: z.uuid(),
+  organizationId: canonicalOrganizationIdSchema,
 });
 
 const WorkspaceArtifactDeleteInput = workspaceArtifactDeleteInputSchema.extend({
-  organizationId: z.uuid(),
+  organizationId: canonicalOrganizationIdSchema,
 });
 
 const CreateTerminalInput = baseCreateTerminalNextSchema.extend({
-  organizationId: z.uuid(),
+  organizationId: canonicalOrganizationIdSchema,
 });
 
 const CreatePreviewInput = z.intersection(
   baseCreatePreviewNextSchema,
-  z.object({ organizationId: z.uuid() })
+  z.object({ organizationId: canonicalOrganizationIdSchema })
 );
 
 const ListPreviewServicesInput = z.intersection(
   baseListPreviewServicesNextSchema,
-  z.object({ organizationId: z.uuid() })
+  z.object({ organizationId: canonicalOrganizationIdSchema })
 );
 
 const RefreshTerminalTicketInput = baseRefreshTerminalTicketNextSchema.extend({
-  organizationId: z.uuid(),
+  organizationId: canonicalOrganizationIdSchema,
 });
 
 const ResizeTerminalInput = baseResizeTerminalNextSchema.extend({
-  organizationId: z.uuid(),
+  organizationId: canonicalOrganizationIdSchema,
 });
 
 const CloseTerminalInput = baseCloseTerminalNextSchema.extend({
-  organizationId: z.uuid(),
+  organizationId: canonicalOrganizationIdSchema,
 });
 
 const AnswerQuestionInput = baseAnswerQuestionNextSchema.extend({
-  organizationId: OrganizationIdInputSchema.shape.organizationId,
+  organizationId: canonicalOrganizationIdSchema,
 });
 
 const RejectQuestionInput = baseRejectQuestionNextSchema.extend({
-  organizationId: OrganizationIdInputSchema.shape.organizationId,
+  organizationId: canonicalOrganizationIdSchema,
 });
 
 const AnswerPermissionInput = baseAnswerPermissionNextSchema.extend({
-  organizationId: OrganizationIdInputSchema.shape.organizationId,
+  organizationId: canonicalOrganizationIdSchema,
 });
 
 const ListGitHubRepositoriesInput = z.object({
-  organizationId: z.uuid().toLowerCase(),
+  organizationId: canonicalOrganizationIdSchema,
   forceRefresh: z.boolean().optional().default(false),
 });
 
 const ListGitLabRepositoriesInput = z.object({
-  organizationId: z.uuid(),
+  organizationId: canonicalOrganizationIdSchema,
   forceRefresh: z.boolean().optional().default(false),
 });
 
 const ListBitbucketRepositoriesInput = z.object({
-  organizationId: z.uuid(),
+  organizationId: canonicalOrganizationIdSchema,
   forceRefresh: z.boolean().optional().default(false),
 });
 
@@ -1192,7 +1192,7 @@ export const organizationCloudAgentNextRouter = createTRPCRouter({
    * existing payload shape.
    */
   getMessageResult: organizationMemberProcedure
-    .input(baseGetMessageResultNextSchema.extend({ organizationId: z.uuid() }))
+    .input(baseGetMessageResultNextSchema.extend({ organizationId: canonicalOrganizationIdSchema }))
     .output(baseGetMessageResultNextOutputSchema.nullable())
     .query(async ({ ctx, input }) => {
       if (ctx.cloudAgentAuthority === undefined && input.expectedWorktreeId === undefined) {
@@ -1201,10 +1201,7 @@ export const organizationCloudAgentNextRouter = createTRPCRouter({
           message: 'expectedWorktreeId is required',
         });
       }
-      const scopedBrowserRead =
-        ctx.scopedUtsBrowserSession === true &&
-        ctx.authViaToken !== true &&
-        ctx.cloudAgentAuthority === undefined;
+      const scopedBrowserRead = isScopedOrganizationBrowserRead(ctx);
       let authToken: string;
       if (scopedBrowserRead) {
         await assertOrganizationOwnsSession({
@@ -1769,7 +1766,14 @@ export const organizationCloudAgentNextRouter = createTRPCRouter({
    * workspace has none (organization context).
    */
   getWakeup: organizationMemberProcedure
-    .input(z.object({ sessionId: z.string().min(1), organizationId: z.uuid() }).strict())
+    .input(
+      z
+        .object({
+          sessionId: z.string().min(1),
+          organizationId: canonicalOrganizationIdSchema,
+        })
+        .strict()
+    )
     .query(async ({ ctx, input, signal }) => {
       const ingressAt = Date.now();
       const { authToken } = await authorizeOrganizationSessionWithControlToken({
@@ -1813,7 +1817,7 @@ export const organizationCloudAgentNextRouter = createTRPCRouter({
       z
         .object({
           sessionId: z.string().min(1),
-          organizationId: z.uuid(),
+          organizationId: canonicalOrganizationIdSchema,
           id: z.string().min(1).max(128),
         })
         .strict()
@@ -1832,7 +1836,14 @@ export const organizationCloudAgentNextRouter = createTRPCRouter({
 
   getWorkspaceSnapshotRecovery: organizationMemberProcedure
     .meta({ uts: KILO_API_UTS_SCOPES.cloudAgentSessionsRead, utsOrganizationBound: true })
-    .input(z.object({ sessionId: z.string().min(1), organizationId: z.uuid() }).strict())
+    .input(
+      z
+        .object({
+          sessionId: z.string().min(1),
+          organizationId: canonicalOrganizationIdSchema,
+        })
+        .strict()
+    )
     .output(
       z.union([z.object({ capturedAt: z.number().int().nonnegative().nullable() }), z.null()])
     )
@@ -1854,7 +1865,14 @@ export const organizationCloudAgentNextRouter = createTRPCRouter({
    */
   removeWorkspaceSnapshot: organizationMemberMutationProcedure
     .meta({ uts: KILO_API_UTS_SCOPES.cloudAgentSessionsWrite, utsOrganizationBound: true })
-    .input(z.object({ sessionId: z.string().min(1), organizationId: z.uuid() }).strict())
+    .input(
+      z
+        .object({
+          sessionId: z.string().min(1),
+          organizationId: canonicalOrganizationIdSchema,
+        })
+        .strict()
+    )
     .output(z.object({ success: z.literal(true) }))
     .mutation(async ({ ctx, input }) => {
       const { authToken } = await authorizeOrganizationSessionWithControlToken({
@@ -2061,7 +2079,7 @@ export const organizationCloudAgentNextRouter = createTRPCRouter({
       z
         .object({
           cloudAgentSessionId: z.string().regex(/^workspace_[\w-]+$/),
-          organizationId: z.string().uuid(),
+          organizationId: canonicalOrganizationIdSchema,
         })
         .strict()
     )
@@ -2111,7 +2129,7 @@ export const organizationCloudAgentNextRouter = createTRPCRouter({
       z
         .object({
           cloudAgentSessionId: z.string().regex(/^workspace_[\w-]+$/),
-          organizationId: z.string().uuid(),
+          organizationId: canonicalOrganizationIdSchema,
         })
         .strict()
     )
@@ -2297,7 +2315,7 @@ export const organizationCloudAgentNextRouter = createTRPCRouter({
     }),
 
   checkEligibility: organizationMemberProcedure
-    .input(z.object({ organizationId: z.uuid() }))
+    .input(z.object({ organizationId: canonicalOrganizationIdSchema }))
     .query(async ({ ctx, input }) => {
       const { balance } = await getBalanceForOrganizationUser(input.organizationId, ctx.user.id);
       return buildCloudAgentNextEligibility(balance);
@@ -2481,7 +2499,7 @@ export const organizationCloudAgentNextRouter = createTRPCRouter({
     .input(
       z
         .object({
-          organizationId: z.uuid(),
+          organizationId: canonicalOrganizationIdSchema,
           platform: z.enum(['github', 'gitlab', 'bitbucket']),
           repository: z.object({ fullName: repositoryFullNameSchema }).strict(),
         })

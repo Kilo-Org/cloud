@@ -112,6 +112,12 @@ const operationKeySchema = z.string().min(1).max(128).optional();
 // ending at `line`.
 const providerInlineAnchorInput = CommentAnchorSchema;
 
+/** Canonical result shared by the provider write/reconcile mutations. */
+const ProviderMutationResultSchema = z.object({
+  done: z.boolean(),
+  replayed: z.boolean(),
+});
+
 const providerInlineCommentInput = CommentAnchorSchema.extend({
   body: z.string().min(1).max(65_535),
 })
@@ -1096,15 +1102,6 @@ export const providerReviewRouter = createTRPCRouter({
     .input(MergePullRequestInput)
     .mutation(async ({ ctx, input }) => {
       const ref = providerRef(input);
-      const base: ProviderLedgerBase = {
-        userId: ctx.user.id,
-        orgId: input.organizationId ?? null,
-        distinctId: ctx.user.id,
-        redactionSecrets: ctx.user.google_user_email ? [ctx.user.google_user_email] : [],
-        intent: 'merge',
-        startedAt: Date.now(),
-        platform: input.platform,
-      };
       const mergeFields = {
         expectedHeadSha: input.expectedHeadSha,
         deleteBranch: input.deleteBranch,
@@ -1133,6 +1130,7 @@ export const providerReviewRouter = createTRPCRouter({
           ? await (async () => {
               const owner = await gitlabOwner(ctx, input);
               return {
+                orgId: organizationIdForOwner(owner),
                 write: () =>
                   gitlabMerge({
                     owner,
@@ -1160,6 +1158,7 @@ export const providerReviewRouter = createTRPCRouter({
           : await (async () => {
               const owner = await bitbucketOwner(ctx, input);
               return {
+                orgId: organizationIdForOwner(owner),
                 write: () =>
                   bitbucketMerge({
                     owner,
@@ -1180,7 +1179,16 @@ export const providerReviewRouter = createTRPCRouter({
                   ),
               };
             })();
-      const { write, readSummary } = mergeTarget;
+      const { orgId, write, readSummary } = mergeTarget;
+      const base: ProviderLedgerBase = {
+        userId: ctx.user.id,
+        orgId,
+        distinctId: ctx.user.id,
+        redactionSecrets: ctx.user.google_user_email ? [ctx.user.google_user_email] : [],
+        intent: 'merge',
+        startedAt: Date.now(),
+        platform: input.platform,
+      };
       if (input.operationKey === undefined) {
         return providerCall(write);
       }
@@ -1198,7 +1206,7 @@ export const providerReviewRouter = createTRPCRouter({
             readSummary,
             execute: write,
           }),
-        parseCanonical: raw => ({ ...((raw as Record<string, unknown> | null) ?? {}) }) as never,
+        parseCanonical: raw => ProviderMutationResultSchema.parse(raw),
       });
     }),
 

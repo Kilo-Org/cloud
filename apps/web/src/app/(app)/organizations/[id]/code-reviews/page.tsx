@@ -9,11 +9,8 @@ import { isLocalCodeReviewDevelopmentEnabled } from '@kilocode/web-shared/lib/co
 import { reportServerPrefetchError, runBoundedServerPrefetch } from '@/lib/trpc/server-prefetch';
 import { rootRouter } from '@/routers/root-router';
 import { ReviewAgentPageClient } from './ReviewAgentPageClient';
-import { validateReturnPath } from '@/lib/integrations/validate-return-path';
 import {
-  parseBitbucketView,
-  parseReviewAgentPlatform,
-  parseReviewAgentTab,
+  parseReviewAgentUrlState,
   type BitbucketView,
   type ReviewAgentPlatform,
   type ReviewAgentTab,
@@ -130,10 +127,12 @@ async function ReviewAgentPageContent({
 export default async function ReviewAgentPage({ params, searchParams }: ReviewAgentPageProps) {
   const search = await searchParams;
   const localCodeReviewDevelopmentEnabled = isLocalCodeReviewDevelopmentEnabled();
-  const returnTo = search.returnTo ? validateReturnPath(search.returnTo) : null;
-  const platform = parseReviewAgentPlatform(search.platform);
-  const bitbucketView = parseBitbucketView(search.view);
-  const initialTab = parseReviewAgentTab(platform, search.tab);
+  const {
+    platform,
+    tab: initialTab,
+    bitbucketView,
+    returnTo,
+  } = parseReviewAgentUrlState(name => search[name as keyof typeof search]);
 
   return (
     <OrganizationByPageLayout

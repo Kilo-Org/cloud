@@ -1,3 +1,4 @@
+import crypto from 'node:crypto';
 import { afterEach, beforeEach, describe, expect, it } from '@jest/globals';
 import type { jest as JestGlobal } from '@jest/globals';
 
@@ -155,6 +156,7 @@ function installPools(appHandler: QueryHandler, utsHandler: QueryHandler) {
 const originalArgv = [...process.argv];
 const originalPostgresUrl = process.env.POSTGRES_URL;
 const originalUtsPostgresUrl = process.env.UTS_POSTGRES_URL;
+const originalOpenRouterOrgId = process.env.OPENROUTER_ORG_ID;
 let logs: string[] = [];
 let logSpy: { mockRestore(): void };
 
@@ -176,6 +178,8 @@ afterEach(() => {
   else process.env.POSTGRES_URL = originalPostgresUrl;
   if (originalUtsPostgresUrl === undefined) delete process.env.UTS_POSTGRES_URL;
   else process.env.UTS_POSTGRES_URL = originalUtsPostgresUrl;
+  if (originalOpenRouterOrgId === undefined) delete process.env.OPENROUTER_ORG_ID;
+  else process.env.OPENROUTER_ORG_ID = originalOpenRouterOrgId;
 });
 
 describe('backfill-org-bot-keys-to-service-account', () => {
@@ -239,6 +243,7 @@ describe('backfill-org-bot-keys-to-service-account', () => {
 
   it('creates a default service account atomically in apply mode before binding keys', async () => {
     process.argv.push('--apply');
+    delete process.env.OPENROUTER_ORG_ID;
     const pools = installPools(
       createAppHandler({ existingServiceAccount: false }),
       createUtsHandler([{ org_id: ORG_ID, key_count: '4' }], 4)
@@ -260,6 +265,20 @@ describe('backfill-org-bot-keys-to-service-account', () => {
     expect(accountInsert).toBeDefined();
     const botUserId = userInsert?.params?.[0];
     expect(typeof botUserId).toBe('string');
+    const lockQuery = appQueries.find(record => record.sql.includes('pg_advisory_xact_lock'));
+    expect(lockQuery?.params).toEqual([`org_service_accounts:${ORG_ID.toLowerCase()}`]);
+    expect(userInsert?.sql).toContain('openrouter_upstream_safety_identifier');
+    expect(userInsert?.sql).toContain('openrouter_downstream_safety_identifier');
+    expect(userInsert?.sql).toContain('vercel_downstream_safety_identifier');
+    expect(userInsert?.sql).toContain('email_domain');
+    expect(userInsert?.params).toHaveLength(12);
+    expect(userInsert?.params?.[3]).toBe('kilocode.internal');
+    expect(userInsert?.params?.[6]).toBe(true);
+    expect(userInsert?.params?.[7]).toEqual(expect.any(String));
+    expect(userInsert?.params?.[8]).toBe(`bot_stripe_${String(botUserId)}`);
+    expect(userInsert?.params?.[9]).toBeNull();
+    expect(userInsert?.params?.[10]).toEqual(expect.any(String));
+    expect(userInsert?.params?.[11]).toEqual(expect.any(String));
     expect(membershipInsert?.params).toEqual([ORG_ID, botUserId]);
     expect(accountInsert?.params?.slice(1, 3)).toEqual([ORG_ID, botUserId]);
     expect(logs).toContain(
@@ -274,6 +293,29 @@ describe('backfill-org-bot-keys-to-service-account', () => {
     expect(logs).toContain(
       `[APPLY] org=${ORG_ID} bound 4 legacy org_bot_keys row(s) to ${String(botUserId)}`
     );
+  });
+
+  it('populates provider safety identifiers from OPENROUTER_ORG_ID when set', async () => {
+    process.argv.push('--apply');
+    process.env.OPENROUTER_ORG_ID = 'synthetic-upstream-org';
+    const pools = installPools(
+      createAppHandler({ existingServiceAccount: false }),
+      createUtsHandler([{ org_id: ORG_ID, key_count: '1' }], 1)
+    );
+
+    await main();
+
+    const appQueries = pools.app.clients[0]!.queries;
+    const userInsert = appQueries.find(record => record.sql.includes('INSERT INTO kilocode_users'));
+    const downstream = userInsert?.params?.[10];
+    const expectedUpstream = crypto
+      .createHash('sha256')
+      .update(`synthetic-upstream-org-${String(downstream)}-${String(downstream)}`)
+      .digest('hex');
+    expect(typeof downstream).toBe('string');
+    expect(userInsert?.params?.[9]).toBe(expectedUpstream);
+    expect(userInsert?.params?.[11]).toEqual(expect.any(String));
+    expect(userInsert?.params?.[11]).not.toBe(downstream);
   });
 
   it('skips a missing or deleted organization in apply mode without account queries or UTS writes', async () => {

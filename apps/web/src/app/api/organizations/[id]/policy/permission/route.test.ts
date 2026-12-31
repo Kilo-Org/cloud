@@ -37,6 +37,7 @@ import {
   organization_groups,
   organization_memberships,
   organization_named_policies,
+  organization_sso_domains,
   organizations,
   type User,
 } from '@kilocode/db/schema';
@@ -95,6 +96,13 @@ async function addMember(account: User, id: string, role: 'member' | 'owner' = '
     organization_id: id,
     kilo_user_id: account.id,
     role,
+  });
+}
+
+async function requireOrganizationSso(id: string, domain: string) {
+  await db.insert(organization_sso_domains).values({
+    organization_id: id,
+    domain,
   });
 }
 
@@ -203,6 +211,10 @@ afterEach(async () => {
       .onConflictDoUpdate({ target: ai_gateway_config.id, set: { config: originalGatewayConfig } });
   }
   originalGatewayConfig = undefined;
+  await db
+    .update(organizations)
+    .set({ parent_organization_id: null })
+    .where(inArray(organizations.parent_organization_id, organizationIds));
   await db
     .delete(organization_memberships)
     .where(inArray(organization_memberships.organization_id, organizationIds));
@@ -1537,4 +1549,74 @@ test('rejects malformed, unknown, duplicate, and unexpected OS selectors with no
     expect(response.status).toBe(400);
     expect(response.headers.get('ETag')).toBeNull();
   }
+});
+
+test('refuses legacy bearers when the organization requires SSO before resolving policy or ETag', async () => {
+  await requireOrganizationSso(organizationId, 'legacy-policy-sso.example.test');
+  const personal = await accountToken(member);
+  const bound = await accountToken(member, organizationId);
+  for (const options of [
+    { token: personal },
+    { token: personal, query: '?os=windows', tag: '"stale"' },
+    { token: bound, query: '?os=windows', tag: '"stale"' },
+  ]) {
+    const response = await request(options);
+    expect(response.status).toBe(403);
+    expect(response.headers.get('Cache-Control')).toBe('private, no-store');
+    expect(response.headers.get('ETag')).toBeNull();
+    await expect(response.json()).resolves.toEqual({ error: 'sso_required' });
+  }
+});
+
+test('serves legacy bearers when the organization has no SSO policy', async () => {
+  const response = await request({ token: await accountToken(member) });
+  expect(response.status).toBe(200);
+  expect(requireTag(response)).toBeTruthy();
+});
+
+test('refuses legacy bearers when the organization SSO policy is misconfigured', async () => {
+  const parent = await createOrganization();
+  await db
+    .update(organizations)
+    .set({ parent_organization_id: parent })
+    .where(eq(organizations.id, organizationId));
+  await requireOrganizationSso(organizationId, 'misconfigured-policy-sso.example.test');
+  const response = await request({ token: await accountToken(member) });
+  expect(response.status).toBe(403);
+  expect(response.headers.get('Cache-Control')).toBe('private, no-store');
+  expect(response.headers.get('ETag')).toBeNull();
+  await expect(response.json()).resolves.toEqual({ error: 'sso_required' });
+});
+
+test('denies non-members before reading an organization SSO policy', async () => {
+  await requireOrganizationSso(organizationId, 'nonmember-policy-sso.example.test');
+  const outsider = await createUser();
+  const response = await request({ token: await accountToken(outsider) });
+  expect(response.status).toBe(403);
+  expect(response.headers.get('ETag')).toBeNull();
+  await expect(response.json()).resolves.toEqual({ error: 'Organization access denied' });
+});
+
+test('returns 503 when the live SSO policy lookup fails for legacy bearers', async () => {
+  await requireOrganizationSso(organizationId, 'unavailable-policy-sso.example.test');
+  const originalSelect = db.select.bind(db);
+  const selectSpy = jest.spyOn(db, 'select').mockImplementation((...args) => {
+    const fields = args[0];
+    if (fields && typeof fields === 'object' && 'authorityRows' in fields) {
+      throw new Error('sso policy lookup failed');
+    }
+    return originalSelect(...args);
+  });
+  let response: Response;
+  try {
+    response = await request({ token: await accountToken(member) });
+  } finally {
+    selectSpy.mockRestore();
+  }
+  expect(response.status).toBe(503);
+  expect(response.headers.get('Cache-Control')).toBe('private, no-store');
+  expect(response.headers.get('ETag')).toBeNull();
+  await expect(response.json()).resolves.toEqual({
+    error: 'Organization SSO policy is unavailable',
+  });
 });

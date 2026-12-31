@@ -1071,6 +1071,37 @@ describe('operation ledger (integration)', () => {
     expect(settledForeign).toEqual({ admission: 'organization_mismatch' });
   });
 
+  it('reports organization_mismatch before identity_mismatch without exposing the foreign row', async () => {
+    const userId = 'scope-identity-user';
+    const admitted = await admitScopedSession({
+      userId,
+      orgId: 'org-a',
+      operationKey: randomUUID(),
+    });
+
+    const foreign = await admitOperation(db, {
+      userId,
+      orgId: 'org-b',
+      domain: SESSION_DOMAIN,
+      intent: 'delete_workspace_session',
+      operationKey: admitted.operation_key,
+      resourceKey: 'different-resource',
+      expectedIdentity: {
+        intent: 'delete_workspace_session',
+        resourceKey: 'different-resource',
+      },
+      taxonomy: 'reconcile-first',
+      leaseSeconds: 600,
+    });
+
+    expect(foreign).toEqual({ admission: 'organization_mismatch' });
+    const [afterForeign] = await db
+      .select()
+      .from(operation_ledgers)
+      .where(eq(operation_ledgers.id, admitted.id));
+    expect(afterForeign).toEqual(admitted);
+  });
+
   it("treats another scope's expired lease as a different operation", async () => {
     const userId = 'scope-takeover-user';
     const admitted = await admitScopedSession({

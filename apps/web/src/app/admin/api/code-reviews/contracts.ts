@@ -45,7 +45,6 @@ export const UNLABELLED_CODE_REVIEW_TERMINAL_REASONS = [
   'superseded',
   'interrupted',
   'sandbox_error',
-  'review_summary_not_published',
   'unknown',
 ] as const satisfies readonly CodeReviewTerminalReason[];
 
@@ -103,6 +102,7 @@ export const CODE_REVIEW_TERMINAL_REASON_LABELS = {
   setup_command_failed: 'Setup Command Failure',
   timeout: 'Timeout',
   upstream_error: 'Upstream Server Error',
+  review_summary_not_published: 'Summary Not Published',
 } as const satisfies Record<
   | Exclude<CodeReviewTerminalReason, UnlabelledCodeReviewTerminalReason>
   | 'repeated_repository_clone_timeout',

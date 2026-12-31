@@ -922,19 +922,20 @@ async function evaluateExistingRow(
     return { admission: 'admitted', row: fresh };
   }
 
+  // An operation's identity includes its organization scope, which the
+  // uniqueness key does not. A row stored in another scope belongs to a
+  // different operation, so it is reported before any status is classified
+  // and never returns the other scope's row.
+  if (row.organization_id !== (input.orgId ?? null)) {
+    return { admission: 'organization_mismatch' };
+  }
+
   const expectedIdentity = input.expectedIdentity;
   if (
     expectedIdentity &&
     (row.intent !== expectedIdentity.intent || row.resource_key !== expectedIdentity.resourceKey)
   ) {
     return { admission: 'identity_mismatch', row };
-  }
-
-  // An operation's identity includes its organization scope, which the
-  // uniqueness key does not. A row stored in another scope belongs to a
-  // different operation, so it is reported before any status is classified.
-  if (row.organization_id !== (input.orgId ?? null)) {
-    return { admission: 'organization_mismatch' };
   }
 
   const expected = input.expectedCanonicalField;

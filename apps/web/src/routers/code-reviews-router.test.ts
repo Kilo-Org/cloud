@@ -1549,6 +1549,8 @@ describe('review agent config REVIEW.md setting', () => {
       ],
       gateThreshold: 'critical',
       disableReviewMd: false,
+      autoResolveFixedThreads: true,
+      skipBotPullRequests: false,
     });
 
     const stored = await db.query.agent_configs.findFirst({
@@ -1572,6 +1574,8 @@ describe('review agent config REVIEW.md setting', () => {
         manually_added_repositories: [],
         gate_threshold: 'off',
         disable_review_md: true,
+        auto_resolve_fixed_threads: false,
+        skip_bot_pull_requests: true,
         review_memory_enabled: false,
         review_analytics_enabled: false,
       })
@@ -2775,6 +2779,57 @@ describe('review agent config REVIEW.md setting', () => {
       'https://gitlab.com'
     );
     expect(result.webhookSync).toEqual({ created: 0, updated: 0, deleted: 0, errors: [] });
+  });
+
+  it('clamps GitLab capability settings on personal read and patch writes', async () => {
+    await db.insert(platform_integrations).values({
+      owned_by_user_id: testUser.id,
+      platform: 'gitlab',
+      integration_type: 'oauth',
+      integration_status: 'active',
+      repositories: [{ id: 101, name: 'one', full_name: 'group/one', private: true }],
+      repositories_synced_at: new Date().toISOString(),
+      metadata: { gitlab_instance_url: 'https://gitlab.com' },
+    });
+    await db.insert(agent_configs).values({
+      agent_type: 'code_review',
+      platform: 'gitlab',
+      owned_by_user_id: testUser.id,
+      is_enabled: false,
+      created_by: testUser.id,
+      config: {
+        review_style: 'balanced',
+        focus_areas: [],
+        model_slug: 'test-model',
+        repository_selection_mode: 'all',
+        selected_repository_ids: [101],
+        skip_bot_pull_requests: false,
+      },
+    });
+    const caller = await createCallerForUser(testUser.id);
+
+    const read = await caller.personalReviewAgent.getReviewConfig({ platform: 'gitlab' });
+    expect(read.repositorySelectionMode).toBe('selected');
+    expect(read.skipBotPullRequests).toBe(true);
+
+    await caller.personalReviewAgent.patchReviewConfig({
+      platform: 'gitlab',
+      skipBotPullRequests: false,
+    });
+
+    const stored = await db.query.agent_configs.findFirst({
+      where: and(
+        eq(agent_configs.agent_type, 'code_review'),
+        eq(agent_configs.platform, 'gitlab'),
+        eq(agent_configs.owned_by_user_id, testUser.id)
+      ),
+    });
+    expect(stored?.config).toEqual(
+      expect.objectContaining({
+        repository_selection_mode: 'selected',
+        skip_bot_pull_requests: true,
+      })
+    );
   });
 
   it('saves ordinary settings without resuming an enabled reviewer whose grant is missing', async () => {

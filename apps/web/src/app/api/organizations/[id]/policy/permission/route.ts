@@ -1,11 +1,16 @@
 import { createHmac } from 'node:crypto';
 import { TRPCError } from '@trpc/server';
+import { organization_memberships, organizations } from '@kilocode/db/schema';
+import { assertOrganizationSso } from '@kilocode/web-shared/lib/organizations/organization-sso-policy';
 import { PermissionPolicyExecutionOsSchema } from '@kilocode/web-shared/lib/organizations/group-policies/permission-policy/permission-policy.schema';
 import { getNamedPolicyV2MemberSnapshot } from '@kilocode/web-shared/lib/organizations/group-policies/permission-policy/named-policy.server';
 import { readNextAuthSecret } from '@kilocode/web-shared/lib/tokens';
 import { KILO_API_UTS_SCOPES } from '@kilocode/web-shared/lib/user/kilo-api-bearer';
 import { getUserFromAccountBearerOrUts, uuidSchema } from '@kilocode/web-shared/lib/user/server';
+import { db } from '@kilocode/web-shared/lib/drizzle';
+import { directOrganizationMembershipCondition } from '@kilocode/worker-utils/organization-membership';
 import { extractBearerToken } from '@kilocode/worker-utils/extract-bearer-token';
+import { and, eq, isNull } from 'drizzle-orm';
 import { captureException } from '@sentry/nextjs';
 import { getPostgresErrorCode } from '@/lib/db-errors';
 import { sanitizeErrorForTelemetry } from '@/lib/sanitize-error-for-telemetry';
@@ -82,6 +87,37 @@ export async function GET(
     const os = PermissionPolicyExecutionOsSchema.optional().safeParse(query.get('os') ?? undefined);
     if (!os.success || query.size !== (os.data === undefined ? 0 : 1)) {
       return errorResponse(400, 'Invalid execution OS selector');
+    }
+
+    if (auth.userBearerFamily !== 'uts') {
+      // Membership comes before the live SSO policy so a caller outside the
+      // organization never learns whether it requires SSO. Legacy API bearers
+      // carry no SSO provenance, so they answer to the organization's live
+      // policy as an unproven credential before any policy snapshot or ETag.
+      const [membership] = await db
+        .select({ userId: organization_memberships.kilo_user_id })
+        .from(organization_memberships)
+        .innerJoin(organizations, eq(organizations.id, organization_memberships.organization_id))
+        .where(
+          and(
+            directOrganizationMembershipCondition({
+              organizationId,
+              kiloUserId: auth.user.id,
+            }),
+            isNull(organizations.deleted_at)
+          )
+        )
+        .limit(1);
+      if (!membership) return errorResponse(403, 'Organization access denied');
+      try {
+        await assertOrganizationSso({ browserSso: {} }, organizationId);
+      } catch (error) {
+        if (error instanceof TRPCError) {
+          if (error.code === 'FORBIDDEN') return errorResponse(403, 'sso_required');
+          if (error.code === 'SERVICE_UNAVAILABLE') return errorResponse(503, error.message);
+        }
+        throw error;
+      }
     }
 
     operation = 'resolve_policy';

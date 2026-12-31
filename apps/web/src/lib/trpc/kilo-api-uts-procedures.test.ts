@@ -975,6 +975,16 @@ describe('policy table against the router', () => {
     );
   });
 
+  test('agentBriefing.summaryStatus is a narrow query withheld from the MCP catalog', () => {
+    expect(leaves.get('agentBriefing.summaryStatus')).toMatchObject({
+      type: 'query',
+      mcpExcluded: true,
+    });
+    expect(KILO_API_UTS_PROCEDURE_SCOPES['agentBriefing.summaryStatus']).toBe(
+      KILO_API_UTS_SCOPES.agentBriefingRead
+    );
+  });
+
   test.each([
     'securityAgent.getAnalysisCapacity',
     'organizations.securityAgent.getAnalysisCapacity',

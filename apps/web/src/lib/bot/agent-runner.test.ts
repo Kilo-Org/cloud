@@ -851,6 +851,22 @@ it('starts inference authorization, model resolution, and system prompt setup co
   }
 });
 
+it('does not register session spawning tools when disabled for a run', async () => {
+  mockGenerate.mockImplementationOnce(async () => {
+    expect(agentOptions().tools).toEqual({});
+    return { text: 'Summarized completed work.' };
+  });
+
+  const result = await runBotAgent({
+    ...runParams(),
+    allowSpawnCloudAgentSession: false,
+  });
+
+  expect(result.startedCloudAgentSession).toBe(false);
+  expect(result.finalText).toBe('Summarized completed work.');
+  expect(mockPrepareSession).not.toHaveBeenCalled();
+});
+
 it('does not resolve requester info for a direct reply without spawning a session', async () => {
   mockGenerate.mockResolvedValueOnce({ text: 'answer' });
 

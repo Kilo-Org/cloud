@@ -452,9 +452,8 @@ test('create workflow, approve card, and dry-run', async () => {
         .filter({ hasText: 'run_workflow completed' });
       await dryRunDetails.locator('summary').click();
       // Dry-run records the click and fill actions without executing them.
-      const dryRunText = await dryRunDetails.textContent();
-      expect(dryRunText).toContain('#fixture-button');
-      expect(dryRunText).toContain('#fixture-input');
+      await expect(dryRunDetails).toContainText('#fixture-button');
+      await expect(dryRunDetails).toContainText('#fixture-input');
 
       // Mutation proof: the button and input must be in their original state.
       const buttonText = await page.evaluate(
@@ -1013,9 +1012,8 @@ document.getElementById('search').addEventListener('click', function () {
     await expect(sidePanel.getByText('run_workflow completed')).toBeVisible({ timeout: 15_000 });
     const runDetails = sidePanel.locator('details').filter({ hasText: 'run_workflow' });
     await runDetails.locator('summary').click();
-    const runText = await runDetails.textContent();
-    expect(runText).toContain('ZRH-NRT');
-    expect(runText).toContain('$412');
+    await expect(runDetails).toContainText('ZRH-NRT');
+    await expect(runDetails).toContainText('$412');
     await expect(sidePanel.getByText('Found flights for your trip.')).toBeVisible();
 
     // Agent-side missing input: actionable error names the params.
@@ -1030,11 +1028,10 @@ document.getElementById('search').addEventListener('click', function () {
       .filter({ hasText: 'run_workflow failed' })
       .last();
     await failedDetails.locator('summary').click();
-    const failedText = await failedDetails.textContent();
-    expect(failedText).toContain('Missing required input');
-    expect(failedText).toContain('"origin"');
-    expect(failedText).toContain('"destination"');
-    expect(failedText).toContain('Call run_workflow again with input');
+    await expect(failedDetails).toContainText('Missing required input');
+    await expect(failedDetails).toContainText('"origin"');
+    await expect(failedDetails).toContainText('"destination"');
+    await expect(failedDetails).toContainText('Call run_workflow again with input');
   } finally {
     await launched.context.close();
     await paramsFixture.close();

@@ -50,6 +50,13 @@ export type UseListDirectoriesResult = {
   /** State of the most recently requested listing. */
   state: ListDirectoriesState | null;
   /**
+   * The path most recently requested, synchronously updated by `list`. Screen
+   * handlers that can fire several times before a render (hardware Back) read
+   * this rather than the rendered state so each step starts from the previous
+   * step's target.
+   */
+  getPath: () => string | null;
+  /**
    * List one level of `path` (`""` means the CLI launch directory). Serves a
    * previously listed path from cache synchronously; otherwise shows skeleton
    * and fetches. A repeated call for the path already on screen is the picker's
@@ -259,12 +266,27 @@ export function useListDirectories(connectionId: string | null): UseListDirector
   // refetch the launch path.
   const queryRef = useRef(query);
   queryRef.current = query;
-  // The path the picker last asked for. A repeat means the Retry CTA, not a
-  // navigation, because Back and drilling always target a different path.
+  // The path the picker last asked for, updated synchronously so batched Back
+  // steps each start from the previous step's target. A repeat for the path
+  // already rendered means the Retry CTA.
   const requestedPathRef = useRef<string | null>(null);
+  const getPath = useCallback(() => requestedPathRef.current, []);
+  // The path the hook state currently renders, updated on render so `list`
+  // can tell a Retry for the listing on screen from a duplicate call for a
+  // navigation that has not rendered yet.
+  const renderedPathRef = useRef<string | null>(null);
+  renderedPathRef.current = path;
 
   const list = useCallback((nextPath: string) => {
     if (requestedPathRef.current === nextPath) {
+      // A duplicate call for a navigation that has not rendered yet must not
+      // be mistaken for Retry: the query still belongs to the previous path,
+      // so refetching it would retry the wrong listing and arm the retry
+      // budget for the navigation's eventual first attempt.
+      if (renderedPathRef.current !== nextPath) {
+        return;
+      }
+      const current = queryRef.current;
       // The Retry CTA repeats the path on screen. The attempt itself restarts
       // a parked transport before its first send and may bridge the
       // outage-recovery window (see LISTING_RETRY_DEADLINE_MS), so this only
@@ -272,7 +294,6 @@ export function useListDirectories(connectionId: string | null): UseListDirector
       // skeleton: a no-data refetch goes back to pending and clears the error
       // (`fetchState` in @tanstack/query-core), the phase the replaced
       // generation guard produced.
-      const current = queryRef.current;
       // A repeat while the listing has not answered yet — a double-tapped Retry
       // or folder row — starts no second attempt: query-core ends the refetch on
       // the fetch already in flight (`continueRetry` in query.js, which returns
@@ -321,5 +342,5 @@ export function useListDirectories(connectionId: string | null): UseListDirector
     // eslint-disable-next-line react-hooks/exhaustive-deps
   }, [path, query.data, query.isError, query.isPending, getLanguageSnapshot()]);
 
-  return { state, list };
+  return { state, getPath, list };
 }

@@ -257,6 +257,56 @@ describe('FolderPickerScreen hardware Back', () => {
     });
   });
 
+  it('pops one level per Back event when several fire before a render', async () => {
+    listFn.mockResolvedValueOnce({
+      ok: true,
+      path: '',
+      directories: [{ name: 'src', path: 'src' }],
+    });
+    listFn.mockResolvedValueOnce({
+      ok: true,
+      path: 'src',
+      directories: [{ name: 'server', path: 'src/server' }],
+    });
+    listFn.mockResolvedValueOnce({ ok: true, path: 'src/server', directories: [] });
+    const renderer = await mount();
+
+    const firstFolder = findByType(renderer.root, 'Pressable')[0];
+    if (!firstFolder) {
+      throw new Error('launch folder row did not mount');
+    }
+    await act(() => {
+      (firstFolder.props.onPress as () => void)();
+    });
+    await settle();
+
+    const secondFolder = findByType(renderer.root, 'Pressable')[0];
+    if (!secondFolder) {
+      throw new Error('child folder row did not mount');
+    }
+    await act(() => {
+      (secondFolder.props.onPress as () => void)();
+    });
+    await settle();
+
+    // Two Back presses batched into one React commit: each reads the previous
+    // press's requested path, so they land on the cached launch listing rather
+    // than leaving the hook on the intermediate path and stalling on skeletons.
+    act(() => {
+      expect(backHandlers.press()).toEqual([true]);
+      expect(backHandlers.press()).toEqual([true]);
+    });
+    await settle();
+
+    expect(router.back).not.toHaveBeenCalled();
+    expect(findByType(renderer.root, 'Skeleton')).toHaveLength(0);
+    expect(findByType(renderer.root, 'FlashList')).toHaveLength(1);
+    expect(findByType(renderer.root, 'Pressable').length).toBeGreaterThan(0);
+    act(() => {
+      renderer.unmount();
+    });
+  });
+
   it('ignores hardware Back while the route is not focused', async () => {
     listFn.mockResolvedValueOnce({ ok: true, path: '', directories: [] });
     const renderer = await mount();

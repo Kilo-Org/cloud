@@ -272,6 +272,41 @@ describe('useListDirectories', () => {
     unmount();
   });
 
+  it('ignores a duplicate listing call before the navigation renders', async () => {
+    listFn.mockResolvedValueOnce({ ok: true, path: '', directories: [src] });
+    let resolveChild: ((result: ListDirectoriesResult) => void) | undefined = undefined;
+    const child = new Promise<ListDirectoriesResult>(resolve => {
+      resolveChild = resolve;
+    });
+    const { api, unmount } = await mount('conn-1');
+
+    act(() => {
+      api().list('');
+    });
+    await waitFor(() => api().state?.phase === 'ready');
+    expect(listFn).toHaveBeenCalledTimes(1);
+
+    listFn.mockReturnValueOnce(child);
+    act(() => {
+      api().list('src');
+      api().list('src');
+    });
+    expect(api().state).toEqual({ phase: 'skeleton', path: 'src' });
+    await act(async () => {
+      await Promise.resolve();
+    });
+    // The duplicate does not refetch the previous path or arm Retry budget.
+    expect(listFn).toHaveBeenCalledTimes(2);
+
+    await act(async () => {
+      resolveChild?.({ ok: true, path: 'src', directories: [server] });
+      await Promise.resolve();
+    });
+    await waitFor(() => api().state?.phase === 'ready');
+    expect(api().state).toEqual({ phase: 'ready', path: 'src', directories: [server] });
+    unmount();
+  });
+
   it('ignores a late child listing after Back restores the cached parent', async () => {
     listFn.mockResolvedValueOnce({ ok: true, path: '', directories: [src] });
     const { api, unmount } = await mount('conn-1');

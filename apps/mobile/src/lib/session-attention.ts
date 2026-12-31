@@ -29,7 +29,7 @@ export {
  * hold only session ids, raise ids, the attention status, and ack/expiry
  * timestamps.
  *
- * Raise identity is `statusUpdatedAt ?? status` (stored rows carry server
+ * Raise identity comes from `sessionAttentionRaiseId` (stored rows carry server
  * `status_updated_at`; remote active-only rows carry none so identity
  * degrades to the status string). Priority and action are derived, never
  * stored: `question` sorts before `permission`, and the action is the
@@ -95,8 +95,8 @@ export function sessionAttentionRaiseId(
 /**
  * True when two raise ids name the same raise.
  *
- * Raise identity is `statusUpdatedAt ?? status`, and the time arrives in two
- * spellings: ISO 8601 from the live rows, raw PostgreSQL text
+ * Raise identity comes from `sessionAttentionRaiseId`, and the time arrives in
+ * two spellings: ISO 8601 from the live rows, raw PostgreSQL text
  * (`2026-10-12 09:45:12.945+00`) from stored rows. Same instant, different
  * string, so a comparison that only used string equality would clear an ack
  * the moment the other surface reconciled the same raise. `parseTimestamp` is
@@ -733,7 +733,7 @@ export function ackSessionAttention(
   // Only a cleared entry tracks the raise still waiting for an answer; an acked
   // entry's raise was answered already and must not be reused for a new one.
   const trackedRaise = entry?.kind === 'cleared' && entry.status === status ? entry.raiseId : null;
-  const raiseId = sessionAttentionRaiseId(statusUpdatedAt, trackedRaise ?? status) ?? status;
+  const raiseId = sessionAttentionRaiseId(statusUpdatedAt, trackedRaise) ?? status;
   let knownRaise: string | null = null;
   if (entry !== undefined) {
     if (entry.kind === 'cleared') {
@@ -770,7 +770,7 @@ export function ackSessionAttention(
 /**
  * Reconcile the ack store against the latest observed status.
  *
- * `raiseId = statusUpdatedAt ?? status`.
+ * `raiseId = sessionAttentionRaiseId(statusUpdatedAt, status)`.
  *
  * - expired entry: delete it and notify
  * - non-attention status: delete the entry (if any) and notify
@@ -928,8 +928,8 @@ export async function clearSessionAttentionForSignOut(): Promise<void> {
 }
 
 /**
- * One raise as a reader sees it: the identity the row gives (`statusUpdatedAt ??
- * status`) plus, when the caller knows it, the row's status.
+ * One raise as a reader sees it: the identity `sessionAttentionRaiseId` derives
+ * from the row, plus, when the caller knows it, the row's status.
  */
 export type AttentionRaise = {
   raiseId: string | null;

@@ -26,8 +26,8 @@ import {
  * and `reconcileSessionAttention` drops the ack once the server status leaves
  * attention (or the raise is replaced), so a re-raise counts again.
  *
- * Raise identity is `statusUpdatedAt ?? status` (see `session-attention`). A
- * tray row carries the server `statusUpdatedAt`, so the ack is read against
+ * Raise identity comes from `sessionAttentionRaiseId` (see `session-attention`).
+ * A tray row carries the server `statusUpdatedAt`, so the ack is read against
  * that identity and the row's status: an answered raise counts as idle, while a
  * re-raise under the same status counts as waiting again.
  */

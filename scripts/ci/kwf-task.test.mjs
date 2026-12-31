@@ -2877,7 +2877,122 @@ setTimeout(() => process.exit(fail ? 7 : 0), 600);
   );
 });
 
-test('executeTask defaults JEST/VITEST workers to 4 without overriding task pins or caller env', async () => {
+test('packed-bin lanes share one signal handler and kill every lane group', async () => {
+  const workDir = join(rootDir, 'packed-lanes-signal');
+  mkdirSync(workDir, { recursive: true });
+  writeFileSync(
+    join(workDir, 'package.json'),
+    `${JSON.stringify({ name: 'packed-lanes-signal-fixture', private: true, scripts: {} }, null, 2)}\n`
+  );
+  writeExecutable(
+    join(workDir, 'node_modules/.bin/pnpm'),
+    `#!${process.execPath}
+const { appendFileSync, writeFileSync } = require('node:fs');
+const args = process.argv.slice(2);
+if (args[0] === 'install') process.exit(0);
+const filterIndex = args.indexOf('--filter');
+const member = filterIndex === -1 ? 'unknown' : args[filterIndex + 1];
+writeFileSync('lane-' + member + '.ready', '');
+writeFileSync('lane-' + member + '.pid', String(process.pid));
+process.on('SIGTERM', () => {
+  appendFileSync('signal.log', member + '\\n');
+});
+setInterval(() => {}, 1000);
+`
+  );
+  const resultPath = join(workDir, 'result.json');
+  const child = spawn(process.execPath, [taskScript, '--result-out', resultPath], {
+    cwd: workDir,
+    stdio: ['pipe', 'pipe', 'pipe'],
+  });
+  child.stdin.end(
+    JSON.stringify({
+      version: 1,
+      taskKey: 'ci/workspace-tests/packed-lanes-signal',
+      suite: 'ci',
+      profile: 'normal',
+      input: {
+        kind: 'workspace-packed-bin',
+        bin: 1,
+        members: [
+          { name: 'web', dir: 'apps/web', lane: 0 },
+          { name: 'cloud-agent-next', dir: 'services/cloud-agent-next', lane: 1 },
+        ],
+      },
+    })
+  );
+  const exit = new Promise(resolveExit =>
+    child.on('exit', (code, signal) => resolveExit({ code, signal }))
+  );
+  const waitFor = async (predicate, timeoutMs, label) => {
+    const started = Date.now();
+    while (Date.now() - started <= timeoutMs) {
+      if (predicate()) return;
+      await new Promise(resolveWait => setTimeout(resolveWait, 20));
+    }
+    throw new Error(`timed out waiting for ${label}`);
+  };
+  const withTimeout = (promise, timeoutMs, label) =>
+    Promise.race([
+      promise,
+      new Promise((_, reject) =>
+        setTimeout(() => reject(new Error(`timed out waiting for ${label}`)), timeoutMs)
+      ),
+    ]);
+  const killPid = pid => {
+    try {
+      process.kill(pid, 'SIGKILL');
+    } catch {
+      // The process may already be gone.
+    }
+  };
+  let pids = [];
+  try {
+    await waitFor(
+      () =>
+        existsSync(join(workDir, 'lane-web.ready')) &&
+        existsSync(join(workDir, 'lane-cloud-agent-next.ready')),
+      4000,
+      'packed lanes ready'
+    );
+    pids = ['web', 'cloud-agent-next'].map(member =>
+      Number(readFileSync(join(workDir, `lane-${member}.pid`), 'utf8'))
+    );
+    const started = Date.now();
+    child.kill('SIGTERM');
+    await waitFor(
+      () => {
+        const logPath = join(workDir, 'signal.log');
+        if (!existsSync(logPath)) return false;
+        const log = readFileSync(logPath, 'utf8');
+        return log.includes('web\n') && log.includes('cloud-agent-next\n');
+      },
+      2000,
+      'both lanes received SIGTERM'
+    );
+    const exitInfo = await withTimeout(exit, 4000, 'packed lanes exit');
+    assert.equal(exitInfo.code, 143);
+    assert.ok(Date.now() - started < 2500, 'shared handler escalates bounded');
+    await waitFor(
+      () =>
+        pids.every(pid => {
+          try {
+            process.kill(pid, 0);
+            return false;
+          } catch {
+            return true;
+          }
+        }),
+      3000,
+      'both lane groups killed'
+    );
+  } finally {
+    if (child.exitCode === null) child.kill('SIGKILL');
+    for (const pid of pids) killPid(pid);
+  }
+});
+
+test('executeTask defaults JEST workers to 4 while mobile Vitest shards get VITEST_MAX_WORKERS', async () => {
   const workDir = join(rootDir, 'worker-defaults');
   mkdirSync(workDir, { recursive: true });
   writeFileSync(
@@ -2931,9 +3046,20 @@ process.exit(result.status ?? 1);
     return JSON.parse(result.outputTail.trim().split('\n').at(-1));
   };
   try {
-    assert.deepEqual(await readWorkers(), { jest: '4', vitest: '4' });
+    assert.deepEqual(await readWorkers(), { jest: '4', vitest: null });
     process.env.JEST_MAX_WORKERS = '7';
-    assert.deepEqual(await readWorkers(), { jest: '7', vitest: '4' });
+    assert.deepEqual(await readWorkers(), { jest: '7', vitest: null });
+    const mobileTask = installTask({ kind: 'mobile-test-shard', shard: 1, total: 24 });
+    const mobileDefault = resolveTaskCommand(mobileTask);
+    for (const step of mobileDefault.steps.slice(1)) {
+      assert.equal(step.env.VITEST_MAX_WORKERS, '4', `${step.command} gets VITEST_MAX_WORKERS=4`);
+    }
+    process.env.VITEST_MAX_WORKERS = '3';
+    const mobileOverride = resolveTaskCommand(mobileTask);
+    for (const step of mobileOverride.steps.slice(1)) {
+      assert.equal(step.env.VITEST_MAX_WORKERS, '3', `${step.command} honors caller override`);
+    }
+    delete process.env.VITEST_MAX_WORKERS;
   } finally {
     if (savedJest === undefined) delete process.env.JEST_MAX_WORKERS;
     else process.env.JEST_MAX_WORKERS = savedJest;

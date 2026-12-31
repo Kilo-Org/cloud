@@ -1028,25 +1028,32 @@ function buildCommands(kind, input, options = {}) {
       };
     case 'mobile-test-shard': {
       const shard = validateShardInput(input, { total: 24, label: 'mobile-test' });
-      const steps = [step('pnpm', ['--filter', '@kilocode/harness-sdk', 'run', 'build'])];
+      const vitestEnv = { VITEST_MAX_WORKERS: process.env.VITEST_MAX_WORKERS || '4' };
+      const steps = [
+        step('pnpm', ['--filter', '@kilocode/harness-sdk', 'run', 'build'], { env: vitestEnv }),
+      ];
       if (shard.shard === 1) {
-        steps.push(step('pnpm', ['--filter', 'kilo-app', 'run', 'assert:all']));
+        steps.push(step('pnpm', ['--filter', 'kilo-app', 'run', 'assert:all'], { env: vitestEnv }));
       }
       steps.push(
-        step('node', [
-          'scripts/ci/run-with-flake-telemetry.mjs',
-          '--runner',
-          'vitest',
-          '--root',
-          'apps/mobile',
-          '--',
-          'pnpm',
-          '--filter',
-          'kilo-app',
-          'run',
-          'test:vitest',
-          `--shard=${shard.shard}/24`,
-        ])
+        step(
+          'node',
+          [
+            'scripts/ci/run-with-flake-telemetry.mjs',
+            '--runner',
+            'vitest',
+            '--root',
+            'apps/mobile',
+            '--',
+            'pnpm',
+            '--filter',
+            'kilo-app',
+            'run',
+            'test:vitest',
+            `--shard=${shard.shard}/24`,
+          ],
+          { env: vitestEnv }
+        )
       );
       return { steps };
     }
@@ -1624,7 +1631,70 @@ function validateEnvelope(task) {
   return task;
 }
 
-function runStep(command, args, { cwd, env, streamOut, streamErr, timeoutMs, timeoutGraceMs }) {
+function createSharedSignalController() {
+  const active = new Set();
+  const handlers = [];
+  let signaled = false;
+  let escalationTimer = null;
+  const killAll = signal => {
+    for (const entry of [...active]) {
+      try {
+        entry.kill(signal);
+      } catch {
+        // The group may already be gone.
+      }
+    }
+  };
+  return {
+    add(entry) {
+      active.add(entry);
+    },
+    remove(entry) {
+      active.delete(entry);
+    },
+    install() {
+      for (const [signal, exitCode] of [
+        ['SIGTERM', 143],
+        ['SIGINT', 130],
+        ['SIGHUP', 129],
+      ]) {
+        const handler = () => {
+          externalTerminationSignal = signal;
+          if (!signaled) {
+            signaled = true;
+            killAll(signal);
+            escalationTimer = setTimeout(() => {
+              escalationTimer = null;
+              killAll('SIGKILL');
+              process.exit(exitCode);
+            }, SIGNAL_GRACE_MS);
+            return;
+          }
+          if (escalationTimer !== null) {
+            clearTimeout(escalationTimer);
+            escalationTimer = null;
+          }
+          killAll('SIGKILL');
+          process.exit(exitCode);
+        };
+        handlers.push([signal, handler]);
+        process.on(signal, handler);
+      }
+    },
+    cleanup() {
+      for (const [signal, handler] of handlers) {
+        process.removeListener(signal, handler);
+      }
+      handlers.length = 0;
+    },
+  };
+}
+
+function runStep(
+  command,
+  args,
+  { cwd, env, streamOut, streamErr, timeoutMs, timeoutGraceMs, sharedSignals = null }
+) {
   return new Promise(resolvePromise => {
     let settled = false;
     let child;
@@ -1799,37 +1869,45 @@ function runStep(command, args, { cwd, env, streamOut, streamErr, timeoutMs, tim
         settleExit();
       }, EXIT_CLOSE_GRACE_MS);
     };
-    const signalHandlers = [
-      ['SIGTERM', 143],
-      ['SIGINT', 130],
-      ['SIGHUP', 129],
-    ].map(([signal, exitCode]) => {
-      const handler = () => {
-        externalTerminationSignal = signal;
-        if (!signaled) {
-          signaled = true;
-          killTree(signal);
-          signalEscalationTimer = setTimeout(() => {
+    const signalHandlers = [];
+    let sharedEntry = null;
+    if (sharedSignals) {
+      sharedEntry = { kill: signal => killTree(signal) };
+      sharedSignals.add(sharedEntry);
+    } else {
+      for (const [signal, exitCode] of [
+        ['SIGTERM', 143],
+        ['SIGINT', 130],
+        ['SIGHUP', 129],
+      ]) {
+        const handler = () => {
+          externalTerminationSignal = signal;
+          if (!signaled) {
+            signaled = true;
+            killTree(signal);
+            signalEscalationTimer = setTimeout(() => {
+              signalEscalationTimer = null;
+              killTree('SIGKILL');
+              process.exit(exitCode);
+            }, SIGNAL_GRACE_MS);
+            return;
+          }
+          if (signalEscalationTimer !== null) {
+            clearTimeout(signalEscalationTimer);
             signalEscalationTimer = null;
-            killTree('SIGKILL');
-            process.exit(exitCode);
-          }, SIGNAL_GRACE_MS);
-          return;
-        }
-        if (signalEscalationTimer !== null) {
-          clearTimeout(signalEscalationTimer);
-          signalEscalationTimer = null;
-        }
-        killTree('SIGKILL');
-        process.exit(exitCode);
-      };
-      process.on(signal, handler);
-      return [signal, handler];
-    });
+          }
+          killTree('SIGKILL');
+          process.exit(exitCode);
+        };
+        process.on(signal, handler);
+        signalHandlers.push([signal, handler]);
+      }
+    }
     cleanupSignals = () => {
       for (const [signal, handler] of signalHandlers) {
         process.removeListener(signal, handler);
       }
+      if (sharedEntry) sharedSignals.remove(sharedEntry);
     };
     const graceMs =
       Number.isFinite(timeoutGraceMs) && timeoutGraceMs >= 0 ? timeoutGraceMs : TIMEOUT_GRACE_MS;
@@ -1952,7 +2030,6 @@ export async function executeTask(
     CI: 'true',
     COREPACK_ENABLE_STRICT: process.env.COREPACK_ENABLE_STRICT ?? '0',
     JEST_MAX_WORKERS: process.env.JEST_MAX_WORKERS ?? '4',
-    VITEST_MAX_WORKERS: process.env.VITEST_MAX_WORKERS ?? '4',
   };
   const appendOutput = text => {
     combined += text;
@@ -1960,7 +2037,7 @@ export async function executeTask(
       combined = truncateUtf8Tail(combined, MAX_CAPTURE_BYTES);
     }
   };
-  const runStepWithFallback = async (current, stepCwd, remaining) => {
+  const runStepWithFallback = async (current, stepCwd, remaining, sharedSignals = null) => {
     const stepEnv = { ...baseEnv, ...(current.env ?? {}) };
     let outcome = await runStep(current.command, current.args, {
       cwd: stepCwd,
@@ -1969,6 +2046,7 @@ export async function executeTask(
       streamErr: stream ? streamErr : null,
       timeoutMs: remaining,
       timeoutGraceMs,
+      sharedSignals,
     });
     let output = outcome.output;
     if (
@@ -1990,6 +2068,7 @@ export async function executeTask(
         streamErr: stream ? streamErr : null,
         timeoutMs: fallbackRemaining,
         timeoutGraceMs,
+        sharedSignals,
       });
       output += outcome.output;
     }
@@ -2027,7 +2106,7 @@ export async function executeTask(
       exitCode = outcome.code ?? 1;
     }
   };
-  const runLane = async laneSteps => {
+  const runLane = async (laneSteps, sharedSignals) => {
     const parts = [];
     for (const current of laneSteps) {
       if (externalTerminationSignal !== null) {
@@ -2038,7 +2117,7 @@ export async function executeTask(
       if (remaining !== undefined && remaining <= 0) {
         return { parts, failure: { kind: 'remaining', stepCwd } };
       }
-      const run = await runStepWithFallback(current, stepCwd, remaining);
+      const run = await runStepWithFallback(current, stepCwd, remaining, sharedSignals);
       parts.push(run.output);
       if (run.timedOutBeforeRun) {
         return { parts, failure: { kind: 'remaining', stepCwd } };
@@ -2068,7 +2147,16 @@ export async function executeTask(
         stepIndex++;
       }
       const lanes = [...laneGroups.entries()].sort((a, b) => a[0] - b[0]);
-      const results = await Promise.all(lanes.map(([, laneSteps]) => runLane(laneSteps)));
+      const sharedSignals = createSharedSignalController();
+      sharedSignals.install();
+      let results;
+      try {
+        results = await Promise.all(
+          lanes.map(([, laneSteps]) => runLane(laneSteps, sharedSignals))
+        );
+      } finally {
+        sharedSignals.cleanup();
+      }
       for (const result of results) {
         for (const part of result.parts) appendOutput(part);
       }

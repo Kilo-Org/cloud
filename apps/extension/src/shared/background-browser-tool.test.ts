@@ -3,6 +3,7 @@ import { describe, expect, it, vi } from 'vitest';
 import { z } from 'zod';
 import {
   BROWSER_TOOL_MESSAGE,
+  CLAIM_TAB_MESSAGE,
   DISPOSE_BROWSER_CALLER_MESSAGE,
   EVAL_TAB_MESSAGE,
   RELEASE_BROWSER_CALLER_MESSAGE,
@@ -22,6 +23,7 @@ import type { BrowserDownloadsApi } from '@/src/shared/browser-runtime';
 import type { BrowserTabGroupsApi } from '@/src/shared/browser-tab-groups';
 import { startDownloadHold } from '@/src/shared/browser-download-hold-host';
 import { storage } from '#imports';
+import { TAB_LEASES_STORAGE_KEY } from '@/src/shared/browser-tab-leases';
 import { ACCOUNT_OWNER_KEY, ACCOUNT_STORES_LOCK } from '@/src/shared/account-lifecycle';
 import { ADD_TO_MEMORY_MENU_ID } from '@/src/shared/side-panel';
 
@@ -849,6 +851,71 @@ describe('idle caller cleanup messages', () => {
     });
     expect(listeners).toStrictEqual({ created: 0, groupRemoved: 0, removed: 0, updated: 0 });
     expect(flush).toHaveBeenCalledWith();
+  });
+
+  it.each([
+    ['release', RELEASE_BROWSER_CALLER_MESSAGE],
+    ['non-agent dispose', DISPOSE_BROWSER_CALLER_MESSAGE],
+  ] as const)('tombstones a persisted lease on a cache-miss %s', async (_label, type) => {
+    const { api: debuggerApi } = createFakeDebuggerApi();
+    const { tabGroupsApi, tabsApi } = trackedTabsApi(new Map());
+    const persistedCaller = {
+      conversationId: 'conversation-1',
+      kind: 'panel',
+      panelId: 'panel-1',
+    } as const;
+    const nextCaller = {
+      conversationId: 'conversation-2',
+      kind: 'panel',
+      panelId: 'panel-2',
+    } as const;
+    const stored = new Map<string, unknown>([
+      [
+        TAB_LEASES_STORAGE_KEY,
+        {
+          leases: [{ caller: persistedCaller, tabId: 7, title: 'Panel' }],
+          owedTaken: [],
+        },
+      ],
+    ]);
+    const getItemSpy = vi
+      .spyOn(storage, 'getItem')
+      .mockImplementation(async key => stored.get(key));
+    const setItemSpy = vi.spyOn(storage, 'setItem').mockImplementation(async (key, value) => {
+      stored.set(key, value);
+    });
+
+    try {
+      const cleanupRequest: TabDebuggerRequest =
+        type === RELEASE_BROWSER_CALLER_MESSAGE
+          ? { caller: persistedCaller, type: RELEASE_BROWSER_CALLER_MESSAGE }
+          : { caller: persistedCaller, type: DISPOSE_BROWSER_CALLER_MESSAGE };
+      const cleanup = await handleTabDebuggerRequest({
+        debuggerApi,
+        request: cleanupRequest,
+        scriptingApi: undefined,
+        tabGroupsApi,
+        tabsApi,
+      });
+      expect(cleanup).toStrictEqual({ ok: true, released: 0, type });
+
+      // The next lease operation starts the persisted read; the released lease must not come back.
+      const claim = await handleTabDebuggerRequest({
+        debuggerApi,
+        request: { caller: nextCaller, tabId: 8, type: CLAIM_TAB_MESSAGE },
+        scriptingApi: undefined,
+        tabGroupsApi,
+        tabsApi,
+      });
+      expect(claim).toStrictEqual({ granted: true, ok: true, type: CLAIM_TAB_MESSAGE });
+      expect(stored.get(TAB_LEASES_STORAGE_KEY)).toStrictEqual({
+        leases: [{ caller: nextCaller, tabId: 8 }],
+        owedTaken: [],
+      });
+    } finally {
+      getItemSpy.mockRestore();
+      setItemSpy.mockRestore();
+    }
   });
 
   it('still constructs the runtime on a cache miss for agent dispose', async () => {

@@ -18,6 +18,7 @@ import {
   createStorageSessionLeasePersistence,
   createTabLeaseRegistry,
 } from '@/src/shared/browser-tab-leases';
+import type { TabLeaseRegistry } from '@/src/shared/browser-tab-leases';
 import { resolveExtensionApi } from '@/src/shared/extension-global-api';
 import type { ExtensionGlobalScope } from '@/src/shared/extension-global-api';
 import { isTrustedExtensionSender } from '@/src/shared/extension-sender';
@@ -126,6 +127,27 @@ const profileDownloadHold = startDownloadHold({
  */
 const browserRuntimes = new WeakMap<BrowserTabsApi, BrowserRuntime>();
 
+/*
+ * The lease table is created independently of the runtime so a release or non-agent dispose on a
+ * fresh worker still tombstones persisted leases before any runtime is constructed.
+ */
+const browserLeaseRegistries = new WeakMap<BrowserTabsApi, TabLeaseRegistry>();
+
+const leaseRegistryFor = (tabsApi: BrowserTabsApi): TabLeaseRegistry => {
+  const existing = browserLeaseRegistries.get(tabsApi);
+
+  if (existing !== undefined) {
+    return existing;
+  }
+
+  const leases = createTabLeaseRegistry({
+    persistence: createStorageSessionLeasePersistence(storage),
+  });
+
+  browserLeaseRegistries.set(tabsApi, leases);
+  return leases;
+};
+
 // One onRemoved listener per tabs API, wired lazily on the first message; the WeakSet keeps a second registration a no-op.
 const runtimeCleanupWiredTabsApis = new WeakSet<BrowserTabsApi>();
 
@@ -200,9 +222,7 @@ export const getBrowserRuntime = ({
     debuggerApi,
     ...(hold === undefined ? {} : { downloadHold: hold }),
     ...(downloadsApi === undefined ? {} : { downloadsApi }),
-    leases: createTabLeaseRegistry({
-      persistence: createStorageSessionLeasePersistence(storage),
-    }),
+    leases: leaseRegistryFor(tabsApi),
     responseInterceptPersistence: createStorageSessionResponseInterceptPersistence(storage),
     scriptingApi,
     // Every session gets its group `Kilo · <title>`; an ended one collapses, greys and stays adoptable (D12).
@@ -375,23 +395,26 @@ export const handleTabDebuggerRequest = async ({
     }
 
     if (request.type === RELEASE_BROWSER_CALLER_MESSAGE) {
-      const runtime = tabsApi === undefined ? undefined : browserRuntimes.get(tabsApi);
+      const released =
+        tabsApi === undefined ? 0 : leaseRegistryFor(tabsApi).releaseCaller(request.caller);
 
       return {
         ok: true,
-        released: runtime?.releaseCaller(request.caller) ?? 0,
+        released,
         type: RELEASE_BROWSER_CALLER_MESSAGE,
       };
     }
 
     if (request.type === DISPOSE_BROWSER_CALLER_MESSAGE) {
-      let runtime: BrowserRuntime | undefined = undefined;
+      let released = 0;
+
       if (tabsApi !== undefined && request.caller.kind === 'agent') {
-        runtime = runtimeFor(tabsApi);
+        released = runtimeFor(tabsApi).disposeCaller(request.caller);
       } else if (tabsApi !== undefined) {
-        runtime = browserRuntimes.get(tabsApi);
+        released =
+          browserRuntimes.get(tabsApi)?.disposeCaller(request.caller) ??
+          leaseRegistryFor(tabsApi).releaseCaller(request.caller);
       }
-      const released = runtime?.disposeCaller(request.caller) ?? 0;
 
       // The session's storage deletion lands before the dispose answers, so a reader never sees the closed session.
       await dependencies.downloadHold?.flush?.();

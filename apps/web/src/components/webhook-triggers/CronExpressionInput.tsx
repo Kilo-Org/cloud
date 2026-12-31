@@ -73,16 +73,23 @@ export const CronExpressionInput = memo(function CronExpressionInput({
         className={`font-mono text-${compact ? 'xs' : 'sm'} ${error ? 'border-destructive' : ''}`}
         maxLength={100}
         aria-invalid={!!error}
+        aria-describedby={
+          error ? 'cronExpressionError' : compact ? undefined : 'cronExpressionHelp'
+        }
       />
 
       {error ? (
-        <p className="flex items-start gap-1 text-xs text-red-400">
-          <AlertCircle className="mt-0.5 h-3 w-3 shrink-0" />
+        <p
+          id="cronExpressionError"
+          role="alert"
+          className="flex items-start gap-1 text-xs text-red-400"
+        >
+          <AlertCircle aria-hidden="true" className="mt-0.5 h-3 w-3 shrink-0" />
           {error}
         </p>
       ) : (
         !compact && (
-          <p className="text-muted-foreground text-xs">
+          <p id="cronExpressionHelp" className="text-muted-foreground text-xs">
             5 fields: minute (0-59), hour (0-23), day (1-31), month (1-12), weekday (0-6, Sun=0)
           </p>
         )

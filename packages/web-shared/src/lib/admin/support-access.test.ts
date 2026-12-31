@@ -1,6 +1,11 @@
 import { describe, expect, test } from '@jest/globals';
-import { ORGANIZATION_BILLING_ROLES } from '@kilocode/app-shared/organizations';
 import {
+  ORGANIZATION_BILLING_ROLES,
+  SUPPORT_ACTION_CLASSES as ORGANIZATION_SUPPORT_ACTION_CLASSES,
+} from '@kilocode/app-shared/organizations';
+import { SUPPORT_ACTION_CLASSES, SUPPORT_ACTION_CLASS_SQL } from '@kilocode/app-shared/support';
+import {
+  SUPPORT_ACTION_CLASSES as WEB_SHARED_SUPPORT_ACTION_CLASSES,
   SUPPORT_NEVER_KEYS,
   SUPPORT_READ_ALLOWLIST,
   SUPPORT_REASON_MAX_LENGTH,
@@ -13,6 +18,13 @@ import {
 } from '@kilocode/web-shared/lib/admin/support-access';
 
 describe('support access allowlists', () => {
+  test('re-exports the canonical support action classes through the dependency-free leaf and clients', () => {
+    expect(SUPPORT_ACTION_CLASSES).toEqual(['support_read', 'support_write']);
+    expect(SUPPORT_ACTION_CLASS_SQL).toBe("'support_read', 'support_write'");
+    expect(ORGANIZATION_SUPPORT_ACTION_CLASSES).toBe(SUPPORT_ACTION_CLASSES);
+    expect(WEB_SHARED_SUPPORT_ACTION_CLASSES).toBe(SUPPORT_ACTION_CLASSES);
+  });
+
   test('never list is disjoint from both allowlists', () => {
     const keys = new Set(
       [...SUPPORT_READ_ALLOWLIST, ...SUPPORT_WRITE_ALLOWLIST].map(entry => entry.key)

@@ -1,11 +1,21 @@
 import { describe, expect, test } from '@jest/globals';
+import { SUPPORT_ACTION_CLASSES } from '@kilocode/app-shared/support';
 import {
   ADMIN_STEP_UP_ABSENT,
+  PRIVILEGED_ACTION_CLASSES,
   createAdminAssurance,
   deriveCredentialKind,
   describePrivilegedAction,
   type PrivilegedActor,
 } from './privileged-access';
+
+describe('privileged action classes', () => {
+  test('include every canonical support action class', () => {
+    for (const actionClass of SUPPORT_ACTION_CLASSES) {
+      expect(PRIVILEGED_ACTION_CLASSES).toContain(actionClass);
+    }
+  });
+});
 
 describe('credential provenance', () => {
   test('classifies a request without Authorization as session', () => {

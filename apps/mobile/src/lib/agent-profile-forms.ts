@@ -9,6 +9,7 @@
 
 import {
   isReservedEnvironmentKey,
+  locateFrontmatterHeader,
   MAX_ENVIRONMENT_KEY_LENGTH,
   MAX_INSTRUCTION_CONTENT_LENGTH,
   MAX_INSTRUCTION_COUNT,
@@ -23,7 +24,10 @@ import {
   MAX_PROFILE_SKILLS,
   MAX_PROFILE_VARS,
   MAX_SESSION_ENV_VAR_VALUE_LENGTH,
+  MAX_SKILL_DESCRIPTION_LENGTH,
+  MAX_SKILL_MARKDOWN_LENGTH,
   MAX_SKILL_NAME_LENGTH,
+  parseSkillFrontmatter as parseSharedSkillFrontmatter,
   SKILL_NAME_PATTERN,
   validateInstructionName,
 } from '@kilocode/app-shared/agent-profile';
@@ -49,6 +53,9 @@ export { MAX_SESSION_ENV_VAR_VALUE_LENGTH };
 
 /** Server bound: `contracts/skills.ts`'s `MAX_SKILL_NAME_LENGTH`. */
 export const SKILL_NAME_MAX_LENGTH = MAX_SKILL_NAME_LENGTH;
+
+/** Shared server bounds for a skill's markdown and frontmatter description. */
+export { MAX_SKILL_DESCRIPTION_LENGTH, MAX_SKILL_MARKDOWN_LENGTH };
 
 /**
  * Shared server rule: the sandbox runtime's reserved names and prefixes. A key
@@ -90,138 +97,27 @@ export function validateProfileDescription(value: string): ProfileDescriptionErr
   return value.trim().length > PROFILE_DESCRIPTION_MAX_LENGTH ? 'too-long' : null;
 }
 
-type FrontmatterDelimiter = '---' | '+++';
-
-type FrontmatterHeader = {
-  /** Exact header text from the opening through the closing delimiter line. */
-  key: string;
-  blockStart: number;
-  blockEnd: number;
-};
-
-/** The delimiter a line carries, ignoring one trailing `\r` and trailing blanks. */
-function frontmatterDelimiterOf(line: string): FrontmatterDelimiter | null {
-  const end = line.endsWith('\r') ? line.length - 1 : line.length;
-  if (end < 3) {
-    return null;
-  }
-  const prefix = line.slice(0, 3);
-  if (prefix !== '---' && prefix !== '+++') {
-    return null;
-  }
-  for (let i = 3; i < end; i += 1) {
-    const char = line.codePointAt(i);
-    if (char !== 0x20 && char !== 0x09) {
-      return null;
-    }
-  }
-  return prefix;
-}
-
 /**
- * Locate only a closed frontmatter header, stopping at its closing delimiter.
- * This never slices or scans the markdown body that follows the header.
- */
-function locateFrontmatterHeader(markdown: string): FrontmatterHeader | null {
-  const firstLineEnd = markdown.indexOf('\n');
-  if (firstLineEnd === -1) {
-    return null;
-  }
-
-  const delimiter = frontmatterDelimiterOf(markdown.slice(0, firstLineEnd));
-  if (delimiter === null) {
-    return null;
-  }
-
-  let lineStart = firstLineEnd + 1;
-  while (lineStart <= markdown.length) {
-    const lineEnd = markdown.indexOf('\n', lineStart);
-    const end = lineEnd === -1 ? markdown.length : lineEnd;
-    if (frontmatterDelimiterOf(markdown.slice(lineStart, end)) === delimiter) {
-      return {
-        key: markdown.slice(0, end),
-        blockStart: firstLineEnd + 1,
-        blockEnd: lineStart - 1,
-      };
-    }
-    if (lineEnd === -1) {
-      break;
-    }
-    lineStart = lineEnd + 1;
-  }
-
-  return null;
-}
-
-/** A parsed line value, or `undefined` when the line does not define `key`. */
-function getFrontmatterLineValue(line: string, key: string): string | undefined {
-  if (!line.startsWith(key)) {
-    return undefined;
-  }
-  let index = key.length;
-  while (line[index] === ' ' || line[index] === '\t') {
-    index += 1;
-  }
-  if (line[index] !== ':') {
-    return undefined;
-  }
-  index += 1;
-  const valueStart = index;
-  while (line[index] === ' ' || line[index] === '\t') {
-    index += 1;
-  }
-  if (index >= line.length) {
-    return valueStart < line.length ? '' : undefined;
-  }
-  return line.slice(index);
-}
-
-function getFrontmatterValue(frontmatter: string, key: string): string | null {
-  for (const rawLine of frontmatter.split('\n')) {
-    const line = rawLine.endsWith('\r') ? rawLine.slice(0, -1) : rawLine;
-    const value = getFrontmatterLineValue(line, key);
-    if (value !== undefined) {
-      return value;
-    }
-  }
-
-  return null;
-}
-
-function stripFrontmatterQuotes(value: string): string {
-  const trimmed = value.trim();
-  if (
-    (trimmed.startsWith('"') && trimmed.endsWith('"')) ||
-    (trimmed.startsWith("'") && trimmed.endsWith("'"))
-  ) {
-    return trimmed.slice(1, -1);
-  }
-  return trimmed;
-}
-
-/**
- * Parse frontmatter `name` and `description` out of a SKILL.md body.
- * Ported from the web editor's minimal parser
- * (`apps/web/src/components/cloud-agent/profile-editor/SkillsTab.tsx`): only a
- * leading `---` block, only these two fields, quotes stripped.
+ * Parse frontmatter `name` and `description` out of a SKILL.md body through the
+ * canonical shared parser, preserving this form's `undefined`-for-missing shape.
  */
 export type SkillFrontmatter = { name?: string; description?: string };
 
 export function parseSkillFrontmatter(markdown: string): SkillFrontmatter {
-  const header = locateFrontmatterHeader(markdown);
-  if (header === null) {
-    return {};
-  }
-  const block = markdown.slice(header.blockStart, header.blockEnd);
-  const name = getFrontmatterValue(block, 'name');
-  const description = getFrontmatterValue(block, 'description');
+  const { name, description } = parseSharedSkillFrontmatter(markdown);
   return {
-    name: name === null ? undefined : stripFrontmatterQuotes(name),
-    description: description === null ? undefined : stripFrontmatterQuotes(description),
+    name: name ?? undefined,
+    description: description ?? undefined,
   };
 }
 
-export type SkillInputError = 'empty' | 'too-long' | 'bad-name' | 'no-content';
+export type SkillInputError =
+  | 'empty'
+  | 'too-long'
+  | 'bad-name'
+  | 'no-content'
+  | 'content-too-long'
+  | 'description-too-long';
 
 /**
  * The skill name a pasted SKILL.md offers for the name field: its frontmatter
@@ -238,7 +134,7 @@ function skillNameSlug(rawName: string | null): string | undefined {
   if (rawName === null) {
     return undefined;
   }
-  const slug = foldForSearch(stripFrontmatterQuotes(rawName))
+  const slug = foldForSearch(rawName)
     .replaceAll(/[^a-z0-9]+/g, '-')
     .replace(/^-+/, '')
     .replace(/-+$/, '')
@@ -269,10 +165,10 @@ export function skillNameCandidateFromMarkdown(
   if (previous !== null && previous.headerKey === header.key) {
     return { headerKey: header.key, name: previous.name };
   }
-  const block = markdown.slice(header.blockStart, header.blockEnd);
+  const { name } = parseSharedSkillFrontmatter(header.key);
   return {
     headerKey: header.key,
-    name: skillNameSlug(getFrontmatterValue(block, 'name')),
+    name: skillNameSlug(name),
   };
 }
 
@@ -303,7 +199,13 @@ export function validateSkillInput(input: { name: string; content: string }): Sk
   if (input.content.trim().length === 0) {
     return { error: 'no-content' };
   }
+  if (input.content.length > MAX_SKILL_MARKDOWN_LENGTH) {
+    return { error: 'content-too-long' };
+  }
   const { description } = parseSkillFrontmatter(input.content);
+  if (description !== undefined && description.length > MAX_SKILL_DESCRIPTION_LENGTH) {
+    return { error: 'description-too-long' };
+  }
   return description === undefined ? { error: null } : { error: null, description };
 }
 

@@ -14,6 +14,8 @@ import {
   MAX_PROFILE_SKILLS as SHARED_MAX_PROFILE_SKILLS,
   MAX_PROFILE_VARS as SHARED_MAX_PROFILE_VARS,
   MAX_SESSION_ENV_VAR_VALUE_LENGTH as SHARED_MAX_SESSION_ENV_VAR_VALUE_LENGTH,
+  MAX_SKILL_DESCRIPTION_LENGTH as SHARED_MAX_SKILL_DESCRIPTION_LENGTH,
+  MAX_SKILL_MARKDOWN_LENGTH as SHARED_MAX_SKILL_MARKDOWN_LENGTH,
   MAX_SKILL_NAME_LENGTH as SHARED_MAX_SKILL_NAME_LENGTH,
 } from '@kilocode/app-shared/agent-profile';
 
@@ -29,6 +31,8 @@ import {
   MAX_SESSION_ENV_VAR_VALUE_LENGTH,
   MAX_SETUP_COMMAND_LENGTH,
   MAX_SETUP_COMMANDS,
+  MAX_SKILL_DESCRIPTION_LENGTH,
+  MAX_SKILL_MARKDOWN_LENGTH,
   moveCommand,
   parseSkillFrontmatter,
   PROFILE_DESCRIPTION_MAX_LENGTH,
@@ -184,6 +188,34 @@ describe('validateSkillInput', () => {
     expect(validateSkillInput({ name: 'my-skill', content: '   ' })).toEqual({
       error: 'no-content',
     });
+  });
+
+  it('accepts markdown at the server bound and rejects one character more', () => {
+    const atLimit = 'a'.repeat(MAX_SKILL_MARKDOWN_LENGTH);
+    expect(validateSkillInput({ name: 'my-skill', content: atLimit })).toEqual({ error: null });
+    expect(validateSkillInput({ name: 'my-skill', content: `${atLimit}a` })).toEqual({
+      error: 'content-too-long',
+    });
+  });
+
+  it('accepts a frontmatter description at the server bound and rejects one character more', () => {
+    const withDescription = (length: number) =>
+      ['---', 'name: my-skill', `description: ${'d'.repeat(length)}`, '---', 'Body'].join('\n');
+    expect(
+      validateSkillInput({
+        name: 'my-skill',
+        content: withDescription(MAX_SKILL_DESCRIPTION_LENGTH),
+      })
+    ).toEqual({
+      error: null,
+      description: 'd'.repeat(MAX_SKILL_DESCRIPTION_LENGTH),
+    });
+    expect(
+      validateSkillInput({
+        name: 'my-skill',
+        content: withDescription(MAX_SKILL_DESCRIPTION_LENGTH + 1),
+      })
+    ).toEqual({ error: 'description-too-long' });
   });
 });
 
@@ -357,6 +389,8 @@ describe('profile list caps', () => {
     expect(MAX_SETUP_COMMANDS).toBe(SHARED_MAX_PROFILE_COMMANDS);
     expect(MAX_SETUP_COMMAND_LENGTH).toBe(SHARED_MAX_PROFILE_COMMAND_LENGTH);
     expect(SKILL_NAME_MAX_LENGTH).toBe(SHARED_MAX_SKILL_NAME_LENGTH);
+    expect(MAX_SKILL_MARKDOWN_LENGTH).toBe(SHARED_MAX_SKILL_MARKDOWN_LENGTH);
+    expect(MAX_SKILL_DESCRIPTION_LENGTH).toBe(SHARED_MAX_SKILL_DESCRIPTION_LENGTH);
     expect(PROFILE_NAME_MAX_LENGTH).toBe(SHARED_MAX_PROFILE_NAME_LENGTH);
     expect(PROFILE_DESCRIPTION_MAX_LENGTH).toBe(SHARED_MAX_PROFILE_DESCRIPTION_LENGTH);
     expect(VARIABLE_KEY_MAX_LENGTH).toBe(SHARED_MAX_ENVIRONMENT_KEY_LENGTH);

@@ -7,7 +7,11 @@
  * copy key plus the row subtitle's copy key.
  */
 
-import { type SkillInputError } from '@/lib/agent-profile-forms';
+import {
+  MAX_SKILL_DESCRIPTION_LENGTH,
+  MAX_SKILL_MARKDOWN_LENGTH,
+  type SkillInputError,
+} from '@/lib/agent-profile-forms';
 
 /** The `profiles.*` copy key for each `validateSkillInput` error code. */
 const SKILL_ERROR_KEYS = {
@@ -15,6 +19,8 @@ const SKILL_ERROR_KEYS = {
   'too-long': 'profiles.skillNameTooLong',
   'bad-name': 'profiles.skillNameInvalid',
   'no-content': 'profiles.skillContentRequired',
+  'content-too-long': 'profiles.tooLong',
+  'description-too-long': 'profiles.tooLong',
 } satisfies Record<SkillInputError, string>;
 
 /**
@@ -31,7 +37,20 @@ const SKILL_ERROR_FIELDS = {
   'too-long': 'name',
   'bad-name': 'name',
   'no-content': 'content',
+  'content-too-long': 'content',
+  'description-too-long': 'content',
 } satisfies Record<SkillInputError, 'name' | 'content'>;
+
+/** The bound an oversized skill input names in `profiles.tooLong`. */
+export function skillErrorMaxLength(error: SkillInputError | null): number | undefined {
+  if (error === 'content-too-long') {
+    return MAX_SKILL_MARKDOWN_LENGTH;
+  }
+  if (error === 'description-too-long') {
+    return MAX_SKILL_DESCRIPTION_LENGTH;
+  }
+  return undefined;
+}
 
 /** The field a refused skill input's error belongs under. */
 export function skillErrorField(error: SkillInputError): 'name' | 'content' {

@@ -17,6 +17,7 @@ import {
 import { act, type ReactTestInstance } from '@/test/renderer';
 import { renderWithProviders } from '@/test/render-with-providers';
 import { resetFormDraftsForTests } from '@/lib/form-draft';
+import { MAX_SKILL_MARKDOWN_LENGTH } from '@/lib/agent-profile-forms';
 
 const h = vi.hoisted(() => ({
   onClose: vi.fn(),
@@ -67,6 +68,15 @@ function nameField(root: ReactTestInstance): ReactTestInstance {
   const field = findAll(root, 'FormField').find(node => node.props.label === 'Skill name');
   if (!field) {
     throw new Error('field Skill name was not rendered');
+  }
+  return field;
+}
+
+/** The content field as rendered after the latest edit. */
+function contentField(root: ReactTestInstance): ReactTestInstance {
+  const field = findAll(root, 'FormField').find(node => node.props.label === 'Skill content');
+  if (!field) {
+    throw new Error('field Skill content was not rendered');
   }
   return field;
 }
@@ -235,6 +245,23 @@ describe('SkillFormSheet refused save', () => {
 
     pressDone(renderer.root);
 
+    expect(h.scrollTo).toHaveBeenCalledWith({ y: 888, animated: true });
+    expect(h.onSave).not.toHaveBeenCalled();
+
+    unmount();
+  });
+
+  it('shows the oversized-markdown error under the content field with its bound', async () => {
+    const { renderer, unmount } = await mountSheet();
+    changeText(renderer.root, 'Skill name', 'my-skill');
+    changeText(renderer.root, 'Skill content', 'a'.repeat(MAX_SKILL_MARKDOWN_LENGTH + 1));
+    layoutField(renderer.root, 'Skill content', 900);
+
+    pressDone(renderer.root);
+
+    expect(contentField(renderer.root).props.error).toBe(
+      i18n.t('profiles.tooLong', { max: MAX_SKILL_MARKDOWN_LENGTH })
+    );
     expect(h.scrollTo).toHaveBeenCalledWith({ y: 888, animated: true });
     expect(h.onSave).not.toHaveBeenCalled();
 

@@ -4,16 +4,23 @@ import {
   skillContentErrorKey,
   skillErrorField,
   skillErrorKey,
+  skillErrorMaxLength,
   skillNameErrorShown,
   skillRowSubtitle,
 } from '@/components/profiles/skill-markdown';
-import { validateSkillInput } from '@/lib/agent-profile-forms';
+import {
+  MAX_SKILL_DESCRIPTION_LENGTH,
+  MAX_SKILL_MARKDOWN_LENGTH,
+  validateSkillInput,
+} from '@/lib/agent-profile-forms';
 
 describe('skillErrorKey', () => {
   it('maps each validation code to its copy key', () => {
     expect(skillErrorKey('empty')).toBe('profiles.skillNameRequired');
     expect(skillErrorKey('bad-name')).toBe('profiles.skillNameInvalid');
     expect(skillErrorKey('no-content')).toBe('profiles.skillContentRequired');
+    expect(skillErrorKey('content-too-long')).toBe('profiles.tooLong');
+    expect(skillErrorKey('description-too-long')).toBe('profiles.tooLong');
   });
 
   it('maps an uppercase name to the invalid-name copy', () => {
@@ -35,18 +42,29 @@ describe('skill field routing', () => {
     expect(skillErrorField('too-long')).toBe('name');
     expect(skillErrorField('bad-name')).toBe('name');
     expect(skillErrorField('no-content')).toBe('content');
+    expect(skillErrorField('content-too-long')).toBe('content');
+    expect(skillErrorField('description-too-long')).toBe('content');
 
     expect(skillNameErrorShown('empty')).toBe(true);
     expect(skillNameErrorShown('too-long')).toBe(true);
     expect(skillNameErrorShown('bad-name')).toBe(true);
     expect(skillNameErrorShown('no-content')).toBe(false);
+    expect(skillNameErrorShown('content-too-long')).toBe(false);
+    expect(skillNameErrorShown('description-too-long')).toBe(false);
     expect(skillNameErrorShown(null)).toBe(false);
 
     expect(skillContentErrorKey('no-content')).toBe('profiles.skillContentRequired');
+    expect(skillContentErrorKey('content-too-long')).toBe('profiles.tooLong');
+    expect(skillContentErrorKey('description-too-long')).toBe('profiles.tooLong');
     expect(skillContentErrorKey('empty')).toBeNull();
     expect(skillContentErrorKey('too-long')).toBeNull();
     expect(skillContentErrorKey('bad-name')).toBeNull();
     expect(skillContentErrorKey(null)).toBeNull();
+
+    expect(skillErrorMaxLength('content-too-long')).toBe(MAX_SKILL_MARKDOWN_LENGTH);
+    expect(skillErrorMaxLength('description-too-long')).toBe(MAX_SKILL_DESCRIPTION_LENGTH);
+    expect(skillErrorMaxLength('no-content')).toBeUndefined();
+    expect(skillErrorMaxLength(null)).toBeUndefined();
   });
 });
 

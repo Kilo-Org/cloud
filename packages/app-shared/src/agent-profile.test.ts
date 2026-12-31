@@ -46,6 +46,7 @@ import {
   mcpLocalConfigInputSchema,
   mcpServerFullInputSchema,
   mergePermissions,
+  locateFrontmatterHeader,
   parseSkillFrontmatter,
   normalizeLegacyAgentMode,
   PERMISSION_TOOLS,
@@ -491,6 +492,18 @@ describe('skill frontmatter and companion contract', () => {
       name: null,
       description: null,
     });
+  });
+
+  it('locates only a closed frontmatter header and never slices its body', () => {
+    const header = ['---', 'name: deploy', 'description: Deploys', '---'].join('\n');
+    const markdown = `${header}\n${'Body line\n'.repeat(20_000)}`;
+    expect(locateFrontmatterHeader(markdown)).toEqual({
+      key: header,
+      blockStart: 4,
+      blockEnd: header.lastIndexOf('\n---'),
+    });
+    expect(locateFrontmatterHeader('---\nname: unterminated')).toBeNull();
+    expect(locateFrontmatterHeader('# Just markdown')).toBeNull();
   });
 
   it('rejects dot and empty path segments in companion files', () => {

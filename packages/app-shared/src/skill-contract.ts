@@ -13,6 +13,23 @@ export type FrontmatterBlock =
   | { status: 'unterminated'; delimiter: FrontmatterDelimiter }
   | { status: 'ok'; delimiter: FrontmatterDelimiter; block: string; body: string };
 
+export type FrontmatterHeader = {
+  /** Exact header text from the opening through the closing delimiter line. */
+  key: string;
+  blockStart: number;
+  blockEnd: number;
+};
+
+type FrontmatterScanResult =
+  | { status: 'none' }
+  | { status: 'unterminated'; delimiter: FrontmatterDelimiter }
+  | {
+      status: 'ok';
+      delimiter: FrontmatterDelimiter;
+      header: FrontmatterHeader;
+      bodyStart: number;
+    };
+
 /** The delimiter a line carries, ignoring one trailing `\r` and trailing blanks. */
 function delimiterOf(line: string): FrontmatterDelimiter | null {
   const end = line.endsWith('\r') ? line.length - 1 : line.length;
@@ -26,11 +43,7 @@ function delimiterOf(line: string): FrontmatterDelimiter | null {
   return prefix;
 }
 
-/**
- * Locate the frontmatter block of a markdown document. The closing line must
- * carry the same delimiter as the opening line.
- */
-export function locateFrontmatterBlock(markdown: string): FrontmatterBlock {
+function scanFrontmatter(markdown: string): FrontmatterScanResult {
   const firstLineEnd = markdown.indexOf('\n');
   if (firstLineEnd === -1) return { status: 'none' };
 
@@ -45,8 +58,12 @@ export function locateFrontmatterBlock(markdown: string): FrontmatterBlock {
       return {
         status: 'ok',
         delimiter,
-        block: markdown.slice(firstLineEnd + 1, lineStart - 1),
-        body: lineEnd === -1 ? '' : markdown.slice(lineEnd + 1),
+        header: {
+          key: markdown.slice(0, end),
+          blockStart: firstLineEnd + 1,
+          blockEnd: lineStart - 1,
+        },
+        bodyStart: lineEnd === -1 ? markdown.length : lineEnd + 1,
       };
     }
     if (lineEnd === -1) break;
@@ -54,6 +71,30 @@ export function locateFrontmatterBlock(markdown: string): FrontmatterBlock {
   }
 
   return { status: 'unterminated', delimiter };
+}
+
+/**
+ * Locate only a closed frontmatter header, stopping at its closing delimiter.
+ * This never slices or scans the markdown body that follows the header.
+ */
+export function locateFrontmatterHeader(markdown: string): FrontmatterHeader | null {
+  const scanned = scanFrontmatter(markdown);
+  return scanned.status === 'ok' ? scanned.header : null;
+}
+
+/**
+ * Locate the frontmatter block of a markdown document. The closing line must
+ * carry the same delimiter as the opening line.
+ */
+export function locateFrontmatterBlock(markdown: string): FrontmatterBlock {
+  const scanned = scanFrontmatter(markdown);
+  if (scanned.status !== 'ok') return scanned;
+  return {
+    status: 'ok',
+    delimiter: scanned.delimiter,
+    block: markdown.slice(scanned.header.blockStart, scanned.header.blockEnd),
+    body: markdown.slice(scanned.bodyStart),
+  };
 }
 
 function getFrontmatterValue(frontmatter: string, key: string): string | null {
@@ -97,12 +138,12 @@ export function parseSkillFrontmatter(rawMarkdown: string): {
   name: string | null;
   description: string | null;
 } {
-  const located = locateFrontmatterBlock(rawMarkdown);
-  if (located.status !== 'ok') {
+  const scanned = scanFrontmatter(rawMarkdown);
+  if (scanned.status !== 'ok') {
     return { name: null, description: null };
   }
 
-  const block = located.block;
+  const block = rawMarkdown.slice(scanned.header.blockStart, scanned.header.blockEnd);
   const name = getFrontmatterValue(block, 'name');
   const description = getFrontmatterValue(block, 'description');
   const stripQuotes = (v: string): string => {

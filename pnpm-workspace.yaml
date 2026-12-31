@@ -14,7 +14,7 @@ catalog:
   # authorization/token server to. Pinned exactly; adopted with the KV binding
   # and zod schemas in the same change.
   '@cloudflare/workers-oauth-provider': 1.4.2
-  '@cloudflare/workers-types': 5.20261210.1
+  '@cloudflare/workers-types': 5.20261216.1
   # Workers-compatible JSON Schema validator for the kilo-mcp call tool.
   # AJV cannot run on Workerd: it compiles schemas with `new Function`, which
   # the Workers runtime forbids. Pinned exactly.
@@ -431,7 +431,7 @@ patchedDependencies:
   # expression; `wrangler types` output does not emit them. Drop this patch when
   # upstream stops declaring the untyped globals, or when every workspace that
   # needs Workers types moves from this package to `wrangler types`.
-  '@cloudflare/workers-types@5.20261210.1': patches/@cloudflare+workers-types@5.20261210.1.patch
+  '@cloudflare/workers-types@5.20261216.1': patches/cloudflare-workers-types.patch
   # Text date styles for the glanceable widgets and Live Activity: `elapsed`
   # ("31 minutes", no seconds) and `ago` ("3 minutes ago"). Also separates a
   # bottom sheet's drag gesture from its back/scrim dismissal and lets a caller

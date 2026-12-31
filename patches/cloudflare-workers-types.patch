@@ -1,19 +1,20 @@
-diff --git a/index.d.ts b/index.d.ts
 --- a/index.d.ts
 +++ b/index.d.ts
-@@ -284,7 +284,5 @@
+@@ -267,8 +267,6 @@
    ReadableByteStreamController: typeof ReadableByteStreamController;
    WritableStreamDefaultController: typeof WritableStreamDefaultController;
    TransformStreamDefaultController: typeof TransformStreamDefaultController;
 -  Buffer: any;
 -  process: any;
-   setImmediate(
-     $function: (...param0: any[]) => void,
-@@ -417,7 +415,5 @@
+   setImmediate(callback: (...args: any[]) => void, ...args: any[]): Immediate;
+   clearImmediate(immediate: Immediate | null): void;
+   CompressionStream: typeof CompressionStream;
+@@ -370,8 +368,6 @@
+  */
  declare const performance: Performance;
  declare const Cloudflare: Cloudflare;
- declare const origin: string;
 -declare var Buffer: any;
 -declare var process: any;
  declare function setImmediate(
-   $function: (...param0: any[]) => void,
+   callback: (...args: any[]) => void,
+   ...args: any[]

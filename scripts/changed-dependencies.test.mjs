@@ -1,5 +1,5 @@
 import assert from 'node:assert/strict';
-import { readFileSync } from 'node:fs';
+import { existsSync, readFileSync } from 'node:fs';
 import { posix } from 'node:path';
 import test from 'node:test';
 import { load } from 'js-yaml';
@@ -284,6 +284,22 @@ test('a missing dependency cannot silently skip tests', () => {
   delete after.lockfile.snapshots['leaf@1.0.0'];
 
   assert.throws(() => changedDependencyWorkspaces(snapshot(), after), /Missing lockfile entry/);
+});
+
+test('the Cloudflare Workers types patch tracks the workspace catalog pin', () => {
+  const workspace = load(readFileSync(new URL('../pnpm-workspace.yaml', import.meta.url), 'utf8'));
+  const version = workspace.catalog['@cloudflare/workers-types'];
+  const patches = workspace.patchedDependencies ?? {};
+  const selectors = Object.keys(patches).filter(key =>
+    key.startsWith('@cloudflare/workers-types@')
+  );
+  if (selectors.length === 0) return;
+  assert.deepEqual(selectors, [`@cloudflare/workers-types@${version}`]);
+  assert.equal(
+    existsSync(new URL(`../${patches[selectors[0]]}`, import.meta.url)),
+    true,
+    'the patched Cloudflare Workers types file must exist'
+  );
 });
 
 function readWorkflow(file) {

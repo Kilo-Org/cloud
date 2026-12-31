@@ -6,8 +6,9 @@
     "dev": "next dev -p 3020",
     "build": "next build",
     "start": "next start",
-    "typecheck": "GOMEMLIMIT=2GiB tsgo --noEmit",
-    "test": "vitest run"
+    "typecheck": "tsrs --noEmit",
+    "test": "vitest run",
+    "test:next-config": "node --test next.config.test.mjs"
   },
   "dependencies": {
     "@kilocode/ai-gateway-secure-proxy-contracts": "workspace:*",
@@ -20,7 +21,7 @@
   "devDependencies": {
     "@types/node": "catalog:",
     "@types/react": "19.2.14",
-    "@typescript/native-preview": "catalog:",
+    "tsrs": "catalog:",
     "typescript": "catalog:",
     "vitest": "catalog:vitest5"
   }

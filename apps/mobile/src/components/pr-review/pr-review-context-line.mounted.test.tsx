@@ -78,6 +78,7 @@ vi.mock('@/lib/hooks/use-single-push-route', () => ({
 
 const Text = 'Text' as ElementType;
 const ChevronDown = 'ChevronDown' as ElementType;
+const Skeleton = 'Skeleton' as ElementType;
 
 const ORG_A = { organizationId: 'org-a', organizationName: 'Acme', role: 'owner' };
 const ORG_B = { organizationId: 'org-b', organizationName: 'Umbrella', role: 'member' };
@@ -178,14 +179,17 @@ describe('PrReviewContextLine', () => {
     expect(ui.renderer.root.findAllByType(ChevronDown)).toHaveLength(0);
   });
 
-  it('falls back to the generic noun while the memberships list resolves', async () => {
+  it('renders the pending state while a restored selection is confirmed', async () => {
     const { promise } = Promise.withResolvers<never>();
     list.mockReturnValue(promise);
-    // The provider publishes the first list entry as the default; with the
-    // list pending the line shows the generic noun until it lands.
+    // The provider publishes the stored organization before the list confirms
+    // it; the line shows the shared pending state instead of a resolved noun.
     storage.read.mockResolvedValue('org-a');
     const ui = await mount();
-    expect(texts(ui)).toContain('For Organization');
+    await waitFor(() => ui.renderer.root.findAllByType(Skeleton).length > 0);
+    expect(texts(ui)).not.toContain('For Organization');
+    expect(ui.renderer.root.findAllByType(Skeleton)).toHaveLength(1);
+    expect(line(ui)).toBeUndefined();
   });
 
   it('shows the instance hint on a second line when given', async () => {
@@ -225,6 +229,43 @@ describe('PrReviewContextLine', () => {
     // recovery brings back the switcher rather than an organization label.
     await waitFor(() => ui.renderer.root.findAllByType(ChevronDown).length > 0);
     expect(line(ui)).toBeDefined();
+  });
+
+  it('shows a restore failure and retries through the provider', async () => {
+    storage.read.mockRejectedValueOnce(new Error('read failed'));
+    const ui = await mount();
+    await waitFor(() => texts(ui).includes('Something went wrong'));
+    expect(texts(ui)).toContain('Select account');
+    expect(line(ui)).toBeUndefined();
+    storage.read.mockResolvedValue('org-a');
+    const retry = ui.renderer.root.find(node => node.props.accessibilityLabel === 'Retry');
+    await press(retry);
+    await waitFor(() => texts(ui).includes('For Acme'));
+  });
+
+  it('shows a save failure and retries the provider save', async () => {
+    storage.read.mockResolvedValue('org-a');
+    storage.write.mockRejectedValueOnce(new Error('write failed'));
+    const ui = await mount();
+    await waitFor(() => texts(ui).includes('For Acme'));
+    const control = line(ui);
+    if (!control) {
+      throw new Error('the context line is not switchable');
+    }
+    await press(control);
+    const bridge = contextPickerSlot.get(UNFENCED_ROUTE_KEY);
+    if (bridge === undefined) {
+      throw new Error('the account picker route was not handed a bridge');
+    }
+    await act(() => {
+      bridge.onSelect(2);
+    });
+    await waitFor(() => texts(ui).includes('Could not save setting'));
+    expect(texts(ui)).toContain('For Umbrella');
+    storage.write.mockResolvedValue(undefined);
+    const retry = ui.renderer.root.find(node => node.props.accessibilityLabel === 'Retry');
+    await press(retry);
+    await waitFor(() => !texts(ui).includes('Could not save setting'));
   });
 
   it('recovers a persisted organization that left the list to the first membership', async () => {

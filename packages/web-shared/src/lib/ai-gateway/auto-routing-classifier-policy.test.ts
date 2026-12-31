@@ -504,6 +504,17 @@ describe('getOrganizationClassifierBlock', () => {
     await expect(blockWith({ model_deny_list: [JEV] }, JEV_LATEST)).resolves.toBeNull();
   });
 
+  it.each([{}, { provider_allow_list: ['typesafe'] }, { model_deny_list: [CLEF] }])(
+    'does not blame %j for a classifier missing from the catalog',
+    async settings => {
+      jest.mocked(getOpenRouterSystemOneModelIdsFromDatabase).mockResolvedValue(new Set([CLEF]));
+      await expect(blockWith(settings)).resolves.toEqual({
+        reason: 'classifier_unavailable',
+        model: JEV,
+      });
+    }
+  );
+
   it('fails instead of reporting a block when the evaluation fails', async () => {
     jest.mocked(getProviderSlugsForModels).mockRejectedValue(new Error('replica unavailable'));
     await expect(blockWith({})).rejects.toThrow('replica unavailable');

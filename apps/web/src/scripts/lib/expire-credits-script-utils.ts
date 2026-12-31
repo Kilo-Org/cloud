@@ -1,4 +1,85 @@
 import { createInterface } from 'node:readline';
+import * as z from 'zod';
+
+export const EXPIRE_FREE_CREDITS_MUTATION_LOG_PREFIX = 'expire-free-credits-';
+export const EXPIRE_FREE_CREDITS_MUTATION_LOG_SUFFIX = '.mutations.jsonl';
+
+export function isExpireFreeCreditsMutationLogFile(filename: string): boolean {
+  return (
+    filename.startsWith(EXPIRE_FREE_CREDITS_MUTATION_LOG_PREFIX) &&
+    filename.endsWith(EXPIRE_FREE_CREDITS_MUTATION_LOG_SUFFIX)
+  );
+}
+
+const nullableTimestamp = z.string().min(1).nullable();
+const timestamp = z.string().min(1);
+const nullableMicrodollars = z.number().int().nullable();
+const microdollars = z.number().int();
+
+export const creditTransactionMutationSchema = z.object({
+  type: z.literal('credit_transaction'),
+  id: z.string().min(1),
+  user_id: z.string().min(1),
+  old: z.object({
+    expiry_date: nullableTimestamp,
+    expiration_baseline_microdollars_used: nullableMicrodollars,
+  }),
+  new: z.object({
+    expiry_date: timestamp,
+    expiration_baseline_microdollars_used: microdollars,
+  }),
+});
+
+export const kilocodeUserMutationSchema = z.object({
+  type: z.literal('kilocode_user'),
+  id: z.string().min(1),
+  old: z.object({
+    next_credit_expiration_at: nullableTimestamp,
+  }),
+  new: z.object({
+    next_credit_expiration_at_input: timestamp,
+  }),
+});
+
+export const expireFreeCreditsMutationSchema = z.discriminatedUnion('type', [
+  creditTransactionMutationSchema,
+  kilocodeUserMutationSchema,
+]);
+
+export type ExpireFreeCreditsMutation = z.infer<typeof expireFreeCreditsMutationSchema>;
+export type ExpireFreeCreditsCreditMutation = Extract<
+  ExpireFreeCreditsMutation,
+  { type: 'credit_transaction' }
+>;
+export type ExpireFreeCreditsUserMutation = Extract<
+  ExpireFreeCreditsMutation,
+  { type: 'kilocode_user' }
+>;
+
+export function serializeExpireFreeCreditsMutation(mutation: ExpireFreeCreditsMutation): string {
+  return JSON.stringify(expireFreeCreditsMutationSchema.parse(mutation));
+}
+
+export function parseExpireFreeCreditsMutationLine(
+  line: string,
+  lineNumber?: number
+): ExpireFreeCreditsMutation {
+  const suffix = lineNumber === undefined ? '' : ` on line ${lineNumber}`;
+
+  let raw: unknown;
+  try {
+    raw = JSON.parse(line);
+  } catch (err) {
+    const message = err instanceof Error ? err.message : String(err);
+    throw new Error(`Malformed mutation log JSON${suffix}: ${message}`, { cause: err });
+  }
+
+  const parsed = expireFreeCreditsMutationSchema.safeParse(raw);
+  if (!parsed.success) {
+    throw new Error(`Invalid mutation log record${suffix}: ${parsed.error.message}`);
+  }
+  return parsed.data;
+}
 
 export type ExpiryScriptArgs = {
   execute: boolean;
@@ -39,15 +120,6 @@ export function parseExpiryScriptArgs(
   }
 
   return { execute, yes, batchSize, concurrency };
-}
-
-export function getDatabaseHost(): string {
-  const dbUrl = process.env.POSTGRES_SCRIPT_URL ?? process.env.POSTGRES_URL ?? '(unknown)';
-  try {
-    return new URL(dbUrl).hostname;
-  } catch {
-    return dbUrl;
-  }
 }
 
 export async function confirmProceed(yes: boolean, prompt: string): Promise<boolean> {

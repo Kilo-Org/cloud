@@ -36,6 +36,7 @@ let mockSearchParams = new URLSearchParams();
 const mockReplace = jest.fn<(url: string, options?: { scroll?: boolean }) => void>();
 const mockPush = jest.fn<(url: string, options?: { scroll?: boolean }) => void>();
 const mockListInputs: Array<{ tab: string; searchEmail?: string; limit: number }> = [];
+const mockTabsState: { onValueChange?: (value: string) => void } = {};
 
 jest.mock('next/navigation', () => ({
   useRouter: () => ({ push: mockPush, replace: mockReplace }),
@@ -239,12 +240,25 @@ jest.mock('@/components/ui/table', () => ({
 }));
 
 jest.mock('@/components/ui/tabs', () => ({
-  Tabs: ({ children }: { children?: React.ReactNode }) => createElement('div', null, children),
+  Tabs: ({
+    children,
+    onValueChange,
+  }: {
+    children?: React.ReactNode;
+    onValueChange?: (value: string) => void;
+  }) => {
+    mockTabsState.onValueChange = onValueChange;
+    return createElement('div', null, children);
+  },
   TabsContent: ({ children }: { children?: React.ReactNode }) =>
     createElement('div', null, children),
   TabsList: ({ children }: { children?: React.ReactNode }) => createElement('div', null, children),
-  TabsTrigger: ({ children }: { children?: React.ReactNode }) =>
-    createElement('span', null, children),
+  TabsTrigger: ({ children, value }: { children?: React.ReactNode; value: string }) =>
+    createElement(
+      'button',
+      { type: 'button', onClick: () => mockTabsState.onValueChange?.(value) },
+      children
+    ),
 }));
 
 describe('DeletionQueueContent email filter', () => {
@@ -302,10 +316,52 @@ describe('DeletionQueueContent email filter', () => {
     });
   }
 
+  function replacedUrls() {
+    return mockReplace.mock.calls.map(call => new URL(call[0], 'https://example.test'));
+  }
+
   function replacedParams() {
-    const url = mockReplace.mock.calls.at(-1)?.[0];
+    const url = replacedUrls().at(-1);
     if (!url) throw new Error('No replace recorded');
-    return new URL(url, 'https://example.test').searchParams;
+    return url.searchParams;
+  }
+
+  function urlsExposeCanary(canary: string) {
+    const navigations = [...mockReplace.mock.calls, ...mockPush.mock.calls];
+    return navigations.some(call => {
+      const rawUrl = call[0];
+      if (rawUrl.includes(canary)) return true;
+      try {
+        if (decodeURIComponent(rawUrl).includes(canary)) return true;
+      } catch {
+        // Ignore malformed percent-encoding and fall through to URL parsing.
+      }
+      const url = new URL(rawUrl, 'https://example.test');
+      if (decodeURIComponent(url.hash).includes(canary)) return true;
+      for (const value of url.searchParams.values()) {
+        if (value.includes(canary)) return true;
+      }
+      return false;
+    });
+  }
+
+  function replacedUrlsOmitEmail() {
+    return replacedUrls().every(url => !url.searchParams.has('email'));
+  }
+
+  async function clickTab(label: string) {
+    const tabButton = [...dom.container.querySelectorAll('button')].find(
+      button => button.textContent === label
+    );
+    if (!tabButton) throw new Error(`Tab ${label} missing`);
+    await act(async () => {
+      tabButton.dispatchEvent(new Event('click', { bubbles: true }));
+      await Promise.resolve();
+    });
+    const navigation = mockReplace.mock.calls.at(-1);
+    if (navigation) {
+      await renderWithSearchParams(new URL(navigation[0], 'https://example.test').searchParams);
+    }
   }
 
   beforeEach(async () => {
@@ -313,6 +369,7 @@ describe('DeletionQueueContent email filter', () => {
     mockReplace.mockClear();
     mockPush.mockClear();
     mockListInputs.length = 0;
+    mockTabsState.onValueChange = undefined;
     const { createRoot } = await import('react-dom/client');
     const { DeletionQueueContent } = await import('./DeletionQueueContent');
     Content = DeletionQueueContent;
@@ -323,112 +380,191 @@ describe('DeletionQueueContent email filter', () => {
     act(() => root.unmount());
   });
 
-  it('hydrates the input from the URL email parameter', async () => {
-    await renderWithSearchParams(new URLSearchParams('email=alice%40example.com'));
+  it('hydrates from a legacy URL email parameter and scrubs it while preserving tab state', async () => {
+    const canary = 'legacy-canary@example.com';
+    await renderWithSearchParams(new URLSearchParams({ tab: 'completed', email: canary }));
 
-    expect(getInput().value).toBe('alice@example.com');
-    expect(mockListInputs.at(-1)?.searchEmail).toBe('alice@example.com');
+    expect(getInput().value).toBe(canary);
+    expect(mockListInputs.at(-1)?.searchEmail).toBe(canary);
+    expect(mockListInputs.at(-1)?.tab).toBe('completed');
+    expect(mockReplace).toHaveBeenCalledTimes(1);
+    const scrubbed = replacedParams();
+    expect(scrubbed.has('email')).toBe(false);
+    expect(scrubbed.get('tab')).toBe('completed');
+    expect(urlsExposeCanary(canary)).toBe(false);
+
+    await renderWithSearchParams(new URLSearchParams({ tab: 'completed' }));
+    expect(getInput().value).toBe(canary);
+    expect(mockListInputs.at(-1)?.searchEmail).toBe(canary);
+    expect(mockReplace).toHaveBeenCalledTimes(1);
   });
 
-  it('syncs the input when the URL email changes externally, including round-trips', async () => {
-    await renderWithSearchParams(new URLSearchParams('email=alice%40example.com'));
-    expect(getInput().value).toBe('alice@example.com');
-
-    await renderWithSearchParams(new URLSearchParams('email=bob%40example.com'));
-    expect(getInput().value).toBe('bob@example.com');
-    expect(mockListInputs.at(-1)?.searchEmail).toBe('bob@example.com');
+  it('adopts and scrubs external legacy email navigations, including round-trips', async () => {
+    const firstCanary = 'first-canary@example.com';
+    const secondCanary = 'second-canary@example.com';
+    await renderWithSearchParams(new URLSearchParams({ email: firstCanary }));
+    expect(getInput().value).toBe(firstCanary);
+    expect(mockListInputs.at(-1)?.searchEmail).toBe(firstCanary);
 
     await renderWithSearchParams(new URLSearchParams());
+    expect(getInput().value).toBe(firstCanary);
+    expect(mockListInputs.at(-1)?.searchEmail).toBe(firstCanary);
+
+    await renderWithSearchParams(new URLSearchParams({ email: secondCanary }));
+    expect(getInput().value).toBe(secondCanary);
+    expect(mockListInputs.at(-1)?.searchEmail).toBe(secondCanary);
+
+    await renderWithSearchParams(new URLSearchParams());
+    expect(getInput().value).toBe(secondCanary);
+    expect(mockListInputs.at(-1)?.searchEmail).toBe(secondCanary);
+
+    await renderWithSearchParams(new URLSearchParams({ email: firstCanary }));
+    expect(getInput().value).toBe(firstCanary);
+    expect(mockListInputs.at(-1)?.searchEmail).toBe(firstCanary);
+
+    expect(mockReplace).toHaveBeenCalledTimes(3);
+    expect(replacedUrls().every(url => !url.searchParams.has('email'))).toBe(true);
+    expect(urlsExposeCanary(firstCanary)).toBe(false);
+    expect(urlsExposeCanary(secondCanary)).toBe(false);
+  });
+
+  it('clears the filter and scrubs the URL for whitespace-only legacy email values', async () => {
+    await renderWithSearchParams(new URLSearchParams({ tab: 'completed', email: '   ' }));
+
     expect(getInput().value).toBe('');
     expect(mockListInputs.at(-1)?.searchEmail).toBeUndefined();
-
-    await renderWithSearchParams(new URLSearchParams('email=alice%40example.com'));
-    expect(getInput().value).toBe('alice@example.com');
+    expect(mockListInputs.at(-1)?.tab).toBe('completed');
+    expect(mockReplace).toHaveBeenCalledTimes(1);
+    const scrubbed = replacedParams();
+    expect(scrubbed.has('email')).toBe(false);
+    expect(scrubbed.get('tab')).toBe('completed');
   });
 
-  it('discards an unsubmitted draft when the applied URL filter changes', async () => {
-    await renderWithSearchParams(new URLSearchParams('email=alice%40example.com'));
+  it('discards an unsubmitted draft when an external legacy filter changes', async () => {
+    const canary = 'external-canary@example.com';
+    await renderWithSearchParams(new URLSearchParams({ email: 'seed@example.com' }));
     await typeDraft('unsaved draft');
 
-    await renderWithSearchParams(new URLSearchParams('email=bob%40example.com'));
+    await renderWithSearchParams(new URLSearchParams({ email: canary }));
 
-    expect(getInput().value).toBe('bob@example.com');
-    expect(mockReplace).not.toHaveBeenCalled();
+    expect(getInput().value).toBe(canary);
+    expect(mockReplace).toHaveBeenCalledTimes(2);
+    expect(replacedUrlsOmitEmail()).toBe(true);
+    expect(urlsExposeCanary('unsaved draft')).toBe(false);
+    expect(urlsExposeCanary(canary)).toBe(false);
   });
 
-  it('does not replace the URL on submit or blur when the trimmed draft matches', async () => {
-    await renderWithSearchParams(new URLSearchParams('email=alice%40example.com'));
-
-    await submitForm();
-    await blurInput();
-    expect(mockReplace).not.toHaveBeenCalled();
-
-    await typeDraft('  alice@example.com  ');
-    await submitForm();
-    await blurInput();
-    expect(mockReplace).not.toHaveBeenCalled();
-  });
-
-  it('updates the URL email parameter on user submit and blur', async () => {
+  it('does not navigate on submit or blur when the trimmed draft matches', async () => {
     await renderWithSearchParams();
 
-    await typeDraft('  new@example.com  ');
+    await typeDraft('  match@example.com  ');
     await submitForm();
-    expect(replacedParams().get('email')).toBe('new@example.com');
+    expect(getInput().value).toBe('match@example.com');
+    expect(mockListInputs.at(-1)?.searchEmail).toBe('match@example.com');
+    expect(mockReplace).not.toHaveBeenCalled();
 
-    await typeDraft('blur@example.com');
+    await typeDraft('  match@example.com  ');
     await blurInput();
-    expect(replacedParams().get('email')).toBe('blur@example.com');
+    expect(mockListInputs.at(-1)?.searchEmail).toBe('match@example.com');
+    expect(mockReplace).not.toHaveBeenCalled();
   });
 
-  it('overwrites a differing applied filter on blur', async () => {
-    await renderWithSearchParams(new URLSearchParams('email=alice%40example.com'));
+  it('updates the local filter on submit and blur without writing emails to the URL', async () => {
+    const submitCanary = 'submit-canary@example.com';
+    const blurCanary = 'blur-canary@example.com';
+    await renderWithSearchParams();
 
-    await typeDraft('bob@example.com');
+    await typeDraft(`  ${submitCanary}  `);
+    await submitForm();
+    expect(getInput().value).toBe(submitCanary);
+    expect(mockListInputs.at(-1)?.searchEmail).toBe(submitCanary);
+    expect(mockReplace).not.toHaveBeenCalled();
+    expect(mockPush).not.toHaveBeenCalled();
+
+    await typeDraft(blurCanary);
     await blurInput();
-
-    expect(replacedParams().get('email')).toBe('bob@example.com');
+    expect(getInput().value).toBe(blurCanary);
+    expect(mockListInputs.at(-1)?.searchEmail).toBe(blurCanary);
+    expect(mockReplace).not.toHaveBeenCalled();
+    expect(mockPush).not.toHaveBeenCalled();
+    expect(urlsExposeCanary(submitCanary)).toBe(false);
+    expect(urlsExposeCanary(blurCanary)).toBe(false);
   });
 
-  it('clears the URL email parameter even when clearing a focused unsubmitted draft', async () => {
-    await renderWithSearchParams(new URLSearchParams('email=alice%40example.com'));
-    await typeDraft('draft@example.com');
-
+  it('clears the local filter without navigating even with an unsubmitted draft', async () => {
+    const canary = 'clear-canary@example.com';
+    await renderWithSearchParams();
+    await typeDraft(canary);
     await blurInput();
-    expect(replacedParams().get('email')).toBe('draft@example.com');
+    expect(mockListInputs.at(-1)?.searchEmail).toBe(canary);
 
+    await typeDraft('draft-canary@example.com');
     await clickClear();
 
-    expect(mockReplace).toHaveBeenCalledTimes(2);
-    const [blurUrl, clearUrl] = mockReplace.mock.calls.map(
-      call => new URL(call[0], 'https://example.test')
-    );
-    expect(blurUrl.searchParams.get('email')).toBe('draft@example.com');
-    expect(clearUrl.searchParams.has('email')).toBe(false);
     expect(getInput().value).toBe('');
+    expect(mockListInputs.at(-1)?.searchEmail).toBeUndefined();
+    expect(mockReplace).not.toHaveBeenCalled();
+    expect(mockPush).not.toHaveBeenCalled();
+    expect(urlsExposeCanary(canary)).toBe(false);
+    expect(urlsExposeCanary('draft-canary@example.com')).toBe(false);
   });
 
-  it('keeps newer keystrokes when its own navigation commits', async () => {
-    await renderWithSearchParams(new URLSearchParams('email=alice%40example.com'));
-    await typeDraft('bob@example.com');
-    await submitForm();
+  it('keeps newer keystrokes when a legacy email scrub commits', async () => {
+    const legacyCanary = 'legacy-scrub@example.com';
+    const newerCanary = 'newer-keystroke@example.com';
+    await renderWithSearchParams(new URLSearchParams({ email: legacyCanary }));
+    expect(mockReplace).toHaveBeenCalledTimes(1);
 
-    await typeDraft('bob@example.com!');
-    await renderWithSearchParams(new URLSearchParams('email=bob%40example.com'));
+    await typeDraft(newerCanary);
+    await renderWithSearchParams(new URLSearchParams());
 
-    expect(getInput().value).toBe('bob@example.com!');
+    expect(getInput().value).toBe(newerCanary);
+    expect(mockListInputs.at(-1)?.searchEmail).toBe(legacyCanary);
+    expect(mockReplace).toHaveBeenCalledTimes(1);
+    expect(replacedUrlsOmitEmail()).toBe(true);
+    expect(urlsExposeCanary(legacyCanary)).toBe(false);
+    expect(urlsExposeCanary(newerCanary)).toBe(false);
+
+    await blurInput();
+    expect(mockListInputs.at(-1)?.searchEmail).toBe(newerCanary);
+    expect(mockReplace).toHaveBeenCalledTimes(1);
+    expect(replacedUrlsOmitEmail()).toBe(true);
+    expect(urlsExposeCanary(newerCanary)).toBe(false);
   });
 
-  it('issues a navigation when reverting to the applied email while another is in flight', async () => {
-    await renderWithSearchParams(new URLSearchParams('email=alice%40example.com'));
-    await typeDraft('bob@example.com');
-    await submitForm();
-    await typeDraft('alice@example.com');
-    await submitForm();
+  it('preserves the local email filter and strips residual email params on tab changes', async () => {
+    const canary = 'tab-canary@example.com';
+    await renderWithSearchParams(new URLSearchParams({ email: canary }));
+    expect(mockReplace).toHaveBeenCalledTimes(1);
 
+    await clickTab('Completed');
+
+    expect(mockListInputs.at(-1)?.tab).toBe('completed');
+    expect(mockListInputs.at(-1)?.searchEmail).toBe(canary);
+    expect(getInput().value).toBe(canary);
     expect(mockReplace).toHaveBeenCalledTimes(2);
-    const urls = mockReplace.mock.calls.map(call => new URL(call[0], 'https://example.test'));
-    expect(urls[0].searchParams.get('email')).toBe('bob@example.com');
-    expect(urls[1].searchParams.get('email')).toBe('alice@example.com');
+    const tabUrl = replacedParams();
+    expect(tabUrl.get('tab')).toBe('completed');
+    expect(tabUrl.has('email')).toBe(false);
+    expect(urlsExposeCanary(canary)).toBe(false);
+  });
+
+  it('does not navigate when clicking the active tab', async () => {
+    await renderWithSearchParams(new URLSearchParams({ tab: 'completed' }));
+
+    await clickTab('Completed');
+
+    expect(mockReplace).not.toHaveBeenCalled();
+  });
+
+  it('does not navigate when clicking the active tab after scrubbing a legacy email', async () => {
+    const canary = 'active-tab-canary@example.com';
+    await renderWithSearchParams(new URLSearchParams({ email: canary }));
+    expect(mockReplace).toHaveBeenCalledTimes(1);
+
+    await clickTab('Open');
+
+    expect(mockReplace).toHaveBeenCalledTimes(1);
+    expect(urlsExposeCanary(canary)).toBe(false);
   });
 });

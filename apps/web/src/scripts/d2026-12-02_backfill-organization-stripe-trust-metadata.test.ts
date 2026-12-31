@@ -1,4 +1,5 @@
 import { describe, test, expect, beforeEach, jest } from '@jest/globals';
+import type * as StripeClient from '@kilocode/web-shared/lib/stripe-client';
 
 const dbSelectMock = jest.fn<() => unknown>();
 const getStripeClientMock = jest.fn<() => Promise<unknown>>();
@@ -20,9 +21,13 @@ jest.mock('@kilocode/db/schema', () => ({
   },
 }));
 
-jest.mock('@kilocode/web-shared/lib/stripe-client', () => ({
-  getStripeClient: () => getStripeClientMock(),
-}));
+jest.mock('@kilocode/web-shared/lib/stripe-client', () => {
+  const actual = jest.requireActual<typeof StripeClient>('@kilocode/web-shared/lib/stripe-client');
+  return {
+    ...actual,
+    getStripeClient: () => getStripeClientMock(),
+  };
+});
 
 jest.mock('@/lib/organizations/organization-billing', () => ({
   getOrganizationPaymentTrustMetadata: (organizationId: string) =>
@@ -111,12 +116,27 @@ describe('organization stripe trust metadata backfill', () => {
     expect(logSpy).toHaveBeenCalledWith('Would update: 1');
   });
 
+  test('records errors that are not missing-customer errors', async () => {
+    const logSpy = jest.spyOn(console, 'log').mockImplementation(() => {});
+    const errorSpy = jest.spyOn(console, 'error').mockImplementation(() => {});
+    setPages([[{ organizationId: 'org_1', stripeCustomerId: 'cus_error' }]]);
+    retrieveMock.mockRejectedValue(new Error('No such customer: cus_error'));
+
+    await backfill({ execute: true, batchSize: 50 });
+
+    expect(logSpy).toHaveBeenCalledWith('Customer missing in Stripe: 0');
+    expect(logSpy).toHaveBeenCalledWith('Failed: 1');
+    expect(errorSpy).toHaveBeenCalledWith('✗ Failed cus_error: No such customer: cus_error');
+    expect(process.exitCode).toBe(1);
+  });
+
   test('counts deleted and missing Stripe customers without failing', async () => {
     const logSpy = jest.spyOn(console, 'log').mockImplementation(() => {});
     setPages([
       [
         { organizationId: 'org_1', stripeCustomerId: 'cus_deleted' },
         { organizationId: 'org_2', stripeCustomerId: 'cus_missing' },
+        { organizationId: 'org_3', stripeCustomerId: 'cus_missing_structured' },
       ],
     ]);
     getOrganizationPaymentTrustMetadataMock.mockResolvedValue({
@@ -124,13 +144,16 @@ describe('organization stripe trust metadata backfill', () => {
     });
     retrieveMock.mockImplementation(async (id: string) => {
       if (id === 'cus_deleted') return { id, deleted: true };
-      throw new Error('No such customer: cus_missing');
+      if (id === 'cus_missing_structured') {
+        throw { type: 'StripeInvalidRequestError', code: 'resource_missing', message: 'Absent' };
+      }
+      throw { type: 'StripeInvalidRequestError', message: 'No such customer: cus_missing' };
     });
 
     await backfill({ execute: true, batchSize: 50 });
 
     expect(updateMock).not.toHaveBeenCalled();
-    expect(logSpy).toHaveBeenCalledWith('Customer missing in Stripe: 2');
+    expect(logSpy).toHaveBeenCalledWith('Customer missing in Stripe: 3');
     expect(logSpy).toHaveBeenCalledWith('Failed: 0');
     expect(process.exitCode).toBeUndefined();
   });

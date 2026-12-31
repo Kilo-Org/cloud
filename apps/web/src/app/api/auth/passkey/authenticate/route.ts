@@ -31,6 +31,7 @@ import {
 } from '@kilocode/web-shared/lib/uts-bff/web-browser-authority';
 import {
   PASSKEY_BROWSER_SESSION_CURRENT,
+  PASSKEY_BROWSER_SESSION_RECEIPT_PATTERN,
   PASSKEY_BROWSER_SESSION_STATUS,
   PASSKEY_WEB_SIGN_IN_HEADER,
   type PasskeyBrowserSessionError,
@@ -61,7 +62,7 @@ const requestSchema = z.discriminatedUnion('action', [
   z.object({ action: z.literal('options') }),
   z.object({
     action: z.literal('continue'),
-    receipt: z.string().regex(/^[A-Za-z0-9_-]{43}$/),
+    receipt: z.string().regex(PASSKEY_BROWSER_SESSION_RECEIPT_PATTERN),
     callbackUrl: z.string().optional(),
   }),
   z.object({
@@ -144,6 +145,7 @@ async function scopedPasskeyRequest(
       });
     }
     let verifiedOwner: string | null = null;
+    let current: Awaited<ReturnType<typeof bff.readBoundBrowserSubject>>;
     if (body.action === 'verify') {
       const claimed = await consumeBrowserContinuation(
         body.challengeId,
@@ -154,16 +156,20 @@ async function scopedPasskeyRequest(
       if (!claimed || claimed.user_id !== subject || claimed.facts !== null) {
         return refuse('browser_session_ended');
       }
-      verifiedOwner = await verifyAuthenticationOwner(
-        body.challengeId,
-        body.response,
-        setup.appOrigin
+      const [ownerResult, currentResult] = await Promise.allSettled([
+        verifyAuthenticationOwner(body.challengeId, body.response, setup.appOrigin),
+        bff.readBoundBrowserSubject(setup, `${setup.cookies.session}=${selected.credential}`),
+      ]);
+      if (ownerResult.status === 'rejected') throw ownerResult.reason;
+      if (currentResult.status === 'rejected') throw currentResult.reason;
+      verifiedOwner = ownerResult.value;
+      current = currentResult.value;
+    } else {
+      current = await bff.readBoundBrowserSubject(
+        setup,
+        `${setup.cookies.session}=${selected.credential}`
       );
     }
-    const current = await bff.readBoundBrowserSubject(
-      setup,
-      `${setup.cookies.session}=${selected.credential}`
-    );
     if (current.status === 'unavailable')
       return refuse('browser_session_unavailable', current.retryAfterSeconds);
     if (current.status === 'refused') return refuse('browser_session_refused');
@@ -256,7 +262,9 @@ async function authenticate(
     const onOwner = (kiloUserId: string) => {
       attempt.userId = kiloUserId;
     };
-    return NextResponse.json(await verifyAuthentication(challengeId, response, onOwner));
+    return NextResponse.json(await verifyAuthentication(challengeId, response, onOwner), {
+      headers: { 'Cache-Control': 'no-store' },
+    });
   } catch (error) {
     if (error instanceof PasskeyVerificationError) {
       // A refusal stored under the credential's owner hashes the owner's

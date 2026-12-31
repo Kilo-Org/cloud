@@ -465,7 +465,11 @@
         "disableConfirm": "Sağlayıcı model kimliklerini kullan",
         "enabled": "Anahtar artık Kilo katalog model kimliklerine hizmet veriyor",
         "disabled": "Anahtar artık sağlayıcı model kimliklerine hizmet veriyor"
-      }
+      },
+      "priority": "Öncelik {{position}}",
+      "moveUp": "{{provider}} öğesini yukarı taşı",
+      "moveDown": "{{provider}} öğesini aşağı taşı",
+      "reordered": "{{provider}}, {{position}}/{{total}} önceliğine taşındı."
     },
     "dataExport": {
       "title": "Verilerin",
@@ -882,7 +886,10 @@
       "cancelReasonBitbucketReviewerDisabled": "Bitbucket için Code Reviewer kapatıldı, bu yüzden bu inceleme iptal edildi. Yeniden etkinleştir, sonra incelemeyi tekrar çalıştır.",
       "cancelReasonBitbucketPullRequestChanged": "Bitbucket çekme isteği değişti, bu yüzden bu inceleme değiştirildi.",
       "cancelReasonCancelled": "Bu inceleme iptal edildi.",
-      "cancelReasonInterrupted": "Bu inceleme kesintiye uğradı."
+      "cancelReasonInterrupted": "Bu inceleme kesintiye uğradı.",
+      "gitlabCredentialRejected": "GitLab, bu incelemeyi hazırlarken bağlı kimlik bilgisini reddetti.",
+      "selectAttempt": "Denemeyi seç",
+      "attemptNumber": "Deneme {{number}}"
     },
     "reviewList": {
       "configureProvider": "Sağlayıcıyı yapılandır",
@@ -1085,6 +1092,83 @@
       "title": "Düzeltilen inceleme dizilerini çöz",
       "githubSubtitle": "Sonraki bir inceleme, önceki bir Kilo bulgusunun düzeltildiğini doğruladığında o inceleme dizisini çöz. Buna PR'a yayımlanan manuel incelemeler de dahildir. Yanıt içeren diziler, diğer yazarlardan gelen diziler ve kesin kanıtı olmayan bulgular açık kalır.",
       "gitlabSubtitle": "Sonraki bir inceleme, önceki bir Kilo bulgusunun düzeltildiğini doğruladığında o inceleme dizisini çöz. Dizileri yalnızca otomatik incelemeler çözer; manuel bir inceleme bunları açık bırakır. Yanıt içeren diziler, diğer yazarlardan gelen diziler ve kesin kanıtı olmayan bulgular açık kalır."
+    },
+    "excludedBranches": {
+      "title": "Atlanan temel dallar",
+      "hint": "Code Reviewer, herhangi bir depoda bu dallardan gelen pull request'leri otomatik olarak incelemez. Adlar tam ve büyük/küçük harfe duyarlıdır.",
+      "fieldLabel": "Dal adı",
+      "placeholder": "dal-adı",
+      "listLabel": "Atlanan dallar",
+      "add": "Ekle",
+      "remove": "{{branch}} dalını kaldır",
+      "emptyTitle": "Atlanan dal yok",
+      "invalid": "Boşluk veya kontrol karakteri içermeyen 1-255 karakterlik bir dal adı kullan.",
+      "limit": "Tüm depolar genelinde en fazla {{max}} dal atlayabilirsin.",
+      "count_one": "{{displayCount}} dal",
+      "count_other": "{{displayCount}} dal"
+    },
+    "bitbucketOAuth": {
+      "title": "Bitbucket bağlantısı",
+      "attentionTitle": "Bitbucket erişimi dikkat gerektiriyor",
+      "attentionOverviewDescription": "Depolar kullanılabilir hale gelmeden önce bu Bitbucket bağlantısına dikkat edilmesi gerekiyor.",
+      "reconnectDescription": "Bitbucket OAuth bağlantısı mevcut kimlik bilgisini kullanamıyor. Bitbucket bağlantısını Kilo'dan kes, ardından OAuth ile yeniden bağla.",
+      "readOnlyTitle": "Salt okunur kuruluş entegrasyonu",
+      "readOnlyWorkspaceSelection": "Bitbucket bağlantısını görüntüleyebilirsin. Depo erişimi kullanılabilir hale gelmeden önce bir kuruluş sahibi veya faturalandırma yöneticisi bir çalışma alanı seçmelidir.",
+      "readOnlyReconnect": "Bitbucket bağlantısını görüntüleyebilirsin. Bir kuruluş sahibi veya faturalandırma yöneticisi Bitbucket bağlantısını kesip OAuth ile yeniden bağlamalıdır.",
+      "waitingOtherUserTitle": "Çalışma alanı seçimi başka bir kullanıcıyı bekliyor",
+      "waitingOtherUserDescription": "Çalışma alanını yalnızca Bitbucket'ı bağlayan kullanıcı seçebilir. Depo erişimi kullanılabilir hale gelmeden önce ondan seçmesini iste.",
+      "noWorkspacesTitle": "Kullanılabilir Bitbucket çalışma alanı yok",
+      "noWorkspacesDescription": "Bitbucket bağlantısını kes, ardından çalışma alanına erişebilen bir hesapla OAuth ile yeniden bağlan.",
+      "chooseWorkspaceTitle": "Çalışma alanı seç",
+      "chooseWorkspaceDescription": "Bu Kilo kuruluşunun kullanması gereken Bitbucket çalışma alanını seç.",
+      "workspaceGroupLabel": "Bitbucket çalışma alanı",
+      "selectWorkspace": "Çalışma alanı seç",
+      "selectFailed": "Bitbucket çalışma alanı seçilemedi. Tekrar dene.",
+      "manageConnection": "Bağlantıyı yönet",
+      "disconnectTitle": "Bitbucket bağlantısı kesilsin mi?",
+      "disconnectMessage": "Kilo bu kuruluş için Bitbucket çekme isteklerini incelemeyi durduracak. İstediğin zaman yeniden bağlanabilirsin.",
+      "disconnectFailed": "Bitbucket bağlantısı kesilemedi. Tekrar dene."
+    },
+    "gitlabPartialEnable": {
+      "webhookCleanupFailed": "Yönetilen webhook otomatik olarak kaldırılamadı; GitLab'da sil veya webhook'ları yeniden eşitle.",
+      "followUp": "GitLab'da erişim veya proje ayarlarını düzelt, ardından bunları yeniden seç ve kaydet.",
+      "toast_other": "Kod İnceleyici etkinleştirildi; {{count}} depo kapatıldı. Ayrıntıları aşağıda incele.",
+      "title_other": "Code Reviewer etkinleştirilirken {{count}} depo kapatıldı",
+      "description_one": "Code Reviewer, seçtiğin diğer depolar için etkinleştirildi. Aşağıdaki depo ayarlanamadı ve seçiminden kaldırıldı:",
+      "description_other": "Code Reviewer, seçtiğin diğer depolar için etkinleştirildi. Aşağıdaki depolar ayarlanamadı ve seçiminden kaldırıldı:",
+      "toast_one": "Code Reviewer etkinleştirildi; {{count}} depo kapatıldı. Ayrıntıları aşağıda inceleyin.",
+      "title_one": "Code Reviewer etkinleştirilirken {{count}} depo kapatıldı"
+    },
+    "compute": {
+      "description": "Her kod incelemesinin çalıştırılacağı makineyi seç. $t(organization.auditLog.detail.dataCollection.followSetting) özel inceleme işlem gücünü kullanır.",
+      "kiloDefaultDescription": "Özel inceleme işlem gücü",
+      "rowTitle": "Tahsis",
+      "rowLabel": "İşlem gücü: {{value}}",
+      "savedUnavailable": "Kaydedilen işlem tahsisi kullanılamıyor. Kilo varsayılanını veya başka bir seçeneği seç.",
+      "loadFailed": "İşlem seçenekleri yüklenemedi.",
+      "reason": {
+        "kiloHosted": "Kilo tarafından barındırılan kapsayıcı boyutları kod incelemeleri için kullanılamıyor. Kilo varsayılanını veya bir BYOC tahsisini seç.",
+        "unsupportedProvider": "Bu işlem sağlayıcısı kod incelemeleri için kullanılamıyor. Kilo varsayılanını veya desteklenen bir BYOC tahsisini seç.",
+        "disabled": "İşlem seçimi bu kuruluş için etkinleştirilmedi.",
+        "notOffered": "Bu işlem tahsisi artık sunulmuyor."
+      }
+    },
+    "computeNotice": {
+      "fallbackTitle": "Seçilen işlem kaynağı kullanılamıyor",
+      "fallbackDefaultReason": "Seçilen işlem kaynağı tahsisi kullanılamıyor.",
+      "fallbackRunsOnDefault": "Kod incelemeleri Kilo varsayılan işlem kaynağında çalışır.",
+      "byocTitle": "Kod incelemeleri bulut işlem kaynağınızı kullanır",
+      "byocDescription": "Her kod incelemesi {{compute}} üzerinde çalışır. Bulut sağlayıcınız bu işlem kaynağını hesabınıza faturalandırır; Kilo kredileri yalnızca model kullanımını kapsar.",
+      "errorTitle": "Cloud Agent fiyatlandırması kullanılamıyor",
+      "errorDescription": "Kod incelemeleri Cloud Agents kullanır. Bu hesap için işlem kaynağı faturalandırması doğrulanamadı.",
+      "policyTitle": "Kod incelemesi işlem kaynağı",
+      "policyIncluded": "Dahil",
+      "policyRollout": "Ücret yok (kullanıma sunma)",
+      "policyUnavailable": "Kod incelemeleri için kullanılamıyor",
+      "paidTitle": "Kod incelemeleri ücretli Cloud Agents kullanır",
+      "paidDescription": "Her kod incelemesi, ücretli bir kaynak olan Cloud Agent işlem kaynağını kullanır.",
+      "paidUsage": "İşlem kaynağı kullanımı: {{rate}}. İşlem kaynağı maliyetleri, model kullanımından ayrı olarak Kilo kredilerinizden tahsil edilir.",
+      "priceUnavailable": "Fiyat mevcut değil"
     }
   },
   "securityAgent": {
@@ -2089,7 +2173,11 @@
         "options": "Seçenekler"
       },
       "fileDiagnostics": "Dosya tanılamaları",
-      "diagnosticError": "Hata"
+      "diagnosticError": "Hata",
+      "loadingFullOutput": "Önizleme gösteriliyor. Tam çıktı yükleniyor…",
+      "fullOutputUnavailable": "Tam çıktı artık kullanılamıyor. Önizleme gösteriliyor.",
+      "fullOutputTooLarge": "Tam çıktı burada gösterilemeyecek kadar büyük. Önizleme gösteriliyor.",
+      "fullOutputFailed": "Tam çıktı yüklenemedi. Önizleme gösteriliyor."
     },
     "messageErrorBoundary": {
       "failedToRender": "İçerik görüntülenemedi."
@@ -2556,6 +2644,12 @@
     },
     "childSessionCallback": {
       "resultTruncated": "Sonuç kısaltıldı."
+    },
+    "runtimeContinuation": {
+      "title": "Otomatik olarak devam ettirildi",
+      "interrupted": "Önceki yanıt kesintiye uğradı.",
+      "restarted": "Aracı çalışırken sunucu yeniden başlatıldı.",
+      "output-limit": "Yanıt, çıktı token sınırına ulaştı."
     }
   },
   "bootstrap": {
@@ -2772,7 +2866,51 @@
     "productsUnavailablePlay": "Google Play ürünleri kullanılamıyor",
     "purchaseDifferentAccountPlay": "Bu Google Play satın alımı Kilo hesabınıza bağlı değil. Satın alım için kullanılan Google hesabıyla oturum açın, sonra tekrar deneyin.",
     "purchaseMissingPurchaseToken": "Google Play satın alımı bir satın alma tokeni içermiyor.",
-    "shareReferral": "Referansı paylaş"
+    "shareReferral": "Referansı paylaş",
+    "referrals": {
+      "appliedBonusValue": "Uygulanan bonus değeri",
+      "appliedRewards": "Uygulanan ödüller",
+      "eligibilityActiveDescription": "Şimdi paylaşabilirsiniz. Kazanılan ödüller, uygun bir sonraki kişisel aylık Kilo Pass temel kredisi verilene kadar beklemede kalır ve ardından en eski bekleyen ödül otomatik olarak uygulanır.",
+      "eligibilityActiveTitle": "Bir sonraki uygun aylık kredi verme işleminiz için hazırsınız.",
+      "eligibilityInactiveDescription": "Paylaşmaya devam edebilirsiniz. Kazanılan ödüller, uygun bir kişisel aylık Kilo Pass temel kredisi oluşturulana kadar beklemede kalır ve ardından en eski bekleyen ödül otomatik olarak uygulanır.",
+      "eligibilityInactiveTitle": "Ödüller, aylık pass'iniz etkinleşene kadar beklemede kalır.",
+      "eligibilityLabel": "Uygunluk",
+      "eligibilityNoPassDescription": "Her ödül, etkin bir aylık Kilo Pass'iniz olduğunda bir sonraki uygun aylık kredi bonusunuza otomatik olarak uygulanır.",
+      "eligibilityNoPassTitle": "Her Kilo kullanıcısı yönlendirebilir — bir ödül için etkin bir Kilo Pass gerekir.",
+      "eligibilityPausedDescription": "İptal edilen veya duraklatılan planlar, kazanılan ödülleri aylık pass uygun bir temel kredi verilişiyle devam edene veya yenilenene kadar beklemede tutar ve ardından en eski bekleyen ödül otomatik olarak uygulanır.",
+      "eligibilityPausedTitle": "Ödüller, uygun bir sonraki aylık kredi verme işleminizi bekler.",
+      "eligibilityYearlyDescription": "Paylaşmaya ve kazanmaya devam edebilirsiniz. Bekleyen ödüller yalnızca gelecekteki uygun bir aylık Kilo Pass kredi verilişine otomatik olarak uygulanır.",
+      "eligibilityYearlyTitle": "Yıllık planlar yönlendirme ödüllerini henüz uygulayamaz.",
+      "errorTitle": "Yönlendirme ödülleri yüklenemedi",
+      "historyLabel": "Ödül geçmişi",
+      "loadingLabel": "Kilo Pass yönlendirme ödülleri yükleniyor",
+      "noRewardsDescription": "Gelecekteki bir aylık bonus kazanmak için Kilo Pass yönlendirme bağlantınızı paylaşın; bu bonus otomatik olarak uygulanana kadar beklemede kalır.",
+      "noRewardsTitle": "Henüz yönlendirme ödülü yok",
+      "pendingBonusValue": "Bekleyen bonus değeri",
+      "pendingRewards": "Bekleyen ödüller",
+      "referrerCapReachedDescription": "{{limit}} yönlendiren ödülünden {{granted}} tanesi verildi. Paylaşmaya devam edebilirsiniz — uygun yönlendirilenler ödüllerini yine kazanabilir, ancak siz başka bir yönlendiren ödülü kazanamazsınız.",
+      "referrerCapReachedTitle": "Yönlendirme ödülü sınırına ulaşıldı",
+      "referrerRewardsGranted": "Verilen yönlendiren ödülleri",
+      "referrerRewardsGrantedValue": "{{granted}} / {{limit}}",
+      "rewardApplied": "{{date}} tarihinde uygulandı",
+      "rewardEarned": "{{date}} tarihinde kazanıldı",
+      "rewardExpires": "{{date}} tarihinde sona erer",
+      "rewardReviewRequired": "Bu ödül değişmeden önce destek incelemesi gerekir.",
+      "roleReferee": "Kullandığınız yönlendirme",
+      "roleReferrer": "Paylaştığınız yönlendirme",
+      "rowTitle": "Yönlendirme ödülleri",
+      "statusApplied": "Uygulandı",
+      "statusCanceled": "Ödül iptal edildi",
+      "statusExpired": "Süresi dolmuş ödül",
+      "statusPending": "Kredi verilmesi bekleniyor",
+      "statusReviewRequired": "İnceleme gerekli",
+      "statusReversed": "Geri alındı",
+      "summaryLabel": "Ödül özeti",
+      "tierUnknown": "Kilo Pass planı",
+      "title": "Kilo Pass yönlendirmeleri",
+      "totalBonusValue": "Toplam bonus değeri",
+      "totalRewards": "Toplam ödüller"
+    }
   },
   "consent": {
     "kilo": "Kilo",
@@ -4987,7 +5125,8 @@
     "metadataFailureProvider": "sağlayıcı hatası",
     "metadataFailureTool": "araç hatası",
     "metadataStopped": "Son tur durduruldu",
-    "metadataFailureOther": "belirtilmemiş hata"
+    "metadataFailureOther": "belirtilmemiş hata",
+    "capped": "En son raporlar gösteriliyor."
   },
   "systemSearch": {
     "couldNotOpenResult": "Bu arama sonucu açılamadı"
@@ -5080,7 +5219,24 @@
     "activeUsers": "Aktif kullanıcılar",
     "activeBots": "Aktif botlar",
     "activeBotsCount_one": "+ {{displayCount}} adet bot",
-    "activeBotsCount_other": "+ {{displayCount}} bot"
+    "activeBotsCount_other": "+ {{displayCount}} bot",
+    "featureAdoption": {
+      "title": "Özellik benimseme",
+      "description": "Hangi organizasyon özelliklerinin yapılandırıldığını veya kullanıldığını görün.",
+      "featuresAdopted": "benimsenen özellikler",
+      "progressA11y": "Özelliklerin %{{percent}}'i benimsendi",
+      "emptyTitle": "Henüz özellik benimseme verisi yok",
+      "emptyDescription": "Organizasyon bir Enterprise özelliğini yapılandırdığında veya kullandığında benimseme ayrıntıları görünür.",
+      "notEnabled": "Etkin değil",
+      "notUsed": "Kullanılmadı",
+      "sourceControlTitle": "Kaynak kontrolü",
+      "sourceControlDescription": "Depoları ve geliştirme iş akışlarını Kilo'ya getirmek için GitHub veya GitLab'ı bağlayın.",
+      "codeReviewerDescription": "Çekme istekleri veya birleştirme isteklerinde yapay zeka destekli incelemeler çalıştırın.",
+      "securityAgentDescription": "Depoları Güvenlik Bulguları ve düzeltme fırsatları açısından izleyin.",
+      "teamWorkflowTitle": "Ekip iş akışı",
+      "teamWorkflowDescription": "Kilo'yu ekip iş akışınıza getirmek için Slack, Discord veya Linear'ı bağlayın.",
+      "cloudAgentDescription": "Organizasyon geliştirme çalışmaları için bir Cloud Agent oturumu başlatın."
+    }
   },
   "integrations": {
     "title": "Entegrasyonlar",
@@ -5136,6 +5292,7 @@
     "triggers": {
       "title": "Tetikleyiciler ve web kancaları",
       "subtitle": "Cloud Agent çalıştırmalarını web kancası çağrısıyla veya zamanlamayla otomatikleştirin.",
+      "capped": "En son tetikleyiciler gösteriliyor.",
       "new": "Yeni tetikleyici",
       "create": "Tetikleyici oluştur",
       "emptyTitle": "Henüz tetikleyici yok",
@@ -5218,6 +5375,17 @@
         "runAsCreatorRequired": "Mevcut bir sohbete yönelik kuruluş tetikleyicileri, oluşturucuları olarak çalışmalıdır.",
         "webhookAuthRequired": "Oluşturucu olarak çalışırken web kancası kimlik doğrulaması gerekir."
       },
+      "skipIfRunning": "Önceki bir çalıştırma hâlâ sürüyorsa atla",
+      "skipIfRunningDescriptionWebhook": "Bir çalıştırma sürerken web kancası istekleri onaylanır ve atlanır.",
+      "skipIfRunningDescriptionScheduled": "Geçerli çalıştırma tamamlanana kadar zamanlanmış çalıştırmalar atlanır.",
+      "sandboxHelp": "Otomatik, Cloud Agent deponuzu ve kuruluş varsayılanlarınızı kullanır. Kum havuzu seçimi işlem gücü ücretlerini etkileyebilir.",
+      "sandboxLoading": "Kum havuzu seçenekleri yükleniyor...",
+      "sandboxLoadFailed": "Kum havuzu seçenekleri yüklenemedi. Kum havuzunu değiştirmek için tekrar deneyin veya Otomatik'i seçin.",
+      "sandboxUnavailableSaved": "Kaydedilen kum havuzu artık sunulmuyor. Başka bir kum havuzu veya Otomatik seçmediğiniz sürece korunur.",
+      "sandboxUnavailableSelected": "Seçilen kum havuzu kullanılamıyor. Başka bir kum havuzu veya Otomatik seçin.",
+      "sandboxRetry": "Kum havuzu seçeneklerini yeniden dene",
+      "sandboxDedicatedLegacy": "Ayrılmış Standart (eski)",
+      "sandboxUnavailableSuffix": "(kullanılamıyor)",
       "fieldTarget": "Hedef",
       "targetNewWorkspace": "Yeni çalışma alanı",
       "targetExistingChat": "Mevcut sohbet",
@@ -5359,7 +5527,28 @@
     "autoRoutingModeDescription": "Dolar başına en iyi doğruluk, En iyi doğruluk veya En ucuz seçeneğini belirleyin ya da her üyenin modunu devralın.",
     "customRoutersTitle": "Özel yönlendiriciler",
     "customRoutersDescription": "Seçtiğiniz model havuzu genelinde istekleri yönlendirin; giriş durumu ve kıyaslama ilerlemesi ile birlikte.",
-    "openAutoRouting": "Otomatik yönlendirmeyi aç"
+    "openAutoRouting": "Otomatik yönlendirmeyi aç",
+    "enableNewModels": "Yeni modelleri varsayılan olarak etkinleştir",
+    "enableNewModelsNote": "Üyeler, etkin bir sağlayıcı bunları sunduğunda yeni modelleri hemen kullanabilir.",
+    "disableNewModelsNote": "Yeni modeller, bir yönetici bunları Modeller sekmesinde etkinleştirene kadar devre dışı kalır. Her yeni model denetim günlüğünde listelenir.",
+    "newModelsAutoTierRefusal": "Yeni modelleri varsayılan olarak devre dışı bırakmadan önce rota veya yedek olarak kullanılan tüm Kuruluş Otomatik katmanlarını değiştirin.",
+    "providersFilteredEmpty": "Bu filtrelerle eşleşen sağlayıcı yok.",
+    "providerFiltersTitle": "Sağlayıcı filtreleri",
+    "providerFiltersOpen": "Filtreler",
+    "providerFilterNoTraining": "Eğitim yok",
+    "providerFilterZdr": "Sıfır veri saklama (ZDR)",
+    "providerFilterReported": "Bildirildi",
+    "providerFilterNotGuaranteed": "Garanti edilmiyor",
+    "providerFilterLocation": "Genel merkez",
+    "providerFilterLocationEmpty": "Genel merkez bilgisi yok.",
+    "providerFilterChipNoTraining": "Eğitim yok: {{value}}",
+    "providerFilterChipZdr": "ZDR: {{value}}",
+    "providerFilterChipLocation": "Konum: {{value}}",
+    "providerFilterRemove": "{{filter}} öğesini kaldır",
+    "providerMetadataError": "Sağlayıcı ayrıntıları yüklenemedi.",
+    "providerMetadataErrorDescription": "İlke rozetlerini ve genel merkez filtrelerini görmek için yeniden deneyin.",
+    "providerBadgeSafetyOnly": "Yalnızca güvenlik",
+    "providerBadgeByokRequired": "BYOK gerekli"
   },
   "settingsSearch": {
     "placeholder": "Tercih ara",
@@ -5392,7 +5581,14 @@
     "billingDateRenewsAt": "Yenilenme tarihi",
     "attentionPastDue": "{{date}} tarihinden önce ödeme kurtarma gerekli.",
     "attentionPendingCancellation": "Erişim {{date}} tarihine kadar etkin kalır.",
-    "staleRefresh": "Kodlama Planlarınız yenilenemedi."
+    "staleRefresh": "Kodlama Planlarınız yenilenemedi.",
+    "cancelDialogTitle": "{{plan}} iptal edilsin mi?",
+    "cancelDialogMessage": "{{plan}} aboneliğiniz {{date}} tarihine kadar etkin kalır. Bu tarihte faturalandırma durur, {{provider}} anahtarını değiştirmediyseniz Kilo yüklü anahtarı siler ve bu abonelik için verilen kimlik bilgisini iptal eder.",
+    "cancelAtPeriodEnd": "Dönem sonunda iptal et",
+    "keepSubscription": "Aboneliği koru",
+    "cancelled": "Kodlama Planı aboneliği dönem sonunda iptal edilecek",
+    "detailEmptyTitle": "Abonelik bulunamadı",
+    "detailEmptyDescription": "Bu Kodlama Planı aboneliği artık kullanılamıyor."
   },
   "ssh": {
     "title": "SSH",

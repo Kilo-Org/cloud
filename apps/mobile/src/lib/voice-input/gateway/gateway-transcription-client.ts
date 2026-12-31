@@ -4,6 +4,8 @@ import { z } from 'zod';
 
 import { gatewayOrigin } from '@/lib/auth/uts-api';
 
+import { TRANSCRIPTION_REQUEST_TIMEOUT_MS } from '../voice-input-timeouts';
+
 /**
  * The single Kilo gateway entry point for voice transcription. Every call to
  * the gateway for a recording lives here so the request shape (multipart file
@@ -16,7 +18,7 @@ import { gatewayOrigin } from '@/lib/auth/uts-api';
  * without loading it into JS memory.
  */
 
-export const TRANSCRIPTION_REQUEST_TIMEOUT_MS = 30_000;
+export { TRANSCRIPTION_REQUEST_TIMEOUT_MS };
 
 const GATEWAY_TRANSCRIPTIONS_PATH = '/api/v1/audio/transcriptions';
 const FEATURE_VALUE: FeatureValue = 'mobile-voice-input';

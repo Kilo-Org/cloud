@@ -52,8 +52,6 @@ export const wiringSuites = [
   'scripts/prod-operator-http-loop.test.mjs',
   'scripts/sts-github-app-token.test.mjs',
   'scripts/vercel-oidc-token-action.test.mjs',
-  'scripts/firewall-rule-inventory.test.mjs',
-  'scripts/vercel-firewall-rules.test.mjs',
   'scripts/ci/mcp-catalog-token.test.mjs',
   'scripts/ci/resolve-base-sha.test.mjs',
   'scripts/ci/verify-main-tree-reuse.test.mjs',
@@ -66,10 +64,14 @@ export const wiringSuites = [
   'scripts/ci/full-verdict.test.mjs',
   'scripts/ci/deploy-batch.test.mjs',
   'scripts/ci/deploy-candidate.test.mjs',
+  'scripts/ci/deploy-identical-inputs.test.mjs',
   'scripts/ci/deploy-reader-probe.test.mjs',
   'scripts/pnpm-store-node-cache.test.mjs',
   'scripts/ci/check-cache-key.test.mjs',
   'scripts/ci/pack-selected-tests.test.mjs',
+  'scripts/ci/selected-obligations.test.mjs',
+  'scripts/ci/kwf-plan.test.mjs',
+  'scripts/ci/kwf-task.test.mjs',
   'scripts/ci/run-packed-tests.test.mjs',
   'scripts/ci/check-uts-migrations-needed.test.mjs',
   'scripts/ci/cancel-destroyed-merge-group.test.mjs',
@@ -100,12 +102,11 @@ export const wiringSuiteSeconds = {
   'scripts/check-worker-routing.test.mjs': 2,
   'scripts/deploy-bundle.test.mjs': 12,
   'scripts/deploy-prebuilt-worker.test.mjs': 1,
-  'scripts/deployment-workflows.test.mjs': 30,
   'scripts/axiom-deploy-annotations.test.mjs': 1,
   'scripts/sync-eas-secrets.test.mjs': 1,
   'scripts/preserve-kiloclaw-image.test.mjs': 1,
   'scripts/vercel-live-commit.test.mjs': 1,
-  'scripts/vercel-app-decision.test.mjs': 15,
+  'scripts/vercel-app-decision.test.mjs': 11,
   'scripts/workflow-fingerprint.test.mjs': 1,
   'scripts/main-workflow-failure.test.mjs': 1,
   'scripts/production-deploy-failure.test.mjs': 1,
@@ -113,7 +114,7 @@ export const wiringSuiteSeconds = {
   'scripts/mobile-sbom-workflow.test.mjs': 1,
   'scripts/sts-deployment-watch.test.mjs': 1,
   'scripts/wrangler-nonproduction-fence.test.mjs': 1,
-  'scripts/sts-deploy-token.test.mjs': 14,
+  'scripts/sts-deploy-token.test.mjs': 3,
   'scripts/inherit-secret-bindings.test.mjs': 3,
   'scripts/r2-temp-credentials.test.mjs': 1,
   'scripts/sts-bundle-action.test.mjs': 4,
@@ -122,8 +123,6 @@ export const wiringSuiteSeconds = {
   'scripts/prod-operator-http-loop.test.mjs': 1,
   'scripts/sts-github-app-token.test.mjs': 1,
   'scripts/vercel-oidc-token-action.test.mjs': 1,
-  'scripts/firewall-rule-inventory.test.mjs': 3,
-  'scripts/vercel-firewall-rules.test.mjs': 1,
   'scripts/ci/mcp-catalog-token.test.mjs': 1,
   'scripts/ci/resolve-base-sha.test.mjs': 6,
   'scripts/ci/verify-main-tree-reuse.test.mjs': 2,
@@ -132,13 +131,16 @@ export const wiringSuiteSeconds = {
   'scripts/ci/match-path-filters.test.mjs': 2,
   'scripts/ci/cloud-agent-plan.test.mjs': 4,
   'scripts/ci/full-inventory.test.mjs': 2,
-  'scripts/ci/full-verdict.test.mjs': 17,
+  'scripts/ci/full-verdict.test.mjs': 8,
   'scripts/ci/deploy-batch.test.mjs': 1,
   'scripts/ci/deploy-candidate.test.mjs': 1,
   'scripts/ci/deploy-reader-probe.test.mjs': 1,
   'scripts/pnpm-store-node-cache.test.mjs': 1,
-  'scripts/ci/check-cache-key.test.mjs': 17,
+  'scripts/ci/check-cache-key.test.mjs': 4,
   'scripts/ci/pack-selected-tests.test.mjs': 1,
+  'scripts/ci/selected-obligations.test.mjs': 66,
+  'scripts/ci/kwf-plan.test.mjs': 7,
+  'scripts/ci/kwf-task.test.mjs': 8,
   'scripts/ci/run-packed-tests.test.mjs': 3,
   'scripts/ci/check-uts-migrations-needed.test.mjs': 1,
   'scripts/ci/cancel-destroyed-merge-group.test.mjs': 1,
@@ -152,20 +154,58 @@ export const wiringSuiteSeconds = {
 };
 
 export const wiringSuiteParts = {
-  'scripts/ci/execution-record.test.mjs': {
-    parts: 4,
+  'scripts/ci/selected-obligations.test.mjs': {
+    parts: 8,
+    defaultSeconds: 0.5,
+  },
+  'scripts/deployment-workflows.test.mjs': {
+    parts: 8,
+    // The harness runs tests on a worker pool, so part weights approximate
+    // measured test seconds divided by the runner's four worker slots.
+    defaultSeconds: 0.25,
     testSeconds: {
-      'wrapper exits when the child fills stderr and both pipes are unread, including rerun': 12,
-      'wrapper exits with child status when the record write stalls on an unread pipe (exit 0)': 12,
-      'wrapper exits with child status when the record write stalls on an unread pipe (exit 7)': 12,
-      'wrapper exits with child status when the record write stalls on an unread pipe (both unread, exit 0)': 12,
-      'wrapper exits with child status when the record write stalls on an unread pipe (both unread, exit 7)': 12,
-      'run-test-scripts exits when records stall on an unread pipe and flushes failure report (unread stdout, passing)': 12,
-      'run-test-scripts exits when records stall on an unread pipe and flushes failure report (unread stdout, failing)': 12,
-      'run-test-scripts exits when records stall on an unread pipe and flushes failure report (slow stderr drain)': 12,
-      'run-test-scripts exits when records stall on an unread pipe and flushes failure report (both unread, passing)': 12,
-      'run-test-scripts exits when records stall on an unread pipe and flushes failure report (both unread, failing)': 12,
-      'run-test-scripts exits when records stall on an unread pipe and flushes failure report (stdout closed mid-drain)': 4,
+      'production admission replays ordered and direct Cloud Agent releases without downstream decisions': 10,
+      'selected source prepares queues and rejects retired relay sources before deployment': 8,
+      'release admission validates the original attempt and binding without a reader fallback': 8,
+      'release origin restricts admission issuance and continuation to trusted workflows and events': 7,
+      'legacy differential: execute each consumer classifier and evaluate both steps of every pair': 7,
+      'production EU preparation, rollback and historical source use the selected helper capability': 7,
+      'manual Worker and egress entries bind the selected source through same-attempt deployment': 7,
+      'release admission selects latest, checks exact egress and rejects invalid reader evidence': 6,
+      'nested checkout replay retries only evidence errors and restores a clean runtime source': 6,
+      'manual web and secure proxy releases carry one admission through every credential job': 4,
+      'deployment gate only deploys changes since the last complete run': 4,
+      'identical inputs gate admission on the trusted comparison before emitting any outputs': 2,
+      'dedicated deploys verify the archive before minting and extract only Worker modules': 2,
+      'inline production admission cannot fall back to legacy after selection': 2,
+      'Vercel deployment steps pass the deployment URL as one argument': 2,
+      'every Worker deploy job retries a failed dependency install at most three times': 2,
+      'manual deploy-workers dispatch requires an allowlisted operator and selects a CI-green main commit': 2,
+      'check-deployment-changes sets github_app_relay_changed only for relay sources, deploy files, or its workspace deps': 1,
+      'deployment conditions consume the exact gate classification': 1,
+      'release origin issuers exist and every selecting or issuing job can read Actions': 1,
+      'queued scheduled tick resolves the current origin/main tip and skips already deployed targets': 1,
+      'deploy gate legacy differential and invalid cases execute every classifier before selection or checkout': 1,
+      'catalog admission waits only on pending evidence before the push-only writer': 1,
+      'check-deployment-changes sets github_egress_changed only for egress sources, deploy files, or its workspace deps': 1,
+      'services/github-app-relay/deploy/deploy.sh preserves legacy github-relay.service across failed first cutover and failed retry': 1,
+      'a Pages pin move deploys the output shell beside Pages': 1,
+    },
+  },
+  'scripts/ci/execution-record.test.mjs': {
+    parts: 12,
+    testSeconds: {
+      'wrapper exits when the child fills stderr and both pipes are unread, including rerun': 1,
+      'wrapper exits with child status when the record write stalls on an unread pipe (exit 0)': 1,
+      'wrapper exits with child status when the record write stalls on an unread pipe (exit 7)': 1,
+      'wrapper exits with child status when the record write stalls on an unread pipe (both unread, exit 0)': 1,
+      'wrapper exits with child status when the record write stalls on an unread pipe (both unread, exit 7)': 1,
+      'run-test-scripts exits when records stall on an unread pipe and flushes failure report (unread stdout, passing)': 1,
+      'run-test-scripts exits when records stall on an unread pipe and flushes failure report (unread stdout, failing)': 5,
+      'run-test-scripts exits when records stall on an unread pipe and flushes failure report (slow stderr drain)': 5,
+      'run-test-scripts exits when records stall on an unread pipe and flushes failure report (both unread, passing)': 1,
+      'run-test-scripts exits when records stall on an unread pipe and flushes failure report (both unread, failing)': 1,
+      'run-test-scripts exits when records stall on an unread pipe and flushes failure report (stdout closed mid-drain)': 3,
       'closed stdout pipe keeps the wrapped exit status with recording on': 2,
       'real vitest fixture project records controlled failed-file recovery': 2,
     },
@@ -181,6 +221,15 @@ export const wiringSuiteParts = {
       'scanCommitRange deepens only the history needed to complete a shallow range': 3,
       'scanCommitRange deepens a long base history when the branch reaches the root': 2,
       'scanCommitRange deepens both endpoints for an unmerged branch': 2,
+    },
+  },
+  'scripts/vercel-app-decision.test.mjs': {
+    parts: 4,
+    defaultSeconds: 0.3,
+    testSeconds: {
+      'a config/env change stages only the Vercel app whose resolved production vars changed': 5,
+      'a GitHub-only manifest change without Vercel targets stages neither Vercel app': 2,
+      'removing a Vercel env var changes the target digest and stages only that app': 2,
     },
   },
 };
@@ -208,7 +257,7 @@ export const wiringExtras = [
   },
 ];
 
-export const WIRING_SHARD_COUNT = 4;
+export const WIRING_SHARD_COUNT = 12;
 
 export const wiringShardCommand = 'node scripts/ci-wiring-suites.mjs --shard "$SHARD"';
 
@@ -226,8 +275,8 @@ const readSuite = file => readFileSync(resolve(repoRoot, file), 'utf8');
 
 const DEFAULT_TEST_SECONDS = 0.1;
 
-const groupSeconds = (names, testSeconds) =>
-  names.reduce((sum, name) => sum + (testSeconds[name] ?? DEFAULT_TEST_SECONDS), 0);
+const groupSeconds = (names, testSeconds, defaultSeconds) =>
+  names.reduce((sum, name) => sum + (testSeconds[name] ?? defaultSeconds), 0);
 
 export function wiringItems(entries = suiteEntries, extras = wiringExtras) {
   const items = [];
@@ -244,7 +293,8 @@ export function wiringItems(entries = suiteEntries, extras = wiringExtras) {
     const parts = entry.parts ?? 1;
     if (parts > 1) {
       const testSeconds = entry.testSeconds ?? {};
-      const groups = testNameGroups(readSuite(entry.file), parts, testSeconds);
+      const defaultSeconds = entry.defaultSeconds ?? DEFAULT_TEST_SECONDS;
+      const groups = testNameGroups(readSuite(entry.file), parts, testSeconds, defaultSeconds);
       for (let part = 0; part < parts; part++) {
         push({
           kind: 'suite-part',
@@ -253,7 +303,8 @@ export function wiringItems(entries = suiteEntries, extras = wiringExtras) {
           part,
           parts,
           testSeconds,
-          seconds: groupSeconds(groups[part], testSeconds),
+          defaultSeconds,
+          seconds: groupSeconds(groups[part], testSeconds, defaultSeconds),
         });
       }
     } else {
@@ -268,7 +319,7 @@ export function wiringItems(entries = suiteEntries, extras = wiringExtras) {
 // seconds to the leg. The number is explicit because the runner's own default
 // follows the CPU count of the host. A part or an extra command holds a process
 // slot for all of its seconds.
-export const SUITE_CONCURRENCY = 3;
+export const SUITE_CONCURRENCY = 6;
 
 const loadOf = item => (item.kind === 'suite' ? item.seconds / SUITE_CONCURRENCY : item.seconds);
 
@@ -308,12 +359,17 @@ export function topLevelTestNames(source) {
 // Longest first into the least-loaded part, using the entry's measured
 // per-test seconds for the heavy tests and a small default for the rest;
 // names keep source order inside each part.
-export function testNameGroups(source, parts, testSeconds = {}) {
+export function testNameGroups(
+  source,
+  parts,
+  testSeconds = {},
+  defaultSeconds = DEFAULT_TEST_SECONDS
+) {
   const names = topLevelTestNames(source);
   const groups = Array.from({ length: parts }, () => []);
   const loads = Array.from({ length: parts }, () => 0);
   const ordered = names
-    .map((name, index) => ({ name, index, seconds: testSeconds[name] ?? DEFAULT_TEST_SECONDS }))
+    .map((name, index) => ({ name, index, seconds: testSeconds[name] ?? defaultSeconds }))
     .sort((a, b) => b.seconds - a.seconds || a.index - b.index);
   for (const entry of ordered) {
     let target = 0;
@@ -337,9 +393,9 @@ export function exactNamePattern(names) {
 // The complement must be a skip pattern: the runner also matches a name
 // pattern against the root test, so a negative lookahead matches the root and
 // selects the whole file.
-export function partFlags(source, parts, testSeconds = {}) {
+export function partFlags(source, parts, testSeconds = {}, defaultSeconds = DEFAULT_TEST_SECONDS) {
   if (parts < 2) throw new Error(`a split suite needs at least 2 parts, not ${parts}`);
-  const groups = testNameGroups(source, parts, testSeconds);
+  const groups = testNameGroups(source, parts, testSeconds, defaultSeconds);
   const exact = groups.slice(0, -1);
   for (const group of groups) {
     if (group.length === 0) {
@@ -369,7 +425,12 @@ export function shardInvocations(items) {
     if (item.kind === 'command') {
       invocations.push({ command: item.command, args: [], options: { shell: true } });
     } else {
-      const flag = partFlags(readSuite(item.file), item.parts, item.testSeconds)[item.part];
+      const flag = partFlags(
+        readSuite(item.file),
+        item.parts,
+        item.testSeconds,
+        item.defaultSeconds
+      )[item.part];
       invocations.push({
         command: process.execPath,
         args: ['--test', flag, item.file],
@@ -380,10 +441,10 @@ export function shardInvocations(items) {
   return invocations;
 }
 
-// Two processes at most: the whole-suite invocation already runs its files
-// concurrently across the runner's cores, and the second slot overlaps a
-// suite part (largely wall-clock waits) or an extra command with it.
-export const MAX_CONCURRENT_INVOCATIONS = 2;
+// Four processes at most: the whole-suite invocation already runs its files
+// concurrently across the runner's cores, and the other slots overlap suite
+// parts (largely wall-clock waits) or extra commands with it.
+export const MAX_CONCURRENT_INVOCATIONS = 4;
 
 const run = (command, args, options) =>
   new Promise((done, fail) => {

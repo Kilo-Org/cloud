@@ -28,6 +28,8 @@ import {
 import type { Owner } from '@/lib/integrations/core/types';
 import { redactSensitiveHeaders } from '@kilocode/worker-utils/redact-headers';
 import { readBoundedRequestBytes } from '@/lib/auth/bounded-json';
+import { safeDbErrorLog } from '@/lib/auth/safe-db-error-log';
+import { sanitizeErrorForTelemetry } from '@/lib/sanitize-error-for-telemetry';
 
 /** GitLab payloads carry full merge request and note bodies, like GitHub's. */
 const MAX_WEBHOOK_BODY_BYTES = 4 * 1024 * 1024;
@@ -50,6 +52,7 @@ const projectWebhookMetadata = z.object({
  */
 export async function POST(request: NextRequest) {
   let claimedDelivery: { event: WebhookEventRef; signature: string } | undefined;
+  let webhookToken: string | null = null;
 
   const releaseClaimedDelivery = async () => {
     if (!claimedDelivery) return;
@@ -58,8 +61,8 @@ export async function POST(request: NextRequest) {
     try {
       await releaseWebhookEvent(event, signature);
     } catch (error) {
-      logExceptInTest('Error releasing webhook event:', error);
-      captureException(error, {
+      logExceptInTest('Error releasing webhook event:', safeDbErrorLog(error));
+      captureException(sanitizeErrorForTelemetry(error, webhookToken ? [webhookToken] : []), {
         tags: { source: 'gitlab_webhook_event_release' },
       });
     }
@@ -67,7 +70,7 @@ export async function POST(request: NextRequest) {
 
   try {
     // 1. Get the webhook token from header
-    const webhookToken = request.headers.get('x-gitlab-token');
+    webhookToken = request.headers.get('x-gitlab-token');
 
     if (!webhookToken) {
       logExceptInTest('Missing X-Gitlab-Token header');
@@ -131,13 +134,37 @@ export async function POST(request: NextRequest) {
       return NextResponse.json({ message: 'Integration suspended' }, { status: 200 });
     }
 
+    // 4. Read the event type before owner lookup, body parsing, or header redaction.
+    const eventType = request.headers.get('x-gitlab-event') || '';
+    if (!eventType) {
+      return NextResponse.json({ error: 'Missing X-Gitlab-Event header' }, { status: 400 });
+    }
+
+    logExceptInTest('GitLab webhook received:', {
+      eventType,
+      integrationId: integration.id,
+    });
+
+    if (eventType !== GITLAB_EVENT.MERGE_REQUEST) {
+      if (eventType === GITLAB_EVENT.PUSH) {
+        logExceptInTest('Push event received, not yet implemented');
+      } else if (eventType === GITLAB_EVENT.NOTE) {
+        logExceptInTest('Note event received, not yet implemented');
+      } else if (eventType === GITLAB_EVENT.PIPELINE) {
+        logExceptInTest('Pipeline event received, not yet implemented');
+      } else {
+        logExceptInTest('Unhandled GitLab event type:', eventType);
+      }
+      return NextResponse.json({ message: 'Event received' }, { status: 200 });
+    }
+
     // A deleted organization or blocked personal owner must not act through its integration
     if (!(await isPlatformIntegrationOwnerActive(integration))) {
       logExceptInTest('Integration owner not active, skipping event');
       return NextResponse.json({ message: 'Integration unavailable' }, { status: 200 });
     }
 
-    // 4. Parse JSON payload
+    // 5. Parse JSON payload
     const read = await readBoundedRequestBytes(request, MAX_WEBHOOK_BODY_BYTES);
     if (!read.ok) {
       return read.reason === 'too_large'
@@ -165,24 +192,42 @@ export async function POST(request: NextRequest) {
       return NextResponse.json({ error: 'Invalid JSON payload' }, { status: 400 });
     }
 
-    // 5. Get event type from header
-    const eventType = request.headers.get('x-gitlab-event') || '';
+    // 6. Validate the Merge Request payload before computing delivery signatures.
+    const parseResult = MergeRequestPayloadSchema.safeParse(payload);
+    if (!parseResult.success) {
+      logExceptInTest('Invalid merge_request payload:', parseResult.error);
+      captureMessage('Invalid GitLab webhook payload structure', {
+        level: 'error',
+        tags: { source: 'gitlab_webhook_validation', event: 'merge_request' },
+        extra: { errors: parseResult.error.issues },
+      });
+      return NextResponse.json({ error: 'Invalid payload' }, { status: 400 });
+    }
+    if (
+      binding &&
+      (parseResult.data.project.id !== binding.projectId ||
+        parseResult.data.object_attributes.target_project_id !== binding.projectId)
+    ) {
+      return NextResponse.json(
+        { error: 'Webhook target does not match merge request' },
+        { status: 403 }
+      );
+    }
+
+    const action = parseResult.data.object_attributes.action || 'unknown';
+
+    // Filter out closed/merged events - we don't log or process them
+    if (action === GITLAB_ACTION.CLOSE || action === GITLAB_ACTION.MERGE) {
+      return NextResponse.json({ message: 'Event received' }, { status: 200 });
+    }
+
     const eventSignature = request.headers.get('x-gitlab-event-uuid') || crypto.randomUUID();
     const deliverySignature = binding
       ? `gitlab:${binding.integration.id}:${binding.projectId}:${eventSignature}`
       : `gitlab:${integration.id}:legacy:${eventSignature}`;
     const headers = redactSensitiveHeaders(Object.fromEntries(request.headers));
 
-    if (!eventType) {
-      return NextResponse.json({ error: 'Missing X-Gitlab-Event header' }, { status: 400 });
-    }
-
-    logExceptInTest('GitLab webhook received:', {
-      eventType,
-      integrationId: integration.id,
-    });
-
-    // 6. Helper function to log webhook events
+    // 7. Helper function to log webhook events
     const logWebhook = async (action: string) => {
       try {
         // Determine owner from integration
@@ -206,8 +251,8 @@ export async function POST(request: NextRequest) {
         }
         return { isDuplicate: false, webhookEvent: event };
       } catch (error) {
-        logExceptInTest('Error logging webhook event:', error);
-        captureException(error, {
+        logExceptInTest('Error logging webhook event:', safeDbErrorLog(error));
+        captureException(sanitizeErrorForTelemetry(error, webhookToken ? [webhookToken] : []), {
           tags: { source: 'gitlab_webhook_event_logging' },
           extra: { event_type: eventType, event_action: action },
         });
@@ -215,109 +260,54 @@ export async function POST(request: NextRequest) {
       }
     };
 
-    // 7. Route based on event type
+    // Claim the delivery before any handler work so duplicates and retries short-circuit.
+    const logResult = await logWebhook(action);
+    if (logResult.isDuplicate) {
+      return NextResponse.json({ message: 'Duplicate event' }, { status: 200 });
+    }
+    if (logResult.webhookEvent) {
+      claimedDelivery = { event: logResult.webhookEvent, signature: deliverySignature };
+    }
 
-    // Handle Merge Request events
-    if (eventType === GITLAB_EVENT.MERGE_REQUEST) {
-      const parseResult = MergeRequestPayloadSchema.safeParse(payload);
-      if (!parseResult.success) {
-        logExceptInTest('Invalid merge_request payload:', parseResult.error);
-        captureMessage('Invalid GitLab webhook payload structure', {
-          level: 'error',
-          tags: { source: 'gitlab_webhook_validation', event: 'merge_request' },
-          extra: { errors: parseResult.error.issues },
+    const result = binding
+      ? await handleMergeRequest(parseResult.data, integration, binding)
+      : await handleMergeRequest(parseResult.data, integration);
+
+    // Mark webhook event as processed
+    if (logResult?.webhookEvent && result.ok) {
+      try {
+        await updateWebhookEvent(logResult.webhookEvent, {
+          processed: true,
+          processed_at: new Date().toISOString(),
+          handlers_triggered: ['code_review'],
+          errors: null,
         });
-        return NextResponse.json({ error: 'Invalid payload' }, { status: 400 });
+      } catch (error) {
+        logExceptInTest('Error updating webhook event:', safeDbErrorLog(error));
+        captureException(sanitizeErrorForTelemetry(error, webhookToken ? [webhookToken] : []), {
+          tags: { source: 'gitlab_webhook_event_update' },
+          extra: {
+            event_id: logResult.webhookEvent.id,
+            event_created_at: logResult.webhookEvent.createdAt,
+            event_type: eventType,
+            event_action: action,
+            integration_id: integration.id,
+          },
+        });
       }
-      if (
-        binding &&
-        (parseResult.data.project.id !== binding.projectId ||
-          parseResult.data.object_attributes.target_project_id !== binding.projectId)
-      ) {
-        return NextResponse.json(
-          { error: 'Webhook target does not match merge request' },
-          { status: 403 }
-        );
-      }
-
-      const action = parseResult.data.object_attributes.action || 'unknown';
-
-      // Filter out closed/merged events - we don't log or process them
-      if (action === GITLAB_ACTION.CLOSE || action === GITLAB_ACTION.MERGE) {
-        return NextResponse.json({ message: 'Event received' }, { status: 200 });
-      }
-
-      // Claim the delivery before any handler work so duplicates and retries short-circuit.
-      const logResult = await logWebhook(action);
-      if (logResult.isDuplicate) {
-        return NextResponse.json({ message: 'Duplicate event' }, { status: 200 });
-      }
-      if (logResult.webhookEvent) {
-        claimedDelivery = { event: logResult.webhookEvent, signature: deliverySignature };
-      }
-
-      const result = binding
-        ? await handleMergeRequest(parseResult.data, integration, binding)
-        : await handleMergeRequest(parseResult.data, integration);
-
-      // Mark webhook event as processed
-      if (logResult?.webhookEvent && result.ok) {
-        try {
-          await updateWebhookEvent(logResult.webhookEvent, {
-            processed: true,
-            processed_at: new Date().toISOString(),
-            handlers_triggered: ['code_review'],
-            errors: null,
-          });
-        } catch (error) {
-          logExceptInTest('Error updating webhook event:', error);
-          captureException(error, {
-            tags: { source: 'gitlab_webhook_event_update' },
-            extra: {
-              event_id: logResult.webhookEvent.id,
-              event_created_at: logResult.webhookEvent.createdAt,
-              event_type: eventType,
-              event_action: action,
-              integration_id: integration.id,
-            },
-          });
-        }
-      }
-
-      // Transient server failures must remain retryable: release the claim so a GitLab retry
-      // runs the handler instead of being short-circuited as a duplicate.
-      if (!result.ok && result.status >= 500) {
-        await releaseClaimedDelivery();
-      }
-
-      return result;
     }
 
-    // Handle Push events (for future use - e.g., branch protection, CI triggers)
-    if (eventType === GITLAB_EVENT.PUSH) {
-      logExceptInTest('Push event received, not yet implemented');
-      return NextResponse.json({ message: 'Event received' }, { status: 200 });
+    // Transient server failures must remain retryable: release the claim so a GitLab retry
+    // runs the handler instead of being short-circuited as a duplicate.
+    if (!result.ok && result.status >= 500) {
+      await releaseClaimedDelivery();
     }
 
-    // Handle Note (comment) events (for future use - e.g., responding to review comments)
-    if (eventType === GITLAB_EVENT.NOTE) {
-      logExceptInTest('Note event received, not yet implemented');
-      return NextResponse.json({ message: 'Event received' }, { status: 200 });
-    }
-
-    // Handle Pipeline events (for future use - e.g., CI status updates)
-    if (eventType === GITLAB_EVENT.PIPELINE) {
-      logExceptInTest('Pipeline event received, not yet implemented');
-      return NextResponse.json({ message: 'Event received' }, { status: 200 });
-    }
-
-    // Default: acknowledge receipt
-    logExceptInTest('Unhandled GitLab event type:', eventType);
-    return NextResponse.json({ message: 'Event received' }, { status: 200 });
+    return result;
   } catch (error) {
     await releaseClaimedDelivery();
-    logExceptInTest('GitLab webhook error:', error);
-    captureException(error, {
+    logExceptInTest('GitLab webhook error:', safeDbErrorLog(error));
+    captureException(sanitizeErrorForTelemetry(error, webhookToken ? [webhookToken] : []), {
       tags: { source: 'gitlab_webhook_handler' },
     });
     return new NextResponse('Internal Server Error', { status: 500 });

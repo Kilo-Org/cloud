@@ -439,6 +439,10 @@ export function CodeReviewDetailClient({ reviewId }: CodeReviewDetailClientProps
         <CodeReviewStreamView
           reviewId={reviewId}
           attempts={data.attempts}
+          reviewStatusHint={review.status}
+          agentVersionHint={review.agent_version}
+          organizationIdHint={review.owned_by_organization_id ?? undefined}
+          isOrganizationReviewHint={Boolean(review.owned_by_organization_id)}
           onComplete={handleComplete}
           onStatusChange={handleStreamStatusChange}
         />

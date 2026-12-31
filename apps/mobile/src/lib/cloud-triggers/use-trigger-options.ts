@@ -17,6 +17,8 @@ import { type EnvironmentSummaryRow } from '@/lib/cloud-environments/environment
 import { type CloudTriggerChatTarget } from '@/lib/cloud-triggers/trigger-draft';
 import { useTRPC } from '@/lib/trpc';
 
+import { type TriggerCapabilities } from './trigger-sandbox';
+
 /** The GitHub repositories a trigger can run in, in the picker's option shape. */
 export function useTriggerRepositories(organizationId: string | undefined, enabled: boolean) {
   const trpc = useTRPC();
@@ -78,6 +80,52 @@ export function useTriggerEnvironments(
     // A failed background refetch over cached environments must not replace
     // the loaded list in the picker.
     isError: queryEnabled && query.data === undefined && query.isError,
+    refetch: () => {
+      void query.refetch();
+    },
+  };
+}
+
+/**
+ * The organization's sandbox selection capabilities for the trigger form.
+ * Personal triggers have no organization sandbox, so the query stays disabled
+ * and the form hides the Sandbox field.
+ */
+export function useTriggerCapabilities(
+  organizationId: string | undefined,
+  githubRepo: string,
+  enabled = true
+) {
+  const trpc = useTRPC();
+  const queryEnabled = enabled && organizationId !== undefined;
+  const query = useQuery(
+    organizationId === undefined
+      ? {
+          queryKey: [['webhookTriggers', 'capabilities'], { type: 'query' }] as const,
+          queryFn: (): Promise<TriggerCapabilities> =>
+            Promise.resolve({
+              canSetSandboxAllocation: false,
+              sandboxSelection: undefined,
+            }),
+          enabled: false,
+        }
+      : trpc.webhookTriggers.capabilities.queryOptions(
+          {
+            organizationId,
+            ...(githubRepo.length > 0 ? { githubRepo } : {}),
+          },
+          { enabled: queryEnabled }
+        )
+  );
+  const isLoading = queryEnabled && query.isPending;
+  // A failed request keeps the error through a retry and over cached options:
+  // the form must block changed selections until a fresh read succeeds.
+  const isError = queryEnabled && query.isError;
+  return {
+    canSetSandboxAllocation: queryEnabled && query.data?.canSetSandboxAllocation === true,
+    sandboxSelection: queryEnabled ? query.data?.sandboxSelection : undefined,
+    isLoading,
+    isError,
     refetch: () => {
       void query.refetch();
     },

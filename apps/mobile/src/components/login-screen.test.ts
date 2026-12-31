@@ -10,6 +10,7 @@ import { beforeEach, describe, expect, it, vi } from 'vitest';
 
 import { type PendingLinkOffer } from '@/lib/auth/native-auth-contract';
 import { setPendingLinkOffer } from '@/lib/auth/pending-link-state';
+import { MobileUtsError } from '@/lib/auth/uts-error';
 import { i18n } from '@/i18n';
 import { persistLoginDrafts, restoreLoginDrafts } from '@/lib/login-draft';
 import LoginRoute from '@/app/(auth)/login';
@@ -20,6 +21,7 @@ import {
   errorMessage,
   resolveBottomChromePadding,
   resolveFieldActionReserve,
+  resolveLanguagePillLabel,
   resolveShortLocaleCode,
 } from './login-screen-state';
 
@@ -89,7 +91,11 @@ vi.mock('@/components/ui/button', () => ({ Button: 'Button' }));
 vi.mock('@/components/ui/image', () => ({ Image: 'Image' }));
 vi.mock('@/components/ui/skeleton', () => ({ Skeleton: 'Skeleton' }));
 vi.mock('@/components/ui/text', () => ({ Text: 'Text' }));
-vi.mock('@/components/ui/icons', () => ({ Globe: 'Globe', ExternalLink: 'ExternalLink' }));
+vi.mock('@/components/ui/icons', () => ({
+  Globe: 'Globe',
+  ExternalLink: 'ExternalLink',
+  ChevronDown: 'ChevronDown',
+}));
 vi.mock('@/lib/a11y/announcing-toast', () => ({
   announcingToast: { warning: announcingWarning },
 }));
@@ -228,6 +234,28 @@ describe('login-screen short locale code', () => {
   });
 });
 
+describe('login-screen language pill label', () => {
+  it('shows localized endonyms for RTL locales including regional and underscore tags', () => {
+    expect(resolveLanguagePillLabel('ar')).toBe('العربية');
+    expect(resolveLanguagePillLabel('ar-EG')).toBe('العربية');
+    expect(resolveLanguagePillLabel('ar_SA')).toBe('العربية');
+    expect(resolveLanguagePillLabel('he-IL')).toBe('עברית');
+    expect(resolveLanguagePillLabel('fa')).toBe('فارسی');
+    expect(resolveLanguagePillLabel('ur')).toBe('اردو');
+    expect(resolveLanguagePillLabel('ckb')).toBe('کوردیی ناوەندی');
+    expect(resolveLanguagePillLabel('ps')).toBe('پښتو');
+  });
+
+  it('keeps the short uppercase code for LTR locales and unsupported tags', () => {
+    expect(resolveLanguagePillLabel('en-US')).toBe('EN');
+    expect(resolveLanguagePillLabel('ja')).toBe('JA');
+    expect(resolveLanguagePillLabel('zh-Hans-CN')).toBe('ZH');
+    expect(resolveLanguagePillLabel('pt_BR')).toBe('PT');
+    expect(resolveLanguagePillLabel('')).toBe('EN');
+    expect(resolveLanguagePillLabel('xx-YY')).toBe('XX');
+  });
+});
+
 describe('login-screen bottom chrome padding', () => {
   it('floors the reported inset at the platform bottom chrome', () => {
     // The reported inset is not a reliable floor for the chrome the platform
@@ -289,6 +317,8 @@ describe('login-screen language globe', () => {
     expect(className).toContain('border-border');
     expect(className).toContain('bg-secondary');
     expect(className).toContain('px-3');
+    expect(className).toContain('min-w-0');
+    expect(className).toContain('shrink');
     expect(className).toContain('flex-row');
     expect(className).toContain('items-center');
     expect(className).toContain('justify-center');
@@ -300,6 +330,13 @@ describe('login-screen language globe', () => {
     expect(icons).toHaveLength(1);
     expect(icons[0]?.props.size).toBe(16);
 
+    const chevrons = globe.findAll(
+      node => typeof node.type === 'string' && (node.type as string) === 'ChevronDown'
+    );
+    expect(chevrons).toHaveLength(1);
+    expect(chevrons[0]?.props.size).toBe(14);
+    expect(chevrons[0]?.props.color).toBe('#6b7280');
+
     const labels = globe.findAll(
       node => typeof node.type === 'string' && (node.type as string) === 'Text'
     );
@@ -307,9 +344,45 @@ describe('login-screen language globe', () => {
     expect(labels[0]?.props.variant).toBe('mono');
     expect(labels[0]?.props.numberOfLines).toBe(1);
     expect(labels[0]?.props.className).toContain('text-foreground');
+    expect(labels[0]?.props.className).toContain('shrink');
     expect(labels[0]?.props.children).toBe('EN');
 
+    // The disclosure chevron trails the label, after the leading globe.
+    const childTypes = globe.children.map(child =>
+      typeof child === 'string' ? child : (child.type as string)
+    );
+    expect(childTypes.indexOf('ChevronDown')).toBeGreaterThan(childTypes.indexOf('Text'));
+
     renderer.unmount();
+  });
+
+  it('shows the Arabic endonym and trailing chevron on the mounted pill', async () => {
+    await act(async () => {
+      await i18n.changeLanguage('ar');
+    });
+    try {
+      const renderer = await mountLoginScreen();
+      const globe = findLanguagePillByValue(renderer.root, 'العربية');
+      expect(globe.props.accessibilityValue).toEqual({ text: 'العربية' });
+
+      const label = globe.findAll(
+        node => typeof node.type === 'string' && (node.type as string) === 'Text'
+      )[0];
+      expect(label?.props.children).toBe('العربية');
+      expect(label?.props.numberOfLines).toBe(1);
+      expect(label?.props.className).toContain('shrink');
+
+      const chevrons = globe.findAll(
+        node => typeof node.type === 'string' && (node.type as string) === 'ChevronDown'
+      );
+      expect(chevrons).toHaveLength(1);
+
+      renderer.unmount();
+    } finally {
+      await act(async () => {
+        await i18n.changeLanguage('en');
+      });
+    }
   });
 
   it('updates the pill locale code when the active language changes', async () => {
@@ -443,10 +516,12 @@ describe('login route language refresh', () => {
         node => node.props.accessibilityLabel === i18n.t('common.language')
       );
       expect(languagePill?.props.accessibilityValue).toEqual({ text: 'JA' });
-      // The remount keeps the address the person had typed, so a language
-      // change does not blank the field it re-labels.
+      // The remount reads the live draft store instead of a snapshot prop, so
+      // newer input cannot be overwritten by a stale mount-time copy.
       const idleAuth = findByType(renderer.root, 'IdleAuth')[0];
-      expect(idleAuth?.props.initialEmail).toBe('typed@example.com');
+      expect(idleAuth).toBeDefined();
+      expect(idleAuth?.props).not.toHaveProperty('initialEmail');
+      expect(idleAuth?.props).not.toHaveProperty('initialSsoRecovery');
     } finally {
       await act(async () => {
         await i18n.changeLanguage('en');
@@ -486,18 +561,20 @@ describe('login-screen idle form', () => {
     // it under the heading.
     const before = findByType(renderer.root, 'IdleAuth');
     expect(before).toHaveLength(1);
-    expect(before[0]?.props.initialEmail).toBe('');
+    expect(before[0]?.props).not.toHaveProperty('initialEmail');
 
     await act(async () => {
       state.resolve?.({ email: 'stored@example.com', ssoRecovery: null });
       await Promise.resolve();
     });
 
-    // The field reads its seed once: the restored address needs a fresh mount.
+    // The restored address lives in the draft store; IdleAuth remounts to read
+    // it live without receiving a snapshot prop.
     const after = findByType(renderer.root, 'IdleAuth');
     expect(after).toHaveLength(1);
     expect(after[0]).not.toBe(before[0]);
-    expect(after[0]?.props.initialEmail).toBe('stored@example.com');
+    expect(after[0]?.props).not.toHaveProperty('initialEmail');
+    expect(after[0]?.props).not.toHaveProperty('initialSsoRecovery');
 
     renderer.unmount();
   });
@@ -511,7 +588,7 @@ describe('login-screen idle form', () => {
     expect(content).not.toContain('justify-center');
     expect(content).toContain('flex-grow');
     expect(content).toContain('gap-5');
-    expect(content).toContain('pt-6');
+    expect(content).toContain('pt-4');
     expect(content).toContain('pb-4');
 
     const idle = findByType(renderer.root, 'IdleAuth')[0];
@@ -533,7 +610,7 @@ describe('login-screen idle form', () => {
 
     expect(restoreLoginDrafts).toHaveBeenCalled();
     const idle = findByType(renderer.root, 'IdleAuth');
-    expect(idle[0]?.props.initialEmail).toBe('');
+    expect(idle[0]?.props).not.toHaveProperty('initialEmail');
 
     renderer.unmount();
   });
@@ -741,6 +818,48 @@ describe('login-screen browser sign-in hints', () => {
     renderer.unmount();
   });
 
+  it('does not pass a mount-cached draft back after a failed browser sign-in remount', async () => {
+    const signInCall: { reject?: (error: Error) => void } = {};
+    signInWithUts.mockReset().mockReturnValue(
+      new Promise<never>((_resolve, reject) => {
+        signInCall.reject = reject;
+      })
+    );
+    vi.mocked(restoreLoginDrafts).mockResolvedValue({
+      email: 'stored@example.com',
+      ssoRecovery: { email: 'stored@example.com', ssoOrganizationId: 'org-1' },
+    });
+    const renderer = await mountLoginScreen();
+    await act(async () => {
+      await Promise.resolve();
+    });
+    const before = findByType(renderer.root, 'IdleAuth')[0];
+    if (!before) {
+      throw new Error('idle form not found');
+    }
+    const start = before.props.start as unknown as IdleAuthStart;
+
+    let started: Promise<void> = Promise.resolve();
+    await act(async () => {
+      started = start('signin', 'newer@example.com');
+      await Promise.resolve();
+    });
+    expect(findByType(renderer.root, 'BootstrapLoadingSurface')).toHaveLength(1);
+
+    await act(async () => {
+      signInCall.reject?.(new Error('denied'));
+      await started;
+    });
+
+    const after = findByType(renderer.root, 'IdleAuth')[0];
+    expect(after).toBeDefined();
+    expect(after).not.toBe(before);
+    expect(after?.props).not.toHaveProperty('initialEmail');
+    expect(after?.props).not.toHaveProperty('initialSsoRecovery');
+
+    renderer.unmount();
+  });
+
   it('moves the failed sign-in notice into the header above the form', async () => {
     signInWithUts.mockReset().mockRejectedValue(new Error('denied'));
     const renderer = await mountLoginScreen();
@@ -788,7 +907,7 @@ describe('login-screen sign-in layout hierarchy', () => {
     const content = String(scroller?.props.contentContainerClassName);
     expect(content).toContain('flex-grow');
     expect(content).toContain('gap-5');
-    expect(content).toContain('pt-6');
+    expect(content).toContain('pt-4');
     expect(content).toContain('pb-4');
     expect(content).not.toContain('justify-center');
     expect(content).not.toContain('pb-8');
@@ -810,7 +929,7 @@ describe('login-screen sign-in layout hierarchy', () => {
     expect(logo.props.className).toContain('size-14');
 
     const hero = logo.parent;
-    expect(hero?.props.className).toBe('w-full max-w-sm items-center gap-3 pt-2');
+    expect(hero?.props.className).toBe('w-full max-w-sm items-center gap-3');
     expect(hero?.props.className).not.toMatch(/\bflex-row\b/);
 
     const idle = findByType(renderer.root, 'IdleAuth');
@@ -844,7 +963,7 @@ describe('login-screen sign-in layout hierarchy', () => {
     expect(content).not.toMatch(/\bgap-5\b/);
     expect(content).toContain('pt-1');
     expect(content).toContain('pb-1');
-    expect(content).not.toContain('pt-6');
+    expect(content).not.toContain('pt-4');
     expect(content).not.toContain('pb-4');
     expect(content).not.toContain('pb-8');
     expect(content).not.toMatch(/\bjustify-/);
@@ -873,6 +992,29 @@ describe('login-screen sign-in layout hierarchy', () => {
         node.props.className === 'w-full max-w-sm items-center gap-2'
     );
     expect(compactHero).toHaveLength(1);
+
+    renderer.unmount();
+  });
+
+  it('shows localized admissionRequired guidance when browser sign-in rejects with device_attestation_refused', async () => {
+    signInWithUts.mockRejectedValueOnce(new MobileUtsError('device_attestation_refused'));
+    const renderer = await mountLoginScreen();
+    const idle = findByType(renderer.root, 'IdleAuth')[0];
+    const start = idle?.props.start as (mode?: 'signin' | 'sso', email?: string) => Promise<void>;
+
+    await act(async () => {
+      await start('signin');
+    });
+
+    const texts = findByType(renderer.root, 'Text').map(node => node.props.children);
+    expect(texts).toContain(i18n.t('authErrors.admissionRequired'));
+
+    signInWithUts.mockRejectedValueOnce(new Error('network error'));
+    await act(async () => {
+      await start('sso', 'user@example.com');
+    });
+    const fallbackTexts = findByType(renderer.root, 'Text').map(node => node.props.children);
+    expect(fallbackTexts).toContain(i18n.t('login.couldNotCompleteSignIn'));
 
     renderer.unmount();
   });

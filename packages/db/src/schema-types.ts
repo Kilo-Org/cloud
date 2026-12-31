@@ -76,13 +76,20 @@ import {
 import { OpenCodePromptSchema, REASONING_EFFORTS } from '@kilocode/app-shared/model-variants';
 import {
   KiloPassOrgAgreementState,
+  KiloPassOrgBonusMode,
   KiloPassOrgProcessingCondition,
+  KiloPassOrgProcessingRunState,
   type STRIPE_SUBSCRIPTION_STATUSES,
 } from '@kilocode/app-shared/commerce';
-import type { EnkryptDetectorId } from '@kilocode/usage-contracts';
+import type { EnkryptDetectorId, EnkryptGuardrailDirection } from '@kilocode/usage-contracts';
 import * as z from 'zod';
 
-export { KiloPassOrgAgreementState, KiloPassOrgProcessingCondition };
+export {
+  KiloPassOrgAgreementState,
+  KiloPassOrgBonusMode,
+  KiloPassOrgProcessingCondition,
+  KiloPassOrgProcessingRunState,
+};
 export { SecurityAuditLogAction };
 
 export {
@@ -125,6 +132,75 @@ export type {
 } from '@kilocode/usage-contracts';
 export { OpenCodePromptSchema };
 export type { OpenCodePrompt } from '@kilocode/app-shared/model-variants';
+
+/**
+ * A `log_only` scan has no detector that can block, so the request does not wait for it and its
+ * failures are only logged: the request is never rejected because of it.
+ */
+export const EnkryptScanKindSchema = z.enum(['blocking', 'log_only']);
+
+export type EnkryptScanKind = z.infer<typeof EnkryptScanKindSchema>;
+
+/**
+ * What a scan covers: one of the request's tool definitions or response formats, its system
+ * prompt, its conversation, or the model's response.
+ */
+export const EnkryptScanPartSchema = z.enum(['tools', 'system', 'conversation', 'response']);
+
+export type EnkryptScanPart = z.infer<typeof EnkryptScanPartSchema>;
+
+/**
+ * Local tuple mirroring the canonical guardrail directions so loading this module does not
+ * depend on evaluating `@kilocode/usage-contracts` at import time. `satisfies` ties the values to
+ * the canonical union and the schema contract test asserts full parity.
+ */
+const ENKRYPT_GUARDRAIL_DIRECTION_VALUES = [
+  'input',
+  'output',
+] as const satisfies readonly EnkryptGuardrailDirection[];
+
+export const enkryptRequestLogSchema = z.object({
+  guardrail: z.enum(ENKRYPT_GUARDRAIL_DIRECTION_VALUES),
+  scan: EnkryptScanKindSchema,
+  part: EnkryptScanPartSchema,
+  /** Which of the input part's chunks the call scanned; each chunk is scanned by its own calls. */
+  chunk: z.object({ index: z.number(), count: z.number() }).optional(),
+  request: z.object({
+    text: z.string(),
+    detectors: z.record(z.string(), z.unknown()),
+    user_metadata: z.object({ organization_id: z.string() }),
+  }),
+  response: z.string().nullable(),
+  response_truncated: z.boolean().optional(),
+  status_code: z.number().nullable(),
+  error: z.string().nullable(),
+});
+
+export type EnkryptRequestLog = z.infer<typeof enkryptRequestLogSchema>;
+
+export const apiRequestLogBlobSchema = z.object({
+  version: z.literal(2),
+  request: z.record(z.string(), z.unknown()),
+  response: z.string().nullable(),
+  /** The stored response is a prefix; this does not indicate an upstream error. */
+  response_truncated: z.boolean().optional(),
+  error: z.record(z.string(), z.unknown()).nullable(),
+  enkrypt: z.array(enkryptRequestLogSchema).optional(),
+});
+
+export type ApiRequestLogBlob = z.infer<typeof apiRequestLogBlobSchema>;
+
+/** `YYYY/MM/DD/<id>.json`, using the UTC date of `created_at`. */
+export function apiRequestLogBlobKey({
+  id,
+  created_at,
+}: {
+  id: string;
+  created_at: string;
+}): string {
+  const date = new Date(created_at).toISOString().slice(0, 10).replaceAll('-', '/');
+  return `${date}/${id}.json`;
+}
 
 export const watchPrPolicySchema = z
   .object({
@@ -255,24 +331,6 @@ export const KiloPassOrgPurchaseChannel = {
 
 export type KiloPassOrgPurchaseChannel =
   (typeof KiloPassOrgPurchaseChannel)[keyof typeof KiloPassOrgPurchaseChannel];
-
-export const KiloPassOrgProcessingRunState = {
-  Pending: 'pending',
-  Running: 'running',
-  Succeeded: 'succeeded',
-  Blocked: 'blocked',
-  Failed: 'failed',
-} as const;
-
-export type KiloPassOrgProcessingRunState =
-  (typeof KiloPassOrgProcessingRunState)[keyof typeof KiloPassOrgProcessingRunState];
-
-export const KiloPassOrgBonusMode = {
-  AfterBase: 'after_base',
-  Upfront: 'upfront',
-} as const;
-
-export type KiloPassOrgBonusMode = (typeof KiloPassOrgBonusMode)[keyof typeof KiloPassOrgBonusMode];
 
 export const KiloPassOrgIssuanceKind = {
   Regular: 'regular',
@@ -3494,6 +3552,14 @@ export const OpenRouterEndpoint = z.object({
    * inference for it there.
    */
   vercel_inference_regions: z.array(OrganizationDataRegionSchema).optional().catch(undefined),
+  /** What Vercel charges for inference pinned to each of those regions, where it reports a price. */
+  vercel_regional_pricing: z
+    .partialRecord(
+      OrganizationDataRegionSchema,
+      z.object({ prompt: z.string(), completion: z.string() })
+    )
+    .optional()
+    .catch(undefined),
   /** Unavailable at this provider when an organization disables OpenRouter: only OpenRouter serves
    * the model here, or a custom LLM whose `base_url` is on OpenRouter's domain does. Older snapshots omit the flag. */
   openrouter_required: z.literal(true).optional().catch(undefined),
@@ -5264,10 +5330,18 @@ export const EndpointPricingSchema = z.object({
   ...TimeOfDayPricingFields,
 });
 
+export const EndpointInferenceRegionPricingSchema = z.object({
+  prompt: z.string(),
+  // Absent for models without output tokens, such as embeddings.
+  completion: z.string().optional(),
+});
+
 export const EndpointInferenceRegionSchema = z.object({
+  /** `zone` is a whole geography, `specific` one `provider_region` inside `geo_region`. */
   scope: z.string().optional().catch(undefined),
   geo_region: z.string().optional().catch(undefined),
   provider_region: z.string().optional().catch(undefined),
+  pricing: EndpointInferenceRegionPricingSchema.optional().catch(undefined),
 });
 
 export const EndpointSchema = z.object({

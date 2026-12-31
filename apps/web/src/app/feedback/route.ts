@@ -4,6 +4,7 @@ import { TRPCError } from '@trpc/server';
 import { NextResponse, type NextRequest } from 'next/server';
 import { BoundedJsonTooLargeError, readBoundedJson } from '@/lib/auth/bounded-json';
 import { isForgeableCookieSubmission } from '@/lib/auth/same-origin';
+import { MAX_FEEDBACK_BYTES } from '@/lib/feedback/limits';
 import { isFeedbackRateLimitError } from '@/lib/feedback/rate-limit';
 import { isFeedbackTooLargeError, submitUserFeedback } from '@/lib/feedback/submit';
 import { SubmitFeedbackInputSchema } from '@/routers/feedback-router';
@@ -18,7 +19,6 @@ import { KILO_API_UTS_SCOPES } from '@kilocode/web-shared/lib/user/kilo-api-bear
  * batch-into-one-submission message. A browser submission must come from the
  * app origin (403), and a body over the byte bound gets 413.
  */
-const MAX_FEEDBACK_BODY_BYTES = 64 * 1024;
 export async function POST(request: NextRequest): Promise<NextResponse> {
   if (isForgeableCookieSubmission(request)) {
     return NextResponse.json({ error: 'Cross-origin request refused' }, { status: 403 });
@@ -32,7 +32,7 @@ export async function POST(request: NextRequest): Promise<NextResponse> {
 
   let rawBody: unknown;
   try {
-    rawBody = await readBoundedJson(request, MAX_FEEDBACK_BODY_BYTES);
+    rawBody = await readBoundedJson(request, MAX_FEEDBACK_BYTES);
   } catch (error) {
     if (!(error instanceof BoundedJsonTooLargeError)) throw error;
     return NextResponse.json({ error: 'Request body too large' }, { status: 413 });
@@ -65,6 +65,9 @@ export async function POST(request: NextRequest): Promise<NextResponse> {
           headers: { 'Retry-After': String(Math.ceil(error.retryAfterMs / 1000)) },
         }
       );
+    }
+    if (error instanceof TRPCError && error.code === 'BAD_REQUEST') {
+      return NextResponse.json({ error: error.message }, { status: 400 });
     }
     if (
       isFeedbackTooLargeError(error) ||

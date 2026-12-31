@@ -163,11 +163,15 @@ const isTransportError = (error: unknown) =>
   (error instanceof DOMException && (error.name === 'TimeoutError' || error.name === 'AbortError'));
 
 /** Use the same private bucket API and persistence as local Wrangler development. */
-export async function localR2ArtifactStore(packageRoot: string) {
+export async function localR2ArtifactStore(
+  packageRoot: string,
+  options: { stateRoot?: string } = {}
+) {
+  const stateRoot = path.resolve(options.stateRoot ?? path.join(packageRoot, '.wrangler/state'));
   const platform = await getPlatformProxy<{ RUNTIME_RELEASE_BUCKET?: R2Bucket }>({
     configPath: path.join(packageRoot, 'wrangler.jsonc'),
     environment: 'dev',
-    persist: { path: path.join(packageRoot, '.wrangler/state/v3') },
+    persist: { path: path.join(stateRoot, 'v3') },
     remoteBindings: false,
   });
   const bucket = platform.env.RUNTIME_RELEASE_BUCKET;
@@ -190,5 +194,5 @@ export async function localR2ArtifactStore(packageRoot: string) {
       return object === null ? null : new Uint8Array(await object.arrayBuffer());
     },
   };
-  return { store, dispose: platform.dispose };
+  return { store, bucket, dispose: platform.dispose };
 }

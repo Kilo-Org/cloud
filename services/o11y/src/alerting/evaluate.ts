@@ -1137,16 +1137,35 @@ export async function evaluateAlerts(env: Env, ctx?: SecretsExecutionContext): P
   ]);
 
   if (errors.length > 0) {
-    const details = errors
-      .map(e => {
-        const msg = e instanceof Error ? e.message : String(e);
-        const cause = e instanceof Error && e.cause instanceof Error ? `: ${e.cause.message}` : '';
-        return `  - ${msg}${cause}`;
-      })
-      .join('\n');
+    const sanitized = errors.map(e => {
+      const label = e instanceof Error ? e.message : 'evaluation error';
+      const underlying = e instanceof Error && e.cause !== undefined ? e.cause : e;
+      return new Error(`${label}: ${safeErrorClass(underlying)}`);
+    });
+    const details = sanitized.map(e => `  - ${e.message}`).join('\n');
     throw new AggregateError(
-      errors,
+      sanitized,
       `Alert evaluation failed with ${errors.length} error(s):\n${details}`
     );
   }
+}
+
+/**
+ * Error class names known to come from the runtime, the platform and this Worker's secret readers.
+ * Any other name is replaced: a caught error can carry request data in an invented name.
+ */
+const SAFE_ERROR_CLASSES = [
+  'Error',
+  'TypeError',
+  'RangeError',
+  'SyntaxError',
+  'AbortError',
+  'TimeoutError',
+  'SecretNotConfiguredError',
+  'SecretUnavailableError',
+] as const;
+
+function safeErrorClass(error: unknown): string {
+  if (!(error instanceof Error)) return 'Error';
+  return SAFE_ERROR_CLASSES.find(className => className === error.name) ?? 'Error';
 }

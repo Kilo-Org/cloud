@@ -1409,6 +1409,11 @@ type ConfirmAppView = {
   allowDenial?: boolean;
   /** Explicit POST target (`/authorize?...`), required when initiated via POST /authorize. */
   formAction?: string;
+  /** Quiet Turnstile widget configuration for mobile browser admission confirmation. */
+  turnstile?: { siteKey: string; action: string };
+  /** Error notice displayed above the form (for example after a failed Turnstile check). */
+  notice?: string;
+  status?: number;
 };
 
 export function confirmAppPage({
@@ -1424,6 +1429,9 @@ export function confirmAppPage({
   organizationName,
   allowDenial,
   formAction,
+  turnstile,
+  notice,
+  status,
 }: ConfirmAppView): Response {
   const accessLines = [...new Set(scopes.map(scopeLabel))];
   const access =
@@ -1448,20 +1456,37 @@ export function confirmAppPage({
       : clientHost === null
         ? ''
         : `\n<p>Registered at <code>${escapeHtml(clientHost)}</code></p>`;
-  const response = page(
-    'Continue to the app',
-    'confirm-app',
-    `${signedIn}<p>Open ${escapeHtml(appName)} signed in as you? Only continue if you started this sign-in in the app yourself.</p>${registeredAt}
+  const noticeBlock =
+    notice === undefined
+      ? ''
+      : `<p class="notice notice-error" role="alert">${escapeHtml(notice)}</p>\n`;
+  const widget =
+    turnstile === undefined
+      ? ''
+      : turnstileWidget(turnstile.siteKey, 'interaction-only', turnstile.action);
+  const body = `${noticeBlock}${signedIn}<p>Open ${escapeHtml(appName)} signed in as you? Only continue if you started this sign-in in the app yourself.</p>${registeredAt}
 <details><summary>Sign-in destination: <code>${escapeHtml(redirectTargetSummary(redirectUri))}</code></summary><p>The app receives the sign-in at <code>${escapeHtml(redirectUri)}</code>.</p></details>
-${organization}${access}<form method="post"${formAction === undefined ? '' : ` action="${escapeHtml(formAction)}"`} id="confirm-app-form">
+${organization}${access}<form method="post"${formAction === undefined ? '' : ` action="${escapeHtml(formAction)}"`} id="confirm-app-form"${turnstile === undefined ? '' : ' data-turnstile="required"'}>
 ${confirmationField(selected?.binding ?? confirmation)}
-<button type="submit" id="confirm-app">Continue</button>
-${allowDenial === true ? '<button type="submit" name="decision" value="deny" class="button-outline">Deny</button>' : ''}
-</form>`
-  );
+${widget}<button type="submit" id="confirm-app">Continue</button>
+${allowDenial === true ? '<button type="submit" name="decision" value="deny" id="confirm-app-deny" data-turnstile-bypass="true" class="button-outline">Deny</button>' : ''}
+</form>`;
+  const response =
+    turnstile === undefined
+      ? page('Continue to the app', 'confirm-app', body, status ?? 200)
+      : render(
+          'Continue to the app',
+          'confirm-app',
+          body,
+          status ?? 200,
+          null,
+          true,
+          null,
+          'Continuing to the app needs JavaScript.'
+        );
   response.headers.set(
     'Content-Security-Policy',
-    contentSecurityPolicy(formActionFor(redirectUri), null)
+    contentSecurityPolicy(formActionFor(redirectUri), null, turnstile !== undefined)
   );
   return response;
 }

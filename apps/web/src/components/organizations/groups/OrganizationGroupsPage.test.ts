@@ -14,12 +14,18 @@ const mockMutationOptions: Array<Record<string, unknown>> = [];
 const mockInvalidateQueries = jest.fn();
 const mockUseOrganizationWithMembers = jest.fn();
 let mockOrganizationQueryData: { plan?: string } | undefined;
+let mockNamedPoliciesData:
+  | { managed: boolean; writesEnabled: boolean; policies: unknown[] }
+  | undefined;
 
 jest.mock('@tanstack/react-query', () => ({
   useQuery: (options: QueryOptions) => {
     mockQueries.push(options);
     if (options.__name === 'groups.list') {
       return { isLoading: false, data: { access: 'member', groups: [] } };
+    }
+    if (options.__name === 'groups.adminPermissionPolicy.list') {
+      return { data: mockNamedPoliciesData };
     }
     return { data: undefined };
   },
@@ -87,6 +93,7 @@ jest.mock('@/components/organizations/OrganizationPageHeader', () => ({
 jest.mock('@/components/organizations/groups/drawer/OrganizationGroupsDrawerStack', () => ({
   OrganizationGroupsDrawerStackProvider: ({ children }: { children?: React.ReactNode }) => children,
   useOrganizationGroupsDrawerStack: () => ({ open: jest.fn() }),
+  useOrganizationGroupsDrawerActions: () => ({ open: jest.fn() }),
 }));
 
 const previousReact = Reflect.get(globalThis, 'React');
@@ -108,6 +115,7 @@ beforeEach(() => {
   mockInvalidateQueries.mockReset();
   mockUseOrganizationWithMembers.mockReset();
   mockOrganizationQueryData = undefined;
+  mockNamedPoliciesData = undefined;
   mockUseOrganizationWithMembers.mockImplementation(() => ({ data: mockOrganizationQueryData }));
 });
 
@@ -115,7 +123,7 @@ function renderGroupsPage(
   role: OrganizationRole = 'owner',
   props: { plan?: 'enterprise' | 'teams' } = {}
 ) {
-  renderToStaticMarkup(
+  return renderToStaticMarkup(
     createElement(OrganizationGroupsPage, {
       organizationId: 'org_123',
       role,
@@ -163,6 +171,45 @@ describe('OrganizationGroupsPage server-provided plan', () => {
 
     expect(namedPoliciesQuery().enabled).toBe(true);
     expect(mockUseOrganizationWithMembers).toHaveBeenCalledWith('org_123', { enabled: true });
+  });
+});
+
+describe('OrganizationGroupsPage supported clients notice', () => {
+  const managedPolicies = { managed: true, writesEnabled: true, policies: [] };
+
+  it('shows the notice for a managed Enterprise policy UI', () => {
+    mockNamedPoliciesData = managedPolicies;
+    const html = renderGroupsPage('owner', { plan: 'enterprise' });
+
+    expect(html).toContain('aria-label="Supported clients"');
+    expect(html).toContain('Kilo Code for VS Code');
+    expect(html).toContain('7.11.3+');
+    expect(html).toContain('Kilo CLI/TUI');
+    expect(html).toContain('Kilo for JetBrains');
+    expect(html).toContain('7.2.1-rc.27+');
+    expect(html).toContain('bundled Core 7.11.3');
+    expect(html).toContain('Cloud Agents are not supported yet.');
+  });
+
+  it('hides the notice when policies are unmanaged', () => {
+    mockNamedPoliciesData = { ...managedPolicies, managed: false };
+    const html = renderGroupsPage('owner', { plan: 'enterprise' });
+
+    expect(html).not.toContain('Supported clients');
+  });
+
+  it('hides the notice for non-Enterprise organizations', () => {
+    mockNamedPoliciesData = managedPolicies;
+    const html = renderGroupsPage('owner', { plan: 'teams' });
+
+    expect(html).not.toContain('Supported clients');
+  });
+
+  it('hides the notice for roles without policy settings access', () => {
+    mockNamedPoliciesData = managedPolicies;
+    const html = renderGroupsPage('member', { plan: 'enterprise' });
+
+    expect(html).not.toContain('Supported clients');
   });
 });
 

@@ -61,6 +61,7 @@ const queryKey = [['modelPreferences', 'get'], { type: 'query' }] as const;
 const models = [
   { id: 'first', name: 'First', variants: [], isPreferred: false },
   { id: 'chosen', name: 'Chosen', variants: ['high'], isPreferred: false },
+  { id: 'kilo-auto/efficient', name: 'Auto Efficient', variants: [], isPreferred: false },
 ];
 
 vi.mock('react-native', () => ({
@@ -332,6 +333,56 @@ describe('new-session preference resolution', () => {
     });
     expect(resultKind).toBe('waiting');
     expect(selected).toEqual({ model: '', variant: '' });
+  });
+
+  it('does not wait for the organization default when a server preference decides the model', () => {
+    fixture.orgDefault = {
+      defaultModel: undefined,
+      isPending: true,
+      isError: false,
+      isFetching: true,
+    };
+    client.setQueryData(queryKey, {
+      favorites: [],
+      lastSelected: { model: 'chosen', variant: 'high' },
+    });
+    act(() => {
+      renderForm('preference-pending');
+    });
+    expect(resultKind).toBe('selected');
+    expect(selected).toEqual({ model: 'chosen', variant: 'high' });
+  });
+
+  it('does not wait for the organization default when a stored preference decides the model', () => {
+    fixture.orgDefault = {
+      defaultModel: undefined,
+      isPending: true,
+      isError: false,
+      isFetching: true,
+    };
+    fixture.stored = { personal: { model: 'chosen', variant: 'high' } };
+    client.setQueryData(queryKey, { favorites: [], lastSelected: null });
+    act(() => {
+      renderForm('stored-preference-pending');
+    });
+    expect(resultKind).toBe('selected');
+    expect(selected).toEqual({ model: 'chosen', variant: 'high' });
+  });
+
+  it('does not wait for the organization default when the dev default decides the model', () => {
+    vi.stubGlobal('__DEV__', true);
+    fixture.orgDefault = {
+      defaultModel: undefined,
+      isPending: true,
+      isError: false,
+      isFetching: true,
+    };
+    client.setQueryData(queryKey, { favorites: [], lastSelected: null });
+    act(() => {
+      renderForm('dev-default-pending');
+    });
+    expect(resultKind).toBe('selected');
+    expect(selected).toEqual({ model: 'kilo-auto/efficient', variant: '' });
   });
 
   it('reports a failed organization-default read instead of committing the first catalog row', () => {

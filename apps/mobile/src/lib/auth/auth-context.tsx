@@ -84,7 +84,11 @@ import { clearToolSummaryTranslationPreference } from '@/lib/tool-summary-transl
 import { clearGatewayTranscriptionPreference } from '@/lib/voice-input/gateway/gateway-transcription-preference';
 import { clearVoiceNetworkConsentCache } from '@/lib/voice-input/voice-network-consent';
 import { clearSessionAttentionForSignOut } from '@/lib/session-attention';
-import { getActiveSshAccountUserId, setActiveSshAccountUserId } from '@/lib/ssh/session/owner';
+import {
+  getActiveAccountUserId,
+  setActiveAccountUserId,
+  subscribeActiveAccountUserId,
+} from '@/lib/auth/active-account-state';
 import {
   claimLegacySshRowsForAccount,
   clearSshRowsForSignOut,
@@ -253,7 +257,8 @@ type AuthContextValue = {
 const AuthContext = createContext<AuthContextValue | undefined>(undefined);
 
 export function AuthProvider({ children }: { readonly children: ReactNode }) {
-  const [utsUserId, setUtsUserId] = useState<string | undefined>();
+  const utsUserId =
+    useSyncExternalStore(subscribeActiveAccountUserId, getActiveAccountUserId) ?? undefined;
   const [isLoading, setIsLoading] = useState(true);
   const [sessionEnded, setSessionEnded] = useState(false);
   const [restoreFailed, setRestoreFailed] = useState(false);
@@ -292,7 +297,9 @@ export function AuthProvider({ children }: { readonly children: ReactNode }) {
         let restoreEnded = false;
         if (currentInQueue()) {
           try {
-            restored = await store.restoreMobileGrant(transitionEpoch, currentInQueue);
+            restored = await store.restoreMobileGrant(transitionEpoch, currentInQueue, {
+              allowCachedIdentityHint: true,
+            });
           } catch (error) {
             if (
               !(error instanceof MobileUtsError) ||
@@ -322,6 +329,7 @@ export function AuthProvider({ children }: { readonly children: ReactNode }) {
       if (session) {
         markRestoredAuthenticatedOwner();
         restore.store.publishMobileGrant(session, restore.epoch);
+        void restore.store.warmMobileGrantTokens(restore.epoch);
       } else {
         clearSystemSearchIndexOnSignedOutLaunch();
         // A process killed during sign-out can leave the previous account on the
@@ -342,8 +350,7 @@ export function AuthProvider({ children }: { readonly children: ReactNode }) {
         })();
       }
       setCurrentDeepLinkUserId(session?.subject.userId ?? null);
-      setActiveSshAccountUserId(session?.subject.userId ?? null);
-      setUtsUserId(session?.subject.userId);
+      setActiveAccountUserId(session?.subject.userId ?? null);
       if (session) {
         // Already-signed-in users upgrading to account-scoped SSH tables keep
         // their legacy rows by claiming them for the restored session before
@@ -448,11 +455,15 @@ export function AuthProvider({ children }: { readonly children: ReactNode }) {
           }
           // Revoke the leaving account's ownership and clear its account-bound
           // deep link before any credential persist or clear can observe it.
+          // The published active account id stays on the leaving account until
+          // the incoming grant is published (or sign-out clears it), so an
+          // in-session reauthorization never flips `hasSession` to false and
+          // redirects to login mid-switch. SSH access is already fenced by the
+          // auth-transition sign-out flag set above.
           beginAuthenticatedOwner();
           clearAccountBoundPendingDeepLink();
           setCurrentDeepLinkUserId(null);
-          const leavingSshAccountId = getActiveSshAccountUserId();
-          setActiveSshAccountUserId(null);
+          const leavingSshAccountId = getActiveAccountUserId();
           // Fence the leaving account's queued writes before any account-metadata
           // or session-scoped clears, so none of them can put a cleared value back.
           bumpAuthEpoch();
@@ -512,8 +523,7 @@ export function AuthProvider({ children }: { readonly children: ReactNode }) {
         queryClient.clear();
         utsStore.publishMobileGrant(session, epoch);
         setCurrentDeepLinkUserId(session.subject.userId);
-        setActiveSshAccountUserId(session.subject.userId);
-        setUtsUserId(session.subject.userId);
+        setActiveAccountUserId(session.subject.userId);
         // Capture the epoch synchronously without holding the sign-in reveal on SecureStore.
         // eslint-disable-next-line promise/prefer-await-to-then -- fire-and-forget best-effort hint
         void setAccountMetadata(ACTIVE_USER_ID_KEY, session.subject.userId).catch(() => undefined);
@@ -618,7 +628,7 @@ export function AuthProvider({ children }: { readonly children: ReactNode }) {
             return;
           }
           const leavingUserId = readCachedUserId(queryClient);
-          const leavingSshAccountId = getActiveSshAccountUserId();
+          const leavingSshAccountId = getActiveAccountUserId();
           try {
             reportAuthBranch({ cause });
           } catch {
@@ -635,10 +645,9 @@ export function AuthProvider({ children }: { readonly children: ReactNode }) {
           beginAuthenticatedOwner();
           setAuthEpoch(currentAuthEpoch());
           setCurrentDeepLinkUserId(null);
-          setActiveSshAccountUserId(null);
+          setActiveAccountUserId(null);
           queryClient.clear();
           setSessionEnded(ended);
-          setUtsUserId(undefined);
           clearAccountPreferences();
           forgetMcpState();
 

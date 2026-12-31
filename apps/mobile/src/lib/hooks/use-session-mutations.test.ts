@@ -27,6 +27,7 @@ const rpc = { rename: vi.fn(), delete: vi.fn() };
 let renameMutationFn: MutationOptions['mutationFn'] = rpc.rename;
 const messages: string[] = [];
 const settled: (() => void)[] = [];
+const invalidations: { scope: 'full' | 'search' }[] = [];
 const listKey = [['cliSessionsV2', 'list'], { type: 'infinite' }] as const;
 const activeFilter = { queryKey: [['activeSessions', 'list']] };
 
@@ -72,8 +73,16 @@ vi.mock('@/lib/trpc', () => ({
   }),
 }));
 vi.mock('@/lib/agent-session-cache', () => ({
-  invalidateAgentSessionQueries: async (owner: ReactQuery.QueryClient) => {
-    await owner.invalidateQueries();
+  invalidateAgentSessionQueries: async (
+    owner: ReactQuery.QueryClient,
+    _trpc: unknown,
+    options?: { scope?: 'full' | 'search' }
+  ) => {
+    const scope = options?.scope ?? 'full';
+    invalidations.push({ scope });
+    await owner.invalidateQueries(
+      scope === 'search' ? { queryKey: [['cliSessionsV2', 'search']] } : undefined
+    );
   },
 }));
 vi.mock('@/lib/query/schedule-cache-maintenance', () => ({
@@ -100,6 +109,7 @@ beforeEach(() => {
   rpc.delete.mockReset().mockResolvedValue(undefined);
   messages.length = 0;
   settled.length = 0;
+  invalidations.length = 0;
   seedMutationSessions(client, listKey);
 });
 afterEach(() => {
@@ -270,6 +280,16 @@ describe('useSessionMutations account publication', () => {
     unsubscribe();
     expectMutationAccountUnchanged(client, listKey, messages);
     expect(rpc.rename.mock.calls).toEqual([]);
+  });
+
+  it('refreshes only search after a rename settles', async () => {
+    const mutations = useSessionMutations();
+    await mutations.renameSessionAsync('s1', 'New');
+    for (const run of settled.splice(0)) {
+      run();
+    }
+    await flush();
+    expect(invalidations).toEqual([{ scope: 'search' }]);
   });
 
   it('keeps the latest same-account mutation generation in control of rollback', async () => {

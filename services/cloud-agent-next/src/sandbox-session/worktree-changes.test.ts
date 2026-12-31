@@ -52,6 +52,7 @@ function fixture() {
   const values = new Map<string, unknown>();
   let kvReads = 0;
   let kvLists = 0;
+  let transactions = 0;
   const puts: string[] = [];
   let summaries = [file('uncommitted'), file('against-base-branch')];
   let texts = ['working', 'committed'];
@@ -81,7 +82,10 @@ function fixture() {
           return [...values].filter(([key]) => key.startsWith(prefix));
         },
       },
-      transactionSync: callback => callback(),
+      transactionSync: callback => {
+        transactions++;
+        return callback();
+      },
     },
     readContext: async () => context,
     requestCapture: async (_context, { revision }) => ({
@@ -126,6 +130,7 @@ function fixture() {
     },
     kvReads: () => kvReads,
     kvLists: () => kvLists,
+    transactions: () => transactions,
     puts,
   };
 }
@@ -175,6 +180,37 @@ describe('scoped worktree snapshot persistence', () => {
       false
     );
     expect(values.size).toBe(2);
+  });
+
+  it('resolves the preferred listed entry inside one transaction when expectedRevision is omitted', async () => {
+    const { manager, kvReads, transactions, update } = fixture();
+    await manager.refresh();
+    const readsBefore = kvReads();
+    const transactionsBefore = transactions();
+    expect(manager.getFile({ path: 'same.txt' })).toMatchObject({
+      status: 'available',
+      file: { scope: 'uncommitted', content: { text: 'working' }, revision: 1 },
+    });
+    expect(kvReads() - readsBefore).toBe(2);
+    expect(transactions() - transactionsBefore).toBe(1);
+    expect(manager.getFile({ path: 'same.txt', scope: 'against-base-branch' })).toMatchObject({
+      status: 'available',
+      file: { scope: 'against-base-branch', content: { text: 'committed' } },
+    });
+    expect(manager.getFile({ path: 'same.txt', scope: 'uncommitted' })).toMatchObject({
+      status: 'available',
+      file: { scope: 'uncommitted' },
+    });
+    update([file()], ['combined']);
+    await manager.refresh();
+    expect(manager.getFile({ path: 'same.txt' })).toMatchObject({
+      status: 'available',
+      file: { content: { text: 'combined' }, revision: 2 },
+    });
+    expect(manager.getFile({ path: 'same.txt', scope: 'uncommitted' })).toEqual({
+      status: 'no_longer_listed',
+      currentRevision: 2,
+    });
   });
 
   it('retains absent-scope records without falling back for an explicit scoped read or reusing their revision', async () => {

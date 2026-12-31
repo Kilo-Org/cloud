@@ -8,7 +8,9 @@ import {
   it,
   jest,
 } from '@jest/globals';
+import mistralPackage from '@mistralai/mistralai/package.json';
 import type { EmbeddingService as EmbeddingServiceType } from './embedding-providers';
+import webPackageJson from '../../../package.json';
 
 type MockEmbeddingResponse = { data: { embedding: number[] | null }[] };
 
@@ -43,6 +45,15 @@ describe('embedding provider configuration', () => {
     const { DEFAULT_EMBEDDING_DIMENSIONS, EMBEDDING_CONFIGS } =
       await import('./embedding-providers');
     expect(EMBEDDING_CONFIGS.mistral.dimensions).toBe(DEFAULT_EMBEDDING_DIMENSIONS);
+  });
+});
+
+describe('@mistralai/mistralai dependency', () => {
+  it('keeps the installed SDK aligned with the version pinned by the web app', () => {
+    const pinnedVersion = webPackageJson.dependencies['@mistralai/mistralai'];
+
+    expect(pinnedVersion).toBe('4.1.0');
+    expect(mistralPackage.version).toBe(pinnedVersion);
   });
 });
 

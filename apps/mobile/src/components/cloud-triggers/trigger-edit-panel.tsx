@@ -29,10 +29,15 @@ import {
 import { triggerProblemMessage } from '@/lib/cloud-triggers/trigger-problem-copy';
 import { triggersListHref } from '@/lib/cloud-triggers/trigger-routes';
 import {
+  sandboxAllocationBlocksSubmit,
+  type SandboxAllocationState,
+} from '@/lib/cloud-triggers/trigger-sandbox';
+import {
   type TriggerFormFailure,
   triggerSaveFailure,
 } from '@/lib/cloud-triggers/trigger-save-failure';
 import { useTriggerMutations } from '@/lib/cloud-triggers/use-cloud-triggers';
+import { useTriggerCapabilities } from '@/lib/cloud-triggers/use-trigger-options';
 import { useSurfaceFeedback } from '@/lib/hooks/use-surface-feedback';
 import { useThemeColors } from '@/lib/hooks/use-theme-colors';
 import { useTRPC } from '@/lib/trpc';
@@ -70,11 +75,30 @@ export function TriggerEditPanel({
   const { remove, invoke } = useTriggerMutations(detail.triggerId, organizationId);
   const scope = organizationId === undefined ? {} : { organizationId };
   const authConfigured = detail.webhookAuthConfigured;
+  const initialSandboxAllocation = detail.sandboxAllocation ?? null;
+  const capabilities = useTriggerCapabilities(
+    organizationId,
+    detail.githubRepo ?? '',
+    organizationId !== undefined
+  );
+  const sandboxState: SandboxAllocationState = {
+    mode: 'edit',
+    sandboxAllocation: draft.sandboxAllocation,
+    initialSandboxAllocation,
+    canSetSandboxAllocation: capabilities.canSetSandboxAllocation,
+    sandboxSelection: capabilities.sandboxSelection,
+    isLoadingCapabilities: capabilities.isLoading,
+    hasCapabilitiesError: capabilities.isError,
+  };
+  const sandboxBlocked = sandboxAllocationBlocksSubmit(sandboxState);
   const problems = triggerDraftProblems(draft, { mode: 'edit', authConfigured, organizationId });
   const submitting = feedback.status === 'pending';
   const isScheduled = detail.activationMode === 'scheduled';
 
   const saveDraft = async (): Promise<boolean> => {
+    if (sandboxBlocked) {
+      return false;
+    }
     const attempt = begin();
     if (attempt === null) {
       return false;
@@ -83,6 +107,7 @@ export function TriggerEditPanel({
       triggerId: detail.triggerId,
       organizationId,
       authConfigured,
+      initialSandboxAllocation,
     });
     if (input === null) {
       attempt.fail({ kind: 'rejected', message: triggerProblemMessage('bodySchemaInvalid') });
@@ -127,9 +152,17 @@ export function TriggerEditPanel({
         }}
         authConfigured={authConfigured}
         secretResetKey={secretResetKey}
+        initialSandboxAllocation={initialSandboxAllocation}
+        canSetSandboxAllocation={capabilities.canSetSandboxAllocation}
+        sandboxSelection={capabilities.sandboxSelection}
+        isLoadingCapabilities={capabilities.isLoading}
+        hasCapabilitiesError={capabilities.isError}
+        onRetryCapabilities={() => {
+          capabilities.refetch();
+        }}
         submitting={submitting}
         submitLabel={t('common.save')}
-        canSubmit={!hasTriggerDraftProblems(problems) && !submitting}
+        canSubmit={!hasTriggerDraftProblems(problems) && !submitting && !sandboxBlocked}
         onSubmit={() => {
           void saveDraft();
         }}

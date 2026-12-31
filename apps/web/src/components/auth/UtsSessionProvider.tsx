@@ -34,6 +34,7 @@ import {
 export { UtsBrowserStatusContext, useUtsBrowserStatus };
 
 const SESSION_PATH = '/api/auth/uts/session';
+const SESSION_VIEWER_PATH = '/api/auth/uts/session/viewer';
 const QUERY_KEY = ['browser-session'] as const;
 /** When the server names no `Retry-After`, and the most a named one may delay a check. */
 const DEFAULT_RETRY_SECONDS = 5;
@@ -116,8 +117,14 @@ const AnswerSchema = z.discriminatedUnion('status', [
   z.object({ status: z.enum(['signed_out', 'ended', 'refused']) }),
 ]);
 
+const ViewerUserSchema = z.object({ id: z.string().min(1) }).passthrough();
+const ViewerAnswerSchema = z.discriminatedUnion('status', [
+  SignedInSchema.extend({ user: ViewerUserSchema.optional() }),
+  z.object({ status: z.enum(['signed_out', 'ended', 'refused']) }),
+]);
+
 export type BrowserSessionCheck =
-  | { kind: 'signed_in'; signedIn: SignedInStatus }
+  | { kind: 'signed_in'; signedIn: SignedInStatus; user?: ClientUser }
   | { kind: 'signed_out' }
   | { kind: 'unavailable'; retryAfterSeconds: number | null; signedIn: SignedInStatus | null };
 
@@ -155,6 +162,46 @@ export async function checkBrowserSession(
   return response.status === 200 ? { kind: 'signed_in', signedIn: answer.data } : unavailable(null);
 }
 
+/**
+ * One check of the browser's session that also carries the sanitized client user when the
+ * server resolved it from the same session read. A signed-in answer without a user keeps the
+ * status and falls back to the account request.
+ */
+export async function checkBrowserSessionWithViewer(
+  previous: BrowserSessionCheck | undefined,
+  fetchImpl: typeof fetch = fetch,
+  reason?: BrowserSessionCheckReason
+): Promise<BrowserSessionCheck> {
+  const unavailable = (seconds: number | null): BrowserSessionCheck => ({
+    kind: 'unavailable',
+    retryAfterSeconds: seconds,
+    signedIn: previous === undefined || previous.kind === 'signed_out' ? null : previous.signedIn,
+  });
+  let response: Response;
+  try {
+    response = await fetchImpl(SESSION_VIEWER_PATH, {
+      cache: 'no-store',
+      ...(reason === undefined ? {} : { headers: { [BROWSER_SESSION_CHECK_HEADER]: reason } }),
+    });
+  } catch {
+    return unavailable(null);
+  }
+  if (response.status === 503) return unavailable(retryAfterSeconds(response));
+  if (response.status !== 200 && response.status !== 401 && response.status !== 403) {
+    return unavailable(null);
+  }
+  const answer = ViewerAnswerSchema.safeParse(await response.json().catch(() => null));
+  if (!answer.success) return unavailable(null);
+  if (answer.data.status !== 'signed_in') return { kind: 'signed_out' };
+  if (response.status !== 200) return unavailable(null);
+  const { user, ...signedIn } = answer.data;
+  return {
+    kind: 'signed_in',
+    signedIn,
+    ...(user === undefined ? {} : { user: user as unknown as ClientUser }),
+  };
+}
+
 function retryDelayMs(check: BrowserSessionCheck | undefined): number | false {
   if (check?.kind !== 'unavailable') return false;
   const seconds = check.retryAfterSeconds ?? DEFAULT_RETRY_SECONDS;
@@ -169,7 +216,7 @@ export function UtsSessionProvider({ children }: PropsWithChildren) {
     queryKey: QUERY_KEY,
     enabled,
     queryFn: async ({ signal }): Promise<BrowserStatusAttempt> => ({
-      check: await checkBrowserSession(
+      check: await checkBrowserSessionWithViewer(
         queryClient.getQueryData<BrowserStatusAttempt>(QUERY_KEY)?.check,
         (input, init) => fetch(input, { ...init, signal })
       ),
@@ -244,19 +291,33 @@ export function UtsSessionProvider({ children }: PropsWithChildren) {
 
   const check = data?.check;
   const signedIn = check?.kind === 'signed_out' ? null : (check?.signedIn ?? null);
+  const bundledViewer = check?.kind === 'signed_in' ? check.user : undefined;
+  const bundledViewerSettled =
+    enabled && bundledViewer !== undefined && check?.kind === 'signed_in' && fetchStatus === 'idle';
+  const resolvedBundledViewer = bundledViewerSettled ? bundledViewer : undefined;
   const viewerAttempt =
-    check?.kind === 'signed_in' && fetchStatus === 'idle' ? (data?.attempt ?? null) : null;
+    check?.kind === 'signed_in' && bundledViewer === undefined && fetchStatus === 'idle'
+      ? (data?.attempt ?? null)
+      : null;
   const viewer = useUser(enabled ? viewerAttempt : null);
   const viewerPending =
-    viewerAttempt !== null && (viewer.isPending || viewer.fetchStatus === 'fetching');
+    bundledViewer === undefined &&
+    viewerAttempt !== null &&
+    (viewer.isPending || viewer.fetchStatus === 'fetching');
   // A fresh sign-in for another account gets a new verified expiry, so binding retention to it
   // keeps the previous session's viewer identity from surfacing across the account change.
   const viewerSession =
     check?.kind === 'signed_in' ? `${check.signedIn.family}:${check.signedIn.expires}` : null;
   const viewerSettled =
-    enabled && viewerAttempt !== null && !viewer.isPending && viewer.fetchStatus !== 'fetching';
+    enabled &&
+    (bundledViewerSettled ||
+      (viewerAttempt !== null && !viewer.isPending && viewer.fetchStatus !== 'fetching'));
   const resolvedViewerUser =
-    enabled && viewerAttempt !== null && !viewerPending ? (viewer.data ?? undefined) : undefined;
+    enabled && resolvedBundledViewer !== undefined
+      ? resolvedBundledViewer
+      : enabled && viewerAttempt !== null && !viewerPending
+        ? (viewer.data ?? undefined)
+        : undefined;
   const retained = lastViewerUserRef.current;
   const retainedViewerUser =
     enabled &&
@@ -314,7 +375,12 @@ export function UtsSessionProvider({ children }: PropsWithChildren) {
       lastViewerUserRef.current = null;
       return;
     }
-    if (viewerAttempt === null || viewerSession === null) return;
+    if (viewerSession === null) return;
+    if (resolvedBundledViewer !== undefined) {
+      lastViewerUserRef.current = { user: resolvedBundledViewer, identityReset, viewerSession };
+      return;
+    }
+    if (viewerAttempt === null) return;
     if (viewer.data !== undefined) {
       lastViewerUserRef.current =
         viewer.data === null ? null : { user: viewer.data, identityReset, viewerSession };
@@ -325,6 +391,7 @@ export function UtsSessionProvider({ children }: PropsWithChildren) {
     enabled,
     signedIn,
     check,
+    resolvedBundledViewer,
     viewer.data,
     viewerAttempt,
     viewerSettled,

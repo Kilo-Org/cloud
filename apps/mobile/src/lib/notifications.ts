@@ -19,6 +19,7 @@ import {
   NOTIFICATION_PERMISSION_RESPONDED_EVENT,
   NOTIFICATION_TOKEN_UPDATED_EVENT,
 } from '@kilocode/app-shared/analytics';
+import { readTrpcErrorEnvelopeData } from '@kilocode/app-shared/control-plane';
 import {
   buildOpaqueScopeKey,
   GLANCEABLE_TERMINAL_MS,
@@ -57,6 +58,7 @@ import {
   getGlanceableSnapshotForSignedInScope,
   getLastGlanceableSnapshot,
   getLocalScopeKey,
+  getRestoredSignedInScope,
   persistGlanceableSink,
   restorePersistedGlanceable,
 } from '@/lib/glanceable/persist';
@@ -70,6 +72,10 @@ import {
 import { publishTrayOnce } from '@/lib/glanceable/tray-refresh';
 import { readWaitingAsk } from '@/lib/glanceable/waiting-ask';
 import { chainSave } from '@/lib/hooks/save-chain';
+import {
+  refreshLiveActivityPreference,
+  whenLiveActivityPreferenceLoaded,
+} from '@/lib/hooks/use-live-activity-preference';
 import { isAccountBlockedTrpcError, isPermissionDeniedError } from '@/lib/trpc-error';
 import { getDndAccessGranted } from '@/glanceable-android/live-update';
 import { i18n } from '@/i18n';
@@ -78,6 +84,7 @@ import { BACKGROUND_NOTIFICATION_TASK } from './notification-background-task';
 import {
   handleNeedsInputNotificationResponse,
   isNeedsInputActionIdentifier,
+  isNeedsInputAnswerActionIdentifier,
   type NeedsInputActionDeps,
   pendingDeepLinkOptionsForData,
   restoreReplyDraftFromData,
@@ -240,10 +247,18 @@ export async function applyGlanceablePushData(
     return false;
   }
 
-  const [organizationId, userId] = await Promise.all([
-    getSelectedOrganizationId(),
-    getActiveUserId(),
-  ]);
+  const restoredScope = getRestoredSignedInScope();
+  let organizationId: string | null = null;
+  let userId: string | null = null;
+  if (restoredScope?.status === 'known') {
+    // A headless handler restored the persisted state just before applying the
+    // push. The restore already read both identity hints; reuse them instead of
+    // paying for another pair of keychain round trips.
+    organizationId = restoredScope.organizationId;
+    userId = restoredScope.userId;
+  } else {
+    [organizationId, userId] = await Promise.all([getSelectedOrganizationId(), getActiveUserId()]);
+  }
   if (
     currentAuthEpoch() !== authEpoch ||
     getTerminalBlankEpoch() !== blankEpoch ||
@@ -513,7 +528,6 @@ async function handleBackgroundNotificationTask(
     // follow map is empty in this fresh process, so hydrate it first: without
     // that, a push for a followed session reads as one for a stranger and its
     // server row would be dropped.
-    await restorePersistedGlanceable();
     const followsKnown = await restoreFollowedSessionsFromStorage();
     const applied = await applySessionLiveUpdate(
       pushData.event,
@@ -556,8 +570,9 @@ async function handleBackgroundNotificationTask(
 
 /**
  * The setup every headless glanceable run needs before it touches a sink:
- * the stored language, the glanceable sinks — a fresh headless process has none
- * registered — the Android channels, and the notification permission read.
+ * the stored language, the persisted Live Activity switch, the glanceable sinks
+ * — a fresh headless process has none registered — the Android channels, and
+ * the notification permission read.
  */
 async function prepareHeadlessGlanceableRun(): Promise<void> {
   // A killed process starts on the bundled English catalog, and nothing else on
@@ -565,6 +580,15 @@ async function prepareHeadlessGlanceableRun(): Promise<void> {
   // written, or the names below revert the user's notification settings to
   // English until the app is next opened.
   await applyStoredLanguage();
+  // A fresh headless process starts with the sink switch default-on and never
+  // runs the settings hook, so hydrate the persisted Live Activity preference
+  // before registering sinks. The sink mirror derives from confirmed store
+  // state, so an unconfirmed read stays fail-closed.
+  try {
+    await whenLiveActivityPreferenceLoaded();
+  } catch {
+    // The sink mirror already holds the fail-closed unconfirmed value.
+  }
   ensureGlanceableSinksLoaded();
   // A headless start never evaluates the root layout, so the Android channels
   // the server routes pushes to (`agent-progress` among them) do not exist yet.
@@ -598,7 +622,14 @@ export async function runBackgroundNotificationTask(
   if (body.error) {
     return Notifications.BackgroundNotificationTaskResult.Failed;
   }
-  if (!('actionIdentifier' in body.data)) {
+  if ('actionIdentifier' in body.data) {
+    // Only answering actions need the glanceable runtime: they post a result
+    // notification and republish surfaces. Body taps and open actions only
+    // stash a pending deep link, so run them without the setup.
+    if (!isNeedsInputAnswerActionIdentifier(body.data.actionIdentifier)) {
+      return handleBackgroundNotificationTask(body);
+    }
+  } else {
     const pushData = parseHeadlessPushData(body.data.data);
     if (pushData?.type !== 'active_agents_glanceable' && pushData?.type !== 'session_live_update') {
       return Notifications.BackgroundNotificationTaskResult.NoData;
@@ -623,37 +654,6 @@ function findMobileUtsError(error: unknown): MobileUtsError | null {
     current = current.cause;
   }
   return null;
-}
-
-const trpcRefusalEnvelopeSchema = z.looseObject({
-  data: z.unknown().optional(),
-  shape: z.looseObject({ data: z.unknown().optional() }).optional(),
-});
-
-const trpcRefusalDataSchema = z.looseObject({
-  code: z.string().optional(),
-  httpStatus: z.number().optional(),
-});
-
-type TrpcRefusalFacts = {
-  code: string | undefined;
-  httpStatus: number | undefined;
-};
-
-/** The tRPC envelope's code and HTTP status, without reading unrelated top-level fields. */
-function readTrpcRefusalFacts(error: unknown): TrpcRefusalFacts {
-  const envelope = trpcRefusalEnvelopeSchema.safeParse(error);
-  if (!envelope.success) {
-    return { code: undefined, httpStatus: undefined };
-  }
-  const direct = trpcRefusalDataSchema.safeParse(envelope.data.data);
-  const shaped = trpcRefusalDataSchema.safeParse(envelope.data.shape?.data);
-  const directData = direct.success ? direct.data : undefined;
-  const shapedData = shaped.success ? shaped.data : undefined;
-  return {
-    code: directData?.code ?? shapedData?.code,
-    httpStatus: directData?.httpStatus ?? shapedData?.httpStatus,
-  };
 }
 
 type GlanceableRefreshRefusal = 'signed_out' | 'privacy' | 'lost_org';
@@ -694,19 +694,19 @@ async function classifyGlanceableRefreshRefusal(
   if (isPermissionDeniedError(error)) {
     return organizationId !== null ? 'lost_org' : 'privacy';
   }
-  const facts = readTrpcRefusalFacts(error);
-  if (facts.code === 'NOT_FOUND') {
+  const facts = readTrpcErrorEnvelopeData(error);
+  if (facts?.code === 'NOT_FOUND') {
     // A selected organization that was removed answers NOT_FOUND. That ends
     // the organization scope instead of leaving its snapshot in place.
     return organizationId !== null ? 'lost_org' : null;
   }
-  if (facts.code !== undefined) {
+  if (facts?.code !== undefined) {
     return null;
   }
-  if (facts.httpStatus === 401) {
+  if (facts?.httpStatus === 401) {
     return 'signed_out';
   }
-  if (facts.httpStatus === 403) {
+  if (facts?.httpStatus === 403) {
     return organizationId !== null ? 'lost_org' : 'privacy';
   }
   return null;
@@ -755,11 +755,23 @@ export async function runGlanceableBackgroundRefresh(): Promise<BackgroundTask.B
   await readWaitingAsk();
   const authEpoch = currentAuthEpoch();
   const blankEpoch = getTerminalBlankEpoch();
-  const userId = await getActiveUserId();
-  if (userId === null) {
+  const restoredScope = getRestoredSignedInScope();
+  if (restoredScope?.status === 'absent') {
     return BackgroundTask.BackgroundTaskResult.Success;
   }
-  const organizationId = await getSelectedOrganizationId();
+  let userId: string | null = null;
+  let organizationId: string | null = null;
+  if (restoredScope?.status === 'known') {
+    // The restore just read both identity hints concurrently; reuse its answer
+    // instead of paying for two more serial keychain round trips.
+    userId = restoredScope.userId;
+    organizationId = restoredScope.organizationId;
+  } else {
+    [userId, organizationId] = await Promise.all([getActiveUserId(), getSelectedOrganizationId()]);
+    if (userId === null) {
+      return BackgroundTask.BackgroundTaskResult.Success;
+    }
+  }
   if (currentAuthEpoch() !== authEpoch || getTerminalBlankEpoch() !== blankEpoch) {
     return BackgroundTask.BackgroundTaskResult.Failed;
   }
@@ -1361,9 +1373,13 @@ export function setupNotificationPermissionGate(): void {
     }
   };
   void refresh();
+  // A read that found the switch unconfirmed may confirm on the next
+  // foreground (for example once the widget-store marker lands).
+  void refreshLiveActivityPreference();
   AppState.addEventListener('change', state => {
     if (state === 'active') {
       void refresh();
+      void refreshLiveActivityPreference();
     }
   });
 }

@@ -39,6 +39,7 @@ import {
 } from '@kilocode/web-shared/lib/uts-bff/web-authority-hold';
 import { isBlockedAccount } from '@kilocode/web-shared/lib/user/account-status';
 import { getUserUUID } from '@kilocode/web-shared/lib/user/server';
+import { isCodeIndexingEnabled } from '@/lib/code-indexing/availability.server';
 import { getIndexStorage } from '@/lib/code-indexing/storage';
 import { findUserById } from '@kilocode/web-shared/lib/user/find-user-by-id';
 import {
@@ -63,6 +64,7 @@ import {
   resolveSsoAuthorityForDomain,
   type SsoDomainAuthority,
 } from '@kilocode/web-shared/lib/organizations/organization-sso-policy';
+import { invalidateProfileRedirectPathCache } from '@kilocode/web-shared/lib/organizations/profile-redirect-path-cache';
 import { lockSsoDomainAuthorities } from '@kilocode/web-shared/lib/organizations/sso-domain-authority-lock';
 import type {
   UtsAuthMethodObservation,
@@ -207,6 +209,7 @@ import {
   contributor_champion_memberships,
   contributor_champion_contributors,
   credit_campaigns,
+  impact_attribution_touch_markers,
   impact_attribution_touches,
   impact_advocate_participants,
   impact_referrals,
@@ -1902,6 +1905,9 @@ export async function createOrUpdateUser(
     return txResult;
   }
   const savedUser = txResult.user;
+  if (options.ssoSignup) {
+    invalidateProfileRedirectPathCache(savedUser.id);
+  }
   console.info('[auth] Signup creation outcome', {
     operationId,
     outcome: 'created',
@@ -1980,6 +1986,8 @@ export type LinkAccountOptions = {
   noticeRequest?: Awaited<ReturnType<typeof currentSecurityNoticeRequest>>;
   /** The SSO authority resolved while authorizing this link, reused for the audit row. */
   ssoAuthority?: SsoDomainAuthority | null;
+  /** A user record already fetched by the caller, reused when its id matches. */
+  existingUser?: User;
 };
 
 export async function linkAccountToExistingUser(
@@ -1989,7 +1997,11 @@ export async function linkAccountToExistingUser(
   options?: LinkAccountOptions
 ): Promise<Result<{ user: User }, UserSettlementError>> {
   // Verify the existing user exists
-  const existingUser = await findUserById(existingKiloUserId);
+  const prefetchedUser = options?.existingUser;
+  const existingUser =
+    prefetchedUser?.id === existingKiloUserId
+      ? { ...prefetchedUser }
+      : await findUserById(existingKiloUserId);
   if (!existingUser) return failureResult('USER-NOT-FOUND');
 
   const fence = await deletionFenceVerdict({
@@ -2696,7 +2708,12 @@ export async function anonymizeCloudUserData(
     .delete(user_affiliate_attributions)
     .where(eq(user_affiliate_attributions.user_id, userId));
   await tx.delete(user_affiliate_events).where(eq(user_affiliate_events.user_id, userId));
+  // Delete touches before markers so concurrent cleanup that locks touch rows
+  // either commits its marker first (removed here) or sees no rows to delete.
   await tx.delete(impact_attribution_touches).where(eq(impact_attribution_touches.user_id, userId));
+  await tx
+    .delete(impact_attribution_touch_markers)
+    .where(eq(impact_attribution_touch_markers.user_id, userId));
   await tx
     .delete(impact_advocate_participants)
     .where(eq(impact_advocate_participants.user_id, userId));
@@ -3400,22 +3417,25 @@ export async function anonymizeCloudUserData(
   await tx.delete(user_terms_acceptances).where(eq(user_terms_acceptances.kilo_user_id, userId));
 
   // Code indexing data. Personal index vectors live in the vector store under
-  // the derived personal index id; purge them before dropping the manifest rows
-  // so a storage failure rolls back the deletion and can be retried. Accounts
-  // without personal-index metadata skip storage entirely.
+  // the derived personal index id; purge them when managed indexing is enabled
+  // before dropping the manifest rows so a storage failure rolls back the
+  // deletion and can be retried. Accounts without personal-index metadata skip
+  // storage entirely, and historical PostgreSQL rows are always deleted.
   const personalIndexId = getUserUUID(user);
-  const [personalIndexManifest] = await tx
-    .select({ id: code_indexing_manifest.id })
-    .from(code_indexing_manifest)
-    .where(eq(code_indexing_manifest.organization_id, personalIndexId))
-    .limit(1);
-  const [personalIndexSearch] = await tx
-    .select({ id: code_indexing_search.id })
-    .from(code_indexing_search)
-    .where(eq(code_indexing_search.organization_id, personalIndexId))
-    .limit(1);
-  if (personalIndexManifest || personalIndexSearch) {
-    await getIndexStorage().deleteOrganizationIndex(personalIndexId);
+  if (isCodeIndexingEnabled()) {
+    const [personalIndexManifest] = await tx
+      .select({ id: code_indexing_manifest.id })
+      .from(code_indexing_manifest)
+      .where(eq(code_indexing_manifest.organization_id, personalIndexId))
+      .limit(1);
+    const [personalIndexSearch] = await tx
+      .select({ id: code_indexing_search.id })
+      .from(code_indexing_search)
+      .where(eq(code_indexing_search.organization_id, personalIndexId))
+      .limit(1);
+    if (personalIndexManifest || personalIndexSearch) {
+      await getIndexStorage().deleteOrganizationIndex(personalIndexId);
+    }
   }
   await tx.delete(source_embeddings).where(eq(source_embeddings.kilo_user_id, userId));
   await tx

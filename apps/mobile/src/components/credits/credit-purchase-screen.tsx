@@ -1,4 +1,5 @@
 /* eslint-disable max-lines -- The Buy credits screen composes the store banner, loading, empty, error, and pack-row surfaces; each is a small rendered surface that mirrors the shared header/scroll pattern. */
+import { fromMicrodollars } from '@kilocode/app-shared/utils';
 import { keepPreviousData, useQuery } from '@tanstack/react-query';
 import { useRouter } from 'expo-router';
 import { selectionHaptic } from '@/lib/haptics';
@@ -51,7 +52,7 @@ import { useTRPC } from '@/lib/trpc';
 import { cn } from '@/lib/utils';
 import { type CreditPurchaseWait, useCreditNativeIap } from './credit-native-iap-owner';
 import { CreditUnresolvedPurchaseNotice } from './credit-unresolved-purchase-notice';
-import { CreditExpiryNote } from './credit-expiry-note';
+import { CreditsNoteSlot } from './credits-note-slot';
 
 /**
  * The room the scroller keeps at its end for the floating purchase error.
@@ -80,13 +81,6 @@ const PURCHASE_ERROR_ICON_SIZE = 16;
  * cap, and it scales with the system font size.
  */
 const BALANCE_AMOUNT_LINE_HEIGHT = 28.2;
-const EXPIRY_LINE_HEIGHT = 14.1;
-const EXPIRY_CAPTION_LINES = 2;
-
-/** The caption's floor at a font scale: a raised scale fits fewer characters per line. */
-function expiryCaptionFloor(fontScale: number): number {
-  return Math.ceil(EXPIRY_CAPTION_LINES * fontScale) * EXPIRY_LINE_HEIGHT * fontScale;
-}
 
 /** Reserved pack-row space while the store connects, so rows never jump in. */
 const PACK_SKELETON_ROWS = 4;
@@ -151,16 +145,12 @@ export function CreditPurchaseScreen() {
   // The screen renders purchase errors inline, so they must not also toast.
   useInlinePurchaseErrorOwnership();
 
-  const balanceQuery = useQuery({
-    ...trpc.user.getContextBalance.queryOptions({}),
+  const creditSummaryQuery = useQuery({
+    ...trpc.user.getCreditSummary.queryOptions({}),
     placeholderData: keepPreviousData,
-    // The card holds a slot for each of these reads, so each must answer or
-    // fail: a paused read on the default network mode would leave a skeleton in
-    // place for as long as the device reports itself offline.
-    ...SETTLE_WHILE_OFFLINE,
-  });
-  const creditBlocksQuery = useQuery({
-    ...trpc.user.getCreditBlocks.queryOptions({}),
+    // The card holds a slot for each of its reads, so the summary must answer
+    // or fail: a paused read on the default network mode would leave a skeleton
+    // in place for as long as the device reports itself offline.
     ...SETTLE_WHILE_OFFLINE,
   });
 
@@ -220,14 +210,14 @@ export function CreditPurchaseScreen() {
   // expiring block, it says nothing about the purchase terms, so the pack group
   // must state them itself.
   const balanceStatesNoExpiry =
-    creditBlocksQuery.isSuccess &&
-    getNextCreditExpiry(creditBlocksQuery.data.creditBlocks) === undefined;
+    creditSummaryQuery.isSuccess &&
+    getNextCreditExpiry(creditSummaryQuery.data.expiringCreditGroups) === undefined;
   const expiryNote =
     expiryCaption !== undefined && !(balanceStatesNoExpiry && !expiryCaption.expires)
       ? t(expiryCaption.key)
       : null;
-  const balancePending = balanceQuery.isPending;
-  const balanceFailed = balanceQuery.isError;
+  const balancePending = creditSummaryQuery.isPending;
+  const balanceFailed = creditSummaryQuery.isError;
   // The card's title and its default body come from one per-store source, so
   // an iOS build can never name Google Play (or the reverse) for only one of
   // the two lines.
@@ -294,7 +284,7 @@ export function CreditPurchaseScreen() {
           accessibilityRole="button"
           className={cn(BALANCE_RETRY_TARGET_CLASS, 'justify-center active:opacity-70')}
           onPress={() => {
-            void balanceQuery.refetch();
+            void creditSummaryQuery.refetch();
           }}
         >
           <Text className="text-destructive">{t('profile.failedToLoadBalance')}</Text>
@@ -307,7 +297,10 @@ export function CreditPurchaseScreen() {
     // The balance reads in the shape the Profile credits card paints it: the
     // symbol in front, the locale's digits, and its own left-to-right order —
     // its symbol is neutral to the paragraph's direction.
-    const balanceAmount = formatPrefixedMoney(balanceQuery.data.balance, i18n.language);
+    const balanceAmount = formatPrefixedMoney(
+      fromMicrodollars(creditSummaryQuery.data.totalBalance_mUsd),
+      i18n.language
+    );
     return (
       <Text
         variant="figure"
@@ -315,26 +308,6 @@ export function CreditPurchaseScreen() {
       >
         {hideBalanceAmount ? HIDDEN_BALANCE : isolateLtrBidiText(balanceAmount)}
       </Text>
-    );
-  };
-
-  const renderExpirySlot = () => {
-    // Every state paints one caption: the sentence, the "no expiring credits"
-    // line the Profile credits card also shows, "expiry unavailable" when the
-    // read fails, or the skeleton. A longer locale wraps the caption and grows
-    // the card instead of truncating it.
-    if (creditBlocksQuery.isError) {
-      return <Text variant="caption">{t('credits.expiryUnavailable')}</Text>;
-    }
-    if (creditBlocksQuery.isPending) {
-      return <Skeleton className="h-3 w-40 max-w-full rounded" />;
-    }
-    return (
-      <CreditExpiryNote
-        creditBlocks={creditBlocksQuery.data.creditBlocks}
-        hiddenAmount={hideBalanceAmount ? HIDDEN_BALANCE : undefined}
-        emptyMessage={t('credits.noExpiringCredits')}
-      />
     );
   };
 
@@ -379,19 +352,26 @@ export function CreditPurchaseScreen() {
               >
                 {renderBalanceValue()}
               </View>
-              <View
+              {/* The slot paints text only and holds nothing to press, so it
+                  stays out of touch dispatch: it is the card's later sibling
+                  under the amount, and a view that takes a point back would
+                  swallow the failed read's retry target wherever the two
+                  overlap. */}
+              <CreditsNoteSlot
                 className="justify-center"
-                // The slot paints text only and holds nothing to press, so it
-                // stays out of touch dispatch: it is the card's later sibling
-                // under the amount, and a view that takes a point back would
-                // swallow the failed read's retry target wherever the two
-                // overlap.
                 pointerEvents="none"
-                style={{ minHeight: expiryCaptionFloor(fontScale) }}
-                testID="credit-expiry-slot"
-              >
-                {renderExpirySlot()}
-              </View>
+                slotTestID="credit-expiry-slot"
+                failed={creditSummaryQuery.isError}
+                pending={creditSummaryQuery.isPending}
+                creditBlocks={
+                  creditSummaryQuery.isSuccess
+                    ? creditSummaryQuery.data.expiringCreditGroups
+                    : undefined
+                }
+                hiddenAmount={hideBalanceAmount ? HIDDEN_BALANCE : undefined}
+                emptyMessage={t('credits.noExpiringCredits')}
+                fontScale={fontScale}
+              />
             </Card>
           </Section>
 
@@ -469,11 +449,7 @@ export function CreditPurchaseScreen() {
                   // The pack names a credit amount in the same shape as the
                   // balance above it. The store's own localized price stays as
                   // the store wrote it.
-                  const packLabel = t('credits.packLabel', {
-                    amount: isolateLtrBidiText(
-                      formatPrefixedMoney(pack.backend.amountUsd, i18n.language)
-                    ),
-                  });
+                  const packLabel = formatPackLabel(pack);
                   const expiryMessageKey = getStoreCreditExpiryMessageKey(pack.backend, storefront);
                   const expiryMessage = expiryMessageKey ? t(expiryMessageKey) : undefined;
                   const hasStorePrice = pack.storeProductId !== null && pack.displayPrice !== null;

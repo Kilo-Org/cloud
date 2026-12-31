@@ -51,6 +51,19 @@ import org.json.JSONObject
 class ActiveAgentsLiveUpdateModule : Module() {
   override fun definition() = ModuleDefinition {
     Name("ActiveAgentsLiveUpdate")
+    // A fresh process may follow force-stop, which cancels the app's alarms
+    // without clearing the persisted armed flags. Re-arm the stored deadlines
+    // on the same durable queue so the next snapshot update cannot trust a
+    // stale flag and skip its alarm.
+    OnCreate {
+      val context = appContext.reactContext?.applicationContext ?: return@OnCreate
+      DurableWrites.queue.execute {
+        DurableWrites.durable {
+          ActiveAgentsDeadlineReceiver.restoreDeadlinesAfterProcessStart(context)
+        }
+      }
+    }
+
 
     Function("isPromotionCapable") {
       PromotionGate.capable(context)
@@ -120,6 +133,12 @@ class ActiveAgentsLiveUpdateModule : Module() {
       }
     }.runOnQueue(moduleQueue)
 
+    AsyncFunction("clearSessionApproval") { sessionId: String, approvalKey: String ->
+      DurableWrites.durable {
+        SessionNotifications.clearApproval(context, sessionId, approvalKey)
+      }
+    }.runOnQueue(moduleQueue)
+
     AsyncFunction("dismissSession") { sessionId: String ->
       DurableWrites.durable {
         SessionNotifications.cancel(context, sessionId)
@@ -148,24 +167,31 @@ class ActiveAgentsLiveUpdateModule : Module() {
     // sink and `register.ts`'s `handleWidgetAction` redraws immediately, whose
     // `currentProps()` re-reads native storage (`register.ts:176-189`). The read
     // must see this write, so the entry point stays a synchronous `Function`: it
-    // records the snapshot on the JS thread and hands only the durable body —
-    // the prefs fsync and the `AlarmManager` round-trip — to the latest-state
-    // coalescer, which drains a burst of updates on the module queue once.
+    // records the snapshot on the JS thread in the process-wide queue and hands
+    // only the durable body — the prefs fsync and the `AlarmManager` round-trip —
+    // to the latest-state coalescer, which drains a burst of updates on the
+    // module queue once.
     Function("setWidgetSnapshot") { snapshot: String, expiresAt: Double ->
-      widgetSnapshot = snapshot
       WidgetSnapshotWriteQueue.submit(context, snapshot, expiresAt.toLong())
+    }
+
+    // Newer JS bundles also hand over the snapshot's local redraw boundaries,
+    // so a placed widget ages offline at stale/wake instants without a periodic
+    // tick. The two-argument entry point stays for older JS bundles.
+    Function("setWidgetSnapshotWithRedraw") { snapshot: String, expiresAt: Double, redrawTimes: String ->
+      WidgetSnapshotWriteQueue.submit(context, snapshot, expiresAt.toLong(), redrawTimes)
     }
 
     // This read stays a synchronous `Function` too: its Promise form would change
     // the JS bridge and its consumers (`live-update.ts`, `register.ts`,
     // `android-sink.ts`), which this module does not own. It answers with the
-    // snapshot this runtime last handed to `setWidgetSnapshot` — so the redraw
-    // after a successful in-place action never reads the pre-action snapshot the
-    // still-queued commit has not replaced — and falls back to the persisted
-    // snapshot only for a runtime that has written none (a fresh process), which
-    // is exactly what the old synchronous body returned.
+    // snapshot the queue last accepted — so the redraw after a successful
+    // in-place action never reads the pre-action snapshot the still-queued commit
+    // has not replaced — and falls back to the persisted snapshot when no
+    // accepted snapshot is pending (a fresh process), which is exactly what the
+    // old synchronous body returned.
     Function("getWidgetSnapshot") {
-      widgetSnapshot ?: ActiveAgentsDeadlineReceiver.getWidgetSnapshot(context)
+      WidgetSnapshotWriteQueue.latest() ?: ActiveAgentsDeadlineReceiver.getWidgetSnapshot(context)
     }
 
     // The channel the posted card carries, or null when the module has posted
@@ -181,17 +207,6 @@ class ActiveAgentsLiveUpdateModule : Module() {
    * receivers through `DurableWrites`.
    */
   private val moduleQueue = CoroutineScope(DurableWrites.dispatcher)
-
-  /**
-   * The snapshot this JS runtime most recently handed to `setWidgetSnapshot`, or
-   * null when it has written none. The durable commit runs on the module queue,
-   * so a read in the same turn as the write would otherwise see the previous
-   * snapshot; this record is what lets `getWidgetSnapshot` answer with the value
-   * the JS side just issued. A fresh runtime starts null and falls back to the
-   * persisted snapshot. Both the assignment and the read happen on the JS
-   * thread, so no synchronization is needed.
-   */
-  private var widgetSnapshot: String? = null
 
   // `AppContext` exposes only the React context. Every entry point here runs
   // from a JS call, so losing it means the module cannot work at all.
@@ -211,12 +226,24 @@ class ActiveAgentsLiveUpdateModule : Module() {
    * post addressed to a channel the user disabled instead of moving the card,
    * so `post` needs the posted channel to clear the card first.
    *
-   * The module mirrors the channel it posted in its own state instead of
-   * reading the framework's copy: `Notification.channelId` only exists on API
-   * 26+, and notification channels do not exist below it, so a version fork
-   * would buy nothing the mirror does not already hold on every API.
+   * On API 26+ the active notification under the module's fixed id is the
+   * canonical source: its `Notification.channelId` reflects what is actually in
+   * the shade even when the stored mirror has drifted. When no matching active
+   * notification exists the stored mirror still answers, and below API 26 it is
+   * the only source because notification channels do not exist there.
    */
-  private fun postedChannelId(): String? = notificationState.getString(POSTED_CHANNEL, null)
+  private fun postedChannelId(): String? {
+    if (Build.VERSION.SDK_INT >= 26) {
+      val activeChannel = notificationManager.activeNotifications
+        .firstOrNull { it.id == ActiveAgentsDeadlineReceiver.NOTIFICATION_ID }
+        ?.notification
+        ?.channelId
+      if (activeChannel != null) {
+        return activeChannel
+      }
+    }
+    return notificationState.getString(POSTED_CHANNEL, null)
+  }
 
   /** The view intent one deep-link record mints, so every copy matches on filterEquals. */
   private fun viewIntent(url: String): Intent = Intent(Intent.ACTION_VIEW, Uri.parse(url)).apply {
@@ -623,20 +650,31 @@ class ActiveAgentsLiveUpdateModule : Module() {
  * observing an empty slot, so an update arriving concurrently with the final
  * check schedules a new task instead of being lost. The object is top-level
  * rather than per module instance so a reloaded module shares the same state.
+ *
+ * It also owns the same-turn read overlay: the newest accepted snapshot is
+ * visible to `getWidgetSnapshot` until storage holds it, and a refused or thrown
+ * commit clears the overlay only if no newer snapshot replaced it, so reads fall
+ * back to persisted storage instead of an unpersisted value.
  */
 internal object WidgetSnapshotWriteQueue {
   private data class PendingSnapshot(
     val context: Context,
     val snapshot: String,
-    val expiresAt: Long
+    val expiresAt: Long,
+    val redrawTimes: String
   )
 
   private var pending: PendingSnapshot? = null
   private var scheduled = false
+  private var latestSnapshot: String? = null
 
   @Synchronized
-  fun submit(context: Context, snapshot: String, expiresAt: Long) {
-    pending = PendingSnapshot(context, snapshot, expiresAt)
+  fun latest(): String? = latestSnapshot
+
+  @Synchronized
+  fun submit(context: Context, snapshot: String, expiresAt: Long, redrawTimes: String = "[]") {
+    latestSnapshot = snapshot
+    pending = PendingSnapshot(context, snapshot, expiresAt, redrawTimes)
     if (scheduled) {
       return
     }
@@ -654,15 +692,33 @@ internal object WidgetSnapshotWriteQueue {
     return item
   }
 
+  @Synchronized
+  private fun rollback(failedSnapshot: String) {
+    if (latestSnapshot == failedSnapshot) {
+      latestSnapshot = null
+    }
+  }
+
   private fun drain() {
     while (true) {
       val next = takePending() ?: return
-      DurableWrites.durable {
-        ActiveAgentsDeadlineReceiver.setWidgetSnapshot(
-          next.context,
-          next.snapshot,
-          next.expiresAt
-        )
+      var committed = false
+      try {
+        DurableWrites.durable {
+          committed = ActiveAgentsDeadlineReceiver.setWidgetSnapshot(
+            next.context,
+            next.snapshot,
+            next.expiresAt,
+            next.redrawTimes
+          )
+        }
+      } catch (_: Throwable) {
+        // DurableWrites.durable logs its own failures; keep the drain alive so
+        // later snapshots still commit.
+      } finally {
+        if (!committed) {
+          rollback(next.snapshot)
+        }
       }
     }
   }

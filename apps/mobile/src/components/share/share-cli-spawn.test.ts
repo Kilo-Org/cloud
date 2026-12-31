@@ -4,6 +4,7 @@ import {
   selectShareCliSpawnRows,
   type ShareCliSpawnRow,
   shouldCommitShareSpawnReady,
+  shouldFetchShareCliInstances,
 } from './share-cli-spawn';
 
 function instance(
@@ -31,6 +32,48 @@ const ROWS: readonly ShareCliSpawnRow[] = [
     capabilities: { attachments: true, sessionClone: true },
   }),
 ];
+
+describe('shouldFetchShareCliInstances', () => {
+  it('allows a personal account once org context is loaded and New session is shown', () => {
+    expect(
+      shouldFetchShareCliInstances({
+        organizationId: null,
+        orgLoaded: true,
+        gateShowsNewSession: true,
+      })
+    ).toBe(true);
+  });
+
+  it('is false while org context is still loading', () => {
+    expect(
+      shouldFetchShareCliInstances({
+        organizationId: null,
+        orgLoaded: false,
+        gateShowsNewSession: true,
+      })
+    ).toBe(false);
+  });
+
+  it('is false when an organization id is present', () => {
+    expect(
+      shouldFetchShareCliInstances({
+        organizationId: 'org-1',
+        orgLoaded: true,
+        gateShowsNewSession: true,
+      })
+    ).toBe(false);
+  });
+
+  it('is false when the gate does not show New session', () => {
+    expect(
+      shouldFetchShareCliInstances({
+        organizationId: null,
+        orgLoaded: true,
+        gateShowsNewSession: false,
+      })
+    ).toBe(false);
+  });
+});
 
 describe('selectShareCliSpawnRows', () => {
   it('returns no rows when there are no instances', () => {

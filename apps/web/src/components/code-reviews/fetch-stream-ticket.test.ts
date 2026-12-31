@@ -37,6 +37,7 @@ describe('fetchStreamTicket', () => {
     });
     expect(mockFetch).toHaveBeenCalledWith('/api/cloud-agent-next/sessions/stream-ticket', {
       method: 'POST',
+      redirect: 'manual',
       headers: { 'Content-Type': 'application/json' },
       body: JSON.stringify({
         cloudAgentSessionId: 'workspace_123',
@@ -147,6 +148,41 @@ describe('fetchStreamTicket', () => {
       signal: teardownController.signal,
     });
     teardownController.abort();
+    await expect(pending).rejects.toMatchObject({
+      name: 'StreamTicketFetchError',
+      message: 'Review stream disconnected',
+      retryable: false,
+    });
+  });
+
+  it('preserves the caller-abort error when aborted during the response body read', async () => {
+    let markBodyReadStarted: (() => void) | undefined;
+    const bodyReadStarted = new Promise<void>(resolve => {
+      markBodyReadStarted = resolve;
+    });
+    mockFetch.mockImplementationOnce(
+      async (_input, init) =>
+        new Response(
+          new ReadableStream({
+            start(controller) {
+              init?.signal?.addEventListener('abort', () =>
+                controller.error(new DOMException('Aborted', 'AbortError'))
+              );
+            },
+            pull() {
+              markBodyReadStarted?.();
+              return new Promise(() => {});
+            },
+          }),
+          { status: 200 }
+        )
+    );
+    const controller = new AbortController();
+    const pending = fetchStreamTicket('workspace_123', undefined, {
+      signal: controller.signal,
+    });
+    await bodyReadStarted;
+    controller.abort();
     await expect(pending).rejects.toMatchObject({
       name: 'StreamTicketFetchError',
       message: 'Review stream disconnected',

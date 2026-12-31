@@ -15,6 +15,7 @@
  * through `i18n`.
  */
 
+import { type SandboxAllocation } from '@kilocode/app-shared/cloud-agent';
 import {
   type inferRouterInputs,
   type inferRouterOutputs,
@@ -67,6 +68,7 @@ export type TriggerDraft = Readonly<{
   agent: string;
   model: string;
   variant: string;
+  sandboxAllocation: SandboxAllocation | null;
   prompt: string;
   environmentId: string | null;
   profileId: string | null;
@@ -74,6 +76,7 @@ export type TriggerDraft = Readonly<{
   bodySchemaJson: string;
   autoCommit: boolean;
   condenseOnComplete: boolean;
+  skipIfRunning: boolean;
   active: boolean;
   authEnabled: boolean;
   authHeader: string;
@@ -141,12 +144,14 @@ export function createTriggerDraft(timezone: string): TriggerDraft {
     agent: 'code',
     model: '',
     variant: '',
+    sandboxAllocation: null,
     prompt: defaultPrompt('webhook'),
     environmentId: null,
     profileId: null,
     bodySchemaJson: '',
     autoCommit: false,
     condenseOnComplete: false,
+    skipIfRunning: false,
     active: true,
     authEnabled: false,
     authHeader: '',
@@ -182,12 +187,14 @@ export function triggerDraftFromDetail(detail: CloudTriggerDetail): TriggerDraft
     agent: detail.mode ?? 'code',
     model: detail.model ?? '',
     variant: detail.variant ?? '',
+    sandboxAllocation: detail.sandboxAllocation ?? null,
     prompt: detail.promptTemplate,
     environmentId: detail.environmentId ?? null,
     profileId: detail.profileId ?? null,
     bodySchemaJson: detail.bodySchema ? JSON.stringify(detail.bodySchema, null, 2) : '',
     autoCommit: detail.autoCommit ?? false,
     condenseOnComplete: detail.condenseOnComplete ?? false,
+    skipIfRunning: detail.skipIfRunning ?? false,
     active: detail.isActive,
     authEnabled: detail.webhookAuthConfigured,
     authHeader: detail.webhookAuthHeader ?? '',
@@ -344,12 +351,14 @@ export function buildCreateInput(
     mode: draft.agent,
     model: draft.model,
     ...(draft.variant.length > 0 ? { variant: draft.variant } : {}),
+    ...(draft.sandboxAllocation === null ? {} : { sandboxAllocation: draft.sandboxAllocation }),
     promptTemplate: draft.prompt.trim(),
     environmentId: draft.environmentId,
     profileId: draft.profileId,
     ...(!isScheduled && bodySchema !== null ? { bodySchema } : {}),
     autoCommit: draft.autoCommit,
     condenseOnComplete: draft.condenseOnComplete,
+    skipIfRunning: draft.skipIfRunning,
     ...(!isScheduled && draft.authEnabled
       ? { webhookAuth: { header: authHeader, secret: authSecret } }
       : {}),
@@ -364,7 +373,12 @@ export function buildCreateInput(
  */
 export function buildUpdateInput(
   draft: TriggerDraft,
-  context: Readonly<{ triggerId: string; organizationId?: string; authConfigured: boolean }>
+  context: Readonly<{
+    triggerId: string;
+    organizationId?: string;
+    authConfigured: boolean;
+    initialSandboxAllocation?: SandboxAllocation | null;
+  }>
 ): CloudTriggerUpdateInput | null {
   const isScheduled = draft.activation === 'scheduled';
   const bodySchema = readBodySchema(draft.bodySchemaJson);
@@ -373,6 +387,7 @@ export function buildUpdateInput(
   }
   const authHeader = draft.authHeader.trim();
   const authSecret = draft.authSecret.trim();
+  const initialSandboxAllocation = context.initialSandboxAllocation ?? null;
   let webhookAuth: Pick<CloudTriggerUpdateInput, 'webhookAuth'> | undefined = undefined;
   if (!isScheduled) {
     webhookAuth = draft.authEnabled
@@ -391,11 +406,15 @@ export function buildUpdateInput(
     mode: draft.agent,
     model: draft.model,
     variant: draft.variant.length > 0 ? draft.variant : null,
+    ...(draft.sandboxAllocation === initialSandboxAllocation
+      ? {}
+      : { sandboxAllocation: draft.sandboxAllocation }),
     promptTemplate: draft.prompt.trim(),
     ...(isExistingChat ? {} : { environmentId: draft.environmentId, profileId: draft.profileId }),
     ...(!isScheduled ? { bodySchema } : {}),
     autoCommit: draft.autoCommit,
     condenseOnComplete: draft.condenseOnComplete,
+    skipIfRunning: draft.skipIfRunning,
     isActive: draft.active,
     ...(isScheduled ? { cronExpression: draft.cron.trim(), cronTimezone: draft.timezone } : {}),
     ...webhookAuth,

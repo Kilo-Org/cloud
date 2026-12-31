@@ -11,7 +11,7 @@ import type { FailureResult } from '@kilocode/web-shared/lib/maybe-result';
 import {
   getCachedCreditCategoryStats,
   PAID_CREDIT_CATEGORY_KEY,
-  PAID_CREDIT_CATEGORY_METADATA,
+  toGuiCreditCategoryStatistics,
 } from '@/lib/admin/credit-category-stats';
 
 export async function GET(
@@ -25,9 +25,10 @@ export async function GET(
   const searchParams = request.nextUrl.searchParams;
   const key = searchParams.get('key'); // Filter by specific credit category key
 
-  const creditCategoryStats = await getCachedCreditCategoryStats(key || null);
-
-  const promoCreditCategories = await getPromoCreditCategories();
+  const [creditCategoryStats, promoCreditCategories] = await Promise.all([
+    getCachedCreditCategoryStats(key || null),
+    getPromoCreditCategories(),
+  ]);
   const promoCreditCategoriesByKey = new Map(
     promoCreditCategories.map(category => [category.credit_category, category])
   );
@@ -37,25 +38,7 @@ export async function GET(
       // Shared sentinel for paid credits (credit_transactions.credit_category IS NULL), which
       // have no promo category config.
       const credit_category = stats.credit_category ?? PAID_CREDIT_CATEGORY_KEY;
-      const config = promoCreditCategoriesByKey.get(credit_category);
-
-      return {
-        customer_requirement_name: undefined,
-        organization_requirement_name: undefined,
-        ...(stats.credit_category === null
-          ? PAID_CREDIT_CATEGORY_METADATA
-          : config && toGuiCreditCategory(config)),
-        credit_category,
-        user_count: stats.user_count,
-        credit_count: stats.credit_count,
-        total_dollars: stats.total_dollars,
-        user_count_last_week: stats.user_count_last_week,
-        credit_count_last_week: stats.credit_count_last_week,
-        total_dollars_last_week: stats.total_dollars_last_week,
-        first_used_at: stats.first_used_at ? new Date(stats.first_used_at) : null,
-        last_used_at: stats.last_used_at ? new Date(stats.last_used_at) : null,
-        blocked_user_count: stats.blocked_user_count,
-      };
+      return toGuiCreditCategoryStatistics(stats, promoCreditCategoriesByKey.get(credit_category));
     }
   );
 

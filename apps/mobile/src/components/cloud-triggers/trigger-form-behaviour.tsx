@@ -13,6 +13,7 @@ import { View } from 'react-native';
 
 import { AccessibleStatus } from '@/components/ui/accessible-status';
 import { FormField } from '@/components/ui/form-field';
+import { RowGroup } from '@/components/ui/row-group';
 import { Text } from '@/components/ui/text';
 import { triggerProblemText } from '@/lib/cloud-triggers/trigger-problem-copy';
 import { TRIGGER_FIELD_EXAMPLES } from '@/lib/cloud-triggers/trigger-field-examples';
@@ -120,20 +121,22 @@ export function TriggerFormBehaviour({
           <Text variant="caption">{t('cloudAgent.triggers.bodySchemaHelp')}</Text>
 
           <View className="gap-1">
-            <TriggerSwitchRow
-              title={t('cloudAgent.triggers.authTitle')}
-              description={t('cloudAgent.triggers.authDescription')}
-              value={draft.authEnabled}
-              onValueChange={authEnabled => {
-                onDraftChange({
-                  ...draft,
-                  authEnabled,
-                  authSecret: authEnabled ? draft.authSecret : '',
-                  runAsCreator: authEnabled ? draft.runAsCreator : false,
-                });
-              }}
-              disabled={draft.runAsCreator}
-            />
+            <RowGroup>
+              <TriggerSwitchRow
+                title={t('cloudAgent.triggers.authTitle')}
+                description={t('cloudAgent.triggers.authDescription')}
+                value={draft.authEnabled}
+                onValueChange={authEnabled => {
+                  onDraftChange({
+                    ...draft,
+                    authEnabled,
+                    authSecret: authEnabled ? draft.authSecret : '',
+                    runAsCreator: authEnabled ? draft.runAsCreator : false,
+                  });
+                }}
+                disabled={draft.runAsCreator}
+              />
+            </RowGroup>
             {authProblem === undefined ? null : (
               <AccessibleStatus message={authProblem} className="text-sm" />
             )}
@@ -184,7 +187,7 @@ export function TriggerFormBehaviour({
         </>
       )}
 
-      <View className="gap-2">
+      <RowGroup>
         <TriggerSwitchRow
           title={t('cloudAgent.triggers.autoCommit')}
           value={draft.autoCommit}
@@ -197,6 +200,18 @@ export function TriggerFormBehaviour({
           value={draft.condenseOnComplete}
           onValueChange={condenseOnComplete => {
             onDraftChange({ ...draft, condenseOnComplete });
+          }}
+        />
+        <TriggerSwitchRow
+          title={t('cloudAgent.triggers.skipIfRunning')}
+          description={t(
+            isScheduled
+              ? 'cloudAgent.triggers.skipIfRunningDescriptionScheduled'
+              : 'cloudAgent.triggers.skipIfRunningDescriptionWebhook'
+          )}
+          value={draft.skipIfRunning}
+          onValueChange={skipIfRunning => {
+            onDraftChange({ ...draft, skipIfRunning });
           }}
         />
         {mode === 'edit' && (
@@ -229,7 +244,7 @@ export function TriggerFormBehaviour({
             )}
           </>
         )}
-      </View>
+      </RowGroup>
     </View>
   );
 }

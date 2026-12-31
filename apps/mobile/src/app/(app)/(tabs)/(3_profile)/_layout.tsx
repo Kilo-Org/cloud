@@ -1,4 +1,6 @@
+import { partialMatchKey, useQueryClient } from '@tanstack/react-query';
 import { Stack } from 'expo-router';
+import { useCallback } from 'react';
 import { appSceneLayout } from '@/components/app-screen-layout';
 
 import { TabStackErrorBoundary } from '@/components/tab-stack-error-boundary';
@@ -7,6 +9,10 @@ import { profileStackRepairScreenOptions, TRIGGER_ROUTE_NAMES } from '@/lib/prof
 import { settleTabSwitchInput } from '@/lib/tab-switch-input-gate';
 
 import { useRouteForegroundRefresh } from '@/lib/hooks/use-route-foreground-refresh';
+import {
+  ORGANIZATION_INVOICES_QUERY_KEY,
+  PERSONAL_INVOICES_QUERY_KEY,
+} from '@/lib/invoices-query-key';
 
 export const unstable_settings = {
   // The anchor a `withAnchor` navigation into this stack starts from: the tab
@@ -49,28 +55,75 @@ const PROFILE_STACK_QUERY_PREFIXES: readonly (readonly unknown[])[] = [
   [['webhookTriggers']],
 ];
 
+/**
+ * The reads the profile tree declares for foreground freshness. They also
+ * define the route's render-recovery scope.
+ */
+const PROFILE_FOREGROUND_REFRESH_KEYS: readonly (readonly unknown[])[] = [
+  [['user']],
+  [['organizations']],
+  [['personalReviewAgent']],
+  [['kiloPass']],
+  [['agentProfiles']],
+];
+
+/**
+ * The pass state is refreshed only when stale, so a fresh card does not hit
+ * Postgres and the Stripe subscription lookup on every foreground regain.
+ */
+const KILO_PASS_STATE_QUERY_KEY: readonly unknown[] = [['kiloPass', 'getState']];
+
+/**
+ * Infinite queries and coalesced security reads owned by nested screens, kept
+ * out of the layout's prefix invalidation so a foreground regain does not
+ * refetch every retained page. They stay in the layout's recovery scope.
+ */
+const PROFILE_FOREGROUND_REFRESH_EXCLUDE: readonly (readonly unknown[])[] = [
+  [['user', 'getNotificationHistory']],
+  [['user', 'getCreditDeductionHistory']],
+  [['user', 'getCreditPurchaseHistory']],
+  PERSONAL_INVOICES_QUERY_KEY,
+  [['organizations', 'creditTransactionsPage']],
+  ORGANIZATION_INVOICES_QUERY_KEY,
+  [['organizations', 'groups', 'searchMembers']],
+  [['organizations', 'securityAgent']],
+  [['kiloPass', 'getBillingHistory']],
+  [['kiloPass', 'getCreditHistory']],
+  [['kiloPass', 'getState']],
+];
+
 export default function ProfileLayout() {
+  const queryClient = useQueryClient();
   // The security lifecycle owns coalesced securityAgent refreshes, so they are
-  // not refreshed here. The user and organizations prefixes stay: the profile
-  // tree renders reads under them (auth providers, credits, profile links,
-  // passkeys, notification preferences and organization screens) that declare
-  // no foreground refresh of their own.
-  useRouteForegroundRefresh(
-    [
-      [['user']],
-      [['organizations']],
-      [['personalReviewAgent']],
-      [['kiloPass']],
-      [['agentProfiles']],
-    ],
-    {
-      // The credit-activity screen reconciles page one of its own infinite
-      // query on foreground and focus regain. Leaving the page query out of
-      // this prefix invalidation keeps that reconcile from joining a full
-      // multi-page refetch, while organizations stays in the recovery scope.
-      excludeQueryKeys: [[['organizations', 'creditTransactionsPage']]],
-    }
-  );
+  // not refreshed here. Infinite queries under these prefixes reconcile
+  // their own page one on foreground and focus regain, so they are excluded
+  // too. The user and organizations prefixes stay: the profile tree renders
+  // reads under them (auth providers, credits, profile links, passkeys,
+  // notification preferences and organization screens) that declare no
+  // foreground refresh of their own. The pass state is refreshed only while
+  // stale and without cancelling an in-flight read.
+  const refreshProfileQueries = useCallback(async () => {
+    const invalidations = PROFILE_FOREGROUND_REFRESH_KEYS.map(queryKey =>
+      queryClient.invalidateQueries({
+        queryKey,
+        predicate: (query: { queryKey: readonly unknown[] }) =>
+          !PROFILE_FOREGROUND_REFRESH_EXCLUDE.some(excluded =>
+            partialMatchKey(query.queryKey, excluded)
+          ),
+      })
+    );
+    await Promise.all([
+      ...invalidations,
+      queryClient.refetchQueries(
+        { queryKey: KILO_PASS_STATE_QUERY_KEY, type: 'active', stale: true },
+        { cancelRefetch: false }
+      ),
+    ]);
+  }, [queryClient]);
+  useRouteForegroundRefresh(PROFILE_FOREGROUND_REFRESH_KEYS, {
+    excludeQueryKeys: PROFILE_FOREGROUND_REFRESH_EXCLUDE,
+    onRefresh: refreshProfileQueries,
+  });
   // A render throw anywhere in the stack degrades to the tab's own retryable
   // error state: the tabs layout above owns the bar, so it and every other tab
   // survive instead of the root error screen replacing the app and resetting

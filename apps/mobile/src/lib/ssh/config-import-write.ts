@@ -1,7 +1,9 @@
+import { type SshBackup } from './backup-payload';
 import { type SqlValue, type SshDatabase } from './database';
 import { forwardInputSchema, SshForwardConflictError } from './forwards';
-import { type SshHost } from './hosts';
+import { hostInputSchema, type SshHost } from './hosts';
 import { newId } from './id';
+import { keyInputSchema } from './keys';
 import { type SshConfigForwardDraft } from './ssh-config-forward';
 
 export const HOST_COLUMNS = [
@@ -36,11 +38,46 @@ export const FORWARD_COLUMNS = [
   'label',
 ] as const;
 
+export const KEY_COLUMNS = [
+  'id',
+  'account_id',
+  'label',
+  'algorithm',
+  'source',
+  'private_key_openssh',
+  'public_key_openssh',
+  'fingerprint_sha256',
+  'passphrase',
+  'created_at',
+] as const;
+
+export const KNOWN_HOST_COLUMNS = [
+  'id',
+  'account_id',
+  'host_pattern',
+  'key_algorithm',
+  'public_key_base64',
+  'fingerprint_sha256',
+  'added_at',
+] as const;
+
+export const SNIPPET_COLUMNS = [
+  'id',
+  'account_id',
+  'label',
+  'command',
+  'append_newline',
+  'host_id',
+  'sort_order',
+  'created_at',
+  'updated_at',
+] as const;
+
 /** SQLite binds at most 999 parameters per statement. */
 const MAX_BOUND_PARAMETERS = 999;
 
 export type BatchedInsert = Readonly<{
-  table: 'ssh_hosts' | 'ssh_forwards';
+  table: 'ssh_keys' | 'ssh_hosts' | 'ssh_known_hosts' | 'ssh_snippets' | 'ssh_forwards';
   columns: readonly string[];
   rows: readonly (readonly SqlValue[])[];
 }>;
@@ -127,6 +164,116 @@ export function jumpOrderOf<T extends JumpNode>(nodes: readonly T[]): T[] {
     }
   }
   return ordered;
+}
+
+export function hostIdentity(host: SshBackup['hosts'][number]): string {
+  return JSON.stringify([host.label, host.hostname, host.port, host.username]);
+}
+
+export function prepareBackupKeyAndHostRows({
+  accountId,
+  incoming,
+  additions,
+  existing,
+}: {
+  accountId: string;
+  incoming: SshBackup;
+  additions: SshBackup;
+  existing: SshBackup;
+}) {
+  const keysByFingerprint = new Map(existing.keys.map(key => [key.fingerprintSha256, key.id]));
+  const keyRows: SqlValue[][] = [];
+  for (const key of additions.keys) {
+    const parsed = keyInputSchema.parse({
+      label: key.label,
+      algorithm: key.algorithm,
+      source: key.source,
+      privateKeyOpenssh: key.privateKeyOpenssh,
+      publicKeyOpenssh: key.publicKeyOpenssh,
+      fingerprintSha256: key.fingerprintSha256,
+      passphrase: key.passphrase,
+    });
+    const id = newId();
+    keysByFingerprint.set(parsed.fingerprintSha256, id);
+    keyRows.push([
+      id,
+      accountId,
+      parsed.label,
+      parsed.algorithm,
+      parsed.source,
+      parsed.privateKeyOpenssh,
+      parsed.publicKeyOpenssh,
+      parsed.fingerprintSha256,
+      parsed.passphrase,
+      key.createdAt,
+    ]);
+  }
+  const keyIds = new Map(
+    incoming.keys.map(key => [key.id, keysByFingerprint.get(key.fingerprintSha256)])
+  );
+  const hostsByIdentity = new Map(existing.hosts.map(host => [hostIdentity(host), host.id]));
+  const createdHosts: { host: SshBackup['hosts'][number]; id: string; index: number }[] = [];
+  for (const host of additions.hosts) {
+    const id = newId();
+    hostsByIdentity.set(hostIdentity(host), id);
+    createdHosts.push({ host, id, index: createdHosts.length });
+  }
+  const createdHostIds = new Map(createdHosts.map(({ host, id }) => [host.id, id]));
+  const hostIds = new Map(
+    incoming.hosts.map(host => [host.id, hostsByIdentity.get(hostIdentity(host))])
+  );
+  const preparedHosts = createdHosts.map(({ host, id, index }) => {
+    const parsed = hostInputSchema.parse({
+      label: host.label,
+      hostname: host.hostname,
+      port: host.port,
+      username: host.username,
+      authMethod: host.authMethod,
+      password: host.password,
+      keyId: host.keyId === null ? null : requiredId(keyIds, host.keyId),
+      jumpHostId: host.jumpHostId === null ? null : requiredId(hostIds, host.jumpHostId),
+      tmuxAttach: host.tmuxAttach,
+      tmuxSessionName: host.tmuxSessionName,
+      sortOrder: host.sortOrder,
+      lastConnectedAt: host.lastConnectedAt,
+    });
+    return {
+      id,
+      index,
+      jumpHostId: parsed.jumpHostId,
+      row: [
+        id,
+        accountId,
+        parsed.label,
+        parsed.hostname,
+        parsed.port,
+        parsed.username,
+        parsed.authMethod,
+        parsed.password,
+        parsed.keyId,
+        parsed.jumpHostId,
+        Number(parsed.tmuxAttach),
+        parsed.tmuxSessionName,
+        parsed.sortOrder,
+        host.createdAt,
+        host.updatedAt,
+        parsed.lastConnectedAt,
+      ] satisfies SqlValue[],
+    };
+  });
+  const insertionOrder = jumpOrderOf(preparedHosts);
+  if (insertionOrder.length !== preparedHosts.length) {
+    throw new Error('ssh backup: imported jump hosts form a cycle');
+  }
+  return { keyRows, hostRows: insertionOrder.map(host => host.row), createdHostIds };
+}
+
+export function requiredId(ids: ReadonlyMap<string, string | undefined>, id: string): string {
+  const resolved = ids.get(id);
+  if (resolved === undefined) {
+    throw new Error('Missing backup reference');
+  }
+  return resolved;
 }
 
 export type PreparedForward = Readonly<{

@@ -1,4 +1,5 @@
 import { randomBytes } from 'node:crypto';
+import { organizationServiceAccountsLockKey } from '@kilocode/db';
 import {
   kilocode_users,
   organization_memberships,
@@ -31,7 +32,7 @@ export async function lockOrganizationServiceAccountMutations(
   organizationId: string
 ): Promise<void> {
   await tx.execute(
-    sql`SELECT pg_advisory_xact_lock(hashtextextended('org_service_accounts:' || ${organizationId.toLowerCase()}, 0))`
+    sql`SELECT pg_advisory_xact_lock(hashtextextended(${organizationServiceAccountsLockKey(organizationId)}, 0))`
   );
 }
 

@@ -1,5 +1,5 @@
 /* eslint-disable max-lines -- one hook owns the profile CRUD, default switch, vars, commands, and skills mutation contracts */
-import { useMutation, useQueryClient } from '@tanstack/react-query';
+import { type QueryKey, useMutation, useQueryClient } from '@tanstack/react-query';
 import { toast } from 'sonner-native';
 
 import { agentProfileMutationErrorMessage } from '@/lib/agent-profile-error-copy';
@@ -13,8 +13,9 @@ import {
   invalidateAgentProfileSection,
   invalidateAgentProfileSectionToggle,
   invalidateAgentProfileSummary,
+  type OptimisticMutationContext,
   rollbackOptimisticMutation,
-  snapshotOptimisticQueries,
+  scopedMutationKey,
   withOrganization,
   withRowEnabled,
 } from '@/lib/hooks/agent-profile-mutation-helpers';
@@ -25,12 +26,46 @@ import {
   type AgentProfileOverview,
   type AgentProfileSkillRow,
 } from '@/lib/hooks/agent-profile-types';
+import {
+  isLatestMutationGeneration,
+  nextMutationGeneration,
+} from '@/lib/hooks/mutation-generations';
 import { useTRPC } from '@/lib/trpc';
 
 // Optimistic writes on the same cache region are generation-stamped so an older
 // mutation's rollback cannot stomp a newer mutation's optimistic value.
 const DEFAULT_MUTATION_KEY = 'agentProfiles:default';
+// A default switch owns one field of each `listCombined` entry: an organization
+// switch writes `orgProfiles` in that organization's read, while a personal
+// switch writes `personalProfiles` in every combined read. Rollback restores
+// only the owned field, so personal and organization switches can settle in any
+// order without restoring each other's optimistic value. Same-field switches
+// share this key and stay generation-serialized.
+const DEFAULT_COMBINED_MUTATION_KEY = 'agentProfiles:defaultCombined';
 const SKILL_MUTATION_KEY = 'agentProfiles:skill';
+
+type CombinedDefaultField = 'orgProfiles' | 'personalProfiles';
+
+function effectiveDefaultIdFor({
+  orgProfiles,
+  personalProfiles,
+}: Pick<AgentProfileListCombined, 'orgProfiles' | 'personalProfiles'>): string | null {
+  return (
+    (
+      personalProfiles.find(profile => profile.isDefault) ??
+      orgProfiles.find(profile => profile.isDefault)
+    )?.id ?? null
+  );
+}
+
+type ProfileDefaultMutationContext = {
+  scoped: OptimisticMutationContext;
+  combined: {
+    generation: number;
+    field: CombinedDefaultField;
+    previous: [QueryKey, AgentProfileListCombined | undefined][];
+  };
+};
 
 function withDefaultFlag<T extends { id: string; isDefault: boolean }>(
   profiles: readonly T[],
@@ -83,19 +118,29 @@ export function useAgentProfileMutations(
   const trpc = useTRPC();
   const queryClient = useQueryClient();
 
-  const combinedFilter = trpc.agentProfiles.listCombined.pathFilter();
+  const defaultMutationKey = scopedMutationKey(DEFAULT_MUTATION_KEY, organizationId);
+  const combinedMutationKey = scopedMutationKey(DEFAULT_COMBINED_MUTATION_KEY, organizationId);
+  const combinedPathFilter = trpc.agentProfiles.listCombined.pathFilter();
   const defaultListKey = trpc.agentProfiles.list.queryKey({ organizationId });
   const defaultDetailKey = trpc.agentProfiles.get.queryKey({ organizationId });
   const defaultOverviewKey = trpc.agentProfiles.overview.queryKey({ organizationId });
   const defaultCombinedKey = organizationId
     ? trpc.agentProfiles.listCombined.queryKey({ organizationId })
-    : combinedFilter.queryKey;
+    : combinedPathFilter.queryKey;
 
   const invalidateLists = (scope: string | undefined = organizationId) => {
     invalidateAgentProfileLists(queryClient, trpc.agentProfiles, scope);
   };
   const invalidateListsAndBindings = (scope: string | undefined = organizationId) => {
     invalidateAgentProfileListsAndBindings(queryClient, trpc.agentProfiles, scope);
+  };
+  const invalidateMetadata = (scope: string | undefined = organizationId) => {
+    // Always include `organizationId` so a personal mutation's `{ organizationId:
+    // undefined }` key partial-matches the personal `{}` read without matching
+    // every organization's metadata cache.
+    void queryClient.invalidateQueries({
+      queryKey: trpc.agentProfiles.listMetadata.queryKey({ organizationId: scope }),
+    });
   };
   const invalidateSummary = (profileId: string, scope: string | undefined = organizationId) => {
     invalidateAgentProfileSummary(queryClient, trpc.agentProfiles, {
@@ -141,11 +186,7 @@ export function useAgentProfileMutations(
         ...old,
         orgProfiles,
         personalProfiles,
-        effectiveDefaultId:
-          (
-            personalProfiles.find(profile => profile.isDefault) ??
-            orgProfiles.find(profile => profile.isDefault)
-          )?.id ?? null,
+        effectiveDefaultId: effectiveDefaultIdFor({ orgProfiles, personalProfiles }),
       };
     });
     queryClient.setQueriesData<AgentProfileDetail>({ queryKey: defaultDetailKey }, old =>
@@ -160,16 +201,61 @@ export function useAgentProfileMutations(
     );
   };
 
-  const snapshotProfiles = () =>
-    snapshotOptimisticQueries(queryClient, DEFAULT_MUTATION_KEY, [
+  const snapshotProfiles = async (): Promise<ProfileDefaultMutationContext> => {
+    const scopedFilters = [
       { queryKey: defaultListKey },
-      { queryKey: defaultCombinedKey },
       { queryKey: defaultDetailKey },
       { queryKey: defaultOverviewKey },
-    ]);
+    ];
+    const combinedFilter = { queryKey: defaultCombinedKey };
+    await Promise.all(
+      [...scopedFilters, combinedFilter].map(filter => queryClient.cancelQueries(filter))
+    );
+    const previous = scopedFilters.flatMap(filter =>
+      queryClient.getQueriesData({ queryKey: filter.queryKey })
+    );
+    return {
+      scoped: { generation: nextMutationGeneration(defaultMutationKey), previous },
+      combined: {
+        generation: nextMutationGeneration(combinedMutationKey),
+        field: organizationId ? 'orgProfiles' : 'personalProfiles',
+        previous: queryClient.getQueriesData<AgentProfileListCombined>({
+          queryKey: defaultCombinedKey,
+        }),
+      },
+    };
+  };
 
-  const rollbackProfiles = (context: Parameters<typeof rollbackOptimisticMutation>[2]) => {
-    rollbackOptimisticMutation(queryClient, DEFAULT_MUTATION_KEY, context);
+  const rollbackProfiles = (context: ProfileDefaultMutationContext | undefined) => {
+    if (!context) {
+      return;
+    }
+    rollbackOptimisticMutation(queryClient, defaultMutationKey, context.scoped);
+    const { combined } = context;
+    if (!isLatestMutationGeneration(combinedMutationKey, combined.generation)) {
+      return;
+    }
+    for (const [key, previous] of combined.previous) {
+      if (previous) {
+        const current = queryClient.getQueryData<AgentProfileListCombined>(key);
+        if (!current) {
+          queryClient.setQueryData(key, previous);
+        } else {
+          const orgProfiles =
+            combined.field === 'orgProfiles' ? previous.orgProfiles : current.orgProfiles;
+          const personalProfiles =
+            combined.field === 'personalProfiles'
+              ? previous.personalProfiles
+              : current.personalProfiles;
+          queryClient.setQueryData(key, {
+            ...current,
+            orgProfiles,
+            personalProfiles,
+            effectiveDefaultId: effectiveDefaultIdFor({ orgProfiles, personalProfiles }),
+          });
+        }
+      }
+    }
   };
 
   // The quiet create keeps the same settling and the same invalidation, and
@@ -198,6 +284,7 @@ export function useAgentProfileMutations(
             }),
           });
           invalidateLists(scope);
+          invalidateMetadata(scope);
           if (variables.setAsDefault === true) {
             // The server clears `isDefault` on the previous default sibling.
             invalidateAgentProfileOwnerSummaries(queryClient, trpc.agentProfiles, scope);
@@ -213,9 +300,11 @@ export function useAgentProfileMutations(
         ...callbacks,
         onSuccess: (_data, { profileId, organizationId: inputOrganizationId }) => {
           const scope = inputOrganizationId ?? organizationId;
-          // A rename changes the `profileName` embedded in every binding row.
+          // A rename changes the `profileName` embedded in every binding row
+          // and the section headers' metadata list.
           invalidateListsAndBindings(scope);
           invalidateSummary(profileId, scope);
+          invalidateMetadata(scope);
         },
       }),
       organizationId
@@ -227,9 +316,11 @@ export function useAgentProfileMutations(
         ...callbacks,
         // The deleted profile's screens stay mounted until navigation ends.
         // Refetching that profile's own reads can only fail with NOT_FOUND, so
-        // only the scoped lists and repo bindings refetch.
-        onSuccess: () => {
-          invalidateListsAndBindings();
+        // only the scoped lists, metadata list, and repo bindings refetch.
+        onSuccess: (_data, variables) => {
+          const scope = variables.organizationId ?? organizationId;
+          invalidateListsAndBindings(scope);
+          invalidateMetadata(scope);
         },
       }),
       organizationId
@@ -292,8 +383,11 @@ export function useAgentProfileMutations(
       trpc.agentProfiles.updateSkill.mutationOptions({
         ...callbacks,
         onSuccess: (_data, { profileId }) => {
-          invalidateSection('skills', profileId);
-          invalidateSummary(profileId);
+          invalidateAgentProfileSectionToggle(queryClient, trpc.agentProfiles, {
+            section: 'skills',
+            profileId,
+            organizationId,
+          });
         },
       }),
       organizationId
@@ -368,13 +462,17 @@ export function useAgentProfileMutations(
           });
           return applyOptimisticFilterUpdate<AgentProfileSkillRow>({
             queryClient,
-            mutationKey: SKILL_MUTATION_KEY,
+            mutationKey: scopedMutationKey(SKILL_MUTATION_KEY, organizationId, variables.profileId),
             filter: skillsFilter,
             update: old => withRowEnabled(old, variables.skillId, variables.enabled),
           });
         },
-        onError: (error, _variables, context) => {
-          rollbackOptimisticMutation(queryClient, SKILL_MUTATION_KEY, context);
+        onError: (error, variables, context) => {
+          rollbackOptimisticMutation(
+            queryClient,
+            scopedMutationKey(SKILL_MUTATION_KEY, organizationId, variables.profileId),
+            context
+          );
           toastError(error);
         },
         onSettled: (_data, _error, variables) => {

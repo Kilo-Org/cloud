@@ -115,13 +115,14 @@ const SEGMENT = 'Segment' as ElementType;
 let renderer: ReactTestRenderer | undefined = undefined;
 
 /** The two form blocks, driven by the same state a create screen holds. */
-function CreateFormHarness() {
+function CreateFormHarness({ organizationId }: { organizationId?: string }) {
   const [draft, setDraft] = useState(() => createTriggerDraft('UTC'));
   return createElement(
     'View',
     null,
     createElement(TriggerFormBasics, {
       mode: 'create',
+      organizationId,
       draft,
       problems: {},
       onDraftChange: setDraft,
@@ -132,6 +133,7 @@ function CreateFormHarness() {
     }),
     createElement(TriggerFormBehaviour, {
       mode: 'create',
+      organizationId,
       draft,
       problems: {},
       authConfigured: false,
@@ -141,8 +143,8 @@ function CreateFormHarness() {
   );
 }
 
-async function mount(): Promise<ReactTestRenderer['root']> {
-  const view = await renderWithProviders(createElement(CreateFormHarness));
+async function mount(organizationId?: string): Promise<ReactTestRenderer['root']> {
+  const view = await renderWithProviders(createElement(CreateFormHarness, { organizationId }));
   renderer = view.renderer;
   return view.renderer.root;
 }
@@ -156,7 +158,7 @@ function promptField(root: ReactTestRenderer['root']) {
   return only;
 }
 
-function pressActivation(root: ReactTestRenderer['root'], value: string): void {
+function pressSegment(root: ReactTestRenderer['root'], value: string): void {
   const segment = root.findAll(node => Object.is(node.type, SEGMENT) && node.props.value === value);
   const [only] = segment;
   if (!only || segment.length !== 1) {
@@ -167,10 +169,29 @@ function pressActivation(root: ReactTestRenderer['root'], value: string): void {
   });
 }
 
+function pressActivation(root: ReactTestRenderer['root'], value: string): void {
+  pressSegment(root, value);
+}
+
+function pressTarget(root: ReactTestRenderer['root'], value: string): void {
+  pressSegment(root, value);
+}
+
 function typePrompt(root: ReactTestRenderer['root'], value: string): void {
   act(() => {
     (promptField(root).props.onChangeText as (value: string) => void)(value);
   });
+}
+
+function switchRow(root: ReactTestRenderer['root'], key: string) {
+  const found = root.findAll(
+    node => Object.is(node.type, 'TriggerSwitchRow') && node.props.title === i18n.t(key)
+  );
+  const [only] = found;
+  if (!only || found.length !== 1) {
+    throw new Error(`expected one ${key} switch row, found ${found.length}`);
+  }
+  return only;
 }
 
 /** The one field a scheduled form labels with `key`. */
@@ -193,6 +214,95 @@ afterEach(() => {
   i18nManager.isRTL = false;
 });
 
+describe('trigger create form run as creator', () => {
+  const TITLE_KEY = 'cloudAgent.triggers.runAsCreator';
+
+  it('clears a target-forced creator run when switching a scheduled trigger back to a new workspace', async () => {
+    const root = await mount('org-1');
+    pressActivation(root, 'scheduled');
+    pressTarget(root, 'cloud_agent_chat');
+
+    expect(switchRow(root, TITLE_KEY).props.value).toBe(true);
+
+    pressTarget(root, 'cloud_agent');
+    pressActivation(root, 'webhook');
+
+    expect(switchRow(root, TITLE_KEY).props.value).toBe(false);
+  });
+});
+
+describe('trigger edit form existing chat id direction', () => {
+  it('pins the locked chat id left to right in a right-to-left interface', async () => {
+    i18nManager.isRTL = true;
+    try {
+      const draft = {
+        ...createTriggerDraft('UTC'),
+        targetType: 'cloud_agent_chat' as const,
+        cloudAgentSessionId: 'workspace_00000000-0000-4000-8000-000000000001',
+      };
+      const view = await renderWithProviders(
+        createElement(TriggerFormBasics, {
+          mode: 'edit',
+          draft,
+          problems: {},
+          onDraftChange: () => undefined,
+          repositoryPickerOpen: false,
+          onRepositoryPickerOpenChange: () => undefined,
+        })
+      );
+      renderer = view.renderer;
+      const shown = view.renderer.root.findAll(
+        node => Object.is(node.type, 'Text') && node.props.children === draft.cloudAgentSessionId
+      );
+
+      expect(shown).toHaveLength(1);
+      expect(shown[0]?.props.style).toEqual({
+        direction: 'ltr',
+        writingDirection: 'ltr',
+        textAlign: 'right',
+      });
+    } finally {
+      i18nManager.isRTL = false;
+    }
+  });
+});
+
+describe('trigger create form skip if running', () => {
+  const TITLE_KEY = 'cloudAgent.triggers.skipIfRunning';
+
+  it('shows the webhook description and starts off', async () => {
+    const root = await mount();
+
+    expect(switchRow(root, TITLE_KEY).props.value).toBe(false);
+    expect(switchRow(root, TITLE_KEY).props.description).toBe(
+      i18n.t('cloudAgent.triggers.skipIfRunningDescriptionWebhook')
+    );
+  });
+
+  it('shows the scheduled description after switching activation', async () => {
+    const root = await mount();
+
+    pressActivation(root, 'scheduled');
+
+    expect(switchRow(root, TITLE_KEY).props.description).toBe(
+      i18n.t('cloudAgent.triggers.skipIfRunningDescriptionScheduled')
+    );
+  });
+
+  it('toggles the setting and keeps it across an activation switch', async () => {
+    const root = await mount();
+    act(() => {
+      (switchRow(root, TITLE_KEY).props.onValueChange as (next: boolean) => void)(true);
+    });
+
+    expect(switchRow(root, TITLE_KEY).props.value).toBe(true);
+
+    pressActivation(root, 'scheduled');
+
+    expect(switchRow(root, TITLE_KEY).props.value).toBe(true);
+  });
+});
+
 describe('trigger create form prompt', () => {
   it('shows the scheduled default after switching activation', async () => {
     const root = await mount();
@@ -210,6 +320,36 @@ describe('trigger create form prompt', () => {
     pressActivation(root, 'scheduled');
 
     expect(promptField(root).props.shownValue).toBe('Summarise the payload for me.');
+  });
+});
+
+describe('trigger create form body schema direction', () => {
+  const CODE_FIELD_STYLE = {
+    direction: 'ltr',
+    writingDirection: 'ltr',
+    textAlign: 'left',
+    fontVariant: ['no-common-ligatures', 'no-discretionary-ligatures', 'no-contextual'],
+  } as const;
+
+  it('keeps JSON body schema input left to right and left aligned in LTR', async () => {
+    const root = await mount();
+
+    expect(scheduledField(root, 'cloudAgent.triggers.fieldBodySchema').props.style).toEqual(
+      CODE_FIELD_STYLE
+    );
+  });
+
+  it('keeps JSON body schema input left to right and left aligned in RTL', async () => {
+    i18nManager.isRTL = true;
+    try {
+      const root = await mount();
+
+      expect(scheduledField(root, 'cloudAgent.triggers.fieldBodySchema').props.style).toEqual(
+        CODE_FIELD_STYLE
+      );
+    } finally {
+      i18nManager.isRTL = false;
+    }
   });
 });
 

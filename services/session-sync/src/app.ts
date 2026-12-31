@@ -52,7 +52,12 @@ import {
 import { live } from './live/routes';
 import { LiveTicketError } from './live/ticket';
 import { notifications } from './notifications/routes';
-import { parseTraceContext, traceLogFields, type TraceContext } from './trace';
+import {
+  parseTraceContext,
+  rpcTraceMetadata,
+  traceLogFields,
+  type RpcTraceMetadata,
+} from './trace';
 
 type AppContext = {
   Bindings: Env;
@@ -75,16 +80,6 @@ function invalid(error: z.ZodError): SyncError {
 /** Fixed log label: an overload cause, or the transient reset/transport class. */
 function durableObjectFailureOutcome(error: unknown): string {
   return isOverloaded(error) ? failureCause(error) : 'transient_failure';
-}
-
-type RpcTraceMetadata = { traceparent: string; tracestate?: string };
-
-function rpcTraceMetadata(trace: TraceContext | undefined): RpcTraceMetadata | undefined {
-  if (!trace) return undefined;
-  return {
-    traceparent: trace.traceparent,
-    ...(trace.tracestate === undefined ? {} : { tracestate: trace.tracestate }),
-  };
 }
 
 /**

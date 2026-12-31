@@ -4,6 +4,7 @@ import { Skeleton } from '@/components/ui/skeleton';
 import { Button } from '@/components/ui/button';
 import { Tooltip, TooltipContent, TooltipTrigger } from '@/components/ui/tooltip';
 import { Shield, ArrowRight, Loader2, CheckCircle } from 'lucide-react';
+import { use } from 'react';
 import { useQuery, useMutation } from '@tanstack/react-query';
 import { useTRPC } from '@/lib/trpc/utils';
 import { toast } from 'sonner';
@@ -21,6 +22,8 @@ export type SSOSignupOrganization = {
   effectiveSsoPolicy: OrganizationSsoPolicyView;
 };
 
+export type InitialSsoConfig = Extract<OrganizationSsoConfigView, { kind: 'status' }> | false;
+
 type SSOSignupCardProps = {
   organization: SSOSignupOrganization;
   role: OrganizationRole;
@@ -30,17 +33,25 @@ type SSOSignupCardProps = {
    */
   shell?: boolean;
   /**
-   * Server-loaded SSO status. When present (including `false` for an
-   * organization with no WorkOS configuration), the client config query is
-   * disabled and the card renders this value.
+   * Server-loaded SSO status. Seeds the config query (including `false` for an
+   * organization with no WorkOS configuration) while keeping it refetchable.
    */
-  initialSsoConfig?: OrganizationSsoConfigView | false;
+  initialSsoConfig?: InitialSsoConfig;
 };
 
 // SSO Hooks following the same pattern as hooks.ts
-function useOrganizationSSOConfig(organizationId: string, enabled: boolean) {
+function useOrganizationSSOConfig(
+  organizationId: string,
+  enabled: boolean,
+  initialData?: InitialSsoConfig
+) {
   const trpc = useTRPC();
-  return useQuery(trpc.organizations.sso.getConfig.queryOptions({ organizationId }, { enabled }));
+  return useQuery(
+    trpc.organizations.sso.getConfig.queryOptions<InitialSsoConfig>(
+      { organizationId },
+      { enabled, initialData }
+    )
+  );
 }
 
 function useGenerateAdminPortalLink() {
@@ -58,6 +69,16 @@ function useGenerateAdminPortalLink() {
   );
 }
 
+export function DeferredSSOSignupCard({
+  initialSsoConfigPromise,
+  ...props
+}: Omit<SSOSignupCardProps, 'initialSsoConfig'> & {
+  initialSsoConfigPromise: Promise<InitialSsoConfig | undefined>;
+}) {
+  const initialSsoConfig = use(initialSsoConfigPromise);
+  return <SSOSignupCard {...props} initialSsoConfig={initialSsoConfig} />;
+}
+
 export function SSOSignupCard({
   organization,
   role,
@@ -66,16 +87,15 @@ export function SSOSignupCard({
 }: SSOSignupCardProps) {
   const organizationId = organization.id;
   const inheritedPolicy = organization.effectiveSsoPolicy.source === 'direct_parent';
-  const hasInitialSsoConfig = initialSsoConfig !== undefined;
   const {
     data: fetchedSsoConfig,
     isLoading,
     error,
     refetch,
-  } = useOrganizationSSOConfig(organizationId, !inheritedPolicy && !hasInitialSsoConfig);
-  const ssoConfig = hasInitialSsoConfig ? initialSsoConfig : fetchedSsoConfig;
-  const statusError = hasInitialSsoConfig ? undefined : error;
-  const statusLoading = !hasInitialSsoConfig && isLoading;
+  } = useOrganizationSSOConfig(organizationId, !inheritedPolicy, initialSsoConfig);
+  const ssoConfig = fetchedSsoConfig !== undefined ? fetchedSsoConfig : initialSsoConfig;
+  const statusError = ssoConfig === undefined ? error : undefined;
+  const statusLoading = ssoConfig === undefined && isLoading;
   const generatePortalLink = useGenerateAdminPortalLink();
   const posthog = usePostHog();
 

@@ -296,6 +296,74 @@ describe('model validation', () => {
     expect(serialized).not.toContain('socket failure');
   });
 
+  it('bounds slow and hanging validation attempts by one overall deadline', async () => {
+    vi.useFakeTimers({ now: 10_000 });
+    vi.spyOn(Math, 'random').mockImplementation(createSeededRandom(42));
+    const startedAt = Date.now();
+    fetchMock
+      .mockImplementationOnce(
+        () =>
+          new Promise<Response>((_resolve, reject) => {
+            setTimeout(() => reject(new Error('slow catalog failure')), 3_000);
+          })
+      )
+      .mockImplementation(
+        (_url: string, init: RequestInit) =>
+          new Promise<Response>((_resolve, reject) => {
+            init.signal?.addEventListener('abort', () => {
+              reject(new DOMException('The operation was aborted due to timeout', 'TimeoutError'));
+            });
+          })
+      );
+
+    let settled = false;
+    let settledAt: number | undefined;
+    const failure = assertKiloModelAvailable({
+      env: officialEnv,
+      submittedModel: 'available/model',
+      originalToken: 'stored-token',
+      procedure: 'send',
+    }).then(
+      () => {
+        settled = true;
+        settledAt = Date.now();
+        return undefined;
+      },
+      (error: unknown) => {
+        settled = true;
+        settledAt = Date.now();
+        return error;
+      }
+    );
+    await vi.advanceTimersByTimeAsync(6_000);
+
+    expect(settled).toBe(true);
+    expect(fetchMock).toHaveBeenCalledTimes(2);
+    expect(settledAt).toBeLessThanOrEqual(startedAt + 5_000);
+    await expect(failure).resolves.toMatchObject({
+      code: 'SERVICE_UNAVAILABLE',
+      cause: { error: 'MODEL_VALIDATION_UNAVAILABLE', retryable: true },
+    });
+    expect(vi.getTimerCount()).toBe(0);
+  });
+
+  it('leaves no pending validation timer after an early successful response', async () => {
+    vi.useFakeTimers();
+    fetchMock.mockImplementation(async () => Response.json({ valid: true }));
+
+    const validation = assertKiloModelAvailable({
+      env: officialEnv,
+      submittedModel: 'available/model',
+      originalToken: 'stored-token',
+      procedure: 'send',
+    });
+    await vi.advanceTimersByTimeAsync(0);
+    await expect(validation).resolves.toBeUndefined();
+
+    expect(fetchMock).toHaveBeenCalledTimes(1);
+    expect(vi.getTimerCount()).toBe(0);
+  });
+
   it('attributes malformed JSON and invalid schema responses before a successful retry', async () => {
     vi.useFakeTimers({ now: 5_000 });
     vi.spyOn(Math, 'random').mockImplementation(createSeededRandom(42));

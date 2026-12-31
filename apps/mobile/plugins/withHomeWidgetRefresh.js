@@ -12,10 +12,12 @@ const IOS_APP_CONTRACT = require('./ios-app-contract.json');
 const HOME_WIDGET_CONTRACT = require('./home-widget-contract.json');
 const TARGET = 'ExpoWidgetsTarget';
 const GROUP = IOS_APP_CONTRACT.appGroupIdentifier;
-const KEYCHAIN = '$(AppIdentifierPrefix)com.kilocode.kiloapp.home-widget-refresh';
+const KEYCHAIN = `$(AppIdentifierPrefix)${IOS_APP_CONTRACT.bundleIdentifier}.home-widget-refresh`;
 const CONTRACT_FILE = 'HomeWidgetContract.swift';
 const MODULE_FILES = [
   'HomeWidgetRefreshStore.swift',
+  'HomeWidgetRevocationDrain.swift',
+  'HomeWidgetPushRegistration.swift',
   CONTRACT_FILE,
   'HomeWidgetAccessibilityLabel.swift',
   'HomeWidgetUts.swift',

@@ -725,6 +725,23 @@ describe('CloudAgentNextClient saved worktree files', () => {
     );
   });
 
+  it('accepts a resolved revision and scope when expectedRevision is omitted', async () => {
+    const resolvedInput = { cloudAgentSessionId: input.cloudAgentSessionId, path: input.path };
+    const response = { ...saved, file: { ...file, scope: 'uncommitted' as const } };
+    mockGetWorktreeFile.mockResolvedValue(response);
+    const client = new CloudAgentNextClient('token');
+    await expect(client.getWorktreeFile(resolvedInput)).resolves.toEqual(response);
+    expect(mockGetWorktreeFile).toHaveBeenCalledWith(resolvedInput);
+
+    mockGetWorktreeFile.mockResolvedValue({
+      ...saved,
+      file: { ...file, path: 'src/other.ts' },
+    });
+    await expect(client.getWorktreeFile(resolvedInput)).rejects.toThrow(
+      'Saved worktree file does not match the query'
+    );
+  });
+
   it.each(['validation', 'transport'] as const)(
     'does not propagate or log content-bearing %s errors',
     async failure => {

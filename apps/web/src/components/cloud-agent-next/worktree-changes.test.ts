@@ -22,6 +22,7 @@ import {
   preserveNewerWorktreeChanges,
   resolveWorktreeChangesSelection,
   shouldRefreshWorktreeChangesOnOpen,
+  validateWorktreeChangesOutput,
   WORKTREE_CHANGES_OPENING_REFRESH_MAX_AGE_MS,
   worktreeChangesMessages,
   type WorktreeChangesFile,
@@ -340,12 +341,63 @@ describe('saved worktree changes cache', () => {
       const previous = { snapshot };
       expect(preserveNewerWorktreeChanges(previous, { snapshot })).toBe(previous);
       expect(preserveNewerWorktreeChanges(previous, { snapshot: null })).toBe(previous);
-      expect(parse).toHaveBeenCalledTimes(2);
+      expect(parse).not.toHaveBeenCalled();
       expect(safeParse.mock.calls.filter(([value]) => value === previous)).toHaveLength(1);
     } finally {
       parse.mockRestore();
       safeParse.mockRestore();
     }
+  });
+
+  it('validates each payload once and reuses normalized legacy outputs by reference', () => {
+    const parse = jest.spyOn(getWorktreeChangesOutputSchema, 'parse');
+    const safeParse = jest.spyOn(getWorktreeChangesOutputSchema, 'safeParse');
+    try {
+      const legacy = {
+        schemaVersion: 1,
+        capturedAt: snapshot.capturedAt,
+        revision: snapshot.revision,
+        comparison: snapshot.comparison,
+        files: snapshot.files.map(({ revision: _revision, ...file }) => file),
+        truncated: snapshot.truncated,
+      };
+      const rawLegacy = { snapshot: legacy };
+      const normalized = preserveNewerWorktreeChanges(undefined, rawLegacy);
+      expect(normalized.snapshot?.schemaVersion).toBe(WORKTREE_CHANGES_SCHEMA_VERSION);
+      expect(safeParse.mock.calls.filter(([value]) => value === rawLegacy)).toHaveLength(1);
+      expect(parse.mock.calls.filter(([value]) => value === rawLegacy)).toHaveLength(0);
+
+      const nullIncoming = validateWorktreeChangesOutput({ snapshot: null });
+      const callsBeforeReuse = {
+        parse: parse.mock.calls.length,
+        safeParse: safeParse.mock.calls.length,
+      };
+      expect(validateWorktreeChangesOutput(normalized)).toBe(normalized);
+      expect(preserveNewerWorktreeChanges(normalized, nullIncoming)).toBe(normalized);
+      expect(parse.mock.calls.length).toBe(callsBeforeReuse.parse);
+      expect(safeParse.mock.calls.length).toBe(callsBeforeReuse.safeParse);
+
+      const newer = validateWorktreeChangesOutput({
+        snapshot: { ...snapshot, revision: snapshot.revision + 1 },
+      });
+      const callsBeforeComparison = {
+        parse: parse.mock.calls.length,
+        safeParse: safeParse.mock.calls.length,
+      };
+      expect(preserveNewerWorktreeChanges(normalized, newer)).toBe(newer);
+      expect(preserveNewerWorktreeChanges(newer, normalized)).toBe(newer);
+      expect(parse.mock.calls.length).toBe(callsBeforeComparison.parse);
+      expect(safeParse.mock.calls.length).toBe(callsBeforeComparison.safeParse);
+    } finally {
+      parse.mockRestore();
+      safeParse.mockRestore();
+    }
+  });
+
+  it('still rejects malformed incoming payloads', () => {
+    const malformed = { snapshot: { ...snapshot, files: [{ path: 'src/a.ts' }] } };
+    expect(() => preserveNewerWorktreeChanges(undefined, malformed)).toThrow();
+    expect(() => validateWorktreeChangesOutput(malformed)).toThrow();
   });
 
   it('normalizes and preserves a newer legacy previous snapshot', () => {
@@ -891,6 +943,78 @@ describe('resolveWorktreeChangesSelection', () => {
   it('clears the selection for an empty list', () => {
     expect(resolveWorktreeChangesSelection('src/a.ts', [])).toBeNull();
     expect(resolveWorktreeChangesSelection(null, [])).toBeNull();
+  });
+
+  it('prefers repository-root files over lexicographically smaller nested paths', () => {
+    const nested: WorktreeChangesFile = { ...a, path: 'a/a.ts', scope: 'against-base-branch' };
+    const root: WorktreeChangesFile = { ...a, path: 'z.ts', scope: 'against-base-branch' };
+    expect(resolveWorktreeChangesSelection(null, [nested, root])).toBe(
+      getWorktreeChangesFileKey(root)
+    );
+  });
+
+  it('orders fallback candidates by scope before directory and path', () => {
+    const legacyNested: WorktreeChangesFile = { ...a, path: 'aaa/a.ts' };
+    const committedRoot: WorktreeChangesFile = {
+      ...a,
+      path: 'zzz.ts',
+      scope: 'against-base-branch',
+    };
+    const uncommittedNested: WorktreeChangesFile = {
+      ...a,
+      path: 'zzz/a.ts',
+      scope: 'uncommitted',
+    };
+    expect(
+      resolveWorktreeChangesSelection(null, [legacyNested, committedRoot, uncommittedNested])
+    ).toBe(getWorktreeChangesFileKey(uncommittedNested));
+  });
+
+  it('ignores scope values outside the supported selection scopes', () => {
+    const unsupported = {
+      ...a,
+      scope: 'staged' as unknown as WorktreeChangesFile['scope'],
+    };
+    expect(resolveWorktreeChangesSelection(null, [unsupported])).toBeNull();
+    expect(resolveWorktreeChangesSelection(null, [unsupported, b])).toBe('src/b.ts');
+  });
+
+  it('reads each file path and scope only once per selection pass', () => {
+    const reads = new Map<string, number>();
+    const tracked = ['src/b.ts', 'a/a.ts', 'root.ts'].map((path, index) => {
+      const plain: WorktreeChangesFile = {
+        ...snapshot.files[0],
+        path,
+        scope: index === 0 ? 'uncommitted' : 'against-base-branch',
+      };
+      const key = getWorktreeChangesFileKey(plain);
+      const trackedFile = new Proxy(plain, {
+        get(target, property, receiver) {
+          if (property === 'path' || property === 'scope') {
+            const readKey = `${key}:${String(property)}`;
+            reads.set(readKey, (reads.get(readKey) ?? 0) + 1);
+          }
+          return Reflect.get(target, property, receiver);
+        },
+      });
+      return { trackedFile, key };
+    });
+    const selectedPath = tracked[0].key;
+
+    expect(
+      resolveWorktreeChangesSelection(
+        'missing-scope\0missing-path',
+        tracked.map(({ trackedFile }) => trackedFile)
+      )
+    ).toBe(selectedPath);
+    expect([...reads.values()]).toHaveLength(tracked.length * 2);
+    expect([...reads.values()].every(count => count === 1)).toBe(true);
+  });
+
+  it('does not mutate the files array', () => {
+    const files = Object.freeze([b, a]) as readonly WorktreeChangesFile[];
+    expect(resolveWorktreeChangesSelection(null, files)).toBe('src/a.ts');
+    expect(files).toEqual([b, a]);
   });
 });
 

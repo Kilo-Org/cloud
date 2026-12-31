@@ -42,10 +42,15 @@ import {
 } from '@/components/ui/table';
 import { useConfirm } from '@/components/ui/confirm';
 import { cn } from '@/lib/utils';
+import { useIsMobile } from '@/hooks/use-mobile';
 import { adminRetryDelay, parseAdminResponse } from './admin-fetch';
 import { AdminTimeLabel } from './AdminTimeLabel';
 import { formatRunProgress, formatTotalUsd, RoutingTableView } from './benchmark-formatting';
-import { CASE_STATUS_LABELS, CASE_STATUS_ORDER } from '@/components/auto-routing/benchmark-display';
+import {
+  CASE_STATUS_BADGE_VARIANT,
+  CASE_STATUS_LABELS,
+  CASE_STATUS_ORDER,
+} from '@/components/auto-routing/benchmark-display';
 
 const REQUESTS_POLL_INTERVAL_MS = 30_000;
 
@@ -112,14 +117,15 @@ export type RequestCaseProgress = {
 export function requestCaseProgress(
   request: Pick<PaidBenchmarkAdminRequest, 'counts'>
 ): RequestCaseProgress {
-  const counts = CASE_STATUS_ORDER.map(status => ({
-    status,
-    count: request.counts[status] ?? 0,
-  }));
-  const total = counts.reduce((sum, entry) => sum + entry.count, 0);
-  const settled = counts
-    .filter(entry => entry.status !== 'running' && entry.status !== 'queued')
-    .reduce((sum, entry) => sum + entry.count, 0);
+  const counts: { status: PaidBenchmarkCaseStatus; count: number }[] = [];
+  let total = 0;
+  let settled = 0;
+  for (const status of CASE_STATUS_ORDER) {
+    const count = request.counts[status] ?? 0;
+    counts.push({ status, count });
+    total += count;
+    if (status !== 'running' && status !== 'queued') settled += count;
+  }
   return {
     total,
     settled,
@@ -128,14 +134,17 @@ export function requestCaseProgress(
   };
 }
 
-/** "12 / 40 cases · 3 running · 2 failed"; empty while nothing is planned. */
-export function requestCaseLine(request: Pick<PaidBenchmarkAdminRequest, 'counts'>): string {
-  const progress = requestCaseProgress(request);
+function formatRequestCaseLine(progress: RequestCaseProgress): string {
   if (progress.total === 0) return 'No cases planned';
   const parts = progress.counts
     .filter(entry => entry.count > 0)
     .map(entry => `${entry.count} ${CASE_STATUS_LABELS[entry.status].toLowerCase()}`);
   return `${progress.settled} / ${progress.total} cases settled · ${parts.join(' · ')}`;
+}
+
+/** "12 / 40 cases · 3 running · 2 failed"; empty while nothing is planned. */
+export function requestCaseLine(request: Pick<PaidBenchmarkAdminRequest, 'counts'>): string {
+  return formatRequestCaseLine(requestCaseProgress(request));
 }
 
 export type PayerShare = {
@@ -221,15 +230,6 @@ export function requestSpendLine(request: PaidBenchmarkAdminRequest): string {
       ? ` · Kilo covered ${request.kiloCoveredModelRequests} ${request.kiloCoveredModelRequests === 1 ? 'request' : 'requests'} (${formatMicrodollars(request.kiloCoveredMicrodollars)})`
       : '';
   return `${spend} spent · estimated ${estimate} · full-cost ${maximum} · ${request.billedModelRequests} model ${request.billedModelRequests === 1 ? 'request' : 'requests'}${covered}`;
-}
-
-function caseStatusBadgeVariant(
-  status: PaidBenchmarkCaseStatus
-): 'default' | 'secondary' | 'destructive' | 'outline' {
-  if (status === 'done') return 'default';
-  if (status === 'failed') return 'destructive';
-  if (status === 'reused' || status === 'paused') return 'outline';
-  return 'secondary';
 }
 
 /**
@@ -525,6 +525,7 @@ export function BenchmarkRequestsList({
 }) {
   const queryClient = useQueryClient();
   const confirm = useConfirm();
+  const isMobile = useIsMobile();
   const [expandedIds, setExpandedIds] = useState<ReadonlySet<string>>(new Set());
 
   const toggle = useCallback((id: string) => {
@@ -577,139 +578,26 @@ export function BenchmarkRequestsList({
     );
   }
 
-  return (
-    <>
-      {/* Desktop: the operator's information density. */}
-      <div className="hidden overflow-x-auto rounded-md border md:block">
-        <Table>
-          <TableHeader>
-            <TableRow>
-              <TableHead className="w-8" />
-              <TableHead>Requester · pool</TableHead>
-              <TableHead>Status</TableHead>
-              <TableHead className="text-right">Spend</TableHead>
-              <TableHead className="w-56">Progress</TableHead>
-              <TableHead>Payer split</TableHead>
-              <TableHead>
-                <span className="sr-only">Action</span>
-              </TableHead>
-            </TableRow>
-          </TableHeader>
-          <TableBody>
-            {requests.map(request => {
-              const expanded = expandedIds.has(request.id);
-              const progress = requestCaseProgress(request);
-              return (
-                <React.Fragment key={request.id}>
-                  <TableRow>
-                    <TableCell className="py-2">
-                      <button
-                        type="button"
-                        onClick={() => toggle(request.id)}
-                        aria-expanded={expanded}
-                        aria-label={`${expanded ? 'Collapse' : 'Expand'} request ${request.id}`}
-                        className="text-muted-foreground hover:text-foreground focus-visible:ring-ring inline-flex size-5 items-center justify-center rounded focus-visible:ring-2 focus-visible:outline-none"
-                      >
-                        {expanded ? (
-                          <ChevronDown className="size-4" />
-                        ) : (
-                          <ChevronRight className="size-4" />
-                        )}
-                      </button>
-                    </TableCell>
-                    <TableCell className="max-w-64 py-2 text-xs">
-                      <div>{requesterLabel(request)}</div>
-                      <div
-                        className="text-muted-foreground truncate font-mono text-[11px]"
-                        title={requestPoolLabel(request)}
-                      >
-                        {requestPoolLabel(request)}
-                      </div>
-                    </TableCell>
-                    <TableCell className="py-2">
-                      <Badge variant={STATUS_BADGE_VARIANT[request.status]} className="capitalize">
-                        {request.status}
-                      </Badge>
-                      <div className="text-muted-foreground mt-1 text-[11px]">
-                        {request.createdAt ? <AdminTimeLabel iso={request.createdAt} /> : null}
-                      </div>
-                      {request.failureReason ? (
-                        <p
-                          className="text-destructive mt-1 max-w-56 text-[11px] break-words whitespace-pre-wrap"
-                          title={request.failureReason}
-                        >
-                          {request.failureReason}
-                        </p>
-                      ) : null}
-                    </TableCell>
-                    <TableCell className="py-2 text-right text-xs tabular-nums">
-                      <div>{formatMicrodollars(request.chargedMicrodollars)}</div>
-                      <div className="text-muted-foreground text-[11px]">
-                        estimated {formatMicrodollars(request.estimateMicrodollars)} · full-cost{' '}
-                        {formatMicrodollars(request.maximumMicrodollars)}
-                      </div>
-                      <div className="text-muted-foreground text-[11px]">
-                        {request.billedModelRequests} model{' '}
-                        {request.billedModelRequests === 1 ? 'request' : 'requests'}
-                      </div>
-                    </TableCell>
-                    <TableCell className="py-2">
-                      <Progress
-                        value={progress.percent}
-                        className="h-1.5"
-                        aria-label={`Request progress: ${requestCaseLine(request)}`}
-                      />
-                      <span className="text-muted-foreground mt-1 block text-[11px] tabular-nums">
-                        {requestCaseLine(request)}
-                      </span>
-                    </TableCell>
-                    <TableCell className="max-w-64 py-2 text-xs">
-                      <span className="break-words">{payerSummary(request.payers)}</span>
-                      {request.kiloCoveredModelRequests > 0 ? (
-                        <div className="text-muted-foreground text-[11px]">
-                          {request.kiloCoveredModelRequests} model{' '}
-                          {request.kiloCoveredModelRequests === 1 ? 'request' : 'requests'} covered
-                          by Kilo
-                        </div>
-                      ) : null}
-                    </TableCell>
-                    <TableCell className="py-2 text-right">
-                      <PauseButton
-                        request={request}
-                        pausing={pauseMutation.isPending && pauseMutation.variables === request.id}
-                        onPause={() => void requestPause(request)}
-                      />
-                    </TableCell>
-                  </TableRow>
-                  {expanded ? (
-                    <TableRow className="bg-muted/30">
-                      <TableCell colSpan={7} className="px-4 py-3">
-                        <RequestDetail request={request} />
-                      </TableCell>
-                    </TableRow>
-                  ) : null}
-                </React.Fragment>
-              );
-            })}
-          </TableBody>
-        </Table>
-      </div>
-
-      {/* Narrow widths stack the same fields; the table above would squeeze them. */}
-      <ul className="flex flex-col gap-3 md:hidden">
+  if (isMobile) {
+    return (
+      <ul className="flex flex-col gap-3">
         {requests.map(request => {
           const expanded = expandedIds.has(request.id);
           const progress = requestCaseProgress(request);
+          const caseLine = formatRequestCaseLine(progress);
+          const requester = requesterLabel(request);
+          const pool = requestPoolLabel(request);
+          const payers = payerSummary(request.payers);
           return (
             <li key={request.id} className="rounded-md border p-3">
               <div className="flex flex-wrap items-start justify-between gap-2">
                 <div className="min-w-0 text-xs">
-                  <div className="break-words">{requesterLabel(request)}</div>
+                  <div className="break-words">{requester}</div>
                   <div
                     className="text-muted-foreground truncate font-mono text-[11px]"
-                    title={requestPoolLabel(request)}
+                    title={pool}
                   >
-                    {requestPoolLabel(request)}
+                    {pool}
                   </div>
                 </div>
                 <Badge variant={STATUS_BADGE_VARIANT[request.status]} className="capitalize">
@@ -724,15 +612,15 @@ export function BenchmarkRequestsList({
               <Progress
                 value={progress.percent}
                 className="mt-2 h-1.5"
-                aria-label={`Request progress: ${requestCaseLine(request)}`}
+                aria-label={`Request progress: ${caseLine}`}
               />
               <dl className="mt-2 grid grid-cols-[auto_1fr] gap-x-3 gap-y-1 text-xs">
                 <dt className="text-muted-foreground">Spend</dt>
                 <dd className="tabular-nums">{requestSpendLine(request)}</dd>
                 <dt className="text-muted-foreground">Cases</dt>
-                <dd className="tabular-nums">{requestCaseLine(request)}</dd>
+                <dd className="tabular-nums">{caseLine}</dd>
                 <dt className="text-muted-foreground">Payer</dt>
-                <dd className="break-words">{payerSummary(request.payers)}</dd>
+                <dd className="break-words">{payers}</dd>
                 {request.kiloCoveredModelRequests > 0 ? (
                   <>
                     <dt className="text-muted-foreground">Covered</dt>
@@ -779,6 +667,130 @@ export function BenchmarkRequestsList({
           );
         })}
       </ul>
+    );
+  }
+
+  return (
+    <>
+      {/* Desktop: the operator's information density. */}
+      <div className="overflow-x-auto rounded-md border">
+        <Table>
+          <TableHeader>
+            <TableRow>
+              <TableHead className="w-8" />
+              <TableHead>Requester · pool</TableHead>
+              <TableHead>Status</TableHead>
+              <TableHead className="text-right">Spend</TableHead>
+              <TableHead className="w-56">Progress</TableHead>
+              <TableHead>Payer split</TableHead>
+              <TableHead>
+                <span className="sr-only">Action</span>
+              </TableHead>
+            </TableRow>
+          </TableHeader>
+          <TableBody>
+            {requests.map(request => {
+              const expanded = expandedIds.has(request.id);
+              const progress = requestCaseProgress(request);
+              const caseLine = formatRequestCaseLine(progress);
+              const requester = requesterLabel(request);
+              const pool = requestPoolLabel(request);
+              const payers = payerSummary(request.payers);
+              return (
+                <React.Fragment key={request.id}>
+                  <TableRow>
+                    <TableCell className="py-2">
+                      <button
+                        type="button"
+                        onClick={() => toggle(request.id)}
+                        aria-expanded={expanded}
+                        aria-label={`${expanded ? 'Collapse' : 'Expand'} request ${request.id}`}
+                        className="text-muted-foreground hover:text-foreground focus-visible:ring-ring inline-flex size-5 items-center justify-center rounded focus-visible:ring-2 focus-visible:outline-none"
+                      >
+                        {expanded ? (
+                          <ChevronDown className="size-4" />
+                        ) : (
+                          <ChevronRight className="size-4" />
+                        )}
+                      </button>
+                    </TableCell>
+                    <TableCell className="max-w-64 py-2 text-xs">
+                      <div>{requester}</div>
+                      <div
+                        className="text-muted-foreground truncate font-mono text-[11px]"
+                        title={pool}
+                      >
+                        {pool}
+                      </div>
+                    </TableCell>
+                    <TableCell className="py-2">
+                      <Badge variant={STATUS_BADGE_VARIANT[request.status]} className="capitalize">
+                        {request.status}
+                      </Badge>
+                      <div className="text-muted-foreground mt-1 text-[11px]">
+                        {request.createdAt ? <AdminTimeLabel iso={request.createdAt} /> : null}
+                      </div>
+                      {request.failureReason ? (
+                        <p
+                          className="text-destructive mt-1 max-w-56 text-[11px] break-words whitespace-pre-wrap"
+                          title={request.failureReason}
+                        >
+                          {request.failureReason}
+                        </p>
+                      ) : null}
+                    </TableCell>
+                    <TableCell className="py-2 text-right text-xs tabular-nums">
+                      <div>{formatMicrodollars(request.chargedMicrodollars)}</div>
+                      <div className="text-muted-foreground text-[11px]">
+                        estimated {formatMicrodollars(request.estimateMicrodollars)} · full-cost{' '}
+                        {formatMicrodollars(request.maximumMicrodollars)}
+                      </div>
+                      <div className="text-muted-foreground text-[11px]">
+                        {request.billedModelRequests} model{' '}
+                        {request.billedModelRequests === 1 ? 'request' : 'requests'}
+                      </div>
+                    </TableCell>
+                    <TableCell className="py-2">
+                      <Progress
+                        value={progress.percent}
+                        className="h-1.5"
+                        aria-label={`Request progress: ${caseLine}`}
+                      />
+                      <span className="text-muted-foreground mt-1 block text-[11px] tabular-nums">
+                        {caseLine}
+                      </span>
+                    </TableCell>
+                    <TableCell className="max-w-64 py-2 text-xs">
+                      <span className="break-words">{payers}</span>
+                      {request.kiloCoveredModelRequests > 0 ? (
+                        <div className="text-muted-foreground text-[11px]">
+                          {request.kiloCoveredModelRequests} model{' '}
+                          {request.kiloCoveredModelRequests === 1 ? 'request' : 'requests'} covered
+                          by Kilo
+                        </div>
+                      ) : null}
+                    </TableCell>
+                    <TableCell className="py-2 text-right">
+                      <PauseButton
+                        request={request}
+                        pausing={pauseMutation.isPending && pauseMutation.variables === request.id}
+                        onPause={() => void requestPause(request)}
+                      />
+                    </TableCell>
+                  </TableRow>
+                  {expanded ? (
+                    <TableRow className="bg-muted/30">
+                      <TableCell colSpan={7} className="px-4 py-3">
+                        <RequestDetail request={request} />
+                      </TableCell>
+                    </TableRow>
+                  ) : null}
+                </React.Fragment>
+              );
+            })}
+          </TableBody>
+        </Table>
+      </div>
     </>
   );
 }
@@ -931,7 +943,7 @@ export function RequestDetail({ request }: { request: PaidBenchmarkAdminRequest 
                       </TableCell>
                       <TableCell className="text-xs">
                         <Badge
-                          variant={caseStatusBadgeVariant(entry.status)}
+                          variant={CASE_STATUS_BADGE_VARIANT[entry.status]}
                           className="capitalize"
                         >
                           {entry.status}

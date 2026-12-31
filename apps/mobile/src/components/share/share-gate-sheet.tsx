@@ -17,7 +17,7 @@ import { getNewAgentSessionPath } from '@/components/agents/session-list-routes'
 import { SheetHeader } from '@/components/sheet-header';
 import { ConfigureRow } from '@/components/ui/configure-row';
 import { RowGroup } from '@/components/ui/row-group';
-import { useAgentSessions } from '@/lib/hooks/use-agent-sessions';
+import { useAgentSessionsSelector } from '@/lib/hooks/use-agent-sessions';
 import { useOrganizationsList } from '@/lib/hooks/use-organizations-list';
 import { useRemoteInstanceSpawn } from '@/lib/hooks/use-remote-instance-spawn';
 import { useOrganization } from '@/lib/organization-context';
@@ -45,6 +45,7 @@ import {
   selectShareCliSpawnRows,
   type ShareCliSpawnRow,
   shouldCommitShareSpawnReady,
+  shouldFetchShareCliInstances,
 } from './share-cli-spawn';
 import { selectShareDestinations, type ShareDestinationRow } from './share-destinations';
 import { ShareDestinationList } from './share-destination-list';
@@ -76,7 +77,7 @@ export function ShareGateSheet({ shareId }: Readonly<ShareGateSheetProps>) {
   // a session that is not live cannot receive the share, so it is never
   // offered. The active list supplies the liveness filter and the
   // attachments capability — never a row source.
-  const sessions = useAgentSessions({
+  const sessions = useAgentSessionsSelector({
     createdOnPlatform: expandPlatformFilter(['cloud-agent', 'cli']),
     organizationId,
     enabled: orgLoaded,
@@ -96,14 +97,6 @@ export function ShareGateSheet({ shareId }: Readonly<ShareGateSheetProps>) {
   // (share replace mid-flight, or same-connection re-tap after replace).
   const spawnAttemptRef = useRef(0);
   const isSpawning = spawningConnectionId !== null;
-
-  const { data: instancesData, refetch: refetchInstances } = useQuery({
-    ...trpc.activeSessions.listInstances.queryOptions(undefined, {
-      refetchOnWindowFocus: true,
-      staleTime: 5000,
-    }),
-    enabled: orgLoaded,
-  });
 
   // Committed id survives param replace + dismiss animation; only that id
   // is exempt from clear on param change / unmount.
@@ -159,12 +152,10 @@ export function ShareGateSheet({ shareId }: Readonly<ShareGateSheetProps>) {
     [sessions.storedSessions, sessions.activeSessionIds]
   );
 
-  const attachmentsCapableBySessionId = useMemo(() => {
-    const map = new Map<string, boolean>();
+  const capabilitiesBySessionId = useMemo(() => {
+    const map = new Map<string, (typeof sessions.activeSessions)[number]['capabilities']>();
     for (const session of sessions.activeSessions) {
-      // Optimistic: only an explicit `attachments: false` marks the row
-      // incapable; an unknown capability stays capable.
-      map.set(session.id, session.capabilities?.attachments !== false);
+      map.set(session.id, session.capabilities);
     }
     return map;
   }, [sessions.activeSessions]);
@@ -199,6 +190,15 @@ export function ShareGateSheet({ shareId }: Readonly<ShareGateSheetProps>) {
       orgLoaded,
     ]
   );
+
+  const { data: instancesData, refetch: refetchInstances } = useQuery({
+    ...trpc.activeSessions.listInstances.queryOptions(undefined),
+    enabled: shouldFetchShareCliInstances({
+      organizationId,
+      orgLoaded,
+      gateShowsNewSession: state.showNewSession,
+    }),
+  });
 
   const reviewPr = useMemo(
     () =>
@@ -319,9 +319,9 @@ export function ShareGateSheet({ shareId }: Readonly<ShareGateSheetProps>) {
       const admission: ShareDestinationAdmission = resolveShareDestinationAdmission({
         createdOnPlatform: row.created_on_platform,
         live: row.live,
-        // Optimistic fallback: a live row missing from the map is unknown, not
-        // explicitly incapable.
-        attachmentsCapable: attachmentsCapableBySessionId.get(row.session_id) ?? true,
+        // A live row missing from the map has unknown capabilities, which stay
+        // optimistic inside `resolveShareDestinationAdmission`.
+        capabilities: capabilitiesBySessionId.get(row.session_id),
         hasFiles: resolveShareHasFiles(validation, payload?.files.length ?? 0),
       });
       if (!admission.ok) {
@@ -337,7 +337,7 @@ export function ShareGateSheet({ shareId }: Readonly<ShareGateSheetProps>) {
       const base = getAgentSessionPath(row.session_id, org) as string;
       commit(appendShareParams(base, shareId));
     },
-    [attachmentsCapableBySessionId, commit, isSpawning, payload, shareId, validation]
+    [capabilitiesBySessionId, commit, isSpawning, payload, shareId, validation]
   );
 
   const handleSpawnInstance = useCallback(
@@ -368,8 +368,7 @@ export function ShareGateSheet({ shareId }: Readonly<ShareGateSheetProps>) {
       const admission = resolveShareDestinationAdmission({
         createdOnPlatform: 'cli',
         live: true,
-        // Optimistic: only an explicit `attachments: false` blocks files.
-        attachmentsCapable: instance.capabilities?.attachments !== false,
+        capabilities: instance.capabilities,
         hasFiles: resolveShareHasFiles(validation, payload?.files.length ?? 0),
       });
       if (!admission.ok) {

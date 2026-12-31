@@ -70,12 +70,11 @@ function declaredArity(name: string): number {
   return countTopLevelArgs(body.slice(0, arrow));
 }
 
-/** The argument count the JS wrapper passes to `nativeModule?.<name>(…)`. */
+/** The argument count the JS wrapper passes to `nativeModule?.<name>(…)` or `nativeModule.<name>(…)`. */
 function bridgedArity(name: string, source = BRIDGE_SOURCE): number {
-  const marker = `nativeModule?.${name}(`;
-  const lazyMarker = `nativeModule()?.${name}(`;
-  const start = source.includes(marker) ? source.indexOf(marker) : source.indexOf(lazyMarker);
-  const found = source.includes(marker) ? marker : lazyMarker;
+  const markers = [`nativeModule?.${name}(`, `nativeModule.${name}(`, `nativeModule()?.${name}(`];
+  const found = markers.find(marker => source.includes(marker)) ?? `nativeModule?.${name}(`;
+  const start = source.indexOf(found);
 
   expect(start, `${found} is missing from the bridge`).toBeGreaterThan(-1);
   const args = source.slice(start + found.length);
@@ -122,9 +121,12 @@ describe('ActiveAgentsLiveUpdate native bridge arity', () => {
       'update',
       'end',
       'setWidgetSnapshot',
+      'setWidgetSnapshotWithRedraw',
       'getWidgetSnapshot',
       'postSession',
       'dismissSession',
+      'restoreSession',
+      'clearSessionApproval',
       'pruneSessions',
       'getSessionCards',
     ]) {
@@ -137,6 +139,11 @@ describe('ActiveAgentsLiveUpdate native bridge arity', () => {
   it('passes exactly the arguments the native Function declares', () => {
     expect(bridgedArity('start')).toBe(declaredArity('start'));
     expect(bridgedArity('update')).toBe(declaredArity('update'));
+    expect(bridgedArity('setWidgetSnapshot')).toBe(declaredArity('setWidgetSnapshot'));
+    expect(bridgedArity('setWidgetSnapshotWithRedraw')).toBe(
+      declaredArity('setWidgetSnapshotWithRedraw')
+    );
+    expect(declaredArity('setWidgetSnapshotWithRedraw')).toBe(3);
   });
 
   it('exposes the device-lock read synchronously with no arguments', () => {
@@ -156,9 +163,18 @@ describe('ActiveAgentsLiveUpdate native bridge arity', () => {
   it('passes the session card as JSON text with matching arity', () => {
     expect(declaredArity('postSession')).toBe(2);
     expect(declaredArity('dismissSession')).toBe(1);
+    expect(declaredArity('restoreSession')).toBe(1);
+    expect(declaredArity('clearSessionApproval')).toBe(2);
     expect(declaredArity('pruneSessions')).toBe(1);
     expect(declaredArity('getSessionCards')).toBe(0);
-    for (const name of ['postSession', 'dismissSession', 'pruneSessions', 'getSessionCards']) {
+    for (const name of [
+      'postSession',
+      'dismissSession',
+      'restoreSession',
+      'clearSessionApproval',
+      'pruneSessions',
+      'getSessionCards',
+    ]) {
       expect(SESSION_BRIDGE_SOURCE, `${name} must be called from the session bridge`).toContain(
         `nativeModule?.${name}(`
       );
@@ -173,7 +189,13 @@ describe('ActiveAgentsLiveUpdate native bridge arity', () => {
   });
 
   it('runs every session write on the module queue and keeps the read synchronous', () => {
-    for (const name of ['postSession', 'dismissSession', 'pruneSessions']) {
+    for (const name of [
+      'postSession',
+      'dismissSession',
+      'restoreSession',
+      'clearSessionApproval',
+      'pruneSessions',
+    ]) {
       const block = registration(name);
       expect(block, `${name} must be an AsyncFunction`).toContain(`AsyncFunction("${name}") {`);
       expect(block, `${name} must run on the module queue`).toContain('.runOnQueue(moduleQueue)');
@@ -248,28 +270,52 @@ describe('ActiveAgentsLiveUpdate durable write queue', () => {
       'internal object WidgetSnapshotWriteQueue'
     );
     expect(coalescer).toContain('@Synchronized');
-    expect(coalescer).toContain('pending = PendingSnapshot(context, snapshot, expiresAt)');
+    expect(coalescer).toContain(
+      'pending = PendingSnapshot(context, snapshot, expiresAt, redrawTimes)'
+    );
+    expect(coalescer).toContain('latestSnapshot = snapshot');
+    expect(coalescer).toContain('fun latest(): String? = latestSnapshot');
+    expect(coalescer).toMatch(/if \(latestSnapshot == failedSnapshot\) \{\s*latestSnapshot = null/);
     expect(coalescer).toContain('if (scheduled) {');
     expect(coalescer).toContain('scheduled = true');
     expect(coalescer.match(/DurableWrites\.queue\.execute/g) ?? []).toHaveLength(1);
     expect(coalescer).toMatch(/while \(true\) \{\s*val next = takePending\(\) \?: return/);
     expect(coalescer).toMatch(/if \(item == null\) \{\s*scheduled = false/);
     expect(coalescer).toContain('DurableWrites.durable {');
+    expect(coalescer).toContain('if (!committed) {');
+  });
+
+  it('hands the redraw boundaries through the same latest-state coalescer', () => {
+    const write = registration('setWidgetSnapshotWithRedraw');
+    expect(write, 'setWidgetSnapshotWithRedraw must stay a synchronous Function').toMatch(
+      /^Function\("setWidgetSnapshotWithRedraw"\)/
+    );
+    expect(write).not.toContain('widgetSnapshot');
+    expect(write).toContain(
+      'WidgetSnapshotWriteQueue.submit(context, snapshot, expiresAt.toLong(), redrawTimes)'
+    );
+    expect(write).not.toContain('.commit()');
+    expect(MODULE_SOURCE).toContain(
+      'WidgetSnapshotWriteQueue.submit(context, snapshot, expiresAt.toLong(), redrawTimes)'
+    );
   });
 
   it('answers a read with the write the JS side last issued', () => {
     const write = registration('setWidgetSnapshot');
-    expect(write, 'setWidgetSnapshot must record the snapshot it carries').toMatch(
-      /widgetSnapshot\s*=\s*snapshot/
+    expect(write, 'setWidgetSnapshot must submit to the queue that owns the overlay').toContain(
+      'WidgetSnapshotWriteQueue.submit(context, snapshot, expiresAt.toLong())'
+    );
+    expect(MODULE_SOURCE, 'the module must not keep a per-instance overlay').not.toContain(
+      'private var widgetSnapshot'
     );
 
     const read = registration('getWidgetSnapshot');
     expect(read, 'getWidgetSnapshot must stay a synchronous Function').toMatch(
       /^Function\("getWidgetSnapshot"\)/
     );
-    const recorded = read.indexOf('widgetSnapshot');
+    const recorded = read.indexOf('WidgetSnapshotWriteQueue.latest()');
     const fallback = read.indexOf('ActiveAgentsDeadlineReceiver.getWidgetSnapshot(');
-    expect(recorded, 'getWidgetSnapshot must consult the recorded snapshot').toBeGreaterThan(-1);
+    expect(recorded, 'getWidgetSnapshot must consult the queue overlay').toBeGreaterThan(-1);
     expect(fallback, 'getWidgetSnapshot must fall back to persisted storage').toBeGreaterThan(-1);
     expect(
       recorded,

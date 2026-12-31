@@ -10,10 +10,16 @@ const kvStore = new Map<string, { scope: string; k: string; v: string; updatedAt
 let nextUpdatedAt = 1;
 
 const kvMock = vi.hoisted(() => ({
+  isStorageEnvironmentError: vi.fn(() => false),
   getItem: vi.fn(async (_scope: string, _k: string): Promise<string | null> => null),
+  getItems: vi.fn(
+    async (_scope: string, _keys: readonly string[]): Promise<Map<string, string>> => new Map()
+  ),
   setItem: vi.fn(async (_scope: string, _k: string, _v: string): Promise<void> => undefined),
   removeItem: vi.fn(async (_scope: string, _k: string): Promise<void> => undefined),
+  removeItems: vi.fn(async (_scope: string, _keys: readonly string[]): Promise<void> => undefined),
   listEntries: vi.fn(async (_scope: string): Promise<{ k: string; updatedAt: number }[]> => []),
+  countEntries: vi.fn(async (_scope: string): Promise<number> => 0),
 }));
 
 vi.mock('@/lib/persist/encrypted-kv', () => kvMock);
@@ -23,9 +29,10 @@ vi.mock('@sentry/react-native', () => ({
 }));
 
 /* eslint-disable import/first */
-import { prMergeDraftKey } from './drafts';
+import { prMergeDraftKey, prReplyDraftKey } from './drafts';
 import { isMergeDraft } from './merge-draft';
-import { useFencedDraftLoad } from './use-draft-load';
+import { resetReplyDraftCacheForTests } from './reply-draft-cache';
+import { useFencedDraftLoad, useFencedReplyDraftLoad } from './use-draft-load';
 /* eslint-enable import/first */
 
 function storageKey(scope: string, k: string): string {
@@ -41,9 +48,20 @@ beforeEach(() => {
   vi.clearAllMocks();
   kvStore.clear();
   nextUpdatedAt = 1;
+  resetReplyDraftCacheForTests();
   kvMock.getItem.mockImplementation(
     async (scope, k) => kvStore.get(storageKey(scope, k))?.v ?? null
   );
+  kvMock.getItems.mockImplementation(async (scope, keys) => {
+    const found = new Map<string, string>();
+    for (const k of keys) {
+      const entry = kvStore.get(storageKey(scope, k));
+      if (entry) {
+        found.set(k, entry.v);
+      }
+    }
+    return found;
+  });
   kvMock.setItem.mockImplementation(async (scope, k, v) => {
     kvStore.set(storageKey(scope, k), { scope, k, v, updatedAt: nextUpdatedAt });
     nextUpdatedAt += 1;
@@ -61,6 +79,7 @@ beforeEach(() => {
 
 afterEach(() => {
   vi.useRealTimers();
+  resetReplyDraftCacheForTests();
 });
 
 async function flushMicrotasks(): Promise<void> {
@@ -277,5 +296,128 @@ describe('useFencedDraftLoad generic draft shape', () => {
 
     // B has no stored value. The stale A load must never publish A's value.
     expect(renders.at(-1)).toEqual({ settled: true, value: null });
+  });
+});
+
+function ReplyHarness({
+  userId,
+  entityKey,
+  onRender,
+}: {
+  userId: string | undefined;
+  entityKey: string;
+  onRender: (state: { settled: boolean; value: string | null }) => void;
+}) {
+  const state = useFencedReplyDraftLoad({
+    userId,
+    isIdentityLoading: false,
+    entityKey,
+  });
+  onRender(state);
+  return null;
+}
+
+describe('useFencedReplyDraftLoad batching and cache', () => {
+  it('batches multiple mounted replies into one getItems call and reuses warm results', async () => {
+    const firstKey = prReplyDraftKey('acme', 'kilo', 42, 1);
+    const secondKey = prReplyDraftKey('acme', 'kilo', 42, 2);
+    const thirdKey = prReplyDraftKey('acme', 'kilo', 42, 3);
+    const fourthKey = prReplyDraftKey('acme', 'kilo', 42, 4);
+    const keys = [firstKey, secondKey, thirdKey, fourthKey];
+    seedStoredValue('draft:u1', firstKey, JSON.stringify('one'));
+    seedStoredValue('draft:u1', secondKey, JSON.stringify('two'));
+    seedStoredValue('draft:u1', thirdKey, JSON.stringify('three'));
+    const renders = new Map<number, { settled: boolean; value: string | null }>();
+
+    const mountAll = () =>
+      TestRenderer.create(
+        React.createElement(
+          React.Fragment,
+          null,
+          ...keys.map((key, index) =>
+            React.createElement(ReplyHarness, {
+              userId: 'u1',
+              entityKey: key,
+              onRender: state => {
+                renders.set(index, state);
+              },
+            })
+          )
+        )
+      );
+
+    let renderer = mountAll();
+    await flushMicrotasks();
+
+    expect([...renders.values()]).toEqual([
+      { settled: true, value: 'one' },
+      { settled: true, value: 'two' },
+      { settled: true, value: 'three' },
+      { settled: true, value: null },
+    ]);
+    expect(kvMock.getItems).toHaveBeenCalledTimes(1);
+    expect(kvMock.getItems).toHaveBeenCalledWith('draft:u1', keys);
+    expect(kvMock.getItem).not.toHaveBeenCalled();
+
+    renderer.unmount();
+    renders.clear();
+    renderer = mountAll();
+    await flushMicrotasks();
+
+    expect([...renders.values()]).toEqual([
+      { settled: true, value: 'one' },
+      { settled: true, value: 'two' },
+      { settled: true, value: 'three' },
+      { settled: true, value: null },
+    ]);
+    expect(kvMock.getItems).toHaveBeenCalledTimes(1);
+    renderer.unmount();
+  });
+
+  it('keeps provider and account values isolated across the cache', async () => {
+    const baseKey = prReplyDraftKey('acme', 'kilo', 42, 1);
+    const providerKey = `${baseKey}@gitlab:octocat/hello:1`;
+    seedStoredValue('draft:u1', baseKey, JSON.stringify('github'));
+    seedStoredValue('draft:u1', providerKey, JSON.stringify('gitlab'));
+    seedStoredValue('draft:u2', baseKey, JSON.stringify('other'));
+
+    const renders = new Map<string, { settled: boolean; value: string | null }>();
+    const renderer = TestRenderer.create(
+      React.createElement(
+        React.Fragment,
+        null,
+        React.createElement(ReplyHarness, {
+          userId: 'u1',
+          entityKey: baseKey,
+          onRender: state => {
+            renders.set('u1:github', state);
+          },
+        }),
+        React.createElement(ReplyHarness, {
+          userId: 'u1',
+          entityKey: providerKey,
+          onRender: state => {
+            renders.set('u1:gitlab', state);
+          },
+        }),
+        React.createElement(ReplyHarness, {
+          userId: 'u2',
+          entityKey: baseKey,
+          onRender: state => {
+            renders.set('u2:github', state);
+          },
+        })
+      )
+    );
+    await flushMicrotasks();
+
+    expect(renders.get('u1:github')).toEqual({ settled: true, value: 'github' });
+    expect(renders.get('u1:gitlab')).toEqual({ settled: true, value: 'gitlab' });
+    expect(renders.get('u2:github')).toEqual({ settled: true, value: 'other' });
+    // One batch per user scope.
+    expect(kvMock.getItems).toHaveBeenCalledTimes(2);
+    expect(kvMock.getItems).toHaveBeenCalledWith('draft:u1', [baseKey, providerKey]);
+    expect(kvMock.getItems).toHaveBeenCalledWith('draft:u2', [baseKey]);
+    renderer.unmount();
   });
 });

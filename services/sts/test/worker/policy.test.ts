@@ -35,6 +35,8 @@ import {
   STS_WEB_INTERNAL_READ_PROXY_ELIGIBILITY_READ,
   STS_WEB_MCP_CATALOG_TOKEN_MINT,
   INTERNAL_READ_PROXY_SECRET_NAMES,
+  STS_POLICY_ENV_GRANT_SECRET_FIELDS,
+  STS_POLICY_SECRET_FIELDS,
 } from '@kilocode/sts-contracts';
 import {
   RETIRED_GATEWAY_CI_BOT_WORKLOADS,
@@ -53,7 +55,13 @@ import { resolveWorkloadSecrets } from '../../src/bundle/resolve';
 import { CLOUDFLARE_DEPLOY_PINS, type CloudflareDeployPins } from '../../src/constants';
 import { loadPolicies, parsePolicySources } from '../../src/policy/load';
 import { policyIndex } from '../../src/policy';
-import { PolicySchema, PolicySnapshotSchema, bundleFolder } from '../../src/policy/schema';
+import {
+  EnvironmentGrantsInputSchema,
+  PolicyInputSchema,
+  PolicySchema,
+  PolicySnapshotSchema,
+  bundleFolder,
+} from '../../src/policy/schema';
 import ciKiloMcpReleasePolicy from '../../policy/ci-kilo-mcp-release.yaml';
 import { WEB_PRODUCTION_SECRET_NAMES } from '../../../../apps/web/src/production-secret-names';
 import {
@@ -472,6 +480,46 @@ describe('policy token grants', () => {
     expectGrantThrow(
       `scopes: ['${autoRoutingScope.scope}']\n`,
       `scope ${autoRoutingScope.scope} may only be granted to workloads ${STS_SCOPE_WORKLOADS[autoRoutingScope.scope].join(', ')}`
+    );
+  });
+
+  it.each([
+    'cloud-agent-next:session.prepare',
+    'cloud-agent-next:balance.bypass',
+    'internal-read-proxy:posthog.read',
+    'internal-read-proxy:tokens.manage',
+    'web:scim.sync',
+    'web:security-notifications.dispatch',
+  ])('refuses %s for a workload outside the shared allowlist', scope => {
+    const allowlist = STS_SCOPE_WORKLOADS[scope as keyof typeof STS_SCOPE_WORKLOADS];
+    expect(() => loadPolicies({ 'app-one.yaml': withGrants(`scopes: ['${scope}']\n`) })).toThrow(
+      `scope ${scope} may only be granted to workloads ${allowlist.join(', ')}`
+    );
+  });
+
+  it.each(['uts:token-exchange', 'uts:work-grant.revoke'])(
+    'refuses %s for a workload with no UTS exchange rule',
+    scope => {
+      expect(() => loadPolicies({ 'app-one.yaml': withGrants(`scopes: ['${scope}']\n`) })).toThrow(
+        scope === 'uts:token-exchange'
+          ? 'requires a UTS exchange rule for workload app-one in production'
+          : 'requires a UTS work-grant exchange rule for workload app-one in production'
+      );
+    }
+  );
+
+  it('allows dev-stack on the local cloud-agent-next scopes in development only', () => {
+    const scopes = `scopes: ['cloud-agent-next:session.prepare']\n`;
+    const devStack = valid
+      .replace('workload: app-one', 'workload: dev-stack')
+      .replace('environments: [production]', 'environments: [development]');
+    const local = loadPolicies({ 'dev-stack.yaml': `${devStack}${scopes}` });
+    expect(local.get('development', 'dev-stack')?.scopes).toEqual([
+      'cloud-agent-next:session.prepare',
+    ]);
+    const production = valid.replace('workload: app-one', 'workload: dev-stack');
+    expect(() => loadPolicies({ 'dev-stack.yaml': `${production}${scopes}` })).toThrow(
+      `scope cloud-agent-next:session.prepare may only be granted to workloads ${STS_SCOPE_WORKLOADS['cloud-agent-next:session.prepare'].join(', ')}`
     );
   });
 
@@ -1223,6 +1271,24 @@ function expectThrow(sources: Record<string, string>, fragment: string): void {
 }
 
 describe('policy schema', () => {
+  it('derives every STS policy secret field from the shared constants', () => {
+    expect(Object.keys(PolicyInputSchema.shape).sort()).toEqual(
+      [
+        'workload',
+        'environments',
+        'identity',
+        'sharedFolder',
+        'scopes',
+        'dynamic',
+        'environmentGrants',
+        ...STS_POLICY_SECRET_FIELDS,
+      ].sort()
+    );
+    expect(Object.keys(EnvironmentGrantsInputSchema.shape).sort()).toEqual(
+      ['scopes', 'dynamic', ...STS_POLICY_ENV_GRANT_SECRET_FIELDS].sort()
+    );
+  });
+
   it('rejects an unknown field at any level', () => {
     expectThrow({ 'app-one.yaml': `${valid}owner: someone\n` }, 'does not match the policy schema');
     expectThrow(
@@ -2435,8 +2501,8 @@ secrets: [APP_TWO_SECRET]
     expect(policyIndex.get('development', 'o11y')).toBeNull();
     expect(policyIndex.get('development', 'audit-relay')).toBeNull();
     expect(policyIndex.has('audit-relay')).toBe(true);
-    // The runtime reads of each callback consumer, production only: both grant the canonical
-    // shared callback row alongside the rollout fallback.
+    // The webhook-agent-ingest consumer reads both callback names in production; security
+    // auto-analysis authenticates callbacks over the service binding and grants only NEXTAUTH_SECRET.
     const callbackSecrets = [
       'CALLBACK_TOKEN_SECRET',
       'NEXTAUTH_SECRET',
@@ -2445,9 +2511,10 @@ secrets: [APP_TWO_SECRET]
     expect(policyIndex.get('production', 'cloudflare-webhook-agent-ingest')?.secrets).toEqual(
       callbackSecrets
     );
-    expect(policyIndex.get('production', 'security-auto-analysis')?.secrets).toEqual(
-      callbackSecrets
-    );
+    expect(policyIndex.get('production', 'security-auto-analysis')?.secrets).toEqual([
+      'NEXTAUTH_SECRET',
+    ]);
+    expect(policyIndex.get('production', 'security-auto-analysis')?.environmentGrants).toEqual({});
     expect(policyIndex.get('development', 'cloudflare-webhook-agent-ingest')).toBeNull();
     expect(policyIndex.get('production', 'not-a-workload')).toBeNull();
   });
@@ -3103,7 +3170,16 @@ describe('the shipped KWF security workload policies', () => {
       'kwf-publisher',
       '105242345012212103847',
       ['uts:bot-token.mint'],
-      publisherGrants,
+      [
+        ...publisherGrants,
+        {
+          grant: 'github-app-token',
+          installation: 'kwf-publisher',
+          repositories: ['Kilo-Org/cloud'],
+          permissions: { checks: 'write' },
+          maxPerHour: 240,
+        },
+      ],
       ['KWF_GPG_SIGNING_KEY', 'KWF_SLACK_ALERT_WEBHOOK_URL'],
     ],
     [
@@ -3181,6 +3257,13 @@ describe('the shipped KWF security workload policies', () => {
             organization_self_hosted_runners: 'write',
           },
           maxPerHour: 120,
+        },
+        {
+          grant: 'github-app-token',
+          installation: 'kwf-readonly',
+          repositories: ['Kilo-Org/cloud'],
+          permissions: { contents: 'read', pull_requests: 'read' },
+          maxPerHour: 60,
         },
       ],
       environmentGrants: {},

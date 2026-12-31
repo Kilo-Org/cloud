@@ -13,8 +13,10 @@ import {
   materializeArtifact,
   type MaterializedArtifact,
   MAX_ARTIFACT_BYTES,
+  MIRROR_SESSION_LIMIT,
   type MirrorMessagePage,
   type MirrorSessionRow,
+  presignArtifactDownloads,
 } from '@/lib/artifacts/artifact-crawl';
 import {
   applyArtifactSnapshot,
@@ -31,13 +33,24 @@ import {
   serializeArtifactMirrorManifest,
 } from '@/lib/artifacts/artifact-mirror-manifest';
 import { notifyArtifactsChanged } from '@/lib/artifacts/artifact-provider-native';
+import {
+  clearMirrorVerifications,
+  currentMirrorVerificationGeneration,
+  forgetMirrorVerifications,
+  hasFreshMirrorVerification,
+  mirrorResolverIdentity,
+  type MirrorVerificationContext,
+  mirrorVerificationKey,
+  mirrorVerificationSessionPrefix,
+  rememberMirrorVerification,
+} from '@/lib/artifacts/artifact-mirror-verification';
 import { currentAuthEpoch, isCurrentAuthEpoch } from '@/lib/auth/auth-epoch';
 import { isSignOutActive } from '@/lib/auth/sign-out-state';
 import * as encryptedKv from '@/lib/persist/encrypted-kv';
 import { readCachedUserId, readCacheScope } from '@/lib/persist/read-cache';
 import { queryClient } from '@/lib/query-client';
 
-export { MIRROR_SESSION_LIMIT } from '@/lib/artifacts/artifact-crawl';
+export { MIRROR_SESSION_LIMIT };
 
 /**
  * The engine that keeps the artifact mirror in step with the signed-in user's
@@ -236,7 +249,27 @@ type SyncRun = {
   generation: number;
   /** The run's clock reading, stamped on each session it advances. */
   now: number;
+  /** Verifications proven this run, committed only after a published state. */
+  pendingVerifications: Map<string, PendingVerification>;
   states: Record<string, MirrorSyncSessionState>;
+  verification: MirrorVerificationContext;
+};
+
+/** A disk check that succeeded this run but waits for publication to be kept. */
+type PendingVerification = {
+  fileIds: string[];
+  key: string;
+  sessionId: string;
+  verifiedAt: number;
+};
+
+/** Cache context for one reconciliation pass. */
+type ReconcileContext = {
+  context: MirrorVerificationContext;
+  deps: ArtifactMirrorSyncDeps;
+  dirty: Set<string>;
+  now: number;
+  pending: Map<string, PendingVerification>;
 };
 
 /** One session being advanced, plus the ids already proven materialized. */
@@ -264,6 +297,9 @@ function artifactNote(overrides: Partial<ArtifactNote> = {}): ArtifactNote {
 // the memo without the older run's completion clearing a newer run's memo.
 let inFlight: Promise<ArtifactMirrorSyncOutcome> | null = null;
 let inFlightGeneration = 0;
+// Last user whose run populated the verification cache, so an account switch
+// drops the previous user's entries instead of only missing on them.
+let lastVerificationUserId: string | null = null;
 
 /**
  * Bring the mirror in line with the signed-in user's sessions. While a run is
@@ -286,6 +322,8 @@ export function syncArtifactMirror(
 export function resetArtifactMirrorSyncState(): void {
   inFlightGeneration += 1;
   inFlight = null;
+  lastVerificationUserId = null;
+  clearMirrorVerifications();
 }
 
 async function runSync(
@@ -317,6 +355,16 @@ async function runSyncOnce(
   if (userId === null) {
     return { status: 'skipped', reason: 'no-user' };
   }
+  if (lastVerificationUserId !== null && lastVerificationUserId !== userId) {
+    clearMirrorVerifications();
+  }
+  lastVerificationUserId = userId;
+  const verification: MirrorVerificationContext = {
+    generation: currentMirrorVerificationGeneration(),
+    epoch,
+    resolverId: mirrorResolverIdentity(deps.mirrorSessionDir),
+    userId,
+  };
 
   const scope = readCacheScope(userId);
   const metaKey = syncMetaItemKey(userId);
@@ -332,6 +380,7 @@ async function runSyncOnce(
     return { status: 'skipped', reason: 'interval' };
   }
   if (!canPublish(epoch)) {
+    clearMirrorVerifications();
     return { status: 'discarded' };
   }
   // The crawl and the publication are the parts that can throw (a transport
@@ -392,10 +441,16 @@ async function runSyncOnce(
 
     // Reconcile only once the run is going ahead, and only the listed sessions'
     // rows: a run the interval gate skips must not pay for disk probes.
+    const pendingVerifications = new Map<string, PendingVerification>();
     const reconciled = reconcileWithDisk(
       { lastRunAt: meta.lastRunAt, sessions: previousSessions },
-      deps,
-      dirty
+      {
+        context: verification,
+        deps,
+        dirty,
+        now,
+        pending: pendingVerifications,
+      }
     );
     const run: SyncRun = {
       budget: { artifacts: MAX_ARTIFACTS_PER_RUN, bytes: MIRROR_BYTE_BUDGET },
@@ -404,14 +459,17 @@ async function runSyncOnce(
       epoch,
       generation,
       now,
+      pendingVerifications,
       states: nextSessionStates(rows, reconciled.sessions, dirty),
+      verification,
     };
     const advanced = await advanceSessions(rows, run);
     if (advanced.discarded || !canPublish(epoch)) {
+      clearMirrorVerifications();
       return { status: 'discarded' };
     }
 
-    const snapshot = applyByteBudget(rows, run.states, dirty);
+    const snapshot = applyByteBudget(rows, run);
     // The index already on disk, read once: comparing against it is what lets an
     // unchanged tree keep its bytes (and its `updatedAt`) instead of being
     // rewritten and re-announced every run.
@@ -430,7 +488,12 @@ async function runSyncOnce(
     const published: ArtifactMirrorManifest =
       previous !== null && !changed ? { ...candidate, updatedAt: previous.updatedAt } : candidate;
     const repaired = deps.applySnapshot(published);
+    if (repaired) {
+      clearMirrorVerifications();
+      run.pendingVerifications.clear();
+    }
     if (!canPublish(epoch)) {
+      clearMirrorVerifications();
       return { status: 'discarded' };
     }
     const items = [
@@ -444,14 +507,41 @@ async function runSyncOnce(
     ];
     await deps.writeStateItems(scope, items);
     if (!canPublish(epoch)) {
+      clearMirrorVerifications();
       return { status: 'discarded' };
     }
     if (removeKeys.length > 0) {
       await deps.removeStateItems(scope, removeKeys);
       if (!canPublish(epoch)) {
+        clearMirrorVerifications();
         return { status: 'discarded' };
       }
     }
+    // Only keep checks whose verified file set still matches what was just
+    // published and persisted; a run that changed a session already dropped its
+    // pending entry before materializing.
+    const publishedSessions = new Map(published.sessions.map(session => [session.id, session]));
+    for (const pending of run.pendingVerifications.values()) {
+      const state = run.states[pending.sessionId];
+      const session = publishedSessions.get(pending.sessionId);
+      if (state !== undefined && session !== undefined) {
+        const stateMatches =
+          state.files.length === pending.fileIds.length &&
+          pending.fileIds.every((id, index) => state.files[index]?.id === id);
+        const sessionMatches =
+          session.files.length === pending.fileIds.length &&
+          pending.fileIds.every((id, index) => session.files[index]?.id === id);
+        if (stateMatches && sessionMatches) {
+          rememberMirrorVerification({
+            generation: verification.generation,
+            key: pending.key,
+            maxEntries: MIRROR_SESSION_LIMIT,
+            verifiedAt: pending.verifiedAt,
+          });
+        }
+      }
+    }
+    run.pendingVerifications.clear();
     // The provider is told to re-query when the tree moved in any of three
     // ways: the index differs from the document on disk (the first index, an
     // added or dropped artifact), the run materialized bytes, or the applied
@@ -479,6 +569,7 @@ async function runSyncOnce(
       failed: advanced.failed,
     };
   } catch {
+    clearMirrorVerifications();
     await recordFailedAttempt({ deps, epoch, metaKey, now, scope });
     return { status: 'failed' };
   }
@@ -536,13 +627,35 @@ async function recordFailedAttempt(attempt: AttemptStamp): Promise<void> {
   }
 }
 
+/** Start one selected session's page read, settling rejections for ordered handling. */
+async function prefetchSessionMessagesPage(
+  sessionId: string,
+  state: MirrorSyncSessionState,
+  deps: ArtifactMirrorSyncDeps
+): Promise<{ error: unknown; ok: false } | { ok: true; page: MirrorMessagePage }> {
+  try {
+    const page = await fetchSessionMessagesPage({ cursor: state.cursor, sessionId }, deps);
+    return { ok: true, page };
+  } catch (error) {
+    return { ok: false, error };
+  }
+}
+
+/** One selected session's page read, settled so a rejection is never unhandled. */
+type PrefetchedSessionPage = {
+  page: Promise<{ error: unknown; ok: false } | { ok: true; page: MirrorMessagePage }>;
+  row: MirrorSessionRow;
+  state: MirrorSyncSessionState;
+};
+
 /**
  * Advance up to {@link MAX_SESSIONS_PER_RUN} not-fully-crawled sessions, one
  * stored message page each, from their saved cursors. The budget goes to the
  * sessions that waited longest (`lastAdvancedAt` ascending, list order breaking
  * ties), so a session that keeps changing cannot hold a slot while the ones
- * behind it starve. Bounded and sequential: each page's cursor is the previous
- * advance's state, so the await is deliberately serial.
+ * behind it starve. The selected page reads are dispatched concurrently, but
+ * their results are consumed and materialized in selection order so shared
+ * budgets, cursor writes, and manifest order stay deterministic.
  */
 async function advanceSessions(rows: MirrorSessionRow[], run: SyncRun): Promise<AdvanceOutcome> {
   const outcome: AdvanceOutcome = { discarded: false, failed: 0, files: 0 };
@@ -559,17 +672,54 @@ async function advanceSessions(rows: MirrorSessionRow[], run: SyncRun): Promise<
   const waitedLongestFirst = candidates.sort(
     (a, b) => (a.state.lastAdvancedAt ?? 0) - (b.state.lastAdvancedAt ?? 0) || a.index - b.index
   );
+  const selected = waitedLongestFirst.slice(0, MAX_SESSIONS_PER_RUN);
+  if (selected.length === 0) {
+    return outcome;
+  }
+  if (!canPublish(run.epoch)) {
+    return { ...outcome, discarded: true };
+  }
 
-  for (const { row, state } of waitedLongestFirst.slice(0, MAX_SESSIONS_PER_RUN)) {
+  // Stamp every selected session before dispatch: an aborted run still spent
+  // its slot, so it must not be first in line again next run. Materializing
+  // into a session can create or replace files, so its verification must be
+  // dropped before any write lands.
+  for (const { row, state } of selected) {
+    state.lastAdvancedAt = run.now;
+    run.dirty.add(row.id);
+    run.pendingVerifications.delete(row.id);
+    forgetMirrorVerifications(mirrorVerificationSessionPrefix(run.verification, row.id));
+  }
+
+  // Dispatch all reads now that the fence held. Attaching both handlers to each
+  // promise keeps a rejected later read from surfacing as unhandled if an
+  // earlier page discards the run or throws before its turn comes up.
+  const pending: PrefetchedSessionPage[] = selected.map(({ row, state }) => ({
+    row,
+    state,
+    page: prefetchSessionMessagesPage(row.id, state, run.deps),
+  }));
+
+  for (const { row, state, page } of pending) {
+    // eslint-disable-next-line no-await-in-loop -- consume pages in selection order
+    const settled = await page;
     if (!canPublish(run.epoch)) {
       return { ...outcome, discarded: true };
     }
-    // Stamped before the await: an aborted run still spent this session's slot,
-    // so it must not be first in line again next run.
-    state.lastAdvancedAt = run.now;
-    run.dirty.add(row.id);
-    // eslint-disable-next-line no-await-in-loop -- sessions advance one page at a time
-    const materialized = await advanceSession(row, state, run);
+    if (!settled.ok) {
+      throw settled.error;
+    }
+    const advance: SessionAdvance = {
+      budget: run.budget,
+      deps: run.deps,
+      epoch: run.epoch,
+      generation: run.generation,
+      known: new Set(state.files.map(file => file.id)),
+      sessionId: row.id,
+      state,
+    };
+    // eslint-disable-next-line no-await-in-loop -- materialization stays sequential so shared budgets and disk writes keep selection order
+    const materialized = await materializePage(settled.page, advance);
     outcome.failed += materialized.failed;
     outcome.files += materialized.files;
     if (materialized.discarded) {
@@ -577,28 +727,6 @@ async function advanceSessions(rows: MirrorSessionRow[], run: SyncRun): Promise<
     }
   }
   return outcome;
-}
-
-/** Read one session's next stored page and materialize what it adds. */
-async function advanceSession(
-  row: MirrorSessionRow,
-  state: MirrorSyncSessionState,
-  run: SyncRun
-): Promise<AdvanceOutcome> {
-  const page = await fetchSessionMessagesPage(
-    { cursor: state.cursor, sessionId: row.id },
-    run.deps
-  );
-  const advance: SessionAdvance = {
-    budget: run.budget,
-    deps: run.deps,
-    epoch: run.epoch,
-    generation: run.generation,
-    known: new Set(state.files.map(file => file.id)),
-    sessionId: row.id,
-    state,
-  };
-  return materializePage(page, advance);
 }
 
 /**
@@ -667,6 +795,42 @@ async function materializePage(
     }
   }
 
+  // Check the session folder before any authenticated presign runs: when there
+  // is no browsable container (or it cannot be created) no artifact can be
+  // written, so a page retried on every run must not spend presign mutations.
+  // The fence and the run budget are checked first so a stale or exhausted run
+  // never creates a directory for a page it cannot attempt.
+  if (!canPublish(advance.epoch)) {
+    return { ...outcome, discarded: true };
+  }
+  const canAttempt = advance.budget.artifacts > 0 && advance.budget.bytes >= MAX_ARTIFACT_BYTES;
+  const staging = candidates.length > 0 && canAttempt ? preflightSessionStaging(advance) : null;
+
+  // Issue the eligible sandbox presigns before any download slot starts, in
+  // synchronous chunks so tRPC's batch link coalesces the page's presigns into
+  // one HTTP batch request per chunk instead of one per download wave. The run
+  // budget bounds the chunk and the first candidates, later chunks are fetched
+  // only as workers reach them, and a tripped fence skips new chunks.
+  let pageDeps = advance.deps;
+  if (staging?.kind === 'ready') {
+    const eligible = candidates.slice(0, advance.budget.artifacts);
+    pageDeps = await presignArtifactDownloads(
+      eligible.map(entry => entry.artifact),
+      advance.deps,
+      {
+        chunkSize: () =>
+          Math.max(
+            MAX_CONCURRENT_ARTIFACT_DOWNLOADS,
+            Math.floor(advance.budget.bytes / MAX_ARTIFACT_BYTES)
+          ),
+        shouldContinue: () => canPublish(advance.epoch),
+      }
+    );
+    if (!canPublish(advance.epoch)) {
+      return { ...outcome, discarded: true };
+    }
+  }
+
   let nextCandidate = 0;
   const pool = { activeDownloads: 0, discarded: false };
   const waiters: (() => void)[] = [];
@@ -700,7 +864,7 @@ async function materializePage(
     pool.activeDownloads += 1;
     let spentBytes = 0;
     try {
-      const result = await materializeArtifact(artifact, staged.staging, advance.deps);
+      const result = await materializeArtifact(artifact, staged.staging, pageDeps);
       spentBytes = result.ok ? result.size : 0;
       // The download is the run's longest await, and sign-out can land inside
       // it: teardown has already dropped the mirror by then, so the fence is
@@ -720,13 +884,26 @@ async function materializePage(
   }
 
   function prepareStagedTarget(candidate: PageArtifact): StagedTarget | null {
+    if (staging === null) {
+      return null;
+    }
+    if (staging.kind !== 'ready') {
+      if (staging.kind === 'failed') {
+        advance.budget.artifacts -= 1;
+        candidate.note = artifactNote({ failed: 1, retryable: true });
+      } else {
+        candidate.note = artifactNote();
+      }
+      return null;
+    }
     try {
-      const staged = mirrorStagedTarget(advance.sessionId, candidate.artifact, advance);
+      const staged = mirrorStagedTarget(staging.directory, candidate.artifact, advance);
       if (staged === null) {
         candidate.note = artifactNote();
       }
       return staged;
     } catch {
+      advance.budget.artifacts -= 1;
       candidate.note = artifactNote({ failed: 1, retryable: true });
       return null;
     }
@@ -876,25 +1053,47 @@ function commitDownload(entry: PageArtifact, advance: SessionAdvance): ArtifactN
 /** This run's private staging file, plus the canonical path it becomes. */
 type StagedTarget = { canonical: File; staging: File };
 
+/** Whether the session folder can accept artifacts, is missing, or failed. */
+type StagingPreflight =
+  | { directory: Directory; kind: 'ready' }
+  | { kind: 'unavailable' }
+  | { kind: 'failed' };
+
 /**
- * The target files for one artifact, with its session folder created first
- * because a run materializes before the snapshot creates the layout. Null means
- * this build has nowhere browsable to put the bytes. Filesystem errors throw so
- * the caller holds the page for a retry instead of treating it as a no-op.
+ * Resolve and create the session folder once per page before any presign work.
+ * `unavailable` is a build with nowhere browsable to put the bytes; `failed` is
+ * a filesystem error, so the page is held for a retry instead of treated as a
+ * no-op.
+ */
+function preflightSessionStaging(advance: SessionAdvance): StagingPreflight {
+  if (!isSafeMirrorPathSegment(advance.sessionId)) {
+    return { kind: 'unavailable' };
+  }
+  try {
+    const directory = advance.deps.mirrorSessionDir(advance.sessionId);
+    if (directory === null) {
+      return { kind: 'unavailable' };
+    }
+    directory.create({ idempotent: true, intermediates: true });
+    return { directory, kind: 'ready' };
+  } catch {
+    return { kind: 'failed' };
+  }
+}
+
+/**
+ * The target files for one artifact in the preflighted session folder. Null
+ * means the artifact id cannot name a file; the folder itself was already
+ * created by {@link preflightSessionStaging}.
  */
 function mirrorStagedTarget(
-  sessionId: string,
+  directory: Directory,
   artifact: CrawledArtifact,
   advance: SessionAdvance
 ): StagedTarget | null {
-  if (!isSafeMirrorPathSegment(sessionId) || !isSafeMirrorPathSegment(artifact.id)) {
+  if (!isSafeMirrorPathSegment(artifact.id)) {
     return null;
   }
-  const directory = advance.deps.mirrorSessionDir(sessionId);
-  if (directory === null) {
-    return null;
-  }
-  directory.create({ idempotent: true, intermediates: true });
   return {
     canonical: new File(directory, artifact.id),
     staging: new File(directory, stagingFileName(artifact.id, advance.generation)),
@@ -1002,11 +1201,8 @@ function withoutAttempts(attempts: MirrorSyncSessionState['attempts'], artifactI
 }
 
 /** The snapshot the run applies, and the crawl state after the budget's eviction. */
-function applyByteBudget(
-  rows: MirrorSessionRow[],
-  states: Record<string, MirrorSyncSessionState>,
-  dirty: Set<string>
-): ArtifactMirrorSession[] {
+function applyByteBudget(rows: MirrorSessionRow[], run: SyncRun): ArtifactMirrorSession[] {
+  const { states, dirty } = run;
   const artifactsBySession = new Map<string, MaterializedArtifact[]>();
   for (const [id, state] of Object.entries(states)) {
     if (state.files.length > 0) {
@@ -1027,6 +1223,8 @@ function applyByteBudget(
       const kept = new Set(session.files.map(file => file.id));
       state.files = state.files.filter(file => kept.has(file.id));
       dirty.add(session.id);
+      run.pendingVerifications.delete(session.id);
+      forgetMirrorVerifications(mirrorVerificationSessionPrefix(run.verification, session.id));
     }
   }
   return snapshot;
@@ -1053,18 +1251,14 @@ function canPublish(epoch: number): boolean {
  * it cannot inspect keeps its stored state, because this probe reads the
  * filesystem and must not fail a run.
  */
-function reconcileWithDisk(
-  state: MirrorSyncState,
-  deps: ArtifactMirrorSyncDeps,
-  dirty: Set<string>
-): MirrorSyncState {
+function reconcileWithDisk(state: MirrorSyncState, reconcile: ReconcileContext): MirrorSyncState {
   const sessions: Record<string, MirrorSyncSessionState> = {};
   for (const [sessionId, session] of Object.entries(state.sessions)) {
     if (isSafeMirrorPathSegment(sessionId)) {
-      const reconciled = reconcileSession(sessionId, session, deps);
+      const reconciled = reconcileSession(sessionId, session, reconcile);
       sessions[sessionId] = reconciled;
       if (reconciled !== session) {
-        dirty.add(sessionId);
+        reconcile.dirty.add(sessionId);
       }
     }
   }
@@ -1083,23 +1277,55 @@ function reconcileWithDisk(
 function reconcileSession(
   sessionId: string,
   session: MirrorSyncSessionState,
-  deps: ArtifactMirrorSyncDeps
+  reconcile: ReconcileContext
 ): MirrorSyncSessionState {
+  const { context, deps, now, pending } = reconcile;
   const safeFiles = session.files.filter(file => isSafeMirrorPathSegment(file.id));
   if (safeFiles.length === 0) {
     return reconciledSession(session, safeFiles);
   }
-  let present = safeFiles;
+  let directory: Directory | null = null;
   try {
-    const directory = deps.mirrorSessionDir(sessionId);
-    // No browsable container means nothing was ever materialized there, so the
-    // state is kept as it is. A deleted session folder means the crawl restarts
-    // from the first page.
-    if (directory !== null) {
-      present = directory.exists ? presentStoredFiles(directory, safeFiles) : [];
+    directory = deps.mirrorSessionDir(sessionId);
+  } catch {
+    return reconciledSession(session, safeFiles);
+  }
+  // No browsable container means nothing was ever materialized there, so the
+  // state is kept as it is without caching it as verified.
+  if (directory === null) {
+    return reconciledSession(session, safeFiles);
+  }
+  const cacheable = safeFiles.length === session.files.length;
+  const key = cacheable
+    ? mirrorVerificationKey(context, sessionId, {
+        directoryUri: directory.uri,
+        fileIds: safeFiles.map(file => file.id),
+        updatedAt: session.updatedAt,
+      })
+    : null;
+  if (key !== null && hasFreshMirrorVerification(key, now)) {
+    return session;
+  }
+  let present = safeFiles;
+  let listed = false;
+  try {
+    // A deleted session folder means the crawl restarts from the first page.
+    if (directory.exists) {
+      present = presentStoredFiles(directory, safeFiles);
+      listed = true;
+    } else {
+      present = [];
     }
   } catch {
     present = safeFiles;
+  }
+  if (key !== null && listed && present.length === safeFiles.length) {
+    pending.set(sessionId, {
+      fileIds: safeFiles.map(file => file.id),
+      key,
+      sessionId,
+      verifiedAt: now,
+    });
   }
   return reconciledSession(session, present);
 }

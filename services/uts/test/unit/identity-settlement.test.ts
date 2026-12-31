@@ -1,13 +1,15 @@
 import { createHash } from 'node:crypto';
 import type pg from 'pg';
-import { describe, expect, it } from 'vitest';
+import { describe, expect, it, vi } from 'vitest';
 import { createUtsDb } from '../../src/db/client';
 import {
+  assertCurrentSignInSso,
   openBrowserSession,
   signInWithMethod,
   ssoDecisionForAccount,
   ssoRequiredForSignIn,
 } from '../../src/signin/identity-settlement';
+import { completeSignIn } from '../../src/signin/passkey/store';
 
 const ACCOUNT = 'aaaaaaaa-aaaa-4aaa-8aaa-aaaaaaaaaaaa';
 const METHOD = 'bbbbbbbb-bbbb-4bbb-8bbb-bbbbbbbbbbbb';
@@ -166,6 +168,7 @@ describe('ssoRequiredForSignIn', () => {
         checkedDomain: 'example.com',
         required: false,
         domainAuthority: { kind: 'absent' },
+        liveAuthority: NOT_FOUND_SSO,
       });
       expect(queries).toHaveLength(1);
       const text = queries[0].text;
@@ -256,7 +259,12 @@ describe('signInWithMethod', () => {
       },
       'email_code',
       undefined,
-      { checkedAccountId: ACCOUNT, checkedDomain: 'example.com', required: false },
+      {
+        checkedAccountId: ACCOUNT,
+        checkedDomain: 'example.com',
+        required: false,
+        liveAuthority: NOT_FOUND_SSO,
+      },
       null,
       null
     );
@@ -399,69 +407,245 @@ describe('signInWithMethod', () => {
     ).toBe(true);
   });
 
-  it('fences optional->required domain SSO flips via DB authority_holds and subject_operations with zero in-tx HTTP', async () => {
-    const orgId = '11111111-1111-4111-8111-111111111111';
-    let ssoCalls = 0;
-    const liveSso = async () => {
-      ssoCalls += 1;
-      return {
-        outcome: 'ok' as const,
-        appOrganizationId: orgId,
-        orgName: 'Acme',
-        workosOrganizationId: 'org_workos_acme',
-        workosConnectionIds: ['conn_workos_acme'],
-        workosConnectionId: 'conn_workos_acme',
-        verifiedDomains: ['example.com'],
-        enforcement: 'optional' as const,
-        organization_authority_version: 42,
+  const emailIdentity = {
+    provider: 'email' as const,
+    subject: 'user@example.com',
+    email: 'user@example.com',
+    connectionId: null,
+    workosOrganizationId: null,
+  };
+
+  const domainAuthority = (enforcement: 'optional' | 'required', version: number) => ({
+    outcome: 'ok' as const,
+    appOrganizationId: '11111111-1111-4111-8111-111111111111',
+    orgName: 'Acme',
+    workosOrganizationId: 'org_workos_acme',
+    workosConnectionIds: ['conn_workos_acme'],
+    workosConnectionId: 'conn_workos_acme',
+    verifiedDomains: ['example.com'],
+    enforcement,
+    organization_authority_version: version,
+  });
+
+  it.each(['optional', 'absent'] as const)(
+    're-checks a prefetched %s domain policy after the lock and retries when it becomes required',
+    async initial => {
+      const calls: {
+        request: unknown;
+        options?: { signal?: AbortSignal; allowCachedDomainMiss?: boolean };
+      }[] = [];
+      const liveSso = async (
+        request: unknown,
+        options?: { signal?: AbortSignal; allowCachedDomainMiss?: boolean }
+      ) => {
+        calls.push({ request, options });
+        if (calls.length === 1)
+          return initial === 'optional'
+            ? domainAuthority('optional', 1)
+            : ({ outcome: 'not_found' } as const);
+        return domainAuthority('required', 2);
       };
-    };
-    // Prefetch runs strictly outside the transaction and captures `organizationAuthorityVersion`.
-    const prefetched = await ssoDecisionForAccount(liveSso, {
+      const prefetched = await ssoDecisionForAccount(liveSso, {
+        id: ACCOUNT,
+        email: 'user@example.com',
+      });
+      expect(prefetched.required).toBe(false);
+      expect(prefetched.liveAuthority).toBe(liveSso);
+
+      const { db, queries } = fakeDb({ settled: settledRow({ touchLastUsedAt: false }) });
+      await expect(
+        signInWithMethod(
+          db,
+          sessionInput,
+          emailIdentity,
+          'email_code',
+          undefined,
+          prefetched,
+          null,
+          null
+        )
+      ).rejects.toMatchObject({ failure: 'retryable', sqlState: '40001' });
+
+      expect(calls).toHaveLength(2);
+      expect(calls[1]!.request).toEqual({ kind: 'domain', domain: 'example.com' });
+      expect(calls[1]!.options?.signal).toBeInstanceOf(AbortSignal);
+      expect(calls[1]!.options?.allowCachedDomainMiss).not.toBe(true);
+      expect(queries).toHaveLength(1);
+      expect(
+        queries.some(query => /insert into\s+(?:"uts"\.)?"browser_sessions"/i.test(query.text))
+      ).toBe(false);
+    }
+  );
+
+  it('proceeds when the post-lock re-check stays absent or optional', async () => {
+    for (const scenario of ['absent', 'optional'] as const) {
+      let calls = 0;
+      const liveSso = async () => {
+        calls += 1;
+        if (scenario === 'absent') return { outcome: 'not_found' as const };
+        return domainAuthority('optional', calls);
+      };
+      const prefetched = await ssoDecisionForAccount(liveSso, {
+        id: ACCOUNT,
+        email: 'user@example.com',
+      });
+      const { db, queries } = fakeDb({ settled: settledRow({ touchLastUsedAt: false }) });
+
+      await expect(
+        signInWithMethod(
+          db,
+          sessionInput,
+          emailIdentity,
+          'email_code',
+          undefined,
+          prefetched,
+          null,
+          null
+        )
+      ).resolves.toMatchObject({ outcome: 'signed_in' });
+      expect(calls).toBe(2);
+      expect(
+        queries.some(query => /insert into\s+(?:"uts"\.)?"browser_sessions"/i.test(query.text))
+      ).toBe(true);
+    }
+  });
+
+  it('fails closed when the live re-check is unavailable, misconfigured, or throws', async () => {
+    const prefetched = await ssoDecisionForAccount(NOT_FOUND_SSO, {
       id: ACCOUNT,
       email: 'user@example.com',
     });
-    expect(ssoCalls).toBe(1);
-    expect(prefetched.required).toBe(false);
-    expect(prefetched.domainAuthority).toMatchObject({
-      kind: 'ok',
-      appOrganizationId: orgId,
-      organizationAuthorityVersion: 42,
-    });
+    for (const liveAuthority of [
+      async () => ({ outcome: 'retry' as const }),
+      async () => ({
+        outcome: 'misconfigured' as const,
+        reason: 'multiple_connections' as const,
+      }),
+      async () => {
+        throw new Error('authority down');
+      },
+    ]) {
+      await expect(assertCurrentSignInSso({ ...prefetched, liveAuthority })).rejects.toMatchObject({
+        failure: 'retryable',
+        sqlState: '40001',
+      });
+    }
+  });
 
-    // When a concurrent organization authority bump (optional->required) or prepared hold causes
-    // the post-lock DB fence to exclude `inserted_session`, settlement throws retryable 40001
-    // with ZERO outbound SSO HTTP calls inside the transaction.
+  it('fails closed when liveAuthority is missing for a non-empty checked domain', async () => {
+    const decision = {
+      checkedAccountId: ACCOUNT,
+      checkedDomain: 'example.com',
+      required: false,
+    };
+    await expect(assertCurrentSignInSso(decision)).rejects.toMatchObject({
+      failure: 'retryable',
+      sqlState: '40001',
+    });
+    const { db, queries } = fakeDb({ settled: settledRow({ touchLastUsedAt: false }) });
+    await expect(
+      signInWithMethod(
+        db,
+        sessionInput,
+        emailIdentity,
+        'email_code',
+        undefined,
+        decision,
+        null,
+        null
+      )
+    ).rejects.toMatchObject({ failure: 'retryable', sqlState: '40001' });
+    expect(queries).toHaveLength(1);
+    expect(
+      queries.some(query => /insert into\s+(?:"uts"\.)?"browser_sessions"/i.test(query.text))
+    ).toBe(false);
+  });
+
+  it('skips the live domain re-check when the account has no primary email domain', async () => {
+    await expect(
+      assertCurrentSignInSso({ checkedAccountId: ACCOUNT, checkedDomain: '', required: false })
+    ).resolves.toBeUndefined();
     const { db, queries } = fakeDb({
-      settled: settledRow({ touchLastUsedAt: false }),
-      session: null,
+      settled: settledRow({ email: '', touchLastUsedAt: false }),
     });
     await expect(
       signInWithMethod(
         db,
         sessionInput,
-        {
-          provider: 'email',
-          subject: 'user@example.com',
-          email: 'user@example.com',
-          connectionId: null,
-          workosOrganizationId: null,
-        },
+        emailIdentity,
         'email_code',
         undefined,
-        prefetched,
+        { checkedAccountId: ACCOUNT, checkedDomain: '', required: false },
         null,
         null
       )
-    ).rejects.toMatchObject({ failure: 'retryable', sqlState: '40001' });
+    ).resolves.toMatchObject({ outcome: 'signed_in' });
+    expect(queries).toHaveLength(3);
+  });
 
-    expect(ssoCalls).toBe(1);
-    expect(queries).toHaveLength(2);
-    const insertSql = queries[1]!.text;
-    expect(insertSql).toMatch(/from\s+(?:"uts"\.)?"authority_holds"\s+as h/i);
-    expect(insertSql).toMatch(/from\s+(?:"uts"\.)?"subject_operations"\s+as so/i);
-    expect(insertSql).toMatch(/"source_version"\s*>/i);
-    expect(queries[1]!.values).toContain(orgId);
-    expect(queries[1]!.values).toContain('42');
+  it('times out the live domain re-check and ignores a late rejection', async () => {
+    vi.useFakeTimers();
+    try {
+      let rejectLate!: (reason: unknown) => void;
+      const liveAuthority = () =>
+        new Promise<never>((_, reject) => {
+          rejectLate = reject;
+        });
+      const outcome = assertCurrentSignInSso({
+        checkedAccountId: ACCOUNT,
+        checkedDomain: 'example.com',
+        required: false,
+        liveAuthority,
+      }).catch(error => error);
+      await vi.advanceTimersByTimeAsync(2000);
+      const error = await outcome;
+      expect(error).toMatchObject({ failure: 'retryable', sqlState: '40001' });
+      rejectLate(new Error('late failure'));
+      await Promise.resolve();
+    } finally {
+      vi.useRealTimers();
+    }
+  });
+
+  it('re-checks the domain policy after the passkey lock before inserting a session', async () => {
+    const liveAuthority = vi.fn(async () => domainAuthority('required', 2));
+    const execute = vi.fn().mockResolvedValue({
+      rows: [
+        {
+          rp_id: 'app.kilo.ai',
+          account_id: ACCOUNT,
+          status: 'active',
+          email: 'user@example.com',
+        },
+      ],
+      fields: [],
+      rowCount: 1,
+      command: 'SELECT',
+    });
+    const tx = { execute } as unknown as Parameters<typeof completeSignIn>[0];
+
+    await expect(
+      completeSignIn(
+        tx,
+        {
+          challengeHash: new Uint8Array(32).fill(1),
+          passkeyId: 'dddddddd-dddd-4ddd-8ddd-dddddddddddd',
+          previousCount: 0n,
+          newCount: 1n,
+          backedUp: false,
+          environment: ENVIRONMENT,
+          sessionTokenHash: TOKEN_HASH,
+          network: NETWORK,
+        },
+        {
+          checkedAccountId: ACCOUNT,
+          checkedDomain: 'example.com',
+          required: false,
+          liveAuthority,
+        }
+      )
+    ).rejects.toMatchObject({ failure: 'retryable', sqlState: '40001' });
+    expect(liveAuthority).toHaveBeenCalledTimes(1);
+    expect(execute).toHaveBeenCalledTimes(1);
   });
 });

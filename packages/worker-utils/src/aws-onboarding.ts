@@ -1,5 +1,7 @@
 import { z } from 'zod';
 import { buildAwsEc2PutSecretAad } from '@kilocode/encryption/gcp-kms';
+import { AWS_SETUP_UNAVAILABLE_CODE } from '@kilocode/app-shared/cloud-agent-error';
+import { ByocSetupStatusSchema } from '@kilocode/db/schema-types';
 import {
   AWS_BYOC_ENVELOPE_KEY_ID,
   awsBucketSchema,
@@ -43,6 +45,18 @@ export function withAwsSetupOwner<T extends z.ZodRawShape>(shape: T) {
     z.object({ ...shape, ...awsSetupOwnerVariants.user }),
   ]);
 }
+export const AWS_EC2_BYOC_PROVIDER = 'aws-ec2';
+export const awsEc2ByocProviderSchema = z.literal(AWS_EC2_BYOC_PROVIDER);
+export const awsByocConnectionQuerySchema = withAwsSetupOwner({
+  provider: awsEc2ByocProviderSchema,
+  credentialId: z.uuid().optional(),
+});
+export const awsByocConnectionSchema = withAwsSetupOwner({
+  credentialId: z.uuid(),
+  setupStatus: ByocSetupStatusSchema,
+  credentialsEncrypted: z.unknown(),
+});
+export type AwsByocConnection = z.infer<typeof awsByocConnectionSchema>;
 export const awsSetupBindingSchema = z
   .object({
     owner: awsSetupOwnerSchema,
@@ -85,7 +99,7 @@ export const awsEc2ByocReleaseSchema = z
 export const awsEc2SetupIntentSchema = z
   .object({
     ...setupIntentFields,
-    provider: z.literal('aws-ec2'),
+    provider: awsEc2ByocProviderSchema,
     installation: z.uuid(),
     release: awsEc2ByocReleaseSchema,
   })
@@ -135,7 +149,7 @@ export function awsEc2ConfigurationEnvelope(owner: AwsSetupOwner, credentialId: 
 }
 
 export const AWS_SETUP_ERRORS = {
-  byoc_aws_setup_unavailable: 'AWS setup is unavailable. Try again later.',
+  [AWS_SETUP_UNAVAILABLE_CODE]: 'AWS setup is unavailable. Try again later.',
   byoc_aws_role_unavailable:
     'Kilo could not assume this AWS role. Check the role ARN and trust policy.',
   byoc_aws_external_id_not_enforced:

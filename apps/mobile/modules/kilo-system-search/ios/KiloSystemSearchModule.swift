@@ -25,7 +25,7 @@ import UniformTypeIdentifiers
 /// exactly once by `consumePendingRoute`.
 enum KiloSystemSearchStore {
   static let domainIdentifier = "kilo-system-search"
-  static let ledgerKey = "kilo-system-search-indexed-fingerprints"
+  static let ledgerKey = KiloSystemSearchLedger.ledgerKey
   static let pendingRouteKey = KiloSystemSearchPendingRoute.pendingRouteKey
   static let openNotification = Notification.Name("kilo-system-search-open")
 
@@ -79,7 +79,7 @@ public final class KiloSystemSearchModule: Module {
     // `CSSearchableIndex` cannot enumerate what it holds, so the module answers
     // from its own ledger of `id -> fingerprint`.
     AsyncFunction("indexedFingerprints") { () -> [String: String] in
-      Self.ledger()
+      KiloSystemSearchLedger.shared.snapshot()
     }
 
     AsyncFunction("clear") { (promise: Promise) in
@@ -146,7 +146,7 @@ public final class KiloSystemSearchModule: Module {
     guard cleared else {
       return
     }
-    UserDefaults.standard.removeObject(forKey: KiloSystemSearchStore.ledgerKey)
+    KiloSystemSearchLedger.shared.clear()
     promise.resolve()
   }
 
@@ -198,9 +198,9 @@ public final class KiloSystemSearchModule: Module {
 
   private static func indexTimeoutError() -> Exception {
     Exception(
-      name: "ERR_SYSTEM_SEARCH_TIMEOUT",
+      name: SystemSearchContract.timeoutErrorCode,
       description: timeoutMessage,
-      code: "ERR_SYSTEM_SEARCH_TIMEOUT"
+      code: SystemSearchContract.timeoutErrorCode
     )
   }
 
@@ -252,14 +252,11 @@ public final class KiloSystemSearchModule: Module {
     )
   }
 
-  private static func ledger() -> [String: String] {
-    UserDefaults.standard.dictionary(forKey: KiloSystemSearchStore.ledgerKey) as? [String: String] ?? [:]
-  }
-
   private static func commitLedger(add: [SystemSearchRecord], removeIds: [String]) {
-    var ledger = Self.ledger()
-    removeIds.forEach { ledger[$0] = nil }
-    add.forEach { ledger[$0.id] = $0.fingerprint }
-    UserDefaults.standard.set(ledger, forKey: KiloSystemSearchStore.ledgerKey)
+    var additions: [String: String] = [:]
+    for record in add {
+      additions[record.id] = record.fingerprint
+    }
+    KiloSystemSearchLedger.shared.commit(additions: additions, removeIds: removeIds)
   }
 }

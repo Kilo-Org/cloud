@@ -166,6 +166,15 @@ const GITHUB_REFRESH_INSTALLATION_IP_ALLOW_LIST_MESSAGE =
 const GITHUB_REFRESH_INSTALLATION_INACTIVE_MESSAGE =
   'This GitHub connection is disconnected or incomplete. Reconnect it to restore access, then refresh.';
 
+const GITHUB_INSTALLATION_REPOSITORY_PREVIEW_LIMIT = 10;
+
+const getInstallationInput = z
+  .object({
+    organizationId: z.string().uuid().optional(),
+    includeRepositoriesPreview: z.boolean().optional(),
+  })
+  .optional();
+
 /**
  * Reads the installation's repositories, answering a listing that passed the
  * adapter's pagination budget as a permanent `PAYLOAD_TOO_LARGE` instead of a
@@ -759,7 +768,7 @@ export const githubAppsRouter = createTRPCRouter({
     }),
 
   // Get GitHub App installation status
-  getInstallation: baseProcedure.input(optionalOrgInput).query(async ({ ctx, input }) => {
+  getInstallation: baseProcedure.input(getInstallationInput).query(async ({ ctx, input }) => {
     if (input?.organizationId) {
       await ensureOrganizationAccess(ctx, input.organizationId);
     }
@@ -778,6 +787,10 @@ export const githubAppsRouter = createTRPCRouter({
     const status = (pendingApproval?.status as string) || null;
     const isInstalled = isPlatformIntegrationHealthy(integration);
 
+    const repositories = requireNumericPlatformRepositories(integration.repositories);
+    const repositoryCount = repositories?.length ?? 0;
+    const includeRepositoriesPreview = input?.includeRepositoriesPreview === true;
+
     return {
       installed: isInstalled,
       installation: {
@@ -793,7 +806,10 @@ export const githubAppsRouter = createTRPCRouter({
         permissions: integration.permissions,
         events: integration.scopes,
         repositorySelection: integration.repository_access,
-        repositories: requireNumericPlatformRepositories(integration.repositories),
+        repositories: includeRepositoriesPreview
+          ? (repositories?.slice(0, GITHUB_INSTALLATION_REPOSITORY_PREVIEW_LIMIT) ?? null)
+          : (repositories ?? null),
+        repositoryCount,
         suspendedAt: integration.suspended_at,
         suspendedBy: integration.suspended_by,
         installedAt: integration.installed_at,

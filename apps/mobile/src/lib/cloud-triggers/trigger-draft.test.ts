@@ -91,6 +91,73 @@ describe('withRunAsCreator', () => {
   });
 });
 
+describe('skipIfRunning', () => {
+  it('starts a new draft off and seeds an existing trigger from its stored setting', () => {
+    expect(createTriggerDraft(TIME_ZONE).skipIfRunning).toBe(false);
+    expect(triggerDraftFromDetail(detail({ skipIfRunning: true })).skipIfRunning).toBe(true);
+    expect(triggerDraftFromDetail(detail()).skipIfRunning).toBe(false);
+  });
+
+  it('carries the setting in create and update payloads, including turning it off', () => {
+    const enabled = webhookDraft({ skipIfRunning: true });
+    expect(buildCreateInput(enabled, undefined)).toMatchObject({ skipIfRunning: true });
+    expect(
+      buildUpdateInput(enabled, { triggerId: 'nightly-deps', authConfigured: false })
+    ).toMatchObject({ skipIfRunning: true });
+
+    const disabled = webhookDraft({ skipIfRunning: false });
+    expect(buildCreateInput(disabled, undefined)).toMatchObject({ skipIfRunning: false });
+    expect(
+      buildUpdateInput(disabled, { triggerId: 'nightly-deps', authConfigured: false })
+    ).toMatchObject({ skipIfRunning: false });
+  });
+});
+
+describe('sandboxAllocation', () => {
+  it('starts Automatic and seeds an existing trigger from its saved allocation', () => {
+    expect(createTriggerDraft(TIME_ZONE).sandboxAllocation).toBeNull();
+    expect(
+      triggerDraftFromDetail(detail({ sandboxAllocation: 'aws-ec2-8g' })).sandboxAllocation
+    ).toBe('aws-ec2-8g');
+    expect(triggerDraftFromDetail(detail()).sandboxAllocation).toBeNull();
+  });
+
+  it('omits Automatic from create and includes a chosen allocation', () => {
+    const automatic = webhookDraft();
+    expect(buildCreateInput(automatic, undefined)).not.toHaveProperty('sandboxAllocation');
+    const selected = webhookDraft({ sandboxAllocation: 'cloudflare-containers-standard-4' });
+    expect(buildCreateInput(selected, undefined)).toMatchObject({
+      sandboxAllocation: 'cloudflare-containers-standard-4',
+    });
+  });
+
+  it('omits an unchanged saved allocation and sends set or clear on edit', () => {
+    const saved = triggerDraftFromDetail(detail({ sandboxAllocation: 'aws-ec2-8g' }));
+    const context = {
+      triggerId: 'nightly-deps',
+      authConfigured: false,
+      initialSandboxAllocation: 'aws-ec2-8g' as const,
+    };
+    expect(buildUpdateInput(saved, context)).not.toHaveProperty('sandboxAllocation');
+    expect(
+      buildUpdateInput({ ...saved, sandboxAllocation: 'cloudflare-containers-standard-3' }, context)
+    ).toMatchObject({ sandboxAllocation: 'cloudflare-containers-standard-3' });
+    expect(buildUpdateInput({ ...saved, sandboxAllocation: null }, context)).toMatchObject({
+      sandboxAllocation: null,
+    });
+  });
+
+  it('keeps an unchanged saved legacy allocation omitted from the update payload', () => {
+    const saved = triggerDraftFromDetail(detail({ sandboxAllocation: 'isolated-standard' }));
+    const input = buildUpdateInput(saved, {
+      triggerId: 'nightly-deps',
+      authConfigured: false,
+      initialSandboxAllocation: 'isolated-standard',
+    });
+    expect(input).not.toHaveProperty('sandboxAllocation');
+  });
+});
+
 describe('readBodySchema', () => {
   it('treats an empty field as no schema', () => {
     expect(readBodySchema('   ')).toBeNull();
@@ -206,6 +273,7 @@ describe('buildCreateInput', () => {
       bodySchema: { type: 'object' },
       autoCommit: true,
       condenseOnComplete: false,
+      skipIfRunning: false,
       webhookAuth: { header: 'x-secret', secret: 'super-secret-value' },
     });
   });

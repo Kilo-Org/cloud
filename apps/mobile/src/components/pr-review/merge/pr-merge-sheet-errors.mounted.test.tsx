@@ -1,9 +1,10 @@
 import './pr-merge-sheet.test-mocks';
-import { describe, expect, it } from 'vitest';
+import { afterEach, describe, expect, it } from 'vitest';
 import { type ProviderPrMergeState } from '@kilocode/app-shared/provider-review';
 import { act } from '@/test/renderer';
 import { i18n } from '@/i18n';
 import {
+  PR_OPERATION_NOT_RECORDED_COPY_KEY,
   PR_OPERATION_PERSISTENCE_FAILED_MESSAGE,
   prOperationNotAdmittedError,
 } from '@/lib/pr-review/merge/pr-operation-ledger';
@@ -38,6 +39,10 @@ const allowed: ProviderPrMergeState = {
   conflicts: false,
   blockedReasons: [],
 };
+
+afterEach(async () => {
+  await i18n.changeLanguage('en');
+});
 
 describe('PrMergeSheet mounted errors', () => {
   it.each([
@@ -120,11 +125,15 @@ describe('PrMergeSheet mounted errors', () => {
     expect(state.merge.mutateAsync).toHaveBeenCalledOnce();
   });
 
-  it('does not allow retry after persistence of the operation outcome failed', async () => {
+  it('localizes the persistence-failure copy instead of showing the raw wire marker', async () => {
+    await i18n.changeLanguage('fr');
+    const localized = i18n.t(PR_OPERATION_NOT_RECORDED_COPY_KEY);
+    expect(localized).not.toBe(PR_OPERATION_PERSISTENCE_FAILED_MESSAGE);
     state.merge.error = new Error(PR_OPERATION_PERSISTENCE_FAILED_MESSAGE);
     const renderer = await mount();
-    expect(visibleText(renderer)).toContain(PR_OPERATION_PERSISTENCE_FAILED_MESSAGE);
-    expect(button(renderer, 'Merge').props.disabled).toBe(true);
+    expect(visibleText(renderer)).toContain(localized);
+    expect(visibleText(renderer)).not.toContain(PR_OPERATION_PERSISTENCE_FAILED_MESSAGE);
+    expect(button(renderer, i18n.t('prReview.merge.merge')).props.disabled).toBe(true);
   });
 
   it('does not offer a retry when the intent store refused the merge', async () => {

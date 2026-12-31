@@ -95,10 +95,7 @@ export const WORKER_SECRET_CONTRACTS = {
       CALLBACK_TOKEN_SECRET: 'CALLBACK_TOKEN_SECRET',
       NEXTAUTH_SECRET: 'NEXTAUTH_SECRET',
     },
-    canonicalStsNames: {
-      CALLBACK_TOKEN_SECRET: 'CODE_REVIEW_CALLBACK_TOKEN_SECRET',
-    },
-    localOnlyReaderNames: [],
+    localOnlyReaderNames: ['CALLBACK_TOKEN_SECRET'],
   },
   'cloudflare-webhook-agent-ingest': {
     ...WORKER_SECRET_POLICY_GRANTS['cloudflare-webhook-agent-ingest'],
@@ -153,6 +150,19 @@ export const WORKER_SECRET_CONTRACTS = {
       R2_SECRET_ACCESS_KEY: 'R2_SECRET_ACCESS_KEY',
     },
     localOnlyReaderNames: ['INTERNAL_API_SECRET'],
+  },
+  'git-token-service': {
+    ...WORKER_SECRET_POLICY_GRANTS['git-token-service'],
+    bindings: {
+      NEXTAUTH_SECRET: 'NEXTAUTH_SECRET',
+      SCM_SESSION_CAPABILITY_ENCRYPTION_KEY: 'SCM_SESSION_CAPABILITY_ENCRYPTION_KEY',
+      BITBUCKET_CLIENT_SECRET: 'BITBUCKET_CLIENT_SECRET',
+      GITHUB_APP_PRIVATE_KEY: 'GITHUB_APP_PRIVATE_KEY',
+      GITHUB_LITE_APP_PRIVATE_KEY: 'GITHUB_LITE_APP_PRIVATE_KEY',
+      GITHUB_APP_CLIENT_SECRET: 'GITHUB_APP_CLIENT_SECRET',
+      GITLAB_CLIENT_SECRET: 'GITLAB_CLIENT_SECRET',
+    },
+    localOnlyReaderNames: ['NEXTAUTH_SECRET'],
   },
 } as const;
 

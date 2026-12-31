@@ -7,13 +7,22 @@ import { i18n } from '@/i18n';
 import { bumpAuthEpoch, currentAuthEpoch } from '@/lib/auth/auth-epoch';
 import { setSignOutActive } from '@/lib/auth/sign-out-state';
 import { PERSONAL_SCOPE } from '@/lib/code-reviewer-config';
+import { chainAccountSave } from '@/lib/hooks/account-save-chain';
+import { hasInFlightSave } from '@/lib/hooks/save-chain';
 import type * as InfiniteRetentionModule from '@/lib/query/infinite-retention';
 import { ORGANIZATION_TRIAL_EXPIRED_MESSAGE } from '@/lib/server-error-copy';
 
-import { clearRepoSelectionSenders, REPO_SELECTION_DEBOUNCE_MS } from './repo-selection-senders';
+import {
+  clearRepoSelectionSenders,
+  getRepoSelectionSender,
+  REPO_SELECTION_DEBOUNCE_MS,
+  type RepoSelectionSaveVars,
+} from './repo-selection-senders';
+import { clearReviewConfigSaveSenders } from './review-config-save-senders';
 import { useRepoSelectionToggle } from './use-code-reviewer-repo-selection';
 
 type MutationOptions = {
+  networkMode?: string;
   mutationFn?: (vars: unknown) => Promise<unknown>;
   onError?: (error: unknown, vars?: unknown) => void;
   onSettled?: (data?: unknown, error?: unknown, vars?: unknown) => Promise<void> | void;
@@ -29,6 +38,7 @@ const reconcileFirstPageMock = vi.hoisted(() => vi.fn(() => Promise.resolve()));
 
 let lastCapturedOptions: MutationOptions | null = null;
 let reviewConfigCache: { selectedRepositoryIds: (number | string)[] } | undefined = undefined;
+let skippedRepositoriesCache: unknown = undefined;
 
 const setQueryDataMock = vi.fn((_key: unknown, updater: unknown) => {
   if (typeof updater === 'function') {
@@ -56,7 +66,10 @@ vi.mock('react', () => ({
 // One object for every `useQueryClient` call, so an assertion can name the
 // client the hook handed the reconcile.
 const queryClientMock = {
-  getQueryData: () => reviewConfigCache,
+  getQueryData: (key: readonly unknown[]) =>
+    key[0] === 'codeReviewerGitLabSkippedRepositories'
+      ? skippedRepositoriesCache
+      : reviewConfigCache,
   setQueryData: setQueryDataMock,
   invalidateQueries: invalidateQueriesMock,
   getQueryCache: () => ({
@@ -219,6 +232,7 @@ function fireRefetch(scope: string, selectedRepositoryIds: (number | string)[]) 
 beforeEach(() => {
   lastCapturedOptions = null;
   reviewConfigCache = undefined;
+  skippedRepositoriesCache = undefined;
   subscriptionState.capturedSubscribe = null;
   personalPatchMutateMock.mockReset();
   orgPatchMutateMock.mockReset();
@@ -234,7 +248,7 @@ beforeEach(() => {
 });
 
 afterEach(() => {
-  clearRepoSelectionSenders();
+  clearReviewConfigSaveSenders();
   setSignOutActive(false);
   vi.useRealTimers();
   vi.clearAllMocks();
@@ -531,6 +545,128 @@ describe('useRepoSelectionToggle debounced delta sender', () => {
       authEpoch: currentAuthEpoch(),
     });
   });
+
+  it('sets networkMode to always so an offline flush does not pause the delta mutation', () => {
+    const { deltaOptions } = getToggleRepo(PERSONAL_SCOPE, 'github');
+    expect(deltaOptions.networkMode).toBe('always');
+  });
+
+  it('reserves the save-chain slot synchronously from mutate and reuses it in mutationFn', async () => {
+    const key = `${PERSONAL_SCOPE}:github`;
+    const gate = Promise.withResolvers<{ success: true; webhookSync: null }>();
+    personalPatchMutateMock.mockReturnValueOnce(gate.promise);
+    const { deltaOptions } = getToggleRepo(PERSONAL_SCOPE, 'github');
+    const sender = getRepoSelectionSender(key, currentAuthEpoch());
+    const vars: RepoSelectionSaveVars = {
+      add: [3],
+      remove: [],
+      optimisticSelection: [1, 2, 3],
+      authEpoch: currentAuthEpoch(),
+    };
+
+    sender.mutate?.(vars);
+
+    // Registered before any mutationFn microtask: a reviewer toggle queued
+    // next cannot end up waiting behind the save it must let finish first.
+    expect(hasInFlightSave(key)).toBe(true);
+    expect(personalPatchMutateMock).toHaveBeenCalledTimes(1);
+
+    const mutationPromise = deltaOptions.mutationFn?.(vars);
+    if (mutationPromise === undefined) {
+      throw new Error('expected mutationFn to return the reserved promise');
+    }
+    let toggleRan = false;
+    const togglePromise = chainAccountSave(key, async () => {
+      await mutationPromise;
+      toggleRan = true;
+    });
+
+    gate.resolve({ success: true, webhookSync: null });
+    await Promise.all([mutationPromise, togglePromise]);
+
+    expect(toggleRan).toBe(true);
+    // Reusing the reservation avoids sending the same delta twice.
+    expect(personalPatchMutateMock).toHaveBeenCalledTimes(1);
+    expect(hasInFlightSave(key)).toBe(false);
+  });
+
+  it('reschedules a failed earlier delta when a newer save is in flight without rolling back newer intent', () => {
+    vi.useFakeTimers();
+    seedReviewConfigCache([1, 2]);
+    const key = `${PERSONAL_SCOPE}:github`;
+    const epoch = currentAuthEpoch();
+    const { toggleRepo, deltaOptions } = getToggleRepo(PERSONAL_SCOPE, 'github');
+
+    toggleRepo(3);
+    vi.advanceTimersByTime(REPO_SELECTION_DEBOUNCE_MS);
+    const first = mutateMock.mock.calls[0]?.[0] as RepoSelectionSaveVars;
+
+    toggleRepo(4);
+    vi.advanceTimersByTime(REPO_SELECTION_DEBOUNCE_MS);
+    expect(mutateMock).toHaveBeenCalledTimes(2);
+    const second = mutateMock.mock.calls[1]?.[0] as RepoSelectionSaveVars;
+    expect(second.add).toEqual([4]);
+
+    deltaOptions.onError?.(new Error('save failed'), first);
+
+    const sender = getRepoSelectionSender(key, epoch);
+    expect(reviewConfigCache?.selectedRepositoryIds).toEqual([1, 2, 3, 4]);
+    expect(sender.pendingSelection).toEqual([1, 2, 3, 4]);
+    expect(sender.serverSelection).toEqual([1, 2]);
+
+    vi.advanceTimersByTime(REPO_SELECTION_DEBOUNCE_MS);
+    expect(mutateMock).toHaveBeenCalledTimes(3);
+    const repair = mutateMock.mock.calls[2]?.[0] as RepoSelectionSaveVars;
+    expect(repair).toMatchObject({
+      add: [3],
+      remove: [],
+      optimisticSelection: [1, 2, 3, 4],
+    });
+
+    // The newer save confirming its own delta must not confirm the failed one
+    // or clear the still-missing intent.
+    deltaOptions.onSuccess?.({ success: true, webhookSync: null }, second);
+    expect(sender.serverSelection).toEqual([1, 2, 4]);
+    expect(sender.pendingSelection).toEqual([1, 2, 3, 4]);
+    expect(reviewConfigCache?.selectedRepositoryIds).toEqual([1, 2, 3, 4]);
+
+    deltaOptions.onSuccess?.({ success: true, webhookSync: null }, repair);
+    expect(sender.serverSelection).toHaveLength(4);
+    expect(sender.serverSelection).toEqual(expect.arrayContaining([1, 2, 3, 4]));
+    expect(sender.pendingSelection).toBeNull();
+  });
+
+  it('releases the exact dispatched entry when a repair shares the optimistic selection', () => {
+    vi.useFakeTimers();
+    seedReviewConfigCache([1, 2]);
+    const key = `${PERSONAL_SCOPE}:github`;
+    const { toggleRepo, deltaOptions } = getToggleRepo(PERSONAL_SCOPE, 'github');
+
+    toggleRepo(3);
+    vi.advanceTimersByTime(REPO_SELECTION_DEBOUNCE_MS);
+    const first = mutateMock.mock.calls[0]?.[0] as RepoSelectionSaveVars;
+
+    toggleRepo(4);
+    vi.advanceTimersByTime(REPO_SELECTION_DEBOUNCE_MS);
+    const second = mutateMock.mock.calls[1]?.[0] as RepoSelectionSaveVars;
+
+    deltaOptions.onError?.(new Error('save failed'), first);
+    vi.advanceTimersByTime(REPO_SELECTION_DEBOUNCE_MS);
+    const repair = mutateMock.mock.calls[2]?.[0] as RepoSelectionSaveVars;
+    expect(repair.optimisticSelection).toBe(second.optimisticSelection);
+
+    // Settle the repair before the newer save: matching by optimisticSelection
+    // reference would release `second` instead and fold the wrong patch.
+    deltaOptions.onSuccess?.({ success: true, webhookSync: null }, repair);
+    const sender = getRepoSelectionSender(key, currentAuthEpoch());
+    expect(sender.inFlight).toHaveLength(1);
+    expect(sender.serverSelection).toEqual([1, 2, 3]);
+
+    deltaOptions.onSuccess?.({ success: true, webhookSync: null }, second);
+    expect(sender.inFlight).toEqual([]);
+    expect(sender.serverSelection).toEqual([1, 2, 3, 4]);
+    expect(sender.pendingSelection).toBeNull();
+  });
 });
 
 describe('account boundary', () => {
@@ -571,6 +707,81 @@ describe('account boundary', () => {
     vi.advanceTimersByTime(REPO_SELECTION_DEBOUNCE_MS);
 
     expect(mutateMock).not.toHaveBeenCalled();
+  });
+
+  it('releases an in-flight delta save that succeeds while sign-out is active', () => {
+    vi.useFakeTimers();
+    seedReviewConfigCache([1, 2]);
+    const key = `${PERSONAL_SCOPE}:github`;
+    const { toggleRepo, deltaOptions } = getToggleRepo(PERSONAL_SCOPE, 'github');
+
+    toggleRepo(3);
+    vi.advanceTimersByTime(REPO_SELECTION_DEBOUNCE_MS);
+    const vars = mutateMock.mock.calls[0]?.[0] as RepoSelectionSaveVars;
+
+    setSignOutActive(true);
+    deltaOptions.onSuccess?.({ success: true, webhookSync: null }, vars);
+
+    const sender = getRepoSelectionSender(key, currentAuthEpoch());
+    expect(sender.inFlight).toEqual([]);
+    expect(sender.pendingSelection).toBeNull();
+    expect(sender.hasPending()).toBe(false);
+  });
+
+  it('reschedules a failed delta save after sign-out aborts', () => {
+    vi.useFakeTimers();
+    seedReviewConfigCache([1, 2]);
+    const key = `${PERSONAL_SCOPE}:github`;
+    const { toggleRepo, deltaOptions } = getToggleRepo(PERSONAL_SCOPE, 'github');
+
+    toggleRepo(3);
+    vi.advanceTimersByTime(REPO_SELECTION_DEBOUNCE_MS);
+    const vars = mutateMock.mock.calls[0]?.[0] as RepoSelectionSaveVars;
+
+    setSignOutActive(true);
+    deltaOptions.onError?.(new Error('Network unreachable'), vars);
+
+    const sender = getRepoSelectionSender(key, currentAuthEpoch());
+    expect(sender.inFlight).toEqual([]);
+    expect(toastErrorMock).not.toHaveBeenCalled();
+
+    setSignOutActive(false);
+    vi.advanceTimersByTime(REPO_SELECTION_DEBOUNCE_MS);
+    expect(mutateMock).toHaveBeenCalledTimes(2);
+    expect(mutateMock.mock.calls[1]?.[0]).toMatchObject({
+      add: [3],
+      remove: [],
+      optimisticSelection: [1, 2, 3],
+    });
+  });
+
+  it('keeps a failed delta save pending when sign-out outlasts the debounce', () => {
+    vi.useFakeTimers();
+    seedReviewConfigCache([1, 2]);
+    const key = `${PERSONAL_SCOPE}:github`;
+    const { toggleRepo, deltaOptions } = getToggleRepo(PERSONAL_SCOPE, 'github');
+
+    toggleRepo(3);
+    vi.advanceTimersByTime(REPO_SELECTION_DEBOUNCE_MS);
+    const vars = mutateMock.mock.calls[0]?.[0] as RepoSelectionSaveVars;
+
+    setSignOutActive(true);
+    deltaOptions.onError?.(new Error('Network unreachable'), vars);
+    vi.advanceTimersByTime(REPO_SELECTION_DEBOUNCE_MS * 2);
+
+    const sender = getRepoSelectionSender(key, currentAuthEpoch());
+    expect(sender.pendingSelection).toEqual([1, 2, 3]);
+    expect(mutateMock).toHaveBeenCalledTimes(1);
+
+    setSignOutActive(false);
+    vi.advanceTimersByTime(REPO_SELECTION_DEBOUNCE_MS);
+    expect(mutateMock).toHaveBeenCalledTimes(2);
+    expect(mutateMock.mock.calls[1]?.[0]).toMatchObject({
+      add: [3],
+      remove: [],
+      optimisticSelection: [1, 2, 3],
+    });
+    expect(reviewConfigCache?.selectedRepositoryIds).toEqual([1, 2, 3]);
   });
 
   it('keeps the fetched selection when a refetch arrives under a later epoch', () => {
@@ -783,6 +994,26 @@ describe('useSaveReviewConfigDelta mutationFn payload shape', () => {
     });
 
     expect(setQueryDataMock).not.toHaveBeenCalled();
+  });
+
+  it('drops a re-added repository from the cached GitLab skipped list', async () => {
+    skippedRepositoriesCache = [
+      { projectId: 3, repoFullName: 'acme/payments', reason: 'Project access token failed.' },
+      { projectId: 5, repoFullName: 'acme/billing', reason: 'Project access token failed.' },
+    ];
+    const { deltaOptions } = getToggleRepo('org_42', 'gitlab');
+
+    await deltaOptions.mutationFn?.({
+      add: [3],
+      remove: [],
+      optimisticSelection: [3],
+      authEpoch: currentAuthEpoch(),
+    });
+
+    expect(setQueryDataMock).toHaveBeenCalledWith(
+      ['codeReviewerGitLabSkippedRepositories', 'org_42', 'gitlab'],
+      [expect.objectContaining({ projectId: 5 })]
+    );
   });
 });
 

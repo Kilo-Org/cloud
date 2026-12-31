@@ -26,7 +26,7 @@ import { ModelCombobox, type ModelOption } from '@/components/shared/ModelCombob
 import { useModelSelectorList } from '@/lib/hooks/use-openrouter-models';
 import { GitHubConnectionAttemptState } from './GitHubConnectionAttemptState';
 import { ReviewRepositoryAssignments } from './ReviewRepositoryAssignments';
-import { INSTALLATION_LISTING_TOO_LARGE_MESSAGE } from './github-app-outcome';
+import { getGitHubAppInstallationErrorMessage } from './github-app-outcome';
 
 type OrganizationGitHubInstallationsProps = {
   organizationId: string;
@@ -59,8 +59,18 @@ export function OrganizationGitHubInstallations({
   const githubAppName = getGitHubAppName(
     organization?.githubAppType === 'lite' ? 'lite' : 'standard'
   );
-  const { data: openRouterModels, isLoading: isLoadingModels } =
-    useModelSelectorList(organizationId);
+  const installations = query.data?.installations ?? [];
+  const hasWorkflowModelSelector =
+    !query.isLoading &&
+    !query.isError &&
+    installations.some(
+      installation =>
+        installation.status === 'connected' && installation.connectionRole === 'workflow'
+    );
+  const { data: openRouterModels, isLoading: isLoadingModels } = useModelSelectorList(
+    organizationId,
+    hasWorkflowModelSelector
+  );
   const modelOptions = useMemo<ModelOption[]>(
     () =>
       openRouterModels?.data.map(model => ({
@@ -224,7 +234,6 @@ export function OrganizationGitHubInstallations({
     );
   }
 
-  const installations = query.data?.installations ?? [];
   return (
     <section className="min-w-0" aria-labelledby="github-organizations-heading">
       <Card className="overflow-hidden">
@@ -267,19 +276,8 @@ export function OrganizationGitHubInstallations({
         )}
         {connectionError && (
           <p className="border-border border-t px-5 py-4 text-sm text-destructive sm:px-6">
-            {connectionError === 'shared_installation_disabled'
-              ? 'This GitHub installation is already connected elsewhere and shared access is not approved for this organization.'
-              : connectionError === 'incompatible_workflow'
-                ? 'This GitHub installation has an existing workflow that is not yet compatible with shared access.'
-                : connectionError === 'claimed_by_other_owner'
-                  ? 'This GitHub installation is already connected to another Kilo account or organization.'
-                  : connectionError === 'authorization_revoked'
-                    ? 'GitHub ownership or Kilo administration could not be verified. Start again to reconnect.'
-                    : connectionError === 'installation_listing_too_large'
-                      ? INSTALLATION_LISTING_TOO_LARGE_MESSAGE
-                      : connectionError === 'sso_required'
-                        ? 'This organization requires SSO sign-in. Sign in with SSO, then start the GitHub connection again.'
-                        : 'The GitHub connection could not be completed. Start again or install the App on GitHub.'}
+            {getGitHubAppInstallationErrorMessage(connectionError) ??
+              'The GitHub connection could not be completed. Start again or install the App on GitHub.'}
           </p>
         )}
         {connectionAttemptId && (

@@ -1,22 +1,20 @@
 import {
   getSandboxAllocation,
-  getSandboxAllocationProvider,
-  isSelectableSandboxAllocation,
-  type SandboxAllocation,
+  isReviewComputeAllocation,
+  reviewComputeAllocationReason,
   type SandboxSelectionCapabilities,
   type SelectableSandboxAllocation,
 } from '@kilocode/worker-utils/sandbox-allocation';
-import { providerSupports } from '@kilocode/worker-utils/sandbox-provider-capabilities';
 import {
   formatSandboxCapacity,
   formatSandboxProviderName,
 } from '@/components/cloud-agent-next/sandbox-selection';
 
-export const KILO_HOSTED_REVIEW_COMPUTE_REASON =
-  'Kilo-hosted container sizes are not available for code reviews. Choose Kilo default or a BYOC allocation.';
-
-export const UNSUPPORTED_REVIEW_COMPUTE_PROVIDER_REASON =
-  'This compute provider is not available for code reviews. Choose Kilo default or a supported BYOC allocation.';
+export {
+  KILO_HOSTED_REVIEW_COMPUTE_REASON,
+  UNSUPPORTED_REVIEW_COMPUTE_PROVIDER_REASON,
+  isReviewComputeAllocation,
+} from '@kilocode/worker-utils/sandbox-allocation';
 
 type SandboxSelectionOption = SandboxSelectionCapabilities['options'][number];
 
@@ -26,19 +24,6 @@ export type ReviewComputeChoice = {
   /** Present when the offer exists but the owner cannot use it right now. */
   unavailableReason?: string;
 };
-
-/**
- * The one owner of review allocation eligibility: the allocation must be
- * selectable, must not be a Kilo-hosted containers size, and its provider must
- * ship the SCM command-line tools reviews publish with.
- */
-export function isReviewComputeAllocation(
-  allocation: SandboxAllocation | undefined
-): allocation is SelectableSandboxAllocation {
-  if (allocation === undefined || !isSelectableSandboxAllocation(allocation)) return false;
-  const provider = getSandboxAllocationProvider(allocation);
-  return provider !== 'cloudflare-containers' && providerSupports(provider, 'scmCliTools');
-}
 
 /** The provider and capacity label shared by the picker and the notice. */
 export function reviewComputeOptionLabel(option: SandboxSelectionOption): string {
@@ -63,16 +48,7 @@ export function reviewComputeOptionReason(option: SandboxSelectionOption): strin
   const allocation = getSandboxAllocation(option.allocation);
   const reportedReason = option.unavailableReason ?? option.repositoryUnavailableReason;
   if (reportedReason !== undefined) return reportedReason;
-  if (allocation === undefined || !isReviewComputeAllocation(allocation)) {
-    if (
-      allocation === undefined ||
-      getSandboxAllocationProvider(allocation) !== 'cloudflare-containers'
-    ) {
-      return UNSUPPORTED_REVIEW_COMPUTE_PROVIDER_REASON;
-    }
-    return KILO_HOSTED_REVIEW_COMPUTE_REASON;
-  }
-  return undefined;
+  return reviewComputeAllocationReason(allocation);
 }
 
 /**

@@ -17,7 +17,8 @@
 // transitive dependency closure (including cross-workspace relative references
 // and root files read through them). An unresolved target, malformed manifest
 // or failed git lookup exits 0 with `cacheable=false` so the caller runs the
-// check without a cache entry.
+// check without a cache entry. Invalid CLI arguments print a usage line to
+// stderr and exit 2.
 import { execFileSync } from 'node:child_process';
 import { createHash } from 'node:crypto';
 import { existsSync, readFileSync, statSync } from 'node:fs';
@@ -47,6 +48,7 @@ const SHARED_ROOT_FILES = [
   'patches',
   'tsconfig.json',
   'tsconfig.base.json',
+  '.github/actions/ci-tools',
   '.github/actions/trpc-declarations',
   '.github/actions/harness-sdk-build',
   '.github/actions/ttsc-plugin-cache',
@@ -566,16 +568,46 @@ function keySegment(target) {
 }
 
 // One repository scan shared by a batch of key computations (a packed bin
-// asks for up to nine keys against one unchanged tree). The scan precomputes
-// the workspace manifests and the repo-wide relative-reference list once;
-// each key then filters that list to its own unscanned dirs, which yields
-// the same key as the unshared computation (pinned by test).
+// asks for up to nine keys against one unchanged tree). The scan loads the
+// workspace manifests once and resolves relative references lazily per
+// directory, so a key only greps the directories it reaches and each
+// directory is scanned at most once across the batch; the result yields the
+// same key as the unshared computation (pinned by test).
 export function createCheckCacheKeyScan(cwd = process.cwd()) {
   try {
     const workspaces = loadWorkspaces(cwd);
     if (!workspaces) return null;
-    const references = relativeReferences(workspaces.allDirs);
-    return { workspaces, references, hashes: new Map() };
+    const referencesByDir = new Map();
+    const referencesFor = dirs => {
+      const uncached = [];
+      for (const dir of dirs) {
+        if (referencesByDir.has(dir) || uncached.includes(dir)) continue;
+        uncached.push(dir);
+      }
+      if (uncached.length > 0) {
+        const scanned = relativeReferences(uncached);
+        for (const dir of uncached) referencesByDir.set(dir, []);
+        for (const reference of scanned) {
+          const [reader] = reference;
+          for (const dir of uncached) {
+            if (dir === '.' || reader === dir || reader.startsWith(`${dir}/`)) {
+              referencesByDir.get(dir).push(reference);
+            }
+          }
+        }
+      }
+      const seen = new Set();
+      const references = [];
+      for (const dir of dirs) {
+        for (const reference of referencesByDir.get(dir) ?? []) {
+          if (seen.has(reference)) continue;
+          seen.add(reference);
+          references.push(reference);
+        }
+      }
+      return references;
+    };
+    return { workspaces, referencesFor, hashes: new Map() };
   } catch {
     return null;
   }
@@ -639,11 +671,7 @@ export function computeCheckCacheKey({
 
       let references;
       try {
-        references = scan
-          ? scan.references.filter(([reader]) =>
-              unscanned.some(dir => reader === dir || reader.startsWith(`${dir}/`))
-            )
-          : relativeReferences(unscanned);
+        references = scan ? scan.referencesFor(unscanned) : relativeReferences(unscanned);
       } catch {
         return uncacheable;
       }
@@ -806,23 +834,30 @@ export function computeCheckCacheKeys({
   shard = '',
   cwd = process.cwd(),
 }) {
+  const scan = createCheckCacheKeyScan(cwd);
   let list = targets;
   if (!list) {
-    const workspaces = loadWorkspaces(cwd);
+    const workspaces = scan?.workspaces ?? loadWorkspaces(cwd);
     list = workspaces ? workspaces.allDirs : [];
   }
   return list.map(target => {
-    const result = computeCheckCacheKey({ kind, target, os, arch, shard, cwd });
+    const result = computeCheckCacheKey({ kind, target, os, arch, shard, cwd, scan });
     return { target, key: result.key, cacheable: result.cacheable };
   });
 }
 
 function main() {
   const argv = process.argv.slice(2);
-  const batchRequested = argv.includes('--batch-workspaces');
+  let args;
+  try {
+    args = parseArgs(argv);
+  } catch (error) {
+    process.stderr.write(`usage: ${error.message}\n`);
+    process.exitCode = 2;
+    return;
+  }
   let result = { cacheable: false, key: '' };
   try {
-    const args = parseArgs(argv);
     if (args.batchWorkspaces) {
       const entries = computeCheckCacheKeys({
         kind: args.kind,
@@ -836,7 +871,7 @@ function main() {
     }
     result = computeCheckCacheKey(args);
   } catch {
-    if (batchRequested) {
+    if (args.batchWorkspaces) {
       process.stdout.write('[]\n');
       return;
     }

@@ -201,6 +201,7 @@ it('emits the full unavailable enqueue fields without a flag', async () => {
       outcome: 'unavailable',
       after_send_at_ms: 1250,
       send_duration_ms: 37,
+      error_name: 'Error',
     },
   ]);
 });
@@ -226,7 +227,10 @@ it('logs entry before writer completion, retains batch/message identity and only
     return response.promise;
   });
   vi.stubGlobal('fetch', fetch);
-  const messages = [message(), { ...message(), id: 'synthetic-message-2' }];
+  const messages = [
+    { ...message(), id: 'queue-0' },
+    { ...message(), id: 'synthetic-message-2' },
+  ];
   const work = worker.queue(
     {
       queue: 'usage-eu',
@@ -285,7 +289,11 @@ it('logs entry before writer completion, retains batch/message identity and only
   expect(firstFetch).toBeLessThan(firstAck);
   expect(firstAck).toBeLessThan(secondAck);
   expect(new Set(logs().map(log => log.batch_id)).size).toBe(1);
-  expect(logs().filter(log => log.event === 'usage_ingest_processing')).toHaveLength(2);
+  expect(
+    logs()
+      .filter(log => log.event === 'usage_ingest_processing')
+      .map(log => log.queue_message_id)
+  ).toEqual(messages.map(msg => msg.id));
   for (const log of logs()) expect(log.queue).toBe('usage-eu');
   const serialized = JSON.stringify(logs());
   for (const value of [

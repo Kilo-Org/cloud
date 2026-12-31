@@ -1,6 +1,6 @@
 'use client';
 
-import { useState, useEffect } from 'react';
+import { Suspense, useState, useEffect } from 'react';
 import { useTRPC } from '@/lib/trpc/utils';
 import { isSalesDemoOrganizationSettings } from '@/lib/organizations/sales-demo-sort';
 import { useQuery } from '@tanstack/react-query';
@@ -9,7 +9,7 @@ import { OrganizationAdminMembers } from './OrganizationMembersCard';
 import { OrganizationDataCollectionCard } from './OrganizationDataCollectionCard';
 import { SeatUsageCard } from './SeatUsageCard';
 import { KiloPassUsageCard } from './KiloPassUsageCard';
-import { SSOSignupCard } from './SSOSignupCard';
+import { DeferredSSOSignupCard, SSOSignupCard, type InitialSsoConfig } from './SSOSignupCard';
 import { LockableContainer } from './LockableContainer';
 import {
   OrganizationAdminContextProvider,
@@ -31,7 +31,7 @@ import { useOrganizationWithMembers } from '@/app/api/organizations/hooks';
 import { OrganizationProvidersAndModelsConfigurationCard } from '@/components/organizations/OrganizationProvidersAndModelsConfigurationCard';
 import { OrganizationBrowserControlCard } from '@/components/organizations/OrganizationBrowserControlCard';
 import { OrganizationLocalSessionSyncCard } from '@/components/organizations/OrganizationLocalSessionSyncCard';
-import { OrganizationChildOrganizationsCard } from '@/components/organizations/OrganizationChildOrganizationsCard';
+import { OrganizationChildOrganizationsCardView } from '@/components/organizations/OrganizationChildOrganizationsCard';
 import { OrganizationEmailPreferencesCard } from '@/components/organizations/OrganizationEmailPreferencesCard';
 import { OrgActiveKiloclawsCard } from '@/components/organizations/OrgActiveKiloclawsCard';
 import { OrganizationGuardrailsCard } from '@/components/organizations/guardrails/OrganizationGuardrailsCard';
@@ -70,6 +70,7 @@ type Props = {
   showLocalSessionSync: boolean;
   plan?: OrganizationPlan;
   parentOrganizationId?: string | null;
+  ssoConfigPromise?: Promise<InitialSsoConfig | undefined>;
 };
 
 export function OrganizationDashboard({
@@ -81,6 +82,7 @@ export function OrganizationDashboard({
   showLocalSessionSync,
   plan,
   parentOrganizationId,
+  ssoConfigPromise,
 }: Props) {
   const [welcomeDismissals, setWelcomeDismissals] = useState<{
     organizationId: string;
@@ -90,8 +92,10 @@ export function OrganizationDashboard({
     organizationId: string;
     topupKey: string;
   } | null>(null);
-  const { data: organizationData } = useOrganizationWithMembers(organizationId);
-  const { userRole: currentRole } = useEffectiveOrganizationRole(role);
+  const { data: organizationData, isError: isOrganizationError } =
+    useOrganizationWithMembers(organizationId);
+  const roleSource = organizationData?.callerRole ?? role;
+  const { userRole: currentRole } = useEffectiveOrganizationRole(roleSource);
 
   const effectivePlan = organizationData?.plan ?? plan;
   const effectiveParentOrganizationId =
@@ -168,7 +172,7 @@ export function OrganizationDashboard({
   };
 
   return (
-    <OrganizationAdminContextProvider role={role}>
+    <OrganizationAdminContextProvider role={roleSource}>
       <div className="flex w-full flex-col gap-y-6">
         <OrganizationPageHeader
           organizationId={organizationId}
@@ -204,7 +208,11 @@ export function OrganizationDashboard({
               <OrganizationInfoCard organizationId={organizationId} />
             </LockableContainer>
             {canBilling && effectiveParentOrganizationId === null && (
-              <OrganizationChildOrganizationsCard organizationId={organizationId} />
+              <OrganizationChildOrganizationsCardView
+                organizationId={organizationId}
+                childOrganizations={organizationData?.childOrganizations ?? []}
+                isLoading={organizationData === undefined && !isOrganizationError}
+              />
             )}
             {effectivePlan !== undefined && (
               <>
@@ -252,7 +260,17 @@ export function OrganizationDashboard({
             )}
             {organizationData?.plan === 'enterprise' && (
               <LockableContainer>
-                <SSOSignupCard organization={organizationData} role={currentRole} />
+                {ssoConfigPromise ? (
+                  <Suspense fallback={null}>
+                    <DeferredSSOSignupCard
+                      organization={organizationData}
+                      role={currentRole}
+                      initialSsoConfigPromise={ssoConfigPromise}
+                    />
+                  </Suspense>
+                ) : (
+                  <SSOSignupCard organization={organizationData} role={currentRole} />
+                )}
               </LockableContainer>
             )}
             {canManageOrganization(currentRole) && (

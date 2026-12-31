@@ -1582,7 +1582,21 @@ describe('api request log export telemetry', () => {
             response: canaryMarkers[1],
             response_truncated: false,
             error: { message: canaryMarkers[2], details: canaryMarkers[4] },
-            enkrypt: [{ text: canaryMarkers[3] }],
+            enkrypt: [
+              {
+                guardrail: 'input',
+                scan: 'blocking',
+                part: 'conversation',
+                request: {
+                  text: canaryMarkers[3],
+                  detectors: {},
+                  user_metadata: { organization_id: 'org-1' },
+                },
+                response: 'allowed',
+                status_code: 200,
+                error: null,
+              },
+            ],
           }),
       };
     });

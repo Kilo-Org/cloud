@@ -2,10 +2,17 @@ import type { ReactNode } from 'react';
 import type { User } from '@kilocode/db/schema';
 import { defineTestUser } from '@kilocode/web-shared/tests/helpers/user.helper';
 
-const mockGetUserFromAuthOrRedirect = jest.fn<Promise<User>, []>();
+const mockCachedUserOrRedirect = jest.fn<
+  Promise<{ auth: unknown; user: User }>,
+  [loggedOutRedirectUrl?: string]
+>();
+const mockUncachedUserOrRedirect = jest.fn<Promise<User>, [loggedOutRedirectUrl?: string]>();
 
+jest.mock('@/lib/auth/server-component-auth', () => ({
+  getServerComponentUserOrRedirect: mockCachedUserOrRedirect,
+}));
 jest.mock('@kilocode/web-shared/lib/user/server', () => ({
-  getUserFromAuthOrRedirect: () => mockGetUserFromAuthOrRedirect(),
+  getUserFromAuthOrRedirect: mockUncachedUserOrRedirect,
 }));
 
 describe('SubscriptionsLayout', () => {
@@ -16,22 +23,25 @@ describe('SubscriptionsLayout', () => {
   });
 
   it('renders subscription pages when authenticated', async () => {
-    mockGetUserFromAuthOrRedirect.mockResolvedValue(defineTestUser());
+    mockCachedUserOrRedirect.mockResolvedValue({ auth: {}, user: defineTestUser() });
 
     const { default: SubscriptionsLayout } = await import('@/app/(app)/subscriptions/layout');
     const children = 'subscriptions content' as ReactNode;
 
     await expect(SubscriptionsLayout({ children })).resolves.toBe(children);
-    expect(mockGetUserFromAuthOrRedirect).toHaveBeenCalledTimes(1);
+    expect(mockCachedUserOrRedirect).toHaveBeenCalledTimes(1);
+    expect(mockCachedUserOrRedirect).toHaveBeenCalledWith();
+    expect(mockUncachedUserOrRedirect).not.toHaveBeenCalled();
   });
 
   it('propagates a redirect sentinel when unauthenticated', async () => {
-    mockGetUserFromAuthOrRedirect.mockRejectedValue(redirectSentinel);
+    mockCachedUserOrRedirect.mockRejectedValue(redirectSentinel);
 
     const { default: SubscriptionsLayout } = await import('@/app/(app)/subscriptions/layout');
     const children = 'subscriptions content' as ReactNode;
 
     await expect(SubscriptionsLayout({ children })).rejects.toBe(redirectSentinel);
-    expect(mockGetUserFromAuthOrRedirect).toHaveBeenCalledTimes(1);
+    expect(mockCachedUserOrRedirect).toHaveBeenCalledTimes(1);
+    expect(mockUncachedUserOrRedirect).not.toHaveBeenCalled();
   });
 });

@@ -3,9 +3,9 @@ import { cookies, headers } from 'next/headers';
 import { createHash, randomUUID } from 'node:crypto';
 import { z } from 'zod';
 import { signPurposeJwt, verifyPurposeJwt } from '@/lib/auth/purpose-jwt-secret';
-import { NEXTAUTH_URL } from '@kilocode/web-shared/lib/config.server';
 import { hashWebSessionId } from '@kilocode/web-shared/lib/admin/step-up-store';
 import { browserSessionSetup } from '@kilocode/web-shared/lib/uts-bff/browser-session';
+import { isSecureBrowserAuthority } from '@kilocode/web-shared/lib/uts-bff/browser-session-config';
 import {
   hasBrowserBinding,
   hasScopedBrowserAuthority,
@@ -94,7 +94,7 @@ export async function createAccountLinkingSession(params: {
   let bindingCookie: AccountLinkingSessionStart['bindingCookie'];
   if (openAiIntentId !== undefined) {
     if (targetProvider !== 'openai') throw new Error('ChatGPT connect is unavailable');
-    const secure = (browserSessionSetup()?.appOrigin ?? NEXTAUTH_URL).startsWith('https://');
+    const secure = isSecureBrowserAuthority(browserSessionSetup());
     const cookieHeader = (await headers()).get('cookie');
     let unboundSession: Parameters<typeof registerOpenAiConnectIntent>[0]['unboundSession'];
     if (!hasBrowserBinding(cookieHeader) && !hasScopedBrowserAuthority(cookieHeader)) {

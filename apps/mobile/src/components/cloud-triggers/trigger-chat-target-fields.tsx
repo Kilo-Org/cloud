@@ -61,7 +61,13 @@ export function TriggerChatTargetFields({
     return (
       <View className="gap-1">
         <FormFieldLabel label={t('cloudAgent.triggers.chatIdLabel')} />
-        <Text variant="mono" className="min-w-0 text-xs" numberOfLines={1} ellipsizeMode="middle">
+        <Text
+          variant="mono"
+          className="min-w-0 text-xs"
+          numberOfLines={1}
+          ellipsizeMode="middle"
+          style={ltrValueTextStyle()}
+        >
           {draft.cloudAgentSessionId}
         </Text>
         <Text variant="caption">{t('cloudAgent.triggers.chatIdLocked')}</Text>

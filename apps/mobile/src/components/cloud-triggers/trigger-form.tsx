@@ -6,6 +6,7 @@
  * which picker sheet is presented, and the band a save failure renders in.
  */
 
+import { type SandboxAllocation } from '@kilocode/app-shared/cloud-agent';
 import { type ReactNode, useState } from 'react';
 import { useTranslation } from 'react-i18next';
 import { View } from 'react-native';
@@ -14,6 +15,7 @@ import { Button } from '@/components/ui/button';
 import { Text } from '@/components/ui/text';
 import { STATE_ACTION_CLASS } from '@/lib/a11y/tap-target';
 import { type TriggerDraft, type TriggerDraftProblems } from '@/lib/cloud-triggers/trigger-draft';
+import { type TriggerSandboxSelection } from '@/lib/cloud-triggers/trigger-sandbox';
 import { type TriggerFormFailure } from '@/lib/cloud-triggers/trigger-save-failure';
 
 import { type TriggerAgentSheet, TriggerFormAgent } from './trigger-form-agent';
@@ -30,6 +32,20 @@ type TriggerFormProps = Readonly<{
   authConfigured: boolean;
   /** Bumped by a screen after a save, so the secret field remounts empty. */
   secretResetKey?: number;
+  initialSandboxAllocation?: SandboxAllocation | null;
+  canSetSandboxAllocation?: boolean;
+  sandboxSelection?: TriggerSandboxSelection;
+  isLoadingCapabilities?: boolean;
+  hasCapabilitiesError?: boolean;
+  capabilities?: Readonly<{
+    canSetSandboxAllocation?: boolean;
+    sandboxSelection?: TriggerSandboxSelection;
+    isLoading?: boolean;
+    isError?: boolean;
+    isLoadingCapabilities?: boolean;
+    hasCapabilitiesError?: boolean;
+  }>;
+  onRetryCapabilities?: () => void;
   submitting: boolean;
   submitLabel: string;
   canSubmit: boolean;
@@ -75,6 +91,13 @@ export function TriggerForm({
   onDraftChange,
   authConfigured,
   secretResetKey = 0,
+  initialSandboxAllocation = null,
+  canSetSandboxAllocation = false,
+  sandboxSelection,
+  isLoadingCapabilities = false,
+  hasCapabilitiesError = false,
+  capabilities,
+  onRetryCapabilities,
   submitting,
   submitLabel,
   canSubmit,
@@ -104,12 +127,23 @@ export function TriggerForm({
         onChatPickerOpenChange={setChatPickerOpen}
       />
       <TriggerFormAgent
+        mode={mode}
         organizationId={organizationId}
         draft={draft}
         problems={problems}
         onDraftChange={onDraftChange}
         openSheet={agentSheet}
         onOpenSheetChange={setAgentSheet}
+        initialSandboxAllocation={initialSandboxAllocation}
+        canSetSandboxAllocation={capabilities?.canSetSandboxAllocation ?? canSetSandboxAllocation}
+        sandboxSelection={capabilities?.sandboxSelection ?? sandboxSelection}
+        isLoadingCapabilities={
+          capabilities?.isLoading ?? capabilities?.isLoadingCapabilities ?? isLoadingCapabilities
+        }
+        hasCapabilitiesError={
+          capabilities?.isError ?? capabilities?.hasCapabilitiesError ?? hasCapabilitiesError
+        }
+        onRetryCapabilities={onRetryCapabilities}
       />
       <TriggerFormBehaviour
         mode={mode}

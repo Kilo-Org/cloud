@@ -24,9 +24,9 @@ import { createNativeUtsSessionClient } from '@/lib/cloud-agent-next/personal-se
 import { mintWorkspaceBrowserAdmission } from '@/lib/cloud-agent-next/workspace-browser-admission';
 import { WORKSPACE_PARENT_SCOPE } from '@kilocode/worker-utils/workspace-sidebar-grant';
 import type { User } from '@kilocode/db/schema';
+import { canonicalOrganizationIdSchema } from '@kilocode/app-shared/organizations';
 import {
   ensureOrganizationAccess,
-  OrganizationIdInputSchema,
   organizationMemberProcedure,
   organizationMemberMutationProcedure,
   organizationMemberOnlyMutationProcedure,
@@ -204,6 +204,7 @@ import {
 } from '@kilocode/app-shared/cloud-agent-error';
 import { observeArtifactPathRefusal } from '@kilocode/web-shared/lib/trpc/artifact-path-refusal';
 import {
+  CLOUD_AGENT_READ_ERRORS,
   passiveSessionReadTrpcError,
   sessionItemNotFoundError,
   sessionReadNotRegisteredError,
@@ -212,15 +213,6 @@ import {
   throwIfCallerAborted,
 } from '@/lib/session-trpc-errors';
 
-/**
- * Retryable copy for a cloud-agent read that did not settle inside the mobile
- * procedure budget. Fixed text: never the worker's own message.
- */
-const SESSION_STATE_UNAVAILABLE_MESSAGE = 'Session state is temporarily unavailable. Try again.';
-const SESSION_MESSAGES_UNAVAILABLE_MESSAGE =
-  'Session messages are temporarily unavailable. Try again.';
-const WORKSPACE_ARTIFACTS_UNAVAILABLE_MESSAGE =
-  'Workspace artifacts are temporarily unavailable. Try again.';
 const WORKSPACE_ARTIFACT_NOT_FOUND_MESSAGE = 'Workspace artifact not found';
 const SESSION_NOT_FOUND_MESSAGE = WORKER_SESSION_NOT_FOUND_MESSAGE;
 const SESSION_ACCESS_DENIED_MESSAGE = 'Session access denied';
@@ -240,7 +232,6 @@ function organizationWorkerForbiddenError(
   return new TRPCError({ code: 'FORBIDDEN', message: SESSION_ACCESS_DENIED_MESSAGE, cause: error });
 }
 
-const BRANCH_LISTING_UNAVAILABLE_MESSAGE = 'Repository branches took too long to load. Try again.';
 const GITLAB_PROJECT_VALIDATION_UNAVAILABLE_MESSAGE =
   'GitLab is temporarily unavailable or rate limiting requests. Try again in a moment.';
 const GITLAB_PROJECT_VALIDATION_FAILED_MESSAGE =
@@ -484,143 +475,143 @@ async function resolveNonStackedOrganizationRepositoryParams(params: {
 
 // Extend base schemas with organizationId for organization context
 const CreateWorktreeChatInput = baseCreateWorktreeChatNextSchema.extend({
-  organizationId: z.uuid(),
+  organizationId: canonicalOrganizationIdSchema,
 });
 
 const InitiateFromPreparedSessionInput = baseInitiateFromPreparedSessionNextSchema.extend({
-  organizationId: OrganizationIdInputSchema.shape.organizationId,
+  organizationId: canonicalOrganizationIdSchema,
 });
 
 const SendMessageInput = baseSendMessageNextSchema.safeExtend({
-  organizationId: OrganizationIdInputSchema.shape.organizationId,
+  organizationId: canonicalOrganizationIdSchema,
 });
 
 const InterruptSessionInput = baseInterruptSessionNextSchema.extend({
-  organizationId: OrganizationIdInputSchema.shape.organizationId,
+  organizationId: canonicalOrganizationIdSchema,
 });
 
 const CancelQueuedMessageInput = baseCancelQueuedMessageNextSchema.extend({
-  organizationId: z.uuid(),
+  organizationId: canonicalOrganizationIdSchema,
 });
 
 const AttachmentUploadUrlInput = cloudAgentGetAttachmentUploadUrlSchema.extend({
-  organizationId: z.uuid(),
+  organizationId: canonicalOrganizationIdSchema,
 });
 
 const ReleasePendingUploadsInput = cloudAgentReleasePendingUploadsSchema.extend({
-  organizationId: z.uuid(),
+  organizationId: canonicalOrganizationIdSchema,
 });
 
 const GetSessionInput = baseGetSessionNextSchema.extend({
-  organizationId: OrganizationIdInputSchema.shape.organizationId,
+  organizationId: canonicalOrganizationIdSchema,
 });
 
 const GetEgressAuditInput = baseGetEgressAuditNextSchema.extend({
-  organizationId: z.uuid(),
+  organizationId: canonicalOrganizationIdSchema,
 });
 
 const ListChildSessionsInput = baseListChildSessionsNextSchema.extend({
-  organizationId: z.uuid(),
+  organizationId: canonicalOrganizationIdSchema,
 });
 
 const GetSessionMessagesPageInput = baseGetSessionMessagesPageNextSchema.extend({
-  organizationId: z.uuid(),
+  organizationId: canonicalOrganizationIdSchema,
 });
 
 const GetSessionToolPartDetailInput = baseGetSessionToolPartDetailNextSchema.extend({
-  organizationId: z.uuid(),
+  organizationId: canonicalOrganizationIdSchema,
 });
 
 const GetPendingInteractionsInput = baseGetPendingInteractionsNextSchema.extend({
-  organizationId: z.uuid(),
+  organizationId: canonicalOrganizationIdSchema,
 });
 
 const GetSandboxStatusInput = baseGetSandboxStatusNextSchema.extend({
-  organizationId: z.uuid(),
+  organizationId: canonicalOrganizationIdSchema,
 });
 
 const WorktreeChangesInput = baseWorktreeChangesNextSchema.extend({
-  organizationId: z.uuid(),
+  organizationId: canonicalOrganizationIdSchema,
 });
 
 const WorktreeFileInput = baseWorktreeFileNextSchema.extend({
-  organizationId: z.uuid(),
+  organizationId: canonicalOrganizationIdSchema,
 });
 
 const StackedWorkspaceSourceInput = baseGetStackedWorkspaceSourceNextSchema.extend({
-  organizationId: z.uuid(),
+  organizationId: canonicalOrganizationIdSchema,
 });
 
 const SyncWorktreeBranchInput = baseSyncWorktreeBranchNextSchema.extend({
-  organizationId: z.uuid(),
+  organizationId: canonicalOrganizationIdSchema,
 });
 
 const RestackWorktreeBranchInput = baseRestackWorktreeBranchNextSchema.extend({
-  organizationId: z.uuid(),
+  organizationId: canonicalOrganizationIdSchema,
 });
 
 const WorkspaceArtifactsInput = workspaceArtifactSessionInputSchema.extend({
-  organizationId: z.uuid(),
+  organizationId: canonicalOrganizationIdSchema,
 });
 
 const WorkspaceArtifactDownloadInput = workspaceArtifactDownloadInputSchema.extend({
-  organizationId: z.uuid(),
+  organizationId: canonicalOrganizationIdSchema,
 });
 
 const WorkspaceArtifactDeleteInput = workspaceArtifactDeleteInputSchema.extend({
-  organizationId: z.uuid(),
+  organizationId: canonicalOrganizationIdSchema,
 });
 
 const CreateTerminalInput = baseCreateTerminalNextSchema.extend({
-  organizationId: z.uuid(),
+  organizationId: canonicalOrganizationIdSchema,
 });
 
 const CreatePreviewInput = z.intersection(
   baseCreatePreviewNextSchema,
-  z.object({ organizationId: z.uuid() })
+  z.object({ organizationId: canonicalOrganizationIdSchema })
 );
 
 const ListPreviewServicesInput = z.intersection(
   baseListPreviewServicesNextSchema,
-  z.object({ organizationId: z.uuid() })
+  z.object({ organizationId: canonicalOrganizationIdSchema })
 );
 
 const RefreshTerminalTicketInput = baseRefreshTerminalTicketNextSchema.extend({
-  organizationId: z.uuid(),
+  organizationId: canonicalOrganizationIdSchema,
 });
 
 const ResizeTerminalInput = baseResizeTerminalNextSchema.extend({
-  organizationId: z.uuid(),
+  organizationId: canonicalOrganizationIdSchema,
 });
 
 const CloseTerminalInput = baseCloseTerminalNextSchema.extend({
-  organizationId: z.uuid(),
+  organizationId: canonicalOrganizationIdSchema,
 });
 
 const AnswerQuestionInput = baseAnswerQuestionNextSchema.extend({
-  organizationId: OrganizationIdInputSchema.shape.organizationId,
+  organizationId: canonicalOrganizationIdSchema,
 });
 
 const RejectQuestionInput = baseRejectQuestionNextSchema.extend({
-  organizationId: OrganizationIdInputSchema.shape.organizationId,
+  organizationId: canonicalOrganizationIdSchema,
 });
 
 const AnswerPermissionInput = baseAnswerPermissionNextSchema.extend({
-  organizationId: OrganizationIdInputSchema.shape.organizationId,
+  organizationId: canonicalOrganizationIdSchema,
 });
 
 const ListGitHubRepositoriesInput = z.object({
-  organizationId: z.uuid().toLowerCase(),
+  organizationId: canonicalOrganizationIdSchema,
   forceRefresh: z.boolean().optional().default(false),
 });
 
 const ListGitLabRepositoriesInput = z.object({
-  organizationId: z.uuid(),
+  organizationId: canonicalOrganizationIdSchema,
   forceRefresh: z.boolean().optional().default(false),
 });
 
 const ListBitbucketRepositoriesInput = z.object({
-  organizationId: z.uuid(),
+  organizationId: canonicalOrganizationIdSchema,
   forceRefresh: z.boolean().optional().default(false),
 });
 
@@ -640,7 +631,7 @@ function rethrowHostedWorkspaceError(error: unknown): never {
     if (code === 'SERVICE_UNAVAILABLE' || httpStatus === 503) {
       throw new TRPCError({
         code: 'SERVICE_UNAVAILABLE',
-        message: 'Hosted workspace data is temporarily unavailable. Try again.',
+        message: CLOUD_AGENT_READ_ERRORS.hostedWorkspaceData,
         cause: error,
       });
     }
@@ -691,30 +682,49 @@ export async function readOrganizationCloudAgentSessionMessagesPage(
   ctx: TRPCContext,
   input: OrganizationSessionMessagesPageInput,
   signal?: AbortSignal,
-  authToken?: string
+  authToken?: string,
+  scopedQuery?: (
+    procedure: 'getSessionMessagesPage',
+    input: object,
+    options?: { signal?: AbortSignal }
+  ) => Promise<unknown>
 ) {
   const readStartedAt = performance.now();
   const scopedBrowser = isScopedOrganizationBrowserRead(ctx);
   try {
     return await withControlPlaneReadBudget({
       clock: ctx,
-      message: SESSION_MESSAGES_UNAVAILABLE_MESSAGE,
+      message: CLOUD_AGENT_READ_ERRORS.sessionMessages,
       read: async budget => {
         if (scopedBrowser) {
+          const organizationId = input.organizationId.toLowerCase();
+          const pageInput = {
+            sessionId: input.sessionId,
+            kiloSessionId: input.kiloSessionId,
+            cursor: input.cursor,
+            limit: input.limit,
+            toolDisplay: input.toolDisplay,
+          };
+          if (scopedQuery !== undefined) {
+            return baseGetSessionMessagesPageNextOutputSchema.parse(
+              await scopedQuery(
+                'getSessionMessagesPage',
+                {
+                  ...pageInput,
+                  organizationId,
+                },
+                { signal: signal === undefined ? budget : AbortSignal.any([signal, budget]) }
+              )
+            );
+          }
           return queryScopedOrganizationSessionMessagesPage(
             ctx,
-            {
-              sessionId: input.sessionId,
-              kiloSessionId: input.kiloSessionId,
-              cursor: input.cursor,
-              limit: input.limit,
-              toolDisplay: input.toolDisplay,
-            },
+            pageInput,
             input.organizationId,
             () =>
               new TRPCError({
                 code: 'SERVICE_UNAVAILABLE',
-                message: SESSION_MESSAGES_UNAVAILABLE_MESSAGE,
+                message: CLOUD_AGENT_READ_ERRORS.sessionMessages,
               }),
             signal === undefined ? budget : AbortSignal.any([signal, budget])
           );
@@ -749,7 +759,7 @@ export async function readOrganizationCloudAgentSessionMessagesPage(
         error,
         {
           notFound: SESSION_NOT_FOUND_MESSAGE,
-          unavailable: SESSION_MESSAGES_UNAVAILABLE_MESSAGE,
+          unavailable: CLOUD_AGENT_READ_ERRORS.sessionMessages,
         },
         { path: ctx.trpcPath, startedAt: readStartedAt }
       ) ??
@@ -1182,7 +1192,7 @@ export const organizationCloudAgentNextRouter = createTRPCRouter({
    * existing payload shape.
    */
   getMessageResult: organizationMemberProcedure
-    .input(baseGetMessageResultNextSchema.extend({ organizationId: z.uuid() }))
+    .input(baseGetMessageResultNextSchema.extend({ organizationId: canonicalOrganizationIdSchema }))
     .output(baseGetMessageResultNextOutputSchema.nullable())
     .query(async ({ ctx, input }) => {
       if (ctx.cloudAgentAuthority === undefined && input.expectedWorktreeId === undefined) {
@@ -1191,10 +1201,7 @@ export const organizationCloudAgentNextRouter = createTRPCRouter({
           message: 'expectedWorktreeId is required',
         });
       }
-      const scopedBrowserRead =
-        ctx.scopedUtsBrowserSession === true &&
-        ctx.authViaToken !== true &&
-        ctx.cloudAgentAuthority === undefined;
+      const scopedBrowserRead = isScopedOrganizationBrowserRead(ctx);
       let authToken: string;
       if (scopedBrowserRead) {
         await assertOrganizationOwnsSession({
@@ -1216,7 +1223,10 @@ export const organizationCloudAgentNextRouter = createTRPCRouter({
       }
       if (scopedBrowserRead) {
         const unavailable = () =>
-          new TRPCError({ code: 'SERVICE_UNAVAILABLE', message: 'Message result unavailable' });
+          new TRPCError({
+            code: 'SERVICE_UNAVAILABLE',
+            message: CLOUD_AGENT_READ_ERRORS.messageResult,
+          });
         const organizationId = input.organizationId.toLowerCase();
         const query = await createScopedOrganizationQuery(
           ctx,
@@ -1384,6 +1394,7 @@ export const organizationCloudAgentNextRouter = createTRPCRouter({
     }),
 
   listWorkspaceArtifacts: organizationMemberProcedure
+    .meta({ uts: KILO_API_UTS_SCOPES.cloudAgentSessionsRead, utsOrganizationBound: true })
     .input(WorkspaceArtifactsInput)
     .output(listWorkspaceArtifactsOutputSchema)
     .query(async ({ ctx, input }) => {
@@ -1404,7 +1415,7 @@ export const organizationCloudAgentNextRouter = createTRPCRouter({
       } catch (error) {
         throw (
           organizationWorkerForbiddenError(error, ctx.cloudAgentAuthority !== undefined) ??
-          sessionReadNotRegisteredError(error, WORKSPACE_ARTIFACTS_UNAVAILABLE_MESSAGE, {
+          sessionReadNotRegisteredError(error, CLOUD_AGENT_READ_ERRORS.workspaceArtifacts, {
             path: ctx.trpcPath,
             startedAt: readStartedAt,
           }) ??
@@ -1412,7 +1423,7 @@ export const organizationCloudAgentNextRouter = createTRPCRouter({
             error,
             {
               notFound: SESSION_NOT_FOUND_MESSAGE,
-              unavailable: WORKSPACE_ARTIFACTS_UNAVAILABLE_MESSAGE,
+              unavailable: CLOUD_AGENT_READ_ERRORS.workspaceArtifacts,
             },
             { path: ctx.trpcPath, startedAt: readStartedAt }
           ) ??
@@ -1422,6 +1433,7 @@ export const organizationCloudAgentNextRouter = createTRPCRouter({
     }),
 
   getWorkspaceArtifactDownloadUrl: artifactProcedure
+    .meta({ uts: KILO_API_UTS_SCOPES.cloudAgentSessionsRead, utsOrganizationBound: true })
     .input(WorkspaceArtifactDownloadInput)
     .output(getWorkspaceArtifactDownloadUrlOutputSchema)
     .query(async ({ ctx, input }) => {
@@ -1447,7 +1459,7 @@ export const organizationCloudAgentNextRouter = createTRPCRouter({
         // artifact or a retired workspace. Only the session state is retryable;
         // the others keep the Worker's own message with a 404.
         throw (
-          sessionReadNotRegisteredError(error, WORKSPACE_ARTIFACTS_UNAVAILABLE_MESSAGE, record, {
+          sessionReadNotRegisteredError(error, CLOUD_AGENT_READ_ERRORS.workspaceArtifacts, record, {
             workerMessage: WORKER_SESSION_NOT_FOUND_MESSAGE,
           }) ??
           sessionItemNotFoundError(error) ??
@@ -1455,7 +1467,7 @@ export const organizationCloudAgentNextRouter = createTRPCRouter({
             error,
             {
               notFound: WORKSPACE_ARTIFACT_NOT_FOUND_MESSAGE,
-              unavailable: WORKSPACE_ARTIFACTS_UNAVAILABLE_MESSAGE,
+              unavailable: CLOUD_AGENT_READ_ERRORS.workspaceArtifacts,
             },
             record
           ) ??
@@ -1465,6 +1477,7 @@ export const organizationCloudAgentNextRouter = createTRPCRouter({
     }),
 
   deleteWorkspaceArtifact: artifactProcedure
+    .meta({ uts: KILO_API_UTS_SCOPES.cloudAgentSessionsWrite, utsOrganizationBound: true })
     .input(WorkspaceArtifactDeleteInput)
     .output(deleteWorkspaceArtifactOutputSchema)
     .mutation(async ({ ctx, input }) => {
@@ -1753,7 +1766,14 @@ export const organizationCloudAgentNextRouter = createTRPCRouter({
    * workspace has none (organization context).
    */
   getWakeup: organizationMemberProcedure
-    .input(z.object({ sessionId: z.string().min(1), organizationId: z.uuid() }).strict())
+    .input(
+      z
+        .object({
+          sessionId: z.string().min(1),
+          organizationId: canonicalOrganizationIdSchema,
+        })
+        .strict()
+    )
     .query(async ({ ctx, input, signal }) => {
       const ingressAt = Date.now();
       const { authToken } = await authorizeOrganizationSessionWithControlToken({
@@ -1769,7 +1789,7 @@ export const organizationCloudAgentNextRouter = createTRPCRouter({
       try {
         return await withControlPlaneReadBudget({
           clock: ctx,
-          message: SESSION_STATE_UNAVAILABLE_MESSAGE,
+          message: CLOUD_AGENT_READ_ERRORS.sessionState,
           read: () =>
             client.getWakeup(input.sessionId, {
               signal,
@@ -1781,7 +1801,7 @@ export const organizationCloudAgentNextRouter = createTRPCRouter({
       } catch (error) {
         const messages = {
           notFound: SESSION_NOT_FOUND_MESSAGE,
-          unavailable: SESSION_STATE_UNAVAILABLE_MESSAGE,
+          unavailable: CLOUD_AGENT_READ_ERRORS.sessionState,
         };
         const record = { path: ctx.trpcPath, startedAt: readStartedAt };
         throw (
@@ -1797,7 +1817,7 @@ export const organizationCloudAgentNextRouter = createTRPCRouter({
       z
         .object({
           sessionId: z.string().min(1),
-          organizationId: z.uuid(),
+          organizationId: canonicalOrganizationIdSchema,
           id: z.string().min(1).max(128),
         })
         .strict()
@@ -1816,7 +1836,14 @@ export const organizationCloudAgentNextRouter = createTRPCRouter({
 
   getWorkspaceSnapshotRecovery: organizationMemberProcedure
     .meta({ uts: KILO_API_UTS_SCOPES.cloudAgentSessionsRead, utsOrganizationBound: true })
-    .input(z.object({ sessionId: z.string().min(1), organizationId: z.uuid() }).strict())
+    .input(
+      z
+        .object({
+          sessionId: z.string().min(1),
+          organizationId: canonicalOrganizationIdSchema,
+        })
+        .strict()
+    )
     .output(
       z.union([z.object({ capturedAt: z.number().int().nonnegative().nullable() }), z.null()])
     )
@@ -1838,7 +1865,14 @@ export const organizationCloudAgentNextRouter = createTRPCRouter({
    */
   removeWorkspaceSnapshot: organizationMemberMutationProcedure
     .meta({ uts: KILO_API_UTS_SCOPES.cloudAgentSessionsWrite, utsOrganizationBound: true })
-    .input(z.object({ sessionId: z.string().min(1), organizationId: z.uuid() }).strict())
+    .input(
+      z
+        .object({
+          sessionId: z.string().min(1),
+          organizationId: canonicalOrganizationIdSchema,
+        })
+        .strict()
+    )
     .output(z.object({ success: z.literal(true) }))
     .mutation(async ({ ctx, input }) => {
       const { authToken } = await authorizeOrganizationSessionWithControlToken({
@@ -1996,12 +2030,39 @@ export const organizationCloudAgentNextRouter = createTRPCRouter({
     .output(baseGetSessionMessagesPageNextOutputSchema)
     .query(async ({ ctx, input, signal }) => {
       if (isScopedOrganizationBrowserRead(ctx)) {
-        await assertOrganizationOwnsSession({
-          organizationId: input.organizationId,
-          userId: ctx.user.id,
-          cloudAgentSessionId: input.sessionId,
-        });
-        return readOrganizationCloudAgentSessionMessagesPage(ctx, input, signal);
+        const sessionMessagesUnavailableError = () =>
+          new TRPCError({
+            code: 'SERVICE_UNAVAILABLE',
+            message: CLOUD_AGENT_READ_ERRORS.sessionMessages,
+          });
+        const [ownership, scopedQuery] = await Promise.allSettled([
+          assertOrganizationOwnsSession({
+            organizationId: input.organizationId,
+            userId: ctx.user.id,
+            cloudAgentSessionId: input.sessionId,
+          }),
+          createScopedOrganizationQuery(
+            ctx,
+            {
+              scope: 'cloud-agent-next:org-session-history.hydrate',
+              org: input.organizationId.toLowerCase(),
+            },
+            sessionMessagesUnavailableError,
+            signal
+          ),
+        ]);
+        if (ownership.status === 'rejected') throw ownership.reason;
+        if (scopedQuery.status === 'rejected') {
+          throwIfCallerAborted(signal, scopedQuery.reason);
+          throw scopedQuery.reason;
+        }
+        return readOrganizationCloudAgentSessionMessagesPage(
+          ctx,
+          input,
+          signal,
+          undefined,
+          scopedQuery.value
+        );
       }
       const { authToken } = await authorizeOrganizationSessionWithControlToken({
         organizationId: input.organizationId,
@@ -2018,7 +2079,7 @@ export const organizationCloudAgentNextRouter = createTRPCRouter({
       z
         .object({
           cloudAgentSessionId: z.string().regex(/^workspace_[\w-]+$/),
-          organizationId: z.string().uuid(),
+          organizationId: canonicalOrganizationIdSchema,
         })
         .strict()
     )
@@ -2038,7 +2099,7 @@ export const organizationCloudAgentNextRouter = createTRPCRouter({
       try {
         return await withControlPlaneReadBudget({
           clock: ctx,
-          message: SESSION_STATE_UNAVAILABLE_MESSAGE,
+          message: CLOUD_AGENT_READ_ERRORS.sessionState,
           read: () =>
             client.getBackgroundActivity(input.cloudAgentSessionId, {
               signal,
@@ -2050,7 +2111,7 @@ export const organizationCloudAgentNextRouter = createTRPCRouter({
       } catch (error) {
         const messages = {
           notFound: SESSION_NOT_FOUND_MESSAGE,
-          unavailable: SESSION_STATE_UNAVAILABLE_MESSAGE,
+          unavailable: CLOUD_AGENT_READ_ERRORS.sessionState,
         };
         throw (
           organizationWorkerForbiddenError(error, ctx.cloudAgentAuthority !== undefined) ??
@@ -2068,7 +2129,7 @@ export const organizationCloudAgentNextRouter = createTRPCRouter({
       z
         .object({
           cloudAgentSessionId: z.string().regex(/^workspace_[\w-]+$/),
-          organizationId: z.string().uuid(),
+          organizationId: canonicalOrganizationIdSchema,
         })
         .strict()
     )
@@ -2088,7 +2149,7 @@ export const organizationCloudAgentNextRouter = createTRPCRouter({
       try {
         return await withControlPlaneReadBudget({
           clock: ctx,
-          message: SESSION_STATE_UNAVAILABLE_MESSAGE,
+          message: CLOUD_AGENT_READ_ERRORS.sessionState,
           read: () =>
             client.getAgentBoard(input.cloudAgentSessionId, {
               signal,
@@ -2100,7 +2161,7 @@ export const organizationCloudAgentNextRouter = createTRPCRouter({
       } catch (error) {
         const messages = {
           notFound: SESSION_NOT_FOUND_MESSAGE,
-          unavailable: SESSION_STATE_UNAVAILABLE_MESSAGE,
+          unavailable: CLOUD_AGENT_READ_ERRORS.sessionState,
         };
         throw (
           organizationWorkerForbiddenError(error, ctx.cloudAgentAuthority !== undefined) ??
@@ -2169,7 +2230,7 @@ export const organizationCloudAgentNextRouter = createTRPCRouter({
       try {
         return await withControlPlaneReadBudget({
           clock: ctx,
-          message: SESSION_STATE_UNAVAILABLE_MESSAGE,
+          message: CLOUD_AGENT_READ_ERRORS.sessionState,
           read: () => client.getSession(input.cloudAgentSessionId, input.organizationId),
         });
       } catch (error) {
@@ -2179,7 +2240,7 @@ export const organizationCloudAgentNextRouter = createTRPCRouter({
             error,
             {
               notFound: SESSION_NOT_FOUND_MESSAGE,
-              unavailable: SESSION_STATE_UNAVAILABLE_MESSAGE,
+              unavailable: CLOUD_AGENT_READ_ERRORS.sessionState,
             },
             { path: ctx.trpcPath, startedAt: readStartedAt }
           ) ??
@@ -2248,13 +2309,13 @@ export const organizationCloudAgentNextRouter = createTRPCRouter({
       const client = createCloudAgentNextClient(authToken);
       return await withControlPlaneReadBudget({
         clock: ctx,
-        message: 'Sandbox status is temporarily unavailable. Try again.',
+        message: CLOUD_AGENT_READ_ERRORS.sandboxStatus,
         read: () => client.getSandboxStatus(input.cloudAgentSessionId),
       });
     }),
 
   checkEligibility: organizationMemberProcedure
-    .input(z.object({ organizationId: z.uuid() }))
+    .input(z.object({ organizationId: canonicalOrganizationIdSchema }))
     .query(async ({ ctx, input }) => {
       const { balance } = await getBalanceForOrganizationUser(input.organizationId, ctx.user.id);
       return buildCloudAgentNextEligibility(balance);
@@ -2438,7 +2499,7 @@ export const organizationCloudAgentNextRouter = createTRPCRouter({
     .input(
       z
         .object({
-          organizationId: z.uuid(),
+          organizationId: canonicalOrganizationIdSchema,
           platform: z.enum(['github', 'gitlab', 'bitbucket']),
           repository: z.object({ fullName: repositoryFullNameSchema }).strict(),
         })
@@ -2448,7 +2509,7 @@ export const organizationCloudAgentNextRouter = createTRPCRouter({
     .query(async ({ ctx, input }) =>
       withControlPlaneReadBudget({
         clock: ctx,
-        message: BRANCH_LISTING_UNAVAILABLE_MESSAGE,
+        message: CLOUD_AGENT_READ_ERRORS.branchListing,
         read: () =>
           listProviderRepositoryBranches({
             platform: input.platform,

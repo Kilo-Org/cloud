@@ -11,21 +11,27 @@ import {
 
 export { useUserSessionTitlesRevision };
 
+type TitleOverride = {
+  title: string;
+  serverTitle: string | undefined;
+};
+
 export type RenameState = {
   isModalOpen: boolean;
-  optimisticTitle: string | null;
+  titleOverride: TitleOverride | null;
 };
 
 type RenameEvent =
   | { type: 'openModal' }
   | { type: 'closeModal' }
-  | { type: 'submit'; nextTitle: string }
-  | { type: 'submitFailure'; previousTitle: string }
-  | { type: 'serverTitleChanged' }
+  | { type: 'submit'; nextTitle: string; serverTitle: string | undefined }
+  | { type: 'submitFailure'; previousTitle: string; serverTitle: string | undefined }
+  | { type: 'sessionTitleUpdated'; title: string; serverTitle: string | undefined }
+  | { type: 'serverTitleChanged'; serverTitle: string | undefined }
   | { type: 'sessionChanged' };
 
 export function initialRenameState(): RenameState {
-  return { isModalOpen: false, optimisticTitle: null };
+  return { isModalOpen: false, titleOverride: null };
 }
 
 /**
@@ -42,14 +48,30 @@ export function renameStateReducer(state: RenameState, event: RenameEvent): Rena
       return { ...state, isModalOpen: false };
     }
     case 'submit': {
-      return { ...state, optimisticTitle: event.nextTitle };
+      return {
+        ...state,
+        titleOverride: { title: event.nextTitle, serverTitle: event.serverTitle },
+      };
     }
     case 'submitFailure': {
-      return { ...state, optimisticTitle: event.previousTitle };
+      return {
+        ...state,
+        titleOverride: { title: event.previousTitle, serverTitle: event.serverTitle },
+      };
     }
-    case 'serverTitleChanged':
+    case 'sessionTitleUpdated': {
+      return {
+        ...state,
+        titleOverride: { title: event.title, serverTitle: event.serverTitle },
+      };
+    }
+    case 'serverTitleChanged': {
+      const titleOverride =
+        state.titleOverride?.serverTitle === event.serverTitle ? state.titleOverride : null;
+      return { ...state, isModalOpen: false, titleOverride };
+    }
     case 'sessionChanged': {
-      return { ...state, isModalOpen: false, optimisticTitle: null };
+      return { ...state, isModalOpen: false, titleOverride: null };
     }
     default: {
       return state;
@@ -169,8 +191,10 @@ export function namedSessionTitle(
  * becomes the generic `Session` label here as well; the screen also routes the
  * cached list title through `namedSessionTitle` before passing it here
  * (`session-detail-content.tsx`), so a placeholder cached in the list cannot
- * reach the header either. The user's `optimisticTitle` is their own input and
- * is never filtered.
+ * reach the header either. The title override is the user's own input or a
+ * live update, and is never filtered; it only applies while recorded against
+ * the current authoritative `serverTitle`, so stale overrides stop showing
+ * synchronously as soon as the baseline changes.
  */
 export function getSessionDetailRenameState(input: {
   sessionId?: string;
@@ -189,7 +213,9 @@ export function getSessionDetailRenameState(input: {
   // to look like the placeholder.
   const serverTitle = namedSessionTitle(input.serverTitle, input.sessionId);
   const baseTitle = input.isLoaded ? (serverTitle ?? fallbackTitle) : fallbackTitle;
-  const title = input.renameState.optimisticTitle ?? baseTitle;
+  const override = input.renameState.titleOverride;
+  const title =
+    override !== null && override.serverTitle === input.serverTitle ? override.title : baseTitle;
   return {
     title,
     isTitleInteractive: input.isLoaded,

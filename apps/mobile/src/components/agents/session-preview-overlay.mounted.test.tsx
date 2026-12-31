@@ -237,6 +237,7 @@ describe('SessionPreviewOverlay', () => {
       refetchIntervalInBackground: false,
     });
     expect(previewState.rowOptions).toMatchObject({
+      retry: false,
       enabled: true,
       refetchIntervalInBackground: false,
     });
@@ -322,6 +323,24 @@ describe('SessionPreviewOverlay', () => {
     expect(previewState.transcriptOptions?.enabled).toBe(false);
     expect(previewState.transcriptOptions?.refetchInterval).toBe(false);
     expect(previewState.transcriptOptions?.refetchIntervalInBackground).toBe(false);
+  });
+
+  it('stops polling the live row after the query errors', () => {
+    previewState.row.data = {
+      status: 'running',
+      status_updated_at: '2026-07-01T00:00:00.000Z',
+      total_cost_microdollars: null,
+    };
+    previewState.row.status = 'error';
+    const renderer = mountOverlay();
+    openPreview(targetWith({ live: true }));
+
+    expect(renderer.root.findAllByType('MessageBubble')).toHaveLength(0);
+    expect(liveRowRefetchInterval()).toBe(false);
+
+    previewState.row.data = undefined;
+    openPreview(targetWith({ live: true }));
+    expect(liveRowRefetchInterval()).toBe(false);
   });
 
   it('never enables or polls the live row for a non-live preview', () => {

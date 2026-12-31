@@ -43,6 +43,8 @@ import {
 } from './child-session-callback';
 import { ChildSessionCallbackCard } from './child-session-callback-card';
 import { type OpenChildSession } from './child-session-section';
+import { parseRuntimeContinuationMessage } from './runtime-continuation';
+import { RuntimeContinuationCard } from './runtime-continuation-card';
 
 /** Restore keeps the platform minimum target despite the compact button size. */
 const QUEUED_CONTROL_MIN_HEIGHT = Platform.OS === 'android' ? 'min-h-12' : 'min-h-11';
@@ -156,7 +158,7 @@ function MessageBubbleImpl({
 }: Readonly<MessageBubbleProps>) {
   const isUser = message.info.role === 'user';
   const parts = partsOverride ?? message.parts;
-  const { copyMessage } = useMessageCopy();
+  const { copyMessage } = useMessageCopy(deliveryState);
   const colors = useThemeColors();
   const { t } = useTranslation();
 
@@ -191,16 +193,27 @@ function MessageBubbleImpl({
     () => (isUser ? parseChildSessionCallbackPrompt(userTextContent) : null),
     [isUser, userTextContent]
   );
+  // A runtime continuation prompt is machine-generated synthetic text. Parse it
+  // locally so the row draws a reason card instead of raw prompt wording.
+  const runtimeContinuation = useMemo(
+    () => parseRuntimeContinuationMessage(message, deliveryState),
+    [message, deliveryState]
+  );
   const callbackCopyText = useMemo(
     () => (childSessionCallback ? childSessionCallbackCopyText(childSessionCallback) : undefined),
     [childSessionCallback]
   );
   // Copy message offers only the message's own text, so a reasoning-only or
   // tool-only row exposes no copy action. A callback row exposes it only when
-  // its card has result or failure copy to put on the clipboard.
-  const canCopy = childSessionCallback
-    ? callbackCopyText !== undefined
-    : hasCopyableText({ parts: messageTextParts(message.parts) });
+  // its card has result or failure copy to put on the clipboard. A runtime
+  // continuation hides its synthetic prompt from every copy path.
+  let canCopy = hasCopyableText({ parts: messageTextParts(message.parts) });
+  if (childSessionCallback) {
+    canCopy = callbackCopyText !== undefined;
+  }
+  if (runtimeContinuation) {
+    canCopy = false;
+  }
   const a11y = buildAgentMessageBubbleAccessibilityProps({
     isUser,
     canCopy,
@@ -212,6 +225,9 @@ function MessageBubbleImpl({
   // and a callback row copies its result or failure copy rather than the
   // generated wrapper and JSON.
   const copyText = useMemo(() => {
+    if (runtimeContinuation) {
+      return '';
+    }
     if (composerText !== undefined) {
       return composerText;
     }
@@ -222,7 +238,7 @@ function MessageBubbleImpl({
       return callbackCopyText ?? '';
     }
     return firstHumanText(parts);
-  }, [callbackCopyText, childSessionCallback, composerText, isUser, parts]);
+  }, [callbackCopyText, childSessionCallback, composerText, isUser, parts, runtimeContinuation]);
 
   // Keep actions on the separate host so interactive descendants remain reachable.
   // Accessible Copy retains the existing ActionSheet path; details matches long-press.
@@ -418,9 +434,12 @@ function MessageBubbleImpl({
     // own predicate answers for the bubble: a row whose parts render nothing —
     // or whose only part is the server's synthetic context wrapper — draws no
     // bubble, and must not leave the empty strip around it.
-    const drawsBubble = childSessionCallback !== null || userBubbleRendersContent(parts);
+    const drawsBubble =
+      runtimeContinuation !== null ||
+      childSessionCallback !== null ||
+      userBubbleRendersContent(parts);
     const drawsControls = hasBadgeSlot === true || onRestoreQueued !== undefined;
-    const callbackBubble = childSessionCallback ? (
+    const fallbackRowBubble = childSessionCallback ? (
       <View className="items-end gap-1">
         <ChildSessionCallbackCard
           callback={childSessionCallback}
@@ -456,6 +475,11 @@ function MessageBubbleImpl({
         </InMessageBubbleContext.Provider>
       </Bubble>
     );
+    const userRowBubble = runtimeContinuation ? (
+      <RuntimeContinuationCard continuation={runtimeContinuation} />
+    ) : (
+      fallbackRowBubble
+    );
 
     return (
       <View>
@@ -478,8 +502,15 @@ function MessageBubbleImpl({
                 pointerEvents="none"
               />
             ) : null}
-            <View className={cn('gap-1', childSessionCallback === null ? 'items-end' : 'w-full')}>
-              {drawsBubble ? callbackBubble : null}
+            <View
+              className={cn(
+                'gap-1',
+                childSessionCallback === null && runtimeContinuation === null
+                  ? 'items-end'
+                  : 'w-full'
+              )}
+            >
+              {drawsBubble ? userRowBubble : null}
               {hasBadgeSlot || onRestoreQueued ? (
                 <View className="flex-row items-center gap-2 self-end pr-1">
                   {hasBadgeSlot ? (

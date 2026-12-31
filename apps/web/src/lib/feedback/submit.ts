@@ -1,14 +1,29 @@
 import 'server-only';
 
 import { TRPCError } from '@trpc/server';
-import { desc, eq } from 'drizzle-orm';
-import { db, type DrizzleTransaction } from '@kilocode/web-shared/lib/drizzle';
-import { user_feedback } from '@kilocode/db/schema';
+import { escapeLiteral } from 'pg';
+import { db } from '@kilocode/web-shared/lib/drizzle';
 import { FeedbackFor, FeedbackSource } from '@/lib/feedback/enums';
 import { readServerSecret } from '@kilocode/web-shared/lib/server-secret';
 import { waitUntil } from '@vercel/functions';
-import { enforceFeedbackRateLimit } from '@/lib/feedback/rate-limit';
+import { FEEDBACK_RATE_LIMIT_WINDOW_MS, FeedbackRateLimitError } from '@/lib/feedback/rate-limit';
+import {
+  FEEDBACK_TOO_LARGE_MESSAGE,
+  MAX_FEEDBACK_BYTES,
+  MAX_FEEDBACK_CONTEXT_BYTES,
+  MAX_FEEDBACK_LABEL_LENGTH,
+  MAX_FEEDBACK_TEXT_LENGTH,
+} from '@/lib/feedback/limits';
 import { feedbackPlainTextBlocks } from '@/lib/feedback/slack';
+import { parseDbTimestamp } from '@/lib/feedback/timestamps';
+
+export {
+  FEEDBACK_TOO_LARGE_MESSAGE,
+  MAX_FEEDBACK_BYTES,
+  MAX_FEEDBACK_CONTEXT_BYTES,
+  MAX_FEEDBACK_LABEL_LENGTH,
+  MAX_FEEDBACK_TEXT_LENGTH,
+} from '@/lib/feedback/limits';
 
 /**
  * Shared feedback submission service.
@@ -40,12 +55,8 @@ export type SubmitUserFeedbackResult = {
   id: string;
 };
 
-export const MAX_FEEDBACK_TEXT_LENGTH = 50_000;
-export const MAX_FEEDBACK_LABEL_LENGTH = 256;
-export const MAX_FEEDBACK_CONTEXT_BYTES = 64 * 1024;
-
 /** Refuses an oversized submission here, so every entry point shares one bound. */
-function assertFeedbackWithinLimits(input: SubmitUserFeedbackInput): void {
+function assertFeedbackWithinLimits(input: SubmitUserFeedbackInput, contextBytes: number): void {
   const refuse = (message: string): never => {
     throw new TRPCError({ code: 'PAYLOAD_TOO_LARGE', message });
   };
@@ -58,26 +69,10 @@ function assertFeedbackWithinLimits(input: SubmitUserFeedbackInput): void {
     }
   }
   if (input.contextJson === undefined) return;
-  let contextBytes: number;
-  try {
-    contextBytes = Buffer.byteLength(JSON.stringify(input.contextJson));
-  } catch {
-    // Nesting too deep to serialize.
-    contextBytes = Infinity;
-  }
   if (contextBytes > MAX_FEEDBACK_CONTEXT_BYTES) {
     refuse(`Feedback context must be at most ${MAX_FEEDBACK_CONTEXT_BYTES} bytes of JSON`);
   }
 }
-
-/**
- * Largest submission stored, as serialized UTF-8 bytes. The user data export reads feedback in
- * pages sized from this cap (`services/user-data-export/src/source-adapters.ts`).
- */
-export const MAX_FEEDBACK_BYTES = 128 * 1024;
-
-export const FEEDBACK_TOO_LARGE_MESSAGE =
-  'Feedback is too large. Shorten the text or the context to less than 128 KB and try again.';
 
 /** Callers map this to their transport error (tRPC `PAYLOAD_TOO_LARGE`, HTTP 413). */
 export class FeedbackTooLargeError extends Error {
@@ -96,6 +91,134 @@ export function isFeedbackTooLargeError(error: unknown): error is FeedbackTooLar
  * uses its own, so the two feedback surfaces keep independent windows.
  */
 const RATE_LIMIT_NAMESPACE = 'user_feedback_rate_limit';
+const CONTEXT_SIZE_PLACEHOLDER = '__kilocode_feedback_context_placeholder__';
+
+/**
+ * Serialize the context once, then reuse the same text for its per-field size check, the
+ * aggregate size check, and the SQL JSONB literal.
+ */
+function serializeContextForLimit(input: SubmitUserFeedbackInput): {
+  contextJsonText: string | undefined;
+  contextBytes: number;
+  totalBytes: number;
+} {
+  const contextJsonText =
+    input.contextJson === undefined ? undefined : JSON.stringify(input.contextJson);
+  if (input.contextJson !== undefined && contextJsonText === undefined) {
+    return {
+      contextJsonText: undefined,
+      contextBytes: Infinity,
+      totalBytes: Buffer.byteLength(JSON.stringify(input), 'utf8'),
+    };
+  }
+  const contextBytes =
+    contextJsonText === undefined ? 0 : Buffer.byteLength(contextJsonText, 'utf8');
+
+  if (contextJsonText === undefined) {
+    return {
+      contextJsonText,
+      contextBytes,
+      totalBytes: Buffer.byteLength(JSON.stringify(input), 'utf8'),
+    };
+  }
+
+  const placeholderText = JSON.stringify(CONTEXT_SIZE_PLACEHOLDER);
+  const withPlaceholder = JSON.stringify({
+    ...input,
+    contextJson: CONTEXT_SIZE_PLACEHOLDER,
+  });
+  return {
+    contextJsonText,
+    contextBytes,
+    totalBytes:
+      Buffer.byteLength(withPlaceholder, 'utf8') -
+      Buffer.byteLength(placeholderText, 'utf8') +
+      contextBytes,
+  };
+}
+
+/**
+ * Simple-query framing cannot carry a NUL byte, and PostgreSQL text/jsonb cannot store one.
+ * Reject it explicitly before building the SQL text.
+ */
+function assertNoNulBytes(input: SubmitUserFeedbackInput, contextJsonText: string): void {
+  const literals = [
+    input.userId,
+    input.feedbackText ?? '',
+    input.feedbackFor ?? '',
+    input.feedbackBatch ?? '',
+    input.source ?? '',
+    contextJsonText,
+  ];
+  if (literals.some(value => value.includes('\0'))) {
+    throw new TRPCError({
+      code: 'BAD_REQUEST',
+      message: 'Feedback cannot contain NUL characters',
+    });
+  }
+}
+
+function escapePgLiteral(value: string): string {
+  // escapeLiteral builds its result one character at a time, which is expensive for large
+  // payloads. Strings with no single quote or backslash have the exact same representation.
+  if (!value.includes("'") && !value.includes('\\')) {
+    return `'${value}'`;
+  }
+  return escapeLiteral(value);
+}
+
+/**
+ * Build the single simple-query request that submits feedback. The first statement waits on the
+ * transaction-scoped advisory lock. The second statement runs with a fresh READ COMMITTED
+ * snapshot, reads the latest submission, and conditionally inserts while that lock is held.
+ * Keeping the read in a statement after the lock is required: a statement that both waits for
+ * the lock and reads in a CTE takes its snapshot before the wait and can miss the row committed
+ * by the writer that released the lock.
+ */
+function buildSubmitFeedbackSql(input: SubmitUserFeedbackInput, contextJsonText: string): string {
+  const userId = escapePgLiteral(input.userId);
+  const namespace = escapePgLiteral(RATE_LIMIT_NAMESPACE);
+  const feedbackText = escapePgLiteral(input.feedbackText ?? '');
+  const feedbackFor = escapePgLiteral(input.feedbackFor ?? FeedbackFor.Unknown);
+  const feedbackBatch =
+    input.feedbackBatch === undefined ? 'NULL' : escapePgLiteral(input.feedbackBatch);
+  const source = escapePgLiteral(input.source ?? FeedbackSource.Unknown);
+  const contextJson = escapePgLiteral(contextJsonText);
+  const windowInterval = escapePgLiteral(`${FEEDBACK_RATE_LIMIT_WINDOW_MS} milliseconds`);
+
+  return [
+    `SELECT pg_advisory_xact_lock(hashtext(${namespace}), hashtext(${userId}))`,
+    [
+      'WITH "latest" AS MATERIALIZED (',
+      '  SELECT "created_at"',
+      '  FROM "user_feedback"',
+      `  WHERE "kilo_user_id" = ${userId}`,
+      '  ORDER BY "created_at" DESC',
+      '  LIMIT 1',
+      '), "checked" AS MATERIALIZED (',
+      '  SELECT',
+      '    (SELECT "created_at" FROM "latest") AS "created_at",',
+      `    date_trunc('milliseconds', clock_timestamp()) AS "checked_at"`,
+      '), "inserted" AS (',
+      '  INSERT INTO "user_feedback" (',
+      '    "kilo_user_id", "feedback_text", "feedback_for", "feedback_batch", "source", "context_json"',
+      '  )',
+      '  SELECT',
+      `    ${userId}, ${feedbackText}, ${feedbackFor}, ${feedbackBatch}, ${source}, ${contextJson}::jsonb`,
+      '  WHERE NOT EXISTS (',
+      '    SELECT 1 FROM "checked"',
+      '    WHERE "created_at" IS NOT NULL',
+      `      AND date_trunc('milliseconds', "created_at") > "checked_at" - interval ${windowInterval}`,
+      '  )',
+      '  RETURNING "id"',
+      ')',
+      'SELECT',
+      '  (SELECT "id" FROM "inserted") AS "id",',
+      '  (SELECT "created_at"::text FROM "checked") AS "created_at",',
+      '  (SELECT (FLOOR(EXTRACT(EPOCH FROM "checked_at") * 1000))::bigint::text FROM "checked") AS "checked_at_ms"',
+    ].join('\n'),
+  ].join(';\n');
+}
 
 /**
  * Best-effort notification to the Kilo Slack workspace. Uses an Incoming Webhook
@@ -130,12 +253,18 @@ async function notifySlack(input: SubmitUserFeedbackInput): Promise<void> {
   });
 }
 
+type FeedbackSubmissionRow = {
+  id?: string | null;
+  created_at?: string | null;
+  checked_at_ms?: string | number | null;
+};
+
 /**
  * Persist one feedback submission for an authenticated user.
  *
- * The rate-limit read and the insert run in one transaction under the advisory
- * lock taken by {@link enforceFeedbackRateLimit}, so a concurrent submission
- * cannot slip between the read and the write.
+ * The rate-limit read and the insert run under the advisory lock in one database request, so two
+ * concurrent submissions from the same user serialize: the second waits for the first to commit
+ * and then observes its row in a fresh statement snapshot.
  *
  * Throws {@link FeedbackRateLimitError} when the user submitted feedback within
  * the last {@link FEEDBACK_RATE_LIMIT_WINDOW_MS}, {@link FeedbackTooLargeError} above
@@ -145,39 +274,34 @@ async function notifySlack(input: SubmitUserFeedbackInput): Promise<void> {
 export async function submitUserFeedback(
   input: SubmitUserFeedbackInput
 ): Promise<SubmitUserFeedbackResult> {
-  if (Buffer.byteLength(JSON.stringify(input), 'utf8') > MAX_FEEDBACK_BYTES) {
+  const { contextJsonText, contextBytes, totalBytes } = serializeContextForLimit(input);
+  if (totalBytes > MAX_FEEDBACK_BYTES) {
     throw new FeedbackTooLargeError();
   }
-  assertFeedbackWithinLimits(input);
-  const inserted = await db.transaction(async (tx: DrizzleTransaction) => {
-    await enforceFeedbackRateLimit(tx, {
-      namespace: RATE_LIMIT_NAMESPACE,
-      userId: input.userId,
-      readMostRecentCreatedAt: async () => {
-        const [mostRecent] = await tx
-          .select({ created_at: user_feedback.created_at })
-          .from(user_feedback)
-          .where(eq(user_feedback.kilo_user_id, input.userId))
-          .orderBy(desc(user_feedback.created_at))
-          .limit(1);
-        return mostRecent?.created_at;
-      },
-    });
+  assertFeedbackWithinLimits(input, contextBytes);
+  const storedContextJson = input.contextJson == null ? '{}' : (contextJsonText ?? '{}');
+  assertNoNulBytes(input, storedContextJson);
 
-    const [row] = await tx
-      .insert(user_feedback)
-      .values({
-        kilo_user_id: input.userId,
-        feedback_text: input.feedbackText ?? '',
-        feedback_for: input.feedbackFor ?? FeedbackFor.Unknown,
-        feedback_batch: input.feedbackBatch,
-        source: input.source ?? FeedbackSource.Unknown,
-        context_json: input.contextJson ?? {},
-      })
-      .returning({ id: user_feedback.id });
+  const sqlText = buildSubmitFeedbackSql(input, storedContextJson);
+  const results = (await db.$client.query(sqlText)) as unknown as Array<{
+    rows: FeedbackSubmissionRow[];
+  }>;
+  const row = results[1]?.rows[0];
 
-    return row;
-  });
+  if (!row?.id) {
+    const submittedAt = parseDbTimestamp(row?.created_at);
+    const checkedAtRaw = row?.checked_at_ms;
+    if (submittedAt && checkedAtRaw !== undefined && checkedAtRaw !== null) {
+      const checkedAtMs = Number(checkedAtRaw);
+      if (Number.isFinite(checkedAtMs)) {
+        const elapsedMs = checkedAtMs - submittedAt.getTime();
+        if (elapsedMs < FEEDBACK_RATE_LIMIT_WINDOW_MS) {
+          throw new FeedbackRateLimitError(FEEDBACK_RATE_LIMIT_WINDOW_MS - Math.max(elapsedMs, 0));
+        }
+      }
+    }
+    throw new Error('Feedback submission was not inserted');
+  }
 
   waitUntil(
     notifySlack(input).catch(() => {
@@ -185,5 +309,5 @@ export async function submitUserFeedback(
     })
   );
 
-  return { id: inserted.id };
+  return { id: row.id };
 }

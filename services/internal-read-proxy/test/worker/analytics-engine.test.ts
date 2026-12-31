@@ -9,10 +9,23 @@ import {
 } from '@kilocode/sts-contracts';
 import type * as StsContractsModule from '@kilocode/sts-contracts';
 import { createExecutionContext, env, waitOnExecutionContext } from 'cloudflare:test';
-import { describe, expect, it, vi } from 'vitest';
+import { beforeEach, describe, expect, it, vi } from 'vitest';
 import { CF_ACCOUNT_ID, readConfig, type Env } from '../../src/env';
-import { BoundedUtf8Writer } from '../../src/analytics-engine/query';
-import { derivedColumns, guardAeSql, type Token } from '../../src/analytics-engine/sql-guard';
+import {
+  AE_CATALOG_CACHE_TTL_MS,
+  AE_RESULT_CACHE_TTL_MS,
+  AnalyticsEngineResultCache,
+  BoundedUtf8Writer,
+  invalidateAnalyticsEngineCache,
+} from '../../src/analytics-engine/query';
+import {
+  DEFAULT_AE_TIMESTAMP_PREDICATE,
+  aeTimestampPredicate,
+  applyAeLimit,
+  derivedColumns,
+  guardAeSql,
+  type Token,
+} from '../../src/analytics-engine/sql-guard';
 import { handleRequest } from '../../src/index';
 import { sha256Hex } from '../../src/token-ledger';
 import { queryAuditEvents } from './audit-events';
@@ -34,8 +47,13 @@ const SECRET = 'IRP_CF_AE_READ_TOKEN';
 const UPSTREAM_TOKEN = 'fixture-ae-token';
 const AE_SQL_URL = `https://api.cloudflare.com/client/v4/accounts/${CF_ACCOUNT_ID}/analytics_engine/sql`;
 const VALID_SQL = 'SELECT blob1 FROM o11y_api_metrics';
+const TIMESTAMP_PREDICATE = DEFAULT_AE_TIMESTAMP_PREDICATE;
 const MAX_BYTES = 2 * 1024 * 1024;
 const config = readConfig(env);
+
+beforeEach(() => {
+  invalidateAnalyticsEngineCache();
+});
 
 function sts(token: string | null): NonNullable<Env['STS']> {
   return {
@@ -130,6 +148,9 @@ describe('Analytics Engine data plane', () => {
       "select blob1 AS score, blob2 AS note FROM `o11y_api_metrics` WHERE blob3 = 'private-é-value';";
     const credential = ['xaat', 'fixture_token_value'].join('-');
     const ip = '192.0.2.17';
+    const upstreamSql = sql
+      .slice(0, -1)
+      .replace('WHERE blob3 =', `WHERE ${TIMESTAMP_PREDICATE} AND (blob3 =`);
     const fetchImpl = vi.fn<typeof fetch>(async () =>
       Response.json({
         meta: [
@@ -167,7 +188,7 @@ describe('Analytics Engine data plane', () => {
         'content-type': 'text/plain; charset=utf-8',
         'user-agent': 'kilo-internal-read-proxy/1.0',
       },
-      body: `${sql.slice(0, -1)} LIMIT 2 FORMAT JSON`,
+      body: `${upstreamSql}) LIMIT 2 FORMAT JSON`,
       signal: expect.any(AbortSignal),
     });
 
@@ -209,7 +230,9 @@ describe('Analytics Engine data plane', () => {
       const fetchImpl = vi.fn<typeof fetch>(async () => Response.json({ meta: [], data: [] }));
       const result = await query({ sql }, fetchImpl);
       expect(result.status).toBe(200);
-      expect(fetchImpl.mock.calls[0]?.[1]?.body).toBe(`${sql} LIMIT 1001 FORMAT JSON`);
+      expect(fetchImpl.mock.calls[0]?.[1]?.body).toBe(
+        `${sql} WHERE ${TIMESTAMP_PREDICATE} LIMIT 1001 FORMAT JSON`
+      );
       const events = await queryAuditEvents(env, config, 'analytics-engine', result.tokenId);
       expect(events.map(event => event.data.attributes.requestPreview)).toEqual([
         'SELECT ? FROM o11y_api_metrics',
@@ -346,6 +369,31 @@ describe('Analytics Engine data plane', () => {
     ['SELECT lower(b) FROM (SELECT password AS b FROM o11y_api_metrics) AS s', 'lower(b)', true],
     ['SELECT count(session_id) AS c FROM o11y_api_metrics', 'c', false],
     ['SELECT sum(tokens) AS c FROM o11y_api_metrics', 'c', false],
+    ["SELECT properties['blob1'] AS c FROM o11y_api_metrics", 'c', false],
+    ['SELECT arr[1] AS c FROM o11y_api_metrics', 'c', false],
+    ['SELECT arr[-1] AS c FROM o11y_api_metrics', 'c', false],
+    ['SELECT `arr`[1] AS c FROM o11y_api_metrics', 'c', false],
+    ["SELECT properties['password'] AS c FROM o11y_api_metrics", 'c', true],
+    ["SELECT ['password'] AS c FROM o11y_api_metrics", 'c', false],
+    ['SELECT `arr`[`k`] AS c FROM o11y_api_metrics', 'c', true],
+    ["SELECT properties[toString('password')] AS c FROM o11y_api_metrics", 'c', true],
+    [
+      "SELECT CASE WHEN blob1 = 'x' THEN properties ELSE properties END['password'] AS c FROM o11y_api_metrics",
+      'c',
+      true,
+    ],
+    ["SELECT first['password'] AS c FROM o11y_api_metrics", 'c', true],
+    ["SELECT left['password'] AS c FROM o11y_api_metrics", 'c', true],
+    ["SELECT window['password'] AS c FROM o11y_api_metrics", 'c', true],
+    ["SELECT ALL by['password'] AS c FROM o11y_api_metrics", 'c', true],
+    ["SELECT DISTINCT by['password'] AS c FROM o11y_api_metrics", 'c', true],
+    ["SELECT DISTINCT ON (blob1) by['password'] AS c FROM o11y_api_metrics", 'c', true],
+    ["SELECT where['password'] AS c FROM o11y_api_metrics", 'c', true],
+    ["SELECT NOT by['password'] AS c FROM o11y_api_metrics", 'c', true],
+    ["SELECT DISTINCT ['password'] AS c FROM o11y_api_metrics", 'c', false],
+    ["SELECT ALL ['password'] AS c FROM o11y_api_metrics", 'c', false],
+    ["SELECT c FROM (SELECT where['password'] AS c FROM o11y_api_metrics)", 'c', true],
+    ["SELECT (SELECT by['password']) AS c FROM o11y_api_metrics", 'c', true],
   ])('redacts %s by the column its output derives from', async (sql, name, redacted) => {
     const fetchImpl = vi.fn<typeof fetch>(async () =>
       Response.json({ meta: [{ name, type: 'UInt64' }], data: [{ [name]: 42 }, { [name]: null }] })
@@ -472,39 +520,44 @@ describe('Analytics Engine data plane', () => {
     );
     const result = await query({ sql }, fetchImpl);
     expect(result.body).toMatchObject({ status: 'ok', rowCount: 0, rows: [], truncated: false });
-    expect(fetchImpl.mock.calls[0]?.[1]?.body).toBe(`${sql} LIMIT 1001 FORMAT JSON`);
+    expect(fetchImpl.mock.calls[0]?.[1]?.body).toBe(
+      sql.replace(
+        "WHERE blob1 IN ('it''s JOIN ; --', 'it''s FORMAT /* */')",
+        `WHERE ${TIMESTAMP_PREDICATE} AND (blob1 IN ('it''s JOIN ; --', 'it''s FORMAT /* */'))`
+      ) + ' LIMIT 1001 FORMAT JSON'
+    );
   });
 
   it.each([
     [
       'SELECT blob1 FROM o11y_api_metrics',
       10,
-      'SELECT blob1 FROM o11y_api_metrics LIMIT 11 FORMAT JSON',
+      `SELECT blob1 FROM o11y_api_metrics WHERE ${TIMESTAMP_PREDICATE} LIMIT 11 FORMAT JSON`,
     ],
     [
       'SELECT blob1 FROM o11y_api_metrics LIMIT 5000',
       10,
-      'SELECT blob1 FROM o11y_api_metrics LIMIT 11 FORMAT JSON',
+      `SELECT blob1 FROM o11y_api_metrics WHERE ${TIMESTAMP_PREDICATE} LIMIT 11 FORMAT JSON`,
     ],
     [
       'SELECT blob1 FROM o11y_api_metrics LIMIT 5',
       10,
-      'SELECT blob1 FROM o11y_api_metrics LIMIT 5 FORMAT JSON',
+      `SELECT blob1 FROM o11y_api_metrics WHERE ${TIMESTAMP_PREDICATE} LIMIT 5 FORMAT JSON`,
     ],
     [
       'SELECT blob1 FROM o11y_api_metrics LIMIT 2 BY blob1',
       10,
-      'SELECT blob1 FROM o11y_api_metrics LIMIT 2 BY blob1 LIMIT 11 FORMAT JSON',
+      `SELECT blob1 FROM o11y_api_metrics WHERE ${TIMESTAMP_PREDICATE} LIMIT 2 BY blob1 LIMIT 11 FORMAT JSON`,
     ],
     [
       'SELECT blob1 FROM (SELECT blob1 FROM o11y_api_metrics LIMIT 9999) AS src',
       10,
-      'SELECT blob1 FROM (SELECT blob1 FROM o11y_api_metrics LIMIT 9999) AS src LIMIT 11 FORMAT JSON',
+      `SELECT blob1 FROM (SELECT blob1 FROM o11y_api_metrics WHERE ${TIMESTAMP_PREDICATE} LIMIT 9999) AS src LIMIT 11 FORMAT JSON`,
     ],
     [
       'SELECT blob1 FROM o11y_api_metrics LIMIT 99999999999999999999',
       10,
-      'SELECT blob1 FROM o11y_api_metrics LIMIT 11 FORMAT JSON',
+      `SELECT blob1 FROM o11y_api_metrics WHERE ${TIMESTAMP_PREDICATE} LIMIT 11 FORMAT JSON`,
     ],
   ])('applies the server-side LIMIT to %s', async (sql, maxRows, expectedBody) => {
     const fetchImpl = vi.fn<typeof fetch>(async () =>
@@ -523,6 +576,266 @@ describe('Analytics Engine data plane', () => {
     }
   });
 
+  it('caches repeated catalog and select responses per token and invalidates explicitly', async () => {
+    const fetchImpl = vi.fn<typeof fetch>(async (_url, init) => {
+      const body = typeof init?.body === 'string' ? init.body : '';
+      if (body === 'SHOW TABLES FORMAT JSON') {
+        return Response.json({
+          meta: [{ name: 'name', type: 'String' }],
+          data: [{ name: 'o11y_api_metrics' }],
+        });
+      }
+      return Response.json({
+        meta: [{ name: 'blob1', type: 'String' }],
+        data: [{ blob1: 'value' }],
+      });
+    });
+    const minted = await mintToken(fetchImpl);
+    fetchImpl.mockClear();
+    const run = async (
+      body: unknown,
+      token = minted.token,
+      subject = minted.subject,
+      secret?: NonNullable<Env['STS']>
+    ) => {
+      const response = await post(
+        INTERNAL_READ_PROXY_PATHS.analyticsEngineSql,
+        body,
+        fetchImpl,
+        token,
+        secret,
+        subject
+      );
+      const text = await response.text();
+      return {
+        status: response.status,
+        body: InternalReadProxyAeSqlResultSchema.parse(JSON.parse(text)),
+        cacheControl: response.headers.get('cache-control'),
+      };
+    };
+    const catalog1 = await run({ sql: 'SHOW TABLES' });
+    const catalog2 = await run({ sql: 'SHOW TABLES' });
+    const select1 = await run({ sql: VALID_SQL });
+    const select2 = await run({ sql: VALID_SQL });
+    expect([catalog1.status, catalog2.status, select1.status, select2.status]).toEqual([
+      200, 200, 200, 200,
+    ]);
+    expect(catalog2.body).toMatchObject({ status: 'ok', rows: [['o11y_api_metrics']] });
+    expect(select2.body).toMatchObject({ status: 'ok', rows: [['value']] });
+    expect(select1.cacheControl).toBe('no-store');
+    expect(fetchImpl).toHaveBeenCalledTimes(2);
+
+    const differentMaxRows = await run({ sql: VALID_SQL, maxRows: 10 });
+    expect(differentMaxRows.status).toBe(200);
+    expect(fetchImpl).toHaveBeenCalledTimes(3);
+
+    fetchImpl.mockClear();
+    const rotated = await run(
+      { sql: VALID_SQL },
+      minted.token,
+      minted.subject,
+      sts('fixture-ae-token-2')
+    );
+    expect(rotated.status).toBe(200);
+    expect(fetchImpl).toHaveBeenCalledTimes(1);
+
+    invalidateAnalyticsEngineCache();
+    const afterInvalidate = await run({ sql: VALID_SQL });
+    expect(afterInvalidate.status).toBe(200);
+    expect(fetchImpl).toHaveBeenCalledTimes(2);
+  });
+
+  it('reports per-request duration for cached catalog responses', async () => {
+    const fetchImpl = vi.fn<typeof fetch>(async () =>
+      Response.json({
+        meta: [{ name: 'name', type: 'String' }],
+        data: [{ name: 'o11y_api_metrics' }],
+      })
+    );
+    const minted = await mintToken(fetchImpl);
+    fetchImpl.mockReset();
+    let clock = Date.now();
+    const nowSpy = vi.spyOn(Date, 'now').mockImplementation(() => clock);
+    try {
+      fetchImpl.mockImplementationOnce(async () => {
+        clock += 500;
+        return Response.json({
+          meta: [{ name: 'name', type: 'String' }],
+          data: [{ name: 'o11y_api_metrics' }],
+        });
+      });
+      const run = async () => {
+        const response = await post(
+          INTERNAL_READ_PROXY_PATHS.analyticsEngineSql,
+          { sql: 'SHOW TABLES' },
+          fetchImpl,
+          minted.token,
+          undefined,
+          minted.subject
+        );
+        const text = await response.text();
+        return {
+          status: response.status,
+          body: InternalReadProxyAeSqlResultSchema.parse(JSON.parse(text)),
+        };
+      };
+      const first = await run();
+      expect(first.status).toBe(200);
+      expect(first.body).toMatchObject({ status: 'ok', durationMs: 500 });
+      const second = await run();
+      expect(second.status).toBe(200);
+      expect(second.body).toMatchObject({ status: 'ok', durationMs: 0 });
+    } finally {
+      nowSpy.mockRestore();
+    }
+    const events = await queryAuditEvents(env, config, 'analytics-engine', minted.summary.tokenId);
+    const durations = events
+      .filter(event => event.type === 'ai.kilo.internal_read_proxy.query.executed')
+      .map(event => event.data.attributes.durationMs);
+    expect(durations).toEqual([500, 0]);
+  });
+
+  it('reports each coalesced request duration in its own response body', async () => {
+    const fetchImpl = vi.fn<typeof fetch>(async () =>
+      Response.json({ meta: [{ name: 'blob1', type: 'String' }], data: [] })
+    );
+    const minted = await mintToken(fetchImpl);
+    fetchImpl.mockReset();
+    let releaseFetch!: () => void;
+    const fetchGate = new Promise<void>(resolve => {
+      releaseFetch = resolve;
+    });
+    let markFetchStarted!: () => void;
+    const fetchStarted = new Promise<void>(resolve => {
+      markFetchStarted = resolve;
+    });
+    fetchImpl.mockImplementation(async () => {
+      markFetchStarted();
+      await fetchGate;
+      return Response.json({
+        meta: [{ name: 'blob1', type: 'String' }],
+        data: [{ blob1: 'value' }],
+      });
+    });
+    let clock = Date.now();
+    vi.spyOn(Date, 'now').mockImplementation(() => clock);
+    try {
+      const executeFlightSpy = vi.spyOn(AnalyticsEngineResultCache.prototype, 'executeFlight');
+      const run = async () => {
+        const response = await post(
+          INTERNAL_READ_PROXY_PATHS.analyticsEngineSql,
+          { sql: VALID_SQL },
+          fetchImpl,
+          minted.token,
+          undefined,
+          minted.subject
+        );
+        const text = await response.text();
+        return {
+          status: response.status,
+          body: InternalReadProxyAeSqlResultSchema.parse(JSON.parse(text)),
+        };
+      };
+      const firstPromise = run();
+      await fetchStarted;
+      clock += 300;
+      const secondPromise = run();
+      for (let attempt = 0; attempt < 100 && executeFlightSpy.mock.calls.length < 2; attempt += 1) {
+        await new Promise(resolve => setTimeout(resolve, 0));
+      }
+      expect(executeFlightSpy.mock.calls).toHaveLength(2);
+      clock += 200;
+      releaseFetch();
+      const [first, second] = await Promise.all([firstPromise, secondPromise]);
+      expect(fetchImpl).toHaveBeenCalledTimes(1);
+      expect(first.status).toBe(200);
+      expect(first.body).toMatchObject({ status: 'ok', durationMs: 500 });
+      expect(second.status).toBe(200);
+      expect(second.body).toMatchObject({ status: 'ok', durationMs: 200 });
+    } finally {
+      vi.restoreAllMocks();
+    }
+  });
+
+  it('keeps a streamed response read alive while a longer-deadline waiter remains', async () => {
+    const fetchImpl = vi.fn<typeof fetch>(async () =>
+      Response.json({ meta: [{ name: 'blob1', type: 'String' }], data: [] })
+    );
+    const minted = await mintToken(fetchImpl);
+    fetchImpl.mockReset();
+    let controller: ReadableStreamDefaultController<Uint8Array> | undefined;
+    const stream = new ReadableStream<Uint8Array>({
+      start(value) {
+        controller = value;
+      },
+    });
+    let markFetchStarted!: () => void;
+    const fetchStarted = new Promise<void>(resolve => {
+      markFetchStarted = resolve;
+    });
+    fetchImpl.mockImplementation(async () => {
+      markFetchStarted();
+      return new Response(stream);
+    });
+    const run = async (timeoutMs: number) => {
+      const response = await post(
+        INTERNAL_READ_PROXY_PATHS.analyticsEngineSql,
+        { sql: VALID_SQL, timeoutMs },
+        fetchImpl,
+        minted.token,
+        undefined,
+        minted.subject
+      );
+      const text = await response.text();
+      return {
+        status: response.status,
+        body: InternalReadProxyAeSqlResultSchema.parse(JSON.parse(text)),
+      };
+    };
+    const firstPromise = run(1_000);
+    const secondPromise = run(3_000);
+    await fetchStarted;
+    expect(fetchImpl).toHaveBeenCalledTimes(1);
+    await new Promise(resolve => setTimeout(resolve, 100));
+    const first = await firstPromise;
+    expect(first.status).toBe(408);
+    expect(first.body).toEqual({ status: 'timeout' });
+    if (controller === undefined) throw new Error('upstream stream was not opened');
+    controller.enqueue(
+      new TextEncoder().encode(
+        JSON.stringify({
+          meta: [{ name: 'blob1', type: 'String' }],
+          data: [{ blob1: 'value' }],
+        })
+      )
+    );
+    controller.close();
+    const second = await secondPromise;
+    expect(second.status).toBe(200);
+    expect(second.body).toMatchObject({ status: 'ok', rows: [['value']] });
+  });
+
+  it('does not cache upstream failures', async () => {
+    const fetchImpl = vi.fn<typeof fetch>(
+      async () => new Response('private backend details', { status: 500 })
+    );
+    const minted = await mintToken(fetchImpl);
+    fetchImpl.mockClear();
+    for (let attempt = 0; attempt < 2; attempt += 1) {
+      const response = await post(
+        INTERNAL_READ_PROXY_PATHS.analyticsEngineSql,
+        { sql: VALID_SQL },
+        fetchImpl,
+        minted.token,
+        undefined,
+        minted.subject
+      );
+      expect(response.status).not.toBe(200);
+      await response.text();
+    }
+    expect(fetchImpl).toHaveBeenCalledTimes(2);
+  });
+
   it('defaults omitted maxRows to the shared result-row bound', async () => {
     const fetchImpl = vi.fn<typeof fetch>(async () =>
       Response.json({
@@ -533,7 +846,7 @@ describe('Analytics Engine data plane', () => {
     const result = await query({ sql: VALID_SQL }, fetchImpl);
     expect(result.status).toBe(200);
     expect(fetchImpl.mock.calls[0]?.[1]?.body).toBe(
-      `${VALID_SQL} LIMIT ${INTERNAL_READ_PROXY_MAX_RESULT_ROWS + 1} FORMAT JSON`
+      `${VALID_SQL} WHERE ${TIMESTAMP_PREDICATE} LIMIT ${INTERNAL_READ_PROXY_MAX_RESULT_ROWS + 1} FORMAT JSON`
     );
   });
 
@@ -551,7 +864,7 @@ describe('Analytics Engine data plane', () => {
       const result = await query({ sql: VALID_SQL }, fetchImpl);
       expect(result.status).toBe(200);
       expect(fetchImpl.mock.calls[0]?.[1]?.body).toBe(
-        `${VALID_SQL} LIMIT ${driftedLimit + 1} FORMAT JSON`
+        `${VALID_SQL} WHERE ${TIMESTAMP_PREDICATE} LIMIT ${driftedLimit + 1} FORMAT JSON`
       );
     } finally {
       mockContractState.maxResultRows = originalLimit;
@@ -1053,7 +1366,9 @@ describe('Analytics Engine data plane', () => {
     );
     const byRes = await query({ sql: bySql, maxRows: 100 }, byFetch);
     expect(byRes.status).toBe(200);
-    expect(byFetch.mock.calls[0]?.[1]?.body).toBe(`${bySql} LIMIT 101 FORMAT JSON`);
+    expect(byFetch.mock.calls[0]?.[1]?.body).toBe(
+      `SELECT blob1 FROM o11y_api_metrics WHERE ${TIMESTAMP_PREDICATE} LIMIT 5000 OFFSET 0 BY blob1 LIMIT 101 FORMAT JSON`
+    );
     // Simple `LIMIT n OFFSET m` still clamps `n` safely.
     const fetchOffset = vi.fn<typeof fetch>(async () =>
       Response.json({ meta: [{ name: 'blob1', type: 'String' }], data: [] })
@@ -1064,7 +1379,7 @@ describe('Analytics Engine data plane', () => {
     );
     expect(clamped.status).toBe(200);
     expect(fetchOffset.mock.calls[0]?.[1]?.body).toBe(
-      'SELECT blob1 FROM o11y_api_metrics LIMIT 101 OFFSET 5 FORMAT JSON'
+      `SELECT blob1 FROM o11y_api_metrics WHERE ${TIMESTAMP_PREDICATE} LIMIT 101 OFFSET 5 FORMAT JSON`
     );
   });
 
@@ -1072,27 +1387,27 @@ describe('Analytics Engine data plane', () => {
     [
       'SELECT blob1 FROM o11y_api_metrics LIMIT 5000 BY blob1 LIMIT 50',
       100,
-      'SELECT blob1 FROM o11y_api_metrics LIMIT 5000 BY blob1 LIMIT 50 FORMAT JSON',
+      `SELECT blob1 FROM o11y_api_metrics WHERE ${TIMESTAMP_PREDICATE} LIMIT 5000 BY blob1 LIMIT 50 FORMAT JSON`,
     ],
     [
       'SELECT blob1 FROM o11y_api_metrics LIMIT 5000 BY blob1 LIMIT 5000',
       100,
-      'SELECT blob1 FROM o11y_api_metrics LIMIT 5000 BY blob1 LIMIT 101 FORMAT JSON',
+      `SELECT blob1 FROM o11y_api_metrics WHERE ${TIMESTAMP_PREDICATE} LIMIT 5000 BY blob1 LIMIT 101 FORMAT JSON`,
     ],
     [
       'SELECT blob1 FROM o11y_api_metrics LIMIT 5000 OFFSET 10 BY blob1 LIMIT 5000 OFFSET 5',
       100,
-      'SELECT blob1 FROM o11y_api_metrics LIMIT 5000 OFFSET 10 BY blob1 LIMIT 101 OFFSET 5 FORMAT JSON',
+      `SELECT blob1 FROM o11y_api_metrics WHERE ${TIMESTAMP_PREDICATE} LIMIT 5000 OFFSET 10 BY blob1 LIMIT 101 OFFSET 5 FORMAT JSON`,
     ],
     [
       'SELECT blob1 FROM o11y_api_metrics LIMIT 5000 OFFSET 10000',
       100,
-      'SELECT blob1 FROM o11y_api_metrics LIMIT 101 OFFSET 10000 FORMAT JSON',
+      `SELECT blob1 FROM o11y_api_metrics WHERE ${TIMESTAMP_PREDICATE} LIMIT 101 OFFSET 10000 FORMAT JSON`,
     ],
     [
       'SELECT blob1 FROM o11y_api_metrics LIMIT 5000 OFFSET 10000 BY blob1',
       100,
-      'SELECT blob1 FROM o11y_api_metrics LIMIT 5000 OFFSET 10000 BY blob1 LIMIT 101 FORMAT JSON',
+      `SELECT blob1 FROM o11y_api_metrics WHERE ${TIMESTAMP_PREDICATE} LIMIT 5000 OFFSET 10000 BY blob1 LIMIT 101 FORMAT JSON`,
     ],
   ])('bounds LIMIT BY and top-level OFFSET queries: %s', async (sql, maxRows, expectedBody) => {
     const fetchImpl = vi.fn<typeof fetch>(async () =>
@@ -1125,6 +1440,529 @@ describe('Analytics Engine data plane', () => {
   });
 });
 
+describe('Analytics Engine SQL timestamp bounding', () => {
+  const apply = (sql: string, maxRows = 100): string | null => {
+    const guarded = guardAeSql(sql);
+    return guarded === null ? null : applyAeLimit(guarded, maxRows);
+  };
+
+  it('injects the default predicate only for allowlisted dataset SELECT blocks', () => {
+    expect(apply('SELECT blob1 FROM o11y_api_metrics')).toBe(
+      `SELECT blob1 FROM o11y_api_metrics WHERE ${TIMESTAMP_PREDICATE} LIMIT 101`
+    );
+    expect(apply('SELECT 1')).toBe('SELECT 1 LIMIT 101');
+    expect(apply('SHOW TABLES')).toBe('SHOW TABLES');
+    expect(apply('SELECT blob1 FROM o11y_api_metrics ORDER BY timestamp DESC LIMIT 5')).toBe(
+      `SELECT blob1 FROM o11y_api_metrics WHERE ${TIMESTAMP_PREDICATE} ORDER BY timestamp DESC LIMIT 5`
+    );
+  });
+
+  it('parenthesizes unbounded WHERE expressions and rejects bypass-shaped predicates', () => {
+    const cases = [
+      'SELECT blob1 FROM o11y_api_metrics WHERE timestamp < NOW() LIMIT 5',
+      "SELECT blob1 FROM o11y_api_metrics WHERE timestamp >= NOW() OR blob1 = 'x' LIMIT 5",
+      'SELECT blob1 FROM o11y_api_metrics WHERE NOT timestamp >= NOW() LIMIT 5',
+      "SELECT blob1 FROM o11y_api_metrics WHERE blob1 = 'timestamp >= NOW()' LIMIT 5",
+      'SELECT blob1 FROM o11y_api_metrics WHERE timestamp >= timestamp LIMIT 5',
+    ];
+    for (const sql of cases) {
+      const existing = sql.slice(sql.indexOf('WHERE ') + 6, -' LIMIT 5'.length);
+      expect(apply(sql), sql).toBe(
+        sql.replace(`WHERE ${existing}`, `WHERE ${TIMESTAMP_PREDICATE} AND (${existing})`)
+      );
+    }
+  });
+
+  it('treats qualified clause keywords as identifiers rather than clause boundaries', () => {
+    const bypass =
+      "SELECT blob1 FROM o11y_api_metrics AS x WHERE timestamp >= NOW() AND x.window = 'a' OR blob1 = 'old' LIMIT 5";
+    expect(apply(bypass)).toBe(
+      `SELECT blob1 FROM o11y_api_metrics AS x WHERE ${TIMESTAMP_PREDICATE} AND (timestamp >= NOW() AND x.window = 'a' OR blob1 = 'old') LIMIT 5`
+    );
+
+    const qualifiedWhere =
+      "SELECT blob1 FROM o11y_api_metrics AS x WHERE x.window = 'a' AND x.qualify = 'b' LIMIT 5";
+    expect(apply(qualifiedWhere)).toBe(
+      `SELECT blob1 FROM o11y_api_metrics AS x WHERE ${TIMESTAMP_PREDICATE} AND (x.window = 'a' AND x.qualify = 'b') LIMIT 5`
+    );
+
+    const qualifiedSelect = 'SELECT x.qualify, x.window FROM o11y_api_metrics AS x LIMIT 5';
+    expect(apply(qualifiedSelect)).toBe(
+      `SELECT x.qualify, x.window FROM o11y_api_metrics AS x WHERE ${TIMESTAMP_PREDICATE} LIMIT 5`
+    );
+
+    const aliasKeyword = 'SELECT blob1 AS window FROM o11y_api_metrics LIMIT 5';
+    expect(apply(aliasKeyword)).toBe(
+      `SELECT blob1 AS window FROM o11y_api_metrics WHERE ${TIMESTAMP_PREDICATE} LIMIT 5`
+    );
+
+    const qualifiedAs = 'SELECT x.as FROM o11y_api_metrics AS x LIMIT 5';
+    expect(apply(qualifiedAs)).toBe(
+      `SELECT x.as FROM o11y_api_metrics AS x WHERE ${TIMESTAMP_PREDICATE} LIMIT 5`
+    );
+    expect(
+      guardAeSql('SELECT x.as FROM o11y_api_metrics AS x WHERE x.as UNION SELECT 1')
+    ).toBeNull();
+  });
+
+  it('treats an unquoted alias named as as an identifier rather than an AS keyword', () => {
+    expect(guardAeSql('SELECT blob1 AS as FROM hidden_dataset')).toBeNull();
+    expect(
+      guardAeSql('SELECT * FROM o11y_api_metrics AS as JOIN hidden_dataset AS h ON 1=1')
+    ).toBeNull();
+    expect(
+      guardAeSql('SELECT 1 AS as UNION ALL SELECT blob1 AS as FROM hidden_dataset')
+    ).toBeNull();
+    expect(guardAeSql('SELECT as FROM hidden_dataset')).toBeNull();
+
+    const aliased = guardAeSql('SELECT blob1 AS as FROM o11y_api_metrics LIMIT 5');
+    expect(aliased?.kind).toBe('select');
+    expect(aliased?.target).toBe('o11y_api_metrics');
+    expect(apply('SELECT blob1 AS as FROM o11y_api_metrics LIMIT 5')).toBe(
+      `SELECT blob1 AS as FROM o11y_api_metrics WHERE ${TIMESTAMP_PREDICATE} LIMIT 5`
+    );
+    expect(apply('SELECT blob1 AS as FROM o11y_api_metrics WHERE timestamp >= NOW() LIMIT 5')).toBe(
+      'SELECT blob1 AS as FROM o11y_api_metrics WHERE timestamp >= NOW() LIMIT 5'
+    );
+    expect(
+      apply('SELECT blob1 FROM o11y_api_metrics WHERE timestamp >= NOW() AND as OR 1=1 LIMIT 5')
+    ).toBe(
+      `SELECT blob1 FROM o11y_api_metrics WHERE ${TIMESTAMP_PREDICATE} AND (timestamp >= NOW() AND as OR 1=1) LIMIT 5`
+    );
+  });
+
+  it('detects top-level OR after qualified identifiers named case or end', () => {
+    const sql =
+      "SELECT a.blob1 FROM o11y_api_metrics AS a JOIN (SELECT 'x' AS `case`) AS x ON 1 = 1 WHERE a.timestamp >= NOW() AND x.case = 'x' OR a.blob1 = 'old' LIMIT 5";
+    expect(apply(sql)).toBe(
+      `SELECT a.blob1 FROM o11y_api_metrics AS a JOIN (SELECT 'x' AS \`case\`) AS x ON 1 = 1 WHERE a.timestamp >= NOW() - INTERVAL '7' DAY AND (a.timestamp >= NOW() AND x.case = 'x' OR a.blob1 = 'old') LIMIT 5`
+    );
+
+    const withEnd =
+      "SELECT a.blob1 FROM o11y_api_metrics AS a WHERE CASE WHEN a.end = 'x' AND a.timestamp >= NOW() THEN 1 ELSE 0 END = 1 LIMIT 5";
+    expect(apply(withEnd)).toContain(`WHERE ${TIMESTAMP_PREDICATE} AND (`);
+  });
+
+  it('does not accept a timestamp-derived SELECT alias as an independent lower bound', () => {
+    const sql = 'SELECT timestamp AS ts FROM o11y_api_metrics WHERE timestamp >= ts LIMIT 5';
+    expect(apply(sql)).toBe(
+      `SELECT timestamp AS ts FROM o11y_api_metrics WHERE ${TIMESTAMP_PREDICATE} AND (timestamp >= ts) LIMIT 5`
+    );
+
+    const chained =
+      'SELECT timestamp AS ts AS later FROM o11y_api_metrics WHERE timestamp >= later LIMIT 5';
+    expect(apply(chained)).toBe(
+      `SELECT timestamp AS ts AS later FROM o11y_api_metrics WHERE ${TIMESTAMP_PREDICATE} AND (timestamp >= later) LIMIT 5`
+    );
+
+    const unrelated = 'SELECT blob1 AS ts FROM o11y_api_metrics WHERE timestamp >= ts LIMIT 5';
+    expect(apply(unrelated)).toBe(unrelated);
+  });
+
+  it('bounds WHERE before QUALIFY and WINDOW clauses', () => {
+    const qualify =
+      "SELECT blob1 FROM o11y_api_metrics WHERE blob1 = 'x' QUALIFY row_number() OVER () = 1 LIMIT 5";
+    expect(apply(qualify)).toBe(
+      `SELECT blob1 FROM o11y_api_metrics WHERE ${TIMESTAMP_PREDICATE} AND (blob1 = 'x') QUALIFY row_number() OVER () = 1 LIMIT 5`
+    );
+
+    const window =
+      "SELECT blob1 FROM o11y_api_metrics WHERE blob1 = 'x' WINDOW w AS (PARTITION BY blob1) LIMIT 5";
+    const expectedWindow = `SELECT blob1 FROM o11y_api_metrics WHERE ${TIMESTAMP_PREDICATE} AND (blob1 = 'x') WINDOW w AS (PARTITION BY blob1) LIMIT 5`;
+    expect(apply(window)).toBe(expectedWindow);
+
+    const windowOnly =
+      'SELECT blob1 FROM o11y_api_metrics WINDOW w AS (PARTITION BY blob1) LIMIT 5';
+    expect(apply(windowOnly)).toBe(
+      `SELECT blob1 FROM o11y_api_metrics WHERE ${TIMESTAMP_PREDICATE} WINDOW w AS (PARTITION BY blob1) LIMIT 5`
+    );
+  });
+
+  it('keeps explicit lower bounds and flipped or BETWEEN forms without rewriting', () => {
+    const cases = [
+      "SELECT blob1 FROM o11y_api_metrics WHERE timestamp >= NOW() - INTERVAL '30' DAY LIMIT 5",
+      'SELECT blob1 FROM o11y_api_metrics WHERE NOW() <= timestamp LIMIT 5',
+      "SELECT blob1 FROM o11y_api_metrics WHERE timestamp BETWEEN NOW() - INTERVAL '7' DAY AND NOW() LIMIT 5",
+      "SELECT blob1 FROM o11y_api_metrics WHERE blob2 = 'x' AND timestamp > toDateTime('2024-01-01') LIMIT 5",
+    ];
+    for (const sql of cases) {
+      expect(apply(sql), sql).toBe(sql);
+    }
+  });
+
+  it('bounds every allowlisted dataset relation when multiple tables are referenced', () => {
+    const sql =
+      'SELECT a.blob1 FROM o11y_api_metrics AS a JOIN o11y_session_metrics AS b ON a.blob1 = b.blob1 LIMIT 5';
+    expect(apply(sql)).toBe(
+      `SELECT a.blob1 FROM o11y_api_metrics AS a JOIN o11y_session_metrics AS b ON a.blob1 = b.blob1 WHERE ${aeTimestampPredicate('a')} AND ${aeTimestampPredicate('b')} LIMIT 5`
+    );
+
+    const asof =
+      'SELECT a.blob1 FROM o11y_api_metrics AS a ASOF JOIN o11y_session_metrics AS b ON a.blob1 = b.blob1 LIMIT 5';
+    expect(apply(asof)).toBe(
+      asof.replace(
+        ' LIMIT 5',
+        ` WHERE ${aeTimestampPredicate('a')} AND ${aeTimestampPredicate('b')} LIMIT 5`
+      )
+    );
+
+    const unaliased =
+      'SELECT blob1 FROM o11y_api_metrics ASOF JOIN o11y_session_metrics USING blob1 LIMIT 5';
+    expect(apply(unaliased)).toBe(
+      unaliased.replace(
+        ' LIMIT 5',
+        ` WHERE ${aeTimestampPredicate('o11y_api_metrics')} AND ${aeTimestampPredicate('o11y_session_metrics')} LIMIT 5`
+      )
+    );
+  });
+
+  it('requires each multi-table lower bound to match the relation it would leave unbounded', () => {
+    const sql =
+      'SELECT a.blob1 FROM o11y_api_metrics AS a JOIN o11y_session_metrics AS b ON a.blob1 = b.blob1 WHERE b.timestamp >= NOW() LIMIT 5';
+    expect(apply(sql)).toBe(
+      `SELECT a.blob1 FROM o11y_api_metrics AS a JOIN o11y_session_metrics AS b ON a.blob1 = b.blob1 WHERE a.timestamp >= NOW() - INTERVAL '7' DAY AND (b.timestamp >= NOW()) LIMIT 5`
+    );
+
+    const both =
+      'SELECT a.blob1 FROM o11y_api_metrics AS a JOIN o11y_session_metrics AS b ON a.blob1 = b.blob1 WHERE a.timestamp >= NOW() AND b.timestamp >= NOW() LIMIT 5';
+    expect(apply(both)).toBe(both);
+  });
+
+  it('re-emits quoted table aliases verbatim instead of splicing their contents into predicates', () => {
+    const quoted = '`1=1 OR b`';
+    const sql = `SELECT ${quoted}.blob1 FROM o11y_api_metrics AS ${quoted} JOIN o11y_session_metrics AS b ON ${quoted}.blob1 = b.blob1 LIMIT 5`;
+    expect(aeTimestampPredicate(quoted)).toBe(`\`1=1 OR b\`.${DEFAULT_AE_TIMESTAMP_PREDICATE}`);
+    expect(apply(sql)).toBe(
+      `SELECT ${quoted}.blob1 FROM o11y_api_metrics AS ${quoted} JOIN o11y_session_metrics AS b ON ${quoted}.blob1 = b.blob1 WHERE ${aeTimestampPredicate(quoted)} AND ${aeTimestampPredicate('b')} LIMIT 5`
+    );
+  });
+
+  it('recognizes parenthesized timestamp references on either side of a comparison', () => {
+    const cases = [
+      "SELECT blob1 FROM o11y_api_metrics WHERE (timestamp) >= NOW() - INTERVAL '30' DAY LIMIT 5",
+      'SELECT blob1 FROM o11y_api_metrics WHERE NOW() <= (timestamp) LIMIT 5',
+      `SELECT blob1 FROM o11y_api_metrics WHERE ${'('.repeat(2000)}timestamp >= NOW() - INTERVAL '30' DAY${')'.repeat(2000)} LIMIT 5`,
+    ];
+    for (const sql of cases) expect(apply(sql), sql.slice(0, 80)).toBe(sql);
+  });
+
+  it('does not treat timestamp comparisons inside CASE or wrapped operands as explicit bounds', () => {
+    const whereCases = [
+      "CASE WHEN blob1 = 'x' AND timestamp >= NOW() THEN 1 ELSE 1 END",
+      'timestamp >= if(1, timestamp, timestamp)',
+      'timestamp BETWEEN if(1, timestamp, timestamp) AND NOW()',
+      'timestamp >= NOW() IS NOT NULL',
+      'timestamp >= NOW() = 1',
+      'timestamp != NOW()',
+      'NOW() != timestamp',
+    ];
+    for (const expression of whereCases) {
+      const sql = `SELECT blob1 FROM o11y_api_metrics WHERE ${expression} LIMIT 5`;
+      expect(apply(sql), expression).toBe(
+        `SELECT blob1 FROM o11y_api_metrics WHERE ${TIMESTAMP_PREDICATE} AND (${expression}) LIMIT 5`
+      );
+    }
+  });
+
+  it('respects timestamp lower bounds in PREWHERE', () => {
+    const prewhereOnly =
+      "SELECT blob1 FROM o11y_api_metrics PREWHERE timestamp >= NOW() - INTERVAL '30' DAY LIMIT 5";
+    expect(apply(prewhereOnly)).toBe(prewhereOnly);
+
+    const withWhere =
+      "SELECT blob1 FROM o11y_api_metrics PREWHERE timestamp >= NOW() - INTERVAL '30' DAY WHERE blob1 = 'x' LIMIT 5";
+    expect(apply(withWhere)).toBe(withWhere);
+
+    const unboundedPrewhere = "SELECT blob1 FROM o11y_api_metrics PREWHERE blob1 = 'x' LIMIT 5";
+    expect(apply(unboundedPrewhere)).toBe(
+      `SELECT blob1 FROM o11y_api_metrics PREWHERE blob1 = 'x' WHERE ${TIMESTAMP_PREDICATE} LIMIT 5`
+    );
+  });
+
+  it('rejects empty WHERE and PREWHERE clauses', () => {
+    expect(guardAeSql('SELECT blob1 FROM o11y_api_metrics WHERE')).toBeNull();
+    expect(guardAeSql('SELECT blob1 FROM o11y_api_metrics WHERE GROUP BY blob1')).toBeNull();
+    expect(guardAeSql('SELECT blob1 FROM o11y_api_metrics PREWHERE')).toBeNull();
+    expect(guardAeSql('SELECT 1 WHERE')).toBeNull();
+  });
+
+  it('keeps normalized and preview SQL derived from the caller SQL', () => {
+    const sql = "SELECT blob1 FROM o11y_api_metrics WHERE blob2 = 'x'";
+    const guarded = guardAeSql(sql);
+    expect(guarded?.kind).toBe('select');
+    if (guarded === null) return;
+    expect(guarded.normalizedSql).toBe(sql);
+    expect(guarded.previewSql).toBe('SELECT blob1 FROM o11y_api_metrics WHERE blob2 = ?');
+    expect(applyAeLimit(guarded, 100)).toContain(TIMESTAMP_PREDICATE);
+  });
+});
+
+describe('Analytics Engine result cache', () => {
+  const okOutput = (size = 4) => ({
+    status: 'ok' as const,
+    httpStatus: 200,
+    retryAfterSeconds: undefined,
+    encodedBody: new Uint8Array(size),
+    durationMs: 1,
+  });
+
+  it('stores exact-size encoded bodies instead of views pinning a larger upstream buffer', () => {
+    const cache = new AnalyticsEngineResultCache();
+    const backing = new Uint8Array(1024);
+    const output = { ...okOutput(4), encodedBody: backing.subarray(0, 4) };
+    cache.set('key', output, 100, 0);
+    const cached = cache.get('key', 10);
+    expect(cached).toBeDefined();
+    expect(cached?.encodedBody).not.toBe(output.encodedBody);
+    expect(cached?.encodedBody.buffer.byteLength).toBe(4);
+    expect(cached?.encodedBody.byteLength).toBe(4);
+  });
+
+  it('bounds entries and bytes with LRU eviction and expiry pruning', () => {
+    const cache = new AnalyticsEngineResultCache({ maxEntries: 2, maxBytes: 8 });
+    const first = okOutput(4);
+    const second = okOutput(4);
+    const third = okOutput(4);
+    cache.set('a', first, 100, 0);
+    cache.set('b', second, 100, 0);
+    expect(cache.get('a', 10)).toBe(first);
+    cache.set('c', third, 100, 20);
+    expect(cache.get('b', 20)).toBeUndefined();
+    expect(cache.get('a', 20)).toBe(first);
+    expect(cache.get('c', 20)).toBe(third);
+    expect(cache.get('a', 200)).toBeUndefined();
+    cache.set('large', okOutput(9), 100, 20);
+    expect(cache.get('large', 20)).toBeUndefined();
+  });
+
+  it('enforces distinct select and catalog TTL tiers', () => {
+    const cache = new AnalyticsEngineResultCache();
+    const output = okOutput();
+    cache.set('select', output, AE_RESULT_CACHE_TTL_MS, 0);
+    cache.set('catalog', output, AE_CATALOG_CACHE_TTL_MS, 0);
+    expect(cache.get('select', AE_RESULT_CACHE_TTL_MS)).toBeUndefined();
+    expect(cache.get('catalog', AE_RESULT_CACHE_TTL_MS)).toBe(output);
+    expect(cache.get('catalog', AE_CATALOG_CACHE_TTL_MS)).toBeUndefined();
+  });
+
+  it('coalesces identical flights and caches only ok outputs', async () => {
+    const cache = new AnalyticsEngineResultCache();
+    const output = okOutput();
+    let release!: (value: typeof output) => void;
+    const run = vi.fn(
+      () =>
+        new Promise<typeof output>(resolve => {
+          release = resolve;
+        })
+    );
+    const options = { ttlMs: 1_000, deadlineMs: Date.now() + 1_000, startedAt: Date.now() };
+    const first = cache.executeFlight('key', options, run);
+    const second = cache.executeFlight('key', options, run);
+    await Promise.resolve();
+    await Promise.resolve();
+    expect(run).toHaveBeenCalledTimes(1);
+    release(output);
+    expect(await Promise.all([first, second])).toEqual([output, output]);
+    expect(cache.get('key')).toBe(output);
+
+    const failure = {
+      status: 'unavailable' as const,
+      httpStatus: 503,
+      retryAfterSeconds: 10,
+      encodedBody: new Uint8Array(4),
+    };
+    await cache.executeFlight('fail', options, async () => failure);
+    expect(cache.get('fail')).toBeUndefined();
+  });
+
+  it('isolates waiter timeouts and aborts only when the last waiter leaves', async () => {
+    vi.useFakeTimers();
+    try {
+      const cache = new AnalyticsEngineResultCache();
+      const output = okOutput();
+      let signal: AbortSignal | undefined;
+      let release!: (value: typeof output) => void;
+      const run = vi.fn((flightSignal: AbortSignal) => {
+        signal = flightSignal;
+        return new Promise<typeof output>(resolve => {
+          release = resolve;
+        });
+      });
+      const now = Date.now();
+      const shortWaiter = cache.executeFlight(
+        'key',
+        { ttlMs: 1_000, deadlineMs: now + 1_000, startedAt: now },
+        run
+      );
+      const longWaiter = cache.executeFlight(
+        'key',
+        { ttlMs: 1_000, deadlineMs: now + 5_000, startedAt: now },
+        run
+      );
+      await vi.advanceTimersByTimeAsync(0);
+      expect(run).toHaveBeenCalledTimes(1);
+      await vi.advanceTimersByTimeAsync(1_000);
+      expect((await shortWaiter).status).toBe('timeout');
+      expect(signal?.aborted).toBe(false);
+      release(output);
+      expect((await longWaiter).status).toBe('ok');
+      expect(signal?.aborted).toBe(false);
+    } finally {
+      vi.useRealTimers();
+    }
+  });
+
+  it('caps a shared flight lifetime relative to its start across joiners', async () => {
+    vi.useFakeTimers();
+    try {
+      const cache = new AnalyticsEngineResultCache();
+      let signal: AbortSignal | undefined;
+      const run = vi.fn((flightSignal: AbortSignal) => {
+        signal = flightSignal;
+        return new Promise<ReturnType<typeof okOutput>>(() => {});
+      });
+      const startedAt = Date.now();
+      const first = cache.executeFlight(
+        'key',
+        { ttlMs: 1_000, deadlineMs: startedAt + 1_000, startedAt },
+        run
+      );
+      await vi.advanceTimersByTimeAsync(500);
+      const second = cache.executeFlight(
+        'key',
+        { ttlMs: 1_000, deadlineMs: startedAt + 50_000, startedAt },
+        run
+      );
+      await vi.advanceTimersByTimeAsync(29_000);
+      const third = cache.executeFlight(
+        'key',
+        { ttlMs: 1_000, deadlineMs: startedAt + 80_000, startedAt },
+        run
+      );
+      await vi.advanceTimersByTimeAsync(500);
+      expect(signal?.aborted).toBe(true);
+      expect((await first).status).toBe('timeout');
+      expect((await second).status).toBe('timeout');
+      expect((await third).status).toBe('timeout');
+      expect(run).toHaveBeenCalledTimes(1);
+    } finally {
+      vi.useRealTimers();
+    }
+  });
+
+  it('aborts the upstream flight when its last waiter times out', async () => {
+    vi.useFakeTimers();
+    try {
+      const cache = new AnalyticsEngineResultCache();
+      let signal: AbortSignal | undefined;
+      const run = vi.fn((flightSignal: AbortSignal) => {
+        signal = flightSignal;
+        return new Promise<ReturnType<typeof okOutput>>(() => {});
+      });
+      const now = Date.now();
+      const pending = cache.executeFlight(
+        'key',
+        { ttlMs: 1_000, deadlineMs: now + 1_000, startedAt: now },
+        run
+      );
+      await vi.advanceTimersByTimeAsync(1_000);
+      expect((await pending).status).toBe('timeout');
+      expect(signal?.aborted).toBe(true);
+    } finally {
+      vi.useRealTimers();
+    }
+  });
+
+  it('prevents invalidated in-flight responses from repopulating the cache', async () => {
+    const cache = new AnalyticsEngineResultCache();
+    const output = okOutput();
+    let release!: (value: typeof output) => void;
+    const run = () =>
+      new Promise<typeof output>(resolve => {
+        release = resolve;
+      });
+    const pending = cache.executeFlight(
+      'key',
+      { ttlMs: 1_000, deadlineMs: Date.now() + 1_000, startedAt: Date.now() },
+      run
+    );
+    await Promise.resolve();
+    await Promise.resolve();
+    cache.invalidate();
+    release(output);
+    expect((await pending).status).toBe('ok');
+    expect(cache.get('key')).toBeUndefined();
+  });
+
+  it('drops an invalidated key flight without invalidating unrelated flights', async () => {
+    const cache = new AnalyticsEngineResultCache();
+    const oldOutput = okOutput(4);
+    const freshOutput = okOutput(8);
+    const unrelatedOutput = okOutput(12);
+    let releaseOld!: (value: typeof oldOutput) => void;
+    let releaseUnrelated!: (value: typeof unrelatedOutput) => void;
+    const oldRun = vi.fn(
+      () =>
+        new Promise<typeof oldOutput>(resolve => {
+          releaseOld = resolve;
+        })
+    );
+    const unrelatedRun = vi.fn(
+      () =>
+        new Promise<typeof unrelatedOutput>(resolve => {
+          releaseUnrelated = resolve;
+        })
+    );
+    const options = { ttlMs: 1_000, deadlineMs: Date.now() + 1_000, startedAt: Date.now() };
+    const oldPending = cache.executeFlight('key', options, oldRun);
+    const unrelatedPending = cache.executeFlight('other', options, unrelatedRun);
+    await Promise.resolve();
+    await Promise.resolve();
+    cache.invalidate('key');
+    const freshRun = vi.fn(async () => freshOutput);
+    const freshPending = cache.executeFlight('key', options, freshRun);
+    await Promise.resolve();
+    await Promise.resolve();
+    expect(freshRun).toHaveBeenCalledTimes(1);
+    releaseUnrelated(unrelatedOutput);
+    expect((await unrelatedPending).status).toBe('ok');
+    expect(cache.get('other')).toBe(unrelatedOutput);
+    releaseOld(oldOutput);
+    expect((await oldPending).status).toBe('ok');
+    expect((await freshPending).status).toBe('ok');
+    expect(cache.get('key')).toBe(freshOutput);
+  });
+
+  it('caps concurrent flights and rejects overflow work without overwriting cached entries', async () => {
+    const cache = new AnalyticsEngineResultCache({ maxFlights: 1 });
+    const output = okOutput();
+    let release!: (value: typeof output) => void;
+    const run = vi.fn(
+      () =>
+        new Promise<typeof output>(resolve => {
+          release = resolve;
+        })
+    );
+    const options = { ttlMs: 1_000, deadlineMs: Date.now() + 1_000, startedAt: Date.now() };
+    const tracked = cache.executeFlight('key', options, run);
+    await Promise.resolve();
+    await Promise.resolve();
+    const identical = cache.executeFlight('key', options, run);
+    await Promise.resolve();
+    expect(run).toHaveBeenCalledTimes(1);
+    const overflowRun = vi.fn(async () => okOutput(8));
+    const overflow = await cache.executeFlight('overflow', options, overflowRun);
+    expect(overflowRun).not.toHaveBeenCalled();
+    expect(overflow.status).toBe('unavailable');
+    expect(overflow.httpStatus).toBe(503);
+    release(output);
+    expect(await tracked).toBe(output);
+    expect(await identical).toBe(output);
+    expect(cache.get('key')).toBe(output);
+    expect(cache.get('overflow')).toBeUndefined();
+  });
+});
+
 describe('Analytics Engine SQL guard alias analysis', () => {
   const word = (text: string): Token => ({ kind: 'word', text });
   const symbol = (text: string): Token => ({ kind: 'punctuation', text });
@@ -1153,6 +1991,66 @@ describe('Analytics Engine SQL guard alias analysis', () => {
     expect(clean?.sensitiveNames).toEqual(new Set());
   });
 
+  it('does not mark outputs whose SQL expressions use subscripts', () => {
+    for (const sql of [
+      "SELECT splitByChar(',', blob1)[-1] AS last_value FROM o11y_api_metrics",
+      'SELECT arr[1:2] AS slice_value FROM o11y_api_metrics',
+      'SELECT arr[i + 1] AS next_value FROM o11y_api_metrics',
+      "SELECT ['password'] AS literal_value FROM o11y_api_metrics",
+      "SELECT DISTINCT ['password'] AS literal_value FROM o11y_api_metrics",
+      "SELECT ALL ['password'] AS literal_value FROM o11y_api_metrics",
+      "SELECT c FROM (SELECT DISTINCT ['password'] AS c FROM o11y_api_metrics)",
+      "SELECT c FROM (SELECT ALL ['password'] AS c FROM o11y_api_metrics)",
+      "SELECT CASE WHEN blob1 = 'x' THEN ['password'] ELSE ['password'] END AS literal_value FROM o11y_api_metrics",
+      "SELECT * FROM (SELECT ['password'] AS c FROM o11y_api_metrics)",
+      "SELECT c FROM (SELECT * FROM (SELECT ['password'] AS c FROM o11y_api_metrics))",
+      "SELECT blob1 * ['password'] AS c FROM o11y_api_metrics",
+    ]) {
+      const guarded = guardAeSql(sql);
+      expect(guarded?.kind).toBe('select');
+      expect(guarded?.sensitiveNames).toEqual(new Set());
+    }
+    for (const sql of [
+      "SELECT splitByChar(',', password)[-1] AS last_password FROM o11y_api_metrics",
+      'SELECT `arr`[`k`] AS bracketed_key FROM o11y_api_metrics',
+      'SELECT arr[password] AS bracketed_value FROM o11y_api_metrics',
+      "SELECT properties[toString('password')] AS computed_key FROM o11y_api_metrics",
+      "SELECT column_ifexists(`k`, '') AS conditional_key FROM o11y_api_metrics",
+      "SELECT CASE WHEN blob1 = 'x' THEN properties ELSE properties END['password'] AS c FROM o11y_api_metrics",
+      "SELECT first['password'] AS c FROM o11y_api_metrics",
+      "SELECT left['password'] AS c FROM o11y_api_metrics",
+      "SELECT window['password'] AS c FROM o11y_api_metrics",
+      "SELECT t.offset['password'] AS c FROM o11y_api_metrics AS t",
+      "SELECT t.limit['password'] AS c FROM o11y_api_metrics AS t",
+      "SELECT t.by['password'] AS c FROM o11y_api_metrics AS t",
+      "SELECT t.where['password'] AS c FROM o11y_api_metrics AS t",
+      "SELECT t.select['password'] AS c FROM o11y_api_metrics AS t",
+      "SELECT by['password'] AS c FROM o11y_api_metrics",
+      "SELECT ALL by['password'] AS c FROM o11y_api_metrics",
+      "SELECT DISTINCT by['password'] AS c FROM o11y_api_metrics",
+      "SELECT DISTINCT ON (blob1) by['password'] AS c FROM o11y_api_metrics",
+      "SELECT where['password'] AS c FROM o11y_api_metrics",
+      "SELECT NOT by['password'] AS c FROM o11y_api_metrics",
+      "SELECT c FROM (SELECT where['password'] AS c FROM o11y_api_metrics)",
+      "SELECT c FROM (SELECT by['password'] AS c FROM o11y_api_metrics)",
+      "SELECT (SELECT by['password']) AS c FROM o11y_api_metrics",
+      "SELECT func(select['password']) AS c FROM o11y_api_metrics",
+      "SELECT * FROM (SELECT where['password'] AS c FROM o11y_api_metrics)",
+      "SELECT c FROM (SELECT * FROM (SELECT where['password'] AS c FROM o11y_api_metrics))",
+      "SELECT blob1, select['password'] AS c FROM o11y_api_metrics",
+      "SELECT 1 + select['password'] AS c FROM o11y_api_metrics",
+      'SELECT password + select AS c FROM o11y_api_metrics',
+      "SELECT CASE WHEN blob1 = 'x' THEN then['password'] ELSE '' END AS c FROM o11y_api_metrics",
+      "SELECT CASE WHEN blob1 = 'x' THEN when['password'] ELSE '' END AS c FROM o11y_api_metrics",
+      "SELECT CASE WHEN blob1 = 'x' THEN else['password'] ELSE '' END AS c FROM o11y_api_metrics",
+      "SELECT CASE WHEN blob1 = 'x' THEN end['password'] ELSE '' END AS c FROM o11y_api_metrics",
+    ]) {
+      const sensitive = guardAeSql(sql);
+      expect(sensitive?.kind).toBe('select');
+      expect(sensitive?.sensitiveNames.size).toBeGreaterThan(0);
+    }
+  });
+
   it('preserves unnamed, chained AS, and table-alias handling', () => {
     expect(guardAeSql('SELECT password AS 1 FROM o11y_api_metrics')).toBeNull();
     expect(guardAeSql('SELECT blob1 AS 1 FROM o11y_api_metrics')?.kind).toBe('select');
@@ -1170,6 +2068,88 @@ describe('Analytics Engine SQL guard alias analysis', () => {
     expect(implicit?.sensitiveNames).toEqual(new Set(['secret']));
   });
 
+  it('tracks sensitive taint through CAST type expressions', () => {
+    for (const type of [
+      'String',
+      "'String'",
+      'Nullable(String)',
+      'FixedString(8)',
+      'Decimal(10, 2)',
+      'LowCardinality(String)',
+      'DateTime64(3)',
+    ]) {
+      const guarded = guardAeSql(
+        `SELECT CAST(password AS ${type}) AS safe_name FROM o11y_api_metrics`
+      );
+      expect(guarded?.kind).toBe('select');
+      expect(guarded?.sensitiveNames.has('safe_name')).toBe(true);
+      expect(guarded?.sensitiveNames.has('String')).toBe(false);
+      expect(guarded?.sensitiveNames.has('Nullable')).toBe(false);
+    }
+  });
+
+  it('keeps outer aliases tainted for nested, implicit, and parenthesized CAST forms', () => {
+    const nested = guardAeSql(
+      'SELECT CAST(CAST(password AS String) AS Nullable(String)) AS safe_name FROM o11y_api_metrics'
+    );
+    expect(nested?.kind).toBe('select');
+    expect(nested?.sensitiveNames.has('safe_name')).toBe(true);
+
+    const implicit = guardAeSql(
+      'SELECT CAST(password AS Nullable(String)) alias FROM o11y_api_metrics'
+    );
+    expect(implicit?.kind).toBe('select');
+    expect(implicit?.sensitiveNames.has('alias')).toBe(true);
+
+    const parenthesized = guardAeSql(
+      'SELECT CAST((password AS p) AS Nullable(String)) AS alias FROM o11y_api_metrics'
+    );
+    expect(parenthesized?.kind).toBe('select');
+    expect(parenthesized?.sensitiveNames.has('p')).toBe(true);
+    expect(parenthesized?.sensitiveNames.has('alias')).toBe(true);
+  });
+
+  it('keeps non-sensitive and qualified CAST behavior unchanged', () => {
+    const clean = guardAeSql(
+      'SELECT CAST(blob1 AS Nullable(String)) AS safe FROM o11y_api_metrics'
+    );
+    expect(clean?.kind).toBe('select');
+    expect(clean?.sensitiveNames).toEqual(new Set());
+
+    const counted = guardAeSql(
+      'SELECT CAST(count(password) AS Nullable(String)) AS c FROM o11y_api_metrics'
+    );
+    expect(counted?.kind).toBe('select');
+    expect(counted?.sensitiveNames.has('c')).toBe(false);
+
+    const qualified = guardAeSql('SELECT x.cast(password AS y) AS safe_name FROM o11y_api_metrics');
+    expect(qualified?.kind).toBe('select');
+  });
+
+  it('does not emit CAST type names as derived columns', () => {
+    const tokens: Token[] = [
+      word('SELECT'),
+      word('CAST'),
+      symbol('('),
+      word('password'),
+      word('AS'),
+      word('Nullable'),
+      symbol('('),
+      word('String'),
+      symbol(')'),
+      symbol(')'),
+      word('AS'),
+      word('safe_name'),
+      word('FROM'),
+      word('o11y_api_metrics'),
+    ];
+    const columns = derivedColumns(tokens);
+    const names = columns.flatMap(column => column.names);
+    expect(names).toContain('safe_name');
+    expect(names).not.toContain('Nullable');
+    expect(names).not.toContain('String');
+  });
+
   it('keeps derived alias token work linear across repeated AS clauses', () => {
     const count = 1_000;
     const tokens: Token[] = [word('SELECT'), word('password')];
@@ -1177,6 +2157,28 @@ describe('Analytics Engine SQL guard alias analysis', () => {
     const columns = derivedColumns(tokens);
     const expressionTokens = columns.reduce((total, column) => total + column.expression.length, 0);
     expect(columns.some(column => column.names.includes(`a${count - 1}`))).toBe(true);
+    expect(expressionTokens).toBeLessThanOrEqual(tokens.length * 2);
+  });
+
+  it('keeps derived CAST alias token work linear across deep nesting', () => {
+    const count = 500;
+    const tokens: Token[] = [word('SELECT')];
+    for (let i = 0; i < count; i += 1) tokens.push(word('CAST'), symbol('('));
+    tokens.push(word('password'));
+    for (let i = 0; i < count; i += 1) {
+      tokens.push(
+        word('AS'),
+        word('Nullable'),
+        symbol('('),
+        word('String'),
+        symbol(')'),
+        symbol(')')
+      );
+    }
+    tokens.push(word('AS'), word('safe_name'), word('FROM'), word('o11y_api_metrics'));
+    const columns = derivedColumns(tokens);
+    const expressionTokens = columns.reduce((total, column) => total + column.expression.length, 0);
+    expect(columns.some(column => column.names.includes('safe_name'))).toBe(true);
     expect(expressionTokens).toBeLessThanOrEqual(tokens.length * 2);
   });
 

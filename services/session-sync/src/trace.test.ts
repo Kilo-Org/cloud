@@ -12,6 +12,9 @@ import { mintTicket } from './live/ticket';
 import { NOTIFICATION_SOCKET_CONTRACT } from './notifications/protocol';
 import { parseTraceContext, sanitizeTraceRequest } from './trace';
 import { getSessionSyncDOStub } from './dos/SessionSyncDO';
+import { getRelayStub } from './dos/SessionRelayDO';
+import { getPresenceStub } from './dos/SessionPresenceDO';
+import { getTenantStub } from './dos/SessionSyncTenantDO';
 import { client, grant, newSessionID, personal, testEnv } from '../test/helpers';
 
 const TRACE_ID = '4bf92f3577b34da6a3ce929d0e0e4736';
@@ -374,6 +377,224 @@ describe('trace propagation across SessionSyncDO RPC hops', () => {
       }
     } finally {
       warn.mockRestore();
+    }
+  });
+});
+
+describe('trace propagation across live RPC hops', () => {
+  it('forwards validated trace metadata across relay, presence, and tenant RPCs', async () => {
+    const principal = personal(`trace-live-rpc-${crypto.randomUUID()}`);
+    const sessionID = newSessionID();
+    const authorizeCalls: unknown[][] = [];
+    const commandCalls: unknown[][] = [];
+    const statusCalls: unknown[][] = [];
+    const presenceCommandCalls: unknown[][] = [];
+    const presenceListCalls: unknown[][] = [];
+    const tenantListCalls: unknown[][] = [];
+    const sessionNamespace = testEnv.SESSION_SYNC_DO;
+    const relayNamespace = testEnv.SESSION_RELAY_DO;
+    const presenceNamespace = testEnv.SESSION_PRESENCE_DO;
+    const tenantNamespace = testEnv.SESSION_SYNC_TENANT_DO;
+    const env = {
+      ...testEnv,
+      SESSION_SYNC_DO: {
+        idFromName: sessionNamespace.idFromName.bind(sessionNamespace),
+        get: () => ({
+          authorizeLive: async (...args: unknown[]) => {
+            authorizeCalls.push(args);
+            return { ok: true, value: { role: 'owner' } };
+          },
+        }),
+      } as unknown as Env['SESSION_SYNC_DO'],
+      SESSION_RELAY_DO: {
+        idFromName: relayNamespace.idFromName.bind(relayNamespace),
+        get: () => ({
+          command: async (...args: unknown[]) => {
+            commandCalls.push(args);
+            return Response.json({ commandID: 'cmd', status: 'queued' });
+          },
+          commandStatus: async (...args: unknown[]) => {
+            statusCalls.push(args);
+            return Response.json({ commandID: 'cmd', status: 'queued' });
+          },
+        }),
+      } as unknown as Env['SESSION_RELAY_DO'],
+      SESSION_PRESENCE_DO: {
+        idFromName: presenceNamespace.idFromName.bind(presenceNamespace),
+        get: () => ({
+          command: async (...args: unknown[]) => {
+            presenceCommandCalls.push(args);
+            return Response.json({ status: 'queued' });
+          },
+          list: async (...args: unknown[]) => {
+            presenceListCalls.push(args);
+            return [];
+          },
+        }),
+      } as unknown as Env['SESSION_PRESENCE_DO'],
+      SESSION_SYNC_TENANT_DO: {
+        idFromName: tenantNamespace.idFromName.bind(tenantNamespace),
+        get: () => ({
+          listCreatedSessions: async (...args: unknown[]) => {
+            tenantListCalls.push(args);
+            return { ok: true, value: { items: [], next: null } };
+          },
+        }),
+      } as unknown as Env['SESSION_SYNC_TENANT_DO'],
+    };
+    const authorization = `Bearer ${await grant(principal)}`;
+    const metadata = { traceparent: VALID_TRACEPARENT, tracestate: VALID_TRACESTATE };
+    const send = (method: string, path: string, headers: Record<string, string>, body?: unknown) =>
+      app.fetch(
+        new Request(`https://session-sync.test${path}`, {
+          method,
+          headers: {
+            authorization,
+            'content-type': 'application/json',
+            ...headers,
+          },
+          body: body === undefined ? undefined : JSON.stringify(body),
+        }),
+        env
+      );
+
+    const command = await send('POST', `/v1/sessions/${sessionID}/commands`, metadata, {
+      type: 'create_session',
+      commandID: 'cmd',
+      body: null,
+    });
+    expect(command.status).toBe(200);
+    expect(authorizeCalls.at(-1)?.[1]).toEqual(metadata);
+    expect(commandCalls.at(-1)?.[1]).toEqual(metadata);
+
+    const status = await send('GET', `/v1/sessions/${sessionID}/commands/cmd`, metadata);
+    expect(status.status).toBe(200);
+    expect(statusCalls.at(-1)?.[1]).toEqual(metadata);
+
+    const presenceCommand = await send('POST', '/v1/presence/instances/host-1/commands', metadata, {
+      type: 'create_session',
+      commandID: 'cmd-1',
+      instanceID: 'host-1',
+    });
+    expect(presenceCommand.status).toBe(200);
+    expect(presenceCommandCalls.at(-1)?.[1]).toEqual(metadata);
+
+    const list = await send('GET', '/v1/sessions', metadata);
+    expect(list.status).toBe(200);
+    expect(tenantListCalls.at(-1)?.[1]).toEqual(metadata);
+    expect(presenceListCalls.at(-1)?.[1]).toEqual(metadata);
+
+    const malformed = await send(
+      'POST',
+      `/v1/sessions/${sessionID}/commands`,
+      { traceparent: MALFORMED_TRACEPARENT, tracestate: VALID_TRACESTATE },
+      { type: 'create_session', commandID: 'cmd', body: null }
+    );
+    expect(malformed.status).toBe(200);
+    expect(commandCalls.at(-1)?.[1]).toBeUndefined();
+
+    const badTracestate = await send(
+      'POST',
+      `/v1/sessions/${sessionID}/commands`,
+      { traceparent: VALID_TRACEPARENT, tracestate: '\x7f' },
+      { type: 'create_session', commandID: 'cmd', body: null }
+    );
+    expect(badTracestate.status).toBe(200);
+    expect(commandCalls.at(-1)?.[1]).toEqual({ traceparent: VALID_TRACEPARENT });
+  });
+});
+
+describe('Durable Object RPC span records across route objects', () => {
+  it('revalidates carriers and emits bounded route object RPC spans', async () => {
+    const principal = personal(`trace-route-object-${crypto.randomUUID()}`);
+    const sessionID = newSessionID();
+    const log = vi.spyOn(console, 'log').mockImplementation(() => undefined);
+    const spans = () =>
+      log.mock.calls
+        .map(args => args[0])
+        .filter(
+          (entry): entry is Record<string, unknown> =>
+            typeof entry === 'object' &&
+            entry !== null &&
+            (entry as Record<string, unknown>).event === 'session_sync_do_rpc_span'
+        );
+    try {
+      const relay = getRelayStub(testEnv, principal.tenant, sessionID);
+      await runInDurableObject(relay, async instance => {
+        const response = await instance.command(
+          { ticket: 'invalid-ticket', command: {} },
+          { traceparent: OTHER_TRACEPARENT, tracestate: '\x7f' }
+        );
+        expect(response.status).toBe(403);
+        expect(spans()).toHaveLength(1);
+        expect(spans()[0]).toMatchObject({
+          event: 'session_sync_do_rpc_span',
+          operation: 'command',
+          traceId: OTHER_TRACE_ID,
+          parentSpanId: PARENT_ID,
+          outcome: 'http_403',
+        });
+        expect(spans()[0]?.spanId).toMatch(/^[0-9a-f]{16}$/);
+        expect(spans()[0]?.spanId).not.toBe(PARENT_ID);
+
+        await instance.command(
+          { ticket: 'invalid-ticket', command: {} },
+          { traceparent: MALFORMED_TRACEPARENT }
+        );
+        expect(spans()).toHaveLength(1);
+      });
+
+      const presence = getPresenceStub(testEnv, principal.userID);
+      await runInDurableObject(presence, async instance => {
+        const before = spans().length;
+        const response = await instance.command(
+          { ticket: 'invalid-ticket', command: {} },
+          { traceparent: VALID_TRACEPARENT, tracestate: VALID_TRACESTATE }
+        );
+        expect(response.status).toBe(403);
+        expect(spans()).toHaveLength(before + 1);
+        expect(spans().at(-1)).toMatchObject({
+          operation: 'command',
+          traceId: TRACE_ID,
+          parentSpanId: PARENT_ID,
+          outcome: 'http_403',
+        });
+      });
+
+      const tenant = getTenantStub(testEnv, principal.tenant);
+      await runInDurableObject(tenant, async instance => {
+        const before = spans().length;
+        const result = await instance.listCreatedSessions(
+          { tenant: principal.tenant, limit: 10 },
+          { traceparent: OTHER_TRACEPARENT, tracestate: VALID_TRACESTATE }
+        );
+        expect(result).toMatchObject({ ok: true, value: { items: [], next: null } });
+        expect(spans()).toHaveLength(before + 1);
+        expect(spans().at(-1)).toMatchObject({
+          operation: 'listCreatedSessions',
+          traceId: OTHER_TRACE_ID,
+          parentSpanId: PARENT_ID,
+          outcome: 'ok',
+        });
+
+        await instance.listCreatedSessions(
+          { tenant: principal.tenant, limit: 10 },
+          { traceparent: VALID_TRACEPARENT, tracestate: '\x7f' }
+        );
+        expect(spans()).toHaveLength(before + 2);
+        expect(spans().at(-1)).toMatchObject({
+          traceId: TRACE_ID,
+          parentSpanId: PARENT_ID,
+        });
+      });
+
+      const serialized = JSON.stringify(spans());
+      expect(serialized).not.toContain(principal.userID);
+      expect(serialized).not.toContain(sessionID);
+      expect(serialized).not.toContain('tracestate');
+      expect(serialized).not.toContain('invalid-ticket');
+    } finally {
+      log.mockRestore();
     }
   });
 });

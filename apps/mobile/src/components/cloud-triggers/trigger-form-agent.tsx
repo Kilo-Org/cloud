@@ -13,6 +13,7 @@ import {
   isBuiltinAgentMode,
   normalizeLegacyAgentMode,
 } from '@kilocode/app-shared/agent-profile';
+import { type SandboxAllocation } from '@kilocode/app-shared/cloud-agent';
 import { useTranslation } from 'react-i18next';
 import { View } from 'react-native';
 
@@ -31,6 +32,11 @@ import {
 } from '@/lib/cloud-triggers/trigger-problem-copy';
 import { type TriggerDraft, type TriggerDraftProblems } from '@/lib/cloud-triggers/trigger-draft';
 import { TRIGGER_FIELD_EXAMPLES } from '@/lib/cloud-triggers/trigger-field-examples';
+import {
+  type SandboxAllocationState,
+  shouldShowSandboxField,
+  type TriggerSandboxSelection,
+} from '@/lib/cloud-triggers/trigger-sandbox';
 import { useTouchedProblems } from '@/lib/cloud-triggers/use-touched-problems';
 import {
   useTriggerEnvironments,
@@ -40,28 +46,69 @@ import { useAvailableModels } from '@/lib/hooks/use-available-models';
 
 import { type TriggerChoice, TriggerChoiceSheet } from './trigger-choice-sheet';
 import { TriggerSelectRow } from './trigger-form-rows';
+import { TriggerSandboxField } from './trigger-sandbox-field';
 
 /** The one picker sheet this block opens, or `null` when none is presented. */
-export type TriggerAgentSheet = 'agent' | 'environment' | 'profile' | null;
+export type TriggerAgentSheet = 'agent' | 'environment' | 'profile' | 'sandbox' | null;
 
 type TriggerFormAgentProps = Readonly<{
+  mode?: 'create' | 'edit';
   organizationId?: string;
   draft: TriggerDraft;
   problems: TriggerDraftProblems;
   onDraftChange: (next: TriggerDraft) => void;
   openSheet: TriggerAgentSheet;
   onOpenSheetChange: (sheet: TriggerAgentSheet) => void;
+  initialSandboxAllocation?: SandboxAllocation | null;
+  canSetSandboxAllocation?: boolean;
+  sandboxSelection?: TriggerSandboxSelection;
+  isLoadingCapabilities?: boolean;
+  hasCapabilitiesError?: boolean;
+  capabilities?: Readonly<{
+    canSetSandboxAllocation?: boolean;
+    sandboxSelection?: TriggerSandboxSelection;
+    isLoading?: boolean;
+    isError?: boolean;
+    isLoadingCapabilities?: boolean;
+    hasCapabilitiesError?: boolean;
+  }>;
+  onRetryCapabilities?: () => void;
 }>;
 
 export function TriggerFormAgent({
+  mode = 'create',
   organizationId,
   draft,
   problems,
   onDraftChange,
   openSheet,
   onOpenSheetChange,
+  initialSandboxAllocation = null,
+  canSetSandboxAllocation: canSetSandboxAllocationProp = false,
+  sandboxSelection: sandboxSelectionProp,
+  isLoadingCapabilities: isLoadingCapabilitiesProp = false,
+  hasCapabilitiesError: hasCapabilitiesErrorProp = false,
+  capabilities,
+  onRetryCapabilities,
 }: TriggerFormAgentProps) {
   const { t } = useTranslation();
+  const canSetSandboxAllocation =
+    capabilities?.canSetSandboxAllocation ?? canSetSandboxAllocationProp;
+  const sandboxSelection = capabilities?.sandboxSelection ?? sandboxSelectionProp;
+  const isLoadingCapabilities =
+    capabilities?.isLoading ?? capabilities?.isLoadingCapabilities ?? isLoadingCapabilitiesProp;
+  const hasCapabilitiesError =
+    capabilities?.isError ?? capabilities?.hasCapabilitiesError ?? hasCapabilitiesErrorProp;
+  const sandboxState: SandboxAllocationState = {
+    mode,
+    sandboxAllocation: draft.sandboxAllocation,
+    initialSandboxAllocation,
+    canSetSandboxAllocation,
+    sandboxSelection,
+    isLoadingCapabilities,
+    hasCapabilitiesError,
+  };
+  const showSandbox = shouldShowSandboxField(sandboxState);
   const models = useAvailableModels(organizationId, 'shared_services');
   const isExistingChat = draft.targetType === 'cloud_agent_chat';
   // Each list is only rendered inside its picker; the closed row needs it just
@@ -90,10 +137,10 @@ export function TriggerFormAgent({
     (models.isError || (models.isLoading && models.isFetched)) && models.models.length === 0;
 
   const agentOptions: TriggerChoice[] = [
-    ...BUILTIN_AGENT_MODES.map(mode => ({
-      value: mode,
-      label: t(getBuiltinModeLabelKey(mode) ?? mode),
-      description: t(getBuiltinModeDescriptionKey(mode) ?? ''),
+    ...BUILTIN_AGENT_MODES.map(agentMode => ({
+      value: agentMode,
+      label: t(getBuiltinModeLabelKey(agentMode) ?? agentMode),
+      description: t(getBuiltinModeDescriptionKey(agentMode) ?? ''),
     })),
     { value: null, label: t('cloudAgent.triggers.customAgent') },
   ];
@@ -169,6 +216,25 @@ export function TriggerFormAgent({
         )}
       </View>
 
+      {showSandbox ? (
+        <TriggerSandboxField
+          mode={mode}
+          sandboxAllocation={draft.sandboxAllocation}
+          initialSandboxAllocation={initialSandboxAllocation}
+          canSetSandboxAllocation={canSetSandboxAllocation}
+          sandboxSelection={sandboxSelection}
+          isLoadingCapabilities={isLoadingCapabilities}
+          hasCapabilitiesError={hasCapabilitiesError}
+          onRetryCapabilities={onRetryCapabilities}
+          onSandboxAllocationChange={sandboxAllocation => {
+            onDraftChange({ ...draft, sandboxAllocation });
+          }}
+          open={openSheet === 'sandbox'}
+          onOpenChange={open => {
+            onOpenSheetChange(open ? 'sandbox' : null);
+          }}
+        />
+      ) : null}
       {isExistingChat ? null : (
         <>
           <TriggerSelectRow

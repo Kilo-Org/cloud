@@ -134,6 +134,22 @@ async function capture(page: Page, testInfo: TestInfo, name: string, expectDrawe
 
 const policyRow = (page: Page, name: string) =>
   page.getByRole('listitem').filter({ has: button(page, `Edit ${name}`) });
+const supportNotice = (scope: Page | Locator) =>
+  scope.getByRole('region', { name: 'Supported clients' });
+
+async function expectSupportNotice(scope: Page | Locator) {
+  const notice = supportNotice(scope);
+  await expect(notice).toBeVisible();
+  await expect(
+    notice.getByRole('heading', { name: 'Supported clients', exact: true })
+  ).toBeVisible();
+  const clients = notice.getByRole('listitem');
+  await expect(clients).toHaveCount(3);
+  await expect(clients.nth(0)).toHaveText('Kilo Code for VS Code 7.11.3+');
+  await expect(clients.nth(1)).toHaveText('Kilo CLI/TUI 7.11.3+');
+  await expect(clients.nth(2)).toHaveText('Kilo for JetBrains 7.2.1-rc.27+ (bundled Core 7.11.3)');
+  await expect(notice).toContainText('Cloud Agents are not supported yet.');
+}
 
 async function openPolicyCreator(page: Page, kind: NamedPolicyKind) {
   await button(page, 'Create policy').click();
@@ -147,16 +163,19 @@ async function openPolicyCreator(page: Page, kind: NamedPolicyKind) {
   const drawer = activeDrawer(page);
   await expect(drawer.getByRole('heading', { name: 'Create policy', exact: true })).toBeVisible();
   await expect(drawer.getByLabel('Kind', { exact: true })).toHaveCount(0);
+  await expectSupportNotice(drawer);
   return drawer;
 }
 
 async function openPolicyJson(drawer: Locator) {
   const tab = drawer.getByRole('tab', { name: 'JSON', exact: true });
+  const json = drawer.getByLabel('Policy JSON', { exact: true });
+  await expect(tab.or(json)).toBeVisible();
   if (await tab.count()) {
     await tab.click();
     await expect(tab).toHaveAttribute('aria-selected', 'true');
   }
-  return drawer.getByLabel('Policy JSON', { exact: true });
+  return json;
 }
 
 async function createNamedPolicy(
@@ -449,7 +468,7 @@ permissionPolicyTest.describe('Enterprise organization lock API', () => {
       });
       async function expectClientContext(
         lockedOrganization: typeof managed | null,
-        bothManaged: boolean
+        managedStates: { managed: boolean; disabled: boolean }
       ) {
         const response = await getProfile('/api/profile?client_context=v1');
         expect(response.status).toBe(200);
@@ -471,15 +490,16 @@ permissionPolicyTest.describe('Enterprise organization lock API', () => {
         expect(clientContext.organizations).toHaveLength(2);
         expect(clientContext.organizations).toEqual(
           expect.arrayContaining([
-            { id: managed.id, managed: true },
-            { id: disabled.id, managed: bothManaged },
+            { id: managed.id, managed: managedStates.managed },
+            { id: disabled.id, managed: managedStates.disabled },
           ])
         );
       }
 
+      await expectClientContext(null, { managed: false, disabled: false });
       const clearManagedLock = await permissionFixture.attachOrganizationLock(managed.id);
       const clearSecondLock = await permissionFixture.attachOrganizationLock(disabled.id);
-      await expectClientContext(managed, false);
+      await expectClientContext(managed, { managed: true, disabled: false });
       expect(isDeepStrictEqual(await readPlainProfile(), plainProfile)).toBe(true);
 
       await permissionFixture.allowPermissionPolicyForDisabledOrganization();
@@ -499,9 +519,9 @@ permissionPolicyTest.describe('Enterprise organization lock API', () => {
       expect(isDeepStrictEqual(await readPlainProfile(), plainProfile)).toBe(true);
 
       await clearSecondLock();
-      await expectClientContext(managed, true);
+      await expectClientContext(managed, { managed: true, disabled: false });
       await clearManagedLock();
-      await expectClientContext(null, true);
+      await expectClientContext(null, { managed: false, disabled: false });
     }
   );
 });
@@ -1733,6 +1753,13 @@ permissionPolicyTest.describe('Enterprise named permission policy editor', () =>
       await expect(page.getByText('No policies yet', { exact: true })).toBeVisible();
       await expect(button(page, 'Manage policies')).toHaveCount(0);
       await expect(page.getByRole('textbox', { name: 'Search groups' })).toHaveCount(0);
+      await expectSupportNotice(page);
+      const desktopViewport = page.viewportSize();
+      if (!desktopViewport) throw new Error('Expected a browser viewport');
+      await page.setViewportSize({ width: 390, height: 844 });
+      await expect(supportNotice(page)).toBeInViewport({ ratio: 1 });
+      await page.setViewportSize(desktopViewport);
+      await capture(page, testInfo, 'permission-policy-support-notice-page', false);
 
       await permissionPolicyTest.step(
         'Use JSON tools and reject invalid JSON without creating a policy',
@@ -1924,6 +1951,7 @@ permissionPolicyTest.describe('Enterprise named permission policy editor', () =>
             if (label !== 'Model access') await expect(row).toHaveText(label);
             await row.getByRole('button').click();
             await expect(heading).toBeVisible();
+            await expectSupportNotice(drawer);
             for (const kind of kinds) {
               await expect(drawer.getByRole('combobox', { name: kind, exact: true })).toBeEnabled();
             }
@@ -1982,6 +2010,7 @@ permissionPolicyTest.describe('Enterprise named permission policy editor', () =>
           await saveGroup(page);
 
           await button(page, `Edit ${group.name}`).click();
+          await expectSupportNotice(activeDrawer(page));
           await selectGroupPolicy(page, 'Agent permissions', policyNames.groupAllow);
           await selectGroupPolicy(page, 'Client configuration', policyNames.privacy);
           await expectPolicyAttachments(permissionFixture, policyNames.groupAllow, []);
@@ -2025,6 +2054,7 @@ permissionPolicyTest.describe('Enterprise named permission policy editor', () =>
           await drawer.getByLabel('Member', { exact: true }).selectOption(member.id);
           const revision = await permissionFixture.readRevision();
           await expect(drawer.getByText(`Revision ${revision}`, { exact: true })).toBeVisible();
+          await expectSupportNotice(drawer);
           await expect(drawer.getByText('Execution OS: All OS', { exact: true })).toBeVisible();
           await expectClientConfiguration(drawer, true);
           const sources = drawer.getByRole('region', { name: 'Policy sources' });
@@ -2237,6 +2267,7 @@ permissionPolicyTest.describe('Enterprise named permission policy editor', () =>
             drawer.getByRole('heading', { name: 'Edit policy', exact: true })
           ).toBeVisible();
           await expect(drawer.getByLabel('Name', { exact: true })).toHaveValue(policyNames.shared);
+          await expectSupportNotice(drawer);
           await capture(page, testInfo, 'named-policy-editor');
           await (await openPolicyJson(drawer)).fill(JSON.stringify(sharedEditedDocument, null, 2));
           await button(drawer, 'Apply').click();
@@ -2382,6 +2413,7 @@ permissionPolicyTest.describe('Enterprise named permission policy editor', () =>
           await expect(button(page, 'Policies')).toHaveCount(0);
           await expect(button(page, 'Inspect member policy')).toHaveCount(0);
           await expect(button(page, `Permissions for ${disabledGroup.name}`)).toHaveCount(0);
+          await expect(supportNotice(page)).toHaveCount(0);
 
           const drawer = activeDrawer(page);
           for (const action of ['Create group', `Edit ${disabledGroup.name}`]) {
@@ -2389,6 +2421,7 @@ permissionPolicyTest.describe('Enterprise named permission policy editor', () =>
             await expect(drawer.getByRole('combobox')).toHaveCount(1);
             await expect(drawer.getByRole('combobox', { name: 'Model access' })).toBeVisible();
             await expect(drawer.getByRole('alert')).toHaveCount(0);
+            await expect(supportNotice(drawer)).toHaveCount(0);
             await closeDrawer(page);
           }
 
@@ -2396,6 +2429,7 @@ permissionPolicyTest.describe('Enterprise named permission policy editor', () =>
           await expect(
             drawer.getByRole('heading', { name: 'Default policies', exact: true })
           ).toBeVisible();
+          await expect(supportNotice(drawer)).toHaveCount(0);
           await expect(drawer.getByRole('combobox')).toHaveCount(1);
           await expect(drawer.getByRole('combobox', { name: 'Model access' })).toHaveText(
             'All organization-approved models'

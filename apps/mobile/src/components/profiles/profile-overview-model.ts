@@ -31,33 +31,6 @@ export function deleteErrorMessage(error: unknown): DeleteErrorKind {
   return code === 'PRECONDITION_FAILED' ? 'blocked' : 'failed';
 }
 
-export type OverviewSectionKey =
-  | 'variables'
-  | 'commands'
-  | 'slashCommands'
-  | 'mcp'
-  | 'skills'
-  | 'instructions'
-  | 'agents';
-
-/** One navigable section row: its route key, catalog title, and item count. */
-export type OverviewSectionRow = Readonly<{
-  key: OverviewSectionKey;
-  titleKey: string;
-  count: number;
-}>;
-
-/**
- * Remount key for the uncontrolled metadata form. It changes only when the
- * metadata the form seeds changes, so a refetch triggered by something else —
- * the default toggle invalidates the detail query — keeps the mounted form and
- * the user's unsaved name/description edits. `updatedAt` is unusable here: the
- * server bumps it on every write, including the default toggle.
- */
-export function metadataFormKey(profile: { name: string; description: string | null }): string {
-  return JSON.stringify([profile.name, profile.description ?? '']);
-}
-
 /**
  * The counts the Overview lists. Structural, so a test needs no tRPC type: the
  * server's `agentProfiles.overview` supplies them without transferring the
@@ -73,26 +46,60 @@ export type ProfileOverviewCounts = {
   agentCount: number;
 };
 
+/** Single enumeration of Overview sections (web editor tab order). */
+export const OVERVIEW_SECTION_CATALOG = [
+  { key: 'variables', titleKey: 'profiles.variablesTitle', countField: 'varCount' },
+  { key: 'commands', titleKey: 'profiles.commandsTitle', countField: 'commandCount' },
+  {
+    key: 'slashCommands',
+    titleKey: 'profiles.slashCommands.title',
+    countField: 'kiloCommandCount',
+  },
+  { key: 'mcp', titleKey: 'profiles.mcp.title', countField: 'mcpServerCount' },
+  { key: 'skills', titleKey: 'profiles.skillsTitle', countField: 'skillCount' },
+  { key: 'instructions', titleKey: 'profiles.instructionsTitle', countField: 'instructionCount' },
+  { key: 'agents', titleKey: 'profiles.agents.title', countField: 'agentCount' },
+] as const satisfies readonly Readonly<{
+  key: string;
+  titleKey: string;
+  countField: keyof ProfileOverviewCounts;
+}>[];
+
+export type OverviewSectionKey = (typeof OVERVIEW_SECTION_CATALOG)[number]['key'];
+
+/** One navigable section row: its route key, catalog title, and item count. */
+export type OverviewSectionRow = Readonly<{
+  key: OverviewSectionKey;
+  titleKey: string;
+  count: number;
+}>;
+
 /**
- * The Overview section rows, always in the same order so the screen's layout
- * never depends on the counts. The order mirrors the web editor's tabs.
+ * Remount key for the uncontrolled metadata form. It changes when the profile
+ * identity or the metadata the form seeds changes, so a refetch triggered by
+ * something else — the default toggle invalidates the detail query — keeps the
+ * mounted form and the user's unsaved name/description edits. `updatedAt` is
+ * unusable here: the server bumps it on every write, including the default
+ * toggle. Name and description are trimmed the way `ProfileMetadataForm`
+ * compares saved metadata, so whitespace-only server differences do not
+ * discard the draft.
+ */
+export function metadataFormKey(profile: {
+  id: string;
+  name: string;
+  description: string | null;
+}): string {
+  return JSON.stringify([profile.id, profile.name.trim(), (profile.description ?? '').trim()]);
+}
+
+/**
+ * The Overview section rows, always in catalog order so the screen's layout
+ * never depends on the counts.
  */
 export function overviewSectionRows(counts: ProfileOverviewCounts): OverviewSectionRow[] {
-  return [
-    { key: 'variables', titleKey: 'profiles.variablesTitle', count: counts.varCount },
-    { key: 'commands', titleKey: 'profiles.commandsTitle', count: counts.commandCount },
-    {
-      key: 'slashCommands',
-      titleKey: 'profiles.slashCommands.title',
-      count: counts.kiloCommandCount,
-    },
-    { key: 'mcp', titleKey: 'profiles.mcp.title', count: counts.mcpServerCount },
-    { key: 'skills', titleKey: 'profiles.skillsTitle', count: counts.skillCount },
-    {
-      key: 'instructions',
-      titleKey: 'profiles.instructionsTitle',
-      count: counts.instructionCount,
-    },
-    { key: 'agents', titleKey: 'profiles.agents.title', count: counts.agentCount },
-  ];
+  return OVERVIEW_SECTION_CATALOG.map(section => ({
+    key: section.key,
+    titleKey: section.titleKey,
+    count: counts[section.countField],
+  }));
 }

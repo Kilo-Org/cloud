@@ -84,6 +84,10 @@ export function TriggerFormBasics({
     };
     if (targetType === 'cloud_agent_chat' && organizationId !== undefined) {
       next = withRunAsCreator(next, true);
+    } else if (draft.targetType === 'cloud_agent_chat' && isScheduled) {
+      // A scheduled new-workspace trigger hides the switch that would let the
+      // person undo a creator run forced by the existing-chat target.
+      next = withRunAsCreator(next, false);
     }
     onDraftChange(next);
   };

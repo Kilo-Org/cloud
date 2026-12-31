@@ -17,7 +17,7 @@
 // partial-failure rules are testable without mounting the hook.
 
 import { type ProviderPrInboxItem } from '@kilocode/app-shared/provider-review';
-import { useInfiniteQuery, useQuery } from '@tanstack/react-query';
+import { useInfiniteQuery, useQuery, useQueryClient } from '@tanstack/react-query';
 import { useCallback, useMemo } from 'react';
 
 import { PERSONAL_SCOPE } from '@/lib/code-reviewer-config';
@@ -34,6 +34,7 @@ import {
   providerPrRefKey,
 } from '@/lib/pr-review/provider-pr-ref';
 import { usePrInbox } from '@/lib/pr-review/use-pr-inbox';
+import { reconcileFirstPage, type ReconcileQueryClient } from '@/lib/query/infinite-retention';
 import { useTRPC } from '@/lib/trpc';
 import { parseTimestamp } from '@/lib/utils';
 import { classifyInboxOrganizationScopeAccess } from '@/lib/pr-review/inbox-organization-access';
@@ -45,7 +46,8 @@ const INBOX_MAX_PAGES = 20;
 /** One inbox page as a provider read layer returns it. */
 type ProviderInboxPage = { items: ProviderPrInboxItem[]; nextCursor: string | null };
 
-const nextProviderCursor = (lastPage: ProviderInboxPage) => lastPage.nextCursor ?? undefined;
+const nextProviderCursor = (lastPage: ProviderInboxPage, allPages: readonly ProviderInboxPage[]) =>
+  allPages.length >= INBOX_MAX_PAGES ? undefined : (lastPage.nextCursor ?? undefined);
 
 /** One inbox row, always carrying the ref the list navigates with. */
 export type ProviderInboxRow = {
@@ -266,19 +268,33 @@ export function inboxRetryAction(
 
 /** The two calls `inboxRetryAction` chooses between, for one query. */
 type RetryableQuery = {
-  refetch: () => void;
   fetchNextPage: () => void;
   isRefetchError: boolean;
 };
 
-function runInboxRetry(source: ProviderInboxSource, query: RetryableQuery): void {
+type InboxRetryRefresh = {
+  queryClient: ReconcileQueryClient;
+  queryKey: readonly unknown[];
+};
+
+function runInboxRetry(
+  source: ProviderInboxSource,
+  query: RetryableQuery,
+  refresh: InboxRetryRefresh
+): void {
   const action = inboxRetryAction(source);
-  // A failed refresh has cached pages, but must reload them rather than advance a cursor.
-  if (action === 'refetch' || (action === 'fetch-next-page' && query.isRefetchError)) {
-    query.refetch();
-  } else if (action === 'fetch-next-page') {
-    query.fetchNextPage();
+  if (action === 'none') {
+    return;
   }
+  // A failed refresh over retained pages and a failed first page both retry
+  // page one. Reconciling the exact key fetches only that page instead of
+  // replaying every retained page, while keeping the cached rows in place
+  // until the refresh lands or fails.
+  if (action === 'refetch' || query.isRefetchError) {
+    void reconcileFirstPage(refresh.queryClient, refresh.queryKey, { exact: true });
+    return;
+  }
+  query.fetchNextPage();
 }
 
 /**
@@ -342,6 +358,7 @@ export function buildBitbucketInboxQueryOptions(
  */
 export function useProviderInbox(enabled: boolean) {
   const trpc = useTRPC();
+  const queryClient = useQueryClient();
   const { organizationId } = useOrganization();
   const scope = organizationId ?? PERSONAL_SCOPE;
   const gitlabStatus = useGitLabStatus(scope);
@@ -386,20 +403,18 @@ export function useProviderInbox(enabled: boolean) {
   // A speculative first page runs while its status is still pending; it must
   // not retry a refusal an unconnected provider answers after the verdict lands.
   const github = usePrInbox(githubQueryEnabled, { retry: !githubPending });
-  const gitlab = useInfiniteQuery(
-    buildGitLabInboxQueryOptions(trpc, {
-      enabled: gitlabQueryEnabled,
-      organizationId,
-      retry: !gitlabPending,
-    })
-  );
-  const bitbucket = useInfiniteQuery(
-    buildBitbucketInboxQueryOptions(trpc, {
-      enabled: bitbucketQueryEnabled,
-      organizationId,
-      retry: !bitbucketPending,
-    })
-  );
+  const gitlabOptions = buildGitLabInboxQueryOptions(trpc, {
+    enabled: gitlabQueryEnabled,
+    organizationId,
+    retry: !gitlabPending,
+  });
+  const gitlab = useInfiniteQuery(gitlabOptions);
+  const bitbucketOptions = buildBitbucketInboxQueryOptions(trpc, {
+    enabled: bitbucketQueryEnabled,
+    organizationId,
+    retry: !bitbucketPending,
+  });
+  const bitbucket = useInfiniteQuery(bitbucketOptions);
 
   const githubRows = useMemo(() => toGitHubInboxRows(github.items), [github.items]);
   const gitlabPages = gitlab.data?.pages;
@@ -489,17 +504,26 @@ export function useProviderInbox(enabled: boolean) {
     if (githubStatusError) {
       void githubAuthorization.refetch();
     } else if (githubConnected) {
-      runInboxRetry(githubSource, github.query);
+      runInboxRetry(githubSource, github.query, {
+        queryClient,
+        queryKey: github.queryKey,
+      });
     }
     if (gitlabStatusError) {
       void gitlabStatus.refetch();
     } else if (gitlabConnected) {
-      runInboxRetry(gitlabSource, gitlab);
+      runInboxRetry(gitlabSource, gitlab, {
+        queryClient,
+        queryKey: gitlabOptions.queryKey,
+      });
     }
     if (bitbucketStatusError) {
       void bitbucketReadiness.refetch();
     } else if (bitbucketConnected) {
-      runInboxRetry(bitbucketSource, bitbucket);
+      runInboxRetry(bitbucketSource, bitbucket, {
+        queryClient,
+        queryKey: bitbucketOptions.queryKey,
+      });
     }
   };
 

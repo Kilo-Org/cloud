@@ -1,5 +1,9 @@
 import { z } from 'zod';
-import type { EncryptedEnvelope } from './encryption';
+import {
+  ENCRYPTED_ENVELOPE_ALGORITHM,
+  ENCRYPTED_ENVELOPE_VERSION,
+  type EncryptedEnvelope,
+} from './envelope-constants';
 import { GCP_BEARER_TOKEN_PATTERN, type GcpAccessTokenSource, type GcpFetch } from './gcp-kms-auth';
 import {
   GcpKmsAuthError,
@@ -79,7 +83,20 @@ const cryptoKeyVersionNameSchema = z
   .regex(CRYPTO_KEY_VERSION_NAME_PATTERN, 'must name a canonical Cloud KMS CryptoKeyVersion');
 
 function base64Bytes(value: string): Uint8Array<ArrayBuffer> {
-  return Uint8Array.from(Buffer.from(value, 'base64'));
+  const buffer = Buffer.from(value, 'base64');
+  // Return a plain Uint8Array view so callers keep standard `.slice()` copy
+  // semantics (Buffer#slice returns a view), without copying the decoded bytes.
+  return new Uint8Array(buffer.buffer, buffer.byteOffset, buffer.byteLength);
+}
+
+/**
+ * Decoded byte length of a canonical padded RFC 4648 base64 string. Callers must
+ * validate the value with `base64Schema` first so length and padding are exact.
+ */
+function base64ByteLength(value: string): number {
+  if (value.length === 0) return 0;
+  const padding = value.endsWith('==') ? 2 : value.endsWith('=') ? 1 : 0;
+  return (value.length * 3) / 4 - padding;
 }
 
 function encodeBase64(bytes: Uint8Array): string {
@@ -96,10 +113,10 @@ export const gcpKmsEnvelopeSchema = z.strictObject({
   version: z.literal(GCP_KMS_ENVELOPE_VERSION),
   kmsKeyVersionName: cryptoKeyVersionNameSchema,
   wrappedDek: base64Schema.min(1).max(8_192),
-  iv: base64Schema.refine(value => base64Bytes(value).length === GCP_KMS_IV_BYTES, {
+  iv: base64Schema.refine(value => base64ByteLength(value) === GCP_KMS_IV_BYTES, {
     message: `iv must be ${GCP_KMS_IV_BYTES} bytes`,
   }),
-  tag: base64Schema.refine(value => base64Bytes(value).length === GCP_KMS_TAG_BYTES, {
+  tag: base64Schema.refine(value => base64ByteLength(value) === GCP_KMS_TAG_BYTES, {
     message: `tag must be ${GCP_KMS_TAG_BYTES} bytes`,
   }),
   ciphertext: base64Schema,
@@ -225,14 +242,45 @@ export type GcpKmsDekCacheOptions = {
 };
 
 /**
+ * One caller's view of an in-flight DEK unwrap. `dek` resolves to a caller-owned
+ * copy of the unwrapped DEK. `commit` records the DEK in the backing cache at
+ * most once, after local authentication succeeds under it.
+ */
+export type GcpKmsDekFlight = {
+  dek: Promise<Uint8Array<ArrayBuffer>>;
+  commit(dek: Uint8Array<ArrayBuffer>): void;
+};
+
+/**
  * Caller-supplied plaintext-DEK cache, for runtimes whose timer cannot `unref`.
  * Keys are derived from the envelope's exact cryptographic identity (key
  * version, wrapped DEK, and SHA-256 of the AAD). `get` returns a caller-owned
- * copy; `set` receives a DEK the caller wipes after the call.
+ * copy; `set` receives a DEK the caller wipes after the call. `runInFlight` is
+ * an optional hook that coalesces concurrent misses for the same key; stores
+ * without it gain coalescing through a per-store fallback.
  */
 export type GcpKmsDekCache = {
   get(key: string): Uint8Array<ArrayBuffer> | undefined;
   set(key: string, dek: Uint8Array<ArrayBuffer>): void;
+  runInFlight?(key: string, load: () => Promise<Uint8Array<ArrayBuffer>>): GcpKmsDekFlight;
+};
+
+export type GcpKmsDekSingleFlightOptions = {
+  /** Defaults to `10_000`, matching the built-in DEK cache bound. */
+  maxEntries?: number;
+  set(key: string, dek: Uint8Array<ArrayBuffer>, scope?: string): void;
+};
+
+export type GcpKmsDekSingleFlight = {
+  runInFlight(
+    key: string,
+    scope: string | undefined,
+    load: () => Promise<Uint8Array<ArrayBuffer>>
+  ): GcpKmsDekFlight;
+  /** Detach and disable commits for every entry tagged with `scope`. */
+  invalidateScope(scope: string | undefined): void;
+  /** Detach and disable commits for every in-flight entry. */
+  clear(): void;
 };
 
 export type GcpKmsDecrypterOptions = GcpKmsCommonOptions & {
@@ -560,6 +608,16 @@ function createKmsTransport(options: GcpKmsCommonOptions): KmsTransport {
   return { keyName, call };
 }
 
+function assertDekBytes(dek: unknown, source: string): asserts dek is Uint8Array<ArrayBuffer> {
+  if (!(dek instanceof Uint8Array)) {
+    throw new GcpKmsFormatError(`${source} returned a non-Uint8Array DEK`);
+  }
+  if (dek.length !== DEK_BYTES) {
+    dek.fill(0);
+    throw new GcpKmsFormatError(`${source} returned a DEK of the wrong length`);
+  }
+}
+
 async function importAesKey(dek: Uint8Array<ArrayBuffer>, usage: 'encrypt' | 'decrypt') {
   return crypto.subtle.importKey('raw', dek, { name: 'AES-GCM' }, false, [usage]);
 }
@@ -623,11 +681,207 @@ function assertDekCacheStore(store: GcpKmsDekCache): GcpKmsDekCache {
     store === null ||
     typeof store !== 'object' ||
     typeof store.get !== 'function' ||
-    typeof store.set !== 'function'
+    typeof store.set !== 'function' ||
+    (store.runInFlight !== undefined && typeof store.runInFlight !== 'function')
   ) {
     throw new GcpKmsConfigurationError('dekCacheStore must expose get and set functions');
   }
   return store;
+}
+
+const DEFAULT_DEK_SINGLE_FLIGHT_MAX_ENTRIES = 10_000;
+
+type FlightEntry = {
+  ref: WeakRef<FlightEntry> | undefined;
+  deferred: PromiseWithResolvers<Uint8Array<ArrayBuffer>>;
+  scope: string | undefined;
+  cacheable: boolean;
+  committed: boolean;
+  settled: boolean;
+  waiters: number;
+  shared: Uint8Array<ArrayBuffer> | undefined;
+};
+
+/**
+ * Bounded per-key single-flight for plaintext DEK unwraps. A settled flight
+ * hands every waiter its own byte copy and zeroes the shared buffer once the
+ * last waiter has copied it. `set` errors are swallowed so the cache stays a
+ * pure optimization.
+ */
+export function createGcpKmsDekSingleFlight(
+  options: GcpKmsDekSingleFlightOptions
+): GcpKmsDekSingleFlight {
+  const requestedMaxEntries = options.maxEntries ?? DEFAULT_DEK_SINGLE_FLIGHT_MAX_ENTRIES;
+  const maxEntries = Number.isFinite(requestedMaxEntries)
+    ? Math.max(1, Math.floor(requestedMaxEntries))
+    : 1;
+  const inFlight = new Map<string, FlightEntry>();
+  // Entries stay tracked after settlement until they commit (or are collected),
+  // so invalidateScope/clear also catch the window between load() settling and
+  // local AES-GCM authentication committing the DEK to the cache.
+  const pending = new Set<WeakRef<FlightEntry>>();
+  let nextPruneAt = 1024;
+
+  function untrack(entry: FlightEntry): void {
+    if (entry.ref !== undefined) pending.delete(entry.ref);
+  }
+
+  function prunePending(): void {
+    for (const ref of pending) {
+      const entry = ref.deref();
+      if (entry === undefined || !entry.cacheable || entry.committed) pending.delete(ref);
+    }
+  }
+
+  function track(entry: FlightEntry): void {
+    if (pending.size >= nextPruneAt) {
+      prunePending();
+      nextPruneAt = Math.max(1024, pending.size * 2);
+    }
+    const ref = new WeakRef(entry);
+    entry.ref = ref;
+    pending.add(ref);
+  }
+
+  function detach(key: string, entry: FlightEntry): void {
+    if (inFlight.get(key) === entry) inFlight.delete(key);
+  }
+
+  function releaseWaiter(entry: FlightEntry): void {
+    entry.waiters -= 1;
+    if (entry.waiters === 0 && entry.settled && entry.shared !== undefined) {
+      entry.shared.fill(0);
+      entry.shared = undefined;
+    }
+  }
+
+  function waitOn(entry: FlightEntry): Promise<Uint8Array<ArrayBuffer>> {
+    entry.waiters += 1;
+    return entry.deferred.promise.then(
+      shared => {
+        try {
+          return shared.slice();
+        } finally {
+          releaseWaiter(entry);
+        }
+      },
+      error => {
+        releaseWaiter(entry);
+        throw error;
+      }
+    );
+  }
+
+  function commitFor(key: string, entry: FlightEntry) {
+    return (dek: Uint8Array<ArrayBuffer>): void => {
+      if (!entry.cacheable || entry.committed) return;
+      entry.committed = true;
+      untrack(entry);
+      try {
+        options.set(key, dek, entry.scope);
+      } catch {
+        // Best-effort: a failed cache write must not fail a valid decrypt.
+      }
+    };
+  }
+
+  function invokeLoad(
+    load: () => Promise<Uint8Array<ArrayBuffer>>
+  ): Promise<Uint8Array<ArrayBuffer>> {
+    try {
+      return Promise.resolve(load());
+    } catch (error) {
+      return Promise.reject(error);
+    }
+  }
+
+  function runUntracked(load: () => Promise<Uint8Array<ArrayBuffer>>): GcpKmsDekFlight {
+    return {
+      dek: invokeLoad(load),
+      commit: () => undefined,
+    };
+  }
+
+  return {
+    runInFlight(key, scope, load) {
+      const existing = inFlight.get(key);
+      if (existing !== undefined) {
+        if (existing.scope !== scope) return runUntracked(load);
+        return { dek: waitOn(existing), commit: commitFor(key, existing) };
+      }
+      if (inFlight.size >= maxEntries) return runUntracked(load);
+
+      const entry: FlightEntry = {
+        ref: undefined,
+        deferred: Promise.withResolvers<Uint8Array<ArrayBuffer>>(),
+        scope,
+        cacheable: true,
+        committed: false,
+        settled: false,
+        waiters: 0,
+        shared: undefined,
+      };
+      track(entry);
+      inFlight.set(key, entry);
+      const dek = waitOn(entry);
+      invokeLoad(load).then(
+        shared => {
+          entry.settled = true;
+          detach(key, entry);
+          entry.shared = shared;
+          entry.deferred.resolve(shared);
+        },
+        error => {
+          entry.settled = true;
+          entry.cacheable = false;
+          detach(key, entry);
+          untrack(entry);
+          entry.deferred.reject(error);
+        }
+      );
+      return { dek, commit: commitFor(key, entry) };
+    },
+    invalidateScope(scope) {
+      for (const [key, entry] of inFlight) {
+        if (entry.scope !== scope) continue;
+        entry.cacheable = false;
+        untrack(entry);
+        detach(key, entry);
+      }
+      for (const ref of pending) {
+        const entry = ref.deref();
+        if (entry === undefined || !entry.cacheable || entry.committed) {
+          pending.delete(ref);
+          continue;
+        }
+        if (entry.scope !== scope) continue;
+        entry.cacheable = false;
+        pending.delete(ref);
+      }
+    },
+    clear() {
+      for (const entry of inFlight.values()) entry.cacheable = false;
+      inFlight.clear();
+      for (const ref of pending) {
+        const entry = ref.deref();
+        if (entry !== undefined) entry.cacheable = false;
+      }
+      pending.clear();
+    },
+  };
+}
+
+const dekStoreSingleFlights = new WeakMap<GcpKmsDekCache, GcpKmsDekSingleFlight>();
+
+function singleFlightForStore(store: GcpKmsDekCache): GcpKmsDekSingleFlight {
+  let flight = dekStoreSingleFlights.get(store);
+  if (flight === undefined) {
+    flight = createGcpKmsDekSingleFlight({
+      set: (key, dek) => store.set(key, dek),
+    });
+    dekStoreSingleFlights.set(store, flight);
+  }
+  return flight;
 }
 
 function cacheKeyOf(versionName: string, wrappedDek: string, aadSha256: string): string {
@@ -718,6 +972,18 @@ function createDekCache(options: GcpKmsDekCacheOptions): DekCache {
     ensureTimer();
   }
 
+  function setEntry(key: string, dek: Uint8Array<ArrayBuffer>): void {
+    drop(key);
+    if (entries.size >= maxEntries) {
+      const oldest = entries.keys().next();
+      if (!oldest.done) drop(oldest.value);
+    }
+    entries.set(key, { dek: dek.slice(), expiresAt: now() + ttlMs });
+    ensureTimer();
+  }
+
+  const singleFlight = createGcpKmsDekSingleFlight({ maxEntries, set: setEntry });
+
   return {
     get(key) {
       const entry = entries.get(key);
@@ -732,14 +998,9 @@ function createDekCache(options: GcpKmsDekCacheOptions): DekCache {
       entries.set(key, entry);
       return entry.dek.slice();
     },
-    set(key, dek) {
-      drop(key);
-      if (entries.size >= maxEntries) {
-        const oldest = entries.keys().next();
-        if (!oldest.done) drop(oldest.value);
-      }
-      entries.set(key, { dek: dek.slice(), expiresAt: now() + ttlMs });
-      ensureTimer();
+    set: setEntry,
+    runInFlight(key, load) {
+      return singleFlight.runInFlight(key, undefined, load);
     },
   };
 }
@@ -873,47 +1134,56 @@ export function createGcpKmsDecrypter(options: GcpKmsDecrypterOptions): GcpKmsDe
         );
         dek = cache.get(cacheKey);
         if (dek !== undefined) {
-          if (!(dek instanceof Uint8Array)) {
-            throw new GcpKmsFormatError('DEK cache returned a non-Uint8Array DEK');
-          }
-          if (dek.length !== DEK_BYTES) {
-            dek.fill(0);
-            throw new GcpKmsFormatError('DEK cache returned a DEK of the wrong length');
-          }
+          assertDekBytes(dek, 'DEK cache');
         }
       }
-      const fromCache = dek !== undefined;
 
+      let commit: ((dek: Uint8Array<ArrayBuffer>) => void) | undefined;
       if (!dek) {
-        // Symmetric decrypt takes the CryptoKey, never a CryptoKeyVersion.
-        const response = await transport.call('decrypt', keyName, {
-          ciphertext: envelope.wrappedDek,
-          ciphertextCrc32c: crc32cText(base64Bytes(envelope.wrappedDek)),
-          additionalAuthenticatedData: encodeBase64(boundAad),
-          additionalAuthenticatedDataCrc32c: crc32cText(boundAad),
-        });
-        const parsed = decryptResponseSchema.safeParse(response);
-        if (!parsed.success) {
-          throw new GcpKmsFormatError(
-            `Cloud KMS decrypt returned an unusable response: ${describeIssues(parsed.error)}`
-          );
-        }
-        const unwrapped = base64Bytes(parsed.data.plaintext);
-        try {
-          if (unwrapped.length !== DEK_BYTES) {
-            throw new GcpKmsFormatError('Cloud KMS returned a DEK of the wrong length');
-          }
-          if (parsed.data.plaintextCrc32c !== crc32cText(unwrapped)) {
-            throw new GcpKmsIntegrityError(
-              'Cloud KMS unwrapped DEK failed CRC32C verification',
-              'kms_crc32c'
+        const load = async (): Promise<Uint8Array<ArrayBuffer>> => {
+          // Symmetric decrypt takes the CryptoKey, never a CryptoKeyVersion.
+          const response = await transport.call('decrypt', keyName, {
+            ciphertext: envelope.wrappedDek,
+            ciphertextCrc32c: crc32cText(base64Bytes(envelope.wrappedDek)),
+            additionalAuthenticatedData: encodeBase64(boundAad),
+            additionalAuthenticatedDataCrc32c: crc32cText(boundAad),
+          });
+          const parsed = decryptResponseSchema.safeParse(response);
+          if (!parsed.success) {
+            throw new GcpKmsFormatError(
+              `Cloud KMS decrypt returned an unusable response: ${describeIssues(parsed.error)}`
             );
           }
-        } catch (error) {
-          unwrapped.fill(0);
-          throw error;
+          const unwrapped = base64Bytes(parsed.data.plaintext);
+          try {
+            if (unwrapped.length !== DEK_BYTES) {
+              throw new GcpKmsFormatError('Cloud KMS returned a DEK of the wrong length');
+            }
+            if (parsed.data.plaintextCrc32c !== crc32cText(unwrapped)) {
+              throw new GcpKmsIntegrityError(
+                'Cloud KMS unwrapped DEK failed CRC32C verification',
+                'kms_crc32c'
+              );
+            }
+          } catch (error) {
+            unwrapped.fill(0);
+            throw error;
+          }
+          return unwrapped;
+        };
+
+        if (cache && cacheKey !== undefined) {
+          const flight =
+            cache.runInFlight !== undefined
+              ? cache.runInFlight(cacheKey, load)
+              : singleFlightForStore(cache).runInFlight(cacheKey, undefined, load);
+          const flightDek: unknown = await flight.dek;
+          assertDekBytes(flightDek, 'DEK single-flight');
+          dek = flightDek;
+          commit = value => flight.commit(value);
+        } else {
+          dek = await load();
         }
-        dek = unwrapped;
       }
 
       try {
@@ -927,9 +1197,9 @@ export function createGcpKmsDecrypter(options: GcpKmsDecrypterOptions): GcpKmsDe
         // Cache only after local AES-GCM authentication succeeds, so a tampered
         // envelope can never poison the cache with a DEK it did not authenticate.
         // The cache is an optimization: a failed write must not fail a valid decrypt.
-        if (!fromCache && cacheKey) {
+        if (commit !== undefined) {
           try {
-            cache?.set(cacheKey, dek);
+            commit(dek);
           } catch {
             // Best-effort: the next decrypt simply unwraps through Cloud KMS again.
           }
@@ -963,13 +1233,16 @@ function envelopeJson(value: unknown): unknown {
 export function isLegacyRsaEnvelope(value: unknown): boolean {
   const envelope = asRecord(envelopeJson(value));
   if (!envelope) return false;
-  if (envelope.algorithm === 'rsa-aes-256-gcm' && typeof envelope.encryptedDEK === 'string') {
+  if (
+    envelope.algorithm === ENCRYPTED_ENVELOPE_ALGORITHM &&
+    typeof envelope.encryptedDEK === 'string'
+  ) {
     return true;
   }
   const ciphertext = asRecord(envelope.ciphertext);
   return (
     ciphertext !== undefined &&
-    ciphertext.algorithm === 'rsa-aes-256-gcm' &&
+    ciphertext.algorithm === ENCRYPTED_ENVELOPE_ALGORITHM &&
     typeof ciphertext.encryptedDEK === 'string'
   );
 }
@@ -1033,8 +1306,8 @@ export function createEncryptedEnvelopeSchema(options: EncryptedEnvelopeSchemaOp
       maxEncryptedDekLength,
       encryptedDekDescription
     ),
-    algorithm: z.literal('rsa-aes-256-gcm'),
-    version: z.literal(1),
+    algorithm: z.literal(ENCRYPTED_ENVELOPE_ALGORITHM),
+    version: z.literal(ENCRYPTED_ENVELOPE_VERSION),
   });
 }
 

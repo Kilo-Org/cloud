@@ -25,6 +25,7 @@ import {
   loadPendingAgentMemoryDraft,
   saveAgentMemories,
   savePendingAgentMemoryDraft,
+  watchPendingAgentMemoryDraft,
 } from './agent-memories-storage';
 import type { AgentMemoriesStorageArea } from './agent-memories-storage';
 
@@ -497,5 +498,34 @@ describe('agent memories storage', () => {
     } finally {
       setAccountScope(null);
     }
+  });
+
+  it('watches the account-scoped pending draft key and forwards its change callback', () => {
+    try {
+      setAccountScope('account-a');
+      const { callbacks, storage, unwatch, watch } = createWatchableStorage(
+        new Map<string, unknown>()
+      );
+      const onChange = vi.fn();
+
+      const returnedUnwatch = watchPendingAgentMemoryDraft(storage, onChange);
+
+      expect(watch).toHaveBeenCalledWith('local:kiloPendingAgentMemoryDraft:account-a', onChange);
+      callbacks.get('local:kiloPendingAgentMemoryDraft:account-a')?.();
+      // eslint-disable-next-line vitest/prefer-called-once, vitest/prefer-called-times -- conflicting rules
+      expect(onChange).toHaveBeenCalledTimes(1);
+      expect(returnedUnwatch).toBe(unwatch);
+    } finally {
+      setAccountScope(null);
+    }
+  });
+
+  it('returns a no-op unwatch when the storage area cannot watch keys', () => {
+    const storage = createStorage();
+    const unwatch = watchPendingAgentMemoryDraft(storage, vi.fn());
+
+    expect(() => {
+      unwatch();
+    }).not.toThrow();
   });
 });

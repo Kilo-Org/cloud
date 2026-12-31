@@ -32,7 +32,11 @@ function canExecute(directory) {
   } catch {
     return false;
   } finally {
-    rmSync(probe, { force: true });
+    try {
+      rmSync(probe, { force: true });
+    } catch {
+      // Probe cleanup is best effort; it must not mask the selection result.
+    }
   }
 }
 

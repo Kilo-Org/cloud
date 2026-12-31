@@ -82,6 +82,7 @@ vi.mock('expo-file-system', () => ({
 }));
 
 vi.mock('@/lib/share-remote-file', () => ({
+  SHARE_DOWNLOAD_MAX_BYTES: 25 * 1024 * 1024,
   shareLocalFile: vi.fn(async () => {
     await Promise.resolve();
   }),

@@ -131,7 +131,7 @@ describe('TabStackErrorBoundary', () => {
     });
   });
 
-  it('contains a Chat stack render error and retries its list and model reads in place', async () => {
+  it('contains a Chat stack render error and retries its list, summary, and model reads in place', async () => {
     const { tree, client } = mount(createElement(ChatLayout));
     const refetch = vi.spyOn(client, 'refetchQueries').mockResolvedValue(undefined);
 
@@ -154,6 +154,7 @@ describe('TabStackErrorBoundary', () => {
 
     expect(refetch.mock.calls.map(call => call[0]?.queryKey)).toEqual([
       ['chats'],
+      ['chat-summary'],
       ['available-models'],
     ]);
     expect(tree.root.findAllByType(QueryError as never)).toHaveLength(0);

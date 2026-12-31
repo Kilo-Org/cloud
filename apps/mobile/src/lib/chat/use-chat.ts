@@ -30,6 +30,7 @@ import {
   watchSettled,
 } from './state';
 import { forgetQuestions, titledByAsked } from './pending';
+import { chatListKey, chatSummaryKey } from './query-keys';
 import {
   type ChatPageCursor,
   type ChatPageItem,
@@ -66,10 +67,6 @@ export function useChatPlace(): ChatPlace | null {
   const userId = useRestoredAccountId(owner.authEpoch, owner.restored);
   return chatPlaceOf(userId, organizationId);
 }
-
-const listKey = (scope: string) => ['chats', scope] as const;
-const summaryKey = (scope: string, sessionId: string) =>
-  ['chat-summary', scope, sessionId] as const;
 
 type FirstPage = {
   readonly chats: readonly ChatPageItem[];
@@ -140,7 +137,7 @@ export function useChatList(place: ChatPlace | null): ChatList {
   const scope = place?.chatScope ?? null;
   const client = useQueryClient();
   const query = useQuery<FirstPage>({
-    queryKey: listKey(scope ?? ''),
+    queryKey: chatListKey(scope ?? ''),
     enabled: place !== null,
     // The list is read from the device's database, so no connection is needed.
     networkMode: 'always',
@@ -249,7 +246,7 @@ export function useChatList(place: ChatPlace | null): ChatList {
         if (scope === null) {
           return;
         }
-        void client.invalidateQueries({ queryKey: listKey(scope) });
+        void client.invalidateQueries({ queryKey: chatListKey(scope) });
         if (changed.length > 0) {
           void refreshAffected(changed);
         }
@@ -356,7 +353,7 @@ export function useChatList(place: ChatPlace | null): ChatList {
         return reconciled.changed ? { ...previous, rows: reconciled.rows } : previous;
       });
       notifyChatsChanged([current]);
-      await client.invalidateQueries({ queryKey: listKey(scope ?? '') });
+      await client.invalidateQueries({ queryKey: chatListKey(scope ?? '') });
     },
     [client, scope]
   );
@@ -382,8 +379,8 @@ export function useChatList(place: ChatPlace | null): ChatList {
       });
       notifyChatsChanged([sessionId, current]);
       await Promise.all([
-        client.invalidateQueries({ queryKey: listKey(scope ?? '') }),
-        client.invalidateQueries({ queryKey: summaryKey(scope ?? '', current) }),
+        client.invalidateQueries({ queryKey: chatListKey(scope ?? '') }),
+        client.invalidateQueries({ queryKey: chatSummaryKey(scope ?? '', current) }),
       ]);
     },
     [client, scope]
@@ -425,7 +422,7 @@ export function useChatSummary(place: ChatPlace | null, sessionId: string): Chat
   const scope = place?.chatScope ?? null;
   const client = useQueryClient();
   const query = useQuery<ChatSummary | null>({
-    queryKey: summaryKey(scope ?? '', sessionId),
+    queryKey: chatSummaryKey(scope ?? '', sessionId),
     enabled: place !== null && sessionId !== '',
     // The summary is read from the device's database, so no connection is needed.
     networkMode: 'always',
@@ -452,7 +449,7 @@ export function useChatSummary(place: ChatPlace | null, sessionId: string): Chat
           return;
         }
         if (changed.length === 0 || changed.includes(sessionId)) {
-          void client.invalidateQueries({ queryKey: summaryKey(scope, sessionId) });
+          void client.invalidateQueries({ queryKey: chatSummaryKey(scope, sessionId) });
         }
       }),
     [client, scope, sessionId]
@@ -464,7 +461,7 @@ export function useChatSummary(place: ChatPlace | null, sessionId: string): Chat
       const current = snapshotOf(targetSessionId).sessionId;
       renameChat(db, current, title);
       const update = (keySessionId: string) => {
-        client.setQueryData<ChatSummary | null>(summaryKey(scope ?? '', keySessionId), held => {
+        client.setQueryData<ChatSummary | null>(chatSummaryKey(scope ?? '', keySessionId), held => {
           if (held === undefined || held === null) {
             return held;
           }
@@ -475,8 +472,8 @@ export function useChatSummary(place: ChatPlace | null, sessionId: string): Chat
       update(current);
       notifyChatsChanged([targetSessionId, current]);
       await Promise.all([
-        client.invalidateQueries({ queryKey: summaryKey(scope ?? '', current) }),
-        client.invalidateQueries({ queryKey: listKey(scope ?? '') }),
+        client.invalidateQueries({ queryKey: chatSummaryKey(scope ?? '', current) }),
+        client.invalidateQueries({ queryKey: chatListKey(scope ?? '') }),
       ]);
     },
     [client, scope]

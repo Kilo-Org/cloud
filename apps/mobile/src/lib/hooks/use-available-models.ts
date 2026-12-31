@@ -34,6 +34,9 @@ import {
 import { SETTLE_WHILE_OFFLINE } from '@/lib/query/settle-while-offline';
 import { lookup } from '@/lib/utils';
 import { ModelCatalogFetchError, parseCatalogResponse } from './model-catalog-read';
+import { AVAILABLE_MODELS_QUERY_PREFIX } from './available-models-query-keys';
+
+export { AVAILABLE_MODELS_QUERY_PREFIX };
 
 const THINKING_EFFORT_KEYS = {
   none: 'models.thinkingEffort.none',
@@ -252,7 +255,7 @@ export function availableModelsQueryKey(
   organizationId: string | undefined,
   audience: OrganizationModelAudience = 'member'
 ) {
-  return ['available-models', organizationId, audience] as const;
+  return [...AVAILABLE_MODELS_QUERY_PREFIX, organizationId, audience] as const;
 }
 
 const availableModelsScopeSchema = z.string().nullable().optional();

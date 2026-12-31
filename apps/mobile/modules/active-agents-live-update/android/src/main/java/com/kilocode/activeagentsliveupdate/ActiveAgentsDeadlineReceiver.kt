@@ -157,6 +157,12 @@ class ActiveAgentsDeadlineReceiver : BroadcastReceiver() {
       // instead of dropping it until the next stored boundary.
       val elapsedRedraw = suppliedRedraws?.any { it <= now } == true
       val scheduledRedraws = suppliedRedraws?.filter { it > now }
+      // SharedPreferences applies an editor's changes to its in-memory map
+      // before the disk write, so a refused commit still leaves the rejected
+      // snapshot visible to readers. Capture the last durable snapshot and
+      // restore it on a refused commit so `getWidgetSnapshot` never returns an
+      // unpersisted value.
+      val previousSnapshot = if (snapshot != null) preferences.getString(SNAPSHOT, null) else null
       val editor = preferences.edit()
       if (!reuseAlarm) {
         editor.putLong(action, deadline)
@@ -181,6 +187,15 @@ class ActiveAgentsDeadlineReceiver : BroadcastReceiver() {
       // deadline stays as it was, which the next write or restore corrects.
       if (!editor.commit()) {
         Log.e(ACTIVE_AGENTS_TAG, "Cannot persist the active agents deadline")
+        if (snapshot != null) {
+          val restore = preferences.edit()
+          if (previousSnapshot == null) {
+            restore.remove(SNAPSHOT)
+          } else {
+            restore.putString(SNAPSHOT, previousSnapshot)
+          }
+          restore.apply()
+        }
         return false
       }
       if (!reuseAlarm) {

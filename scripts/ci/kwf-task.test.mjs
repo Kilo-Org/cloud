@@ -758,6 +758,101 @@ test('executeTask settles timed_out when a detached grandchild keeps pipes open'
   }
 });
 
+test(
+  'executeTask terminates a nested process group in the same session on timeout',
+  { skip: process.platform === 'win32' },
+  async () => {
+    const workDir = join(rootDir, 'timeout-nested-pgrp');
+    mkdirSync(workDir, { recursive: true });
+    writeFileSync(
+      join(workDir, 'package.json'),
+      `${JSON.stringify(
+        {
+          name: 'timeout-nested-pgrp-fixture',
+          private: true,
+          scripts: { 'format:check': 'node nested.js' },
+        },
+        null,
+        2
+      )}\n`
+    );
+    writeFileSync(
+      join(workDir, 'nested.js'),
+      [
+        "const { spawn } = require('node:child_process');",
+        "spawn('bash', ['-c', 'set -m; sleep 60 & echo $! > nested.pid; wait'], {",
+        "  stdio: 'ignore',",
+        '});',
+        "process.on('SIGTERM', () => {});",
+        'setInterval(() => {}, 1000);',
+        '',
+      ].join('\n')
+    );
+    const pidPath = join(workDir, 'nested.pid');
+    const pending = executeTask(
+      {
+        version: 1,
+        taskKey: 'ci/dedicated/format-check',
+        suite: 'ci',
+        profile: 'normal',
+        timeoutSeconds: 3,
+        input: { kind: 'format-check' },
+      },
+      { cwd: workDir, stream: false, timeoutGraceMs: 50 }
+    );
+    let nestedPid = null;
+    try {
+      const started = Date.now();
+      while (!existsSync(pidPath)) {
+        if (Date.now() - started > 2500) throw new Error('nested process group did not start');
+        await new Promise(resolveWait => setTimeout(resolveWait, 20));
+      }
+      nestedPid = Number(readFileSync(pidPath, 'utf8'));
+      if (process.platform === 'linux') {
+        const stat = readFileSync(`/proc/${nestedPid}/stat`, 'utf8');
+        const fields = stat.slice(stat.lastIndexOf(')') + 2).split(' ');
+        const pgrp = Number(fields[2]);
+        const session = Number(fields[3]);
+        assert.notEqual(pgrp, session, 'nested process runs in a different process group');
+      }
+      const result = await pending;
+      assert.equal(result.status, 'timed_out');
+      assert.equal(result.exitCode, 124);
+      const alive = () => {
+        try {
+          process.kill(nestedPid, 0);
+        } catch {
+          return false;
+        }
+        if (process.platform === 'linux') {
+          try {
+            const stat = readFileSync(`/proc/${nestedPid}/stat`, 'utf8');
+            const state = stat.slice(stat.lastIndexOf(')') + 2).split(' ')[0];
+            if (state === 'Z') return false;
+          } catch {
+            return false;
+          }
+        }
+        return true;
+      };
+      const deadline = Date.now() + 2000;
+      while (alive()) {
+        if (Date.now() > deadline) throw new Error('nested process group member survived');
+        await new Promise(resolveWait => setTimeout(resolveWait, 20));
+      }
+    } finally {
+      if (nestedPid !== null) {
+        try {
+          process.kill(nestedPid, 'SIGKILL');
+        } catch {
+          // The process may already be gone.
+        }
+      }
+      await pending;
+    }
+  }
+);
+
 test('executeTask settles success fast when a detached grandchild holds pipes after exit', async () => {
   const workDir = join(rootDir, 'exit-grandchild');
   mkdirSync(workDir, { recursive: true });
@@ -1005,6 +1100,24 @@ test('SIGTERM cancels a one-step task and repeated signals still clean the group
       // The process may already be gone.
     }
   };
+  const isAlive = pid => {
+    try {
+      process.kill(pid, 0);
+    } catch {
+      return false;
+    }
+    if (process.platform === 'linux') {
+      try {
+        const stat = readFileSync(`/proc/${pid}/stat`, 'utf8');
+        const state = stat.slice(stat.lastIndexOf(')') + 2).split(' ')[0];
+        // A zombie has exited; kill(pid, 0) still succeeds until it is reaped.
+        if (state === 'Z') return false;
+      } catch {
+        return false;
+      }
+    }
+    return true;
+  };
 
   const singleDir = makeFixture('signal-single', false);
   const singleResult = join(singleDir, 'result.json');
@@ -1040,18 +1153,7 @@ test('SIGTERM cancels a one-step task and repeated signals still clean the group
     const exit = await withTimeout(repeat.exit, 4000, 'repeat exit');
     assert.equal(exit.code, 143);
     assert.ok(Date.now() - started < 2000, 'repeated SIGTERM escalates bounded');
-    await waitFor(
-      () => {
-        try {
-          process.kill(repeatPid, 0);
-          return false;
-        } catch {
-          return true;
-        }
-      },
-      3000,
-      'repeat group child killed'
-    );
+    await waitFor(() => !isAlive(repeatPid), 3000, 'repeat group child killed');
   } finally {
     if (repeat.child.exitCode === null) repeat.child.kill('SIGKILL');
     if (repeatPid !== null) killPid(repeatPid);
@@ -1843,6 +1945,208 @@ test('executeTask prepends workspace node_modules/.bin and sets CI env', async (
   );
   assert.equal(observed.ci, 'true');
   assert.equal(observed.strict, '0');
+});
+
+test('executeTask gives steps an executable temp directory when os.tmpdir() cannot execute files', async () => {
+  const workDir = join(rootDir, 'temp-fallback');
+  mkdirSync(workDir, { recursive: true });
+  writeFileSync(
+    join(workDir, 'package.json'),
+    `${JSON.stringify(
+      { name: 'temp-fixture', private: true, scripts: { 'format:check': 'node env.js' } },
+      null,
+      2
+    )}\n`
+  );
+  writeFileSync(
+    join(workDir, 'env.js'),
+    [
+      "const { execFileSync } = require('node:child_process');",
+      "const { writeFileSync } = require('node:fs');",
+      "const { join } = require('node:path');",
+      'const dir = process.env.TMPDIR;',
+      "const probe = join(dir, 'check.sh');",
+      "writeFileSync(probe, '#!/bin/sh\\necho executable-ok\\n', { mode: 0o700 });",
+      'console.log(',
+      '  JSON.stringify({',
+      '    tmpdir: dir,',
+      '    tmp: process.env.TMP,',
+      '    temp: process.env.TEMP,',
+      "    output: execFileSync(probe, { encoding: 'utf8' }).trim(),",
+      '  })',
+      ');',
+      '',
+    ].join('\n')
+  );
+  const systems = ['TMP', 'TEMP', 'TMPDIR'];
+  const saved = Object.fromEntries(systems.map(name => [name, process.env[name]]));
+  const blocker = join(rootDir, 'temp-blocker');
+  writeFileSync(blocker, 'not a directory');
+  for (const name of systems) process.env[name] = blocker;
+  let result;
+  try {
+    result = await executeTask(installTask({ kind: 'format-check' }), {
+      cwd: workDir,
+      stream: false,
+    });
+  } finally {
+    for (const name of systems) {
+      if (saved[name] === undefined) delete process.env[name];
+      else process.env[name] = saved[name];
+    }
+  }
+  assert.equal(result.status, 'success', result.summary);
+  const observed = JSON.parse(result.outputTail.trim().split('\n').at(-1));
+  const expected = resolve(dirname(workDir), '.ci-task-tmp-temp-fallback');
+  assert.equal(observed.tmpdir, expected);
+  assert.equal(observed.tmp, expected);
+  assert.equal(observed.temp, expected);
+  assert.equal(observed.output, 'executable-ok');
+  assert.ok(!expected.startsWith(join(workDir, 'node_modules')));
+});
+
+test('executeTask keeps the fallback temp directory alive across an install purge', async () => {
+  const workDir = join(rootDir, 'temp-purge');
+  mkdirSync(workDir, { recursive: true });
+  writeFileSync(
+    join(workDir, 'package.json'),
+    `${JSON.stringify(
+      { name: 'temp-purge-fixture', private: true, scripts: { 'format:check': 'node env.js' } },
+      null,
+      2
+    )}\n`
+  );
+  writeFileSync(
+    join(workDir, 'env.js'),
+    [
+      "const { execFileSync } = require('node:child_process');",
+      "const { existsSync, writeFileSync } = require('node:fs');",
+      "const { join } = require('node:path');",
+      'const dir = process.env.TMPDIR;',
+      "if (!existsSync(dir)) { console.error('missing temp dir', dir); process.exit(2); }",
+      "const probe = join(dir, 'check.sh');",
+      "writeFileSync(probe, '#!/bin/sh\\necho purge-ok\\n', { mode: 0o700 });",
+      "console.log(JSON.stringify({ tmpdir: dir, output: execFileSync(probe, { encoding: 'utf8' }).trim() }));",
+      '',
+    ].join('\n')
+  );
+  const purgeBin = join(rootDir, 'purge-pnpm-bin');
+  writeExecutable(
+    join(purgeBin, 'pnpm'),
+    `#!${process.execPath}
+const { spawnSync } = require('node:child_process');
+const { readFileSync, rmSync } = require('node:fs');
+const args = process.argv.slice(2);
+if (args[0] === 'install') {
+  rmSync('node_modules', { recursive: true, force: true });
+  process.exit(0);
+}
+if (args[0] === 'run') {
+  const manifest = JSON.parse(readFileSync('package.json', 'utf8'));
+  const result = spawnSync(manifest.scripts[args[1]], { shell: true, stdio: 'inherit' });
+  process.exit(result.status ?? 1);
+}
+process.exit(0);
+`
+  );
+  const systems = ['TMP', 'TEMP', 'TMPDIR'];
+  const saved = Object.fromEntries(systems.map(name => [name, process.env[name]]));
+  const savedPath = process.env.PATH;
+  const blocker = join(rootDir, 'temp-purge-blocker');
+  writeFileSync(blocker, 'not a directory');
+  for (const name of systems) process.env[name] = blocker;
+  process.env.PATH = `${purgeBin}:${savedPath ?? ''}`;
+  let result;
+  try {
+    result = await executeTask(installTask({ kind: 'format-check' }), {
+      cwd: workDir,
+      stream: false,
+    });
+  } finally {
+    process.env.PATH = savedPath;
+    for (const name of systems) {
+      if (saved[name] === undefined) delete process.env[name];
+      else process.env[name] = saved[name];
+    }
+  }
+  assert.equal(result.status, 'success', result.summary);
+  assert.ok(!existsSync(join(workDir, 'node_modules')), 'install purge removed node_modules');
+  const observed = JSON.parse(result.outputTail.trim().split('\n').at(-1));
+  const expected = resolve(dirname(workDir), '.ci-task-tmp-temp-purge');
+  assert.equal(observed.tmpdir, expected);
+  assert.equal(observed.output, 'purge-ok');
+});
+
+test('executeTask bounds fallback temp failures and skips creation for rejected tasks', async () => {
+  const systems = ['TMP', 'TEMP', 'TMPDIR'];
+  const saved = Object.fromEntries(systems.map(name => [name, process.env[name]]));
+  const blocker = join(rootDir, 'temp-invalid-blocker');
+  writeFileSync(blocker, 'not a directory');
+  for (const name of systems) process.env[name] = blocker;
+  try {
+    const invalidDir = join(rootDir, 'temp-invalid');
+    mkdirSync(invalidDir, { recursive: true });
+    const invalid = await executeTask(
+      {
+        version: 1,
+        taskKey: 'ci/invalid',
+        suite: 'ci',
+        profile: 'normal',
+        input: { kind: 'format-check', unexpected: true },
+      },
+      { cwd: invalidDir, stream: false }
+    );
+    assert.equal(invalid.status, 'error');
+    assert.ok(
+      !existsSync(resolve(dirname(invalidDir), '.ci-task-tmp-temp-invalid')),
+      'rejected task did not create a sibling fallback'
+    );
+    assert.ok(!existsSync(join(invalidDir, '.ci-task-tmp')));
+
+    const unsupportedDir = join(rootDir, 'temp-unsupported');
+    mkdirSync(unsupportedDir, { recursive: true });
+    const unsupported = await executeTask(
+      {
+        version: 1,
+        taskKey: 'ci/unsupported',
+        suite: 'ci',
+        profile: 'postgres',
+        input: { kind: 'uts-postgres', suite: 'migration-gate' },
+      },
+      { cwd: unsupportedDir, stream: false }
+    );
+    assert.equal(unsupported.status, 'unsupported');
+    assert.ok(
+      !existsSync(resolve(dirname(unsupportedDir), '.ci-task-tmp-temp-unsupported')),
+      'unsupported task did not create a sibling fallback'
+    );
+    assert.ok(!existsSync(join(unsupportedDir, '.ci-task-tmp')));
+
+    const blockedDir = join(rootDir, 'temp-blocked-fallback');
+    mkdirSync(blockedDir, { recursive: true });
+    writeFileSync(
+      join(blockedDir, 'package.json'),
+      `${JSON.stringify(
+        { name: 'temp-blocked-fixture', private: true, scripts: { 'format:check': 'node ok.js' } },
+        null,
+        2
+      )}\n`
+    );
+    writeFileSync(join(blockedDir, 'ok.js'), "console.log('fallback-unavailable-ok');\n");
+    writeFileSync(resolve(dirname(blockedDir), '.ci-task-tmp-temp-blocked-fallback'), 'file');
+    writeFileSync(join(blockedDir, '.ci-task-tmp'), 'file');
+    const blocked = await executeTask(installTask({ kind: 'format-check' }), {
+      cwd: blockedDir,
+      stream: false,
+    });
+    assert.equal(blocked.status, 'success', blocked.summary);
+    assert.match(blocked.outputTail, /fallback-unavailable-ok/);
+  } finally {
+    for (const name of systems) {
+      if (saved[name] === undefined) delete process.env[name];
+      else process.env[name] = saved[name];
+    }
+  }
 });
 
 test('executeTask uses seed offline installs, retries online once, and works without a seed', async () => {

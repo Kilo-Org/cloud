@@ -2,10 +2,20 @@
 // Fixed sandbox task dispatcher for NativePlan tasks. The plan may only name
 // an allowlisted task kind and validated scalar fields; every command is built
 // here as an explicit argv array and spawned with shell: false.
-import { spawn } from 'node:child_process';
-import { accessSync, constants, readFileSync, statSync, writeFileSync } from 'node:fs';
+import { execFileSync, spawn } from 'node:child_process';
+import {
+  accessSync,
+  constants,
+  mkdirSync,
+  mkdtempSync,
+  readFileSync,
+  readdirSync,
+  rmSync,
+  statSync,
+  writeFileSync,
+} from 'node:fs';
 import { tmpdir } from 'node:os';
-import { relative, resolve } from 'node:path';
+import { basename, dirname, relative, resolve } from 'node:path';
 import { StringDecoder } from 'node:string_decoder';
 
 import { LINT_GROUPS, PACKAGE_TYPECHECK_GROUPS } from '../affected-workspaces.mjs';
@@ -1298,6 +1308,62 @@ function validateEnvelope(task) {
   return task;
 }
 
+/**
+ * Package managers such as pnpm run each script in nested process groups, so
+ * signalling the direct child's process group can miss grandchildren. All
+ * descendants stay in the session created by the detached child, so enumerate
+ * that session and signal every member.
+ */
+function sessionProcessIds(sessionId) {
+  if (process.platform === 'linux') {
+    const pids = [];
+    let entries;
+    try {
+      entries = readdirSync('/proc');
+    } catch {
+      return pids;
+    }
+    for (const entry of entries) {
+      if (!/^\d+$/.test(entry)) continue;
+      try {
+        const stat = readFileSync(`/proc/${entry}/stat`, 'utf8');
+        const closingParen = stat.lastIndexOf(')');
+        if (closingParen === -1) continue;
+        const fields = stat.slice(closingParen + 2).split(' ');
+        // After comm: state, ppid, pgrp, session.
+        if (Number(fields[3]) === sessionId) pids.push(Number(entry));
+      } catch {
+        // Processes can disappear between readdir and read.
+      }
+    }
+    return pids;
+  }
+  if (process.platform === 'win32') return [];
+  try {
+    // On BSD and macOS `sess` is a kernel session pointer, so look up the
+    // child's own token first and compare tokens as strings.
+    const token = execFileSync('ps', ['-o', 'sess=', '-p', String(sessionId)], {
+      encoding: 'utf8',
+      timeout: 5000,
+      stdio: ['ignore', 'pipe', 'ignore'],
+    }).trim();
+    if (!token) return [];
+    const output = execFileSync('ps', ['-eo', 'pid=,sess='], {
+      encoding: 'utf8',
+      timeout: 5000,
+      stdio: ['ignore', 'pipe', 'ignore'],
+    });
+    const pids = [];
+    for (const line of output.split('\n')) {
+      const [pid, session] = line.trim().split(/\s+/);
+      if (pid && session === token) pids.push(Number(pid));
+    }
+    return pids;
+  } catch {
+    return [];
+  }
+}
+
 function runStep(command, args, { cwd, env, streamOut, streamErr, timeoutMs, timeoutGraceMs }) {
   return new Promise(resolvePromise => {
     let settled = false;
@@ -1425,12 +1491,22 @@ function runStep(command, args, { cwd, env, streamOut, streamErr, timeoutMs, tim
     const killTree = signal => {
       if (!child?.pid) return;
       if (process.platform !== 'win32') {
+        let groupSignaled = false;
         try {
           process.kill(-child.pid, signal);
-          return;
+          groupSignaled = true;
         } catch {
-          // Fall back to the direct child below.
+          // Fall back to signalling session members and the direct child below.
         }
+        for (const pid of sessionProcessIds(child.pid)) {
+          if (pid === process.pid) continue;
+          try {
+            process.kill(pid, signal);
+          } catch {
+            // The process may already be gone.
+          }
+        }
+        if (groupSignaled) return;
       }
       try {
         child.kill(signal);
@@ -1572,6 +1648,56 @@ function runStep(command, args, { cwd, env, streamOut, streamErr, timeoutMs, tim
   });
 }
 
+function canExecuteFilesIn(directory) {
+  // Windows does not use POSIX execute bits and cannot run a shebang script
+  // directly, so a probe would always fail without saying anything useful.
+  if (process.platform === 'win32') return true;
+  let probeDir;
+  try {
+    probeDir = mkdtempSync(resolve(directory, 'ci-task-exec-probe-'));
+    const probe = resolve(probeDir, 'probe');
+    writeFileSync(probe, '#!/bin/sh\nexit 0\n', { mode: 0o700 });
+    execFileSync(probe, { stdio: 'ignore', timeout: 5000 });
+    return true;
+  } catch {
+    return false;
+  } finally {
+    if (probeDir !== undefined) {
+      try {
+        rmSync(probeDir, { recursive: true, force: true });
+      } catch {
+        // A probe directory that cannot be removed is harmless.
+      }
+    }
+  }
+}
+
+/**
+ * A temp directory whose files can be executed by child processes, or null
+ * when the inherited temp directory already can.
+ */
+function taskTempRoot(workDir) {
+  if (process.platform === 'win32') return null;
+  const inherited = tmpdir();
+  if (canExecuteFilesIn(inherited)) return null;
+  // Keep the fallback outside node_modules so a package-manager purge cannot
+  // delete the active temp directory. Prefer a sibling of the workspace so
+  // repository tooling does not see it as workspace content.
+  const candidates = [
+    resolve(dirname(workDir), `.ci-task-tmp-${basename(workDir)}`),
+    resolve(workDir, '.ci-task-tmp'),
+  ];
+  for (const fallback of candidates) {
+    try {
+      mkdirSync(fallback, { recursive: true });
+    } catch {
+      continue;
+    }
+    if (canExecuteFilesIn(fallback)) return fallback;
+  }
+  return null;
+}
+
 export async function executeTask(
   rawTask,
   {
@@ -1585,9 +1711,13 @@ export async function executeTask(
   const task = validateEnvelope(rawTask);
   const started = Date.now();
   const deadline = task.timeoutSeconds === undefined ? null : started + task.timeoutSeconds * 1000;
+  const workDir = resolve(cwd);
+  const resolveTask = () =>
+    resolveTaskCommand(task, tempRoot === null ? { cwd } : { cwd, runnerTemp: tempRoot });
+  let tempRoot = null;
   let resolved;
   try {
-    resolved = resolveTaskCommand(task, { cwd, runnerTemp: tmpdir() });
+    resolved = resolveTaskCommand(task, { cwd });
   } catch (error) {
     return boundResult({
       version: 1,
@@ -1612,19 +1742,36 @@ export async function executeTask(
       outputTail: '',
     });
   }
+  tempRoot = taskTempRoot(workDir);
+  if (tempRoot !== null) {
+    try {
+      resolved = resolveTask();
+    } catch (error) {
+      return boundResult({
+        version: 1,
+        taskKey: task.taskKey,
+        status: 'error',
+        exitCode: 1,
+        durationMs: Date.now() - started,
+        summary: error instanceof Error ? error.message : String(error),
+        annotations: [],
+        outputTail: '',
+      });
+    }
+  }
   let combined = '';
   let failureOutput = '';
   let failureCwd = cwd;
   let status = 'success';
   let exitCode = 0;
   let errorMessage = null;
-  const workDir = resolve(cwd);
   const binDir = resolve(workDir, 'node_modules', '.bin');
   const inheritedPath = process.env.PATH ?? '';
   const baseEnv = {
     PATH: inheritedPath ? `${binDir}:${inheritedPath}` : binDir,
     CI: 'true',
     COREPACK_ENABLE_STRICT: process.env.COREPACK_ENABLE_STRICT ?? '0',
+    ...(tempRoot === null ? {} : { TMPDIR: tempRoot, TMP: tempRoot, TEMP: tempRoot }),
   };
   for (const current of resolved.steps) {
     if (externalTerminationSignal !== null) {

@@ -283,13 +283,13 @@ export function IdleAuth({
   };
 
   // One shell for every step so the header stays mounted in the same wrapper
-  // across step and state changes. On tall viewports the group is anchored
-  // from the top so the brand lockup and field never shift as provider
-  // availability, headers, errors, or step content changes, while the legal
-  // footer stays grounded at the bottom via `mt-auto`.
-  // `grow` keeps a content-sized basis, so a taller step (keyboard open, large
-  // type, long copy) expands the scrolling content instead of clipping above
-  // the top edge. Compact viewports keep the top-down scrolling flow.
+  // across step and state changes. On tall viewports the group is vertically
+  // centred within the space above the grounded legal footer so the sign-in
+  // stack does not pin to the top edge with excess empty space below it.
+  // `grow` (rather than `flex-1`) keeps a content-sized basis, so a taller
+  // step (keyboard open, large type, long copy) expands the scrolling content
+  // instead of clipping above the top edge. Compact viewports keep the
+  // top-down scrolling flow with no `grow` or `justify-center`.
   const renderStep = (content: ReactNode, footer?: ReactNode) => {
     const group = (
       <View className={compact ? 'gap-3' : 'gap-6'}>
@@ -299,7 +299,7 @@ export function IdleAuth({
     );
     return (
       <View className={compact ? 'gap-3' : 'grow gap-6'}>
-        {compact ? group : <View className="grow">{group}</View>}
+        {compact ? group : <View className="grow justify-center">{group}</View>}
         {footer}
       </View>
     );
@@ -463,14 +463,14 @@ export function IdleAuth({
       )}
 
       {showDivider && (
-        // The rule uses the Focus border token, which tracks the control
-        // boundary in both schemes and stays legible against each canvas.
+        // The rule uses the muted-soft token so the divider stays legible in
+        // both light and dark schemes without competing with control borders.
         <View className="flex-row items-center gap-3">
-          <View className="h-px flex-1 bg-border" />
+          <View className="h-px flex-1 bg-muted-soft" />
           <Text variant="muted" className="text-xs">
             {t('login.or')}
           </Text>
-          <View className="h-px flex-1 bg-border" />
+          <View className="h-px flex-1 bg-muted-soft" />
         </View>
       )}
 
@@ -534,26 +534,27 @@ export function IdleAuth({
         >
           <Button
             // Continue keeps its primary Button role in every state. While
-            // the field is empty it recedes onto the Focus muted surface and
-            // ink pair (bg-muted with text-muted-foreground), matching the
-            // shared Button's own disabled-primary treatment so the active
-            // provider rows lead. Entering an address or starting an OTP
-            // send promotes it to the full Focus primary fill (bg-primary
-            // with primary-foreground ink).
+            // the field is empty it recedes onto the Focus disabled-primary
+            // pair (bg-primary-disabled with text-primary-foreground) so the
+            // active provider rows lead while the label keeps WCAG AA contrast.
+            // Entering an address or starting an OTP send promotes it to the
+            // full Focus primary fill (bg-primary with primary-foreground ink).
             variant="default"
             size="lg"
-            className={hasEmail || busy === 'otp-send' ? undefined : 'bg-muted shadow-none'}
+            className={
+              hasEmail || busy === 'otp-send' ? undefined : 'bg-primary-disabled shadow-none'
+            }
             disabled={authBusy}
             loading={busy === 'otp-send'}
             onPress={() => void handleSendCode(readLoginDraft().email)}
             accessibilityLabel={t('login.continueWithEmail')}
           >
             <Text
-              // The empty-field state pairs the muted fill with muted
-              // foreground ink so the label maintains WCAG AA contrast in both
-              // light and dark schemes without competing with the active
-              // sign-in controls.
-              className={hasEmail || busy === 'otp-send' ? undefined : 'text-muted-foreground'}
+              // The empty-field state pairs the disabled-primary fill with
+              // primary-foreground ink so the label maintains WCAG AA contrast
+              // in both light and dark schemes without competing with the
+              // active sign-in controls.
+              className={hasEmail || busy === 'otp-send' ? undefined : 'text-primary-foreground'}
             >
               {t('common.continue')}
             </Text>

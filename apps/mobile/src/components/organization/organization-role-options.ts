@@ -4,6 +4,19 @@ import {
   type OrganizationRole,
 } from '@kilocode/app-shared/organizations';
 
+import { i18n } from '@/i18n';
+
+const ROLE_LABEL_KEYS = {
+  owner: 'organization.members.roles.owner',
+  admin: 'organization.members.roles.admin',
+  member: 'organization.members.roles.member',
+  billing_manager: 'organization.members.roles.billingManager',
+} as const satisfies Record<OrganizationRole, string>;
+
+export function roleLabel(role: OrganizationRole): string {
+  return i18n.t(ROLE_LABEL_KEYS[role]);
+}
+
 /**
  * Which roles the caller may hand out, in the order the UI draws them.
  *

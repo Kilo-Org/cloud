@@ -32,6 +32,8 @@ import { usePopOnce } from '@/lib/navigation/pop-once';
 import { useFormSheetHeaderTopInset } from '@/lib/navigation/sheet-header-top-inset';
 import { firstNonEmpty } from '@/lib/utils';
 
+import { roleLabel } from './organization-role-options';
+
 type ChildOrganizationSummary = Readonly<{ id: string; name: string }>;
 type ChildOrganizationMembership = Readonly<{ id: string; name: string; role: OrgRole }>;
 
@@ -55,13 +57,6 @@ type MemberChildOrgsViewProps = Readonly<{
   phase: MemberChildOrgsPhase;
   onCancel: () => void;
 }>;
-
-const ROLE_LABEL_KEYS = {
-  owner: 'organization.members.roles.owner',
-  admin: 'organization.members.roles.admin',
-  member: 'organization.members.roles.member',
-  billing_manager: 'organization.members.roles.billingManager',
-} as const satisfies Record<OrgRole, string>;
 
 const SKELETON_ROWS = [0, 1, 2] as const;
 
@@ -167,7 +162,7 @@ function MemberChildOrgsForm({
                   lockedRole === undefined
                     ? undefined
                     : t('organization.memberChildOrgs.roleInChildTeam', {
-                        role: t(ROLE_LABEL_KEYS[lockedRole]),
+                        role: roleLabel(lockedRole),
                       })
                 }
                 value={selectedIds.has(child.id)}

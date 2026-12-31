@@ -17,7 +17,7 @@ import { organizationErrorMessage } from '@/lib/server-error-copy';
 import { cn, firstNonEmpty } from '@/lib/utils';
 
 import { type MemberRemovalFailure, removalRefusalMessage } from './member-removal-feedback';
-import { assignableMemberRoles } from './organization-role-options';
+import { assignableMemberRoles, roleLabel } from './organization-role-options';
 import { OrganizationPlanRefusal } from './plan-refusal';
 import { ROW_TARGET_CLASS } from '@/lib/a11y/tap-target';
 import { type SurfaceAttempt } from '@/lib/surface-feedback';
@@ -46,16 +46,7 @@ type MemberRowProps = {
   onRemovalCleared?: (memberId: string) => void;
 };
 
-const ROLE_LABEL_KEYS = {
-  owner: 'organization.members.roles.owner',
-  admin: 'organization.members.roles.admin',
-  member: 'organization.members.roles.member',
-  billing_manager: 'organization.members.roles.billingManager',
-} as const;
-
-export function roleLabel(role: OrgRole): string {
-  return i18n.t(ROLE_LABEL_KEYS[role]);
-}
+export { roleLabel };
 
 export function MemberRow({
   member,

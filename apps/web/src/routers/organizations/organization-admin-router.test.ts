@@ -32,6 +32,7 @@ import {
   uts_web_authority_versions,
 } from '@kilocode/db/schema';
 import { eq, and, inArray, lt, sql } from 'drizzle-orm';
+import { reconcileCreditExpirationsInTransaction } from '@kilocode/db/credit-expiration';
 import { insertTestUser } from '@kilocode/web-shared/tests/helpers/user.helper';
 import { createTestOrganization } from '@kilocode/web-shared/tests/helpers/organization.helper';
 import { clearUtsCopyFixtures } from '@/tests/helpers/uts-copy-fixtures';
@@ -1270,6 +1271,498 @@ describe('organization admin router', () => {
 
       expect(txn.original_baseline_microdollars_used).toBe(2_000_000);
       expect(txn.expiration_baseline_microdollars_used).toBe(2_000_000);
+    });
+  });
+
+  describe('updateCreditExpiry', () => {
+    beforeEach(async () => {
+      await db
+        .update(organizations)
+        .set({
+          total_microdollars_acquired: 0,
+          microdollars_used: 0,
+          microdollars_balance: 0,
+          next_credit_expiration_at: null,
+        })
+        .where(eq(organizations.id, testOrganization.id));
+
+      await db
+        .delete(credit_transactions)
+        .where(eq(credit_transactions.organization_id, testOrganization.id));
+
+      await db
+        .delete(admin_action_audit_logs)
+        .where(eq(admin_action_audit_logs.target_id, testOrganization.id));
+    });
+
+    it('updates a mistaken promotional grant expiry earlier without touching an earlier-expiring paid lot', async () => {
+      const caller = await createSessionCallerForUser(adminUser.id);
+      const paidExpiry = new Date(Date.now() + 360 * 24 * 3600 * 1000).toISOString();
+      const mistakenBonusExpiry = new Date(Date.now() + 365 * 24 * 3600 * 1000).toISOString();
+      const correctedBonusExpiry = new Date(Date.now() + 30 * 24 * 3600 * 1000).toISOString();
+
+      const [paidLot] = await db
+        .insert(credit_transactions)
+        .values({
+          organization_id: testOrganization.id,
+          kilo_user_id: adminUser.id,
+          amount_microdollars: 1_000_000_000,
+          is_free: false,
+          paid_credit_policy: 'one_year',
+          credit_source: 'stripe',
+          stripe_payment_id: `pi_test_${Date.now()}`,
+          description: 'Organization top-up via stripe',
+          expiry_date: paidExpiry,
+          original_baseline_microdollars_used: 0,
+          expiration_baseline_microdollars_used: 0,
+        })
+        .returning();
+
+      const [bonusLot] = await db
+        .insert(credit_transactions)
+        .values({
+          organization_id: testOrganization.id,
+          kilo_user_id: adminUser.id,
+          created_by_kilo_user_id: adminUser.id,
+          amount_microdollars: 2_450_000_000,
+          is_free: true,
+          credit_source: 'promotion',
+          credit_category: 'organization_custom',
+          description: 'Kilo pass Pro x 100 ( Bonus )',
+          expiry_date: mistakenBonusExpiry,
+          original_baseline_microdollars_used: 0,
+          expiration_baseline_microdollars_used: 0,
+        })
+        .returning();
+
+      await db
+        .update(organizations)
+        .set({
+          total_microdollars_acquired: 3_450_000_000,
+          microdollars_used: 350_000_000,
+          microdollars_balance: 3_100_000_000,
+          next_credit_expiration_at: paidExpiry,
+        })
+        .where(eq(organizations.id, testOrganization.id));
+
+      const result = await caller.organizations.admin.updateCreditExpiry({
+        organizationId: testOrganization.id,
+        transactionId: bonusLot.id,
+        expiry_date: correctedBonusExpiry,
+        reason: 'Correct typo requested by customer@example.com',
+      });
+
+      expect(result).toMatchObject({
+        transactionId: bonusLot.id,
+        previous_expiry_date: mistakenBonusExpiry,
+        expiry_date: correctedBonusExpiry,
+        remaining_microdollars: 2_450_000_000,
+      });
+
+      const [updatedPaid] = await db
+        .select()
+        .from(credit_transactions)
+        .where(eq(credit_transactions.id, paidLot.id));
+      const [updatedBonus] = await db
+        .select()
+        .from(credit_transactions)
+        .where(eq(credit_transactions.id, bonusLot.id));
+      const [updatedOrg] = await db
+        .select({
+          total_microdollars_acquired: organizations.total_microdollars_acquired,
+          microdollars_balance: organizations.microdollars_balance,
+          next_credit_expiration_at: organizations.next_credit_expiration_at,
+        })
+        .from(organizations)
+        .where(eq(organizations.id, testOrganization.id));
+
+      // Historical $350 spend stays locked on the paid lot that was earlier before reordering;
+      // the full $2,450 bonus moves cleanly to correctedBonusExpiry with baseline advanced.
+      expect(updatedPaid.retired_microdollars).toBe(0);
+      expect(updatedPaid.consumed_microdollars).toBe(350_000_000);
+      expect(updatedPaid.expiration_baseline_microdollars_used).toBe(350_000_000);
+      expect(new Date(updatedPaid.expiry_date!).toISOString()).toBe(paidExpiry);
+
+      expect(updatedBonus.retired_microdollars).toBe(0);
+      expect(updatedBonus.consumed_microdollars).toBe(0);
+      expect(updatedBonus.expiration_baseline_microdollars_used).toBe(350_000_000);
+      expect(new Date(updatedBonus.expiry_date!).toISOString()).toBe(correctedBonusExpiry);
+
+      expect(updatedOrg.total_microdollars_acquired).toBe(3_450_000_000);
+      expect(updatedOrg.microdollars_balance).toBe(3_100_000_000);
+      expect(new Date(updatedOrg.next_credit_expiration_at!).toISOString()).toBe(
+        correctedBonusExpiry
+      );
+
+      const auditRows = await db
+        .select()
+        .from(admin_action_audit_logs)
+        .where(
+          and(
+            eq(admin_action_audit_logs.target_id, testOrganization.id),
+            eq(admin_action_audit_logs.action, 'organization.credit.expiry.update')
+          )
+        );
+      expect(auditRows).toHaveLength(1);
+      expect(auditRows[0]?.metadata).toMatchObject({
+        transactionId: bonusLot.id,
+        previousExpiryDate: mistakenBonusExpiry,
+        expiryDate: correctedBonusExpiry,
+        remainingMicrodollars: 2_450_000_000,
+        reason: 'Correct typo requested by [redacted-email]',
+      });
+
+      // Advancing past correctedBonusExpiry expires only the edited bonus lot; paid lot stays intact.
+      await db.transaction(tx =>
+        reconcileCreditExpirationsInTransaction(
+          { type: 'organization', id: testOrganization.id },
+          tx,
+          new Date(new Date(correctedBonusExpiry).getTime() + 1000)
+        )
+      );
+      const [orgAfterExpiry] = await db
+        .select({
+          microdollars_balance: organizations.microdollars_balance,
+          next_credit_expiration_at: organizations.next_credit_expiration_at,
+        })
+        .from(organizations)
+        .where(eq(organizations.id, testOrganization.id));
+      expect(orgAfterExpiry.microdollars_balance).toBe(650_000_000);
+      expect(new Date(orgAfterExpiry.next_credit_expiration_at!).toISOString()).toBe(paidExpiry);
+    });
+
+    it('normalizes lots before extending expiry later so prior spend is not shifted onto other lots', async () => {
+      const caller = await createSessionCallerForUser(adminUser.id);
+      const soonBonusExpiry = new Date(Date.now() + 15 * 24 * 3600 * 1000).toISOString();
+      const paidExpiry = new Date(Date.now() + 90 * 24 * 3600 * 1000).toISOString();
+      const extendedBonusExpiry = new Date(Date.now() + 365 * 24 * 3600 * 1000).toISOString();
+
+      const [bonusLot] = await db
+        .insert(credit_transactions)
+        .values({
+          organization_id: testOrganization.id,
+          kilo_user_id: adminUser.id,
+          created_by_kilo_user_id: adminUser.id,
+          amount_microdollars: 10_000_000,
+          is_free: true,
+          credit_source: 'promotion',
+          credit_category: 'organization_custom',
+          description: 'Short promo bonus',
+          expiry_date: soonBonusExpiry,
+          original_baseline_microdollars_used: 0,
+          expiration_baseline_microdollars_used: 0,
+        })
+        .returning();
+
+      const [paidLot] = await db
+        .insert(credit_transactions)
+        .values({
+          organization_id: testOrganization.id,
+          kilo_user_id: adminUser.id,
+          amount_microdollars: 10_000_000,
+          is_free: false,
+          paid_credit_policy: 'one_year',
+          credit_source: 'stripe',
+          description: 'Paid top-up',
+          expiry_date: paidExpiry,
+          original_baseline_microdollars_used: 0,
+          expiration_baseline_microdollars_used: 0,
+        })
+        .returning();
+
+      await db
+        .update(organizations)
+        .set({
+          total_microdollars_acquired: 20_000_000,
+          microdollars_used: 4_000_000,
+          microdollars_balance: 16_000_000,
+          next_credit_expiration_at: soonBonusExpiry,
+        })
+        .where(eq(organizations.id, testOrganization.id));
+
+      const result = await caller.organizations.admin.updateCreditExpiry({
+        organizationId: testOrganization.id,
+        transactionId: bonusLot.id,
+        expiry_date: extendedBonusExpiry,
+      });
+
+      expect(result.remaining_microdollars).toBe(6_000_000);
+
+      const [updatedBonus] = await db
+        .select()
+        .from(credit_transactions)
+        .where(eq(credit_transactions.id, bonusLot.id));
+      const [updatedPaid] = await db
+        .select()
+        .from(credit_transactions)
+        .where(eq(credit_transactions.id, paidLot.id));
+      const [updatedOrg] = await db
+        .select({ next_credit_expiration_at: organizations.next_credit_expiration_at })
+        .from(organizations)
+        .where(eq(organizations.id, testOrganization.id));
+
+      // The $4 already spent from bonusLot stays recorded on bonusLot; paidLot keeps all $10.
+      expect(updatedBonus.consumed_microdollars).toBe(4_000_000);
+      expect(updatedBonus.expiration_baseline_microdollars_used).toBe(4_000_000);
+      expect(updatedPaid.consumed_microdollars).toBe(0);
+      expect(updatedPaid.expiration_baseline_microdollars_used).toBe(4_000_000);
+      expect(new Date(updatedOrg.next_credit_expiration_at!).toISOString()).toBe(paidExpiry);
+    });
+
+    it('supports clearing expiry_date to never expire and setting expiry on a non-expiring promo grant', async () => {
+      const caller = await createSessionCallerForUser(adminUser.id);
+      const initialExpiry = new Date(Date.now() + 30 * 24 * 3600 * 1000).toISOString();
+      const reassignedExpiry = new Date(Date.now() + 60 * 24 * 3600 * 1000).toISOString();
+
+      await caller.organizations.admin.grantCredit({
+        organizationId: testOrganization.id,
+        amount_usd: 25,
+        description: 'Promo lot',
+        expiry_date: initialExpiry,
+      });
+
+      const [grant] = await db
+        .select()
+        .from(credit_transactions)
+        .where(eq(credit_transactions.organization_id, testOrganization.id));
+
+      const cleared = await caller.organizations.admin.updateCreditExpiry({
+        organizationId: testOrganization.id,
+        transactionId: grant.id,
+        expiry_date: null,
+      });
+      expect(cleared.expiry_date).toBeNull();
+
+      const [orgAfterClear] = await db
+        .select({ next_credit_expiration_at: organizations.next_credit_expiration_at })
+        .from(organizations)
+        .where(eq(organizations.id, testOrganization.id));
+      expect(orgAfterClear.next_credit_expiration_at).toBeNull();
+
+      const restored = await caller.organizations.admin.updateCreditExpiry({
+        organizationId: testOrganization.id,
+        transactionId: grant.id,
+        expiry_date: reassignedExpiry,
+      });
+      expect(restored.expiry_date).toBe(reassignedExpiry);
+
+      const [orgAfterRestore] = await db
+        .select({ next_credit_expiration_at: organizations.next_credit_expiration_at })
+        .from(organizations)
+        .where(eq(organizations.id, testOrganization.id));
+      expect(new Date(orgAfterRestore.next_credit_expiration_at!).toISOString()).toBe(
+        reassignedExpiry
+      );
+    });
+
+    it('rejects paid grants, negative debits, closed lots, fully consumed lots, foreign transactions, and non-credit-managers', async () => {
+      const caller = await createSessionCallerForUser(adminUser.id);
+      const nonManagerCaller = await createSessionCallerForUser(adminWithoutCreditAccess.id);
+      const futureExpiry = new Date(Date.now() + 45 * 24 * 3600 * 1000).toISOString();
+
+      // Paid grant
+      await caller.organizations.admin.grantCredit({
+        organizationId: testOrganization.id,
+        amount_usd: 10,
+        creditKind: 'paid',
+      });
+      const [paidGrant] = await db
+        .select()
+        .from(credit_transactions)
+        .where(eq(credit_transactions.organization_id, testOrganization.id));
+
+      await expect(
+        caller.organizations.admin.updateCreditExpiry({
+          organizationId: testOrganization.id,
+          transactionId: paidGrant.id,
+          expiry_date: futureExpiry,
+        })
+      ).rejects.toMatchObject({ code: 'BAD_REQUEST' });
+
+      // Negative debit
+      await caller.organizations.admin.grantCredit({
+        organizationId: testOrganization.id,
+        amount_usd: -2,
+        description: 'Debit',
+      });
+      const [debit] = await db
+        .select()
+        .from(credit_transactions)
+        .where(
+          and(
+            eq(credit_transactions.organization_id, testOrganization.id),
+            lt(credit_transactions.amount_microdollars, 0)
+          )
+        );
+      await expect(
+        caller.organizations.admin.updateCreditExpiry({
+          organizationId: testOrganization.id,
+          transactionId: debit.id,
+          expiry_date: futureExpiry,
+        })
+      ).rejects.toMatchObject({ code: 'BAD_REQUEST' });
+
+      // Closed (expired) promotional lot
+      const [closedPromo] = await db
+        .insert(credit_transactions)
+        .values({
+          organization_id: testOrganization.id,
+          kilo_user_id: adminUser.id,
+          amount_microdollars: 5_000_000,
+          is_free: true,
+          credit_source: 'promotion',
+          credit_category: 'organization_custom',
+          description: 'Already expired bonus',
+          expiry_date: futureExpiry,
+          original_baseline_microdollars_used: 0,
+          expiration_baseline_microdollars_used: 0,
+        })
+        .returning();
+      await db.insert(credit_transactions).values({
+        organization_id: testOrganization.id,
+        kilo_user_id: 'system',
+        amount_microdollars: 0,
+        is_free: true,
+        credit_category: 'credits_expired',
+        original_transaction_id: closedPromo.id,
+        description: 'Expired: Already expired bonus',
+      });
+
+      await expect(
+        caller.organizations.admin.updateCreditExpiry({
+          organizationId: testOrganization.id,
+          transactionId: closedPromo.id,
+          expiry_date: futureExpiry,
+        })
+      ).rejects.toMatchObject({
+        code: 'BAD_REQUEST',
+        message: 'This credit grant has already expired or been closed',
+      });
+
+      // Verify creditTransactions query marks closed lot as is_closed = true
+      const txList = await caller.organizations.admin.creditTransactions({
+        organizationId: testOrganization.id,
+        limit: 20,
+      });
+      const listedClosed = txList.transactions.find(tx => tx.id === closedPromo.id);
+      const listedPaid = txList.transactions.find(tx => tx.id === paidGrant.id);
+      expect(listedClosed?.is_closed).toBe(true);
+      expect(listedPaid?.is_closed).toBe(false);
+
+      // Fully consumed promotional lot
+      const [spentPromo] = await db
+        .insert(credit_transactions)
+        .values({
+          organization_id: testOrganization.id,
+          kilo_user_id: adminUser.id,
+          amount_microdollars: 3_000_000,
+          consumed_microdollars: 3_000_000,
+          is_free: true,
+          credit_source: 'promotion',
+          credit_category: 'organization_custom',
+          description: 'Spent bonus',
+          expiry_date: futureExpiry,
+          original_baseline_microdollars_used: 0,
+          expiration_baseline_microdollars_used: 0,
+        })
+        .returning();
+
+      await expect(
+        caller.organizations.admin.updateCreditExpiry({
+          organizationId: testOrganization.id,
+          transactionId: spentPromo.id,
+          expiry_date: null,
+        })
+      ).rejects.toMatchObject({
+        code: 'BAD_REQUEST',
+        message: 'This credit grant has no remaining balance to update',
+      });
+
+      // Non-credit-manager admin rejected
+      await expect(
+        nonManagerCaller.organizations.admin.updateCreditExpiry({
+          organizationId: testOrganization.id,
+          transactionId: spentPromo.id,
+          expiry_date: null,
+        })
+      ).rejects.toThrow('Credit management access required');
+
+      // Pre-policy purchased Kilo Pass base lot (is_free=true, null policy/source) rejected
+      const [legacyKpoBase] = await db
+        .insert(credit_transactions)
+        .values({
+          organization_id: testOrganization.id,
+          kilo_user_id: adminUser.id,
+          amount_microdollars: 4_900_000_000,
+          is_free: true,
+          paid_credit_policy: null,
+          credit_source: null,
+          credit_category: 'kpo:base:legacy-snapshot-1',
+          description: 'Kilo Pass organization base issuance',
+          expiry_date: null,
+          original_baseline_microdollars_used: 0,
+          expiration_baseline_microdollars_used: 0,
+        })
+        .returning();
+
+      // Pre-policy parent-to-child transfer with null credit_source rejected
+      const [legacyTransferIn] = await db
+        .insert(credit_transactions)
+        .values({
+          organization_id: testOrganization.id,
+          kilo_user_id: adminUser.id,
+          amount_microdollars: 1_000_000_000,
+          is_free: true,
+          paid_credit_policy: null,
+          credit_source: null,
+          credit_category: 'parent_to_child_transfer_in',
+          description: 'Legacy transfer from parent',
+          expiry_date: null,
+          original_baseline_microdollars_used: 0,
+          expiration_baseline_microdollars_used: 0,
+        })
+        .returning();
+
+      await expect(
+        caller.organizations.admin.updateCreditExpiry({
+          organizationId: testOrganization.id,
+          transactionId: legacyKpoBase.id,
+          expiry_date: futureExpiry,
+        })
+      ).rejects.toMatchObject({ code: 'BAD_REQUEST' });
+
+      await expect(
+        caller.organizations.admin.updateCreditExpiry({
+          organizationId: testOrganization.id,
+          transactionId: legacyTransferIn.id,
+          expiry_date: futureExpiry,
+        })
+      ).rejects.toMatchObject({ code: 'BAD_REQUEST' });
+
+      const listWithLegacy = await caller.organizations.admin.creditTransactions({
+        organizationId: testOrganization.id,
+        limit: 20,
+      });
+      expect(
+        listWithLegacy.transactions.find(tx => tx.id === legacyKpoBase.id)?.can_edit_expiry
+      ).toBe(false);
+      expect(
+        listWithLegacy.transactions.find(tx => tx.id === legacyTransferIn.id)?.can_edit_expiry
+      ).toBe(false);
+
+      // Transaction belonging to another org rejected as NOT_FOUND
+      const otherOrg = await createTestOrganization('Other Org For Expiry Test', adminUser.id, 0);
+      try {
+        await expect(
+          caller.organizations.admin.updateCreditExpiry({
+            organizationId: otherOrg.id,
+            transactionId: spentPromo.id,
+            expiry_date: null,
+          })
+        ).rejects.toMatchObject({ code: 'NOT_FOUND' });
+      } finally {
+        await db.delete(organizations).where(eq(organizations.id, otherOrg.id));
+      }
     });
   });
 

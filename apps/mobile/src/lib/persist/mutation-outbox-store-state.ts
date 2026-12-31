@@ -1,4 +1,3 @@
-import { chainSave } from '@/lib/hooks/save-chain';
 import { type OutboxRow } from '@/lib/persist/mutation-outbox';
 
 /**
@@ -57,12 +56,4 @@ export function withRows(phase: StorePhase, rows: readonly OutboxRow[]): StorePh
     return phase;
   }
   return { ...phase, rows };
-}
-
-export function serializeByFingerprint<T>(
-  key: string,
-  fingerprint: string,
-  task: () => Promise<T>
-): Promise<T> {
-  return chainSave(`outbox-store:${key}\u0000${fingerprint}`, task);
 }

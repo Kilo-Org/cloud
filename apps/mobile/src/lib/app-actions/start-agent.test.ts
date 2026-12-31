@@ -5,6 +5,10 @@ import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 import { getAgentSessionPath } from '@/components/agents/session-detail-routes';
 import { i18n } from '@/i18n';
 import { type OutboxRow } from '@/lib/persist/mutation-outbox';
+import {
+  _resetMutationOutboxStoresForTests,
+  getMutationOutboxStore,
+} from '@/lib/persist/mutation-outbox-store';
 import { ORGANIZATION_TRIAL_EXPIRED_MESSAGE } from '@/lib/server-error-copy';
 import { AGENT_MODEL_PREFERENCE_KEY } from '@/lib/storage-keys';
 import { bumpAuthEpoch } from '@/lib/auth/auth-epoch';
@@ -156,6 +160,7 @@ function writtenRow(index = 0): OutboxRow {
 
 beforeEach(async () => {
   vi.clearAllMocks();
+  _resetMutationOutboxStoresForTests();
   setSignOutActive(false);
   const { beginAuthenticatedOwner } = await import('@/lib/context-scope');
   beginAuthenticatedOwner();
@@ -168,8 +173,8 @@ beforeEach(async () => {
   setItemAsync.mockResolvedValue(undefined);
   deleteItemAsync.mockResolvedValue(undefined);
   listOutboxRows.mockResolvedValue([]);
-  writeOutboxRow.mockResolvedValue(undefined);
-  removeOutboxRow.mockResolvedValue(undefined);
+  writeOutboxRow.mockImplementation(async (_userId: string, row: OutboxRow) => row.operationKey);
+  removeOutboxRow.mockResolvedValue(true);
   fetchMock.mockResolvedValue({
     ok: true,
     json: async (): Promise<{ data: (typeof CATALOG_MODEL)[] }> => ({ data: [CATALOG_MODEL] }),
@@ -476,6 +481,25 @@ describe('startAgent model catalog cache', () => {
     } finally {
       i18n.language = previous;
     }
+  });
+});
+
+describe('startAgent canonical outbox store', () => {
+  it('shares the headless outbox with the canonical per-user store', async () => {
+    const runtime = await import('@/lib/app-actions/start-agent-runtime');
+    const outbox = runtime.createOutbox('user-1');
+    await expect(outbox.whenLoaded()).resolves.toBe(true);
+
+    const key = await outbox.writeSafeRetry({
+      operationKey: 'headless-key',
+      fingerprint: 'fp-shared',
+      input: { prompt: 'hello' },
+    });
+
+    expect(key).toBe('headless-key');
+    expect(getMutationOutboxStore('user-1').getStoredOperationKey('fp-shared')).toBe(
+      'headless-key'
+    );
   });
 });
 

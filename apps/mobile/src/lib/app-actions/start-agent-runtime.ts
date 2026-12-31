@@ -36,12 +36,7 @@ import {
   OpenRouterModelsResponseSchema,
   toModelOptions,
 } from '@/lib/hooks/use-available-models';
-import {
-  listOutboxRows,
-  type OutboxRow,
-  removeOutboxRow as removeStoredOutboxRow,
-  writeOutboxRow,
-} from '@/lib/persist/mutation-outbox';
+import { getMutationOutboxStore } from '@/lib/persist/mutation-outbox-store';
 import { trpcClient } from '@/lib/trpc';
 
 /** How far back the "most recent repository" lookup searches, in days. */
@@ -296,35 +291,25 @@ function updatedSinceIso(days: number): string {
 // ── Safe-retry outbox ─────────────────────────────────────────────────
 
 /**
- * The persisted safe-retry outbox for one user, read once per intent. Mirrors
- * `useMutationOutbox`: a stored row's key is never replaced by a fresh one.
+ * The persisted safe-retry outbox for one user, read once per intent through
+ * the canonical per-user store shared with `useMutationOutbox`.
  */
 export function createOutbox(userId: string): StartAgentOutbox {
-  let rows: OutboxRow[] | null = null;
+  const store = getMutationOutboxStore(userId);
 
   return {
     async whenLoaded(): Promise<boolean> {
-      rows = await listOutboxRows(userId);
-      return rows !== null;
+      store.syncIdentity(false);
+      return (await store.reload()) === 'loaded';
     },
     getStoredOperationKey(fingerprint: string): string | null {
-      return storedKeyFor(rows, fingerprint);
+      return store.getStoredOperationKey(fingerprint);
     },
-    async writeSafeRetry(row): Promise<string> {
-      const operationKey = storedKeyFor(rows, row.fingerprint) ?? row.operationKey;
-      await writeOutboxRow(userId, { ...row, operationKey, taxonomy: 'safe-retry' });
-      return operationKey;
+    writeSafeRetry(row): Promise<string> {
+      return store.writeSafeRetry(row);
     },
     removeOutboxRow(fingerprint: string): Promise<boolean> {
-      return removeStoredOutboxRow(userId, fingerprint);
+      return store.remove(fingerprint);
     },
   };
-}
-
-/** The stored safe-retry key for one fingerprint, or null. */
-function storedKeyFor(rows: OutboxRow[] | null, fingerprint: string): string | null {
-  const row = rows?.find(
-    candidate => candidate.fingerprint === fingerprint && candidate.taxonomy === 'safe-retry'
-  );
-  return row?.operationKey ?? null;
 }

@@ -9,7 +9,6 @@ import {
   type OutboxLoadOutcome,
   ownedPhase,
   phaseLoadFailed,
-  serializeByFingerprint,
   type StorePhase,
   withRows,
 } from '@/lib/persist/mutation-outbox-store-state';
@@ -47,7 +46,6 @@ function storeKey(userId: string | undefined): string {
  */
 export class MutationOutboxStore {
   readonly userId: string | undefined;
-  private readonly key: string;
   private phase: StorePhase = { kind: 'waiting', reason: 'unstarted', rows: EMPTY_ROWS };
   private snapshot: MutationOutboxSnapshot = { rows: EMPTY_ROWS, loaded: false };
   private nextAttemptId = 0;
@@ -57,7 +55,6 @@ export class MutationOutboxStore {
 
   constructor(userId: string | undefined) {
     this.userId = userId;
-    this.key = storeKey(userId);
   }
 
   getSnapshot = (): MutationOutboxSnapshot => this.snapshot;
@@ -150,28 +147,26 @@ export class MutationOutboxStore {
     return this.writeRow(userId, row, 'reconcile-first');
   }
 
-  remove(fingerprint: string): Promise<boolean> {
+  async remove(fingerprint: string): Promise<boolean> {
     const userId = this.userId;
     if (!userId) {
-      return Promise.resolve(true);
-    }
-    return serializeByFingerprint(this.key, fingerprint, async () => {
-      const removed = await removeOutboxRow(userId, fingerprint);
-      // Only a committed delete may drop the row: a row that is still stored
-      // must stay visible, or its reconcile card vanishes while a relaunch reads
-      // the row back.
-      const phase = this.phase;
-      if (!removed || phase.kind === 'retired') {
-        return removed;
-      }
-      // Fence any in-flight load even when the row was absent in memory: the
-      // durable delete still changed what a pre-delete read can return.
-      this.mutationEpoch += 1;
-      if (phase.rows.some(row => row.fingerprint === fingerprint)) {
-        this.updateRows(phase.rows.filter(row => row.fingerprint !== fingerprint));
-      }
       return true;
-    });
+    }
+    const removed = await removeOutboxRow(userId, fingerprint);
+    // Only a committed delete may drop the row: a row that is still stored
+    // must stay visible, or its reconcile card vanishes while a relaunch reads
+    // the row back.
+    const phase = this.phase;
+    if (!removed || phase.kind === 'retired') {
+      return removed;
+    }
+    // Fence any in-flight load even when the row was absent in memory: the
+    // durable delete still changed what a pre-delete read can return.
+    this.mutationEpoch += 1;
+    if (phase.rows.some(row => row.fingerprint === fingerprint)) {
+      this.updateRows(phase.rows.filter(row => row.fingerprint !== fingerprint));
+    }
+    return true;
   }
 
   /** Run once by the creation turn when nothing ever subscribed to the store. */
@@ -238,22 +233,22 @@ export class MutationOutboxStore {
     return 'loaded';
   }
 
-  private writeRow(
+  private async writeRow(
     userId: string,
     row: OutboxRowInput,
     taxonomy: OutboxRow['taxonomy']
   ): Promise<string> {
-    // A stored row owns its operationKey: a relaunch reuses a safe-retry key
-    // and a reconcile retry POSTs the stored key. Serialize per fingerprint so
-    // a concurrent writer observes the first writer's committed key.
-    return serializeByFingerprint(this.key, row.fingerprint, async () => {
-      const stored = this.findStoredRow(row.fingerprint, taxonomy);
-      const operationKey = stored?.operationKey ?? row.operationKey;
-      const persisted: OutboxRow = { ...row, operationKey, taxonomy };
-      await writeOutboxRow(userId, persisted);
-      this.publishRow(persisted);
-      return operationKey;
-    });
+    // The durable write atomically preserves any stored row's operationKey
+    // under the shared per-fingerprint lock and returns the resolved key.
+    const stored = this.findStoredRow(row.fingerprint, taxonomy);
+    const requested: OutboxRow = {
+      ...row,
+      operationKey: stored?.operationKey ?? row.operationKey,
+      taxonomy,
+    };
+    const operationKey = await writeOutboxRow(userId, requested);
+    this.publishRow({ ...requested, operationKey });
+    return operationKey;
   }
 
   private findStoredRow(
@@ -317,9 +312,6 @@ export class MutationOutboxStore {
     }
     const failed = this.hasLoadFailed();
     this.phase = { kind: 'retired', failed };
-    if (stores.get(this.key) === this) {
-      stores.delete(this.key);
-    }
     this.releaseWaiters();
   }
 
@@ -330,10 +322,12 @@ export class MutationOutboxStore {
     this.phase = { kind: 'waiting', reason: 'unstarted', rows: EMPTY_ROWS };
     this.snapshot = { rows: EMPTY_ROWS, loaded: false };
     this.waiters = [];
-    if (!stores.has(this.key)) {
-      stores.set(this.key, this);
-    }
   }
+}
+
+/** Test-only reset so suites sharing the module start from a cold store map. */
+export function _resetMutationOutboxStoresForTests(): void {
+  stores.clear();
 }
 
 export function getMutationOutboxStore(userId: string | undefined): MutationOutboxStore {

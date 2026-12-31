@@ -4,8 +4,12 @@ import { createElement } from 'react';
 import { act, TestRenderer } from '@/test/renderer';
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 
+import { chainSave } from '@/lib/hooks/save-chain';
 import { type OutboxRow } from '@/lib/persist/mutation-outbox';
-import { getMutationOutboxStore } from './mutation-outbox-store';
+import {
+  _resetMutationOutboxStoresForTests,
+  getMutationOutboxStore,
+} from './mutation-outbox-store';
 import { useMutationOutbox } from './use-mutation-outbox';
 
 const identityMock = vi.hoisted<{
@@ -15,8 +19,11 @@ const identityMock = vi.hoisted<{
 }));
 
 const listOutboxRowsMock = vi.hoisted(() => vi.fn(async (): Promise<OutboxRow[] | null> => []));
-const writeOutboxRowMock = vi.hoisted(() => vi.fn(async (): Promise<void> => undefined));
+const writeOutboxRowMock = vi.hoisted(() => vi.fn());
 const removeOutboxRowMock = vi.hoisted(() => vi.fn(async (): Promise<boolean> => true));
+
+const durableRows = new Map<string, OutboxRow>();
+let pauseWrite: Promise<void> | null = null;
 
 vi.mock('@/lib/hooks/use-current-user-id', () => ({
   useCurrentUserId: () => identityMock.value,
@@ -114,9 +121,26 @@ function deferred<T>(): { promise: Promise<T>; resolve: (value: T) => void } {
 
 beforeEach(() => {
   vi.clearAllMocks();
+  _resetMutationOutboxStoresForTests();
+  durableRows.clear();
+  pauseWrite = null;
   identityMock.value = { userId: 'u1', isLoading: false };
   listOutboxRowsMock.mockResolvedValue([]);
-  writeOutboxRowMock.mockResolvedValue(undefined);
+  writeOutboxRowMock.mockImplementation(async (userId: string, row: OutboxRow) => {
+    const rowKey = `${userId}\u0000${row.fingerprint}`;
+    return chainSave(`outbox:${rowKey}`, async () => {
+      if (pauseWrite !== null) {
+        const gate = pauseWrite;
+        pauseWrite = null;
+        await gate;
+      }
+      const existing = durableRows.get(rowKey);
+      const operationKey =
+        existing?.taxonomy === row.taxonomy ? existing.operationKey : row.operationKey;
+      durableRows.set(rowKey, { ...row, operationKey });
+      return operationKey;
+    });
+  });
   removeOutboxRowMock.mockResolvedValue(true);
 });
 
@@ -660,9 +684,7 @@ describe('useMutationOutbox concurrent store operations', () => {
     await flushMicrotasks();
 
     const firstPersist = deferred<undefined>();
-    writeOutboxRowMock.mockImplementationOnce(async () => {
-      await firstPersist.promise;
-    });
+    pauseWrite = firstPersist.promise;
 
     let firstWrite: Promise<string> = Promise.resolve('');
     let secondWrite: Promise<string> = Promise.resolve('');
@@ -680,14 +702,6 @@ describe('useMutationOutbox concurrent store operations', () => {
       await Promise.resolve();
     });
 
-    expect(writeOutboxRowMock).toHaveBeenCalledTimes(1);
-    expect(writeOutboxRowMock).toHaveBeenLastCalledWith('u1', {
-      taxonomy: 'safe-retry',
-      operationKey: 'first-key',
-      fingerprint: 'fp-1',
-      input: { prompt: 'hello' },
-    });
-
     let keys: string[] = [];
     await act(async () => {
       firstPersist.resolve(undefined);
@@ -695,9 +709,7 @@ describe('useMutationOutbox concurrent store operations', () => {
     });
 
     expect(keys).toEqual(['first-key', 'first-key']);
-
-    expect(writeOutboxRowMock).toHaveBeenCalledTimes(2);
-    expect(writeOutboxRowMock).toHaveBeenLastCalledWith('u1', {
+    expect(durableRows.get('u1\u0000fp-1')).toMatchObject({
       taxonomy: 'safe-retry',
       operationKey: 'first-key',
       fingerprint: 'fp-1',
@@ -712,9 +724,7 @@ describe('useMutationOutbox concurrent store operations', () => {
     await flushMicrotasks();
 
     const firstPersist = deferred<undefined>();
-    writeOutboxRowMock.mockImplementationOnce(async () => {
-      await firstPersist.promise;
-    });
+    pauseWrite = firstPersist.promise;
 
     let firstWrite: Promise<string> = Promise.resolve('first-key');
     let secondWrite: Promise<string> = Promise.resolve('second-key');
@@ -734,8 +744,6 @@ describe('useMutationOutbox concurrent store operations', () => {
       await Promise.resolve();
     });
 
-    expect(writeOutboxRowMock).toHaveBeenCalledTimes(1);
-
     let keys: string[] = [];
     await act(async () => {
       firstPersist.resolve(undefined);
@@ -743,7 +751,7 @@ describe('useMutationOutbox concurrent store operations', () => {
     });
 
     expect(keys).toEqual(['first-key', 'first-key']);
-    expect(writeOutboxRowMock).toHaveBeenLastCalledWith('u1', {
+    expect(durableRows.get('u1\u0000fp-1')).toMatchObject({
       taxonomy: 'reconcile-first',
       operationKey: 'first-key',
       fingerprint: 'fp-1',
@@ -851,13 +859,13 @@ describe('useMutationOutbox concurrent store operations', () => {
     await expect(waiter).resolves.toBe(true);
   });
 
-  it('retires a store created without a subscriber', async () => {
+  it('retires a store created without a subscriber and reuses it on the next lookup', async () => {
     const unused = getMutationOutboxStore('unused-user');
     await Promise.resolve();
     expect(unused.isRetired()).toBe(true);
 
     const next = getMutationOutboxStore('unused-user');
-    expect(next).not.toBe(unused);
+    expect(next).toBe(unused);
     const stop = next.subscribe(() => undefined);
     stop();
     expect(next.isRetired()).toBe(true);
@@ -1102,5 +1110,35 @@ describe('useMutationOutbox detached callbacks', () => {
 
     removeOutboxRowMock.mockResolvedValueOnce(true);
     await expect(result.remove('fp-2')).resolves.toBe(true);
+  });
+
+  it('publishes a post-unmount write to a remounted hook for the same user', async () => {
+    const first = mountOutbox();
+    await flushMicrotasks();
+    const retained = requireResult(first.resultRef);
+    first.unmount();
+
+    listOutboxRowsMock.mockResolvedValueOnce([]);
+    const second = mountOutbox();
+    await flushMicrotasks();
+
+    await act(async () => {
+      await retained.writeReconcileFirst({
+        operationKey: 'reconcile-key',
+        fingerprint: 'fp-remounted',
+        scope: 'personal',
+        input: { repoFullName: 'kilo/repo' },
+      });
+    });
+
+    expect(requireResult(second.resultRef).needsReconcile).toEqual([
+      {
+        taxonomy: 'reconcile-first',
+        operationKey: 'reconcile-key',
+        fingerprint: 'fp-remounted',
+        scope: 'personal',
+        input: { repoFullName: 'kilo/repo' },
+      },
+    ]);
   });
 });

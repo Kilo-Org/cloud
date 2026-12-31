@@ -1,17 +1,15 @@
 import { CsvParseError, parseCsvRecords, type CsvRecord } from '@/lib/admin-csv';
 import { isValidEmail } from '@/lib/email-validation';
 import {
+  MAX_OSS_CSV_ROWS,
   MAX_OSS_MONTHLY_CREDITS_DOLLARS,
   OSS_TIERS,
-  type OssTier,
+  extractOssRepoNameFromUrl,
+  ossCsvRowSchema,
+  type OssCsvRow,
 } from '@/lib/oss-sponsorship/constants';
 
-export type CsvRow = {
-  githubUrl: string;
-  email: string;
-  creditsDollars: number;
-  tier: OssTier;
-};
+export type CsvRow = OssCsvRow;
 
 export type SkippedRow = {
   lineNumber: number;
@@ -100,26 +98,13 @@ export function normalizeGithubUrl(githubUrl: string): string | null {
     candidate = `https://${trimmed}`;
   }
 
+  let normalized: string;
   try {
-    const parsed = new URL(candidate);
-    if (
-      parsed.protocol !== 'https:' ||
-      (parsed.hostname !== 'github.com' && parsed.hostname !== 'www.github.com')
-    ) {
-      return null;
-    }
-    const pathParts = parsed.pathname.split('/').filter(Boolean);
-    if (pathParts.length < 2) {
-      return null;
-    }
-    const repoName = pathParts[1].replace(/\.git$/, '');
-    if (!repoName) {
-      return null;
-    }
-    return parsed.toString();
+    normalized = new URL(candidate).toString();
   } catch {
     return null;
   }
+  return extractOssRepoNameFromUrl(normalized) ? normalized : null;
 }
 
 /**
@@ -132,12 +117,7 @@ export function normalizeGithubUrl(githubUrl: string): string | null {
  */
 export function extractRepoName(githubUrl: string): string | null {
   const normalized = normalizeGithubUrl(githubUrl);
-  if (!normalized) {
-    return null;
-  }
-  const pathParts = new URL(normalized).pathname.split('/').filter(Boolean);
-  const repoName = pathParts[1]?.replace(/\.git$/, '');
-  return repoName || null;
+  return normalized ? extractOssRepoNameFromUrl(normalized) : null;
 }
 
 export function parseCsv(text: string): { rows: CsvRow[]; skippedRows: SkippedRow[] } {
@@ -204,7 +184,7 @@ export function parseCsv(text: string): { rows: CsvRow[]; skippedRows: SkippedRo
     }
 
     const normalizedGithubUrl = normalizeGithubUrl(githubUrl);
-    const repoName = normalizedGithubUrl ? extractRepoName(normalizedGithubUrl) : null;
+    const repoName = normalizedGithubUrl ? extractOssRepoNameFromUrl(normalizedGithubUrl) : null;
     if (!normalizedGithubUrl || !repoName) {
       skippedRows.push({
         lineNumber: record.lineNumber,
@@ -269,8 +249,32 @@ export function parseCsv(text: string): { rows: CsvRow[]; skippedRows: SkippedRo
       });
       continue;
     }
+    const validatedRow = ossCsvRowSchema.safeParse({
+      githubUrl: normalizedGithubUrl,
+      email,
+      creditsDollars,
+      tier,
+    });
+    if (!validatedRow.success) {
+      skippedRows.push({
+        lineNumber: record.lineNumber,
+        rawLine,
+        reason: `Invalid row: ${validatedRow.error.issues[0]?.message ?? 'Invalid row'}`,
+      });
+      continue;
+    }
+
+    if (rows.length >= MAX_OSS_CSV_ROWS) {
+      skippedRows.push({
+        lineNumber: record.lineNumber,
+        rawLine,
+        reason: `At most ${MAX_OSS_CSV_ROWS.toLocaleString('en-US')} rows can be imported at once`,
+      });
+      continue;
+    }
+
     seenRepos.add(repoNameLower);
-    rows.push({ githubUrl: normalizedGithubUrl, email, creditsDollars, tier });
+    rows.push(validatedRow.data);
   }
 
   return { rows, skippedRows };

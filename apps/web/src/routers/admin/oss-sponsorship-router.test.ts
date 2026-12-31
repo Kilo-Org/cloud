@@ -30,6 +30,7 @@ import {
 } from '@/routers/admin/oss-sponsorship-router';
 import { getProfileRedirectPath } from '@/lib/user/profile-redirect-path';
 import { clearProfileRedirectPathCache } from '@kilocode/web-shared/lib/organizations/profile-redirect-path-cache';
+import { MAX_OSS_CSV_ROWS } from '@/lib/oss-sponsorship/constants';
 
 jest.mock('@kilocode/web-shared/lib/email', () => ({
   ...jest.requireActual('@kilocode/web-shared/lib/email'),
@@ -148,6 +149,13 @@ describe('OSS sponsorship router', () => {
     });
   });
 
+  it('rejects CSV batches above MAX_OSS_CSV_ROWS', async () => {
+    const caller = await createStaffCaller(true);
+    const rows = Array.from({ length: MAX_OSS_CSV_ROWS + 1 }, () => ossOrgRow());
+
+    await expect(caller.processOssCsv(rows)).rejects.toMatchObject({ code: 'BAD_REQUEST' });
+  });
+
   it('rejects amounts above $10,000 before attempting either enrollment', async () => {
     const caller = await createStaffCaller(true);
 
@@ -202,6 +210,59 @@ describe('OSS sponsorship router', () => {
         .delete(organization_invitations)
         .where(inArray(organization_invitations.organization_id, organizationIds));
       await db.delete(organizations).where(inArray(organizations.id, organizationIds));
+    }
+  });
+
+  it('persists the same enrollment fields from both write paths without overwriting existing GitHub URLs', async () => {
+    const caller = await createStaffCaller(true);
+    const owner = await insertTestUser();
+    const existingGithubUrl = 'https://github.com/example/existing-url';
+    const existingOrg = await createTestOrganization('Existing OSS fields candidate', owner.id, 0, {
+      oss_github_url: existingGithubUrl,
+    });
+    const row = ossOrgRow();
+    let csvOrgId: string | null = null;
+    try {
+      const before = Date.now();
+      const [imported] = await caller.processOssCsv([row]);
+      expect(imported).toMatchObject({ success: true, orgId: expect.any(String) });
+      if (!imported.orgId) throw new Error(imported.error);
+      csvOrgId = imported.orgId;
+      await caller.addExistingOrgToOss(existingOrgInput(existingOrg.id));
+
+      const [csvOrg] = await db.select().from(organizations).where(eq(organizations.id, csvOrgId));
+      const [enrolledOrg] = await db
+        .select()
+        .from(organizations)
+        .where(eq(organizations.id, existingOrg.id));
+
+      expect(csvOrg.plan).toBe('enterprise');
+      expect(enrolledOrg.plan).toBe('enterprise');
+      expect(csvOrg.require_seats).toBe(false);
+      expect(enrolledOrg.require_seats).toBe(false);
+      const expectedTrialEnd = before + 365 * 24 * 60 * 60 * 1000;
+      expect(new Date(csvOrg.free_trial_end_at!).getTime()).toBeGreaterThanOrEqual(
+        expectedTrialEnd
+      );
+      expect(new Date(enrolledOrg.free_trial_end_at!).getTime()).toBeGreaterThanOrEqual(
+        expectedTrialEnd
+      );
+      expect(new Date(enrolledOrg.free_trial_end_at!).getTime()).toBeLessThan(
+        expectedTrialEnd + 60_000
+      );
+
+      for (const org of [csvOrg, enrolledOrg]) {
+        expect(org.settings).toMatchObject({
+          suppress_trial_messaging: true,
+          oss_sponsorship_tier: 2,
+          oss_monthly_credit_amount_microdollars: 100_000_000,
+          oss_credits_last_reset_at: expect.any(String),
+        });
+      }
+      expect(csvOrg.settings.oss_github_url).toBe(row.githubUrl);
+      expect(enrolledOrg.settings.oss_github_url).toBe(existingGithubUrl);
+    } finally {
+      await cleanupOrganizations(csvOrgId ? [csvOrgId, existingOrg.id] : [existingOrg.id]);
     }
   });
 

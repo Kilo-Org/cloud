@@ -1,14 +1,23 @@
 import { describe, expect, it } from '@jest/globals';
 import {
+  isOssSponsorshipTier,
+  OSS_SPONSORSHIP_TIERS,
+  type OssSponsorshipTier,
+} from '@kilocode/app-shared/organizations';
+import {
+  MAX_OSS_CSV_ROWS,
   OSS_SPONSORSHIP_SORT_FIELDS,
   OSS_TIERS,
   OSS_TIER_CONFIG,
+  extractOssRepoNameFromUrl,
   getOssTierName,
   isOssTier,
   normalizeOssCreditsForTier,
   ossTierAllowsCredits,
   parseOssSponsorshipListFilters,
+  processOssCsvInputSchema,
   serializeOssSponsorshipListFilters,
+  type OssTier,
 } from './constants';
 
 describe('OSS sponsorship tier registry', () => {
@@ -21,6 +30,39 @@ describe('OSS sponsorship tier registry', () => {
     });
     expect(OSS_TIERS.map(getOssTierName)).toEqual(['Premier', 'Growth', 'Seed']);
     expect(OSS_TIERS.map(ossTierAllowsCredits)).toEqual([true, true, false]);
+  });
+
+  it('re-exports the canonical entitlement tier contract by reference', () => {
+    expect(OSS_TIERS).toBe(OSS_SPONSORSHIP_TIERS);
+    expect(isOssTier).toBe(isOssSponsorshipTier);
+    const tier: OssTier = 1;
+    const canonicalTier: OssSponsorshipTier = tier;
+    expect(canonicalTier).toBe(1);
+  });
+
+  it('extracts repository names only from HTTPS GitHub URLs', () => {
+    expect(extractOssRepoNameFromUrl('https://github.com/owner/repo')).toBe('repo');
+    expect(extractOssRepoNameFromUrl('https://github.com/owner/repo.git')).toBe('repo');
+    expect(extractOssRepoNameFromUrl('http://github.com/owner/repo')).toBeNull();
+    expect(extractOssRepoNameFromUrl('javascript:alert(1)')).toBeNull();
+    expect(extractOssRepoNameFromUrl('https://evil.example/owner/repo')).toBeNull();
+    expect(extractOssRepoNameFromUrl('https://github.com/owner')).toBeNull();
+  });
+
+  it('caps the CSV import contract at MAX_OSS_CSV_ROWS', () => {
+    const row = {
+      githubUrl: 'https://github.com/owner/repo',
+      email: 'owner@example.com',
+      creditsDollars: 100,
+      tier: 1 as const,
+    };
+    expect(MAX_OSS_CSV_ROWS).toBe(1000);
+    expect(processOssCsvInputSchema.safeParse(Array(MAX_OSS_CSV_ROWS).fill(row)).success).toBe(
+      true
+    );
+    expect(processOssCsvInputSchema.safeParse(Array(MAX_OSS_CSV_ROWS + 1).fill(row)).success).toBe(
+      false
+    );
   });
 
   it('guards tier values and preserves the Unknown fallback', () => {

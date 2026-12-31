@@ -1,3 +1,17 @@
+/**
+ * Canonical OSS sponsorship tier values. Every tier union, guard, and stored
+ * schema derives from this tuple so tier contracts cannot drift.
+ */
+export const OSS_SPONSORSHIP_TIERS = [1, 2, 3] as const;
+
+export type OssSponsorshipTier = (typeof OSS_SPONSORSHIP_TIERS)[number];
+
+const ossSponsorshipTiers: ReadonlySet<number> = new Set(OSS_SPONSORSHIP_TIERS);
+
+export function isOssSponsorshipTier(value: unknown): value is OssSponsorshipTier {
+  return typeof value === 'number' && ossSponsorshipTiers.has(value);
+}
+
 export type OrganizationTrialStage =
   | 'trial_active'
   | 'trial_ending_soon'
@@ -136,7 +150,7 @@ export function toOrganizationSeatPurchaseSubscriptionStatus(
 
 export type OrganizationEntitlementSettings = {
   suppress_trial_messaging?: boolean;
-  oss_sponsorship_tier?: 1 | 2 | 3 | null;
+  oss_sponsorship_tier?: OssSponsorshipTier | null;
 };
 
 export type OrganizationEntitlementOrganization = {

@@ -1,5 +1,6 @@
 import { describe, expect, it } from '@jest/globals';
 import { extractRepoName, normalizeGithubUrl, parseCsv } from '@/app/admin/oss/csv';
+import { MAX_OSS_CSV_ROWS } from '@/lib/oss-sponsorship/constants';
 
 describe('parseCsv', () => {
   it('parses valid four-column sponsorship rows and deduplicates repos case-insensitively', () => {
@@ -202,6 +203,19 @@ describe('parseCsv', () => {
     expect(result.skippedRows).toHaveLength(1);
     expect(result.skippedRows[0].reason).toMatch(/CSV parse error/);
     expect(result.skippedRows[0].lineNumber).toBe(2);
+  });
+
+  it('skips valid rows beyond the shared CSV import batch limit', () => {
+    const lines = ['github,email,credits,tier'];
+    for (let i = 0; i <= MAX_OSS_CSV_ROWS; i++) {
+      lines.push(`https://github.com/owner/repo-${i},owner-${i}@example.com,100,1`);
+    }
+
+    const result = parseCsv(lines.join('\n'));
+
+    expect(result.rows).toHaveLength(MAX_OSS_CSV_ROWS);
+    expect(result.skippedRows).toHaveLength(1);
+    expect(result.skippedRows[0].reason).toMatch(/At most 1,000 rows/);
   });
 
   it('normalizes http:// GitHub URLs to https:// and skips unsafe schemes during CSV preview', () => {

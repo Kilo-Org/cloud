@@ -32,6 +32,8 @@ import {
   MODE_TOOL_GROUPS as APP_SHARED_MODE_TOOL_GROUPS,
   ORGANIZATION_BROWSER_CONTROL_MODES as APP_SHARED_ORGANIZATION_BROWSER_CONTROL_MODES,
   ORGANIZATION_ROLES as APP_SHARED_ORGANIZATION_ROLES,
+  OSS_SPONSORSHIP_TIERS,
+  isOssSponsorshipTier,
 } from '@kilocode/app-shared/organizations';
 import {
   ENKRYPT_DETECTOR_IDS as USAGE_CONTRACT_ENKRYPT_DETECTOR_IDS,
@@ -157,6 +159,25 @@ describe('security analysis queue failure code constraint', () => {
     const rendered = new PgDialect().sqlToQuery(constraint!.value as SQL).sql;
     const expected = `"security_analysis_queue"."failure_code" IS NULL OR "security_analysis_queue"."failure_code" IN (\n        ${AUTO_ANALYSIS_FAILURE_CODES.map(code => `'${code}'`).join(',\n        ')}\n      )`;
     expect(rendered).toBe(expected);
+  });
+});
+
+describe('OSS sponsorship tier schema contract', () => {
+  it('validates tiers from the canonical entitlement tuple', () => {
+    for (const tier of OSS_SPONSORSHIP_TIERS) {
+      expect(isOssSponsorshipTier(tier)).toBe(true);
+      expect(OrganizationSettingsSchema.safeParse({ oss_sponsorship_tier: tier }).success).toBe(
+        true
+      );
+    }
+    expect(OrganizationSettingsSchema.safeParse({ oss_sponsorship_tier: null }).success).toBe(true);
+    expect(OrganizationSettingsSchema.safeParse({}).success).toBe(true);
+    for (const tier of [0, 4, '1']) {
+      expect(isOssSponsorshipTier(tier)).toBe(false);
+      expect(OrganizationSettingsSchema.safeParse({ oss_sponsorship_tier: tier }).success).toBe(
+        false
+      );
+    }
   });
 });
 

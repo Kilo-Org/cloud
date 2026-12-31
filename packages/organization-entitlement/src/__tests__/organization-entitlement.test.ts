@@ -5,6 +5,8 @@ import {
   getOrgTrialStatusFromDays,
   isPaidOrganizationSeatSubscriptionStatus,
   isTerminalOrganizationSeatPurchaseStatus,
+  OSS_SPONSORSHIP_TIERS,
+  isOssSponsorshipTier,
   ORGANIZATION_SEAT_PURCHASE_SUBSCRIPTION_STATUSES,
   PAID_ORGANIZATION_SEAT_SUBSCRIPTION_STATUSES,
   STRIPE_SUBSCRIPTION_STATUSES,
@@ -152,6 +154,18 @@ describe('classifyOrganizationEntitlement', () => {
       });
     }
   );
+});
+
+describe('canonical OSS sponsorship tier catalog', () => {
+  it('derives the OSS tiers and guard from one tuple', () => {
+    expect(OSS_SPONSORSHIP_TIERS).toEqual([1, 2, 3]);
+    for (const tier of OSS_SPONSORSHIP_TIERS) {
+      expect(isOssSponsorshipTier(tier)).toBe(true);
+    }
+    for (const value of [0, 4, null, undefined, '1', 'constructor']) {
+      expect(isOssSponsorshipTier(value)).toBe(false);
+    }
+  });
 });
 
 describe('canonical Stripe subscription status catalog', () => {

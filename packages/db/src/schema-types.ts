@@ -56,6 +56,7 @@ import {
   MODE_SLUG_MAX_LENGTH,
   MODE_SLUG_PATTERN,
   MODE_TOOL_GROUPS,
+  isOssSponsorshipTier,
   ORGANIZATION_BROWSER_CONTROL_MODES,
   ORGANIZATION_LOCAL_SESSION_SYNC_POLICIES,
   ORGANIZATION_LOCAL_SESSION_SYNC_SETTING_KEY,
@@ -65,6 +66,7 @@ import {
   isOrganizationLocalSessionSyncPolicy,
   resolveOrganizationLocalSessionSyncPolicy,
   type OrganizationLocalSessionSyncPolicy,
+  type OssSponsorshipTier,
 } from '@kilocode/app-shared/organizations';
 import {
   CUSTOM_ROUTER_MODEL_PREFIX,
@@ -1912,9 +1914,9 @@ const OrganizationSettingsSchema = z.object({
   recommendations_digest_enabled: z.boolean().optional(),
   suppress_trial_messaging: z.boolean().optional(),
   // OSS Sponsorship fields
-  // null/undefined = not an OSS org, values: 1, 2, or 3
+  // null/undefined = not an OSS org; values come from the canonical OSS tier tuple.
   oss_sponsorship_tier: z
-    .union([z.literal(1), z.literal(2), z.literal(3)])
+    .custom<OssSponsorshipTier>(isOssSponsorshipTier, { message: 'Invalid OSS tier' })
     .nullable()
     .optional(),
   github_app_type: z.enum(['lite', 'standard']).nullable().optional(),

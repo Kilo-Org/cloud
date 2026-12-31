@@ -1,5 +1,5 @@
 import type { ToolExecutionStatus } from '@kilocode/session-ingest-contracts';
-import { cloudAgentFileLabel } from '../cloud-agent';
+import { cloudAgentFileLabel } from '../cloud-agent-file-label';
 import type { ToolPart } from '../opencode';
 
 export * from '../web-search-proxy';
@@ -826,15 +826,18 @@ const MAX_TOOL_DIAGNOSTIC_MESSAGE_LENGTH = 400;
 const GRAPHEME_PROBE_STEP = 256;
 const MAX_GRAPHEME_CLUSTER_UNITS = 64;
 
-let graphemeSegmenter: Intl.Segmenter | undefined;
+let graphemeSegmenter: { ctor: typeof Intl.Segmenter; instance: Intl.Segmenter } | undefined;
 
 function getGraphemeSegmenter(): Intl.Segmenter | null {
-  if (graphemeSegmenter) return graphemeSegmenter;
   if (typeof Intl !== 'object' || Intl === null || typeof Intl.Segmenter !== 'function') {
+    graphemeSegmenter = undefined;
     return null;
   }
-  graphemeSegmenter = new Intl.Segmenter(undefined, { granularity: 'grapheme' });
-  return graphemeSegmenter;
+  const Segmenter = Intl.Segmenter;
+  if (graphemeSegmenter?.ctor === Segmenter) return graphemeSegmenter.instance;
+  const instance = new Segmenter(undefined, { granularity: 'grapheme' });
+  graphemeSegmenter = { ctor: Segmenter, instance };
+  return instance;
 }
 
 function isPlainRecord(value: unknown): value is Record<string, unknown> {

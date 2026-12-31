@@ -730,6 +730,35 @@ describe('readToolDiagnostics', () => {
     ).toEqual([{ severity: 1, message: exact }]);
   });
 
+  it('re-reads Intl.Segmenter availability between calls', () => {
+    const family = '👨‍👩‍👧‍👦';
+    const filePath = 'src/a.ts';
+    const withFamily = `${'a'.repeat(399)}${family}b`;
+
+    expect(
+      readToolDiagnostics({ [filePath]: [{ severity: 1, message: withFamily }] }, filePath)[0]
+        ?.message
+    ).toBe(`${'a'.repeat(399)}${family}…`);
+
+    const segmenterDescriptor = Object.getOwnPropertyDescriptor(Intl, 'Segmenter');
+    expect(Reflect.deleteProperty(Intl, 'Segmenter')).toBe(true);
+    try {
+      expect(
+        readToolDiagnostics({ [filePath]: [{ severity: 1, message: withFamily }] }, filePath)[0]
+          ?.message
+      ).toBe(`${'a'.repeat(399)}👨…`);
+    } finally {
+      if (segmenterDescriptor) {
+        Object.defineProperty(Intl, 'Segmenter', segmenterDescriptor);
+      }
+    }
+
+    expect(
+      readToolDiagnostics({ [filePath]: [{ severity: 1, message: withFamily }] }, filePath)[0]
+        ?.message
+    ).toBe(`${'a'.repeat(399)}${family}…`);
+  });
+
   it('accepts only plain diagnostic records and uses prototype-safe path lookups', () => {
     const filePath = 'src/a.ts';
     expect(readToolDiagnostics(null, filePath)).toEqual([]);

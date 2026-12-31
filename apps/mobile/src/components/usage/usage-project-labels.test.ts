@@ -1,6 +1,6 @@
 import { describe, expect, it } from 'vitest';
 
-import { projectDisplayLabel, projectDisplayLabels } from './usage-project-labels';
+import { projectDisplayLabel, projectDisplayLabels } from '@kilocode/app-shared/utils';
 
 const ROUTER_ID = '00000000-0000-4000-8000-000000000001';
 const OTHER_ROUTER_ID = '00000000-0000-4000-8000-000000000002';

@@ -44,7 +44,7 @@ import {
   usageScopeKey,
 } from './usage-filters';
 import { UsageFiltersBar } from './usage-filters-bar';
-import { projectDisplayLabel, projectDisplayLabels } from './usage-project-labels';
+import { projectDisplayLabel, projectDisplayLabels } from '@kilocode/app-shared/utils';
 import { scopeIncludesUserDimension } from './usage-scope';
 import { UsageSummarySkeleton, UsageSummaryTiles } from './usage-summary-tiles';
 

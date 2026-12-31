@@ -169,6 +169,18 @@ export {
 } from './todo-limits';
 
 export {
+  BENCHMARK_PLATFORM_PROJECT_ID,
+  BENCHMARK_PROJECT_PREFIX,
+  BENCHMARK_PROJECT_SLUG_PATTERN,
+  isBenchmarkProjectId,
+  parseBenchmarkProjectId,
+  projectDisplayLabel,
+  projectDisplayLabels,
+  type BenchmarkProjectRef,
+  type BenchmarkProjectScope,
+} from './benchmark-project';
+
+export {
   EMPTY_USAGE_FILTERS,
   USAGE_DIMENSION_FILTER_FIELDS,
   USAGE_FILTER_KEYS,

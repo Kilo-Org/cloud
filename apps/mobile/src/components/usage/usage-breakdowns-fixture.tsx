@@ -7,7 +7,7 @@ import { ScreenHeader } from '@/components/screen-header';
 import { SCREEN_BODY_CLASS } from '@/lib/layout';
 
 import { UsageBreakdownList } from './usage-breakdown-list';
-import { projectDisplayLabels } from './usage-project-labels';
+import { projectDisplayLabels } from '@kilocode/app-shared/utils';
 import { UsageSummarySkeleton, UsageSummaryTiles } from './usage-summary-tiles';
 
 const STATES = ['happy', 'loading', 'empty', 'error'] as const;

@@ -97,7 +97,7 @@ import { UsageViewNavigation, resolveUsageView, usageViewTabs } from './UsageVie
 import { UsageHistoryNotice } from './UsageHistoryNotice';
 import type { BenchmarkChargesCard as BenchmarkChargesCardComponent } from './BenchmarkChargesCard';
 import { UsageScopeIndicator } from './UsageScopeIndicator';
-import { projectDisplayLabel } from './project-labels';
+import { projectDisplayLabel } from '@kilocode/app-shared/utils';
 import { useEffectiveOrganizationRole } from '@/components/organizations/OrganizationContextWrapper';
 import {
   MAX_USER_LABEL_LOOKUP_IDS,

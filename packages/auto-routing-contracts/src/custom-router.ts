@@ -10,6 +10,7 @@ import {
   RESERVED_USER_CUSTOM_ROUTER_SLUG,
 } from '@kilocode/app-shared/organizations/model-access';
 import { isDirectByokModelId } from '@kilocode/app-shared/organizations/model-access-providers';
+import { BENCHMARK_PROJECT_SLUG_PATTERN } from '@kilocode/app-shared/utils';
 import {
   ALIAS_MODEL_PREFIX,
   CLIENT_CANDIDATE_PREFIX,
@@ -34,7 +35,7 @@ export {
 export const MAX_CUSTOM_ROUTERS_PER_OWNER = 10;
 export const MAX_CUSTOM_ROUTER_ENTRIES = 20;
 export const MAX_CUSTOM_ROUTER_NAME_LENGTH = 100;
-export const CUSTOM_ROUTER_SLUG_PATTERN = /^[a-z0-9](?:[a-z0-9-]{0,38}[a-z0-9])?$/;
+export const CUSTOM_ROUTER_SLUG_PATTERN = BENCHMARK_PROJECT_SLUG_PATTERN;
 
 // Shares the gateway's client header cap; bounded fields keep serialized classifier usage
 // records compact for Durable Object storage.

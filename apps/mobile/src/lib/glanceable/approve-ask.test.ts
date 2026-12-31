@@ -3,6 +3,8 @@
 import { type CloudAgentEvent, type ConnectionConfig } from '@kilocode/cloud-agent-sdk';
 import { beforeEach, describe, expect, it, vi } from 'vitest';
 
+import type * as WaitingAskModule from './waiting-ask';
+
 // Keep this suite on the pure vitest project: mock every RN / Expo / SDK
 // side-effect import that `approve-ask.ts` pulls transitively before loading the
 // module under test. The record store and the publisher factory are sibling
@@ -60,14 +62,15 @@ vi.mock('@/lib/auth/app-unlock-preference', () => ({ readAppUnlockPreference }))
 const readWaitingAsk = vi.fn();
 const recordWaitingAsk = vi.fn();
 const getWaitingAsk = vi.fn<() => object | null>(() => null);
-vi.mock('./waiting-ask', () => ({
-  readWaitingAsk,
-  recordWaitingAsk,
-  getWaitingAsk,
-  waitingAskIdentityKey: (
-    ask: { kiloSessionId: string; status: string; statusUpdatedAt?: number | null } | null
-  ) => (ask === null ? '' : `${ask.kiloSessionId}|${ask.status}|${ask.statusUpdatedAt ?? ''}`),
-}));
+vi.mock('./waiting-ask', async importOriginal => {
+  const actual = await importOriginal<typeof WaitingAskModule>();
+  return {
+    readWaitingAsk,
+    recordWaitingAsk,
+    getWaitingAsk,
+    waitingAskIdentityKey: actual.waitingAskIdentityKey,
+  };
+});
 const createGlanceablePublisher = vi.fn();
 vi.mock('./create-publisher', () => ({ createGlanceablePublisher }));
 // The suite exercises the answer and republish paths with injected deps; the

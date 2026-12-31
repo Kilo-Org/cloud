@@ -49,6 +49,16 @@ describe('iOS system search ledger contract', () => {
     expect(moduleSource).not.toContain('UserDefaults.standard');
   });
 
+  it('applies additions before removals in one locked commit read-modify-write', () => {
+    const commitStart = ledgerSource.indexOf('func commit(additions:');
+    expect(commitStart).toBeGreaterThan(-1);
+    const commitBody = ledgerSource.slice(commitStart, ledgerSource.indexOf('\n  }', commitStart));
+    const additionsIndex = commitBody.indexOf('for (id, fingerprint) in additions');
+    const removalsIndex = commitBody.indexOf('for id in removeIds');
+    expect(additionsIndex).toBeGreaterThan(-1);
+    expect(removalsIndex).toBeGreaterThan(additionsIndex);
+  });
+
   it('routes indexed fingerprints, commits, and clears through the shared ledger', () => {
     const indexedStart = moduleSource.indexOf('AsyncFunction("indexedFingerprints")');
     expect(indexedStart).toBeGreaterThan(-1);

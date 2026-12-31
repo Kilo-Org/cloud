@@ -1688,7 +1688,7 @@
       "trackedReviewsUncounted_one": "Ma jingħaddux: {{displayCount}} mill-{{displayTotal}} reviżjonijiet kompluti tal-organizzazzjoni, ir-riżultat tagħhom ma ġiex rekordjat.",
       "trackedReviewsUncounted_other": "Ma jingħaddux: {{displayCount}} mill-{{displayTotal}} reviżjonijiet kompluti tal-organizzazzjoni, ir-riżultat tagħhom ma ġiex rekordjat.",
       "trackedReviewsUncounted_two": "Ma jingħaddux: {{displayCount}} mill-{{displayTotal}} reviżjonijiet kompluti tal-organizzazzjoni, ir-riżultat tagħhom ma ġiex rekordjat.",
-      "changeProfile": "Profil tal-bidla",
+      "changeProfile": "Ibdel il-karatteristiċi",
       "changeProfileDescription": "Impatt stmat mill-AI, kumplessità tal-implimentazzjoni, u tip ta' bidla għall-aħħar verżjoni segwita ta' kull pull request jew merge request.",
       "impactTitle": "Impatt stmat mill-AI",
       "impactDistributionLabel": "Distribuzzjoni tal-impatt stmat mill-AI",

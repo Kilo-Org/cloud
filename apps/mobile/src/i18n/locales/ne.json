@@ -1598,7 +1598,7 @@
       "trackedReviewsUncounted": "गणना गरिँदैन: संस्थासँग भएका पूरा भएका {{displayTotal}} समीक्षाहरूमध्ये {{displayCount}} समीक्षाको परिणाम क्याप्चर गरिएको थिएन.",
       "trackedReviewsUncounted_one": "गणना गरिँदैन: संस्थासँग भएका पूरा भएका {{displayTotal}} समीक्षाहरूमध्ये {{displayCount}} समीक्षाको परिणाम क्याप्चर गरिएको थिएन.",
       "trackedReviewsUncounted_other": "गणना गरिँदैन: संस्थासँग भएका पूरा भएका {{displayTotal}} समीक्षाहरूमध्ये {{displayCount}} समीक्षाको परिणाम क्याप्चर गरिएको थिएन.",
-      "changeProfile": "परिवर्तन प्रोफाइल",
+      "changeProfile": "विशेषताहरू परिवर्तन गर्नुहोस्",
       "changeProfileDescription": "प्रत्येक पुल वा मर्ज अनुरोधको नवीनतम ट्र्याक गरिएको संस्करणका लागि AI-अनुमानित प्रभाव, कार्यान्वयन जटिलता, र परिवर्तन प्रकार।",
       "impactTitle": "AI-अनुमानित प्रभाव",
       "impactDistributionLabel": "AI-अनुमानित प्रभाव वितरण",

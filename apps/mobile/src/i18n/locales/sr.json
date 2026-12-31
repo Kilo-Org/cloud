@@ -1628,7 +1628,7 @@
       "trackedReviewsUncounted_few": "Nije uračunato: {{displayCount}} od {{displayTotal}} završenih pregleda koje organizacija ima, njihov rezultat nije bio sačuvan.",
       "trackedReviewsUncounted_one": "Nije uračunato: {{displayCount}} od {{displayTotal}} završenih pregleda koje organizacija ima, njihov rezultat nije bio sačuvan.",
       "trackedReviewsUncounted_other": "Nije uračunato: {{displayCount}} od {{displayTotal}} završenih pregleda koje organizacija ima, njihov rezultat nije bio sačuvan.",
-      "changeProfile": "Profil promena",
+      "changeProfile": "Promeni karakteristike",
       "changeProfileDescription": "AI-procenjeni uticaj, složenost implementacije i tip promene za najnoviju praćenu verziju svakog pull ili merge zahteva.",
       "impactTitle": "AI-procenjeni uticaj",
       "impactDistributionLabel": "Distribucija AI-procenjenog uticaja",

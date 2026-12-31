@@ -1598,7 +1598,7 @@
       "trackedReviewsUncounted": "Nie getel nie: {{displayCount}} van die {{displayTotal}} voltooide hersienings het geen vasgelê uitslag nie.",
       "trackedReviewsUncounted_one": "Nie getel nie: {{displayCount}} van die {{displayTotal}} voltooide hersienings het geen vasgelê uitslag nie.",
       "trackedReviewsUncounted_other": "Nie getel nie: {{displayCount}} van die {{displayTotal}} voltooide hersienings het geen vasgelê uitslag nie.",
-      "changeProfile": "Veranderingsprofiel",
+      "changeProfile": "Verander eienskappe",
       "changeProfileDescription": "KI-beramde impak, implementeringskompleksiteit en veranderingstipe vir die jongste gevolgde weergawe van elke trek- of samevoegingsversoek.",
       "impactTitle": "KI-beramde impak",
       "impactDistributionLabel": "KI-beramde impakverspreiding",

@@ -1044,7 +1044,7 @@
       "trackedReviewsUncounted_many": "Nie zliczono: {{displayCount}} z {{displayTotal}} ukończonych przeglądów organizacji, których wynik nie został zapisany.",
       "trackedReviewsUncounted_one": "Nie zliczono: {{displayCount}} z {{displayTotal}} ukończonych przeglądów organizacji, których wynik nie został zapisany.",
       "trackedReviewsUncounted_other": "Nie zliczono: {{displayCount}} z {{displayTotal}} ukończonych przeglądów organizacji, których wynik nie został zapisany.",
-      "changeProfile": "Zmień profil",
+      "changeProfile": "Zmień cechy",
       "changeProfileDescription": "Szacowany przez AI wpływ, złożoność implementacji i typ zmiany dla najnowszej śledzonej wersji każdego pull requesta lub merge requesta.",
       "impactTitle": "Wpływ oszacowany przez AI",
       "impactDistributionLabel": "Rozkład wpływu szacowanego przez AI",

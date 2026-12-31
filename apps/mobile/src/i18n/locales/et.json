@@ -1598,7 +1598,7 @@
       "trackedReviewsUncounted": "Arvestamata: {{displayCount}} organisatsiooni {{displayTotal}} lõpetatud ülevaatusest, mille tulemust ei salvestatud.",
       "trackedReviewsUncounted_one": "Arvestamata: {{displayCount}} organisatsiooni {{displayTotal}} lõpetatud ülevaatusest, mille tulemust ei salvestatud.",
       "trackedReviewsUncounted_other": "Arvestamata: {{displayCount}} organisatsiooni {{displayTotal}} lõpetatud ülevaatusest, mille tulemust ei salvestatud.",
-      "changeProfile": "Muudatuste profiil",
+      "changeProfile": "Muuda omadusi",
       "changeProfileDescription": "AI hinnatud mõju, rakendamise keerukus ja muudatuse tüüp iga tõmbe- või ühendamispäringu viimase jälgitud versiooni kohta.",
       "impactTitle": "AI hinnatud mõju",
       "impactDistributionLabel": "AI hinnatud mõju jaotus",

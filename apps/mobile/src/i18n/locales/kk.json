@@ -1598,7 +1598,7 @@
       "trackedReviewsUncounted": "Есепке кірмейді: ұйымдағы аяқталған {{displayTotal}} тексерудің ішінен {{displayCount}} — нәтижесі тіркелген жоқ.",
       "trackedReviewsUncounted_one": "Есепке кірмейді: ұйымдағы аяқталған {{displayTotal}} тексерудің ішінен {{displayCount}} — нәтижесі тіркелген жоқ.",
       "trackedReviewsUncounted_other": "Есепке кірмейді: ұйымдағы аяқталған {{displayTotal}} тексерудің ішінен {{displayCount}} — нәтижесі тіркелген жоқ.",
-      "changeProfile": "Өзгеріс профилі",
+      "changeProfile": "Сипаттамаларды өзгерту",
       "changeProfileDescription": "Әрбір pull немесе merge сұрауының соңғы бақыланатын нұсқасы үшін AI бағалаған әсер, іске асыру күрделілігі және өзгеріс түрі.",
       "impactTitle": "AI бағалаған әсер",
       "impactDistributionLabel": "AI бағалаған әсер үлестірімі",

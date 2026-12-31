@@ -1010,7 +1010,7 @@
       "trackedReviewsUncounted_one": "Não contadas: {{displayCount}} das {{displayTotal}} revisões concluídas que a organização tem sem resultado capturado.",
       "trackedReviewsUncounted_other": "Não contadas: {{displayCount}} das {{displayTotal}} revisões concluídas que a organização tem sem resultado capturado.",
       "trackedReviewsUncounted_zero": "Não contadas: {{displayCount}} das {{displayTotal}} revisões concluídas que a organização tem sem resultado capturado.",
-      "changeProfile": "Alterar perfil",
+      "changeProfile": "Alterar características",
       "changeProfileDescription": "Impacto estimado por IA, complexidade de implementação e tipo de alteração para a versão mais recente rastreada de cada pull request ou merge request.",
       "impactTitle": "Impacto estimado por IA",
       "impactDistributionLabel": "Distribuição do impacto estimado por IA",

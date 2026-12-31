@@ -1705,7 +1705,7 @@
       "offTitle": "Analytics is off for {{platform}}",
       "offDescription": "Organization billing roles can turn analytics on in the settings on the web to record completed reviews.",
       "couldNotLoad": "Could not load analytics",
-      "changeProfile": "Change profile",
+      "changeProfile": "Change characteristics",
       "changeProfileDescription": "AI-estimated impact, implementation complexity, and change type for the latest tracked version of each pull or merge request.",
       "impactTitle": "AI-estimated impact",
       "impactDistributionLabel": "AI-estimated impact distribution",

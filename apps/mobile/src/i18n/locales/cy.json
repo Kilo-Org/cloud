@@ -1718,7 +1718,7 @@
       "trackedReviewsUncounted_other": "Heb ei chyfrif: {{displayCount}} o’r {{displayTotal}} adolygiadau a gwblhawyd y sefydliad heb eu canlyniad.",
       "trackedReviewsUncounted_two": "Heb ei chyfrif: {{displayCount}} o’r {{displayTotal}} adolygiadau a gwblhawyd y sefydliad heb eu canlyniad.",
       "trackedReviewsUncounted_zero": "Heb ei chyfrif: {{displayCount}} o’r {{displayTotal}} adolygiadau a gwblhawyd y sefydliad heb eu canlyniad.",
-      "changeProfile": "Proffil newid",
+      "changeProfile": "Newid nodweddion",
       "changeProfileDescription": "Effaith a amcangyfrifir gan AI, cymhlethdod gweithredu, a math newid ar gyfer y fersiwn ddiweddaraf a olrheinir o bob cais tynnu neu gais uno.",
       "impactTitle": "Effaith a amcangyfrifir gan AI",
       "impactDistributionLabel": "Dosbarthiad effaith a amcangyfrifir gan AI",

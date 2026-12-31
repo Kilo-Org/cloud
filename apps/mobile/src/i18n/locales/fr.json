@@ -1006,7 +1006,7 @@
       "trackedReviewsUncounted_many": "Non comptées : {{displayCount}} des {{displayTotal}} revues terminées de l’organisation sans résultat capturé.",
       "trackedReviewsUncounted_one": "Non comptées : {{displayCount}} des {{displayTotal}} revues terminées de l’organisation sans résultat capturé.",
       "trackedReviewsUncounted_other": "Non comptées : {{displayCount}} des {{displayTotal}} revues terminées de l’organisation sans résultat capturé.",
-      "changeProfile": "Profil des modifications",
+      "changeProfile": "Modifier les caractéristiques",
       "changeProfileDescription": "Impact estimé par l'IA, complexité de mise en œuvre et type de modification pour la dernière version suivie de chaque demande de tirage ou de fusion.",
       "impactTitle": "Impact estimé par l'IA",
       "impactDistributionLabel": "Répartition de l'impact estimé par l'IA",

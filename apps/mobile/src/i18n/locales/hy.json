@@ -1598,7 +1598,7 @@
       "trackedReviewsUncounted": "Հաշվի չառնված՝ {{displayCount}} / {{displayTotal}} կազմակերպության ավարտված ստուգումներ, որոնց արդյունքը չի գրանցվել։",
       "trackedReviewsUncounted_one": "Հաշվի չառնված՝ {{displayCount}} / {{displayTotal}} կազմակերպության ավարտված ստուգումներ, որոնց արդյունքը չի գրանցվել։",
       "trackedReviewsUncounted_other": "Հաշվի չառնված՝ {{displayCount}} / {{displayTotal}} կազմակերպության ավարտված ստուգումներ, որոնց արդյունքը չի գրանցվել։",
-      "changeProfile": "Փոփոխության պրոֆիլ",
+      "changeProfile": "Փոխել բնութագրերը",
       "changeProfileDescription": "AI-ով գնահատված ազդեցությունը, իրականացման բարդությունը և փոփոխության տեսակը յուրաքանչյուր pull կամ merge հարցման վերջին հետևվող տարբերակի համար։",
       "impactTitle": "AI-ով գնահատված ազդեցություն",
       "impactDistributionLabel": "AI-ով գնահատված ազդեցության բաշխում",

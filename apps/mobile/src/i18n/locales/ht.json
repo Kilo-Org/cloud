@@ -1598,7 +1598,7 @@
       "trackedReviewsUncounted": "Pa konte: {{displayCount}} sou {{displayTotal}} revizyon ki fini òganizasyon an genyen, rezilta yo pa te kaptire.",
       "trackedReviewsUncounted_one": "Pa konte: {{displayCount}} sou {{displayTotal}} revizyon ki fini òganizasyon an genyen, rezilta yo pa te kaptire.",
       "trackedReviewsUncounted_other": "Pa konte: {{displayCount}} sou {{displayTotal}} revizyon ki fini òganizasyon an genyen, rezilta yo pa te kaptire.",
-      "changeProfile": "Pwofil chanjman",
+      "changeProfile": "Chanje karakteristik yo",
       "changeProfileDescription": "Enpak estime pa AI, konpleksite implementasyon, ak kalite chanjman pou dènye vèsyon swivi chak demann pull oswa merge.",
       "impactTitle": "Enpak estime pa AI",
       "impactDistributionLabel": "Distribisyon enpak estime pa AI",

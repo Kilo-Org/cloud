@@ -1598,7 +1598,7 @@
       "trackedReviewsUncounted": "Непреброени: {{displayCount}} от {{displayTotal}} приключили прегледи на организацията без записан резултат.",
       "trackedReviewsUncounted_one": "Непреброени: {{displayCount}} от {{displayTotal}} приключили прегледи на организацията без записан резултат.",
       "trackedReviewsUncounted_other": "Непреброени: {{displayCount}} от {{displayTotal}} приключили прегледи на организацията без записан резултат.",
-      "changeProfile": "Профил на промяната",
+      "changeProfile": "Промени характеристиките",
       "changeProfileDescription": "Въздействие, оценено от ИИ, сложност на реализацията и тип промяна за последната проследявана версия на всяка заявка за изтегляне или сливане.",
       "impactTitle": "Въздействие, оценено от ИИ",
       "impactDistributionLabel": "Разпределение на въздействието, оценено от ИИ",

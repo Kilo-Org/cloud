@@ -1598,7 +1598,7 @@
       "trackedReviewsUncounted": "ಲೆಕ್ಕಕ್ಕೆ ಸೇರಿಸಲಾಗಿಲ್ಲ: ಸಂಸ್ಥೆಯ {{displayTotal}} ಪೂರ್ಣಗೊಂಡ ಪರಿಶೀಲನೆಗಳ ಪೈಕಿ {{displayCount}} ಅವುಗಳ ಫಲಿತಾಂಶವನ್ನು ದಾಖಲಿಸಲಾಗಿಲ್ಲ.",
       "trackedReviewsUncounted_one": "ಲೆಕ್ಕಕ್ಕೆ ಸೇರಿಸಲಾಗಿಲ್ಲ: ಸಂಸ್ಥೆಯ {{displayTotal}} ಪೂರ್ಣಗೊಂಡ ಪರಿಶೀಲನೆಗಳ ಪೈಕಿ {{displayCount}} ಅವುಗಳ ಫಲಿತಾಂಶವನ್ನು ದಾಖಲಿಸಲಾಗಿಲ್ಲ.",
       "trackedReviewsUncounted_other": "ಲೆಕ್ಕಕ್ಕೆ ಸೇರಿಸಲಾಗಿಲ್ಲ: ಸಂಸ್ಥೆಯ {{displayTotal}} ಪೂರ್ಣಗೊಂಡ ಪರಿಶೀಲನೆಗಳ ಪೈಕಿ {{displayCount}} ಅವುಗಳ ಫಲಿತಾಂಶವನ್ನು ದಾಖಲಿಸಲಾಗಿಲ್ಲ.",
-      "changeProfile": "ಪ್ರೊಫೈಲ್ ಬದಲಾಯಿಸಿ",
+      "changeProfile": "ಗುಣಲಕ್ಷಣಗಳನ್ನು ಬದಲಾಯಿಸಿ",
       "changeProfileDescription": "ಪ್ರತಿ ಪುಲ್ ಅಥವಾ ಮರ್ಜ್ ವಿನಂತಿಯ ಇತ್ತೀಚಿನ ಟ್ರ್ಯಾಕ್ ಮಾಡಲಾದ ಆವೃತ್ತಿಗೆ AI ಅಂದಾಜಿಸಿದ ಪ್ರಭಾವ, ಅಳವಡಿಕೆಯ ಸಂಕೀರ್ಣತೆ ಮತ್ತು ಬದಲಾವಣೆಯ ಪ್ರಕಾರ.",
       "impactTitle": "AI ಅಂದಾಜಿಸಿದ ಪ್ರಭಾವ",
       "impactDistributionLabel": "AI ಅಂದಾಜಿಸಿದ ಪ್ರಭಾವದ ಹಂಚಿಕೆ",

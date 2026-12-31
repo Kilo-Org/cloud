@@ -1658,7 +1658,7 @@
       "trackedReviewsUncounted_many": "Nezapočítané: {{displayCount}} z {{displayTotal}} dokončených kontrol organizácie, ktorých výsledok nebol zachytený.",
       "trackedReviewsUncounted_one": "Nezapočítané: {{displayCount}} z {{displayTotal}} dokončených kontrol organizácie, ktorých výsledok nebol zachytený.",
       "trackedReviewsUncounted_other": "Nezapočítané: {{displayCount}} z {{displayTotal}} dokončených kontrol organizácie, ktorých výsledok nebol zachytený.",
-      "changeProfile": "Zmeniť profil",
+      "changeProfile": "Charakteristiky zmien",
       "changeProfileDescription": "Vplyv odhadovaný AI, zložitosť implementácie a typ zmeny pre najnovšiu sledovanú verziu každého pull alebo merge requestu.",
       "impactTitle": "Vplyv odhadovaný AI",
       "impactDistributionLabel": "Rozdelenie vplyvu odhadovaného AI",

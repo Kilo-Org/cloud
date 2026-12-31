@@ -1628,7 +1628,7 @@
       "trackedReviewsUncounted_few": "Nije uračunato: {{displayCount}} od {{displayTotal}} završenih pregleda bez zabilježenog rezultata.",
       "trackedReviewsUncounted_one": "Nije uračunato: {{displayCount}} od {{displayTotal}} završenih pregleda bez zabilježenog rezultata.",
       "trackedReviewsUncounted_other": "Nije uračunato: {{displayCount}} od {{displayTotal}} završenih pregleda bez zabilježenog rezultata.",
-      "changeProfile": "Profil promjena",
+      "changeProfile": "Promijeni karakteristike",
       "changeProfileDescription": "AI-procijenjeni uticaj, složenost implementacije i vrsta promjene za najnoviju praćenu verziju svakog pull ili merge zahtjeva.",
       "impactTitle": "AI-procijenjeni uticaj",
       "impactDistributionLabel": "Distribucija AI-procijenjenog uticaja",

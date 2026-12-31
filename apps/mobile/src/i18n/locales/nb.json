@@ -1598,7 +1598,7 @@
       "trackedReviewsUncounted": "Ikke talt med: {{displayCount}} av de {{displayTotal}} fullførte gjennomgangene organisasjonen har, uten registrert resultat.",
       "trackedReviewsUncounted_one": "Ikke talt med: {{displayCount}} av de {{displayTotal}} fullførte gjennomgangene organisasjonen har, uten registrert resultat.",
       "trackedReviewsUncounted_other": "Ikke talt med: {{displayCount}} av de {{displayTotal}} fullførte gjennomgangene organisasjonen har, uten registrert resultat.",
-      "changeProfile": "Endringsprofil",
+      "changeProfile": "Endringsegenskaper",
       "changeProfileDescription": "AI-estimert påvirkning, implementeringskompleksitet og endringstype for den nyeste sporede versjonen av hver pull- eller merge-forespørsel.",
       "impactTitle": "AI-estimert påvirkning",
       "impactDistributionLabel": "Fordeling av AI-estimert påvirkning",

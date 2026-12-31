@@ -1628,7 +1628,7 @@
       "trackedReviewsUncounted_one": "Netiek ieskaitītas: {{displayCount}} no {{displayTotal}} organizācijas pabeigtajām pārskatīšanām, kuru rezultāts netika reģistrēts.",
       "trackedReviewsUncounted_other": "Netiek ieskaitītas: {{displayCount}} no {{displayTotal}} organizācijas pabeigtajām pārskatīšanām, kuru rezultāts netika reģistrēts.",
       "trackedReviewsUncounted_zero": "Netiek ieskaitītas: {{displayCount}} no {{displayTotal}} organizācijas pabeigtajām pārskatīšanām, kuru rezultāts netika reģistrēts.",
-      "changeProfile": "Mainīt profilu",
+      "changeProfile": "Mainīt raksturlielumus",
       "changeProfileDescription": "AI novērtētā ietekme, ieviešanas sarežģītība un izmaiņu veids katra izsekotā pull vai merge pieprasījuma jaunākajai versijai.",
       "impactTitle": "AI novērtētā ietekme",
       "impactDistributionLabel": "AI novērtētās ietekmes sadalījums",

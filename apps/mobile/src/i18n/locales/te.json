@@ -1598,7 +1598,7 @@
       "trackedReviewsUncounted": "లెక్కించబడలేదు: {{displayTotal}} పూర్తయిన సమీక్షలలో {{displayCount}} సమీక్షలకు ఫలితం క్యాప్చర్ చేయబడలేదు.",
       "trackedReviewsUncounted_one": "లెక్కించబడలేదు: {{displayTotal}} పూర్తయిన సమీక్షలలో {{displayCount}} సమీక్షకు ఫలితం క్యాప్చర్ చేయబడలేదు.",
       "trackedReviewsUncounted_other": "లెక్కించబడలేదు: {{displayTotal}} పూర్తయిన సమీక్షలలో {{displayCount}} సమీక్షలకు ఫలితం క్యాప్చర్ చేయబడలేదు.",
-      "changeProfile": "మార్పు ప్రొఫైల్",
+      "changeProfile": "లక్షణాలను మార్చండి",
       "changeProfileDescription": "ప్రతి పుల్ లేదా మెర్జ్ రిక్వెస్ట్ యొక్క తాజా ట్రాక్ చేసిన వెర్షన్ కోసం AI-అంచనా ప్రభావం, అమలు సంక్లిష్టత మరియు మార్పు రకం.",
       "impactTitle": "AI-అంచనా ప్రభావం",
       "impactDistributionLabel": "AI-అంచనా ప్రభావ పంపిణీ",

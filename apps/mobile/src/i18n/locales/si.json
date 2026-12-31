@@ -1598,7 +1598,7 @@
       "trackedReviewsUncounted": "ගණනය කොට නැත: {{displayCount}} / {{displayTotal}} සංවිධානය සතු අවසන් වූ සමාලෝචන ඒවායේ ප්‍රතිඵලය වාර්තාගත කර නොමැත.",
       "trackedReviewsUncounted_one": "ගණනය කොට නැත: {{displayCount}} / {{displayTotal}} සංවිධානය සතු අවසන් වූ සමාලෝචන ඒවායේ ප්‍රතිඵලය වාර්තාගත කර නොමැත.",
       "trackedReviewsUncounted_other": "ගණනය කොට නැත: {{displayCount}} / {{displayTotal}} සංවිධානය සතු අවසන් වූ සමාලෝචන ඒවායේ ප්‍රතිඵලය වාර්තාගත කර නොමැත.",
-      "changeProfile": "වෙනස්කම් පැතිකඩ",
+      "changeProfile": "ලක්ෂණ වෙනස් කරන්න",
       "changeProfileDescription": "එක් එක් pull හෝ merge ඉල්ලීමේ නවතම හඹා යන අනුවාදය සඳහා AI ඇස්තමේන්තු කළ බලපෑම, ක්‍රියාත්මක කිරීමේ සංකීර්ණත්වය සහ වෙනස්කම් වර්ගය.",
       "impactTitle": "AI ඇස්තමේන්තු කළ බලපෑම",
       "impactDistributionLabel": "AI ඇස්තමේන්තු කළ බලපෑම් ව්‍යාප්තිය",

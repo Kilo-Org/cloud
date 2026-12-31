@@ -1598,7 +1598,7 @@
       "trackedReviewsUncounted": "Zenbatu gabe: {{displayCount}} / {{displayTotal}} berrikuspenetatik beren emaitza jaso gabe.",
       "trackedReviewsUncounted_one": "Zenbatu gabe: {{displayCount}} / {{displayTotal}} berrikuspenetatik beren emaitza jaso gabe.",
       "trackedReviewsUncounted_other": "Zenbatu gabe: {{displayCount}} / {{displayTotal}} berrikuspenetatik beren emaitza jaso gabe.",
-      "changeProfile": "Aldatu profila",
+      "changeProfile": "Aldaketen ezaugarriak",
       "changeProfileDescription": "Pull edo merge eskaera bakoitzaren azken bertsio jarraituaren AIk estimatutako eragina, inplementazio-konplexutasuna eta aldaketa-mota.",
       "impactTitle": "AIk estimatutako eragina",
       "impactDistributionLabel": "AIk estimatutako eraginaren banaketa",

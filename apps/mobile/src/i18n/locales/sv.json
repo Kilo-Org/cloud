@@ -1598,7 +1598,7 @@
       "trackedReviewsUncounted": "Räknas inte: {{displayCount}} av organisationens {{displayTotal}} avslutade granskningar utan registrerat resultat.",
       "trackedReviewsUncounted_one": "Räknas inte: {{displayCount}} av organisationens {{displayTotal}} avslutade granskningar utan registrerat resultat.",
       "trackedReviewsUncounted_other": "Räknas inte: {{displayCount}} av organisationens {{displayTotal}} avslutade granskningar utan registrerat resultat.",
-      "changeProfile": "Ändra profil",
+      "changeProfile": "Ändra egenskaper",
       "changeProfileDescription": "AI-uppskattad påverkan, implementeringskomplexitet och ändringstyp för den senaste spårade versionen av varje pull- eller merge request.",
       "impactTitle": "AI-uppskattad påverkan",
       "impactDistributionLabel": "Fördelning av AI-uppskattad påverkan",

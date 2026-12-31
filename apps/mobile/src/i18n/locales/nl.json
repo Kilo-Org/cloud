@@ -1036,7 +1036,7 @@
       "trackedReviewsUncounted": "Niet meegeteld: {{displayCount}} van de {{displayTotal}} afgeronde reviews van de organisatie, zonder vastgelegd resultaat.",
       "trackedReviewsUncounted_one": "Niet meegeteld: {{displayCount}} van de {{displayTotal}} afgeronde reviews van de organisatie, zonder vastgelegd resultaat.",
       "trackedReviewsUncounted_other": "Niet meegeteld: {{displayCount}} van de {{displayTotal}} afgeronde reviews van de organisatie, zonder vastgelegd resultaat.",
-      "changeProfile": "Wijzigingsprofiel",
+      "changeProfile": "Kenmerken wijzigen",
       "changeProfileDescription": "Door AI geschatte impact, implementatiecomplexiteit en wijzigingstype voor de nieuwste gevolgde versie van elk pull- of mergeverzoek.",
       "impactTitle": "Door AI geschatte impact",
       "impactDistributionLabel": "Verdeling van door AI geschatte impact",

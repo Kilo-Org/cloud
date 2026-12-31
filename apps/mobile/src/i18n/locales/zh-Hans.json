@@ -1032,7 +1032,7 @@
       "trackedReviewsCaption": "本时间段内启用分析后完成的审查。运行中和失败的审查永不计入。",
       "trackedReviewsUncounted": "未计入：组织已有 {{displayTotal}} 个已完成的审查，其中 {{displayCount}} 个未捕获结果。",
       "trackedReviewsUncounted_other": "未计入：组织已有 {{displayTotal}} 个已完成的审查，其中 {{displayCount}} 个未捕获结果。",
-      "changeProfile": "变更画像",
+      "changeProfile": "变更特征",
       "changeProfileDescription": "每个拉取请求或合并请求的最新跟踪版本的 AI 估算影响、实现复杂度和变更类型。",
       "impactTitle": "AI 估算的影响",
       "impactDistributionLabel": "AI 估算的影响分布",

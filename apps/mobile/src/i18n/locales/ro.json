@@ -1628,7 +1628,7 @@
       "trackedReviewsUncounted_few": "Nenumărate: {{displayCount}} din cele {{displayTotal}} revizuiri finalizate pe care le are organizația, cu rezultatul neînregistrat.",
       "trackedReviewsUncounted_one": "Nenumărate: {{displayCount}} din cele {{displayTotal}} revizuiri finalizate pe care le are organizația, cu rezultatul neînregistrat.",
       "trackedReviewsUncounted_other": "Nenumărate: {{displayCount}} din cele {{displayTotal}} revizuiri finalizate pe care le are organizația, cu rezultatul neînregistrat.",
-      "changeProfile": "Profilul modificărilor",
+      "changeProfile": "Caracteristicile modificării",
       "changeProfileDescription": "Impactul estimat de AI, complexitatea implementării și tipul modificării pentru cea mai recentă versiune urmărită a fiecărei cereri pull sau merge.",
       "impactTitle": "Impact estimat de AI",
       "impactDistributionLabel": "Distribuția impactului estimat de AI",

@@ -1598,7 +1598,7 @@
       "trackedReviewsUncounted": "Ikke talt med: {{displayCount}} af organisationens {{displayTotal}} afsluttede gennemgange med uregistreret resultat.",
       "trackedReviewsUncounted_one": "Ikke talt med: {{displayCount}} af organisationens {{displayTotal}} afsluttede gennemgange med uregistreret resultat.",
       "trackedReviewsUncounted_other": "Ikke talt med: {{displayCount}} af organisationens {{displayTotal}} afsluttede gennemgange med uregistreret resultat.",
-      "changeProfile": "Ændringsprofil",
+      "changeProfile": "Ændr karakteristika",
       "changeProfileDescription": "AI-estimeret effekt, implementeringskompleksitet og ændringstype for den seneste sporede version af hver pull request eller merge request.",
       "impactTitle": "AI-estimeret effekt",
       "impactDistributionLabel": "Fordeling af AI-estimeret effekt",

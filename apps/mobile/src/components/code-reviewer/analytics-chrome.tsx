@@ -75,6 +75,25 @@ function BreakdownCardSkeleton({ rows }: Readonly<{ rows: number }>) {
   );
 }
 
+function SeverityLegendSkeleton() {
+  return (
+    <View className="flex-row flex-wrap items-center gap-3">
+      <View className="flex-row items-center gap-1.5">
+        <Skeleton className="h-2 w-2 rounded-full bg-muted-soft dark:bg-muted-foreground" />
+        <Skeleton className="h-4 w-12 rounded bg-muted-soft dark:bg-muted-foreground" />
+      </View>
+      <View className="flex-row items-center gap-1.5">
+        <Skeleton className="h-2 w-2 rounded-full bg-muted-soft dark:bg-muted-foreground" />
+        <Skeleton className="h-4 w-16 rounded bg-muted-soft dark:bg-muted-foreground" />
+      </View>
+      <View className="flex-row items-center gap-1.5">
+        <Skeleton className="h-2 w-2 rounded-full bg-muted-soft dark:bg-muted-foreground" />
+        <Skeleton className="h-4 w-20 rounded bg-muted-soft dark:bg-muted-foreground" />
+      </View>
+    </View>
+  );
+}
+
 /** Space matching the change-profile, reviewer-model, and finding cards. */
 export function AnalyticsBreakdownsSkeleton(): ReactNode {
   return (
@@ -89,11 +108,13 @@ export function AnalyticsBreakdownsSkeleton(): ReactNode {
       <View className="gap-3">
         <SectionHeaderSkeleton />
         <Skeleton className="h-4 w-full rounded bg-muted-soft dark:bg-muted-foreground" />
+        <SeverityLegendSkeleton />
         <BreakdownCardSkeleton rows={2} />
       </View>
       <View className="gap-3">
         <SectionHeaderSkeleton />
         <Skeleton className="h-4 w-full rounded bg-muted-soft dark:bg-muted-foreground" />
+        <SeverityLegendSkeleton />
         <BreakdownCardSkeleton rows={2} />
         <BreakdownCardSkeleton rows={2} />
       </View>

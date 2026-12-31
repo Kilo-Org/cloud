@@ -1032,7 +1032,7 @@
       "trackedReviewsCaption": "此期間內在啟用分析的狀態下完成的審查。執行中與失敗的審查一律不計入。",
       "trackedReviewsUncounted": "未計入：組織共有 {{displayTotal}} 筆已完成的審查，其中 {{displayCount}} 筆未擷取結果。",
       "trackedReviewsUncounted_other": "未計入：組織共有 {{displayTotal}} 筆已完成的審查，其中 {{displayCount}} 筆未擷取結果。",
-      "changeProfile": "變更概況",
+      "changeProfile": "變更特性",
       "changeProfileDescription": "針對每個提取或合併要求最新追蹤版本，由 AI 預估的影響、實作複雜度與變更類型。",
       "impactTitle": "AI 預估影響",
       "impactDistributionLabel": "AI 預估影響分布",

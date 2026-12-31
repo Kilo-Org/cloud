@@ -1044,7 +1044,7 @@
       "trackedReviewsUncounted_many": "Не учтено: {{displayCount}} из {{displayTotal}} завершенных проверок организации, их результат не был зафиксирован.",
       "trackedReviewsUncounted_one": "Не учтено: {{displayCount}} из {{displayTotal}} завершенных проверок организации, их результат не был зафиксирован.",
       "trackedReviewsUncounted_other": "Не учтено: {{displayCount}} из {{displayTotal}} завершенных проверок организации, их результат не был зафиксирован.",
-      "changeProfile": "Профиль изменений",
+      "changeProfile": "Изменить характеристики",
       "changeProfileDescription": "Оценённое ИИ влияние, сложность реализации и тип изменения для последней отслеживаемой версии каждого пул-реквеста или merge-запроса.",
       "impactTitle": "Оценённое ИИ влияние",
       "impactDistributionLabel": "Распределение оценённого ИИ влияния",

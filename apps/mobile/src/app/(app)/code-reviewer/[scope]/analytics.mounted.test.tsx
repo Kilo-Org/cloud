@@ -237,7 +237,7 @@ vi.mock('@/components/ui/configure-row', () => ({
 }));
 
 vi.mock('@/components/ui/text', () => ({
-  EYEBROW_LINE_HEIGHT_DP: 21,
+  EYEBROW_LINE_HEIGHT_DP: 22,
   Text: (props: { children?: ReactNode }) => createElement('TextMock', null, props.children),
 }));
 
@@ -683,7 +683,7 @@ describe('CodeReviewerAnalytics breakdowns', () => {
     const renderer = mountScreen();
     const texts = textValues(renderer);
 
-    expect(texts).toContain('Change profile');
+    expect(texts).toContain('Change characteristics');
     expect(texts).toContain('Findings by model');
     expect(texts).toContain('Finding taxonomy');
     expect(texts).toContain('Security concern classes');
@@ -700,7 +700,7 @@ describe('CodeReviewerAnalytics breakdowns', () => {
     const renderer = mountScreen();
     const texts = textValues(renderer);
 
-    expect(texts).not.toContain('Change profile');
+    expect(texts).not.toContain('Change characteristics');
     expect(texts).not.toContain('Findings by model');
     expect(texts).not.toContain('Finding taxonomy');
     expect(texts).not.toContain('Security concern classes');

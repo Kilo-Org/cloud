@@ -1628,7 +1628,7 @@
       "trackedReviewsUncounted_many": "Sense comptar: {{displayCount}} de les {{displayTotal}} revisions finalitzades de l’organització sense el seu resultat registrat.",
       "trackedReviewsUncounted_one": "Sense comptar: {{displayCount}} de les {{displayTotal}} revisions finalitzades de l’organització sense el seu resultat registrat.",
       "trackedReviewsUncounted_other": "Sense comptar: {{displayCount}} de les {{displayTotal}} revisions finalitzades de l’organització sense el seu resultat registrat.",
-      "changeProfile": "Canvia el perfil",
+      "changeProfile": "Canvia les característiques",
       "changeProfileDescription": "Impacte estimat per la IA, complexitat d'implementació i tipus de canvi per a la darrera versió rastrejada de cada sol·licitud d'extracció o de fusió.",
       "impactTitle": "Impacte estimat per la IA",
       "impactDistributionLabel": "Distribució de l'impacte estimat per la IA",

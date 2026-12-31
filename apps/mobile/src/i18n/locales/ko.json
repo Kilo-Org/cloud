@@ -1032,7 +1032,7 @@
       "trackedReviewsCaption": "이 기간 동안 분석이 켜진 상태에서 완료된 리뷰입니다. 실행 중이거나 실패한 리뷰는 계산에 포함되지 않습니다.",
       "trackedReviewsUncounted": "미집계: 조직의 완료된 리뷰 {{displayTotal}}개 중 {{displayCount}}개는 결과가 캡처되지 않았습니다.",
       "trackedReviewsUncounted_other": "미집계: 조직의 완료된 리뷰 {{displayTotal}}개 중 {{displayCount}}개는 결과가 캡처되지 않았습니다.",
-      "changeProfile": "변경 프로필",
+      "changeProfile": "변경 사항 특성",
       "changeProfileDescription": "각 풀 또는 머지 요청의 최신 추적 버전에 대해 AI가 추정한 영향, 구현 복잡도, 변경 유형입니다.",
       "impactTitle": "AI 추정 영향",
       "impactDistributionLabel": "AI 추정 영향 분포",

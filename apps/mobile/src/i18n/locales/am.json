@@ -1598,7 +1598,7 @@
       "trackedReviewsUncounted": "አልተቆጠሩም: ከድርጅቱ ያሉት {{displayTotal}} የተጠናቀቁ ግምገማዎች ውስጥ {{displayCount}} ውጤታቸው አልተመዘገበም።",
       "trackedReviewsUncounted_one": "አልተቆጠሩም: ከድርጅቱ ያሉት {{displayTotal}} የተጠናቀቁ ግምገማዎች ውስጥ {{displayCount}} ውጤታቸው አልተመዘገበም።",
       "trackedReviewsUncounted_other": "አልተቆጠሩም: ከድርጅቱ ያሉት {{displayTotal}} የተጠናቀቁ ግምገማዎች ውስጥ {{displayCount}} ውጤታቸው አልተመዘገበም።",
-      "changeProfile": "መገለጫ ይቀይሩ",
+      "changeProfile": "ባህሪዎችን ይቀይሩ",
       "changeProfileDescription": "ለእያንዳንዱ የጎተት ወይም የመዋሃድ ጥያቄ የቅርብ ጊዜ የተከታተለው ስሪት በAI የተገመተ ተጽዕኖ፣ የአፈጻጸም ውስብስብነት እና የለውጥ አይነት።",
       "impactTitle": "በAI የተገመተ ተጽዕኖ",
       "impactDistributionLabel": "በAI የተገመተ የተጽዕኖ ስርጭት",

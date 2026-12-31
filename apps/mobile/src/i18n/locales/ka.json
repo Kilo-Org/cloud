@@ -1598,7 +1598,7 @@
       "trackedReviewsUncounted": "არ ითვლება: ორგანიზაციის {{displayTotal}} დასრულებული შემოწმება, რომელთაგან {{displayCount}} შედეგის გარეშეა.",
       "trackedReviewsUncounted_one": "არ ითვლება: ორგანიზაციის {{displayTotal}} დასრულებული შემოწმება, რომელთაგან {{displayCount}} შედეგის გარეშეა.",
       "trackedReviewsUncounted_other": "არ ითვლება: ორგანიზაციის {{displayTotal}} დასრულებული შემოწმება, რომელთაგან {{displayCount}} შედეგის გარეშეა.",
-      "changeProfile": "ცვლილების პროფილი",
+      "changeProfile": "მახასიათებლების შეცვლა",
       "changeProfileDescription": "AI-ით შეფასებული გავლენა, განხორციელების სირთულე და ცვლილების ტიპი თითოეული pull ან merge request-ის უახლესი დაფიქსირებული ვერსიისთვის.",
       "impactTitle": "AI-ით შეფასებული გავლენა",
       "impactDistributionLabel": "AI-ით შეფასებული გავლენის განაწილება",

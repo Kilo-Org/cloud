@@ -1598,7 +1598,7 @@
       "trackedReviewsUncounted": "Тоологдоогүй: {{displayCount}} / {{displayTotal}} байгууллагад буй дууссан шалгалтаас, тэдгээрийн үр дүнг бүртгээгүйтэй холбоотой.",
       "trackedReviewsUncounted_one": "Тоологдоогүй: {{displayCount}} / {{displayTotal}} байгууллагад буй дууссан шалгалтаас, тэдгээрийн үр дүнг бүртгээгүйтэй холбоотой.",
       "trackedReviewsUncounted_other": "Тоологдоогүй: {{displayCount}} / {{displayTotal}} байгууллагад буй дууссан шалгалтаас, тэдгээрийн үр дүнг бүртгээгүйтэй холбоотой.",
-      "changeProfile": "Өөрчлөлтийн профайл",
+      "changeProfile": "Өөрчлөлтийн шинж чанар",
       "changeProfileDescription": "Pull эсвэл merge хүсэлт бүрийн хамгийн сүүлийн бүртгэгдсэн хувилбарын AI-аар тооцоолсон нөлөө, хэрэгжүүлэлтийн нарийн төвөгтэй байдал болон өөрчлөлтийн төрөл.",
       "impactTitle": "AI-аар тооцоолсон нөлөө",
       "impactDistributionLabel": "AI-аар тооцоолсон нөлөөний тархалт",

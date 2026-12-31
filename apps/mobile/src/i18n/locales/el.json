@@ -1598,7 +1598,7 @@
       "trackedReviewsUncounted": "Δεν υπολογίζονται: {{displayCount}} από τους {{displayTotal}} ολοκληρωμένους ελέγχους του οργανισμού χωρίς αποτέλεσμα.",
       "trackedReviewsUncounted_one": "Δεν υπολογίζονται: {{displayCount}} από τους {{displayTotal}} ολοκληρωμένους ελέγχους του οργανισμού χωρίς αποτέλεσμα.",
       "trackedReviewsUncounted_other": "Δεν υπολογίζονται: {{displayCount}} από τους {{displayTotal}} ολοκληρωμένους ελέγχους του οργανισμού χωρίς αποτέλεσμα.",
-      "changeProfile": "Αλλαγή προφίλ",
+      "changeProfile": "Αλλαγή χαρακτηριστικών",
       "changeProfileDescription": "Αντίκτυπος, πολυπλοκότητα υλοποίησης και τύπος αλλαγής, όπως εκτιμώνται από AI, για την τελευταία παρακολουθούμενη έκδοση κάθε αιτήματος έλξης ή συγχώνευσης.",
       "impactTitle": "Εκτιμώμενος από AI αντίκτυπος",
       "impactDistributionLabel": "Κατανομή εκτιμώμενου από AI αντίκτυπου",

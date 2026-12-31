@@ -1598,7 +1598,7 @@
       "trackedReviewsUncounted": "गणली जात नाहीत: संस्थेकडील पूर्ण झालेल्या {{displayTotal}} पुनरावलोकनांपैकी {{displayCount}} पुनरावलोकनांचा निकाल कॅप्चर केला गेला नाही.",
       "trackedReviewsUncounted_one": "गणली जात नाहीत: संस्थेकडील पूर्ण झालेल्या {{displayTotal}} पुनरावलोकनांपैकी {{displayCount}} पुनरावलोकनांचा निकाल कॅप्चर केला गेला नाही.",
       "trackedReviewsUncounted_other": "गणली जात नाहीत: संस्थेकडील पूर्ण झालेल्या {{displayTotal}} पुनरावलोकनांपैकी {{displayCount}} पुनरावलोकनांचा निकाल कॅप्चर केला गेला नाही.",
-      "changeProfile": "बदल प्रोफाइल",
+      "changeProfile": "वैशिष्ट्ये बदला",
       "changeProfileDescription": "प्रत्येक पुल किंवा मर्ज रिक्वेस्टच्या शेवटच्या ट्रॅक केलेल्या आवृत्तीसाठी AI-अंदाजित प्रभाव, अंमलबजावणीची गुंतागुंत आणि बदलाचा प्रकार.",
       "impactTitle": "AI-अंदाजित प्रभाव",
       "impactDistributionLabel": "AI-अंदाजित प्रभावाचे वितरण",

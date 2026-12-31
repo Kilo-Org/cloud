@@ -1598,7 +1598,7 @@
       "trackedReviewsUncounted": "Nem számításba véve: a szervezet {{displayTotal}} befejezett kódellenőrzéséből {{displayCount}} rögzített eredmény nélkül.",
       "trackedReviewsUncounted_one": "Nem számításba véve: a szervezet {{displayTotal}} befejezett kódellenőrzéséből {{displayCount}} rögzített eredmény nélkül.",
       "trackedReviewsUncounted_other": "Nem számításba véve: a szervezet {{displayTotal}} befejezett kódellenőrzéséből {{displayCount}} rögzített eredmény nélkül.",
-      "changeProfile": "Profil váltása",
+      "changeProfile": "Jellemzők módosítása",
       "changeProfileDescription": "AI-becsült hatás, megvalósítási összetettség és változástípus az egyes pull- vagy merge-kérések legutóbb követett verziójához.",
       "impactTitle": "AI-becsült hatás",
       "impactDistributionLabel": "Az AI-becsült hatás eloszlása",

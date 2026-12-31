@@ -1032,7 +1032,7 @@
       "trackedReviewsCaption": "分析が有効な状態でこの期間内に完了したレビューです。実行中のレビューと失敗したレビューは決してカウントされません。",
       "trackedReviewsUncounted": "カウント対象外：この組織の終了済みレビュー {{displayTotal}} 件のうち {{displayCount}} 件は、結果が記録されていません。",
       "trackedReviewsUncounted_other": "カウント対象外：この組織の終了済みレビュー {{displayTotal}} 件のうち {{displayCount}} 件は、結果が記録されていません。",
-      "changeProfile": "変更プロファイル",
+      "changeProfile": "特性を変更",
       "changeProfileDescription": "各プルリクエストまたはマージリクエストの追跡対象の最新バージョンにおける、AI推定の影響度、実装の複雑さ、変更タイプ。",
       "impactTitle": "AI推定の影響度",
       "impactDistributionLabel": "AI推定の影響度の分布",

@@ -1598,7 +1598,7 @@
       "trackedReviewsUncounted": "Laskematta: {{displayCount}} / {{displayTotal}} organisaation valmiista katselmoinneista ilman tallennettua tulosta.",
       "trackedReviewsUncounted_one": "Laskematta: {{displayCount}} / {{displayTotal}} organisaation valmiista katselmoinneista ilman tallennettua tulosta.",
       "trackedReviewsUncounted_other": "Laskematta: {{displayCount}} / {{displayTotal}} organisaation valmiista katselmoinneista ilman tallennettua tulosta.",
-      "changeProfile": "Muutosten profiili",
+      "changeProfile": "Muutosten ominaispiirteet",
       "changeProfileDescription": "AI-arvioitu vaikutus, toteutuksen monimutkaisuus ja muutostyyppi kunkin seuratun pull- tai merge-pyynnön uusimmalle versiolle.",
       "impactTitle": "AI-arvioitu vaikutus",
       "impactDistributionLabel": "AI-arvioidun vaikutuksen jakauma",

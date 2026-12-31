@@ -1052,7 +1052,7 @@
       "trackedReviewsUncounted_other": "غير محتسبة: {{displayCount}} من أصل {{displayTotal}} من المراجعات المكتملة لدى المؤسسة لم تُحسب نتيجتها.",
       "trackedReviewsUncounted_two": "غير محتسبة: {{displayCount}} من أصل {{displayTotal}} من المراجعات المكتملة لدى المؤسسة لم تُحسب نتيجتها.",
       "trackedReviewsUncounted_zero": "غير محتسبة: {{displayCount}} من أصل {{displayTotal}} من المراجعات المكتملة لدى المؤسسة لم تُحسب نتيجتها.",
-      "changeProfile": "ملف التغيير",
+      "changeProfile": "تغيير الخصائص",
       "changeProfileDescription": "التأثير المُقدَّر بالذكاء الاصطناعي، وتعقيد التنفيذ، ونوع التغيير لأحدث إصدار متتبَّع لكل طلب سحب أو دمج.",
       "impactTitle": "التأثير المُقدَّر بالذكاء الاصطناعي",
       "impactDistributionLabel": "توزيع التأثير المُقدَّر بالذكاء الاصطناعي",

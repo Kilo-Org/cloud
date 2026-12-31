@@ -154,8 +154,13 @@ export function SeverityBarList({
           .filter(severity => severity.count > 0)
           .map(severity => `${severity.label} ${number(severity.count)}`)
           .join(' / ');
-        const accessibleSummary = severityCounts
-          .map(severity => `${severity.label} ${number(severity.count)}`)
+        const accessibleSummary = [
+          row.label,
+          row.detail,
+          `${t('common.findings')}: ${number(row.total)}`,
+          ...severityCounts.map(severity => `${severity.label} ${number(severity.count)}`),
+        ]
+          .filter((part): part is string => Boolean(part))
           .join(', ');
 
         return (

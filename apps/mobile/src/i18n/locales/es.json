@@ -1040,7 +1040,7 @@
       "trackedReviewsUncounted_many": "Sin contar: {{displayCount}} de las {{displayTotal}} revisiones finalizadas de la organización sin resultado capturado.",
       "trackedReviewsUncounted_one": "Sin contar: {{displayCount}} de las {{displayTotal}} revisiones finalizadas de la organización sin resultado capturado.",
       "trackedReviewsUncounted_other": "Sin contar: {{displayCount}} de las {{displayTotal}} revisiones finalizadas de la organización sin resultado capturado.",
-      "changeProfile": "Cambiar perfil",
+      "changeProfile": "Cambiar características",
       "changeProfileDescription": "Impacto estimado por IA, complejidad de implementación y tipo de cambio para la última versión rastreada de cada solicitud de extracción o fusión.",
       "impactTitle": "Impacto estimado por IA",
       "impactDistributionLabel": "Distribución del impacto estimado por IA",

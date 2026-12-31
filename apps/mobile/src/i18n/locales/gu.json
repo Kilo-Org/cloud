@@ -1598,7 +1598,7 @@
       "trackedReviewsUncounted": "ગણવામાં આવતી નથી: સંસ્થા પાસેની પૂર્ણ થયેલી {{displayTotal}} સમીક્ષાઓમાંથી {{displayCount}} સમીક્ષાઓનું પરિણામ કૅપ્ચર થયું ન હતું.",
       "trackedReviewsUncounted_one": "ગણવામાં આવતી નથી: સંસ્થા પાસેની પૂર્ણ થયેલી {{displayTotal}} સમીક્ષાઓમાંથી {{displayCount}} સમીક્ષાનું પરિણામ કૅપ્ચર થયું ન હતું.",
       "trackedReviewsUncounted_other": "ગણવામાં આવતી નથી: સંસ્થા પાસેની પૂર્ણ થયેલી {{displayTotal}} સમીક્ષાઓમાંથી {{displayCount}} સમીક્ષાઓનું પરિણામ કૅપ્ચર થયું ન હતું.",
-      "changeProfile": "પરિવર્તન પ્રોફાઇલ",
+      "changeProfile": "લક્ષણો બદલો",
       "changeProfileDescription": "દરેક પુલ અથવા મર્જ રિક્વેસ્ટના નવીનતમ ટ્રેક કરેલા વર્ઝન માટે AI-અંદાજિત અસર, અમલની જટિલતા અને પરિવર્તનનો પ્રકાર.",
       "impactTitle": "AI-અંદાજિત અસર",
       "impactDistributionLabel": "AI-અંદાજિત અસરનું વિતરણ",

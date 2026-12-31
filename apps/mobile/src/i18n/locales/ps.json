@@ -1598,7 +1598,7 @@
       "trackedReviewsUncounted": "نه شمېرل کېږي: {{displayCount}} له {{displayTotal}} بشپړو شوو بیاکتنو چې سازمان یې لري، د دوی پایله ثبت نشوه.",
       "trackedReviewsUncounted_one": "نه شمېرل کېږي: {{displayCount}} له {{displayTotal}} بشپړو شوو بیاکتنو چې سازمان یې لري، د دوی پایله ثبت نشوه.",
       "trackedReviewsUncounted_other": "نه شمېرل کېږي: {{displayCount}} له {{displayTotal}} بشپړو شوو بیاکتنو چې سازمان یې لري، د دوی پایله ثبت نشوه.",
-      "changeProfile": "د بدلون پروفایل",
+      "changeProfile": "ځانګړنې بدلې کړئ",
       "changeProfileDescription": "د هرې pull یا merge غوښتنې د وروستۍ تعقیب شوې نسخې لپاره د AI اټکل شوی اغیز، د پلي کولو پیچلتیا، او د بدلون ډول.",
       "impactTitle": "د AI اټکل شوی اغیز",
       "impactDistributionLabel": "د AI اټکل شوي اغیز وېش",

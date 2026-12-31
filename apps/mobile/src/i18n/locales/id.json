@@ -1032,7 +1032,7 @@
       "trackedReviewsCaption": "Tinjauan yang selesai selama periode ini dengan analitik aktif. Tinjauan yang sedang berjalan dan gagal tidak pernah dihitung.",
       "trackedReviewsUncounted": "Tidak dihitung: {{displayCount}} dari {{displayTotal}} tinjauan yang selesai milik organisasi, hasilnya tidak terekam.",
       "trackedReviewsUncounted_other": "Tidak dihitung: {{displayCount}} dari {{displayTotal}} tinjauan yang selesai milik organisasi, hasilnya tidak terekam.",
-      "changeProfile": "Profil perubahan",
+      "changeProfile": "Ubah karakteristik",
       "changeProfileDescription": "Dampak perkiraan AI, kompleksitas implementasi, dan jenis perubahan untuk versi terbaru yang dilacak dari setiap pull atau merge request.",
       "impactTitle": "Dampak perkiraan AI",
       "impactDistributionLabel": "Distribusi dampak perkiraan AI",

@@ -1598,7 +1598,7 @@
       "trackedReviewsUncounted": "Kāore e tatauhia: {{displayCount}} o te {{displayTotal}} arotake kua oti o te rōpū, kāore te hua o ērā i hopukia.",
       "trackedReviewsUncounted_one": "Kāore e tatauhia: {{displayCount}} o te {{displayTotal}} arotake kua oti o te rōpū, kāore te hua o ērā i hopukia.",
       "trackedReviewsUncounted_other": "Kāore e tatauhia: {{displayCount}} o te {{displayTotal}} arotake kua oti o te rōpū, kāore te hua o ērā i hopukia.",
-      "changeProfile": "Whakarerekē kōtaha",
+      "changeProfile": "Whakarerekē ngā āhuatanga",
       "changeProfileDescription": "Pānga i whakatau tatahia e AI, te matatini o te whakatinanatanga, me te momo whakarerekētanga mō te putanga hou e aroturukitia ana o ia tono tōmuri, tono whakakotahi rānei.",
       "impactTitle": "Pānga i whakatau tatahia e AI",
       "impactDistributionLabel": "Tohatoha o te pānga i whakatau tatahia e AI",

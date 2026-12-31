@@ -1598,7 +1598,7 @@
       "trackedReviewsUncounted": "Sen contar: {{displayCount}} das {{displayTotal}} revisións rematadas da organización sen resultado gardado.",
       "trackedReviewsUncounted_one": "Sen contar: {{displayCount}} das {{displayTotal}} revisións rematadas da organización sen resultado gardado.",
       "trackedReviewsUncounted_other": "Sen contar: {{displayCount}} das {{displayTotal}} revisións rematadas da organización sen resultado gardado.",
-      "changeProfile": "Perfil de cambios",
+      "changeProfile": "Cambiar características",
       "changeProfileDescription": "Impacto estimado por IA, complexidade de implementación e tipo de cambio para a última versión rexistrada de cada solicitude de extracción ou de fusión.",
       "impactTitle": "Impacto estimado por IA",
       "impactDistributionLabel": "Distribución do impacto estimado por IA",

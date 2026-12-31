@@ -1658,7 +1658,7 @@
       "trackedReviewsUncounted_one": "Ni preštetih: {{displayCount}} od {{displayTotal}} dokončanih pregledov organizacije, njihov rezultat ni bil zajet.",
       "trackedReviewsUncounted_other": "Ni preštetih: {{displayCount}} od {{displayTotal}} dokončanih pregledov organizacije, njihov rezultat ni bil zajet.",
       "trackedReviewsUncounted_two": "Ni preštetih: {{displayCount}} od {{displayTotal}} dokončanih pregledov organizacije, njihov rezultat ni bil zajet.",
-      "changeProfile": "Spremeni profil",
+      "changeProfile": "Spremeni značilnosti",
       "changeProfileDescription": "Vpliv, zahtevnost izvedbe in vrsta spremembe, kot jih oceni AI, za najnovejšo sledeno različico vsakega zahtevka za povlek ali združitev.",
       "impactTitle": "Vpliv, ki ga oceni AI",
       "impactDistributionLabel": "Porazdelitev vpliva, ki ga oceni AI",

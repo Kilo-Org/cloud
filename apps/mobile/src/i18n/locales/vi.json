@@ -1036,7 +1036,7 @@
       "trackedReviewsUncounted": "Chưa tính: {{displayCount}} trong tổng số {{displayTotal}} lượt rà soát đã hoàn tất của tổ chức chưa được ghi kết quả.",
       "trackedReviewsUncounted_one": "Chưa tính: {{displayCount}} trong tổng số {{displayTotal}} lượt rà soát đã hoàn tất của tổ chức chưa được ghi kết quả.",
       "trackedReviewsUncounted_other": "Chưa tính: {{displayCount}} trong tổng số {{displayTotal}} lượt rà soát đã hoàn tất của tổ chức chưa được ghi kết quả.",
-      "changeProfile": "Hồ sơ thay đổi",
+      "changeProfile": "Thay đổi đặc điểm",
       "changeProfileDescription": "Tác động, độ phức tạp triển khai và loại thay đổi do AI ước tính cho phiên bản được theo dõi mới nhất của mỗi yêu cầu kéo hoặc yêu cầu hợp nhất.",
       "impactTitle": "Tác động do AI ước tính",
       "impactDistributionLabel": "Phân bố tác động do AI ước tính",

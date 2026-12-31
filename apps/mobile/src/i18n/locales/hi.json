@@ -1036,7 +1036,7 @@
       "trackedReviewsUncounted": "गिनती में नहीं: संगठन की {{displayTotal}} पूरी हो चुकी समीक्षाओं में से {{displayCount}} में परिणाम कैप्चर नहीं हुआ था।",
       "trackedReviewsUncounted_one": "गिनती में नहीं: संगठन की {{displayTotal}} पूरी हो चुकी समीक्षाओं में से {{displayCount}} में परिणाम कैप्चर नहीं हुआ था।",
       "trackedReviewsUncounted_other": "गिनती में नहीं: संगठन की {{displayTotal}} पूरी हो चुकी समीक्षाओं में से {{displayCount}} में परिणाम कैप्चर नहीं हुआ था।",
-      "changeProfile": "परिवर्तन प्रोफ़ाइल",
+      "changeProfile": "विशेषताएँ बदलें",
       "changeProfileDescription": "प्रत्येक पुल या मर्ज अनुरोध के नवीनतम ट्रैक किए गए संस्करण के लिए AI-अनुमानित प्रभाव, कार्यान्वयन जटिलता और परिवर्तन का प्रकार।",
       "impactTitle": "AI-अनुमानित प्रभाव",
       "impactDistributionLabel": "AI-अनुमानित प्रभाव वितरण",

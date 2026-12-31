@@ -1688,7 +1688,7 @@
       "trackedReviewsUncounted_one": "Ní áirítear: {{displayCount}} de na {{displayTotal}} athbhreithniú críochnaithe atá ag an eagraíocht níor taifeadadh a dtorthaí.",
       "trackedReviewsUncounted_other": "Ní áirítear: {{displayCount}} de na {{displayTotal}} athbhreithniú críochnaithe atá ag an eagraíocht níor taifeadadh a dtorthaí.",
       "trackedReviewsUncounted_two": "Ní áirítear: {{displayCount}} de na {{displayTotal}} athbhreithniú críochnaithe atá ag an eagraíocht níor taifeadadh a dtorthaí.",
-      "changeProfile": "Próifíl athraithe",
+      "changeProfile": "Athraigh tréithe",
       "changeProfileDescription": "Tionchar measta ag AI, castacht cur i bhfeidhm, agus cineál athraithe don leagan is déanaí atá á rianú de gach iarratas tarraingthe nó iarratas cumaisc.",
       "impactTitle": "Tionchar measta ag AI",
       "impactDistributionLabel": "Dáileadh an tionchair mheasta ag AI",

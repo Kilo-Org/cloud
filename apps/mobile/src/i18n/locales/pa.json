@@ -1598,7 +1598,7 @@
       "trackedReviewsUncounted": "ਗਿਣੀਆਂ ਨਹੀਂ ਜਾਂਦੀਆਂ: {{displayCount}} / {{displayTotal}} ਸੰਸਥਾ ਦੀਆਂ ਪੂਰੀਆਂ ਹੋਈਆਂ ਸਮੀਖਿਆਵਾਂ ਉਹਨਾਂ ਦਾ ਨਤੀਜਾ ਕੈਪਚਰ ਨਹੀਂ ਹੋਇਆ।",
       "trackedReviewsUncounted_one": "ਗਿਣੀਆਂ ਨਹੀਂ ਜਾਂਦੀਆਂ: {{displayCount}} / {{displayTotal}} ਸੰਸਥਾ ਦੀਆਂ ਪੂਰੀਆਂ ਹੋਈਆਂ ਸਮੀਖਿਆਵਾਂ ਉਹਨਾਂ ਦਾ ਨਤੀਜਾ ਕੈਪਚਰ ਨਹੀਂ ਹੋਇਆ।",
       "trackedReviewsUncounted_other": "ਗਿਣੀਆਂ ਨਹੀਂ ਜਾਂਦੀਆਂ: {{displayCount}} / {{displayTotal}} ਸੰਸਥਾ ਦੀਆਂ ਪੂਰੀਆਂ ਹੋਈਆਂ ਸਮੀਖਿਆਵਾਂ ਉਹਨਾਂ ਦਾ ਨਤੀਜਾ ਕੈਪਚਰ ਨਹੀਂ ਹੋਇਆ।",
-      "changeProfile": "ਬਦਲਾਅ ਪ੍ਰੋਫ਼ਾਈਲ",
+      "changeProfile": "ਵਿਸ਼ੇਸ਼ਤਾਵਾਂ ਬਦਲੋ",
       "changeProfileDescription": "ਹਰ pull ਜਾਂ merge request ਦੇ ਸਭ ਤੋਂ ਨਵੇਂ ਟਰੈਕ ਕੀਤੇ ਸੰਸਕਰਣ ਲਈ AI ਵੱਲੋਂ ਅਨੁਮਾਨਿਤ ਪ੍ਰਭਾਵ, ਲਾਗੂ ਕਰਨ ਦੀ ਗੁੰਝਲਤਾ, ਅਤੇ ਬਦਲਾਅ ਦੀ ਕਿਸਮ।",
       "impactTitle": "AI ਵੱਲੋਂ ਅਨੁਮਾਨਿਤ ਪ੍ਰਭਾਵ",
       "impactDistributionLabel": "AI ਵੱਲੋਂ ਅਨੁਮਾਨਿਤ ਪ੍ਰਭਾਵ ਵੰਡ",

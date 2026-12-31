@@ -1598,7 +1598,7 @@
       "trackedReviewsUncounted": "গণনায় ধরা হয়নি: প্রতিষ্ঠানের মোট {{displayTotal}}টি সম্পন্ন রিভিউয়ের মধ্যে {{displayCount}}টির ফলাফল সংগ্রহ করা হয়নি।",
       "trackedReviewsUncounted_one": "গণনায় ধরা হয়নি: প্রতিষ্ঠানের মোট {{displayTotal}}টি সম্পন্ন রিভিউয়ের মধ্যে {{displayCount}}টির ফলাফল সংগ্রহ করা হয়নি।",
       "trackedReviewsUncounted_other": "গণনায় ধরা হয়নি: প্রতিষ্ঠানের মোট {{displayTotal}}টি সম্পন্ন রিভিউয়ের মধ্যে {{displayCount}}টির ফলাফল সংগ্রহ করা হয়নি।",
-      "changeProfile": "প্রোফাইল পরিবর্তন করুন",
+      "changeProfile": "বৈশিষ্ট্য পরিবর্তন করুন",
       "changeProfileDescription": "প্রতিটি pull বা merge request-এর সর্বশেষ ট্র্যাক করা সংস্করণের জন্য AI-অনুমিত প্রভাব, বাস্তবায়নের জটিলতা এবং পরিবর্তনের ধরন।",
       "impactTitle": "AI-অনুমিত প্রভাব",
       "impactDistributionLabel": "AI-অনুমিত প্রভাবের বিতরণ",

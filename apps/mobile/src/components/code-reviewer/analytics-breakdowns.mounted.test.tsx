@@ -155,7 +155,7 @@ describe('AnalyticsBreakdowns populated data', () => {
     const renderer = mount(HAPPY);
     const text = texts(renderer);
 
-    expect(text).toContain('Change profile');
+    expect(text).toContain('Change characteristics');
     expect(text).toContain('AI-estimated impact');
     expect(text).toContain('Complexity');
     expect(text).toContain('Change type');
@@ -261,10 +261,12 @@ describe('AnalyticsBreakdowns severity accessibility', () => {
       node =>
         String(node.type) === 'View' &&
         typeof node.props.accessibilityLabel === 'string' &&
-        node.props.accessibilityLabel.startsWith('Critical 1, Warning 0, Suggestion 2')
+        node.props.accessibilityLabel.startsWith('Security, Findings: 3, Critical 1')
     )[0];
     expect(row?.props.accessible).toBe(true);
-    expect(row?.props.accessibilityLabel).toBe('Critical 1, Warning 0, Suggestion 2');
+    expect(row?.props.accessibilityLabel).toBe(
+      'Security, Findings: 3, Critical 1, Warning 0, Suggestion 2'
+    );
     expect(texts(renderer)).toContain('Critical 1 / Suggestion 2');
     expect(texts(renderer)).not.toContain('Critical 1 / Warning 0 / Suggestion 2');
 

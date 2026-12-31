@@ -1598,7 +1598,7 @@
       "trackedReviewsUncounted": "Hesaba alınmır: {{displayTotal}} tamamlanmış yoxlamadan {{displayCount}} yoxlamanın nəticəsi qeyd olunmayıb.",
       "trackedReviewsUncounted_one": "Hesaba alınmır: {{displayTotal}} tamamlanmış yoxlamadan {{displayCount}} yoxlamanın nəticəsi qeyd olunmayıb.",
       "trackedReviewsUncounted_other": "Hesaba alınmır: {{displayTotal}} tamamlanmış yoxlamadan {{displayCount}} yoxlamanın nəticəsi qeyd olunmayıb.",
-      "changeProfile": "Profili dəyiş",
+      "changeProfile": "Xüsusiyyətləri dəyiş",
       "changeProfileDescription": "Hər pull və ya birləşdirmə sorğusunun ən son izlənən versiyası üçün AI ilə təxmin edilən təsir, tətbiq mürəkkəbliyi və dəyişiklik növü.",
       "impactTitle": "AI ilə təxmin edilən təsir",
       "impactDistributionLabel": "AI ilə təxmin edilən təsir paylanması",

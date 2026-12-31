@@ -1658,7 +1658,7 @@
       "trackedReviewsUncounted_many": "Не ўлічана: {{displayCount}} з {{displayTotal}} завершаных праверак арганізацыі, вынік якіх не быў зафіксаваны.",
       "trackedReviewsUncounted_one": "Не ўлічана: {{displayCount}} з {{displayTotal}} завершаных праверак арганізацыі, вынік якіх не быў зафіксаваны.",
       "trackedReviewsUncounted_other": "Не ўлічана: {{displayCount}} з {{displayTotal}} завершаных праверак арганізацыі, вынік якіх не быў зафіксаваны.",
-      "changeProfile": "Змяніць профіль",
+      "changeProfile": "Змяніць характарыстыкі",
       "changeProfileDescription": "Уплыў, складанасць рэалізацыі і тып змен, ацэненыя ШІ, для апошняй адсочванай версіі кожнага pull- або merge-запыту.",
       "impactTitle": "Уплыў, ацэнены ШІ",
       "impactDistributionLabel": "Размеркаванне ўплыву, ацэненага ШІ",

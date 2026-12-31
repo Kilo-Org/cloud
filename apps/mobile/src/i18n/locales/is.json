@@ -1598,7 +1598,7 @@
       "trackedReviewsUncounted": "Ekki taldar: {{displayCount}} af {{displayTotal}} yfirferðum fyrirtækisins sem hafa klárast, niðurstöðan þeirra ekki skráð.",
       "trackedReviewsUncounted_one": "Ekki taldar: {{displayCount}} af {{displayTotal}} yfirferðum fyrirtækisins sem hafa klárast, niðurstöðan þeirra ekki skráð.",
       "trackedReviewsUncounted_other": "Ekki taldar: {{displayCount}} af {{displayTotal}} yfirferðum fyrirtækisins sem hafa klárast, niðurstöðan þeirra ekki skráð.",
-      "changeProfile": "Skipta um prófíl",
+      "changeProfile": "Einkenni breytingar",
       "changeProfileDescription": "AI-áætluð áhrif, flækja útfærslu og breytingartegund fyrir nýjustu raktu útgáfu hverrar pull- eða sameiningarbeiðni.",
       "impactTitle": "AI-áætluð áhrif",
       "impactDistributionLabel": "Dreifing AI-áætlaðra áhrifa",

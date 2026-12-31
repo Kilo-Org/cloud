@@ -1598,7 +1598,7 @@
       "trackedReviewsUncounted": "Hisobga olinmagan: {{displayCount}} / {{displayTotal}} tashkilotdagi tugallangan ko’rib chiqishning, ularning natijasi qayd etilmagan.",
       "trackedReviewsUncounted_one": "Hisobga olinmagan: {{displayCount}} / {{displayTotal}} tashkilotdagi tugallangan ko’rib chiqishning, ularning natijasi qayd etilmagan.",
       "trackedReviewsUncounted_other": "Hisobga olinmagan: {{displayCount}} / {{displayTotal}} tashkilotdagi tugallangan ko’rib chiqishning, ularning natijasi qayd etilmagan.",
-      "changeProfile": "Profilni o'zgartirish",
+      "changeProfile": "Xususiyatlarni o‘zgartirish",
       "changeProfileDescription": "Har bir pull yoki merge so'rovining so'nggi kuzatilgan versiyasi uchun AI tomonidan baholangan ta'sir, joriy etish murakkabligi va o'zgarish turi.",
       "impactTitle": "AI tomonidan baholangan ta'sir",
       "impactDistributionLabel": "AI tomonidan baholangan ta'sir taqsimoti",

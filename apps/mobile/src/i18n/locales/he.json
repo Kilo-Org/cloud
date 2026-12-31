@@ -1040,7 +1040,7 @@
       "trackedReviewsUncounted_one": "לא נספרות: {{displayCount}} מתוך {{displayTotal}} הסקירות שהסתיימו בארגון שלהן התוצאה לא נשמרה.",
       "trackedReviewsUncounted_other": "לא נספרות: {{displayCount}} מתוך {{displayTotal}} הסקירות שהסתיימו בארגון שלהן התוצאה לא נשמרה.",
       "trackedReviewsUncounted_two": "לא נספרות: {{displayCount}} מתוך {{displayTotal}} הסקירות שהסתיימו בארגון שלהן התוצאה לא נשמרה.",
-      "changeProfile": "פרופיל שינויים",
+      "changeProfile": "שינוי מאפיינים",
       "changeProfileDescription": "השפעה משוערת על ידי AI, מורכבות המימוש וסוג השינוי עבור הגרסה האחרונה במעקב של כל בקשת משיכה או מיזוג.",
       "impactTitle": "השפעה משוערת על ידי AI",
       "impactDistributionLabel": "התפלגות השפעה משוערת על ידי AI",

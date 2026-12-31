@@ -1006,7 +1006,7 @@
       "trackedReviewsUncounted_many": "Senza conteggio: {{displayCount}} delle {{displayTotal}} revisioni terminate dell’organizzazione con risultato non registrato.",
       "trackedReviewsUncounted_one": "Senza conteggio: {{displayCount}} delle {{displayTotal}} revisioni terminate dell’organizzazione con risultato non registrato.",
       "trackedReviewsUncounted_other": "Senza conteggio: {{displayCount}} delle {{displayTotal}} revisioni terminate dell’organizzazione con risultato non registrato.",
-      "changeProfile": "Profilo delle modifiche",
+      "changeProfile": "Cambia caratteristiche",
       "changeProfileDescription": "Impatto stimato dall'IA, complessità di implementazione e tipo di modifica per l'ultima versione monitorata di ogni pull o merge request.",
       "impactTitle": "Impatto stimato dall'IA",
       "impactDistributionLabel": "Distribuzione dell'impatto stimato dall'IA",

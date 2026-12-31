@@ -1598,7 +1598,7 @@
       "trackedReviewsUncounted": "Nuk numërohen: {{displayCount}} nga {{displayTotal}} shqyrtimet e përfunduara të organizatës, rezultati i tyre nuk u regjistrua.",
       "trackedReviewsUncounted_one": "Nuk numërohen: {{displayCount}} nga {{displayTotal}} shqyrtimet e përfunduara të organizatës, rezultati i tyre nuk u regjistrua.",
       "trackedReviewsUncounted_other": "Nuk numërohen: {{displayCount}} nga {{displayTotal}} shqyrtimet e përfunduara të organizatës, rezultati i tyre nuk u regjistrua.",
-      "changeProfile": "Ndrysho profilin",
+      "changeProfile": "Ndrysho karakteristikat",
       "changeProfileDescription": "Ndikimi i vlerësuar nga AI, kompleksiteti i zbatimit dhe lloji i ndryshimit për versionin e fundit të gjurmuar të çdo kërkese tërheqjeje ose kërkese bashkimi.",
       "impactTitle": "Ndikimi i vlerësuar nga AI",
       "impactDistributionLabel": "Shpërndarja e ndikimit të vlerësuar nga AI",

@@ -1036,7 +1036,7 @@
       "trackedReviewsUncounted": "Sayılmadı: kuruluşun tamamlanan {{displayTotal}} incelemesinden {{displayCount}} tanesinin sonucu kaydedilmedi.",
       "trackedReviewsUncounted_one": "Sayılmadı: kuruluşun tamamlanan {{displayTotal}} incelemesinden {{displayCount}} tanesinin sonucu kaydedilmedi.",
       "trackedReviewsUncounted_other": "Sayılmadı: kuruluşun tamamlanan {{displayTotal}} incelemesinden {{displayCount}} tanesinin sonucu kaydedilmedi.",
-      "changeProfile": "Değişiklik profili",
+      "changeProfile": "Değişiklik özellikleri",
       "changeProfileDescription": "İzlenen her çekme veya birleştirme isteğinin en son sürümü için AI tarafından tahmin edilen etki, uygulama karmaşıklığı ve değişiklik türü.",
       "impactTitle": "AI tarafından tahmin edilen etki",
       "impactDistributionLabel": "AI tarafından tahmin edilen etki dağılımı",

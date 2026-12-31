@@ -1598,7 +1598,7 @@
       "trackedReviewsUncounted": "شمار نہیں ہوتے: {{displayCount}} / {{displayTotal}} تنظیم کے مکمل ہو چکے جائزوں میں سے، ان کا نتیجہ محفوظ نہیں ہوا۔",
       "trackedReviewsUncounted_one": "شمار نہیں ہوتے: {{displayCount}} / {{displayTotal}} تنظیم کے مکمل ہو چکے جائزوں میں سے، ان کا نتیجہ محفوظ نہیں ہوا۔",
       "trackedReviewsUncounted_other": "شمار نہیں ہوتے: {{displayCount}} / {{displayTotal}} تنظیم کے مکمل ہو چکے جائزوں میں سے، ان کا نتیجہ محفوظ نہیں ہوا۔",
-      "changeProfile": "پروفائل تبدیل کریں",
+      "changeProfile": "خصوصیات تبدیل کریں",
       "changeProfileDescription": "ہر پل یا مرج ریکویسٹ کے تازہ ترین ٹریک شدہ ورژن کے لیے AI سے تخمینہ شدہ اثر، نفاذ کی پیچیدگی، اور تبدیلی کی قسم۔",
       "impactTitle": "AI سے تخمینہ شدہ اثر",
       "impactDistributionLabel": "AI سے تخمینہ شدہ اثر کی تقسیم",

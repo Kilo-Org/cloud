@@ -1598,7 +1598,7 @@
       "trackedReviewsUncounted": "شمرده‌نشده: {{displayCount}} از {{displayTotal}} بازبینی تکمیل‌شده بدون نتیجهٔ ثبت‌شده.",
       "trackedReviewsUncounted_one": "شمرده‌نشده: {{displayCount}} از {{displayTotal}} بازبینی تکمیل‌شده بدون نتیجهٔ ثبت‌شده.",
       "trackedReviewsUncounted_other": "شمرده‌نشده: {{displayCount}} از {{displayTotal}} بازبینی تکمیل‌شده بدون نتیجهٔ ثبت‌شده.",
-      "changeProfile": "تغییر پروفایل",
+      "changeProfile": "تغییر ویژگی‌ها",
       "changeProfileDescription": "تأثیر تخمین‌زده‌شده با هوش مصنوعی، پیچیدگی پیاده‌سازی، و نوع تغییر برای آخرین نسخهٔ ردیابی‌شدهٔ هر درخواست pull یا merge.",
       "impactTitle": "تأثیر تخمین‌زده‌شده با هوش مصنوعی",
       "impactDistributionLabel": "توزیع تأثیر تخمین‌زده‌شده با هوش مصنوعی",

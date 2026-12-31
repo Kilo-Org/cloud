@@ -1036,7 +1036,7 @@
       "trackedReviewsUncounted": "Nicht gezählt: {{displayCount}} von {{displayTotal}} abgeschlossenen Reviews der Organisation ohne erfasstes Ergebnis.",
       "trackedReviewsUncounted_one": "Nicht gezählt: {{displayCount}} von {{displayTotal}} abgeschlossenen Reviews der Organisation ohne erfasstes Ergebnis.",
       "trackedReviewsUncounted_other": "Nicht gezählt: {{displayCount}} von {{displayTotal}} abgeschlossenen Reviews der Organisation ohne erfasstes Ergebnis.",
-      "changeProfile": "Änderungsprofil",
+      "changeProfile": "Änderungsmerkmale",
       "changeProfileDescription": "KI-geschätzte Auswirkung, Implementierungskomplexität und Änderungstyp für die neueste erfasste Version jedes Pull- oder Merge-Requests.",
       "impactTitle": "KI-geschätzte Auswirkung",
       "impactDistributionLabel": "Verteilung der KI-geschätzten Auswirkung",

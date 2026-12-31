@@ -1598,7 +1598,7 @@
       "trackedReviewsUncounted": "ଗଣା ଯାଇ ନାହିଁ: {{displayCount}} / {{displayTotal}} ସଂଗଠନ ପାଖରେ ଥିବା ସମାପ୍ତ ହୋଇଥିବା ସମୀକ୍ଷା ଫଳାଫଳ ନଥିଲା।",
       "trackedReviewsUncounted_one": "ଗଣା ଯାଇ ନାହିଁ: {{displayCount}} / {{displayTotal}} ସଂଗଠନ ପାଖରେ ଥିବା ସମାପ୍ତ ହୋଇଥିବା ସମୀକ୍ଷା ଫଳାଫଳ ନଥିଲା।",
       "trackedReviewsUncounted_other": "ଗଣା ଯାଇ ନାହିଁ: {{displayCount}} / {{displayTotal}} ସଂଗଠନ ପାଖରେ ଥିବା ସମାପ୍ତ ହୋଇଥିବା ସମୀକ୍ଷା ଫଳାଫଳ ନଥିଲା।",
-      "changeProfile": "ପ୍ରୋଫାଇଲ୍ ବଦଳାନ୍ତୁ",
+      "changeProfile": "ବୈଶିଷ୍ଟ୍ୟ ପରିବର୍ତ୍ତନ କରନ୍ତୁ",
       "changeProfileDescription": "ପ୍ରତ୍ୟେକ ପୁଲ୍ କିମ୍ବା ମର୍ଜ୍ ଅନୁରୋଧର ସର୍ବଶେଷ ଟ୍ରାକ୍ ହୋଇଥିବା ସଂସ୍କରଣ ପାଇଁ AI-ଅନୁମାନିତ ପ୍ରଭାବ, କାର୍ଯ୍ୟାନ୍ୱୟନ ଜଟିଳତା, ଏବଂ ପରିବର୍ତ୍ତନ ପ୍ରକାର।",
       "impactTitle": "AI-ଅନୁମାନିତ ପ୍ରଭାବ",
       "impactDistributionLabel": "AI-ଅନୁମାନିତ ପ୍ରଭାବ ବଣ୍ଟନ",

@@ -1658,7 +1658,7 @@
       "trackedReviewsUncounted_many": "Neįskaičiuota: {{displayCount}} iš {{displayTotal}} organizacijos užbaigtų peržiūrų, kurių rezultatas nebuvo užfiksuotas.",
       "trackedReviewsUncounted_one": "Neįskaičiuota: {{displayCount}} iš {{displayTotal}} organizacijos užbaigtų peržiūrų, kurių rezultatas nebuvo užfiksuotas.",
       "trackedReviewsUncounted_other": "Neįskaičiuota: {{displayCount}} iš {{displayTotal}} organizacijos užbaigtų peržiūrų, kurių rezultatas nebuvo užfiksuotas.",
-      "changeProfile": "Keisti profilį",
+      "changeProfile": "Keisti charakteristikas",
       "changeProfileDescription": "AI įvertintas poveikis, įgyvendinimo sudėtingumas ir pakeitimo tipas naujausiai kiekvienos ištraukimo ar sujungimo užklausos stebimai versijai.",
       "impactTitle": "AI įvertintas poveikis",
       "impactDistributionLabel": "AI įvertinto poveikio pasiskirstymas",

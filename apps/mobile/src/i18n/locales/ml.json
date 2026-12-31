@@ -1598,7 +1598,7 @@
       "trackedReviewsUncounted": "കണക്കാക്കുന്നില്ല: സ്ഥാപനത്തിനുള്ള {{displayTotal}} പൂർത്തിയായ അവലോകനങ്ങളിൽ {{displayCount}} എണ്ണം ഫലം ക്യാപ്ചർ ചെയ്തിട്ടില്ല.",
       "trackedReviewsUncounted_one": "കണക്കാക്കുന്നില്ല: സ്ഥാപനത്തിനുള്ള {{displayTotal}} പൂർത്തിയായ അവലോകനങ്ങളിൽ {{displayCount}} എണ്ണം ഫലം ക്യാപ്ചർ ചെയ്തിട്ടില്ല.",
       "trackedReviewsUncounted_other": "കണക്കാക്കുന്നില്ല: സ്ഥാപനത്തിനുള്ള {{displayTotal}} പൂർത്തിയായ അവലോകനങ്ങളിൽ {{displayCount}} എണ്ണം ഫലം ക്യാപ്ചർ ചെയ്തിട്ടില്ല.",
-      "changeProfile": "മാറ്റ പ്രൊഫൈൽ",
+      "changeProfile": "മാറ്റ സവിശേഷതകൾ",
       "changeProfileDescription": "ഓരോ പുൾ അല്ലെങ്കിൽ മെർജ് അഭ്യർത്ഥനയുടെയും ഏറ്റവും പുതിയ ട്രാക്ക് ചെയ്ത പതിപ്പിനായുള്ള AI-കണക്കാക്കിയ സ്വാധീനം, നടപ്പാക്കൽ സങ്കീർണ്ണത, മാറ്റ തരം.",
       "impactTitle": "AI-കണക്കാക്കിയ സ്വാധീനം",
       "impactDistributionLabel": "AI-കണക്കാക്കിയ സ്വാധീന വിതരണം",

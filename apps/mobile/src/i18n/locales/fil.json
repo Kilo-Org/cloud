@@ -1598,7 +1598,7 @@
       "trackedReviewsUncounted": "Hindi binibilang: {{displayCount}} sa {{displayTotal}} natapos na pagsusuri ng organisasyon na walang naitalang resulta.",
       "trackedReviewsUncounted_one": "Hindi binibilang: {{displayCount}} sa {{displayTotal}} natapos na pagsusuri ng organisasyon na walang naitalang resulta.",
       "trackedReviewsUncounted_other": "Hindi binibilang: {{displayCount}} sa {{displayTotal}} natapos na pagsusuri ng organisasyon na walang naitalang resulta.",
-      "changeProfile": "Profile ng pagbabago",
+      "changeProfile": "Baguhin ang mga katangian",
       "changeProfileDescription": "Epekto na tinataya ng AI, pagiging komplikado ng pagpapatupad, at uri ng pagbabago para sa pinakabagong sinubaybayang bersyon ng bawat pull o merge request.",
       "impactTitle": "Epekto na tinataya ng AI",
       "impactDistributionLabel": "Distribusyon ng epekto na tinataya ng AI",

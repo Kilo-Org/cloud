@@ -180,7 +180,9 @@ describe('ActiveAgentsLiveUpdate native bridge arity', () => {
       );
     }
 
-    expect(SESSION_BRIDGE_SOURCE).toContain('JSON.stringify(card)');
+    expect(SESSION_BRIDGE_SOURCE).toContain(
+      'nativeModule?.postSession(serializeSessionCard(card), dismissAfterMs)'
+    );
     expect(SESSION_BRIDGE_SOURCE).toContain('JSON.stringify(keep)');
     expect(MODULE_SOURCE).toContain(
       'SessionNotifications.post(context, sessionCardFromJson(cardJson)'

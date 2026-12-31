@@ -90,18 +90,14 @@ private const val PROPERTY_ROUTE = "route"
 private const val APP_SCHEME_PREFIX = "kiloapp://"
 private const val APP_GROUP_PREFIX = "/(app)/"
 
-// Prefixes of ids the app indexed before a family's route moved, paired as
-// (legacy in-app href prefix, canonical in-app href prefix). Generated from
-// `system-search-contract.json`: an entry indexed before the move keeps the
-// legacy id until the next sync replaces it, so a tap on its canonical link
-// must still find the stored document.
 private const val GLOBAL_SEARCH_PACKAGE = "com.google.android.googlequicksearchbox"
 private const val PAGE_SIZE = 100
 private const val TIMEOUT_SECONDS = 30L
 private const val TIMEOUT_MESSAGE = "The system search index did not respond."
 
-// The iOS module rejects a timed-out index call with the same code, so
-// JavaScript can tell an index that did not answer from a call that failed.
+// The iOS module rejects an unresolved index result with the same code, so
+// JavaScript can tell a result the index could not resolve from a call that
+// failed.
 private const val UNRESOLVED_MESSAGE = "The system search index could not resolve this result."
 
 /**

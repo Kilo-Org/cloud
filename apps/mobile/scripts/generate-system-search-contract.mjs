@@ -33,6 +33,22 @@ export const TYPESCRIPT_TELEMETRY_PATH = join(
   'lib',
   'system-search-telemetry.ts'
 );
+export const TYPESCRIPT_SESSION_DETAIL_ROUTES_PATH = join(
+  mobileDir,
+  'src',
+  'components',
+  'agents',
+  'session-detail-routes.ts'
+);
+export const TYPESCRIPT_NOTIFICATION_PATH = join(mobileDir, 'src', 'lib', 'notification-path.ts');
+export const TYPESCRIPT_PROVIDER_PR_REF_PATH = join(
+  mobileDir,
+  'src',
+  'lib',
+  'pr-review',
+  'provider-pr-ref.ts'
+);
+export const TYPESCRIPT_SECURITY_AGENT_PATH = join(mobileDir, 'src', 'lib', 'security-agent.ts');
 
 const ERROR_CODE_PATTERN = /^ERR_[A-Z0-9_]+$/;
 
@@ -226,6 +242,26 @@ function checkSwiftModule(contract, errors) {
   );
 }
 
+const TYPESCRIPT_CONSUMER_CHECKS = [
+  { path: TYPESCRIPT_SESSION_DETAIL_ROUTES_PATH, reference: 'SESSION_HREF_PREFIX', key: 'session' },
+  { path: TYPESCRIPT_NOTIFICATION_PATH, reference: 'SESSION_HREF_PREFIX', key: 'session' },
+  {
+    path: TYPESCRIPT_PROVIDER_PR_REF_PATH,
+    reference: 'PULL_REQUEST_HREF_PREFIX',
+    key: 'pullRequest',
+  },
+  { path: TYPESCRIPT_SECURITY_AGENT_PATH, reference: 'FINDING_HREF_PREFIX', key: 'finding' },
+];
+
+export function checkTypeScriptConsumerSource(contract, path, source, errors = []) {
+  const check = TYPESCRIPT_CONSUMER_CHECKS.find(entry => entry.path === path);
+  if (check === undefined) {
+    return errors;
+  }
+  requireReferences(source, path, [check.reference], [contract.hrefPrefixes[check.key]], errors);
+  return errors;
+}
+
 function checkTypeScriptConsumers(contract, errors) {
   const families = readSource(TYPESCRIPT_FAMILIES_PATH, errors);
   if (families !== null) {
@@ -251,6 +287,12 @@ function checkTypeScriptConsumers(contract, errors) {
       [contract.errorCodes.timeout, contract.errorCodes.unresolved],
       errors
     );
+  }
+  for (const { path } of TYPESCRIPT_CONSUMER_CHECKS) {
+    const source = readSource(path, errors);
+    if (source !== null) {
+      checkTypeScriptConsumerSource(contract, path, source, errors);
+    }
   }
 }
 

@@ -5,9 +5,14 @@ import { describe, expect, it } from 'vitest';
 
 import {
   checkSystemSearchContract,
+  checkTypeScriptConsumerSource,
   generateKotlinSource,
   generateSwiftSource,
   generateTypeScriptSource,
+  TYPESCRIPT_NOTIFICATION_PATH,
+  TYPESCRIPT_PROVIDER_PR_REF_PATH,
+  TYPESCRIPT_SECURITY_AGENT_PATH,
+  TYPESCRIPT_SESSION_DETAIL_ROUTES_PATH,
   validateSystemSearchContract,
 } from '../../scripts/generate-system-search-contract.mjs';
 import {
@@ -70,6 +75,36 @@ describe('system search contract', () => {
     expect(SYSTEM_SEARCH_MOVED_HREF_PREFIXES).toEqual(
       manifest.movedHrefPrefixes.map(entry => [entry.from, entry.to])
     );
+  });
+
+  it('rejects hardcoded route prefixes in centralized TypeScript consumers', () => {
+    const contract = validateSystemSearchContract(manifest);
+    const cases: [string, string, string][] = [
+      [TYPESCRIPT_SESSION_DETAIL_ROUTES_PATH, 'SESSION_HREF_PREFIX', manifest.hrefPrefixes.session],
+      [TYPESCRIPT_NOTIFICATION_PATH, 'SESSION_HREF_PREFIX', manifest.hrefPrefixes.session],
+      [
+        TYPESCRIPT_PROVIDER_PR_REF_PATH,
+        'PULL_REQUEST_HREF_PREFIX',
+        manifest.hrefPrefixes.pullRequest,
+      ],
+      [TYPESCRIPT_SECURITY_AGENT_PATH, 'FINDING_HREF_PREFIX', manifest.hrefPrefixes.finding],
+    ];
+    for (const [path, reference, literal] of cases) {
+      const passing: string[] = [];
+      expect(
+        checkTypeScriptConsumerSource(contract, path, `const href = ${reference};`, passing)
+      ).toEqual([]);
+      expect(passing).toEqual([]);
+
+      const errors: string[] = [];
+      checkTypeScriptConsumerSource(contract, path, `const href = "${literal}";`, errors);
+      expect(errors).toEqual(
+        expect.arrayContaining([
+          expect.stringContaining(`must reference ${reference}`),
+          expect.stringContaining(`contains hardcoded ${JSON.stringify(literal)}`),
+        ])
+      );
+    }
   });
 
   it('makes native modules read the generated contract instead of hardcoding literals', () => {

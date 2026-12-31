@@ -1,10 +1,12 @@
+import {
+  normalizePullRequestState,
+  type PullRequestSummaryState,
+} from '@kilocode/app-shared/cloud-agent';
 import { type AssociatedPrData } from '@kilocode/cloud-agent-sdk';
 
 import { i18n } from '@/i18n';
 
 type ReviewDecision = NonNullable<AssociatedPrData['reviewDecision']>;
-
-type PrBadgeState = 'open' | 'closed' | 'merged' | 'draft' | 'unknown';
 
 export type PrBadgeIconKind = 'check' | 'x' | 'pull-request' | 'draft' | 'merge' | 'closed';
 
@@ -24,27 +26,11 @@ const STATE_ARIA_LABEL_KEYS = {
   // Mobile keeps `unknown` on the open presentation (never mapped to closed),
   // so it speaks as an open PR.
   unknown: 'agentChat.prBadge.open',
-} as const satisfies Readonly<Record<PrBadgeState, string>>;
+} as const satisfies Readonly<Record<PullRequestSummaryState, string>>;
 
-/**
- * Bucket a raw PR state string into a badge state. Unlike the web helper,
- * unrecognized states map to `unknown` (not `closed`) so the badge keeps the
- * neutral open presentation while the server resolves the real state.
- */
-export function normalizePrBadgeState(state: string): PrBadgeState {
-  if (state === 'merged') {
-    return 'merged';
-  }
-  if (state === 'draft') {
-    return 'draft';
-  }
-  if (state === 'open') {
-    return 'open';
-  }
-  if (state === 'closed') {
-    return 'closed';
-  }
-  return 'unknown';
+/** Normalize a raw PR state using the shared canonical state contract. */
+export function normalizePrBadgeState(state: string): PullRequestSummaryState {
+  return normalizePullRequestState(state);
 }
 
 /**
@@ -53,7 +39,7 @@ export function normalizePrBadgeState(state: string): PrBadgeState {
  * the `init-declarations` lint rule.
  */
 function prBadgeVisual(
-  stateBucket: PrBadgeState,
+  stateBucket: PullRequestSummaryState,
   reviewDecision: ReviewDecision | null,
   updating: boolean
 ): Pick<PrBadgeDescriptor, 'icon' | 'accent'> {

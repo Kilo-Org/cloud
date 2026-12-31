@@ -113,10 +113,10 @@ describe('normalizePrBadgeState', () => {
     expect(normalizePrBadgeState('draft')).toBe('draft');
   });
 
-  it('maps unrecognized states to unknown (never closed)', () => {
+  it('maps unknown to unknown and unrecognized states to closed', () => {
     expect(normalizePrBadgeState('unknown')).toBe('unknown');
-    expect(normalizePrBadgeState('pending')).toBe('unknown');
-    expect(normalizePrBadgeState('')).toBe('unknown');
+    expect(normalizePrBadgeState('pending')).toBe('closed');
+    expect(normalizePrBadgeState('')).toBe('closed');
   });
 });
 

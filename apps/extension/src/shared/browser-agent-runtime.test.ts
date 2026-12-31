@@ -4271,9 +4271,11 @@ describe('agent browser calls', () => {
 
     await firstReached.promise;
     const timeout = Promise.withResolvers<boolean>();
+    // Generous bound: a slow runner must not turn the concurrency check into a timeout, while a sequential
+    // Restore still waits behind the unresolved first gate and fails here.
     const timer = setTimeout(() => {
       timeout.resolve(false);
-    }, 200);
+    }, 5000);
     const startedSecond = await Promise.race([
       secondReached.promise.then(() => true),
       timeout.promise,

@@ -379,6 +379,7 @@ export function TriggerForm({
   const [webhookAuthSecret, setWebhookAuthSecret] = useState('');
   const [showDeleteDialog, setShowDeleteDialog] = useState(false);
   const [isDeleting, setIsDeleting] = useState(false);
+  const deleteTriggerButtonRef = useRef<HTMLDivElement>(null);
   const submissionInFlightRef = useRef(false);
   const bodyValidationRef = useRef<BodyValidationFieldHandle>(null);
   const [formResetKey, setFormResetKey] = useState(0);
@@ -1484,12 +1485,14 @@ export function TriggerForm({
 
               {/* Delete Button (edit mode only) */}
               {isEditMode && onDelete && (
-                <InlineDeleteConfirmation
-                  onDelete={() => setShowDeleteDialog(true)}
-                  disabled={isLoading}
-                  showAsButton
-                  buttonText="Delete Trigger"
-                />
+                <div ref={deleteTriggerButtonRef} className="contents">
+                  <InlineDeleteConfirmation
+                    onDelete={() => setShowDeleteDialog(true)}
+                    disabled={isLoading}
+                    showAsButton
+                    buttonText="Delete Trigger"
+                  />
+                </div>
               )}
             </div>
           </form>
@@ -1498,7 +1501,15 @@ export function TriggerForm({
 
       {/* Delete Confirmation Dialog */}
       <Dialog open={showDeleteDialog} onOpenChange={setShowDeleteDialog}>
-        <DialogContent>
+        <DialogContent
+          onCloseAutoFocus={event => {
+            event.preventDefault();
+            const button = Array.from(
+              deleteTriggerButtonRef.current?.querySelectorAll('button') ?? []
+            ).find(candidate => candidate.textContent?.trim() === 'Delete Trigger');
+            if (button?.isConnected) button.focus();
+          }}
+        >
           <DialogHeader>
             <DialogTitle>Delete Trigger</DialogTitle>
             <DialogDescription>

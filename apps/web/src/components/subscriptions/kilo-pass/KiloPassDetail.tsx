@@ -1,6 +1,6 @@
 'use client';
 
-import { useState } from 'react';
+import { useRef, useState } from 'react';
 import { useQuery, useQueryClient } from '@tanstack/react-query';
 import { toast } from 'sonner';
 import { AlertTriangle, Calendar, Coins, ExternalLink, Loader2 } from 'lucide-react';
@@ -73,6 +73,7 @@ export function KiloPassDetail({
   const trpcClient = useRawTRPCClient();
   const queryClient = useQueryClient();
   const [settingsOpen, setSettingsOpen] = useState(false);
+  const focusFallbackRef = useRef<HTMLDivElement>(null);
 
   const stateQuery = useQuery(trpc.kiloPass.getState.queryOptions());
   const subscription = stateQuery.data?.subscription ?? null;
@@ -141,7 +142,7 @@ export function KiloPassDetail({
 
   return (
     <KiloPassSubscriptionInfoProvider subscription={subscription}>
-      <div className="space-y-6">
+      <div ref={focusFallbackRef} tabIndex={-1} className="space-y-6 outline-none">
         <DetailPageHeader
           backHref="/subscriptions#kilo-pass"
           backLabel="Back to subscriptions"
@@ -277,6 +278,7 @@ export function KiloPassDetail({
           <KiloPassSubscriptionSettingsModal
             isOpen={settingsOpen}
             onClose={() => setSettingsOpen(false)}
+            fallbackFocusRef={focusFallbackRef}
           />
         ) : null}
       </div>

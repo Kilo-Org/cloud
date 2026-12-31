@@ -47,12 +47,14 @@ jest.mock('./StepUpSignInAgainButton', () => ({
     ),
   resolveStepUpCallbackPath: () => '/admin',
 }));
+let mockDialogCloseAutoFocus: ((event: { preventDefault: () => void }) => void) | undefined;
 jest.mock('@/components/ui/dialog', () => {
   const Context = React.createContext<{ open: boolean } | null>(null);
   function Dialog({ open, children }: any) {
     return React.createElement(Context.Provider, { value: { open } }, children);
   }
-  function DialogContent({ children }: any) {
+  function DialogContent({ children, onCloseAutoFocus }: any) {
+    mockDialogCloseAutoFocus = onCloseAutoFocus;
     const context = React.useContext(Context);
     if (!context?.open) return null;
     return React.createElement('div', { role: 'dialog' }, children);
@@ -198,6 +200,7 @@ beforeAll(async () => {
 
 beforeEach(() => {
   jest.clearAllMocks();
+  mockDialogCloseAutoFocus = undefined;
   mockStatus.enrolled = true;
   mockStatus.utsStepUp = null;
   mockFetch.mockReset();
@@ -216,6 +219,40 @@ afterEach(async () => {
 });
 
 describe('StepUpDialog', () => {
+  it('restores focus to the invoking control when the dialog closes', () => {
+    const dom = installDom();
+    const opener = dom.container.ownerDocument.createElement('button');
+    opener.textContent = 'Open step-up';
+    dom.container.ownerDocument.body.appendChild(opener);
+    Object.defineProperty(dom.container.ownerDocument, 'activeElement', {
+      configurable: true,
+      get: () => opener,
+    });
+    let root!: Root;
+    act(() => {
+      root = createRoot(dom.container);
+      root.render(
+        createElement(StepUpDialog, {
+          open: true,
+          requirement: { code: 'MFA_REQUIRED' },
+          onVerified,
+          onCancel,
+        })
+      );
+    });
+    mounted = { ...dom, root };
+    const focusSpy = jest.spyOn(opener, 'focus');
+    const preventDefault = jest.fn();
+
+    expect(mockDialogCloseAutoFocus).toBeDefined();
+    act(() => {
+      mockDialogCloseAutoFocus?.({ preventDefault });
+    });
+
+    expect(preventDefault).toHaveBeenCalled();
+    expect(focusSpy).toHaveBeenCalled();
+  });
+
   it('focuses a role=alert message when the passkey sheet is cancelled', async () => {
     mockFetch.mockResolvedValue({
       ok: true,

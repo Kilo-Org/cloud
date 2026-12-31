@@ -1,6 +1,6 @@
 'use client';
 
-import React, { useEffect, useRef, useState } from 'react';
+import React, { useEffect, useLayoutEffect, useRef, useState } from 'react';
 import { usePathname } from 'next/navigation';
 import { useQuery, useQueryClient } from '@tanstack/react-query';
 import { KeyRound, Loader2, ShieldCheck } from 'lucide-react';
@@ -418,6 +418,20 @@ export function StepUpDialog({
   dismissible?: boolean;
 }) {
   const [running, setRunning] = useState(false);
+  const openerRef = useRef<HTMLElement | null>(null);
+
+  useLayoutEffect(() => {
+    if (!open) return;
+    const active = document.activeElement;
+    if (
+      active instanceof HTMLElement &&
+      active !== document.body &&
+      active !== document.documentElement
+    ) {
+      openerRef.current = active;
+    }
+  }, [open]);
+
   return (
     <Dialog
       open={open}
@@ -425,7 +439,15 @@ export function StepUpDialog({
         if (!next && dismissible && !running) onCancel();
       }}
     >
-      <DialogContent className="max-h-[calc(100dvh-2rem)] grid-cols-1 overflow-y-auto">
+      <DialogContent
+        className="max-h-[calc(100dvh-2rem)] grid-cols-1 overflow-y-auto"
+        onCloseAutoFocus={event => {
+          event.preventDefault();
+          const opener = openerRef.current;
+          openerRef.current = null;
+          if (opener?.isConnected) opener.focus();
+        }}
+      >
         <StepUpCeremonyContent
           requirement={requirement}
           onVerified={onVerified}

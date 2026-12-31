@@ -34,6 +34,7 @@ type CapturedQueryOptions = {
   queryFn?: (ctx: { signal: AbortSignal }) => Promise<unknown>;
 };
 let capturedQueryOptions: CapturedQueryOptions | undefined;
+let mockAlertDialogCloseAutoFocus: ((event: { preventDefault: () => void }) => void) | undefined;
 
 jest.mock('@tanstack/react-query', () => ({
   useQuery: (opts: CapturedQueryOptions) => {
@@ -50,7 +51,14 @@ jest.mock('@/components/ui/alert-dialog', () => {
     return React.createElement(Context.Provider, { value: open }, children);
   }
 
-  function AlertDialogContent({ children }: { children?: React.ReactNode }) {
+  function AlertDialogContent({
+    children,
+    onCloseAutoFocus,
+  }: {
+    children?: React.ReactNode;
+    onCloseAutoFocus?: (event: { preventDefault: () => void }) => void;
+  }) {
+    mockAlertDialogCloseAutoFocus = onCloseAutoFocus;
     return React.useContext(Context)
       ? React.createElement('div', { role: 'dialog' }, children)
       : null;
@@ -99,6 +107,7 @@ const BASE = {
 };
 
 beforeEach(() => {
+  mockAlertDialogCloseAutoFocus = undefined;
   mockQueryResult.data = { status: 'empty' };
   mockQueryResult.isError = false;
   mockQueryResult.error = null;
@@ -142,6 +151,71 @@ function withDom(run: (container: HTMLElement, root: Root) => Promise<void> | vo
 }
 
 describe('SignedInDevicesCard', () => {
+  it('restores focus to the Disconnect button when the confirmation dialog closes', async () => {
+    mockQueryResult.data = { status: 'ready', devices: [DEVICE] };
+    await withDom(async (container, root) => {
+      await act(async () => {
+        root.render(createElement(SignedInDevicesCard, BASE));
+      });
+      const disconnectBtn = [...container.querySelectorAll('button')].find(
+        btn => btn.textContent?.trim() === 'Disconnect'
+      );
+      expect(disconnectBtn).toBeDefined();
+      await act(async () => {
+        disconnectBtn?.click();
+      });
+      const focusSpy = jest.spyOn(disconnectBtn as HTMLButtonElement, 'focus');
+      const preventDefault = jest.fn();
+
+      expect(mockAlertDialogCloseAutoFocus).toBeDefined();
+      act(() => {
+        mockAlertDialogCloseAutoFocus?.({ preventDefault });
+      });
+
+      expect(preventDefault).toHaveBeenCalled();
+      expect(focusSpy).toHaveBeenCalled();
+    });
+  });
+
+  it('moves focus to the stable card container when a confirmed disconnect disables and removes the opener', async () => {
+    mockQueryResult.data = { status: 'ready', devices: [DEVICE] };
+    const pending = Promise.withResolvers<Response>();
+    mockFetch.mockReturnValueOnce(pending.promise);
+    await withDom(async (container, root) => {
+      await act(async () => {
+        root.render(createElement(SignedInDevicesCard, BASE));
+      });
+      const disconnectBtn = [...container.querySelectorAll('button')].find(
+        btn => btn.textContent?.trim() === 'Disconnect'
+      );
+      expect(disconnectBtn).toBeDefined();
+      await act(async () => {
+        disconnectBtn?.click();
+      });
+      const focusSpy = jest.spyOn(disconnectBtn as HTMLButtonElement, 'focus');
+      const card = container.querySelector('[tabindex="-1"]') as HTMLElement | null;
+      expect(card).not.toBeNull();
+      const cardFocusSpy = jest.spyOn(card as HTMLElement, 'focus');
+
+      const confirmBtn = [
+        ...(container.querySelector('[role="dialog"]')?.querySelectorAll('button') ?? []),
+      ].find(btn => btn.textContent === 'Disconnect');
+      await act(async () => {
+        confirmBtn?.click();
+      });
+      expect((disconnectBtn as HTMLButtonElement).disabled).toBe(true);
+
+      const preventDefault = jest.fn();
+      act(() => {
+        mockAlertDialogCloseAutoFocus?.({ preventDefault });
+      });
+
+      expect(preventDefault).toHaveBeenCalled();
+      expect(focusSpy).not.toHaveBeenCalled();
+      expect(cardFocusSpy).toHaveBeenCalled();
+    });
+  });
+
   it('renders sign_in, loading, empty, retryable, failed, stale, and ready states', () => {
     const signInHtml = renderToStaticMarkup(
       createElement(SignedInDevicesCard, { ...BASE, sessionRef: null })

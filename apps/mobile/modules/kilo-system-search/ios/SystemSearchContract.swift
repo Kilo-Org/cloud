@@ -4,6 +4,9 @@ enum SystemSearchContract {
   static let appSchemePrefix = "kiloapp://"
   static let appGroupPrefix = "/(app)/"
 
+  static let timeoutSeconds = 30
+  static let timeoutMessage = "The system search index did not respond."
+
   static let timeoutErrorCode = "ERR_SYSTEM_SEARCH_TIMEOUT"
   static let unresolvedErrorCode = "ERR_SYSTEM_SEARCH_UNRESOLVED"
   static let sessionHrefPrefix = "/(app)/agent-chat/"

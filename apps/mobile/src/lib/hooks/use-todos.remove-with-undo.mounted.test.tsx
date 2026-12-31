@@ -90,6 +90,9 @@ vi.mock('@/lib/trpc', () => ({
   trpcClient: { todos: { items: { delete: { mutate: vi.fn() } } } },
 }));
 vi.mock('sonner-native', () => ({ toast: toastMock }));
+vi.mock('react-native', () => ({
+  AccessibilityInfo: { announceForAccessibility: vi.fn() },
+}));
 vi.mock('@/i18n', () => ({ i18n: { t: (key: string) => key } }));
 
 type MutationsResult = ReturnType<typeof useTodoItemMutations>;

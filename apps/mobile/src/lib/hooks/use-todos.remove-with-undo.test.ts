@@ -105,6 +105,9 @@ vi.mock('@/lib/trpc', () => ({
   trpcClient: { todos: { items: { delete: { mutate: deleteRpc } } } },
 }));
 vi.mock('sonner-native', () => ({ toast: toastMock }));
+vi.mock('react-native', () => ({
+  AccessibilityInfo: { announceForAccessibility: vi.fn() },
+}));
 vi.mock('@/i18n', () => ({ i18n: { t: (key: string) => key } }));
 
 function todo(id: string): TodoItem {

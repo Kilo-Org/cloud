@@ -11,6 +11,7 @@ import { useCallback, useMemo } from 'react';
 import { toast } from 'sonner-native';
 
 import { i18n } from '@/i18n';
+import { announcingToast } from '@/lib/a11y/announcing-toast';
 import { currentAuthEpoch, isCurrentAuthEpoch } from '@/lib/auth/auth-epoch';
 import { isSignOutActive } from '@/lib/auth/sign-out-state';
 import {
@@ -88,7 +89,7 @@ const heldDeletes = new Set<string>();
 export type MutationFailureReporter = (error: { message: string }) => void;
 
 function showMutationError(error: unknown) {
-  toast.error(knownServerErrorMessage(error) ?? i18n.t('common.somethingWentWrong'));
+  announcingToast.error(knownServerErrorMessage(error) ?? i18n.t('common.somethingWentWrong'));
 }
 
 /**

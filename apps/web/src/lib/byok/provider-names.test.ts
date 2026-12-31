@@ -1,4 +1,5 @@
-import { describe, expect, test } from '@jest/globals';
+import { describe, expect, jest, test } from '@jest/globals';
+import type * as ProviderNamesModule from './provider-names';
 import {
   BYOK_PROVIDERS,
   DIRECT_BYOK_PROVIDERS_LIST,
@@ -46,6 +47,24 @@ describe('BYOK provider lists', () => {
   test('names a stored key of the removed Codestral provider without offering it', () => {
     expect(getByokProviderDisplayName('codestral')).toBe('Codestral (no longer supported)');
     expect(BYOK_PROVIDERS.map(provider => provider.id as string)).not.toContain('codestral');
+  });
+
+  test('loads and sorts providers when Array.prototype.toSorted is unavailable', () => {
+    const toSortedDescriptor = Object.getOwnPropertyDescriptor(Array.prototype, 'toSorted');
+    expect(toSortedDescriptor).toBeDefined();
+    delete (Array.prototype as { toSorted?: unknown }).toSorted;
+    try {
+      let loaded: typeof ProviderNamesModule | undefined;
+      jest.isolateModules(() => {
+        loaded = jest.requireActual<typeof ProviderNamesModule>('./provider-names');
+      });
+      if (!loaded) throw new Error('Expected provider-names to load');
+      const sorted = [...loaded.BYOK_PROVIDERS].sort((a, b) => a.name.localeCompare(b.name));
+      expect(loaded.BYOK_PROVIDERS).toEqual(sorted);
+      expect(loaded.BYOK_PROVIDERS.length).toBeGreaterThan(0);
+    } finally {
+      Object.defineProperty(Array.prototype, 'toSorted', toSortedDescriptor!);
+    }
   });
 
   test('falls back to the id for a name inherited from the object prototype', () => {

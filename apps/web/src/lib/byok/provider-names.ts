@@ -77,7 +77,7 @@ export const BYOK_PROVIDERS: readonly ByokProviderOption[] = [
   ...DIRECT_BYOK_PROVIDERS_LIST,
   ...VERCEL_BYOK_PROVIDERS,
   ...GATEWAY_BYOK_PROVIDERS_LIST,
-].toSorted((a, b) => a.name.localeCompare(b.name));
+].sort((a, b) => a.name.localeCompare(b.name));
 
 /**
  * Keys the table stores that no list offers. Their own surface owns them, or

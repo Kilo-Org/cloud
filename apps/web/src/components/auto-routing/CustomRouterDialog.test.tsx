@@ -1,4 +1,4 @@
-import { describe, expect, it, jest } from '@jest/globals';
+import { beforeEach, describe, expect, it, jest } from '@jest/globals';
 import { createRequire } from 'node:module';
 import React, { act, createElement } from 'react';
 import type { Root } from 'react-dom/client';
@@ -78,12 +78,38 @@ jest.mock('@/components/shared/ModelCombobox', () => ({
   },
 }));
 
+let mockClosePrevented = false;
+const mockCloseEvent = {
+  preventDefault: () => {
+    mockClosePrevented = true;
+  },
+};
+
 jest.mock('@/components/ui/dialog', () => {
   const container = ({ children }: { children?: React.ReactNode }) =>
     createElement('div', null, children);
+  function DialogContent({
+    children,
+    onOpenAutoFocus,
+    onCloseAutoFocus,
+  }: {
+    children?: React.ReactNode;
+    onOpenAutoFocus?: () => void;
+    onCloseAutoFocus?: (event: { preventDefault: () => void }) => void;
+  }) {
+    const callbacks = React.useRef({ onOpenAutoFocus, onCloseAutoFocus });
+    callbacks.current = { onOpenAutoFocus, onCloseAutoFocus };
+    React.useEffect(() => {
+      callbacks.current.onOpenAutoFocus?.();
+      return () => {
+        callbacks.current.onCloseAutoFocus?.(mockCloseEvent);
+      };
+    }, []);
+    return createElement('div', null, children);
+  }
   return {
     Dialog: container,
-    DialogContent: container,
+    DialogContent,
     DialogDescription: container,
     DialogFooter: container,
     DialogHeader: container,
@@ -176,8 +202,20 @@ function installDom() {
   });
   const container = document.getElementById('root');
   if (!container) throw new Error('Missing test root');
+  const focused: Element[] = [];
+  Object.defineProperty(document, 'activeElement', {
+    configurable: true,
+    get: () => focused.at(-1) ?? document.body,
+  });
+  Object.defineProperty(window.HTMLElement.prototype, 'focus', {
+    configurable: true,
+    value(this: Element) {
+      focused.push(this);
+    },
+  });
   return {
     container,
+    focused,
     cleanup: () => {
       for (const [name, value] of previous) {
         if (value === undefined) Reflect.deleteProperty(globals, name);
@@ -208,6 +246,10 @@ const router: CustomRouterSummary = {
 };
 
 describe('CustomRouterDialog option memoization', () => {
+  beforeEach(() => {
+    mockClosePrevented = false;
+  });
+
   it('keeps model options stable while editing unrelated draft fields', async () => {
     const dom = installDom();
     let root: Root | undefined;
@@ -282,6 +324,56 @@ describe('CustomRouterDialog option memoization', () => {
     } finally {
       if (root) act(() => root?.unmount());
       dom.cleanup();
+    }
+  });
+
+  it('returns focus to the opener when unmounted, but not when detached or disabled', async () => {
+    for (const mode of ['connected', 'detached', 'disabled'] as const) {
+      mockClosePrevented = false;
+      const dom = installDom();
+      let root: Root | undefined;
+      try {
+        const [{ createRoot }, dialog] = await Promise.all([
+          import('react-dom/client'),
+          import('./CustomRouterDialog'),
+        ]);
+        const opener = document.createElement('button');
+        document.body.append(opener);
+        opener.focus();
+
+        root = createRoot(dom.container);
+        await act(async () => {
+          root?.render(
+            createElement(dialog.CustomRouterDialog, {
+              scope: 'user',
+              organizationId: undefined,
+              router: undefined,
+              onClose: () => undefined,
+              onSaved: () => undefined,
+            })
+          );
+          await Promise.resolve();
+        });
+
+        if (mode === 'detached') opener.remove();
+        if (mode === 'disabled') (opener as HTMLButtonElement).disabled = true;
+        const expectedFocusCount = dom.focused.length;
+        act(() => root?.unmount());
+        root = undefined;
+
+        if (mode === 'connected') {
+          expect(mockClosePrevented).toBe(true);
+          expect(dom.focused).toHaveLength(expectedFocusCount + 1);
+          expect(dom.focused.at(-1)).toBe(opener);
+          expect(document.activeElement).toBe(opener);
+        } else {
+          expect(mockClosePrevented).toBe(false);
+          expect(dom.focused).toHaveLength(expectedFocusCount);
+        }
+      } finally {
+        if (root) act(() => root?.unmount());
+        dom.cleanup();
+      }
     }
   });
 

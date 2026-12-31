@@ -22,7 +22,7 @@ import {
 import { isDirectByokModelId } from '@kilocode/worker-utils/direct-byok-model';
 import { useMutation, useQuery, useQueryClient } from '@tanstack/react-query';
 import { Trash2 } from 'lucide-react';
-import React, { useId, useMemo, useState } from 'react';
+import React, { useId, useMemo, useRef, useState } from 'react';
 import { ModelCombobox, type ModelOption } from '@/components/shared/ModelCombobox';
 import { modelNameWithRetirement } from '@kilocode/web-shared/lib/ai-gateway/providers/openrouter/retirement';
 import { Alert, AlertDescription, AlertTitle } from '@/components/ui/alert';
@@ -116,6 +116,7 @@ export function CustomRouterDialog({ scope, organizationId, router, onClose, onS
   const [addFailure, setAddFailure] = useState<string | null>(null);
   const [checkingAdd, setCheckingAdd] = useState(false);
   const [submitted, setSubmitted] = useState(false);
+  const openerRef = useRef<HTMLElement | null>(null);
   const modelsQuery = useModelSelectorList(organizationId);
   const measurementsQuery = useQuery({
     queryKey: [
@@ -292,7 +293,35 @@ export function CustomRouterDialog({ scope, organizationId, router, onClose, onS
 
   return (
     <Dialog open onOpenChange={open => (!open && !pending ? onClose() : undefined)}>
-      <DialogContent className="max-h-[90vh] overflow-y-auto sm:max-w-2xl">
+      <DialogContent
+        className="max-h-[90vh] overflow-y-auto sm:max-w-2xl"
+        onOpenAutoFocus={() => {
+          const active = document.activeElement;
+          if (
+            active &&
+            active !== document.body &&
+            active !== document.documentElement &&
+            typeof (active as HTMLElement).focus === 'function'
+          ) {
+            openerRef.current = active as HTMLElement;
+          }
+        }}
+        onCloseAutoFocus={event => {
+          const opener = openerRef.current;
+          openerRef.current = null;
+          if (
+            !opener ||
+            !opener.isConnected ||
+            opener === document.body ||
+            opener === document.documentElement ||
+            Boolean((opener as { disabled?: unknown }).disabled)
+          ) {
+            return;
+          }
+          event.preventDefault();
+          opener.focus();
+        }}
+      >
         <form onSubmit={handleSubmit} className="space-y-6" noValidate>
           <DialogHeader>
             <DialogTitle>{router ? `Edit ${router.name}` : 'Create custom router'}</DialogTitle>

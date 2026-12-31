@@ -38,6 +38,15 @@ vi.mock('#imports', () => ({
 type ToolCallEvent = Extract<AgentConversationEvent, { type: 'tool-call' }>;
 type ToolResultEvent = Extract<AgentConversationEvent, { type: 'tool-result' }>;
 
+const expandToolExchange = (container: HTMLElement): void => {
+  const summary = container.querySelector('summary');
+  if (summary === null) {
+    throw new Error('Expected a tool exchange summary');
+  }
+
+  fireEvent.click(summary);
+};
+
 describe('conversation item memoization', () => {
   const createScreenshotExchange = (): Extract<
     GroupedConversationItem,
@@ -130,6 +139,89 @@ describe('conversation item memoization', () => {
   });
 });
 
+describe('deferred tool exchange rendering', () => {
+  it('does not format or mount details while the row is collapsed', () => {
+    const toolCall = createToolCall({
+      arguments: { query: 'deferred formatting' },
+      name: 'kilo_browser_navigate',
+      tabId: 7,
+    });
+    const result = {
+      id: 'tr-deferred-1',
+      ok: true,
+      toolCallId: toolCall.id,
+      type: 'tool-result' as const,
+      value: { nested: { count: 42 } },
+    };
+    const jsonStringify = vi.spyOn(JSON, 'stringify');
+
+    try {
+      const { container } = render(
+        <AgentConversationItemView item={{ result, toolCall, type: 'tool-exchange' }} />
+      );
+
+      expect(jsonStringify).not.toHaveBeenCalled();
+      expect(container.querySelector('details')?.open).toBe(false);
+      expect(container.querySelector('pre')).toBeNull();
+      expect(container.querySelector('img')).toBeNull();
+      expect(container.textContent).not.toContain('Arguments');
+      expect(container.textContent).not.toContain('Result');
+      expect(container.textContent).toContain('Navigate to a URL');
+      expect(container.textContent).toContain('completed');
+    } finally {
+      jsonStringify.mockRestore();
+    }
+  });
+
+  it('formats on expansion, reflects result updates, and unmounts details on collapse', () => {
+    const toolCall = createToolCall({
+      arguments: { query: 'updated' },
+      name: 'kilo_browser_navigate',
+      tabId: 7,
+    });
+    const firstResult = {
+      id: 'tr-deferred-2',
+      ok: true,
+      toolCallId: toolCall.id,
+      type: 'tool-result' as const,
+      value: 'first value',
+    };
+    const updatedResult = {
+      id: 'tr-deferred-2',
+      ok: true,
+      toolCallId: toolCall.id,
+      type: 'tool-result' as const,
+      value: 'updated value',
+    };
+    const view = render(
+      <AgentConversationItemView item={{ result: firstResult, toolCall, type: 'tool-exchange' }} />
+    );
+
+    expect(view.container.querySelector('pre')).toBeNull();
+    expandToolExchange(view.container);
+    expect(view.container.querySelector('details')?.open).toBe(true);
+    expect(view.container.textContent).toContain('Arguments');
+    expect(view.container.textContent).toContain('query');
+    expect(view.container.textContent).toContain('first value');
+
+    view.rerender(
+      <AgentConversationItemView
+        item={{ result: updatedResult, toolCall, type: 'tool-exchange' }}
+      />
+    );
+    expect(view.container.querySelector('details')?.open).toBe(true);
+    expect(view.container.textContent).toContain('updated value');
+    expect(view.container.textContent).not.toContain('first value');
+
+    expandToolExchange(view.container);
+    expect(view.container.querySelector('details')?.open).toBe(false);
+    expect(view.container.querySelector('pre')).toBeNull();
+    expect(view.container.textContent).not.toContain('Arguments');
+    expect(view.container.textContent).not.toContain('Result');
+    expect(view.container.textContent).toContain('Navigate to a URL');
+  });
+});
+
 describe('workflow tool exchange rendering', () => {
   const renderToolExchange = (
     toolCall: ToolCallEvent,
@@ -170,6 +262,7 @@ describe('workflow tool exchange rendering', () => {
     expect(container.textContent).toContain('completed');
     expect(container.textContent).toContain('Kilo - Wikipedia');
     expect(container.textContent).not.toContain('tab 7');
+    expandToolExchange(container);
     expect(container.textContent).toContain('workflowId');
     expect(container.textContent).toContain('42');
     expect(container.textContent).toContain('2');
@@ -195,6 +288,7 @@ describe('workflow tool exchange rendering', () => {
 
     expect(container.textContent).toContain('run_workflow');
     expect(container.textContent).toContain('failed');
+    expandToolExchange(container);
     expect(container.textContent).toContain('Workflow not found.');
   });
 
@@ -218,6 +312,8 @@ describe('workflow tool exchange rendering', () => {
 
     expect(container.textContent).toContain('search_workflows');
     expect(container.textContent).toContain('completed');
+    expandToolExchange(container);
+    expect(container.textContent).toContain('No workflows for this site.');
   });
 
   it('renders save_workflow with approval result', () => {
@@ -245,6 +341,7 @@ describe('workflow tool exchange rendering', () => {
 
     expect(container.textContent).toContain('save_workflow');
     expect(container.textContent).toContain('completed');
+    expandToolExchange(container);
     expect(container.textContent).toContain('"saved"');
     expect(container.textContent).toContain('"wf-new"');
   });
@@ -269,6 +366,7 @@ describe('workflow tool exchange rendering', () => {
 
     expect(container.textContent).toContain('delete_workflow');
     expect(container.textContent).toContain('completed');
+    expandToolExchange(container);
     expect(container.textContent).toContain('"deleted"');
   });
 
@@ -292,6 +390,8 @@ describe('workflow tool exchange rendering', () => {
 
     expect(container.textContent).toContain('save_memory');
     expect(container.textContent).toContain('completed');
+    expandToolExchange(container);
+    expect(container.textContent).toContain('mem-1');
   });
 });
 
@@ -323,6 +423,7 @@ describe('playwright browser tool exchange rendering', () => {
     expect(container.textContent).toContain('completed');
     expect(container.textContent).toContain('Example Domain');
     expect(container.textContent).not.toContain('tab 7');
+    expandToolExchange(container);
     expect(container.textContent).toContain('Arguments');
     expect(container.textContent).toContain('https://example.com');
     expect(container.textContent).toContain('Example Domain');
@@ -352,6 +453,8 @@ describe('playwright browser tool exchange rendering', () => {
 
     const { container } = render(<AgentConversationItemView item={item} />);
 
+    expect(container.querySelector('img')).toBeNull();
+    expandToolExchange(container);
     const image = container.querySelector('img');
     expect(image).not.toBeNull();
     expect(image?.getAttribute('src')).toContain('data:image/png;base64,');
@@ -392,9 +495,10 @@ describe('web MCP tool exchange rendering', () => {
     expect(container.textContent).toContain('search');
     expect(container.textContent).toContain('https://example.com');
     expect(container.textContent).toContain('completed');
+    expect(container.textContent).not.toContain('tab 7');
+    expandToolExchange(container);
     expect(container.textContent).toContain('Arguments');
     expect(container.textContent).toContain('query');
-    expect(container.textContent).not.toContain('tab 7');
   });
 });
 
@@ -426,6 +530,7 @@ describe('agent tool exchange rendering', () => {
     expect(container.textContent).toContain('read');
     expect(container.textContent).toContain('completed');
     expect(container.textContent).toContain('src/auth.ts');
+    expandToolExchange(container);
     expect(container.textContent).toContain('Arguments');
     expect(container.textContent).toContain('filePath');
     expect(container.textContent).toContain('Result');
@@ -458,6 +563,7 @@ describe('agent tool exchange rendering', () => {
 
     expect(container.textContent).toContain('read');
     expect(container.textContent).toContain('failed');
+    expandToolExchange(container);
     expect(container.textContent).toContain('Error');
     expect(container.textContent).toContain('File not found.');
   });
@@ -480,6 +586,7 @@ describe('agent tool exchange rendering', () => {
 
     expect(container.textContent).toContain('read');
     expect(container.textContent).toContain('running');
+    expandToolExchange(container);
     expect(container.textContent).toContain('Arguments');
     expect(container.textContent).not.toContain('Result');
   });
@@ -510,6 +617,8 @@ describe('agent tool exchange rendering', () => {
 
     const { container } = render(<AgentConversationItemView item={item} />);
 
+    expect(container.querySelector('img')).toBeNull();
+    expandToolExchange(container);
     const image = container.querySelector('img');
     expect(image).not.toBeNull();
     expect(image?.getAttribute('src')).toContain('data:image/png;base64,');
@@ -611,6 +720,7 @@ describe('running tool call rendering', () => {
     );
 
     expect(container.textContent).toContain('completed');
+    expandToolExchange(container);
     expect(container.textContent).not.toContain('Arguments');
     expect(container.textContent).toContain('Snapshot text');
   });

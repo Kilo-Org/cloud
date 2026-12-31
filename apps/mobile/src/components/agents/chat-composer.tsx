@@ -90,7 +90,10 @@ import {
   ChatComposerMeasure,
   type ChatComposerMeasureHandle,
 } from '@/components/agents/chat-composer-measure';
-import { resolveChatComposerControlState } from '@/components/agents/chat-composer-input-state';
+import {
+  isChatComposerControlLocked,
+  resolveChatComposerControlState,
+} from '@/components/agents/chat-composer-input-state';
 import { useReturnSendsMessagePreference } from '@/lib/hooks/use-return-sends-message-preference';
 import { selectReducedMotionEntrance, useMotionPolicy } from '@/lib/a11y/motion';
 import {
@@ -758,8 +761,7 @@ export function ChatComposer({
   // `isStreaming` is intentionally NOT a composer gate (see
   // `chat-composer-input-state.ts`); the user must remain able to type and
   // send while the agent runs.
-  const toolbarDisabled = disabled || sendDisabled || isSending;
-  const voiceDisabled = toolbarDisabled;
+  const voiceDisabled = isChatComposerControlLocked(disabled, sendDisabled, isSending);
 
   // One place text is written into the live input from an external caller
   // (slash-command select, Retry / Copy to composer). Sets text, selection,
@@ -1259,9 +1261,7 @@ export function ChatComposer({
     ).length;
     if (
       (trimmed.length === 0 && sendableAttachmentsCount === 0) ||
-      disabled ||
-      sendDisabled ||
-      isSending
+      isChatComposerControlLocked(disabled, sendDisabled, isSending)
     ) {
       return;
     }

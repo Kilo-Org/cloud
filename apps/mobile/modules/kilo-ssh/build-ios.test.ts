@@ -1,14 +1,6 @@
 /* eslint-disable import/no-nodejs-modules -- the build script test runs bash in an isolated temp root */
 import { execFileSync } from 'node:child_process';
-import {
-  chmodSync,
-  copyFileSync,
-  mkdirSync,
-  mkdtempSync,
-  readFileSync,
-  rmSync,
-  writeFileSync,
-} from 'node:fs';
+import { copyFileSync, mkdirSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { fileURLToPath } from 'node:url';
@@ -55,15 +47,16 @@ function runBuild(options?: { deviceTarget?: string; simTargets?: string[] }): {
   writeFileSync(join(rustDir, 'uniffi-bindgen.toml'), '');
 
   const record = (name: string): string =>
-    `#!/usr/bin/env bash\nprintf '%s %s\\n' '${name}' "$*" >> "${logPath}"\nexit 0\n`;
-  writeFileSync(bashEnvPath, 'uname() { echo Darwin; }\n');
-  writeFileSync(join(binDir, 'rustup'), record('rustup'));
-  writeFileSync(join(binDir, 'cargo'), record('cargo'));
-  writeFileSync(join(binDir, 'lipo'), record('lipo'));
-  writeFileSync(join(binDir, 'xcodebuild'), record('xcodebuild'));
-  for (const name of ['rustup', 'cargo', 'lipo', 'xcodebuild']) {
-    chmodSync(join(binDir, name), 0o755);
-  }
+    `${name}() {\n  printf '%s %s\\n' '${name}' "$*" >> "${logPath}"\n}\n`;
+  // Fake commands are shell functions so the suite does not need an executable
+  // temp filesystem (some runners mount TMPDIR noexec). The build scripts run
+  // under bash and invoke these commands directly, and exporting the functions
+  // lets bash subshells inherit them too.
+  const fakes = ['rustup', 'cargo', 'lipo', 'xcodebuild'];
+  writeFileSync(
+    bashEnvPath,
+    `uname() { echo Darwin; }\n${fakes.map(name => record(name)).join('')}export -f uname ${fakes.join(' ')}\n`
+  );
 
   try {
     execFileSync('bash', [join(scriptsDir, 'build-ios.sh')], {

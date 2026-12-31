@@ -1,7 +1,6 @@
 /* eslint-disable import/no-nodejs-modules -- the build script test runs bash in an isolated temp root */
 import { execFileSync } from 'node:child_process';
 import {
-  chmodSync,
   copyFileSync,
   existsSync,
   mkdirSync,
@@ -57,6 +56,7 @@ function runBuild({ cargoNdkInstalled }: { cargoNdkInstalled: boolean }): RunRes
   );
   const legacyStalePath = join(legacyKotlinOutDir, 'Legacy.kt');
   const logPath = join(root, 'commands.log');
+  const bashEnvPath = join(root, 'bash-env.sh');
   for (const directory of [
     binDir,
     scriptsDir,
@@ -81,19 +81,22 @@ function runBuild({ cargoNdkInstalled }: { cargoNdkInstalled: boolean }): RunRes
   writeFileSync(join(rustDir, 'uniffi-bindgen', 'Cargo.toml'), '');
   writeFileSync(join(rustDir, 'uniffi-bindgen.toml'), '');
 
-  const record = (name: string): string =>
-    `#!/usr/bin/env bash\nprintf '%s %s\\n' '${name}' "$*" >> "${logPath}"\nexit 0\n`;
-  writeFileSync(join(binDir, 'rustup'), record('rustup'));
-  writeFileSync(
-    join(binDir, 'cargo'),
-    `#!/usr/bin/env bash\nprintf '%s %s\\n' 'cargo' "$*" >> "${logPath}"\nmkdir -p "${jniDir}" "${kotlinOutDir}"\nexit 0\n`
-  );
-  chmodSync(join(binDir, 'rustup'), 0o755);
-  chmodSync(join(binDir, 'cargo'), 0o755);
+  const record = (name: string, extra = ''): string =>
+    `${name}() {\n  printf '%s %s\\n' '${name}' "$*" >> "${logPath}"\n${extra}}\n`;
+  // Fake commands are shell functions so the suite does not need an executable
+  // temp filesystem (some runners mount TMPDIR noexec). The build scripts run
+  // under bash and invoke these commands directly, and exporting the functions
+  // lets bash subshells inherit them too.
+  const fakes = ['rustup', 'cargo'];
+  const definitions = [
+    record('rustup'),
+    record('cargo', `  mkdir -p "${jniDir}" "${kotlinOutDir}"\n`),
+  ];
   if (cargoNdkInstalled) {
-    writeFileSync(join(binDir, 'cargo-ndk'), '#!/usr/bin/env bash\nexit 0\n');
-    chmodSync(join(binDir, 'cargo-ndk'), 0o755);
+    fakes.push('cargo-ndk');
+    definitions.push(record('cargo-ndk'));
   }
+  writeFileSync(bashEnvPath, `${definitions.join('')}export -f ${fakes.join(' ')}\n`);
 
   execFileSync('bash', [join(scriptsDir, 'build-android.sh'), 'arm64-v8a'], {
     env: {
@@ -101,6 +104,7 @@ function runBuild({ cargoNdkInstalled }: { cargoNdkInstalled: boolean }): RunRes
       HOME: home,
       ANDROID_NDK_HOME: ndkDir,
       PATH: `${binDir}:/usr/bin:/bin`,
+      BASH_ENV: bashEnvPath,
     },
     stdio: 'pipe',
   });

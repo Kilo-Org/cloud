@@ -23,6 +23,9 @@ export type EnvironmentBuildPublicState = (typeof ENVIRONMENT_BUILD_PUBLIC_STATE
 export const ENVIRONMENT_BUILD_OUTCOMES = ['succeeded', 'failed', 'canceled', 'obsolete'] as const;
 export type EnvironmentBuildOutcome = (typeof ENVIRONMENT_BUILD_OUTCOMES)[number];
 
+/** Maximum number of environment ids accepted by one build-status batch request. */
+export const ENVIRONMENT_BUILD_STATUS_BATCH_MAX = 100;
+
 export const ENVIRONMENT_BUILD_ACTIVE_STATES = [
   'queued',
   'preparing',

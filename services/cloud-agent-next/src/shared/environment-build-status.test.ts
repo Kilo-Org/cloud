@@ -248,6 +248,13 @@ describe('environment build status contracts', () => {
     expect(shared.classifyEnvironmentBuildStage).toBe(canonical.classifyEnvironmentBuildStage);
     expect(shared.classifyEnvironmentBuildFailure).toBe(canonical.classifyEnvironmentBuildFailure);
     expect(shared.classifyEnvironmentBuildAction).toBe(canonical.classifyEnvironmentBuildAction);
+    expect(shared.ENVIRONMENT_BUILD_STATUS_BATCH_MAX).toBe(
+      canonical.ENVIRONMENT_BUILD_STATUS_BATCH_MAX
+    );
+    expect(sdk.ENVIRONMENT_BUILD_STATUS_BATCH_MAX).toBe(
+      canonical.ENVIRONMENT_BUILD_STATUS_BATCH_MAX
+    );
+    expect(canonical.ENVIRONMENT_BUILD_STATUS_BATCH_MAX).toBe(100);
     expect(sdk.ENVIRONMENT_BUILD_STAGE_CODES).toBe(canonical.ENVIRONMENT_BUILD_STAGE_CODES);
     expect(sdk.ENVIRONMENT_BUILD_FAILURE_REASONS).toBe(canonical.ENVIRONMENT_BUILD_FAILURE_REASONS);
     expect(sdk.ENVIRONMENT_BUILD_FAILURE_CODES).toBe(canonical.ENVIRONMENT_BUILD_FAILURE_CODES);

@@ -1,1 +1,1 @@
-export declare const KILO_WEB_HOST: string, ANDROID_PACKAGE_NAME: string;
+export declare const KILO_WEB_HOST: 'app.kilo.ai', ANDROID_PACKAGE_NAME: 'com.kilocode.kiloapp';

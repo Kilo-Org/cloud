@@ -18,6 +18,7 @@ describe('UNIVERSAL_LINK_PATH_PATTERNS', () => {
 
 describe('Production web host', () => {
   it('keeps the mobile APP_HOST in sync with KILO_WEB_HOST', () => {
+    expect(APP_HOST).toBe('app.kilo.ai');
     expect(APP_HOST).toBe(KILO_WEB_HOST);
   });
 });

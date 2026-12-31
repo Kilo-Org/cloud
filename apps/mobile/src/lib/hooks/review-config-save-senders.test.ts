@@ -5,7 +5,18 @@ import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 import { bumpAuthEpoch, currentAuthEpoch } from '@/lib/auth/auth-epoch';
 import { setSignOutActive } from '@/lib/auth/sign-out-state';
 import { type ReviewConfigData } from '@/lib/code-reviewer-config';
+import { defaultCouncilConfig } from '@/lib/code-reviewer-council';
 
+import {
+  type CouncilSaveVars,
+  getCouncilSaveSender,
+  scheduleCouncilSend,
+} from './council-save-senders';
+import {
+  getRepoSelectionSender,
+  type RepoSelectionSaveVars,
+  scheduleSend,
+} from './repo-selection-senders';
 import {
   claimReviewConfigSettle,
   clearReviewConfigSaveSenders,
@@ -13,6 +24,7 @@ import {
   flushPendingReviewConfigSave,
   getReviewConfigSaveDispatchMeta,
   getReviewConfigSaveSender,
+  hasPendingReviewConfigSave,
   mergePendingReviewConfigPatch,
   releaseReviewConfigSave,
   REVIEW_CONFIG_SAVE_DEBOUNCE_MS,
@@ -377,5 +389,82 @@ describe('review config save senders', () => {
 
     expect(claimReviewConfigSettle(sender.key)).toBe(true);
     expect(claimReviewConfigSettle(sender.key)).toBe(false);
+  });
+
+  it('flushes pending repository-selection and council writes for the same key', async () => {
+    const epoch = currentAuthEpoch();
+    const key = '00000000-0000-4000-8000-000000000010:github';
+
+    const repoAsync = vi.fn<(vars: RepoSelectionSaveVars) => Promise<void>>(() =>
+      Promise.resolve()
+    );
+    const repo = getRepoSelectionSender(key, epoch);
+    repo.serverSelection = [];
+    repo.pendingSelection = [1];
+    repo.mutateAsync = repoAsync;
+    scheduleSend(repo);
+
+    const council = defaultCouncilConfig();
+    const councilAsync = vi.fn<(vars: CouncilSaveVars) => Promise<void>>(() => Promise.resolve());
+    const councilSender = getCouncilSaveSender(key, epoch);
+    councilSender.serverState = {
+      council,
+      storedCouncil: council,
+      councilEnabledRepositoryIds: [],
+    };
+    councilSender.pendingState = { council, councilEnabledRepositoryIds: [1] };
+    councilSender.mutateAsync = councilAsync;
+    scheduleCouncilSend(councilSender);
+
+    expect(hasPendingReviewConfigSave(key, epoch)).toBe(true);
+
+    await flushPendingReviewConfigSave(key, epoch);
+
+    expect(repoAsync).toHaveBeenCalledTimes(1);
+    expect(repoAsync.mock.calls[0]?.[0]).toEqual({
+      add: [1],
+      remove: [],
+      optimisticSelection: [1],
+      authEpoch: epoch,
+    });
+    expect(councilAsync).toHaveBeenCalledTimes(1);
+    expect(councilAsync.mock.calls[0]?.[0]?.patch).toEqual({
+      councilEnabledRepositoryIds: [1],
+    });
+
+    vi.advanceTimersByTime(REVIEW_CONFIG_SAVE_DEBOUNCE_MS);
+    expect(repoAsync).toHaveBeenCalledTimes(1);
+    expect(councilAsync).toHaveBeenCalledTimes(1);
+  });
+
+  it('clears pending repository-selection and council timers with the shared registry', () => {
+    const epoch = currentAuthEpoch();
+    const key = '00000000-0000-4000-8000-000000000011:github';
+
+    const repoMutate = vi.fn<(vars: RepoSelectionSaveVars) => void>();
+    const repo = getRepoSelectionSender(key, epoch);
+    repo.serverSelection = [];
+    repo.pendingSelection = [1];
+    repo.mutate = repoMutate;
+    scheduleSend(repo);
+
+    const councilMutate = vi.fn<(vars: CouncilSaveVars) => void>();
+    const council = defaultCouncilConfig();
+    const councilSender = getCouncilSaveSender(key, epoch);
+    councilSender.serverState = {
+      council,
+      storedCouncil: council,
+      councilEnabledRepositoryIds: [],
+    };
+    councilSender.pendingState = { council, councilEnabledRepositoryIds: [1] };
+    councilSender.mutate = councilMutate;
+    scheduleCouncilSend(councilSender);
+
+    clearReviewConfigSaveSenders();
+    vi.advanceTimersByTime(REVIEW_CONFIG_SAVE_DEBOUNCE_MS);
+
+    expect(reviewConfigSaveSenderCount()).toBe(0);
+    expect(repoMutate).not.toHaveBeenCalled();
+    expect(councilMutate).not.toHaveBeenCalled();
   });
 });

@@ -1,7 +1,15 @@
-import { isCurrentAuthEpoch } from '@/lib/auth/auth-epoch';
-import { isSignOutActive } from '@/lib/auth/sign-out-state';
+import {
+  clearReviewConfigSaveSenders,
+  getReviewConfigSaveSender,
+  isReviewConfigSaveEpochCurrent,
+  REVIEW_CONFIG_SAVE_DEBOUNCE_MS,
+  type ReviewConfigSaveAuxSlot,
+} from '@/lib/hooks/review-config-save-senders';
 
-export const REPO_SELECTION_DEBOUNCE_MS = 500;
+export {
+  isReviewConfigSaveEpochCurrent as isRepoSelectionEpochCurrent,
+  REVIEW_CONFIG_SAVE_DEBOUNCE_MS as REPO_SELECTION_DEBOUNCE_MS,
+};
 
 type RepoSelectionDelta = {
   add: (number | string)[];
@@ -24,39 +32,101 @@ export type RepoSelectionSender = {
   serverSelection: (number | string)[] | null;
   // The mutation trigger of the hook instance that currently owns this key.
   mutate: ((vars: RepoSelectionSaveVars) => void) | null;
+  // The async mutation trigger, when available, used to await a flush.
+  mutateAsync?: ((vars: RepoSelectionSaveVars) => Promise<void>) | null;
   // The auth epoch this sender's selections belong to.
   epoch: number;
 };
 
-// One pending debounced send per scope+platform. The timer closes over the
-// sender state, so a remount never retargets an older timer. Each entry
-// records the auth epoch it was created under, and an entry created under
-// another epoch is replaced before it is read.
-const repoSelectionSenders = new Map<string, RepoSelectionSender>();
+type RegisteredRepoSelectionSender = RepoSelectionSender & ReviewConfigSaveAuxSlot;
 
-/**
- * True while `epoch` is the current auth epoch and no sign-out teardown is in
- * flight. The debounce fire, the refetch resync, and the save callbacks check
- * it before they read or write the shared sender entry.
- */
-export function isRepoSelectionEpochCurrent(epoch: number): boolean {
-  return isCurrentAuthEpoch(epoch) && !isSignOutActive();
+function buildRepoSelectionVars(sender: RepoSelectionSender): RepoSelectionSaveVars | null {
+  if (!isReviewConfigSaveEpochCurrent(sender.epoch)) {
+    sender.pendingSelection = null;
+    return null;
+  }
+  const pending = sender.pendingSelection;
+  if (pending === null) {
+    return null;
+  }
+  const server = sender.serverSelection ?? [];
+  const serverSet = new Set(server);
+  const pendingSet = new Set(pending);
+  const add = pending.filter(id => !serverSet.has(id));
+  const remove = server.filter(id => !pendingSet.has(id));
+  if (add.length === 0 && remove.length === 0) {
+    // The intent now equals the server state, so nothing is left to send.
+    // Clear it so a later refetch does not mistake it for live user intent.
+    sender.pendingSelection = null;
+    return null;
+  }
+  return { add, remove, optimisticSelection: pending, authEpoch: sender.epoch };
 }
 
-export function getRepoSelectionSender(key: string, epoch: number): RepoSelectionSender {
-  const existing = repoSelectionSenders.get(key);
-  if (existing?.epoch === epoch) {
-    return existing;
+function dispatchRepoSelectionSend(sender: RepoSelectionSender): RepoSelectionSaveVars | null {
+  const vars = buildRepoSelectionVars(sender);
+  if (vars === null) {
+    return null;
   }
-  clearTimeout(existing?.timer ?? undefined);
-  const sender: RepoSelectionSender = {
+  sender.mutate?.(vars);
+  return vars;
+}
+
+function flushRepoSelectionSend(sender: RepoSelectionSender): Promise<void> | null {
+  if (sender.timer !== null) {
+    clearTimeout(sender.timer);
+    sender.timer = null;
+  }
+  const vars = buildRepoSelectionVars(sender);
+  if (vars === null) {
+    return null;
+  }
+  if (sender.mutateAsync != null) {
+    const mutateAsync = sender.mutateAsync;
+    return (async () => {
+      try {
+        await mutateAsync(vars);
+      } catch {
+        // The save mutation reports its own failure and rolls back its baseline.
+      }
+    })();
+  }
+  if (sender.mutate === null) {
+    return null;
+  }
+  sender.mutate(vars);
+  return Promise.resolve();
+}
+
+function createRepoSelectionSender(epoch: number): RegisteredRepoSelectionSender {
+  const sender: RegisteredRepoSelectionSender = {
     timer: null,
     pendingSelection: null,
     serverSelection: null,
     mutate: null,
+    mutateAsync: null,
     epoch,
+    isIdle: () => sender.timer === null && sender.pendingSelection === null,
+    hasPending: () => sender.timer !== null || sender.pendingSelection !== null,
+    clearTimer: () => {
+      if (sender.timer !== null) {
+        clearTimeout(sender.timer);
+        sender.timer = null;
+      }
+    },
+    flush: () => flushRepoSelectionSend(sender),
   };
-  repoSelectionSenders.set(key, sender);
+  return sender;
+}
+
+export function getRepoSelectionSender(key: string, epoch: number): RepoSelectionSender {
+  const canonical = getReviewConfigSaveSender(key, epoch);
+  const existing = canonical.aux.get('repoSelection');
+  if (existing !== undefined) {
+    return existing as RegisteredRepoSelectionSender;
+  }
+  const sender = createRepoSelectionSender(epoch);
+  canonical.aux.set('repoSelection', sender);
   return sender;
 }
 
@@ -65,10 +135,7 @@ export function getRepoSelectionSender(key: string, epoch: number): RepoSelectio
  * `clearSessionScopedState` calls this from the account boundary.
  */
 export function clearRepoSelectionSenders(): void {
-  for (const sender of repoSelectionSenders.values()) {
-    clearTimeout(sender.timer ?? undefined);
-  }
-  repoSelectionSenders.clear();
+  clearReviewConfigSaveSenders();
 }
 
 export function sameSelection(
@@ -88,7 +155,7 @@ export function sameSelection(
   return a.every(id => inB.has(id));
 }
 
-// Schedules the trailing-edge 500ms send. The delta is computed at fire time
+// Schedules the trailing-edge debounced send. The delta is computed at fire time
 // from the module-level pending/server selections, so no intermediate rapid
 // toggle is lost and a refetch that clobbers the optimistic cache cannot
 // collapse the send to an empty delta.
@@ -98,25 +165,6 @@ export function scheduleSend(sender: RepoSelectionSender): void {
   }
   sender.timer = setTimeout(() => {
     sender.timer = null;
-    if (!isRepoSelectionEpochCurrent(sender.epoch)) {
-      sender.pendingSelection = null;
-      return;
-    }
-    const pending = sender.pendingSelection;
-    if (pending === null) {
-      return;
-    }
-    const server = sender.serverSelection ?? [];
-    const serverSet = new Set(server);
-    const pendingSet = new Set(pending);
-    const add = pending.filter(id => !serverSet.has(id));
-    const remove = server.filter(id => !pendingSet.has(id));
-    if (add.length === 0 && remove.length === 0) {
-      // The intent now equals the server state, so nothing is left to send.
-      // Clear it so a later refetch does not mistake it for live user intent.
-      sender.pendingSelection = null;
-      return;
-    }
-    sender.mutate?.({ add, remove, optimisticSelection: pending, authEpoch: sender.epoch });
-  }, REPO_SELECTION_DEBOUNCE_MS);
+    dispatchRepoSelectionSend(sender);
+  }, REVIEW_CONFIG_SAVE_DEBOUNCE_MS);
 }

@@ -155,7 +155,11 @@ export function useRepoSelectionToggle(scope: string, platform: ReviewerPlatform
 
   // The mutate trigger is published only while the mount's epoch is current.
   if (isRepoSelectionEpochCurrent(epoch)) {
-    getRepoSelectionSender(senderKey, epoch).mutate = deltaSave.mutate;
+    const sender = getRepoSelectionSender(senderKey, epoch);
+    sender.mutate = deltaSave.mutate;
+    sender.mutateAsync = async vars => {
+      await deltaSave.mutateAsync(vars);
+    };
   }
   const queryKeyHash = hashKey(queryKey);
 

@@ -129,7 +129,11 @@ export function useCouncilConfigSave(scope: string, platform: ReviewerPlatform) 
 
   // The mutate trigger is published only while the mount's epoch is current.
   if (isCouncilSaveEpochCurrent(epoch)) {
-    getCouncilSaveSender(senderKey, epoch).mutate = save.mutate;
+    const sender = getCouncilSaveSender(senderKey, epoch);
+    sender.mutate = save.mutate;
+    sender.mutateAsync = async vars => {
+      await save.mutateAsync(vars);
+    };
   }
   const queryKeyHash = hashKey(queryKey);
 

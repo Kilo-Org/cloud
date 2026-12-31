@@ -1,14 +1,21 @@
-import { isCurrentAuthEpoch } from '@/lib/auth/auth-epoch';
-import { isSignOutActive } from '@/lib/auth/sign-out-state';
 import { type CouncilConfig } from '@/lib/code-reviewer-config';
+import {
+  clearReviewConfigSaveSenders,
+  getReviewConfigSaveSender,
+  isReviewConfigSaveEpochCurrent,
+  REVIEW_CONFIG_SAVE_DEBOUNCE_MS,
+  REVIEW_CONFIG_SAVE_SENDER_IDLE_TTL_MS,
+  REVIEW_CONFIG_SAVE_SENDERS_MAX,
+  type ReviewConfigSaveAuxSlot,
+  reviewConfigSaveSenderCount,
+} from '@/lib/hooks/review-config-save-senders';
 
-export const COUNCIL_SAVE_DEBOUNCE_MS = 500;
-
-/** Upper bound on remembered scope+platform senders before idle ones are evicted. */
-export const COUNCIL_SAVE_SENDERS_MAX = 32;
-
-/** How long an idle sender (no timer, intent, or in-flight save) is kept. */
-export const COUNCIL_SAVE_SENDER_IDLE_TTL_MS = 10 * 60 * 1000;
+export {
+  isReviewConfigSaveEpochCurrent as isCouncilSaveEpochCurrent,
+  REVIEW_CONFIG_SAVE_DEBOUNCE_MS as COUNCIL_SAVE_DEBOUNCE_MS,
+  REVIEW_CONFIG_SAVE_SENDER_IDLE_TTL_MS as COUNCIL_SAVE_SENDER_IDLE_TTL_MS,
+  REVIEW_CONFIG_SAVE_SENDERS_MAX as COUNCIL_SAVE_SENDERS_MAX,
+};
 
 /** The council fields one coalesced write touches. */
 type CouncilSavePatch = {
@@ -55,94 +62,15 @@ type CouncilSaveSender = {
   inFlight: CouncilSaveInFlight[];
   // The mutation trigger of the hook instance that currently owns this key.
   mutate: ((vars: CouncilSaveVars) => void) | null;
+  // The async mutation trigger, when available, used to await a flush.
+  mutateAsync?: ((vars: CouncilSaveVars) => Promise<void>) | null;
   // The auth epoch this sender's state belongs to.
   epoch: number;
   // Last read/write time, used to bound the idle sender cache.
   touchedAt: number;
 };
 
-// One pending debounced send per scope+platform. The timer closes over the
-// sender state, so a remount never retargets an older timer. Each entry records
-// the auth epoch it was created under, and an entry created under another
-// epoch is replaced before it is read.
-const councilSaveSenders = new Map<string, CouncilSaveSender>();
-
-/**
- * True while `epoch` is the current auth epoch and no sign-out teardown is in
- * flight. The debounce fire, the refetch resync, and the save callbacks check
- * it before they read or write the shared sender entry.
- */
-export function isCouncilSaveEpochCurrent(epoch: number): boolean {
-  return isCurrentAuthEpoch(epoch) && !isSignOutActive();
-}
-
-function isIdleCouncilSaveSender(sender: CouncilSaveSender): boolean {
-  return sender.timer === null && sender.pendingState === null && sender.inFlight.length === 0;
-}
-
-function pruneCouncilSaveSenders(now: number): void {
-  for (const [key, sender] of councilSaveSenders) {
-    if (
-      isIdleCouncilSaveSender(sender) &&
-      now - sender.touchedAt >= COUNCIL_SAVE_SENDER_IDLE_TTL_MS
-    ) {
-      councilSaveSenders.delete(key);
-    }
-  }
-  if (councilSaveSenders.size < COUNCIL_SAVE_SENDERS_MAX) {
-    return;
-  }
-  const idle = [...councilSaveSenders.entries()]
-    .filter(([, sender]) => isIdleCouncilSaveSender(sender))
-    .sort((a, b) => a[1].touchedAt - b[1].touchedAt);
-  for (const [key] of idle) {
-    if (councilSaveSenders.size < COUNCIL_SAVE_SENDERS_MAX) {
-      break;
-    }
-    councilSaveSenders.delete(key);
-  }
-}
-
-export function getCouncilSaveSender(key: string, epoch: number): CouncilSaveSender {
-  const now = Date.now();
-  const existing = councilSaveSenders.get(key);
-  if (existing?.epoch === epoch) {
-    existing.touchedAt = now;
-    return existing;
-  }
-  clearTimeout(existing?.timer ?? undefined);
-  if (existing !== undefined) {
-    councilSaveSenders.delete(key);
-  }
-  pruneCouncilSaveSenders(now);
-  const sender: CouncilSaveSender = {
-    timer: null,
-    pendingState: null,
-    serverState: null,
-    inFlight: [],
-    mutate: null,
-    epoch,
-    touchedAt: now,
-  };
-  councilSaveSenders.set(key, sender);
-  return sender;
-}
-
-/**
- * Drops every pending debounced send together with its armed timer.
- * `clearSessionScopedState` calls this from the account boundary.
- */
-export function clearCouncilSaveSenders(): void {
-  for (const sender of councilSaveSenders.values()) {
-    clearTimeout(sender.timer ?? undefined);
-  }
-  councilSaveSenders.clear();
-}
-
-/** Test-only: how many scope+platform senders are currently retained. */
-export function councilSaveSenderCount(): number {
-  return councilSaveSenders.size;
-}
+type RegisteredCouncilSaveSender = CouncilSaveSender & ReviewConfigSaveAuxSlot;
 
 function sameIds(a: readonly (number | string)[], b: readonly (number | string)[]): boolean {
   if (a.length !== b.length) {
@@ -269,6 +197,151 @@ export function reconcilePendingCouncilSave(sender: CouncilSaveSender): void {
   }
 }
 
+function buildCouncilSaveVars(sender: CouncilSaveSender): CouncilSaveVars | null {
+  if (!isReviewConfigSaveEpochCurrent(sender.epoch)) {
+    sender.pendingState = null;
+    return null;
+  }
+  const pending = sender.pendingState;
+  const server = sender.serverState;
+  if (pending === null || server === null) {
+    return null;
+  }
+  const inFlight = sender.inFlight;
+  // The server will move past `serverState` as the dispatched saves settle,
+  // so compare the intent against the state those patches project.
+  // Comparing only against the last confirmed snapshot would drop a revert
+  // made while an earlier save is still in flight (or after it moved the
+  // target).
+  const baseline = projectedCouncilState(sender) ?? server;
+  const councilChanged = !sameCouncil(pending.council, baseline.council);
+  const idsChanged = !sameIds(
+    pending.councilEnabledRepositoryIds,
+    baseline.councilEnabledRepositoryIds
+  );
+  if (!councilChanged && !idsChanged) {
+    // While a save is in flight, keep the intent so the settle callbacks can
+    // confirm it or roll it back against the failed save. Only a confirmed
+    // match may clear it.
+    if (inFlight.length > 0) {
+      return null;
+    }
+    // The intent now equals the server state, so nothing is left to send.
+    // Clear it so a later refetch does not mistake it for live user intent.
+    sender.pendingState = null;
+    return null;
+  }
+  const patch: CouncilSavePatch = {};
+  // An opt-in only runs against a stored council, so a write that adds one
+  // while the server has no stored council must carry the council config too.
+  if (councilChanged || (server.storedCouncil === null && idsChanged)) {
+    patch.council = pending.council;
+  }
+  // Turning the council off clears the opt-in list in the same patch: keeping
+  // the ids would reactivate every repository when the switch went back on.
+  if (idsChanged || (councilChanged && !pending.council.enabled)) {
+    patch.councilEnabledRepositoryIds = pending.councilEnabledRepositoryIds;
+  }
+  const optimisticState: CouncilSaveState = {
+    council: pending.council,
+    councilEnabledRepositoryIds: pending.councilEnabledRepositoryIds,
+  };
+  return {
+    patch,
+    optimisticState,
+    authEpoch: sender.epoch,
+  };
+}
+
+function dispatchCouncilSend(
+  sender: CouncilSaveSender,
+  mode: 'debounce' | 'flush'
+): Promise<void> | null {
+  sender.touchedAt = Date.now();
+  const vars = buildCouncilSaveVars(sender);
+  if (vars === null) {
+    return null;
+  }
+  if (mode === 'flush' && sender.mutateAsync != null) {
+    const mutateAsync = sender.mutateAsync;
+    sender.inFlight.push({ patch: vars.patch, optimisticState: vars.optimisticState });
+    return (async () => {
+      try {
+        await mutateAsync(vars);
+      } catch {
+        // The save mutation reports its own failure and rolls back its baseline.
+      }
+    })();
+  }
+  const mutate = sender.mutate;
+  if (mutate === null) {
+    return null;
+  }
+  sender.inFlight.push({ patch: vars.patch, optimisticState: vars.optimisticState });
+  mutate(vars);
+  return mode === 'flush' ? Promise.resolve() : null;
+}
+
+function flushCouncilSend(sender: CouncilSaveSender): Promise<void> | null {
+  if (sender.timer !== null) {
+    clearTimeout(sender.timer);
+    sender.timer = null;
+  }
+  return dispatchCouncilSend(sender, 'flush');
+}
+
+function createCouncilSaveSender(epoch: number, touchedAt: number): RegisteredCouncilSaveSender {
+  const sender: RegisteredCouncilSaveSender = {
+    timer: null,
+    pendingState: null,
+    serverState: null,
+    inFlight: [],
+    mutate: null,
+    mutateAsync: null,
+    epoch,
+    touchedAt,
+    isIdle: () =>
+      sender.timer === null && sender.pendingState === null && sender.inFlight.length === 0,
+    hasPending: () =>
+      sender.timer !== null || sender.pendingState !== null || sender.inFlight.length > 0,
+    clearTimer: () => {
+      if (sender.timer !== null) {
+        clearTimeout(sender.timer);
+        sender.timer = null;
+      }
+    },
+    flush: () => flushCouncilSend(sender),
+  };
+  return sender;
+}
+
+export function getCouncilSaveSender(key: string, epoch: number): CouncilSaveSender {
+  const now = Date.now();
+  const canonical = getReviewConfigSaveSender(key, epoch);
+  const existing = canonical.aux.get('council');
+  if (existing !== undefined) {
+    const sender = existing as RegisteredCouncilSaveSender;
+    sender.touchedAt = now;
+    return sender;
+  }
+  const sender = createCouncilSaveSender(epoch, now);
+  canonical.aux.set('council', sender);
+  return sender;
+}
+
+/**
+ * Drops every pending debounced send together with its armed timer.
+ * `clearSessionScopedState` calls this from the account boundary.
+ */
+export function clearCouncilSaveSenders(): void {
+  clearReviewConfigSaveSenders();
+}
+
+/** Test-only: how many scope+platform senders are currently retained. */
+export function councilSaveSenderCount(): number {
+  return reviewConfigSaveSenderCount();
+}
+
 /**
  * Schedules a trailing-edge debounced send. The patch is computed at fire time
  * from the pending intent and where the server will land once the saves already
@@ -283,64 +356,6 @@ export function scheduleCouncilSend(sender: CouncilSaveSender): void {
   }
   sender.timer = setTimeout(() => {
     sender.timer = null;
-    sender.touchedAt = Date.now();
-    if (!isCouncilSaveEpochCurrent(sender.epoch)) {
-      sender.pendingState = null;
-      return;
-    }
-    const pending = sender.pendingState;
-    const server = sender.serverState;
-    if (pending === null || server === null) {
-      return;
-    }
-    const inFlight = sender.inFlight;
-    // The server will move past `serverState` as the dispatched saves settle,
-    // so compare the intent against the state those patches project.
-    // Comparing only against the last confirmed snapshot would drop a revert
-    // made while an earlier save is still in flight (or after it moved the
-    // target).
-    const baseline = projectedCouncilState(sender) ?? server;
-    const councilChanged = !sameCouncil(pending.council, baseline.council);
-    const idsChanged = !sameIds(
-      pending.councilEnabledRepositoryIds,
-      baseline.councilEnabledRepositoryIds
-    );
-    if (!councilChanged && !idsChanged) {
-      // While a save is in flight, keep the intent so the settle callbacks can
-      // confirm it or roll it back against the failed save. Only a confirmed
-      // match may clear it.
-      if (inFlight.length > 0) {
-        return;
-      }
-      // The intent now equals the server state, so nothing is left to send.
-      // Clear it so a later refetch does not mistake it for live user intent.
-      sender.pendingState = null;
-      return;
-    }
-    const patch: CouncilSavePatch = {};
-    // An opt-in only runs against a stored council, so a write that adds one
-    // while the server has no stored council must carry the council config too.
-    if (councilChanged || (server.storedCouncil === null && idsChanged)) {
-      patch.council = pending.council;
-    }
-    // Turning the council off clears the opt-in list in the same patch: keeping
-    // the ids would reactivate every repository when the switch went back on.
-    if (idsChanged || (councilChanged && !pending.council.enabled)) {
-      patch.councilEnabledRepositoryIds = pending.councilEnabledRepositoryIds;
-    }
-    const mutate = sender.mutate;
-    if (mutate === null) {
-      return;
-    }
-    const optimisticState: CouncilSaveState = {
-      council: pending.council,
-      councilEnabledRepositoryIds: pending.councilEnabledRepositoryIds,
-    };
-    sender.inFlight.push({ patch, optimisticState });
-    mutate({
-      patch,
-      optimisticState,
-      authEpoch: sender.epoch,
-    });
-  }, COUNCIL_SAVE_DEBOUNCE_MS);
+    void dispatchCouncilSend(sender, 'debounce');
+  }, REVIEW_CONFIG_SAVE_DEBOUNCE_MS);
 }

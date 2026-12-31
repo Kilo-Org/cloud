@@ -6,8 +6,11 @@ import {
   listRetiringOrgSessions,
   moveOrgSessionToRetiring,
   onOrgSessionChange,
+  orgRecordKey,
   orgSessionChanges,
   readOrgSession,
+  readRetiringOrgSession,
+  retiringRecordKey,
   utsOrgSessionStore,
   writeOrgSession,
   writeRetiringOrgSession,
@@ -38,6 +41,8 @@ class FakeRequest extends EventTarget {
   }
 }
 
+let fullStoreScanCount = 0;
+
 class FakeObjectStore {
   readonly name: string;
   private readonly data: Map<string, unknown>;
@@ -61,12 +66,14 @@ class FakeObjectStore {
     this.tx.scheduleComplete();
   }
   getAllKeys(): FakeRequest {
+    fullStoreScanCount += 1;
     const request = new FakeRequest(() => [...this.data.keys()], this.tx);
     request.start();
     this.tx.scheduleComplete();
     return request;
   }
   getAll(): FakeRequest {
+    fullStoreScanCount += 1;
     const request = new FakeRequest(() => [...this.data.values()], this.tx);
     request.start();
     this.tx.scheduleComplete();
@@ -235,6 +242,7 @@ describe('environment-separated organization storage', () => {
   let fake = new FakeIndexedDB();
   beforeEach(() => {
     fake = new FakeIndexedDB();
+    fullStoreScanCount = 0;
     vi.stubGlobal('indexedDB', fake);
   });
   afterEach(() => {
@@ -267,6 +275,50 @@ describe('environment-separated organization storage', () => {
       created: [{ closed: false }],
       openCalls: ['kilo-uts-org-development'],
     });
+  });
+
+  it('reads a retiring record by exact key without scanning the store', async () => {
+    const key = retiringRecordKey(identity, revoking.grantId);
+    await writeRetiringOrgSession('development', identity, revoking);
+    await writeOrgSession('development', identity, revoking);
+    fullStoreScanCount = 0;
+
+    await expect(readRetiringOrgSession('development', identity, key)).resolves.toStrictEqual(
+      revoking
+    );
+    expect(fullStoreScanCount).toBe(0);
+  });
+
+  it('treats a missing or non-retiring record at the key as absent', async () => {
+    const active = {
+      account: {
+        grantId: '11111111-1111-4111-8111-111111111111',
+        subject: accountId,
+      },
+      keys: {},
+      kind: 'active' as const,
+      organizationId,
+      refreshToken,
+    };
+    // eslint-disable-next-line typescript/no-unsafe-type-assertion -- test writes a raw active record without real crypto keys
+    await writeOrgSession('development', identity, active as unknown as OrgSessionRecord);
+    await writeRetiringOrgSession('development', identity, revoking);
+    fullStoreScanCount = 0;
+
+    await expect(
+      readRetiringOrgSession('development', identity, retiringRecordKey(identity, null))
+    ).resolves.toBeUndefined();
+    await expect(
+      readRetiringOrgSession('development', identity, orgRecordKey(accountId, organizationId))
+    ).resolves.toBeUndefined();
+    await expect(
+      readRetiringOrgSession(
+        'development',
+        { accountId: 'other-account', organizationId },
+        retiringRecordKey(identity, revoking.grantId)
+      )
+    ).resolves.toBeUndefined();
+    expect(fullStoreScanCount).toBe(0);
   });
 
   it('deduplicates concurrent open requests', async () => {

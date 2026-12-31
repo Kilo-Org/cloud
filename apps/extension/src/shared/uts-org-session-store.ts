@@ -195,6 +195,29 @@ export async function moveOrgSessionToRetiring(
   notify(environment, { accountId: identity.accountId, organizationId: identity.organizationId });
 }
 
+export function readRetiringOrgSession(
+  environment: UtsEnvironment,
+  identity: OrgRecordIdentity,
+  key: string
+): Promise<Extract<OrgSessionRecord, { kind: 'revoking' }> | undefined> {
+  return storePool.withStore(environment, async database => {
+    const stored = await readStoreRecord(database, objectStore, key);
+    if (stored === undefined) {
+      return;
+    }
+    const parsed = recordSchema.safeParse(stored);
+    if (
+      !parsed.success ||
+      parsed.data.kind !== 'revoking' ||
+      parsed.data.accountId !== identity.accountId ||
+      parsed.data.organizationId !== identity.organizationId
+    ) {
+      return;
+    }
+    return parsed.data;
+  });
+}
+
 export async function writeRetiringOrgSession(
   environment: UtsEnvironment,
   identity: OrgRecordIdentity,

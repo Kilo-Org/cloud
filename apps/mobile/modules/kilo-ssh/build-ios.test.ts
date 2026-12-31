@@ -9,7 +9,6 @@ import {
   rmSync,
   writeFileSync,
 } from 'node:fs';
-import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { fileURLToPath } from 'node:url';
 
@@ -33,7 +32,9 @@ function runBuild(options?: { deviceTarget?: string; simTargets?: string[] }): {
 } {
   const deviceTarget = options?.deviceTarget ?? DEFAULT_DEVICE_TARGET;
   const simTargets = options?.simTargets ?? DEFAULT_SIM_TARGETS;
-  const root = mkdtempSync(join(tmpdir(), 'build-ios-'));
+  // Containers often mount tmpdir noexec, so the fake tool binaries must live on
+  // the workspace filesystem where they can be executed.
+  const root = mkdtempSync(join(moduleDir, 'build-ios-'));
   directories.push(root);
   const home = join(root, 'home');
   const binDir = join(home, '.cargo', 'bin');

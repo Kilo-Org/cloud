@@ -10,7 +10,6 @@ import {
   rmSync,
   writeFileSync,
 } from 'node:fs';
-import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { fileURLToPath } from 'node:url';
 
@@ -33,7 +32,9 @@ type RunResult = {
 };
 
 function runBuild({ cargoNdkInstalled }: { cargoNdkInstalled: boolean }): RunResult {
-  const root = mkdtempSync(join(tmpdir(), 'build-android-'));
+  // Containers often mount tmpdir noexec, so the fake tool binaries must live on
+  // the workspace filesystem where they can be executed.
+  const root = mkdtempSync(join(moduleDir, 'build-android-'));
   directories.push(root);
   const home = join(root, 'home');
   const binDir = join(home, '.cargo', 'bin');

@@ -8,6 +8,7 @@ import {
   providerPrLegacyKey,
   type ProviderPrRef,
   providerPrRefKey,
+  providerPrRefSchema,
   providerPrScopedKey,
 } from './contracts';
 
@@ -24,6 +25,41 @@ const BITBUCKET: ProviderPrRef = {
   repoSlug: 'api',
   prId: 7,
 };
+
+describe('providerPrRefSchema', () => {
+  it('accepts every canonical provider ref shape', () => {
+    expect(providerPrRefSchema.parse(GITHUB)).toEqual(GITHUB);
+    expect(providerPrRefSchema.parse(GITLAB)).toEqual(GITLAB);
+    expect(providerPrRefSchema.parse(BITBUCKET)).toEqual(BITBUCKET);
+    expect(
+      providerPrRefSchema.parse({ platform: 'gitlab', projectPath: 'acme/api', mrIid: 7 })
+    ).toEqual({ platform: 'gitlab', projectPath: 'acme/api', mrIid: 7 });
+  });
+
+  it('rejects unknown platforms and malformed refs', () => {
+    expect(
+      providerPrRefSchema.safeParse({ platform: 'sourcehut', repo: 'r', number: 1 }).success
+    ).toBe(false);
+    expect(
+      providerPrRefSchema.safeParse({ platform: 'github', owner: 'acme', repo: 'api' }).success
+    ).toBe(false);
+    expect(
+      providerPrRefSchema.safeParse({
+        platform: 'gitlab',
+        projectPath: 'acme/api',
+        mrIid: '7',
+      }).success
+    ).toBe(false);
+    expect(
+      providerPrRefSchema.safeParse({
+        platform: 'bitbucket',
+        workspace: 'acme',
+        repoSlug: 'api',
+        prId: null,
+      }).success
+    ).toBe(false);
+  });
+});
 
 describe('providerPrRefKey', () => {
   it('is deterministic and canonical for the same ref', () => {

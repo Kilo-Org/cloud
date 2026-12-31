@@ -2,6 +2,7 @@
 /* eslint-disable require-await, @typescript-eslint/require-await -- the SecureStore mock and the unused query function settle without await because they resolve immediately */
 import { CODE_REVIEW_PLATFORMS } from '@kilocode/app-shared/code-review';
 import type * as CodeReviewModule from '@kilocode/app-shared/code-review';
+import type * as ProviderReviewModule from '@kilocode/app-shared/provider-review';
 import { SECURITY_FINDING_QUERY_NARROWING_KEYS } from '@kilocode/app-shared/security-agent';
 import { QueryClient } from '@tanstack/react-query';
 import { beforeEach, describe, expect, it, vi } from 'vitest';
@@ -45,6 +46,24 @@ vi.mock('@kilocode/app-shared/code-review', async importOriginal => {
       ...actual.CODE_REVIEW_PLATFORM_CAPABILITIES,
       forgejo: { ...actual.CODE_REVIEW_PLATFORM_CAPABILITIES.github, label: 'Forgejo' },
     },
+  };
+});
+
+// Extend the shared provider-ref schema with a synthetic non-GitHub platform so
+// the collector is proven to decode through the canonical schema instead of a
+// local copy that would silently drop the new provider.
+vi.mock('@kilocode/app-shared/provider-review', async importOriginal => {
+  const actual = await importOriginal<typeof ProviderReviewModule>();
+  const { z } = await import('zod');
+  const forgejoRefSchema = z.object({
+    platform: z.literal('forgejo'),
+    workspace: z.string(),
+    repoSlug: z.string(),
+    prId: z.number(),
+  });
+  return {
+    ...actual,
+    providerPrRefSchema: z.union([actual.providerPrRefSchema, forgejoRefSchema]),
   };
 });
 
@@ -152,6 +171,14 @@ const providerInbox = {
           state: 'open',
           draft: false,
           updatedAt: '2026-07-02T00:00:00Z',
+        },
+        {
+          ref: { platform: 'forgejo', workspace: 'acme', repoSlug: 'tools', prId: 9 },
+          title: 'Forgejo PR',
+          author: null,
+          state: 'open',
+          draft: false,
+          updatedAt: '2026-07-03T00:00:00Z',
         },
         // Malformed: no ref. The row alone is skipped, not its page.
         { title: 'no ref' },
@@ -702,7 +729,7 @@ describe('collectSystemSearchDocuments', () => {
     expect(observedSources.has('findings:personal')).toBe(false);
   });
 
-  it('indexes the GitLab and Bitbucket rows the provider inbox cache holds', async () => {
+  it('indexes the provider inbox rows decoded through the shared ref schema', async () => {
     const client = new QueryClient();
     client.setQueryData(PROVIDER_INBOX_KEY, providerInbox);
     // The same GitLab MR also sits in the stored recents: the collector
@@ -733,6 +760,12 @@ describe('collectSystemSearchDocuments', () => {
         title: 'Bitbucket PR',
         description: 'acme/web#7',
         keywords: ['acme/web', '7'],
+      },
+      {
+        id: '/(app)/pr-review/forgejo/acme/tools/9',
+        title: 'Forgejo PR',
+        description: 'acme/tools#9',
+        keywords: ['acme/tools', '9'],
       },
     ]);
   });

@@ -2,15 +2,16 @@
  * Provider-discriminated identity and DTO contracts for the PR/MR review
  * layer (GitHub, GitLab, Bitbucket).
  *
- * This module is pure vocabulary: the provider types plus the pure key
- * helpers (`providerPrRefKey`, `gitlabInstanceOrigin`, `providerPrLegacyKey`,
- * `providerPrScopedKey`, `providerPrIdentityKey`). The helpers only build and
- * fold strings; they perform no I/O and hold no state, so identity
- * normalization belongs here rather than in a mapper. The server mappers
- * (s2–s4), the router, and the mobile presentation all derive their shapes
- * from here, so a provider difference never leaks past its mapper.
+ * This module is pure vocabulary: the provider types, their runtime schemas,
+ * plus the pure key helpers (`providerPrRefKey`, `gitlabInstanceOrigin`,
+ * `providerPrLegacyKey`, `providerPrScopedKey`, `providerPrIdentityKey`). The
+ * helpers only build and fold strings; they perform no I/O and hold no state,
+ * so identity normalization belongs here rather than in a mapper. The server
+ * mappers (s2–s4), the router, and the mobile presentation all derive their
+ * shapes from here, so a provider difference never leaks past its mapper.
  */
 
+import * as z from 'zod';
 import type { CodeReviewPlatform } from '../code-review/enums';
 
 /**
@@ -20,36 +21,41 @@ import type { CodeReviewPlatform } from '../code-review/enums';
  */
 export type ProviderPrPlatform = CodeReviewPlatform;
 
-/** A GitHub pull request: the `owner/repo#number` triple the mobile tree already routes on. */
-export type GitHubPrRef = {
-  platform: 'github';
-  owner: string;
-  repo: string;
-  number: number;
-};
-
 /**
- * A GitLab merge request. `projectPath` is the FULL nested path, e.g.
- * `group/sub/repo` — never just the last segment. `instanceHint` identifies
- * which GitLab instance the user connected; it is display/matching only and
- * MUST never be used as an API base.
+ * The canonical runtime decoder for `ProviderPrRef`. Cached/wire rows decode
+ * against this schema at the boundary instead of redeclaring the union, and
+ * the ref types are inferred from the same variants so schema and type cannot
+ * drift.
  */
-export type GitLabMrRef = {
-  platform: 'gitlab';
-  projectPath: string;
-  mrIid: number;
-  instanceHint?: string;
-};
-
-/** A Bitbucket Cloud pull request: `workspace/repoSlug` plus the numeric `prId`. */
-export type BitbucketPrRef = {
-  platform: 'bitbucket';
-  workspace: string;
-  repoSlug: string;
-  prId: number;
-};
-
-export type ProviderPrRef = GitHubPrRef | GitLabMrRef | BitbucketPrRef;
+export const providerPrRefSchema = z.discriminatedUnion('platform', [
+  // GitHub pull request: the `owner/repo#number` triple the mobile tree routes on.
+  z.object({
+    platform: z.literal('github'),
+    owner: z.string(),
+    repo: z.string(),
+    number: z.number(),
+  }),
+  // GitLab MR: `projectPath` is the FULL nested path (`group/sub/repo`), never
+  // just the last segment. `instanceHint` is display/matching only and MUST
+  // never be used as an API base.
+  z.object({
+    platform: z.literal('gitlab'),
+    projectPath: z.string(),
+    mrIid: z.number(),
+    instanceHint: z.string().optional(),
+  }),
+  // Bitbucket Cloud pull request: `workspace/repoSlug` plus the numeric `prId`.
+  z.object({
+    platform: z.literal('bitbucket'),
+    workspace: z.string(),
+    repoSlug: z.string(),
+    prId: z.number(),
+  }),
+]);
+export type ProviderPrRef = z.infer<typeof providerPrRefSchema>;
+export type GitHubPrRef = Extract<ProviderPrRef, { platform: 'github' }>;
+export type GitLabMrRef = Extract<ProviderPrRef, { platform: 'gitlab' }>;
+export type BitbucketPrRef = Extract<ProviderPrRef, { platform: 'bitbucket' }>;
 
 /**
  * The canonical cache/draft/recents key for one ref.

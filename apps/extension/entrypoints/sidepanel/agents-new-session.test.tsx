@@ -8,7 +8,9 @@ import { describe, expect, it, vi } from 'vitest';
 
 import {
   activeSessionsQueryKey,
+  cliInstancesQueryKey,
   sessionHistoryQueryKey,
+  sessionRepositoriesQueryKey,
 } from '../../src/shared/side-panel-query-options';
 import { AgentsNewSession } from './agents-new-session';
 
@@ -174,15 +176,6 @@ const setupVirtualizerMock = (): void => {
 
 const setVirtualWindowStart = (windowStart: number): void => {
   virtualWindowStart = windowStart;
-};
-
-const settleInitialQueries = async (queryClient: QueryClient): Promise<void> => {
-  await waitFor(() => {
-    expect(queryClient.isFetching()).toBe(0);
-  });
-  await act(async () => {
-    await Promise.resolve();
-  });
 };
 
 describe('new session form', () => {
@@ -373,21 +366,28 @@ describe('new session form', () => {
 
   it('keeps prompt keystrokes out of the root form until validity flips at the trimmed boundary', async () => {
     setupVirtualizerMock();
-    repositories = [{ fullName: 'org/repo', id: 1, name: 'repo', private: false }];
-    const queryClient = makeQueryClient();
+    // Seed fresh cached results so no query fetch or late notification can render
+    // the root form after the render-count baseline is captured.
+    const queryClient = new QueryClient({
+      defaultOptions: { queries: { gcTime: Infinity, retry: false, staleTime: Infinity } },
+    });
+    queryClient.setQueryData(
+      sessionRepositoriesQueryKey({ organizationId: null, token: 'token-a' }),
+      {
+        integrationInstalled: true,
+        repositories: [{ fullName: 'org/repo', id: 1, name: 'repo', private: false }],
+      }
+    );
+    queryClient.setQueryData(cliInstancesQueryKey({ token: 'token-a' }), { instances: [] });
     renderNewSession(queryClient);
 
     const textarea = screen.getByLabelText('What would you like to do?');
-    await waitFor(() => {
-      expect(screen.getByRole('button', { name: 'Select repository' }).textContent).toContain(
-        'org/repo'
-      );
-      expect(screen.getByLabelText('Model', { exact: true }).textContent).toContain(
-        'Claude Sonnet 4.5'
-      );
-    });
-
-    await settleInitialQueries(queryClient);
+    expect(screen.getByRole('button', { name: 'Select repository' }).textContent).toContain(
+      'org/repo'
+    );
+    expect(screen.getByLabelText('Model', { exact: true }).textContent).toContain(
+      'Claude Sonnet 4.5'
+    );
     const startDisabled = (): boolean =>
       screen.getByRole('button', { name: 'Start session' }).getAttribute('disabled') !== null;
     const before = agentsHookState.calls;

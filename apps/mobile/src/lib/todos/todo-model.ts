@@ -8,6 +8,13 @@ import {
 
 import { projectOptionKey } from '@/components/agents/session-list-helpers';
 import { parseGitHubPrUrl } from '@/lib/github-pr-url';
+import {
+  DEFAULT_REPOSITORY_PLATFORM,
+  isRepositoryPlatform,
+  parseRepositorySelectionKey,
+  type RepositoryKeyPlatform,
+  toRepositorySelectionKey,
+} from '@/lib/repo-key';
 
 export {
   TODO_LIST_EMOJI_MAX_LENGTH,
@@ -100,9 +107,14 @@ export function todoListRepoSelection(
     return '';
   }
   const lower = gitUrl.toLowerCase();
-  const matches = repositories.filter(repo => repo.fullName.toLowerCase() === lower);
-  const match = matches.find(repo => repo.platform === 'github') ?? matches[0];
-  return match ? `${match.platform}:${match.fullName}` : `github:${gitUrl}`;
+  const matches = repositories.filter(
+    (repo): repo is { platform: RepositoryKeyPlatform; fullName: string } =>
+      repo.fullName.toLowerCase() === lower && isRepositoryPlatform(repo.platform)
+  );
+  const match = matches.find(repo => repo.platform === DEFAULT_REPOSITORY_PLATFORM) ?? matches[0];
+  return toRepositorySelectionKey(
+    match ?? { platform: DEFAULT_REPOSITORY_PLATFORM, fullName: gitUrl }
+  );
 }
 
 /**
@@ -126,7 +138,5 @@ export function todoLinkCandidates<T extends { session_id: string; git_url: stri
 
 /** The `owner/repo` a list stores for a picker `platform:fullName` value. */
 export function todoListGitUrl(selection: string): string | null {
-  const colon = selection.indexOf(':');
-  const fullName = colon === -1 ? selection : selection.slice(colon + 1);
-  return fullName.length > 0 ? fullName : null;
+  return parseRepositorySelectionKey(selection)?.fullName ?? null;
 }

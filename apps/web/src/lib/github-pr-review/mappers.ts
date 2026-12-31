@@ -431,6 +431,27 @@ export function mapReviewComment(comment: GraphQlReviewCommentInput): GitHubPrRe
   };
 }
 
+/** Map a pre-DTO GraphQL review thread into the wire DTO. */
+export function mapReviewThread(thread: GraphQlReviewThreadInput): GitHubPrReviewReviewThread {
+  const subjectType: 'LINE' | 'FILE' = thread.subjectType === 'FILE' ? 'FILE' : 'LINE';
+  const diffSide =
+    thread.diffSide === 'LEFT' || thread.diffSide === 'RIGHT' ? thread.diffSide : null;
+  return {
+    threadId: thread.id,
+    isResolved: thread.isResolved,
+    isOutdated: thread.isOutdated,
+    subjectType,
+    path: thread.path ?? null,
+    line: thread.line ?? null,
+    startLine: thread.startLine ?? null,
+    originalLine: thread.originalLine ?? null,
+    originalStartLine: thread.originalStartLine ?? null,
+    diffSide,
+    diffHunk: thread.diffHunk || null,
+    comments: thread.comments.map(mapReviewComment),
+  };
+}
+
 export function buildReviewThreadsResult(args: {
   threads: GraphQlReviewThreadInput[];
   conversation: GraphQlReviewCommentInput[];
@@ -464,24 +485,7 @@ export function buildReviewThreadsResult(args: {
     threadCommentsTruncated,
     threadsTruncated,
   } = args;
-  const dtos: GitHubPrReviewReviewThread[] = threads.map(t => {
-    const subjectType: 'LINE' | 'FILE' = t.subjectType === 'FILE' ? 'FILE' : 'LINE';
-    const diffSide = t.diffSide === 'LEFT' || t.diffSide === 'RIGHT' ? t.diffSide : null;
-    return {
-      threadId: t.id,
-      isResolved: t.isResolved,
-      isOutdated: t.isOutdated,
-      subjectType,
-      path: t.path ?? null,
-      line: t.line ?? null,
-      startLine: t.startLine ?? null,
-      originalLine: t.originalLine ?? null,
-      originalStartLine: t.originalStartLine ?? null,
-      diffSide,
-      diffHunk: t.diffHunk || null,
-      comments: t.comments.map(mapReviewComment),
-    };
-  });
+  const dtos: GitHubPrReviewReviewThread[] = threads.map(mapReviewThread);
   const nextCursor =
     hasNextPage && endCursor && page < Number.MAX_SAFE_INTEGER / REVIEW_THREADS_PAGE_SIZE
       ? endCursor

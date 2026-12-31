@@ -28,8 +28,12 @@ import { isMainModule } from '../validate.mjs';
 import { WIRING_SHARD_COUNT } from '../ci-wiring-suites.mjs';
 import { CAN_TARGETED_TEST_PATTERNS, isValidCloudAgentRows } from './cloud-agent-plan.mjs';
 import { DB_SUITES } from './full-inventory.mjs';
-import { MAX_BINS, MAX_MEMBERS_PER_BIN, commandFor } from './pack-selected-tests.mjs';
-import { installFiltersFor } from './run-packed-tests.mjs';
+import {
+  MAX_BINS,
+  MAX_MEMBERS_PER_BIN,
+  commandFor,
+  installFiltersFor,
+} from './pack-selected-tests.mjs';
 
 export const MAX_RESULT_BYTES = 64 * 1024;
 export const MAX_ANNOTATIONS = 50;

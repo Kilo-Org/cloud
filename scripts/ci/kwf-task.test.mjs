@@ -16,7 +16,7 @@ import { tmpdir } from 'node:os';
 import { dirname, join, resolve } from 'node:path';
 import { Writable } from 'node:stream';
 import test, { after, before } from 'node:test';
-import { fileURLToPath } from 'node:url';
+import { fileURLToPath, pathToFileURL } from 'node:url';
 
 import { buildNativePlan } from './kwf-plan.mjs';
 import {
@@ -2350,4 +2350,52 @@ test('executeTask never writes ttsc plugins from a failing task', async () => {
   assert.equal(result.status, 'failure');
   assert.equal(existsSync(join(workDir, 'node_modules/.cache/ttsc/plugins/partial.bin')), true);
   assert.deepEqual(readdirSync(cacheDir), [], 'no cache entry or staging directory is written');
+});
+
+test('kwf-task loads without the packed executor and keeps installation closures', () => {
+  const dir = mkdtempSync(join(tmpdir(), 'kwf-policy-modules-'));
+  try {
+    const policyScripts = [
+      'scripts/affected-workspaces.mjs',
+      'scripts/validate.mjs',
+      'scripts/ci-wiring-suites.mjs',
+      'scripts/ci/cloud-agent-plan.mjs',
+      'scripts/ci/full-inventory.mjs',
+      'scripts/ci/match-path-filters.mjs',
+      'scripts/ci/pack-selected-tests.mjs',
+      'scripts/ci/kwf-task.mjs',
+    ];
+    for (const file of policyScripts) {
+      const target = join(dir, file);
+      mkdirSync(dirname(target), { recursive: true });
+      writeFileSync(target, readFileSync(join(repoRoot, file), 'utf8'));
+    }
+    const script = join(dir, 'scripts/ci/kwf-task.mjs');
+    const result = spawnSync(
+      process.execPath,
+      [
+        '--input-type=module',
+        '-e',
+        `import { resolveTaskCommand } from ${JSON.stringify(pathToFileURL(script).href)};
+const resolved = resolveTaskCommand({
+  taskKey: 'ci/workspace-packed-bin',
+  suite: 'ci',
+  profile: 'normal',
+  input: {
+    kind: 'workspace-packed-bin',
+    bin: null,
+    members: [{ name: 'cloudflare-sts', dir: 'services/sts' }],
+  },
+});
+process.stdout.write(JSON.stringify(resolved.steps[0].args));`,
+      ],
+      { cwd: dir, encoding: 'utf8' }
+    );
+    assert.equal(result.status, 0, result.stderr);
+    const args = JSON.parse(result.stdout);
+    assert.ok(args.includes('cloudflare-sts...'));
+    assert.ok(args.includes('cloudflare-git-token-service...'));
+  } finally {
+    rmSync(dir, { recursive: true, force: true });
+  }
 });

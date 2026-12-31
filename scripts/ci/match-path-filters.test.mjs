@@ -13,7 +13,9 @@ import {
 
 import {
   CAN_DISJOINT_PREFIXES,
+  FULL_WEB_TEST_PATTERNS,
   WEB_DISJOINT_PREFIXES,
+  WEB_NON_SOURCE_READERS,
   WEB_SOURCE_GUARD_TESTS,
   evaluateFilters,
   loadFilters,
@@ -373,23 +375,29 @@ test('merge_group fails closed to full web tests for shared inputs, too many fil
   ]);
 });
 
-test('a neutral file matching the web test filter alone keeps full web tests', () => {
+test('a mapped non-source file matching the web test filter routes to its reader test', () => {
   for (const eventName of ['pull_request', 'merge_group']) {
     const out = evaluateFilters({
       changedFiles: ['apps/web/src/scripts/mcp-catalog/skill-template.md'],
       baseValid: true,
       eventName,
     });
-    assert.equal(out.web_test_mode, 'full', eventName);
-    assert.deepEqual(JSON.parse(out.web_test_files), [], eventName);
+    assert.equal(out.web_test_mode, 'related', eventName);
+    assert.equal(out.web_test_shard_count, '1', eventName);
+    assert.deepEqual(JSON.parse(out.web_test_files), [
+      'apps/web/src/scripts/mcp-catalog/skill.test.ts',
+      ...WEB_SOURCE_GUARD_TESTS,
+    ]);
   }
 });
 
-test('a neutral file matching the web test filter cannot narrow web tests beside a web source', () => {
+test('an unmapped neutral file matching the web test filter cannot narrow web tests beside a web source', () => {
   const neutralFiles = [
-    'apps/web/src/scripts/mcp-catalog/skill-template.md',
+    'apps/web/src/README.md',
+    'apps/web/src/scripts/mcp-catalog/README.md',
     'packages/web-shared/src/README.md',
     'apps/ai-gateway/src/README.md',
+    'packages/notifications/README.md',
   ];
   for (const neutral of neutralFiles) {
     for (const eventName of ['pull_request', 'merge_group']) {
@@ -419,7 +427,12 @@ test('a neutral file outside the web test filter keeps related web tests', () =>
   }
 });
 
-test('a doc file alone keeps full web tests', () => {
+test('a doc file alone routes to its mapped KFactory reader tests', () => {
+  const readers = [
+    'apps/web/src/lib/kfactory/local-planning-skill.test.ts',
+    'apps/web/src/lib/kfactory/m0-smoke/m0-smoke.integration.test.ts',
+    'apps/web/src/lib/kfactory/storage.test.ts',
+  ];
   for (const eventName of ['pull_request', 'merge_group']) {
     const out = evaluateFilters({
       changedFiles: ['docs/kfactory-operations.md'],
@@ -427,12 +440,18 @@ test('a doc file alone keeps full web tests', () => {
       eventName,
     });
     assert.equal(out.kilocode_backend, 'true', eventName);
-    assert.equal(out.web_test_mode, 'full', eventName);
-    assert.deepEqual(JSON.parse(out.web_test_files), [], eventName);
+    assert.equal(out.web_test_mode, 'related', eventName);
+    assert.deepEqual(JSON.parse(out.web_test_files), [...readers, ...WEB_SOURCE_GUARD_TESTS]);
   }
+  const push = evaluateFilters({
+    changedFiles: ['docs/kfactory-operations.md'],
+    baseValid: true,
+    eventName: 'push',
+  });
+  assert.equal(push.web_test_mode, 'full');
 });
 
-test('a doc file beside a web source stays full web mode', () => {
+test('a doc file beside a web source routes to the union of source and mapped readers', () => {
   for (const eventName of ['pull_request', 'merge_group']) {
     const out = evaluateFilters({
       changedFiles: ['docs/kfactory-operations.md', 'apps/web/src/components/X.tsx'],
@@ -440,12 +459,18 @@ test('a doc file beside a web source stays full web mode', () => {
       eventName,
     });
     assert.equal(out.kilocode_backend, 'true', eventName);
-    assert.equal(out.web_test_mode, 'full', eventName);
-    assert.deepEqual(JSON.parse(out.web_test_files), [], eventName);
+    assert.equal(out.web_test_mode, 'related-sharded', eventName);
+    assert.deepEqual(JSON.parse(out.web_test_files), [
+      'apps/web/src/components/X.tsx',
+      'apps/web/src/lib/kfactory/local-planning-skill.test.ts',
+      'apps/web/src/lib/kfactory/m0-smoke/m0-smoke.integration.test.ts',
+      'apps/web/src/lib/kfactory/storage.test.ts',
+      ...WEB_SOURCE_GUARD_TESTS,
+    ]);
   }
 });
 
-test('the MCP skill doc beside a web source stays full web mode', () => {
+test('the MCP skill doc beside a web source routes to its skill reader', () => {
   for (const eventName of ['pull_request', 'merge_group']) {
     const out = evaluateFilters({
       changedFiles: ['.kilo/skills/kilo-mcp/SKILL.md', 'apps/web/src/components/X.tsx'],
@@ -453,12 +478,16 @@ test('the MCP skill doc beside a web source stays full web mode', () => {
       eventName,
     });
     assert.equal(out.kilocode_backend, 'true', eventName);
-    assert.equal(out.web_test_mode, 'full', eventName);
-    assert.deepEqual(JSON.parse(out.web_test_files), [], eventName);
+    assert.equal(out.web_test_mode, 'related', eventName);
+    assert.deepEqual(JSON.parse(out.web_test_files), [
+      'apps/web/src/components/X.tsx',
+      'apps/web/src/scripts/mcp-catalog/skill.test.ts',
+      ...WEB_SOURCE_GUARD_TESTS,
+    ]);
   }
 });
 
-test('a kfactory skill doc beside a web source stays full web mode', () => {
+test('a kfactory skill doc beside a web source routes to its skill readers', () => {
   for (const eventName of ['pull_request', 'merge_group']) {
     const out = evaluateFilters({
       changedFiles: [
@@ -469,8 +498,115 @@ test('a kfactory skill doc beside a web source stays full web mode', () => {
       eventName,
     });
     assert.equal(out.kilocode_backend, 'true', eventName);
-    assert.equal(out.web_test_mode, 'full', eventName);
-    assert.deepEqual(JSON.parse(out.web_test_files), [], eventName);
+    assert.equal(out.web_test_mode, 'related-sharded', eventName);
+    assert.deepEqual(JSON.parse(out.web_test_files), [
+      'apps/web/src/components/X.tsx',
+      'apps/web/src/lib/kfactory/local-planning-routes.test.ts',
+      'apps/web/src/lib/kfactory/local-planning-skill.test.ts',
+      'apps/web/src/lib/kfactory/m0-smoke/m0-smoke.integration.test.ts',
+      ...WEB_SOURCE_GUARD_TESTS,
+    ]);
+  }
+});
+
+test('non-source triggers with zero or guard-only readers stay in related mode', () => {
+  const zeroReaderFiles = [
+    'packages/usage-contracts/routing-metadata.md',
+    'scripts/check-web-dependency-cycles.mjs',
+    'apps/web/postcss.config.mjs',
+  ];
+  for (const file of zeroReaderFiles) {
+    for (const eventName of ['pull_request', 'merge_group']) {
+      const out = evaluateFilters({ changedFiles: [file], baseValid: true, eventName });
+      assert.equal(out.web_test_mode, 'related', `${file} (${eventName})`);
+      assert.equal(out.web_test_shard_count, '1', `${file} (${eventName})`);
+      assert.deepEqual(JSON.parse(out.web_test_files), [...WEB_SOURCE_GUARD_TESTS]);
+    }
+    assert.equal(
+      evaluateFilters({ changedFiles: [file], baseValid: true, eventName: 'push' }).web_test_mode,
+      'full'
+    );
+  }
+  const guardReaders = [
+    'apps/web/src/middleware/withAuthenticatedAdminApiRoutes.test.ts',
+    'apps/web/src/routers/privileged-inventory-audit-sites.test.ts',
+    'apps/web/src/routers/privileged-inventory-source-guards.test.ts',
+    'apps/web/src/routers/privileged-inventory.test.ts',
+  ];
+  for (const file of ['tools/lib/README.md', 'tools/admin-audit/index.mjs']) {
+    const out = evaluateFilters({
+      changedFiles: [file],
+      baseValid: true,
+      eventName: 'merge_group',
+    });
+    assert.equal(out.web_test_mode, 'related', file);
+    assert.equal(out.web_test_shard_count, '1', file);
+    assert.deepEqual(
+      JSON.parse(out.web_test_files),
+      [...guardReaders, ...WEB_SOURCE_GUARD_TESTS.filter(test => !guardReaders.includes(test))],
+      file
+    );
+  }
+});
+
+test('the MCP catalog routes to all four verified Jest readers', () => {
+  const readers = [
+    'apps/web/src/lib/trpc/kilo-api-uts-procedures.test.ts',
+    'apps/web/src/routers/auto-routing-analytics-summary.test.ts',
+    'apps/web/src/scripts/mcp-catalog/catalog.test.ts',
+    'apps/web/src/scripts/mcp-catalog/skill.test.ts',
+  ];
+  for (const eventName of ['pull_request', 'merge_group']) {
+    const out = evaluateFilters({
+      changedFiles: ['services/kilo-mcp/catalog.json'],
+      baseValid: true,
+      eventName,
+    });
+    assert.equal(out.web_test_mode, 'related-sharded', eventName);
+    assert.deepEqual(JSON.parse(out.web_test_files), [...readers, ...WEB_SOURCE_GUARD_TESTS]);
+  }
+});
+
+test('WEB_NON_SOURCE_READERS stays aligned with the web test gate and Jest roots', () => {
+  const filters = loadFilters();
+  const representative = pattern => pattern.replace(/\*\*/g, 'a/b').replace(/\*/g, 'a');
+  const jestRoots = ['apps/web/src/', 'packages/web-shared/src/', 'apps/ai-gateway/src/'];
+  for (const [pattern, readers] of Object.entries(WEB_NON_SOURCE_READERS)) {
+    const sample = representative(pattern);
+    assert.ok(
+      filters.kilocode_backend.some(candidate => matchesFilterPattern(sample, candidate)),
+      `${pattern} must match kilocode_backend`
+    );
+    assert.ok(
+      !FULL_WEB_TEST_PATTERNS.some(candidate => matchesFilterPattern(sample, candidate)),
+      `${pattern} must not overlap FULL_WEB_TEST_PATTERNS`
+    );
+    for (const reader of readers) {
+      assert.ok(existsSync(reader), `${pattern} reader ${reader} must exist`);
+      assert.ok(
+        jestRoots.some(root => reader.startsWith(root)),
+        `${pattern} reader ${reader} must live under a web Jest root`
+      );
+    }
+    for (const eventName of ['pull_request', 'merge_group']) {
+      const out = evaluateFilters({ changedFiles: [sample], baseValid: true, eventName });
+      assert.ok(
+        out.web_test_mode === 'related' || out.web_test_mode === 'related-sharded',
+        `${pattern} must run in related mode on ${eventName}, got ${out.web_test_mode}`
+      );
+      assert.ok(JSON.parse(out.web_test_files).length > 0, pattern);
+    }
+    assert.equal(
+      evaluateFilters({ changedFiles: [sample], baseValid: true, eventName: 'push' }).web_test_mode,
+      'full',
+      `${pattern} must stay full on push`
+    );
+    assert.equal(
+      evaluateFilters({ changedFiles: [sample], baseValid: false, eventName: 'pull_request' })
+        .web_test_mode,
+      'full',
+      `${pattern} must stay full on an invalid base`
+    );
   }
 });
 
@@ -478,6 +614,8 @@ test('a neutral file beside a web source is full whenever it alone starts web te
   const filters = loadFilters();
   const startsWebTestsAlone = file =>
     filters.kilocode_backend.some(pattern => matchesFilterPattern(file, pattern));
+  const isMappedNonSource = file =>
+    Object.keys(WEB_NON_SOURCE_READERS).some(pattern => matchesFilterPattern(file, pattern));
   const neutralPaths = [
     'README.md',
     'docs/notes.md',
@@ -498,14 +636,21 @@ test('a neutral file beside a web source is full whenever it alone starts web te
   ];
   for (const file of neutralPaths) {
     assert.equal(isNeutral(file), true, file);
-    const expected = startsWebTestsAlone(file) ? 'full' : 'related';
+    const narrows = isMappedNonSource(file) || !startsWebTestsAlone(file);
     for (const eventName of ['pull_request', 'merge_group']) {
       const out = evaluateFilters({
         changedFiles: [file, 'apps/web/src/components/X.tsx'],
         baseValid: true,
         eventName,
       });
-      assert.equal(out.web_test_mode, expected, `${file} (${eventName})`);
+      if (narrows) {
+        assert.ok(
+          out.web_test_mode === 'related' || out.web_test_mode === 'related-sharded',
+          `${file} (${eventName})`
+        );
+      } else {
+        assert.equal(out.web_test_mode, 'full', `${file} (${eventName})`);
+      }
     }
   }
 });
@@ -1351,7 +1496,15 @@ test('multi-PR merge_group batch with disjoint workspace edits preserves scoped 
     baseValid: true,
     eventName: 'merge_group',
   });
-  assert.equal(webPlusCatalogJson.web_test_mode, 'full');
+  assert.equal(webPlusCatalogJson.web_test_mode, 'related-sharded');
+  assert.deepEqual(JSON.parse(webPlusCatalogJson.web_test_files), [
+    'apps/web/src/routers/user-router.ts',
+    'apps/web/src/lib/trpc/kilo-api-uts-procedures.test.ts',
+    'apps/web/src/routers/auto-routing-analytics-summary.test.ts',
+    'apps/web/src/scripts/mcp-catalog/catalog.test.ts',
+    'apps/web/src/scripts/mcp-catalog/skill.test.ts',
+    ...WEB_SOURCE_GUARD_TESTS,
+  ]);
 
   const canTestPlusWeb = evaluateFilters({
     changedFiles: [

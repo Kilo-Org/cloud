@@ -1,0 +1,193 @@
+import { NextRequest, NextResponse } from 'next/server';
+
+jest.mock('@/lib/cron-auth', () => ({
+  cronAuthorizationRefusal: jest.fn(),
+}));
+
+jest.mock('@kilocode/worker-utils/scheduled-job-observability', () => ({
+  createScheduledJobRun: jest.fn(() => ({ runId: 'run-id' })),
+  buildScheduledJobSuccessEvent: jest.fn((_run, fields) => ({ outcome: 'succeeded', ...fields })),
+  buildScheduledJobFailureEvent: jest.fn((_run, error) => ({
+    outcome: 'failed',
+    exception_name: error instanceof Error ? error.name : 'UnknownError',
+  })),
+  emitScheduledJobEvent: jest.fn(),
+}));
+
+import {
+  impact_attribution_touches,
+  impact_referral_conversions,
+  impact_referrals,
+} from '@kilocode/db/schema';
+import {
+  ImpactAttributionTouchProvider,
+  ImpactAttributionTouchType,
+  ImpactReferralProduct,
+} from '@kilocode/db/schema-types';
+import { cronAuthorizationRefusal } from '@/lib/cron-auth';
+import { db, cleanupDbForTest } from '@kilocode/web-shared/lib/drizzle';
+import { insertTestUser } from '@kilocode/web-shared/tests/helpers/user.helper';
+import { emitScheduledJobEvent } from '@kilocode/worker-utils/scheduled-job-observability';
+import { GET, maxDuration } from './route';
+
+const mockCronAuthorizationRefusal = jest.mocked(cronAuthorizationRefusal);
+const mockEmitScheduledJobEvent = jest.mocked(emitScheduledJobEvent);
+
+const DAY_MS = 24 * 60 * 60 * 1_000;
+
+function isoFromNow(offsetMs: number): string {
+  return new Date(Date.now() + offsetMs).toISOString();
+}
+
+function makeRequest(headers?: Record<string, string>) {
+  return new NextRequest('https://example.test/api/cron/cleanup-impact-attribution-touches', {
+    method: 'GET',
+    headers,
+  });
+}
+
+function buildTouch(overrides: Partial<typeof impact_attribution_touches.$inferInsert>) {
+  return {
+    product: ImpactReferralProduct.KiloClaw,
+    dedupe_key: crypto.randomUUID(),
+    touch_type: ImpactAttributionTouchType.Referral,
+    provider: ImpactAttributionTouchProvider.ImpactAdvocate,
+    tracking_value_length: 8,
+    is_tracking_value_accepted: true,
+    touched_at: isoFromNow(-31 * DAY_MS),
+    expires_at: isoFromNow(-1 * DAY_MS),
+    ...overrides,
+  };
+}
+
+describe('GET /api/cron/cleanup-impact-attribution-touches', () => {
+  beforeEach(() => {
+    jest.clearAllMocks();
+    mockCronAuthorizationRefusal.mockResolvedValue(null);
+  });
+  afterEach(cleanupDbForTest);
+
+  it('exports maxDuration of 300 seconds', () => {
+    expect(maxDuration).toBe(300);
+  });
+
+  it('rejects requests without authorization', async () => {
+    mockCronAuthorizationRefusal.mockResolvedValueOnce(
+      NextResponse.json({ error: 'Unauthorized' }, { status: 401 })
+    );
+    const response = await GET(makeRequest());
+
+    expect(response.status).toBe(401);
+    await expect(response.json()).resolves.toEqual({ error: 'Unauthorized' });
+    expect(mockCronAuthorizationRefusal).toHaveBeenCalledTimes(1);
+    expect(mockEmitScheduledJobEvent).not.toHaveBeenCalled();
+  });
+
+  it('deletes expired user and anonymous touches while preserving still-valid touches', async () => {
+    const owner = await insertTestUser();
+    await db.insert(impact_attribution_touches).values([
+      buildTouch({
+        user_id: owner.id,
+        anonymous_id: 'expired-anon-one',
+        opaque_tracking_value: 'expired-opaque-one',
+        im_ref: 'expired-imref-one',
+        rs_code: 'expired-rscode-one',
+        landing_path: '/expired-path-one',
+        utm_source: 'expired-utm-one',
+      }),
+      buildTouch({
+        user_id: null,
+        anonymous_id: 'expired-anon-two',
+        opaque_tracking_value: 'expired-opaque-two',
+        touched_at: isoFromNow(-45 * DAY_MS),
+        expires_at: isoFromNow(-15 * DAY_MS),
+      }),
+      buildTouch({
+        user_id: owner.id,
+        opaque_tracking_value: 'recent-opaque-tracking',
+        touched_at: isoFromNow(-10 * DAY_MS),
+        expires_at: isoFromNow(20 * DAY_MS),
+      }),
+      buildTouch({
+        user_id: owner.id,
+        opaque_tracking_value: 'skewed-expires-but-valid-window',
+        touched_at: isoFromNow(-29 * DAY_MS),
+        expires_at: isoFromNow(-1 * DAY_MS),
+      }),
+    ]);
+
+    const response = await GET(makeRequest());
+    const body = await response.json();
+    const serializedResponse = JSON.stringify(body);
+    const emittedEvents = JSON.stringify(mockEmitScheduledJobEvent.mock.calls);
+
+    expect(response.status).toBe(200);
+    expect(body.deletedCount).toBe(2);
+    expect(serializedResponse).not.toContain('expired-opaque-one');
+    expect(serializedResponse).not.toContain('expired-opaque-two');
+    expect(serializedResponse).not.toContain('expired-anon-one');
+    expect(emittedEvents).not.toContain('expired-opaque-one');
+    expect(emittedEvents).not.toContain('expired-opaque-two');
+    expect(serializedResponse).not.toContain('recent-opaque-tracking');
+    expect(serializedResponse).not.toContain('skewed-expires-but-valid-window');
+    expect(mockEmitScheduledJobEvent).toHaveBeenCalledWith(
+      expect.objectContaining({
+        deleted_impact_attribution_touches_count: 2,
+        has_more: false,
+        timed_out: false,
+      })
+    );
+
+    const remaining = await db
+      .select({
+        opaqueTrackingValue: impact_attribution_touches.opaque_tracking_value,
+      })
+      .from(impact_attribution_touches);
+    expect(remaining.map(row => row.opaqueTrackingValue).sort()).toEqual([
+      'recent-opaque-tracking',
+      'skewed-expires-but-valid-window',
+    ]);
+  });
+
+  it('keeps referral and conversion history when deleting a linked expired touch', async () => {
+    const owner = await insertTestUser();
+    const [touch] = await db
+      .insert(impact_attribution_touches)
+      .values(buildTouch({ user_id: owner.id, opaque_tracking_value: 'expired-linked-one' }))
+      .returning({ id: impact_attribution_touches.id });
+
+    await db.insert(impact_referrals).values({
+      referee_user_id: owner.id,
+      referrer_user_id: owner.id,
+      source_touch_id: touch.id,
+    });
+    await db.insert(impact_referral_conversions).values({
+      referee_user_id: owner.id,
+      referrer_user_id: owner.id,
+      source_touch_id: touch.id,
+      winning_touch_type: 'referral',
+      source_payment_id: 'payment-history-one',
+      qualified: true,
+      converted_at: isoFromNow(-20 * DAY_MS),
+    });
+
+    const response = await GET(makeRequest());
+    const body = await response.json();
+    const emittedEvents = JSON.stringify(mockEmitScheduledJobEvent.mock.calls);
+
+    expect(response.status).toBe(200);
+    expect(body.deletedCount).toBe(1);
+    expect(emittedEvents).not.toContain('payment-history-one');
+
+    const touches = await db.select().from(impact_attribution_touches);
+    expect(touches).toHaveLength(0);
+
+    const referrals = await db.select().from(impact_referrals);
+    expect(referrals).toHaveLength(1);
+    expect(referrals[0].source_touch_id).toBeNull();
+
+    const conversions = await db.select().from(impact_referral_conversions);
+    expect(conversions).toHaveLength(1);
+    expect(conversions[0].source_touch_id).toBeNull();
+  });
+});

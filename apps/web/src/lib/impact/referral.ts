@@ -14,10 +14,18 @@ import {
 import { getUniqueViolationConstraint } from '@/lib/db-errors';
 import { logImpactReferralDebug } from '@/lib/impact/debug';
 import {
+  IMPACT_REFERRAL_TOUCH_VALIDITY_MS,
   redactLandingPathForLogs,
   type ParsedImpactAffiliateTouch,
   type ParsedImpactReferralTouch,
 } from '@/lib/impact/referral-utils';
+import {
+  RETENTION_TIME_BUDGET_MS,
+  batchTimeoutStatement,
+  resolveBatchTimeouts,
+  runRetentionBatches,
+  type RetentionBatchOutcome,
+} from '@/lib/retention-batch';
 import {
   deleted_user_email_tombstones,
   impact_advocate_participants,
@@ -36,7 +44,7 @@ import {
   resolveImpactAdvocateProgramKey,
   resolveImpactReferralProduct,
 } from '@kilocode/db/schema-types';
-import { and, eq, sql } from 'drizzle-orm';
+import { and, asc, eq, inArray, lte, sql } from 'drizzle-orm';
 
 type DatabaseClient = typeof db | DrizzleTransaction;
 
@@ -230,6 +238,66 @@ export async function recordImpactReferralTouch(params: {
       isTrackingValueAccepted: params.touch.isTrackingValueAccepted,
     }
   );
+}
+
+export const IMPACT_ATTRIBUTION_TOUCH_CLEANUP_BATCH_SIZE = 2_500;
+
+/**
+ * Deletes expired attribution touches in bounded, timeout-protected batches.
+ * Both the denormalized `expires_at` and the exact 30-day validity boundary
+ * used at conversion time must have passed, so a touch that conversion-time
+ * attribution still treats as valid is never purged early. Linked referral and
+ * conversion history survives because those references clear to NULL on delete.
+ */
+export async function cleanupExpiredImpactAttributionTouches(
+  params: {
+    now?: Date;
+    maxBatches?: number;
+    deadline?: number;
+  } = {}
+): Promise<RetentionBatchOutcome> {
+  const nowMs = params.now?.getTime() ?? Date.now();
+  const expiresAtCutoff = new Date(nowMs).toISOString();
+  const touchedAtCutoff = new Date(nowMs - IMPACT_REFERRAL_TOUCH_VALIDITY_MS).toISOString();
+  const deadline = params.deadline ?? nowMs + RETENTION_TIME_BUDGET_MS;
+
+  return runRetentionBatches({
+    deadline,
+    maxBatches: params.maxBatches,
+    runBatch: async remainingMs => {
+      const timeouts = resolveBatchTimeouts(remainingMs);
+      return db.transaction(async tx => {
+        await tx.execute(batchTimeoutStatement(timeouts));
+
+        const expiredRows = await tx
+          .select({ id: impact_attribution_touches.id })
+          .from(impact_attribution_touches)
+          .where(
+            and(
+              lte(impact_attribution_touches.expires_at, expiresAtCutoff),
+              lte(impact_attribution_touches.touched_at, touchedAtCutoff)
+            )
+          )
+          .orderBy(asc(impact_attribution_touches.expires_at))
+          .limit(IMPACT_ATTRIBUTION_TOUCH_CLEANUP_BATCH_SIZE + 1);
+
+        const batchIds = expiredRows
+          .slice(0, IMPACT_ATTRIBUTION_TOUCH_CLEANUP_BATCH_SIZE)
+          .map(row => row.id);
+        const result =
+          batchIds.length > 0
+            ? await tx
+                .delete(impact_attribution_touches)
+                .where(inArray(impact_attribution_touches.id, batchIds))
+            : null;
+
+        return {
+          deletedCount: result?.rowCount ?? 0,
+          hasMore: expiredRows.length > IMPACT_ATTRIBUTION_TOUCH_CLEANUP_BATCH_SIZE,
+        };
+      });
+    },
+  });
 }
 
 export async function ensureImpactAdvocateParticipantProfile(params: {

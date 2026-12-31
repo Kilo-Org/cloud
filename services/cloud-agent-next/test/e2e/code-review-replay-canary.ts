@@ -605,7 +605,10 @@ async function main(): Promise<void> {
 
   // The production egress pin omits every standard forge host and keeps the
   // facade, session sync and the sealed snapshot host.
-  const egressEnv = { WORKER_URL: 'https://worker.example.invalid' } as Env;
+  const egressEnv = {
+    WORKER_URL: 'https://worker.example.invalid',
+    CODE_REVIEW_EVAL_SNAPSHOT_ORIGIN: `https://${egressSnapshotHost}`,
+  } as Env;
   const pin = pinFromInput(
     { sandboxId: `sbx-${'b'.repeat(48)}`, env: egressEnv },
     selection,

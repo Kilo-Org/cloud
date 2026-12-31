@@ -354,6 +354,12 @@ export type Env = {
   STS_ISSUER?: string;
   /** Worker base URL for building WebSocket ingest endpoint */
   WORKER_URL?: string;
+  /**
+   * Exact HTTPS origin of the internal code-review-eval snapshot worker. Replay
+   * admission and pin creation accept a snapshot URL only from this origin; an
+   * unset or invalid value refuses replay.
+   */
+  CODE_REVIEW_EVAL_SNAPSHOT_ORIGIN?: string;
   /** Local and preview RSA key only. Production uses KMS_GCP. */
   AGENT_ENV_VARS_PRIVATE_KEY?: string;
   /** GitHub App slug for git commit attribution (e.g., 'kiloconnect') */

@@ -2786,6 +2786,7 @@ describe('prepareSession code-review allocation provenance', () => {
         INTERNAL_CREDENTIAL_ACCEPT: 'sts-only',
         STS_ENVIRONMENT: 'production',
         SANDBOX_SELECTION_IDS: orgId,
+        CODE_REVIEW_EVAL_SNAPSHOT_ORIGIN: 'https://sealed-snapshots.example.com',
       });
       generateSessionIdMock.mockReturnValue('workspace_12345678-1234-1234-1234-123456789abc');
 
@@ -2816,7 +2817,7 @@ describe('prepareSession code-review allocation provenance', () => {
     }
   });
 
-  it('rejects a code-review-replay prepare with missing audit or caller hosts before registration', async () => {
+  it('rejects a code-review-replay prepare with missing audit, caller hosts, or invalid snapshot origin before registration', async () => {
     stubKeySet(serviceSigner);
     try {
       const service = await serviceToken(serviceSigner, {
@@ -2836,6 +2837,7 @@ describe('prepareSession code-review allocation provenance', () => {
         INTERNAL_CREDENTIAL_ACCEPT: 'sts-only',
         STS_ENVIRONMENT: 'production',
         SANDBOX_SELECTION_IDS: orgId,
+        CODE_REVIEW_EVAL_SNAPSHOT_ORIGIN: 'https://sealed-snapshots.example.com',
       });
       generateSessionIdMock.mockReturnValue('workspace_12345678-1234-1234-1234-123456789abc');
       const base = {
@@ -2858,6 +2860,22 @@ describe('prepareSession code-review allocation provenance', () => {
           appRouter.createCaller(ctx).prepareSession({ ...base, ...runtime })
         ).rejects.toMatchObject({ code: 'BAD_REQUEST' });
       }
+      await expect(
+        appRouter.createCaller(ctx).prepareSession({
+          ...base,
+          gitUrl: 'https://other-snapshots.example.com/s/capability/repo.git',
+          egressMode: 'allowlist',
+          egressAudit: true,
+        })
+      ).rejects.toMatchObject({ code: 'BAD_REQUEST' });
+      ctx.env.CODE_REVIEW_EVAL_SNAPSHOT_ORIGIN = undefined;
+      await expect(
+        appRouter.createCaller(ctx).prepareSession({
+          ...base,
+          egressMode: 'allowlist',
+          egressAudit: true,
+        })
+      ).rejects.toMatchObject({ code: 'BAD_REQUEST' });
       expect(doStub.registerSessionFromMetadata).not.toHaveBeenCalled();
     } finally {
       vi.unstubAllGlobals();

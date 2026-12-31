@@ -3,7 +3,11 @@ import { pinFromInput } from './provider-pin.js';
 import type { Env } from '../../types.js';
 import type { NetworkSecretGrant } from '../../network-secrets/grants.js';
 
-const env = { WORKER_URL: 'https://agent.example.com' } as Env;
+const snapshotOrigin = 'https://sealed-snapshots.example.com';
+const env = {
+  WORKER_URL: 'https://agent.example.com',
+  CODE_REVIEW_EVAL_SNAPSHOT_ORIGIN: snapshotOrigin,
+} as Env;
 const sandboxId = `sbx-${'a'.repeat(48)}`;
 const snapshotUrl = 'https://sealed-snapshots.example.com/s/capability/repo.git';
 
@@ -72,6 +76,7 @@ describe('pinFromInput code-review-replay egress', () => {
       'https://github.com/s/capability/repo.git',
       'https://sealed-snapshots.example.com/repo.git',
       'https://sealed-snapshots.example.com/s/capability/repo.git?token=1',
+      'https://other-snapshots.example.com/s/capability/repo.git',
       undefined,
     ]) {
       expect(() => pinFromInput({ sandboxId, env }, replayInput(), repositoryUrl)).toThrow(
@@ -79,6 +84,27 @@ describe('pinFromInput code-review-replay egress', () => {
       );
     }
   });
+
+  it.each([undefined, '', 'http://sealed-snapshots.example.com', snapshotOrigin + '/path'])(
+    'rejects replay pin creation when the configured eval snapshot origin is invalid: %s',
+    configuredOrigin => {
+      expect(() =>
+        pinFromInput(
+          {
+            sandboxId,
+            env: {
+              WORKER_URL: 'https://agent.example.com',
+              ...(configuredOrigin === undefined
+                ? {}
+                : { CODE_REVIEW_EVAL_SNAPSHOT_ORIGIN: configuredOrigin }),
+            } as Env,
+          },
+          replayInput(),
+          snapshotUrl
+        )
+      ).toThrow('Sandbox configuration is invalid or unsupported');
+    }
+  );
 
   it('keeps the code-review kind egress policy gated to replay without standard git domains', () => {
     expect(() =>

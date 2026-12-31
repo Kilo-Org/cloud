@@ -309,14 +309,20 @@ export function packingEnabled(env = process.env, warn = () => {}) {
   return env.GITHUB_EVENT_NAME === 'pull_request' || env.GITHUB_EVENT_NAME === 'merge_group';
 }
 
-function minLanesForWeights(weights, target) {
-  const lanes = [];
-  for (const w of [...weights].sort((a, b) => b - a)) {
-    const idx = lanes.findIndex(load => load + w <= target);
-    if (idx === -1) lanes.push(w);
-    else lanes[idx] += w;
+function countFfdLanes(rows, target) {
+  const loads = [];
+  for (const row of [...rows].sort((a, b) => b.weight - a.weight)) {
+    const idx = loads.findIndex(load => load + row.weight <= target);
+    if (idx >= 0) loads[idx] += row.weight;
+    else loads.push(row.weight);
   }
-  return lanes.length;
+  return loads.length;
+}
+function minLanesForWeights(weights, target) {
+  return countFfdLanes(
+    weights.map(weight => ({ weight })),
+    target
+  );
 }
 
 export function packMatrix(
@@ -371,9 +377,8 @@ export function packMatrix(
     );
     maxSameWorkspaceBins = Math.max(maxSameWorkspaceBins, count + lightBinsForWorkspace);
   }
-  const lightTotal = light.reduce((a, m) => a + memberWeight(m), 0);
-  const overHalfCount = light.filter(m => memberWeight(m) > TARGET_LANE_SECONDS / 2).length;
-  const lightLanes = Math.max(Math.ceil(lightTotal / TARGET_LANE_SECONDS), overHalfCount);
+  const lightRows = light.map(member => ({ weight: memberWeight(member) }));
+  const lightLanes = countFfdLanes(lightRows, TARGET_LANE_SECONDS);
   const binsForLanes = Math.ceil((heavyCount + lightLanes) / 2);
   let maxLightWorkspaceBins = 0;
   for (const list of lightWeightsByWorkspace.values())

@@ -450,7 +450,7 @@ test('selections below the packing threshold keep their parallel jobs', () => {
   assert.deepEqual(ids(flat(at.matrix)), ids(ten));
 });
 
-test('light rows above half the lane target each reserve a lane', () => {
+test('light rows reserve enough first-fit-decreasing lanes to stay within the lane target', () => {
   const weights = [18, 16, 14, 13, 13, 12, 12, 11, 10, 6];
   const rows = weights.map((_, index) => {
     const name = `ws-light-${index + 1}`;
@@ -467,6 +467,37 @@ test('light rows above half the lane target each reserve a lane', () => {
   });
   const packed = matrix.filter(r => r.bin);
   assert.equal(packed.length, 4);
+  assert.deepEqual(ids(flat(matrix)), ids(rows));
+  for (const bin of packed) {
+    for (const lane of [0, 1]) {
+      const members = bin.members.filter(m => m.lane === lane);
+      if (members.length === 0) continue;
+      const laneLoad = members.reduce((sum, m) => sum + weightByName[m.name], 0);
+      assert.ok(
+        laneLoad <= TARGET_LANE_SECONDS,
+        `bin ${bin.bin} lane ${lane} stacks to ${laneLoad}s > ${TARGET_LANE_SECONDS}s`
+      );
+    }
+  }
+});
+
+test('light rows reserve the exact first-fit-decreasing lane count', () => {
+  const weights = [18, 16, 13, 13, 6, 6, 6, 6, 2, 2];
+  const rows = weights.map((_, index) => {
+    const name = `ws-counterexample-${index + 1}`;
+    return row(name, `services/${name}`, null, DEF);
+  });
+  const weightByName = Object.fromEntries(
+    rows.map((member, index) => [member.name, weights[index]])
+  );
+  const { matrix } = packMatrix(rows, {
+    enabled: true,
+    runnerMedium: MED,
+    runnerDefault: DEF,
+    weights: weightByName,
+  });
+  const packed = matrix.filter(r => r.bin);
+  assert.equal(packed.length, 3);
   assert.deepEqual(ids(flat(matrix)), ids(rows));
   for (const bin of packed) {
     for (const lane of [0, 1]) {

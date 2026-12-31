@@ -55,6 +55,7 @@ import { type ParsedDiffLine } from '@/lib/pr-review/diff/parse-patch';
 import { languageForPath } from '@/lib/pr-review/diff/highlight';
 
 import { toolInputFields } from './tool-input-fields';
+import { resolveToolPresentationKind } from './tool-presentation';
 
 const PATCH_FILE_CAP = 50;
 const PATCH_FILE_LINE_CAP = 500;
@@ -134,7 +135,7 @@ export function buildToolPatchModel(
   part: ToolPart,
   patchTextOverride?: string
 ): ToolPatchModel | null {
-  if (part.tool !== 'patch' && part.tool !== 'apply_patch') {
+  if (resolveToolPresentationKind(part.tool) !== 'patch') {
     return null;
   }
   const patchText = patchTextOverride ?? toolInputFields(part).patchText ?? '';

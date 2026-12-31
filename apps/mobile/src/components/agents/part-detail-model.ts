@@ -14,6 +14,7 @@ import {
 } from './tool-list-model';
 import { toolInputFields } from './tool-input-fields';
 import { toolPartInput } from './tool-part-input';
+import { resolveToolPresentationKind } from './tool-presentation';
 
 export type ShouldCenterPartDetailOptions = {
   imageFailed?: boolean;
@@ -44,13 +45,14 @@ export function shouldCenterPartDetail(
     return false;
   }
 
-  const { state, tool } = part;
+  const { state } = part;
   const input = toolPartInput(part);
   const fields = toolInputFields(part);
   const output = state.status === 'completed' ? state.output : '';
   const hasState = hasAttachments || (state.status === 'error' && Boolean(state.error));
 
-  switch (tool) {
+  const toolKind = resolveToolPresentationKind(part.tool);
+  switch (toolKind) {
     case 'read': {
       const display =
         providedReadDisplay !== undefined
@@ -66,15 +68,14 @@ export function shouldCenterPartDetail(
       const content = fields.content ?? '';
       return content === '' && (state.status === 'completed' || state.status === 'error');
     }
-    case 'todoread':
-    case 'todowrite': {
+    case 'todo': {
       const model = providedTodoModel !== undefined ? providedTodoModel : buildTodoListModel(part);
       return model ? model.tasks.length === 0 : hasState && !output;
     }
     case 'glob':
     case 'grep':
     case 'list': {
-      const model = resultModel ?? (output ? buildResultRowsModel(output, tool) : undefined);
+      const model = resultModel ?? (output ? buildResultRowsModel(output, toolKind) : undefined);
       return model
         ? model.rows.length === 0 && (Boolean(model.caption) || model.truncated || hasAttachments)
         : hasState;
@@ -86,18 +87,19 @@ export function shouldCenterPartDetail(
       return hasState && !fields.command && !output;
     }
     case 'task':
-    case 'websearch':
-    case 'codesearch':
-    case 'webfetch': {
+    case 'websearch': {
       return hasState && !output;
     }
     case 'suggest': {
       return false;
     }
-    default: {
+    case 'generic':
+    case 'patch': {
       return hasState && Object.keys(input).length === 0 && !output;
     }
+    // no default
   }
+  return hasState && Object.keys(input).length === 0 && !output;
 }
 
 /**

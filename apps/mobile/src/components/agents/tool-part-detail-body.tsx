@@ -25,7 +25,11 @@ import {
   WriteToolCardBody,
 } from './tool-cards';
 import { type ReadFileDisplay } from './read-tool-markdown';
-import { type ResultRowsModel, type TodoListModel } from './tool-list-model';
+import {
+  type ResultRowsModel,
+  type TodoListModel,
+  toolResultRowsOwnViewport,
+} from './tool-list-model';
 import { buildToolPatchModel, type ToolPatchModel } from './tool-patch-model';
 import { ToolPatchPreview } from './tool-patch-preview';
 import { resolveToolPresentationKind } from './tool-presentation';
@@ -121,10 +125,7 @@ export function ToolPartDetailBody({
     [part, patchModel]
   );
   const resultRowsOwnViewport =
-    !resolvedPatchModel &&
-    resultModel !== undefined &&
-    resultModel.rows.length > 0 &&
-    (part.tool === 'glob' || part.tool === 'grep' || part.tool === 'list');
+    !resolvedPatchModel && toolResultRowsOwnViewport(part.tool, resultModel);
   const header = useMemo(() => {
     if (!resolvedPatchModel && !resultRowsOwnViewport) {
       return undefined;

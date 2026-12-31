@@ -25,6 +25,7 @@ import {
 } from '@kilocode/session-ingest-contracts';
 
 import { toolPartInput } from './tool-part-input';
+import { getToolPresentationKind } from './tool-presentation';
 
 /** Rows kept per result output. Longer outputs flag `truncated`. */
 export const RESULT_ROW_CAP = 500;
@@ -52,6 +53,19 @@ export type ResultRowsModel = {
 };
 
 export type ResultRowsKind = 'grep' | 'glob' | 'list';
+
+/** Result-row kind for a tool name, derived from the canonical presentation mapping. */
+export function resultRowsKindForTool(tool: string): ResultRowsKind | null {
+  const kind = getToolPresentationKind(tool);
+  return kind === 'grep' || kind === 'glob' || kind === 'list' ? kind : null;
+}
+
+export function toolResultRowsOwnViewport(
+  tool: string,
+  resultModel: ResultRowsModel | undefined
+): boolean {
+  return resultRowsKindForTool(tool) !== null && Boolean(resultModel?.rows.length);
+}
 
 const EMPTY_RESULT_LINE = 'No files found';
 const TRUNCATED_LINE_PATTERN = /\[\d+ files truncated\]/y;
@@ -245,21 +259,18 @@ type CountContext = {
 function isCountedResultLine(context: CountContext, start: number, end: number): boolean {
   const { output, kind } = context;
   const length = end - start;
-  if (kind === 'glob' && length === 3 && output.startsWith('---', start)) {
-    return false;
-  }
-
-  if (kind === 'glob' && isGlobTruncatedLine(output, start, end)) {
+  if (
+    (kind === 'glob' && length === 3 && output.startsWith('---', start)) ||
+    (kind === 'glob' && isGlobTruncatedLine(output, start, end))
+  ) {
     return false;
   }
 
   if (kind === 'glob' || kind === 'grep') {
-    if (length === EMPTY_RESULT_LINE.length && output.startsWith(EMPTY_RESULT_LINE, start)) {
-      return false;
-    }
-    if (isStatusNoteLine(output, start, end)) {
-      return false;
-    }
+    return (
+      !(length === EMPTY_RESULT_LINE.length && output.startsWith(EMPTY_RESULT_LINE, start)) &&
+      !isStatusNoteLine(output, start, end)
+    );
   }
 
   return true;

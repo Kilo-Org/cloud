@@ -9,8 +9,10 @@ import {
   countResultRows,
   RESULT_ROW_CAP,
   RESULT_ROW_CHARACTER_CAP,
+  resultRowsKindForTool,
   TODO_CONTENT_CHARACTER_CAP,
   TODO_TASK_CAP,
+  toolResultRowsOwnViewport,
 } from './tool-list-model';
 
 function mustBe<T>(value: T | null, message: string): NonNullable<T> {
@@ -640,5 +642,26 @@ describe('countResultRows', () => {
   it('stops counting at RESULT_ROW_CAP', () => {
     const output = Array.from({ length: RESULT_ROW_CAP * 4 }, (_, i) => `line-${i}`).join('\n');
     expect(countResultRows(output, 'glob')).toBe(RESULT_ROW_CAP);
+  });
+});
+
+describe('result-row tool helpers', () => {
+  it('resolves result-row kinds through the canonical presentation mapping', () => {
+    expect(resultRowsKindForTool('glob')).toBe('glob');
+    expect(resultRowsKindForTool('grep')).toBe('grep');
+    expect(resultRowsKindForTool('list')).toBe('list');
+    expect(resultRowsKindForTool('read')).toBeNull();
+    expect(resultRowsKindForTool('apply_patch')).toBeNull();
+    expect(resultRowsKindForTool('cast')).toBeNull();
+  });
+
+  it('owns the viewport only for result-row tools with non-empty rows', () => {
+    const rows = buildResultRowsModel('src/app.ts', 'glob');
+    const empty = buildResultRowsModel('', 'glob');
+    expect(toolResultRowsOwnViewport('glob', rows)).toBe(true);
+    expect(toolResultRowsOwnViewport('glob', empty)).toBe(false);
+    expect(toolResultRowsOwnViewport('glob', undefined)).toBe(false);
+    expect(toolResultRowsOwnViewport('read', rows)).toBe(false);
+    expect(toolResultRowsOwnViewport('unknown', rows)).toBe(false);
   });
 });

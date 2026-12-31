@@ -3,7 +3,13 @@ import { useMemo } from 'react';
 
 import { isToolPart } from './part-types';
 import { resolveReadFileDisplay } from './read-tool-markdown';
-import { buildResultRowsModel, buildTodoListModel, type ResultRowsKind } from './tool-list-model';
+import {
+  buildResultRowsModel,
+  buildTodoListModel,
+  type ResultRowsKind,
+  resultRowsKindForTool,
+} from './tool-list-model';
+import { resolveToolPresentationKind } from './tool-presentation';
 import { toolInputFields } from './tool-input-fields';
 import { toolPartInput } from './tool-part-input';
 import { buildToolPatchModel } from './tool-patch-model';
@@ -14,26 +20,21 @@ import { buildToolPatchModel } from './tool-patch-model';
  */
 export function usePartDetailSheetModels(part: Part) {
   const toolPart = isToolPart(part) ? part : null;
-  let resultKind: ResultRowsKind | null = null;
-  if (
-    toolPart &&
-    (toolPart.tool === 'glob' || toolPart.tool === 'grep' || toolPart.tool === 'list')
-  ) {
-    resultKind = toolPart.tool;
-  }
+  const toolKind = toolPart ? resolveToolPresentationKind(toolPart.tool) : undefined;
+  const resultKind: ResultRowsKind | null = toolPart ? resultRowsKindForTool(toolPart.tool) : null;
   const resultOutput = toolPart?.state.status === 'completed' ? toolPart.state.output : undefined;
   const resultModel = useMemo(
     () => (resultKind && resultOutput ? buildResultRowsModel(resultOutput, resultKind) : undefined),
     [resultKind, resultOutput]
   );
-  const isReadTool = toolPart?.tool === 'read';
+  const isReadTool = toolKind === 'read';
   const readStatus = toolPart?.state.status;
   const readOutput = toolPart?.state.status === 'completed' ? toolPart.state.output : undefined;
   const readMetadata = toolPart?.state.status === 'completed' ? toolPart.state.metadata : undefined;
   const readMetadataDisplay = readMetadata?.display;
   const readDisplay = useMemo(
     () => {
-      if (toolPart?.tool !== 'read') {
+      if (!toolPart || !isReadTool) {
         return undefined;
       }
       return resolveReadFileDisplay(toolPart) ?? null;
@@ -41,7 +42,7 @@ export function usePartDetailSheetModels(part: Part) {
     // eslint-disable-next-line react-hooks/exhaustive-deps -- resolveReadFileDisplay reads only completed status, display metadata and output tracked here
     [isReadTool, readStatus, readMetadataDisplay, readOutput]
   );
-  const isTodoTool = toolPart?.tool === 'todoread' || toolPart?.tool === 'todowrite';
+  const isTodoTool = toolKind === 'todo';
   const todoStatus = toolPart?.state.status;
   const todoMetadata =
     toolPart && toolPart.state.status !== 'pending' ? toolPart.state.metadata : undefined;
@@ -50,7 +51,7 @@ export function usePartDetailSheetModels(part: Part) {
   const todoOutput = toolPart?.state.status === 'completed' ? toolPart.state.output : undefined;
   const todoModel = useMemo(
     () => {
-      if (toolPart?.tool !== 'todoread' && toolPart?.tool !== 'todowrite') {
+      if (!toolPart || !isTodoTool) {
         return undefined;
       }
       return buildTodoListModel(toolPart);
@@ -59,7 +60,7 @@ export function usePartDetailSheetModels(part: Part) {
     [isTodoTool, todoStatus, todoMetadataTodos, todoInputTodos, todoOutput]
   );
   const patchTool = toolPart?.tool;
-  const isPatchTool = patchTool === 'patch' || patchTool === 'apply_patch';
+  const isPatchTool = toolKind === 'patch';
   const patchInput = toolPart?.state.input;
   const patchText = useMemo(
     () => {

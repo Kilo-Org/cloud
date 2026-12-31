@@ -9,6 +9,7 @@ import { type ToolPart } from '@kilocode/cloud-agent-sdk';
 import { Text } from '@/components/ui/text';
 import { markerPatchFilePaths } from '../tool-patch-marker-paths';
 import { toolInputFields } from '../tool-input-fields';
+import { resolveToolPresentationKind } from '../tool-presentation';
 import { GenericToolCardBody } from './generic-tool-card';
 import { ToolCardRow } from './tool-card-row';
 import { ToolErrorText } from './tool-error-text';
@@ -33,7 +34,7 @@ const PATCH_FALLBACK_CHARACTER_CAP = 100_000;
  * here, the generic fallback leaves it to `GenericToolCardBody`.
  */
 export function PatchToolCardBody({ part }: Readonly<{ part: ToolPart }>) {
-  const isPatchTool = part.tool === 'patch' || part.tool === 'apply_patch';
+  const isPatchTool = resolveToolPresentationKind(part.tool) === 'patch';
   const input = part.state.input;
   const patchText = useMemo(
     () => {

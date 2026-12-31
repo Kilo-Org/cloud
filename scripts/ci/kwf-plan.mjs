@@ -669,12 +669,7 @@ function buildTasksFromObligations({
         addTask({
           key: `ci/workspace-tests/${logical}`,
           suite: 'ci',
-          profile:
-            row.name === 'auto-routing-benchmark' && row.suite === 'python'
-              ? 'isolated'
-              : obligation.profile.lane === 'isolated'
-                ? 'normal'
-                : obligation.profile.lane,
+          profile: obligation.profile.lane === 'isolated' ? 'normal' : obligation.profile.lane,
           obligations: [obligationId],
           timeoutSeconds: TIMEOUT_SECONDS.workspaceSingle,
           input: {

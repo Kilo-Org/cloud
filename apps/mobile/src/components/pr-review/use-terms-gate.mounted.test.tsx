@@ -4,7 +4,7 @@
 // write with the right feedback.
 
 import { createElement } from 'react';
-import { beforeEach, describe, expect, it, vi } from 'vitest';
+import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 
 import { i18n } from '@/i18n';
 import { act, type ReactTestRenderer, TestRenderer } from '@/test/renderer';
@@ -54,6 +54,14 @@ function Harness() {
   } satisfies ProbeProps);
 }
 
+const mounted: ReactTestRenderer[] = [];
+
+function unmountAll(): void {
+  for (const renderer of mounted.splice(0)) {
+    renderer.unmount();
+  }
+}
+
 function mount(): ReactTestRenderer {
   const created: ReactTestRenderer[] = [];
   act(() => {
@@ -63,6 +71,7 @@ function mount(): ReactTestRenderer {
   if (!renderer) {
     throw new Error('renderer was not created');
   }
+  mounted.push(renderer);
   return renderer;
 }
 
@@ -76,6 +85,10 @@ function probe(renderer: ReactTestRenderer): ProbeProps {
 
 beforeEach(() => {
   gate.ensureTermsAcceptedOutcome.mockReset();
+});
+
+afterEach(() => {
+  unmountAll();
 });
 
 describe('useTermsGate', () => {

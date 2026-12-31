@@ -488,6 +488,7 @@ export const MOBILE_UTS_PROCEDURE_SCOPES = {
   'todos.items.forSession': KILO_API_UTS_SCOPES.todosRead,
   'todos.items.get': KILO_API_UTS_SCOPES.todosRead,
   'todos.items.list': KILO_API_UTS_SCOPES.todosRead,
+  'todos.items.sessionCandidates': KILO_API_UTS_SCOPES.todosRead,
   'todos.items.upNext': KILO_API_UTS_SCOPES.todosRead,
   'todos.lists.list': KILO_API_UTS_SCOPES.todosRead,
   // kilo-api:todos.write

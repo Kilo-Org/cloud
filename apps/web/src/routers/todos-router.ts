@@ -19,11 +19,13 @@ import {
   eq,
   gt,
   inArray,
+  isNotNull,
   isNull,
   lt,
   max,
   min,
   ne,
+  notExists,
   sql,
   type SQL,
 } from 'drizzle-orm';
@@ -41,6 +43,8 @@ import {
   TODO_TITLE_MAX_LENGTH,
 } from '@kilocode/app-shared/utils';
 import { getPostgresErrorCode } from '@/lib/db-errors';
+import { escapeLikePattern } from '@/lib/sql-like';
+import { formatGitUrlProject } from '@kilocode/app-shared/git-url-project';
 import { sameGitProject } from '@/lib/todos/git-url-project';
 import { positionBetween } from '@/lib/todos/position';
 
@@ -518,6 +522,32 @@ async function selectOpenItemsWithList(
 }
 
 const CANDIDATES_LIMIT = 100;
+
+/**
+ * A narrowing SQL prefilter for sessions whose `git_url` could name the
+ * list's repository. Trailing slashes and a trailing `.git` are stripped and
+ * the value is case-folded before checking the project path at a path or colon
+ * boundary, so clone URLs, ssh remotes, and bare `owner/repo` values all match
+ * while unrelated repositories stay out of the sort. `sameGitProject` still
+ * verifies exact equality after the query.
+ */
+function sessionCandidateRepositoryCondition(repository: string): SQL {
+  const project = formatGitUrlProject(repository).trim().toLowerCase();
+  const escaped = escapeLikePattern(project);
+  const normalizedSessionUrl = sql`lower(
+    regexp_replace(
+      regexp_replace(btrim(${cli_sessions_v2.git_url}), '/+$', ''),
+      '\\.git$',
+      '',
+      'i'
+    )
+  )`;
+  return sql`(
+    ${normalizedSessionUrl} = ${project}
+    OR ${normalizedSessionUrl} LIKE ${`%/${escaped}`} ESCAPE '\\'
+    OR ${normalizedSessionUrl} LIKE ${`%:${escaped}`} ESCAPE '\\'
+  )`;
+}
 
 async function selectOpenItemCandidates(
   userId: string,
@@ -1014,6 +1044,52 @@ const itemsRouter = createTRPCRouter({
       return row
         ? { id: row.id, title: row.title, listId: row.listId, listName: row.listName }
         : null;
+    }),
+
+  sessionCandidates: baseProcedure
+    .meta({ uts: KILO_API_UTS_SCOPES.todosRead })
+    .input(z.object({ id: idSchema }))
+    .query(async ({ ctx, input }) => {
+      const { item, list } = await requireItemWithList(db, ctx, input.id);
+      const listGitUrl = list.git_url;
+      const conditions: SQL[] = [
+        eq(cli_sessions_v2.kilo_user_id, ctx.user.id),
+        list.organization_id === null
+          ? isNull(cli_sessions_v2.organization_id)
+          : eq(cli_sessions_v2.organization_id, list.organization_id),
+        isNull(cli_sessions_v2.parent_session_id),
+        sql`(
+          ${isNotNull(cli_sessions_v2.title)}
+          OR ${isNotNull(cli_sessions_v2.status)}
+          OR ${cli_sessions_v2.created_on_platform} <> 'unknown'
+          OR ${isNotNull(cli_sessions_v2.total_cost_microdollars)}
+        )`,
+        notExists(
+          db
+            .select({ one: sql`1` })
+            .from(todo_item_sessions)
+            .where(
+              and(
+                eq(todo_item_sessions.todo_item_id, item.id),
+                eq(todo_item_sessions.session_id, cli_sessions_v2.session_id),
+                eq(todo_item_sessions.kilo_user_id, cli_sessions_v2.kilo_user_id)
+              )
+            )
+        ),
+      ];
+      if (listGitUrl !== null) conditions.push(sessionCandidateRepositoryCondition(listGitUrl));
+      const rows = await db
+        .select({
+          sessionId: cli_sessions_v2.session_id,
+          title: cli_sessions_v2.title,
+          gitUrl: cli_sessions_v2.git_url,
+        })
+        .from(cli_sessions_v2)
+        .where(and(...conditions))
+        .orderBy(desc(cli_sessions_v2.updated_at), asc(cli_sessions_v2.session_id))
+        .limit(CANDIDATES_LIMIT);
+      if (listGitUrl === null) return rows;
+      return rows.filter(row => row.gitUrl !== null && sameGitProject(row.gitUrl, listGitUrl));
     }),
 
   candidatesForSession: baseProcedure

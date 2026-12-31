@@ -308,6 +308,7 @@ describe('todos ownership', () => {
           origin: 'linked',
         }),
       () => callerFor().items.candidatesForSession({ sessionId: otherSession.session_id }),
+      () => intruder.items.sessionCandidates({ id: item.id }),
     ];
     for (const attempt of attempts) {
       await expect(attempt()).rejects.toMatchObject({ code: 'NOT_FOUND' });
@@ -697,6 +698,163 @@ describe('todos session links', () => {
       sessionId: organizationSession.session_id,
     });
     expect(organizationCandidates.map(candidate => candidate.listName)).toEqual(['Organization']);
+  });
+
+  it('lists narrow session candidates filtered by repository and existing links', async () => {
+    const caller = callerFor();
+    const list = await caller.lists.create({ name: 'Cloud', gitUrl: 'kilo-org/cloud' });
+    const item = await caller.items.create({ listId: list.id, title: 'Cloud task' });
+    const newest = await insertSession({
+      session_id: 'ses_candidate_newest',
+      git_url: 'https://github.com/Kilo-Org/cloud.git',
+      updated_at: '2026-10-04T00:00:00.000Z',
+    });
+    await insertSession({
+      session_id: 'ses_candidate_ssh',
+      git_url: 'git@github.com:kilo-org/cloud.git',
+      updated_at: '2026-10-03T00:00:00.000Z',
+    });
+    await insertSession({
+      session_id: 'ses_candidate_trailing',
+      git_url: 'https://github.com/kilo-org/cloud/',
+      updated_at: '2026-10-03T00:00:00.000Z',
+    });
+    await insertSession({
+      session_id: 'ses_candidate_nested_suffix',
+      git_url: 'https://gitlab.com/group/kilo-org/cloud',
+      updated_at: '2026-10-05T00:00:00.000Z',
+    });
+    await insertSession({
+      session_id: 'ses_candidate_other_repo',
+      git_url: 'https://github.com/kilo-org/other',
+    });
+    await insertSession({
+      session_id: 'ses_candidate_no_repo',
+      git_url: null,
+    });
+    await insertSession({
+      session_id: 'ses_candidate_child',
+      parent_session_id: newest.session_id,
+      git_url: 'https://github.com/kilo-org/cloud',
+    });
+    await insertSession({
+      session_id: 'ses_candidate_placeholder',
+      title: null,
+      status: null,
+      created_on_platform: 'unknown',
+      total_cost_microdollars: null,
+      git_url: 'https://github.com/kilo-org/cloud',
+    });
+    await insertSession({
+      session_id: 'ses_candidate_org',
+      organization_id: ORGANIZATION_ID,
+      git_url: 'https://github.com/kilo-org/cloud',
+    });
+    await insertSession({
+      session_id: 'ses_candidate_other_user',
+      kilo_user_id: OTHER_USER_ID,
+      git_url: 'https://github.com/kilo-org/cloud',
+    });
+    const linked = await insertSession({
+      session_id: 'ses_candidate_linked',
+      git_url: 'https://github.com/kilo-org/cloud',
+    });
+    await caller.items.linkSession({
+      id: item.id,
+      sessionId: linked.session_id,
+      origin: 'linked',
+    });
+
+    const candidates = await caller.items.sessionCandidates({ id: item.id });
+
+    expect(candidates).toEqual([
+      {
+        sessionId: 'ses_candidate_newest',
+        title: 'Linked session',
+        gitUrl: 'https://github.com/Kilo-Org/cloud.git',
+      },
+      {
+        sessionId: 'ses_candidate_ssh',
+        title: 'Linked session',
+        gitUrl: 'git@github.com:kilo-org/cloud.git',
+      },
+      {
+        sessionId: 'ses_candidate_trailing',
+        title: 'Linked session',
+        gitUrl: 'https://github.com/kilo-org/cloud/',
+      },
+    ]);
+    expect(Object.keys(candidates[0]!).sort()).toEqual(['gitUrl', 'sessionId', 'title']);
+  });
+
+  it('lists unlinked sessions when the list names no repository, scoped to its tenant', async () => {
+    const caller = callerFor();
+    const personalList = await caller.lists.create({ name: 'Personal' });
+    const organizationList = await caller.lists.create({
+      organizationId: ORGANIZATION_ID,
+      name: 'Organization',
+    });
+    const personalItem = await caller.items.create({
+      listId: personalList.id,
+      title: 'Personal task',
+    });
+    const organizationItem = await caller.items.create({
+      listId: organizationList.id,
+      title: 'Organization task',
+    });
+    const personalSession = await insertSession({
+      session_id: 'ses_personal_candidate',
+      git_url: 'https://github.com/kilo-org/other',
+    });
+    const organizationSession = await insertSession({
+      session_id: 'ses_org_candidate',
+      organization_id: ORGANIZATION_ID,
+      git_url: null,
+    });
+    const linked = await insertSession({
+      session_id: 'ses_personal_linked',
+      git_url: 'https://github.com/kilo-org/other',
+    });
+    await caller.items.linkSession({
+      id: personalItem.id,
+      sessionId: linked.session_id,
+      origin: 'linked',
+    });
+
+    expect(await caller.items.sessionCandidates({ id: personalItem.id })).toEqual([
+      {
+        sessionId: personalSession.session_id,
+        title: 'Linked session',
+        gitUrl: 'https://github.com/kilo-org/other',
+      },
+    ]);
+    expect(await caller.items.sessionCandidates({ id: organizationItem.id })).toEqual([
+      {
+        sessionId: organizationSession.session_id,
+        title: 'Linked session',
+        gitUrl: null,
+      },
+    ]);
+  });
+
+  it('queries session candidates directly with a narrow projection and no enriched joins', async () => {
+    const caller = callerFor();
+    const list = await caller.lists.create({ name: 'Cloud', gitUrl: 'kilo-org/cloud' });
+    const item = await caller.items.create({ listId: list.id, title: 'Cloud task' });
+
+    const sqls = await captureSelectSql(() => caller.items.sessionCandidates({ id: item.id }));
+    const candidateSql = sqls.find(query => query.includes('from "cli_sessions_v2"'));
+    expect(candidateSql).toBeDefined();
+    const lowerCandidateSql = candidateSql!.toLowerCase();
+    expect(lowerCandidateSql).toContain('not exists');
+    expect(lowerCandidateSql).toContain('todo_item_sessions');
+    expect(lowerCandidateSql).toContain('parent_session_id');
+    expect(lowerCandidateSql).toContain('regexp_replace');
+    expect(candidateSql).toMatch(/updated_at.*desc.*session_id.*asc/i);
+    expect(candidateSql).not.toMatch(/\bcloud_agent_worktrees\b/i);
+    expect(candidateSql).not.toMatch(/\bgithub_branch_prs\b/i);
+    expect(candidateSql).not.toMatch(/\blateral\b/i);
+    expect(candidateSql).not.toMatch(/\bnotes\b/i);
   });
 
   it('offers no personal-list candidates to a session in an organization the caller is not in', async () => {

@@ -1,7 +1,12 @@
 import * as SecureStore from '@/lib/auth/secure-store';
 import { deleteAccountMetadata, setAccountMetadata } from '@/lib/auth/account-metadata-write';
+import {
+  type GatedReadStore,
+  readGatedValueForUpdate,
+  widgetStoreClassApplied,
+} from '@/lib/auth/secure-store-gated';
 import { isSignOutActive } from '@/lib/auth/sign-out-state';
-import { awaitSaveChain, chainSave } from '@/lib/hooks/save-chain';
+import { awaitSaveChain, chainSave, hasInFlightSave } from '@/lib/hooks/save-chain';
 import {
   decodeOrganizationSelection,
   PERSONAL_ORGANIZATION_SELECTION_MARKER,
@@ -33,29 +38,99 @@ function selectionWritesFenced(): boolean {
 }
 
 /**
+ * Runs a selection read with the shared write synchronization: wait for
+ * writes/clears already scheduled without occupying the queue, and retry when
+ * a write starts or lands while the read is in flight. A slow or failed read
+ * must not block later writes or reads.
+ */
+const STALE_SELECTION_READ = new Error('stale selection read');
+
+async function readSyncedSelection<T>(read: (isStale: () => boolean) => Promise<T>): Promise<T> {
+  const version = selectionWriteVersion;
+  const isStale = (): boolean => selectionWriteVersion !== version;
+  if (hasInFlightSave(SELECTION_QUEUE_KEY)) {
+    await awaitSaveChain(SELECTION_QUEUE_KEY);
+    if (isStale()) {
+      return readSyncedSelection(read);
+    }
+  }
+  try {
+    const result = await read(isStale);
+    if (isStale()) {
+      return await readSyncedSelection(read);
+    }
+    return result;
+  } catch (error) {
+    if (error === STALE_SELECTION_READ) {
+      return readSyncedSelection(read);
+    }
+    throw error;
+  }
+}
+
+/**
  * Reads the canonical key, falling back to the legacy Personal marker only when
  * the canonical key is absent.
  */
-export async function readOrganizationSelection(): Promise<StoredOrganizationSelection> {
-  // Wait for writes/clears already scheduled, but do not occupy the queue:
-  // a slow or failed read must not block later writes or reads. A write
-  // scheduled while the read is in flight bumps the version; retry so the
-  // selection is never observed half written.
-  const version = selectionWriteVersion;
-  await awaitSaveChain(SELECTION_QUEUE_KEY);
-  if (selectionWriteVersion !== version) {
-    return readOrganizationSelection();
-  }
-  const stored = await SecureStore.getItemAsync(ORGANIZATION_STORAGE_KEY);
-  if (selectionWriteVersion !== version) {
-    return readOrganizationSelection();
-  }
-  const legacyMarker =
-    stored === null ? await SecureStore.getItemAsync(ORGANIZATION_PERSONAL_STORAGE_KEY) : null;
-  if (selectionWriteVersion !== version) {
-    return readOrganizationSelection();
-  }
-  return decodeOrganizationSelection(stored, legacyMarker);
+export function readOrganizationSelection(): Promise<StoredOrganizationSelection> {
+  return readSyncedSelection(async isStale => {
+    const stored = await SecureStore.getItemAsync(ORGANIZATION_STORAGE_KEY);
+    if (isStale()) {
+      throw STALE_SELECTION_READ;
+    }
+    const legacyMarker =
+      stored === null ? await SecureStore.getItemAsync(ORGANIZATION_PERSONAL_STORAGE_KEY) : null;
+    return decodeOrganizationSelection(stored, legacyMarker);
+  });
+}
+
+/**
+ * Outcome of a gated selection read: the decoded selection, or a keychain that
+ * could not answer.
+ */
+export type GatedOrganizationSelectionRead =
+  | { readonly status: 'value'; readonly selection: StoredOrganizationSelection }
+  | { readonly status: 'unreadable' };
+
+/**
+ * Reads the selection through a lock-accessible gated store, keeping the
+ * class-marker proof of absence and the unreadable-versus-absent distinction
+ * while sharing the selection write synchronization.
+ */
+export function readGatedOrganizationSelection(
+  resolveStore: () => GatedReadStore,
+  classApplied?: () => Promise<boolean>
+): Promise<GatedOrganizationSelectionRead> {
+  let markerCheck: Promise<boolean> | undefined = undefined;
+  const checkClass = (): Promise<boolean> => {
+    markerCheck ??= (classApplied ?? (() => widgetStoreClassApplied(resolveStore)))();
+    return markerCheck;
+  };
+  return readSyncedSelection(async isStale => {
+    const canonical = await readGatedValueForUpdate(
+      resolveStore,
+      ORGANIZATION_STORAGE_KEY,
+      checkClass
+    );
+    if (canonical.status === 'unreadable') {
+      return { status: 'unreadable' };
+    }
+    if (canonical.value !== null) {
+      return { status: 'value', selection: decodeOrganizationSelection(canonical.value) };
+    }
+    if (isStale()) {
+      throw STALE_SELECTION_READ;
+    }
+    const legacy = await readGatedValueForUpdate(
+      resolveStore,
+      ORGANIZATION_PERSONAL_STORAGE_KEY,
+      checkClass
+    );
+    if (legacy.status === 'unreadable') {
+      return { status: 'unreadable' };
+    }
+    return { status: 'value', selection: decodeOrganizationSelection(null, legacy.value) };
+  });
 }
 
 /**

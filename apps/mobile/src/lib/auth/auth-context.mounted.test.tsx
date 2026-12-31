@@ -162,6 +162,7 @@ vi.mock('@/lib/protected-data', () => ({
   isProtectedDataAvailable: () => hoisted.protectedData.available,
   ProtectedDataUnavailableError: hoisted.protectedData.ProtectedDataUnavailableError,
   whenProtectedDataAvailable: hoisted.protectedData.whenAvailable,
+  subscribeToProtectedDataChange: vi.fn(() => () => undefined),
 }));
 vi.mock('@/lib/hooks/use-persisted-agent-model', () => ({
   clearAgentModelPreference: vi.fn(),

@@ -2,11 +2,8 @@ import { z } from 'zod';
 
 import { FEATURE_HEADER, type FeatureValue } from '@kilocode/app-shared/platforms';
 import { isSupportedLanguage, LANGUAGE_ENDONYMS } from '@/i18n/languages';
-import { readStoredValue } from '@/lib/auth/secure-store-value';
 import { gatewayAccessToken, gatewayOrigin } from '@/lib/auth/uts-api';
-import { organizationIdFromStoredSelection } from '@/lib/organization-selection-value';
-import { ORGANIZATION_STORAGE_KEY } from '@/lib/storage-keys';
-import { reportSecureStoreFailure } from '@/lib/telemetry/secure-store-events';
+import { readOrganizationSelection } from '@/lib/organization-selection-storage';
 
 /**
  * The single Kilo gateway entry point for tool-summary translation, one
@@ -234,14 +231,13 @@ export async function requestToolSummaryTranslations({
   }
   // The organization scope the translation is attributed to; null is personal.
   // A storage read failure fails closed rather than attributing the batch to
-  // personal scope or rejecting past the batch fallback contract.
+  // personal scope or rejecting past the batch fallback contract. The canonical
+  // storage wrapper already reported the failure.
   let organizationId: string | null = null;
   try {
-    organizationId = organizationIdFromStoredSelection(
-      await readStoredValue(ORGANIZATION_STORAGE_KEY)
-    );
-  } catch (error) {
-    reportSecureStoreFailure('read', error);
+    const selection = await readOrganizationSelection();
+    organizationId = selection.kind === 'organization' ? selection.organizationId : null;
+  } catch {
     return nullResults(texts.length);
   }
   // Both reads await a secure store, long enough for a sign-out, a profile

@@ -110,6 +110,12 @@ describe('Review Memory structured model output', () => {
     expect(proposeBranch?.properties?.value).toEqual(expect.objectContaining({ type: 'string' }));
     expect(JSON.stringify(proposeBranch?.properties?.value)).not.toContain('null');
     expect(JSON.stringify(schema)).not.toContain('oneOf');
+    expect(JSON.stringify(schema)).not.toContain('"const"');
+    expect(
+      proposalSchema?.anyOf?.map(
+        branch => (branch.properties?.status as { enum?: unknown } | undefined)?.enum
+      )
+    ).toEqual(expect.arrayContaining([['no_change'], ['propose']]));
   });
 
   it('aborts the gateway request when the caller aborts', async () => {

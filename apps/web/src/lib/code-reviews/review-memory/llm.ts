@@ -208,6 +208,13 @@ function transformReviewMemoryWireSchema(schema: unknown): void {
       value.anyOf = [...existingAnyOf, ...value.oneOf];
       delete value.oneOf;
     }
+    if ('const' in value) {
+      const constValue = value.const;
+      delete value.const;
+      if (!Array.isArray(value.enum)) {
+        value.enum = [constValue];
+      }
+    }
     if (value.type === 'object') {
       value.additionalProperties = false;
     }

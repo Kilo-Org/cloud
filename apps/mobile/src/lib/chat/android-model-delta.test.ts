@@ -114,7 +114,7 @@ describe('Android model delta coalescing', () => {
   it('preserves the JS-facing event contract and API-24 boundary', () => {
     expect(MODULE_SOURCE).toContain('Events("onModelEvent", "onModelDownload")');
     expect(MODULE_SOURCE).toContain('mapOf("id" to id, "kind" to "done")');
-    expect(MODULE_SOURCE).toContain('mapOf("id" to id, "kind" to "error", "reason" to reason)');
+    expect(MODULE_SOURCE).toContain('NativeModelContract.Keys.REASON to reason');
     expect(MODULE_SOURCE).toContain('Build.VERSION.SDK_INT < 26');
   });
 });

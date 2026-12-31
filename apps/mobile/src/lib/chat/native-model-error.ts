@@ -1,6 +1,7 @@
 import { ModelError } from '@kilocode/harness-sdk';
 
 import { LocalModelError, type LocalModelProblem, localModelProblemKey } from './local-model-error';
+import { NATIVE_MODEL_STATUS, type NativeReason } from './native-model-contract';
 import { type NativeAvailability } from './native-model-client';
 
 type NativeModelProvider = 'apple' | 'android';
@@ -44,7 +45,7 @@ const NATIVE_REASONS = {
   },
   busy: { problem: 'busy' },
   background_use_blocked: { problem: 'background' },
-} as const satisfies Record<string, NativeReasonEntry>;
+} as const satisfies Partial<Record<NativeReason, NativeReasonEntry>>;
 
 function reasonEntry(reason: string | undefined): NativeReasonEntry | undefined {
   if (reason === undefined || !Object.hasOwn(NATIVE_REASONS, reason)) {
@@ -74,13 +75,13 @@ type NativeAvailabilityResolution =
  * specific explanation than its problem class.
  */
 function resolveNativeAvailability(availability: NativeAvailability): NativeAvailabilityResolution {
-  if (availability.status === 'available') {
+  if (availability.status === NATIVE_MODEL_STATUS.available) {
     return { kind: 'available' };
   }
-  if (availability.status === 'downloadable') {
+  if (availability.status === NATIVE_MODEL_STATUS.downloadable) {
     return { kind: 'problem', problem: 'downloadRequired' };
   }
-  if (availability.status === 'downloading') {
+  if (availability.status === NATIVE_MODEL_STATUS.downloading) {
     return { kind: 'problem', problem: 'downloading' };
   }
   const { reason } = availability;

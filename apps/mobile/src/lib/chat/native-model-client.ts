@@ -9,29 +9,48 @@ import {
 import { Cause, Effect, Queue, Stream } from 'effect';
 import { z } from 'zod';
 
+import {
+  NATIVE_AVAILABILITY_KEYS,
+  NATIVE_MODEL_STATUS,
+  NATIVE_REASON_CODES,
+  type NativeModelBridge as NativeModelBridgeContract,
+  type NativeModelEvent,
+} from './native-model-contract';
 import { nativeAvailabilityFailure, nativeModelFailure } from './native-model-error';
 import { cancelNative, openProvider, type Provider } from './native-round-slot';
 import { estimatedTokens, inputTokensOf } from './native-model-usage';
 import {
   matchingToolRoundInputTokens,
   nativeRequest,
-  type NativeRequest,
   nativeRequestAccounting,
   type NativeToolCall,
-  type NativeToolResult,
   resultsOf,
   withRequestAccounting,
 } from './native-request';
 
 export { IMAGE_NOT_SENT } from './native-request';
 
+export {
+  NATIVE_AVAILABILITY_KEYS,
+  NATIVE_MODEL_STATUS,
+  NATIVE_REASON_CODES,
+  type NativeModelEvent,
+} from './native-model-contract';
+export type NativeModelStatus = keyof typeof NATIVE_MODEL_STATUS;
+export type NativeReason = keyof typeof NATIVE_REASON_CODES;
+export const NATIVE_AVAILABILITY_KEY_LIST = [
+  ...NATIVE_AVAILABILITY_KEYS.required,
+  ...NATIVE_AVAILABILITY_KEYS.optional,
+] as readonly (keyof NativeAvailability)[];
+
 /** What an on-device provider says about itself. Reasons are stable codes, never raw text. */
 export type NativeAvailability = {
-  readonly status: 'available' | 'unavailable' | 'downloadable' | 'downloading';
-  readonly reason?: string;
+  readonly status: NativeModelStatus;
+  readonly reason?: string | NativeReason;
   readonly modelId: string;
   readonly contextWindow: number;
   readonly maxOutputTokens: number;
+  readonly maxInputTokens?: number;
   readonly systemInstructions: boolean;
   readonly tokenCounting?: boolean;
   /** The model reads image parts. Absent means it reads none. */
@@ -44,42 +63,7 @@ export type NativeAvailability = {
   readonly accounting?: boolean;
 };
 
-export type NativeModelEvent =
-  | { readonly id: string; readonly kind: 'delta'; readonly text: string }
-  /**
-   * The model asked for tools. The generation waits until `resume` answers every call.
-   * `inputTokens` is present only when the native budget describes this exact request input.
-   */
-  | {
-      readonly id: string;
-      readonly kind: 'toolCalls';
-      readonly calls: readonly NativeToolCall[];
-      readonly inputTokens?: number;
-      readonly inputKey?: string;
-    }
-  | {
-      readonly id: string;
-      readonly kind: 'done';
-      readonly stop: string;
-      readonly inputTokens?: number;
-      readonly outputTokens?: number;
-      readonly usageSource: 'reported' | 'counted' | 'unavailable';
-    }
-  | { readonly id: string; readonly kind: 'error'; readonly reason: string };
-
-/** The JavaScript shape shared by the Apple and Android inference modules. */
-export type NativeModelBridge = {
-  readonly availability: () => Promise<NativeAvailability>;
-  readonly generate: (request: NativeRequest) => Promise<void>;
-  readonly cancel: (id: string) => Promise<void>;
-  readonly countTokens?: (request: NativeRequest) => Promise<number>;
-  /** Answers the calls a waiting generation asked for. That generation then streams on. */
-  readonly resume?: (id: string, results: readonly NativeToolResult[]) => Promise<void>;
-  readonly addListener: (
-    eventName: 'onModelEvent',
-    listener: (event: NativeModelEvent) => void
-  ) => { remove: () => void };
-};
+export type NativeModelBridge = NativeModelBridgeContract<NativeAvailability>;
 
 /** A native promise rejection carries its stable reason as an Expo error code. */
 const codedRejection = z.object({ code: z.string() });
@@ -87,7 +71,7 @@ const codedRejection = z.object({ code: z.string() });
 const TOOLS_CLOSED =
   'No tool can run for the rest of this answer. Answer now with the results you already have.';
 
-const TRANSIENT_REASON = 'token_generation_failed';
+const TRANSIENT_REASON = NATIVE_REASON_CODES.token_generation_failed;
 let sequence = 0;
 
 function nextRequestId(): string {
@@ -134,7 +118,7 @@ function answer(
     // request has nothing that answers it. Refuse rather than cancel it or
     // steal its slot. The slot is untouched for the round that owns it.
     if (held !== undefined && resumption === undefined && !abandoned) {
-      return Effect.fail(nativeModelFailure('busy', false));
+      return Effect.fail(nativeModelFailure(NATIVE_REASON_CODES.busy, false));
     }
     // The round this request answers — or replaces — starts here, so the bridge
     // is free again until that round asks for tools itself.
@@ -161,7 +145,7 @@ function answer(
     };
     const failOrRetry = (reason: string | undefined) => {
       if (
-        (reason === TRANSIENT_REASON || reason === 'empty_response') &&
+        (reason === TRANSIENT_REASON || reason === NATIVE_REASON_CODES.empty_response) &&
         output === '' &&
         retries > 0
       ) {
@@ -173,7 +157,7 @@ function answer(
     };
     const finish = async (done: Extract<NativeModelEvent, { kind: 'done' }>) => {
       if (!hasPreviousText && output.trim() === '') {
-        fail('empty_response');
+        fail(NATIVE_REASON_CODES.empty_response);
         return;
       }
       state = 'finishing';
@@ -231,7 +215,7 @@ function answer(
     let refused = false;
     const refuse = async (calls: readonly NativeToolCall[]) => {
       if (refused) {
-        fail('tools_refused');
+        fail(NATIVE_REASON_CODES.tools_refused);
         await cancelNative(bridge, id);
         return;
       }
@@ -281,7 +265,7 @@ function answer(
         // with none is a bridge defect: failing is what releases the caller
         // instead of leaving the answer streaming forever.
         if (state === 'running') {
-          fail('missing_terminal_event');
+          fail(NATIVE_REASON_CODES.missing_terminal_event);
         }
       } catch (error) {
         rejected(error);
@@ -348,10 +332,10 @@ export function nativeModelClient(bridge: NativeModelBridge): ModelClientService
             const availability = await bridge.availability();
             return availability;
           },
-          catch: () => nativeModelFailure('check_failed', false),
+          catch: () => nativeModelFailure(NATIVE_REASON_CODES.check_failed, false),
         }).pipe(
           Effect.filterOrFail(
-            availability => availability.status === 'available',
+            availability => availability.status === NATIVE_MODEL_STATUS.available,
             availability => nativeAvailabilityFailure(availability)
           ),
           Effect.map(availability => answer(provider, availability, request))

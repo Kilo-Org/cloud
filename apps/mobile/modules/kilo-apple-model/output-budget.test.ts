@@ -62,13 +62,15 @@ it('uses the counted transcript budget for generation and reported truncation', 
   const responseLimitSource = swiftFunctionSource('responseLimit');
   expect(responseLimitSource).toContain('model.tokenCount(for:');
   expect(responseLimitSource).toContain('AppleModelBudget.responseLimit');
-  expect(responseLimitSource).toContain('reason: "context_window_exceeded"');
+  expect(responseLimitSource).toContain(
+    'reason: NativeModelContract.Reasons.contextWindowExceeded'
+  );
   expect(responseLimitSource).toContain('AppleModelCountedInput');
   expect(responseLimitSource).toContain('entries.map');
 
   const availabilitySource = swiftFunctionSource('availability');
   expect(availabilitySource).toContain('AppleModelBudget.outputCeiling');
-  expect(availabilitySource).toContain('"accounting": true');
+  expect(availabilitySource).toContain('NativeModelContract.Keys.accounting: true');
 
   const inferSource = swiftFunctionSource('infer');
   expect(inferSource).toContain('options.maximumResponseTokens');

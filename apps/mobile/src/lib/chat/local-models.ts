@@ -10,6 +10,9 @@ import { Platform } from 'react-native';
 import { type LocalProvider, localTargetId } from './backend-target';
 import { ggufModelProvider } from './gguf-models';
 import {
+  NATIVE_AVAILABILITY_KEY_LIST,
+  NATIVE_MODEL_STATUS,
+  NATIVE_REASON_CODES,
   type NativeAvailability,
   type NativeModelBridge,
   nativeModelClient,
@@ -78,8 +81,8 @@ type SystemModelModule = InstanceType<
  * device cannot run the model.
  */
 const UNANSWERED: NativeAvailability = {
-  status: 'unavailable',
-  reason: 'check_failed',
+  status: NATIVE_MODEL_STATUS.unavailable,
+  reason: NATIVE_REASON_CODES.check_failed,
   modelId: '',
   contextWindow: 0,
   maxOutputTokens: 0,
@@ -103,11 +106,14 @@ function systemFacts(availability: NativeAvailability | undefined): ModelFacts {
   };
 }
 
-function sameAvailability(a: NativeAvailability, b: NativeAvailability): boolean {
-  const keys = new Set([...Object.keys(a), ...Object.keys(b)]);
-  for (const key of keys) {
-    const field = key as keyof NativeAvailability;
-    if (a[field] !== b[field]) {
+/**
+ * Compares the canonical availability keys, so an omitted optional field and
+ * an explicit `undefined` are the same answer while any capability change is
+ * detected.
+ */
+export function sameAvailability(a: NativeAvailability, b: NativeAvailability): boolean {
+  for (const key of NATIVE_AVAILABILITY_KEY_LIST) {
+    if (a[key] !== b[key]) {
       return false;
     }
   }

@@ -34,43 +34,44 @@ internal class MlKitPromptBackend : PromptBackend {
     val status = model.checkStatus()
     val name = statusName(status)
     if (status == FeatureStatus.UNAVAILABLE) {
-      return unavailableAvailability("model_unavailable", name)
+      return unavailableAvailability(NativeModelContract.Reasons.MODEL_UNAVAILABLE, name)
     }
     val metadata = mutableMapOf<String, Any>(
-      "modelId" to "",
-      "contextWindow" to 0
+      NativeModelContract.Keys.MODEL_ID to "",
+      NativeModelContract.Keys.CONTEXT_WINDOW to 0
     )
     try {
-      metadata["modelId"] = model.getBaseModelName()
+      metadata[NativeModelContract.Keys.MODEL_ID] = model.getBaseModelName()
       // getTokenLimit covers input plus output, but input alone must stay under
       // the documented 4000. Advertise the smaller window so the harness
       // compacts before a request could exceed the input limit.
-      metadata["contextWindow"] = minOf(model.getTokenLimit(), MAX_INPUT_TOKENS + 1)
+      metadata[NativeModelContract.Keys.CONTEXT_WINDOW] =
+        minOf(model.getTokenLimit(), MAX_INPUT_TOKENS + 1)
     } catch (error: CancellationException) {
       throw error
     } catch (error: Exception) {
       // Preserve the observed downloadable/downloading status even if AICore
       // cannot provide metadata before assets have finished downloading.
-      metadata["reason"] = classify(error)
+      metadata[NativeModelContract.Keys.REASON] = classify(error)
     }
     return metadata + mapOf(
-      "status" to name,
-      "maxOutputTokens" to MAX_OUTPUT_TOKENS,
-      "maxInputTokens" to MAX_INPUT_TOKENS,
+      NativeModelContract.Keys.STATUS to name,
+      NativeModelContract.Keys.MAX_OUTPUT_TOKENS to MAX_OUTPUT_TOKENS,
+      NativeModelContract.Keys.MAX_INPUT_TOKENS to MAX_INPUT_TOKENS,
       // beta2 has no SystemInstruction request field, on any model version.
-      "systemInstructions" to false,
+      NativeModelContract.Keys.SYSTEM_INSTRUCTIONS to false,
       // ML Kit has no image capability query. The Prompt API reads an image
       // with text on every device it supports; beta2 takes one per request.
-      "images" to true,
-      "maxImages" to MAX_IMAGES
+      NativeModelContract.Keys.IMAGES to true,
+      NativeModelContract.Keys.MAX_IMAGES to MAX_IMAGES
     )
   }
 
   override suspend fun download(emit: (Map<String, Any>) -> Unit) {
     when (model.checkStatus()) {
-      FeatureStatus.UNAVAILABLE -> throw ModelFailure("model_unavailable")
+      FeatureStatus.UNAVAILABLE -> throw ModelFailure(NativeModelContract.Reasons.MODEL_UNAVAILABLE)
       FeatureStatus.AVAILABLE -> {
-        emit(mapOf("status" to "available"))
+        emit(mapOf(NativeModelContract.Keys.STATUS to NativeModelContract.Status.AVAILABLE))
         return
       }
     }
@@ -94,12 +95,12 @@ internal class MlKitPromptBackend : PromptBackend {
         }
         DownloadStatus.DownloadCompleted -> {
           completed = true
-          emit(mapOf("status" to "available"))
+          emit(mapOf(NativeModelContract.Keys.STATUS to NativeModelContract.Status.AVAILABLE))
         }
         is DownloadStatus.DownloadFailed -> throw status.e
       }
     }
-    if (!completed) throw ModelFailure("download_incomplete")
+    if (!completed) throw ModelFailure(NativeModelContract.Reasons.DOWNLOAD_INCOMPLETE)
   }
 
   override suspend fun countTokens(request: ModelRequest): Int {
@@ -124,7 +125,9 @@ internal class MlKitPromptBackend : PromptBackend {
       limit = { model.getTokenLimit() }
     )
     val room = tokenLimit.toLong() - inputTokens
-    if (inputTokens > MAX_INPUT_TOKENS || room < 1) throw ModelFailure("context_exceeded")
+    if (inputTokens > MAX_INPUT_TOKENS || room < 1) {
+      throw ModelFailure(NativeModelContract.Reasons.CONTEXT_EXCEEDED)
+    }
     // The requested ceiling is a wall, not a target: fit the answer in what the
     // total limit leaves after this input instead of refusing the request.
     val nativeRequest = nativeRequest(request, minOf(request.maxTokens.toLong(), room).toInt(), image)
@@ -132,7 +135,7 @@ internal class MlKitPromptBackend : PromptBackend {
     model.generateContentStream(nativeRequest).collect { chunk ->
       currentCoroutineContext().ensureActive()
       val candidate = chunk.candidates.singleOrNull()
-        ?: throw ModelFailure("invalid_response")
+        ?: throw ModelFailure(NativeModelContract.Reasons.INVALID_RESPONSE)
       // Documented stream values contain new text, not cumulative snapshots.
       if (candidate.text.isNotEmpty()) emit(candidate.text)
       candidate.finishReason?.let { finishReason = it }
@@ -142,8 +145,9 @@ internal class MlKitPromptBackend : PromptBackend {
       Candidate.FinishReason.STOP -> "end"
       Candidate.FinishReason.MAX_TOKENS -> "maxTokens"
       // OTHER is not documented as a refusal; never fabricate that classification.
-      Candidate.FinishReason.OTHER -> throw ModelFailure("generation_stopped")
-      else -> throw ModelFailure("incomplete_response")
+      Candidate.FinishReason.OTHER ->
+        throw ModelFailure(NativeModelContract.Reasons.GENERATION_STOPPED)
+      else -> throw ModelFailure(NativeModelContract.Reasons.INCOMPLETE_RESPONSE)
     }
     // CountTokensResponse measures input, not provider-reported generated usage.
     // Do not count an output TextPart and misrepresent input framing as output tokens.
@@ -153,16 +157,20 @@ internal class MlKitPromptBackend : PromptBackend {
   private suspend fun requireAvailable() {
     when (model.checkStatus()) {
       FeatureStatus.AVAILABLE -> Unit
-      FeatureStatus.DOWNLOADABLE -> throw ModelFailure("model_download_required")
-      FeatureStatus.DOWNLOADING -> throw ModelFailure("model_downloading")
-      else -> throw ModelFailure("model_unavailable")
+      FeatureStatus.DOWNLOADABLE ->
+        throw ModelFailure(NativeModelContract.Reasons.MODEL_DOWNLOAD_REQUIRED)
+      FeatureStatus.DOWNLOADING ->
+        throw ModelFailure(NativeModelContract.Reasons.MODEL_DOWNLOADING)
+      else -> throw ModelFailure(NativeModelContract.Reasons.MODEL_UNAVAILABLE)
     }
   }
 
   // JavaScript sends at most MAX_IMAGES and turns older ones into a text marker.
   private suspend fun imageOf(request: ModelRequest): ImagePart? {
     val images = request.messages.flatMap { it.images }
-    if (images.size > MAX_IMAGES) throw ModelFailure("too_many_images")
+    if (images.size > MAX_IMAGES) {
+      throw ModelFailure(NativeModelContract.Reasons.TOO_MANY_IMAGES)
+    }
     val image = images.singleOrNull() ?: return null
     val bitmap = withContext(Dispatchers.Default) {
       val bytes = try {
@@ -171,7 +179,7 @@ internal class MlKitPromptBackend : PromptBackend {
         null
       }
       bytes?.let { BitmapFactory.decodeByteArray(it, 0, it.size) }
-    } ?: throw ModelFailure("invalid_image")
+    } ?: throw ModelFailure(NativeModelContract.Reasons.INVALID_IMAGE)
     return ImagePart(bitmap)
   }
 
@@ -220,38 +228,53 @@ internal class MlKitPromptBackend : PromptBackend {
 
   private fun progress(downloaded: Long, total: Long): Map<String, Any> =
     if (total > 0) {
-      mapOf("status" to "downloading", "bytesDownloaded" to downloaded, "bytesToDownload" to total)
+      mapOf(
+        NativeModelContract.Keys.STATUS to NativeModelContract.Status.DOWNLOADING,
+        "bytesDownloaded" to downloaded,
+        "bytesToDownload" to total
+      )
     } else {
-      mapOf("status" to "downloading", "bytesDownloaded" to downloaded)
+      mapOf(
+        NativeModelContract.Keys.STATUS to NativeModelContract.Status.DOWNLOADING,
+        "bytesDownloaded" to downloaded
+      )
     }
 
   override fun classify(error: Throwable): String {
     if (error is ModelFailure) return error.reason
     return when ((error as? GenAiException)?.errorCode) {
-      GenAiException.ErrorCode.BUSY -> "busy"
-      GenAiException.ErrorCode.PER_APP_BATTERY_USE_QUOTA_EXCEEDED -> "battery_quota_exceeded"
-      GenAiException.ErrorCode.BACKGROUND_USE_BLOCKED -> "background_use_blocked"
-      GenAiException.ErrorCode.CANCELLED -> "cancelled"
-      GenAiException.ErrorCode.NOT_AVAILABLE -> "model_unavailable"
-      GenAiException.ErrorCode.REQUEST_TOO_LARGE -> "context_exceeded"
-      GenAiException.ErrorCode.REQUEST_TOO_SMALL -> "request_too_small"
-      GenAiException.ErrorCode.NOT_ENOUGH_DISK_SPACE -> "insufficient_storage"
-      GenAiException.ErrorCode.NEEDS_SYSTEM_UPDATE -> "system_update_required"
-      GenAiException.ErrorCode.AICORE_INCOMPATIBLE -> "aicore_incompatible"
-      GenAiException.ErrorCode.REQUEST_PROCESSING_ERROR -> "request_processing_failed"
-      GenAiException.ErrorCode.RESPONSE_PROCESSING_ERROR -> "response_processing_failed"
-      GenAiException.ErrorCode.RESPONSE_GENERATION_ERROR -> "generation_failed"
-      else -> "provider_error"
+      GenAiException.ErrorCode.BUSY -> NativeModelContract.Reasons.BUSY
+      GenAiException.ErrorCode.PER_APP_BATTERY_USE_QUOTA_EXCEEDED ->
+        NativeModelContract.Reasons.BATTERY_QUOTA_EXCEEDED
+      GenAiException.ErrorCode.BACKGROUND_USE_BLOCKED ->
+        NativeModelContract.Reasons.BACKGROUND_USE_BLOCKED
+      GenAiException.ErrorCode.CANCELLED -> NativeModelContract.Reasons.CANCELLED
+      GenAiException.ErrorCode.NOT_AVAILABLE -> NativeModelContract.Reasons.MODEL_UNAVAILABLE
+      GenAiException.ErrorCode.REQUEST_TOO_LARGE -> NativeModelContract.Reasons.CONTEXT_EXCEEDED
+      GenAiException.ErrorCode.REQUEST_TOO_SMALL -> NativeModelContract.Reasons.REQUEST_TOO_SMALL
+      GenAiException.ErrorCode.NOT_ENOUGH_DISK_SPACE ->
+        NativeModelContract.Reasons.INSUFFICIENT_STORAGE
+      GenAiException.ErrorCode.NEEDS_SYSTEM_UPDATE ->
+        NativeModelContract.Reasons.SYSTEM_UPDATE_REQUIRED
+      GenAiException.ErrorCode.AICORE_INCOMPATIBLE ->
+        NativeModelContract.Reasons.AICORE_INCOMPATIBLE
+      GenAiException.ErrorCode.REQUEST_PROCESSING_ERROR ->
+        NativeModelContract.Reasons.REQUEST_PROCESSING_FAILED
+      GenAiException.ErrorCode.RESPONSE_PROCESSING_ERROR ->
+        NativeModelContract.Reasons.RESPONSE_PROCESSING_FAILED
+      GenAiException.ErrorCode.RESPONSE_GENERATION_ERROR ->
+        NativeModelContract.Reasons.GENERATION_FAILED
+      else -> NativeModelContract.Reasons.PROVIDER_ERROR
     }
   }
 
   override fun close() = model.close()
 
   private fun statusName(status: Int): String = when (status) {
-    FeatureStatus.AVAILABLE -> "available"
-    FeatureStatus.DOWNLOADABLE -> "downloadable"
-    FeatureStatus.DOWNLOADING -> "downloading"
-    else -> "unavailable"
+    FeatureStatus.AVAILABLE -> NativeModelContract.Status.AVAILABLE
+    FeatureStatus.DOWNLOADABLE -> NativeModelContract.Status.DOWNLOADABLE
+    FeatureStatus.DOWNLOADING -> NativeModelContract.Status.DOWNLOADING
+    else -> NativeModelContract.Status.UNAVAILABLE
   }
 
   internal companion object {

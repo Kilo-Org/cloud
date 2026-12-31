@@ -192,9 +192,15 @@ private actor AppleModelEngine {
   func availability() -> [String: Any] {
     guard #available(iOS 26.0, *) else {
       return [
-        "status": "unavailable", "reason": "unsupported_os", "modelId": modelId,
-        "contextWindow": 0, "maxOutputTokens": 0, "systemInstructions": false,
-        "tokenCounting": false, "tools": false, "accounting": true,
+        NativeModelContract.Keys.status: NativeModelContract.Status.unavailable,
+        NativeModelContract.Keys.reason: NativeModelContract.Reasons.unsupportedOS,
+        NativeModelContract.Keys.modelId: modelId,
+        NativeModelContract.Keys.contextWindow: 0,
+        NativeModelContract.Keys.maxOutputTokens: 0,
+        NativeModelContract.Keys.systemInstructions: false,
+        NativeModelContract.Keys.tokenCounting: false,
+        NativeModelContract.Keys.tools: false,
+        NativeModelContract.Keys.accounting: true,
       ]
     }
     let model = SystemLanguageModel.default
@@ -202,21 +208,26 @@ private actor AppleModelEngine {
     let contextSize = Self.contextSize(model)
     // Tool calling is part of every Foundation Models release (the Tool protocol, iOS 26).
     var result: [String: Any] = [
-      "status": reason == nil ? "available" : "unavailable", "modelId": modelId,
-      "contextWindow": contextSize,
-      "maxOutputTokens": AppleModelBudget.outputCeiling(contextSize: contextSize),
-      "systemInstructions": true, "tokenCounting": false,
-      "images": Self.readsImages(model), "tools": true, "accounting": true,
+      NativeModelContract.Keys.status: reason == nil
+        ? NativeModelContract.Status.available : NativeModelContract.Status.unavailable,
+      NativeModelContract.Keys.modelId: modelId,
+      NativeModelContract.Keys.contextWindow: contextSize,
+      NativeModelContract.Keys.maxOutputTokens: AppleModelBudget.outputCeiling(contextSize: contextSize),
+      NativeModelContract.Keys.systemInstructions: true,
+      NativeModelContract.Keys.tokenCounting: false,
+      NativeModelContract.Keys.images: Self.readsImages(model),
+      NativeModelContract.Keys.tools: true,
+      NativeModelContract.Keys.accounting: true,
     ]
-    if #available(iOS 26.4, *) { result["tokenCounting"] = true }
-    if let reason { result["reason"] = reason }
+    if #available(iOS 26.4, *) { result[NativeModelContract.Keys.tokenCounting] = true }
+    if let reason { result[NativeModelContract.Keys.reason] = reason }
     return result
   }
 
   func countTokens(_ request: AppleModelRequest) async throws -> Int {
     do {
       guard #available(iOS 26.4, *) else {
-        throw AppleModelFailure(reason: "token_count_unavailable")
+        throw AppleModelFailure(reason: NativeModelContract.Reasons.tokenCountUnavailable)
       }
       let model = SystemLanguageModel.default
       if let reason = Self.unavailableReason(model) { throw AppleModelFailure(reason: reason) }
@@ -248,8 +259,10 @@ private actor AppleModelEngine {
          open.announced, open.results == nil {
         await stop(current)
       }
-      guard active == nil else { throw AppleModelFailure(reason: "busy") }
-      guard #available(iOS 26.0, *) else { throw AppleModelFailure(reason: "unsupported_os") }
+      guard active == nil else { throw AppleModelFailure(reason: NativeModelContract.Reasons.busy) }
+      guard #available(iOS 26.0, *) else {
+        throw AppleModelFailure(reason: NativeModelContract.Reasons.unsupportedOS)
+      }
       let model = SystemLanguageModel.default
       if let reason = Self.unavailableReason(model) { throw AppleModelFailure(reason: reason) }
       try Self.validate(request, model: model, promptLast: true)
@@ -269,7 +282,7 @@ private actor AppleModelEngine {
       emit(completion.event(id: request.id))
     } catch {
       let reason = Self.safeReason(error)
-      emit(["id": request.id, "kind": "error", "reason": reason])
+      emit(["id": request.id, "kind": "error", NativeModelContract.Keys.reason: reason])
       throw AppleModelFailure(reason: reason)
     }
   }
@@ -279,12 +292,12 @@ private actor AppleModelEngine {
   func resume(_ id: String, results: [AppleToolResult]) throws {
     guard let current = active, current.id == id, var open = round,
           open.token == current.token, open.results == nil else {
-      throw AppleModelFailure(reason: "tool_round_missing")
+      throw AppleModelFailure(reason: NativeModelContract.Reasons.toolRoundMissing)
     }
     var bodies: [String: String] = [:]
     for result in results { bodies[result.callId] = result.body }
     guard open.calls.allSatisfy({ bodies[$0.id] != nil }) else {
-      throw AppleModelFailure(reason: "invalid_request")
+      throw AppleModelFailure(reason: NativeModelContract.Reasons.invalidRequest)
     }
     let waiting = open.waiting
     open.results = bodies
@@ -513,12 +526,12 @@ private actor AppleModelEngine {
       throw CancellationError()
     }
     if retry.replaying {
-      throw AppleModelFailure(reason: "tools_closed")
+      throw AppleModelFailure(reason: NativeModelContract.Reasons.toolsClosed)
     }
     // The session records the turn's calls before it runs them. A call that
     // is not in the newest entry cannot be named to JavaScript.
     guard let entry = newestCalls(in: reference) else {
-      throw AppleModelFailure(reason: "tool_call_unmatched")
+      throw AppleModelFailure(reason: NativeModelContract.Reasons.toolCallUnmatched)
     }
     if round?.token != token || round?.entryID != entry.id {
       round = ToolRound(token: token, entryID: entry.id, calls: entry.calls)
@@ -540,7 +553,7 @@ private actor AppleModelEngine {
       recordToolRound(entry.calls)
     }
     guard let open = round, let call = open.index.claim(name: name, arguments: arguments) else {
-      throw AppleModelFailure(reason: "tool_call_unmatched")
+      throw AppleModelFailure(reason: NativeModelContract.Reasons.toolCallUnmatched)
     }
     if let body = open.results?[call.id] { return body }
     return try await withTaskCancellationHandler {
@@ -629,7 +642,7 @@ private actor AppleModelEngine {
           // Compare UTF-8 rather than grapheme counts: a later snapshot may add a
           // combining mark to the previous snapshot's final displayed character.
           guard let delta = AppleModelStreamDelta.appendOnlyDelta(from: output, to: next) else {
-            throw AppleModelFailure(reason: "non_append_only_stream")
+            throw AppleModelFailure(reason: NativeModelContract.Reasons.nonAppendOnlyStream)
           }
           output = next
           if !delta.isEmpty {
@@ -638,7 +651,7 @@ private actor AppleModelEngine {
           }
         }
         guard !output.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty else {
-          throw AppleModelFailure(reason: "empty_response")
+          throw AppleModelFailure(reason: NativeModelContract.Reasons.emptyResponse)
         }
         break
       } catch {
@@ -657,7 +670,7 @@ private actor AppleModelEngine {
         // at resume, before any continuation returned them to Foundation Models.
         var restored = try Self.entries(request, tools: [])
         guard case .prompt(let question) = restored.removeLast() else {
-          throw AppleModelFailure(reason: "invalid_request")
+          throw AppleModelFailure(reason: NativeModelContract.Reasons.invalidRequest)
         }
         let results = retry.completedRounds.flatMap { calls in
           calls.map { ["tool": $0.name, "arguments": $0.arguments, "output": $0.body] }
@@ -751,7 +764,7 @@ private actor AppleModelEngine {
     }
     guard let limit = AppleModelBudget.responseLimit(
       requested: request.maxTokens, contextSize: contextSize(model), inputTokens: inputTokens
-    ) else { throw AppleModelFailure(reason: "context_window_exceeded") }
+    ) else { throw AppleModelFailure(reason: NativeModelContract.Reasons.contextWindowExceeded) }
     return AppleModelResponseLimit(tokens: limit, counted: counted)
   }
 
@@ -767,10 +780,10 @@ private actor AppleModelEngine {
           !promptLast || request.messages.last?.role == "user",
           request.messages.allSatisfy({ roles.contains($0.role) }),
           request.messages.allSatisfy({ $0.role == "user" || $0.images.isEmpty }) else {
-      throw AppleModelFailure(reason: "invalid_request")
+      throw AppleModelFailure(reason: NativeModelContract.Reasons.invalidRequest)
     }
     if !readsImages(model), request.messages.contains(where: { !$0.images.isEmpty }) {
-      throw AppleModelFailure(reason: "images_unsupported")
+      throw AppleModelFailure(reason: NativeModelContract.Reasons.imagesUnsupported)
     }
   }
 
@@ -874,7 +887,7 @@ private actor AppleModelEngine {
         guard image.media.hasPrefix("image/"), let data = Data(base64Encoded: image.data),
               let source = CGImageSourceCreateWithData(data as CFData, nil),
               let cgImage = CGImageSourceCreateImageAtIndex(source, 0, nil) else {
-          throw AppleModelFailure(reason: "invalid_image")
+          throw AppleModelFailure(reason: NativeModelContract.Reasons.invalidImage)
         }
         let properties = CGImageSourceCopyPropertiesAtIndex(source, 0, nil) as? [CFString: Any]
         let orientation = (properties?[kCGImagePropertyOrientation] as? UInt32)
@@ -923,40 +936,40 @@ private actor AppleModelEngine {
     case .available: return nil
     case .unavailable(let reason):
       switch reason {
-      case .deviceNotEligible: return "device_not_eligible"
-      case .appleIntelligenceNotEnabled: return "apple_intelligence_disabled"
-      case .modelNotReady: return "model_not_ready"
-      @unknown default: return "model_unavailable"
+      case .deviceNotEligible: return NativeModelContract.Reasons.deviceNotEligible
+      case .appleIntelligenceNotEnabled: return NativeModelContract.Reasons.appleIntelligenceDisabled
+      case .modelNotReady: return NativeModelContract.Reasons.modelNotReady
+      @unknown default: return NativeModelContract.Reasons.modelUnavailable
       }
     }
   }
 
 
   private static func safeReason(_ error: Error) -> String {
-    if error is CancellationError { return "cancelled" }
+    if error is CancellationError { return NativeModelContract.Reasons.cancelled }
     if let error = error as? AppleModelFailure { return error.reason }
     let failure = error as NSError
     if failure.domain == "FoundationModels.LanguageModelSession.GenerationError",
        let underlying = failure.userInfo[NSMultipleUnderlyingErrorsKey] as? [NSError],
        underlying.contains(where: { $0.domain == "com.apple.tokengeneration" && $0.code == 10 }) {
-      return "token_generation_failed"
+      return NativeModelContract.Reasons.tokenGenerationFailed
     }
     #if KILO_FOUNDATION_MODELS_USAGE
     if #available(iOS 27.0, *) {
       if let error = error as? LanguageModelError {
         switch error {
-        case .contextSizeExceeded: return "context_window_exceeded"
-        case .rateLimited: return "rate_limited"
-        case .guardrailViolation: return "guardrail_violation"
-        case .refusal: return "refusal"
-        case .unsupportedLanguageOrLocale: return "unsupported_language"
-        case .timeout: return "timeout"
-        default: return "generation_failed"
+        case .contextSizeExceeded: return NativeModelContract.Reasons.contextWindowExceeded
+        case .rateLimited: return NativeModelContract.Reasons.rateLimited
+        case .guardrailViolation: return NativeModelContract.Reasons.guardrailViolation
+        case .refusal: return NativeModelContract.Reasons.refusal
+        case .unsupportedLanguageOrLocale: return NativeModelContract.Reasons.unsupportedLanguage
+        case .timeout: return NativeModelContract.Reasons.timeout
+        default: return NativeModelContract.Reasons.generationFailed
         }
       }
-      if error is SystemLanguageModel.Error { return "model_not_ready" }
+      if error is SystemLanguageModel.Error { return NativeModelContract.Reasons.modelNotReady }
       if let error = error as? LanguageModelSession.Error, error == .concurrentRequests {
-        return "busy"
+        return NativeModelContract.Reasons.busy
       }
     }
     #endif
@@ -966,18 +979,18 @@ private actor AppleModelEngine {
     }
     if #available(iOS 26.0, *), let error = error as? LanguageModelSession.GenerationError {
       switch error {
-      case .exceededContextWindowSize: return "context_window_exceeded"
-      case .assetsUnavailable: return "model_not_ready"
-      case .guardrailViolation: return "guardrail_violation"
-      case .refusal: return "refusal"
-      case .unsupportedLanguageOrLocale: return "unsupported_language"
-      case .rateLimited: return "rate_limited"
-      case .concurrentRequests: return "busy"
-      default: return "generation_failed"
+      case .exceededContextWindowSize: return NativeModelContract.Reasons.contextWindowExceeded
+      case .assetsUnavailable: return NativeModelContract.Reasons.modelNotReady
+      case .guardrailViolation: return NativeModelContract.Reasons.guardrailViolation
+      case .refusal: return NativeModelContract.Reasons.refusal
+      case .unsupportedLanguageOrLocale: return NativeModelContract.Reasons.unsupportedLanguage
+      case .rateLimited: return NativeModelContract.Reasons.rateLimited
+      case .concurrentRequests: return NativeModelContract.Reasons.busy
+      default: return NativeModelContract.Reasons.generationFailed
       }
     }
     // Never expose a provider exception's debugDescription, prompt, or output.
-    return "generation_failed"
+    return NativeModelContract.Reasons.generationFailed
   }
 }
 

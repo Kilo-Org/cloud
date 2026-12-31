@@ -60,6 +60,11 @@ const NATIVE_ONLY_PATHS: Record<string, true> = {
   // for MCP callers; withhold the bulk form so a web-editor batching optimization does not widen
   // the MCP secret-writing surface.
   'agentProfiles.setVars': true,
+  // Bulk attachment presign mints several upload URLs in one call for the native composer's
+  // coalesced request. MCP callers already have the single-item presign, so withhold the batch
+  // form instead of widening the presigned URL-minting surface.
+  'cloudAgentNext.getAttachmentUploadUrls': true,
+  'organizations.cloudAgentNext.getAttachmentUploadUrls': true,
   'activeSessions.widgetCredential': true,
   // Installed native builds still take the relay token and the app-shell hand-off here; both are
   // credential issuers a person's app calls, not MCP actions.

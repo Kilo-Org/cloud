@@ -192,6 +192,12 @@ describe('mcp-catalog catalog', () => {
       // Bulk profile variable writes stay out of MCP; the single-variable path is already exposed.
       expect(isDenylistedPath('agentProfiles.setVars')).toBe(true);
       expect(isDenylistedPath('agentProfiles.setVar')).toBe(false);
+      // Bulk attachment presigns serve the native composer's coalesced request; MCP keeps
+      // the single-item presign.
+      expect(isDenylistedPath('cloudAgentNext.getAttachmentUploadUrls')).toBe(true);
+      expect(isDenylistedPath('organizations.cloudAgentNext.getAttachmentUploadUrls')).toBe(true);
+      expect(isDenylistedPath('cloudAgentNext.getAttachmentUploadUrl')).toBe(false);
+      expect(isDenylistedPath('organizations.cloudAgentNext.getAttachmentUploadUrl')).toBe(false);
       // Native new-session batching stays out of MCP; the single-environment read remains exposed.
       expect(isDenylistedPath('cloudEnvironments.buildStatuses')).toBe(true);
       expect(isDenylistedPath('cloudEnvironments.buildStatus')).toBe(false);

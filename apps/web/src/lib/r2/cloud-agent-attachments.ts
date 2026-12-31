@@ -19,6 +19,7 @@ import { getR2Client, r2CloudAgentAttachmentsBucketName } from '@kilocode/web-sh
 import {
   admitPendingUpload,
   admitPendingUploads,
+  releasePendingUploads,
   type AdmitPendingUploadParams,
 } from '@/lib/r2/cloud-agent-pending-uploads';
 
@@ -249,17 +250,34 @@ export async function generateCloudAgentAttachmentUploadUrls(
         };
         return;
       }
-      results[index] = {
-        ok: true,
-        ...(await signAttachmentUploadUrl({
-          userId: item.userId,
-          messageUuid: item.messageUuid,
-          attachmentId: item.attachmentId,
-          contentType: item.contentType,
-          contentLength: item.contentLength,
-          key: admittedItem.objectKey,
-        })),
-      };
+      try {
+        results[index] = {
+          ok: true,
+          ...(await signAttachmentUploadUrl({
+            userId: item.userId,
+            messageUuid: item.messageUuid,
+            attachmentId: item.attachmentId,
+            contentType: item.contentType,
+            contentLength: item.contentLength,
+            key: admittedItem.objectKey,
+          })),
+        };
+      } catch (error) {
+        // Release the admitted key so a failed sign does not leave a pending row
+        // consuming quota with no URL returned to the client.
+        try {
+          await releasePendingUploads(item.userId, [admittedItem.objectKey]);
+        } catch {
+          // Best-effort: the 24-hour reaper still covers a failed release.
+        }
+        results[index] = {
+          ok: false,
+          error: {
+            code: error instanceof TRPCError ? error.code : 'INTERNAL_SERVER_ERROR',
+            message: 'Failed to sign attachment upload URL',
+          },
+        };
+      }
     })
   );
 

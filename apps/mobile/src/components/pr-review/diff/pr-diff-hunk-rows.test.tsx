@@ -144,6 +144,31 @@ describe('PaginationRow', () => {
       await i18n.changeLanguage('en');
     }
   });
+
+  it('announces the failure as an alert while keeping the retry action', () => {
+    const onRetry = vi.fn<() => void>();
+    const renderer = mountNode(
+      createElement(PaginationRow, {
+        state: 'error',
+        loadedFiles: 2,
+        totalFiles: 5,
+        onRetry,
+        onFetchAll: vi.fn<() => void>(),
+      })
+    );
+    const [retry] = renderer.root.findAll(node => String(node.type) === 'Pressable');
+    const [message] = renderer.root.findAll(node => String(node.type) === 'Text');
+    if (retry === undefined || message === undefined) {
+      throw new Error('expected the pagination retry control and error text');
+    }
+    expect(retry.props.accessibilityRole).toBe('button');
+    const retryOnPress = retry.props.onPress as () => void;
+    expect(retryOnPress).toBe(onRetry);
+    expect(message.props.accessibilityRole).toBe('alert');
+    expect(message.props.accessibilityLiveRegion).toBe('polite');
+    retryOnPress();
+    expect(onRetry).toHaveBeenCalledTimes(1);
+  });
 });
 
 describe('ExpandSeparatorRow announcement', () => {

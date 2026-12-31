@@ -214,7 +214,12 @@ export function PaginationRow({
         accessibilityLabel={t('prReview.fileNavigator.retryLoadingNextPage')}
       >
         {/* eslint-disable-next-line react-native/no-inline-styles, react-native/no-color-literals -- dynamic destructive color */}
-        <Text className="text-sm" style={{ color: colors.destructive }}>
+        <Text
+          className="text-sm"
+          style={{ color: colors.destructive }}
+          accessibilityRole="alert"
+          accessibilityLiveRegion="polite"
+        >
           {t('prReview.fileNavigator.failedToLoadMoreFiles')}
         </Text>
       </Pressable>

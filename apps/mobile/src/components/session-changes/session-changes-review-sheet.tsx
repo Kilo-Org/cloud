@@ -67,6 +67,7 @@ function CommentRow({
         <Text
           variant="caption"
           className="text-muted-foreground"
+          accessibilityLiveRegion="polite"
           testID={`session-changes-review-${id}-verifying`}
         >
           {t('agentChat.sessionChanges.commentVerifying')}
@@ -76,6 +77,7 @@ function CommentRow({
         <Text
           variant="caption"
           className="text-destructive"
+          accessibilityLiveRegion="polite"
           testID={`session-changes-review-${id}-unapplied`}
         >
           {t('agentChat.sessionChanges.commentUnapplied')}
@@ -86,6 +88,7 @@ function CommentRow({
           <Text
             variant="caption"
             className="flex-1 text-warn"
+            accessibilityLiveRegion="polite"
             testID={`session-changes-review-${id}-unverified`}
           >
             {t('agentChat.sessionChanges.commentUnverified')}
@@ -163,7 +166,13 @@ export function SessionChangesReviewSheet({
           {t('agentChat.sessionChanges.reviewHint')}
         </Text>
         {block === undefined ? null : (
-          <Text variant="caption" className="text-warn" testID="session-changes-review-block">
+          <Text
+            variant="caption"
+            className="text-warn"
+            accessibilityRole="alert"
+            accessibilityLiveRegion="polite"
+            testID="session-changes-review-block"
+          >
             {block.kind === 'read-only'
               ? t('agentChat.sessionChanges.readOnlyReason')
               : t('agentChat.sessionChanges.noAgentModelReason')}
@@ -190,6 +199,8 @@ export function SessionChangesReviewSheet({
           <Text
             variant="caption"
             className="pt-2 text-warn"
+            accessibilityRole="alert"
+            accessibilityLiveRegion="polite"
             testID="session-changes-review-blocking-unapplied"
           >
             {t('agentChat.sessionChanges.commentsNotApplied')}
@@ -199,13 +210,21 @@ export function SessionChangesReviewSheet({
           <Text
             variant="caption"
             className="pt-2 text-warn"
+            accessibilityRole="alert"
+            accessibilityLiveRegion="polite"
             testID="session-changes-review-blocking-unverified"
           >
             {t('agentChat.sessionChanges.commentsUnverified')}
           </Text>
         ) : null}
         {error === undefined ? null : (
-          <Text variant="caption" className="pt-2 text-destructive">
+          <Text
+            variant="caption"
+            className="pt-2 text-destructive"
+            accessibilityRole="alert"
+            accessibilityLiveRegion="polite"
+            testID="session-changes-review-error"
+          >
             {error}
           </Text>
         )}

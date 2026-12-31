@@ -3,6 +3,8 @@ import { beforeEach, describe, expect, jest, test } from '@jest/globals';
 import { getProvider } from '@kilocode/web-shared/lib/ai-gateway/providers/get-provider';
 import { getProviderInput } from '@kilocode/web-shared/tests/helpers/get-provider-input.helper';
 import { firstRoute } from '@kilocode/web-shared/tests/helpers/get-provider-result.helper';
+import { AUTO_SMALL_TARGET_MODELS } from '@kilocode/web-shared/lib/ai-gateway/auto-model';
+import { AUTO_SMALL_FREE_MODEL_UPSTREAM_ID } from '@kilocode/web-shared/lib/ai-gateway/auto-small-free-model';
 import type * as byokModule from '@kilocode/web-shared/lib/ai-gateway/byok';
 import type * as directByokModule from '@kilocode/web-shared/lib/ai-gateway/providers/direct-byok';
 import type * as gatewayModelsCacheModule from '@kilocode/web-shared/lib/ai-gateway/providers/gateway-models-cache';
@@ -161,14 +163,16 @@ describe('getProvider free model gateway cooldown', () => {
     expect(route.isFree).toBe(true);
   });
 
-  test('keeps Vercel when OpenRouter does not serve the model', async () => {
+  test('keeps Vercel when OpenRouter does not serve the model without reading Redis', async () => {
     jest.mocked(isFreeModelUpstreamCoolingDown).mockResolvedValue(true);
     jest.mocked(getOpenRouterChatModelIdsFromDatabase).mockResolvedValue(new Set());
 
     const route = await firstRoute(await getProvider(getProviderInput(providerInput(FREE_MODEL))));
 
+    expect(isFreeModelUpstreamCoolingDown).not.toHaveBeenCalled();
     expect(route.provider.type).toBe('vercel');
     expect(route.isFree).toBe(true);
+    expect(route.freeModelCoolingDown).toBeUndefined();
   });
 
   test('keeps Vercel when no OpenRouter endpoint satisfies the request provider filters', async () => {
@@ -183,6 +187,7 @@ describe('getProvider free model gateway cooldown', () => {
       )
     );
 
+    expect(isFreeModelUpstreamCoolingDown).not.toHaveBeenCalled();
     expect(route.provider.type).toBe('vercel');
     expect(route.isFree).toBe(true);
   });
@@ -199,8 +204,47 @@ describe('getProvider free model gateway cooldown', () => {
       )
     );
 
+    expect(isFreeModelUpstreamCoolingDown).not.toHaveBeenCalled();
     expect(route.provider.type).toBe('vercel');
     expect(route.isFree).toBe(true);
+  });
+
+  test('uses the auto small free upstream catalog id when routing around Vercel', async () => {
+    jest
+      .mocked(getOpenRouterChatModelIdsFromDatabase)
+      .mockResolvedValue(new Set([AUTO_SMALL_FREE_MODEL_UPSTREAM_ID]));
+    jest.mocked(getOpenRouterModelsMetadataFromDatabase).mockResolvedValue({
+      [AUTO_SMALL_FREE_MODEL_UPSTREAM_ID]: {
+        id: AUTO_SMALL_FREE_MODEL_UPSTREAM_ID,
+        name: 'Gemma',
+        endpoints: [{ tag: 'allowed-provider' }],
+      },
+    } as never);
+    jest
+      .mocked(isFreeModelUpstreamCoolingDown)
+      .mockImplementation(
+        async (model, gateway) => model === AUTO_SMALL_TARGET_MODELS.free && gateway === 'vercel'
+      );
+
+    const route = await firstRoute(
+      await getProvider(getProviderInput(providerInput(AUTO_SMALL_TARGET_MODELS.free)))
+    );
+
+    expect(isFreeModelUpstreamCoolingDown).toHaveBeenCalledWith(
+      AUTO_SMALL_TARGET_MODELS.free,
+      'vercel'
+    );
+    expect(route.provider.type).toBe('openrouter');
+    expect(route.isFree).toBe(true);
+  });
+
+  test('propagates a healthy Vercel cooldown check for the upstream attempt', async () => {
+    const route = await firstRoute(await getProvider(getProviderInput(providerInput(FREE_MODEL))));
+
+    expect(isFreeModelUpstreamCoolingDown).toHaveBeenCalledTimes(1);
+    expect(route.provider.type).toBe('vercel');
+    expect(route.isFree).toBe(true);
+    expect(route.freeModelCoolingDown).toBe(false);
   });
 
   test('does not consult the cooldown for a paid model', async () => {

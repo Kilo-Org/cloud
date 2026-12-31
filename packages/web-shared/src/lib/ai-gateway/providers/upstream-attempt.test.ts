@@ -141,7 +141,8 @@ describe('bounded spending provider enforcement', () => {
     isFree = false,
     providerFields: Partial<Provider> = {},
     upstreamResult?: UpstreamFetchResult,
-    requestProvider: Record<string, unknown> | null = { only: ['expensive-route'] }
+    requestProvider: Record<string, unknown> | null = { only: ['expensive-route'] },
+    freeModelCoolingDown?: boolean
   ) {
     jest.mocked(upstreamRequest).mockResolvedValue(
       (upstreamResult ?? {
@@ -156,6 +157,7 @@ describe('bounded spending provider enforcement', () => {
         provider: { type: providerId, ...providerFields },
         userByok,
         isFree,
+        ...(freeModelCoolingDown === undefined ? {} : { freeModelCoolingDown }),
       } as never,
       requestedModel: model.id,
       request: {
@@ -300,6 +302,24 @@ describe('bounded spending provider enforcement', () => {
     expect(result).toMatchObject({ type: 'error', notInvoked: true });
     if (result.type !== 'error') throw new Error('expected an error result');
     expect(result.response.status).toBe(503);
+  });
+
+  it('skips the Redis cooldown read when routing already found the free route healthy', async () => {
+    const result = await attempt('vercel', null, 0, true, {}, undefined, null, false);
+
+    expect(result.type).toBe('success');
+    expect(upstreamRequest).toHaveBeenCalledTimes(1);
+    expect(isFreeModelUpstreamCoolingDown).not.toHaveBeenCalled();
+  });
+
+  it('fails fast when routing already found the free route cooling without another Redis read', async () => {
+    const result = await attempt('vercel', null, 0, true, {}, undefined, null, true);
+
+    expect(result).toMatchObject({ type: 'error', notInvoked: true });
+    if (result.type !== 'error') throw new Error('expected an error result');
+    expect(result.response.status).toBe(503);
+    expect(upstreamRequest).not.toHaveBeenCalled();
+    expect(isFreeModelUpstreamCoolingDown).not.toHaveBeenCalled();
   });
 
   const nonFreeRows: ReadonlyArray<[string, string, BYOKResult[] | null, boolean]> = [

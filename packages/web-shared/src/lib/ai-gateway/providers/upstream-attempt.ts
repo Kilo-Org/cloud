@@ -184,10 +184,11 @@ export async function sendUpstreamAttempt({
     providerContext.isFree &&
     providerContext.userByok === null &&
     isFreeGatewayRoute(requestedModel, providerContext.provider.type);
-  if (
-    usesFreeGatewayRoute &&
-    (await isFreeModelUpstreamCoolingDown(requestedModel, providerContext.provider.type))
-  ) {
+  const freeModelCoolingDown =
+    usesFreeGatewayRoute && providerContext.freeModelCoolingDown === undefined
+      ? await isFreeModelUpstreamCoolingDown(requestedModel, providerContext.provider.type)
+      : providerContext.freeModelCoolingDown;
+  if (usesFreeGatewayRoute && freeModelCoolingDown === true) {
     return { type: 'error', response: temporarilyUnavailableResponse(), notInvoked: true };
   }
   // A global cooldown is only safe from unrestricted caller traffic: a caller-specific provider

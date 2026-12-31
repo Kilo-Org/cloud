@@ -248,6 +248,27 @@ type IntegrationStatusRead = {
   refetch: () => void;
 };
 
+type OAuthIntegrationStatus = Extract<BitbucketIntegrationStatus, { method: 'oauth' }>;
+
+/**
+ * The two OAuth states that still need a person to finish recovering the
+ * connection: choosing a workspace the authorization may use, or disconnecting
+ * and reconnecting an authorization whose credential no longer works.
+ */
+type OAuthAttentionNarrowStatus = Extract<
+  OAuthIntegrationStatus,
+  { status: 'workspace_selection_required' | 'reconnect_required' }
+>;
+
+export function isBitbucketOAuthAttentionStatus(
+  status: BitbucketIntegrationStatus | undefined
+): status is OAuthAttentionNarrowStatus {
+  return (
+    status?.method === 'oauth' &&
+    (status.status === 'workspace_selection_required' || status.status === 'reconnect_required')
+  );
+}
+
 /**
  * Turn the two Bitbucket reads into the one connection a surface renders.
  * Precedence: a token connection wins over a (possibly stale) OAuth status;
@@ -278,7 +299,7 @@ export function classifyBitbucketConnection(input: {
         },
       };
     }
-    if (oauthStatus === 'workspace_selection_required' || oauthStatus === 'reconnect_required') {
+    if (isBitbucketOAuthAttentionStatus(status.data)) {
       return { kind: 'oauth-attention' };
     }
     // `not_connected` under `method: 'oauth'` cannot occur from the server

@@ -6,10 +6,7 @@ import { View } from 'react-native';
 import { canManageOrganizationBilling } from '@kilocode/app-shared/organizations';
 
 import { BitbucketConnectForm } from '@/components/code-reviewer/bitbucket-connect-form';
-import {
-  BitbucketOAuthManagement,
-  isBitbucketOAuthAttentionStatus,
-} from '@/components/code-reviewer/bitbucket-oauth-management';
+import { BitbucketOAuthManagement } from '@/components/code-reviewer/bitbucket-oauth-management';
 import { StateAction } from '@/components/empty-state';
 import { OrganizationBoundary } from '@/components/organization/organization-boundary';
 import { PermissionDenied } from '@/components/organization/permission-denied';
@@ -21,7 +18,7 @@ import { RotateCcw } from '@/components/ui/icons';
 import { Skeleton } from '@/components/ui/skeleton';
 import { Text } from '@/components/ui/text';
 import { announcingToast } from '@/lib/a11y/announcing-toast';
-import { bitbucketRepair } from '@/lib/code-reviewer-bitbucket';
+import { bitbucketRepair, isBitbucketOAuthAttentionStatus } from '@/lib/code-reviewer-bitbucket';
 import { notificationHaptic } from '@/lib/haptics';
 import { useBitbucketIntegrationStatus, useBitbucketReadiness } from '@/lib/hooks/use-bitbucket';
 import { useOrgBoundary } from '@/lib/hooks/use-organization-queries';

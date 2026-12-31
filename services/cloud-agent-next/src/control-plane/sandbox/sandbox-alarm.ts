@@ -180,11 +180,11 @@ export async function runSandboxAlarm(
     return;
   }
   try {
-    const renewalAt = owners.credentials.nextRenewalAt(await listRoutes(db));
-    const renewalDue =
-      !obligationBackedOff(backoff, SANDBOX_ALARM_OBLIGATIONS.renewRouteGrants) &&
-      renewalAt !== null &&
-      renewalAt <= Date.now();
+    let renewalDue = false;
+    if (!obligationBackedOff(backoff, SANDBOX_ALARM_OBLIGATIONS.renewRouteGrants)) {
+      const renewalAt = owners.credentials.nextRenewalAt(await listRoutes(db));
+      renewalDue = renewalAt !== null && renewalAt <= Date.now();
+    }
     const initial = await owners.allocation.read();
     const canPrefetchDeadline =
       !obligationBackedOff(backoff, SANDBOX_ALARM_OBLIGATIONS.providerDeadline) &&
@@ -458,10 +458,11 @@ export async function runSandboxAlarm(
     const pendingRoutes = expiredRoutes;
     const pendingContext = expiredContext;
     const pendingExpiry = pendingRoutes !== null && pendingContext !== null;
+    let expiryTask: Promise<void> = Promise.resolve();
     if (pendingRoutes !== null && pendingContext !== null) {
       const routes = pendingRoutes;
       const ctx = pendingContext;
-      await runAlarmObligation(
+      expiryTask = runAlarmObligation(
         platform,
         backoff,
         SANDBOX_ALARM_OBLIGATIONS.expiredRoutes,
@@ -475,36 +476,16 @@ export async function runSandboxAlarm(
         }
       );
     }
-    if (deferredArm) {
-      try {
-        await runAlarmObligation(
+    const renewalTask = deferredArm
+      ? runAlarmObligation(
           platform,
           backoff,
           SANDBOX_ALARM_OBLIGATIONS.renewRouteGrants,
           async () => owners.credentials.renewDue(await owners.allocation.read())
-        );
-      } finally {
-        await platform.enqueue(async () => {
-          try {
-            // Renewal outcomes are committed; re-arm from the updated grants.
-          } finally {
-            try {
-              owners.teardown.postponeDueRetry();
-            } finally {
-              await armSandboxAlarm(
-                platform,
-                storage,
-                db,
-                owners,
-                backoff,
-                await owners.allocation.read(),
-                prefetchedDeadline
-              );
-            }
-          }
-        });
-      }
-    } else if (pendingExpiry) {
+        )
+      : Promise.resolve();
+    const [expiryOutcome, renewalOutcome] = await Promise.allSettled([expiryTask, renewalTask]);
+    if (deferredArm || pendingExpiry) {
       await platform.enqueue(async () => {
         try {
           owners.teardown.postponeDueRetry();
@@ -522,6 +503,8 @@ export async function runSandboxAlarm(
       });
     }
     if (maintenanceError !== null) throw maintenanceError.error;
+    if (expiryOutcome.status === 'rejected') throw expiryOutcome.reason;
+    if (renewalOutcome.status === 'rejected') throw renewalOutcome.reason;
     if (statusFailure.failed) throw statusFailure.error;
   } finally {
     platform.waitUntil(

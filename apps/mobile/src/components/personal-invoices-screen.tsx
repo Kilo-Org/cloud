@@ -8,10 +8,9 @@ import { Text } from '@/components/ui/text';
 import { STATE_ACTION_CLASS } from '@/lib/a11y/tap-target';
 import { useRouteForegroundRefresh } from '@/lib/hooks/use-route-foreground-refresh';
 import { usePersonalInvoicesPage } from '@/lib/hooks/use-personal-credits';
+import { PERSONAL_INVOICES_QUERY_KEY } from '@/lib/invoices-query-key';
 import { CREDIT_HISTORY_HREF, PROFILE_TAB_HREF } from '@/lib/profile-navigation';
 import { reconcileFirstPage } from '@/lib/query/infinite-retention';
-
-const PERSONAL_INVOICES_QUERY_KEY = [['user', 'invoicesPage']] as const;
 
 /**
  * The person's own Stripe invoices. It reads the same page the web `/invoices`

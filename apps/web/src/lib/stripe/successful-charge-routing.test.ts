@@ -1510,6 +1510,161 @@ describe('handleSuccessfulChargeWithPayment (org/user routing & side-effects)', 
     }
   });
 
+  test('invoice.paid falls back to invoicePayments.list when embedded payments are empty', async () => {
+    await cleanupDbForTest();
+
+    const user = await insertTestUser();
+    const chargeId = `ch_embedded_empty_fallback_${crypto.randomUUID()}`;
+    const invoiceId = `in_embedded_empty_fallback_${crypto.randomUUID()}`;
+    const startedAt = new Date().toISOString();
+    await db.insert(auto_top_up_configs).values({
+      owned_by_user_id: user.id,
+      stripe_payment_method_id: `pm_${chargeId}`,
+      amount_cents: 2000,
+      attempt_started_at: startedAt,
+    });
+    const invoicePayments = jest.spyOn(client.invoicePayments, 'list').mockResolvedValue({
+      ...sampleInvoicePayments(chargeId),
+      lastResponse: { headers: {}, requestId: 'req_embedded_empty_fallback', statusCode: 200 },
+    } as unknown as Stripe.Response<Stripe.ApiList<Stripe.InvoicePayment>>);
+    const charge = jest.spyOn(client.charges, 'retrieve').mockResolvedValue(
+      sampleStripeChargeResponse(
+        sampleStripeCharge({
+          id: chargeId,
+          customer: user.stripe_customer_id,
+          payment_intent: `pi_${chargeId}`,
+        })
+      )
+    );
+    const processTopUpMock = processTopUp as jest.MockedFunction<typeof processTopUp>;
+    processTopUpMock.mockClear();
+
+    try {
+      await processStripePaymentEventHook({
+        ...baseStripeEvent(),
+        type: 'invoice.paid',
+        data: {
+          object: {
+            id: invoiceId,
+            object: 'invoice',
+            customer: user.stripe_customer_id,
+            amount_paid: 2100,
+            created: SERVICE_FEE_ACTIVATION_UNIX_SECONDS,
+            payments: { object: 'list', data: [], has_more: false, url: '/v1/invoice_payments' },
+            metadata: {
+              type: 'auto-topup',
+              kiloUserId: user.id,
+              amountCents: '2000',
+              serviceFeePrincipalMinor: '2000',
+            },
+          } as unknown as Stripe.Invoice,
+          previous_attributes: {},
+        },
+      });
+
+      expect(invoicePayments).toHaveBeenCalledTimes(1);
+      expect(processTopUpMock).toHaveBeenCalledWith(
+        expect.objectContaining({ id: user.id }),
+        2000,
+        { type: 'stripe', stripe_payment_id: chargeId },
+        expect.objectContaining({ isAutoTopUp: true })
+      );
+      const transactions = await db
+        .select()
+        .from(credit_transactions)
+        .where(eq(credit_transactions.stripe_payment_id, chargeId));
+      expect(transactions).toHaveLength(1);
+      const config = await db.query.auto_top_up_configs.findFirst({
+        where: eq(auto_top_up_configs.owned_by_user_id, user.id),
+      });
+      expect(config?.attempt_started_at).toBeNull();
+      expect(config?.last_auto_top_up_at).not.toBeNull();
+    } finally {
+      invoicePayments.mockRestore();
+      charge.mockRestore();
+      processTopUpMock.mockClear();
+    }
+  });
+
+  test.each([false, true])(
+    'invoice.paid releases the auto top-up lock without crediting when no settled charge exists (organization=$organization)',
+    async organization => {
+      await cleanupDbForTest();
+
+      const user = await insertTestUser();
+      const org = organization ? await createOrganization('No settled charge org', user.id) : null;
+      const invoiceId = `in_no_settled_${crypto.randomUUID()}`;
+      await db.insert(auto_top_up_configs).values({
+        ...(org
+          ? { owned_by_organization_id: org.id, created_by_user_id: user.id }
+          : { owned_by_user_id: user.id }),
+        stripe_payment_method_id: `pm_no_settled_${crypto.randomUUID()}`,
+        amount_cents: 2000,
+        attempt_started_at: new Date().toISOString(),
+      });
+      const invoicePayments = jest.spyOn(client.invoicePayments, 'list').mockResolvedValue({
+        object: 'list',
+        data: [],
+        has_more: false,
+        url: '/v1/invoice_payments',
+        lastResponse: { headers: {}, requestId: 'req_no_settled', statusCode: 200 },
+      } as unknown as Stripe.Response<Stripe.ApiList<Stripe.InvoicePayment>>);
+      const processTopUpMock = processTopUp as jest.MockedFunction<typeof processTopUp>;
+      const processOrgTopUpMock = processTopupForOrganization as jest.MockedFunction<
+        typeof processTopupForOrganization
+      >;
+      processTopUpMock.mockClear();
+      processOrgTopUpMock.mockClear();
+
+      try {
+        await expect(
+          processStripePaymentEventHook({
+            ...baseStripeEvent(),
+            type: 'invoice.paid',
+            data: {
+              object: {
+                id: invoiceId,
+                object: 'invoice',
+                customer: user.stripe_customer_id,
+                amount_paid: 2000,
+                created: SERVICE_FEE_ACTIVATION_UNIX_SECONDS,
+                payments: {
+                  object: 'list',
+                  data: [],
+                  has_more: false,
+                  url: '/v1/invoice_payments',
+                },
+                metadata: {
+                  type: organization ? 'org-auto-topup' : 'auto-topup',
+                  kiloUserId: user.id,
+                  ...(org ? { organizationId: org.id } : {}),
+                  amountCents: '2000',
+                  serviceFeePrincipalMinor: '2000',
+                },
+              } as unknown as Stripe.Invoice,
+              previous_attributes: {},
+            },
+          })
+        ).rejects.toThrow(`Paid auto-top-up invoice ${invoiceId} has no settled charge`);
+
+        expect(invoicePayments).toHaveBeenCalledTimes(1);
+        expect(processTopUpMock).not.toHaveBeenCalled();
+        expect(processOrgTopUpMock).not.toHaveBeenCalled();
+        const config = await db.query.auto_top_up_configs.findFirst({
+          where: org
+            ? eq(auto_top_up_configs.owned_by_organization_id, org.id)
+            : eq(auto_top_up_configs.owned_by_user_id, user.id),
+        });
+        expect(config?.attempt_started_at).toBeNull();
+        expect(config?.last_auto_top_up_at).toBeNull();
+      } finally {
+        invoicePayments.mockRestore();
+        processTopUpMock.mockClear();
+        processOrgTopUpMock.mockClear();
+      }
+    }
+  );
+
   test('invoice.paid releases attempt_started_at lock when processTopUp throws', async () => {
     await cleanupDbForTest();
 

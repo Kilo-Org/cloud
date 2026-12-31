@@ -1597,6 +1597,18 @@ test('denies non-members before reading an organization SSO policy', async () =>
   await expect(response.json()).resolves.toEqual({ error: 'Organization access denied' });
 });
 
+test('denies legacy members of soft-deleted organizations at the membership check', async () => {
+  await db
+    .update(organizations)
+    .set({ deleted_at: new Date().toISOString() })
+    .where(eq(organizations.id, organizationId));
+  const response = await request({ token: await accountToken(member) });
+  expect(response.status).toBe(403);
+  expect(response.headers.get('Cache-Control')).toBe('private, no-store');
+  expect(response.headers.get('ETag')).toBeNull();
+  await expect(response.json()).resolves.toEqual({ error: 'Organization access denied' });
+});
+
 test('returns 503 when the live SSO policy lookup fails for legacy bearers', async () => {
   await requireOrganizationSso(organizationId, 'unavailable-policy-sso.example.test');
   const originalSelect = db.select.bind(db);

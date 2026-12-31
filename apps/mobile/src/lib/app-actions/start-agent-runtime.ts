@@ -122,6 +122,8 @@ export type StartAgentOutbox = {
   removeOutboxRow: (fingerprint: string) => Promise<boolean>;
   /** Releases the store lifecycle pin acquired for this intent. Idempotent. */
   dispose: () => void;
+  /** Back-compatible alias for `dispose`. */
+  release: () => void;
 };
 
 // The operation key lives in `start-agent-operation-key.ts`, which the account
@@ -301,7 +303,7 @@ export function createOutbox(userId: string): StartAgentOutbox {
   const store = getMutationOutboxStore(userId);
   // Pin the canonical store for the intent: a mounted hook unmounting while
   // the launch read is in flight must not retire and fence this load.
-  const release = store.pin();
+  const releaseStore = store.pin();
 
   return {
     async whenLoaded(): Promise<boolean> {
@@ -317,6 +319,7 @@ export function createOutbox(userId: string): StartAgentOutbox {
     removeOutboxRow(fingerprint: string): Promise<boolean> {
       return store.remove(fingerprint);
     },
-    dispose: release,
+    dispose: releaseStore,
+    release: releaseStore,
   };
 }

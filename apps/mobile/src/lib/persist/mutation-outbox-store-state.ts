@@ -57,3 +57,19 @@ export function withRows(phase: StorePhase, rows: readonly OutboxRow[]): StorePh
   }
   return { ...phase, rows };
 }
+
+export const EMPTY_OUTBOX_ROWS: readonly OutboxRow[] = Object.freeze([]);
+
+export const storeKey = (userId: string | undefined): string => userId ?? '';
+
+export function findOutboxRow(
+  rows: readonly OutboxRow[],
+  fingerprint: string,
+  taxonomy: OutboxRow['taxonomy']
+): OutboxRow | undefined {
+  return rows.find(row => row.fingerprint === fingerprint && row.taxonomy === taxonomy);
+}
+
+export function isUnusedPhase(phase: StorePhase): boolean {
+  return phase.kind === 'waiting' && phase.reason === 'unstarted';
+}

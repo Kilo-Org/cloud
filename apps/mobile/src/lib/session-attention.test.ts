@@ -33,6 +33,7 @@ import {
   __peekSessionAttentionForTests,
   __resetSessionAttentionForTests,
   ackSessionAttention,
+  attentionRaiseId,
   batchSessionAttention,
   clearSessionAttentionForSignOut,
   getHydrationSnapshot,
@@ -342,6 +343,36 @@ describe('ack store state machine', () => {
 
     expect(__peekSessionAttentionForTests('s1')).toEqual({ raiseId: 'R1' });
     expect(isAttentionAcked('s1', { raiseId: 'permission' })).toBe(true);
+  });
+
+  it('a stale dated observation older than the acked raise keeps the ack', () => {
+    const older = '2026-10-12T09:45:12.945Z';
+    const newer = '2026-10-12T09:46:00.000Z';
+    ackSessionAttention('s1', 'permission', newer);
+
+    // A cached row still holding the older raise arrives after the newer one
+    // was acked; it must not replace the ack with a cleared entry.
+    reconcileSessionAttention('s1', 'permission', older);
+
+    expect(__peekSessionAttentionEntryForTests('s1')).toEqual({
+      raiseId: newer,
+      status: 'permission',
+      ackedAt: expect.any(Number),
+      expiresAt: expect.any(Number),
+    });
+    expect(isAttentionAcked('s1', { raiseId: newer, status: 'permission' })).toBe(true);
+    expect(isAttentionAcked('s1', { raiseId: older, status: 'permission' })).toBe(false);
+  });
+
+  it('a stale dated observation older than a tracked re-raise keeps the newer raise', () => {
+    const older = '2026-10-12T09:45:12.945Z';
+    const newer = '2026-10-12T09:46:00.000Z';
+    ackSessionAttention('s1', 'permission', older);
+    reconcileSessionAttention('s1', 'permission', newer);
+
+    reconcileSessionAttention('s1', 'permission', older);
+
+    expect(__peekSessionAttentionForTests('s1')).toEqual({ raiseId: newer });
   });
 
   it('reads a stored row PostgreSQL time and a live row ISO time as one raise', () => {
@@ -1503,6 +1534,17 @@ describe('revision snapshot and listener notification', () => {
     ackSessionAttention('s2', 'question', 'R1');
     expect(getRevisionSnapshot()).toBeGreaterThan(0);
     expect(listener).toHaveBeenCalledTimes(1);
+  });
+});
+
+describe('attentionRaiseId', () => {
+  it('names a raise by its status time, falling back to the status or null', () => {
+    expect(attentionRaiseId('2026-09-18T21:00:00.000Z', 'permission')).toBe(
+      '2026-09-18T21:00:00.000Z'
+    );
+    expect(attentionRaiseId(null, 'permission')).toBe('permission');
+    expect(attentionRaiseId(undefined, 'permission')).toBe('permission');
+    expect(attentionRaiseId(null, null)).toBeNull();
   });
 });
 

@@ -94,10 +94,11 @@ type LineRow = {
 
 type DiffRow = LineRow | { kind: 'hunk'; key: string; header: string };
 
-type DiffLineElement = { props: { onTap?: () => void } };
+type DiffLineElement = { props: { onTap?: () => void; isSelected?: boolean } };
 
 type FlashListProps = {
   data: DiffRow[];
+  extraData: string;
   renderItem: (info: { item: DiffRow; index: number; separators: object }) => DiffLineElement;
 };
 
@@ -194,4 +195,62 @@ it('parses a patch once on mount and emits no quote data when rows are tapped', 
     expect(Object.keys(payload as object).sort()).toEqual(['lineNumber', 'side']);
   }
   expect(vi.mocked(parsePatch)).toHaveBeenCalledTimes(1);
+});
+
+function reviewCommentAt(side: 'deletions' | 'additions', line: number) {
+  return {
+    id: `comment-${side}-${line}`,
+    anchor: {
+      capture: {
+        userId: 'user',
+        organizationId: undefined,
+        workspaceScope: 'workspace',
+        sourceCloudAgentSessionId: 'session',
+        revision: 1,
+        capturedAt: '2026-01-01T00:00:00.000Z',
+        comparison: { baseRef: 'main', mergeBase: 'base', head: 'head' },
+      },
+      path: 'src/app.ts',
+      range: { side, startLine: line, endLine: line },
+      quote: { source: 'saved-patch' as const, lines: [] },
+    },
+    text: 'note',
+  };
+}
+
+it('invalidates rows when a comment moves to another line without changing the count', () => {
+  const mounted = mountFileView({ comments: [reviewCommentAt('additions', 1)] });
+  const before = flashListProps(mounted);
+  const line1 = before.data.find(
+    (row): row is LineRow => row.kind === 'line' && row.reviewLine === 1
+  );
+  const line3 = before.data.find(
+    (row): row is LineRow => row.kind === 'line' && row.reviewLine === 3
+  );
+  if (!line1 || !line3) {
+    throw new Error('Expected context rows on lines 1 and 3');
+  }
+  expect(before.renderItem({ item: line1, index: 0, separators: {} }).props.isSelected).toBe(true);
+  expect(before.renderItem({ item: line3, index: 0, separators: {} }).props.isSelected).toBe(false);
+
+  act(() => {
+    mounted.update(
+      createElement(SessionChangesFileView, props({ comments: [reviewCommentAt('additions', 3)] }))
+    );
+  });
+  const after = flashListProps(mounted);
+  expect(after.extraData).not.toBe(before.extraData);
+  expect(after.renderItem({ item: line1, index: 0, separators: {} }).props.isSelected).toBe(false);
+  expect(after.renderItem({ item: line3, index: 0, separators: {} }).props.isSelected).toBe(true);
+});
+
+it('keeps the invalidation key stable when comments reorder without moving anchors', () => {
+  const first = reviewCommentAt('additions', 1);
+  const second = reviewCommentAt('additions', 3);
+  const mounted = mountFileView({ comments: [first, second] });
+  const before = flashListProps(mounted).extraData;
+  act(() => {
+    mounted.update(createElement(SessionChangesFileView, props({ comments: [second, first] })));
+  });
+  expect(flashListProps(mounted).extraData).toBe(before);
 });

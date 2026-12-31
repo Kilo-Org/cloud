@@ -15,6 +15,11 @@ import ProfileLayout from './_layout';
 
 // A route the real contract does not name. The layout must register whatever
 // `TRIGGER_ROUTE_NAMES` exports, not a duplicated literal list.
+const invoicesQueryKeysSentinel = vi.hoisted(() => ({
+  ORGANIZATION_INVOICES_QUERY_KEY: [['organizations', 'invoicesPageSentinel']] as const,
+  PERSONAL_INVOICES_QUERY_KEY: [['user', 'invoicesPageSentinel']] as const,
+}));
+vi.mock('@/lib/invoices-query-key', () => invoicesQueryKeysSentinel);
 const triggerRouteSentinel = vi.hoisted(() => 'triggers/sentinel-route');
 vi.mock('@/lib/profile-route-stack', async importOriginal => {
   const actual = (await importOriginal()) as typeof ProfileRouteStackModule;
@@ -165,9 +170,9 @@ it('foreground-refreshes its prefixes except infinite and security-owned reads',
     trpcQueryKey(['user', 'getNotificationHistory']),
     trpcQueryKey(['user', 'getCreditDeductionHistory']),
     trpcQueryKey(['user', 'getCreditPurchaseHistory']),
-    trpcQueryKey(['user', 'invoicesPage']),
+    trpcQueryKey(['user', 'invoicesPageSentinel']),
     trpcQueryKey(['organizations', 'creditTransactionsPage']),
-    trpcQueryKey(['organizations', 'invoicesPage']),
+    trpcQueryKey(['organizations', 'invoicesPageSentinel']),
     trpcQueryKey(['organizations', 'groups', 'searchMembers']),
     trpcQueryKey(['organizations', 'securityAgent']),
     trpcQueryKey(['kiloPass', 'getBillingHistory']),

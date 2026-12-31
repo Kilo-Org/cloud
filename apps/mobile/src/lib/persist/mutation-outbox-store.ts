@@ -6,9 +6,13 @@ import {
 } from '@/lib/persist/mutation-outbox';
 import {
   activeAttempt,
+  EMPTY_OUTBOX_ROWS,
+  findOutboxRow,
+  isUnusedPhase,
   type OutboxLoadOutcome,
   ownedPhase,
   phaseLoadFailed,
+  storeKey,
   type StorePhase,
   withRows,
 } from '@/lib/persist/mutation-outbox-store-state';
@@ -29,14 +33,8 @@ export type MutationOutboxSnapshot = {
 
 type StoreListener = () => void;
 
-const EMPTY_ROWS: readonly OutboxRow[] = Object.freeze([]);
-
 /** One in-memory outbox store per user, shared by every mounted hook instance. */
 const stores = new Map<string, MutationOutboxStore>();
-
-function storeKey(userId: string | undefined): string {
-  return userId ?? '';
-}
 
 /**
  * Owns the in-memory rows, lifecycle phase, mutation serialization, and pending
@@ -46,12 +44,13 @@ function storeKey(userId: string | undefined): string {
  */
 export class MutationOutboxStore {
   readonly userId: string | undefined;
-  private phase: StorePhase = { kind: 'waiting', reason: 'unstarted', rows: EMPTY_ROWS };
-  private snapshot: MutationOutboxSnapshot = { rows: EMPTY_ROWS, loaded: false };
+  private phase: StorePhase = { kind: 'waiting', reason: 'unstarted', rows: EMPTY_OUTBOX_ROWS };
+  private snapshot: MutationOutboxSnapshot = { rows: EMPTY_OUTBOX_ROWS, loaded: false };
   private nextAttemptId = 0;
   private mutationEpoch = 0;
   private lifecycleEpoch = 0;
   private pins = 0;
+  private readonly leaseReleases: (() => void)[] = [];
   private waiters: (() => void)[] = [];
   private readonly listeners = new Set<StoreListener>();
 
@@ -96,6 +95,13 @@ export class MutationOutboxStore {
   }
 
   /**
+   * Back-compatible lease surface for headless callers. Every `retain` must be
+   * paired with `release` once the caller's operations settle.
+   */
+  retain = (): void => void this.leaseReleases.push(this.pin());
+  release = (): void => void this.leaseReleases.pop()?.();
+
+  /**
    * Tracks whether the identity is still resolving. Loading identity holds the
    * store unloaded (and invalidates any load for the previous user); a resolved
    * no-user identity loads immediately with no rows.
@@ -108,14 +114,14 @@ export class MutationOutboxStore {
       if (this.phase.kind === 'waiting' && this.phase.reason === 'identity') {
         return;
       }
-      this.setPhase({ kind: 'waiting', reason: 'identity', rows: EMPTY_ROWS });
+      this.setPhase({ kind: 'waiting', reason: 'identity', rows: EMPTY_OUTBOX_ROWS });
       return;
     }
     if (this.phase.kind === 'loading' || this.phase.kind === 'loaded') {
       return;
     }
     if (!this.userId) {
-      this.setPhase({ kind: 'loaded', rows: EMPTY_ROWS, failed: false, attempt: null });
+      this.setPhase({ kind: 'loaded', rows: EMPTY_OUTBOX_ROWS, failed: false, attempt: null });
       return;
     }
     void this.startLoad(this.userId);
@@ -154,10 +160,7 @@ export class MutationOutboxStore {
   }
 
   getStoredOperationKey(fingerprint: string): string | null {
-    const row = this.snapshot.rows.find(
-      candidate => candidate.fingerprint === fingerprint && candidate.taxonomy === 'safe-retry'
-    );
-    return row?.operationKey ?? null;
+    return findOutboxRow(this.snapshot.rows, fingerprint, 'safe-retry')?.operationKey ?? null;
   }
 
   writeSafeRetry(row: OutboxRowInput): Promise<string> {
@@ -201,8 +204,7 @@ export class MutationOutboxStore {
   /** Run once by the creation turn when nothing ever subscribed to the store. */
   retireIfUnused(): void {
     if (
-      this.phase.kind === 'waiting' &&
-      this.phase.reason === 'unstarted' &&
+      isUnusedPhase(this.phase) &&
       this.listeners.size === 0 &&
       this.pins === 0 &&
       this.waiters.length === 0
@@ -220,7 +222,7 @@ export class MutationOutboxStore {
       return Promise.resolve('superseded');
     }
     if (!this.userId) {
-      this.setPhase({ kind: 'loaded', rows: EMPTY_ROWS, failed: false, attempt: null });
+      this.setPhase({ kind: 'loaded', rows: EMPTY_OUTBOX_ROWS, failed: false, attempt: null });
       return Promise.resolve('loaded');
     }
     return this.startLoad(this.userId);
@@ -340,7 +342,7 @@ export class MutationOutboxStore {
     this.phase = { kind: 'retired', failed };
     // Do not retain outbox rows and their input payloads for the app lifetime;
     // a revived store reloads them from storage.
-    this.snapshot = { rows: EMPTY_ROWS, loaded: false };
+    this.snapshot = { rows: EMPTY_OUTBOX_ROWS, loaded: false };
     this.releaseWaiters();
   }
 
@@ -349,8 +351,8 @@ export class MutationOutboxStore {
       return;
     }
     this.lifecycleEpoch += 1;
-    this.phase = { kind: 'waiting', reason: 'unstarted', rows: EMPTY_ROWS };
-    this.snapshot = { rows: EMPTY_ROWS, loaded: false };
+    this.phase = { kind: 'waiting', reason: 'unstarted', rows: EMPTY_OUTBOX_ROWS };
+    this.snapshot = { rows: EMPTY_OUTBOX_ROWS, loaded: false };
     this.waiters = [];
   }
 }

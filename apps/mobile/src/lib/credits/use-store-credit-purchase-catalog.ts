@@ -25,11 +25,22 @@ export function useStoreCreditPurchaseCatalog(options: { readonly enabled?: bool
       [],
     [catalog]
   );
+  // The refresh is best-effort and cosmetic: dispatch all invalidations, wait
+  // for them to settle, and never reject on a failed refetch. Callers may still
+  // fire-and-forget this.
   const invalidateAfterCompletion = useCallback(async () => {
-    await Promise.all([
-      queryClient.invalidateQueries(trpc.user.getContextBalance.pathFilter()),
-      queryClient.invalidateQueries(trpc.user.getCreditBlocks.pathFilter()),
-      queryClient.invalidateQueries(trpc.user.getCreditSummary.pathFilter()),
+    const invalidate = (filters: ReturnType<typeof trpc.user.getContextBalance.pathFilter>) => {
+      try {
+        return Promise.resolve(queryClient.invalidateQueries(filters));
+      } catch {
+        // One synchronous throw must not skip the remaining invalidations.
+        return Promise.resolve();
+      }
+    };
+    await Promise.allSettled([
+      invalidate(trpc.user.getContextBalance.pathFilter()),
+      invalidate(trpc.user.getCreditBlocks.pathFilter()),
+      invalidate(trpc.user.getCreditSummary.pathFilter()),
     ]);
   }, [queryClient, trpc]);
   return {

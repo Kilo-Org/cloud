@@ -261,6 +261,30 @@ test('completeness scratch guards reserved and outside-parent paths', t => {
   }
 });
 
+test('scratch under tmpdir stays allowed when tmpdir is also the home directory', t => {
+  const previousHome = process.env.HOME;
+  const previousTmpdir = process.env.TMPDIR;
+  const sharedRoot = mkdtempSync(join(tmpdir(), 'seed-shared-home-'));
+  process.env.HOME = sharedRoot;
+  process.env.TMPDIR = sharedRoot;
+  t.after(() => {
+    if (previousHome === undefined) delete process.env.HOME;
+    else process.env.HOME = previousHome;
+    if (previousTmpdir === undefined) delete process.env.TMPDIR;
+    else process.env.TMPDIR = previousTmpdir;
+    rmSync(sharedRoot, { recursive: true, force: true });
+  });
+  const repo = createFixture(t);
+  const safe = join(sharedRoot, 'seed-validation');
+  assert.equal(sharedRoot, homedir());
+  assert.equal(sharedRoot, tmpdir());
+  assert.equal(P.assertSafeScratchDir(safe, repo.root), resolve(safe));
+  assert.throws(
+    () => P.assertSafeScratchDir(sharedRoot, repo.root),
+    error => error.code === 'invalid_scratch'
+  );
+});
+
 test('the archive is byte-identical for the same store built twice', async t => {
   const { repo, store } = await storeFixture(t);
   const options = {

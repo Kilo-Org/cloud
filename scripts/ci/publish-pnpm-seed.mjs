@@ -342,8 +342,10 @@ function runChecked(command, args, options) {
 const allowedScratchParents = () => {
   const parents = [resolve(tmpdir())];
   if (process.env.RUNNER_TEMP) parents.push(resolve(process.env.RUNNER_TEMP));
-  const home = resolve(homedir());
-  return [...new Set(parents)].filter(parent => parent !== '/' && parent !== home);
+  // An OS temp directory that coincides with the home directory (for example
+  // when a minimal environment sets HOME and TMPDIR to the same path) is still
+  // scratch space; the exact home path remains reserved below.
+  return [...new Set(parents)].filter(parent => parent !== '/');
 };
 
 /** Refuse a scratch path that deletion must never touch. */

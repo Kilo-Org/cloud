@@ -8,11 +8,12 @@ import {
   type SupportAccessGrantKind,
 } from '@kilocode/db/schema';
 import type { DrizzleTransaction } from '@kilocode/web-shared/lib/drizzle';
+import type { SupportActionClass } from '@kilocode/web-shared/lib/admin/support-access';
 
 export type RevokedSupportGrant = {
   id: string;
   organizationId: string;
-  actionClass: 'support_read' | 'support_write';
+  actionClass: SupportActionClass;
 };
 
 /**

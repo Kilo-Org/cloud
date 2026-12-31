@@ -1,3 +1,4 @@
+import { SUPPORT_ACTION_CLASSES, type SupportActionClass } from '@kilocode/app-shared/support';
 import { PASSKEY_STEP_UP_ERROR_CODES } from '@kilocode/web-shared/lib/auth/passkey-step-up-error-codes';
 
 /**
@@ -25,8 +26,7 @@ export const PRIVILEGED_ACTION_CLASSES = [
   'platform_read',
   'platform_write',
   'sensitive_write',
-  'support_read',
-  'support_write',
+  ...SUPPORT_ACTION_CLASSES,
   'worker_admin',
 ] as const;
 
@@ -112,7 +112,7 @@ export type AdminStepUpDecision = {
 export type SupportGrantSlot = {
   grantId: string;
   organizationId: string;
-  actionClass: 'support_read' | 'support_write';
+  actionClass: SupportActionClass;
   expiresAt: string;
 };
 

@@ -8,6 +8,7 @@ import {
   PASSKEY_MANAGEMENT_OPERATION_SQL,
   type PasskeyManagementOperation,
 } from '@kilocode/app-shared/auth';
+import { SUPPORT_ACTION_CLASS_SQL, type SupportActionClass } from '@kilocode/app-shared/support';
 import {
   DEFAULT_NOTIFICATION_PREVIEW_MODE,
   USER_DATA_EXPORT_ACTIVE_STATUS_SQL,
@@ -16206,7 +16207,7 @@ export type NewAutoRoutingCustomRouter = typeof auto_routing_custom_routers.$inf
  * require a second approver. `support_access_grant_events` is the append-only
  * evidence trail and is never pruned, unlike `admin_action_audit_logs`.
  */
-export type SupportAccessActionClass = 'support_read' | 'support_write';
+export type SupportAccessActionClass = SupportActionClass;
 export type SupportAccessGrantKind = 'standard' | 'emergency';
 export const SUPPORT_ACCESS_GRANT_STATUSES = [
   'pending',
@@ -16287,7 +16288,7 @@ export const support_access_grants = pgTable(
   table => [
     check(
       'support_access_grants_action_class_check',
-      sql`${table.action_class} IN ('support_read', 'support_write')`
+      sql`${table.action_class} IN (${sql.raw(SUPPORT_ACTION_CLASS_SQL)})`
     ),
     check(
       'support_access_grants_grant_kind_check',
@@ -16411,7 +16412,7 @@ export const support_access_grant_events = pgTable(
     ),
     check(
       'support_access_grant_events_action_class_check',
-      sql`${table.action_class} IN ('support_read', 'support_write')`
+      sql`${table.action_class} IN (${sql.raw(SUPPORT_ACTION_CLASS_SQL)})`
     ),
     index('IDX_support_access_grant_events_grant_created').on(table.grant_id, table.created_at),
     index('IDX_support_access_grant_events_organization_created').on(

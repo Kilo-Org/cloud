@@ -1,4 +1,7 @@
-import { SUPPORT_WRITE_REQUEST_TTL_SECONDS } from '@kilocode/web-shared/lib/admin/support-access';
+import {
+  SUPPORT_WRITE_REQUEST_TTL_SECONDS,
+  type SupportActionClass,
+} from '@kilocode/web-shared/lib/admin/support-access';
 
 export type SupportRequestOutcome =
   | {
@@ -16,7 +19,7 @@ export type SupportRequestOutcome =
     };
 
 export function supportRequestOutcome(params: {
-  actionClass: 'support_read' | 'support_write';
+  actionClass: SupportActionClass;
   status: string;
   organizationId: string;
   organizationName: string | null;

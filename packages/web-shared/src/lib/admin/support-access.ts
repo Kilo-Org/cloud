@@ -13,17 +13,18 @@ import type { OrganizationRole } from '@kilocode/app-shared/organizations';
 import {
   SUPPORT_GRANT_LOOKUP_FAILED_REASON,
   type SupportAccessReason,
+  type SupportActionClass,
 } from '@kilocode/app-shared/support';
 import type { AdminAccessSurface } from '@kilocode/web-shared/lib/admin/privileged-access';
 
 export {
+  SUPPORT_ACTION_CLASSES,
   SUPPORT_ACCESS_REASONS,
   SUPPORT_GRANT_LOOKUP_FAILED_REASON,
   isSupportAccessReason,
+  type SupportActionClass,
   type SupportAccessReason,
 } from '@kilocode/app-shared/support';
-
-export type SupportActionClass = 'support_read' | 'support_write';
 export type SupportSurface = AdminAccessSurface;
 
 /**

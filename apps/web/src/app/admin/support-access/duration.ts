@@ -1,9 +1,10 @@
 import {
   SUPPORT_READ_MAX_DURATION_SECONDS,
   SUPPORT_WRITE_MAX_DURATION_SECONDS,
+  type SupportActionClass,
 } from '@kilocode/web-shared/lib/admin/support-access';
 
-export type SupportDurationActionClass = 'support_read' | 'support_write';
+export type SupportDurationActionClass = SupportActionClass;
 
 const MAX_MINUTES: Record<SupportDurationActionClass, number> = {
   support_read: SUPPORT_READ_MAX_DURATION_SECONDS / 60,

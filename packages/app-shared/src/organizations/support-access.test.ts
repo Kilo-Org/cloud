@@ -1,12 +1,19 @@
 import { describe, expect, it } from 'vitest';
 
 import {
+  SUPPORT_ACTION_CLASSES,
+  SUPPORT_ACTION_CLASS_SQL,
   SUPPORT_ACCESS_REASONS,
   SUPPORT_GRANT_LOOKUP_FAILED_REASON,
   isSupportAccessReason,
 } from '../support';
 
 describe('support-access reason contract', () => {
+  it('exposes the canonical support action classes and literal SQL predicate', () => {
+    expect(SUPPORT_ACTION_CLASSES).toEqual(['support_read', 'support_write']);
+    expect(SUPPORT_ACTION_CLASS_SQL).toBe("'support_read', 'support_write'");
+  });
+
   it('keeps the lookup-failure wire value stable', () => {
     expect(SUPPORT_GRANT_LOOKUP_FAILED_REASON).toBe('support_grant_lookup_failed');
   });

@@ -4,6 +4,7 @@ import { PgDialect, getTableConfig } from 'drizzle-orm/pg-core';
 import {
   OPEN_SUPPORT_ACCESS_GRANT_STATUSES,
   SUPPORT_ACCESS_GRANT_STATUSES,
+  support_access_grant_events,
   support_access_grants,
   supportAccessGrantStatusInSql,
   type SupportAccessGrantStatus,
@@ -49,6 +50,19 @@ describe('support access grant status contract', () => {
     expect(sqlText(statusCheck?.value as SQL | undefined)).toBe(
       `"support_access_grants"."status" IN ('pending', 'active', 'expired', 'denied', 'revoked', 'cancelled')`
     );
+  });
+
+  it('derives both action_class check constraints from the canonical action class list', () => {
+    for (const [table, checkName] of [
+      [support_access_grants, 'support_access_grants_action_class_check'],
+      [support_access_grant_events, 'support_access_grant_events_action_class_check'],
+    ] as const) {
+      const config = getTableConfig(table);
+      const check = config.checks.find(candidate => candidate.name === checkName);
+      expect(sqlText(check?.value as SQL | undefined)).toBe(
+        `"${config.name}"."action_class" IN ('support_read', 'support_write')`
+      );
+    }
   });
 
   it('derives the open-grant partial unique index predicate from the canonical open statuses', () => {

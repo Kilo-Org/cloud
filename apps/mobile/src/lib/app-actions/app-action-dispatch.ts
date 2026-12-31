@@ -13,7 +13,7 @@ import { isAppUnlocked, whenAppUnlocked } from '@/lib/app-lock-state';
 import { REPO_PLATFORM_LABEL_KEYS } from '@/lib/picker-bridge';
 
 import {
-  APP_ACTION_CANCELLED_CODE,
+  APP_ACTION_RESULT_CONTRACT,
   appActionHref,
   type AppActionRequest,
   type AppActionResult,
@@ -252,7 +252,7 @@ function startCancelledResult(): AppActionResult {
     ok: false,
     action: 'StartAgent',
     retryable: false,
-    code: APP_ACTION_CANCELLED_CODE,
+    code: APP_ACTION_RESULT_CONTRACT.cancelledCode,
     message: i18n.t('common.cancelled'),
   };
 }

@@ -14,7 +14,7 @@ import { type NewSessionRepository } from '@/components/agents/new-session-repos
 import { getAgentSessionPath } from '@/components/agents/session-detail-routes';
 import { i18n } from '@/i18n';
 import {
-  APP_ACTION_CANCELLED_CODE,
+  APP_ACTION_RESULT_CONTRACT,
   type AppActionResult,
   type ParsedActionRepository,
 } from '@/lib/app-actions/app-action-contract';
@@ -278,7 +278,7 @@ function startCancelledResult(): AppActionResult {
     ok: false,
     action: 'StartAgent',
     retryable: false,
-    code: APP_ACTION_CANCELLED_CODE,
+    code: APP_ACTION_RESULT_CONTRACT.cancelledCode,
     message: i18n.t('common.cancelled'),
   };
 }

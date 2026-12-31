@@ -15,9 +15,8 @@
 import { describe, expect, it } from 'vitest';
 
 import {
-  APP_ACTION_CANCELLED_CODE,
   APP_ACTION_IDS,
-  APP_ACTION_RESULT_FIELDS,
+  APP_ACTION_RESULT_CONTRACT,
   APP_ACTION_SLUGS,
   type AppActionId,
 } from '../../src/lib/app-actions/app-action-contract';
@@ -221,25 +220,26 @@ describe('the same payload and result surface', () => {
 });
 
 describe('the iOS result contract', () => {
+  const { fields: resultFields, cancelledCode } = APP_ACTION_RESULT_CONTRACT;
   const contractBlock = swiftBlock(bridgeSource, 'enum Contract {');
 
   it('reads exactly the JS result fields and cancellation code', () => {
     const fieldsMatch = /static let resultFields = \[([^\]]*)\]/.exec(contractBlock);
     expect(fieldsMatch, 'the Contract table lists the result fields').not.toBeNull();
     const fieldNames = (fieldsMatch?.[1] ?? '').split(',').map(name => name.trim());
-    expect(fieldNames).toEqual([...APP_ACTION_RESULT_FIELDS]);
-    const swiftFields = APP_ACTION_RESULT_FIELDS.map(field => {
+    expect(fieldNames).toEqual([...resultFields]);
+    const swiftFields = resultFields.map(field => {
       const match = new RegExp(`static let ${field} = "([^"]+)"`).exec(contractBlock);
       expect(match, `the Contract table defines ${field}`).not.toBeNull();
       return match?.[1] ?? '';
     });
-    expect(swiftFields).toEqual(APP_ACTION_RESULT_FIELDS);
-    expect(contractBlock).toContain(`static let cancelledCode = "${APP_ACTION_CANCELLED_CODE}"`);
+    expect(swiftFields).toEqual(resultFields);
+    expect(contractBlock).toContain(`static let cancelledCode = "${cancelledCode}"`);
   });
 
   it('keeps raw field names and the cancellation code out of the rest of the bridge', () => {
     const withoutContract = bridgeSource.replace(contractBlock, '');
-    for (const field of APP_ACTION_RESULT_FIELDS) {
+    for (const field of resultFields) {
       expect(withoutContract, `${field} must be read through Contract, not hardcoded`).not.toMatch(
         new RegExp(`"${field}"`)
       );
@@ -247,7 +247,7 @@ describe('the iOS result contract', () => {
     expect(
       withoutContract,
       'the cancellation code must be read through Contract, not hardcoded'
-    ).not.toContain(`"${APP_ACTION_CANCELLED_CODE}"`);
+    ).not.toContain(`"${cancelledCode}"`);
   });
 
   it('classifies the answer into an explicit Outcome enum', () => {

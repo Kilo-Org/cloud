@@ -55,17 +55,14 @@ export type AppActionRequest =
   | { action: 'OpenSession'; sessionId: string }
   | { action: 'OpenPullRequest'; pullRequest: string };
 
-/** The result fields the native bridge reads from an `AppActionResult`. */
-export const APP_ACTION_RESULT_FIELDS = [
-  'ok',
-  'sessionId',
-  'message',
-  'retryable',
-  'code',
-] as const;
-
-/** The result code a declined confirmation reports. */
-export const APP_ACTION_CANCELLED_CODE = 'start-cancelled' as const;
+/**
+ * The result contract the native bridge reads from an `AppActionResult`: the
+ * fields it reads by name and the result code a declined confirmation reports.
+ */
+export const APP_ACTION_RESULT_CONTRACT = {
+  fields: ['ok', 'sessionId', 'message', 'retryable', 'code'],
+  cancelledCode: 'start-cancelled',
+} as const;
 
 /**
  * What a run reports back to its caller. `message` is filled by the caller
@@ -90,7 +87,7 @@ export type AppActionResult =
         | 'no-repository'
         | 'not-a-pull-request'
         | 'unknown-session'
-        | typeof APP_ACTION_CANCELLED_CODE
+        | typeof APP_ACTION_RESULT_CONTRACT.cancelledCode
         | 'start-failed';
       message: string;
     };

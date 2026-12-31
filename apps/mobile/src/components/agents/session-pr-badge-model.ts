@@ -1,5 +1,5 @@
 import {
-  normalizePullRequestState,
+  normalizePullRequestStateWithFallback,
   type PullRequestSummaryState,
 } from '@kilocode/app-shared/cloud-agent';
 import { type AssociatedPrData } from '@kilocode/cloud-agent-sdk';
@@ -28,9 +28,14 @@ const STATE_ARIA_LABEL_KEYS = {
   unknown: 'agentChat.prBadge.open',
 } as const satisfies Readonly<Record<PullRequestSummaryState, string>>;
 
-/** Normalize a raw PR state using the shared canonical state contract. */
+/**
+ * Bucket a raw PR state string into a badge state using the shared canonical
+ * state contract. Unrecognized states fall back to `unknown` (not `closed`) so
+ * the badge keeps the neutral open presentation while the server resolves the
+ * real state.
+ */
 export function normalizePrBadgeState(state: string): PullRequestSummaryState {
-  return normalizePullRequestState(state);
+  return normalizePullRequestStateWithFallback(state, 'unknown');
 }
 
 /**

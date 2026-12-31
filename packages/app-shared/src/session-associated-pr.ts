@@ -43,14 +43,26 @@ const REVIEW_DECISION_SET: ReadonlySet<string> = new Set(REVIEW_DECISIONS);
 
 /**
  * Normalize a stored PR state to one of the canonical states or `unknown`.
+ * Missing values stay `unknown`; unrecognized stored strings use the caller's
+ * fallback state.
+ */
+export function normalizePullRequestStateWithFallback(
+  value: string | null | undefined,
+  fallback: PullRequestSummaryState
+): PullRequestSummaryState {
+  if (value === null || value === undefined) return 'unknown';
+  return PULL_REQUEST_SUMMARY_STATE_SET.has(value) ? (value as PullRequestSummaryState) : fallback;
+}
+
+/**
+ * Normalize a stored PR state to one of the canonical states or `unknown`.
  * Missing values stay `unknown`; unrecognized stored strings collapse to
  * `closed`, matching how the badge and glanceable card treated legacy values.
  */
 export function normalizePullRequestState(
   value: string | null | undefined
 ): PullRequestSummaryState {
-  if (value === null || value === undefined) return 'unknown';
-  return PULL_REQUEST_SUMMARY_STATE_SET.has(value) ? (value as PullRequestSummaryState) : 'closed';
+  return normalizePullRequestStateWithFallback(value, 'closed');
 }
 
 /** Normalize a stored review decision, rejecting null and unrecognized values. */

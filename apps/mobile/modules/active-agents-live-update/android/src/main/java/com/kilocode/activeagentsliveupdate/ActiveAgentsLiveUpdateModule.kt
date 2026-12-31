@@ -16,8 +16,6 @@ import android.text.style.ForegroundColorSpan
 import expo.modules.kotlin.exception.Exceptions
 import expo.modules.kotlin.modules.Module
 import expo.modules.kotlin.modules.ModuleDefinition
-import expo.modules.kotlin.records.Field
-import expo.modules.kotlin.records.Record
 import kotlinx.coroutines.CoroutineScope
 import org.json.JSONObject
 
@@ -710,22 +708,6 @@ internal object WidgetSnapshotWriteQueue {
       }
     }
   }
-}
-
-/** One card's content and actions, as the JS bridge (`live-update.ts`) sends it. */
-class LiveUpdateCard : Record {
-  @Field val title: String = ""
-  @Field val text: String = ""
-  @Field val textIsError: Boolean = false
-  @Field val subText: String? = null
-  @Field val compactText: String? = null
-  @Field val openLabel: String = ""
-  @Field val openUrl: String = ""
-  @Field val approveLabel: String? = null
-  @Field val approveSessionId: String? = null
-  @Field val approvePermissionId: String? = null
-  @Field val newAgentLabel: String? = null
-  @Field val newAgentUrl: String = ""
 }
 
 /** One session card from the JSON text the JS bridge passes. */

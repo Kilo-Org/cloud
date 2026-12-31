@@ -1,0 +1,16 @@
+{
+  "fields": [
+    { "name": "title", "type": "string", "nullable": false },
+    { "name": "text", "type": "string", "nullable": false },
+    { "name": "textIsError", "type": "boolean", "nullable": false },
+    { "name": "subText", "type": "string", "nullable": true },
+    { "name": "compactText", "type": "string", "nullable": true },
+    { "name": "openLabel", "type": "string", "nullable": false },
+    { "name": "openUrl", "type": "string", "nullable": false },
+    { "name": "approveLabel", "type": "string", "nullable": true },
+    { "name": "approveSessionId", "type": "string", "nullable": true },
+    { "name": "approvePermissionId", "type": "string", "nullable": true },
+    { "name": "newAgentLabel", "type": "string", "nullable": true },
+    { "name": "newAgentUrl", "type": "string", "nullable": false }
+  ]
+}

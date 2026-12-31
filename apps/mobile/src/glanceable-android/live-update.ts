@@ -27,21 +27,12 @@ import { widgetRedrawBoundaries } from './widget-boundaries';
  * One card: the system-template content plus its actions. A single record keeps
  * both native entry points within Expo's eight-argument `Function` limit.
  * `approveLabel` and `newAgentLabel` are null when the card omits that action.
+ * The shape is generated from `live-update-card-contract.json` and shared with
+ * the Kotlin `LiveUpdateCard` record.
  */
-export type LiveUpdateCard = {
-  title: string;
-  text: string;
-  textIsError: boolean;
-  subText: string | null;
-  compactText: string | null;
-  openLabel: string;
-  openUrl: string;
-  approveLabel: string | null;
-  approveSessionId: string | null;
-  approvePermissionId: string | null;
-  newAgentLabel: string | null;
-  newAgentUrl: string;
-};
+import { type LiveUpdateCard } from '../../modules/active-agents-live-update/src/live-update-card-contract';
+
+export type { LiveUpdateCard };
 
 type LiveUpdateNativeModule = {
   isPromotionCapable(): boolean;

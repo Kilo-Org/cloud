@@ -12,11 +12,5 @@ export const recentsStoreFence = createPrReviewStoreFence({
   dataScopes: [PR_REVIEW_RECENTS_KEY],
 });
 
-export const {
-  readLegacyMigrationMarker,
-  markLegacyMigration,
-  writeClearFence,
-  readClearFence,
-  clearClearFence,
-  clearedScopeStatus,
-} = recentsStoreFence;
+export const { readLegacyMigrationMarker, markLegacyMigration, writeClearFence, clearClearFence } =
+  recentsStoreFence;

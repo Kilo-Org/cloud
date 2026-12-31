@@ -14,14 +14,14 @@ import {
 export type { PrReviewStoreKv } from './pr-review-store-durable';
 
 export type LegacyMigrationStatus = 'ok' | 'unreadable' | 'error';
-export type LegacyMigrationMarkerStatus = DurableMarkerStatus;
-export type ClearFenceStatus = DurableMarkerStatus;
-export type ClearedScopeStatus = 'empty' | 'non-empty' | 'unreadable';
+type LegacyMigrationMarkerStatus = DurableMarkerStatus;
+type ClearFenceStatus = DurableMarkerStatus;
+type ClearedScopeStatus = 'empty' | 'non-empty' | 'unreadable';
 
 const KV_CLEAR_RETRY_DELAYS_MS = [250, 500, 1000] as const;
 
 /** Durable marker and fence key derivations shared by every PR review store. */
-export function prReviewStoreKeys(baseKey: string) {
+function prReviewStoreKeys(baseKey: string) {
   return {
     legacyMigrationScope: `${baseKey}:legacy-migration`,
     legacyMigrationMarkerKey: 'migrated',

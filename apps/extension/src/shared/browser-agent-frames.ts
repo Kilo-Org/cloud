@@ -1132,6 +1132,31 @@ export const captureAgentAriaSnapshot = async (
     parents,
     session,
   });
+  const descendantIds = new Set(descendants.map(frame => frame.id));
+  // Descendant trees and owner anchors depend only on the inventory and scope, so their debugger round trips overlap the root read.
+  const treeReadsPromise = Promise.all(
+    readableTreeFrames.map(async frame => ({
+      frame,
+      tree: await readFrameAxTree(
+        frameChannel({
+          childSessions: inventory.childSessions,
+          frameId: frame.id,
+          parents,
+          session,
+        }),
+        frame.id
+      ),
+    }))
+  );
+  const ownerAnchorsPromise = readFrameOwnerAnchors({
+    childSessions: inventory.childSessions,
+    frameIds: descendantIds,
+    parents,
+    session,
+  });
+  // When the root fails these reads are abandoned; swallow their rejections so they do not surface globally.
+  void treeReadsPromise.catch(() => {});
+  void ownerAnchorsPromise.catch(() => {});
   let topNodes = await readFrameAxTree(rootChannel, root.id);
 
   if (topNodes === undefined && !rootChannel.child) {
@@ -1153,29 +1178,7 @@ export const captureAgentAriaSnapshot = async (
 
   const readableTrees = new Map<string, readonly AxNode[]>();
   const unreadableFrameIds = new Set<string>();
-  const descendantIds = new Set(descendants.map(frame => frame.id));
-  const [treeReads, ownerAnchors] = await Promise.all([
-    Promise.all(
-      readableTreeFrames.map(async frame => ({
-        frame,
-        tree: await readFrameAxTree(
-          frameChannel({
-            childSessions: inventory.childSessions,
-            frameId: frame.id,
-            parents,
-            session,
-          }),
-          frame.id
-        ),
-      }))
-    ),
-    readFrameOwnerAnchors({
-      childSessions: inventory.childSessions,
-      frameIds: descendantIds,
-      parents,
-      session,
-    }),
-  ]);
+  const [treeReads, ownerAnchors] = await Promise.all([treeReadsPromise, ownerAnchorsPromise]);
 
   // A frame can navigate between the inventory and its accessibility read: only a frame that still shows a readable document keeps its tree.
   const current = await readAgentFrames(session);

@@ -504,6 +504,123 @@ describe('scoped snapshot', () => {
     expect(capture.withheldFrames).toStrictEqual([]);
   });
 
+  it('starts granted child AX and owner reads before the root AX response', async () => {
+    const frames: readonly BrowserAgentFrame[] = [
+      { id: 'main', origin: 'https://app.example.com', url: 'https://app.example.com/dashboard' },
+      {
+        id: 'readable',
+        origin: 'https://pay.example.com',
+        parentId: 'main',
+        url: 'https://pay.example.com/widget',
+      },
+      {
+        id: 'withheld',
+        origin: 'https://evil.example.com',
+        parentId: 'main',
+        url: 'https://evil.example.com/embed',
+      },
+    ];
+    const rootGate = Promise.withResolvers<void>();
+    const calls: string[] = [];
+    const base = createFakeSession({
+      'Accessibility.getFullAXTree': params => {
+        const frameId = String(params?.['frameId']);
+
+        calls.push(`ax:${frameId}`);
+
+        return frameId === 'readable' ? CHILD_TREE : { nodes: [] };
+      },
+      'DOM.getFrameOwner': params => {
+        calls.push(`owner:${String(params?.['frameId'])}`);
+
+        return { backendNodeId: params?.['frameId'] === 'readable' ? 10 : 20 };
+      },
+      'Page.getFrameTree': () => frameTreePayload(frames),
+    });
+    const session = {
+      ...base,
+      send: async (
+        method: string,
+        params?: Record<string, unknown>,
+        sessionId?: string
+      ): Promise<Record<string, unknown> | undefined> => {
+        if (method === 'Accessibility.getFullAXTree' && params?.['frameId'] === 'main') {
+          calls.push('ax:main');
+          await rootGate.promise;
+
+          return MAIN_TREE;
+        }
+
+        return base.send(method, params, sessionId);
+      },
+    };
+    const pending = captureAgentAriaSnapshot(session, {
+      readableOrigins: ['https://app.example.com', 'https://pay.example.com'],
+    });
+
+    await flushEventLoop();
+
+    expect(calls).toContain('ax:readable');
+    expect(calls).toContain('owner:readable');
+    expect(calls).toContain('owner:withheld');
+    expect(calls).not.toContain('ax:withheld');
+
+    rootGate.resolve();
+    const capture = await pending;
+
+    expect(capture.text).toContain('card marker-42');
+    expect(capture.text).toContain('origin withheld: https://evil.example.com');
+  });
+
+  it('returns an empty capture promptly when the root and fallback fail with child reads pending', async () => {
+    const childGate = Promise.withResolvers<void>();
+    const calls: string[] = [];
+    const base = createFakeSession({
+      'DOM.getFrameOwner': params => {
+        calls.push(`owner:${String(params?.['frameId'])}`);
+
+        return { backendNodeId: 10 };
+      },
+      'Page.getFrameTree': () => frameTreePayload(FRAMES),
+    });
+    const session = {
+      ...base,
+      send: async (
+        method: string,
+        params?: Record<string, unknown>,
+        sessionId?: string
+      ): Promise<Record<string, unknown> | undefined> => {
+        if (method === 'Accessibility.getFullAXTree') {
+          const frameId = params?.['frameId'];
+
+          calls.push(`ax:${String(frameId)}`);
+
+          if (frameId === 'f1') {
+            await childGate.promise;
+
+            return CHILD_TREE;
+          }
+
+          throw new Error('root accessibility tree unavailable');
+        }
+
+        return base.send(method, params, sessionId);
+      },
+    };
+    const capture = await captureAgentAriaSnapshot(session, {
+      readableOrigins: ['https://app.example.com', 'https://pay.example.com'],
+    });
+
+    expect(capture.text).toBe('(no accessibility nodes)');
+    expect(calls).toContain('ax:main');
+    expect(calls).toContain('ax:f1');
+    expect(calls).toContain('owner:f1');
+    expect(calls).toContain('ax:undefined');
+
+    childGate.resolve();
+    await flushEventLoop();
+  });
+
   it('drops hidden text and masks password values before the text leaves', async () => {
     const session = createFakeSession({
       ...snapshotHandlers({

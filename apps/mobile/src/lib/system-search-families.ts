@@ -10,6 +10,8 @@
  */
 
 import {
+  SYSTEM_SEARCH_APP_GROUP_PREFIX,
+  SYSTEM_SEARCH_APP_SCHEME_PREFIX,
   SYSTEM_SEARCH_FINDING_HREF_PREFIX,
   SYSTEM_SEARCH_MOVED_HREF_PREFIXES,
   SYSTEM_SEARCH_PULL_REQUEST_HREF_PREFIX,
@@ -44,7 +46,7 @@ export function canonicalSystemSearchId(id: string): string {
 }
 
 /** The app-scheme prefix every deeplink carries. */
-export const APP_SCHEME = 'kiloapp://';
+export const APP_SCHEME = SYSTEM_SEARCH_APP_SCHEME_PREFIX;
 
 /** Whether a raw link carries the app scheme. A scheme has no case, so the OS can deliver any. */
 export function hasAppScheme(url: string): boolean {
@@ -52,7 +54,7 @@ export function hasAppScheme(url: string): boolean {
 }
 
 /** The group segment a deeplink drops: `(app)`. */
-const APP_GROUP_PREFIX = '/(app)/';
+const APP_GROUP_PREFIX = SYSTEM_SEARCH_APP_GROUP_PREFIX;
 
 /** An in-app href with the app-internal group segment dropped. */
 export function deeplinkPathFromHref(href: string): string {

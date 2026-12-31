@@ -6,6 +6,7 @@ import {
   MAX_MEMORY_NOTE_LENGTH,
   MAX_MEMORY_PAGE_TITLE_LENGTH,
   agentMemoryInputSchema,
+  extractMemorySearchTokens,
   sanitizeMemoryPageTitle,
   storedAgentMemoriesSchema,
 } from './agent-memories';
@@ -365,6 +366,42 @@ describe('agent memories storage', () => {
       expect(getItem).toHaveBeenCalledTimes(4);
     } finally {
       now.mockRestore();
+    }
+  });
+
+  it('invalidates only affected memory tokens on single-memory writes', async () => {
+    const storage = createStorage();
+    const unchanged: AgentMemory = {
+      ...baseInput,
+      id: 'unchanged-memory',
+      text: 'unchangedtexttoken',
+    };
+    const deleted: AgentMemory = {
+      ...baseInput,
+      id: 'deleted-memory',
+      text: 'deletedtexttoken',
+    };
+    storage.values.set(AGENT_MEMORIES_STORAGE_KEY, [unchanged, deleted]);
+
+    extractMemorySearchTokens(unchanged);
+    extractMemorySearchTokens(deleted);
+
+    const toLowerCase = vi.spyOn(String.prototype, 'toLowerCase');
+    try {
+      await addAgentMemory(storage, { ...baseInput, text: 'added text' });
+      const afterAdd = toLowerCase.mock.calls.length;
+      extractMemorySearchTokens(unchanged);
+      expect(toLowerCase.mock.calls.length).toBe(afterAdd);
+
+      await deleteAgentMemory(storage, deleted.id);
+      const afterDelete = toLowerCase.mock.calls.length;
+      extractMemorySearchTokens(unchanged);
+      expect(toLowerCase.mock.calls.length).toBe(afterDelete);
+
+      extractMemorySearchTokens(deleted);
+      expect(toLowerCase.mock.calls.length).toBe(afterDelete + 1);
+    } finally {
+      toLowerCase.mockRestore();
     }
   });
 

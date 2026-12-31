@@ -6,6 +6,7 @@ import {
   buildHomeWidgetPresentationTimeline,
   emptyHomeWidgetDetails,
   homeWidgetPresentationTimelineBoundaries,
+  homeWidgetRedrawBoundaries,
   glanceableSessionTitle,
   homeWidgetRefreshAt,
   homeWidgetDataSchema,
@@ -737,5 +738,44 @@ describe('native Home presentation timeline', () => {
     expect(buildHomeWidgetPresentation(data, deadline).stale).toBe(true);
     expect(timeline[1]?.home.stale).toBe(true);
     expect(timeline[1]?.home).toEqual(buildHomeWidgetPresentation(data, deadline));
+  });
+});
+
+describe('native Home offline redraw boundaries', () => {
+  it('returns ascending finite deduplicated boundaries after builtAt, including scheduled agents and local midnight', () => {
+    const data = buildHomeWidgetData({
+      ...scope,
+      sessions: [
+        { status: 'scheduled', scheduledAt: '2026-10-09T10:05:00Z' },
+        { status: 'scheduled', scheduledAt: '2026-10-09T10:10:00Z' },
+      ],
+    });
+    const agentWake = now + 2 * 60 * 60 * 1000;
+    data.details.scheduledAgents = [
+      { title: 'Later', scheduledAt: new Date(agentWake).toISOString() },
+      { title: 'Midnight', scheduledAt: new Date(now).toISOString() },
+    ];
+    const date = new Date(now);
+    const midnight = new Date(date.getFullYear(), date.getMonth(), date.getDate() + 1).getTime();
+    const boundaries = homeWidgetRedrawBoundaries(data.snapshot, data, now);
+    expect(boundaries).toContain(now + 5 * 60 * 1000);
+    expect(boundaries).toContain(now + 20 * 60 * 1000);
+    expect(boundaries).toContain(now + 30 * 60 * 1000);
+    expect(boundaries).toContain(agentWake);
+    expect(boundaries).toContain(Date.parse(data.snapshot.expiresAt));
+    expect(boundaries).toContain(midnight);
+    expect(boundaries).not.toContain(now);
+    expect(boundaries).toEqual([...new Set(boundaries)]);
+    expect(boundaries.every(at => Number.isFinite(at) && at > now)).toBe(true);
+    expect(boundaries).toEqual([...boundaries].sort((left, right) => left - right));
+  });
+
+  it('returns no future boundaries for a terminal snapshot', () => {
+    const data = buildHomeWidgetData({
+      ...scope,
+      sessions: [{ status: 'permission', title: 'Private' }],
+    });
+    data.snapshot.status = 'signed_out';
+    expect(homeWidgetRedrawBoundaries(data.snapshot, data, now)).toEqual([]);
   });
 });

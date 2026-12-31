@@ -13,7 +13,7 @@ import {
   glanceableSessionTitle,
   type HomeWidgetData,
   type HomeWidgetPresentation,
-  homeWidgetPresentationTimelineBoundaries,
+  homeWidgetRedrawBoundaries,
   type HomeWidgetSessionRow,
 } from '@kilocode/app-shared/home-widget';
 import { parseTimestamp } from '@kilocode/app-shared/utils';
@@ -391,22 +391,12 @@ export function widgetTimelineFrames(
   // a frame whose date has already passed sits behind the current one and only
   // leaves the timeline unsorted. A press on a widget whose last snapshot
   // lapsed while the app was away therefore keeps the single current frame.
-  const staleBoundary = staleTimelineBoundary(snapshot);
-  const boundaries = [
-    ...(staleBoundary === null ? [] : [staleBoundary]),
-    ...homeWidgetPresentationTimelineBoundaries(data, now),
-    parseTimestamp(snapshot.expiresAt).getTime(),
-  ];
-  const later = [...new Set(boundaries)]
-    .filter(time => Number.isFinite(time) && time > now)
-    // eslint-disable-next-line unicorn/no-array-sort -- Hermes does not implement Array.prototype.toSorted; filter already copies so nothing shared is mutated
-    .sort((left, right) => left - right)
-    .map(time => ({
-      date: new Date(time),
-      props: toWidgetProps(
-        buildGlanceableViewProps(ageGlanceableSnapshot(snapshot, time), {}, translate, data, time)
-      ),
-    }));
+  const later = homeWidgetRedrawBoundaries(snapshot, data, now).map(time => ({
+    date: new Date(time),
+    props: toWidgetProps(
+      buildGlanceableViewProps(ageGlanceableSnapshot(snapshot, time), {}, translate, data, time)
+    ),
+  }));
   return [{ date: new Date(now), props }, ...later];
 }
 

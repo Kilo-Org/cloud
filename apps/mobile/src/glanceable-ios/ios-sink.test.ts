@@ -1503,7 +1503,9 @@ describe('iosSink widget publish', () => {
         primaryCount: 1,
         primaryKind: 'running',
       });
-      const expired = mockState.timeline.at(-1);
+      const expired = mockState.timeline.find(
+        entry => entry.date.getTime() === Date.parse(snapshot.expiresAt)
+      );
       expect(expired?.date.getTime()).toBe(Date.parse(snapshot.expiresAt));
 
       const expiredProps = expired?.props as GlanceableViewProps;
@@ -1531,11 +1533,15 @@ describe('iosSink widget publish', () => {
 
     // WidgetKit owns this clock: the app may be force quit, and then no
     // background wake ever arrives to correct the frame it is showing.
-    expect(mockState.timeline.map(entry => entry.date.getTime())).toEqual([
+    const date = new Date(NOW);
+    const midnight = new Date(date.getFullYear(), date.getMonth(), date.getDate() + 1).getTime();
+    const expected = [
       NOW,
       NOW + GLANCEABLE_STALE_MS,
       Date.parse(snapshot.expiresAt),
-    ]);
+      midnight,
+    ].toSorted((left, right) => left - right);
+    expect(mockState.timeline.map(entry => entry.date.getTime())).toEqual([...new Set(expected)]);
     expect(mockState.timeline[1]?.props).toMatchObject({
       statusLine: "Can't update now",
       primaryCount: 1,

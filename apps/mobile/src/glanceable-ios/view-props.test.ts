@@ -381,6 +381,26 @@ describe('Home-only presentation and timeline', () => {
     }
   });
 
+  it('emits scheduled-agent wake and local-midnight frames from the shared boundary policy', () => {
+    vi.useFakeTimers();
+    vi.setSystemTime(NOW);
+    const agentWake = NOW + 10 * 60_000;
+    const snapshot = snapshotFor([]);
+    const data: HomeWidgetData = {
+      snapshot,
+      details: {
+        ...emptyHomeWidgetDetails(),
+        scheduledAgents: [{ title: 'Later', scheduledAt: new Date(agentWake).toISOString() }],
+      },
+    };
+    const props = toWidgetProps(buildGlanceableViewProps(snapshot, {}, translate, data, NOW));
+    const frames = widgetTimelineFrames(snapshot, props, translate, data) ?? [];
+    const date = new Date(NOW);
+    const midnight = new Date(date.getFullYear(), date.getMonth(), date.getDate() + 1).getTime();
+    expect(frames.map(frame => frame.date.getTime())).toContain(agentWake);
+    expect(frames.map(frame => frame.date.getTime())).toContain(midnight);
+  });
+
   it('omits nested nulls at the UserDefaults boundary, without deleting list entries', () => {
     const snapshot = snapshotFor([{ status: 'scheduled' }]);
     const data = {

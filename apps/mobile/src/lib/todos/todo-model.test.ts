@@ -173,8 +173,22 @@ describe('list repository mapping', () => {
     expect(todoListRepoSelection(null, repositories)).toBe('');
   });
 
-  it('stores the full name of a picker value', () => {
+  it('falls back to the default platform when no canonical platform row matches', () => {
+    expect(
+      todoListRepoSelection('owner/repo', [{ platform: 'unknown', fullName: 'Owner/Repo' }])
+    ).toBe('github:owner/repo');
+  });
+
+  it('stores the full name of a canonical picker value', () => {
     expect(todoListGitUrl('gitlab:group/project')).toBe('group/project');
+  });
+
+  it('rejects empty and unqualified picker values', () => {
     expect(todoListGitUrl('')).toBeNull();
+    expect(todoListGitUrl('group/project')).toBeNull();
+  });
+
+  it('rejects picker values with an unknown provider', () => {
+    expect(todoListGitUrl('unknown:group/project')).toBeNull();
   });
 });

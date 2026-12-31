@@ -31,9 +31,9 @@ import { useSinglePushRoute } from '@/lib/hooks/use-single-push-route';
 import { useThemeColors } from '@/lib/hooks/use-theme-colors';
 import {
   persistLoginDrafts,
+  readLoginDrafts,
   restoreLoginDrafts,
   retireLoginAttempt,
-  type SsoRecoveryDraft,
 } from '@/lib/login-draft';
 import { setLanguagePickerBridge } from '@/lib/picker-bridge';
 import { useScreenInsets, useSideInsetStyle } from '@/lib/screen-insets';
@@ -56,10 +56,7 @@ export function LoginScreen() {
   const [belowFieldHeight, setBelowFieldHeight] = useState(0);
   const fieldActionReserve = resolveFieldActionReserve({ fontScale, belowFieldHeight });
   const [authFormBusy, setAuthFormBusy] = useState(false);
-  const [draft, setDraft] = useState<{
-    email: string;
-    ssoRecovery: SsoRecoveryDraft | null;
-  } | null>(null);
+  const [draftSeedKey, setDraftSeedKey] = useState<'blank-draft' | 'restored-draft'>('blank-draft');
   const [pendingLink, setPendingLink] = useState<PendingLinkOffer | null>(readPendingLinkOffer);
   const [phase, setPhase] = useState<SignInPhase>({ kind: 'idle' });
   const signedInRef = useRef(false);
@@ -134,14 +131,11 @@ export function LoginScreen() {
       try {
         const restored = await restoreLoginDrafts();
         // oxlint-disable-next-line typescript/no-unnecessary-condition -- the cleanup sets this flag after the read resolves
-        if (!cancelled) {
-          setDraft(restored);
+        if (!cancelled && (restored.email !== '' || restored.ssoRecovery !== null)) {
+          setDraftSeedKey('restored-draft');
         }
       } catch {
-        // oxlint-disable-next-line typescript/no-unnecessary-condition -- the cleanup sets this flag after the read settles
-        if (!cancelled) {
-          setDraft({ email: '', ssoRecovery: null });
-        }
+        // Keep any in-memory drafts intact when the restore fails.
       }
     })();
     return () => {
@@ -169,7 +163,7 @@ export function LoginScreen() {
   const headerRowStyle = {
     paddingTop: insets.top + (compactViewport ? 4 : 8),
   } as const;
-  const restoredDraft = draft !== null && (draft.email !== '' || draft.ssoRecovery !== null);
+  const draft = readLoginDrafts();
 
   return (
     <View
@@ -214,7 +208,7 @@ export function LoginScreen() {
       >
         <View className={compactViewport ? 'w-full max-w-sm gap-3' : 'w-full max-w-sm gap-3 grow'}>
           <IdleAuth
-            key={restoredDraft ? 'restored-draft' : 'blank-draft'}
+            key={draftSeedKey}
             compact={compactViewport}
             header={
               <>
@@ -249,8 +243,8 @@ export function LoginScreen() {
               </>
             }
             start={start}
-            initialEmail={draft?.email ?? ''}
-            initialSsoRecovery={draft?.ssoRecovery ?? null}
+            initialEmail={draft.email}
+            initialSsoRecovery={draft.ssoRecovery}
             onBusyChange={setAuthFormBusy}
             onBelowFieldHeightChange={setBelowFieldHeight}
             onSignInStart={() => {

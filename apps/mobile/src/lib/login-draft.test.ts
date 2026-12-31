@@ -16,6 +16,7 @@ import {
   holdLoginEmail,
   holdSsoRecovery,
   persistLoginDrafts,
+  readLoginDrafts,
   restoreLoginDrafts,
   retireLoginAttempt,
 } from './login-draft';
@@ -194,6 +195,7 @@ describe('a sign-in attempt', () => {
     holdSsoRecovery(null);
 
     await expect(restoreLoginDrafts()).resolves.toEqual({ email: '', ssoRecovery: null });
+    expect(readLoginDrafts()).toEqual({ email: '', ssoRecovery: null });
 
     const reloaded = await reload();
     await expect(reloaded.restoreLoginDrafts()).resolves.toEqual({ email: '', ssoRecovery: null });

@@ -12,7 +12,7 @@ import { type PendingLinkOffer } from '@/lib/auth/native-auth-contract';
 import { setPendingLinkOffer } from '@/lib/auth/pending-link-state';
 import { MobileUtsError } from '@/lib/auth/uts-error';
 import { i18n } from '@/i18n';
-import { persistLoginDrafts, restoreLoginDrafts } from '@/lib/login-draft';
+import { persistLoginDrafts, readLoginDrafts, restoreLoginDrafts } from '@/lib/login-draft';
 import LoginRoute from '@/app/(auth)/login';
 import { TOUCH_TARGET_CLASS } from '@/lib/a11y/tap-target';
 import { LoginScreen } from './login-screen';
@@ -111,10 +111,15 @@ vi.mock('@/lib/hooks/use-theme-colors', () => ({
 vi.mock('@/lib/login-draft', () => ({
   persistLoginDrafts: vi.fn().mockResolvedValue(undefined),
   restoreLoginDrafts: vi.fn().mockResolvedValue(null),
+  readLoginDrafts: vi.fn(() => ({ email: '', ssoRecovery: null })),
 }));
 vi.mock('@/lib/picker-bridge', () => ({
   setLanguagePickerBridge,
 }));
+
+beforeEach(() => {
+  vi.mocked(readLoginDrafts).mockReturnValue({ email: '', ssoRecovery: null });
+});
 
 // ── Mounted globe helpers ──────────────────────────────────────────────────
 
@@ -417,6 +422,10 @@ describe('login route language refresh', () => {
       email: 'typed@example.com',
       ssoRecovery: null,
     });
+    vi.mocked(readLoginDrafts).mockReturnValue({
+      email: 'typed@example.com',
+      ssoRecovery: null,
+    });
     const renderer = await mountLoginRoute();
     const mountsBeforeSwitch = vi.mocked(restoreLoginDrafts).mock.calls.length;
     expect(mountsBeforeSwitch).toBeGreaterThan(0);
@@ -489,6 +498,10 @@ describe('login-screen idle form', () => {
     expect(before).toHaveLength(1);
     expect(before[0]?.props.initialEmail).toBe('');
 
+    vi.mocked(readLoginDrafts).mockReturnValue({
+      email: 'stored@example.com',
+      ssoRecovery: null,
+    });
     await act(async () => {
       state.resolve?.({ email: 'stored@example.com', ssoRecovery: null });
       await Promise.resolve();
@@ -536,6 +549,39 @@ describe('login-screen idle form', () => {
     const idle = findByType(renderer.root, 'IdleAuth');
     expect(idle[0]?.props.initialEmail).toBe('');
 
+    renderer.unmount();
+  });
+
+  it('reads live drafts when IdleAuth remounts after a failed sign-in', async () => {
+    signInWithUts.mockRejectedValueOnce(new Error('denied'));
+    const initial = {
+      email: 'initial@example.com',
+      ssoRecovery: { email: 'recover@example.com', ssoOrganizationId: 'org_1' },
+    };
+    vi.mocked(restoreLoginDrafts).mockResolvedValue(initial);
+    vi.mocked(readLoginDrafts).mockReturnValue(initial);
+    const renderer = await mountLoginScreen();
+    await act(async () => {
+      await Promise.resolve();
+    });
+    expect(findByType(renderer.root, 'IdleAuth')[0]?.props.initialEmail).toBe(
+      'initial@example.com'
+    );
+
+    vi.mocked(readLoginDrafts).mockReturnValue({ email: 'edited@example.com', ssoRecovery: null });
+    const before = findByType(renderer.root, 'IdleAuth')[0];
+    const start = before?.props.start as IdleAuthStart | undefined;
+    expect(start).toBeDefined();
+    await act(async () => {
+      if (!start) {
+        throw new Error('IdleAuth start handler is unavailable');
+      }
+      await start('signin', 'edited@example.com');
+    });
+
+    const after = findByType(renderer.root, 'IdleAuth')[0];
+    expect(after?.props.initialEmail).toBe('edited@example.com');
+    expect(after?.props.initialSsoRecovery).toBeNull();
     renderer.unmount();
   });
 

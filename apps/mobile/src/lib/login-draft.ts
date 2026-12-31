@@ -127,6 +127,14 @@ export function holdLoginEmail(email: string): void {
   phase = { kind: 'attempt', email, ssoRecovery: phase.ssoRecovery };
 }
 
+/** Read the live in-memory drafts without touching storage or reopening a retired attempt. */
+export function readLoginDrafts() {
+  if (phase.kind === 'retired') {
+    return { email: '', ssoRecovery: null };
+  }
+  return { email: phase.email, ssoRecovery: phase.ssoRecovery };
+}
+
 /**
  * Hold the SSO-recovery banner. A banner the person arrived with is an invite
  * they followed, so it reopens a retired attempt; clearing one is passive and
@@ -219,15 +227,12 @@ export async function restoreLoginDrafts(): Promise<{
     writeOpen = true;
   }
   const held = record.kind === 'held' ? record : null;
-  /* A held draft is what the screen shows next: an untyped memory that then
-     persists on unmount must write it, not the blanks it began with. */
-  if (held !== null && phase.email.length === 0 && phase.ssoRecovery === null) {
-    phase = { kind: 'attempt', email: held.email, ssoRecovery: held.ssoRecovery };
+  const email = phase.email.length > 0 ? phase.email : (held?.email ?? '');
+  const ssoRecovery = phase.ssoRecovery ?? held?.ssoRecovery ?? null;
+  if (email !== phase.email || ssoRecovery !== phase.ssoRecovery) {
+    phase = { kind: 'attempt', email, ssoRecovery };
   }
-  return {
-    email: phase.email.length > 0 ? phase.email : (held?.email ?? ''),
-    ssoRecovery: phase.ssoRecovery ?? held?.ssoRecovery ?? null,
-  };
+  return { email, ssoRecovery };
 }
 
 /**

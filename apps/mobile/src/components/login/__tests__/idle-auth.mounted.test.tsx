@@ -16,6 +16,7 @@ import {
 } from '@/lib/a11y/tap-target';
 import { type PendingLinkOffer } from '@/lib/auth/native-auth-contract';
 import { i18n } from '@/i18n';
+import { holdLoginEmail, holdSsoRecovery } from '@/lib/login-draft';
 
 import { IdleAuth } from '../idle-auth';
 
@@ -379,6 +380,42 @@ beforeEach(() => {
   providers.appleAvailable = false;
   providers.googleConfigured = false;
   appleAuth.pending = null;
+  vi.mocked(holdLoginEmail).mockClear();
+  vi.mocked(holdSsoRecovery).mockClear();
+});
+
+describe('IdleAuth draft synchronization', () => {
+  it('does not seed or clear drafts on mount without a banner', async () => {
+    ssoRecovery.value = null;
+    const renderer = await mountIdleAuth(vi.fn<StartFn>(), undefined, {
+      initialEmail: 'restored@example.com',
+    });
+
+    expect(holdLoginEmail).not.toHaveBeenCalled();
+    expect(holdSsoRecovery).not.toHaveBeenCalled();
+    act(() => {
+      renderer.unmount();
+    });
+  });
+
+  it('clears the draft once a displayed recovery banner is dismissed', async () => {
+    ssoRecovery.value = { email: 'user@example.com', ssoOrganizationId: 'org_1' };
+    const start = vi.fn<StartFn>();
+    const renderer = await mountIdleAuth(start);
+    expect(holdSsoRecovery).toHaveBeenCalledWith({
+      email: 'user@example.com',
+      ssoOrganizationId: 'org_1',
+    });
+
+    ssoRecovery.value = null;
+    act(() => {
+      renderer.update(createElement(IdleAuth, { start }));
+    });
+    expect(holdSsoRecovery).toHaveBeenLastCalledWith(null);
+    act(() => {
+      renderer.unmount();
+    });
+  });
 });
 
 describe('IdleAuth provider chrome parity', () => {

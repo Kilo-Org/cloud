@@ -19,12 +19,7 @@ import { type PendingLinkOffer } from '@/lib/auth/native-auth-contract';
 import { pendingLinkOptions } from '@/lib/auth/pending-link';
 import { type EmailCodeRefusal, useNativeAuth } from '@/lib/auth/use-native-auth';
 import { passkeysSupported } from '@/lib/auth/passkey-client';
-import {
-  beginLoginEmail,
-  holdLoginEmail,
-  holdSsoRecovery,
-  type SsoRecoveryDraft,
-} from '@/lib/login-draft';
+import { beginLoginEmail, holdSsoRecovery, type SsoRecoveryDraft } from '@/lib/login-draft';
 import { type LegalDocument } from '@/lib/legal-document';
 import { ltrValueTextStyle } from '@/lib/rtl-text';
 import { cn } from '@/lib/utils';
@@ -262,19 +257,17 @@ export function IdleAuth({
     // eslint-disable-next-line react-hooks/exhaustive-deps -- one-shot restore on mount
   }, []);
 
-  // Seed the module-level email draft so a restored email survives a second
-  // RTL reload (the first reload restores it into the field, but only a
-  // change event re-seeds the draft).
+  // Keep the module-level draft in sync so an RTL reload can persist it, but
+  // never clear a live recovery draft with an unobserved initial null state.
+  const hasSsoRecoveryRef = useRef(false);
   useEffect(() => {
-    if (initialEmail) {
-      holdLoginEmail(initialEmail);
+    if (ssoRecovery) {
+      hasSsoRecoveryRef.current = true;
+      holdSsoRecovery(ssoRecovery);
+    } else if (hasSsoRecoveryRef.current) {
+      hasSsoRecoveryRef.current = false;
+      holdSsoRecovery(null);
     }
-    // eslint-disable-next-line react-hooks/exhaustive-deps -- one-shot seed on mount
-  }, []);
-
-  // Keep the module-level draft in sync so an RTL reload can persist it.
-  useEffect(() => {
-    holdSsoRecovery(ssoRecovery);
   }, [ssoRecovery]);
 
   const handleSendCode = async (email: string) => {

@@ -10,6 +10,7 @@ import {
   type SandboxAllocation,
   type SelectableSandboxAllocation,
 } from './sandbox-presentation';
+import { providerSupports } from './sandbox-provider-capabilities';
 
 type AllocationProvider<A extends SandboxAllocation> =
   (typeof ALLOCATION_REQUESTS)[A]['provider']['id'];
@@ -37,14 +38,15 @@ export const REVIEW_COMPUTE_NOT_OFFERED_REASON = 'This compute allocation is no 
 
 /**
  * The one owner of review allocation eligibility: the allocation must be
- * selectable and must not be a Kilo-hosted containers size. Every selectable
- * provider ships the SCM command-line tools reviews publish with.
+ * selectable, must not be a Kilo-hosted containers size, and its provider must
+ * ship the SCM command-line tools reviews publish with.
  */
 export function isReviewComputeAllocation(
   allocation: SandboxAllocation | undefined
 ): allocation is ReviewComputeAllocation {
   if (allocation === undefined || !isSelectableSandboxAllocation(allocation)) return false;
-  return getSandboxAllocationProvider(allocation) !== 'cloudflare-containers';
+  const provider = getSandboxAllocationProvider(allocation);
+  return provider !== 'cloudflare-containers' && providerSupports(provider, 'scmCliTools');
 }
 
 /**

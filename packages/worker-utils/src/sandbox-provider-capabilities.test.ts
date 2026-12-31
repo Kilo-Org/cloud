@@ -1,5 +1,9 @@
 import { describe, expect, it } from 'vitest';
-import { sandboxAllocationSchema, getSandboxAllocationProvider } from './sandbox-allocation';
+import {
+  SELECTABLE_SANDBOX_ALLOCATIONS,
+  sandboxAllocationSchema,
+  getSandboxAllocationProvider,
+} from './sandbox-allocation';
 import {
   SANDBOX_PROVIDER_CAPABILITIES,
   SANDBOX_PROVIDER_FEATURES,
@@ -20,6 +24,14 @@ describe('sandbox provider capability table', () => {
   it('declares every feature, and only those, for each provider', () => {
     for (const features of Object.values(SANDBOX_PROVIDER_CAPABILITIES)) {
       expect(Object.keys(features).sort()).toEqual([...SANDBOX_PROVIDER_FEATURES].sort());
+    }
+  });
+
+  it('ships scmCliTools for every selectable non-hosted provider', () => {
+    for (const allocation of SELECTABLE_SANDBOX_ALLOCATIONS) {
+      const provider = getSandboxAllocationProvider(allocation);
+      if (provider === 'cloudflare-containers') continue;
+      expect(providerSupports(provider, 'scmCliTools'), provider).toBe(true);
     }
   });
 

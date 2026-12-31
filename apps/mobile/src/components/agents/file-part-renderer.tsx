@@ -32,7 +32,7 @@ import {
   getShareFailureKind,
   shareLocalFile,
 } from '@/lib/share-remote-file';
-import { assertSurfaceFailureHandled } from '@/lib/surface-feedback';
+import { selectFilePartShareFailureMessage } from '@/lib/share-failure-message';
 import { registerTempFile } from '@/lib/temp-file-registry';
 import { isAllowedArtifactUrl } from '@/lib/url-authority';
 
@@ -447,29 +447,7 @@ export function FilePartRenderer({ part, onLongPress }: Readonly<FilePartRendere
       if (!isCurrentAuthFence(epoch) || error instanceof AuthEpochChangedError) {
         return;
       }
-      const failureKind = getShareFailureKind(error);
-      let message = t('agentChat.filePart.shareFailed');
-      switch (failureKind) {
-        case 'sharing-unavailable': {
-          message = t('agentChat.filePart.sharingUnavailable');
-          break;
-        }
-        case 'file-unavailable': {
-          message = t('common.fileUnavailable');
-          break;
-        }
-        case 'retry': {
-          message = t('agentChat.filePart.shareFailedRetry');
-          break;
-        }
-        case 'general': {
-          // The generic copy is already set: this failure judged nothing else.
-          break;
-        }
-        default: {
-          assertSurfaceFailureHandled(failureKind);
-        }
-      }
+      const message = selectFilePartShareFailureMessage(getShareFailureKind(error));
       if (viewerVisibleRef.current || previewRef.current) {
         setShareError(message);
       } else {

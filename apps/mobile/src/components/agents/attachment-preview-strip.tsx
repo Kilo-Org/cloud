@@ -44,7 +44,7 @@ import { ImageViewer } from '@/components/ui/image-viewer';
 import { SheetHeader } from '@/components/sheet-header';
 import { SelectableText } from '@/components/ui/selectable-text';
 import { getShareFailureKind, shareLocalFile } from '@/lib/share-remote-file';
-import { assertSurfaceFailureHandled } from '@/lib/surface-feedback';
+import { selectFilePartShareFailureMessage } from '@/lib/share-failure-message';
 import { isMarkdownPath } from '@/components/agents/read-tool-markdown';
 import { MarkdownText } from '@/components/agents/markdown-text';
 import { SessionPageSheet } from '@/components/agents/session-page-sheet';
@@ -371,28 +371,7 @@ const AttachmentChip = memo(function AttachmentChip({
     try {
       await shareLocalFile(attachment.localUri, { mimeType: attachment.mimeType });
     } catch (error: unknown) {
-      const kind = getShareFailureKind(error);
-      switch (kind) {
-        case 'sharing-unavailable': {
-          announcingToast.error(t('agentChat.filePart.sharingUnavailable'));
-          return;
-        }
-        case 'file-unavailable': {
-          announcingToast.error(t('common.fileUnavailable'));
-          return;
-        }
-        case 'retry': {
-          announcingToast.error(t('agentChat.filePart.shareFailedRetry'));
-          return;
-        }
-        case 'general': {
-          announcingToast.error(t('agentChat.filePart.shareFailed'));
-          return;
-        }
-        default: {
-          assertSurfaceFailureHandled(kind);
-        }
-      }
+      announcingToast.error(selectFilePartShareFailureMessage(getShareFailureKind(error)));
     }
   }
 

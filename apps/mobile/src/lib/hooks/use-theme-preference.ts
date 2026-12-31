@@ -26,7 +26,7 @@ export function colorSchemeForPreference(pref: ThemePreference): 'light' | 'dark
   return pref;
 }
 
-export function applyThemePreference(pref: ThemePreference): void {
+function applyThemePreference(pref: ThemePreference): void {
   // ColorSchemeName = 'light' | 'dark' | 'unspecified' — there is no null sentinel,
   // so the pure helper's `null` (meaning "follow the system") becomes 'unspecified'
   // at the Appearance boundary.
@@ -34,11 +34,10 @@ export function applyThemePreference(pref: ThemePreference): void {
 }
 
 function applyColorScheme(scheme: 'light' | 'dark' | 'unspecified'): void {
-  try {
-    Appearance.setColorScheme(scheme);
-  } catch {
-    // Partial test mocks of react-native omit Appearance; production always has it.
-  }
+  // Partial test mocks may omit the method; production always provides it.
+  // Optional call only guards the absent method; failures inside it still surface.
+  const appearance = Appearance as Partial<typeof Appearance> | undefined;
+  appearance?.setColorScheme?.(scheme);
 }
 
 /** The stored theme preference for callers with no React tree (the settings registry). */

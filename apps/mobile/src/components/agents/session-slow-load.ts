@@ -85,17 +85,21 @@ export function useSessionSlowLoadPhase({
   openStartedAt,
 }: SessionSlowLoadPhaseInput): SessionLoadPhase {
   const isStalled = isLoading && !hasContent && !hasError && !hasStatusIndicator;
-  const [hasReachedThreshold, setHasReachedThreshold] = useState(false);
+  // Record which open reached the threshold so a new openStartedAt starts
+  // loading immediately instead of inheriting the previous open's slow state.
+  const [reachedOpenStartedAt, setReachedOpenStartedAt] = useState<{
+    openStartedAt: number | undefined;
+  } | null>(null);
 
   useEffect(() => {
     if (!isStalled) {
-      setHasReachedThreshold(false);
+      setReachedOpenStartedAt(null);
       return undefined;
     }
     const elapsedMs = openStartedAt === undefined ? 0 : Date.now() - openStartedAt;
     const timer = setTimeout(
       () => {
-        setHasReachedThreshold(true);
+        setReachedOpenStartedAt({ openStartedAt });
       },
       Math.max(0, SESSION_SLOW_LOAD_MS - elapsedMs)
     );
@@ -103,6 +107,9 @@ export function useSessionSlowLoadPhase({
       clearTimeout(timer);
     };
   }, [isStalled, openStartedAt]);
+
+  const hasReachedThreshold =
+    reachedOpenStartedAt !== null && reachedOpenStartedAt.openStartedAt === openStartedAt;
 
   return resolveSessionLoadPhase({
     isLoading,

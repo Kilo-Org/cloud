@@ -175,6 +175,27 @@ describe('useSessionSlowLoadPhase', () => {
     probe.unmount();
   });
 
+  it('resets to loading when openStartedAt advances on the same hook instance', async () => {
+    let input: SessionSlowLoadPhaseInput = { ...STALLED, openStartedAt: 0 };
+    const probe = await renderPhaseHook(() => input);
+    act(() => {
+      vi.advanceTimersByTime(SESSION_SLOW_LOAD_MS);
+    });
+    probe.rerender();
+    expect(probe.phase()).toBe('slow');
+
+    input = { ...STALLED, openStartedAt: Date.now() };
+    probe.rerender();
+    expect(probe.phase()).toBe('loading');
+
+    act(() => {
+      vi.advanceTimersByTime(SESSION_SLOW_LOAD_MS);
+    });
+    probe.rerender();
+    expect(probe.phase()).toBe('slow');
+    probe.unmount();
+  });
+
   it('clears the pending threshold when content arrives', async () => {
     let input: SessionSlowLoadPhaseInput = STALLED;
     const probe = await renderPhaseHook(() => input);

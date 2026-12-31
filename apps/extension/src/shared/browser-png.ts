@@ -317,20 +317,19 @@ const encodeBase64 = async (bytes: Uint8Array): Promise<string> => {
 const decodeBase64 = async (base64: string): Promise<Uint8Array<ArrayBuffer>> => {
   const consume = createByteBudget();
   let compactLength = 0;
-  let lastChar = -1;
-  let secondLastChar = -1;
+  let trailingPadding = 0;
 
-  // Count compact characters and inspect trailing padding in bounded slices so
-  // whitespace stripping stays within the yield budget too.
+  // Count compact characters and inspect trailing padding in bounded slices.
+  // Whitespace stripping stays within the yield budget too.
   for (let start = 0; start < base64.length; start += BASE64_CHUNK_CHARS) {
     const end = Math.min(start + BASE64_CHUNK_CHARS, base64.length);
 
     for (let index = start; index < end; index += 1) {
+      // eslint-disable-next-line unicorn/prefer-code-point -- Inspects UTF-16 code units so malformed non-ASCII input is counted as-is.
       const code = base64.charCodeAt(index);
 
       if (!isBase64Whitespace(code)) {
-        secondLastChar = lastChar;
-        lastChar = code;
+        trailingPadding = code === BASE64_PAD ? trailingPadding + 1 : 0;
         compactLength += 1;
       }
     }
@@ -349,14 +348,14 @@ const decodeBase64 = async (base64: string): Promise<Uint8Array<ArrayBuffer>> =>
 
   let padding = 0;
 
-  if (lastChar === BASE64_PAD) {
-    // Padding is only valid on a complete group, and an unpadded remainder gets
-    // its padding synthesized below rather than combined with input padding.
-    if (remainder !== 0) {
+  if (trailingPadding > 0) {
+    // Padding is only valid on a complete group and at most two characters long.
+    // An unpadded remainder is padded below instead of borrowing input padding.
+    if (trailingPadding > 2 || remainder !== 0) {
       throw new RangeError('invalid base64 padding');
     }
 
-    padding = secondLastChar === BASE64_PAD ? 2 : 1;
+    padding = trailingPadding;
   }
 
   const bytes = new Uint8Array(Math.floor((compactLength * 3) / 4) - padding);
@@ -380,8 +379,8 @@ const decodeBase64 = async (base64: string): Promise<Uint8Array<ArrayBuffer>> =>
     output += binary.length;
   };
 
-  // Strip whitespace and decode in bounded slices instead of compacting the
-  // entire payload up front.
+  // Strip whitespace and decode in bounded slices instead of compacting.
+  // The entire payload is never materialized up front.
   for (let start = 0; start < base64.length; start += BASE64_CHUNK_CHARS) {
     const end = Math.min(start + BASE64_CHUNK_CHARS, base64.length);
 

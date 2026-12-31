@@ -1,5 +1,5 @@
 /* eslint-disable max-lines, import/no-nodejs-modules -- zero-copy stream recording helpers share PNG fixtures with the suite. */
-import { crc32 } from 'node:zlib';
+import { crc32, deflateSync } from 'node:zlib';
 import { describe, expect, it, vi } from 'vitest';
 import { recompressPng, recompressPngBase64 } from './browser-png';
 import {
@@ -130,7 +130,7 @@ const withBase64Whitespace = (base64: string): string => {
     parts.push(base64.slice(index, index + 16));
   }
 
-  return parts.join('\n \t');
+  return parts.join('\n \t\r\f');
 };
 
 const expectBoundedBase64Chunks = (lengths: readonly number[], groupSize: number): void => {
@@ -141,6 +141,46 @@ const expectBoundedBase64Chunks = (lengths: readonly number[], groupSize: number
       (length, index) => length > 0 && (index === lengths.length - 1 || length % groupSize === 0)
     )
   ).toBe(true);
+};
+
+const regexReplacementContextLengths = (
+  calls: readonly (readonly unknown[])[],
+  contexts: readonly unknown[],
+  source: string
+): number[] =>
+  calls.flatMap((call, index) => {
+    const [pattern] = call;
+    const context = contexts[index];
+
+    return pattern instanceof RegExp && pattern.source === source && typeof context === 'string'
+      ? [context.length]
+      : [];
+  });
+
+const chunkCrcSummary = (
+  png: Uint8Array
+): { readonly idatSlices: number; readonly mismatchedCrcs: number } => {
+  const bytes = Buffer.from(png);
+  let mismatchedCrcs = 0;
+  let idatSlices = 0;
+  let offset = 8;
+
+  while (offset < bytes.length) {
+    const length = bytes.readUInt32BE(offset);
+    const end = offset + 8 + length;
+
+    if (bytes.readUInt32BE(end) !== crc32(bytes.subarray(offset + 4, end)) >>> 0) {
+      mismatchedCrcs += 1;
+    }
+
+    if (bytes.toString('latin1', offset + 4, offset + 8) === 'IDAT') {
+      idatSlices += Math.ceil(length / 32_768);
+    }
+
+    offset = end + 4;
+  }
+
+  return { idatSlices, mismatchedCrcs };
 };
 
 const idatRangesOf = (png: Uint8Array): { readonly length: number; readonly offset: number }[] => {
@@ -477,6 +517,8 @@ describe('base64 png re-deflate', () => {
     const unpaddedRemainders = new Set<number>();
     const nativeAtob = globalThis.atob;
     const nativeBtoa = globalThis.btoa;
+    const fromCodePointSpy = vi.spyOn(String, 'fromCodePoint');
+    let fromCodePointLengths: number[] = [];
 
     vi.stubGlobal('atob', (input: string) => {
       decodeLengths.push(input.length);
@@ -510,10 +552,15 @@ describe('base64 png re-deflate', () => {
         // eslint-disable-next-line no-await-in-loop -- Conversion runs are recorded in order by the atob and btoa stubs.
         await expect(convert(unpadded)).resolves.toBe(fixture.expected);
       }
+
+      fromCodePointLengths = fromCodePointSpy.mock.calls.map(call => call.length);
     } finally {
       vi.unstubAllGlobals();
+      fromCodePointSpy.mockRestore();
     }
 
+    expect(fromCodePointLengths.length).toBeGreaterThan(0);
+    expect(fromCodePointLengths.every(length => length <= 2048)).toBe(true);
     expect([...unpaddedRemainders].toSorted((left, right) => left - right)).toStrictEqual([
       0, 2, 3,
     ]);
@@ -546,6 +593,52 @@ describe('base64 png re-deflate', () => {
     expect(delays.some(delay => delay === 0)).toBe(true);
   });
 
+  it('yields between base64 encode chunks of large payloads', async () => {
+    const extra = Buffer.alloc(700_000, 0x62);
+    const fast = writeRgbPng({
+      extraChunks: [pngChunk('tEXt', extra)],
+      level: 0,
+      size: { height: 32, width: 32 },
+    });
+    const base64 = Buffer.from(fast).toString('base64');
+    const timeoutSpy = vi.spyOn(globalThis, 'setTimeout');
+    const nativeBtoa = globalThis.btoa;
+    const yieldsAtBtoa: number[] = [];
+    const timerStateAtBtoa: boolean[] = [];
+    let timerRan = false;
+    let yieldCount = 0;
+    const btoaSpy = vi.fn((input: string) => {
+      yieldsAtBtoa.push(timeoutSpy.mock.calls.length);
+      timerStateAtBtoa.push(timerRan);
+
+      return nativeBtoa(input);
+    });
+
+    btoaSpy.mockImplementationOnce((input: string) => {
+      yieldsAtBtoa.push(timeoutSpy.mock.calls.length);
+      timerStateAtBtoa.push(timerRan);
+      setTimeout(() => {
+        timerRan = true;
+      }, 0);
+
+      return nativeBtoa(input);
+    });
+    vi.stubGlobal('btoa', btoaSpy);
+
+    try {
+      await recompressPngBase64(base64);
+      yieldCount = timeoutSpy.mock.calls.length;
+    } finally {
+      vi.unstubAllGlobals();
+      timeoutSpy.mockRestore();
+    }
+
+    expect(yieldsAtBtoa.length).toBeGreaterThan(1);
+    expect(new Set(yieldsAtBtoa).size).toBeGreaterThan(1);
+    expect(timerStateAtBtoa.at(-1)).toBe(true);
+    expect(yieldCount).toBeLessThanOrEqual(10);
+  });
+
   it('yields while stripping whitespace from large payloads before decoding', async () => {
     const extra = Buffer.alloc(700_000, 0x62);
     const fast = writeRgbPng({
@@ -555,25 +648,149 @@ describe('base64 png re-deflate', () => {
     });
     const base64 = withBase64Whitespace(Buffer.from(fast).toString('base64'));
     const timeoutSpy = vi.spyOn(globalThis, 'setTimeout');
+    const replaceSpy = vi.spyOn(String.prototype, 'replace');
     const nativeAtob = globalThis.atob;
-    let yieldsBeforeFirstAtob = -1;
-
-    vi.stubGlobal('atob', (input: string) => {
-      if (yieldsBeforeFirstAtob === -1) {
-        yieldsBeforeFirstAtob = timeoutSpy.mock.calls.length;
-      }
+    let yieldsBeforeFirstAtob = Number.POSITIVE_INFINITY;
+    let timerRanBeforeFirstAtob = false;
+    let timerRanAtFirstAtob = false;
+    let timerRanAfterFirstAtob = false;
+    const yieldsAtAtob: number[] = [];
+    const timerStatesAfterFirstAtob: boolean[] = [];
+    let strippedLengths: number[] = [];
+    let yieldCount = 0;
+    const atobSpy = vi.fn((input: string) => {
+      yieldsBeforeFirstAtob = Math.min(yieldsBeforeFirstAtob, timeoutSpy.mock.calls.length);
+      yieldsAtAtob.push(timeoutSpy.mock.calls.length);
+      timerStatesAfterFirstAtob.push(timerRanAfterFirstAtob);
 
       return nativeAtob(input);
     });
 
+    setTimeout(() => {
+      timerRanBeforeFirstAtob = true;
+    }, 0);
+
+    atobSpy.mockImplementationOnce((input: string) => {
+      yieldsBeforeFirstAtob = Math.min(yieldsBeforeFirstAtob, timeoutSpy.mock.calls.length);
+      yieldsAtAtob.push(timeoutSpy.mock.calls.length);
+      timerRanAtFirstAtob = timerRanBeforeFirstAtob;
+      setTimeout(() => {
+        timerRanAfterFirstAtob = true;
+      }, 0);
+
+      return nativeAtob(input);
+    });
+    vi.stubGlobal('atob', atobSpy);
+
     try {
       await recompressPngBase64(base64);
+      yieldCount = timeoutSpy.mock.calls.length;
+      strippedLengths = regexReplacementContextLengths(
+        replaceSpy.mock.calls,
+        replaceSpy.mock.contexts,
+        '[\\t\\n\\f\\r ]+'
+      );
+    } finally {
+      vi.unstubAllGlobals();
+      timeoutSpy.mockRestore();
+      replaceSpy.mockRestore();
+    }
+
+    expect(yieldCount).toBeLessThanOrEqual(14);
+    expect([Number.isFinite(yieldsBeforeFirstAtob), yieldsBeforeFirstAtob > 0]).toStrictEqual([
+      true,
+      true,
+    ]);
+    expect([yieldsAtAtob.length > 1, new Set(yieldsAtAtob).size > 1]).toStrictEqual([true, true]);
+    expect([
+      timerRanAtFirstAtob,
+      timerStatesAfterFirstAtob.includes(true),
+      strippedLengths.length > 1,
+    ]).toStrictEqual([true, true, true]);
+    expect(Math.max(0, ...strippedLengths)).toBeLessThanOrEqual(65_536);
+  });
+
+  it('yields while checksumming large recompressed image data', async () => {
+    const height = 900;
+    const width = 900;
+    const stride = width * 3 + 1;
+    const scanlines = Buffer.alloc(stride * height);
+    const header = Buffer.alloc(13);
+    let seed = 1;
+
+    header.writeUInt32BE(width, 0);
+    header.writeUInt32BE(height, 4);
+    header[8] = 8;
+    header[9] = 2;
+
+    for (let row = 0; row < height; row += 1) {
+      for (let column = 1; column < stride; column += 1) {
+        seed = (Math.imul(seed, 1_664_525) + 1_013_904_223) >>> 0;
+        scanlines[row * stride + column] = seed >>> 26;
+      }
+    }
+
+    const fast = new Uint8Array(
+      Buffer.concat([
+        Buffer.from([137, 80, 78, 71, 13, 10, 26, 10]),
+        pngChunk('IHDR', header),
+        pngChunk('IDAT', deflateSync(scanlines, { level: 0 })),
+        pngChunk('IEND', Buffer.alloc(0)),
+      ])
+    );
+    const NativeCompressionStream = globalThis.CompressionStream;
+
+    class SingleChunkCompressionStream {
+      readonly readable: ReadableStream<Uint8Array>;
+      readonly writable: WritableStream<BufferSource>;
+
+      constructor(format: ConstructorParameters<typeof NativeCompressionStream>[0]) {
+        const native = new NativeCompressionStream(format);
+        const parts: Uint8Array[] = [];
+
+        this.writable = native.writable;
+        this.readable = native.readable.pipeThrough(
+          new TransformStream<Uint8Array, Uint8Array>({
+            flush(controller) {
+              const total = parts.reduce((sum, part) => sum + part.length, 0);
+              const merged = new Uint8Array(total);
+              let offset = 0;
+
+              for (const part of parts) {
+                merged.set(part, offset);
+                offset += part.length;
+              }
+
+              controller.enqueue(merged);
+            },
+            transform(part) {
+              parts.push(part);
+            },
+          })
+        );
+      }
+    }
+
+    const timeoutSpy = vi.spyOn(globalThis, 'setTimeout');
+    let delayCount = 0;
+    let recompressed = fast;
+
+    vi.stubGlobal('CompressionStream', SingleChunkCompressionStream);
+
+    try {
+      recompressed = await recompressPng(fast);
+      delayCount = timeoutSpy.mock.calls.length;
     } finally {
       vi.unstubAllGlobals();
       timeoutSpy.mockRestore();
     }
 
-    expect(yieldsBeforeFirstAtob).toBeGreaterThan(0);
+    const crcSummary = chunkCrcSummary(recompressed);
+
+    expect([delayCount > 1, delayCount < 10]).toStrictEqual([true, true]);
+    expectSameImage(recompressed, fast);
+    expect(crcSummary.mismatchedCrcs).toBe(0);
+    expect(crcSummary.idatSlices).toBeGreaterThan(1);
   });
 
   it('rejects malformed trailing padding on otherwise valid base64 PNGs', async () => {
@@ -583,14 +800,21 @@ describe('base64 png re-deflate', () => {
     });
     const valid = Buffer.from(fast).toString('base64');
     const malformed = valid.slice(0, -1);
+    const whitespaceMalformed = `${malformed.slice(0, -1)}\n${malformed.slice(-1)}`;
+    const excessivePadding = `${valid.slice(0, -4)}====`;
 
     expect(valid.endsWith('==')).toBe(true);
     expect(malformed.endsWith('=')).toBe(true);
+    expect(whitespaceMalformed.replace(/\s/g, '')).toBe(malformed);
+    expect(excessivePadding).toHaveLength(valid.length);
+    expect(excessivePadding.endsWith('====')).toBe(true);
 
     const atobSpy = vi.spyOn(globalThis, 'atob');
 
     try {
       await expect(recompressPngBase64(malformed)).resolves.toBe(malformed);
+      await expect(recompressPngBase64(whitespaceMalformed)).resolves.toBe(whitespaceMalformed);
+      await expect(recompressPngBase64(excessivePadding)).resolves.toBe(excessivePadding);
       expect(atobSpy).not.toHaveBeenCalled();
       await expect(recompressPngBase64(valid)).resolves.not.toBe(valid);
     } finally {

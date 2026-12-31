@@ -7,6 +7,7 @@
 import {
   approvalRow,
   capability,
+  confidenceExpectedOptions,
   config,
   connectivity,
   enabledConfig,
@@ -25,7 +26,10 @@ import {
   trackInteraction,
 } from './automation-settings-screen.mounted.test-helpers';
 
-import { SECURITY_AUTOMATION_MIN_SEVERITIES } from '@kilocode/app-shared/security-agent';
+import {
+  AUTO_DISMISS_CONFIDENCE_THRESHOLDS,
+  SECURITY_AUTOMATION_MIN_SEVERITIES,
+} from '@kilocode/app-shared/security-agent';
 import { createElement } from 'react';
 import { act, TestRenderer } from '@/test/renderer';
 import { beforeEach, describe, expect, it } from 'vitest';
@@ -283,6 +287,27 @@ describe('AutomationSettingsScreen approval gate', () => {
 
     const names = [...includeNames, ...severityNames];
     expect(new Set(names).size).toBe(4);
+  });
+
+  it('maps confidence options from the shared order and persists the selection', async () => {
+    config.data = enabledConfig({ autoDismissEnabled: true });
+    renderScreen();
+    const group = pillGroups.groups.find(
+      candidate => candidate.label === i18n.t('securityAgent.automation.confidenceThreshold')
+    );
+    if (!group) {
+      throw new Error('confidence threshold picker not found');
+    }
+    expect(group.options).toEqual(confidenceExpectedOptions(AUTO_DISMISS_CONFIDENCE_THRESHOLDS));
+    act(() => {
+      group.onChange('low');
+    });
+    await act(async () => {
+      await saveButton.onSave?.();
+    });
+    expect(save.mutateAsync).toHaveBeenCalledWith(
+      expect.objectContaining({ autoDismissConfidenceThreshold: 'low' })
+    );
   });
 
   it('maps minimum-severity options from the shared order and persists both selections', async () => {

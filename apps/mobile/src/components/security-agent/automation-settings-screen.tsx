@@ -1,5 +1,6 @@
 /* eslint-disable max-lines -- one screen draws the three automation sections from one draft, and the include-existing rows and severity pickers join their section heading to their accessible name */
 import {
+  AUTO_DISMISS_CONFIDENCE_THRESHOLDS,
   getSettingsDirtyState,
   SECURITY_AUTOMATION_MIN_SEVERITIES,
 } from '@kilocode/app-shared/security-agent';
@@ -60,11 +61,16 @@ const MIN_SEVERITY_OPTIONS = SECURITY_AUTOMATION_MIN_SEVERITIES.map(value => ({
   labelKey: MIN_SEVERITY_LABEL_KEYS[value],
 })) satisfies readonly { value: MinSeverity; labelKey: string }[];
 
-const CONFIDENCE_OPTIONS = [
-  { value: 'high', labelKey: 'securityAgent.automation.confidenceHighOnly' },
-  { value: 'medium', labelKey: 'securityAgent.automation.confidenceMediumOrHigher' },
-  { value: 'low', labelKey: 'securityAgent.automation.confidenceAny' },
-] as const satisfies readonly { value: ConfidenceThreshold; labelKey: string }[];
+const CONFIDENCE_LABEL_KEYS = {
+  high: 'securityAgent.automation.confidenceHighOnly',
+  medium: 'securityAgent.automation.confidenceMediumOrHigher',
+  low: 'securityAgent.automation.confidenceAny',
+} satisfies Record<ConfidenceThreshold, string>;
+
+const CONFIDENCE_OPTIONS = AUTO_DISMISS_CONFIDENCE_THRESHOLDS.map(value => ({
+  value,
+  labelKey: CONFIDENCE_LABEL_KEYS[value],
+})) satisfies readonly { value: ConfidenceThreshold; labelKey: string }[];
 
 function AutomationSettingsSkeleton() {
   const { t } = useTranslation();

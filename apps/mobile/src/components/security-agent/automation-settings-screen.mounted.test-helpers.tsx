@@ -204,6 +204,18 @@ function minSeverityExpectedOptions(values: readonly (keyof typeof minSeverityLa
   return values.map(value => ({ value, label: i18n.t(minSeverityLabelKeys[value]) }));
 }
 
+const confidenceLabelKeys = {
+  high: 'securityAgent.automation.confidenceHighOnly',
+  medium: 'securityAgent.automation.confidenceMediumOrHigher',
+  low: 'securityAgent.automation.confidenceAny',
+} as const;
+
+function confidenceExpectedOptions(
+  values: readonly (keyof typeof confidenceLabelKeys)[]
+): PillGroupOption[] {
+  return values.map(value => ({ value, label: i18n.t(confidenceLabelKeys[value]) }));
+}
+
 function minSeverityGroups(title: string): [PillGroupProps, PillGroupProps] {
   const groups = pillGroups.groups.filter(group => group.label === title);
   const [analysis, remediation] = groups;
@@ -244,6 +256,7 @@ function approvalRow(): PreferenceRowProps {
 export {
   approvalRow,
   capability,
+  confidenceExpectedOptions,
   config,
   connectivity,
   enabledConfig,

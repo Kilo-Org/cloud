@@ -248,7 +248,7 @@ function infoPlist(marketingVersion, currentProjectVersion, appGroupIdentifier, 
 \t<string>${marketingVersion}</string>
 \t<key>CFBundleVersion</key>
 \t<string>${currentProjectVersion}</string>
-\t<key>KiloAppGroupIdentifier</key>
+\t<key>${IOS_APP_CONTRACT.appGroupInfoPlistKey}</key>
 \t<string>${appGroupIdentifier}</string>
 \t<key>NSExtension</key>
 \t<dict>

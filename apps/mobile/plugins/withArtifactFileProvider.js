@@ -41,7 +41,6 @@ const {
 // its items declare no writing, deleting or renaming capability, so nothing
 // here adds a write phase or a write capability.
 const TARGET_NAME = 'ArtifactsFileProvider';
-const BUNDLE_IDENTIFIER = 'com.kilocode.kiloapp.ArtifactsFileProvider';
 const IOS_APP_CONTRACT = require('./ios-app-contract.json');
 const ARTIFACT_MIRROR_CONTRACT = require('./artifact-mirror-contract.json');
 // The group the app already carries (expo-widgets' withAppGroupEntitlements) and
@@ -51,6 +50,15 @@ const FILE_PROVIDER_TESTING_MODE_ENTITLEMENT = IOS_APP_CONTRACT.fileProviderTest
 const FILE_PROVIDER_TESTING_INFO_PLIST_KEY = IOS_APP_CONTRACT.fileProviderTestingInfoPlistKey;
 const isProductionBuild = config => config.extra?.isProductionBuild === true;
 const unquote = value => String(value ?? '').replaceAll('"', '');
+const extensionBundleIdentifier = config => {
+  const appBundleIdentifier = config.ios?.bundleIdentifier;
+  if (!appBundleIdentifier) {
+    throw new Error(
+      `ios.bundleIdentifier is required so ${TARGET_NAME} can be embedded in the app`
+    );
+  }
+  return `${appBundleIdentifier}.${TARGET_NAME}`;
+};
 
 const SOURCE_DIRECTORY = path.join(__dirname, '..', 'targets', TARGET_NAME);
 const CONTRACT_FILE = 'ArtifactMirrorContract.swift';
@@ -204,7 +212,7 @@ function withFileProviderTarget(config) {
 
     const xCConfigurationList = addXCConfigurationList(xcodeProject, {
       targetName: TARGET_NAME,
-      bundleIdentifier: BUNDLE_IDENTIFIER,
+      bundleIdentifier: extensionBundleIdentifier(projectConfig),
       deploymentTarget,
       appleTeamId: projectConfig.ios?.appleTeamId,
       marketingVersion,
@@ -266,6 +274,7 @@ function withFileProviderPodsLinking(config) {
 // which target to sign and which app group it carries. Same shape as
 // expo-widgets' `withEasConfig`.
 function withFileProviderEasConfig(config) {
+  const bundleIdentifier = extensionBundleIdentifier(config);
   const appExtensions = config.extra?.eas?.build?.experimental?.ios?.appExtensions ?? [];
   if (appExtensions.some(extension => extension.targetName === TARGET_NAME)) {
     return config;
@@ -286,7 +295,7 @@ function withFileProviderEasConfig(config) {
                 ...appExtensions,
                 {
                   targetName: TARGET_NAME,
-                  bundleIdentifier: BUNDLE_IDENTIFIER,
+                  bundleIdentifier,
                   entitlements: {
                     'com.apple.security.application-groups': [APP_GROUP_IDENTIFIER],
                     ...(isProductionBuild(config)

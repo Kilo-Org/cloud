@@ -79,6 +79,23 @@ async function prebuildExtension(swiftSource: string): Promise<string> {
 }
 
 describe('withNotificationFocusFilter', () => {
+  it('reads the shared app group Info.plist key from the iOS app contract', async () => {
+    const contract = JSON.parse(
+      readFileSync(new URL('./ios-app-contract.json', import.meta.url), 'utf8')
+    ) as { appGroupIdentifier: string; appGroupInfoPlistKey: string };
+    const source = readFileSync(
+      new URL('./withNotificationFocusFilter.js', import.meta.url),
+      'utf8'
+    );
+    const plist = await prebuildExtension(
+      'final class PluginNotificationExtension: UNNotificationServiceExtension {}\n'
+    );
+    expect(plist).toContain(`<key>${contract.appGroupInfoPlistKey}</key>`);
+    expect(plist).toContain(`<string>${contract.appGroupIdentifier}</string>`);
+    expect(source).toContain('IOS_APP_CONTRACT.appGroupInfoPlistKey');
+    expect(source).not.toContain('<key>KiloAppGroupIdentifier</key>');
+  });
+
   it('derives the principal class from the Swift extension declaration', async () => {
     const plist = await prebuildExtension(
       'final class PluginNotificationExtension: UNNotificationServiceExtension {}\n'

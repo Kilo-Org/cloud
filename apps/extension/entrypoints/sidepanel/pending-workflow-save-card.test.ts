@@ -27,6 +27,7 @@ vi.mock('@/src/shared/agent-workflows-storage', () => ({
   }),
   clearPendingWorkflowDraft: vi.fn(),
   deleteAgentWorkflow: vi.fn(),
+  loadAgentWorkflowById: vi.fn(),
   loadAgentWorkflows: vi.fn(),
   loadPendingWorkflowDraft: vi.fn().mockResolvedValue(void 0),
   loadWorkflowSettings: vi.fn(),
@@ -53,7 +54,7 @@ vi.mock('./use-agent-memories', () => ({
 
 import {
   addAgentWorkflow,
-  loadAgentWorkflows,
+  loadAgentWorkflowById,
   loadPendingWorkflowDraft,
 } from '@/src/shared/agent-workflows-storage';
 import { MAX_MEMORY_COUNT } from '@/src/shared/agent-memories';
@@ -64,7 +65,7 @@ import { pendingApprovalAtom } from './pending-approval';
 import { PendingMemorySaveCard } from './pending-memory-save-card';
 import { PendingWorkflowSaveCard } from './pending-workflow-save-card';
 
-const mockLoadAgentWorkflows = vi.mocked(loadAgentWorkflows);
+const mockLoadAgentWorkflowById = vi.mocked(loadAgentWorkflowById);
 const mockLoadPendingWorkflowDraft = vi.mocked(loadPendingWorkflowDraft);
 const mockAddAgentWorkflow = vi.mocked(addAgentWorkflow);
 const mockAddAgentMemory = vi.mocked(addAgentMemory);
@@ -198,7 +199,7 @@ describe('workflow save card load error render', () => {
       settle: vi.fn(),
     });
 
-    mockLoadAgentWorkflows.mockResolvedValue([]);
+    mockLoadAgentWorkflowById.mockResolvedValue(void 0);
 
     const { getByText, queryByText } = render(createElement(PendingWorkflowSaveCard), {
       wrapper: createWrapper(store),
@@ -209,6 +210,8 @@ describe('workflow save card load error render', () => {
         getByText('The original workflow was deleted. This update cannot be saved.')
       ).toBeDefined();
     });
+
+    expect(mockLoadAgentWorkflowById).toHaveBeenCalledWith({}, 'wf-deleted');
 
     // Dismiss button renders.
     expect(getByText('Dismiss')).toBeDefined();
@@ -390,7 +393,7 @@ describe('workflow save card script diff render', () => {
       kind: 'workflow',
       settle: vi.fn(),
     });
-    mockLoadAgentWorkflows.mockResolvedValue([storedWorkflow()]);
+    mockLoadAgentWorkflowById.mockResolvedValue(storedWorkflow());
 
     const { container, getByText, queryByText } = render(createElement(PendingWorkflowSaveCard), {
       wrapper: createWrapper(store),
@@ -399,6 +402,8 @@ describe('workflow save card script diff render', () => {
     await waitFor(() => {
       expect(getByText('Script changes')).toBeDefined();
     });
+
+    expect(mockLoadAgentWorkflowById).toHaveBeenCalledWith({}, 'wf-1');
 
     expect(getByText('@@ -1,3 +1,3 @@')).toBeDefined();
 
@@ -450,7 +455,7 @@ describe('workflow save card script diff render', () => {
       kind: 'workflow',
       settle: vi.fn(),
     });
-    mockLoadAgentWorkflows.mockResolvedValue([storedWorkflow()]);
+    mockLoadAgentWorkflowById.mockResolvedValue(storedWorkflow());
 
     const { container, getByText, queryByText } = render(createElement(PendingWorkflowSaveCard), {
       wrapper: createWrapper(store),
@@ -472,7 +477,7 @@ describe('workflow save card script diff render', () => {
       kind: 'workflow',
       settle: vi.fn(),
     });
-    mockLoadAgentWorkflows.mockResolvedValue([storedWorkflow()]);
+    mockLoadAgentWorkflowById.mockResolvedValue(storedWorkflow());
 
     const { container, getByText, queryByText } = render(createElement(PendingWorkflowSaveCard), {
       wrapper: createWrapper(store),
@@ -486,13 +491,13 @@ describe('workflow save card script diff render', () => {
     expect(container.querySelector('[aria-label="Script changes"]')).toBeNull();
   });
 
-  it('renders the dismissible load error when loadAgentWorkflows rejects', async () => {
+  it('renders the dismissible load error when loadAgentWorkflowById rejects', async () => {
     store.set(pendingApprovalAtom, {
       draft: changedDraft,
       kind: 'workflow',
       settle: vi.fn(),
     });
-    mockLoadAgentWorkflows.mockRejectedValue(new Error('storage broke'));
+    mockLoadAgentWorkflowById.mockRejectedValue(new Error('storage broke'));
 
     const { getByText, queryByText } = render(createElement(PendingWorkflowSaveCard), {
       wrapper: createWrapper(store),
@@ -535,7 +540,7 @@ describe('workflow save card second approval resets settled guard and stale erro
       settle: settle1,
     });
 
-    mockLoadAgentWorkflows.mockResolvedValue([]);
+    mockLoadAgentWorkflowById.mockResolvedValue(void 0);
 
     const { getByText, rerender } = render(createElement(PendingWorkflowSaveCard), {
       wrapper: createWrapper(store),
@@ -583,7 +588,7 @@ describe('workflow save card reject-A then approve-B settles', () => {
     cleanup();
     store = createStore();
     vi.clearAllMocks();
-    mockLoadAgentWorkflows.mockResolvedValue([]);
+    mockLoadAgentWorkflowById.mockResolvedValue(void 0);
   });
 
   afterEach(() => {
@@ -662,7 +667,7 @@ describe('workflow save card A error clears on B draft', () => {
     cleanup();
     store = createStore();
     vi.clearAllMocks();
-    mockLoadAgentWorkflows.mockResolvedValue([]);
+    mockLoadAgentWorkflowById.mockResolvedValue(void 0);
   });
 
   afterEach(() => {
@@ -772,7 +777,7 @@ describe('workflow save card persisted draft recovery', () => {
   it('renders a new approval card after a persisted missing-original update loaded on reload', async () => {
     // Reload path loads a persisted update whose original workflow is missing.
     mockLoadPendingWorkflowDraft.mockResolvedValue(updateDraft);
-    mockLoadAgentWorkflows.mockResolvedValue([]);
+    mockLoadAgentWorkflowById.mockResolvedValue(void 0);
 
     const { getByText, queryByText, rerender } = render(createElement(PendingWorkflowSaveCard), {
       wrapper: createWrapper(store),
@@ -831,7 +836,7 @@ describe('workflow save card persisted draft recovery', () => {
 
     // Reload path loads a persisted update and its old stored script.
     mockLoadPendingWorkflowDraft.mockResolvedValue(persistedUpdate);
-    mockLoadAgentWorkflows.mockResolvedValue([stored]);
+    mockLoadAgentWorkflowById.mockResolvedValue(stored);
 
     const { container, getByText, queryByText, rerender } = render(
       createElement(PendingWorkflowSaveCard),

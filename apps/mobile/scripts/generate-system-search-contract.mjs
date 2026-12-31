@@ -67,9 +67,23 @@ export function validateSystemSearchContract(raw, source = displayPath(CATALOG_J
   if (raw === null || typeof raw !== 'object' || Array.isArray(raw)) {
     throw new Error(`${source}: expected a JSON object`);
   }
-  const { appSchemePrefix, appGroupPrefix, errorCodes, movedHrefPrefixes } = raw;
+  const { appSchemePrefix, appGroupPrefix, errorCodes, movedHrefPrefixes, timeout } = raw;
   validateString(appSchemePrefix, 'appSchemePrefix', source);
   validateString(appGroupPrefix, 'appGroupPrefix', source);
+  if (timeout === null || typeof timeout !== 'object' || Array.isArray(timeout)) {
+    throw new Error(`${source}: timeout must be an object`);
+  }
+  if (JSON.stringify(Object.keys(timeout)) !== JSON.stringify(['seconds', 'message'])) {
+    throw new Error(`${source}: timeout must declare exactly seconds, message`);
+  }
+  if (
+    typeof timeout.seconds !== 'number' ||
+    !Number.isSafeInteger(timeout.seconds) ||
+    timeout.seconds <= 0
+  ) {
+    throw new Error(`${source}: timeout.seconds must be a positive safe integer`);
+  }
+  validateString(timeout.message, 'timeout.message', source);
   for (const [section, expectedKeys] of [
     ['errorCodes', ['timeout', 'unresolved']],
     ['hrefPrefixes', ['session', 'pullRequest', 'finding']],
@@ -113,12 +127,16 @@ export function readSystemSearchContract() {
 }
 
 export function generateTypeScriptSource(contract) {
-  const { appSchemePrefix, appGroupPrefix, errorCodes, hrefPrefixes, movedHrefPrefixes } = contract;
+  const { appSchemePrefix, appGroupPrefix, errorCodes, hrefPrefixes, movedHrefPrefixes, timeout } =
+    contract;
   return [
     '// generated from system-search-contract.json; do not edit by hand.',
     '',
     `export const SYSTEM_SEARCH_APP_SCHEME_PREFIX = '${appSchemePrefix}';`,
     `export const SYSTEM_SEARCH_APP_GROUP_PREFIX = '${appGroupPrefix}';`,
+    '',
+    `export const SYSTEM_SEARCH_TIMEOUT_SECONDS = ${timeout.seconds};`,
+    `export const SYSTEM_SEARCH_TIMEOUT_MESSAGE = '${timeout.message}';`,
     '',
     `export const SYSTEM_SEARCH_TIMEOUT_ERROR_CODE = '${errorCodes.timeout}';`,
     `export const SYSTEM_SEARCH_UNRESOLVED_ERROR_CODE = '${errorCodes.unresolved}';`,
@@ -135,7 +153,8 @@ export function generateTypeScriptSource(contract) {
 }
 
 export function generateKotlinSource(contract) {
-  const { appSchemePrefix, appGroupPrefix, errorCodes, hrefPrefixes, movedHrefPrefixes } = contract;
+  const { appSchemePrefix, appGroupPrefix, errorCodes, hrefPrefixes, movedHrefPrefixes, timeout } =
+    contract;
   return [
     '// generated from system-search-contract.json; do not edit by hand.',
     '',
@@ -144,6 +163,9 @@ export function generateKotlinSource(contract) {
     'internal object SystemSearchContract {',
     `  const val APP_SCHEME_PREFIX = "${appSchemePrefix}"`,
     `  const val APP_GROUP_PREFIX = "${appGroupPrefix}"`,
+    '',
+    `  const val TIMEOUT_SECONDS = ${timeout.seconds}L`,
+    `  const val TIMEOUT_MESSAGE = "${timeout.message}"`,
     '',
     `  const val TIMEOUT_ERROR_CODE = "${errorCodes.timeout}"`,
     `  const val UNRESOLVED_ERROR_CODE = "${errorCodes.unresolved}"`,
@@ -160,13 +182,17 @@ export function generateKotlinSource(contract) {
 }
 
 export function generateSwiftSource(contract) {
-  const { appSchemePrefix, appGroupPrefix, errorCodes, hrefPrefixes, movedHrefPrefixes } = contract;
+  const { appSchemePrefix, appGroupPrefix, errorCodes, hrefPrefixes, movedHrefPrefixes, timeout } =
+    contract;
   return [
     '// generated from system-search-contract.json; do not edit by hand.',
     '',
     'enum SystemSearchContract {',
     `  static let appSchemePrefix = "${appSchemePrefix}"`,
     `  static let appGroupPrefix = "${appGroupPrefix}"`,
+    '',
+    `  static let timeoutSeconds = ${timeout.seconds}`,
+    `  static let timeoutMessage = "${timeout.message}"`,
     '',
     `  static let timeoutErrorCode = "${errorCodes.timeout}"`,
     `  static let unresolvedErrorCode = "${errorCodes.unresolved}"`,
@@ -231,16 +257,25 @@ function checkKotlinModule(contract, errors) {
       'SystemSearchContract.APP_GROUP_PREFIX',
       'SystemSearchContract.TIMEOUT_ERROR_CODE',
       'SystemSearchContract.UNRESOLVED_ERROR_CODE',
+      'SystemSearchContract.TIMEOUT_SECONDS',
+      'SystemSearchContract.TIMEOUT_MESSAGE',
     ],
     [
       contract.appSchemePrefix,
       contract.appGroupPrefix,
       contract.errorCodes.timeout,
       contract.errorCodes.unresolved,
+      contract.timeout.message,
       ...contract.movedHrefPrefixes.map(entry => entry.from),
     ],
     errors
   );
+  const secondsLiteral = `${contract.timeout.seconds}L`;
+  if (source.includes(secondsLiteral)) {
+    errors.push(
+      `${displayPath(KOTLIN_MODULE_PATH)}: contains hardcoded ${JSON.stringify(secondsLiteral)}`
+    );
+  }
 }
 
 function checkSwiftModule(contract, errors) {
@@ -251,10 +286,20 @@ function checkSwiftModule(contract, errors) {
   requireReferences(
     source,
     SWIFT_MODULE_PATH,
-    ['SystemSearchContract.timeoutErrorCode'],
-    [contract.errorCodes.timeout],
+    [
+      'SystemSearchContract.timeoutErrorCode',
+      'SystemSearchContract.timeoutSeconds',
+      'SystemSearchContract.timeoutMessage',
+    ],
+    [contract.errorCodes.timeout, contract.timeout.message],
     errors
   );
+  const secondsLiteral = `.seconds(${contract.timeout.seconds})`;
+  if (source.includes(secondsLiteral)) {
+    errors.push(
+      `${displayPath(SWIFT_MODULE_PATH)}: contains hardcoded ${JSON.stringify(secondsLiteral)}`
+    );
+  }
 }
 
 const TYPESCRIPT_CONSUMER_CHECKS = [

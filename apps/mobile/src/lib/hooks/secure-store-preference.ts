@@ -6,20 +6,18 @@ import {
   setAccountMetadata,
 } from '@/lib/auth/account-metadata-write';
 import { readStoredValueWithRetry } from '@/lib/auth/secure-store-read';
+import { type StoredValueRead } from '@/lib/auth/secure-store-value';
 import {
-  deletePendingClearMarker,
-  PENDING_CLEAR_MARKER_VALUE,
-  readPendingClearMarker,
-  type StoredValueRead,
-  writePendingClearMarker,
-} from '@/lib/auth/secure-store-value';
+  addPendingClearKey,
+  readPendingClearRegistry,
+  removePendingClearKey,
+} from '@/lib/hooks/pending-clear-registry';
 import {
   assertProtectedDataAvailable,
   isProtectedDataAvailable,
   subscribeToProtectedDataAvailable,
   whenProtectedDataAvailableWithin,
 } from '@/lib/protected-data';
-import { pendingClearMarkerKey } from '@/lib/storage-keys';
 
 /**
  * How long a read waits for the keychain before treating the value as unknown:
@@ -70,7 +68,6 @@ export function createSecureStorePreference<T>(options: {
   read?: () => Promise<StoredValueRead>;
 }) {
   const { key, defaultValue, parse, serialize, mergeOnLoad, read } = options;
-  const markerKey = pendingClearMarkerKey(key);
   /**
    * Whether the lock-accessible pending-clear marker may exist. Starts unknown
    * because no read has proven it absent yet; the load clears it once a marker
@@ -296,7 +293,7 @@ export function createSecureStorePreference<T>(options: {
       return;
     }
     const epoch = pendingClearMarkerEpoch;
-    if (!(await deletePendingClearMarker(markerKey))) {
+    if (!(await removePendingClearKey(key))) {
       throw new Error('Could not remove pending-clear marker');
     }
     if (pendingClearMarkerEpoch === epoch) {
@@ -431,7 +428,7 @@ export function createSecureStorePreference<T>(options: {
             // unlock during that write still needs the deletion retried.
             failure.whileUnavailable = !isProtectedDataAvailable();
             markPendingClearMarkerPossible();
-            failure.markerRecorded = await writePendingClearMarker(markerKey);
+            failure.markerRecorded = await addPendingClearKey(key);
           }
         },
         shouldDelete
@@ -576,7 +573,7 @@ export function createSecureStorePreference<T>(options: {
       if (read === undefined) {
         rawRead = readStoredValueWithRetry(key);
       }
-      const markerRead = readPendingClearMarker(markerKey);
+      const markerRead = readPendingClearRegistry();
       if (rawRead !== undefined) {
         raw = await rawRead;
       } else if (read !== undefined) {
@@ -595,7 +592,7 @@ export function createSecureStorePreference<T>(options: {
       }
       const marker = await markerRead;
       if (marker.status === 'value') {
-        if (marker.value === PENDING_CLEAR_MARKER_VALUE) {
+        if (marker.keys.has(key)) {
           pendingClearMarkerPossible = true;
         } else if (pendingClearMarkerEpoch === loadMarkerEpoch) {
           pendingClearMarkerPossible = false;
@@ -623,7 +620,7 @@ export function createSecureStorePreference<T>(options: {
         // of applying or merging it.
         return;
       }
-      if (marker.value === PENDING_CLEAR_MARKER_VALUE) {
+      if (marker.keys.has(key)) {
         // A clear() failed to delete this key. Never expose or merge the stale
         // value; when a newer mutation superseded the clear, that mutation owns
         // the key and removes the marker once its write lands.

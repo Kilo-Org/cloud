@@ -1,5 +1,7 @@
 import { beforeEach, describe, expect, it, vi } from 'vitest';
 
+import { PENDING_CLEAR_REGISTRY_KEY } from '@/lib/storage-keys';
+import { resetPendingClearRegistryCache } from './pending-clear-registry';
 import { createSecureStorePreference } from './secure-store-preference';
 
 // The persist-then-apply write path and its sign-out fence. The sibling suite
@@ -33,6 +35,12 @@ function flushMicrotasks(): Promise<void> {
   });
 }
 
+function mockEmptyStorage(): void {
+  getItemAsync.mockImplementation((key: string) =>
+    Promise.resolve(key === PENDING_CLEAR_REGISTRY_KEY ? JSON.stringify({ v: 2, keys: [] }) : null)
+  );
+}
+
 function booleanStore() {
   return createSecureStorePreference<boolean>({
     key: 'k',
@@ -46,11 +54,12 @@ beforeEach(() => {
   getItemAsync.mockReset();
   setItemAsync.mockReset();
   announcingToastError.mockReset();
+  resetPendingClearRegistryCache();
 });
 
 describe('createSecureStorePreference setAsync', () => {
   it('leaves the cleared value in place when clear() runs during its write', async () => {
-    getItemAsync.mockResolvedValue(null);
+    mockEmptyStorage();
     const writeGate = Promise.withResolvers<undefined>();
     setItemAsync.mockImplementation(async () => {
       await writeGate.promise;
@@ -73,7 +82,7 @@ describe('createSecureStorePreference setAsync', () => {
   });
 
   it('skips the disk write when clear() runs while it waits for a pending write', async () => {
-    getItemAsync.mockResolvedValue(null);
+    mockEmptyStorage();
     const firstWriteGate = Promise.withResolvers<undefined>();
     setItemAsync.mockImplementationOnce(async () => {
       await firstWriteGate.promise;
@@ -93,7 +102,7 @@ describe('createSecureStorePreference setAsync', () => {
   });
 
   it('does not toast when a clear superseded a write that then failed', async () => {
-    getItemAsync.mockResolvedValue(null);
+    mockEmptyStorage();
     const writeGate = Promise.withResolvers<undefined>();
     setItemAsync.mockImplementation(async () => {
       await writeGate.promise;
@@ -114,8 +123,9 @@ describe('createSecureStorePreference setAsync', () => {
   });
 
   it('keeps its choice when a merge-on-load reconcile repaints the store', async () => {
+    mockEmptyStorage();
     const pendingRead = Promise.withResolvers<string | null>();
-    getItemAsync.mockReturnValueOnce(pendingRead.promise).mockResolvedValue(null);
+    getItemAsync.mockReturnValueOnce(pendingRead.promise);
     const store = createSecureStorePreference<string[]>({
       key: 'k',
       defaultValue: [],

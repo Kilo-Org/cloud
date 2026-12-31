@@ -2,10 +2,12 @@ import { SecureProxyUpstreamUrlSchema } from '@kilocode/ai-gateway-secure-proxy-
 import {
   CODE_REVIEW_ACTION_REQUIRED_REASONS,
   COUNCIL_AGGREGATION_STRATEGIES,
+  COUNCIL_FINDING_SEVERITIES,
   COUNCIL_MAX_REQUIRED_LABELS,
   COUNCIL_MAX_SPECIALISTS,
   COUNCIL_REQUIRED_LABEL_MAX_LENGTH,
   COUNCIL_SPECIALIST_ROLES,
+  type CouncilFindingSeverity,
   DEFAULT_COUNCIL_AGGREGATION_STRATEGY,
   GATE_THRESHOLDS,
   REVIEW_STYLES,
@@ -2740,7 +2742,9 @@ export type ManuallyAddedRepository = z.infer<typeof ManuallyAddedRepositorySche
 // paints, so they live in @kilocode/app-shared/code-review and are re-exported
 // here: the web form, the mobile screen and the persisted schema cannot drift.
 export {
+  COUNCIL_FINDING_SEVERITIES,
   COUNCIL_SPECIALIST_ROLES,
+  type CouncilFindingSeverity,
   type CouncilSpecialistRole,
 } from '@kilocode/app-shared/code-review';
 
@@ -2754,9 +2758,7 @@ export type CouncilVote = z.infer<typeof CouncilVoteSchema>;
 // Finding severity scale (v2). The LLM assigns one per finding — this is where its
 // judgment lives. `critical` is the only BLOCKING severity: any critical finding makes the
 // specialist's derived vote `block`; warning/suggestion/nitpick are informational.
-export const COUNCIL_FINDING_SEVERITIES = ['critical', 'warning', 'suggestion', 'nitpick'] as const;
 export const CouncilFindingSeveritySchema = z.enum(COUNCIL_FINDING_SEVERITIES);
-export type CouncilFindingSeverity = (typeof COUNCIL_FINDING_SEVERITIES)[number];
 
 // The single blocking severity: a finding at this level makes the specialist's derived vote
 // `block`. Referenced by `isBlockingSeverity` so the blocking rule lives in exactly one place.

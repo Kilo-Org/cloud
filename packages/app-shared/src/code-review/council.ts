@@ -73,6 +73,11 @@ export const COUNCIL_MAX_SPECIALISTS = 8;
 export const COUNCIL_AGGREGATION_STRATEGIES = ['advisory', 'unanimous', 'majority'] as const;
 export type CouncilAggregationStrategy = (typeof COUNCIL_AGGREGATION_STRATEGIES)[number];
 
+// Finding severity scale (v2). The LLM assigns one per finding; `critical` is
+// the only blocking severity, while the rest are informational.
+export const COUNCIL_FINDING_SEVERITIES = ['critical', 'warning', 'suggestion', 'nitpick'] as const;
+export type CouncilFindingSeverity = (typeof COUNCIL_FINDING_SEVERITIES)[number];
+
 /** The safe default governance mode: report only, never gate a merge unasked. */
 export const DEFAULT_COUNCIL_AGGREGATION_STRATEGY: CouncilAggregationStrategy = 'advisory';
 

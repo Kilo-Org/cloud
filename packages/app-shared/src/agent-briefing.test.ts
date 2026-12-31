@@ -12,15 +12,32 @@ import {
   briefingScorecardSchema,
   briefingSourceSchema,
   briefingSummarySchema,
+  briefingSummaryStatusKind,
   briefingTimezoneSchema,
   briefingTimesRefusal,
   briefingWallClockSchema,
+  isBriefingSummaryInProgress,
+  isBriefingSummaryTerminal,
   isBriefingTimezoneValid,
   redactBriefingExcerpt,
   redactBriefingExcerptOrDrop,
   redactBriefingTitle,
   truncateBriefingUtf8,
 } from './agent-briefing';
+
+describe('briefing summary status classification', () => {
+  it('classifies every schema status and leaves an absent status unclassified', () => {
+    const statuses = briefingSummarySchema.shape.status.options;
+    for (const status of statuses) {
+      const inProgress = status === 'pending' || status === 'running';
+      expect(briefingSummaryStatusKind[status]).toBe(inProgress ? 'in-progress' : 'terminal');
+      expect(isBriefingSummaryInProgress(status)).toBe(inProgress);
+      expect(isBriefingSummaryTerminal(status)).toBe(!inProgress);
+    }
+    expect(isBriefingSummaryInProgress(undefined)).toBe(false);
+    expect(isBriefingSummaryTerminal(undefined)).toBe(false);
+  });
+});
 
 describe('scheduled briefing contracts', () => {
   const family = '\u{1F468}\u200D\u{1F469}\u200D\u{1F467}\u200D\u{1F466}';

@@ -3,6 +3,8 @@ import {
   BRIEFING_MAX_DURATION_SECONDS,
   briefingHasActivity,
   type BriefingListItem,
+  type BriefingSummaryStatus,
+  isBriefingSummaryInProgress,
   isBriefingVisible,
 } from '@kilocode/app-shared/agent-briefing';
 import { ORGANIZATION_SESSION_ACCESS_ROLES } from '@kilocode/app-shared/organizations';
@@ -117,9 +119,7 @@ export function currentBriefingRefetchInterval(
   if (!routeFocused || !reports || reports.length === 0) {
     return false;
   }
-  return reports.some(
-    report => report.summary.status === 'pending' || report.summary.status === 'running'
-  )
+  return reports.some(report => isBriefingSummaryInProgress(report.summary.status))
     ? BRIEFING_POLL_INTERVAL_MS
     : false;
 }
@@ -132,13 +132,12 @@ export function briefingSummaryStatusKey(status: string, error?: string | null):
   if ((status === 'failed' || status === 'unavailable') && error === 'not_admitted') {
     return 'agentBriefing.summaryNotAdmitted';
   }
+  if (isBriefingSummaryInProgress(status as BriefingSummaryStatus)) {
+    return 'agentBriefing.summaryPending';
+  }
   switch (status) {
     case 'disabled': {
       return 'agentBriefing.summaryUnavailable';
-    }
-    case 'pending':
-    case 'running': {
-      return 'agentBriefing.summaryPending';
     }
     case 'ready': {
       return 'agentBriefing.summary';
@@ -163,11 +162,10 @@ export function briefingSummaryBodyKey(status: string, error?: string | null): s
   if ((status === 'failed' || status === 'unavailable') && error === 'not_admitted') {
     return 'agentBriefing.summaryNotAdmittedBody';
   }
+  if (isBriefingSummaryInProgress(status as BriefingSummaryStatus)) {
+    return 'agentBriefing.summaryPendingBody';
+  }
   switch (status) {
-    case 'pending':
-    case 'running': {
-      return 'agentBriefing.summaryPendingBody';
-    }
     case 'failed': {
       return 'agentBriefing.snapshotSummaryFailedBody';
     }

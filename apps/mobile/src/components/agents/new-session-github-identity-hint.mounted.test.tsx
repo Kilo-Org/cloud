@@ -10,6 +10,7 @@ import {
   NewSessionGitHubIdentityHint,
   shouldShowGitHubIdentityHint,
 } from './new-session-github-identity-hint';
+import { useNewSessionGitHubIdentityHint } from './new-session-github-identity-hint-state';
 
 type Authorization = { connected: boolean; revoked: boolean };
 
@@ -21,6 +22,7 @@ const queryState = vi.hoisted(() => ({
   connectMutateAsync: vi.fn(),
   invalidateQueries: vi.fn(),
   enabled: [] as boolean[],
+  options: [] as { enabled?: boolean; networkMode?: string; refetchOnReconnect?: boolean }[],
 }));
 
 const dismissalState = vi.hoisted(() => ({
@@ -83,8 +85,13 @@ vi.mock('@/lib/trpc', () => ({
   }),
 }));
 vi.mock('@tanstack/react-query', () => ({
-  useQuery: (options: { enabled?: boolean }) => {
+  useQuery: (options: {
+    enabled?: boolean;
+    networkMode?: string;
+    refetchOnReconnect?: boolean;
+  }) => {
     queryState.enabled.push(options.enabled === true);
+    queryState.options.push(options);
     return {
       data: queryState.data,
       isLoading: queryState.isLoading,
@@ -121,16 +128,26 @@ type HintProps = {
   selectedPlatform: 'github' | 'gitlab' | 'bitbucket' | null;
   settled: boolean;
   isCloneEntry: boolean;
-  onReadyChange?: (ready: boolean) => void;
 };
 
 let mounted: TestRenderer.ReactTestRenderer | undefined = undefined;
+let lastReady: boolean | undefined = undefined;
+
+function HintHarness(props: HintProps) {
+  const identity = useNewSessionGitHubIdentityHint({
+    selectedRepo: props.selectedRepo,
+    selectedPlatform: props.selectedPlatform,
+    isCloneEntry: props.isCloneEntry,
+  });
+  lastReady = identity.ready;
+  return createElement(NewSessionGitHubIdentityHint, { ...props, identity });
+}
 
 async function mountHint(overrides: Partial<HintProps> = {}) {
   await act(async () => {
     await Promise.resolve();
     mounted = TestRenderer.create(
-      createElement(NewSessionGitHubIdentityHint, {
+      createElement(HintHarness, {
         selectedRepo: 'owner/repo',
         selectedPlatform: 'github',
         settled: true,
@@ -176,6 +193,8 @@ beforeEach(() => {
   queryState.connectMutateAsync.mockReset();
   queryState.invalidateQueries.mockReset().mockResolvedValue(undefined);
   queryState.enabled = [];
+  queryState.options = [];
+  lastReady = undefined;
   dismissalState.isDismissed = false;
   dismissalState.hasLoaded = true;
   dismissalState.markDismissed.mockReset();
@@ -257,11 +276,10 @@ describe('NewSessionGitHubIdentityHint mounted', () => {
     expect(queryState.enabled).toEqual([true]);
   });
 
-  it('reports readiness only once the authorization read resolves', async () => {
-    const onReadyChange = vi.fn<(ready: boolean) => void>();
+  it('derives readiness synchronously from the authorization read state', async () => {
     queryState.isLoading = true;
-    let renderer = await mountHint({ onReadyChange });
-    expect(onReadyChange).toHaveBeenLastCalledWith(false);
+    let renderer = await mountHint();
+    expect(lastReady).toBe(false);
 
     act(() => {
       renderer.unmount();
@@ -269,9 +287,37 @@ describe('NewSessionGitHubIdentityHint mounted', () => {
     mounted = undefined;
     queryState.isLoading = false;
     queryState.enabled = [];
-    onReadyChange.mockReset();
-    renderer = await mountHint({ onReadyChange });
-    expect(onReadyChange).toHaveBeenLastCalledWith(true);
+    queryState.options = [];
+    renderer = await mountHint();
+    expect(lastReady).toBe(true);
+  });
+
+  it('derives readiness synchronously when the selection becomes a GitHub repo', async () => {
+    queryState.isLoading = true;
+    await mountHint({ selectedRepo: '', selectedPlatform: null });
+    expect(lastReady).toBe(true);
+
+    act(() => {
+      mounted?.update(
+        createElement(HintHarness, {
+          selectedRepo: 'owner/repo',
+          selectedPlatform: 'github',
+          settled: true,
+          isCloneEntry: false,
+        })
+      );
+    });
+    expect(lastReady).toBe(false);
+  });
+
+  it('settles the authorization read while offline so a paused query cannot report ready', async () => {
+    await mountHint();
+
+    expect(queryState.options[0]).toMatchObject({
+      enabled: true,
+      networkMode: 'always',
+      refetchOnReconnect: true,
+    });
   });
 
   const ineligibleCases: readonly (readonly [string, Partial<HintProps>])[] = [

@@ -198,6 +198,18 @@ vi.mock('@/components/agents/new-session-github-identity-hint', () => ({
   NewSessionGitHubIdentityHint: 'NewSessionGitHubIdentityHint',
 }));
 
+vi.mock('@/components/agents/new-session-github-identity-hint-state', () => ({
+  useNewSessionGitHubIdentityHint: () => ({
+    isDismissed: false,
+    hasDismissedLoaded: true,
+    authorization: undefined,
+    isLoading: false,
+    isError: false,
+    refetch: vi.fn(),
+    ready: true,
+  }),
+}));
+
 vi.mock('@/components/agents/new-session-model-provider', async () => {
   const { useState } = await import('react');
   return {

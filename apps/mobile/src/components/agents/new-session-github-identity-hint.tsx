@@ -1,4 +1,4 @@
-import { useMutation, useQuery, useQueryClient } from '@tanstack/react-query';
+import { useMutation, useQueryClient } from '@tanstack/react-query';
 import { useEffect, useRef, useState } from 'react';
 import { useTranslation } from 'react-i18next';
 import { View } from 'react-native';
@@ -10,22 +10,18 @@ import { Loader2, X } from '@/components/ui/icons';
 import { SpinningIcon } from '@/components/ui/spinning-icon';
 import { Text } from '@/components/ui/text';
 import { announcingToast } from '@/lib/a11y/announcing-toast';
-import {
-  markGitHubIdentityHintDismissed,
-  useGitHubIdentityHintDismissed,
-} from '@/lib/hooks/use-github-identity-hint-dismissed';
+import { markGitHubIdentityHintDismissed } from '@/lib/hooks/use-github-identity-hint-dismissed';
 import { useThemeColors } from '@/lib/hooks/use-theme-colors';
 import { launchConnectGateBrowser } from '@/lib/pr-review/connect-gate-platform';
 import { MUTATE_WHILE_OFFLINE } from '@/lib/query/settle-while-offline';
 import { knownServerErrorMessage } from '@/lib/server-error-copy';
 import { useTRPC } from '@/lib/trpc';
 
+import {
+  type GitHubUserAuthorization,
+  type NewSessionGitHubIdentityHintState,
+} from './new-session-github-identity-hint-state';
 import { type RepositoryPlatform } from './new-session-repository-state';
-
-type GitHubUserAuthorization = {
-  connected: boolean;
-  revoked: boolean;
-};
 
 type GitHubIdentityHintEligibility = {
   selectedRepo: string;
@@ -129,11 +125,11 @@ type NewSessionGitHubIdentityHintProps = {
   settled: boolean;
   isCloneEntry: boolean;
   /**
-   * Reports whether the hint's own read has resolved (or can never paint), so
-   * the repository region's settle signal can include it. Without this the
-   * card mounts on a later commit and shifts the rows below once they paint.
+   * The authorization read and dismissal state, owned by the screen body so
+   * the repository region's settle signal is derived synchronously from the
+   * same state in the same render.
    */
-  onReadyChange?: (ready: boolean) => void;
+  identity: NewSessionGitHubIdentityHintState;
 };
 
 export function NewSessionGitHubIdentityHint({
@@ -141,22 +137,19 @@ export function NewSessionGitHubIdentityHint({
   selectedPlatform,
   settled,
   isCloneEntry,
-  onReadyChange,
+  identity,
 }: Readonly<NewSessionGitHubIdentityHintProps>) {
   const { t } = useTranslation();
   const trpc = useTRPC();
   const queryClient = useQueryClient();
-  const { isDismissed, hasLoaded } = useGitHubIdentityHintDismissed();
-  const queryEnabled =
-    !isCloneEntry &&
-    selectedRepo !== '' &&
-    selectedPlatform === 'github' &&
-    hasLoaded &&
-    !isDismissed;
-  const authorization = useQuery({
-    ...trpc.githubApps.getUserAuthorization.queryOptions(),
-    enabled: queryEnabled,
-  });
+  const {
+    isDismissed,
+    hasDismissedLoaded: hasLoaded,
+    authorization,
+    isLoading,
+    isError,
+    refetch,
+  } = identity;
   const connect = useMutation(
     trpc.githubApps.connectUserAuthorization.mutationOptions({
       ...MUTATE_WHILE_OFFLINE,
@@ -176,19 +169,10 @@ export function NewSessionGitHubIdentityHint({
     isCloneEntry,
     hasDismissedLoaded: hasLoaded,
     isDismissed,
-    authorization: authorization.data,
-    isLoading: authorization.isLoading,
-    isError: authorization.isError,
+    authorization,
+    isLoading,
+    isError,
   });
-
-  let ready = true;
-  if (!isCloneEntry && selectedRepo !== '' && selectedPlatform === 'github') {
-    ready = hasLoaded && (isDismissed || !authorization.isLoading);
-  }
-
-  useEffect(() => {
-    onReadyChange?.(ready);
-  }, [onReadyChange, ready]);
 
   useEffect(() => {
     if (visible) {
@@ -233,8 +217,7 @@ export function NewSessionGitHubIdentityHint({
           void announcingToast.error(t('authErrors.couldNotOpenBrowser'));
         },
         onReturn: () => {
-          void authorization
-            .refetch()
+          void refetch()
             .then(() =>
               queryClient.invalidateQueries({
                 queryKey: trpc.githubApps.getUserAuthorization.queryKey(),

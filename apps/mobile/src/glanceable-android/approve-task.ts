@@ -2,7 +2,7 @@ import { AppRegistry } from 'react-native';
 import { z } from 'zod';
 
 import { i18n } from '@/i18n';
-import { readStoredValue } from '@/lib/auth/secure-store-value';
+import { readAppUnlockPreference } from '@/lib/auth/app-unlock-preference';
 import { applyStoredLanguage } from '@/lib/glanceable/apply-stored-language';
 import {
   approveFollowedSession,
@@ -15,8 +15,6 @@ import { republishAnsweredAsk } from '@/lib/glanceable/republish-ask';
 import { registerGlanceableSink } from '@/lib/glanceable/sink-registry';
 import { readWaitingAsk, recordWaitingAsk, type WaitingAsk } from '@/lib/glanceable/waiting-ask';
 import { dismissNeedsInputNotification } from '@/lib/needs-input-notification';
-import { APP_UNLOCK_ENABLED_KEY } from '@/lib/storage-keys';
-import { reportSecureStoreFailure } from '@/lib/telemetry/secure-store-events';
 
 import {
   androidSink,
@@ -145,16 +143,11 @@ const APPROVE_FAILED_KEY = 'glanceable.approveFailed';
 /**
  * Biometric App Lock runs outside the mounted tree on Android's headless
  * notification paths, so approve must refuse in place and leave the
- * notification intact for the user to open and authenticate. A failed
- * preference read fails closed rather than approving blind.
+ * notification intact for the user to open and authenticate. A preference the
+ * keychain cannot confirm fails closed rather than approving blind.
  */
 async function isBiometricAppLockBlocking(): Promise<boolean> {
-  try {
-    return (await readStoredValue(APP_UNLOCK_ENABLED_KEY)) === 'enabled';
-  } catch (error) {
-    reportSecureStoreFailure('read', error);
-    return true;
-  }
+  return (await readAppUnlockPreference()) !== 'disabled';
 }
 
 function translate(key: string): string {

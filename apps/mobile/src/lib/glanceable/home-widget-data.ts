@@ -2,6 +2,7 @@
 import {
   GLANCEABLE_SNAPSHOT_EXPIRY_MS,
   type GlanceableAgentsSnapshot,
+  glanceableAgentsSnapshotSchema,
   isTerminalGlanceableStatus,
 } from '@kilocode/app-shared/glanceable-agents-snapshot';
 import {
@@ -176,7 +177,25 @@ function startMirror(raw: string): void {
   running.promise = drainMirror(running, generation);
 }
 
-function mirror(data: HomeWidgetData | null): void {
+const storedHomeWidgetRecordSchema = homeWidgetDataSchema.extend({
+  glanceableSnapshot: glanceableAgentsSnapshotSchema.optional(),
+});
+
+export type StoredHomeWidgetRecord = HomeWidgetData & {
+  glanceableSnapshot?: GlanceableAgentsSnapshot;
+};
+
+/** Parse the canonical record shape, including an old record without a generic snapshot. */
+export function parseStoredHomeWidgetRecord(raw: string): StoredHomeWidgetRecord | null {
+  try {
+    const parsed = storedHomeWidgetRecordSchema.safeParse(JSON.parse(raw));
+    return parsed.success ? parsed.data : null;
+  } catch {
+    return null;
+  }
+}
+
+function mirror(data: StoredHomeWidgetRecord | null): void {
   const raw = JSON.stringify(data);
   if (mirrorWriter.status === 'running') {
     // Keep the latest record in the single slot, including one equal to the
@@ -340,14 +359,48 @@ export function getHomeWidgetDataForSnapshot(snapshot: GlanceableAgentsSnapshot)
   };
 }
 
-/** Corrupt stored JSON is treated like a missing record. */
-function parseStoredHomeWidgetData(raw: string): HomeWidgetData | null {
-  try {
-    const parsed = homeWidgetDataSchema.safeParse(JSON.parse(raw));
-    return parsed.success ? parsed.data : null;
-  } catch {
-    return null;
+/**
+ * Mirror a generic glanceable snapshot into the canonical Home record. A
+ * Home-shaped snapshot updates the Home snapshot, while a non-Home status
+ * (waiting, stale, expired) keeps the retained Home record and stores the
+ * generic snapshot beside it only when the two differ.
+ */
+export function persistGlanceableSnapshot(snapshot: GlanceableAgentsSnapshot): void {
+  const homeAccepted =
+    snapshot.status === 'happy' ||
+    snapshot.status === 'empty' ||
+    isTerminalGlanceableStatus(snapshot.status);
+  if (homeAccepted) {
+    const terminal = isTerminalGlanceableStatus(snapshot.status);
+    if (
+      !terminal &&
+      lastData !== null &&
+      lastData.snapshot.scopeKey === snapshot.scopeKey &&
+      lastData.snapshot.revision === snapshot.revision &&
+      lastData.snapshot.status === snapshot.status
+    ) {
+      // The Home writer already recorded this frame, possibly with a
+      // confirmed fetch timestamp the generic frame does not carry.
+      mirror(lastData);
+      return;
+    }
+    const sameScope =
+      lastData !== null && lastData.snapshot.scopeKey === snapshot.scopeKey && !terminal;
+    mirror({
+      snapshot,
+      details: sameScope && lastData !== null ? lastData.details : emptyHomeWidgetDetails(),
+    });
+    return;
   }
+  if (lastData === null) {
+    mirror({ snapshot, details: emptyHomeWidgetDetails() });
+    return;
+  }
+  mirror(
+    sameSnapshot(snapshot, lastData.snapshot)
+      ? lastData
+      : { snapshot: lastData.snapshot, details: lastData.details, glanceableSnapshot: snapshot }
+  );
 }
 
 /**
@@ -397,7 +450,7 @@ export async function applyHomeWidgetDataRestore(
   if (read.status === 'unreadable' || read.value === null || epoch !== restore.startedAtEpoch) {
     return;
   }
-  const stored = parseStoredHomeWidgetData(read.value);
+  const stored = parseStoredHomeWidgetRecord(read.value);
   if (
     stored === null ||
     stored.snapshot.scopeKey !== scopeKey ||
@@ -407,7 +460,7 @@ export async function applyHomeWidgetDataRestore(
   ) {
     return;
   }
-  lastData = stored;
+  lastData = { snapshot: stored.snapshot, details: stored.details };
   details = stored.details;
   version += 1;
   changed();

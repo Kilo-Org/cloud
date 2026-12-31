@@ -12,6 +12,7 @@ import { MarkdownCodeFence } from './markdown-code-fence';
 import { type MarkdownCopyCodeHandler } from './markdown-handlers';
 import { HOST_PAGE, PAGE_FILE_NAME, SCRIPT_FILE_NAME } from './markdown-mermaid-host';
 import { type MarkdownPalette } from './markdown-palette';
+import { DIAGRAM_MESSAGE_KIND, RENDER_STATE_KEY } from './mermaid-host-protocol';
 import { darkPieThemeVariables, lightPieThemeVariables } from './mermaid-pie-theme';
 
 /**
@@ -109,17 +110,21 @@ type MarkdownMermaidProps = {
 };
 
 const DiagramMessageSchema = z.discriminatedUnion('kind', [
-  z.object({ kind: z.literal('height'), height: z.number(), source: z.string() }),
-  z.object({ kind: z.literal('error'), source: z.string() }),
+  z.object({
+    kind: z.literal(DIAGRAM_MESSAGE_KIND.HEIGHT),
+    height: z.number(),
+    source: z.string(),
+  }),
+  z.object({ kind: z.literal(DIAGRAM_MESSAGE_KIND.ERROR), source: z.string() }),
 ]);
 
 /** What the page should paint: the diagram, the theme it takes, and the card it
  * sits on. `themeVariables` is null for a theme that takes mermaid's own. */
 type RenderState = {
-  source: string;
-  dark: boolean;
-  background: string;
-  themeVariables: Record<string, string> | null;
+  [RENDER_STATE_KEY.SOURCE]: string;
+  [RENDER_STATE_KEY.DARK]: boolean;
+  [RENDER_STATE_KEY.BACKGROUND]: string;
+  [RENDER_STATE_KEY.THEME_VARIABLES]: Record<string, string> | null;
 };
 
 /**
@@ -134,10 +139,12 @@ type RenderState = {
  */
 function renderCall(state: RenderState): string {
   const { source, dark, background, themeVariables } = state;
-  const wire =
-    themeVariables === null
-      ? { source, dark, background }
-      : { source, dark, background, themeVariables };
+  const wire = {
+    [RENDER_STATE_KEY.SOURCE]: source,
+    [RENDER_STATE_KEY.DARK]: dark,
+    [RENDER_STATE_KEY.BACKGROUND]: background,
+    ...(themeVariables === null ? {} : { [RENDER_STATE_KEY.THEME_VARIABLES]: themeVariables }),
+  };
   return `window.kiloRenderDiagram(${JSON.stringify(wire)});true;`;
 }
 
@@ -301,7 +308,7 @@ export const MarkdownMermaid = memo(function MarkdownMermaid({
         // A malformed message keeps the source as a code block.
         setFailure({ source });
       } else if (message.source === source) {
-        if (message.kind === 'height') {
+        if (message.kind === DIAGRAM_MESSAGE_KIND.HEIGHT) {
           setHeight(Math.max(MIN_HEIGHT, message.height));
         } else {
           // A failed render keeps the source as a code block.

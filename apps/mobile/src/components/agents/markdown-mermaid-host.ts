@@ -1,3 +1,5 @@
+import { DIAGRAM_MESSAGE_KIND, RENDER_STATE_KEY } from './mermaid-host-protocol';
+
 export const MERMAID_VERSION = '11.12.0';
 export const SCRIPT_FILE_NAME = `mermaid-${MERMAID_VERSION}.js`;
 export const PAGE_FILE_NAME = `diagram-${MERMAID_VERSION}.html`;
@@ -34,11 +36,11 @@ window.kiloRenderDiagram = state => {
   paint();
 };
 function report() {
-  post({ kind: 'height', height: Math.ceil(host.getBoundingClientRect().height), source: painted });
+  post({ kind: '${DIAGRAM_MESSAGE_KIND.HEIGHT}', height: Math.ceil(host.getBoundingClientRect().height), source: painted });
 }
 function paint() {
   if (running || wanted === null) return;
-  const { source, dark, background, themeVariables } = wanted;
+  const { ${RENDER_STATE_KEY.SOURCE}, ${RENDER_STATE_KEY.DARK}, ${RENDER_STATE_KEY.BACKGROUND}, ${RENDER_STATE_KEY.THEME_VARIABLES} } = wanted;
   wanted = null;
   running = true;
   document.documentElement.style.background = background;
@@ -60,7 +62,7 @@ function paint() {
   } catch (e) {
     painted = null;
     running = false;
-    post({ kind: 'error', source });
+    post({ kind: '${DIAGRAM_MESSAGE_KIND.ERROR}', source });
     return;
   }
   rendered.then(({ svg }) => {
@@ -75,7 +77,7 @@ function paint() {
     requestAnimationFrame(report);
   }).catch(() => {
     painted = null;
-    post({ kind: 'error', source });
+    post({ kind: '${DIAGRAM_MESSAGE_KIND.ERROR}', source });
   }).then(() => {
     running = false;
     paint();

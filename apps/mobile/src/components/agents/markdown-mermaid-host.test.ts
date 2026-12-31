@@ -3,7 +3,7 @@ import { existsSync, readFileSync } from 'node:fs';
 // eslint-disable-next-line import/no-nodejs-modules -- vitest-only drift guard, runs in node, never bundled into the app
 import { fileURLToPath } from 'node:url';
 
-import { describe, expect, it } from 'vitest';
+import { describe, expect, it, vi } from 'vitest';
 
 import { MERMAID_VERSION, PAGE_FILE_NAME } from './markdown-mermaid-host';
 
@@ -37,6 +37,35 @@ describe('markdown-mermaid-host', () => {
     expect(existsSync(VENDORED_ASSET_PATH)).toBe(true);
     assertSourceUsesCanonicalVendoredAsset(MERMAID_COMPONENT_SOURCE);
     assertSourceUsesCanonicalVendoredAsset(HOST_FIXTURE_SOURCE);
+  });
+
+  it('interpolates the shared protocol constants into the host page script', async () => {
+    vi.resetModules();
+    vi.doMock('./mermaid-host-protocol', () => ({
+      DIAGRAM_MESSAGE_KIND: { HEIGHT: 'mock-height', ERROR: 'mock-error' },
+      RENDER_STATE_KEY: {
+        SOURCE: 'mockSource',
+        DARK: 'mockDark',
+        BACKGROUND: 'mockBackground',
+        THEME_VARIABLES: 'mockThemeVariables',
+      },
+    }));
+    try {
+      const { HOST_PAGE: hostedPage } = await import('./markdown-mermaid-host');
+      expect(hostedPage).toContain("kind: 'mock-height'");
+      expect(hostedPage).toContain("kind: 'mock-error'");
+      expect(hostedPage).toContain(
+        'const { mockSource, mockDark, mockBackground, mockThemeVariables } = wanted;'
+      );
+      expect(hostedPage).not.toContain("kind: 'height'");
+      expect(hostedPage).not.toContain("kind: 'error'");
+      expect(hostedPage).not.toContain(
+        'const { source, dark, background, themeVariables } = wanted;'
+      );
+    } finally {
+      vi.doUnmock('./mermaid-host-protocol');
+      vi.resetModules();
+    }
   });
 
   it('imports the component page filename from the host module', () => {

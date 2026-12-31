@@ -30,6 +30,76 @@ export const KOTLIN_MODULE_PATH = join(androidDir, 'ReactNativeSshModule.kt');
 export const TYPESCRIPT_TYPES_PATH = join(typescriptDir, 'ReactNativeSsh.types.ts');
 
 const EVENT_PATTERN = /^on[A-Z][A-Za-z0-9]*$/;
+const SWIFT_KEYWORDS = new Set([
+  'Any',
+  'Self',
+  'actor',
+  'any',
+  'as',
+  'associatedtype',
+  'async',
+  'await',
+  'borrowing',
+  'break',
+  'case',
+  'catch',
+  'class',
+  'consuming',
+  'continue',
+  'default',
+  'defer',
+  'deinit',
+  'distributed',
+  'do',
+  'each',
+  'else',
+  'enum',
+  'extension',
+  'fallthrough',
+  'false',
+  'fileprivate',
+  'for',
+  'func',
+  'guard',
+  'if',
+  'import',
+  'in',
+  'init',
+  'inout',
+  'internal',
+  'is',
+  'isolated',
+  'let',
+  'macro',
+  'nil',
+  'nonisolated',
+  'open',
+  'operator',
+  'package',
+  'precedencegroup',
+  'private',
+  'protocol',
+  'public',
+  'repeat',
+  'rethrows',
+  'return',
+  'self',
+  'sending',
+  'some',
+  'static',
+  'struct',
+  'subscript',
+  'super',
+  'switch',
+  'throw',
+  'throws',
+  'true',
+  'try',
+  'typealias',
+  'var',
+  'where',
+  'while',
+]);
 const TYPESCRIPT_IMPORT_PATTERN =
   /import\s*\{[^}]*\bSSH_EVENTS\b[^}]*\}\s*from\s*['"]\.\/ssh-events['"]/;
 
@@ -56,6 +126,10 @@ function toKotlinConstant(name) {
 function toSwiftProperty(name) {
   const suffix = toPascalSuffix(name);
   return suffix.charAt(0).toLowerCase() + suffix.slice(1);
+}
+
+function escapeSwiftIdentifier(name) {
+  return SWIFT_KEYWORDS.has(name) ? `\`${name}\`` : name;
 }
 
 /** Rejects missing, duplicate, malformed, or identifier-colliding event names before anything reads them. */
@@ -105,7 +179,9 @@ export function generateSwiftSource(catalog) {
     '// generated from ssh-events.json; do not edit by hand.',
     '',
     'enum SshEvents {',
-    ...catalog.map(name => `  static let ${toSwiftProperty(name)} = "${name}"`),
+    ...catalog.map(
+      name => `  static let ${escapeSwiftIdentifier(toSwiftProperty(name))} = "${name}"`
+    ),
     '}',
     '',
   ].join('\n');
@@ -198,8 +274,8 @@ function checkSwiftModuleSource(catalog, errors) {
     return;
   }
   const body = source.slice(start, end);
-  const mappings = [...body.matchAll(/\bSshEvents\.(\w+)/g)].map(match => match[1] ?? '');
-  const expected = catalog.map(toSwiftProperty);
+  const mappings = [...body.matchAll(/\bSshEvents\.(`?\w+`?)/g)].map(match => match[1] ?? '');
+  const expected = catalog.map(name => escapeSwiftIdentifier(toSwiftProperty(name)));
   if (JSON.stringify(mappings) !== JSON.stringify(expected)) {
     errors.push(
       `${displayPath(SWIFT_MODULE_PATH)}: Events must reference generated SshEvents constants in order`
@@ -217,7 +293,7 @@ function checkSwiftSinksSource(catalog, errors) {
     if (!catalog.includes(name)) {
       continue;
     }
-    const property = toSwiftProperty(name);
+    const property = escapeSwiftIdentifier(toSwiftProperty(name));
     if (!source.includes(`SshEvents.${property}`)) {
       errors.push(
         `${displayPath(SWIFT_SINKS_PATH)}: must emit events through generated SshEvents.${property}`

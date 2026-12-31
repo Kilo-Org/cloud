@@ -49,9 +49,14 @@ describe('SSH bridge event catalog parity', () => {
   });
 
   it('escapes the generated Swift properties from the catalog', () => {
-    const swift = generateSwiftSource(validateSshEvents(['onHostKey', 'onForwardError']));
+    const swift = generateSwiftSource(
+      validateSshEvents(['onHostKey', 'onForwardError', 'onDefault', 'onSelf', 'onInit'])
+    );
     expect(swift).toContain(`static let hostKey = "onHostKey"`);
     expect(swift).toContain(`static let forwardError = "onForwardError"`);
+    expect(swift).toContain('static let `default` = "onDefault"');
+    expect(swift).toContain('static let `self` = "onSelf"');
+    expect(swift).toContain('static let `init` = "onInit"');
   });
 
   it('rejects duplicate, malformed, and identifier-colliding event names', () => {

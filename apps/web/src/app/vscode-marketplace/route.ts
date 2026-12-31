@@ -1,8 +1,8 @@
 import { randomUUID } from 'node:crypto';
 import { after, NextResponse, type NextRequest } from 'next/server';
 import { capturePostHogBatch } from '@kilocode/web-shared/lib/posthog';
+import { INSTALL_VSCODE_URL } from '@kilocode/app-shared/support';
 
-const REDIRECT_URL = 'https://marketplace.visualstudio.com/items?itemName=kilocode.kilo-code';
 const POSTHOG_COOKIE_PATTERN = /^ph_.*_posthog$/;
 
 export const dynamic = 'force-dynamic';
@@ -30,7 +30,7 @@ function getDistinctId(request: NextRequest): string {
 
 export function GET(request: NextRequest): NextResponse {
   const distinctId = getDistinctId(request);
-  const response = NextResponse.redirect(REDIRECT_URL, 307);
+  const response = NextResponse.redirect(INSTALL_VSCODE_URL, 307);
 
   try {
     after(async () => {

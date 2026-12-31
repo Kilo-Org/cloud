@@ -4,6 +4,7 @@ import { GitBranch } from 'lucide-react';
 import { AnimatedLogo } from '@/components/AnimatedLogo';
 import { APP_URL } from '@kilocode/web-shared/lib/constants';
 import { decodePercentEncodedSegments } from '@kilocode/app-shared/percent-encoded-segments';
+import { INSTALL_ALL_OPTIONS_URL } from '@kilocode/app-shared/support';
 import { DEFAULT_SHARED_SESSION_PAGE_LIMIT, fetchSharedSession } from '@/lib/session-ingest-client';
 import { OpenInCliButton } from '@/app/share/[shareId]/open-in-cli-button';
 import { OpenInEditorButton } from '@/app/share/[shareId]/open-in-editor-button';
@@ -56,7 +57,7 @@ export default async function SharedSessionPage({
         <div className="mx-auto flex w-full max-w-3xl items-center justify-between px-4 py-2">
           <AnimatedLogo />
           <Button asChild variant="ghost" size="sm">
-            <a href="https://kilo.ai/install" target="_blank" rel="noopener noreferrer">
+            <a href={INSTALL_ALL_OPTIONS_URL} target="_blank" rel="noopener noreferrer">
               Install Kilo
             </a>
           </Button>

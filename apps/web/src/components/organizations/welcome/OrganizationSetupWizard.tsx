@@ -34,6 +34,7 @@ import {
 } from '@/lib/organizations/onboarding-steps';
 import type { OrganizationRole } from '@kilocode/web-shared/lib/organizations/organization-types';
 import { canManageOrganizationBilling } from '@kilocode/app-shared/organizations';
+import { INSTALL_CLI_URL, INSTALL_JETBRAINS_URL } from '@kilocode/app-shared/support';
 import { Alert, AlertDescription, AlertTitle } from '@/components/ui/alert';
 import { Button } from '@/components/ui/button';
 import { Card, CardContent, CardHeader } from '@/components/ui/card';
@@ -871,17 +872,13 @@ function CompletionScreen({
                     Install for VS Code
                   </OpenInExtensionButton>
                   <Button asChild variant="outline" className="min-h-control-touch sm:min-h-0">
-                    <a
-                      href="https://plugins.jetbrains.com/plugin/28350-kilo-code"
-                      target="_blank"
-                      rel="noopener noreferrer"
-                    >
+                    <a href={INSTALL_JETBRAINS_URL} target="_blank" rel="noopener noreferrer">
                       <Image src="/logos/idea.svg" alt="" width={16} height={16} />
                       Install for JetBrains
                     </a>
                   </Button>
                   <Button asChild variant="outline" className="min-h-control-touch sm:min-h-0">
-                    <a href="https://kilo.ai/install#cli" target="_blank" rel="noopener noreferrer">
+                    <a href={INSTALL_CLI_URL} target="_blank" rel="noopener noreferrer">
                       <Terminal className="size-4" />
                       Install CLI
                     </a>

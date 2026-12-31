@@ -1,6 +1,8 @@
 import { requireOptionalNativeModule } from 'expo';
 import { z } from 'zod';
 
+import SESSION_CARD_CONTRACT from '../../modules/active-agents-live-update/session-card-contract.json';
+
 /**
  * The session-notification half of the local `ActiveAgentsLiveUpdate` native
  * module: one followed session's ongoing notification
@@ -75,23 +77,64 @@ export type SessionNotificationCard = {
  * parses is dropped, which costs one notification.
  */
 /**
- * The native store writes an absent optional field as the empty string (Kotlin
- * `toJson`), so both forms read as null here. Without this, a Personal follow
- * (no organization) never matched its scope and was cancelled at every restore.
+ * The native store writes an absent optional field as the encoding this
+ * contract names (Kotlin `toJson`), so both forms read as null here. Without
+ * this, a Personal follow (no organization) never matched its scope and was
+ * cancelled at every restore.
  */
+const ABSENT_OPTIONAL_STRING = SESSION_CARD_CONTRACT.encoding.absentOptionalString;
+
+function contractField(name: string) {
+  const field = SESSION_CARD_CONTRACT.fields.find(entry => entry.name === name);
+  if (!field) {
+    throw new Error(`session-card-contract.json is missing field ${name}`);
+  }
+  return field;
+}
+
+function assertStringField(
+  field: { name: string; type: string; nullable: boolean },
+  nullable: boolean
+): void {
+  if (field.type !== 'string' || field.nullable !== nullable) {
+    throw new Error(
+      `session-card-contract.json field ${field.name} does not match the stored card schema`
+    );
+  }
+}
+
+const sessionIdField = contractField('sessionId');
+const userIdField = contractField('userId');
+const organizationIdField = contractField('organizationId');
+const approvalKeyField = contractField('approvalKey');
+assertStringField(sessionIdField, false);
+assertStringField(userIdField, true);
+assertStringField(organizationIdField, true);
+assertStringField(approvalKeyField, true);
+
+const storedRequiredStringSchema = z.string();
 const storedOptionalStringSchema = z
   .string()
   .nullable()
-  .transform(value => (value === null || value.length === 0 ? null : value));
+  .transform(value => (value === null || value === ABSENT_OPTIONAL_STRING ? null : value));
+const storedOptionalCardStringSchema = storedOptionalStringSchema.optional();
+
+const finishedUntilField = SESSION_CARD_CONTRACT.storageOnlyFields.find(
+  entry => entry.name === 'finishedUntil'
+);
+if (finishedUntilField?.type !== 'number') {
+  throw new Error('session-card-contract.json is missing the finishedUntil storage field');
+}
 
 const storedSessionCardSchema = z.object({
-  sessionId: z.string().min(1),
+  sessionId: storedRequiredStringSchema.pipe(z.string().min(1)),
   /**
    * The account the card was followed under. A record written before the card
    * kept it has no `userId`, and reads as absent: such a card cannot be placed
    * in a scope, so the restore cancels it.
    */
-  userId: storedOptionalStringSchema.optional(),
+  userId:
+    userIdField.stored === 'optional' ? storedOptionalCardStringSchema : storedOptionalStringSchema,
   organizationId: storedOptionalStringSchema,
   approvalKey: storedOptionalStringSchema,
   /**

@@ -298,7 +298,7 @@ internal object SessionNotifications {
     val shown = card.shownAt(nowMs)
     val stored = shown.toJson()
     if (timeoutMs > 0) {
-      stored.put(FINISHED_UNTIL, nowMs + timeoutMs)
+      stored.put(SessionCardContract.FINISHED_UNTIL, nowMs + timeoutMs)
     }
     val legacyRetired = state(context).getBoolean(LEGACY_RETIRED_PREFIX + card.sessionId, false)
     val staleRetiring =
@@ -531,7 +531,7 @@ internal object SessionNotifications {
   fun postQuiet(context: Context, sessionId: String, quietAtMs: Long) {
     val stored = state(context).getString(KEY_PREFIX + sessionId, null) ?: return
     val json = JSONObject(stored)
-    if (json.has(FINISHED_UNTIL)) {
+    if (json.has(SessionCardContract.FINISHED_UNTIL)) {
       return
     }
     val card = SessionNotificationCard().apply { fillFromJson(json) }
@@ -544,7 +544,7 @@ internal object SessionNotifications {
   fun restore(context: Context, sessionId: String) {
     val stored = state(context).getString(KEY_PREFIX + sessionId, null) ?: return
     val json = JSONObject(stored)
-    if (json.has(FINISHED_UNTIL)) {
+    if (json.has(SessionCardContract.FINISHED_UNTIL)) {
       return
     }
     post(context, SessionNotificationCard().apply { fillFromJson(json) }, 0, force = true)
@@ -671,9 +671,6 @@ internal object SessionNotifications {
   private fun manager(context: Context): NotificationManager =
     context.getSystemService(Context.NOTIFICATION_SERVICE) as NotificationManager
 
-  /** Stored beside a finished card: the epoch time its window ends. */
-  private const val FINISHED_UNTIL = "finishedUntil"
-
   // One request code per action kind. The session is named by each Intent's
   // data URI, so the code only has to separate the actions of one session.
   private const val OPEN_REQUEST_CODE = 0
@@ -704,52 +701,10 @@ class SessionNotificationCard : Record {
   @Field var promotion: Boolean = false
   @Field var color: String = CardStyle.PRIMARY_DAY
 
-  fun toJson(): JSONObject = JSONObject().apply {
-    put("sessionId", sessionId)
-    // Kept so a restore can place the card in the account it was followed in;
-    // never drawn (spec "Android: privacy").
-    put("userId", userId ?: "")
-    put("organizationId", organizationId ?: "")
-    put("title", title)
-    put("text", text)
-    put("subText", subText ?: "")
-    put("expandedText", expandedText ?: "")
-    put("compactText", compactText ?: "")
-    put("openLabel", openLabel)
-    put("openUrl", openUrl)
-    put("approveLabel", approveLabel ?: "")
-    put("approvalKey", approvalKey ?: "")
-    put("whenMs", whenMs)
-    put("chronometer", chronometer)
-    put("quietAtMs", quietAtMs)
-    put("quietWhenMs", quietWhenMs)
-    put("quietText", quietText ?: "")
-    put("promotion", promotion)
-    put("color", color)
-  }
+  fun toJson(): JSONObject = SessionCardContract.toJson(this)
 
   /** Read the shape `toJson` writes; the readable half of the persisted pair. */
-  fun fillFromJson(json: JSONObject) {
-    userId = optionalString(json, "userId")
-    organizationId = optionalString(json, "organizationId")
-    subText = optionalString(json, "subText")
-    expandedText = optionalString(json, "expandedText")
-    compactText = optionalString(json, "compactText")
-    approveLabel = optionalString(json, "approveLabel")
-    approvalKey = optionalString(json, "approvalKey")
-    sessionId = json.optString("sessionId")
-    title = json.optString("title")
-    text = json.optString("text")
-    openLabel = json.optString("openLabel")
-    openUrl = json.optString("openUrl")
-    whenMs = json.optDouble("whenMs", 0.0)
-    chronometer = json.optBoolean("chronometer")
-    quietAtMs = json.optDouble("quietAtMs", 0.0)
-    quietWhenMs = json.optDouble("quietWhenMs", 0.0)
-    quietText = optionalString(json, "quietText")
-    promotion = json.optBoolean("promotion")
-    color = optionalString(json, "color") ?: CardStyle.PRIMARY_DAY
-  }
+  fun fillFromJson(json: JSONObject) = SessionCardContract.fillFromJson(this, json)
 
   /**
    * The card as it shows at `nowMs`. Once a Working card's quiet window has
@@ -768,14 +723,5 @@ class SessionNotificationCard : Record {
       shown.quietAtMs = 0.0
       shown.quietText = null
     }
-  }
-
-  /**
-   * A truly absent field. `optString` answers the four-letter text "null" for a
-   * JSON null, which the app sends for every optional field it has no value for.
-   */
-  private fun optionalString(json: JSONObject, key: String): String? {
-    if (json.isNull(key)) return null
-    return json.optString(key).ifEmpty { null }
   }
 }

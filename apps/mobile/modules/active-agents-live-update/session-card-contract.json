@@ -1,0 +1,27 @@
+{
+  "fields": [
+    { "name": "sessionId", "type": "string", "nullable": false, "stored": "required" },
+    { "name": "userId", "type": "string", "nullable": true, "stored": "optional" },
+    { "name": "organizationId", "type": "string", "nullable": true, "stored": "required" },
+    { "name": "title", "type": "string", "nullable": false, "stored": "none" },
+    { "name": "text", "type": "string", "nullable": false, "stored": "none" },
+    { "name": "subText", "type": "string", "nullable": true, "stored": "none" },
+    { "name": "expandedText", "type": "string", "nullable": true, "stored": "none" },
+    { "name": "compactText", "type": "string", "nullable": true, "stored": "none" },
+    { "name": "openLabel", "type": "string", "nullable": false, "stored": "none" },
+    { "name": "openUrl", "type": "string", "nullable": false, "stored": "none" },
+    { "name": "approveLabel", "type": "string", "nullable": true, "stored": "none" },
+    { "name": "approvalKey", "type": "string", "nullable": true, "stored": "required" },
+    { "name": "whenMs", "type": "number", "nullable": false, "stored": "none" },
+    { "name": "chronometer", "type": "boolean", "nullable": false, "stored": "none" },
+    { "name": "quietAtMs", "type": "number", "nullable": false, "stored": "none" },
+    { "name": "quietWhenMs", "type": "number", "nullable": false, "stored": "none" },
+    { "name": "quietText", "type": "string", "nullable": true, "stored": "none" },
+    { "name": "promotion", "type": "boolean", "nullable": false, "stored": "none" },
+    { "name": "color", "type": "string", "nullable": false, "stored": "none" }
+  ],
+  "encoding": {
+    "absentOptionalString": ""
+  },
+  "storageOnlyFields": [{ "name": "finishedUntil", "type": "number", "optional": true }]
+}

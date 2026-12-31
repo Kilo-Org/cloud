@@ -23,8 +23,22 @@ function kotlin(file: string): string {
   return readFileSync(join(KOTLIN_DIR, file), 'utf8');
 }
 
+type CardContract = {
+  fields: { name: string; type: string; nullable: boolean; stored: string }[];
+  encoding: { absentOptionalString: string };
+  storageOnlyFields: { name: string; type: string; optional?: boolean }[];
+};
+
+const CONTRACT = JSON.parse(
+  readFileSync(
+    join(__dirname, '../../modules/active-agents-live-update/session-card-contract.json'),
+    'utf8'
+  )
+) as CardContract;
+
 const MODULE = kotlin('ActiveAgentsLiveUpdateModule.kt');
 const NOTIFICATIONS = kotlin('SessionNotifications.kt');
+const CONTRACT_KT = kotlin('SessionCardContract.kt');
 const RECEIVER = kotlin('ActiveAgentsActionReceiver.kt');
 const WORKER = kotlin('ActiveAgentsApproveWorker.kt');
 const BRIDGE = readFileSync(join(__dirname, 'session-notification.ts'), 'utf8');
@@ -56,36 +70,76 @@ function names(source: string, pattern: RegExp): string[] {
 
 describe('SessionNotificationCard', () => {
   const fields = names(body(NOTIFICATIONS, 'class SessionNotificationCard'), /@Field var (\w+)/g);
+  const contractFields = CONTRACT.fields.map(field => field.name).toSorted();
+  const nullableFields = CONTRACT.fields
+    .filter(field => field.nullable)
+    .map(field => field.name)
+    .toSorted();
 
-  it('writes and reads back every field it declares', () => {
+  it('takes its field set from the shared contract on both sides', () => {
     expect(fields.length).toBeGreaterThan(0);
-    const written = names(body(NOTIFICATIONS, 'fun toJson()'), /put\("(\w+)"/g);
-    const read = names(body(NOTIFICATIONS, 'fun fillFromJson('), /^\s+(\w+) = /gm);
+    expect(contractFields).toEqual(fields);
+    const written = names(body(CONTRACT_KT, 'fun toJson('), /put\("(\w+)"/g);
+    const read = names(body(CONTRACT_KT, 'fun fillFromJson('), /^\s+card\.(\w+) = /gm);
     expect(written).toEqual(fields);
     expect(read).toEqual(fields);
-  });
-
-  it('declares every field the JS bridge sends', () => {
     const sent = names(body(BRIDGE, 'export type SessionNotificationCard = {'), /^\s{2}(\w+): /gm);
     expect(sent).toEqual(fields);
   });
 
-  it('reads an absent optional field as absent, never as the text "null"', () => {
-    const reader = body(NOTIFICATIONS, 'fun fillFromJson(');
-    for (const field of [
-      'organizationId',
-      'subText',
-      'expandedText',
-      'quietText',
-      'compactText',
-      'approveLabel',
-      'approvalKey',
-    ]) {
-      expect(reader, `${field} must go through optionalString`).toContain(
-        `${field} = optionalString(json, "${field}")`
+  it('delegates the bridge serialization to the contract, never duplicating field keys', () => {
+    expect(body(NOTIFICATIONS, 'fun toJson()')).toContain('SessionCardContract.toJson(this)');
+    expect(body(NOTIFICATIONS, 'fun fillFromJson(')).toContain(
+      'SessionCardContract.fillFromJson(this, json)'
+    );
+    expect(NOTIFICATIONS).not.toContain('private fun optionalString(');
+    expect(body(NOTIFICATIONS, 'fun toJson()')).not.toContain('put("');
+    expect(body(NOTIFICATIONS, 'fun fillFromJson(')).not.toContain('optionalString(');
+  });
+
+  it('encodes absent optional strings through the shared contract encoding', () => {
+    expect(CONTRACT.encoding.absentOptionalString).toBe('');
+    expect(CONTRACT_KT).toContain(
+      `const val ABSENT_OPTIONAL_STRING = "${CONTRACT.encoding.absentOptionalString}"`
+    );
+    const writer = body(CONTRACT_KT, 'fun toJson(');
+    for (const field of nullableFields) {
+      expect(writer, `${field} must encode absence through the contract`).toContain(
+        `put("${field}", card.${field} ?: ABSENT_OPTIONAL_STRING)`
       );
     }
-    expect(body(NOTIFICATIONS, 'private fun optionalString(')).toContain('json.isNull(key)');
+    const reader = body(CONTRACT_KT, 'fun fillFromJson(');
+    for (const field of nullableFields) {
+      expect(reader, `${field} must go through optionalString`).toContain(
+        `card.${field} = optionalString(json, "${field}")`
+      );
+    }
+    const optionalStringReader = body(CONTRACT_KT, 'fun optionalString(');
+    expect(optionalStringReader).toContain('json.isNull(key)');
+    expect(optionalStringReader).toContain('.ifEmpty { null }');
+  });
+
+  it('drives the JS stored-card schema from the contract', () => {
+    expect(BRIDGE).toContain(
+      "import SESSION_CARD_CONTRACT from '../../modules/active-agents-live-update/session-card-contract.json'"
+    );
+    expect(BRIDGE).toContain('SESSION_CARD_CONTRACT.encoding.absentOptionalString');
+    expect(BRIDGE).toContain('value === ABSENT_OPTIONAL_STRING');
+    expect(BRIDGE).not.toContain('value.length === 0');
+    const storedFields = CONTRACT.fields
+      .filter(field => field.stored !== 'none')
+      .map(field => field.name);
+    expect(storedFields.toSorted()).toEqual([
+      'approvalKey',
+      'organizationId',
+      'sessionId',
+      'userId',
+    ]);
+    for (const field of storedFields) {
+      expect(BRIDGE, `${field} must be read from the contract`).toContain(
+        `contractField('${field}')`
+      );
+    }
   });
 
   it('parses the bridge JSON with the reader the store writes for', () => {
@@ -117,12 +171,18 @@ describe('SessionNotifications', () => {
     // survive a sign-out.
     const post = body(NOTIFICATIONS, 'fun post(');
     expect(post).toMatch(
-      /if \(timeoutMs > 0\) \{\s+stored\.put\(FINISHED_UNTIL, nowMs \+ timeoutMs\)/
+      /if \(timeoutMs > 0\) \{\s+stored\.put\(SessionCardContract\.FINISHED_UNTIL, nowMs \+ timeoutMs\)/
     );
     expect(post).toContain('putString(KEY_PREFIX + card.sessionId, stored.toString())');
     expect(post).not.toContain('editor.remove(');
-    expect(NOTIFICATIONS).toContain('private const val FINISHED_UNTIL = "finishedUntil"');
+    expect(CONTRACT.storageOnlyFields).toEqual([
+      { name: 'finishedUntil', type: 'number', optional: true },
+    ]);
+    expect(CONTRACT_KT).toContain('const val FINISHED_UNTIL = "finishedUntil"');
+    expect(NOTIFICATIONS).not.toContain('const val FINISHED_UNTIL');
+    expect(NOTIFICATIONS).toContain('SessionCardContract.FINISHED_UNTIL');
     expect(BRIDGE).toContain('finishedUntil: z.number().optional()');
+    expect(BRIDGE).toContain("entry.name === 'finishedUntil'");
   });
 
   it('persists the effective card drawn at the post clock', () => {
@@ -300,7 +360,7 @@ describe('SessionNotifications', () => {
   it('restores the persisted live card through the same native posting path', () => {
     const restore = body(NOTIFICATIONS, 'fun restore(');
     expect(restore).toContain('getString(KEY_PREFIX + sessionId, null) ?: return');
-    expect(restore).toContain('json.has(FINISHED_UNTIL)');
+    expect(restore).toContain('json.has(SessionCardContract.FINISHED_UNTIL)');
     expect(restore).toContain('fillFromJson(json)');
     expect(restore).toContain('post(context, SessionNotificationCard()');
     expect(MODULE).toContain('AsyncFunction("restoreSession")');
@@ -590,7 +650,7 @@ describe('the quiet moment of a Working card', () => {
   it('re-posts only the stored card that armed the alarm', () => {
     const quiet = body(NOTIFICATIONS, 'fun postQuiet(');
     expect(quiet).toContain('?: return');
-    expect(quiet).toContain('json.has(FINISHED_UNTIL)');
+    expect(quiet).toContain('json.has(SessionCardContract.FINISHED_UNTIL)');
     expect(quiet).toContain('card.quietAtMs.toLong() != quietAtMs');
     expect(quiet).toContain('post(context, card, 0, force = true)');
     expect(body(NOTIFICATIONS, 'private fun cancelWithEditor(')).toContain(

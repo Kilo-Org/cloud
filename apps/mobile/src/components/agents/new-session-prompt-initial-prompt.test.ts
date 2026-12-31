@@ -14,6 +14,7 @@ import '@/i18n';
 import * as ReactI18next from 'react-i18next';
 
 const layoutDirection = vi.hoisted(() => ({ isRTL: false }));
+const platform = vi.hoisted(() => ({ OS: 'ios' as string }));
 const keyboardMotion = vi.hoisted(() => ({ value: 0 }));
 const appLockStatus = vi.hoisted(() => ({
   value: 'unlocked' as 'preference-loading' | 'locked' | 'unlocked',
@@ -93,7 +94,7 @@ vi.mock('react-native', () => ({
     dismiss: vi.fn(),
   },
   I18nManager: layoutDirection,
-  Platform: { OS: 'ios' },
+  Platform: platform,
   Pressable: 'Pressable',
   Text: 'Text',
   TextInput: 'TextInput',
@@ -378,6 +379,7 @@ describe('NewSessionPrompt initialPrompt seed', () => {
     appLockStatus.value = 'unlocked';
     returnSendsMessage.current = false;
     layoutDirection.isRTL = false;
+    platform.OS = 'ios';
     dimensions.current = { fontScale: 1, height: 800, scale: 1, width: 400 };
     keyboardMotion.value = 0;
   });
@@ -594,6 +596,23 @@ describe('NewSessionPrompt initialPrompt seed', () => {
       )
     ).not.toBeNull();
     expect(findElementByType(voice, VoiceInputButton)).not.toBeNull();
+  });
+
+  it('sizes the newline control to the live platform target at render time', async () => {
+    const { NewSessionPrompt: renderPrompt } = await import('./new-session-prompt');
+    voiceInputAvailable.current = true;
+    returnSendsMessage.current = true;
+    const newlineStyle = () =>
+      findElementByType(
+        renderPrompt(defaultProps()),
+        'Pressable',
+        ReactI18next.getI18n().t('agentChat.composer.insertNewline')
+      )?.style;
+
+    platform.OS = 'ios';
+    expect(newlineStyle()).toEqual({ minHeight: 44, minWidth: 44 });
+    platform.OS = 'android';
+    expect(newlineStyle()).toEqual({ minHeight: 48, minWidth: 48 });
   });
 
   it('keeps the extracted controls unmounted for clone entry', async () => {

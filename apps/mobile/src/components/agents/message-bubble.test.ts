@@ -90,8 +90,8 @@ vi.mock('react-i18next', async importOriginal => {
   };
 });
 
-// Hoisted so the iOS size test can flip the platform OS and re-evaluate the
-// QUEUED_CONTROL_MIN_HEIGHT module constant via vi.resetModules().
+// Hoisted so the Restore size test can flip the mocked platform OS; the
+// component resolves its target height class at render time.
 const { reactNativeMock } = vi.hoisted(() => ({
   reactNativeMock: { Platform: { OS: 'android' } },
 }));
@@ -1110,7 +1110,6 @@ describe('MessageBubble queue indicator and restore', () => {
     ['ios', 'min-h-11'],
   ])('keeps Restore targeting and the minimum target on %s', async (platform, minHeight) => {
     reactNativeMock.Platform.OS = platform;
-    vi.resetModules();
     try {
       const message = userMessage('m-restore');
       let restored: StoredMessage | undefined = undefined;
@@ -1135,7 +1134,6 @@ describe('MessageBubble queue indicator and restore', () => {
       expect(restored).toBe(message);
     } finally {
       reactNativeMock.Platform.OS = 'android';
-      vi.resetModules();
     }
   });
 });

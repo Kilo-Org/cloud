@@ -14,7 +14,11 @@ function reactNativeMock() {
   return {
     ActivityIndicator: 'ActivityIndicator',
     I18nManager: { isRTL: false },
-    Platform: { OS: platformOS.os },
+    Platform: {
+      get OS() {
+        return platformOS.os;
+      },
+    },
     Pressable: 'Pressable',
     TextInput: 'TextInput',
     View: 'View',
@@ -233,22 +237,19 @@ describe('ChatComposerInputRow mounted — iOS writing-tools lock', () => {
   it('sizes the send and stop pressables to the 48dp Android hit target', async () => {
     platformOS.os = 'android';
 
-    const sendRenderer = await renderRowAfterPlatformFlip({ inputEditable: true }, reactNativeMock);
+    const sendRenderer = await renderRow({ inputEditable: true });
     const send = findByAccessibilityLabel(sendRenderer.root, 'Send message');
     const sendStyle = send?.props.style as { height: number; width: number } | undefined;
     expect(sendStyle?.height).toBe(48);
     expect(sendStyle?.width).toBe(48);
     sendRenderer.unmount();
 
-    const stopRenderer = await renderRowAfterPlatformFlip(
-      {
-        inputEditable: true,
-        isStreaming: true,
-        canSend: false,
-        hasSendableContent: false,
-      },
-      reactNativeMock
-    );
+    const stopRenderer = await renderRow({
+      inputEditable: true,
+      isStreaming: true,
+      canSend: false,
+      hasSendableContent: false,
+    });
     const stop = findByAccessibilityLabel(stopRenderer.root, 'Stop generating');
     const stopStyle = stop?.props.style as { height: number; width: number } | undefined;
     expect(stopStyle?.height).toBe(48);

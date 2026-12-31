@@ -1,10 +1,9 @@
 import { type Insets } from 'react-native';
 import { describe, expect, it, vi } from 'vitest';
 
-import { COMPOSER_VOICE_SEND_GAP_CLASS } from '@/lib/a11y/tap-target';
+import { COMPOSER_CONTROL_GAP_CLASS, COMPOSER_VOICE_SEND_GAP_CLASS } from '@/lib/a11y/tap-target';
 import { type TestRenderer } from '@/test/renderer';
 
-import { COMPOSER_CONTROL_GAP_CLASS } from './chat-composer-input-row';
 import {
   findAllByType,
   findByAccessibilityLabel,

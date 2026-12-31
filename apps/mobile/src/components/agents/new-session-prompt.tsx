@@ -24,7 +24,11 @@ import {
 } from 'react-native';
 import { useAppLockStatus } from '@/lib/app-unlock-status-context';
 import { useLiveFontScale } from '@/lib/font-scale/system-font-scale-context';
-import { textActionTargetClass, TOUCH_TARGET_DP } from '@/lib/a11y/tap-target';
+import {
+  platformTouchTargetDp,
+  textActionTargetClass,
+  TOUCH_TARGET_DP,
+} from '@/lib/a11y/tap-target';
 import { CornerDownLeft } from '@/components/ui/icons';
 import { toast } from 'sonner-native';
 import { useTranslation } from 'react-i18next';
@@ -96,8 +100,6 @@ const PROMPT_TOP_CLIP_EDGE = Platform.OS === 'ios' ? 0 : NEW_SESSION_PROMPT_VERT
 /** A sub-pixel scroll is not a hidden line above the field. */
 const PROMPT_SCROLLED_THRESHOLD = 0.5;
 const PROMPT_INPUT_MAX_CHARS = CLOUD_AGENT_PROMPT_MAX_LENGTH;
-/** Minimum pressable size: 44pt on iOS, 48dp on Android (WCAG 2.5.8 AA). */
-const PROMPT_HIT_TARGET = Platform.OS === 'android' ? 48 : 44;
 // LinearGradient is not NativeWind-mapped; the physical style objects follow
 // the skeleton.tsx overlay pattern. The band starts at the clip edge, where a
 // scrolled field cuts its topmost line, and its height comes from the scroll
@@ -750,7 +752,10 @@ export function NewSessionPrompt({
                     accessibilityRole="button"
                     accessibilityLabel={t('agentChat.composer.insertNewline')}
                     accessibilityState={{ disabled: control.draftMutationLocked }}
-                    style={{ minHeight: PROMPT_HIT_TARGET, minWidth: PROMPT_HIT_TARGET }}
+                    style={{
+                      minHeight: platformTouchTargetDp(),
+                      minWidth: platformTouchTargetDp(),
+                    }}
                     className={cn(
                       'items-center justify-center rounded-full active:opacity-70',
                       control.draftMutationLocked && 'opacity-50'

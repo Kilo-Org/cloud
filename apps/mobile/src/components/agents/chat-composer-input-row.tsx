@@ -5,7 +5,6 @@ import Animated, { FadeIn, FadeOut } from 'react-native-reanimated';
 import { useTranslation } from 'react-i18next';
 import {
   type LayoutChangeEvent,
-  Platform,
   Pressable,
   TextInput,
   type TextInputSelectionChangeEvent,
@@ -23,9 +22,11 @@ import { VoiceInputButton } from '@/components/voice-input-control';
 import { useMotionPolicy } from '@/lib/a11y/motion';
 import { REWRITTEN_INPUT_AUTO_CORRECT } from '@/lib/input-suggestions';
 import {
+  COMPOSER_CONTROL_GAP_CLASS,
   COMPOSER_CONTROL_HIT_SLOP_DP,
   COMPOSER_VOICE_SEND_GAP_CLASS,
   composerFacingHitSlop,
+  platformTouchTargetDp,
 } from '@/lib/a11y/tap-target';
 import { useThemeColors } from '@/lib/hooks/use-theme-colors';
 import { cn } from '@/lib/utils';
@@ -35,29 +36,6 @@ import { type VoiceInputStatus } from '@/lib/voice-input/voice-input-state';
 // hit slop per side, so its effective target is 28 + 20 = 48dp — Android's
 // minimum (WCAG 2.5.8 AA) — without growing the visual or the row.
 const PAPERCLIP_HIT_SLOP = { top: 10, bottom: 10, left: 10, right: 10 } as const;
-/** Minimum pressable size: 44pt on iOS, 48dp on Android (WCAG 2.5.8 AA). */
-const CONTROL_HIT_TARGET = Platform.OS === 'android' ? 48 : 44;
-/**
- * Leading gap between the controls of this row, as a class: `ms-3` is the
- * `COMPOSER_CONTROL_GAP_DP` of `@/lib/a11y/tap-target` (0.75rem at
- * NativeWind's 14pt rem). It is a START-side margin, not a physical `ml-`,
- * so it stays on the side a control faces its neighbour on when the row
- * mirrors under RTL (`marginInlineStart` resolves to Yoga Start in both
- * directions; `screen-header.tsx` documents the same choice). That gap is
- * wider than the facing hit slop of the row's own controls
- * (`COMPOSER_CONTROL_HIT_SLOP_DP`), so neighbouring controls keep separate tap
- * areas. Without it a control renders flush against the one before it: the
- * microphone and the send/stop circles merged into a single shape and their
- * tap areas overlapped (spot check e1 / e1-en-two-msg). Every control but the
- * leading paperclip carries this same class — the paperclip only ever meets
- * the input, whose own start margin is the gap after it — so the input and each
- * trailing control sit one gap apart and a trailing control added without it
- * cannot sit flush against its neighbour again. The one exception is the
- * send/stop control after the voice toggle: that pair sits
- * `COMPOSER_VOICE_SEND_GAP_CLASS` apart and zeroes the slop on the side the
- * send control faces it on.
- */
-export const COMPOSER_CONTROL_GAP_CLASS = 'ms-3';
 
 /** The pan gesture object `Gesture.Pan()` builds; RNGH exports no name for it. */
 type DismissKeyboardPanGesture = ReturnType<typeof Gesture.Pan>;
@@ -172,6 +150,7 @@ export function ChatComposerInputRow({
 }: Readonly<ChatComposerInputRowProps>) {
   const colors = useThemeColors();
   const { t } = useTranslation();
+  const controlTarget = platformTouchTargetDp();
   const { reducedMotion } = useMotionPolicy();
   const inputScrollable = shouldEnableComposerInputScroll(measureHeight, maxInputHeight);
   const stopDisabled = disabled && !canRetryStop;
@@ -307,7 +286,7 @@ export function ChatComposerInputRow({
               accessibilityRole="button"
               accessibilityLabel={t('agentChat.composer.insertNewline')}
               accessibilityState={{ disabled: !inputEditable }}
-              style={{ minHeight: CONTROL_HIT_TARGET, minWidth: CONTROL_HIT_TARGET }}
+              style={{ minHeight: controlTarget, minWidth: controlTarget }}
               className={cn(
                 'items-center justify-center rounded-full active:opacity-70',
                 !inputEditable && 'opacity-50'
@@ -345,7 +324,7 @@ export function ChatComposerInputRow({
                 accessibilityRole="button"
                 accessibilityLabel={t('agentChat.composer.stopGenerating')}
                 accessibilityState={{ disabled: stopDisabled }}
-                style={{ height: CONTROL_HIT_TARGET, width: CONTROL_HIT_TARGET }}
+                style={{ height: controlTarget, width: controlTarget }}
                 className={cn(
                   'items-center justify-center rounded-full bg-neutral-400 active:opacity-70 dark:bg-neutral-500',
                   stopDisabled && 'opacity-50'
@@ -371,7 +350,7 @@ export function ChatComposerInputRow({
                 accessibilityLabel={t('common.sendMessage')}
                 accessibilityHint={sendDisabledReason ?? undefined}
                 accessibilityState={{ disabled: !canSend, busy: isSending }}
-                style={{ height: CONTROL_HIT_TARGET, width: CONTROL_HIT_TARGET }}
+                style={{ height: controlTarget, width: controlTarget }}
                 className={`items-center justify-center rounded-full active:opacity-70 ${
                   canSend ? 'bg-accent-soft' : 'bg-control-idle'
                 }`}

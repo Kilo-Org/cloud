@@ -2,14 +2,14 @@
 import { memo, useCallback, useMemo } from 'react';
 import { type Part, type PreparationAttempt, type StoredMessage } from '@kilocode/cloud-agent-sdk';
 import { AlertCircle, Clock } from '@/components/ui/icons';
-import { type AccessibilityActionEvent, Platform, Pressable, View } from 'react-native';
+import { type AccessibilityActionEvent, Pressable, View } from 'react-native';
 import { useTranslation } from 'react-i18next';
 
 import { AddCreditsRow } from '@/components/add-credits-row';
 import { Bubble } from '@/components/ui/bubble';
 import { Button } from '@/components/ui/button';
 import { Text } from '@/components/ui/text';
-import { STATE_ACTION_CLASS } from '@/lib/a11y/tap-target';
+import { queuedRestoreMinHeightClass, STATE_ACTION_CLASS } from '@/lib/a11y/tap-target';
 import { type RemoteMcpToolView } from '@/lib/chat/remote-mcp-state';
 import { type AddCreditsDestination, addCreditsProps } from '@/lib/credits/add-credits-destination';
 import { useThemeColors } from '@/lib/hooks/use-theme-colors';
@@ -45,9 +45,6 @@ import { ChildSessionCallbackCard } from './child-session-callback-card';
 import { type OpenChildSession } from './child-session-section';
 import { parseRuntimeContinuationMessage } from './runtime-continuation';
 import { RuntimeContinuationCard } from './runtime-continuation-card';
-
-/** Restore keeps the platform minimum target despite the compact button size. */
-const QUEUED_CONTROL_MIN_HEIGHT = Platform.OS === 'android' ? 'min-h-12' : 'min-h-11';
 
 type MessageBubbleProps = {
   message: StoredMessage;
@@ -537,7 +534,7 @@ function MessageBubbleImpl({
                     <Button
                       variant="outline"
                       size="sm"
-                      className={QUEUED_CONTROL_MIN_HEIGHT}
+                      className={queuedRestoreMinHeightClass()}
                       accessibilityRole="button"
                       accessibilityLabel={t('agentChat.messageBubble.restoreQueuedAccessibility')}
                       onPress={() => {

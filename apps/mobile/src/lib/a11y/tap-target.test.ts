@@ -28,6 +28,7 @@ import {
   COMPACT_H11_FRAME_DP,
   COMPACT_H11_HIT_SLOP_DP,
   compactControlTargetDp,
+  COMPOSER_CONTROL_GAP_CLASS,
   COMPOSER_CONTROL_GAP_DP,
   COMPOSER_CONTROL_HIT_SLOP_DP,
   COMPOSER_VOICE_SEND_GAP_CLASS,
@@ -65,6 +66,8 @@ import {
   LINE_ACTION_OVERLAY_CLASS,
   LINE_ACTION_REACH_DP,
   MIN_TAP_TARGET_DP,
+  platformTouchTargetDp,
+  queuedRestoreMinHeightClass,
   ROW_TARGET_CLASS,
   SECTION_ACTION_BOX_CLASS,
   SECTION_ACTION_FRAME_DP,
@@ -707,6 +710,20 @@ describe('composer input row control separation', () => {
     // `ms-3` is 0.75rem, and NativeWind's rem measures 14pt on device, so the
     // constant and the class have to move together.
     expect(COMPOSER_CONTROL_GAP_DP).toBe(0.75 * 14);
+    expect(COMPOSER_CONTROL_GAP_CLASS).toBe('ms-3');
+  });
+
+  it('resolves the platform target and Restore height class at call time', () => {
+    try {
+      platform.OS = 'ios';
+      expect(platformTouchTargetDp()).toBe(TOUCH_TARGET_DP);
+      expect(queuedRestoreMinHeightClass()).toBe('min-h-11');
+      platform.OS = 'android';
+      expect(platformTouchTargetDp()).toBe(ICON_TARGET_DP);
+      expect(queuedRestoreMinHeightClass()).toBe('min-h-12');
+    } finally {
+      platform.OS = 'ios';
+    }
   });
 
   it('leaves positive clearance between two adjacent controls tap areas', () => {

@@ -506,9 +506,14 @@ export function textActionTargetClass(): string {
   return Platform.OS === 'android' ? 'min-h-[48px] min-w-[48px]' : 'min-h-[44px] min-w-[44px]';
 }
 
+/** Platform minimum touch target in dp: 44pt on iOS, 48dp on Android. */
+export function platformTouchTargetDp(): number {
+  return Platform.OS === 'android' ? ICON_TARGET_DP : TOUCH_TARGET_DP;
+}
+
 /** The target {@link textActionTargetClass} renders, in dp, on the live platform. */
 export function textActionTargetDp(): number {
-  return Platform.OS === 'android' ? ICON_TARGET_DP : TOUCH_TARGET_DP;
+  return platformTouchTargetDp();
 }
 
 /**
@@ -926,6 +931,14 @@ export const COMPOSER_CONTROL_HIT_SLOP_DP = 6;
  * the send/stop circles merged into one shape).
  */
 export const COMPOSER_CONTROL_GAP_DP = 10.5;
+
+/** Leading gap class for the composer input row, matching {@link COMPOSER_CONTROL_GAP_DP}. */
+export const COMPOSER_CONTROL_GAP_CLASS = 'ms-3';
+
+/** Restore keeps the platform minimum target despite the compact button size. */
+export function queuedRestoreMinHeightClass(): string {
+  return Platform.OS === 'android' ? 'min-h-12' : 'min-h-11';
+}
 
 /**
  * Clearance between the tap areas of two adjacent composer input-row controls,

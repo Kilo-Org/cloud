@@ -462,6 +462,23 @@ describe('the smallest-file cache', () => {
     const [secondFiles, thirdFiles] = await Promise.all([second, third]);
     expect(thirdFiles).toBe(secondFiles);
   });
+
+  it('aborts a dropped in-flight tree fetch', async () => {
+    fetchMock.mockImplementation(
+      (_input, init) =>
+        new Promise<Response>((_resolve, reject) => {
+          rejectOnAbort(init, reject);
+        })
+    );
+
+    const invalidated = loadRepoGgufFiles(REPO, REVISION, new AbortController().signal);
+    invalidateSmallestDownload(REPO);
+    await expect(invalidated).rejects.toMatchObject({ name: 'AbortError' });
+
+    const cleared = loadRepoGgufFiles('acme/second', REVISION, new AbortController().signal);
+    clearSmallestDownloadCache();
+    await expect(cleared).rejects.toMatchObject({ name: 'AbortError' });
+  });
 });
 
 describe('sharing repository trees across parameter counts and views', () => {

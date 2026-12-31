@@ -34,6 +34,7 @@ type PendingTreeFetch = {
   readonly promise: Promise<readonly HfFile[]>;
   subscribers: number;
   settled: boolean;
+  dropped: boolean;
 };
 
 type TreeRow = { readonly key: string; readonly parameters: number | undefined };
@@ -82,21 +83,30 @@ function writeTreeCache(key: string, files: readonly HfFile[]): void {
   }
 }
 
-/** Drops every cached tree for one repository, whatever its revision. */
+/** Drops every cached tree and cancels every in-flight fetch for one repository. */
 export function invalidateSmallestDownload(id: string): void {
   const prefix = `${id}\u0000`;
-  for (const map of [cache, inFlight]) {
-    for (const key of map.keys()) {
-      if (key.startsWith(prefix)) {
-        map.delete(key);
-      }
+  for (const key of cache.keys()) {
+    if (key.startsWith(prefix)) {
+      cache.delete(key);
+    }
+  }
+  for (const [key, entry] of inFlight) {
+    if (key.startsWith(prefix)) {
+      entry.dropped = true;
+      inFlight.delete(key);
+      entry.controller.abort();
     }
   }
 }
 
-/** Drops every cached tree. */
+/** Drops every cached tree and cancels every in-flight fetch. */
 export function clearSmallestDownloadCache(): void {
   cache.clear();
+  for (const entry of inFlight.values()) {
+    entry.dropped = true;
+    entry.controller.abort();
+  }
   inFlight.clear();
 }
 
@@ -150,7 +160,13 @@ async function waitForTree(
 function startTreeFetch(id: string, revision: string, key: string): PendingTreeFetch {
   const controller = new AbortController();
   const { promise, resolve, reject } = Promise.withResolvers<readonly HfFile[]>();
-  const entry: PendingTreeFetch = { controller, promise, subscribers: 0, settled: false };
+  const entry: PendingTreeFetch = {
+    controller,
+    promise,
+    subscribers: 0,
+    settled: false,
+    dropped: false,
+  };
   inFlight.set(key, entry);
   const awaitWithoutUnhandledRejection = async (): Promise<void> => {
     try {
@@ -164,7 +180,9 @@ function startTreeFetch(id: string, revision: string, key: string): PendingTreeF
   void (async () => {
     try {
       const tree = await hfGet(hfTreeUrl(id, revision), controller.signal);
-      if (controller.signal.aborted) {
+      // A dropped fetch that still resolves may settle its existing waiters, but the
+      // cache guard below keeps its stale tree out of the cache.
+      if (controller.signal.aborted && !entry.dropped) {
         throw abortReason(controller.signal);
       }
       const files = readGgufFiles(tree.body);

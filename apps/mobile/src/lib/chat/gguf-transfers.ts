@@ -23,6 +23,22 @@ export type GgufTransfer = {
   readonly sha256: string | undefined;
 };
 
+/** The running states of a download in progress. */
+type GgufRunningState = 'downloading' | 'resuming' | 'pausing' | 'paused' | 'verifying';
+
+/** The one lifecycle state of a download in progress. */
+export type GgufLifecycle =
+  | { readonly state: GgufRunningState; readonly restarted: boolean }
+  | { readonly state: 'cancelling' | 'stopping-space' };
+
+function restarted(lifecycle: GgufLifecycle): boolean {
+  return 'restarted' in lifecycle && lifecycle.restarted;
+}
+
+function running(state: GgufRunningState, lifecycle: GgufLifecycle): GgufLifecycle {
+  return { state, restarted: restarted(lifecycle) };
+}
+
 /** The download in progress, as the store drives it. */
 export type GgufActiveDownload = {
   readonly fileId: string;
@@ -33,17 +49,10 @@ export type GgufActiveDownload = {
   /** Bytes of the transfers already finished. */
   done: number;
   task: GgufDownloadTask;
-  phase: GgufDownload['phase'];
+  lifecycle: GgufLifecycle;
   /** Progress of the transfer in progress. */
   written: number;
   total: number;
-  /** Why the store itself ended the task, as opposed to a network failure. */
-  stop: 'cancel' | 'space' | undefined;
-  /** Set while a paused download resumes; a refused resume starts once more from zero. */
-  resuming: boolean;
-  /** Set between a pause request and the task reporting itself paused. */
-  pausing: boolean;
-  restarted: boolean;
   /** How many times the transfer in progress has been started from zero. */
   attempts: number;
 };
@@ -59,13 +68,9 @@ export function activeDownload(input: {
     ...input,
     step: 0,
     done: 0,
-    phase: 'downloading',
+    lifecycle: { state: 'downloading', restarted: false },
     written: 0,
     total: input.transfers[0]?.expected ?? 0,
-    stop: undefined,
-    resuming: false,
-    pausing: false,
-    restarted: false,
     attempts: 1,
   };
 }
@@ -161,7 +166,7 @@ export function clearPartials(storage: GgufStorage, transfers: readonly GgufTran
 export function advanceTransfer(download: GgufActiveDownload, size: number): void {
   download.done += size;
   download.step += 1;
-  download.restarted = false;
+  download.lifecycle = { state: 'downloading', restarted: false };
   download.attempts = 1;
 }
 
@@ -265,14 +270,46 @@ export function expectedBytes(transfers: readonly GgufTransfer[]): number | unde
   return sum;
 }
 
-/** A transfer a pause can still act on: running, and not already stopping. */
-function pausable(download: GgufActiveDownload): boolean {
-  return download.phase === 'downloading' && download.stop === undefined && !download.pausing;
+/** The public phase of a download's lifecycle. */
+export function downloadPhase(download: GgufActiveDownload): GgufDownload['phase'] {
+  if (download.lifecycle.state === 'paused') {
+    return 'paused';
+  }
+  return download.lifecycle.state === 'verifying' ? 'verifying' : 'downloading';
 }
 
-/** A transfer a resume can act on: paused, and not stopping. */
-function resumable(download: GgufActiveDownload): boolean {
-  return download.phase === 'paused' && download.stop === undefined;
+/** Whether a progress report still belongs to the running transfer. */
+export function acceptsProgress(download: GgufActiveDownload): boolean {
+  return (
+    download.lifecycle.state === 'downloading' ||
+    download.lifecycle.state === 'resuming' ||
+    download.lifecycle.state === 'pausing'
+  );
+}
+
+/** Bytes arriving after a resume mean the server accepted it. */
+export function recordProgress(download: GgufActiveDownload): void {
+  if (download.lifecycle.state === 'resuming') {
+    download.lifecycle = running('downloading', download.lifecycle);
+  }
+}
+
+/** Ends the task for a reason; a cancel wins over a low-space stop. */
+export function markStopping(download: GgufActiveDownload, reason: 'cancel' | 'space'): void {
+  if (reason === 'space' && !acceptsProgress(download)) {
+    return;
+  }
+  download.lifecycle = reason === 'cancel' ? { state: 'cancelling' } : { state: 'stopping-space' };
+}
+
+/** Marks the current transfer as one restarted from zero after a refused resume. */
+export function markRestarted(download: GgufActiveDownload): void {
+  download.lifecycle = { state: 'downloading', restarted: true };
+}
+
+/** Marks every transfer as whole and ready for verification. */
+export function markVerifying(download: GgufActiveDownload): void {
+  download.lifecycle = running('verifying', download.lifecycle);
 }
 
 /**
@@ -281,14 +318,15 @@ function resumable(download: GgufActiveDownload): boolean {
  * of the controls staying dead. True when the download's state changed.
  */
 export function requestPause(download: GgufActiveDownload): boolean {
-  if (!pausable(download)) {
+  if (download.lifecycle.state !== 'downloading' && download.lifecycle.state !== 'resuming') {
     return false;
   }
-  download.pausing = true;
+  const previous = download.lifecycle;
+  download.lifecycle = running('pausing', previous);
   try {
     download.task.pause();
   } catch {
-    download.pausing = false;
+    download.lifecycle = previous;
   }
   return true;
 }
@@ -301,8 +339,7 @@ export function transferStart(download: GgufActiveDownload): GgufTransfer {
   const transfer = currentTransfer(download);
   download.written = 0;
   download.total = transfer.expected ?? 0;
-  download.resuming = false;
-  download.pausing = false;
+  download.lifecycle = running('downloading', download.lifecycle);
   return transfer;
 }
 
@@ -326,18 +363,16 @@ export function openTransfer(
 
 /** Moves a paused download back to downloading. False when it cannot resume. */
 export function requestResume(download: GgufActiveDownload): boolean {
-  if (!resumable(download)) {
+  if (download.lifecycle.state !== 'paused') {
     return false;
   }
-  download.phase = 'downloading';
-  download.resuming = true;
+  download.lifecycle = running('resuming', download.lifecycle);
   return true;
 }
 
 /** The task answered its pause: the download is paused and no request is in flight. */
 export function markPaused(download: GgufActiveDownload): void {
-  download.phase = 'paused';
-  download.pausing = false;
+  download.lifecycle = running('paused', download.lifecycle);
 }
 
 /** One bar for the whole model: the finished transfers, the current one, and those to come. */
@@ -348,14 +383,17 @@ export function downloadProgress(download: GgufActiveDownload): GgufDownload {
   return {
     fileId: download.fileId,
     name: download.name,
-    phase: download.phase,
+    phase: downloadPhase(download),
     // A pause or a cancel the task has not answered yet: the buttons that ask for it are spent.
-    pending: download.pausing || download.stop !== undefined,
+    pending:
+      download.lifecycle.state === 'pausing' ||
+      download.lifecycle.state === 'cancelling' ||
+      download.lifecycle.state === 'stopping-space',
     written: download.done + download.written,
     total: download.total > 0 ? download.done + download.total + later : 0,
     // `again()` counts the attempt before it starts the transfer from zero, and
     // a refused resume drops the partial the same way (`restart()`), so either
     // backwards move is published as the retry that explains it.
-    retrying: download.attempts > FIRST_ATTEMPT || download.restarted,
+    retrying: download.attempts > FIRST_ATTEMPT || restarted(download.lifecycle),
   };
 }

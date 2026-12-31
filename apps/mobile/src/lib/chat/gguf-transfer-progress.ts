@@ -4,7 +4,13 @@
  */
 
 import { type GgufStorage, STORAGE_HEADROOM_BYTES } from './gguf-records';
-import { type GgufActiveDownload as Active, currentTransfer } from './gguf-transfers';
+import {
+  acceptsProgress,
+  type GgufActiveDownload as Active,
+  currentTransfer,
+  markStopping,
+  recordProgress,
+} from './gguf-transfers';
 
 /** The byte counts a native transfer reports. */
 type TransferProgress = { readonly bytesWritten: number; readonly totalBytes: number };
@@ -65,7 +71,7 @@ export function createProgressReporter(input: ProgressReporterInput): GgufProgre
           !flush ||
           latest === undefined ||
           input.activeDownload() !== latest ||
-          latest.phase !== 'downloading'
+          !acceptsProgress(latest)
         ) {
           return;
         }
@@ -90,12 +96,11 @@ export function createProgressReporter(input: ProgressReporterInput): GgufProgre
         if (
           current === undefined ||
           input.activeDownload() !== current ||
-          current.phase !== 'downloading'
+          !acceptsProgress(current)
         ) {
           return;
         }
-        // Bytes arriving after a resume mean the server accepted it.
-        current.resuming = false;
+        recordProgress(current);
         const { expected } = currentTransfer(current);
         const firstLength = current.total <= 0 && progress.totalBytes > 0;
         current.written = progress.bytesWritten;
@@ -103,7 +108,7 @@ export function createProgressReporter(input: ProgressReporterInput): GgufProgre
         if (firstLength && expected === undefined) {
           const room = input.storage.freeBytes();
           if (room < current.total - current.written + STORAGE_HEADROOM_BYTES) {
-            current.stop = 'space';
+            markStopping(current, 'space');
             cancel();
             current.task.cancel();
             return;

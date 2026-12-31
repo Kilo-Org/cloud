@@ -22,6 +22,9 @@ import {
   expectedBytes,
   fitsOnDevice,
   markPaused,
+  markRestarted,
+  markStopping,
+  markVerifying,
   mayRetryTransfer,
   openTransfer,
   requestPause,
@@ -183,7 +186,7 @@ export function ggufDownloads({
       return;
     }
     // Only a whole file is worth reading, so a retried transfer still reads as a download.
-    download.phase = 'verifying';
+    markVerifying(download);
     publish();
     await verify(download, download.done + size);
   };
@@ -194,7 +197,7 @@ export function ggufDownloads({
   /** A resume the server refused: drop the partial file and download it again from zero. */
   const restart = (download: Active) => {
     removeQuietly(storage, currentTransfer(download).part);
-    download.restarted = true;
+    markRestarted(download);
     begin(download);
   };
 
@@ -211,17 +214,17 @@ export function ggufDownloads({
     // download was already meant to end. A cancel leaves no row behind, and a
     // low-space stop is the download's failure.
     const ended = !outcome.ok || outcome.value === null;
-    if (ended && download.stop === 'cancel') {
+    if (ended && download.lifecycle.state === 'cancelling') {
       discard(download);
       publish();
       return;
     }
-    if (ended && download.stop === 'space') {
+    if (ended && download.lifecycle.state === 'stopping-space') {
       fail(download, 'space');
       return;
     }
     if (!outcome.ok) {
-      if (download.resuming && !download.restarted) {
+      if (download.lifecycle.state === 'resuming') {
         restart(download);
       } else {
         fail(download, 'network');
@@ -331,12 +334,13 @@ export function ggufDownloads({
     },
     cancel: (fileId: string) => {
       const download = active;
-      if (download?.fileId !== fileId || download.phase === 'verifying') {
+      if (download?.fileId !== fileId || download.lifecycle.state === 'verifying') {
         return;
       }
-      download.stop = 'cancel';
+      const paused = download.lifecycle.state === 'paused';
+      markStopping(download, 'cancel');
       download.task.cancel();
-      if (download.phase === 'paused') {
+      if (paused) {
         // A paused task has no pending promise left to reject.
         discard(download);
         publish();

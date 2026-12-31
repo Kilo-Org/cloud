@@ -11,7 +11,7 @@ import { CLOUD_AGENT_PROMPT_MAX_LENGTH } from '@kilocode/cloud-agent-sdk/limits'
 import { type SlashCommandInfo } from '@kilocode/cloud-agent-sdk';
 import type * as ReactI18next from 'react-i18next';
 import type * as ScreenInsets from '@/lib/screen-insets';
-import '@/i18n';
+import { i18n } from '@/i18n';
 import { type ChatComposer } from './chat-composer';
 
 // A remote catalog that advertises safe session detach, so /exit and /quit
@@ -30,6 +30,20 @@ const safeAreaInsets = vi.hoisted(() => ({ bottom: 0, left: 0, right: 0, top: 0 
 const styleSideInsets = vi.hoisted(() => ({ left: 0, right: 0 }));
 const voiceStatus = vi.hoisted(() => ({ value: 'idle' }));
 const announceForAccessibility = vi.hoisted(() => vi.fn());
+const sonnerToastMock = vi.hoisted(() => ({ error: vi.fn() }));
+const clipboardPasteOptions = vi.hoisted(() => ({
+  current: null as { onFailure: (reason: string) => void } | null,
+}));
+const uploadState = vi.hoisted(() => ({
+  attachments: [] as { status: string; terminal?: boolean }[],
+  hasFailedAttachments: false,
+  isUploading: false,
+  uploadPending: async () => ({
+    ok: true as boolean,
+    wire: undefined,
+    submission: undefined,
+  }),
+}));
 const TEXT_DIRECTIONS = [
   { direction: 'LTR', isRTL: false, style: undefined },
   {
@@ -151,8 +165,8 @@ vi.mock('react-i18next', async importOriginal => {
   return {
     ...actual,
     useTranslation: () => {
-      const i18n = actual.getI18n();
-      return { t: i18n.t.bind(i18n), i18n };
+      const instance = actual.getI18n();
+      return { t: instance.t.bind(instance), i18n: instance };
     },
   };
 });
@@ -235,7 +249,7 @@ vi.mock('@expo/react-native-action-sheet', () => ({
 }));
 
 vi.mock('sonner-native', () => ({
-  toast: { error: vi.fn() },
+  toast: sonnerToastMock,
 }));
 
 // ── sub-components (presentation only; the composer logic is under test) ───
@@ -350,7 +364,7 @@ vi.mock('@/lib/app-unlock-status-context', () => ({
 
 vi.mock('@/lib/agent-attachments/use-agent-attachment-upload', () => ({
   useAgentAttachmentUpload: () => ({
-    attachments: [],
+    attachments: uploadState.attachments,
     addCandidates: vi.fn(async () => undefined),
     removeAttachment: vi.fn(() => undefined),
     retryAttachment: vi.fn(() => undefined),
@@ -358,13 +372,9 @@ vi.mock('@/lib/agent-attachments/use-agent-attachment-upload', () => ({
     reorderAttachments: uploadReorderAttachmentsMock,
     reset: vi.fn(() => undefined),
     commitSent: vi.fn(() => undefined),
-    isUploading: false,
-    hasFailedAttachments: false,
-    uploadPending: vi.fn(async () => ({
-      ok: true,
-      wire: undefined,
-      submission: undefined,
-    })),
+    isUploading: uploadState.isUploading,
+    hasFailedAttachments: uploadState.hasFailedAttachments,
+    uploadPending: vi.fn(uploadState.uploadPending),
   }),
 }));
 
@@ -377,11 +387,16 @@ vi.mock('@/lib/agent-attachments/use-clipboard-image-hint', () => ({
 }));
 
 vi.mock('@/lib/agent-attachments/use-clipboard-paste', () => ({
-  useClipboardPaste: () => ({
-    visible: false,
-    refresh: vi.fn(),
-    paste: vi.fn(),
-  }),
+  clipboardPasteFailureMessage: (reason: string) =>
+    reason === 'empty' ? 'Clipboard paste failed' : null,
+  useClipboardPaste: (options: { onFailure: (reason: string) => void }) => {
+    clipboardPasteOptions.current = options;
+    return {
+      visible: false,
+      refresh: vi.fn(),
+      paste: vi.fn(),
+    };
+  },
 }));
 
 vi.mock('@/lib/agent-attachments/validate', () => ({
@@ -652,6 +667,15 @@ beforeEach(() => {
   safeAreaInsets.top = 0;
   styleSideInsets.left = 0;
   styleSideInsets.right = 0;
+  clipboardPasteOptions.current = null;
+  uploadState.attachments = [];
+  uploadState.hasFailedAttachments = false;
+  uploadState.isUploading = false;
+  uploadState.uploadPending = async () => ({
+    ok: true,
+    wire: undefined,
+    submission: undefined,
+  });
 });
 
 // The restore contract has one axis: whether the host resolved a draft. Both
@@ -1441,6 +1465,63 @@ describe('ChatComposer voice status', () => {
     await mount(makeProps({}));
 
     expect(announceForAccessibility).toHaveBeenCalledWith('Transcribing…');
+  });
+});
+
+describe('ChatComposer announced errors', () => {
+  it('announces clipboard paste failures in addition to showing the toast', async () => {
+    await mount(makeProps({}));
+
+    clipboardPasteOptions.current?.onFailure('empty');
+
+    expect(announceForAccessibility).toHaveBeenCalledWith('Clipboard paste failed');
+    expect(sonnerToastMock.error).toHaveBeenCalledWith('Clipboard paste failed', undefined);
+  });
+
+  it('announces when failed attachments block sending', async () => {
+    uploadState.hasFailedAttachments = true;
+    const render = await mount(makeProps({}));
+
+    requireInputRowOnChangeText(render)('hello');
+    requireInputRowOnSubmit(render)();
+    await settle();
+
+    const message = i18n.t('agentChat.composer.removeFailedAttachments');
+    expect(announceForAccessibility).toHaveBeenCalledWith(message);
+    expect(sonnerToastMock.error).toHaveBeenCalledWith(message, undefined);
+  });
+
+  it('announces when the selected model cannot read attached images', async () => {
+    uploadState.attachments = [{ status: 'uploaded' }];
+    const render = await mount(
+      makeProps({ attachmentsEnabled: false, attachmentDelivery: 'local' })
+    );
+
+    requireInputRowOnChangeText(render)('hello');
+    requireInputRowOnSubmit(render)();
+    await settle();
+
+    const message = i18n.t('agentChat.composer.modelCannotReadImages');
+    expect(announceForAccessibility).toHaveBeenCalledWith(message);
+    expect(sonnerToastMock.error).toHaveBeenCalledWith(message, undefined);
+  });
+
+  it('announces when pending uploads block sending', async () => {
+    uploadState.isUploading = true;
+    uploadState.uploadPending = async () => ({
+      ok: false,
+      wire: undefined,
+      submission: undefined,
+    });
+    const render = await mount(makeProps({}));
+
+    requireInputRowOnChangeText(render)('hello');
+    requireInputRowOnSubmit(render)();
+    await settle();
+
+    const message = i18n.t('agentChat.composer.waitForUploads');
+    expect(announceForAccessibility).toHaveBeenCalledWith(message);
+    expect(sonnerToastMock.error).toHaveBeenCalledWith(message, undefined);
   });
 });
 

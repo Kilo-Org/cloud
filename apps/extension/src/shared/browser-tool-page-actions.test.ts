@@ -1826,7 +1826,7 @@ describe('browser-tool-page-actions', () => {
 
     it('returns large nested CDP results without serializing them', () => {
       const large = {
-        items: Array.from({ length: 500 }, (_, index) => ({ index, label: `row-${index}` })),
+        items: Array.from({ length: 500 }, (_item, index) => ({ index, label: `row-${index}` })),
       };
       const spy = vi.spyOn(JSON, 'stringify');
       let result: EvalTabResult | null = null;

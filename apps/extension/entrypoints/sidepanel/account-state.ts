@@ -14,6 +14,25 @@ import { clearPendingApproval } from './pending-approval';
 import { clearRemoteMcpSessionPool } from './remote-mcp-client';
 import { workflowRunRequestAtom } from './workflow-settings-state';
 
+interface OptionalKeyStorageArea {
+  getKeys?: () => Promise<string[]>;
+}
+
+const accountStorageArea: AccountStorageArea = {
+  getKeys: async base => {
+    const area: OptionalKeyStorageArea = browser.storage[base];
+    if (area.getKeys !== undefined) {
+      return area.getKeys();
+    }
+    // Older browser builds do not expose key-only enumeration.
+    // WXT snapshot keys are unprefixed like `getKeys`, so cleanup re-adds `local:` identically.
+    return Object.keys(await storage.snapshot(base));
+  },
+  removeItems: keys => storage.removeItems(keys),
+  setItem: (key, value) => storage.setItem(key, value),
+  snapshot: base => storage.snapshot(base),
+};
+
 /*
  * Every store that belongs to the signed-in account: its storage.local keys,
  * per-conversation drafts and usage, the persisted draft mirror, and the cached
@@ -21,13 +40,6 @@ import { workflowRunRequestAtom } from './workflow-settings-state';
  * with a new account-scoped store is only ever edited here. The in-memory
  * stores are cleared even when the storage removal fails.
  */
-const accountStorageArea: AccountStorageArea = {
-  getKeys: base => browser.storage[base].getKeys(),
-  removeItems: keys => storage.removeItems(keys),
-  setItem: (key, value) => storage.setItem(key, value),
-  snapshot: base => storage.snapshot(base),
-};
-
 export const clearAccountScopedState = async (
   queryClient: QueryClient,
   subject: string | null

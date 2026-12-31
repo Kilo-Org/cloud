@@ -35,18 +35,26 @@ import {
 } from './pending-approval';
 import { workflowRunRequestAtom } from './workflow-settings-state';
 
-const harness = vi.hoisted(() => ({
-  control: { failRemoveItems: false },
-  localStore: new Map<string, unknown>(),
-}));
+const harness = vi.hoisted(() => {
+  const localStore = new Map<string, unknown>();
+
+  const browserStorageLocal: { getKeys?: (() => string[]) | undefined } = {
+    getKeys: () => [...localStore.keys()].map(key => key.replace(/^local:/, '')),
+  };
+
+  return {
+    browserStorageLocal,
+    control: { failRemoveItems: false },
+    localStore,
+    snapshotBases: [] as string[],
+  };
+});
 
 // eslint-disable-next-line vitest/prefer-import-in-mock, jest/no-untyped-mock-factory
 vi.mock('#imports', () => ({
   browser: {
     storage: {
-      local: {
-        getKeys: () => [...harness.localStore.keys()].map(key => key.replace(/^local:/, '')),
-      },
+      local: harness.browserStorageLocal,
     },
   },
   storage: {
@@ -67,10 +75,12 @@ vi.mock('#imports', () => ({
     setItem: (key: string, value: unknown) => {
       harness.localStore.set(key, value);
     },
-    snapshot: () =>
-      Object.fromEntries(
+    snapshot: (base: string) => {
+      harness.snapshotBases.push(base);
+      return Object.fromEntries(
         [...harness.localStore.entries()].map(([key, value]) => [key.replace(/^local:/, ''), value])
-      ),
+      );
+    },
   },
 }));
 
@@ -184,11 +194,35 @@ describe('account scoped state cleanup', () => {
   beforeEach(() => {
     harness.control.failRemoveItems = false;
     harness.localStore.clear();
+    harness.snapshotBases.length = 0;
     clearAgentConversationCache();
   });
 
   afterEach(async () => {
     await clearPendingApproval();
+  });
+
+  it('falls back to a full snapshot when the browser cannot enumerate keys', async () => {
+    const queryClient = createSidePanelQueryClient();
+    harness.localStore.set('local:kiloAccountOwner', { grantId: 'grant-1', subject: 'subject-a' });
+    harness.localStore.set('local:kiloAgentConversations:subject-a', { conversations: [] });
+    harness.localStore.set('local:kiloAgentConversations:subject-b', {
+      conversations: [{ title: 'other' }],
+    });
+    harness.localStore.set('local:kiloLocalAgentSettings', { enabled: true });
+    const { getKeys } = harness.browserStorageLocal;
+    harness.browserStorageLocal.getKeys = undefined;
+    try {
+      await clearAccountScopedState(queryClient, 'subject-a');
+    } finally {
+      harness.browserStorageLocal.getKeys = getKeys;
+    }
+
+    expect(harness.snapshotBases).toStrictEqual(['local']);
+    expect(harness.localStore.has('local:kiloAgentConversations:subject-a')).toBe(false);
+    expect(harness.localStore.has('local:kiloAgentConversations:subject-b')).toBe(true);
+    expect(harness.localStore.has('local:kiloAccountOwner')).toBe(true);
+    expect(harness.localStore.has('local:kiloLocalAgentSettings')).toBe(true);
   });
 
   it('clears every account-scoped in-memory store and query cache', async () => {

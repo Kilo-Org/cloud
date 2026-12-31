@@ -1955,11 +1955,14 @@ export const nextFollowingLookahead = (input: {
 }): number =>
   input.hiddenInWindow ? Math.min(input.lineCount, input.current * 2) : input.followingLines;
 
-/** Adds preceding lower-depth lines that can replace a hidden ancestor within `lookback` lines. */
+/**
+ * Adds every line that precedes a match of greater depth within `lookback`
+ * lines. Scans each line once with a sliding maximum over the matches ahead of
+ * it instead of rescanning the window for every match.
+ */
 const addAncestorLookback = (input: {
   readonly lines: readonly AgentSnapshotLine[];
-  readonly index: number;
-  readonly depth: number;
+  readonly matches: readonly boolean[];
   readonly lookback: number;
   readonly add: (index: number) => void;
 }): void => {
@@ -1967,18 +1970,56 @@ const addAncestorLookback = (input: {
     return;
   }
 
-  const lookbackStart = Math.max(0, input.index - input.lookback);
+  // Indices of matches in the current window, with strictly decreasing depth.
+  const deque: number[] = [];
+  let head = 0;
+  let nextToAdd = 1;
 
-  for (let cursor = lookbackStart; cursor < input.index; cursor++) {
-    const candidate = input.lines[cursor];
+  for (let index = 0; index < input.lines.length; index++) {
+    const windowEnd = Math.min(input.lines.length - 1, index + input.lookback);
 
-    if (candidate !== undefined && candidate.depth < input.depth) {
-      input.add(cursor);
+    while (nextToAdd <= windowEnd) {
+      const candidate = input.lines[nextToAdd];
+
+      if (candidate !== undefined && input.matches[nextToAdd] === true) {
+        while (deque.length > head) {
+          const tailIndex = deque.at(-1);
+          const tail = tailIndex === undefined ? undefined : input.lines[tailIndex];
+
+          if (tail !== undefined && tail.depth <= candidate.depth) {
+            deque.pop();
+          } else {
+            break;
+          }
+        }
+
+        deque.push(nextToAdd);
+      }
+
+      nextToAdd++;
+    }
+
+    for (;;) {
+      const front = deque[head];
+
+      if (front === undefined || front > index) {
+        break;
+      }
+
+      head++;
+    }
+
+    const best = deque[head];
+    const bestDepth = best === undefined ? undefined : input.lines[best]?.depth;
+    const line = input.lines[index];
+
+    if (line !== undefined && bestDepth !== undefined && line.depth < bestDepth) {
+      input.add(index);
     }
   }
 };
 
-interface ScopedProbeSelection {
+export interface ScopedProbeSelection {
   /** Selected ancestor-path lines plus the bounded preceding window that can replace a hidden ancestor. */
   readonly ancestorIndices: ReadonlySet<number>;
   /** Selected lines after matches whose removal would pull further lines into the context window. */
@@ -1988,7 +2029,7 @@ interface ScopedProbeSelection {
   readonly trailingIndex: number | undefined;
 }
 
-const scopedProbeIndices = (
+export const scopedProbeIndices = (
   lines: readonly AgentSnapshotLine[],
   scope: AgentHiddenTextScope,
   options: {
@@ -2003,6 +2044,7 @@ const scopedProbeIndices = (
   const followingIndices = new Set<number>();
   const ancestors: { readonly depth: number; readonly index: number; marked: boolean }[] = [];
   const followingLookahead = Math.max(scope.followingLines, options.followingLookahead);
+  const matches: boolean[] = [];
   let coveredFollowingEnd = -1;
 
   for (const [index, line] of lines.entries()) {
@@ -2014,6 +2056,8 @@ const scopedProbeIndices = (
     }
 
     const matched = scope.matches(line);
+
+    matches.push(matched);
 
     if (matched) {
       indices.add(index);
@@ -2031,17 +2075,6 @@ const scopedProbeIndices = (
         ancestorIndices.add(ancestor.index);
       }
 
-      addAncestorLookback({
-        add: cursor => {
-          indices.add(cursor);
-          ancestorIndices.add(cursor);
-        },
-        depth: line.depth,
-        index,
-        lines,
-        lookback: options.ancestorLookback,
-      });
-
       const lastFollowing = Math.min(index + followingLookahead, lines.length - 1);
       const followingStart = Math.max(index + 1, coveredFollowingEnd + 1);
 
@@ -2055,6 +2088,16 @@ const scopedProbeIndices = (
 
     ancestors.push({ depth: line.depth, index, marked: matched });
   }
+
+  addAncestorLookback({
+    add: cursor => {
+      indices.add(cursor);
+      ancestorIndices.add(cursor);
+    },
+    lines,
+    lookback: options.ancestorLookback,
+    matches,
+  });
 
   let trailingIndex: number | undefined = undefined;
 

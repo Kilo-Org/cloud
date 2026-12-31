@@ -16,10 +16,12 @@ import {
   readSensitiveFieldBoxes,
   readWithheldFrameBoxes,
   screenshotScale,
+  scopedProbeIndices,
   withheldFramesOf,
   withheldFrameLine,
 } from './browser-agent-frames';
-import type { BrowserAgentFrame } from './browser-agent-frames';
+import type { BrowserAgentFrame, ScopedProbeSelection } from './browser-agent-frames';
+import type { AgentSnapshotLine } from './browser-agent-checks';
 import type { BrowserConsoleMessage, BrowserToolRefEntry } from './browser-tool-session';
 
 type CdpHandler = (
@@ -740,6 +742,105 @@ describe('scoped snapshot', () => {
     expect(next(12, true)).toBe(24);
     expect(next(24, false)).toBe(3);
     expect(next(100, true)).toBe(100);
+  });
+
+  it('computes ancestor lookback selections in one bounded pass', () => {
+    const lineCount = 3000;
+    const lookback = 2000;
+    const followingLines = 3;
+    const raw = Array.from({ length: lineCount }, (_, index) => ({
+      depth: (index * 37 + (index % 7) * 11) % 5,
+      match: index % 6 === 0 || index % 17 === 0,
+    }));
+    let depthReads = 0;
+    const lines = raw.map(({ depth, match }): AgentSnapshotLine => {
+      const line = { name: match ? 'match' : 'other', role: 'button' } as AgentSnapshotLine;
+
+      Object.defineProperty(line, 'depth', {
+        enumerable: true,
+        get: () => {
+          depthReads++;
+          return depth;
+        },
+      });
+
+      return line;
+    });
+
+    const actual = scopedProbeIndices(
+      lines,
+      { followingLines, matches: line => line.name === 'match' },
+      {
+        ancestorLookback: lookback,
+        followingLookahead: followingLines,
+        trailingLookahead: 2,
+        truncated: true,
+      }
+    );
+
+    const indices = new Set<number>();
+    const ancestorIndices = new Set<number>();
+    const followingIndices = new Set<number>();
+    const ancestors: { depth: number; index: number; marked: boolean }[] = [];
+    let coveredFollowingEnd = -1;
+
+    for (let index = 0; index < raw.length; index++) {
+      const line = raw[index]!;
+      let parent = ancestors.at(-1);
+
+      while (parent !== undefined && parent.depth >= line.depth) {
+        ancestors.pop();
+        parent = ancestors.at(-1);
+      }
+
+      if (line.match) {
+        indices.add(index);
+
+        for (let cursor = ancestors.length - 1; cursor >= 0; cursor--) {
+          const ancestor = ancestors[cursor]!;
+
+          if (ancestor.marked) {
+            break;
+          }
+
+          ancestor.marked = true;
+          indices.add(ancestor.index);
+          ancestorIndices.add(ancestor.index);
+        }
+
+        for (let cursor = Math.max(0, index - lookback); cursor < index; cursor++) {
+          if (raw[cursor]!.depth < line.depth) {
+            indices.add(cursor);
+            ancestorIndices.add(cursor);
+          }
+        }
+
+        const lastFollowing = Math.min(index + followingLines, raw.length - 1);
+        const followingStart = Math.max(index + 1, coveredFollowingEnd + 1);
+
+        for (let cursor = followingStart; cursor <= lastFollowing; cursor++) {
+          indices.add(cursor);
+          followingIndices.add(cursor);
+        }
+
+        coveredFollowingEnd = Math.max(coveredFollowingEnd, lastFollowing);
+      }
+
+      ancestors.push({ depth: line.depth, index, marked: line.match });
+    }
+
+    indices.add(raw.length - 1);
+    indices.add(raw.length - 2);
+
+    const expected: ScopedProbeSelection = {
+      ancestorIndices,
+      followingIndices,
+      indices: [...indices].toSorted((left, right) => left - right),
+      trailingIndex: raw.length - 1,
+    };
+
+    expect(actual).toStrictEqual(expected);
+    expect(depthReads).toBeLessThan(lineCount * 50);
   });
 
   it('runs no hidden-text probe when the snapshot prints no name', async () => {

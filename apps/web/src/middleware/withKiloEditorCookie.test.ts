@@ -54,4 +54,31 @@ describe('withKiloEditorCookie', () => {
       expect(response?.headers.getSetCookie() ?? []).toEqual([]);
     }
   });
+
+  test('writes no cookie on encoded-slash spellings of the state-free UTS routes', async () => {
+    const encodedSlashUrls = [
+      'https://example.test/api/auth/uts/start%2F?source=vscode',
+      'https://example.test/api/auth/uts/start%2f?source=vscode',
+      'https://example.test/api/auth/uts/start%2F%2F?source=vscode',
+      'https://example.test/api/auth/uts/start%2F/?source=vscode',
+      'https://example.test/api/auth/uts/start/%2F?source=vscode',
+      'https://example.test/api/auth/uts%2Fstart?source=vscode',
+      'https://example.test/api/auth/uts%2Fstart%2F?source=vscode',
+      'https://example.test/api/%61uth/uts/start%2F?source=vscode',
+      'https://example.test/api/auth/uts/start%2F?source=vscode&callbackPath=%2Fprofile',
+      'https://example.test/api/auth/uts/reset-browser%2F?source=vscode',
+      'https://example.test/api/auth/uts/reset-browser%2f?source=vscode',
+      'https://example.test/api/auth/uts/reset-browser%2F%2F?source=vscode',
+      'https://example.test/api/auth/uts/reset-browser%2F/?source=vscode',
+      'https://example.test/api/auth/uts/reset-browser/%2F?source=vscode',
+      'https://example.test/api/auth/uts%2Freset-browser?source=vscode',
+      'https://example.test/api/auth/uts%2Freset-browser%2F?source=vscode',
+      'https://example.test/api/%61uth/uts/reset-browser%2F?source=vscode',
+    ];
+
+    for (const url of encodedSlashUrls) {
+      const response = await run(url);
+      expect(response?.headers.getSetCookie() ?? []).toEqual([]);
+    }
+  });
 });

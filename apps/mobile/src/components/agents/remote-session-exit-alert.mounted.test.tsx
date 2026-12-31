@@ -111,6 +111,23 @@ describe('useRemoteSessionExitConfirmation', () => {
     });
   });
 
+  it('settles a superseded confirmation as "keep running" when asked again', async () => {
+    const { renderer, result } = mount();
+    const { promise: first } = openExit(result);
+    const { promise: second } = openExit(result);
+
+    await expect(first).resolves.toBe(false);
+    act(() => {
+      currentDialog()?.onConfirm();
+    });
+
+    await expect(second).resolves.toBe(true);
+    expect(currentDialog()).toBeUndefined();
+    act(() => {
+      renderer.unmount();
+    });
+  });
+
   it('answers "keep running" on the safe choice and closes the confirm', async () => {
     const { renderer, result } = mount();
     const { promise: confirmation } = openExit(result);

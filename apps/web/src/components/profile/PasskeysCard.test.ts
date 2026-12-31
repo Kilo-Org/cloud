@@ -109,6 +109,14 @@ jest.mock('@/components/ui/dialog', () => {
   } | null>(null);
 
   function Dialog({ open, onOpenChange, children }: any) {
+    React.useEffect(() => {
+      if (!open) return;
+      const onKeyDown = (event: Event) => {
+        if ((event as KeyboardEvent).key === 'Escape') onOpenChange(false);
+      };
+      document.addEventListener('keydown', onKeyDown);
+      return () => document.removeEventListener('keydown', onKeyDown);
+    }, [open, onOpenChange]);
     return React.createElement(Context.Provider, { value: { open, onOpenChange } }, children);
   }
 
@@ -921,6 +929,58 @@ describe('PasskeysCard', () => {
     expect(dialog()).toBeNull();
     expect(addFocus).toHaveBeenCalledTimes(1);
     expect(removeFocus).not.toHaveBeenCalled();
+  });
+
+  it('keeps the remove dialog open while removal is pending', async () => {
+    let resolveRemove: ((value: unknown) => void) | undefined;
+    mockDeletePasskey.mockImplementationOnce(
+      () =>
+        new Promise(resolve => {
+          resolveRemove = resolve;
+        })
+    );
+    mockQueryResult.data = { passkeys: [ROW] };
+    mounted = mountCard();
+    const removeOpener = button(mounted.container, 'Remove');
+    const addFocus = spyFocus(button(mounted.container, 'Add a passkey'));
+
+    act(() => removeOpener.click());
+    act(() => button(dialog()!, 'Yes, remove passkey').click());
+    await flush();
+    expect(dialog()).not.toBeNull();
+
+    act(() => {
+      const escape = new Event('keydown', { bubbles: true });
+      Object.defineProperty(escape, 'key', { value: 'Escape' });
+      document.dispatchEvent(escape);
+    });
+    expect(dialog()).not.toBeNull();
+
+    await act(async () => {
+      resolveRemove?.({ success: true });
+      await Promise.resolve();
+      await Promise.resolve();
+      await Promise.resolve();
+    });
+
+    expect(dialog()).toBeNull();
+    expect(addFocus).toHaveBeenCalledTimes(1);
+  });
+
+  it('focuses the card when a removal succeeds without an add control', async () => {
+    mockBrowserSupportsWebAuthn.mockReturnValue(false);
+    mockQueryResult.data = { passkeys: [ROW] };
+    mounted = mountCard();
+    const card = mounted.container.firstElementChild as HTMLElement;
+    const cardFocus = spyFocus(card);
+    const removeOpener = button(mounted.container, 'Remove');
+
+    act(() => removeOpener.click());
+    act(() => button(dialog()!, 'Yes, remove passkey').click());
+    await flush();
+
+    expect(dialog()).toBeNull();
+    expect(cardFocus).toHaveBeenCalledTimes(1);
   });
 
   it('restores focus to Add a passkey when the enrollment dialog closes', async () => {

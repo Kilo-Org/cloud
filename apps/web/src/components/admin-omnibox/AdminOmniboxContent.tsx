@@ -86,6 +86,9 @@ export function AdminOmniboxContent() {
   // Setup keyboard shortcut. Capture the focused element before opening so it
   // can be restored when the dialog closes.
   useKilospeedShortcut(() => {
+    // Re-triggering the shortcut while the dialog is open must not replace the
+    // saved opener with an element inside the dialog.
+    if (open) return;
     const active = typeof document !== 'undefined' ? document.activeElement : null;
     openerRef.current =
       active && typeof HTMLElement !== 'undefined' && active instanceof HTMLElement ? active : null;

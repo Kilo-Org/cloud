@@ -57,21 +57,6 @@ export function SeatChangeModal({
   const [paymentError, setPaymentError] = useState<string | null>(null);
   const [isAuthenticating, setIsAuthenticating] = useState(false);
   const openerRef = useRef<HTMLElement | null>(null);
-  const wasOpenRef = useRef(false);
-
-  // The dialog is controlled and has no DialogTrigger. Capture whatever had
-  // focus on the closed-to-open transition, before the dialog can move focus
-  // into itself, so it can be restored on close.
-  if (isOpen !== wasOpenRef.current) {
-    if (isOpen) {
-      const active = typeof document !== 'undefined' ? document.activeElement : null;
-      openerRef.current =
-        active && typeof HTMLElement !== 'undefined' && active instanceof HTMLElement
-          ? active
-          : null;
-    }
-    wasOpenRef.current = isOpen;
-  }
 
   // Use the mutation hook for updating seat count
   const updateSeatCountMutation = useUpdateOrganizationSeatCount();
@@ -268,11 +253,20 @@ export function SeatChangeModal({
       <LockableContainer>
         <DialogContent
           className="sm:max-w-md"
+          onOpenAutoFocus={() => {
+            // The dialog is controlled and has no DialogTrigger. Capture
+            // whatever had focus before the dialog moves focus into itself so
+            // it can be restored on close.
+            const active = document.activeElement;
+            openerRef.current =
+              active instanceof HTMLElement && active !== document.body ? active : null;
+          }}
           onCloseAutoFocus={event => {
-            event.preventDefault();
             const opener = openerRef.current;
             openerRef.current = null;
-            if (opener?.isConnected) opener.focus();
+            if (!opener?.isConnected) return;
+            event.preventDefault();
+            opener.focus();
           }}
         >
           <DialogHeader>

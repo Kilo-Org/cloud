@@ -41,13 +41,17 @@ jest.mock('@/components/ui/dialog', () => {
 
   const DialogContent = ({
     children,
+    onOpenAutoFocus,
     onCloseAutoFocus,
   }: {
     children?: React.ReactNode;
+    onOpenAutoFocus?: () => void;
     onCloseAutoFocus?: (event: { defaultPrevented: boolean; preventDefault: () => void }) => void;
   }) => {
     const context = ReactActual.useContext(DialogContext);
     const contentRef = ReactActual.useRef<HTMLDivElement>(null);
+    const openCallbackRef = ReactActual.useRef(onOpenAutoFocus);
+    openCallbackRef.current = onOpenAutoFocus;
     const callbackRef = ReactActual.useRef(onCloseAutoFocus);
     callbackRef.current = onCloseAutoFocus;
     const wasOpenRef = ReactActual.useRef(false);
@@ -55,6 +59,7 @@ jest.mock('@/components/ui/dialog', () => {
       const wasOpen = wasOpenRef.current;
       wasOpenRef.current = context.open;
       if (!wasOpen && context.open) {
+        openCallbackRef.current?.();
         contentRef.current?.focus();
       } else if (wasOpen && !context.open) {
         const event = {

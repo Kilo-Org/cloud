@@ -167,10 +167,6 @@ export function RepositoryEnvironmentChip({
             canManage={canManage}
             onSaved={() => setDialogOpen(false)}
             onDeleted={() => setDialogOpen(false)}
-            onCloseAutoFocus={event => {
-              event.preventDefault();
-              restoreChipTriggerFocus();
-            }}
           />
         </Suspense>
       )}

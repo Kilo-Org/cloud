@@ -259,6 +259,27 @@ describe('AdminOmniboxContent focus return', () => {
     expect(dom.container.ownerDocument.activeElement).toBe(opener);
   });
 
+  it('keeps the original opener when the shortcut re-triggers while open', () => {
+    const dom = installDom();
+    const root = createRoot(dom.container);
+    mounted = { root, cleanup: dom.cleanup };
+    act(() => root.render(React.createElement(AdminOmniboxContent)));
+
+    const opener = dom.container.ownerDocument.createElement('button');
+    opener.textContent = 'Background control';
+    dom.container.ownerDocument.body.appendChild(opener);
+    act(() => opener.focus());
+    act(() => mockOpenShortcut?.());
+
+    const inside = closeButton(dom.container);
+    act(() => inside.focus());
+    act(() => mockOpenShortcut?.());
+    act(() => closeButton(dom.container).click());
+
+    expect(dom.container.querySelector('[role="dialog"]')).toBeNull();
+    expect(dom.container.ownerDocument.activeElement).toBe(opener);
+  });
+
   it('does not focus a captured opener that has been removed from the document', () => {
     const dom = installDom();
     const root = createRoot(dom.container);

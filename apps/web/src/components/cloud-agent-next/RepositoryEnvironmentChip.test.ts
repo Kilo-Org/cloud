@@ -6,7 +6,6 @@ import type { Root } from 'react-dom/client';
 import type { createRoot as createReactRoot } from 'react-dom/client';
 import type { EnvironmentResponse, EnvironmentSummary } from '@kilocode/cloud-agent-profile';
 import type * as EnvironmentHooks from '@/hooks/useCloudAgentEnvironments';
-import type * as EnvironmentDialogComponents from './EnvironmentDialog';
 import { afterEach, beforeEach, describe, expect, jest, test } from '@jest/globals';
 import { click, clickButton, findButton, installLinkedomDom } from './linkedom-test-utils';
 
@@ -303,8 +302,6 @@ const { RepositoryEnvironmentChip } = require('./RepositoryEnvironmentChip') as 
     onChooseEnvironment: (environmentId: string) => void;
   }>;
 };
-const { EnvironmentDialog } = require('./EnvironmentDialog') as typeof EnvironmentDialogComponents;
-
 const environment = {
   id: 'env-1',
   name: 'Kilo Environment',
@@ -486,46 +483,6 @@ describe('RepositoryEnvironmentChip focus return', () => {
       expect(document.activeElement).toBe(trigger);
     } finally {
       mounted.cleanup();
-    }
-  });
-
-  test('EnvironmentDialog forwards onCloseAutoFocus to its dialog content', () => {
-    const dom = installTestDom();
-    const focused: Element[] = [];
-    Object.defineProperty(document, 'activeElement', {
-      configurable: true,
-      get: () => focused.at(-1) ?? document.body,
-    });
-    Object.defineProperty(window.HTMLElement.prototype, 'focus', {
-      configurable: true,
-      value(this: Element) {
-        focused.push(this);
-      },
-    });
-    const { createRoot } = require('react-dom/client') as { createRoot: typeof createReactRoot };
-    let root!: Root;
-    const onCloseAutoFocus = jest.fn();
-    const element = (open: boolean) =>
-      React.createElement(EnvironmentDialog, {
-        open,
-        onOpenChange: () => {},
-        repository: { platform: 'github', fullName: environment.repoFullName },
-        environmentId: environment.id,
-        canManage: true,
-        onSaved: () => {},
-        onDeleted: () => {},
-        onCloseAutoFocus,
-      });
-    try {
-      act(() => {
-        root = createRoot(dom.container);
-        root.render(element(true));
-      });
-      act(() => root.render(element(false)));
-      expect(onCloseAutoFocus).toHaveBeenCalledTimes(1);
-    } finally {
-      act(() => root.unmount());
-      dom.cleanup();
     }
   });
 });

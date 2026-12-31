@@ -110,6 +110,7 @@ export function PasskeysCard({
   // The dialogs are controlled and have no DialogTrigger, so Radix has no
   // trigger to restore focus to. Track the button that opened each dialog and
   // restore focus to it on close.
+  const cardRef = useRef<HTMLDivElement | null>(null);
   const addButtonRef = useRef<HTMLButtonElement | null>(null);
   const addOpenerRef = useRef<HTMLElement | null>(null);
   const renameOpenerRef = useRef<HTMLElement | null>(null);
@@ -166,7 +167,7 @@ export function PasskeysCard({
   ) : null;
 
   return (
-    <Card className="w-full rounded-xl shadow-sm">
+    <Card ref={cardRef} tabIndex={-1} className="w-full rounded-xl shadow-sm outline-none">
       <CardContent className="space-y-6 pt-6">
         <div className="space-y-3">
           <div className="flex items-center gap-2">
@@ -333,15 +334,26 @@ export function PasskeysCard({
         </DialogContent>
       </Dialog>
 
-      <Dialog open={!!removeTarget} onOpenChange={open => !open && setRemoveTarget(null)}>
+      <Dialog
+        open={!!removeTarget}
+        onOpenChange={open => {
+          // Keep the dialog open while removal is pending so its close handler
+          // can still redirect focus once the outcome is known.
+          if (!open && removeMutation.isPending) return;
+          if (!open) setRemoveTarget(null);
+        }}
+      >
         <DialogContent
           onCloseAutoFocus={event => {
-            event.preventDefault();
             const redirectToAdd = redirectRemoveToAddRef.current;
             redirectRemoveToAddRef.current = false;
             const opener = redirectToAdd ? addButtonRef.current : removeOpenerRef.current;
             removeOpenerRef.current = null;
-            if (opener?.isConnected) opener.focus();
+            const target =
+              opener?.isConnected && !opener.hasAttribute('disabled') ? opener : cardRef.current;
+            if (!target?.isConnected) return;
+            event.preventDefault();
+            target.focus();
           }}
         >
           <DialogHeader>

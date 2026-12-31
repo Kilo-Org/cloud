@@ -171,31 +171,46 @@ export function useRepoOptions(
     enabled,
   });
 
-  const githubRepositories = useMemo(
-    () => github.data?.pages.flatMap(page => page.repositories) ?? NO_REPOSITORIES,
-    [github.data]
-  );
-  const gitlabRepositories = useMemo(
-    () => gitlab.data?.pages.flatMap(page => page.repositories) ?? NO_REPOSITORIES,
-    [gitlab.data]
-  );
-  const repositories = useMemo(
-    () =>
-      enabled ? mergeRepositoryOptions(githubRepositories, gitlabRepositories) : NO_REPOSITORIES,
-    [enabled, githubRepositories, gitlabRepositories]
-  );
+  // Merge page by page so appending a page only adds rows at the end of the
+  // list; merging all GitHub pages ahead of GitLab would insert new GitHub rows
+  // above the GitLab rows already on screen on every next-page load.
+  const repositories = useMemo(() => {
+    if (!enabled) {
+      return NO_REPOSITORIES;
+    }
+    const githubPages = github.data?.pages;
+    const gitlabPages = gitlab.data?.pages;
+    const pageCount = Math.max(githubPages?.length ?? 0, gitlabPages?.length ?? 0);
+    if (pageCount === 0) {
+      return NO_REPOSITORIES;
+    }
+    const merged: RepoOption[] = [];
+    for (let pageIndex = 0; pageIndex < pageCount; pageIndex += 1) {
+      merged.push(
+        ...mergeRepositoryOptions(
+          githubPages?.[pageIndex]?.repositories ?? [],
+          gitlabPages?.[pageIndex]?.repositories ?? []
+        )
+      );
+    }
+    return merged;
+  }, [enabled, github.data, gitlab.data]);
 
+  // A failed next page keeps its loaded pages and raises `isError`; that is a
+  // footer failure with its own Retry, not a failed provider list.
+  const githubFailed = github.isError && !github.isFetchNextPageError;
+  const gitlabFailed = gitlab.isError && !gitlab.isFetchNextPageError;
   const providers = useMemo<RepoPickerProviders>(
     () => ({
       github: {
         isPending: enabled && github.isPending,
-        isError: github.isError,
+        isError: githubFailed,
         hasData: github.data !== undefined,
         error: github.error,
       },
       gitlab: {
         isPending: enabled && gitlab.isPending,
-        isError: gitlab.isError,
+        isError: gitlabFailed,
         hasData: gitlab.data !== undefined,
         error: gitlab.error,
       },
@@ -203,11 +218,11 @@ export function useRepoOptions(
     [
       enabled,
       github.isPending,
-      github.isError,
+      githubFailed,
       github.data,
       github.error,
       gitlab.isPending,
-      gitlab.isError,
+      gitlabFailed,
       gitlab.data,
       gitlab.error,
     ]
@@ -217,18 +232,30 @@ export function useRepoOptions(
     repositories,
     providers,
     isLoading: enabled && (github.isPending || gitlab.isPending),
-    isError: github.isError || gitlab.isError,
+    isError: githubFailed || gitlabFailed,
     // Two parallel reads can fail for different reasons; the picker classifies
     // the terminal one, because that is the cause no retry can clear.
     error: pickReadError([github.error, gitlab.error]),
     isRefetching: github.isRefetching || gitlab.isRefetching,
     hasMore: github.hasNextPage || gitlab.hasNextPage,
     isLoadingMore: github.isFetchingNextPage || gitlab.isFetchingNextPage,
+    isFetchNextPageError: github.isFetchNextPageError || gitlab.isFetchNextPageError,
     handleLoadMore: () => {
-      if (github.hasNextPage && !github.isFetchingNextPage) {
+      // Retrying a failed next page only retries the provider that failed, so
+      // the sibling does not advance an extra page in the same gesture.
+      const retryingFailedPage = github.isFetchNextPageError || gitlab.isFetchNextPageError;
+      if (
+        github.hasNextPage &&
+        !github.isFetchingNextPage &&
+        (!retryingFailedPage || github.isFetchNextPageError)
+      ) {
         void github.fetchNextPage();
       }
-      if (gitlab.hasNextPage && !gitlab.isFetchingNextPage) {
+      if (
+        gitlab.hasNextPage &&
+        !gitlab.isFetchingNextPage &&
+        (!retryingFailedPage || gitlab.isFetchNextPageError)
+      ) {
         void gitlab.fetchNextPage();
       }
     },

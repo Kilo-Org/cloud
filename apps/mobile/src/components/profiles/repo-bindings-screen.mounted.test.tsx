@@ -3,6 +3,7 @@ import { createElement, Fragment, type ReactElement, type ReactNode } from 'reac
 import { beforeEach, describe, expect, it, vi } from 'vitest';
 
 import '@/i18n';
+import { REPO_SEARCH_DEBOUNCE_MS } from '@/components/profiles/repo-picker-sheet';
 import {
   changeSearch,
   findAll,
@@ -486,6 +487,14 @@ describe('RepoBindingsScreen', () => {
       )
     ).toBe(true);
     await changeSearch(renderer.root, 'infra');
+    // The server query waits out the search debounce before updating params.
+    await act(async () => {
+      await new Promise<void>(resolve => {
+        setTimeout(() => {
+          resolve();
+        }, REPO_SEARCH_DEBOUNCE_MS + 20);
+      });
+    });
     await waitFor(
       () =>
         !findAll(renderer.root, 'Pressable').some(

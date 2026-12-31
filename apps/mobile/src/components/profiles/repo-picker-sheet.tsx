@@ -16,11 +16,11 @@ import {
   selectRepoPickerView,
 } from '@/components/profiles/repo-bindings-model';
 import { RepoOptionRow } from '@/components/profiles/repo-option-row';
+import { RepoPickerListFooter, RepoPickerSkeleton } from '@/components/profiles/repo-picker-footer';
 import { QueryError } from '@/components/query-error';
 import { SheetHeader } from '@/components/sheet-header';
 import { AccessibleStatus } from '@/components/ui/accessible-status';
 import { GitBranch, Plug, RotateCcw, SearchX } from '@/components/ui/icons';
-import { RowSkeleton } from '@/components/ui/row-skeleton';
 import { SearchField } from '@/components/ui/search-field';
 import { STATE_ACTION_CLASS } from '@/lib/a11y/tap-target';
 import { useCommittedConnectivityStatus } from '@/lib/hooks/use-offline-banner-state';
@@ -33,6 +33,9 @@ import { cn } from '@/lib/utils';
 // carried by the ScrollView's `pb-4`.
 const listStyle = { flex: 1 } satisfies ViewStyle;
 const listContentStyle = { paddingBottom: 16 } satisfies ViewStyle;
+
+/** How long a server-side search waits after the last keystroke before querying. */
+export const REPO_SEARCH_DEBOUNCE_MS = 300;
 
 type RepoPickerSheetProps = Readonly<{
   repositories: readonly RepoOption[];
@@ -70,18 +73,9 @@ type RepoPickerSheetProps = Readonly<{
   onLoadMore?: () => void;
   /** Whether the next server page is currently in flight. */
   isLoadingMore?: boolean;
+  /** Whether the last next-page request failed, so auto-load pauses and Retry shows. */
+  isFetchNextPageError?: boolean;
 }>;
-
-/** Content-shaped rows in the same slot and height as a loaded repo row. */
-function RepoPickerSkeleton() {
-  return (
-    <View className="gap-1">
-      {[0, 1, 2, 3].map(index => (
-        <RowSkeleton key={index} />
-      ))}
-    </View>
-  );
-}
 
 /**
  * The repo picker sheet: a search field over the merged GitHub + GitLab options
@@ -110,6 +104,7 @@ export function RepoPickerSheet({
   hasMore,
   onLoadMore,
   isLoadingMore,
+  isFetchNextPageError = false,
 }: Readonly<RepoPickerSheetProps>) {
   const { t } = useTranslation();
   const router = useRouter();
@@ -118,6 +113,20 @@ export function RepoPickerSheet({
   const [search, setSearch] = useState('');
   const deferredSearch = useDeferredValue(search);
   const serverSideSearch = onSearchChange !== undefined;
+  // The server only sees a settled query: every keystroke restarts the timer,
+  // so a typing burst issues one request pair instead of one per keystroke.
+  const [committedSearch, setCommittedSearch] = useState('');
+  useEffect(() => {
+    if (!serverSideSearch) {
+      return undefined;
+    }
+    const timer = setTimeout(() => {
+      setCommittedSearch(search);
+    }, REPO_SEARCH_DEBOUNCE_MS);
+    return () => {
+      clearTimeout(timer);
+    };
+  }, [search, serverSideSearch]);
   const visibleRepos = useMemo(
     () => (serverSideSearch ? repositories : filterRepositoryOptions(repositories, deferredSearch)),
     [serverSideSearch, repositories, deferredSearch]
@@ -209,17 +218,25 @@ export function RepoPickerSheet({
     listRef.current?.scrollToOffset({ offset: 0, animated: false });
   }, [deferredSearch]);
 
-  // Server-side callers own the query and receive the settled search value, so
-  // a typing burst does not fire one request per keystroke.
+  // Server-side callers own the query and receive the debounced search value,
+  // so a typing burst does not fire one request per keystroke.
   useEffect(() => {
-    onSearchChange?.(deferredSearch);
-  }, [deferredSearch, onSearchChange]);
+    if (onSearchChange !== undefined) {
+      onSearchChange(committedSearch);
+    }
+  }, [onSearchChange, committedSearch]);
 
   const handleLoadMore = useCallback(() => {
-    if (hasMore === true && isLoadingMore !== true) {
+    if (hasMore === true && isLoadingMore !== true && !isFetchNextPageError) {
       onLoadMore?.();
     }
-  }, [hasMore, isLoadingMore, onLoadMore]);
+  }, [hasMore, isLoadingMore, isFetchNextPageError, onLoadMore]);
+
+  const handleRetryLoadMore = useCallback(() => {
+    if (isLoadingMore !== true && isFetchNextPageError) {
+      onLoadMore?.();
+    }
+  }, [isLoadingMore, isFetchNextPageError, onLoadMore]);
 
   let body = null;
   if (showLoading) {
@@ -330,7 +347,13 @@ export function RepoPickerSheet({
           renderItem={renderItem}
           onEndReached={hasMore === true && onLoadMore !== undefined ? handleLoadMore : undefined}
           onEndReachedThreshold={0.5}
-          ListFooterComponent={isLoadingMore === true ? <RowSkeleton /> : null}
+          ListFooterComponent={
+            <RepoPickerListFooter
+              isLoadingMore={isLoadingMore === true}
+              isFetchNextPageError={isFetchNextPageError}
+              onRetryLoadMore={handleRetryLoadMore}
+            />
+          }
         />
       ) : (
         <ScrollView

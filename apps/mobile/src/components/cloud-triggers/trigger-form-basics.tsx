@@ -204,6 +204,7 @@ export function TriggerFormBasics({
           hasMore={repositories.hasMore}
           onLoadMore={repositories.handleLoadMore}
           isLoadingMore={repositories.isLoadingMore}
+          isFetchNextPageError={repositories.isFetchNextPageError}
           selectedKey={draft.repository.length === 0 ? null : `github:${draft.repository}`}
           onSelect={repository => {
             onRepositoryPickerOpenChange(false);

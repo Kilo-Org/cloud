@@ -12,7 +12,7 @@ import { i18n } from '@/i18n';
 import { connectedServicesHref } from '@/lib/profile-navigation';
 import { act, TestRenderer } from '@/test/renderer';
 
-import { RepoPickerSheet } from './repo-picker-sheet';
+import { REPO_SEARCH_DEBOUNCE_MS, RepoPickerSheet } from './repo-picker-sheet';
 
 /**
  * The repo picker's empty state.
@@ -62,7 +62,8 @@ const flashListMock = vi.hoisted(
             { key: props.keyExtractor?.(item, index) ?? index },
             props.renderItem?.({ item, index }) ?? null
           )
-        )
+        ),
+        props.ListFooterComponent ?? null
       );
     }
 );
@@ -181,6 +182,7 @@ function mountSheet(
     hasMore?: boolean;
     onLoadMore?: () => void;
     isLoadingMore?: boolean;
+    isFetchNextPageError?: boolean;
   } = {}
 ) {
   const onClose = vi.fn<() => void>();
@@ -201,6 +203,9 @@ function mountSheet(
         ...(options.hasMore === undefined ? {} : { hasMore: options.hasMore }),
         ...(options.onLoadMore === undefined ? {} : { onLoadMore: options.onLoadMore }),
         ...(options.isLoadingMore === undefined ? {} : { isLoadingMore: options.isLoadingMore }),
+        ...(options.isFetchNextPageError === undefined
+          ? {}
+          : { isFetchNextPageError: options.isFetchNextPageError }),
       })
     );
   });
@@ -555,23 +560,37 @@ describe('RepoPickerSheet repository list', () => {
     expect(nodesOfType('FlashList')).toHaveLength(0);
   });
 
-  it('forwards the deferred search to the caller and renders the server slice without filtering', async () => {
+  it('debounces the server search so a typing burst issues one query', async () => {
     const onSearchChange = vi.fn<(search: string) => void>();
     mountSheet(connectedServicesHref(), { repositories, onSearchChange });
 
+    expect(onSearchChange).toHaveBeenCalledTimes(1);
     expect(onSearchChange).toHaveBeenLastCalledWith('');
 
     const [field] = nodesOfType('SearchField');
     if (!field) {
       throw new Error('the search field did not render');
     }
+    const { onChangeText } = field.props as SearchFieldProps;
     await act(() => {
-      (field.props as SearchFieldProps).onChangeText?.('nothing-matches-locally');
+      onChangeText?.('n');
     });
-    await act(async () => {
-      await Promise.resolve();
+    await act(() => {
+      onChangeText?.('nothing-matches-locally');
     });
 
+    // Neither intermediate keystroke has reached the caller yet.
+    expect(onSearchChange).toHaveBeenCalledTimes(1);
+
+    await act(async () => {
+      await new Promise<void>(resolve => {
+        setTimeout(() => {
+          resolve();
+        }, REPO_SEARCH_DEBOUNCE_MS + 20);
+      });
+    });
+
+    expect(onSearchChange).toHaveBeenCalledTimes(2);
     expect(onSearchChange).toHaveBeenLastCalledWith('nothing-matches-locally');
     // The server decides matches: rows returned for the query render even when
     // the local query text matches none of their names.
@@ -616,6 +635,31 @@ describe('RepoPickerSheet repository list', () => {
 
     const [list] = nodesOfType('FlashList');
     expect(list?.props.onEndReached).toBeUndefined();
+  });
+
+  it('pauses auto-load and offers a footer retry when the next page failed', () => {
+    const onLoadMore = vi.fn<() => void>();
+    mountSheet(connectedServicesHref(), {
+      repositories,
+      hasMore: true,
+      onLoadMore,
+      isFetchNextPageError: true,
+    });
+
+    const [list] = nodesOfType('FlashList');
+    const onEndReached = list?.props.onEndReached as (() => void) | undefined;
+    act(() => {
+      onEndReached?.();
+    });
+    expect(onLoadMore).not.toHaveBeenCalled();
+
+    const [action] = nodesOfType('StateAction');
+    const retryProps = (action?.props ?? {}) as StateActionProps;
+    expect(retryProps.label).toBe(i18n.t('common.retryLoadingMore'));
+    act(() => {
+      retryProps.onPress?.();
+    });
+    expect(onLoadMore).toHaveBeenCalledTimes(1);
   });
 
   it('scrolls back to the top and keeps row props stable when the search changes', async () => {

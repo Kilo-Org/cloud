@@ -312,14 +312,60 @@ describe('useRepoOptions', () => {
     });
     await waitFor(() => currentRepoOptions(holder).repositories.length === 102);
     const loaded = currentRepoOptions(holder).repositories;
-    expect(loaded[50]?.fullName).toBe('acme/gh-next');
-    expect(loaded[51]?.fullName).toBe('acme/gl-0');
+    // Appending the next page keeps every row already on screen in place.
+    expect(loaded[50]?.fullName).toBe('acme/gl-0');
+    expect(loaded[99]?.fullName).toBe('acme/gl-49');
+    expect(loaded[100]?.fullName).toBe('acme/gh-next');
     expect(loaded[101]?.fullName).toBe('acme/gl-next');
     expect(currentRepoOptions(holder).hasMore).toBe(false);
     const nextPageCalls = mocks.repoCalls.filter(
       call => (call.input as { offset?: number }).offset === 50
     );
     expect(nextPageCalls).toHaveLength(2);
+    unmount();
+  });
+
+  it('exposes a failed next page as a footer error and retries only the failed provider', async () => {
+    mocks.listGitHubRepositories
+      .mockResolvedValueOnce(repoPage(['acme/gh-0', 'acme/gh-1'], true))
+      .mockRejectedValueOnce(new Error('next page failed'))
+      .mockResolvedValueOnce(repoPage(['acme/gh-next'], false));
+    mocks.listGitLabRepositories.mockResolvedValue(repoPage(['acme/gl-0'], false));
+
+    const holder: { current: RepoOptionsResult | null } = { current: null };
+    const { unmount } = await renderWithProviders(createElement(RepoOptionsProbe, { holder }));
+
+    await waitFor(() => currentRepoOptions(holder).repositories.length === 3);
+    const firstPageNames = ['acme/gh-0', 'acme/gh-1', 'acme/gl-0'];
+    expect(currentRepoOptions(holder).repositories.map(repo => repo.fullName)).toEqual(
+      firstPageNames
+    );
+
+    await act(() => {
+      currentRepoOptions(holder).handleLoadMore();
+    });
+    await waitFor(() => currentRepoOptions(holder).isFetchNextPageError);
+
+    // The failed next page is not a provider failure: cached rows stay and the
+    // picker shows its footer Retry instead of the provider banner.
+    expect(currentRepoOptions(holder).isError).toBe(false);
+    expect(currentRepoOptions(holder).providers.github.isError).toBe(false);
+    expect(currentRepoOptions(holder).hasMore).toBe(true);
+    expect(currentRepoOptions(holder).repositories.map(repo => repo.fullName)).toEqual(
+      firstPageNames
+    );
+
+    const gitlabCallsBeforeRetry = mocks.listGitLabRepositories.mock.calls.length;
+    await act(() => {
+      currentRepoOptions(holder).handleLoadMore();
+    });
+    await waitFor(() => currentRepoOptions(holder).repositories.length === 4);
+    expect(currentRepoOptions(holder).isFetchNextPageError).toBe(false);
+    expect(currentRepoOptions(holder).repositories.map(repo => repo.fullName)).toEqual([
+      ...firstPageNames,
+      'acme/gh-next',
+    ]);
+    expect(mocks.listGitLabRepositories.mock.calls.length).toBe(gitlabCallsBeforeRetry);
     unmount();
   });
 

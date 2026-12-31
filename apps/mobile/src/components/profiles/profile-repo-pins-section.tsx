@@ -272,6 +272,7 @@ export function ProfileRepoPinsSection({
           hasMore={repoOptions.hasMore}
           onLoadMore={repoOptions.handleLoadMore}
           isLoadingMore={repoOptions.isLoadingMore}
+          isFetchNextPageError={repoOptions.isFetchNextPageError}
           selectedKey={null}
           onSelect={repo => {
             void handlePin(repo);

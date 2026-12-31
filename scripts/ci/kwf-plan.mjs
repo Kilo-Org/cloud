@@ -13,7 +13,7 @@ import { fileURLToPath } from 'node:url';
 
 import { isMainModule } from '../validate.mjs';
 import { packCloudAgentParts } from './cloud-agent-plan.mjs';
-import { evaluateFilters, matchesFilterPattern } from './match-path-filters.mjs';
+import { FULL_WEB_SHARDS, evaluateFilters, matchesFilterPattern } from './match-path-filters.mjs';
 import { DB_SUITES } from './full-inventory.mjs';
 import { logicalId, packMatrix } from './pack-selected-tests.mjs';
 import { isValidCommit } from './resolve-base-sha.mjs';
@@ -713,7 +713,7 @@ function buildTasksFromObligations({
   for (const row of rows.filter(entry => entry.family === 'web-test')) {
     if (row.id.startsWith('web-test/shard-')) {
       const shard = Number(row.id.slice('web-test/shard-'.length));
-      if (!Number.isInteger(shard) || shard < 1 || shard > 56) {
+      if (!Number.isInteger(shard) || shard < 1 || shard > FULL_WEB_SHARDS.length) {
         fail(`invalid web shard obligation ${row.id}`);
       }
       addTask({
@@ -722,7 +722,12 @@ function buildTasksFromObligations({
         profile: row.profile.lane,
         obligations: [row.id],
         timeoutSeconds: TIMEOUT_SECONDS.webTest,
-        input: { kind: 'web-test-shard', mode: 'full', shard, shardTotal: 56 },
+        input: {
+          kind: 'web-test-shard',
+          mode: 'full',
+          shard,
+          shardTotal: FULL_WEB_SHARDS.length,
+        },
       });
       continue;
     }

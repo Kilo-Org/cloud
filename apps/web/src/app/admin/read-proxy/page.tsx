@@ -470,7 +470,7 @@ export default function AdminReadProxyPage() {
           </DialogHeader>
           <div className="space-y-4 py-2">
             <div className="space-y-1.5">
-              <Label>Service</Label>
+              <Label htmlFor="token-service">Service</Label>
               <Select
                 value={service}
                 onValueChange={value => {
@@ -481,7 +481,7 @@ export default function AdminReadProxyPage() {
                   }
                 }}
               >
-                <SelectTrigger>
+                <SelectTrigger id="token-service">
                   <SelectValue />
                 </SelectTrigger>
                 <SelectContent>
@@ -555,7 +555,7 @@ export default function AdminReadProxyPage() {
               />
             </div>
             <div className="space-y-1.5">
-              <Label>Expiry</Label>
+              <Label htmlFor="token-expiry">Expiry</Label>
               <Select
                 value={String(ttlDays)}
                 onValueChange={v => {
@@ -563,7 +563,7 @@ export default function AdminReadProxyPage() {
                   if (next !== undefined) setTtlDays(next);
                 }}
               >
-                <SelectTrigger>
+                <SelectTrigger id="token-expiry">
                   <SelectValue />
                 </SelectTrigger>
                 <SelectContent>

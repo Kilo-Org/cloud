@@ -46,8 +46,11 @@ jest.mock('@/components/ui/select', () => ({
       { 'data-select-value': value, 'data-disabled': String(disabled) },
       withSelectProps(children, { onValueChange })
     ),
-  SelectTrigger: ({ children }: { children: React.ReactNode }) =>
-    createElement(React.Fragment, {}, children),
+  SelectTrigger: ({
+    children,
+    ...props
+  }: React.ButtonHTMLAttributes<HTMLButtonElement> & { children?: React.ReactNode }) =>
+    createElement('button', { type: 'button', role: 'combobox', ...props }, children),
   SelectValue: () => null,
   SelectContent: ({ children, ...props }: { children: React.ReactNode } & SelectInjectedProps) =>
     createElement(React.Fragment, {}, withSelectProps(children, props)),
@@ -207,6 +210,73 @@ describe('ScheduleBuilder', () => {
     renderProps('');
     click(container, '[data-select-item="45"]');
     expect(onCronExpressionChange).toHaveBeenLastCalledWith('45 9 * * *');
+  });
+
+  it('associates labels with simple-mode controls and names the time selects', () => {
+    const { container, renderProps } = render('30 8 * * *');
+    const controlForLabel = (text: string) => {
+      const label = Array.from(container.querySelectorAll('label')).find(
+        element => element.textContent === text
+      );
+      expect(label).toBeDefined();
+      const id = label?.getAttribute('for');
+      expect(id).toBeTruthy();
+      return Array.from(container.querySelectorAll('[id]')).find(
+        element => element.getAttribute('id') === id
+      );
+    };
+
+    const frequency = controlForLabel('Repeat');
+    expect(frequency?.getAttribute('role')).toBe('combobox');
+
+    const hour = controlForLabel('At');
+    expect(hour?.getAttribute('role')).toBe('combobox');
+    expect(hour?.getAttribute('aria-label')).toBe('Hour');
+
+    const minute = container.querySelector('[aria-label="Minute"]');
+    expect(minute?.getAttribute('role')).toBe('combobox');
+    expect(minute?.getAttribute('for')).toBeNull();
+    expect(hour).not.toBe(minute);
+
+    renderProps('*/15 * * * *');
+    const interval = controlForLabel('Every');
+    expect(interval?.tagName).toBe('INPUT');
+    expect(interval?.getAttribute('type')).toBe('number');
+
+    renderProps('0 9 15 * *');
+    const monthDay = controlForLabel('Day of month');
+    expect(monthDay?.getAttribute('role')).toBe('combobox');
+  });
+
+  it('uses distinct control ids for multiple mounted schedule builders', () => {
+    const first = render('30 8 * * *');
+    const secondContainer = document.createElement('div');
+    document.body.appendChild(secondContainer);
+    const secondRoot = createRoot(secondContainer);
+    act(() =>
+      secondRoot.render(
+        createElement(ScheduleBuilder, {
+          cronExpression: '30 8 * * *',
+          onCronExpressionChange: jest.fn(),
+          timezone: 'UTC',
+        })
+      )
+    );
+
+    try {
+      const firstIds = Array.from(first.container.querySelectorAll('[id]')).map(element =>
+        element.getAttribute('id')
+      );
+      const secondIds = Array.from(secondContainer.querySelectorAll('[id]')).map(element =>
+        element.getAttribute('id')
+      );
+      expect(firstIds.length).toBeGreaterThan(0);
+      expect(secondIds.length).toBeGreaterThan(0);
+      expect(firstIds.filter(id => secondIds.includes(id))).toEqual([]);
+    } finally {
+      act(() => secondRoot.unmount());
+      secondContainer.remove();
+    }
   });
 
   it('renders advanced mode when an external update cannot be represented simply', () => {

@@ -159,6 +159,7 @@ export function SshConfigImportScreen() {
                 <FormFieldLabel label={t('ssh.import.sourceLabel')} />
                 <Input
                   ref={inputRef}
+                  accessibilityLabel={t('ssh.import.sourceLabel')}
                   defaultValue={textRef.current}
                   multiline
                   numberOfLines={SOURCE_LINES}

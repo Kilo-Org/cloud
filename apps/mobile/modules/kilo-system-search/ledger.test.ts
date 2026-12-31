@@ -49,6 +49,17 @@ describe('iOS system search ledger contract', () => {
     expect(moduleSource).not.toContain('UserDefaults.standard');
   });
 
+  it('applies additions before removals so removals win on overlap', () => {
+    const commitStart = ledgerSource.indexOf('func commit(');
+    expect(commitStart).toBeGreaterThan(-1);
+    const commitBlock = ledgerSource.slice(commitStart, commitStart + 700);
+    const additionsLoop = commitBlock.indexOf('for (id, fingerprint) in additions');
+    const removalsLoop = commitBlock.indexOf('for id in removeIds');
+    expect(additionsLoop).toBeGreaterThan(-1);
+    expect(removalsLoop).toBeGreaterThan(-1);
+    expect(additionsLoop).toBeLessThan(removalsLoop);
+  });
+
   it('routes indexed fingerprints, commits, and clears through the shared ledger', () => {
     const indexedStart = moduleSource.indexOf('AsyncFunction("indexedFingerprints")');
     expect(indexedStart).toBeGreaterThan(-1);

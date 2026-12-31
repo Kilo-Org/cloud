@@ -96,9 +96,9 @@ final class CountingLedgerStorage: KiloSystemSearchLedgerStorage {
     precondition(ledger.snapshot() == ["a": "1", "b": "2"])
     storage.resetCounts()
 
-    // Identifier in both lists keeps the added fingerprint (remove then add).
+    // Identifier in both lists is removed (add then remove), matching CoreSpotlight.
     ledger.commit(additions: ["b": "22", "c": "3"], removeIds: ["a", "b"])
-    let expected = ["b": "22", "c": "3"]
+    let expected = ["c": "3"]
     precondition(storage.writeCount == 1, "commit writes once")
     precondition(storage.readCount == 0, "commit reuses the valid cached snapshot")
     precondition(storage.raw as? [String: String] == expected, "commit persists updated ledger")

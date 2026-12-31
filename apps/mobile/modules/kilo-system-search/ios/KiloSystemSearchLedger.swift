@@ -87,18 +87,18 @@ final class KiloSystemSearchLedger {
     return currentLocked()
   }
 
-  /// Applies removals and then additions to the persisted ledger in one locked
-  /// read-modify-write. An identifier present in both lists is kept with its
-  /// new fingerprint, matching the original remove-then-add precedence.
+  /// Applies additions and then removals to the persisted ledger in one locked
+  /// read-modify-write. An identifier present in both lists is removed,
+  /// matching CoreSpotlight and the Android ledger's remove-wins precedence.
   func commit(additions: [String: String], removeIds: [String]) {
     lock.lock()
     defer { lock.unlock() }
     var ledger = currentLocked()
-    for id in removeIds {
-      ledger[id] = nil
-    }
     for (id, fingerprint) in additions {
       ledger[id] = fingerprint
+    }
+    for id in removeIds {
+      ledger[id] = nil
     }
     storage.write(ledger)
     cacheLocked(ledger)

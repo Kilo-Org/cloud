@@ -287,7 +287,10 @@ describe('DiscussionThread resolve action', () => {
     });
 
     expect(resolveMutate).toHaveBeenCalledTimes(1);
-    expect(resolveMutate).toHaveBeenCalledWith({ threadId: 'T1' });
+    expect(resolveMutate).toHaveBeenCalledWith(
+      { threadId: 'T1' },
+      expect.objectContaining({ onSettled: expect.any(Function) })
+    );
     expect(unresolveMutate).not.toHaveBeenCalled();
     expect(onToggleExpand).not.toHaveBeenCalled();
 

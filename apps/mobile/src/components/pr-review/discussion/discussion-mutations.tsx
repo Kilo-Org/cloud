@@ -12,19 +12,21 @@
 // The context exposes only the stable mutate callbacks. React Query returns a
 // fresh mutation result wrapper on every render, so exposing the wrappers
 // would recompute the context value and re-render every mounted thread on any
-// mutation state change. Resolve-pending state is derived per thread from the
-// in-flight mutation's own `variables.threadId` and published through a small
-// external store: each thread subscribes with `useSyncExternalStore` to its own
+// mutation state change. Resolve-pending state is tracked at invocation time
+// in a small external store: each resolve/unresolve call increments a
+// per-operation, per-thread count and releases only its own count when that
+// call settles. Each thread subscribes with `useSyncExternalStore` to its own
 // boolean, so settling a resolve on one thread only re-renders that thread.
-// Deriving from each mutation's own variables also means concurrent resolve
-// and unresolve writes on different threads cannot leave the wrong thread
-// disabled.
+// Because the store owns every in-flight call rather than mirroring React
+// Query's latest mutation variables, concurrent resolve and unresolve writes
+// on different threads (or repeated writes on one thread) each keep the thread
+// pending until they settle.
 
 import {
   createContext,
   type ReactNode,
+  useCallback,
   useContext,
-  useEffect,
   useMemo,
   useRef,
   useSyncExternalStore,
@@ -45,20 +47,29 @@ type DiscussionMutationsValue = {
   readonly pendingResolve: PendingResolveStore;
 };
 
-type PendingThreadIds = {
-  readonly resolve: string | null;
-  readonly unresolve: string | null;
-};
+type ResolveOperation = 'resolve' | 'unresolve';
 
 type PendingResolveStore = {
   readonly subscribe: (listener: () => void) => () => void;
   readonly isResolving: (threadId: string) => boolean;
-  readonly setPending: (pending: PendingThreadIds) => void;
+  readonly begin: (operation: ResolveOperation, threadId: string) => void;
+  readonly end: (operation: ResolveOperation, threadId: string) => void;
 };
 
-function createPendingResolveStore(initial: PendingThreadIds): PendingResolveStore {
-  let pending = initial;
+function createPendingResolveStore(): PendingResolveStore {
+  const counts = {
+    resolve: new Map<string, number>(),
+    unresolve: new Map<string, number>(),
+  } satisfies Record<ResolveOperation, Map<string, number>>;
   const listeners = new Set<() => void>();
+
+  const notify = () => {
+    for (const listener of listeners) {
+      listener();
+    }
+  };
+  const isResolving = (threadId: string): boolean =>
+    (counts.resolve.get(threadId) ?? 0) > 0 || (counts.unresolve.get(threadId) ?? 0) > 0;
 
   return {
     subscribe: listener => {
@@ -67,14 +78,26 @@ function createPendingResolveStore(initial: PendingThreadIds): PendingResolveSto
         listeners.delete(listener);
       };
     },
-    isResolving: threadId => pending.resolve === threadId || pending.unresolve === threadId,
-    setPending: next => {
-      if (next.resolve === pending.resolve && next.unresolve === pending.unresolve) {
-        return;
+    isResolving,
+    begin: (operation, threadId) => {
+      const wasResolving = isResolving(threadId);
+      const pending = counts[operation];
+      pending.set(threadId, (pending.get(threadId) ?? 0) + 1);
+      if (!wasResolving) {
+        notify();
       }
-      pending = next;
-      for (const listener of listeners) {
-        listener();
+    },
+    end: (operation, threadId) => {
+      const wasResolving = isResolving(threadId);
+      const pending = counts[operation];
+      const next = (pending.get(threadId) ?? 0) - 1;
+      if (next > 0) {
+        pending.set(threadId, next);
+      } else {
+        pending.delete(threadId);
+      }
+      if (wasResolving && !isResolving(threadId)) {
+        notify();
       }
     },
   };
@@ -94,29 +117,50 @@ export function DiscussionMutationsProvider({
   const unresolveMutation = useUnresolveThreadMutation(prRef);
   const replyMutation = useReplyToCommentMutation(prRef);
 
-  const resolve = resolveMutation.mutate;
-  const unresolve = unresolveMutation.mutate;
+  const mutateResolve = resolveMutation.mutate;
+  const mutateUnresolve = unresolveMutation.mutate;
   const replyMutateAsync = replyMutation.mutateAsync;
-  const resolvePendingThreadId = resolveMutation.isPending
-    ? resolveMutation.variables.threadId
-    : null;
-  const unresolvePendingThreadId = unresolveMutation.isPending
-    ? unresolveMutation.variables.threadId
-    : null;
 
   const pendingResolveRef = useRef<PendingResolveStore | null>(null);
-  pendingResolveRef.current ??= createPendingResolveStore({
-    resolve: resolvePendingThreadId,
-    unresolve: unresolvePendingThreadId,
-  });
+  pendingResolveRef.current ??= createPendingResolveStore();
   const pendingResolve = pendingResolveRef.current;
 
-  useEffect(() => {
-    pendingResolve.setPending({
-      resolve: resolvePendingThreadId,
-      unresolve: unresolvePendingThreadId,
-    });
-  }, [pendingResolve, resolvePendingThreadId, unresolvePendingThreadId]);
+  const resolve = useCallback<typeof mutateResolve>(
+    (vars, options) => {
+      pendingResolve.begin('resolve', vars.threadId);
+      try {
+        mutateResolve(vars, {
+          ...options,
+          onSettled: (...args) => {
+            pendingResolve.end('resolve', vars.threadId);
+            return options?.onSettled?.(...args);
+          },
+        });
+      } catch (error) {
+        pendingResolve.end('resolve', vars.threadId);
+        throw error;
+      }
+    },
+    [mutateResolve, pendingResolve]
+  );
+  const unresolve = useCallback<typeof mutateUnresolve>(
+    (vars, options) => {
+      pendingResolve.begin('unresolve', vars.threadId);
+      try {
+        mutateUnresolve(vars, {
+          ...options,
+          onSettled: (...args) => {
+            pendingResolve.end('unresolve', vars.threadId);
+            return options?.onSettled?.(...args);
+          },
+        });
+      } catch (error) {
+        pendingResolve.end('unresolve', vars.threadId);
+        throw error;
+      }
+    },
+    [mutateUnresolve, pendingResolve]
+  );
 
   const reply = useMemo(() => ({ mutateAsync: replyMutateAsync }), [replyMutateAsync]);
   const value = useMemo(

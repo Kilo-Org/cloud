@@ -11,8 +11,12 @@ import {
   clearFilePartResolveFailed,
   getEarliestRenewableExpiresAt,
   getFilePartCacheEntry,
+  getFilePartRenewDueInMs,
+  hasActiveFilePartSubscribers,
+  isFilePartRenewDue,
   isUsableFilePartUrl,
   listDueFilePartCacheEntries,
+  listDueFilePartCacheEntriesForRenewal,
   listFilePartCacheEntries,
   markFilePartRenewFailed,
   markFilePartRenewing,
@@ -740,6 +744,65 @@ describe('renewable deadline index', () => {
     for (const renderer of renderers) {
       renderer.unmount();
     }
+  });
+
+  it('derives renewal due-in and eligibility from the indexed deadline', async () => {
+    cacheRenewable('part-due', 'due.png', 2_000);
+    const renderer = await mountProbe('part-due');
+    const entry = getFilePartCacheEntry('part-due');
+    if (!entry) {
+      throw new Error('expected cached entry');
+    }
+
+    expect(getFilePartRenewDueInMs(2_000, 1_000)).toBe(2_000 - 1_000 - 120_000);
+    expect(getFilePartRenewDueInMs(Number.NEGATIVE_INFINITY, 1_000)).toBe(0);
+    expect(isFilePartRenewDue(entry, 2_000 - 120_000)).toBe(true);
+    expect(isFilePartRenewDue(entry, 2_000 - 120_001)).toBe(false);
+
+    markFilePartRenewFailed('part-due', 1, 5_000);
+    const backedOff = getFilePartCacheEntry('part-due');
+    if (!backedOff) {
+      throw new Error('expected backed-off entry');
+    }
+    expect(isFilePartRenewDue(backedOff, 5_000 - 1)).toBe(false);
+    expect(isFilePartRenewDue(backedOff, 5_000)).toBe(true);
+    expect(listDueFilePartCacheEntriesForRenewal(5_000 - 1)).toEqual([]);
+    expect(listDueFilePartCacheEntriesForRenewal(5_000).map(({ partId }) => partId)).toEqual([
+      'part-due',
+    ]);
+    renderer.unmount();
+  });
+
+  it('drops listeners on test reset so post-reset writes neither notify nor index', async () => {
+    cacheRenewable('part-reset', 'reset.png', 2_000);
+    const renders = vi.fn<() => void>();
+    const ref: { current: TestRenderer.ReactTestRenderer | undefined } = { current: undefined };
+    await act(async () => {
+      await Promise.resolve();
+      ref.current = TestRenderer.create(
+        createElement(CountingProbe, { partId: 'part-reset', onRender: renders })
+      );
+    });
+    const renderer = ref.current;
+    if (!renderer) {
+      throw new Error('renderer was not created');
+    }
+    expect(hasActiveFilePartSubscribers('part-reset')).toBe(true);
+    expect(hasActiveFilePartSubscribers()).toBe(true);
+    expect(getEarliestRenewableExpiresAt()).toBe(2_000);
+
+    await act(() => {
+      __resetFilePartCacheForTests();
+    });
+    expect(hasActiveFilePartSubscribers('part-reset')).toBe(false);
+    expect(hasActiveFilePartSubscribers()).toBe(false);
+    expect(getEarliestRenewableExpiresAt()).toBeUndefined();
+
+    const rendersAfterReset = renders.mock.calls.length;
+    cacheRenewable('part-reset', 'reset.png', 3_000);
+    expect(renders).toHaveBeenCalledTimes(rendersAfterReset);
+    expect(getEarliestRenewableExpiresAt()).toBeUndefined();
+    renderer.unmount();
   });
 
   it('drops retry metadata when the cache entry expires', async () => {

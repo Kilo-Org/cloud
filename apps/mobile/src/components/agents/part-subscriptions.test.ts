@@ -66,6 +66,33 @@ describe('createPartSubscriptions', () => {
     expect(listener).not.toHaveBeenCalled();
   });
 
+  it('reports whether a part or any part has listeners', () => {
+    const subscriptions = createPartSubscriptions();
+    expect(subscriptions.has()).toBe(false);
+    expect(subscriptions.has('part-a')).toBe(false);
+
+    const unsubscribe = subscriptions.subscribe('part-a', () => undefined);
+    expect(subscriptions.has('part-a')).toBe(true);
+    expect(subscriptions.has('part-b')).toBe(false);
+    expect(subscriptions.has()).toBe(true);
+
+    unsubscribe();
+    expect(subscriptions.has('part-a')).toBe(false);
+    expect(subscriptions.has()).toBe(false);
+  });
+
+  it('drops every listener on clear', () => {
+    const subscriptions = createPartSubscriptions();
+    const listener = vi.fn<() => void>();
+    subscriptions.subscribe('part-a', listener);
+
+    subscriptions.clear();
+
+    expect(subscriptions.has()).toBe(false);
+    subscriptions.notify('part-a');
+    expect(listener).not.toHaveBeenCalled();
+  });
+
   it('supports re-subscribing a part after its last listener leaves', () => {
     const subscriptions = createPartSubscriptions();
     const first = vi.fn<() => void>();

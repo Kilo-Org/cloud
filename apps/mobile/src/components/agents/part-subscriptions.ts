@@ -13,6 +13,10 @@ export type PartSubscriptions = {
   notify(partId: string): void;
   /** Wake every listener, for a reset that drops every part. */
   notifyAll(): void;
+  /** True when `partId` has a listener, or when any part has one if omitted. */
+  has(partId?: string): boolean;
+  /** Drop every listener, for a reset that discards all parts. */
+  clear(): void;
 };
 
 export function createPartSubscriptions(): PartSubscriptions {
@@ -55,5 +59,13 @@ export function createPartSubscriptions(): PartSubscriptions {
     }
   }
 
-  return { subscribe, notify, notifyAll };
+  function has(partId?: string): boolean {
+    return partId === undefined ? listenersByPartId.size > 0 : listenersByPartId.has(partId);
+  }
+
+  function clear(): void {
+    listenersByPartId.clear();
+  }
+
+  return { subscribe, notify, notifyAll, has, clear };
 }

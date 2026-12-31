@@ -1024,20 +1024,9 @@ function makeExtensionTasks(rows, addTask) {
 
 function makeCatalogTasks({ catalogSelection, event }, addTask) {
   const { catalog, tooling } = catalogSelection;
-  if (event === 'merge_group' || (!catalog && !tooling)) return;
-  if (event === 'push') {
-    if (!catalog) return;
-    addTask({
-      key: 'kilo-mcp-catalog/catalog/main-publish',
-      suite: 'kilo-mcp-catalog',
-      profile: 'hosted',
-      requires: [],
-      obligations: ['catalog/main-publish'],
-      timeoutSeconds: TIMEOUT_SECONDS.catalogMain,
-      input: { kind: 'catalog-main', catalog, tooling },
-    });
-    return;
-  }
+  // catalog/main-publish requires production catalog/Vectorize OIDC credentials
+  // and runs exclusively via GHA kilo-mcp-catalog.yml on push:main.
+  if (event === 'merge_group' || event === 'push' || (!catalog && !tooling)) return;
   addTask({
     key: 'kilo-mcp-catalog/catalog/pr',
     suite: 'kilo-mcp-catalog',

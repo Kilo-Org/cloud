@@ -356,10 +356,10 @@ test('every emitted plan task input resolves through the fixed dispatcher allowl
     'mobile-check-unused',
     'extension-verify',
     'extension-e2e-shard',
-    'catalog-main',
   ]) {
     assert.ok(kinds.has(kind), `full plan emits ${kind}`);
   }
+  assert.ok(!kinds.has('catalog-main'), 'catalog-main is delegated to GHA kilo-mcp-catalog.yml');
   const hosted = [...resolvedFull.values()].filter(command => !command.supported);
   assert.ok(hosted.length > 0, 'hosted/isolated obligations are explicit and unsupported');
   assert.ok(

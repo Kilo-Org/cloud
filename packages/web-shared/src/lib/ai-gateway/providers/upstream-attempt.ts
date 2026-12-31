@@ -193,8 +193,7 @@ export async function sendUpstreamAttempt({
   }
   // A global cooldown is only safe from unrestricted caller traffic: a caller-specific provider
   // filter that makes the upstream answer 503 must not cool the model down for everyone else.
-  const recordsFreeModelFailure =
-    usesFreeGatewayRoute && !hasCallerProviderRestrictions(request);
+  const recordsFreeModelFailure = usesFreeGatewayRoute && !hasCallerProviderRestrictions(request);
 
   const extraHeaders: Record<string, string> = {};
   try {

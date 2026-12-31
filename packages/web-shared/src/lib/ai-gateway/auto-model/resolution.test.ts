@@ -1041,10 +1041,7 @@ describe('resolveAutoModel — kilo-auto/free branch', () => {
     ]);
     mockedGetFreeModelCooldownGateways.mockResolvedValueOnce(
       new Map([
-        [
-          'nvidia/nemotron-3-ultra-550b-a55b:free',
-          new Set<FreeModelGateway>(['openrouter']),
-        ],
+        ['nvidia/nemotron-3-ultra-550b-a55b:free', new Set<FreeModelGateway>(['openrouter'])],
       ])
     );
 

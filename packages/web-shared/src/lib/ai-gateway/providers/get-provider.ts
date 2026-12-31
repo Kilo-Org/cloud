@@ -867,10 +867,12 @@ async function selectProvider(
     decision.step({ step: 'direct-byok-model', outcome: 'skipped', reason: 'no-match' });
   }
 
-  let kiloGateway: Promise<{
-    gateway: 'vercel' | 'openrouter';
-    freeModelCoolingDown?: boolean;
-  }> | undefined;
+  let kiloGateway:
+    | Promise<{
+        gateway: 'vercel' | 'openrouter';
+        freeModelCoolingDown?: boolean;
+      }>
+    | undefined;
   const openRouterServesAllowedProvider = async (): Promise<boolean> => {
     const openRouterModelId = (
       isAutoSmallFreeModel(requestedModel)

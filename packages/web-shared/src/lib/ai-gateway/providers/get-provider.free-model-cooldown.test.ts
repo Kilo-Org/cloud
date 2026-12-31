@@ -1,6 +1,6 @@
 // @jest-needs-db
-import { beforeEach, describe, expect, jest, test } from '@jest/globals';
-import { getProvider } from '@kilocode/web-shared/lib/ai-gateway/providers/get-provider';
+import { beforeAll, beforeEach, describe, expect, jest, test } from '@jest/globals';
+import type { getProvider as GetProviderFn } from '@kilocode/web-shared/lib/ai-gateway/providers/get-provider';
 import { getProviderInput } from '@kilocode/web-shared/tests/helpers/get-provider-input.helper';
 import { firstRoute } from '@kilocode/web-shared/tests/helpers/get-provider-result.helper';
 import { AUTO_SMALL_TARGET_MODELS } from '@kilocode/web-shared/lib/ai-gateway/auto-model';
@@ -16,9 +16,7 @@ jest.mock('@kilocode/web-shared/lib/ai-gateway/providers/direct-byok', () => {
     '@kilocode/web-shared/lib/ai-gateway/providers/direct-byok'
   );
   return {
-    getDirectByokModel: jest
-      .fn<(...args: unknown[]) => Promise<unknown>>()
-      .mockResolvedValue(null),
+    getDirectByokModel: jest.fn<(...args: unknown[]) => Promise<unknown>>().mockResolvedValue(null),
     findDirectByokCatalogModels: jest
       .fn<(...args: unknown[]) => Promise<unknown>>()
       .mockResolvedValue([]),
@@ -85,21 +83,46 @@ jest.mock('@kilocode/web-shared/lib/ai-gateway/providers/free-model-upstream-err
   isFreeModelUpstreamCoolingDown: jest.fn(),
 }));
 
-import {
-  getOpenRouterChatModelIdsFromDatabase,
-  getOpenRouterModelsMetadataFromDatabase,
-} from '@kilocode/web-shared/lib/ai-gateway/providers/gateway-models-cache';
-import { shouldRouteToVercel } from '@kilocode/web-shared/lib/ai-gateway/providers/vercel';
-import { isFreeModelUpstreamCoolingDown } from '@kilocode/web-shared/lib/ai-gateway/providers/free-model-upstream-error-cache';
+// Dynamic imports in beforeAll are required because SWC Jest does not hoist jest.mock above static ESM imports when importing jest from @jest/globals.
+let getProvider: typeof GetProviderFn;
+let getOpenRouterChatModelIdsFromDatabase: jest.MockedFunction<
+  (...args: unknown[]) => Promise<Set<string>>
+>;
+let getOpenRouterModelsMetadataFromDatabase: jest.MockedFunction<
+  (...args: unknown[]) => Promise<Record<string, unknown>>
+>;
+let shouldRouteToVercel: jest.MockedFunction<(...args: unknown[]) => Promise<boolean>>;
+let isFreeModelUpstreamCoolingDown: jest.MockedFunction<
+  (model: string, gateway: string) => Promise<boolean>
+>;
+
+beforeAll(async () => {
+  const gatewayModelsCache =
+    await import('@kilocode/web-shared/lib/ai-gateway/providers/gateway-models-cache');
+  getOpenRouterChatModelIdsFromDatabase = jest.mocked(
+    gatewayModelsCache.getOpenRouterChatModelIdsFromDatabase
+  ) as unknown as typeof getOpenRouterChatModelIdsFromDatabase;
+  getOpenRouterModelsMetadataFromDatabase = jest.mocked(
+    gatewayModelsCache.getOpenRouterModelsMetadataFromDatabase
+  ) as unknown as typeof getOpenRouterModelsMetadataFromDatabase;
+  const vercelModule = await import('@kilocode/web-shared/lib/ai-gateway/providers/vercel');
+  shouldRouteToVercel = jest.mocked(
+    vercelModule.shouldRouteToVercel
+  ) as unknown as typeof shouldRouteToVercel;
+  const cooldownModule =
+    await import('@kilocode/web-shared/lib/ai-gateway/providers/free-model-upstream-error-cache');
+  isFreeModelUpstreamCoolingDown = jest.mocked(
+    cooldownModule.isFreeModelUpstreamCoolingDown
+  ) as unknown as typeof isFreeModelUpstreamCoolingDown;
+  getProvider = (await import('@kilocode/web-shared/lib/ai-gateway/providers/get-provider'))
+    .getProvider;
+});
 
 const FREE_MODEL = 'vendor/model:free';
 const PAID_MODEL = 'vendor/paid-model';
 const user = { id: 'user-id' } as User;
 
-function providerInput(
-  requestedModel: string,
-  provider?: { only?: string[]; ignore?: string[] }
-) {
+function providerInput(requestedModel: string, provider?: { only?: string[]; ignore?: string[] }) {
   return {
     requestedModel,
     request: {
@@ -129,9 +152,9 @@ beforeEach(() => {
   jest.clearAllMocks();
   jest.mocked(shouldRouteToVercel).mockResolvedValue(true);
   jest.mocked(getOpenRouterChatModelIdsFromDatabase).mockResolvedValue(new Set([FREE_MODEL]));
-  jest.mocked(getOpenRouterModelsMetadataFromDatabase).mockResolvedValue(
-    openRouterModelsWithTag('allowed-provider') as never
-  );
+  jest
+    .mocked(getOpenRouterModelsMetadataFromDatabase)
+    .mockResolvedValue(openRouterModelsWithTag('allowed-provider') as never);
   jest.mocked(isFreeModelUpstreamCoolingDown).mockResolvedValue(false);
 });
 
@@ -182,9 +205,7 @@ describe('getProvider free model gateway cooldown', () => {
       .mockResolvedValue(openRouterModelsWithTag('blocked-provider') as never);
 
     const route = await firstRoute(
-      await getProvider(
-        getProviderInput(providerInput(FREE_MODEL, { only: ['allowed-provider'] }))
-      )
+      await getProvider(getProviderInput(providerInput(FREE_MODEL, { only: ['allowed-provider'] })))
     );
 
     expect(isFreeModelUpstreamCoolingDown).not.toHaveBeenCalled();

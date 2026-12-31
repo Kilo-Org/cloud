@@ -122,9 +122,7 @@ async function getEligibleAutoFreeModels(
     getOpenRouterChatModelIdsFromDatabase(),
     getCustomLlmsById(),
   ]);
-  const classify = async (
-    candidate: AutoFreeModel
-  ): Promise<EligibleAutoFreeCandidate | null> => {
+  const classify = async (candidate: AutoFreeModel): Promise<EligibleAutoFreeCandidate | null> => {
     const { model, weight } = candidate;
     if (weight === 0) return null;
     const customLlm = customLlmsById.get(model.toLowerCase());
@@ -139,14 +137,10 @@ async function getEligibleAutoFreeModels(
     }
     const vercelServed =
       (await isVercelRoutingEnabledForModel(model)) && (await isVercelModel(model));
-    return vercelServed
-      ? { candidate, openRouterServed: false, vercelServed: true }
-      : null;
+    return vercelServed ? { candidate, openRouterServed: false, vercelServed: true } : null;
   };
   const classified = await Promise.all(configuredModels.map(classify));
-  const eligible = classified.filter(
-    (entry): entry is EligibleAutoFreeCandidate => entry !== null
-  );
+  const eligible = classified.filter((entry): entry is EligibleAutoFreeCandidate => entry !== null);
   return eligible.length > 0 ? eligible : [FALLBACK_AUTO_FREE_CANDIDATE];
 }
 
@@ -422,7 +416,9 @@ export async function resolveAutoModel(
         } else if (entry.vercelServed) {
           servingGateways.push('vercel');
         }
-        return !(servingGateways.length > 0 && servingGateways.every(gateway => cooling.has(gateway)));
+        return !(
+          servingGateways.length > 0 && servingGateways.every(gateway => cooling.has(gateway))
+        );
       })
     );
     const healthy = policyAllowed.filter((_, index) => health[index]);

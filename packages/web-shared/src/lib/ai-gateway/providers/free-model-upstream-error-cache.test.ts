@@ -86,10 +86,7 @@ describe('recordFreeModelUpstream503', () => {
   });
 
   it('activates the cooldown after three qualifying 503s', async () => {
-    mockedIncr
-      .mockResolvedValueOnce(1)
-      .mockResolvedValueOnce(2)
-      .mockResolvedValueOnce(3);
+    mockedIncr.mockResolvedValueOnce(1).mockResolvedValueOnce(2).mockResolvedValueOnce(3);
 
     recordFreeModelUpstream503('vendor/model:free', 'openrouter');
     recordFreeModelUpstream503('vendor/model:free', 'openrouter');

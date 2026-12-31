@@ -8,6 +8,7 @@ import { DISCOVERY_COOLDOWN_MS, isCoolingDown } from './remote-mcp-cache';
 import { place, server, stateOf, tool } from './remote-mcp.test-helpers';
 import {
   discovery,
+  emitMutations,
   ensureRemoteMcp,
   flush,
   remoteMcpState,
@@ -350,6 +351,41 @@ describe('a per-server Retry', () => {
 
     expect(settledBeforeOld).toBe(true);
     expect(calls).toBe(2);
+  });
+
+  it('starts a fresh discovery when an automatic ask arrives after a config change is reverted', async () => {
+    const alpha = server({ id: 'alpha' });
+    world.servers = [alpha];
+    const oldGate = Promise.withResolvers<undefined>();
+    let calls = 0;
+    discovery.answer = () => {
+      calls += 1;
+      if (calls === 1) {
+        return whenReleased(oldGate.promise, [tool('mcp_old_read')]);
+      }
+      return Effect.succeed([tool('mcp_alpha_read')]);
+    };
+
+    const first = ensureRemoteMcp(place);
+    world.servers = [{ ...alpha, enabled: false }];
+    emitMutations();
+    world.servers = [alpha];
+    emitMutations();
+
+    let secondSettled = false;
+    const second = (async () => {
+      await ensureRemoteMcp(place);
+      secondSettled = true;
+    })();
+    await flush();
+    const settledBeforeOld = secondSettled;
+
+    oldGate.resolve(undefined);
+    await Promise.all([first, second]);
+
+    expect(settledBeforeOld).toBe(true);
+    expect(calls).toBe(2);
+    expect(remoteServerToolNames()).toEqual(['mcp_alpha_read']);
   });
 });
 

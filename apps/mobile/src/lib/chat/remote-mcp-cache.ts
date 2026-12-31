@@ -5,8 +5,21 @@ import { type StoredRemoteMcpServer } from './remote-mcp-store';
  * say which of them a change to the stored list has made stale.
  */
 
-/** The discovery running for one server, and the config and generation it is for. */
-export type DiscoveryAttempt = { readonly generation: number; readonly config: string };
+/** The discovery running for one server, its config, pass and completion. */
+export type DiscoveryAttempt = {
+  readonly generation: number;
+  readonly config: string;
+  readonly pass?: string;
+  readonly settled: Promise<void>;
+  readonly settle: () => void;
+};
+
+/** What a caller provides to register a running discovery. */
+export type DiscoveryAttemptInput = {
+  readonly generation: number;
+  readonly config: string;
+  readonly pass?: string;
+};
 
 /** The config each server's answer and attempt were made for, keyed by id. */
 export const observedConfigs = new Map<string, string>();
@@ -86,11 +99,43 @@ export const attempts = new Map<string, DiscoveryAttempt>();
  * Records a server's running discovery as the current attempt, moving its
  * revision on: deps made for an earlier attempt — even one for the same config
  * whose calls outlive it — can then neither publish nor arm a cooldown over
- * what this attempt answers.
+ * what this attempt answers. Any attempt it supersedes is settled so its
+ * waiters wake rather than awaiting an invalidated discovery.
  */
-export function beginAttempt(id: string, attempt: DiscoveryAttempt): void {
+export function beginAttempt(id: string, input: DiscoveryAttemptInput): DiscoveryAttempt {
+  const { promise, resolve } = Promise.withResolvers<undefined>();
+  const attempt: DiscoveryAttempt = {
+    ...input,
+    settled: promise,
+    settle: () => {
+      resolve(undefined);
+    },
+  };
+  const previous = attempts.get(id);
+  attempts.delete(id);
+  previous?.settle();
   bumpRevision(id);
   attempts.set(id, attempt);
+  return attempt;
+}
+
+/** Removes and settles a server's attempt so every waiter wakes. */
+function dropAttempt(id: string): void {
+  const attempt = attempts.get(id);
+  if (attempt === undefined) {
+    return;
+  }
+  attempts.delete(id);
+  attempt.settle();
+}
+
+/** Removes an attempt only if it is still the current one. */
+export function finishAttempt(id: string, attempt: DiscoveryAttempt): boolean {
+  if (attempts.get(id) !== attempt) {
+    return false;
+  }
+  dropAttempt(id);
+  return true;
 }
 
 /**
@@ -117,7 +162,7 @@ export function reconcile(servers: readonly StoredRemoteMcpServer[]): readonly s
     stored.add(server.id);
     const config = configOf(server);
     if (observedConfigs.get(server.id) !== config) {
-      attempts.delete(server.id);
+      dropAttempt(server.id);
       clearCooldown(server.id);
       observedConfigs.set(server.id, config);
       bumpRevision(server.id);
@@ -126,7 +171,7 @@ export function reconcile(servers: readonly StoredRemoteMcpServer[]): readonly s
   }
   for (const id of observedConfigs.keys()) {
     if (!stored.has(id)) {
-      attempts.delete(id);
+      dropAttempt(id);
       clearCooldown(id);
       observedConfigs.delete(id);
       bumpRevision(id);
@@ -138,6 +183,9 @@ export function reconcile(servers: readonly StoredRemoteMcpServer[]): readonly s
 
 /** Drops every recorded config, attempt, revision and cooldown, as a sign-out or a changed account does. */
 export function forgetCache(): void {
+  for (const attempt of attempts.values()) {
+    attempt.settle();
+  }
   observedConfigs.clear();
   attempts.clear();
   revisions.clear();

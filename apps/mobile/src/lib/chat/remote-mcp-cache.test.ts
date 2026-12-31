@@ -3,7 +3,9 @@ import { beforeEach, describe, expect, it } from 'vitest';
 import {
   armCooldown,
   attempts,
+  beginAttempt,
   clearCooldown,
+  configOf,
   DISCOVERY_COOLDOWN_MS,
   forgetCache,
   isCoolingDown,
@@ -39,18 +41,36 @@ describe('the recorded server configs', () => {
     expect(revisionOf('alpha')).toBe(2);
   });
 
-  it('drops every recorded config, attempt, revision and cooldown when the cache is forgotten', () => {
+  it('drops every recorded config, attempt, revision and cooldown when the cache is forgotten', async () => {
     reconcile([server()]);
-    attempts.set('alpha', { generation: 1, config: 'config' });
+    const attempt = beginAttempt('alpha', { generation: 1, config: configOf(server()) });
     armCooldown('alpha', 1000);
 
     forgetCache();
 
+    await attempt.settled;
     expect(observedConfigs.size).toBe(0);
     expect(attempts.size).toBe(0);
     expect(revisionOf('alpha')).toBe(0);
     expect(isCoolingDown('alpha', 1000)).toBe(false);
     expect(reconcile([server()])).toEqual(['alpha']);
+  });
+
+  it('settles a running attempt when its config moves on or the server is removed', async () => {
+    reconcile([server()]);
+    const changed = beginAttempt('alpha', { generation: 1, config: configOf(server()) });
+
+    expect(reconcile([server({ enabled: false })])).toEqual(['alpha']);
+    await changed.settled;
+    expect(attempts.has('alpha')).toBe(false);
+
+    const removed = beginAttempt('alpha', {
+      generation: 1,
+      config: configOf(server({ enabled: false })),
+    });
+    expect(reconcile([])).toEqual(['alpha']);
+    await removed.settled;
+    expect(attempts.has('alpha')).toBe(false);
   });
 });
 

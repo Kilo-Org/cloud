@@ -23,6 +23,7 @@ import {
   clearCooldown,
   configOf,
   type DiscoveryAttempt,
+  finishAttempt,
   forgetCache,
   isCoolingDown,
   observedConfigs,
@@ -121,12 +122,6 @@ let discovered = new Map<string, RemoteMcpDiscovery>();
 /** The account and place the current `discovered` map and every recorded config belong to. */
 let scopeKey: string | undefined = undefined;
 
-/** The discovery already running for one key, so two callers do not both connect. */
-let inFlight: { readonly key: string; readonly promise: Promise<void> } | undefined = undefined;
-
-/** The discovery running for each server, so a scoped ask waits only on its own server. */
-const inFlightByServer = new Map<string, Promise<void>>();
-
 /** The open MCP App bridges, keyed by server id, so revocation can close them. */
 const openApps = new Map<string, Set<RemoteMcpApp>>();
 
@@ -153,7 +148,7 @@ function keyFor(place: ChatPlace): string {
 function depsFor(
   server: StoredRemoteMcpServer,
   timeoutMs: number,
-  attempt: DiscoveryAttempt
+  attempt: { readonly generation: number; readonly config: string }
 ): RemoteMcpClientDeps {
   const epoch = currentAuthEpoch();
   const revision = revisionOf(server.id);
@@ -217,7 +212,7 @@ function failureOf(server: StoredRemoteMcpServer, error: RemoteMcpError): Remote
  */
 function lostConnection(
   server: StoredRemoteMcpServer,
-  attempt: DiscoveryAttempt
+  attempt: { readonly generation: number; readonly config: string }
 ): (error: RemoteMcpError) => void {
   return error => {
     if (attempt.generation !== generation || observedConfigs.get(server.id) !== attempt.config) {
@@ -254,10 +249,9 @@ async function discover(
   /* A sign-out, or an edit to the server, between the request and the answer
      superseded this discovery: the row belongs to another attempt, so what this
      one answered must not be published, and it must not be cleared either. */
-  if (attempts.get(server.id) !== attempt) {
+  if (!finishAttempt(server.id, attempt)) {
     return;
   }
-  attempts.delete(server.id);
   if (outcome.ok && outcome.tools.length > 0) {
     clearCooldown(server.id);
   } else {
@@ -302,7 +296,6 @@ function dropStaleAnswers(): void {
   for (const id of stale) {
     discovered.delete(id);
     closeAppsFor(id);
-    inFlightByServer.delete(id);
     forgetViewDocumentsFor(id);
   }
   if (stale.length > 0) {
@@ -383,46 +376,33 @@ function failOffline(servers: readonly StoredRemoteMcpServer[]): readonly Remote
   return snapshot;
 }
 
-/** Tracks one server's running discovery and clears only its own entry when it settles. */
-function trackServerDiscovery(id: string, discovery: Promise<void>): Promise<void> {
-  let tracked: Promise<void> = Promise.resolve();
-  tracked = (async () => {
-    try {
-      await discovery;
-    } finally {
-      if (inFlightByServer.get(id) === tracked) {
-        inFlightByServer.delete(id);
-      }
-    }
-  })();
-  inFlightByServer.set(id, tracked);
-  return tracked;
-}
-
 /**
- * The pass an ask gets: the one already running for this key, or a new one.
+ * The pass an ask gets: the pass attempts already running for this key, or a new
+ * one for every missing server.
  *
- * An automatic ask is answered by the pass it joins. A person's Retry is about a
- * row that has already failed, so it waits for that pass and then asks again —
- * and the recursive call checks admission again in the turn that follows it, so
- * two retries that waited on one pass cannot both start a discovery for the same
- * server. A server another pass is discovering is not missing: its attempt is
- * registered before the first await, so a pass for a superseded key finds
- * nothing to open. The scope is checked again after the wait, because an account
- * or place change clears every attempt and only a caller of that scope may open
- * a connection.
+ * An ask that finds pass attempts for its key waits for them and re-evaluates
+ * against the current key and configs, so an invalidated attempt whose config
+ * came back is discovered again rather than answered by its fenced result. A
+ * person's Retry re-admits whatever is still missing after that wait, while an
+ * automatic ask settles for whatever the re-evaluation finds reusable. A server
+ * another pass or a scoped ask is discovering is not missing: its attempt is
+ * registered with its promise before the first await. The scope is checked again
+ * after the wait, because an account or place change clears every attempt and
+ * only a caller of that scope may open a connection.
  */
 async function ensurePass(
   scope: string,
-  key: string,
+  place: ChatPlace,
   request: RemoteMcpRequest
 ): Promise<readonly RemoteMcpServerState[]> {
-  if (inFlight?.key === key) {
-    await inFlight.promise;
+  const key = keyFor(place);
+  const running = [...attempts.values()].filter(attempt => attempt.pass === key);
+  if (running.length > 0) {
+    await Promise.all(running.map(attempt => attempt.settled));
     if (scope !== scopeKey) {
       return snapshot;
     }
-    return request.retry === true ? ensurePass(scope, key, request) : snapshot;
+    return ensurePass(scope, place, request);
   }
   const missing = listRemoteMcpServers()
     .filter(server => server.enabled)
@@ -436,44 +416,36 @@ async function ensurePass(
   }
   const started = generation;
   const planned = missing.map(server => {
-    const attempt = { generation: started, config: configOf(server) };
     discovered.delete(server.id);
     clearCooldown(server.id);
-    beginAttempt(server.id, attempt);
+    const attempt = beginAttempt(server.id, {
+      generation: started,
+      config: configOf(server),
+      pass: key,
+    });
     return { server, attempt };
   });
   publicationRevision += 1;
   publish();
-  const discoveries = planned.map(({ server, attempt }) =>
-    trackServerDiscovery(server.id, discover(server, deadlineFor(request), attempt))
-  );
-  const promise = (async () => {
-    await Promise.all(discoveries);
-  })();
-  const entry = { key, promise };
-  inFlight = entry;
-  try {
-    await promise;
-  } finally {
-    if (inFlight === entry) {
-      inFlight = undefined;
-    }
+  for (const { server, attempt } of planned) {
+    void discover(server, deadlineFor(request), attempt);
   }
+  await Promise.all(planned.map(({ attempt }) => attempt.settled));
   return snapshot;
 }
 
 /**
  * The pass a scoped ask gets: only the named server, wait for that server's
- * running discovery if there is one, and never touching the unscoped pass state.
+ * running attempt if there is one, and never touching another server's state.
  */
 async function ensureServerPass(
   scope: string,
   serverId: string,
   request: RemoteMcpRequest
 ): Promise<readonly RemoteMcpServerState[]> {
-  const running = inFlightByServer.get(serverId);
+  const running = attempts.get(serverId);
   if (running !== undefined) {
-    await running;
+    await running.settled;
     if (scope !== scopeKey) {
       return snapshot;
     }
@@ -489,13 +461,13 @@ async function ensureServerPass(
   if (request.retry !== true && connectionRefusesWrites()) {
     return failOffline([server]);
   }
-  const attempt = { generation, config: configOf(server) };
   discovered.delete(server.id);
   clearCooldown(server.id);
-  beginAttempt(server.id, attempt);
+  const attempt = beginAttempt(server.id, { generation, config: configOf(server) });
   publicationRevision += 1;
   publish();
-  await trackServerDiscovery(server.id, discover(server, deadlineFor(request), attempt));
+  void discover(server, deadlineFor(request), attempt);
+  await attempt.settled;
   return snapshot;
 }
 
@@ -511,8 +483,6 @@ function resetRuntime(nextScope: string | undefined): void {
   discovered = new Map();
   forgetCallResults();
   forgetViewDocuments();
-  inFlight = undefined;
-  inFlightByServer.clear();
   closeAllApps();
   publicationRevision += 1;
   publish();
@@ -565,7 +535,7 @@ export async function ensureRemoteMcp(
     }
     return snapshot;
   }
-  await ensurePass(scope, keyFor(place), request);
+  await ensurePass(scope, place, request);
   if (publication?.inputs.revision !== publicationRevision) {
     publish();
   }

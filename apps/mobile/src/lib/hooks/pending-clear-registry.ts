@@ -1,3 +1,4 @@
+/* eslint-disable max-lines -- the shared pending-clear registry owns snapshot caching, legacy marker batching, and serialized mutations together */
 import {
   deletePendingClearMarker,
   PENDING_CLEAR_MARKER_VALUE,
@@ -235,18 +236,38 @@ export function readPendingClearRegistry(): Promise<PendingClearRegistryRead> {
   return readRegistrySnapshotCached();
 }
 
-async function recordLegacyChecked(key: string): Promise<void> {
-  await chainSave(PENDING_CLEAR_REGISTRY_KEY, async () => {
+type PendingClearKeyRequest = {
+  readonly key: string;
+  readonly resolve: (result: PendingClearRegistryRead) => void;
+  readonly reject: (error: unknown) => void;
+};
+
+type PendingClearKeyWave = {
+  readonly registry: Promise<RegistrySnapshot>;
+  readonly requests: PendingClearKeyRequest[];
+};
+
+let pendingKeyWave: PendingClearKeyWave | undefined = undefined;
+
+function recordLegacyChecked(keys: ReadonlySet<string>): Promise<void> {
+  return chainSave(PENDING_CLEAR_REGISTRY_KEY, async () => {
     beginMutation();
     const current = await readRegistrySnapshot(epoch);
     if (current.status === 'unreadable') {
       return;
     }
-    if (current.legacyChecked.has(key)) {
+    const legacyChecked = new Set(current.legacyChecked);
+    let changed = false;
+    for (const key of keys) {
+      if (!legacyChecked.has(key)) {
+        legacyChecked.add(key);
+        changed = true;
+      }
+    }
+    if (!changed) {
       commitMutation(current.keys, current.legacyChecked);
       return;
     }
-    const legacyChecked = new Set([...current.legacyChecked, key]);
     if (
       !(await writePendingClearMarker(
         PENDING_CLEAR_REGISTRY_KEY,
@@ -259,35 +280,107 @@ async function recordLegacyChecked(key: string): Promise<void> {
   });
 }
 
+async function processPendingKeyWave(wave: PendingClearKeyWave): Promise<void> {
+  const { requests } = wave;
+  try {
+    const registry = await wave.registry;
+    if (registry.status === 'unreadable') {
+      for (const request of requests) {
+        request.resolve({ status: 'unreadable' });
+      }
+      return;
+    }
+    const unchecked: PendingClearKeyRequest[] = [];
+    for (const request of requests) {
+      if (registry.keys.has(request.key) || registry.legacyChecked.has(request.key)) {
+        request.resolve({
+          status: 'value',
+          keys: registry.keys,
+          retried: registry.retried,
+        });
+      } else {
+        unchecked.push(request);
+      }
+    }
+    if (unchecked.length === 0) {
+      return;
+    }
+    const checks = await Promise.all(
+      unchecked.map(async request => ({
+        request,
+        legacy: await readPendingClearMarker(pendingClearMarkerKey(request.key)),
+      }))
+    );
+    const keysToRecord = new Set<string>();
+    const awaitingRecord: {
+      readonly request: PendingClearKeyRequest;
+      readonly retried: boolean;
+    }[] = [];
+    for (const { request, legacy } of checks) {
+      if (legacy.status === 'unreadable') {
+        request.resolve({ status: 'unreadable' });
+      } else {
+        const retried = registry.retried || legacy.retried;
+        if (legacy.value === PENDING_CLEAR_MARKER_VALUE) {
+          request.resolve({
+            status: 'value',
+            keys: new Set([...registry.keys, request.key]),
+            retried,
+          });
+        } else if (registry.stale === true) {
+          request.resolve({ status: 'value', keys: registry.keys, retried });
+        } else {
+          keysToRecord.add(request.key);
+          awaitingRecord.push({ request, retried });
+        }
+      }
+    }
+    if (awaitingRecord.length === 0) {
+      return;
+    }
+    try {
+      await recordLegacyChecked(keysToRecord);
+    } catch (error) {
+      for (const { request } of awaitingRecord) {
+        request.reject(error);
+      }
+      return;
+    }
+    for (const { request, retried } of awaitingRecord) {
+      request.resolve({ status: 'value', keys: registry.keys, retried });
+    }
+  } catch (error) {
+    for (const request of requests) {
+      request.reject(error);
+    }
+  }
+}
+
 /**
  * Reads the shared registry for one preference key. A legacy per-key marker
  * from earlier releases is checked once per key, then its completion is
  * recorded in the shared registry so later loads consult only the registry.
+ * Cold-start loads that begin in the same turn form one wave, so their legacy
+ * marker checks share a single registry read and write.
  * A legacy marker is reported as pending so the load path removes the stale
  * value and then clears the legacy item with its registry entry.
  */
-export async function readPendingClearRegistryForKey(
-  key: string
-): Promise<PendingClearRegistryRead> {
-  const registry = await readRegistrySnapshotCached();
-  if (registry.status === 'unreadable') {
-    return registry;
-  }
-  if (registry.keys.has(key) || registry.legacyChecked.has(key)) {
-    return { status: 'value', keys: registry.keys, retried: registry.retried };
-  }
-  const legacy = await readPendingClearMarker(pendingClearMarkerKey(key));
-  if (legacy.status === 'unreadable') {
-    return { status: 'unreadable' };
-  }
-  const retried = registry.retried || legacy.retried;
-  if (legacy.value === PENDING_CLEAR_MARKER_VALUE) {
-    return { status: 'value', keys: new Set([...registry.keys, key]), retried };
-  }
-  if (registry.stale !== true) {
-    await recordLegacyChecked(key);
-  }
-  return { status: 'value', keys: registry.keys, retried };
+export function readPendingClearRegistryForKey(key: string): Promise<PendingClearRegistryRead> {
+  return new Promise<PendingClearRegistryRead>((resolve, reject) => {
+    let wave = pendingKeyWave;
+    if (wave === undefined) {
+      wave = { registry: readRegistrySnapshotCached(), requests: [] };
+      const activeWave = wave;
+      pendingKeyWave = activeWave;
+      queueMicrotask(() => {
+        if (pendingKeyWave === activeWave) {
+          pendingKeyWave = undefined;
+        }
+        void processPendingKeyWave(activeWave);
+      });
+    }
+    wave.requests.push({ key, resolve, reject });
+  });
 }
 
 /**

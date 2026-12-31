@@ -1,9 +1,11 @@
 /* eslint-disable max-lines -- one store, one harness: the write-pending suites stay beside the write suites they mirror */
 import { beforeEach, describe, expect, it, vi } from 'vitest';
 
+import * as saveChain from '@/lib/hooks/save-chain';
 import { chainSave } from '@/lib/hooks/save-chain';
 import {
   deletePendingClearMarker,
+  PENDING_CLEAR_MARKER_VALUE,
   readPendingClearMarker,
   writePendingClearMarker,
 } from '@/lib/auth/secure-store-value';
@@ -14,6 +16,7 @@ import {
   PENDING_CLEAR_REGISTRY_IN_FLIGHT_TTL_MS,
   PENDING_CLEAR_REGISTRY_MAX_CACHED_KEYS,
   readPendingClearRegistry,
+  readPendingClearRegistryForKey,
   removePendingClearKey,
   resetPendingClearRegistryCache,
 } from './pending-clear-registry';
@@ -1835,6 +1838,188 @@ describe('createSecureStorePreference', () => {
     expect(getItemAsync).toHaveBeenCalledTimes(stores.length + 1);
     expect(stores[0]?.get()).toBe(true);
     expect(disk.get('a')).toBe('true');
+  });
+
+  it('batches first-launch legacy migration into one registry write for N cold-start stores', async () => {
+    const keys = ['a', 'k1', 'k2', 'k3', 'k4'];
+    const disk = useMemoryDisk({ a: 'true' });
+    disk.delete(REGISTRY);
+    const stores = Array.from({ length: 5 }, (_, index) =>
+      createSecureStorePreference<boolean>({
+        key: index === 0 ? 'a' : `k${index}`,
+        defaultValue: false,
+        parse: raw => raw === 'true',
+        serialize: value => (value ? 'true' : 'false'),
+      })
+    );
+
+    await Promise.all(stores.map(store => store.whenLoaded()));
+
+    expect(stores[0]?.get()).toBe(true);
+    expect(setItemAsync.mock.calls.filter(([key]) => key === REGISTRY)).toHaveLength(1);
+    expect(disk.get(REGISTRY)).toBe(
+      JSON.stringify({ v: 2, keys: [], legacyChecked: [...keys].sort() })
+    );
+    for (const key of keys) {
+      expect(
+        getItemAsync.mock.calls.filter(([readKey]) => readKey === pendingClearMarkerKey(key))
+      ).toHaveLength(1);
+    }
+    // One shared initial registry read plus one serialized read inside the
+    // single batched migration write, instead of one read per key.
+    expect(getItemAsync.mock.calls.filter(([readKey]) => readKey === REGISTRY)).toHaveLength(2);
+    expect(getItemAsync).toHaveBeenCalledTimes(keys.length * 2 + 2);
+
+    resetPendingClearRegistryCache();
+    getItemAsync.mockClear();
+    const restartedStores = keys.map(key =>
+      createSecureStorePreference<boolean>({
+        key,
+        defaultValue: false,
+        parse: raw => raw === 'true',
+        serialize: value => (value ? 'true' : 'false'),
+      })
+    );
+    await Promise.all(restartedStores.map(store => store.whenLoaded()));
+
+    expect(
+      getItemAsync.mock.calls
+        .map(call => call[0] as string)
+        .filter(key => key.startsWith('pending-clear-') && key !== REGISTRY)
+    ).toHaveLength(0);
+    expect(getItemAsync.mock.calls.filter(([key]) => key === REGISTRY)).toHaveLength(1);
+  });
+
+  it('flushes only the enqueuing keys from a mixed first-launch batch', async () => {
+    const disk = new Map<string, string>();
+    const markerKey = pendingClearMarkerKey('marker');
+    const unreadableKey = pendingClearMarkerKey('unreadable');
+    getItemAsync.mockImplementation(async (key: string) => {
+      await Promise.resolve();
+      if (key === unreadableKey) {
+        throw new Error('keychain refused');
+      }
+      if (key === markerKey) {
+        return PENDING_CLEAR_MARKER_VALUE;
+      }
+      return disk.get(key) ?? null;
+    });
+    setItemAsync.mockImplementation(async (key: string, value: string) => {
+      await Promise.resolve();
+      disk.set(key, value);
+    });
+
+    setProtectedDataAvailable(false);
+    try {
+      const [normal, second, marker, unreadable] = await Promise.all([
+        readPendingClearRegistryForKey('normal'),
+        readPendingClearRegistryForKey('second'),
+        readPendingClearRegistryForKey('marker'),
+        readPendingClearRegistryForKey('unreadable'),
+      ]);
+
+      expect(normal).toEqual({ status: 'value', keys: new Set(), retried: false });
+      expect(second).toEqual({ status: 'value', keys: new Set(), retried: false });
+      expect(marker.status === 'value' && marker.keys.has('marker')).toBe(true);
+      expect(unreadable).toEqual({ status: 'unreadable' });
+    } finally {
+      setProtectedDataAvailable(true);
+    }
+
+    expect(setItemAsync).toHaveBeenCalledTimes(1);
+    expect(disk.get(REGISTRY)).toBe(
+      JSON.stringify({ v: 2, keys: [], legacyChecked: ['normal', 'second'] })
+    );
+  });
+
+  it('leaves legacyChecked unrecorded when the registry is unreadable at flush', async () => {
+    const markerKey = pendingClearMarkerKey('k');
+    let registryReads = 0;
+    getItemAsync.mockImplementation(async (key: string) => {
+      await Promise.resolve();
+      if (key === REGISTRY) {
+        registryReads += 1;
+        return registryReads === 1 ? null : '{not-json';
+      }
+      return key === markerKey ? null : null;
+    });
+
+    await expect(readPendingClearRegistryForKey('k')).resolves.toEqual({
+      status: 'value',
+      keys: new Set(),
+      retried: false,
+    });
+
+    expect(registryReads).toBe(2);
+    expect(setItemAsync).not.toHaveBeenCalled();
+  });
+
+  it('resolves legacy checks when the batched registry write does not land', async () => {
+    const markerKey = pendingClearMarkerKey('k');
+    getItemAsync.mockImplementation(async () => {
+      await Promise.resolve();
+      return null;
+    });
+    setItemAsync.mockRejectedValue(new Error('keychain refused'));
+
+    setProtectedDataAvailable(false);
+    try {
+      await expect(readPendingClearRegistryForKey('k')).resolves.toEqual({
+        status: 'value',
+        keys: new Set(),
+        retried: false,
+      });
+    } finally {
+      setProtectedDataAvailable(true);
+    }
+
+    expect(setItemAsync).toHaveBeenCalledTimes(1);
+    expect(getItemAsync.mock.calls.filter(([key]) => key === REGISTRY)).toHaveLength(2);
+    expect(getItemAsync.mock.calls.filter(([key]) => key === markerKey)).toHaveLength(1);
+  });
+
+  it('propagates a batch flush rejection to the waiting legacy checker', async () => {
+    getItemAsync.mockImplementation(async () => {
+      await Promise.resolve();
+      return null;
+    });
+    const flushError = new Error('registry save chain refused');
+    const saveSpy = vi.spyOn(saveChain, 'chainSave').mockRejectedValueOnce(flushError);
+    try {
+      await expect(readPendingClearRegistryForKey('k')).rejects.toBe(flushError);
+    } finally {
+      saveSpy.mockRestore();
+    }
+  });
+
+  it('batches first-launch marker checks that settle on different turns into one registry write', async () => {
+    const disk = useMemoryDisk();
+    disk.delete(REGISTRY);
+    const slowMarker = Promise.withResolvers<string | null>();
+    getItemAsync.mockImplementation(async (key: string) => {
+      if (key === pendingClearMarkerKey('slow')) {
+        return slowMarker.promise;
+      }
+      await Promise.resolve();
+      return disk.get(key) ?? null;
+    });
+
+    const slow = readPendingClearRegistryForKey('slow');
+    const fast = readPendingClearRegistryForKey('fast');
+    await flushMicrotasks();
+
+    expect(setItemAsync).not.toHaveBeenCalled();
+    slowMarker.resolve(null);
+    await expect(Promise.all([fast, slow])).resolves.toEqual([
+      { status: 'value', keys: new Set(), retried: false },
+      { status: 'value', keys: new Set(), retried: false },
+    ]);
+    expect(setItemAsync).toHaveBeenCalledTimes(1);
+    expect(JSON.parse(disk.get(REGISTRY) ?? 'null')).toEqual({
+      v: 2,
+      keys: [],
+      legacyChecked: ['fast', 'slow'],
+    });
   });
 
   it('checks a legacy marker once and records migration in the shared registry', async () => {

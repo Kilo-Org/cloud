@@ -109,6 +109,7 @@ type SessionNotificationNativeModule = {
   postSession(cardJson: string, dismissAfterMs: number): void;
   dismissSession(sessionId: string): void;
   restoreSession(sessionId: string): void;
+  clearSessionApproval(sessionId: string, approvalKey: string): void;
   pruneSessions(keepJson: string): void;
   getSessionCards(): string;
 };
@@ -128,6 +129,14 @@ export function restoreSessionCard(sessionId: string): void {
 /** Cancel one session's notification and forget its stored card. */
 export function dismissSessionCard(sessionId: string): void {
   nativeModule?.dismissSession(sessionId);
+}
+
+/**
+ * Clear Approve from a restored session's stored card when it still shows the
+ * answered request, then repost the card and retire the old action record.
+ */
+export function clearSessionApproval(sessionId: string, approvalKey: string): void {
+  nativeModule?.clearSessionApproval(sessionId, approvalKey);
 }
 
 /**

@@ -380,6 +380,10 @@ describe('new session form', () => {
     );
     queryClient.setQueryData(cliInstancesQueryKey({ token: 'token-a' }), { instances: [] });
     renderNewSession(queryClient);
+    // Flush any effect-scheduled selection updates before capturing the baseline.
+    await act(async () => {
+      await Promise.resolve();
+    });
 
     const textarea = screen.getByLabelText('What would you like to do?');
     const repositoryLabel = screen.getByRole('button', { name: 'Select repository' }).textContent;

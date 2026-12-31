@@ -1,6 +1,7 @@
 'use client';
 
 import type { DrawerStackHelpers } from '@/components/drawer';
+import { ORGANIZATION_GROUP_MEMBER_SEARCH_MAX_LENGTH } from '@kilocode/app-shared/organizations';
 import { hasVisibleText } from '@kilocode/app-shared/text';
 import {
   findOrganizationGroupPolicy,
@@ -46,7 +47,6 @@ import type { OrganizationGroupsDrawerRef } from './types';
 
 const EMPTY_GROUP_ID = '00000000-0000-0000-0000-000000000000';
 const MEMBER_SEARCH_DEBOUNCE_MS = 200;
-const MEMBER_SEARCH_MAX_LENGTH = 100;
 
 export function toggleVisibleMemberSelection(
   current: string[],
@@ -553,7 +553,7 @@ export function GroupDetailsPanel({
               onChange={event => setMemberSearch(event.target.value)}
               placeholder="Search members"
               aria-label="Search members"
-              maxLength={MEMBER_SEARCH_MAX_LENGTH}
+              maxLength={ORGANIZATION_GROUP_MEMBER_SEARCH_MAX_LENGTH}
             />
             <div className="overflow-hidden rounded-lg border">
               {!isMembersLoading && !membersQuery.isError && visibleMembers.length > 0 && (

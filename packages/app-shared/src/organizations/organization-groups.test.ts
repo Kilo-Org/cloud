@@ -3,6 +3,7 @@ import {
   getOrganizationGroupNameError,
   isOrganizationGroupsEnabled,
   ORGANIZATION_GROUP_DESCRIPTION_MAX_LENGTH,
+  ORGANIZATION_GROUP_MEMBER_SEARCH_MAX_LENGTH,
   ORGANIZATION_GROUP_NAME_MAX_LENGTH,
   OrganizationGroupMetadataSchema,
   OrganizationGroupNameSchema,
@@ -20,6 +21,7 @@ describe('organization group shared rules', () => {
   it('keeps the canonical metadata bounds at 80 and 500 UTF-16 code units', () => {
     expect(ORGANIZATION_GROUP_NAME_MAX_LENGTH).toBe(80);
     expect(ORGANIZATION_GROUP_DESCRIPTION_MAX_LENGTH).toBe(500);
+    expect(ORGANIZATION_GROUP_MEMBER_SEARCH_MAX_LENGTH).toBe(100);
   });
 
   it('validates group names trim-first with visible text and the 80-unit bound', () => {

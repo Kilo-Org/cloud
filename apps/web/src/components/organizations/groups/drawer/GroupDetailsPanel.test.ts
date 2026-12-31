@@ -1,4 +1,5 @@
 import { afterAll, beforeAll, beforeEach, describe, expect, it, jest } from '@jest/globals';
+import { ORGANIZATION_GROUP_MEMBER_SEARCH_MAX_LENGTH } from '@kilocode/app-shared/organizations';
 import React, { createElement } from 'react';
 import { renderToStaticMarkup } from 'react-dom/server';
 import type { GroupDetailsPanel as GroupDetailsPanelComponent } from './GroupDetailsPanel';
@@ -252,7 +253,7 @@ function searchMembersQuery(): QueryOptions {
 }
 
 describe('GroupDetailsPanel member picker', () => {
-  it('uses the bounded searchMembers query with a 100 character search input', () => {
+  it('uses the bounded searchMembers query with the canonical search length', () => {
     renderPanel();
 
     expect(mockSearchMembersQueryOptions).toHaveBeenCalledWith({
@@ -266,7 +267,10 @@ describe('GroupDetailsPanel member picker', () => {
     expect(mockUseOrganizationWithMembers).not.toHaveBeenCalled();
 
     const searchInput = mockInputs.find(input => input['aria-label'] === 'Search members');
-    expect(searchInput).toMatchObject({ maxLength: 100, value: '' });
+    expect(searchInput).toMatchObject({
+      maxLength: ORGANIZATION_GROUP_MEMBER_SEARCH_MAX_LENGTH,
+      value: '',
+    });
   });
 
   it('labels bulk selection as visible matches when more matches exist', () => {

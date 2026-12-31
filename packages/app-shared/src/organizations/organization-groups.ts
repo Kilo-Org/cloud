@@ -11,6 +11,9 @@ export const ORGANIZATION_GROUP_NAME_MAX_LENGTH = 80;
 /** The longest group description the platform stores and accepts. */
 export const ORGANIZATION_GROUP_DESCRIPTION_MAX_LENGTH = 500;
 
+/** The longest group member search query the platform accepts, and the field's `maxLength`. */
+export const ORGANIZATION_GROUP_MEMBER_SEARCH_MAX_LENGTH = 100;
+
 /** The refusal shown wherever organization groups are unavailable on the current plan. */
 export const ORGANIZATION_GROUPS_ENTERPRISE_ONLY_MESSAGE =
   'Groups are available to Enterprise organizations.';

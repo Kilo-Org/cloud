@@ -17,6 +17,7 @@ import { useBillingAction, useCanManageBilling } from '@/lib/trial-refusal';
 import { trialRefusalMessage } from '@/lib/trial-refusal-copy';
 
 import {
+  APP_ACTION_CANCELLED_CODE,
   appActionHref,
   type NeedsInputSession,
   resolveNeedsInputHref,
@@ -110,7 +111,7 @@ export function usePendingAppAction({
         if (!appUnlockedRef.current) {
           return;
         }
-        if (!result.ok && result.code !== 'start-cancelled') {
+        if (!result.ok && result.code !== APP_ACTION_CANCELLED_CODE) {
           // The OS path maps the member sentence because it cannot read a
           // role, so a trial refusal's copy is re-derived at announce time
           // from the same role read that decides the step.

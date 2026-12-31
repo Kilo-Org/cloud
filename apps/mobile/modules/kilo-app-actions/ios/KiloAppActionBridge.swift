@@ -198,17 +198,35 @@ public final class KiloAppActionBridge: @unchecked Sendable {
     }
   }
 
-  /// The fields this side reads from the JS `AppActionResult`.
-  private struct Answer: Decodable {
+  /// The fields this side reads from the JS `AppActionResult` and the result
+  /// code a declined confirmation reports. `app-action-contract.ts` is the
+  /// single source of truth; the parity suite verifies this table against it.
+  enum Contract {
+    static let resultFields = ["ok", "sessionId", "message", "retryable", "code"]
+    static let ok = resultFields[0]
+    static let sessionId = resultFields[1]
+    static let message = resultFields[2]
+    static let retryable = resultFields[3]
+    static let code = resultFields[4]
+    static let cancelledCode = "start-cancelled"
+  }
+
+  /// What a decoded answer means, resolved once from the raw contract fields.
+  enum Outcome {
+    case session(String)
+    case message(String)
+    case cancelled(String)
+    case refused(message: String?, retryable: Bool)
+  }
+
+  /// The raw fields read from the JS answer before they are classified.
+  private struct Answer {
     let ok: Bool?
     let sessionId: String?
     let message: String?
     let retryable: Bool?
     let code: String?
   }
-
-  /// The result code a declined confirmation reports.
-  private static let cancelledCode = "start-cancelled"
 
   /// The dispatcher may answer with the result or with a promise of it; both
   /// are accepted, and a rejected promise propagates its JS error.
@@ -222,31 +240,45 @@ public final class KiloAppActionBridge: @unchecked Sendable {
     }
   }
 
-  /// The caller-facing result: the session id a `StartAgent` run created. A
-  /// declined confirmation reports its message as a normal value; any other
-  /// refusal throws with the pipeline's message.
-  @JavaScriptActor
-  private static func result(from answer: borrowing JavaScriptValue) throws -> String {
-    let decoded = try decode(answer)
+  /// Classifies the raw answer fields into one explicit outcome.
+  private static func outcome(from decoded: Answer) throws -> Outcome {
     guard let ok = decoded.ok else {
       throw KiloAppActionError.malformedResult
     }
     if ok {
       if let sessionId = nonBlank(decoded.sessionId) {
-        return sessionId
+        return .session(sessionId)
       }
       guard let message = nonBlank(decoded.message) else {
         throw KiloAppActionError.malformedResult
       }
-      return message
+      return .message(message)
     }
-    if decoded.code == cancelledCode, let message = nonBlank(decoded.message) {
-      return message
+    if decoded.code == Contract.cancelledCode, let message = nonBlank(decoded.message) {
+      return .cancelled(message)
     }
-    throw KiloAppActionError.refused(
+    return .refused(
       message: nonBlank(decoded.message),
       retryable: decoded.retryable ?? false
     )
+  }
+
+  /// The caller-facing result: the session id a `StartAgent` run created. A
+  /// declined confirmation reports its message as a normal value; any other
+  /// refusal throws with the pipeline's message.
+  @JavaScriptActor
+  private static func result(from answer: borrowing JavaScriptValue) throws -> String {
+    let resolvedOutcome = try outcome(from: decode(answer))
+    switch resolvedOutcome {
+    case .session(let sessionId):
+      return sessionId
+    case .message(let message):
+      return message
+    case .cancelled(let message):
+      return message
+    case .refused(let message, let retryable):
+      throw KiloAppActionError.refused(message: message, retryable: retryable)
+    }
   }
 
   /// Reads the answer as the `AppActionResult` object, or as its JSON text —
@@ -254,24 +286,30 @@ public final class KiloAppActionBridge: @unchecked Sendable {
   @JavaScriptActor
   private static func decode(_ answer: borrowing JavaScriptValue) throws -> Answer {
     if answer.isString() {
-      guard let data = answer.getString().data(using: .utf8) else {
+      guard
+        let data = answer.getString().data(using: .utf8),
+        let parsed = try? JSONSerialization.jsonObject(with: data),
+        let object = parsed as? [String: Any]
+      else {
         throw KiloAppActionError.malformedResult
       }
-      do {
-        return try JSONDecoder().decode(Answer.self, from: data)
-      } catch {
-        throw KiloAppActionError.malformedResult
-      }
+      return Answer(
+        ok: object[Contract.ok] as? Bool,
+        sessionId: object[Contract.sessionId] as? String,
+        message: object[Contract.message] as? String,
+        retryable: object[Contract.retryable] as? Bool,
+        code: object[Contract.code] as? String
+      )
     }
     guard answer.isObject() else {
       throw KiloAppActionError.malformedResult
     }
     let object = answer.getObject()
-    let ok = object.getProperty("ok")
-    let sessionId = object.getProperty("sessionId")
-    let message = object.getProperty("message")
-    let retryable = object.getProperty("retryable")
-    let code = object.getProperty("code")
+    let ok = object.getProperty(Contract.ok)
+    let sessionId = object.getProperty(Contract.sessionId)
+    let message = object.getProperty(Contract.message)
+    let retryable = object.getProperty(Contract.retryable)
+    let code = object.getProperty(Contract.code)
     return Answer(
       ok: ok.isBool() ? ok.getBool() : nil,
       sessionId: sessionId.isString() ? sessionId.getString() : nil,

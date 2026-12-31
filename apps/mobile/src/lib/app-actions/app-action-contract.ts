@@ -55,6 +55,18 @@ export type AppActionRequest =
   | { action: 'OpenSession'; sessionId: string }
   | { action: 'OpenPullRequest'; pullRequest: string };
 
+/** The result fields the native bridge reads from an `AppActionResult`. */
+export const APP_ACTION_RESULT_FIELDS = [
+  'ok',
+  'sessionId',
+  'message',
+  'retryable',
+  'code',
+] as const;
+
+/** The result code a declined confirmation reports. */
+export const APP_ACTION_CANCELLED_CODE = 'start-cancelled' as const;
+
 /**
  * What a run reports back to its caller. `message` is filled by the caller
  * from the existing catalog keys; this contract never carries copy.
@@ -78,7 +90,7 @@ export type AppActionResult =
         | 'no-repository'
         | 'not-a-pull-request'
         | 'unknown-session'
-        | 'start-cancelled'
+        | typeof APP_ACTION_CANCELLED_CODE
         | 'start-failed';
       message: string;
     };

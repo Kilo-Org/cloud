@@ -15,7 +15,9 @@
 import { describe, expect, it } from 'vitest';
 
 import {
+  APP_ACTION_CANCELLED_CODE,
   APP_ACTION_IDS,
+  APP_ACTION_RESULT_FIELDS,
   APP_ACTION_SLUGS,
   type AppActionId,
 } from '../../src/lib/app-actions/app-action-contract';
@@ -215,6 +217,41 @@ describe('the same payload and result surface', () => {
     expect(activitySource).not.toContain('setResult(');
     expect(activitySource).not.toContain('EXTRA_RESULT');
     expect(androidModuleSource).not.toContain('completeAppAction');
+  });
+});
+
+describe('the iOS result contract', () => {
+  const contractBlock = swiftBlock(bridgeSource, 'enum Contract {');
+
+  it('reads exactly the JS result fields and cancellation code', () => {
+    const fieldsMatch = /static let resultFields = \[([^\]]*)\]/.exec(contractBlock);
+    expect(fieldsMatch, 'the Contract table lists the result fields').not.toBeNull();
+    const swiftFields = [...(fieldsMatch?.[1] ?? '').matchAll(/"([^"]+)"/g)].map(
+      match => match[1] ?? ''
+    );
+    expect(sorted(swiftFields)).toEqual(sorted(APP_ACTION_RESULT_FIELDS));
+    expect(contractBlock).toContain(`static let cancelledCode = "${APP_ACTION_CANCELLED_CODE}"`);
+  });
+
+  it('keeps raw field names and the cancellation code out of the rest of the bridge', () => {
+    const withoutContract = bridgeSource.replace(contractBlock, '');
+    for (const field of APP_ACTION_RESULT_FIELDS) {
+      expect(withoutContract, `${field} must be read through Contract, not hardcoded`).not.toMatch(
+        new RegExp(`"${field}"`)
+      );
+    }
+    expect(
+      withoutContract,
+      'the cancellation code must be read through Contract, not hardcoded'
+    ).not.toContain(`"${APP_ACTION_CANCELLED_CODE}"`);
+  });
+
+  it('classifies the answer into an explicit Outcome enum', () => {
+    const outcomeBlock = swiftBlock(bridgeSource, 'enum Outcome {');
+    for (const outcomeCase of ['session(', 'message(', 'cancelled(', 'refused(']) {
+      expect(outcomeBlock).toContain(`case ${outcomeCase}`);
+    }
+    expect(bridgeSource).toContain('switch resolvedOutcome {');
   });
 });
 

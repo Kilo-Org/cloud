@@ -194,12 +194,24 @@
  *                                 with their origin and link timestamp
  *
  *      One entry for the three, because they ship in the same change.
+ *  17  two new sources for Cloud Agent workspace metadata. Both personal and organization
+ *      exports include their scoped rows:
+ *        `cloud_agent_workspace_folders`
+ *                                 workspace folders with name, color, position, kind,
+ *                                 smart preset, sort mode and manual worktree order
+ *        `cloud_agent_worktrees`  workspace worktrees with version, folder and parent
+ *                                 links, branch and repository metadata, sidebar position,
+ *                                 name, closed session and tab ordering, activity and
+ *                                 deletion lifecycle fields, runtime locations, deletion
+ *                                 manifest and session membership
+ *
+ *      One entry for the two, because they ship in the same change.
  *
  * The column's database default stays at 1 deliberately. Every insert sets this value
  * explicitly, so bumping the format never needs a migration, and a row written without it
  * is visibly stale rather than quietly wrong.
  */
-export const EXPORT_FILE_SCHEMA_VERSION = 16;
+export const EXPORT_FILE_SCHEMA_VERSION = 17;
 
 /**
  * Canonical export queue/download message contract, re-exported through this existing

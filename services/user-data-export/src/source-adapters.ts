@@ -332,6 +332,39 @@ function subjectPageQueries(input: {
 }
 
 /**
+ * A keyset page over a table whose `id` is a UUID, ordered and compared as text so the
+ * keyset predicate can use the `$2::text` bind parameter like every other cursor.
+ */
+function uuidKeyPageQuery(input: {
+  table: string;
+  columns: readonly string[];
+  scope: keyof typeof SCOPE_COLUMNS;
+}): SourceQueryDefinition {
+  const columns = input.columns.join(', ');
+  return {
+    query: `SELECT ${columns}
+FROM ${input.table}
+WHERE ${SCOPE_COLUMNS[input.scope]} = $1
+  AND ($2::text IS NULL OR id::text > $2::text)
+ORDER BY id::text
+LIMIT $3`,
+    scope: ownerScopePredicate(input.scope),
+    table: input.table,
+    columns: input.columns,
+  };
+}
+
+function uuidKeyQueries(input: {
+  table: string;
+  columns: readonly string[];
+}): Record<ExportSubject['type'], SourceQueryDefinition> {
+  return {
+    user: uuidKeyPageQuery({ ...input, scope: 'user' }),
+    organization: uuidKeyPageQuery({ ...input, scope: 'organization' }),
+  };
+}
+
+/**
  * The journal sources share one composite keyset page over
  * `(most_significant_position, least_significant_position)`. Defining it once keeps the
  * cursor predicate, table-qualified ordering, and `$1`–`$4` bind positions from drifting
@@ -655,6 +688,74 @@ const CLOUD_AGENT_FEEDBACK_COLUMNS = ['id', ...Object.keys(CLOUD_AGENT_FEEDBACK_
 const cloudAgentFeedbackQueries = subjectPageQueries({
   table: 'cloud_agent_feedback',
   columns: CLOUD_AGENT_FEEDBACK_COLUMNS,
+});
+
+/**
+ * User- and organization-scoped Cloud Agent workspace folders. The owner columns and
+ * bookkeeping timestamps are omitted; the UUID primary key is the keyset cursor and the
+ * record id.
+ */
+const CLOUD_AGENT_WORKSPACE_FOLDERS_FIELDS = {
+  name: warehouseText,
+  color: warehouseText,
+  position: warehouseIntegerText,
+  kind: warehouseText,
+  smart_preset: warehouseText,
+  sort_mode: warehouseText,
+  manual_worktree_order: warehouseTextArray,
+} satisfies FieldReaderMap;
+
+const CLOUD_AGENT_WORKSPACE_FOLDERS_COLUMNS = [
+  'id',
+  ...Object.keys(CLOUD_AGENT_WORKSPACE_FOLDERS_FIELDS),
+];
+
+const cloudAgentWorkspaceFolderQueries = uuidKeyQueries({
+  table: 'cloud_agent_workspace_folders',
+  columns: CLOUD_AGENT_WORKSPACE_FOLDERS_COLUMNS,
+});
+
+/**
+ * User- and organization-scoped Cloud Agent worktrees. The owner columns and bookkeeping
+ * timestamps are omitted; the text primary key `worktree_id` is the keyset cursor and the
+ * record id.
+ */
+const CLOUD_AGENT_WORKTREES_FIELDS: Record<
+  string,
+  (value: unknown) => string | number | boolean | null
+> = {
+  version: warehouseIntegerText,
+  folder_id: warehouseText,
+  parent_worktree_id: warehouseText,
+  base_branch: warehouseText,
+  base_sha: warehouseText,
+  git_url: warehouseText,
+  git_branch: warehouseText,
+  sidebar_position: warehouseText,
+  name: warehouseText,
+  closed_session_ids: warehouseTextArray,
+  tab_order: warehouseTextArray,
+  last_activity_at: value => optionalTimestamp(value, 'last_activity_at'),
+  deletion_started_at: value => optionalTimestamp(value, 'deletion_started_at'),
+  deletion_completed_at: value => optionalTimestamp(value, 'deletion_completed_at'),
+  runtime_locations: jsonValue,
+  deletion_manifest: jsonValue,
+  deletion_sole_root_session_id: warehouseText,
+  deleted_session_ids: warehouseTextArray,
+  session_manifest: jsonValue,
+};
+
+const CLOUD_AGENT_WORKTREES_KEY_COLUMNS = ['worktree_id'] as const;
+
+const CLOUD_AGENT_WORKTREES_COLUMNS = [
+  ...Object.keys(CLOUD_AGENT_WORKTREES_FIELDS),
+  ...CLOUD_AGENT_WORKTREES_KEY_COLUMNS,
+];
+
+const cloudAgentWorktreeQueries = compositeTextQueries({
+  table: 'cloud_agent_worktrees',
+  columns: CLOUD_AGENT_WORKTREES_COLUMNS,
+  keyColumns: CLOUD_AGENT_WORKTREES_KEY_COLUMNS,
 });
 
 /**
@@ -1887,6 +1988,12 @@ const DEPLOYMENT_EVENT_PAGE_SIZE = 2_000;
 const SECURITY_FINDING_PAGE_SIZE = 250;
 
 /**
+ * Worktrees carry several JSONB/array fields and emit nineteen records per row, so their
+ * page is kept at the same conservative size as security findings.
+ */
+const CLOUD_AGENT_WORKTREES_PAGE_SIZE = 250;
+
+/**
  * Sized from the worst row, not the typical one. A submission is capped at 128 KB
  * (`MAX_FEEDBACK_BYTES` in `apps/web/src/lib/feedback/submit.ts`), so ten rows stay inside the
  * 2 MB page budget. Rows stored before that cap can be wider, which is why this is not raised.
@@ -2055,6 +2162,12 @@ type ImpactAdvocateParticipantRow = {
 type ContributorChampionRow = {
   id: string;
   fields: { field: string; value: string | number | boolean | null }[];
+};
+type CloudAgentWorkspaceFolderRow = { id: string } & FieldValues<
+  typeof CLOUD_AGENT_WORKSPACE_FOLDERS_FIELDS
+>;
+type CloudAgentWorktreeRow = FieldValues<typeof CLOUD_AGENT_WORKTREES_FIELDS> & {
+  worktree_id: string;
 };
 type TodoListRow = { id: string } & FieldValues<typeof TODO_LISTS_FIELDS>;
 type TodoItemRow = { id: string } & FieldValues<typeof TODO_ITEMS_FIELDS>;
@@ -2269,6 +2382,20 @@ export const SOURCE_MANIFEST = {
     queries: [
       ['cloudAgentFeedbackUserQuery', cloudAgentFeedbackQueries.user],
       ['cloudAgentFeedbackOrgQuery', cloudAgentFeedbackQueries.organization],
+    ],
+  },
+  cloud_agent_workspace_folders: {
+    warehouseTable: 'cloud_agent_workspace_folders',
+    queries: [
+      ['cloudAgentWorkspaceFolderUserQuery', cloudAgentWorkspaceFolderQueries.user],
+      ['cloudAgentWorkspaceFolderOrgQuery', cloudAgentWorkspaceFolderQueries.organization],
+    ],
+  },
+  cloud_agent_worktrees: {
+    warehouseTable: 'cloud_agent_worktrees',
+    queries: [
+      ['cloudAgentWorktreeUserQuery', cloudAgentWorktreeQueries.user],
+      ['cloudAgentWorktreeOrgQuery', cloudAgentWorktreeQueries.organization],
     ],
   },
   user_feedback: {
@@ -2798,6 +2925,59 @@ export function createSourceAdapters(queries: SourceAdapterQueries): SourceAdapt
             }))
           ),
           nextCursor: nextKeyCursor(rows, input.limit, row => [row.id]),
+        };
+      },
+    },
+    {
+      ...sourceAdapterIdentity('cloud_agent_workspace_folders'),
+      async readPage(input): Promise<SourcePage> {
+        const [after] = keyCursorValues(input.cursor, 1);
+        const rows: CloudAgentWorkspaceFolderRow[] = await warehouseQuery(
+          cloudAgentWorkspaceFolderQueries[input.subject.type].query,
+          [subjectScopeValue(input.subject), after, input.limit]
+        ).then(result =>
+          result.map(row => ({
+            id: requiredString(row.id, 'id'),
+            ...readFields(CLOUD_AGENT_WORKSPACE_FOLDERS_FIELDS, row),
+          }))
+        );
+        return {
+          records: rows.flatMap(row =>
+            fieldRecords({
+              source: 'cloud_agent_workspace_folders',
+              fields: CLOUD_AGENT_WORKSPACE_FOLDERS_FIELDS,
+              id: row.id,
+              row,
+            })
+          ),
+          nextCursor: nextKeyCursor(rows, input.limit, row => [row.id]),
+        };
+      },
+    },
+    {
+      ...sourceAdapterIdentity('cloud_agent_worktrees'),
+      pageSize: CLOUD_AGENT_WORKTREES_PAGE_SIZE,
+      async readPage(input): Promise<SourcePage> {
+        const [after] = keyCursorValues(input.cursor, 1);
+        const rows: CloudAgentWorktreeRow[] = await warehouseQuery(
+          cloudAgentWorktreeQueries[input.subject.type].query,
+          [subjectScopeValue(input.subject), after, input.limit]
+        ).then(result =>
+          result.map(row => ({
+            ...readFields(CLOUD_AGENT_WORKTREES_FIELDS, row),
+            worktree_id: requiredString(row.worktree_id, 'worktree_id'),
+          }))
+        );
+        return {
+          records: rows.flatMap(row =>
+            fieldRecords({
+              source: 'cloud_agent_worktrees',
+              fields: CLOUD_AGENT_WORKTREES_FIELDS,
+              id: row.worktree_id,
+              row,
+            })
+          ),
+          nextCursor: nextKeyCursor(rows, input.limit, row => [row.worktree_id]),
         };
       },
     },

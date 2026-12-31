@@ -2555,3 +2555,159 @@ describe('v2 session transcript export', () => {
     expect(spanAttributes.length).toBeGreaterThan(0);
   });
 });
+
+describe('cloud agent workspace metadata export telemetry', () => {
+  const captureSpan = (spanAttributes: string[]) =>
+    ((name: string, callback: (span: unknown) => unknown) =>
+      callback({
+        isTraced: true,
+        setAttribute: (key: string, value: unknown) => {
+          spanAttributes.push(`${name}:${key}=${String(value)}`);
+        },
+      })) as unknown as typeof tracing.enterSpan;
+
+  const workspaceAdapters = (warehouseQuery: ReplicaQuery) =>
+    createSourceAdapters({ warehouseQuery }).filter(candidate =>
+      ['cloud_agent_workspace_folders', 'cloud_agent_worktrees'].includes(candidate.name)
+    );
+
+  function captureTelemetry() {
+    const consoleCalls: string[] = [];
+    const capture = (...args: unknown[]) => {
+      consoleCalls.push(args.map(String).join(' '));
+    };
+    vi.spyOn(console, 'log').mockImplementation(capture);
+    vi.spyOn(console, 'warn').mockImplementation(capture);
+    vi.spyOn(console, 'error').mockImplementation(capture);
+    const spanAttributes: string[] = [];
+    vi.spyOn(tracing, 'enterSpan').mockImplementation(captureSpan(spanAttributes));
+    return { consoleCalls, spanAttributes };
+  }
+
+  async function streamWorkspaceSources(
+    adapters: SourceAdapter[],
+    onSourceFailed: (source: string, cause: unknown) => void = () => undefined
+  ) {
+    const chunks: Uint8Array[] = [];
+    const result = await streamExportSources({
+      adapters,
+      initialAdapter: adapters[0]!,
+      subject: { type: 'user', kiloUserId: 'user-1' },
+      snapshotAt: '2026-01-01T00:00:00.000000Z',
+      writer: {
+        write: vi.fn(async (chunk: Uint8Array) => {
+          chunks.push(chunk);
+        }),
+      },
+      encoder: new TextEncoder(),
+      processingStartedAt: Date.now(),
+      onSourceFailed,
+    });
+    return {
+      result,
+      exportFile: chunks.map(chunk => new TextDecoder().decode(chunk)).join(''),
+    };
+  }
+
+  it('keeps canary workspace folder and worktree fields out of logs and spans', async () => {
+    const folderCanary = 'CANARY_WORKSPACE_FOLDER_PII';
+    const worktreeCanary = 'CANARY_WORKSPACE_WORKTREE_PII';
+    const manifestCanary = 'CANARY_WORKSPACE_MANIFEST_PII';
+    const canaryMarkers = [folderCanary, worktreeCanary, manifestCanary];
+    const warehouseQuery: ReplicaQuery = async text => {
+      if (text.includes('\nFROM cloud_agent_workspace_folders')) {
+        return [
+          {
+            id: '00000000-0000-4000-8000-000000000011',
+            kilo_user_id: 'user-1',
+            organization_id: null,
+            name: folderCanary,
+            color: 'blue',
+            position: 1,
+            kind: 'manual',
+            smart_preset: null,
+            sort_mode: 'manual',
+            manual_worktree_order: [],
+          },
+        ];
+      }
+      if (text.includes('\nFROM cloud_agent_worktrees')) {
+        return [
+          {
+            worktree_id: 'wt-canary-1',
+            kilo_user_id: 'user-1',
+            organization_id: null,
+            version: 2,
+            folder_id: '00000000-0000-4000-8000-000000000011',
+            parent_worktree_id: null,
+            base_branch: null,
+            base_sha: null,
+            git_url: null,
+            git_branch: null,
+            sidebar_position: null,
+            name: worktreeCanary,
+            closed_session_ids: [],
+            tab_order: [],
+            last_activity_at: null,
+            deletion_started_at: null,
+            deletion_completed_at: null,
+            runtime_locations: [],
+            deletion_manifest: null,
+            deletion_sole_root_session_id: null,
+            deleted_session_ids: [],
+            session_manifest: [{ session_id: manifestCanary }],
+          },
+        ];
+      }
+      return [];
+    };
+    const adapters = workspaceAdapters(warehouseQuery);
+    expect(adapters).toHaveLength(2);
+    const { consoleCalls, spanAttributes } = captureTelemetry();
+
+    const { result, exportFile } = await streamWorkspaceSources(adapters, (source, cause) => {
+      logExportEvent('warn', 'export_source_failed', {
+        exportId: 'export-canary-workspace',
+        source,
+        ...safeError(cause),
+      });
+    });
+
+    for (const marker of canaryMarkers) expect(exportFile).toContain(marker);
+    expect(result.failedSources).toEqual([]);
+    const telemetry = [...consoleCalls, ...spanAttributes].join('\n');
+    for (const marker of canaryMarkers) expect(telemetry).not.toContain(marker);
+    expect(spanAttributes.length).toBeGreaterThan(0);
+  });
+
+  it('fails workspace metadata sources on query errors without leaking their messages', async () => {
+    const canary = 'CANARY_WORKSPACE_METADATA_QUERY_ERROR_PII';
+    const warehouseQuery: ReplicaQuery = async () => {
+      throw new Error(`workspace metadata query failed: ${canary}`);
+    };
+    const adapters = workspaceAdapters(warehouseQuery);
+    const consoleCalls: string[] = [];
+    const capture = (...args: unknown[]) => {
+      consoleCalls.push(args.map(String).join(' '));
+    };
+    vi.spyOn(console, 'warn').mockImplementation(capture);
+    const spanAttributes: string[] = [];
+    vi.spyOn(tracing, 'enterSpan').mockImplementation(captureSpan(spanAttributes));
+
+    const { result, exportFile } = await streamWorkspaceSources(adapters, (source, cause) => {
+      logExportEvent('warn', 'export_source_failed', {
+        exportId: 'export-canary-workspace-error',
+        source,
+        ...safeError(cause),
+      });
+    });
+
+    expect(result.failedSources).toEqual([
+      'cloud_agent_workspace_folders',
+      'cloud_agent_worktrees',
+    ]);
+    expect(exportFile).not.toContain(canary);
+    expect([...consoleCalls, ...spanAttributes].join('\n')).not.toContain(canary);
+    expect(spanAttributes.length).toBeGreaterThan(0);
+  });
+});

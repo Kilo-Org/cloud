@@ -10,6 +10,9 @@ import { LTR_ISOLATE_CLOSE, LTR_ISOLATE_OPEN } from '@/lib/bidi';
 
 import { type TriggerProblem } from './trigger-draft';
 
+/** LRI, RLI and FSI all open an isolate that PDI (`LTR_ISOLATE_CLOSE`) closes. */
+const ISOLATE_OPENERS = new Set(['\u2066', '\u2067', '\u2068']);
+
 const PROBLEM_KEYS = {
   required: 'cloudAgent.triggers.problems.nameRequired',
   tooShort: 'cloudAgent.triggers.problems.nameTooShort',
@@ -41,19 +44,40 @@ export function triggerProblemText(problem: TriggerProblem | undefined): string 
   return problem === undefined ? undefined : triggerProblemMessage(problem);
 }
 
+/** Wraps each occurrence of `run` that is not already inside an isolate. */
+function isolateUnwrappedRun(text: string, run: string): string {
+  let result = '';
+  let depth = 0;
+  let index = 0;
+  while (index < text.length) {
+    if (depth === 0 && text.startsWith(run, index)) {
+      result += `${LTR_ISOLATE_OPEN}${run}${LTR_ISOLATE_CLOSE}`;
+      index += run.length;
+    } else {
+      const char = text.charAt(index);
+      if (ISOLATE_OPENERS.has(char)) {
+        depth += 1;
+      } else if (char === LTR_ISOLATE_CLOSE && depth > 0) {
+        depth -= 1;
+      }
+      result += char;
+      index += 1;
+    }
+  }
+  return result;
+}
+
 /**
  * Keeps a literal path or identifier inside inline help copy as one
- * left-to-right run, even when a catalog translation carries it plain. The
- * isolates are idempotent, so copy that already ships them is left untouched.
+ * left-to-right run, even when a catalog translation carries it plain. Only
+ * occurrences outside existing isolates are wrapped, so already-isolated copy
+ * is left untouched and a larger isolate stays intact.
  */
 export function isolateInlineLtrRuns(text: string, runs: readonly string[]): string {
   let result = text;
   for (const run of runs) {
     if (run.length > 0) {
-      const wrapped = `${LTR_ISOLATE_OPEN}${run}${LTR_ISOLATE_CLOSE}`;
-      if (!result.includes(wrapped)) {
-        result = result.replaceAll(run, wrapped);
-      }
+      result = isolateUnwrappedRun(result, run);
     }
   }
   return result;

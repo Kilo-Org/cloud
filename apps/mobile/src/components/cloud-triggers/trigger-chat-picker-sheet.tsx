@@ -22,6 +22,7 @@ import { MessageSquare, SearchX } from '@/components/ui/icons';
 import { RowGroup } from '@/components/ui/row-group';
 import { RowSkeleton } from '@/components/ui/row-skeleton';
 import { SearchField } from '@/components/ui/search-field';
+import { foldForSearch } from '@/i18n/fold-for-search';
 import { type CloudTriggerChatTarget } from '@/lib/cloud-triggers/trigger-draft';
 import { useTriggerChatTargets } from '@/lib/cloud-triggers/use-trigger-options';
 import { CONTROL_TO_STATE_GAP_CLASS } from '@/lib/layout';
@@ -52,15 +53,15 @@ export function TriggerChatPickerSheet({
   const deferredSearch = useDeferredValue(search);
   const listRef = useRef<FlashListRef<CloudTriggerChatTarget>>(null);
   const visibleChats = useMemo(() => {
-    const query = deferredSearch.trim().toLocaleLowerCase();
+    const query = foldForSearch(deferredSearch).trim();
     if (query.length === 0) {
       return chats;
     }
     return chats.filter(
       chat =>
-        (chat.title ?? '').toLocaleLowerCase().includes(query) ||
-        (chat.workspaceName ?? '').toLocaleLowerCase().includes(query) ||
-        chat.id.toLocaleLowerCase().includes(query)
+        foldForSearch(chat.title ?? '').includes(query) ||
+        foldForSearch(chat.workspaceName ?? '').includes(query) ||
+        foldForSearch(chat.id).includes(query)
     );
   }, [chats, deferredSearch]);
   const isSearching = deferredSearch.trim().length > 0;
@@ -78,18 +79,28 @@ export function TriggerChatPickerSheet({
     },
     [onSelect]
   );
-  const keyExtractor = useCallback((chat: CloudTriggerChatTarget) => chat.id, []);
+  const keyExtractor = useCallback(
+    (chat: CloudTriggerChatTarget | undefined, index: number) =>
+      chat === undefined ? String(index) : chat.id,
+    []
+  );
   const renderItem = useCallback(
-    ({ item }: { item: CloudTriggerChatTarget }) => (
-      <ChoiceRow
-        label={item.title?.trim() ? item.title.trim() : t('cloudAgent.triggers.untitledChat')}
-        description={item.workspaceName ?? item.id}
-        selected={item.id === selectedId}
-        onPress={() => {
-          handleSelect(item);
-        }}
-      />
-    ),
+    ({ item }: { item: CloudTriggerChatTarget | undefined }) => {
+      // A stale index past the end of the rows when FlashList asks for one.
+      if (item === undefined) {
+        return null;
+      }
+      return (
+        <ChoiceRow
+          label={item.title?.trim() ? item.title.trim() : t('cloudAgent.triggers.untitledChat')}
+          description={item.workspaceName ?? item.id}
+          selected={item.id === selectedId}
+          onPress={() => {
+            handleSelect(item);
+          }}
+        />
+      );
+    },
     [handleSelect, selectedId, t]
   );
 

@@ -31,6 +31,7 @@ import {
 } from '@/lib/cloud-triggers/trigger-draft';
 import { availableModelsQueryKey } from '@/lib/hooks/use-available-models';
 import { SCREEN_BODY_CLASS } from '@/lib/layout';
+import { TabBarLabelContext } from '@/lib/tab-bar-clearance';
 import { TRPCProvider, useTRPC } from '@/lib/trpc';
 
 const FIXTURE_STATES = ['create', 'edit', 'picker'] as const;
@@ -197,7 +198,9 @@ function TriggerChatTargetFixture({ state }: Readonly<{ state: FixtureState }>) 
   return (
     <QueryClientProvider client={queryClient}>
       <TRPCProvider trpcClient={trpcClient} queryClient={queryClient}>
-        <SeededFixture state={state} />
+        <TabBarLabelContext value={null}>
+          <SeededFixture state={state} />
+        </TabBarLabelContext>
       </TRPCProvider>
     </QueryClientProvider>
   );

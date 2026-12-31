@@ -93,7 +93,6 @@ export function TriggerFormBehaviour({
           markTouched('prompt');
         }}
         className="min-h-32"
-        style={codeFieldTextStyle()}
         textAlignVertical="top"
       />
 

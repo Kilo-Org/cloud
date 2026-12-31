@@ -14526,7 +14526,6 @@
       },
       "required": [
         "path",
-        "expectedRevision",
         "cloudAgentSessionId"
       ],
       "additionalProperties": false
@@ -29212,7 +29211,6 @@
           },
           "required": [
             "path",
-            "expectedRevision",
             "cloudAgentSessionId",
             "organizationId"
           ],

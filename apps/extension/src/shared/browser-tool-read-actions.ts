@@ -1101,11 +1101,14 @@ const contentSizeSchema = z.object({
  */
 const fullPageClip = async (
   { agentScope, session }: BrowserReadActionDeps,
-  scale: number
+  scale: number,
+  geometry?: AgentScreenshotGeometry
 ): Promise<z.infer<typeof elementClipSchema> | undefined> => {
-  const measured = contentSizeSchema.safeParse(
-    await session.send('Page.getLayoutMetrics').catch(() => ({}))
-  );
+  const metrics =
+    geometry === undefined
+      ? await session.send('Page.getLayoutMetrics').catch(() => ({}))
+      : { cssContentSize: geometry.cssContentSize };
+  const measured = contentSizeSchema.safeParse(metrics);
 
   if (!measured.success) {
     if (agentScope !== undefined) {
@@ -1285,7 +1288,8 @@ const browserTakeScreenshotHandler: BrowserReadActionHandler = async (arguments_
     // The contract's default is a CSS-pixel image: `css` renders the viewport at 1 pixel per CSS pixel even on a 2x
     // Tab, and only `device` returns the tab's own pixels.
     const requestedScale = scale ?? 'css';
-    const pageClip = fullPage === true ? await fullPageClip(deps, geometry?.scale ?? 1) : undefined;
+    const pageClip =
+      fullPage === true ? await fullPageClip(deps, geometry?.scale ?? 1, geometry) : undefined;
     const data = await readScreenshotData(deps, {
       clip,
       clipScale,

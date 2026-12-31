@@ -1343,6 +1343,9 @@ const boxModelSchema = z.object({
 });
 
 const layoutMetricsSchema = z.object({
+  cssContentSize: z
+    .object({ height: z.number().optional(), width: z.number().optional() })
+    .optional(),
   cssLayoutViewport: z
     .object({ clientHeight: z.number().optional(), clientWidth: z.number().optional() })
     .optional(),
@@ -2017,6 +2020,11 @@ export const captureAgentSnapshotView = async (
 };
 
 export interface AgentScreenshotGeometry {
+  /**
+   * The page's CSS content size from the same layout-metrics read, when it is
+   * a valid positive size. Reused so a full-page capture does not query again.
+   */
+  readonly cssContentSize?: { readonly height: number; readonly width: number } | undefined;
   /** Device pixels per CSS pixel, used to scale frame boxes onto the image. */
   readonly scale: number;
   /**
@@ -2042,12 +2050,24 @@ export const readAgentScreenshotGeometry = async (
   const cssWidth = parsed.success ? parsed.data.cssLayoutViewport?.clientWidth : undefined;
   const cssHeight = parsed.success ? parsed.data.cssLayoutViewport?.clientHeight : undefined;
   const visual = parsed.success ? parsed.data.cssVisualViewport : undefined;
+  const rawContentWidth = parsed.success ? parsed.data.cssContentSize?.width : undefined;
+  const rawContentHeight = parsed.success ? parsed.data.cssContentSize?.height : undefined;
+  const contentSize =
+    rawContentWidth !== undefined &&
+    rawContentHeight !== undefined &&
+    Number.isFinite(rawContentWidth) &&
+    Number.isFinite(rawContentHeight) &&
+    rawContentWidth > 0 &&
+    rawContentHeight > 0
+      ? { height: rawContentHeight, width: rawContentWidth }
+      : undefined;
   const scale =
     layoutWidth !== undefined && cssWidth !== undefined && cssWidth > 0 && layoutWidth > 0
       ? layoutWidth / cssWidth
       : 1;
 
   return {
+    ...(contentSize === undefined ? {} : { cssContentSize: contentSize }),
     scale,
     scroll: { x: visual?.pageX ?? 0, y: visual?.pageY ?? 0 },
     viewport:

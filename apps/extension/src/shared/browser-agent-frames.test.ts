@@ -1193,6 +1193,31 @@ describe('screenshot geometry', () => {
       viewport: undefined,
     });
   });
+
+  it('carries a valid css content size and drops an invalid one', async () => {
+    const sized = createFakeSession({
+      'Page.getLayoutMetrics': () => ({
+        cssContentSize: { height: 5000, width: 1000 },
+      }),
+    });
+    const invalid = createFakeSession({
+      'Page.getLayoutMetrics': () => ({
+        cssContentSize: { height: 0, width: 1000 },
+      }),
+    });
+
+    await expect(readAgentScreenshotGeometry(sized)).resolves.toStrictEqual({
+      cssContentSize: { height: 5000, width: 1000 },
+      scale: 1,
+      scroll: offsetOf(0, 0),
+      viewport: undefined,
+    });
+    await expect(readAgentScreenshotGeometry(invalid)).resolves.toStrictEqual({
+      scale: 1,
+      scroll: offsetOf(0, 0),
+      viewport: undefined,
+    });
+  });
 });
 
 describe('sensitive field masking', () => {

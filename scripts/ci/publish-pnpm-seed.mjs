@@ -340,10 +340,15 @@ function runChecked(command, args, options) {
 }
 
 const allowedScratchParents = () => {
-  const parents = [resolve(tmpdir())];
+  const temp = resolve(tmpdir());
+  const parents = [temp];
   if (process.env.RUNNER_TEMP) parents.push(resolve(process.env.RUNNER_TEMP));
   const home = resolve(homedir());
-  return [...new Set(parents)].filter(parent => parent !== '/' && parent !== home);
+  // A runner may set HOME to its temp directory. The exact home path stays
+  // reserved below; its temp subdirectories are still valid scratch parents.
+  return [...new Set(parents)].filter(
+    parent => parent !== '/' && (parent !== home || parent === temp)
+  );
 };
 
 /** Refuse a scratch path that deletion must never touch. */

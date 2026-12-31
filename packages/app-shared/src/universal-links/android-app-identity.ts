@@ -7,7 +7,8 @@
  * digests, and Digital Asset Links document from one source of truth.
  */
 
-export const ANDROID_PACKAGE_NAME = 'com.kilocode.kiloapp';
+import { ANDROID_PACKAGE_NAME } from './mobile-contract.js';
+export { ANDROID_PACKAGE_NAME };
 
 export const ANDROID_SIGNING_CERT_FINGERPRINTS = {
   /** EAS upload certificate: covers internal-distribution and dev-client builds. */

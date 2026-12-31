@@ -4,6 +4,8 @@
  *  import .js fine, so the same file serves the config boundary
  *  (app.config.ts), the runtime boundary (config.ts), and the unit tests. */
 
+import { KILO_WEB_HOST } from '../../../../packages/app-shared/src/universal-links/mobile-contract.js';
+
 /** Config key → allowed URL schemes. URL keys only — appsFlyerDevKey,
  *  appsFlyerAppId, and posthogApiKey are not URLs and get no scheme check. */
 export const URL_SCHEMES = {
@@ -26,8 +28,8 @@ export const URL_SCHEMES = {
 
 /** Production web host shared by the allowlist, the Expo config's iOS and
  *  Android link claims, the session handoff origin, and the config assertion
- *  script. */
-export const APP_HOST = 'app.kilo.ai';
+ *  script. Canonical value lives in @kilocode/app-shared/universal-links. */
+export const APP_HOST = KILO_WEB_HOST;
 
 /** Production host allowlist, seeded from the committed mobile production
  *  defaults: the apps/mobile/.env URL values (api.kilo.ai, app.kilo.ai,

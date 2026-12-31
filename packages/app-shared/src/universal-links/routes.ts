@@ -10,6 +10,9 @@
  * to any depth, so the provider rows need it. No regex.
  */
 
+import { KILO_WEB_HOST } from './mobile-contract.js';
+export { KILO_WEB_HOST };
+
 export type UniversalLinkRoute = {
   /** Web path pattern on app.kilo.ai (literal segments + `*`). */
   readonly webPath: string;
@@ -172,9 +175,6 @@ export const UNIVERSAL_LINK_ROUTES: readonly UniversalLinkRoute[] = [
   // app shows it read-only. Appended last so no earlier row's capture changes.
   { webPath: '/s/*', appPath: '/(app)/shared/<1>' },
 ] as const;
-
-/** Canonical Kilo web host shared by URL parsing and link generation. */
-export const KILO_WEB_HOST = 'app.kilo.ai';
 
 /** Canonical Kilo web origin shared by URL parsing and link generation. */
 export const KILO_WEB_ORIGIN = `https://${KILO_WEB_HOST}`;

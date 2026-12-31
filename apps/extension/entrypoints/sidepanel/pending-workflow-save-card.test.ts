@@ -44,6 +44,7 @@ vi.mock('@/src/shared/agent-memories-storage', () => ({
     pendingDraftKey: 'local:kiloPendingAgentMemoryDraft',
   }),
   clearPendingAgentMemoryDraft: vi.fn().mockResolvedValue(void 0),
+  loadPendingAgentMemoryDraft: vi.fn().mockResolvedValue(void 0),
   savePendingAgentMemoryDraft: vi.fn().mockResolvedValue(void 0),
 }));
 

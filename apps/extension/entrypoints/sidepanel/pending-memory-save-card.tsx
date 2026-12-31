@@ -1,9 +1,11 @@
+/* eslint-disable max-lines -- the card renders approval, draft, full-store, and error states in one component */
 import { storage } from '#imports';
 import { useAtomValue, useSetAtom, useStore } from 'jotai';
 import { useEffect, useRef, useState } from 'react';
 import type { JSX } from 'react';
 import { MAX_MEMORY_NOTE_LENGTH, sanitizeMemoryPageTitle } from '@/src/shared/agent-memories';
 import type { PendingAgentMemoryDraft } from '@/src/shared/agent-memories';
+import { loadPendingAgentMemoryDraft } from '@/src/shared/agent-memories-storage';
 import {
   decidePendingApproval,
   isStoreFullApprovalOutcome,
@@ -29,7 +31,51 @@ const primaryButtonClass =
   'type-label h-8 rounded-md bg-brand-primary px-3 text-brand-primary-foreground transition hover:bg-brand-primary-hover focus:outline-none focus-visible:ring-2 focus-visible:ring-brand-primary-ring focus-visible:ring-offset-2 focus-visible:ring-offset-surface-background disabled:cursor-not-allowed disabled:bg-surface-selected disabled:text-foreground-subtle';
 
 export const PendingMemorySaveCard = (): JSX.Element | null => {
-  const { isLoaded, loadError, memories, pendingDraft, reload } = useAgentMemories();
+  const approvalEntry = useAtomValue(pendingApprovalAtom);
+  const memoryApprovalEntry = approvalEntry?.kind === 'memory' ? approvalEntry : undefined;
+  const [hasPersistedDraft, setHasPersistedDraft] = useState(false);
+  const [hasObservedDraft, setHasObservedDraft] = useState(false);
+
+  useEffect(() => {
+    let cancelled = false;
+    void (async () => {
+      try {
+        const persistedDraft = await loadPendingAgentMemoryDraft(storage);
+        if (!cancelled && persistedDraft !== undefined) {
+          setHasPersistedDraft(true);
+        }
+      } catch {
+        // A failed existence check leaves the card hidden until a live approval arrives.
+      }
+    })();
+    return () => {
+      cancelled = true;
+    };
+  }, []);
+
+  const memorySubscriptionEnabled =
+    memoryApprovalEntry !== undefined || hasPersistedDraft || hasObservedDraft;
+  const {
+    isLoaded,
+    loadError,
+    memories,
+    pendingDraft: loadedPendingDraft,
+    reload,
+  } = useAgentMemories({ enabled: memorySubscriptionEnabled });
+
+  useEffect(() => {
+    if (!memorySubscriptionEnabled || !isLoaded) {
+      return;
+    }
+    if (loadedPendingDraft === undefined) {
+      setHasPersistedDraft(false);
+      setHasObservedDraft(false);
+    } else {
+      setHasObservedDraft(true);
+    }
+  }, [isLoaded, loadedPendingDraft, memorySubscriptionEnabled]);
+
+  const pendingDraft = memorySubscriptionEnabled ? loadedPendingDraft : undefined;
   const store = useStore();
   const settingsDialogOpen = useAtomValue(settingsDialogOpenAtom);
   const setSettingsOpen = useSetAtom(settingsDialogOpenAtom);

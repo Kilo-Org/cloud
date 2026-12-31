@@ -35,6 +35,7 @@ vi.mock('@/src/shared/agent-memories-storage', () => ({
     pendingDraftKey: 'local:kiloPendingAgentMemoryDraft',
   }),
   clearPendingAgentMemoryDraft: vi.fn().mockResolvedValue(void 0),
+  loadPendingAgentMemoryDraft: vi.fn().mockResolvedValue(void 0),
   savePendingAgentMemoryDraft: vi.fn().mockResolvedValue(void 0),
 }));
 
@@ -42,14 +43,20 @@ vi.mock('./use-agent-memories', () => ({
   useAgentMemories: vi.fn(),
 }));
 
-import { addAgentMemory, clearPendingAgentMemoryDraft } from '@/src/shared/agent-memories-storage';
+import {
+  addAgentMemory,
+  clearPendingAgentMemoryDraft,
+  loadPendingAgentMemoryDraft,
+} from '@/src/shared/agent-memories-storage';
 import { useAgentMemories } from './use-agent-memories';
 import { pendingApprovalAtom, pendingLifecycleAtom } from './pending-approval';
 import { PendingMemorySaveCard } from './pending-memory-save-card';
+import { settingsDialogOpenAtom } from './settings-dialog-state';
 
 const mockUseAgentMemories = vi.mocked(useAgentMemories);
 const mockAddAgentMemory = vi.mocked(addAgentMemory);
 const mockClearPendingAgentMemoryDraft = vi.mocked(clearPendingAgentMemoryDraft);
+const mockLoadPendingAgentMemoryDraft = vi.mocked(loadPendingAgentMemoryDraft);
 
 const memoryDraft = (
   overrides: Partial<PendingAgentMemoryDraft> = {}
@@ -302,5 +309,144 @@ describe('memory save card settlement races', () => {
     });
     expect(mockAddAgentMemory).not.toHaveBeenCalled();
     expect(queryByText("Couldn't save memory. Try again.")).toBeNull();
+  });
+});
+
+describe('memory save card subscriptions', () => {
+  const installGatedMemories = (getDraft?: () => PendingAgentMemoryDraft | undefined): void => {
+    mockUseAgentMemories.mockImplementation(options => {
+      const enabled = options?.enabled === true;
+      return {
+        isLoaded: enabled,
+        loadError: false,
+        memories: emptyMemories,
+        pendingDraft: enabled ? getDraft?.() : undefined,
+        reload: vi.fn(),
+      };
+    });
+  };
+
+  beforeEach(() => {
+    cleanup();
+    vi.clearAllMocks();
+    mockLoadPendingAgentMemoryDraft.mockResolvedValue(void 0);
+  });
+
+  afterEach(() => {
+    cleanup();
+  });
+
+  it('stays hidden and disabled without a memory approval or persisted draft', async () => {
+    installGatedMemories();
+    const store = createStore();
+    const { container, queryByRole, rerender } = render(createElement(PendingMemorySaveCard), {
+      wrapper: createWrapper(store),
+    });
+
+    expect(mockUseAgentMemories).toHaveBeenCalledWith({ enabled: false });
+    expect(container.firstChild).toBeNull();
+
+    await waitFor(() => {
+      // eslint-disable-next-line vitest/prefer-called-once, vitest/prefer-called-times -- conflicting rules
+      expect(mockLoadPendingAgentMemoryDraft).toHaveBeenCalledTimes(1);
+    });
+
+    store.set(settingsDialogOpenAtom, true);
+    rerender(createElement(PendingMemorySaveCard));
+
+    await waitFor(() => {
+      expect(mockUseAgentMemories).toHaveBeenLastCalledWith({ enabled: false });
+    });
+    // eslint-disable-next-line vitest/prefer-called-once, vitest/prefer-called-times -- conflicting rules
+    expect(mockLoadPendingAgentMemoryDraft).toHaveBeenCalledTimes(1);
+    expect(queryByRole('dialog')).toBeNull();
+  });
+
+  it('does not enable the memory subscription for workflow approvals', async () => {
+    installGatedMemories();
+    const store = createStore();
+    store.set(pendingApprovalAtom, {
+      draft: {
+        createdAt: 1_700_000_000_000,
+        description: 'Workflow',
+        name: 'Workflow',
+        scopeOrigin: 'https://example.com',
+        script: 'return true;',
+      },
+      kind: 'workflow',
+      settle: vi.fn(),
+    });
+
+    const { queryByRole } = render(createElement(PendingMemorySaveCard), {
+      wrapper: createWrapper(store),
+    });
+
+    await waitFor(() => {
+      // eslint-disable-next-line vitest/prefer-called-once, vitest/prefer-called-times -- conflicting rules
+      expect(mockLoadPendingAgentMemoryDraft).toHaveBeenCalledTimes(1);
+    });
+    expect(mockUseAgentMemories).toHaveBeenLastCalledWith({ enabled: false });
+    expect(queryByRole('dialog')).toBeNull();
+  });
+
+  it('enables the subscription for a live memory approval without a persisted draft', () => {
+    installGatedMemories(() => memoryDraft());
+    const store = createStore();
+    store.set(pendingApprovalAtom, {
+      draft: memoryDraft(),
+      kind: 'memory',
+      settle: vi.fn(),
+    });
+
+    const { getByRole } = render(createElement(PendingMemorySaveCard), {
+      wrapper: createWrapper(store),
+    });
+
+    expect(mockUseAgentMemories).toHaveBeenLastCalledWith({ enabled: true });
+    expect(getByRole('button', { name: 'Save memory' })).toBeDefined();
+  });
+
+  it('performs a one-time persisted-draft check and enables the subscription when a draft exists', async () => {
+    const draft = memoryDraft();
+    mockLoadPendingAgentMemoryDraft.mockResolvedValue(draft);
+    installGatedMemories(() => draft);
+    const store = createStore();
+
+    const { getByRole } = render(createElement(PendingMemorySaveCard), {
+      wrapper: createWrapper(store),
+    });
+
+    expect(mockUseAgentMemories).toHaveBeenCalledWith({ enabled: false });
+
+    await waitFor(() => {
+      expect(getByRole('button', { name: 'Save memory' })).toBeDefined();
+      expect(mockUseAgentMemories).toHaveBeenLastCalledWith({ enabled: true });
+    });
+    // eslint-disable-next-line vitest/prefer-called-once, vitest/prefer-called-times -- conflicting rules
+    expect(mockLoadPendingAgentMemoryDraft).toHaveBeenCalledTimes(1);
+  });
+
+  it('disables the subscription and hides once the hook reports the draft cleared', async () => {
+    const draft = memoryDraft();
+    let currentDraft: PendingAgentMemoryDraft | undefined = draft;
+    mockLoadPendingAgentMemoryDraft.mockResolvedValue(draft);
+    installGatedMemories(() => currentDraft);
+    const store = createStore();
+
+    const { getByRole, queryByRole, rerender } = render(createElement(PendingMemorySaveCard), {
+      wrapper: createWrapper(store),
+    });
+
+    await waitFor(() => {
+      expect(getByRole('button', { name: 'Save memory' })).toBeDefined();
+    });
+
+    currentDraft = undefined;
+    rerender(createElement(PendingMemorySaveCard));
+
+    await waitFor(() => {
+      expect(mockUseAgentMemories).toHaveBeenLastCalledWith({ enabled: false });
+    });
+    expect(queryByRole('dialog')).toBeNull();
   });
 });

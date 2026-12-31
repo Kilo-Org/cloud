@@ -182,6 +182,41 @@ describe('FindingFilterModal section labels', () => {
   });
 });
 
+describe('FindingFilterModal status labels', () => {
+  it('labels ignored findings as dismissed using the canonical status copy', async () => {
+    const renderer = await mount([]);
+    const dismissedLabel = i18n.t('common.dismissed');
+    const statusGroup = renderer.root.findAll(
+      n =>
+        typeof n.type === 'string' &&
+        (n.type as string) === 'RadioGroup' &&
+        n.props.label === i18n.t('common.status')
+    )[0];
+
+    expect(dismissedLabel).toBe('Dismissed');
+    if (!statusGroup) {
+      throw new Error('Status filter section is not rendered');
+    }
+    expect(
+      statusGroup.findAll(
+        n =>
+          typeof n.type === 'string' &&
+          (n.type as string) === 'ChoiceRow' &&
+          n.props.accessibleName === dismissedLabel
+      )
+    ).toHaveLength(1);
+    expect(
+      statusGroup.findAll(
+        n =>
+          typeof n.type === 'string' &&
+          (n.type as string) === 'ChoiceRow' &&
+          n.props.accessibleName === 'Ignored'
+      )
+    ).toHaveLength(0);
+    expect(renderedStrings(renderer)).not.toContain('Ignored');
+  });
+});
+
 describe('FindingFilterModal repository section', () => {
   it('explains a repository section with nothing to choose from', async () => {
     const renderer = await mount([]);

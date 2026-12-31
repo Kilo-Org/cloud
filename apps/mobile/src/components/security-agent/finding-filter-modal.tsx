@@ -31,7 +31,6 @@ import { Text } from '@/components/ui/text';
 const STATUS_LABEL_KEYS = {
   ...SECURITY_FINDING_STATUS_LABEL_KEYS,
   all: 'common.all',
-  ignored: 'securityAgent.filter.statusIgnored',
   closed: 'common.closed',
 } as const satisfies Record<SecurityFindingStatusFilter, string>;
 

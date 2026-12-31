@@ -38,12 +38,24 @@ function stubQuery(overrides: Record<string, unknown>): QueryStub {
   } as unknown as QueryStub;
 }
 
+const DEFAULT_FILES = [{ path: 'a.ts' }];
+let nextKey = 0;
+
+function uniqueKey(): string {
+  nextKey += 1;
+  return `file-list-test-${nextKey}`;
+}
+
 function Probe({
   queryRef,
+  queryKey,
+  files,
   holder,
   rerender,
 }: {
   queryRef: { current: QueryStub };
+  queryKey: string;
+  files: readonly { path: string }[];
   holder: { current: FetchToCompletionResult | null };
   rerender: { current: () => void };
 }) {
@@ -51,15 +63,22 @@ function Probe({
   rerender.current = () => {
     setRenderCount(count => count + 1);
   };
-  holder.current = useFetchToCompletion(queryRef.current, 200);
+  holder.current = useFetchToCompletion(queryRef.current, queryKey, { files, totalFiles: 200 });
   return null;
 }
 
-async function mountProbe(overrides: Record<string, unknown>) {
+async function mountProbe(
+  overrides: Record<string, unknown>,
+  options: { queryKey?: string; files?: readonly { path: string }[] } = {}
+) {
   const holder: { current: FetchToCompletionResult | null } = { current: null };
   const queryRef = { current: stubQuery(overrides) };
   const rerender: { current: () => void } = { current: () => undefined };
-  const rendered = await renderWithProviders(createElement(Probe, { queryRef, holder, rerender }));
+  const queryKey = options.queryKey ?? uniqueKey();
+  const files = options.files ?? DEFAULT_FILES;
+  const rendered = await renderWithProviders(
+    createElement(Probe, { queryRef, queryKey, files, holder, rerender })
+  );
   return {
     holder,
     unmount: rendered.unmount,
@@ -317,5 +336,109 @@ describe('useFetchToCompletion failure phase', () => {
       await Promise.resolve();
     });
     expect(current(holder).feedback.status).toBe('succeeded');
+  });
+
+  it('reports loaded files from the deduplicated list instead of summing raw pages', async () => {
+    const { holder } = await mountProbe({
+      data: { pages: [{ files: [{ path: 'a.ts' }, { path: 'a.ts' }] }] },
+    });
+
+    expect(current(holder).loadedFiles).toBe(1);
+  });
+
+  it('shares pending, failure, and admission across views with the same query key', async () => {
+    const queryKey = uniqueKey();
+    const gate = Promise.withResolvers<undefined>();
+    const fetchNextPage = vi.fn(async () => {
+      await gate.promise;
+      return {
+        data: PAGE,
+        hasNextPage: false,
+        error: new Error('later page failed'),
+        dataUpdatedAt: 100,
+      };
+    });
+    const first = await mountProbe({ fetchNextPage }, { queryKey });
+    const second = await mountProbe({ fetchNextPage }, { queryKey });
+    let running: Promise<void> = Promise.resolve();
+    act(() => {
+      running = current(first.holder).run();
+    });
+
+    expect(current(first.holder).feedback.status).toBe('pending');
+    expect(current(second.holder).feedback.status).toBe('pending');
+
+    await act(async () => {
+      await current(second.holder).run();
+    });
+    expect(fetchNextPage).toHaveBeenCalledTimes(1);
+
+    gate.resolve(undefined);
+    await act(async () => {
+      await running;
+    });
+
+    expect(current(second.holder).feedback.status).toBe('failed');
+    expect(current(second.holder).failure).toMatchObject({ kind: 'load-all-failed', at: 100 });
+    expect(current(first.holder).failure).toEqual(current(second.holder).failure);
+  });
+
+  it('keeps a shared run alive when one view unmounts and stops it when the last unmounts', async () => {
+    const queryKey = uniqueKey();
+    const gate = Promise.withResolvers<undefined>();
+    let fetchCount = 0;
+    const fetchNextPage = vi.fn(async () => {
+      fetchCount += 1;
+      if (fetchCount === 1) {
+        await gate.promise;
+        return { data: PAGE, hasNextPage: true, error: null, dataUpdatedAt: 100 };
+      }
+      return {
+        data: { pages: [{ files: [{ path: 'a.ts' }] }, { files: [{ path: 'b.ts' }] }] },
+        hasNextPage: false,
+        error: null,
+        dataUpdatedAt: 100,
+      };
+    });
+    const first = await mountProbe({ fetchNextPage }, { queryKey });
+    const second = await mountProbe({ fetchNextPage }, { queryKey });
+    let running: Promise<void> = Promise.resolve();
+    act(() => {
+      running = current(first.holder).run();
+    });
+
+    first.unmount();
+    expect(current(second.holder).feedback.status).toBe('pending');
+
+    // The remaining subscriber still observes the run, so it continues to the
+    // next page.
+    await act(async () => {
+      gate.resolve(undefined);
+      await running;
+    });
+    expect(fetchNextPage).toHaveBeenCalledTimes(2);
+    expect(current(second.holder).feedback.status).toBe('succeeded');
+
+    const thirdKey = uniqueKey();
+    const stopGate = Promise.withResolvers<undefined>();
+    const stopFetch = vi.fn(async () => {
+      await stopGate.promise;
+      return { data: PAGE, hasNextPage: true, error: null, dataUpdatedAt: 100 };
+    });
+    const third = await mountProbe({ fetchNextPage: stopFetch }, { queryKey: thirdKey });
+    const fourth = await mountProbe({ fetchNextPage: stopFetch }, { queryKey: thirdKey });
+    let stopRunning: Promise<void> = Promise.resolve();
+    act(() => {
+      stopRunning = current(third.holder).run();
+    });
+
+    third.unmount();
+    fourth.unmount();
+    await act(async () => {
+      stopGate.resolve(undefined);
+      await stopRunning;
+    });
+
+    expect(stopFetch).toHaveBeenCalledTimes(1);
   });
 });

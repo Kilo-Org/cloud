@@ -2430,10 +2430,8 @@ describe('probe caching', () => {
     };
     let framesResolved = false;
     let probeStartedWhileFramesPending = false;
-    let resolveFrames!: (value: AgentFrameInventory) => void;
-    const pendingFrames = new Promise<AgentFrameInventory>(resolve => {
-      resolveFrames = resolve;
-    });
+    const { promise: pendingFrames, resolve: resolveFrames } =
+      Promise.withResolvers<AgentFrameInventory>();
     const session = {
       ...base,
       send: async (
@@ -2455,7 +2453,10 @@ describe('probe caching', () => {
       toolName: 'browser_press_key',
     });
 
-    await new Promise(resolve => setTimeout(resolve, 0));
+    // eslint-disable-next-line promise/avoid-new -- yields a macrotask so the probe has started while the frame read stays pending
+    await new Promise<void>(resolve => {
+      setTimeout(resolve, 0);
+    });
     const overlapped = probeStartedWhileFramesPending;
 
     framesResolved = true;
@@ -2591,20 +2592,17 @@ describe('probe caching', () => {
 
   it('releases kept handles when the fresh action-frame read fails alongside a probe', async () => {
     const session = createSession();
-    const readFailure = await run({
-      args: { target: 'e5' },
-      readActionFrames: async () => {
-        throw new Error('frame read failed');
-      },
-      session,
-      toolName: 'browser_click',
-    }).then(
-      () => undefined,
-      (error: unknown) => error
-    );
 
-    expect(readFailure).toBeInstanceOf(Error);
-    expect((readFailure as Error).message).toBe('frame read failed');
+    await expect(
+      run({
+        args: { target: 'e5' },
+        readActionFrames: async () => {
+          throw new Error('frame read failed');
+        },
+        session,
+        toolName: 'browser_click',
+      })
+    ).rejects.toThrow('frame read failed');
     expect(session.sends.some(entry => entry.method === 'Runtime.callFunctionOn')).toBe(true);
     expect(session.sends.filter(entry => entry.method === 'Runtime.releaseObject')).toStrictEqual([
       { method: 'Runtime.releaseObject', params: { objectId: 'obj-5' } },

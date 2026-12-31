@@ -2,7 +2,6 @@ import { keepPreviousData, useMutation, useQuery, useQueryClient } from '@tansta
 import { useEffect, useRef, useState } from 'react';
 import { useTranslation } from 'react-i18next';
 import { View } from 'react-native';
-import { toast } from 'sonner-native';
 
 import { ModelSelector } from '@/components/agents/model-selector';
 import {
@@ -166,7 +165,7 @@ export function BriefingContextSettings({
             client.setQueryData(key, value);
           }
         }
-        toast.error(t('common.couldNotSaveSetting'));
+        announcingToast.error(t('common.couldNotSaveSetting'));
       },
       onSettled: () => {
         void client.invalidateQueries({ queryKey: trpc.agentBriefing.preferences.pathKey() });

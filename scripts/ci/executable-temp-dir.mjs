@@ -21,23 +21,32 @@ function canExecuteIn(directory) {
   }
 }
 
+/**
+ * Pick the first candidate directory that allows executing fixture files.
+ * Exported so tests can exercise the noexec fallback and failure paths.
+ */
+export function resolveExecutableTempBase({ candidates, canExecute = canExecuteIn }) {
+  for (const candidate of candidates) {
+    if (!candidate || !canExecute(candidate)) continue;
+    return resolve(candidate);
+  }
+  throw new Error('no executable temporary directory is available');
+}
+
 let tempBase;
 
 function executableTempBase(repoRoot) {
   if (tempBase !== undefined) return tempBase;
-  const candidates = [
-    tmpdir(),
-    process.env.RUNNER_TEMP,
-    join(homedir(), '.cache'),
-    dirname(resolve(repoRoot)),
-    join(resolve(repoRoot), '.tmp'),
-  ];
-  for (const candidate of candidates) {
-    if (!candidate || !canExecuteIn(candidate)) continue;
-    tempBase = resolve(candidate);
-    return tempBase;
-  }
-  throw new Error('no executable temporary directory is available');
+  tempBase = resolveExecutableTempBase({
+    candidates: [
+      tmpdir(),
+      process.env.RUNNER_TEMP,
+      join(homedir(), '.cache'),
+      dirname(resolve(repoRoot)),
+      join(resolve(repoRoot), '.tmp'),
+    ],
+  });
+  return tempBase;
 }
 
 // Test fixtures execute files such as fake binaries and hooks. A runner whose

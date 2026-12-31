@@ -12,11 +12,11 @@ import {
   rmSync,
   writeFileSync,
 } from 'node:fs';
-import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import test from 'node:test';
 import { fileURLToPath, pathToFileURL } from 'node:url';
 
+import { createExecutableTempDir } from './executable-temp-dir.mjs';
 import {
   DEFAULT_MAX_JOB_RECORD_BYTES,
   EXECUTION_RECORD_BATCH_SCHEMA,
@@ -199,7 +199,7 @@ function makeFakeRunner(
   t,
   { runner = 'jest', reports, exitCodes, stderrFillBytes = 0, stderrFillCall = null }
 ) {
-  const repoRoot = mkdtempSync(join(tmpdir(), `ci-exec-record-${runner}-`));
+  const repoRoot = createExecutableTempDir(`ci-exec-record-${runner}-`, REPO_ROOT);
   const project = runner === 'jest' ? 'apps/web' : 'apps/mobile';
   const root = join(repoRoot, project);
   const binDir = join(root, 'node_modules', '.bin');
@@ -310,7 +310,7 @@ function makeShim(fixtureRoot, name, realBinary) {
 }
 
 function makeFixtureProject(t, { runner, files, configName, configBody }) {
-  const repoRoot = mkdtempSync(join(tmpdir(), `ci-exec-fixture-${runner}-`));
+  const repoRoot = createExecutableTempDir(`ci-exec-fixture-${runner}-`, REPO_ROOT);
   const project = runner === 'jest' ? 'apps/web' : 'apps/mobile';
   const root = join(repoRoot, project);
   mkdirSync(root, { recursive: true });
@@ -998,7 +998,7 @@ function ciRecordsForFiles(paths, { runner, project, job, shard, variant }) {
 }
 
 function makeClosedStdoutFixture(t, { reportForProject, exitCode }) {
-  const repoRoot = mkdtempSync(join(tmpdir(), 'ci-exec-stdout-'));
+  const repoRoot = createExecutableTempDir('ci-exec-stdout-', REPO_ROOT);
   const project = join(repoRoot, 'apps', 'web');
   const binDir = join(project, 'node_modules', '.bin');
   mkdirSync(binDir, { recursive: true });
@@ -1128,7 +1128,7 @@ test('script output is decoded only for failed commands', () => {
 });
 
 test('runner lookup finds the Vitest installed for the wiring job', t => {
-  const root = mkdtempSync(join(tmpdir(), 'ci-runner-lookup-'));
+  const root = createExecutableTempDir('ci-runner-lookup-', REPO_ROOT);
   t.after(() => rmSync(root, { recursive: true, force: true }));
   const envConfigVitest = join(root, 'packages', 'env-config', 'node_modules', '.bin', 'vitest');
   mkdirSync(join(root, 'packages', 'env-config', 'node_modules', '.bin'), { recursive: true });

@@ -4,12 +4,36 @@ import { join } from 'node:path';
 import test from 'node:test';
 import { fileURLToPath } from 'node:url';
 
-import { createExecutableTempDir } from './executable-temp-dir.mjs';
+import { createExecutableTempDir, resolveExecutableTempBase } from './executable-temp-dir.mjs';
 import { decodeExecutionRecordLines } from './execution-record.mjs';
 import { runWithFlakeTelemetry } from './run-with-flake-telemetry.mjs';
 
 const REPO_ROOT = fileURLToPath(new URL('../..', import.meta.url));
 const SHA = 'c'.repeat(40);
+
+test('executable temp base skips candidates whose probe reports no execution', () => {
+  const probed = [];
+  const base = resolveExecutableTempBase({
+    candidates: ['/noexec/tmp', '', '/exec/fallback'],
+    canExecute: directory => {
+      probed.push(directory);
+      return directory === '/exec/fallback';
+    },
+  });
+  assert.equal(base, '/exec/fallback');
+  assert.deepEqual(probed, ['/noexec/tmp', '/exec/fallback']);
+});
+
+test('executable temp base fails when no candidate allows execution', () => {
+  assert.throws(
+    () =>
+      resolveExecutableTempBase({
+        candidates: ['/noexec/one', '/noexec/two'],
+        canExecute: () => false,
+      }),
+    /no executable temporary directory is available/
+  );
+});
 
 function findJestBinary() {
   for (const candidate of [

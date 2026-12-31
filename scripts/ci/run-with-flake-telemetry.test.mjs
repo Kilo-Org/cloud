@@ -1,17 +1,10 @@
 import assert from 'node:assert/strict';
-import {
-  chmodSync,
-  existsSync,
-  mkdirSync,
-  mkdtempSync,
-  readFileSync,
-  rmSync,
-  writeFileSync,
-} from 'node:fs';
-import { tmpdir } from 'node:os';
+import { chmodSync, existsSync, mkdirSync, readFileSync, rmSync, writeFileSync } from 'node:fs';
 import { join } from 'node:path';
 import test from 'node:test';
+import { fileURLToPath } from 'node:url';
 
+import { createExecutableTempDir } from './executable-temp-dir.mjs';
 import {
   DEFAULT_AXIOM_CI_FLAKES_DATASET,
   MAX_RERUN_FAILED_FILES,
@@ -26,6 +19,7 @@ import {
   runWithFlakeTelemetry,
 } from './run-with-flake-telemetry.mjs';
 
+const REPO_ROOT = fileURLToPath(new URL('../..', import.meta.url));
 const SHA = 'a'.repeat(40);
 const BASE_ENV = (() => {
   const env = { ...process.env };
@@ -167,7 +161,7 @@ process.exit(state.exitCodes[index]);
 }
 
 function tempRoot() {
-  return mkdtempSync(join(tmpdir(), 'ci-flake-wrapper-test-'));
+  return createExecutableTempDir('ci-flake-wrapper-test-', REPO_ROOT);
 }
 
 test('parseCliArgs accepts runner, root, and the command after --', () => {

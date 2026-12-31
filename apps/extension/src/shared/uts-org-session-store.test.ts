@@ -1,6 +1,7 @@
 /* eslint-disable max-classes-per-file, max-lines, vitest/no-hooks -- fake IndexedDB classes model the browser API and each test needs a fresh database. */
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 import type { OrgSessionRecord } from './uts-org-session-store';
+import { keyPrefixRange } from './uts-session-store-shared';
 import {
   listOrgSessions,
   listRetiringOrgSessions,
@@ -38,14 +39,45 @@ class FakeRequest extends EventTarget {
   }
 }
 
+class FakeKeyRange {
+  readonly lower: string;
+  readonly upper: string;
+  readonly lowerOpen: boolean;
+  readonly upperOpen: boolean;
+  constructor(lower: string, upper: string, lowerOpen: boolean, upperOpen: boolean) {
+    this.lower = lower;
+    this.upper = upper;
+    this.lowerOpen = lowerOpen;
+    this.upperOpen = upperOpen;
+  }
+  static bound(lower: string, upper: string, lowerOpen = false, upperOpen = false): FakeKeyRange {
+    return new FakeKeyRange(lower, upper, lowerOpen, upperOpen);
+  }
+  includes(key: string): boolean {
+    const aboveLower = this.lowerOpen ? key > this.lower : key >= this.lower;
+    const belowUpper = this.upperOpen ? key < this.upper : key <= this.upper;
+    return aboveLower && belowUpper;
+  }
+}
+
 class FakeObjectStore {
   readonly name: string;
   private readonly data: Map<string, unknown>;
   private readonly tx: FakeTransaction;
-  constructor(name: string, data: Map<string, unknown>, tx: FakeTransaction) {
+  private readonly onScan: (
+    method: 'getAllKeys' | 'getAll',
+    range: FakeKeyRange | undefined
+  ) => void;
+  constructor(
+    name: string,
+    data: Map<string, unknown>,
+    tx: FakeTransaction,
+    onScan: (method: 'getAllKeys' | 'getAll', range: FakeKeyRange | undefined) => void
+  ) {
     this.name = name;
     this.data = data;
     this.tx = tx;
+    this.onScan = onScan;
   }
   get(key: string): FakeRequest {
     const request = new FakeRequest(() => this.data.get(key), this.tx);
@@ -60,14 +92,22 @@ class FakeObjectStore {
     this.data.delete(key);
     this.tx.scheduleComplete();
   }
-  getAllKeys(): FakeRequest {
-    const request = new FakeRequest(() => [...this.data.keys()], this.tx);
+  private matchingKeys(range: FakeKeyRange | undefined): string[] {
+    return [...this.data.keys()].filter(key => range === undefined || range.includes(key)).sort();
+  }
+  getAllKeys(range?: FakeKeyRange): FakeRequest {
+    this.onScan('getAllKeys', range);
+    const request = new FakeRequest(() => this.matchingKeys(range), this.tx);
     request.start();
     this.tx.scheduleComplete();
     return request;
   }
-  getAll(): FakeRequest {
-    const request = new FakeRequest(() => [...this.data.values()], this.tx);
+  getAll(range?: FakeKeyRange): FakeRequest {
+    this.onScan('getAll', range);
+    const request = new FakeRequest(
+      () => this.matchingKeys(range).map(key => this.data.get(key)),
+      this.tx
+    );
     request.start();
     this.tx.scheduleComplete();
     return request;
@@ -80,9 +120,13 @@ class FakeTransaction extends EventTarget {
   private done = false;
   private pending = 0;
   private active = false;
-  constructor(name: string, data: Map<string, unknown>) {
+  constructor(
+    name: string,
+    data: Map<string, unknown>,
+    onScan: (method: 'getAllKeys' | 'getAll', range: FakeKeyRange | undefined) => void
+  ) {
     super();
-    this.store = new FakeObjectStore(name, data, this);
+    this.store = new FakeObjectStore(name, data, this, onScan);
   }
   objectStore(name: string): FakeObjectStore {
     if (name !== this.store.name) {
@@ -123,6 +167,7 @@ class FakeDatabase extends EventTarget {
   readonly name: string;
   closed = false;
   failNextTransaction = false;
+  readonly scans: { method: 'getAllKeys' | 'getAll'; range: FakeKeyRange | undefined }[] = [];
   private readonly stores: Map<string, Map<string, unknown>>;
   constructor(name: string, stores: Map<string, Map<string, unknown>>) {
     super();
@@ -146,7 +191,16 @@ class FakeDatabase extends EventTarget {
     if (data === undefined) {
       throw new DOMException('missing store', 'NotFoundError');
     }
-    return new FakeTransaction(name, data);
+    return new FakeTransaction(name, data, (method, range) => {
+      this.scans.push({ method, range });
+    });
+  }
+  records(name: string): Map<string, unknown> {
+    const records = this.stores.get(name);
+    if (records === undefined) {
+      throw new Error(`missing store ${name}`);
+    }
+    return records;
   }
   close(): void {
     if (this.closed) {
@@ -236,6 +290,7 @@ describe('environment-separated organization storage', () => {
   beforeEach(() => {
     fake = new FakeIndexedDB();
     vi.stubGlobal('indexedDB', fake);
+    vi.stubGlobal('IDBKeyRange', FakeKeyRange);
   });
   afterEach(() => {
     for (const db of fake.created) {
@@ -420,5 +475,62 @@ describe('environment-separated organization storage', () => {
     await expect(pending).rejects.toMatchObject({ name: 'AbortError' });
     off();
     expect(listener).not.toHaveBeenCalled();
+  });
+
+  it('bounds organization listings to the account and organization key prefixes', async () => {
+    const otherIdentity = { accountId: 'account-10', organizationId };
+    await writeRetiringOrgSession('development', otherIdentity, {
+      ...revoking,
+      accountId: otherIdentity.accountId,
+    });
+    await writeRetiringOrgSession('development', identity, revoking);
+    await writeOrgSession('development', otherIdentity, {
+      ...revoking,
+      accountId: otherIdentity.accountId,
+    });
+    await writeOrgSession('development', identity, revoking);
+    const db = fake.created[0]!;
+    db.records('sessions').set(`${accountId}:malformed`, { kind: 'active' });
+    db.records('sessions').set(`account-10:malformed`, { kind: 'active' });
+
+    const retiring = await listRetiringOrgSessions('development', identity);
+    expect(retiring.map(entry => entry.key)).toStrictEqual([
+      `${accountId}:${organizationId}`,
+      `${accountId}:${organizationId}:revoking:${revoking.grantId}`,
+    ]);
+    const retiringRange = {
+      lower: `${accountId}:${organizationId}`,
+      lowerOpen: false,
+      upper: `${accountId}:${organizationId.slice(0, -1)}3`,
+      upperOpen: true,
+    };
+    const retiringScans = db.scans.slice(-2);
+    expect(retiringScans.map(scan => scan.method)).toStrictEqual(['getAllKeys', 'getAll']);
+    for (const scan of retiringScans) {
+      expect(scan.range).toMatchObject(retiringRange);
+    }
+
+    const sessions = await listOrgSessions('development', accountId);
+    expect(sessions.map(entry => entry.key)).toStrictEqual([
+      `${accountId}:${organizationId}`,
+      `${accountId}:${organizationId}:revoking:${revoking.grantId}`,
+    ]);
+    const accountRange = {
+      lower: `${accountId}:`,
+      lowerOpen: false,
+      upper: `${accountId};`,
+      upperOpen: true,
+    };
+    const accountScans = db.scans.slice(-2);
+    expect(accountScans.map(scan => scan.method)).toStrictEqual(['getAllKeys', 'getAll']);
+    for (const scan of accountScans) {
+      expect(scan.range).toMatchObject(accountRange);
+    }
+    expect(db.scans.filter(scan => scan.range === undefined)).toStrictEqual([]);
+  });
+
+  it('rejects key prefixes that cannot be bounded', () => {
+    expect(() => keyPrefixRange('')).toThrow(RangeError);
+    expect(() => keyPrefixRange('\uFFFF')).toThrow(RangeError);
   });
 });

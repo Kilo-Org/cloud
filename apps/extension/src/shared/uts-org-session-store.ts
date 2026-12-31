@@ -5,6 +5,7 @@ import { z } from 'zod';
 import { createIdbConnectionPool } from './uts-idb-pool';
 import {
   cachedChangeChannel,
+  keyPrefixRange,
   readAllStoreRecords,
   readStoreRecord,
   utsKeysSchema,
@@ -208,7 +209,11 @@ export function listRetiringOrgSessions(
   identity: OrgRecordIdentity
 ): Promise<readonly { key: string; record: Extract<OrgSessionRecord, { kind: 'revoking' }> }[]> {
   return storePool.withStore(environment, async database => {
-    const { keys, values } = await readAllStoreRecords(database, objectStore);
+    const { keys, values } = await readAllStoreRecords(
+      database,
+      objectStore,
+      keyPrefixRange(orgRecordKey(identity.accountId, identity.organizationId))
+    );
     const found: { key: string; record: Extract<OrgSessionRecord, { kind: 'revoking' }> }[] = [];
     for (const [index, key] of keys.entries()) {
       const record = recordSchema.safeParse(values[index]);
@@ -241,7 +246,11 @@ export function listOrgSessions(
   accountId: string
 ): Promise<readonly KeyedOrgSession[]> {
   return storePool.withStore(environment, async database => {
-    const { keys, values } = await readAllStoreRecords(database, objectStore);
+    const { keys, values } = await readAllStoreRecords(
+      database,
+      objectStore,
+      keyPrefixRange(`${accountId}:`)
+    );
     const entryAt = (key: IDBValidKey, index: number): KeyedOrgSession | undefined => {
       const parsed = recordSchema.safeParse(values[index]);
       if (!parsed.success) {

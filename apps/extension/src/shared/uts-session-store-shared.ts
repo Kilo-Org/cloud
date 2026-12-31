@@ -50,9 +50,26 @@ export function readStoreRecord(
   );
 }
 
+/**
+ * Selects every string primary key that starts with `prefix` using an exclusive upper bound one
+ * code unit above the prefix's final delimiter.
+ */
+export function keyPrefixRange(prefix: string): IDBKeyRange {
+  if (prefix.length === 0) {
+    throw new RangeError('key prefix must not be empty');
+  }
+  const last = prefix.codePointAt(prefix.length - 1);
+  if (last === 65_535) {
+    throw new RangeError('key prefix cannot be bounded');
+  }
+  const upper = `${prefix.slice(0, -1)}${String.fromCodePoint((last ?? 0) + 1)}`;
+  return IDBKeyRange.bound(prefix, upper, false, true);
+}
+
 export function readAllStoreRecords(
   database: IDBDatabase,
-  objectStore: string
+  objectStore: string,
+  range?: IDBKeyRange
 ): Promise<{ keys: IDBValidKey[]; values: unknown[] }> {
   const { promise, resolve, reject } = Promise.withResolvers<{
     keys: IDBValidKey[];
@@ -60,8 +77,8 @@ export function readAllStoreRecords(
   }>();
   const transaction = database.transaction(objectStore);
   const store = transaction.objectStore(objectStore);
-  const keysRequest = store.getAllKeys();
-  const valuesRequest = store.getAll();
+  const keysRequest = range === undefined ? store.getAllKeys() : store.getAllKeys(range);
+  const valuesRequest = range === undefined ? store.getAll() : store.getAll(range);
   transaction.addEventListener(
     'complete',
     () => {

@@ -20,7 +20,6 @@ import {
   getOrganizationsQueryKey,
   getTabListQueryKey,
 } from '@/src/shared/side-panel-query-options';
-import { browser } from '#imports';
 import { clearAccountScopedState } from './account-state';
 import {
   clearAgentConversationCache,
@@ -37,7 +36,8 @@ import {
 import { workflowRunRequestAtom } from './workflow-settings-state';
 
 const harness = vi.hoisted(() => ({
-  control: { failRemoveItems: false },
+  calls: { getKeys: 0, snapshot: 0 },
+  control: { failRemoveItems: false, getKeysRejects: false, getKeysUnavailable: false },
   localStore: new Map<string, unknown>(),
 }));
 
@@ -46,8 +46,20 @@ vi.mock('#imports', () => ({
   browser: {
     storage: {
       local: {
-        getKeys: () =>
-          Promise.resolve([...harness.localStore.keys()].map(key => key.replace(/^local:/, ''))),
+        get getKeys() {
+          if (harness.control.getKeysUnavailable) {
+            return null;
+          }
+          return () => {
+            harness.calls.getKeys += 1;
+            if (harness.control.getKeysRejects) {
+              return Promise.reject(new Error('getKeys unavailable'));
+            }
+            return Promise.resolve(
+              [...harness.localStore.keys()].map(key => key.replace(/^local:/, ''))
+            );
+          };
+        },
       },
     },
   },
@@ -68,10 +80,12 @@ vi.mock('#imports', () => ({
     setItem: (key: string, value: unknown) => {
       harness.localStore.set(key, value);
     },
-    snapshot: () =>
-      Object.fromEntries(
+    snapshot: () => {
+      harness.calls.snapshot += 1;
+      return Object.fromEntries(
         [...harness.localStore.entries()].map(([key, value]) => [key.replace(/^local:/, ''), value])
-      ),
+      );
+    },
   },
 }));
 
@@ -183,7 +197,11 @@ const populateAccountScopedState = async () => {
 
 describe('account scoped state cleanup', () => {
   beforeEach(() => {
+    harness.calls.getKeys = 0;
+    harness.calls.snapshot = 0;
     harness.control.failRemoveItems = false;
+    harness.control.getKeysRejects = false;
+    harness.control.getKeysUnavailable = false;
     harness.localStore.clear();
     clearAgentConversationCache();
   });
@@ -206,6 +224,8 @@ describe('account scoped state cleanup', () => {
     expect(store.get(workflowRunRequestAtom)).toBeUndefined();
     expect(getToolImage('part-1')).toBeUndefined();
     expect(getToolImagesRevision()).toBeGreaterThan(revision);
+    expect(harness.calls.getKeys).toBe(1);
+    expect(harness.calls.snapshot).toBe(0);
 
     await expect(loadAgentWorkflows(workflowStorage)).resolves.toStrictEqual([
       { ...workflow, approvedScriptHash: undefined },
@@ -231,22 +251,29 @@ describe('account scoped state cleanup', () => {
   });
 
   it('falls back to snapshot key listing when storage getKeys is unavailable', async () => {
-    const local: { getKeys?: () => Promise<string[]> } = browser.storage.local;
-    const getKeys = local.getKeys;
-    delete local.getKeys;
-    try {
-      harness.localStore.set('local:kiloAgentConversations', { conversations: [] });
-      harness.localStore.set('local:kiloLocalAgentSettings', { enabled: true });
+    harness.control.getKeysUnavailable = true;
+    harness.localStore.set('local:kiloAgentConversations', { conversations: [] });
+    harness.localStore.set('local:kiloLocalAgentSettings', { enabled: true });
 
-      await clearAccountScopedState(createSidePanelQueryClient(), 'subject-a');
+    await clearAccountScopedState(createSidePanelQueryClient(), 'subject-a');
 
-      expect(harness.localStore.has('local:kiloAgentConversations')).toBe(false);
-      expect(harness.localStore.has('local:kiloLocalAgentSettings')).toBe(true);
-    } finally {
-      if (getKeys !== undefined) {
-        local.getKeys = getKeys;
-      }
-    }
+    expect(harness.localStore.has('local:kiloAgentConversations')).toBe(false);
+    expect(harness.localStore.has('local:kiloLocalAgentSettings')).toBe(true);
+    expect(harness.calls.getKeys).toBe(0);
+    expect(harness.calls.snapshot).toBe(1);
+  });
+
+  it('falls back to snapshot key listing when storage getKeys rejects', async () => {
+    harness.control.getKeysRejects = true;
+    harness.localStore.set('local:kiloAgentConversations', { conversations: [] });
+    harness.localStore.set('local:kiloLocalAgentSettings', { enabled: true });
+
+    await clearAccountScopedState(createSidePanelQueryClient(), 'subject-a');
+
+    expect(harness.localStore.has('local:kiloAgentConversations')).toBe(false);
+    expect(harness.localStore.has('local:kiloLocalAgentSettings')).toBe(true);
+    expect(harness.calls.getKeys).toBe(1);
+    expect(harness.calls.snapshot).toBe(1);
   });
 
   it('clears cached agent conversation items', async () => {

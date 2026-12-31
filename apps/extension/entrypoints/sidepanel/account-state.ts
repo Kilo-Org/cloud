@@ -23,11 +23,15 @@ import { workflowRunRequestAtom } from './workflow-settings-state';
  */
 const accountStorageKeys: AccountStorageKeys = {
   getKeys: async () => {
-    const local = browser.storage.local;
-    // getKeys() is Chrome 130+ / Firefox 120+; fall back to the previous snapshot path on older browsers.
-    // oxlint-disable-next-line anti-slop/no-runtime-typeof -- older MV3 browsers omit StorageArea.getKeys even though its type declares it.
-    if (typeof local.getKeys === 'function') {
-      return local.getKeys();
+    const { local } = browser.storage;
+    // StorageArea.getKeys() is Chrome 130+ / Firefox 120+; fall back to the previous snapshot path on older browsers.
+    try {
+      // oxlint-disable-next-line anti-slop/no-runtime-typeof -- older MV3 browsers omit StorageArea.getKeys even though its type declares it.
+      if (typeof local.getKeys === 'function') {
+        return await local.getKeys();
+      }
+    } catch {
+      // Some MV3 builds expose getKeys but reject; use the snapshot path instead.
     }
     return Object.keys(await storage.snapshot('local'));
   },

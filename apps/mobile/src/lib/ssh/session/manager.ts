@@ -12,13 +12,13 @@ import { attempt } from './attempt';
 import { fail } from './fail';
 import {
   canProceedWithSessionWork,
-  clearTimer,
   createLiveSession,
   live,
   type LiveSession,
   openingNativeSessionIds,
   stillOpen,
 } from './live';
+import { clearCredentials, clearLiveSessionRuntime } from './live-runtime';
 import {
   cancelPromptsQuietlySync,
   closeShellQuietlySync,
@@ -96,20 +96,14 @@ export async function closeSession(id: string): Promise<void> {
   }
   const hostKeyRequestId = entry.hostKey?.requestId ?? null;
   const promptsRequestId = entry.prompts?.requestId ?? null;
-  clearTimer(entry);
-  entry.attemptAbort?.abort();
-  entry.passwords.clear();
-  entry.passphrase = null;
-  entry.authHostId = null;
-  entry.hostKey = null;
-  entry.prompts = null;
+  const shellId = sessionById(id)?.shellId ?? null;
+  const nativeSessionId = entry.nativeSessionId;
+  const jumps = entry.jumpSessionIds;
+  clearLiveSessionRuntime(entry);
   if (entry.reconnecting) {
     entry.reconnecting = false;
     trackSshReconnect('abandoned');
   }
-  const shellId = sessionById(id)?.shellId ?? null;
-  const nativeSessionId = entry.nativeSessionId;
-  const jumps = entry.jumpSessionIds;
   live.delete(id);
   dropSession(id);
   forgetIdleNotify(id);
@@ -147,9 +141,7 @@ export function retrySession(id: string): void {
     return;
   }
   entry.attempt = 0;
-  entry.passwords.clear();
-  entry.authHostId = null;
-  entry.passphrase = null;
+  clearCredentials(entry);
   void attempt(entry);
 }
 

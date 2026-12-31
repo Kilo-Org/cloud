@@ -16,7 +16,7 @@ import {
   writeFileSync,
 } from 'node:fs';
 import { createConnection } from 'node:net';
-import { dirname, join } from 'node:path';
+import { dirname, join, resolve } from 'node:path';
 import { setTimeout as delay } from 'node:timers/promises';
 import { z } from 'zod';
 import { readRuntimeLocalStateVars } from '../../../services/cloud-agent-next/scripts/runtime-local-bundle';
@@ -385,6 +385,47 @@ export function recordService(root: string, record: RuntimeRecord, service: Runn
   }
 }
 
+function procSocketsForPort(procRoot: string, port: number): Set<string> {
+  const sockets = new Set<string>();
+  for (const table of ['tcp', 'tcp6']) {
+    const path = join(procRoot, 'net', table);
+    if (!existsSync(path)) continue;
+    for (const line of readFileSync(path, 'utf8').split('\n')) {
+      const fields = line.trim().split(/\s+/);
+      if (fields[3] === '0A' && Number.parseInt(fields[1].split(':')[1], 16) === port) {
+        sockets.add(`socket:[${fields[9]}]`);
+      }
+    }
+  }
+  return sockets;
+}
+
+export function procGroupOwnsListener(
+  procRoot: string,
+  group: Map<number, string>,
+  port: number
+): boolean {
+  const sockets = procSocketsForPort(procRoot, port);
+  for (const pid of group.keys()) {
+    const dir = join(procRoot, String(pid), 'fd');
+    let descriptors: string[];
+    try {
+      descriptors = readdirSync(dir);
+    } catch (error) {
+      if (error instanceof Error && 'code' in error && error.code === 'ENOENT') continue;
+      throw error;
+    }
+    for (const fd of descriptors) {
+      try {
+        if (sockets.has(readlinkSync(join(dir, fd)))) return true;
+      } catch (error) {
+        if (!(error instanceof Error && 'code' in error && error.code === 'ENOENT')) throw error;
+      }
+    }
+  }
+  return false;
+}
+
 function groupOwnsListener(group: Map<number, string>, port: number): boolean {
   const listeners = spawnSync('lsof', ['-nP', `-iTCP:${port}`, '-sTCP:LISTEN', '-t'], {
     env: buildToolEnv(),
@@ -409,30 +450,7 @@ function groupOwnsListener(group: Map<number, string>, port: number): boolean {
       new Error(`Listener lookup failed for port ${port}: ${listeners.status ?? listeners.signal}`)
     );
   }
-
-  // Minimal Linux runners lack lsof. Match the listening socket inode, not just the open port.
-  const sockets = new Set<string>();
-  for (const table of ['/proc/net/tcp', '/proc/net/tcp6']) {
-    if (!existsSync(table)) continue;
-    for (const line of readFileSync(table, 'utf8').split('\n')) {
-      const fields = line.trim().split(/\s+/);
-      if (fields[3] === '0A' && Number.parseInt(fields[1].split(':')[1], 16) === port) {
-        sockets.add(`socket:[${fields[9]}]`);
-      }
-    }
-  }
-  for (const pid of group.keys()) {
-    const dir = `/proc/${pid}/fd`;
-    if (!existsSync(dir)) continue;
-    for (const fd of readdirSync(dir)) {
-      try {
-        if (sockets.has(readlinkSync(join(dir, fd)))) return true;
-      } catch (error) {
-        if (!(error instanceof Error && 'code' in error && error.code === 'ENOENT')) throw error;
-      }
-    }
-  }
-  return false;
+  return procGroupOwnsListener('/proc', group, port);
 }
 
 export async function stopServiceGroups(record: RuntimeRecord, graceMs = 8000): Promise<void> {
@@ -490,9 +508,10 @@ export async function stopServiceGroups(record: RuntimeRecord, graceMs = 8000): 
 type CleanupInput = { worktreeRoot: string; root: string; instanceId: string; ownerToken: string };
 
 async function teardown(
-  owner: CleanupInput,
+  input: CleanupInput,
   live?: { descriptor: ConnectionDescriptor; runtime: RuntimeRecord; mocks?: BoundaryMocks }
 ): Promise<void> {
+  const owner = { ...input, worktreeRoot: resolve(input.worktreeRoot) };
   const ownership = assertOwnsRoot(owner);
   const { worktreeRoot, root, instanceId } = owner;
   const { portOffset } = ownership;
@@ -1020,9 +1039,10 @@ function recoverInstance(input: CleanupInput) {
 }
 
 export async function cleanupIsolatedInstance(input: CleanupInput): Promise<void> {
-  if (!existsSync(input.root)) {
-    releaseMissingRootLease(input);
+  const owner = { ...input, worktreeRoot: resolve(input.worktreeRoot) };
+  if (!existsSync(owner.root)) {
+    releaseMissingRootLease(owner);
     return;
   }
-  await teardown(input);
+  await teardown(owner);
 }

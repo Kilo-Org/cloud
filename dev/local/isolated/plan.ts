@@ -60,13 +60,24 @@ export const ISOLATED_MOCK_SERVICES = {
 
 export type IsolatedMockServiceName = keyof typeof ISOLATED_MOCK_SERVICES;
 
-const basePorts = { ...ISOLATED_BASE_PORTS, ...ISOLATED_MOCK_SERVICES };
-const basePortValues = [...new Set([...LOCAL_BASE_PORTS, ...Object.values(basePorts)])];
-const basePortDifferences = new Set<number>(
-  basePortValues.flatMap(left => basePortValues.map(right => Math.abs(left - right)))
-);
-
 export const MAX_PORT_OFFSET = 5000;
+
+const basePorts = { ...ISOLATED_BASE_PORTS, ...ISOLATED_MOCK_SERVICES };
+const isolatedBasePorts = new Set<number>(Object.values(basePorts));
+const isolatedPortDifferences = new Set<number>(
+  [...isolatedBasePorts].flatMap(port =>
+    [...isolatedBasePorts]
+      .filter(other => other > port && other - port <= MAX_PORT_OFFSET)
+      .map(other => other - port)
+  )
+);
+const defaultStackCollisionOffsets = new Set<number>(
+  [...isolatedBasePorts].flatMap(port =>
+    [...LOCAL_BASE_PORTS]
+      .filter(defaultPort => defaultPort > port && defaultPort - port <= MAX_PORT_OFFSET)
+      .map(defaultPort => defaultPort - port)
+  )
+);
 
 function shiftedPorts(offset: number) {
   return Object.fromEntries(
@@ -80,11 +91,11 @@ function shiftedPorts(offset: number) {
  */
 export function offsetCollidesWithBasePorts(offset: number): boolean {
   if (!Number.isInteger(offset) || offset <= 0 || offset > MAX_PORT_OFFSET) return false;
-  return basePortDifferences.has(offset);
+  return defaultStackCollisionOffsets.has(offset);
 }
 
 export function offsetsCollide(left: number, right: number): boolean {
-  return left !== right && basePortDifferences.has(Math.abs(left - right));
+  return left !== right && isolatedPortDifferences.has(Math.abs(left - right));
 }
 
 const instanceIdSchema = z

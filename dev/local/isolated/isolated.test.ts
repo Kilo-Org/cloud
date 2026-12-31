@@ -75,29 +75,39 @@ void test('offset collision checks and loopback origin validation', () => {
   assert.equal(offsetCollidesWithBasePorts(100), true);
   assert.equal(offsetCollidesWithBasePorts(1010), true);
   assert.equal(offsetCollidesWithBasePorts(18), true);
-  assert.equal(offsetsCollide(200, 1210), true);
+  assert.equal(offsetsCollide(200, 1210), false);
   assert.equal(offsetCollidesWithBasePorts(200), false);
+  assert.equal(offsetCollidesWithBasePorts(2800), false);
+  assert.equal(offsetCollidesWithBasePorts(4900), false);
   assert.equal(offsetsCollide(100, 200), true);
   assert.equal(offsetsCollide(300, 310), true);
   assert.equal(offsetsCollide(300, 300), false);
   assert.equal(offsetCollidesWithBasePorts(0), false);
   for (const mock of Object.values(ISOLATED_MOCK_SERVICES)) {
     const difference = mock - ISOLATED_BASE_PORTS.localKms;
-    assert.equal(offsetCollidesWithBasePorts(difference), true);
     assert.equal(offsetsCollide(1000, 1000 + difference), true);
   }
+  assert.equal(offsetCollidesWithBasePorts(1000), true);
+  assert.equal(offsetCollidesWithBasePorts(1001), false);
+  assert.equal(offsetCollidesWithBasePorts(1002), false);
+  assert.equal(offsetCollidesWithBasePorts(1003), false);
 
   assert.equal(assertLoopbackOrigin('http://localhost:3000', 'web'), 'http://localhost:3000');
   assert.equal(assertLoopbackOrigin('https://127.0.0.1:4443', 'stytch'), 'https://127.0.0.1:4443');
   for (const invalid of [
     'https://kilo.ai',
     'http://192.168.1.2:3000',
-    'http://user@localhost:3000',
     'http://localhost.evil.test:3000',
     'ftp://localhost:3000',
   ]) {
     assert.throws(() => assertLoopbackOrigin(invalid, 'origin'), /loopback http\(s\) origin/);
   }
+  const credentialed = new URL('http://localhost:3000');
+  credentialed.username = 'local';
+  assert.throws(
+    () => assertLoopbackOrigin(credentialed.toString(), 'origin'),
+    /loopback http\(s\) origin/
+  );
 });
 
 void test('bundle identity accepts a verified local manifest and rejects corrupt inputs', async () => {

@@ -44,8 +44,10 @@ test('never assigns default ports to a secondary worktree', () => {
 
 void test('auth validates explicit session offsets', () => {
   assert.equal(readLocalPortOffset({ KILO_PORT_OFFSET: '5000' }), 5000);
-  assert.throws(() => readLocalPortOffset({ KILO_PORT_OFFSET: '5001' }));
-  assert.throws(() => readLocalPortOffset({ KILO_PORT_OFFSET: 'invalid' }));
+  assert.equal(readLocalPortOffset({ KILO_PORT_OFFSET: '0' }), 0);
+  for (const invalid of ['5001', 'invalid', ' 100', ' ', '0x10', '1e2', '+100', '100.0', '']) {
+    assert.throws(() => readLocalPortOffset({ KILO_PORT_OFFSET: invalid }));
+  }
 });
 
 test('local URL rewriting covers every offset service in the dev stack', () => {
@@ -125,6 +127,9 @@ void test('standalone auth follows the manifest and then the offset selected by 
       manifestPath,
       JSON.stringify({ session: 'kilo-dev', portOffset: 700, services: [] })
     );
+    fs.writeFileSync(path.join(dir, 'dev', 'logs', 'port-offset'), '   \n');
+    assert.equal(readPersistedPortOffset(dir), 700);
+    fs.writeFileSync(path.join(dir, 'dev', 'logs', 'port-offset'), '9999\n');
     assert.equal(readPersistedPortOffset(dir), 700);
     assert.equal(readLocalPortOffset({}, dir), 700);
     assert.equal(readLocalPortOffset({ KILO_PORT_OFFSET: 'auto' }, dir), 700);

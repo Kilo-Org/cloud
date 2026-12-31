@@ -1,14 +1,23 @@
 import assert from 'node:assert/strict';
 import { once } from 'node:events';
-import { existsSync, mkdirSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from 'node:fs';
+import {
+  existsSync,
+  mkdirSync,
+  mkdtempSync,
+  readFileSync,
+  rmSync,
+  symlinkSync,
+  writeFileSync,
+} from 'node:fs';
 import { createServer } from 'node:http';
 import { tmpdir } from 'node:os';
-import { join } from 'node:path';
+import { join, relative } from 'node:path';
 import test, { type TestContext } from 'node:test';
 import {
   cleanupIsolatedInstance,
   prepareNextApp,
   probeHttp,
+  procGroupOwnsListener,
   recordService,
   startLongRunning,
   stopServiceGroups,
@@ -37,6 +46,20 @@ void test('readiness rejects server failures even for probes without an explicit
   status = 404;
   assert.equal(await probeHttp(url), true);
   assert.equal(await probeHttp(url, { expectStatus: [200] }), false);
+});
+
+void test('Linux socket fallback ignores a process that vanishes during the scan', t => {
+  const procRoot = worktree(t);
+  mkdirSync(join(procRoot, 'net'), { recursive: true });
+  writeFileSync(
+    join(procRoot, 'net', 'tcp'),
+    ' 0: 00000000:0BB8 00000000:0000 0A 00000000:00000000 00:00000000 00000000 0 0 42 1 0 0 0 0 0\n'
+  );
+  assert.equal(procGroupOwnsListener(procRoot, new Map([[2_147_483_647, 'started']]), 3000), false);
+  mkdirSync(join(procRoot, '123', 'fd'), { recursive: true });
+  symlinkSync('socket:[42]', join(procRoot, '123', 'fd', '7'));
+  assert.equal(procGroupOwnsListener(procRoot, new Map([[123, 'started']]), 3000), true);
+  assert.equal(procGroupOwnsListener(procRoot, new Map([[123, 'started']]), 3001), false);
 });
 
 void test('Next generates project files in each instance without touching shared config or local env files', t => {
@@ -189,6 +212,28 @@ void test('a lease release failure leaves the owned root available for retry', a
   rmSync(plan.leasePath, { recursive: true });
   writeFileSync(plan.leasePath, lease);
   await cleanupIsolatedInstance(owner);
+  assert.ok(!existsSync(plan.root));
+  assert.ok(!existsSync(plan.leasePath));
+});
+
+void test('relative worktree root cleanup still releases the owned lease', async t => {
+  const worktreeRoot = worktree(t);
+  const plan = await planIsolatedEnvironment({
+    worktreeRoot,
+    bundleDir: await tempBundle(worktreeRoot),
+  });
+  writeIsolatedPlanFiles(plan);
+  writeConnectionDescriptor(plan);
+  writeFileSync(
+    join(plan.root, 'pids.json'),
+    JSON.stringify({ dockerStarted: false, processes: [] })
+  );
+  await cleanupIsolatedInstance({
+    worktreeRoot: relative(process.cwd(), worktreeRoot),
+    root: plan.root,
+    instanceId: plan.instanceId,
+    ownerToken: plan.secrets.ownershipToken,
+  });
   assert.ok(!existsSync(plan.root));
   assert.ok(!existsSync(plan.leasePath));
 });

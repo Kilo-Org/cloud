@@ -16,10 +16,14 @@ function validPortOffset(value: unknown): value is number {
   return typeof value === 'number' && Number.isInteger(value) && value >= 0 && value <= 5000;
 }
 
+function parsePortOffset(value: string): number {
+  return /^\d{1,4}$/.test(value) ? Number(value) : Number.NaN;
+}
+
 export function readPersistedPortOffset(repoRoot: string): number | undefined {
   const logs = join(repoRoot, 'dev', 'logs');
   try {
-    const value = Number(readFileSync(join(logs, 'port-offset'), 'utf8').trim());
+    const value = parsePortOffset(readFileSync(join(logs, 'port-offset'), 'utf8').trim());
     if (validPortOffset(value)) return value;
   } catch {
     // A stack started before the dedicated file may still have a manifest.
@@ -40,7 +44,7 @@ export function computePortOffset(args: {
 }): number {
   const { explicit, slug } = args;
   if (explicit !== undefined && explicit !== 'auto') {
-    const value = Number(explicit);
+    const value = parsePortOffset(explicit);
     if (!validPortOffset(value)) throw new Error(`Invalid KILO_PORT_OFFSET: ${explicit}`);
     return value;
   }

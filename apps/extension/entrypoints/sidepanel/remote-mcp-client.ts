@@ -196,6 +196,30 @@ const createConnectStorageArea = (
           current =>
             current.url !== server.url || !hasSameNonOAuthCredentials(current.auth, server.auth)
         );
+  const recoveryArea: RemoteMcpStorageArea = {
+    getItem: key => {
+      if (accountScopeGeneration() !== generation) {
+        return;
+      }
+      return storageArea.getItem(key);
+    },
+    ...(storageArea.removeItem === undefined
+      ? {}
+      : {
+          removeItem: (key: `local:${string}`) => {
+            if (accountScopeGeneration() !== generation) {
+              return;
+            }
+            return storageArea.removeItem?.(key);
+          },
+        }),
+    setItem: (key, value) => {
+      if (accountScopeGeneration() !== generation) {
+        return;
+      }
+      return storageArea.setItem(key, value);
+    },
+  };
   return {
     getItem: async key => {
       if (accountScopeGeneration() !== generation) {
@@ -204,6 +228,7 @@ const createConnectStorageArea = (
       const value = await storageArea.getItem(key);
       return key === serverKey ? hideReconfiguredServer(value) : value;
     },
+    recoveryArea,
     setItem: (key, value) => {
       if (accountScopeGeneration() !== generation) {
         return;

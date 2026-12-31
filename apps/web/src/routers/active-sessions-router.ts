@@ -936,7 +936,7 @@ export const activeSessionsRouter = createTRPCRouter({
 
   /** Foreground JS consumers use normal user auth; native background reads use the dedicated widget route. */
   widgetSnapshot: baseProcedure
-    .input(z.object({ organizationId: z.uuid().nullable() }))
+    .input(z.object({ organizationId: z.uuid().nullable(), timeZone: z.string().optional() }))
     .output(homeWidgetResponseSchema)
     .query(async ({ ctx, input }) => {
       // A personal widget never uses the platform-admin elevation path and
@@ -947,10 +947,14 @@ export const activeSessionsRouter = createTRPCRouter({
       if (input.organizationId !== null) {
         await assertMemberOrganizationAccessAndSso(ctx, input.organizationId);
       }
-      return buildHomeWidgetResponseForUser({
-        userId: ctx.user.id,
-        organizationId: input.organizationId,
-      });
+      return buildHomeWidgetResponseForUser(
+        {
+          userId: ctx.user.id,
+          organizationId: input.organizationId,
+        },
+        undefined,
+        input.timeZone
+      );
     }),
 
   widgetCredential: baseProcedure

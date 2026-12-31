@@ -139,18 +139,33 @@ async function readScope(
   };
 }
 
+function knownTimeZone(timeZone: string | undefined): string | undefined {
+  if (!timeZone) return undefined;
+  try {
+    new Intl.DateTimeFormat('en-US', { timeZone });
+    return timeZone;
+  } catch {
+    return undefined;
+  }
+}
+
 function homeWidgetResponse(
   { userId, organizationId }: HomeWidgetScope,
   { rows, now }: ScopeRead,
   timeZone?: string
 ): HomeWidgetResponse {
   const data = buildHomeWidgetData({ sessions: rows, userId, organizationId, now });
+  const deviceTimeZone = knownTimeZone(timeZone);
   return {
     ...data,
     home: buildHomeWidgetPresentation(data, now),
     refreshAt: homeWidgetRefreshAt(data, now),
     presentationTimeline: buildHomeWidgetPresentationTimeline(data, now),
-    redrawTimeline: buildHomeWidgetRedrawTimeline(data, now, timeZone),
+    // The redraw timeline's midnight frame is device-local; omit it when the
+    // caller's timezone is unknown instead of publishing server-local midnight.
+    ...(deviceTimeZone
+      ? { redrawTimeline: buildHomeWidgetRedrawTimeline(data, now, deviceTimeZone) }
+      : {}),
   };
 }
 

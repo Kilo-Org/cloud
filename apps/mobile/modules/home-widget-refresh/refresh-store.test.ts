@@ -173,7 +173,13 @@ it('rebuilds native timelines from the shared redraw timeline and sends the devi
   expect(requestBody).toContain('TimeZone.current.identifier');
   expect(refreshSnapshotBody).toContain('payload["redrawTimeline"] as? [[String: Any]]');
   expect(refreshSnapshotBody).toContain('payload["presentationTimeline"] as? [[String: Any]]');
-  expect(refreshSnapshotBody).toContain('if redraw == nil');
+  expect(refreshSnapshotBody).toContain('HomeWidgetTimelinePolicy.addingExpiryFrame(');
+  expect(refreshSnapshotBody).toContain('HomeWidgetTimelinePolicy.isExpired(');
+
+  const androidFetchBody = swiftBlock(ANDROID_STORE_SOURCE, 'fun fetch(context: Context)');
+  expect(androidFetchBody).toContain(
+    'connection.setRequestProperty("X-Timezone", java.util.TimeZone.getDefault().id)'
+  );
 });
 
 it('derives refresh identifiers from the shared widget contract', () => {

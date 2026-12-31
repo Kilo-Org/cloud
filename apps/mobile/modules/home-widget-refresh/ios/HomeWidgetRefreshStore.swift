@@ -639,13 +639,15 @@ enum HomeWidgetRefreshStore {
         let formatter = ISO8601DateFormatter()
         formatter.formatOptions = [.withInternetDateTime, .withFractionalSeconds]
         let expires = (snapshot["expiresAt"] as? String).flatMap { formatter.date(from: $0) }.map { $0.timeIntervalSince1970 * 1000 }
-        // Older producers carry no redrawTimeline; keep their expiry frame as a fallback.
-        if redraw == nil, let expires, expires > Date().timeIntervalSince1970 * 1000,
-           !phases.contains(where: { ($0["at"] as? Double) == expires }) {
-          let retained = phases.last?["home"] as? [String: Any] ?? home
-          phases.append(["at": expires, "home": retained])
-          phases.sort { ($0["at"] as? Double ?? 0) < ($1["at"] as? Double ?? 0) }
-        }
+        let snapshotStatus = snapshot["status"] as? String
+        // Match the shared redraw-boundary policy: only happy/stale snapshots
+        // expire offline; empty/waiting frames never expire, even at midnight.
+        // Append the expiry frame whenever it is missing, including from a
+        // redraw timeline that carries other boundaries but no expiry.
+        phases = HomeWidgetTimelinePolicy.addingExpiryFrame(
+          phases, home: home, status: snapshotStatus, expires: expires,
+          now: Date().timeIntervalSince1970 * 1000
+        )
         // Read the marker before the rebuild: the entries below are built from
         // the server presentation and the stored base props, and the marker is
         // re-attached from this carried press alone while it is still fresh.
@@ -671,7 +673,7 @@ enum HomeWidgetRefreshStore {
           let status = presentation["status"] as? String ?? "waiting"
           props["statusLine"] = status == "content" ? nil : copy[status]
           var expired = false
-          if let expires, at >= expires {
+          if HomeWidgetTimelinePolicy.isExpired(at: at, status: snapshotStatus, expires: expires) {
             expired = true
             props["countLines"] = []
             props["primaryKind"] = nil

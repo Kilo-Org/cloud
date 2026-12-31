@@ -449,6 +449,7 @@ internal object HomeWidgetStore {
     connection.instanceFollowRedirects = false
     connection.setRequestProperty("Authorization", "Bearer $token")
     connection.setRequestProperty("Accept", "application/json")
+    connection.setRequestProperty("X-Timezone", java.util.TimeZone.getDefault().id)
     try {
       val status = connection.responseCode
       if (status == 401 || (uts && status == 403)) return terminal(context, config, scopeKey, accountEpoch, generation)

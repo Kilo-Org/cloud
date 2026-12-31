@@ -133,6 +133,18 @@ describe('buildHomeWidgetResponseForUser', () => {
     expect(times).toEqual([...times].sort((a, b) => a - b));
   });
 
+  it('omits the device-local redraw timeline when the caller timezone is missing or invalid', async () => {
+    mockedListActiveSessions.mockResolvedValue({ sessions: [] });
+    const scope = { userId: 'oauth/user-1', organizationId: null };
+    expect((await buildHomeWidgetResponseForUser(scope)).redrawTimeline).toBeUndefined();
+    expect(
+      (await buildHomeWidgetResponseForUser(scope, undefined, 'Mars/Olympus')).redrawTimeline
+    ).toBeUndefined();
+    expect(
+      (await buildHomeWidgetResponseForUser(scope, undefined, 'America/Los_Angeles')).redrawTimeline
+    ).toBeDefined();
+  });
+
   it('reports no wait when nothing needs input', async () => {
     mockedListActiveSessions.mockResolvedValue({
       sessions: [

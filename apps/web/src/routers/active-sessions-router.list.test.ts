@@ -182,6 +182,34 @@ describe('active-sessions-router.list', () => {
     }
   });
 
+  it('widgetSnapshot forwards the caller timezone to the device-local redraw timeline', async () => {
+    fetchSpy = mockWorkerSessions([]);
+    const caller = await createCallerForUser(regularUser.id);
+
+    const withoutTimeZone = await caller.activeSessions.widgetSnapshot({ organizationId: null });
+    expect(withoutTimeZone.redrawTimeline).toBeUndefined();
+
+    const withTimeZone = await caller.activeSessions.widgetSnapshot({
+      organizationId: null,
+      timeZone: 'America/Los_Angeles',
+    });
+    const inTokyo = await caller.activeSessions.widgetSnapshot({
+      organizationId: null,
+      timeZone: 'Asia/Tokyo',
+    });
+    expect(withTimeZone.redrawTimeline).toBeDefined();
+    expect(inTokyo.redrawTimeline).toBeDefined();
+    expect(withTimeZone.redrawTimeline?.map(entry => entry.at)).not.toEqual(
+      inTokyo.redrawTimeline?.map(entry => entry.at)
+    );
+
+    const invalid = await caller.activeSessions.widgetSnapshot({
+      organizationId: null,
+      timeZone: 'Mars/Olympus',
+    });
+    expect(invalid.redrawTimeline).toBeUndefined();
+  });
+
   it('merges enrichment fields from cli_sessions_v2 with explicit camelCase keys', async () => {
     const sessionId = 'ses_active_enrich_match_1234';
     const createdAt = '2026-07-01 10:00:00+00';

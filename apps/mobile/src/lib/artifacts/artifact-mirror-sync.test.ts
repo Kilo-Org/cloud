@@ -1013,7 +1013,7 @@ describe('syncArtifactMirror crawling', () => {
     const h = harness();
     h.sessions.push({ id: 's1', updatedAt: T1 });
     registerDownloads(h, [{ id: 'f1', size: 10, url: `${STORAGE_ORIGIN}/f1` }]);
-    let failure: string | null = 'retryable_failure';
+    let failure: 'retryable_failure' | null = 'retryable_failure';
     const getSessionMessagesPage = vi.fn(async () =>
       failure === null
         ? { history: { messages: [messageOf(['f1'])], nextCursor: null } }
@@ -1049,7 +1049,7 @@ describe('syncArtifactMirror crawling', () => {
     registerDownloads(h, [{ id: 'f2', size: 10, url: `${STORAGE_ORIGIN}/f2` }]);
     const getSessionMessagesPage = vi.fn(async (input: { session_id: string }) =>
       input.session_id === 'terminal'
-        ? { history: { kind: 'invalid_data' } }
+        ? { history: { kind: 'invalid_data' as const } }
         : { history: { messages: [messageOf(['f2'])], nextCursor: null } }
     );
     h.deps.getSessionMessagesPage = getSessionMessagesPage;

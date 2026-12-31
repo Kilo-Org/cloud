@@ -106,6 +106,16 @@ export type SessionSnapshotFailure = {
 };
 
 /**
+ * Whether a session-history read failure can recover by reading again. The
+ * predicate narrows terminal branches exhaustively as kinds are added.
+ */
+export function isSessionSnapshotFailureRetryable(
+  kind: SessionSnapshotFailureKind
+): kind is 'retryable_failure' {
+  return kind === 'retryable_failure';
+}
+
+/**
  * Whether a read result is already one of the typed history failures. A hook
  * can hand back a typed failure instead of a page; such a value must reach the
  * retry and terminal classification unchanged, not as a shape failure.

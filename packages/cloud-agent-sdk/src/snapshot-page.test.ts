@@ -1,5 +1,6 @@
 import type { ChatEvent } from './normalizer';
 import {
+  isSessionSnapshotFailureRetryable,
   replaySnapshotPage,
   replayStoredMessages,
   SESSION_HISTORY_UNAVAILABLE_MESSAGE,
@@ -266,6 +267,16 @@ describe('sessionSnapshotPageOutcomeFromMessagesPage', () => {
       nextCursor: null,
       omittedItemCount: 0,
     });
+  });
+});
+
+describe('isSessionSnapshotFailureRetryable', () => {
+  it.each([
+    ['retryable_failure', true],
+    ['too_large', false],
+    ['invalid_data', false],
+  ] as const)('classifies %s as retryable=%s', (kind, retryable) => {
+    expect(isSessionSnapshotFailureRetryable(kind)).toBe(retryable);
   });
 });
 

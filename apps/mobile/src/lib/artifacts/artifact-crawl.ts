@@ -1,5 +1,9 @@
 /* eslint-disable max-lines -- the crawl reads the session tree, bounds and materializes bytes, and assembles the mirror entries as one cohesive module */
-import { shouldEmitToolAttachment } from '@kilocode/cloud-agent-sdk';
+import {
+  isSessionSnapshotFailureRetryable,
+  type SessionSnapshotFailureKind,
+  shouldEmitToolAttachment,
+} from '@kilocode/cloud-agent-sdk';
 import { type File } from 'expo-file-system';
 import { fetch } from 'expo/fetch';
 
@@ -185,7 +189,7 @@ type ArtifactMessageHistoryPage = {
   nextCursor: string | null;
 };
 
-type ArtifactMessageHistoryFailure = { kind: string };
+type ArtifactMessageHistoryFailure = { kind: SessionSnapshotFailureKind };
 
 type ArtifactSessionMessagesPage = {
   history: ArtifactMessageHistoryPage | ArtifactMessageHistoryFailure | null;
@@ -639,7 +643,7 @@ export async function fetchSessionMessagesPage(
     return { failure: null, messages: [], nextCursor: null };
   }
   return {
-    failure: history.kind === 'retryable_failure' ? 'retryable' : 'terminal',
+    failure: isSessionSnapshotFailureRetryable(history.kind) ? 'retryable' : 'terminal',
     messages: [],
     nextCursor: cursor ?? null,
   };

@@ -17,6 +17,15 @@ const moduleSource = readFileSync(
   fileURLToPath(new URL('notification-focus-filter.ts', import.meta.url)),
   'utf8'
 );
+const notificationServiceSource = readFileSync(
+  fileURLToPath(
+    new URL(
+      '../../modules/notification-focus-filter/ios/NotificationServiceExtension/NotificationService.swift',
+      import.meta.url
+    )
+  ),
+  'utf8'
+);
 
 // Removes `//` line comments and `/* */` block comments while preserving line
 // breaks, so the comment that names the iOS-only capability cannot satisfy the
@@ -66,9 +75,19 @@ describe('isAgentProgressAllowedInActiveFocus', () => {
 
 // Text contract: the Focus choice is read the same way on both platforms. Only
 // iOS registers the module, so Android takes the absent-module fallback instead
-// of a platform branch that would skip the read.
+// of a platform branch that would skip the read. The extension similarly trusts
+// the server's shared classifier rather than reimplementing push classification.
 describe('notification focus filter platform contract', () => {
   it('never forks the Focus read on the platform', () => {
     expect(stripComments(moduleSource)).not.toMatch(/\bPlatform\b/);
+  });
+
+  it('trusts server mutable-content classification instead of parsing push payloads', () => {
+    const swift = stripComments(notificationServiceSource);
+    expect(swift).toContain('!NotificationFocusFilterStorage.isAgentProgressAllowed()');
+    expect(swift).not.toMatch(/\bcloud_agent_session\b/);
+    expect(swift).not.toMatch(/\bactive_agents_glanceable\b/);
+    expect(swift).not.toMatch(/\buserInfo\b/);
+    expect(swift).not.toMatch(/"category"/);
   });
 });

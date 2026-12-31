@@ -148,6 +148,7 @@ const CARD: LiveUpdateCard = {
   title: '2 Needs input',
   text: '3 Working · 1 Scheduled',
   textIsError: false,
+  needsInput: true,
   subText: 'Checked 4:32 PM',
   compactText: '2',
   openLabel: 'Open',

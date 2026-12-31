@@ -86,6 +86,7 @@ type MutationOptions = {
   onMutate?: (vars: unknown) => Promise<unknown> | unknown;
   onSuccess?: (data?: unknown, vars?: unknown, context?: unknown) => Promise<void> | void;
   onError?: (error: unknown, vars?: unknown, context?: unknown) => void;
+  onSettled?: (...args: unknown[]) => Promise<void> | void;
   scope?: { id: string };
 };
 
@@ -776,6 +777,34 @@ describe('useResolveThreadMutation (generation guard + chainSave)', () => {
     await opts.mutationFn?.({ threadId: 't1' });
     expect(resolveMutateMock).toHaveBeenCalledWith({ threadId: 't1' });
     expect(opts.scope).toBeUndefined();
+  });
+
+  it('tracks each resolve mutation through the optional pending tracker until it settles', async () => {
+    const releases: ReturnType<typeof vi.fn>[] = [];
+    const track = vi.fn((_threadId: string) => {
+      const release = vi.fn();
+      releases.push(release);
+      return release;
+    });
+    useResolveThreadMutation(undefined, { track });
+    const opts = lastCapturedOptions;
+    if (!opts) {
+      throw new Error('resolve options not captured');
+    }
+
+    const first = await opts.onMutate?.({ threadId: 't1' });
+    const second = await opts.onMutate?.({ threadId: 't2' });
+    expect(track).toHaveBeenNthCalledWith(1, 't1');
+    expect(track).toHaveBeenNthCalledWith(2, 't2');
+    expect(releases[0]).not.toHaveBeenCalled();
+    expect(releases[1]).not.toHaveBeenCalled();
+
+    await opts.onSettled?.(undefined, undefined, { threadId: 't1' }, first);
+    expect(releases[0]).toHaveBeenCalledTimes(1);
+    expect(releases[1]).not.toHaveBeenCalled();
+
+    await opts.onSettled?.(undefined, undefined, { threadId: 't2' }, second);
+    expect(releases[1]).toHaveBeenCalledTimes(1);
   });
 
   it('serializes two resolves for the same thread (second mutationFn starts after the first settles)', async () => {

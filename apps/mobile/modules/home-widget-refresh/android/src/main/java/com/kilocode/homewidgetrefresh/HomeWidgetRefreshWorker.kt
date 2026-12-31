@@ -101,7 +101,7 @@ class HomeWidgetRefreshWorker(context: Context, params: WorkerParameters) : Work
     taskContext = tasks
     taskListener = events
     tasks.addTaskEventListener(events)
-    taskId = tasks.startTask(HeadlessJsTaskConfig("HomeWidgetRefresh", payload, 45_000, true))
+    taskId = tasks.startTask(HeadlessJsTaskConfig(BuildConfig.HOME_WIDGET_REFRESH_TASK_KEY, payload, 45_000, true))
   }
 
   private fun cleanup() {

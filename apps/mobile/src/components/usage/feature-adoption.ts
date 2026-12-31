@@ -1,6 +1,7 @@
 import { type inferRouterOutputs, type MobileRouter } from '@kilocode/trpc/mobile';
 import { type Href } from 'expo-router';
 
+import { connectedServicesHref } from '@/lib/profile-navigation';
 import { getSecurityAgentPath } from '@/lib/security-agent';
 
 type FeatureAdoptionOutput =
@@ -37,7 +38,7 @@ export function featureAdoptionHref(key: FeatureAdoptionKey, organizationId: str
   switch (key) {
     case 'source-control-integration':
     case 'team-integration': {
-      return `/(app)/(tabs)/(3_profile)/integrations?org=${encodedOrganizationId}` as Href;
+      return connectedServicesHref(organizationId);
     }
     case 'code-reviewer': {
       return `/(app)/code-reviewer/${encodedOrganizationId}` as Href;

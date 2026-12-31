@@ -279,7 +279,7 @@ export function PermissionPolicyDiagnostics({ organizationId }: { organizationId
           </p>
         ) : !inspection.response.managed ? (
           <p className="type-body text-muted-foreground">
-            Permission policies are not enabled for this organization.
+            No permission policies apply to this member.
           </p>
         ) : (
           <>

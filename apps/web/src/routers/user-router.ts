@@ -228,6 +228,7 @@ import {
   CreditDeductionReasonSchema,
 } from '@/lib/getCreditBlocks';
 import { loadOpenExpiringCreditTransactions } from '@/lib/open-expiring-credits';
+import { creditExpirationClosureKind } from '@kilocode/db/credit-expiration';
 import type { CreditTransactionForBlocks } from '@kilocode/web-shared/lib/creditExpiration';
 import { createPromoCreditCategoryDisplayLookup } from '@kilocode/web-shared/lib/promoCreditCategories';
 import { getCodingPlanPrice } from '@/lib/coding-plans/pricing';
@@ -712,11 +713,7 @@ function getDeductionKind(
   creditCategory: string | null
 ): z.infer<typeof CreditDeductionKindSchema> {
   if (creditCategory?.startsWith('kiloclaw-settlement:')) return 'balance_neutral';
-  if (
-    creditCategory === 'credits_expired' ||
-    creditCategory === 'orb_credit_expired' ||
-    creditCategory === 'orb_credit_voided'
-  ) {
+  if (creditExpirationClosureKind(creditCategory) !== null) {
     return 'adjustment';
   }
   return 'deduction';
@@ -2220,12 +2217,7 @@ export const userRouter = createTRPCRouter({
           const source = tx.original_transaction_id
             ? sourceById.get(tx.original_transaction_id)
             : undefined;
-          const expiry: RawDeduction['expiry'] =
-            tx.credit_category === 'credits_expired' || tx.credit_category === 'orb_credit_expired'
-              ? 'expired'
-              : tx.credit_category === 'orb_credit_voided'
-                ? 'voided'
-                : null;
+          const expiry: RawDeduction['expiry'] = creditExpirationClosureKind(tx.credit_category);
           const { reason, planName } = deductionOf(
             tx.credit_category,
             codingPlanNamesBySubscription

@@ -39,6 +39,7 @@ const mocks = vi.hoisted(() => {
     title: string;
     text: string;
     textIsError: boolean;
+    needsInput: boolean;
     subText: string | null;
     compactText: string | null;
     openLabel: string;
@@ -365,12 +366,17 @@ describe('androidSink start and update', () => {
     const needsInput = { ...MIXED, needsInput: 1 };
     androidSink.startOrUpdate(needsInput, CTX);
     await flushAsync();
-    expect(mocks.getNotification()).toMatchObject({ channelId: 'needs-input', alerting: true });
+    expect(mocks.getNotification()).toMatchObject({
+      channelId: 'needs-input',
+      alerting: true,
+      needsInput: true,
+    });
 
     androidSink.startOrUpdate({ ...needsInput, revision: 2 }, CTX);
     await flushAsync();
     expect(mocks.native.update).toHaveBeenLastCalledWith(
       expect.objectContaining({
+        needsInput: true,
         openLabel: i18n.t('glanceable.openSession'),
         openUrl: 'kiloapp:///cloud/sessions',
         approveLabel: null,
@@ -386,9 +392,14 @@ describe('androidSink start and update', () => {
     androidSink.startOrUpdate({ ...MIXED, needsInput: 0 }, CTX);
     await flushAsync();
 
-    expect(mocks.getNotification()).toMatchObject({ channelId: 'agent-progress', alerting: false });
+    expect(mocks.getNotification()).toMatchObject({
+      channelId: 'agent-progress',
+      alerting: false,
+      needsInput: false,
+    });
     expect(mocks.native.start).toHaveBeenCalledWith(
       expect.objectContaining({
+        needsInput: false,
         openLabel: i18n.t('glanceable.openSession'),
         openUrl: 'kiloapp:///cloud/sessions',
         approveLabel: null,

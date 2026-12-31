@@ -825,6 +825,7 @@ Cloud Agent Next uses binding identity for its scoped Session Ingest proxy and h
 | `CI` | `eas:mobile-all` | — | `1` | Enables non-interactive CI behavior in mobile builds. |
 | `CI_DEPLOY_GATE` | `github:repo` | — | `shadow` | Deploy gate mode ('off' disables; 'shadow' reports only, with CI printing the full inventory and production jobs ungated; 'hold' stops new source, including automatic production migrations; 'enforce' runs the full inventory on every main push, gates production migrations on its verdict and requires admitted source). Also set a manual hold here before the next variable sync. |
 | `CI_EXECUTION_RECORDS` | `github:repo` | — | `1` | Emit bounded per-file CI execution records to job logs ('0' disables). |
+| `CI_LEGACY_GHA_SHARDS` | `github:repo` | — | `false` | Emergency rollback for the legacy inner-CI shard jobs in ci.yml ('true' re-enables them; unset or 'false' keeps them skipped because native KWF CI runs the shards). The GHA-delegated jobs stay active regardless. |
 | `CI_PACK_AGENT_LANES` | `github:repo` | — | `on` | Run packed Cloud Agent worker rows as two concurrent lanes on warm pull-request and merge-group jobs ('off' keeps every row sequential). |
 | `CI_PACK_TESTS` | `github:repo` | — | `on` | Pack workspace test matrix rows into bounded bins on pull requests and merge groups ('off' keeps one job per row). |
 | `CLAUDE_BILLING_ASSERTION_AUDIENCE` | `vercel:kilocode-ai-gateway`, `vercel:kilocode-app` | — | `https://auth.claude.com` | Production non-secret Vercel config for CLAUDE_BILLING_ASSERTION_AUDIENCE. |

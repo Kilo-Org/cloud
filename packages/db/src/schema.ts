@@ -2133,6 +2133,32 @@ export const impact_attribution_touches = pgTable(
 
 export type ImpactAttributionTouch = typeof impact_attribution_touches.$inferSelect;
 
+export const impact_attribution_touch_markers = pgTable(
+  'impact_attribution_touch_markers',
+  {
+    user_id: text()
+      .notNull()
+      .references(() => kilocode_users.id, { onDelete: 'cascade', onUpdate: 'cascade' }),
+    product: text()
+      .notNull()
+      .$type<ImpactReferralProduct>()
+      .default(ImpactReferralProduct.KiloClaw),
+    first_touched_at: timestamp({ withTimezone: true, mode: 'string' }).notNull(),
+    created_at: timestamp({ withTimezone: true, mode: 'string' }).defaultNow().notNull(),
+  },
+  table => [
+    primaryKey({ columns: [table.user_id, table.product] }),
+    index('IDX_impact_attribution_touch_markers_product_user_id').on(table.product, table.user_id),
+    enumCheck(
+      'impact_attribution_touch_markers_product_check',
+      table.product,
+      ImpactReferralProduct
+    ),
+  ]
+);
+
+export type ImpactAttributionTouchMarker = typeof impact_attribution_touch_markers.$inferSelect;
+
 export const impact_advocate_participants = pgTable(
   'impact_advocate_participants',
   {
@@ -4631,6 +4657,12 @@ export const organizations = pgTable(
       .where(
         sql`(${table.settings}->>'is_sales_demo')::boolean = true AND ${table.deleted_at} IS NULL`
       ),
+    uniqueIndex('UQ_organizations_live_sales_demo_per_owner_v2')
+      .on(table.created_by_kilo_user_id)
+      .where(
+        sql`COALESCE(${table.settings}->'is_sales_demo' = 'true'::jsonb, false) AND ${table.deleted_at} IS NULL`
+      )
+      .concurrently(),
     // Directory Sync lookups resolve an organization from a webhook payload, so each
     // binding column is probed by value. The predicates keep these indexes to the few
     // directory-synced rows; `deleted_at IS NULL` lets a soft-deleted organization
@@ -5924,6 +5956,9 @@ export const organization_audit_logs = pgTable(
     index('IDX_organization_audit_logs_details_emails')
       .using('gin', sql`("details"->'emails')`)
       .where(sql`jsonb_typeof(${table.details}->'emails') = 'array'`)
+      .concurrently(),
+    index('IDX_organization_audit_logs_organization_id_created_at')
+      .on(table.organization_id, table.created_at)
       .concurrently(),
   ]
 );

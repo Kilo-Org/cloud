@@ -9,14 +9,16 @@ import { parseTimestamp } from '@/lib/utils';
 
 import {
   clearFilePartResolveFailed,
-  FILE_PART_RENEW_THRESHOLD_MS,
   type FilePartCacheEntry,
   getEarliestRenewableExpiresAt,
   getFilePartCacheEntry,
   getFilePartCacheGeneration,
+  getFilePartRenewDueInMs,
   hasActiveFilePartSubscribers,
+  hasAnyActiveFilePartSubscribers,
+  isFilePartRenewDue,
   isUsableFilePartUrl,
-  listDueFilePartCacheEntries,
+  listDueFilePartRenewals,
   markFilePartRenewFailed,
   markFilePartRenewing,
   markFilePartResolveFailed,
@@ -26,8 +28,6 @@ import {
 import { type CloudAgentAttachmentRef, parseCloudAgentAttachmentUrl } from './file-part-preview';
 import { useIsUntrustedTranscript } from './untrusted-transcript-context';
 
-/** Start a renew when the presigned lifetime drops under two minutes. */
-const RENEW_THRESHOLD_MS = FILE_PART_RENEW_THRESHOLD_MS;
 /** Floor before the next renew sweep: an entry whose renew keeps failing is
  *  retried no more often than every thirty seconds. */
 const RENEW_INTERVAL_MS = 30_000;
@@ -67,7 +67,6 @@ let activePresignCount = 0;
 let resolverEpoch = 0;
 
 // One module-level sweeper serves every mounted subscriber across the app.
-let renewSubscribers = 0;
 let renewTimer: ReturnType<typeof setTimeout> | undefined = undefined;
 // The earliest renewable deadline and cache generation the armed timer was
 // computed from; an unchanged pair makes a repeated schedule a no-op.
@@ -123,7 +122,7 @@ function canIssueTask(task: PresignTask): boolean {
   if (entry === undefined || ref === undefined) {
     return false;
   }
-  return entry.url !== undefined && isRenewDue(entry, Date.now());
+  return entry.url !== undefined && isFilePartRenewDue(entry, Date.now());
 }
 
 function finishTask(task: PresignTask, result: boolean): void {
@@ -303,58 +302,14 @@ function cancelQueuedAutomaticWork(): void {
   presignQueue.push(...remaining);
 }
 
-/** Milliseconds until a presigned entry is due for a renew. A missing or
- *  non-finite `urlExpiresAt` (an unparseable server `expiresAt` stored as NaN)
- *  is due at once: its URL has no trusted deadline to wait on, so the sweep
- *  re-presigns it instead of letting a NaN poison the earliest-due reduction or
- *  stranding the entry forever. */
-function renewDueInMs(entry: FilePartCacheEntry, now: number): number {
-  if (entry.urlExpiresAt === undefined || !Number.isFinite(entry.urlExpiresAt)) {
-    return 0;
-  }
-  return entry.urlExpiresAt - now - RENEW_THRESHOLD_MS;
-}
-
-/** True when a presigned entry needs an automatic renew now: a ref and URL
- *  exist, the expiry is missing, non-finite, or at/reached the renew threshold,
- *  and any failure backoff has elapsed. */
-function isRenewDue(entry: FilePartCacheEntry, now: number): boolean {
-  if (
-    entry.attachmentRef === undefined ||
-    entry.url === undefined ||
-    renewDueInMs(entry, now) > 0
-  ) {
-    return false;
-  }
-  const retryAt = entry.renewRetryAt;
-  return retryAt === undefined || !Number.isFinite(retryAt) || now >= retryAt;
-}
-
-/**
- * Delay until the earliest entry is due for a renew, floored at
- * RENEW_INTERVAL_MS, or null when no cached entry carries both an attachment
- * ref and a URL (nothing to renew). The indexed earliest deadline is read in
- * O(1); a missing or non-finite expiry is indexed as `-Infinity` and due at
- * once, so one malformed expiry cannot swallow a later entry's deadline or arm
- * a ~1 ms timeout that re-schedules the sweep forever.
- */
-function nextRenewDelayMs(now: number): number | null {
-  const earliest = getEarliestRenewableExpiresAt();
-  if (earliest === undefined) {
-    return null;
-  }
-  const dueIn = Number.isFinite(earliest) ? earliest - now - RENEW_THRESHOLD_MS : 0;
-  return Math.max(RENEW_INTERVAL_MS, dueIn);
-}
-
 /** Re-presign every cached entry that is due now and return the queued
  *  renewals so the sweep can re-arm once they settle. */
 function renewDueEntries(): Promise<boolean>[] {
   const now = Date.now();
   const renewals: Promise<boolean>[] = [];
-  for (const { partId, entry } of listDueFilePartCacheEntries(now + RENEW_THRESHOLD_MS)) {
+  for (const { partId, entry } of listDueFilePartRenewals(now)) {
     const ref = entry.attachmentRef;
-    if (ref !== undefined && isRenewDue(entry, now)) {
+    if (ref !== undefined) {
       renewals.push(enqueuePresign(partId, { ...entry, attachmentRef: ref }, 'renew'));
     }
   }
@@ -391,7 +346,7 @@ function stopRenewTimer(): void {
  * entry both mean no timer at all.
  */
 function scheduleRenewSweep(): void {
-  if (renewSubscribers === 0) {
+  if (!hasAnyActiveFilePartSubscribers()) {
     stopRenewTimer();
     return;
   }
@@ -408,10 +363,7 @@ function scheduleRenewSweep(): void {
   if (earliest === undefined) {
     return;
   }
-  const delay = nextRenewDelayMs(Date.now());
-  if (delay === null) {
-    return;
-  }
+  const delay = Math.max(RENEW_INTERVAL_MS, getFilePartRenewDueInMs(earliest, Date.now()));
   armedGeneration = generation;
   armedEarliestExpiresAt = earliest;
   renewTimer = setTimeout(
@@ -423,10 +375,6 @@ function scheduleRenewSweep(): void {
     },
     Math.min(delay, MAX_TIMER_DELAY_MS)
   );
-}
-
-function startRenewTimer(): void {
-  scheduleRenewSweep();
 }
 
 /**
@@ -461,15 +409,13 @@ export function useResolvedFilePartUrl(part: FilePart): ResolvedFilePartUrl {
     if (untrusted) {
       return undefined;
     }
-    renewSubscribers += 1;
-    startRenewTimer();
+    scheduleRenewSweep();
     return () => {
-      renewSubscribers -= 1;
-      if (renewSubscribers === 0) {
+      if (!hasAnyActiveFilePartSubscribers()) {
         stopRenewTimer();
         cancelQueuedAutomaticWork();
       } else {
-        startRenewTimer();
+        scheduleRenewSweep();
       }
     };
   }, [untrusted, part.id]);
@@ -515,7 +461,7 @@ export function useResolvedFilePartUrl(part: FilePart): ResolvedFilePartUrl {
     if (!entry || !attachmentRef || entry.url === undefined) {
       return;
     }
-    if (!isRenewDue(entry, Date.now())) {
+    if (!isFilePartRenewDue(entry, Date.now())) {
       return;
     }
     void enqueuePresign(part.id, { ...entry, attachmentRef }, 'renew');
@@ -573,6 +519,5 @@ export function __resetFilePartUrlResolverForTests(): void {
   presignQueue.length = 0;
   currentRequests.clear();
   activePresignCount = 0;
-  renewSubscribers = 0;
   stopRenewTimer();
 }

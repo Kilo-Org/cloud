@@ -4,6 +4,7 @@ import { QueryClientProvider } from '@tanstack/react-query';
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 
 import { makeTestQueryClient } from '@/lib/active-sessions-live-sync.test-helpers';
+import type * as SessionAttention from '@/lib/session-attention';
 import { act } from '@/test/renderer';
 import {
   renderWithProviders,
@@ -130,7 +131,8 @@ vi.mock('@/lib/trpc', () => {
   };
   return { useTRPC: () => trpc };
 });
-vi.mock('@/lib/session-attention', () => ({
+vi.mock('@/lib/session-attention', async importOriginal => ({
+  ...(await importOriginal<typeof SessionAttention>()),
   getHydrationSnapshot: () => attentionPhase.current,
   isAttentionAcked: () => false,
   sessionNeedsInput: (status: string | null | undefined) =>

@@ -1,3 +1,4 @@
+import { GLANCEABLE_STATUS_KIND_RANK } from '@kilocode/app-shared/glanceable-agents-snapshot';
 import { SESSION_CARD_QUIET_AFTER_MS } from '@kilocode/notifications/schemas';
 
 import { i18n } from '@/i18n';
@@ -31,7 +32,7 @@ import { GLANCEABLE_APPROVE_TARGET } from './approve-target';
  * be an undefined global in the widget process. `layout-copy.test.ts` keeps
  * the copies equal.
  */
-const COPY_PLACEHOLDER = '__KILO_GLANCEABLE_COPY__';
+export const COPY_PLACEHOLDER = '__KILO_GLANCEABLE_COPY__';
 
 /**
  * Every layout string in the active language, plus the language tag itself.
@@ -67,6 +68,9 @@ export function glanceableLayoutCopy() {
     running: i18n.t(glanceableStatusLabelKey('running')),
     scheduled: i18n.t(glanceableStatusLabelKey('scheduled')),
     idle: i18n.t(glanceableStatusLabelKey('idle')),
+    // The stringified Live Activity layout cannot import the shared ranking, so
+    // the canonical order is baked beside its labels.
+    statusRank: GLANCEABLE_STATUS_KIND_RANK.join(','),
     // The session card's idle label and its Open control.
     finished: i18n.t('glanceable.finished'),
     open: i18n.t('glanceable.openSession'),

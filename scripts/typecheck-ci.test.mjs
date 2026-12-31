@@ -318,6 +318,7 @@ const ciJobContext = ({
   steps = {},
   needsChanges = {},
   github = {},
+  vars = { CI_LEGACY_GHA_SHARDS: 'true' },
 } = {}) => ({
   runner: { name: runner, os: 'Linux', arch: 'X64' },
   github: {
@@ -326,6 +327,7 @@ const ciJobContext = ({
     ref: 'refs/pull/1/merge',
     ...github,
   },
+  vars,
   matrix: {
     ...(group !== undefined ? { group } : {}),
     ...(workspace ? { workspace } : {}),
@@ -582,7 +584,12 @@ function publishingJobs(workflow) {
   }));
 }
 
-test('each required check has one publisher on every pull request and merge group', () => {
+test('each required check has one publisher across workflows and native KWF CI', () => {
+  // Native KWF CI owns pull-request and merge-queue runs for the mobile suite.
+  // Its GHA workflow stays callable for release and manual compatibility, so
+  // its job names remain the single publisher; the catalog workflow keeps its
+  // PR trigger for the auto-commit publisher.
+  const nativeWorkflows = new Set(['kilo-app-ci.yml']);
   const directory = new URL('../.github/workflows/', import.meta.url);
   const publishers = new Map(requiredContexts.map(name => [name, []]));
   for (const file of readdirSync(directory)
@@ -590,14 +597,22 @@ test('each required check has one publisher on every pull request and merge grou
     .sort()) {
     const workflow = loadWorkflow(readFileSync(new URL(file, directory), 'utf8'));
     const triggers = workflow.on ?? {};
-    // A workflow without these triggers never reports a check on a PR or a
-    // merge-queue entry, so its job names cannot satisfy the ruleset there.
-    if (!('pull_request' in triggers) && !('merge_group' in triggers)) continue;
+    const nativeOwned = nativeWorkflows.has(file);
+    if (nativeOwned) {
+      assert.equal('pull_request' in triggers, false, `${file}: native KWF CI owns pull_request`);
+      assert.equal('merge_group' in triggers, false, `${file}: native KWF CI owns merge_group`);
+    } else if (!('pull_request' in triggers) && !('merge_group' in triggers)) {
+      // A workflow without these triggers never reports a check on a PR or a
+      // merge-queue entry, so its job names cannot satisfy the ruleset there.
+      continue;
+    }
     for (const { id, name } of publishingJobs(workflow)) {
       if (!publishers.has(name)) continue;
-      for (const event of ['pull_request', 'merge_group']) {
-        assert.ok(event in triggers, `${file}:${id} must report ${name} on ${event}`);
-        assert.deepEqual(triggers[event] ?? {}, {}, `${file}:${id} must not filter ${event}`);
+      if (!nativeOwned) {
+        for (const event of ['pull_request', 'merge_group']) {
+          assert.ok(event in triggers, `${file}:${id} must report ${name} on ${event}`);
+          assert.deepEqual(triggers[event] ?? {}, {}, `${file}:${id} must not filter ${event}`);
+        }
       }
       publishers.get(name).push(`${file}:${id}`);
     }
@@ -1846,10 +1861,11 @@ test('the required mobile test check passes skips and rejects failures', t => {
 
 test('the required test result denies a missing repo-guards (ACL + PQC + plugin contract) check or invalid dependency results', () => {
   const step = ciJobs.test.steps.find(step => step.name === 'Check test results');
-  const aggregate = (guards, results, workspace = {}) =>
+  const aggregate = (guards, results, workspace = {}, legacy = 'true') =>
     spawnSync('bash', ['-c', step.run], {
       env: {
         ...process.env,
+        LEGACY_SHARDS: legacy,
         REPO_GUARDS_RESULT: guards,
         WIRING_SELECTED: 'false',
         WIRING_RESULT: 'skipped',
@@ -1907,12 +1923,29 @@ test('the required test result denies a missing repo-guards (ACL + PQC + plugin 
   for (const results of ['["failure"]', '["cancelled"]', '["unknown"]', '{}', '[]', 'bad JSON']) {
     assert.notEqual(aggregate('success', results), 0, `dependency results ${results}`);
   }
+  assert.equal(
+    aggregate('skipped', '["success","skipped"]', {}, 'false'),
+    0,
+    'legacy-only checks stand down when native CI runs the shards'
+  );
+  assert.notEqual(
+    aggregate('skipped', '["failure"]', {}, 'false'),
+    0,
+    'a failed delegated job still fails the required test check'
+  );
 });
 
 test('path-gated jobs run only when their changed inputs need them', () => {
   const guards = ciJobs['repo-guards'];
-  assert.equal(guards.needs, undefined, 'plugin and inventory guards start beside path detection');
-  assert.equal(guards.if, undefined);
+  assert.equal(
+    guards.needs,
+    'changes',
+    'plugin and inventory guards wait for the full-mode selection'
+  );
+  assert.equal(
+    guards.if,
+    "vars.CI_LEGACY_GHA_SHARDS == 'true' || needs.changes.outputs.force_full == 'true'"
+  );
   const guardStep = guards.steps.find(step => step.name === 'Run plugin and inventory guards');
   assert.match(
     guardStep.run,
@@ -2601,7 +2634,7 @@ test('one trpc-checks job builds the declarations once and runs typecheck and li
   assert.equal(job.needs, 'changes');
   assert.equal(
     job.if,
-    "contains(fromJSON(needs.changes.outputs.typecheck_groups), 'trpc') || contains(fromJSON(needs.changes.outputs.lint_groups), 'trpc')",
+    "(vars.CI_LEGACY_GHA_SHARDS == 'true' || needs.changes.outputs.force_full == 'true') && (contains(fromJSON(needs.changes.outputs.typecheck_groups), 'trpc') || contains(fromJSON(needs.changes.outputs.lint_groups), 'trpc'))",
     'a run that selects neither trpc check must not pay for the job'
   );
   assert.equal(
@@ -2712,7 +2745,7 @@ test('one trpc-checks job builds the declarations once and runs typecheck and li
     assert.equal(groupJob.needs, 'changes', `${name} must not wait for trpc-checks`);
     assert.equal(
       groupJob.if,
-      `needs.changes.outputs.${matrix} != '[]'`,
+      `(vars.CI_LEGACY_GHA_SHARDS == 'true' || needs.changes.outputs.force_full == 'true') && needs.changes.outputs.${matrix} != '[]'`,
       `${name} runs whenever its own list is non-empty`
     );
     assert.equal(
@@ -3027,7 +3060,7 @@ test('the cloud-agent-next parts install the closures their suites read', () => 
   );
   assert.equal(
     job.if,
-    "needs.changes.outputs.cloud_agent_next_rows != '[]'",
+    "(vars.CI_LEGACY_GHA_SHARDS == 'true' || needs.changes.outputs.force_full == 'true') && needs.changes.outputs.cloud_agent_next_rows != '[]'",
     'the job runs only for a validated nonempty rows array'
   );
   const planStep = ciJobs.changes.steps.find(candidate => candidate.id === 'cloud_agent');
@@ -4039,7 +4072,7 @@ test('test-scripts and test-scripts-db start only for the inputs their suites re
   const dbJob = ciJobs['test-scripts-db'];
   assert.equal(
     scriptJob.if,
-    "needs.changes.outputs.test_scripts == 'true' || fromJSON(needs.changes.outputs.affected).full"
+    "(vars.CI_LEGACY_GHA_SHARDS == 'true' || needs.changes.outputs.force_full == 'true') && (needs.changes.outputs.test_scripts == 'true' || fromJSON(needs.changes.outputs.affected).full)"
   );
   assert.equal(scriptJob.services, undefined, 'script-only job starts no Docker services');
   assert.deepEqual(
@@ -4053,7 +4086,10 @@ test('test-scripts and test-scripts-db start only for the inputs their suites re
     scriptJob['runs-on'],
     "${{ (github.event_name == 'merge_group' || (github.event_name == 'push' && github.ref == 'refs/heads/main')) && github.repository == 'Kilo-Org/cloud' && startsWith(vars.KWF_WARM_RUNNER_LABEL, 'kwf-') && vars.KWF_WARM_RUNNER_LABEL || (github.event_name == 'pull_request' && github.repository == 'Kilo-Org/cloud' && github.event.pull_request.head.repo.full_name == 'Kilo-Org/cloud' && startsWith(vars.KWF_PR_WARM_RUNNER_LABEL, 'kwf-') && vars.KWF_PR_WARM_RUNNER_LABEL) || (vars.RUNNER_LARGE_LABEL || 'ubuntu-latest') }}"
   );
-  assert.equal(dbJob.if, "needs.changes.outputs.test_scripts_db_suites != '[]'");
+  assert.equal(
+    dbJob.if,
+    "(vars.CI_LEGACY_GHA_SHARDS == 'true' || needs.changes.outputs.force_full == 'true') && needs.changes.outputs.test_scripts_db_suites != '[]'"
+  );
   assert.equal(dbJob.strategy['fail-fast'], false);
   assert.equal(
     dbJob.strategy.matrix.suite,
@@ -4857,7 +4893,7 @@ test('the shared Postgres job selects each suite from its own paths and database
   const job = ciJobs['session-sync-postgres'];
   assert.equal(
     job.if,
-    "needs.changes.outputs.session_sync == 'true' || needs.changes.outputs.auto_routing_postgres == 'true'",
+    "(vars.CI_LEGACY_GHA_SHARDS == 'true' || needs.changes.outputs.force_full == 'true') && (needs.changes.outputs.session_sync == 'true' || needs.changes.outputs.auto_routing_postgres == 'true')",
     'the shared job runs for either filter'
   );
   const installs = job.steps.filter(step => /^pnpm\b.*\binstall\b/.test(step.run ?? ''));
@@ -5041,6 +5077,7 @@ test('the shared Postgres job selects each suite from its own paths and database
         KWF_WARM_RUNNER_LABEL: warmLabels ? 'kwf-warm-runner' : '',
         KWF_PR_WARM_RUNNER_LABEL: warmLabels ? 'kwf-pr-warm-runner' : '',
         RUNNER_MEDIUM_LABEL: 'cold-medium',
+        CI_LEGACY_GHA_SHARDS: 'true',
       },
     };
     const evaluate = condition => evaluateStepCondition(condition, context);
@@ -5317,7 +5354,8 @@ test('the UTS Postgres job installs the UTS closure and routes warm rows to a pr
     'fail-fast': false,
     'max-parallel': "${{ needs.changes.outputs.force_full == 'true' && 6 || 256 }}",
     matrix: {
-      suite: '${{ fromJSON(needs.changes.outputs.uts_postgres_suites) }}',
+      suite:
+        "${{ fromJSON((vars.CI_LEGACY_GHA_SHARDS == 'true' || needs.changes.outputs.force_full == 'true') && needs.changes.outputs.uts_postgres_suites || needs.changes.outputs.uts_postgres_migration_gate_suites) }}",
     },
   });
   const installs = job.steps.filter(step => /^pnpm\b.*\binstall\b/.test(step.run ?? ''));
@@ -5534,22 +5572,52 @@ test('the UTS migration-gate row is selected by the changes job matrix', () => {
     ciJobs.changes.outputs.uts_postgres_suites,
     '${{ steps.filters.outputs.uts_postgres_suites }}'
   );
-  assert.equal(job.if, "needs.changes.outputs.uts_postgres_suites != '[]'");
   assert.equal(
-    evaluateStepCondition(job.if, {
-      needs: { changes: { outputs: { uts_postgres_suites: '["migration-gate"]' } } },
-    }),
-    true
+    job.if,
+    "needs.changes.outputs.uts_postgres_suites != '[]' && (vars.CI_LEGACY_GHA_SHARDS == 'true' || needs.changes.outputs.force_full == 'true' || contains(fromJSON(needs.changes.outputs.uts_postgres_suites), 'migration-gate'))"
   );
   assert.equal(
     evaluateStepCondition(job.if, {
-      needs: { changes: { outputs: { uts_postgres_suites: '[]' } } },
+      needs: { changes: { outputs: { uts_postgres_suites: '["migration-gate"]' } } },
+      vars: { CI_LEGACY_GHA_SHARDS: 'false' },
+    }),
+    true,
+    'migration-gate stays active when the legacy shards are off'
+  );
+  assert.equal(
+    evaluateStepCondition(job.if, {
+      needs: { changes: { outputs: { uts_postgres_suites: '["identity-store-1"]' } } },
+      vars: { CI_LEGACY_GHA_SHARDS: 'false' },
+    }),
+    false,
+    'native-covered UTS rows stay skipped when the legacy shards are off'
+  );
+  assert.equal(
+    evaluateStepCondition(job.if, {
+      needs: { changes: { outputs: { uts_postgres_suites: '[]', force_full: 'false' } } },
+      vars: { CI_LEGACY_GHA_SHARDS: 'true' },
     }),
     false
   );
   assert.equal(
+    evaluateStepCondition(job.if, {
+      needs: {
+        changes: {
+          outputs: { uts_postgres_suites: '["identity-store-1"]', force_full: 'true' },
+        },
+      },
+      vars: { CI_LEGACY_GHA_SHARDS: 'false' },
+    }),
+    true,
+    'full mode keeps every UTS row active'
+  );
+  assert.equal(
+    ciJobs.changes.outputs.uts_postgres_migration_gate_suites,
+    "${{ contains(fromJSON(steps.filters.outputs.uts_postgres_suites), 'migration-gate') && '[\"migration-gate\"]' || '[]' }}"
+  );
+  assert.equal(
     job.strategy.matrix.suite,
-    '${{ fromJSON(needs.changes.outputs.uts_postgres_suites) }}'
+    "${{ fromJSON((vars.CI_LEGACY_GHA_SHARDS == 'true' || needs.changes.outputs.force_full == 'true') && needs.changes.outputs.uts_postgres_suites || needs.changes.outputs.uts_postgres_migration_gate_suites) }}"
   );
   // The required aggregate passes when this job is skipped and fails when a
   // needed job fails.

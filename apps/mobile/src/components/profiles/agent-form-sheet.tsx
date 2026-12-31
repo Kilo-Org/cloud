@@ -7,6 +7,7 @@ import { useSafeAreaInsets } from 'react-native-safe-area-context';
 import { SessionPageSheet } from '@/components/agents/session-page-sheet';
 import { agentErrorText, slugFieldError } from '@/components/profiles/agent-form-errors';
 import { AgentVariantPicker } from '@/components/profiles/agent-variant-picker';
+import { type ProfileSaveRefusal } from '@/components/profiles/profile-save-failure';
 import {
   AGENT_VISIBILITY_OPTIONS,
   type AgentFormError,
@@ -57,10 +58,7 @@ const ERROR_FIELDS = {
  * The save's refusal: the per-profile agent cap, a slug the server already
  * has, or any other refusal.
  */
-export type AgentSaveFailure =
-  | { readonly kind: 'limit' }
-  | { readonly kind: 'slug-conflict' }
-  | { readonly kind: 'refused' };
+export type AgentSaveFailure = ProfileSaveRefusal<'slug-conflict'>;
 
 type AgentFormSheetProps = Readonly<{
   /**
@@ -175,10 +173,29 @@ export function AgentFormSheet({
   // The typed model lives only in `modelRef`, so re-derive its options on render
   // for catalogue refreshes and `draftScope` rebinding, updating state only when
   // the resolved variant content actually changes.
-  const resolvedVariants = lookupVariants(modelRef.current);
+  const knownModelVariants = variantsByModel.get(modelRef.current.trim());
+  const resolvedVariants = knownModelVariants ?? NO_VARIANTS;
   if (!sameVariants(resolvedVariants, variants)) {
     setVariants(resolvedVariants);
   }
+  // A mount, catalogue refresh, or draft rebind can leave a variant the model
+  // does not offer without the model input's handler running. Only a catalogue
+  // entry for the model proves the selection stale — including an empty
+  // variant list — while a missing entry means the catalogue is unavailable or
+  // has not answered, so keep the selection until the model appears.
+  if (variant !== '' && knownModelVariants !== undefined && !knownModelVariants.includes(variant)) {
+    setVariant('');
+  }
+
+  // An auto-cleared stale variant is not a user edit, so the dirty baseline
+  // treats it as already empty instead of prompting Discard on an untouched form.
+  const initialModelVariants = variantsByModel.get(initial.model.trim());
+  const baselineVariant =
+    initial.variant !== '' &&
+    initialModelVariants !== undefined &&
+    !initialModelVariants.includes(initial.variant)
+      ? ''
+      : initial.variant;
 
   const hasUnsavedEdits = () =>
     slugRef.current !== initial.slug ||
@@ -190,7 +207,7 @@ export function AgentFormSheet({
     temperatureRef.current !== initial.temperature ||
     topPRef.current !== initial.topP ||
     visibility !== initial.visibility ||
-    variant !== initial.variant ||
+    variant !== baselineVariant ||
     disabledTools.length !== initial.disabledTools.length ||
     disabledTools.some(tool => !initial.disabledTools.includes(tool));
   // One save per Save press burst; see `instruction-form-sheet.tsx`. Its

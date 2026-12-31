@@ -70,6 +70,10 @@ function askFor(overrides: Partial<WaitingAsk> = {}): WaitingAsk {
   };
 }
 
+function askWithChange(base: WaitingAsk, change: Partial<WaitingAsk>): WaitingAsk {
+  return { ...base, ...change };
+}
+
 function at(offsetMs: number): string {
   return new Date(NOW + offsetMs).toISOString();
 }
@@ -636,6 +640,43 @@ describe('waiting ask store', () => {
     expect(secureStoreMock.setItemAsync).toHaveBeenCalledTimes(2);
     expect(store.get(ASK_KEY)).toBe(JSON.stringify(changed));
     expect(getWaitingAsk()).toEqual(changed);
+  });
+
+  it('rewrites the mirror for every persisted field except recordedAt', async () => {
+    const semanticChanges: Partial<WaitingAsk>[] = [
+      { kiloSessionId: 's2' },
+      { status: 'question' },
+      { isCloudAgent: true },
+      { scopeKey: buildOpaqueScopeKey({ userId: 'u2', organizationId: null }) },
+      { organizationId: 'org_1' },
+      { userId: 'u2' },
+      { statusUpdatedAt: at(1000) },
+      { boundPermissionId: 'perm_1' },
+      { boundCloudAgentSessionId: 'agent_bound' },
+      { cloudAgentSessionId: 'agent_tray' },
+    ];
+
+    let current = askFor();
+    let writes = 0;
+    for (const change of semanticChanges) {
+      current = askWithChange(current, change);
+      recordWaitingAsk(current);
+      // eslint-disable-next-line no-await-in-loop -- each write must settle before the next record is compared against it
+      await _flushWaitingAskMirrorForTests();
+      writes += 1;
+
+      expect(secureStoreMock.setItemAsync).toHaveBeenCalledTimes(writes);
+      expect(store.get(ASK_KEY)).toBe(JSON.stringify(current));
+      expect(getWaitingAsk()).toEqual(current);
+    }
+
+    const heartbeat = { ...current, recordedAt: NOW + 1000 };
+    recordWaitingAsk(heartbeat);
+    await _flushWaitingAskMirrorForTests();
+
+    expect(secureStoreMock.setItemAsync).toHaveBeenCalledTimes(writes);
+    expect(store.get(ASK_KEY)).toBe(JSON.stringify(current));
+    expect(getWaitingAsk()).toEqual(current);
   });
 
   it('clears a stale mirror once and suppresses repeated null records', async () => {

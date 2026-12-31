@@ -8,8 +8,8 @@ import {
 import { CryptoDigestAlgorithm, CryptoEncoding, digestStringAsync } from 'expo-crypto';
 import * as SecureStore from 'expo-secure-store';
 import { Platform } from 'react-native';
-import { z } from 'zod';
 
+import { isInvalidKeyAppAttestError } from '@/lib/telemetry/app-attest-events';
 import { isPlayIntegrityUnavailableError } from '@/lib/telemetry/play-integrity-events';
 
 import { requestPlayIntegrityToken } from './admission';
@@ -17,8 +17,6 @@ import { mobileUtsConfig } from './uts-config';
 import { MobileUtsError } from './uts-error';
 import { readStoredValueWithRetry } from './secure-store-read';
 import { writeStoredValue } from './secure-store-value';
-
-const unrecognizedNativeKey = z.object({ code: z.literal('ERR_APP_INTEGRITY_INVALID_KEY') });
 
 /** One device proof: the platform's attestation type, its payload and, for App Attest, the key id. */
 export type UtsDeviceAttestation = {
@@ -73,7 +71,7 @@ async function buildUtsAttestation(
         attestation: { type: 'app_attest_assertion', proof: assertion, key_id: keyId },
       };
     } catch (error) {
-      if (!unrecognizedNativeKey.safeParse(error).success) {
+      if (!isInvalidKeyAppAttestError(error)) {
         throw error;
       }
     }

@@ -35,6 +35,7 @@ import {
   ACTIVE_USER_ID_KEY,
   ANDROID_NOTIFICATION_CHANNELS_MARKER_KEY,
   AUTH_TOKEN_KEY,
+  LIVE_ACTIVITY_KEY,
   ORGANIZATION_STORAGE_KEY,
 } from '@/lib/storage-keys';
 import {
@@ -267,6 +268,12 @@ vi.mock('@kilocode/notifications/schemas', async importOriginal => ({
 
 vi.mock('@/lib/analytics/posthog', () => ({
   captureEvent: mocks.captureEvent,
+}));
+
+// The Live Activity preference store pulls the Sonner toast graph through its
+// write-failure adapter; this suite only reads the store.
+vi.mock('@/lib/a11y/announcing-toast', () => ({
+  announcingToast: { success: vi.fn(), error: vi.fn(), warning: vi.fn() },
 }));
 
 // The headless session push only: the follow store and the row delete are
@@ -1912,6 +1919,7 @@ describe('glanceable publication storage fences', () => {
     _setSecureStoreForTests(secureStoreMock);
     _setLastGlanceableSnapshotForTests(glanceableSnapshot({ revision: 3 }));
     secureStore.clear();
+    secureStore.set(WIDGET_STORE_CLASS_MARKER.key, WIDGET_STORE_CLASS_MARKER.value);
     mockSecureStoreKeys();
     sink.surface.widget = null;
     sink.surface.activity = null;
@@ -2212,6 +2220,7 @@ describe('setupNotificationBackgroundHandler', () => {
     _resetGlanceablePersistForTests();
     _setSecureStoreForTests(secureStoreMock);
     secureStore.clear();
+    secureStore.set(WIDGET_STORE_CLASS_MARKER.key, WIDGET_STORE_CLASS_MARKER.value);
     // The restore reads the identity beside the record it adopts, as the one
     // keychain does on the device.
     secureStore.set(ACTIVE_USER_ID_KEY, 'u1');
@@ -2721,6 +2730,71 @@ describe('runBackgroundNotificationTask', () => {
     expect(getNotificationPermissionGranted()).toBe(true);
   });
 
+  it('turns the sink switch off when the persisted Live Activity preference is off', async () => {
+    const readStarted = deferred();
+    const readGate = deferred();
+    mocks.getItemAsync.mockImplementation(async (key: string) => {
+      if (key === LIVE_ACTIVITY_KEY) {
+        readStarted.resolve();
+        await readGate.promise;
+        return 'false';
+      }
+      return null;
+    });
+    const loaded = await loadNotifications();
+    loaded._setGlanceableSinksLoaderForTests(() => undefined);
+    const { getLiveActivityEnabled } = await import('./glanceable/live-activity-switch');
+    expect(getLiveActivityEnabled()).toBe(false);
+
+    let settled = false;
+    const running = (async () => {
+      try {
+        await loaded.runBackgroundNotificationTask({
+          data: {
+            notification: null,
+            data: { dataString: JSON.stringify(activeGlanceablePush()) },
+          },
+          error: null,
+          executionInfo: {
+            eventId: 'e-live-off',
+            taskName: 'active-agents-glanceable-background-task',
+          },
+        });
+      } finally {
+        settled = true;
+      }
+    })();
+    await readStarted.promise;
+    await flushMicrotasks();
+    expect(settled).toBe(false);
+    readGate.resolve();
+    await running;
+
+    expect(getLiveActivityEnabled()).toBe(false);
+  });
+
+  it('turns the sink switch off when the Live Activity preference read is unconfirmed', async () => {
+    mocks.getItemAsync.mockResolvedValue(null);
+    const loaded = await loadNotifications();
+    loaded._setGlanceableSinksLoaderForTests(() => undefined);
+    const { getLiveActivityEnabled } = await import('./glanceable/live-activity-switch');
+    expect(getLiveActivityEnabled()).toBe(false);
+
+    await loaded.runBackgroundNotificationTask({
+      data: {
+        notification: null,
+        data: { dataString: JSON.stringify(activeGlanceablePush()) },
+      },
+      error: null,
+      executionInfo: {
+        eventId: 'e-live-unconfirmed',
+        taskName: 'active-agents-glanceable-background-task',
+      },
+    });
+
+    expect(getLiveActivityEnabled()).toBe(false);
+  });
+
   it('skips glanceable setup for a body tap while stashing its destination', async () => {
     mocks.languageResolved = 'de';
     const loaded = await loadNotifications();
@@ -2923,6 +2997,9 @@ describe('runGlanceableBackgroundRefresh', () => {
 
   function mockRefreshScope(organizationId: string | null = 'org-9') {
     mocks.getItemAsync.mockImplementation((key: string) => {
+      if (key === WIDGET_STORE_CLASS_MARKER.key) {
+        return WIDGET_STORE_CLASS_MARKER.value;
+      }
       if (key === ACTIVE_USER_ID_KEY) {
         return 'u1';
       }
@@ -3206,6 +3283,10 @@ describe('runGlanceableBackgroundRefresh', () => {
     ],
     ['a bare HTTP 401', { data: { httpStatus: 401 } }],
     ['a shaped bare HTTP 401', { shape: { data: { httpStatus: 401 } } }],
+    [
+      'a split envelope whose direct data wins over shape.data',
+      { data: { httpStatus: 401 }, shape: { data: { code: 'NOT_FOUND' } } },
+    ],
   ])('blanks the surfaces as signed out on %s', async (_label, error) => {
     const { result, sink } = await refreshFailure(error);
 
@@ -3876,6 +3957,7 @@ describe('cold iOS background delivery', () => {
     mocks.defineTask.mockReset();
     mocks.registerTaskAsync.mockResolvedValue(null);
     secureStore.clear();
+    secureStore.set(WIDGET_STORE_CLASS_MARKER.key, WIDGET_STORE_CLASS_MARKER.value);
     secureStore.set('glanceable-snapshot', JSON.stringify(glanceableSnapshot()));
     secureStore.set('glanceable-scope-key', SCOPE_KEY);
     secureStore.set(ACTIVE_USER_ID_KEY, 'u1');

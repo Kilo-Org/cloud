@@ -37,7 +37,7 @@ class KiloGoogleSignInModule : Module() {
       val trimmedNonce = nonce.trim()
       if (trimmedWebClientId.isEmpty() || trimmedNonce.isEmpty()) {
         promise.reject(
-          "ERR_GOOGLE_SIGN_IN_INVALID_ARGUMENT",
+          GoogleSignInErrorCodes.INVALID_ARGUMENT,
           "Web client ID and nonce are required",
           null
         )
@@ -46,12 +46,12 @@ class KiloGoogleSignInModule : Module() {
 
       val activity = appContext.currentActivity
       if (activity == null) {
-        promise.reject("ERR_GOOGLE_SIGN_IN_NO_ACTIVITY", "No active Activity available", null)
+        promise.reject(GoogleSignInErrorCodes.NO_ACTIVITY, "No active Activity available", null)
         return@AsyncFunction
       }
 
       if (!scope.isActive) {
-        promise.reject("ERR_GOOGLE_SIGN_IN_CANCELED", "Google sign-in was canceled", null)
+        promise.reject(GoogleSignInErrorCodes.CANCELED, "Google sign-in was canceled", null)
         return@AsyncFunction
       }
 
@@ -75,7 +75,7 @@ class KiloGoogleSignInModule : Module() {
             val idToken = googleCredential.idToken
             if (idToken.isBlank()) {
               promise.reject(
-                "ERR_GOOGLE_SIGN_IN_MISSING_TOKEN",
+                GoogleSignInErrorCodes.MISSING_TOKEN,
                 "Google sign-in returned no ID token",
                 null
               )
@@ -84,51 +84,51 @@ class KiloGoogleSignInModule : Module() {
             }
           } else {
             promise.reject(
-              "ERR_GOOGLE_SIGN_IN_FAILED",
+              GoogleSignInErrorCodes.FAILED,
               "Unexpected credential type returned by Credential Manager",
               null
             )
           }
         } catch (e: CancellationException) {
-          promise.reject("ERR_GOOGLE_SIGN_IN_CANCELED", "Google sign-in was canceled", e)
+          promise.reject(GoogleSignInErrorCodes.CANCELED, "Google sign-in was canceled", e)
           throw e
         } catch (e: GetCredentialCancellationException) {
           // Play Services reports `[16] Account reauth failed.` as TYPE_USER_CANCELED when account
           // reauth or signing-fingerprint verification fails; surface that as a failure instead of
           // silently dropping it like a user dismissal.
           if (e.message?.contains("Account reauth failed", ignoreCase = true) == true) {
-            promise.reject("ERR_GOOGLE_SIGN_IN_FAILED", "Google account reauthentication failed", e)
+            promise.reject(GoogleSignInErrorCodes.FAILED, "Google account reauthentication failed", e)
           } else {
-            promise.reject("ERR_GOOGLE_SIGN_IN_CANCELED", "Google sign-in was canceled", e)
+            promise.reject(GoogleSignInErrorCodes.CANCELED, "Google sign-in was canceled", e)
           }
         } catch (e: GetCredentialProviderConfigurationException) {
           promise.reject(
-            "ERR_GOOGLE_SIGN_IN_UNAVAILABLE",
+            GoogleSignInErrorCodes.UNAVAILABLE,
             "Google Credential Manager provider is unavailable",
             e
           )
         } catch (e: NoCredentialException) {
           promise.reject(
-            "ERR_GOOGLE_SIGN_IN_UNAVAILABLE",
+            GoogleSignInErrorCodes.UNAVAILABLE,
             "No Google credential provider or account is available",
             e
           )
         } catch (e: GetCredentialUnsupportedException) {
           promise.reject(
-            "ERR_GOOGLE_SIGN_IN_UNAVAILABLE",
+            GoogleSignInErrorCodes.UNAVAILABLE,
             "Credential Manager is unsupported on this device",
             e
           )
         } catch (e: GoogleIdTokenParsingException) {
           promise.reject(
-            "ERR_GOOGLE_SIGN_IN_FAILED",
+            GoogleSignInErrorCodes.FAILED,
             "Failed to parse Google ID token credential",
             e
           )
         } catch (e: GetCredentialException) {
-          promise.reject("ERR_GOOGLE_SIGN_IN_FAILED", "Google sign-in failed", e)
+          promise.reject(GoogleSignInErrorCodes.FAILED, "Google sign-in failed", e)
         } catch (e: Exception) {
-          promise.reject("ERR_GOOGLE_SIGN_IN_FAILED", "Google sign-in failed", e)
+          promise.reject(GoogleSignInErrorCodes.FAILED, "Google sign-in failed", e)
         }
       }
     }

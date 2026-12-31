@@ -44,7 +44,7 @@ import { ImageViewer } from '@/components/ui/image-viewer';
 import { SheetHeader } from '@/components/sheet-header';
 import { SelectableText } from '@/components/ui/selectable-text';
 import { getShareFailureKind, shareLocalFile } from '@/lib/share-remote-file';
-import { assertSurfaceFailureHandled } from '@/lib/surface-feedback';
+import { selectFilePartShareFailureMessage } from '@/lib/share-failure-message';
 import { isMarkdownPath } from '@/components/agents/read-tool-markdown';
 import { MarkdownText } from '@/components/agents/markdown-text';
 import { SessionPageSheet } from '@/components/agents/session-page-sheet';
@@ -88,8 +88,11 @@ const DOCUMENT_CHIP_HEIGHT_DP = TOUCH_TARGET_DP + 2;
 /** Drag arms only after a long press, so ordinary horizontal scroll still wins. */
 const LONG_PRESS_MS = 300;
 
-/** Inter-chip spacing, kept in sync with each chip's `mr-2` class. */
-const CHIP_GAP = 8;
+/**
+ * Inter-chip spacing in dp, kept in sync with each chip's `mr-2` class.
+ * NativeWind's rem is 14, so `mr-2` (0.5rem) resolves to 7 dp.
+ */
+const CHIP_GAP = 7;
 
 /**
  * Map a drag's horizontal translation to a target slot. Walks from the start
@@ -371,28 +374,7 @@ const AttachmentChip = memo(function AttachmentChip({
     try {
       await shareLocalFile(attachment.localUri, { mimeType: attachment.mimeType });
     } catch (error: unknown) {
-      const kind = getShareFailureKind(error);
-      switch (kind) {
-        case 'sharing-unavailable': {
-          announcingToast.error(t('agentChat.filePart.sharingUnavailable'));
-          return;
-        }
-        case 'file-unavailable': {
-          announcingToast.error(t('common.fileUnavailable'));
-          return;
-        }
-        case 'retry': {
-          announcingToast.error(t('agentChat.filePart.shareFailedRetry'));
-          return;
-        }
-        case 'general': {
-          announcingToast.error(t('agentChat.filePart.shareFailed'));
-          return;
-        }
-        default: {
-          assertSurfaceFailureHandled(kind);
-        }
-      }
+      announcingToast.error(selectFilePartShareFailureMessage(getShareFailureKind(error), t));
     }
   }
 

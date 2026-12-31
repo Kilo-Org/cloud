@@ -74,18 +74,29 @@ export function TodoNotesSection({
   update,
 }: Readonly<{ todo: TodoItemDetail; update: TodoItemMutations['update'] }>) {
   const { t } = useTranslation();
-  const notesRef = useRef(todo.notes ?? '');
+  const notes = todo.notes ?? '';
+  const notesRef = useRef(notes);
+  const seededKeyRef = useRef(`${todo.id}\u0000${notes}`);
   const [editing, setEditing] = useState(false);
-  const savedNotes = (todo.notes ?? '').trim();
+  const savedNotes = notes.trim();
   const hasNotes = savedNotes.length > 0;
+  const editorKey = `${todo.id}\u0000${notes}`;
+
+  // Re-seed the uncontrolled editor during render when the saved notes or the
+  // item change, before TextInput mounts with its defaultValue. iOS drops
+  // keystrokes and breaks IME composition when state drives `value`.
+  if (seededKeyRef.current !== editorKey) {
+    seededKeyRef.current = editorKey;
+    notesRef.current = notes;
+  }
 
   function saveNotes() {
     setEditing(false);
-    const notes = notesRef.current.trim();
-    if (notes === savedNotes) {
+    const trimmed = notesRef.current.trim();
+    if (trimmed === savedNotes) {
       return;
     }
-    update.mutate({ id: todo.id, notes: notes.length > 0 ? notes : null });
+    update.mutate({ id: todo.id, notes: trimmed.length > 0 ? trimmed : null });
   }
 
   let actionLabel = t('todos.item.addNotes');
@@ -105,18 +116,20 @@ export function TodoNotesSection({
           if (editing) {
             saveNotes();
           } else {
+            notesRef.current = notes;
             setEditing(true);
           }
         }}
       />
       <View className="px-4">
         {editing ? (
-          <TodoNotesEditor notesRef={notesRef} onSave={saveNotes} />
+          <TodoNotesEditor key={editorKey} notesRef={notesRef} onSave={saveNotes} />
         ) : (
           <TodoNotesBody
             hasNotes={hasNotes}
-            notes={todo.notes ?? ''}
+            notes={notes}
             onEdit={() => {
+              notesRef.current = notes;
               setEditing(true);
             }}
           />

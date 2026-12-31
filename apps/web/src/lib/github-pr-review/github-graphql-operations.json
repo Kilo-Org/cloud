@@ -1,0 +1,14 @@
+{
+  "PrReviewDecision": "PrReviewDecision",
+  "PrReviewThreads": "PrReviewThreads",
+  "PrReviewThreadComments": "PrReviewThreadComments",
+  "PrReviewThreadCommentsBatch": "PrReviewThreadCommentsBatch",
+  "PrReviewConversationComments": "PrReviewConversationComments",
+  "PrReviewInbox": "PrReviewInbox",
+  "EnableAutoMerge": "EnableAutoMerge",
+  "DisableAutoMerge": "DisableAutoMerge",
+  "ResolveThread": "ResolveThread",
+  "UnresolveThread": "UnresolveThread",
+  "AddReaction": "AddReaction",
+  "RemoveReaction": "RemoveReaction"
+}

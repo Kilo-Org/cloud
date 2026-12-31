@@ -1,4 +1,8 @@
-import { StsEnvironmentSchema, type StsEnvironment } from '@kilocode/sts-contracts';
+import {
+  localServiceOrigin,
+  StsEnvironmentSchema,
+  type StsEnvironment,
+} from '@kilocode/sts-contracts';
 
 export {
   UTS_JWKS_INCOMPLETE_SIGNERS_HEADER,
@@ -67,5 +71,5 @@ function endpoints(issuer: string, feedOrigin: string): UtsEndpoints {
  */
 export const UTS_ENDPOINTS: Readonly<Record<UtsEnvironment, UtsEndpoints>> = {
   production: endpoints('https://uts.kiloapps.io', 'https://uts-feed.kiloapps.io'),
-  development: endpoints('http://localhost:8800', 'http://localhost:8801'),
+  development: endpoints(localServiceOrigin(8800), localServiceOrigin(8801)),
 };

@@ -8,7 +8,6 @@ on:
     workflows:
       - CI
       - extension CI
-      - kilo-app CI
       - kilo-app Release
       - Kilo MCP catalog
       - mobile-native-build

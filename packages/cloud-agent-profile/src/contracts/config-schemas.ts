@@ -86,17 +86,45 @@ export const environmentRequiredHostsSchema = z
   .array(egressDomainSchema)
   .max(ENVIRONMENT_SETUP_LIMITS.MAX_REQUIRED_HOSTS);
 
+const githubRepositorySelectionSchema = z.object({
+  platform: z.literal('github'),
+  fullName: z.string().min(1).max(500),
+});
+
+const gitlabRepositorySelectionSchema = z.object({
+  platform: z.literal('gitlab'),
+  projectPath: z.string().min(1).max(500),
+});
+
+const bitbucketRepositorySelectionSchema = z.object({
+  platform: z.literal('bitbucket'),
+  fullName: z.string().min(1).max(500),
+  workspaceUuid: z.uuid(),
+  repositoryUuid: z.uuid(),
+});
+
 /** One repository selected by a caller. GitLab names a project path, not a clone URL. */
 export const environmentRepositorySelectionSchema = z.discriminatedUnion('platform', [
-  z.object({ platform: z.literal('github'), fullName: z.string().min(1).max(500) }),
-  z.object({ platform: z.literal('gitlab'), projectPath: z.string().min(1).max(500) }),
-  z.object({
-    platform: z.literal('bitbucket'),
-    fullName: z.string().min(1).max(500),
-    workspaceUuid: z.uuid(),
-    repositoryUuid: z.uuid(),
+  githubRepositorySelectionSchema,
+  gitlabRepositorySelectionSchema,
+  bitbucketRepositorySelectionSchema,
+]);
+
+export type EnvironmentRepositorySelection = z.infer<typeof environmentRepositorySelectionSchema>;
+
+/**
+ * A list-filter repository. Bitbucket selects by UUIDs, so `fullName` is optional
+ * but keeps the same bounds as the selection schema when supplied.
+ */
+export const environmentRepositoryFilterSchema = z.discriminatedUnion('platform', [
+  githubRepositorySelectionSchema,
+  gitlabRepositorySelectionSchema,
+  bitbucketRepositorySelectionSchema.extend({
+    fullName: bitbucketRepositorySelectionSchema.shape.fullName.optional(),
   }),
 ]);
+
+export type EnvironmentRepositoryFilter = z.infer<typeof environmentRepositoryFilterSchema>;
 
 export const environmentRepositorySelectionListSchema = z
   .array(environmentRepositorySelectionSchema)

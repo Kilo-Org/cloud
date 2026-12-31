@@ -1,5 +1,6 @@
 import { describe, expect, it } from 'vitest';
 
+import { type AgentProfileOwnerType } from '@/lib/hooks/agent-profile-types';
 import {
   createOrganizationId,
   hasOrganizationContext,
@@ -11,7 +12,7 @@ import {
 
 type TestProfile = {
   id: string;
-  ownerType?: 'organization' | 'user';
+  ownerType?: AgentProfileOwnerType;
 };
 
 function profile(overrides: Partial<TestProfile> & { id: string }): TestProfile {

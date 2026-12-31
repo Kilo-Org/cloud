@@ -1,0 +1,16 @@
+{
+  "appSchemePrefix": "kiloapp://",
+  "appGroupPrefix": "/(app)/",
+  "errorCodes": {
+    "timeout": "ERR_SYSTEM_SEARCH_TIMEOUT",
+    "unresolved": "ERR_SYSTEM_SEARCH_UNRESOLVED"
+  },
+  "hrefPrefixes": {
+    "session": "/(app)/agent-chat/",
+    "pullRequest": "/(app)/pr-review/",
+    "finding": "/(app)/security-agent/"
+  },
+  "movedHrefPrefixes": [
+    { "from": "/(app)/(tabs)/(3_profile)/security-agent", "to": "/(app)/security-agent" }
+  ]
+}

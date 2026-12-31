@@ -7,6 +7,7 @@ import test, { type TestContext } from 'node:test';
 import { setTimeout as delay } from 'node:timers/promises';
 import { fileURLToPath } from 'node:url';
 
+import { isLiveProcess } from '../../../scripts/ci/process-liveness.mjs';
 import {
   compareProof,
   prepareProof,
@@ -1741,27 +1742,6 @@ async function waitForState(predicate: () => boolean, label: string): Promise<vo
   }
 }
 
-function processTerminated(pid: number): boolean {
-  try {
-    process.kill(pid, 0);
-  } catch (error) {
-    if ((error as NodeJS.ErrnoException).code === 'ESRCH') return true;
-    throw error;
-  }
-  // A killed descendant whose parent already died is reparented to PID 1 and
-  // can remain a zombie when the container's init does not reap it. A zombie
-  // is terminated even though signal 0 still succeeds.
-  if (process.platform !== 'linux' || !fs.existsSync('/proc/self/stat')) return false;
-  try {
-    const stat = fs.readFileSync(`/proc/${pid}/stat`, 'utf8');
-    const state = stat[stat.lastIndexOf(')') + 2];
-    return state === 'Z' || state === 'X';
-  } catch (error) {
-    if ((error as NodeJS.ErrnoException).code === 'ENOENT') return true;
-    throw error;
-  }
-}
-
 function startProofCli(t: TestContext, repo: string, args: string[], imports: string[] = []) {
   const cli = fileURLToPath(new URL('./cli.ts', import.meta.url));
   const imported = imports.flatMap(file => ['--import', file]);
@@ -1854,8 +1834,11 @@ for (const signal of ['SIGINT', 'SIGTERM'] as const) {
       assert.equal(exited.signal, null);
       assert.equal(fs.existsSync(fixture.out), false);
       assert.equal(fixture.git('worktree', 'list', '--porcelain'), registered);
+      // A killed descendant can remain a zombie until its new parent reaps it
+      // when this test runs under an init that does not reap orphans; a zombie
+      // is already terminated, so only a live process keeps this wait open.
       await waitForState(
-        () => processTerminated(sleeperPid),
+        () => !isLiveProcess(sleeperPid),
         'owned checkout hook descendant termination'
       );
       fs.unlinkSync(hook);

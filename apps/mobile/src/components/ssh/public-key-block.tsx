@@ -3,6 +3,7 @@ import { useTranslation } from 'react-i18next';
 import { Share, View } from 'react-native';
 import { toast } from 'sonner-native';
 
+import { COPY_TOAST_DURATION_MS } from '@/components/agents/copy-toast-duration';
 import { Button } from '@/components/ui/button';
 import { Card } from '@/components/ui/card';
 import { Copy, Share2 } from '@/components/ui/icons';
@@ -23,7 +24,7 @@ export function SshPublicKeyBlock({ name, publicKey, fingerprint }: SshPublicKey
 
   async function copy() {
     await Clipboard.setStringAsync(publicKey);
-    toast.success(t('ssh.keys.copied'));
+    toast.success(t('ssh.keys.copied'), { duration: COPY_TOAST_DURATION_MS });
   }
 
   return (

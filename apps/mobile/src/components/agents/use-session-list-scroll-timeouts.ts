@@ -61,6 +61,7 @@ function clearMotionTimer(state: MotionState): void {
 export function useSessionListScrollTimeouts() {
   const resetRef = useRef<Timeout | null>(null);
   const retryRef = useRef<Timeout | null>(null);
+  const isAutoScrollingRef = useRef(false);
   const motionRef = useRef<MotionState>(IDLE);
   const clear = useCallback((ref: RefObject<Timeout | null>) => {
     const timeout = ref.current;
@@ -81,6 +82,32 @@ export function useSessionListScrollTimeouts() {
     clearMotionTimer(motionRef.current);
     motionRef.current = IDLE;
   }, [motionRef]);
+
+  /** Ends the programmatic-scroll suppression immediately. */
+  const endProgrammaticScroll = useCallback(() => {
+    clearReset();
+    isAutoScrollingRef.current = false;
+  }, [clearReset, isAutoScrollingRef]);
+
+  /** Arms the bounded programmatic-scroll suppression window. */
+  const suppressAutoFollow = useCallback(
+    (ms: number) => {
+      isAutoScrollingRef.current = true;
+      clearReset();
+      resetRef.current = setTimeout(() => {
+        isAutoScrollingRef.current = false;
+        resetRef.current = null;
+      }, ms);
+    },
+    [clearReset, isAutoScrollingRef, resetRef]
+  );
+
+  /** Clears every timer and the programmatic-scroll flag for a new session or screen state. */
+  const reset = useCallback(() => {
+    clearRetry();
+    endProgrammaticScroll();
+    endMotion();
+  }, [clearRetry, endProgrammaticScroll, endMotion]);
 
   /** The user put a finger down: a new drag replaces whatever motion was live. */
   const beginDrag = useCallback(() => {
@@ -136,26 +163,41 @@ export function useSessionListScrollTimeouts() {
 
   useEffect(
     () => () => {
-      clearReset();
-      clearRetry();
-      endMotion();
+      reset();
     },
-    [clearReset, clearRetry, endMotion]
+    [reset]
   );
 
   return useMemo(
     () => ({
       resetRef,
       retryRef,
+      isAutoScrollingRef,
       motionRef,
       clearReset,
       clearRetry,
+      suppressAutoFollow,
+      endProgrammaticScroll,
+      reset,
       beginDrag,
       endDrag,
       beginMomentum,
       endMomentum,
       endMotion,
     }),
-    [clearReset, clearRetry, beginDrag, endDrag, beginMomentum, endMomentum, endMotion, motionRef]
+    [
+      clearReset,
+      clearRetry,
+      suppressAutoFollow,
+      endProgrammaticScroll,
+      reset,
+      beginDrag,
+      endDrag,
+      beginMomentum,
+      endMomentum,
+      endMotion,
+      isAutoScrollingRef,
+      motionRef,
+    ]
   );
 }

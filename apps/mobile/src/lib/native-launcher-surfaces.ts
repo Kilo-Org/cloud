@@ -2,6 +2,8 @@ import { requireOptionalNativeModule } from 'expo';
 
 import { LAUNCHER_NEW_AGENT_URL } from '@/lib/launcher-surfaces';
 
+import type LAUNCHER_SURFACES_CONTRACT from '../../plugins/launcher-surfaces-contract.json';
+
 /**
  * JS wrapper over the local `KiloLauncherSurfaces` native module: the launcher
  * shortcuts the OS shows on the app icon and the quick-settings tile. The
@@ -16,13 +18,14 @@ import { LAUNCHER_NEW_AGENT_URL } from '@/lib/launcher-surfaces';
 
 export const LAUNCHER_SURFACES_MODULE_NAME = 'KiloLauncherSurfaces';
 
+type LauncherSurfacesPayloadKey = keyof typeof LAUNCHER_SURFACES_CONTRACT.payloadKeys;
+type LauncherSurfacesNullablePayloadKey =
+  keyof typeof LAUNCHER_SURFACES_CONTRACT.nullablePayloadKeys;
+
 export type LauncherSurfacesPayload = {
-  newAgentUrl: string;
-  newAgentLabel: string;
-  needsInputUrl: string | null;
-  needsInputLabel: string;
-  openLastSessionUrl: string | null;
-  openLastSessionLabel: string;
+  [K in LauncherSurfacesPayloadKey]: K extends LauncherSurfacesNullablePayloadKey
+    ? string | null
+    : string;
 };
 
 type LauncherSurfacesModule = {

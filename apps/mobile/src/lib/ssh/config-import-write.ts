@@ -1,83 +1,28 @@
+import { sshForwards, sshHosts, sshKeys, sshKnownHosts, sshSnippets } from '@/lib/persist/schema';
+
 import { type SshBackup } from './backup-payload';
-import { type SqlValue, type SshDatabase } from './database';
+import { type SqlValue, type SshDatabase, sshInsertColumns } from './database';
 import { forwardInputSchema, SshForwardConflictError } from './forwards';
 import { hostInputSchema, type SshHost } from './hosts';
 import { newId } from './id';
 import { keyInputSchema } from './keys';
 import { type SshConfigForwardDraft } from './ssh-config-forward';
 
-export const HOST_COLUMNS = [
-  'id',
-  'account_id',
-  'label',
-  'hostname',
-  'port',
-  'username',
-  'auth_method',
-  'password',
-  'key_id',
-  'jump_host_id',
-  'tmux_attach',
-  'tmux_session_name',
-  'sort_order',
-  'created_at',
-  'updated_at',
-  'last_connected_at',
-] as const;
+export const HOST_COLUMNS = sshInsertColumns(sshHosts);
 
-export const FORWARD_COLUMNS = [
-  'id',
-  'account_id',
-  'host_id',
-  'direction',
-  'bind_host',
-  'bind_port',
-  'destination_host',
-  'destination_port',
-  'auto_start',
-  'label',
-] as const;
+export const FORWARD_COLUMNS = sshInsertColumns(sshForwards);
 
-export const KEY_COLUMNS = [
-  'id',
-  'account_id',
-  'label',
-  'algorithm',
-  'source',
-  'private_key_openssh',
-  'public_key_openssh',
-  'fingerprint_sha256',
-  'passphrase',
-  'created_at',
-] as const;
+export const KEY_COLUMNS = sshInsertColumns(sshKeys);
 
-export const KNOWN_HOST_COLUMNS = [
-  'id',
-  'account_id',
-  'host_pattern',
-  'key_algorithm',
-  'public_key_base64',
-  'fingerprint_sha256',
-  'added_at',
-] as const;
+export const KNOWN_HOST_COLUMNS = sshInsertColumns(sshKnownHosts);
 
-export const SNIPPET_COLUMNS = [
-  'id',
-  'account_id',
-  'label',
-  'command',
-  'append_newline',
-  'host_id',
-  'sort_order',
-  'created_at',
-  'updated_at',
-] as const;
+export const SNIPPET_COLUMNS = sshInsertColumns(sshSnippets);
 
 /** SQLite binds at most 999 parameters per statement. */
 const MAX_BOUND_PARAMETERS = 999;
 
 export type BatchedInsert = Readonly<{
-  table: 'ssh_keys' | 'ssh_hosts' | 'ssh_known_hosts' | 'ssh_snippets' | 'ssh_forwards';
+  table: string;
   columns: readonly string[];
   rows: readonly (readonly SqlValue[])[];
 }>;
@@ -166,6 +111,10 @@ export function jumpOrderOf<T extends JumpNode>(nodes: readonly T[]): T[] {
   return ordered;
 }
 
+export function hostIdentity(host: SshBackup['hosts'][number]): string {
+  return JSON.stringify([host.label, host.hostname, host.port, host.username]);
+}
+
 export function prepareBackupKeyAndHostRows({
   accountId,
   incoming,
@@ -177,8 +126,6 @@ export function prepareBackupKeyAndHostRows({
   additions: SshBackup;
   existing: SshBackup;
 }) {
-  const hostIdentity = (host: SshBackup['hosts'][number]): string =>
-    JSON.stringify([host.label, host.hostname, host.port, host.username]);
   const keysByFingerprint = new Map(existing.keys.map(key => [key.fingerprintSha256, key.id]));
   const keyRows: SqlValue[][] = [];
   for (const key of additions.keys) {
@@ -210,14 +157,13 @@ export function prepareBackupKeyAndHostRows({
     incoming.keys.map(key => [key.id, keysByFingerprint.get(key.fingerprintSha256)])
   );
   const hostsByIdentity = new Map(existing.hosts.map(host => [hostIdentity(host), host.id]));
-  const createdHostIds = new Map<string, string>();
   const createdHosts: { host: SshBackup['hosts'][number]; id: string; index: number }[] = [];
   for (const host of additions.hosts) {
     const id = newId();
     hostsByIdentity.set(hostIdentity(host), id);
-    createdHostIds.set(host.id, id);
     createdHosts.push({ host, id, index: createdHosts.length });
   }
+  const createdHostIds = new Map(createdHosts.map(({ host, id }) => [host.id, id]));
   const hostIds = new Map(
     incoming.hosts.map(host => [host.id, hostsByIdentity.get(hostIdentity(host))])
   );

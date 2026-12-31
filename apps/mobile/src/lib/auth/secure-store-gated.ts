@@ -1,7 +1,12 @@
 /* eslint-disable max-lines -- the gated store, its class marker cache and per-key queues share one store contract */
 import { type StoredValueRead } from '@/lib/auth/secure-store-value';
 import { subscribeToProtectedDataChange } from '@/lib/protected-data';
-import { ACTIVE_USER_ID_KEY, ORGANIZATION_STORAGE_KEY } from '@/lib/storage-keys';
+import {
+  ACTIVE_USER_ID_KEY,
+  APP_UNLOCK_ENABLED_KEY,
+  LIVE_ACTIVITY_KEY,
+  ORGANIZATION_STORAGE_KEY,
+} from '@/lib/storage-keys';
 import { reportSecureStoreFailure } from '@/lib/telemetry/secure-store-events';
 
 /**
@@ -49,13 +54,20 @@ import { reportSecureStoreFailure } from '@/lib/telemetry/secure-store-events';
 type GatedStoreOptions = { keychainAccessible?: number };
 
 /**
- * The two account ids the glanceable fences compare, and the only account
- * metadata written with the widget class: a push must resolve the account it
- * acts for with the screen locked. Neither is a credential.
+ * Every key written or upgraded with the widget store's
+ * `AFTER_FIRST_UNLOCK_THIS_DEVICE_ONLY` class, in the widget upgrade's order.
  * `lib/auth/account-metadata-write` writes them with the class, and
- * `lib/glanceable/widget-store` upgrades an existing install's pair once.
+ * `lib/glanceable/widget-store` upgrades every item once.
  */
-export const LOCK_READABLE_METADATA_KEYS = [ACTIVE_USER_ID_KEY, ORGANIZATION_STORAGE_KEY] as const;
+export const LOCK_READABLE_KEYS = [
+  APP_UNLOCK_ENABLED_KEY,
+  LIVE_ACTIVITY_KEY,
+  ACTIVE_USER_ID_KEY,
+  ORGANIZATION_STORAGE_KEY,
+] as const;
+
+/** Lookup set for {@link LOCK_READABLE_KEYS}. */
+export const LOCK_READABLE_KEY_SET: ReadonlySet<string> = new Set(LOCK_READABLE_KEYS);
 
 /**
  * Written with the class, after every item; its presence is what makes a `null`
@@ -203,6 +215,23 @@ type MarkerFlight = {
 let markerCache: { readonly store: GatedReadStore; readonly expiresAt: number } | null = null;
 let markerCacheGeneration = 0;
 let markerChecksInFlight = new WeakMap<GatedReadStore, MarkerFlight>();
+const markerAppliedListeners = new Set<() => void>();
+
+/** Calls `listener` when the widget-store upgrade marker lands, so readers that
+ *  treated an absence as unreadable can confirm it now. */
+export function subscribeToWidgetStoreClassApplied(listener: () => void): () => void {
+  markerAppliedListeners.add(listener);
+  return () => {
+    markerAppliedListeners.delete(listener);
+  };
+}
+
+function notifyMarkerApplied(): void {
+  const notified = [...markerAppliedListeners];
+  for (const listener of notified) {
+    listener();
+  }
+}
 
 function isMarkerFlightExpired(flight: MarkerFlight, now: number): boolean {
   return now < flight.startedAt || now - flight.startedAt >= MARKER_CHECK_IN_FLIGHT_TTL_MS;
@@ -378,6 +407,9 @@ async function setGatedValue(
   }
   try {
     await resolveStore().setItemAsync(key, value);
+    if (isMarker) {
+      notifyMarkerApplied();
+    }
     return true;
   } catch (error) {
     reportSecureStoreFailure('write', error);

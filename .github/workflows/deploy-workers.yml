@@ -609,6 +609,7 @@ jobs:
     permissions:
       contents: read
       actions: read
+      checks: read
     outputs:
       source_sha: ${{ steps.deploy_gate_mode.outputs.gate == 'legacy' && steps.select.outputs.source_sha || steps.entry.outputs.source-sha }}
       admission: ${{ steps.entry.outputs.admission }}
@@ -666,6 +667,9 @@ jobs:
             /scripts/ci/deploy-identical-inputs.mjs
             /scripts/ci/deploy-hold.jq
 
+      # Always check out the trusted workflow revision on main. The selector
+      # script runs from this tree, and the candidate (inputs.source_sha) is
+      # accepted only when it is an ancestor of HEAD with a proven passing run.
       - name: Checkout code
         if: ${{ steps.deploy_gate_mode.outputs.gate == 'legacy' }}
         uses: useblacksmith/checkout@41cdeedae8edb2e684ba22896a5fd2a3cb85db6b
@@ -674,7 +678,7 @@ jobs:
         with:
           fetch-depth: 0
           filter: blob:none
-          ref: ${{ inputs.source_sha || github.sha }}
+          ref: ${{ github.sha }}
           persist-credentials: false
 
       - name: Select CI-green commit
@@ -683,39 +687,20 @@ jobs:
         env:
           GH_TOKEN: ${{ github.token }}
           REQUESTED_SHA: ${{ inputs.source_sha }}
+          CI_LEGACY_GHA_SHARDS: ${{ vars.CI_LEGACY_GHA_SHARDS }}
         run: |
           set -euo pipefail
           find_latest_successful_main_push() {
             local workflow_file="$1"
             local ancestor_ref="$2"
             local exact_sha="${3:-}"
-            local page=1
-            local response run_shas run_count sha
-
-            while :; do
-              if ! response=$(gh api "repos/$GITHUB_REPOSITORY/actions/workflows/$workflow_file/runs?per_page=100&page=$page"); then
-                echo "::error::Failed to look up workflow runs for $workflow_file" >&2
-                return 1
-              fi
-              if ! run_shas=$(jq -r '.workflow_runs | sort_by(.created_at) | reverse | .[] | select(.head_branch == "main" and .event == "push" and .status == "completed" and .conclusion == "success") | .head_sha' <<< "$response"); then
-                echo "::error::Failed to parse workflow runs for $workflow_file" >&2
-                return 1
-              fi
-              while IFS= read -r sha; do
-                if [ -n "$sha" ] && { [ -z "$exact_sha" ] || [ "$sha" = "$exact_sha" ]; } && git merge-base --is-ancestor "$sha" "$ancestor_ref"; then
-                  printf '%s\n' "$sha"
-                  return 0
-                fi
-              done <<< "$run_shas"
-              if ! run_count=$(jq -r '.workflow_runs | length' <<< "$response"); then
-                echo "::error::Failed to count workflow runs for $workflow_file" >&2
-                return 1
-              fi
-              if [ "$run_count" -lt 100 ]; then
-                return 0
-              fi
-              page=$((page + 1))
-            done
+            local args=(--repo "$GITHUB_REPOSITORY" --workflow "$workflow_file" --ancestor "$ancestor_ref")
+            if [ -n "$exact_sha" ]; then args+=(--exact-sha "$exact_sha"); fi
+            if [ "$workflow_file" = "ci.yml" ]; then
+              args+=(--check-name kwf/ci)
+              if [ "${CI_LEGACY_GHA_SHARDS:-}" != "true" ]; then args+=(--require-check-name); fi
+            fi
+            node scripts/ci/find-green-main-sha.mjs "${args[@]}"
           }
 
           if [ -n "$REQUESTED_SHA" ]; then

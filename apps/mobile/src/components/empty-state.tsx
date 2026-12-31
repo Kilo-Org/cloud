@@ -9,17 +9,15 @@ import { Button } from '@/components/ui/button';
 import { Text } from '@/components/ui/text';
 import { STATE_ACTION_CLASS } from '@/lib/a11y/tap-target';
 import { useMutedDisabledInk, useThemeColors } from '@/lib/hooks/use-theme-colors';
-import { SCREEN_GUTTER_CLASS } from '@/lib/layout';
+import {
+  EMPTY_STATE_ACTION_SLOT_GAP_CLASS,
+  EMPTY_STATE_COMPACT_STACK_GAP_CLASS,
+  EMPTY_STATE_COPY_GAP_CLASS,
+  EMPTY_STATE_ICON_BUBBLE_CLASS,
+  EMPTY_STATE_STACK_GAP_CLASS,
+  SCREEN_GUTTER_CLASS,
+} from '@/lib/layout';
 import { cn } from '@/lib/utils';
-
-/* Light draws the disc as the card surface it sits on top of in a card-styled
- * block. Dark cannot: `--card` is 1.09:1 off the `--secondary` surface a `Card`
- * paints and off the page, so the disc disappears and only its border shows.
- * The filled neutral is 1.70:1 off that card surface and 1.99:1 off the page,
- * so the disc reads as a disc again while the glyph keeps 5.4:1 on it, the same
- * ratio the light cell's muted glyph has on white. */
-const DEFAULT_ICON_CONTAINER_CLASS =
-  'h-14 w-14 rounded-full border border-border bg-card dark:bg-secondary-fill';
 
 /** The page gutter a state draws for itself; see `inset`. */
 const STATE_GUTTER_CLASS = SCREEN_GUTTER_CLASS;
@@ -117,7 +115,7 @@ function EmptyStateBody({
   placement,
   inset = placement === 'center' ? 'gutter' : 'none',
   compact: compactOverride,
-  iconContainerClassName = DEFAULT_ICON_CONTAINER_CLASS,
+  iconContainerClassName = EMPTY_STATE_ICON_BUBBLE_CLASS,
   iconColor,
   iconSize = 24,
   iconStrokeWidth = 1.5,
@@ -164,7 +162,12 @@ function EmptyStateBody({
         className
       )}
     >
-      <View className={cn(stacked, compact ? 'gap-2' : 'gap-4')}>
+      <View
+        className={cn(
+          stacked,
+          compact ? EMPTY_STATE_COMPACT_STACK_GAP_CLASS : EMPTY_STATE_STACK_GAP_CLASS
+        )}
+      >
         {compact ? null : (
           <View className={cn('items-center justify-center', iconContainerClassName)}>
             <Icon size={iconSize} color={iconColor ?? stateIconInk} strokeWidth={iconStrokeWidth} />
@@ -174,7 +177,7 @@ function EmptyStateBody({
             the band is already short, so the cap would add a line exactly where
             vertical room is what the compact form buys; a landscape window's
             content box is wider than the cap anyway. */}
-        <View className={cn(stacked, 'gap-1', !compact && 'max-w-sm')}>
+        <View className={cn(stacked, EMPTY_STATE_COPY_GAP_CLASS, !compact && 'max-w-sm')}>
           <Text
             variant="large"
             className={cn(copyAlign, compact ? compactTitleClassName : undefined)}
@@ -213,7 +216,7 @@ function EmptyStateBody({
       </View>
       {/* The slot's one gap above the action, the same for the full and the
           compact form, so the action never floats at a caller's chosen distance. */}
-      {action ? <View className="pt-3">{action}</View> : null}
+      {action ? <View className={EMPTY_STATE_ACTION_SLOT_GAP_CLASS}>{action}</View> : null}
     </View>
   );
 

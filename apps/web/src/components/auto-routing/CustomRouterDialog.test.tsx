@@ -140,6 +140,8 @@ jest.mock('@/components/ui/input', () => ({
     id?: string;
     value?: string;
     maxLength?: number;
+    'aria-describedby'?: string;
+    'aria-invalid'?: boolean;
     onChange?: (event: { target: { value: string } }) => void;
   }) => {
     if (typeof props.id === 'string' && props.id.endsWith('-name')) {
@@ -150,6 +152,8 @@ jest.mock('@/components/ui/input', () => ({
       id: props.id,
       value: props.value ?? '',
       maxLength: props.maxLength,
+      'aria-describedby': props['aria-describedby'],
+      'aria-invalid': props['aria-invalid'],
       readOnly: true,
     });
   },
@@ -370,6 +374,72 @@ describe('CustomRouterDialog option memoization', () => {
         if (root) act(() => root?.unmount());
         dom.cleanup();
       }
+    }
+  });
+
+  it('announces validation errors and links them to the name and slug inputs', async () => {
+    const dom = installDom();
+    let root: Root | undefined;
+    try {
+      const [{ createRoot }, dialog] = await Promise.all([
+        import('react-dom/client'),
+        import('./CustomRouterDialog'),
+      ]);
+
+      root = createRoot(dom.container);
+      await act(async () => {
+        root?.render(
+          createElement(dialog.CustomRouterDialog, {
+            scope: 'user',
+            organizationId: undefined,
+            router: undefined,
+            onClose: () => undefined,
+            onSaved: () => undefined,
+          })
+        );
+        await Promise.resolve();
+      });
+
+      const nameInput = dom.container.querySelector('input[id$="-name"]');
+      const slugInput = dom.container.querySelector('input[id$="-slug"]');
+      if (!nameInput || !slugInput) throw new Error('name or slug input missing');
+      const slugHelp = dom.container.querySelector('[id$="-slug-help"]');
+      if (!slugHelp) throw new Error('slug help missing');
+      const slugHelpId = slugHelp.getAttribute('id');
+
+      expect(dom.container.querySelectorAll('[role="alert"]')).toHaveLength(0);
+      expect(nameInput.getAttribute('aria-describedby')).toBeNull();
+      expect(slugInput.getAttribute('aria-describedby')).toBe(slugHelpId);
+
+      const form = dom.container.querySelector('form');
+      if (!form) throw new Error('form missing');
+      await act(async () => {
+        form.dispatchEvent(new window.Event('submit', { bubbles: true, cancelable: true }));
+        await Promise.resolve();
+      });
+
+      const alerts = Array.from(dom.container.querySelectorAll('[role="alert"]'));
+      expect(alerts.map(element => element.textContent?.trim())).toEqual([
+        'Enter a name.',
+        'Use 1–40 lowercase letters, digits, or hyphens. Start and end with a letter or digit.',
+        'Add at least one model.',
+      ]);
+
+      const nameError = dom.container.querySelector('[id$="-name-error"]');
+      const slugError = dom.container.querySelector('[id$="-slug-error"]');
+      const entriesError = dom.container.querySelector('[id$="-entries-error"]');
+      if (!nameError || !slugError || !entriesError) throw new Error('validation errors missing');
+
+      expect(nameInput.getAttribute('aria-invalid')).toBe('true');
+      expect(slugInput.getAttribute('aria-invalid')).toBe('true');
+      expect(nameInput.getAttribute('aria-describedby')).toBe(nameError.getAttribute('id'));
+      expect(slugInput.getAttribute('aria-describedby')).toBe(
+        `${slugHelpId} ${slugError.getAttribute('id')}`
+      );
+      expect(entriesError.getAttribute('role')).toBe('alert');
+    } finally {
+      if (root) act(() => root?.unmount());
+      dom.cleanup();
     }
   });
 });

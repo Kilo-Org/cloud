@@ -979,7 +979,7 @@ dynamic:
 });
 
 describe('Bouncer deployment policy', () => {
-  it('serves the shared alert webhook but never a shared Bouncer deploy query token', () => {
+  it('serves the shared alert webhook and Bouncer deploy query token', () => {
     const policy = policyIndex.get('production', 'ci-deploy-bouncer');
     if (!policy) throw new Error('missing Bouncer deploy policy');
     const token = 'BOUNCER_DEPLOY_AXIOM_QUERY_TOKEN';
@@ -987,7 +987,7 @@ describe('Bouncer deployment policy', () => {
     const path = bundleFolder(policy).path;
     expect(path).toBe('/ci/ci-deploy-bouncer');
     expect(policy.secrets).toEqual([webhook, token]);
-    expect(policyFileProblems({ ...policy, localOnlySecrets: [] }).join('\n')).toContain(
+    expect(policyFileProblems({ ...policy, localOnlySecrets: [token] }).join('\n')).toContain(
       'Workers Routes Write requires zone patterns'
     );
     const entry = (path: string, name: string) => ({
@@ -1006,7 +1006,10 @@ describe('Bouncer deployment policy', () => {
         policy.aliases,
         policy.localOnlySecrets
       );
-    expect(resolve([]).missing).toEqual([token]);
+    expect(resolve([]).secrets).toMatchObject({
+      [token]: { source: 'shared', value: `/shared:${token}` },
+      [webhook]: { source: 'shared', value: `/shared:${webhook}` },
+    });
     expect(resolve([entry(path, token)]).secrets).toMatchObject({
       [token]: { source: 'own', value: `${path}:${token}` },
       [webhook]: { source: 'shared', value: `/shared:${webhook}` },
@@ -1029,7 +1032,9 @@ describe('Bouncer deployment policy', () => {
     expect(policyIndex.get('development', PLAN)).toBeNull();
     expect(bundleFolder(policy).path).toBe('/ci/ci-deploy-bouncer-plan');
     expect(policy.secrets).toEqual(['BOUNCER_DEPLOY_AXIOM_QUERY_TOKEN']);
-    expect(policy.localOnlySecrets).toEqual(policy.secrets);
+    expect(
+      policyFileProblems({ ...policy, localOnlySecrets: policy.secrets }).join('\n')
+    ).toContain('read-only Bouncer plan');
     expect(policy.scopes).toEqual([]);
     expect(policy.dynamic).toHaveLength(1);
     expect(grant.permissionSet).toBe('bouncer-deploy-plan');

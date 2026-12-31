@@ -9,6 +9,7 @@ const mocks = vi.hoisted(() => ({
   invalidateAgentSessionQueries: vi.fn(),
   rememberUserSessionTitle: vi.fn(),
   toastError: vi.fn(),
+  announceForAccessibility: vi.fn(),
 }));
 
 vi.mock('@/lib/trpc', () => ({
@@ -18,6 +19,9 @@ vi.mock('@/lib/trpc', () => ({
   },
 }));
 vi.mock('sonner-native', () => ({ toast: { error: mocks.toastError } }));
+vi.mock('react-native', () => ({
+  AccessibilityInfo: { announceForAccessibility: mocks.announceForAccessibility },
+}));
 vi.mock('@/lib/hooks/use-todos', () => ({
   invalidateTodoQueries: mocks.invalidateTodoQueries,
 }));
@@ -120,8 +124,20 @@ describe('linkStartedTodoSession', () => {
 
     await linkStartedTodoSession(input());
 
-    expect(mocks.toastError).toHaveBeenCalledWith('rename refused');
+    expect(mocks.toastError.mock.calls[0]?.[0]).toBe('rename refused');
+    expect(mocks.announceForAccessibility).toHaveBeenCalledWith('rename refused');
     expect(mocks.invalidateAgentSessionQueries).not.toHaveBeenCalled();
     expect(mocks.invalidateTodoQueries).toHaveBeenCalledOnce();
+  });
+
+  it('announces a failed session link after the single retry', async () => {
+    mocks.linkSession.mockRejectedValue(new Error('link refused'));
+
+    await linkStartedTodoSession(input());
+
+    expect(mocks.linkSession).toHaveBeenCalledTimes(2);
+    expect(mocks.toastError.mock.calls[0]?.[0]).toBe('todos.item.linkFailed');
+    expect(mocks.announceForAccessibility).toHaveBeenCalledWith('todos.item.linkFailed');
+    expect(mocks.rename).not.toHaveBeenCalled();
   });
 });

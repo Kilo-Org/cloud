@@ -85,6 +85,7 @@ const mocks = vi.hoisted(() => ({
     setInstructionEnabled: vi.fn(),
   },
   toastError: vi.fn(),
+  announceForAccessibility: vi.fn(),
 }));
 
 vi.mock('@/lib/trpc', () => {
@@ -164,6 +165,12 @@ vi.mock('@/lib/trpc', () => {
 });
 
 vi.mock('sonner-native', () => ({ toast: { error: mocks.toastError } }));
+
+// The toast adapter announces through `react-native`'s AccessibilityInfo,
+// which this harness does not build.
+vi.mock('react-native', () => ({
+  AccessibilityInfo: { announceForAccessibility: mocks.announceForAccessibility },
+}));
 
 // ── Helpers ────────────────────────────────────────────────────────────────
 
@@ -1205,6 +1212,30 @@ describe('useAgentProfileSectionMutations', () => {
       mutation.mockReset().mockResolvedValue({ success: true });
     }
     mocks.toastError.mockReset();
+    mocks.announceForAccessibility.mockReset();
+  });
+
+  it('announces section mutation errors to assistive technologies', async () => {
+    mocks.mutations.updateMcp.mockRejectedValue(new Error('Could not save MCP server'));
+    const holder: { current: SectionMutationsResult | null } = { current: null };
+    const { unmount } = await renderWithProviders(createElement(SectionMutationsProbe, { holder }));
+
+    await act(async () => {
+      await expect(
+        current(holder).updateMcp.mutateAsync({
+          profileId: 'profile-1',
+          mcpServerId: 'mcp-1',
+          server: { name: 'docs', type: 'local', config: { command: ['npx', 'docs'] } },
+        })
+      ).rejects.toThrow('Could not save MCP server');
+    });
+
+    await waitFor(() => mocks.announceForAccessibility.mock.calls.length > 0);
+    expect(mocks.toastError).toHaveBeenCalledTimes(1);
+    expect(mocks.toastError.mock.calls[0]?.[0]).toBe('Could not save MCP server');
+    expect(mocks.announceForAccessibility).toHaveBeenCalledTimes(1);
+    expect(mocks.announceForAccessibility).toHaveBeenCalledWith('Could not save MCP server');
+    unmount();
   });
 
   it('localizes organization-role denials in section mutation errors', async () => {
@@ -1225,7 +1256,8 @@ describe('useAgentProfileSectionMutations', () => {
     await waitFor(() => mocks.toastError.mock.calls.length > 0);
     expect(mocks.toastError).toHaveBeenCalledTimes(1);
     expect(mocks.toastError).toHaveBeenCalledWith(
-      'Only organization owners and admins can change organization profiles.'
+      'Only organization owners and admins can change organization profiles.',
+      undefined
     );
     unmount();
   });
@@ -1394,7 +1426,7 @@ describe('useAgentProfileSectionMutations', () => {
       ['agentProfiles', 'get', { profileId: 'profile-1', organizationId: 'org-1' }],
     ]);
     expect(mocks.toastError).toHaveBeenCalledTimes(1);
-    expect(mocks.toastError).toHaveBeenCalledWith('Could not update section');
+    expect(mocks.toastError).toHaveBeenCalledWith('Could not update section', undefined);
     unmount();
   });
 

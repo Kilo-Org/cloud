@@ -141,7 +141,13 @@ export function WebhookRequestLogs({
       <div className="flex flex-wrap items-center justify-between gap-2">
         <h3 className="flex items-center gap-2 text-sm font-medium">
           Conversation
-          {isActive && <span className="text-muted-foreground text-xs">Auto-refreshing</span>}
+          <span
+            role="status"
+            aria-live="polite"
+            className={isActive ? 'text-muted-foreground text-xs' : 'sr-only'}
+          >
+            {isActive ? 'Auto-refreshing' : ''}
+          </span>
         </h3>
         <Button
           variant="ghost"
@@ -158,8 +164,11 @@ export function WebhookRequestLogs({
       <div
         ref={scrollRef}
         tabIndex={0}
-        role="region"
+        role="log"
         aria-label="Cloud agent execution output"
+        aria-live="polite"
+        aria-atomic="false"
+        aria-relevant="additions text"
         className="bg-background min-h-0 flex-1 overflow-auto overscroll-contain rounded-md border px-4 py-3 text-sm max-sm:[&_pre]:break-all max-sm:[&_pre]:whitespace-pre-wrap sm:px-6"
         onScroll={event => {
           const element = event.currentTarget;

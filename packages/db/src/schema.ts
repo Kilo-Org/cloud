@@ -11082,7 +11082,7 @@ export const security_analysis_owner_state = pgTable(
     ),
     check(
       'security_analysis_owner_state_block_reason_check',
-      sql`${table.block_reason} IS NULL OR ${table.block_reason} IN ('INSUFFICIENT_CREDITS', 'ACTOR_RESOLUTION_FAILED', 'OPERATOR_PAUSE')`
+      sql`${table.block_reason} IS NULL OR ${table.block_reason} IN ('INSUFFICIENT_CREDITS', 'ACTOR_RESOLUTION_FAILED', 'OPERATOR_PAUSE', 'GITHUB_TOKEN_UNAVAILABLE')`
     ),
     uniqueIndex('UQ_security_analysis_owner_state_org_owner')
       .on(table.owned_by_organization_id)

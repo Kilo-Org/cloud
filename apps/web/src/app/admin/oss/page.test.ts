@@ -394,6 +394,30 @@ describe('OssSponsorshipPage organization search', () => {
     expect(downloadedBlobs).toHaveLength(1);
   });
 
+  it('exposes an accessible name on the CSV upload file input', () => {
+    render();
+
+    const fileInput = container.querySelector<HTMLInputElement>('input[type="file"]');
+    if (!fileInput) throw new Error('CSV file input missing');
+    const ariaLabel = fileInput.getAttribute('aria-label')?.trim();
+    const labelledBy = fileInput.getAttribute('aria-labelledby');
+    const labelledByText = labelledBy
+      ? labelledBy
+          .split(/\s+/)
+          .map(id => container.querySelector(`#${id}`)?.textContent?.trim())
+          .filter(Boolean)
+          .join(' ')
+      : '';
+    const labelText = Array.from(container.querySelectorAll('label'))
+      .filter(label => label.getAttribute('for') === fileInput.id)
+      .map(label => label.textContent?.trim())
+      .filter(Boolean)
+      .join(' ');
+    const accessibleName = ariaLabel || labelledByText || labelText;
+
+    expect(accessibleName).toBeTruthy();
+  });
+
   it('neutralizes formula characters and quotes CSV fields in the skipped-rows export', async () => {
     render();
 

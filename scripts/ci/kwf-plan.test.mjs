@@ -16,7 +16,7 @@ import test, { after, before } from 'node:test';
 import { fileURLToPath } from 'node:url';
 
 import { EXTENSION_IDENTITIES, MOBILE_IDENTITIES } from './full-inventory.mjs';
-import { evaluateFilters, matchesFilterPattern } from './match-path-filters.mjs';
+import { FULL_WEB_SHARDS, evaluateFilters, matchesFilterPattern } from './match-path-filters.mjs';
 import { buildSelectedObligations, rowsByFamily } from './selected-obligations.mjs';
 import {
   GHA_DELEGATED_CI_OBLIGATIONS,
@@ -419,7 +419,7 @@ const CASES = [
           `conservative full extension obligation ${identity}`
         );
       }
-      for (let shard = 1; shard <= 56; shard++) {
+      for (let shard = 1; shard <= FULL_WEB_SHARDS.length; shard++) {
         assert.ok(
           suites.ci.obligations.includes(`web-test/shard-${shard}`),
           `conservative full web shard ${shard}`
@@ -447,7 +447,10 @@ const CASES = [
       const suites = normalizeSuites(plan);
       assert.equal(suites['kilo-app-ci'].obligations.length, MOBILE_IDENTITIES.length);
       assert.equal(suites['extension-ci'].obligations.length, EXTENSION_IDENTITIES.length);
-      assert.equal(suites.ci.obligations.filter(id => id.startsWith('web-test/shard-')).length, 56);
+      assert.equal(
+        suites.ci.obligations.filter(id => id.startsWith('web-test/shard-')).length,
+        FULL_WEB_SHARDS.length
+      );
     },
   },
   {
@@ -473,7 +476,10 @@ const CASES = [
       const suites = normalizeSuites(plan);
       assert.equal(suites['kilo-app-ci'].obligations.length, MOBILE_IDENTITIES.length);
       assert.equal(suites['extension-ci'].obligations.length, EXTENSION_IDENTITIES.length);
-      assert.equal(suites.ci.obligations.filter(id => id.startsWith('web-test/shard-')).length, 56);
+      assert.equal(
+        suites.ci.obligations.filter(id => id.startsWith('web-test/shard-')).length,
+        FULL_WEB_SHARDS.length
+      );
       assert.equal(suites['kilo-mcp-catalog'].disposition, 'not_applicable');
       assert.deepEqual(suites['kilo-mcp-catalog'].obligations, []);
     },
@@ -888,7 +894,7 @@ test('sensitive CI policy paths trigger conservative full planning', () => {
       );
       assert.equal(
         suites.ci.obligations.filter(id => id.startsWith('web-test/shard-')).length,
-        56,
+        FULL_WEB_SHARDS.length,
         `${rel} triggers full web shards`
       );
       assert.deepEqual(suites['kilo-mcp-catalog'].obligations, ['catalog/pr']);

@@ -112,10 +112,9 @@ export const CLOUD_AGENT_PART_SECONDS = Object.freeze({
 export const CLOUD_AGENT_DEFAULT_PART_SECONDS = 45;
 export const CLOUD_AGENT_ROW_CAP_SECONDS = 75;
 // Wrapper-other parts are light enough to pack under a higher target
-// without approaching the 66s workers-47 critical path. At 50s the eight
-// measured wrapper-other shards pack into four rows (longest 50s) instead of
-// seven, saving three physical jobs per full Cloud Agent run.
-export const CLOUD_AGENT_WRAPPER_PACK_TARGET_SECONDS = 50;
+// without approaching the 66s workers-47 critical path. At 35s the 42s
+// wrapper-other-2 runs solo while the lighter shards still pack cleanly.
+export const CLOUD_AGENT_WRAPPER_PACK_TARGET_SECONDS = 35;
 
 // Planner pairing target in measured seconds. At the 75s row cap a paired
 // row (e.g. workers-2 32s + workers-44 43s) ran a 68-75s step plus ~20s of

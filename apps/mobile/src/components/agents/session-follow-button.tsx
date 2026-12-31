@@ -2,13 +2,13 @@ import { useQuery } from '@tanstack/react-query';
 import { useEffect, useSyncExternalStore } from 'react';
 import { useTranslation } from 'react-i18next';
 import { Platform } from 'react-native';
-import { toast } from 'sonner-native';
 
 import { IconButton } from '@/components/ui/icon-button';
 import { Bell, BellOff } from '@/components/ui/icons';
 import { canFollowSession } from '@kilocode/notifications/schemas';
 
 import { liveActivitiesAllowedBySystem } from '@/glanceable-ios/system-switch';
+import { announcingToast } from '@/lib/a11y/announcing-toast';
 import {
   dismissFinishedSessionCard,
   followSession,
@@ -101,7 +101,7 @@ function SessionFollowControl({ sessionId }: Readonly<SessionFollowButtonProps>)
       onPress={() => {
         const result = followSession(row, { userId, organizationId });
         if (result === 'refused') {
-          toast.error(t('glanceable.followFailed'));
+          announcingToast.error(t('glanceable.followFailed'));
         }
       }}
       accessibilityLabel={t('agentChat.session.follow')}

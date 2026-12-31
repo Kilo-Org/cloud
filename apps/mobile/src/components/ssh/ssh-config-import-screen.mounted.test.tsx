@@ -270,6 +270,15 @@ it('surfaces the storage error and retry path when hosts fail without data', () 
   expect(state.hosts.refetch).toHaveBeenCalledTimes(1);
 });
 
+it('gives the source input an accessible name matching its visible label', () => {
+  state.hosts = { ...state.hosts, data: [], isPending: false };
+  const renderer = renderScreen();
+  const label = findByType(renderer, 'FormFieldLabel');
+  const input = findByType(renderer, 'Input');
+  expect(input.props.accessibilityLabel).toBe(label.props.label);
+  expect(input.props.accessibilityLabel).toBe('ssh.import.sourceLabel');
+});
+
 it('keeps typed config visible and previewable after an error and retry', () => {
   const renderer = renderScreen();
   const config = 'Host app\n  User dev\n';

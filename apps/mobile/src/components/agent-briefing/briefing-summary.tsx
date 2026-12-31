@@ -1,5 +1,6 @@
 import { useTranslation } from 'react-i18next';
 
+import { AccessibleStatus } from '@/components/ui/accessible-status';
 import { Card } from '@/components/ui/card';
 import { Text } from '@/components/ui/text';
 import { type BriefingReport } from '@/lib/agent-briefing';
@@ -18,9 +19,11 @@ export function BriefingSummary({ report }: { readonly report: BriefingReport })
     <Card>
       <Text variant="heading">{t('agentBriefing.summary')}</Text>
       {report.summary.status !== 'ready' ? (
-        <Text variant="muted">
-          {t(briefingSummaryBodyKey(report.summary.status, report.summary.error))}
-        </Text>
+        <AccessibleStatus
+          tone="status"
+          className="text-sm"
+          message={t(briefingSummaryBodyKey(report.summary.status, report.summary.error))}
+        />
       ) : null}
       {report.summary.text ? <Text selectable>{report.summary.text}</Text> : null}
       {report.summary.model ? (

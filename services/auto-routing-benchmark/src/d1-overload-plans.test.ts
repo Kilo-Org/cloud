@@ -31,11 +31,13 @@ import {
 } from './paid-case-store';
 import {
   LANE_CANCELLED_CASE_COUNTS_SQL,
+  LIST_PENDING_OUTPUT_RECOVERIES_SQL,
   countCurrentProfilesByStatus,
   countRequeueableCurrentProfiles,
   exactPairKey,
   getClassifierWinner,
   getConfigRows,
+  getRoutingCaseResultsForEntries,
   getLatestRoutingTable,
   getLatestRoutingTablePublication,
   getLatestSummariesByModel,
@@ -78,7 +80,11 @@ import {
   listPaidBenchmarkAdminRequests,
   readPaidBenchmarkAdminProgress,
 } from './paid-benchmark-admin';
-import type { PaidBenchmarkPlan } from './paid-benchmark-plan';
+import {
+  readPairsPendingOutputs,
+  readPairsStoredDraws,
+  type PaidBenchmarkPlan,
+} from './paid-benchmark-plan';
 import { checkPaidCaseAdmission } from './cli-runner';
 
 const AT = '2026-12-01T00:00:00.000Z';
@@ -2945,5 +2951,74 @@ describe('D1 query-path indexes and pushed-down latest summaries', () => {
     const casesDetail = plan(casesSql as string);
     expect(casesDetail).toContain('IX_paid_benchmark_request_cases_status');
     expect(casesDetail).not.toMatch(/\bSCAN (?:rc|paid_benchmark_request_cases)\b/);
+  });
+});
+
+describe('D1 overload pending and evidence query plans', () => {
+  it('sweeps pending recovery through the decider router/engine index and pending primary key', () => {
+    const detail = plan(LIST_PENDING_OUTPUT_RECOVERIES_SQL);
+    expect(detail).toMatch(
+      /SEARCH run USING COVERING INDEX IX_benchmark_runs_decider_router_engine \(router=\? AND engine_identity=\?\)/
+    );
+    expect(detail).toMatch(
+      /SEARCH p USING (?:COVERING )?INDEX sqlite_autoindex_pending_decider_outputs_1 \(run_id=\?\)/
+    );
+    expect(detail).not.toMatch(/\bSCAN (?:benchmark_runs|run|pending_decider_outputs|p)\b/);
+  });
+
+  it('seeks batched stored draws and pending outputs by run then slot primary key', async () => {
+    const input = {
+      router: 'efficient' as const,
+      engineIdentity: ENGINE,
+      repetitions: 1,
+      pairs: [{ model: 'vendor/alpha', variant: null }],
+      minimumRevisions: {},
+    };
+
+    const drawCaptured: string[] = [];
+    await readPairsStoredDraws(capturingD1(drawCaptured), input);
+    const drawSql = drawCaptured.find(statement => statement.includes('case_results AS source'));
+    expect(drawSql).toBeDefined();
+    const drawDetail = plan(drawSql as string);
+    expect(drawDetail).toMatch(
+      /SEARCH run USING (?:COVERING )?INDEX IX_benchmark_runs_decider_settled_engine_started \(router=\? AND engine_identity=\?\)/
+    );
+    expect(drawDetail).toMatch(
+      /SEARCH source USING (?:COVERING )?INDEX sqlite_autoindex_case_results_1 \(run_id=\? AND model=\? AND variant=\?\)/
+    );
+    expect(drawDetail).not.toMatch(/\bSCAN (?:benchmark_runs|run|case_results|source)\b/);
+    expect(drawDetail).not.toContain('IX_case_results_slot');
+
+    const pendingCaptured: string[] = [];
+    await readPairsPendingOutputs(capturingD1(pendingCaptured), input);
+    const pendingSql = pendingCaptured.find(statement =>
+      statement.includes('pending_decider_outputs AS source')
+    );
+    expect(pendingSql).toBeDefined();
+    const pendingDetail = plan(pendingSql as string);
+    expect(pendingDetail).toMatch(
+      /SEARCH run USING (?:COVERING )?INDEX IX_benchmark_runs_decider_settled_engine_started \(router=\? AND engine_identity=\?\)/
+    );
+    expect(pendingDetail).toMatch(
+      /SEARCH source USING (?:COVERING )?INDEX sqlite_autoindex_pending_decider_outputs_1 \(run_id=\? AND model=\? AND variant=\?\)/
+    );
+    expect(pendingDetail).not.toMatch(
+      /\bSCAN (?:benchmark_runs|run|pending_decider_outputs|source)\b/
+    );
+    expect(pendingDetail).not.toContain('IX_pending_decider_outputs_slot');
+  });
+
+  it('seeks offline routing case results by the five-column primary-key prefix', async () => {
+    const captured: string[] = [];
+    await getRoutingCaseResultsForEntries(capturingD1(captured), [
+      { entry: { model: 'vendor/alpha', variant: null }, runId: 'run-a' },
+    ]);
+    const sql = captured.find(statement => statement.includes('FROM json_each(?) AS requested'));
+    expect(sql).toBeDefined();
+    const detail = plan(sql as string);
+    expect(detail).toMatch(
+      /SEARCH cr USING INDEX sqlite_autoindex_case_results_1 \(run_id=\? AND model=\? AND variant=\?\)/
+    );
+    expect(detail).not.toMatch(/\bSCAN (?:case_results|cr)\b/);
   });
 });

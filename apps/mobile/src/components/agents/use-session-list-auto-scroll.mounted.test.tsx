@@ -85,6 +85,37 @@ function closeProgrammaticScrollWindow() {
   });
 }
 
+describe('useSessionListAutoScroll programmatic scroll guard', () => {
+  afterEach(() => {
+    vi.useRealTimers();
+  });
+
+  it('suppresses a scroll event emitted synchronously by scrollToEnd', () => {
+    vi.useFakeTimers();
+    const { scrollToEnd, api } = mountAutoScroll(1);
+    closeProgrammaticScrollWindow();
+    scrollToEnd.mockClear();
+    scrollToEnd.mockImplementation(() => {
+      api.handleScroll(scrollEvent(4000, 600, 0));
+    });
+
+    act(() => {
+      api.handleListLayout(layoutEvent(600));
+      vi.advanceTimersByTime(1);
+    });
+    expect(scrollToEnd).toHaveBeenCalledTimes(1);
+
+    // Advance past the guard and stream a content growth: the synchronous
+    // away-from-bottom event must not have turned follow off.
+    act(() => {
+      vi.advanceTimersByTime(200);
+      api.handleContentSizeChange(400, 2000);
+      vi.advanceTimersByTime(1);
+    });
+    expect(scrollToEnd).toHaveBeenCalledTimes(2);
+  });
+});
+
 describe('useSessionListAutoScroll session reset', () => {
   afterEach(() => {
     vi.useRealTimers();

@@ -98,10 +98,12 @@ export function useSessionListAutoScroll<ItemT>({
   const timeouts = useSessionListScrollTimeouts();
 
   const scrollToLatestMessage = useCallback(() => {
+    // Arm the guard before the scroll so a synchronous scroll event cannot be
+    // read as a user position and turn the follow off.
+    timeouts.suppressAutoFollow(150);
     // FlashList in v2 supports `scrollToEnd` directly. The list is rendered
     // in chronological order, so the end is the newest message.
     listRef.current?.scrollToEnd({ animated: false });
-    timeouts.suppressAutoFollow(150);
   }, [timeouts]);
 
   const tailRepin = useSessionTailRepin(

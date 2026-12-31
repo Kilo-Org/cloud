@@ -43,8 +43,10 @@ export function usePartDetailAutoScroll({ enabled, resetKey }: UsePartDetailAuto
   const timeouts = useSessionListScrollTimeouts();
 
   const scrollToLatest = useCallback(() => {
-    scrollRef.current?.scrollToEnd({ animated: false });
+    // Arm the guard before the scroll so a synchronous scroll event cannot be
+    // read as a user position and turn the follow off.
     timeouts.suppressAutoFollow(150);
+    scrollRef.current?.scrollToEnd({ animated: false });
   }, [timeouts]);
 
   useEffect(() => {

@@ -550,6 +550,26 @@ internal object SessionNotifications {
     post(context, SessionNotificationCard().apply { fillFromJson(json) }, 0, force = true)
   }
 
+  /**
+   * Clear Approve from a restored card when it still shows the answered request,
+   * then repost the card so the old Approve record is retired. A newer ask keeps
+   * its action untouched.
+   */
+  fun clearApproval(context: Context, sessionId: String, approvalKey: String) {
+    val stored = state(context).getString(KEY_PREFIX + sessionId, null) ?: return
+    val json = JSONObject(stored)
+    if (json.has(FINISHED_UNTIL)) {
+      return
+    }
+    val card = SessionNotificationCard().apply { fillFromJson(json) }
+    if (card.approvalKey != approvalKey) {
+      return
+    }
+    card.approvalKey = null
+    card.approveLabel = null
+    post(context, card, 0, force = true)
+  }
+
   private fun quietIntent(context: Context, sessionId: String, quietAtMs: Long): PendingIntent =
     PendingIntent.getBroadcast(
       context,

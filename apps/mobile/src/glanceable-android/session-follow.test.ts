@@ -31,6 +31,7 @@ import { _setStoredContextReaderForTests } from './session-stored-context';
 const mocks = vi.hoisted(() => ({
   postSessionCard: vi.fn(),
   dismissSessionCard: vi.fn<(sessionId: string) => void>(),
+  clearSessionApproval: vi.fn(),
   pruneSessionCards: vi.fn(),
   restoreSessionCard: vi.fn(),
   getStoredSessionCards: vi.fn<
@@ -68,6 +69,7 @@ vi.mock('./count-format', () => ({
 vi.mock('./session-notification', () => ({
   postSessionCard: mocks.postSessionCard,
   dismissSessionCard: mocks.dismissSessionCard,
+  clearSessionApproval: mocks.clearSessionApproval,
   pruneSessionCards: mocks.pruneSessionCards,
   restoreSessionCard: mocks.restoreSessionCard,
   getStoredSessionCards: mocks.getStoredSessionCards,
@@ -331,6 +333,29 @@ describe('syncFollowedSessionCards', () => {
     expect(lastCard()).toMatchObject({
       text: expect.stringContaining('pnpm test auth'),
       approveLabel: 'Approve',
+    });
+  });
+
+  it('preserves a restored card approval key while the tray row still waits', () => {
+    mocks.getStoredSessionCards.mockReturnValue([
+      {
+        sessionId: 'session-1',
+        userId: 'user-1',
+        organizationId: 'org-1',
+        approvalKey: 'f'.repeat(64),
+      },
+    ]);
+    restoreFollowedSessionCards(CTX, NOW);
+    mocks.postSessionCard.mockClear();
+
+    syncFollowedSessionCards(
+      [{ id: 'session-1', title: 'Migrate the billing webhooks', status: 'permission' }],
+      NOW + 60_000
+    );
+
+    expect(lastCard()).toMatchObject({
+      approveLabel: 'Approve',
+      approvalKey: 'f'.repeat(64),
     });
   });
 

@@ -125,6 +125,8 @@ describe('ActiveAgentsLiveUpdate native bridge arity', () => {
       'getWidgetSnapshot',
       'postSession',
       'dismissSession',
+      'restoreSession',
+      'clearSessionApproval',
       'pruneSessions',
       'getSessionCards',
     ]) {
@@ -161,9 +163,18 @@ describe('ActiveAgentsLiveUpdate native bridge arity', () => {
   it('passes the session card as JSON text with matching arity', () => {
     expect(declaredArity('postSession')).toBe(2);
     expect(declaredArity('dismissSession')).toBe(1);
+    expect(declaredArity('restoreSession')).toBe(1);
+    expect(declaredArity('clearSessionApproval')).toBe(2);
     expect(declaredArity('pruneSessions')).toBe(1);
     expect(declaredArity('getSessionCards')).toBe(0);
-    for (const name of ['postSession', 'dismissSession', 'pruneSessions', 'getSessionCards']) {
+    for (const name of [
+      'postSession',
+      'dismissSession',
+      'restoreSession',
+      'clearSessionApproval',
+      'pruneSessions',
+      'getSessionCards',
+    ]) {
       expect(SESSION_BRIDGE_SOURCE, `${name} must be called from the session bridge`).toContain(
         `nativeModule?.${name}(`
       );
@@ -178,7 +189,13 @@ describe('ActiveAgentsLiveUpdate native bridge arity', () => {
   });
 
   it('runs every session write on the module queue and keeps the read synchronous', () => {
-    for (const name of ['postSession', 'dismissSession', 'pruneSessions']) {
+    for (const name of [
+      'postSession',
+      'dismissSession',
+      'restoreSession',
+      'clearSessionApproval',
+      'pruneSessions',
+    ]) {
       const block = registration(name);
       expect(block, `${name} must be an AsyncFunction`).toContain(`AsyncFunction("${name}") {`);
       expect(block, `${name} must run on the module queue`).toContain('.runOnQueue(moduleQueue)');

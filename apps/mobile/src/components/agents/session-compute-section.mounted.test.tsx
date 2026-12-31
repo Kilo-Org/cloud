@@ -1,3 +1,4 @@
+import { SANDBOX_DESCRIPTOR_BY_COMPUTE_INSTANCE } from '@kilocode/app-shared/cloud-agent';
 import { createElement } from 'react';
 import type * as ReactI18next from 'react-i18next';
 import { act, TestRenderer } from '@/test/renderer';
@@ -248,6 +249,45 @@ describe('SessionComputeSection current rates', () => {
     const renderer = renderSection(60);
 
     expect(texts(renderer)).toContain(i18n.t('cloudAgent.compute.largeSandbox'));
+    expect(texts(renderer)).not.toContain(i18n.t('cloudAgent.compute.mediumSandbox'));
+
+    renderer.unmount();
+  });
+
+  it('follows a shared sandbox descriptor label when no localized copy matches it', () => {
+    const descriptor = SANDBOX_DESCRIPTOR_BY_COMPUTE_INSTANCE['standard-3'];
+    const originalLabel = descriptor.label;
+    descriptor.label = 'Extra large';
+    holder.rates = [
+      {
+        instance: 'standard-3',
+        skuId: 'cloud-agent-containers-standard-3-2026-09',
+        hourlyUsd: 7.2,
+        available: true,
+      },
+    ];
+    const renderer = renderSection(60);
+    try {
+      expect(texts(renderer)).toContain('Extra large');
+      expect(texts(renderer)).not.toContain(i18n.t('cloudAgent.compute.mediumSandbox'));
+    } finally {
+      descriptor.label = originalLabel;
+      renderer.unmount();
+    }
+  });
+
+  it('omits rows and the current rates heading for a rate without a shared SKU mapping', () => {
+    holder.rates = [
+      {
+        instance: 'standard-3',
+        skuId: 'cloud-agent-containers-unknown-2026-09' as SessionComputeRate['skuId'],
+        hourlyUsd: 7.2,
+        available: true,
+      },
+    ];
+    const renderer = renderSection(60);
+
+    expect(texts(renderer)).not.toContain(i18n.t('cloudAgent.compute.currentRates'));
     expect(texts(renderer)).not.toContain(i18n.t('cloudAgent.compute.mediumSandbox'));
 
     renderer.unmount();

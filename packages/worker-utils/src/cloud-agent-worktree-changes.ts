@@ -412,7 +412,7 @@ export const worktreeFileQuerySchema = z
   .object({
     path: worktreeChangesFileSchema.shape.path,
     scope: worktreeChangesScopeSchema.optional(),
-    expectedRevision: worktreeChangesRevisionSchema,
+    expectedRevision: worktreeChangesRevisionSchema.optional(),
   })
   .strict();
 
@@ -451,3 +451,22 @@ export type WorktreeFileRecord = z.infer<typeof worktreeFileRecordSchema>;
 export type WorktreeSnapshotCapture = z.infer<typeof worktreeSnapshotCaptureSchema>;
 export type WorktreeFileQuery = z.infer<typeof worktreeFileQuerySchema>;
 export type GetWorktreeFileOutput = z.infer<typeof getWorktreeFileOutputSchema>;
+
+/**
+ * Selects the listed file entry for a path, preferring the uncommitted layer,
+ * then the against-base-branch layer, then an unscoped entry when no scope is
+ * requested. An explicit scope matches only that layer.
+ */
+export function selectWorktreeChangesFile(
+  snapshot: Pick<WorktreeChangesSnapshot, 'files'> | null | undefined,
+  path: string,
+  scope?: WorktreeFileQuery['scope']
+): WorktreeChangesSnapshot['files'][number] | undefined {
+  if (scope !== undefined)
+    return snapshot?.files.find(file => file.path === path && file.scope === scope);
+  return (
+    snapshot?.files.find(file => file.path === path && file.scope === 'uncommitted') ??
+    snapshot?.files.find(file => file.path === path && file.scope === 'against-base-branch') ??
+    snapshot?.files.find(file => file.path === path)
+  );
+}

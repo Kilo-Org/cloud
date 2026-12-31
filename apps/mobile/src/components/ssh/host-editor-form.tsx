@@ -210,7 +210,7 @@ export function HostEditorForm({
 
         {authMethod === 'password' ? (
           <HostPasswordFields
-            password={initial.password}
+            password={passwordRef.current}
             savePassword={savePassword}
             disabled={saving}
             onPasswordChange={value => {
@@ -253,7 +253,7 @@ export function HostEditorForm({
         {tmuxAttach ? (
           <FormField
             label={t('ssh.editor.tmuxSession')}
-            defaultValue={initial.tmuxSessionName}
+            defaultValue={sessionRef.current}
             disabled={saving}
             autoCapitalize="none"
             autoCorrect={false}

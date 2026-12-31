@@ -9,10 +9,16 @@ import {
   clearFilePartCache,
   clearFilePartRenewing,
   clearFilePartResolveFailed,
+  type FilePartCacheEntry,
   getEarliestRenewableExpiresAt,
   getFilePartCacheEntry,
+  getFilePartRenewDueInMs,
+  hasActiveFilePartSubscribers,
+  hasAnyActiveFilePartSubscribers,
+  isFilePartRenewDue,
   isUsableFilePartUrl,
   listDueFilePartCacheEntries,
+  listDueFilePartRenewals,
   listFilePartCacheEntries,
   markFilePartRenewFailed,
   markFilePartRenewing,
@@ -705,6 +711,42 @@ describe('renewable deadline index', () => {
     }
   });
 
+  it('evaluates renewal eligibility and delay with backoff and non-finite expiries', () => {
+    const ref = { messageUuid: uuid, filename: 'a.png' };
+    const base: FilePartCacheEntry = {
+      url: `${R2_URL}/a.png`,
+      mime: 'image/png',
+      attachmentRef: ref,
+    };
+
+    expect(isFilePartRenewDue({ ...base, urlExpiresAt: 200_000 }, 100_000)).toBe(true);
+    expect(isFilePartRenewDue({ ...base, urlExpiresAt: 220_000 }, 100_000)).toBe(true);
+    expect(isFilePartRenewDue({ ...base, urlExpiresAt: 250_000 }, 100_000)).toBe(false);
+    expect(isFilePartRenewDue({ ...base, urlExpiresAt: Number.NaN }, 100_000)).toBe(true);
+    expect(isFilePartRenewDue(base, 100_000)).toBe(true);
+    expect(isFilePartRenewDue({ url: `${R2_URL}/a.png`, mime: 'image/png' }, 100_000)).toBe(false);
+    expect(
+      isFilePartRenewDue({ ...base, urlExpiresAt: 220_000, renewRetryAt: 150_000 }, 100_000)
+    ).toBe(false);
+    expect(
+      isFilePartRenewDue({ ...base, urlExpiresAt: 220_000, renewRetryAt: 150_000 }, 150_000)
+    ).toBe(true);
+    expect(
+      isFilePartRenewDue({ ...base, urlExpiresAt: 220_000, renewRetryAt: Number.NaN }, 100_000)
+    ).toBe(true);
+    expect(
+      isFilePartRenewDue({ ...base, urlExpiresAt: Number.NaN, renewRetryAt: 150_000 }, 100_000)
+    ).toBe(false);
+    expect(
+      isFilePartRenewDue({ ...base, urlExpiresAt: Number.NaN, renewRetryAt: 150_000 }, 150_000)
+    ).toBe(true);
+
+    expect(getFilePartRenewDueInMs(200_000, 100_000)).toBe(0);
+    expect(getFilePartRenewDueInMs(220_000, 100_000)).toBe(0);
+    expect(getFilePartRenewDueInMs(250_000, 100_000)).toBe(30_000);
+    expect(getFilePartRenewDueInMs(Number.NEGATIVE_INFINITY, 100_000)).toBe(0);
+  });
+
   it('indexes retry backoff without replacing the actual expiry or hiding siblings', async () => {
     const renderers: TestRenderer.ReactTestRenderer[] = [];
     cacheRenewable('part-a', 'a.png', 1_000);
@@ -721,8 +763,14 @@ describe('renewable deadline index', () => {
     expect(failed).not.toHaveProperty('renewing');
     expect(getEarliestRenewableExpiresAt()).toBe(2_500);
     expect(listDueFilePartCacheEntries(3_000).map(({ partId }) => partId)).toEqual(['part-b']);
+    expect(listDueFilePartRenewals(3_000).map(({ partId }) => partId)).toEqual(['part-b']);
     expect(
       listDueFilePartCacheEntries(5_000 + 120_000)
+        .map(({ partId }) => partId)
+        .toSorted()
+    ).toEqual(['part-a', 'part-b']);
+    expect(
+      listDueFilePartRenewals(5_000)
         .map(({ partId }) => partId)
         .toSorted()
     ).toEqual(['part-a', 'part-b']);
@@ -913,6 +961,21 @@ describe('useFilePartCache', () => {
     expect(getFilePartCacheEntry('part-b')).toBeUndefined();
 
     renderer.unmount();
+  });
+
+  it('keeps mounted subscribers registered across a cache reset', async () => {
+    const renderer = await mountProbe('part-reset');
+    expect(hasActiveFilePartSubscribers('part-reset')).toBe(true);
+    expect(hasAnyActiveFilePartSubscribers()).toBe(true);
+
+    __resetFilePartCacheForTests();
+
+    expect(hasActiveFilePartSubscribers('part-reset')).toBe(true);
+    expect(hasAnyActiveFilePartSubscribers()).toBe(true);
+
+    renderer.unmount();
+    expect(hasActiveFilePartSubscribers('part-reset')).toBe(false);
+    expect(hasAnyActiveFilePartSubscribers()).toBe(false);
   });
 });
 

@@ -1,6 +1,7 @@
 import { useQuery } from '@tanstack/react-query';
 
 import { isPersonal } from '@/lib/code-reviewer-config';
+import { SETTLE_WHILE_OFFLINE } from '@/lib/query/settle-while-offline';
 import { useTRPC } from '@/lib/trpc';
 
 export type ReviewComputeRepositoryType = 'github' | 'gitlab' | 'bitbucket';
@@ -23,5 +24,6 @@ export function useReviewComputeOffers(
       capability: 'review',
     }),
     enabled: enabled && !isPersonal(scope),
+    ...SETTLE_WHILE_OFFLINE,
   });
 }

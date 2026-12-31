@@ -9,7 +9,6 @@ import {
   rmSync,
   writeFileSync,
 } from 'node:fs';
-import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { fileURLToPath } from 'node:url';
 
@@ -32,7 +31,10 @@ type RunResult = {
 };
 
 function runBuild({ cargoNdkInstalled }: { cargoNdkInstalled: boolean }): RunResult {
-  const root = mkdtempSync(join(tmpdir(), 'build-android-'));
+  // Keep the temp root on the workspace filesystem: the fake toolchain
+  // binaries written under it must stay executable even when TMPDIR is noexec.
+  mkdirSync(join(moduleDir, '.tmp'), { recursive: true });
+  const root = mkdtempSync(join(moduleDir, '.tmp', 'build-android-'));
   directories.push(root);
   const home = join(root, 'home');
   const scriptsDir = join(root, 'module', 'scripts');
@@ -79,15 +81,20 @@ function runBuild({ cargoNdkInstalled }: { cargoNdkInstalled: boolean }): RunRes
   writeFileSync(join(rustDir, 'uniffi-bindgen', 'Cargo.toml'), '');
   writeFileSync(join(rustDir, 'uniffi-bindgen.toml'), '');
 
-  // The temp tree can live on a noexec filesystem, so the stubbed tools are
-  // shell functions sourced by BASH_ENV rather than executable files.
-  const logPathBash = JSON.stringify(logPath);
+  // Define the toolchain doubles as shell functions sourced through BASH_ENV
+  // instead of executable files in the temp directory: tmpdir can be mounted
+  // noexec, while bash still reads a script file from it.
   writeFileSync(
     bashEnvPath,
     [
-      `rustup() { printf '%s %s\\n' 'rustup' "$*" >> ${logPathBash}; }`,
-      `cargo() { printf '%s %s\\n' 'cargo' "$*" >> ${logPathBash}; mkdir -p ${JSON.stringify(jniDir)} ${JSON.stringify(kotlinOutDir)}; }`,
+      'log_write() { printf \'%s %s\\n\' "$1" "$2" >> "$KILO_SSH_BUILD_LOG"; }',
+      'rustup() { log_write rustup "$*"; }',
+      'cargo() {',
+      '  log_write cargo "$*"',
+      '  mkdir -p "$KILO_SSH_JNI_DIR" "$KILO_SSH_KOTLIN_OUT_DIR"',
+      '}',
       cargoNdkInstalled ? 'cargo-ndk() { :; }' : '',
+      '',
     ].join('\n')
   );
 
@@ -98,6 +105,9 @@ function runBuild({ cargoNdkInstalled }: { cargoNdkInstalled: boolean }): RunRes
       ANDROID_NDK_HOME: ndkDir,
       PATH: '/usr/bin:/bin',
       BASH_ENV: bashEnvPath,
+      KILO_SSH_BUILD_LOG: logPath,
+      KILO_SSH_JNI_DIR: jniDir,
+      KILO_SSH_KOTLIN_OUT_DIR: kotlinOutDir,
     },
     stdio: 'pipe',
   });

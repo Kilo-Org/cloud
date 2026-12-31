@@ -1518,8 +1518,14 @@ describe('CreditPurchaseScreen', () => {
       },
     ];
 
-    const measured: { state: string; amount: number; caption: number; captionSlotText: string }[] =
-      [];
+    const measured: {
+      state: string;
+      amount: number;
+      caption: number;
+      captionSlotText: string;
+      skeletonClass: string;
+      failureVariant: unknown;
+    }[] = [];
     /* eslint-disable no-await-in-loop -- each scenario mutates the shared read state */
     for (const scenario of cases) {
       creditBlocks.state = 'pending';
@@ -1533,11 +1539,22 @@ describe('CreditPurchaseScreen', () => {
       if (!card) {
         throw new Error(`expected the screen in ${scenario.state}`);
       }
+      const expirySlot = slotOf(card, 'credit-expiry-slot');
+      if (!expirySlot) {
+        throw new Error(`expected the expiry slot in ${scenario.state}`);
+      }
+      const skeleton = expirySlot.findAll(node => String(node.type) === 'Skeleton')[0];
+      const failureText = expirySlot.findAll(
+        node => Object.is(node.type, 'Text') && node.props.children === 'Credit expiry unavailable.'
+      )[0];
       measured.push({
         state: scenario.state,
         amount: heightOf(slotOf(card, 'credit-balance-slot')),
-        caption: heightOf(slotOf(card, 'credit-expiry-slot')),
-        captionSlotText: textOf(slotOf(card, 'credit-expiry-slot')),
+        caption: heightOf(expirySlot),
+        captionSlotText: textOf(expirySlot),
+        skeletonClass:
+          typeof skeleton?.props.className === 'string' ? skeleton.props.className : '',
+        failureVariant: failureText?.props.variant,
       });
       unmount();
       vi.clearAllMocks();
@@ -1598,6 +1615,9 @@ describe('CreditPurchaseScreen', () => {
     // the amount keeps one line: both are the text's own box, so the card's
     // padding stays balanced.
     expect(captions.filter(text => text.length > 0)).toHaveLength(cases.length - 1);
+    expect(measured[0]?.skeletonClass).toContain('h-4');
+    expect(measured[0]?.skeletonClass).toContain('bg-muted-soft');
+    expect(measured[3]?.failureVariant).toBe('caption');
 
     // The failed read's retry carries the whole touch target on its own box
     // instead of a `hitSlop`, and its negative vertical margins cancel the

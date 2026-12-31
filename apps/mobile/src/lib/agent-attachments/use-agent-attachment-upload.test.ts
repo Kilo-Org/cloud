@@ -1025,6 +1025,34 @@ describe('uploadPending', () => {
     renderer.unmount();
   });
 
+  it('retries a restored failed attachment instead of discarding it as stale', async () => {
+    const renderer = await mountHook();
+    const restored = makeAttachment({
+      id: 'restored-failed',
+      status: 'error',
+      terminal: false,
+      progress: null,
+    });
+    await act(async () => {
+      hookApi().restoreChips([restored]);
+      await settle();
+    });
+
+    await act(async () => {
+      hookApi().retryAttachment(restored.id);
+      await settle();
+    });
+    expect(hoisted.uploadOne).toHaveBeenCalledTimes(1);
+
+    await act(async () => {
+      resolveUpload?.({ key: 'org/2026/08/uuid/doc.pdf' });
+      await settle();
+    });
+    expect(hookApi().attachments[0]?.status).toBe('uploaded');
+    expect(hoisted.announceForA11y).toHaveBeenCalledTimes(1);
+    renderer.unmount();
+  });
+
   it('rotates the upload path and submission messageUuid after commitSent', async () => {
     const renderer = await mountHook();
     await addDocument();

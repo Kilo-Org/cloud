@@ -1,3 +1,4 @@
+import { waitField } from '@kilocode/harness-sdk/core';
 import { z } from 'zod';
 
 import { formatNumber } from '@/lib/format';
@@ -37,8 +38,7 @@ export function viewHeightOf(reported: number | undefined): number {
  * is what the server itself read.
  */
 export function viewArguments(input: Readonly<Record<string, unknown>>) {
-  const arguments_ = { ...input };
-  delete arguments_.wait;
+  const { [waitField]: _wait, ...arguments_ } = input;
   return arguments_;
 }
 

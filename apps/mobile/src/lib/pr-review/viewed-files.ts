@@ -9,17 +9,16 @@ import {
 
 import { writeAccountMetadata } from '@/lib/auth/account-metadata-write';
 import {
-  deletePendingClearMarker,
   deleteStoredValueWithRetry,
-  readPendingClearMarker,
   readStoredValueForUpdate,
-  writePendingClearMarker,
   writeStoredValueSafe,
 } from '@/lib/auth/secure-store-value';
 import { chainSave } from '@/lib/hooks/save-chain';
 import { providerPrTriple } from '@/lib/pr-review/provider-pr-ref';
 import { PR_REVIEW_VIEWED_KEY } from '@/lib/storage-keys';
 import { captureTelemetry } from '@/lib/telemetry/error-sink';
+
+import { createPrReviewStoreFence } from './pr-review-store-fence';
 
 type ViewedFileEntry = {
   headSha: string;
@@ -43,16 +42,6 @@ const VIEWED_FILES_CACHE_TTL_MS = 60_000;
 const SHARD_READ_MAX_ATTEMPTS = 5;
 const KV_CLEAR_RETRY_DELAYS_MS = [250, 500, 1000] as const;
 const VIEWED_PATHS_SCOPE = `${PR_REVIEW_VIEWED_KEY}:paths`;
-const LEGACY_MIGRATION_SCOPE = `${PR_REVIEW_VIEWED_KEY}:legacy-migration`;
-const LEGACY_MIGRATION_MARKER_KEY = 'migrated';
-const DURABLE_LEGACY_MIGRATION_MARKER_KEY = `${PR_REVIEW_VIEWED_KEY}-legacy-migration-done`;
-const CLEAR_PENDING_MARKER_KEY = `${PR_REVIEW_VIEWED_KEY}-clear-pending`;
-const CLEAR_FENCE_SCOPE = `${PR_REVIEW_VIEWED_KEY}:clear-fence`;
-const CLEAR_FENCE_KEY = 'pending';
-// In-memory queue for fence writes and removals. Clears and read-side fence
-// reconciliation both mutate the two fence stores, so serializing them keeps a
-// stale reconciliation from deleting a fence a newer failed clear just wrote.
-const CLEAR_FENCE_CHAIN_KEY = `${PR_REVIEW_VIEWED_KEY}:clear-fence-chain`;
 
 /** The encrypted-KV calls this module uses, kept structural so the lazy import
  * never pulls the native SQLCipher chain into this module's types. */
@@ -488,7 +477,7 @@ async function writeLegacyMapToKv(
     // The shards landed; record a durable marker so a failed legacy-key delete
     // cannot replay this map over newer shards on the next launch. If neither
     // marker store accepts it, fail closed instead of reporting success.
-    if (!(await markLegacyMigration(kv))) {
+    if (!(await storeFence.markLegacyMigration(kv))) {
       return 'error';
     }
   }
@@ -499,166 +488,7 @@ async function writeLegacyMapToKv(
   return 'ok';
 }
 
-type LegacyMigrationMarkerStatus = 'present' | 'absent' | 'unreadable';
-
-async function readLegacyMigrationMarker(kv: ViewedFilesKv): Promise<LegacyMigrationMarkerStatus> {
-  const durable = await readPendingClearMarker(DURABLE_LEGACY_MIGRATION_MARKER_KEY);
-  if (durable.status === 'unreadable') {
-    // A marker that cannot be read cannot prove the legacy map was already
-    // consumed; fail closed instead of replaying it over newer state.
-    return 'unreadable';
-  }
-  if (durable.value !== null) {
-    return 'present';
-  }
-  try {
-    const fallback = await kv.getItem(LEGACY_MIGRATION_SCOPE, LEGACY_MIGRATION_MARKER_KEY);
-    return fallback !== null ? 'present' : 'absent';
-  } catch {
-    return 'unreadable';
-  }
-}
-
-async function markLegacyMigration(kv: ViewedFilesKv | null): Promise<boolean> {
-  if (await writePendingClearMarker(DURABLE_LEGACY_MIGRATION_MARKER_KEY)) {
-    return true;
-  }
-  if (!kv) {
-    return false;
-  }
-  try {
-    await kv.setItem(LEGACY_MIGRATION_SCOPE, LEGACY_MIGRATION_MARKER_KEY, '1');
-    return true;
-  } catch {
-    return false;
-  }
-}
-
-// Persists the clear fence in the durable SecureStore marker, falling back to
-// a separate encrypted-KV scope when the keychain refuses the write. The
-// fence scope survives `clearScope(PR_REVIEW_VIEWED_KEY)`, so a failed scope
-// clear cannot delete the record that proves it failed.
-function writeClearFence(kv: ViewedFilesKv | null): Promise<boolean> {
-  return chainSave(CLEAR_FENCE_CHAIN_KEY, async () => {
-    if (await writePendingClearMarker(CLEAR_PENDING_MARKER_KEY)) {
-      return true;
-    }
-    if (!kv) {
-      return false;
-    }
-    try {
-      await kv.setItem(CLEAR_FENCE_SCOPE, CLEAR_FENCE_KEY, '1');
-      return true;
-    } catch {
-      return false;
-    }
-  });
-}
-
-type ClearFenceStatus = 'present' | 'absent' | 'unreadable';
-
-async function readClearFence(kv: ViewedFilesKv | null): Promise<ClearFenceStatus> {
-  const durable = await readPendingClearMarker(CLEAR_PENDING_MARKER_KEY);
-  if (durable.status === 'unreadable') {
-    return 'unreadable';
-  }
-  if (durable.value !== null) {
-    return 'present';
-  }
-  if (!kv) {
-    return 'absent';
-  }
-  try {
-    const fallback = await kv.getItem(CLEAR_FENCE_SCOPE, CLEAR_FENCE_KEY);
-    return fallback !== null ? 'present' : 'absent';
-  } catch {
-    return 'unreadable';
-  }
-}
-
-// Removes both fence stores and reports whether both removals landed. A clear
-// that successfully deleted its data but could not remove the fence leaves the
-// marker for the next launch's reconciliation instead of failing the clear.
-// Runs on the fence queue so a clear's new fence write and a read-side removal
-// are ordered; when `guardEpoch` is provided the removal also aborts if a later
-// account-boundary clear started, so stale reconciliation never removes a newer
-// clear's fence.
-function clearClearFence(kv: ViewedFilesKv | null, guardEpoch?: number): Promise<boolean> {
-  return chainSave(CLEAR_FENCE_CHAIN_KEY, async () => {
-    const fenceIsStale = (): boolean => guardEpoch !== undefined && guardEpoch !== clearEpoch;
-    if (fenceIsStale()) {
-      return false;
-    }
-    const durable = await readPendingClearMarker(CLEAR_PENDING_MARKER_KEY);
-    if (fenceIsStale()) {
-      return false;
-    }
-    if (durable.status === 'unreadable') {
-      return false;
-    }
-    if (!kv) {
-      // Without KV we cannot inspect or clear the fallback fence. A durable
-      // fence that survived a failed KV clear still guards shards we cannot
-      // verify, so leave it for a launch where encrypted KV loads.
-      return durable.value === null;
-    }
-    let fencePresent = false;
-    try {
-      fencePresent = (await kv.getItem(CLEAR_FENCE_SCOPE, CLEAR_FENCE_KEY)) !== null;
-    } catch {
-      return false;
-    }
-    if (fenceIsStale()) {
-      return false;
-    }
-    let durableCleared = true;
-    if (durable.value !== null) {
-      durableCleared = await deletePendingClearMarker(CLEAR_PENDING_MARKER_KEY);
-    }
-    if (fenceIsStale()) {
-      return false;
-    }
-    if (!fencePresent) {
-      return durableCleared;
-    }
-    try {
-      await kv.clearScope(CLEAR_FENCE_SCOPE);
-      return durableCleared;
-    } catch {
-      return false;
-    }
-  });
-}
-
-type ClearedScopeStatus = 'empty' | 'non-empty' | 'unreadable';
-
-// Proves whether a fence-protected clear actually landed: no shard survived in
-// the KV scope and no legacy map survived in SecureStore. Without KV the shard
-// scope cannot be inspected, and any read failure cannot prove the previous
-// account's data is gone; both report `unreadable` so callers fail closed
-// transiently instead of latching or removing the fence.
-async function clearedScopeStatus(kv: ViewedFilesKv | null): Promise<ClearedScopeStatus> {
-  if (!kv) {
-    return 'unreadable';
-  }
-  try {
-    const entries = await kv.listEntries(PR_REVIEW_VIEWED_KEY);
-    if (entries.length > 0) {
-      return 'non-empty';
-    }
-    const pathEntries = await kv.listEntries(VIEWED_PATHS_SCOPE);
-    if (pathEntries.length > 0) {
-      return 'non-empty';
-    }
-  } catch {
-    return 'unreadable';
-  }
-  const legacy = await readStoredValueForUpdate(PR_REVIEW_VIEWED_KEY);
-  if (legacy.status === 'unreadable') {
-    return 'unreadable';
-  }
-  return legacy.value === null || legacy.value.length === 0 ? 'empty' : 'non-empty';
-}
+const storeFence = createPrReviewStoreFence(PR_REVIEW_VIEWED_KEY, [VIEWED_PATHS_SCOPE]);
 
 function isClearLatched(): boolean {
   return clearBlocked;
@@ -668,7 +498,7 @@ async function reconcileClearFence(
   startClearEpoch: number,
   kv: ViewedFilesKv | null
 ): Promise<boolean> {
-  const fence = await readClearFence(kv);
+  const fence = await storeFence.readClearFence(kv);
   if (startClearEpoch !== clearEpoch) {
     return true;
   }
@@ -684,7 +514,7 @@ async function reconcileClearFence(
   // A fence survived. If the data it guarded is actually gone, the clear
   // landed (only its marker outlived it) and the stale fence must not block
   // the next account's reads; remove it and continue.
-  const cleared = await clearedScopeStatus(kv);
+  const cleared = await storeFence.clearedScopeStatus(kv);
   if (startClearEpoch !== clearEpoch) {
     return true;
   }
@@ -703,7 +533,7 @@ async function reconcileClearFence(
     clearMarkerChecked = true;
     return true;
   }
-  if (!(await clearClearFence(kv, startClearEpoch))) {
+  if (!(await storeFence.clearClearFence(kv, () => startClearEpoch !== clearEpoch))) {
     // The fence could not be removed, so writes must stay blocked and a later
     // call must retry removal instead of treating the fence as checked.
     return true;
@@ -769,7 +599,7 @@ async function runLegacyMigrationForRead(
   if (await isClearBlocked(startClearEpoch, kv)) {
     return 'error';
   }
-  const marker = await readLegacyMigrationMarker(kv);
+  const marker = await storeFence.readLegacyMigrationMarker(kv);
   if (marker === 'unreadable') {
     return 'error';
   }
@@ -844,7 +674,7 @@ async function migrateLegacyInChain(
   if (await isClearBlocked(startClearEpoch, kv)) {
     return 'error';
   }
-  const marker = await readLegacyMigrationMarker(kv);
+  const marker = await storeFence.readLegacyMigrationMarker(kv);
   if (marker === 'unreadable') {
     return 'error';
   }
@@ -1612,12 +1442,12 @@ export async function clearViewedFiles(): Promise<void> {
         // surviving legacy map must never migrate into the cleared scope.
         clearBlocked = true;
         clearMarkerChecked = true;
-        const clearFencePersisted = await writeClearFence(kv);
+        const clearFencePersisted = await storeFence.writeClearFence(kv);
         let legacyMarkerPersisted = true;
         if (legacyDeleteFailed) {
           // A surviving legacy map must never migrate into the cleared scope;
           // record its consumption in both marker stores.
-          legacyMarkerPersisted = await markLegacyMigration(kv);
+          legacyMarkerPersisted = await storeFence.markLegacyMigration(kv);
         }
         if (!clearFencePersisted || !legacyMarkerPersisted) {
           captureTelemetry({
@@ -1640,7 +1470,7 @@ export async function clearViewedFiles(): Promise<void> {
       // markers. A refused marker removal leaves the fence in place, so the
       // fence check stays unchecked: the next read or toggle retries removal
       // and no new shard is written under the surviving fence.
-      const fenceCleared = await clearClearFence(kv);
+      const fenceCleared = await storeFence.clearClearFence(kv);
       clearBlocked = false;
       clearMarkerChecked = fenceCleared;
       if (!fenceCleared) {

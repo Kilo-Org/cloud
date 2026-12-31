@@ -16,6 +16,7 @@ const mocks = vi.hoisted(() => {
     segments: ['(app)', '(tabs)', '(0_home)'] as string[],
     stale: false as boolean | undefined,
     postHogReady: true,
+    clientGeneration: 0,
   };
   const readyListeners = new Set<() => void>();
   const navStateListeners = new Set<() => void>();
@@ -63,6 +64,8 @@ vi.mock('expo-router', () => ({
 vi.mock('@/lib/analytics/posthog', () => ({
   captureScreen: mocks.captureScreen,
   isPostHogReady: () => mocks.state.postHogReady,
+  livePostHogClient: () =>
+    mocks.state.postHogReady ? { generation: mocks.state.clientGeneration } : null,
   subscribeToPostHogReady: (listener: () => void) => mocks.subscribePostHogReady(listener),
 }));
 
@@ -113,6 +116,9 @@ function advance(ms: number): void {
 
 function flipPostHogReady(ready: boolean): void {
   act(() => {
+    if (ready) {
+      mocks.state.clientGeneration = currentGeneration();
+    }
     mocks.setPostHogReady(ready);
   });
 }
@@ -125,6 +131,7 @@ describe('useScreenTracking generation subscription', () => {
     mocks.state.segments = ['(app)', '(tabs)', '(0_home)'];
     mocks.state.stale = false;
     mocks.state.postHogReady = true;
+    mocks.state.clientGeneration = 0;
     mocks.captureScreen.mockReset();
     mocks.decide.mockReset();
   });
@@ -178,6 +185,26 @@ describe('useScreenTracking generation subscription', () => {
 
     // The polling interval this hook used to own is gone.
     expect(intervalSpy).not.toHaveBeenCalled();
+  });
+
+  it('does not capture at mount from a ready client under an older generation', () => {
+    setTelemetryDecision('acct-1', true);
+    setTelemetryDecision('acct-2', true);
+    expect(currentGeneration()).toBe(1);
+
+    // The live client still belongs to account 1 when the hook mounts under
+    // account 2's generation. It must not capture or consume the dedupe slot.
+    mocks.state.clientGeneration = 0;
+    mount();
+    advance(SCREEN_TRACKING_SETTLE_DEBOUNCE_MS);
+
+    expect(mocks.captureScreen).not.toHaveBeenCalled();
+
+    flipPostHogReady(false);
+    flipPostHogReady(true);
+
+    expect(mocks.captureScreen).toHaveBeenCalledTimes(1);
+    expect(mocks.captureScreen).toHaveBeenCalledWith(HOME);
   });
 
   it('does not re-evaluate on a repeated decision for the same account', () => {

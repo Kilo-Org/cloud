@@ -1,7 +1,6 @@
 /* eslint-disable import/no-nodejs-modules -- the build script test runs bash in an isolated temp root */
 import { execFileSync } from 'node:child_process';
 import { copyFileSync, mkdirSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from 'node:fs';
-import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { fileURLToPath } from 'node:url';
 
@@ -25,7 +24,10 @@ function runBuild(options?: { deviceTarget?: string; simTargets?: string[] }): {
 } {
   const deviceTarget = options?.deviceTarget ?? DEFAULT_DEVICE_TARGET;
   const simTargets = options?.simTargets ?? DEFAULT_SIM_TARGETS;
-  const root = mkdtempSync(join(tmpdir(), 'build-ios-'));
+  // Keep the temp root on the workspace filesystem so nothing depends on
+  // executable permissions under TMPDIR.
+  mkdirSync(join(moduleDir, '.tmp'), { recursive: true });
+  const root = mkdtempSync(join(moduleDir, '.tmp', 'build-ios-'));
   directories.push(root);
   const home = join(root, 'home');
   const scriptsDir = join(root, 'module', 'scripts');
@@ -45,19 +47,19 @@ function runBuild(options?: { deviceTarget?: string; simTargets?: string[] }): {
   writeFileSync(join(rustDir, 'uniffi-bindgen', 'Cargo.toml'), '');
   writeFileSync(join(rustDir, 'uniffi-bindgen.toml'), '');
 
-  // The temp tree can live on a noexec filesystem, so the stubbed tools are
-  // shell functions sourced by BASH_ENV rather than executable files.
-  const logPathBash = JSON.stringify(logPath);
-  const record = (name: string): string =>
-    `${name}() { printf '%s %s\\n' '${name}' "$*" >> ${logPathBash}; }`;
+  // Define the toolchain doubles as shell functions sourced through BASH_ENV
+  // instead of executable files in the temp directory: tmpdir can be mounted
+  // noexec, while bash still reads a script file from it.
   writeFileSync(
     bashEnvPath,
     [
       'uname() { echo Darwin; }',
-      record('rustup'),
-      record('cargo'),
-      record('lipo'),
-      record('xcodebuild'),
+      'log_write() { printf \'%s %s\\n\' "$1" "$2" >> "$KILO_SSH_BUILD_LOG"; }',
+      'rustup() { log_write rustup "$*"; }',
+      'cargo() { log_write cargo "$*"; }',
+      'lipo() { log_write lipo "$*"; }',
+      'xcodebuild() { log_write xcodebuild "$*"; }',
+      '',
     ].join('\n')
   );
 
@@ -68,6 +70,7 @@ function runBuild(options?: { deviceTarget?: string; simTargets?: string[] }): {
         HOME: home,
         PATH: '/usr/bin:/bin',
         BASH_ENV: bashEnvPath,
+        KILO_SSH_BUILD_LOG: logPath,
       },
       stdio: 'pipe',
     });

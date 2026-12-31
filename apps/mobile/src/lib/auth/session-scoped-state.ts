@@ -25,8 +25,6 @@ import { clearSettingsToolsEnabled } from '@/lib/chat/settings-tools-switch';
 import { clearScopeNames, waitForScopeNamesClear } from '@/lib/code-reviewer-scope-name';
 import { clearDocumentPreviewCache } from '@/lib/document-preview';
 import { clearFormDrafts } from '@/lib/form-draft';
-import { clearCouncilSaveSenders } from '@/lib/hooks/council-save-senders';
-import { clearRepoSelectionSenders } from '@/lib/hooks/repo-selection-senders';
 import { clearReviewConfigSaveSenders } from '@/lib/hooks/review-config-save-senders';
 import { clearCodeReviewerAnalyticsFilters } from '@/lib/hooks/use-code-reviewer-analytics-filters';
 import {
@@ -276,15 +274,9 @@ export async function clearSessionScopedState(): Promise<void> {
     clearSessionAutoApprove,
     clearSessionPreviewStore,
     durableClear(forgetMcpState, waitForMcpStateClears),
-    // The debounced repository selection keeps a pending toggle, its timer, and
-    // the server baseline it diffs against, so the account boundary drops them
-    // with the other account-scoped members.
-    clearRepoSelectionSenders,
-    // The debounced council save keeps the same pending intent, timer, and
-    // server baseline, so the account boundary drops them too.
-    clearCouncilSaveSenders,
-    // The debounced reviewer config save keeps a merged pending patch, its
-    // timer, and rollback baseline, so the account boundary drops them too.
+    // The debounced reviewer config saves (general config, repository
+    // selection, and council) share one registry keyed by scope+platform, so
+    // this drops every pending patch, intent, timer, and server baseline.
     clearReviewConfigSaveSenders,
     clearUserSessionTitles,
     clearSessionGoalCollapseState,

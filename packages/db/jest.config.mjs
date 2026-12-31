@@ -33,7 +33,7 @@ const ignoredSuites = explicitSchemaSuiteRun
 export default {
   testEnvironment: 'node',
   transform: {
-    '^.+\\.(t|j)sx?$': [
+    '^.+\\.[cm]?[jt]sx?$': [
       '@swc/jest',
       {
         jsc: {

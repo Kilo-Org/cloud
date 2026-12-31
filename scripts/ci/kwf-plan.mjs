@@ -734,11 +734,12 @@ function buildTasksFromObligations({
       const isTestFile = WEB_TEST_FILE_RE.test(file) || file.includes('/__tests__/');
       const shardTotal = isTestFile ? 1 : RELATED_WEB_SOURCE_SHARD_TOTAL;
       for (let shard = 1; shard <= shardTotal; shard++) {
+        const obligation = shardTotal === 1 ? row.id : `${row.id}/shard-${shard}`;
         addTask({
-          key: shardTotal === 1 ? `ci/${row.id}` : `ci/${row.id}/shard-${shard}`,
+          key: `ci/${obligation}`,
           suite: 'ci',
           profile: row.profile.lane,
-          obligations: [row.id],
+          obligations: [obligation],
           timeoutSeconds: TIMEOUT_SECONDS.webTest,
           input: {
             kind: 'web-test-shard',
@@ -1044,41 +1045,6 @@ function makeCatalogTasks({ catalogSelection, event }, addTask) {
   });
 }
 
-function isRelatedWebShardPartition(obligation, coveringTasks) {
-  if (coveringTasks.length < 2) return false;
-  let total = null;
-  let file = null;
-  const shards = new Set();
-  for (const task of coveringTasks) {
-    const input = task.input;
-    if (
-      task.suite !== 'ci' ||
-      input?.kind !== 'web-test-shard' ||
-      input.mode !== 'related' ||
-      !Array.isArray(input.files) ||
-      input.files.length !== 1 ||
-      typeof input.files[0] !== 'string' ||
-      obligation !== `web-test/file:${input.files[0]}` ||
-      !Number.isInteger(input.shard) ||
-      !Number.isInteger(input.shardTotal) ||
-      input.shardTotal < 2 ||
-      input.shard < 1 ||
-      input.shard > input.shardTotal
-    ) {
-      return false;
-    }
-    if (total === null) total = input.shardTotal;
-    if (file === null) file = input.files[0];
-    if (total !== input.shardTotal || file !== input.files[0]) return false;
-    shards.add(input.shard);
-  }
-  if (coveringTasks.length !== total || shards.size !== total) return false;
-  for (let shard = 1; shard <= total; shard++) {
-    if (!shards.has(shard)) return false;
-  }
-  return true;
-}
-
 function suiteDispositions(suites) {
   const result = [];
   for (const name of SUITE_NAMES) {
@@ -1380,28 +1346,36 @@ export function validateNativePlan(plan) {
       } catch {
         problems.push(`task ${task.key} input is not JSON-serializable`);
       }
+      if (task.input.kind === 'web-test-shard') {
+        const { shard, shardTotal } = task.input;
+        if (
+          !Number.isInteger(shard) ||
+          !Number.isInteger(shardTotal) ||
+          shardTotal < 1 ||
+          shard < 1 ||
+          shard > shardTotal
+        ) {
+          problems.push(`task ${task.key} has invalid web-test-shard shard ${shard}/${shardTotal}`);
+        }
+      }
     }
   }
   if (edges > MAX_EDGES) problems.push(`dependency edges exceed ${MAX_EDGES}`);
   // Coverage and dependency validation.
-  const coveredByTasks = new Map();
+  const coveredByTask = new Map();
   for (const task of plan.tasks) {
     if (typeof task !== 'object' || task === null || Array.isArray(task)) continue;
     if (!Array.isArray(task.obligations)) continue;
     for (const obligation of task.obligations) {
-      const covering = coveredByTasks.get(obligation);
-      if (covering) covering.push(task);
-      else coveredByTasks.set(obligation, [task]);
-    }
-  }
-  for (const [obligation, covering] of coveredByTasks) {
-    if (covering.length > 1 && !isRelatedWebShardPartition(obligation, covering)) {
-      problems.push(`obligation ${obligation} is covered by multiple tasks`);
+      if (coveredByTask.has(obligation)) {
+        problems.push(`obligation ${obligation} is covered by multiple tasks`);
+      }
+      coveredByTask.set(obligation, task.key);
     }
   }
   for (const [suiteName, obligations] of suiteObligations) {
     for (const obligation of obligations) {
-      if (!coveredByTasks.has(obligation)) {
+      if (!coveredByTask.has(obligation)) {
         problems.push(`obligation ${obligation} of suite ${suiteName} has no task`);
       }
     }

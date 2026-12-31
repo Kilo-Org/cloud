@@ -1255,6 +1255,54 @@ describe('streamed conversation updates', () => {
     expect(finalizedDetails?.open).toBe(true);
     expect(paragraph?.textContent).toBe('final thought');
   });
+
+  it('updates multi-block streamed markdown from the conversation atom and reconciles on finalization', () => {
+    const message: Extract<AgentConversationEvent, { readonly type: 'message' }> = {
+      id: 'assistant-multi-block',
+      role: 'assistant',
+      text: '',
+      type: 'message',
+    };
+
+    store.set(streamingAssistantTextAtomFamily('conversation-1'), {
+      eventId: message.id,
+      text: '# Draft\n\n- one\n- two',
+    });
+    const view = render(
+      createElement(AgentConversationItemView, {
+        conversationId: 'conversation-1',
+        item: { event: message, type: 'event' as const },
+        streamingMessageId: message.id,
+      })
+    );
+    const markdown = view.container.querySelector('.agent-message-markdown');
+    expect(view.container.querySelector('h1')?.textContent).toBe('Draft');
+    expect(view.container.querySelectorAll('li')).toHaveLength(2);
+
+    act(() => {
+      store.set(streamingAssistantTextAtomFamily('conversation-1'), {
+        eventId: message.id,
+        text: '# Draft\n\n- one\n- two\n\n```js\nconst x = 1;\n```',
+      });
+    });
+    expect(view.container.querySelector('pre code')?.textContent).toBe('const x = 1;\n');
+
+    const finalized: Extract<AgentConversationEvent, { readonly type: 'message' }> = {
+      ...message,
+      text: '# Final\n\n- done',
+    };
+    view.rerender(
+      createElement(AgentConversationItemView, {
+        conversationId: 'conversation-1',
+        item: { event: finalized, type: 'event' as const },
+      })
+    );
+
+    expect(view.container.querySelector('.agent-message-markdown')).toBe(markdown);
+    expect(view.container.querySelector('h1')?.textContent).toBe('Final');
+    expect(view.container.querySelectorAll('li')).toHaveLength(1);
+    store.set(streamingAssistantTextAtomFamily('conversation-1'), undefined);
+  });
 });
 
 const renderPanelWithVisibility = (isVisible: boolean) =>

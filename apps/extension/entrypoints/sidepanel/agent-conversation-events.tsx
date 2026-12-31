@@ -4,7 +4,7 @@ import { atom, useAtomValue } from 'jotai';
 import type { Atom } from 'jotai';
 import { Loader2 } from 'lucide-react';
 import type { JSX, ReactNode } from 'react';
-import { isValidElement, memo } from 'react';
+import { createElement, isValidElement, memo, useEffect, useRef } from 'react';
 import type { Components } from 'react-markdown';
 import ReactMarkdown from 'react-markdown';
 import remarkGfm from 'remark-gfm';
@@ -146,6 +146,535 @@ const createAssistantMarkdownComponents = (forceExpanded: boolean): Components =
 const assistantMarkdownComponentsStreaming = createAssistantMarkdownComponents(true);
 const assistantMarkdownComponentsFinalized = createAssistantMarkdownComponents(false);
 
+const STREAMING_MARKDOWN_CACHE_TTL_MS = 60_000;
+const STREAMING_MARKDOWN_MAX_BLOCKS = 512;
+const STREAMING_MARKDOWN_MAX_BLOCK_CHARS = 256 * 1024;
+const CRITICAL_HTML_PATTERN = /<!--|<!\[CDATA\[|<\?|<(?:pre|script|style|textarea)(?=[\s>/]|$)/iu;
+const DEFINITION_LINE_PATTERN = /(?:^|[\s>])\[[^\]]+\]:/u;
+const UNSAFE_PLAIN_MARKDOWN_PATTERN = /[\t\r\\`*_[\]<>#~|&{}/@=]/u;
+
+type FenceCharacter = '`' | '~';
+
+interface OpenFence {
+  readonly char: FenceCharacter;
+  readonly indent: number;
+  readonly info: string;
+  readonly language: string | undefined;
+  readonly length: number;
+  readonly simple: boolean;
+  readonly start: number;
+}
+
+interface CommittedMarkdownBlockData {
+  readonly key: string;
+  readonly source: string;
+}
+
+interface LastMarkdownRender {
+  readonly components: Components;
+  readonly eventId: string;
+  readonly streaming: boolean;
+  readonly text: string;
+}
+
+interface IncrementalMarkdownState {
+  activeSimpleParagraph: boolean;
+  activeStart: number;
+  blocks: CommittedMarkdownBlockData[];
+  committedChars: number;
+  readonly components: Components;
+  containsCarriageReturn: boolean;
+  readonly eventId: string;
+  expiresAt: number;
+  fallback: boolean;
+  readonly generation: number;
+  inFence: OpenFence | null;
+  lastContentEnd: number;
+  lineStart: number;
+  nextBlockKey: number;
+  pendingBlank: boolean;
+  text: string;
+}
+
+let incrementalMarkdownGeneration = 0;
+
+const createIncrementalMarkdownState = (
+  eventId: string,
+  components: Components,
+  now: number
+): IncrementalMarkdownState => {
+  incrementalMarkdownGeneration += 1;
+
+  return {
+    activeSimpleParagraph: false,
+    activeStart: 0,
+    blocks: [],
+    committedChars: 0,
+    components,
+    containsCarriageReturn: false,
+    eventId,
+    expiresAt: now + STREAMING_MARKDOWN_CACHE_TTL_MS,
+    fallback: false,
+    generation: incrementalMarkdownGeneration,
+    inFence: null,
+    lastContentEnd: 0,
+    lineStart: 0,
+    nextBlockKey: 0,
+    pendingBlank: false,
+    text: '',
+  };
+};
+
+const isBlankMarkdownLine = (line: string): boolean => /^[ \t]*$/u.test(line);
+
+const isListMarkerLine = (line: string): boolean =>
+  /^ {0,3}(?:[-+*](?:[ \t]|$)|\d{1,9}[.)](?:[ \t]|$))/u.test(line);
+
+const isTopLevelMarkdownStart = (line: string): boolean => {
+  if (line.length === 0 || line.startsWith(' ') || line.startsWith('\t')) {
+    return false;
+  }
+
+  if (line.startsWith('>') || line.startsWith('<')) {
+    return false;
+  }
+
+  return !isListMarkerLine(line);
+};
+
+const parseOpeningFence = (line: string, start: number): OpenFence | null => {
+  const match = /^( {0,3})(`{3,}|~{3,})(.*)$/u.exec(line);
+
+  if (match === null) {
+    return null;
+  }
+
+  const leadingIndent = match[1] ?? '';
+  const marker = match[2] ?? '';
+  const char: FenceCharacter = marker.startsWith('`') ? '`' : '~';
+  const info = match[3] ?? '';
+  const indent = leadingIndent.length;
+
+  if (char === '`' && info.includes('`')) {
+    return null;
+  }
+
+  const trimmedInfo = info.trim();
+  const simple = indent === 0 && /^[A-Za-z0-9_+.#-]*$/u.test(trimmedInfo);
+
+  return {
+    char,
+    indent,
+    info: trimmedInfo,
+    language: simple && trimmedInfo.length > 0 ? trimmedInfo : undefined,
+    length: marker.length,
+    simple,
+    start,
+  };
+};
+
+const isClosingFenceLine = (line: string, fence: OpenFence): boolean => {
+  const match = /^( {0,3})(`{3,}|~{3,})[ \t]*$/u.exec(line);
+
+  if (match === null) {
+    return false;
+  }
+
+  const marker = match[2] ?? '';
+
+  return marker.startsWith(fence.char) && marker.length >= fence.length;
+};
+
+const commitActiveMarkdownBlock = (state: IncrementalMarkdownState, text: string): void => {
+  if (state.lastContentEnd <= state.activeStart) {
+    return;
+  }
+
+  const source = text.slice(state.activeStart, state.lastContentEnd);
+
+  if (source.trim().length === 0) {
+    return;
+  }
+
+  if (
+    state.blocks.length >= STREAMING_MARKDOWN_MAX_BLOCKS ||
+    state.committedChars + source.length > STREAMING_MARKDOWN_MAX_BLOCK_CHARS
+  ) {
+    state.blocks = [];
+    state.committedChars = 0;
+    state.fallback = true;
+    state.inFence = null;
+    return;
+  }
+
+  state.blocks.push({
+    key: `${state.generation}:${state.nextBlockKey}`,
+    source,
+  });
+  state.nextBlockKey += 1;
+  state.committedChars += source.length;
+};
+
+// eslint-disable-next-line max-params -- The scanner passes precomputed line bounds to avoid rescanning each line.
+const processMarkdownLine = (
+  state: IncrementalMarkdownState,
+  text: string,
+  line: string,
+  lineStart: number,
+  lineEnd: number,
+  nextStart: number
+): void => {
+  if (DEFINITION_LINE_PATTERN.test(line)) {
+    state.fallback = true;
+    state.blocks = [];
+    state.committedChars = 0;
+    state.inFence = null;
+    return;
+  }
+
+  if (state.inFence !== null) {
+    if (isClosingFenceLine(line, state.inFence)) {
+      const closedFence = state.inFence;
+      state.inFence = null;
+      state.lastContentEnd = lineEnd;
+      state.pendingBlank = false;
+
+      if (closedFence.start === state.activeStart) {
+        commitActiveMarkdownBlock(state, text);
+        state.activeStart = nextStart;
+        state.lastContentEnd = nextStart;
+      }
+    } else {
+      state.lastContentEnd = lineEnd;
+      state.pendingBlank = false;
+    }
+
+    return;
+  }
+
+  if (isBlankMarkdownLine(line)) {
+    if (state.lastContentEnd > state.activeStart) {
+      if (state.activeSimpleParagraph) {
+        commitActiveMarkdownBlock(state, text);
+        state.activeStart = nextStart;
+        state.lastContentEnd = nextStart;
+        state.activeSimpleParagraph = false;
+        state.pendingBlank = false;
+      } else {
+        state.pendingBlank = true;
+      }
+    } else {
+      state.activeStart = nextStart;
+      state.lastContentEnd = nextStart;
+    }
+
+    return;
+  }
+
+  if (
+    state.pendingBlank &&
+    state.lastContentEnd > state.activeStart &&
+    isTopLevelMarkdownStart(line)
+  ) {
+    commitActiveMarkdownBlock(state, text);
+    state.activeStart = lineStart;
+    state.lastContentEnd = lineStart;
+    state.activeSimpleParagraph = false;
+  }
+
+  if (state.lastContentEnd <= state.activeStart) {
+    state.activeSimpleParagraph =
+      !isListMarkerLine(line) &&
+      !/^ {0,3}(?:>|<|\|)/u.test(line) &&
+      !/^[ \t]/u.test(line) &&
+      parseOpeningFence(line, lineStart) === null;
+  }
+
+  state.pendingBlank = false;
+  state.lastContentEnd = lineEnd;
+
+  const openingFence = parseOpeningFence(line, lineStart);
+  if (openingFence !== null) {
+    state.inFence = openingFence;
+    state.activeSimpleParagraph = false;
+  }
+};
+
+const updateMarkdownGlobalSwitch = (
+  state: IncrementalMarkdownState,
+  text: string,
+  previousText: string
+): void => {
+  const overlapStart = Math.max(0, previousText.length - 32);
+  const newlyObserved = text.slice(overlapStart);
+
+  if (CRITICAL_HTML_PATTERN.test(newlyObserved)) {
+    state.fallback = true;
+    state.blocks = [];
+    state.committedChars = 0;
+    state.inFence = null;
+    return;
+  }
+
+  const partialLine = text.slice(state.lineStart);
+  const trimmedPartial = partialLine.replace(/^ {0,3}/u, '');
+
+  if (trimmedPartial.startsWith('[') && /^\[[^\]]*\]:/u.test(trimmedPartial)) {
+    state.fallback = true;
+    state.blocks = [];
+    state.committedChars = 0;
+    state.inFence = null;
+  }
+};
+
+const scanIncrementalMarkdownLines = (state: IncrementalMarkdownState, text: string): void => {
+  const lastNewline = text.lastIndexOf('\n');
+
+  while (state.lineStart <= lastNewline) {
+    const newlineIndex = text.indexOf('\n', state.lineStart);
+
+    if (newlineIndex === -1) {
+      return;
+    }
+
+    const rawLine = text.slice(state.lineStart, newlineIndex);
+    const line = rawLine.endsWith('\r') ? rawLine.slice(0, -1) : rawLine;
+    const { lineStart } = state;
+    const nextStart = newlineIndex + 1;
+
+    processMarkdownLine(state, text, line, lineStart, newlineIndex, nextStart);
+    state.lineStart = nextStart;
+
+    if (state.fallback) {
+      return;
+    }
+  }
+};
+
+const getSafePlainParagraphText = (text: string): string | undefined => {
+  if (text.length === 0 || UNSAFE_PLAIN_MARKDOWN_PATTERN.test(text) || /www\./iu.test(text)) {
+    return undefined;
+  }
+
+  const lines = text.split('\n');
+
+  for (const [index, line] of lines.entries()) {
+    if (line.length === 0 || /^[ \t]/u.test(line)) {
+      return undefined;
+    }
+
+    if (/^([-+])(?:[ \t]|$)|^-+[ \t]*$|^\d{1,9}[.)](?:[ \t]|$)/u.test(line)) {
+      return undefined;
+    }
+
+    if (index < lines.length - 1 && /[ \t]$/u.test(line)) {
+      return undefined;
+    }
+  }
+
+  return text.replace(/[ \t]+$/u, '');
+};
+
+const renderOpenFence = (components: Components, fence: OpenFence, text: string): JSX.Element => {
+  const openerLineEnd = text.indexOf('\n', fence.start);
+  const rawCode = text.slice(openerLineEnd + 1);
+  const code = rawCode.length > 0 && !rawCode.endsWith('\n') ? `${rawCode}\n` : rawCode;
+  const languageClassName = fence.language === undefined ? undefined : `language-${fence.language}`;
+  const codeElement = <code className={languageClassName}>{code}</code>;
+
+  if (code.length === 0) {
+    return (
+      <pre>
+        <code className={languageClassName} />
+      </pre>
+    );
+  }
+
+  const PreComponent = components.pre;
+
+  if (PreComponent !== undefined) {
+    return createElement(PreComponent, null, codeElement);
+  }
+
+  return <pre>{codeElement}</pre>;
+};
+
+const CommittedMarkdownBlock = memo(
+  ({
+    components,
+    source,
+  }: {
+    readonly components: Components;
+    readonly source: string;
+  }): JSX.Element => (
+    <ReactMarkdown components={components} remarkPlugins={remarkPlugins}>
+      {source}
+    </ReactMarkdown>
+  )
+);
+CommittedMarkdownBlock.displayName = 'CommittedMarkdownBlock';
+
+const currentMarkdownTime = (): number => Date.now();
+
+const advanceIncrementalMarkdownState = (
+  state: IncrementalMarkdownState,
+  text: string,
+  now: number
+): void => {
+  if (state.text === text) {
+    return;
+  }
+
+  const previousText = state.text;
+  state.text = text;
+  state.expiresAt = now + STREAMING_MARKDOWN_CACHE_TTL_MS;
+
+  if (!state.containsCarriageReturn && text.includes('\r', previousText.length)) {
+    state.containsCarriageReturn = true;
+  }
+
+  if (state.fallback) {
+    return;
+  }
+
+  updateMarkdownGlobalSwitch(state, text, previousText);
+
+  if (!state.fallback) {
+    scanIncrementalMarkdownLines(state, text);
+  }
+};
+
+const IncrementalMarkdown = ({
+  components,
+  conversationId,
+  eventId,
+  streaming,
+  text,
+}: {
+  components: Components;
+  conversationId?: string | undefined;
+  eventId: string;
+  streaming: boolean;
+  text: string;
+}): ReactNode => {
+  const stateRef = useRef<IncrementalMarkdownState | null>(null);
+  const lastRenderRef = useRef<LastMarkdownRender | null>(null);
+
+  useEffect(
+    () => () => {
+      stateRef.current = null;
+      lastRenderRef.current = null;
+    },
+    []
+  );
+
+  const identity = `${conversationId ?? ''}\u0000${eventId}`;
+  const previousRender = lastRenderRef.current;
+  const continuesNonStreamingAppend =
+    !streaming &&
+    previousRender !== null &&
+    !previousRender.streaming &&
+    previousRender.eventId === identity &&
+    previousRender.components === components &&
+    text.length > previousRender.text.length &&
+    text.startsWith(previousRender.text);
+  const finalizesPlainParagraph =
+    !streaming &&
+    previousRender !== null &&
+    previousRender.streaming &&
+    previousRender.eventId === identity &&
+    getSafePlainParagraphText(text) !== undefined;
+
+  if (!streaming && !continuesNonStreamingAppend && !finalizesPlainParagraph) {
+    stateRef.current = null;
+    lastRenderRef.current = { components, eventId: identity, streaming, text };
+
+    return (
+      <ReactMarkdown components={components} remarkPlugins={remarkPlugins}>
+        {text}
+      </ReactMarkdown>
+    );
+  }
+
+  lastRenderRef.current = { components, eventId: identity, streaming, text };
+  const now = currentMarkdownTime();
+  let state = stateRef.current;
+
+  if (
+    state === null ||
+    state.eventId !== identity ||
+    state.components !== components ||
+    now >= state.expiresAt ||
+    !text.startsWith(state.text)
+  ) {
+    state = createIncrementalMarkdownState(identity, components, now);
+    stateRef.current = state;
+  }
+
+  advanceIncrementalMarkdownState(state, text, now);
+
+  if (state.fallback) {
+    return (
+      <ReactMarkdown components={components} remarkPlugins={remarkPlugins}>
+        {text}
+      </ReactMarkdown>
+    );
+  }
+
+  const partialLine = text.slice(state.lineStart);
+  const partialLineIsContent = partialLine.length > 0 && !isBlankMarkdownLine(partialLine);
+  const fenceCanRenderDirectly =
+    state.inFence !== null &&
+    state.inFence.simple &&
+    state.inFence.start === state.activeStart &&
+    !isClosingFenceLine(partialLine, state.inFence) &&
+    !state.containsCarriageReturn;
+
+  let activeContent: ReactNode = null;
+
+  if (fenceCanRenderDirectly && state.inFence !== null) {
+    activeContent = renderOpenFence(components, state.inFence, text);
+  } else {
+    const activeEnd =
+      state.inFence !== null || partialLineIsContent ? text.length : state.lastContentEnd;
+    const activeText = text.slice(state.activeStart, activeEnd);
+    const safePlainText =
+      state.inFence === null && activeText.length > 0
+        ? getSafePlainParagraphText(activeText)
+        : undefined;
+
+    if (safePlainText !== undefined) {
+      activeContent = <p>{safePlainText}</p>;
+    } else if (activeText.length > 0) {
+      activeContent = (
+        <ReactMarkdown components={components} remarkPlugins={remarkPlugins}>
+          {activeText}
+        </ReactMarkdown>
+      );
+    }
+  }
+
+  const renderedBlocks = state.blocks.map(block => (
+    <CommittedMarkdownBlock components={components} key={block.key} source={block.source} />
+  ));
+
+  if (activeContent === null) {
+    return <>{renderedBlocks.flatMap((block, index) => (index === 0 ? [block] : ['\n', block]))}</>;
+  }
+
+  if (renderedBlocks.length === 0) {
+    return activeContent;
+  }
+
+  return (
+    <>
+      {renderedBlocks.flatMap((block, index) => (index === 0 ? [block] : ['\n', block]))}
+      {'\n'}
+      {activeContent}
+    </>
+  );
+};
+
 const formatToolValue = (value: unknown): string => {
   // oxlint-disable-next-line anti-slop/no-runtime-typeof -- Formats an arbitrary tool-result value by its JS runtime type; no fixed data contract to parse against.
   if (typeof value === 'string') {
@@ -200,12 +729,16 @@ const MessageFrame = ({
 
 const MessageMarkdown = ({
   components,
+  conversationId,
   eventId,
+  streaming,
   streamingAtom,
   text,
 }: {
   components: Components;
+  conversationId?: string | undefined;
   eventId: string;
+  streaming: boolean;
   streamingAtom?: Atom<StreamingTextState | undefined> | undefined;
   text: string;
 }): JSX.Element => {
@@ -213,9 +746,13 @@ const MessageMarkdown = ({
 
   return (
     <div className="agent-message-markdown">
-      <ReactMarkdown components={components} remarkPlugins={remarkPlugins}>
-        {renderedText}
-      </ReactMarkdown>
+      <IncrementalMarkdown
+        components={components}
+        conversationId={conversationId}
+        eventId={eventId}
+        streaming={streaming}
+        text={renderedText}
+      />
     </div>
   );
 };
@@ -241,7 +778,9 @@ const MessageEvent = ({
     <MessageFrame isUser={isUser}>
       <MessageMarkdown
         components={components}
+        conversationId={conversationId}
         eventId={event.id}
+        streaming={isStreaming}
         streamingAtom={
           isStreamingAssistant ? streamingAssistantTextAtomFamily(conversationId) : undefined
         }
@@ -282,20 +821,28 @@ const ThinkingDetails = ({ children }: { children: ReactNode }): JSX.Element => 
 );
 
 const ThinkingMarkdown = ({
+  conversationId,
   eventId,
+  streaming,
   streamingAtom,
   text,
 }: {
+  conversationId?: string | undefined;
   eventId: string;
+  streaming: boolean;
   streamingAtom?: Atom<StreamingTextState | undefined> | undefined;
   text: string;
 }): JSX.Element => {
   const renderedText = useRenderedStreamingText(eventId, text, streamingAtom);
 
   return (
-    <ReactMarkdown components={linkMarkdownComponents} remarkPlugins={remarkPlugins}>
-      {renderedText}
-    </ReactMarkdown>
+    <IncrementalMarkdown
+      components={linkMarkdownComponents}
+      conversationId={conversationId}
+      eventId={eventId}
+      streaming={streaming}
+      text={renderedText}
+    />
   );
 };
 
@@ -314,7 +861,9 @@ const ThinkingEvent = ({
   return (
     <ThinkingDetails>
       <ThinkingMarkdown
+        conversationId={conversationId}
         eventId={event.id}
+        streaming={isStreamingThinking}
         streamingAtom={
           isStreamingThinking ? streamingThinkingTextAtomFamily(conversationId) : undefined
         }

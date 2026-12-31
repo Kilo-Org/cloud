@@ -1,8 +1,11 @@
 /* eslint-disable max-expects, jsx-no-new-object-as-prop, max-lines -- test rendering helpers and fixture assertions */
 // @vitest-environment jsdom
 
+import { getDefaultStore } from 'jotai';
+import type { ComponentProps } from 'react';
+import type ReactMarkdownType from 'react-markdown';
+import { act, fireEvent, render } from '@testing-library/react';
 import { describe, expect, it, vi } from 'vitest';
-import { fireEvent, render } from '@testing-library/react';
 import {
   AgentConversationItemView,
   getConversationItemTabLabel,
@@ -11,9 +14,14 @@ import {
   withRetryOnlyOnLatestError,
 } from './agent-conversation-events';
 import {
+  streamingAssistantTextAtomFamily,
+  streamingThinkingTextAtomFamily,
+} from './agent-chat-atoms';
+import {
   createAssistantMessage,
   createCompactionSummary,
   createConversationErrorEvent,
+  createThinkingBlock,
   createToolCall,
   createUserMessage,
 } from '@/src/shared/agent-conversation';
@@ -22,6 +30,28 @@ import type {
   AgentConversationEvent,
   GroupedConversationItem,
 } from '@/src/shared/agent-conversation';
+
+const markdownParseWork = vi.hoisted(() => ({ chars: 0, renders: 0 }));
+
+// eslint-disable-next-line vitest/prefer-import-in-mock -- The wrapper counts rendered Markdown characters while delegating to the real renderer.
+vi.mock('react-markdown', async importOriginal => {
+  const actual = await importOriginal<{ default: typeof ReactMarkdownType }>();
+  const { createElement: createReactElement } = await import('react');
+
+  return {
+    ...actual,
+    default: (props: ComponentProps<typeof actual.default>) => {
+      markdownParseWork.renders += 1;
+      const { children } = props;
+
+      if (typeof children === 'string') {
+        markdownParseWork.chars += children.length;
+      }
+
+      return createReactElement(actual.default, props);
+    },
+  };
+});
 
 // eslint-disable-next-line vitest/prefer-import-in-mock, jest/no-untyped-mock-factory
 vi.mock('#imports', () => ({
@@ -715,5 +745,321 @@ describe('error retry scope', () => {
     expect(kept[1]).toMatchObject({ title: 'Old failure.', type: 'error' });
     expect(kept[1]).not.toHaveProperty('retry');
     expect(kept[3]).toMatchObject({ retry: 'turn', type: 'error' });
+  });
+});
+
+const splitIntoChunks = (text: string, sizes: readonly number[]): string[] => {
+  const chunks: string[] = [];
+  let offset = 0;
+  let sizeIndex = 0;
+
+  while (offset < text.length) {
+    const size = sizes[sizeIndex % sizes.length]!;
+    chunks.push(text.slice(offset, offset + size));
+    offset += size;
+    sizeIndex += 1;
+  }
+
+  return chunks;
+};
+
+const renderReferenceMarkdown = (event: AgentConversationEvent): string => {
+  const reference = render(<AgentConversationItemView item={{ event, type: 'event' }} />);
+  const html = reference.container.innerHTML;
+  reference.unmount();
+  return html;
+};
+
+describe('incremental streaming markdown', () => {
+  const streamAssistantWithProps = (chunks: readonly string[]): void => {
+    const assistant = createAssistantMessage('');
+    let prefix = '';
+    const view = render(
+      <AgentConversationItemView
+        item={{ event: assistant, type: 'event' }}
+        streamingMessageId={assistant.id}
+      />
+    );
+
+    for (const chunk of chunks) {
+      prefix += chunk;
+      const event = { ...assistant, text: prefix };
+      view.rerender(
+        <AgentConversationItemView
+          item={{ event, type: 'event' }}
+          streamingMessageId={assistant.id}
+        />
+      );
+      expect(view.container.innerHTML).toBe(renderReferenceMarkdown(event));
+    }
+
+    view.unmount();
+  };
+
+  // eslint-disable-next-line vitest/expect-expect -- streamAssistantWithProps asserts the rendered HTML at every chunk prefix.
+  it('matches the whole-document renderer for representative markdown at every chunk prefix', () => {
+    const sample = [
+      '# Heading',
+      '',
+      'Paragraph with **bold**, *italic*, `code`, ~~strike~~, and [link](https://example.com).',
+      '',
+      '- item one',
+      '- item two with [mail](mailto:help@kilo.ai)',
+      '',
+      '> quoted *text*',
+      '',
+      '| a | b |',
+      '| - | - |',
+      '| 1 | 2 |',
+      '',
+      '```js',
+      'const value = 1;',
+      '```',
+      '',
+      'Tail ![img](https://evil.example/pixel.png)',
+    ].join('\n');
+
+    streamAssistantWithProps(splitIntoChunks(sample, [1, 2, 3, 5, 8, 13, 21]));
+  });
+
+  // eslint-disable-next-line vitest/expect-expect -- streamAssistantWithProps asserts the rendered HTML at every chunk prefix.
+  it('matches the whole-document renderer for late references and footnotes', () => {
+    const sample = [
+      'Read [the guide][docs] now.',
+      '',
+      'Second paragraph with [shortcut] and a footnote[^note].',
+      '',
+      '[docs]: https://example.com/docs',
+      '',
+      '[shortcut]: https://example.com/short',
+      '',
+      '[^note]: Footnote body.',
+    ].join('\n');
+
+    streamAssistantWithProps(splitIntoChunks(sample, [1, 4, 2, 7, 3, 11]));
+  });
+
+  // eslint-disable-next-line vitest/expect-expect -- streamAssistantWithProps asserts the rendered HTML at every chunk prefix.
+  it('matches the whole-document renderer for growing plain text and open fences', () => {
+    const sample =
+      'Plain words keep arriving until a fence starts\n\n```ts\nconst value = 1;\nprint(value);\n';
+
+    streamAssistantWithProps(splitIntoChunks(sample, [1, 3, 2, 5, 4, 9]));
+  });
+
+  it('matches the whole-document renderer through atom updates and thinking rows', () => {
+    const store = getDefaultStore();
+    const assistant = createAssistantMessage('');
+    const view = render(
+      <AgentConversationItemView
+        conversationId="incremental-conversation"
+        item={{ event: assistant, type: 'event' }}
+        streamingMessageId={assistant.id}
+      />
+    );
+    let prefix = '';
+    const sample = 'Streamed **answer**\n\n- one\n- two\n\n```js\nlet total = 1;\n```';
+    const setAssistantText = (text: string): void => {
+      act(() => {
+        store.set(streamingAssistantTextAtomFamily('incremental-conversation'), {
+          eventId: assistant.id,
+          text,
+        });
+      });
+    };
+
+    for (const chunk of splitIntoChunks(sample, [1, 2, 4, 3, 6, 5])) {
+      prefix += chunk;
+      setAssistantText(prefix);
+      expect(view.container.innerHTML).toBe(
+        renderReferenceMarkdown({ ...assistant, text: prefix })
+      );
+    }
+
+    view.unmount();
+
+    const thinking = createThinkingBlock('');
+    const thinkingView = render(
+      <AgentConversationItemView
+        conversationId="incremental-conversation"
+        item={{ event: thinking, type: 'event' }}
+        streamingThinkingMessageId={thinking.id}
+      />
+    );
+    let thought = '';
+    const thoughtSample = 'Thinking with `inline` code\n\n- point\n\n> quote';
+    const setThinkingText = (text: string): void => {
+      act(() => {
+        store.set(streamingThinkingTextAtomFamily('incremental-conversation'), {
+          eventId: thinking.id,
+          text,
+        });
+      });
+    };
+
+    for (const chunk of splitIntoChunks(thoughtSample, [2, 1, 5, 3])) {
+      thought += chunk;
+      setThinkingText(thought);
+      expect(thinkingView.container.innerHTML).toBe(
+        renderReferenceMarkdown({ ...thinking, text: thought })
+      );
+    }
+
+    thinkingView.unmount();
+    store.set(streamingAssistantTextAtomFamily('incremental-conversation'), undefined);
+    store.set(streamingThinkingTextAtomFamily('incremental-conversation'), undefined);
+  });
+
+  it('reconciles replacements, truncation, event changes and finalization', () => {
+    const assistant = createAssistantMessage('');
+    const view = render(
+      <AgentConversationItemView
+        conversationId="replacement-conversation"
+        item={{ event: assistant, type: 'event' }}
+        streamingMessageId={assistant.id}
+      />
+    );
+    const store = getDefaultStore();
+
+    const update = (text: string): void => {
+      act(() => {
+        store.set(streamingAssistantTextAtomFamily('replacement-conversation'), {
+          eventId: assistant.id,
+          text,
+        });
+      });
+    };
+
+    update('Opening paragraph.\n\n- one\n- two');
+    expect(view.container.innerHTML).toBe(
+      renderReferenceMarkdown({ ...assistant, text: 'Opening paragraph.\n\n- one\n- two' })
+    );
+
+    update('Completely replaced **text**\n\n```js\nconst x = 1;\n```');
+    expect(view.container.innerHTML).toBe(
+      renderReferenceMarkdown({
+        ...assistant,
+        text: 'Completely replaced **text**\n\n```js\nconst x = 1;\n```',
+      })
+    );
+
+    update('Completely replaced');
+    expect(view.container.innerHTML).toBe(
+      renderReferenceMarkdown({ ...assistant, text: 'Completely replaced' })
+    );
+
+    const nextAssistant = createAssistantMessage('Next event text');
+    view.rerender(
+      <AgentConversationItemView
+        conversationId="replacement-conversation"
+        item={{ event: nextAssistant, type: 'event' }}
+        streamingMessageId={nextAssistant.id}
+      />
+    );
+    expect(view.container.innerHTML).toBe(renderReferenceMarkdown(nextAssistant));
+
+    update('Aliased but stale atom text');
+    expect(view.container.innerHTML).toBe(
+      renderReferenceMarkdown({ ...nextAssistant, text: 'Next event text' })
+    );
+
+    const finalized = { ...nextAssistant, text: 'Final **answer**\n\n```js\nfinal();\n```' };
+    view.rerender(
+      <AgentConversationItemView
+        conversationId="replacement-conversation"
+        item={{ event: finalized, type: 'event' }}
+      />
+    );
+    expect(view.container.innerHTML).toBe(renderReferenceMarkdown(finalized));
+
+    view.unmount();
+    store.set(streamingAssistantTextAtomFamily('replacement-conversation'), undefined);
+  });
+
+  it('caches completed markdown blocks instead of reparsing the full prefix', () => {
+    const blocks = Array.from(
+      { length: 32 },
+      (_value, index) => `Paragraph ${index} contains enough ordinary words to measure parsing.`
+    );
+    const assistant = createAssistantMessage('');
+    const view = render(<AgentConversationItemView item={{ event: assistant, type: 'event' }} />);
+    markdownParseWork.chars = 0;
+    markdownParseWork.renders = 0;
+
+    for (let index = 0; index < blocks.length; index += 1) {
+      const prefix = blocks.slice(0, index + 1).join('\n\n');
+      view.rerender(
+        <AgentConversationItemView
+          item={{ event: { ...assistant, text: prefix }, type: 'event' }}
+        />
+      );
+    }
+
+    const totalLength = blocks.join('\n\n').length;
+    expect(markdownParseWork.chars).toBeLessThanOrEqual(totalLength * 2);
+    expect(markdownParseWork.renders).toBeLessThanOrEqual(blocks.length);
+    view.unmount();
+  });
+
+  it('renders growing plain paragraphs without reparsing the accumulated paragraph', () => {
+    const words = Array.from({ length: 60 }, (_value, index) => `word${index}`);
+    const assistant = createAssistantMessage('');
+    const view = render(
+      <AgentConversationItemView
+        item={{ event: assistant, type: 'event' }}
+        streamingMessageId={assistant.id}
+      />
+    );
+    markdownParseWork.chars = 0;
+    markdownParseWork.renders = 0;
+
+    let prefix = '';
+
+    for (const [index] of words.entries()) {
+      prefix = words.slice(0, index + 1).join(' ');
+      view.rerender(
+        <AgentConversationItemView
+          item={{ event: { ...assistant, text: prefix }, type: 'event' }}
+          streamingMessageId={assistant.id}
+        />
+      );
+    }
+
+    expect(prefix.length).toBeGreaterThan(300);
+    expect(markdownParseWork.chars).toBeLessThanOrEqual(prefix.length);
+    view.unmount();
+  });
+
+  it('renders growing fenced code bodies without reparsing the accumulated code', () => {
+    const lines = Array.from({ length: 30 }, (_value, index) => `const value${index} = ${index};`);
+    const assistant = createAssistantMessage('');
+    const view = render(
+      <AgentConversationItemView
+        item={{ event: assistant, type: 'event' }}
+        streamingMessageId={assistant.id}
+      />
+    );
+    let prefix = '```js\n';
+    view.rerender(
+      <AgentConversationItemView
+        item={{ event: { ...assistant, text: prefix }, type: 'event' }}
+        streamingMessageId={assistant.id}
+      />
+    );
+    markdownParseWork.chars = 0;
+    markdownParseWork.renders = 0;
+
+    for (const line of lines) {
+      prefix += `${line}\n`;
+      view.rerender(
+        <AgentConversationItemView
+          item={{ event: { ...assistant, text: prefix }, type: 'event' }}
+          streamingMessageId={assistant.id}
+        />
+      );
+    }
+
+    expect(markdownParseWork.chars).toBeLessThanOrEqual(prefix.length);
+    view.unmount();
   });
 });

@@ -19,7 +19,7 @@ vi.mock('./remote-mcp-client', () => ({
 
 import type { RemoteMcpServer, RemoteMcpStore } from '../../src/shared/remote-mcp';
 import { loadRemoteMcpStore } from '../../src/shared/remote-mcp-storage';
-import { remoteMcpStoreAtom } from './agent-chat-atoms';
+import { remoteMcpHydratedAtom, remoteMcpStoreAtom } from './agent-chat-atoms';
 import { RemoteMcpSettings } from './remote-mcp-settings';
 
 const mockLoad = vi.mocked(loadRemoteMcpStore);
@@ -66,6 +66,7 @@ describe('RemoteMcpSettings hydration lifecycle', () => {
       expect(mockLoad).toHaveBeenCalledOnce();
     });
     expect(store.get(remoteMcpStoreAtom)).toStrictEqual({ servers: [] });
+    expect(store.get(remoteMcpHydratedAtom)).toBe(false);
   });
 
   it('keeps the shared store intact when hydration rejects', async () => {
@@ -90,8 +91,82 @@ describe('RemoteMcpSettings hydration lifecycle', () => {
       });
       expect(unhandled).toStrictEqual([]);
       expect(store.get(remoteMcpStoreAtom)).toStrictEqual({ servers: [] });
+      expect(store.get(remoteMcpHydratedAtom)).toBe(false);
     } finally {
       process.off('unhandledRejection', onUnhandled);
     }
+  });
+
+  it('reuses the hydrated store when settings reopen without re-reading storage', async () => {
+    mockLoad.mockResolvedValue({ servers: [lateServer] });
+    const store = createStore();
+    const first = render(
+      <JotaiProvider store={store}>
+        <RemoteMcpSettings />
+      </JotaiProvider>
+    );
+    await waitFor(() => {
+      expect(store.get(remoteMcpStoreAtom)).toStrictEqual({ servers: [lateServer] });
+    });
+    expect(store.get(remoteMcpHydratedAtom)).toBe(true);
+    first.unmount();
+
+    render(
+      <JotaiProvider store={store}>
+        <RemoteMcpSettings />
+      </JotaiProvider>
+    );
+    await act(async () => {
+      await Promise.resolve();
+    });
+    // eslint-disable-next-line vitest/prefer-called-times -- only one hydration read is expected
+    expect(mockLoad).toHaveBeenCalledOnce();
+    expect(store.get(remoteMcpStoreAtom)).toStrictEqual({ servers: [lateServer] });
+  });
+
+  it('retries hydration after a rejected load because the flag stays unset', async () => {
+    mockLoad.mockRejectedValueOnce(new Error('read failed'));
+    mockLoad.mockResolvedValue({ servers: [lateServer] });
+    const store = createStore();
+    const first = render(
+      <JotaiProvider store={store}>
+        <RemoteMcpSettings />
+      </JotaiProvider>
+    );
+    await act(async () => {
+      await new Promise(resolve => {
+        setTimeout(resolve, 0);
+      });
+    });
+    expect(store.get(remoteMcpHydratedAtom)).toBe(false);
+    expect(store.get(remoteMcpStoreAtom)).toStrictEqual({ servers: [] });
+    first.unmount();
+
+    render(
+      <JotaiProvider store={store}>
+        <RemoteMcpSettings />
+      </JotaiProvider>
+    );
+    await waitFor(() => {
+      expect(store.get(remoteMcpStoreAtom)).toStrictEqual({ servers: [lateServer] });
+    });
+    expect(mockLoad).toHaveBeenCalledTimes(2);
+    expect(store.get(remoteMcpHydratedAtom)).toBe(true);
+  });
+
+  it('skips storage hydration when the panel already hydrated the shared store', async () => {
+    const store = createStore();
+    store.set(remoteMcpStoreAtom, { servers: [lateServer] });
+    store.set(remoteMcpHydratedAtom, true);
+    render(
+      <JotaiProvider store={store}>
+        <RemoteMcpSettings />
+      </JotaiProvider>
+    );
+    await act(async () => {
+      await Promise.resolve();
+    });
+    expect(mockLoad).not.toHaveBeenCalled();
+    expect(store.get(remoteMcpStoreAtom)).toStrictEqual({ servers: [lateServer] });
   });
 });

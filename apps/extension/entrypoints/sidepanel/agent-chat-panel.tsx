@@ -12,6 +12,7 @@ import {
   draftAtomFamily,
   evictConversationAtoms,
   queuedMessageAtomFamily,
+  remoteMcpHydratedAtom,
   remoteMcpStoreAtom,
   runningConversationIdsAtom,
   sessionCostAtomFamily,
@@ -755,12 +756,13 @@ export const AgentChatPanel = ({
     const abort = new AbortController();
 
     void (async (): Promise<void> => {
-      const loaded = await loadRemoteMcpStore(storage);
-      if (cancelled) {
+      const loaded = await loadRemoteMcpStore(storage).catch(() => null);
+      if (cancelled || loaded === null) {
         return;
       }
       // Cached connected tools stay usable while the background refresh runs.
       store.set(remoteMcpStoreAtom, loaded);
+      store.set(remoteMcpHydratedAtom, true);
 
       // Refresh stale enabled servers with the PLAIN global fetch (never the gateway-authed fetch — that would leak the Kilo token to a third party).
       const nextServers = await refreshRemoteMcpServersOnMount({

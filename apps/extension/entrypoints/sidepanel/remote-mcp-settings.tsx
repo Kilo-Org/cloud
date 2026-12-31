@@ -6,7 +6,7 @@ import { useEffect, useState } from 'react';
 import type { JSX } from 'react';
 import type { RemoteMcpServer, RemoteMcpStore } from '../../src/shared/remote-mcp';
 import { loadRemoteMcpStore, updateRemoteMcpStore } from '../../src/shared/remote-mcp-storage';
-import { remoteMcpStoreAtom } from './agent-chat-atoms';
+import { remoteMcpHydratedAtom, remoteMcpStoreAtom } from './agent-chat-atoms';
 import { ErrorNotice } from './error-notice';
 import { connectAndPersistRemoteMcpServer, invalidateRemoteMcpSession } from './remote-mcp-client';
 import {
@@ -463,27 +463,33 @@ const ServerRow = ({
 
 export const RemoteMcpSettings = (): JSX.Element => {
   const [store, setStore] = useAtom(remoteMcpStoreAtom);
+  const [isHydrated, setIsHydrated] = useAtom(remoteMcpHydratedAtom);
   const [showAddForm, setShowAddForm] = useState(false);
   const [editingServer, setEditingServer] = useState<RemoteMcpServer | null>(null);
   /* A saved server connects immediately, so its row must show that attempt rather than read as idle. */
   const [connectingIds, setConnectingIds] = useState<readonly string[]>([]);
 
   useEffect(() => {
+    if (isHydrated) {
+      return;
+    }
     let cancelled = false;
     void (async () => {
       try {
         const loaded = await loadRemoteMcpStore(storage);
-        if (!cancelled) {
-          setStore(loaded);
+        if (cancelled) {
+          return;
         }
+        setStore(loaded);
+        setIsHydrated(true);
       } catch {
-        // A failed hydration leaves the shared store untouched and must not reject.
+        // A failed hydration leaves the shared store and hydration flag untouched.
       }
     })();
     return () => {
       cancelled = true;
     };
-  }, [setStore]);
+  }, [isHydrated, setIsHydrated, setStore]);
 
   const connectServer = async (server: RemoteMcpServer): Promise<void> => {
     setConnectingIds(prev => (prev.includes(server.id) ? prev : [...prev, server.id]));

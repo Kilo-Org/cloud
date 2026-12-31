@@ -7,6 +7,7 @@ import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 import { TARGET_TAB_UNAVAILABLE_ABORT_REASON } from '@/src/shared/agent-llm-turn-runner-core';
 import type { AgentConversationEvent } from '@/src/shared/agent-conversation';
 import type { StoredAgentConversationStore } from '@/src/shared/agent-conversation-tabs';
+import type { RemoteMcpServer, RemoteMcpStore } from '@/src/shared/remote-mcp';
 import type { InspectableTab } from '@/src/shared/tab-debugger';
 
 const fixture = vi.hoisted(() => ({
@@ -43,9 +44,11 @@ const panelFixture = vi.hoisted(() => ({
   runAgentHandler: undefined as ((options: CapturedRunOptions) => Promise<void> | void) | undefined,
   runAgentOptions: undefined as CapturedRunOptions | undefined,
   hydrateStoredDrafts: vi.fn(async () => ({})),
-  loadRemoteMcpStore: vi.fn(async () => ({ servers: [] })),
+  loadRemoteMcpStore: vi.fn<(storage: unknown) => Promise<RemoteMcpStore>>(async () => ({
+    servers: [],
+  })),
   refreshRemoteMcpServersOnMount: vi.fn<
-    (options: { readonly signal: AbortSignal }) => Promise<undefined>
+    (options: { readonly signal: AbortSignal }) => Promise<readonly RemoteMcpServer[] | undefined>
   >(async () => undefined),
   storageWatch: vi.fn((_key: string, _listener: () => void) => () => {}),
 }));
@@ -311,6 +314,8 @@ import {
   evictConversationAtoms,
   queuedMessageAtomFamily,
   runningConversationIdsAtom,
+  remoteMcpHydratedAtom,
+  remoteMcpStoreAtom,
   streamingAssistantTextAtomFamily,
   streamingMessageIdAtomFamily,
   streamingThinkingMessageIdAtomFamily,
@@ -1301,6 +1306,7 @@ describe('hidden panel idle work', () => {
       await act(async () => {
         await Promise.resolve();
       });
+      expect(store.get(remoteMcpHydratedAtom)).toBe(false);
       expect({
         drafts: panelFixture.hydrateStoredDrafts.mock.calls.length,
         mcpLoads: panelFixture.loadRemoteMcpStore.mock.calls.length,
@@ -1361,6 +1367,63 @@ describe('hidden panel idle work', () => {
     expect(signals).toHaveLength(2);
     expect(panelFixture.refreshRemoteMcpServersOnMount).toHaveBeenCalledTimes(2);
     expect(panelFixture.hydrateStoredDrafts).toHaveBeenCalledOnce();
+  });
+
+  it('marks the shared remote MCP store hydrated after a successful panel load', async () => {
+    const loadedServer = {
+      allowInSafeMode: true,
+      auth: { type: 'none' as const },
+      cachedTools: [],
+      displayName: 'Panel server',
+      enabled: true,
+      id: 'panel-server',
+      slug: 'panel-server',
+      status: 'untested' as const,
+      url: 'https://mcp.example.test',
+    };
+    panelFixture.loadRemoteMcpStore.mockResolvedValueOnce({ servers: [loadedServer] });
+
+    const view = render(renderPanelWithVisibility(true));
+    await waitFor(() => {
+      expect(store.get(remoteMcpHydratedAtom)).toBe(true);
+    });
+    expect(store.get(remoteMcpStoreAtom)).toStrictEqual({ servers: [loadedServer] });
+    view.unmount();
+  });
+
+  it('leaves remote MCP hydration unset when the panel load rejects', async () => {
+    panelFixture.loadRemoteMcpStore.mockRejectedValueOnce(new Error('read failed'));
+
+    const view = render(renderPanelWithVisibility(true));
+    await act(async () => {
+      await Promise.resolve();
+      await Promise.resolve();
+    });
+    expect(store.get(remoteMcpHydratedAtom)).toBe(false);
+    expect(store.get(remoteMcpStoreAtom)).toStrictEqual({ servers: [] });
+    view.unmount();
+  });
+
+  it('updates the shared store from background refresh after hydration', async () => {
+    const refreshedServer = {
+      allowInSafeMode: true,
+      auth: { type: 'none' as const },
+      cachedTools: [],
+      displayName: 'Refreshed server',
+      enabled: true,
+      id: 'refreshed-server',
+      slug: 'refreshed-server',
+      status: 'connected' as const,
+      url: 'https://mcp.example.test',
+    };
+    panelFixture.refreshRemoteMcpServersOnMount.mockResolvedValueOnce([refreshedServer]);
+
+    const view = render(renderPanelWithVisibility(true));
+    await waitFor(() => {
+      expect(store.get(remoteMcpStoreAtom)).toStrictEqual({ servers: [refreshedServer] });
+    });
+    expect(store.get(remoteMcpHydratedAtom)).toBe(true);
+    view.unmount();
   });
 
   it('retries draft hydration on show when hidden before it completes', async () => {

@@ -337,6 +337,17 @@ describe('SessionShareSection created link', () => {
     expect(findByTestID(renderer.root, 'session-share-url')).toHaveLength(1);
   });
 
+  it('announces copy feedback as a polite live region and to iOS VoiceOver', async () => {
+    const renderer = await renderCreatedLink();
+
+    await pressAndSettle(findOne(renderer, 'session-share-copy'));
+
+    expect(findOne(renderer, 'session-share-copy-status').props.accessibilityLiveRegion).toBe(
+      'polite'
+    );
+    expect(holder.announcements).toEqual([i18n.t('agentChat.chatLink.linkCopied')]);
+  });
+
   it('distributes a link created without an identity without comparing it', async () => {
     /* A web server older than the create response's capability field leaves
        nothing to compare, so Copy must not be blocked by a read that would

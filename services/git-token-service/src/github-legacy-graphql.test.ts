@@ -147,7 +147,115 @@ describe('legacy kgh2 repository-binding GraphQL filter', () => {
       graphql({
         query: 'query { node(id: "N_1") { ... on Query { organization(login: "other") { id } } } }',
       })
-    ).toEqual({ allowed: false, reason: 'repository_mismatch' });
+    ).toEqual({ allowed: false, reason: 'operation_not_allowed' });
+    expect(
+      graphql({
+        query:
+          'query { repository(owner: "acme", name: "repo") { owner { ... on User { organizations(first: 10) { nodes { login } } } } } }',
+      })
+    ).toEqual({ allowed: false, reason: 'operation_not_allowed' });
+  });
+
+  it('denies root node lookups and restricts nested user selections, fragments, and user connections', () => {
+    for (const query of [
+      'query { node(id: "U_target") { ... on User { id name } } }',
+      'query { nodes(ids: ["U_target"]) { ... on User { id name } } }',
+      'query { node(id: "R_other") { ... on Repository { name } } }',
+      'query { node(id: "U_target") { ... on User { topRepositories(first: 10) { nodes { nameWithOwner } } } } }',
+      'query { node(id: "U_target") { ... on User { starredRepositories(first: 10) { nodes { nameWithOwner } } } } }',
+      'query { node(id: "U_target") { ... on User { repositoriesContributedTo(first: 10) { nodes { nameWithOwner } } } } }',
+      'query { node(id: "U_target") { ... on User { organizations(first: 10) { nodes { login } } } } }',
+      'query { node(id: "U_target") { ... on User { gists(first: 10) { nodes { name } } } } }',
+      'query { node(id: "U_target") { ... on User { __typename } } fragment U on User { topRepositories(first: 10) { nodes { nameWithOwner } } } }',
+      'query { repository(owner: "acme", name: "repo") { owner { ... on User { topRepositories(first: 10) { nodes { nameWithOwner } } } } } }',
+      'query { repository(owner: "acme", name: "repo") { owner { ...Owner } } } fragment Owner on RepositoryOwner { ... on User { organizations(first: 10) { nodes { login } } } }',
+      'query { repository(owner: "acme", name: "repo") { owner { ...U } } } fragment U on User { topRepositories(first: 10) { nodes { nameWithOwner } } }',
+      'query { repository(owner: "acme", name: "repo") { collaborators(first: 10) { nodes { organizations(first: 10) { nodes { login } } } } } }',
+      'query { repository(owner: "acme", name: "repo") { collaborators(first: 10) { edges { node { topRepositories(first: 10) { nodes { name } } } } } } }',
+      'query { repository(owner: "acme", name: "repo") { collaborators(first: 10) { nodes { ... on User { starredRepositories(first: 10) { nodes { name } } } } } } }',
+      'query { repository(owner: "acme", name: "repo") { assignees(first: 10) { nodes { followers(first: 10) { nodes { login } } } } } }',
+      'query { repository(owner: "acme", name: "repo") { pullRequest(number: 1) { author { user { topRepositories(first: 10) { nodes { name } } } } } } }',
+      'query { repository(owner: "acme", name: "repo") { pullRequest(number: 1) { author { ... on User { gists(first: 10) { nodes { name } } } } } } }',
+      'query { repository(owner: "acme", name: "repo") { pullRequest(number: 1) { commits(first: 10) { nodes { committer { user { organizations(first: 10) { nodes { login } } } } } } } } }',
+      'query { repository(owner: "acme", name: "repo") { pullRequest(number: 1) { creator { organizations(first: 10) { nodes { login } } } } } }',
+      'query { repository(owner: "acme", name: "repo") { pullRequest(number: 1) { mergedBy { organizations(first: 10) { nodes { login } } } } } }',
+      'query { repository(owner: "acme", name: "repo") { pullRequest(number: 1) { autoMergeRequest { enabledBy { topRepositories(first: 10) { nodes { name } } } } } } }',
+      'query { repository(owner: "acme", name: "repo") { pullRequest(number: 1) { headRepositoryOwner { organizations(first: 10) { nodes { login } } } } } }',
+      'query { repository(owner: "acme", name: "repo") { collaborators(first: 10) { nodes { login ...U } } } } fragment U on User { topRepositories(first: 10) { nodes { name } } }',
+    ]) {
+      expect(graphql({ query })).toEqual({ allowed: false, reason: 'operation_not_allowed' });
+    }
+    for (const query of [
+      'query { repository(owner: "acme", name: "repo") { collaborators(first: 10) { nodes { login } edges { node { login } } pageInfo { hasNextPage } } } }',
+      'query { repository(owner: "acme", name: "repo") { assignableUsers(first: 10) { nodes { id login } } assignedActors(first: 10) { totalCount nodes { ... on User { login } } } } }',
+      'query { repository(owner: "acme", name: "repo") { pullRequest(number: 1) { author { login user { id login } } } } }',
+      'query { repository(owner: "acme", name: "repo") { pullRequest(number: 1) { creator { login } mergedBy { id } headRepositoryOwner { login ... on User { name } } } } }',
+      'query { repository(owner: "acme", name: "repo") { pullRequest(number: 1) { commits(first: 10) { nodes { committer { user { login } } } } } } }',
+    ]) {
+      expect(graphql({ query })).toEqual({ allowed: true, repositoryNodeIds: [] });
+    }
+  });
+
+  it('restricts nested user-returning fields and user connections to scalar leaves', () => {
+    for (const query of [
+      'query { repository(owner: "acme", name: "repo") { releases(first: 1) { nodes { mentions(first: 10) { nodes { pullRequests(first: 10) { nodes { title } } } } } } } }',
+      'query { repository(owner: "acme", name: "repo") { releases(first: 1) { nodes { mentions(first: 10) { nodes { issues(first: 10) { nodes { title } } } } } } } }',
+      'query { repository(owner: "acme", name: "repo") { pullRequest(number: 1) { reactionGroups { users { nodes { pullRequests(first: 10) { nodes { title } } } } } } } }',
+      'query { repository(owner: "acme", name: "repo") { releases(first: 1) { nodes { releaseAssets(first: 10) { nodes { uploadedBy { pullRequests(first: 10) { nodes { title } } } } } } } } }',
+      'query { repository(owner: "acme", name: "repo") { pullRequest(number: 1) { comments(first: 10) { nodes { pinnedBy { issues(first: 10) { nodes { title } } } } } } } }',
+      'query { repository(owner: "acme", name: "repo") { issue(number: 1) { reactionGroups { users { nodes { commitComments(first: 10) { nodes { body } } } } } } } }',
+      'query { repository(owner: "acme", name: "repo") { pullRequest(number: 1) { author { ... on User { pullRequests(first: 10) { nodes { title } } } } } } }',
+      'query { repository(owner: "acme", name: "repo") { pullRequest(number: 1) { author { user { pullRequests(first: 10) { nodes { title } } } } } } }',
+      'query { repository(owner: "acme", name: "repo") { pullRequest(number: 1) { projectItems(first: 10) { nodes { fieldValueByName(name: "x") { ... on ProjectV2ItemFieldUserValue { users(first: 10) { nodes { pullRequests(first: 10) { nodes { title } } } } } } } } } } }',
+      'query { repository(owner: "acme", name: "repo") { pullRequest(number: 1) { commits(first: 1) { nodes { commit { signature { signer { pullRequests(first: 10) { nodes { title } } } } } } } } } }',
+      'query { repository(owner: "acme", name: "repo") { pullRequest(number: 1) { author { ... on Mannequin { claimant { pullRequests(first: 10) { nodes { title } } } } } } } }',
+      'query { repository(owner: "acme", name: "repo") { invitation { invitee { pullRequests(first: 10) { nodes { title } } } } } }',
+      'query { repository(owner: "acme", name: "repo") { invitation { inviter { organization(login: "other") { login } } } } }',
+      'query { repository(owner: "acme", name: "repo") { owner { ... on ProfileOwner { pullRequests(first: 10) { nodes { title } } } } } }',
+      'query { repository(owner: "acme", name: "repo") { owner { ... on Sponsorable { issues(first: 10) { nodes { title } } } } } }',
+      'query { repository(owner: "acme", name: "repo") { owner { ... on User { organization(login: "other") { login } } } } }',
+      'query { repository(owner: "acme", name: "repo") { owner { ... on User { projects(first: 10) { nodes { name } } } } } }',
+      'query { repository(owner: "acme", name: "repo") { owner { ... on User { projectV2(number: 1) { title } } } } }',
+      'query { repository(owner: "acme", name: "repo") { releases(first: 1) { nodes { mentions(first: 10) { nodes { organization(login: "other") { login } } } } } } }',
+      'query { repository(owner: "acme", name: "repo") { pullRequest(number: 1) { reviewThreads(first: 1) { nodes { resolvedBy { pullRequests(first: 10) { nodes { repository { nameWithOwner } } } } } } } } }',
+      'query { repository(owner: "acme", name: "repo") { vulnerabilityAlerts(first: 1) { nodes { dismisser { issues(first: 10) { nodes { title } } } } } } }',
+      'query { repository(owner: "acme", name: "repo") { discussion(number: 1) { answerChosenBy { ... on User { pullRequests(first: 10) { nodes { title } } } } } } }',
+      'query { repository(owner: "acme", name: "repo") { issue(number: 1) { timelineItems(first: 10) { nodes { ... on CommentDeletedEvent { deletedCommentAuthor { ... on User { pullRequests(first: 10) { nodes { title } } } } } } } } } }',
+      'query { repository(owner: "acme", name: "repo") { pullRequest(number: 1) { reviewRequests(first: 10) { nodes { requestedReviewer { ... on User { pullRequests(first: 10) { nodes { title } } } } } } } } }',
+      'query { repository(owner: "acme", name: "repo") { pullRequest(number: 1) { reviewRequests(first: 10) { nodes { requestedReviewer { ... on Team { repositories(first: 10) { nodes { nameWithOwner } } } } } } } } }',
+      'query { repository(owner: "acme", name: "repo") { pullRequest(number: 1) { reviewRequests(first: 10) { nodes { requestedReviewer { ... on Team { members(first: 10) { nodes { user { pullRequests(first: 10) { nodes { title } } } } } } } } } } } }',
+      'query { repository(owner: "acme", name: "repo") { contributors(first: 10) { nodes { pullRequests(first: 10) { nodes { title } } } } } }',
+      'query { repository(owner: "acme", name: "repo") { owner { ... on ProjectOwner { projects(first: 10) { nodes { name } } } } } }',
+      'query { repository(owner: "acme", name: "repo") { owner { ... on ProjectV2Owner { projectsV2(first: 10) { nodes { title } } } } } }',
+      'query { repository(owner: "acme", name: "repo") { owner { ... on User { commitComments(first: 10) { nodes { body } } } } } }',
+      'query { repository(owner: "acme", name: "repo") { pullRequest(number: 1) { comments(first: 10) { nodes { userContentEdits(first: 10) { nodes { deletedBy { pullRequests(first: 10) { nodes { title } } } } } } } } } }',
+      'query { repository(owner: "acme", name: "repo") { commit { checkSuites(first: 10) { nodes { workflowRun { deploymentReviews(first: 10) { nodes { reviewer { pullRequests(first: 10) { nodes { title } } } } } } } } } } }',
+      'query { repository(owner: "acme", name: "repo") { commit { checkSuites(first: 10) { nodes { workflowRun { pendingDeploymentRequests(first: 10) { nodes { requester { pullRequests(first: 10) { nodes { title } } } } } } } } } } }',
+      'query { repository(owner: "acme", name: "repo") { vulnerabilityAlerts(first: 10) { nodes { dismissedBy { pullRequests(first: 10) { nodes { title } } } } } } }',
+      'query { repository(owner: "acme", name: "repo") { pullRequest(number: 1) { lockedBy { pullRequests(first: 10) { nodes { title } } } } } }',
+    ]) {
+      expect(graphql({ query })).toEqual({ allowed: false, reason: 'operation_not_allowed' });
+    }
+    for (const query of [
+      'query { repository(owner: "acme", name: "repo") { pullRequests(first: 10) { nodes { title } } issues(first: 10) { nodes { title } } } }',
+      'query { repository(owner: "acme", name: "repo") { releases(first: 1) { nodes { mentions(first: 10) { totalCount nodes { login } } } } } }',
+      'query { repository(owner: "acme", name: "repo") { pullRequest(number: 1) { reactionGroups { users { totalCount nodes { login } } } } } }',
+      'query { repository(owner: "acme", name: "repo") { releases(first: 1) { nodes { releaseAssets(first: 10) { nodes { uploadedBy { login } } } } } } }',
+      'query { repository(owner: "acme", name: "repo") { pullRequest(number: 1) { comments(first: 10) { nodes { pinnedBy { login } } } } } }',
+      'query { repository(owner: "acme", name: "repo") { pullRequest(number: 1) { projectItems(first: 10) { nodes { fieldValueByName(name: "x") { ... on ProjectV2ItemFieldUserValue { users(first: 10) { nodes { login } } } } } } } } }',
+      'query { repository(owner: "acme", name: "repo") { invitation { invitee { login } inviter { login } } } }',
+      'query { repository(owner: "acme", name: "repo") { owner { ... on ProfileOwner { login } ... on Sponsorable { __typename } } } }',
+      'query { repository(owner: "acme", name: "repo") { commitComments(first: 10) { nodes { body } } } }',
+      'query { repository(owner: "acme", name: "repo") { contributors(first: 10) { nodes { login } } } }',
+      'query { repository(owner: "acme", name: "repo") { pullRequest(number: 1) { reviewThreads(first: 1) { nodes { resolvedBy { login } } } } } }',
+      'query { repository(owner: "acme", name: "repo") { pullRequest(number: 1) { reviewRequests(first: 10) { nodes { requestedReviewer { ... on Team { organization { login } name } } } } } } }',
+      'query { organization(login: "acme") { id } }',
+      'query { repository(owner: "acme", name: "repo") { recentProjects(first: 10) { nodes { title } } } }',
+      'query { repository(owner: "acme", name: "repo") { pullRequest(number: 1) { comments(first: 10) { nodes { userContentEdits(first: 10) { nodes { deletedBy { login } } } } } } } }',
+      'query { repository(owner: "acme", name: "repo") { commit { checkSuites(first: 10) { nodes { workflowRun { deploymentReviews(first: 10) { nodes { reviewer { login } } } } } } } } }',
+    ]) {
+      expect(graphql({ query })).toEqual({ allowed: true, repositoryNodeIds: [] });
+    }
   });
 
   it('restricts repositoryOwner to scalar identity fields and the single session repository', () => {

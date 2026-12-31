@@ -88,8 +88,11 @@ const DOCUMENT_CHIP_HEIGHT_DP = TOUCH_TARGET_DP + 2;
 /** Drag arms only after a long press, so ordinary horizontal scroll still wins. */
 const LONG_PRESS_MS = 300;
 
-/** Inter-chip spacing, kept in sync with each chip's `mr-2` class. */
-const CHIP_GAP = 8;
+/**
+ * Inter-chip spacing in dp, kept in sync with each chip's `mr-2` class.
+ * NativeWind's rem is 14, so `mr-2` (0.5rem) resolves to 7 dp.
+ */
+const CHIP_GAP = 7;
 
 /**
  * Map a drag's horizontal translation to a target slot. Walks from the start

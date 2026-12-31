@@ -1,8 +1,10 @@
 import { describe, expect, test } from 'vitest';
 import { z } from 'zod';
 
+import { GATEWAY_HEADER_VALUE_MAX_LENGTH as AUTO_ROUTING_HEADER_VALUE_MAX_LENGTH } from '@kilocode/auto-routing-contracts';
 import { ABUSE_CLASSIFICATION, type KiloOrganizationId } from './schema-types';
 import {
+  GATEWAY_HEADER_VALUE_MAX_LENGTH,
   LLM_USAGE_WRITE_PATH,
   RoutingUsageMetadataSchema,
   USAGE_CLASS_LIMIT_HEADER,
@@ -947,5 +949,11 @@ describe('usage-write wire contract', () => {
     expect(isUsageWriteSource('')).toBe(false);
     expect(isUsageWriteSource('unknown')).toBe(false);
     expect(isUsageWriteSource('QUEUE')).toBe(false);
+  });
+});
+
+describe('gateway header limits', () => {
+  test('re-exports the canonical auto-routing header value cap', () => {
+    expect(GATEWAY_HEADER_VALUE_MAX_LENGTH).toBe(AUTO_ROUTING_HEADER_VALUE_MAX_LENGTH);
   });
 });

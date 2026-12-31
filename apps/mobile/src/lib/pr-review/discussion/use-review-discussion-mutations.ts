@@ -96,6 +96,7 @@ import { useHoistedOperationKey } from '@/lib/operation-key';
 import {
   isPrMutationRetryable,
   mapPrOperationError,
+  prMutationRetryableMessage,
   prOperationToastMessage,
 } from '@/lib/pr-review/merge/pr-operation-ledger';
 import { hasInFlightFirstPageFetch, reconcileFirstPage } from '@/lib/query/infinite-retention';
@@ -340,15 +341,6 @@ async function settleOptimisticDiscussionSuccess(params: {
 // The surfaces that own a discussion composer/reply input.
 type DiscussionErrorSurface = 'reply' | 'pr-comment';
 
-// The retryable copy per surface — the same catalog keys the inline boxes
-// show, so the toast and the inline error never disagree (uxs3 spot check,
-// e6-offline-banner: the raw GitHub access/install text is actionable to
-// nobody).
-const DISCUSSION_RETRYABLE_COPY = {
-  reply: 'prReview.operation.couldNotReply',
-  'pr-comment': 'prReview.mutationError.couldNotPostComment',
-} satisfies Record<DiscussionErrorSurface, string>;
-
 /**
  * Toast copy for a discussion mutation failure. The ledger markers and the
  * code-classified rejections keep the existing display mapping; a GENERIC
@@ -360,7 +352,7 @@ function discussionErrorToastMessage(error: unknown, surface: DiscussionErrorSur
     return prOperationToastMessage(error, surface);
   }
   if (classifyPrReviewMutationError(error).kind === 'retryable') {
-    return i18n.t(DISCUSSION_RETRYABLE_COPY[surface]);
+    return prMutationRetryableMessage(surface);
   }
   return prOperationToastMessage(error, surface);
 }

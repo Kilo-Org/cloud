@@ -478,6 +478,23 @@ describe('profile-overview-screen.readonly', () => {
 
       unmount();
     });
+
+    it('loading: the skeleton omits the Import row and delete action for non-managers', async () => {
+      h.permission = 'read-only';
+      const readOnly = await mountScreen('org-1');
+      expect(findAll(readOnly.renderer.root, 'RowSkeleton')).toHaveLength(9);
+      readOnly.unmount();
+
+      h.permission = 'resolving';
+      const resolving = await mountScreen('org-1');
+      expect(findAll(resolving.renderer.root, 'RowSkeleton')).toHaveLength(9);
+      resolving.unmount();
+
+      h.permission = 'allowed';
+      const allowed = await mountScreen('org-1');
+      expect(findAll(allowed.renderer.root, 'RowSkeleton')).toHaveLength(10);
+      allowed.unmount();
+    });
   });
 });
 

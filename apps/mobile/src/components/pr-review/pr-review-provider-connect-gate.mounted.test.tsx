@@ -364,6 +364,19 @@ describe('organization GitLab reconnect state', () => {
     expect(lastQueryEnabled('organizations.getBitbucketReadiness')).toBe(false);
   });
 
+  it('treats a blank organization as the personal scope', () => {
+    organizationState.value = { organizationId: null, isLoaded: true, error: null };
+    mount('gitlab', '');
+    expect(lastQueryEnabled('personalReviewAgent.getGitLabStatus')).toBe(true);
+    expect(lastQueryEnabled('organizations.getGitLabStatus')).toBe(false);
+  });
+
+  it('keeps Bitbucket readiness disabled for a blank organization scope', () => {
+    organizationState.value = { organizationId: null, isLoaded: true, error: null };
+    mount('bitbucket', '');
+    expect(lastQueryEnabled('organizations.getBitbucketReadiness')).toBe(false);
+  });
+
   it('returns to loading while a new account selection is restored', () => {
     // An account switch clears the previous selection and reports the new one
     // as unrestored; the gate must wait for it instead of keeping the previous

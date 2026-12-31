@@ -1,5 +1,6 @@
 import { describe, expect, it, vi } from 'vitest';
 
+import { i18n } from '@/i18n';
 import { classifyPrReviewMutationError } from '@/lib/pr-review/classify-pr-review-query-state';
 import {
   mutationErrorDisplay,
@@ -7,6 +8,7 @@ import {
 } from '@/lib/pr-review/mutation-error-display';
 import {
   PR_OPERATION_AMBIGUOUS_MESSAGE,
+  PR_OPERATION_NOT_RECORDED_COPY_KEY,
   PR_OPERATION_PERSISTENCE_FAILED_MESSAGE,
 } from '@/lib/pr-review/merge/pr-operation-ledger';
 
@@ -61,28 +63,30 @@ describe('mutationErrorDisplay', () => {
     });
   });
 
-  it('maps the persistence-failure marker to the retry-blocking kind with the honest server copy', () => {
+  it('maps the persistence-failure marker to the retry-blocking kind with the localized copy', () => {
     // The reconcile-pending persistence failure must never offer a retry CTA:
-    // it maps to the retry-blocking bad-request kind with the server's own
-    // copy (NOT the surface-specific validation copy), on both surfaces.
+    // it maps to the retry-blocking bad-request kind with the localized
+    // not-recorded copy (NOT the raw wire marker or surface validation copy), on
+    // both surfaces.
     const persistenceFailed = new Error(PR_OPERATION_PERSISTENCE_FAILED_MESSAGE);
     const classification = classifyPrReviewMutationError(persistenceFailed);
     expect(classification).toEqual({ kind: 'retryable' });
+    const notRecorded = i18n.t(PR_OPERATION_NOT_RECORDED_COPY_KEY);
     expect(
       mutationErrorDisplay('composer', classification, { rawError: persistenceFailed })
     ).toEqual({
       kind: 'bad-request',
-      message: PR_OPERATION_PERSISTENCE_FAILED_MESSAGE,
+      message: notRecorded,
     });
     expect(mutationErrorDisplay('submit', classification, { rawError: persistenceFailed })).toEqual(
       {
         kind: 'bad-request',
-        message: PR_OPERATION_PERSISTENCE_FAILED_MESSAGE,
+        message: notRecorded,
       }
     );
     expect(mutationErrorDisplayFromError('submit', persistenceFailed)).toEqual({
       kind: 'bad-request',
-      message: PR_OPERATION_PERSISTENCE_FAILED_MESSAGE,
+      message: notRecorded,
     });
   });
 

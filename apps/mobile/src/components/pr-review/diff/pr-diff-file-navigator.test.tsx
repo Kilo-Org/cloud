@@ -105,6 +105,7 @@ vi.mock('@/components/empty-state', () => ({
   StateAction: 'StateAction',
 }));
 vi.mock('@/components/ui/skeleton', () => ({ Skeleton: 'Skeleton' }));
+vi.mock('@/components/ui/accessible-status', () => ({ AccessibleStatus: 'AccessibleStatus' }));
 // `Button` (the later-page retry CTA) wraps its label in this provider, so the
 // text mock must export the same context the real module does.
 vi.mock('@/components/ui/text', async () => {
@@ -318,6 +319,16 @@ describe('PrDiffFileNavigator later-page retry (finding 1)', () => {
     const { renderer } = await mountNavigator();
 
     expect(findRetryButton(renderer)).toBeTruthy();
+  });
+
+  it('announces the later-page failure through AccessibleStatus', async () => {
+    const { renderer } = await mountNavigator();
+
+    const statuses = renderer.root.findAll(node => String(node.type) === 'AccessibleStatus');
+    expect(statuses).toHaveLength(1);
+    expect(statuses[0]?.props.message).toBe(i18n.t('prReview.fileNavigator.couldNotLoadMoreFiles'));
+    expect(statuses[0]?.props.tone).toBe('error');
+    expect(statuses[0]?.props.className).toBe('text-xs');
   });
 
   it('retries the failed page via fetchNextPage when the CTA is pressed', async () => {

@@ -50,7 +50,7 @@ export const MAX_WEB_MCP_DISCOVERY_TABS = 32;
 export const WEB_MCP_DISCOVERY_TTL_MS = 1000;
 /** Most tools a page may advertise, and the most descriptors one cache entry keeps. */
 export const MAX_WEB_MCP_TOOLS = 128;
-/** Most descriptor bytes one cache entry may retain. */
+/** Most descriptor UTF-16 bytes one cache entry may retain. */
 export const MAX_WEB_MCP_CACHED_BYTES = 512 * 1024;
 
 interface WebMcpDiscoveryCacheEntry {
@@ -75,22 +75,40 @@ const selectCachedWebMcpTools = (
   let bytes = 0;
 
   for (const tool of tools) {
-    if (isBoundedWebMcpTool(tool)) {
-      const schema = normalizeInputSchema(tool.inputSchema);
-      const toolBytes =
-        normalizeString(tool.name).length +
-        normalizeString(tool.title).length +
-        normalizeString(tool.description).length +
-        normalizeString(tool.origin).length +
-        (schema === undefined ? 0 : (JSON.stringify(schema) ?? '').length);
-
-      if (bytes + toolBytes > MAX_WEB_MCP_CACHED_BYTES) {
-        return { cacheable: false, tools: [] };
-      }
-
-      bytes += toolBytes;
-      cached.push(tool);
+    if (!isBoundedWebMcpTool(tool)) {
+      continue;
     }
+
+    const schema = normalizeInputSchema(tool.inputSchema);
+    if (schema === undefined) {
+      continue;
+    }
+
+    // Cache a normalized descriptor instead of the page's raw object so a
+    // whitespace-padded JSON-string schema is not retained at its original
+    // size, and charge two bytes per UTF-16 code unit.
+    const normalized: WebMcpToolDescriptor = {
+      description: normalizeString(tool.description),
+      inputSchema: schema,
+      name: normalizeString(tool.name),
+      origin: normalizeString(tool.origin),
+      title: normalizeString(tool.title),
+    };
+    const schemaText = JSON.stringify(schema) ?? '';
+    const toolBytes =
+      2 *
+      (normalized.name.length +
+        normalized.title.length +
+        normalized.description.length +
+        normalized.origin.length +
+        schemaText.length);
+
+    if (bytes + toolBytes > MAX_WEB_MCP_CACHED_BYTES) {
+      return { cacheable: false, tools: [] };
+    }
+
+    bytes += toolBytes;
+    cached.push(normalized);
   }
 
   return { cacheable: true, tools: cached };

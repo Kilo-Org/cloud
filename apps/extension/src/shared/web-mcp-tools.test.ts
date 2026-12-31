@@ -599,6 +599,39 @@ describe('web mcp discovery cache', () => {
     expect(calls()).toBe(2);
   });
 
+  it('does not count UTF-16 bytes as one byte per code unit', async () => {
+    const toolCount = Math.min(
+      MAX_WEB_MCP_TOOLS,
+      Math.floor(MAX_WEB_MCP_CACHED_BYTES / 20_000) + 1
+    );
+    const largeTools = Array.from({ length: toolCount }, (_unused, index) =>
+      createTool({ description: 'x'.repeat(10_000), name: `tool_${String(index)}` })
+    );
+    const { api, calls } = createDiscoveryApi(() => discovery('doc-1', largeTools));
+    const cache = createWebMcpDiscoveryCache({ now: () => 0, scriptingApi: api });
+
+    expect((await cache.discover(1))?.tools).toHaveLength(toolCount);
+    const second = await cache.discover(1);
+    expect(second?.cached).toBeUndefined();
+    expect(calls()).toBe(2);
+  });
+
+  it('caches a padded JSON-string schema as its normalized object rather than retaining the padding', async () => {
+    const paddedSchema = `${' '.repeat(49_998)}{}`;
+    const tools = Array.from({ length: MAX_WEB_MCP_TOOLS }, (_unused, index) =>
+      createTool({ inputSchema: paddedSchema, name: `tool_${String(index)}` })
+    );
+    const { api, calls } = createDiscoveryApi(() => discovery('doc-1', tools));
+    const cache = createWebMcpDiscoveryCache({ now: () => 0, scriptingApi: api });
+
+    const first = await cache.discover(1);
+    expect(first?.tools[0]?.inputSchema).toStrictEqual({});
+    const second = await cache.discover(1);
+    expect(second?.cached).toBe(true);
+    expect(second?.tools[0]?.inputSchema).toStrictEqual({});
+    expect(calls()).toBe(1);
+  });
+
   it('prunes expired entries before evicting a fresh tab', async () => {
     let now = 0;
     const { api, calls } = createDiscoveryApi(tabId => discovery(`doc-${String(tabId)}`));

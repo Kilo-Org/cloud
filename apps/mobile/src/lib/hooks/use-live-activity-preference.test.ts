@@ -301,7 +301,18 @@ describe('live-activity preference store', () => {
   });
 
   it('confirms the cleared switch on a read after sign-out', async () => {
-    getItemAsync.mockResolvedValue('false');
+    let cleared = false;
+    getItemAsync.mockImplementation(async (key: string) => {
+      await Promise.resolve();
+      if (!cleared) {
+        return 'false';
+      }
+      return key === WIDGET_STORE_CLASS_MARKER.key ? WIDGET_STORE_CLASS_MARKER.value : null;
+    });
+    deleteItemAsync.mockImplementation(async () => {
+      await Promise.resolve();
+      cleared = true;
+    });
     const {
       clearLiveActivityPreference,
       getLiveActivityEnabled,
@@ -313,17 +324,24 @@ describe('live-activity preference store', () => {
 
     clearLiveActivityPreference();
     await flushMicrotasks();
-    getItemAsync.mockImplementation(async (key: string) => {
-      await Promise.resolve();
-      return key === WIDGET_STORE_CLASS_MARKER.key ? WIDGET_STORE_CLASS_MARKER.value : null;
-    });
 
     await expect(whenLiveActivityPreferenceLoaded()).resolves.toBe(true);
     expect(getLiveActivityEnabled()).toBe(true);
   });
 
   it('clears back to the default and deletes the key', async () => {
-    getItemAsync.mockResolvedValue('false');
+    let cleared = false;
+    getItemAsync.mockImplementation(async (key: string) => {
+      await Promise.resolve();
+      if (!cleared) {
+        return 'false';
+      }
+      return key === WIDGET_STORE_CLASS_MARKER.key ? WIDGET_STORE_CLASS_MARKER.value : null;
+    });
+    deleteItemAsync.mockImplementation(async () => {
+      await Promise.resolve();
+      cleared = true;
+    });
     const { clearLiveActivityPreference, getLiveActivityEnabled } =
       await import('./use-live-activity-preference');
 

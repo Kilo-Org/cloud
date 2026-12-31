@@ -256,7 +256,7 @@ export function SshKeyImportScreen() {
                 }}
               />
             </View>
-            {failure?.kind === 'wrongPassphrase' ? (
+            {failure?.kind === 'wrongPassphrase' || passphraseRef.current.length > 0 ? (
               <FormField
                 label={t('ssh.session.passphrase')}
                 placeholder={t('ssh.session.passphrase')}

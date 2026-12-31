@@ -115,6 +115,7 @@ export const SignedInView = ({
   target: UtsTarget;
 }): JSX.Element => {
   const [mode, setMode] = useState<SidePanelMode>('browser');
+  const [isModeHydrated, setIsModeHydrated] = useState(false);
   const userSelectedMode = useRef(false);
   const { isHydrated, organizationOptions, selectOrganization, selectedOrganizationId } =
     useOrganizationCreditAccount(credential, auth.identity);
@@ -124,23 +125,33 @@ export const SignedInView = ({
     grant.subject,
     grant.grantId,
     agentsOrgId,
-    mode === 'agents',
+    isModeHydrated && mode === 'agents',
     auth.email
   );
 
   // Hydrate persisted panel mode on mount (async WXT storage).
   useEffect(() => {
+    let active = true;
     void (async () => {
       const persisted = await loadSidePanelMode(storage);
+      if (!active) {
+        return;
+      }
       if (!userSelectedMode.current) {
         setMode(persisted);
       }
+      setIsModeHydrated(true);
     })();
+
+    return () => {
+      active = false;
+    };
   }, []);
 
   const handleModeChange = useCallback((nextMode: SidePanelMode) => {
     userSelectedMode.current = true;
     setMode(nextMode);
+    setIsModeHydrated(true);
     void (async () => {
       try {
         await saveSidePanelMode(storage, nextMode);
@@ -156,7 +167,9 @@ export const SignedInView = ({
         <ShellHeader>
           <SignedInHeaderActions
             auth={auth}
-            beforeSettings={mode === 'browser' ? conversationHistoryHeaderSlot : undefined}
+            beforeSettings={
+              isModeHydrated && mode === 'browser' ? conversationHistoryHeaderSlot : undefined
+            }
             onOrganizationChange={selectOrganization}
             onSignOut={onSignOut}
             organizationOptions={organizationOptions}
@@ -164,20 +177,20 @@ export const SignedInView = ({
           />
         </ShellHeader>
         <AgentsModeSwitch mode={mode} onModeChange={handleModeChange} />
-        {mode === 'browser' ? (
+        {isModeHydrated && mode === 'browser' ? (
           <>
             <PendingMemorySaveCard />
             <PendingWorkflowSaveCard />
           </>
         ) : null}
-        {isHydrated ? (
+        {isHydrated && isModeHydrated ? (
           <AgentChatPanel
             auth={auth}
             isVisible={mode === 'browser'}
             organizationId={selectedOrganizationId === '' ? undefined : selectedOrganizationId}
           />
         ) : null}
-        {isHydrated && mode === 'agents' ? (
+        {isHydrated && isModeHydrated && mode === 'agents' ? (
           <div className="flex min-h-0 flex-1 flex-col" data-mode={mode}>
             <AgentsPanel
               auth={auth}

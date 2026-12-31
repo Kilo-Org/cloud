@@ -31,6 +31,7 @@ const state = vi.hoisted(() => ({
   fetchOrganizations: (): Promise<OrganizationOption[]> => Promise.resolve([]),
   headerRenders: 0,
   loadMode: (): Promise<SidePanelMode> => Promise.resolve('browser'),
+  memoryCardMounts: 0,
   orgGrantCalls: [] as (string | null)[],
   orgGrantState: 'ready' as OrgGrantState,
   providerMounts: [] as (string | null)[],
@@ -38,6 +39,7 @@ const state = vi.hoisted(() => ({
   savedModes: [] as SidePanelMode[],
   storageRead: (_key: string): Promise<unknown> => Promise.resolve(undefined),
   storageWritten: [] as { key: string; value: string }[],
+  workflowCardMounts: 0,
 }));
 
 const selectedOrganizationStorageKey = 'local:kiloSelectedOrganizationId';
@@ -214,13 +216,29 @@ vi.mock('./agents-mode-switch', () => ({
   ),
 }));
 
-vi.mock('./pending-memory-save-card', () => ({
-  PendingMemorySaveCard: () => null,
-}));
+vi.mock('./pending-memory-save-card', async () => {
+  const { useEffect: useEffectMock } = await import('react');
+  return {
+    PendingMemorySaveCard: () => {
+      useEffectMock(() => {
+        state.memoryCardMounts += 1;
+      }, []);
+      return null;
+    },
+  };
+});
 
-vi.mock('./pending-workflow-save-card', () => ({
-  PendingWorkflowSaveCard: () => null,
-}));
+vi.mock('./pending-workflow-save-card', async () => {
+  const { useEffect: useEffectMock } = await import('react');
+  return {
+    PendingWorkflowSaveCard: () => {
+      useEffectMock(() => {
+        state.workflowCardMounts += 1;
+      }, []);
+      return null;
+    },
+  };
+});
 
 const credential: AccountCredential = {
   apiBaseUrl: 'https://app.kilo.test',
@@ -258,6 +276,7 @@ beforeEach(() => {
   state.fetchOrganizations = () => Promise.resolve([]);
   state.headerRenders = 0;
   state.loadMode = () => Promise.resolve('browser');
+  state.memoryCardMounts = 0;
   state.orgGrantCalls = [];
   state.orgGrantState = 'ready';
   state.providerMounts = [];
@@ -265,6 +284,7 @@ beforeEach(() => {
   state.savedModes = [];
   state.storageRead = () => Promise.resolve(undefined);
   state.storageWritten = [];
+  state.workflowCardMounts = 0;
   clearPerConversationAtoms();
 });
 
@@ -332,6 +352,44 @@ describe('SignedInView Agents panel mounting', () => {
     });
     expect(state.orgGrantCalls).toStrictEqual(['org-1']);
     expect(screen.queryByTestId('agents-mode')).not.toBeNull();
+  });
+
+  it('waits for persisted mode hydration before mounting browser-only subtrees or a visible chat panel', async () => {
+    const pendingMode = Promise.withResolvers<SidePanelMode>();
+    state.loadMode = () => pendingMode.promise;
+    state.storageRead = () => Promise.resolve(undefined);
+    state.fetchOrganizations = () => Promise.resolve([]);
+    const store = getDefaultStore();
+    store.set(conversationHistoryActionsAtom, {
+      onDeleteConversation: () => {},
+      onOpenConversation: () => {},
+    });
+
+    renderSignedInView();
+    await waitFor(() => {
+      expect(state.fetchedTokens).toStrictEqual(['org-token']);
+    });
+    await flush();
+
+    expect(state.chatMounts).toBe(0);
+    expect(state.chatVisible).toStrictEqual([]);
+    expect(state.memoryCardMounts).toBe(0);
+    expect(state.workflowCardMounts).toBe(0);
+    expect(screen.queryByRole('button', { name: 'History' })).toBeNull();
+
+    pendingMode.resolve('agents');
+    await act(async () => {
+      await pendingMode.promise;
+    });
+
+    await waitFor(() => {
+      expect(state.agentsModeMounts).toBe(1);
+    });
+    expect(state.chatMounts).toBe(1);
+    expect(state.chatVisible).toStrictEqual([false]);
+    expect(state.memoryCardMounts).toBe(0);
+    expect(state.workflowCardMounts).toBe(0);
+    expect(screen.queryByRole('button', { name: 'History' })).toBeNull();
   });
 
   it('preserves the organization authorization prompt when the org grant is not ready', async () => {

@@ -1014,7 +1014,7 @@ describe('cloudEnvironmentsRouter', () => {
           {
             platform: 'gitlab',
             repoFullName: 'group/tool',
-            gitlabCloneUrl: 'https://gitlab.com/Group/Tool.git',
+            gitlabCloneUrl: 'https://gitlab.com/group/tool.git',
           },
         ],
       });

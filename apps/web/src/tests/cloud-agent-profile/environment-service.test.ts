@@ -559,6 +559,44 @@ describe('repository environment service', () => {
       expect(other).toHaveLength(0);
     });
 
+    test('matches GitLab clone URLs without regard to case, including legacy stored rows', async () => {
+      const user = await insertTestUser();
+      const owner = userOwner(user.id);
+      const id = await createEnv({
+        owner,
+        createdByUserId: user.id,
+        name: 'gitlab',
+        platform: 'gitlab',
+        repoFullName: 'Group/Project',
+        gitlabCloneUrl: 'https://gitlab.com/Group/Project.git',
+      });
+
+      const [stored] = await db
+        .select({ cloneUrl: cloud_agent_environments.gitlab_clone_url })
+        .from(cloud_agent_environments)
+        .where(eq(cloud_agent_environments.id, id));
+      expect(stored?.cloneUrl).toBe('https://gitlab.com/group/project.git');
+
+      // Environments saved before identity matching was case-insensitive keep
+      // the original clone URL case and must still be found.
+      await db
+        .update(cloud_agent_environments)
+        .set({ gitlab_clone_url: 'https://gitlab.com/Group/Project.git' })
+        .where(eq(cloud_agent_environments.id, id));
+
+      const listed = await listEnvironments(db, owner, {
+        platform: 'gitlab',
+        cloneUrl: 'https://gitlab.com/group/project.git',
+      });
+      expect(listed.map(environment => environment.id)).toEqual([id]);
+      await expect(
+        loadEnvironmentForSession(db, {
+          owner,
+          repository: { platform: 'gitlab', cloneUrl: 'https://gitlab.com/group/project.git' },
+        })
+      ).resolves.toMatchObject({ status: 'match' });
+    });
+
     test('matches Bitbucket by UUID pair across a repository rename', async () => {
       const user = await insertTestUser();
       const owner = userOwner(user.id);

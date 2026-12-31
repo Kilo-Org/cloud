@@ -413,9 +413,12 @@ export function normalizeRepoFullName(repoFullName: string): string {
   return normalizeRepositoryName(repoFullName);
 }
 
-/** GitLab identity is the clone URL, trimmed before comparison. */
+/**
+ * GitLab identity is the clone URL, trimmed and lowercased before storage and
+ * comparison, matching `repositoryIdentityKey`.
+ */
 export function normalizeGitlabCloneUrl(cloneUrl: string): string {
-  return cloneUrl.trim();
+  return cloneUrl.trim().toLowerCase();
 }
 
 /** Bitbucket UUID identity is trimmed and lowercased before storage and comparison. */

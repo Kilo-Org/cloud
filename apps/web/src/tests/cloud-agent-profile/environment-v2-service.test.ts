@@ -98,7 +98,7 @@ describe('multi-repository (V2) environments', () => {
       const user = await insertTestUser();
       const id = await createV2(userOwner(user.id), [
         github(' Acme/Widgets '),
-        gitlab('Group/Tool', ' https://gitlab.com/group/tool.git '),
+        gitlab('Group/Tool', ' https://gitlab.com/Group/Tool.git '),
         bitbucket('Team/Lib'),
       ]);
 
@@ -382,6 +382,32 @@ describe('multi-repository (V2) environments', () => {
         expect(environment.reference.repository).toBeUndefined();
         expect(environment.layer.repositories).toEqual(environment.reference.repositories);
       }
+    });
+
+    test('finds legacy V2 GitLab entries stored with mixed-case clone URLs', async () => {
+      const user = await insertTestUser();
+      const id = await createV2(owner(user.id), [
+        gitlab('group/tool', 'https://gitlab.com/group/tool.git'),
+      ]);
+      await db
+        .update(cloud_agent_environments)
+        .set({
+          repositories: [gitlab('group/tool', 'https://gitlab.com/Group/Tool.git')],
+        })
+        .where(eq(cloud_agent_environments.id, id));
+
+      const environment = match(
+        await loadEnvironmentForSession(db, {
+          owner: owner(user.id),
+          repository: { platform: 'gitlab', cloneUrl: 'https://gitlab.com/group/tool.git' },
+        })
+      );
+      expect(environment.reference.environmentId).toBe(id);
+      const listed = await listEnvironments(db, owner(user.id), {
+        platform: 'gitlab',
+        cloneUrl: 'https://gitlab.com/group/tool.git',
+      });
+      expect(listed.map(entry => entry.id)).toEqual([id]);
     });
 
     test('matches a renamed Bitbucket repository by its UUID pair', async () => {

@@ -116,12 +116,12 @@ describe('resolveEnvironmentIdentity', () => {
     });
   });
 
-  it('keeps only the GitLab clone URL', () => {
+  it('keeps only the lowercased GitLab clone URL', () => {
     expect(
       resolveEnvironmentIdentity({
         platform: 'gitlab',
         repoFullName: 'Group/Project',
-        gitlabCloneUrl: 'https://gitlab.com/group/project.git',
+        gitlabCloneUrl: ' https://gitlab.com/Group/Project.git ',
         bitbucketWorkspaceUuid: '11111111-1111-4111-8111-111111111111',
       })
     ).toEqual({
@@ -178,10 +178,10 @@ describe('sameRepositoryIdentity', () => {
     expect(sameRepositoryIdentity(left, { ...left, repoFullName: 'acme/other' })).toBe(false);
   });
 
-  it('compares GitLab repositories by their trimmed clone URL', () => {
+  it('compares GitLab repositories by their trimmed clone URL without regard to case', () => {
     const left = { platform: 'gitlab' as const, cloneUrl: 'https://gitlab.com/g/p.git' };
     expect(
-      sameRepositoryIdentity(left, { ...left, cloneUrl: ' https://gitlab.com/g/p.git ' })
+      sameRepositoryIdentity(left, { ...left, cloneUrl: ' https://gitlab.com/G/P.git ' })
     ).toBe(true);
     expect(sameRepositoryIdentity(left, { ...left, cloneUrl: 'https://gitlab.com/g/q.git' })).toBe(
       false

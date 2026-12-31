@@ -128,9 +128,32 @@ export function environmentContainsRepository(repository: EnvironmentRepositoryI
   };
   const v1Identity = and(
     eq(cloud_agent_environments.platform, match.platform),
-    ...match.columns.map(({ column, value }) => eq(cloud_agent_environments[column], value))
+    ...match.columns.map(({ column, value }) => {
+      // GitLab clone URLs were stored case-preservingly before identity matching
+      // became case-insensitive, so match existing rows without regard to case.
+      if (match.platform === 'gitlab' && column === 'gitlab_clone_url') {
+        return or(
+          eq(cloud_agent_environments[column], value),
+          sql`lower(${cloud_agent_environments[column]}) = ${value.toLowerCase()}`
+        );
+      }
+      return eq(cloud_agent_environments[column], value);
+    })
   );
-  const v2Containment = sql`${cloud_agent_environments.repositories} @> ${JSON.stringify([probe])}::jsonb`;
+  const gitlabCloneUrl =
+    match.platform === 'gitlab'
+      ? (match.columns.find(({ column }) => column === 'gitlab_clone_url')?.value.toLowerCase() ??
+        '')
+      : '';
+  const v2Containment =
+    match.platform === 'gitlab'
+      ? sql`(${cloud_agent_environments.repositories} @> ${JSON.stringify([probe])}::jsonb OR exists (
+          select 1
+          from jsonb_array_elements(${cloud_agent_environments.repositories}) as entry
+          where entry->>'platform' = 'gitlab'
+            and lower(entry->>'gitlabCloneUrl') = ${gitlabCloneUrl}
+        ))`
+      : sql`${cloud_agent_environments.repositories} @> ${JSON.stringify([probe])}::jsonb`;
   return sql`(${v1Identity} OR ${v2Containment})`;
 }
 

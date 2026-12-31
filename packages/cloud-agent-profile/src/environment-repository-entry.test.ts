@@ -72,7 +72,7 @@ describe('environmentRepositoryEntrySchema', () => {
     ).toEqual({
       platform: 'gitlab',
       repoFullName: 'group/project',
-      gitlabCloneUrl: 'https://gitlab.com/Group/Project.git',
+      gitlabCloneUrl: 'https://gitlab.com/group/project.git',
     });
     expect(
       environmentRepositoryEntrySchema.parse({

@@ -40,6 +40,8 @@ import { getIndexStorage } from '@/lib/code-indexing/storage';
 import {
   CodebaseIndexingManifestResponseSchema,
   CodebaseIndexingSearchResponseSchema,
+  CodeIndexingOrganizationIdSchema,
+  isOrganizationCodeIndexingEnabled,
   type SearchResult,
 } from '@/lib/code-indexing/types';
 import { getUserUUID, requireStaffAuthorityForRequest } from '@kilocode/web-shared/lib/user/server';
@@ -89,7 +91,7 @@ const codeIndexingProcedure = baseProcedure.use(async ({ next }) => {
 });
 
 const CodebaseIndexingSearchRequestSchema = z.object({
-  organizationId: z.uuid().nullable().optional(),
+  organizationId: CodeIndexingOrganizationIdSchema,
   query: z.string().min(1),
   path: z.string().optional(),
   projectId: z.string(),
@@ -99,7 +101,7 @@ const CodebaseIndexingSearchRequestSchema = z.object({
 });
 
 const CodebaseIndexingStatsSchema = z.object({
-  organizationId: z.uuid().nullable().optional(),
+  organizationId: CodeIndexingOrganizationIdSchema,
   overrideUser: z.string().optional(),
 });
 
@@ -109,25 +111,25 @@ const MAX_MEMBER_DELETE_FILE_PATHS = 20;
 const MAX_DELETE_FILE_PATHS = 1000;
 
 export const CodebaseIndexingDeleteRequestSchema = z.object({
-  organizationId: z.uuid().nullable().optional(),
+  organizationId: CodeIndexingOrganizationIdSchema,
   projectId: z.string(),
   gitBranch: z.string().optional(),
   filePaths: z.array(z.string().min(1)).max(MAX_DELETE_FILE_PATHS).optional(),
 });
 
 const CodebaseIndexingDeleteBeforeDateRequestSchema = z.object({
-  organizationId: z.uuid().nullable().optional(),
+  organizationId: CodeIndexingOrganizationIdSchema,
   beforeDate: z.date(),
 });
 
 const CodebaseIndexingManifestRequestSchema = z.object({
-  organizationId: z.uuid().nullable().optional(),
+  organizationId: CodeIndexingOrganizationIdSchema,
   projectId: z.string(),
   gitBranch: z.string(),
 });
 
 const CodebaseIndexingProjectFilesRequestSchema = z.object({
-  organizationId: z.uuid().nullable().optional(),
+  organizationId: CodeIndexingOrganizationIdSchema,
   projectId: z.string(),
   gitBranch: z.string().optional(),
   fileSearch: z.string().optional(),
@@ -282,7 +284,7 @@ async function resolveCodeIndexOrganization(
         ),
       }
     );
-    if (resolved.organization.settings.code_indexing_enabled === false) {
+    if (!isOrganizationCodeIndexingEnabled(resolved.organization.settings)) {
       throw new TRPCError({
         code: 'FORBIDDEN',
         message: 'Code indexing is not enabled for this organization',

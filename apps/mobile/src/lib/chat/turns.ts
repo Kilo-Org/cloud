@@ -448,26 +448,63 @@ function questionMessage(turn: Pick<Turn, 'id' | 'sessionId'>, question: Questio
   return { ...message, parts: [...images, ...message.parts] };
 }
 
+export type ChatTranscriptInput = {
+  readonly sessionId: string;
+  readonly turns: readonly Turn[];
+  readonly answering: readonly Part[];
+  readonly asked: string | null;
+  /** The images the pending question carries. */
+  readonly askedImages: readonly LocalImage[];
+  /** The kept question the slot is asking again, when it is one. */
+  readonly askedFrom?: string | null;
+  /** The words the slot's stopped or failed answer had reached, when it has any. */
+  readonly askedAnswer?: string | null;
+  /** The questions a later send took the slot from, oldest first. */
+  readonly displaced?: readonly Displaced[];
+  /** Questions typed while an answer was arriving, in the order they go. */
+  readonly waiting: readonly Question[];
+};
+
+type LiveAnswerCacheEntry = {
+  readonly sessionId: string;
+  readonly message: StoredMessage;
+};
+
+const liveAnswerMessages = new WeakMap<readonly Part[], LiveAnswerCacheEntry>();
+
 /**
- * The whole transcript, plus what is not in the store yet: the question being
- * answered right now, the answer as it arrives, and anything typed while that
- * was happening.
- *
- * The pending question is drawn from what the app remembers rather than from the
- * store, because the store holds a question and its answer together or neither.
- * It is what the Retry hangs off, and it is on screen from the moment it is
- * asked rather than when its answer lands. When its answer was stopped or
- * failed after words arrived, those words are drawn under it.
- *
- * A question a later send kept is drawn among the turns as well, after the ones
- * that came before it, so the conversation reads in the order it happened: a
- * failure can sit above the answer that came after it, rather than being pushed
- * to the bottom under everything said since.
- *
- * A kept question asked again is one bubble, not two: the slot names it, and it
- * stays where it was said while it is being asked, so a later question never
- * reads above an earlier one. Only a question the transcript does not hold is
- * drawn from the slot.
+ * The live answer bubble, or null while it has only folded reasoning (which is
+ * drawn once the answer also carries visible text or a tool). Keeping it
+ * separate lets the settled transcript stay untouched while tokens arrive.
+ */
+export function liveAnswerMessage(
+  sessionId: string,
+  answering: readonly Part[]
+): StoredMessage | null {
+  if (!answering.some(part => part.type !== 'reasoning')) {
+    return null;
+  }
+  const cached = liveAnswerMessages.get(answering);
+  if (cached?.sessionId === sessionId) {
+    return cached.message;
+  }
+  const message: StoredMessage = {
+    info: infoFor({
+      id: `${sessionId}:answering`,
+      sessionId,
+      role: 'assistant',
+      parts: [],
+    }),
+    parts: [...answering],
+  };
+  liveAnswerMessages.set(answering, { sessionId, message });
+  return message;
+}
+
+/**
+ * The settled transcript cached for one turns array and its pending-question
+ * inputs, so appending turns or streaming answer parts reuses the settled rows
+ * instead of rebuilding every bubble.
  */
 type SettledPrefix = {
   readonly sessionId: string;
@@ -490,7 +527,7 @@ function sameInputList<T>(a: readonly T[], b: readonly T[]): boolean {
   return a.length === 0 && b.length === 0;
 }
 
-function settledPrefixFor(input: Parameters<typeof asMessages>[0]): SettledPrefix {
+function settledPrefixFor(input: ChatTranscriptInput): SettledPrefix {
   const displaced = input.displaced ?? NO_DISPLACED;
   const askedFrom = input.askedFrom ?? null;
   const askedAnswer = input.askedAnswer ?? null;
@@ -573,44 +610,58 @@ function settledPrefixFor(input: Parameters<typeof asMessages>[0]): SettledPrefi
   return settled;
 }
 
-export function asMessages(input: {
-  readonly sessionId: string;
-  readonly turns: readonly Turn[];
-  readonly answering: readonly Part[];
-  readonly asked: string | null;
-  /** The images the pending question carries. */
-  readonly askedImages: readonly LocalImage[];
-  /** The kept question the slot is asking again, when it is one. */
-  readonly askedFrom?: string | null;
-  /** The words the slot's stopped or failed answer had reached, when it has any. */
-  readonly askedAnswer?: string | null;
-  /** The questions a later send took the slot from, oldest first. */
-  readonly displaced?: readonly Displaced[];
-  /** Questions typed while an answer was arriving, in the order they go. */
-  readonly waiting: readonly Question[];
-}): StoredMessage[] {
+/**
+ * The settled transcript in the pieces a screen needs to insert the live
+ * answer without rebuilding the settled rows: everything before the live
+ * answer, the live answer itself, and the questions queued after it.
+ */
+export type ChatTranscript = {
+  readonly base: StoredMessage[];
+  readonly answering: StoredMessage | null;
+  readonly waiting: StoredMessage[];
+};
+
+export function asTranscript(input: ChatTranscriptInput): ChatTranscript {
   const settled = settledPrefixFor(input);
-  const drawn: StoredMessage[] = [...settled.prefix];
-  const heldKept = settled.heldKept;
-  if (input.answering.some(part => part.type !== 'reasoning')) {
-    drawn.push({
-      info: infoFor({
-        id: `${input.sessionId}:answering`,
-        sessionId: input.sessionId,
-        role: 'assistant',
-        parts: [],
-      }),
-      parts: [...input.answering],
-    });
-  }
+  const waiting: StoredMessage[] = [];
   for (const [index, question] of input.waiting.entries()) {
     /* A question waiting to be asked again is already in the transcript: a
        second bubble under it would say the same thing twice. */
-    const alreadyDrawn = question.from != null && heldKept.has(question.from);
+    const alreadyDrawn = question.from != null && settled.heldKept.has(question.from);
     if (!alreadyDrawn) {
       const id = `${input.sessionId}:waiting:${index}`;
-      drawn.push(cachedQuestionMessage(question, { id, sessionId: input.sessionId }, question));
+      waiting.push(cachedQuestionMessage(question, { id, sessionId: input.sessionId }, question));
     }
   }
-  return drawn;
+  return {
+    base: [...settled.prefix],
+    answering: liveAnswerMessage(input.sessionId, input.answering),
+    waiting,
+  };
+}
+
+/**
+ * The whole transcript, plus what is not in the store yet: the question being
+ * answered right now, the answer as it arrives, and anything typed while that
+ * was happening.
+ *
+ * The pending question is drawn from what the app remembers rather than from the
+ * store, because the store holds a question and its answer together or neither.
+ * It is what the Retry hangs off, and it is on screen from the moment it is
+ * asked rather than when its answer lands. When its answer was stopped or
+ * failed after words arrived, those words are drawn under it.
+ *
+ * A question a later send kept is drawn among the turns as well, after the ones
+ * that came before it, so the conversation reads in the order it happened: a
+ * failure can sit above the answer that came after it, rather than being pushed
+ * to the bottom under everything said since.
+ *
+ * A kept question asked again is one bubble, not two: the slot names it, and it
+ * stays where it was said while it is being asked, so a later question never
+ * reads above an earlier one. Only a question the transcript does not hold is
+ * drawn from the slot.
+ */
+export function asMessages(input: ChatTranscriptInput): StoredMessage[] {
+  const { base, answering, waiting } = asTranscript(input);
+  return answering === null ? [...base, ...waiting] : [...base, answering, ...waiting];
 }

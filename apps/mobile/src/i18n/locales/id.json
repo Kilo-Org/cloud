@@ -884,7 +884,10 @@
       "cancelReasonBitbucketReviewerDisabled": "Code Reviewer dimatikan untuk Bitbucket, sehingga tinjauan ini dibatalkan. Aktifkan kembali, lalu jalankan tinjauan lagi.",
       "cancelReasonBitbucketPullRequestChanged": "Pull request Bitbucket berubah, sehingga tinjauan ini digantikan.",
       "cancelReasonCancelled": "Tinjauan ini dibatalkan.",
-      "cancelReasonInterrupted": "Tinjauan ini terputus."
+      "cancelReasonInterrupted": "Tinjauan ini terputus.",
+      "gitlabCredentialRejected": "GitLab menolak kredensial yang terhubung saat menyiapkan tinjauan ini.",
+      "selectAttempt": "Pilih percobaan",
+      "attemptNumber": "Percobaan {{number}}"
     },
     "reviewList": {
       "configureProvider": "Atur penyedia",
@@ -1129,7 +1132,7 @@
       "description_other": "Code Reviewer diaktifkan untuk repositori lain yang kamu pilih. Repositori di bawah ini tidak dapat disiapkan dan telah dihapus dari pilihanmu:"
     },
     "compute": {
-      "description": "Pilih mesin tempat setiap tinjauan kode dijalankan. Default Kilo menggunakan komputasi tinjauan khusus.",
+      "description": "Pilih mesin tempat setiap tinjauan kode dijalankan. $t(organization.auditLog.detail.dataCollection.followSetting) menggunakan komputasi tinjauan khusus.",
       "kiloDefaultDescription": "Komputasi tinjauan khusus",
       "rowTitle": "Alokasi",
       "rowLabel": "Komputasi: {{value}}",

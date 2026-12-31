@@ -25,6 +25,7 @@ import { type SecurityAnalysis } from '@/lib/security-agent';
 
 const texts = vi.hoisted(() => ({ items: [] as string[] }));
 const badgeLabels = vi.hoisted(() => ({ items: [] as string[] }));
+const sectionTitles = vi.hoisted(() => ({ items: [] as string[] }));
 const kvRows = vi.hoisted(() => ({
   rows: [] as { label: string; value: unknown; valueDirection: string | undefined }[],
 }));
@@ -54,7 +55,12 @@ vi.mock('@/components/ui/icons', () => ({
   Wrench: 'Wrench',
 }));
 vi.mock('@/components/security-agent/collapsible-section', () => ({
-  CollapsibleSection: (props: { children?: unknown }) => props.children ?? null,
+  CollapsibleSection: (props: { title?: string; children?: unknown }) => {
+    if (props.title) {
+      sectionTitles.items.push(props.title);
+    }
+    return props.children ?? null;
+  },
 }));
 vi.mock('@/components/security-agent/analysis-rerun-action', () => ({
   AnalysisRerunAction: 'AnalysisRerunAction',
@@ -494,8 +500,37 @@ describe('FindingRemediationPanel stored payload tolerance', () => {
   beforeEach(() => {
     texts.items = [];
     badgeLabels.items = [];
+    sectionTitles.items = [];
     kvRows.rows = [];
   });
+
+  it.each([
+    { hasMore: true, expectedCount: '50+' },
+    { hasMore: false, expectedCount: '50' },
+  ])(
+    'labels the attempt history with truncation metadata (hasMore: $hasMore)',
+    ({ hasMore, expectedCount }) => {
+      const attempts = Array.from({ length: 50 }, (_, index) => ({
+        ...attempt,
+        id: `attempt-${index + 1}`,
+        attemptNumber: index + 1,
+      }));
+
+      renderPanel(
+        analysisFixture({
+          remediationAttempts: attempts,
+          remediationAttemptsHasMore: hasMore,
+        })
+      );
+
+      expect(sectionTitles.items).toContain(
+        i18n.t('securityAgent.remediation.attemptHistory', {
+          count: 50,
+          displayCount: expectedCount,
+        })
+      );
+    }
+  );
 
   // The attempt row reads the origin off a stored record, so a record written
   // before the field existed reaches the panel without it.

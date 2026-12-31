@@ -64,7 +64,27 @@ import { getPostgresErrorCode } from '@/lib/db-errors';
 const scopeSchema = z.enum(['end', 'end_all']);
 
 const ROUTE = '/api/auth/uts/end';
-const ERROR_NAME_PATTERN = /^[A-Za-z][A-Za-z0-9_.-]{0,63}$/;
+const KNOWN_ERROR_NAMES = new Set([
+  'Error',
+  'TypeError',
+  'RangeError',
+  'SyntaxError',
+  'ReferenceError',
+  'URIError',
+  'EvalError',
+  'AggregateError',
+  'AbortError',
+  'TimeoutError',
+  'DOMException',
+  'DrizzleQueryError',
+  'DatabaseError',
+  'PostgresError',
+  'NeonDbError',
+  'ZodError',
+  'BoundedJsonTooLargeError',
+  'ReplyError',
+  'FetchError',
+]);
 const RECEIPT_LIFETIME_SECONDS = 120;
 const MAX_UTS_END_BODY_BYTES = 16 * 1024;
 
@@ -85,22 +105,33 @@ type EndOperation =
 
 function sanitizedErrorName(error: unknown): string {
   if (!(error instanceof Error)) return 'NonError';
-  return ERROR_NAME_PATTERN.test(error.name) ? error.name : 'Error';
+  return KNOWN_ERROR_NAMES.has(error.name) ? error.name : 'Error';
 }
 
 /** One structured line per unexpected end exception: bounded operation and error metadata only. */
 function reportEndError(operation: EndOperation, error: unknown): void {
   const errorCode = getPostgresErrorCode(error);
+  const errorName = sanitizedErrorName(error);
   console.error(
     JSON.stringify({
       event: 'uts.end.error',
       route: ROUTE,
       operation,
-      errorName: sanitizedErrorName(error),
+      errorName,
       ...(errorCode === null ? {} : { errorCode }),
     })
   );
-  captureException(error, { tags: { route: ROUTE, operation } });
+  const reported = new Error(
+    `uts.end.error:${operation}:${errorName}${errorCode === null ? '' : `:${errorCode}`}`
+  );
+  reported.name = errorName;
+  captureException(reported, {
+    tags: {
+      route: ROUTE,
+      operation,
+      ...(errorCode === null ? {} : { errorCode }),
+    },
+  });
 }
 
 function newEndReceipt(): string {

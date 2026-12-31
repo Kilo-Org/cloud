@@ -43,6 +43,7 @@ export type SetupRunResponse = {
   canRevert: boolean;
   diff: SetupRunDiff | null;
   agentState: SetupRunAgentState | null;
+  compactToken?: string;
   createdAt: string;
   updatedAt: string;
 };
@@ -140,7 +141,8 @@ function buildSetupRunResponse(
   run: CloudAgentEnvironmentSetupRun,
   environmentName: string | null,
   diff: SetupRunDiff | null,
-  agentState: SetupRunAgentState | null
+  agentState: SetupRunAgentState | null,
+  compactToken?: string
 ): SetupRunResponse {
   return {
     id: run.id,
@@ -168,6 +170,7 @@ function buildSetupRunResponse(
     canRevert: canRevert(run),
     diff,
     agentState,
+    ...(compactToken !== undefined ? { compactToken } : {}),
     createdAt: new Date(run.created_at).toISOString(),
     updatedAt: new Date(run.updated_at).toISOString(),
   };
@@ -177,19 +180,22 @@ export function toSetupRunResponse(
   run: CloudAgentEnvironmentSetupRun,
   draft: EnvironmentResponse | null,
   target: EnvironmentResponse | null,
-  agentState: SetupRunAgentState | null
+  agentState: SetupRunAgentState | null,
+  compactToken?: string
 ): SetupRunResponse {
   return buildSetupRunResponse(
     run,
     (draft ?? target)?.name ?? null,
     buildDiff(run, draft, target),
-    agentState
+    agentState,
+    compactToken
   );
 }
 
 export function toSetupRunListResponse(
   run: CloudAgentEnvironmentSetupRun,
-  environmentName: string | null
+  environmentName: string | null,
+  compactToken?: string
 ): SetupRunResponse {
-  return buildSetupRunResponse(run, environmentName, null, null);
+  return buildSetupRunResponse(run, environmentName, null, null, compactToken);
 }

@@ -1,7 +1,8 @@
 import { Tabs, usePathname, useSegments } from 'expo-router';
+import { type BottomTabNavigationOptions, type TabsScreenOptions } from 'expo-router/js-tabs';
 import { useLiveFontScale } from '@/lib/font-scale/system-font-scale-context';
 import { Bot, House, MessageCircle, UserRound } from '@/components/ui/icons';
-import { useEffect, useMemo, useState } from 'react';
+import { useCallback, useEffect, useMemo, useState } from 'react';
 import { Platform, useWindowDimensions, View, type ViewStyle } from 'react-native';
 import { useSafeAreaInsets } from 'react-native-safe-area-context';
 import { useTranslation } from 'react-i18next';
@@ -50,6 +51,12 @@ function TabBarBackground() {
 export default function TabsLayout() {
   const pathname = usePathname();
   const segments = useSegments();
+  const profileSegmentsKey = segments.join('\u0000');
+  const profileListeners = useMemo(
+    () => profileTabPressListeners(segments),
+    // eslint-disable-next-line react-hooks/exhaustive-deps -- keyed on the segment content so an unchanged route keeps one listener identity
+    [profileSegmentsKey]
+  );
   const colors = useThemeColors();
   const { bottom, left, right } = useSafeAreaInsets();
   const { width } = useWindowDimensions();
@@ -116,7 +123,10 @@ export default function TabsLayout() {
     showLabel: showTabLabel,
     labelLines,
   });
-  const tabBarHorizontalInset = getTabBarHorizontalInset({ left, right });
+  const tabBarHorizontalInset = useMemo(
+    () => getTabBarHorizontalInset({ left, right }),
+    [left, right]
+  );
   // The toaster sits above this navigator, so it cannot read the label context:
   // publish the bar it must clear, and withdraw it when the bar is off screen or
   // this navigator unmounts.
@@ -127,6 +137,12 @@ export default function TabsLayout() {
     };
   }, [hideTabs, tabBarHeight]);
   const tabIconSize = getTabBarIconSize(fontScale);
+  const tabBarButton = useCallback(
+    (props: Parameters<typeof TabBarButton>[0]) => (
+      <TabBarButton hiddenFromA11y={sheetOverTabs} {...props} />
+    ),
+    [sheetOverTabs]
+  );
   const { orgLoaded, isLoading, isError, attentionHydration, rows, needsInputCount } =
     useLiveSessionAttention();
   // A `hold` row is not counted: while the ack store is still loading it
@@ -158,120 +174,129 @@ export default function TabsLayout() {
   //
   // Publish the label decision so each tab screen clears the same height,
   // including the second line a narrow tab's label may need.
+  const screenOptions = useMemo<TabsScreenOptions>(
+    () => ({
+      headerShown: false,
+      // The row palette colours a destination inside a screen; a tab tint
+      // says which tab is selected — a state, not a destination. One accent
+      // per tab would put four accents on the bar and fight the rows below
+      // it, and an icon-only recolour would disagree with `TabBarLabel`,
+      // which draws its label from its own `text-foreground` /
+      // `text-muted-foreground` classes and ignores the navigator tint.
+      tabBarActiveTintColor: colors.foreground,
+      tabBarInactiveTintColor: colors.mutedForeground,
+      tabBarBackground: TabBarBackground,
+      // The bar is absolutely positioned and Android's edge-to-edge window
+      // does not resize for the IME, so the raised keyboard covers the bar's
+      // lower half: the icons peek out above it with no label row under them
+      // (explorer finding, agents-search-empty). The navigator's built-in
+      // hide-on-keyboard steps the whole bar out of the IME's way instead of
+      // leaving that clipped strip. The content clearance below the bar does
+      // not change, so hiding and restoring it moves nothing.
+      tabBarHideOnKeyboard: true,
+      tabBarButton,
+      tabBarIconStyle: TAB_BAR_ICON_STYLE,
+      tabBarLabelPosition: 'below-icon',
+      tabBarStyle: {
+        backgroundColor: 'transparent',
+        borderTopColor: 'transparent',
+        borderTopWidth: 0,
+        display: hideTabs ? 'none' : 'flex',
+        elevation: 0,
+        height: tabBarHeight,
+        position: 'absolute',
+        ...tabBarHorizontalInset,
+      },
+      tabBarShowLabel: showTabLabel,
+    }),
+    [
+      colors.foreground,
+      colors.mutedForeground,
+      hideTabs,
+      showTabLabel,
+      tabBarButton,
+      tabBarHeight,
+      tabBarHorizontalInset,
+    ]
+  );
+  const homeTabAccessibilityLabel = tabAccessibilityLabel(
+    homeLabel,
+    tabBarPosition('home'),
+    tabCount
+  );
+  const agentsTabAccessibilityLabel = tabAccessibilityLabel(
+    needsInputBadge
+      ? `${agentsLabel}, ${needsInputBadge} ${t('agents.sessionRow.needsInput')}`
+      : agentsLabel,
+    tabBarPosition('agents'),
+    tabCount
+  );
+  const chatTabAccessibilityLabel = tabAccessibilityLabel(
+    chatLabel,
+    tabBarPosition('chat'),
+    tabCount
+  );
+  const profileTabAccessibilityLabel = tabAccessibilityLabel(profileLabel, tabCount, tabCount);
+  const homeTabOptions = useMemo<BottomTabNavigationOptions>(
+    () => ({
+      title: homeLabel,
+      tabBarAccessibilityLabel: homeTabAccessibilityLabel,
+      tabBarLabel: ({ focused }) => (
+        <TabBarLabel label={homeLabel} focused={focused} lines={homeLines} />
+      ),
+      tabBarIcon: ({ color, focused }) => (
+        <House size={tabIconSize} color={color} strokeWidth={focused ? 2 : 1.5} />
+      ),
+    }),
+    [homeLabel, homeLines, homeTabAccessibilityLabel, tabIconSize]
+  );
+  const agentsTabOptions = useMemo<BottomTabNavigationOptions>(
+    () => ({
+      title: agentsLabel,
+      tabBarBadge: needsInputBadge,
+      tabBarAccessibilityLabel: agentsTabAccessibilityLabel,
+      tabBarLabel: ({ focused }) => (
+        <TabBarLabel label={agentsLabel} focused={focused} lines={agentsLines} />
+      ),
+      tabBarIcon: ({ color, focused }) => (
+        <Bot size={tabIconSize} color={color} strokeWidth={focused ? 2 : 1.5} />
+      ),
+    }),
+    [agentsLabel, agentsLines, agentsTabAccessibilityLabel, needsInputBadge, tabIconSize]
+  );
+  const chatTabOptions = useMemo<BottomTabNavigationOptions>(
+    () => ({
+      title: chatLabel,
+      tabBarAccessibilityLabel: chatTabAccessibilityLabel,
+      tabBarLabel: ({ focused }) => (
+        <TabBarLabel label={chatLabel} focused={focused} lines={chatLines} />
+      ),
+      tabBarIcon: ({ color, focused }) => (
+        <MessageCircle size={tabIconSize} color={color} strokeWidth={focused ? 2 : 1.5} />
+      ),
+    }),
+    [chatLabel, chatLines, chatTabAccessibilityLabel, tabIconSize]
+  );
+  const profileTabOptions = useMemo<BottomTabNavigationOptions>(
+    () => ({
+      title: profileLabel,
+      tabBarAccessibilityLabel: profileTabAccessibilityLabel,
+      tabBarLabel: ({ focused }) => (
+        <TabBarLabel label={profileLabel} focused={focused} lines={profileLines} />
+      ),
+      tabBarIcon: ({ color, focused }) => (
+        <UserRound size={tabIconSize} color={color} strokeWidth={focused ? 2 : 1.5} />
+      ),
+    }),
+    [profileLabel, profileLines, profileTabAccessibilityLabel, tabIconSize]
+  );
   const tabsLayout = (
     <StateSurfaceInsets bottomInset={hideTabs ? 0 : tabBarHeight}>
-      <Tabs
-        screenLayout={TabSwitchInputSettle}
-        screenOptions={{
-          headerShown: false,
-          // The row palette colours a destination inside a screen; a tab tint
-          // says which tab is selected — a state, not a destination. One accent
-          // per tab would put four accents on the bar and fight the rows below
-          // it, and an icon-only recolour would disagree with `TabBarLabel`,
-          // which draws its label from its own `text-foreground` /
-          // `text-muted-foreground` classes and ignores the navigator tint.
-          tabBarActiveTintColor: colors.foreground,
-          tabBarInactiveTintColor: colors.mutedForeground,
-          tabBarBackground: TabBarBackground,
-          // The bar is absolutely positioned and Android's edge-to-edge window
-          // does not resize for the IME, so the raised keyboard covers the bar's
-          // lower half: the icons peek out above it with no label row under them
-          // (explorer finding, agents-search-empty). The navigator's built-in
-          // hide-on-keyboard steps the whole bar out of the IME's way instead of
-          // leaving that clipped strip. The content clearance below the bar does
-          // not change, so hiding and restoring it moves nothing.
-          tabBarHideOnKeyboard: true,
-          tabBarButton: props => <TabBarButton hiddenFromA11y={sheetOverTabs} {...props} />,
-          tabBarIconStyle: TAB_BAR_ICON_STYLE,
-          tabBarLabelPosition: 'below-icon',
-          tabBarStyle: {
-            backgroundColor: 'transparent',
-            borderTopColor: 'transparent',
-            borderTopWidth: 0,
-            display: hideTabs ? 'none' : 'flex',
-            elevation: 0,
-            height: tabBarHeight,
-            position: 'absolute',
-            ...tabBarHorizontalInset,
-          },
-          tabBarShowLabel: showTabLabel,
-        }}
-      >
-        <Tabs.Screen
-          name="(0_home)"
-          options={{
-            title: t('tabs.home'),
-            tabBarAccessibilityLabel: tabAccessibilityLabel(
-              t('tabs.home'),
-              tabBarPosition('home'),
-              tabCount
-            ),
-            tabBarLabel: ({ focused }) => (
-              <TabBarLabel label={homeLabel} focused={focused} lines={homeLines} />
-            ),
-            tabBarIcon: ({ color, focused }) => (
-              <House size={tabIconSize} color={color} strokeWidth={focused ? 2 : 1.5} />
-            ),
-          }}
-          listeners={tabPressListeners}
-        />
-        <Tabs.Screen
-          name="(2_agents)"
-          options={{
-            title: t('common.agents'),
-            tabBarBadge: needsInputBadge,
-            tabBarAccessibilityLabel: tabAccessibilityLabel(
-              needsInputBadge
-                ? `${t('common.agents')}, ${needsInputBadge} ${t('agents.sessionRow.needsInput')}`
-                : t('common.agents'),
-              tabBarPosition('agents'),
-              tabCount
-            ),
-            tabBarLabel: ({ focused }) => (
-              <TabBarLabel label={agentsLabel} focused={focused} lines={agentsLines} />
-            ),
-            tabBarIcon: ({ color, focused }) => (
-              <Bot size={tabIconSize} color={color} strokeWidth={focused ? 2 : 1.5} />
-            ),
-          }}
-          listeners={tabPressListeners}
-        />
-        <Tabs.Screen
-          name="(4_chat)"
-          options={{
-            title: t('common.chat'),
-            tabBarAccessibilityLabel: tabAccessibilityLabel(
-              t('common.chat'),
-              tabBarPosition('chat'),
-              tabCount
-            ),
-            tabBarLabel: ({ focused }) => (
-              <TabBarLabel label={chatLabel} focused={focused} lines={chatLines} />
-            ),
-            tabBarIcon: ({ color, focused }) => (
-              <MessageCircle size={tabIconSize} color={color} strokeWidth={focused ? 2 : 1.5} />
-            ),
-          }}
-          listeners={tabPressListeners}
-        />
-        <Tabs.Screen
-          name="(3_profile)"
-          options={{
-            title: t('common.profile'),
-            tabBarAccessibilityLabel: tabAccessibilityLabel(
-              t('common.profile'),
-              tabCount,
-              tabCount
-            ),
-            tabBarLabel: ({ focused }) => (
-              <TabBarLabel label={profileLabel} focused={focused} lines={profileLines} />
-            ),
-            tabBarIcon: ({ color, focused }) => (
-              <UserRound size={tabIconSize} color={color} strokeWidth={focused ? 2 : 1.5} />
-            ),
-          }}
-          listeners={profileTabPressListeners(segments)}
-        />
+      <Tabs screenLayout={TabSwitchInputSettle} screenOptions={screenOptions}>
+        <Tabs.Screen name="(0_home)" options={homeTabOptions} listeners={tabPressListeners} />
+        <Tabs.Screen name="(2_agents)" options={agentsTabOptions} listeners={tabPressListeners} />
+        <Tabs.Screen name="(4_chat)" options={chatTabOptions} listeners={tabPressListeners} />
+        <Tabs.Screen name="(3_profile)" options={profileTabOptions} listeners={profileListeners} />
       </Tabs>
     </StateSurfaceInsets>
   );

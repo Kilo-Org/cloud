@@ -6,12 +6,16 @@ import { TRPCError } from '@trpc/server';
 import { inputFieldTarget } from '@kilocode/web-shared/lib/admin/admin-action-audit';
 import type { AdminActionAuditAction } from '@kilocode/db/schema-types';
 import {
+  ALERTING_BASELINE_PATH,
+  ALERTING_CONFIG_PATH,
   AlertingBaselineResponseSchema,
   AlertingConfigInputSchema,
   AlertingConfigDeleteResponseSchema,
   AlertingConfigResponseSchema,
   AlertingConfigsResponseSchema,
   AlertingModelIdSchema,
+  TTFB_ALERTING_BASELINE_PATH,
+  TTFB_ALERTING_CONFIG_PATH,
   TtfbAlertingConfigInputSchema,
   TtfbAlertingConfigResponseSchema,
   TtfbAlertingConfigsResponseSchema,
@@ -138,8 +142,8 @@ function createAlertingProcedures<
 }
 
 const errorRateProcedures = createAlertingProcedures({
-  configPath: '/alerting/config',
-  baselinePath: '/alerting/baseline',
+  configPath: ALERTING_CONFIG_PATH,
+  baselinePath: ALERTING_BASELINE_PATH,
   errorPrefix: '',
   updateAction: 'alerting.config.update',
   deleteAction: 'alerting.config.delete',
@@ -150,8 +154,8 @@ const errorRateProcedures = createAlertingProcedures({
 });
 
 const ttfbProcedures = createAlertingProcedures({
-  configPath: '/alerting/ttfb-config',
-  baselinePath: '/alerting/ttfb-baseline',
+  configPath: TTFB_ALERTING_CONFIG_PATH,
+  baselinePath: TTFB_ALERTING_BASELINE_PATH,
   errorPrefix: 'TTFB ',
   updateAction: 'alerting.ttfb_config.update',
   deleteAction: 'alerting.ttfb_config.delete',

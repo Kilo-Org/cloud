@@ -13,6 +13,7 @@ import { type Href, useRouter } from 'expo-router';
 import { type ReactNode, useMemo } from 'react';
 import { useTranslation } from 'react-i18next';
 import { Pressable, View, type ViewStyle } from 'react-native';
+import Animated from 'react-native-reanimated';
 
 import { TriggersListFooter } from '@/components/cloud-triggers/triggers-list-footer';
 import { EmptyState } from '@/components/empty-state';
@@ -296,7 +297,7 @@ export function TriggersListScreen({ organizationId }: TriggersListScreenProps) 
           </IconButton>
         }
       />
-      <View className="flex-1" style={frameStyle} onLayout={measureFrame}>
+      <Animated.View className="flex-1" style={frameStyle} onLayout={measureFrame}>
         {wholeSurface ? (
           body
         ) : (
@@ -343,7 +344,7 @@ export function TriggersListScreen({ organizationId }: TriggersListScreenProps) 
             showsVerticalScrollIndicator={false}
           />
         )}
-      </View>
+      </Animated.View>
     </View>
   );
 }

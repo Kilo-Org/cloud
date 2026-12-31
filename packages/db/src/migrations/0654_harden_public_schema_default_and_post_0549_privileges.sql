@@ -111,7 +111,7 @@ BEGIN
 				END IF;
 			END LOOP;
 		ELSIF NOT view_hardened OR view_exposed THEN
-			RAISE EXCEPTION 'public view microdollar_usage_with_metadata is owned by %; have the owner run services/sts/sql/restrict-usage-view.sql as % before applying this migration',
+			RAISE WARNING 'public view microdollar_usage_with_metadata is owned by %; have the owner run services/sts/sql/restrict-usage-view.sql as % to harden it',
 				pg_catalog.pg_get_userbyid(view_owner), pg_catalog.pg_get_userbyid(view_owner);
 		END IF;
 	END IF;

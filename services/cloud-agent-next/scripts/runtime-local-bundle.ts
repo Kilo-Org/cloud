@@ -26,9 +26,21 @@ import { localR2ArtifactStore } from './runtime-publish-store.js';
 import { publishImmutableObject, sha256 } from './runtime-publication.js';
 
 export const RUNTIME_LOCAL_BUNDLE_FORMAT = 1;
+export const RUNTIME_LOCAL_BUNDLE_STATE_METADATA_FORMAT = 1;
 export const RUNTIME_LOCAL_BUNDLE_LANE = 'local';
 export const RUNTIME_LOCAL_VARS_FILE = 'runtime-local-vars.json';
 export const RUNTIME_LOCAL_BUNDLE_METADATA_FILE = 'runtime-local-bundle.json';
+
+export const RUNTIME_LOCAL_BUNDLE_DECLARED_DEVIATION = {
+  kind: 'declared-local-only-packaging-deviation',
+  scope:
+    'Imports an already verified local runtime bundle into isolated local Wrangler R2 state roots instead of rebuilding the wrapper and downloading pinned CLIs. Production runtime publication, descriptor and object keys, immutable stored-byte verification, runtime-free image selection and downloaded startup are unchanged.',
+  justification: {
+    reproducibility:
+      'Reuses one immutable bundle with a fixed sandbox revision, descriptor digests and CLI/wrapper versions across fresh local state roots.',
+    cost: 'Avoids rebuilding the wrapper and downloading pinned CLIs for every fresh local state root, saving setup time, network transfer and compute.',
+  },
+} as const;
 
 const sha256Schema = z.string().regex(SHA256_PATTERN, 'invalid sha256');
 const sandboxRevisionSchema = z
@@ -93,9 +105,32 @@ export const runtimeLocalBundleManifestSchema = z
     }
   });
 
+export const runtimeLocalBundleDeviationSchema = z
+  .object({
+    kind: z.literal('declared-local-only-packaging-deviation'),
+    scope: z.string().min(1).max(2000),
+    justification: z
+      .object({
+        reproducibility: z.string().min(1).max(1000),
+        cost: z.string().min(1).max(1000),
+      })
+      .strict(),
+  })
+  .strict();
+
+export const runtimeLocalBundleStateMetadataSchema = z
+  .object({
+    metadataFormat: z.literal(RUNTIME_LOCAL_BUNDLE_STATE_METADATA_FORMAT),
+    manifest: runtimeLocalBundleManifestSchema,
+    declaredDeviation: runtimeLocalBundleDeviationSchema,
+  })
+  .strict();
+
 export type RuntimeLocalBundleArtifact = z.infer<typeof runtimeLocalBundleArtifactSchema>;
 export type RuntimeLocalBundleRelease = z.infer<typeof runtimeLocalBundleReleaseSchema>;
 export type RuntimeLocalBundleManifest = z.infer<typeof runtimeLocalBundleManifestSchema>;
+export type RuntimeLocalBundleDeviation = z.infer<typeof runtimeLocalBundleDeviationSchema>;
+export type RuntimeLocalBundleStateMetadata = z.infer<typeof runtimeLocalBundleStateMetadataSchema>;
 
 export type RuntimeLocalBundleDescriptors = {
   kilo: string;
@@ -127,28 +162,46 @@ export function parseRuntimeLocalBundleSandboxRevision(value: string): string {
   return parsed.data;
 }
 
+function parseJsonObject(text: string, label: string): Record<string, unknown> {
+  let raw: unknown;
+  try {
+    raw = JSON.parse(text);
+  } catch {
+    throw new Error(`${label} is not valid JSON`);
+  }
+  if (typeof raw !== 'object' || raw === null || Array.isArray(raw))
+    throw new Error(`${label} must be an object`);
+  return raw as Record<string, unknown>;
+}
+
 export function parseRuntimeLocalBundleManifest(
   text: string,
   requestedLane?: unknown
 ): RuntimeLocalBundleManifest {
   if (requestedLane !== undefined) assertRuntimeLocalBundleLane(requestedLane);
-  let raw: unknown;
-  try {
-    raw = JSON.parse(text);
-  } catch {
-    throw new Error('Runtime local bundle manifest is not valid JSON');
-  }
-  if (typeof raw !== 'object' || raw === null || Array.isArray(raw))
-    throw new Error('Runtime local bundle manifest must be an object');
-  const record = raw as Record<string, unknown>;
+  const record = parseJsonObject(text, 'Runtime local bundle manifest');
   if (record.format !== RUNTIME_LOCAL_BUNDLE_FORMAT)
     throw new Error(`Unsupported runtime local bundle format: ${String(record.format)}`);
   assertRuntimeLocalBundleLane(record.lane);
-  const parsed = runtimeLocalBundleManifestSchema.safeParse(raw);
+  const parsed = runtimeLocalBundleManifestSchema.safeParse(record);
   if (!parsed.success)
     throw new Error(
       `Invalid runtime local bundle manifest: ${parsed.error.issues
         .map(issue => `${issue.path.join('.') || 'manifest'}: ${issue.message}`)
+        .join('; ')}`
+    );
+  return parsed.data;
+}
+
+export function parseRuntimeLocalBundleStateMetadata(
+  text: string
+): RuntimeLocalBundleStateMetadata {
+  const record = parseJsonObject(text, 'Runtime local bundle state metadata');
+  const parsed = runtimeLocalBundleStateMetadataSchema.safeParse(record);
+  if (!parsed.success)
+    throw new Error(
+      `Invalid runtime local bundle state metadata: ${parsed.error.issues
+        .map(issue => `${issue.path.join('.') || 'metadata'}: ${issue.message}`)
         .join('; ')}`
     );
   return parsed.data;
@@ -394,7 +447,20 @@ export type ImportedRuntimeLocalBundle = {
   manifest: RuntimeLocalBundleManifest;
   vars: RuntimeLocalBundleVars;
   descriptorHashes: RuntimeLocalBundleDescriptors;
+  declaredDeviation: RuntimeLocalBundleDeviation;
 };
+
+export async function readRuntimeLocalBundleManifest(
+  bundleDir: string,
+  lane?: unknown
+): Promise<RuntimeLocalBundleManifest> {
+  const manifestBytes = await readBundleFile(
+    path.join(path.resolve(bundleDir), 'manifest.json'),
+    'manifest.json',
+    { maxBytes: RUNTIME_LOCAL_BUNDLE_METADATA_MAX_BYTES }
+  );
+  return parseRuntimeLocalBundleManifest(new TextDecoder().decode(manifestBytes), lane);
+}
 
 export async function importRuntimeLocalBundle(input: {
   store: ArtifactObjectStore;
@@ -402,15 +468,7 @@ export async function importRuntimeLocalBundle(input: {
   lane?: unknown;
 }): Promise<ImportedRuntimeLocalBundle> {
   const bundleDir = path.resolve(input.bundleDir);
-  const manifestBytes = await readBundleFile(
-    path.join(bundleDir, 'manifest.json'),
-    'manifest.json',
-    { maxBytes: RUNTIME_LOCAL_BUNDLE_METADATA_MAX_BYTES }
-  );
-  const manifest = parseRuntimeLocalBundleManifest(
-    new TextDecoder().decode(manifestBytes),
-    input.lane
-  );
+  const manifest = await readRuntimeLocalBundleManifest(bundleDir, input.lane);
 
   const verifiedObjects = new Map<string, Uint8Array>();
   const verifiedDescriptors = new Map<string, Uint8Array>();
@@ -467,6 +525,9 @@ export async function importRuntimeLocalBundle(input: {
   return {
     manifest,
     descriptorHashes,
+    declaredDeviation: runtimeLocalBundleDeviationSchema.parse(
+      RUNTIME_LOCAL_BUNDLE_DECLARED_DEVIATION
+    ),
     vars: {
       RUNTIME_STARTUP_MODE: 'downloaded',
       NATIVE_RUNTIME_IMAGE: 'runtime-free',
@@ -502,6 +563,13 @@ export function runtimeStateRootVarsPath(stateRoot: string): string {
 
 export function runtimeStateRootMetadataPath(stateRoot: string): string {
   return path.join(stateRoot, RUNTIME_LOCAL_BUNDLE_METADATA_FILE);
+}
+
+export async function readRuntimeLocalBundleStateMetadata(
+  stateRoot: string
+): Promise<RuntimeLocalBundleStateMetadata> {
+  const filePath = runtimeStateRootMetadataPath(path.resolve(stateRoot));
+  return parseRuntimeLocalBundleStateMetadata(await fs.readFile(filePath, 'utf8'));
 }
 
 export async function readRuntimeLocalStateVars(input: {
@@ -618,9 +686,14 @@ export async function writeRuntimeLocalBundleState(input: {
   stateRoot: string;
   manifest: RuntimeLocalBundleManifest;
   vars: RuntimeLocalBundleVars;
-}): Promise<void> {
+}): Promise<RuntimeLocalBundleStateMetadata> {
   const stateRoot = path.resolve(input.stateRoot);
   const varsText = JSON.stringify(input.vars);
+  const metadata = runtimeLocalBundleStateMetadataSchema.parse({
+    metadataFormat: RUNTIME_LOCAL_BUNDLE_STATE_METADATA_FORMAT,
+    manifest: input.manifest,
+    declaredDeviation: RUNTIME_LOCAL_BUNDLE_DECLARED_DEVIATION,
+  });
   const writes: AtomicFileWrite[] = [
     { filePath: runtimeStateRootVarsPath(stateRoot), contents: varsText },
   ];
@@ -628,9 +701,10 @@ export async function writeRuntimeLocalBundleState(input: {
     writes.push({ filePath: defaultRuntimeVarsPath(input.packageRoot), contents: varsText });
   writes.push({
     filePath: runtimeStateRootMetadataPath(stateRoot),
-    contents: `${JSON.stringify(input.manifest, null, 2)}\n`,
+    contents: `${JSON.stringify(metadata, null, 2)}\n`,
   });
   await writeFilesAtomically(writes);
+  return metadata;
 }
 
 export async function writeRuntimeLocalPublicationState(input: {
@@ -716,6 +790,7 @@ export async function main(argv = process.argv.slice(2)): Promise<void> {
           stateRoot,
           sandboxRevision: imported.manifest.sandboxRevision,
           vars: imported.vars,
+          declaredDeviation: imported.declaredDeviation,
         },
         null,
         2

@@ -35,6 +35,9 @@ export function filterRepoPickerOptions<T extends NamedRepository>({
   repositories: T[];
   search: string;
 }): T[] {
+  if (search.trim() === '') {
+    return repositories;
+  }
   const query = foldForSearch(search).trim();
   if (!query) {
     return repositories;

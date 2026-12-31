@@ -51,6 +51,19 @@ import org.json.JSONObject
 class ActiveAgentsLiveUpdateModule : Module() {
   override fun definition() = ModuleDefinition {
     Name("ActiveAgentsLiveUpdate")
+    // A fresh process may follow force-stop, which cancels the app's alarms
+    // without clearing the persisted armed flags. Re-arm the stored deadlines
+    // on the same durable queue so the next snapshot update cannot trust a
+    // stale flag and skip its alarm.
+    OnCreate {
+      val context = appContext.reactContext?.applicationContext ?: return@OnCreate
+      DurableWrites.queue.execute {
+        DurableWrites.durable {
+          ActiveAgentsDeadlineReceiver.restoreDeadlinesAfterProcessStart(context)
+        }
+      }
+    }
+
 
     Function("isPromotionCapable") {
       PromotionGate.capable(context)

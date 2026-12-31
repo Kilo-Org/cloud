@@ -1385,7 +1385,10 @@
       "cancelReasonBitbucketReviewerDisabled": "Code Reviewer foi desactivado para Bitbucket, polo que esta revisión foi cancelada. Actívao de novo e executa de novo a revisión.",
       "cancelReasonBitbucketPullRequestChanged": "O pull request de Bitbucket cambiou, polo que esta revisión foi substituída.",
       "cancelReasonCancelled": "Esta revisión foi cancelada.",
-      "cancelReasonInterrupted": "Esta revisión foi interrompida."
+      "cancelReasonInterrupted": "Esta revisión foi interrompida.",
+      "gitlabCredentialRejected": "GitLab rexeitou a credencial conectada ao preparar esta revisión.",
+      "selectAttempt": "Seleccionar intento",
+      "attemptNumber": "Intento {{number}}"
     },
     "reviewMemory": {
       "title": "Memoria das revisións",
@@ -1699,7 +1702,7 @@
       "title_one": "{{count}} repositorio quedou desactivado ao activar o Revisor de código"
     },
     "compute": {
-      "description": "Escolle a máquina na que se executa cada revisión de código. O valor predeterminado de Kilo usa a computación dedicada para as revisións.",
+      "description": "Escolle a máquina na que se executa cada revisión de código. $t(organization.auditLog.detail.dataCollection.followSetting) usa o recurso de computación dedicado ás revisións.",
       "kiloDefaultDescription": "Computación dedicada para revisións",
       "rowTitle": "Asignación",
       "rowLabel": "Computación: {{value}}",

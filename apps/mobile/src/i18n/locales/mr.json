@@ -1385,7 +1385,10 @@
       "cancelReasonBitbucketReviewerDisabled": "Bitbucket साठी Code Reviewer बंद करण्यात आले, त्यामुळे हे पुनरावलोकन रद्द करण्यात आले. ते पुन्हा सुरू करा आणि नंतर पुनरावलोकन पुन्हा चालवा.",
       "cancelReasonBitbucketPullRequestChanged": "Bitbucket पुल विनंती बदलल्यामुळे हे पुनरावलोकन त्याच्या जागी बदलण्यात आले.",
       "cancelReasonCancelled": "हे पुनरावलोकन रद्द करण्यात आले.",
-      "cancelReasonInterrupted": "हे पुनरावलोकन मध्येच थांबवण्यात आले."
+      "cancelReasonInterrupted": "हे पुनरावलोकन मध्येच थांबवण्यात आले.",
+      "gitlabCredentialRejected": "हे पुनरावलोकन तयार करताना GitLab ने जोडलेले क्रेडेन्शियल नाकारले.",
+      "selectAttempt": "प्रयत्न निवडा",
+      "attemptNumber": "प्रयत्न {{number}}"
     },
     "reviewMemory": {
       "title": "पुनरावलोकन मेमरी",
@@ -1699,7 +1702,7 @@
       "title_one": "कोड पुनरावलोकक सुरू करताना {{count}} रिपॉझिटरी बंद करण्यात आली"
     },
     "compute": {
-      "description": "प्रत्येक कोड पुनरावलोकन ज्या मशीनवर चालते ते निवडा. Kilo डिफॉल्ट समर्पित पुनरावलोकन कॉम्प्युट वापरते.",
+      "description": "प्रत्येक कोड पुनरावलोकन ज्या मशीनवर चालते, ती निवडा. $t(organization.auditLog.detail.dataCollection.followSetting) समर्पित पुनरावलोकन संगणन वापरते.",
       "kiloDefaultDescription": "समर्पित पुनरावलोकन कॉम्प्युट",
       "rowTitle": "वाटप",
       "rowLabel": "कॉम्प्युट: {{value}}",

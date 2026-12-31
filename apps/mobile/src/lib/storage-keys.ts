@@ -43,6 +43,11 @@ export const HIDE_THINKING_KEY = 'agent-hide-thinking-details';
 export const REVIEW_REQUESTED_AT_KEY = 'store-review-requested-at';
 /** One-time gate for the neutral post-success feedback prompt. */
 export const FEEDBACK_LAST_ASKED_AT_KEY = 'feedback-last-asked-at';
+/**
+ * Encrypted-KV scope for the stored PR review recents list (item key
+ * `'entries'`). Also the legacy SecureStore key migrated once into that scope;
+ * the value is never written back to SecureStore.
+ */
 export const PR_REVIEW_RECENTS_KEY = 'pr-review-recents';
 export const PR_REVIEW_VIEWED_KEY = 'pr-review-viewed';
 export const THEME_PREFERENCE_KEY = 'theme-preference';

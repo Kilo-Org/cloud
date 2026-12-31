@@ -322,6 +322,20 @@ describe('completed callback continuation', () => {
     consoleError.mockRestore();
   });
 
+  test('continues completed callbacks without allowing new Cloud Agent sessions', async () => {
+    addSession();
+    await deliver({ lastAssistantMessageText: 'Completed the requested work.' });
+
+    expect(runBotAgent).toHaveBeenCalledWith(
+      expect.objectContaining({
+        allowSpawnCloudAgentSession: false,
+      })
+    );
+    const prompt = jest.mocked(runBotAgent).mock.calls[0]?.[0].prompt;
+    expect(prompt).toContain('ask the user to confirm');
+    expect(prompt).toContain('Do not start a new Cloud Agent session');
+  });
+
   test('continues missing summary with labeled partial evidence', async () => {
     addSession();
     await deliver({ recentActivity: 'Assistant: changed a file\nTool: test (completed)' });

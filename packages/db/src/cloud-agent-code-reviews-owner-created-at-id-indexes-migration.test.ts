@@ -15,8 +15,8 @@ import {
   readSnapshot,
 } from './__tests__/migration-test-helpers';
 
-const MIGRATION_TAG = '0655_cloud_agent_code_reviews_owner_created_at_id_indexes';
-const PREVIOUS_TAG = '0654_harden_public_schema_default_and_post_0549_privileges';
+const MIGRATION_TAG = '0660_cloud_agent_code_reviews_owner_created_at_id_indexes';
+const PREVIOUS_TAG = '0659_shared_cli_sessions_user_created_index';
 const TABLE_NAME = 'cloud_agent_code_reviews';
 const ORG_INDEX_NAME = 'idx_cloud_agent_code_reviews_org_created_at_id';
 const USER_INDEX_NAME = 'idx_cloud_agent_code_reviews_user_created_at_id';
@@ -88,7 +88,7 @@ describe('cloud_agent_code_reviews owner created_at id indexes', () => {
     const entry = journal.entries.find(candidate => candidate.tag === MIGRATION_TAG);
     expect(entry).toBeDefined();
     if (!entry) throw new Error('missing journal entry');
-    expect(entry.idx).toBe(655);
+    expect(entry.idx).toBe(660);
     const previous = journal.entries.find(candidate => candidate.idx === entry.idx - 1);
     expect(previous?.tag).toBe(PREVIOUS_TAG);
     if (!previous) throw new Error('missing previous journal entry');

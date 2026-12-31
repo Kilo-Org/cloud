@@ -1,6 +1,9 @@
 import { SecuritySeverity, type SecurityFindingNotificationKind } from '@kilocode/db/schema-types';
 import * as z from 'zod';
-import { SlaDayCountSchema } from '@kilocode/app-shared/security-agent';
+import {
+  SlaDayCountSchema,
+  hasSupersededFindingIgnoredReason,
+} from '@kilocode/app-shared/security-agent';
 import {
   SECURITY_SEVERITIES,
   SECURITY_SEVERITY_RANKS,
@@ -208,4 +211,80 @@ export function getEligibleSlaNotificationKind(
     slaDueAt: params.slaDueAt,
     warningDays: params.warningDays,
   });
+}
+export type SecurityNotificationConfigState =
+  | { state: 'enabled'; policy: SecurityNotificationPolicy }
+  | { state: 'disabled' }
+  | { state: 'malformed'; error: string };
+
+export function parseSecurityNotificationConfigState(row: {
+  configIsEnabled: boolean | null;
+  configConfig: unknown;
+}): SecurityNotificationConfigState {
+  if (!row.configIsEnabled) return { state: 'disabled' };
+  const parsed = SecurityNotificationPolicySchema.safeParse(row.configConfig ?? {});
+  if (!parsed.success) return { state: 'malformed', error: parsed.error.message };
+  return { state: 'enabled', policy: parsed.data };
+}
+
+export type SecurityNotificationEligibilityDecision =
+  | { outcome: 'eligible' }
+  | { outcome: 'deferred'; reason: 'invalid_notification_config' }
+  | {
+      outcome: 'cancelled';
+      reason: Extract<
+        SecurityNotificationDispatchCancelledReason,
+        'security_agent_disabled' | 'recipient_not_authorized' | 'finding_ineligible'
+      >;
+    };
+
+export function classifySecurityNotificationEligibility(input: {
+  configState: SecurityNotificationConfigState;
+  recipientAuthorized: boolean;
+  kind: SecurityFindingNotificationKind;
+  findingStatus: string;
+  severity: string | null;
+  slaDueAt: string | Date | null;
+  ignoredReason: string | null;
+  now: string | Date;
+}): SecurityNotificationEligibilityDecision {
+  if (input.configState.state === 'malformed') {
+    return { outcome: 'deferred', reason: 'invalid_notification_config' };
+  }
+  if (input.configState.state === 'disabled') {
+    return { outcome: 'cancelled', reason: 'security_agent_disabled' };
+  }
+  if (!input.recipientAuthorized) {
+    return { outcome: 'cancelled', reason: 'recipient_not_authorized' };
+  }
+  if (input.findingStatus !== 'open' || hasSupersededFindingIgnoredReason(input.ignoredReason)) {
+    return { outcome: 'cancelled', reason: 'finding_ineligible' };
+  }
+  const policy = input.configState.policy;
+  if (input.kind === 'new_finding') {
+    const eligible =
+      policy.new_finding_notifications_enabled &&
+      meetsSecurityNotificationSeverityMinimum(
+        input.severity,
+        policy.new_finding_notification_min_severity
+      );
+    return eligible
+      ? { outcome: 'eligible' }
+      : { outcome: 'cancelled', reason: 'finding_ineligible' };
+  }
+  const eligibleKind = getEligibleSlaNotificationKind({
+    status: input.findingStatus,
+    isAgentEnabled: true,
+    slaEnabled: policy.sla_enabled,
+    slaNotificationsEnabled: policy.sla_notifications_enabled,
+    severity: input.severity,
+    minimumSeverity: policy.sla_notification_min_severity,
+    slaDueAt: input.slaDueAt,
+    warningDays: policy.sla_notification_warning_days,
+    now: input.now,
+    isSuperseded: false,
+  });
+  return eligibleKind === input.kind
+    ? { outcome: 'eligible' }
+    : { outcome: 'cancelled', reason: 'finding_ineligible' };
 }

@@ -535,15 +535,14 @@ export function IdleAuth({
       )}
 
       {showDivider && (
-        // The default border token vanishes into the warm light canvas and
-        // the near-black dark surface, so the rule takes a concrete neutral
-        // hairline that keeps the same readable weight in both schemes.
+        // The rule uses the Focus border token, which tracks the control
+        // boundary in both schemes and stays legible against each canvas.
         <View className="flex-row items-center gap-3">
-          <View className="h-px flex-1 bg-neutral-300 dark:bg-neutral-700" />
+          <View className="h-px flex-1 bg-border" />
           <Text variant="muted" className="text-xs">
             {t('login.or')}
           </Text>
-          <View className="h-px flex-1 bg-neutral-300 dark:bg-neutral-700" />
+          <View className="h-px flex-1 bg-border" />
         </View>
       )}
 
@@ -596,7 +595,7 @@ export function IdleAuth({
             const { height, y } = event.nativeEvent.layout;
             setEmailInputBottom(y + height);
           }}
-          className="bg-card dark:bg-card"
+          className="bg-card dark:bg-secondary"
         />
         {/* The action's own box, so what the keyboard can cover below the input is
             the message (the field block past the input) plus this action. The
@@ -609,29 +608,26 @@ export function IdleAuth({
         >
           <Button
             // Continue keeps its primary Button role in every state. While
-            // the field is empty it recedes onto the Focus disabled-primary
-            // pair (bg-primary-disabled with primary-foreground ink), whose
-            // fill clears WCAG AA against the background and whose label
-            // stays legible in both light and dark schemes while the active
+            // the field is empty it recedes onto the Focus muted surface and
+            // ink pair (bg-muted with text-muted-foreground), matching the
+            // shared Button's own disabled-primary treatment so the active
             // provider rows lead. Entering an address or starting an OTP
             // send promotes it to the full Focus primary fill (bg-primary
             // with primary-foreground ink).
             variant="default"
             size="lg"
-            className={
-              hasEmail || busy === 'otp-send' ? undefined : 'bg-primary-disabled shadow-none'
-            }
+            className={hasEmail || busy === 'otp-send' ? undefined : 'bg-muted shadow-none'}
             disabled={authBusy}
             loading={busy === 'otp-send'}
             onPress={() => void handleSendCode(emailRef.current)}
             accessibilityLabel={t('login.continueWithEmail')}
           >
             <Text
-              // The empty-field state pairs the disabled-primary fill with
-              // primary-foreground ink so the label stays legible in both
+              // The empty-field state pairs the muted fill with muted
+              // foreground ink so the label maintains WCAG AA contrast in both
               // light and dark schemes without competing with the active
               // sign-in controls.
-              className={hasEmail || busy === 'otp-send' ? undefined : 'text-primary-foreground'}
+              className={hasEmail || busy === 'otp-send' ? undefined : 'text-muted-foreground'}
             >
               {t('common.continue')}
             </Text>
@@ -641,9 +637,9 @@ export function IdleAuth({
           // A secondary disclosure that opens the browser sign-in options.
           // A quiet borderless surface and direction-aware chevron give it
           // a tappable affordance without an underline that clips RTL
-          // diacritics, while its secondary ink keeps it quieter than the
-          // muted empty-state Continue fill and visually distinct from the
-          // bordered provider rows. Button's default size carries the 44px
+          // diacritics, while its secondary ink keeps it visually distinct
+          // from the bordered provider rows. Button's default size carries
+          // the 44px
           // minimum touch target.
           variant="ghost"
           className={cn(
@@ -669,12 +665,7 @@ export function IdleAuth({
     // form on compact screens and when the keyboard is open. On tall
     // viewports `mt-auto` grounds it at the bottom safe area while the step
     // content above stays grouped with the header.
-    <View
-      className={cn(
-        'gap-1 border-t-[0.5px] border-neutral-300 pt-3 dark:border-neutral-700',
-        !compact && 'mt-auto'
-      )}
-    >
+    <View className={cn('gap-1 border-t-[0.5px] border-hair-soft pt-3', !compact && 'mt-auto')}>
       {/* A concise consent lead-in sits above the two standalone legal links,
           so the document names appear once, on the controls that open them.
           One `Text` lets the platform lay out LTR, RTL, and unspaced scripts

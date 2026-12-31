@@ -230,6 +230,11 @@ export function registerTempFile(uri: string): void {
   registerTempFiles([uri]);
 }
 
+/** Whether `uri` is currently owned by the temp-file reaper. */
+export function isTempFileRegistered(uri: string): boolean {
+  return loadEntries().has(uri);
+}
+
 /**
  * Atomically re-key a registered temp file from `previousUri` to `nextUri`,
  * refreshing `createdAt`. Used after a completed download is moved from its

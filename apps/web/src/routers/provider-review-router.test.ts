@@ -725,6 +725,69 @@ describe('providerReviewRouter ledger', () => {
     });
   });
 
+  it('uses the stable user id as the outbox distinctId even when an email is present', async () => {
+    const canaryEmail = 'canary-user@example.com';
+    const emailCaller = callerWith({
+      user: { id: USER_ID, is_admin: false, google_user_email: canaryEmail } as User,
+    });
+    await emailCaller.addComment({
+      ...gitlabBase,
+      body: 'hello',
+      operationKey: 'key-email',
+    });
+    const event = (mockSettleOperation.mock.calls[0][1] as { outboxEvent: any }).outboxEvent;
+    expect(event.distinctId).toBe(USER_ID);
+    expect(JSON.stringify(event)).not.toContain(canaryEmail);
+  });
+
+  it('redacts the user email and query parameters from ledger failure logs', async () => {
+    const canaryEmail = 'canary-ledger@example.com';
+    const canaryError = () => {
+      const error = new Error(
+        `Failed query: update operation_ledger set payload = $1\nparams: ${canaryEmail}`
+      ) as Error & { query?: string; params?: unknown[] };
+      error.query = 'update operation_ledger set payload = $1';
+      error.params = [canaryEmail];
+      return error;
+    };
+    const emailCaller = callerWith({
+      user: { id: USER_ID, is_admin: false, google_user_email: canaryEmail } as User,
+    });
+    const errorSpy = jest.spyOn(console, 'error').mockImplementation(() => {});
+    try {
+      // Completed-settle failure.
+      mockSettleOperation.mockRejectedValueOnce(canaryError());
+      await expect(
+        emailCaller.addComment({ ...gitlabBase, body: 'hello', operationKey: 'key-settle' })
+      ).rejects.toMatchObject({ code: 'INTERNAL_SERVER_ERROR' });
+
+      // Reconcile-pending failure.
+      gitlabWrite.addComment.mockRejectedValueOnce(
+        new GitLabReviewError('retryable', 'Could not reach GitLab. Please try again.')
+      );
+      mockMarkReconcilePending.mockRejectedValueOnce(canaryError());
+      await expect(
+        emailCaller.addComment({ ...gitlabBase, body: 'hello', operationKey: 'key-reconcile' })
+      ).rejects.toMatchObject({ code: 'INTERNAL_SERVER_ERROR' });
+
+      // Best-effort failed-settle write failure.
+      gitlabWrite.addComment.mockRejectedValueOnce(
+        new GitLabReviewError('stale_head', GITLAB_STALE_HEAD_REASON)
+      );
+      mockSettleOperation.mockRejectedValueOnce(canaryError());
+      await expect(
+        emailCaller.addComment({ ...gitlabBase, body: 'hello', operationKey: 'key-failed-settle' })
+      ).rejects.toMatchObject({ code: 'CONFLICT' });
+
+      const logged = errorSpy.mock.calls.flat().join(' ');
+      expect(logged).toContain('Failed query');
+      expect(logged).toContain('[redacted]');
+      expect(logged).not.toContain(canaryEmail);
+    } finally {
+      errorSpy.mockRestore();
+    }
+  });
+
   it('replays a settled duplicate without re-executing the provider write', async () => {
     admittingOnce('duplicate_settled', {
       status: 'completed',

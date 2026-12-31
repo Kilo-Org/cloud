@@ -17,47 +17,16 @@ import {
   exchangeGoogleOAuthCode,
   GoogleOAuthCapabilityScopesNotGrantedError,
 } from '@/lib/integrations/google-service';
-import {
-  type VerifiedGoogleOAuthState,
-  verifyGoogleOAuthState,
-} from '@/lib/integrations/google/oauth-state';
+import { verifyGoogleOAuthState } from '@/lib/integrations/google/oauth-state';
 import { upsertKiloClawGoogleOAuthConnection } from '@/lib/kiloclaw/google-oauth-connections';
 import { KiloClawInternalClient } from '@/lib/kiloclaw/kiloclaw-internal-client';
 import { oauthStateHash, validOAuthCode } from '@/lib/integrations/oauth/callback-safety';
-
-/**
- * Build the post-OAuth redirect path. The query-string fragment is appended
- * verbatim — callers MUST pass an already-URL-safe `key=value` string. Static
- * literals (e.g. `'error=missing_code'`) are safe; dynamic values must come
- * from `sanitizeOAuthProviderError` (which encodes) or be similarly
- * pre-encoded. For raw key/value pairs use `appendQueryParam` instead.
- */
-function buildGoogleRedirectPath(
-  state: { owner: VerifiedGoogleOAuthState['owner']; returnTo?: string } | null | undefined,
-  preEncodedQueryFragment: string
-): string {
-  if (state?.returnTo) {
-    const separator = state.returnTo.includes('?') ? '&' : '?';
-    return `${state.returnTo}${separator}${preEncodedQueryFragment}`;
-  }
-
-  const owner = state?.owner;
-  if (owner?.type === 'org') {
-    return `/organizations/${owner.id}/claw/settings?${preEncodedQueryFragment}`;
-  }
-
-  return `/claw/settings?${preEncodedQueryFragment}`;
-}
-
-/**
- * Append a key=value query param to the given path, URL-encoding both. Use
- * this when the value is raw / unencoded. For pre-encoded `key=value`
- * fragments, use `buildGoogleRedirectPath` instead.
- */
-function appendQueryParam(path: string, key: string, value: string): string {
-  const separator = path.includes('?') ? '&' : '?';
-  return `${path}${separator}${encodeURIComponent(key)}=${encodeURIComponent(value)}`;
-}
+import {
+  buildGoogleOAuthRedirectPath,
+  buildGoogleOAuthSettingsPath,
+  GOOGLE_OAUTH_ERROR_CODE,
+  GOOGLE_OAUTH_SUCCESS_CODE,
+} from '@/lib/integrations/google/oauth-outcomes';
 
 function sanitizeOAuthProviderError(
   error: string | null,
@@ -69,10 +38,10 @@ function sanitizeOAuthProviderError(
   if (!normalized) return null;
 
   if (!/^[A-Za-z0-9 _.:/-]{1,200}$/.test(normalized)) {
-    return 'oauth_error';
+    return GOOGLE_OAUTH_ERROR_CODE.OAUTH_ERROR;
   }
 
-  return encodeURIComponent(normalized);
+  return normalized;
 }
 
 function sanitizeOAuthCode(code: string | null): string | null {
@@ -199,7 +168,12 @@ export async function GET(request: NextRequest) {
         tags: { endpoint: 'google/callback', source: 'google_oauth' },
         extra: oauthSentryContext(searchParams),
       });
-      return NextResponse.redirect(new URL('/claw/settings?error=invalid_state', APP_URL));
+      return NextResponse.redirect(
+        new URL(
+          buildGoogleOAuthSettingsPath(undefined, 'error', GOOGLE_OAUTH_ERROR_CODE.INVALID_STATE),
+          APP_URL
+        )
+      );
     }
 
     if (verifiedState.userId !== user.id) {
@@ -212,7 +186,12 @@ export async function GET(request: NextRequest) {
         },
       });
 
-      return NextResponse.redirect(new URL('/claw/settings?error=unauthorized', APP_URL));
+      return NextResponse.redirect(
+        new URL(
+          buildGoogleOAuthSettingsPath(undefined, 'error', GOOGLE_OAUTH_ERROR_CODE.UNAUTHORIZED),
+          APP_URL
+        )
+      );
     }
 
     const scopeMismatch = signedOrganizationScopeMismatchResponse(
@@ -231,13 +210,25 @@ export async function GET(request: NextRequest) {
       } catch (error) {
         if (error instanceof OrganizationSsoRequiredError) {
           return NextResponse.redirect(
-            new URL(buildGoogleRedirectPath(verifiedState, 'error=unauthorized'), APP_URL)
+            new URL(
+              buildGoogleOAuthRedirectPath(
+                verifiedState,
+                'error',
+                GOOGLE_OAUTH_ERROR_CODE.UNAUTHORIZED
+              ),
+              APP_URL
+            )
           );
         }
         throw error;
       }
     } else if (verifiedState.owner.id !== user.id) {
-      return NextResponse.redirect(new URL('/claw/settings?error=unauthorized', APP_URL));
+      return NextResponse.redirect(
+        new URL(
+          buildGoogleOAuthSettingsPath(undefined, 'error', GOOGLE_OAUTH_ERROR_CODE.UNAUTHORIZED),
+          APP_URL
+        )
+      );
     }
 
     const oauthErrorCode = sanitizeOAuthProviderError(error, errorDescription);
@@ -249,7 +240,7 @@ export async function GET(request: NextRequest) {
       });
 
       return NextResponse.redirect(
-        new URL(buildGoogleRedirectPath(verifiedState, `error=${oauthErrorCode}`), APP_URL)
+        new URL(buildGoogleOAuthRedirectPath(verifiedState, 'error', oauthErrorCode), APP_URL)
       );
     }
 
@@ -262,7 +253,14 @@ export async function GET(request: NextRequest) {
       });
 
       return NextResponse.redirect(
-        new URL(buildGoogleRedirectPath(verifiedState, 'error=missing_code'), APP_URL)
+        new URL(
+          buildGoogleOAuthRedirectPath(
+            verifiedState,
+            'error',
+            GOOGLE_OAUTH_ERROR_CODE.MISSING_CODE
+          ),
+          APP_URL
+        )
       );
     }
 
@@ -279,7 +277,14 @@ export async function GET(request: NextRequest) {
       });
 
       return NextResponse.redirect(
-        new URL(buildGoogleRedirectPath(verifiedState, 'error=missing_instance'), APP_URL)
+        new URL(
+          buildGoogleOAuthRedirectPath(
+            verifiedState,
+            'error',
+            GOOGLE_OAUTH_ERROR_CODE.MISSING_INSTANCE
+          ),
+          APP_URL
+        )
       );
     }
 
@@ -304,7 +309,12 @@ export async function GET(request: NextRequest) {
         },
       });
 
-      return NextResponse.redirect(new URL('/claw/settings?error=unauthorized', APP_URL));
+      return NextResponse.redirect(
+        new URL(
+          buildGoogleOAuthSettingsPath(undefined, 'error', GOOGLE_OAUTH_ERROR_CODE.UNAUTHORIZED),
+          APP_URL
+        )
+      );
     }
 
     if (verifiedState.owner.type === 'org') {
@@ -319,7 +329,14 @@ export async function GET(request: NextRequest) {
     } catch (error) {
       if (error instanceof GoogleOAuthCapabilityScopesNotGrantedError) {
         return NextResponse.redirect(
-          new URL(buildGoogleRedirectPath(verifiedState, 'error=missing_permissions'), APP_URL)
+          new URL(
+            buildGoogleOAuthRedirectPath(
+              verifiedState,
+              'error',
+              GOOGLE_OAUTH_ERROR_CODE.MISSING_PERMISSIONS
+            ),
+            APP_URL
+          )
         );
       }
       throw error;
@@ -349,11 +366,11 @@ export async function GET(request: NextRequest) {
       verifiedState.instanceId
     );
 
-    const successPath = verifiedState.returnTo
-      ? appendQueryParam(verifiedState.returnTo, 'success', 'google_connected')
-      : verifiedState.owner.type === 'org'
-        ? `/organizations/${verifiedState.owner.id}/claw/settings?success=google_connected`
-        : '/claw/settings?success=google_connected';
+    const successPath = buildGoogleOAuthRedirectPath(
+      verifiedState,
+      'success',
+      GOOGLE_OAUTH_SUCCESS_CODE.GOOGLE_CONNECTED
+    );
 
     return NextResponse.redirect(new URL(successPath, APP_URL));
   } catch (error) {
@@ -377,7 +394,11 @@ export async function GET(request: NextRequest) {
 
     return NextResponse.redirect(
       new URL(
-        buildGoogleRedirectPath(await verifyGoogleOAuthState(state), 'error=connection_failed'),
+        buildGoogleOAuthRedirectPath(
+          await verifyGoogleOAuthState(state),
+          'error',
+          GOOGLE_OAUTH_ERROR_CODE.CONNECTION_FAILED
+        ),
         APP_URL
       )
     );

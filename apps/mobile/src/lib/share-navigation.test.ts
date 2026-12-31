@@ -4,6 +4,7 @@ import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 
 import {
   __resetSharePayloadStoreForTests,
+  clearAccountStagedSharePayloads,
   putSharePayload,
   restoreSharePayload,
   setSharePersistUserId,
@@ -73,9 +74,16 @@ const kvStore = vi.hoisted(
   () => new Map<string, { scope: string; k: string; v: string; updatedAt: number }>()
 );
 const kvMock = vi.hoisted(() => ({
+  isStorageEnvironmentError: vi.fn(() => false),
   getItem: vi.fn(async (_scope: string, _k: string): Promise<string | null> => null),
+  getItems: vi.fn(
+    async (_scope: string, _keys: readonly string[]): Promise<Map<string, string>> => new Map()
+  ),
   setItem: vi.fn(async (_scope: string, _k: string, _v: string): Promise<void> => undefined),
   removeItem: vi.fn(async (_scope: string, _k: string): Promise<void> => undefined),
+  removeItemIfValue: vi.fn(
+    async (_scope: string, _k: string, _v: string): Promise<boolean> => false
+  ),
   removeItems: vi.fn(async (_scope: string, _keys: readonly string[]): Promise<void> => undefined),
   listEntries: vi.fn(async (_scope: string): Promise<{ k: string; updatedAt: number }[]> => []),
   countEntries: vi.fn(async (_scope: string): Promise<number> => 0),
@@ -185,6 +193,25 @@ describe('share navigation durable persistence', () => {
     });
     kvMock.removeItem.mockImplementation(async (scope, k) => {
       kvStore.delete(storageKey(scope, k));
+    });
+    kvMock.getItems.mockImplementation(async (scope, keys) => {
+      const found = new Map<string, string>();
+      for (const key of keys) {
+        const entry = kvStore.get(storageKey(scope, key));
+        if (entry) {
+          found.set(key, entry.v);
+        }
+      }
+      return found;
+    });
+    kvMock.removeItemIfValue.mockImplementation(async (scope, k, v) => {
+      const key = storageKey(scope, k);
+      const entry = kvStore.get(key);
+      if (entry?.v === v) {
+        kvStore.delete(key);
+        return true;
+      }
+      return false;
     });
     kvMock.removeItems.mockImplementation(async (scope, keys) => {
       for (const key of keys) {
@@ -547,6 +574,36 @@ describe('share navigation durable persistence', () => {
     const restore = restoreShareNavigation('userA');
     clearAccountStagedShareNavigation();
     setSharePersistUserId('userB');
+    await restore;
+
+    expect(takePendingShareNavigation()).toBeNull();
+  });
+
+  it('stops restoring when an account boundary crosses during the read', async () => {
+    setSharePersistUserId('userA');
+    saveDraft('userA', SHARE_NAV_DRAFT_KEY, [
+      { href: '/(app)/pr-review/acme/repo/42', shareId: null },
+    ]);
+    await flushDraft('userA', SHARE_NAV_DRAFT_KEY);
+
+    const armedRead = kvMock.getItem.getMockImplementation();
+    const readHeld = Promise.withResolvers<boolean>();
+    let holdNextRead = true;
+    kvMock.getItem.mockImplementation(async (scope, k) => {
+      if (holdNextRead) {
+        holdNextRead = false;
+        await readHeld.promise;
+      }
+      return armedRead?.(scope, k) ?? null;
+    });
+    const readsBefore = kvMock.getItem.mock.calls.length;
+
+    const restore = restoreShareNavigation('userA');
+    await vi.waitFor(() => {
+      expect(kvMock.getItem.mock.calls.length).toBeGreaterThan(readsBefore);
+    });
+    clearAccountStagedSharePayloads();
+    readHeld.resolve(true);
     await restore;
 
     expect(takePendingShareNavigation()).toBeNull();

@@ -19,11 +19,17 @@ const KEYBOARD_DISMISS_FALLBACK_MS = 1000;
 
 type PartDetailSheetHostProps = {
   messages: readonly StoredMessage[];
+  /** The live answer, when one is arriving, so its parts open details too. */
+  liveMessage?: StoredMessage | null;
   children: ReactNode;
 };
 
 /** Keep the leaving part until native dismissal completes, then present any queued part. */
-export function PartDetailSheetHost({ messages, children }: Readonly<PartDetailSheetHostProps>) {
+export function PartDetailSheetHost({
+  messages,
+  liveMessage = null,
+  children,
+}: Readonly<PartDetailSheetHostProps>) {
   const [phase, setPhase] = useState<PartDetailPhase>({ kind: 'closed' });
   const keyboardVisible = useKeyboardState(state => state.isVisible);
   const keyboardVisibleRef = useRef(keyboardVisible);
@@ -55,7 +61,9 @@ export function PartDetailSheetHost({ messages, children }: Readonly<PartDetailS
   const partId = presentedPartId(phase);
   let part: Part | null = null;
   if (partId) {
-    part = partById.resolve(messages, partId);
+    part =
+      liveMessage?.parts.find(candidate => candidate.id === partId) ??
+      partById.resolve(messages, partId);
   } else {
     partById.clear();
   }

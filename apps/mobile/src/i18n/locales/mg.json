@@ -1385,7 +1385,10 @@
       "cancelReasonBitbucketReviewerDisabled": "Natsahatra tsy miasa ny Code Reviewer tao amin'ny Bitbucket, ka natsahatra ity fandinihana ity. Ataovy miasa indray izy, avy eo alefaso indray ilay fandinihana.",
       "cancelReasonBitbucketPullRequestChanged": "Niova ny pull request Bitbucket, ka nosoloina ity fandinihana ity.",
       "cancelReasonCancelled": "Natsahatra ity fandinihana ity.",
-      "cancelReasonInterrupted": "Nisy nanakana ity fandinihana ity."
+      "cancelReasonInterrupted": "Nisy nanakana ity fandinihana ity.",
+      "gitlabCredentialRejected": "Nolavin'i GitLab ny fahazoan-dalana nifandraisina teo am-panomanana ity fanamarinana ity.",
+      "selectAttempt": "Fidio ny fikasana",
+      "attemptNumber": "Fikasana {{number}}"
     },
     "reviewMemory": {
       "title": "Fitadidiana ny fandinihana",
@@ -1699,7 +1702,7 @@
       "title_one": "Novonoina ny tahirin-kaody {{count}} teo am-pampiasana ny Mpandinika kaody"
     },
     "compute": {
-      "description": "Safidio ny milina anaovana ny fanamarinana kaody tsirairay. Ny Kilo default dia mampiasa ny fitaovana kajy natokana ho an'ny fanamarinana.",
+      "description": "Safidio ny milina hanatanterahana ny fanamarinana kaody tsirairay. $t(organization.auditLog.detail.dataCollection.followSetting) dia mampiasa ny fitaovana fikajiana natokana ho an'ny fanamarinana.",
       "kiloDefaultDescription": "Fitaovana kajy natokana ho an'ny fanamarinana",
       "rowTitle": "Fizarana fikajiana",
       "rowLabel": "Fitaovana kajy: {{value}}",

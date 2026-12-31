@@ -66,9 +66,10 @@ async function harness(
           ? {
               success: true,
               integrationId: INTEGRATION,
+              integrationType: 'oauth',
               accountId: current.identity.accountId,
               accountLogin: current.identity.accountLogin,
-              metadata: { auth_type: 'oauth', gitlab_instance_url: gitlabOrigin },
+              metadata: { gitlab_instance_url: gitlabOrigin },
             }
           : { success: false, reason: 'not_connected' },
     },

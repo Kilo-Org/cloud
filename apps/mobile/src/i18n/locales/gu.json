@@ -1385,7 +1385,10 @@
       "cancelReasonBitbucketReviewerDisabled": "Bitbucket માટે કોડ સમીક્ષક બંધ કરવામાં આવ્યો હતો, તેથી આ સમીક્ષા રદ કરવામાં આવી હતી. તેને ફરી ચાલુ કરો, પછી સમીક્ષા ફરી ચલાવો.",
       "cancelReasonBitbucketPullRequestChanged": "Bitbucket પુલ રિક્વેસ્ટ બદલાઈ હોવાથી આ સમીક્ષા બદલી દેવામાં આવી હતી.",
       "cancelReasonCancelled": "આ સમીક્ષા રદ કરવામાં આવી હતી.",
-      "cancelReasonInterrupted": "આ સમીક્ષા અટકાવી દેવામાં આવી હતી."
+      "cancelReasonInterrupted": "આ સમીક્ષા અટકાવી દેવામાં આવી હતી.",
+      "gitlabCredentialRejected": "આ સમીક્ષા તૈયાર કરતી વખતે GitLab એ કનેક્ટ કરેલા ક્રેડેન્શિયલને નકારી કાઢ્યા.",
+      "selectAttempt": "પ્રયાસ પસંદ કરો",
+      "attemptNumber": "પ્રયાસ {{number}}"
     },
     "reviewMemory": {
       "title": "સમીક્ષાની સ્મૃતિ",
@@ -1699,7 +1702,7 @@
       "title_one": "કોડ સમીક્ષક સક્ષમ કરતી વખતે {{count}} રિપોઝિટરી બંધ કરવામાં આવી"
     },
     "compute": {
-      "description": "દરેક કોડ સમીક્ષા જે મશીન પર ચાલે તે પસંદ કરો. Kilo ડિફૉલ્ટ સમર્પિત સમીક્ષા કમ્પ્યુટનો ઉપયોગ કરે છે.",
+      "description": "દરેક કોડ સમીક્ષા કયા મશીન પર ચાલે તે પસંદ કરો. $t(organization.auditLog.detail.dataCollection.followSetting) સમર્પિત સમીક્ષા કમ્પ્યુટનો ઉપયોગ કરે છે.",
       "kiloDefaultDescription": "સમર્પિત સમીક્ષા કમ્પ્યુટ",
       "rowTitle": "ફાળવણી",
       "rowLabel": "કમ્પ્યુટ: {{value}}",

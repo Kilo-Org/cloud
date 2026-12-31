@@ -1362,7 +1362,10 @@
       "cancelReasonBitbucketReviewerDisabled": "Bitbucket အတွက် Code Reviewer ကို ပိတ်ထားသောကြောင့် ဤစစ်ဆေးမှုကို ပယ်ဖျက်လိုက်ပါသည်။ ၎င်းကို ပြန်လည်ဖွင့်ပြီးနောက် စစ်ဆေးမှုကို ထပ်မံလုပ်ဆောင်ပါ။",
       "cancelReasonBitbucketPullRequestChanged": "Bitbucket ၏ pull request ပြောင်းလဲသွားသောကြောင့် ဤစစ်ဆေးမှုကို အစားထိုးလိုက်ပါသည်။",
       "cancelReasonCancelled": "ဤစစ်ဆေးမှုကို ပယ်ဖျက်လိုက်ပါသည်။",
-      "cancelReasonInterrupted": "ဤစစ်ဆေးမှုကို အလယ်တွင် ရပ်တန့်လိုက်ပါသည်။"
+      "cancelReasonInterrupted": "ဤစစ်ဆေးမှုကို အလယ်တွင် ရပ်တန့်လိုက်ပါသည်။",
+      "gitlabCredentialRejected": "ဤစစ်ဆေးမှုကို ပြင်ဆင်နေစဉ် GitLab က ချိတ်ဆက်ထားသော အထောက်အထားကို ငြင်းပယ်ခဲ့သည်။",
+      "selectAttempt": "ကြိုးစားမှုကို ရွေးပါ",
+      "attemptNumber": "ကြိုးစားမှု {{number}}"
     },
     "reviewMemory": {
       "title": "စစ်ဆေးမှု မှတ်ဉာဏ်",
@@ -1670,7 +1673,7 @@
       "description_other": "သင်ရွေးချယ်ထားသော အခြားကုဒ်သိုလှောင်ရာများအတွက် Code Reviewer ကို ဖွင့်ထားပါသည်။ အောက်ပါ ကုဒ်သိုလှောင်ရာများကို စတင်သတ်မှတ်၍ မရသောကြောင့် သင့်ရွေးချယ်မှုမှ ဖယ်ရှားလိုက်ပါသည်။"
     },
     "compute": {
-      "description": "ကုဒ်စစ်ဆေးမှုတစ်ခုစီ လုပ်ဆောင်မည့် စက်ကို ရွေးပါ။ Kilo မူလသတ်မှတ်ချက်သည် သီးသန့် စစ်ဆေးမှု တွက်ချက်မှုကို အသုံးပြုသည်။",
+      "description": "ကုဒ်စစ်ဆေးမှုတစ်ခုစီ လုပ်ဆောင်သည့် စက်ကို ရွေးပါ။ $t(organization.auditLog.detail.dataCollection.followSetting) သည် သီးသန့် စစ်ဆေးမှု compute ကို အသုံးပြုသည်။",
       "kiloDefaultDescription": "သီးသန့် စစ်ဆေးမှု တွက်ချက်မှု",
       "rowTitle": "ခွဲဝေချထားမှု",
       "rowLabel": "တွက်ချက်မှု- {{value}}",

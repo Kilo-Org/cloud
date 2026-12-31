@@ -156,6 +156,7 @@ export async function invalidateSecurityQueryScopes(
     invalidate('analysis', () =>
       findingId ? agent.getAnalysis.queryKey({ findingId }) : agent.getAnalysis.queryKey()
     );
+    invalidate('analysis', () => agent.getAnalysisCapacity.queryKey());
     invalidate('stats', () => agent.getStats.queryKey());
     invalidate('dashboardStats', () => agent.getDashboardStats.queryKey());
     invalidate('lastSyncTime', () => agent.getLastSyncTime.queryKey());
@@ -183,6 +184,7 @@ export async function invalidateSecurityQueryScopes(
         ? agent.getAnalysis.queryKey({ ...ownerInput, findingId })
         : agent.getAnalysis.queryKey(ownerInput)
     );
+    invalidate('analysis', () => agent.getAnalysisCapacity.queryKey(ownerInput));
     invalidate('stats', () => agent.getStats.queryKey(ownerInput));
     invalidate('dashboardStats', () => agent.getDashboardStats.queryKey(ownerInput));
     invalidate('lastSyncTime', () => agent.getLastSyncTime.queryKey(ownerInput));

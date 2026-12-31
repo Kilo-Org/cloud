@@ -13,7 +13,14 @@ import {
   useSyncExternalStore,
 } from 'react';
 import { useTranslation } from 'react-i18next';
-import { type LayoutChangeEvent, type ScrollViewProps, View, type ViewStyle } from 'react-native';
+import {
+  type LayoutChangeEvent,
+  type ScrollViewProps,
+  type StyleProp,
+  View,
+  type ViewStyle,
+} from 'react-native';
+import Animated, { type AnimatedStyle } from 'react-native-reanimated';
 
 import { RepositorySearchField } from '@/components/code-reviewer/repository-search-field';
 import { EmptyState } from '@/components/empty-state';
@@ -197,7 +204,7 @@ export function RepositoryRowsList({
   footer?: ReactElement;
   refreshControl?: ScrollViewProps['refreshControl'];
   /** The tab screen frame: the reserved band and the side insets. */
-  style: ViewStyle;
+  style: StyleProp<AnimatedStyle<ViewStyle>>;
   onLayout: (event: LayoutChangeEvent) => void;
 }>) {
   const { t } = useTranslation();
@@ -272,7 +279,7 @@ export function RepositoryRowsList({
     ) : null;
 
   return (
-    <View className="flex-1" style={style} onLayout={onLayout}>
+    <Animated.View className="flex-1" style={style} onLayout={onLayout}>
       <FlashList<RepositoryRow>
         ref={listRef}
         style={LIST_STYLE}
@@ -290,6 +297,6 @@ export function RepositoryRowsList({
         refreshControl={refreshControl}
         {...SEARCHABLE_PICKER_LIST_PROPS}
       />
-    </View>
+    </Animated.View>
   );
 }

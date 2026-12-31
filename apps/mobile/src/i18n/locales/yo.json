@@ -1363,7 +1363,10 @@
       "cancelReasonBitbucketReviewerDisabled": "Wọ́n ti pa Code Reviewer dá fún Bitbucket, nitorí náà wọ́n fagilé àtúnyẹ̀wò yìí. Tún fi ọ́n ṣiṣẹ́, lẹ́yìn náà tún ṣe àtúnyẹ̀wò náà.",
       "cancelReasonBitbucketPullRequestChanged": "Ìbéèrè àgbékalẹ̀ Bitbucket yí padà, nitorí náà wọ́n fi rọ́pò àtúnyẹ̀wò yìí.",
       "cancelReasonCancelled": "Wọ́n fagilé àtúnyẹ̀wò yìí.",
-      "cancelReasonInterrupted": "Wọ́n dá àtúnyẹ̀wò yìí lọ́nà."
+      "cancelReasonInterrupted": "Wọ́n dá àtúnyẹ̀wò yìí lọ́nà.",
+      "gitlabCredentialRejected": "GitLab kọ̀ ẹ̀rí tó so pọ̀ nígbà tí a ń mú àtúnyẹ̀wò yìí sílẹ̀.",
+      "selectAttempt": "Yan ìgbìyànjú",
+      "attemptNumber": "Ìgbìyànjú {{number}}"
     },
     "reviewMemory": {
       "title": "Ìrántí àtúnyẹ̀wò",
@@ -1671,7 +1674,7 @@
       "description_other": "Olùṣàyẹ̀wò kóòdù ti wà ní ṣíṣẹ́ fún àwọn ibi ìpamọ́ rẹ mìíràn tí o yàn. A kò lè ṣètò àwọn ibi ìpamọ́ tó wà nísàlẹ̀, a sì yọ wọ́n kúrò nínú àyàn rẹ:"
     },
     "compute": {
-      "description": "Yan ẹ̀rọ tí àtúnyẹ̀wò kóòdù kọ̀ọ̀kan yóò ṣiṣẹ́ lórí. Àìpẹ́ Kilo ń lo kọ̀mpútà àtúnyẹ̀wò àkànṣe.",
+      "description": "Yan ẹ̀rọ tí àtúnyẹ̀wò kóòdù kọ̀ọ̀kan ń ṣiṣẹ́ lórí. $t(organization.auditLog.detail.dataCollection.followSetting) ń lo ẹ̀rọ ìṣiṣẹ́ àtúnyẹ̀wò àkànṣe.",
       "kiloDefaultDescription": "Kọ̀mpútà àtúnyẹ̀wò àkànṣe",
       "rowTitle": "Ìpín ìṣirò",
       "rowLabel": "Kọ̀mpútà: {{value}}",

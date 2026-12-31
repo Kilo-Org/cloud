@@ -42,6 +42,10 @@ const mergeOperationKeyMock = vi.hoisted(() => ({
   clearMergeOperationKeys: vi.fn(),
 }));
 
+const replyDraftCacheMock = vi.hoisted(() => ({
+  clearReplyDraftCache: vi.fn(),
+}));
+
 const startAgentRuntimeMock = vi.hoisted(() => ({
   rotateKey: vi.fn(),
 }));
@@ -125,6 +129,7 @@ vi.mock('@/lib/system-search-collect', () => systemSearchCollectMock);
 // The draft map has no reader outside a mounted form, so the boundary's call is
 // spied here; the store's own behavior is pinned in `lib/form-draft.mounted.test.tsx`.
 vi.mock('@/lib/form-draft', () => formDraftMock);
+vi.mock('@/lib/persist/reply-draft-cache', () => replyDraftCacheMock);
 
 // The retained merge intent keys live in a module-level store; the boundary's
 // call is spied here and the store's own behavior is pinned in
@@ -433,6 +438,7 @@ const SESSION_MEMBERS = [
   mocks.clearTrustedHosts,
   mocks.clearTrustedImageHosts,
   mocks.clearMarkdownImageConfirmMemory,
+  replyDraftCacheMock.clearReplyDraftCache,
   mocks.clearLiveSessionFilterCache,
   mocks.clearProjectOptionCache,
   mocks.clearToolCardImageCache,

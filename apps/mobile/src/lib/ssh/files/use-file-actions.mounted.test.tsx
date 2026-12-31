@@ -3,6 +3,7 @@ import { SSH_SFTP_TRANSFER_EVENT } from '@kilocode/app-shared/analytics';
 import { act, type ReactTestRenderer, TestRenderer } from '@/test/renderer';
 import { captureEvent } from '@/lib/analytics/posthog';
 import { shareLocalFile } from '@/lib/share-remote-file';
+import { __resetTempFileRegistryForTests, isTempFileRegistered } from '@/lib/temp-file-registry';
 import { fakeFs } from './fake-file-system.test-helpers';
 import { MAX_IMAGE_PREVIEW_BYTES } from './paths';
 import { downloadedFileUri, type SshTransfer, startDownload, startUpload } from './transfers';
@@ -147,6 +148,7 @@ function unmountAll(): void {
 
 beforeEach(() => {
   fakeFs.reset();
+  __resetTempFileRegistryForTests();
   probeSftpId = 'channel';
   transferStore.reset();
   transferStore.subscribe.mockClear();
@@ -541,6 +543,7 @@ it('ignores active transfer progress and shares only when the download finishes'
     await Promise.resolve();
   });
   expect(shareLocalFile).toHaveBeenCalledWith('file:///cache/transfer-1-report.pdf');
+  expect(isTempFileRegistered('file:///cache/transfer-1-report.pdf')).toBe(true);
   expect(transferStore.listeners.size).toBe(0);
 
   const settledRenders = renders;

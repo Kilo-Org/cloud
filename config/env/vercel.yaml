@@ -922,12 +922,6 @@ vars:
     targets:
       - vercel:kilocode-ai-gateway
       - vercel:kilocode-app
-  SUPABASE_DATABASE_REFS:
-    description: Production non-secret Vercel config for SUPABASE_DATABASE_REFS.
-    production: nfgbhsncmleckmvzblyn,nfgbhsncmleckmvzblyn-rr-us-west-1-drobh,nfgbhsncmleckmvzblyn-rr-eu-central-1-cdhuu,nfgbhsncmleckmvzblyn-rr-eu-central-1-zoxpu
-    targets:
-      - vercel:kilocode-ai-gateway
-      - vercel:kilocode-app
   TRPC_TIMING_LOGGING:
     description: Production non-secret Vercel config for TRPC_TIMING_LOGGING.
     production: '1'

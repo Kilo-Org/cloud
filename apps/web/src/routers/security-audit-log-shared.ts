@@ -20,6 +20,7 @@ import {
 import { SecurityAuditLogAction } from '@/lib/security-agent/core/enums';
 import { csvLiteral } from '@/lib/admin-csv';
 import { escapeLikePattern } from '@/lib/sql-like';
+import { formatPgTimestampToUtcIso, timestampCursorSchema } from '@/lib/timestamp-cursor';
 import {
   auditActorEmailFilter,
   logSecurityAudit,
@@ -31,22 +32,6 @@ const MAX_EXPORT_ROWS = 10_000;
 const EXPORT_BATCH_SIZE = 500;
 const MAX_FUZZY_SEARCH_SCAN_ROWS = 5_000;
 
-// Keep cursor grammar aligned with the shared timestamp-cursor conventions used
-// elsewhere in the web routers: valid Gregorian UTC ISO 8601 (PostgreSQL rejects
-// year 0000 on timestamptz casts), optionally followed by `|` and the row's UUID.
-const NON_ZERO_YEAR_SOURCE = '(?:[1-9]\\d{3}|0[1-9]\\d{2}|00[1-9]\\d|000[1-9])';
-const NON_ZERO_LEAP_YEAR_SOURCE =
-  '(?:\\d\\d(?:[2468][048]|[13579][26]|0[48])|(?:[2468][048]|[13579][26]|0[48])00)';
-const UTC_ISO_DATETIME_SOURCE = `(?:${NON_ZERO_LEAP_YEAR_SOURCE}-02-29|${NON_ZERO_YEAR_SOURCE}-(?:(?:0[13578]|1[02])-(?:0[1-9]|[12]\\d|3[01])|(?:0[469]|11)-(?:0[1-9]|[12]\\d|30)|02-(?:0[1-9]|1\\d|2[0-8])))T(?:[01]\\d|2[0-3]):[0-5]\\d:[0-5]\\d(?:\\.\\d+)?Z`;
-const UUID_SOURCE =
-  '(?:[0-9a-fA-F]{8}-[0-9a-fA-F]{4}-[1-8][0-9a-fA-F]{3}-[89abAB][0-9a-fA-F]{3}-[0-9a-fA-F]{12}|00000000-0000-0000-0000-000000000000|ffffffff-ffff-ffff-ffff-ffffffffffff)';
-const LEGACY_CURSOR_PATTERN = new RegExp(`^${UTC_ISO_DATETIME_SOURCE}$`);
-const COMPOSITE_CURSOR_PATTERN = new RegExp(`^${UTC_ISO_DATETIME_SOURCE}\\|${UUID_SOURCE}$`);
-const SecurityAuditLogCursorSchema = z.union([
-  z.string().regex(LEGACY_CURSOR_PATTERN, 'Invalid pagination cursor'),
-  z.string().regex(COMPOSITE_CURSOR_PATTERN, 'Invalid pagination cursor'),
-]);
-
 const CSV_HEADER =
   'id,timestamp,action,actor_id,actor_email,actor_name,resource_type,resource_id,before_state,after_state,metadata';
 
@@ -55,8 +40,8 @@ export type SecurityAuditLogOwner = { userId: string } | { organizationId: strin
 export const SecurityAuditLogActionSchema = z.nativeEnum(SecurityAuditLogAction);
 
 export const ListSecurityAuditLogsBaseInputSchema = z.object({
-  before: SecurityAuditLogCursorSchema.optional(),
-  after: SecurityAuditLogCursorSchema.optional(),
+  before: timestampCursorSchema.optional(),
+  after: timestampCursorSchema.optional(),
   action: z.array(SecurityAuditLogActionSchema).optional(),
   actorEmail: z.string().email().optional(),
   resourceType: z.string().max(100).optional(),
@@ -122,38 +107,12 @@ function parseCursor(cursor: string): ParsedAuditLogCursor {
   return { timestamp: cursor.slice(0, separator), id: cursor.slice(separator + 1) };
 }
 
-/**
- * Normalize a PostgreSQL timestamptz value to UTC ISO 8601 without losing
- * sub-millisecond microseconds (`Date#toISOString` truncates to milliseconds).
- * Keeps at least millisecond digits so timestamp-only cursors retain their
- * existing shape for existing callers.
- */
-function toUtcIsoTimestamp(value: string | Date): string {
-  if (value instanceof Date) return value.toISOString();
-  const match =
-    /^(\d{4}-\d{2}-\d{2})[ T](\d{2}:\d{2}:\d{2})(?:\.(\d+))?(Z|[+-]\d{2}(?::?\d{2})?)$/.exec(
-      value.trim()
-    );
-  if (!match) return new Date(value).toISOString();
-  const [, datePart, timePart, fractionalPart, rawOffset] = match;
-  let offset = rawOffset;
-  if (/^[+-]\d{2}$/.test(offset)) {
-    offset = `${offset}:00`;
-  } else if (/^[+-]\d{4}$/.test(offset)) {
-    offset = `${offset.slice(0, 3)}:${offset.slice(3)}`;
-  }
-  const wholeSecondUtc = new Date(`${datePart}T${timePart}${offset}`).toISOString().slice(0, 19);
-  const trimmedFraction = fractionalPart ? fractionalPart.slice(0, 6).replace(/0+$/, '') : '';
-  const displayFraction = trimmedFraction.padEnd(3, '0');
-  return `${wholeSecondUtc}.${displayFraction}Z`;
-}
-
 function encodeCursor(
   timestamp: string | Date | null | undefined,
   id: string | null | undefined
 ): string | null {
   if (timestamp === null || timestamp === undefined) return null;
-  const iso = toUtcIsoTimestamp(timestamp);
+  const iso = formatPgTimestampToUtcIso(timestamp, { minFractionDigits: 3 });
   return id ? `${iso}|${id}` : iso;
 }
 

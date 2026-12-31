@@ -422,8 +422,19 @@ export async function processDiscordBotMessage(
     );
 
   if (discordEventContext && conversationContext) {
+    // Channel names and topics are editable by anyone with Discord's Manage
+    // Channels permission, independently of recent message authorship. Omit
+    // them from model context whenever the agent tool stays enabled.
+    const conversationContextForPrompt = hasOtherParticipantMessages
+      ? conversationContext
+      : {
+          ...conversationContext,
+          channel: conversationContext.channel
+            ? { ...conversationContext.channel, name: null, topic: null }
+            : null,
+        };
     discordContextForPrompt = formatDiscordConversationContextForPrompt(
-      conversationContext,
+      conversationContextForPrompt,
       discordEventContext
     );
 

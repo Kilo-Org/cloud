@@ -894,7 +894,10 @@
       "cancelReasonBitbucketReviewerDisabled": "تم إيقاف Code Reviewer لـ Bitbucket، لذلك تم إلغاء هذه المراجعة. فعّله مرة أخرى، ثم أعد تشغيل المراجعة.",
       "cancelReasonBitbucketPullRequestChanged": "تغيّر طلب السحب في Bitbucket، لذلك تم استبدال هذه المراجعة.",
       "cancelReasonCancelled": "تم إلغاء هذه المراجعة.",
-      "cancelReasonInterrupted": "تمت مقاطعة هذه المراجعة."
+      "cancelReasonInterrupted": "تمت مقاطعة هذه المراجعة.",
+      "gitlabCredentialRejected": "رفض GitLab بيانات الاعتماد المتصلة أثناء تحضير هذه المراجعة.",
+      "selectAttempt": "اختر المحاولة",
+      "attemptNumber": "المحاولة {{number}}"
     },
     "reviewList": {
       "configureProvider": "إعداد المزوّد",
@@ -1169,7 +1172,7 @@
       "title_one": "تم إيقاف {{count}} من المستودعات أثناء تفعيل مراجع الكود"
     },
     "compute": {
-      "description": "اختر الجهاز الذي تعمل عليه كل مراجعة شفرة. يستخدم الإعداد الافتراضي لـ Kilo حوسبة المراجعة المخصصة.",
+      "description": "اختر الجهاز الذي تُشغّل عليه كل مراجعة كود. $t(organization.auditLog.detail.dataCollection.followSetting) يستخدم موارد الحوسبة المخصصة للمراجعة.",
       "kiloDefaultDescription": "حوسبة المراجعة المخصصة",
       "rowTitle": "التخصيص",
       "rowLabel": "الحوسبة: {{value}}",

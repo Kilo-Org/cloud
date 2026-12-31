@@ -1413,7 +1413,10 @@
       "cancelReasonBitbucketReviewerDisabled": "Code Reviewer je isključen za Bitbucket, pa je ovaj pregled otkazan. Ponovno ga omogući, a zatim ponovno pokreni pregled.",
       "cancelReasonBitbucketPullRequestChanged": "Pull request na Bitbucketu se promijenio, pa je ovaj pregled zamijenjen.",
       "cancelReasonCancelled": "Ovaj pregled je otkazan.",
-      "cancelReasonInterrupted": "Ovaj pregled je prekinut."
+      "cancelReasonInterrupted": "Ovaj pregled je prekinut.",
+      "gitlabCredentialRejected": "GitLab je odbio povezanu vjerodajnicu tijekom pripreme ovog pregleda.",
+      "selectAttempt": "Odaberi pokušaj",
+      "attemptNumber": "Pokušaj {{number}}"
     },
     "reviewMemory": {
       "title": "Memorija pregleda",
@@ -1733,7 +1736,7 @@
       "title_one": "{{count}} repozitorij isključen je prilikom omogućavanja pregleda koda"
     },
     "compute": {
-      "description": "Odaberi stroj na kojem se izvršava svaki pregled koda. Kilo zadana opcija koristi namjenske računalne resurse za pregled.",
+      "description": "Odaberi stroj na kojem se izvodi svaki pregled koda. $t(organization.auditLog.detail.dataCollection.followSetting) koristi namjensko računalo za preglede.",
       "kiloDefaultDescription": "Namjenski računalni resursi za pregled",
       "rowTitle": "Alokacija",
       "rowLabel": "Računalni resursi: {{value}}",

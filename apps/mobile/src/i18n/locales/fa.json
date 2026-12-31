@@ -1385,7 +1385,10 @@
       "cancelReasonBitbucketReviewerDisabled": "بازبین کد برای Bitbucket خاموش شد، بنابراین این بازبینی لغو شد. آن را دوباره فعال کنید، سپس بازبینی را دوباره انجام دهید.",
       "cancelReasonBitbucketPullRequestChanged": "درخواست ادغام Bitbucket تغییر کرد، بنابراین این بازبینی جایگزین شد.",
       "cancelReasonCancelled": "این بازبینی لغو شد.",
-      "cancelReasonInterrupted": "این بازبینی متوقف شد."
+      "cancelReasonInterrupted": "این بازبینی متوقف شد.",
+      "gitlabCredentialRejected": "GitLab هنگام آماده‌سازی این بازبینی، اعتبارنامهٔ متصل را رد کرد.",
+      "selectAttempt": "انتخاب تلاش",
+      "attemptNumber": "تلاش {{number}}"
     },
     "reviewMemory": {
       "title": "حافظه بازبینی",
@@ -1699,7 +1702,7 @@
       "title_one": "هنگام فعال‌سازی بازبین کد، {{count}} مخزن خاموش شد"
     },
     "compute": {
-      "description": "دستگاهی را که هر بازبینی کد روی آن اجرا می‌شود انتخاب کنید. پیش‌فرض Kilo از محاسبات اختصاصی بازبینی استفاده می‌کند.",
+      "description": "ماشینی را که هر بررسی کد روی آن اجرا می‌شود انتخاب کنید. $t(organization.auditLog.detail.dataCollection.followSetting) از منابع محاسباتی اختصاصی بررسی استفاده می‌کند.",
       "kiloDefaultDescription": "محاسبات اختصاصی بازبینی",
       "rowTitle": "تخصیص",
       "rowLabel": "محاسبات: {{value}}",

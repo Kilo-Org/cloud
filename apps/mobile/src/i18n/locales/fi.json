@@ -1385,7 +1385,10 @@
       "cancelReasonBitbucketReviewerDisabled": "Code Reviewer poistettiin käytöstä Bitbucketissa, joten tämä katselmointi peruttiin. Ota se uudelleen käyttöön ja suorita katselmointi uudelleen.",
       "cancelReasonBitbucketPullRequestChanged": "Bitbucketin vetopyyntö muuttui, joten tämä katselmointi korvattiin.",
       "cancelReasonCancelled": "Tämä katselmointi peruttiin.",
-      "cancelReasonInterrupted": "Tämä katselmointi keskeytyi."
+      "cancelReasonInterrupted": "Tämä katselmointi keskeytyi.",
+      "gitlabCredentialRejected": "GitLab hylkäsi yhdistetyn tunnistetiedon tätä katselmointia valmisteltaessa.",
+      "selectAttempt": "Valitse yritys",
+      "attemptNumber": "Yritys {{number}}"
     },
     "reviewMemory": {
       "title": "Katselmointimuisti",
@@ -1699,7 +1702,7 @@
       "title_one": "{{count}} koodivarasto poistettiin käytöstä Koodikatselmoijan käyttöönoton yhteydessä"
     },
     "compute": {
-      "description": "Valitse kone, jolla kukin koodikatselmointi suoritetaan. Kilon oletus käyttää koodikatselmointiin tarkoitettua laskentaympäristöä.",
+      "description": "Valitse kone, jolla jokainen koodikatselmointi suoritetaan. $t(organization.auditLog.detail.dataCollection.followSetting) käyttää erillistä katselmointilaskentaa.",
       "kiloDefaultDescription": "Koodikatselmointiin tarkoitettu laskentaympäristö",
       "rowTitle": "Allokaatio",
       "rowLabel": "Laskentaympäristö: {{value}}",

@@ -1413,7 +1413,10 @@
       "cancelReasonBitbucketReviewerDisabled": "Code Reviewer a fost dezactivat pentru Bitbucket, deci această revizuire a fost anulată. Activează-l din nou, apoi reia revizuirea.",
       "cancelReasonBitbucketPullRequestChanged": "Cererea de pull Bitbucket s-a modificat, deci această revizuire a fost înlocuită.",
       "cancelReasonCancelled": "Această revizuire a fost anulată.",
-      "cancelReasonInterrupted": "Această revizuire a fost întreruptă."
+      "cancelReasonInterrupted": "Această revizuire a fost întreruptă.",
+      "gitlabCredentialRejected": "GitLab a respins acreditările conectate în timp ce pregătea această revizuire.",
+      "selectAttempt": "Selectează încercarea",
+      "attemptNumber": "Încercarea {{number}}"
     },
     "reviewMemory": {
       "title": "Memoria revizuirilor",
@@ -1733,7 +1736,7 @@
       "title_one": "{{count}} depozit a fost dezactivat la activarea Code Reviewer"
     },
     "compute": {
-      "description": "Alege mașina pe care rulează fiecare revizuire a codului. Kilo implicit folosește resursele de calcul dedicate revizuirii.",
+      "description": "Alege mașina pe care rulează fiecare revizuire a codului. $t(organization.auditLog.detail.dataCollection.followSetting) folosește resursa de calcul dedicată revizuirii.",
       "kiloDefaultDescription": "Resurse de calcul dedicate revizuirii",
       "rowTitle": "Alocare",
       "rowLabel": "Calcul: {{value}}",

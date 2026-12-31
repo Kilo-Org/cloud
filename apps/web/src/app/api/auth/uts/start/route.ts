@@ -1,6 +1,10 @@
 import type { NextRequest } from 'next/server';
 import { captureException } from '@sentry/nextjs';
-import { UTS_SIGNIN_MODE_PARAM, UTS_SIGNIN_MODE_SIGNUP } from '@kilocode/uts-contracts';
+import {
+  KILO_WEB_START_PATH,
+  UTS_SIGNIN_MODE_PARAM,
+  UTS_SIGNIN_MODE_SIGNUP,
+} from '@kilocode/uts-contracts';
 import {
   browserProblemResponse,
   browserResetResponse,
@@ -44,7 +48,6 @@ import { registerSignupJa4 } from '@kilocode/web-shared/lib/uts-bff/signup-ja4';
 import { isUtsBrowserStartRateLimited } from '@/lib/auth/uts-browser-start-rate-limit';
 import { getPostgresErrorCode } from '@/lib/db-errors';
 
-const START_PATH = '/api/auth/uts/start';
 const FINISH_SIGN_OUT_PATH = '/users/finish-sign-out';
 const ERROR_NAME_PATTERN = /^[A-Za-z][A-Za-z0-9_.-]{0,63}$/;
 
@@ -63,17 +66,26 @@ function sanitizedErrorName(error: unknown): string {
 
 /** One structured line per unexpected start exception: bounded operation and error metadata only. */
 function reportStartError(operation: StartOperation, error: unknown): void {
+  const errorName = sanitizedErrorName(error);
   const errorCode = getPostgresErrorCode(error);
   console.error(
     JSON.stringify({
       event: 'uts.start.error',
-      route: START_PATH,
+      route: KILO_WEB_START_PATH,
       operation,
-      errorName: sanitizedErrorName(error),
+      errorName,
       ...(errorCode === null ? {} : { errorCode }),
     })
   );
-  captureException(error, { tags: { route: START_PATH, operation } });
+  const sanitized = new Error(`UTS start failed: ${operation}`);
+  sanitized.name = errorName;
+  captureException(sanitized, {
+    tags: {
+      route: KILO_WEB_START_PATH,
+      operation,
+      ...(errorCode === null ? {} : { errorCode }),
+    },
+  });
 }
 
 /** The one value of a query parameter; absent and repeated are both null. */
@@ -216,13 +228,13 @@ async function startSignIn(request: NextRequest, setup: BrowserSessionSetup): Pr
   // signed out, and the app's auth must not log a failure for every anonymous start.
   let endedSession = false;
   const isPost = request.method === 'POST';
-  const retryHref = `${START_PATH}${request.nextUrl.search}`;
+  const retryHref = `${KILO_WEB_START_PATH}${request.nextUrl.search}`;
   const accountPageHref = accountPageHrefFor(params);
   const tryAgainAction = isPost
     ? {
         kind: 'post' as const,
         label: 'Try again',
-        action: `${setup.appOrigin}${START_PATH}${request.nextUrl.search}`,
+        action: `${setup.appOrigin}${KILO_WEB_START_PATH}${request.nextUrl.search}`,
       }
     : { kind: 'link' as const, label: 'Try again', href: retryHref };
 

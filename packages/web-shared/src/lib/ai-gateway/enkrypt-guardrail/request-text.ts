@@ -114,6 +114,16 @@ function jsonTexts(value: JsonValue | undefined): Text[] {
   ];
 }
 
+/** MCP errors carry model-visible messages or content blocks, plus transport metadata. */
+function mcpErrorTexts(error: unknown): Text[] {
+  if (typeof error === 'string') return [error];
+  if (typeof error !== 'object' || error === null) return [];
+  return [
+    ...('message' in error && typeof error.message === 'string' ? [error.message] : []),
+    ...('content' in error ? jsonTexts(error.content as JsonValue) : []),
+  ];
+}
+
 function toolCall(role: string, name: Text, input: Text): Piece {
   if (!name) return piece(`${role} tool call`, [input]);
   return { ...piece(`${role} tool call: ${name}`, [input]), clientName: name };
@@ -799,6 +809,8 @@ function responsesToolDefinitionPieces(tool: ResponsesTool): Piece[] {
     case 'local_shell':
     case 'shell':
     case 'apply_patch':
+    case 'clock':
+    case 'video_read':
       return [];
     default:
       return unrecognized('tool definition', tool);
@@ -821,6 +833,7 @@ function responsesToolDefinitionItems(tool: ResponsesTool): ToolPieces[] {
 
 type ResponsesMessagePart =
   | OpenAI.Responses.ResponseInputContent
+  | OpenAI.Responses.ResponseUserInputContent
   | OpenAI.Responses.ResponseFunctionCallOutputItem
   | OpenAI.Responses.ResponseOutputText
   | OpenAI.Responses.ResponseOutputRefusal;
@@ -834,6 +847,10 @@ function responsesPartPieces(header: string, part: ResponsesMessagePart): Piece[
       return [piece(`${header} refusal`, [part.refusal])];
     case 'input_image':
       return [omitted(`${header} image`)];
+    case 'input_audio':
+      return [omitted(`${header} audio`)];
+    case 'input_video_reference':
+      return [omitted(`${header} video`)];
     case 'input_file': {
       const fileHeader = namedHeader(`${header} file`, part.filename);
       const decoded = decodeFileDataText(part.file_data ?? part.file_url, part.filename);
@@ -880,7 +897,7 @@ function responsesItemPieces(item: OpenAI.Responses.ResponseInputItem): Piece[] 
     case 'mcp_call':
       return [
         toolCall('assistant MCP', item.name, item.arguments),
-        piece('MCP tool result', [item.output, item.error]),
+        piece('MCP tool result', [item.output, ...mcpErrorTexts(item.error)]),
       ];
     case 'tool_search_call':
       return [builtInToolCall('tool_search', jsonText(item.arguments))];
@@ -964,6 +981,24 @@ function responsesItemPieces(item: OpenAI.Responses.ResponseInputItem): Piece[] 
       return [omitted('computer screenshot')];
     case 'image_generation_call':
       return [omitted('assistant generated image')];
+    case 'clock_call':
+      return [];
+    case 'clock_call_output':
+      return [piece('tool result', [item.output])];
+    case 'current_time_reminder':
+      return [piece('current time reminder', [item.current_time])];
+    case 'reasoning_deadline':
+      return [piece('assistant reasoning deadline', [item.deadline])];
+    case 'configuration_update':
+      return [piece('configuration update', responsesFormatTexts(item.text?.format))];
+    case 'video_metadata_call':
+    case 'video_read_call':
+      return [];
+    case 'video_metadata_call_output':
+      return typeof item.output === 'string' ? [piece('tool result', [item.output])] : [];
+    case 'video_read_call_output':
+      if (typeof item.output === 'string') return [piece('tool result', [item.output])];
+      return item.output == null ? [] : [omitted('tool result video')];
     case 'compaction':
     case 'compaction_trigger':
     case 'item_reference':

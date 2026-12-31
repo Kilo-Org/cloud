@@ -1385,7 +1385,10 @@
       "cancelReasonBitbucketReviewerDisabled": "Code Reviewer ለBitbucket ስለተጠፋ፣ ይህ ግምገማ ተሰርዟል። እባክዎ እንደገና ያንቁት፣ ከዚያም ግምገማውን እንደገና ያሂዱ።",
       "cancelReasonBitbucketPullRequestChanged": "የBitbucket pull request ስለተለወጠ፣ ይህ ግምገማ ተተካ።",
       "cancelReasonCancelled": "ይህ ግምገማ ተሰርዟል።",
-      "cancelReasonInterrupted": "ይህ ግምገማ ተቋርጧል።"
+      "cancelReasonInterrupted": "ይህ ግምገማ ተቋርጧል።",
+      "gitlabCredentialRejected": "GitLab ይህን ግምገማ በሚያዘጋጅበት ጊዜ የተገናኘውን ምስክር ወረቀት ውድቅ አድርጓል።",
+      "selectAttempt": "ሙከራ ይምረጡ",
+      "attemptNumber": "ሙከራ {{number}}"
     },
     "reviewMemory": {
       "title": "የግምገማ ትውስታ",
@@ -1699,7 +1702,7 @@
       "title_one": "የኮድ ገምጋሚን በማንቃት ላይ {{count}} ማከማቻ ተዘግቷል"
     },
     "compute": {
-      "description": "እያንዳንዱ የኮድ ግምገማ የሚሠራበትን ማሽን ይምረጡ። የKilo ነባሪ የተወሰነውን የግምገማ ኮምፒውት ይጠቀማል።",
+      "description": "እያንዳንዱ የኮድ ግምገማ የሚሠራበትን ማሽን ይምረጡ። $t(organization.auditLog.detail.dataCollection.followSetting) ልዩ የግምገማ ኮምፒውት ይጠቀማል።",
       "kiloDefaultDescription": "የተወሰነ የግምገማ ኮምፒውት",
       "rowTitle": "ምደባ",
       "rowLabel": "ኮምፒውት: {{value}}",

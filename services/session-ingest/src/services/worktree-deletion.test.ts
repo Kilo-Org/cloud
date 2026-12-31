@@ -471,35 +471,46 @@ function database(rootCount = 1, descendantCount = 0) {
       },
     };
   };
-  const remove = () => ({
-    where: (condition: SQL) => ({
-      returning: async () => {
+  const shareDeleteConditions: SQL[] = [];
+  const remove = (table: unknown) => ({
+    where: (condition: SQL) => {
+      if (table === shared_cloud_agent_sessions) {
         transactionWrote = true;
-        const ids = valuesOf(condition);
-        const deleted = members.filter(row => row.userId === userId && ids.includes(row.sessionId));
-        if (
-          members.some(
-            row =>
-              !deleted.includes(row) &&
-              deleted.some(
-                parent => parent.userId === row.userId && parent.sessionId === row.parentSessionId
-              )
+        shareDeleteConditions.push(condition);
+        events.push('revokeShares');
+        return Promise.resolve(undefined);
+      }
+      return {
+        returning: async () => {
+          transactionWrote = true;
+          const ids = valuesOf(condition);
+          const deleted = members.filter(
+            row => row.userId === userId && ids.includes(row.sessionId)
+          );
+          if (
+            members.some(
+              row =>
+                !deleted.includes(row) &&
+                deleted.some(
+                  parent => parent.userId === row.userId && parent.sessionId === row.parentSessionId
+                )
+            )
           )
-        )
-          throw new Error('cli_sessions_v2_parent_session_id_kilo_user_id_fk');
-        events.push('deleteRows');
-        for (let index = members.length - 1; index >= 0; index--)
-          if (deleted.includes(members[index])) members.splice(index, 1);
-        return deleted.map(row => ({
-          sessionId: row.sessionId,
-          parentSessionId: row.parentSessionId,
-          organizationId: row.organizationId,
-          gitUrl: row.gitUrl ?? null,
-          gitBranch: row.gitBranch ?? null,
-          createdOnPlatform: row.createdOnPlatform ?? null,
-        }));
-      },
-    }),
+            throw new Error('cli_sessions_v2_parent_session_id_kilo_user_id_fk');
+          events.push('deleteRows');
+          for (let index = members.length - 1; index >= 0; index--)
+            if (deleted.includes(members[index])) members.splice(index, 1);
+          return deleted.map(row => ({
+            sessionId: row.sessionId,
+            parentSessionId: row.parentSessionId,
+            organizationId: row.organizationId,
+            gitUrl: row.gitUrl ?? null,
+            gitBranch: row.gitBranch ?? null,
+            createdOnPlatform: row.createdOnPlatform ?? null,
+          }));
+        },
+      };
+    },
   });
   const tx = {
     select,
@@ -610,6 +621,7 @@ function database(rootCount = 1, descendantCount = 0) {
     members,
     allocations,
     events,
+    shareDeleteConditions,
     sqlQueries,
     childQueries,
     candidateQueries,
@@ -856,6 +868,11 @@ describe('durable worktree deletion journal', () => {
         f.events.indexOf('deleteRows')
       );
       expect(f.members).toEqual([unrelated]);
+      expect(f.events).toContain('revokeShares');
+      expect(f.shareDeleteConditions).toHaveLength(1);
+      const shareDeleteQuery = new PgDialect().sqlToQuery(f.shareDeleteConditions[0]!);
+      expect(shareDeleteQuery.sql.toLowerCase()).not.toContain('revoked_at');
+      expect(shareDeleteQuery.params).toContain(userId);
 
       await expect(
         completeWorktreeDeletion(env, scopedParams, f.executionContext)

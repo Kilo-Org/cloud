@@ -1385,7 +1385,10 @@
       "cancelReasonBitbucketReviewerDisabled": "Code Reviewer u fik për Bitbucket, kështu që ky shqyrtim u anulua. Aktivizoje përsëri, pastaj ekzekuto përsëri shqyrtimin.",
       "cancelReasonBitbucketPullRequestChanged": "Pull request-i i Bitbucket-it ndryshoi, kështu që ky shqyrtim u zëvendësua.",
       "cancelReasonCancelled": "Ky shqyrtim u anulua.",
-      "cancelReasonInterrupted": "Ky shqyrtim u ndërpre."
+      "cancelReasonInterrupted": "Ky shqyrtim u ndërpre.",
+      "gitlabCredentialRejected": "GitLab refuzoi kredencialin e lidhur gjatë përgatitjes së këtij shqyrtimi.",
+      "selectAttempt": "Zgjidh përpjekjen",
+      "attemptNumber": "Përpjekja {{number}}"
     },
     "reviewMemory": {
       "title": "Kujtesa e shqyrtimit",
@@ -1699,7 +1702,7 @@
       "title_one": "{{count}} depo u çaktivizua gjatë aktivizimit të Shqyrtuesit të kodit"
     },
     "compute": {
-      "description": "Zgjidh makinën në të cilën ekzekutohet çdo shqyrtim kodi. Parazgjedhja e Kilo përdor llogaritjen e dedikuar për shqyrtime.",
+      "description": "Zgjidh makinën në të cilën ekzekutohet çdo shqyrtim kodi. $t(organization.auditLog.detail.dataCollection.followSetting) përdor fuqinë llogaritëse të dedikuar për shqyrtimin.",
       "kiloDefaultDescription": "Llogaritje e dedikuar për shqyrtime",
       "rowTitle": "Alokimi",
       "rowLabel": "Llogaritja: {{value}}",

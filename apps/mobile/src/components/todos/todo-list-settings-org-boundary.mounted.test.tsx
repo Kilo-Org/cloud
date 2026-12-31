@@ -1,8 +1,9 @@
-import { createElement } from 'react';
+import { createElement, useState } from 'react';
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 
 import TodoListSettingsRoute from '@/app/(app)/todos/list-settings';
 import { i18n } from '@/i18n';
+import { modelPickerSlot, repoPickerSlot, UNFENCED_ROUTE_KEY } from '@/lib/route-registry';
 import { act, TestRenderer } from '@/test/renderer';
 
 import { TodoListSettingsSheet } from './todo-list-settings-sheet';
@@ -32,6 +33,9 @@ const state = vi.hoisted(() => {
     todoListsCalls: [] as unknown[],
     availableModelCalls: [] as unknown[],
     repoCalls: [] as unknown[],
+    repositories: [] as { platform: string; fullName: string; isPrivate: boolean }[],
+    recents: [] as { platform: string; fullName: string; isPrivate: boolean }[],
+    providerQueriesResolved: true,
   };
 });
 
@@ -110,15 +114,30 @@ vi.mock('@/lib/hooks/use-todos', () => {
   };
 });
 vi.mock('@/lib/hooks/use-available-models', () => ({
-  useAvailableModels: (organizationId: string | undefined) => {
-    state.availableModelCalls.push(organizationId);
-    return { models: [], isLoading: false, refetch: vi.fn() };
+  useAvailableModels: (
+    organizationId: string | undefined,
+    _audience?: string,
+    options?: { enabled?: boolean }
+  ) => {
+    state.availableModelCalls.push({ organizationId, enabled: options?.enabled });
+    return {
+      models: [],
+      isLoading: false,
+      isError: false,
+      isFetched: false,
+      refetch: vi.fn(),
+    };
   },
 }));
 vi.mock('@/lib/use-new-session-repos', () => ({
-  useNewSessionRepos: (input: { organizationId?: string }) => {
+  useNewSessionRepos: (input: { organizationId?: string; enabled?: boolean }) => {
     state.repoCalls.push(input);
-    return { repositories: [], recents: [], groups: [] };
+    return {
+      repositories: state.repositories,
+      recents: state.recents,
+      groups: [],
+      providerQueriesResolved: state.providerQueriesResolved,
+    };
   },
 }));
 vi.mock('@/lib/hooks/use-theme-colors', () => ({
@@ -195,11 +214,18 @@ beforeEach(async () => {
   state.todoListsCalls = [];
   state.availableModelCalls = [];
   state.repoCalls = [];
+  state.repositories = [];
+  state.recents = [];
+  state.providerQueriesResolved = true;
+  repoPickerSlot.clearAll();
+  modelPickerSlot.clearAll();
 });
 
 afterEach(() => {
   renderer?.unmount();
   renderer = undefined;
+  repoPickerSlot.clearAll();
+  modelPickerSlot.clearAll();
 });
 
 describe('To-do list settings organization boundary', () => {
@@ -209,9 +235,121 @@ describe('To-do list settings organization boundary', () => {
 
     expect(header().eyebrow).toBe('Member Org');
     expect(state.todoListsCalls).toEqual([['org-member', false]]);
-    expect(state.availableModelCalls).toEqual(['org-member']);
-    expect(state.repoCalls).toEqual([{ organizationId: 'org-member' }]);
+    expect(state.availableModelCalls).toEqual([{ organizationId: 'org-member', enabled: false }]);
+    expect(state.repoCalls).toEqual([{ organizationId: 'org-member', enabled: false }]);
     expect(renderedTree().findAllByType('TextInput').length).toBeGreaterThan(0);
+  });
+
+  it('defers repository and model queries until the corresponding picker opens', () => {
+    state.memberships.data = [{ organizationId: 'org-member', organizationName: 'Member Org' }];
+    mount(createElement(TodoListSettingsSheet, { listId: null, organizationId: 'org-member' }));
+
+    expect(state.repoCalls).toEqual([{ organizationId: 'org-member', enabled: false }]);
+    expect(state.availableModelCalls).toEqual([{ organizationId: 'org-member', enabled: false }]);
+
+    const repoSelector = renderedTree().findByType('RepoSelector');
+    expect(repoSelector.props).toMatchObject({ deferRows: true, isLoading: false });
+    act(() => {
+      (repoSelector.props as { onOpen: () => void }).onOpen();
+    });
+    expect(state.repoCalls.at(-1)).toEqual({ organizationId: 'org-member', enabled: true });
+    expect(state.availableModelCalls.at(-1)).toEqual({
+      organizationId: 'org-member',
+      enabled: false,
+    });
+    expect(renderedTree().findByType('RepoSelector').props).toMatchObject({
+      deferRows: false,
+      isLoading: false,
+    });
+
+    const modelSelector = renderedTree().findByType('ModelSelector');
+    expect(modelSelector.props).toMatchObject({ optionsDeferred: true, isLoading: false });
+    act(() => {
+      (modelSelector.props as { onOpen: () => void }).onOpen();
+    });
+    expect(state.availableModelCalls.at(-1)).toEqual({
+      organizationId: 'org-member',
+      enabled: true,
+    });
+  });
+
+  it('stops deferred picker updates once a slot is cleared or replaced', () => {
+    state.memberships.data = [{ organizationId: 'org-member', organizationName: 'Member Org' }];
+    const ownedRepoBridge = {
+      sections: [],
+      currentValue: '',
+      organizationId: 'org-member',
+      onSelect: vi.fn<(repo: string) => void>(),
+    };
+    const ownedModelBridge = {
+      options: [],
+      currentValue: '',
+      currentVariant: '',
+      acceptsVariant: true,
+      selectionScope: {
+        sessionId: 'unscoped',
+        ownerConnectionId: null,
+        protocol: 'unknown' as const,
+        catalogGenerationIdentity: null,
+      },
+      isSelectionCurrent: () => true,
+      onSelect: vi.fn(),
+    };
+    repoPickerSlot.set(UNFENCED_ROUTE_KEY, ownedRepoBridge);
+    modelPickerSlot.set(UNFENCED_ROUTE_KEY, ownedModelBridge);
+
+    let rerender = () => undefined;
+    function Harness() {
+      const [, setTick] = useState(0);
+      rerender = () => {
+        setTick(current => current + 1);
+      };
+      return createElement(TodoListSettingsSheet, {
+        listId: null,
+        organizationId: 'org-member',
+      });
+    }
+    mount(createElement(Harness));
+
+    const repoOpen = renderedTree().findByType('RepoSelector').props.onOpen as () => void;
+    act(() => {
+      repoOpen();
+    });
+    const modelOpen = renderedTree().findByType('ModelSelector').props.onOpen as () => void;
+    act(() => {
+      modelOpen();
+    });
+    expect(repoPickerSlot.get(UNFENCED_ROUTE_KEY)).not.toBe(ownedRepoBridge);
+    expect(modelPickerSlot.get(UNFENCED_ROUTE_KEY)).not.toBe(ownedModelBridge);
+
+    const ownedRepoAfterOpen = repoPickerSlot.get(UNFENCED_ROUTE_KEY);
+    const ownedModelAfterOpen = modelPickerSlot.get(UNFENCED_ROUTE_KEY);
+
+    repoPickerSlot.clear(UNFENCED_ROUTE_KEY);
+    modelPickerSlot.clear(UNFENCED_ROUTE_KEY);
+    act(() => {
+      rerender();
+    });
+    expect(repoPickerSlot.get(UNFENCED_ROUTE_KEY)).toBeUndefined();
+    expect(modelPickerSlot.get(UNFENCED_ROUTE_KEY)).toBeUndefined();
+    expect(repoPickerSlot.get(UNFENCED_ROUTE_KEY)).not.toBe(ownedRepoAfterOpen);
+    expect(modelPickerSlot.get(UNFENCED_ROUTE_KEY)).not.toBe(ownedModelAfterOpen);
+
+    const foreignRepoBridge = {
+      ...ownedRepoBridge,
+      organizationId: 'other-org',
+    };
+    const foreignModelBridge = {
+      ...ownedModelBridge,
+      currentValue: 'other/model',
+    };
+    repoPickerSlot.set(UNFENCED_ROUTE_KEY, foreignRepoBridge);
+    modelPickerSlot.set(UNFENCED_ROUTE_KEY, foreignModelBridge);
+    act(() => {
+      rerender();
+    });
+    expect(repoPickerSlot.get(UNFENCED_ROUTE_KEY)).toBe(foreignRepoBridge);
+    expect(modelPickerSlot.get(UNFENCED_ROUTE_KEY)).toBe(foreignModelBridge);
   });
 
   it('attributes personal scope with the localized Personal label', () => {
@@ -219,8 +357,8 @@ describe('To-do list settings organization boundary', () => {
 
     expect(header().eyebrow).toBe(i18n.t('common.personal'));
     expect(state.todoListsCalls).toEqual([[null, false]]);
-    expect(state.availableModelCalls).toEqual([undefined]);
-    expect(state.repoCalls).toEqual([{ organizationId: undefined }]);
+    expect(state.availableModelCalls).toEqual([{ organizationId: undefined, enabled: false }]);
+    expect(state.repoCalls).toEqual([{ organizationId: undefined, enabled: false }]);
   });
 
   it('refuses an organization outside the memberships without mounting the form', () => {

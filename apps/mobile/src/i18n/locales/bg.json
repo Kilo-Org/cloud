@@ -1385,7 +1385,10 @@
       "cancelReasonBitbucketReviewerDisabled": "Агентът за преглед на код беше изключен за Bitbucket, затова този преглед беше отменен. Включи го отново, след което изпълни прегледа повторно.",
       "cancelReasonBitbucketPullRequestChanged": "Заявката за изтегляне в Bitbucket беше променена, затова този преглед беше заменен.",
       "cancelReasonCancelled": "Този преглед беше отменен.",
-      "cancelReasonInterrupted": "Този преглед беше прекъснат."
+      "cancelReasonInterrupted": "Този преглед беше прекъснат.",
+      "gitlabCredentialRejected": "GitLab отхвърли свързаните идентификационни данни при подготовката на този преглед.",
+      "selectAttempt": "Избери опит",
+      "attemptNumber": "Опит {{number}}"
     },
     "reviewMemory": {
       "title": "Памет от прегледите",
@@ -1699,7 +1702,7 @@
       "title_one": "{{count}} хранилище беше изключено при включване на Рецензент на код"
     },
     "compute": {
-      "description": "Избери машината, на която се изпълнява всеки преглед на код. По подразбиране Kilo използва отделните изчислителни ресурси за прегледи.",
+      "description": "Избери машината, на която се изпълнява всеки преглед на кода. $t(organization.auditLog.detail.dataCollection.followSetting) използва специалния изчислителен ресурс за преглед.",
       "kiloDefaultDescription": "Отделни изчислителни ресурси за прегледи",
       "rowTitle": "Разпределение",
       "rowLabel": "Изчислителни ресурси: {{value}}",

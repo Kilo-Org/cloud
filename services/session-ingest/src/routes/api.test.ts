@@ -5101,7 +5101,7 @@ describe('api routes', () => {
               cloud_agent_session_scope_id: null,
             },
           ]);
-        fns.deleteResult.mockResolvedValueOnce([]);
+        fns.deleteResult.mockResolvedValueOnce([]).mockResolvedValueOnce([]);
         fns.retirementResult.mockImplementationOnce(() => {
           entered.resolve();
           return worklist.promise;
@@ -5418,10 +5418,21 @@ describe('api routes', () => {
     } as unknown as ExecutionContext);
 
     expect(response.status).toBe(200);
-    expect(fns.update).toHaveBeenCalledWith(shared_cloud_agent_sessions);
-    expect(fns.updateSet).toHaveBeenCalledWith(
-      expect.objectContaining({ revoked_at: expect.anything() })
-    );
+    expect(fns.delete).toHaveBeenCalledWith(shared_cloud_agent_sessions);
+    const dialect = new PgDialect();
+    const shareDeletePredicate = fns.deleteWhere.mock.calls
+      .map(([predicate]) => predicate)
+      .find(
+        predicate =>
+          predicate instanceof SQL &&
+          dialect.sqlToQuery(predicate).sql.includes('"shared_cloud_agent_sessions"')
+      );
+    if (!(shareDeletePredicate instanceof SQL)) {
+      throw new Error('Expected share delete predicate');
+    }
+    const shareDeleteQuery = dialect.sqlToQuery(shareDeletePredicate);
+    expect(shareDeleteQuery.sql.toLowerCase()).not.toContain('revoked_at');
+    expect(shareDeleteQuery.params).toEqual(['usr_test', sessionId]);
   });
 
   it('DELETE /session/:sessionId keeps the cleanup handoff running after an early clear failure', async () => {
@@ -5878,7 +5889,7 @@ describe('api routes', () => {
     expect(deletedRowsQuery.params).toEqual([childSessionId, parentSessionId, 'usr_test']);
     expect(fns.selectFor).toHaveBeenCalledWith('update');
 
-    expect(fns.deleteWhere).toHaveBeenCalledTimes(2);
+    expect(fns.deleteWhere).toHaveBeenCalledTimes(3);
     const deletedSessionParams = fns.deleteWhere.mock.calls.map(([predicate]) => {
       if (!(predicate instanceof SQL)) {
         throw new Error('Expected delete predicate');
@@ -5888,6 +5899,7 @@ describe('api routes', () => {
     expect(deletedSessionParams).toEqual([
       [childSessionId, 'usr_test'],
       [parentSessionId, 'usr_test'],
+      ['usr_test', childSessionId, parentSessionId],
     ]);
     expect(sessionCache.remove).toHaveBeenNthCalledWith(1, childSessionId);
     expect(sessionCache.remove).toHaveBeenNthCalledWith(2, parentSessionId);
@@ -6397,13 +6409,24 @@ describe('api routes', () => {
     expect(res.status).toBe(200);
     expect(await res.json()).toEqual({ success: true });
     expect(resolveAccessibleKiloSession).not.toHaveBeenCalled();
-    expect(fns.deleteWhere).toHaveBeenCalledTimes(1);
+    expect(fns.deleteWhere).toHaveBeenCalledTimes(2);
     const dialect = new PgDialect();
-    const deletePredicate = fns.deleteWhere.mock.calls[0]?.[0];
-    if (!(deletePredicate instanceof SQL)) {
-      throw new Error('Expected delete predicate');
-    }
-    expect(dialect.sqlToQuery(deletePredicate).params).toEqual([sessionId, 'usr_test']);
+    const deletePredicates = fns.deleteWhere.mock.calls.map(([predicate]) => {
+      if (!(predicate instanceof SQL)) {
+        throw new Error('Expected delete predicate');
+      }
+      return dialect.sqlToQuery(predicate);
+    });
+    const shareDeleteQuery = deletePredicates.find(query =>
+      query.sql.includes('"shared_cloud_agent_sessions"')
+    );
+    if (!shareDeleteQuery) throw new Error('Expected share delete predicate');
+    expect(shareDeleteQuery.sql.toLowerCase()).not.toContain('revoked_at');
+    expect(shareDeleteQuery.params).toEqual(['usr_test', sessionId]);
+    const sessionDeleteQuery = deletePredicates.find(
+      query => !query.sql.includes('"shared_cloud_agent_sessions"')
+    );
+    expect(sessionDeleteQuery?.params).toEqual([sessionId, 'usr_test']);
     expect(sessionCache.remove).toHaveBeenCalledWith(sessionId);
     expect(ingestStub.clear).toHaveBeenCalledTimes(1);
   });
@@ -6485,13 +6508,24 @@ describe('api routes', () => {
     );
 
     expect(res.status).toBe(200);
-    expect(fns.deleteWhere).toHaveBeenCalledTimes(1);
+    expect(fns.deleteWhere).toHaveBeenCalledTimes(2);
     const dialect = new PgDialect();
-    const deletePredicate = fns.deleteWhere.mock.calls[0]?.[0];
-    if (!(deletePredicate instanceof SQL)) {
-      throw new Error('Expected delete predicate');
-    }
-    expect(dialect.sqlToQuery(deletePredicate).params).toEqual([childSessionId, 'usr_test']);
+    const deletePredicates = fns.deleteWhere.mock.calls.map(([predicate]) => {
+      if (!(predicate instanceof SQL)) {
+        throw new Error('Expected delete predicate');
+      }
+      return dialect.sqlToQuery(predicate);
+    });
+    const shareDeleteQuery = deletePredicates.find(query =>
+      query.sql.includes('"shared_cloud_agent_sessions"')
+    );
+    if (!shareDeleteQuery) throw new Error('Expected share delete predicate');
+    expect(shareDeleteQuery.sql.toLowerCase()).not.toContain('revoked_at');
+    expect(shareDeleteQuery.params).toEqual(['usr_test', childSessionId]);
+    const sessionDeleteQuery = deletePredicates.find(
+      query => !query.sql.includes('"shared_cloud_agent_sessions"')
+    );
+    expect(sessionDeleteQuery?.params).toEqual([childSessionId, 'usr_test']);
     expect(sessionCache.remove).toHaveBeenCalledTimes(1);
     expect(sessionCache.remove).toHaveBeenCalledWith(childSessionId);
     expect(getSessionIngestDO).toHaveBeenCalledTimes(1);

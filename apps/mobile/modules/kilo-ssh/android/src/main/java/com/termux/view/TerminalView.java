@@ -10,6 +10,7 @@ import android.graphics.Typeface;
 import android.os.Build;
 import android.os.Handler;
 import android.os.Looper;
+import android.os.SystemClock;
 import android.text.Editable;
 import android.text.InputType;
 import android.text.TextUtils;
@@ -85,6 +86,16 @@ public final class TerminalView extends View {
     int mCombiningAccent;
 
     private final boolean mAccessibilityEnabled;
+
+    private static final long ACCESSIBILITY_CONTENT_DESCRIPTION_THROTTLE_MS = 250L;
+    private long mLastAccessibilityContentDescriptionUpdateTime = -ACCESSIBILITY_CONTENT_DESCRIPTION_THROTTLE_MS;
+    private boolean mAccessibilityContentDescriptionRefreshPending;
+    private final Runnable mAccessibilityContentDescriptionRefresh = new Runnable() {
+        @Override
+        public void run() {
+            refreshAccessibilityContentDescription();
+        }
+    };
 
     private static final String LOG_TAG = "TerminalView";
 
@@ -470,7 +481,34 @@ public final class TerminalView extends View {
         mEmulator.clearScrollCounter();
 
         invalidate();
-        if (mAccessibilityEnabled) setContentDescription(getText());
+        if (mAccessibilityEnabled) updateAccessibilityContentDescription();
+    }
+
+    private void updateAccessibilityContentDescription() {
+        if (!mAccessibilityEnabled || mEmulator == null) return;
+
+        long now = SystemClock.uptimeMillis();
+        long elapsed = now - mLastAccessibilityContentDescriptionUpdateTime;
+        if (elapsed >= ACCESSIBILITY_CONTENT_DESCRIPTION_THROTTLE_MS) {
+            if (mAccessibilityContentDescriptionRefreshPending) {
+                removeCallbacks(mAccessibilityContentDescriptionRefresh);
+                mAccessibilityContentDescriptionRefreshPending = false;
+            }
+            mLastAccessibilityContentDescriptionUpdateTime = now;
+            setContentDescription(getText());
+        } else if (!mAccessibilityContentDescriptionRefreshPending) {
+            mAccessibilityContentDescriptionRefreshPending = true;
+            postDelayed(mAccessibilityContentDescriptionRefresh,
+                ACCESSIBILITY_CONTENT_DESCRIPTION_THROTTLE_MS - elapsed);
+        }
+    }
+
+    private void refreshAccessibilityContentDescription() {
+        mAccessibilityContentDescriptionRefreshPending = false;
+        if (!mAccessibilityEnabled || mEmulator == null) return;
+
+        mLastAccessibilityContentDescriptionUpdateTime = SystemClock.uptimeMillis();
+        setContentDescription(getText());
     }
 
     /**
@@ -1285,6 +1323,12 @@ public final class TerminalView extends View {
     @Override
     protected void onDetachedFromWindow() {
         super.onDetachedFromWindow();
+
+        if (mAccessibilityContentDescriptionRefreshPending) {
+            refreshAccessibilityContentDescription();
+        }
+        removeCallbacks(mAccessibilityContentDescriptionRefresh);
+        mAccessibilityContentDescriptionRefreshPending = false;
 
         if (mTextSelectionCursorController != null) {
             // Might solve the following exception

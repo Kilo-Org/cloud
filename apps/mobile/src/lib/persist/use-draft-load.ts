@@ -8,6 +8,7 @@ import {
   loadDraft,
   NEW_SESSION_DRAFT_KEY,
 } from '@/lib/persist/drafts';
+import { loadReplyDraft } from '@/lib/persist/reply-draft-cache';
 
 type UseFencedDraftLoadBaseInput = {
   userId: string | undefined;
@@ -37,34 +38,34 @@ type UseFencedDraftLoadGuardInput<T> = UseFencedDraftLoadBaseInput & {
  * omitting `validate` loads a string, and a non-string `T` requires the guard
  * that validates it.
  */
-export function useFencedDraftLoad(input: UseFencedDraftLoadStringInput): {
-  settled: boolean;
-  value: string | null;
-};
-export function useFencedDraftLoad<T>(input: UseFencedDraftLoadGuardInput<T>): {
-  settled: boolean;
-  value: T | null;
-};
-export function useFencedDraftLoad<T = string>({
+type DraftLoader<T> = (
+  userId: string,
+  entityKey: string,
+  validate: DraftShapeValidator<T>
+) => Promise<T | null>;
+
+function useFencedDraftLoadCore<T>({
   userId,
   isIdentityLoading,
   entityKey,
   validate,
-}: UseFencedDraftLoadBaseInput & { validate?: DraftShapeValidator<T> }): {
+  load,
+}: UseFencedDraftLoadBaseInput & {
+  validate: DraftShapeValidator<T>;
+  load: DraftLoader<T>;
+}): {
   settled: boolean;
-  value: T | string | null;
+  value: T | null;
 } {
-  // The fallback is only reachable from the string overload, so the loaded
-  // value is either the caller's guarded `T` or a plain string.
-  const resolvedValidate: DraftShapeValidator<T | string> = validate ?? isStringDraft;
-  // Hold the resolved validator in a ref so the effect's dependency array stays
-  // limited to the identity/entity generation (the validator is a stable
-  // module-level guard for every caller).
-  const resolvedValidateRef = useRef(resolvedValidate);
-  resolvedValidateRef.current = resolvedValidate;
+  // Hold the validator and loader in refs so the effect's dependency array
+  // stays limited to the identity/entity generation.
+  const resolvedValidateRef = useRef(validate);
+  resolvedValidateRef.current = validate;
+  const loadRef = useRef(load);
+  loadRef.current = load;
   const [draftState, setDraftState] = useState<{
     settled: boolean;
-    value: T | string | null;
+    value: T | null;
   }>({
     settled: false,
     value: null,
@@ -102,7 +103,7 @@ export function useFencedDraftLoad<T = string>({
       return undefined;
     }
     void (async () => {
-      const value = await loadDraft(userId, entityKey, resolvedValidateRef.current);
+      const value = await loadRef.current(userId, entityKey, resolvedValidateRef.current);
       if (draftLoadGenerationRef.current === generation) {
         setDraftState({ settled: true, value: value ?? null });
       }
@@ -112,6 +113,58 @@ export function useFencedDraftLoad<T = string>({
     };
   }, [userId, isIdentityLoading, entityKey]);
   return identityChanged ? { settled: false, value: null } : draftState;
+}
+
+export function useFencedDraftLoad(input: UseFencedDraftLoadStringInput): {
+  settled: boolean;
+  value: string | null;
+};
+export function useFencedDraftLoad<T>(input: UseFencedDraftLoadGuardInput<T>): {
+  settled: boolean;
+  value: T | null;
+};
+export function useFencedDraftLoad<T = string>({
+  userId,
+  isIdentityLoading,
+  entityKey,
+  validate,
+}: UseFencedDraftLoadBaseInput & { validate?: DraftShapeValidator<T> }): {
+  settled: boolean;
+  value: T | string | null;
+} {
+  // The fallback is only reachable from the string overload, so the loaded
+  // value is either the caller's guarded `T` or a plain string.
+  const resolvedValidate: DraftShapeValidator<T | string> = validate ?? isStringDraft;
+  return useFencedDraftLoadCore<T | string>({
+    userId,
+    isIdentityLoading,
+    entityKey,
+    validate: resolvedValidate,
+    load: loadDraft,
+  });
+}
+
+/**
+ * Reply-input draft loader: the same identity/entity generation fence as
+ * {@link useFencedDraftLoad}, backed by the coalesced, bounded reply cache so
+ * expanded discussion threads share one batched store read and warm remounts
+ * skip storage entirely.
+ */
+export function useFencedReplyDraftLoad({
+  userId,
+  isIdentityLoading,
+  entityKey,
+}: UseFencedDraftLoadBaseInput): {
+  settled: boolean;
+  value: string | null;
+} {
+  return useFencedDraftLoadCore<string>({
+    userId,
+    isIdentityLoading,
+    entityKey,
+    validate: isStringDraft,
+    load: (id, key) => loadReplyDraft(id, key),
+  });
 }
 
 type UseRemoteSpawnDraftCleanupInput = {

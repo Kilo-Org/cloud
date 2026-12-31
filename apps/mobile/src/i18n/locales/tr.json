@@ -886,7 +886,10 @@
       "cancelReasonBitbucketReviewerDisabled": "Bitbucket için Code Reviewer kapatıldı, bu yüzden bu inceleme iptal edildi. Yeniden etkinleştir, sonra incelemeyi tekrar çalıştır.",
       "cancelReasonBitbucketPullRequestChanged": "Bitbucket çekme isteği değişti, bu yüzden bu inceleme değiştirildi.",
       "cancelReasonCancelled": "Bu inceleme iptal edildi.",
-      "cancelReasonInterrupted": "Bu inceleme kesintiye uğradı."
+      "cancelReasonInterrupted": "Bu inceleme kesintiye uğradı.",
+      "gitlabCredentialRejected": "GitLab, bu incelemeyi hazırlarken bağlı kimlik bilgisini reddetti.",
+      "selectAttempt": "Denemeyi seç",
+      "attemptNumber": "Deneme {{number}}"
     },
     "reviewList": {
       "configureProvider": "Sağlayıcıyı yapılandır",
@@ -1137,7 +1140,7 @@
       "title_one": "Code Reviewer etkinleştirilirken {{count}} depo kapatıldı"
     },
     "compute": {
-      "description": "Her kod incelemesinin çalıştığı makineyi seç. Kilo varsayılanı, özel inceleme işlem gücünü kullanır.",
+      "description": "Her kod incelemesinin çalıştırılacağı makineyi seç. $t(organization.auditLog.detail.dataCollection.followSetting) özel inceleme işlem gücünü kullanır.",
       "kiloDefaultDescription": "Özel inceleme işlem gücü",
       "rowTitle": "Tahsis",
       "rowLabel": "İşlem gücü: {{value}}",

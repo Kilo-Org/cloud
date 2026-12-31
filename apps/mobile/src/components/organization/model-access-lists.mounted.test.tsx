@@ -49,37 +49,26 @@ vi.mock('react-native', () => ({
 // The lists draw the tab-screen frame, so its own logic runs: only the pieces
 // it reads from outside are fixed, the tab bar's height and the keyboard.
 const frame = vi.hoisted(() => ({ tabBarHeight: 56, keyboardHeight: 300 }));
-const keyboard = vi.hoisted(() => {
-  const listeners = new Set<() => void>();
-  return {
-    height: 0,
-    subscribe: (listener: () => void) => {
-      listeners.add(listener);
-      return () => {
-        listeners.delete(listener);
-      };
-    },
-    setHeight: (height: number) => {
-      keyboard.height = height;
-      for (const listener of listeners) {
-        listener();
-      }
-    },
-  };
-});
-vi.mock('react-native-keyboard-controller', async () => {
-  // `vi.mock` factories are hoisted above the file's static imports, so `react`
-  // must be pulled in here.
-  const React = await import('react');
-  const heightOf = () => keyboard.height;
-  return {
-    useKeyboardState: (selector?: (snapshot: Record<string, unknown>) => unknown) => {
-      const height = React.useSyncExternalStore(keyboard.subscribe, heightOf, heightOf);
-      const snapshot = { height, isVisible: height > 0, progress: height > 0 ? 1 : 0, duration: 0 };
-      return selector ? selector(snapshot) : snapshot;
-    },
-  };
-});
+const keyboardMotion = vi.hoisted(() => ({
+  height: { value: 0 },
+  progress: { value: 0 },
+}));
+const reanimated = vi.hoisted(() => ({
+  styleFactories: [] as (() => Record<string, unknown>)[],
+}));
+vi.mock('react-native-reanimated', () => ({
+  __esModule: true,
+  default: { View: 'View' },
+  useAnimatedStyle: (factory: () => Record<string, unknown>) => {
+    reanimated.styleFactories.push(factory);
+    return factory();
+  },
+}));
+vi.mock('@/components/keyboard-motion-provider', () => ({
+  useKeyboardMotionHeight: () => keyboardMotion.height,
+  useKeyboardMotionProgress: () => keyboardMotion.progress,
+  useKeyboardMotionTransition: () => undefined,
+}));
 // The tabs layout publishes the rendered bar height; this suite fixes it so the
 // frame's reserve is a number a test can name.
 vi.mock('@/lib/tab-bar-clearance', () => ({
@@ -319,8 +308,10 @@ beforeEach(() => {
 afterEach(() => {
   act(() => renderer?.unmount());
   renderer = undefined;
-  // The keyboard store outlives one mount; every case starts with it down.
-  keyboard.setHeight(0);
+  // The keyboard shared values outlive one mount; every case starts with down.
+  keyboardMotion.height.value = 0;
+  keyboardMotion.progress.value = 0;
+  reanimated.styleFactories.length = 0;
 });
 
 describe('ProviderAllowList empty state', () => {
@@ -773,20 +764,29 @@ describe('Model access lists keyboard frame', () => {
   });
 
   it('replaces the tab-bar band with the keyboard band in both list frames', async () => {
-    await mountBothLists();
+    const root = await mountBothLists();
+    expect(frameMargins(root)).toEqual([frame.tabBarHeight, frame.tabBarHeight]);
+    const factoryCount = reanimated.styleFactories.length;
+    const factories = reanimated.styleFactories.slice(-2);
+    const liveMargins = () =>
+      factories.map(factory => factory().marginBottom as number | undefined);
 
-    act(() => {
-      keyboard.setHeight(frame.keyboardHeight);
-    });
-
-    // Re-read the mounted tree after the keyboard landed.
-    const live = renderer?.root;
-    if (!live) {
-      throw new Error('renderer is not mounted');
+    // Every keyboard animation frame moves both frames on the UI thread with
+    // no JS re-render or new animated style factory.
+    for (let animationFrame = 1; animationFrame <= 60; animationFrame += 1) {
+      const height = Math.round((frame.keyboardHeight * animationFrame) / 60);
+      keyboardMotion.height.value = height;
+      keyboardMotion.progress.value = animationFrame / 60;
+      expect(liveMargins()).toEqual([height, height]);
     }
-    expect(frameMargins(live)).toEqual([frame.keyboardHeight, frame.keyboardHeight]);
+    expect(reanimated.styleFactories.length).toBe(factoryCount);
+
+    keyboardMotion.height.value = frame.keyboardHeight;
+    keyboardMotion.progress.value = 1;
+    expect(liveMargins()).toEqual([frame.keyboardHeight, frame.keyboardHeight]);
     // The bar hides with the keyboard, so its band is replaced, never stacked.
-    expect(frameMargins(live)).not.toContain(frame.tabBarHeight);
+    expect(liveMargins()).not.toContain(frame.tabBarHeight);
+    expect(reanimated.styleFactories.length).toBe(factoryCount);
   });
 
   it('keeps the trailing gap on the list content and grows it to the viewport', async () => {

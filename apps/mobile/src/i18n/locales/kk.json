@@ -1385,7 +1385,10 @@
       "cancelReasonBitbucketReviewerDisabled": "Code Reviewer Bitbucket үшін өшірілгендіктен, бұл тексеру тоқтатылды. Оны қайта қосып, тексеруді қайта өткізіңіз.",
       "cancelReasonBitbucketPullRequestChanged": "Bitbucket pull request өзгергендіктен, бұл тексеру алмастырылды.",
       "cancelReasonCancelled": "Бұл тексеру тоқтатылды.",
-      "cancelReasonInterrupted": "Бұл тексеру үзілді."
+      "cancelReasonInterrupted": "Бұл тексеру үзілді.",
+      "gitlabCredentialRejected": "Осы тексеруді дайындау барысында GitLab қосылған тіркелгі деректерін қабылдамады.",
+      "selectAttempt": "Талпынысты таңдаңыз",
+      "attemptNumber": "Талпыныс {{number}}"
     },
     "reviewMemory": {
       "title": "Тексеру жады",
@@ -1699,7 +1702,7 @@
       "title_one": "Код тексерушіні қосу кезінде {{count}} репозиторий өшірілді"
     },
     "compute": {
-      "description": "Әрбір кодты тексеру қай машинада орындалатынын таңдаңыз. Kilo әдепкісі арнайы тексеру есептеуін пайдаланады.",
+      "description": "Әрбір код тексеруі орындалатын машинаны таңдаңыз. $t(organization.auditLog.detail.dataCollection.followSetting) арнайы тексеру есептеуін пайдаланады.",
       "kiloDefaultDescription": "Арнайы тексеру есептеуі",
       "rowTitle": "Бөлініс",
       "rowLabel": "Есептеу: {{value}}",

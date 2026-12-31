@@ -1413,7 +1413,10 @@
       "cancelReasonBitbucketReviewerDisabled": "Code Reviewer s'ha desactivat per a Bitbucket, per la qual cosa aquesta revisió s'ha cancel·lat. Activa'l de nou i, a continuació, torna a executar la revisió.",
       "cancelReasonBitbucketPullRequestChanged": "La sol·licitud d'extracció de Bitbucket ha canviat, per la qual cosa aquesta revisió ha estat substituïda.",
       "cancelReasonCancelled": "Aquesta revisió s'ha cancel·lat.",
-      "cancelReasonInterrupted": "Aquesta revisió s'ha interromput."
+      "cancelReasonInterrupted": "Aquesta revisió s'ha interromput.",
+      "gitlabCredentialRejected": "GitLab ha rebutjat la credencial connectada en preparar aquesta revisió.",
+      "selectAttempt": "Selecciona un intent",
+      "attemptNumber": "Intent {{number}}"
     },
     "reviewMemory": {
       "title": "Memòria de revisió",
@@ -1733,7 +1736,7 @@
       "title_one": "{{count}} repositori s'ha desactivat en activar el Revisor de codi"
     },
     "compute": {
-      "description": "Tria la màquina en què s'executa cada revisió de codi. L'opció predeterminada de Kilo utilitza la computació dedicada a les revisions.",
+      "description": "Tria la màquina en què s'executa cada revisió de codi. $t(organization.auditLog.detail.dataCollection.followSetting) utilitza el còmput dedicat a la revisió.",
       "kiloDefaultDescription": "Computació dedicada a les revisions",
       "rowTitle": "Assignació",
       "rowLabel": "Computació: {{value}}",

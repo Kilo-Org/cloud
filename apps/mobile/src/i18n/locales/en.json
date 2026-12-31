@@ -1485,6 +1485,7 @@
       "findingsEndedWithoutResults": "This review ended before it produced any findings.",
       "serviceUnavailable": "Could not reach the code review service. Retry the review when the service is available.",
       "reviewFailed": "The review failed.",
+      "gitlabCredentialRejected": "GitLab rejected the connected credential while preparing this review.",
       "showMore": "Show more",
       "created": "Created",
       "started": "Started",
@@ -1496,6 +1497,8 @@
       "transcriptEmpty": "No transcript for this review.",
       "transcriptRetry": "Could not load the review transcript.",
       "transcriptLive": "Live",
+      "selectAttempt": "Select attempt",
+      "attemptNumber": "Attempt {{number}}",
       "council": "Council",
       "decision": "Decision",
       "gate": "Gate",
@@ -1596,7 +1599,7 @@
       "notConnectedReadOnly": "{{platform}} isn't connected. Ask an organization owner, admin, or billing manager to connect it."
     },
     "compute": {
-      "description": "Choose the machine each code review runs on. Kilo default uses the dedicated review compute.",
+      "description": "Choose the machine each code review runs on. $t(organization.auditLog.detail.dataCollection.followSetting) uses the dedicated review compute.",
       "kiloDefaultDescription": "Dedicated review compute",
       "rowTitle": "Allocation",
       "rowLabel": "Compute: {{value}}",

@@ -886,7 +886,10 @@
       "cancelReasonBitbucketReviewerDisabled": "Code Reviewer is uitgeschakeld voor Bitbucket, dus deze review is geannuleerd. Schakel het opnieuw in en voer de review opnieuw uit.",
       "cancelReasonBitbucketPullRequestChanged": "De Bitbucket pull request is gewijzigd, dus deze review is vervangen.",
       "cancelReasonCancelled": "Deze review is geannuleerd.",
-      "cancelReasonInterrupted": "Deze review is onderbroken."
+      "cancelReasonInterrupted": "Deze review is onderbroken.",
+      "gitlabCredentialRejected": "GitLab heeft de gekoppelde inloggegevens geweigerd bij het voorbereiden van deze review.",
+      "selectAttempt": "Poging selecteren",
+      "attemptNumber": "Poging {{number}}"
     },
     "reviewList": {
       "configureProvider": "Platform instellen",
@@ -1137,7 +1140,7 @@
       "title_one": "{{count}} repository is uitgeschakeld tijdens het inschakelen van Code Reviewer"
     },
     "compute": {
-      "description": "Kies de machine waarop elke code review wordt uitgevoerd. Kilo-standaard gebruikt de toegewijde compute voor reviews.",
+      "description": "Kies de machine waarop elke code review wordt uitgevoerd. $t(organization.auditLog.detail.dataCollection.followSetting) gebruikt de speciaal toegewezen rekenkracht voor reviews.",
       "kiloDefaultDescription": "Toegewijde compute voor reviews",
       "rowTitle": "Toewijzing",
       "rowLabel": "Compute: {{value}}",

@@ -1469,7 +1469,10 @@
       "cancelReasonBitbucketReviewerDisabled": "Díchumasaíodh Code Reviewer do Bitbucket, mar sin cuireadh an athbhreithniú seo ar ceal. Cumasaigh é arís, ansin rith an athbhreithniú arís.",
       "cancelReasonBitbucketPullRequestChanged": "Athraíodh iarratas tarraingthe Bitbucket, mar sin cuireadh athbhreithniú nua in ionad an athbhreithnithe seo.",
       "cancelReasonCancelled": "Cuireadh an athbhreithniú seo ar ceal.",
-      "cancelReasonInterrupted": "Cuireadh isteach ar an athbhreithniú seo."
+      "cancelReasonInterrupted": "Cuireadh isteach ar an athbhreithniú seo.",
+      "gitlabCredentialRejected": "Dhiúltaigh GitLab don dintiúir nasctha agus an t-athbhreithniú seo á ullmhú.",
+      "selectAttempt": "Roghnaigh iarracht",
+      "attemptNumber": "Iarracht {{number}}"
     },
     "reviewMemory": {
       "title": "Cuimhne athbhreithnithe",
@@ -1801,7 +1804,7 @@
       "title_one": "Múchadh {{count}} stór agus an tAthbhreithneoir cóid á chumasú"
     },
     "compute": {
-      "description": "Roghnaigh an meaisín a ritheann gach athbhreithniú cóid air. Úsáideann réamhshocrú Kilo an ríomhaireacht athbhreithnithe thiomnaithe.",
+      "description": "Roghnaigh an meaisín a ritheann gach athbhreithniú cóid air. Úsáideann $t(organization.auditLog.detail.dataCollection.followSetting) an ríomhaireacht athbhreithnithe thiomnaithe.",
       "kiloDefaultDescription": "Ríomhaireacht athbhreithnithe thiomnaithe",
       "rowTitle": "Leithdháileadh",
       "rowLabel": "Ríomhaireacht: {{value}}",

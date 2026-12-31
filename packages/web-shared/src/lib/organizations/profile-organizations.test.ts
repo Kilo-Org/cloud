@@ -134,7 +134,7 @@ describe('getProfileOrganizations', () => {
     expect(orderBy).toContain('"organizations"."settings"');
   });
 
-  test('readClientProfileOrganizationRows gates enrollment and lock policies without reading gateway config', async () => {
+  test('readClientProfileOrganizationRows evaluates enrollment state in SQL and fetches only lock policies', async () => {
     const { spy, queries } = captureSelect();
 
     await readClientProfileOrganizationRows('user-1', { excludeAccessBlocked: true });
@@ -143,10 +143,14 @@ describe('getProfileOrganizations', () => {
     expect(queries).toHaveLength(1);
     const lower = queries[0].toLowerCase();
     expect(lower).toContain('"organizations"."plan" = \'enterprise\'');
+    expect(lower).toContain('jsonb_typeof');
+    expect(lower).toContain('org_permission_policy');
+    expect(lower).toContain('jsonb_array_elements');
+    expect(lower).toContain("'invalid'");
+    expect(lower).toContain("'managed'");
+    expect(lower).toContain("'unmanaged'");
     expect(lower).toContain('policies.restrict_to_organization = true');
-    expect(lower).not.toContain('ai_gateway_config');
-    expect(lower).not.toContain('org_permission_policy');
-    expect(lower).not.toContain('jsonb_array_elements');
+    expect(lower).not.toContain('then (select "ai_gateway_config"."config"');
   });
 
   test('readProfileOrganizationRows projects only the consumed organization, membership, and billing settings fields', async () => {
@@ -429,29 +433,46 @@ describe('resolveNamedPolicyClientContext', () => {
     restrict_to_organization: true,
   };
 
-  test('enrolls Enterprise organizations and validates attached locks only for them', () => {
+  test('throws on invalid gateway enrollment state so client context fails closed', () => {
+    expect(() =>
+      resolveNamedPolicyClientContext([
+        {
+          organization: { id: 'org-invalid', plan: 'enterprise' },
+          permissionPolicyState: 'invalid',
+          attachedClientConfigurationPolicies: [],
+        },
+      ])
+    ).toThrow('Gateway organization features configuration is invalid.');
+  });
+
+  test('validates attached locks only for managed enterprise rows', () => {
     const managed = resolveNamedPolicyClientContext([
       {
         organization: { id: 'org-managed', plan: 'enterprise' },
+        permissionPolicyState: 'managed',
         attachedClientConfigurationPolicies: [lock],
       },
+    ]);
+    expect(managed.enrollment).toEqual([{ id: 'org-managed', managed: true }]);
+    expect([...managed.lockedOrganizationIds]).toEqual(['org-managed']);
+
+    const unmanaged = resolveNamedPolicyClientContext([
       {
-        organization: { id: 'org-unmanaged', plan: 'teams' },
+        organization: { id: 'org-unmanaged', plan: 'enterprise' },
+        permissionPolicyState: 'unmanaged',
         attachedClientConfigurationPolicies: [
           { ...lock, document: { disable_telemetry: 'invalid' } },
         ],
       },
     ]);
-    expect(managed.enrollment).toEqual([
-      { id: 'org-managed', managed: true },
-      { id: 'org-unmanaged', managed: false },
-    ]);
-    expect([...managed.lockedOrganizationIds]).toEqual(['org-managed']);
+    expect(unmanaged.enrollment).toEqual([{ id: 'org-unmanaged', managed: false }]);
+    expect([...unmanaged.lockedOrganizationIds]).toEqual([]);
 
     expect(() =>
       resolveNamedPolicyClientContext([
         {
           organization: { id: 'org-managed', plan: 'enterprise' },
+          permissionPolicyState: 'managed',
           attachedClientConfigurationPolicies: [{ ...lock, document: { unknown_flag: true } }],
         },
       ])

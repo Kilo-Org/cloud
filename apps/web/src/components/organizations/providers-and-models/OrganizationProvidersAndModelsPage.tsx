@@ -50,7 +50,10 @@ import { CustomRoutersCard } from '@/components/auto-routing/CustomRoutersCard';
 import { ClassifierBlockNotice } from '@/components/auto-routing/ClassifierBlockNotice';
 import { AutoRoutingModeCard } from '@/components/auto-routing/AutoRoutingModeCard';
 import { getOfferingDataPolicy } from '@/components/organizations/providers-and-models/offeringDataPolicy';
-import { getOfferingPricing } from '@/components/organizations/providers-and-models/offeringPricing';
+import {
+  getOfferingPricing,
+  getOfferingRegionalPrices,
+} from '@/components/organizations/providers-and-models/offeringPricing';
 import {
   KILO_BYOK_ONLY_OFFERING_DESCRIPTION,
   kiloByokOnlyOfferings,
@@ -168,6 +171,8 @@ function EnterpriseModelAccess({
     [kiloByokOnlyProviderRules]
   );
   const showGatewayAvailability = gatewaySettings !== undefined;
+  // Once loaded, gateway settings win even when null: the organization may be stale after a change.
+  const dataRegion = (gateway ? gatewaySettings?.data_region : settings.data_region) ?? null;
   const disableNewModels =
     gatewaySettings?.disable_new_models ?? settings.disable_new_models ?? false;
   const {
@@ -392,6 +397,7 @@ function EnterpriseModelAccess({
         openRouterRequired: model.endpoint.openrouter_required === true,
         ...(kiloByokOnly && { byokOnlyDescription: KILO_BYOK_ONLY_OFFERING_DESCRIPTION }),
         inferenceRegions: model.endpoint.vercel_inference_regions ?? [],
+        regionalPrices: getOfferingRegionalPrices(model.endpoint, model.output_modalities),
         ...getOfferingPricing(model.endpoint.pricing, model.output_modalities),
       });
     }
@@ -482,6 +488,7 @@ function EnterpriseModelAccess({
         openRouterRequired: model.endpoint.openrouter_required === true,
         kiloByokOnly: isKiloByokOnlyOffering(variantId, infoProviderSlug),
         inferenceRegions: model.endpoint.vercel_inference_regions ?? [],
+        regionalPrices: getOfferingRegionalPrices(model.endpoint, model.output_modalities),
         ...getOfferingPricing(model.endpoint.pricing, model.output_modalities),
         ...getOfferingDataPolicy(provider, model),
       });
@@ -623,6 +630,7 @@ function EnterpriseModelAccess({
 
       <ModelDetailsDialog
         showGatewayAvailability={showGatewayAvailability}
+        dataRegion={dataRegion}
         open={state.infoModelId !== null}
         canEdit={canEditLists}
         infoModel={infoModel}
@@ -648,6 +656,7 @@ function EnterpriseModelAccess({
 
       <ProviderDetailsDialog
         showGatewayAvailability={showGatewayAvailability}
+        dataRegion={dataRegion}
         open={state.infoProviderSlug !== null}
         canEdit={canEditLists}
         infoProvider={infoProvider}

@@ -14,6 +14,7 @@ import {
   invalidateAgentProfileSectionToggle,
   invalidateAgentProfileSummary,
   rollbackOptimisticMutation,
+  scopedMutationKey,
   snapshotOptimisticQueries,
   withOrganization,
   withRowEnabled,
@@ -83,6 +84,7 @@ export function useAgentProfileMutations(
   const trpc = useTRPC();
   const queryClient = useQueryClient();
 
+  const defaultMutationKey = scopedMutationKey(DEFAULT_MUTATION_KEY, organizationId);
   const combinedFilter = trpc.agentProfiles.listCombined.pathFilter();
   const defaultListKey = trpc.agentProfiles.list.queryKey({ organizationId });
   const defaultDetailKey = trpc.agentProfiles.get.queryKey({ organizationId });
@@ -169,7 +171,7 @@ export function useAgentProfileMutations(
   };
 
   const snapshotProfiles = () =>
-    snapshotOptimisticQueries(queryClient, DEFAULT_MUTATION_KEY, [
+    snapshotOptimisticQueries(queryClient, defaultMutationKey, [
       { queryKey: defaultListKey },
       { queryKey: defaultCombinedKey },
       { queryKey: defaultDetailKey },
@@ -177,7 +179,7 @@ export function useAgentProfileMutations(
     ]);
 
   const rollbackProfiles = (context: Parameters<typeof rollbackOptimisticMutation>[2]) => {
-    rollbackOptimisticMutation(queryClient, DEFAULT_MUTATION_KEY, context);
+    rollbackOptimisticMutation(queryClient, defaultMutationKey, context);
   };
 
   // The quiet create keeps the same settling and the same invalidation, and
@@ -384,13 +386,17 @@ export function useAgentProfileMutations(
           });
           return applyOptimisticFilterUpdate<AgentProfileSkillRow>({
             queryClient,
-            mutationKey: SKILL_MUTATION_KEY,
+            mutationKey: scopedMutationKey(SKILL_MUTATION_KEY, organizationId, variables.profileId),
             filter: skillsFilter,
             update: old => withRowEnabled(old, variables.skillId, variables.enabled),
           });
         },
-        onError: (error, _variables, context) => {
-          rollbackOptimisticMutation(queryClient, SKILL_MUTATION_KEY, context);
+        onError: (error, variables, context) => {
+          rollbackOptimisticMutation(
+            queryClient,
+            scopedMutationKey(SKILL_MUTATION_KEY, organizationId, variables.profileId),
+            context
+          );
           toastError(error);
         },
         onSettled: (_data, _error, variables) => {

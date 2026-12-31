@@ -167,6 +167,105 @@ describe('useAgentProfileMutations scoped invalidation', () => {
   });
 });
 
+type DefaultMutation = (input: { profileId: string; organizationId?: string }) => Promise<unknown>;
+
+type ScopedDefaultHandle = {
+  orgOne: DefaultMutation;
+  orgTwo: DefaultMutation;
+  trpc: ReturnType<typeof useTRPC>;
+};
+
+/** Two organizations' default switches sharing one query cache. */
+function ScopedDefaultProbe({ holder }: { holder: { current: ScopedDefaultHandle | null } }) {
+  const trpc = useTRPC();
+  holder.current = {
+    orgOne: useAgentProfileMutations('org-1').setAsDefault.mutateAsync,
+    orgTwo: useAgentProfileMutations('org-2').setAsDefault.mutateAsync,
+    trpc,
+  };
+  return null;
+}
+
+describe('useAgentProfileMutations scoped default generations', () => {
+  beforeEach(() => {
+    transport.mockReset();
+  });
+
+  it('keeps another organization mutation from suppressing rollback of a failed default switch', async () => {
+    const first = deferredResponse();
+    const second = deferredResponse();
+    let calls = 0;
+    transport.mockImplementation(() => {
+      calls += 1;
+      return calls === 1 ? first.promise : second.promise;
+    });
+    const queryClient = createTestQueryClient();
+    const holder: { current: ScopedDefaultHandle | null } = { current: null };
+    const { unmount } = await renderWithProviders(<ScopedDefaultProbe holder={holder} />, {
+      queryClient,
+      wrapper: ({ children }: { children: ReactNode }) => (
+        <TRPCProvider trpcClient={trpcClient} queryClient={queryClient}>
+          {children}
+        </TRPCProvider>
+      ),
+    });
+    const handles = holder.current;
+    if (handles === null) {
+      throw new Error('scoped default probe did not render');
+    }
+    const orgOneKey = handles.trpc.agentProfiles.list.queryKey({ organizationId: 'org-1' });
+    const orgTwoKey = handles.trpc.agentProfiles.list.queryKey({ organizationId: 'org-2' });
+    queryClient.setQueryData(orgOneKey, [
+      profileSummary({ id: 'org-one-a', isDefault: true }),
+      profileSummary({ id: 'org-one-b', isDefault: false }),
+    ]);
+    queryClient.setQueryData(orgTwoKey, [
+      profileSummary({ id: 'org-two-a', isDefault: true }),
+      profileSummary({ id: 'org-two-b', isDefault: false }),
+    ]);
+
+    const failed = handles.orgOne({ profileId: 'org-one-b' });
+    await waitFor(() => callsTo('agentProfiles.setAsDefault') === 1);
+    const other = handles.orgTwo({ profileId: 'org-two-b' });
+    await waitFor(() => callsTo('agentProfiles.setAsDefault') === 2);
+
+    first.resolve(
+      Response.json(
+        {
+          error: {
+            message: 'boom',
+            code: -32_603,
+            data: {
+              code: 'INTERNAL_SERVER_ERROR',
+              httpStatus: 500,
+              path: 'agentProfiles.setAsDefault',
+            },
+          },
+        },
+        { status: 500 }
+      )
+    );
+    await act(async () => {
+      try {
+        await failed;
+      } catch {
+        // Expected rejection; the test asserts the optimistic cache rollback.
+      }
+    });
+
+    expect(queryClient.getQueryData(orgOneKey)).toMatchObject([
+      { id: 'org-one-a', isDefault: true },
+      { id: 'org-one-b', isDefault: false },
+    ]);
+
+    second.resolve(Response.json({ result: { data: { success: true } } }));
+    await act(async () => {
+      await other;
+    });
+    unmount();
+  });
+});
+
 type MetadataMutationHandles = {
   create: (input: CreateProfileInput) => Promise<unknown>;
   update: (input: { profileId: string; name: string }) => Promise<unknown>;

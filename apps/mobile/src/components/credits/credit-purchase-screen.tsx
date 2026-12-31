@@ -469,11 +469,7 @@ export function CreditPurchaseScreen() {
                   // The pack names a credit amount in the same shape as the
                   // balance above it. The store's own localized price stays as
                   // the store wrote it.
-                  const packLabel = t('credits.packLabel', {
-                    amount: isolateLtrBidiText(
-                      formatPrefixedMoney(pack.backend.amountUsd, i18n.language)
-                    ),
-                  });
+                  const packLabel = formatPackLabel(pack);
                   const expiryMessageKey = getStoreCreditExpiryMessageKey(pack.backend, storefront);
                   const expiryMessage = expiryMessageKey ? t(expiryMessageKey) : undefined;
                   const hasStorePrice = pack.storeProductId !== null && pack.displayPrice !== null;

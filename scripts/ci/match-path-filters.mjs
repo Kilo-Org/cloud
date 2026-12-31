@@ -43,6 +43,164 @@ const FULL_WEB_TEST_PATTERNS = [
   '.github/workflows/ci.yml',
 ];
 
+// Non-source files that select kilocode_backend but are consumed by a small,
+// known set of Jest suites (read at runtime or at import time) instead of the
+// whole web-test matrix. Each pattern must itself match kilocode_backend; any
+// non-source trigger not listed here stays fail-closed to full web tests.
+export const WEB_MAPPED_READER_TESTS = [
+  {
+    pattern: 'docs/kfactory-operations.md',
+    tests: [
+      'apps/web/src/lib/kfactory/local-planning-skill.test.ts',
+      'apps/web/src/lib/kfactory/storage.test.ts',
+    ],
+  },
+  {
+    pattern: 'docs/kfactory-messages-api.md',
+    tests: ['apps/web/src/lib/kfactory/messages.test.ts'],
+  },
+  {
+    pattern: 'docs/kfactory-configurations-api.md',
+    tests: ['apps/web/src/lib/kfactory/local-planning-skill.test.ts'],
+  },
+  {
+    pattern: 'docs/kfactory-local-planning.md',
+    tests: ['apps/web/src/lib/kfactory/local-planning-skill.test.ts'],
+  },
+  {
+    pattern: 'docs/kfactory-examples/**',
+    tests: ['apps/web/src/lib/kfactory/local-planning-skill.test.ts'],
+  },
+  {
+    pattern: 'docs/kfactory-skills/**',
+    tests: [
+      'apps/web/src/lib/kfactory/local-planning-routes.test.ts',
+      'apps/web/src/lib/kfactory/local-planning-skill.test.ts',
+      'apps/web/src/lib/kfactory/m0-smoke/m0-smoke.integration.test.ts',
+      'apps/web/src/lib/kfactory/m0-smoke/m0-smoke.unit.test.ts',
+    ],
+  },
+  {
+    pattern: '.kilo/skills/kilo-mcp/SKILL.md',
+    tests: ['apps/web/src/scripts/mcp-catalog/skill.test.ts'],
+  },
+  {
+    pattern: 'apps/web/src/scripts/mcp-catalog/skill-template.md',
+    tests: ['apps/web/src/scripts/mcp-catalog/skill.test.ts'],
+  },
+  {
+    pattern: 'services/kilo-mcp/catalog.json',
+    tests: [
+      'apps/web/src/app/api/trpc/[trpc]/route.uts.test.ts',
+      'apps/web/src/lib/trpc/kilo-api-uts-procedures.test.ts',
+      'apps/web/src/routers/auto-routing-analytics-summary.test.ts',
+      'apps/web/src/routers/auto-routing-turn-comparison.test.ts',
+      'apps/web/src/scripts/mcp-catalog/catalog.test.ts',
+      'apps/web/src/scripts/mcp-catalog/skill.test.ts',
+    ],
+  },
+  {
+    pattern: 'services/kiloclaw/controller/src/agent-id-corpus.json',
+    tests: ['apps/web/src/lib/kiloclaw/agent-id.test.ts'],
+  },
+  {
+    pattern: 'services/kiloclaw-billing/.dev.vars.example',
+    tests: ['apps/web/src/lib/kiloclaw/price-rollout-config.test.ts'],
+  },
+  {
+    pattern: 'services/*/wrangler.jsonc',
+    tests: [
+      'apps/web/src/lib/auth/webauthn-related-origins.test.ts',
+      'apps/web/src/lib/kiloclaw/price-rollout-config.test.ts',
+      'apps/web/src/routers/trpc-parity-manifest.test.ts',
+      'packages/web-shared/src/lib/user/kilo-api-uts-transport.test.ts',
+    ],
+  },
+  {
+    pattern: 'apps/web/vercel.json',
+    tests: [
+      'apps/web/src/app/api/cron/check-enkrypt-health/route.test.ts',
+      'apps/web/src/app/api/cron/vercel-schedules.test.ts',
+      'apps/web/src/lib/code-reviews/telemetry/review-health-aggregate.test.ts',
+    ],
+  },
+  {
+    pattern: 'apps/web/public/site.webmanifest',
+    tests: [
+      'apps/web/src/lib/web-app-manifest.test.ts',
+      'apps/web/src/middleware/proxy-matcher.test.ts',
+    ],
+  },
+  {
+    pattern: 'apps/web/public/.well-known/**',
+    tests: ['apps/web/src/lib/app-site-association.test.ts'],
+  },
+  {
+    pattern: '.env.local.example',
+    tests: ['apps/web/src/lib/kiloclaw/price-rollout-config.test.ts'],
+  },
+  {
+    pattern: 'apps/web/next.config.mjs',
+    tests: ['apps/web/src/lib/sts-canary-metadata.test.ts'],
+  },
+  {
+    pattern: 'apps/web/ai-gateway-rewrites*.mjs',
+    tests: [
+      'apps/ai-gateway/src/app/api/v1/audience-auth.integration.test.ts',
+      'apps/web/src/middleware/proxy-matcher.test.ts',
+    ],
+  },
+  {
+    pattern: 'apps/web/ai-gateway-rewrites*.mts',
+    tests: [
+      'apps/ai-gateway/src/app/api/v1/audience-auth.integration.test.ts',
+      'apps/web/src/middleware/proxy-matcher.test.ts',
+    ],
+  },
+  {
+    pattern: 'apps/web/sentry.*',
+    tests: [
+      'apps/web/src/tests/observability/sentry-edge-envelope.test.ts',
+      'apps/web/src/tests/observability/sentry-edge-initializer.test.ts',
+    ],
+  },
+  {
+    pattern: 'config/env/**',
+    tests: [
+      'apps/web/src/lib/app-site-association.test.ts',
+      // Loads config/env/*.yaml synchronously at module import time.
+      'apps/web/src/lib/integrations/platforms/github/app-identity.ts',
+      'apps/web/src/lib/kiloclaw/price-rollout-config.test.ts',
+      'apps/web/src/tests/web-env-ssot.test.ts',
+    ],
+  },
+  {
+    pattern: 'tools/admin-audit/**',
+    tests: [
+      'apps/web/src/middleware/withAuthenticatedAdminApiRoutes.test.ts',
+      'apps/web/src/routers/privileged-inventory-audit-sites.test.ts',
+      'apps/web/src/routers/privileged-inventory-source-guards.test.ts',
+      'apps/web/src/routers/privileged-inventory.test.ts',
+    ],
+  },
+  {
+    pattern: 'tools/lib/**',
+    tests: [
+      'apps/web/src/middleware/withAuthenticatedAdminApiRoutes.test.ts',
+      'apps/web/src/routers/privileged-inventory-audit-sites.test.ts',
+      'apps/web/src/routers/privileged-inventory-source-guards.test.ts',
+      'apps/web/src/routers/privileged-inventory.test.ts',
+    ],
+  },
+];
+
+export function mappedWebReaderTestsFor(file) {
+  const readers = WEB_MAPPED_READER_TESTS.filter(entry =>
+    matchesFilterPattern(file, entry.pattern)
+  ).flatMap(entry => entry.tests);
+  return readers.length > 0 ? [...new Set(readers)] : null;
+}
+
 const RELATED_WEB_ROOTS = [
   /^apps\/web\/src\/.+\.(ts|tsx|js|jsx|mjs|cjs)$/,
   /^packages\/web-shared\/src\/.+\.(ts|tsx|js|jsx|mjs|cjs)$/,
@@ -376,26 +534,39 @@ export function evaluateFilters({
       FULL_WEB_TEST_PATTERNS.some(pattern => matchesFilterPattern(file, pattern))
     );
 
-  // Only narrow web-test to --findRelatedTests when every non-neutral, non-disjoint
-  // changed file is a web/web-shared/ai-gateway source file (prevents skipping tests
-  // that read @cloud-agent-shared/*, other workspace packages, or data files).
+  // Only narrow web-test to --findRelatedTests when every changed file is a
+  // web/web-shared/ai-gateway source file, a mapped non-source trigger with its
+  // verified readers, a neutral file that does not start web tests alone, or in a
+  // graph-verified disjoint workspace (prevents skipping tests that read data files).
+  const mappedReaderTests = [
+    ...new Set(changedFiles.flatMap(file => mappedWebReaderTestsFor(file) ?? [])),
+  ];
   const onlyWebSourcesChanged =
-    webSourceFiles.length > 0 &&
+    (webSourceFiles.length > 0 || mappedReaderTests.length > 0) &&
     changedFiles.every(
       file =>
         RELATED_WEB_ROOTS.some(pattern => pattern.test(file)) ||
+        mappedWebReaderTestsFor(file) !== null ||
         (isNeutral(file) && !selectsWebTestsAlone(file, filters)) ||
         isDisjointFor(file, WEB_DISJOINT_PREFIXES)
     );
 
   if (!forceFullWeb && onlyWebSourcesChanged) {
-    const shardCount = relatedWebShardCount(webSourceFiles);
+    const relatedInputs = [
+      ...new Set([
+        ...webSourceFiles,
+        ...mappedReaderTests,
+        ...(webSourceFiles.length > 0 ? WEB_SOURCE_GUARD_TESTS : []),
+      ]),
+    ];
+    const shardCount = Math.min(
+      relatedWebShardCount([...new Set([...webSourceFiles, ...mappedReaderTests])]),
+      relatedInputs.length
+    );
     outputs.web_test_mode = shardCount > 1 ? 'related-sharded' : 'related';
     outputs.web_test_shards = JSON.stringify(shardList(shardCount));
     outputs.web_test_shard_count = String(shardCount);
-    outputs.web_test_files = JSON.stringify([
-      ...new Set([...webSourceFiles, ...WEB_SOURCE_GUARD_TESTS]),
-    ]);
+    outputs.web_test_files = JSON.stringify(relatedInputs);
   } else {
     outputs.web_test_mode = 'full';
     outputs.web_test_shards = JSON.stringify(FULL_WEB_SHARDS);

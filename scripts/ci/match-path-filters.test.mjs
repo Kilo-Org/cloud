@@ -14,14 +14,130 @@ import {
 import {
   CAN_DISJOINT_PREFIXES,
   WEB_DISJOINT_PREFIXES,
+  WEB_MAPPED_READER_TESTS,
   WEB_SOURCE_GUARD_TESTS,
   evaluateFilters,
   loadFilters,
+  mappedWebReaderTestsFor,
   matchesFilterPattern,
   webTestFromTestOnly,
 } from './match-path-filters.mjs';
 
 import { MIGRATION_INPUT_PATTERNS } from './check-uts-migrations-needed.mjs';
+
+// Verified reader suites for each non-source kilocode_backend trigger. Pinned
+// here so dropping a mapping entry from WEB_MAPPED_READER_TESTS fails the
+// related-mode assertions below.
+const EXPECTED_MAPPED_TRIGGERS = {
+  'docs/kfactory-operations.md': [
+    'apps/web/src/lib/kfactory/local-planning-skill.test.ts',
+    'apps/web/src/lib/kfactory/storage.test.ts',
+  ],
+  'docs/kfactory-messages-api.md': ['apps/web/src/lib/kfactory/messages.test.ts'],
+  'docs/kfactory-configurations-api.md': ['apps/web/src/lib/kfactory/local-planning-skill.test.ts'],
+  'docs/kfactory-local-planning.md': ['apps/web/src/lib/kfactory/local-planning-skill.test.ts'],
+  'docs/kfactory-examples/**': ['apps/web/src/lib/kfactory/local-planning-skill.test.ts'],
+  'docs/kfactory-skills/**': [
+    'apps/web/src/lib/kfactory/local-planning-routes.test.ts',
+    'apps/web/src/lib/kfactory/local-planning-skill.test.ts',
+    'apps/web/src/lib/kfactory/m0-smoke/m0-smoke.integration.test.ts',
+    'apps/web/src/lib/kfactory/m0-smoke/m0-smoke.unit.test.ts',
+  ],
+  '.kilo/skills/kilo-mcp/SKILL.md': ['apps/web/src/scripts/mcp-catalog/skill.test.ts'],
+  'apps/web/src/scripts/mcp-catalog/skill-template.md': [
+    'apps/web/src/scripts/mcp-catalog/skill.test.ts',
+  ],
+  'services/kilo-mcp/catalog.json': [
+    'apps/web/src/app/api/trpc/[trpc]/route.uts.test.ts',
+    'apps/web/src/lib/trpc/kilo-api-uts-procedures.test.ts',
+    'apps/web/src/routers/auto-routing-analytics-summary.test.ts',
+    'apps/web/src/routers/auto-routing-turn-comparison.test.ts',
+    'apps/web/src/scripts/mcp-catalog/catalog.test.ts',
+    'apps/web/src/scripts/mcp-catalog/skill.test.ts',
+  ],
+  'services/kiloclaw/controller/src/agent-id-corpus.json': [
+    'apps/web/src/lib/kiloclaw/agent-id.test.ts',
+  ],
+  'services/kiloclaw-billing/.dev.vars.example': [
+    'apps/web/src/lib/kiloclaw/price-rollout-config.test.ts',
+  ],
+  'services/*/wrangler.jsonc': [
+    'apps/web/src/lib/auth/webauthn-related-origins.test.ts',
+    'apps/web/src/lib/kiloclaw/price-rollout-config.test.ts',
+    'apps/web/src/routers/trpc-parity-manifest.test.ts',
+    'packages/web-shared/src/lib/user/kilo-api-uts-transport.test.ts',
+  ],
+  'apps/web/vercel.json': [
+    'apps/web/src/app/api/cron/check-enkrypt-health/route.test.ts',
+    'apps/web/src/app/api/cron/vercel-schedules.test.ts',
+    'apps/web/src/lib/code-reviews/telemetry/review-health-aggregate.test.ts',
+  ],
+  'apps/web/public/site.webmanifest': [
+    'apps/web/src/lib/web-app-manifest.test.ts',
+    'apps/web/src/middleware/proxy-matcher.test.ts',
+  ],
+  'apps/web/public/.well-known/**': ['apps/web/src/lib/app-site-association.test.ts'],
+  '.env.local.example': ['apps/web/src/lib/kiloclaw/price-rollout-config.test.ts'],
+  'apps/web/next.config.mjs': ['apps/web/src/lib/sts-canary-metadata.test.ts'],
+  'apps/web/ai-gateway-rewrites*.mjs': [
+    'apps/ai-gateway/src/app/api/v1/audience-auth.integration.test.ts',
+    'apps/web/src/middleware/proxy-matcher.test.ts',
+  ],
+  'apps/web/ai-gateway-rewrites*.mts': [
+    'apps/ai-gateway/src/app/api/v1/audience-auth.integration.test.ts',
+    'apps/web/src/middleware/proxy-matcher.test.ts',
+  ],
+  'apps/web/sentry.*': [
+    'apps/web/src/tests/observability/sentry-edge-envelope.test.ts',
+    'apps/web/src/tests/observability/sentry-edge-initializer.test.ts',
+  ],
+  'config/env/**': [
+    'apps/web/src/lib/app-site-association.test.ts',
+    'apps/web/src/lib/integrations/platforms/github/app-identity.ts',
+    'apps/web/src/lib/kiloclaw/price-rollout-config.test.ts',
+    'apps/web/src/tests/web-env-ssot.test.ts',
+  ],
+  'tools/admin-audit/**': [
+    'apps/web/src/middleware/withAuthenticatedAdminApiRoutes.test.ts',
+    'apps/web/src/routers/privileged-inventory-audit-sites.test.ts',
+    'apps/web/src/routers/privileged-inventory-source-guards.test.ts',
+    'apps/web/src/routers/privileged-inventory.test.ts',
+  ],
+  'tools/lib/**': [
+    'apps/web/src/middleware/withAuthenticatedAdminApiRoutes.test.ts',
+    'apps/web/src/routers/privileged-inventory-audit-sites.test.ts',
+    'apps/web/src/routers/privileged-inventory-source-guards.test.ts',
+    'apps/web/src/routers/privileged-inventory.test.ts',
+  ],
+};
+
+const SAMPLE_FILES_FOR_MAPPED_TRIGGERS = {
+  'docs/kfactory-operations.md': 'docs/kfactory-operations.md',
+  'docs/kfactory-messages-api.md': 'docs/kfactory-messages-api.md',
+  'docs/kfactory-configurations-api.md': 'docs/kfactory-configurations-api.md',
+  'docs/kfactory-local-planning.md': 'docs/kfactory-local-planning.md',
+  'docs/kfactory-examples/**': 'docs/kfactory-examples/quick-fix.workflow.json',
+  'docs/kfactory-skills/**': 'docs/kfactory-skills/kfactory-planning/SKILL.md',
+  '.kilo/skills/kilo-mcp/SKILL.md': '.kilo/skills/kilo-mcp/SKILL.md',
+  'apps/web/src/scripts/mcp-catalog/skill-template.md':
+    'apps/web/src/scripts/mcp-catalog/skill-template.md',
+  'services/kilo-mcp/catalog.json': 'services/kilo-mcp/catalog.json',
+  'services/kiloclaw/controller/src/agent-id-corpus.json':
+    'services/kiloclaw/controller/src/agent-id-corpus.json',
+  'services/kiloclaw-billing/.dev.vars.example': 'services/kiloclaw-billing/.dev.vars.example',
+  'services/*/wrangler.jsonc': 'services/kilo-mcp/wrangler.jsonc',
+  'apps/web/vercel.json': 'apps/web/vercel.json',
+  'apps/web/public/site.webmanifest': 'apps/web/public/site.webmanifest',
+  'apps/web/public/.well-known/**': 'apps/web/public/.well-known/atproto-did',
+  '.env.local.example': '.env.local.example',
+  'apps/web/next.config.mjs': 'apps/web/next.config.mjs',
+  'apps/web/ai-gateway-rewrites*.mjs': 'apps/web/ai-gateway-rewrites.mjs',
+  'apps/web/ai-gateway-rewrites*.mts': 'apps/web/ai-gateway-rewrites.d.mts',
+  'apps/web/sentry.*': 'apps/web/sentry.edge.config.ts',
+  'config/env/**': 'config/env/vercel.yaml',
+  'tools/admin-audit/**': 'tools/admin-audit/elevated-write-reachability.mjs',
+  'tools/lib/**': 'tools/lib/ast.mjs',
+};
 
 test('resources filter matches DEPENDENCY_INPUTS exactly', () => {
   const filters = loadFilters();
@@ -376,7 +492,7 @@ test('merge_group fails closed to full web tests for shared inputs, too many fil
 test('a neutral file matching the web test filter alone keeps full web tests', () => {
   for (const eventName of ['pull_request', 'merge_group']) {
     const out = evaluateFilters({
-      changedFiles: ['apps/web/src/scripts/mcp-catalog/skill-template.md'],
+      changedFiles: ['packages/web-shared/src/README.md'],
       baseValid: true,
       eventName,
     });
@@ -387,7 +503,7 @@ test('a neutral file matching the web test filter alone keeps full web tests', (
 
 test('a neutral file matching the web test filter cannot narrow web tests beside a web source', () => {
   const neutralFiles = [
-    'apps/web/src/scripts/mcp-catalog/skill-template.md',
+    'apps/web/src/README.md',
     'packages/web-shared/src/README.md',
     'apps/ai-gateway/src/README.md',
   ];
@@ -419,7 +535,7 @@ test('a neutral file outside the web test filter keeps related web tests', () =>
   }
 });
 
-test('a doc file alone keeps full web tests', () => {
+test('a mapped kfactory doc alone runs only its reader suites', () => {
   for (const eventName of ['pull_request', 'merge_group']) {
     const out = evaluateFilters({
       changedFiles: ['docs/kfactory-operations.md'],
@@ -427,12 +543,17 @@ test('a doc file alone keeps full web tests', () => {
       eventName,
     });
     assert.equal(out.kilocode_backend, 'true', eventName);
-    assert.equal(out.web_test_mode, 'full', eventName);
-    assert.deepEqual(JSON.parse(out.web_test_files), [], eventName);
+    assert.equal(out.web_test_mode, 'related', eventName);
+    assert.equal(out.web_test_shards, '[1]', eventName);
+    assert.deepEqual(
+      JSON.parse(out.web_test_files),
+      EXPECTED_MAPPED_TRIGGERS['docs/kfactory-operations.md'],
+      eventName
+    );
   }
 });
 
-test('a doc file beside a web source stays full web mode', () => {
+test('a mapped kfactory doc beside a web source keeps that source and reader suites', () => {
   for (const eventName of ['pull_request', 'merge_group']) {
     const out = evaluateFilters({
       changedFiles: ['docs/kfactory-operations.md', 'apps/web/src/components/X.tsx'],
@@ -440,12 +561,16 @@ test('a doc file beside a web source stays full web mode', () => {
       eventName,
     });
     assert.equal(out.kilocode_backend, 'true', eventName);
-    assert.equal(out.web_test_mode, 'full', eventName);
-    assert.deepEqual(JSON.parse(out.web_test_files), [], eventName);
+    assert.equal(out.web_test_mode, 'related', eventName);
+    assert.deepEqual(JSON.parse(out.web_test_files), [
+      'apps/web/src/components/X.tsx',
+      ...EXPECTED_MAPPED_TRIGGERS['docs/kfactory-operations.md'],
+      ...WEB_SOURCE_GUARD_TESTS,
+    ]);
   }
 });
 
-test('the MCP skill doc beside a web source stays full web mode', () => {
+test('the MCP skill doc beside a web source keeps that source and reader suites', () => {
   for (const eventName of ['pull_request', 'merge_group']) {
     const out = evaluateFilters({
       changedFiles: ['.kilo/skills/kilo-mcp/SKILL.md', 'apps/web/src/components/X.tsx'],
@@ -453,12 +578,16 @@ test('the MCP skill doc beside a web source stays full web mode', () => {
       eventName,
     });
     assert.equal(out.kilocode_backend, 'true', eventName);
-    assert.equal(out.web_test_mode, 'full', eventName);
-    assert.deepEqual(JSON.parse(out.web_test_files), [], eventName);
+    assert.equal(out.web_test_mode, 'related', eventName);
+    assert.deepEqual(JSON.parse(out.web_test_files), [
+      'apps/web/src/components/X.tsx',
+      ...EXPECTED_MAPPED_TRIGGERS['.kilo/skills/kilo-mcp/SKILL.md'],
+      ...WEB_SOURCE_GUARD_TESTS,
+    ]);
   }
 });
 
-test('a kfactory skill doc beside a web source stays full web mode', () => {
+test('a kfactory skill doc beside a web source keeps that source and reader suites', () => {
   for (const eventName of ['pull_request', 'merge_group']) {
     const out = evaluateFilters({
       changedFiles: [
@@ -469,8 +598,14 @@ test('a kfactory skill doc beside a web source stays full web mode', () => {
       eventName,
     });
     assert.equal(out.kilocode_backend, 'true', eventName);
-    assert.equal(out.web_test_mode, 'full', eventName);
-    assert.deepEqual(JSON.parse(out.web_test_files), [], eventName);
+    assert.equal(out.web_test_mode, 'related-sharded', eventName);
+    const files = JSON.parse(out.web_test_files);
+    assert.deepEqual(files, [
+      'apps/web/src/components/X.tsx',
+      ...EXPECTED_MAPPED_TRIGGERS['docs/kfactory-skills/**'],
+      ...WEB_SOURCE_GUARD_TESTS,
+    ]);
+    assert.ok(Number(out.web_test_shard_count) <= files.length);
   }
 });
 
@@ -481,23 +616,18 @@ test('a neutral file beside a web source is full whenever it alone starts web te
   const neutralPaths = [
     'README.md',
     'docs/notes.md',
-    'docs/kfactory-operations.md',
-    'docs/kfactory-messages-api.md',
-    'docs/kfactory-configurations-api.md',
-    'docs/kfactory-examples/x.json',
-    '.kilo/skills/kilo-mcp/SKILL.md',
     'packages/usage-contracts/routing-metadata.md',
     'apps/web/src/README.md',
     'apps/web/src/scripts/mcp-catalog/README.md',
     'packages/web-shared/README.md',
     'apps/ai-gateway/src/README.md',
     'packages/notifications/README.md',
-    'tools/lib/README.md',
     'packages/trpc/README.md',
     'apps/web/README.md',
   ];
   for (const file of neutralPaths) {
     assert.equal(isNeutral(file), true, file);
+    assert.equal(mappedWebReaderTestsFor(file), null, file);
     const expected = startsWebTestsAlone(file) ? 'full' : 'related';
     for (const eventName of ['pull_request', 'merge_group']) {
       const out = evaluateFilters({
@@ -506,6 +636,88 @@ test('a neutral file beside a web source is full whenever it alone starts web te
         eventName,
       });
       assert.equal(out.web_test_mode, expected, `${file} (${eventName})`);
+    }
+  }
+});
+
+test('mapped non-source triggers route to related mode with every verified reader test', () => {
+  assert.deepEqual(
+    Object.fromEntries(WEB_MAPPED_READER_TESTS.map(entry => [entry.pattern, entry.tests])),
+    EXPECTED_MAPPED_TRIGGERS
+  );
+  const filters = loadFilters();
+  const patterns = WEB_MAPPED_READER_TESTS.map(entry => entry.pattern);
+  assert.equal(new Set(patterns).size, patterns.length);
+  for (const [pattern, readers] of Object.entries(EXPECTED_MAPPED_TRIGGERS)) {
+    assert.equal(new Set(readers).size, readers.length, pattern);
+    assert.ok(readers.length > 0, pattern);
+    const sample = SAMPLE_FILES_FOR_MAPPED_TRIGGERS[pattern];
+    assert.ok(sample, pattern);
+    assert.equal(existsSync(sample), true, `${sample} exists`);
+    assert.equal(matchesFilterPattern(sample, pattern), true, `${sample} matches ${pattern}`);
+    assert.ok(
+      filters.kilocode_backend.some(backendPattern => matchesFilterPattern(sample, backendPattern)),
+      `${sample} must match a kilocode_backend pattern`
+    );
+    assert.equal(mappedWebReaderTestsFor(sample).length, readers.length, sample);
+    for (const reader of readers) {
+      assert.equal(existsSync(reader), true, `${pattern} reader ${reader}`);
+      assert.ok(
+        reader.startsWith('apps/web/src/') ||
+          reader.startsWith('packages/web-shared/src/') ||
+          reader.startsWith('apps/ai-gateway/src/'),
+        reader
+      );
+    }
+    for (const eventName of ['pull_request', 'merge_group']) {
+      const out = evaluateFilters({
+        changedFiles: [sample],
+        baseValid: true,
+        eventName,
+      });
+      assert.equal(out.kilocode_backend, 'true', `${sample} (${eventName})`);
+      assert.notEqual(out.web_test_mode, 'full', `${sample} (${eventName})`);
+      const files = JSON.parse(out.web_test_files);
+      assert.deepEqual(
+        files,
+        [...new Set(readers)],
+        `${sample} (${eventName}) should list exactly its mapped readers`
+      );
+      const shards = JSON.parse(out.web_test_shards);
+      assert.equal(Number(out.web_test_shard_count), shards.length, sample);
+      assert.ok(shards.length <= files.length, `${sample} runs no empty shard`);
+
+      const pushed = evaluateFilters({
+        changedFiles: [sample],
+        baseValid: true,
+        eventName: 'push',
+      });
+      assert.equal(pushed.web_test_mode, 'full', `${sample} (push)`);
+      assert.equal(pushed.web_test_shard_count, '56', `${sample} (push)`);
+    }
+  }
+});
+
+test('unmapped kilocode_backend triggers still fail closed to full web tests', () => {
+  for (const file of [
+    'packages/usage-contracts/routing-metadata.md',
+    'packages/web-shared/src/README.md',
+    'apps/ai-gateway/src/README.md',
+    'apps/web/src/README.md',
+    'scripts/check-web-dependency-cycles.mjs',
+    'apps/web/postcss.config.mjs',
+  ]) {
+    assert.equal(mappedWebReaderTestsFor(file), null, file);
+    for (const eventName of ['pull_request', 'merge_group']) {
+      const out = evaluateFilters({
+        changedFiles: [file],
+        baseValid: true,
+        eventName,
+      });
+      assert.equal(out.kilocode_backend, 'true', `${file} (${eventName})`);
+      assert.equal(out.web_test_mode, 'full', `${file} (${eventName})`);
+      assert.equal(out.web_test_shard_count, '56', `${file} (${eventName})`);
+      assert.deepEqual(JSON.parse(out.web_test_files), [], `${file} (${eventName})`);
     }
   }
 });
@@ -1335,7 +1547,7 @@ test('multi-PR merge_group batch with disjoint workspace edits preserves scoped 
   });
   assert.equal(canTestPlusWrangler.cloud_agent_next_targeted_parts, '[]');
 
-  // Non-disjoint workspaces and runtime data files (e.g. services/kilo-mcp/catalog.json) fail closed.
+  // Non-disjoint workspaces still fail closed, while mapped data files route to their readers.
   const webPlusGitToken = evaluateFilters({
     changedFiles: [
       'apps/web/src/routers/user-router.ts',
@@ -1351,7 +1563,10 @@ test('multi-PR merge_group batch with disjoint workspace edits preserves scoped 
     baseValid: true,
     eventName: 'merge_group',
   });
-  assert.equal(webPlusCatalogJson.web_test_mode, 'full');
+  assert.equal(webPlusCatalogJson.web_test_mode, 'related-sharded');
+  for (const reader of EXPECTED_MAPPED_TRIGGERS['services/kilo-mcp/catalog.json']) {
+    assert.ok(JSON.parse(webPlusCatalogJson.web_test_files).includes(reader), reader);
+  }
 
   const canTestPlusWeb = evaluateFilters({
     changedFiles: [

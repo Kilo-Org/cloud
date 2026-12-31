@@ -364,6 +364,31 @@ describe('sandbox alarm external obligations', () => {
     expect(h.owners.credentials.renewDue).not.toHaveBeenCalled();
   });
 
+  it('does not start a route grant renewal before it is due', async () => {
+    const h = alarmHarness();
+    const future = Date.now() + 60_000;
+    h.owners.credentials.nextRenewalAt.mockReturnValue(future);
+    await runAlarm(h);
+    await Promise.all(h.pending);
+    expect(h.enqueueCalls).toBe(1);
+    expect(h.owners.credentials.renewDue).not.toHaveBeenCalled();
+    expect(h.storage.setAlarm).toHaveBeenCalledWith(future);
+  });
+
+  it('starts a route grant renewal that is due exactly now', async () => {
+    const h = alarmHarness();
+    const now = Date.now();
+    const dateNow = vi.spyOn(Date, 'now').mockReturnValue(now);
+    try {
+      h.owners.credentials.nextRenewalAt.mockReturnValue(now);
+      await runAlarm(h);
+      await Promise.all(h.pending);
+      expect(h.owners.credentials.renewDue).toHaveBeenCalledTimes(1);
+    } finally {
+      dateNow.mockRestore();
+    }
+  });
+
   it('runs a due route grant renewal off the queue and arms in a second serialized pass', async () => {
     const h = alarmHarness();
     let renewalAtCalls = 0;
@@ -737,6 +762,7 @@ describe('expired route notifications', () => {
     });
     await flushMicrotasks();
     expect(progressed).toBe(true);
+    expect(h.storage.setAlarm).not.toHaveBeenCalled();
     notification.resolve();
     await running;
     await queued;
@@ -745,6 +771,7 @@ describe('expired route notifications', () => {
       'workspace_expired:failed',
       'workspace_expired:workspace-preparation-settled',
     ]);
+    expect(h.owners.credentials.renewDue).not.toHaveBeenCalled();
     expect(h.storage.setAlarm).toHaveBeenCalled();
   });
 
@@ -799,6 +826,9 @@ describe('expired route notifications', () => {
     const running = runAlarm(h);
     await failedStarted.promise;
     await flushMicrotasks();
+    expect(h.owners.credentials.nextRenewalAt).toHaveBeenCalledWith([
+      expect.objectContaining({ sessionId: 'workspace_expired' }),
+    ]);
     expect(h.owners.credentials.renewDue).toHaveBeenCalledTimes(1);
     expect(h.storage.setAlarm).not.toHaveBeenCalled();
 

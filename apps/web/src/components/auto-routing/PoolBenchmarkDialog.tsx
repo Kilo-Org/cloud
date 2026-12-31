@@ -1,7 +1,7 @@
 'use client';
 
 // Web Jest compiles JSX with the classic runtime, which needs React in scope.
-import React, { useEffect, useMemo, useState } from 'react';
+import React, { useEffect, useMemo, useRef, useState } from 'react';
 import { isPaidBenchmarkActiveRequestStatus } from '@kilocode/auto-routing-contracts';
 import type {
   CustomRouterSummary,
@@ -51,6 +51,7 @@ type Props = {
   router: CustomRouterSummary;
   organizationId: string | undefined;
   onClose: () => void;
+  returnFocusRef?: React.RefObject<HTMLElement | null>;
 };
 
 /**
@@ -58,10 +59,28 @@ type Props = {
  * progress with pause, and the resulting routing table. Every request here is
  * owner-initiated; opening the dialog only reads.
  */
-export function PoolBenchmarkDialog({ router, organizationId, onClose }: Props) {
+export function PoolBenchmarkDialog({ router, organizationId, onClose, returnFocusRef }: Props) {
   const trpc = useTRPC();
   const queryClient = useQueryClient();
   const slug = router.slug;
+  // Capture the opener when Radix opens focus scope, before it moves focus into
+  // the dialog. `returnFocusRef` is the preferred target.
+  const openerRef = useRef<HTMLElement | null>(null);
+  const closingRef = useRef(false);
+  const handleClose = () => {
+    closingRef.current = true;
+    onClose();
+  };
+  useEffect(
+    () => () => {
+      if (!closingRef.current) return;
+      queueMicrotask(() => {
+        const target = returnFocusRef?.current ?? openerRef.current;
+        if (target?.isConnected) target.focus();
+      });
+    },
+    [returnFocusRef]
+  );
   const [tab, setTab] = useState<'benchmark' | 'routing-table'>('benchmark');
   const [requestId, setRequestId] = useState<string | undefined>(undefined);
   const [showQuote, setShowQuote] = useState(false);
@@ -297,8 +316,16 @@ export function PoolBenchmarkDialog({ router, organizationId, onClose }: Props) 
       : null;
 
   return (
-    <Dialog open onOpenChange={open => (open ? undefined : onClose())}>
-      <DialogContent className="max-h-[90vh] overflow-y-auto sm:max-w-3xl">
+    <Dialog open onOpenChange={open => (open ? undefined : handleClose())}>
+      <DialogContent
+        className="max-h-[90vh] overflow-y-auto sm:max-w-3xl"
+        onOpenAutoFocus={() => {
+          const active = document.activeElement;
+          if (active instanceof HTMLElement && active !== document.body) {
+            openerRef.current = active;
+          }
+        }}
+      >
         <DialogHeader>
           <DialogTitle>Benchmark {router.name}</DialogTitle>
           <DialogDescription>
@@ -425,7 +452,7 @@ export function PoolBenchmarkDialog({ router, organizationId, onClose }: Props) 
         </Tabs>
 
         <DialogFooter>
-          <Button type="button" variant="outline" onClick={onClose}>
+          <Button type="button" variant="outline" onClick={handleClose}>
             Close
           </Button>
         </DialogFooter>

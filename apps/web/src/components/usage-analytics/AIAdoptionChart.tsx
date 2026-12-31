@@ -1,5 +1,5 @@
 'use client';
-import { useMemo, useState, type KeyboardEvent, type ReactNode } from 'react';
+import { useMemo, useRef, useState, type KeyboardEvent, type ReactNode } from 'react';
 import { Card, CardContent, CardHeader, CardTitle } from '@/components/ui/card';
 import { Skeleton } from '@/components/ui/skeleton';
 import {
@@ -160,6 +160,7 @@ export function AIAdoptionChart({
   const [activeTab, setActiveTab] = useState<'timeline' | 'distribution'>('timeline');
   const activeTabLabel = activeTab === 'timeline' ? 'Timeline' : 'Distribution';
   const [drawerMetric, setDrawerMetric] = useState<'frequency' | 'depth' | 'coverage' | null>(null);
+  const lastFocusedCardRef = useRef<HTMLElement | null>(null);
 
   // Process data for the chart
   const chartData = useMemo<AdoptionChartDataPoint[]>(() => {
@@ -235,10 +236,17 @@ export function AIAdoptionChart({
   const drawerCardProps = (metric: 'frequency' | 'depth' | 'coverage') => ({
     role: 'button',
     tabIndex: 0,
-    onClick: () => setDrawerMetric(metric),
+    onClick: (event?: { currentTarget?: EventTarget | null }) => {
+      const target = event?.currentTarget;
+      if (target instanceof HTMLElement) lastFocusedCardRef.current = target;
+      setDrawerMetric(metric);
+    },
     onKeyDown: (event: KeyboardEvent<HTMLDivElement>) => {
       if (event.key !== 'Enter' && event.key !== ' ') return;
       event.preventDefault();
+      if (event.currentTarget instanceof HTMLElement) {
+        lastFocusedCardRef.current = event.currentTarget;
+      }
       setDrawerMetric(metric);
     },
   });
@@ -577,6 +585,12 @@ export function AIAdoptionChart({
         }}
         metric={drawerMetric}
         organizationId={organizationId}
+        onCloseAutoFocus={event => {
+          const card = lastFocusedCardRef.current;
+          if (!card?.isConnected) return;
+          event.preventDefault();
+          card.focus();
+        }}
         chartData={chartData}
       />
     </Card>

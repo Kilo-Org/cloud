@@ -20,6 +20,10 @@ const mockDrawerState: { open: boolean; metric: string | null } = {
   metric: null,
 };
 
+const mockDrawerProps: {
+  onCloseAutoFocus?: (event: { defaultPrevented: boolean; preventDefault: () => void }) => void;
+} = {};
+
 const mockBackgroundChartData: [number[], number[]][] = [];
 
 jest.mock('recharts', () => {
@@ -61,9 +65,14 @@ jest.mock('./BackgroundChart', () => {
 jest.mock('./MetricDetailDrawer', () => {
   const ReactActual = jest.requireActual('react') as typeof React;
   return {
-    MetricDetailDrawer: (props: { open: boolean; metric: string | null }) => {
+    MetricDetailDrawer: (props: {
+      open: boolean;
+      metric: string | null;
+      onCloseAutoFocus?: (event: { defaultPrevented: boolean; preventDefault: () => void }) => void;
+    }) => {
       mockDrawerState.open = props.open;
       mockDrawerState.metric = props.metric;
+      mockDrawerProps.onCloseAutoFocus = props.onCloseAutoFocus;
       return ReactActual.createElement('div', {
         'data-drawer-open': String(props.open),
         'data-drawer-metric': props.metric ?? '',
@@ -248,6 +257,7 @@ beforeEach(() => {
   mockRenderCounts.BackgroundChart = 0;
   mockDrawerState.open = false;
   mockDrawerState.metric = null;
+  mockDrawerProps.onCloseAutoFocus = undefined;
   mockBackgroundChartData.length = 0;
 });
 
@@ -393,6 +403,47 @@ describe('AIAdoptionChart keyboard activation', () => {
           container.querySelector('[data-drawer-metric]')?.getAttribute('data-drawer-metric')
         ).toBe('coverage');
       }
+    }
+  });
+});
+
+describe('AIAdoptionChart drawer focus restoration', () => {
+  it('restores focus to the card that opened the drawer on click and keyboard activation', () => {
+    mountChart();
+    const container = mounted!.container;
+
+    for (const [metric, activation] of [
+      ['frequency', 'click'],
+      ['depth', 'keydown'],
+      ['coverage', 'click'],
+    ] as const) {
+      const card = trendCard(container, metric);
+      const focus = jest.fn();
+      Object.defineProperty(card, 'focus', { configurable: true, value: focus });
+
+      if (activation === 'click') {
+        act(() => {
+          reactProps(card).onClick({ currentTarget: card });
+        });
+      } else {
+        act(() => {
+          reactProps(card).onKeyDown({
+            key: 'Enter',
+            preventDefault: jest.fn(),
+            currentTarget: card,
+          });
+        });
+      }
+
+      expect(mockDrawerState).toEqual({ open: true, metric });
+      const onCloseAutoFocus = mockDrawerProps.onCloseAutoFocus;
+      expect(typeof onCloseAutoFocus).toBe('function');
+      const preventDefault = jest.fn();
+      act(() => {
+        onCloseAutoFocus?.({ defaultPrevented: false, preventDefault });
+      });
+      expect(preventDefault).toHaveBeenCalledTimes(1);
+      expect(focus).toHaveBeenCalledTimes(1);
     }
   });
 });

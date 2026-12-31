@@ -444,6 +444,7 @@ function pressByTestID(renderer: TestRenderer.ReactTestRenderer, testID: string)
 }
 
 beforeEach(() => {
+  routerPush.mockClear();
   holder.utsUserId = undefined;
   holder.instances = [];
   holder.isPending = false;

@@ -51,6 +51,7 @@ vi.mock('react-i18next', () => ({
 }));
 
 type HookSnapshot = {
+  cloudAgentSessionId: string | null;
   readOnly: boolean;
   legacyFiles: unknown[] | null;
   legacyDiffQuery: { isSuccess: boolean; isError: boolean; data: unknown };
@@ -192,7 +193,7 @@ describe('the change view of a personal session', () => {
       organization_id: null,
       runtimeState: null,
     });
-    await waitFor(() => holder.current?.readOnly === false);
+    await waitFor(() => holder.current?.cloudAgentSessionId === 'ca-1');
     expect(requests.fetchDiff).not.toHaveBeenCalled();
   });
 
